@@ -150,8 +150,39 @@ def test_bau_laeufe_ohne_ausgabe_werden_genannt(werk, tmp_path, kaputt):
         assert "Unlesbare Bau-Bericht-Zeile" in text
         assert "welle.jsonl:2" in text
     text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nZUSTANDSBERICHT")
-    assert "Berichte fehlen" not in text
-    assert "Unlesbare Bau-Bericht-Zeile" not in text
+    # A5-Nachbesserung: ein Zustandsbericht darf Luecken nicht verdecken.
+    assert "3 Bau-Läufe, davon 2 erfolgreich; 1 Bau-Ausgaben; Berichte fehlen" in text
+    assert ("Unlesbare Bau-Bericht-Zeile" in text) is kaputt
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_fehlende_berichte_einzelner_runden_werden_immer_genannt(werk, tmp_path, exit_code):
+    # Nachbar test_bau_laeufe_ohne_ausgabe_werden_genannt prueft keine Runden
+    # und keine fehlenden/null-Ausgaben bei vorhandenem Zustandsbericht.
+    from pruef_unterlagen import bau_bericht_anhaengen
+    commit(werk, {"tests/test_neu.py": "assert True\n"})
+    quittungen = werk / "_runtime" / "bau_berichte"
+    quittungen.mkdir(parents=True)
+    fehlt = werk / "_runtime" / "build_fehlt_out.txt"
+    (quittungen / "welle.jsonl").write_text(
+        json.dumps({"erfolg": True, "ausgabe": str(fehlt)}) + "\n" +
+        json.dumps({"erfolg": False, "ausgabe": None}) + "\nKEIN JSON\n",
+        encoding="utf-8")
+    bericht = bau_bericht_anhaengen("", "--- Modell-Bericht (fixture) ---\n  | BERICHT", 0, "eins")
+    bericht = bau_bericht_anhaengen(bericht, "[BUILD] Kein Bericht", exit_code, "zwei")
+    bericht = bau_bericht_anhaengen(bericht, "BAUER-MELDUNG (Exit 3): leer", 3, "drei")
+    bericht = bau_bericht_anhaengen(bericht, "[BUILD] Wieder kein Bericht", 1, "vier")
+    text = auftrag(werk, tmp_path, bericht)
+    assert bericht in text
+    assert f"Bau-Runde 2 (Exit {exit_code}): kein Modell-Bericht enthalten" in text
+    assert "Bau-Runde 4 (Exit 1): kein Modell-Bericht enthalten" in text
+    assert "Bau-Runde 1 (Exit 0): kein Modell-Bericht enthalten" not in text
+    assert "Bau-Runde 3 (Exit 3): kein Modell-Bericht enthalten" not in text
+    assert "### Hinweise zu Bau-Berichten" in text
+    assert "welle.jsonl:1: Ausgabedatei fehlt:" in text and str(fehlt) in text
+    assert "welle.jsonl:2: ausgabe=null" in text
+    assert "Unlesbare Bau-Bericht-Zeile" in text and "welle.jsonl:3:" in text
+    assert "PRUEFBLOCKADE" not in text  # A3 bleibt: ein Bericht ist vorhanden.
 
 
 @pytest.mark.parametrize("gleicher_ordner", [False, True])
@@ -255,6 +286,33 @@ def test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade(werk, tmp_pat
     if test_art not in ("neu", "geaendert"):
         assert "Testfrage" in text and "entfällt" in text
     assert "Keine Rohdaten" in text
+
+
+@pytest.mark.parametrize("aenderung", ["umbenannt", "rechte", "inhalt", "neu_leer"])
+def test_reine_umbenennung_ist_kein_geaenderter_test(werk, tmp_path, aenderung):
+    # Nachbar ...test_diff_ueber_die_blockade hat keine Umbenennung/Rechte.
+    # Positivkontrollen: inhaltliche Umbenennung und leere Neuanlage zaehlen.
+    commit(werk, {"tests/test_alt.py": "assert True\n" * 10})
+    git(werk, "branch", "-f", "origin/main", "HEAD")
+    if aenderung in ("umbenannt", "inhalt"):
+        git(werk, "mv", "tests/test_alt.py", "tests/test_neu.py")
+        if aenderung == "inhalt":
+            (werk / "tests/test_neu.py").write_text("assert True\n" * 9 + "assert False\n", encoding="utf-8")
+            git(werk, "add", ".")
+    elif aenderung == "rechte":
+        git(werk, "update-index", "--chmod=+x", "tests/test_alt.py")
+    else:
+        (werk / "tests/test_leer.py").write_text("", encoding="utf-8")
+        git(werk, "add", ".")
+    git(werk, "commit", "-m", "Testpfad oder Inhalt")
+    text = auftrag(werk, tmp_path)
+    hat_tests = aenderung in ("inhalt", "neu_leer")
+    assert ("PRUEFBLOCKADE" in text) is hat_tests
+    assert ("die Testfrage entfällt" in text) is (not hat_tests)
+    if aenderung == "umbenannt":
+        assert "R100" in git(werk, "diff", "--name-status", "origin/main...HEAD")
+    elif aenderung == "rechte":
+        assert "old mode 100644\nnew mode 100755" in text
 
 
 def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):

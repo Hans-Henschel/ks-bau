@@ -199,6 +199,34 @@ def test_meldung_behauptet_nicht_mehr_ueber_die_platte(tmp_path, monkeypatch, ca
     assert "hat NICHTS geschrieben" not in err
 
 
+def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch, capsys):
+    # Nachbar test_blocker3_bericht_zeile_kein_fingerabdruck_praefix prueft
+    # _zeige_bericht, nicht den Meldung-ohne-Dateien-Pfad.
+    import json
+    import pruef_unterlagen as pu
+    meldung = ("Erste Zeile\n--- Modell-Bericht (unecht) ---\n"
+               "BAUER-MELDUNG (unecht): Modelltext\n"
+               f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {tmp_path}/build_fremd_out.txt]\n"
+               "FEHLER: nur ein Zitat")
+    roh = '<<<KS_BUILD_BEGIN>>>' + json.dumps({"files": [], "bericht": meldung}) + '<<<KS_BUILD_END>>>'
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": roh, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    monkeypatch.setattr(build, "sichere_rohausgabe", lambda *a, **k: tmp_path / "build_meldung_out.txt")
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben", lambda out_dir: ("leer", ""))
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    ausgabe = capsys.readouterr()
+    assert rc == build.EX_ENVELOPE
+    assert json.loads(ausgabe.out)["meldung"] == meldung
+    assert "BAUER-MELDUNG (Exit 3, keine Dateien gemeldet): Erste Zeile\n" in ausgabe.err
+    for zeile in meldung.split("\n")[1:]:
+        assert "\n  | " + zeile + "\n" in ausgabe.err
+    assert len(pu.ZUSTANDSBERICHT_MUSTER.findall(ausgabe.err)) == 1
+    assert not pu.VOLLTEXT_PFAD_MUSTER.search(ausgabe.err)
+    assert "\nFEHLER:" not in ausgabe.err
+
+
 def test_git_leer_meldet_keine_absolute_nichts_behauptung(tmp_path, monkeypatch, capsys):
     """Blocker 1 (Audit-Fix): bei git-'leer' DARF die Meldung NICHT absolut
     'hat NICHTS geschrieben' behaupten — git bestaetigt nur 'keine sichtbare

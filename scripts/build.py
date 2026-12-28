@@ -2482,8 +2482,11 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             pfad_txt = str(pfad) if pfad is not None else "<nicht gesichert>"
             rolle = getattr(args, "lauf_rolle", "bauer")
             rollen_text = "" if rolle == "bauer" else "; lauf_rolle=" + rolle
+            # Nur der Rahmen darf am Zeilenanfang stehen; Modell-Folgezeilen
+            # wie _zeige_bericht einruecken (auch zitierte Volltext-Verweise).
+            sichere_meldung = "\n  | ".join(meldung.split("\n"))
             sys.stderr.write("BAUER-MELDUNG (Exit 3, keine Dateien gemeldet%s): %s\n"
-                             % (rollen_text, meldung))
+                             % (rollen_text, sichere_meldung))
             status, detail = _arbeitsbaum_hat_geschrieben(out_dir)
             sys.stderr.write("  Arbeitsbaum: %s (%s)\n  Rohausgabe unter %s\n"
                              % (status, detail, pfad_txt))

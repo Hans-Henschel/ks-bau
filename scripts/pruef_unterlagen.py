@@ -335,9 +335,19 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
     runtime = runtime_pfad(git_wurzel).resolve()
     erlaubte_ordner = {runtime, runtime_pfad(Path(__file__).resolve().parent.parent).resolve()}
     dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
-    teile = [h for h in hinweise if "nicht zugelassen" in h]
+    teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)
+    koepfe = list(_BERICHT_KOPF.finditer(bau_bericht))
+    for i, kopf in enumerate(koepfe):
+        ende = koepfe[i + 1].start() if i + 1 < len(koepfe) else len(bau_bericht)
+        if not ist_bau_bericht(bau_bericht[kopf.end():ende], zustand=True):
+            runde = kopf.group("runde") or kopf.group("nachlauf_runde")
+            exit_code = kopf.group("exit") or kopf.group("nachlauf_exit")
+            hinweise.append(f"Bau-Runde {runde} (Exit {exit_code}): "
+                            "kein Modell-Bericht enthalten")
+    if hinweise:
+        teile.append("### Hinweise zu Bau-Berichten\n\n" + "\n".join(hinweise))
     hat_bericht = ist_bau_bericht(bau_bericht, zustand=True)
     volltexte = set()
     volltext_hat_bericht = False
@@ -365,7 +375,6 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append("Bau-Ausgaben (nur Pfade; Bericht oben):\n" +
                          "\n".join(str(p) for p in uebrige))
     else:
-        teile.extend(h for h in hinweise if "nicht zugelassen" not in h)
         hat_bericht = volltext_hat_bericht
         for p in dateien:
             if p in volltexte:
@@ -381,8 +390,9 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
         if not hat_bericht:
-            hat_tests = any(a.art[0] != "D" and _ist_testdatei(a.nachher)
-                            for a in inventar)
+            hat_tests = any(a.art[0] != "D" and a.art != "R100"
+                            and (a.art[0] == "A" or (a.plus, a.minus) != ("0", "0"))
+                            and _ist_testdatei(a.nachher) for a in inventar)
             if hat_tests:
                 teile.append("PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
             else:
@@ -442,8 +452,9 @@ def auftrag_mit_diff(prompt_file: str, wurzel: str, beispiele_text: str = "",
 
 
 _BERICHT_KOPF = re.compile(
-    r"^## (?:Bau-Runde \d+ \(Exit -?\d+; Stand [^\n]+\)|"
-    r"Bau-Nachlauf \(Exit -?\d+\) · Runde \d+ · Stand [^\n]+)\n\n", re.MULTILINE)
+    r"^## (?:Bau-Runde (?P<runde>\d+) \(Exit (?P<exit>-?\d+); Stand [^\n]+\)|"
+    r"Bau-Nachlauf \(Exit (?P<nachlauf_exit>-?\d+)\) · Runde "
+    r"(?P<nachlauf_runde>\d+) · Stand [^\n]+)\n\n", re.MULTILINE)
 
 
 def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str:
