@@ -33,7 +33,7 @@ jobs:
   ks-vortest:
     name: ks-vortest
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
-    runs-on: ${{ fromJSON(vars.KS_RUNNER_VORTEST || vars.KS_RUNNER || '"windows-latest"') }}
+    runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
