@@ -5,7 +5,8 @@ Zeigt, ob Spuren auf dem Weg Sammel-Dienst -> Langfuse verloren gehen, und
 sammelt die Last-Werte fuer die Beispiele (RAM, ClickHouse, Platte, aktive Sets).
 Schreibt NICHTS nach Langfuse/Prometheus; einzige Ausgabe: Markdown-Bericht in
 `_runtime/` (und optional die Start-Stand-Datei fuer den Platten-Zuwachs).
-Fehlende Quelle -> "nicht messbar" mit Ursache, nie 0. Kein Sampling (K108).
+Fehlende Quelle -> "nicht messbar" mit Ursache, nie 0. Kein Sampling (K108); einzige benannte Ausnahme ist der
+Filter in ERLAUBTE_AUSNAHME.
 
 Benannte Werte (Wert · Quelle · Folge):
 - STEP_S = 60 · Prometheus scrapt alle 15 s (tools/monitoring/prometheus/prometheus.yml.vorlage);
@@ -86,6 +87,18 @@ CLICKHOUSE_CONTAINER = "ks-langfuse-clickhouse-1"
 EXPORTER = "otlphttp/langfuse"
 COLLECTOR_KONFIG = _REPO_ROOT / "config" / "otel_collector.yaml"
 VERBOTENE_PROZESSOREN = ("filter", "probabilistic_sampler", "tail_sampling")
+# Die EINE Ausnahme von K108 (Konzept: keine Spuren-Reduktion aus Kostengruenden).
+# Wert: genau dieser Prozessor mit genau dieser Konfiguration (automatisch erlaubte Freigaben).
+# Quelle: Hans' Auftrag vom 2026-12-27 (was doppelt oder sinnlos gemessen und protokolliert wird), E8 #3583.
+# Folge: jede Abweichung und jeder andere Filter/Sampler bleibt "VERLETZT"; wer die Bedingung in
+# config/otel_collector.yaml aendert, muss sie hier bewusst nachziehen. Die Ausnahme gilt nur als ERSTER
+# Prozessor der Strecke und genau einmal: ein Prozessor davor koennte decision/source umschreiben.
+AUSNAHME_NAME = "filter/auto_freigabe"
+ERLAUBTE_AUSNAHME = {
+    "error_mode": "ignore",
+    "trace_conditions": [('span.name == "claude_code.tool.blocked_on_user" and '
+                          'span.attributes["decision"] == "accept" and span.attributes["source"] == "config"')],
+}
 RAM_ABFRAGE = 'windows_process_working_set_private_bytes{process="vmmemWSL"}'
 NICHT_MESSBAR = "nicht messbar"
 BEKANNTE_GRENZEN_TITEL = "Bekannte Grenzen (Audit R3, von Hans am 2026-10-24 so freigegeben)"
@@ -107,6 +120,11 @@ _ZAEHLER = {
     "send_failed": 'otelcol_exporter_send_failed_spans{exporter="%s"}' % EXPORTER,
     "enqueue_failed": 'otelcol_exporter_enqueue_failed_spans{exporter="%s"}' % EXPORTER,
 }
+# Eigener Zaehler des Filters, rein erklaerend: steht NICHT in _ZAEHLER, damit er die uebrigen nie kippt. Gemessen
+# 2026-12-27 (eigener Collector v0.158.0): Textformat `..._filter_spans_filtered`, mit dem Accept-Kopf von
+# Prometheus 3 `..._filter_spans.filtered`; Label `filter`. Der Ausdruck trifft beide, weil die Schreibweise von der
+# Abfrage-Art des Prometheus abhaengt.
+_VERWORFEN_ABFRAGE = '{__name__=~"otelcol_processor_filter_spans[._]filtered",filter="%s"}' % AUSNAHME_NAME
 _UPTIME = "otelcol_process_uptime"
 
 
@@ -185,6 +203,22 @@ def segmentiere(zaehler: list, uptime: list, step: int = STEP_S) -> list:
     return intervalle
 
 
+def verworfen_text(von: datetime, bis: datetime, uptime: list, ab: float) -> str:
+    """Absichtlich verworfene Menge: "mindestens N" | "nicht messbar (...)".
+
+    Immer nur eine Untergrenze: die Serie entsteht erst beim ersten verworfenen Eintrag, und ueber eine Luecke
+    oder einen Neustart wird nichts geschaetzt. Ohne Messpunkt nach `ab` (Fensterbeginn) ist nichts gemessen."""
+    try:
+        serien = prom_bereich(_VERWORFEN_ABFRAGE, von, bis)
+    except QuelleFehler as exc:
+        return "%s (%s)" % (NICHT_MESSBAR, exc)
+    punkte = sorted({p for _l, pts in serien for p in pts})
+    if not any(t > ab for t, _v in punkte):
+        return "%s (Zähler ohne Messpunkt im Fenster)" % NICHT_MESSBAR
+    summe = sum(d for _a, b, d, art in segmentiere(punkte, uptime) if art == "normal" and b > ab)
+    return "mindestens %d" % summe
+
+
 def zaehler_lesen(von: datetime, bis: datetime, vorlauf_s: int = MITSCHRIFT_VORLAUF_S) -> dict:
     """Z-A. Rueckgabe {"fehler": Ursache} oder {"intervalle": {name: [...]}, "summen": {...}, ...}.
 
@@ -219,7 +253,8 @@ def zaehler_lesen(von: datetime, bis: datetime, vorlauf_s: int = MITSCHRIFT_VORL
               for n, iv in intervalle.items()}
     luecken = [(a, b) for a, b, _d, art in intervalle["sent"] if art == "luecke"]
     resets = [(a, b) for a, b, _d, art in intervalle["sent"] if art == "reset" and b > ab]
-    return {"intervalle": intervalle, "summen": summen, "luecken": luecken, "resets": resets}
+    verworfen = verworfen_text(von, bis, uptime, ab)
+    return {"intervalle": intervalle, "summen": summen, "luecken": luecken, "resets": resets, "verworfen": verworfen}
 
 
 def fehler_im_zeitraum(z: dict, a: float, b: float) -> tuple:
@@ -920,19 +955,30 @@ def k108_pruefen(konfig: Path = COLLECTOR_KONFIG) -> str:
     except (OSError, ValueError) as exc:
         return "nicht pruefbar: Konfiguration nicht lesbar (%s)" % type(exc).__name__
     pipelines = ((daten or {}).get("service") or {}).get("pipelines") or {}
-    gefunden, geprueft = [], 0
+    gefunden, geprueft, ausnahme = [], 0, False
     for pname, p in pipelines.items():
         if EXPORTER not in (p.get("exporters") or []):
             continue
         geprueft += 1
-        for proz in p.get("processors") or []:
-            if str(proz).split("/")[0] in VERBOTENE_PROZESSOREN:
+        prozessoren = p.get("processors") or []
+        for proz in prozessoren:
+            if proz == AUSNAHME_NAME and (daten.get("processors") or {}).get(proz) == ERLAUBTE_AUSNAHME:
+                if prozessoren[0] == proz and prozessoren.count(proz) == 1:
+                    ausnahme = True
+                    continue
+                eintrag = "%s: %s (Ausnahme gilt nur als erster Prozessor und genau einmal)" % (pname, proz)
+                if eintrag not in gefunden:
+                    gefunden.append(eintrag)
+            elif str(proz).split("/")[0] in VERBOTENE_PROZESSOREN:
                 gefunden.append("%s: %s" % (pname, proz))
     if not geprueft:
         return "nicht pruefbar: keine Pipeline mit Exporter %s gefunden" % EXPORTER
     if gefunden:
         return "VERLETZT: " + ", ".join(gefunden)
-    return "ok: %d Pipeline(n) mit %s ohne %s" % (geprueft, EXPORTER, "/".join(VERBOTENE_PROZESSOREN))
+    ok = "ok: %d Pipeline(n) mit %s ohne %s" % (geprueft, EXPORTER, "/".join(VERBOTENE_PROZESSOREN))
+    if ausnahme:
+        ok += "; einzige Ausnahme %s (exakt die gepruefte Konfiguration)" % AUSNAHME_NAME
+    return ok
 
 
 # --------------------------------------------------------------------------- #
@@ -1046,9 +1092,11 @@ def _zusammenfassung(d: dict) -> list:
     if "fehler" in z:
         s2 = "Die Zähler des Sammel-Dienstes sind nicht messbar: %s." % z["fehler"]
     else:
-        s2 = ("Der Sammel-Dienst nahm %d Spuren an und gab %d an Langfuse weiter (verweigert %d, Sendefehler %d)." % (
-            z["summen"]["accepted"], z["summen"]["sent"], z["summen"]["refused"],
-            z["summen"]["send_failed"] + z["summen"]["enqueue_failed"]))
+        s2 = ("Der Sammel-Dienst nahm %d Spuren an und gab %d an Langfuse weiter (verweigert %d, Sendefehler %d, "
+              "absichtlich verworfen %s (%s))." % (
+                  z["summen"]["accepted"], z["summen"]["sent"], z["summen"]["refused"],
+                  z["summen"]["send_failed"] + z["summen"]["enqueue_failed"],
+                  z["verworfen"], AUSNAHME_NAME))
     teile = []
     if d["bau"] is None:
         teile.append("Bau-Berichte nicht messbar (%s)" % (d["huellen_fehler"] or d["bau_fehler"]))
@@ -1132,7 +1180,11 @@ def bericht_text(d: dict) -> str:
         out += ["%s: %s" % (NICHT_MESSBAR, z["fehler"]), ""]
     else:
         luecken = [(a, b) for a, b in z["luecken"] if b > d["von"].timestamp()]
-        out += _tabelle(["Zähler", "Summe im Fenster"], [(n, int(v)) for n, v in z["summen"].items()])
+        verworfen = z["verworfen"]
+        if verworfen.startswith(NICHT_MESSBAR):
+            verworfen = "absichtlich verworfen " + verworfen
+        out += _tabelle(["Zähler", "Summe im Fenster"],
+                        [(n, int(v)) for n, v in z["summen"].items()] + [("verworfen_auto_freigabe", verworfen)])
         out += ["Neustarts des Dienstes (Zähler-Resets) im Fenster: %d · Lücken ohne Zähler: %d%s" % (
             len(z["resets"]), len(luecken), " (Zeiträume dort: Zähler fehlt)" if luecken else ""), ""]
         ereignisse = ([("Zähler-Reset (Fenster-Grenze)", _zeit_text(a), _zeit_text(b)) for a, b in z["resets"]]
@@ -1236,7 +1288,7 @@ def bericht_text(d: dict) -> str:
             max(werte), len(werte)), ""]
         out += _tabelle(["Stunde", "Sets"], list(d["sets_stunde"].items()))
 
-    out += ["## K108-Check (keine Auswahl im Langfuse-Zweig)", "", d["k108"], ""]
+    out += ["## K108-Check (keine Auswahl im Langfuse-Zweig ausser der benannten Ausnahme)", "", d["k108"], ""]
     return "\n".join(out)
 
 
