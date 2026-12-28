@@ -43,7 +43,10 @@ def test_regel_chef_bot_rechte_an_tafel_867():
         "Tickets anlegen, starten, neu starten, kommentieren und schließen",
         "`python scripts/orca_ticket.py auf|neustart <nr>`", "`gh issue comment|close`",
         # Audit cr-4 (#5508): an die Tafel gebunden sind nur noch die uebrigen Handlungen.
-        "An die Halte-Tafel von #867 gebunden sind nur die übrigen Handlungen, nicht Start (auch Anlegen per `auf`), Verteilung und Schließen",
+        "An die Halte-Tafel von #867 gebunden sind nur die übrigen Handlungen, nicht Start (auch Anlegen per `auf`), Verteilung und Schließen und auch nicht Kommentare, Ideen und eigene Wecker",
+        # Audit cr-2 (#5508, Hans' Entscheidung 1a): diese drei allein, Neustart bleibt bei `an` gebunden.
+        "Kommentare (eine Übergabe ist Verteilung), Ideen und eigene Wecker macht er in jeder Tafel-Stellung allein und zeigt sie danach.",
+        "Neustarts macht er ebenfalls allein, außer die Halte-Tafel steht dort auf `an`",
         "die festen Halte gelten für alles.",
         "`an`: Hans vorher im Home-Chat fragen",
         "`semi`/`aus`: selbst entscheiden", "Protokollzeile `halte_tafel.py protokoll --ticket 867`",
@@ -64,7 +67,10 @@ def test_regel_chef_bot_rechte_an_tafel_867():
     for satz in (
         # #5508 E1, Plan Regel-Entwurf 6: in jeder Stellung vorher fragen.
         "er fragt in jeder Stellung vorher per Knopf",
-        "nach Hans' Wort laut „Ja im Bot-Chat“ ruft er `auf` und schreibt die Protokollzeile",
+        "nach Hans' Wort laut „Ja im Bot-Chat“ ruft er `auf`.",
+        # Audit cr-3 (#5508): halte_tafel.py protokoll nimmt nur semi/aus.
+        "Bei `semi`/`aus` schreibt er danach die Protokollzeile; bei `an` wird keine geschrieben",
+        "dort ist Hans' Klick der Beleg",
         # E1e: Alt-Wert entfernt, T11: Bot-Auftrag und Regel tragen Manager.
         "im Bot-Ordner eine `Auftrag.md` mit `## Rolle` „Manager: …“",
         "fehlt sie oder bricht ein Befehl ab, schlägt er nur vor und meldet den Blocker",
@@ -73,6 +79,7 @@ def test_regel_chef_bot_rechte_an_tafel_867():
         assert satz in start
     assert "entscheidet er selbst" not in start
     assert "nach der Tafel von #867" not in start
+    assert "ruft er `auf` und schreibt die Protokollzeile" not in start
 
 
 def test_regel_wecker_ausnahme_nennt_ende_nur_lesend():
