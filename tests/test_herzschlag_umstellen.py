@@ -1,0 +1,383 @@
+"""SYS-WORKER-01 #5840 (E2): Umstell-Befehl mit nachgestellter Aussenwelt.
+
+Kein echter Zugriff auf Taskplaner, Prozesse, Orca, git oder GitHub; alle Pfade erfunden.
+Die Uhr ist gestellt, `schlaf` kehrt sofort zurueck.
+"""
+import argparse
+import datetime
+import json
+import ntpath
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ablage_zustand  # noqa: E402
+import herzschlag_dauer as dauer  # noqa: E402
+import herzschlag_runner as runner  # noqa: E402
+import herzschlag_umstellen as um  # noqa: E402
+
+ALT = r"X:\erfunden\alt"
+ORCA = r"X:\erfunden\orca\orca.exe"
+PY = r"X:\erfunden\py\pythonw.exe"
+BASIS = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+ANMELDEN = (r'-B scripts\herzschlag_runner.py anmelden --orca-bin "%s" --worktrees-wurzel X:\erfunden\dach'
+            % ORCA)
+
+
+def alte_xml():
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<Task version="1.4" xmlns="%s"><Triggers><TimeTrigger><Repetition><Interval>PT5M</Interval>'
+        "</Repetition></TimeTrigger></Triggers><Principals><Principal><UserId>erfunden</UserId>"
+        "</Principal></Principals><Settings><ExecutionTimeLimit>PT10M</ExecutionTimeLimit></Settings>"
+        "<Actions><Exec><Command>%s</Command><Arguments>%s</Arguments>"
+        "<WorkingDirectory>%s</WorkingDirectory></Exec></Actions></Task>"
+        % (um.NS, PY, ANMELDEN.replace('"', "&quot;"), ALT))
+
+
+def befehl(ordner, art):
+    return '"X:\\erfunden\\py\\python.exe" -B "%s" %s' % (
+        ntpath.join(str(ordner), "scripts", "herzschlag_dauer.py"), art)
+
+
+class Welt:
+    """Nachgestellte Aussenwelt: eine Aufgabe, Prozesse, Terminals, gestellte Uhr."""
+
+    def __init__(self, klon, xml=None):
+        self.klon = klon
+        self.xml = xml
+        self.env = {"KS_SYSTEM_ORT": r"X:\erfunden", "LOCALAPPDATA": r"X:\erfunden\lokal",
+                    "USERNAME": "erfunden", "USERDOMAIN": "ERF"}
+        self.proz = []
+        self.terminals = []
+        self.ereignisse = []
+        self.ablehnen = set()
+        self.t = 0.0
+        self.geplant = []
+        self.naechste_pid = 100
+        self.beim_start = self.normaler_start
+
+    # Uhr
+    def jetzt(self):
+        return BASIS + datetime.timedelta(seconds=self.t)
+
+    def uhr(self):
+        return self.t
+
+    def schlaf(self, sekunden):
+        self.t += sekunden
+        for eintrag in [e for e in self.geplant if e[0] <= self.t]:
+            self.geplant.remove(eintrag)
+            eintrag[1]()
+
+    def nach(self, sekunden, aktion):
+        self.geplant.append((self.t + sekunden, aktion))
+
+    # Aufgabe
+    def schtasks(self, *a):
+        was = a[0]
+        if was == "/query" and "/xml" not in a:
+            liste = '"\\KS-Herzschlag-Anmeldung","-","-"' if self.xml else '"\\anderes","-","-"'
+            return 0, liste.encode(), ""
+        if was == "/query":
+            return 0, self.xml.encode("utf-16"), ""
+        name = a[-1].lstrip("/") if was == "/change" else was.lstrip("/")
+        if name in self.ablehnen:
+            return 1, b"", "Zugriff verweigert"
+        self.ereignisse.append(name)
+        if was == "/create":
+            self.xml = Path(a[a.index("/xml") + 1]).read_bytes().decode("utf-16")
+        elif was == "/change":
+            baum = um._baum(self.xml)
+            um._setze_aktiv(baum, name == "enable")
+            self.xml = um._als_text(baum)
+        elif was == "/run":
+            self.beim_start()
+        return 0, b"", ""
+
+    def aufgabe_laeuft(self):
+        return False
+
+    def ordner_der_aufgabe(self):
+        return um._aktionen(um._baum(self.xml))[0][2]
+
+    def protokoll(self, ereignis, **felder):
+        with open(ablage_zustand.pfad(runner.PROTOKOLL_NAME), "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict(zeit=self.jetzt().isoformat(), ereignis=ereignis, **felder)) + "\n")
+
+    def kinder_starten(self):
+        ordner = self.ordner_der_aufgabe()
+        for art in ("schleife", "lauf"):
+            self.neu(befehl(ordner, art))
+        stempel = {"pid": self.naechste_pid - 1,
+                   "zeit": (self.jetzt() + datetime.timedelta(seconds=1)).isoformat()}
+        assert ablage_zustand.aendere(dauer.STEMPEL_NAME, lambda alt: stempel)
+
+    def normaler_start(self):
+        self.protokoll("anmelden_dauer_angelegt")
+        self.kinder_starten()
+
+    def neu(self, text):
+        self.proz.append((self.naechste_pid, self.naechste_pid * 7, text))
+        self.naechste_pid += 1
+
+    # Prozesse, Orca
+    def prozesse(self):
+        return list(self.proz), []
+
+    def beenden(self, pid, start):
+        if "beenden" not in self.ablehnen:
+            art = next(p[2].split()[-1] for p in self.proz if p[0] == pid)
+            self.proz = [p for p in self.proz if (p[0], p[1]) != (pid, start)]
+            self.ereignisse.append("beenden " + art)
+
+    def orca(self, orca_bin, argumente):
+        if argumente[1] == "list":
+            return json.dumps({"result": {"terminals": self.terminals}})
+        if "close" in self.ablehnen:
+            raise runner.RunnerFehler("orca terminal endet mit 1")
+        self.ereignisse.append("close")
+        self.terminals = [t for t in self.terminals if t["handle"] != argumente[-1]]
+        return "{}"
+
+    # Vorpruefung
+    def git(self, klon, *argumente):
+        return 0, "main" if argumente[0] == "symbolic-ref" else ""
+
+    def gh(self):
+        return 0, ""
+
+    def hauptordner(self):
+        return r"X:\erfunden\haupt"
+
+    def datei_da(self, pfad):
+        return True
+
+    def python(self):
+        return r"X:\erfunden\py\python.exe"
+
+
+@pytest.fixture
+def klon(tmp_path):
+    # KS_ABLAGE_ORDNER zeigt durch tests/conftest.py schon auf einen Wegwerf-Ordner.
+    Path(ablage_zustand.ordner()).mkdir(parents=True, exist_ok=True)
+    return tmp_path / "klon"
+
+
+def alter_rechner(klon):
+    welt = Welt(klon, alte_xml())
+    assert dauer.sperre_setzen(False)
+    welt.neu(befehl(ALT, "schleife"))
+    welt.neu(befehl(ALT, "lauf"))
+    welt.terminals = [{"title": runner.TITEL_DAUER, "handle": "t1", "connected": True,
+                       "orphaned": False}]
+    return welt
+
+
+def lauf(welt, *argv):
+    return um.main(list(argv), aussen=welt, klon=welt.klon)
+
+
+def sicherung():
+    return Path(ablage_zustand.ordner()) / um.SICHERUNG_ORDNER / um.SICHERUNG_NAME
+
+
+def beendet(welt):
+    return [e for e in welt.ereignisse if e.startswith("beenden")]
+
+
+def test_reihenfolge_und_uebernommene_werte(klon, capsys):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    assert welt.ereignisse == ["disable", "create", "beenden schleife", "beenden lauf", "close",
+                               "enable", "run"]
+    aktionen = um._aktionen(um._baum(welt.xml))
+    assert aktionen == [(PY, r"-B scripts\herzschlag_nachzug.py", str(klon)), (PY, ANMELDEN, str(klon))]
+    assert "<UserId>erfunden</UserId>" in welt.xml.replace("ns0:", "")
+    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("Fertig: genau ein Herzschlag")
+
+
+def test_sicherung_bleibt_beim_zweiten_lauf(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    erste = sicherung().read_bytes()
+    assert lauf(welt) == 0
+    assert sicherung().read_bytes() == erste
+    assert [a[1].count("nachzug") for a in um._aktionen(um._baum(welt.xml))] == [1, 0]
+    assert len(welt.proz) == 2
+
+
+@pytest.mark.parametrize("ablehnen", ["disable", "create"])
+def test_schreibrecht_fehlt_kein_prozess_beendet(klon, capsys, ablehnen):
+    welt = alter_rechner(klon)
+    welt.ablehnen = {ablehnen}
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert not beendet(welt) and len(welt.proz) == 2
+    assert um._aktiv(um._baum(welt.xml)) and um._aktionen(um._baum(welt.xml))[0][2] == ALT
+    assert "Administrator" in aus and "--zurueck" in aus
+
+
+@pytest.mark.parametrize("ablehnen, schritt", [
+    ("beenden", "4 ("), ("close", "5 ("), ("run", "6 (")])
+def test_abbruch_nennt_schritt_und_rueckweg(klon, capsys, ablehnen, schritt):
+    welt = alter_rechner(klon)
+    welt.ablehnen = {ablehnen}
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "ABBRUCH bei Schritt " + schritt in aus
+    assert "--zurueck" in aus and "schtasks /create /tn" in aus
+    assert aus.strip().splitlines()[-1].startswith("Ergebnis: abgebrochen")
+
+
+def test_kindstart_nach_aufgaben_ende_gilt_als_erfolg(klon):
+    welt = alter_rechner(klon)
+
+    def start():
+        welt.protokoll("anmelden_dauer_angelegt")
+        welt.nach(60, welt.kinder_starten)
+
+    welt.beim_start = start
+    assert lauf(welt) == 0
+    assert welt.t >= 60
+
+
+@pytest.mark.parametrize("ereignis", ["anmelden_fehler", "anmelden_dauer_gesperrt"])
+def test_start_fehler_bricht_mit_grund_ab(klon, capsys, ereignis):
+    welt = alter_rechner(klon)
+    welt.beim_start = lambda: welt.protokoll(ereignis, grund="Orca kaputt")
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert ereignis in aus and "Orca kaputt" in aus and "--zurueck" in aus
+    assert welt.t < um.START_GRENZE_S
+
+
+def test_zurueckgestellt_wartet(klon, capsys):
+    welt = alter_rechner(klon)
+
+    def start():
+        welt.protokoll("anmelden_zurueckgestellt", grund="last")
+        welt.nach(300, welt.normaler_start)
+
+    welt.beim_start = start
+    assert lauf(welt) == 0
+    assert capsys.readouterr().out.count("Zurueckgestellt") == 1
+
+
+def test_wartegrenze_ohne_rueckweg_aufforderung(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.beim_start = lambda: None
+    assert lauf(welt) == 3
+    aus = capsys.readouterr().out
+    assert "Noch nicht bestaetigt" in aus and "--zurueck" not in aus
+
+
+def test_alte_protokollzeile_zaehlt_nicht(klon):
+    welt = alter_rechner(klon)
+    welt.protokoll("anmelden_fehler", grund="von gestern")
+    welt.t = 100
+    assert lauf(welt) == 0
+
+
+def test_pruefen_aendert_nichts(klon, capsys):
+    welt = alter_rechner(klon)
+    ablage = Path(ablage_zustand.ordner())
+    vorher = {p: p.read_bytes() for p in ablage.rglob("*") if p.is_file()}
+    xml = welt.xml
+    assert lauf(welt, "--pruefen") == 0
+    assert welt.ereignisse == [] and welt.xml == xml and len(welt.proz) == 2
+    assert {p: p.read_bytes() for p in ablage.rglob("*") if p.is_file()} == vorher
+    assert "nichts geaendert" in capsys.readouterr().out.strip().splitlines()[-1]
+
+
+def test_zurueck_stellt_alte_aufgabe_her(klon, capsys):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    sperre = Path(ablage_zustand.pfad(dauer.SPERRE_NAME)).read_bytes()
+    welt.ereignisse.clear()
+    assert lauf(welt, "--zurueck") == 0
+    assert welt.ereignisse == ["disable", "create", "beenden schleife", "beenden lauf", "enable", "run"]
+    assert um._aktionen(um._baum(welt.xml)) == [(PY, ANMELDEN, ALT)]
+    assert [p[2] for p in welt.proz] == [befehl(ALT, "schleife"), befehl(ALT, "lauf")]
+    assert Path(ablage_zustand.pfad(dauer.SPERRE_NAME)).read_bytes() == sperre
+    assert "alten Kopie" in capsys.readouterr().out
+
+
+def test_zurueck_ohne_schreibrecht_beendet_nichts(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    welt.ereignisse.clear()
+    welt.ablehnen = {"create"}
+    assert lauf(welt, "--zurueck") == 1
+    assert not beendet(welt) and um._aktiv(um._baum(welt.xml))
+
+
+def test_sperr_richtung(klon, monkeypatch):
+    welt = Welt(klon)
+    assert dauer.ist_gesperrt()
+    assert lauf(welt) == 0
+    assert dauer.ist_gesperrt() is False
+    angelegt = []
+    monkeypatch.setattr(runner, "_orca_json", lambda bin_, args, was: angelegt.append(args))
+    args = argparse.Namespace(orca_bin=ORCA, worktree=r"X:\erfunden\haupt", worktrees_wurzel=None)
+    runner._dauer_zweig(args, [])
+    assert [a[:2] for a in angelegt] == [["terminal", "create"]]
+
+    assert lauf(welt, "--zurueck") == 0
+    assert dauer.ist_gesperrt() is True
+    assert welt.proz == [] and um._aktiv(um._baum(welt.xml)) is False
+
+
+def test_keine_aufgabe_ersteinrichtung(klon):
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    assert welt.ereignisse == ["create", "enable", "run"]
+    assert not sicherung().exists() and (sicherung().parent / um.VERMERK_NAME).exists()
+    nachzug, anmelden = um._aktionen(um._baum(welt.xml))
+    assert nachzug[1] == r"-B scripts\herzschlag_nachzug.py" and "--worktrees-wurzel" not in anmelden[1]
+    assert re.search(r'--orca-bin "X:\\erfunden\\lokal.*orca\.exe"', anmelden[1])
+    seit = ablage_zustand.lies(dauer.MERKZETTEL_NAME)["since"]
+    assert datetime.datetime.fromisoformat(seit) == BASIS - datetime.timedelta(seconds=120)
+    # Nach dem Rueckweg darf derselbe Befehl erneut einrichten.
+    assert lauf(welt, "--zurueck") == 0
+    assert lauf(welt) == 0
+    assert dauer.ist_gesperrt() is False
+
+
+def test_gesperrter_rechner_wird_nicht_freigegeben(klon):
+    welt = alter_rechner(klon)
+    assert dauer.sperre_setzen(True)
+    assert lauf(welt) == 1
+    assert welt.ereignisse == [] and dauer.ist_gesperrt() is True
+
+
+def test_fremde_prozesse_bleiben(klon):
+    welt = alter_rechner(klon)
+    for text in (r'python.exe -c "herzschlag_dauer.py schleife"',
+                 r"python.exe -m pytest tests\test_herzschlag_dauer.py",
+                 r"python.exe scripts\herzschlag_dauer.py sperre zeigen",
+                 r"notepad.exe herzschlag_runner.py"):
+        welt.neu(text)
+    fremd = welt.proz[2:]
+    welt.beim_start = welt.normaler_start
+    assert lauf(welt) == 0
+    assert all(p in welt.proz for p in fremd)
+    assert beendet(welt) == ["beenden schleife", "beenden lauf"]
+
+
+def test_neu_vergebene_pid_wird_nicht_beendet(klon):
+    welt = alter_rechner(klon)
+    ziele = []
+    welt.beenden = lambda pid, start: ziele.append((pid, start))
+    erste = list(welt.proz)
+    antworten = [erste, [(p[0], p[1] + 1, "python.exe anderes.py") for p in erste]]
+    welt.prozesse = lambda: (antworten.pop(0) if antworten else antworten_leer(), [])
+
+    def antworten_leer():
+        return []
+
+    um.Umstellung(welt, klon).prozesse_beenden()
+    assert ziele == []
