@@ -6,6 +6,7 @@ Alle Subprozesse haben Test-Schutz (60 s) und keine Terminal-Eingabe.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -303,6 +304,80 @@ def test_vorgemerkt_und_zurueckgesetzt_laesst_sich_packen(welt, crlf):
     assert (t / 'offen.txt').read_bytes() == zurueck
 
 
+@pytest.mark.parametrize('stelle', ['packen', 'worker'])
+def test_aenderung_in_derselben_sekunde_reist_mit(welt, monkeypatch, stelle):
+    t = welt['ticket']
+    sekunde = 1_700_000_000  # Fest, ganzzahlig; keine Wartezeit/Uhr-Abhaengigkeit.
+    hin, zurueck = b'offen!\n', b'gebaut\n'
+
+    def stempeln(p):
+        os.utime(p, (sekunde, sekunde))
+        assert p.stat().st_mtime_ns == sekunde * 1_000_000_000
+
+    def stat_regeln(wo):
+        # Die Falle unabhaengig von ctime und Subsekunden sichtbar machen.
+        git(wo, 'config', 'core.trustctime', 'false')
+        git(wo, 'config', 'core.checkstat', 'minimal')
+
+    stat_regeln(t)
+    datei, index = t / 'offen.txt', t / '.git/index'
+    if stelle == 'packen':
+        stempeln(datei)
+        git(t, 'add', 'offen.txt')
+        stempeln(index)
+    schreiben(datei, hin)
+    stempeln(datei)
+    index_vorher = index.read_bytes(), index.stat().st_mtime_ns
+    _, a = auftrag(welt, {'offen.txt': zurueck.decode()})
+    assert w.lesen(t, a['eingabe'], 'offen.txt') == hin
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == index_vorher
+
+    echt_git, echt_baum, echt_run = w.git, w.index_baum, subprocess.run
+    gesehen = []
+
+    def git_naht(wo, *args, **kwargs):
+        out = echt_git(wo, *args, **kwargs)
+        if args[:3] == ('reset', '-q', '--mixed'):
+            # Worker-Checkout: Index kennt HEAD, Platte die offene Eingabe.
+            # Gleiche Statdaten wie vor der Aenderung, aber andere Roh-Bytes.
+            stat_regeln(wo)
+            p = Path(wo) / 'offen.txt'
+            assert p.read_bytes() == hin
+            schreiben(p, b'vorher\n')
+            stempeln(p)
+            echt_git(wo, 'add', 'offen.txt')
+            stempeln(Path(wo) / '.git/index')
+            schreiben(p, hin)
+            stempeln(p)
+        return out
+
+    def baum_naht(wo, env, ausgelassen=()):
+        baum = echt_baum(wo, env, ausgelassen)
+        gesehen.append(w.lesen(wo, baum, 'offen.txt'))
+        if len(gesehen) == 1:
+            assert gesehen[-1] == hin, 'Worker-Basis verliert die offene Eingabe'
+            # Derselbe private Index bleibt ueber den Modell-Lauf bestehen.
+            stempeln(Path(env['GIT_INDEX_FILE']))
+        return baum
+
+    def modell_naht(argv, **kwargs):
+        out = echt_run(argv, **kwargs)
+        if argv[0] != 'git':
+            p = Path(kwargs['cwd']) / 'offen.txt'
+            assert p.read_bytes() == zurueck
+            stempeln(p)
+        return out
+
+    monkeypatch.setattr(w, 'git', git_naht)
+    monkeypatch.setattr(w, 'index_baum', baum_naht)
+    monkeypatch.setattr(subprocess, 'run', modell_naht)
+    ergebnis(welt, a, monkeypatch)
+    assert gesehen == [hin, zurueck]
+    assert v.uebernehmen(a)[0] == 0
+    assert datei.read_bytes() == zurueck
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == index_vorher
+
+
 def test_unveraenderte_dateien_werden_nicht_gelesen(welt, monkeypatch):
     t = welt['ticket']
     for nr in range(24):
@@ -360,6 +435,67 @@ def test_packen_laesst_ticket_unberuehrt(welt, monkeypatch):
     env = {'KS_VERTEILER_CONFIG': str(welt['config'])}
     assert v.aktiv(env)
     assert not v.aktiv(dict(env, KS_VERTEILER_WORKER='1'))
+
+
+def test_packen_ignoriert_fremde_git_umgebung(welt, monkeypatch):
+    t = welt['ticket']
+    fremd = welt['tmp'] / 'fremd'
+    fremd.mkdir()
+    git(fremd, 'init', '-q')
+    git(fremd, 'config', 'user.name', 'Test')
+    git(fremd, 'config', 'user.email', 'test@localhost')
+    schreiben(fremd / 'fremd.txt', b'fremde Basis\n')
+    git(fremd, 'add', '.')
+    git(fremd, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Fremde Basis')
+    schreiben(fremd / 'fremd.txt', b'fremde Aenderung\n')
+    schreiben(t / 'offen.txt', b'vorgemerkt\n')
+    git(t, 'add', 'offen.txt')
+    schreiben(t / 'offen.txt', b'offen\r\n')
+    (t / 'weg.txt').unlink()
+    schreiben(t / 'neu.txt', b'neu\n')
+    indexe = [t / '.git/index', fremd / '.git/index']
+    vorher = [p.read_bytes() for p in indexe]
+    head = w.textgit(t, 'rev-parse', 'HEAD')
+    fremd_head = w.textgit(fremd, 'rev-parse', 'HEAD')
+    with monkeypatch.context() as env:
+        env.setenv('GIT_DIR', str(fremd / '.git'))
+        env.setenv('GIT_WORK_TREE', str(fremd))
+        env.setenv('GIT_INDEX_FILE', str(indexe[1]))
+        _, a = auftrag(welt)
+        delta = w.unterschied(t, head, a['eingabe'])
+        assert delta == {'offen.txt', 'weg.txt', 'neu.txt', w.META + '/auftrag.json', *a['texte']}
+        assert w.lesen(t, a['eingabe'], 'offen.txt') == b'offen\r\n'
+        assert w.lesen(t, a['eingabe'], 'neu.txt') == b'neu\n'
+        assert not w.git(t, 'ls-tree', a['eingabe'], '--', 'weg.txt')
+        assert w.lesen(t, a['eingabe'], a['texte'][0]) == (t / a['texte'][0]).read_bytes()
+        assert w.textgit(t, 'rev-parse', 'HEAD') == head
+        assert w.textgit(fremd, 'rev-parse', 'HEAD') == fremd_head
+        assert [p.read_bytes() for p in indexe] == vorher
+    assert (t / 'offen.txt').read_bytes() == b'offen\r\n'
+    assert (t / 'neu.txt').read_bytes() == b'neu\n'
+    assert not (t / 'weg.txt').exists()
+    assert (fremd / 'fremd.txt').read_bytes() == b'fremde Aenderung\n'
+
+
+@pytest.mark.parametrize('gesperrt', [False, True])
+def test_packen_frischt_den_echten_index_nicht_auf(welt, gesperrt):
+    t = welt['ticket']
+    datei = t / 'offen.txt'
+    stat = datei.stat()
+    # Gleiche Bytes, andere Statdaten: diff will sonst den Index auffrischen.
+    os.utime(datei, ns=(stat.st_atime_ns, stat.st_mtime_ns - 10_000_000_000))
+    index = t / '.git/index'
+    sperre = t / '.git/index.lock'
+    vorher = index.read_bytes()
+    if gesperrt:
+        schreiben(sperre, b'fremde Sperre\n')
+    auftrag(welt)
+    assert index.read_bytes() == vorher
+    if gesperrt:
+        assert sperre.read_bytes() == b'fremde Sperre\n'
+    else:
+        assert not sperre.exists()
+    assert datei.read_bytes() == b'vorher\n'
 
 
 def test_programmstarts_ohne_sichtbares_fenster(welt, monkeypatch):
@@ -900,6 +1036,107 @@ def test_vorgabe_fuer_klon_und_arbeitsordner(welt, monkeypatch):
     assert v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)[0] == 0
     assert Path(gesehen[0]['worker_klon']) == v.ROOT
     assert Path(gesehen[0]['arbeitsordner']) == welt['ticket'] / '_runtime/verteiler'
+
+
+@pytest.mark.parametrize(('fall', 'dauerhaft'), [
+    (fall, dauerhaft)
+    for fall in ('status', 'liste', 'exit', 'liste_schreiben')
+    for dauerhaft in (False, True)
+] + [('exit_atomar', False)])
+def test_attrappe_liest_waehrend_der_worker_schreibt(tmp_path, monkeypatch, fall, dauerhaft):
+    """Nachbar: atomare_akten prueft die Ticket-Akte, nicht die Listen-Attrappe.
+
+    OS-Naehte erzwingen Sperren und den Leser zwischen Anlegen und Schreiben
+    der Exit-Datei. Kein echter Prozess und keine Wartezeit auf die Uhr.
+    """
+    monkeypatch.setenv('KS_VERTEILER_LISTE', str(ATTRAPPE))
+    monkeypatch.setenv('KS_VERTEILER_ATTRAPPE_DIR', str(tmp_path / 'liste'))
+    liste = v._liste()
+    monkeypatch.setattr(liste, '_PROZESSE', {})
+    status = tmp_path / 'status.json'
+    daten = {'angaben': {'status_datei': str(status)}, 'worker': '',
+             'zustand': 'offen', 'rechner': None, 'ablehnungen': []}
+
+    class Prozess:
+        def wait(self, **_kwargs):
+            return 0
+
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Prozess())
+    liste._start('testauftrag', daten)
+    ordner = Path(daten['verzeichnis'])
+    beendet = ordner / 'exit.json'
+    akte = tmp_path / 'liste/testauftrag.json'
+    status.write_text(json.dumps({'zustand': 'fertig', 'grund': '',
+                                 'rechner': 'attrappe', 'zuweisung': daten['zuweisung']}),
+                      encoding='utf-8')
+    original_read, original_replace = Path.read_text, os.replace
+    pausen = []
+    monkeypatch.setattr(w.time, 'sleep', pausen.append)
+
+    if fall == 'exit_atomar':
+        original_write = Path.write_text
+        umbenannt = []
+
+        def schreiben_naht(p, text, *args, **kwargs):
+            if p == beendet:
+                # Direkter Write macht die Datei sichtbar, bevor ihr JSON da ist.
+                original_write(p, '', encoding='utf-8')
+                liste.lage('testauftrag')
+            return original_write(p, text, *args, **kwargs)
+
+        def ersetzen_naht(quelle, ziel):
+            if Path(ziel) == beendet:
+                assert Path(quelle).parent == beendet.parent
+                assert not beendet.exists(), 'Exit darf erst vollstaendig sichtbar sein'
+                assert json.loads(original_read(Path(quelle), encoding='utf-8')) == {'code': 0, 'grund': ''}
+                umbenannt.append(1)
+            return original_replace(quelle, ziel)
+
+        monkeypatch.setattr(Path, 'write_text', schreiben_naht)
+        monkeypatch.setattr(os, 'replace', ersetzen_naht)
+        monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: subprocess.CompletedProcess(a[0], 0))
+        wrapper = ordner / 'start.py'
+        monkeypatch.setattr(sys, 'argv', [str(wrapper), 'worker'])
+        exec(compile(wrapper.read_text(encoding='utf-8'), str(wrapper), 'exec'),
+             {'__file__': str(wrapper)})
+        assert umbenannt == [1], 'Wrapper muss exit.json atomar veroeffentlichen'
+        assert liste.lage('testauftrag')['zustand'] == 'fertig'
+        assert pausen == []
+        return
+
+    beendet.write_text(json.dumps({'code': 0, 'grund': ''}), encoding='utf-8')
+    ziel = {'status': status, 'liste': akte, 'exit': beendet, 'liste_schreiben': akte}[fall]
+    versuche = []
+
+    def sperre():
+        versuche.append(1)
+        if dauerhaft or len(versuche) <= 2:
+            raise PermissionError('synthetische Dateisperre')
+
+    def lesen_naht(p, *args, **kwargs):
+        if fall != 'liste_schreiben' and p == ziel:
+            sperre()
+        return original_read(p, *args, **kwargs)
+
+    def ersetzen_naht(quelle, zielpfad):
+        if fall == 'liste_schreiben' and Path(zielpfad) == ziel:
+            sperre()
+        return original_replace(quelle, zielpfad)
+
+    monkeypatch.setattr(Path, 'read_text', lesen_naht)
+    monkeypatch.setattr(os, 'replace', ersetzen_naht)
+    if dauerhaft:
+        with pytest.raises(PermissionError, match='synthetische Dateisperre'):
+            liste.lage('testauftrag')
+        assert len(versuche) == w.DATEI_VERSUCHE
+        assert len(pausen) == w.DATEI_VERSUCHE - 1
+    else:
+        stand = liste.lage('testauftrag')
+        assert stand['zustand'] == 'fertig' and stand['rechner'] == 'attrappe'
+        assert stand['ablehnungen'] == []
+        assert len(versuche) == 3 and len(pausen) == 2
+        assert json.loads(original_read(akte, encoding='utf-8'))['zustand'] == 'fertig'
+    assert not list(akte.parent.glob('.verteiler-*'))
 
 
 def test_vertreten_startet_eigenstaendigen_worker(welt):

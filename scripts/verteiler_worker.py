@@ -7,6 +7,7 @@ Die transportierte Arbeitskopie wird niemals fuer diese Importe benutzt.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -96,6 +97,21 @@ def git(wo, *args, eingabe=None, env=None):
 
 def textgit(wo, *args, **kwargs):
     return git(wo, *args, **kwargs).decode('utf-8').strip()
+
+
+@contextmanager
+def mit_index_kopie(wo, *, kopieren=True):
+    """Privater Index; nur sein Pfad geht in die bereinigte Git-Umgebung.
+
+    Ergebnis-Commits beginnen ohne Kopie und setzen ihren eigenen Basisbaum.
+    """
+    with tempfile.TemporaryDirectory(prefix='ks-index-') as tmp:
+        env = {'GIT_INDEX_FILE': str(Path(tmp) / 'index')}
+        if kopieren:
+            index = Path(textgit(wo, 'rev-parse', '--path-format=absolute', '--git-path', 'index'))
+            # Git erkennt racy Statdaten am Index-Zeitstempel, nicht am Kopierzeitpunkt.
+            shutil.copy2(index, env['GIT_INDEX_FILE'])
+        yield env
 
 
 def summe(daten):
@@ -227,17 +243,17 @@ def commit(wo, daten, eltern, *, basis=None, schnappschuss=False):
     und ignorierte Beigaben werden als eingefrorene Roh-Bytes geschrieben.
     Ergebnis-Commits setzen ausschliesslich ihr Delta auf basis auf.
     """
-    with tempfile.TemporaryDirectory(prefix='ks-index-') as tmp:
-        env = {'GIT_INDEX_FILE': str(Path(tmp) / 'index')}
+    with mit_index_kopie(wo, kopieren=schnappschuss) as env:
+        tmp = Path(env['GIT_INDEX_FILE']).parent
         if schnappschuss:
             repos = git_ordner(wo, ignorierte=False)
             if repos:
                 raise TransportFehler('Eigenes Git-Repo beim Packen: ' + ', '.join(repos))
-            index = Path(textgit(wo, 'rev-parse', '--path-format=absolute', '--git-path', 'index'))
-            shutil.copyfile(index, env['GIT_INDEX_FILE'])
             # Racy Statdaten duerfen CRLF nicht als Inhaltsaenderung behandeln.
             # Git prueft hier mit den echten Checkout-Regeln, aber nur am Kopie-Index.
-            geaendert = set(git(wo, 'diff', '--name-only', '-z', env=env).split(b'\0'))
+            # --no-optional-locks markiert den Leseaufruf; diff bleibt nur durch
+            # GIT_INDEX_FILE sicher, denn es frischt auch mit dieser Option auf.
+            geaendert = set(git(wo, '--no-optional-locks', 'diff', '--name-only', '-z', env=env).split(b'\0'))
             original = {}
             # Ein vorgemerkter Blob ist nicht die Platte. Wo die Platte wieder
             # HEAD gleicht, muss HEAD statt des vorgemerkten Blobs reisen.
@@ -247,7 +263,7 @@ def commit(wo, daten, eltern, *, basis=None, schnappschuss=False):
                     kopf, name = zeile.split(b'\t', 1)
                     modus, _art, blob = kopf.split()
                     head_eintraege[name] = modus + b' ' + blob + b'\t' + name + b'\0'
-            platte_delta = set(git(wo, 'diff', 'HEAD', '--name-only', '-z', env=env).split(b'\0'))
+            platte_delta = set(git(wo, '--no-optional-locks', 'diff', 'HEAD', '--name-only', '-z', env=env).split(b'\0'))
             for zeile in git(wo, 'ls-files', '--stage', '-z', env=env).split(b'\0'):
                 if zeile:
                     kopf, name = zeile.split(b'\t', 1)
@@ -574,7 +590,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Die Kopie ist je Auftrag/Zuweisung eindeutig; der private Index
         # bleibt bei Fehlern mit ihr liegen und wird nur mit ihr aufgeraeumt.
         index_env = {'GIT_INDEX_FILE': str(kopie / '.git/ks-verteiler-index')}
-        shutil.copyfile(kopie / '.git/index', index_env['GIT_INDEX_FILE'])
+        # Auch die Worker-Basis muss gleichsekundige Aenderungen neu lesen.
+        shutil.copy2(kopie / '.git/index', index_env['GIT_INDEX_FILE'])
         _ignorierte_aufnehmen(kopie, index_env)
         vorher = index_baum(kopie, index_env)
         runtime = kopie / '_runtime'

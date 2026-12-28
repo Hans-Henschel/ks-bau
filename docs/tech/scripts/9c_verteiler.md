@@ -6,7 +6,7 @@ Ein Ticket packt seinen offenen Arbeitsstand als Auftrag. Ein eigenes Worker-Pro
 
 `scripts/verteiler.py` stellt `aktiv`, `projekt_ticket`, `packen`, `einreichen`, `lage`, `abbrechen`, `warten`, `uebernehmen` und `vertreten` bereit. `scripts/verteiler_worker.py` ist zugleich der mitreisende, eigenständige Standardbibliothek-Worker und die Quelle der reinen Transport-Bausteine. `cmd_run()` prüft zuerst `aktiv()` und wird bei eingeschaltetem Verteiler zum Vertreter; ausgeschaltet oder auf dem Worker bleibt der örtliche Weg unverändert. `einlass()` gibt auf dem Steuerrechner nur `build` und `gegencheck` ohne Platz frei, nicht Tests oder den örtlichen Adapter. Nomad kommt erst in E2.
 
-Bisherige Bau-Runden stehen vollständig in [Bau-Berichte E1, Ticket #5545](../../vorhaben/bau-system/5366-sys-rechnerfrei-01/BAUBERICHTE_E1_ticket-5545.md) — Verlauf, kein Prüfstoff. Dieses Blatt beschreibt den geltenden Werkzeug-Vertrag.
+Der Verlauf der Bau-Runden steht am Ticket Hans-Henschel/kalter-stern#5545.
 
 ## Aufruf und Einstellungen
 

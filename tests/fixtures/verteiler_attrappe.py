@@ -11,6 +11,9 @@ import subprocess
 import sys
 import uuid
 
+# Der Dateipfad-Lader in scripts.verteiler hat den Repo-Importweg eingerichtet.
+from scripts.verteiler_worker import atomar, lesen_mit_wiederholung
+
 # Prozessgriffe bleiben bis zum wait erhalten; Zustand ueberlebt neue Vertreter.
 _PROZESSE = {}
 
@@ -22,14 +25,12 @@ def _ordner():
 
 
 def _lesen(auftrag):
-    return json.loads((_ordner() / (auftrag + '.json')).read_text(encoding='utf-8'))
+    return json.loads(lesen_mit_wiederholung(_ordner() / (auftrag + '.json')))
 
 
 def _schreiben(auftrag, a):
     pfad = _ordner() / (auftrag + '.json')
-    tmp = pfad.with_suffix('.tmp')
-    tmp.write_text(json.dumps(a), encoding='utf-8')
-    os.replace(tmp, pfad)
+    atomar(pfad, json.dumps(a).encode('utf-8'))
 
 
 def _start(auftrag, a):
@@ -46,19 +47,24 @@ def _start(auftrag, a):
     # Nur das Einsammeln des bereits beendeten Wrappers unten hat Testschutz.
     wrapper = verzeichnis / 'start.py'
     wrapper.write_text(
-        'import json, pathlib, subprocess, sys\n'
+        'import json, os, pathlib, subprocess, sys\n'
         'try:\n'
-        ' r = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL)\n'
+        ' r = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, '
+        '**({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))\n'
         ' ende = {"code": r.returncode, "grund": ""}\n'
         'except OSError as exc:\n'
         ' ende = {"code": 0, "grund": "Worker-Start fehlgeschlagen: " + type(exc).__name__}\n'
-        'pathlib.Path(__file__).with_name("exit.json").write_text(json.dumps(ende))\n',
+        'ziel = pathlib.Path(__file__).with_name("exit.json")\n'
+        'tmp = ziel.with_suffix(".tmp")\n'
+        'tmp.write_text(json.dumps(ende), encoding="utf-8")\n'
+        'os.replace(tmp, ziel)\n',
         encoding='utf-8')
     out = open(verzeichnis / 'prozess.log', 'wb')
     try:
         p = subprocess.Popen([sys.executable, str(wrapper), sys.executable, str(worker), str(eingabe)],
                              env=dict(os.environ, NOMAD_ALLOC_ID=alloc),
-                             stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                             **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     finally:
         out.close()
     _PROZESSE[alloc] = p
@@ -85,7 +91,7 @@ def lage(auftrag):
     beendet = verzeichnis / 'exit.json'
     status = Path(a['angaben']['status_datei'])
     if status.exists():
-        s = json.loads(status.read_text(encoding='utf-8'))
+        s = json.loads(lesen_mit_wiederholung(status))
         # Die vorgegebene Statusdatei wird ueber Wiederzuteilungen geteilt;
         # der letzte Worker darf nicht als Status des neuen Laufs gelten.
         if s['zuweisung'] != a['zuweisung']:
@@ -98,7 +104,7 @@ def lage(auftrag):
         p = _PROZESSE.pop(a['zuweisung'], None)
         if p is not None:
             p.wait(timeout=60)  # Test-Schutz, kein Produkt-Limit.
-        ende = json.loads(beendet.read_text())
+        ende = json.loads(lesen_mit_wiederholung(beendet))
         code = ende['code']
         if ende['grund'] and a['zustand'] != 'abgebrochen':
             a['zustand'] = 'fertig'

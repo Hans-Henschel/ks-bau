@@ -21,10 +21,9 @@ import time
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
-try:
-    from . import verteiler_worker as w
-except ImportError:  # Systemgrenze: direkter Skriptaufruf statt Paketimport.
-    import verteiler_worker as w
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import verteiler_worker as w
 
 ROOT = Path(__file__).resolve().parents[1]
 DATEI_ARGUMENTE = ('--prompt-file', '--papier-datei', '--stand-ordner')
@@ -243,8 +242,10 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     for p in pfade:
         if geheim(str(ticket / p)):
             raise VerteilerFehler('Geheimnis-Dateiname: ' + p, 3)
-    geaendert = set(p.decode('utf-8') for p in w.git(
-        ticket, 'diff', 'HEAD', '--no-renames', '--name-only', '-z').split(b'\0') if p)
+    # diff schreibt trotz --no-optional-locks Statdaten: nur die Kopie auffrischen.
+    with w.mit_index_kopie(ticket) as env:
+        geaendert = set(p.decode('utf-8') for p in w.git(
+            ticket, '--no-optional-locks', 'diff', 'HEAD', '--no-renames', '--name-only', '-z', env=env).split(b'\0') if p)
     geaendert.update(p.decode('utf-8') for p in w.git(
         ticket, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0') if p)
     daten = w.inhalte(ticket, geaendert)
