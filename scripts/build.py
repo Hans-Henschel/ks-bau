@@ -122,6 +122,7 @@ _CLI_ADAPTER = _HERE / "cli_adapter.py"
 # schreibendes Werkzeug ist: laesst sich der Kern nicht laden, blockt cmd_build
 # JEDEN Lauf (fail-closed) statt still ungeschuetzt zu bauen.
 sys.path.insert(0, str(_HERE))
+from lauf_kosten import MODELL_LAUF_GESTARTET  # noqa: E402
 import adapter_puls  # noqa: E402  (Puls-Kern: EINE Warte-/Anzeige-Funktion fuer alle Aufrufer)
 import wurzeln  # noqa: E402  (der EINE Wegwerf-Ort: `_runtime/` am Wurzel-Ordner)
 import cli_adapter  # noqa: E402 -- CLI choices have ONE source, no import back to build.
@@ -506,6 +507,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         # W-TESTGATE-LASTSICHT-1: eigener OS-Start (Adapter-Python); der innere
         # Modell-Start zaehlt cli_adapter selbst — zwei echte Starts, keine Doppelung.
         proc = lastsicht.starte(subprocess.Popen, popen_argv, **kw)
+        sys.stderr.write(MODELL_LAUF_GESTARTET + "\n")
+        sys.stderr.flush()
         halter["proc"] = proc
         if halter["job"] is not None:
             try:
