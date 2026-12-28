@@ -243,6 +243,22 @@ def test_meldungen_sieben_spalten_mit_original(page, zell_tooltips, original_dat
     if zell_tooltips:
         assert verboten(probe(page, alt, neu.replace('title="8"', 'title="9"'), [regel]))
         assert verboten(probe(page, alt, neu.replace('title="Bot"', 'title="Defekt"'), [regel]))
+    # W14 E7: vorhandenen Meldungs-Test um dieselben sieben Zellen vor/nach Beispiel 11 ergänzen.
+    # Kein neuer Testname; voller Originaltext, Inhalte, Zeilen und fremde Tooltip-Änderungen bleiben rot.
+    from bs4 import BeautifulSoup
+    sieben_alt = BeautifulSoup(neu_t, 'html.parser')
+    sieben_alt.table['data-w12-meldungen'] = ''
+    sieben_neu = BeautifulSoup(str(sieben_alt), 'html.parser')
+    for i, zelle in enumerate(sieben_neu.select('td')):
+        zelle['title'] = 'Original: info' if i == 0 else sieben_neu.tr.find_next('tr')['title']
+    a7, n7 = alt.replace(alt_t, str(sieben_alt)), alt.replace(alt_t, str(sieben_neu))
+    tooltip = dict(regel, art='tooltip_praefix', alt='re:[\\s\\S]*', neu='re:Original: [\\s\\S]+')
+    assert not verboten(probe(page, a7, n7, [tooltip]))
+    assert verboten(probe(page, a7, n7.replace('>8</td>', '>9</td>'), [tooltip]))
+    assert verboten(probe(page, a7, n7.replace('nr: 4', 'nr: 5'), [tooltip]))
+    falsch = BeautifulSoup(str(sieben_neu), 'html.parser')
+    falsch.select('td')[1]['title'] += ' fremd'
+    assert verboten(probe(page, a7, alt.replace(alt_t, str(falsch)), [tooltip]))
 
 
 def test_vertauschte_tooltips_je_zelle(page):

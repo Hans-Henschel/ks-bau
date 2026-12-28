@@ -76,6 +76,9 @@
 .dl-volltext-spalten>.dl-titelbereich{grid-column:1/-1;grid-row:3}
 .dl-klartext .dl-kurz{white-space:normal;overflow-wrap:anywhere}
 .dl-klartext .dl-eintrag>summary{grid-template-columns:84px minmax(0,3fr) minmax(0,2fr)}
+/* E11d: optionale Marke in einer eigenen Zeile ab der Textspalte;
+   kein auto-Platz in der Altersspalte, keine wechselnden Spaltenbreiten. */
+.dl-klartext .dl-eintrag>summary>.dl-marke{grid-column:2/-1;justify-self:start;min-width:0;max-width:100%;overflow-wrap:anywhere}
 @media(max-width:1000px){
 /* E4 (a): 64px Alter/Schlüssel aus dem vorhandenen schmalen E2-Raster;
    optionale Spalten entfallen, Text behält den Rest statt 80px zu erben. */
@@ -122,6 +125,32 @@
 .detail-liste.dl-e5 .dl-ticket{grid-column:1;grid-row:2}.detail-liste.dl-e5 .dl-kurz{grid-column:2;grid-row:1 / span 2}
 .detail-liste.dl-e5 .dl-warum,.detail-liste.dl-e5 .dl-halt,.detail-liste.dl-e5 .dl-stellung,.detail-liste.dl-e5 .dl-marke{grid-column:2;grid-row:auto}
 .dk-halt{grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto}}
+/* W14 Punkt 13: nur die älteren vollständigen Dreispalten-Listen.
+   Der Kopf folgt dem bestehenden Zeilenraster (84px Alter, 80px Ticket,
+   3:2 Text/Nebenfeld); unter 1000px gelten dessen 64px/8px bzw. Klartext-84px.
+   128px für die Markenspalte: Platz für „Kurzfassung veraltet“ bei 11px
+   einschließlich Rand/Polster, statt je Eintrag wechselndem auto. Kein
+   Textlimit: die Marke darf umbrechen. Unter 601px bleibt der gewählte
+   gestapelte Entwurf unverändert (bestehende 600px-Umschaltung).
+   E5 teilt seine fünf Spalten ohnehin mit dem Kopf; E6–E9 und optionale
+   E3b-Spalten bleiben von dieser Korrektur ausgenommen.
+   E11c: Auch dl-rk behält durchgängig das eigene Raster aus #5171. */
+@media(min-width:601px){
+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk):not(.dl-klartext):not(.dl-ohne-alter):not(.dl-ohne-neben) .dl-eintrag>summary,
+.dl-spalten:not(.dl-ohne-alter):not(.dl-ohne-neben):has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk):not(.dl-klartext)){grid-template-columns:84px minmax(0,3fr) minmax(0,2fr) 128px}
+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk):not(.dl-ohne-alter):not(.dl-ohne-neben)[data-ansicht=alter] .dl-eintrag>summary,
+.dl-spalten:not(.dl-ohne-alter):not(.dl-ohne-neben):has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk)[data-ansicht=alter]){grid-template-columns:84px 80px minmax(0,3fr) minmax(0,2fr) 128px}
+.dl-spalten:has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk)[data-ansicht=alter])>span:first-child{grid-column:1}
+.dl-spalten:has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk)[data-ansicht=alter])>span:nth-child(2){grid-column:3}
+.dl-spalten:has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk)[data-ansicht=alter])>span:nth-child(3){grid-column:4}
+.detail-liste.dl-e5:not(.dl-ohne-neben)[data-ansicht] .dl-eintrag>summary,
+.dl-spalten:has(+.dl-e5:not(.dl-ohne-neben)){grid-template-columns:84px 80px minmax(0,3fr) minmax(0,2fr) 128px}
+}
+@media(min-width:601px) and (max-width:1000px){
+.dl-spalten:has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk)){gap:8px}
+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk):not(.dl-klartext):not(.dl-ohne-alter):not(.dl-ohne-neben)[data-ansicht=ticket] .dl-eintrag>summary,
+.dl-spalten:not(.dl-ohne-alter):not(.dl-ohne-neben):has(+.detail-liste:not(.dl-e5):not(.dl-e6):not(.dl-e7):not(.dl-rk):not(.dl-klartext)[data-ansicht=ticket]){grid-template-columns:64px minmax(0,3fr) minmax(0,2fr) 128px}
+}
 /* W14 E6: nur opt-in Listen. 150/80 px für lesbare Zeit/Nummer;
    600 px Umbruch wie E5, keine Daten-/Textgrenze. Titel bleibt vollständig. */
 .dl-spalten.dl-e6,.detail-liste.dl-e6 .dl-eintrag>summary{grid-template-columns:150px 80px minmax(0,3fr) minmax(0,2fr);gap:8px 14px}
@@ -131,6 +160,9 @@
 .dl-e6 .dl-titel{grid-column:3;grid-row:1;white-space:normal;overflow-wrap:anywhere;font-weight:600}
 .detail-liste.dl-e6 .dl-kurz,.detail-liste.dl-e6 .dl-marke{grid-column:3;grid-row:auto;white-space:normal;overflow-wrap:anywhere}
 .dl-e6 .dl-marken{grid-column:4;grid-row:1 / span 3;overflow-wrap:anywhere}.dl-wortmarke{display:inline-block}
+/* E13 Runde 2: getrennte Ticket-Marken, auch bei schmalen Detailspalten. */
+#p-ti_zuletzt .dl-marken{min-width:0;white-space:normal}
+#p-ti_zuletzt .dl-wortmarke{max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere}
 .dl-e6-zaehler .dl-titel{grid-column:2}.dl-e6 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 .dk-zahlen.dk-e6{grid-template-columns:repeat(4,minmax(0,1fr))}.dk-e6 .dk-verteilung{grid-column:1/-1}
 /* E6: gleich alte Ideen behalten alle Links; 0.5em ist nur Wortabstand,
@@ -655,6 +687,65 @@ body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .rk-quellp
 body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-werte li{flex-wrap:wrap;white-space:normal;overflow:visible}
 body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-werte li :is(.lw-l,b){flex:1 1 45%;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 @media(max-width:1100px){body #g7>.grid>.ks-widget:has([data-id^="rk_"]){grid-column:span 12!important}}
+/* W14 E7: ausschließlich neue Detailklassen; Raster aus den vier Vertrags-Spalten.
+   700 px = bestehender Detail-Mobilumbruch, Folge: beschriftete Blöcke statt schmaler Spalten. */
+.dl-e7.dl-spalten,.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr);gap:12px;align-items:start}
+.dl-e7-faelle.dl-spalten,.detail-liste.dl-e7-faelle[data-ansicht] .dl-eintrag>summary{grid-template-columns:11rem minmax(8rem,1fr) minmax(0,4fr)}
+.dl-e7-alle.dl-spalten,.detail-liste.dl-e7-alle[data-ansicht] .dl-eintrag>summary{grid-template-columns:minmax(0,3fr) minmax(0,1fr)}
+/* E9: Spalten aus dem Vertrag; Zweck bleibt eine Zeile, Volltext ohne Begrenzung. */
+.dl-e7-ereignis.dl-spalten,.detail-liste.dl-e7-ereignis[data-ansicht] .dl-eintrag>summary{grid-template-columns:10rem minmax(0,1fr) minmax(0,1.3fr) minmax(0,3fr)}
+.dl-e7-zweck.dl-spalten,.detail-liste.dl-e7-zweck[data-ansicht] .dl-eintrag>summary{grid-template-columns:minmax(0,1fr) minmax(0,3fr)}
+.dl-e7-lage.dl-spalten,.detail-liste.dl-e7-lage[data-ansicht] .dl-eintrag>summary{grid-template-columns:minmax(0,3fr) minmax(0,1fr)}
+.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary>.dl-zweck{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* E9: die Marke bleibt vor dem gekürzten Text sichtbar; DOM-Folge für den
+   Vollständigkeitsleser unverändert. Nur der Zwecktext darf Platz abgeben. */
+.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary>.dl-zweck:has(.dl-marke){display:flex;align-items:baseline;gap:6px}
+.dl-zweck:has(.dl-marke)>span:first-child{order:1;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl-zweck>.dl-marke{flex:none;white-space:nowrap}
+.dl-e7 .dl-eintrag>summary>span{min-width:0;white-space:normal;overflow-wrap:anywhere;max-width:none;grid-column:auto;grid-row:auto}
+/* W14 E8: Spalten-Raster der fünf neuen Detail-Listen (Tests und System). */
+.dl-e7-mut.dl-spalten,.detail-liste.dl-e7-mut[data-ansicht] .dl-eintrag>summary{grid-template-columns:11rem minmax(10rem,2fr) minmax(8rem,1fr) 8rem}
+.dl-e7-quar.dl-spalten,.detail-liste.dl-e7-quar[data-ansicht] .dl-eintrag>summary{grid-template-columns:7rem minmax(8rem,1fr) minmax(0,4fr)}
+.dl-e7-ci.dl-spalten,.detail-liste.dl-e7-ci[data-ansicht] .dl-eintrag>summary{grid-template-columns:11rem minmax(7rem,1fr) minmax(0,4fr)}
+.dl-e7-kenn.dl-spalten,.detail-liste.dl-e7-kenn[data-ansicht] .dl-eintrag>summary{grid-template-columns:minmax(0,3fr) minmax(0,1fr)}
+.dl-e7-dienste.dl-spalten,.detail-liste.dl-e7-dienste[data-ansicht] .dl-eintrag>summary{grid-template-columns:12rem minmax(8rem,1.2fr) 7rem minmax(0,3fr)}
+/* W14 E8: langer Titel des letzten CI-Laufs im Detailkopf kompakt und ohne Leerspalte. */
+.dk-e8-ci [data-feld="daten.letzter_aussagekraeftiger"] b{font-size:15px;line-height:1.4;font-weight:600}
+@media(min-width:1001px){.dk-e8-ci [data-feld="daten.letzter_aussagekraeftiger"]{grid-column:span 2}}
+.dl-e7 .dl-ticket{display:block}.dl-e7 .dl-status{border:0;border-radius:0;padding:0}
+.dl-e7 .dl-volltext p,.rm-meldung p,.rm-termin p,.rm-fall{white-space:pre-wrap;overflow-wrap:anywhere}
+/* E7: Wort-Absätze tragen die Zeilenumbrüche der Vorlage; pre-wrap zeigte sie als Leerraum. */
+.dl-e7 .dl-volltext p[title^="Original:"]{white-space:normal}
+/* E7 Alle Routinen: nolese färbt den Eintrag nur gedämpft; der gestrichelte Lücken-Kasten bleibt echten Lücken. */
+.detail-liste.dl-e7 details.dl-eintrag.nolese{display:block;margin:0;padding:0;border:0;border-top:1px solid var(--line-soft);border-radius:0;background:none;font-size:inherit}
+/* E7/E8: Gruppenschlüssel und -titel sind beide der Name; einmal reicht. */
+.detail-liste.dl-e7-faelle .dl-gruppentitel,.detail-liste.dl-e7-mut .dl-gruppentitel{display:none}
+/* E7 Routinen-Tabelle: Meldung, Fälligkeit, Fälle untereinander statt auf zwei Spalten verteilt. */
+.detail-liste.dl-e7-routinen .dl-volltext{display:block}
+/* E7 Routinen-Tabelle: „ja“ bei Eingeschränkt ist eine Warnung; Wortliste der Startseite bleibt unberührt. */
+.detail-liste.dl-e7-routinen .dl-eingeschraenkt .pill.ok{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-bd)}
+/* E7 Routinen-Tabelle: langer Status-Text in der Zeile einzeilig gekürzt; Volltext im Tooltip und aufgeklappt. */
+.detail-liste.dl-e7-routinen .dl-eintrag>summary>.dl-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* E7 Alle Routinen: bei fehlendem Nachholen steht die Verteilung direkt neben der einzelnen Kennzahl-Karte ohne Lücke. */
+@media(min-width:1001px){.dk-zahlen.dk-e7-alle>.dk-verteilung:nth-child(2){grid-column:2/-1}}
+.rm-termin,.rm-hinweis{margin-block:12px;padding:12px;border:1px solid var(--line);border-radius:8px}
+/* E7 Meldungen ohne Fall: dichte Zeilen wie die gemeinsame Liste, alle Meldungen ohne Klick sichtbar. */
+.rm-meldungen{margin-bottom:12px;border-bottom:1px solid var(--line-soft)}
+.rm-meldungen>h2{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.rm-meldung{margin:0;padding:0;border:0;border-top:1px solid var(--line-soft);border-radius:0}
+/* E7 Entwurf: Meldungsvorschau eine Zeile, keine Datenkürzung; Volltext bleibt im nativen Aufklapper. */
+.rm-meldung summary{cursor:pointer;display:grid;grid-template-columns:10px minmax(min-content,9rem) minmax(0,1fr);gap:10px;align-items:center;padding:5px 10px;list-style:none}
+/* E11c Runde 2: bekannte Wörter samt Punkt ungeteilt; nur unbekannte Wörter umbrechen.
+   Die Zustandsspalte wächst mindestens auf Wortbreite, die Vorschau bleibt einzeilig. */
+.rm-meldung .rm-art{min-width:0;overflow-wrap:anywhere;white-space:normal}
+.rm-meldung .rm-art .pill[data-z]{white-space:nowrap;overflow-wrap:normal}
+.rm-meldung .rm-art .pill[data-z]::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:currentColor}
+.rm-meldung summary::-webkit-details-marker{display:none}
+.rm-meldung summary::before{content:'▸';color:var(--muted)}.rm-meldung[open] summary::before{content:'▾'}
+.rm-meldung[open]>summary{background:var(--panel2)}
+.rm-meldung>p{margin:0;padding:8px 14px 10px 24px;border-left:3px solid var(--info);background:#0f151d}
+.rm-kurz{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:700px){.dl-e7.dl-spalten{display:none}.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary{grid-template-columns:minmax(0,1fr);gap:6px}.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary>span{grid-column:auto;grid-row:auto}.detail-liste.dl-e7[data-ansicht] .dl-eintrag>summary>span::before{content:attr(data-spalte) ': ';color:var(--muted)}.rm-meldung summary{grid-template-columns:10px minmax(0,1fr);gap:6px;padding:5px 6px}.rm-meldung .rm-kurz{grid-column:2}}
 
 /* W13 E6: Detailseiten Bereich 7. */
 .rk-seite{white-space:normal;overflow-wrap:anywhere;min-width:0}
@@ -680,7 +771,55 @@ body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-wer
 .dk-rk .dk-halt{grid-column:1/-1;grid-template-columns:subgrid;line-height:1.5}
 .dk-rk .dk-halt>*{min-width:0;overflow-wrap:anywhere;white-space:normal}
 .dk-rk .dk-halt>span:first-child{text-align:right}
+/* W14 E10: eigener Namensraum, keine Startseiten-Regel .balken.
+   Drei Spalten aus dem Seitenvertrag; 12px Spur hält auch bei 400px die Form.
+   Eine Infofarbe aus der vorhandenen Palette, keine Rang-/Warnfärbung.
+   Topgruppen werden im Template laut Vertrag auf zwei Stellen gerundet.
+   Vor E22 abgelegt: der Bereich-1-Prüfer liest ab E22 nur dessen isolierte Regeln. */
+/* E10 Foto/400: lange Original-Fehlerpfade bleiben lesbar statt im Panel-Scroller abgeschnitten.
+   Nur optionsgesteuerte Zähl-Detailseiten; weder Fehlertext noch Startseite werden verändert. */
+.zb-seite>.pb>.ks-fehler{white-space:normal;overflow-wrap:anywhere}
+.zb-block{margin:18px 0;min-width:0}
+.zb-zeile{display:grid;grid-template-columns:minmax(0,2fr) minmax(24px,3fr) minmax(0,1fr);align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line-soft)}
+.zb-wort,.zb-zahl{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.zb-wort .pill{white-space:normal}
+.zb-zahl{text-align:right;font-variant-numeric:tabular-nums}
+.zb-spur{display:block;height:12px;background:var(--line-soft);border-radius:3px;overflow:hidden}
+.zb-fuellung{display:block;height:100%;background:var(--info)}
+.zb-trenn{margin-top:8px;border-top:1px dashed var(--line)}
+@media(max-width:600px){.zb-zeile{grid-template-columns:minmax(0,1.3fr) minmax(24px,1fr) minmax(0,.8fr);gap:8px}}
+/* E10 Foto mo_hinweis/400: feste 200px-Namensspalte verdrängte die Spur bis auf 1px.
+   Nur Detailseite, Schwelle 600px wie die Zählseiten oben; drei flexible Spalten,
+   mindestens 24px Spur wie zb. Keine Werte, Achsen oder Startseiten geändert. */
+@media(max-width:600px){body:has(.detail-kopf) [data-id="mo_hinweis"] .verteilung{grid-template-columns:minmax(0,1.4fr) minmax(24px,1fr) minmax(0,1.2fr)}body:has(.detail-kopf) [data-id="mo_hinweis"] .balken-label,body:has(.detail-kopf) [data-id="mo_hinweis"] .mh-zeile .num{white-space:normal;overflow-wrap:anywhere;min-width:0}}
 
+/* W14 E11: nur die neu gegliederten Fenster; Hook und Bereich 7 bleiben gleich. */
+.mdl-e11,.mdl-e11 *{min-width:0;overflow-wrap:anywhere}
+.mdl-e11 .pill{white-space:normal}
+.mdl-e11 p{margin:6px 0}
+/* E11d: nur Quelltext-Zeilen, keine zusätzlichen Vorlagen-Leerzeilen;
+   Code und Tabellen behalten ihre eigenen whitespace-Regeln darunter. */
+.mdl-e11 .mdl-textblock{white-space:pre-line}
+/* E11d R2: nur der Volltext bewahrt Umbrüche; der Kopf bleibt eine Zeile. */
+.mdl-e11 .mdl-kommentar>summary{display:flex;align-items:baseline;gap:.35em;min-width:0}
+.mdl-e11 .mdl-kommentar>summary>.cd{min-width:0;flex:0 1 auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.mdl-e11 .mdl-kommentar>summary>.mdl-vorschau{min-width:0;flex:1 1 0;white-space:nowrap}
+.mdl-e11 .mdl-kommentar>summary::before{content:'▸';flex:none;color:var(--muted)}.mdl-e11 .mdl-kommentar[open]>summary::before{content:'▾'}
+.mdl-e11 .mdl-liste{padding-left:1.5em;margin:6px 0}
+.mdl-e11 ul.mdl-liste>li{list-style:disc}
+.mdl-e11 ol.mdl-liste>li{list-style:decimal}
+.mdl-e11>a+a{margin-left:8px}
+.mdl-marke{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 6px;margin:2px 3px 2px 0;font-size:12px}
+.mdl-marke::before{content:'● ';color:var(--muted)}
+.mdl-marke[data-farbe="info"]::before{color:var(--info)}
+.mdl-marke[data-farbe="warn"]::before{color:var(--warn)}
+.mdl-e11 pre{white-space:pre;max-width:100%;overflow-x:auto;margin:8px 0;padding:10px;background:var(--bg);border-left:2px solid var(--line)}
+.mdl-e11 h5{font-size:1em;margin:12px 0 6px}
+.mdl-e11 blockquote{margin:8px 0;padding-left:12px;border-left:2px solid var(--line)}
+.mdl-e11 .mdl-tabellenzeile{max-width:100%;overflow-x:auto;white-space:pre;font-family:monospace}
+.mdl-e11 .mdl-original,.mdl-e11 .mdl-kommentar{margin:8px 0}
+.mdl-e11 summary{cursor:pointer}
+.mdl-vorschau{display:inline-block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:bottom}
 /* E22: Bereich 1 nach dem abgenommenen Entwurf; Basis-Balken bleiben gleich. */
 #g1>summary .kz b{color:var(--text)}
 #g1>.grid{align-items:stretch}
@@ -711,3 +850,4 @@ body :is(#g7,#dgrid) :is([data-id="ke_woche"],[data-id="ke_modelle"]) .ks-lf-wer
 #g1 .facts>.b1-kasten{flex:1 1 0;max-width:none}
 #g1 .b1-kasten>span{white-space:normal}
 @media(max-width:1100px){#g1 .ks-paar:has([data-id="wv_tab"]){grid-template-columns:1fr}}
+

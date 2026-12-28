@@ -54,6 +54,16 @@ def nullable(schema):
     return (schema, type(None))
 
 
+# W14 E8: Verlaufszeile des Mutations-Trends — Zeile in `ziele.eintraege` (ohne Ziel)
+# und in der additiven flachen Liste `verlauf` (mit Ziel). Eine Schema-Quelle.
+MUT_ZEILE = {"datum": ISO, "commit": str,
+             "status": ("ok", "kein_bericht", "unlesbar", "budget_gesperrt", "job_ausgefallen"),
+             "mutanten": nullable(int), "getoetet": nullable(int), "ueberlebt": nullable(int),
+             "zeitueberschreitung": nullable(int), "fehler": nullable(int), "quote_text": str,
+             "delta_text": str, "dauer_s": nullable(ZAHL)}
+MUT_ZEILE_MIT_ZIEL = dict(MUT_ZEILE, ziel=str)
+
+
 # E19b §11.13.4: additive Pflichtfelder; alte Hüllen fallen genau einen Takt aus.
 MH_MODELL = {"modell": str, "kurz": str, "k": int, "n": int}
 MH_SEITE = {**MH_MODELL, "prozent": ZAHL, "treffer": str}
@@ -249,11 +259,7 @@ SCHEMATA = {
                 "unzugestellt": int, "fehler": int, "sonstige": int}), "verspaetet_24h": nullable(int)}},
     "mutation_trend": {"artefakt": {"lauf": int, "id": int, "erstellt": ISO, "laeuft_ab": nullable(ISO)},
         "zeilen_gesamt": int, "juengste_zeile": nullable(ISO), "ziele": [{"ziel": str, "im_fenster": int,
-        "aelter": int, "eintraege": [{"datum": ISO, "commit": str,
-            "status": ("ok", "kein_bericht", "unlesbar", "budget_gesperrt", "job_ausgefallen"),
-            "mutanten": nullable(int), "getoetet": nullable(int), "ueberlebt": nullable(int),
-            "zeitueberschreitung": nullable(int), "fehler": nullable(int), "quote_text": str,
-            "delta_text": str, "dauer_s": nullable(ZAHL)}]}]},
+        "aelter": int, "eintraege": [MUT_ZEILE]}]},
     # W9 G: zahlen/kacheln sind optional (ohne Zugang kein Netz/kein Block),
     # bei Vorhandensein in schema_pruefen strikt als Daten ODER Fehler geprueft.
     "langfuse": {"angeschlossen": bool, "hinweis": str, "datenstand": nullable(ISO),
@@ -358,6 +364,25 @@ def schema_pruefen(quelle, daten):
                 raise ValueError('realkosten.' + name + ': unlesbar braucht Hinweis ohne Zahl')
         if not daten['preisliste']['lesbar'] and (daten['verhaeltnisse'] or daten['annahme'] is not None):
             raise ValueError('realkosten: ohne Preisliste kein Verhaeltnis')
+    if quelle == 'graph':
+        # W14 E8: feste Lauf-Kennung additiv; alte Hüllen ohne `lauf_id` bleiben gültig.
+        for i, lauf in enumerate(daten['laeufe']):
+            if 'lauf_id' in lauf:
+                pruefe(lauf['lauf_id'], str, f'graph.laeufe.{i}.lauf_id')
+    if quelle == 'mutation_trend':
+        # W14 E8: flache Verlaufsliste und Gruppen additiv; alte Hüllen bleiben gültig.
+        if 'verlauf' in daten:
+            pruefe(daten['verlauf'], [MUT_ZEILE_MIT_ZIEL], 'mutation_trend.verlauf')
+        if 'gruppen' in daten:
+            pruefe(daten['gruppen'], {'verlauf': [{'nr': str, 'titel': str, 'anzahl': int,
+                                                   'pos': int, 'eintraege': [int]}]}, 'mutation_trend.gruppen')
+    if quelle == 'routinen':
+        # W14 E7: additive Felder; alte Hüllen bleiben gültig, neue Werte strikt.
+        if 'faelle_gleich' in daten:
+            pruefe(daten['faelle_gleich'], nullable(bool), 'routinen.faelle_gleich')
+        if 'gruppen' in daten:
+            pruefe(daten['gruppen'], {'faelle': [{'nr': str, 'titel': str, 'anzahl': int,
+                                                 'pos': int, 'eintraege': [int]}]}, 'routinen.gruppen')
     if quelle == 'limits':
         zahlen = ('tatsache', 'nicht_zugeordnet', 'entfernte_konten')
         if daten['lesbar']:

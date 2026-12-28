@@ -23,11 +23,12 @@ if str(SCRIPTS) not in sys.path:
 from start_hilfe import verborgen_kwargs
 import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "verschoben, unveraendert")
 
-# 300 seconds per test command: same value as the measured N.2/N.4 runs in
-# Beleg sys-test-reno-01, vergleich_rotgruen_praxislauf_2026-12-01.
-# Longest measured command: 39.6 s. Exceeding this reprocheck boundary yields
-# ERROR/exit 3, not green. No outer stopwatch cuts off live worktree setup.
-REPRO_TIMEOUT_S = 300
+# 1800 seconds per test command. Longest measured command: 304.13 s, "51 passed"
+# (2026-12-25, graph run 20261225T011105-c3084ee3, Akte 203-t5201),
+# cut off by the former 300 s. About six times that, because duration varies with
+# machine load. Exceeding this reprocheck boundary still yields ERROR/exit 3,
+# never green. No outer stopwatch cuts off live worktree setup.
+REPRO_TIMEOUT_S = 1800
 # 6000 characters per reprocheck test command (--cmd): cmd.exe rejects a whole command line
 # above 8191 characters ("Die Befehlszeile ist zu lang."); reprocheck wraps --cmd in an outer
 # line (npx, flags, repo path, escaped quotes), so ~2200 characters stay as margin.
