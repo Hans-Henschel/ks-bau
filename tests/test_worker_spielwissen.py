@@ -16,6 +16,7 @@ from packaging.version import Version
 from worker_ablage import eingeschraenkt_pruefen
 from worker_start import (
     _fall_schluessel,
+    erwaehnungen_entschaerfen,
     klartext_bericht,
     neue_faelle,
     pruefe_ergebnis,
@@ -1187,6 +1188,19 @@ def test_abweichend_geschriebener_block_faellt_auf(welt, capsys):
         err = capsys.readouterr().err
         assert p.name in err and 'Zeile ' + str(line) in err
         assert str(p.parent) not in err
+
+
+def test_fall_kennung_uebersteht_den_starter_unveraendert(welt):
+    lauf, v, *_ = welt
+    alt = "2.61.0 (@rive-app/canvas)"
+    v["SW-T07-28"] = "2.62.0"
+    d = lauf([eintrag("SW-T07-28", alt)])
+    meldung, = d["melden"]
+    kennung = meldung["kennung"]
+    assert erwaehnungen_entschaerfen(kennung) == kennung
+    assert kennung == "SW-T07-28: 2.61.0 → 2.62.0"
+    assert meldung["alt"] == alt
+    assert alt in d["klartext"]
 
 
 def test_zwei_laeufe_kennung(welt):
