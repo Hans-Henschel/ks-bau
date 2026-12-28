@@ -19,7 +19,8 @@ Ausdruck ruft `flags_verborgen`/`verborgen_kwargs` aus scripts/start_hilfe.py au
 (`subprocess.run` als Argument) werden immer gemeldet; Abhilfe nur die Ausnahme.
 
 Ausnahme: Zeile `Fenster-sichtbar: <pfad> · <grund>` in einer Commit-Nachricht des Bereichs (gilt je Datei).
-Fehler beim Lesen von git, nicht lesbare oder nicht parsebare Dateien -> rot (fail-closed).
+Nicht pruefbar (git-, UTF-8-, Parse- oder Import-Fehler): Exit 3 mit Warnung am Aufrufer.
+Echte Funde bleiben Exit 1 und haben Vorrang vor Ausfaellen.
 
 Benannte Grenzen: Ein Parameter-Aufruf ohne Programm-Form (`def start(factory, cmd): return factory(cmd)`) ist
 statisch nicht von einem Callback zu unterscheiden und wird nicht gemeldet (Router-Entscheid); stattdessen
@@ -45,9 +46,15 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-import verschiebung_erkennen as ve
-from start_hilfe import verborgen_kwargs
-from testgate_klassen import PROZESS_AUFRUFE
+try:
+    import verschiebung_erkennen as ve
+    from start_hilfe import verborgen_kwargs
+    from testgate_klassen import PROZESS_AUFRUFE
+except ImportError as exc:
+    if __name__ != "__main__":
+        raise
+    print("Fenster-Pruefung nicht pruefbar: Import-Fehler: " + ascii(str(exc)), file=sys.stderr)
+    sys.exit(3)
 
 # Wert-Tabelle fuer `creationflags`. Quelle: Python-Doku `subprocess` (Windows Constants) und Microsoft
 # "Process Creation Flags"; Konsequenz: ein unbekannter Name ist nicht auswertbar und wird gemeldet.
@@ -1037,43 +1044,50 @@ class _Umzug:
 def pruefe(bereich):
     """Returns (rc, ausgabezeilen)."""
     aus = []
-    verstoesse, genutzt = [], []
+    verstoesse, genutzt, ausfaelle = [], [], []
     uebergangen = 0
     try:
         ausnahmen = lies_ausnahmen(bereich)
         # Ohne `reset --soft <Basis>` ist der Index leer und die Pruefung laese nichts: nicht gruen melden.
         if not _git("diff", "--cached", "--name-only") and _git("--no-optional-locks", "diff", "--name-only", bereich):
             basis = bereich.split("..")[0]
-            return 1, [_ascii(f"ROT (nicht pruefbar): nichts vorgemerkt, der Bereich {bereich} hat aber "
+            return 3, [_ascii(f"NICHT PRUEFBAR: nichts vorgemerkt, der Bereich {bereich} hat aber "
                               f"Aenderungen. Abhilfe: `git reset --soft {basis}`.")]
         eintraege = lies_dateien()
         umzug = _Umzug(eintraege)
         for status, alt, neu in eintraege:
             if not im_umfang(neu):
                 continue
-            binaer, zeilen = lies_hunks(alt, neu)
-            if binaer:
-                aus.append(f"uebergangen (Binaerdatei): {neu}")
-                continue
-            if not zeilen:
-                continue                     # reine Umbenennung, Moduswechsel: nichts Neues
             try:
+                binaer, zeilen = lies_hunks(alt, neu)
+                if binaer:
+                    aus.append(f"uebergangen (Binaerdatei): {neu}")
+                    continue
+                if not zeilen:
+                    continue                 # reine Umbenennung, Moduswechsel: nichts Neues
                 quelle = _git("show", f":{neu}").decode("utf-8-sig")
                 analyse = Analyse(quelle)
                 funde = analyse.funde(set(zeilen))
                 if funde:
                     # E25.5: nur echt umgezogene, unveraenderte Funktionen mit gleicher Bindung fallen heraus.
-                    uebrig = set(zeilen) - umzug.zeilen(neu, analyse)
+                    try:
+                        uebrig = set(zeilen) - umzug.zeilen(neu, analyse)
+                    except (GitFehler, OSError) as exc:
+                        # Ohne Umzugsnachweis bleiben die bereits erkannten Starts Funde.
+                        ausfaelle.append(f"{neu}: Umzugsvergleich nicht pruefbar: {exc}")
+                        uebrig = set(zeilen)
                     if uebrig != set(zeilen):
                         rest = analyse.funde(uebrig)
                         uebergangen += len(funde) - len(rest)
                         funde = rest
             except UnicodeDecodeError as e:
-                verstoesse.append((neu, Fund(1, "-", f"Datei nicht als UTF-8 lesbar ({e.reason})")))
+                ausfaelle.append(f"{neu}: Datei nicht als UTF-8 lesbar ({e.reason})")
                 continue                     # Lese-/Parse-Fehler: nie per Ausnahme unterdrueckbar
             except (SyntaxError, ValueError, RecursionError) as e:
-                verstoesse.append((neu, Fund(getattr(e, "lineno", None) or 1, "-",
-                                             f"Datei nicht parsebar (fail-closed): {e}")))
+                ausfaelle.append(f"{neu}:{getattr(e, 'lineno', None) or 1}: Datei nicht parsebar: {e}")
+                continue
+            except (GitFehler, OSError) as e:
+                ausfaelle.append(f"{neu}: git nicht lesbar: {e}")
                 continue
             if not funde:
                 continue
@@ -1082,7 +1096,8 @@ def pruefe(bereich):
             else:
                 verstoesse.extend((neu, f) for f in funde)
     except (GitFehler, OSError, IndexError) as e:
-        return 1, [f"ROT (fail-closed): git nicht lesbar: {_ascii(str(e))}"]
+        ausfaelle.append(f"git nicht lesbar: {e}")
+    aus.extend(_ascii(f"NICHT PRUEFBAR: {e}") for e in ausfaelle)
     for pfad, grund, n in genutzt:
         aus.append(_ascii(f"Ausnahme genutzt: {pfad} ({n} Stelle(n)) - {grund}"))
     if uebergangen:
@@ -1094,6 +1109,8 @@ def pruefe(bereich):
                    "(oder creationflags=subprocess.CREATE_NO_WINDOW). Gewollt sichtbar? Dann eine Commit-Nachricht "
                    "des Pull-Requests mit der Zeile `Fenster-sichtbar: <pfad> <Mittelpunkt U+00B7> <Grund>` versehen.")
         return 1, aus
+    if ausfaelle:
+        return 3, aus
     aus.append(f"Fenster-Pruefung gruen ({len(genutzt)} Ausnahme(n) genutzt).")
     return 0, aus
 
