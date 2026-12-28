@@ -175,7 +175,10 @@ def _oc_lauf(tmp_path, text):
         "sys.stdin.read()\n"
         "text = " + json.dumps(text) + "\n"
         "sys.stdout.write(json.dumps({'type': 'text', 'sessionID': 'ses_a6',"
-        " 'part': {'type': 'text', 'text': text}}) + '\\n')\n",
+        " 'part': {'type': 'text', 'text': text}}) + '\\n')\n"
+        # Complete native OpenCode replay; all assertions remain unchanged.
+        "sys.stdout.write(json.dumps({'type': 'step_finish', 'sessionID': 'ses_a6',"
+        " 'part': {'reason': 'stop'}}) + '\\n')\n",
         encoding="utf-8")
     env = _umgebung(tmp_path)
     env["KS_FAKE_CLI"] = str(attrappe)

@@ -4,10 +4,10 @@
 Schwester von `fake_cli_ruhig.py` (der nackte Punkte schreibt), aber fuer die
 opencode-Auswerter-Achse seit SYS-HERKUNFT-01: statt der roh-Bytes, die der
 strukturierte Parser als `KIND_UNKNOWN` fail-closed verwirft, gibt diese
-Attrappe einen GUELTIGEN strukturierten opencode-Erfolgs-Strom aus — genau EINE
-getypte `type:"text"`-JSONL-Zeile, die `_opencode_ereignis_aus_zeile`
-(cli_adapter.py:1292) als `KIND_MODEL_TEXT` / `SOURCE_MODEL` wertet und in
-`raw_output` legt (cli_adapter.py:1632). Damit ist stdout nicht leer, der
+Attrappe einen GUELTIGEN strukturierten opencode-Erfolgs-Strom aus — eine
+getypte `type:"text"`-JSONL-Zeile mit nativem `step_finish(stop)` danach.
+`_opencode_ereignis_aus_zeile` wertet die Textzeile als
+`KIND_MODEL_TEXT` / `SOURCE_MODEL` und legt sie in `raw_output`. Damit ist stdout nicht leer, der
 `lauf_unauswertbar`-Merker wird NICHT gesetzt, und der Lauf erreicht regulaer
 `EX_OK` mit `run_status == "ok"`.
 
@@ -42,6 +42,10 @@ def main():
 
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stdout.write(json.dumps(TEXT_EREIGNIS) + "\n")
+    # W-MW-9: a successful reply needs its native completion, not just text.
+    sys.stdout.write(json.dumps({"type": "step_finish",
+                                "sessionID": TEXT_EREIGNIS["sessionID"],
+                                "part": {"reason": "stop"}}) + "\n")
     sys.stdout.flush()
     return 0
 

@@ -85,6 +85,7 @@ from clean_child_env import clean_child_env, echtes_home  # noqa: E402
 import lastsicht  # noqa: E402  (W-TESTGATE-LASTSICHT-1: Prozessstart-Zaehlstelle, gleicher Ordner)
 from start_hilfe import verborgen_kwargs  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
+from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -2678,7 +2679,267 @@ def _kill_tree(proc):
 _OPENCODE_OTEL_PLUGIN_AUS = "[opencode-plugin-otel] telemetry disabled"
 
 
-def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+def _ueberlang_kopf_fakten(zeile, fakten):
+    """Conservative top-level prefix only; never search nested or cut strings.
+
+    No JSON decode: once a field cannot be read in full, later fields are
+    unknown. This is diagnostic evidence, not a second event parser.
+    """
+    fakten.typ = fakten.subtyp = None
+    anfang = re.match(r'^\s*\{', zeile)
+    if anfang is None:
+        return
+    pos = anfang.end()
+    while True:
+        feld = re.compile(r'\s*"([^"\\]*)"\s*:\s*"([^"\\]*)"\s*([,}])').match(zeile, pos)
+        if feld is None:
+            return
+        key, wert, trenner = feld.groups()
+        if key == "type":
+            fakten.typ = wert
+        elif key == "subtype":
+            fakten.subtyp = wert
+        if trenner == "}" or (fakten.typ is not None and fakten.subtyp is not None):
+            return
+        pos = feld.end()
+
+
+class _LaufFakten:
+    """Safe receipts collected during the single native JSON decode (W-MW-9)."""
+    def __init__(self, programm):
+        self.programm = programm
+        self.aufrufe = {}
+        self.aufruf_folge = []
+        self.dateien = {}
+        self.grund = None
+        self.abschluss = False
+        self.zeilennr = self.ende_zeile = self.zusatz_zeile = self.zusaetze = 0
+        self.sitzung = None
+        self.zusatz_sitzungen = set()
+        self.kandidat = self.gestartet = False
+        self.teiltext = []
+        self.stderr = []
+        self.typ = None
+        self.subtyp = None
+        self.zeilen_sitzung = None
+        self.fall_art = "json_unlesbar"
+        self.zusatz_beleg = None
+        self.werkzeug_fakten_luecke = None
+
+    def beginn(self, ident, name, eingabe, quittung=False, hauptauftrag=True):
+        if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
+            return
+        pfade = []
+        # Only explicit native path fields; never shell commands, contents or outputs.
+        if isinstance(eingabe, dict):
+            for key in ("file_path", "path", "filePath", "notebook_path"):
+                pfad = eingabe.get(key)
+                if isinstance(pfad, str) and pfad and pfad not in pfade:
+                    pfade.append(pfad)
+        bisher = self.aufrufe.get(ident)
+        if bisher is not None and bisher["name"] == name:
+            if bisher["status"] == "offen":
+                for pfad in pfade:
+                    if pfad not in bisher["pfade"]:
+                        bisher["pfade"].append(pfad)
+                return
+            if quittung and bisher["pfade"] == pfade:
+                # OpenCode repeats its combined completion event; not a new start.
+                return
+        if hauptauftrag:
+            self.abschluss = False
+        aufruf = {"id": ident, "name": name, "status": "offen", "pfade": pfade}
+        self.aufrufe[ident] = aufruf  # Receipts always address the latest start.
+        self.aufruf_folge.append(aufruf)
+
+    def quittung(self, ident, status):
+        if not isinstance(ident, str) or ident not in self.aufrufe:
+            # Runde 4: a receipt alone proves neither a call nor its paths.
+            return
+        aufruf = self.aufrufe[ident]
+        aufruf["status"] = status
+        if status == "ok" and aufruf["name"].lower() in SCHREIB_TOOLS | {"multiedit", "notebookedit"}:
+            if not aufruf["pfade"] and self.werkzeug_fakten_luecke != "zeile_zu_lang":
+                self.werkzeug_fakten_luecke = "schreibwerkzeug_ohne_pfad"
+            for pfad in aufruf["pfade"]:
+                if pfad not in self.dateien:
+                    self.dateien[pfad] = {"pfad": pfad, "quelle": ident,
+                                          "beleg": "werkzeug_abschluss"}
+
+    def ende(self, grund, abschluss):
+        if not isinstance(grund, str) or not grund:
+            grund = None  # Runde 8: invalid/empty native reasons are absent, not an absent end.
+        if grund not in (None, "tool_use", "tool-calls", "toolUse"):
+            self.grund = grund
+        self.abschluss = abschluss
+        if abschluss:
+            self.ende_zeile = self.zeilennr
+
+    def zeile(self, sid, typ):
+        self.typ = typ
+        self.fall_art = "type_unbekannt"
+        self.zeilennr += 1
+        self.kandidat = False
+        # Only recognized events establish the session, never an unknown extra.
+        self.zeilen_sitzung = sid
+
+    def unbekannt(self, obj):
+        # Structural, never a list of unknown event type names.
+        verboten = {"error", "errors", "iserror", "command", "state",
+                    "status", "subtype", "stopreason", "reason", "finishreason",
+                    "terminalreason", "aborted", "result", "text", "content",
+                    "message", "messages", "part", "delta", "input", "output",
+                    "args", "arguments", "success", "code", "exit", "data",
+                    "level", "severity"}
+        verwandte = ("tool", "response", "answer", "text", "message", "content", "chunk",
+                     "delta", "output", "body", "summary", "verdict")
+        fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota",
+                       "timeout", "timedout", "exception", "kill", "interrupt", "terminat",
+                       "overload", "crash", "panic", "reject", "block", "truncat",
+                       "stopped", "overflow", "exhaust")
+
+        def fehlername(name):
+            normalisiert = name.lower().replace("_", "").replace("-", "").replace(" ", "")
+            return any(teil in normalisiert for teil in fehlerteile)
+
+        def unkritisch(wert):
+            if isinstance(wert, dict):
+                namen = (k.lower().replace("_", "").replace("-", "") for k in wert)
+                return (not any(k in verboten or k.startswith(("severity", "level", "data"))
+                                or any(teil in k for teil in verwandte)
+                                or k.endswith(("code", "status")) or k.startswith("exit")
+                                or fehlername(k) for k in namen)
+                        and all(unkritisch(v) for v in wert.values()))
+            if isinstance(wert, list):
+                return all(unkritisch(v) for v in wert)
+            if isinstance(wert, str):
+                return not fehlername(wert)
+            return wert is not False
+        typ = obj.get("type")
+        self.kandidat = (isinstance(typ, str) and bool(typ.strip())
+                         and not fehlername(typ)
+                         and not any(teil in typ.lower().replace("_", "").replace("-", "")
+                                     for teil in verwandte)
+                         and unkritisch(obj))
+        if self.kandidat:
+            self.zusaetze += 1
+            self.zusatz_zeile = self.zeilennr
+            for key in ("session_id", "sessionID"):
+                sid = obj.get(key)
+                if sid is not None:
+                    if not isinstance(sid, str) or not sid:
+                        self.kandidat = False
+                    else:
+                        self.zusatz_sitzungen.add(sid)
+
+    def fehlergrund(self, returncode, text):
+        # Runde 4: established unknown-event failures precede new end checks.
+        offen = any(a["status"] == "offen" for a in self.aufruf_folge)
+        if self.zusaetze and (
+                returncode != 0 or not text.strip() or offen or not self.abschluss
+                or self.ende_zeile <= self.zusatz_zeile
+                or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
+            return self.programm + "_unbekanntes_ereignis"
+        if not text.strip():
+            return None  # New end-reason errors require text at every inner exit.
+        if self.programm != "pi":
+            if (self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn")
+                    or (self.programm == "opencode" and self.grund in ("error", "interrupted"))):
+                return "antwort_abgeschnitten"
+            if self.grund in ("refusal", "content-filter", "content_filter"):
+                return "antwort_verweigert"
+            gut = ("end_turn", "stop_sequence") if self.programm == "claude" else ("stop", "other", "unknown")
+            if self.grund is not None and self.grund not in gut:
+                return self.programm + "_endegrund_unbekannt"
+        elif self.grund is not None and self.grund not in PI_STOP_GRUENDE:
+            return "pi_endegrund_unbekannt"
+        # Empty runs retain empty; open tools alone are facts, not damage.
+        if not self.abschluss and returncode == 0 and text.strip():
+            return self.programm + "_strom_unvollstaendig"
+        return None
+
+    def meta(self):
+        meta = {"werkzeug_aufrufe": list(self.aufruf_folge),
+                "geaenderte_dateien": list(self.dateien.values()),
+                "ende": {"programm": self.programm, "grund": self.grund}}
+        if self.werkzeug_fakten_luecke:
+            meta["werkzeug_fakten_luecke"] = self.werkzeug_fakten_luecke
+        return meta
+
+
+def _opencode_fakten(obj, fakten):
+    """Translate native fields without decoding the line again."""
+    typ = obj.get("type")
+    part = obj.get("part")
+    if not isinstance(part, dict):
+        part = {}
+    fakten.zeile(obj.get("sessionID") or part.get("sessionID"), typ)
+    if typ == "tool_use":
+        state = part.get("state")
+        if not isinstance(state, dict):
+            return
+        ident = part.get("id") or part.get("callID")  # native older OpenCode shape
+        if not ident:
+            return  # no ID: no attributable tool facts, unchanged native verdict
+        status = state.get("status")
+        fakten.beginn(ident, part.get("tool"), state.get("input"),
+                      quittung=status in ("completed", "error"))
+        if status in ("completed", "error"):
+            fakten.quittung(ident, "ok" if status == "completed" else "fehler")
+    elif typ == "step_finish":
+        grund = part.get("reason")
+        fakten.ende(grund, grund != "tool-calls")
+    elif typ == "step_start":
+        fakten.grund = None
+        fakten.abschluss = False
+
+
+def _claude_fakten(obj, fakten):
+    typ = obj.get("type")
+    fakten.zeile(obj.get("session_id"), typ)
+    msg = obj.get("message")
+    if not isinstance(msg, dict):
+        msg = {}
+    inhalt = msg.get("content")
+    if isinstance(inhalt, list):
+        for block in inhalt:
+            if not isinstance(block, dict):
+                continue
+            if typ == "assistant" and block.get("type") == "tool_use":
+                fakten.beginn(block.get("id"), block.get("name"), block.get("input"),
+                              hauptauftrag=obj.get("parent_tool_use_id") is None)
+            elif typ == "user" and block.get("type") == "tool_result":
+                fakten.quittung(block.get("tool_use_id"),
+                                "fehler" if block.get("is_error") is True else "ok")
+    if obj.get("parent_tool_use_id") is not None:
+        return  # A child response/result never determines the main task's end.
+    if typ == "assistant":
+        fakten.grund = None  # Only the latest main response can supply a reason.
+        fakten.ende(msg.get("stop_reason"), False)
+    elif typ == "result":
+        fakten.ende(obj.get("stop_reason"), obj.get("is_error") is not True)
+
+
+def _pi_fakten(obj, fakten):
+    typ = obj.get("type")
+    fakten.zeile(obj.get("id") if typ == "session" else obj.get("session_id"), typ)
+    if typ == "tool_execution_start":
+        fakten.beginn(obj.get("toolCallId"), obj.get("toolName"), obj.get("args"))
+    elif typ == "tool_execution_end":
+        fakten.quittung(obj.get("toolCallId"),
+                        "fehler" if obj.get("isError") is True else "ok")
+    elif typ == "message_end":
+        msg = obj.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            fakten.grund = None  # The latest response supersedes any recovered error.
+            fakten.ende(msg.get("stopReason"), False)
+    elif typ == "agent_settled":
+        fakten.abschluss = obj.get("aborted") is False
+        if fakten.abschluss:
+            fakten.ende_zeile = fakten.zeilennr
+
+
+def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `opencode --format json` in ein `LaufEreignis` typen
     (SYS-HERKUNFT-01 E2). Rein, seiteneffektfrei, je Zeile eigenstaendig — daher
     direkt testbar und STRUKTURELL unfaehig, eine ID aus einer Nachbarzeile zu
@@ -2723,9 +2984,14 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        _opencode_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     part = obj.get("part")
     if not isinstance(part, dict):
@@ -2776,11 +3042,19 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
             status=fehler_typ or err.get("name"),
             exit_code=err.get("status") if anbieter_v2 else data.get("statusCode"),
             session_id=sid)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
 
 
-def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+class _ClaudeKontingentAbsage(adapter_puls.LaufEreignis):
+    """Nur nativ rejected ohne aktive Overage; kein neues Ereignis-/Huellenfeld."""
+
+    __slots__ = ()
+
+
+def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `claude --output-format stream-json` in ein
     `LaufEreignis` typen (SYS-HERKUNFT-01 E3 Teil 1). Rein, seiteneffektfrei, je
     Zeile eigenstaendig — genau wie `_opencode_ereignis_aus_zeile`, nur fuer Claudes
@@ -2839,9 +3113,14 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        _claude_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     sid = obj.get("session_id")
     if typ == "assistant":
@@ -2884,7 +3163,13 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         info = obj.get("rate_limit_info")
         rl_status = info.get("status") if isinstance(info, dict) else None
         if rl_status == "rejected":
-            return LE(kind=adapter_puls.KIND_PROVIDER_ERROR,
+            # MW9 E2/Runde 8: only account-wide native windows prove exhaustion.
+            # Model-specific/unknown windows and Overage keep the provider error;
+            # never infer a whole-account lock from model/tool text or reset times.
+            konto_erschoepft = (info.get("rateLimitType") in ("five_hour", "seven_day")
+                               and info.get("isUsingOverage") is not True)
+            ereignis_klasse = _ClaudeKontingentAbsage if konto_erschoepft else LE
+            return ereignis_klasse(kind=adapter_puls.KIND_PROVIDER_ERROR,
                       source=adapter_puls.SOURCE_PROVIDER, stream=stream,
                       text="rate_limit_event status=rejected (hartes Limit erreicht)",
                       status=rl_status, session_id=sid)
@@ -2947,6 +3232,8 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
                   stream=stream, status=state if isinstance(state, str) and state
                   else "command_lifecycle", session_id=sid)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
 
@@ -3117,7 +3404,7 @@ PI_FREMDE_ROLLEN = frozenset((
     "branchSummary", "compactionSummary"))
 
 
-def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """E0 M4 + Zusatz C: text ONLY at assistant message_end, errors may retry."""
     roh = (zeile or "").strip()
     if not roh:
@@ -3129,8 +3416,13 @@ def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         obj = json.loads(roh)
     except (ValueError, TypeError):
         return unbekannt()
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return unbekannt()
+    if fakten is not None:
+        _pi_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     if not isinstance(typ, str):
         return unbekannt()
@@ -3184,21 +3476,28 @@ def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
             if not isinstance(msg.get("stopReason"), str) or msg["stopReason"] not in PI_STOP_GRUENDE:
                 return unbekannt()
         return _PiEreignis(**kw)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return unbekannt()
 
 
-def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT):
+def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Den richtigen Zeilentyper fuer die strukturierte CLI waehlen (EIN Weg, nicht
     mehrere parallele): `claude` -> `_claude_ereignis_aus_zeile`, `agy` ->
     `_agy_ereignis_aus_zeile`, sonst opencode. Das Ergebnis (ein `LaufEreignis`)
     durchlaeuft danach dieselbe Verbuchungs-Naht."""
+    if fakten is not None:
+        fakten.typ = None
+        fakten.subtyp = None
+        fakten.kandidat = False
+        fakten.fall_art = "json_unlesbar"
     if cli == "claude":
-        return _claude_ereignis_aus_zeile(zeile, stream=stream)
+        return _claude_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
     if cli == "agy":
         return _agy_ereignis_aus_zeile(zeile, stream=stream)
     if cli == "pi":
-        return _pi_ereignis_aus_zeile(zeile, stream=stream)
-    return _opencode_ereignis_aus_zeile(zeile, stream=stream)
+        return _pi_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
+    return _opencode_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
 
 
 def _ist_fehler_ereignis(ereignis):
@@ -3227,13 +3526,26 @@ def _unauswertbar_fall_art(roh):
     return "type_unbekannt"
 
 
-def _unauswertbar_beleg(roh, fall_art=None):
+def _unauswertbar_beleg(roh, fall_art=None, fakten=None):
     """S1-Diagnose-Satz zum ERSTEN unauswertbaren Ereignis eines Laufs. Feste
     Reihenfolge: Fall-Art · `type`/`subtype`, soweit lesbar · Laenge in Bytes
     (UTF-8) · gekuerzter Anfang der Rohzeile. Einzeilig (Zeilenumbrueche im
     Anfang werden ersetzt). Der Satz geht unveraendert in die Envelope
     (der Ausgabe-Riegel ist seit E1b-B abgebaut)."""
     roh = roh or ""
+    if fakten is not None:
+        # Native fields have already been decoded; retain the established
+        # bounded diagnostic prefix without a second JSON decode.
+        if fall_art in ("zeile_zu_lang", "pi_antwort_zu_lang"):
+            _ueberlang_kopf_fakten(roh, fakten)
+        typ = fakten.typ
+        subtyp = fakten.subtyp
+        anfang = (roh[:UNAUSWERTBAR_ANFANG_MAX].replace("\r\n", "\\n")
+                  .replace("\n", "\\n").replace("\r", "\\r"))[:UNAUSWERTBAR_ANFANG_MAX]
+        return ("unauswertbare Zeile: art=%s type=%s subtype=%s bytes=%d anfang=%s"
+                % (fall_art or fakten.fall_art, "-" if typ is None else str(typ),
+                   "-" if subtyp is None else str(subtyp),
+                   len(roh.encode("utf-8", "replace")), anfang))
     typ = "-"
     subtype = "-"
     try:
@@ -4254,7 +4566,17 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     if puls is not None:
         puls.setze_fremd_pid(proc.pid)
 
+    fakten = getattr(puls, "lauf_fakten", None)
+    if fakten is None and cli in ("opencode", "claude", "pi"):
+        fakten = _LaufFakten(cli)
+        if puls is not None:
+            puls.lauf_fakten = fakten
+    if fakten is not None:
+        fakten.gestartet = True
     puffer = {"stdout": [], "stderr": []}
+    if fakten is not None:
+        fakten.teiltext = puffer["stdout"]
+        fakten.stderr = puffer["stderr"]
     # SYS-HERKUNFT-01 E2: Zustand des opencode-JSONL-Zweigs.
     #  * `_jsonl_rest`: unvollstaendige JSONL-Zeile ueber mehrere LESE_CHUNK-
     #    Portionen zusammengehalten (ein 54-KB-`tool_use`-Block kommt in ~14
@@ -4305,6 +4627,17 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         auf DEMSELBEN Pfad hier, ohne opencode-Semantik zu brechen."""
         if ereignis is None:
             return
+        if fakten is not None and ereignis.kind == adapter_puls.KIND_UNKNOWN:
+            if fakten.kandidat and unauswertbar_art is None:
+                if fakten.zusatz_beleg is None:
+                    fakten.zusatz_beleg = _unauswertbar_beleg(ereignis.text, fakten=fakten)
+                if puls is not None:
+                    puls.notiere_ereignis(ereignis)
+                return  # provisional: final completion gate decides E3
+        if fakten is not None and ereignis.kind != adapter_puls.KIND_UNKNOWN:
+            sid = fakten.zeilen_sitzung
+            if fakten.sitzung is None and isinstance(sid, str) and sid:
+                fakten.sitzung = sid
         if cli == "pi" and isinstance(ereignis, _PiEreignis) and puls is not None:
             if ereignis.assistant:
                 # Last assistant wins, E0/plan Ea: a provider error may be retried.
@@ -4347,7 +4680,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 # returncode/Kill. Der Sofort-Kill bleibt der schnelle Normalpfad;
                 # dies ist allein die Absicherung fuer das Rennen. Merkername
                 # CLI-neutral (E3): `cmd_run` uebersetzt ihn per CLI in den benannten
-                # `abbruch_grund` (opencode_strukturierter_fehler | claude_result_is_error).
+                # `abbruch_grund` (bei Claude native Endabsage: kontingent_erschoepft,
+                # sonst claude_result_is_error; OpenCode unveraendert).
                 puls.lauf_strukturierter_fehler = True
                 # SYS-PRUEFER-ROBUST-01 W-D2-ADAPTER: den WORTLAUT + die ART des
                 # getypten Anbieter-/Lokal-Fehlers additiv festhalten — notbremse-
@@ -4361,12 +4695,17 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 # Match nur bei "provider" auswertet (Verfeinerung A). Dynamische
                 # Zusatz-Attribute auf der Puls-Instanz, analog zu
                 # `lauf_strukturierter_fehler` — adapter_puls.py bleibt unediert.
-                puls.strukturierter_fehler_text = (
-                    ereignis.text or getattr(ereignis, "status", None) or "")
-                puls.strukturierter_fehler_art = (
-                    "provider"
-                    if ereignis.kind == adapter_puls.KIND_PROVIDER_ERROR
-                    else "local")
+                # Eine belegte Claude-Endabsage samt Herkunft/Text verriegeln;
+                # spaetere allgemeine Fehler duerfen ihren Beleg nicht ersetzen.
+                if not getattr(puls, "claude_kontingent_erschoepft", False):
+                    puls.strukturierter_fehler_text = (
+                        ereignis.text or getattr(ereignis, "status", None) or "")
+                    puls.strukturierter_fehler_art = (
+                        "provider"
+                        if ereignis.kind == adapter_puls.KIND_PROVIDER_ERROR
+                        else "local")
+                if cli == "claude" and isinstance(ereignis, _ClaudeKontingentAbsage):
+                    puls.claude_kontingent_erschoepft = True
         if ereignis.kind == adapter_puls.KIND_UNKNOWN and puls is not None:
             # SYS-HERKUNFT-01 E2/E3 fail-closed (Audit-Nachbesserung): ein unbekanntes/
             # unparsebares Ereignis im STRUKTURIERTEN Strom (opencode/claude) — nur dort
@@ -4393,7 +4732,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             # `cmd_run` schreibt ihn als `abbruch_beleg` statt "".
             if getattr(puls, "unauswertbar_beleg", None) is None:
                 puls.unauswertbar_beleg = _unauswertbar_beleg(
-                    ereignis.text, unauswertbar_art)
+                    ereignis.text, unauswertbar_art, fakten=fakten)
 
     def _merke_opencode_ende(zeile):
         """Ticket #1267: die EINE Stelle fuer Bedingung (2) bei opencode — fuer
@@ -4424,6 +4763,12 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
             return False
+        if fakten is not None:
+            # This path deliberately precedes JSON decoding (possibly only a
+            # prefix exists). Diagnose THIS line, never stale preceding facts.
+            _ueberlang_kopf_fakten(zeile, fakten)
+            fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
+            fakten.kandidat = False
         m = re.match(
             r'^\s*\{\s*"type"\s*:\s*(?:'
             r'"(agent_end|tool_execution_update|tool_execution_end|turn_end)"\s*[,}]'
@@ -4499,7 +4844,9 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     puls.opencode_verbrauch.zeile(zeile)
                 if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                     puls.papier_leseprotokoll.zeile(zeile)
-                _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(cli, zeile))
+                if fakten is not None:
+                    fakten.kandidat = False
+                _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(cli, zeile, fakten=fakten))
                 # Bedingung 2: ein sauberes `result` zaehlt NUR, wenn es NACH der
                 # geduldeten Zeile kommt (`aufgetreten` vorher gesetzt).
                 if (_ueberlang["aufgetreten"] and cli == "claude"
@@ -4523,6 +4870,9 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         # Konsequenz bei PI_ZEILE_MAX). Darueber: generischer `zeile_zu_lang`.
         deckel = PI_ZEILE_MAX if cli in ("pi", "agy") else JSONL_RESTPUFFER_MAX
         if len(rest.encode("utf-8", "replace")) > deckel:
+            if fakten is not None:
+                fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
+                _ueberlang_kopf_fakten(rest, fakten)
             if stdin_stufen is not None:
                 # Bestehender Parser-Deckel: ohne auswertbare Zeile kein Nachweis.
                 stdin_stufen.abbrechen("JSON-Zeile ueber bestehendem Parser-Deckel")
@@ -4576,11 +4926,13 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     # und festhalten, ob ein anderes unauswertbares Ereignis bereits
                     # davor kam — `cmd_run` waehlt danach den chronologisch ersten.
                     _ueberlang["beleg"] = _unauswertbar_beleg(
-                        rest, "zeile_zu_lang")
+                        rest, "zeile_zu_lang", fakten=fakten)
                     _ueberlang["anderes_zuerst"] = (
                         puls is not None
                         and getattr(puls, "unauswertbar_beleg", None) is not None)
                 _ueberlang["anzahl"] += 1
+                if fakten is not None:
+                    fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
                 _jsonl_rest["stdout"] = ""
                 return
             _verbuche_strukturiertes_ereignis(adapter_puls.LaufEreignis(
@@ -4676,7 +5028,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                         puls.papier_leseprotokoll.zeile(_jsonl_rest["stdout"])
                     _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(
-                        cli, _jsonl_rest["stdout"]),
+                        cli, _jsonl_rest["stdout"], fakten=fakten),
                         unauswertbar_art="rest_am_stromende")
                     _merke_opencode_ende(_jsonl_rest["stdout"])
                     _jsonl_rest["stdout"] = ""
@@ -5638,6 +5990,8 @@ def cmd_run(args):
     # aus den (optionalen) CLI-Argumenten; fehlen sie (Alt-Aufrufer/Tests), gelten
     # die Modul-Standardwerte.
     puls = adapter_puls.puls_aus_args(args)
+    if args.cli in ("opencode", "claude", "pi"):
+        puls.lauf_fakten = _LaufFakten(args.cli)
     if args.cli == "claude" and getattr(args, "claude_code_review", False):
         puls.code_review_stream = []
     if args.cli == "pi":
@@ -5809,6 +6163,7 @@ def cmd_run(args):
             **extra_env, DIENST_SPERRE_ENV: json.dumps(overlay)}
     t0 = time.time()
     notbremse = False
+    aufruf_fehler = False
     try:
         stdin_text = "" if args.cli == "agy" else prompt_text
         # SYS-PCLAST-01 W7 E3 (#1670): Einlass nur um den Modell-Lauf, nicht um die
@@ -5863,7 +6218,14 @@ def cmd_run(args):
         sys.stderr.write("FEHLER: Zeit-Notbremse nach %ss -> Prozessbaum gekillt.\n"
                          % args.timeout)
         notbremse = True
-        stdout, stderr, returncode = (exc.output or ""), (exc.stderr or ""), None
+        fakten = getattr(puls, "lauf_fakten", None)
+        # OS boundary exceptions need not carry captured bytes. Preserve the
+        # already parsed answer just as on the OSError path; never parse twice.
+        stdout = exc.output if exc.output is not None else (
+            "".join(fakten.teiltext) if fakten is not None and fakten.gestartet else "")
+        stderr = exc.stderr if exc.stderr is not None else (
+            "".join(fakten.stderr) if fakten is not None and fakten.gestartet else "")
+        returncode = None
     except OSError as exc:
         sys.stderr.write("FEHLER: %s-Aufruf fehlgeschlagen: %s\n" % (args.cli, exc))
         # SYS-ADAPTER-ZEITPUNKT-01: MEHRDEUTIG - kein pauschales "nichts
@@ -5873,7 +6235,11 @@ def cmd_run(args):
         # aus dem Kill-Pfad (_kill_tree :1229-1247, taskkill ungekapselt),
         # aufgerufen NACH Lauf-Abbruch (:1806/:1813/:1816) -> Kind lief
         # bereits, es kann gesendet worden sein. Zustand nicht eindeutig.
-        return EX_RUN_ERROR
+        fakten = getattr(puls, "lauf_fakten", None)
+        if fakten is None or not fakten.gestartet:
+            return EX_RUN_ERROR
+        aufruf_fehler = True
+        stdout, stderr, returncode = "".join(fakten.teiltext), "".join(fakten.stderr), None
     finally:
         # D1: die Rollendatei lebt nur fuer den Lauf — nach dem Prozess weg
         # (atexit deckt den Absturz-Fall, hier der normale Weg).
@@ -5902,12 +6268,15 @@ def cmd_run(args):
         unauswertbar = True
         if not getattr(puls, "unauswertbar_beleg", None):
             puls.unauswertbar_beleg = "Pi-Strom ohne agent_settled"
+    fakten = getattr(puls, "lauf_fakten", None)
+    fakten_fehler = None
     pi_thinking = getattr(puls, "pi_thinking", None)
     pi_stop_reason = getattr(puls, "pi_stop_reason", None)
     # E0 Zusatz C: length is truncated; deferred needs a separate retrieval.
     # toolUse still awaits a follow-up assistant answer; agent_settled does not
     # complete it. Only the LAST assistant stopReason decides (normal tools work).
-    pi_unvollstaendig = args.cli == "pi" and pi_stop_reason in ("length", "deferred", "toolUse")
+    pi_unvollstaendig = (args.cli == "pi"
+                         and pi_stop_reason in ("length", "deferred", "toolUse"))
     if pi_unvollstaendig:
         sys.stderr.write("[pi] Antwort nicht vollstaendig: stopReason=%s\n" % pi_stop_reason)
     # D5 (Audit R1): eine Pi-Antwortzeile ueber PI_ZEILE_MAX ist ein EIGENER,
@@ -5936,6 +6305,11 @@ def cmd_run(args):
         and returncode == 0)
     if ueberlang_geduldet and not ueberlang_geduldet_sauber:
         unauswertbar = True
+    if fakten is not None and fakten.gestartet:
+        if aufruf_fehler:
+            fakten_fehler = args.cli + "_strom_io_fehler"
+        elif not unauswertbar:
+            fakten_fehler = fakten.fehlergrund(returncode, stdout)
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
     if ueberlang_geduldet_sauber:
@@ -5987,19 +6361,24 @@ def cmd_run(args):
         abbruch_beleg = getattr(puls, "unauswertbar_beleg", "") or (
             "Antwortzeile ueber %d Bytes" % PI_ZEILE_MAX)
     elif strukturierter_fehler:
-        # E3: benannter Grund je CLI (opencode_strukturierter_fehler |
-        # claude_result_is_error). Fallback nur, falls eine neue CLI den Merker setzt,
-        # bevor sie hier eingetragen ist — nie stilles Verschlucken.
-        abbruch_grund, abbruch_beleg = _GRUND_STRUKTURIERTER_FEHLER.get(
-            args.cli, "strukturierter_fehler"), ""
-    elif unauswertbar:
-        abbruch_grund, abbruch_beleg = _GRUND_UNAUSWERTBAR.get(
-            args.cli, "unbekanntes_ereignis"), ""
-        if args.cli == "pi" and getattr(args, "pruef_art", None) == "treue":
+        # MW9 E2: nur native Claude-Endabsage, hinter allen bestehenden
+        # Vorrang-Riegeln. Kein Puls-Signal: Timeout/Exit/Status bleiben gleich.
+        if args.cli == "claude" and getattr(puls, "claude_kontingent_erschoepft", False):
+            abbruch_grund, abbruch_beleg = "kontingent_erschoepft", ""
+        else:
+            # E3: benannter Grund je CLI; Rueckfall nur fuer neue CLIs.
+            abbruch_grund, abbruch_beleg = _GRUND_STRUKTURIERTER_FEHLER.get(
+                args.cli, "strukturierter_fehler"), ""
+    elif fakten_fehler is not None or unauswertbar:
+        abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
+            args.cli, "unbekanntes_ereignis")
+        abbruch_beleg = ""
+        if (abbruch_grund == "pi_unbekanntes_ereignis"
+                and getattr(args, "pruef_art", None) == "treue"):
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
-            # claude/opencode/agy). Ein Pi-Strom ohne agent_settled ist
-            # unvollstaendig und darf im Treue-Lauf nicht als Antwort zaehlen.
+            # claude/opencode/agy). Auch gescheiterte Zusatz-Duldung bleibt
+            # unvollstaendig; benannte IO-Fehler werden nicht umgeschrieben.
             abbruch_grund = "pi_strom_unvollstaendig"
         # W-KONT-ADAPTER-1 S1/K2: `unauswertbar_beleg` traegt das erste ANDERE
         # unauswertbare Ereignis. Zaehlt die geduldete ueberlange Zeile mit
@@ -6008,6 +6387,8 @@ def cmd_run(args):
         # ihr getrennt gehaltener Beleg der richtige. Er geht wie stdout/stderr
         # unveraendert in die Envelope (kein Ausgabe-Riegel mehr, E1b-B).
         diagnose = getattr(puls, "unauswertbar_beleg", None)
+        if diagnose is None and fakten is not None:
+            diagnose = fakten.zusatz_beleg
         if (ueberlang_geduldet and not ueberlang_geduldet_sauber
                 and not getattr(puls, "ueberlang_anderes_zuerst", False)):
             diagnose = getattr(puls, "ueberlang_beleg", None) or diagnose
@@ -6037,7 +6418,7 @@ def cmd_run(args):
     stderr_tail = ausfall_beleg.stderr_auszug(stderr, STDERR_TAIL_MAX)
     if werkzeug_abweichung is not None:
         run_status = "run_error"
-    elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig) and treffer is None and not notbremse and not pi_aborted:
+    elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig or fakten_fehler) and treffer is None and not notbremse and not pi_aborted:
         # E2 fail-closed: ein GETYPTES Fehlerereignis (strukturierter_fehler) ODER
         # ein unbekanntes/unparsebares Ereignis (unauswertbar) im strukturierten
         # opencode-Strom -> Ende nicht sicher/nicht gruen. `run_error` UNABHAENGIG
@@ -6070,7 +6451,7 @@ def cmd_run(args):
             "stderr_tail": stderr_tail,
             # --- W-NEU-ADAPTER-ZUSTAND-1, additiv (D5: der Grund reist im
             # Beipack, NICHT im Exit-Code) ---
-            "abbruch_grund": abbruch_grund,   # kontingent_erschoepft|kreist|still|notbremse|opencode_strukturierter_fehler|opencode_unbekanntes_ereignis|claude_result_is_error|claude_unbekanntes_ereignis|agy_result_error|agy_unbekanntes_ereignis|null
+            "abbruch_grund": abbruch_grund,   # Beispiele (nicht vollstaendig): kontingent_erschoepft|kreist|still|notbremse|opencode_strukturierter_fehler|opencode_unbekanntes_ereignis|claude_result_is_error|claude_unbekanntes_ereignis|agy_result_error|agy_unbekanntes_ereignis|null
             "abbruch_beleg": abbruch_beleg,   # ausloesende Zeile
             # --- SYS-PRUEFER-ROBUST-01 W-D2-ADAPTER, additiv ---
             # Herkunftsgesichertes Fehler-Signal fuer die Ersatzwahl (gegencheck.py):
@@ -6095,6 +6476,10 @@ def cmd_run(args):
             "adapter_dateien": angelegte_dateien,
         },
     }
+    if fakten is not None and fakten.gestartet:
+        envelope["meta"].update(fakten.meta())
+        if (fakten.zusaetze and fakten_fehler is None and run_status == "ok"):
+            sys.stderr.write("[adapter] harmloser Zusatz nach vollstaendigem Abschluss geduldet\n")
     if hasattr(puls, "code_review_stream"):
         envelope["meta"]["code_review_stream"] = puls.code_review_stream
     if werkzeug_probe is not None:
