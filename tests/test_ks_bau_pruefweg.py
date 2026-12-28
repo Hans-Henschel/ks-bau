@@ -128,6 +128,72 @@ def _ersetzt(stand: dict[str, str], datei: str, alt: str, neu: str) -> dict[str,
     return {**stand, datei: stand[datei].replace(alt, neu, 1)}
 
 
+def _verstoesse_reprocheck(text: str) -> list[str]:
+    """GitHub-Rechner erhalten das gepinnte Werkzeug vor pytest, eigene Rechner nicht."""
+    quelle = (ROOT / "scripts/rot_vor_gruen.py").read_text(encoding="utf-8")
+    versionen = re.findall(r"@reneturcios/reprocheck@([0-9]+\.[0-9]+\.[0-9]+)", quelle)
+    assert len(versionen) == 1, "reprocheck-Pin im Code nicht eindeutig"
+    version = versionen[0]
+    schritte = yaml.safe_load(text)["jobs"]["ks-tests-teil"]["steps"]
+    tests = [i for i, s in enumerate(schritte) if any(PYTEST.search(z) for z in _befehle({"steps": [s]}))]
+    werkzeug = [(i, s) for i, s in enumerate(schritte)
+                if any("npm install" in z and "@reneturcios/reprocheck@" in z
+                       for z in _befehle({"steps": [s]}))]
+    if len(werkzeug) != 1:
+        return ["reprocheck-Installation fehlt oder ist mehrfach"]
+    index, schritt = werkzeug[0]
+    fehler = []
+    if not tests or index >= min(tests):
+        fehler.append("reprocheck nicht vor pytest")
+    if schritt.get("if") != "runner.environment == 'github-hosted'" or schritt.get("shell") != "bash":
+        fehler.append("reprocheck nicht nur auf GitHub-Rechnern mit bash")
+    if "continue-on-error" in schritt:
+        fehler.append("reprocheck-Fehler wird uebergangen")
+    lauf = "\n".join(_befehle({"steps": [schritt]}))
+    pins = re.findall(r"@reneturcios/reprocheck@([^\s\"']+)", lauf)
+    if pins != [version] or f'"$version" != "{version}"' not in lauf:
+        fehler.append("reprocheck-Version anders als im Code oder ungeprueft")
+    for pflicht in ('set -euo pipefail', '--no-audit --no-fund --ignore-scripts',
+                    '"$RUNNER_TEMP/reprocheck"', 'node_modules/.bin/reprocheck.cmd',
+                    'node_modules/.bin/reprocheck"', 'cygpath -w', '--version',
+                    'echo "KS_REPROCHECK=$programm" >> "$GITHUB_ENV"'):
+        if pflicht not in lauf:
+            fehler.append(f"reprocheck ohne {pflicht}")
+    return fehler
+
+
+def test_reprocheck_kommt_vor_dem_testlauf():
+    assert _verstoesse_reprocheck(_echter_stand()[PRUEFUNG]) == []
+
+
+def test_gegenproben_reprocheck():
+    text = _echter_stand()[PRUEFUNG]
+    assert _verstoesse_reprocheck(text) == []
+    ablauf = yaml.safe_load(text)
+    schritte = ablauf["jobs"]["ks-tests-teil"]["steps"]
+    index = next(i for i, s in enumerate(schritte) if "@reneturcios/reprocheck@" in s.get("run", ""))
+    schritt = schritte[index]
+
+    def probe(neue_schritte):
+        return yaml.safe_dump({"jobs": {"ks-tests-teil": {"steps": neue_schritte}}})
+
+    ohne = schritte[:index] + schritte[index + 1:]
+    proben = {
+        "fehlt": (probe(ohne), "Installation fehlt"),
+        "zu spaet": (probe([*ohne, schritt]), "nicht vor pytest"),
+        "anderer Pin": (probe([*schritte[:index], {**schritt, "run": schritt["run"].replace(
+            "@reneturcios/reprocheck@", "@reneturcios/reprocheck@9")}, *schritte[index + 1:]]), "Version anders"),
+        "eigene Rechner": (probe([*schritte[:index], {**schritt, "if": "true"}, *schritte[index + 1:]]),
+                           "nicht nur auf GitHub"),
+        "ohne Uebergabe": (text.replace('echo "KS_REPROCHECK=$programm"', 'echo "ANDERS=$programm"'),
+                           "ohne echo"),
+        "ohne Versionsprobe": (text.replace('--version', '--help'), "ohne --version"),
+    }
+    for titel, (stand, erwartet) in proben.items():
+        fehler = _verstoesse_reprocheck(stand)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
 def test_schlange_und_einlass():
     stand = _echter_stand()
     assert PRUEFUNG in stand
