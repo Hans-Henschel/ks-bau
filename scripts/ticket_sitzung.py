@@ -3932,6 +3932,10 @@ def _pr_landung(pr_nr, ordner=None):
 
 def _sitzungs_verbrauch(nr, ziel):
     """W-MW-1a: Steuer-Ticket auch nach Papier-/Werkstueck-Landung lesen."""
+    nachholen = "python scripts/sitzungs_verbrauch.py %s --schreiben" % nr
+    standard = SKRIPTE.parent.parent / str(nr)
+    if Path(ziel.steuer).resolve() != standard.resolve():
+        nachholen += " --steuer-ordner " + subprocess.list2cmdline([str(ziel.steuer)])
     try:
         import cli_adapter
         if not cli_adapter._trace_an():
@@ -3946,10 +3950,10 @@ def _sitzungs_verbrauch(nr, ziel):
                              **verborgen_kwargs())
         if erg.returncode:
             print("[landen] Sitzungs-Verbrauch nicht vollstaendig geschrieben; "
-                  "naechstes Landen holt nach.", file=sys.stderr)
+                  "Nachholen: " + nachholen, file=sys.stderr)
         return None
     except Exception:  # Telemetrie-Grenze; keine Mitschrift-/Exception-Inhalte ausgeben
-        print("[landen] Sitzungs-Verbrauch nicht geschrieben; naechstes Landen holt nach.",
+        print("[landen] Sitzungs-Verbrauch nicht geschrieben; Nachholen: " + nachholen,
               file=sys.stderr)
         return None
 

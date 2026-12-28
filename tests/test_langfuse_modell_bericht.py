@@ -840,6 +840,27 @@ def test_abo_ohne_betrag_ist_nicht_preis_fehlt(fake):
     assert "vor E1" in t
 
 
+def test_ohne_kosten_heisst_nicht_abgefragt(fake, monkeypatch):
+    """Faengt vermeintliche Preisluecke durch --ohne-kosten; nicht Serverpreise.
+    Naechster: test_abo_ohne_betrag_ist_nicht_preis_fehlt fragt Kosten ab.
+    """
+    h = huelle(1, welle=None)
+    h['metadata']['kostenart'] = 'abo'
+    fake(Fake([h], kosten={'t1': .5}))
+    def verboten(*a):
+        pytest.fail('Kostenabfrage trotz --ohne-kosten')
+    monkeypatch.setattr(mb, 'kosten_holen', verboten)
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE, kosten_lesen=False)
+    assert b['kosten_abgefragt'] is False
+    assert b['kostenarten']['abo'] == {'mit_listenpreis': None, 'ohne_listenpreis': None}
+    assert b['ohne_auftrag'][0]['kosten_usd'] is None
+    assert b['ohne_auftrag'][0]['kosten_n'] is None
+    t = mb.text(b)
+    assert 'Abo: 1 Laeufe; Listenpreis: nicht abgefragt' in t
+    assert 'mit Listenpreis: 0' not in t and 'ohne Listenpreis:' not in t
+    assert 'nicht abgefragt' in t.split('## Ohne Auftrag')[1].split('## Kosten-Art')[0]
+
+
 def test_kostenart_unter_altem_collector_namen(fake):
     """Faengt Abo als vor E1 bei altem Collector, nicht Serverpreisberechnung.
     Naechster: test_abo_ohne_betrag_ist_nicht_preis_fehlt nutzt direkte Merkmale.
