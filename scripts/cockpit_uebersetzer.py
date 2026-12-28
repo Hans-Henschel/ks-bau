@@ -3,10 +3,13 @@
 Abhaengigkeiten: cockpit_kurz (Vertrag/Cache/Freigabe), cockpit_erzeuger
 (atomar/ausgabeort/lauf_sperre), cli_adapter.py (einzige Prozessgrenze),
 secret_scan und hooks.checks.secret (Versandriegel), cockpit_quellen.papier_ort
-(nur Stichprobe), wurzeln (REL_BELEGE/WurzelFehler). Anzeige/Aufgaben: leer.
+(nur Stichprobe ohne explizites Ziel/Variable), wurzeln
+(papier_basis/REL_BELEGE/WurzelFehler), os.environ (Papier-Variable).
+Anzeige/Aufgaben: leer.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -481,9 +484,17 @@ def main(argv=None):
         beleg_ordner = None
         if args.stichprobe:
             try:
-                from cockpit_quellen import papier_ort
-                beleg_ordner = (papier_ort() / wurzeln.REL_BELEGE / "cockpit_w15"
-                                if BELEG_ORDNER is None else Path(BELEG_ORDNER))
+                if BELEG_ORDNER is not None:
+                    beleg_ordner = Path(BELEG_ORDNER)
+                else:
+                    # Wie freigegeben(): gesetzte Variable ueber wurzeln validieren.
+                    if (os.environ.get("KS_PAPIER_ROOT") or "").strip():
+                        papier = Path(wurzeln.papier_basis())
+                    else:
+                        # Nur die automatische Suche braucht den Quellen-Import.
+                        from cockpit_quellen import papier_ort
+                        papier = papier_ort()
+                    beleg_ordner = papier / wurzeln.REL_BELEGE / "cockpit_w15"
                 beleg_ordner.mkdir(parents=True, exist_ok=True)
             except (OSError, ValueError, wurzeln.WurzelFehler) as exc:
                 zeile["fehler"].append(f"Probe-Beleg nicht schreibbar: {type(exc).__name__}")

@@ -451,8 +451,9 @@ def test_stichprobe_weg(welt):
         assert f"Dienst starten n{i}" in beleg and f"Kurz zu n{i}" in beleg
 
 
-@pytest.mark.parametrize("papier_wahl", [None, "", "   ", "gesetzt", "explizit"],
-                         ids=["ohne_variable", "leer", "leerzeichen", "variable", "beleg_ordner"])
+@pytest.mark.parametrize("papier_wahl", [None, "", "   ", "gesetzt", "rand", "ohne_unterordner", "explizit"],
+                         ids=["ohne_variable", "leer", "leerzeichen", "variable", "randleerraum",
+                              "ohne_unterordner", "beleg_ordner"])
 def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl):
     # Nachbar test_stichprobe_weg setzt BELEG_ORDNER; er faengt keine falsche Ortsaufloesung.
     system = tmp_path / "system"
@@ -461,8 +462,10 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
     aufruf = tmp_path / "aufruf"
     code = tmp_path / "code"
     for root in (haupt, gesetzt):
-        for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
-            (root / rel).mkdir(parents=True)
+        root.mkdir(parents=True)
+        if papier_wahl != "ohne_unterordner":
+            for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
+                (root / rel).mkdir(parents=True)
     aufruf.mkdir()
     code.mkdir()
     monkeypatch.chdir(aufruf)
@@ -471,10 +474,14 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
     monkeypatch.setattr(welt.ue, "ROOT", code)
     monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
     monkeypatch.setenv("KS_SYSTEM_ORT", str(system))
+    monkeypatch.delenv("KS_MAIN_ROOT", raising=False)
+    monkeypatch.delenv("MAIN_ROOT", raising=False)
     monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    variable = papier_wahl in {"gesetzt", "rand", "ohne_unterordner"}
     if papier_wahl is not None:
-        monkeypatch.setenv("KS_PAPIER_ROOT", str(gesetzt) if papier_wahl == "gesetzt" else papier_wahl)
-    erwartet = (gesetzt if papier_wahl == "gesetzt" else haupt) / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15"
+        wert = str(gesetzt) if variable else papier_wahl
+        monkeypatch.setenv("KS_PAPIER_ROOT", f"  {wert}  " if papier_wahl == "rand" else wert)
+    erwartet = (gesetzt if variable else haupt) / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15"
     if papier_wahl == "explizit":
         monkeypatch.setattr(welt.ue, "BELEG_ORDNER", welt.belege)
         monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
@@ -491,7 +498,8 @@ def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl
 
 @pytest.mark.parametrize("fall,fehlerart", [("fehlt", "FileNotFoundError"),
                                           ("wurzel", "WurzelFehler"),
-                                          ("ungueltig", "ValueError")])
+                                          ("ungueltig", "ValueError"),
+                                          ("relativ", "WurzelFehler")])
 def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatch, capsys,
                                                   fall, fehlerart):
     # Nachbar test_r5_probe_ablehnungsgrund_klartext prueft Anzahl, nicht Papier vor Versand.
@@ -503,8 +511,15 @@ def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatc
     monkeypatch.setenv("REPO_ROOT", str(aufruf))
     (tmp_path / "system").mkdir()
     monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "system"))
+    monkeypatch.delenv("KS_MAIN_ROOT", raising=False)
+    monkeypatch.delenv("MAIN_ROOT", raising=False)
     monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
-    if fall == "wurzel":
+    if fall == "relativ":
+        # Ein existierender relativer Ort darf nicht als Papier-Basis gelten.
+        for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
+            (aufruf / "papier" / rel).mkdir(parents=True)
+        monkeypatch.setenv("KS_PAPIER_ROOT", "papier")
+    elif fall == "wurzel":
         monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
     elif fall == "ungueltig":
         # Plattformunabhaengige Fehler-Injektion nur fuer den ungueltigen Ort.
@@ -522,6 +537,41 @@ def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatc
     freigabe_schreiben(welt.freigabe)  # lauf bleibt auch ohne Papier-Ort unveraendert.
     assert welt.lauf() == 0
     assert welt.aufrufe == []
+
+
+@pytest.mark.parametrize("wahl", ["explizit", "variable", "ohne_variable", "lauf"])
+def test_stichprobe_quellen_import_nur_bei_bedarf(welt, monkeypatch, wahl):
+    # Nachbar test_stichprobe_weg prueft den Beleg, nicht die Import-Grenze.
+    import builtins
+    original_import = builtins.__import__
+    importe = []
+
+    def importieren(name, *args, **kwargs):
+        if name == "cockpit_quellen":
+            importe.append(name)
+            raise ImportError("synthetisch fehlende Installation")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", importieren)
+    if wahl != "explizit":
+        monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
+    if wahl == "ohne_variable":
+        monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    welt.quellen(hand=[f"Dienst starten n{i}" for i in range(10)])
+    args = ["--stichprobe", "handgriff", "--anzahl", "10"]
+    if wahl == "ohne_variable":
+        with pytest.raises(ImportError, match="synthetisch fehlende Installation"):
+            welt.ue.main(args)
+        assert importe == ["cockpit_quellen"]
+        assert welt.aufrufe == []
+        assert not list(welt.belege.iterdir())
+    else:
+        if wahl == "lauf":
+            freigabe_schreiben(welt.freigabe)
+            args = ["lauf"]
+        assert welt.ue.main(args) == 0
+        assert importe == []
+        assert len(welt.aufrufe) == (0 if wahl == "lauf" else 2)
 
 
 def test_stichprobe_weg_beleg_ordner_im_repo():
