@@ -1,7 +1,7 @@
 # ks-bau: kurze Pruefreihe (Vortest) am Antrag (SYS-FIXDIENST-01 L1, Ticket #5809). Die Reihe sind die Haken der
 # Stufe manual in .pre-commit-config.yaml. Die volle Testreihe laeuft erst im Pruefzweig der Warteschlange
 # (ks-bau-pruefung.yml), dort laeuft dieser Ablauf nicht; Fork-Antraege bekommen keinen Lauf (kein fremder Code auf
-# eigenen Rechnern). Der Vortest blockt noch nichts (.mergify.yml verlangt ihn nicht).
+# eigenen Rechnern). Eingereiht wird nur mit gruenem Vortest (.mergify.yml, Regel default; Notweg ks-notweg).
 # Feste Regel: tests/test_ks_bau_pruefweg.py.
 #
 # Werte (Wert | Quelle | Folge):
