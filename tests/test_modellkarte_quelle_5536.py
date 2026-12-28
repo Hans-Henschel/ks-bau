@@ -362,8 +362,11 @@ def test_kaputte_karte_bricht_erst_bei_der_wahl(monkeypatch, tmp_path):
     for _ in range(2):
         with pytest.raises(mk.ModellkarteError, match="unbekannt"):
             mr.alle_kandidaten(melder=lambda _: None)
-    assert len(zaehler) == 1
+    # Audit dd08c3d9c5ca: Fehler nicht cachen, damit ein kurzer Lesefehler
+    # keinen dauerhaften Ausfall bewirkt; jeder Fehlzugriff liest erneut.
+    assert len(zaehler) == 2
     assert lm.main(["pruefen"]) == 3
+    assert len(zaehler) == 3
     # Frischer gueltiger Bestand: from-Zugriff, Cache und Patch einschliesslich
     # {} wirken; kein Reload bereits gehaltener Fehlerklassen.
     (tmp_path / "karte.md").write_text(KARTE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -371,10 +374,10 @@ def test_kaputte_karte_bricht_erst_bei_der_wahl(monkeypatch, tmp_path):
     from model_registry import FAMILIEN_ALLOWLIST
     assert FAMILIEN_ALLOWLIST is mr.FAMILIEN_ALLOWLIST
     assert mr.claude_modelle()[0]
-    assert len(zaehler) == 2
+    assert len(zaehler) == 4
     monkeypatch.setattr(mr, "FAMILIEN_ALLOWLIST", {})
     assert mr._familie_erlaubt("claude-erfunden", "anthropic")
-    assert len(zaehler) == 2
+    assert len(zaehler) == 4
 
 
 def test_pruef_freigabe_und_orca_melden_kartenfehler(monkeypatch, tmp_path):
@@ -445,3 +448,101 @@ def test_voller_listen_ausfall_bleibt_erkennbar(monkeypatch, tmp_path):
     kandidaten = mr.alle_kandidaten(runner=lambda: "openai/gpt-6.1-sol", katalog_pfad=pfad, melder=meldungen.append)
     assert {k["model"] for k in kandidaten if k["cli"] == "claude"} == {
         "claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"}
+
+
+def test_taeglich_startet_als_skript(tmp_path):
+    # Fehler vorab: Paketimport im Tagespfad scheitert ohne Repo-Wurzel.
+    # Naechster: test_registry_als_paket_importierbar startet keinen Dateipfad.
+    # Echte Skriptkopie; nur die Netzgrenze wird durch ein Backend ersetzt.
+    scripts = tmp_path / "repo" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("langfuse_modelle.py", "model_registry.py", "modellkarte_tabellen.py"):
+        (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    (scripts / "__init__.py").write_text("", encoding="utf-8")
+    (scripts / "spuren_backend.py").write_text(
+        "class SpurenBackendFehler(RuntimeError): pass\n"
+        "def _anfrage(*a, **k):\n"
+        "    raise SpurenBackendFehler('NETZGRENZE_5536')\n", encoding="utf-8")
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env.update(LANGFUSE_BASE_URL="http://ungueltig.invalid",
+               LANGFUSE_PUBLIC_KEY="test", LANGFUSE_SECRET_KEY="test")
+    # 60 s aus dem Importtest: Haenger-Schutz, keine erhoehte Betriebsgrenze.
+    p = subprocess.run([sys.executable, str(scripts / "langfuse_modelle.py"),
+                        "taeglich", "--namensliste", str(tmp_path / "namen.json"),
+                        "--bericht", str(tmp_path / "bericht.json")],
+                       cwd=fremd, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 3, p.stderr
+    assert "E1 BLOCKER: NETZGRENZE_5536" in p.stdout
+    assert "Traceback" not in p.stderr
+
+
+def test_kartenfehler_wird_nicht_gemerkt(monkeypatch, tmp_path):
+    # Fehler vorab: kurzer Lesefehler sperrt auch die inzwischen reparierte Karte.
+    # Naechster: test_unlesbare_karte_bricht_laut_ab prueft keinen zweiten Zugriff.
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    lesen = mr._kartentabellen.lese_zeilen
+    versuche = []
+
+    def kurz_unlesbar(*a, **k):
+        versuche.append(1)
+        if len(versuche) == 1:
+            raise mr._kartentabellen.ModellkarteError("kurzer Lesefehler")
+        return lesen(*a, **k)
+
+    monkeypatch.setattr(mr._kartentabellen, "lese_zeilen", kurz_unlesbar)
+    with pytest.raises(mr._kartentabellen.ModellkarteError, match="kurzer Lesefehler"):
+        mr.claude_modelle()
+    namen = mr.claude_modelle()[0]
+    assert "claude-sonnet-5-6" in namen
+    assert mr.claude_modelle()[0] == namen and len(versuche) == 2
+    mr.cache_leeren()
+    assert mr.claude_modelle()[0] == namen and len(versuche) == 3
+
+
+def test_anlegen_meldet_fehlenden_preis(monkeypatch, tmp_path, capsys):
+    # Fehler vorab: anlegen liefert trotz uebersprungenem Modell Exit 0/Befunde 0.
+    # Naechster: test_fehlender_preis_ist_befund prueft nur pruefen.
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    lm = _laden("langfuse_modelle", monkeypatch)
+    name = "claude-sonnet-5-6"
+    monkeypatch.setattr(mr, "FAMILIEN_ALLOWLIST", {"anthropic": {name, "claude-ohne-preis"}})
+    monkeypatch.setattr(lm, "_umgebung", lambda: {})
+    monkeypatch.setattr(lm, "_kopf", lambda: None)
+    definitionen = []
+    monkeypatch.setattr(lm, "_alle_definitionen", lambda _: list(definitionen))
+
+    def senden(methode, pfad, umg, koerper):
+        assert methode == "POST" and pfad == "/api/public/models"
+        definitionen.append(koerper)
+        return 201, {}
+
+    monkeypatch.setattr(lm, "_anfrage", senden)
+    assert lm.main(["anlegen"]) == 1
+    ausgabe = capsys.readouterr()
+    assert "claude-ohne-preis" in ausgabe.out and "Befunde 1" in ausgabe.out
+    assert name in ausgabe.out and "ANGELEGT" in ausgabe.out
+    assert len(definitionen) == 1 and definitionen[0]["modelName"] == name
+    assert lm.main(["zeigen"]) == 0
+    assert "claude-ohne-preis" in capsys.readouterr().out
+
+
+def test_pruef_freigabe_lehnt_unbekanntes_zeichen_ab(monkeypatch, tmp_path):
+    # Fehler vorab: neben pruefung bleibt ein unbekanntes Token unentdeckt.
+    # Naechster: test_pruef_freigabe_und_orca_melden_kartenfehler prueft Spaltenbruch.
+    text = KARTE.read_text(encoding="utf-8")
+    _welt(monkeypatch, tmp_path, text)
+    pf = _laden("pruef_freigabe", monkeypatch)
+    pfad = tmp_path / "karte.md"
+    bestand = ROOT / pf.BESTAND
+    # Die bestehende Freigabe bleibt unveraendert; zusaetzlich ein falsches Token.
+    pfad.write_text(text.replace("| code-review |", "| code-review, unbekannt |"), encoding="utf-8")
+    ok, grund = pf.freigabe_gueltig("Claude Opus 5.6", "audit",
+                                  karte_pfad=pfad, bestand_pfad=bestand)
+    assert not ok and "Unbekanntes Freigabe-Token" in grund
+    befunde = pf.waechter(karte_pfad=pfad, bestand_pfad=bestand)
+    assert any(b["severity"] == "🔴" and "Unbekanntes Freigabe-Token" in b["text"]
+               for b in befunde)

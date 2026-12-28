@@ -574,22 +574,16 @@ def _kartenlisten():
     return familien, tuple(sorted(claude))
 
 
-# Kein Karten-I/O beim Import. Auch Fehler werden gemerkt: hoechstens ein
-# Leseversuch je Prozess; eine kaputte Karte ist niemals eine leere Liste.
+# Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
+# Fehler werden nicht gemerkt: der naechste Zugriff liest neu, niemals als {}.
+# Notschalter ausdruecklich durch Zuweisung setzen: FAMILIEN_ALLOWLIST = {}.
 _KARTENLISTEN = None
-_KARTENFEHLER = None
 
 
 def _kartenbestand():
-    global _KARTENLISTEN, _KARTENFEHLER
-    if _KARTENFEHLER is not None:
-        raise _KARTENFEHLER
+    global _KARTENLISTEN
     if _KARTENLISTEN is None:
-        try:
-            _KARTENLISTEN = _kartenlisten()
-        except _kartentabellen.ModellkarteError as exc:
-            _KARTENFEHLER = exc
-            raise
+        _KARTENLISTEN = _kartenlisten()
     return _KARTENLISTEN
 
 
@@ -1677,7 +1671,8 @@ def cache_leeren():
     Modell-Liste (nur wenn dort ein Eintrag steht - sonst kein Schreibvorgang). Gelingt das Leeren
     nicht (aendere liefert False oder wirft), ueberspringt dieser Prozess die Ablage beim Lesen
     (frischer Abruf) bis zum naechsten erfolgreichen Speichern."""
-    global _ABLAGE_UEBERSPRUNGEN
+    global _ABLAGE_UEBERSPRUNGEN, _KARTENLISTEN
+    _KARTENLISTEN = None
     _CACHE.clear()
     try:
         ablage = _ablage_modul()
