@@ -58,6 +58,29 @@ def test_f1_beschaedigte_datei_wird_nicht_committet(
     assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
 
 
+@pytest.mark.parametrize("vorab_unveraendert", [True, False])
+def test_f1_selbst_commit_prueft_ergebnisfassung(ticket_ordner, vorab_unveraendert):
+    start = _git(ticket_ordner, "rev-parse", "HEAD")
+    datei = ticket_ordner / "selbst.py"
+    datei.write_bytes(b"def kaputt(:")
+    _git(ticket_ordner, "add", "selbst.py")
+    _git(ticket_ordner, "commit", "-m", "Bauer")
+    kaputter_kopf = _git(ticket_ordner, "rev-parse", "HEAD")
+    repariert = b"x = 1" + bytes([10])
+    datei.write_bytes(repariert)
+    vorab = {"selbst.py": gp._pfad_fingerabdruck(ticket_ordner, "selbst.py")} if vorab_unveraendert else {}
+    ergebnis = gp.commit_node(commits._state(
+        ticket_ordner, bau_start_head=start, bau_start_stand=vorab))
+    if vorab_unveraendert:
+        assert "selbst.py" in ergebnis.get("commit_block_grund", ""), ergebnis
+        assert _git(ticket_ordner, "rev-parse", "HEAD") == kaputter_kopf
+    else:
+        assert ergebnis == {"bau_commits": 1}
+        assert _git(ticket_ordner, "rev-parse", "HEAD") != kaputter_kopf
+        assert _git(ticket_ordner, "show", "HEAD:selbst.py") == repariert.decode().strip()
+    assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
+
+
 def test_f1_schon_vorher_kaputte_datei_blockiert_nicht(ticket_ordner, capsys):
     (ticket_ordner / "alt.py").write_bytes(b"def alt(:")
     _git(ticket_ordner, "add", "alt.py")
@@ -146,6 +169,15 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     ("Lückenliste: keine. Aber Aussage A3 fehlt im Plan.", 1),
     ("Lückenliste: keine." + chr(10) + "- A3 fehlt im Plan", 1),
     ("Lückenliste: keine neue Lücke dieser Welle.", 1),
+    ("Lückenliste: keine. Die Zusage zur Anmeldung wurde ausgelassen.", 1),
+    ("Lückenliste: keine. Es gibt kein Lücke-Urteil. Die Zusage zur Anmeldung wurde ausgelassen.", 1),
+    ("Lückenliste: keine. Zwei Lücken bleiben.", 1),
+    ('**Lückenliste: keine.** Unter den Aussagen gibt es kein „Lücke"-Urteil. Die verworfenen Bausteine (u. a. Rückfall, ≈Z. 425–441) sind keine Aussagen der Ziel-Karte und werden daher nicht als Lücken gegen sie gewertet; sie sind unter „Freie Befunde" aufgeführt.', 0),
+    ("Lückenliste: keine. Es gibt keine offenen Lücken.", 1),
+    ("Lückenliste: keine. Es gibt keine offene Lücke.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken! Die Zusage wurde ausgelassen.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken? Die Zusage wurde ausgelassen.", 1),
+    ('Lückenliste: keine. Es gibt kein „Lücke"-Urteil. "Die Zusage wurde ausgelassen."', 1),
 ])
 def test_f4_keine_mit_folgetext(text, anzahl):
     report = {"pruefer": [{"auswertbar": True, "raw_output": text}]}
