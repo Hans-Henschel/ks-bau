@@ -879,6 +879,62 @@ def cmd_protokoll(args):
                                             args.grund, args.rueckholweg, args.gegencheck, args.verworfen))
 
 
+def _handgriff_normalisiert(text):
+    return text.casefold().translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
+
+
+def _handgriff_satzteile(grund):
+    return re.split(r"[.;,:()!?\r\n]", _handgriff_normalisiert(grund))
+
+
+def _handgriff_fester_halt(grund, *, verneinung_pruefen=True):
+    """Halt 2 vor der Satzteilung; fuer den Erfolgs-Hinweis zaehlt auch die blosse Nennung."""
+    text = _handgriff_normalisiert(grund)
+    for treffer in re.finditer(r"\bhalt\s*(?:2\b|\(\s*2\s*\))", text):
+        if not verneinung_pruefen or not re.search(r"\b(?:kein\w*|nicht|ohne)[ \t]*\Z", text[:treffer.start()]):
+            return True
+    stichworte = ("zugangsdaten", "anmeldung", "anmelden", "anzumelden", "anmeldedaten",
+                 "login", "einloggen", "einzuloggen", "eingeloggt", "konto", "passwort", "passwörter",
+                 "token", "schlüssel", "oauth", "nachricht nach außen", "/clear",
+                 "löschung", "löschen", "löscht", "löschungs-tor", "gelöscht")
+    stichworte += tuple(wort for wort, halt in STICHWORTE if halt == FEST)
+    for teil in _handgriff_satzteile(grund):
+        if verneinung_pruefen and re.search(r"\b(?:nicht|kein\w*|ohne)\b", teil):
+            continue
+        if any(_handgriff_normalisiert(wort) in teil for wort in stichworte):
+            return True
+    return False
+
+
+# Gleiche Wortmenge wie loeschwoerter im Waechter; Test sichert den Vertrag ohne Hook-Import.
+HANDGRIFF_LOESCHWOERTER = {"rm", "unlink", "shred", "del", "erase", "rd", "rmdir", "remove-item", "ri"}
+
+
+def _handgriff_sitzungs_grund(grund):
+    """Enges Netz gegen den haeufigen Sitzungs-Satz, keine allgemeine Beleg-Pflicht."""
+    startwort = r"\b(?:start|starten|startet|oeffnen|oeffnet|eroeffnen|eroeffnet|sitzungsstart)\b"
+    sitzungswort = (r"(?<![\w-])(?:(?P<mehrzahl>sessions|sitzungen|chats|sitzungsstart)|"
+                   r"(?:(?:neu|weiter|zweit|eigen)(?:e|en|er)|eine[nr]?|keine)[ \t]+"
+                   r"(?P<einzahl>session|sitzung|chat))(?![\w-])")
+    teile = [teil for satz in _handgriff_satzteile(grund)
+             for teil in re.split(r"(?:\s+und\s+|\s+[-–—]\s+)(?=.*\b(?:nicht|kein\w*)\b)", satz)]
+    for teil in teile:
+        if re.search(r"\b(?:nicht|kein\w*)\b", teil):
+            continue
+        if not re.search(r"\bnur\s+hans\b", teil):
+            continue
+        for treffer in re.finditer(sitzungswort, teil):
+            anfang = treffer.start("mehrzahl" if treffer.group("mehrzahl") else "einzahl")
+            # Hoechstens drei Woerter; Start-/Hans-Woerter heben jede Ortswort-Ausnahme auf.
+            ort = re.search(r"\b(in|im|aus|waehrend|innerhalb|fuer|nach|bei|mit)\b((?:[ \t]+\w+){0,3})[ \t]*\Z",
+                            teil[:anfang])
+            if ort and not re.search(r"\b(?:nur|hans)\b|" + startwort, ort.group(2)):
+                continue
+            if re.search(startwort, teil) or re.match(r"\s+nur\s+hans\b", teil[treffer.end():]):
+                return True
+    return False
+
+
 def cmd_handgriff(args):
     import datetime
     fehler = []
@@ -891,9 +947,31 @@ def cmd_handgriff(args):
             fehler.append("Feld %s fehlt oder ist leer" % name)
     if fehler:
         return _formfehler(fehler)
+    # Rohtext pruefen: _einzeilig() wuerde getrennte Saetze samt Verneinung zusammenziehen.
+    if _handgriff_sitzungs_grund(args.warum) and not _handgriff_fester_halt(args.warum):
+        herkunft = {}
+        start = rand_stellungen(nr, ("start",), tafel_gilt(), herkunft)["start"]
+        if start in ("semi", "aus"):
+            return _formfehler([
+                '„Sessions startet nur Hans“ trägt hier nicht: Die Halte-Tafel-Zeile `start` '
+                'steht für #%s auf `%s` (%s). Starte selbst, soweit die App es zulässt '
+                '(`python scripts/orca_ticket.py auf <Nummer des zu startenden Tickets>`). Geht es '
+                'technisch nicht, nenne als Grund nur das Hindernis (Fehlermeldung, fehlender Befehl), '
+                'ohne den Sitzungs-Satz. Geht es um Anmeldung, Zugangsdaten oder eine Nachricht nach '
+                'außen, nenne `Halt 2` im Grund.' % (nr, start, herkunft["start"])])
     zeilen = ["## Handgriff-Vorbereitung %s (ticket-%s)" % (datetime.date.today().isoformat(), nr)]
     zeilen += ["%s: %s" % (name, werte[name]) for _, name in HANDGRIFF_FELDER]
-    return _nach_aussen(_schreiben_mit_marke(nr, "\n".join(zeilen), "Handgriff-Vorbereitung"))
+    rc = _nach_aussen(_schreiben_mit_marke(nr, "\n".join(zeilen), "Handgriff-Vorbereitung"))
+    hinweis_text = "\n".join(getattr(args, feld) for feld, _ in HANDGRIFF_FELDER)
+    if (rc == 0 and not _handgriff_fester_halt(hinweis_text, verneinung_pruefen=False)
+            and not re.search(r"\b(?:" + "|".join(re.escape(wort) for wort in HANDGRIFF_LOESCHWOERTER)
+                              + r")\b", hinweis_text, re.I)):
+        print("Hinweis: Scheitert das nur an einer Berechtigung, die Hans im Chat geben kann? "
+              "Dann frag ihn jetzt im Chat mit dem genauen Befehl und seiner Wirkung, führe ihn nach "
+              "seinem Ja selbst aus und hake diese Zeile mit seinem Wortlaut ab. "
+              "Das gilt nicht für Löschen, Anmeldungen, Zugangsdaten und Befehle, die eine Regel "
+              "Hans' eigenem Terminal vorbehält: Die bleiben Handgriff.")
+    return rc
 
 
 def cmd_abhaken(args):

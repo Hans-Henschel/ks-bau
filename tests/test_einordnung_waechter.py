@@ -919,6 +919,101 @@ def test_sperr_text_je_muster_loeschen_kern_zielkarte(waechter, monkeypatch, tmp
     assert "Halte-Tafel" not in grund
 
 
+def test_sperr_text_frage_statt_handgriff(waechter, monkeypatch, tmp_path):
+    """RV-9: kein gemeinsamer Handgriff-Satz fuer Kern/Abnahme, Loeschen bleibt Handgriff."""
+    _tafel_attrappe(monkeypatch, _stellung("an"))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", KERN_EDIT, "Edit")
+    kern = _deny(aus)["permissionDecisionReason"]
+    assert zeile["lage"]["sperre"] == "gesperrt"
+    assert "Kein Handgriff" in kern and "Hans im Chat" in kern
+    assert "zuerst" in kern and "zeigen <nr>" in kern
+    assert "Tafel gerade nicht lesbar" in kern and "später wiederholen" in kern
+    # RV-9 Runde 5: ein ersatzweises `an` bei Lesefehler ist keine Frage an Hans.
+    assert ('Meldet `zeigen` dabei „nicht lesbar“, gilt das angezeigte `an` nur ersatzweise: '
+            'nicht Hans fragen, sondern die Aktion später wiederholen. '
+            'Steht sie auf `semi` oder `aus` und die Sperre kommt trotzdem, war die Tafel gerade nicht lesbar '
+            '(später wiederholen), oder der Ordner hat keinen Ticket-Zweig (im Ticket-Ordner arbeiten). '
+            'Kein Handgriff: Steht sie wirklich auf `an`, Hans im Chat fragen,') in kern
+    assert "keinen Ticket-Zweig" in kern and "im Ticket-Ordner arbeiten" in kern
+    assert "Bis dahin mit allem anderen weiterarbeiten." in kern
+    assert "halte_tafel.py handgriff" not in kern
+    assert "genau diese Stellung" in kern and "ein allgemeines Ja zur Änderung genügt nicht" in kern
+    assert "--wortlaut '<Hans-Wortlaut>' --fundort Chat" in kern
+    assert kern.index("protokoll --ticket") < kern.index("erst dann die Aktion wiederholen")
+    for feld in ("schluessel", "stellung", "frage", "wahl", "grund", "rueckholweg", "gegencheck"):
+        assert "--" + feld in kern
+
+    _kommentar(monkeypatch, ("egal", None))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", _karte(tmp_path), "Edit")
+    ziel = _deny(aus)["permissionDecisionReason"]
+    assert zeile["lage"]["sperre"] == "gesperrt"
+    assert "Kein Handgriff" in ziel and "Hans im Chat" in ziel
+    assert "halte_tafel.py handgriff" not in ziel and "in derselben Änderung" in ziel
+    assert "die Zeile allein vorab einzutragen sperrt erneut" in ziel
+
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe",
+                            {"command": "rm scripts/einordnung.py"})
+    loeschen = _deny(aus)["permissionDecisionReason"]
+    assert zeile["lage"]["sperre"] == "gesperrt"
+    assert "auch nach einem Ja" in loeschen and "ohne Frage und ohne Handgriff" in loeschen
+    assert "halte_tafel.py handgriff --ticket <nr>" in loeschen
+    assert "--warum '<Halt (2) und Pfad>'" in loeschen
+    assert ", außer bei Kern-, Regel- und Hook-Pfaden: dort gilt auch fürs Verschieben `h4`" in loeschen
+
+    # Gemischte Muster: eine Loeschung oeffnet weder h4 noch die Ziel-Karten-Abnahme.
+    loesch_zusatz = (
+        "`h4` und Ziel-Karten-Abnahme öffnen eine Löschung nicht; Hans dafür nicht danach fragen. "
+        "Enthält der Befehl auch eine Änderung an einem Kern-, Regel-, Hook- oder Ziel-Karten-Pfad: "
+        "diese in einem eigenen Befehl ausführen, dann nennt der Wächter den Weg dafür.")
+    for muster in (["loeschen", "kern_regel_pfad"], ["loeschen", "ziel_karte_feld"],
+                   ["loeschen", "kern_regel_pfad", "ziel_karte_feld"]):
+        lage = {"ticket": "4711", "pfade": ["AGENTS.md"], "loescht": ["AGENTS.md"], "sperre": None}
+        grund = waechter._sperre(lage, {"treffer": muster, "unklar_regeln": []})
+        assert lage["sperre"] == "gesperrt"
+        assert "halte_tafel.py handgriff --ticket <nr>" in grund
+        assert grund.count(loesch_zusatz) == 1
+        assert "Kein Handgriff" not in grund and "setzen h4=" not in grund
+
+    # RV-9 Runde 4: Loeschen mit Kern-Pfad nennt nur den getrennten Aenderungsbefehl.
+    repo = _repo(tmp_path, "ticket/4711-probe")
+    (repo / ".claude/unterordner").mkdir(parents=True)
+    (repo / ".claude/unterordner/x.txt").write_text("Probe\n", encoding="utf-8")
+    _git_still(repo, "add", ".claude/unterordner/x.txt")
+    for befehl in ("rm .claude/unterordner/x.txt", "rm -r .claude/unterordner"):
+        aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe",
+                                {"command": befehl})
+        grund = _deny(aus)["permissionDecisionReason"]
+        assert zeile["lage"]["sperre"] == "gesperrt"
+        assert set(zeile["treffer"]) == {"loeschen", "kern_regel_pfad"}
+        assert "halte_tafel.py handgriff --ticket <nr>" in grund
+        assert grund.count(loesch_zusatz) == 1
+        assert "Kein Handgriff" not in grund and "setzen h4=" not in grund
+
+    # Loeschen und Aendern verschiedener Pfade: ebenfalls nur der Trenn-Hinweis.
+    repo = _repo(tmp_path, "ticket/4711-probe")
+    (repo / "docs").mkdir()
+    (repo / "docs/alt.md").write_text("Probe\n", encoding="utf-8")
+    _git_still(repo, "add", "docs/alt.md")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe",
+                            {"command": "rm docs/alt.md && echo x >> AGENTS.md"})
+    grund = _deny(aus)["permissionDecisionReason"]
+    assert zeile["lage"]["sperre"] == "gesperrt"
+    assert set(zeile["treffer"]) == {"loeschen", "kern_regel_pfad"}
+    assert grund.count(loesch_zusatz) == 1
+    assert "halte_tafel.py handgriff --ticket <nr>" in grund
+    assert "Kein Handgriff" not in grund and "setzen h4=" not in grund
+
+    # Ebenso fuer Ziel-Karten und fuer teilweise geloeschte Kern-Pfade (nur Text-Zusammenbau).
+    for muster in (["loeschen", "kern_regel_pfad"], ["loeschen", "ziel_karte_feld"]):
+        lage = {"ticket": "4711", "pfade": ["AGENTS.md", "plan.md"],
+                "loescht": ["AGENTS.md"], "sperre": None}
+        grund = waechter._sperre(lage, {"treffer": muster, "unklar_regeln": []})
+        assert lage["sperre"] == "gesperrt"
+        assert grund.count(loesch_zusatz) == 1
+        assert "Kein Handgriff" not in grund and "setzen h4=" not in grund
+        assert "halte_tafel.py handgriff --ticket <nr>" in grund
+
+
 def test_go_pruefen_importfehler_sperrt_statt_durchzulassen(waechter, monkeypatch, tmp_path):
     """R4-E3: blockierter `halte_tafel`-Import im Pruefpfad = nicht belegt = Sperre, kein Durchlass."""
     monkeypatch.setitem(sys.modules, "halte_tafel", None)  # `import halte_tafel` wirft ImportError

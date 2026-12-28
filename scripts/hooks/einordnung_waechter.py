@@ -42,16 +42,36 @@ ZAUN_ZEILE = re.compile(r'^\s*(`{3,}|~{3,})(.*)$')
 # keinen Beleg-Weg (Loeschungs-Tor), `kern_regel_pfad` oeffnet allein die Halte-Tafel-Stellung h4, `ziel_karte_feld`
 # die Go-Zeile samt Kommentar-Lesung. Kein Muster sagt, Hans fuehre selbst aus.
 SPERR_WEG = {
-    "loeschen": ("Löschung sperrt der Wächter immer (Löschungs-Tor, Halt (2)): verschieben statt löschen "
-                 "(`git mv`/`mv`); ist echtes Löschen nötig, eine Handgriff-Zeile an Hans ablegen "
-                 "(`python scripts/halte_tafel.py handgriff`)."),
-    "kern_regel_pfad": ("Kern-/Regel-/Hook-Pfad bleibt gesperrt, solange die Halte-Tafel `h4` für dieses Ticket "
-                        "`an` sagt (`python scripts/halte_tafel.py zeigen <nr>`); steht sie auf `semi` oder `aus`, "
-                        "läuft die Aktion, sofern kein anderes Muster sie sperrt."),
+    "loeschen": ("Löschung sperrt der Wächter immer, auch nach einem Ja von Hans im Chat (Löschungs-Tor, Halt (2)). "
+                 "Zuerst verschieben statt löschen (`git mv`/`mv`): das geht ohne Frage und ohne Handgriff"
+                 ", außer bei Kern-, Regel- und Hook-Pfaden: dort gilt auch fürs Verschieben `h4`. "
+                 "Reicht das nicht und ist echtes Löschen nötig, eine Handgriff-Zeile an Hans ablegen "
+                 "(python scripts/halte_tafel.py handgriff --ticket <nr> --handgriff '<Befehl>' "
+                 "--vorbereitet '<was bereitliegt>' --warum '<Halt (2) und Pfad>') und mit allem anderen weiterarbeiten."),
+    "kern_regel_pfad": ("Kern-/Regel-/Hook-Pfad: zuerst `python scripts/halte_tafel.py zeigen <nr>` prüfen. "
+                        "Der Pfad bleibt gesperrt, solange die Halte-Tafel `h4` für dieses Ticket `an` sagt; "
+                        "bei `semi` oder `aus` läuft die Aktion, sofern kein anderes Muster sie sperrt. "
+                        "Meldet `zeigen` dabei „nicht lesbar“, gilt das angezeigte `an` nur ersatzweise: "
+                        "nicht Hans fragen, sondern die Aktion später wiederholen. "
+                        "Steht sie auf `semi` oder `aus` und die Sperre kommt trotzdem, war die Tafel gerade nicht lesbar "
+                        "(später wiederholen), oder der Ordner hat keinen Ticket-Zweig (im Ticket-Ordner arbeiten)."
+                        " Kein Handgriff: Steht sie wirklich auf `an`, Hans im Chat fragen, ob er `h4` für dieses Ticket auf "
+                        "`semi` oder `aus` stellt (Pfad, Änderung und Wirkung nennen). Nur wenn er genau diese Stellung "
+                        "nennt oder bestätigt (ein allgemeines Ja zur Änderung genügt nicht): "
+                        "`python scripts/halte_tafel.py setzen h4=<semi|aus> --ticket <nr> --wortlaut '<Hans-Wortlaut>' "
+                        "--fundort Chat`. Danach zuerst den Entwurf (Diff) zeigen und die Protokoll-Zeile schreiben "
+                        "(`python scripts/halte_tafel.py protokoll --ticket <nr> --schluessel h4 --stellung <semi|aus> "
+                        "--frage '<…>' --wahl '<…>' --grund '<…>' --rueckholweg '<…>' "
+                        "--gegencheck '<Grund + Lauf-Kennung + Urteile>'`), erst dann die Aktion wiederholen. "
+                        "Bis dahin mit allem anderen weiterarbeiten."),
     "ziel_karte_feld": ("Ziel-Karten-Feld bleibt gesperrt, bis die Änderung im Ziel-Karten-Block genau eine neue "
                         "Zeile `Ziel-Karten-Go: <JJJJ-MM-TT> sha:<12 hex> „<Hans-Wortlaut>“ <Kommentar-Link>` mitbringt "
                         "und ihr `sha:<12 hex>` samt Wortlaut im verlinkten Issue-Kommentar belegt ist (mindestens "
-                        "%d Zeichen Wortlaut, als ganze Wörter; Stand: %s)."),
+                        "%d Zeichen Wortlaut, als ganze Wörter; Stand: %s)."
+                        " Kein Handgriff: Hans im Chat nach der Abnahme genau dieser Fassung fragen und sein Wort mit "
+                        "dem `sha:` als Kommentar am Ticket festhalten. Dann die Aktion wiederholen und die Zeile in "
+                        "derselben Änderung mitgeben wie den geänderten Ziel-Karten-Block; die Zeile allein vorab "
+                        "einzutragen sperrt erneut."),
 }
 # Wortlaut-Mindestlaenge | Wert 2 Zeichen | Quelle: eigene Wahl (#1729, Runde 5) | Folge: auch ein kurzes
 # echtes "Ja" belegt, wenn der Kommentar es samt `sha:` traegt -> Durchlass; ein Ein-Zeichen-Wortlaut sperrt.
@@ -530,7 +550,7 @@ def _h4_nicht_an(ticket):
 
 
 def _sperre(lage, erg):
-    """None = nicht sperren (auch bei unklar, Luecke, Stoerung); sonst der Grund-Text mit dem Handgriff-Weg.
+    """None = nicht sperren (auch bei unklar, Luecke, Stoerung); sonst der Grund-Text mit dem Weg je Muster.
     Setzt `lage["sperre"]` auf `gesperrt` bzw. `nur_protokoll`."""
     offen = []
     anzahl_neu = None  # Zahl der neuen Go-Zeilen; nur fuer den Sperr-Text.
@@ -563,12 +583,20 @@ def _sperre(lage, erg):
              "neue Zeile fehlt, Fingerabdruck passt nicht oder Wortlaut nicht belegt")
     stand = ("belegt" if lage.get("ziel_karte_go") is True else
              "%s; Fingerabdruck dieser Fassung: sha:%s" % (warum, lage.get("ziel_karte_sha")))
-    wege = [SPERR_WEG[r] % (GO_WORT_MIN, stand) if r == "ziel_karte_feld" else SPERR_WEG[r]
-            for r in ("loeschen", "kern_regel_pfad", "ziel_karte_feld") if r in muster]
+    wege = []
+    for r in ("loeschen", "kern_regel_pfad", "ziel_karte_feld"):
+        if r not in muster:
+            continue
+        if "loeschen" in muster and r in ("kern_regel_pfad", "ziel_karte_feld"):
+            continue
+        weg = SPERR_WEG[r] % (GO_WORT_MIN, stand) if r == "ziel_karte_feld" else SPERR_WEG[r]
+        wege.append(weg)
+    if "loeschen" in muster and muster.intersection(("kern_regel_pfad", "ziel_karte_feld")):
+        wege.append("`h4` und Ziel-Karten-Abnahme öffnen eine Löschung nicht; Hans dafür nicht danach fragen. "
+                    "Enthält der Befehl auch eine Änderung an einem Kern-, Regel-, Hook- oder Ziel-Karten-Pfad: "
+                    "diese in einem eigenen Befehl ausführen, dann nennt der Wächter den Weg dafür.")
     return ("Wächter sperrt (sicherer Treffer, nur diese drei Muster): " + "; ".join(zeilen) + mehr +
-            ". Handgriff-Zeile ablegen (python scripts/halte_tafel.py handgriff --ticket <nr> --handgriff '<Befehl>' "
-            "--vorbereitet '<was bereitliegt>' --warum '<Halt und Pfad>') und mit allem anderen weiterarbeiten. " +
-            " ".join(wege))
+            ". " + " ".join(wege))
 
 
 def main():

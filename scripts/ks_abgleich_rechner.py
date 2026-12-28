@@ -27,7 +27,10 @@ Exit (abgleich; bei mehreren Rechnern gilt die Rangfolge 5 vor 1 vor 4 vor 3 vor
   5 Daten ungueltig (es wird nichts gemessen)
 `pruefen`: 0 Daten gueltig, 5 Daten ungueltig, 2 Bedienfehler (argparse).
 Nur lesend: schreibt keine Datei. `pruefen` startet kein Fremdprogramm; die Ist-Erhebung (W2-2) startet lesend
-winget, powershell, gh und orca und liest die Einstellungs-Datei (nur den Wert von autoCompactWindow).
+winget, powershell, gh, die Anmelde-Befehle der sieben Programme (RV-6-W4: gh, claude, codex, opencode, pi, agy,
+tailscale) und orca und misst autoCompactWindow zuerst aus CLAUDE_CODE_AUTO_COMPACT_WINDOW (Prozess-Umgebung),
+sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Ein gefragtes Programm
+kann beim Status-Befehl seinen Zugang selbst erneuern.
 """
 from __future__ import annotations
 
@@ -462,14 +465,20 @@ IST_MARKE = "KS_ABGLEICH_IST"
 # Ein Kindprogramm starten, ohne Zeitkappe, aber mit Strg-C unterbrechbar. Rueckgabe (Exit-Code, stdout als Text; ""
 # ohne Ausgabe). subprocess.run blockiert unter Windows im Lesen und Warten, Strg-C kaeme erst an, wenn das Kind endet
 # (gemessen 2026-12-23). Hier liest und wartet ein Daemon-Faden, der Hauptfaden schaut alle 0,1 s nach (nur Takt, kein
-# Abbruch nach Zeit). Bei jeder Ausnahme im Hauptfaden (auch Strg-C) wird das Kind beendet. Kein with und kein
+# Abbruch nach Zeit). Bei jeder Ausnahme im Hauptfaden (auch Strg-C) wird das Kind beendet; unter Windows beendet
+# vorher `taskkill /T` den ganzen Baum (auch Enkel hinter `.cmd`-Startern), und fehlt `taskkill` oder kommt ein zweites
+# Strg-C, endet das direkte Kind trotzdem. Kein with und kein
 # stdout.close() im Abbruch: haelt ein Enkel-Prozess das Rohr, wuerde das Schliessen neben dem lesenden Faden blockieren.
+# `umgebung` geht als env an das Kind (None = wie heute geerbt); `mit_fehlerstrom=True` lenkt stderr in stdout (beide
+# Stroeme zusammen im Speicher), sonst bleibt stderr DEVNULL.
 # Der Quelltext dieser Funktion wird mitgesendet (sammler_quelltext()): nur Standardbibliothek und verborgen_kwargs.
-def _kind(argv, mit_ausgabe):
+def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
+    import os
     import subprocess
     import threading
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if mit_ausgabe else subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, **verborgen_kwargs())
+                         stderr=subprocess.STDOUT if mit_fehlerstrom else subprocess.DEVNULL,
+                         env=umgebung, **verborgen_kwargs())
     roh, fehl = [b""], []
 
     def lies():
@@ -488,21 +497,36 @@ def _kind(argv, mit_ausgabe):
         if fehl:
             raise fehl[0]
     except BaseException:
-        p.kill()
-        p.wait()
+        try:
+            if os.name == "nt":
+                try:
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, **verborgen_kwargs())
+                except OSError:
+                    pass
+        finally:
+            p.kill()
+            p.wait()
         raise
     return p.returncode, roh[0].decode("utf-8", "replace")
 
 
-# Ist-Sammler fuer sechs Soll-Arten (Programme, Aufgaben, Einstellung, Ablage-Ort, Pfade, gh-Anmeldung).
+# Ist-Sammler fuer sechs Soll-Arten (Programme, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer sieben Programme).
 #
 # Laien-Ebene: Fragt den Rechner, auf dem er laeuft, was dort wirklich da ist, und schreibt nur auf, was er
 # sieht; er urteilt nicht.
 # Technik: Der Quelltext dieser Funktion wird im Fern-Weg (ist_fern(), W2-3) mitgesendet, davor der von _kind();
 # sie darf deshalb nur Namen aus dem Klon (`wurzel`, Vorgabe: Arbeitsverzeichnis) und der Standardbibliothek benutzen,
-# nie Namen dieser Datei ausser `verborgen_kwargs` und `_kind`, die sammler_quelltext() vor die Funktion setzt.
+# nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind` und den HINWEIS-Konstanten, die sammler_quelltext() vor die
+# Funktion setzt.
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], aufgaben [Name],
-# pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung (bool).
+# pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name].
+# Einstellung: CLAUDE_CODE_AUTO_COMPACT_WINDOW aus der Prozess-Umgebung gewinnt (gesetzt und nicht leer, dort
+# ueber lese_schwelle() aus kontext_fuellstand gelesen; ungueltige Form ist nicht messbar); sonst der Schluessel
+# autoCompactWindow der Einstellungs-Datei unveraendert als Ist (int, Text, bool; nur andere Typen sind nicht
+# messbar; der env-Block der Datei wird nie gelesen). Der Leser wird erst im Umgebungs-Zweig importiert, damit ein
+# alter Klon ohne ihn die Datei weiter misst.
 # Rueckgabe: Liste je Frage genau ein Eintrag {id, ist, lage, hinweis}: lage "gemessen" (ist ist der Wert)
 # oder "nicht_messbar" (ist None, hinweis nennt die Ursache ohne Fremdinhalt). Ein Messfehler ist nie
 # "fehlt". Auf stderr steht je Schritt eine Zeile KS_ABGLEICH_SCHRITT. Keine Zeitkappe, stdin geschlossen,
@@ -510,6 +534,7 @@ def _kind(argv, mit_ausgabe):
 def sammle(fragen, wurzel=None):
     import json
     import os
+    import shutil
     import stat
     import sys
     import types
@@ -600,6 +625,23 @@ def sammle(fragen, wurzel=None):
             zeile(f["id"], None, "Schluessel nicht erlaubt")
             continue
         schritt("Einstellung " + schluessel)
+        umgebung = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        if umgebung is not None and umgebung != "":
+            quelle = "Umgebung"
+            herkunft = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+            try:
+                # Erst hier (Fern-Weg: alter Klon ohne den Leser verliert nur diese Zeile); kein Unterprozess.
+                from kontext_fuellstand import lese_schwelle
+            except (Exception, SystemExit) as exc:  # Import-Grenze: alter Klon kann das Modul nicht laden; nur der Typname
+                zeile(f["id"], None, quelle + ": kontext_fuellstand im Klon nicht ladbar (%s)" % type(exc).__name__)
+                continue
+            try:
+                zahl, _ = lese_schwelle(umgebung, herkunft, quelle)
+            except ValueError as exc:  # ungueltige Form oder ueber der Obergrenze: nicht messbar, nie "fehlt"
+                zeile(f["id"], None, quelle + ": " + str(exc))
+                continue
+            zeile(f["id"], zahl)
+            continue
         ort = os.path.expandvars(f["ort"])
         if "%" in ort:
             zeile(f["id"], None, "Ort der Einstellungs-Datei nicht aufloesbar")
@@ -612,12 +654,15 @@ def sammle(fragen, wurzel=None):
             continue
         if not isinstance(daten, dict):
             zeile(f["id"], None, "Datei ist kein Objekt")
-        elif schluessel not in daten:
+            continue
+        if schluessel not in daten:
             zeile(f["id"], "fehlt")
-        elif isinstance(daten[schluessel], (bool, int, str)):
-            zeile(f["id"], daten[schluessel])
+            continue
+        wert = daten[schluessel]
+        if isinstance(wert, (bool, int, str)):  # unveraendert; bool bleibt bool (der Vergleich urteilt nach Typ und Wert)
+            zeile(f["id"], wert)
         else:
-            zeile(f["id"], None, "Wert ist kein einfacher Wert")
+            zeile(f["id"], None, "Datei: Wert ist kein einfacher Wert")
 
     if fragen["ablage"]:
         schritt("Ablage-Ort (basis, _ablage)")
@@ -647,26 +692,105 @@ def sammle(fragen, wurzel=None):
         else:
             zeile(f["id"], None, "Pfad ist weder Datei noch Ordner")
 
-    if fragen["anmeldung"]:
-        schritt("gh auth status")
+    ANMELDUNG = {
+        "gh": (["gh", "auth", "status"], True, {}, ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR")),
+        "claude": (["claude", "auth", "status"], False, {"DISABLE_AUTOUPDATER": "1"},
+                   ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")),
+        "codex": (["codex", "login", "status"], True, {}, ()),
+        "opencode": (["opencode", "auth", "list", "--format", "json", "--standalone"], False, {}, ("XDG_CONFIG_HOME", "XDG_DATA_HOME")),
+        "pi": (["pi", "auth", "check", "--provider", "openai-codex", "--json", "--no-refresh"], False, {"PI_OFFLINE": "1"}, ()),
+        "agy": (["agy", "login", "--status"], True, {}, ()),
+        "tailscale": (["tailscale", "status", "--json"], False, {}, ()),
+    }
+
+    def lies_json(text):
         try:
-            code, _ = _kind(["gh", "auth", "status"], False)  # nur der Exit-Code, beide Ausgabestroeme verworfen
-            # Plan (Tests, Anmeldung): Exit 0 gleich; Exit != 0 = "Anmeldung offen" als Hinweis, kein Fehler. Ein Netzausfall
-            # erscheint hoechstens als Hinweis (gh-Exit-Codes ungemessen, Messweg Probelauf W2-5); nicht startbar = nicht messbar.
-            if code == 0:
-                zeile("anmeldung:gh", "vorhanden")
-            else:
-                zeile("anmeldung:gh", "Anmeldung offen", "gh: nicht angemeldet oder nicht pruefbar")
+            return json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+
+    for name in fragen["anmeldung"]:
+        zid = "anmeldung:" + name
+        schritt("Anmeldung " + name)
+        if name not in ANMELDUNG:
+            zeile(zid, None, HINWEIS_PROGRAMM_UNBEKANNT)
+            continue
+        argv, fehlerstrom, zusatz, weg = ANMELDUNG[name]
+        argv = list(argv)
+        try:
+            if name != "gh":
+                pfad = shutil.which(name)  # findet auch .cmd-Starter, die ein blanker Aufruf uebersieht
+                if pfad is None:
+                    zeile(zid, None, HINWEIS_PROGRAMM_FEHLT)
+                    continue
+                argv[0] = pfad
+            umgebung = dict(os.environ)  # Kopie: die eigene Umgebung bleibt unveraendert
+            for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR") + weg:
+                umgebung.pop(k, None)
+            umgebung.update(zusatz)
+            code, text = _kind(argv, True, umgebung, fehlerstrom)
         except OSError:
-            zeile("anmeldung:gh", None, "gh nicht startbar")
+            zeile(zid, None, HINWEIS_NICHT_STARTBAR)
+            continue
+        ist, hinweis = None, HINWEIS_ANTWORT_UNPASSEND
+        if name == "gh":
+            if code == 0:
+                ist, hinweis = "vorhanden", None
+            elif code == 1 and any(z.startswith("You are not logged into any GitHub hosts") for z in text.splitlines()):
+                ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+        elif name == "claude":
+            daten = lies_json(text) if code in (0, 1) else None
+            if isinstance(daten, dict) and daten.get("loggedIn") is False:
+                ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+            elif code == 0:
+                ist, hinweis = "vorhanden", None
+        elif name == "codex":
+            if code == 0:
+                ist, hinweis = "vorhanden", None
+            elif code == 1 and "Not logged in" in text.splitlines():
+                ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+        elif name == "opencode":
+            if code == 0:
+                daten = lies_json(text)
+                if isinstance(daten, list) and all(
+                        isinstance(e, dict) and isinstance(e.get("connections"), list)
+                        and all(isinstance(c, dict) for c in e["connections"]) for e in daten):
+                    if any(c.get("type") == "credential" for e in daten for c in e["connections"]):
+                        ist, hinweis = "vorhanden", None
+                    else:
+                        ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+        elif name == "pi":
+            daten = lies_json(text) if code in (0, 1) else None
+            if isinstance(daten, dict) and daten.get("status") == "not_ready":
+                ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+            elif code == 0:
+                ist, hinweis = "vorhanden", None
+        elif name == "agy":
+            if code == 0:
+                ist, hinweis = "vorhanden", None
+            elif code == 1 and any(z.startswith("Error: not signed in") for z in text.splitlines()):
+                ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+        elif name == "tailscale":
+            daten = lies_json(text)
+            if isinstance(daten, dict):
+                if daten.get("BackendState") == "Running":
+                    ist, hinweis = "vorhanden", None
+                elif daten.get("BackendState") == "NeedsLogin":
+                    ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
+        zeile(zid, ist, hinweis)
     return ergebnis
 
 
 def sammler_quelltext(fragen):
     """Fertiger Text fuer `python -c` im Klon: Quelltext von sammle() plus Aufruf; schreibt genau eine Zeile
-    `KS_ABGLEICH_IST {json}` auf stdout. Verpacken (base64) und Senden macht ist_fern() (W2-3)."""
+    `KS_ABGLEICH_IST {json}` auf stdout. Verpacken (base64) und Senden macht ist_fern() (W2-3).
+    sammle() laeuft fern allein aus diesem Text: die HINWEIS-Konstanten, die es braucht, stehen hier vorweg."""
     kopf = ("import os, sys\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
-            "from start_hilfe import verborgen_kwargs\n\n")
+            "from start_hilfe import verborgen_kwargs\n")
+    for name in ("HINWEIS_GH_OFFEN", "HINWEIS_PROGRAMM_FEHLT", "HINWEIS_NICHT_STARTBAR",
+                 "HINWEIS_ANTWORT_UNPASSEND", "HINWEIS_PROGRAMM_UNBEKANNT"):
+        kopf += "%s = %r\n" % (name, globals()[name])
+    kopf += "\n"
     return (kopf + inspect.getsource(_kind) + "\n\n" + inspect.getsource(sammle) + "\nimport json as _json\nprint(" + repr(IST_MARKE + " ")
             + " + _json.dumps(sammle(" + repr(fragen) + "), ensure_ascii=True))\n")
 
@@ -678,7 +802,7 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
     (kein Soll-Pfad, kein Ort, unbekannte Art); sie werden in ist_lokal() zu "nicht messbar".
     `soll_aus` einer Pfad-Zeile wird ueber config/rechner.json aufgeloest (Lader-Weg); `rechner_daten` (ein vom Lader
     gemerktes _RechnerDaten) ersetzt `rechner_pfad`, damit abgleich() die Datei nicht noch einmal liest."""
-    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": False}
+    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": []}
     vorab: dict = {}
     rd = _RechnerDaten(rechner_pfad, []) if rechner_daten is None else rechner_daten
     for z in soll_zeilen(soll, rechner):
@@ -710,7 +834,11 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
         elif art == "ablage":
             fragen["ablage"] = True
         elif art == "anmeldung":
-            fragen["anmeldung"] = True
+            if name in ANMELDE_PROGRAMME:
+                if name not in fragen["anmeldung"]:
+                    fragen["anmeldung"].append(name)
+            else:
+                vorab[zid] = HINWEIS_PROGRAMM_UNBEKANNT
         elif art != "mcp":
             vorab[zid] = "Soll-Art unbekannt"
     return fragen, vorab
@@ -843,7 +971,7 @@ def ist_lokal(soll, rechner, rechner_pfad=RECHNER_DATEI, orca_befehl=None, wurze
     Technik, Ergebnisform (W2-3 und W2-4 setzen darauf auf): Liste in der Reihenfolge von soll_zeilen(), je Soll-Zeile
     genau ein Eintrag {"id", "ist", "lage", "hinweis"}. lage "gemessen": ist ist der gemessene Wert (Programme,
     Aufgaben, MCP: "vorhanden" | "fehlt"; Pfade: "vorhanden" | "fehlt" | "ist datei" | "ist ordner"; Einstellung:
-    der Wert oder "fehlt"; Ablage-Ort: Pfad mit Schraegstrichen; gh: "vorhanden" | "Anmeldung offen").
+    die Zahl aus CLAUDE_CODE_AUTO_COMPACT_WINDOW oder der unveraenderte Datei-Wert (int, Text, bool), sonst "fehlt"; Ablage-Ort: Pfad mit Schraegstrichen; Anmeldung (anmeldung:<Programm>): "vorhanden" | "Anmeldung offen").
     lage "nicht_messbar": ist None, hinweis nennt die Ursache (nie Fremdinhalt); nie "fehlt", nie "gleich".
     Das Soll wird nicht gelesen oder verglichen; ein Soll-Wert null aendert die Messung nicht.
     `rechner_daten`: gemerkte config/rechner.json des Laders (siehe fragen_aus_soll)."""
@@ -871,7 +999,14 @@ HINWEIS_NICHT_MESSBAR = "am Rechner nicht messbar"  # fester Text: der Hinweis d
 # Haenger sichtbar ist"; Konsequenz: nur eine Anzeige auf stderr, keine Grenze und kein Abbruch.
 FERN_FORTSCHRITT_LESUNGEN = 30
 HINWEIS_GEKUERZT = "Orca meldet gekuerzte Terminal-Ausgabe (truncated); Messung womoeglich unvollstaendig"
-HINWEIS_GH_OFFEN = "gh: nicht angemeldet oder nicht pruefbar"
+HINWEIS_GH_OFFEN = "nicht angemeldet"  # fester Text fuer alle sieben; Name bleibt (Bestandstests)
+HINWEIS_PROGRAMM_FEHLT = "Programm nicht gefunden"
+HINWEIS_NICHT_STARTBAR = "Programm nicht startbar"
+HINWEIS_ANTWORT_UNPASSEND = "Antwort passt nicht"
+HINWEIS_PROGRAMM_UNBEKANNT = "Anmelde-Programm unbekannt"
+ANMELDE_PROGRAMME = ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscale")
+SATZ_VORHANDEN = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
+ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen"
 ERHOBEN, NICHT_ERREICHBAR, NICHT_MESSBAR = "erhoben", "nicht_erreichbar", "nicht_messbar"
 
 
@@ -945,10 +1080,10 @@ def _fern_ist_form(daten):
         if hinweis is not None and not isinstance(hinweis, str):
             return None
         # Fremdtext-Verbot: der Hinweis des Zielrechners wird nur auf seine Form geprueft und dann verworfen; der Text
-        # entsteht neu aus dem bekannten Zustand.
+        # entsteht neu aus dem bekannten Zustand. "Programm nicht gefunden" bleibt nur bei wortgleicher Meldung.
         if ist is None:
-            neu = HINWEIS_NICHT_MESSBAR
-        elif zid == "anmeldung:gh" and ist == "Anmeldung offen":
+            neu = HINWEIS_PROGRAMM_FEHLT if zid.startswith("anmeldung:") and hinweis == HINWEIS_PROGRAMM_FEHLT else HINWEIS_NICHT_MESSBAR
+        elif zid.startswith("anmeldung:") and ist == "Anmeldung offen":
             neu = HINWEIS_GH_OFFEN
         else:
             neu = None
@@ -1296,7 +1431,10 @@ def _bewerte(soll, abw, name, mess, rd: _RechnerDaten):
     fragen, _ = fragen_aus_soll(soll, name, rd.pfad, rd)
     pfade = {p["id"]: p["pfad"] for p in fragen["pfade"]}
     rows, hinweise, anmeldungen = _vergleiche(zeilen, mess["ist"], eintraege, pfade)
-    return {"rechner": name, "urteil": _rechner_urteil(mess["zustand"], rows), "hinweis": mess["hinweis"],
+    eintrag = soll["rechner"].get(name) if isinstance(soll.get("rechner"), dict) else None
+    rolle = eintrag.get("rollen") if isinstance(eintrag, dict) else None
+    rollen = list(rolle) if isinstance(rolle, list) else []
+    return {"rechner": name, "rollen": rollen, "urteil": _rechner_urteil(mess["zustand"], rows), "hinweis": mess["hinweis"],
             "zeilen": rows, "anmeldungen_offen": anmeldungen, "hinweise": hinweise, "warnungen": list(mess["warnungen"])}
 
 
@@ -1317,12 +1455,20 @@ def _ausgabe_text(ergebnisse, exit_code: int, abgebrochen: bool) -> None:
                                                    " | Grund: " + z["grund"] if z["grund"] != "" else ""))
         for h in r["hinweise"]:
             print("  Hinweis: " + h)
-        for a in r["anmeldungen_offen"]:
-            print("  Anmeldung offen: " + a)
         for w in r["warnungen"]:
             print("  Warnung: " + w)
     if abgebrochen:
         print("nicht messbar: abgebrochen")
+    print(SATZ_VORHANDEN)
+    for r in ergebnisse:
+        for a in r["anmeldungen_offen"]:
+            print("Anmeldung offen: %s (%s)" % (a, r["rechner"]))
+        for z in r["zeilen"]:
+            if z["id"].startswith("anmeldung:") and z["status"] == NICHT_MESSBAR:
+                print("Anmeldung nicht messbar: %s (%s)" % (z["id"], r["rechner"]))
+        if any(z["id"].startswith("anmeldung:") and z["status"] == NICHT_ERREICHBAR for z in r["zeilen"]):
+            print("Anmeldungen nicht erhoben: %s (nicht erreichbar)" % r["rechner"])
+    print(ZEILE_NICHT_GEMESSEN)
     print("Exit %d" % exit_code)
 
 
