@@ -108,7 +108,9 @@ def test_beispiel_73_prompt_beginnt_mit_name_rest_unveraendert(tmp_path, rolle):
     pflicht = ts.LESEPFLICHT_TICKET if rolle == "ticket" else ts.LESEPFLICHT
     assert rest.startswith(f"{pflicht}{ts.LESEPFLICHT_WIEDER}")
     assert str(tmp_path / ts.AUFTRAG) in rest
-    assert rest.endswith(f"Ticket #{NR} abarbeiten: {TITEL}")
+    # KO-2/V7: Der bisherige Wortlaut bleibt vor der eigenen letzten Marken-Zeile erhalten.
+    from ereignis import ABSENDER_MARKE
+    assert rest.endswith(f"Ticket #{NR} abarbeiten: {TITEL}\n{ABSENDER_MARKE}")
 
 
 def test_beispiel_73_launch_reicht_prompt_mit_kopfzeile_durch(tmp_path):
