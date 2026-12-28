@@ -237,6 +237,51 @@ def _angefasst(welt):
     return [e for e in welt.effects if e[:3] == RM or _restore_effekt(e)]
 
 
+@pytest.mark.parametrize("fehler", [False, True])
+def test_t7_135_136_rest_protokoll(tmp_path, monkeypatch, fehler):
+    """Teil 3; naechster GL39-Rest: echte Kopie unmittelbar vor rmtree.
+    Grenze: Git/Sitzungen/Halter an Naht gefaelscht; echte Temp-Dateien, kein Windows-Sperrtest."""
+    naht = alt.Fake(tmp_path, monkeypatch)
+    haupt = tmp_path / "_haupt"
+    haupt.mkdir()
+    name = "einordnung_waechter_protokoll.jsonl"
+    protokolle = alt._b77_protokolle(
+        tmp_path, monkeypatch, [(naht.target, "werkstueck")], fehler=fehler)
+    gesehen = protokolle.gesehen
+    z = ot.Ziel(naht.target, naht.zweig)
+    w = ot.Werkstueck(z, haupt, None, rest=True)
+    w.ignoriert = ot._ignorierte_liste(naht, naht.target, name)
+
+    def git(*args, **kw):
+        if args[:2] == ("branch", "--list"):
+            out = naht.zweig
+        elif args[0] == "rev-parse":
+            out = str(haupt / ".git")
+        elif args[:3] == ("ls-files", "--others", "--ignored"):
+            out = name + "\0"
+        else:
+            out = ""
+        return SimpleNamespace(stdout=out, stderr="", returncode=0)
+
+    monkeypatch.setattr(naht, "git", git)
+    echt = shutil.rmtree
+
+    def rmtree(p, **kw):
+        if str(p) == ot.langpfad(naht.target):
+            alt._b77_vor_rm(protokolle, naht.target)
+        return echt(p, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    if fehler:
+        with pytest.raises(ot.Abbruch, match="Sicherung absichtlich gesperrt"):
+            ot.rest_ordner_loeschen(naht, w, lokaler_beleg=True)
+        assert (naht.target / name).is_file() and not gesehen
+    else:
+        ot.rest_ordner_loeschen(naht, w, lokaler_beleg=True)
+        assert gesehen == [(naht.target, "werkstueck")] and not naht.target.exists()
+        assert haupt.is_dir() and not (haupt / name).exists()
+
+
 def test_gl39_rest_wirklauf_restore_dann_rm(welt, monkeypatch, capsys):
     # Faengt: ein neues `ende` laesst den Rest-Ordner als "ungesichert" stehen. Reihenfolge: Halter-Lesung,
     # dann restore, dann der bestehende Weg bis rm.

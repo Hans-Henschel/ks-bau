@@ -1080,6 +1080,74 @@ def test_5329_t19b_ruhen_laesst_unter_ticket_stehen(tmp_path, monkeypatch, capsy
     assert not any(pfad in c or "id:unter-id" in c for c in w.effects)
 
 
+@pytest.mark.parametrize("fehler", [False, True])
+def test_t7_135_136_ruhen_protokoll(tmp_path, monkeypatch, capsys, handgriffe, fehler):
+    """Teil 3; naechster E/F: bytegleiche Sicherung vor Steuer-/Werk-Entfernung.
+    Grenze: Git/Orca/gh gefaelscht, Temp-Dateien echt; Race nach Kopie offen."""
+    from test_orca_ticket import _b77_protokolle, _b77_vor_rm
+    w = WerkRuhe5329(tmp_path, monkeypatch)
+    name = "einordnung_waechter_protokoll.jsonl"
+    w.ignored = w.w_ignored = [name]
+    pfade = [(w.werk, "werkstueck"), (w.target, "steuer")]
+    protokolle = _b77_protokolle(tmp_path, monkeypatch, pfade, fehler=fehler)
+    gesehen = protokolle.gesehen
+    git_alt, orca_alt = w.git, w.orca
+
+    def git(*args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            _b77_vor_rm(protokolle, ot.Path(args[-1]))
+        return git_alt(*args, **kw)
+
+    def orca(*args):
+        if args[:2] == ("worktree", "rm"):
+            _b77_vor_rm(protokolle, w.target)
+        return orca_alt(*args)
+
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(w, "orca", orca)
+    rc, text = werk_lauf5329(w, capsys)
+    if fehler:
+        assert rc == 1 and "Sicherung absichtlich gesperrt" in text
+        assert not gesehen and all((p / name).is_file() for p, _ in pfade)
+    else:
+        assert rc == 0, text
+        assert gesehen == pfade and all(not p.exists() for p, _ in pfade)
+    assert w.state == "OPEN" and not (w.haupt / name).exists()
+
+
+@pytest.mark.parametrize("fehler", [False, True])
+def test_t7_135_136_ruhen_ks_bau_protokoll(tmp_path, monkeypatch, capsys, handgriffe, fehler):
+    """Teil 3; naechster D/E: Papier/Code-Kopien im wirklichen Zwei-Seiten-Ruheweg.
+    Grenze: kleines echtes Temp-Git, Orca/gh gefaelscht; keine Rechnerprobe/Race-Garantie."""
+    from test_wksbau6_b7_u3 import KWelt
+    from test_orca_ticket import _b77_protokolle, _b77_vor_rm
+    w = KWelt(tmp_path / "w", monkeypatch)
+    name = "einordnung_waechter_protokoll.jsonl"
+    for haupt in (w.haupt, w.klon):
+        with (haupt / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
+            f.write("\n" + name + "\n")
+    pfade = [(w.target, "papier"), (w.code, "code")]
+    protokolle = _b77_protokolle(tmp_path, monkeypatch, pfade, fehler=fehler, nr=NR)
+    gesehen = protokolle.gesehen
+    original = w.orca
+
+    def orca(*args):
+        if args[:2] == ("worktree", "rm"):
+            _b77_vor_rm(protokolle, w.code if args[3].endswith(str(w.code)) else w.target)
+        return original(*args)
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, text = ruhen_lauf(w, capsys)
+    if fehler:
+        assert rc == 1 and "Sicherung absichtlich gesperrt" in text
+        assert not gesehen and all((p / name).is_file() for p, _ in pfade)
+    else:
+        assert rc == 0, text
+        assert gesehen == pfade and all(not p.exists() for p, _ in pfade)
+    assert w.state == "OPEN"
+    assert all(not (p / name).exists() for p in (w.haupt, w.klon))
+
+
 def test_5329_t8_sauberes_werkstueck(tmp_path, monkeypatch, capsys):
     """T8 | E3. Closest test_e711b_ende_raeumt_werkstueck_im_eigenen_repo_vor_steuer closes the ticket.
     Only this requires ruhen to remove both folders/branches/entries while keeping OPEN.

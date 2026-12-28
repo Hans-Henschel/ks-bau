@@ -369,6 +369,89 @@ def test_5329_t26_startfehler_gegen_unklar(tmp_path, monkeypatch, fehler):
     assert all("--json" in a for a in calls)
 
 
+def _b77_protokolle(tmp_path, monkeypatch, pfade, *, fehler=False, nr="2118"):
+    """Nur Dateisystem-/Entfernungs-Grenze: Quelle und bytegleiche Kopie vor rm pruefen."""
+    import orte
+    ziel = tmp_path / "sicherung"
+    name = "einordnung_waechter_protokoll.jsonl"
+    inhalte = {Path(p): (seite + '\n{"test":true}\n').encode() for p, seite in pfade}
+    for p, inhalt in inhalte.items():
+        (p / name).write_bytes(inhalt)
+
+    def ort(zweck):
+        assert zweck == "sicherung"
+        if fehler:
+            raise OSError("Sicherung absichtlich gesperrt")
+        return str(ziel)
+
+    monkeypatch.setattr(orte, "zweck_ordner", ort)
+    return SimpleNamespace(pfade=dict(pfade), inhalte=inhalte, ziel=ziel, nr=nr, gesehen=[])
+
+
+def _b77_vor_rm(protokolle, p):
+    p = Path(p)
+    name = "einordnung_waechter_protokoll.jsonl"
+    seite = protokolle.pfade[p]
+    assert (p / name).read_bytes() == protokolle.inhalte[p]
+    kopien = list((protokolle.ziel / "einordnung_waechter").glob(protokolle.nr + "_" + seite + "_*.jsonl"))
+    assert len(kopien) == 1, "Protokoll muss VOR dem Entfernen gesichert sein"
+    assert kopien[0].read_bytes() == protokolle.inhalte[p]
+    protokolle.gesehen.append((p, seite))
+    # Die Fake-Entfernung emuliert Orca/Git; nur eigene Temp-Dateien werden entfernt.
+    (p / name).unlink()
+
+
+@pytest.mark.parametrize("fehler", ["kopie", "kollision"])
+def test_t7_136_sicherung_fehler_und_exklusiv(tmp_path, monkeypatch, fehler):
+    """Teil 3; naechster E: echte Kopier-/Zielkollision statt nur fehlendem Sicherungsort.
+    Grenze: lokales Dateisystem und eingefrorene Uhr; keine Ordner-Entfernung in diesem Teiltest."""
+    import orte
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    name = "einordnung_waechter_protokoll.jsonl"
+    (quelle / name).write_bytes(b"Quelle\n")
+    ziel = tmp_path / "sicherung"
+    (ziel / "einordnung_waechter").mkdir(parents=True)
+    monkeypatch.setattr(orte, "zweck_ordner", lambda zweck: str(ziel))
+    monkeypatch.setattr(ot, "datetime", SimpleNamespace(now=lambda tz: SimpleNamespace(strftime=lambda form: "fest")))
+    datei = ziel / "einordnung_waechter" / "2118_steuer_fest.jsonl"
+    if fehler == "kollision":
+        datei.write_bytes(b"Alte Sicherung\n")
+    else:
+        def kaputt(*args):
+            raise OSError("Kopie gesperrt")
+        monkeypatch.setattr(ot.shutil, "copyfileobj", kaputt)
+    with pytest.raises(ot.Abbruch, match="Sicherung gescheitert"):
+        ot._einordnung_protokoll_sichern(quelle, "2118", "steuer")
+    assert (quelle / name).read_bytes() == b"Quelle\n"
+    if fehler == "kollision":
+        assert datei.read_bytes() == b"Alte Sicherung\n"
+
+
+@pytest.mark.parametrize("pfad,bekannt", [
+    ("einordnung_waechter_protokoll.jsonl", True),
+    ("unter/einordnung_waechter_protokoll.jsonl", False),
+    ("anderes_protokoll.jsonl", False),
+])
+def test_t7_137_bekannt_nur_exakter_name(welt, pfad, bekannt):
+    """Teil 3; naechster G: exakte Klassifikation statt allgemeiner Werkstueck-Schutz.
+    Grenze: lokale Klassifikation, keine Zustellung, keine Race-Probe."""
+    assert welt.bekannt(pfad) is bekannt
+
+
+def test_t7_137_unbekannt_haelt_weiter_an(tmp_path, monkeypatch, capsys):
+    """Teil 3; naechster G: echter ende-Ablauf mit weiterer unbekannter Datei.
+    Grenze: Git/Orca/gh gefaelscht, kein echter Loeschvorgang."""
+    w = FakeFremdEnde(tmp_path, monkeypatch)
+    (w.werk / "anderes_protokoll.jsonl").write_text("behalten", encoding="utf-8")
+    w.w_ignored = ["anderes_protokoll.jsonl"]
+    w.st = "aus"
+    assert run(w, "--pruefen") == 0
+    assert ot.UNBEKANNT_BLEIBT in capsys.readouterr().out
+    assert w.effects == [] and w.werk.is_dir() and w.target.is_dir()
+    assert (w.werk / "anderes_protokoll.jsonl").read_text(encoding="utf-8") == "behalten"
+
+
 class Fake:
     def __init__(self, tmp_path, monkeypatch):
         # V7 (B′7.3 (c), Ticket #5032): Die Vorgabe des Schalters ist jetzt `ks-bau`. Diese Fakes bilden den Alt-Weg ab
