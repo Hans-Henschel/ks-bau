@@ -3416,6 +3416,13 @@ def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
 # --------------------------------------------------------------------------- #
 
 
+#: #5871: `abbruch_grund`-Namen, die selbst den getypten Anbieter-Fehler
+#: bezeichnen (Werte aus `cli_adapter._GRUND_STRUKTURIERTER_FEHLER`).
+_GRUND_ANBIETER_FEHLER = (
+    "opencode_strukturierter_fehler", "claude_result_is_error",
+    "agy_result_error", "pi_assistant_error")
+
+
 def ist_anbieter_stoerung(finding):
     """(ja, grund) — ist DIESER Ausfall eine belegte voruebergehende
     Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
@@ -3432,11 +3439,18 @@ def ist_anbieter_stoerung(finding):
     einem getypten Anbieter-Fehler; dort ist eine eigene Kanal-Zeile mit
     Limit-Wort ohne Stoerungs-Wortlaut ein eigener Fehler, ebenso jede
     `level=ERROR`- oder Traceback-Zeile nach der letzten Stoerungs-Zeile.
-    Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung.
+    Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung, ebenso
+    Befunde mit geliefertem Urteil.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
     if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
+        return False, ""
+    # Geliefertes Urteil: nie ersetzen. `_judge` leert `verdict` bei einem GO mit
+    # rc!=0, darum zaehlt dort auch das Urteil im Rohtext. Befunde ohne das Feld
+    # (Bau, Bench) sind nicht betroffen.
+    if "verdict" in finding and (finding["verdict"] or extract_verdict(str(
+            finding.get("raw_output_voll") or finding.get("raw_output") or ""))[0]):
         return False, ""
     def brauchbar(zeile):
         return ("small=true" not in zeile
@@ -3448,6 +3462,10 @@ def ist_anbieter_stoerung(finding):
     art = finding.get("strukturierter_fehler_art")
     getypt = finding.get("strukturierter_fehler_text")
     grund = str(finding.get("abbruch_grund") or "")
+    # Ein anderes Ende (still, kreist, ...) schlaegt die alte Stoerungs-Meldung.
+    if (grund and not grund.startswith("kontingent")
+            and grund not in _GRUND_ANBIETER_FEHLER):
+        return False, ""
     if grund.startswith("kontingent"):
         # Der Beleg traegt den getypten Quota-Typ bzw. Status 402 des Ereignisses.
         texte += str(finding.get("abbruch_beleg") or "").splitlines()

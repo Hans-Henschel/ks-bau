@@ -1053,6 +1053,15 @@ class Puls:
             # #5871: a proven transient outage also arrives as rate_limit/429;
             # it says nothing about the account, so it gets no quota label.
             # A typed provider.quota or HTTP 402 is never exempt.
+            # 402 is checked before the status filter: every event shape counts.
+            if (self._treffer is None
+                    and ereignis.kind == KIND_PROVIDER_ERROR
+                    and ereignis.source == SOURCE_PROVIDER
+                    and ereignis.exit_code == 402
+                    and _ANBIETER_STOERUNG.search(ereignis.text or "")):
+                self._treffer = Treffer(
+                    "kontingent_erschoepft", "402: %s" % ereignis.text,
+                    KLASSE_BLEIBEND, "signal")
             if (self._treffer is None
                     and ereignis.kind == KIND_PROVIDER_ERROR
                     and ereignis.source == SOURCE_PROVIDER
@@ -1066,8 +1075,6 @@ class Puls:
                 # Wortlaut muss der Beleg selbst die Absage tragen.
                 if stoerung and ereignis.status == "provider.quota":
                     beleg, stoerung = "provider.quota: %s" % beleg, False
-                elif stoerung and ereignis.exit_code == 402:
-                    beleg, stoerung = "402: %s" % beleg, False
                 if not stoerung:
                     self._treffer = Treffer(
                         "kontingent_erschoepft", beleg, KLASSE_BLEIBEND, "signal")

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import adapter_puls as ap
+import cli_adapter as ca
 import eskalation
 import gegencheck as gc
 import pruefer_rotation as pr
@@ -501,3 +502,70 @@ def test_bau_stoerung_mit_geaenderten_dateien_zaehlt_nicht_als_ausfall(
     assert code == s.build.EX_KONTINGENT, stderr
     assert "git-Stand unter --out-dir" in stderr, stderr
     assert ausfall == [], ausfall
+
+
+# --- Audit Runde 4: geliefertes Urteil, anderes Ende, 402 ------------------------ #
+
+_SOL = ("pi", "openai/gpt-6.1-sol")
+
+
+def test_geliefertes_urteil_wird_nie_ersetzt():
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    formen = (dict(stderr=_STOERUNG_STDERR), dict(text=_STOERUNG),
+              dict(text=_STOERUNG_429))
+    # Reserve im selben Konto: wie vor E1 wird auch bei getyptem 429 nichts ersetzt.
+    reserve = [{"cli": _CC_B[0], "model": _CC_B[1], "familie": "alibaba",
+                "konto": "commandcode"}]
+
+    def runde(paare, *a, **kw):
+        return [{"cli": paare[0][0], "model": paare[0][1], "adapter_exit": 0,
+                 "returncode": 0, "raw_output": "VERDIKT: GO\n", "error": ""}]
+
+    for urteil in ("NO-GO", "GO"):
+        for form in formen:
+            roh = _finding(adapter_exit=0, error="",
+                           raw_output="EINWAND: a.py:1 - kaputt\nVERDIKT: %s\n"
+                           % urteil, **form)
+            f = gc._judge(roh)
+            fall = (urteil, form)
+            assert gc.ist_anbieter_stoerung(f) == (False, ""), fall
+            zwei = gc._judge(runde([_SOL])[0])
+            neu, verworfen, _historie = gc._ersatz_kette(
+                "claude", [_CC_A, _SOL], [None, None], [f, zwei], reserve,
+                runde, SimpleNamespace(pruef_art="audit"),
+                melder=lambda t: None)
+            assert verworfen == [] and neu[0] is f, fall
+            assert gc.EXIT_VERDICT_LABEL[gc.exit_verdict(neu)] == "LAUF-FEHLER", fall
+
+
+def test_getypte_alte_stoerung_mit_anderem_ende():
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    for grund in ("still", "kreist", "notbremse", "pi_antwort_zu_lang"):
+        f = _finding(_STOERUNG, grund)
+        assert gc.ist_anbieter_stoerung(f) == (False, ""), grund
+    for grund in ("pi_assistant_error", "opencode_strukturierter_fehler",
+                  "claude_result_is_error", "agy_result_error",
+                  "kontingent_erschoepft", ""):
+        assert gc.ist_anbieter_stoerung(_finding(_STOERUNG, grund))[0], grund
+
+
+def test_status_402_in_jeder_ereignisform_ist_absage():
+    """Ticket #5871, issuecomment-8157351500: "Status 402"."""
+    def befunde(meldung):
+        for fehler in (
+                {"type": "provider.http", "status": 402, "message": meldung},
+                {"name": "APIError",
+                 "data": {"statusCode": 402, "message": meldung}}):
+            puls = ap.Puls()
+            puls.notiere_ereignis(ca._opencode_ereignis_aus_zeile(
+                json.dumps({"type": "error", "error": fehler})))
+            yield fehler, puls.pruefe()
+
+    for fehler, t in befunde(_STOERUNG):
+        assert t and t.grund_code == "kontingent_erschoepft", fehler
+        assert "402" in t.belegzeile, fehler
+        f = _finding(_STOERUNG, t.grund_code, abbruch_beleg=t.belegzeile)
+        assert gc._ist_ersetzbar(f)[:2] == (True, "konto"), fehler
+        assert gc.ist_anbieter_absage(f)[0], fehler
+    for fehler, t in befunde("Payment Required"):
+        assert t is None, fehler
