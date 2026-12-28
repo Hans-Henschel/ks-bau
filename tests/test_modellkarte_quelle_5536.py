@@ -61,6 +61,78 @@ def test_neues_modell_braucht_nur_die_karte(monkeypatch, tmp_path):
     assert mr.pruefe_modellname("claude", "claude-test-5536")[0]
 
 
+def test_neues_modell_erreicht_pruefung_und_helfer(monkeypatch, tmp_path):
+    # Fehler vorab: Neuer Kartenname erreicht Pruefer oder Helfer nicht.
+    # Naechster: test_neues_modell_braucht_nur_die_karte prueft nur Bau/Registry.
+    # Verify RED ohne Verhaltensaenderung: dieselben Ziel-Assertions muessen
+    # ohne die beiden Kartenzeilen fehlschlagen (Gegenprobe), mit ihnen bestehen.
+    text = KARTE.read_text(encoding="utf-8")
+    basis, model = "Claude Test 5536", "claude-test-5536"
+    paar = ("claude", model)
+    a = (f"| {basis} | anthropic | stark | — | pruefung | recherche | Test #5536 | "
+         "Freigabe-Verweis: audit: Mess-Beleg messung.json | pruefung,recon,routing |")
+    b = f"| claude | {model} | {basis} | Claude-Abo | — | — | — |"
+    zeile_a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    zeile_b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    erweitert = text.replace(zeile_a, zeile_a + "\n" + a).replace(zeile_b, zeile_b + "\n" + b)
+
+    for karten_text, vorhanden in ((text, False), (erweitert, True)):
+        # Frische Module und Rueckbau je Welt, keine Klassen anderer Tests reloaden.
+        with monkeypatch.context() as mp:
+            mr, mk = _welt(mp, tmp_path, karten_text)
+            pf = _laden("pruef_freigabe", mp)
+            _laden("pruefer_rotation", mp)
+            gc = _laden("gegencheck", mp)
+            es = _laden("eskalation", mp)
+            beleg = {"modell": "claude:" + model, "pruef_arten": ["audit"],
+                     "urteil": "freigabereif"}
+            beleg["pruefziffer"] = pf.pruefziffer(beleg)
+            (tmp_path / "messung.json").write_text(json.dumps(beleg), encoding="utf-8")
+            beleg_aufrufe = []
+
+            def freigabe(basismodell, art):
+                # Nur Dateigrenze umlenken; der echte Belegleser bleibt scharf.
+                ergebnis = pf.freigabe_gueltig(
+                    basismodell, art, karte_pfad=tmp_path / "karte.md",
+                    wurzel=tmp_path, bestand_pfad=ROOT / pf.BESTAND)
+                beleg_aufrufe.append((basismodell, art, ergebnis[0]))
+                return ergebnis
+
+            def zugaenge():
+                # Fremd-CLI-Listen einspeisen, keine Prozesse/Anbieter starten.
+                return mr.alle_kandidaten(
+                    runner=lambda: "openai/gpt-6.1-sol",
+                    katalog_pfad=str(tmp_path / "fehlt.json"), melder=lambda _: None)
+
+            pruefer = gc.kandidaten_pruefer(
+                "codex", kandidaten_fn=zugaenge, pruef_art="audit",
+                freigabe_fn=freigabe, rotation_pfad=str(tmp_path / "rotation.json"),
+                melder=lambda _: None)
+            routing = mk.routing_freigegebene()
+            # Recon hat keinen eigenen Slot: eskalation.kandidaten nutzt prozess.
+            helfer = es.kandidaten(
+                "prozess", kandidaten_fn=zugaenge,
+                rotation_pfad=str(tmp_path / "rotation.json"), melder=lambda _: None)
+            erreicht = {
+                "pruefung": paar in {(k["cli"], k["model"]) for k in pruefer},
+                "routing": paar in routing,
+                "recon/prozess": paar in {(k["cli"], k["model"]) for k in helfer},
+            }
+            for weg, angekommen in erreicht.items():
+                if vorhanden:
+                    assert angekommen, weg
+                else:
+                    with pytest.raises(AssertionError, match=weg):
+                        assert angekommen, weg
+                    assert not angekommen, weg
+            if vorhanden:
+                assert (basis, "audit", True) in beleg_aufrufe
+                assert "recon" in mk.kategorie_quelle()[paar]["freigabe"]
+            else:
+                assert not any(b == basis for b, _, _ in beleg_aufrufe)
+                assert paar not in mk.kategorie_quelle()
+
+
 def test_claude_modelle_waehlbar_ohne_katalog(monkeypatch, tmp_path):
     mr, mk = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
     fehlt = str(tmp_path / "fehlt.json")
