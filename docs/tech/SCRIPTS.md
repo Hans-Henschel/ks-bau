@@ -765,10 +765,10 @@ Einlass `helfer` (GL-2e #2860): meldet sich als Rang 2 im Einlass und wartet ab 
 Text: `docs/tech/scripts/3d_einordnung_waechter.md`
 Prüft und schreibt nur `loeschen`, `kern_regel_pfad` und `ziel_karte_feld` (sichere Treffer), dazu Lücken-Meldungen, Feld-Störungen und Abstürze; der Regel-Kern (`scripts/einordnung.py`) trägt seit #2916 nur noch diese drei Regeln. Ein sicherer Treffer sperrt (Hook-Ausgabe `deny`, Exit 0; `kern_regel_pfad` nur bei Halte-Tafel `h4 = an`), berechtigte Aktionen laufen über eine Handgriff-Zeile, Fehler lassen durch.
 
-## 3f. Sperren-Abgleich — `scripts/sperren_abgleich.py` *(#5569, Übertragung nach ks-bau)*
+## 3f. Sperren-Abgleich — `scripts/sperren_abgleich.py` *(#5569 W11-B, #5801 W11-C)*
 
 Text: `docs/tech/scripts/3f_sperren_abgleich.md`
-Vergleicht das Verzeichnis der 43 Sperren mit Quelltext und Einstellungen in ks-bau; läuft im Pflicht-Job `ks-gate`.
+Aufruf: `python scripts/sperren_abgleich.py [--wurzel <Repo>] [--link-pruefen]`; vergleicht Sperren-Verzeichnis, Quelltext und Einstellungen, in `ks-gate` mit der Skript-Kopie aus `refs/remotes/origin/main` (fehlt sie: rot). Go-Regel: Gegenüber der Merge-Basis braucht jede neue/geänderte oder gestrichene Sperren-Zeile, zugeordnete Haken-/Verbots-/Job-Zeile und Zeile unbekannter Listen genau eine passende neue `Sperren-Go`-Zeile, reines Inventar nicht; alte Freigaben bleiben erhalten. Exit 0 sauber, 1 Abweichung (R1/R2 oder R3 für Go), 2 Eingabe unlesbar/ungültig; ohne Link-Prüfung laute Warnung, voller Vertrag im Detail-Text.
 
 ## 4. Git-/Merge-/Lock-Orchestrierung *(SYS-03b = SYS-05b-3, gebaut 2026-06-10)*
 
