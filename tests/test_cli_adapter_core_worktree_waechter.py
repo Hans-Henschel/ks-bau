@@ -62,6 +62,9 @@ for a in cfg.get("aktionen", []):
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stdout.write(json.dumps({"type": "text", "sessionID": "ses_fake",
                              "part": {"type": "text", "text": "OK"}}) + "\n")
+# Complete the native replay; watcher assertions below remain unchanged.
+sys.stdout.write(json.dumps({"type": "step_finish", "sessionID": "ses_fake",
+                             "part": {"reason": "stop"}}) + "\n")
 sys.stdout.flush()
 '''
 

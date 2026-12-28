@@ -9,7 +9,7 @@ Modelle/Subprozesse gemockt — KEINE echten CLI-Calls. Deckt:
 
 W-MW-9 contract refresh (V7, router release): broken/incomplete streams must
 not use *_unbekanntes_ereignis (kontra accepts that as an answer). Exact new
-reasons and redacted diagnostics follow vertrag_e1e3.md; checks remain active.
+reasons and bounded raw-prefix diagnostics follow vertrag_e1e3.md; checks remain active.
 Native field evidence: fixtures/mw9_e1/opencode_A.jsonl (part.id, final stop).
 
 Lauffaehig ohne pytest:  python tests/test_cli_adapter.py
@@ -2479,7 +2479,7 @@ def test_e2_gueltiger_text_dann_unknown_endet_run_error_nie_ok():
     assert set(env) == {"cli", "model", "raw_output", "meta"}, set(env)
     assert env["meta"]["run_status"] == "run_error", env["meta"]
     assert env["meta"]["run_status"] != "ok"
-    assert env["meta"]["abbruch_grund"] == "opencode_strom_beschaedigt", env["meta"]
+    assert env["meta"]["abbruch_grund"] == "opencode_unbekanntes_ereignis", env["meta"]
     assert env["raw_output"] == "Paris"                    # Teiltext sichtbar, aber NICHT ok
 
 
@@ -2873,7 +2873,7 @@ def test_e3_gueltiger_assistant_dann_kaputt_endet_run_error_nie_ok():
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-600:])
     env = json.loads(cp.stdout.strip().splitlines()[-1])
     assert env["meta"]["run_status"] == "run_error", env["meta"]
-    assert env["meta"]["abbruch_grund"] == "claude_strom_beschaedigt", env["meta"]
+    assert env["meta"]["abbruch_grund"] == "claude_unbekanntes_ereignis", env["meta"]
     assert env["raw_output"] == "Paris"
 
 
@@ -4342,9 +4342,7 @@ def test_wkont_s1_json_unlesbar_beleg():
     beleg = meta["abbruch_beleg"]
     assert "art=json_unlesbar" in beleg, beleg
     assert "bytes=%d" % len(roh.encode("utf-8")) in beleg, beleg
-    # No raw prefix: it could contain tool arguments. Shape/byte checks remain.
-    assert _beleg_anfang(beleg) == "[Inhalt ausgelassen]"
-    assert roh not in beleg
+    assert _beleg_anfang(beleg).startswith(roh)
     assert len(_beleg_anfang(beleg)) <= ca.UNAUSWERTBAR_ANFANG_MAX
 
 

@@ -2685,6 +2685,8 @@ class _LaufFakten:
         self.kandidat = self.defekt = self.gestartet = False
         self.teiltext = []
         self.typ = None
+        self.subtyp = None
+        self.unbekannt_fehler = False
         self.zeilen_sitzung = None
         self.fall_art = "json_unlesbar"
         self.zusatz_beleg = None
@@ -2728,7 +2730,7 @@ class _LaufFakten:
             self.ende_zeile = self.zeilennr
 
     def zeile(self, sid, typ):
-        self.typ = typ if isinstance(typ, str) else None
+        self.typ = typ
         self.fall_art = "type_unbekannt"
         self.zeilennr += 1
         self.kandidat = False
@@ -2762,9 +2764,9 @@ class _LaufFakten:
                     else:
                         self.zusatz_sitzungen.add(sid)
         if not self.kandidat:
-            self.defekt = True
+            self.unbekannt_fehler = True
 
-    def fehlergrund(self, returncode, text):
+    def fehlergrund(self, returncode, text, ueberlang_sauber=False):
         if self.programm != "pi":
             if self.grund in ("max_tokens", "length"):
                 return "antwort_abgeschnitten"
@@ -2777,14 +2779,22 @@ class _LaufFakten:
             return "pi_endegrund_unbekannt"
         if self.defekt:
             return self.programm + "_strom_beschaedigt"
-        if not self.abschluss:
-            return self.programm + "_strom_unvollstaendig"
         if any(a["status"] == "offen" for a in self.aufrufe.values()):
-            return self.programm + "_werkzeug_offen"
+            # An existing overlong-line exemption cannot supply a receipt.
+            # E3 extras still require every tool to be closed.
+            if not ueberlang_sauber or self.zusaetze:
+                return self.programm + "_werkzeug_offen"
+        if self.unbekannt_fehler:
+            return self.programm + "_unbekanntes_ereignis"
+        if not self.abschluss:
+            # Preserve the existing empty-run status and inner nonzero exit.
+            if returncode != 0 or not (text.strip() or self.zeilennr):
+                return None
+            return self.programm + "_strom_unvollstaendig"
         if self.zusaetze and (returncode != 0 or not text.strip()
                 or self.ende_zeile <= self.zusatz_zeile
                 or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
-            return self.programm + "_zusatz_ungeklaert"
+            return self.programm + "_unbekanntes_ereignis"
         return None
 
     def meta(self):
@@ -2909,6 +2919,7 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakte
                   stream=stream, text=roh)
     if fakten is not None:
         _opencode_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     part = obj.get("part")
     if not isinstance(part, dict):
@@ -3031,6 +3042,7 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=
                   stream=stream, text=roh)
     if fakten is not None:
         _claude_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     sid = obj.get("session_id")
     if typ == "assistant":
@@ -3326,6 +3338,7 @@ def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None
         return unbekannt()
     if fakten is not None:
         _pi_fakten(obj, fakten)
+        fakten.subtyp = obj.get("subtype")
     typ = obj.get("type")
     if not isinstance(typ, str):
         return unbekannt()
@@ -3391,6 +3404,7 @@ def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=No
     durchlaeuft danach dieselbe Verbuchungs-Naht."""
     if fakten is not None:
         fakten.typ = None
+        fakten.subtyp = None
         fakten.kandidat = False
         fakten.fall_art = "json_unlesbar"
     if cli == "claude":
@@ -3436,14 +3450,19 @@ def _unauswertbar_beleg(roh, fall_art=None, fakten=None):
     (der Ausgabe-Riegel ist seit E1b-B abgebaut)."""
     roh = roh or ""
     if fakten is not None:
-        # Native fields have already been decoded. Never reparse or quote tool
-        # inputs/results in diagnostics, including truncated tool-use lines.
+        # Native fields have already been decoded; retain the established
+        # bounded diagnostic prefix without a second JSON decode.
         typ = fakten.typ
-        if fall_art in ("zeile_zu_lang", "rest_am_stromende"):
+        if typ is None or fall_art == "zeile_zu_lang":
             match = re.match(r'^\s*\{\s*"type"\s*:\s*"([^"]*)"', roh)
             typ = match.group(1) if match else None
-        return ("unauswertbare Zeile: art=%s type=%s bytes=%d anfang=[Inhalt ausgelassen]"
-                % (fall_art or fakten.fall_art, typ or "-", len(roh.encode("utf-8", "replace"))))
+        subtyp = None if fall_art == "zeile_zu_lang" else fakten.subtyp
+        anfang = (roh[:UNAUSWERTBAR_ANFANG_MAX].replace("\r\n", "\\n")
+                  .replace("\n", "\\n").replace("\r", "\\r"))[:UNAUSWERTBAR_ANFANG_MAX]
+        return ("unauswertbare Zeile: art=%s type=%s subtype=%s bytes=%d anfang=%s"
+                % (fall_art or fakten.fall_art, "-" if typ is None else str(typ),
+                   "-" if subtyp is None else str(subtyp),
+                   len(roh.encode("utf-8", "replace")), anfang))
     typ = "-"
     subtype = "-"
     try:
@@ -4529,7 +4548,11 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 if fakten.zusatz_beleg is None:
                     fakten.zusatz_beleg = _unauswertbar_beleg(ereignis.text, fakten=fakten)
                 return  # provisional: final completion gate decides E3
-            fakten.defekt = True
+            if (unauswertbar_art not in (None, "rest_am_stromende")
+                    or fakten.fall_art != "type_unbekannt"):
+                fakten.defekt = True
+            else:
+                fakten.unbekannt_fehler = True
         if fakten is not None and ereignis.kind != adapter_puls.KIND_UNKNOWN:
             sid = fakten.zeilen_sitzung
             if fakten.sitzung is None and isinstance(sid, str) and sid:
@@ -6142,12 +6165,6 @@ def cmd_run(args):
             puls.unauswertbar_beleg = "Pi-Strom ohne agent_settled"
     fakten = getattr(puls, "lauf_fakten", None)
     fakten_fehler = None
-    if fakten is not None and fakten.gestartet:
-        fakten_fehler = fakten.fehlergrund(returncode, stdout)
-        if unauswertbar and fakten_fehler is None:
-            fakten_fehler = args.cli + "_strom_beschaedigt"
-        if aufruf_fehler:
-            fakten_fehler = args.cli + "_strom_io_fehler"
     pi_thinking = getattr(puls, "pi_thinking", None)
     pi_stop_reason = getattr(puls, "pi_stop_reason", None)
     # E0 Zusatz C: length is truncated; deferred needs a separate retrieval.
@@ -6180,10 +6197,17 @@ def cmd_run(args):
         and getattr(puls, "result_sauber_nach_ueberlang", False)
         and getattr(puls, "ueberlang_antwort_vollstaendig", True)
         and returncode == 0)
+    if fakten is not None and fakten.gestartet:
+        fakten_fehler = fakten.fehlergrund(returncode, stdout, ueberlang_geduldet_sauber)
+        if unauswertbar and fakten_fehler is None:
+            fakten_fehler = args.cli + "_strom_beschaedigt"
+        if aufruf_fehler:
+            fakten_fehler = args.cli + "_strom_io_fehler"
     if ueberlang_geduldet and not ueberlang_geduldet_sauber:
         unauswertbar = True
         if fakten is not None and fakten.gestartet and fakten_fehler is None:
-            fakten_fehler = args.cli + "_strom_beschaedigt"
+            fakten_fehler = args.cli + ("_strom_unvollstaendig"
+                                       if not fakten.abschluss else "_strom_beschaedigt")
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
     if ueberlang_geduldet_sauber:
@@ -6244,7 +6268,8 @@ def cmd_run(args):
         abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
             args.cli, "unbekanntes_ereignis")
         abbruch_beleg = ""
-        if args.cli == "pi" and getattr(args, "pruef_art", None) == "treue":
+        if (args.cli == "pi" and getattr(args, "pruef_art", None) == "treue"
+                and not getattr(puls, "pi_settled", False)):
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
             # claude/opencode/agy). Ein Pi-Strom ohne agent_settled ist

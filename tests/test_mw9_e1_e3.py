@@ -272,9 +272,16 @@ def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
     assert code == 1, err
     assert env["meta"]["run_status"] == "run_error", env
     assert env["meta"]["abbruch_grund"], "Beschaedigung braucht benannten Grund"
-    # kontra accepts *_unbekanntes_ereignis as an answer; damage must not use it.
-    assert not env["meta"]["abbruch_grund"].endswith("_unbekanntes_ereignis")
-    assert "tool_payload_never_export_2657" not in json.dumps(env) + err
+    # Runde 2: valid unknown objects retain the established reason. Only
+    # unreadable lines, missing completion or open tools need new reasons.
+    if defekt in ("json", "kein_abschluss", "offenes_werkzeug"):
+        assert not env["meta"]["abbruch_grund"].endswith("_unbekanntes_ereignis")
+    else:
+        assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
+    # The bounded diagnostic prefix is unchanged; only the new fields must
+    # exclude payloads (contract Nachtrag Runde 2).
+    assert "tool_payload_never_export_2657" not in json.dumps(
+        {key: env["meta"][key] for key in FELDER})
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -446,6 +453,65 @@ def test_fakten_ueberleben_ausnahme_nach_stromstart(lauf, monkeypatch, cli, art)
     assert env["meta"]["geaenderte_dateien"] == changed
     assert env["meta"]["ende"] == _ende(cli)
     assert env["raw_output"].strip() in ("fertig", "fertig.")
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_geduldete_ueberlange_quittung_bleibt_erfolg(lauf, cli):
+    rows = _rows(cli)
+    calls, _ = _expected(rows, cli)
+    _, _, _, start, end = _tools(rows, cli)[-1]
+    receipt = rows[end]
+    # Existing limits, not new production limits. Force a line across multiple
+    # read chunks, so the real streaming overlong-line path is exercised.
+    if cli == "opencode":
+        begin = copy.deepcopy(receipt)
+        begin["part"]["state"]["status"] = "running"
+        begin["part"]["state"].pop("output", None)
+        rows.insert(start, begin)
+        receipt["part"]["state"]["output"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
+    elif cli == "claude":
+        receipt["message"]["content"][0]["content"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
+    else:
+        receipt["result"] = {"content": "x" * (3 * cli_adapter.PI_ZEILE_MAX)}
+    calls[-1]["status"] = "offen"
+    code, env, err = lauf(cli, rows)
+    assert env["meta"]["werkzeug_aufrufe"] == calls
+    assert env["meta"]["geaenderte_dateien"] == []
+    assert env["meta"]["ende"] == _ende(cli)
+    if cli == "pi":
+        # Pi exempts only agent_end, never tool_execution_end. Do not expand it.
+        assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
+    else:
+        assert code == 0 and env["meta"]["run_status"] == "ok", err
+        assert "geduldet" in err
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("position", ("vor_abschluss", "rest_am_ende"))
+def test_unbekanntes_objekt_behaelt_heutigen_grund(lauf, cli, position):
+    import kontra
+    rows = _rows(cli)
+    antwort = "| Ziel | Befund |\n| Z5 | unveraendert |\nLückenliste: keine."
+    if cli == "opencode":
+        next(r for r in rows if r["type"] == "text")["part"]["text"] = antwort
+    elif cli == "pi":
+        _final(rows, cli)["content"] = [{"type": "text", "text": antwort}]
+    else:
+        next(r for r in rows if r["type"] == "assistant" and
+             r["message"]["content"][0]["type"] == "text")["message"]["content"][0]["text"] = antwort
+        _final(rows, cli)["result"] = antwort
+    rows.insert(1 if position == "vor_abschluss" else len(rows),
+                {"type": "neues_format_2657", "status": "unbekannt"})
+    code, env, err = lauf(cli, rows, newline=position != "rest_am_ende")
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
+    assert env["raw_output"].strip() == antwort
+    assert kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
+    # The unknown-object exception cannot hide independent tool damage.
+    _tool_change(rows, cli, "offen")
+    code, env, err = lauf(cli, rows, newline=position != "rest_am_ende")
+    assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_werkzeug_offen", err
+    assert not kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
 
 
 def test_erhalt_agy_ohne_unbelegte_fakten(lauf):

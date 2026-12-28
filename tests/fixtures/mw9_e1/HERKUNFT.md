@@ -125,10 +125,68 @@ Im Bau nachgeholt, ohne Modell-/Programmstarts:
   `length` ist `antwort_abgeschnitten`; ein harmloser Zusatz mit spaeterem Resultat
   ist Erfolg. Zwei Erfolgsattrappen bekamen den nativen finalen step_finish(stop),
   eine Werkzeugattrappe part.id statt erfundenem part.callID. Rohpraefix-Diagnose
-  wurde durch explizit gepruefte Redaktion ersetzt (keine Werkzeug-Inhalte).
-  Jede Stelle mit alt/neu/Beleg steht im Baubericht `_runtime/2657/e1e3_BAUBERICHT.md`.
+  wurde in Runde 1 durch Redaktion ersetzt; **durch Nachtrag Runde 2 zurueckgenommen**:
+  Art/Laenge/gekuerzter Rohanfang bleiben wie zuvor, das Inhaltsverbot betrifft
+  die drei neuen Felder und die neue Duldungs-Zeile. Der Runde-1-Bericht ist
+  historisch; aktueller Nachweis: `_runtime/2657/r2_BAUBERICHT.md`.
 
-## Rot: je Instanz der Grund
+## Nachbesserung Runde 2 (vorrangiger Vertragsnachtrag)
+
+Rolle/Reminder/Regeln gelesen, CWD C:/ks/Bau_System.worktrees/2657 bestaetigt.
+Bau-Modell gpt-6.1-sol; keine echten Programm-/Modellstarts, kein Commit/Landen.
+Gueltige unbekannte Objekte behalten `*_unbekanntes_ereignis`, einschliesslich
+Restzeilen ohne LF; nicht lesbare Zeilen/fehlender Abschluss/offenes Werkzeug
+bleiben eigene Fehler. Ein unabhaengig offenes Werkzeug geht der Ausnahme vor;
+der echte Kontra-Leser weist diesen zusaetzlichen Gegenfall weiterhin ab. Teilantwort mit innerem Fehler-Exit und ganz leerer Lauf
+behalten den bisherigen Adapter-Exit/Status. Die Diagnose-Pruefung mit
+`[Inhalt ausgelassen]` wurde zurueckgenommen, nicht der etablierte Diagnose-Vertrag.
+Bestehende Ueberlang-Duldungen bleiben: Claude/OpenCode koennen eine Quittung
+verlieren; der Aufruf bleibt dann `offen`, ohne Schreibbeleg, bei sauberem Ende
+kein neuer Fehler. Pi duldet nur `agent_end`, keine Werkzeugquittung; Gegenfall
+bleibt `pi_antwort_zu_lang`. Kein neues Limit, keine neue Frist, ein Decode.
+
+Testliste:
+- tests/test_mw9_e1_e3.py::test_geduldete_ueberlange_quittung_bleibt_erfolg
+- tests/test_mw9_e1_e3.py::test_unbekanntes_objekt_behaelt_heutigen_grund
+
+Verify RED auf Runde-1-HEAD: 8 rot/1 gruen, danach alle neun gruen.
+W-MW-9 insgesamt 124/124 gruen (zuletzt 39,38 s, --durations=10). Alle 27 angeforderten
+Dateien plus W-MW-9 in kleinen Teilen ausgefuehrt (ein Prozess zugleich, groesster
+Teil 69,93 s). Zusammengesetzter Schlussstand: 1571 gruen, 13 vorbestehend rot,
+2 unveraenderte Live-Konto-Skips. Die 13 Kontra-Papierfehler sind erneut mit
+`git show 3d7abff:scripts/{cli_adapter,build,kontra}.py` nachgewiesen; keine
+fachfremde Reparatur. Kein Alles-gruen behauptet. Alle geaenderten Python-Dateien
+py_compile/pyflakes Exit 0. Vollstaendige Testaenderungsliste mit Alt/Neu/Grund:
+`_runtime/2657/r2_testinventar.md`; Bericht: `_runtime/2657/r2_BAUBERICHT.md`.
+Orts-Attrappe und zwei weitere Build-Erfolgsstroeme nur um nativen Abschluss
+ergaenzt, Assertions unveraendert. build.py-Weitergabe bereits korrekt, hier
+unveraendert; verbotene Skripte/Hooks/Einstellungen und Agy unveraendert.
+
+Groesster Mitschnitt pi_B, 127004 Byte/74 Zeilen: gepaarte Parser-Mediane
+1,17666/1,20485 ms (+2,40 %); vorherige Paarmessung -2,62 %, fruehe ungewaermte
+Probe +43,6 % (alle Rohwerte erhalten). Kein belastbarer deutlicher Mehrverbrauch
+abgeleitet. Huelle 2030/2031 Byte, ohne volatile Zeitwerte beide 2020 Byte;
+Faktenblock beide 699 Byte. `_runtime/2657/r2_messung_final.json`.
+Reale finale Gruende aus sieben Rohstroemen: Claude end_turn 2, OpenCode stop 3,
+Pi stop 2; Werkzeug-Zwischenschritte tool-calls/toolUse sind keine Enden.
+Timeout/Stille/OSError nach Start erreichen die gemeinsame Fakten-Huelle;
+vor Start unveraendert. Ausnahme-Replays belegen Fakten-Erhalt, nicht beliebigen
+realen Prozessabbruch. Bereit fuer Auditor: ja, mit ausgewiesener Baseline-Ausnahme.
+
+Testgrenzen: faengt Faktenverlust in Parser/Huelle/build und Kontra-Verwerfen
+einer vollstaendigen Antwort; faengt nicht Antigravity (kein Mitschnitt),
+gegencheck-Weitergabe (wartet), kuenftige Formate und E4-Prozessbesitz.
+Nicht belegt: unabhaengiges Audit, die genannten Grenzen; 13 alte Papier-Tests rot.
+
+Naechstliegender vorhandener Test:
+- tests/test_mw9_e1_e3.py::test_geduldete_ueberlange_quittung_bleibt_erfolg | tests/test_cli_adapter.py::test_wkont_s2l_ueberlange_user_zeile_wird_geduldet | Fehler, den nur der neue faengt: echte native Werkzeugbeginn-ID plus verworfene Quittung wird durch neue Faktenpruefung zum Fehler; keine erfundene Aenderung, auch OpenCode und Pi-Gegenfall.
+- tests/test_mw9_e1_e3.py::test_unbekanntes_objekt_behaelt_heutigen_grund | tests/test_cli_adapter.py::test_e2_gueltiger_text_dann_unknown_endet_run_error_nie_ok | Fehler, den nur der neue faengt: gueltiges unbekanntes Objekt vor/nach Ende (auch ohne LF) bekommt falschen Grund, echter Kontra-Leser verwirft vollstaendige Befundantwort; drei Programme.
+
+Rueckverfolgung:
+- tests/test_mw9_e1_e3.py::test_unbekanntes_objekt_behaelt_heutigen_grund | BAUPLAN W-MW-9, Vertrag, Leser und Rueckweg | „Unbekannt bleibt unbekannt“
+- tests/test_mw9_e1_e3.py::test_geduldete_ueberlange_quittung_bleibt_erfolg | BAUPLAN W-MW-9, Etappe E1/E3 | „bestehende Überlang-Duldungen“
+
+## Rot: je Instanz der Grund (historischer RED-Stand)
 tests/test_mw9_e1_e3.py::test_erfolg_nennt_werkzeug_und_aenderung[A-opencode] | Werkzeugspur/ID/Status/Pfad fehlt trotz nativer Editierung
 tests/test_mw9_e1_e3.py::test_erfolg_nennt_werkzeug_und_aenderung[A-pi] | Werkzeugspur/ID/Status/Pfad fehlt trotz nativer Editierung
 tests/test_mw9_e1_e3.py::test_erfolg_nennt_werkzeug_und_aenderung[A-claude] | Werkzeugspur/ID/Status/Pfad fehlt trotz nativer Editierung

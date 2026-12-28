@@ -310,14 +310,14 @@ def test_pi_text_only_at_message_end():
 @pytest.mark.parametrize("case,reason,status", [
     ("error", "pi_assistant_error", "run_error"),
     # W-MW-9 / kontra: these are failures, not tolerated unknown-event answers.
-    ("unknown", "pi_zusatz_ungeklaert", "run_error"),
+    ("unknown", "pi_unbekanntes_ereignis", "run_error"),
     ("stop_unknown", "pi_endegrund_unbekannt", "run_error"),
     ("unsettled", "pi_strom_unvollstaendig", "run_error"),
     ("aborted", "pi_abgebrochen", "abgebrochen"),
     ("length", "pi_unvollstaendig", "run_error"),
     ("deferred", "pi_unvollstaendig", "run_error"),
     ("toolUse", "pi_unvollstaendig", "run_error"),
-    ("pending", "pi_strom_beschaedigt", "run_error"),
+    ("pending", "pi_unbekanntes_ereignis", "run_error"),
     ("stop_aborted", "pi_abgebrochen", "abgebrochen")])
 def test_pi_envelope_end_states(tmp_path, case, reason, status):
     ws = tmp_path / "work"
