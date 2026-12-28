@@ -2288,9 +2288,12 @@ def _hinweis_auftrag_self_check(args, teil):
         cmd = ["self-check", "--brief-file", args.build_task_file,
                "--welle-id", args.welle_id, "--set-id", args.set_id,
                "--repo-root", str(REPO_ROOT), "--main-root", str(REPO_ROOT)]
-        for doc in _plan_doc_liste(args):
+        docs = _plan_doc_liste(args)
+        if docs:
+            wurzel = _plan_wurzel()
+        for doc in docs:
             pfad = Path(doc)
-            absolut = pfad if pfad.is_absolute() else Path(REPO_ROOT) / pfad
+            absolut = pfad if pfad.is_absolute() else Path(wurzel) / pfad
             if args.plan_auftrag is not None and not absolut.exists():
                 noch_nicht_pruefbar.append(
                     f"[graph-starter] Plan-Papier {doc}: noch nicht pruefbar "
@@ -2298,8 +2301,8 @@ def _hinweis_auftrag_self_check(args, teil):
                 continue
             if absolut.name.startswith("BAUPLAN_") and absolut.name.endswith(".md"):
                 cmd += ["--plan-papier", str(absolut)]
-            # build_node(): jedes gebundene Papier, repo-relativ, fuer Punkt 24.
-            relativ = os.path.relpath(absolut, REPO_ROOT).replace("\\", "/")
+            # build_node(): jedes gebundene Papier, plan-wurzel-relativ, fuer Punkt 24.
+            relativ = os.path.relpath(absolut, wurzel).replace("\\", "/")
             cmd += ["--plan-doc", relativ]
         with contextlib.redirect_stdout(puffer), contextlib.redirect_stderr(puffer):
             rc = brief_preflight.main(cmd)
