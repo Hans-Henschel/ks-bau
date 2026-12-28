@@ -2676,6 +2676,7 @@ class _LaufFakten:
     def __init__(self, programm):
         self.programm = programm
         self.aufrufe = {}
+        self.aufruf_folge = []
         self.dateien = {}
         self.grund = None
         self.abschluss = False
@@ -2691,10 +2692,8 @@ class _LaufFakten:
         self.zusatz_beleg = None
         self.werkzeug_fakten_luecke = False
 
-    def beginn(self, ident, name, eingabe):
+    def beginn(self, ident, name, eingabe, quittung=False):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
-            return
-        if ident in self.aufrufe:
             return
         pfade = []
         # Only explicit native path fields; never shell commands, contents or outputs.
@@ -2703,8 +2702,20 @@ class _LaufFakten:
                 pfad = eingabe.get(key)
                 if isinstance(pfad, str) and pfad and pfad not in pfade:
                     pfade.append(pfad)
+        bisher = self.aufrufe.get(ident)
+        if bisher is not None and bisher["name"] == name:
+            if bisher["status"] == "offen":
+                for pfad in pfade:
+                    if pfad not in bisher["pfade"]:
+                        bisher["pfade"].append(pfad)
+                return
+            if quittung and bisher["pfade"] == pfade:
+                # OpenCode repeats its combined completion event; not a new start.
+                return
         self.abschluss = False
-        self.aufrufe[ident] = {"id": ident, "name": name, "status": "offen", "pfade": pfade}
+        aufruf = {"id": ident, "name": name, "status": "offen", "pfade": pfade}
+        self.aufrufe[ident] = aufruf  # Receipts always address the latest start.
+        self.aufruf_folge.append(aufruf)
 
     def quittung(self, ident, status):
         if not isinstance(ident, str) or ident not in self.aufrufe:
@@ -2737,12 +2748,13 @@ class _LaufFakten:
 
     def unbekannt(self, obj):
         # Structural, never a list of unknown event type names.
-        verboten = {"error", "errors", "is_error", "isError", "command", "state",
-                    "status", "subtype", "stop_reason", "stopReason", "reason",
-                    "finishReason", "terminal_reason", "aborted", "result", "text",
-                    "content", "message", "messages", "part", "delta", "input",
-                    "output", "args", "arguments", "tool", "toolCallId", "toolName",
-                    "tool_use_id", "tool_use", "tool_result", "tool_use_result"}
+        verboten = {"error", "errors", "iserror", "command", "state",
+                    "status", "subtype", "stopreason", "reason", "finishreason",
+                    "terminalreason", "aborted", "result", "text", "content",
+                    "message", "messages", "part", "delta", "input", "output",
+                    "args", "arguments", "success", "code", "exit", "data",
+                    "level", "severity"}
+        verwandte = ("tool", "response", "answer", "severity", "level", "data")
         fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota")
 
         def fehlername(name):
@@ -2750,11 +2762,14 @@ class _LaufFakten:
 
         def unkritisch(wert):
             if isinstance(wert, dict):
-                return (not any(k in verboten or k.lower() in ("success", "code", "exit")
-                                or fehlername(k) for k in wert)
+                namen = (k.lower().replace("_", "").replace("-", "") for k in wert)
+                return (not any(k in verboten or k.startswith(verwandte)
+                                or fehlername(k) for k in namen)
                         and all(unkritisch(v) for v in wert.values()))
             if isinstance(wert, list):
                 return all(unkritisch(v) for v in wert)
+            if isinstance(wert, str):
+                return not fehlername(wert)
             return True
         typ = obj.get("type")
         self.kandidat = (isinstance(typ, str) and bool(typ.strip())
@@ -2772,14 +2787,17 @@ class _LaufFakten:
 
     def fehlergrund(self, returncode, text):
         # Runde 4: established unknown-event failures precede new end checks.
-        offen = any(a["status"] == "offen" for a in self.aufrufe.values())
+        offen = any(a["status"] == "offen" for a in self.aufruf_folge)
         if self.zusaetze and (
                 returncode != 0 or not text.strip() or offen or not self.abschluss
                 or self.ende_zeile <= self.zusatz_zeile
                 or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
             return self.programm + "_unbekanntes_ereignis"
+        if returncode == 0 and not text.strip():
+            return None  # Empty reviewer output remains eligible for replacement.
         if self.programm != "pi":
-            if self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn"):
+            if (self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn")
+                    or (self.programm == "opencode" and self.grund in ("error", "interrupted"))):
                 return "antwort_abgeschnitten"
             if self.grund in ("refusal", "content-filter", "content_filter"):
                 return "antwort_verweigert"
@@ -2794,7 +2812,7 @@ class _LaufFakten:
         return None
 
     def meta(self):
-        meta = {"werkzeug_aufrufe": list(self.aufrufe.values()),
+        meta = {"werkzeug_aufrufe": list(self.aufruf_folge),
                 "geaenderte_dateien": list(self.dateien.values()),
                 "ende": {"programm": self.programm, "grund": self.grund}}
         if self.werkzeug_fakten_luecke:
@@ -2816,8 +2834,9 @@ def _opencode_fakten(obj, fakten):
         ident = part.get("id") or part.get("callID")  # native older OpenCode shape
         if not ident:
             return  # no ID: no attributable tool facts, unchanged native verdict
-        fakten.beginn(ident, part.get("tool"), state.get("input"))
         status = state.get("status")
+        fakten.beginn(ident, part.get("tool"), state.get("input"),
+                      quittung=status in ("completed", "error"))
         if status in ("completed", "error"):
             fakten.quittung(ident, "ok" if status == "completed" else "fehler")
     elif typ == "step_finish":
@@ -4673,6 +4692,13 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
             return False
+        if fakten is not None:
+            # This path deliberately precedes JSON decoding (possibly only a
+            # prefix exists). Diagnose THIS line, never stale preceding facts.
+            for key, attr in (("type", "typ"), ("subtype", "subtyp")):
+                match = re.search(r'"' + key + r'"\s*:\s*"([^"\\]*)"', zeile)
+                setattr(fakten, attr, match.group(1) if match else None)
+            fakten.kandidat = False
         m = re.match(
             r'^\s*\{\s*"type"\s*:\s*(?:'
             r'"(agent_end|tool_execution_update|tool_execution_end|turn_end)"\s*[,}]'
@@ -6119,7 +6145,12 @@ def cmd_run(args):
         sys.stderr.write("FEHLER: Zeit-Notbremse nach %ss -> Prozessbaum gekillt.\n"
                          % args.timeout)
         notbremse = True
-        stdout, stderr, returncode = (exc.output or ""), (exc.stderr or ""), None
+        fakten = getattr(puls, "lauf_fakten", None)
+        # OS boundary exceptions need not carry captured bytes. Preserve the
+        # already parsed answer just as on the OSError path; never parse twice.
+        stdout = exc.output if exc.output is not None else (
+            "".join(fakten.teiltext) if fakten is not None and fakten.gestartet else "")
+        stderr, returncode = (exc.stderr or ""), None
     except OSError as exc:
         sys.stderr.write("FEHLER: %s-Aufruf fehlgeschlagen: %s\n" % (args.cli, exc))
         # SYS-ADAPTER-ZEITPUNKT-01: MEHRDEUTIG - kein pauschales "nichts
@@ -6169,7 +6200,8 @@ def cmd_run(args):
     # E0 Zusatz C: length is truncated; deferred needs a separate retrieval.
     # toolUse still awaits a follow-up assistant answer; agent_settled does not
     # complete it. Only the LAST assistant stopReason decides (normal tools work).
-    pi_unvollstaendig = args.cli == "pi" and pi_stop_reason in ("length", "deferred", "toolUse")
+    pi_unvollstaendig = (args.cli == "pi" and (bool(stdout.strip()) or unauswertbar)
+                         and pi_stop_reason in ("length", "deferred", "toolUse"))
     if pi_unvollstaendig:
         sys.stderr.write("[pi] Antwort nicht vollstaendig: stopReason=%s\n" % pi_stop_reason)
     # D5 (Audit R1): eine Pi-Antwortzeile ueber PI_ZEILE_MAX ist ein EIGENER,
@@ -6263,12 +6295,11 @@ def cmd_run(args):
         abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
             args.cli, "unbekanntes_ereignis")
         abbruch_beleg = ""
-        if (args.cli == "pi" and getattr(args, "pruef_art", None) == "treue"
-                and not getattr(puls, "pi_settled", False)):
+        if args.cli == "pi" and getattr(args, "pruef_art", None) == "treue":
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
-            # claude/opencode/agy). Ein Pi-Strom ohne agent_settled ist
-            # unvollstaendig und darf im Treue-Lauf nicht als Antwort zaehlen.
+            # claude/opencode/agy). Jeder unauswertbare Pi-Treue-Strom bleibt
+            # unvollstaendig, auch wenn spaeter agent_settled eintrifft.
             abbruch_grund = "pi_strom_unvollstaendig"
         # W-KONT-ADAPTER-1 S1/K2: `unauswertbar_beleg` traegt das erste ANDERE
         # unauswertbare Ereignis. Zaehlt die geduldete ueberlange Zeile mit
