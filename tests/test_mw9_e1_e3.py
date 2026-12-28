@@ -420,13 +420,28 @@ def test_unbekannter_endegrund_ist_fehler(lauf, cli):
     assert code == 1 and env["meta"]["run_status"] == "run_error", err
 
 
-def test_grund_fehlt_ist_kein_eigener_fehler(lauf):
-    # Contract: absent native reason stays null, not an invented parser failure.
-    rows = _rows("claude")
-    _final(rows, "claude").pop("stop_reason")
-    code, env, err = lauf("claude", rows)
-    assert code == 0 and env["meta"]["run_status"] == "ok", err
-    assert env["meta"]["ende"] == {"programm": "claude", "grund": None}
+# Pi's separate incomplete-response verdict remains unchanged (contract rounds 6/8).
+@pytest.mark.parametrize("cli", ("opencode", "claude"))
+@pytest.mark.parametrize("via_build", (False, True))
+@pytest.mark.parametrize("grund", ("fehlt", None, "", False, 0, [], {}))
+def test_grund_fehlt_ist_kein_eigener_fehler(lauf, cli, via_build, grund):
+    # Round 8: absent, empty and non-text native reasons all mean null.
+    rows = _rows(cli)
+    key = {"claude": "stop_reason", "opencode": "reason", "pi": "stopReason"}[cli]
+    if grund == "fehlt":
+        _final(rows, cli).pop(key)
+    else:
+        _final(rows, cli)[key] = grund
+    if via_build:
+        meta, err = lauf(cli, rows, via_build=True)
+        assert meta["adapter_exit"] == 0 and meta["run_status"] == "ok", (meta, err)
+    else:
+        code, env, err = lauf(cli, rows)
+        assert code == 0 and env["meta"]["run_status"] == "ok", err
+        meta = env["meta"]
+    assert meta["ende"] == {"programm": cli, "grund": None}
+    assert meta["werkzeug_aufrufe"] == _expected(rows, cli)[0]
+    assert meta["geaenderte_dateien"] == _expected(rows, cli)[1]
 
 
 @pytest.mark.parametrize("rc", (0, 9))
@@ -657,6 +672,15 @@ def test_leerer_lauf_bleibt_leerlauf(lauf, cli, grund):
 
 @pytest.mark.parametrize("cli", PROGRAMME)
 @pytest.mark.parametrize("zusatz", (
+    *({"type": "prefix_" + word + "_extra"} for word in
+      ("answer", "response", "tool", "text", "message", "content", "chunk",
+       "delta", "output", "body", "summary", "verdict")),
+    *({"type": "notice", "nested": {"prefix_" + word + "_extra": "value"}}
+      for word in ("answer", "response", "tool", "text", "message", "content",
+                   "chunk", "delta", "output", "body", "summary", "verdict")),
+    {"type": "step_check", "ok": False},
+    {"type": "notice", "nested": [{"flag": False}]},
+    {"type": "notice", "nested": [False]},
     {"type": "provider_failure", "errorMessage": "kaputt"},
     {"type": "provider_failure"},
     {"type": "extra", "nested": {"api_error_status": 529}},

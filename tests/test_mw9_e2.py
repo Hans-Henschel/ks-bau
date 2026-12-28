@@ -129,11 +129,12 @@ def _merken(finding, tmp_path):
 
 @pytest.mark.parametrize("wiederholung", range(3))
 @pytest.mark.parametrize("nachlauf", [False, True])
+@pytest.mark.parametrize("fenster", ("five_hour", "seven_day"))
 @pytest.mark.parametrize("info", [{"status": "rejected"},
                                   {"status": "rejected", "isUsingOverage": False}])
 def test_harte_absage_erreicht_klassifikation_und_konto_merker(
-        lauf, tmp_path, wiederholung, nachlauf, info):
-    rows = [_limit(**info)]
+        lauf, tmp_path, wiederholung, nachlauf, info, fenster):
+    rows = [_limit(**info, rateLimitType=fenster)]
     if nachlauf:
         rows.append({"type": "result", "is_error": True,
                      "api_error_status": 500, "result": "Internal server error"})
@@ -160,26 +161,30 @@ _GEGENFAELLE = [
     for s in ("allowed", "allowed_warning", "unbekannt")
 ] + [
     [_limit(overageStatus="rejected"), *_antwort()],
-    [_limit(status="rejected", isUsingOverage=True)],
+    [_limit(status="rejected", isUsingOverage=True, rateLimitType="five_hour")],
     _antwort('Zitat: rate_limit_event status=rejected, out of usage credits'),
     [{"type": "user", "session_id": "s1", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content":
          'rate_limit_event status=rejected, out of usage credits'}]}}, *_antwort()],
     [{"type": "result", "session_id": "s1", "subtype": "error_during_execution",
       "is_error": True, "api_error_status": 500, "result": "Internal server error"}],
-]
+] + [[_limit(status="rejected", isUsingOverage=False, rateLimitType=fenster)]
+     for fenster in ("seven_day_opus", "seven_day_sonnet", "other", "", None)
+] + [[_limit(status="rejected", isUsingOverage=False)]]
 
 
 @pytest.mark.parametrize("rows", _GEGENFAELLE, ids=[
     "allowed", "allowed_warning", "anderer-status", "status-fehlt", "overage",
-    "modellzitat", "werkzeugzitat", "provider-500"])
+    "modellzitat", "werkzeugzitat", "provider-500", "opus", "sonnet",
+    "anderes-fenster", "leeres-fenster", "null-fenster", "fenster-fehlt"])
 def test_keine_sperre_ohne_harte_absage(lauf, tmp_path, rows):
     env, finding = lauf(rows)
     assert finding["abbruch_grund"] != "kontingent_erschoepft"
     assert not gc.ist_anbieter_absage(finding)[0]
     assert _merken(finding, tmp_path) == {}
     assert _lage(finding) != eskalation.Situation.PRUEF_INFRA_LIMIT
-    if rows[0]["type"] == "result" or rows[0].get("rate_limit_info", {}).get("isUsingOverage"):
+    if (rows[0]["type"] == "result"
+            or rows[0].get("rate_limit_info", {}).get("status") == "rejected"):
         assert finding["abbruch_grund"] == "claude_result_is_error"
         assert finding["strukturierter_fehler_art"] == "provider"
         assert finding["adapter_exit"] == ca.EX_RUN_ERROR

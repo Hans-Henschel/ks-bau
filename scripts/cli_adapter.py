@@ -2760,8 +2760,8 @@ class _LaufFakten:
                                           "beleg": "werkzeug_abschluss"}
 
     def ende(self, grund, abschluss):
-        if grund is not None and (not isinstance(grund, str) or not grund):
-            return
+        if not isinstance(grund, str) or not grund:
+            grund = None  # Runde 8: invalid/empty native reasons are absent, not an absent end.
         if grund not in (None, "tool_use", "tool-calls", "toolUse"):
             self.grund = grund
         self.abschluss = abschluss
@@ -2784,7 +2784,8 @@ class _LaufFakten:
                     "message", "messages", "part", "delta", "input", "output",
                     "args", "arguments", "success", "code", "exit", "data",
                     "level", "severity"}
-        verwandte = ("tool", "response", "answer", "severity", "level", "data")
+        verwandte = ("tool", "response", "answer", "text", "message", "content", "chunk",
+                     "delta", "output", "body", "summary", "verdict")
         fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota",
                        "timeout", "timedout", "exception", "kill", "interrupt", "terminat",
                        "overload", "crash", "panic")
@@ -2796,7 +2797,8 @@ class _LaufFakten:
         def unkritisch(wert):
             if isinstance(wert, dict):
                 namen = (k.lower().replace("_", "").replace("-", "") for k in wert)
-                return (not any(k in verboten or k.startswith(verwandte)
+                return (not any(k in verboten or k.startswith(("severity", "level", "data"))
+                                or any(teil in k for teil in verwandte)
                                 or k.endswith(("code", "status")) or k.startswith("exit")
                                 or fehlername(k) for k in namen)
                         and all(unkritisch(v) for v in wert.values()))
@@ -2804,10 +2806,13 @@ class _LaufFakten:
                 return all(unkritisch(v) for v in wert)
             if isinstance(wert, str):
                 return not fehlername(wert)
-            return True
+            return wert is not False
         typ = obj.get("type")
         self.kandidat = (isinstance(typ, str) and bool(typ.strip())
-                         and not fehlername(typ) and unkritisch(obj))
+                         and not fehlername(typ)
+                         and not any(teil in typ.lower().replace("_", "").replace("-", "")
+                                     for teil in verwandte)
+                         and unkritisch(obj))
         if self.kandidat:
             self.zusaetze += 1
             self.zusatz_zeile = self.zeilennr
@@ -3150,11 +3155,12 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=
         info = obj.get("rate_limit_info")
         rl_status = info.get("status") if isinstance(info, dict) else None
         if rl_status == "rejected":
-            # MW9 E2: Overage laesst das Konto-Ende zweifelhaft; der bisherige
-            # Anbieterfehler bleibt. Nur die native Form markiert den Grund,
-            # niemals Modell-/Werkzeugtext oder overageStatus.
-            ereignis_klasse = (LE if info.get("isUsingOverage") is True
-                               else _ClaudeKontingentAbsage)
+            # MW9 E2/Runde 8: only account-wide native windows prove exhaustion.
+            # Model-specific/unknown windows and Overage keep the provider error;
+            # never infer a whole-account lock from model/tool text or reset times.
+            konto_erschoepft = (info.get("rateLimitType") in ("five_hour", "seven_day")
+                               and info.get("isUsingOverage") is not True)
+            ereignis_klasse = _ClaudeKontingentAbsage if konto_erschoepft else LE
             return ereignis_klasse(kind=adapter_puls.KIND_PROVIDER_ERROR,
                       source=adapter_puls.SOURCE_PROVIDER, stream=stream,
                       text="rate_limit_event status=rejected (hartes Limit erreicht)",
@@ -6437,7 +6443,7 @@ def cmd_run(args):
             "stderr_tail": stderr_tail,
             # --- W-NEU-ADAPTER-ZUSTAND-1, additiv (D5: der Grund reist im
             # Beipack, NICHT im Exit-Code) ---
-            "abbruch_grund": abbruch_grund,   # kontingent_erschoepft|kreist|still|notbremse|opencode_strukturierter_fehler|opencode_unbekanntes_ereignis|claude_result_is_error|claude_unbekanntes_ereignis|agy_result_error|agy_unbekanntes_ereignis|null
+            "abbruch_grund": abbruch_grund,   # Beispiele (nicht vollstaendig): kontingent_erschoepft|kreist|still|notbremse|opencode_strukturierter_fehler|opencode_unbekanntes_ereignis|claude_result_is_error|claude_unbekanntes_ereignis|agy_result_error|agy_unbekanntes_ereignis|null
             "abbruch_beleg": abbruch_beleg,   # ausloesende Zeile
             # --- SYS-PRUEFER-ROBUST-01 W-D2-ADAPTER, additiv ---
             # Herkunftsgesichertes Fehler-Signal fuer die Ersatzwahl (gegencheck.py):
