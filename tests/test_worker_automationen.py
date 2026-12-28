@@ -1076,3 +1076,233 @@ def test_worker_start_skripte_und_logs_folgen_der_werkstatt_wurzel(tmp_path, mon
     monkeypatch.setattr(ws, "_REPO", None)  # Naht der Test-Umgebung (eigener Baum) aus: die Regel selbst pruefen
     assert ws._hauptordner_scripts() == system_ort / "Bau_System" / "scripts"
     assert ws._log_ordner() == system_ort / "Bau_System" / "_runtime" / "worker_laeufe"
+
+
+# --------------------------------------------------------------------------- #
+# #5508 E2: fester Chat je Routine (`runs_in` fest) und eigene Bot-Wecker
+# --------------------------------------------------------------------------- #
+FEST_NEWS, FEST_PREISE = "KS · Newsfeed", "KS · Preise"
+
+
+def fest_routine(**felder):
+    return {"routine": "newsfeed", "gruppe": "newsfeed", "befehl": "python x.py", "lang": False,
+            "seit": "2026-01-01", "cron": "0 6 * * *", "bot": BOT, "runs_in": "fest",
+            "chat_name": FEST_NEWS, **felder}
+
+
+def fest_wache(**felder):
+    return {"wache": "preise", "bot": BOT, "cron": "15 8 * * *", "modell": HAIKU[1], "auftrag": "A",
+            "runs_in": "fest", "chat_name": FEST_PREISE, **felder}
+
+
+def fest_plan(tmp_path, routinen=(), wachen=()):
+    pfad = tmp_path / "fest.json"
+    pfad.write_text(json.dumps({
+        "chats": {"system": {"ticket": None}, "newsfeed": {"ticket": None}}, "zeitzone": "Europe/Berlin",
+        "toleranz_min": 120, "erneuern": "0 8 * * 1", "routinen": list(routinen), "wachen": list(wachen),
+    }), encoding="utf-8")
+    return wau.plan_lesen(pfad)
+
+
+def chat(kennung, titel, closed=False):
+    return {"id": kennung, "title": titel, "closed": closed}
+
+
+class ChatOrca(Orca):
+    def __init__(self, chats=(), **kwargs):
+        super().__init__(**kwargs)
+        self.chats = list(chats)
+
+    def __call__(self, argv):
+        if argv[:2] != ["bot", "chats"]:
+            return super().__call__(argv)
+        self.aufrufe.append(argv)
+        assert argv == ["bot", "chats", "--bot", BOT, "--all", "--json"]
+        return 0, json.dumps({"id": "r", "ok": True, "result": {"bot": BOT, "chats": self.chats}}), ""
+
+    def chat_aufrufe(self):
+        return [a for a in self.aufrufe if a[:2] == ["bot", "chats"]]
+
+
+def fest_wecker(plan, eintrag, sitzung):
+    """Orcas Form eines Weckers mit festem Chat (gemessen 2026-12-28)."""
+    s = wau.soll_wecker(plan, eintrag, *HAIKU, chats=[chat("soll-id", eintrag["chat_name"])])
+    w = als_orca_wecker(s)
+    w["bot"] = {"botId": "bot-1", "runsIn": "chat", "chat": {"sessionId": sitzung, "title": "egal"}}
+    return w
+
+
+def test_fest_plan_pflichtfelder(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache()])
+    assert plan["routinen"][0]["runs_in"] == plan["wachen"][0]["runs_in"] == "fest"
+    ohne_routine, ohne_wache = fest_routine(), fest_wache()
+    del ohne_routine["chat_name"], ohne_wache["chat_name"]
+    for routinen, wachen in (([ohne_routine], []), ([], [ohne_wache]), ([fest_routine(chat_name=" ")], []),
+                             ([], [fest_wache(chat_name=5)]), ([fest_routine(runs_in="new")], [])):
+        with pytest.raises(WorkerFehler, match="chat_name"):
+            fest_plan(tmp_path, routinen, wachen)
+    with pytest.raises(WorkerFehler, match="runs_in"):
+        fest_plan(tmp_path, [fest_routine(runs_in="Fest")])
+    with pytest.raises(WorkerFehler, match="chat_name .* doppelt"):
+        fest_plan(tmp_path, [fest_routine()], [fest_wache(chat_name=FEST_NEWS)])
+    fest_plan(tmp_path, [fest_routine()], [fest_wache(chat_name=FEST_NEWS, bot="anderer")])
+
+
+def test_fest_create_argv_loest_namen_auf(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache()])
+    orca = ChatOrca([chat("zu", FEST_NEWS, closed=True), chat("aehnlich", FEST_NEWS + " 2"),
+                     chat("n-1", FEST_NEWS), chat("p-1", FEST_PREISE)])
+    assert lauf(wau.anlegen, plan, BOT, ausfuehren=True, orca=orca, routing=routing)[0] == 0
+    assert [a[a.index("--runs-in") + 1] for a in orca.angelegt()] == ["chat:n-1", "chat:p-1"]
+    assert not any("--agent" in a or "--model" in a for a in orca.angelegt())
+    assert len(orca.chat_aufrufe()) == 1
+    rc, text = lauf(wau.erzeugen, plan, BOT, "preise", orca=orca, routing=routing)
+    assert rc == 0 and "--runs-in chat:p-1" in text
+
+
+def test_fest_chat_fehlt_bricht_laut_ab(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache()])
+    # Die erste Routine hat ihren Chat, die zweite nur einen geschlossenen: nichts darf angelegt werden.
+    orca = ChatOrca([chat("n-1", FEST_NEWS), chat("zu", FEST_PREISE, closed=True)])
+    with pytest.raises(WorkerFehler, match="fester Chat fehlt.*Preise"):
+        lauf(wau.anlegen, plan, BOT, ausfuehren=True, orca=orca, routing=routing)
+    with pytest.raises(WorkerFehler, match="fester Chat fehlt"):
+        lauf(wau.erzeugen, plan, BOT, orca=orca, routing=routing)
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=orca, routing=routing)
+    assert rc == 1 and "preise · ABWEICHUNG · fester Chat fehlt" in text and "Abweichungen: 1" in text
+    assert "--routine preise" not in text and orca.angelegt() == []
+    ohne_id = ChatOrca([chat(None, FEST_NEWS), chat("p-1", FEST_PREISE)])
+    with pytest.raises(WorkerFehler, match="fester Chat ohne id"):
+        lauf(wau.anlegen, plan, BOT, ausfuehren=True, orca=ohne_id, routing=routing)
+    assert ohne_id.angelegt() == []
+
+
+def test_fest_chat_doppelt_bricht_laut_ab(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()])
+    orca = ChatOrca([chat("n-1", FEST_NEWS), chat("n-2", FEST_NEWS)])
+    with pytest.raises(WorkerFehler, match="doppelt.*n-1.*n-2"):
+        lauf(wau.anlegen, plan, BOT, ausfuehren=True, orca=orca, routing=routing)
+    assert orca.angelegt() == []
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=orca, routing=routing)
+    assert rc == 1 and "n-1" in text and "n-2" in text and "Abweichungen: 1" in text
+
+
+def test_fest_zeigen_vergleicht_namen(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()])
+    eintrag = plan["routinen"][0]
+    chats = [chat("n-1", FEST_NEWS), chat("zu", FEST_NEWS, closed=True), chat("x", "Anderer")]
+    ohne_sitzung = fest_wecker(plan, eintrag, "n-1")
+    del ohne_sitzung["bot"]["chat"]
+    for wecker, erwartet in ((fest_wecker(plan, eintrag, "n-1"), None),
+                             (fest_wecker(plan, eintrag, "x"), "Chat: Orca 'Anderer'"),
+                             (fest_wecker(plan, eintrag, "zu"), "Chat: Orca 'zu' ist kein offener Chat"),
+                             (ohne_sitzung, "`bot.chat.sessionId` fehlt")):
+        rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(chats, wecker=[wecker]), routing=routing)
+        if erwartet is None:
+            assert rc == 0 and "newsfeed · stimmt überein" in text
+        else:
+            assert rc == 1 and erwartet in text and "Abweichungen: 1" in text
+    ruht = fest_plan(tmp_path, [fest_routine(aktiv=False)])
+    rc, text = lauf(wau.zeigen, ruht, BOT, orca=ChatOrca(), routing=routing)
+    assert rc == 0 and "newsfeed · Info · fester Chat fehlt" in text
+
+
+def home_chat_zeigen(tmp_path, chat_feld):
+    """`zeigen` fuer eine Routine mit Soll `runs_in` `chat`; `chat_feld` ist Orcas `bot.chat` (None: fehlt)."""
+    routine = fest_routine(runs_in="chat")
+    del routine["chat_name"]
+    plan = fest_plan(tmp_path, [routine])
+    w = als_orca_wecker(wau.soll_wecker(plan, plan["routinen"][0], *HAIKU))
+    w["bot"] = {"botId": "bot-1", "runsIn": "chat", "resultsTo": "chat"}
+    if chat_feld is not None:
+        w["bot"]["chat"] = chat_feld
+    return lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[w]), routing=routing)
+
+
+# Fehler: Soll ist der Home-Chat, der Wecker haengt an einem anderen Chat und gilt als stimmig (cr-…-d03bc8b-1).
+def test_home_chat_wecker_an_anderem_chat_ist_abweichung(tmp_path):
+    rc, text = home_chat_zeigen(tmp_path, {"sessionId": "s-fremd", "title": "Neuerungen-Probe"})
+    assert rc == 1 and "Abweichungen: 1" in text
+    assert "newsfeed · ABWEICHUNG · Chat: Orca 'Neuerungen-Probe' (ID 's-fremd') · soll Home-Chat" in text
+    assert "newsfeed · stimmt überein" not in text
+
+
+# Absicherung: am Home-Chat liefert Orca kein Feld `chat` (gemessen 2026-12-28); das bleibt stimmig.
+def test_home_chat_wecker_ohne_chat_feld_stimmt(tmp_path):
+    rc, text = home_chat_zeigen(tmp_path, None)
+    assert rc == 0 and "newsfeed · stimmt überein" in text and "Abweichungen: 0" in text
+
+
+def test_eigener_bot_wecker_ist_info(tmp_path):
+    ohne_fest = fest_routine(runs_in="new")
+    del ohne_fest["chat_name"]
+    plan = fest_plan(tmp_path, [ohne_fest])
+
+    def eigen(name):
+        return {"name": name, "enabled": True, "bot": {"botId": "bot-1"}}
+
+    orca = ChatOrca(wecker=[eigen(f"Bot · {BOT} · Chat {FEST_NEWS}")])
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=orca, routing=routing)
+    assert rc == 0 and f"Bot · {BOT} · Chat {FEST_NEWS} · Info · eigener Bot-Wecker · eingeschaltet" in text
+    assert orca.chat_aufrufe() == []
+    for name in ("Bot · ks-spaeher · x", f"Bot · {BOT}-2 · x", f"Bot · {BOT}"):
+        rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[eigen(name)]), routing=routing)
+        assert rc == 1 and "steht nicht im Zeitplan" in text
+
+
+# Fehler: ein noch nicht angelegter Bot zaehlt wegen des festen Chats als Abweichung (cr-…-bcb1d92-1).
+def test_fest_ohne_bot_ist_keine_abweichung(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache()])
+    orca = ChatOrca(bots=())
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=orca, routing=routing)
+    assert rc == 0 and "Abweichungen: 0" in text and "ABWEICHUNG ·" not in text
+    assert "newsfeed · fehlt (geplant)" in text and "preise · fehlt (geplant)" in text
+    assert orca.chat_aufrufe() == []
+
+
+# Fehler: ein Chat-Fehler ueberspringt alle uebrigen Pruefungen der Routine (cr-…-bcb1d92-2).
+@pytest.mark.parametrize("chats", [[], [chat("n-1", FEST_NEWS), chat("n-2", FEST_NEWS)]], ids=["fehlt", "doppelt"])
+def test_fest_chatfehler_verdeckt_andere_pruefungen_nicht(tmp_path, chats):
+    plan = fest_plan(tmp_path, [fest_routine()])
+    eintrag = plan["routinen"][0]
+    richtig = fest_wecker(plan, eintrag, "n-1")
+    falsch = fest_wecker(plan, eintrag, "n-1")
+    falsch.update(rrule="0 7 * * *", prompt="anders", precheck={"command": "anders"})
+    falsch["bot"]["botId"] = "fremd"
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(chats, wecker=[richtig, falsch]), routing=routing)
+    # 1 Chat + 1 doppelter Wecker + Cron, Bot, Prompt, Precheck
+    assert rc == 1 and "Abweichungen: 6" in text
+    for teil in ("fester Chat", "2 Wecker mit dem Namen", "Cron:", "Bot:", "Prompt:", "Precheck:"):
+        assert teil in text
+    assert "Chat: " not in text
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(chats), routing=routing)
+    assert rc == 1 and "⚠ WECKER FEHLT · newsfeed" in text and "Abweichungen: 1" in text
+
+
+# Fehler: zwei eigene Bot-Wecker gleichen Namens gelten als harmlose Info (cr-…-bcb1d92-3).
+def test_eigener_bot_wecker_doppelt_ist_abweichung(tmp_path):
+    ohne_fest = fest_routine(runs_in="new")
+    del ohne_fest["chat_name"]
+    plan = fest_plan(tmp_path, [ohne_fest])
+    name = f"Bot · {BOT} · Erinnerung"
+    eigen = {"name": name, "enabled": True, "bot": {"botId": "bot-1"}}
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[eigen, dict(eigen)]), routing=routing)
+    assert rc == 1 and f"{name} · ABWEICHUNG · 2 Wecker mit dem Namen {name}" in text and "Abweichungen: 1" in text
+
+
+# Fehler: `zeigen` nennt fuer Chat-Wecker ein Modell, das der Lauf nicht nimmt und niemand prueft (cr-…-7bdab70-1).
+def test_chat_wecker_nennt_modell_als_nicht_geprueft(tmp_path):
+    im_chat = fest_wache(wache="heim", runs_in="chat")
+    neu = fest_wache(wache="neu", runs_in="new")
+    del im_chat["chat_name"], neu["chat_name"]
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache(), im_chat, neu])
+    zeilen = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(), routing=routing)[1].splitlines()
+    ungeprueft = "Modell nicht geprüft: es gilt das Modell des Chats"
+    assert f"newsfeed · {ungeprueft}" in zeilen
+    for name in ("preise", "heim"):
+        assert f"{name} · {ungeprueft} (Zeitplan nennt {HAIKU[1]})" in zeilen
+        assert f"{name} · Modell laut Zeitplan: {HAIKU[1]}" not in zeilen
+    assert f"neu · Modell laut Zeitplan: {HAIKU[1]}" in zeilen
+    assert not any(z.startswith(f"neu · {ungeprueft}") for z in zeilen)
+    # Keine Routine laeuft in `new`: die Schlusszeile nennt kein routing-Modell, die Zaehlung bleibt.
+    assert zeilen[-1].startswith("Abweichungen: ")
