@@ -13236,6 +13236,61 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
     assert not [c for c in w.calls if c[-1] in ("subIssues", "subIssues,url")]
 
 
+@pytest.mark.parametrize("rolle", ["planer", "ticket"])
+def test_5442_label_bei_erreichbarer_oertlicher_sitzung(tmp_path, monkeypatch, capsys, rolle):
+    # Fehler: der lokale vor_launch-Zweig setzt die Rolle, aber nicht die Ticket-Marke.
+    # Nachbar: test_5442_label_bei_erreichbarer_fern_sitzung faehrt nur den Worker-Zweig.
+    from scripts.ticket_sitzung import _rolle_block
+    w = FakeB2Auf(tmp_path, monkeypatch)
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+    ordner = tmp_path / "anderswo" / "2700"
+    ordner.mkdir(parents=True)
+    w.ziele.append((ordner, w.zweig))
+    w.herkunft[ordner] = "https://github.com/Hans-Henschel/ks-bau.git"
+    monkeypatch.setattr(w, "auftrag_offen", lambda p, nr: w.legacy._auftrag_offen(Path(p), nr))
+    alt_rolle = "ticket" if rolle == "planer" else "planer"
+    w.auftrag_schreiben(ordner, w.issue, alt_rolle)
+    datei = ordner / "Auftrag.md"
+    vorher = datei.read_bytes()
+    assert not w.auftrag_offen(ordner, "2700")
+    store, calls = _5442_github(w, monkeypatch,
+                               labels=("rolle:planer",) if rolle == "ticket" else ())
+    w.laufende = [{"orcaSessionId": "schon-da", "state": "working"}]
+    original = ot.sitzung_vorbereiten
+    vorbereitet = []
+
+    def vorbereiten(naht, **kw):
+        assert kw["vor_launch"] is not None
+        assert not kw.get("worker", False)
+        ergebnis = original(naht, **kw)
+        vorbereitet.append(ergebnis)
+        return ergebnis
+
+    monkeypatch.setattr(ot, "sitzung_vorbereiten", vorbereiten)
+    w.log.clear()
+    assert ot.main(["auf", "2700", "--rolle", rolle], naht=w) == 0
+    ausgabe = capsys.readouterr()
+    assert "WARNUNG M5" in ausgabe.err
+    assert "Rolle gesetzt, Auftrag.md blieb sonst unverändert" in ausgabe.out
+    assert "Sitzung schon-da ist erreichbar (working); nichts gestartet" in ausgabe.out
+    assert len(vorbereitet) == 1 and vorbereitet[0][2] is False
+    assert ("rolle", "2700", rolle) in w.log
+    alt = _rolle_block(alt_rolle, "2700").replace("\n", os.linesep).encode("utf-8")
+    neu = _rolle_block(rolle, "2700").replace("\n", os.linesep).encode("utf-8")
+    assert alt in vorher
+    assert datei.read_bytes() == vorher.replace(alt, neu, 1)
+    assert nachzug.planer_lesen(nachzug._steuertext(datei.read_text(encoding="utf-8"))) == (None, None)
+    assert store["2700"]["labels"] == ([{"name": "rolle:planer"}] if rolle == "planer" else [])
+    assert sum("--add-label" in a for a in calls) == int(rolle == "planer")
+    assert sum("--remove-label" in a for a in calls) == int(rolle == "ticket")
+    assert store["2700"]["body"] == ""
+    assert not any("--body" in a or "--body-file" in a for a in calls)
+    assert not [c for c in w.log if c[0] in ("auftrag", "starter", "starter-ticket", "marke", "board", "anlage")]
+    assert not orca_calls(w, "agent", "launch")
+    assert not orca_calls(w, "chat", "rename")
+    assert not w.unterlaeufe
+
+
 def _5442_manager(w):
     (w.caller / "Auftrag.md").write_text("## Rolle\nManager: Test\n", encoding="utf-8")
 
