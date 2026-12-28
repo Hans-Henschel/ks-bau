@@ -21,6 +21,14 @@ import halte_tafel as ht
 import start_hilfe
 
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="_e13_hinweis_sichtbar nutzt den echten Seitenbau aus test_cockpit_seite; "
+                        "dessen Modul startet Kindprozesse. Eine Seitenbau-Attrappe prueft "
+                        "die Sichtbarkeit des Hinweises nicht.",
+    zustaendig="Ticket #5201 / SYS-COCKPIT-01 W14",
+)
+
+
 @pytest.fixture(autouse=True)
 def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
     # E16: Papier ist jetzt Pflicht-Eingabe, nicht mehr Teil eines ks-bau-Checkouts.
@@ -4823,7 +4831,7 @@ def test_e16_kaputte_ortsangabe_trifft_nur_papier_quellen(tmp_path, monkeypatch,
 
 def test_e16_routinen_braucht_nur_worker(tmp_path, monkeypatch, capsys):
     import worker_tafel
-    ort = _e16_umgebung(monkeypatch, tmp_path)
+    _e16_umgebung(monkeypatch, tmp_path)
     _e16_leere_quellen(monkeypatch)
     papier = tmp_path / 'nur_worker'
     (papier / 'docs/worker').mkdir(parents=True)

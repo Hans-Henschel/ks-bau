@@ -25,7 +25,7 @@ SCHNITTSTELLE (bindend fuer den Bau):
                                           None = noch nicht neu gestartet oder laeuft noch.
                                           nach=None liest ohne Frischefilter (Attrappen-Altvertrag).
     git(args: list[str], ordner) -> str   Vorpruefung: ['rev-parse','--abbrev-ref','HEAD'],
-                                          ['status','--porcelain'], ['rev-parse','HEAD'],
+                                          ['--no-optional-locks','status','--porcelain'], ['rev-parse','HEAD'],
                                           ['rev-parse','origin/main'] (['fetch', ...] erlaubt).
   Kopie = Elternordner von scripts/ aus `__file__`. Alter Ort = wurzeln.systemorte().hauptordner.
   Sicherung = %LOCALAPPDATA%/ks-bau/cockpit_umstellung/sicherung/<Name>.xml, UTF-16 mit BOM
@@ -265,7 +265,7 @@ class Welt:
         assert Path(ordner).resolve() == self.kopie.resolve(), 'Vorpruefung gilt der Kopie'
         if args == ['rev-parse', '--abbrev-ref', 'HEAD']:
             return 'main\n'
-        if args == ['status', '--porcelain']:
+        if args == ['--no-optional-locks', 'status', '--porcelain']:
             return self.schmutzig
         if args in (['rev-parse', 'HEAD'], ['rev-parse', 'origin/main']):
             return 'a' * 40 + '\n'
