@@ -27,8 +27,9 @@ Geprueft wird nur FORM, nie Inhalt (kein NLP, keine Aufgaben-Zensur, Plan §2/§
   6. Nur bei `Auftrag: bau`: Bau-Freigabe aus der Karte; ohne Freigabe Zurueckweisung
      mit Modell, Karten-Freigaben und Liste der Freigegebenen (B.4). Unlesbare Karte
      -> lauter Durchlass: Bau-Freigabe ungeprueft, Karte reparieren (W13-B3).
-  7. Pflicht-Abschnitte im Auftrag oder einer genannten Markdown-Datei: nur Hinweis,
-     auch bei Pruefausfall. Unter-Agenten und Kill-Switch bleiben unveraendert.
+  7. Fehlende Pflicht-Abschnitte im Auftrag oder einer genannten Markdown-Datei:
+     nur Hinweis. Eigener Pruefausfall: lauter Durchlass fuer jede Auftragsart.
+     Unter-Agenten und Kill-Switch bleiben unveraendert.
 
 Ausgabe:
   Claude  : exit 0, stdout {"hookSpecificOutput": {hookEventName, permissionDecision:"deny",
@@ -41,13 +42,18 @@ Ausgabe:
   Eigener Ausfall: exit 0, ein ASCII-JSON mit systemMessage und gleichlautendem
             additionalContext (Claude/Codex), zusaetzlich stderr; nie permissionDecision.
             Hinweise werden gesammelt; bei Abweisung steht nur das Urteil auf stdout.
+            Karte/Einlass/Abschnitts-Pruefung: Ausnahmetyp und -text einzeilig;
+            Eingabe/unerwartete innere Ausnahme: nur Typ, Text allein auf stderr.
+            Bekanntes Nein zur Bau-Freigabe bleibt trotz unlesbarem
+            Erlaeuterungstext bestehen (Platzhalter: nicht lesbar).
   Fremdes Werkzeug / Kill-Switch / Textfeld unbekannt: stdout leer, Diagnose auf stderr.
   Unter-Agent (`agent_id` gesetzt): stiller Durchlass (Plan §7 Nr. 1).
 
 Einlass (SYS-PCLAST-01 GL-2e, #2860): ein bestandener oder lauter durchgelassener
 Helfer-Start wird an die Koordination gemeldet (`scripts/startkoordination.py`, Stelle `helfer`,
 Rang 2: Hans 2026-11-24). Ab 80 % Last nach Einlass wartet er wie alle Stellen;
-ohne Last keine Einschwingpause. Fehler lassen laut durch (JSON plus Diagnose-Zeile).
+ohne Last keine Einschwingpause. Ausnahme oder Ticket.grund == 'fehler' laesst laut
+ durch (JSON plus Diagnose-Zeile); Nebenfehler bei Einlass bleiben stderr-only.
 Die Routine-Zeile des Kerns ("Einlass (...): Stelle helfer ...") bleibt stumm;
 Wartehinweise erscheinen nach dem Einlass gesammelt als eine Diagnose-Zeile.
 Settings seit Hans' Go 2026-11-24: 600 s Hook-Grenze + statusMessage (0921a1eab).
@@ -168,14 +174,30 @@ ERINNERUNG_BLOCK = (
 
 def diagnose(text):
     """Eine Diagnose-Zeile auf stderr (nichts still)."""
+    zeile = "%s %s\n" % (PREFIX, text)
     try:
-        sys.stderr.write("%s %s\n" % (PREFIX, text))
+        sys.stderr.write(zeile)
+    except UnicodeEncodeError:
+        try:
+            sys.stderr.write(zeile.encode("ascii", errors="backslashreplace").decode("ascii"))
+        except Exception:
+            pass
     except Exception:
         pass
 
 
+def ausnahme_ursache(exc):
+    """Eigene Baustein-Fehler einzeilig; auch defektes __str__ verhindert nichts."""
+    ursache = type(exc).__name__
+    try:
+        ursache += ": " + str(exc)
+    except (Exception, SystemExit):
+        pass  # Fehlerdarstellung an der Hook-Systemgrenze ist selbst unzuverlaessig.
+    return " ".join(ursache.splitlines())
+
+
 def ausfall_hinweis(meldungen, text):
-    """Eigener Ausfall an der Hook-Grenze; nur feste Texte/Fehlertypen, nie Nutzlast."""
+    """Eigener Ausfall an der Hook-Grenze; keine Auftrags-Nutzlast."""
     diagnose(text)
     meldungen.append({"systemMessage": text, "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "additionalContext": text}})
@@ -255,13 +277,11 @@ def abschnitts_hinweis(werkzeug, payload):
             meldung += (" Bitte python scripts/brief_preflight.py brief-skelett und "
                         "python scripts/brief_preflight.py self-check verwenden.")
     except (Exception, SystemExit) as exc:
-        ursache = type(exc).__name__
-        try:
-            ursache += ": " + str(exc)
-        except Exception:
-            pass  # Auch eine defekte Exception-Darstellung darf den Einlass nicht verhindern.
-        meldung = ("Abschnitts-Pruefung ausgefallen (%s); der Helfer startet trotzdem."
-                   % ursache)
+        meldungen = []
+        ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Abschnitts-Pruefung "
+                        "ungeprueft (%s); der Helfer startet trotzdem. Waechter reparieren "
+                        "und erneut pruefen." % ausnahme_ursache(exc))
+        return meldungen[0]
     meldung = " ".join(meldung.splitlines())
     if werkzeug == "claude":
         obj = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -309,7 +329,7 @@ def bau_freigabe_deny(werkzeug, call_model):
         import modellkarte
         quelle = modellkarte.kategorie_quelle()
     except Exception as exc:  # Systemgrenze Modellkarte: Fehler ist kein Sperrbefund
-        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=type(exc).__name__)
+        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=ausnahme_ursache(exc))
     # Entscheidung 3: eine CLI, die die Karte nicht kennt (codex), wird laut
     # durchgelassen statt fail-closed - der Weg ist nicht abfragbar.
     if not any(cli == werkzeug for cli, _model in quelle):
@@ -320,14 +340,23 @@ def bau_freigabe_deny(werkzeug, call_model):
     try:
         schluessel = modellkarte.agent_alias(call_model)
         freigegeben = modellkarte.bau_freigegeben(werkzeug, schluessel)
-        if freigegeben:
-            return None, None
+    except Exception as exc:  # Systemgrenze Modellkarte: Urteil noch nicht bekannt
+        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=ausnahme_ursache(exc))
+    if freigegeben:
+        return None, None
+    # Das Nein steht fest. Nur die Erlaeuterung der Abweisung ist noch lesbar zu machen.
+    try:
         urteil = quelle.get((werkzeug, schluessel)) or {}
         tokens = ", ".join(sorted(urteil.get("freigabe", ()))) or "keine"
+    except Exception as exc:
+        diagnose("Karten-Freigaben nicht lesbar: %s" % ausnahme_ursache(exc))
+        tokens = "nicht lesbar"
+    try:
         liste = ", ".join("%s/%s" % (c, m)
                           for c, m in modellkarte.bau_freigegebene()) or "keine"
-    except Exception as exc:  # Systemgrenze Modellkarte
-        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=type(exc).__name__)
+    except Exception as exc:
+        diagnose("Freigegebene Bauer nicht lesbar: %s" % ausnahme_ursache(exc))
+        liste = "nicht lesbar"
     return "deny", TEXT_FREIGABE.format(
         call_model=call_model, cli=werkzeug, schluessel=schluessel,
         tokens=tokens, liste=liste, stand=modellkarte.AGENT_ALIAS_STAND)
@@ -365,25 +394,27 @@ def einlass_helfer(payload):
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else None
     puffer = io.StringIO()
     fehler = None
+    einlass_fehler = False
     try:
         scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         with contextlib.redirect_stderr(puffer):
             import startkoordination
-            with startkoordination.einlass("helfer", None, set_ordner=cwd):
-                pass  # Einlass erhalten: Platz sofort wieder frei, Vorgriff bleibt bestehen
+            with startkoordination.einlass("helfer", None, set_ordner=cwd) as ticket:
+                einlass_fehler = ticket.grund == "fehler"
+                # Platz sofort wieder frei, Vorgriff bleibt bestehen.
     except Exception as exc:  # noqa: BLE001 - Systemgrenze, der Helfer startet trotzdem (Z3)
-        fehler = type(exc).__name__
+        fehler = ausnahme_ursache(exc)
     laut = [z.strip() for z in puffer.getvalue().splitlines()
             if z.strip() and not EINLASS_ROUTINE.match(z.strip())]
-    if fehler or any("FEHLER" in z for z in laut):
-        ursache = fehler if fehler else "FEHLER-Zeile des Kerns"
+    if laut:
+        diagnose("Einlass/Warten: %s - Einlass-Pruefung beendet" % " | ".join(laut))
+    if fehler or einlass_fehler:
+        ursache = fehler if fehler else "Ticket.grund=fehler"
         return ("helferstart_erinnerung ausgefallen: Einlass/Warten ungeprueft (%s) - "
                 "Einlass-Pruefung beendet; der Helfer startet. Waechter reparieren "
                 "und erneut pruefen." % ursache)
-    if laut:
-        diagnose("Einlass/Warten: %s - Einlass-Pruefung beendet" % " | ".join(laut)[:400])
 
 
 def pruefe(werkzeug, payload):
@@ -465,6 +496,7 @@ def main(argv=None):
     try:
         abgewiesen = _lauf(argv, meldungen)
     except Exception as exc:  # Hook-Systemgrenze, auch ein Defekt in _lauf selbst
+        diagnose("Interne Ursache: %s" % ausnahme_ursache(exc))
         ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Pruefung "
                         "ungeprueft (%s); der Helfer startet. Waechter reparieren "
                         "und erneut pruefen." % type(exc).__name__)
@@ -495,6 +527,7 @@ def _lauf(argv, meldungen):
         try:
             roh = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         except Exception as e:
+            diagnose("Eingabe-Ursache: %s" % ausnahme_ursache(e))
             ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: stdin nicht lesbar "
                             "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
                             % type(e).__name__)
@@ -506,6 +539,7 @@ def _lauf(argv, meldungen):
         try:
             payload = json.loads(roh)
         except ValueError as e:
+            diagnose("Eingabe-Ursache: %s" % ausnahme_ursache(e))
             ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Hook-JSON ungueltig "
                             "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
                             % type(e).__name__)
@@ -539,6 +573,7 @@ def _lauf(argv, meldungen):
         sys.stdout.flush()
         return True
     except Exception as e:  # Systemgrenze: ein Hook-Defekt blockiert nie die Arbeit (§7 Nr. 4a)
+        diagnose("Interne Ursache: %s" % ausnahme_ursache(e))
         ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: interner Fehler "
                         "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
                         % type(e).__name__)

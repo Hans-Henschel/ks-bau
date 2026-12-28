@@ -29,7 +29,8 @@ RC=127
 if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
     for cand in python3 python py; do
         if command -v "$cand" >/dev/null 2>&1; then
-            AUS="$(printf '%s' "$EINGABE" | "$cand" "$SCRIPT" "$@")"; RC=$?
+            PYBIN=$cand
+            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT" "$@")"; RC=$?
             case "$RC" in
                 0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
                 49|126|127) continue ;;
