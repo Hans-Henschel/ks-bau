@@ -503,7 +503,9 @@ def test_kurzform_vorabfassung_zaehlt_nicht(welt):
 
 def test_einzelne_unsaubere_adresse_bricht_nicht_ab(welt):
     lauf, *_ = welt
-    d = lauf([eintrag(quelle="https://github.com/a/b)"), eintrag("gut")])
+    # R10: a lone ')' is now valid prose punctuation; keep this test's
+    # invalid-address boundary with '!' that remains invalid after cleanup.
+    d = lauf([eintrag(quelle="https://github.com/a/b!kaputt)"), eintrag("gut")])
     assert len(d["eingeschraenkt"]) == 1
     assert d["nicht_pruefbar"][0]["kennung"] == "alt"
     assert "Git-Adresse" in d["nicht_pruefbar"][0]["grund"]
@@ -968,7 +970,7 @@ def test_ohne_abfragbare_eintraege_bleibt_die_frist(welt, monkeypatch):
         if 'version' in entries[0]:
             assert d['nicht_pruefbar']
     # Invalid derived URL is not an attempted fetch either.
-    d = lauf([eintrag(quelle='https://github.com/a/b)', geprueft='2020-01-01')])
+    d = lauf([eintrag(quelle='https://github.com/a/b!kaputt)', geprueft='2020-01-01')])
     assert d['melden'] == [{'kennung': 'Frist 180 Tage, Stand 2026-12'}]
     assert d['eingeschraenkt'] and 'Git-Adresse' in d['klartext']
 
@@ -1122,6 +1124,69 @@ def test_npm_paket_mit_kodiertem_schraegstrich(welt):
         d = lauf([eintrag(quelle='https://registry.npmjs.org/' + path)])
         assert gesehen['alt'] == {'source': 'npm', 'npm': '@babel/core'}
         assert d['melden'][0]['neu'] == '1.1' and not d['eingeschraenkt']
+
+
+def test_ausfall_grund_nennt_echten_status(welt, monkeypatch):
+    lauf, *_ = welt
+    # Literal reprs of nvchecker 2.21 base.HTTPError/TemporaryError; no import
+    # needed on CI. Fixed messages: cmd.py:36 and httpheader.py:33.
+    cases = [
+        ("HTTPError(404, 'Not Found', None)", 'HTTP 404'),
+        ("TemporaryError(503, 'Service Unavailable', None)", 'HTTP 503'),
+        ("TemporaryError(599, 'no response', None)", '599: keine Antwort/Zeitgrenze'),
+        ('command timed out', 'command timed out'),
+        ('header not found or is empty', 'header not found or is empty'),
+    ]
+    for raw, expected in cases:
+        def prozess(argv, env, *, zeitgrenze, raw=raw):
+            root = Path(argv[3]).parent
+            (root / 'newver.json').write_text(
+                json.dumps({'version': 2, 'data': {'gut': {'version': '1.0'}}}), encoding='utf-8')
+            (root / 'comparisons.json').write_text('{"gut": 0}', encoding='utf-8')
+            event = {'level': 'error', 'name': 'alt', 'event': 'unexpected error happened',
+                     'error': raw + ' C:\\Users\\Testbenutzer\\trace.py ' + 'x' * 1000}
+            return 1, json.dumps(event), ''
+        monkeypatch.setattr(w, 'nvchecker_aufrufen', ECHTES_NV)
+        monkeypatch.setattr(w, 'prozess_ausgabe', prozess)
+        d = lauf([eintrag(), eintrag('gut')])
+        for grund in (d['nicht_pruefbar'][0]['grund'], d['eingeschraenkt'][0]['grund']):
+            assert expected in grund and len(grund) <= 96 and '…' in grund
+        assert expected in d['klartext']
+        assert 'Testbenutzer' not in json.dumps(d) and 'trace.py' not in json.dumps(d)
+
+
+def test_satzzeichen_hinter_adresse_und_tag_link(welt):
+    lauf, v, tags, gesehen, _ = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['v1.0', 'v9.0', 'release-1.0', 'release-1.1']
+    v['alt'] = '1.1'
+    for suffix in (';', ',', '.', ')', ');,.'):
+        d = lauf([eintrag(quelle='https://pypi.org/project/demo' + suffix + ' Stand 2026')])
+        assert gesehen['alt'] == {'source': 'pypi', 'pypi': 'demo'}
+        assert d['melden'][0]['neu'] == '1.1'
+        d = lauf([eintrag(quelle=repo + '/releases/tag/release-1.0' + suffix)])
+        assert d['melden'][0]['neu'] == '1.1'
+        assert re.fullmatch(gesehen['alt']['include_regex'], 'release-1.0')
+    d = lauf([eintrag(quelle=repo + '!kaputt);,.'), eintrag('gut')])
+    assert d['nicht_pruefbar'][0]['kennung'] == 'alt'
+    assert 'Git-Adresse' in d['nicht_pruefbar'][0]['grund']
+
+
+def test_abweichend_geschriebener_block_faellt_auf(welt, capsys):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag()])
+    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    normal = p.read_text(encoding='utf-8')
+    for fence in ('  ```spielwissen', '\t```spielwissen', '```Spielwissen',
+                  '``` spielwissen', '```spielwissen extra', '````spielwissen'):
+        # Valid neighbour must not hide an unread second block.
+        p.write_text(normal + '\n' + normal.replace('```spielwissen', fence).replace('kennung: alt', 'kennung: defekt'),
+                     encoding='utf-8')
+        line = len(normal.splitlines()) + 1
+        assert w.main(['--json']) == 1, fence
+        err = capsys.readouterr().err
+        assert p.name in err and 'Zeile ' + str(line) in err
+        assert str(p.parent) not in err
 
 
 def test_zwei_laeufe_kennung(welt):
