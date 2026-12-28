@@ -288,8 +288,21 @@ def wartende(*, jetzt=None):
     return daten
 
 
+def papier_ort():
+    """E16: Papier bleibt in der Werkstatt, auch beim direkten Quellen-Aufruf."""
+    import wurzeln
+    root = Path(os.environ["KS_PAPIER_ROOT"] if "KS_PAPIER_ROOT" in os.environ
+                else wurzeln.systemorte().hauptordner)
+    for rel in ("docs/vorhaben", "docs/worker"):
+        if not (root / rel).is_dir():
+            raise FileNotFoundError(f"Papier-Ort fehlt: {root / rel}")
+    return root
+
+
 def wiedervorlagen():
-    roh = json.loads(aufruf(skript("park_wiedervorlage.py", "--json", "--alle")))
+    root = papier_ort()
+    roh = json.loads(aufruf(skript("park_wiedervorlage.py", "--json", "--alle",
+                                  "--root", str(root), "--github")))
     if any(q["status"] != "gelesen" for q in roh["quellen"]):
         raise ValueError("wiedervorlagen: mindestens eine Quell-Datei nicht lesbar")
     namen = {"bauplan": "bauplan", "github_ticket": "ticket", "park_register": "register"}
@@ -342,6 +355,7 @@ def _faelle_gleich(handlung, faelle, zeitzone='Europe/Berlin'):
 
 
 def routinen():
+    papier_ort()
     from cockpit_erzeuger import routinen_kartendaten_pruefen
     from worker_tafel import zeitplan_lesen
     d = json.loads(aufruf(skript("worker_tafel.py", "lage", "--json")))
@@ -588,7 +602,7 @@ def ci_parse(roh):
 
 
 def tests_ci():
-    return ci_parse(json.loads(aufruf(["gh", "run", "list", "--workflow", "ks-tests-pc.yml",
+    return ci_parse(json.loads(aufruf(["gh", "run", "list", "-R", "Hans-Henschel/ks-bau", "--workflow", "ks-bau-pruefung.yml",
         "--limit", str(TEST_LIMIT), "--json", "createdAt,conclusion,status,displayTitle,url"])))
 
 
@@ -987,8 +1001,13 @@ def graph_checkpoint_ende(q, root):
 def graph(*, hauptordner=None, arbeitsordner=None):
     import prozess_kennung
     import wurzeln
-    main = Path(wurzeln.DEFAULT_MAIN_ROOT if hauptordner is None else hauptordner)
-    basis = main.parent / (main.name + ".worktrees") if arbeitsordner is None else Path(arbeitsordner)
+    orte = wurzeln.systemorte()
+    main = Path(orte.hauptordner if hauptordner is None else hauptordner)
+    basis = Path(orte.arbeitsordner_dach if hauptordner is None else main.parent / (main.name + ".worktrees")) if arbeitsordner is None else Path(arbeitsordner)
+    # Explizite Test-/Probe-Orte begrenzen die Suche; Produktion liest beide Projekte.
+    daechern = [basis]
+    if hauptordner is None and arbeitsordner is None:
+        daechern.append(Path(orte.fremd_ordner) / "ks-bau")
     # E7: Hauptordner ausdrücklich dabei, unabhängig davon, wo der Sammler läuft.
     nicht_lesbar = []
 
@@ -997,11 +1016,12 @@ def graph(*, hauptordner=None, arbeitsordner=None):
         nicht_lesbar.append(text)
         print(f"graph ungeprüft: {text}", file=sys.stderr)
 
-    try:
-        worktrees = sorted(p for p in basis.iterdir() if p.is_dir())
-    except OSError as exc:
-        melden(basis, exc)
-        worktrees = []  # Unbekannter Bestand ausdrücklich in nicht_lesbar, nicht als Erfolg verschwiegen.
+    worktrees = []
+    for dach in daechern:
+        try:
+            worktrees.extend(sorted(p for p in dach.iterdir() if p.is_dir()))
+        except OSError as exc:
+            melden(dach, exc)  # Unbekannter Bestand bleibt ausdrücklich ungeprüft.
     gruppen, anzahl = {}, 0
     for root in [main, *worktrees]:
         laufdir = root / "_runtime/graph_laeufe"
@@ -2773,6 +2793,11 @@ def diagramm_anteile(quelle, daten):
 
 
 def main(argv=None):
+    import wurzeln
+    from welle_merge import TICKET_REPO
+    os.environ["GH_REPO"] = TICKET_REPO
+    if "KS_PAPIER_ROOT" not in os.environ:
+        os.environ["KS_PAPIER_ROOT"] = str(wurzeln.systemorte().hauptordner)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("quelle", choices=(*LESER, "test"))
     parser.add_argument("--fall", choices=("gut", "muell", "haengt", "fehlt"), default="gut")

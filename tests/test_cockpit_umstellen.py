@@ -334,11 +334,16 @@ def test_reihenfolge_und_beleg(welt, capsys):
 
 
 ABBRUECHE = ['vorpruefung', 'sichern', 'deaktivieren', 'prozessliste', 'anlegen_erste',
-             'anlegen_zweite', 'ruecklesen', 'aktivieren', 'starten', 'exit_code', 'falscher_pfad']
+             'anlegen_zweite', 'ruecklesen', 'aktivieren', 'starten', 'exit_code', 'falscher_pfad',
+             'branch', 'head', 'origin_fehlt', 'system_fehlt', 'system_unbekannt',
+             'haupt_fehlt', 'vorhaben_fehlt', 'worker_fehlt', 'papier_override_fehlt']
+VORPRUEFUNGEN = {'vorpruefung', 'branch', 'head', 'origin_fehlt', 'system_fehlt',
+                 'system_unbekannt', 'haupt_fehlt', 'vorhaben_fehlt', 'worker_fehlt',
+                 'papier_override_fehlt'}
 
 
 @pytest.mark.parametrize('stelle', ABBRUECHE)
-def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle):
+def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle, monkeypatch):
     """E16-4: jeder Schritt scheitert einmal; danach alte Aufgaben, aktiv, Rueckweg genannt."""
     takt, tafel = NAMEN
     grund = f'E16-ATTRAPPE-{stelle}'
@@ -350,6 +355,33 @@ def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle):
         welt.fehler[wurf[stelle]] = ks_ort_abgleich.AbgleichFehler(grund)
     elif stelle == 'vorpruefung':
         welt.schmutzig = ' M scripts/x.py\n'
+    elif stelle in {'branch', 'head', 'origin_fehlt'}:
+        # E16 C0: sauber allein reicht nicht; falscher Branch/Stand/fehlende Referenz
+        # sind eigene Fehler. Systemgrenze Git, keine Ersetzung der Vorpruefung.
+        original = welt.modul.git
+
+        def git(args, ordner):
+            if stelle == 'branch' and args == ['rev-parse', '--abbrev-ref', 'HEAD']:
+                return 'ticket/123-probe\n'
+            if stelle == 'head' and args == ['rev-parse', 'origin/main']:
+                return 'b' * 40 + '\n'
+            if stelle == 'origin_fehlt' and args == ['rev-parse', 'origin/main']:
+                raise subprocess.CalledProcessError(128, args, stderr='origin/main fehlt')
+            return original(args, ordner)
+
+        monkeypatch.setattr(welt.modul, 'git', git)
+    elif stelle == 'system_fehlt':
+        monkeypatch.delenv('KS_SYSTEM_ORT')
+    elif stelle == 'system_unbekannt':
+        monkeypatch.setenv('KS_SYSTEM_ORT', str(welt.ort / 'nicht_vorhanden'))
+    elif stelle == 'haupt_fehlt':
+        welt.haupt.rename(welt.ort / 'papier_verschoben')
+    elif stelle in {'vorhaben_fehlt', 'worker_fehlt'}:
+        # E16 C0: beide Papier-Teilordner einzeln pruefen, nicht nur den Dachordner.
+        teil = 'vorhaben' if stelle == 'vorhaben_fehlt' else 'worker'
+        (welt.haupt / 'docs' / teil).rename(welt.haupt / 'docs' / (teil + '_verschoben'))
+    elif stelle == 'papier_override_fehlt':
+        monkeypatch.setenv('KS_PAPIER_ROOT', str(welt.ort / 'papier_nicht_vorhanden'))
     elif stelle == 'ruecklesen':
         welt.fehler['ignorieren', takt] = True
     elif stelle == 'exit_code':
@@ -364,7 +396,7 @@ def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle):
     _wie_vorher(welt, welt.alt)
     for name, roh in welt.sicherungen().items():
         assert _kern(_decode(roh)) == welt.alt[name][0]
-    if stelle == 'vorpruefung':
+    if stelle in VORPRUEFUNGEN:
         assert welt.aendernde() == [] and welt.sicherungen() == {}
         return
     assert '--zurueck' in text
