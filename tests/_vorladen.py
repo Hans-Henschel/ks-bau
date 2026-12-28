@@ -28,20 +28,32 @@ MODULE = tuple(name for modul in _PAARE for name in (modul, "scripts." + modul))
 
 
 def vorladen():
-    """Einmal durch conftest; nur unbekannte Orte duerfen den Start nicht sperren.
+    """Einmal durch conftest; Ladefehler melden, nicht alle Tests blockieren.
 
     Git-Antworten werden ausschliesslich waehrend dieses Aufrufs geteilt.
-    Fehlende Orte sind eine Umgebungsgrenze: Modul und Grund bleiben sichtbar.
+    Der Waechter prueft Ladeausfaelle; KeyboardInterrupt bleibt unberuehrt.
+    Importseitige Umgebungswerte (PYTHONIOENCODING) bleiben erhalten.
     """
-    umgebung, cwd, pfade = dict(os.environ), os.getcwd(), list(sys.path)
+    cwd, pfade = os.getcwd(), list(sys.path)
     originale = []
     merker = {}
     try:
         root = Path(__file__).resolve().parents[1]
         sys.path[:0] = [str(root), str(root / "scripts")]
-        wurzeln = [importlib.import_module(n) for n in ("wurzeln", "scripts.wurzeln")]
-        ortfehler = tuple(w.WurzelFehler for w in wurzeln)
-        for w in wurzeln:
+        def laden(name, aktion):
+            try:
+                return aktion()
+            except (Exception, SystemExit) as exc:
+                # Ein defekter Erstimport soll nur seine eigenen Tests treffen.
+                # Auch mehrzeilige Gruende bleiben genau eine Diagnosezeile.
+                grund = " ".join(str(exc).splitlines())
+                print(f"Vorladen: {name}: {type(exc).__name__}: {grund}", file=sys.stderr)
+                return None
+
+        for wurzel_name in ("wurzeln", "scripts.wurzeln"):
+            w = laden(wurzel_name, lambda: importlib.import_module(wurzel_name))
+            if w is None:
+                continue
             for name in ("_git_toplevel", "_ticket_git"):
                 funktion = getattr(w, name)
                 originale.append((w, name, funktion))
@@ -54,16 +66,9 @@ def vorladen():
 
                 setattr(w, name, gemerkt)
 
-        def laden(name, aktion):
-            try:
-                return aktion()
-            except ortfehler as exc:
-                # importlib entfernt fehlgeschlagene Importe selbst. Die
-                # Dateilader der Bench-Caches setzen erst nach Erfolg den Merker.
-                print(f"Vorladen: {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
-                return None
-
         for name in MODULE:
+            if name in ("wurzeln", "scripts.wurzeln"):
+                continue  # Oben bereits versucht, auch bei einem Ladefehler.
             modul = laden(name, lambda: importlib.import_module(name))
             if modul is None:
                 continue
@@ -77,6 +82,3 @@ def vorladen():
         sys.path[:] = pfade
         if os.getcwd() != cwd:
             os.chdir(cwd)
-        if dict(os.environ) != umgebung:
-            os.environ.clear()
-            os.environ.update(umgebung)
