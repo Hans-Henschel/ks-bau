@@ -15,10 +15,15 @@ SCHNITTSTELLE (bindend fuer den Bau):
                                           /create /tn N /xml DATEI /f
     prozessliste() -> list[dict]          alle Prozesse: name, pid, befehlszeile, sekunden (int);
                                           das Skript filtert selbst nach den drei Skriptnamen.
-    warten(sekunden) -> None              einziger Warteschritt UND einzige Uhr (kein time.sleep,
-                                          keine Zeitgrenze). Schritt 2: je Runde erst je Prozess eine
+    uhr() -> float                       monotone Sekunden, nur fuer Lebenszeichen, keine Zeitgrenze.
+    warten(sekunden) -> None              einziger Warteschritt (kein direktes time.sleep).
+                                          Schritt 2: je Runde erst je Prozess eine
                                           Zeile (Skriptname, PID, Laufzeit in Sekunden), dann warten(10).
-    aufgabe_ergebnis(name) -> int | None  letzter Exit-Code der Aufgabe, None = laeuft noch.
+    aufgabe_startzeit(name) -> int        LastRunTime.Ticks vor /run (Get-ScheduledTaskInfo).
+    aufgabe_ergebnis(name, nach=None) -> int | None
+                                          Exit-Code nur bei LastRunTime.Ticks > nach und beendet;
+                                          None = noch nicht neu gestartet oder laeuft noch.
+                                          nach=None liest ohne Frischefilter (Attrappen-Altvertrag).
     git(args: list[str], ordner) -> str   Vorpruefung: ['rev-parse','--abbrev-ref','HEAD'],
                                           ['status','--porcelain'], ['rev-parse','HEAD'],
                                           ['rev-parse','origin/main'] (['fetch', ...] erlaubt).
@@ -26,9 +31,11 @@ SCHNITTSTELLE (bindend fuer den Bau):
   Sicherung = %LOCALAPPDATA%/ks-bau/cockpit_umstellung/sicherung/<Name>.xml, UTF-16 mit BOM
   (Pfad wie ks_ort_abgleich.rueckweg_aufgabe(name, <...>/cockpit_umstellung)).
   Die an /create uebergebene Datei ist UTF-16 mit BOM.
-  Nach /run zeigt der naechste Aufruf von prozessliste() den gestarteten Prozess.
+  Nach /run kann der Prozess verzoegert erscheinen oder vor der ersten Abfrage enden.
+  Startsuche: warten(0.5), Lebenszeichen alle 10 Sekunden, ohne Gesamtzeitgrenze.
 """
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -103,9 +110,11 @@ class Welt:
         self.fremde = []
         self.laeufe = {}
         self.gestartet = set()
+        self.startzeiten = dict.fromkeys(NAMEN, 1)
         self.exit = {}
         self.fehler = {}
         self.warte = []
+        self.zeit = 0
         self.verboten = []
         self.schmutzig = ''
         self.pfad_beim_lauf = None
@@ -192,6 +201,7 @@ class Welt:
             kern = _kern(self.aufgaben[name]['xml'])
             zeile = self.pfad_beim_lauf or f'"{kern[0]}" {kern[1]}'
             self.gestartet.add(name)
+            self.startzeiten[name] += 1
             self.laeufe[name] = dict(name='pythonw.exe', pid=7000 + NAMEN.index(name),
                                      befehlszeile=zeile, sekunden=1, runden=3)
         else:
@@ -209,8 +219,12 @@ class Welt:
         self._tick()
         return liste
 
+    def uhr(self):
+        return self.zeit
+
     def warten(self, sekunden):
         self._schritt('warten')
+        self.zeit += sekunden
         assert sekunden > 0
         self.warte.append((sekunden, bool(self._cockpit_prozesse())))
         for p in list(self.fremde):
@@ -220,11 +234,17 @@ class Welt:
                     self.fremde.remove(p)
         self._tick()
 
-    def aufgabe_ergebnis(self, name):
+    def aufgabe_startzeit(self, name):
+        self._schritt(('startzeit', name))
+        return self.startzeiten[name]
+
+    def aufgabe_ergebnis(self, name, nach=None):
         self._schritt(('ergebnis', name))
         laeuft = name in self.laeufe
         self._tick()
         if laeuft or name not in self.gestartet:
+            return None
+        if nach is not None and self.startzeiten[name] <= nach:
             return None
         return self.exit.get(name, 0)
 
@@ -260,7 +280,9 @@ def welt(tmp_path, monkeypatch):
     modul = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, modul)
     spec.loader.exec_module(modul)
-    for naht in ('schtasks', 'prozessliste', 'warten', 'aufgabe_ergebnis', 'git'):
+    w.ergebnis_echt = modul.aufgabe_ergebnis
+    for naht in ('schtasks', 'prozessliste', 'warten', 'uhr',
+                 'aufgabe_startzeit', 'aufgabe_ergebnis', 'git'):
         monkeypatch.setattr(modul, naht, getattr(w, naht))
     # ks_ort_abgleich.registrierte_abfragen() geht an dieselbe Attrappe.
     monkeypatch.setattr(ks_ort_abgleich, '_schtasks', w.schtasks)
@@ -333,6 +355,93 @@ def test_reihenfolge_und_beleg(welt, capsys):
     assert all(n in text for n in NAMEN)
 
 
+@pytest.mark.parametrize('kurzer_lauf', [False, True])
+def test_start_wartet_auf_prozess(welt, capsys, monkeypatch, kurzer_lauf):
+    """Plan E16, Beispiel 1: Prozess spaeter sichtbar oder bereits erfolgreich beendet."""
+    original = welt.modul.prozessliste
+    abfragen = dict.fromkeys(NAMEN, 0)
+
+    def prozesse():
+        if not welt.gestartet:
+            return original()
+        name = next(reversed(welt.ereignisse))[1]
+        abfragen[name] += 1
+        if abfragen[name] == 1 and not kurzer_lauf:
+            welt.laeufe[name]['runden'] = 30
+        if kurzer_lauf:
+            welt.laeufe.pop(name, None)
+            return []
+        if abfragen[name] <= 3:
+            return []  # Noch kein CIM-Treffer, der neue Lauf ist weiterhin aktiv.
+        return original()
+
+    monkeypatch.setattr(welt.modul, 'prozessliste', prozesse)
+    rc, text = _lauf(welt, capsys)
+
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert all(f'{n}: {welt.kopie}, exit=0' in text for n in NAMEN)
+    if kurzer_lauf:
+        assert 'Aufgaben-Definition' in text and 'neue Startzeit' in text
+        assert ': Prozess ' not in text
+    else:
+        assert all(anzahl >= 4 for anzahl in abfragen.values())
+        assert ': Prozess ' in text
+
+
+@pytest.mark.parametrize('startet', [True, False])
+def test_altes_ergebnis_zaehlt_nicht(welt, capsys, monkeypatch, startet):
+    """Plan E16, Beispiel 1: altes Exit 0 ist weder Erfolg noch neuer Lauf."""
+    planer = welt.modul.schtasks
+    schlafen = welt.modul.warten
+    wartend = []
+    runden = []
+
+    def schtasks(args):
+        if args[0] == '/run':
+            wartend.append(args)
+            return ''  # Planer hat nur angenommen; LastRunTime bleibt alt.
+        return planer(args)
+
+    def prozesse():
+        # Passender Prozess der anderen Aufgabe darf den alten Exit 0 nicht adeln.
+        if wartend and all(a['aktiv'] for a in welt.aufgaben.values()):
+            return [dict(name='pythonw.exe', pid=7001, sekunden=1,
+                         befehlszeile=f'pythonw.exe "{welt.kopie}/scripts/cockpit_takt_start.py" --tafel')]
+        return []
+
+    def powershell(code):
+        # Echte Ergebnis-Auswertung, nur die PowerShell-Systemgrenze ist ersetzt.
+        name = next(n for n in NAMEN if n in code)
+        neu = welt.startzeiten[name] > 1
+        return json.dumps(dict(start=welt.startzeiten[name], laeuft=False,
+                               exit=7 if neu else 0))
+
+    def warten(sekunden):
+        if wartend:
+            runden.append(sekunden)
+            if sum(runden) >= 11:
+                if not startet:
+                    raise KeyboardInterrupt()
+                planer(wartend.pop())
+                welt.laeufe.clear()
+        schlafen(sekunden)
+
+    monkeypatch.setattr(welt.modul, 'schtasks', schtasks)
+    monkeypatch.setattr(welt.modul, 'prozessliste', prozesse)
+    monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', welt.ergebnis_echt)
+    monkeypatch.setattr(welt.modul, '_powershell', powershell)
+    monkeypatch.setattr(welt.modul, 'warten', warten)
+    rc, text = _lauf(welt, capsys)
+
+    assert rc != 0, text
+    _wie_vorher(welt, welt.alt)
+    assert 'noch nicht neu gestartet' in text
+    assert '--zurueck' in text
+    assert 'exit=7' in text if startet else 'Strg+C' in text
+    assert sum(runden) >= 11
+
+
 ABBRUECHE = ['vorpruefung', 'sichern', 'deaktivieren', 'prozessliste', 'anlegen_erste',
              'anlegen_zweite', 'ruecklesen', 'aktivieren', 'starten', 'exit_code', 'falscher_pfad',
              'branch', 'head', 'origin_fehlt', 'system_fehlt', 'system_unbekannt',
@@ -396,6 +505,8 @@ def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle, monke
     _wie_vorher(welt, welt.alt)
     for name, roh in welt.sicherungen().items():
         assert _kern(_decode(roh)) == welt.alt[name][0]
+    if stelle == 'origin_fehlt':
+        assert 'origin/main fehlt' in text  # Fehlertext des Programms, nicht nur Exit 128.
     if stelle in VORPRUEFUNGEN:
         assert welt.aendernde() == [] and welt.sicherungen() == {}
         return

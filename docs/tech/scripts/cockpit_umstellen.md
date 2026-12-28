@@ -37,10 +37,22 @@ unzulässige Schalter meldet argparse mit Exit 2.
    Kopie richten, UTF-16-Dateien einspielen und zurücklesen. Nur Argument und
    Arbeitsordner dürfen wechseln, Konto, Programm, Takt und alle anderen Felder
    bleiben gleich. XML wird nicht mit einer zweiten Umbau-Implementierung erzeugt.
-4. Beide aktivieren und je einmal starten. Prozess-Befehlszeile aus der Kopie
-   und Aufgaben-Ergebnis `exit=0` ausgeben. Beim erneuten Aufruf unverändert
-   umgestellter Aufgaben nur den Laufbeleg wiederholen, keine Definition oder
-   Sicherung erneut schreiben.
+4. Beide aktivieren. Vor jedem `/run` den letzten Startzeitpunkt
+   (`Get-ScheduledTaskInfo.LastRunTime.Ticks`) merken. Ein Ergebnis zählt erst,
+   wenn dieser Zeitpunkt neuer ist und die Aufgabe nicht mehr läuft; ein altes
+   `LastTaskResult=0` ist kein Beleg. Die Prozessliste alle **0,5 Sekunden**
+   durchsuchen (kurzer Suchabstand für die Start-Lücke); alle **10 Sekunden**
+   den Wartestand melden (Auftrag E16), ohne Zeitgrenze. Ein ausbleibender Start
+   wird ausdrücklich als „noch nicht neu gestartet“ gemeldet; Strg+C stellt den
+   alten Stand wieder her. `--tafel` unterscheidet die beiden Takt-Prozesse;
+   ein Prozess dieser Aufgabe aus einem anderen Ordner führt zum Abbruch.
+   Gesehene Prozess-Befehlszeile aus der Kopie und neues Aufgaben-Ergebnis
+   `exit=0` ausgeben. Endet der neue Lauf vor dem ersten Prozess-Treffer,
+   stattdessen die Aufgaben-Definition zurücklesen und ihren Kopie-Pfad prüfen:
+   ausdrücklich „Kein Prozess gesehen“, Aufgaben-Definition, neue Startzeit und
+   `exit=0` ausgeben, keinen beobachteten Prozess behaupten. Beim erneuten Aufruf
+   unverändert umgestellter Aufgaben nur den Laufbeleg wiederholen, keine
+   Definition oder Sicherung erneut schreiben.
 
 Das Risiko ist die zeitweise deaktivierte Planung. Bei Ausnahme oder Strg+C
 werden nach bereits erfolgtem Umschreiben beide Definitionen aus dem Stand vor
@@ -48,6 +60,8 @@ werden nach bereits erfolgtem Umschreiben beide Definitionen aus dem Stand vor
 von der dauerhaften alten Sicherung getrennt; auch ein fehlgeschlagener Rückweg
 stellt den unmittelbar vorherigen Stand wieder her. Ein Fehler während der
 Wiederherstellung bleibt ein lauter Abbruch, keine Erfolgsmeldung.
+Scheitert ein aufgerufenes Programm, enthält die Abbruchmeldung neben dem
+Exit-Code auch dessen vorhandene Fehler- und Standardausgabe.
 Aufrufe nie gleichzeitig ausführen. Prozesse starten verborgen über
 `start_hilfe.verborgen_kwargs()`; keine Änderung von Benutzer-Umgebungsvariablen.
 
@@ -91,6 +105,9 @@ python -m pytest -q -p no:cacheprovider tests/test_ks_ort_abgleich.py tests/test
 Nachgebildeter Aufgabenplaner, Prozessliste, Uhr und Git; keine echten Aufgaben,
 kein echter Takt, kein echter GitHub-Aufruf. Die Tests fangen falsches Repo,
 falschen Papier-Ort, stille Leere, Reihenfolge, Sicherungsverlust und deaktivierte
-Aufgaben nach Abbruch. Nicht belegt sind echter Aufgabenplaner, Trockenlauf mit
+Aufgaben nach Abbruch. `test_start_wartet_auf_prozess` prüft verzögerte Sichtbarkeit
+und einen schon beendeten Lauf; `test_altes_ergebnis_zaehlt_nicht` prüft die echte
+Ergebnis-Auswertung mit altem Exit 0, anschließendem neuen Exit 7 sowie ausbleibendem
+Start und Strg+C. Nicht belegt sind echter Aufgabenplaner, Trockenlauf mit
 echten Daten, Live-Prozesspfade und die sichtbare E13-Seite; das sind E16 B bis D,
 nicht Teil dieses Code-Baus.
