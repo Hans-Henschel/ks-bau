@@ -287,7 +287,7 @@ def _dekodieren(roh):
 
 def _baum(text):
     # Quelle ist der eigene Taskplaner bzw. die eigene Sicherungsdatei, keine fremde Eingabe.
-    wurzel = ET.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text))  # noqa: S314
+    wurzel = ET.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text))  # noqa: S314 - eigener Taskplaner oder eigene Sicherungsdatei, keine fremde Eingabe
     if wurzel.tag != "{%s}Task" % NS:
         raise UmstellFehler("Das ist keine Aufgaben-Beschreibung")
     return wurzel
@@ -888,7 +888,7 @@ class Umstellung:
                         % (self.klon, "\\".join(wurzeln.KLON_PAAR)))
 
         def klon_sauber():
-            rc, aus = self.a.git(self.klon, "status", "--porcelain")
+            rc, aus = self.a.git(self.klon, "--no-optional-locks", "status", "--porcelain")
             if rc != 0 or aus:
                 return "die Werkzeug-Kopie hat eigene Aenderungen: %s" % aus[:200]
 
