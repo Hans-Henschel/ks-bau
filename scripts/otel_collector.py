@@ -370,7 +370,10 @@ def schritt_aktiv(name):
     Start. Deshalb Prozessstart strikt nach Datei-mtime, mit Gegenprobe nach
     dem Lesen. Ein definierter, aber nicht eingebundener Prozessor gilt nicht.
     """
-    import yaml
+    try:
+        import yaml
+    except ImportError:
+        return False
     stand = _laufende_einstellung()
     if stand is None:
         return False
