@@ -3,7 +3,8 @@
 Fängt Drift beider Richtungen und unterscheidet Eingabefehler (2) von Befunden
 (1). Fängt nicht tatsächliches Anhalten, Lücken-Inhalte oder den GitHub-Runner.
 Die kleine Repo-Kopie entsteht einmal je Modul, ohne Kindprozess. Die echten
-Git- und PowerShell-Wege fahren die schreibgeschützten test_5569_beispiele.
+Git- und PowerShell-Wege fahren die schreibgeschützten test_5569_beispiele
+und der Regressionstest für einen PR-Kopf ohne versioniertes Verzeichnis.
 """
 
 import importlib.util
@@ -12,6 +13,10 @@ from pathlib import Path
 import shutil
 
 import pytest
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Der Workflow-Regressionstest importiert Prozess-Hilfen und prüft Git/PowerShell echt.",
+    zustaendig="#5569")
 
 REPO = Path(__file__).resolve().parents[1]
 VERZEICHNIS = 'scripts/sperren_verzeichnis.json'
@@ -114,6 +119,43 @@ def welt(grund, originale, monkeypatch):
         zweiter_workflow = root / '.github/workflows/zweiter.yml'
         if zweiter_workflow.exists():
             zweiter_workflow.unlink()
+
+
+@pytest.mark.parametrize('datei_auf_platte', [False, True])
+def test_pr_kopf_ohne_versioniertes_verzeichnis_verlangt_rebase(grund, tmp_path, datei_auf_platte):
+    """Audit #5569 Punkt 4: älterer/gelöschter Index-Eintrag, auch mit Restdatei.
+
+    Nachbar: test_5569_beispiele.test_schritt_im_pull_request_ist_rot_bei_abweichung_und_gruen_ohne
+    prüft Inhaltsdrift bei vorhandenem Verzeichnis, nicht die Rebase-Diagnose.
+    Fängt Exit 2/Eingabefehler statt klarer CI-Meldung; nicht den GitHub-Runner.
+    V1: PowerShell-Workflow hat kein main(argv); echter Block statt Nachbau.
+    """
+    from test_5569_beispiele import (
+        _abgleich_schritt, _ausgabe, _git, _schritt_lauf, _schritt_run_text,
+    )
+
+    root, _ = grund
+    kopie = tmp_path / 'kopie'
+    shutil.copytree(root, kopie)
+    _git(kopie, 'init', '-b', 'main')
+    _git(kopie, 'add', '-A')
+    _git(kopie, 'commit', '-m', 'Basis mit Abgleich und Verzeichnis')
+    _git(kopie, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    # Wie nach reset --soft im Job: der Index entspricht dem geprüften Kopf.
+    # Restdatei absichtlich behalten: Test-Path allein wäre kein Nachweis.
+    _git(kopie, 'update-index', '--force-remove', VERZEICHNIS)
+    if not datei_auf_platte:
+        (kopie / VERZEICHNIS).unlink()
+    ps1 = tmp_path / 'pr_schritt.ps1'
+    ps1.write_bytes(_schritt_run_text(_abgleich_schritt()).encode('utf-8-sig'))
+    runner_temp = tmp_path / 'runner_temp'
+    runner_temp.mkdir()
+
+    lauf = _schritt_lauf(ps1, kopie, runner_temp)
+    ausgabe = _ausgabe(lauf)
+    assert lauf.returncode == 1, ausgabe
+    assert '::error::Zweig ohne scripts/sperren_verzeichnis.json: auf main nachziehen (rebase)' in ausgabe
+    assert 'Eingabefehler:' not in ausgabe
 
 
 def test_echtes_repo_ist_gruen(grund, monkeypatch, capsys):

@@ -155,7 +155,7 @@
         }
       ],
       "melder": [],
-      "luecke": "für alle anderen Halte prüft nichts, ob die Sitzung wirklich anhält oder die Protokoll-Zeile schreibt; die Stellung liest `wirksam()` in `scripts/halte_tafel.py` @ 91a2c4997, unlesbar gilt als `an`",
+      "luecke": "für alle anderen Halte prüft nichts, ob die Sitzung wirklich anhält oder die Protokoll-Zeile schreibt; die Stellung liest `wirksam()` in `scripts/halte_tafel.py`, unlesbar gilt als `an`",
       "tests": [
         "tests/test_einordnung_waechter.py",
         "tests/test_halte_tafel.py"
@@ -214,7 +214,7 @@
         }
       ],
       "melder": [],
-      "luecke": "`cmd_setzen()` in `scripts/halte_tafel.py` @ 91a2c4997 prüft Form, Wortlaut und Fundort, nicht wer setzt",
+      "luecke": "`cmd_setzen()` in `scripts/halte_tafel.py` prüft Form, Wortlaut und Fundort, nicht wer setzt",
       "tests": [
         "tests/test_vertretung_schalter.py",
         "tests/test_halte_tafel.py"
@@ -488,7 +488,7 @@
       "wirkung": "keins",
       "durchsetzer": [],
       "melder": [],
-      "luecke": "die Prüf-Art `beispiel` gibt es (`PRUEF_ART_VERHALTEN` in `scripts/gegencheck.py` @ 91a2c4997), den Aufruf erzwingt nichts",
+      "luecke": "die Prüf-Art `beispiel` gibt es (`PRUEF_ART_VERHALTEN` in `scripts/gegencheck.py`), den Aufruf erzwingt nichts",
       "tests": [],
       "saetze": [
         "d79dbd258e7c"
@@ -553,7 +553,7 @@
       "wirkung": "keins",
       "durchsetzer": [],
       "melder": [],
-      "luecke": "kein Wächter erkennt `git branch -D`; `ruhen_kern()` in `scripts/orca_ticket.py` @ 91a2c4997 sichert nur seinen eigenen Weg",
+      "luecke": "kein Wächter erkennt `git branch -D`; `ruhen_kern()` in `scripts/orca_ticket.py` sichert nur seinen eigenen Weg",
       "tests": [],
       "saetze": [
         "62dd59ed2b68"
@@ -653,7 +653,7 @@
       "wirkung": "keins",
       "durchsetzer": [],
       "melder": [],
-      "luecke": "kein Wächter begrenzt die Befehle eines Bots; ob die Rollen-Prüfung in `main()` in `scripts/orca_ticket.py` @ 91a2c4997 ihn abweist, hängt an der Rolle seines Ordners (ungeprüft)",
+      "luecke": "kein Wächter begrenzt die Befehle eines Bots; ob die Rollen-Prüfung in `main()` in `scripts/orca_ticket.py` ihn abweist, hängt an der Rolle seines Ordners (ungeprüft)",
       "tests": [],
       "saetze": [
         "c46561f050ab",
@@ -893,7 +893,7 @@
         }
       ],
       "melder": [],
-      "luecke": "`landen` selbst prüft das Urteil nicht, nur Inventar und Einordnung (`_audit_funde_maengel()` in `scripts/ticket_sitzung.py` @ 91a2c4997); auf dem Hand-Weg hält also nichts",
+      "luecke": "`landen` selbst prüft das Urteil nicht, nur Inventar und Einordnung (`_audit_funde_maengel()` in `scripts/ticket_sitzung.py`); auf dem Hand-Weg hält also nichts",
       "tests": [
         "tests/test_graph_prototype_w_graph2.py",
         "tests/test_graph_hinweis_teilende.py"
@@ -1235,7 +1235,7 @@
         }
       ],
       "melder": [],
-      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ob ein Prüfer jede Frage beantwortet hat, ist ungeprüft; die Fragen stellt `PROMPT_PLAN_PFLICHTFRAGEN` in `scripts/gegencheck.py` @ 91a2c4997",
+      "luecke": "Hand-Weg und Teil-Start ab `bau` erzwingen den Lauf nicht; ob ein Prüfer jede Frage beantwortet hat, ist ungeprüft; die Fragen stellt `PROMPT_PLAN_PFLICHTFRAGEN` in `scripts/gegencheck.py`",
       "tests": [
         "tests/test_gegencheck.py"
       ],
@@ -1867,6 +1867,19 @@
     {
       "werkzeug": "ruff, zwei Haken (`.pre-commit-config.yaml`)",
       "haelt_an_bei": "Syntax- und Fehlerregeln in geänderten Python-Dateien",
+      "dateien": [
+        ".pre-commit-config.yaml"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [
+        "ks-gate"
+      ],
+      "haken": []
+    },
+    {
+      "werkzeug": "bandit (`.pre-commit-config.yaml`)",
+      "haelt_an_bei": "shell= in geänderten Python-Dateien (B602; Ausnahmen laut Hook-Konfiguration)",
       "dateien": [
         ".pre-commit-config.yaml"
       ],

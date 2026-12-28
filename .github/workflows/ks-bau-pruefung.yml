@@ -190,6 +190,9 @@ jobs:
             $skript = Join-Path $env:GITHUB_WORKSPACE 'scripts/sperren_abgleich.py'
           } else {
             if ($gelistet.Count -ne 1 -or $gelistet[0] -cne 'scripts/sperren_abgleich.py') { Write-Host "::error::git ls-tree liefert unerwartete Pfade"; exit 1 }
+            $verzeichnis = @(git -C $env:GITHUB_WORKSPACE ls-files -- scripts/sperren_verzeichnis.json)
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::git ls-files fuer Sperren-Verzeichnis gescheitert"; exit 1 }
+            if ($verzeichnis.Count -eq 0) { Write-Host "::error::Zweig ohne scripts/sperren_verzeichnis.json: auf main nachziehen (rebase)"; exit 1 }
             $skript = Join-Path $env:RUNNER_TEMP 'sperren_abgleich.py'
             # cmd schreibt die Git-Bytes unveraendert; PowerShell 5.1 mit > taete das nicht.
             $befehl = 'git -C "{0}" show origin/main:scripts/sperren_abgleich.py > "{1}"' -f $env:GITHUB_WORKSPACE, $skript
