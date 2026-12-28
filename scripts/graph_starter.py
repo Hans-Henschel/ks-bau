@@ -184,12 +184,12 @@ _LAUF_INTERN = "--lauf-intern"
 #: Kindprozess erbt die Umfeld-Umgebung, nicht die Sitzungs-Umgebung; CLIs, die
 #: nur über den Sitzungs-PATH erreichbar sind, waeren im Lauf sonst nicht
 #: auffindbar. Start- und Log-Meldung nennen die Grenze laut (kein stilles Limit).
-#: Orts-Lesestelle: wurzeln.py; Namensgruppen von dort uebernehmen.
+#: Orts-Lesestelle: wurzeln.py; nur System-Ort und Papier-Wurzel uebernehmen,
+#: keine weiteren Orts-Variablen (deren Ordner muessen hier nicht existieren).
 #: PYTHONPATH fehlt bewusst: wirkt auf jeden Python-Unterprozess und kann
 #: gleichnamige Module der ausgewaehlten Code-Fassung verdecken.
 _STEUER_ENV = (
     *_wurzeln.ENV_SYSTEM_ORT, *_wurzeln.ENV_PAPIER_ROOT,
-    *_wurzeln.ENV_FREMD_ORDNER, *_wurzeln.ENV_ARBEITSORDNER_DACH,
     "KS_TEST_TOR", "KS_PLAN_TOR", "KS_ESKALATION",
     "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_TEST_ROOT",
     "KS_FAKE_CLI", "KS_FAKE_CLI_ARGS",
@@ -2057,7 +2057,7 @@ def _plan_wurzel():
             f"Plan-Wurzel fuer {REPO_ROOT} nicht lesbar: {exc}") from exc
 
 
-def _vorflug_plan_docs(args):
+def _vorflug_plan_docs(args, ticket_nr=None):
     """Fehlertext oder None: dieselbe Pruefung wie der Graph spaeter
     (`plan_fingerprint`), gegen dessen Plan-Wurzel (ggf. Papier-Ordner).
     Mit `--plan-auftrag` schreibt der Plan-Knoten das Ziel-Dokument erst:
@@ -2080,6 +2080,20 @@ def _vorflug_plan_docs(args):
         wurzel = _plan_wurzel()
     except _wurzeln.WurzelFehler as exc:
         return f"{exc}. Abbruch vor dem Graph-Start."
+    if any(os.environ.get(name, "").strip() for name in _wurzeln.ENV_PAPIER_ROOT):
+        try:
+            # Ein zusaetzlicher Git-Leseaufruf nur bei gesetzter Papier-Wurzel;
+            # die eigene Nummer liefert starte() aus seiner vorhandenen Pruefung.
+            zweig = _wurzeln._ticket_git(wurzel, "rev-parse", "--abbrev-ref", "HEAD")
+            fremd = re.fullmatch(r"ticket/(\d+)-.+", zweig) if zweig else None
+            if fremd is not None:
+                eigene_nr = ticket_nr if ticket_nr is not None else _ticket_identitaet()[0]
+                if fremd.group(1) != eigene_nr:
+                    return (f"KS_PAPIER_ROOT: Plan-Wurzel {wurzel} gehoert zu Ticket "
+                            f"#{fremd.group(1)} statt zum eigenen Ticket #{eigene_nr}. "
+                            "Abbruch vor dem Graph-Start.")
+        except (_wurzeln.WurzelFehler, TicketOrdnerFehler) as exc:
+            return f"{exc}. Abbruch vor dem Graph-Start."
     if args.plan_auftrag is not None:
         gesehen = {}
         for roh in docs:
@@ -2763,7 +2777,7 @@ def starte(args) -> int:
         fehler = _vorflug_native(args.native)
         if fehler:
             return _fail(fehler)
-    fehler = _vorflug_plan_docs(args)
+    fehler = _vorflug_plan_docs(args, ticket_nr=_nr)
     if fehler:
         return _fail(fehler)
     fehler = _vorflug_pruefer_override(args, teil)

@@ -1318,8 +1318,10 @@ def test_m2_steuer_variable_kommt_im_kind_an_namen_hinweis_ohne_wert(
 def test_orts_variablen_erreichen_den_lauf(tmp_path, monkeypatch):
     """Faengt verlorene Ortswerte im echten Datei-Transport, nicht den WMI-Start."""
     import io
-    namen = (gs._wurzeln.ENV_SYSTEM_ORT + gs._wurzeln.ENV_PAPIER_ROOT
-             + gs._wurzeln.ENV_FREMD_ORDNER + gs._wurzeln.ENV_ARBEITSORDNER_DACH)
+    namen = gs._wurzeln.ENV_SYSTEM_ORT + gs._wurzeln.ENV_PAPIER_ROOT
+    weitere = gs._wurzeln.ENV_FREMD_ORDNER + gs._wurzeln.ENV_ARBEITSORDNER_DACH
+    for name in weitere:
+        monkeypatch.setenv(name, str(tmp_path / name))
     erwartet = {name: str(tmp_path / name) for name in namen}
     for name, wert in erwartet.items():
         monkeypatch.setenv(name, wert)
@@ -1329,6 +1331,9 @@ def test_orts_variablen_erreichen_den_lauf(tmp_path, monkeypatch):
     daten = json.loads(Path(gs._env_datei_pfad(log_pfad)).read_text(encoding="utf-8"))
     assert "PYTHONPATH" not in daten["env"]
     assert "PYTHONPATH" not in gs._STEUER_ENV
+    for name in weitere:
+        assert name not in daten["env"]
+        assert name not in gs._STEUER_ENV
     for name in namen:
         monkeypatch.delenv(name)
     uebernommen, _fehlt = gs._kind_umgebung_uebernehmen(log_pfad, io.StringIO())
@@ -3621,11 +3626,12 @@ def test_gesetzter_papier_ort_wird_genannt(
     assert gs._vorflug_plan_docs(args) is None
     ausgabe = capsys.readouterr()
     assert ausgabe.out == ""
-    erwartet = (
-        f"[graph-starter] Plan-Wurzel: {papier.as_posix()} "
-        "(aus KS_PAPIER_ROOT, Vorrang vor dem Papier-Ordner des Tickets)\n"
-        if papier_gesetzt else "")
-    assert ausgabe.err == erwartet
+    # V7: Wurzel und Quellenname sind der Vertrag, nicht der genaue Meldungssatz.
+    if papier_gesetzt:
+        assert papier.as_posix() in ausgabe.err
+        assert "KS_PAPIER_ROOT" in ausgabe.err
+    else:
+        assert ausgabe.err == ""
 
 
 def test_vorflug_plan_doc_fehlt_bricht_ab(tmp_path, monkeypatch, capsys):
