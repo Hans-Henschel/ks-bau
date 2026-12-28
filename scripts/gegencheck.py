@@ -4533,12 +4533,6 @@ def _audit_start(args, pruefung_id, pairing):
         raise pruef_zeilen.PruefZeilenFehler(
             "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
     repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
-    # Papier kann neben dem Code liegen; unbrauchbare Ortsangaben bleiben laut.
-    try:
-        plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
-    except wurzeln.WurzelFehler as exc:
-        raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
-
     # Handweg nur bei ausschliesslich absoluten Papier-Pfaden im Codebaum.
     # Relative Pfade bleiben im Papier-Ordner, unabhaengig von ihrer Existenz;
     # fehlende Papiere meldet plan_stand laut, nie durch stillen Planwechsel.
@@ -4546,6 +4540,12 @@ def _audit_start(args, pruefung_id, pairing):
            and Path(doc).resolve().is_relative_to(_HERE.parent.resolve())
            for doc in docs):
         plan_wurzel = _HERE.parent
+    else:
+        # Erst ausserhalb des Handwegs wird ein Papier-Ordner gebraucht.
+        try:
+            plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
+        except wurzeln.WurzelFehler as exc:
+            raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
     return audit_code_review.AuditLauf(
         repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
 
