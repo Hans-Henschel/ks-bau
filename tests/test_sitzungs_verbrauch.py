@@ -50,6 +50,8 @@ def sender(monkeypatch):
     aktuell = {}
     monkeypatch.setenv("KS_SPUREN_AN", "1")
     monkeypatch.setattr(ca, "_trace_versand_nutzbar", lambda: True)
+    import otel_collector
+    monkeypatch.setattr(otel_collector, "ensure_dienst", lambda **kw: {"zustand": "antwortet"})
     monkeypatch.setattr(ca, "_traceparent", lambda: None)
     monkeypatch.setattr(ca, "_faden_als_otel_kontext", lambda *a: False)
     for name in ("_LETZTER_LAUF", "_TRACEPARENT", "_HUELLE_FADEN"):
@@ -66,8 +68,8 @@ def sender(monkeypatch):
                 meta = dict(extra["metadata"])
                 huellen.append(meta)
                 aktuell["lauf"] = SimpleNamespace(add_metadata=meta.update)
-                fn(**felder)
-                vorhanden.append({"extra": {"metadata": dict(meta)}})
+                output = fn(**felder)
+                vorhanden.append({"extra": {"metadata": dict(meta)}, "output": output})
             return run
         return dekorieren
 
@@ -82,6 +84,78 @@ def sender(monkeypatch):
                           get_current_run_tree=lambda: aktuell["lauf"])
     monkeypatch.setitem(sys.modules, "langsmith", sdk)
     return huellen, generationen, vorhanden
+
+
+def test_fortgesetzte_nachricht_zaehlt_beim_zweiten_landen_nicht_erneut(welt, sender):
+    """Zwei Landungen mit wachsender ID; keine Zusage fuer deren spaeten Rest."""
+    ziel, projects, projekt = welt
+    pfad = projekt / "s.jsonl"
+    spur(pfad, zeile(ziel))
+    sv.schreiben(5533, ziel, projects=projects)
+    spur(pfad, zeile(ziel), zeile(ziel, sek=2, output=19),
+         zeile(ziel, ident="m2", sek=3, output=23))
+    sv.schreiben(5533, ziel, projects=projects)
+    assert [g["outputs"]["usage_metadata"]["output_tokens"] for g in sender[1]] == [7, 23]
+    assert [h["verbrauch_bis"] for h in sender[0]] == [
+        "2026-12-25T10:00:01+00:00", "2026-12-25T10:00:03+00:00"]
+
+
+@pytest.mark.parametrize("tief", [False, True])
+@pytest.mark.parametrize("sdk", [False, True])
+def test_helfer_mit_anderem_startordner_folgt_der_elternsitzung(welt, tief, sdk):
+    """Eltern bestimmen Ticket/sdk-cli auch bei tiefer Ablage; keine Fremdharnesses."""
+    ziel, projects, projekt = welt
+    eltern = zeile(ziel, ident="eltern")
+    if sdk:
+        eltern["entrypoint"] = "sdk-cli"
+    spur(projekt / "s.jsonl", eltern)
+    kind = zeile(ziel / "scripts", ident="kind")
+    kind["entrypoint"] = "sdk-cli"  # Bekanntes Elternteil entscheidet allein.
+    ort = projekt / "s" / "subagents"
+    if tief:
+        ort = ort / "workflows" / "erfunden"
+    spur(ort / "agent-x.jsonl", kind)
+    e = sv.lesen(ziel, projects=projects)
+    assert [(g["rolle"], g["nachrichten"]) for g in e["gruppen"]] == (
+        [] if sdk else [("hauptsitzung", 1), ("helfer", 1)])
+
+
+@pytest.mark.parametrize("defekt", [None, "rolle", "model", "verbrauch_bis"])
+def test_alter_sammel_dienst_fuehrt_nicht_zu_doppeltem_schreiben(welt, sender, monkeypatch, capsys, defekt):
+    """Alte Collector-Metadaten oder Identitaetsluecke; keine Ingest-Latenz."""
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    sv.schreiben(5533, ziel, projects=projects)
+    import otel_collector
+    monkeypatch.setattr(otel_collector, "ensure_dienst", lambda **kw: {
+        "zustand": "laeuft_fremd", "konfiguration": "erfundene-alte-config"})
+    meta = sender[2][0]["extra"]["metadata"]
+    for key in ("rolle", "model", "verbrauch_bis"):
+        wert = meta.pop(key)
+        if key != defekt:
+            meta["attributes.langsmith.metadata." + key] = wert
+    sv.schreiben(5533, ziel, projects=projects)
+    assert len(sender[1]) == (2 if defekt == "verbrauch_bis" else 1)
+    if defekt in ("rolle", "model"):
+        assert "NICHTS geschrieben" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("feld", ["cache_creation", "cache_read_input_tokens",
+                                 "cache_creation_input_tokens", "ephemeral_5m_input_tokens",
+                                 "ephemeral_1h_input_tokens"])
+def test_optionale_cache_nullwerte_bleiben_lesbar(welt, feld):
+    """Nullable Cache-Felder sind keine kaputten Zeilen; keine Serverpreise."""
+    ziel, projects, projekt = welt
+    z = zeile(ziel)
+    usage = z["message"]["usage"]
+    if feld.startswith("ephemeral_"):
+        usage["cache_creation"][feld] = None
+    else:
+        usage[feld] = None
+    spur(projekt / "s.jsonl", z)
+    e = sv.lesen(ziel, projects=projects)
+    assert e["unlesbar"] == 0
+    assert e["gruppen"][0]["usage"]["output"] == 7
 
 
 def test_jede_nachricht_zaehlt_genau_einmal(welt):
@@ -144,7 +218,7 @@ def test_zweites_landen_schreibt_nur_den_zuwachs(welt, sender):
 
 
 @pytest.mark.parametrize("fehler", ["gestoert", "abgeschnitten"])
-def test_unlesbare_spur_schreibt_nichts_und_landen_laeuft_weiter(welt, sender, monkeypatch, capsys, fehler):
+def test_unlesbare_spur_schreibt_nichts_und_landen_laeuft_weiter(welt, sender, lande_sender, monkeypatch, capsys, fehler):
     """Faengt unbekannten Wasserstand fail-soft am Lande-Einstieg; nicht echten Merge.
     Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat volle Backend-Antwort.
     """
@@ -257,7 +331,7 @@ def test_exportfehler_bestaetigt_keinen_wasserstand(welt, sender, monkeypatch, c
     assert sv.wasserstaende(5533) == {}
 
 
-def test_papier_landung_liest_steuer_ticket_und_nur_zuwachs(welt, sender, monkeypatch):
+def test_papier_landung_liest_steuer_ticket_und_nur_zuwachs(welt, sender, lande_sender, monkeypatch):
     """Faengt Lesen im Papier- statt Sitzungsordner bei zweiter Seite.
     Naechster: test_w2e1_landen_ruft_nachlese_nach_der_landung
     prueft den Anschluss, nicht die Herkunft der Sitzungs-Mitschrift.
@@ -278,6 +352,85 @@ def test_papier_landung_liest_steuer_ticket_und_nur_zuwachs(welt, sender, monkey
     spur(projekt / "s.jsonl", zeile(ziel), zeile(ziel, ident="m2", sek=2, output=17))
     ts._sitzungs_verbrauch(5533, papier_ziel)
     assert [g["outputs"]["usage_metadata"]["output_tokens"] for g in sender[1]] == [7, 17]
+
+
+@pytest.fixture
+def lande_sender(sender, monkeypatch):
+    """Prozess-/Netzgrenze ersetzt, echter CLI-Parser und Steuer-Pfad laufen."""
+    import ticket_sitzung as ts
+
+    def starten(befehl, **kwargs):
+        assert befehl[1].endswith("sitzungs_verbrauch.py")
+        assert "--steuer-ordner" in befehl
+        return SimpleNamespace(returncode=sv.main(befehl[2:]))
+
+    monkeypatch.setattr(ts.subprocess, "run", starten)
+
+
+def test_landen_vererbt_keine_spur_umgebung_an_folgebefehle(welt, monkeypatch, capfd):
+    """Echter Kindprozess veraendert Spur-Schalter, Eltern bleiben unveraendert.
+    V1/H6: einzige echte Prozessprobe; Produktaufruf hat bewusst keine neue Stoppuhr.
+    Naechster Papier-Landetest prueft Zuordnung, nicht Prozess-Isolation.
+    """
+    import os
+    import ticket_sitzung as ts
+    ziel, _, _ = welt
+    skripte = ziel / "scripts"
+    skripte.mkdir(parents=True)
+    # Wegwerf-Programm an der Prozessgrenze, kein SDK oder echtes Backend.
+    (skripte / "sitzungs_verbrauch.py").write_text(
+        'import os, sys\nos.environ["LANGSMITH_TRACING"] = "true"\n'
+        'assert "--steuer-ordner" in sys.argv\n'
+        'print("erfundener-kindprozess")\n', encoding="utf-8")
+    monkeypatch.setattr(ts, "SKRIPTE", skripte)
+    monkeypatch.setenv("KS_SPUREN_AN", "1")
+    monkeypatch.delenv("LANGSMITH_TRACING", raising=False)
+    vorher = dict(os.environ)
+    ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel / "steuer"))
+    assert dict(os.environ) == vorher
+    assert "erfundener-kindprozess" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("zustand", ["fehlt", "prueffehler"])
+def test_ohne_sammel_dienst_laut_und_ohne_endmarke(welt, sender, monkeypatch, capsys, zustand):
+    """Echte Ensure-Sicherung, Netzgrenze ausgefallen; kein spaeter Exportabbruch."""
+    import otel_collector
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    aufrufe = []
+
+    def ensure(**kw):
+        aufrufe.append(kw)
+        if zustand == "prueffehler":
+            raise OSError("erfunden")
+        return {"zustand": "fehlt", "grund": "erfunden"}
+
+    monkeypatch.setattr(otel_collector, "ensure_dienst", ensure)
+    assert sv.schreiben(5533, ziel, projects=projects) is None
+    assert len(aufrufe) == 1
+    assert sender[0] == sender[1] == sender[2] == []
+    assert "keine Endmarke" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exportfehler", [False, True])
+def test_sitzungs_huelle_gilt_im_modell_bericht_als_lesbar(welt, sender, monkeypatch, exportfehler):
+    """Echte Sender-Ausgabe bis Bericht/Reissleine; keine Langfuse-Kostenrechnung."""
+    from datetime import date
+    import langfuse_modell_bericht as mb
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    if exportfehler:
+        def kaputt(**kw):
+            raise OSError("erfunden")
+        monkeypatch.setattr(sys.modules["langsmith"], "trace", kaputt)
+    sv.schreiben(5533, ziel, projects=projects)
+    h = dict(id="erfunden", traceId="t", startTime="2026-12-25T10:00:00Z",
+             metadata=sender[0][0], output=sender[2][0]["output"])
+    assert mb.ausgabe_von(h)["run_status"] == ("run_error" if exportfehler else "ok")
+    tag = date(2026, 12, 25)
+    b = mb.rechne([h], {h["id"]}, {}, {}, {}, tag, tag, tag)
+    assert b["warnungen"]["nicht_lesbar"] == 0
+    assert not b["reissleine"]["nicht_lesbar"]
 
 
 def test_spuren_aus_und_cli_zeigt_nur(welt, sender, monkeypatch, capsys):

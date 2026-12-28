@@ -1185,6 +1185,9 @@ def _collector_sicherstellen():
       * FEHLER BEIM PRUEFEN = STILL — geht die Pruefung selbst schief (Modul
         fehlt, Adresse unlesbar), wird weder gemeldet noch abgestuerzt.
       * ZEITGRENZE — der ganze Vorgang bleibt unter COLLECTOR_ENSURE_BUDGET_S.
+
+    Rueckgabe: True nur bei erreichbarem Dienst (auch fremde Konfiguration),
+    sonst False. Sitzungs-Verbrauch darf ohne Dienst keine Endmarke senden.
     """
     try:
         import otel_collector
@@ -1193,26 +1196,27 @@ def _collector_sicherstellen():
         erg = otel_collector.ensure_dienst(
             pruef_timeout=COLLECTOR_PRUEF_TIMEOUT, warte_s=warte_s)
     except Exception:                                         # noqa: BLE001
-        return                                                # Pruefer kaputt: still
+        return False                                          # Pruefer kaputt: still
     if erg["zustand"] == "antwortet":
-        return                                                # Normalfall: still
+        return True                                           # Normalfall: still
     if erg["zustand"] == "gestartet":
         sys.stderr.write(
             "[trace] Uebersetzer-Dienst fehlte und wurde gestartet — die "
             "Mitschrift dieses Laufs laeuft.\n")
-        return
+        return True
     if erg["zustand"] == "laeuft_fremd":
         sys.stderr.write(
             "[TELEMETRIE] Sammel-Dienst laeuft mit FREMDER Konfiguration "
             "(%s) — Spuren dieses Laufs gehen ueber diesen Dienst und nicht "
             "ueber die Konfiguration dieses Stands.\n" % erg["konfiguration"])
-        return
+        return True
     sys.stderr.write(
         "[trace] Uebersetzer-Dienst antwortet nicht auf %s — die Mitschrift "
         "dieses Laufs geht verloren. Grund: %s. Start von Hand: python "
         "scripts/otel_collector.py ensure\n"
         % (os.environ.get("KS_OTEL_COLLECTOR_ENDPOINT", "").strip()
            or OTEL_COLLECTOR_ENDPOINT, erg["grund"]))
+    return False
 
 
 LANGFUSE_HEALTH_TIMEOUT_S = 2.0
