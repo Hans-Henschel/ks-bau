@@ -1028,6 +1028,18 @@ def _wartet_marke_gesperrt(monkeypatch):
 _ZU_HANS_SPERRE = "KS_ZU_HANS_GESPERRT"
 os.environ[_ZU_HANS_SPERRE] = "1"    # Import-Zeit: gilt auch fuer Fixtures/Sammlung und xdist-Worker
 
+# #5852: Erstimport-Abfragen einmal vor Test-Sperren, nach allen Umleitungen.
+# Wie _fenster_schutz am eigenen Ordner verankert: auch fuer Kind-Projekte.
+_VL_NAME = "_vorladen"
+if _VL_NAME in sys.modules:
+    _vorladen = sys.modules[_VL_NAME]
+else:
+    _vl_spec = _ilu.spec_from_file_location(_VL_NAME, Path(__file__).resolve().with_name("_vorladen.py"))
+    _vorladen = _ilu.module_from_spec(_vl_spec)
+    sys.modules[_VL_NAME] = _vorladen
+    _vl_spec.loader.exec_module(_vorladen)
+_vorladen.vorladen()
+
 
 @pytest.fixture(autouse=True)
 def _zu_hans_gesperrt(monkeypatch):
