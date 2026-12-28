@@ -728,22 +728,27 @@ def test_fortgesetzte_nachricht_zaehlt_beim_zweiten_landen_nicht_erneut(welt, se
 
 @pytest.mark.parametrize("tief", [False, True])
 @pytest.mark.parametrize("sdk", [False, True])
-def test_helfer_mit_anderem_startordner_folgt_der_elternsitzung(welt, tief, sdk):
-    """Eltern bestimmen Ticket/sdk-cli auch bei tiefer Ablage; keine Fremdharnesses."""
+@pytest.mark.parametrize("kind_sdk", [False, True])
+def test_helfer_mit_anderem_startordner_folgt_der_elternsitzung(welt, tief, sdk, kind_sdk):
+    """Eltern bestimmen Ticket auch bei tiefer Ablage; keine Fremdharnesses.
+    Herkunftsvertrag laut Auftrag: sdk-cli am Kind ODER Eltern schliesst aus.
+    Interaktive Kinder belegen weiterhin die unveraenderte Orts-Vererbung.
+    """
     ziel, projects, projekt = welt
     eltern = zeile(ziel, ident="eltern")
     if sdk:
         eltern["entrypoint"] = "sdk-cli"
     spur(projekt / "s.jsonl", eltern)
     kind = zeile(ziel / "scripts", ident="kind")
-    kind["entrypoint"] = "sdk-cli"  # Bekanntes Elternteil entscheidet allein.
+    if kind_sdk:
+        kind["entrypoint"] = "sdk-cli"
     ort = projekt / "s" / "subagents"
     if tief:
         ort = ort / "workflows" / "erfunden"
     spur(ort / "agent-x.jsonl", kind)
     e = sv.lesen(ziel, projects=projects)
     assert [(g["rolle"], g["nachrichten"]) for g in e["gruppen"]] == (
-        [] if sdk else [("hauptsitzung", 1), ("helfer", 1)])
+        [] if sdk else [("hauptsitzung", 1)] + ([] if kind_sdk else [("helfer", 1)]))
 
 
 @pytest.mark.parametrize("defekt", [None, "rolle", "model", "verbrauch_bis"])
@@ -813,6 +818,24 @@ def test_adapter_kindlaeufe_zaehlen_nicht_doppelt(welt):
     e = sv.lesen(ziel, projects=projects)
     assert [(g["rolle"], g["nachrichten"]) for g in e["gruppen"]] == [
         ("hauptsitzung", 1), ("helfer", 1)]
+
+
+def test_helfer_eines_adapter_laufs_zaehlt_auch_ohne_eltern_herkunft_nicht(welt):
+    """Fehler: Eltern ohne Herkunft ueberschreiben sdk-cli des Helfers.
+    Nachbar: test_adapter_kindlaeufe_zaehlen_nicht_doppelt kennt sdk-cli
+    nur an den Eltern. Hier fehlen dort Herkunft und Nutzung.
+    Grenze: faengt markierte Adapter-Helfer, nicht Helfer ohne jede Herkunft.
+    """
+    ziel, projects, projekt = welt
+    spur(projekt / "sdk.jsonl", {"cwd": str(ziel), "type": "verwaltung"})
+    kind = zeile(ziel, ident="adapter-helfer")
+    kind["entrypoint"] = "sdk-cli"
+    spur(projekt / "sdk" / "subagents" / "agent-a.jsonl", kind)
+    spur(projekt / "orca.jsonl", zeile(ziel, ident="interaktiv"))
+    e = sv.lesen(ziel, projects=projects)
+    assert e["unlesbar"] == e["dateien_unlesbar"] == 0
+    assert [(g["rolle"], g["ids"], g["nachrichten"]) for g in e["gruppen"]] == [
+        ("hauptsitzung", ["interaktiv"], 1)]
 
 
 def test_fremdes_ticket_zaehlt_nicht_mit(welt):
@@ -1179,8 +1202,7 @@ def test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt(welt, sender):
         nachrichten.append(z)
     spur(projekt / "s.jsonl", *nachrichten)
     e = sv.schreiben(5533, ziel, projects=projects)
-    # Zusammengefuehrt mit test_listenpreis_je_nachricht_trifft_die_haiku_stufe:
-    # ein Paket, Preis pro Nachricht einschliesslich der 100000-Grenze,
+    # Ein Paket, Preis pro Nachricht einschliesslich der 100000-Grenze,
     # vollstaendige Usage/Buchung, kein Doppelversand und Collector-Regel.
     assert len(e['gruppen']) == len(sender[1]) == 1
     assert [g["ids"] for g in e["gruppen"]] == [["m1", "m2", "m3", "m4"]]
