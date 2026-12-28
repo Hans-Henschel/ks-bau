@@ -195,7 +195,8 @@ def test_keine_sperre_ohne_harte_absage(lauf, tmp_path, rows):
 
 @pytest.mark.parametrize("zeitgrenze", [False, True])
 def test_secret_und_zeitgrenze_behalten_vorrang(lauf, tmp_path, zeitgrenze):
-    env, finding = lauf([_limit(status="rejected")], zeitgrenze=zeitgrenze)
+    env, finding = lauf([_limit(status="rejected", rateLimitType="five_hour")],
+                        zeitgrenze=zeitgrenze)
     # The report's real Secret exit has unconditional classify precedence, even
     # next to an evidenced native limit; no synthetic secret or real credentials.
     assert _lage(finding, gc.EX_SECRET) == eskalation.Situation.PRUEF_SECRET

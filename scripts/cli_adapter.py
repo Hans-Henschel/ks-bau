@@ -79,6 +79,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adapter_puls  # noqa: E402
 import ausfall_beleg  # noqa: E402  (#5345: Tail-Auszug ohne angeschnittenen Protokoll-Rest)
 import model_registry  # noqa: E402
+# E4: only the executable entry grants permission. Imports/direct calls must
+# never irreversibly assign their host (e.g. pytest) to a kill-on-close Job.
+_E4_DARF_BINDEN = False
+_E4_JOB = None  # Retain to OS process teardown; NEVER close/disarm this self-job.
+
 import oc_sitzung_art  # noqa: E402
 import wurzeln  # noqa: E402
 from clean_child_env import clean_child_env, echtes_home  # noqa: E402
@@ -3487,6 +3492,7 @@ def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=No
     `_agy_ereignis_aus_zeile`, sonst opencode. Das Ergebnis (ein `LaufEreignis`)
     durchlaeuft danach dieselbe Verbuchungs-Naht."""
     if fakten is not None:
+        fakten.zeilen_sitzung = None
         fakten.typ = None
         fakten.subtyp = None
         fakten.kandidat = False
@@ -4523,6 +4529,26 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     # (Startspanne = Popen-Aufruf bis Rueckkehr mit Handle; kein Ready-Beweis).
     # Die Popen-Fabrik wird zur Aufrufzeit aufgeloest — Vertrag und Test-Doubles
     # bleiben unveraendert.
+    global _E4_JOB
+    if _E4_DARF_BINDEN:
+        if cli in ("claude", "agy"):
+            sys.stderr.write("E4 ungebunden: Besitz für dieses Programm nicht belegt\n")
+        elif os.name == "nt" and cli in ("opencode", "pi") and _E4_JOB is None:
+            # cmd_run ensured the collector before reaching this point. Only
+            # later children inherit this inner Job; never inherit its handle
+            # (Job uses CreateJobObjectW(None, None)). No process-start gap:
+            # assign SELF before Popen, not the child after creation.
+            from job_objekt import Job
+            try:
+                job = Job()
+                job.zuweisen(os.getpid())
+            except OSError as exc:
+                # Existing cmd_run start-error path: EX_RUN_ERROR, no program.
+                raise OSError("E4 Selbstbindung fehlgeschlagen: %s" % exc) from exc
+            _E4_JOB = job
+            # No finally/atexit close: that would kill this process before its
+            # envelope/exit. Windows closes the handle at process teardown,
+            # intentionally ending run-owned grandchildren on normal exit too.
     proc = lastsicht.starte(
         subprocess.Popen, argv,
         stdin=subprocess.PIPE,             # Prompt wird gefuettert + geschlossen (EOF)
@@ -4766,6 +4792,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         if fakten is not None:
             # This path deliberately precedes JSON decoding (possibly only a
             # prefix exists). Diagnose THIS line, never stale preceding facts.
+            fakten.zeilen_sitzung = None
             _ueberlang_kopf_fakten(zeile, fakten)
             fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
             fakten.kandidat = False
@@ -6886,4 +6913,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    _E4_DARF_BINDEN = True
     sys.exit(main())
