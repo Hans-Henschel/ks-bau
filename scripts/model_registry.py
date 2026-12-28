@@ -37,7 +37,12 @@ import re
 import subprocess
 import sys
 
-import modellkarte_tabellen as _kartentabellen
+# Paket- und Skript-Aufruf verwenden dieselbe kanonische Fehlerklasse.
+_HIER = os.path.dirname(os.path.abspath(__file__))
+for _pfad in (_HIER, os.path.dirname(_HIER)):
+    if _pfad not in sys.path:
+        sys.path.insert(0, _pfad)
+from scripts import modellkarte_tabellen as _kartentabellen
 
 #: S3.5 — die Registry wird je Lauf EINMAL abgefragt, nicht je Pruefer.
 #: Wert + Konsequenz (kein stilles Limit): ein Zusatz-Prozessstart pro Lauf;
@@ -550,10 +555,7 @@ def _kartenlisten():
     Katalog, kein Registry-Rueckimport und kein stiller Ersatz bei Lesefehlern.
     """
     zeilen = _kartentabellen.lese_zeilen()
-    tabelle_a = _kartentabellen._parse_tabelle(
-        zeilen, _kartentabellen._finde_header(zeilen, "basismodell", "hersteller"))
-    tabelle_b = _kartentabellen._parse_tabelle(
-        zeilen, _kartentabellen._finde_header(zeilen, "cli", "model"))
+    tabelle_a, tabelle_b = _kartentabellen.pruefe_tabellen(zeilen)
     basis = {s["basismodell"]: s for s in tabelle_a}
     familien = {}
     claude = set(CLAUDE_ALIASE)
@@ -564,13 +566,16 @@ def _kartenlisten():
             claude.add(name)
         if name in CLAUDE_ALIASE:
             continue  # wandernde Ziele sind keine erlaubten Basisnamen
-        if urteil["freigabe"].strip() not in {"", "—"}:
+        if _kartentabellen.freigaben(urteil["freigabe"]):
             familien.setdefault(urteil["hersteller"], set()).add(
                 _basisname_fuer_familie(name))
+    if not familien:
+        raise _kartentabellen.ModellkarteError(
+            f"{_kartentabellen._REFERENZ_PFAD}: Abgeleitete Familienliste ist leer; Karte reparieren")
     return familien, tuple(sorted(claude))
 
 
-# Woerterbuch bleibt patchbar; {} bleibt der laute Notschalter.
+# {} wirkt nur bei ausdruecklicher Setzung im Prozess als lauter Notschalter.
 FAMILIEN_ALLOWLIST, _CLAUDE_KARTENNAMEN = _kartenlisten()
 
 
@@ -1127,13 +1132,37 @@ def katalog(pfad=None, melder=None):
     ziel = _heim_aufloesen(pfad or KATALOG_PFAD)
     try:
         with open(ziel, "r", encoding="utf-8") as fh:
-            return json.load(fh)
+            daten = json.load(fh)
+        if not isinstance(daten, dict) or not daten:
+            melder("KATALOG-AUSFALL: %r ist leer oder kein Objekt (%s)."
+                   % (ziel, type(daten).__name__))
+            return None
+        return daten
     except Exception as exc:                                  # noqa: BLE001
         melder(
             "KATALOG-AUSFALL: %r nicht lesbar (%s) — Hersteller-Zuordnung der "
             "Durchreicher eingeschraenkt; Claude-Namen kommen aus der Modellkarte." % (ziel, exc)
         )
         return None
+
+
+def claude_katalog_modelle(pfad=None, melder=None):
+    """Unabhaengiges Anthropic-Inventar, nicht die Auswahl aus der Karte.
+
+    None heisst nicht pruefbar (laut), [] ist kein gueltiges Inventar.
+    """
+    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    daten = katalog(pfad, melder)
+    if daten is None:
+        melder("KATALOG-AUSFALL: Claude nicht pruefbar; Katalog fehlt.")
+        return None
+    abschnitt = daten.get("anthropic")
+    modelle = abschnitt.get("models") if isinstance(abschnitt, dict) else None
+    if not isinstance(modelle, dict) or not modelle:
+        melder("KATALOG-AUSFALL: Claude nicht pruefbar; anthropic.models fehlt, "
+               "ist leer oder kein Objekt.")
+        return None
+    return sorted(modelle)
 
 
 def claude_modelle(
@@ -1303,6 +1332,17 @@ def pruefe_modellname(cli, model, runner=None, katalog_pfad=None, melder=None):
     if not ok:
         return False, meldung
     liste = _namen_fuer_cli(cli, runner=runner, katalog_pfad=katalog_pfad, melder=melder)
+    if cli == "claude":
+        if model in liste:
+            return True, ""
+        inventar = claude_katalog_modelle(katalog_pfad, melder)
+        if inventar is None:
+            meldung = ("Claude-Katalog nicht lesbar — Name %r wird NICHT geprueft; "
+                       "nicht in der Modellkarte %s eingetragen."
+                       % (model, _kartentabellen._REFERENZ_PFAD))
+            (melder or (lambda text: sys.stderr.write(text + "\n")))(meldung)
+            return True, meldung
+        liste = sorted(set(liste) | set(inventar))
     if not liste:
         return True, (
             "Zugangsliste fuer CLI %r nicht lesbar — Name %r wird NICHT geprueft "
@@ -1312,6 +1352,8 @@ def pruefe_modellname(cli, model, runner=None, katalog_pfad=None, melder=None):
         return True, ""
     nah = difflib.get_close_matches(str(model), liste, n=3, cutoff=0.4)
     hinweis = (" Naechstliegende gueltige Schreibweise: %s." % ", ".join(nah)) if nah else ""
+    if cli == "claude":
+        hinweis += " Eintragsstelle fuer die Auswahl: %s." % _kartentabellen._REFERENZ_PFAD
     return False, (
         "Modellname %r ist in der Zugangsliste von %r nicht enthalten (%d Eintraege)."
         "%s Abgelehnt VOR dem Lauf — ein Tippfehler soll nicht als Anbieter-Ausfall "

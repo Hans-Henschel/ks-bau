@@ -41,7 +41,17 @@ Urteil auf Tabelle A. So bleibt jeder Name auffindbar, aber die Wertung steht nu
 DeepSeek/GLM/Qwen Flash), unabhaengig von Staerke und Freigabe (#5536).
 Die Registry leitet erlaubte Basisnamen aus jeder nichtleeren Freigabe in A
 und den normalisierten Abrufnamen in B ab; Claude-Kurznamen bleiben ausgenommen.
-Die Karte ist dafuer die einzige Eintragsstelle.
+Die Karte ist dafuer die einzige Eintragsstelle. Ungueltige oder leere Tabellen,
+unbekannte Freigabe-Zeichen und eine leere abgeleitete Liste brechen beim Import
+laut mit Dateipfad und Grund ab; die Karte ist dann zu reparieren. Nur ein im
+Prozess ausdruecklich gesetztes `FAMILIEN_ALLOWLIST = {}` bleibt der Notschalter.
+
+Die ausdrueckliche Claude-Namenspruefung akzeptiert Karten- oder Katalog-Namen;
+die automatische Wahl verwendet weiter nur die Karte. Der Drift-Waechter
+vergleicht Claude unabhaengig gegen `anthropic.models` im Katalog und meldet
+Claude ohne Katalog als nicht pruefbar. Preiszeilen sind keine Freigaben:
+fehlende Preise werden laut gemeldet und sperren nur das betroffene Modell;
+alte Preiszeilen duerfen fuer die Abrechnung bestehen bleiben.
 
 Historie der frueheren Registry-Liste (keine neue Freigabe): Hans 2026-10-01
 (KADER): Sonnet 5 durch 5.5 ersetzt, Kimi-Abo beendet und Muse Spark entfernt;

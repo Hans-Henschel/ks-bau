@@ -29,10 +29,15 @@ entfallen — ein uebrig gebliebenes Token bricht laut ab.
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import Optional
 
-import modellkarte_tabellen as _tabellen
-from modellkarte_tabellen import (
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from scripts import modellkarte_tabellen as _tabellen
+from scripts.modellkarte_tabellen import (
     _REFERENZ_PFAD,
     _parse_tabelle, _finde_header, ModellkarteError, lese_zeilen,
 )
@@ -41,6 +46,8 @@ import model_registry
 
 # Bestehende Konsumenten (pruef_freigabe) und Test-Naht bleiben wirksam.
 _REPO_ROOT = _tabellen._REPO_ROOT
+# Bestehende Konsumenten lesen denselben Token-Satz, keine zweite Definition.
+_FREIGABEN = _tabellen._FREIGABEN
 
 # Staerke-Label -> Rang. frontier stark, leicht-schnell schwach.
 _RANG_MAP = {
@@ -48,9 +55,6 @@ _RANG_MAP = {
     "stark": 1,
     "leicht-schnell": 0,
 }
-
-_FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review"})
-
 
 def _leere(zelle: str) -> Optional[str]:
     """`—` oder leer -> None; sonst der ge-strippte Wert."""
@@ -79,13 +83,7 @@ def kategorie_quelle() -> dict:
     """
     zeilen = lese_zeilen(_REFERENZ_PFAD)
 
-    # Tabelle A: Header beginnt mit `basismodell | hersteller`.
-    idx_a = _finde_header(zeilen, "basismodell", "hersteller")
-    rohe_a = _parse_tabelle(zeilen, idx_a)
-
-    # Tabelle B: Header beginnt mit `cli | model`.
-    idx_b = _finde_header(zeilen, "cli", "model")
-    rohe_b = _parse_tabelle(zeilen, idx_b)
+    rohe_a, rohe_b = _tabellen.pruefe_tabellen(zeilen, _REFERENZ_PFAD)
 
     # Tabelle A nach basismodell indizieren.
     urteil_je_basis: dict[str, dict] = {}
@@ -99,16 +97,7 @@ def kategorie_quelle() -> dict:
                 f"Unbekanntes Stärke-Label '{staerke}' bei basismodell '{basis}' "
                 f"(erlaubt: {sorted(_RANG_MAP)})"
             )
-        roh_freigabe = satz.get("freigabe", "").strip()
-        freigabe = frozenset(
-            token.strip() for token in roh_freigabe.split(",")
-        ) if roh_freigabe and roh_freigabe != "—" else frozenset()
-        unbekannt = freigabe - _FREIGABEN
-        if unbekannt:
-            raise ModellkarteError(
-                f"Unbekanntes Freigabe-Token {sorted(unbekannt)} bei basismodell "
-                f"'{basis}' (erlaubt: {sorted(_FREIGABEN)})"
-            )
+        freigabe = _tabellen.freigaben(satz["freigabe"])
         klein_wert = satz["klein"].strip()
         if klein_wert not in {"ja", "—"}:
             raise ModellkarteError(f"Unbekanntes klein-Kennzeichen '{klein_wert}' bei '{basis}'")
