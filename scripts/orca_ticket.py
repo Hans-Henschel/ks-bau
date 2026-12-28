@@ -3552,11 +3552,15 @@ class ElternWahl:
     nummer: int | None = None
     ziel: tuple | None = None
     grund: str = ""
+    handgriff: str = ""  # Nur parent:null: Starter statt GitHub-Eltern reparieren.
 
     def warnung(self, nr, bestand):
         if self.zustand in ("belegt", "kein") and not self.grund:
             return ""
         stand = "Eintrag unveraendert" if bestand else "ohne Eltern-Eintrag"
+        if self.zustand == "kein":
+            return (f"WARNUNG: Kind #{nr} {stand}; kein Eltern-Ticket auf GitHub (parent:null belegt); "
+                    f"Starter nicht eingehaengt: {self.grund}; Handgriff: {self.handgriff}")
         bezug = (f"Eltern-Ticket #{self.nummer}" if self.nummer is not None
                  else f"Eltern-Ticket nicht lesbar: {self.grund}")
         heilung = ("; haengt sich beim Start des Eltern-Tickets selbst ein"
@@ -3568,20 +3572,33 @@ class ElternWahl:
 def eltern_aufloesen(naht, nr, suche, warnungen):
     """GitHub-Fehler sind nicht parent:null; alle Ordnerwege teilen dieselbe Suche."""
     try:
-        nummer, _ = github_eltern_nummer(naht, nr, None, [], nachsetzen=True)
+        nummer, _ = github_eltern_nummer(naht, nr)
     except Abbruch as exc:
         return ElternWahl("unklar", grund=ascii_grund(exc))
     return ElternWahl("kein") if nummer is None else suche.eltern(nummer, warnungen)
 
 
-def eltern_nachlauf(naht, nr, wahl, bestand):
-    """V-3: genau eine frische Aufloesung nur bei unklar, nach der Start-Meldung."""
+def starter_handgriff(umgebung, ordner, selektor):
+    ziel = () if umgebung is None else ("--environment", umgebung)
+    befehl = ["orca", "worktree", "set", *ziel, "--worktree", "path:" + str(ordner),
+              "--parent-worktree", selektor if selektor is not None else "<Starter-Selektor>"]
+    if umgebung is not None:
+        befehl += ["--parent-environment", "local"]
+    return subprocess.list2cmdline([*befehl, "--json"])
+
+
+def eltern_nachlauf(naht, nr, wahl, bestand, umgebung, ordner, sitzung):
+    """V-3: einmal frisch Eltern aufloesen, das gestartete Kind ist bereits bekannt."""
     if wahl is None:
         return ""
     if wahl.zustand == "unklar":
         try:
-            return einhaengen(naht, nr)
-        except Abbruch as exc:
+            suche = TicketOrdnerSuche(naht)
+            warnungen = []
+            wahl = eltern_aufloesen(naht, nr, suche, warnungen)
+            return eltern_einhaengen(naht, nr, umgebung, ordner, suche, wahl, warnungen,
+                                     sitzung=sitzung, angelegt=not bestand)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
             if isinstance(exc, ElternWahlFehler):
                 wahl = exc.wahl
             else:
@@ -3595,7 +3612,7 @@ class ElternWahlFehler(Abbruch):
         self.wahl = wahl
 
 
-def github_eltern_nummer(naht, nr, ordner, warnungen, *, nachsetzen=False, umgebung=None):
+def github_eltern_nummer(naht, nr):
     """gh-Systemgrenze: (Nummer, Lesung belegt); unbekannt ist nicht parent:null."""
     try:
         roh = naht.gh("issue", "view", str(nr), "--json", "number,parent")
@@ -6569,6 +6586,7 @@ def planer_rolle_pruefen(naht, nr, *, eltern_selbst=False):
     eltern_selbst prueft vor --titel das kuenftige Eltern-Ticket als Vorfahren.
     """
     from ticket_sitzung import LAGE_TICKET_LIMIT
+    from urllib.parse import urlsplit
     cache = {}
     try:
         repo = naht.bau_repo().casefold()
@@ -6581,18 +6599,30 @@ def planer_rolle_pruefen(naht, nr, *, eltern_selbst=False):
                         or daten["number"] != nummer):
                     raise ValueError(f"Ticket #{nummer}: Nummer unlesbar oder widerspruechlich")
                 parent = daten["parent"]
-                cache[nummer] = (_github_labels(daten), None if parent is None else _github_verweis(parent, repo))
+                parent_repo = repo
+                if parent is not None:
+                    # Die URL wird auch bei fremdem Repo voll validiert; nur eine
+                    # belegte andere Repo-Kante beendet fremde Planer-Ketten.
+                    parent_repo = "/".join(urlsplit(parent["url"]).path.strip("/").split("/")[:2]).casefold()
+                    parent = _github_verweis(parent, parent_repo)
+                cache[nummer] = (_github_labels(daten), parent, parent_repo != repo)
             return cache[nummer]
 
-        def kette(start):
+        def kette(start, *, streng=True):
             weg = []
             nummer = start
             while nummer is not None:
                 if nummer in weg:
+                    if not streng:
+                        return  # Ziel kam nicht vor: dieser Planer liegt nicht darunter.
                     raise ValueError(f"Kreis in GitHub-Eltern: {' -> '.join('#' + str(n) for n in [*weg, nummer])}")
                 weg.append(nummer)
-                labels, parent = lesen(nummer)
+                labels, parent, fremdes_repo = lesen(nummer)
                 yield nummer, labels, list(weg)
+                if fremdes_repo:
+                    if streng:
+                        raise ValueError(f"Ticket #{nummer}: Eltern in anderem Repo; nichts geaendert")
+                    return
                 nummer = parent
 
         for nummer, labels, weg in kette(ziel):
@@ -6608,7 +6638,7 @@ def planer_rolle_pruefen(naht, nr, *, eltern_selbst=False):
             planer = eintrag["number"]
             if planer == ziel or eltern_selbst:
                 continue
-            for nummer, _, weg in kette(planer):
+            for nummer, _, weg in kette(planer, streng=False):
                 if nummer == ziel:
                     raise ValueError(f"Planer #{planer} unter dem Ziel; Weg: " + " -> ".join(f"#{n}" for n in weg))
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
@@ -8123,14 +8153,13 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                 # Ohne belegtes Soll-Ziel weder setzen noch als fremd bewerten.
                 if selektor is not None:
                     eltern_umgebung = None
-                    repo_pruefen = False  # Orca erlaubt Eltern aus einem anderen Repo.
                     if isinstance(selektor, tuple):
                         eltern_umgebung, eintrag = selektor
                         selektor = "id:" + eintrag["id"]
                     status = []
                     meldung = kind_einhaengen(naht, None, ordner, selektor,
                                              eltern_umgebung=eltern_umgebung, ergebnis=status,
-                                             suche=ordner_suche, repo_pruefen=repo_pruefen)
+                                             suche=ordner_suche)
                     if meldung:
                         if eltern_fehler is not None:
                             meldung = eltern_fehler(meldung, status[0])
@@ -8813,7 +8842,8 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     # E1e: Rollenwert am Draht unveraendert; ein veralteter Klon scheitert laut.
     rollen_arg = f" --rolle {rolle}" if rolle else ""
     ticket_arg = f" --starter-ticket {starter_ticket}" if starter_ticket else ""
-    danach = f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand"
+    danach = (f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand; "
+              f"bei Eltern-Ticket auf GitHub danach `python scripts/orca_ticket.py einhaengen {nr}`")
     # Schalter wie im Fern-Befehl (R3-Fund: ohne ihn legte der Ersatz am Fern-Rechner ein Ticket nach dessen Vorgabe an).
     # ssh: Windows-OpenSSH-Standard-Shell cmd.exe (`set X=v&& ...`, kein Leerzeichen vor `&&`); lokal angemeldet: PowerShell.
     if rechner in daten and "fern_zugang" in daten[rechner]:
@@ -9065,7 +9095,7 @@ def ascii_grund(grund):
 
 
 def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klon=None,
-                    ergebnis=None, suche=None, repo_pruefen=True, angelegt=False):
+                    ergebnis=None, suche=None, angelegt=False):
     """Ein einziger Set-/Show-Weg fuer alle Rechnerpaare; bestehende Eltern bleiben.
 
     Fern-Anlage --ohne-start darf nur ihren belegten Klon-Platzhalter ersetzen.
@@ -9155,14 +9185,9 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
             return ende("richtig")
         try:
             # Ein gerade angelegter Ordner hat keine Kinder: er kann nicht Vorfahr sein.
-            # Repo-Grenzen gelten fuer GitHub-Eltern/Kinder, nicht fuer den Starter.
-            if not angelegt or (repo_pruefen and not quer):
-                eltern_wt = suche.zeigen(eltern_umgebung, eltern)
-                if repo_pruefen and not quer and kind_wt["repoId"] != eltern_wt["repoId"]:
-                    return ende("repo", f"verschiedene repoId auf demselben Rechner: "
-                                f"Kind {kind_wt['repoId']}, Eltern {eltern_wt['repoId']}; nichts gesetzt",
-                                handgriff_erlaubt=False)
+            # Orca erlaubt Eltern aus einem anderen Repo; Kreispruefung bleibt.
             if not angelegt:
+                eltern_wt = suche.zeigen(eltern_umgebung, eltern)
                 kind_paar = (umgebung, kind_wt["id"])
                 vorfahren = suche.vorfahren(eltern_umgebung, eltern_wt, kind_paar)
                 if kind_paar in vorfahren:
@@ -9188,8 +9213,7 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
 def einhaengen(naht, nr):
     """Vorhandenes Kind von Hand einhaengen; nur frische Lesungen und hoechstens ein Set."""
     try:
-        eltern_nr, _ = github_eltern_nummer(
-            naht, nr, naht.basis() / str(nr), [], nachsetzen=True)
+        eltern_nr, _ = github_eltern_nummer(naht, nr)
     except Abbruch as exc:
         wahl = ElternWahl("unklar", grund=ascii_grund(exc))
         raise ElternWahlFehler(f"Eltern-Ticket nicht lesbar: {exc}", wahl) from exc
@@ -9216,6 +9240,38 @@ def einhaengen(naht, nr):
     kind_umgebung, kind = kinder[0]
     warnungen = []
     wahl = suche.eltern(eltern_nr, warnungen)
+    return eltern_einhaengen(naht, nr, kind_umgebung, kind["path"], suche, wahl, warnungen)
+
+
+def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
+                      *, sitzung=None, angelegt=False):
+    """Gemeinsamer Eltern-/Set-Kern; Handweg sucht Kind, Nachlauf kennt es schon.
+
+    Die Wahl und der Snapshot stammen stets aus der frischen Eltern-Lesung des
+    Aufrufers. Nur der Start-Nachlauf darf bei parent:null seinen Starter nehmen.
+    """
+    if wahl.zustand == "kein":
+        if sitzung is None:
+            raise Abbruch(f"Kind #{nr}: kein Eltern-Ticket auf GitHub; nichts gesetzt")
+        selektor = None
+        wahl.handgriff = starter_handgriff(kind_umgebung, ordner, selektor)
+        try:
+            selektor = eltern_selektor(naht, sitzung, folge="Kind wird nicht eingehaengt; Start laeuft weiter")
+            wahl.handgriff = starter_handgriff(kind_umgebung, ordner, selektor)
+            status = []
+            meldung = kind_einhaengen(
+                naht, kind_umgebung, ordner, selektor, suche=suche,
+                klon=suche.klone.get(kind_umgebung), ergebnis=status, angelegt=angelegt)
+            if status[0] not in ("gesetzt", "richtig"):
+                if status[0] in ("fremd", "kreis"):
+                    return "WARNUNG: " + meldung
+                wahl.grund = ascii_grund(meldung)
+                raise ElternWahlFehler(meldung, wahl)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            wahl.grund = ascii_grund(exc)
+            raise ElternWahlFehler(str(exc), wahl) from exc
+        return f"Kind #{nr} unter Starter {selektor}: eingehaengt"
+    eltern_nr = wahl.nummer
     if wahl.zustand != "belegt":
         if wahl.zustand == "fehlt":
             text = (f"Eltern-Ordner #{eltern_nr} fehlt im einsehbaren Bestand; nichts gesetzt; "
@@ -9240,9 +9296,9 @@ def einhaengen(naht, nr):
     eltern_umgebung, eltern_ordner = eltern
     status = []
     meldung = kind_einhaengen(
-        naht, kind_umgebung, kind["path"], "id:" + eltern_ordner["id"],
+        naht, kind_umgebung, ordner, "id:" + eltern_ordner["id"],
         eltern_umgebung=eltern_umgebung, ergebnis=status, suche=suche,
-        klon=suche.klone.get(kind_umgebung), repo_pruefen=False)
+        klon=suche.klone.get(kind_umgebung), angelegt=angelegt)
     if status[0] not in ("gesetzt", "richtig"):
         raise Abbruch(meldung)
     ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
@@ -9299,7 +9355,7 @@ def kinder_nachhaengen(naht, nr, umgebung, ordner, suche):
                     warnung = kind_einhaengen(
                         naht, kind_umgebung, e["path"], "id:" + eltern["id"],
                         eltern_umgebung=umgebung, klon=suche.klone.get(kind_umgebung), ergebnis=status,
-                        suche=suche, repo_pruefen=False)
+                        suche=suche)
                     if status[0] == "gesetzt":
                         gesetzt.append(f"#{kind_nr}")
                     elif status[0] == "richtig":
@@ -9374,7 +9430,7 @@ def fern_rolle_lesen(naht, nr, umgebung):
     return rollen[0]
 
 
-def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
+def fern_starten(naht, args, sitzung, rolle, klon=None):
     """Mini bleibt Koordinator; am Ziel werden erst Dateien angelegt, dann die Sitzung als Chat gestartet
     (GL-31: `agent launch --environment`, derselbe Weg wie am Haupt-PC, kein Orca-Auftrag mehr).
 
@@ -9528,6 +9584,13 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
             zusatz = ersatz
         raise Abbruch(f"Fern-Anlage fehlgeschlagen: {fehler}\n{ort}-Ausgabe:\n"
                       + "\n".join("    " + z for z in ausgabe) + "\n" + zusatz)
+    # Erfolgreiche Fern-Anlage belegt Erreichbarkeit: den gescheiterten
+    # Ziel-Snapshot genau einmal erneuern (Bestand vor #5444, kein Eltern-Versuch).
+    if ziel_liste is None:
+        suche.listen.pop(umgebung, None)
+        suche.nicht_einsehbar = [g for g in suche.nicht_einsehbar
+                                if not g.startswith(f"nicht einsehbar ({umgebung}:")]
+        suche.liste(umgebung)
     if ordner_angelegt is not None:
         bestand = not ordner_angelegt
     if erreichbar is not None:
@@ -9557,6 +9620,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
         eltern_umgebung, eintrag = wahl.ziel
         eltern = "id:" + eintrag["id"]
     elif wahl.zustand == "kein":
+        wahl.handgriff = starter_handgriff(umgebung, ordner, eltern)
         if eltern_fehler is not None:
             wahl.grund = eltern_fehler
     else:
@@ -9565,7 +9629,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
         status = []
         warnung = kind_einhaengen(naht, umgebung, ordner, eltern,
                                  eltern_umgebung=eltern_umgebung, klon=klon, suche=suche,
-                                 repo_pruefen=False, angelegt=not bestand, ergebnis=status)
+                                 angelegt=not bestand, ergebnis=status)
         if warnung:
             if status[0] in ("fremd", "kreis"):
                 warnungen.append(warnung)
@@ -9586,7 +9650,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
     except Abbruch as exc:
         laut = wahl.warnung(args.nr, bestand)
         raise Abbruch(str(exc) + ("\n" + laut if laut else "")) from exc
-    nachlauf = eltern_nachlauf(naht, args.nr, wahl, bestand)
+    nachlauf = eltern_nachlauf(naht, args.nr, wahl, bestand, umgebung, ordner, sitzung)
     return "\n".join(z for z in (nachlauf, kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche)) if z)
 
 
@@ -9836,7 +9900,7 @@ def starten(naht, args):
         if not args.titel:
             naht._planer_geprueft = int(args.nr)
     if args.rechner:
-        return fern_starten(naht, args, sitzung, rolle, klon, lokaler_klon=bau_klon)
+        return fern_starten(naht, args, sitzung, rolle, klon)
     # E7.11a: bei `--titel` ist (1) schon eine Aenderung und der Ordner sicher neu - Eltern vorher.
     if worker:
         starter_selektor = "path:" + naht.git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip()
@@ -9924,7 +9988,10 @@ def starten(naht, args):
         if eltern_wahl.zustand == "belegt":
             return eltern_wahl.ziel
         if eltern_wahl.zustand == "kein":
-            return starter_selektor if starter_selektor is not None else eltern_selektor(naht, sitzung)
+            eltern_wahl.handgriff = starter_handgriff(None, ordner, starter_selektor)
+            selektor = starter_selektor if starter_selektor is not None else eltern_selektor(naht, sitzung)
+            eltern_wahl.handgriff = starter_handgriff(None, ordner, selektor)
+            return selektor
         return None
 
     def eltern_set_fehler(meldung, status):
@@ -9947,148 +10014,150 @@ def starten(naht, args):
     ruhe_vorhanden = ruhe_weg and not worker         # E4 (d): zusaetzlich nicht bei Worker (Plan)
     gesichert = None                                 # (b): (Zweig, Kopf) des gesicherten origin-Zweigs
     papier_gesichert = None                          # gesicherter Papier-Zweig (auch ohne Ruhe-Vermerk)
-    if vorhanden:
-        # Wiederholung: Orca-Eintrag und vollstaendiger Checkout vor jeder Sitzungs-Anlage.
-        ordner, zweig = vorhanden[0].pfad, vorhanden[0].zweig
-        eintrag = eintrag_finden(eintraege("Ordner stand schon", ordner), ordner)
-        if eintrag is None:
-            raise Abbruch(f"Ticket #{nr}: Ordner {ordner} steht ohne Orca-Eintrag."
-                          f"{weiter('Ordner stand schon, ohne Orca-Eintrag')}")
-        if not worker:
-            index = naht.git("rev-parse", "--path-format=absolute", "--git-path", "index",
-                             cwd=ordner).stdout.strip()
-            if not index or not Path(index).is_file():
-                raise Abbruch(f"Ticket #{nr}: Ordner {ordner} halbfertig: Index-Datei fehlt; "
-                              f"Sitzung nicht gestartet. {anlage_wiederaufnahme()}")
-            sperre = eintrag.get("lockReason")
-            if sperre:
-                grund = "liegengebliebene Orca-Sperre" if sperre == "initializing" else "Orca-Sperre"
-                start_warnungen.append(f"{grund}: {sperre}; Index vorhanden, Start laeuft weiter")
-        if ruhe_vorhanden:
-            ruhe_ordner_pruefen(naht, str(nr), ordner, zweig, weiter)     # E4 (d)
-        if weg == "ks-bau":                                               # Runde 2 (gc-s1-v0-2): Papier-Seite unabhaengig vom Code-Ordner
-            papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
-            if papier_gesichert is not None and papier_gesichert[0] != zweig:
-                raise Abbruch(f"Ticket #{nr}: der gesicherte Papier-Zweig {papier_gesichert[0]} heisst anders als der "
-                              f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
-        angelegt = False
-    else:
-        if starter_selektor is None:
-            starter_selektor = eltern_selektor(naht, sitzung)
-        basis_ref = "origin/main"
-        try:
-            if weg == "ks-bau":                                      # beide Suchen bleiben vor fetch/repo_id
-                gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
-                papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
-                if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
-                    raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
-                                  f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
+    angelegt = False
+    anlage_versucht = False
+    anlage_belegt = False
+    try:
+        if vorhanden:
+            # Wiederholung: Orca-Eintrag und vollstaendiger Checkout vor jeder Sitzungs-Anlage.
+            ordner, zweig = vorhanden[0].pfad, vorhanden[0].zweig
+            eintrag = eintrag_finden(eintraege("Ordner stand schon", ordner), ordner)
+            if eintrag is None:
+                raise Abbruch(f"Ticket #{nr}: Ordner {ordner} steht ohne Orca-Eintrag."
+                              f"{weiter('Ordner stand schon, ohne Orca-Eintrag')}")
+            if not worker:
+                index = naht.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                                 cwd=ordner).stdout.strip()
+                if not index or not Path(index).is_file():
+                    raise Abbruch(f"Ticket #{nr}: Ordner {ordner} halbfertig: Index-Datei fehlt; "
+                                  f"Sitzung nicht gestartet. {anlage_wiederaufnahme()}")
+                sperre = eintrag.get("lockReason")
+                if sperre:
+                    grund = "liegengebliebene Orca-Sperre" if sperre == "initializing" else "Orca-Sperre"
+                    start_warnungen.append(f"{grund}: {sperre}; Index vorhanden, Start laeuft weiter")
+            if ruhe_vorhanden:
+                ruhe_ordner_pruefen(naht, str(nr), ordner, zweig, weiter)     # E4 (d)
+            if weg == "ks-bau":                                               # Runde 2 (gc-s1-v0-2): Papier-Seite unabhaengig vom Code-Ordner
+                papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter, ordner)
+                if papier_gesichert is not None and papier_gesichert[0] != zweig:
+                    raise Abbruch(f"Ticket #{nr}: der gesicherte Papier-Zweig {papier_gesichert[0]} heisst anders als der "
+                                  f"Zweig des Code-Ordners ({zweig}); nichts angelegt{weiter('Ordner stand schon')}")
+        else:
+            if starter_selektor is None:
+                starter_selektor = eltern_selektor(naht, sitzung)
+            basis_ref = "origin/main"
+            try:
+                if weg == "ks-bau":                                      # beide Suchen bleiben vor fetch/repo_id
+                    gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
+                    papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
+                    if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
+                        raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
+                                      f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
+                    if gesichert is not None:
+                        zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
+                    elif papier_gesichert is not None:
+                        zweig = papier_gesichert[0]
+                        start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
+                if weg == "ks-bau":
+                    naht.git("fetch", "origin", cwd=bau_klon)
+                    repo = naht.repo_id(bau_klon, anlegen=True)
+                else:
+                    repo = naht.repo_id()
+            except Abbruch as exc:                    # Such-/Anlagefehler nennen das angelegte Ticket genau einmal.
+                zusatz = weiter('Ordner nicht')
+                raise Abbruch(str(exc) if zusatz in str(exc) else f"{exc}{zusatz}") from exc
+            if ruhe_weg:                                                          # E4 (a), (b)
+                gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
                 if gesichert is not None:
                     zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-                elif papier_gesichert is not None:
-                    zweig = papier_gesichert[0]
-                    start_warnungen.append(f"HINWEIS: Papier-Zweig {zweig} gesichert; Code-Ordner ab origin/main")
-            if weg == "ks-bau":
-                naht.git("fetch", "origin", cwd=bau_klon)
-                repo = naht.repo_id(bau_klon, anlegen=True)
-            else:
-                repo = naht.repo_id()
-        except Abbruch as exc:                    # Such-/Anlagefehler nennen das angelegte Ticket genau einmal.
-            zusatz = weiter('Ordner nicht')
-            raise Abbruch(str(exc) if zusatz in str(exc) else f"{exc}{zusatz}") from exc
-        if ruhe_weg:                                                          # E4 (a), (b)
-            gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
-            if gesichert is not None:
-                zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-        eltern = None if worker else ordner_eltern(naht.basis() / nr, start_warnungen)
-        ferne_eltern = eltern if isinstance(eltern, tuple) and eltern[0] is not None else None
-        if isinstance(eltern, tuple) and eltern[0] is None:
-            eltern = "id:" + eltern[1]["id"]
-        eltern_flags = (("--no-parent",) if eltern is None or ferne_eltern is not None
-                        else ("--parent-worktree", eltern))
-        # (2) Flags aus dem Plan; bewusst ohne --agent/--prompt/--activate: Ordner ja, Sitzung noch nicht.
-        try:
-            antwort = naht.orca("worktree", "create", "--name", nr, "--repo", "id:" + repo, "--branch", zweig,
-                                "--base-branch", basis_ref, "--issue", nr, "--setup", "skip",
-                                *eltern_flags)
-        except Abbruch as exc:
-            # Einwand 2: der create-Fehler liegt ausserhalb des try/hinweis-Pfads; ohne diese Meldung
-            # bliebe bei `--titel` ein blosses `orca: ...` ohne Ticket-Nummer stehen. Orca kann den
-            # Ordner trotz Fehler angelegt haben - das wird nicht behauptet.
-            raise Abbruch(f"{exc}{weiter('Ordner unklar (Orca-Fehler) — prüfen')}\n"
-                          f"{anlage_wiederaufnahme()}") from exc
-        pfad = (antwort.get("worktree", antwort) if isinstance(antwort, dict) else {}).get("path")
-        if not pfad:
-            treffer = [e for e in eintraege("Ordner angelegt") if e.get("branch") == "refs/heads/" + zweig]
-            if len(treffer) != 1:
-                raise Abbruch(f"Ordner angelegt, Pfad nicht lesbar aus Orca; Sitzung nicht gestartet."
-                              f"{weiter('Ordner angelegt')}")
-            pfad = treffer[0]["path"]
-        ordner, angelegt = Path(pfad), True
-        if ferne_eltern is not None:
-            eltern_umgebung, eintrag = ferne_eltern
-            warnung = kind_einhaengen(naht, None, ordner, "id:" + eintrag["id"],
-                                     eltern_umgebung=eltern_umgebung, suche=suche, angelegt=True,
-                                     repo_pruefen=False, ergebnis=(status := []))
-            if warnung:
-                meldung = eltern_set_fehler(warnung, status[0])
-                if meldung:
-                    start_warnungen.append(meldung)
-        if gesichert is not None:                                             # E4 (c)
-            ist_zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=ordner).stdout.strip()
-            ist_kopf = naht.git("rev-parse", "HEAD", cwd=ordner).stdout.strip()
-            if ist_zweig != gesichert[0] or ist_kopf != gesichert[1]:
-                raise Abbruch(f"Ordner angelegt, Zweig oder Kopf weicht ab ({ist_zweig}@{ist_kopf[:12]} statt "
-                              f"{gesichert[0]}@{gesichert[1][:12]}); Sitzung nicht gestartet; "
-                              f"origin/{gesichert[0]} unberührt{weiter('Ordner angelegt')}")
-    erwartet = naht.basis() / nr
-    if worker:
-        # Vor der Sitzungspruefung und vor einem M5-Abbruch ausgeben: auch ein bereits erreichbarer
-        # oder wegen falschem Ort abgebrochener Worker meldet Bestand/Neuanlage.
-        print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
-    falscher_ort = norm(ordner) != norm(erwartet)
-    if falscher_ort:
-        print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}",
-              file=sys.stderr, flush=True)
-
-    ort_sperre = falscher_ort and (
-        angelegt or weg == "ks-bau" or not (Path(ordner) / "Auftrag.md").is_file()
-        or naht.auftrag_offen(ordner, nr))
-
-    def vor_launch(stand, warnungen, bereit):
-        """M5-Sperre erst nach der Sitzungspruefung: eine bereits erreichbare Sitzung bleibt
-        erreichbar (auch am falschen Ort). Abgebrochen wird nur, wenn sonst eine neue Sitzung
-        gestartet wuerde; der Worker-Weg (`--ohne-start`) bricht ebenso ab, weil der Koordinator
-        danach startet."""
+            eltern = None if worker else ordner_eltern(naht.basis() / nr, start_warnungen)
+            ferne_eltern = eltern if isinstance(eltern, tuple) and eltern[0] is not None else None
+            if isinstance(eltern, tuple) and eltern[0] is None:
+                eltern = "id:" + eltern[1]["id"]
+            eltern_flags = (("--no-parent",) if eltern is None or ferne_eltern is not None
+                            else ("--parent-worktree", eltern))
+            # (2) Flags aus dem Plan; bewusst ohne --agent/--prompt/--activate: Ordner ja, Sitzung noch nicht.
+            anlage_versucht = True
+            try:
+                antwort = naht.orca("worktree", "create", "--name", nr, "--repo", "id:" + repo, "--branch", zweig,
+                                    "--base-branch", basis_ref, "--issue", nr, "--setup", "skip",
+                                    *eltern_flags)
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+                # Orca kann den Ordner trotz Fehler angelegt haben - das wird nicht behauptet.
+                raise Abbruch(f"{exc}{weiter('Ordner unklar (Orca-Fehler) — prüfen')}\n"
+                              f"{anlage_wiederaufnahme()}") from exc
+            anlage_belegt = True
+            pfad = (antwort.get("worktree", antwort) if isinstance(antwort, dict) else {}).get("path")
+            if not pfad:
+                treffer = [e for e in eintraege("Ordner angelegt") if e.get("branch") == "refs/heads/" + zweig]
+                if len(treffer) != 1:
+                    raise Abbruch(f"Ordner angelegt, Pfad nicht lesbar aus Orca; Sitzung nicht gestartet."
+                                  f"{weiter('Ordner angelegt')}")
+                pfad = treffer[0]["path"]
+            ordner, angelegt = Path(pfad), True
+            if ferne_eltern is not None:
+                eltern_umgebung, eintrag = ferne_eltern
+                warnung = kind_einhaengen(naht, None, ordner, "id:" + eintrag["id"],
+                                         eltern_umgebung=eltern_umgebung, suche=suche, angelegt=True,
+                                         ergebnis=(status := []))
+                if warnung:
+                    meldung = eltern_set_fehler(warnung, status[0])
+                    if meldung:
+                        start_warnungen.append(meldung)
+            if gesichert is not None:                                             # E4 (c)
+                ist_zweig = naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=ordner).stdout.strip()
+                ist_kopf = naht.git("rev-parse", "HEAD", cwd=ordner).stdout.strip()
+                if ist_zweig != gesichert[0] or ist_kopf != gesichert[1]:
+                    raise Abbruch(f"Ordner angelegt, Zweig oder Kopf weicht ab ({ist_zweig}@{ist_kopf[:12]} statt "
+                                  f"{gesichert[0]}@{gesichert[1][:12]}); Sitzung nicht gestartet; "
+                                  f"origin/{gesichert[0]} unberührt{weiter('Ordner angelegt')}")
+        erwartet = naht.basis() / nr
         if worker:
-            # Maschinenlesbarer Beleg fuer den Koordinator von `auf --rechner` (Fund 12):
-            # er haengt dann nicht den Handstart-Ersatztext an.
-            print("KS_AUF_ORT_FALSCH " + json.dumps({"ist": str(ordner), "soll": str(erwartet)}),
-                  flush=True)
-        bezug = (f"Ticket #{nr} angelegt, {'Ordner angelegt' if angelegt else 'Ordner stand schon'}; "
-                 if args.titel else f"Ticket #{nr}: ")
-        meldung = (f"{bezug}Code-Ordner liegt am falschen Ort ({ordner}, erwartet {erwartet}); "
-                   f"Sitzung nicht gestartet; Ordner bleibt stehen, nichts gelöscht. "
-                   + _ort_ausweg(nr, befehl))
-        if warnungen:
-            meldung = f"{meldung}\nWARNUNG: " + "; ".join(warnungen)
-        raise Abbruch(meldung, code="ort-falsch")
+            # Vor der Sitzungspruefung und vor einem M5-Abbruch ausgeben: auch ein bereits erreichbarer
+            # oder wegen falschem Ort abgebrochener Worker meldet Bestand/Neuanlage.
+            print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
+        falscher_ort = norm(ordner) != norm(erwartet)
+        if falscher_ort:
+            print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}",
+                  file=sys.stderr, flush=True)
 
-    if papier_gesichert is not None and not ort_sperre:                       # B'7.3b (e): Papier auf dem gesicherten Zweig
-        from ticket_sitzung import PAPIER_PROJEKT
-        papier_ziel = Path(naht.papier_soll(str(nr)))                         # Runde 3 (cr-3): Soll-Pfad, auch wenn er fehlt
-        if os.path.lexists(papier_ziel):
-            papier_ziel = Path(naht.papier_vorhanden(str(nr), ordner))        # Vertrag `papier_ordner_von`: falscher Ordner laut
-        else:
-            naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
-                     cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
-        ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
-        if ist != papier_gesichert[1]:
-            raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
-                          f"Sitzung nicht gestartet; origin/{papier_gesichert[0]} unberührt"
-                          f"{weiter('Ordner angelegt')}")
+        ort_sperre = falscher_ort and (
+            angelegt or weg == "ks-bau" or not (Path(ordner) / "Auftrag.md").is_file()
+            or naht.auftrag_offen(ordner, nr))
 
-    try:
+        def vor_launch(stand, warnungen, bereit):
+            """M5-Sperre erst nach der Sitzungspruefung: eine bereits erreichbare Sitzung bleibt
+            erreichbar (auch am falschen Ort). Abgebrochen wird nur, wenn sonst eine neue Sitzung
+            gestartet wuerde; der Worker-Weg (`--ohne-start`) bricht ebenso ab, weil der Koordinator
+            danach startet."""
+            if worker:
+                # Maschinenlesbarer Beleg fuer den Koordinator von `auf --rechner` (Fund 12):
+                # er haengt dann nicht den Handstart-Ersatztext an.
+                print("KS_AUF_ORT_FALSCH " + json.dumps({"ist": str(ordner), "soll": str(erwartet)}),
+                      flush=True)
+            bezug = (f"Ticket #{nr} angelegt, {'Ordner angelegt' if angelegt else 'Ordner stand schon'}; "
+                     if args.titel else f"Ticket #{nr}: ")
+            meldung = (f"{bezug}Code-Ordner liegt am falschen Ort ({ordner}, erwartet {erwartet}); "
+                       f"Sitzung nicht gestartet; Ordner bleibt stehen, nichts gelöscht. "
+                       + _ort_ausweg(nr, befehl))
+            if warnungen:
+                meldung = f"{meldung}\nWARNUNG: " + "; ".join(warnungen)
+            raise Abbruch(meldung, code="ort-falsch")
+
+        if papier_gesichert is not None and not ort_sperre:                       # B'7.3b (e): Papier auf dem gesicherten Zweig
+            from ticket_sitzung import PAPIER_PROJEKT
+            papier_ziel = Path(naht.papier_soll(str(nr)))                         # Runde 3 (cr-3): Soll-Pfad, auch wenn er fehlt
+            if os.path.lexists(papier_ziel):
+                papier_ziel = Path(naht.papier_vorhanden(str(nr), ordner))        # Vertrag `papier_ordner_von`: falscher Ordner laut
+            else:
+                naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
+                         cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+            ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
+            if ist != papier_gesichert[1]:
+                raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
+                              f"Sitzung nicht gestartet; origin/{papier_gesichert[0]} unberührt"
+                              f"{weiter('Ordner angelegt')}")
+
         text, warnungen = sitzung_starten(
             naht, sitzung=sitzung, nr=nr, titel=titel, ordner=ordner, zweig=zweig,
             issue=issue, projekt=projekt, rolle=rolle, rolle_angegeben=args.rolle is not None,
@@ -10099,13 +10168,18 @@ def starten(naht, args):
             wiederholung=f"Wiederholen: {befehl}",
             **({"worker": True, "starter_ticket": args.starter_ticket,
                 "erreichbare_rolle_setzen": True} if worker else {}))
-    except Abbruch as exc:
-        if eltern_wahl is not None:
-            laut = eltern_wahl.warnung(nr, not angelegt)
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        # Eine Stelle fuer alle Abbrueche ab Anlageversuch, auch Pfad-/Kopf-/Papierfehler.
+        if eltern_wahl is not None and (vorhanden or anlage_versucht):
+            laut = eltern_wahl.warnung(nr, bool(vorhanden))
             if laut:
+                if anlage_versucht and not anlage_belegt:
+                    laut += "; falls der Ordner steht"
                 start_warnungen.append(laut)
         if start_warnungen:
-            raise Abbruch(f"{exc}\nWARNUNG: " + "; ".join(start_warnungen)) from exc
+            zusatz = "\n".join(w if w.startswith(("WARNUNG:", "HINWEIS:")) else "WARNUNG: " + w
+                               for w in start_warnungen)
+            raise Abbruch(f"{exc}\n{zusatz}", code=exc.code if isinstance(exc, Abbruch) else "sonstig") from exc
         raise
     if not worker:
         warnungen.extend(_start_anfang_festhalten(naht, ordner))
@@ -10123,7 +10197,7 @@ def starten(naht, args):
         print(text, flush=True)
         # Lokalen Snapshot nach Anlage erneuern; Fern-Listen bleiben je Lauf einmalig.
         suche.listen.pop(None, None)
-        nachlauf = eltern_nachlauf(naht, nr, eltern_wahl, not angelegt)
+        nachlauf = eltern_nachlauf(naht, nr, eltern_wahl, not angelegt, None, ordner, sitzung)
         # Die frische Eltern-Aufloesung wird nicht durch einen dritten Suchlauf ersetzt.
         return "\n".join(z for z in (nachlauf, kinder_nachhaengen(naht, nr, None, ordner, suche)) if z)
     return text
