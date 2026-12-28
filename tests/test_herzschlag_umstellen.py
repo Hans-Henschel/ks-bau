@@ -256,6 +256,45 @@ def test_start_fehler_bricht_mit_grund_ab(klon, capsys, ereignis):
     assert welt.t < um.START_GRENZE_S
 
 
+@pytest.mark.parametrize("ereignis", ["anmelden_fehler", "anmelden_dauer_gesperrt"])
+def test_fehler_nach_annahme_bricht_vor_der_grenze_ab(klon, capsys, ereignis):
+    welt = alter_rechner(klon)
+
+    def start():
+        welt.protokoll("anmelden_dauer_angelegt")
+        welt.nach(30, lambda: welt.protokoll(ereignis, grund="Terminal weg"))
+
+    welt.beim_start = start
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert ereignis in aus and "Terminal weg" in aus
+    assert welt.t < um.START_GRENZE_S
+
+
+def test_juengere_annahme_heilt_fehler_derselben_lesung(klon):
+    welt = alter_rechner(klon)
+
+    def start():
+        welt.protokoll("anmelden_fehler", grund="erster Takt")
+        welt.protokoll("anmelden_dauer_angelegt")
+        welt.nach(30, welt.kinder_starten)
+
+    welt.beim_start = start
+    assert lauf(welt) == 0
+
+
+def test_bestaetigter_herzschlag_gilt_trotz_fehlerzeile(klon):
+    welt = alter_rechner(klon)
+
+    def start():
+        welt.kinder_starten()
+        welt.protokoll("anmelden_dauer_angelegt")
+        welt.protokoll("anmelden_fehler", grund="spaeter Takt")
+
+    welt.beim_start = start
+    assert lauf(welt) == 0
+
+
 def test_zurueckgestellt_wartet(klon, capsys):
     welt = alter_rechner(klon)
 
@@ -280,6 +319,8 @@ def test_alte_protokollzeile_zaehlt_nicht(klon):
     welt = alter_rechner(klon)
     welt.protokoll("anmelden_fehler", grund="von gestern")
     welt.t = 100
+    # Solange der neue Lauf noch nichts gemeldet hat, ist die alte Zeile die juengste.
+    welt.beim_start = lambda: welt.nach(60, welt.normaler_start)
     assert lauf(welt) == 0
 
 
@@ -348,10 +389,11 @@ def test_keine_aufgabe_ersteinrichtung(klon):
     assert dauer.ist_gesperrt() is False
 
 
-def test_gesperrter_rechner_wird_nicht_freigegeben(klon):
+def test_gesperrter_rechner_wird_nicht_freigegeben(klon, capsys):
     welt = alter_rechner(klon)
     assert dauer.sperre_setzen(True)
     assert lauf(welt) == 1
+    assert "nicht selbst frei" in capsys.readouterr().out
     assert welt.ereignisse == [] and dauer.ist_gesperrt() is True
 
 
@@ -374,12 +416,9 @@ def test_neu_vergebene_pid_wird_nicht_beendet(klon):
     ziele = []
     welt.beenden = lambda pid, start: ziele.append((pid, start))
     erste = list(welt.proz)
-    antworten = [erste, [(p[0], p[1] + 1, "python.exe anderes.py") for p in erste]]
-    welt.prozesse = lambda: (antworten.pop(0) if antworten else antworten_leer(), [])
-
-    def antworten_leer():
-        return []
-
+    # Gleiche PID und Befehlszeile, andere Startzeit: ein anderer Prozess.
+    antworten = [erste, [(p[0], p[1] + 1, p[2]) for p in erste]]
+    welt.prozesse = lambda: (antworten.pop(0) if antworten else [], [])
     um.Umstellung(welt, klon).prozesse_beenden()
     assert ziele == []
 
@@ -399,47 +438,126 @@ def test_ungueltiger_ort_ist_vorpruefungsgrund(klon, capsys):
     assert welt.ereignisse == []
 
 
-def abgebrochene_ersteinrichtung(welt, stelle, monkeypatch):
-    """Erster Lauf auf einem Rechner ohne Aufgabe scheitert an `stelle`; danach ist alles heil."""
+# Stelle -> (Schritt, Grund), an dem der erste Lauf abbrechen muss.
+ABBRUCH = {
+    "ruecklesen": ("3 (neue Aufgabe schreiben)", "Zugriff verweigert"),
+    "bleibt_an": ("3 (neue Aufgabe schreiben)", "stimmt nicht mit der geschriebenen"),
+    "startpunkt": ("3 (Ersteinrichtung freigeben)", "Platte voll"),
+    "freigabe": ("3 (Ersteinrichtung freigeben)", "Freigabe konnte nicht geschrieben"),
+    "enable": ("6 (neue Aufgabe starten)", "/change abgelehnt"),
+    "run": ("6 (neue Aufgabe starten)", "/run abgelehnt"),
+}
+
+
+def abgebrochene_ersteinrichtung(welt, stelle, monkeypatch, capsys):
+    """Erster Lauf auf einem Rechner ohne Aufgabe scheitert genau an `stelle`."""
     echt = welt.schtasks
+
+    def ruecklesen_scheitert(*a):
+        if a[0] == "/query" and "/xml" in a:
+            return 1, b"", "Zugriff verweigert"
+        return echt(*a)
+
+    def bleibt_an(*a):
+        antwort = echt(*a)
+        if a[0] == "/create":  # Ruecklesen gelingt, die Aufgabe ist aber noch aktiv
+            baum = um._baum(welt.xml)
+            um._setze_aktiv(baum, True)
+            welt.xml = um._als_text(baum)
+        return antwort
+
+    def voll(*a, **k):
+        raise OSError("Platte voll")
+
     with monkeypatch.context() as m:
         if stelle in ("enable", "run"):
             welt.ablehnen = {stelle}
         elif stelle == "startpunkt":
-            def voll(*a, **k):
-                raise OSError("Platte voll")
             m.setattr(dauer, "startpunkt_setzen", voll)
         elif stelle == "freigabe":
             m.setattr(dauer, "sperre_setzen", lambda gesperrt: False)
-        else:  # /create gelingt, erst das Zuruecklesen scheitert
-            def schtasks(*a):
-                if a[0] == "/query" and "/xml" in a:
-                    return 1, b"", "Zugriff verweigert"
-                antwort = echt(*a)
-                if a[0] == "/create" and stelle == "bleibt_an":
-                    welt.xml = welt.xml.replace("Enabled>false<", "Enabled>true<")
-                return antwort
-            m.setattr(welt, "schtasks", schtasks)
+        else:
+            m.setattr(welt, "schtasks", {"ruecklesen": ruecklesen_scheitert, "bleibt_an": bleibt_an}[stelle])
         assert lauf(welt) == 1
     welt.ablehnen = set()
+    aus = capsys.readouterr().out
+    schritt, grund = ABBRUCH[stelle]
+    assert "ABBRUCH bei Schritt " + schritt in aus and grund in aus
+    assert welt.proz == []
+    # Nur nach gescheitertem /run ist die Aufgabe schon eingeschaltet.
+    assert um._aktiv(um._baum(welt.xml)) is (stelle == "run")
+    merkzettel = Path(ablage_zustand.pfad(dauer.MERKZETTEL_NAME)).exists()
+    assert merkzettel is (stelle in ("freigabe", "enable", "run"))
+    assert dauer.ist_gesperrt() is (stelle not in ("enable", "run"))
 
 
 STELLEN = ["ruecklesen", "bleibt_an", "startpunkt", "freigabe", "enable", "run"]
 
 
 @pytest.mark.parametrize("stelle", STELLEN)
-def test_halbe_ersteinrichtung_laesst_sich_wiederholen(klon, monkeypatch, stelle):
+def test_halbe_ersteinrichtung_laesst_sich_wiederholen(klon, capsys, monkeypatch, stelle):
     welt = Welt(klon)
-    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch)
+    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch, capsys)
     assert lauf(welt) == 0
     assert dauer.ist_gesperrt() is False and len(welt.proz) == 2
     assert not sicherung().exists()
 
 
 @pytest.mark.parametrize("stelle", STELLEN)
-def test_halbe_ersteinrichtung_laesst_sich_zurueckstellen(klon, monkeypatch, stelle):
+def test_halbe_ersteinrichtung_laesst_sich_zurueckstellen(klon, capsys, monkeypatch, stelle):
     welt = Welt(klon)
-    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch)
+    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch, capsys)
     assert lauf(welt, "--zurueck") == 0
     assert dauer.ist_gesperrt() is True and welt.proz == []
     assert um._aktiv(um._baum(welt.xml)) is False
+
+
+def stoere_nach_dem_schreiben(welt, ruecklesen, wiederherstellen_scheitert=False):
+    """Alter Rechner: das erste /create schreibt, danach weicht das Ruecklesen ab oder scheitert."""
+    echt = welt.schtasks
+    geschrieben = []
+
+    def schtasks(*a):
+        if a[0] == "/create":
+            if geschrieben and wiederherstellen_scheitert:
+                return 1, b"", "Zugriff verweigert"
+            antwort = echt(*a)
+            if not geschrieben:
+                welt.xml = welt.xml.replace("herzschlag_nachzug.py", "verstuemmelt.py")
+            geschrieben.append(a)
+            return antwort
+        if geschrieben and ruecklesen == "scheitert" and a[0] == "/query" and "/xml" in a:
+            return 1, b"", "Ruecklesen verweigert"
+        return echt(*a)
+
+    welt.schtasks = schtasks
+    return echt
+
+
+@pytest.mark.parametrize("ruecklesen, grund", [
+    ("weicht_ab", "stimmt nicht mit der geschriebenen"), ("scheitert", "Ruecklesen verweigert")])
+def test_halb_geschrieben_alte_aufgabe_wieder_aktiv(klon, capsys, ruecklesen, grund):
+    welt = alter_rechner(klon)
+    stoere_nach_dem_schreiben(welt, ruecklesen)
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert grund in aus and "ACHTUNG" not in aus
+    assert um._aktionen(um._baum(welt.xml)) == [(PY, ANMELDEN, ALT)] and um._aktiv(um._baum(welt.xml))
+    assert not beendet(welt) and len(welt.proz) == 2
+
+
+@pytest.mark.parametrize("ruecklesen", ["weicht_ab", "scheitert"])
+def test_wiederherstellen_scheitert_handbefehl_hilft(klon, capsys, ruecklesen):
+    welt = alter_rechner(klon)
+    echt = stoere_nach_dem_schreiben(welt, ruecklesen, wiederherstellen_scheitert=True)
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "ACHTUNG" in aus and not beendet(welt)
+    # Die genannten Befehle woertlich ausfuehren: danach muss die alte Aufgabe wieder laufen koennen.
+    hand = aus[aus.index("ACHTUNG"):aus.index("Bitte in einer PowerShell")]
+    befehle = [z for z in hand.splitlines() if z.startswith("schtasks ")]
+    assert str(sicherung()) in befehle[0]
+    for zeile in befehle:
+        teile = [t.strip('"') for t in re.findall(r'"[^"]*"|\S+', zeile)][1:]
+        assert echt(*teile)[0] == 0
+    assert um._aktionen(um._baum(welt.xml)) == [(PY, ANMELDEN, ALT)] and um._aktiv(um._baum(welt.xml))

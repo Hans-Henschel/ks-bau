@@ -408,17 +408,33 @@ class Umstellung:
             rc, _, fehl = self.a.schtasks("/change", "/tn", AUFGABE, "/disable")
             return "Es gab vorher keine Aufgabe%s." % (
                 "; die neue bleibt ausgeschaltet" if rc == 0 else "")
+        pfad = self.ordner / "aufgabe_wiederherstellen.xml"
         try:
-            jetzt = self.aufgabe()
             alt = _baum(vorher)
-            if jetzt is None or _aktionen(_baum(jetzt)) != _aktionen(alt):
-                self._anlegen(vorher, "aufgabe_wiederherstellen.xml")
+            try:
+                jetzt = self.aufgabe()
+                unveraendert = jetzt is not None and _aktionen(_baum(jetzt)) == _aktionen(alt)
+            except FEHLER:
+                # Nicht lesbar heisst nicht unveraendert: neu schreiben. Der Grund steht schon
+                # im Abbruch, der diese Wiederherstellung ausgeloest hat.
+                unveraendert = False
+            if not unveraendert:
+                self._anlegen(vorher, pfad.name)
             if not aktivieren:
                 return "Die Aufgabe bleibt wie vorher ausgeschaltet."
             self._sch("/change", "/tn", AUFGABE, "/enable")
         except FEHLER as exc:
-            return ("ACHTUNG: die alte Aufgabe ist nicht wieder aktiv (%s). Von Hand: "
-                    "schtasks /change /tn %s /enable" % (exc, AUFGABE))
+            # Nach halbem Schreiben reicht /enable nicht: erst den alten Inhalt einspielen. Die
+            # Sicherung, wenn sie genau dieser Stand ist, sonst die Datei des Stands von eben.
+            if not (self.sicherung.exists() and self._lies_xml(self.sicherung) == vorher):
+                self._schreibe_xml(pfad, vorher)
+            else:
+                pfad = self.sicherung
+            befehle = ['schtasks /create /tn %s /xml "%s" /f' % (AUFGABE, pfad)]
+            if aktivieren:
+                befehle.append("schtasks /change /tn %s /enable" % AUFGABE)
+            return ("ACHTUNG: die alte Aufgabe ist nicht wiederhergestellt (%s). Von Hand in einer "
+                    "PowerShell als Administrator:\n%s\n" % (exc, "\n".join(befehle)))
         return "Die alte Aufgabe ist wieder aktiv."
 
     # --- Prozesse und Terminals ---
@@ -507,24 +523,31 @@ class Umstellung:
         self._sch("/change", "/tn", AUFGABE, "/enable")
         self._sch("/run", "/tn", AUFGABE)
         frist = self.a.uhr() + START_GRENZE_S
-        gemeldet = angenommen = False
+        gemeldet = False
+        annahme = ("anmelden_dauer_angelegt", "anmelden_dauer_vorhanden")
+        fehler = ("anmelden_fehler", "anmelden_dauer_gesperrt")
         while True:
-            for zeile in ([] if angenommen else self.protokoll()):
+            # Bis zur Bestaetigung jede Runde neu lesen; das juengste Ereignis entscheidet.
+            juengste = None
+            for zeile in self.protokoll():
                 if zeile["_zeit"] < seit:
                     continue
                 ereignis = zeile.get("ereignis")
-                if ereignis in ("anmelden_dauer_angelegt", "anmelden_dauer_vorhanden"):
-                    angenommen = True
-                    self.schritt = "7 (Herzschlag bestaetigen)"
-                    break
-                if ereignis in ("anmelden_fehler", "anmelden_dauer_gesperrt"):
-                    raise UmstellFehler("Die Aufgabe meldet %s: %s"
-                                        % (ereignis, zeile.get("grund", "Herzschlag gesperrt")))
+                if ereignis in annahme + fehler:
+                    juengste = zeile
                 if ereignis == "anmelden_zurueckgestellt" and not gemeldet:
                     gemeldet = True
                     print("Zurueckgestellt, die Aufgabe holt es im naechsten Takt nach. Ich warte.")
-            if angenommen and self._bestaetigt(skript_ordner, seit):
-                return True
+            if juengste is not None:
+                if juengste["ereignis"] in annahme:
+                    self.schritt = "7 (Herzschlag bestaetigen)"
+                # Ein schon bestaetigter Herzschlag gilt auch trotz Fehlerzeile.
+                if self._bestaetigt(skript_ordner, seit):
+                    return True
+                if juengste["ereignis"] in fehler:
+                    raise UmstellFehler("Die Aufgabe meldet %s: %s"
+                                        % (juengste["ereignis"],
+                                           juengste.get("grund", "Herzschlag gesperrt")))
             if self.a.uhr() >= frist:
                 return False
             self.a.schlaf(TAKT_S)
