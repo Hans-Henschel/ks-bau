@@ -474,7 +474,8 @@ def _alte_absender_marke(soll, wecker):
 
 def vergleichen(soll, wecker, soll_bot_id, chats=None):
     """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll.
-    Bei `fest` wird der Chat ueber seinen Namen verglichen (`chats` ist dann Pflicht)."""
+    Bei `fest` wird der Chat ueber seinen Namen verglichen (`chats` ist dann Pflicht).
+    Bei `chat` (Home-Chat) ist jede `bot.chat.sessionId` ein Unterschied."""
     pruefungen = (
         ("Name", soll["name"], ("name",)),
         ("Cron", soll["cron"], ("rrule",)),
@@ -511,6 +512,12 @@ def vergleichen(soll, wecker, soll_bot_id, chats=None):
             unterschiede.append("Chat: Orca %r ist kein offener Chat · soll %r" % (sitzung, soll["chat_name"]))
         elif namen[0] != soll["chat_name"]:
             unterschiede.append("Chat: Orca %r · soll %r" % (namen[0], soll["chat_name"]))
+    # Home-Chat: Orca liefert dann kein Feld `bot.chat` (gemessen 2026-12-28); eine Sitzung dort ist ein anderer Chat.
+    if soll["runs_in"] == "chat" and _feld(wecker, "bot", "runsIn") == (True, "chat"):
+        da, sitzung = _feld(wecker, "bot", "chat", "sessionId")
+        if da:
+            titel = _feld(wecker, "bot", "chat", "title")[1]
+            unterschiede.append("Chat: Orca %r (ID %r) · soll Home-Chat" % (titel, sitzung))
     return unterschiede
 
 
