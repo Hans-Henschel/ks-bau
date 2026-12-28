@@ -1315,6 +1315,29 @@ def test_m2_steuer_variable_kommt_im_kind_an_namen_hinweis_ohne_wert(
     assert "Umgebungs-Grenze" in log_text           # die Grenze selbst
 
 
+def test_orts_variablen_erreichen_den_lauf(tmp_path, monkeypatch):
+    """Faengt verlorene Ortswerte im echten Datei-Transport, nicht den WMI-Start."""
+    import io
+    namen = (gs._wurzeln.ENV_SYSTEM_ORT + gs._wurzeln.ENV_PAPIER_ROOT
+             + gs._wurzeln.ENV_FREMD_ORDNER + gs._wurzeln.ENV_ARBEITSORDNER_DACH)
+    erwartet = {name: str(tmp_path / name) for name in namen}
+    for name, wert in erwartet.items():
+        monkeypatch.setenv(name, wert)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "falsche_module"))
+    log_pfad = str(tmp_path / "orte.log")
+    gs._schreibe_kind_umgebung(log_pfad)
+    daten = json.loads(Path(gs._env_datei_pfad(log_pfad)).read_text(encoding="utf-8"))
+    assert "PYTHONPATH" not in daten["env"]
+    assert "PYTHONPATH" not in gs._STEUER_ENV
+    for name in namen:
+        monkeypatch.delenv(name)
+    uebernommen, _fehlt = gs._kind_umgebung_uebernehmen(log_pfad, io.StringIO())
+    for name, wert in erwartet.items():
+        assert name in uebernommen
+        assert os.environ[name] == wert
+    assert not Path(gs._env_datei_pfad(log_pfad)).exists()
+
+
 # (e) Nachbesserung 2 (Audit R2, Umgebungs-Grenze laut): Zulassungsliste
 #     traegt die nicht-geheimen Telemetrie-Schalter von cli_adapter.py UND den
 #     PATH der aufrufenden Sitzung; Geheimnis-Namen bleiben draussen, Werte

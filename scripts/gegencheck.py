@@ -4533,10 +4533,27 @@ def _audit_start(args, pruefung_id, pairing):
         raise pruef_zeilen.PruefZeilenFehler(
             "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
     repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
-    # #3236: Plan liegt im Steuerordner, nicht zwingend im Werkstueck.
-    # Ohne bezeichneten Plan laut abbrechen; der Temp-Pruefauftrag ist kein Plan.
+    # Papier kann neben dem Code liegen; unbrauchbare Ortsangaben bleiben laut.
+    try:
+        plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
+    except wurzeln.WurzelFehler as exc:
+        raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
+
+    def enthaelt_alle_papiere(basis):
+        basis = basis.resolve()
+        for doc in docs:
+            pfad = (basis / doc).resolve()
+            if not pfad.is_relative_to(basis) or not pfad.is_file():
+                return False
+        return True
+
+    # Handweg bleibt moeglich, aber nur wenn alle Papiere allein im Codebaum
+    # liegen. Sonst Papier bevorzugen; fehlende Papiere meldet plan_stand laut.
+    if (not enthaelt_alle_papiere(plan_wurzel)
+            and enthaelt_alle_papiere(_HERE.parent)):
+        plan_wurzel = _HERE.parent
     return audit_code_review.AuditLauf(
-        repo, ticket, pruefung_id, docs, plan_wurzel=_HERE.parent)
+        repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
 
 
 def cmd_check(args, register=None):
