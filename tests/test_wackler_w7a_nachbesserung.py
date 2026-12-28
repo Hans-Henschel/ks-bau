@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from _lebenszeichen_uhr import LebenszeichenUhr
 from scripts.start_hilfe import verborgen_kwargs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,19 +111,35 @@ def test_a4_main_lauf_ist_ohne_entfernten_klon_kein_erfolg(q, tmp_path, monkeypa
 
 # --- A8: Lebenszeichen an tatsaechlich eintreffender Ausgabe messen ---------------------------------------
 def test_a8_punkte_ohne_zeilenumbruch_halten_den_lauf_am_leben(q, monkeypatch, tmp_path):
-    # Kind schreibt 50 Punkte (je 0,05 s) ohne "\n"; mit Zeilenmessung fiele der Abbruch nach 1,5 s.
-    monkeypatch.setattr(q, "MAIN_LAUF_LEBENSZEICHEN_SECONDS", 1.5)
+    # #5577: Die Uhr steht ohne Ausgabe und rueckt je gelesenem Punktstueck vor.
+    # Erst wenn die Ueberwachung > 3 G gemessen hat, darf das Kind enden;
+    # eine echte 0,1-s-Uhr wuerde schon den Prozessstart statt der Punkte messen.
+    # Das Kind schreibt Punkte ohne "\n", bis die Freigabe-Datei existiert (Deckel 60 s,
+    # dann Exit ungleich 0), und legt ihre Zahl in einer Datei ab.
+    freigabe = tmp_path / "freigabe.txt"
+    zahl_datei = tmp_path / "punkte_zaehler.txt"
+    uhr = LebenszeichenUhr(q, monkeypatch, freigabe=freigabe)
     skript = tmp_path / "punkte.py"
     skript.write_text(
         "import sys, time\n"
-        "for _ in range(50):\n"
+        "from pathlib import Path\n"
+        "freigabe = Path(sys.argv[1])\n"
+        "zahl_datei = Path(sys.argv[2])\n"
+        "ende = time.monotonic() + 60.0\n"
+        "zahl = 0\n"
+        "while not freigabe.exists():\n"
+        "    if time.monotonic() >= ende:\n"
+        "        zahl_datei.write_text(str(zahl), encoding='utf-8')\n"
+        "        sys.exit(3)\n"
         "    sys.stdout.write('.')\n"
         "    sys.stdout.flush()\n"
-        "    time.sleep(0.05)\n",
+        "    zahl += 1\n"
+        "    time.sleep(0.05)\n"
+        "zahl_datei.write_text(str(zahl), encoding='utf-8')\n",
         encoding="utf-8",
     )
     prozess = subprocess.Popen(
-        [sys.executable, str(skript)],
+        [sys.executable, str(skript), str(freigabe), str(zahl_datei)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
@@ -132,7 +149,10 @@ def test_a8_punkte_ohne_zeilenumbruch_halten_den_lauf_am_leben(q, monkeypatch, t
     assert vollstaendig
     assert "abgebrochen" not in fehler, fehler
     assert prozess.returncode == 0
-    assert aus.count(".") == 50, aus
+    assert uhr.stand > uhr.grenze, uhr.stand
+    assert freigabe.exists(), "Ueberwachung hat > 3 G gemessen"
+    zahl = int(zahl_datei.read_text(encoding="utf-8"))
+    assert aus.count(".") == zahl, (aus.count("."), zahl, aus)
 
 
 # --- A9: Abbruch ohne Rueckgabewert ----------------------------------------------------------------
