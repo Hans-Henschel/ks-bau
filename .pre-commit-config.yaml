@@ -186,7 +186,7 @@ repos:
       # Ausloeser 25 von 346 PRs (7,2 %) | PR-Auswertung | der Hook laeuft nur dann (`files`, KEIN `always_run`;
       # ohne AGENTS.md im Bereich from-ref..to-ref meldet pre-commit "Skipped"). Beleg: Anlass #789/U5-7.
       - id: vortest-kerntest
-        name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau3_beispiele.py)
+        name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau_beispiele.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py kerntest
         files: ^AGENTS\.md$

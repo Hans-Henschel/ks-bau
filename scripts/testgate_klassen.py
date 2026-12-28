@@ -140,10 +140,9 @@ INFRA_AUSNAHME = {
     "tests/conftest.py",
 }
 
-# Kern-Test, der bei geaendertem AGENTS.md laufen muss. Gleicher Wert wie
-# KERNTEST in scripts/ticket_sitzung.py (Gleichlauf-Test in
-# tests/test_gl5_diff_auswahl.py haelt ihn fest).
-KERNTEST = "tests/test_kernumbau3_beispiele.py"
+# Kern-Test, der bei geaendertem AGENTS.md laufen muss; er prueft die echte AGENTS.md dieses Repos
+# (tests/test_gl5_diff_auswahl.py haelt Wert, Datei und Auswahl fest).
+KERNTEST = "tests/test_kernumbau_beispiele.py"
 
 EX_SAUBER = 0
 EX_BEFUND = 2

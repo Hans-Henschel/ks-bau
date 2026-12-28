@@ -91,7 +91,7 @@ def test_kerntest_ruft_den_kern_test_aus_testgate_klassen(monkeypatch):
     monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 7)
     assert vortest_hook.pruefe("kerntest") == 7  # Exit-Code wird durchgereicht, kein Bereich noetig
     assert liste == [("-m", "pytest", testgate_klassen.KERNTEST, "-q", "-p", "no:cacheprovider")]
-    assert "test_kernumbau3_beispiele" in testgate_klassen.KERNTEST
+    assert "test_kernumbau_beispiele" in testgate_klassen.KERNTEST
 
 
 def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
@@ -313,6 +313,31 @@ def test_zeiten_auswertung_mit_attrappe_der_jobs_schnittstelle():
     assert [e["wartezeit_s"] for e in ergebnisse] == [2.0, 4.0]
     text = "\n".join(vortest_zeiten.auswerten(ergebnisse))
     assert "Summe der Pruefschritte: Median 4.99 s" in text and "ruff" in text
+
+
+def test_zeiten_findet_den_einen_job_ks_vortest():
+    # #5809 N2: in ks-bau heisst der Pruef-Job `ks-vortest`. Wo es `ks-vortest-test` gibt (kalter-stern), ist
+    # `ks-vortest` nur der Ergebnis-Job ohne Pruefzeilen und zaehlt nicht.
+    import json
+
+    def job(nr, name):
+        return {"id": nr, "name": name, "conclusion": "success", "runner_name": "r",
+                "created_at": "2026-11-24T10:00:00Z", "started_at": "2026-11-24T10:00:02Z"}
+
+    jobs = {"1": [job(10, "ks-vortest")], "2": [job(21, "ks-vortest"), job(20, "ks-vortest-test")]}
+    logs = []
+
+    def gh(args):
+        pfad = args[0]
+        if "/workflows/" in pfad:
+            return json.dumps({"workflow_runs": [{"id": 1}, {"id": 2}]})
+        if pfad.endswith("per_page=100"):
+            return json.dumps({"jobs": jobs[pfad.split("/runs/")[1].split("/")[0]]})
+        logs.append(pfad.split("/jobs/")[1].split("/")[0])
+        return LOG
+
+    assert len(vortest_zeiten.sammle(20, "ks-vortest.yml", gh=gh)) == 2
+    assert logs == ["10", "20"]
 
 
 # --- geaenderte Papiere (Auswahl wie frueher `ticket_sitzung._papier_pruefen`) ---------------------
