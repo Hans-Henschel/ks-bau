@@ -210,14 +210,16 @@ def test_vorlagen_text_audit_fingerabdruck_mit_und_ohne_schalter_verschieden(mon
 
 
 def test_vorlagen_text_ohne_schalter_gleich_wie_vorher():
-    """#3236 E9.2: nur der neue Testfrage-Block aendert den alten Audittext.
+    """#3236 E9.2 / #5816: nur die zwei neuen Auftragsbloecke aendern den Audittext.
 
     Die alte Byte-Zusicherung bleibt fuer alle bisherigen Bloecke bestehen;
     T5 bleibt unveraendert bedingt. Kein Abschwaechen der T5-Pruefung.
     """
     neu = gc.vorlagen_text("audit")
     assert neu.count(gc.PROMPT_AUDIT_TESTFRAGE) == 1
+    assert neu.count(gc.PROMPT_EIGENE_LAEUFE) == 1
     text = neu.replace(gc.PROMPT_AUDIT_TESTFRAGE, "", 1)
+    text = text.replace(gc.PROMPT_EIGENE_LAEUFE, "", 1)
     assert len(text) == _ALT_AUDIT_LAENGE
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _ALT_AUDIT_SHA256
     assert gc.prompt_fassung(text) == _ALT_AUDIT_FASSUNG
