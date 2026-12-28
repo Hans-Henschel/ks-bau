@@ -1788,10 +1788,14 @@ def test_ohne_ordner_beenden_reicht_die_ticket_nummer_an_worktrees(tmp_path, mon
         aufrufe.append(nr)
         raise ot.Abbruch("Test-Ende")
     monkeypatch.setattr(ot, "worktrees", spaeh)
+    # #5586: ende umhuellt naht.gh schon vor dem Lesen; jeder tatsaechliche gh-Aufruf bleibt hier verboten.
+    def gh(*args, **kwargs):
+        raise AssertionError(f"gh darf vor Test-Ende nicht aufgerufen werden: {args!r} {kwargs!r}")
+
     # V7 (U6 F3): `ohne_ordner_beenden` prueft zuerst die Skript-Herkunft (`_skript_weg`); Alt-Herkunft `kalter-stern` im Stub.
     naht = SimpleNamespace(
         orca=lambda *a: {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []},
-        git=_stub_git,
+        gh=gh, git=_stub_git,
         grundkopie_pfad=lambda projekt: tmp_path / "nix")
     with pytest.raises(ot.Abbruch, match="Test-Ende"):
         ot.ohne_ordner_beenden(naht, "9190", None, True)

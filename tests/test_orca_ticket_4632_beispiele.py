@@ -344,7 +344,8 @@ def vor_dem_schliessen(z, ereignis):
 # Beispiel 6, Referenzfolge: auf dem UNVERAENDERTEN Code gemessen (Commit 1f90ffc5ed, scripts/ ohne Aenderung; `ende --ticket 900
 # --hans-wort ja` an einem Ticket ohne Handgriffe, Fake-Naht, Ordnerpfade zu <ziel> neutralisiert). Wirkungen UND lesende Aufrufe.
 REFERENZ_WIRKUNGEN = [
-    ("gh", "issue", "close", "900", "--comment", "ja"),
+    # #5586: exakter neuer Versandtext, keine Normalisierung/gelockerte Referenz.
+    ("gh", "issue", "close", "900", "--comment", "ja\n\n<!-- ks-sitzung ende-900 -->"),
     ("orca", "worktree", "rm", "--worktree", "id:repo-id::<ziel>", "--delete-branch"),
     ("marke", "900"),
     ("board",),
@@ -381,7 +382,8 @@ REFERENZ_AUFRUFE = [
     ("git", "merge-base", "--is-ancestor", "ticket/900-test", "a" * 40),
     ("orca", "worktree", "list"),
     ("sitzungen", "<ziel>"),
-    ("gh", "issue", "close", "900", "--comment", "ja"),
+    # #5586: dieselbe Endmarke in der lesenden Aufrufspur wie in den Wirkungen.
+    ("gh", "issue", "close", "900", "--comment", "ja\n\n<!-- ks-sitzung ende-900 -->"),
     ("sitzungen", "<ziel>"),
     ("orca", "worktree", "rm", "--worktree", "id:repo-id::<ziel>", "--delete-branch"),
     ("git", "branch", "--list", "ticket/900-test"),
