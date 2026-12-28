@@ -560,8 +560,10 @@ def test_geduldete_ueberlange_quittung_bleibt_erfolg(lauf, cli):
     assert env["meta"]["werkzeug_fakten_luecke"] == "zeile_zu_lang"
     assert env["meta"]["ende"] == _ende(cli)
     if cli == "pi":
-        # Pi exempts only agent_end, never tool_execution_end. Do not expand it.
-        assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
+        # Contract round 9 follows main: discarded tool receipts remain success.
+        assert code == 0 and env["meta"]["run_status"] == "ok", err
+        assert any("verworfen" in line and "tool_execution_end" in line
+                   for line in err.splitlines()), err
     else:
         assert code == 0 and env["meta"]["run_status"] == "ok", err
         assert "geduldet" in err
@@ -608,7 +610,7 @@ def test_ueberlanger_aufruf_mit_kurzer_quittung_bleibt_erfolg(lauf, cli):
     code, env, err = lauf(cli, rows)
     assert env["meta"]["werkzeug_fakten_luecke"] == "zeile_zu_lang"
     if cli == "pi":
-        # Pi exempts agent_end only; never widen that rule to tool starts.
+        # Pi tolerates selected overlong events, but not tool starts.
         assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
     else:
         assert code == 0 and env["meta"]["run_status"] == "ok", err
@@ -627,8 +629,8 @@ def test_luecke_nach_ueberlanger_zeile_sichtbar(lauf, cli, via_build):
     elif cli == "opencode":
         rows[end]["part"]["state"]["output"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
     else:
-        # Native agent_end is the only tolerated Pi overlong event; discarding
-        # any overlong line now marks potentially incomplete facts (Nachtrag 6).
+        # Native agent_end is one tolerated Pi overlong event; discarding
+        # any overlong line marks potentially incomplete facts (Nachtrag 6).
         rows.insert(len(rows) - 1, {"type": "agent_end", "messages": ["x" * (3 * cli_adapter.PI_ZEILE_MAX)]})
     if via_build:
         meta, err = lauf(cli, rows, via_build=True)
@@ -678,6 +680,10 @@ def test_leerer_lauf_bleibt_leerlauf(lauf, cli, grund):
     *({"type": "notice", "nested": {"prefix_" + word + "_extra": "value"}}
       for word in ("answer", "response", "tool", "text", "message", "content",
                    "chunk", "delta", "output", "body", "summary", "verdict")),
+    *({"type": "prefix_" + word + "_extra"} for word in
+      ("reject", "block", "truncat", "stopped", "overflow", "exhaust")),
+    {"type": "policy_notice", "decision": "rejected"},
+    {"type": "context_notice", "truncated": True},
     {"type": "step_check", "ok": False},
     {"type": "notice", "nested": [{"flag": False}]},
     {"type": "notice", "nested": [False]},

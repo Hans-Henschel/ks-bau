@@ -2788,7 +2788,8 @@ class _LaufFakten:
                      "delta", "output", "body", "summary", "verdict")
         fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota",
                        "timeout", "timedout", "exception", "kill", "interrupt", "terminat",
-                       "overload", "crash", "panic")
+                       "overload", "crash", "panic", "reject", "block", "truncat",
+                       "stopped", "overflow", "exhaust")
 
         def fehlername(name):
             normalisiert = name.lower().replace("_", "").replace("-", "").replace(" ", "")
