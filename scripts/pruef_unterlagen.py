@@ -51,9 +51,48 @@ ZUSTANDSBERICHT_MARKEN = ("--- Modell-Bericht (", "BAUER-MELDUNG (")
 ZUSTANDSBERICHT_MUSTER = re.compile(
     r"^(?:" + "|".join(re.escape(m) for m in ZUSTANDSBERICHT_MARKEN) + r")",
     re.MULTILINE)
-VOLLTEXT_PFAD_MUSTER = re.compile(r"Volltext: ([^\r\n]+)\]")
-ROHBERICHT_MUSTER = re.compile(
-    r"\A(?:#[^\n]*\n)*?# Grund: Bericht-Volltext(?:[ (\r\n]|$)")
+VOLLTEXT_PFAD_MUSTER = re.compile(
+    r"^  …\[Anzeige gekappt bei \d+ von \d+ Zeichen — Volltext: ([^\r\n]+)\]$",
+    re.MULTILINE)
+
+
+def ist_bau_bericht(text: str, *, zustand=False, lauf_rolle="bauer") -> bool:
+    """Ein Bericht-Vertrag fuer Anzeige und Datei; Altbestand ist Bauer."""
+    if lauf_rolle != "bauer":
+        return False
+    if zustand:
+        for zeile in text.split("\n"):
+            if not ZUSTANDSBERICHT_MUSTER.match(zeile):
+                continue
+            if "Rohausgabe ohne verwertbaren Umschlag" in zeile:
+                continue
+            rolle = re.search(r"; lauf_rolle=([^;)]+)", zeile)
+            if rolle is None or rolle.group(1) == "bauer":
+                return True
+        return False
+    kopf = []
+    for zeile in text.split("\n"):
+        if not zeile.startswith("#"):
+            break
+        kopf.append(zeile)
+    rollen = [z.removeprefix("# Lauf-Rolle: ") for z in kopf
+              if z.startswith("# Lauf-Rolle: ")]
+    return (all(rolle == "bauer" for rolle in rollen)
+            and any(re.match(r"# Grund: (?:Bericht-Volltext|Bauer-Meldung ohne Dateien)(?:[ (]|$)", z)
+                    for z in kopf))
+
+
+def _erlaubte_ausgabe(pfad, wurzel, erlaubte_ordner) -> Path:
+    """Vor JEDEM Zugriff UNC ablehnen; erst aufloesen, dann Ziel erlauben."""
+    if str(pfad).startswith(("\\\\", "//")):
+        raise ValueError("Netzwerkpfad nicht zugelassen")
+    p = Path(pfad)
+    if not p.is_absolute():
+        p = Path(wurzel) / p
+    p = p.resolve()
+    if p.parent not in erlaubte_ordner or not p.match("build_*_out.txt"):
+        raise ValueError("Ausgabepfad nicht zugelassen")
+    return p
 
 
 def _stderr(text: str) -> None:
@@ -216,17 +255,22 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
     return "\n".join(zeilen), "".join(behalten), inventar
 
 
-def _bau_ausgaben(runtime) -> tuple[list[Path], list[str]]:
+def _bau_ausgaben(runtime, wurzel, erlaubte_ordner) -> tuple[dict[Path, str], list[str]]:
     """Nur Werkstueck-Dateien und explizite Quittungs-Pfade; keine Steuerbaum-Suche.
 
     Altbestand ohne das optionale Feld ausgabe wird ausschliesslich gegen
     die uebrigen lokalen Dateien gezaehlt. Neue Quittungen werden einzeln geprueft.
     """
-    lokale_ausgaben = {p.resolve() for p in runtime.glob("build_*_out.txt")}
-    dateien = set(lokale_ausgaben)
+    lokale_ausgaben = set()
+    hinweise = []
+    for p in runtime.glob("build_*_out.txt"):
+        try:
+            lokale_ausgaben.add(_erlaubte_ausgabe(p, wurzel, erlaubte_ordner))
+        except (OSError, ValueError) as exc:
+            hinweise.append(f"Bau-Ausgabe nicht zugelassen: {p}: {exc}")
+    dateien = dict.fromkeys(lokale_ausgaben, "bauer")
     zugeordnet = set()
     laeufe = erfolgreich = 0
-    hinweise = []
     for p in sorted((runtime / "bau_berichte").glob("*.jsonl")):
         try:
             with p.open("rb") as datei:
@@ -241,21 +285,31 @@ def _bau_ausgaben(runtime) -> tuple[list[Path], list[str]]:
                     except (UnicodeError, ValueError) as exc:
                         hinweise.append(f"Unlesbare Bau-Bericht-Zeile {p}:{nummer}: {exc}")
                         continue
+                    rolle = eintrag.get("lauf_rolle", "bauer")
                     if "ausgabe" not in eintrag:
+                        if rolle != "bauer":
+                            continue
                         laeufe += 1
                         erfolgreich += int(eintrag["erfolg"])
                         continue
                     ausgabe = eintrag["ausgabe"]
                     if ausgabe is None:
+                        if rolle != "bauer":
+                            continue
                         hinweise.append(f"Bau-Bericht fehlt: {p}:{nummer}: ausgabe=null")
                     elif not isinstance(ausgabe, str) or not Path(ausgabe).is_absolute():
                         hinweise.append(f"Unlesbare Bau-Bericht-Zeile {p}:{nummer}: "
                                         "ausgabe muss ein absoluter Pfad oder null sein")
                     else:
-                        ziel = Path(ausgabe).resolve()
+                        try:
+                            ziel = _erlaubte_ausgabe(ausgabe, wurzel, erlaubte_ordner)
+                        except (OSError, ValueError) as exc:
+                            hinweise.append(f"Bau-Ausgabe nicht zugelassen: {p}:{nummer}: "
+                                            f"{ausgabe}: {exc}")
+                            continue
                         zugeordnet.add(ziel)
                         if ziel.is_file():
-                            dateien.add(ziel)
+                            dateien[ziel] = rolle
                         else:
                             hinweise.append(f"Bau-Bericht fehlt: {p}:{nummer}: "
                                             f"Ausgabedatei fehlt: {ziel}")
@@ -266,7 +320,7 @@ def _bau_ausgaben(runtime) -> tuple[list[Path], list[str]]:
         hinweise.append(f"{laeufe} Bau-Läufe, davon {erfolgreich} erfolgreich; "
                         f"{ausgaben} Bau-Ausgaben; Berichte fehlen. "
                         "Zuordnung einzelner Läufe zu Dateien nicht geprüft.")
-    return sorted(dateien, key=lambda p: (p.name, str(p))), hinweise
+    return dict(sorted(dateien.items(), key=lambda item: (item[0].name, str(item[0])))), hinweise
 
 
 def _ist_testdatei(pfad: str) -> bool:
@@ -277,24 +331,24 @@ def _ist_testdatei(pfad: str) -> bool:
 
 
 def _bericht_block(wurzel, bau_bericht, inventar) -> str:
-    runtime = runtime_pfad(wurzel).resolve()
-    dateien, hinweise = _bau_ausgaben(runtime)
-    teile = []
+    git_wurzel = _git(wurzel, "rev-parse", "--show-toplevel").strip()
+    runtime = runtime_pfad(git_wurzel).resolve()
+    erlaubte_ordner = {runtime, runtime_pfad(Path(__file__).resolve().parent.parent).resolve()}
+    dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
+    teile = [h for h in hinweise if "nicht zugelassen" in h]
     if bau_bericht.strip():
         teile.append(bau_bericht)
-    hat_bericht = bool(ZUSTANDSBERICHT_MUSTER.search(bau_bericht))
+    hat_bericht = ist_bau_bericht(bau_bericht, zustand=True)
     volltexte = set()
     volltext_hat_bericht = False
     for match in VOLLTEXT_PFAD_MUSTER.finditer(bau_bericht):
-        p = Path(match.group(1))
-        # Modell-Ausgabe ist nicht vertrauenswuerdig: keine beliebigen Dateien.
-        if not p.match("build_*_out.txt"):
-            teile.append(f"Volltext-Pfad nicht zugelassen: {p}")
-            continue
-        if not p.is_absolute():
-            p = Path(wurzel) / p
+        p = match.group(1)
         try:
-            p = p.resolve()
+            p = _erlaubte_ausgabe(p, git_wurzel, erlaubte_ordner)
+        except (OSError, ValueError) as exc:
+            teile.append(f"Volltext-Pfad nicht zugelassen: {p}: {exc}")
+            continue
+        try:
             if p in volltexte:
                 continue
             volltexte.add(p)
@@ -302,7 +356,8 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
         except (OSError, ValueError) as exc:
             teile.append(f"Bau-Volltext nicht lesbar: {p}: {exc}")
             continue
-        volltext_hat_bericht = volltext_hat_bericht or bool(ROHBERICHT_MUSTER.match(text))
+        volltext_hat_bericht = volltext_hat_bericht or ist_bau_bericht(
+            text, lauf_rolle=dateien.get(p, "bauer"))
         teile.append(f"### {p.name}\n\nFundort: {p}\n\n" + text)
     if hat_bericht:
         uebrige = [p for p in dateien if p not in volltexte]
@@ -310,7 +365,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append("Bau-Ausgaben (nur Pfade; Bericht oben):\n" +
                          "\n".join(str(p) for p in uebrige))
     else:
-        teile.extend(hinweise)
+        teile.extend(h for h in hinweise if "nicht zugelassen" not in h)
         hat_bericht = volltext_hat_bericht
         for p in dateien:
             if p in volltexte:
@@ -322,7 +377,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
                 continue
             # Nur der von build.py gesicherte Bericht-Kopf ist ein Bericht,
             # nicht beliebiger Inhalt oder eine gescheiterte Adapter-Ausgabe.
-            hat_bericht = hat_bericht or bool(ROHBERICHT_MUSTER.match(text))
+            hat_bericht = hat_bericht or ist_bau_bericht(text, lauf_rolle=dateien[p])
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
         if not hat_bericht:
@@ -395,6 +450,10 @@ def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str
     """Chronik ohne Verdraengen und ohne wortgleiche Ausgabe doppelt zu fuehren."""
     if not neu.strip():
         return alt if alt.strip() else neu
+    herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
+    if alt.startswith(herkunft):
+        rest = "\n".join(z for z in alt.split("\n") if not z.startswith(herkunft))
+        alt = herkunft + stand + "\n" + rest
     koepfe = list(_BERICHT_KOPF.finditer(alt))
     inhalte = []
     for i, kopf in enumerate(koepfe):

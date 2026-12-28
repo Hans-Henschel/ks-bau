@@ -388,7 +388,10 @@ def test_gekappter_zustandsbericht_bringt_seinen_volltext_mit(
     # Hier muss der echte build-Anzeigepfad den ungekappten Inhalt transportieren.
     import build
     voll = "A" * (build.BERICHT_MAX_ZEICHEN + 1) + "ENDE_DES_VOLLTEXTS"
-    ziel = tmp_path / ("fremd.txt" if ablage == "falscher_name" else "build_TEST_out.txt")
+    # Neues Sicherheitsziel: auch echte Kappungs-Verweise muessen im Runtime liegen.
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    ziel = runtime / ("fremd.txt" if ablage == "falscher_name" else "build_TEST_out.txt")
     if ablage in ("vorhanden", "falscher_name"):
         ziel.write_text("# Grund: Bericht-Volltext (fixture)\n" + voll, encoding="utf-8")
     elif ablage == "unlesbar":
@@ -445,6 +448,120 @@ def test_echte_zustandsmarken_lassen_weitere_ausgaben_als_pfadliste(
     assert "PRUEFBLOCKADE" not in text
     assert "build_TEST_out.txt" in text
     assert "NUR_PFAD_KEIN_INHALT" not in text
+
+
+@pytest.mark.parametrize("quelle", ["quittung", "volltext", "modelltext"])
+@pytest.mark.parametrize("zielart", ["fremder_ordner", "falscher_name", "netz", "netz_slash", "link"])
+def test_nur_erlaubte_ausgabedateien_werden_gelesen(
+        werk, tmp_path, monkeypatch, quelle, zielart):
+    # Nachbar: test_nur_ausgaben_des_werkstuecks_und_seiner_quittungen
+    # prueft Transport, nicht das Ablehnen fremder Inhalte vor Dateizugriff.
+    runtime = werk / "_runtime"
+    quittungen = runtime / "bau_berichte"
+    quittungen.mkdir(parents=True)
+    fremd = tmp_path / "build_fremd_out.txt"
+    fremd.write_text("FREMDER_INHALT", encoding="utf-8")
+    ziel = {"fremder_ordner": fremd, "falscher_name": runtime / "privat.txt",
+            "netz": r"\\server\share\build_x_out.txt",
+            "netz_slash": "//server/share/build_x_out.txt",
+            "link": runtime / "build_link_out.txt"}[zielart]
+    if zielart == "falscher_name":
+        ziel.write_text("FREMDER_INHALT", encoding="utf-8")
+    echt_resolve = Path.resolve
+    echt_read = Path.read_text
+
+    def resolve(p, *a, **k):
+        assert not str(p).startswith(("\\\\", "//")), "Netzpfad wurde aufgeloest"
+        # Dateisystemgrenze: Windows erlaubt Symlinks nicht auf jedem Konto.
+        if zielart == "link" and p == ziel:
+            return fremd
+        return echt_resolve(p, *a, **k)
+
+    def read(p, *a, **k):
+        assert p not in (fremd, runtime / "privat.txt"), "Fremde Datei gelesen"
+        return echt_read(p, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "read_text", read)
+    zeile = f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {ziel}]"
+    if quelle == "quittung":
+        (quittungen / "welle.jsonl").write_text(
+            json.dumps({"erfolg": True, "ausgabe": str(ziel)}) + "\n", encoding="utf-8")
+        bericht = ""
+    else:
+        bericht = ("  | " if quelle == "modelltext" else "") + zeile
+    text = auftrag(werk, tmp_path, bericht)
+    assert "FREMDER_INHALT" not in text
+    if quelle != "modelltext":
+        assert "nicht zugelassen" in text
+
+
+def test_unterordner_wurzel_findet_die_berichte(werk, tmp_path):
+    # Nachbar test_wurzel_im_unterordner_laesst_nichts_weg prueft nur den Diff.
+    commit(werk, {"innen/test_neu.py": "assert True\n"})
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    (runtime / "build_TEST_out.txt").write_text(
+        "# Grund: Bericht-Volltext (fixture)\nBAU_BERICHT", encoding="utf-8")
+    text = auftrag(werk / "innen", tmp_path)
+    assert "BAU_BERICHT" in text
+    assert "PRUEFBLOCKADE" not in text
+
+
+@pytest.mark.parametrize("rolle", [None, "bauer", "planer", "test-schreiber"])
+@pytest.mark.parametrize("art", ["bericht", "meldung", "rohausgabe"])
+@pytest.mark.parametrize("transport", ["zustand", "datei", "quittung"])
+def test_nur_bauer_berichte_zaehlen_als_bau_bericht(
+        werk, tmp_path, capsys, monkeypatch, rolle, art, transport):
+    # Nachbarn: test_gescheiterte_ausgabe_ersetzt_keinen_bericht und
+    # test_echte_zustandsmarken_lassen_weitere_ausgaben_als_pfadliste:
+    # nur hier gleiche Semantik fuer Rollen, Rohausgabe und Bauer-Meldung.
+    import build
+    commit(werk, {"tests/test_neu.py": "assert True\n"})
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    ziel = runtime / "build_TEST_out.txt"
+    monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    grund = {"bericht": "Bericht-Volltext (fixture)",
+             "meldung": "Bauer-Meldung ohne Dateien",
+             "rohausgabe": "Envelope nicht verwertbar: fehlt"}[art]
+    if transport == "zustand":
+        args = SimpleNamespace(cli="fixture", model="fixture", timeout=0,
+                               effort=None, rolle=None)
+        if rolle is not None:
+            args.lauf_rolle = rolle
+        if art == "meldung":
+            # Echt erzeugte Bauer-Meldung einschliesslich Rollenangabe.
+            roh = "<<<KS_BUILD_BEGIN>>>" + json.dumps({
+                "files": [], "meldung_art": "leer", "bericht": "MELDUNG"}) + "<<<KS_BUILD_END>>>"
+            monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+                "adapter_exit": 0, "raw_output": roh, "returncode": 0})
+            args.out_dir = str(werk)
+            build._cmd_build_inner(args, "auftrag", werk, None, None, None)
+            ziel.unlink(missing_ok=True)
+        else:
+            quelle = "Rohausgabe ohne verwertbaren Umschlag" if art == "rohausgabe" else "fixture"
+            build._zeige_bericht("BERICHT", quelle, args=args)
+        bericht = capsys.readouterr().err
+    else:
+        # Altbestand ohne Rolle bleibt Bauer; neue Dateien ueber echten Schreiber.
+        if rolle is None:
+            ziel.write_text(f"# Grund: {grund}\nBERICHT", encoding="utf-8")
+        else:
+            assert build.sichere_rohausgabe("BERICHT", grund, lauf_rolle=rolle) == ziel
+            assert f"# Lauf-Rolle: {rolle}\n" in ziel.read_text(encoding="utf-8")
+        if transport == "quittung":
+            args = SimpleNamespace(out_dir=str(werk), welle_id="TEST", set_id="TEST",
+                                   _bericht_pfade=[], _bericht_quittung=True,
+                                   _bericht_ausgabe=ziel)
+            if rolle is not None:
+                args.lauf_rolle = rolle
+            build._schreibe_bau_bericht(args, 3)
+            quittung = json.loads((runtime / "bau_berichte" / "TEST.jsonl").read_text(encoding="utf-8"))
+            assert quittung["lauf_rolle"] == (rolle if rolle is not None else "bauer")
+        bericht = ""
+    text = auftrag(werk, tmp_path, bericht)
+    assert ("PRUEFBLOCKADE" not in text) is (rolle in (None, "bauer") and art != "rohausgabe")
 
 
 def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):

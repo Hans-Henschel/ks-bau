@@ -66,6 +66,19 @@ def test_bau_im_test_schreibt_nicht_ins_echte_runtime(tmp_path, monkeypatch, lad
     assert set(runtime.glob("build_*_out.txt")) == vorher
 
 
+def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(tmp_path, monkeypatch):
+    # Nachbar test_schreibfehler_ist_kein_absturz scheitert schon vor dem Oeffnen.
+    # Hier scheitert UTF-8 erst nach dem bereits geschriebenen Bericht-Kopf.
+    ziel = tmp_path / "build_TEST_out.txt"
+    monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    assert build.sichere_rohausgabe("Bericht mit Surrogat: \ud83d", "Bericht-Volltext") is None
+    assert not list(tmp_path.glob("build_*_out.txt"))
+    assert not list(tmp_path.iterdir())
+    assert build.sichere_rohausgabe("VOLLSTAENDIG", "Bericht-Volltext") == ziel
+    assert ziel.read_text(encoding="utf-8").endswith("VOLLSTAENDIG")
+    assert list(tmp_path.iterdir()) == [ziel]
+
+
 def test_leere_ausgabe_schreibt_nichts():
     assert build.sichere_rohausgabe("", "grund") is None
     assert build.sichere_rohausgabe(None, "grund") is None
@@ -110,7 +123,7 @@ def _lauf(monkeypatch, res, out_dir):
     gesichert = []
     monkeypatch.setattr(build, "run_adapter", lambda *a, **k: res)
     monkeypatch.setattr(build, "sichere_rohausgabe",
-                        lambda raw, grund, cli=None, model=None, stempel=None:
+                        lambda raw, grund, cli=None, model=None, stempel=None, lauf_rolle="bauer":
                         (gesichert.append((raw, grund)) or None))
     rc = build._cmd_build_inner(_args(out_dir=str(out_dir)), "auftrag",
                                 out_dir, None, None, None)
