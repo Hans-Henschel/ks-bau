@@ -225,7 +225,47 @@ def test_5812_verworfene_leseausgabe_zaehlt_als_fremd_gelesen(
     meldungen = [ln for ln in stderr.splitlines() if "Lese-Beleg fehlt" in ln]
     assert len(meldungen) == 1
     assert "tool_execution_end" in meldungen[0]
-    assert "gehaltene Bytes=" in meldungen[0]
+    assert "Anzahl=1" in meldungen[0]
+    assert "PI_ZEILE_MAX=%d Bytes" % ca.PI_ZEILE_MAX in meldungen[0]
+
+
+def test_5812_verworfen_meldung_steht_einmal_hinter_der_fehlermeldung(
+        monkeypatch, tmp_path, capsys):
+    """Six discarded tool lines must not crowd the cause out of build's 500 chars."""
+    werkzeug = json.dumps({"type": "tool_execution_end", "toolCallId": "read-5812",
+                           "toolName": "read", "result": {"content": [
+                               {"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}}) + "\n"
+    antwort = {"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "length",
+        "content": [{"type": "text", "text": "Unvollstaendige Antwort"}]}}
+    strom = (werkzeug * 6 + json.dumps(antwort) + "\n"
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom)
+    assert code == ca.EX_RUN_ERROR
+    assert envelope["meta"]["abbruch_grund"] == "pi_unvollstaendig"
+    stderr = capsys.readouterr().err
+    assert "Antwort nicht vollstaendig" in stderr.strip()[:500]
+    meldungen = [ln for ln in stderr.splitlines() if "Lese-Beleg fehlt" in ln]
+    assert len(meldungen) == 1
+    assert "Anzahl=6" in meldungen[0]
+    assert "type=tool_execution_end" in meldungen[0]
+    assert "PI_ZEILE_MAX=%d" % ca.PI_ZEILE_MAX in meldungen[0]
+    assert stderr.rstrip().endswith(meldungen[0])
+    assert stderr.index("Antwort nicht vollstaendig") < stderr.index(meldungen[0])
+
+
+def test_5812_zu_lange_antwort_bleibt_laut_trotz_turn_end(monkeypatch, tmp_path):
+    """Discarding a turn_end copy must never clear the earlier oversized answer."""
+    nachricht = {"role": "assistant", "stopReason": "stop", "content": [
+        {"type": "text", "text": "x" * (ca.PI_ZEILE_MAX + 1000)}]}
+    strom = (json.dumps({"type": "message_end", "message": nachricht}) + "\n"
+             + json.dumps({"type": "turn_end", "message": nachricht, "toolResults": []}) + "\n"
+             + '{"type":"agent_settled","aborted":false}\n')
+    code, envelope = _3297_pi_strom_lauf(monkeypatch, tmp_path, strom)
+    assert code == ca.EX_RUN_ERROR
+    assert envelope["meta"]["abbruch_grund"] == "pi_antwort_zu_lang"
+    assert "art=pi_antwort_zu_lang" in envelope["meta"]["abbruch_beleg"]
+    assert envelope["raw_output"] == ""
 
 
 @pytest.mark.parametrize("ganz", [False, True])

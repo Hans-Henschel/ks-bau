@@ -2021,8 +2021,9 @@ Erkennung nur am Zeilenanfang mit `type` zuerst, bei message-Typen danach
 `message`; andere Feldreihenfolgen bleiben laut. Folge: bei einer verworfenen
 `tool_execution_end`-Zeile fehlt der Erfolgs-Beleg im Leseprotokoll; offene
 fremde Reads werden dennoch als fremd gelesen gewertet (bei unbekannter
-Kopfreihenfolge alle offenen fremden Reads). Jede solche Zeile meldet Typ,
-gehaltene Bytes und fehlenden Lese-Beleg auf stderr. Antworten
+Kopfreihenfolge alle offenen fremden Reads). Am Lauf-Ende meldet eine einzige
+Sammelzeile Anzahl, Typ, PI_ZEILE_MAX und fehlenden Lese-Beleg auf stderr,
+hinter den Fehlermeldungen von cmd_run (auch bei erfolgreichem Lauf). Antworten
 kommen ausschliesslich aus assistant-`message_end`; deren Deckel bleibt
 unveraendert. Der Restpuffer haelt hoechstens 1 MiB je Zeile. Wert/Quelle/Konsequenz bleiben
 hier benannt — kein stilles Limit.
@@ -4373,7 +4374,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         tool_execution_end/turn_end or message_start/message_end followed by
         message with role=toolResult first. Keep a typed heartbeat, not payload;
         discarded tool_execution_end loses approved success evidence, but
-        pending foreign reads are recorded conservatively and stderr is loud.
+        pending foreign reads are recorded conservatively. Count discarded tool ends
+        on the pulse; cmd_run reports one summary after its error messages.
         Embedded type strings, assistant answers and unknown layouts stay loud.
         """
         if cli != "pi" or len(zeile.encode("utf-8", "replace")) <= PI_ZEILE_MAX:
@@ -4388,9 +4390,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             if typ == "tool_execution_end":
                 if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                     puls.papier_leseprotokoll.verworfene_pi_werkzeug_zeile(zeile)
-                sys.stderr.write(
-                    "[pi] verworfen: type=%s gehaltene Bytes=%d; Lese-Beleg fehlt\n"
-                    % (typ, len(zeile.encode("utf-8", "replace"))))
+                if puls is not None:
+                    puls.pi_verworfen_anzahl = getattr(puls, "pi_verworfen_anzahl", 0) + 1
             werkzeug = typ in ("tool_execution_update", "tool_execution_end")
             _verbuche_strukturiertes_ereignis(_PiEreignis(
                 kind=adapter_puls.KIND_TOOL if werkzeug else adapter_puls.KIND_ACTIVITY,
@@ -6054,27 +6055,35 @@ def cmd_run(args):
     })
     sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
     if werkzeug_abweichung is not None:
-        return EX_RUN_ERROR
-    if notbremse:
+        exit_code = EX_RUN_ERROR
+    elif notbremse:
         # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell kann gelaufen
         # sein (das Kind lief bereits und wurde gekillt).
-        return EX_TIMEOUT          # Bedeutung unveraendert: Zeitgrenze gerissen
-    if abbruch_grund is not None:
+        exit_code = EX_TIMEOUT     # Bedeutung unveraendert: Zeitgrenze gerissen
+    elif abbruch_grund is not None:
         # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell kann gelaufen
         # sein (drei moegliche Quellen: Puls-Riegel, getyptes Fehlerereignis,
         # unauswertbares Ereignis - am Zeitpunkt aendert das nichts, NACH).
-        return EX_RUN_ERROR        # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
+        exit_code = EX_RUN_ERROR   # Zustands-Abbruch = Lauf-Fehler (D5, kein neuer Code)
     # D5 / #5111: kein neuer Exit-Code; ohne Antwort ist der Lauf kein Erfolg.
     # Die Huelle steht schon auf stdout. run_error MIT Antwort bleibt Exit 0.
-    if run_status == "empty":
+    elif run_status == "empty":
         sys.stderr.write("AUSFALL: leere Modell-Antwort (run_status=empty) - kein Erfolg\n")
-        return EX_RUN_ERROR
-    if run_status == "run_error" and not stdout.strip():
+        exit_code = EX_RUN_ERROR
+    elif run_status == "run_error" and not stdout.strip():
         sys.stderr.write("AUSFALL: Lauf-Fehler (run_status=run_error, returncode=%s)\n"
                          % returncode)
-        return EX_RUN_ERROR
-    # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
-    return EX_OK
+        exit_code = EX_RUN_ERROR
+    else:
+        # SYS-ADAPTER-ZEITPUNKT-01: NACH dem Senden - das Modell ist gelaufen.
+        exit_code = EX_OK
+    # #5812 cr-3: build behaelt nur die ersten 500 stderr-Zeichen als Fehler.
+    # Die Sammelzeile darf deshalb keine eigentliche Fehlermeldung verdraengen.
+    if args.cli == "pi" and getattr(puls, "pi_verworfen_anzahl", 0):
+        sys.stderr.write(
+            "[pi] verworfen: Anzahl=%d type=tool_execution_end PI_ZEILE_MAX=%d Bytes; "
+            "Lese-Beleg fehlt\n" % (puls.pi_verworfen_anzahl, PI_ZEILE_MAX))
+    return exit_code
 
 
 def _auto_set_id():
