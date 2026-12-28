@@ -98,6 +98,37 @@ def test_pi_verbrauch_fehler_retry(tmp_path):
     assert v["token_luecken"] == ["fehler_ohne_usage"]
 
 
+def test_pi_verbrauch_429_abgewiesen_keine_luecke(tmp_path):
+    # #3583 probe7b, 2026-12-25: HTTP 429 erzeugt keine Antwort und keine Token.
+    v = _verbrauch_huelle(tmp_path, [
+        _usage_event("error", 0, errorMessage='429: {"error":"rate limit"}'),
+        {"type": "auto_retry_start"}, _usage_event()])
+    assert v["abgewiesen_429"] == 1 and v["fehler_ohne_usage"] == 0
+    assert v["token_vollstaendig"] and v["token_luecken"] == []
+    assert v["anfragen"] == 2 and v["wiederholungen"] == 1
+
+
+@pytest.mark.parametrize("meldung", [
+    '500: {"error":"server"}',
+    None,
+    "Warte wegen 429 auf den naechsten Versuch"])
+def test_pi_verbrauch_fehler_ohne_429_bleibt_luecke(tmp_path, meldung):
+    extra = {} if meldung is None else {"errorMessage": meldung}
+    v = _verbrauch_huelle(tmp_path, [_usage_event("error", 0, **extra)])
+    assert v["abgewiesen_429"] == 0 and v["fehler_ohne_usage"] == 1
+    assert v["token_luecken"] == ["fehler_ohne_usage"]
+    assert not v["token_vollstaendig"]
+
+
+def test_pi_verbrauch_429_ohne_usage_bleibt_unvollstaendig(tmp_path):
+    v = _verbrauch_huelle(tmp_path, [_usage_event(
+        "error", 0, errorMessage='429: {"error":"rate limit"}', usage=None)])
+    assert v["abgewiesen_429"] == 0 and v["fehler_ohne_usage"] == 0
+    assert v["usage_unvollstaendig"] == 1
+    assert v["token_luecken"] == ["usage_unvollstaendig"]
+    assert not v["token_vollstaendig"]
+
+
 def test_pi_verbrauch_vollstaendig(tmp_path):
     v = _verbrauch_huelle(tmp_path, [_usage_event(),
         {"type": "turn_end", "message": _usage_event()["message"]},
@@ -178,6 +209,36 @@ def test_pi_werkzeug_spur_envelope(tmp_path):
     assert meta["pi_werkzeug_spur"] == erwartet
     assert "NICHT-SPEICHERN" not in json.dumps(meta["pi_werkzeug_spur"])
     assert "lese_nachweis" not in meta
+
+
+def test_pi_werkzeug_spur_bash_edit_write_unbekannt():
+    """R15: jeder tool_execution_start steht in der Spur; Inhalte/Suchtexte nie."""
+    spur = ca.PiWerkzeugSpur()
+    for ereignis in (
+        {"type": "tool_execution_start", "toolName": "bash",
+         "args": {"command": "cat /tmp/x", "timeout": 30}},
+        {"type": "tool_execution_start", "toolName": "edit",
+         "args": {"path": "a.py", "edits": [{"oldText": "GEHEIM_ALT",
+                                                "newText": "GEHEIM_NEU"}]}},
+        {"type": "tool_execution_start", "toolName": "write",
+         "args": {"path": "b.py", "content": "DATEI_INHALT"}},
+        {"type": "tool_execution_start", "toolName": "unbekannt",
+         "args": {"suchtext": "SUCH_TEXT"}},
+        {"type": "tool_execution_start", "toolName": "bash", "args": {}},
+        {"type": "tool_execution_start", "toolName": "bash", "args": {"command": 5}},
+    ):
+        spur.zeile(json.dumps(ereignis))
+    assert spur.spur == [
+        {"werkzeug": "bash", "befehl": "cat /tmp/x"},
+        {"werkzeug": "edit", "pfad": "a.py"},
+        {"werkzeug": "write", "pfad": "b.py"},
+        {"werkzeug": "unbekannt"},
+        {"werkzeug": "bash", "befehl": None},
+        {"werkzeug": "bash", "befehl": None},
+    ]
+    roh = json.dumps(spur.spur)
+    for geheim in ("GEHEIM_ALT", "GEHEIM_NEU", "DATEI_INHALT", "SUCH_TEXT"):
+        assert geheim not in roh
 
 
 @pytest.mark.parametrize("typ", sorted(ca.PI_STRUKTUR_TYPEN))
