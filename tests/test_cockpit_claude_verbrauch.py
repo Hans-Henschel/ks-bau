@@ -25,6 +25,72 @@ TAG = timedelta(days=1)  # Kalendergrenzen laut Auftrag.
 MIO = 1_000_000  # Preise je Mio Token, langfuse_modelle.MODELLE.
 MS = 1000  # Orca scanState: Millisekunden.
 OPUS = "claude-opus-5-6"  # Bestehender Standardpreis.
+# W13 E8a-5: offizielle PREISQUELLE, Abruf laut Auftrag 2026-12-26;
+# Reihenfolge: Eingabe, Ausgabe, Lesen, Schreiben 5 min, Schreiben 1 h.
+LISTENPREISE_E8A5 = {
+    "claude-opus-5": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-7": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-opus-4-6": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-sonnet-5": (2.0, 10.0, 0.20, 2.5, 4.0),
+    "claude-sonnet-4-6": (3.0, 15.0, 0.30, 3.75, 6.0),
+    "claude-haiku-4-5-20251001": (1.0, 5.0, 0.10, 1.25, 2.0),
+    "claude-fable-5": (10.0, 50.0, 1.0, 12.50, 20.0),
+    "claude-fable-5-1": (10.0, 50.0, 0.25, 12.50, 20.0),
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-opus-4-5": (5.0, 25.0, 0.50, 6.25, 10.0),
+    "claude-haiku-4-5": (1.0, 5.0, 0.10, 1.25, 2.0),
+}
+UNBELEGT = "claude-fixture-ohne-listenpreis"  # Erfundene Testkennung.
+UNBELEGT_HEUTE = "claude-fixture-heute-ohne-listenpreis"  # Eigene Heute-Kennung (E4c).
+
+
+def test_e8a5_aeltere_claude_modelle_mit_listenpreis(lesen):
+    # RED: belegte Modelle liefern None statt USD, das Verhaeltnis sperrt.
+    # Naechster: test_beispiel03_claude_tageswerte_cache_dauer; nur MODELLE.
+    gestern = JETZT.date() - TAG
+    for modell, preise in LISTENPREISE_E8A5.items():
+        for feld, preis in zip(("inputTokens", "outputTokens", "cacheReadTokens",
+                                "cacheWriteTokens", "cacheWrite1hTokens"), preise):
+            roh = quelle()
+            token = dict.fromkeys((*lesen.modul.TOKEN_FELDER, "cacheWrite1hTokens"), 0)
+            token[feld] = MIO
+            if feld == "cacheWrite1hTokens":
+                token["cacheWriteTokens"] = MIO
+            roh["dailyAggregates"].extend([
+                zeile(gestern, modell, **token), zeile(JETZT.date(), modell, **token)])
+            aus = lesen(roh)
+            assert aus["lesbar"] and aus["modelle_ohne_preis"] == []
+            assert aus["tage"][gestern][modell] == {"usd": pytest.approx(preis), "tokens": MIO}
+            assert aus["heute"]["modelle"][modell]["usd"] == pytest.approx(preis)
+            liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
+                               "ab": None, "bis": None}],
+                     "aufladbar": [], "aufladungen": [], "kurs": None}
+            wert = rk.verhaeltnis(liste, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
+                                  modelle_ohne_preis=aus["modelle_ohne_preis"])
+            assert wert["wert"] is not None
+
+
+def test_e8a5_unbelegtes_modell_sperrt_weiter(lesen):
+    # Naechster: test_claude_verbrauch_ohne_preis_und_fremde; nur hier
+    # sperrt eine kleine positive Menge ausdruecklich das echte Verhaeltnis.
+    roh = quelle()
+    gestern = JETZT.date() - TAG
+    roh["dailyAggregates"].extend([
+        zeile(gestern, UNBELEGT, inputTokens=1),
+        zeile(JETZT.date(), UNBELEGT, inputTokens=1)])
+    aus = lesen(roh)
+    assert aus["lesbar"] and aus["modelle_ohne_preis"] == [UNBELEGT]
+    assert aus["tage"][gestern][UNBELEGT]["usd"] is None
+    assert aus["heute"]["modelle_ohne_preis"] == [UNBELEGT]
+    assert aus["heute"]["modelle"][UNBELEGT]["usd"] is None
+    liste = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
+                       "ab": None, "bis": None}],
+             "aufladbar": [], "aufladungen": [], "kurs": None}
+    wert = rk.verhaeltnis(liste, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
+                          modelle_ohne_preis=aus["modelle_ohne_preis"])
+    assert wert["wert"] is None
+    assert "ohne Preis" in repr(wert)
 
 
 def zeile(tag, modell=OPUS, **token):
@@ -43,17 +109,55 @@ def quelle(jetzt=JETZT):
                                 for n in range(1, rk.FENSTER_TAGE + 1)]}
 
 
+def test_e5e_fremdes_modell_zaehlt_nicht_als_claude(lesen):
+    # RED: Fremder Freitext wird anonymisiert und sperrt dann Claude als ohne Preis.
+    # Naechster: test_claude_verbrauch_ohne_preis_und_fremde (nur gueltige Kennung).
+    roh = quelle()
+    tag = JETZT.date() - TAG
+    for name in ('anderes modell (test)', 'https://private.invalid/modell',
+                 'private@example.invalid'):
+        roh['dailyAggregates'].append(zeile(tag, modell=name))
+    aus = lesen(roh)
+    assert aus['lesbar'] and aus['modelle_ohne_preis'] == []
+    assert aus['tage'][tag] == {OPUS: {'usd': 4.0, 'tokens': MIO}}
+    assert 'private' not in repr(aus)
+    roh['dailyAggregates'].append(zeile(tag, modell='claude-private@example.invalid'))
+    aus = lesen(roh)
+    assert aus['modelle_ohne_preis'] == [lesen.modul.nv.UNBEKANNT]
+    assert 'private' not in repr(aus)
+
+
+def test_e5b_a_claude_modellname_keine_adresse(lesen):
+    # Fehler: URL/E-Mail aus Modellfeld gelangt in Ausgabe und Preis-Hinweise.
+    # Naechster: test_claude_verbrauch_ohne_preis_und_fremde (keine Adressen).
+    for name in ('https://private.invalid/modell', 'private@example.invalid',
+                 'claude-https://private.invalid', 'claude-private@example.invalid'):
+        roh = quelle()
+        roh['dailyAggregates'].append(zeile(JETZT.date() - TAG, modell=name))
+        aus = lesen(roh)
+        assert aus['lesbar']
+        assert 'private' not in repr(aus)
+        gestern = aus['tage'][JETZT.date() - TAG]
+        # W13 E5e: nur der Original-Claude-Name darf eine Preisluecke erzeugen;
+        # fremde Adressen bleiben fremd, Datenschutz gilt fuer beide Zweige.
+        ist_claude = name.startswith('claude-')
+        assert sum(w['tokens'] for w in gestern.values()) == (2 if ist_claude else 1) * MIO
+        assert any(w['usd'] is None for w in gestern.values()) is ist_claude
+
+
 @pytest.fixture
 def lesen(tmp_path, monkeypatch):
     # Import erst im Test: alle sieben neuen Tests laufen auch vor dem Bau an.
     cv = importlib.import_module("cockpit_claude_verbrauch")
+    leser = cv.lesen  # E4d: echter Dateileser auch neben der Quellen-Attrappe.
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage"))
     pfad = tmp_path / "orca-claude-usage.json"
     monkeypatch.setattr(cv, "VERBRAUCH_PFAD", pfad)
 
     def lauf(roh, jetzt=JETZT):
         pfad.write_text(json.dumps(roh), encoding="utf-8")
         vorher = pfad.read_bytes()
-        aus = cv.lesen(jetzt=jetzt)
+        aus = leser(jetzt=jetzt)
         assert pfad.read_bytes() == vorher
         return aus
 
@@ -129,7 +233,8 @@ def test_beispiel09_claude_tag_fehlt(lesen):
         ende = datetime.combine(jetzt.date(), time.min, ZONE)
         roh = quelle(jetzt)
         roh["scanState"]["lastScanCompletedAt"] = (ende.timestamp() * MS) - 1
-        assert lesen(roh, jetzt)["fehlende_tage"] == [jetzt.date() - TAG]
+        # W13 E4c: altes Scan-Ende verschiebt das ganze 30-Tage-Fenster.
+        assert lesen(roh, jetzt)["fehlende_tage"] == [jetzt.date() - 31 * TAG]
         roh["scanState"]["lastScanCompletedAt"] = ende.timestamp() * MS
         assert lesen(roh, jetzt)["fehlende_tage"] == []
 
@@ -175,7 +280,9 @@ def test_claude_verbrauch_ohne_preis_und_fremde(lesen):
     roh = quelle()
     gestern = JETZT.date() - TAG
     roh["dailyAggregates"].extend([
-        zeile(gestern, "claude-opus-5"), zeile(JETZT.date(), "claude-fable-5-1"),
+        # W13 E8a-5: Opus 5 und Fable 5.1 haben belegte Preise;
+        # zwei erfundene Kennungen erhalten die Sperr- und Heute-Grenze (E4c).
+        zeile(gestern, UNBELEGT), zeile(JETZT.date(), UNBELEGT_HEUTE),
         zeile(gestern, "gpt-6.1-sol"), zeile(gestern, "glm-5.3-flash"),
         zeile(gestern, "claude-null", inputTokens=0),
         zeile(JETZT.date() - TAG * (rk.FENSTER_TAGE + 1), "claude-alt")])
@@ -185,11 +292,13 @@ def test_claude_verbrauch_ohne_preis_und_fremde(lesen):
     roh["scanState"]["lastScanError"] = "PRIVATE-PATH"
     aus = lesen(roh)
     assert aus["lesbar"] and aus["scan_fehler"]
-    assert aus["modelle_ohne_preis"] == ["claude-fable-5-1", "claude-opus-5"]
-    assert aus["tage"][gestern]["claude-opus-5"]["usd"] is None
-    assert aus["heute"]["modelle"]["claude-fable-5-1"]["usd"] is None
+    # W13 E4c: heutige unbekannte Modelle sperren nicht das abgeschlossene Fenster.
+    assert aus["modelle_ohne_preis"] == [UNBELEGT]
+    assert aus["tage"][gestern][UNBELEGT]["usd"] is None
+    assert aus["heute"]["modelle"][UNBELEGT_HEUTE]["usd"] is None
+    assert aus["heute"]["modelle_ohne_preis"] == [UNBELEGT_HEUTE]
     assert aus["fremde_modelle"] == ["glm-5.3-flash", "gpt-6.1-sol"]
     assert all(not m.startswith(("gpt", "glm")) for tag in aus["tage"].values() for m in tag)
-    assert "Preis fehlt für claude-opus-5" in aus["pillen"]
+    assert "Preis fehlt für " + UNBELEGT in aus["pillen"]
     assert "Orca-Scan mit Fehler" in aus["pillen"]
     assert "PRIVATE" not in repr(aus)

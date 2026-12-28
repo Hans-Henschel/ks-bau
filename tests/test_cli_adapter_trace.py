@@ -234,6 +234,90 @@ def test_kaputte_sammler_adresse_laeuft_ohne_mitschrift(
     assert "benutzer" not in meldung
 
 
+@pytest.mark.parametrize("ursache", [
+    "pakete_fehlen", "adresse_unbrauchbar", "langsmith_fehlt",
+    "huelle_wirft", "huelle_startet_nicht",
+])
+@pytest.mark.parametrize("cli, model, kind_sendet", [
+    ("agy", "gemini-3.6-flash-low", False),
+    ("claude", "sonnet", True),
+    ("opencode", "glm-5.2", False),
+])
+def test_ohne_mitschrift_kein_sammel_dienst(
+        monkeypatch, tmp_path, capsys, ursache, cli, model, kind_sendet):
+    """#3639: Der echte Laufstart braucht ohne Sender keinen Sammel-Dienst."""
+    import builtins
+    import socket
+
+    echt = builtins.__import__
+
+    def traceable(**kwargs):
+        if ursache == "huelle_wirft":
+            raise RuntimeError("Huelle unbrauchbar")
+        assert ursache == "huelle_startet_nicht"
+        return lambda fn: lambda **felder: None
+
+    def importieren(name, *args, **kwargs):
+        if ursache == "pakete_fehlen" and name == "opentelemetry.sdk.trace":
+            raise ModuleNotFoundError(name)
+        if name == "langsmith" or name.startswith("langsmith."):
+            if ursache == "langsmith_fehlt":
+                raise ModuleNotFoundError(name)
+            if ursache in ("huelle_wirft", "huelle_startet_nicht"):
+                return types.SimpleNamespace(traceable=traceable)
+            pytest.fail("Hersteller-Import trotz gesperrter Huellen-Mitschrift")
+        return echt(name, *args, **kwargs)
+
+    if ursache != "pakete_fehlen":
+        # Paket-Grenze ersetzt; Ziel-Pruefung und Versand-Sperre bleiben echt.
+        monkeypatch.setattr(cli_adapter, "_otel_pakete_nutzbar", lambda: True)
+    monkeypatch.setattr(builtins, "__import__", importieren)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: pytest.fail("Netzversuch"))
+    monkeypatch.setenv("KS_SPUREN_AN", "true")
+    monkeypatch.setenv(cli_adapter.TRACE_OTLP_VAR,
+                       "http:///v1/traces" if ursache == "adresse_unbrauchbar"
+                       else "http://127.0.0.1:4318")
+    monkeypatch.delenv(cli_adapter.TRACE_MODUS_VAR, raising=False)
+    monkeypatch.setenv("KS_FAKE_CLI", __file__)
+    monkeypatch.delenv("KS_FAKE_CLI_ARGS", raising=False)
+    for name in ("_LETZTER_LAUF", "_KIND_TELEMETRIE", "_TRACEPARENT", "_HUELLE_FADEN"):
+        monkeypatch.setattr(cli_adapter, name, {})
+    aufrufe = []
+
+    def collector():
+        aufrufe.append("collector")
+        sys.stderr.write("[trace] die Mitschrift dieses Laufs laeuft\n")
+
+    def spawn(*args, **kwargs):
+        aufrufe.append("kind")
+        assert cli_adapter._TRACE_VERSAND_GESPERRT.get()
+        assert cli_adapter._verbrauch_in_spur(cli, model, {
+            "input_tokens": 1, "output_tokens": 2}) == "export_fehler"
+        return "OK\n", "", 0
+
+    monkeypatch.setattr(cli_adapter, "_collector_sicherstellen", collector)
+    monkeypatch.setattr(cli_adapter, "_langfuse_pruefen", lambda: aufrufe.append("langfuse"))
+    monkeypatch.setattr(cli_adapter, "_spawn", spawn)
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Antworte OK", encoding="utf-8")
+    if cli == "opencode":
+        rolle = tmp_path / ".opencode/agent/ks-maschine.md"
+        rolle.parent.mkdir(parents=True)
+        rolle.write_text("---\nmode: primary\n---\nTestrolle", encoding="utf-8")
+    args = Namespace(cli=cli, model=model,
+                     prompt_file=str(prompt), effort=None, timeout=0, rolle=None,
+                     workspace_root=str(tmp_path), set_id="ticket-3639", welle_id="W-AR-2b")
+    assert cli_adapter._mit_trace(cli_adapter.cmd_run, args) == 0
+    # Opencode traegt Plugin-Env, sendet seit dessen Abschaltung aber nicht selbst.
+    assert bool(cli_adapter._KIND_TELEMETRIE) is (cli in ("claude", "opencode"))
+    assert aufrufe == (["collector", "langfuse", "kind"] if kind_sendet else ["kind"])
+    meldung = capsys.readouterr().err
+    assert "OHNE Mitschrift" in meldung
+    assert ("die Mitschrift dieses Laufs laeuft" in meldung) is kind_sendet
+    assert not cli_adapter._TRACE_VERSAND_GESPERRT.get()
+
+
 @pytest.mark.parametrize("legacy_tracing", [None, "true"])
 @pytest.mark.parametrize("zahlen, quelle", [
     (None, "fehlt"),

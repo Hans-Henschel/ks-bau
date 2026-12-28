@@ -1084,13 +1084,15 @@ def fingerprint(situation, state, pruef_report):
         an (`build.py:350`). Bei fuenfzeiligem Nachsatz enthielt der Schwanz
         KEINE Grund-Zeile mehr — gehasht wurde Fremdtext plus Zeitstempel.
 
-    RESTLUECKE, offen benannt statt maskiert: die `FEHLER:`-Zeilen an
-    `build.py:686`/`:702` betten `adapter_puls.grund_text` ein, und das haengt
-    `Beleg: <bis 300 Zeichen Modelltext>` an (`adapter_puls.py:980`). Traegt
-    dieser Beleg Fluechtiges, ist es wieder im Hash. Der richtige Griff waere
-    dann ein maschinenlesbares Grund-Feld in der `build.py`-Quittung
-    (`SYS-BUILD-ENVELOPE-01`) — KEINE weitere Maske; genau die war der Fehler,
-    den E1b behebt. Messung siehe `tests/test_graph_stufe2_e1_bauausgabe.py`.
+    #5812: ein Beleg `unauswertbare Zeile: art=X type=Y subtype=Z` wird nur
+    bei art=pi_antwort_zu_lang oder art=zeile_zu_lang fuer den Hash nach dem
+    Untertyp gekuerzt. Nur dort unterscheiden Byte-Zahl und Rohtext keine
+    Ursache (z. B. wechselnde toolCallId). Andere Arten (z. B. json_unlesbar)
+    behalten den Rohtext als Unterscheidung im Hash.
+    `build_fehlergrund` und `build_output_tail` bleiben unveraendert lesbar.
+    Zeilen ohne diesen Beleg bleiben unveraendert im Hash. RESTLUECKE:
+    sonstiger fluechtiger Modelltext in `adapter_puls.grund_text` bleibt darin;
+    Messung siehe `tests/test_graph_stufe2_e1_bauausgabe.py`.
 
     REISSLEINE (E1-Schalter aus / Alt-Aufrufer): ist `e1_bau_ausgabe_scharf`
     nicht gesetzt ODER `build_fehlergrund` leer/abwesend, wird die Zutat NICHT
@@ -1145,7 +1147,9 @@ def fingerprint(situation, state, pruef_report):
         # `build_output_tail`. Das Roh-Feld bleibt im Zustand und bleibt fuer
         # Menschen lesbar — es wandert nur nicht mehr in den Hash.
         bau_grund = [
-            _normiere(ln)
+            _normiere(re.sub(
+                r"(unauswertbare Zeile: art=(?:pi_antwort_zu_lang|zeile_zu_lang) type=\S+ subtype=\S+).*",
+                r"\1", ln))
             for ln in (state.get("build_fehlergrund") or [])
             if _normiere(ln)
         ]

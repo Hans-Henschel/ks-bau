@@ -14,6 +14,7 @@ import re
 import statistics
 import sys
 import tempfile
+import time
 
 # Direkte Skript-Aufrufe haben nur scripts/ im Suchpfad; utils liegt in der Wurzel.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -330,7 +331,119 @@ def _test_eintrag(lauf):
     return any(p.startswith("pytest-of-") for p in re.split(r"[/\\]", lauf["plan_doc"]))
 
 
-def runden_je_plan():
+# W13 E8a-1: BAUCH-Werte aus dem Bauplan: 30 s Quellenfrist minus
+# Reserve = 20 s Lesen; alle 5 s Fortschritt sichern. Kein Teilstand als Zahl.
+RUNDEN_LESEZEIT_S = 20
+RUNDEN_SICHERN_S = 5
+RUNDEN_SPEICHER_FORM = 1  # Eigenes, abgeleitetes Kompaktformat W13 E8a.
+_RUNDEN_FELDER = ('pruefung_id', 'ticket', 'plan_doc', 'art', 'hash', 'start',
+                  'ende', 'exit', 'plaetze', 'alle_go', 'stufe')
+
+
+class BuchWirdEingelesen(Exception):
+    def __init__(self, gelesen, gesamt):
+        super().__init__(f'Buch wird eingelesen: {gelesen} von {gesamt}')
+
+
+def _runden_speicher_lesen(pfad):
+    """Nur abgeleitete Daten duerfen bei unlesbarer/fremder Form wegfallen."""
+    try:
+        roh = json.loads(pfad.read_text(encoding='utf-8'))
+    except (FileNotFoundError, ValueError):
+        return {}, True
+    if (type(roh) is not dict or type(roh.get('form')) is not int
+            or roh['form'] != RUNDEN_SPEICHER_FORM or type(roh.get('dateien')) is not dict):
+        return {}, True
+    for name, e in roh['dateien'].items():
+        if (type(e) is not list or len(e) != 4
+                or type(e[0]) is not int or type(e[1]) is not int
+                or type(e[2]) is not str):
+            return {}, True
+        lauf = e[3]
+        if lauf is None:
+            continue
+        if type(lauf) is not dict or set(lauf) != set(_RUNDEN_FELDER):
+            return {}, True
+        if (any(type(lauf[f]) is not str for f in
+                ('pruefung_id', 'ticket', 'plan_doc', 'art', 'hash', 'start', 'ende'))
+                or lauf['start'] != e[2] or lauf['art'] != 'plan'
+                or not re.fullmatch(r'ticket-[0-9]+', lauf['ticket'])
+                or type(lauf['alle_go']) is not bool
+                or (lauf['exit'] is not None and type(lauf['exit']) is not int)
+                or (lauf['stufe'] is not None and type(lauf['stufe']) is not str)
+                or type(lauf['plaetze']) is not list
+                or any(type(p) is not dict or set(p) != {'slot'} or type(p['slot']) is not str
+                       for p in lauf['plaetze'])):
+            return {}, True
+    return roh['dateien'], False
+
+
+def _runden_speicher_schreiben(pfad, dateien):
+    # Eigene Zwischendatei je Schreiber, kein Schloss: spaete Speicher koennen
+    # mehrere Takte kosten, aber jede Zahl verlangt erneut den ganzen Abgleich.
+    zwischen = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=pfad.parent,
+                                         prefix=pfad.stem + '-', suffix='.writing',
+                                         delete=False) as strom:
+            zwischen = Path(strom.name)
+            json.dump({'form': RUNDEN_SPEICHER_FORM, 'dateien': dateien}, strom,
+                      ensure_ascii=True, separators=(',', ':'))
+        os.replace(zwischen, pfad)
+        return True
+    except OSError as exc:
+        print(f'[PRUEFRUNDE] Runden-Speicher nicht geschrieben: {exc}', file=sys.stderr)
+        return False
+    finally:
+        if zwischen is not None and zwischen.exists():
+            try:
+                zwischen.unlink()
+            except OSError as exc:
+                print(f'[PRUEFRUNDE] Runden-Zwischendatei nicht entfernt: {exc}', file=sys.stderr)
+
+
+def _runden_verdichtet(ordner, lesezeit_s=None):
+    beginn = time.monotonic()
+    lesezeit_s = RUNDEN_LESEZEIT_S if lesezeit_s is None else min(RUNDEN_LESEZEIT_S, lesezeit_s)
+    zuletzt = beginn
+    pfad = ordner.with_name('ks_pruef_runden_verdichtet.json')
+    dateien, geaendert = _runden_speicher_lesen(pfad)
+    bestand = [p for p in ordner.glob('*.json') if not is_backup_sibling(p)]
+    namen = {p.name for p in bestand}
+    entfernt = set(dateien) - namen
+    for name in entfernt:
+        del dateien[name]
+    geaendert = geaendert or bool(entfernt)
+    try:
+        for zahl, p in enumerate(bestand):
+            # Auch der Abgleich unveraenderter Eintraege verbraucht Lesezeit.
+            if time.monotonic() - beginn >= lesezeit_s:
+                raise BuchWirdEingelesen(zahl, len(bestand))
+            # Vor Oeffnen: ein os.replace danach bleibt im Folgeaufruf sichtbar.
+            stat = p.stat()
+            merkmal = [stat.st_size, stat.st_mtime_ns]
+            if p.name not in dateien or dateien[p.name][:2] != merkmal:
+                if time.monotonic() - beginn >= lesezeit_s:
+                    raise BuchWirdEingelesen(zahl, len(bestand))
+                # Ein ungueltiger/geaenderter Eintrag darf nicht im Speicher bleiben.
+                dateien.pop(p.name, None)
+                geaendert = True
+                lauf = _lauf_lesen(p)  # Buch-Fehler bleiben laut, auch FileNotFoundError.
+                plan = None
+                if lauf['art'] == 'plan' and lauf['ticket'] is not None and not _test_eintrag(lauf):
+                    plan = {f: lauf[f] for f in _RUNDEN_FELDER}
+                    plan['plaetze'] = [{'slot': s['slot']} for s in lauf['plaetze']]
+                dateien[p.name] = [*merkmal, lauf['start'], plan]
+            if geaendert and time.monotonic() - zuletzt >= RUNDEN_SICHERN_S:
+                geaendert = not _runden_speicher_schreiben(pfad, dateien)
+                zuletzt = time.monotonic()
+    finally:
+        if geaendert:
+            _runden_speicher_schreiben(pfad, dateien)
+    return dateien
+
+
+def runden_je_plan(*, lesezeit_s=None):
     """W10 H2: lesend Fassungen je Freigabekette, keine Audit-Ersatzzahl.
 
     Platz-/GO-Regel wie stand(); wiederholte Läufe derselben Fassung werden
@@ -339,8 +452,13 @@ def runden_je_plan():
     _, ordner = git_orte()
     if not ordner.is_dir():
         raise FileNotFoundError('Prüf-Runden-Buch fehlt')
-    laeufe = [_lauf_lesen(p) for p in ordner.glob('*.json') if not is_backup_sibling(p)]
-    echt = [l for l in laeufe if not _test_eintrag(l) and l['ticket'] is not None]
+    dateien = _runden_verdichtet(ordner, lesezeit_s=lesezeit_s)
+    echt = [e[3] for e in dateien.values() if e[3] is not None]
+    return _runden_rechnen(echt, min((e[2] for e in dateien.values()), default=None))
+
+
+def _runden_rechnen(echt, beginn):
+    """Unveraenderte Rechnung; Voll-Lesen und kompakte Projektion vergleichbar."""
     gruppen = {}
     for l in sorted(echt, key=lambda l: (l['start'], l['pruefung_id'])):
         if l['art'] != 'plan' or not _wertbar(l):
@@ -367,7 +485,7 @@ def runden_je_plan():
                 mittel=statistics.mean(runden) if runden else None,
                 median=statistics.median(runden) if runden else None,
                 # W10 H-6: Buch-Beginn, nicht Beginn der gezählten Ticket-Pläne.
-                beginn=min((l['start'] for l in laeufe), default=None))
+                beginn=beginn)
 
 
 def messen(ticket):

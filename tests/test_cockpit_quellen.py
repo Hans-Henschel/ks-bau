@@ -466,7 +466,8 @@ def test_ke_woche_fenster_deutsche_kosten_ohne_lf0_aenderung(ke):
 # Runden kurz; der bestehende Runden-Test prüft nur das Vorhandensein im Text.
 def test_ke_hauptzahlen_ohne_doppelte_erste_zeile(ke, monkeypatch):
     import pruef_runden as pr
-    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda **kw: dict(mittel=2.5, median=2.5,
         freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
     ke.urteile = [dict(stringValue='GO', count_count=3), dict(stringValue='NO-GO', count_count=2)]
     ke.scores = [_ke_score(1, 1, True, '2026-12-12T12:00:00Z'),
@@ -673,13 +674,69 @@ def test_ke_merge_fenster_30_volle_tage_haupt_und_neben(ke):
 
 def test_ke_runden_bis_freigabe_aus_buch(ke, monkeypatch):
     import pruef_runden as pr
-    monkeypatch.setattr(pr, 'runden_je_plan', lambda: dict(mittel=2.5, median=2.5,
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    monkeypatch.setattr(pr, 'runden_je_plan', lambda **kw: dict(mittel=2.5, median=2.5,
         freigegeben=2, offen=1, beginn='2026-11-19', runden=[3, 2]))
     k = ke.kacheln()['ke_runden']
     # Runde 5: Zahl und Erklärung getrennt, kein langer/doppelter Haupttext.
     assert k['text'] == '2,5'
     assert 'Runden bis zur Freigabe laut Buch (Plan-Prüfung)' in _ke_text(k)
     assert 'Audit-Runden: heute nicht lieferbar' in _ke_text(k)
+
+
+def test_e8a_kachel_zeigt_aufbau_text(ke, monkeypatch):
+    # W13 E8a Runde 3: Buchleser erhaelt das verbleibende Zeitbudget als Keyword.
+    # W13 E8a: echter Buchleser -> _lf_lesen-Thread -> Kachel, keine Teilzahl.
+    import pruef_runden as pr
+    def lesen(**kw):
+        raise pr.BuchWirdEingelesen(7, 42)
+    monkeypatch.setattr(pr, 'runden_je_plan', lesen)
+    k = ke.kacheln()['ke_runden']
+    assert k['fehler'] == 'Buch wird eingelesen: 7 von 42'
+    assert '7 von 42' in str(k)
+    assert 'mittel' not in k and 'freigegeben' not in k
+
+
+@pytest.mark.parametrize('warm', [False, True])
+def test_e8a_knappes_restbudget_zeigt_aufbau_text(ke, tmp_path, monkeypatch, warm):
+    # RED: knapper Rest wird nicht an den Buchleser gegeben; warme Stat-Schleife
+    # prueft gar keine Frist. Echt: langfuse -> _lf_lesen -> Buch -> Kachel.
+    import pruef_runden as pr
+    from types import SimpleNamespace
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
+    ordner = tmp_path / 'buch'
+    ordner.mkdir()
+    papier = tmp_path / 'PLAN.md'
+    papier.write_text('# Plan', encoding='utf-8')
+    monkeypatch.setattr(pr, 'git_orte', lambda: (tmp_path, ordner))
+    for i in range(3):
+        b = pr.Buch('plan', [papier], papier, f'budget-{i}', '', ticket='ticket-42',
+                    stufe='leicht', uhr=lambda: '2026-11-19T00:00:00+00:00')
+        b.eintrag['plan_doc'] = 'PLAN.md'
+        b.beenden(0, [{'adapter_exit': 0, 'returncode': 0, 'verdict': 'GO', 'model': 'fixture'}])
+    if warm:
+        pr.runden_je_plan()
+    uhr = [0.0]
+    buch_uhr = [0.0]
+    monkeypatch.setattr(cq, '_lf_uhr', lambda: uhr[0])
+    def scores():
+        # Fixture-Rest 1,5 s: deutlich kleiner als die normale Buch-Lesezeit.
+        uhr[0] = cq.LF_BUDGET_S - 1.5
+        return []
+    monkeypatch.setattr(cq, '_lf_merge_scores', scores)
+    monkeypatch.setattr(pr, 'time', SimpleNamespace(monotonic=lambda: buch_uhr[0]))
+    echt = Path.stat
+    def stat(p, *a, **kw):
+        if p.parent == ordner and p.suffix == '.json':
+            buch_uhr[0] += 0.75  # Uhr statt Schlafen: auch warme Eintraege kosten Zeit.
+        return echt(p, *a, **kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'stat', stat)
+        k = ke.kacheln()['ke_runden']
+    assert k['fehler'].startswith('Buch wird eingelesen: ')
+    assert 'von 3' in k['fehler']
+    assert 'mittel' not in k and 'freigegeben' not in k
+    assert pr.runden_je_plan()['freigegeben'] == 1
 
 
 def test_ke_zeilenbudget_je_kachel(ke):
@@ -4002,3 +4059,197 @@ def test_halte_parse_kurzfelder_vorbelegt():
         assert 'kurz_text' in d[key][0] and 'kurz_aktuell' in d[key][0]
         assert d[key][0]['kurz_text'] is None and d[key][0]['kurz_aktuell'] is None
     ce.schema_pruefen('halte', dict(d, grundstellung={}))
+
+
+# ---------------------------------------------------------------------------
+# RV-6-W3 E1: Zeile „Mini-Job“ in der System-Kachel. Abfrage und Health sind
+# Attrappen; die erwartete Listener-Zahl m = 22 stammt aus der echten
+# config/rechner.json. Faengt Regel/Schwelle/Zaehlung/Verdrahtung, nicht den
+# echten Mini oder Rechte.
+# ---------------------------------------------------------------------------
+MINI_JOB_QUERY_TEXT = (
+    r'windows_mini_process_start_time_seconds_timestamp'
+    r'{job="windows_mini",process=~"Runner\\.(Worker|Listener)"}'
+)
+
+
+def _mini_reihe(prozess, alter_s, pid):
+    jetzt = datetime.fromisoformat(ZEIT).timestamp()
+    return {"metric": {"process": prozess, "process_id": str(pid)},
+            "value": [0, str(jetzt - alter_s)]}
+
+
+def _mini_worker(alter_s, pid):
+    return _mini_reihe("Runner.Worker", alter_s, pid)
+
+
+def _mini_listener(anzahl, alter_s=86400):
+    return [_mini_reihe("Runner.Listener", alter_s, 1000 + i) for i in range(anzahl)]
+
+
+def _mini_prom(monkeypatch, reihen):
+    gesehen = []
+
+    def prom(query, zeit):
+        gesehen.append((query, zeit))
+        assert query == MINI_JOB_QUERY_TEXT, query
+        assert zeit == ZEIT, zeit
+        return reihen
+
+    monkeypatch.setattr(cq, "prom_query", prom)
+    return gesehen
+
+
+@pytest.mark.parametrize("worker,listener_anzahl,listener_alter_s,lage,info", [
+    pytest.param([(121 * 60, 4242)], 22, 86400, "unten",
+                 "Verdacht: Worker läuft seit 121 min (PID 4242); 22 von 22 Listenern sichtbar",
+                 id="A"),
+    pytest.param([(85 * 60, 4242)], 22, 86400, "oben",
+                 "ok, 22 von 22; ältester Worker 85 min", id="B"),
+    pytest.param([(9 * 60, 4242)], 22, 86400, "oben",
+                 "ok, 22 von 22; ältester Worker 9 min", id="C"),
+    pytest.param([(121 * 60, 4343)], 22, 86400, "unten",
+                 "Verdacht: Worker läuft seit 121 min (PID 4343); 22 von 22 Listenern sichtbar",
+                 id="D"),
+    pytest.param([(121 * 60, 4444)], 22, 300, "unten",
+                 "Verdacht: Worker läuft seit 121 min (PID 4444); 22 von 22 Listenern sichtbar",
+                 id="E_listener_neu"),
+    pytest.param([(121 * 60, 4545)], 0, 86400, "unten",
+                 "Verdacht: Worker läuft seit 121 min (PID 4545); 0 von 22 Listenern sichtbar",
+                 id="alter_worker_0_listener"),
+    pytest.param([(121 * 60, 4646)], 21, 86400, "unten",
+                 "Verdacht: Worker läuft seit 121 min (PID 4646); 21 von 22 Listenern sichtbar",
+                 id="alter_worker_21_listener"),
+])
+def test_mini_job_verdacht_ab_100_min(monkeypatch, worker, listener_anzahl,
+                                      listener_alter_s, lage, info):
+    # Naechster vorhandener Test fuer die System-Kachel: test_system_und_leistung_fehlende_reihe_kein_nullwert
+    # (dort nur leere Mini-Reihe aus der Attrappe, kein Worker/Listener-Fall).
+    # Neu: Schwelle fuer Worker statt Listener, Verdacht vor Zaehlungspruefung.
+    reihen = ([_mini_worker(alter, pid) for alter, pid in worker]
+              + _mini_listener(listener_anzahl, listener_alter_s))
+    _mini_prom(monkeypatch, reihen)
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": lage, "info": info}
+
+
+def test_mini_job_genau_100_min_kein_verdacht(monkeypatch):
+    # Naechster: test_mini_job_verdacht_ab_100_min; dort nur 121/85/9 min, keine Grenze.
+    # Neu: >= statt > und falsches Runden (6001 s muss 100 min zeigen).
+    _mini_prom(monkeypatch, [_mini_worker(6000, 5151), *_mini_listener(22)])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "oben",
+                                       "info": "ok, 22 von 22; ältester Worker 100 min"}
+    _mini_prom(monkeypatch, [_mini_worker(6001, 5151), *_mini_listener(22)])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unten",
+                                       "info": "Verdacht: Worker läuft seit 100 min (PID 5151); 22 von 22 Listenern sichtbar"}
+
+
+def test_mini_job_mehrere_worker_aeltester_zaehlt(monkeypatch):
+    # Naechster: test_mini_job_verdacht_ab_100_min; dort je Lage nur ein Worker.
+    # Neu: erste oder letzte Reihe statt die aelteste.
+    _mini_prom(monkeypatch, [_mini_worker(10 * 60, 7001), _mini_worker(200 * 60, 7002),
+                             _mini_worker(130 * 60, 7003), *_mini_listener(22)])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unten",
+                                       "info": "Verdacht: Worker läuft seit 200 min (PID 7002); 22 von 22 Listenern sichtbar"}
+    _mini_prom(monkeypatch, [_mini_worker(10 * 60, 7001), _mini_worker(85 * 60, 7002),
+                             *_mini_listener(22)])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "oben",
+                                       "info": "ok, 22 von 22; ältester Worker 85 min"}
+
+
+def test_mini_job_ohne_eintrag_unbekannt_ohne_abruf(monkeypatch):
+    # RV-5a E2 notwendigkeit: muss. Naechster: test_mini_job_ohne_reihe_nicht_messbar;
+    # neu: fehlender Rechner-Eintrag, kein Netzaufruf und Lesefehler weiter laut.
+    import runner_namen
+    monkeypatch.setattr(runner_namen, 'lade_rechner', lambda: {'mein-rechner': {}})
+    monkeypatch.setattr(cq, 'prom_query', lambda *a: pytest.fail('Abruf ohne Mini-Eintrag'))
+    assert cq.mini_job_zeile(ZEIT) == {'name': 'Mini-Job', 'lage': 'unbekannt',
+                                    'info': 'kein Eintrag in config/rechner.json'}
+
+    def defekt():
+        raise ValueError('Rechner-Daten nicht lesbar')
+
+    monkeypatch.setattr(runner_namen, 'lade_rechner', defekt)
+    with pytest.raises(ValueError, match='Rechner-Daten nicht lesbar'):
+        cq.mini_job_zeile(ZEIT)
+
+
+def test_mini_job_ohne_reihe_nicht_messbar(monkeypatch):
+    # Naechster: test_system_und_leistung_fehlende_reihe_kein_nullwert; dort nur fehlende
+    # Messreihe fuer Einzelwerte, nicht die Mini-Job-Zeile.
+    # Neu: leere Antwort wird „ok“ oder „unvollstaendig, 0 von 22“.
+    _mini_prom(monkeypatch, [])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unbekannt",
+                                       "info": "nicht messbar"}
+    _mini_prom(monkeypatch, [_mini_worker(9 * 60, 6101)])
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unbekannt",
+                                       "info": "nicht messbar"}
+
+
+def test_mini_job_ok_nur_bei_passender_zahl(monkeypatch):
+    # Naechster: test_mini_job_ohne_reihe_nicht_messbar; dort keine Listener.
+    # Neu: ein sichtbarer Listener reicht fuer „ok“; Runner-Namen in config fehlen.
+    _mini_prom(monkeypatch, _mini_listener(22))
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "oben",
+                                       "info": "ok, 22 von 22; kein Worker"}
+    _mini_prom(monkeypatch, _mini_listener(21))
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unbekannt",
+                                       "info": "unvollständig, 21 von 22 sichtbar"}
+
+
+def test_mini_job_zu_viele_listener_liste_passt_nicht(monkeypatch):
+    # Naechster: test_mini_job_ok_nur_bei_passender_zahl; dort 21 und 22 Listener.
+    # Neu: n > m gilt faelschlich als „ok“.
+    _mini_prom(monkeypatch, _mini_listener(23))
+    assert cq.mini_job_zeile(ZEIT) == {"name": "Mini-Job", "lage": "unbekannt",
+                                       "info": "Runner-Liste passt nicht, 23 von 22 sichtbar"}
+
+
+def test_mini_job_prometheus_weg_kein_ok(monkeypatch, prometheus):
+    # Naechster: test_prometheus_tot_nur_eigene_quelle_letzte_gute_zahl; dort Quellprozess,
+    # nicht die Mini-Job-Zeile allein.
+    # Neu: ein Fang macht aus dem Ausfall „nicht messbar“ oder laesst die Quelle gruen.
+    original = cq.http_get
+
+    def weg(url, **kwargs):
+        raise URLError("Attrappe: Prometheus weg")
+
+    monkeypatch.setattr(cq, "http_get", weg)
+    with pytest.raises(URLError):
+        cq.mini_job_zeile(ZEIT)
+
+    def nur_mini_weg(url, **kwargs):
+        if "/api/v1/query?" in url:
+            p = parse_qs(urlparse(url).query)
+            if p.get("query") == [MINI_JOB_QUERY_TEXT]:
+                raise URLError("Attrappe: Mini-Abfrage weg")
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(cq, "http_get", nur_mini_weg)
+    with pytest.raises(URLError):
+        cq.system(zeit=ZEIT)
+
+
+def test_system_zeigt_mini_job_vor_health(monkeypatch, prometheus):
+    # Naechster: test_system_und_leistung_fehlende_reihe_kein_nullwert; dort nur leere
+    # Mini-Reihe und keine Reihenfolge-/Abfrage-Pruefung.
+    # Neu: Funktion nicht verdrahtet, falsche Stelle in dienste() oder falsche Abfrage.
+    original = cq.http_get
+    reihen = _mini_listener(22)
+
+    def mit_mini(url, **kwargs):
+        if "/api/v1/query?" in url:
+            p = parse_qs(urlparse(url).query)
+            if p.get("query") == [MINI_JOB_QUERY_TEXT]:
+                assert p.get("time") == [ZEIT], p
+                return 200, json.dumps({"status": "success", "data": {
+                    "resultType": "vector", "result": reihen}}).encode()
+        return original(url, **kwargs)
+
+    monkeypatch.setattr(cq, "http_get", mit_mini)
+    s = cq.system(zeit=ZEIT)
+    ce.schema_pruefen("system", s)
+    assert [d["name"] for d in s["dienste"]] == ["Mini-Job", "Prometheus", "Grafana", "Langfuse"]
+    assert s["dienste"][0] == {"name": "Mini-Job", "lage": "oben",
+                               "info": "ok, 22 von 22; kein Worker"}
+    l = cq.leistung(zeit=ZEIT)
+    assert all(z["dienst"] != "Mini-Job" for z in l["ziele"])

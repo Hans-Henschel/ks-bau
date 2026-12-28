@@ -698,6 +698,55 @@ def dienste():
     return ergebnis
 
 
+# RV-6-W3 E1: Zeile „Mini-Job“ in `system()`. Rohreihen der Mini-Prozesse,
+# ohne Regel am Mini; der Abfrage-String geht genau so an Prometheus.
+MINI_JOB_QUERY = r'windows_mini_process_start_time_seconds_timestamp{job="windows_mini",process=~"Runner\\.(Worker|Listener)"}'
+# Wert: 100 min · Quelle: Wellen-Plan RV-6-W3 (90 min Zeitgrenze der Teil-Läufe
+# plus Nachlauf; der Abstand ist ⚠ BAUCH) · Folge: Worker älter als 100 min = Verdacht.
+MINI_JOB_VERDACHT_S = 100 * 60
+
+
+def mini_job_zeile(zeit: str) -> dict:
+    """{"name": "Mini-Job", "lage": "oben"|"unten"|"unbekannt", "info": str}"""
+    from runner_namen import lade_rechner
+    eintrag = lade_rechner().get("hans-mini")
+    if eintrag is None:
+        return {"name": "Mini-Job", "lage": "unbekannt", "info": "kein Eintrag in config/rechner.json"}
+    reihen = prom_query(MINI_JOB_QUERY, zeit)
+    jetzt = datetime.fromisoformat(zeit.replace("Z", "+00:00")).timestamp()
+    listeners = 0
+    aeltester = None
+    for reihe in reihen:
+        prozess = reihe["metric"]["process"]
+        if prozess == "Runner.Listener":
+            listeners += 1
+        elif prozess == "Runner.Worker":
+            alter = jetzt - float(reihe["value"][1])
+            if aeltester is None or alter > aeltester[0]:
+                aeltester = (alter, reihe["metric"]["process_id"])
+    erwartet = sum(len(eintrag[feld]) for feld in (
+        "runner_test", "runner_vortest", "runner_gate", "runner_org"))
+    if aeltester is not None and aeltester[0] > MINI_JOB_VERDACHT_S:
+        alter, pid = aeltester
+        return {"name": "Mini-Job", "lage": "unten",
+                "info": f"Verdacht: Worker läuft seit {int(alter // 60)} min (PID {pid}); "
+                        f"{listeners} von {erwartet} Listenern sichtbar"}
+    if not reihen or listeners == 0:
+        return {"name": "Mini-Job", "lage": "unbekannt", "info": "nicht messbar"}
+    if listeners < erwartet:
+        return {"name": "Mini-Job", "lage": "unbekannt",
+                "info": f"unvollständig, {listeners} von {erwartet} sichtbar"}
+    if listeners > erwartet:
+        return {"name": "Mini-Job", "lage": "unbekannt",
+                "info": f"Runner-Liste passt nicht, {listeners} von {erwartet} sichtbar"}
+    if aeltester is not None:
+        return {"name": "Mini-Job", "lage": "oben",
+                "info": f"ok, {listeners} von {erwartet}; "
+                        f"ältester Worker {int(aeltester[0] // 60)} min"}
+    return {"name": "Mini-Job", "lage": "oben",
+            "info": f"ok, {listeners} von {erwartet}; kein Worker"}
+
+
 def system(*, zeit=None):
     if zeit is None:
         zeit = datetime.now(timezone.utc).isoformat()
@@ -708,7 +757,7 @@ def system(*, zeit=None):
         # Keine neue Top-N-Kappe: alle gelieferten Gruppen, nach Last sortiert.
         daten[feld] = sorted([{"gruppe": r["metric"]["gruppe"], einheit: float(r["value"][1]) / teiler}
                               for r in prom_query(query, zeit)], key=lambda r: r[einheit], reverse=True)
-    daten["dienste"] = dienste()
+    daten["dienste"] = [mini_job_zeile(zeit), *dienste()]
     # Größen aus dem Entwurf; kein künstliches Top-N und keine Laufwerksauswahl.
     daten["laufwerke"] = [{"laufwerk": r["metric"]["volume"], "frei_gb": float(r["value"][1]) / 1024**3}
                           for r in prom_query("windows_logical_disk_free_bytes", zeit)]
@@ -1721,6 +1770,9 @@ LF_BUDGET_S = 90
 LF_QUALITAET_TAGE = 30
 # W10 H2: 5,26 s warm gemessen; 30 s Frist BAUCH, Kaltlesen ungemessen.
 LF_BUCH_FRIST_S = 30
+# W13 E8a Runde 3: BAUCH-Reserve 1 s fuer Sichern/Thread-Rueckgabe.
+# Konsequenz: bei knappem Restbudget Aufbau-Text statt aeusserem Fristfehler.
+LF_BUCH_RESERVE_S = 1
 from time import monotonic as _lf_uhr
 
 
@@ -1868,17 +1920,25 @@ def _lf_tagesreihe(tage, heute):
     return segmente
 
 
-def _lf_lesen(leser, ende, frist):
+def _lf_lesen(leser, ende, frist, *, buch=False):
     """Systemgrenze Score-Netz/Buch: Frist und Gesamtbudget gelten gemeinsam."""
     import threading
     rest = ende - _lf_uhr()
     if rest <= 0:
         return {'fehler': 'nicht abgerufen (Budget 90 s)'}
     result = []
+    warte_ende = min(ende, _lf_uhr() + frist)
     def lesen():
         import spuren_backend as sb
+        from pruef_runden import BuchWirdEingelesen
         try:
-            result.append({'daten': leser()})
+            if buch:
+                daten = leser(lesezeit_s=max(0, warte_ende - _lf_uhr() - LF_BUCH_RESERVE_S))
+            else:
+                daten = leser()
+            result.append({'daten': daten})
+        except BuchWirdEingelesen as exc:
+            result.append({'fehler': str(exc)})
         except (OSError, ValueError, KeyError, TypeError, sb.SpurenBackendFehler):
             result.append({'fehler': 'nicht abgerufen (Score-/Buchquelle ungültig oder ausgefallen)'})
     worker = threading.Thread(target=lesen, daemon=True)
@@ -2225,7 +2285,8 @@ def langfuse(*, jetzt=None):
     from pruef_runden import runden_je_plan
     daten['zahlen']['merge_scores'] = _lf_lesen(_lf_merge_scores, ende, LF_FRIST_S)
     # Zahlenblock-Vertrag cockpit_erzeuger.schema_pruefen: immer Liste von Objekten.
-    daten['zahlen']['pruef_runden'] = _lf_lesen(lambda: [runden_je_plan()], ende, LF_BUCH_FRIST_S)
+    daten['zahlen']['pruef_runden'] = _lf_lesen(
+        lambda **kw: [runden_je_plan(**kw)], ende, LF_BUCH_FRIST_S, buch=True)
     daten['kacheln'] = _lf_kacheln(daten['zahlen'], jetzt)
     daten.update(angeschlossen=True, hinweis="Keine Beobachtungen im Frischefenster (24 h); Datenstand unbekannt")
     if not antwort["data"]:
@@ -2401,7 +2462,12 @@ def limits():
     return lesen()
 
 
-LESER = {"limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
+def realkosten():
+    from cockpit_realkosten_quelle import lesen
+    return lesen()
+
+
+LESER = {"realkosten": realkosten, "limits": limits, "tafel": tafel_lesen, "wartende": wartende, "halte": halte, "handgriffe": halte,
          "wiedervorlagen": wiedervorlagen, "routinen": routinen,
          "tests_quarantaene": tests_quarantaene, "tests_ci": tests_ci,
          "system": system, "leistung": leistung, "graph": graph, "tickets": tickets,
