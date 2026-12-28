@@ -2682,11 +2682,10 @@ class _LaufFakten:
         self.zeilennr = self.ende_zeile = self.zusatz_zeile = self.zusaetze = 0
         self.sitzung = None
         self.zusatz_sitzungen = set()
-        self.kandidat = self.defekt = self.gestartet = False
+        self.kandidat = self.gestartet = False
         self.teiltext = []
         self.typ = None
         self.subtyp = None
-        self.unbekannt_fehler = False
         self.zeilen_sitzung = None
         self.fall_art = "json_unlesbar"
         self.zusatz_beleg = None
@@ -2694,7 +2693,6 @@ class _LaufFakten:
 
     def beginn(self, ident, name, eingabe):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
-            self.defekt = True
             return
         if ident in self.aufrufe:
             return
@@ -2710,10 +2708,7 @@ class _LaufFakten:
 
     def quittung(self, ident, status):
         if not isinstance(ident, str) or ident not in self.aufrufe:
-            # Runde 3: a discarded native tool line may have held the begin.
-            # Never invent a call/path from a receipt, or forgive earlier damage.
-            if not self.werkzeug_fakten_luecke:
-                self.defekt = True
+            # Runde 4: a receipt alone proves neither a call nor its paths.
             return
         aufruf = self.aufrufe[ident]
         aufruf["status"] = status
@@ -2725,7 +2720,6 @@ class _LaufFakten:
 
     def ende(self, grund, abschluss):
         if grund is not None and (not isinstance(grund, str) or not grund):
-            self.defekt = True
             return
         if grund not in (None, "tool_use", "tool-calls", "toolUse"):
             self.grund = grund
@@ -2775,10 +2769,15 @@ class _LaufFakten:
                         self.kandidat = False
                     else:
                         self.zusatz_sitzungen.add(sid)
-        if not self.kandidat:
-            self.unbekannt_fehler = True
 
-    def fehlergrund(self, returncode, text, ueberlang_sauber=False):
+    def fehlergrund(self, returncode, text):
+        # Runde 4: established unknown-event failures precede new end checks.
+        offen = any(a["status"] == "offen" for a in self.aufrufe.values())
+        if self.zusaetze and (
+                returncode != 0 or not text.strip() or offen or not self.abschluss
+                or self.ende_zeile <= self.zusatz_zeile
+                or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
+            return self.programm + "_unbekanntes_ereignis"
         if self.programm != "pi":
             if self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn"):
                 return "antwort_abgeschnitten"
@@ -2789,27 +2788,9 @@ class _LaufFakten:
                 return self.programm + "_endegrund_unbekannt"
         elif self.grund is not None and self.grund not in PI_STOP_GRUENDE:
             return "pi_endegrund_unbekannt"
-        # Vertrag Runde 3: Ende-Grund > unlesbarer Strom > fehlender
-        # Abschluss > offenes Werkzeug > unbekanntes Ereignis.
-        if self.defekt:
-            return self.programm + "_strom_beschaedigt"
-        offen = any(a["status"] == "offen" for a in self.aufrufe.values())
-        if (returncode == 0 and not text.strip() and not offen
-                and not self.unbekannt_fehler and not self.zusaetze):
-            return None  # step_start/system-init alone is still an idle run.
-        if not self.abschluss and returncode == 0:
+        # Empty runs retain empty; open tools alone are facts, not damage.
+        if not self.abschluss and returncode == 0 and text.strip():
             return self.programm + "_strom_unvollstaendig"
-        if offen:
-            # An existing overlong-line exemption cannot supply a receipt.
-            # E3 extras still require every tool to be closed.
-            if not ueberlang_sauber or self.zusaetze:
-                return self.programm + "_werkzeug_offen"
-        if self.unbekannt_fehler:
-            return self.programm + "_unbekanntes_ereignis"
-        if self.zusaetze and (returncode != 0 or not text.strip()
-                or self.ende_zeile <= self.zusatz_zeile
-                or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
-            return self.programm + "_unbekanntes_ereignis"
         return None
 
     def meta(self):
@@ -2831,7 +2812,6 @@ def _opencode_fakten(obj, fakten):
     if typ == "tool_use":
         state = part.get("state")
         if not isinstance(state, dict):
-            fakten.defekt = True
             return
         ident = part.get("id") or part.get("callID")  # native older OpenCode shape
         if not ident:
@@ -4570,11 +4550,6 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                 if puls is not None:
                     puls.notiere_ereignis(ereignis)
                 return  # provisional: final completion gate decides E3
-            if (unauswertbar_art not in (None, "rest_am_stromende")
-                    or fakten.fall_art != "type_unbekannt"):
-                fakten.defekt = True
-            else:
-                fakten.unbekannt_fehler = True
         if fakten is not None and ereignis.kind != adapter_puls.KIND_UNKNOWN:
             sid = fakten.zeilen_sitzung
             if fakten.sitzung is None and isinstance(sid, str) and sid:
@@ -6221,17 +6196,13 @@ def cmd_run(args):
         and getattr(puls, "result_sauber_nach_ueberlang", False)
         and getattr(puls, "ueberlang_antwort_vollstaendig", True)
         and returncode == 0)
-    if fakten is not None and fakten.gestartet:
-        fakten_fehler = fakten.fehlergrund(returncode, stdout, ueberlang_geduldet_sauber)
-        if unauswertbar and fakten_fehler is None:
-            fakten_fehler = args.cli + "_strom_beschaedigt"
-        if aufruf_fehler:
-            fakten_fehler = args.cli + "_strom_io_fehler"
     if ueberlang_geduldet and not ueberlang_geduldet_sauber:
         unauswertbar = True
-        if fakten is not None and fakten.gestartet and fakten_fehler is None:
-            fakten_fehler = args.cli + ("_strom_unvollstaendig"
-                                       if not fakten.abschluss else "_strom_beschaedigt")
+    if fakten is not None and fakten.gestartet:
+        if aufruf_fehler:
+            fakten_fehler = args.cli + "_strom_io_fehler"
+        elif not unauswertbar:
+            fakten_fehler = fakten.fehlergrund(returncode, stdout)
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
     if ueberlang_geduldet_sauber:

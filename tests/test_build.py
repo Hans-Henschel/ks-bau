@@ -1067,8 +1067,7 @@ def test_s_aufrufer_liest_arbeitet_waehrend_des_laufs():
     # Fail-closed am Stromende (der Punkte-Heartbeat ist ein unknown-Ereignis),
     # NICHT ein Riegel waehrend des Laufs -> adapter_exit 1, benannter Grund.
     assert res["adapter_exit"] == 1, res
-    # W-MW-9 contract / kontra: broken streams cannot use the tolerated unknown reason.
-    assert res["abbruch_grund"] == "opencode_strom_beschaedigt", res
+    assert res["abbruch_grund"] == "opencode_unbekanntes_ereignis", res
     assert res["run_status"] == "run_error", res
     # §6.3 unveraendert: der AUFRUFER hat den Zustand WAEHREND des Laufs gelesen.
     assert "arbeitet" in gesehen, gesehen

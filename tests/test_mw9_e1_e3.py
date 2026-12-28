@@ -272,12 +272,10 @@ def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
     assert code == 1, err
     assert env["meta"]["run_status"] == "run_error", env
     assert env["meta"]["abbruch_grund"], "Beschaedigung braucht benannten Grund"
-    # Runde 2: valid unknown objects retain the established reason. Only
-    # unreadable lines, missing completion or open tools need new reasons.
-    if defekt in ("json", "kein_abschluss", "offenes_werkzeug"):
-        assert not env["meta"]["abbruch_grund"].endswith("_unbekanntes_ereignis")
-    else:
-        assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
+    # Runde 4 keeps Pi's existing toolUse-incomplete verdict ahead of E3.
+    erwartet = ("pi_unvollstaendig" if cli == "pi" and defekt == "kein_abschluss"
+                else cli + "_unbekanntes_ereignis")
+    assert env["meta"]["abbruch_grund"] == erwartet
     # The bounded diagnostic prefix is unchanged; only the new fields must
     # exclude payloads (contract Nachtrag Runde 2).
     assert "tool_payload_never_export_2657" not in json.dumps(
@@ -301,8 +299,8 @@ def test_ohne_beleg_keine_aenderung(lauf, cli, art):
     code, env, err = lauf(cli, rows)
     assert env["meta"].get("geaenderte_dateien") == [], "Absicht/Lesen/Shell ist keine Aenderung"
     assert env["meta"].get("werkzeug_aufrufe") == calls
-    if art == "offen":
-        assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["meta"]["abbruch_grund"] is None
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -510,11 +508,13 @@ def test_unbekanntes_objekt_behaelt_heutigen_grund(lauf, cli, position):
     assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
     assert env["raw_output"].strip() == antwort
     assert kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
-    # The unknown-object exception cannot hide independent tool damage.
+    # Runde 4: open calls are reported facts; an unsafe extra stays unknown.
     _tool_change(rows, cli, "offen")
     code, env, err = lauf(cli, rows, newline=position != "rest_am_ende")
-    assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_werkzeug_offen", err
-    assert not kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
+    assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis", err
+    assert env["meta"]["werkzeug_aufrufe"][-1]["status"] == "offen"
+    assert env["meta"]["geaenderte_dateien"] == []
+    assert kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -685,7 +685,8 @@ def test_fehlender_abschluss_vor_offenem_werkzeug(lauf, cli):
     rows = ([r for r in rows if r["type"] != "agent_settled"] if cli == "pi"
             else _without_end(rows, cli))
     code, env, err = lauf(cli, rows)
-    assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_strom_unvollstaendig", err
+    erwartet = cli + ("_unbekanntes_ereignis" if cli == "pi" else "_strom_unvollstaendig")
+    assert code == 1 and env["meta"]["abbruch_grund"] == erwartet, err
 
 def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
     source = FIX.parent / "cli_struct_20260901_agy_stream_stdout.jsonl"

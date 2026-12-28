@@ -1,5 +1,23 @@
 # W-MW-9 E1/E3: Herkunft und RED-Bericht (#2657)
 
+## Aktuell: Nachtrag Runde 4
+
+Die folgenden Runde-1/2-Berichte sind historische Belege, keine aktuelle
+Fehlergrund-Spezifikation. Vorrang hat `_runtime/2657/briefe/vertrag_e1e3.md`,
+Nachtrag Runde 4. Aktueller Baubericht samt Testinventar, Baseline-Gegenproben
+und Messungen: `_runtime/2657/r4_BAUBERICHT.md`.
+
+Bereits erkannte Stromfehler behalten `*_unbekanntes_ereignis`, einschliesslich
+Pi ohne `agent_settled` (Treue-Sonderfall unveraendert). Offene Werkzeuge und
+Quittungen ohne Beginn sind allein kein Fehler; ohne Quittung kein Schreibbeleg.
+Ein offenes Werkzeug verhindert weiterhin die Duldung eines Zusatzes; der
+Adapter meldet dann den bisherigen Unknown-Grund. Kontra bleibt unveraendert.
+`tests/test_cli_adapter_pi.py` und `tests/test_build.py` sind wortgleich zu
+`3d7abff`; in den anderen vorhandenen Tests bleiben nur native Stromabschluesse
+und das freigegebene E3-Beispiel `test_claude_erfundener_typ...` angepasst.
+Abgenommene Beispiel-Pruefungen bleiben unangetastet; nur FV3 bekommt einen
+OpenCode-Abschluss. Der Strom wird weiterhin einmal decodiert, keine neue Frist.
+
 Rolle ks-maschine, Reminder, gilt-immer und Lage bei-skript-und-pruefer-bau
 samt Testbau H1-H8/V1-V8 gelesen. CWD per git bestaetigt:
 C:/ks/Bau_System.worktrees/2657; Basis bb21cf0. Modell: gpt-6.1-sol (PI_MODEL).
