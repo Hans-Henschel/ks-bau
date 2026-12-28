@@ -375,7 +375,7 @@ def test_richtung_1_meldet_kennung(welt, capsys, fall):
     elif fall in {'job_ueberspringbar', 'job_nicht_jede_regel'}:
         p = root / '.mergify.yml'
         alt = p.read_text(encoding='utf-8')
-        # In ks-bau steht der Job auch in queue_conditions; merge_conditions mutieren.
+        # In ks-bau steht der Job in merge_conditions; diesen Eintrag mutieren.
         neu = ('      - check-skipped = ks-gate' if fall == 'job_ueberspringbar'
                else '      - label = keine-pflicht').join(
                    alt.rsplit('      - check-success = ks-gate', 1))

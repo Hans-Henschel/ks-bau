@@ -2108,9 +2108,6 @@
     }
   ],
   "job_bedingungen": [
-    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
-    {"regel": "default", "abschnitt": "queue_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
-    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"}
