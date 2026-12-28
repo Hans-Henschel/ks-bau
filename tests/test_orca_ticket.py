@@ -135,6 +135,12 @@ class Fern5329:
                 rc = 0
 
                 def git(argv, **kw):
+                    # #5586: veralteter Klon versucht vor dem Import den eigenen Nachzug-Prozess.
+                    if argv[0] == sys.executable:
+                        assert argv == [sys.executable, "-X", "utf8", "scripts/worker_automationen.py",
+                                        "nachziehen-kind", "--wurzel", "D:/test-klon"]
+                        self.target_git.append(["nachziehen-kind"])
+                        return SimpleNamespace(returncode=1, stdout="Nachzug abgelehnt")
                     assert argv[0] == "git", argv
                     # Root discovery is read-only and outside the virtual target Git world.
                     if argv[1] == "-C" and ot.norm(argv[2]) == ot.norm(ot.ROOT) and argv[3] == "rev-parse":
@@ -149,6 +155,9 @@ class Fern5329:
                     if argv[1:3] == ["merge-base", "--is-ancestor"]:
                         if self.ancestor:
                             raise subprocess.CalledProcessError(self.ancestor, argv)
+                        return SimpleNamespace(stdout="", returncode=0)
+                    # #5586: Fetch ist ein neuer, expliziter Schritt vor dem Nachzug.
+                    if argv[1:] == ["fetch", "origin", "main"]:
                         return SimpleNamespace(stdout="", returncode=0)
                     if argv[1:3] == ["worktree", "list"]:
                         return SimpleNamespace(stdout="", returncode=0)
@@ -188,7 +197,10 @@ def test_5329_t4_alter_klon_vor_jeder_wirkung(tmp_path, monkeypatch, ancestor):
     assert [c[:3] for c in target.calls] == [
         ("orca", "worktree", "list"), ("orca", "agent", "list"), ("orca", "worktree", "list")]
     # Caller preflight plus post-error fern_teilzustand; no target core reads/effects.
-    assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
+    # #5586 N7: --pruefen liest nur; kein Fetch/Nachzug, exakte gesamte Git-Folge.
+    assert fern.target_git == [["merge-base", "--is-ancestor", "a" * 40, "HEAD"],
+                               ["branch", "--list", "ticket/2118-*", "--format=%(refname:short)"],
+                               ["worktree", "list", "--porcelain"]]
 
 
 # V7 E7/T23: keine transitive Quelltext-Namensliste mehr; Einstieg fehlt vor jeder Wirkung.
@@ -1136,7 +1148,8 @@ def test_b15_tafel_stellungen(welt, capsys, st, wort, loescht):
         kommentar = next(c for c in welt.effects if c[:3] == ("gh", "issue", "comment"))[-1]
         assert "Ticket zu, Ordner noch da" in kommentar
         assert "semi: Loeschen braucht --hans-wort; Hans muss abhaken" in kommentar
-        assert kommentar in output.err
+        # #5586: stderr bleibt Urtext; nur der Versand traegt die exakte Endmarke.
+        assert kommentar == output.err.removesuffix("\n") + "\n\n<!-- ks-sitzung ende-2118 -->"
         assert "Ticket zu · Ordner noch da" in output.out
 
 
