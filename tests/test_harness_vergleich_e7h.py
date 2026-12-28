@@ -9,6 +9,7 @@ Betriebsabhaengigkeiten: leer. Verify RED erwartet nur NO-GO in der Probe,
 Alt-Pfade im Prompt, bestaetigten voll bepreisten Cache und verlorene Exporte.
 """
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -164,7 +165,7 @@ def test_lauf_vermerkt_ausgelassene_regel_sperrnamen(tmp_path, monkeypatch):
         assert kwargs['input'] == oid + b'\n'  # Sperr-Blob wird nie angefordert.
         return SimpleNamespace(returncode=0, stdout=oid + b' blob 3\ngut\n')
 
-    monkeypatch.setattr(hv.subprocess, 'run', git)
+    monkeypatch.setattr(hv, 'subprocess', SimpleNamespace(**{**vars(subprocess), 'run': git}))
     monkeypatch.setattr(hv, '_eingefrorene_regeln', _ECHTE_EINGEFRORENE_REGELN)
     result = fahren(root, tmp_path / 'journal', antwort, faelle_je_rolle={'plan': 1})
     assert len(result['slots']) == 2
@@ -740,7 +741,9 @@ def _dienst(monkeypatch, *, pid=123, config=None, erreichbar=True):
             return SimpleNamespace(returncode=0, stdout=str(pid))
         assert f'ProcessId={pid}' in command
         return SimpleNamespace(returncode=0, stdout=f'otelcol-contrib.exe --config "{config}"')
-    monkeypatch.setattr(oc.subprocess, 'run', cli)
+    # Nur der Sammeldienst sieht die Attrappe: Importe und andere Module rufen
+    # im selben Prozess echtes git auf (sonst je nach Testreihenfolge rot).
+    monkeypatch.setattr(oc, 'subprocess', SimpleNamespace(**{**vars(subprocess), 'run': cli}))
 
 
 @pytest.mark.parametrize('art', ['passt', 'fremd', 'stumm', 'unbekannt', 'endpoint',
