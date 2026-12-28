@@ -24,6 +24,9 @@ def bau(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "_rohausgabe_pfad",
                         lambda stempel=None: tmp_path / "raw_output.txt")
 
+    # Beim ersten Laden ruft wurzeln Git auf; das gehoert nicht zum geprueften Ablauf.
+    importlib.import_module("scripts.wurzeln")
+
     def forbidden(*args, **kwargs):
         pytest.fail("Unexpected external process/network/adapter call")
 
