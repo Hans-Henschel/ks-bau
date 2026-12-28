@@ -453,6 +453,8 @@ def test_t7_137_unbekannt_haelt_weiter_an(tmp_path, monkeypatch, capsys):
 
 
 class Fake:
+    bau_repo = ot.Naht.bau_repo
+
     def __init__(self, tmp_path, monkeypatch):
         # V7 (B′7.3 (c), Ticket #5032): Die Vorgabe des Schalters ist jetzt `ks-bau`. Diese Fakes bilden den Alt-Weg ab
         # (Aufruf-Protokoll des alten Stands); darum setzen sie `alt` ausdruecklich. Tests des ks-bau-Wegs setzen den
@@ -639,7 +641,8 @@ class Fake:
                 + " datum=2026-12-04 art=code", "createdAt": "2026-12-04T00:00:00Z"}]})
         if args[:2] == ("issue", "view"):
             # V7 (Audit 8b8145886679 cr-1): `_ks_bau_marke_gesetzt` liest `--json labels`; Alt-Fake hat keine Marken.
-            return json.dumps({"state": self.state, "labels": []})
+            return json.dumps({"state": self.state, "labels": [], "number": int(args[2]),
+                               "parent": None, "subIssues": {"nodes": [], "totalCount": 0}})
         if self.gh_fehler:
             raise ot.Abbruch("gh kaputt")
         self.effects.append(("gh", *args))
@@ -14308,3 +14311,224 @@ def test_5442_fern_bestand_liefert_nur_steuertext(fern_neustart_5329, monkeypatc
     assert nachzug.planer_lesen(text) == ("5137" if steuerteil else None, None)
     assert datei.read_bytes() == vorher
     assert not gestartet
+
+
+# SYS-VERZWEIGUNG-01 V-3b. RED erwartet: Schliessen gelingt, stdout-Hinweis fehlt.
+# Beruehrt: main, lesende Funktion, GitHub-Fake, SCRIPTS/11c_8-Doku.
+# Abhaengigkeiten: bestehende Ende-Wege; Fern-Ziel/lage/Hook-Verdrahtung: leer.
+@pytest.fixture
+def abschluss_5445(welt, monkeypatch):
+    def aufbauen(w=None, zustand=None):
+        w = welt if w is None else w
+        repo = w.bau_repo()
+        def verweis(nr, state="OPEN"):
+            return {"id": f"I_{nr}", "number": nr, "state": state, "title": "Test",
+                    "url": f"https://github.com/{repo}/issues/{nr}"}
+        def ticket(nr, parent, kinder=(), state="OPEN", planer=False):
+            return {"number": nr, "state": state,
+                    "parent": None if parent is None else verweis(parent),
+                    "labels": [{"name": "rolle:planer"}] if planer else [],
+                    "subIssues": {"nodes": [verweis(k) for k in kinder], "totalCount": len(kinder)}}
+        daten = {100: ticket(100, None, [200], planer=True),
+                 200: ticket(200, 100, [2118]), 2118: ticket(2118, 200)}
+        gelesen, fehler = [], {}
+        original = w.gh
+        def gh(*args):
+            if args[:2] == ("issue", "view") and args[-1] == "number,state,parent,labels,subIssues":
+                nr = int(args[2])
+                gelesen.append(nr)
+                if nr in fehler:
+                    raise ot.Abbruch(fehler[nr])
+                antwort = dict(daten[nr])
+                if nr == 2118:
+                    antwort["state"] = w.state if zustand is None else zustand()
+                return json.dumps(antwort)
+            return original(*args)
+        monkeypatch.setattr(w, "gh", gh)
+        return SimpleNamespace(w=w, daten=daten, gelesen=gelesen, fehler=fehler,
+                               ticket=ticket, verweis=verweis)
+    return aufbauen
+
+
+@pytest.mark.parametrize("fall", ["mit-ordner", "ohne-ordner", "verworfen", "vorher-zu"])
+def test_5445_1_letztes_kind_gibt_hinweis(abschluss_5445, capsys, monkeypatch, fall):
+    # Naechster: test_3202_ende_rechner_raeumt_nur_am_razer_und_schliesst;
+    # nur hier: exakter Initiative-Hinweis, stdout, genau einmal, auch Alt-CLOSED.
+    a = abschluss_5445()
+    if fall == "ohne-ordner":
+        a.w.ziele, a.w.entry = [], False
+    if fall == "vorher-zu":
+        a.w.state = "CLOSED"
+    args = ["--hans-wort", "schliessen"]
+    if fall == "verworfen":
+        args.append("--verworfen")
+        a.w.ancestor = 1
+        git = a.w.git
+        def gesicherter_zweig(*argv, **kw):
+            # Git-Systemgrenze: ungelandeter Zweig ist bereits remote gesichert.
+            if argv[0] == "rev-parse" and argv[1] in (a.w.zweig, "FETCH_HEAD"):
+                return SimpleNamespace(stdout="b" * 40, returncode=0)
+            if argv[:2] == ("ls-remote", "origin"):
+                return SimpleNamespace(stdout="b" * 40 + "\trefs/heads/" + a.w.zweig, returncode=0)
+            if argv[:2] == ("merge-base", "--is-ancestor") and argv[-1] == "b" * 40:
+                return SimpleNamespace(stdout="", returncode=0)
+            if argv[:2] == ("rev-list", "--count"):
+                return SimpleNamespace(stdout="1", returncode=0)
+            return git(*argv, **kw)
+        monkeypatch.setattr(a.w, "git", gesicherter_zweig)
+        gh, kommentare = a.w.gh, []
+        def verwerfen_github(*argv):
+            # GitHub-Systemgrenze speichert/liest den echten Sicherungsvermerk.
+            if argv[:2] == ("issue", "comment"):
+                kommentare.append({"body": argv[argv.index("--body") + 1]})
+            if argv[:2] == ("issue", "view") and argv[-1] == "comments":
+                return json.dumps({"comments": kommentare})
+            if argv[:2] == ("issue", "view") and argv[-1] == "state,stateReason":
+                return json.dumps({"state": a.w.state, "stateReason": "NOT_PLANNED"})
+            return gh(*argv)
+        monkeypatch.setattr(a.w, "gh", verwerfen_github)
+        orca = a.w.orca
+        def gesichert_raeumen(*argv):
+            if argv == ("worktree", "rm", "--worktree", "id:repo-id::" + str(a.w.target)):
+                a.w.effects.append(("orca", *argv))
+                a.w.target.rmdir()  # nur eigener leerer tmp_path-Ordner
+                a.w.entry = False
+                return {}
+            return orca(*argv)
+        monkeypatch.setattr(a.w, "orca", gesichert_raeumen)
+    assert run(a.w, *args) == 0
+    aus = capsys.readouterr()
+    assert aus.out.splitlines().count("Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten.") == 1
+    assert "Alles unter" not in aus.err and "Abschluss-Hinweis nicht möglich" not in aus.err
+    assert a.w.state == "CLOSED" and a.gelesen == [2118, 200, 100]
+    assert not any(e[:3] == ("gh", "issue", "close") and e[3] != "2118" for e in a.w.effects)
+
+
+def test_5445_2_enkel_zuletzt(abschluss_5445, capsys):
+    # Naechster: test_5442_geschlossener_vorfahre_wird_uebersprungen;
+    # nur hier: Abschluss-Hinweis ueber geschlossenen Zwischenknoten, nicht Planer-Zuordnung.
+    a = abschluss_5445()
+    a.daten[2118]["parent"] = a.verweis(300, "CLOSED")
+    a.daten[300] = a.ticket(300, 200, [2118], state="CLOSED")
+    a.daten[200] = a.ticket(200, 100, [300])
+    assert run(a.w, "--hans-wort", "schliessen") == 0
+    aus = capsys.readouterr()
+    assert aus.out.splitlines().count("Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten.") == 1
+    assert "Alles unter #300" not in aus.out and "Abschluss-Hinweis" not in aus.err
+    assert a.gelesen == [2118, 300, 200, 100]
+
+
+@pytest.mark.parametrize("fall", ["geschwister", "offener-enkel", "planer-kind", "innere-initiative",
+                                 "ohne-planer", "ohne-eltern", "initiative-zu", "wieder-offen"])
+def test_5445_3_kein_hinweis(abschluss_5445, capsys, fall):
+    # Naechster: test_sammel_frisch_wieder_offen_bleibt_stehen;
+    # nur hier: Wiedereroeffnung/offene Nachfahren sperren die neue Einzel-Ausgabe.
+    a = abschluss_5445(zustand=(lambda: "OPEN") if fall == "wieder-offen" else None)
+    if fall in ("geschwister", "offener-enkel", "innere-initiative"):
+        a.daten[200] = a.ticket(200, 100, [2118, 300])
+        a.daten[300] = a.ticket(300, 200, [400] if fall != "geschwister" else [],
+                                 state="CLOSED" if fall == "offener-enkel" else "OPEN")
+        a.daten[400] = a.ticket(400, 300)
+    if fall == "innere-initiative":
+        a.daten[200] = a.ticket(200, 100, [300])
+        a.daten[300] = a.ticket(300, 200, [2118])
+        a.daten[2118]["parent"] = a.verweis(300)
+    if fall == "planer-kind":
+        a.daten[2118]["parent"] = a.verweis(100)
+        a.daten[100] = a.ticket(100, None, [2118], planer=True)
+    if fall == "ohne-planer":
+        a.daten[100]["labels"] = []
+    if fall == "ohne-eltern":
+        a.daten[2118]["parent"] = None
+    if fall == "initiative-zu":
+        a.daten[200]["state"] = "CLOSED"
+    assert run(a.w, "--hans-wort", "schliessen") == 0
+    aus = capsys.readouterr()
+    assert "Alles unter" not in aus.out and "Abschluss-Hinweis" not in aus.err
+    assert len(a.gelesen) == len(set(a.gelesen))
+    if fall in ("geschwister", "innere-initiative"):
+        assert 400 not in a.gelesen
+
+
+@pytest.mark.parametrize("fall", ["gh-kette", "gh-baum", "unvollstaendig", "kreis", "fremde-eltern",
+                                 "fremdes-kind", "feld-fehlt", "baum-kreis", "falsche-eltern",
+                                 "null-kind", "kind-feld-fehlt", "falsche-nummer", "kind-fehlt-in-liste"])
+def test_5445_4_unvollstaendige_lesung_laut(abschluss_5445, capsys, fall):
+    # Naechster: test_3202_ende_rechner_unsicher_bricht_ohne_aenderung_ab;
+    # nur hier: Lesefehler NACH gelungenem Schliessen darf Exit 0 nicht kippen.
+    a = abschluss_5445()
+    if fall == "gh-kette":
+        a.fehler[200] = "Kette nicht lesbar"
+    if fall in ("gh-baum", "baum-kreis", "falsche-eltern"):
+        a.daten[200] = a.ticket(200, 100, [2118, 300])
+        a.daten[300] = a.ticket(300, 999 if fall == "falsche-eltern" else 200,
+                              [200] if fall == "baum-kreis" else [], state="CLOSED")
+        if fall == "gh-baum":
+            a.fehler[300] = "Teilbaum nicht lesbar"
+    if fall == "unvollstaendig":
+        a.daten[200]["subIssues"]["totalCount"] = 2
+    if fall == "kreis":
+        a.daten[200]["parent"] = a.verweis(2118)
+    if fall == "fremde-eltern":
+        a.daten[2118]["parent"]["url"] = "https://github.com/anders/repo/issues/200"
+    if fall == "fremdes-kind":
+        a.daten[200]["subIssues"]["nodes"][0]["url"] = "https://github.com/anders/repo/issues/2118"
+    if fall == "feld-fehlt":
+        del a.daten[200]["labels"]
+    if fall == "null-kind":
+        a.daten[200]["subIssues"]["nodes"] = [None]
+    if fall == "kind-feld-fehlt":
+        del a.daten[200]["subIssues"]["nodes"][0]["url"]
+    if fall == "falsche-nummer":
+        a.daten[200]["number"] = 999
+    if fall == "kind-fehlt-in-liste":
+        a.daten[200] = a.ticket(200, 100, [300])
+        a.daten[300] = a.ticket(300, 200, state="CLOSED")
+    assert run(a.w, "--hans-wort", "schliessen") == 0
+    aus = capsys.readouterr()
+    assert "Alles unter" not in aus.out
+    warnungen = [z for z in aus.err.splitlines() if z.startswith("WARNUNG: Abschluss-Hinweis nicht möglich: ")]
+    assert len(warnungen) == 1 and len(warnungen[0]) > len("WARNUNG: Abschluss-Hinweis nicht möglich: ")
+    assert a.w.state == "CLOSED" and not a.w.target.exists()
+    assert len(a.gelesen) == len(set(a.gelesen))
+
+
+@pytest.mark.parametrize("modus", ["ok", "offline"])
+def test_5445_5_fern_auf_der_aufrufer_seite(fern_ende_3202, abschluss_5445, capsys, modus):
+    # Naechster: test_3202_ende_rechner_raeumt_nur_am_razer_und_schliesst;
+    # nur hier: Eltern-Lesungen nach Fern-Rueckkehr, kein Hinweis/Lesen am Ziel.
+    f = fern_ende_3202
+    f.konfigurieren(modus=modus)
+    def geschlossen():
+        s = f.lesen()
+        assert s["state"] == "CLOSED" and not s["vor_ort"]
+        return s["state"]
+    a = abschluss_5445(f.welt, zustand=geschlossen)
+    assert run(f.welt, "--rechner", "razer", "--hans-wort", "schliessen") == (0 if modus == "ok" else 1)
+    aus = capsys.readouterr()
+    if modus == "ok":
+        assert aus.out.splitlines().count("Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten.") == 1
+        assert a.gelesen == [2118, 200, 100]
+    else:
+        assert "Alles unter" not in aus.out and a.gelesen == []
+    assert "abschluss_hinweis" not in f.lesen().get("command", "")
+
+
+@pytest.mark.parametrize("fall", ["manager", "pruefen", "alle-pruefen", "sammel"])
+def test_5445_6_nur_planer_nur_einzel_ende(abschluss_5445, capsys, fall):
+    # Naechster: test_b8_alle_pruefen_ohne_fetch_oder_wirkung;
+    # nur hier: keine neue Kettenlesung bei Manager/Pruefung/Sammel-Wirkung.
+    a = abschluss_5445()
+    if fall == "manager":
+        (a.w.caller / "Auftrag.md").write_text("## Rolle\nManager: Test\n", encoding="utf-8")
+    if fall in ("alle-pruefen", "sammel"):
+        args = ["--alle-pruefen"]
+        if fall == "sammel":
+            a.w.state = "CLOSED"
+            args += ["--sammel-wort", "raeumen", "--tickets", "2118"]
+        rc = ot.main(["ende", *args], naht=a.w)
+    else:
+        rc = run(a.w, *(["--pruefen"] if fall == "pruefen" else ["--hans-wort", "schliessen"]))
+    assert rc == 0 and a.gelesen == []
+    aus = capsys.readouterr()
+    assert "Alles unter" not in aus.out and "Abschluss-Hinweis" not in aus.err
