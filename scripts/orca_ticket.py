@@ -962,7 +962,10 @@ class Naht:
 
     def auftrag_offen(self, ordner, nr):
         """Legacy-Pruefung: Auftragsdatei fehlt oder ist unvollstaendig (dann nachholen, wie Legacy)."""
-        return self.legacy._auftrag_offen(Path(ordner), nr)
+        try:
+            return self.legacy._auftrag_offen(Path(ordner), nr)
+        except SystemExit as exc:
+            raise Abbruch(str(exc.code)) from exc
 
     def starter_setzen(self, datei, sitzung):
         """Einwand 1 (Runde 5): die Starter-Zeile liegt in Schritt (3) zusammen mit Auftrag.md,
@@ -7370,7 +7373,7 @@ def neustart_done_pruefen(eintraege, sitzungen):
 def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, projekt, rolle,
                     rolle_angegeben, werkzeug, eltern, angelegt, wiederholung, ignorieren=(), worker=False,
                     starter_behalten=False, starter_ticket=None, eltern_nachsetzen=False,
-                    ordner_eltern=None, ordner_suche=None):
+                    ordner_eltern=None, ordner_suche=None, erreichbare_rolle_setzen=False):
     """Schritte (3) bis (5) aus `auf`, gemeinsam mit `neustart` genutzt (E7.11h).
 
     Herausgeloest, nicht kopiert: `auf` und `neustart` laufen nach demselben Kern (Auftrag.md samt
@@ -7379,7 +7382,9 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
     auf einem Bestandsordner ohne laufende Sitzung die belegte Eltern-Ergaenzung; `neustart`
     behaelt die Vorgabe False. `ignorieren` nennt Sitzungs-Ids, die als nicht
     erreichbar gelten - beim Neustart der Ziel-Chat und eingetragene Alt-Chats mit frischem
-    done (E7.11h 5d); bei `auf` leer. Rueckgabe: (Stand/Abbruchtext, Warnungen, startbereit).
+    done (E7.11h 5d); bei `auf` leer. `erreichbare_rolle_setzen` erlaubt ausschliesslich
+    `auf --ohne-start` die Rollen-Schreibung bei erreichbarer Sitzung, nie `neustart`.
+    Rueckgabe: (Stand/Abbruchtext, Warnungen, startbereit).
     """
     datei = Path(ordner) / "Auftrag.md"
     starter_zeilen = ([z for z in datei.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -7400,9 +7405,26 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     f"Sitzung {a.get('orcaSessionId')} ist erreichbar ({a.get('state')})"
                     for a in laufend)
                 # Maschinenlesbarer Beleg fuer den Koordinator von auf --rechner.
-                # Der Worker aendert nichts; der Koordinator kann Kinder ohne Neustart nachhaengen.
-                print("KS_AUF_ERREICHBAR " + json.dumps({"ordner": str(ordner), "sitzungen": gefunden}))
-                raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}; nichts gestartet")
+                # Nur die ausdrueckliche Rolle aendern, nie Auftrag/Starter nachholen oder starten.
+                # Der Koordinator prueft den Rollen-Beleg vor dem Nachhaengen der Kinder.
+                beleg = {"ordner": str(ordner), "sitzungen": gefunden}
+                rollen_stand = ""
+                if erreichbare_rolle_setzen and rolle_angegeben:
+                    try:
+                        if not datei.is_file():
+                            raise Abbruch("Auftrag.md fehlt")
+                        if naht.auftrag_offen(ordner, nr):
+                            raise Abbruch("Auftrag.md ist unvollständig")
+                        naht.rolle_setzen(ordner, nr, rolle)
+                    except (Abbruch, OSError, ValueError) as exc:
+                        beleg["rolle"] = None
+                        beleg["rolle_fehler"] = str(exc)
+                        rollen_stand = f"; Rolle nicht gesetzt: {exc}"
+                    else:
+                        beleg["rolle"] = rolle
+                        rollen_stand = "; Rolle gesetzt, Auftrag.md blieb sonst unverändert"
+                print("KS_AUF_ERREICHBAR " + json.dumps(beleg))
+                raise Abbruch(f"#{nr}: Ordner {ordner} · {gefunden}{rollen_stand}; nichts gestartet")
         from ticket_sitzung import PAPIER_PROJEKT, _papier_abschnitt
         papier = None
         if weg_erkennen(naht, nr, ordner) == "ks-bau":      # B'7.3b (V8): ein Alt-Ordner bekommt kein Papier-Werkstueck
@@ -8523,6 +8545,95 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
     return ende("gesetzt")
 
 
+def einhaengen(naht, nr):
+    """Vorhandenes Kind von Hand einhaengen; nur frische Lesungen und hoechstens ein Set."""
+    try:
+        eltern_nr, _ = github_eltern_nummer(
+            naht, nr, naht.basis() / str(nr), [], nachsetzen=True)
+    except Abbruch as exc:
+        raise Abbruch(f"Eltern-Ticket nicht lesbar: {exc}") from exc
+    if eltern_nr is None:
+        raise Abbruch(f"Kind #{nr}: kein Eltern-Ticket auf GitHub; nichts gesetzt")
+
+    suche = TicketOrdnerSuche(naht)
+    lokal = suche.liste(None)
+    if lokal is None:
+        raise Abbruch("; ".join(suche.nicht_einsehbar))
+    # Beide oertlichen Pfade aus demselben Snapshot belegen, unabhaengig vom Repo.
+    # Ein ungueltiger Bestand darf auch durch einen Fern-Treffer nicht verschwinden.
+    repos = {}
+    for rolle, nummer in (("Kind", nr), ("Eltern-Ticket", eltern_nr)):
+        pfad = naht.basis() / str(nummer)
+        oertlich = eintrag_finden(lokal["worktrees"], pfad)
+        vorhanden = os.path.lexists(pfad)
+        if oertlich is None:
+            if vorhanden:
+                raise Abbruch(f"{rolle} #{nummer}: {pfad} steht ohne Orca-Eintrag; nichts gesetzt")
+            continue
+        if not vorhanden:
+            raise Abbruch(f"{rolle} #{nummer}: oertlicher Eintrag ohne Ordner auf der Platte: "
+                          f"{pfad}; nichts gesetzt")
+        if oertlich.get("hostId") != "local":
+            raise Abbruch(f"{rolle} #{nummer}: {pfad} hat hostId {oertlich.get('hostId')!r} "
+                          "statt local; nichts gesetzt")
+        zweig = oertlich.get("branch")
+        ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
+        if ticket is None or ticket[1] != str(nummer):
+            raise Abbruch(f"{rolle} #{nummer}: {pfad} hat keinen passenden Ticket-Zweig "
+                          f"({zweig!r}); nichts gesetzt")
+        repos[nummer] = oertlich["repoId"]
+    # Ohne oertlichen Eintrag ist ein oertlicher Treffer bereits ausgeschlossen.
+    # repo_id() dient dann nur als Platzhalter fuer die unveraenderte Fern-Suche.
+    platzhalter = naht.repo_id() if nr not in repos or eltern_nr not in repos else None
+    kind_repo = repos[nr] if nr in repos else platzhalter
+    eltern_repo = repos[eltern_nr] if eltern_nr in repos else platzhalter
+    kinder = suche.finden(nr, kind_repo)
+    if not kinder:
+        grenzen = suche.nicht_einsehbar + suche.sichtgrenzen
+        raise Abbruch(f"Kind-Ordner #{nr} fehlt im einsehbaren Bestand; nichts gesetzt"
+                      + ("; " + "; ".join(grenzen) if grenzen else ""))
+    if len(kinder) > 1:
+        raise Abbruch(f"mehrere Kind-Ordner fuer #{nr}: " + ", ".join(
+            f"{'local' if u is None else u}: {e['id']}" for u, e in kinder)
+            + "; nichts gesetzt")
+    kind_umgebung, kind = kinder[0]
+    warnungen = []
+    try:
+        eltern = suche.eltern(eltern_nr, eltern_repo, warnungen, nachsetzen=True)
+    except Abbruch as exc:
+        raise Abbruch(f"Kind #{nr}, Eltern-Ticket #{eltern_nr}: {exc}; nichts gesetzt") from exc
+    if eltern is None:
+        # eltern() beschreibt hier den Start-Fall; dessen Starter-Ersatz gilt nicht
+        # beim Handaufruf. Feste Sichtgrenzen dagegen gehoeren in die Fehlermeldung.
+        grenzen = suche.nicht_einsehbar + suche.sichtgrenzen
+        raise Abbruch(f"Eltern-Ordner #{eltern_nr} fehlt im einsehbaren Bestand; nichts gesetzt"
+                      + ("; " + "; ".join(grenzen) if grenzen else "")
+                      + f"; Kind #{nr} wird beim Start des Eltern-Tickets #{eltern_nr}"
+                        " von selbst nachgehaengt, sofern es dann keinen anderen Eltern-Eintrag traegt")
+    grenzen = list(dict.fromkeys(suche.nicht_einsehbar + suche.sichtgrenzen))
+    kind_folge = f"weitere Ordner desselben Kindes #{nr} dort nicht pruefbar"
+    for warnung in warnungen:
+        # Eltern-Hinweise nennen dieselben Quellen bereits: nur die Kind-Folge ergaenzen.
+        if any(grenze in warnung for grenze in grenzen):
+            warnung += "; " + kind_folge
+        print(warnung, file=sys.stderr)
+    ungenannt = [grenze for grenze in grenzen
+                if not any(grenze in warnung for warnung in warnungen)]
+    if ungenannt:
+        print("HINWEIS: einziger belegter Kind-Ordner wird verwendet; Quelle: "
+              + "; ".join(ungenannt) + "; Konsequenz: " + kind_folge, file=sys.stderr)
+    eltern_umgebung, eltern_ordner = eltern
+    status = []
+    meldung = kind_einhaengen(
+        naht, kind_umgebung, kind["path"], "id:" + eltern_ordner["id"],
+        eltern_umgebung=eltern_umgebung, ergebnis=status, suche=suche,
+        klon=suche.klone.get(kind_umgebung), repo_pruefen=False)
+    if status[0] not in ("gesetzt", "richtig"):
+        raise Abbruch(meldung)
+    ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
+    return f"Kind #{nr} unter Eltern-Ticket #{eltern_nr}: {ausgang}"
+
+
 def kinder_nachhaengen(naht, nr, umgebung, ordner, suche, repo):
     """Nach erfolgreichem auf: Unter-Tickets lesen; Fehler nehmen den Start nicht zurueck."""
     meldungen, gesetzt, fremd, kreise = [], [], [], []
@@ -8707,7 +8818,10 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
                 if zeile.startswith("KS_AUF_ERREICHBAR "):
                     beleg = json.loads(zeile[len("KS_AUF_ERREICHBAR "):])
                     if (not isinstance(beleg, dict) or not isinstance(beleg.get("ordner"), str)
-                            or not beleg["ordner"] or not isinstance(beleg.get("sitzungen"), str)):
+                            or not beleg["ordner"] or not isinstance(beleg.get("sitzungen"), str)
+                            or ("rolle" in beleg and beleg["rolle"] is not None
+                                and not isinstance(beleg["rolle"], str))
+                            or ("rolle_fehler" in beleg and not isinstance(beleg["rolle_fehler"], str))):
                         raise ValueError("Erreichbarkeits-Beleg unlesbar")
                     erreichbar = beleg
                 if re.fullmatch(r"KS_AUF_ENDE -?\d+", zeile):
@@ -8754,6 +8868,20 @@ def fern_starten(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
             warnungen.append("Lokale Repo-Id nicht lesbar: " + repo_fehler
                              + "; Konsequenz: lokale Kinder-Ordner nicht zuordenbar; Sitzung bleibt erreichbar")
         text = f"#{args.nr}: Ticket-Ordner: {ordner}; {erreichbar['sitzungen']}; nichts gestartet"
+        if args.rolle:
+            if erreichbar.get("rolle") != args.rolle:
+                if "rolle" not in erreichbar:
+                    grund = ("Rollen-Beleg fehlt; vermutlich veralteter Klon am Ziel "
+                             f"({umgebung}, {klon}); dort git pull --ff-only ausführen")
+                else:
+                    grund = f"Rollen-Beleg {erreichbar['rolle']!r} stimmt nicht mit {args.rolle!r} überein"
+                    if "rolle_fehler" in erreichbar:
+                        grund += ": " + erreichbar["rolle_fehler"]
+                raise Abbruch("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
+                                          for w in warnungen),
+                                        text + f"; Rolle {args.rolle} nicht gesetzt: {grund}"]))
+            text += (f"; Rolle {args.rolle} gesetzt, Auftrag.md blieb sonst unverändert; "
+                     "der offene Chat liest die neue Rolle erst nach einer Nachricht oder `wieder`")
         print("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
                             for w in warnungen), text]), flush=True)
         return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche, lokales_repo)
@@ -9268,7 +9396,8 @@ def starten(naht, args):
             eltern_nachsetzen=bool(vorhanden) and not worker,
             ordner_eltern=ordner_eltern, ordner_suche=suche,
             wiederholung=f"Wiederholen: {befehl}",
-            **({"worker": True, "starter_ticket": args.starter_ticket} if worker else {}))
+            **({"worker": True, "starter_ticket": args.starter_ticket,
+                "erreichbare_rolle_setzen": True} if worker else {}))
     except Abbruch as exc:
         if start_warnungen:
             raise Abbruch(f"{exc}\nWARNUNG: " + "; ".join(start_warnungen)) from exc
@@ -10658,6 +10787,9 @@ def main(argv=None, *, naht=None):
                               help="Hans' Wortlaut (traegt das Raeumen der bekannten Wegwerf-Dateien)")
     sub.add_parser("lage", help="je offenem Ticket eine Zeile: Nummer, Orca-Sitzungszustand, Meldungs-Marke "
                                 "(Exit 0 vollstaendig, 1 Abbruch, 3 unvollstaendig: Fremd-Host nicht erreichbar)")
+    einhaengen_parser = sub.add_parser(
+        "einhaengen", help="vorhandenen Kind-Ordner unter sein GitHub-Eltern-Ticket haengen")
+    einhaengen_parser.add_argument("kind", help="positive Ticket-Nummer des Kindes")
     marken_parser = sub.add_parser("marken", help="laeuft gegen Ordner aller Rechner pruefen (ohne Sitzungen)")
     marken_parser.add_argument("--wirken", action="store_true", help="eindeutige Abweichungen korrigieren")
     neustart_parser = sub.add_parser(
@@ -10685,6 +10817,16 @@ def main(argv=None, *, naht=None):
     neustart_parser.add_argument("--selbst-lauf", help=argparse.SUPPRESS)
     neustart_parser.add_argument("--zeichen", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.befehl == "einhaengen":
+        ausgabe_utf8()
+        if re.fullmatch(r"[1-9][0-9]*", args.kind) is None:
+            parser.error("einhaengen: Kind-Nummer muss eine positive Zahl sein")
+        try:
+            print(einhaengen(Naht() if naht is None else naht, args.kind))
+            return 0
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            print("ABBRUCH: " + (str(exc.code) if isinstance(exc, SystemExit) else str(exc)), file=sys.stderr)
+            return 1
     if args.befehl == "wegwerf":
         ausgabe_utf8()
         try:

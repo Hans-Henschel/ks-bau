@@ -1084,7 +1084,7 @@ def lies_schwer_datei(quelle: str) -> SchwerDatei:
     return erg
 
 
-def finde_benutzerpfade(wurzel):
+def finde_benutzerpfade(wurzel, dateien=None):
     """Direkte Benutzerpfade in Repo-Testquellen; keine Umgebung und kein Import.
 
     Die Suche verfolgt lokale Funktionsaufrufe bis zum Fixpunkt, nicht Importe.
@@ -1152,7 +1152,12 @@ def finde_benutzerpfade(wurzel):
         return bool(treffer and treffer[1].casefold() not in {"public", "default"}
                     and not any(c in treffer[1] for c in "<>*{}%$"))
 
-    for datei in sorted((Path(wurzel) / "tests").glob("test_*.py")):
+    wurzel = Path(wurzel)
+    kandidaten = ((wurzel / "tests").glob("test_*.py") if dateien is None
+                  else {wurzel / p for p in dateien})
+    for datei in sorted(kandidaten):
+        if datei.parent != wurzel / "tests" or not datei.match("test_*.py"):
+            continue
         rel = "tests/" + datei.name
         try:
             quelle = datei.read_text(encoding="utf-8-sig")
@@ -1160,11 +1165,22 @@ def finde_benutzerpfade(wurzel):
         except (OSError, UnicodeError, SyntaxError, ValueError) as exc:
             funde.append(f"{rel}:{getattr(exc, 'lineno', 1)}: nicht lesbar/parsbar: {exc}")
             continue
+        knoten = list(ast.walk(baum))
+        # AST statt Rohtext: Escape-Schreibweisen und vom Parser zusammengesetzte
+        # Literale sowie Import-Aliase duerfen nicht am Vorfilter verloren gehen.
+        # Jeder direkte Zugriff braucht home/expanduser oder eine Umgebungs-Konstante;
+        # jeder Literal-Zugriff braucht ein pfad_literal. Lesen/Parsen bleibt davor.
+        if not any(pfad_literal(k)
+                   or (isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value in umgebung)
+                   or (isinstance(k, ast.Attribute) and k.attr in {"home", "expanduser"})
+                   or (isinstance(k, ast.alias) and k.name == "expanduser")
+                   for k in knoten):
+            continue
         kommentare = {token.start[0]: token.string for token in
                       tokenize.generate_tokens(io.StringIO(quelle).readline)
                       if token.type == tokenize.COMMENT}
         importnamen = {}
-        for k in ast.walk(baum):
+        for k in knoten:
             if isinstance(k, ast.Import):
                 for alias in k.names:
                     if alias.name in {"os", "os.path", "pytest"}:
@@ -1173,8 +1189,8 @@ def finde_benutzerpfade(wurzel):
             elif isinstance(k, ast.ImportFrom) and k.module in {"os", "os.path", "pytest"}:
                 for alias in k.names:
                     importnamen[alias.asname or alias.name] = f"{k.module}.{alias.name}"
-        eltern = {kind: elter for elter in ast.walk(baum) for kind in ast.iter_child_nodes(elter)}
-        docs = {k.body[0].value for k in ast.walk(baum)
+        eltern = {kind: elter for elter in knoten for kind in ast.iter_child_nodes(elter)}
+        docs = {k.body[0].value for k in knoten
                 if isinstance(k, (ast.Module, ast.ClassDef, *funktionen))
                 and ast.get_docstring(k, clean=False) is not None}
 
@@ -1186,8 +1202,12 @@ def finde_benutzerpfade(wurzel):
                         return True
             return False
 
+        kontexte = {}
+
         def kontext(k):
             """Enclosing bodies only: decorators/defaults execute in the outer scope."""
+            if k in kontexte:
+                return kontexte[k]
             scopes = []
             kind = k
             while kind in eltern:
@@ -1195,32 +1215,43 @@ def finde_benutzerpfade(wurzel):
                 if isinstance(elter, (ast.Module, ast.ClassDef, *funktionen)) and kind in elter.body:
                     scopes.append(elter)
                 kind = elter
+            kontexte[k] = scopes
             return scopes
 
         # Ein Literal ist allein nur Text/Pfadbau. Erst ein Datei-Aufruf liest
         # das Konto; auch ueber lokale Pfadvariablen und eigene Helfer verfolgt.
         pfadnamen = set()
+        pfadliterale = {k for k in knoten if pfad_literal(k)}
+        teilbaeume = {}
 
         def enthaelt_pfad(k):
-            return any(pfad_literal(teil) or
-                       (isinstance(teil, ast.Name)
-                        and any((s, teil.id) in pfadnamen for s in kontext(teil)))
-                       for teil in ast.walk(k))
+            # Nur baumfeste Fakten merken: pfadnamen waechst noch im Fixpunkt.
+            if k not in teilbaeume:
+                teile = tuple(ast.walk(k))
+                teilbaeume[k] = (
+                    any(teil in pfadliterale for teil in teile),
+                    {(s, teil.id) for teil in teile if isinstance(teil, ast.Name)
+                     for s in kontext(teil)},
+                )
+            literal, namen = teilbaeume[k]
+            return literal or not pfadnamen.isdisjoint(namen)
 
-        while True:
-            erweitert = pfadnamen | {
-                (kontext(k)[0], ziel.id) for k in ast.walk(baum)
-                if isinstance(k, (ast.Assign, ast.AnnAssign))
-                and k.value is not None and enthaelt_pfad(k.value)
-                for ziel in (k.targets if isinstance(k, ast.Assign) else [k.target])
-                if isinstance(ziel, ast.Name)
-            }
-            if erweitert == pfadnamen:
-                break
-            pfadnamen = erweitert
+        # Ohne Pfad-Literal gibt es keinen Startpunkt fuer die Namensverfolgung.
+        if pfadliterale:
+            while True:
+                erweitert = pfadnamen | {
+                    (kontext(k)[0], ziel.id) for k in knoten
+                    if isinstance(k, (ast.Assign, ast.AnnAssign))
+                    and k.value is not None and enthaelt_pfad(k.value)
+                    for ziel in (k.targets if isinstance(k, ast.Assign) else [k.target])
+                    if isinstance(ziel, ast.Name)
+                }
+                if erweitert == pfadnamen:
+                    break
+                pfadnamen = erweitert
 
         def literal_zugriff(k):
-            if not isinstance(k, ast.Call):
+            if not pfadliterale or not isinstance(k, ast.Call):
                 return False
             name = _dotted(k.func)
             if name in {"open", "io.open", "os.open", "os.stat", "os.lstat",
@@ -1236,7 +1267,7 @@ def finde_benutzerpfade(wurzel):
                                         "mkdir", "unlink", "resolve"}
                     and enthaelt_pfad(k.func.value))
 
-        direkte = [k for k in ast.walk(baum) if zugriff(k) or literal_zugriff(k)]
+        direkte = [k for k in knoten if zugriff(k) or literal_zugriff(k)]
         lokale = {k.name: k for k in baum.body if isinstance(k, funktionen)}
         gefaehrlich = {name for name, f in lokale.items()
                       if any(f in kontext(k) for k in direkte)}
@@ -1247,7 +1278,7 @@ def finde_benutzerpfade(wurzel):
             if erweitert == gefaehrlich:
                 break
             gefaehrlich = erweitert
-        for k in ast.walk(baum):
+        for k in knoten:
             if k in docs:
                 continue
             direkt = zugriff(k) or literal_zugriff(k)
