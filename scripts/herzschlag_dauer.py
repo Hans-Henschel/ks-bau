@@ -7,7 +7,8 @@ Der Stempel tickt auch in der Abfragepause; ein blockierter Abruf laesst ihn alt
 `--since <ISO>` ist die explizite Start-Naht. Ein vorhandener Merkzettel gewinnt.
 `offene-laeufe` beweist vollstaendigen Leerstand (Exit 0), sonst Exit 1.
 Zustellung und toleranter Protokoll-Leser benutzen den gemeinsamen Herzschlag-Kern.
-`schleife` startet `lauf` nach jedem Ende neu; `sperre an|aus|zeigen` verwaltet
+`schleife` startet `lauf` nach jedem Ende neu; `lauf` endet nach einem Takt selbst,
+sobald sich `scripts/` im Klon geaendert hat (#5840); `sperre an|aus|zeigen` verwaltet
 die lokale Freigabe (Vorgabe gesperrt).
 Anbindung an die Anmelde-Aufgabe (W9.8 (2)) ist gebaut, gesperrt und nicht eingeschaltet.
 """
@@ -29,6 +30,8 @@ if str(_SKRIPTE) not in sys.path:
 import ablage_zustand  # noqa: E402
 import herzschlag as hz  # noqa: E402
 from absender_vormerkung import HERZSCHLAG_REPO  # noqa: E402
+import git_lesen  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 # Werte: Bauplan #3119, W9 Werte-Tabelle; Konsequenzen jeweils unten.
 ABFRAGE_TAKT_S = 30  # Hans' Ja 7584318083: Pause nur nach vollstaendigem Abruf.
@@ -48,6 +51,8 @@ SPERRE_NAME = "herzschlag_dauer_sperre.json"
 # (dort BAUCH). Sofort sterbende Laeufe starten hoechstens alle 10 s neu;
 # nach Absturz verzoegert sich Zustellung um diese Pause, since holt nach.
 WIEDERANLAUF_PAUSE_S = 10
+# #5840: Stand von scripts/, mit dem das Kind gestartet wurde (`schleife` setzt ihn).
+STAND_ENV = "KS_HERZSCHLAG_STAND"
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -98,8 +103,32 @@ def _warte(sekunden):
     time.sleep(sekunden)
 
 
+def _stand_lesen():
+    """Git-Tree von scripts/. Lokaler Lesebefehl ohne Netz, daher keine Stoppuhr."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "HEAD:scripts"], cwd=str(_SKRIPTE),
+                           env=git_lesen.lese_umgebung(), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", **verborgen_kwargs())
+    except OSError as exc:
+        raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
+    if p.returncode:
+        raise hz.HerzschlagFehler("Stand nicht lesbar: " + p.stderr.strip())
+    return p.stdout.strip()
+
+
 def _starte_lauf():
-    """Kind erbt die Terminal-Konsole, wie die unveraenderte Runner-Schleife."""
+    """Kind erbt die Terminal-Konsole, wie die unveraenderte Runner-Schleife.
+
+    Der Stand wird VOR dem Kindstart gelesen: Faellt ein Nachzug in den Start,
+    sieht das Kind den alten Stand und endet nach seinem ersten Takt erneut.
+    """
+    os.environ.pop(STAND_ENV, None)  # Nie einen geerbten alten Stand weiterreichen.
+    try:
+        os.environ[STAND_ENV] = _stand_lesen()  # Das Kind erbt die Umgebung.
+    except hz.HerzschlagFehler as exc:
+        # Das Kind liest dann selbst und protokolliert einen erneuten Fehlschlag.
+        print(exc, file=sys.stderr, flush=True)
     try:
         return subprocess.run(
             [sys.executable, "-B", str(Path(__file__).resolve()), "lauf"]).returncode
@@ -354,15 +383,35 @@ def _stempeln(abfrager):
 def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     """Ein Faden: sofort stempeln, abrufen, volle Pause mit Stempel-Scheiben.
 
+    Kehrt nach einem vollstaendigen Takt zurueck, wenn sich der Stand von scripts/
+    geaendert hat (`schleife` startet neu). Unlesbarer Stand: kein Ende, eine Zeile.
     Uhr/Schlaf standardmaessig monotonic/sleep (zur Laufzeit fuer Test-Naehte).
     Ueberfaelliges einmal schreiben, nie nachholen. Keine Stempel in takt().
     """
     uhr = time.monotonic if uhr is None else uhr
     schlaf = time.sleep if schlaf is None else schlaf
+    unlesbar_gemeldet = False
+
+    def stand_oder_nichts():
+        nonlocal unlesbar_gemeldet
+        try:
+            return _stand_lesen()
+        except hz.HerzschlagFehler as exc:
+            if not unlesbar_gemeldet:
+                _protokoll("dauer_stand_unlesbar", grund=str(exc))
+                unlesbar_gemeldet = True
+            return None
+
+    stand = os.environ.get(STAND_ENV) or stand_oder_nichts()
     _stempeln(abfrager)
     naechster_stempel = uhr() + STEMPEL_TAKT_S
     while True:
         abfrager.takt()
+        if stand is not None:  # Ohne Ausgangsstand gibt es nichts zu vergleichen.
+            neu = stand_oder_nichts()
+            if neu is not None and neu != stand:
+                _protokoll("dauer_code_neu", grund="neuer Stand, starte neu", alt=stand, neu=neu)
+                return
         pause_bis = uhr() + ABFRAGE_TAKT_S
         while True:
             jetzt = uhr()
@@ -489,6 +538,7 @@ def main(argv=None):
             since = datetime.datetime.fromtimestamp(seit, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         abfrager = Abfrager(since=since)
         lauf_takte(abfrager)
+        return 0
     except KeyboardInterrupt:
         return 0
     except (hz.HerzschlagFehler, OSError, ValueError) as exc:
