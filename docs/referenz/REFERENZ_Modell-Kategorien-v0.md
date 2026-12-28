@@ -282,7 +282,7 @@ UNSICHER markiert.
   aus Tabelle A entsprechen (das ist der Join).
 - **Ablösung:** Die ehemalige Spalte `schwerbau` wurde ersetzt durch `freigabe` (W-MODELLEINSATZ-3).
 - **`freigabe` — Bedeutung:** Hans' Einsatz-Erlaubnis, unabhängig von Stärke und primärem Einsatz. `bau-aufsicht` = Bauen mit sichtbarer Aufsicht; `routing` = Hans' Eigenschaft „schnell und billig", keine Leistungs-Messung und noch kein Leser in W1–W3; `pruefung` gilt für alle Prüf-Arten einschließlich der Treue-Prüfung (`--pruef-art treue`): Prüfer und jeder Ersatz kommen ausschließlich aus diesem Wert (Hans-Entscheid 2026-11-04, Ticket #1195; die frühere Freigabe `treue` ist entfallen). `code-review` erlaubt ausschliesslich den festen Code-Review (Hans 2026-12-21 #5277), nicht die allgemeine Pruefer-Wahl und nicht den Bau. `—` = keine Erlaubnis.
-- **Pflege von Hand:** Ändert sich ein Modell, reicht **eine** Änderung in Tabelle A — alle Abrufnamen erben.
+- **Pflege von Hand:** Ändert sich ein Modell, reicht **eine** Änderung in Tabelle A — alle Abrufnamen erben; nur die Claude-Kurznamen erben keine Freigabe.
   Neue Denkstufe/Speed-/Kontext-Variante = nur eine Zeile in Tabelle B.
 - **Wichtig — kein Bau hier:** Ob und **wie** das System diese Tabellen einliest (Parser, Fallback bei
   fehlender Zeile, Verdrahtung mit Router/Prüfer-Auswahl), ist ein **eigener Bau-Schritt mit eigenem
