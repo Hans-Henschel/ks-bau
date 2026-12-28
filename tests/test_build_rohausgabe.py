@@ -67,9 +67,9 @@ def test_bau_im_test_schreibt_nicht_ins_echte_runtime(tmp_path, monkeypatch, lad
     assert set(runtime.glob("build_*_out.txt")) == vorher
 
 
-@pytest.mark.parametrize("loeschen_gesperrt", [False, True])
+@pytest.mark.parametrize("sperre", ["keine", "loeschen", "kuerzen"])
 def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(
-        tmp_path, monkeypatch, loeschen_gesperrt):
+        tmp_path, monkeypatch, capsys, sperre):
     # Nachbar test_schreibfehler_ist_kein_absturz scheitert schon vor dem Oeffnen.
     # Hier scheitert UTF-8 erst nach dem bereits geschriebenen Bericht-Kopf.
     ziel = tmp_path / "build_TEST_out.txt"
@@ -85,6 +85,7 @@ def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(
 
     echt_open = io.open
     echt_unlink = os.unlink
+    echt_truncate = os.truncate
 
     @contextmanager
     def abgebrochen_open(datei, *args, **kwargs):
@@ -102,24 +103,35 @@ def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(
         raise PermissionError("Umbenennen gesperrt")
 
     def unlink(datei):
-        if Path(datei) == ziel and loeschen_gesperrt:
+        if Path(datei) == ziel and sperre != "keine":
             raise PermissionError("Loeschen gesperrt")
         return echt_unlink(datei)
 
+    def truncate(datei, laenge):
+        if Path(datei) == ziel and sperre == "kuerzen":
+            raise PermissionError("Kuerzen gesperrt")
+        return echt_truncate(datei, laenge)
+
+    monkeypatch.setattr(build.os, "truncate", truncate)
     monkeypatch.setattr(build.io, "open", abgebrochen_open)
     monkeypatch.setattr(build.os, "replace", gesperrt_replace)
     monkeypatch.setattr(build.os, "unlink", unlink)
     # Zeitnaht: kein echtes Warten, Backoff wird im Nachbartest geprueft.
     monkeypatch.setattr(build.time, "sleep", lambda sekunden: None)
     assert build.sichere_rohausgabe("VOLLSTAENDIG", "Bericht-Volltext") is None
-    if loeschen_gesperrt:
+    kopien = list(tmp_path.glob(".bau_roh_*.tmp"))
+    assert len(kopien) == 1
+    assert "Volltext-Zwischendatei erhalten: " + str(kopien[0]) in capsys.readouterr().err
+    assert kopien[0].read_text(encoding="utf-8").endswith("VOLLSTAENDIG")
+    if sperre == "kuerzen":
+        # OS-Grenze: weder Loeschen noch Kuerzen moeglich; Verlust bleibt laut.
+        assert ziel.exists()
+    elif sperre == "loeschen":
         assert ziel.stat().st_size == 0
     else:
         assert not ziel.exists()
-    kopien = list(tmp_path.glob(".bau_roh_*.tmp"))
-    assert len(kopien) == 1
-    assert kopien[0].read_text(encoding="utf-8").endswith("VOLLSTAENDIG")
-    assert all(p.stat().st_size == 0 for p in tmp_path.glob("build_*_out.txt"))
+    if sperre != "kuerzen":
+        assert all(p.stat().st_size == 0 for p in tmp_path.glob("build_*_out.txt"))
 
 
 def test_leere_ausgabe_schreibt_nichts():
@@ -128,12 +140,15 @@ def test_leere_ausgabe_schreibt_nichts():
 
 
 @pytest.mark.parametrize("sperren", [0, 2, build.adapter_puls.ERSETZ_VERSUCHE])
-def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch, sperren):
+@pytest.mark.parametrize("bereinigung_gesperrt", [False, True])
+def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch, capsys, sperren,
+                                          bereinigung_gesperrt):
     ziel = tmp_path / "build_TEST_out.txt"
     monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
     # Audit Fund 3: kurze Windows-Sperre und endgueltig gesperrtes Rename.
     # Zeitnaht: kein echtes Warten; Anzahl/Backoff bleiben Produktwerte.
     echt_replace = os.replace
+    echt_unlink = os.unlink
     versuche, pausen = [], []
 
     def replace(quelle, ziel):
@@ -142,6 +157,12 @@ def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch, sperren):
             raise PermissionError("kurze Windows-Sperre")
         return echt_replace(quelle, ziel)
 
+    def unlink(datei):
+        if bereinigung_gesperrt and Path(datei).exists():
+            raise PermissionError("Zwischenkopie gesperrt")
+        return echt_unlink(datei)
+
+    monkeypatch.setattr(os, "unlink", unlink)
     monkeypatch.setattr(os, "replace", replace)
     monkeypatch.setattr(build.time, "sleep", pausen.append)
     p = build.sichere_rohausgabe("MODELL-TEXT-42", "Envelope fehlt",
@@ -154,7 +175,16 @@ def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch, sperren):
     assert len(versuche) == min(sperren + 1, build.adapter_puls.ERSETZ_VERSUCHE)
     assert pausen == [build.adapter_puls.ERSETZ_PAUSE_S * (2 ** i)
                       for i in range(len(versuche) - 1)]
-    assert list(tmp_path.iterdir()) == [ziel]
+    kopien = list(tmp_path.glob(".bau_roh_*.tmp"))
+    err = capsys.readouterr().err
+    if bereinigung_gesperrt and sperren == build.adapter_puls.ERSETZ_VERSUCHE:
+        assert len(kopien) == 1
+        assert kopien[0].read_text(encoding="utf-8") == text
+        assert "Volltext-Zwischendatei erhalten: " + str(kopien[0]) in err
+    else:
+        assert kopien == []
+        assert "Volltext-Zwischendatei erhalten" not in err
+        assert list(tmp_path.iterdir()) == [ziel]
 
 
 def test_schreibfehler_ist_kein_absturz(tmp_path, monkeypatch):
@@ -259,7 +289,8 @@ def test_meldung_behauptet_nicht_mehr_ueber_die_platte(tmp_path, monkeypatch, ca
     assert "hat NICHTS geschrieben" not in err
 
 
-def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("trenner", ["\n", "\r\n", "\r"])
+def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch, capsys, trenner):
     # Nachbar test_blocker3_bericht_zeile_kein_fingerabdruck_praefix prueft
     # _zeige_bericht, nicht den Meldung-ohne-Dateien-Pfad.
     import json
@@ -285,6 +316,20 @@ def test_bauer_meldung_kann_keine_rahmenzeile_vortaeuschen(tmp_path, monkeypatch
     assert len(pu.ZUSTANDSBERICHT_MUSTER.findall(ausgabe.err)) == 1
     assert not pu.VOLLTEXT_PFAD_MUSTER.search(ausgabe.err)
     assert "\nFEHLER:" not in ausgabe.err
+
+    # Auch gemeldete Pfade duerfen keine Rahmen-/Volltextzeilen beginnen.
+    pfad = "a" + trenner + meldung
+    roh = '<<<KS_BUILD_BEGIN>>>' + json.dumps({"files": [{"path": pfad}]}) + '<<<KS_BUILD_END>>>'
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": roh, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                           None, None, None)
+    ausgabe = capsys.readouterr()
+    assert not pu.ist_bau_bericht(ausgabe.err, zustand=True)
+    assert not pu.VOLLTEXT_PFAD_MUSTER.search(ausgabe.err)
+    assert "\r" not in ausgabe.err
+    assert "  " + pfad.replace("\r", "\\r").replace("\n", "\\n") + "\n" in ausgabe.err
 
 
 def test_git_leer_meldet_keine_absolute_nichts_behauptung(tmp_path, monkeypatch, capsys):

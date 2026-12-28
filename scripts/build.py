@@ -891,6 +891,8 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
                 except OSError:
                     rest = tmp
                     tmp = None
+                    print("[BUILD] Volltext-Zwischendatei erhalten: %s" % rest,
+                          file=sys.stderr)
                     # Kein Bericht-Kopf mit abgebrochenem Text im Bericht-Muster.
                     # Die vollstaendige Zwischenkopie bleibt auch bei Sperren.
                     try:
@@ -899,8 +901,6 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
                         pass
                     except OSError:
                         os.truncate(ziel, 0)
-                    print("[BUILD] Volltext-Zwischendatei erhalten: %s" % rest,
-                          file=sys.stderr)
                     raise
     except Exception:  # noqa: BLE001 — fail-soft ist hier die Zusicherung
         return None
@@ -911,7 +911,8 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
             except FileNotFoundError:
                 pass
             except OSError:
-                pass  # kein Bericht-Muster, auch wenn die Bereinigung scheitert
+                print("[BUILD] Volltext-Zwischendatei erhalten: %s" % tmp,
+                      file=sys.stderr)
     return ziel
 
 
@@ -2748,7 +2749,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
     sys.stderr.write("\n=== build: %d Datei(en) gemeldet (%s/%s) ===\n"
                      % (len(gemeldet), args.cli, args.model))
     for rel in gemeldet:
-        sys.stderr.write("  %s\n" % rel)
+        sys.stderr.write("  %s\n" % rel.replace("\r", "\\r").replace("\n", "\\n"))
 
     if path_verstoss is not None:
         sys.stderr.write("FEHLER: gemeldeter Pfad verstoesst gegen die Pfad-Regeln "

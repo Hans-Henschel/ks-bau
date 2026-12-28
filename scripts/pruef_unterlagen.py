@@ -337,7 +337,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
         if not hat_bericht:
             hat_tests = any(a.art[0] != "D"
                             and not (a.art == "R100" and _ist_testdatei(a.vorher))
-                            and (a.art[0] in ("A", "R") or (a.plus, a.minus) != ("0", "0"))
+                            and (a.art[0] in ("A", "R", "T") or (a.plus, a.minus) != ("0", "0"))
                             and _ist_testdatei(a.nachher) for a in inventar)
             if hat_tests:
                 teile.append("PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")

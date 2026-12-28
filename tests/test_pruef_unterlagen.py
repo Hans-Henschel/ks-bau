@@ -405,7 +405,7 @@ def test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade(werk, tmp_pat
         assert "Testfrage" in text and "entfällt" in text
 
 
-@pytest.mark.parametrize("aenderung", ["umbenannt", "rechte", "inhalt", "neu_leer", "neu_durch_umbenennung"])
+@pytest.mark.parametrize("aenderung", ["umbenannt", "rechte", "inhalt", "neu_leer", "neu_durch_umbenennung", "typwechsel"])
 def test_reine_umbenennung_ist_kein_geaenderter_test(werk, tmp_path, aenderung):
     # Nachbar ...test_diff_ueber_die_blockade hat keine Umbenennung/Rechte.
     # Positivkontrollen: inhaltliche Umbenennung und leere Neuanlage zaehlen.
@@ -421,18 +421,25 @@ def test_reine_umbenennung_ist_kein_geaenderter_test(werk, tmp_path, aenderung):
             git(werk, "add", ".")
     elif aenderung == "rechte":
         git(werk, "update-index", "--chmod=+x", "tests/test_alt.py")
+    elif aenderung == "typwechsel":
+        # Index-Grenze: gleicher Blob, anderer Typ, ohne Symlink-Rechte.
+        blob = git(werk, "rev-parse", "HEAD:tests/test_alt.py").strip()
+        git(werk, "update-index", "--cacheinfo", f"120000,{blob},tests/test_alt.py")
     else:
         (werk / "tests/test_leer.py").write_text("", encoding="utf-8")
         git(werk, "add", ".")
     git(werk, "commit", "-m", "Testpfad oder Inhalt")
     text = auftrag(werk, tmp_path)
-    hat_tests = aenderung in ("inhalt", "neu_leer", "neu_durch_umbenennung")
+    hat_tests = aenderung in ("inhalt", "neu_leer", "neu_durch_umbenennung", "typwechsel")
     assert ("PRUEFBLOCKADE" in text) is hat_tests
     assert ("die Testfrage entfällt" in text) is (not hat_tests)
     if aenderung in ("umbenannt", "neu_durch_umbenennung"):
         assert "R100" in git(werk, "diff", "--name-status", "origin/main...HEAD")
     elif aenderung == "rechte":
         assert "old mode 100644\nnew mode 100755" in text
+    elif aenderung == "typwechsel":
+        assert git(werk, "diff", "--numstat", "origin/main...HEAD").startswith("0\t0\t")
+        assert git(werk, "diff", "--name-status", "origin/main...HEAD").startswith("T\t")
 
 
 def test_wurzel_im_unterordner_laesst_nichts_weg(werk, tmp_path):
