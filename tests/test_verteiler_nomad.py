@@ -465,6 +465,55 @@ def test_agent_start_stop_und_stand(nomad, monkeypatch):
     assert info['erreichbar'] is True and info['rechner_bereit'] == ['bereit']
 
 
+@pytest.mark.parametrize('fremd', ['pfad', 'startzeit', 'zugriff'])
+def test_starten_nach_neustart_mit_fremder_pid(nomad, monkeypatch, capsys, fremd):
+    liste, _ = nomad
+    ordner = liste.ordner
+    (ordner / 'server.hcl').write_text(
+        'ports { http = ' + liste.adresse.rsplit(':', 1)[1] + ' }\n')
+    (ordner / 'server.pid').write_text(json.dumps({'pid': 123, 'startzeit': 100}))
+    geoeffnet, geschlossen, gestartet = [], [], []
+
+    def oeffnen(rechte, erben, pid):
+        geoeffnet.append(pid)
+        return 0 if pid == 123 and fremd == 'zugriff' else pid
+
+    def bild(h, flags, puffer, laenge):
+        puffer.value = str(ordner / ('fremd.exe' if h == 123 and fremd == 'pfad' else 'nomad.exe'))
+        return True
+
+    def zeiten(h, anfang, ende, kernel, benutzer):
+        anfang._obj.dwLowDateTime = 200
+        return True
+
+    k = SimpleNamespace(
+        OpenProcess=oeffnen, CloseHandle=lambda h: geschlossen.append(h),
+        WaitForSingleObject=lambda h, takt: 258,
+        QueryFullProcessImageNameW=bild, GetProcessTimes=zeiten,
+        TerminateProcess=lambda *args: pytest.fail('Fremder Prozess darf nie beendet werden'))
+    # Windows-/Start-Grenze ersetzt; Identitaetspruefung und gespeicherter Zustand bleiben echt.
+    monkeypatch.setattr(n, 'os', SimpleNamespace(name='nt', path=n.os.path))
+    monkeypatch.setattr(n.ctypes, 'WinDLL', lambda *args, **kw: k, raising=False)
+    monkeypatch.setattr(n.ctypes, 'get_last_error', lambda: 5, raising=False)
+    monkeypatch.setattr(n.subprocess, 'CREATE_NEW_PROCESS_GROUP', 0, raising=False)
+    monkeypatch.setattr(n.subprocess, 'CREATE_NO_WINDOW', 0, raising=False)
+    monkeypatch.setattr(n.subprocess, 'Popen', lambda argv, **kw: (
+        gestartet.append(argv) or SimpleNamespace(pid=456, poll=lambda: None)))
+
+    assert n.stand(liste)['server'] is False
+    n.stoppen(ordner, 'server')
+    assert 'server nicht gestartet' in capsys.readouterr().out
+    assert json.loads((ordner / 'server.pid').read_text())['pid'] == 123
+    n.starten(ordner, 'server')
+    n.starten(ordner, 'server')
+    assert len(gestartet) == 1
+    assert json.loads((ordner / 'server.pid').read_text()) == {'pid': 456, 'startzeit': 200}
+    assert n.stand(liste)['server'] is True
+    assert geoeffnet.count(123) == 3
+    assert geschlossen.count(123) == (0 if fremd == 'zugriff' else 3)
+    assert geschlossen.count(456) == 3
+
+
 def test_default_liste_und_ausfall_vor_packen(tmp_path, monkeypatch):
     config = tmp_path / 'config.json'
     config.write_text(json.dumps({'an': True, 'transport_server': 'https://example.invalid/privat.git',

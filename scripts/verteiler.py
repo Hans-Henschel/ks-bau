@@ -380,7 +380,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             if voll.is_dir() and not rel.startswith('_runtime/'):
                 ignoriert = w.git(ticket, '--literal-pathspecs', 'ls-files', '--others',
                                  '--ignored', '--exclude-standard', '-z', '--', rel)
-                if ignoriert:
+                mitreisend = w.git(ticket, '--literal-pathspecs', 'ls-files', '--cached',
+                                   '--others', '--exclude-standard', '-z', '--', rel) if ignoriert else b''
+                if ignoriert and not mitreisend:
                     hinweis = '[verteiler] Genannter ignorierter Ordner reist nicht mit: ' + voll.as_posix()
                     if hinweis not in hinweise:
                         hinweise.append(hinweis)
