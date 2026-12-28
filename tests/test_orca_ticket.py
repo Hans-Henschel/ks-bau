@@ -617,7 +617,7 @@ def test_papier_abschnitt_in_auftrag_idempotent(tmp_path):
         assert text.count("## Papier\n") == 1
         assert "papier-alt" not in text and str(pfad) in text
         assert "Hans-Henschel/kalter-stern" in text and "ticket/9001-x" in text
-        assert "Landung des Papiers: B′4; bis dahin nicht landen" in text
+        assert "landen 9001 --papier" in text and "nicht landen" not in text
         assert text.replace(block, "") == werk + starter
 
 

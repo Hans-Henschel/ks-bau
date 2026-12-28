@@ -2124,6 +2124,9 @@ _WACHE_ANFANG = '[ -x "${KS_PY:-}" ]'
 
 def _workflow():
     import yaml
+    # Der Mess-Workflow gehoert nur zum Haus ks-bau.
+    if not _WORKFLOW.is_file() and not (_ROOT / "ks-bau-haus-eigen.txt").is_file():
+        pytest.skip("bewusst: Mess-Workflow ist Haus-eigen und liegt nur in ks-bau (Plan W-KSBAU-6 B7.5)")
     return yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
 
 

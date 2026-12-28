@@ -919,10 +919,12 @@ def _werkstueck_abschnitt(projekt, nr, verweis):
 
 
 def _papier_abschnitt(nr, zweig, pfad):
-    """Plan B'2.2: Papier-Ort und ehrliche Landungsgrenze im Auftrag."""
+    """Plan B'2.2, B'4: Papier-Ort und Zwei-Schritt-Landung im Auftrag."""
     return ("## Papier\nPapier zu Ticket #%s: `%s`, Repo `Hans-Henschel/kalter-stern`, "
-            "Zweig `%s`.\nLandung des Papiers: B′4; bis dahin nicht landen\n\n"
-            % (nr, pfad, zweig))
+            "Zweig `%s`.\nLanden in zwei Schritten: zuerst "
+            "`python scripts/ticket_sitzung.py landen %s` (Code), danach "
+            "`python scripts/ticket_sitzung.py landen %s --papier` (dieses Papier).\n\n"
+            % (nr, pfad, zweig, nr, nr))
 
 
 def _spiel_warnung(werkstueck):
