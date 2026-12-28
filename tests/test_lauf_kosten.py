@@ -4,11 +4,15 @@ Verify RED: die bestehende Huelle verliert Konto/Kostenart/Startstand;
 test_huelle_traegt_konto_kostenart_und_stand prueft genau diesen Verlust.
 """
 from argparse import Namespace
+from pathlib import Path
 import sys
 import types
 
 import cli_adapter
 import pytest
+
+from lauf_kosten import kontingent_stand, kostenart
+from utils import atomic_write_json
 
 
 def _huelle(monkeypatch):
@@ -34,7 +38,6 @@ def test_huelle_traegt_konto_kostenart_und_stand(monkeypatch, tmp_path):
     # Naechster Bestand: TestE1a1Metadaten.test_metadaten_tragen_set_welle_anlass;
     # dort fehlt die Konten-/Kosten-Zusicherung.
     import cockpit_orca_limits as limits
-    from utils import atomic_write_json
     pfad = tmp_path / "verlauf.json"
     atomic_write_json(pfad, {"version": 1, "series": {
         "local|codex|test|weekly": {"points": [[100, 25, 300]]}}})
@@ -47,3 +50,164 @@ def test_huelle_traegt_konto_kostenart_und_stand(monkeypatch, tmp_path):
     assert gesehen["kontingent_start"] == "test:weekly=25@100/300"
     for feld in ("konto", "kostenart", "kontingent_start"):
         assert gesehen["langsmith_extra"]["metadata"][feld] == gesehen[feld]
+
+
+def test_kontingent_stand_nur_eigener_anbieter(tmp_path):
+    # Bestand: test_cockpit_orca_limits testet den Parser, nicht Konto->Anbieter.
+    pfad = tmp_path / "verlauf.json"
+    series = {}
+    for provider, ident, fenster in (("codex", "test", "weekly"),
+            ("claude", "alph", "weekly"), ("claude", "beta", "weekly"),
+            ("opencode-go", "test", "weekly"), ("opencode-go", "test", "monthly"),
+            ("antigravity", "test", "gemini-weekly")):
+        series[f"local|{provider}|{ident}|{fenster}"] = {
+            "points": [[90, 10, 300], [200, 99, 400], [100, 25, 300]]}
+    atomic_write_json(pfad, {"version": 1, "series": series})
+    assert kontingent_stand("openai", pfad, 150) == "test:weekly=25@100/300"
+    assert kontingent_stand("claude:anthropic", pfad, 150) == (
+        "alph:weekly=25@100/300;beta:weekly=25@100/300")
+    assert kontingent_stand("opencode-go", pfad, 150) == (
+        "test:monthly=25@100/300;test:weekly=25@100/300")
+    assert kontingent_stand("agy", pfad, 150) == "test:gemini-weekly=25@100/300"
+    assert kontingent_stand("openai", pfad, 80) == ""
+    assert kontingent_stand("commandcode", pfad, 150) == ""
+
+
+def test_kontingent_stand_ohne_datei_oder_defekt_leer(tmp_path, capsys, monkeypatch):
+    pfad = tmp_path / "fehlt.json"
+    assert kontingent_stand("openai", pfad, 150) == ""
+    assert capsys.readouterr().err == ""
+    for roh in ({"version": 2}, {"version": 1, "series": {
+            "local|codex|test|weekly": {"points": "falsch"}}}):
+        atomic_write_json(pfad, roh)
+        assert kontingent_stand("openai", pfad, 150) == ""
+        err = capsys.readouterr().err
+        assert len(err.splitlines()) == 1
+        assert "test" not in err and str(pfad) not in err
+    def unlesbar(*a, **k):
+        raise PermissionError("privat")
+    monkeypatch.setattr(Path, "read_text", unlesbar)
+    assert kontingent_stand("openai", pfad, 150) == ""
+    assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+def test_kostenart_unbelegt_ist_ungewiss():
+    for konto in ("", "opencode", "opencode:opencode", "unbelegt", "agy:agy"):
+        assert kostenart(konto) == "ungewiss"
+    for konto in ("claude:anthropic", "openai", "opencode-go", "commandcode", "agy"):
+        assert kostenart(konto) == "abo"
+
+
+def test_kontingent_ende_steht_am_ergebnis(monkeypatch, tmp_path, capsys):
+    import cockpit_orca_limits as limits
+    import lauf_kosten
+    pfad = tmp_path / "verlauf.json"
+    monkeypatch.setattr(limits, "VERLAUF_PFAD", pfad)
+    def speichern(prozent, zeit):
+        atomic_write_json(pfad, {"version": 1, "series": {
+            "local|codex|test|weekly": {"points": [[zeit, prozent, 300]]}}})
+    speichern(25, 100)
+    gesehen = _huelle(monkeypatch)
+    args = Namespace(cli="pi", model="openai/test")
+    lesungen = []
+    def messen(konto):
+        lesungen.append(konto)
+        return kontingent_stand(konto)
+    monkeypatch.setattr(lauf_kosten, "kontingent_stand", messen)
+    def lauf(a):
+        cli_adapter._kind_merkmale(a)
+        speichern(30, 101)
+        return 4
+    assert cli_adapter._mit_trace(lauf, args) == 4
+    assert lesungen == ["openai", "openai"]  # auch Kind-Merkmale lesen nicht erneut
+    assert gesehen["kontingent_start"] == "test:weekly=25@100/300"
+    assert gesehen["ergebnis"]["kontingent_ende"] == "test:weekly=30@101/300"
+    assert cli_adapter._LETZTER_LAUF["kontingent_ende"] == gesehen["ergebnis"]["kontingent_ende"]
+    def defekt(*a):
+        raise RuntimeError("privat")
+    monkeypatch.setattr(lauf_kosten, "kontingent_stand", defekt)
+    assert cli_adapter._mit_trace(lambda a: 4, args) == 4
+    assert "kontingent_ende" not in gesehen["ergebnis"]
+    err = capsys.readouterr().err
+    assert "Start fehlgeschlagen" in err and "Ende fehlgeschlagen" in err
+    assert "privat" not in err
+    monkeypatch.delenv("KS_SPUREN_AN")
+    capsys.readouterr()
+    assert cli_adapter._mit_trace(lambda a: 2, args) == 2
+    cli_adapter._trace_felder(args)
+    assert capsys.readouterr().err == ""  # keine Datei-Lesung ohne Spur
+
+
+def test_bau_versuch_reist_vom_graphen_bis_zur_huelle(monkeypatch, tmp_path):
+    import build
+    import graph_prototype_w_graph2 as gp
+    gesehen = _huelle(monkeypatch)
+    import cockpit_orca_limits as limits
+    monkeypatch.setattr(limits, "VERLAUF_PFAD", tmp_path / "fehlt.json")
+    monkeypatch.setattr(gp, "_require_test_welle", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "_bau_start_stand", lambda *a: {})
+    monkeypatch.setattr(gp, "plan_wurzel", lambda *a: tmp_path)
+    monkeypatch.setattr(gp, "_wahl_bericht_pfad_frisch", lambda: str(tmp_path / "wahl.json"))
+    monkeypatch.setattr(build, "_git_stand", lambda *a: {})
+    monkeypatch.setattr(cli_adapter, "cmd_run", lambda a: 4)
+    adapter_argv = []
+    def warte(argv, *a, **kw):
+        adapter_argv.append(argv)
+        assert cli_adapter.main(argv[2:]) == 4
+        return 4, "", ""
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warte)
+    def bau(args):
+        # Modell-Wahl ist eine eigene Grenze; der Transport bleibt echt.
+        args.cli, args.model = "pi", "openai/test"
+        return build._cmd_build_inner(args, "Auftrag", tmp_path, None, None, None)
+    monkeypatch.setattr(build, "cmd_build", bau)
+    cmds = []
+    class Erreicht(Exception):
+        pass
+    def starten(cmd, **kw):
+        cmds.append(cmd)
+        build.main(cmd[2:])
+        raise Erreicht  # keine Nachbereitung am fremden Graph-/Dateizustand
+    monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=starten))
+    state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
+                 build_cli="pi", build_model="openai/test", build_task_file="task.md",
+                 build_out_dir=str(tmp_path), versuche_inhalt=1, versuche_infra=2,
+                 versuche_stale=3, versuche_kontingent=4, stufe=2,
+                 bau_wechsel_ausschluss={"art": "konto", "cli": "pi", "model": "openai/test"})
+    with pytest.raises(Erreicht):
+        gp.build_node(state)
+    for feld, wert in (("bau_versuch", "10"), ("bau_stufe", "2"), ("bau_wechsel", "konto")):
+        assert gesehen[feld] == wert
+        assert gesehen["langsmith_extra"]["metadata"][feld] == wert
+        assert cmds[0][cmds[0].index("--" + feld.replace("_", "-")) + 1] == wert
+        assert adapter_argv[0][adapter_argv[0].index("--" + feld.replace("_", "-")) + 1] == wert
+    gesehen.clear()
+    state.update(versuche_inhalt=0, versuche_infra=0, versuche_stale=0,
+                 versuche_kontingent=0, stufe=0, bau_wechsel_ausschluss=None)
+    with pytest.raises(Erreicht):
+        gp.build_node(state)
+    for feld in ("bau_versuch", "bau_stufe", "bau_wechsel"):
+        assert feld not in gesehen
+        assert "--" + feld.replace("_", "-") not in cmds[1]
+        assert "--" + feld.replace("_", "-") not in adapter_argv[1]
+    for cli_main, prefix in ((cli_adapter.main, ["run", "--cli", "pi", "--model", "openai/test",
+                                              "--prompt-file", "task.md"]),
+                             (build.main, ["--cli", "pi", "--model", "openai/test",
+                                           "--task-file", "task.md", "--out-dir", str(tmp_path)])):
+        for schalter, wert in (("--bau-versuch", "0"), ("--bau-stufe", "-1"),
+                                ("--bau-wechsel", "falsch")):
+            with pytest.raises(SystemExit) as exc:
+                cli_main(prefix + [schalter, wert])
+            assert exc.value.code == 2
+
+
+def test_sammel_dienst_bildet_alle_neuen_merkmale_ab():
+    import yaml
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] /
+                             "config/otel_collector.yaml").read_text(encoding="utf-8"))
+    actions = config["processors"]["attributes/langfuse_ks"]["actions"]
+    for name in ("konto", "kostenart", "kontingent_start", "bau_versuch", "bau_stufe", "bau_wechsel"):
+        assert name in cli_adapter.TRACE_METADATA_FELDER
+        assert {"key": "langfuse.trace.metadata." + name,
+                "from_attribute": "langsmith.metadata." + name, "action": "upsert"} in actions
+    assert "kontingent_ende" in cli_adapter.TRACE_ERGEBNIS_OPTIONAL

@@ -385,7 +385,8 @@ def _bau_aufraeumen(proc, job):
 
 def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 welle_id=None, set_id=None, main_root=None, rolle=None,
-                workspace_root=None, control_root=None, lauf_rolle="bauer"):
+                workspace_root=None, control_root=None, lauf_rolle="bauer",
+                bau_versuch=None, bau_stufe=None, bau_wechsel=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
 
     Returns:
@@ -449,6 +450,10 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
             # ist --erlaube-datei-schreiben bau-pfad-lokal; kein Pruef-/
             # Audit-/Panel-/smoke-/langstack-Pfad setzt ihn (fail-closed).
             "--erlaube-datei-schreiben"]
+    for name, wert in (("bau-versuch", bau_versuch), ("bau-stufe", bau_stufe),
+                       ("bau-wechsel", bau_wechsel)):
+        if wert is not None:
+            argv += ["--" + name, str(wert)]
     if effort:
         argv += ["--effort", effort]
     if rolle is not None:
@@ -2269,6 +2274,10 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         # run_adapter-Default `bauer`.
         if getattr(args, "lauf_rolle", None) is not None:
             marker_kwargs["lauf_rolle"] = args.lauf_rolle
+        for name in ("bau_versuch", "bau_stufe", "bau_wechsel"):
+            wert = getattr(args, name, None)
+            if wert is not None:
+                marker_kwargs[name] = wert
         # S1-2: dieselbe Haltung wie oben — nur mitgeben, was gesetzt ist,
         # damit bestehende `run_adapter`-Attrappen ohne diese Keywords weiter
         # funktionieren (WFB-NAHT-01: neue Parameter immer freiwillig).
@@ -2661,6 +2670,12 @@ def main(argv=None):
                         help="OPTIONAL (W1c-E1): Mitschrift-Etikett der Rolle, an "
                              "cli_adapter --lauf-rolle durchgereicht. Ohne Angabe "
                              "'bauer'; der Plan-Schreib-Knoten setzt 'planer'.")
+    parser.add_argument("--bau-versuch", type=int, default=None,
+                        help="Bau-Versuch ab 1, nur Mitschrift.")
+    parser.add_argument("--bau-stufe", type=int, default=None,
+                        help="Bau-Stufe ab 0, nur Mitschrift.")
+    parser.add_argument("--bau-wechsel", choices=("modell", "konto"), default=None,
+                        help="Art des Bau-Wechsels, nur Mitschrift.")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help="Zeit-Notbremse in s (Default %d; 0 = aus, dann endet "
                              "ein Lauf nur ueber die Zustands-Riegel des Adapters "
@@ -2675,6 +2690,10 @@ def main(argv=None):
                         help="WIRKUNGSLOS seit W-ABBAU-3 E5 (frueher Test-Seam der "
                              "Sperrtafel); wird nur an cli_adapter durchgereicht.")
     args = parser.parse_args(argv)
+    for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0)):
+        wert = getattr(args, name)
+        if wert is not None and wert < minimum:
+            parser.error("--%s muss mindestens %d sein" % (name.replace("_", "-"), minimum))
     # GL-18: Set sofort nach Messbeginn (vor Pruefungen/Vorlauf/git), s. cmd_build.
     lastsicht.setze_kontext(args.set_id, quelle="build.py --set-id")
     if args.modellwahl and args.bau_freigabe_override is not None:

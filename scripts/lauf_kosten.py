@@ -71,6 +71,5 @@ def kontingent_stand(konto, pfad=None, jetzt=None):
         return ""
     except (OSError, UnicodeError, ValueError, FormatFehler):
         # Systemgrenze Orca-Datei: keine fremden Inhalte/Pfade im Fehlerkanal.
-        sys.stderr.write("[lauf_kosten] Kontingent-Verlauf nicht lesbar oder Format ungueltig.
-")
+        sys.stderr.write("[lauf_kosten] Kontingent-Verlauf nicht lesbar oder Format ungueltig.\n")
         return ""
