@@ -9,11 +9,12 @@ from pathlib import Path, PureWindowsPath
 import shlex
 import shutil
 import subprocess
+from subprocess import run as echt_run
 from types import SimpleNamespace
 
 import pytest
 import graph_prototype_w_graph2 as gp
-from start_hilfe import verborgen_kwargs
+from start_hilfe import flags_verborgen, verborgen_kwargs
 
 
 def git(repo, *args):
@@ -84,7 +85,6 @@ def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkey
     # Nachbar test_fk2_e9_audit_knoten_transportiert_bau_bericht: nur eine Runde.
     prompt = tmp_path / "prompt.md"
     prompt.write_text("PRUEFTEXT", encoding="utf-8")
-    echt = subprocess.run
     berichte = iter(["--- Modell-Bericht (fixture) ---\n" + text for text in
                      ("ERSTER-BAUBERICHT", "ZWEITER-BAUBERICHT", "ZWEITER-BAUBERICHT")])
     gesehen = []
@@ -95,7 +95,8 @@ def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkey
         if str(gp.GEGENCHECK_SCRIPT) in argv:
             gesehen.append(Path(argv[argv.index("--prompt-file") + 1]).read_text(encoding="utf-8"))
             return subprocess.CompletedProcess(argv, 0, json.dumps({"findings": []}), "")
-        return echt(argv, **kwargs)
+        return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
+                        creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
 
     monkeypatch.setattr(subprocess, "run", run)
     state = dict(welle_id="TEST-FIXDIENST", set_id="TEST-FIXDIENST", native="claude", workspace_root=str(werk),
@@ -318,7 +319,6 @@ def test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht(
     runtime.mkdir()
     bericht = b"BAU_AUSGABE " + (bytes([0xE4]) if fremde_kodierung == "bau" else b"a")
     (runtime / "build_01_out.txt").write_bytes(bericht)
-    echt = subprocess.run
     diff_aufrufe = []
 
     def run(argv, **kwargs):
@@ -327,7 +327,8 @@ def test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht(
             if len(subprocess.list2cmdline(argv)) > 32767:
                 raise OSError("Windows-Befehlszeile ueber 32767 Zeichen")
             diff_aufrufe.append(argv)
-        return echt(argv, **kwargs)
+        return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
+                        creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
 
     monkeypatch.setattr(subprocess, "run", run)
     text = auftrag(werk, tmp_path)
@@ -649,7 +650,6 @@ def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, c
         pu._git(werk, "log", "--format=%s")
     prompt = tmp_path / "prompt.md"
     prompt.write_text("PRUEFTEXT", encoding="utf-8")
-    echt = subprocess.run
 
     def run(argv, **kwargs):
         if "--raw" in argv:
@@ -657,7 +657,8 @@ def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, c
             if kwargs.get("text"):
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "Pfad")
             return subprocess.CompletedProcess(argv, 0, b"\xff", b"")
-        return echt(argv, **kwargs)
+        return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
+                        creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
 
     monkeypatch.setattr(subprocess, "run", run)
     assert pu.main(["--prompt-file", str(prompt), "--wurzel", str(werk),

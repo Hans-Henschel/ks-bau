@@ -23,6 +23,7 @@ if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
 import build  # noqa: E402
+from start_hilfe import flags_verborgen  # noqa: E402
 
 
 def _args(cli="opencode", model="m/x", out_dir=".", timeout=0):
@@ -281,13 +282,12 @@ def test_quittung_nennt_die_ausgabedatei(tmp_path, monkeypatch, art):
     # Nachbar test_kurzer_erfolgsbericht_wird_abgelegt prueft keine JSONL-Zuordnung.
     import json
     import subprocess
-    from start_hilfe import verborgen_kwargs
 
     for argv in (["init"], ["config", "user.name", "Test"],
                  ["config", "user.email", "test@example.invalid"]):
         subprocess.run(["git", "-C", str(tmp_path), *argv], check=True,
                        capture_output=True, stdin=subprocess.DEVNULL, timeout=15,
-                       **verborgen_kwargs())
+                       creationflags=flags_verborgen())
     ziel = tmp_path / "steuer" / "build_TEST_out.txt"
     monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
     env = "<<<KS_BUILD_BEGIN>>>" + json.dumps({
