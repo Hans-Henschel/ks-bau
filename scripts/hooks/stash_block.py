@@ -5,7 +5,10 @@ Matcher: Bash|PowerShell. Reine Stdlib, kein Fremd-SDK. 1:1-Adapter-Vorbild
 (Claude-Hook: stdin/JSON rein, exit-2/stderr + deny-JSON raus) - die Erkennungs-Logik `uses_git_stash` + alle
 Helfer liegen in checks/git_stash.py (Ein-Werkzeug-Prinzip, EIN Ort fuer Claude-Hook
 UND den neutralen Kern ks_gate). Diese Datei ist nur der Claude-Adapter: stdin/JSON
-rein, gesund exit-2/stderr + deny-JSON raus; eigener Ausfall Exit 3 an die Huelle.
+rein, gesund exit-2/stderr + deny-JSON raus; eigener Stash-Ausfall Exit 3 an die Huelle.
+Zweite Pruefung: checks/prozess_ende.beendet_nach_namen sperrt direkte Namens-Beendigung.
+Ihr Lade-/Lauffehler laesst laut mit Hinweis-JSON und Exit 0 durch, nie Exit 3:
+sonst wuerde die Huelle auch lesendes `git stash list` faelschlich sperren.
 
 Zweck (Vorfall 2026-07-19): `git stash` legt Aenderungen in EINEM Ref-Stapel
 (`refs/stash`) ab, der von ALLEN Git-Worktrees dieses Repos GETEILT wird - nicht pro
@@ -39,6 +42,20 @@ try:
 except Exception:  # Systemgrenze: Huelle entscheidet, ohne Import-Fehlertext.
     _IMPORT_AUSFALL = True
 
+try:
+    from checks.prozess_ende import beendet_nach_namen as _beendet_nach_namen
+except Exception:
+    _beendet_nach_namen = None  # getrennt: Stash bleibt auch bei diesem Ausfall gesund
+
+
+def _sperren(reason):
+    sys.stderr.write(reason)
+    # Exit 2 allein kann auch vor Skriptstart kommen; nur mit Urteil ist es eine Sperre.
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": reason}}, ensure_ascii=True) + "\n")
+    return 2
+
 
 def main():
     if _IMPORT_AUSFALL:
@@ -64,18 +81,18 @@ def main():
                 "(dauerhaft sichern) / manuelles Kopieren der Datei.\n"
                 "Lesend bleibt erlaubt: `git stash list`, `git stash show`.\n"
             )
-            sys.stderr.write(reason)
-            # #5640: Exit 2 allein kann auch von Python vor Skriptstart kommen.
-            # Nur die echte Sperre liefert zusaetzlich ein strukturiertes Urteil.
-            sys.stdout.write(json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": reason,
-                }
-            }, ensure_ascii=True) + "\n")
-            return 2
-        return 0
+            return _sperren(reason)
+        try:
+            if _beendet_nach_namen is None:
+                raise ImportError("Prozess-Ende-Kern nicht ladbar")
+            reason = _beendet_nach_namen(command)
+        except Exception:  # Zusatzgurt: eigener Ausfall darf nie den Stash-Notfilter ausloesen.
+            text = ("Prozess-Ende-Pruefung ausgefallen: Beenden nach Programmnamen blieb "
+                    "ungeprueft, Aktion laeuft durch. Waechter reparieren.")
+            sys.stdout.write(json.dumps({"systemMessage": text, "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True) + "\n")
+            return 0
+        return _sperren(reason) if reason else 0
     except Exception:
         return 3  # #5640: kaputte Eingabe/Laufzeitfehler an die Ausfall-Huelle.
 

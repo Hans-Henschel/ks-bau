@@ -7,6 +7,8 @@ Ruft AUSSCHLIESSLICH bestehende, IO-freie Pruef-Kerne auf (kein eigenes Ziel-Mus
   - checks.git_stash.uses_git_stash                           -> Stash-Riegel am Shell-Kanal
     (SYS-OPENHANDS-01 E7.12a: Paritaet zum Claude-Hook stash_block.py und zum
     OpenCode-Adapter, gleicher Grund-Text; der Stash-Stapel ist repo-weit geteilt)
+  - checks.prozess_ende.beendet_nach_namen                    -> direkte Namens-Beendigung
+    (Lade-/Prueffehler lassen durch, wie beim OpenCode-Adapter)
 Der Geheimnis-Lese-/Such-Riegel (checks.secret.evaluate, Bash) ist entfernt (W-SPERRABRISS-E1A,
 Hans-Entscheid 2026-10-24: Suchen sind frei).
 Der Persona-Schutz (checks.persona + Shell-Scan auf prompts/*.md) ist entfernt
@@ -68,6 +70,11 @@ try:
     from checks.git_stash import uses_git_stash as _uses_git_stash
 except Exception:
     _uses_git_stash = None
+
+try:
+    from checks.prozess_ende import beendet_nach_namen as _beendet_nach_namen
+except Exception:
+    _beendet_nach_namen = None  # fail-open wie die Stash-Pruefung
 
 # Geteilter V4A-Patch-Parser (scripts/hooks/_v4a_patch.py) - dieselbe Struktur-Uebersetzung wird
 # jetzt auch vom OpenCode-Adapter gebraucht (dessen apply_patch-Tool sendet denselben V4A-Text,
@@ -156,6 +163,13 @@ def _check_bash(tool_input, cwd=None):
                         "Kein git stash in keiner Form (Hans-Direktive, checks/git_stash.py).")
         except Exception:
             pass  # fail-open pro Scanner: ein Crash blockt nicht die Session
+    if _beendet_nach_namen is not None:
+        try:
+            grund = _beendet_nach_namen(command)
+            if grund:
+                return grund
+        except Exception:
+            pass  # fail-open wie Stash: nur positiv erkannte Treffer blockieren
     return None
 
 
