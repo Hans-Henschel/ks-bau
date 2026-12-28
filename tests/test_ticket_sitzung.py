@@ -1770,6 +1770,96 @@ class LageGh:
         raise AssertionError(args)
 
 
+class LageZweiGh(LageGh):
+    """T7-132/133: zwei getrennte API-Welten, auch bei gleicher PR-Nummer."""
+
+    def __init__(self, cwd_repo, je_repo, defekt=None):
+        super().__init__(tickets={"1": _tk(1, kinder=[(2, "CLOSED")]), "2": _tk(2, state="CLOSED")})
+        self.cwd_repo, self.je_repo, self.defekt = cwd_repo, je_repo, defekt
+
+    def __call__(self, *args):
+        if args[:2] == ("repo", "view"):
+            self.aufrufe.append(args)
+            return json.dumps({"nameWithOwner": self.cwd_repo})
+        if args[:2] == ("api", "graphql"):
+            self.aufrufe.append(args)
+            owner = next((a[6:] for a in args if a.startswith("owner=")), "{owner}")
+            name = next((a[5:] for a in args if a.startswith("name=")), "{repo}")
+            suche = next((a for a in args if a.startswith(("q=repo:", "alle=repo:"))), None)
+            repo = suche.split("repo:", 1)[1].split()[0] if suche else (
+                self.cwd_repo if owner == "{owner}" else owner + "/" + name)
+            if self.defekt and repo == self.defekt[0]:
+                if self.defekt[1] == "api":
+                    sys.exit("ABBRUCH: API nicht lesbar " + repo)
+                return json.dumps({"data": {"repository": None}})
+            self.prs = self.je_repo[repo]
+            return json.dumps(_pr_antwort(self, args))
+        return super().__call__(*args)
+
+
+@pytest.mark.parametrize("cwd_seite", [0, 1])
+@pytest.mark.parametrize("papier,code", [("MERGED", "OPEN"), ("OPEN", "MERGED"), ("MERGED", "CLOSED")])
+def test_t7_132_lage_beide_repos(monkeypatch, capsys, tmp_path, papier, code, cwd_seite):
+    """Teil 1; naechster A: neu Repo-Identitaet, Baum UND Angebote statt lokaler Auswahl.
+    Grenze: API/Orca gefaelscht, keine echte Zustellung oder Index-Race."""
+    ts = _modul()
+    repos = [ts.TICKET_REPO, ts._repo_von(ts.TICKET_REPO, ts.WERKZEUG_PROJEKT)]
+    je_repo = {r: [{"number": 7, "state": s, "headRefName": "ticket/1-x"}]
+               for r, s in zip(repos, (papier, code))}
+    gh = LageZweiGh(repos[cwd_seite], je_repo)
+    rc, out, err = _lage(monkeypatch, capsys, gh, "1")
+    erwartet = "weiter" if "OPEN" in (papier, code) else "schließen"
+    assert rc == 0 and err == ""
+    assert "PR: kalter-stern %s #7; ks-bau %s #7" % (papier, code) in out
+    assert "Vorschlag: %s |" % erwartet in out
+    assert "PR: kalter-stern kein PR; ks-bau kein PR" in out
+    monkeypatch.setattr(ts, "_gh", gh)
+    prs = ts._lage_prs_der_tickets([1])
+    assert {(p["repo"], p["number"]) for p in prs} == {(r, 7) for r in repos}
+    # Geschlossene Kinder duerfen einen offenen Antrag der anderen Seite nicht ueberstimmen.
+    eintraege = []
+    ts._lage_baum_gesammelt("1", eintraege)
+    assert eintraege[0]["vorschlag"] == erwartet
+    gh.tickets["100"] = _tk(100, kinder=[(1, "OPEN")])
+    gh.tickets["1"]["comments"] = [{"body": STAND_SAUBER}]
+    rc, out, err = _angebote(monkeypatch, capsys, tmp_path, gh, "100")
+    assert rc == 0
+    assert ("schließen" in out) == (erwartet == "schließen")
+    for args in gh.aufrufe:
+        if args[:2] == ("api", "graphql") and any(a.startswith("owner=") for a in args):
+            assert "owner={owner}" not in args and "name={repo}" not in args
+    # Gleichstand nur fuer Darstellung: Papier vor Code, nach der repo-lokalen Auswahl.
+    gleich = [dict(p, state="OPEN", number=99 if p["repo"] == repos[1] else 7) for p in prs]
+    assert ts._pr_waehlen(gleich, "1") == (7, "OPEN")
+    assert ts._pr_waehlen(gleich + [dict(gleich[0], number=8)], "1") == (8, "OPEN")
+
+
+@pytest.mark.parametrize("seite", [0, 1])
+@pytest.mark.parametrize("fehler", ["api", "form"])
+@pytest.mark.parametrize("angebote", [False, True])
+def test_t7_133_lage_seitenfehler(monkeypatch, capsys, tmp_path, seite, fehler, angebote):
+    """Teil 1; naechster B: neu Fehler jeder Seite, keine Teilausgabe/Angebote.
+    Grenze: API-Attrappe, keine Netz-/Orca-Probe."""
+    ts = _modul()
+    repos = [ts.TICKET_REPO, ts._repo_von(ts.TICKET_REPO, ts.WERKZEUG_PROJEKT)]
+    gh = LageZweiGh(repos[0], {r: [{"number": 7, "state": "MERGED", "headRefName": "ticket/1-x"}]
+                              for r in repos}, (repos[seite], fehler))
+    if angebote:
+        rc, out, err = _angebote(monkeypatch, capsys, tmp_path, gh, "1")
+    else:
+        rc, out, err = _lage(monkeypatch, capsys, gh, "1")
+    assert rc == 2 and out == "" and "ABBRUCH" in err
+
+
+def test_t7_133_lage_fremdes_repo_bleibt_einzeln(monkeypatch, capsys):
+    """Absicherung Teil 1; naechster B: fremdes CWD fragt kein zweites Repo.
+    Grenze: API gefaelscht; echte Repo-Erkennung nicht belegt."""
+    gh = LageZweiGh("test/fremd", {"test/fremd": []})
+    rc, out, err = _lage(monkeypatch, capsys, gh, "1")
+    assert rc == 0 and err == "" and "PR: kein PR" in out
+    assert sum(a[:2] == ("api", "graphql") for a in gh.aufrufe) == 2
+
+
 def _tk(nr, titel="T", state="OPEN", kinder=(), body="", comments=(), labels=(), gesamt=None):
     nodes = [{"number": k, "state": s} for k, s in kinder]
     return {"number": nr, "title": titel, "state": state, "body": body,
