@@ -580,7 +580,9 @@ def _kartenlisten():
 
 # Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
 # Fehler werden nicht gemerkt: der naechste Zugriff liest neu, niemals als {}.
-# Notschalter ausdruecklich durch Zuweisung setzen: FAMILIEN_ALLOWLIST = {}.
+# Notschalter FAMILIEN_ALLOWLIST = {} nur ausdruecklich per Zuweisung setzen:
+# schaltet nur den Familien-Filter ab, ersetzt keine lesbare Karte. Die Wahl
+# braucht weiterhin deren Freigaben; eine kaputte Karte ist zu reparieren.
 _KARTENLISTEN = None
 
 

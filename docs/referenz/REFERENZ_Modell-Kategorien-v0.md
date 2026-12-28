@@ -44,8 +44,10 @@ und den normalisierten Abrufnamen in B ab; Claude-Kurznamen bleiben ausgenommen.
 Die Karte ist dafuer die einzige Eintragsstelle. Ungueltige oder leere Tabellen,
 unbekannte Freigabe-Zeichen und eine leere abgeleitete Liste brechen beim ersten
 Zugriff auf die Kartenliste laut mit Dateipfad und Grund ab, nicht beim Import;
-die Karte ist dann zu reparieren. Nur ein im
-Prozess ausdruecklich gesetztes `FAMILIEN_ALLOWLIST = {}` bleibt der Notschalter.
+die Karte ist dann zu reparieren. Ein im Prozess ausdruecklich gesetztes
+`FAMILIEN_ALLOWLIST = {}` schaltet als Notschalter nur den Familien-Filter ab.
+Es ersetzt keine lesbare Karte: Die Wahl braucht weiterhin die Freigaben daraus;
+eine kaputte Karte ist auch mit diesem Notschalter zu reparieren.
 
 Die ausdrueckliche Claude-Namenspruefung akzeptiert Karten- oder Katalog-Namen;
 die automatische Wahl verwendet weiter nur die Karte. Der Drift-Waechter
