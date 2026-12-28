@@ -36,19 +36,23 @@ Erwarteter Exit (`erwartet` je Probe): Vorgabe 0; verglichen wird exakt (`ERWART
 `popup_block.sh` lehnt `AskUserQuestion` absichtlich mit Exit 2 ab (am Pruefkern gemessen 2026-12-21); ein
 durchgewinktes Popup (Exit 0) ist ein Befund, ebenso jeder andere Exit.
 
-Abstuerze hinter den Huellen: die Shell-Huellen enden bei Python-Fehlern mit 0. Der Messlauf nimmt Standardausgabe und
-Fehlerausgabe jedes Hooks auf, reicht sie weiter und wertet `ABSTURZ_MARKEN` als „nicht gelaufen“ (Exit 2).
+Abstuerze hinter den Huellen: viele Shell-Huellen enden bei Python-Fehlern mit 0. Seit #5640 melden
+`einordnung_waechter.sh`, `stash_block.sh` und `mainfolder_protect_block.sh` ihren Ausfall laut auf stdout-JSON,
+auch bei einer Ausfall-Sperre (` ausgefallen: `). Der Messlauf nimmt Standardausgabe und Fehlerausgabe jedes Hooks
+auf, reicht sie weiter und wertet `ABSTURZ_MARKEN` als „nicht gelaufen“ (Exit 2).
 Huellen mit verworfenem stderr (R4-Fund, Plan E7-6): `einordnung_waechter.sh` und `ruhig_marke.sh` verwerfen stderr
-ihres Python-Kerns selbst (`2>/dev/null`) und enden mit 0; ein Absturz haette dort keine Spur. Fuer jede solche Huelle
+ihres Python-Kerns selbst (`2>/dev/null`) und enden mit 0; ein Traceback des Kerns kommt dort nicht an. Fuer jede solche Huelle
 (erkannt am Huellen-Text: Zeile mit `"$PYBIN"` und `2>/dev/null`, Kern aus der `SCRIPT=`-Zeile, `huellen_mit_verworfenem_stderr`)
 bekommt die feste Menge zusaetzlich eine Probe `kern-NN-<Ereignis>`, die den Python-Kern direkt mit derselben Eingabe
 startet; sein Exit und sein Traceback zaehlen wie bei jedem Hook.
-Beide Kerne fangen eigene Fehler ab und enden mit 0: `ruhig_marke.py` schreibt eine Zeile `ruhig_marke: ...` auf stderr
-(zaehlt als Absturz-Marke, `KS_RUHIG_DIR` zeigt auf `<Ablage>/ruhig`), `einordnung_waechter.py` haengt eine Zeile
-`absturz` an `KS_EINORDNUNG_WAECHTER_PROTOKOLL` (im Messlauf eine eigene Datei unter `lauf-tmp/hook-ablage`, schon
-erlaubter Praefix, vor dem Lauf geleert); eine neue Zeile `absturz` nach einer Hook-Probe ergibt „nicht gelaufen“.
-Huellen mit stummem Durchlass (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`, `stash_block.sh`,
-`mainfolder_protect_block.sh`, `popup_block.sh`; sie enden bei fehlendem Skript oder Python still mit 0) meldet der
+Beide Kerne fangen eigene Fehler ab: `ruhig_marke.py` endet mit 0 und schreibt `ruhig_marke: ...` auf stderr
+(zaehlt als Absturz-Marke, `KS_RUHIG_DIR` zeigt auf `<Ablage>/ruhig`); `einordnung_waechter.py` versucht eine Zeile
+`absturz` an `KS_EINORDNUNG_WAECHTER_PROTOKOLL` anzuhaengen und endet seit #5640 mit 4 statt 0 (Wurzel-Importfehler:
+weiter 3). Exit 4 der direkten Einordnungs-Kern-Probe ergibt auch ohne Protokollzeile „nicht gelaufen“.
+Das Protokoll ist im Messlauf eine eigene Datei unter `lauf-tmp/hook-ablage` (schon erlaubter Praefix, vor dem Lauf
+geleert); eine neue Zeile `absturz` nach einer Hook-Probe ergibt ebenfalls „nicht gelaufen“.
+Huellen mit stummem Durchlass (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`,
+`popup_block.sh`; sie enden bei fehlendem Skript oder Python still mit 0) meldet der
 Messlauf selbst nicht. Dafuer gibt es den positiven Nachweis (Plan E7-6: „jeden in `.claude/settings.json` konfigurierten
 Hook-Aufruf“): `nachweis --protokoll <strace> --klon <Klon>` bildet aus den Einstellungen und dem Huellen-Text je
 Hook-Aufruf den Python-Kern (auch ausserhalb von `scripts/hooks/`, z. B. `scripts/nachzug.py`) und verlangt je Aufruf einen
@@ -64,7 +68,7 @@ Huelle ohne erkennbaren Kern: lauter Fehler, Exit 2. Gekuerzte `execve`-Argument
 Workflow setzt dafuer `strace -s 4096`.
 GRENZE (bleibt): der Nachweis belegt den START des Kerns, nicht sein Ende; stuerzt ein Kern hinter einer stummen Huelle
 nach dem Start ab, bleibt das ohne Spur (nur die zwei Huellen mit verworfenem stderr haben eine direkte Kern-Probe);
-`einordnung_waechter.sh` protokolliert einen Absturz ausserdem nur in einer Datei.
+`einordnung_waechter.sh` meldet seit #5640 den Ausfall auf stdout und protokolliert ihn zusaetzlich in einer Datei.
 
 Messlatte (Art `messlatte`): Exit 1 ist ihr roter Befund; Exit 2 oder 3 heisst „nicht messbar“ (Plan B′7.4: „und das
 Ergebnis Exit 2, nie gruen“) und ergibt hier „nicht gelaufen“, Gesamt-Exit 2.
@@ -119,7 +123,7 @@ ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absich
 # mit Ausnahmetyp (`EINLASS_AUSNAHME`).
 ABSTURZ_MARKEN = ("Traceback (most recent call last)", "Pruefkern nicht gefunden", "kein Python gefunden",
                   "Pruefung nicht gestartet", "Hook nicht gestartet", "ruhig_marke: ", "vormerkung_fehler: ",
-                  "interner Fehler ")
+                  "interner Fehler ", " ausgefallen: ")
 EINLASS_DIAGNOSE = "Einlass/Warten: "
 EINLASS_AUSNAHME = re.compile(r"\b\w*(?:Error|Exception): ")
 # Ablage der zwei stummen Kerne im Messlauf (Unterordner von `lauf-tmp`, schon erlaubter Praefix): Marken von
@@ -564,7 +568,10 @@ def lauf(job, klon, *, beispiel=None, koeder=None, runner=None, ergebnis=None, s
             if abstuerze > bekannte_abstuerze and marke is None:
                 marke = "Zeile absturz im Waechter-Protokoll"
             bekannte_abstuerze = abstuerze
-        nicht_gelaufen = (rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None
+        # #5640: eigener Einordnungs-Kern-Ausfall endet mit 4, selbst wenn auch sein Fehler-Log versagt.
+        kern_ausfall = (probe["art"] == "hook_kern" and rc == 4
+                        and Path(probe["argv"][-1]).name == "einordnung_waechter.py")
+        nicht_gelaufen = (rc is None or rc in NICHT_GELAUFEN_EXIT or rc < 0 or marke is not None or kern_ausfall
                           or (probe["art"] == "messlatte" and rc in MESSLATTE_NICHT_MESSBAR_EXIT))
         erwartet = probe.get("erwartet", 0)
         eintrag = {"name": probe["name"], "art": probe["art"], "exit": rc, "erwartet": erwartet,
