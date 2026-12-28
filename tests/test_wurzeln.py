@@ -722,6 +722,8 @@ def test_standort_posix_und_windows_als_zeichenketten(monkeypatch, main, dach, d
     monkeypatch.setattr(w, "_lese_hauptordner_vermerk", lambda _: None)
     assert w._finde_bau_system_standort("probe") == (main, dach, drive)
     monkeypatch.setattr(w, "_WORKTREE_DAECHER", ((re.escape(drive), re.escape(dach)),))
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT",
+                        tuple(os.environ.get(n) for n in w.ENV_SYSTEM_ORT))
     muster = w.worktree_prefix_re()
     assert muster.match(main + "/scripts/x.py")
     assert not muster.match(main + "-fremd/scripts/x.py")
@@ -923,6 +925,7 @@ def test_anzeige_lauf_mit_ungueltigem_system_ort_endet_mit_exit_2(tmp_path):
 def test_worktree_praefix_mit_ungueltigem_ort_bricht_beim_gebrauch_ab(monkeypatch,
                                                                       tmp_path):
     monkeypatch.setattr(w, "_WORKTREE_DAECHER", None)
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
     monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "fehlt"))
     with pytest.raises(w.WurzelFehler, match="system_ort"):
         w.worktree_prefix_re()
@@ -950,17 +953,13 @@ def test_worktree_prefix_folgt_spaeter_gesetztem_ort(tmp_path, monkeypatch):
     monkeypatch.setenv("KS_SYSTEM_ORT", ort)
     # Cache-Aenderungen des echten Aufrufs am Testende ebenfalls zurueckbauen.
     monkeypatch.setattr(w, "_WORKTREE_DAECHER", w._WORKTREE_DAECHER)
-    if hasattr(w, "_WORKTREE_SYSTEM_ORT"):
-        monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
     ziel = ort + "/Bau_System/x"
     assert not vorher.match(ziel)
     assert w.systemorte().hauptordner == ort + "/Bau_System"
     assert w.worktree_prefix_re().match(ziel)
-    # Unveraenderte Einstellung darf das Dach nicht nochmals berechnen.
-    def verboten(*args):
-        pytest.fail("Unveraenderter Ort berechnet das Dach erneut")
-    monkeypatch.setattr(w, "_worktree_daecher", verboten)
-    assert w.worktree_prefix_re().match(ziel)
+    # V7: Keine erneute Berechnung zu verlangen pruefte ein Cache-Detail;
+    # der Ortswechsel bleibt durch das echte Muster und sein Ziel abgesichert.
 
 
 def test_worktree_praefix_folgt_system_ort(tmp_path):

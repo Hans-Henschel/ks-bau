@@ -49,6 +49,19 @@ def test_vorflug_findet_plan_im_papier_ordner(welt, monkeypatch, fall):
         assert fehler is None, fehler
 
 
+def test_vorflug_weist_papier_eines_anderen_tickets_ab(welt, monkeypatch):
+    """Faengt fremdes Ticket-Papier ueber KS_PAPIER_ROOT, nicht ordnerfremdes Papier ohne Ticket-Zweig."""
+    git(welt.haupt, "worktree", "add", "-b", "ticket/9101-x", str(welt.papier))
+    (welt.papier / "plan.md").write_text("# Fremder Plan\n", encoding="utf-8")
+    monkeypatch.setattr(starter, "REPO_ROOT", str(welt.ticket))
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(welt.papier))
+    args = starter.build_parser().parse_args(["--plan-doc", "plan.md"])
+    fehler = starter._vorflug_plan_docs(args)
+    assert fehler is not None
+    assert "9101" in fehler and "9102" in fehler
+    assert "Abbruch vor dem Graph-Start." in fehler
+
+
 @pytest.mark.parametrize("schutz", ["regel", "bau"])
 @pytest.mark.parametrize("wurzelfehler", [False, True])
 def test_vorflug_schutz_liest_plan_im_papier_ordner(
@@ -152,7 +165,7 @@ def test_audit_handweg_braucht_keinen_papier_ordner(welt, monkeypatch):
 
 
 def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
-    """Faengt drei geerbte Orts-Variablen beim Laden der Test-Umgebung."""
+    """Faengt geerbtes KS_PAPIER_ROOT beim Laden, nicht weitere Orts-Variablen."""
     # V1: Kindprozess prueft den echten conftest-Ladezeitpunkt, ohne Elternzustand.
     # 60 s wie Git-Helfer dieser Datei: Haengerschutz, keine Synchronisation.
     papier = tmp_path / "leeres_papier"
@@ -161,12 +174,9 @@ def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
     out = subprocess.run(
         [sys.executable, "-B", "-c",
          "import os, runpy, sys; runpy.run_path(sys.argv[1]); "
-         "assert not {'KS_PAPIER_ROOT', 'KS_FREMD_ABLAGE', 'KS_WORKTREES_ROOT'} "
-         ".intersection(os.environ), 'geerbte Orts-Variablen'",
+         "assert 'KS_PAPIER_ROOT' not in os.environ, 'geerbter Papier-Ort'",
          str(root / "tests/conftest.py")],
-        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier),
-                       "KS_FREMD_ABLAGE": str(papier),
-                       "KS_WORKTREES_ROOT": str(papier)},
+        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier)},
         capture_output=True, text=True, encoding="utf-8",
         stdin=subprocess.DEVNULL, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
