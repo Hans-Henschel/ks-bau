@@ -1029,6 +1029,56 @@ def test_baum_bestaetigung_nach_halber_sekunde(monkeypatch):
     assert zeit[0] >= .8
 
 
+def test_quellenwert_im_bericht_begrenzt(welt, monkeypatch):
+    lauf, *_ = welt
+    raw = json.dumps({'antwort': 'x' * 70000}, indent=2)
+    kleiner = '0.9 \n' + 'y' * 70000
+    ungeordnet = '1.1 \n' + 'z' * 70000
+    monkeypatch.setattr(w, 'nvchecker_aufrufen', lambda *a: (
+        {'objekt': raw, 'kleiner': kleiner, 'ungeordnet': ungeordnet, 'gut': '1.1'},
+        {}, {'kleiner': -1, 'ungeordnet': None, 'gut': 1}))
+    d = lauf([eintrag(k) for k in ('objekt', 'kleiner', 'ungeordnet', 'gut')])
+    assert {f['grund'] for f in d['nicht_pruefbar']} == {
+        'Quelle nennt Vorabfassung / keine vergleichbare Nummer',
+        'Quelle kleiner als Sammlung', 'keine vergleichbare Reihenfolge'}
+    assert len(d['melden']) == 1 and d['melden'][0]['eintrag'] == 'gut'
+    for f, original in zip(d['nicht_pruefbar'], (raw, kleiner, ungeordnet)):
+        assert len(f['neu']) <= 96 and f['neu'].endswith('…')
+        assert '\n' not in f['neu'] and '\r' not in f['neu']
+        assert f['neu'] == ' '.join(original.split())[:95] + '…'
+        assert ' | Quelle ' + f['neu'] in d['klartext']
+    assert len(klartext_bericht(d, d['melden'], 0)) < 65536
+
+
+def test_link_vergleich_und_weitere_vorab_woerter(welt, monkeypatch):
+    lauf, _, tags, gesehen, zu = welt
+    tagliste = ['v1.0', 'v9.0', 'Release-1.0', 'Release-1.1']
+    for repo in ('https://github.com/a/b.git', 'https://github.com/A/B'):
+        tags[repo] = tagliste
+        zu.write_text(json.dumps({'alt': {'source': 'git', 'git': repo}}), encoding='utf-8')
+        for link in ('https://github.com/a/B/releases/tag/Release-1.0',
+                     'https://api.github.com/repos/A/b.git/releases/tags/Release-1.0'):
+            d = lauf([eintrag(quelle=link)])
+            assert d['melden'][0]['neu'] == '1.1', (repo, link)
+            assert re.fullmatch(gesehen['alt']['include_regex'], 'Release-1.0')
+            values, errors, comparisons = auswahl_im_bootstrap(
+                monkeypatch, gesehen, {'alt': '1.0'}, {'alt': tagliste})
+            assert values == {'alt': '1.1'} and not errors and comparisons == {'alt': 1}
+        # Only the repository is case-insensitive, never the tag itself.
+        d = lauf([eintrag(quelle='https://github.com/a/b/releases/tag/release-1.0')])
+        assert d['melden'][0]['neu'] == '9.0'
+    repo = 'https://github.com/a/b'
+    zu.write_text('{}', encoding='utf-8')
+    for suffix in ('-prerelease', '-devel', '-unstable', '-insider', '-insiders', '-CR1', '-cr23'):
+        tags[repo] = ['v1.0' + suffix, 'v1.1' + suffix]
+        for quelle in (repo, repo + '/releases/tag/v1.0' + suffix):
+            d = lauf([eintrag(quelle=quelle), eintrag('gut')])
+            assert not d['melden'] and 'kein Tag zur Version' in d['klartext'], suffix
+            assert 'alt' not in gesehen
+        assert w.tag_form(eintrag(), '1.0', tags[repo], repo=repo) is None
+    assert w.tag_form(eintrag(), '1.0', ['v1.0-linux'], repo=repo) is not None
+
+
 def test_zwei_laeufe_kennung(welt):
     lauf, v, *_ = welt
     v["alt"] = "1.1"
