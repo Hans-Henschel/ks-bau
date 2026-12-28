@@ -63,6 +63,9 @@ class Welt:
         self.fehlt = set()
         self.venv = set()
         self.venv_konsole = False
+        self.ohne_psutil = False
+        self.importe = []
+        self.orca_aufrufe = []
         self.herkunft = "https://example.invalid/erfunden/ks-bau.git"
         self.beim_start = self.normaler_start
 
@@ -142,6 +145,7 @@ class Welt:
             self.ereignisse.append("beenden " + art)
 
     def orca(self, orca_bin, argumente):
+        self.orca_aufrufe.append(orca_bin)
         if argumente[1] == "list":
             if "list" in self.ablehnen:
                 raise runner.RunnerFehler("orca terminal list: Runtime nicht erreichbar")
@@ -160,6 +164,10 @@ class Welt:
 
     def gh(self):
         return 0, ""
+
+    def importiert(self, python, modul):
+        self.importe.append((python, modul))
+        return not self.ohne_psutil
 
     def hauptordner(self):
         return r"X:\erfunden\haupt"
@@ -1058,3 +1066,150 @@ def test_unlesbare_prozesse_stehen_in_der_schlussmeldung(klon, capsys):
         assert lauf(welt, *argv) == 0
         ende = capsys.readouterr().out.strip().splitlines()[-1]
         assert "1 Python-Prozess(e) nicht lesbar" in ende and "keiner aus der alten" not in ende
+
+
+# --- Code-Review e614119 ------------------------------------------------------
+
+def spaeter_bewusst_gesperrt(welt, capsys):
+    """Mensch schaltet die Aufgabe aus und sperrt: der Befehl darf nicht selbst freigeben."""
+    aendere_aufgabe(welt, aktiv=False)
+    assert dauer.sperre_setzen(True)
+    welt.ereignisse.clear()
+    capsys.readouterr()
+    assert lauf(welt) == 1
+    assert "nicht selbst frei" in capsys.readouterr().out
+    assert dauer.ist_gesperrt() is True and welt.ereignisse == []
+
+
+@pytest.mark.parametrize("erneuter_aufruf", [False, True])
+def test_nach_exit_3_bleibt_eine_spaetere_sperre(klon, capsys, erneuter_aufruf):
+    """cr-a975442c8f6a-e614119-1"""
+    welt = Welt(klon)
+    welt.beim_start = lambda: None
+    assert lauf(welt) == 3
+    if erneuter_aufruf:  # eingeschaltete Aufgabe: der erneute Aufruf geht weiter
+        welt.beim_start = welt.normaler_start
+        assert lauf(welt) == 0
+    spaeter_bewusst_gesperrt(welt, capsys)
+
+
+@pytest.mark.parametrize("wie", ["run_abgelehnt", "strg_c_beim_warten", "strg_c_beim_einschalten"])
+def test_abbruch_nach_dem_einschalten_bleibt_eine_spaetere_sperre(klon, capsys, wie):
+    """cr-a975442c8f6a-e614119-1"""
+    welt = Welt(klon)
+    echt = welt.schtasks
+    if wie == "run_abgelehnt":
+        welt.ablehnen = {"run"}
+    elif wie == "strg_c_beim_warten":
+        welt.beim_start = lambda: None
+        unterbrich(welt, lambda: "run" in welt.ereignisse)
+    else:
+        def schtasks(*a):
+            antwort = echt(*a)
+            if a[-1] == "/enable" and welt.ereignisse.count("enable") == 1:
+                raise KeyboardInterrupt
+            return antwort
+
+        welt.schtasks = schtasks
+    assert lauf(welt) == 1
+    assert aktiv(welt)
+    welt.ablehnen = set()
+    welt.schtasks = echt
+    spaeter_bewusst_gesperrt(welt, capsys)
+
+
+@pytest.mark.parametrize("wiederherstellen", ["gelingt", "scheitert"])
+def test_strg_c_beim_aufheben_der_sperre_stellt_trotzdem_her(klon, capsys, monkeypatch, wiederherstellen):
+    """cr-a975442c8f6a-e614119-2"""
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    capsys.readouterr()
+    echt_sperre, echt_sch = dauer.sperre_setzen, welt.schtasks
+
+    def sperre(gesperrt):
+        if not gesperrt:
+            raise KeyboardInterrupt
+        return echt_sperre(gesperrt)
+
+    def beenden(pid, start):
+        raise KeyboardInterrupt
+
+    def schtasks(*a):
+        if wiederherstellen == "scheitert" and a[-1] == "/enable":
+            raise KeyboardInterrupt
+        return echt_sch(*a)
+
+    monkeypatch.setattr(dauer, "sperre_setzen", sperre)
+    welt.beenden, welt.schtasks = beenden, schtasks
+    assert lauf(welt, "--zurueck") == 1
+    aus = capsys.readouterr().out
+    assert 'herzschlag_dauer.py" sperre aus' in aus
+    if wiederherstellen == "gelingt":
+        assert "ist wieder aktiv" in aus and aktiv(welt)
+    else:
+        assert "schtasks /change /tn %s /enable" % um.AUFGABE in aus
+
+
+@pytest.mark.parametrize("ersteinrichtung", [True, False])
+def test_fehlendes_psutil_stoppt_in_der_vorpruefung(klon, capsys, ersteinrichtung):
+    """cr-a975442c8f6a-e614119-3"""
+    welt = Welt(klon) if ersteinrichtung else alter_rechner(klon)
+    welt.ohne_psutil = True
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    python = r"X:\erfunden\py\python.exe"
+    assert '& "%s" -m pip install psutil' % python in aus
+    assert welt.importe == [(python, "psutil")] and welt.ereignisse == []
+
+
+@pytest.mark.parametrize("rc, soll", [(0, True), (1, False)])
+def test_import_probe_wertet_nur_den_exit_code(rc, soll):
+    """cr-a975442c8f6a-e614119-3"""
+    aussen = um.Aussen()
+    aufrufe = []
+    aussen._lauf = lambda teile: aufrufe.append(teile) or (rc, b"", "")
+    assert aussen.importiert("py.exe", "psutil") is soll
+    assert aufrufe == [["py.exe", "-B", "-c", "import psutil"]]
+
+
+@pytest.mark.parametrize("danach, laut", [
+    (([], []), False),
+    (([(7, 99, "python.exe neu.py")], []), False),
+    (([(7, 70, "python.exe alt.py")], []), True),
+    (([], [7]), True),
+], ids=["weg", "pid_neu_vergeben", "lebt_noch", "unlesbar"])
+def test_beenden_verschwundener_prozess_ist_erreicht(danach, laut):
+    """cr-a975442c8f6a-e614119-4"""
+    aussen = um.Aussen()
+
+    def powershell(text):
+        raise um.UmstellFehler("Stop-Process verweigert")
+
+    aussen._powershell = powershell
+    aussen.prozesse = lambda: danach
+    if laut:
+        with pytest.raises(um.UmstellFehler, match="verweigert"):
+            aussen.beenden(7, 70)
+    else:
+        aussen.beenden(7, 70)
+
+
+LEER_ORCA = r"X:\erfunden mit leer\orca.exe"
+
+
+@pytest.mark.parametrize("form", ['--orca-bin="%s"', '"--orca-bin=%s"', '--orca-bin "%s"'],
+                         ids=["wert_in_anfuehrung", "ganz_in_anfuehrung", "zwei_teile"])
+def test_orca_pfad_mit_leerzeichen_wird_nach_windows_regeln_gelesen(klon, form):
+    """cr-a975442c8f6a-e614119-5"""
+    welt = alter_rechner(klon)
+    baum = um._baum(welt.xml)
+    feld = baum.find(".//{%s}Arguments" % um.NS)
+    feld.text = feld.text.replace('--orca-bin "%s"' % ORCA, form % LEER_ORCA)
+    welt.xml = um._als_text(baum)
+    assert lauf(welt) == 0
+    assert set(welt.orca_aufrufe) == {LEER_ORCA}
+
+
+def test_zerlegen_kennt_maskierte_anfuehrungszeichen():
+    """cr-a975442c8f6a-e614119-5"""
+    assert um._zerlegen('a "[\\"x y\\"]" c:\\d\\ "e\\\\" ""') == ["a", '["x y"]', "c:\\d\\", "e\\", ""]

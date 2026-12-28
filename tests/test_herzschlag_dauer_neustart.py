@@ -316,8 +316,9 @@ def test_stand_vor_kindstart(monkeypatch, capsys, lesbar):
     def run(befehl, **kwargs):
         if befehl[0] == "git":
             reihenfolge.append(("stand", befehl[1:]))
-            return SimpleNamespace(returncode=0 if lesbar else 128,
-                                   stdout="abc\n", stderr="kaputt")
+            kwargs["stdout"].write(b"abc\n")
+            kwargs["stderr"].write(b"kaputt")
+            return SimpleNamespace(returncode=0 if lesbar else 128)
         reihenfolge.append(("kind", hd.os.environ.get(hd.STAND_ENV)))  # geerbt
         return SimpleNamespace(returncode=0)
 
@@ -326,6 +327,25 @@ def test_stand_vor_kindstart(monkeypatch, capsys, lesbar):
     assert reihenfolge == [("stand", ["rev-parse", "HEAD:scripts"]),
                            ("kind", "abc" if lesbar else None)]
     assert ("kaputt" in capsys.readouterr().err) is not lesbar
+
+
+def test_haengendes_git_beim_stand_lesen_wird_herzschlag_fehler(monkeypatch):
+    """cr-a975442c8f6a-e614119-6. Faengt: ohne Zeitgrenze steht die Zustellung still.
+
+    Ausgabe in Dateien: an Rohren wartet `run` unter Windows auch nach dem Abbruch
+    auf einen Enkel von git.
+    """
+    gesehen = {}
+
+    def run(befehl, **kwargs):
+        gesehen.update(kwargs)
+        raise subprocess.TimeoutExpired(befehl, kwargs.get("timeout"))
+
+    monkeypatch.setattr(hd.subprocess, "run", run)
+    with pytest.raises(hd.hz.HerzschlagFehler, match="Stand nicht lesbar"):
+        hd._stand_lesen()
+    assert gesehen["timeout"] == 60
+    assert not gesehen.get("capture_output") and gesehen["stdout"] is not subprocess.PIPE
 
 
 @pytest.mark.schwer(warum_nicht_leichter="prueft den echten git-Aufruf an einem Wegwerf-Repo",
