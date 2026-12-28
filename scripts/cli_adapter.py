@@ -1023,7 +1023,38 @@ def _trace_versand_nutzbar():
             and _otel_pakete_nutzbar() and _trace_modus_setzen())
 
 
-def _verbrauch_in_spur(kurzname, modell, zahlen):
+def _sitzungs_spur(name, run_type, startzeit, metadata, *, inputs=None, run_id=None):
+    """RunTree mit historischer Startzeit VOR post(), nur fuer Sitzungen.
+
+    trace()/traceable() 0.18.2 nehmen keine Startzeit an. Nachtraegliches
+    Setzen reicht nicht: OTel kann post bereits vor patch exportieren.
+    RunTree-API: docs.langchain.com/langsmith/annotate-code#use-the-runtree-api.
+    """
+    from contextlib import contextmanager
+    from langsmith import get_tracing_context, tracing_context
+    from langsmith.run_trees import RunTree
+
+    @contextmanager
+    def spur():
+        kw = {}
+        if inputs is not None:
+            kw["inputs"] = inputs
+        if run_id is not None:
+            kw["id"] = run_id
+        lauf = RunTree(name=name, run_type=run_type, start_time=startzeit,
+                       extra={"metadata": metadata},
+                       client=get_tracing_context().get("client"), **kw)
+        lauf.post()
+        try:
+            with tracing_context(parent=lauf, client=lauf.client):
+                yield lauf
+        finally:
+            lauf.end()
+            lauf.patch()
+    return spur()
+
+
+def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
     """Gemeinsamer Baustein W6: je Aufruf EINE Generation (`run_type="llm"`) unter der
     laufenden Huelle — mit Modellname und Token-Zahlen, die das Kind-Programm
     selbst gemeldet hat.
@@ -1075,8 +1106,12 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
     if zahlen.get("unvollstaendig"):
         _LETZTER_LAUF["verbrauch_quelle"] = "unvollstaendig"
         return "unvollstaendig"
-    if not (_ok(zahlen.get("input_tokens")) and _ok(zahlen.get("output_tokens"))
-            and zahlen["input_tokens"] + zahlen["output_tokens"] > 0):
+    if not (_ok(zahlen.get("input_tokens")) and _ok(zahlen.get("output_tokens"))):
+        _LETZTER_LAUF["verbrauch_quelle"] = "fehlt"
+        return "fehlt"
+    token_summe = (sum(zahlen["sitzungs_usage"].values()) if kurzname == "sitzung"
+                   else zahlen["input_tokens"] + zahlen["output_tokens"])
+    if token_summe == 0:
         _LETZTER_LAUF["verbrauch_quelle"] = "fehlt"
         return "fehlt"
     usage = {"input_tokens": zahlen["input_tokens"],
@@ -1118,14 +1153,17 @@ def _verbrauch_in_spur(kurzname, modell, zahlen):
                 # W-MW-1a: JSON-Text hat in Langfuse Vorrang vor gen_ai.usage.
                 # input ist hier OHNE Cache; 5m und 1h bleiben eigene Preisarten.
                 metadata["ks_sitzungs_usage"] = json.dumps(zahlen["sitzungs_usage"])
+                if "sitzungs_kosten" in zahlen:
+                    metadata["ks_sitzungs_kosten"] = json.dumps(zahlen["sitzungs_kosten"])
             if kurzname in ("pi", "opencode"):
                 # E2/D: Exporter 0.10.10 schreibt input_token_details nur als
                 # Text. Freie numerische Metadaten bleiben numerisch; der
                 # Collector mappt sie nach gen_ai.usage.cache_*_input_tokens.
                 metadata.update({"ks_" + k: v for k, v in details.items()})
-            with _ls_trace(name=VERBRAUCH_NAME, run_type="llm",
-                           metadata=metadata, **_kw
-                           ) as lauf:
+            kontext = (_sitzungs_spur(VERBRAUCH_NAME, "llm", startzeit, metadata)
+                       if kurzname == "sitzung" else _ls_trace(
+                           name=VERBRAUCH_NAME, run_type="llm", metadata=metadata, **_kw))
+            with kontext as lauf:
                 lauf.end(outputs={"usage_metadata": usage})
     except Exception as exc:
         sys.stderr.write("[trace] Verbrauchs-Generation nicht erzeugt: %s\n" % exc)
@@ -1380,8 +1418,13 @@ def _mit_trace(fn, args):
         if faden:
             metadaten[TRACE_FADEN_MERKMAL] = faden
             _HUELLE_FADEN["tp"] = faden
-        gehuellt(**felder, langsmith_extra={"metadata": metadaten,
-                                            "run_id": run_id})
+        if getattr(args, "anlass", None) == "sitzung":
+            with _sitzungs_spur(TRACE_NAME, "chain", args.sitzungs_startzeit,
+                               metadaten, inputs=felder, run_id=run_id) as lauf:
+                lauf.end(outputs=_kern(**felder))
+        else:
+            gehuellt(**felder, langsmith_extra={"metadata": metadaten,
+                                                "run_id": run_id})
     except BaseException as exc:
         # `BaseException` statt `Exception` (Audit-Runde 3, Punkt 2): wirft die
         # Trace-Schicht einen Ersatz, der KEIN `Exception` ist, kaeme sonst
