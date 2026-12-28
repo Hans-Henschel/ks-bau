@@ -3741,6 +3741,8 @@ def ausfall_statistik(findings):
     W-PRF-ABLAUF/pruefer_messung.py existiert noch nicht; diese Zahlen sind die
     additive Uebergabe an dessen spaeteren S1-S6-Konsumenten, kein neues Urteil.
     """
+    from verteiler import ist_transportstoerung
+    findings = [f for f in findings if not ist_transportstoerung(f.get('abbruch_grund'), f.get('note'))]
     wertbar = [f for f in findings if not ist_anbieter_absage(f)[0]]
     n = len(wertbar)
     ausfall = sum(f.get("adapter_exit") != 0 or f.get("returncode") != 0
@@ -3755,7 +3757,10 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    from verteiler import ist_transportstoerung
     for i, f in enumerate(list(findings) + list(verworfen or [])):
+        if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+            continue
         if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
                 and f.get("verdict") is not None):
             continue
