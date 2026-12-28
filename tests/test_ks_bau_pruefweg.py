@@ -360,6 +360,8 @@ VORTEST_SCHRITTE = {
     "Index herstellen": None,
     "gitleaks v8.30.1 laden und Pruefsumme pruefen": None,
     "Erzeugnisse bereitstellen": None,
+    "Weiche Pruefungen ausfuehren": None,
+    "Weiche Pruefungen melden": "${{ steps.weich.outcome == 'failure' }}",
     "Pruefreihe ausfuehren": None,
     "Sekunden je Pruefung": "${{ always() && steps.reihe.conclusion != 'skipped' }}",
 }
@@ -378,7 +380,8 @@ def _vortest_schritte(job: dict) -> list[str]:
             fehler.append(f"{VORTEST}: unbekannte Schritt-Bedingung an {schritt.get('name')}")
         if any(REIHE in z for z in _befehle({"steps": [schritt]})):
             continue
-        if "continue-on-error" in schritt:
+        # W13-C1a: ausschliesslich der Melde-Schritt darf neben weich Fehler durchlassen.
+        if "continue-on-error" in schritt and schritt.get("name") != "Weiche Pruefungen melden":
             fehler.append(f"{VORTEST}: continue-on-error am Schritt {schritt.get('name')}")
     return fehler
 
@@ -392,7 +395,8 @@ def _vortest_reihe(job: dict) -> list[str]:
     for schritt in schritte:
         if "if" in schritt:
             fehler.append(f"{VORTEST}: Schritt-Bedingung an der Pruefreihe")
-        if "continue-on-error" in schritt:
+        # W13-C1a: keine pauschale Lockerung; nur id weich ist weich, _trennung prueft die Zuordnung.
+        if "continue-on-error" in schritt and schritt.get("id") != "weich":
             fehler.append(f"{VORTEST}: continue-on-error an der Pruefreihe")
         zeilen = _befehle({"steps": [schritt]})
         if any(REIHE in z and BEREICH not in z for z in zeilen):
@@ -434,8 +438,16 @@ def _vortest_rahmen(ablauf: dict, job: dict) -> list[str]:
     if (job.get("env", {}).get("KOPF_SHA") != ANTRAGS_KOPF or len(checkouts) != 1
             or checkouts[0].get("ref") != ANTRAGS_KOPF or checkouts[0].get("fetch-depth") != 0):
         fehler.append(f"{VORTEST}: geprueft wird nicht der Antrags-Kopf mit vollem Verlauf")
-    umgebungen = [ablauf.get("env", {}), job.get("env", {}), *(s.get("env", {}) for s in job.get("steps", []))]
-    if any("SKIP" in u for u in umgebungen) or any(re.search(r"\bSKIP\b", z) for z in _befehle(job)):
+    # W13-C1a: SKIP nur an den zwei Aufrufen, jeweils aus der Gegenliste; keine weiteren Ausnahmen.
+    skip_falsch = "SKIP" in ablauf.get("env", {}) or "SKIP" in job.get("env", {})
+    for s in job.get("steps", []):
+        env = s.get("env", {})
+        if "SKIP" not in env:
+            continue
+        erwartet = "${{ env.KS_HART }}" if s.get("id") == "weich" else "${{ env.KS_WEICH }}"
+        if REIHE not in str(s.get("run", "")) or env["SKIP"] != erwartet:
+            skip_falsch = True
+    if skip_falsch or any(re.search(r"\bSKIP\b", z) for z in _befehle(job)):
         fehler.append(f"{VORTEST}: SKIP laesst Haken aus")
     return fehler
 
@@ -474,6 +486,94 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
     if any(PYTEST.search(z) for z in _befehle(job)):
         fehler.append(f"{VORTEST}: direkter pytest-Aufruf")
     return fehler + _vortest_rahmen(ablauf, job) + _vortest_schritte(job) + _vortest_reihe(job)
+
+
+def _trennung(dateien):
+    fehler = []
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    haken = {h.get("alias", h["id"]) for r in config["repos"] for h in r["hooks"]}
+    weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor"}
+    listen = []
+    for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
+        ablauf = yaml.safe_load(dateien[datei])
+        job = ablauf["jobs"][name]
+        if "continue-on-error" in job or "SKIP" in ablauf.get("env", {}):
+            fehler.append("Job oder Ablauf laesst Pruefungen aus")
+        if any(re.search(r"\bSKIP\b", z) for z in _befehle(job)):
+            fehler.append("SKIP im Shell-Code")
+        env = job.get("env", {})
+        weich = str(env.get("KS_WEICH", "")).split(",")
+        hart = str(env.get("KS_HART", "")).split(",")
+        listen.append((weich, hart))
+        if (set(weich) != weich_soll or set(hart) != haken - weich_soll
+                or len(weich) != len(set(weich)) or len(hart) != len(set(hart))):
+            fehler.append("Listen nicht vollstaendig und getrennt")
+        schritte = job["steps"]
+        reihen = [s for s in schritte if REIHE in str(s.get("run", ""))]
+        if len(reihen) != 2:
+            fehler.append("nicht zwei Aufrufe")
+            continue
+        w, h = reihen
+        if (w.get("id") != "weich" or w.get("continue-on-error") is not True or "if" in w
+                or "if" in h or "continue-on-error" in h):
+            fehler.append("weich vor hart ohne Bedingung")
+        for schritt, skip in ((w, "KS_HART"), (h, "KS_WEICH")):
+            if schritt.get("env", {}).get("SKIP") != "${{ env." + skip + " }}":
+                fehler.append("SKIP nicht aus richtiger Liste")
+        i = schritte.index(w)
+        melde = schritte[i + 1]
+        if (melde.get("name") != "Weiche Pruefungen melden"
+                or melde.get("if") != "${{ steps.weich.outcome == 'failure' }}"
+                or melde.get("continue-on-error") is not True
+                or "scripts/vortest_zeiten.py weich --log" not in str(melde.get("run", ""))):
+            fehler.append("Meldung fehlt")
+        for s in schritte:
+            if s not in (w, melde) and "continue-on-error" in s:
+                fehler.append("fremdes continue-on-error")
+            if s not in reihen and "SKIP" in s.get("env", {}):
+                fehler.append("fremdes SKIP")
+        if "SKIP" in env:
+            fehler.append("SKIP am Job")
+    if listen[0] != listen[1]:
+        fehler.append("Listen nicht gleich")
+    return fehler
+
+
+def test_hart_und_weich_getrennt():
+    assert _trennung(_echter_stand()) == []
+
+
+def test_gegenproben_hart_und_weich():
+    stand = _echter_stand()
+    assert _trennung(stand) == []
+    for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
+        # YAML-Objekte veraendern statt fragiler Teilstrings; jede Mutation muss anschlagen.
+        for art in ("vertauscht", "luecke", "doppelt", "hart-weich", "meldebedingung", "hart-if", "skip", "weich-nach-hart", "job-weich", "skip-ablauf"):
+            ablauf = yaml.safe_load(stand[datei])
+            job = ablauf["jobs"][name]
+            w, h = [s for s in job["steps"] if REIHE in str(s.get("run", ""))]
+            if art == "vertauscht":
+                job["env"]["KS_WEICH"], job["env"]["KS_HART"] = job["env"]["KS_HART"], job["env"]["KS_WEICH"]
+            elif art == "luecke":
+                job["env"]["KS_HART"] = job["env"]["KS_HART"].replace("vortest-bestand,", "")
+            elif art == "doppelt":
+                job["env"]["KS_HART"] += ",bandit"
+            elif art == "hart-weich":
+                h["continue-on-error"] = True
+            elif art == "meldebedingung":
+                job["steps"][job["steps"].index(w) + 1]["if"] = "false"
+            elif art == "hart-if":
+                h["if"] = "false"
+            elif art == "weich-nach-hart":
+                i, j = job["steps"].index(w), job["steps"].index(h)
+                job["steps"][i], job["steps"][j] = h, w
+            elif art == "job-weich":
+                job["continue-on-error"] = True
+            elif art == "skip-ablauf":
+                ablauf["env"] = {"SKIP": "vortest-secret"}
+            else:
+                h["env"]["SKIP"] = "vortest-secret"
+            assert _trennung({**stand, datei: yaml.safe_dump(ablauf)}), (datei, art)
 
 
 def test_vortest_am_antrag():
@@ -547,7 +647,6 @@ def test_gegenproben_vortest():
     proben["Zeitsumme mit Rechner-Bedingung"] = (
         neu("if: ${{ always() && steps.reihe.conclusion != 'skipped' }}", fremd),
         "Schritt-Bedingung an Sekunden je Pruefung")
-    reihe_env = "        id: reihe\n        env:\n"
     kopf = "${{ github.event.pull_request.head.sha }}"
     proben.update({
         "Schritt fehlt": (neu("      - name: Index herstellen\n", "      - name: Index\n"),
@@ -561,7 +660,7 @@ def test_gegenproben_vortest():
         "Reihe ohne Exit-Code": (
             neu("          }\n          exit $LASTEXITCODE\n\n      - name: Sekunden", "          }\n\n      - name: Sekunden"),
             "Exit-Code der Reihe"),
-        "Haken uebersprungen": (neu(reihe_env, reihe_env + "          SKIP: vortest-gitleaks\n"), "SKIP"),
+        "Haken uebersprungen": (neu("SKIP: ${{ env.KS_WEICH }}", "SKIP: vortest-gitleaks"), "SKIP"),
         "zweiter Ausloeser": (neu("on:\n  pull_request:", "on:\n  pull_request_target:\n  pull_request:"),
                               "weiterer Ausloeser"),
         "Pfad-Filter": (neu("    branches: [main]\n", "    branches: [main]\n    paths-ignore: ['**.md']\n"),

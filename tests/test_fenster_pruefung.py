@@ -589,15 +589,55 @@ def test_plan_und_tools_werden_geprueft(tmp_path, monkeypatch):
     assert any("ROT: plan/a/treiber.py:2" in z for z in aus) and any("ROT: tools/b.py:2" in z for z in aus)
 
 
+def test_ausfall_hat_eigenen_code_und_fund_geht_vor(tmp_path, monkeypatch):
+    # Naechster Test: test_syntaxfehler_ist_rot_fail_closed kennt keine Mischung aus Fund und Ausfall.
+    rc, aus = _lauf(tmp_path, monkeypatch, {"README.txt": "x\n"},
+                    {"scripts/kaputt.py": "def f(:\n"})
+    assert rc == 3 and any("nicht parsebar" in z for z in aus), aus
+    (tmp_path / "gemischt").mkdir()
+    bereich = _pr(tmp_path / "gemischt", monkeypatch, {"README.txt": "x\n"},
+                  {"scripts/a.py": "import subprocess\nsubprocess.run(['a'])\n",
+                   "scripts/z.py": "def f(:\n"})
+    rc, aus = fp.pruefe(bereich)
+    assert rc == 1 and any("ROT: scripts/a.py:2" in z for z in aus)
+    assert any("nicht parsebar" in z for z in aus)
+    # Git kann auch erst nach einem echten Fund ausfallen: Fund darf nicht verloren gehen.
+    echt = fp._git
+    def git(*args):
+        if args == ("show", ":scripts/z.py"):
+            raise fp.GitFehler("Lesen fehlgeschlagen")
+        return echt(*args)
+    monkeypatch.setattr(fp, "_git", git)
+    assert fp.pruefe(bereich)[0] == 1
+    monkeypatch.setattr(fp, "_git", lambda *a: (_ for _ in ()).throw(fp.GitFehler("git kaputt")))
+    assert fp.main(["--bereich", bereich]) == 3
+    # Skript-Einstieg: eigener Import-Fehler muss ebenfalls den Ausfall-Code liefern.
+    import builtins
+    import runpy
+    echter_import = builtins.__import__
+    for modul in ("verschiebung_erkennen", "start_hilfe", "testgate_klassen"):
+        def importiere(name, *args, **kwargs):
+            if name == modul:
+                raise ImportError("Modul nicht ladbar")
+            return echter_import(name, *args, **kwargs)
+        with monkeypatch.context() as m:
+            m.setattr(builtins, "__import__", importiere)
+            with pytest.raises(SystemExit) as exc:
+                runpy.run_path(fp.__file__, run_name="__main__")
+            assert exc.value.code == 3
+
+
 def test_syntaxfehler_ist_rot_fail_closed(tmp_path, monkeypatch):
     rc, aus = _lauf(tmp_path, monkeypatch, {"README.txt": "x\n"}, {"scripts/kaputt.py": "def f(:\n    pass\n"})
-    assert rc == 1 and any("ROT: scripts/kaputt.py:1" in z and "nicht parsebar" in z for z in aus), aus
+    # W13-C1a-E4: Ausfall ist kein Fund; eigener Code, nicht als bestanden behauptet.
+    assert rc == 3 and any("NICHT PRUEFBAR: scripts/kaputt.py:1" in z and "nicht parsebar" in z for z in aus), aus
 
 
 def test_nicht_dekodierbare_datei_ist_rot(tmp_path, monkeypatch):
     rc, aus = _lauf(tmp_path, monkeypatch, {"README.txt": "x\n"},
                     {"scripts/latin.py": "# \xe4\xf6\xfc\nimport subprocess\n".encode("latin-1")})
-    assert rc == 1 and any("nicht als UTF-8 lesbar" in z for z in aus), aus
+    # W13-C1a-E4: UTF-8-Ausfall bekommt ausschliesslich Code 3.
+    assert rc == 3 and any("nicht als UTF-8 lesbar" in z for z in aus), aus
 
 
 def test_bom_datei_wird_gelesen(tmp_path, monkeypatch):
@@ -620,7 +660,8 @@ def test_binaerdatei_wird_uebergangen_und_genannt(tmp_path, monkeypatch):
 def test_git_fehler_ist_rot_fail_closed(tmp_path, monkeypatch):
     _pr(tmp_path, monkeypatch, {"scripts/a.py": BASIS}, {"scripts/a.py": BASIS + "x = 1\n"})
     rc, aus = fp.pruefe("0000000000000000000000000000000000000000..1111111111111111111111111111111111111111")
-    assert rc == 1 and aus[0].startswith("ROT (fail-closed): git nicht lesbar")
+    # W13-C1a-E4: Git-Ausfall bleibt laut, unterscheidet sich aber von echten Funden.
+    assert rc == 3 and aus[0].startswith("NICHT PRUEFBAR: git nicht lesbar")
 
 
 def test_ausgabe_ist_ascii(tmp_path, monkeypatch):
@@ -643,7 +684,8 @@ def test_nichts_vorgemerkt_trotz_aenderungen_im_bereich_ist_nicht_pruefbar(tmp_p
     basis, kopf = bereich.split("..")
     _git(tmp_path, "reset", "-q", "--soft", kopf)
     rc, aus = fp.pruefe(bereich)
-    assert rc == 1 and len(aus) == 1 and "nicht pruefbar" in aus[0] and f"git reset --soft {basis}" in aus[0], aus
+    # W13-C1a-E4: leerer Index ist Ausfall, niemals ein Fenster-Fund.
+    assert rc == 3 and len(aus) == 1 and "NICHT PRUEFBAR" in aus[0] and f"git reset --soft {basis}" in aus[0], aus
     assert fp.pruefe(f"{kopf}..{kopf}")[0] == 0  # wirklich leerer Bereich bleibt gruen
 
 
@@ -679,7 +721,8 @@ def test_modul_zuweisung_macht_aufruf_meldepflichtig():
 def test_lese_und_parse_fehler_nie_per_ausnahme_unterdrueckbar(tmp_path, monkeypatch):
     nachricht = "x\n\nFenster-sichtbar: scripts/kaputt.py · Grund\n"
     rc, aus = _lauf(tmp_path, monkeypatch, {"README.txt": "x\n"}, {"scripts/kaputt.py": "def f(:\n"}, nachricht)
-    assert rc == 1 and any("nicht parsebar" in z for z in aus)
+    # W13-C1a-E4: Ausfall nicht durch Ausnahme verschweigen, mit eigenem Code melden.
+    assert rc == 3 and any("nicht parsebar" in z for z in aus)
 
 
 # ---------------------------------------------------------------------------------------------

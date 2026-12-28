@@ -123,6 +123,96 @@ def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
         assert not muster.search(fremd), fremd
 
 
+# W13-C1a: Fehlergrenze ist der Kleber, Kindprozess-Funde bleiben hart.
+def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
+    hinweise = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
+    for fehler in (vortest_hook.HookFehler, ImportError, RuntimeError, OSError):
+        def kaputt(name):
+            raise fehler("Pruefer nicht ladbar")
+        with monkeypatch.context() as m:
+            m.setattr(vortest_hook, "pruefe", kaputt)
+            for name in vortest_hook.PRUEFUNGEN:
+                assert vortest_hook.main([name]) == (0 if name in hinweise else 1), name
+                aus = capsys.readouterr()
+                assert ("::warning::" in aus.out + aus.err) is (name in hinweise)
+    # Echter merge-base-Ausfall an der Git-Grenze, nicht pruefe() ersetzt.
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "basis")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", "kopf")
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "keine merge-base"))
+    assert vortest_hook.main(["fenster"]) == 0
+    assert "::warning::" in capsys.readouterr().out
+    assert vortest_hook.main(["secret"]) == 1
+    assert vortest_hook.main(["unbekannt"]) == 1
+    # Nur Fenster-Code 3 wird uebersetzt; kein pauschales Durchlassen von Kindprozess-Ausfaellen.
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("basis", "kopf", "basis"))
+    monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
+    for rc in (0, 1, 2, 3, 7):
+        monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
+        assert vortest_hook.main(["fenster"]) == (0 if rc == 3 else rc)
+        assert vortest_hook.main(["secret"]) == rc
+        assert vortest_hook.main(["testlisten"]) == rc
+    # Auch ein Import-Fehler VOR main() folgt derselben Positivliste am Skript-Einstieg.
+    import builtins
+    import runpy
+    import sys
+    echter_import = builtins.__import__
+    def importiere(name, *args, **kwargs):
+        if name == "start_hilfe":
+            raise ImportError("Start-Hilfe nicht ladbar")
+        return echter_import(name, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "__import__", importiere)
+        for name, rc in (("fenster", 0), ("secret", 1), ("testliste", 1)):
+            m.setattr(sys, "argv", [vortest_hook.__file__, name])
+            with pytest.raises(SystemExit) as exc:
+                runpy.run_path(vortest_hook.__file__, run_name="__main__")
+            assert exc.value.code == rc
+
+
+def test_weiche_funde_werden_als_warnung_gemeldet(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "weich.log"
+    hart = tmp_path / "hart.log"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    log.write_text("Ruff erweitert........Failed\n- hook id: ruff\n- duration: 0.1s\n"
+                   "Bandit........Failed\n- hook id: bandit\n- duration: 0.2s\n"
+                   "Basis........Skipped\n- hook id: ruff-basis\n", encoding="utf-8")
+    assert vortest_zeiten.main(["weich", "--log", str(log)]) == 0
+    aus = capsys.readouterr().out
+    assert aus.count("::warning::") == 2
+    assert "Ruff erweitert" in aus and "Bandit" in aus and "haelt nicht an" in aus
+    assert "haelt nicht an" in summary.read_text(encoding="utf-8")
+    hart.write_text("Ruff erweitert........Skipped\n- hook id: ruff\n"
+                    "Bandit........Skipped\n- hook id: bandit\n"
+                    "Basis........Passed\n- hook id: ruff-basis\n- duration: 0.3s\n", encoding="utf-8")
+    assert vortest_zeiten.main(["summe", "--log", str(log), "--log", str(hart)]) == 0
+    aus = capsys.readouterr().out
+    assert "**0.60**" in aus and aus.count("| Ruff erweitert |") == 1
+    # Ein Job-Log enthaelt beide Laeufe; identische Deduplizierung wie summe.
+    pruefungen = vortest_zeiten.lies_pruefungen(log.read_text() + hart.read_text())
+    assert len(pruefungen) == 3
+    assert vortest_zeiten.tabelle(pruefungen)[1] == pytest.approx(0.6)
+    import json
+    def gh(args):
+        if "workflows/" in args[0]:
+            return json.dumps({"workflow_runs": [{"id": 1}]})
+        if args[0].endswith("logs"):
+            return log.read_text() + hart.read_text()
+        return json.dumps({"jobs": [{"id": 2, "name": "ks-vortest", "conclusion": "success",
+                                    "started_at": "2026-12-25T00:00:01Z",
+                                    "created_at": "2026-12-25T00:00:00Z"}]})
+    gesammelt = vortest_zeiten.sammle(1, "ks-vortest.yml", gh=gh)
+    assert len(gesammelt[0]["pruefungen"]) == 3
+    assert gesammelt[0]["summe_s"] == pytest.approx(0.6)
+    for inhalt in ("", "Einrichtung fehlgeschlagen", "Basis........Passed\n"):
+        log.write_text(inhalt, encoding="utf-8")
+        assert vortest_zeiten.main(["weich", "--log", str(log)]) == 0
+        aus = capsys.readouterr().out
+        assert aus.count("::warning::") == 1 and "nicht gelaufen" in aus
+    assert vortest_zeiten.main(["weich", "--log", str(tmp_path / "fehlt")]) == 0
+    assert capsys.readouterr().out.count("::warning::") == 1
+
+
 # --- Kleber: Bereich und Argumente ------------------------------------------------------------
 
 @pytest.fixture

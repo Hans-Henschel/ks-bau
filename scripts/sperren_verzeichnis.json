@@ -1828,21 +1828,8 @@
       "haken": []
     },
     {
-      "werkzeug": "ruff, zwei Haken (`.pre-commit-config.yaml`)",
-      "haelt_an_bei": "Syntax- und Fehlerregeln in geänderten Python-Dateien",
-      "dateien": [
-        ".pre-commit-config.yaml"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [
-        "ks-gate"
-      ],
-      "haken": []
-    },
-    {
-      "werkzeug": "bandit (`.pre-commit-config.yaml`)",
-      "haelt_an_bei": "shell= in geänderten Python-Dateien (B602; Ausnahmen laut Hook-Konfiguration)",
+      "werkzeug": "ruff-Basis-Haken ruff-basis (`.pre-commit-config.yaml`)",
+      "haelt_an_bei": "Syntax- und sicher brechende Fehler in geänderten Python-Dateien",
       "dateien": [
         ".pre-commit-config.yaml"
       ],
