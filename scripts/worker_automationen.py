@@ -605,10 +605,19 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
                        if r.get("aktiv", True) and not r.get("bot")]
     if aktive_ohne_bot:
         ausgabe("⚠ aktiv ohne bot (kein Bot-Wecker erzeugbar): %s" % ", ".join(aktive_ohne_bot))
+    routine_in_new = False
     for r in eigene:
-        if "wache" in r:
-            ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
-    ausgabe("Modell der Routinen laut routing: %s/%s · Abweichungen: %d" % (agent, modell, abweichungen))
+        if r.get("runs_in", RUNS_IN) == "new":
+            if "wache" in r:
+                ausgabe("%s · Modell laut Zeitplan: %s" % (r["wache"], r["modell"]))
+            else:
+                routine_in_new = True
+            continue
+        # Chat-Wecker: Orca liefert kein Modell-Feld (gemessen 2026-12-28), darum weder Pruefung noch Abweichung.
+        zeitplan = " (Zeitplan nennt %s)" % r["modell"] if "wache" in r else ""
+        ausgabe("%s · Modell nicht geprüft: es gilt das Modell des Chats%s" % (wecker_name(r), zeitplan))
+    routing_text = "Modell der Routinen laut routing: %s/%s · " % (agent, modell) if routine_in_new else ""
+    ausgabe("%sAbweichungen: %d" % (routing_text, abweichungen))
     return EXIT_ABWEICHUNG if abweichungen else EXIT_OK
 
 
