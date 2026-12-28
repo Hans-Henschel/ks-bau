@@ -527,6 +527,116 @@ def test_zuordnung_nur_bekannte_quellen_und_felder(welt, capsys):
         assert "Zuordnung" in capsys.readouterr().err
 
 
+def auswahl_im_bootstrap(monkeypatch, config, old, treffer):
+    """Real production bootstrap; replace only remote retrieval, offline in CI."""
+    echt = w.prozess_ausgabe
+    prefix = '''import sys,types,importlib.util,json,re,tomllib
+from pathlib import Path
+if importlib.util.find_spec('nvchecker') is None:
+ from packaging.version import parse
+ pkg=types.ModuleType('nvchecker'); pkg.__path__=[]
+ sort=types.ModuleType('nvchecker.sortversion'); sort.sort_version_keys={'parse_version':parse}
+ sys.modules['nvchecker']=pkg; sys.modules['nvchecker.sortversion']=sort
+from nvchecker.sortversion import sort_version_keys
+mainmod=types.ModuleType('nvchecker.__main__')
+def retrieve():
+ root=Path(sys.argv[2]).parent
+ config=tomllib.loads((root/'nv.toml').read_text(encoding='utf-8'))
+ values={}
+ for k,raw in supplied.items():
+  c=config[k]
+  candidates=[v for v in raw if re.fullmatch(c['include_regex'],v)] if 'include_regex' in c else list(raw)
+  if importlib.util.find_spec('nvchecker.core') is not None:
+   from nvchecker.core import apply_list_options
+   v=apply_list_options(candidates,c,k)
+  else:
+   # Explicit foreign-library test boundary on CI, never product fallback.
+   v=max(candidates,key=sort_version_keys[c['sort_version_key']]) if candidates else None
+  if v is not None:
+   if 'from_pattern' in c: v=re.sub(c['from_pattern'],c['to_pattern'],v)
+   values[k]={'version':v}
+ (root/'newver.json').write_text(json.dumps({'version':2,'data':values}),encoding='utf-8')
+mainmod.main=retrieve
+sys.modules['nvchecker.__main__']=mainmod
+'''
+
+    def kind(argv, env, *, zeitgrenze):
+        return echt([argv[0], '-c', prefix + 'supplied=' + repr(treffer) + '\n' + argv[2], *argv[3:]],
+                    env, zeitgrenze=10)  # H6 transport bound, as existing bootstrap test.
+
+    with monkeypatch.context() as mp:
+        mp.setattr(w, 'prozess_ausgabe', kind)
+        original_spec = w.importlib.util.find_spec
+        mp.setattr(w.importlib.util, 'find_spec', lambda name: object() if name in ('nvchecker', 'jq') else original_spec(name))
+        return ECHTES_NV(config, old, w.git_umgebung())
+
+
+def test_schluessel_je_eintrag_mit_zahl_im_vorsatz(monkeypatch):
+    config, old, treffer, erwartet = {}, {}, {}, {}
+    for i, (pre, a, b, suf) in enumerate([
+            ('box2d-v', '3.9.0', '3.10.0', ''), ('python3-v', '1.9', '1.10', ''),
+            ('release-', '4.9', '4.10', ''), ('v', '4.8', '4.10', '-stable')]):
+        k = str(i)
+        form = w.tag_form(eintrag(version=a), a, [pre + a + suf])
+        config[k] = {'source': 'git', 'git': 'https://github.com/a/b', **form}
+        old[k], treffer[k], erwartet[k] = a, [pre + b + suf, pre + a + suf], b
+    values, errors, comparisons = auswahl_im_bootstrap(monkeypatch, config, old, treffer)
+    assert values == erwartet
+    assert not errors and comparisons == dict.fromkeys(config, 1)
+
+
+def test_fertige_fassung_schlaegt_vorabfassung_bei_mehreren_treffern(monkeypatch):
+    config, old, treffer = {}, {}, {}
+    for source in ('regex', 'jq', 'httpheader'):
+        config[source] = {'source': source, 'url': 'https://example.invalid/'}
+        old[source], treffer[source] = '1.9', ['2.0', '2.0rc1', '2.0b1', '99.0-exp.2']
+    values, errors, comparisons = auswahl_im_bootstrap(monkeypatch, config, old, treffer)
+    assert values == dict.fromkeys(config, '2.0')
+    assert not errors and comparisons == dict.fromkeys(config, 1)
+    assert w.nummer('2.9.0.post0') == '2.9.0.post0'
+    values, errors, comparisons = auswahl_im_bootstrap(
+        monkeypatch, {'post': config['regex']}, {'post': '2.9.0'}, {'post': ['2.9.0.post0', '2.9.0']})
+    assert values == {'post': '2.9.0.post0'} and not errors and comparisons == {'post': 1}
+    assert w.versions_schluessel('2.0rc1', Version) < w.versions_schluessel('1.0', Version)
+
+
+def test_form_tag_ohne_exp_pre_und_mit_nullen(welt):
+    lauf, _, tags, gesehen, _ = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['4.7-exp', '4.7-stable', '4.8-exp', '4.8-stable']
+    d = lauf([eintrag(version='4.7', quelle=repo)])
+    assert d['melden'][0]['neu'] == '4.8'
+    assert re.fullmatch(gesehen['alt']['include_regex'], '4.8-stable')
+    for word in ('pre', 'exp', 'experimental', 'canary', 'nightly', 'snapshot', 'alpha', 'beta', 'rc', 'preview', 'dev'):
+        for quelle in (repo, repo + '/releases/tag/v1.0.0-' + word):
+            assert w.tag_form(eintrag(quelle=quelle), '1.0.0', ['v1.0.0-' + word]) is None
+        assert w.nummer('1.0.0-' + word) is None
+        assert w.versions_schluessel('1.0.0-' + word, Version) < w.versions_schluessel('0.9', Version)
+    for word in ('express', 'prefab', 'alphabet', 'betamax'):
+        assert not w.PRE.search(word)
+    for unknown in ('x', 'test'):
+        form = w.tag_form(eintrag(), '4.7', ['4.7-' + unknown, '4.7-stable'])
+        assert re.fullmatch(form['include_regex'], '4.8-stable')
+        form = w.tag_form(eintrag(), '4.7', ['4.7-' + unknown, '4.7'])
+        assert re.fullmatch(form['include_regex'], '4.8')
+    for n, ts in [('4.0', ['v4.0.0', 'v4.1.0']), ('4.0.0', ['v4.0', 'v4.1'])]:
+        tags[repo] = ts
+        assert lauf([eintrag(version=n, quelle=repo)])['melden'][0]['neu'] in ('4.1', '4.1.0')
+    assert w.tag_form(eintrag(), '0.3.0', ['v0.3.0e', 'v0.3.1']) is None
+    assert w.tag_form(eintrag(), '6000.1.0', ['6000.1.0f1']) is None
+
+
+def test_hinweis_hinter_der_version_stoert_nicht(welt):
+    lauf, v, _, gesehen, _ = welt
+    for alt, neu in [('4.7.2 (4.8 beta verfuegbar)', '4.8'), ('5.9 (Preview-Features aus)', '5.10'),
+                     ('Schema 2.0 (beta geplant)', '2.1'), ('Unreal Engine 5.9 (preview aus)', '5.10')]:
+        v['alt'] = neu
+        d = lauf([eintrag(version=alt), eintrag('dev', '2.0.0-dev.3.10'), eintrag('pre', '2.23.0-pre.2')])
+        assert d['melden'][0]['neu'] == neu
+        assert 'alt' in gesehen and 'dev' not in gesehen and 'pre' not in gesehen
+        assert {e['kennung'] for e in d['nicht_pruefbar']} == {'dev', 'pre'}
+
+
 def test_zwei_laeufe_kennung(welt):
     lauf, v, *_ = welt
     v["alt"] = "1.1"
