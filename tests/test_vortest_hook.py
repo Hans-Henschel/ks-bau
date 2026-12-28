@@ -126,6 +126,10 @@ def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
 # W13-C1a: Fehlergrenze ist der Kleber, Kindprozess-Funde bleiben hart.
 def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     hinweise = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
+    # Ohne verbose verschluckt pre-commit Warnungen bestandener Hinweis-Haken.
+    assert {name for name, hook in _hooks().items() if hook.get("verbose") is True} == {
+        "vortest-" + name for name in hinweise
+    }
     for fehler in (vortest_hook.HookFehler, ImportError, RuntimeError, OSError):
         def kaputt(name):
             raise fehler("Pruefer nicht ladbar")

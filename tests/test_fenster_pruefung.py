@@ -589,7 +589,9 @@ def test_plan_und_tools_werden_geprueft(tmp_path, monkeypatch):
     assert any("ROT: plan/a/treiber.py:2" in z for z in aus) and any("ROT: tools/b.py:2" in z for z in aus)
 
 
-def test_ausfall_hat_eigenen_code_und_fund_geht_vor(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fehlerart", [SyntaxError, ValueError, RecursionError, fp.GitFehler, OSError])
+@pytest.mark.parametrize("fehlerort", ["umzug", "nachauswertung"])
+def test_ausfall_hat_eigenen_code_und_fund_geht_vor(tmp_path, monkeypatch, fehlerart, fehlerort):
     # Naechster Test: test_syntaxfehler_ist_rot_fail_closed kennt keine Mischung aus Fund und Ausfall.
     rc, aus = _lauf(tmp_path, monkeypatch, {"README.txt": "x\n"},
                     {"scripts/kaputt.py": "def f(:\n"})
@@ -601,6 +603,26 @@ def test_ausfall_hat_eigenen_code_und_fund_geht_vor(tmp_path, monkeypatch):
     rc, aus = fp.pruefe(bereich)
     assert rc == 1 and any("ROT: scripts/a.py:2" in z for z in aus)
     assert any("nicht parsebar" in z for z in aus)
+    # Runde 3: Fehler gezielt nach der echten ersten Fund-Erkennung ausloesen.
+    # V4: Nur der defekte Umzugsvergleich/die defekte Nachauswertung wird ersetzt,
+    # nicht die erste Analyse oder die Entscheidung ueber den bereits erkannten Fund.
+    echte_funde = fp.Analyse.funde
+    def kaputt(*args):
+        raise fehlerart("Nachvergleich fehlgeschlagen")
+    with monkeypatch.context() as m:
+        if fehlerort == "umzug":
+            m.setattr(fp._Umzug, "zeilen", kaputt)
+        else:
+            m.setattr(fp._Umzug, "zeilen", lambda *a: {1})
+            def nachauswertung(self, zeilen):
+                if zeilen == {2}:
+                    return kaputt()
+                return echte_funde(self, zeilen)
+            m.setattr(fp.Analyse, "funde", nachauswertung)
+        rc, aus = fp.pruefe(bereich)
+        assert rc == 1, aus
+        assert any("ROT: scripts/a.py:2" in z for z in aus), aus
+        assert any("Nachvergleich fehlgeschlagen" in z and "NICHT PRUEFBAR" in z for z in aus), aus
     # Git kann auch erst nach einem echten Fund ausfallen: Fund darf nicht verloren gehen.
     echt = fp._git
     def git(*args):

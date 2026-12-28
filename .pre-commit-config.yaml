@@ -132,6 +132,7 @@ repos:
         name: Fenster-Verbot (scripts/fenster_pruefung.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py fenster
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -158,6 +159,7 @@ repos:
         name: Testlisten-Waechter (scripts/testgate_klassen.py check)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py testlisten
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -165,6 +167,7 @@ repos:
         name: Schwer-Pruefung (scripts/testgate_klassen.py schwer)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py schwer
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -188,6 +191,7 @@ repos:
         name: Docwacht (beide Wege)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py docwacht
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -195,6 +199,7 @@ repos:
         name: papier_check --gate (beide Wege)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py papier-check
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -202,6 +207,7 @@ repos:
         name: Befund-Schutz check ohne Tests (beide Wege)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py befund-schutz
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]

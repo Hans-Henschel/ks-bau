@@ -1072,14 +1072,13 @@ def pruefe(bereich):
                     # E25.5: nur echt umgezogene, unveraenderte Funktionen mit gleicher Bindung fallen heraus.
                     try:
                         uebrig = set(zeilen) - umzug.zeilen(neu, analyse)
-                    except (GitFehler, OSError) as exc:
-                        # Ohne Umzugsnachweis bleiben die bereits erkannten Starts Funde.
+                        if uebrig != set(zeilen):
+                            rest = analyse.funde(uebrig)
+                            uebergangen += len(funde) - len(rest)
+                            funde = rest
+                    except (SyntaxError, ValueError, RecursionError, GitFehler, OSError) as exc:
+                        # Ohne vollstaendigen Umzugsnachweis bleiben die bereits erkannten Starts Funde.
                         ausfaelle.append(f"{neu}: Umzugsvergleich nicht pruefbar: {exc}")
-                        uebrig = set(zeilen)
-                    if uebrig != set(zeilen):
-                        rest = analyse.funde(uebrig)
-                        uebergangen += len(funde) - len(rest)
-                        funde = rest
             except UnicodeDecodeError as e:
                 ausfaelle.append(f"{neu}: Datei nicht als UTF-8 lesbar ({e.reason})")
                 continue                     # Lese-/Parse-Fehler: nie per Ausnahme unterdrueckbar
