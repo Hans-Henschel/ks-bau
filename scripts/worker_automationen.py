@@ -348,8 +348,10 @@ def wecker_hauptordner():
         lambda z: print(z, file=sys.stderr))  # Meldungen der Ort-Bestimmung auf stderr, nie in die Befehlsausgabe
 
 
-def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None):
-    """`chats` (Liste aus `chats_lesen`) ist bei `runs_in` `fest` Pflicht."""
+def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehler=None):
+    """`chats` (Liste aus `chats_lesen`) ist bei `runs_in` `fest` Pflicht.
+    Ein Chat-Fehler bricht ab; nur mit Liste `chat_fehler` (`zeigen`) wird er dort gesammelt und
+    das Soll ohne `chat_id` gebaut, damit die uebrigen Pruefungen laufen."""
     from absender_marke import mit_absender_marke
     if "wache" in r:
         modell = r["modell"]
@@ -372,7 +374,12 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None):
     chat_name = chat_id = None
     if runs_in == "fest":
         chat_name = r["chat_name"]
-        chat_id = chat_aufloesen(chats, r["bot"], chat_name)
+        try:
+            chat_id = chat_aufloesen(chats, r["bot"], chat_name)
+        except ChatFehler as exc:
+            if chat_fehler is None:
+                raise
+            chat_fehler.append(exc)
     if runs_in in ("chat", "fest"):
         # Orca-Vertrag E5a: der feste Chat traegt Agent und Modell des Bots.
         agent = modell = None
@@ -494,7 +501,8 @@ def vergleichen(soll, wecker, soll_bot_id, chats=None):
             if titel == "Prompt" and _alte_absender_marke(soll, wecker):
                 continue
             unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
-    if soll["runs_in"] == "fest" and _feld(wecker, "bot", "runsIn") == (True, "chat"):
+    # Ohne aufgeloeste `chat_id` ist der Chat-Fehler schon gemeldet; kein zweiter Befund dazu.
+    if soll["runs_in"] == "fest" and soll["chat_id"] and _feld(wecker, "bot", "runsIn") == (True, "chat"):
         da, sitzung = _feld(wecker, "bot", "chat", "sessionId")
         namen = [c.get("title") for c in offene_chats(chats) if c.get("id") == sitzung] if da else []
         if not da:
@@ -526,15 +534,14 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
     for r in eigene:
         name = wecker_name(r)
         treffer = [w for w in wecker if w.get("name") == NAMENS_VORSATZ + name]
-        try:
-            soll = soll_wecker(plan, r, agent, modell, chats=chats)
-        except ChatFehler as exc:
+        chat_fehler = []
+        soll = soll_wecker(plan, r, agent, modell, chats=chats, chat_fehler=chat_fehler)
+        if kennung is None:
+            chat_fehler = []  # ohne Bot gibt es noch keinen Chat: nur "geplant"
+        for exc in chat_fehler:
             aktiv = r.get("aktiv", True)
             abweichungen += 1 if aktiv else 0
             ausgabe("%s · %s · %s" % (name, "ABWEICHUNG" if aktiv else "Info", exc))
-            for w in treffer:
-                ausgabe("%s · Info · Wecker vorhanden, %s, nicht verglichen" % (name, _zustand(w)))
-            continue
         if not r.get("aktiv", True):
             ausgabe("%s · nicht geplant (aktiv: false)" % name)
             for w in treffer:
@@ -546,8 +553,11 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             continue
         if not treffer:
             ausgabe("%s · fehlt (geplant)" % name)
-            ausgabe(f"⚠ WECKER FEHLT · {name} · anlegen: python scripts/worker_automationen.py "
-                    f"anlegen --bot {bot} --routine {name} --ausfuehren")
+            if chat_fehler:  # `anlegen` braeche ab, darum kein Aufruf zum Kopieren
+                ausgabe(f"⚠ WECKER FEHLT · {name} · anlegen erst, wenn der feste Chat stimmt")
+            else:
+                ausgabe(f"⚠ WECKER FEHLT · {name} · anlegen: python scripts/worker_automationen.py "
+                        f"anlegen --bot {bot} --routine {name} --ausfuehren")
             continue
         if len(treffer) > 1:
             abweichungen += 1
@@ -560,25 +570,27 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             for u in unterschiede:
                 ausgabe("%s · ABWEICHUNG · %s" % (name, u))
             if not unterschiede:
-                ausgabe("%s · stimmt überein" % name)
+                ausgabe("%s · %s" % (name, "übrige Prüfungen stimmen überein" if chat_fehler
+                                     else "stimmt überein"))
             ausgabe("%s · Info · %s" % (name, _zustand(w)))
     erwartet = {NAMENS_VORSATZ + wecker_name(r) for r in eigene}
-    ausnahmen = {}
+    erlaubte = {}  # Name -> Anzahl: Ausnahme- und eigene Bot-Wecker, je Name hoechstens einer
     for w in wecker:
         da, ziel = _feld(w, "bot", "botId")
         if kennung is not None and da and ziel == kennung and w.get("name") not in erwartet:
             routine, ticket = WECKER_AUSSER_ZEITPLAN.get(w.get("name"), (None, None))
             if routine in {wecker_name(r) for r in eigene}:
-                ausnahmen[w["name"]] = ausnahmen.get(w["name"], 0) + 1
+                erlaubte[w["name"]] = erlaubte.get(w["name"], 0) + 1
                 ausgabe(f"{w['name']} · Info · außerhalb des Zeitplans laut Regel (#{ticket}) · {_zustand(w)}")
                 continue
-            # Eigener Wecker des Bots (#5508 E2): Name "Bot · <Botname> · <Zweck>" erlaubt, nur Info.
+            # Eigener Wecker des Bots (#5508 E2): Name "Bot · <Botname> · <Zweck>" erlaubt, einmal nur Info.
             if str(w.get("name")).startswith("Bot · %s · " % bot):
+                erlaubte[w["name"]] = erlaubte.get(w["name"], 0) + 1
                 ausgabe(f"{w['name']} · Info · eigener Bot-Wecker · {_zustand(w)}")
                 continue
             abweichungen += 1
             ausgabe("ABWEICHUNG · Wecker %r am Bot %s steht nicht im Zeitplan" % (w.get("name"), bot))
-    for name, anzahl in ausnahmen.items():
+    for name, anzahl in erlaubte.items():
         if anzahl > 1:
             abweichungen += 1
             ausgabe(f"{name} · ABWEICHUNG · {anzahl} Wecker mit dem Namen {name}")

@@ -1222,3 +1222,43 @@ def test_eigener_bot_wecker_ist_info(tmp_path):
     for name in ("Bot · ks-spaeher · x", f"Bot · {BOT}-2 · x", f"Bot · {BOT}"):
         rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[eigen(name)]), routing=routing)
         assert rc == 1 and "steht nicht im Zeitplan" in text
+
+
+# Fehler: ein noch nicht angelegter Bot zaehlt wegen des festen Chats als Abweichung (cr-…-bcb1d92-1).
+def test_fest_ohne_bot_ist_keine_abweichung(tmp_path):
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache()])
+    orca = ChatOrca(bots=())
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=orca, routing=routing)
+    assert rc == 0 and "Abweichungen: 0" in text and "ABWEICHUNG ·" not in text
+    assert "newsfeed · fehlt (geplant)" in text and "preise · fehlt (geplant)" in text
+    assert orca.chat_aufrufe() == []
+
+
+# Fehler: ein Chat-Fehler ueberspringt alle uebrigen Pruefungen der Routine (cr-…-bcb1d92-2).
+@pytest.mark.parametrize("chats", [[], [chat("n-1", FEST_NEWS), chat("n-2", FEST_NEWS)]], ids=["fehlt", "doppelt"])
+def test_fest_chatfehler_verdeckt_andere_pruefungen_nicht(tmp_path, chats):
+    plan = fest_plan(tmp_path, [fest_routine()])
+    eintrag = plan["routinen"][0]
+    richtig = fest_wecker(plan, eintrag, "n-1")
+    falsch = fest_wecker(plan, eintrag, "n-1")
+    falsch.update(rrule="0 7 * * *", prompt="anders", precheck={"command": "anders"})
+    falsch["bot"]["botId"] = "fremd"
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(chats, wecker=[richtig, falsch]), routing=routing)
+    # 1 Chat + 1 doppelter Wecker + Cron, Bot, Prompt, Precheck
+    assert rc == 1 and "Abweichungen: 6" in text
+    for teil in ("fester Chat", "2 Wecker mit dem Namen", "Cron:", "Bot:", "Prompt:", "Precheck:"):
+        assert teil in text
+    assert "Chat: " not in text
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(chats), routing=routing)
+    assert rc == 1 and "⚠ WECKER FEHLT · newsfeed" in text and "Abweichungen: 1" in text
+
+
+# Fehler: zwei eigene Bot-Wecker gleichen Namens gelten als harmlose Info (cr-…-bcb1d92-3).
+def test_eigener_bot_wecker_doppelt_ist_abweichung(tmp_path):
+    ohne_fest = fest_routine(runs_in="new")
+    del ohne_fest["chat_name"]
+    plan = fest_plan(tmp_path, [ohne_fest])
+    name = f"Bot · {BOT} · Erinnerung"
+    eigen = {"name": name, "enabled": True, "bot": {"botId": "bot-1"}}
+    rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[eigen, dict(eigen)]), routing=routing)
+    assert rc == 1 and f"{name} · ABWEICHUNG · 2 Wecker mit dem Namen {name}" in text and "Abweichungen: 1" in text
