@@ -48,7 +48,8 @@ python -m pip install -r requirements-adapter.txt
 Die Paketlisten haben unterschiedliche Zwecke:
 
 - [requirements-adapter.txt](requirements-adapter.txt): JSONC-/CODEOWNERS- und
-  Markdown-Parser für Adapter und Dokumentwerkzeuge.
+  Markdown-Parser für Adapter und Dokumentwerkzeuge sowie pyflakes für die
+  Namens-Prüfung, psutil für Ticket-Befehle und PyYAML für die Regel-Liste.
 - [requirements-stack.txt](requirements-stack.txt): direkte Pakete für
   Regelprüfung, Modell-/Telemetrie-Anbindungen und Feed-Verarbeitung;
   [requirements-stack.lock.txt](requirements-stack.lock.txt) hält einen
@@ -68,7 +69,8 @@ für die OpenCode-Telemetrie; diese gehört nicht zu den Python-Paketlisten.
 ## Nutzung: erste Prüfungen
 
 Alle Befehle laufen aus der Repository-Wurzel. Eine erste Prüfung, die in
-`ks-bau` selbst läuft, ist der Konsistenz-Check (nur Python-Standardbibliothek):
+`ks-bau` selbst läuft, ist der Konsistenz-Check (benötigt neben der
+Python-Standardbibliothek pyflakes aus `requirements-adapter.txt`):
 
 ```sh
 python integrity_check.py --check

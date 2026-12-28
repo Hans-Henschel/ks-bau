@@ -7,15 +7,16 @@
         {"id": "programm:Git.Git", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Git.Git, Microsoft.WinGet/Package)"},
         {"id": "programm:GitHub.cli", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID GitHub.cli)"},
         {"id": "programm:Python.Python.3.12", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Python.Python.3.12)"},
-        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"},
-        {"id": "programm:Gitleaks.Gitleaks", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Gitleaks.Gitleaks)"}
+        {"id": "programm:Gitleaks.Gitleaks", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID Gitleaks.Gitleaks)"},
+        {"id": "programm:Anthropic.ClaudeCode", "soll": "vorhanden", "quelle": "microsoft/winget-pkgs, manifests/a/Anthropic/ClaudeCode (winget-ID Anthropic.ClaudeCode)"}
       ],
       "pfade": []
     },
     "verbund": {
       "programme": [
         {"id": "programm:StablyAI.Orca", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:37 (winget-ID StablyAI.Orca am Hans02 exakt gemessen; Bedarf B_inventur.md:21,40)"},
-        {"id": "programm:Tailscale.Tailscale", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:38 (winget-ID Tailscale.Tailscale am Hans02 exakt gemessen; Bedarf gl25_mini_einrichtung.md:21-23, B_inventur.md:198)"}
+        {"id": "programm:Tailscale.Tailscale", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv6/soll_zeilen_fakten.md:38 (winget-ID Tailscale.Tailscale am Hans02 exakt gemessen; Bedarf gl25_mini_einrichtung.md:21-23, B_inventur.md:198)"},
+        {"id": "programm:OpenJS.NodeJS.LTS", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/dsc_config_test_eingabesatz_winget_pakete.txt (winget-ID OpenJS.NodeJS.LTS)"}
       ],
       "mcp": [
         {"id": "mcp:fal", "soll": "vorhanden", "quelle": "docs/belege/rechnerverbund/rv2/host/roh/bestand_orca_mcp_list_nur_namen.txt (orca mcp list --environment local)"},

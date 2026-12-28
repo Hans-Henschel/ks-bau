@@ -406,7 +406,8 @@ def _git_toplevel(cwd: str):
     """Oberste Ebene des Git-Baums um `cwd` — oder None (kein Repo/kein git)."""
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=15, **_GIT_FENSTERLOS)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=15, **_GIT_FENSTERLOS)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0 or not out.stdout.strip():

@@ -27,6 +27,7 @@ import argparse
 import ast
 import importlib.util
 import inspect
+import os
 import re
 import subprocess
 import sys
@@ -187,31 +188,44 @@ def check_pyflakes() -> CategoryResult:
         cr.ok_count += 1
         return cr
 
-    # Prüfe ob pyflakes verfügbar ist
+    # Nicht gelaufen ist FAIL, nicht eine saubere Namens-Pruefung.
+    installation = f"{sys.executable} -m pip install -r requirements-adapter.txt"
     try:
         result = subprocess.run(
-            ["python3", "-m", "pyflakes"] + py_files,
+            [sys.executable, "-m", "pyflakes"] + py_files,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             cwd=BASE_DIR,
             timeout=30,
+            # Ohne Import aus scripts/: dieses Programm laeuft auch als erstes auf fremden Rechnern.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
         )
-    except FileNotFoundError:
-        cr.warn_count += 1
-        cr.issues.append(Issue("WARN", "pyflakes", "*",
-                               "pyflakes nicht verfügbar — Installation empfohlen via "
-                               "`pip install pyflakes --break-system-packages`"))
+    except (OSError, subprocess.TimeoutExpired) as fehler:
+        cr.fail_count += 1
+        cr.issues.append(Issue("FAIL", "pyflakes", "*",
+                               f"Pyflakes nicht gelaufen: {fehler}; Installation: {installation}"))
         return cr
-    except subprocess.TimeoutExpired:
-        cr.warn_count += 1
-        cr.issues.append(Issue("WARN", "pyflakes", "*", "Timeout beim Pyflakes-Durchlauf"))
+
+    ausgabe = result.stdout + result.stderr
+    if (result.returncode not in (0, 1)
+            or "No module named" in result.stderr
+            or "Traceback (most recent call last):" in result.stderr
+            or (result.returncode != 0 and not ausgabe.strip())):
+        cr.fail_count += 1
+        grund = ausgabe.strip() if ausgabe.strip() else "ohne Ausgabe"
+        cr.issues.append(Issue("FAIL", "pyflakes", "*",
+                               f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
+                               f"{grund}; Installation: {installation}"))
         return cr
 
     # Parse Ausgabe
     undefined_count = 0
     other_count = 0
 
-    for line in result.stdout.splitlines():
+    for line in ausgabe.splitlines():
         if not line.strip():
             continue
 
