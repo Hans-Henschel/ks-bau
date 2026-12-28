@@ -32,6 +32,10 @@ class FakeNaht:
             return {"ok": True}
         raise AssertionError(f"unerwarteter Orca-Aufruf: {args}")
 
+    # Der Launcher liest jetzt die wirksame Ordner-Rolle vor dem Start.
+    def rolle(self, ordner):
+        return "ticket"
+
     def renames(self):
         return [a for a in self.aufrufe if a[:2] == ("chat", "rename")]
 
