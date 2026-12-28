@@ -1,0 +1,372 @@
+"""W8-E1: tests at external boundaries, never live network."""
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+import worker_spielwissen as w
+from _prozess import LEBT, TOT, griffe_bis_testende, halte
+from _warten import warte_bis
+from packaging.version import Version
+from worker_ablage import eingeschraenkt_pruefen
+from worker_start import _fall_schluessel, neue_faelle, pruefe_ergebnis
+
+HEUTE = date(2026, 12, 27)
+ECHTES_NV = w.nvchecker_aufrufen
+ECHTE_TAGS = w.tags_abrufen
+
+
+def eintrag(k="alt", version="1.0", quelle="https://registry.npmjs.org/demo", **extra):
+    e = {"kennung": k, "quelle": quelle, "abruf": "2026-01-02", "geprueft": HEUTE.isoformat()}
+    if version is not None:
+        e["version"] = version
+    e.update(extra)
+    return e
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    (tmp_path / "docs/referenz").mkdir(parents=True)
+    (tmp_path / "docs/worker").mkdir()
+    zu = tmp_path / "docs/worker/spielwissen_quellen.json"
+    zu.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(w, "werkstatt_wurzel", lambda: tmp_path)
+    werte, tags, gesehen = {}, {}, {}
+
+    def nv(config, old, env):
+        # Fake external selection: generated regexes are also asserted directly.
+        gesehen.clear()
+        gesehen.update(config)
+        result, errors, comparisons = {}, {}, {}
+        for k, c in config.items():
+            v = werte.get(k, old[k])
+            if isinstance(v, Exception):
+                errors[k] = str(v)
+                continue
+            if c["source"] == "git":
+                candidates = [t for t in tags[c["git"]] if re.fullmatch(c["include_regex"], t)]
+                v = max((re.sub(c["from_pattern"], c["to_pattern"], t) for t in candidates),
+                        key=Version, default=None)
+            if c["source"] == "regex" and isinstance(v, tuple):
+                v = max(re.findall(c["regex"], v[0]), key=Version, default=None)
+            if v:
+                result[k] = v
+                n = w.nummer(v)
+                if n is not None:
+                    comparisons[k] = (Version(n) > Version(old[k])) - (Version(n) < Version(old[k]))
+            else:
+                errors[k] = "version string not found"
+        return result, errors, comparisons
+
+    def tag_abruf(repo, env):
+        v = tags[repo]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+    monkeypatch.setattr(w, "nvchecker_aufrufen", nv)
+    monkeypatch.setattr(w, "tags_abrufen", tag_abruf)
+
+    def lauf(entries, *, heute=HEUTE, stand=None, nur_pruefen=False):
+        p = tmp_path / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
+        p.write_text("\n".join("```spielwissen\n" + "\n".join(f"{k}: {v}" for k, v in e.items())
+                               + "\n```" for e in entries), encoding="utf-8")
+        d = w.laufen(heute=heute, stand=stand, nur_pruefen=nur_pruefen)
+        pruefe_ergebnis(d)
+        assert eingeschraenkt_pruefen(d["eingeschraenkt"]) == d["eingeschraenkt"]
+        return d
+    return lauf, werte, tags, gesehen, zu
+
+
+def test_b4_alt_wird_gemeldet_aktuell_bleibt_still(welt, monkeypatch, capsys):
+    lauf, v, *_ = welt
+    v.update(alt="1.1", aktuell="2.0")
+    d = lauf([eintrag(), eintrag("aktuell", "2.0")])
+    assert len(d["melden"]) == 1
+    for k, value in {"eintrag": "alt", "alt": "1.0", "neu": "1.1", "quelle": "https://registry.npmjs.org/demo",
+                         "abruf": "2026-01-02", "lauf_abruf": HEUTE.isoformat()}.items():
+        assert d["melden"][0][k] == value
+        assert value in d["klartext"]
+    # Exercise the actual CLI/config/verfile adapter with only its process boundary
+    # replaced; the outer orchestration fake alone cannot catch wrong nv keys.
+    configs = []
+    def prozess(argv, env, *, zeitgrenze):
+        assert argv[0] == sys.executable and zeitgrenze is None
+        assert env["GCM_INTERACTIVE"] == "never" and env["GIT_CONFIG_VALUE_0"] == ""
+        assert "GIT_ASKPASS" not in env and "SSH_ASKPASS" not in env
+        assert "sort_version_keys" in argv[2] and "create_subprocess_shell" in argv[2]
+        assert "netrc.netrc=lambda" in argv[2]  # No implicit ~/.netrc credential read.
+        compile(argv[2], "nvchecker-bootstrap", "exec")
+        root = Path(argv[4]).parent
+        config = tomllib.loads((root / "nv.toml").read_text(encoding="utf-8"))
+        configs.append(root)
+        assert config["__config__"]["max_concurrency"] == w.PARALLEL
+        assert config["__config__"]["http_timeout"] == 60
+        assert config["alt"]["npm"] == "demo"
+        assert json.loads((root / "oldver.json").read_text(encoding="utf-8"))["data"]["alt"]["version"] == "1.0"
+        (root / "newver.json").write_text(json.dumps({"version": 2, "data": {"alt": {"version": "1.1"}}}), encoding="utf-8")
+        (root / "comparisons.json").write_text('{"alt": 1}', encoding="utf-8")
+        return 3, '', 'partial failure'
+    monkeypatch.setattr(w, "prozess_ausgabe", prozess)
+    monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: object())
+    result = ECHTES_NV({"alt": {"source": "npm", "npm": "demo"}}, {"alt": "1.0"}, w.git_umgebung())
+    assert result == ({"alt": "1.1"}, {}, {"alt": 1})
+    assert all(not root.exists() for root in configs)
+    # Drive public output too: JSON stays machine-readable, not helper logs.
+    assert w.main(["--json", "--nur-pruefen", "--stand", "{} "]) == 0
+    pruefe_ergebnis(json.loads(capsys.readouterr().out))
+
+
+def test_sonderformen_keine_falschmeldung(welt):
+    lauf, v, *_ = welt
+    v.update(a="0.188.0", b="4.8", c="1.0.0", d="5.9", e="2.0")
+    d = lauf([eintrag("a", "0.188.0 (r188)"), eintrag("b", "4.8-stable"),
+              eintrag("c", "v1.0;"), eintrag("d", "Unreal Engine 5.9"), eintrag("e", "Schema 2.0")])
+    assert not d["melden"] and not d["nicht_pruefbar"]
+
+
+def test_quelle_kleiner_steht_unter_nicht_pruefbar(welt):
+    lauf, v, *_ = welt
+    v["alt"] = "0.9"
+    d = lauf([eintrag()])
+    assert not d["melden"] and "kleiner" in d["nicht_pruefbar"][0]["grund"]
+    assert "1.0" in d["klartext"] and "0.9" in d["klartext"]
+
+
+def test_ohne_quelle_ohne_wert_und_einzelner_ausfall(welt):
+    lauf, v, *_ = welt
+    v["ausfall"] = OSError("Quelle offline")
+    d = lauf([eintrag("kein", quelle="Text"), eintrag("leer", "nicht erhoben"),
+              eintrag("ausfall"), eintrag("gut")])
+    assert {e["kennung"] for e in d["nicht_pruefbar"]} == {"kein", "leer", "ausfall"}
+    assert len(d["eingeschraenkt"]) == 1 and "offline" in d["eingeschraenkt"][0]["grund"]
+
+
+def test_tagform_fremde_vorab_und_formwechsel(welt):
+    lauf, _, tags, gesehen, _ = welt
+    repo = "https://github.com/a/b"
+    tags[repo] = ["v4.7.2-stable", "v4.8-stable", "foreign9.0", "v9.0-rc1"]
+    d = lauf([eintrag(version="4.7.2", quelle=repo + "/releases/tag/v4.7.2-stable"),
+              eintrag("kein", "3.0", repo), eintrag("gut")])
+    assert d["melden"][0]["neu"] == "4.8"
+    p = gesehen["alt"]["include_regex"]
+    assert not re.fullmatch(p, "foreign9.0") and not re.fullmatch(p, "v9.0-rc1")
+    assert "kein Tag zur Version" in d["klartext"]
+
+
+def test_zeiger_tag_zaehlt_nicht(welt):
+    lauf, _, tags, gesehen, _ = welt
+    repo = "https://github.com/a/b"
+    tags[repo] = ["v4.4.1", "v5", "v5.0.0-beta.1"]
+    assert not lauf([eintrag(version="4.4.1", quelle=repo)])["melden"]
+    assert not re.fullmatch(gesehen["alt"]["include_regex"], "v5")
+    tags[repo] = ["4.7.2-stable", "4.8-stable"]
+    assert lauf([eintrag(version="4.7.2", quelle=repo)])["melden"][0]["neu"] == "4.8"
+
+
+def test_quellen_ableitung_und_zuordnung(welt):
+    lauf, _, _, gesehen, zu = welt
+    zu.write_text(json.dumps({"alt": {"source": "npm", "npm": "sonder"}}), encoding="utf-8")
+    lauf([eintrag(quelle="https://github.com/a/b | https://pypi.org/project/demo/")])
+    assert gesehen["alt"] == {"source": "npm", "npm": "sonder"}
+    assert w.quelle_ableiten("https://github.com/a/b | https://pypi.org/project/demo/ | https://registry.npmjs.org/z")["pypi"] == "demo"
+    assert w.quelle_ableiten("https://registry.npmjs.org/@a/b Hinweis")["npm"] == "@a/b"
+    assert w.quelle_ableiten("https://packages.unity.com/com.x")["filter"] == '."dist-tags".latest'
+    assert w.quelle_ableiten("https://github.com/a/b/releases")["git"] == "https://github.com/a/b"
+    zu.write_text("no json", encoding="utf-8")
+    with pytest.raises(w.Abbruch, match="Zuordnung"):
+        lauf([eintrag()])
+    zu.unlink()
+    with pytest.raises(w.Abbruch, match="Zuordnung"):
+        lauf([eintrag()])
+
+
+def test_cratesio_und_nuget(welt):
+    lauf, v, *_ = welt
+    for url in ("https://crates.io/api/v1/crates/bevy", "https://crates.io/api/v1/crates/bevy/0.18.0"):
+        assert w.quelle_ableiten(url) == {"source": "cratesio", "cratesio": "bevy"}
+    for url in ("https://www.nuget.org/packages/My.Pkg/1.0", "https://api.nuget.org/v3-flatcontainer/my.pkg/index.json"):
+        c = w.quelle_ableiten(url)
+        assert c["url"] == "https://api.nuget.org/v3-flatcontainer/my.pkg/index.json"
+        assert c["filter"] == '.versions[] | select(contains("-") | not)'
+    v["alt"] = "2.0-preview1"
+    assert not lauf([eintrag(quelle="https://nuget.org/packages/My.Pkg")])["melden"]
+
+
+def test_frist_grenze_und_sammelmeldung(welt):
+    lauf, *_ = welt
+    es = [eintrag("grenze", geprueft=(HEUTE - timedelta(days=180)).isoformat())]
+    es += [eintrag(f"SW-{i:04}", None, geprueft=(HEUTE - timedelta(days=181)).isoformat()) for i in range(1100)]
+    d = lauf(es)
+    assert len(d["melden"]) == 1
+    assert len(d["ueberfaellig"]) == 1100 and "grenze" not in d["ueberfaellig"]
+    assert "SW-1099" in d["klartext"] and len(d["klartext"]) < 65536
+
+
+def test_prueflauf_ohne_empfangene_frist(welt):
+    lauf, *_ = welt
+    d = lauf([eintrag(geprueft="2020-01-01")], nur_pruefen=True)
+    assert d["staende"] == {"frist": "Frist 180 Tage, Stand 2026-12"}
+    assert d["melden"][0]["kennung"] == d["staende"]["frist"] and not d["schliessen"]
+    stand = {"frist": "Frist 180 Tage, Stand 2026-09"}
+    d = lauf([eintrag(geprueft="2020-01-01")], stand=stand, nur_pruefen=True)
+    assert d["staende"] == stand and d["melden"][0]["kennung"] == stand["frist"]
+    assert not d["schliessen"]
+
+
+def test_vorabfassung_in_quelle_und_sammlung(welt):
+    lauf, v, _, gesehen, _ = welt
+    v["alt"] = "7.0.0-exp.2"
+    d = lauf([eintrag(), eintrag("vorab", "2.0.0-dev.3.10")])
+    assert not d["melden"] and "vorab" not in gesehen
+    assert "Quelle nennt Vorabfassung" in d["klartext"] and "keine Nummer" in d["klartext"]
+
+
+def test_gamemaker_nur_lts_abschnitt(welt):
+    lauf, v, _, _, zu = welt
+    special = {"SW-T01-30": {"source": "regex", "url": "https://releases.gamemaker.io/",
+                "regex": r'id="-lts"(?:(?!<h2)[\s\S])*?>(20\d\d\.\d+\.\d+)</a> - '}}
+    zu.write_text(json.dumps(special), encoding="utf-8")
+    v["SW-T01-30"] = ('<h2 id="-lts">LTS</h2><a>2026.1.1</a> - <h2>Beta</h2><a>2026.900.1</a> - ',)
+    d = lauf([eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
+    assert d["melden"][0]["neu"] == "2026.1.1"
+    v["SW-T01-30"] = ('<h2>Beta</h2><a>2026.900.1</a> - ',)
+    d = lauf([eintrag("SW-T01-30", "2025.1.1"), eintrag("gut")])
+    assert not d["melden"] and d["nicht_pruefbar"][0]["kennung"] == "SW-T01-30"
+
+
+def test_tag_vorabruf_ausfaelle(welt, monkeypatch):
+    lauf, _, tags, *_ = welt
+    def git_fehler(argv, env, *, zeitgrenze):
+        assert argv[:4] == ["git", "ls-remote", "--tags", "--refs"]
+        assert zeitgrenze == 60 and env["GIT_CONFIG_VALUE_1"] == ""
+        assert env["GIT_TERMINAL_PROMPT"] == "0" and "GIT_ASKPASS" not in env
+        return 128, "", "remote offline"
+    monkeypatch.setattr(w, "prozess_ausgabe", git_fehler)
+    with pytest.raises(w.AbrufFehler, match="Exit 128"):
+        ECHTE_TAGS("https://github.com/a/b", w.git_umgebung())
+    for error in (w.AbrufFehler("Exit 128"), subprocess.TimeoutExpired("git", .01), OSError("Startfehler")):
+        tags["https://github.com/a/b"] = error
+        d = lauf([eintrag(quelle="https://github.com/a/b"), eintrag("gut")])
+        assert len(d["eingeschraenkt"]) == 1
+        assert "kein Tag zur Version" not in d["klartext"]
+
+
+@pytest.mark.schwer  # Real process tree; small injected timeout, no fixed sync sleep.
+def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path):
+    env = w.git_umgebung({"GIT_ASKPASS": "secret", "SSH_ASKPASS": "secret"})
+    expected = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": "2",
+                    "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+                    "GIT_CONFIG_KEY_1": "core.askPass", "GIT_CONFIG_VALUE_1": "",
+                    "GIT_HTTP_LOW_SPEED_LIMIT": "1", "GIT_HTTP_LOW_SPEED_TIME": "60", "PYTHONIOENCODING": "utf-8"}
+    assert all(env[k] == value for k, value in expected.items())
+    assert "GIT_ASKPASS" not in env and "SSH_ASKPASS" not in env
+    pidfile = tmp_path / "pid"
+    parent_code = ("import subprocess,sys,time; from pathlib import Path; "
+                   "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],stdin=subprocess.DEVNULL); "
+                   f"Path({str(pidfile)!r}).write_text(str(p.pid)); time.sleep(120)")
+    original = subprocess.Popen
+    griffe, prozesse = [], []
+
+    def starten(*args, **kwargs):
+        proc = original(*args, **kwargs)
+        if args[0][0] != sys.executable:
+            return proc  # Real taskkill from the shared tree-kill helper.
+        prozesse.append(proc)
+        # 10 s: test handshake bound, not product wait; actual timeout is .05 s.
+        warte_bis(pidfile.exists, deckel_s=10, meldung="Kind gestartet")
+        griffe.append(halte(int(pidfile.read_text())))
+        assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+        return proc
+
+    with griffe_bis_testende():
+        monkeypatch.setattr(w.subprocess, "Popen", starten)
+        try:
+            with pytest.raises(w.AbrufFehler, match="Zeitgrenze"):
+                w.prozess_ausgabe([sys.executable, "-c", parent_code], w.git_umgebung(), zeitgrenze=.05)
+            warte_bis(lambda: griffe[0].zustand() == TOT, deckel_s=10, meldung="Kind beendet")
+            assert griffe[0].zustand() == TOT, griffe[0].meldung()
+        finally:
+            for griff in griffe:
+                if griff.zustand() == LEBT:
+                    griff.beenden(10000)
+            for proc in prozesse:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=10)
+    lauf, _, tags, *_ = welt
+    tags["https://github.com/a/b"] = w.AbrufFehler("Zeitgrenze")
+    assert lauf([eintrag(quelle="https://github.com/a/b"), eintrag("gut")])["eingeschraenkt"]
+
+
+def test_nur_vorab_tag_zur_version(welt):
+    lauf, _, tags, gesehen, _ = welt
+    repo = "https://github.com/a/b"
+    tags[repo] = ["v1.0-rc1", "v1.0-beta"]
+    for q in (repo, repo + "/releases/tag/v1.0-rc1"):
+        d = lauf([eintrag(quelle=q), eintrag("gut")])
+        assert not d["melden"] and "alt" not in gesehen
+        assert "kein Tag zur Version" in d["klartext"]
+
+
+def test_frist_zwei_monate_nacheinander(welt):
+    lauf, *_ = welt
+    a = lauf([eintrag(geprueft="2020-01-01")])
+    b = lauf([eintrag(geprueft="2020-01-01")], heute=date(2027, 1, 1), stand=a["staende"])
+    assert b["schliessen"] == [a["staende"]["frist"]]
+    assert b["staende"]["frist"] == "Frist 180 Tage, Stand 2027-01"
+    assert b["staende"]["frist"] not in b["schliessen"]
+
+
+def test_frist_ausgefallener_monat_und_leer(welt):
+    lauf, *_ = welt
+    stand = {"frist": "Frist 180 Tage, Stand 2026-09"}
+    d = lauf([eintrag(geprueft="2020-01-01")], stand=stand)
+    assert d["schliessen"] == [stand["frist"]]
+    d = lauf([eintrag()], stand=stand)
+    assert d["staende"] == {} and d["schliessen"] == [stand["frist"]]
+
+
+def test_sammlung_unveraendert(welt):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag()])
+    root = zu.parents[2] / "docs/referenz"
+    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
+    w.laufen(heute=HEUTE)
+    assert before == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
+
+
+def test_totalausfall_exit_1(welt, monkeypatch, capsys):
+    lauf, v, *_ = welt
+    v["alt"] = OSError("offline")
+    for setup in (lambda: lauf([eintrag()]), lambda: lauf([])):
+        with pytest.raises(w.Abbruch):
+            setup()
+        assert w.main(["--json"]) == 1
+        assert "ABBRUCH" in capsys.readouterr().err
+    lauf([eintrag("gut")])
+    def fehlt(*args):
+        raise w.Abbruch("nvchecker fehlt")
+    monkeypatch.setattr(w, "nvchecker_aufrufen", fehlt)
+    assert w.main(["--json"]) == 1
+    assert "nvchecker fehlt" in capsys.readouterr().err
+    monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(w.Abbruch, match="nvchecker fehlt"):
+        ECHTES_NV({}, {}, w.git_umgebung())
+
+
+def test_zwei_laeufe_kennung(welt):
+    lauf, v, *_ = welt
+    v["alt"] = "1.1"
+    a = lauf([eintrag()])
+    b = lauf([eintrag()], heute=date(2027, 1, 1))
+    assert a["melden"][0]["kennung"] == b["melden"][0]["kennung"]
+    assert not neue_faelle(b["melden"], {_fall_schluessel(a["melden"][0])})
+    v["alt"] = "1.2"
+    c = lauf([eintrag()])
+    assert neue_faelle(c["melden"], {_fall_schluessel(a["melden"][0])}) == c["melden"]
