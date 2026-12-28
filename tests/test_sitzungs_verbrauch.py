@@ -17,6 +17,10 @@ import cli_adapter as ca
 import sitzungs_verbrauch as sv
 import spuren_backend as sb
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Ein echter Kindprozess belegt die Isolation der Spur-Umgebung beim Landen.",
+    zustaendig="Ticket #5533")
+
 
 @pytest.fixture
 def welt(tmp_path):
@@ -43,15 +47,21 @@ def spur(pfad, *zeilen):
 
 
 @pytest.fixture
-def sender(monkeypatch):
+def sender(monkeypatch, tmp_path):
     """Nur SDK/Netzgrenze ersetzt, echte _mit_trace/_verbrauch_in_spur laufen."""
     import lauf_kosten
     huellen, generationen, vorhanden = [], [], []
-    aktuell = {}
     monkeypatch.setenv("KS_SPUREN_AN", "1")
     monkeypatch.setattr(ca, "_trace_versand_nutzbar", lambda: True)
     import otel_collector
     monkeypatch.setattr(otel_collector, "ensure_dienst", lambda **kw: {"zustand": "antwortet"})
+    config = tmp_path / "collector.yaml"
+    config.write_text(yaml.safe_dump({
+        "processors": {"transform/sitzungs_usage": {}},
+        "service": {"pipelines": {"traces/langfuse": {
+            "processors": ["transform/sitzungs_usage"]}}}}), encoding="utf-8")
+    monkeypatch.setattr(otel_collector, "_laufende_einstellung",
+                        lambda: (config, config.stat().st_mtime + 1))
     monkeypatch.setattr(ca, "_traceparent", lambda: None)
     monkeypatch.setattr(ca, "_faden_als_otel_kontext", lambda *a: False)
     for name in ("_LETZTER_LAUF", "_TRACEPARENT", "_HUELLE_FADEN"):
@@ -67,7 +77,6 @@ def sender(monkeypatch):
                 extra = felder.pop("langsmith_extra")
                 meta = dict(extra["metadata"])
                 huellen.append(meta)
-                aktuell["lauf"] = SimpleNamespace(add_metadata=meta.update)
                 output = fn(**felder)
                 vorhanden.append({"extra": {"metadata": dict(meta)}, "output": output})
             return run
@@ -80,9 +89,14 @@ def sender(monkeypatch):
         generationen.append(g)
         yield SimpleNamespace(end=lambda **out: g.update(out))
 
-    sdk = SimpleNamespace(traceable=traceable, trace=trace,
-                          get_current_run_tree=lambda: aktuell["lauf"])
+    sdk = SimpleNamespace(traceable=traceable, trace=trace)
     monkeypatch.setitem(sys.modules, "langsmith", sdk)
+    # Nur die SDK-/OTel-Systemgrenze ersetzt, der echte Leer-Weg laeuft.
+    monkeypatch.setitem(sys.modules, "langsmith.run_trees", SimpleNamespace(
+        get_cached_client=lambda: SimpleNamespace(flush=lambda **kw: None)))
+    from opentelemetry import trace as otel_trace
+    monkeypatch.setattr(otel_trace, "get_tracer_provider", lambda: SimpleNamespace(
+        force_flush=lambda **kw: True))
     return huellen, generationen, vorhanden
 
 
@@ -122,7 +136,9 @@ def test_helfer_mit_anderem_startordner_folgt_der_elternsitzung(welt, tief, sdk)
 
 @pytest.mark.parametrize("defekt", [None, "rolle", "model", "verbrauch_bis"])
 def test_alter_sammel_dienst_fuehrt_nicht_zu_doppeltem_schreiben(welt, sender, monkeypatch, capsys, defekt):
-    """Alte Collector-Metadaten oder Identitaetsluecke; keine Ingest-Latenz."""
+    """Zaehlbuch bleibt gueltig, auch wenn Backend-Metadaten fehlen.
+    Umbau: Backend-Marken bestaetigen nichts mehr; lokale ID bleibt erledigt.
+    """
     ziel, projects, projekt = welt
     spur(projekt / "s.jsonl", zeile(ziel))
     sv.schreiben(5533, ziel, projects=projects)
@@ -135,9 +151,8 @@ def test_alter_sammel_dienst_fuehrt_nicht_zu_doppeltem_schreiben(welt, sender, m
         if key != defekt:
             meta["attributes.langsmith.metadata." + key] = wert
     sv.schreiben(5533, ziel, projects=projects)
-    assert len(sender[1]) == (2 if defekt == "verbrauch_bis" else 1)
-    if defekt in ("rolle", "model"):
-        assert "NICHTS geschrieben" in capsys.readouterr().err
+    assert len(sender[1]) == 1
+    assert sv.schreiben(5533, ziel, projects=projects)["gruppen"] == []
 
 
 @pytest.mark.parametrize("feld", ["cache_creation", "cache_read_input_tokens",
@@ -201,7 +216,7 @@ def test_fremdes_ticket_zaehlt_nicht_mit(welt):
 
 
 def test_zweites_landen_schreibt_nur_den_zuwachs(welt, sender):
-    """Faengt wiederholte Landung und paarweise Wasserstaende, nicht Ingest-Latenz.
+    """Faengt wiederholte Landung mit Zaehlbuch, nicht Ingest-Latenz.
     Naechster: test_kosten_je_spur_mittel liest nur fertige Daten.
     """
     ziel, projects, projekt = welt
@@ -219,23 +234,23 @@ def test_zweites_landen_schreibt_nur_den_zuwachs(welt, sender):
 
 @pytest.mark.parametrize("fehler", ["gestoert", "abgeschnitten"])
 def test_unlesbare_spur_schreibt_nichts_und_landen_laeuft_weiter(welt, sender, lande_sender, monkeypatch, capsys, fehler):
-    """Faengt unbekannten Wasserstand fail-soft am Lande-Einstieg; nicht echten Merge.
-    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat volle Backend-Antwort.
+    """Faengt kaputtes Zaehlbuch fail-soft am Lande-Einstieg; nicht echten Merge.
+    Umbau: unbekannter lokaler Stand statt unbekannter Backend-Wasserstand.
+    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat lesbares Buch.
     """
     import ticket_sitzung as ts
     ziel, projects, projekt = welt
     spur(projekt / "s.jsonl", zeile(ziel))
     monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
 
-    def lesen(*a, **kw):
-        if fehler == "gestoert":
-            raise sb.SpurenBackendFehler("erfundener Ausfall")
-        return [], True
-
-    monkeypatch.setattr(sb, "laeufe_der_welle", lesen)
+    import ablage_zustand as az
+    buch = Path(az.pfad(sv._zaehlbuch_name(5533)))
+    buch.parent.mkdir(parents=True, exist_ok=True)
+    buch.write_text("{" if fehler == "abgeschnitten" else '{"schema": 99}', encoding="utf-8")
     assert ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel)) is None
     assert sender[0] == [] and sender[1] == []
-    assert "NICHTS geschrieben" in capsys.readouterr().err
+    # Neue Meldung unterscheidet Buchen von Versand; keine Sendung bleibt geprueft.
+    assert "Zaehlbuch nicht lesbar/schreibbar; NICHTS bestaetigt" in capsys.readouterr().err
 
 
 def test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache(welt, sender):
@@ -326,9 +341,10 @@ def test_exportfehler_bestaetigt_keinen_wasserstand(welt, sender, monkeypatch, c
 
     monkeypatch.setattr(sdk, "trace", kaputt)
     sv.schreiben(5533, ziel, projects=projects)
-    assert len(sender[0]) == 1 and "verbrauch_bis" not in sender[0][0]
-    assert "keine Endmarke" in capsys.readouterr().err
-    assert sv.wasserstaende(5533) == {}
+    assert len(sender[0]) == 1 and "verbrauch_bis" in sender[0][0]
+    assert "Gruppe bleibt offen" in capsys.readouterr().err
+    import ablage_zustand as az
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
 
 
 def test_papier_landung_liest_steuer_ticket_und_nur_zuwachs(welt, sender, lande_sender, monkeypatch):
@@ -406,10 +422,10 @@ def test_ohne_sammel_dienst_laut_und_ohne_endmarke(welt, sender, monkeypatch, ca
         return {"zustand": "fehlt", "grund": "erfunden"}
 
     monkeypatch.setattr(otel_collector, "ensure_dienst", ensure)
-    assert sv.schreiben(5533, ziel, projects=projects) is None
+    assert sv.schreiben(5533, ziel, projects=projects)["offen"] == [["m1"]]
     assert len(aufrufe) == 1
     assert sender[0] == sender[1] == sender[2] == []
-    assert "keine Endmarke" in capsys.readouterr().err
+    assert "NICHTS geschrieben" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("exportfehler", [False, True])
@@ -433,6 +449,77 @@ def test_sitzungs_huelle_gilt_im_modell_bericht_als_lesbar(welt, sender, monkeyp
     assert not b["reissleine"]["nicht_lesbar"]
 
 
+def test_zaehlbuch_verhindert_doppelte_nachricht_auch_ohne_langfuse_antwort(welt, sender, monkeypatch):
+    """Fehler vor Umbau: leere/verzoegerte Backend-Antwort zaehlt erneut.
+    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat sofortige Antworten.
+    """
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    monkeypatch.setattr(sb, "laeufe_der_welle", lambda *a, **k: ([], False))
+    sv.schreiben(5533, ziel, projects=projects)
+    sv.schreiben(5533, ziel, projects=projects)
+    assert len(sender[1]) == 1
+
+
+def test_zwei_gleichzeitige_landungen_senden_nur_einmal(welt, sender):
+    """Fehler: Schloss nur beim Buchen laesst beide vorher senden.
+    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs ist seriell.
+    Grenze: zwei Faeden mit echtem Datei-Schloss, kein Prozessabsturz.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    start = threading.Barrier(2)
+
+    def landen():
+        start.wait(timeout=5)  # Test-Haengerschutz, keine feste Wartezeit.
+        return sv.schreiben(5533, ziel, projects=projects)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(landen), pool.submit(landen)
+        ergebnisse = [a.result(timeout=10), b.result(timeout=10)]
+    assert sum(e["geschrieben"] for e in ergebnisse) == 1
+    assert len(sender[1]) == 1
+
+
+def test_otlp_puffer_wird_begrenzt_geleert(welt, sender, monkeypatch, capsys):
+    """Fehler: Client.flush allein leert kein OTel; dessen Zeitgrenze wird ignoriert.
+    Naechster: test_gescheiterter_export_endet_mit_exit_1_und_bleibt_offen hat sofortigen False.
+    Grenze: SDK-Grenze blockiert; keine echte HTTP-Annahme.
+    """
+    import threading
+    from opentelemetry import trace
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
+    monkeypatch.setattr(sv, "VERSAND_WARTE_MS", 10)  # V3: kurze Testfrist, Produktwert unveraendert.
+    freigabe, fertig = threading.Event(), threading.Event()
+    aufrufe = []
+
+    def flush(**kw):
+        aufrufe.append(("client", kw))
+
+    def force_flush(**kw):
+        aufrufe.append(("otel", kw))
+        try:
+            assert freigabe.wait(5)  # Haengerschutz fuer Test-Teardown.
+            return True
+        finally:
+            fertig.set()
+
+    monkeypatch.setattr(sys.modules["langsmith.run_trees"], "get_cached_client",
+                        lambda: SimpleNamespace(flush=flush))
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: SimpleNamespace(force_flush=force_flush))
+    try:
+        assert sv.main(["5533", "--schreiben", "--steuer-ordner", str(ziel)]) == 1
+        assert json.loads(capsys.readouterr().out)["offen"] == [["m1"]]
+    finally:
+        freigabe.set()
+        assert fertig.wait(5)
+    assert aufrufe == [("client", {"timeout": 0.01}), ("otel", {"timeout_millis": 10})]
+
+
 def test_spuren_aus_und_cli_zeigt_nur(welt, sender, monkeypatch, capsys):
     """Faengt versehentlichen Versand ohne Schalter und beim Nur-Zeigen.
     Naechster: TestRiegel1AusWeiche prueft nicht den neuen CLI-Einstieg.
@@ -446,3 +533,180 @@ def test_spuren_aus_und_cli_zeigt_nur(welt, sender, monkeypatch, capsys):
     monkeypatch.delenv("KS_SPUREN_AN")
     assert sv.schreiben(5533, ziel, projects=projects) is None
     assert sender[0] == [] and sender[1] == []
+
+
+def test_neue_nachrichten_nach_dem_ersten_landen_werden_nachgetragen(welt, sender):
+    """Neuer Fehler: neue ID mit aelterem Zeitstempel verschwindet am Wasserstand.
+    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat neuere Zeiten.
+    """
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel, sek=20))
+    sv.schreiben(5533, ziel, projects=projects)
+    spur(projekt / "s.jsonl", zeile(ziel, sek=20), zeile(ziel, "m2", sek=1, output=17))
+    # Dieselbe ID taucht danach auch als Helfer auf: weder Rolle noch Zeit
+    # duerfen die schon gezaehlte Nachricht wieder freigeben.
+    spur(projekt / "s" / "subagents" / "agent-x.jsonl", zeile(ziel, sek=30))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e["geschrieben"] == 1 and e["offen"] == []
+    assert [g["ids"] for g in e["gruppen"]] == [["m2"]]
+    assert [g["outputs"]["usage_metadata"]["output_tokens"] for g in sender[1]] == [7, 17]
+
+
+def test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt(welt, sender):
+    """Fehler: kleine Anfragen werden durch Summieren teuer; gemischte Stufen.
+    Naechster: test_jede_nachricht_zaehlt_genau_einmal kennt keine Preisstufe.
+    """
+    ziel, projects, projekt = welt
+    nachrichten = []
+    for i, eingabe in enumerate((60000, 40000, 100000, 100001), 1):
+        z = zeile(ziel, "m%d" % i, sek=i, output=i, model="claude-haiku-5-5")
+        z["message"]["usage"]["cache_read_input_tokens"] = eingabe - 21
+        nachrichten.append(z)
+    spur(projekt / "s.jsonl", *nachrichten)
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert [g["ids"] for g in e["gruppen"]] == [["m1", "m2"], ["m3"], ["m4"]]
+    nutzung = [json.loads(g["metadata"]["ks_sitzungs_usage"]) for g in sender[1]]
+    assert [sum(v for k, v in u.items() if k != "output") for u in nutzung] == [100000, 100000, 100001]
+    assert [u["output"] for u in nutzung] == [3, 3, 4]
+    assert e["geschrieben"] == 4 and e["offen"] == []
+    sv.schreiben(5533, ziel, projects=projects)
+    assert len(sender[1]) == 3
+
+
+@pytest.mark.parametrize("zustand", ["alt", "fehlt", "nicht_eingebunden", "unbekannt", "kaputt"])
+def test_dienst_mit_alter_einstellung_schreibt_nichts(welt, sender, monkeypatch, capsys, zustand):
+    """Fehler: gleicher Pfad/antwortender Port bestaetigt noch keine neue Regel.
+    Naechster: test_ohne_sammel_dienst_laut_und_ohne_endmarke prueft nur Erreichbarkeit.
+    """
+    import otel_collector as oc
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    config, start = oc._laufende_einstellung()
+    if zustand == "alt":
+        start = config.stat().st_mtime - 1
+    elif zustand in ("fehlt", "nicht_eingebunden"):
+        c = yaml.safe_load(config.read_text(encoding="utf-8"))
+        if zustand == "fehlt":
+            c["processors"].clear()
+        else:
+            c["service"]["pipelines"]["traces/langfuse"]["processors"].clear()
+        config.write_text(yaml.safe_dump(c), encoding="utf-8")
+        start = config.stat().st_mtime + 1
+    elif zustand == "kaputt":
+        config.write_text("[", encoding="utf-8")
+    stand = None if zustand == "unbekannt" else (config, start)
+    monkeypatch.setattr(oc, "_laufende_einstellung", lambda: stand)
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e["offen"] == [["m1"]] and e["geschrieben"] == 0
+    assert sender[0] == sender[1] == []
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    assert "python scripts/otel_collector.py stop; python scripts/otel_collector.py start" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fehler", ["generation", "leeren", "leer_exception"])
+def test_gescheiterter_export_endet_mit_exit_1_und_bleibt_offen(welt, sender, monkeypatch, capsys, fehler):
+    """Fehler: main meldet trotz fehlender Generation/Leer-Bestaetigung Erfolg.
+    Naechster: test_exportfehler_bestaetigt_keinen_wasserstand prueft keinen Exit/Retry.
+    """
+    import ablage_zustand as az
+    from opentelemetry import trace
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
+    def kaputt(**kw):
+        raise OSError("erfundener Exportfehler")
+    original = sys.modules["langsmith"].trace
+    if fehler == "generation":
+        monkeypatch.setattr(sys.modules["langsmith"], "trace", kaputt)
+    else:
+        monkeypatch.setattr(trace, "get_tracer_provider", lambda: SimpleNamespace(
+            force_flush=kaputt if fehler == "leer_exception" else lambda **kw: False))
+    argv = ["5533", "--schreiben", "--steuer-ordner", str(ziel)]
+    assert sv.main(argv) == 1
+    e = json.loads(capsys.readouterr().out)
+    assert e["offen"] == [["m1"]] and e["geschrieben"] == 0
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    monkeypatch.setattr(sys.modules["langsmith"], "trace", original)
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: SimpleNamespace(force_flush=lambda **kw: True))
+    assert sv.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["geschrieben"] == 1
+    assert az.lies(sv._zaehlbuch_name(5533)) == {"m1": True}
+
+
+@pytest.mark.parametrize("herkunft", ["adapter", "adapter_kind", "fremd", "unbekannt"])
+@pytest.mark.parametrize("defekt", ["zeile", "datei"])
+def test_kaputte_zeile_in_adapter_mitschrift_zaehlt_nicht(welt, sender, monkeypatch, herkunft, defekt):
+    """Fehler: ausgeschlossene Mitschriften lassen gesunden Lauf rot enden.
+    Naechster: test_adapter_kindlaeufe_zaehlen_nicht_doppelt hat keine kaputte Zeile.
+    """
+    ziel, projects, projekt = welt
+    spur(projekt / "s.jsonl", zeile(ziel))
+    p = projekt / "a.jsonl"
+    z = zeile(ziel, ident="ausgeschlossen")
+    if herkunft.startswith("adapter"):
+        z["entrypoint"] = "sdk-cli"
+    elif herkunft == "fremd":
+        z["cwd"] = str(ziel.with_name("55330"))
+    if herkunft == "adapter_kind":
+        spur(p, z)
+        p = projekt / "a" / "subagents" / "agent-x.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes((b"" if herkunft == "unbekannt" else json.dumps(z).encode("utf-8") + bytes([10]))
+                  + (b"{" + bytes([10]) if defekt == "zeile" else b""))
+    if defekt == "datei":
+        original = Path.open
+
+        @contextlib.contextmanager
+        def oeffnen(pfad, *args, **kw):
+            with original(pfad, *args, **kw) as datei:
+                if pfad == p and args == ("rb",):
+                    def zeilen():
+                        yield from datei
+                        raise OSError("erfundener Lesefehler nach Herkunftszeile")
+                    yield zeilen()
+                else:
+                    yield datei
+
+        monkeypatch.setattr(Path, "open", oeffnen)
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e["unlesbar"] == int(herkunft == "unbekannt" and defekt == "zeile")
+    assert e["dateien_unlesbar"] == int(herkunft == "unbekannt" and defekt == "datei")
+    erwartet = 0 if herkunft == "unbekannt" and defekt == "datei" else 1
+    assert e["geschrieben"] == len(sender[1]) == erwartet
+    if erwartet:
+        assert ("verbrauch_unlesbar" in sender[0][0]) == (herkunft == "unbekannt")
+
+
+@pytest.mark.parametrize("antwort", ["gueltig", "mehrere", "leer", "nullzeit", "ungueltige_zeit", "kein_objekt"])
+def test_dienst_stand_liest_startzeit_und_pfadschema(monkeypatch, tmp_path, antwort):
+    """Fehler: CIM-Antwort muss Zeitpunkt und config-Pfad desselben Dienstes binden.
+    Naechster: test_dienst_mit_alter_einstellung_schreibt_nichts setzt die Prozessgrenze.
+    Grenze: echte Auswertung, keine echte Windows-CIM-Abfrage.
+    """
+    import otel_collector as oc
+    from datetime import datetime, timezone
+    pfad = tmp_path / "erfundene einstellung.yaml"
+    obj = {"CommandLine": 'otelcol-contrib.exe --config "' + str(pfad) + '"',
+           "Start": "2026-12-28T10:00:00+00:00"}
+    if antwort == "nullzeit":
+        obj["Start"] = None
+    elif antwort == "ungueltige_zeit":
+        obj["Start"] = "nicht-zeit"
+    daten = [obj, obj] if antwort == "mehrere" else obj
+    if antwort == "kein_objekt":
+        daten = [3]
+    aufrufe = []
+
+    def starten(argv, **kw):
+        aufrufe.append((argv, kw))
+        return SimpleNamespace(returncode=0, stdout="" if antwort == "leer" else json.dumps(daten))
+
+    monkeypatch.setattr(oc, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(oc.subprocess, "run", starten)
+    stand = oc._laufende_einstellung()
+    assert stand == ((pfad, datetime(2026, 12, 28, 10, tzinfo=timezone.utc).timestamp())
+                     if antwort == "gueltig" else None)
+    assert aufrufe[0][0][:3] == ["powershell", "-NoProfile", "-Command"]
+    assert aufrufe[0][1]["timeout"] == oc.PS_TIMEOUT
+    assert aufrufe[0][1]["stdin"] == oc.subprocess.DEVNULL
