@@ -919,7 +919,10 @@ def test_rundruf_harte_grenze_acht_worker_kein_nachlauf(monkeypatch):
         pc.rundruf(f.seam, f.now, f.now)
         assert erster_aufruf is not None, 'kein gemeldeter Aufruf vor Sicherheitsdeckel'
         assert time.monotonic() - erster_aufruf < 2  # echte Uhr ab erstem Aufruf
-        assert time.monotonic() - beginn < 2  # gesamter Rueckweg, grosszuegig gegen Maschinenlast
+        # V8: Die strenge 2-s-Grenze gilt ab dem ersten Aufruf. Diese zweite faengt nur
+        # Verzoegerungen davor; Aufschlag ist der vorhandene Startdeckel, weil der
+        # Fadenstart mitzaehlt (Lauf 52388458838).
+        assert time.monotonic() - beginn < START_SICHERHEITSDECKEL_S + 2
         assert 0 < len(aufrufe) <= pc.RUNDRUF_PARALLEL
         assert sum('nicht rechtzeitig' in line for line in f.lines) == 20
     finally:

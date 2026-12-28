@@ -5,6 +5,7 @@ Kind-Grenze 120 s: Haenger-Schutz wie im benachbarten W11-Prozesstest.
 Windows-API-Tests werden nur auf Windows gesammelt (keine POSIX-API vorhanden).
 """
 import ctypes
+import gc
 import json
 import multiprocessing
 import sys
@@ -265,7 +266,9 @@ if sys.platform == 'win32':
             assert all(fh.closed for fh in dateien), 'Schloss-Datei noch offen'
             # Auch geschlossene Dateiobjekte halten je einen Griff, solange sie
             # leben: nach der Pruefung loslassen, sonst zaehlt _handles() die Messung.
+            # Beide Listen leeren: ein weiterer Aufruf prueft nur neu Erfasstes.
             dateien.clear()
+            ressourcen.clear()
 
         return pruefen
 
@@ -277,9 +280,10 @@ if sys.platform == 'win32':
         assert k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(anzahl))
         return anzahl.value
 
-    # Jedes Leck je Durchgang, gleich welcher Ressourcen-Art, hebt die Prozesssumme
-    # um mindestens DURCHGAENGE; einzelne fremde Griffe duerfen schwanken
-    # (Lauf 52378573758 Teil 5).
+    # Prozesssumme faengt ein Leck je Durchgang auch ueber nicht abgefangene Wege;
+    # ein einmaliges Leck ueber einen nicht abgefangenen Weg faengt sie nicht.
+    # Halbe Durchgangszahl als Schwelle: einzelne fremde Griffe duerfen schwanken
+    # (Lauf 52378573758 Teil 5), ohne ein Leck je Durchgang zu verdecken.
     DURCHGAENGE = 50
 
     @SCHWER
@@ -288,15 +292,18 @@ if sys.platform == 'win32':
         # Warm-up vor der Messung: nur Ressourcen des Schlosses vergleichen.
         with rot._Schloss(ziel, timeout=0.01) as schloss:
             assert not schloss.hat
+        schloss_griffe()  # prueft das Warm-up und laesst dessen Datei los
+        gc.collect()
         vorher = _handles()
         for _ in range(DURCHGAENGE):
             with rot._Schloss(ziel, timeout=0.01) as schloss:
                 assert not schloss.hat
             assert schloss.fh is None
         schloss_griffe()
+        gc.collect()
         nachher = _handles()
         print('W11b Handles vorher/nachher:', vorher, nachher)
-        assert nachher - vorher < DURCHGAENGE
+        assert nachher - vorher < DURCHGAENGE // 2
 
     @pytest.mark.parametrize('abbruch_erfolg', [False, True])
     @SCHWER
