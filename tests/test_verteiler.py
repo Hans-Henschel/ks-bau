@@ -44,7 +44,7 @@ def schreiben(p, daten):
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'path', list(sys.path))
-    for name in ('_verteiler_scan', '_verteiler_namen', '_verteiler_start'):
+    for name in ('_verteiler_scan', '_verteiler_namen', '_verteiler_start', '_verteiler_start_hilfe'):
         monkeypatch.setitem(sys.modules, name, None)
     ticket = tmp_path / 'ticket'
     ticket.mkdir()
@@ -97,7 +97,9 @@ def welt(tmp_path, monkeypatch):
     config.write_text(json.dumps({'an': True, 'protokoll_ausgaben': ['docs/befunde/ausfaelle/'],
                                  'puls_abstand_s': 0.01, 'transport_server': str(server),
                                  'worker_klon': str(klon),
-                                 'arbeitsordner': str(tmp_path / 'arbeit')}))
+                                 'arbeitsordner': str(tmp_path / 'arbeit'),
+                                 'nomad': {'adresse': 'http://127.0.0.1:4646',
+                                           'ordner': str(tmp_path / 'nomad-nicht-eingerichtet')}}))
     monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
     monkeypatch.setenv('KS_VERTEILER_LISTE', str(ATTRAPPE))
     monkeypatch.setenv('KS_VERTEILER_ATTRAPPE_DIR', str(tmp_path / 'liste'))
@@ -913,7 +915,8 @@ def test_holen_scheitert_ist_ablehnung(welt):
     a['eingabe_ref'] = 'refs/ks-auftrag/fehlt/eingabe'
     args = dict(a, worker_klon=str(welt['klon']), arbeitsordner=str(welt['tmp'] / 'arbeit'),
                 status_datei=str(welt['tmp'] / 'status.json'))
-    assert w.ausfuehren(args) == 75
+    # E2 unterscheidet Holen/Anlegen (76) von voller Last-Warteschlange (75).
+    assert w.ausfuehren(args) == 76
     s = json.loads((welt['tmp'] / 'status.json').read_text())
     assert s['zustand'] == 'abgelehnt' and 'Holen' in s['grund']
 
@@ -924,6 +927,24 @@ def test_beendet_ohne_ergebnis_ist_eigener_fehler(welt, monkeypatch):
                                             'rechner': 'Test-Rechner', 'ablehnungen': []})
     with pytest.raises(v.VerteilerFehler, match='beendet_ohne_ergebnis: Test-Rechner / test-alloc'):
         v.warten(a['auftrag'], ticket_ordner=welt['ticket'], puls_datei=welt['tmp'] / 'puls.json')
+
+
+def test_neues_origin_main_bricht_wiederfinden_nicht(welt, monkeypatch):
+    # Ein Fetch in einer anderen Sitzung darf den laufenden Auftrag nicht ersetzen.
+    t = welt['ticket']
+    alt = git(t, 'rev-parse', 'HEAD')
+    git(t, 'update-ref', 'refs/remotes/origin/main', alt)
+    _, a = auftrag(welt)
+    eingereicht = {}
+    # Nur die Listen-/Prozessgrenze ersetzen; Packen und gemeinsame Refs bleiben echt.
+    monkeypatch.setattr(v, 'einreichen', lambda kennung, daten: eingereicht.setdefault(kennung, daten))
+    v.einreichen(a['auftrag'], a)
+    neu = git(t, 'commit-tree', git(t, 'rev-parse', 'HEAD^{tree}'), '-p', alt, '-m', 'Neuer Main')
+    git(t, 'update-ref', 'refs/remotes/origin/main', neu)
+    _, b = auftrag(welt)
+    assert b['auftrag'] == a['auftrag']
+    assert b['auftrag'] in eingereicht
+    assert b['origin_main'] == alt
 
 
 def test_wiederfinden_nach_fingerabdruck(welt):
@@ -1099,7 +1120,10 @@ def test_halbes_uebernehmen_ohne_eingerichtete_liste(welt, monkeypatch):
     def verboten(*_args, **_kwargs):
         raise AssertionError('Kein neuer Commit, Push, Listenaufruf oder Modelllauf erlaubt')
 
-    monkeypatch.setattr(v, '_liste', verboten)
+    from scripts import verteiler_nomad
+    def nicht_erreichbar():
+        raise OSError('Liste nicht erreichbar')
+    monkeypatch.setattr(verteiler_nomad, 'erreichbar', nicht_erreichbar)
     monkeypatch.setattr(v, 'einreichen', verboten)
     monkeypatch.setattr(v, 'lage', verboten)
     monkeypatch.setattr(w, 'commit', verboten)

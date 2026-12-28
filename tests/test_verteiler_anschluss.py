@@ -144,7 +144,7 @@ def test_ohne_auftragsliste_lauter_abbruch(anschluss, monkeypatch):
     res = build.run_adapter('claude', 'testmodell', anschluss['task'], 0,
                             workspace_root=str(t), control_root=str(t))
     assert res['adapter_exit'] == 1
-    assert res['abbruch_grund'] == 'auftragsliste_fehlt'
+    assert res['abbruch_grund'] == 'auftragsliste_nicht_erreichbar'
     assert (t / 'ziel.txt').read_bytes() == b'Basis\n'
     assert not (t / '_runtime/verteiler').exists()
 

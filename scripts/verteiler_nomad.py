@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Nomad 2.1.1: Batch-Auftragsliste und Einrichtung im Benutzerkonto.
+
+Netzgrenze: keine System-Proxys, keine fremden HTTP-Inhalte in Diagnosen.
+Die Einrichtung wird nur ausdruecklich ueber die Kommandozeile ausgeloest.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from ctypes import wintypes
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import ProxyHandler, Request, build_opener
+import zipfile
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.start_hilfe import verborgen_kwargs
+
+ROOT = Path(__file__).resolve().parents[1]
+BEGRENZER = ('<<<~', '~>>>')
+ABLEHNUNGEN = {75: 'Last-Warteschlange voll', 76: 'Holen oder Anlegen gescheitert',
+               77: 'Einrichtung des Workers unbrauchbar'}
+REGEL = 'namespace "default" { capabilities = ["list-jobs", "read-job", "submit-job"] }'
+
+
+class NomadFehler(RuntimeError):
+    """Nur selbst erzeugte, inhaltsfreie Diagnosen."""
+
+
+class NomadHTTPFehler(NomadFehler):
+    def __init__(self, status):
+        self.status = status
+        super().__init__('auftragsliste_http_fehler: HTTP ' + str(status))
+
+
+def einstellungen():
+    pfad = Path(os.environ['KS_VERTEILER_CONFIG']) if 'KS_VERTEILER_CONFIG' in os.environ else ROOT / 'config/verteiler.json'
+    config = json.loads(pfad.read_text(encoding='utf-8'))
+    # Optionales Feld an der Konfigurationsgrenze, Grundstellung laut E2-Vertrag.
+    return config.get('nomad', {'adresse': 'http://127.0.0.1:4646', 'ordner': None})
+
+
+def _ordner(config):
+    if config['ordner'] is not None:
+        p = Path(config['ordner'])
+    else:
+        if 'LOCALAPPDATA' not in os.environ:
+            raise NomadFehler('Nomad-Ordner fehlt: LOCALAPPDATA oder nomad.ordner setzen')
+        p = Path(os.environ['LOCALAPPDATA']) / 'ks-verteiler'
+    if not p.is_absolute():
+        raise NomadFehler('Nomad-Ordner muss absolut sein')
+    return p
+
+
+class Liste:
+    def __init__(self, config=None):
+        self.config = einstellungen() if config is None else config
+        self.adresse = self.config['adresse'].rstrip('/')
+        self.ordner = _ordner(self.config)
+        self.netz = build_opener(ProxyHandler({}))
+
+    def _token(self, name):
+        try:
+            token = (self.ordner / name).read_text(encoding='utf-8').strip()
+        except OSError:
+            raise NomadFehler('Nomad-Zugang fehlt oder ist nicht lesbar; einrichten pruefen') from None
+        if not token:
+            raise NomadFehler('Nomad-Zugang unvollstaendig; Einrichtung pruefen')
+        return token
+
+    def anfrage(self, methode, pfad, daten=None, *, token=None, neu=False):
+        if token is None:
+            token = self._token('einreich_token')
+        kopf = {'Content-Type': 'application/json'}
+        if token:
+            kopf['X-Nomad-Token'] = token
+        roh = None if daten is None else json.dumps(daten).encode('utf-8')
+        req = Request(self.adresse + pfad, data=roh, headers=kopf, method=methode)
+        try:
+            with self.netz.open(req) as antwort:
+                inhalt = antwort.read()
+        except HTTPError as exc:
+            # Nomad 2.1.1 meldet genau diesen CAS-Konflikt als HTTP 500.
+            vorhanden = (neu and exc.code == 500 and
+                         b'Enforcing job modify index 0: job already exists' in exc.read())
+            if vorhanden:
+                return None
+            raise NomadHTTPFehler(exc.code) from None
+        except (URLError, OSError):
+            raise OSError('auftragsliste_nicht_erreichbar: Nomad nicht erreichbar') from None
+        try:
+            return json.loads(inhalt) if inhalt else None
+        except (ValueError, UnicodeError):
+            raise NomadFehler('Nomad-Antwort ist kein gueltiges JSON') from None
+
+    def erreichbar(self):
+        return bool(self.anfrage('GET', '/v1/status/leader'))
+
+    def einreichen(self, auftrag, angaben):
+        quelle = (ROOT / 'scripts/verteiler_worker.py').read_text(encoding='utf-8')
+        daten = json.dumps(angaben, ensure_ascii=True)
+        if any(b in text for text in (quelle, daten) for b in BEGRENZER):
+            raise NomadFehler('Nomad-Template-Begrenzer in Worker oder Angaben; nicht eingereicht')
+        vorlagen = [{'EmbeddedTmpl': text, 'DestPath': 'local/' + name,
+                     'LeftDelim': BEGRENZER[0], 'RightDelim': BEGRENZER[1]}
+                    for name, text in (('worker.py', quelle), ('angaben.json', daten))]
+        job = {'ID': auftrag, 'Name': auftrag, 'Type': 'batch', 'Datacenters': ['dc1'],
+               'TaskGroups': [{'Name': 'bau', 'Count': 1,
+                   'RestartPolicy': {'Attempts': 0, 'Mode': 'fail'},
+                   'ReschedulePolicy': {'Attempts': 0, 'Interval': 0, 'Unlimited': True,
+                                        'Delay': 5000000000, 'DelayFunction': 'constant'},
+                   'Constraints': [{'LTarget': '${meta.ks_klon}', 'Operand': 'is_set'}],
+                   'Tasks': [{'Name': 'worker', 'Driver': 'raw_exec',
+                       'Config': {'command': '${meta.ks_python}',
+                                  'args': ['${NOMAD_TASK_DIR}/worker.py', '${NOMAD_TASK_DIR}/angaben.json']},
+                       'Env': {'KS_WORKER_KLON': '${meta.ks_klon}',
+                               'KS_WORKER_ARBEIT': '${meta.ks_arbeit}'},
+                       'Resources': {'CPU': 100, 'MemoryMB': 300}, 'Templates': vorlagen}]}]}
+        return self.anfrage('POST', '/v1/jobs',
+                            {'Job': job, 'EnforceIndex': True, 'JobModifyIndex': 0}, neu=True)
+
+    def lage(self, auftrag):
+        pfad = '/v1/job/' + quote(auftrag, safe='')
+        stand = {'zustand': 'unbekannt', 'zuweisung': None, 'rechner': None, 'ablehnungen': [], 'grund': ''}
+        try:
+            job = self.anfrage('GET', pfad)
+        except NomadHTTPFehler as exc:
+            if exc.status == 404:
+                return stand
+            raise
+        zuweisungen = self.anfrage('GET', pfad + '/allocations')
+        zuweisungen = sorted(zuweisungen or [], key=lambda a: a['CreateIndex'])
+        for a in zuweisungen:
+            code = None
+            for task in (a.get('TaskStates') or {}).values():
+                for event in task.get('Events') or []:
+                    if event['Type'] == 'Terminated':
+                        code = event.get('ExitCode')
+            if a['ClientStatus'] == 'lost' or code in ABLEHNUNGEN:
+                stand['ablehnungen'].append({'rechner': a.get('NodeName') or a['NodeID'],
+                    'zuweisung': a['ID'], 'exit_code': code,
+                    'grund': 'Rechner ausgefallen' if a['ClientStatus'] == 'lost' else ABLEHNUNGEN[code]})
+        # Nur DesiredStatus run UND complete kann ein Ergebnis autorisieren.
+        gueltig = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'complete']
+        laufend = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'running']
+        if job.get('Stop'):
+            stand['zustand'] = 'abgebrochen'
+        elif gueltig:
+            a = gueltig[-1]
+            stand.update(zustand='fertig', zuweisung=a['ID'], rechner=a.get('NodeName') or a['NodeID'])
+        elif laufend:
+            a = laufend[-1]
+            stand.update(zustand='laeuft', zuweisung=a['ID'], rechner=a.get('NodeName') or a['NodeID'])
+        else:
+            stand['zustand'] = 'wartet'
+            gruende = []
+            for evaluation in self.anfrage('GET', pfad + '/evaluations') or []:
+                for gruppe, fehler in (evaluation.get('FailedTGAllocs') or {}).items():
+                    for constraint, anzahl in (fehler.get('ConstraintFiltered') or {}).items():
+                        gruende.append(str(gruppe) + ': ' + str(constraint) + ' (' + str(anzahl) + ')')
+                    if fehler.get('NodesAvailable') == {} or fehler.get('NodesEvaluated') == 0:
+                        gruende.append(str(gruppe) + ': kein passender Rechner')
+                    if fehler.get('NodesExhausted'):
+                        gruende.append(str(gruppe) + ': Rechner ohne freie Mittel')
+            stand['grund'] = '; '.join(dict.fromkeys(gruende))
+        return stand
+
+    def abbrechen(self, auftrag):
+        pfad = '/v1/job/' + quote(auftrag, safe='')
+        try:
+            self.anfrage('GET', pfad)
+        except NomadHTTPFehler as exc:
+            if exc.status == 404:
+                raise NomadFehler('Unbekannter Auftrag; nichts abgebrochen') from None
+            raise
+        return self.anfrage('DELETE', pfad)
+
+
+def einreichen(auftrag, angaben):
+    return Liste().einreichen(auftrag, angaben)
+
+
+def lage(auftrag):
+    return Liste().lage(auftrag)
+
+
+def abbrechen(auftrag):
+    return Liste().abbrechen(auftrag)
+
+
+def erreichbar():
+    return Liste().erreichbar()
+
+
+def _programm(argv):
+    try:
+        p = subprocess.run(list(map(str, argv)), stdin=subprocess.DEVNULL,
+                           capture_output=True, **verborgen_kwargs())
+    except OSError:
+        raise NomadFehler('Programm nicht startbar: ' + Path(argv[0]).name) from None
+    if p.returncode:
+        raise NomadFehler('Programm fehlgeschlagen: ' + Path(argv[0]).name)
+    return p.stdout.decode('utf-8').strip()
+
+
+def _installieren(ordner, archiv, sha256):
+    if archiv is None or sha256 is None:
+        raise NomadFehler('--nomad-zip und --sha256 sind Pflicht')
+    roh = Path(archiv).read_bytes()
+    if hashlib.sha256(roh).hexdigest().lower() != sha256.lower():
+        raise NomadFehler('Nomad-ZIP: SHA256 stimmt nicht')
+    with zipfile.ZipFile(archiv) as z:
+        # Nur die EXE lesen: kein extractall und keine fremden ZIP-Pfade.
+        exe = z.read('nomad.exe')
+    ordner.mkdir(parents=True, exist_ok=True)
+    ziel = ordner / 'nomad.exe'
+    if ziel.exists() and ziel.read_bytes() != exe:
+        raise NomadFehler('Andere Nomad-EXE vorhanden; nichts ersetzt')
+    if not ziel.exists():
+        ziel.write_bytes(exe)
+    if _programm([ziel, 'version']).partition('\n')[0] != 'Nomad v2.1.1':
+        raise NomadFehler('Nomad 2.1.1 erforderlich')
+
+
+def _vorlage(rolle, ordner, werte):
+    text = (ROOT / 'config/nomad' / (rolle + '.hcl')).read_text(encoding='utf-8')
+    for name, wert in werte.items():
+        text = text.replace('@' + name + '@', json.dumps(str(wert)))
+    (ordner / (rolle + '.hcl')).write_text(text, encoding='utf-8')
+
+
+def _startzeit(k, h):
+    zeiten = [wintypes.FILETIME() for _ in range(4)]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    if not k.GetProcessTimes(h, *(ctypes.byref(z) for z in zeiten)):
+        raise NomadFehler('Prozess-Startzeit nicht pruefbar; keine Instanz angefasst')
+    return (zeiten[0].dwHighDateTime << 32) | zeiten[0].dwLowDateTime
+
+
+@contextmanager
+def _prozess(pid, programm, startzeit=None):
+    """Windows-Griff bleibt von Bildpruefung bis Terminierung offen (kein PID-Rennen)."""
+    if os.name != 'nt':
+        raise NomadFehler('Agent-Verwaltung benoetigt Windows')
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    h = k.OpenProcess(0x100000 | 0x1000 | 1, False, pid)
+    if not h:
+        if ctypes.get_last_error() == 87:
+            yield None
+            return
+        raise NomadFehler('Prozesskennung nicht pruefbar; keine Instanz angefasst')
+    try:
+        if k.WaitForSingleObject(h, 0) == 0:
+            yield None
+            return
+        # Windows-Maximalpfad, Quelle Win32 QueryFullProcessImageNameW.
+        laenge = wintypes.DWORD(32768)
+        bild = ctypes.create_unicode_buffer(laenge.value)
+        if not k.QueryFullProcessImageNameW(h, 0, bild, ctypes.byref(laenge)):
+            raise NomadFehler('Programmpfad nicht pruefbar; keine Instanz angefasst')
+        if os.path.normcase(str(Path(bild.value).resolve())) != os.path.normcase(str(programm.resolve())):
+            raise NomadFehler('PID gehoert nicht zur eigenen Nomad-EXE; keine Instanz angefasst')
+        if startzeit is not None and _startzeit(k, h) != startzeit:
+            raise NomadFehler('PID inzwischen neu vergeben; keine Instanz angefasst')
+        yield (k, h)
+    finally:
+        k.CloseHandle(h)
+
+
+def _pid(ordner, rolle):
+    p = ordner / (rolle + '.pid')
+    return json.loads(p.read_text(encoding='ascii')) if p.exists() else None
+
+
+def _laeuft(ordner, rolle):
+    kennung = _pid(ordner, rolle)
+    if kennung is None:
+        return False
+    with _prozess(kennung['pid'], ordner / 'nomad.exe', kennung['startzeit']) as griff:
+        return griff is not None
+
+
+def starten(ordner, rolle):
+    if _laeuft(ordner, rolle):
+        print(rolle + ' laeuft bereits')
+        return
+    config = ordner / (rolle + '.hcl')
+    if not config.is_file():
+        raise NomadFehler('Agent nicht eingerichtet')
+    logs = ordner / 'logs'
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / (rolle + '.log')).open('ab') as log:
+        p = subprocess.Popen([str(ordner / 'nomad.exe'), 'agent', '-config=' + str(config)],
+            cwd=ordner, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            close_fds=True, **verborgen_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0))
+    with _prozess(p.pid, ordner / 'nomad.exe') as griff:
+        if griff is None:
+            raise NomadFehler('Agent bereits vor Speicherung seiner Kennung beendet')
+        k, h = griff
+        kennung = {'pid': p.pid, 'startzeit': _startzeit(k, h)}
+        try:
+            (ordner / (rolle + '.pid')).write_text(json.dumps(kennung), encoding='ascii')
+        except OSError:
+            # Ohne gespeicherte Kennung keinen unbeaufsichtigten Agenten lassen.
+            k.TerminateProcess(h, 1)
+            raise NomadFehler('Agent-Kennung nicht schreibbar; eigenen Start beendet') from None
+    print(rolle + ' gestartet')
+
+
+def stoppen(ordner, rolle):
+    kennung = _pid(ordner, rolle)
+    if kennung is None:
+        print(rolle + ' nicht gestartet')
+        return
+    with _prozess(kennung['pid'], ordner / 'nomad.exe', kennung['startzeit']) as griff:
+        if griff is not None:
+            k, h = griff
+            if not k.TerminateProcess(h, 0):
+                raise NomadFehler('Eigener Agent konnte nicht gestoppt werden')
+            # Derselbe gepruefte Griff, keine spaetere PID-Abfrage und keine Stoppuhr.
+            if k.WaitForSingleObject(h, 0xFFFFFFFF) != 0:
+                raise NomadFehler('Ende des eigenen Agenten nicht bestaetigt')
+    print(rolle + ' gestoppt')
+
+
+def _geschuetzte_datei(pfad):
+    # Erst leere Datei exklusiv anlegen, DACL vor JEDEM Inhalt setzen.
+    fd = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    if os.name == 'nt':
+        # SID statt lokalisierter Benutzer-/Gruppennamen; Token niemals im argv.
+        import csv
+        zeile = next(csv.reader([_programm(['whoami', '/user', '/fo', 'csv', '/nh'])]))
+        sid = zeile[1]
+        _programm(['icacls', pfad, '/inheritance:r', '/grant:r', '*' + sid + ':(F)'])
+    else:
+        os.chmod(pfad, 0o600)
+
+
+def _bereit(liste, ordner, rolle):
+    # Keine Stoppuhr fuer lebende Agenten. Takt 5 s: vorhandener Verteiler-Puls.
+    while True:
+        try:
+            if liste.anfrage('GET', '/v1/status/leader', token=''):
+                return
+        except OSError:
+            pass
+        if not _laeuft(ordner, rolle):
+            raise NomadFehler('Agent vor Erreichbarkeit beendet; Agent-Log pruefen')
+        time.sleep(5)
+
+
+def einrichten_server(liste, *, nomad_zip=None, sha256=None):
+    ordner = liste.ordner
+    pfade = [ordner / n for n in ('verwaltung_token', 'einreich_token')]
+    vorhanden = [p.exists() for p in pfade]
+    if any(vorhanden):
+        if not all(vorhanden):
+            raise NomadFehler('Server teilweise eingerichtet: Token-Datei fehlt; nichts ueberschrieben')
+        for name, typ in (('verwaltung_token', 'management'), ('einreich_token', 'client')):
+            info = liste.anfrage('GET', '/v1/acl/token/self', token=liste._token(name))
+            if info['Type'] != typ:
+                raise NomadFehler('Vorhandener Server-Zugang ungueltig; nichts ueberschrieben')
+        print('Server bereits eingerichtet')
+        return
+    if (ordner / 'server.hcl').exists() or (ordner / 'daten-server').exists():
+        raise NomadFehler('Server bereits oder teilweise eingerichtet: lokale Token-Dateien fehlen; nichts ueberschrieben')
+    _installieren(ordner, nomad_zip, sha256)
+    ip = _programm(['tailscale', 'ip', '-4'])
+    _vorlage('server', ordner, {'DATEN': ordner / 'daten-server', 'RPC_IP': ip})
+    starten(ordner, 'server')
+    _programm(['tailscale', 'serve', '--bg', '--yes', '--tcp=4647', 'tcp://127.0.0.1:4647'])
+    _bereit(liste, ordner, 'server')
+    # ACL-Bootstrap kann nur einmal gelingen. Bei bestehendem Cluster OHNE
+    # lokale Dateien muss die API-Ablehnung laut bleiben; kein Reset-Versuch.
+    verwaltung = liste.anfrage('POST', '/v1/acl/bootstrap', {}, token='')['SecretID']
+    for p in pfade:
+        _geschuetzte_datei(p)
+    pfade[0].write_text(verwaltung, encoding='utf-8')
+    liste.anfrage('POST', '/v1/acl/policy/ks-einreichen',
+                  {'Name': 'ks-einreichen', 'Description': 'KS Auftragsliste', 'Rules': REGEL}, token=verwaltung)
+    einreich = liste.anfrage('POST', '/v1/acl/token',
+                {'Name': 'ks-einreichen', 'Type': 'client', 'Policies': ['ks-einreichen']}, token=verwaltung)['SecretID']
+    pfade[1].write_text(einreich, encoding='utf-8')
+    print('Server eingerichtet; Zugang nur in geschuetzten Dateien')
+
+
+def einrichten_worker(liste, *, server_adresse, klon_quelle, zweig=None, nomad_zip=None, sha256=None):
+    ordner = liste.ordner
+    _installieren(ordner, nomad_zip, sha256)
+    klon = ordner / 'klon'
+    if klon.exists():
+        if not (klon / '.git').exists():
+            raise NomadFehler('Worker-Klon-Ort ist kein Klon; nichts ersetzt')
+        if _programm(['git', '-C', klon, 'remote', 'get-url', 'origin']) != klon_quelle:
+            raise NomadFehler('Worker-Klon hat eine andere Quelle; nichts ersetzt')
+        _programm(['git', '-C', klon, 'fetch', 'origin'])
+        ziel = 'origin/' + zweig if zweig is not None else '@{upstream}'
+        _programm(['git', '-C', klon, 'merge', '--ff-only', ziel])
+    else:
+        args = ['git', 'clone']
+        if zweig is not None:
+            args += ['--branch', zweig]
+        _programm([*args, '--', klon_quelle, klon])
+    arbeit = ordner / 'arbeit'
+    arbeit.mkdir(exist_ok=True)
+    _vorlage('client', ordner, {'DATEN': ordner / 'daten-client', 'SERVER': server_adresse,
+                               'KLON': klon, 'ARBEIT': arbeit, 'PYTHON': sys.executable})
+    print('Worker eingerichtet; Start nur mit starten --worker')
+
+
+def stand(liste):
+    ergebnis = {'server': _laeuft(liste.ordner, 'server'), 'client': _laeuft(liste.ordner, 'client'),
+                'erreichbar': False, 'rechner_bereit': [], 'grund': ''}
+    try:
+        ergebnis['erreichbar'] = bool(liste.anfrage('GET', '/v1/status/leader', token=''))
+        # Node-Liste ist absichtlich nur fuer den Verwaltungs-Zugang sichtbar.
+        nodes = liste.anfrage('GET', '/v1/nodes', token=liste._token('verwaltung_token'))
+        ergebnis['rechner_bereit'] = [n['ID'] for n in nodes or [] if n['Status'] == 'ready' and n['SchedulingEligibility'] == 'eligible']
+    except (OSError, NomadFehler) as exc:
+        ergebnis['grund'] = str(exc)
+    return ergebnis
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--adresse')
+    p.add_argument('--ordner')
+    unter = p.add_subparsers(dest='befehl', required=True)
+    for name in ('einreichen', 'lage', 'abbrechen'):
+        sub = unter.add_parser(name)
+        sub.add_argument('auftrag')
+        if name == 'einreichen':
+            sub.add_argument('angaben')
+    for name in ('einrichten', 'starten', 'stoppen'):
+        sub = unter.add_parser(name)
+        rolle = sub.add_mutually_exclusive_group(required=True)
+        rolle.add_argument('--server', action='store_true')
+        rolle.add_argument('--worker', action='store_true')
+        if name == 'einrichten':
+            sub.add_argument('--nomad-zip')
+            sub.add_argument('--sha256')
+            sub.add_argument('--server-adresse')
+            sub.add_argument('--klon-quelle')
+            sub.add_argument('--zweig')
+    unter.add_parser('stand').add_argument('--json', action='store_true')
+    a = p.parse_args(argv)
+    try:
+        config = einstellungen()
+        if a.adresse is not None:
+            config['adresse'] = a.adresse
+        if a.ordner is not None:
+            config['ordner'] = a.ordner
+        liste = Liste(config)
+        if a.befehl == 'einrichten':
+            if a.server:
+                einrichten_server(liste, nomad_zip=a.nomad_zip, sha256=a.sha256)
+            else:
+                if not a.server_adresse or not a.klon_quelle:
+                    raise NomadFehler('--server-adresse und --klon-quelle sind Pflicht')
+                einrichten_worker(liste, server_adresse=a.server_adresse, klon_quelle=a.klon_quelle,
+                                  zweig=a.zweig, nomad_zip=a.nomad_zip, sha256=a.sha256)
+        elif a.befehl in ('starten', 'stoppen'):
+            (starten if a.befehl == 'starten' else stoppen)(liste.ordner, 'server' if a.server else 'client')
+        elif a.befehl == 'stand':
+            info = stand(liste)
+            print(json.dumps(info) if a.json else 'Server: {server}; Client: {client}; erreichbar: {erreichbar}; bereite Rechner: {rechner_bereit}; {grund}'.format(**info))
+        elif a.befehl == 'einreichen':
+            liste.einreichen(a.auftrag, json.loads(Path(a.angaben).read_text(encoding='utf-8')))
+        elif a.befehl == 'lage':
+            print(json.dumps(liste.lage(a.auftrag)))
+        else:
+            liste.abbrechen(a.auftrag)
+        return 0
+    except (OSError, ValueError, KeyError, NomadFehler, zipfile.BadZipFile) as exc:
+        # Keine fremden Ausnahme-Inhalte, keine Request-Objekte oder Token.
+        print(str(exc) if isinstance(exc, NomadFehler) else 'Nomad-Befehl fehlgeschlagen: ' + type(exc).__name__, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

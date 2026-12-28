@@ -1,0 +1,389 @@
+"""E2-Vertrag gegen lokale HTTP-Attrappe, niemals echter Agent/Modell.
+
+Die fremden Programme sind nur an ihrer Prozessgrenze ersetzt. Nomad-JSON,
+HTTP, CAS, Auswertung und Dateierzeugung laufen echt. Alle Orte sind tmp_path.
+V5-Lastprobe liegt vor Landung bei der Sitzung; hier kein paralleler Testlauf.
+"""
+import hashlib
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+import zipfile
+
+import pytest
+
+from scripts import verteiler as v
+from scripts import verteiler_nomad as n
+from scripts import verteiler_worker as w
+
+
+@pytest.fixture
+def nomad(tmp_path):
+    zustand = {'job': None, 'allocs': [], 'evals': [], 'requests': [], 'bootstrap': 0,
+               'verwaltung': 'attrappe-verwaltung', 'einreich': 'attrappe-einreich'}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def antwort(self, code, inhalt):
+            roh = json.dumps(inhalt).encode()
+            self.send_response(code)
+            self.send_header('Content-Length', str(len(roh)))
+            self.end_headers()
+            self.wfile.write(roh)
+
+        def do_GET(self):
+            if self.path == '/v1/status/leader':
+                return self.antwort(200, '192.0.2.1:4647')
+            if self.path == '/v1/nodes':
+                return self.antwort(200, [{'ID': 'bereit', 'Status': 'ready', 'SchedulingEligibility': 'eligible'},
+                                          {'ID': 'weg', 'Status': 'down', 'SchedulingEligibility': 'eligible'}])
+            if self.path == '/v1/acl/token/self':
+                token = self.headers.get('X-Nomad-Token')
+                if token == zustand['verwaltung']:
+                    return self.antwort(200, {'Type': 'management'})
+                if token == zustand['einreich']:
+                    return self.antwort(200, {'Type': 'client'})
+                return self.antwort(403, {'error': token})
+            if self.path.endswith('/allocations'):
+                return self.antwort(200, zustand['allocs'])
+            if self.path.endswith('/evaluations'):
+                return self.antwort(200, zustand['evals'])
+            if self.path.startswith('/v1/job/'):
+                return self.antwort(404 if zustand['job'] is None else 200, zustand['job'])
+            return self.antwort(404, {})
+
+        def do_POST(self):
+            daten = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            zustand['requests'].append((self.path, daten))
+            if self.path == '/v1/jobs':
+                if zustand['job'] is not None:
+                    return self.antwort(500, 'Enforcing job modify index 0: job already exists')
+                zustand['job'] = daten['Job']
+                return self.antwort(200, {'EvalID': 'evaluation'})
+            if self.path == '/v1/acl/bootstrap':
+                zustand['bootstrap'] += 1
+                if zustand['bootstrap'] > 1:
+                    return self.antwort(403, {'error': zustand['verwaltung']})
+                return self.antwort(200, {'SecretID': zustand['verwaltung']})
+            if self.path == '/v1/acl/token':
+                return self.antwort(200, {'SecretID': zustand['einreich']})
+            if self.path == '/v1/acl/policy/ks-einreichen':
+                return self.antwort(200, {})
+            return self.antwort(404, {})
+
+        def do_DELETE(self):
+            zustand['job']['Stop'] = True
+            self.antwort(200, {})
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    ordner = tmp_path / 'nomad'
+    ordner.mkdir()
+    # Synthetischer Attrappen-Zugang, keine echten Zugangsdaten.
+    (ordner / 'einreich_token').write_text(zustand['einreich'], encoding='utf-8')
+    liste = n.Liste({'adresse': 'http://127.0.0.1:' + str(server.server_port), 'ordner': str(ordner)})
+    try:
+        yield liste, zustand
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def alloc(kennung, index, client, desired='run', code=None):
+    return {'ID': kennung, 'CreateIndex': index, 'ClientStatus': client,
+            'DesiredStatus': desired, 'NodeID': 'node-' + kennung,
+            'NodeName': 'worker-' + kennung,
+            'TaskStates': {'worker': {'Events': [] if code is None else [
+                {'Type': 'Terminated', 'ExitCode': code}]}}}
+
+
+def test_job_hat_pflichtfelder(nomad):
+    liste, s = nomad
+    liste.einreichen('auftrag', {'auftrag': 'auftrag'})
+    _, body = s['requests'][-1]
+    assert body['EnforceIndex'] is True and body['JobModifyIndex'] == 0
+    job = body['Job']
+    assert job['ID'] == 'auftrag' and job['Type'] == 'batch'
+    g = job['TaskGroups'][0]
+    assert g['Count'] == 1
+    assert g['RestartPolicy'] == {'Attempts': 0, 'Mode': 'fail'}
+    assert g['ReschedulePolicy'] == {'Attempts': 0, 'Interval': 0, 'Unlimited': True,
+                                   'Delay': 5000000000, 'DelayFunction': 'constant'}
+    assert not any('disconnect' in k.lower() for k in g)
+    assert g['Constraints'] == [{'LTarget': '${meta.ks_klon}', 'Operand': 'is_set'}]
+    task = g['Tasks'][0]
+    assert task['Driver'] == 'raw_exec'
+    assert task['Resources'] == {'CPU': 100, 'MemoryMB': 300}
+    assert task['Config'] == {'command': '${meta.ks_python}',
+        'args': ['${NOMAD_TASK_DIR}/worker.py', '${NOMAD_TASK_DIR}/angaben.json']}
+    assert task['Env'] == {'KS_WORKER_KLON': '${meta.ks_klon}', 'KS_WORKER_ARBEIT': '${meta.ks_arbeit}'}
+    assert len(task['Templates']) == 2
+    for tmpl in task['Templates']:
+        assert (tmpl['LeftDelim'], tmpl['RightDelim']) == n.BEGRENZER
+    liste.einreichen('auftrag', {'auftrag': 'anderer Inhalt'})
+    assert s['job'] == job, 'HTTP 500 fuer vorhandene Kennung ist idempotent, kein Ersetzen'
+
+
+def test_worker_quelltext_ohne_begrenzer(nomad, tmp_path, monkeypatch):
+    liste, s = nomad
+    quelle = (n.ROOT / 'scripts/verteiler_worker.py').read_text(encoding='utf-8')
+    assert all(b not in quelle for b in n.BEGRENZER)
+    # 900.000 Zeichen sind gemessen, kein kuenstliches 40.000-Zeichen-Limit.
+    root = tmp_path / 'quelle'
+    (root / 'scripts').mkdir(parents=True)
+    gross = '# ' + 'x' * 899997 + '\n'
+    assert len(gross) == 900000
+    (root / 'scripts/verteiler_worker.py').write_text(gross, encoding='utf-8')
+    monkeypatch.setattr(n, 'ROOT', root)
+    liste.einreichen('gross', {})
+    assert s['job']['TaskGroups'][0]['Tasks'][0]['Templates'][0]['EmbeddedTmpl'] == gross
+    vorher = len(s['requests'])
+    for b in n.BEGRENZER:
+        with pytest.raises(n.NomadFehler, match='Begrenzer'):
+            liste.einreichen('begrenzt', {'text': b})
+        (root / 'scripts/verteiler_worker.py').write_text('# ' + b, encoding='utf-8')
+        with pytest.raises(n.NomadFehler, match='Begrenzer'):
+            liste.einreichen('begrenzt', {})
+    assert len(s['requests']) == vorher
+
+
+def test_lage_nimmt_nur_gueltige_zuweisung(nomad):
+    liste, s = nomad
+    assert liste.lage('auftrag')['zustand'] == 'unbekannt'
+    s['job'] = {'ID': 'auftrag'}
+    # Absichtlich nicht zeitlich sortiert; altes spaetes Ergebnis nicht uebernehmen.
+    s['allocs'] = [alloc('alt', 2, 'complete', 'stop'), alloc('neu', 3, 'running')]
+    assert liste.lage('auftrag')['zuweisung'] == 'neu'
+    assert liste.lage('auftrag')['zustand'] == 'laeuft'
+    s['allocs'][1]['ClientStatus'] = 'pending'
+    assert liste.lage('auftrag')['zustand'] == 'wartet'
+    assert liste.lage('auftrag')['zuweisung'] is None
+    s['allocs'][1]['ClientStatus'] = 'complete'
+    assert liste.lage('auftrag')['zuweisung'] == 'neu'
+    assert liste.lage('auftrag')['zustand'] == 'fertig'
+
+
+def test_lage_uebersetzt_ablehnung(nomad):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['allocs'] = [alloc('c', 3, 'failed', 'stop', 77), alloc('a', 1, 'failed', 'stop', 75),
+                   alloc('b', 2, 'failed', 'stop', 76), alloc('d', 4, 'lost', 'stop')]
+    a = liste.lage('auftrag')['ablehnungen']
+    assert [x['zuweisung'] for x in a] == ['a', 'b', 'c', 'd']
+    assert [x['exit_code'] for x in a] == [75, 76, 77, None]
+    assert [x['grund'] for x in a] == [n.ABLEHNUNGEN[75], n.ABLEHNUNGEN[76], n.ABLEHNUNGEN[77], 'Rechner ausgefallen']
+    assert [x['rechner'] for x in a] == ['worker-a', 'worker-b', 'worker-c', 'worker-d']
+
+
+def test_lage_kein_passender_rechner(nomad):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['evals'] = [{'FailedTGAllocs': {'bau': {'ConstraintFiltered': {'meta.ks_klon is set': 2}}}}]
+    stand = liste.lage('auftrag')
+    assert stand['zustand'] == 'wartet'
+    assert 'meta.ks_klon' in stand['grund'] and '2' in stand['grund']
+
+
+def server_vorbereiten(liste, monkeypatch):
+    # Die Programme bleiben an ihrer OS-Grenze Attrappen; kein Nomad/Tailscale-Start.
+    befehle = []
+    monkeypatch.setattr(n, '_installieren', lambda *args: None)
+    monkeypatch.setattr(n, 'starten', lambda *args: befehle.append(['starten']))
+    def programm(argv):
+        befehle.append(list(map(str, argv)))
+        if argv[0] == 'tailscale' and argv[1] == 'ip':
+            return '192.0.2.1'
+        if argv[0] == 'whoami':
+            return '"Test","S-1-5-21-1"'
+        if argv[0] == 'icacls':
+            assert Path(argv[1]).read_bytes() == b'', 'DACL muss vor dem Inhalt gesetzt sein'
+        return ''
+    monkeypatch.setattr(n, '_programm', programm)
+    (liste.ordner / 'einreich_token').unlink()  # eigene, unversionierte Attrappen-Datei
+    return befehle
+
+
+def test_einrichten_server_gibt_kein_token_aus(nomad, monkeypatch, capsys):
+    liste, s = nomad
+    befehle = server_vorbereiten(liste, monkeypatch)
+    n.einrichten_server(liste)
+    aus = capsys.readouterr()
+    for token in (s['verwaltung'], s['einreich']):
+        assert token not in aus.out + aus.err + repr(befehle)
+    assert (liste.ordner / 'verwaltung_token').read_text() == s['verwaltung']
+    assert (liste.ordner / 'einreich_token').read_text() == s['einreich']
+    hcl = (liste.ordner / 'server.hcl').read_text()
+    assert 'min_heartbeat_ttl = "10s"' in hcl and 'heartbeat_grace = "10s"' in hcl
+    assert hcl.count('"720h"') == 2
+    policy = next(d for p, d in s['requests'] if p == '/v1/acl/policy/ks-einreichen')
+    assert policy['Rules'] == n.REGEL
+    assert 'alloc-exec' not in policy['Rules']
+    # Auch ein HTTP-Fehler, dessen Body ein Token spiegelt, bleibt inhaltsfrei.
+    with pytest.raises(n.NomadHTTPFehler) as fehler:
+        liste.anfrage('GET', '/v1/acl/token/self', token='absichtlich-ungueltig')
+    assert 'absichtlich-ungueltig' not in str(fehler.value)
+
+
+def test_einrichten_server_wiederholbar(nomad, monkeypatch):
+    liste, s = nomad
+    server_vorbereiten(liste, monkeypatch)
+    n.einrichten_server(liste)
+    vorher = {p.name: p.read_bytes() for p in liste.ordner.iterdir()}
+    n.einrichten_server(liste)
+    assert vorher == {p.name: p.read_bytes() for p in liste.ordner.iterdir()}
+    assert s['bootstrap'] == 1
+    (liste.ordner / 'einreich_token').unlink()  # nur eigene Attrappe
+    with pytest.raises(n.NomadFehler, match='fehlt'):
+        n.einrichten_server(liste)
+    assert (liste.ordner / 'verwaltung_token').read_text() == s['verwaltung']
+    assert s['bootstrap'] == 1
+    (liste.ordner / 'verwaltung_token').unlink()  # nur eigene Attrappe
+    hcl = (liste.ordner / 'server.hcl').read_bytes()
+    with pytest.raises(n.NomadFehler, match='fehlen'):
+        n.einrichten_server(liste)
+    assert (liste.ordner / 'server.hcl').read_bytes() == hcl
+    assert s['bootstrap'] == 1
+
+
+def test_einrichten_worker_schreibt_erwartete_dateien(nomad, monkeypatch):
+    liste, _ = nomad
+    monkeypatch.setattr(n, '_installieren', lambda *args: None)
+    befehle = []
+    def programm(argv):
+        befehle.append(list(map(str, argv)))
+        if argv[1] == 'clone':
+            (Path(argv[-1]) / '.git').mkdir(parents=True)
+        if 'get-url' in argv:
+            return 'https://example.invalid/repo.git'
+        return ''
+    monkeypatch.setattr(n, '_programm', programm)
+    kwargs = {'server_adresse': '192.0.2.1:4647', 'klon_quelle': 'https://example.invalid/repo.git', 'zweig': 'main'}
+    n.einrichten_worker(liste, **kwargs)
+    hcl = (liste.ordner / 'client.hcl').read_text()
+    for wert in (liste.ordner / 'klon', liste.ordner / 'arbeit', n.sys.executable):
+        assert json.dumps(str(wert)) in hcl
+    assert '192.0.2.1:4647' in hcl and 'ks_klon' in hcl and 'ks_arbeit' in hcl and 'ks_python' in hcl
+    assert (liste.ordner / 'arbeit').is_dir()
+    n.einrichten_worker(liste, **kwargs)
+    assert sum('clone' in b for b in befehle) == 1
+    assert any('fetch' in b for b in befehle) and any('merge' in b and '--ff-only' in b for b in befehle)
+
+
+def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
+    klon, arbeit = tmp_path / 'klon', tmp_path / 'arbeit'
+    monkeypatch.setenv('KS_WORKER_KLON', str(klon))
+    monkeypatch.setenv('KS_WORKER_ARBEIT', str(arbeit))
+    monkeypatch.setenv('NOMAD_ALLOC_ID', 'allocation-eigen')
+    gesehen = []
+    def schutz(p):
+        gesehen.append(p)
+        return None, None
+    monkeypatch.setattr(w, 'schutz', schutz)
+    monkeypatch.setattr(w, 'modul', lambda *args: SimpleNamespace(
+        anfragen=lambda *a, **kw: None, verborgen_kwargs=n.verborgen_kwargs))
+    a = {'auftrag': 'auftrag', 'worker_klon': 'fremder-klon', 'arbeitsordner': 'fremde-arbeit',
+         'status_datei': str(tmp_path / 'fremder-status.json'), 'helfer_lauf': True, 'eingereicht': 0}
+    assert w.ausfuehren(a) == 75
+    assert gesehen == [str(klon)]
+    status = json.loads((arbeit / 'status/auftrag.json').read_text())
+    assert status['zuweisung'] == 'allocation-eigen' and status['kopie'] == str(arbeit)
+    assert not Path(a['status_datei']).exists()
+    assert a['worker_klon'] == 'fremder-klon', 'Aufrufer-Daten nicht veraendern'
+    monkeypatch.setenv('KS_WORKER_ARBEIT', 'relativ')
+    assert w.ausfuehren(a) == 77
+
+
+def test_abbrechen_unbekannt_und_bekannt(nomad):
+    liste, s = nomad
+    with pytest.raises(n.NomadFehler, match='Unbekannter Auftrag'):
+        liste.abbrechen('auftrag')
+    s['job'] = {'ID': 'auftrag'}
+    liste.abbrechen('auftrag')
+    assert liste.lage('auftrag')['zustand'] == 'abgebrochen'
+
+
+def test_http_fehler_und_system_proxy(nomad, monkeypatch):
+    liste, _ = nomad
+    monkeypatch.setenv('HTTP_PROXY', 'http://example.invalid:1')
+    monkeypatch.setenv('HTTPS_PROXY', 'http://example.invalid:1')
+    monkeypatch.setenv('NO_PROXY', '')
+    frisch = n.Liste(liste.config)
+    assert frisch.erreichbar()
+    with pytest.raises(n.NomadHTTPFehler) as fehler:
+        frisch.anfrage('GET', '/nicht-vorhanden')
+    assert fehler.value.status == 404
+
+
+def test_installieren_prueft_sha256(tmp_path, monkeypatch):
+    archiv = tmp_path / 'nomad.zip'
+    with zipfile.ZipFile(archiv, 'w') as z:
+        z.writestr('nomad.exe', b'attrappe-exe')
+        z.writestr('../nicht-extrahieren', b'fremd')
+    ordner = tmp_path / 'installation'
+    with pytest.raises(n.NomadFehler, match='SHA256'):
+        n._installieren(ordner, archiv, '0' * 64)
+    assert not ordner.exists()
+    monkeypatch.setattr(n, '_programm', lambda argv: 'Nomad v2.1.1')
+    n._installieren(ordner, archiv, hashlib.sha256(archiv.read_bytes()).hexdigest())
+    assert (ordner / 'nomad.exe').read_bytes() == b'attrappe-exe'
+    assert not (tmp_path / 'nicht-extrahieren').exists()
+
+
+def test_agent_start_stop_und_stand(nomad, monkeypatch):
+    liste, s = nomad
+    (liste.ordner / 'server.hcl').write_text('server {}')
+    gestartet = []
+    beendet = []
+    monkeypatch.setattr(n.subprocess, 'Popen', lambda argv, **kw: (
+        gestartet.append((argv, kw)) or SimpleNamespace(pid=123)))
+    @contextmanager
+    def prozess(pid, programm, startzeit=None):
+        assert pid == 123 and programm == liste.ordner / 'nomad.exe'
+        assert startzeit in (None, 987654)
+        k = SimpleNamespace(TerminateProcess=lambda h, code: (beendet.append((h, code)) or True),
+                            WaitForSingleObject=lambda h, zeit: 0)
+        yield k, 'gepruefter-griff'
+    monkeypatch.setattr(n, '_prozess', prozess)
+    monkeypatch.setattr(n, '_startzeit', lambda k, h: 987654)
+    n.starten(liste.ordner, 'server')
+    n.starten(liste.ordner, 'server')
+    assert len(gestartet) == 1, 'kein zweiter Agent bei wiederholtem Start'
+    assert json.loads((liste.ordner / 'server.pid').read_text()) == {'pid': 123, 'startzeit': 987654}
+    assert gestartet[0][1]['close_fds'] is True
+    if n.os.name == 'nt':
+        assert gestartet[0][1]['creationflags'] & n.subprocess.CREATE_NO_WINDOW
+    else:
+        assert 'creationflags' not in gestartet[0][1]
+    n.stoppen(liste.ordner, 'server')
+    assert beendet == [('gepruefter-griff', 0)]
+    (liste.ordner / 'verwaltung_token').write_text(s['verwaltung'])
+    info = n.stand(liste)
+    assert info['server'] is True and info['client'] is False
+    assert info['erreichbar'] is True and info['rechner_bereit'] == ['bereit']
+
+
+def test_default_liste_und_ausfall_vor_packen(tmp_path, monkeypatch):
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'an': True, 'transport_server': 'https://example.invalid/privat.git',
+        'protokoll_ausgaben': [], 'puls_abstand_s': 5,
+        'nomad': {'adresse': 'http://127.0.0.1:4646', 'ordner': str(tmp_path / 'nomad')}}))
+    monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
+    monkeypatch.delenv('KS_VERTEILER_LISTE', raising=False)
+    assert v._liste() is n
+    def unerreichbar():
+        raise OSError('Netz nicht erreichbar')
+    monkeypatch.setattr(n, 'erreichbar', unerreichbar)
+    def verboten(*args, **kwargs):
+        pytest.fail('Bei unerreichbarer Liste weder Packen, Schieben noch Modell')
+    monkeypatch.setattr(v, 'packen', verboten)
+    monkeypatch.setattr(w, 'git', verboten)
+    code, stdout, stderr = v.vertreten(['python', 'adapter.py'], ticket_ordner=tmp_path, puls_datei=None)
+    assert code == 1 and stdout == ''
+    assert 'auftragsliste_nicht_erreichbar' in stderr

@@ -145,9 +145,10 @@ def _argumente(argv):
 
 def _liste():
     pfad = os.environ.get('KS_VERTEILER_LISTE')
-    if not pfad:
-        raise VerteilerFehler('auftragsliste_fehlt: Verteiler an, aber keine Auftragsliste eingerichtet')
-    return _liste_laden(pfad)
+    if pfad:
+        return _liste_laden(pfad)
+    from scripts import verteiler_nomad
+    return verteiler_nomad
 
 
 @lru_cache(maxsize=None)
@@ -159,16 +160,24 @@ def _liste_laden(pfad):
     return modul
 
 
+def _listen_aufruf(name, *args):
+    from scripts.verteiler_nomad import NomadFehler
+    try:
+        return getattr(_liste(), name)(*args)
+    except NomadFehler as exc:
+        raise VerteilerFehler('auftragsliste_fehler: ' + str(exc)) from None
+
+
 def einreichen(auftrag, angaben):
-    return _liste().einreichen(auftrag, angaben)
+    return _listen_aufruf('einreichen', auftrag, angaben)
 
 
 def lage(auftrag):
-    return _liste().lage(auftrag)
+    return _listen_aufruf('lage', auftrag)
 
 
 def abbrechen(auftrag):
-    return _liste().abbrechen(auftrag)
+    return _listen_aufruf('abbrechen', auftrag)
 
 
 def _akte_schreiben(a):
@@ -448,7 +457,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                             'inhalt': list(inhalt.values()) if b['datei'] else inhalt})
     identitaet = {'ticket': ticket.as_posix(), 'cwd': arbeits_rel, 'argv': norm, 'head': head,
                   'beigaben': beigaben_fp, 'server': server,
-                  'origin': origin, 'origin_main': origin_main}
+                  'origin': origin}
     identitaet = w.summe(json.dumps(identitaet, sort_keys=True).encode())
     text_summen = [text_summe(daten[p]) for p in texte]
     fp = w.summe(json.dumps({'identitaet': identitaet, 'dateien': fingerprint_daten,
@@ -813,10 +822,17 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
     try:
         _transport_server(einstellungen())
         schritt = 'Auftragsliste'
-        # Eine fertige Uebernahme braucht nur ihren gespeicherten Ergebnis-Ref.
-        # Ohne Liste nur dann den Stand abgleichen, wenn eine solche Akte vorliegt;
-        # die reine Suche darf weder einen Snapshot noch eine neue Akte erzeugen.
+        # Erreichbarkeit vor Packen/Schieben pruefen, nie oertlich zurueckfallen.
+        # Bei einer Listenstoerung bleibt eine halb fertige Uebernahme moeglich.
+        liste = _liste()
+        listen_fehler = None
         if not os.environ.get('KS_VERTEILER_LISTE'):
+            try:
+                if not liste.erreichbar():
+                    listen_fehler = 'Nomad hat keinen erreichbaren Fuehrer'
+            except (OSError, liste.NomadFehler):
+                listen_fehler = 'Nomad-Zugang nicht erreichbar; Einrichtung pruefen'
+        if listen_fehler is not None:
             ordner = Path(ticket_ordner).resolve() / '_runtime/verteiler'
             if any(json.loads(w.lesen_mit_wiederholung(p))['zustand'] == 'übernimmt'
                    for p in sorted(ordner.glob('*.json'))):
@@ -825,9 +841,7 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
                 if a is not None:
                     schritt = 'Uebernehmen'
                     return uebernehmen(a, puls_datei=puls_datei)
-            schritt = 'Auftragsliste'
-        # Alle anderen Aufrufe scheitern ohne Liste vor dem Packen/Schieben.
-        _liste()
+            raise VerteilerFehler('auftragsliste_nicht_erreichbar: ' + listen_fehler)
         schritt = 'Packen'
         a = packen(argv, ticket_ordner=ticket_ordner)
         if a['zustand'] == 'übernimmt':
