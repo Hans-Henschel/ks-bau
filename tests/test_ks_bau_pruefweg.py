@@ -327,7 +327,9 @@ def test_buendel_wird_nicht_geteilt():
 VORTEST = ".github/workflows/ks-vortest.yml"
 PRUEFZWEIG = "startsWith(github.head_ref, 'mergify/merge-queue/')"
 REPO_EIGEN = "github.event.pull_request.head.repo.full_name == github.repository"
-VORTEST_TYPEN = ("opened", "synchronize", "reopened", "ready_for_review")
+# Ohne ready_for_review: der Vortest laeuft auch an Entwuerfen; ein zweiter Lauf beim Bereitsetzen braeche den ersten
+# ab, und `landen` liest den Abbruch als rot.
+VORTEST_TYPEN = ("opened", "synchronize", "reopened")
 VORTEST_EIGEN_WENN = "if ($env:KS_RECHNER -cne 'github-hosted') {"
 REIHE = "-m pre_commit run"
 
@@ -395,6 +397,7 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
         if _liste(antrag.get("branches")) != ["main"]:
             fehler.append(f"{VORTEST}: pull_request nicht auf main")
         fehler += [f"{VORTEST}: Typ {t} fehlt" for t in VORTEST_TYPEN if t not in _liste(antrag.get("types"))]
+        fehler += [f"{VORTEST}: Typ {t} zu viel" for t in _liste(antrag.get("types")) if t not in VORTEST_TYPEN]
     job = ablauf["jobs"].get("ks-vortest")
     if job is None or job.get("name", "ks-vortest") != "ks-vortest":
         return [*fehler, f"{VORTEST}: Job ks-vortest fehlt"]
@@ -433,6 +436,8 @@ def test_gegenproben_vortest():
         "Check-Name anders": (neu("    name: ks-vortest\n", "    name: vortest\n"), "Job ks-vortest fehlt"),
         "Ausloeser push": (neu("  pull_request:\n", "  push:\n"), "Ausloeser pull_request fehlt"),
         "anderer Zielzweig": (neu("branches: [main]", "branches: [dev]"), "nicht auf main"),
+        "ready_for_review wieder drin": (
+            neu("reopened]", "reopened, ready_for_review]"), "Typ ready_for_review zu viel"),
         "ohne if": (neu(f"    if: {bedingung}\n", ""), "falsch bei Fork, Antrag"),
         "ohne Repo-Bedingung": (neu(f"{REPO_EIGEN} && ", ""), "falsch bei Fork, Antrag"),
         "ohne Pruefzweig-Bedingung": (neu(f" && !{PRUEFZWEIG}", ""), "falsch bei eigenes Repo, Pruefzweig"),
