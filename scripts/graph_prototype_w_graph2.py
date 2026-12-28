@@ -617,6 +617,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 import eskalation  # noqa: E402  (W-GRAPH-5: die Entscheidungs-Substanz)
 import gegencheck  # noqa: E402  (gemeinsame Inhaltsurteil-Klassifikation)
 import model_registry  # noqa: E402  (#5420: Startnamen)
+from lauf_kosten import MODELL_LAUF_GESTARTET  # noqa: E402
 import start_hilfe  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor den zwei pytest-/Projekt-Starts)
 import graph_telemetrie as _telemetrie  # noqa: E402  (W-LANGFUSE-GRAPH-1: Graph-Spur nach Langfuse, fail-open)
@@ -785,7 +786,7 @@ class GraphState(TypedDict):
     # leeren Konten kommt aus dem endlichen Konto-Pool des Werkzeugs
     # (BAU_KEIN_MODELL). Alt-Zustaende ohne das Feld gelten als 0.
     versuche_kontingent: int
-    bau_laeufe: int  # beendete build.py-Laeufe; fehlend in Alt-Checkpoints = 0
+    bau_laeufe: int  # gestartete Adapter-Laeufe; fehlend in Alt-Checkpoints = 0
     # SYS-GRAPH-PFLEGE-01 (Befund 76-t1265): zaehlt NUR belegte Audit-NO-GOs
     # (Situation PRUEF_NO_GO), nicht TEST_ROT/BAU_FEHLER/PRUEF_UNPARSBAR. Grenze
     # `max_audit_runden` (eskalation.py). Reset bei GRUEN nach Pruefung.
@@ -2254,10 +2255,15 @@ def build_node(state: GraphState) -> dict:
                        + bericht)
         else:
             bericht = alter_bericht
+    modell_laeufe = sum(
+        zeile.rstrip("\r\n") == MODELL_LAUF_GESTARTET
+        for zeile in io.StringIO(result.stderr)
+    )
+    if modell_laeufe:
+        updates["bau_laeufe"] = bau_versuch + modell_laeufe
     return dict(e2_updates, **e1_updates, **updates, **marke_updates,
                 bau_bericht=bericht,
-                build_returncode=result.returncode,
-                bau_laeufe=bau_versuch + 1)
+                build_returncode=result.returncode)
 
 
 def _parse_verdict(stdout: str, returncode: int) -> str:

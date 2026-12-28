@@ -9,6 +9,10 @@ import sys
 import time
 
 
+# stderr-Protokoll von build.run_adapter fuer den Graphen; ganze ASCII-Zeile.
+MODELL_LAUF_GESTARTET = "[build] MODELL-LAUF GESTARTET"
+
+
 ABO_KONTEN = frozenset({
     # model_registry.konto(): claude-CLI ueber Router-eigenes Anthropic-Abo.
     "claude:anthropic",
