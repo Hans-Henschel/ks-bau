@@ -21,6 +21,19 @@ import halte_tafel as ht
 import start_hilfe
 
 
+@pytest.fixture(autouse=True)
+def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
+    # E16: Papier ist jetzt Pflicht-Eingabe, nicht mehr Teil eines ks-bau-Checkouts.
+    # Echte Verzeichnisse statt Ersatz des geprueften Papier-Schutzes; E16-Faelle
+    # setzen ihren eigenen Ort. Auch main()-Aenderungen bleiben nicht im Testprozess.
+    for name in ('GH_REPO', 'KS_PAPIER_ROOT'):
+        monkeypatch.setenv(name, os.environ.get(name, ''))
+    papier = tmp_path / 'papier'
+    for rel in ('docs/vorhaben', 'docs/worker'):
+        (papier / rel).mkdir(parents=True)
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+
+
 # W12 E1: Quellen bleiben Rohdaten; nur zusaetzliche numerische Reihen.
 # Naechste Tests: test_prometheus_schemafehler_laut (nur Instant),
 # test_ke_merge_erstlauf_je_ticket (keine Tagesgruppen),
@@ -1176,7 +1189,8 @@ def test_wiedervorlagen_art_und_alle_parks(monkeypatch):
             {"art": "messweg_fehlt"}]}
 
     def run(args):
-        assert args[-2:] == ["--json", "--alle"]
+        # E16: expliziter Papier-Ort und GitHub gehoeren jetzt zum Quellen-Vertrag.
+        assert args[2:] == ["--json", "--alle", "--root", os.environ['KS_PAPIER_ROOT'], "--github"]
         return json.dumps(roh)
 
     monkeypatch.setattr(cq, "aufruf", run)
@@ -1317,7 +1331,9 @@ def test_quarantaene_bestand_zeilenzahl(monkeypatch):
 
 def test_ci_zaehlung_und_aussagekraeftiger_lauf(monkeypatch):
     def run(args):
-        assert args[:5] == ["gh", "run", "list", "--workflow", "ks-tests-pc.yml"]
+        # E16: Werkzeug-Pruefung statt des alten PC-Workflows, unabhaengig von GH_REPO.
+        assert args[:7] == ["gh", "run", "list", "-R", "Hans-Henschel/ks-bau",
+                           "--workflow", "ks-bau-pruefung.yml"]
         assert args[args.index("--limit") + 1] == "10"
         return json.dumps([{"createdAt": f"2026-11-{tag}T12:00:00Z", "conclusion": ergebnis,
             "status": status, "displayTitle": str(tag), "url": f"https://example.test/{tag}"}
