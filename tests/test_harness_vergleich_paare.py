@@ -25,6 +25,15 @@ def arbeitsordner_attrappe(tmp_path, monkeypatch):
         return folder, workspace, {'attrappe': True}
 
     monkeypatch.setattr(pr2, 'pr2_baue_arbeitsordner', bauen)
+    # E7h: export boundary uses the same synthetic commit as the rule fixture.
+    stand = tmp_path / 'eingabestand'
+    stand.mkdir()
+    monkeypatch.setattr(hv._StandCache, 'hole', lambda self, quelle: (stand, {
+        'stand_commit': quelle['commit'], 'stand_baum': 'fixture-tree',
+        'stand_dateien': 0, 'export_ausgeschlossen': []}))
+    monkeypatch.setenv('KS_SPUREN_AN', '1')
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_ENDPOINT', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', raising=False)
     # E7g: source checkout is an OS boundary; synthetic manifest commit is not real.
     monkeypatch.setattr(hv, '_eingefrorene_regeln', lambda stand: {
         'regeln/_wegweiser/gilt-immer.md': b'frozen rules\r\n'})
@@ -39,6 +48,10 @@ def vorbereiten(tmp_path):
 def fahren(root, journal, adapter, **kw):
     options = {'budget_usd': 100, 'reservierung_usd': 1, 'modell': 'test-model', 'effort': 'high',
                'versionen': {'pi': 'fixture-pi', 'opencode': 'fixture-oc'},
+               # E7h: offline service proof, never a collector start.
+               'dienst_pruefer': lambda: {'zustand': 'passt', 'pid': 123,
+                   'adresse': 'http://127.0.0.1:4318', 'konfiguration': 'fixture.yaml',
+                   'erwartete_konfiguration': 'fixture.yaml'},
                'steuercommit': 'fixture-commit', 'adapter': adapter,
                'sitzung_leser': lambda *a, **k: ({'spur_gelesen': True}, []),
                'messung_leser': lambda slot: [{'huelle_id': slot['kennung'],
@@ -105,7 +118,8 @@ def test_resume_nach_spawn_startet_unbekannten_slot_nicht_neu(tmp_path):
     assert result['slots'][0]['status'] == 'unbekannt'
     assert result['slots'][0]['prozesszustand'] == 'lebt'
     assert result['stoppgrund'] == 'Unbekannter Startstatus'
-    assert result['kosten_fehlend'] == 0  # known cost does NOT authorize a restart
+    # E7h: no post-check after an ambiguous spawn; even measured cost is unconfirmed.
+    assert result['kosten_fehlend'] == 1
 
 
 def test_unbekannter_slot_wird_nur_ausdruecklich_als_neuer_versuch_freigegeben(tmp_path):
@@ -133,7 +147,8 @@ def test_unbekannter_slot_wird_nur_ausdruecklich_als_neuer_versuch_freigegeben(t
                       prozess_leser=lambda s: 'tot')
     assert len(released['slots']) == 61
     kept = released['slots'][0]
-    assert kept['status'] == 'unbekannt' and kept['kosten_usd'] == 0.1
+    # E7h: an attempt without a recorded matching post-check keeps unknown cost.
+    assert kept['status'] == 'unbekannt' and kept['kosten_usd'] is None
     assert kept['freigaben'] == [{'grund': 'Anbieterabbruch bestaetigt', 'neuer_versuch': 2}]
     assert all(s['versuch'] == 2 for s in released['slots'][1:])
     assert calls == [1]
@@ -379,7 +394,8 @@ def test_adapter_transport_traegt_identitaet_und_unveraenderte_bytes(tmp_path, m
     slot = {'anlass': 'pruefung', 'lauf_rolle': 'pruefer-audit', 'rolle': 'audit',
             'pruefung_id': 'eigene-pruefung', 'welle_id': 'eigene-welle',
             'harness': 'pi', 'versuch': 2, 'roh_stdout': str(tmp_path / 'stdout'),
-            'roh_stderr': str(tmp_path / 'stderr')}
+            # E7h: the adapter's no-start path is anchored in the journal directory.
+            'roh_stderr': str(tmp_path / 'stderr'), 'roh_datei': str(tmp_path / 'roh.json')}
     seen = []
 
     def prozess(argv, **kwargs):

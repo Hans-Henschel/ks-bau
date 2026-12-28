@@ -2,10 +2,13 @@
 import json
 from collections import Counter
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import langfuse_verlust_bericht as lvb  # noqa: E402
@@ -349,7 +352,152 @@ def test_k108_ok_und_verletzt(tmp_path):
 
 
 def test_echte_collector_konfig_hat_keine_auswahl():
-    assert not lvb.k108_pruefen().startswith("VERLETZT")
+    ergebnis = lvb.k108_pruefen()
+    assert ergebnis.startswith("ok") and "filter/auto_freigabe" in ergebnis, ergebnis
+
+
+_BEDINGUNG = ('span.name == "claude_code.tool.blocked_on_user" and span.attributes["decision"] == "accept" '
+              'and span.attributes["source"] == "config"')
+
+
+def _k108(tmp_path, name="filter/auto_freigabe", block=None):
+    """Konfiguration mit genau einem Prozessor `name` in der Langfuse-Strecke."""
+    block = {"error_mode": "ignore", "trace_conditions": [_BEDINGUNG]} if block is None else block
+    pfad = tmp_path / "k108.yaml"
+    pfad.write_text(json.dumps({"processors": {name: block}, "service": {"pipelines": {"traces/l": {
+        "processors": [name, "batch"], "exporters": ["otlphttp/langfuse"]}}}}), encoding="utf-8")  # JSON ist YAML
+    return lvb.k108_pruefen(pfad)
+
+
+def test_k108_exakte_ausnahme_ist_ok_und_wird_genannt(tmp_path):
+    ergebnis = _k108(tmp_path)
+    assert ergebnis.startswith("ok") and "Ausnahme filter/auto_freigabe" in ergebnis, ergebnis
+
+
+@pytest.mark.parametrize("name, block", [
+    pytest.param("filter/auto_freigabe", {"error_mode": "ignore", "trace_conditions": [
+        _BEDINGUNG.replace(' and span.attributes["source"] == "config"', "")]}, id="verbreitert"),
+    pytest.param("filter/auto_freigabe", {"error_mode": "ignore", "trace_conditions": [
+        _BEDINGUNG, 'span.name == "claude_code.tool.execution"']}, id="zweite-bedingung"),
+    pytest.param("filter/auto_freigabe", {"error_mode": "ignore", "trace_conditions": [_BEDINGUNG],
+                                          "metric_conditions": ["true"]}, id="zusatzschluessel"),
+    pytest.param("filter/fremd", None, id="fremder-filter"),
+    pytest.param("probabilistic_sampler", {"sampling_percentage": 50}, id="sampler"),
+    pytest.param("tail_sampling", {"policies": []}, id="tail-sampler"),
+])
+def test_k108_jede_abweichung_bleibt_verletzt(tmp_path, name, block):
+    ergebnis = _k108(tmp_path, name, block)
+    assert ergebnis == "VERLETZT: traces/l: %s" % name, ergebnis
+
+
+@pytest.mark.parametrize("prozessoren", [
+    pytest.param(["attributes/force", "filter/auto_freigabe", "batch"], id="zweite-stelle"),
+    pytest.param(["filter/auto_freigabe", "attributes/force", "filter/auto_freigabe"], id="doppelt"),
+])
+def test_k108_ausnahme_nur_einmal_und_als_erster_prozessor(tmp_path, prozessoren):
+    pfad = tmp_path / "k108.yaml"
+    block = {"error_mode": "ignore", "trace_conditions": [_BEDINGUNG]}
+    pfad.write_text(json.dumps({"processors": {"filter/auto_freigabe": block}, "service": {"pipelines": {"traces/l": {
+        "processors": prozessoren, "exporters": ["otlphttp/langfuse"]}}}}), encoding="utf-8")
+    ergebnis = lvb.k108_pruefen(pfad)
+    assert ergebnis == ("VERLETZT: traces/l: filter/auto_freigabe (Ausnahme gilt nur als erster Prozessor "
+                        "und genau einmal)"), ergebnis
+
+
+# ---------------------------------------------------------------- absichtlich verworfene Menge
+def _bericht_mit_zaehlern(monkeypatch, tmp_path, verworfen, ab_punkt=0, angenommen=(0, 100), gesendet=(0, 60),
+                          uptime=None):
+    """Bericht aus Prometheus-Attrappe; `verworfen` = Messwerte des Filter-Zaehlers ([] = Serie nie angelegt),
+    die erst am Messpunkt `ab_punkt` beginnen; None als Wert = Messpunkt fehlt."""
+    t = T0.timestamp()
+    abfragen = []
+
+    def prom(pfad, params):
+        q = params["query"]
+        abfragen.append(q)
+        start = 0
+        if "filter_spans" in q:
+            werte, start = verworfen, ab_punkt
+        elif q.startswith("otelcol_process_uptime"):
+            werte = uptime or [1000 + i * STEP for i in range(len(angenommen))]
+        elif "accepted" in q:
+            werte = angenommen
+        elif "sent_spans" in q:
+            werte = gesendet
+        else:
+            werte = []
+        punkte = [[t + i * STEP, str(v)] for i, v in enumerate(werte, start) if v is not None]
+        serien = [{"metric": {}, "values": punkte}] if punkte else []
+        return {"status": "success", "data": {"result": serien}}
+
+    monkeypatch.setattr(lvb, "_prom_get", prom)
+    z = lvb.zaehler_lesen(T0, T0 + timedelta(minutes=5), vorlauf_s=0)
+    d = _leer_lauf(monkeypatch, tmp_path)
+    d["zaehler"] = z
+    return d, abfragen
+
+
+def test_verworfene_menge_steht_im_satz_und_in_der_tabelle(monkeypatch, tmp_path):
+    d, abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [2, 42])
+    assert "nahm 100 Spuren an und gab 60 an Langfuse weiter" in lvb._zusammenfassung(d)[1]
+    _pruefe_verworfen(d, "mindestens 40", "mindestens 40")
+    # Am eigenen Collector v0.158.0 gemessen: Textformat mit `_`, Prometheus 3 (UTF-8-Abfrage) mit `.`
+    (abfrage,) = {q for q in abfragen if "filter_spans" in q}
+    muster = re.search(r'__name__=~"([^"]+)"', abfrage).group(1)
+    for gemessen in ("otelcol_processor_filter_spans.filtered", "otelcol_processor_filter_spans_filtered"):
+        assert re.fullmatch(muster, gemessen), gemessen
+    assert 'filter="filter/auto_freigabe"' in abfrage
+
+
+def _pruefe_verworfen(d, satz, zelle):
+    assert "absichtlich verworfen %s (filter/auto_freigabe)" % satz in lvb._zusammenfassung(d)[1], lvb._zusammenfassung(d)[1]
+    assert "| verworfen_auto_freigabe | %s |" % zelle in lvb.bericht_text(d)
+
+
+def _pruefe_uebrige(d, angenommen, gesendet):
+    z = d["zaehler"]
+    assert "fehler" not in z, z
+    assert z["summen"]["accepted"] == angenommen and z["summen"]["sent"] == gesendet
+    assert lvb.fehler_im_zeitraum(z, T0.timestamp(), T0.timestamp() + STEP) == ("ok", 0)
+
+
+def test_fehlender_filter_zaehler_ist_nicht_messbar_statt_null(monkeypatch, tmp_path):
+    d, _abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [])
+    text = "nicht messbar (Zähler ohne Messpunkt im Fenster)"
+    _pruefe_verworfen(d, text, "absichtlich verworfen " + text)
+
+
+def test_junge_filter_serie_mit_einem_punkt_laesst_uebrige_zaehler_stehen(monkeypatch, tmp_path):
+    d, _abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [40], ab_punkt=1)
+    _pruefe_uebrige(d, 100, 60)
+    _pruefe_verworfen(d, "mindestens 0", "mindestens 0")
+
+
+def test_filter_abfrage_scheitert_laesst_uebrige_zaehler_stehen(monkeypatch, tmp_path):
+    echt = lvb.prom_bereich
+
+    def nur_filter_kaputt(abfrage, *a, **k):
+        if "filter_spans" in abfrage:
+            raise lvb.QuelleFehler("Prometheus nicht lesbar (URLError)")
+        return echt(abfrage, *a, **k)
+
+    monkeypatch.setattr(lvb, "prom_bereich", nur_filter_kaputt)
+    d, _abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [2, 42])
+    assert d["zaehler"]["summen"]["accepted"] == 100 and d["zaehler"]["summen"]["sent"] == 60
+    assert d["zaehler"]["verworfen"] == "nicht messbar (Prometheus nicht lesbar (URLError))"
+
+
+def test_filter_serie_ab_spaeterem_punkt_heisst_mindestens_null(monkeypatch, tmp_path):
+    d, _abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [40, 40], ab_punkt=1, angenommen=[0, 100, 100],
+                                         gesendet=[0, 60, 60])
+    _pruefe_verworfen(d, "mindestens 0", "mindestens 0")
+
+
+def test_filter_punkte_nur_im_vorlauf_sind_nicht_messbar(monkeypatch, tmp_path):
+    # Punkte bei T0-120 s und T0-60 s: im Vorlauf gelesen, im Berichtsfenster liegt keiner
+    d, _abfragen = _bericht_mit_zaehlern(monkeypatch, tmp_path, [2, 42], ab_punkt=-2)
+    text = "nicht messbar (Zähler ohne Messpunkt im Fenster)"
+    _pruefe_verworfen(d, text, "absichtlich verworfen " + text)
 
 
 # ---------------------------------------------------------------- ClickHouse / Platte
