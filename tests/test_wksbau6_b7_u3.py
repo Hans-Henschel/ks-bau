@@ -1981,6 +1981,8 @@ def test_zaehler_stand_baut_die_liste_aus_den_bausteinen_der_messlatte_ohne_must
     assert not (muster & texte), muster & texte
 
 
+# #5809: faellt sonst erst in der Warteschlange auf; git grep ueber den Dateibestand, laeuft auch im Vortest.
+@pytest.mark.bestand
 def test_zaehler_stand_und_offen_entsprechen_dem_baum(capsys):
     """T7-40: am echten Baum (alle sechs Arten, Schluessel disjunkt) keine Abweichung; der Unterbefehl nennt die Zahl der
     Treffer in offen.txt. Gefangener Fehler: jede neue Kopplung (Produkt-Datei mit Werkstatt-Pfad) beim Landen.

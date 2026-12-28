@@ -14,6 +14,8 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
   testlisten    scripts/testgate_klassen.py check
   schwer        scripts/testgate_klassen.py schwer --gegen <FROM_REF>
   integritaet   integrity_check.py --check                             (laeuft auf beiden Wegen)
+  sperren       scripts/sperren_abgleich.py                            (Verzeichnis gegen Durchsetzer; ks-gate
+                faehrt im Pruefzweig die Kopie aus origin/main, hier laeuft die Fassung des Zweigs)
   docwacht      Docwacht (Moment abschluss) auf die geaenderten Baupläne
   papier-check  scripts/papier_check.py --gate auf die geaenderten Papiere unter docs/
   befund-schutz scripts/befunde_schutz.py --ohne-tests                 (Test-Anteil bleibt in ks-papier)
@@ -25,10 +27,11 @@ Dieses Skript baut KEINEN Pruefer nach: es rechnet nur den Bereich aus `PRE_COMM
 Bestands-Tests (#5578): Wert | Quelle | Folge:
   Hook 22,06 s, ganze Reihe 52,85 s | gemessen in kalter-stern (22 markierte Tests), Lauf 51706816060
   auf eigenem Runner bei 58 % Last | ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
-  pytest 9,6 s; ganze Reihe nicht gemessen. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
+  pytest 9,6 s; ganze Reihe auf GitHub-Rechnern (Lauf 52275774747) Pruefschritte 8,2 und 14,7 s; mit
+  bestand (Lauf 52280041075) 21,11 s, davon bestand 10,89 s. Seit #5809 12 Tests (Zaehler-Stand
+  dazu): Hook lokal vorher 35 und 21 s, nachher 24 und 21 s. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
   neuer Bestands-Test muss das einhalten. Seriell, ein Prozess, kein -n; kein Laufzeit-Tor.
-  In ks-bau ruft noch kein Ablauf die Vortest-Reihe auf (ks-vortest.yml fehlt hier); der Hook wirkt erst,
-  wenn sie angeschlossen ist. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
+  In ks-bau ruft ks-vortest.yml die Vortest-Reihe an jedem Antrag aus diesem Repo auf. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
   `python -X utf8 scripts/vortest_hook.py bestand`.
   Die zwei dateiweisen Suchen pruefen nur geaenderte/neue/umbenannte Dateien, keine zweite Suchlogik;
   danach immer -m bestand. Unveraenderte Altlasten und neue Regeln der Suchfunktionen prueft weiter
@@ -60,7 +63,7 @@ Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann
 
 Umgebung (Wert | Quelle | Folge):
   PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF | pre-commit `run.py` (--from-ref/--to-ref) | fehlen sie: Exit 1, kein stilles Gruen.
-  KS_VORTEST_WEG=github | ks-vortest.yml (Weg-Job) | wird von diesem Kleber NICHT mehr gelesen: Docwacht, papier_check
+  KS_VORTEST_WEG=github | ks-vortest.yml in kalter-stern (Weg-Job) | wird von diesem Kleber NICHT mehr gelesen: Docwacht, papier_check
     und Befund-Schutz laufen auf beiden Wegen. Frueher meldeten sie hosted "uebersprungen: hosted" (Vermutung, dass
     `scripts/wurzeln.py` dort einen Laufwerks-Hauptordner verlangt); Messung E11 Phase B (Lauf 45504543941, hosted
     `windows-latest`, echte Papier-Aenderung): alle drei liefen wirklich und gruen, `wurzeln` scheiterte nicht.
@@ -291,6 +294,8 @@ def pruefe(name):
         return _py("scripts/testgate_klassen.py", "check")
     if name == "integritaet":
         return _py("integrity_check.py", "--check")
+    if name == "sperren":
+        return _py("scripts/sperren_abgleich.py")
     if name == "kerntest":
         return kerntest()
     if name == "bestand":
@@ -332,7 +337,7 @@ def pruefe(name):
     raise HookFehler("unbekannte Pruefung %r" % name)
 
 
-PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet",
+PRUEFUNGEN = ("secret", "schrumpf", "fenster", "testlisten", "schwer", "integritaet", "sperren",
               "docwacht", "papier-check", "befund-schutz", "gitleaks", "kerntest", "testliste", "bestand")
 
 

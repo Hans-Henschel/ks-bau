@@ -82,6 +82,18 @@ def test_keine_testdatei_in_der_pruefreihe():
                 assert any(isinstance(e, ast.Constant) and e.value == "--collect-only" for e in n.elts)
 
 
+def test_sperren_abgleich_gehoert_zur_reihe(monkeypatch):
+    # #5809: in ks-gate laeuft der Abgleich erst im Pruefzweig; eine Abweichung soll schon am Antrag rot sein.
+    h = _hooks()["vortest-sperren"]
+    assert h["stages"] == ["manual"] and h["always_run"] is True and h["pass_filenames"] is False
+    assert h["entry"].endswith("scripts/vortest_hook.py sperren")
+    liste = []
+    monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 7)
+    assert vortest_hook.pruefe("sperren") == 7  # Exit-Code wird durchgereicht, kein Bereich noetig
+    assert liste == [("scripts/sperren_abgleich.py",)]
+    assert (ROOT / "scripts" / "sperren_abgleich.py").is_file()
+
+
 # --- Kern-Test bei geaenderter AGENTS.md (Hans 2026-11-25) -------------------------------------
 
 def test_kerntest_hook_nur_bei_agents_md():
@@ -98,7 +110,7 @@ def test_kerntest_ruft_den_kern_test_aus_testgate_klassen(monkeypatch):
     monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 7)
     assert vortest_hook.pruefe("kerntest") == 7  # Exit-Code wird durchgereicht, kein Bereich noetig
     assert liste == [("-m", "pytest", testgate_klassen.KERNTEST, "-q", "-p", "no:cacheprovider")]
-    assert "test_kernumbau3_beispiele" in testgate_klassen.KERNTEST
+    assert "test_kernumbau_beispiele" in testgate_klassen.KERNTEST
 
 
 def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
@@ -528,6 +540,68 @@ def test_zeiten_auswertung_mit_attrappe_der_jobs_schnittstelle():
     assert [e["wartezeit_s"] for e in ergebnisse] == [2.0, 4.0]
     text = "\n".join(vortest_zeiten.auswerten(ergebnisse))
     assert "Summe der Pruefschritte: Median 4.99 s" in text and "ruff" in text
+
+
+def test_zeiten_findet_den_einen_job_ks_vortest():
+    # #5809 N2: in ks-bau heisst der Pruef-Job `ks-vortest`. Wo es `ks-vortest-test` gibt (kalter-stern), ist
+    # `ks-vortest` nur der Ergebnis-Job ohne Pruefzeilen und zaehlt nicht.
+    import json
+
+    def job(nr, name):
+        return {"id": nr, "name": name, "conclusion": "success", "runner_name": "r",
+                "created_at": "2026-11-24T10:00:00Z", "started_at": "2026-11-24T10:00:02Z"}
+
+    jobs = {"1": [job(10, "ks-vortest")], "2": [job(21, "ks-vortest"), job(20, "ks-vortest-test")]}
+    logs = []
+
+    def gh(args):
+        pfad = args[0]
+        if "/workflows/" in pfad:
+            return json.dumps({"workflow_runs": [{"id": 1}, {"id": 2}]})
+        if pfad.endswith("per_page=100"):
+            return json.dumps({"jobs": jobs[pfad.split("/runs/")[1].split("/")[0]]})
+        logs.append(pfad.split("/jobs/")[1].split("/")[0])
+        return LOG
+
+    assert len(vortest_zeiten.sammle(20, "ks-vortest.yml", gh=gh)) == 2
+    assert logs == ["10", "20"]
+
+
+def test_zeiten_ueberspringt_laeufe_ohne_pruefzeilen(monkeypatch, capsys):
+    # #5809 L2: ein abgebrochener Lauf ohne Pruefzeilen zaehlte sonst als 0 s in Median und Maximum.
+    import functools
+    import json
+    logs = {"10": LOG, "20": "Error: The operation was canceled."}
+
+    # Lauf 3: durch den naechsten Push abgebrochen; 4: Job uebersprungen; 5: kein Pruef-Job.
+    ende = {3: "cancelled", 4: "skipped"}
+
+    def gh(args):
+        pfad = args[0]
+        if "/workflows/" in pfad:
+            return json.dumps({"workflow_runs": [{"id": n} for n in range(1, 6)]})
+        if pfad.endswith("per_page=100"):
+            lauf = int(pfad.split("/runs/")[1].split("/")[0])
+            if lauf == 5:
+                return json.dumps({"jobs": []})
+            return json.dumps({"jobs": [{"id": lauf * 10, "name": "ks-vortest",
+                                         "conclusion": ende.get(lauf, "failure"),
+                                         "runner_name": "r", "created_at": "2026-11-24T10:00:00Z",
+                                         "started_at": "2026-11-24T10:00:02Z"}]})
+        return logs[pfad.split("/jobs/")[1].split("/")[0]]
+
+    sammle = functools.partial(vortest_zeiten.sammle, gh=gh)
+    leer = []
+    assert [e["lauf"] for e in sammle(20, "ks-vortest.yml", leer=leer)] == [1]
+    assert leer == [2, 3, 4, 5]
+    monkeypatch.setattr(vortest_zeiten, "sammle", sammle)
+    assert vortest_zeiten.main(["zeiten"]) == 0
+    aus = capsys.readouterr().out
+    assert "Laeufe: 1" in aus and "Ohne verwertbare Pruefzeilen uebersprungen: 4" in aus
+    logs["10"] = logs["20"]
+    assert vortest_zeiten.main(["zeiten"]) == 0
+    aus = capsys.readouterr().out
+    assert "keine auswertbaren Laeufe" in aus and "Ohne verwertbare Pruefzeilen uebersprungen: 5" in aus
 
 
 # --- geaenderte Papiere (Auswahl wie frueher `ticket_sitzung._papier_pruefen`) ---------------------

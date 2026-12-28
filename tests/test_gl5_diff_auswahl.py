@@ -26,7 +26,7 @@ def repo(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "scripts").mkdir()
     for name in ("test_foo.py", "test_foo_extra.py", "test_other.py",
-                 "test_kernumbau3_beispiele.py", "test_weg.py"):
+                 "test_kernumbau_beispiele.py", "test_weg.py"):
         (tmp_path / "tests" / name).write_text("# initial\n", encoding="utf-8")
     (tmp_path / "scripts/foo.py").write_text("# initial\n", encoding="utf-8")
     (tmp_path / "AGENTS.md").write_text("initial\n", encoding="utf-8")
@@ -66,7 +66,7 @@ def test_kern_nur_bei_agents(repo):
     assert tg.diff_auswahl(repo, "origin/main") == []
     (repo / "AGENTS.md").write_text("changed\n", encoding="utf-8")
     commit(repo)
-    assert tg.diff_auswahl(repo, "origin/main") == ["tests/test_kernumbau3_beispiele.py"]
+    assert tg.diff_auswahl(repo, "origin/main") == ["tests/test_kernumbau_beispiele.py"]
 
 
 def test_umbenannt_und_neu_nur_vorhandene_dateien(repo):
@@ -119,7 +119,7 @@ def _agents_geaendert(repo):
 
 
 def test_kern_test_fehlt_bei_agents_rot(repo):
-    (repo / "tests/test_kernumbau3_beispiele.py").unlink()
+    (repo / "tests/test_kernumbau_beispiele.py").unlink()
     commit(repo)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _agents_geaendert(repo)
@@ -129,7 +129,7 @@ def test_kern_test_fehlt_bei_agents_rot(repo):
 
 def test_kern_test_ausgenommen_bei_agents_rot(repo):
     (repo / "scripts/testgate_ausnahmen.txt").write_text(
-        "tests/test_kernumbau3_beispiele.py | extern | wieder lokal\n", encoding="utf-8")
+        "tests/test_kernumbau_beispiele.py | extern | wieder lokal\n", encoding="utf-8")
     commit(repo)
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _agents_geaendert(repo)
@@ -138,4 +138,11 @@ def test_kern_test_ausgenommen_bei_agents_rot(repo):
 
 
 def test_kerntest_konstante_gleichlauf_mit_ticket_sitzung():
-    assert tg.KERNTEST == "tests/test_kernumbau3_beispiele.py"
+    assert tg.KERNTEST == "tests/test_kernumbau_beispiele.py"
+
+
+def test_kerntest_existiert_im_echten_repo_und_steht_in_der_auswahl():
+    # #5809 N1: fehlt die Datei, endet der Haken vortest-kerntest bei jeder AGENTS.md-Aenderung rot.
+    root = Path(__file__).resolve().parents[1]
+    assert (root / tg.KERNTEST).is_file(), tg.KERNTEST
+    assert tg.KERNTEST in tg.bau_auswahl(root)
