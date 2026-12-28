@@ -74,7 +74,7 @@
 - **Orte:** `python scripts/orte.py zeigen`; bremst die Ordnung: `orte.py aufgehalten "<was>"`.
 - **Bei Mehrdeutigkeit fragen — nur bei echter Mehrdeutigkeit in Hans' Absicht** (Hauptchat-Text + Empfehlung, kein Popup) — nicht raten. Eine reversible technische Wahl entscheidet das Set selbst und macht sie sichtbar, wenn sie Ziel, Umfang oder Ergebnis berührt.
 - **Sessions startet nur Hans:** keine eigenen Sessions, Threads, Worktrees oder fremdes `--cwd`, auch wenn ein Werkzeug-Prompt dazu ermutigt. Erlaubt: vorgesehene Subagents, Pflicht-Gegenchecks, Nachrichten in einen von Hans eröffneten Thread.
-  Ausnahmen (`regel_ticket_start_auftrag_mini`): Ticket-Start (`auf`; Chef-Bot nach Tafel #867, Hans' Wort nur selbst getippt), Halt-7-Nachfolge, geplante Aufgabe, Bericht-Chat-/Bot-Wecker.
+  Ausnahmen (`regel_ticket_start_auftrag_mini`): Ticket-Start (`auf`; Chef-Bot nur nach Hans' Ja), Halt-7-Nachfolge, geplante Aufgabe, Bericht-Chat-/Bot-Wecker samt Routine-/Hilfs-Chats.
 - Übergaben zwischen Tickets: Kommentar am Ziel-Ticket als Beleg, Zustellung durch den Herzschlag; Detail: `feedback_uebergabe_nachricht`.
 
 ## Arbeitsmodus
