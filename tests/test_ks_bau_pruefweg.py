@@ -353,6 +353,10 @@ def _vortest_reihe(job: dict) -> list[str]:
     if not schritte:
         return [f"{VORTEST}: Pruefreihe fehlt"]
     for schritt in schritte:
+        if "if" in schritt:
+            fehler.append(f"{VORTEST}: Schritt-Bedingung an der Pruefreihe")
+        if "continue-on-error" in schritt:
+            fehler.append(f"{VORTEST}: continue-on-error an der Pruefreihe")
         zeilen = _befehle({"steps": [schritt]})
         if any(REIHE in z and "--hook-stage manual" not in z for z in zeilen):
             fehler.append(f"{VORTEST}: Lauf ohne --hook-stage manual")
@@ -394,6 +398,8 @@ def _verstoesse_vortest(dateien: dict[str, str]) -> list[str]:
     job = ablauf["jobs"].get("ks-vortest")
     if job is None or job.get("name", "ks-vortest") != "ks-vortest":
         return [*fehler, f"{VORTEST}: Job ks-vortest fehlt"]
+    if "continue-on-error" in job:
+        fehler.append(f"{VORTEST}: continue-on-error am Job")
     for eigen in (True, False):
         for zweig in (True, False):
             ist = _vortest_laeuft(job.get("if"), eigen, zweig)
@@ -443,6 +449,14 @@ def test_gegenproben_vortest():
         "ohne Rechte-Probe": (neu("startkoordination.py rechteprobe", "startkoordination.py x"), "Rechte-Probe fehlt"),
         "ohne KS_RECHNER": (neu("KS_RECHNER: ${{ runner.environment }}", "KS_ANDERS: x"),
                             "ohne Zweig fuer eigene Rechner"),
+        "Schritt-Bedingung an der Reihe": (
+            neu("        id: reihe\n", "        id: reihe\n        if: false\n"), "Schritt-Bedingung an der Pruefreihe"),
+        "continue-on-error an der Reihe": (
+            neu("        id: reihe\n", "        id: reihe\n        continue-on-error: true\n"),
+            "continue-on-error an der Pruefreihe"),
+        "continue-on-error am Job": (
+            neu("    name: ks-vortest\n", "    name: ks-vortest\n    continue-on-error: true\n"),
+            "continue-on-error am Job"),
     }
     for typ in VORTEST_TYPEN:
         typen = [t for t in VORTEST_TYPEN if t != typ]
@@ -451,4 +465,75 @@ def test_gegenproben_vortest():
 
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_vortest(probe)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+# L2 (#5809): eingereiht wird nur mit gruenem Vortest; der Notweg ist sonst so streng wie die Regel default.
+SPERRE = "check-success = ks-vortest"
+NOTWEG_EINREIHEN = ["base = main", "-from-fork", "label = ks-notweg"]
+
+
+def _verstoesse_einreih(text: str) -> list[str]:
+    regeln = yaml.safe_load(text).get("queue_rules") or []
+    namen = [r.get("name") for r in regeln]
+    if namen != ["default", "notweg"]:
+        return [f"{MERGIFY}: Regeln {namen} statt default vor notweg"]
+    default, notweg = regeln
+    fehler = []
+    if SPERRE not in default.get("queue_conditions", []):
+        fehler.append(f"{MERGIFY}: default ohne {SPERRE}")
+    if notweg.get("queue_conditions") != NOTWEG_EINREIHEN:
+        fehler.append(f"{MERGIFY}: notweg queue_conditions sind nicht {NOTWEG_EINREIHEN}")
+    for schluessel in sorted((default.keys() | notweg.keys()) - {"name", "queue_conditions"}):
+        if default.get(schluessel) != notweg.get(schluessel):
+            fehler.append(f"{MERGIFY}: notweg weicht bei {schluessel} von default ab")
+    return fehler
+
+
+def test_einreih_sperre_und_notweg():
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import welle_merge
+
+    assert _verstoesse_einreih(_echter_stand()[MERGIFY]) == []
+    # Derselbe Leser wie `landen`: ohne Label wartet es auf ks-vortest, mit ks-notweg auf keinen Check.
+    assert welle_merge._queue_pflicht_checks(str(ROOT)) == ["ks-vortest"]
+    assert welle_merge._queue_pflicht_checks(str(ROOT), notweg_label=True) == []
+
+
+def test_gegenproben_einreih_sperre():
+    text = _echter_stand()[MERGIFY]
+    assert _verstoesse_einreih(text) == []
+    default, notweg = yaml.safe_load(text)["queue_rules"]
+
+    def mit(*regeln) -> str:
+        return yaml.safe_dump({"queue_rules": list(regeln)})
+
+    proben = {
+        "ohne Bedingung": (
+            mit({**default, "queue_conditions": [b for b in default["queue_conditions"] if b != SPERRE]}, notweg),
+            "default ohne check-success = ks-vortest"),
+        "ohne notweg": (mit(default), "statt default vor notweg"),
+        "vertauschte Reihenfolge": (mit(notweg, default), "statt default vor notweg"),
+        "notweg ohne Label": (
+            mit(default, {**notweg, "queue_conditions": NOTWEG_EINREIHEN[:2]}), "notweg queue_conditions"),
+        "notweg ohne -from-fork": (
+            mit(default, {**notweg, "queue_conditions": ["base = main", "label = ks-notweg"]}),
+            "notweg queue_conditions"),
+        "Vortest auch im notweg": (
+            mit(default, {**notweg, "queue_conditions": [*NOTWEG_EINREIHEN, SPERRE]}), "notweg queue_conditions"),
+    }
+    abweichungen = {
+        "merge_conditions": default["merge_conditions"][:-1],
+        "batch_size": 4,
+        "batch_max_wait_time": "1 seconds",
+        "merge_method": "squash",
+        "branch_protection_injection_mode": "none",
+    }
+    for schluessel, wert in abweichungen.items():
+        proben[f"notweg {schluessel}"] = (
+            mit(default, {**notweg, schluessel: wert}), f"notweg weicht bei {schluessel} ")
+
+    for titel, (probe, erwartet) in proben.items():
+        fehler = _verstoesse_einreih(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"

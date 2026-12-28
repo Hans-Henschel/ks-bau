@@ -555,6 +555,35 @@ def test_zeiten_findet_den_einen_job_ks_vortest():
     assert logs == ["10", "20"]
 
 
+def test_zeiten_ueberspringt_laeufe_ohne_pruefzeilen(monkeypatch, capsys):
+    # #5809 L2: ein abgebrochener Lauf ohne Pruefzeilen zaehlte sonst als 0 s in Median und Maximum.
+    import functools
+    import json
+    logs = {"10": LOG, "20": "Error: The operation was canceled."}
+
+    def gh(args):
+        pfad = args[0]
+        if "/workflows/" in pfad:
+            return json.dumps({"workflow_runs": [{"id": 1}, {"id": 2}]})
+        if pfad.endswith("per_page=100"):
+            lauf = int(pfad.split("/runs/")[1].split("/")[0])
+            return json.dumps({"jobs": [{"id": lauf * 10, "name": "ks-vortest", "conclusion": "failure",
+                                         "runner_name": "r", "created_at": "2026-11-24T10:00:00Z",
+                                         "started_at": "2026-11-24T10:00:02Z"}]})
+        return logs[pfad.split("/jobs/")[1].split("/")[0]]
+
+    sammle = functools.partial(vortest_zeiten.sammle, gh=gh)
+    assert [e["lauf"] for e in sammle(20, "ks-vortest.yml")] == [1]
+    monkeypatch.setattr(vortest_zeiten, "sammle", sammle)
+    assert vortest_zeiten.main(["zeiten"]) == 0
+    aus = capsys.readouterr().out
+    assert "Laeufe: 1" in aus and "Ohne Pruefzeilen uebersprungen: 1" in aus
+    logs["10"] = logs["20"]
+    assert vortest_zeiten.main(["zeiten"]) == 0
+    aus = capsys.readouterr().out
+    assert "keine auswertbaren Laeufe" in aus and "Ohne Pruefzeilen uebersprungen: 2" in aus
+
+
 # --- geaenderte Papiere (Auswahl wie frueher `ticket_sitzung._papier_pruefen`) ---------------------
 
 def test_geaenderte_papiere_umlaut_pfad_und_inhaltsgleiche_verschiebung(monkeypatch):
