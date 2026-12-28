@@ -365,6 +365,29 @@ def w12_wort_soll(text):
     return text
 
 
+def e13_markenwort_soll(roh):
+    """Unabhängiger Prüfvertrag für Detail-Marken, nicht die Startseiten-Wortliste."""
+    woerter = {'wartet-auf-hans': 'wartet auf Dich', 'laeuft': 'läuft',
+        'halte-offen': 'Halt offen', 'geparkt': 'geparkt', 'idee': 'Idee',
+        'dauer': 'Dauerticket', 'antrag-an-bot': 'Antrag an den Review-Bot',
+        'queued': 'in der Warteschlange', 'dequeued': 'aus der Warteschlange',
+        'ks-burst': 'Vorrang in der Warteschlange',
+        'dringlichkeit:d1': 'Dringlichkeit: eilt (D1)',
+        'dringlichkeit:d2': 'Dringlichkeit: wertvoll (D2)',
+        'dringlichkeit:d3': 'Dringlichkeit: kann warten (D3)',
+        'grund:sperre': 'Halt: Sperre', 'grund:konflikt': 'Halt: Konflikt',
+        'grund:landung': 'Halt: Landung', 'grund:ziel': 'Halt: Ziel',
+        'grund:aktivierung': 'Halt: Aktivierung',
+        'weg:schlank': 'Landeweg: schlank', 'weg:alt': 'Landeweg: alt'}
+    if roh in woerter:
+        return woerter[roh]
+    for vorsatz, wort in (('notwendigkeit:', 'Notwendigkeit: '),
+                          ('projekt:', 'Projekt: '), ('rebase:', 'Nachziehen: ')):
+        if roh.startswith(vorsatz) and (vorsatz != 'notwendigkeit:' or roh.split(':')[1] in {'muss', 'soll', 'kann'}):
+            return wort + roh[len(vorsatz):]
+    return roh
+
+
 def w12_meldung_soll(row):
     """E2 sieben Spalten, restlicher Originaltext steht im Zeilen-Tooltip.
 
@@ -404,6 +427,8 @@ def w12_systemzeilen_soll(werte):
 
 # W14 E11c: Detailseite ro_meld zeigt diese zwei Arten als Wort (glance.yml, Wortart "meldung"); Startseite nicht.
 E7_MELDUNGSWORT = {'eingeschraenkt': 'Eingeschränkt', 'kein_ergebnis': 'Kein Ergebnis'}
+# W14 E13 Runde 2 c: nur Detailseite gl_tab; die Startkachel bleibt roh.
+E7_GRAPHWORT = {'ohne_ende_ungeprueft': 'ohne Ende, ungeprüft'}
 
 
 def e7_zeilen_soll(ident, daten):
@@ -428,7 +453,8 @@ def e7_zeilen_soll(ident, daten):
                  f'{r["dauer_ms"] / 1000:.0f} s' if r['dauer_ms'] is not None else text(None), text(r['grund'])]
                 for r in daten['alle_routinen']]
     if ident == 'gl_tab':
-        return [[text(r['welle']), '#' + str(r['ticket']) if r['ticket'] else text(None), wort(r['stand']),
+        return [[text(r['welle']), '#' + str(r['ticket']) if r['ticket'] else text(None),
+                 E7_GRAPHWORT.get(r['stand']) or wort(r['stand']),
                  zeit(r['juengster_start']), text(r['text']), text(r['quittungen']),
                  # E7-Nachbesserung: kein Ticket, kein Link (Vertrag „gl_tab ohne Ticket: E7_LEER als Text, kein Link“).
                  'https://github.com/Hans-Henschel/kalter-stern/issues/' + str(r['ticket']) if r['ticket'] else '']
@@ -701,7 +727,7 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
                     kommentare = r.get('kommentare') or []
                     text = ' '.join(f"{e6_zeit(k.get('zeit'))} · {e6_text(k.get('autor'))} {e6_text(k.get('text'))}"
                                     for k in kommentare) if kommentare else e6_text(None)
-                    z += [e6_zeit(r.get('zuletzt_aktiv')), ' '.join(w12_wort_soll(m) for m in r.get('marken', [])),
+                    z += [e6_zeit(r.get('zuletzt_aktiv')), ' '.join(e13_markenwort_soll(m) for m in r.get('marken', [])),
                           e6_text(r.get('text')), dom_text(text), dom_text(r.get('kommentare_hinweis') or '')]
                 else:
                     z += [e6_alter(r.get('alter_tage')), e6_zeit(r.get('angelegt')), e6_alter(r.get('alter_tage'))]

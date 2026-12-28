@@ -1,5 +1,6 @@
 """E3/E5: echte Parser, ausschließlich Attrappen an der Prozess-/GitHub-Grenze."""
 from datetime import date, datetime, timezone
+import itertools
 import json
 import os
 import re
@@ -2626,11 +2627,12 @@ def test_reissleine_jede_aktive_marke_und_restbudget(tmp_path, monkeypatch, mark
         if args[1] == "api":
             return json.dumps([[rest_ticket(t)]])
         assert args == ["gh", "issue", "view", "7", "--json", "number,comments"]
-        assert kwargs["timeout"] == 110  # V2 minus gemessene zehn Sekunden
+        # W14 E13 (Restbudget): Frist ist der Rest der 60 s Nachlesen, nicht mehr der Rest der 120 s Quellgrenze.
+        assert kwargs["timeout"] == 50  # 60 s Nachlesen minus gemessene zehn Sekunden
         return json.dumps({"number": 7, "comments": [kommentar(n) for n in range(101)]})
 
     monkeypatch.setattr(cq, "aufruf", run)
-    zeiten = iter([0, 0, 10, 15, 15, 15])
+    zeiten = itertools.chain([0, 0, 10], itertools.repeat(15))  # W14 E13: Zahl der Uhr-Ablesungen frei.
     d = cq.tickets(epoch=lambda: 1001, uhr=zeiten.__next__)
     ce.schema_pruefen("tickets", d)
     assert len(aufrufe) == 2
@@ -4609,3 +4611,105 @@ def test_e11b_zeichen_im_text_und_in_adressen_bleiben(tmp_path, monkeypatch):
             if roh in ist:
                 maengel.append(f'{name}: ungeschlossene Marke roh {roh!r}')
     assert not maengel, '\n'.join(maengel)
+
+
+def _e13_hinweis_sichtbar(ziel, daten):
+    """W14 E13 Runde 2 b: der sichtbare Hinweis nennt die Zahl; ohne Zahl oder bei 0 bleibt der alte Satz."""
+    if not os.environ.get("KS_COCKPIT_GLANCE_EXE"):
+        return  # Prüfrechner ohne Glance: Sammler-Erwartungen oben gelten trotzdem.
+    from bs4 import BeautifulSoup
+    from test_cockpit_seite import glance_starten, http, warte_auf
+
+    alt = "Kommentare eingeschränkt: nur aktive Tickets vollständig nachgelesen (E8-Reißleine)."
+    ohne = {k: v for k, v in daten.items() if k != "kommentare_nicht_nachgelesen"}
+    faelle = [({**ohne, "kommentare_nicht_nachgelesen": 20},
+               "Kommentare eingeschränkt: bei 20 aktiven Tickets nicht nachgelesen."),
+              (ohne, alt), ({**ohne, "kommentare_nicht_nachgelesen": 0}, alt)]
+    with glance_starten(ziel, True) as (url, ordner):
+        pfad = ordner / "assets/daten/tickets.json"
+        huelle = json.loads(pfad.read_text(encoding="utf-8"))
+        for i, (stand, satz) in enumerate(faelle):
+            zeit = datetime.now(timezone.utc).isoformat()
+            huelle.update(daten=stand, erzeugt_um=zeit, zustand="ok", fehler=None, kommentare_eingeschraenkt=True)
+            ce.schema_pruefen("tickets", stand)
+            ce.json_schreiben(pfad, huelle)
+            for slug in ("uebersicht", "ti_zuletzt-detail"):
+                def lesen():
+                    dom = BeautifulSoup(http(f"{url}/api/pages/{slug}/content/"), "html.parser")
+                    kachel = dom.select_one("#p-ti_zuletzt")
+                    frisch = kachel is not None and zeit.replace("+00:00", "") in str(dom)
+                    return kachel if frisch else None
+                kachel = warte_auf(lesen, f"E13: {slug} zeigt Stand {i} nicht")
+                ist = [" ".join(p.get_text().split()) for p in kachel.select("p.nolese")
+                       if p.get_text().strip().startswith("Kommentare eingeschränkt")]
+                assert ist == [satz], f"{slug}, Stand {i}: {ist}"
+
+
+@pytest.mark.parametrize("dauer_s, liste_s, gelesen", [(6, 20, 10), (7, 20, 8), (25, 20, 2), (6, 70, 5), (6, 110, 0)],
+                         ids=["ablauf-zwischen-abrufen", "ablauf-im-abruf", "fenster-teils-ohne",
+                              "liste-70s", "liste-110s"])
+def test_e13_schonmodus_endet_vor_der_zeitgrenze(tmp_path, monkeypatch, capsys, dauer_s, liste_s, gelesen):
+    """W14 E13 Punkt 7, Beispiel 5: „die Zahl der Handgriffe gleicht der Quelle“; der Schonmodus liefert wieder.
+
+    Naechster: test_reissleine_jede_aktive_marke_und_restbudget (ein Ticket, Zeit reicht);
+    nur neu: viele aktive Tickets brechen den Lauf an der Quellgrenze ab, statt nach 60 s Nachlesen oder 15 s vor
+    der Quellgrenze (ab Lauf-Beginn) zu enden, die falschen Tickets bleiben ohne Kommentare oder der Hinweis
+    verschweigt ihre Zahl. Gestellte Uhr, keine echte Wartezeit; der sichtbare Hinweis braucht Glance.
+    """
+    ce.json_schreiben(tmp_path / "tickets_messung.json", {"reissleine": True, "vollprobe_um": 1000})
+    # 25 aktive Tickets; die Liste kommt absichtlich nicht in Bewegungs-Reihenfolge.
+    liste = [{**ticket(n, []), "updatedAt": f"2026-11-{1 + n:02}T12:00:00+00:00"}
+             for n in [(i * 7) % 25 for i in range(25)]]
+    liste.append({**ticket(99, []), "labels": [], "updatedAt": "2026-10-01T12:00:00+00:00"})
+    uhr, abrufe = [500.0], []
+
+    def run(args, **kwargs):
+        if args[1] == "api":
+            uhr[0] += liste_s  # Liste zählt nicht zu den 60 s Nachlesen, aber zum ganzen Lauf.
+            return json.dumps([[rest_ticket(t) for t in liste]])
+        assert args[:3] == ["gh", "issue", "view"]
+        nr, frist = int(args[3]), kwargs["timeout"]
+        rest = min(60 - (uhr[0] - 500 - liste_s), 105 - (uhr[0] - 500))  # 120 s Quellgrenze minus 15 s
+        assert 0 < frist <= rest + 1e-6, f"Abruf #{nr}: Frist {frist} bei {rest} s Rest"
+        abrufe.append(nr)
+        if dauer_s > frist:
+            uhr[0] += frist
+            raise subprocess.TimeoutExpired(args, frist)
+        uhr[0] += dauer_s
+        return json.dumps({"number": nr, "comments": [kommentar(1)]})
+
+    monkeypatch.setattr(cq, "aufruf", run)
+    d = cq.tickets(epoch=lambda: 1001, uhr=lambda: uhr[0])
+    ce.schema_pruefen("tickets", d)
+    nach_bewegung = list(range(24, -1, -1))
+    assert abrufe[:gelesen] == nach_bewegung[:gelesen] and len(abrufe) <= gelesen + 1, abrufe
+    assert uhr[0] - 500 <= max(105, liste_s) and uhr[0] - 500 - liste_s <= 60
+    zuletzt = {t["nr"]: t for t in d["zuletzt"]}
+    assert len(zuletzt) == 26 and d["offen"] == 26
+    for nr in nach_bewegung[:gelesen]:
+        assert [k["id"] for k in zuletzt[nr]["kommentare"]] == ["IC_1"], nr
+        assert "kommentare_hinweis" not in zuletzt[nr], nr
+    for nr in [*nach_bewegung[gelesen:], 99]:
+        assert zuletzt[nr]["kommentare"] == [], nr
+        assert zuletzt[nr]["kommentare_hinweis"] == "E8 Reißleine: Kommentare nicht abgefragt", nr
+    for nr in nach_bewegung[:5]:  # Fenster-Tickets sind gegliedert, mit und ohne Kommentare.
+        assert zuletzt[nr]["text_bloecke"] and zuletzt[nr]["text_gekuerzt"] is True, nr
+        assert all(k["text_bloecke"] for k in zuletzt[nr]["kommentare"]), nr
+    assert d["kommentare_eingeschraenkt"] is True
+    assert d["kommentare_nicht_nachgelesen"] == 25 - gelesen
+    ce.schema_pruefen("tickets", {k: v for k, v in d.items() if k != "kommentare_nicht_nachgelesen"})  # alte Hüllen
+    if liste_s == 70:
+        _e13_hinweis_sichtbar(tmp_path / "glance", d)
+    diagnose = [json.loads(z) for z in capsys.readouterr().err.splitlines() if z.startswith("{")]
+    assert diagnose[-1]["nicht_nachgelesen"] == 25 - gelesen
+    assert json.loads((tmp_path / "tickets_messung.json").read_text(encoding="utf-8"))["reissleine"]
+
+    # Ein Exit-Fehler eines Abrufs bleibt ein lauter Ausfall, auch innerhalb der 60 s.
+    def kaputt(args, **kwargs):
+        if args[1] == "api":
+            return json.dumps([[rest_ticket(t) for t in liste]])
+        raise subprocess.CalledProcessError(1, args, stderr="HTTP 502")
+
+    monkeypatch.setattr(cq, "aufruf", kaputt)
+    with pytest.raises(subprocess.CalledProcessError):
+        cq.tickets(epoch=lambda: 1001, uhr=lambda: uhr[0])

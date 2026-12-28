@@ -52,19 +52,19 @@ AUS = _args.ausgabe
 # keine Begrenzung der echten Seite. 1500 ist die zusätzliche Belastungsprobe.
 LAEUFE = 3
 STAENDE = [('live', None, None), ('247', 247, 39), ('322', 322, 60), ('1500', 1500, 150)]
-SEITEN = ('hg_tab-detail', 'h_kpi-detail')
+SEITEN = ('hg_tab-detail',)  # E13: zusammengeführte Handgriffe-Seite.
 # E4-Auftrag: ausdrücklich vier weitere Seiten und rund 500 Zeilen;
 # --e4 wählt diese Messreihe, E3-Aufrufe bleiben unverändert reproduzierbar.
 E4 = _args.e4
 if E4:
     STAENDE = [('live', None, None), ('500', 500, None)]
-    SEITEN = ('w_kpi-detail', 'w_tab-detail', 'wv_kpi-detail', 'wv_tab-detail')
+    SEITEN = ('w_tab-detail', 'wv_tab-detail')  # E13: je Seitenpaar eine Seite.
 E5 = _args.e5
 if E5:
     # E5-Auftrag: Live-Kopie und rund 1000 Protokolle an 100 Tickets.
     # Nur Belastungsdaten, keine Produktivgrenze; Handgriffe bleiben vollständig.
     STAENDE = [('live', None, None), ('1000', 1000, 100)]
-    SEITEN = ('hp_kpi-detail', 'hz_prot-detail', 'ht_tafel-detail')
+    SEITEN = ('hz_prot-detail', 'ht_tafel-detail')  # E13: Protokoll-Dublette entfällt.
 E6 = _args.e6
 if E6:
     # E6-Auftrag: alle drei Seiten live, zusätzlich nur Tickets mit rund 500 Zeilen.

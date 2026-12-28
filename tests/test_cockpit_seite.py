@@ -98,6 +98,16 @@ W12_LF_ZIELE = {
 }
 
 
+# E13: nur die vier abgenommenen Link-Ziele in historischen Referenzen nachziehen.
+E13_ZIELE = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
+
+
+def _e13_alte_linkziele(html):
+    for alt, neu in E13_ZIELE.items():
+        html = html.replace(f'href="/{alt}-detail"', f'href="/{neu}-detail"')
+    return html
+
+
 def w12_e5_bestand_ohne_zusatzlinks(dom):
     # V7 / Lauf24: nur die separat gegen e1bbdbc1a7 bewiesenen E5-Zusaetze
     # aus historischen Gleichheits-Proben nehmen; alte hrefs bleiben geprueft.
@@ -171,7 +181,11 @@ def test_w12_e5_dashboard_links_und_alte_href(w12_glance, tmp_path, slug):
             alt, neu = messungen
             assert set(alt) == set(neu) == set(ids)
             for ident in ids:
-                alte_links, links = Counter(alt[ident]['links']), Counter(neu[ident]['links'])
+                # E13: gleiche Multimenge, nur die vier festen Ziele der alten Kacheln ersetzen.
+                alte_links = Counter('/' + E13_ZIELE[ident] + '-detail'
+                                     if ident in E13_ZIELE and h == '/' + ident + '-detail' else h
+                                     for h in alt[ident]['links'])
+                links = Counter(neu[ident]['links'])
                 # W13 E6: „Details ▸“ der Bereich-7-Kacheln und die lf0-Ziele fuehren auf Seiten.
                 seiten = KE_IDS if ident in KE_IDS else ('ke_nein', 'ke_merge', 'ke_modelle') if ident == 'lf0' else ()
                 for k in seiten:
@@ -759,7 +773,8 @@ def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                 panels = Seite(content).teile
                 return content if panels and all(p.get('data-erzeugt') == quellen[p['data-quelle']]
                     for p in panels if p['data-quelle']) else None
-            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf-11-Basis wartet auf Fixture'), 'html.parser')
+            # E13: historische Linkziele nachziehen, sonst unverändertes Voll-HTML.
+            basis = BeautifulSoup(_e13_alte_linkziele(warte_auf(gleicher_stand, 'Lauf-11-Basis wartet auf Fixture')), 'html.parser')
             neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
             w12_e5_bestand_ohne_zusatzlinks(neu)
             # E11/V7: dieselben Felder/Links geprüft, nur Fenster für Alt-Stile rückprojizieren.
@@ -1169,7 +1184,8 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
                 content = http(alt_url + '/api/pages/uebersicht/content/')
                 return content if all(p.get('data-erzeugt') == zeiten[p['data-quelle']]
                     for p in Seite(content).teile if p['data-quelle']) else None
-            basis = BeautifulSoup(warte_auf(gleicher_stand, 'Lauf12: Fixture fehlt'), 'html.parser')
+            # E13: historische Linkziele nachziehen, sonst unverändertes Voll-HTML.
+            basis = BeautifulSoup(_e13_alte_linkziele(warte_auf(gleicher_stand, 'Lauf12: Fixture fehlt')), 'html.parser')
             neu = BeautifulSoup(http(glance[0] + '/api/pages/uebersicht/content/'), 'html.parser')
             w12_e5_bestand_ohne_zusatzlinks(neu)
             # W13 E6b: nur den geprueften Seiten-Link und das ersetzte Fenster
@@ -1910,7 +1926,13 @@ def test_w12_lauf22_dashboard_bereich1_unveraendert(w12_lauf22_vergleich):
     for seite, kacheln in w12_lauf22_vergleich.items():
         bereich1 = [k for k in kacheln if k['kachel'] in ids]
         assert {k['kachel'] for k in bereich1} == ids
-        assert not [(seite, k) for k in bereich1 if k['abweichungen']]
+        # E13: ausschließlich die vier exakten Ziel-Ersetzungen; alle anderen
+        # Inhalts-, Stil-, Anzahl- und Sichtbarkeits-Abweichungen bleiben verboten.
+        for k in bereich1:
+            for d in k['abweichungen']:
+                assert k['kachel'] in E13_ZIELE and d == {
+                    'art': 'E13-Link', 'alt': '/' + k['kachel'] + '-detail',
+                    'neu': '/' + E13_ZIELE[k['kachel']] + '-detail', 'erlaubt': True}, (seite, k)
 
 
 def test_w12_lauf22_fakten_reihenfolge_erhalten(w12_lauf22_vergleich):
@@ -1975,7 +1997,7 @@ def test_w12_bereich1_und_alle_details_gleich_auf_fixture(w12_glance, tmp_path, 
                         for t in ts if t['data-quelle']) else None
                 return warte_auf(lesen, 'Vergleich wartet auf identische Quell-JSONs: ' + slug)
             neu = auf_quellstand(w12_glance[0], 'uebersicht')
-            basis = auf_quellstand(alt_url, 'uebersicht')
+            basis = _e13_alte_linkziele(auf_quellstand(alt_url, 'uebersicht'))  # E13: nur vier Ziele.
             for t in Seite(neu).teile:
                 if t['data-area'] == '1':
                     assert kachel_html(neu, t['data-id']) == kachel_html(basis, t['data-id']), t['data-id']
@@ -5997,7 +6019,8 @@ def test_echte_quell_datei_fehlt_oder_ist_ungueltig(glance, inhalt, art):
             else:
                 ce.atomar(halte_pfad, inhalt if zustand == "defekt" else json.dumps(
                     leer if zustand == "leer" else ausgefallen if zustand == "ausgefallen" else alt))
-            for slug in ("hg_tab", "h_kpi"):
+            # E13: gleicher Ausfallvertrag auf der einzigen Handgriffe-Seite.
+            for slug in ("hg_tab",):
                 def handgriff_stand():
                     dom = BeautifulSoup(http(url + f"/api/pages/{slug}-detail/content/"), "html.parser")
                     kopf = dom.select_one(".dk-zahlen")
@@ -6022,7 +6045,8 @@ def test_echte_quell_datei_fehlt_oder_ist_ungueltig(glance, inhalt, art):
         kurz = json.loads(halte_original)
         kurz["daten"]["handgriffe"][0].update(kurz_text="Ungepruefte Fixture-Kurzfassung", kurz_aktuell="true")
         ce.json_schreiben(halte_pfad, kurz)
-        for slug in ("hg_tab", "h_kpi"):
+        # E13: typfalsche Freigabe weiterhin am bleibenden Leser prüfen.
+        for slug in ("hg_tab",):
             def ungeprueft():
                 dom = BeautifulSoup(http(url + f"/api/pages/{slug}-detail/content/"), "html.parser")
                 return dom if 'Ungepruefte Fixture-Kurzfassung' not in dom.get_text() and dom.select_one(".dl-marke") and "Kurzfassung veraltet" in dom.get_text() else None
@@ -6289,13 +6313,16 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
     from html import unescape
     # W8: ungekürzter Feld-/Inhaltsvertrag wandert auf die Detail-Seite;
     # Startseiten-Limit und N werden separat am echten Renderer geprüft.
+    # E13: dieselben ursprünglichen Feld-/Auswertungsansprüche am bleibenden Leser.
+    ursprung = kennung
+    kennung = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}.get(kennung, kennung)
     detail_slugs = {p['slug'] for p in config_lesen()['pages'][2:]}
     slug = kennung + '-detail' if kennung + '-detail' in detail_slugs else 'uebersicht'
     content = http(glance[0] + f'/api/pages/{slug}/content/')
     html = kachel_html(content, kennung)
     # W14 E9: dieselben Kopfzahlen auch für die vier neuen Seiten außerhalb des Panels lesen.
     text = unescape(re.sub(r"<[^>]+>", " ", content if kennung in {'hg_tab', 'h_kpi', 'w_kpi', 'w_tab', 'wv_kpi', 'wv_tab', 'hp_kpi', 'hz_prot', 'vg_ideen', 'ro_tab', 'ro_meld', 'ro_alle', 'gl_tab', 'te_mut', 'te_quar', 'te_ci', 'sy_kenn', 'sy_dienste', 'ho_tab', 'sk_tab', 'mo_matrix', 'le_dienste'} else html))
-    widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == kennung)
+    widget = next(w for w in teile(config_lesen()) if w["options"]["teil"] == ursprung)
     o = widget["options"]
     for feld in o["felder"] + o["zusatz"]:
         # W14 E2: Datenpfade unverändert; laienlesbare Namen im gewählten Bild.
@@ -6332,8 +6359,12 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
         if kennung == 'sy_dienste':
             titel = {'Dienst': 'Art', 'Prometheus Serien im Kopf-Block': 'Prometheus-Serien',
                      'Prometheus Jobs / Lage / Scrape-Intervall / Scrape-Dauer (s)': 'Scrape-Dauer (s)'}.get(titel, titel)
+        # E13: nur der Blocktitel nennt jetzt die tatsächliche Gruppenzahl.
+        if kennung == 'sy_top5':
+            n = len(probedaten()['system']['top_cpu' if 'CPU' in titel else 'top_ram'])
+            titel = titel.replace('(Top 5)', '(1 Gruppe)' if n == 1 else f'(alle {n} Gruppen)')
         assert titel in text, (kennung, feld)
-    for erwartung in ENTWURF_AUSWERTUNGEN.get(kennung, []):
+    for erwartung in ENTWURF_AUSWERTUNGEN.get(ursprung, []):
         assert erwartung in text, (kennung, erwartung, text)
     if o["art"] == "hinweis":
         assert o["hinweis"] in text
@@ -6380,8 +6411,9 @@ def test_entwurf_alle_groessen_je_kennung_echt(glance, kennung):
 
 
 @pytest.mark.parametrize("quelle,kennung,liste", [
-    ("wartende", "w_kpi", "eintraege"), ("halte", "h_kpi", "handgriffe"),
-    ("halte", "hp_kpi", "protokolle"),
+    # E13: volle Altersprüfung ohne verlorene Assertions auf den bleibenden Seiten.
+    ("wartende", "w_tab", "eintraege"), ("halte", "hg_tab", "handgriffe"),
+    ("halte", "hz_prot", "protokolle"),
 ])
 def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste):
     """Verschiedene Alter samt unbekannt: Max, Verteilung, Links und >5-Zahl."""
@@ -6414,17 +6446,17 @@ def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste
             # W14 E2: Altersverteilung im Kopf, weiter aus der echten Quelländerung prüfen.
             # W14 E4: Wartenden-Altersverteilung liegt wie Handgriffe im Kopf.
             # W14 E5: auch Protokoll-Alter im Kopf, alle Alterszahlen bleiben Pflicht.
-            html = content if kennung in {'h_kpi', 'w_kpi', 'hp_kpi'} else kachel_html(content, kennung)
+            html = content  # E13: alle drei Kopf-Auswertungen gehören zur bleibenden Seite.
             return html if "3 Tage: 2" in html else None
         html = warte_auf(neu, "Altersverteilung nicht übernommen (V8)")
         text = ' '.join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
         # W14 E2b: nur der Handgriff-Kopf nennt das Alter jetzt mit Einheit;
         # Wartende und Protokolle behalten den bisherigen Wortlaut.
-        aelteste = "Ältester wartet seit 6 Tage" if kennung == 'h_kpi' else "Älteste Tage: 6"
+        aelteste = "Ältester wartet seit 6 Tage" if kennung == 'hg_tab' else "Älteste Tage: 6"
         for erwartung in (aelteste, "0 Tage: 1", "3 Tage: 2", "6 Tage: 1", "Alter unbekannt: 1"):
             assert erwartung in text
         assert 'href="https://example.test/44">#44</a>' in html
-        if kennung == "h_kpi":
+        if kennung == "hg_tab":  # E13: gleicher Altersvertrag.
             assert "Älter als 5 Tage: 1" in text
             # W14 E2: null und 0 dürfen trotz gleichem numerischen Sortierwert
             # keinen Datensatz verdoppeln oder verlieren; keine neue Test-ID.
@@ -6472,7 +6504,7 @@ def test_alterauswertung_rechnet_alle_zeilen_echt(glance, quelle, kennung, liste
             bekannt = dom.select('.dl-gruppe[data-nr="45"] .dl-eintrag[data-alter="1"]')[0]
             assert bekannt.select_one('.dl-alter').get_text(strip=True) == '1 Tag'
             assert bekannt.select_one('.dl-tage').get_text(strip=True) == '1 Tag'
-        if kennung == "w_kpi":
+        if kennung == "w_tab":  # E13: Markensummen bleiben vollständig geprüft.
             assert "wartet-auf-hans: 5" in text and "grund:ziel: 5" in text
     finally:
         ce.atomar(pfad, original)
@@ -6507,7 +6539,7 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
         def neu():
             html = http(url + "/api/pages/uebersicht/content/")
             # W8: keine Zusatzabsätze an der Kennzahl; voller Vertrag auf Details.
-            detail = http(url + "/api/pages/wv_kpi-detail/content/")
+            detail = http(url + "/api/pages/wv_tab-detail/content/")  # E13: bleibende Seite.
             art_detail = http(url + '/api/pages/wv_art-detail/content/')
             # W14 E4: Befundsumme steht für wv_kpi im Kopf, wv_art bleibt gleich.
             kacheln = [detail, kachel_html(art_detail, "wv_art")]
@@ -6526,10 +6558,11 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
             return html if tabelle_neu and detail_neu and kopf in kachel_html(html, 'wv_art') and all(f"Befunde gesamt: {len(arten)} · Sonstige: {sonstige}" in k for k in kacheln) else None
         html = warte_auf(neu, "Befund-Zahlen nicht korrekt übernommen (V8)")
         assert f'Befund-Art ({len(arten)} Befunde bei {parkzahl} geparkten Einträgen)' in kachel_html(html, 'wv_art')
-        for kennung in ("wv_kpi", "wv_art"):
+        # E13: dieselben Befund-/Parkzahlen auf wv_tab statt der Dublette.
+        for kennung in ("wv_tab", "wv_art"):
             content = http(url + f'/api/pages/{kennung}-detail/content/')
-            kachel = content if kennung == 'wv_kpi' else kachel_html(content, kennung)
-            if kennung == "wv_kpi":
+            kachel = content if kennung == 'wv_tab' else kachel_html(content, kennung)
+            if kennung == "wv_tab":
                 # E4: exakte Parkzahl am benannten Kopf-Feld statt im alten Facts-Block.
                 from bs4 import BeautifulSoup
                 assert BeautifulSoup(content, 'html.parser').select_one('[data-feld="daten.gesamt"]').get_text(strip=True) == f'Park-Einträge gesamt: {parkzahl}'
@@ -6559,7 +6592,7 @@ def test_wiedervorlagen_befunde_nicht_von_parks_abziehen_echt(glance, monkeypatc
     finally:
         ce.atomar(pfad, original)
         warte_auf(lambda: "Quelle fehlt: Auslöser" not in kachel_html(http(url + "/api/pages/uebersicht/content/"), "wv_tab")
-                  and "Befunde gesamt: 2 · Sonstige: 0" in http(url + "/api/pages/wv_kpi-detail/content/"),
+                  and "Befunde gesamt: 2 · Sonstige: 0" in http(url + "/api/pages/wv_tab-detail/content/"),  # E13: Rückprüfung bleibt.
                   "Wiedervorlagen-Probe nicht wiederhergestellt")
 
 

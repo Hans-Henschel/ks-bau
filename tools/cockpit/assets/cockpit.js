@@ -670,6 +670,41 @@
   }
 
   function initialisieren() {
+    // E13: nur die Kostenfenster, kein Netz und keine Änderung der Startkacheln.
+    // Erst Textknoten sammeln: beim Ersetzen wird der TreeWalker nicht erweitert.
+    d.querySelectorAll('#m-lf0, #m-lf1, #m-lf3').forEach(function (fenster) {
+      const walker = d.createTreeWalker(fenster, NodeFilter.SHOW_TEXT);
+      const texte = [];
+      while (walker.nextNode()) texte.push(walker.currentNode);
+      texte.forEach(function (text) {
+        if (text.parentElement.closest('[data-e13-zeit]')) return;
+        const muster = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
+        const teile = d.createDocumentFragment();
+        let ende = 0, ersetzt = false;
+        for (const treffer of text.textContent.matchAll(muster)) {
+          const zeit = new Date(treffer[0]);
+          if (!Number.isFinite(zeit.getTime())) continue;
+          // Date normalisiert z. B. den 31. Februar. Solche Rohwerte nicht umdeuten.
+          const tag = treffer[0].slice(0, 10);
+          const kalender = new Date(tag + 'T00:00:00Z');
+          if (!Number.isFinite(kalender.getTime()) || kalender.toISOString().slice(0, 10) !== tag) continue;
+          teile.append(text.textContent.slice(ende, treffer.index));
+          const span = d.createElement('span');
+          const zwei = n => String(n).padStart(2, '0');
+          span.textContent = zwei(zeit.getDate()) + '.' + zwei(zeit.getMonth() + 1) + '. ' +
+            zwei(zeit.getHours()) + ':' + zwei(zeit.getMinutes());
+          span.title = 'Original: ' + treffer[0];
+          span.dataset.e13Zeit = '1';
+          teile.append(span);
+          ende = treffer.index + treffer[0].length;
+          ersetzt = true;
+        }
+        if (ersetzt) {
+          teile.append(text.textContent.slice(ende));
+          text.replaceWith(teile);
+        }
+      });
+    });
     // W8: Detail-Seiten sind vollständige Leseansichten, kein Baukasten.
     if (location.pathname.replace(/\/$/, '').endsWith('-detail')) {
       const teil = d.querySelector('.teil');
@@ -747,7 +782,9 @@
               if (w.dataset.inhalt && (w.dataset.auswahl || '') === filterId(f)) woerter.set(w.dataset.inhalt, w.dataset.wortAusText ? w.textContent.trim() : w.dataset.wort || w.dataset.inhalt);
             }));
             Array.from(woerter).sort((a, b) => a[1].localeCompare(b[1], 'de')).forEach(([wert, wort]) => {
-              const o = d.createElement('option'); o.value = wert; o.textContent = wort; f.appendChild(o);
+              const o = d.createElement('option'); o.value = wert; o.textContent = wort;
+              if (teil.dataset.id === 'ti_zuletzt') o.title = 'Original: ' + wert;
+              f.appendChild(o);
             });
           });
           const pos = n => Number(n.dataset.pos);

@@ -1096,6 +1096,13 @@ TICKET_BYTES = 5_000_000
 # E8/V2: Router-Vorgabe, 24 h BAUCH zwischen Vollproben; verhindert Pendeln
 # bei dauernder Überlast. Erst eine gemessene kleine Vollprobe hebt sie auf.
 VOLLPROBE_ABSTAND_S = 24 * 60 * 60
+# W14 E13 / Hans 2026-12-27: halbe Quellgrenze (120 s); danach
+# erfolgreiche eingeschränkte Ausgabe, damit Liste und Schreiben hinein passen.
+TICKET_NACHLESE_S = 60
+# W14 E13 Runde 2 a / Hans 2026-12-27: 15 s vor der 120-s-Quellgrenze
+# ab Laufbeginn für Gliedern und Schreiben freihalten; bei langsamer Liste
+# ggf. gar nicht nachlesen, trotzdem erfolgreich eingeschränkte Daten liefern.
+TICKET_NACHLESE_RESERVE_S = 15
 
 
 def ticket_liste(*, marke=None, kommentare=True):
@@ -1306,6 +1313,7 @@ def _ticket_bloecke(text, markdown):
 
 
 def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
+    start = uhr()
     import cockpit_erzeuger
     # Pflicht-Abhängigkeit: ein Importfehler ist ein Quellfehler, kein Rohtext-Notweg.
     from markdown_it import MarkdownIt
@@ -1341,31 +1349,44 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
         # sofort eine weitere schwere Vollprobe auslösen.
         cockpit_erzeuger.json_schreiben(messpfad, {
             "reissleine": reissleine_bisher, "vollprobe_um": letzte_vollprobe})
-    start = uhr()
     liste, groesse = ticket_metadaten() if eingeschraenkt else ticket_liste()
     if eingeschraenkt:
         print("E8 Reißleine: Kommentare nur für wartet-auf-hans, halte-offen, laeuft", file=sys.stderr)
     zaehlung, zuletzt, nachlesen = Counter(), [], 0
+    nicht_nachgelesen = 0
+    nachlese_abgelaufen = False
     # Gleiche Textsortierung wie ti_zuletzt; Gleichstände an Platz fünf einschließen.
     zeiten = sorted((t["updatedAt"] for t in liste), reverse=True)
     fenster_ab = zeiten[min(5, len(zeiten)) - 1] if zeiten else None
     nachlese_start = uhr()
+    nachlese_ende = min(nachlese_start + TICKET_NACHLESE_S,
+                       start + ZEITGRENZE_S - TICKET_NACHLESE_RESERVE_S)
     for t in sorted(liste, key=lambda t: t["updatedAt"], reverse=True):
         marken = [m["name"] for m in t["labels"]]
         zaehlung.update(marken)
         ausgelassen = eingeschraenkt and not {"wartet-auf-hans", "halte-offen", "laeuft"}.intersection(marken)
         kommentare = [] if eingeschraenkt else t["comments"]
         if eingeschraenkt and not ausgelassen:
-            # V2: serielle Einzelansichten im äußeren Quellenbudget, kein Sammelabruf.
+            # E13: neueste aktive Tickets zuerst; ein gemeinsames Nachlesebudget,
+            # auch der laufende Abruf endet vor Budget und Quellreserve.
             args = ["gh", "issue", "view", str(t["number"]), "--json", "number,comments"]
-            rest = ZEITGRENZE_S - (uhr() - start)
+            rest = nachlese_ende - uhr()
             if rest <= 0:
-                raise subprocess.TimeoutExpired(args, ZEITGRENZE_S)
-            ansicht = json.loads(aufruf(args, timeout=rest))
-            if ansicht["number"] != t["number"] or not isinstance(ansicht["comments"], list):
-                raise ValueError("E8: aktive Ansicht liefert anderes Ticket/keine Kommentarliste")
-            kommentare = ansicht["comments"]
-            nachlesen += 1
+                nachlese_abgelaufen = True
+            if not nachlese_abgelaufen:
+                try:
+                    roh = aufruf(args, timeout=rest)
+                except subprocess.TimeoutExpired:
+                    nachlese_abgelaufen = True
+                else:
+                    ansicht = json.loads(roh)
+                    if ansicht["number"] != t["number"] or not isinstance(ansicht["comments"], list):
+                        raise ValueError("E8: aktive Ansicht liefert anderes Ticket/keine Kommentarliste")
+                    kommentare = ansicht["comments"]
+                    nachlesen += 1
+            if nachlese_abgelaufen:
+                ausgelassen = True
+                nicht_nachgelesen += 1
         zuletzt.append({"nr": t["number"], "titel": t["title"], "marken": marken,
             # GitHub REST erlaubt body:null (leerer Issue-Text).
             "zuletzt_aktiv": t["updatedAt"], "url": t["url"], "text": ("" if t["body"] is None else t["body"])[:TEXT_ZEICHEN],
@@ -1392,6 +1413,7 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
     anreichern("tickets", daten)
     if eingeschraenkt:
         daten["kommentare_eingeschraenkt"] = True
+        daten["kommentare_nicht_nachgelesen"] = nicht_nachgelesen
     datei_bytes = len((json.dumps(daten, ensure_ascii=False) + "\n").encode("utf-8"))
     dauer = uhr() - start
     # E8/V2: nur eine gemessene Vollprobe unter BEIDEN Grenzen setzt zurück.
@@ -1401,10 +1423,12 @@ def tickets(*, uhr=time.monotonic, epoch=time.time, vollprobe=False):
     cockpit_erzeuger.json_schreiben(messpfad, {"reissleine": reissleine,
         "vollprobe_um": letzte_vollprobe,
         "liste_bytes": groesse, "datei_bytes": datei_bytes,
-        "dauer_s": dauer, "nachlesen": nachlesen, "nachlese_s": uhr() - nachlese_start})
+        "dauer_s": dauer, "nachlesen": nachlesen, "nicht_nachgelesen": nicht_nachgelesen,
+        "nachlese_s": uhr() - nachlese_start})
     print(json.dumps({"messung": "P-Ticketlast/V20", "liste_bytes": groesse,
         "datei_bytes": datei_bytes, "dauer_s": dauer,
-        "nachlesen": nachlesen, "nachlese_s": uhr() - nachlese_start}), file=sys.stderr)
+        "nachlesen": nachlesen, "nicht_nachgelesen": nicht_nachgelesen,
+        "nachlese_s": uhr() - nachlese_start}), file=sys.stderr)
     return daten
 
 

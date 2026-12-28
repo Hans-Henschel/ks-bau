@@ -160,6 +160,9 @@
 .dl-e6 .dl-titel{grid-column:3;grid-row:1;white-space:normal;overflow-wrap:anywhere;font-weight:600}
 .detail-liste.dl-e6 .dl-kurz,.detail-liste.dl-e6 .dl-marke{grid-column:3;grid-row:auto;white-space:normal;overflow-wrap:anywhere}
 .dl-e6 .dl-marken{grid-column:4;grid-row:1 / span 3;overflow-wrap:anywhere}.dl-wortmarke{display:inline-block}
+/* E13 Runde 2: getrennte Ticket-Marken, auch bei schmalen Detailspalten. */
+#p-ti_zuletzt .dl-marken{min-width:0;white-space:normal}
+#p-ti_zuletzt .dl-wortmarke{max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere}
 .dl-e6-zaehler .dl-titel{grid-column:2}.dl-e6 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 .dk-zahlen.dk-e6{grid-template-columns:repeat(4,minmax(0,1fr))}.dk-e6 .dk-verteilung{grid-column:1/-1}
 /* E6: gleich alte Ideen behalten alle Links; 0.5em ist nur Wortabstand,

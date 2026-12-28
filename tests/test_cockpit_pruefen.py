@@ -120,6 +120,11 @@ def test_w12_konsument_bereiche2_bis11_template_und_browser(pruefer, tmp_path, k
     with glance_starten(tmp_path / 'konsument', True) as (url, ziel):
         huellen = {p.stem: json.loads(p.read_text(encoding='utf-8'))
                    for p in (ziel / 'assets/daten').glob('*.json') if p.stem != 'index'}
+        # W14 E13 Runde 2 c: die Startseiten-Kachel gl_tab zeigt das Rohwort, nur das Detail-Soll übersetzt.
+        graph = huellen['graph']
+        graph['daten']['laeufe'][0]['stand'] = 'ohne_ende_ungeprueft'
+        (ziel / 'assets/daten/graph.json').write_text(json.dumps(graph), encoding='utf-8')
+        assert pruefer.e7_zeilen_soll('gl_tab', graph['daten'])[0][2] == 'ohne Ende, ungeprüft'
         probe = pruefer.Probe.__new__(pruefer.Probe)
         with sync_playwright() as pw:
             with pw.chromium.launch(executable_path=browser, headless=True) as br:
@@ -593,7 +598,8 @@ def test_w8_detailseiten_vollstaendig_generisch(pruefer, tmp_path):
             try:
                 page = br.new_page()
                 page.goto(url + '/uebersicht')
-                for ident in ('hg_tab', 'h_kpi'):
+                # E13: die vollständige Handgriff-Prüfung bleibt auf hg_tab.
+                for ident in ('hg_tab',):
                     with probe.detailseite(page, ident) as detail:
                         for i, wort in enumerate(('heute', '1 Tag', 'Alter unbekannt', 'Alter unbekannt')):
                             assert detail.locator(
@@ -670,24 +676,25 @@ def test_w8_detailvergleich_zusatz_und_alle_zellen(pruefer, tmp_path):
                           ('ti_zuletzt', '.dl-kommentare'),
                           ('ti_zuletzt', '.dl-volltext .nolese'),
                           # W14 E2: Vorgeschichte ist jetzt ein Volltext-Feld, kein Tabellenzusatz.
-                          ('hg_tab', '.dl-befehl'), ('h_kpi', '.dl-befehl')]
+                          ('hg_tab', '.dl-befehl')]  # E13: eine Handgriffe-Seite.
                 # Bestehender Zellverlust-Test deckt auch die übrigen Pflichtfelder beider Listen ab.
-                faelle += [(ident, feld) for ident in ('hg_tab', 'h_kpi')
+                # E13: alle Verlustangriffe bleiben für jede bleibende Seite erhalten.
+                faelle += [(ident, feld) for ident in ('hg_tab',)
                            for feld in ('.dl-roh', '.dl-grund', '.dl-feld-ticket', '.dl-tage',
                                         '.dl-status', 'a.dl-original')]
                 # W14 E4: derselbe Zellverlust-Vertrag am neuen Volltext-Ort;
                 # Quelle und Kennung dürfen nicht durch Suchmetadaten ersetzt werden.
-                faelle += [(ident, feld) for ident in ('w_kpi', 'w_tab', 'wv_kpi', 'wv_tab')
+                faelle += [(ident, feld) for ident in ('w_tab', 'wv_tab')  # E13: je Seitenpaar eine Seite.
                            for feld in ('.dl-roh', '.dl-alter', '.dl-volltext section:nth-child(2) p:last-child')]
                 # W14 E5: derselbe Zellverlust-Vertrag am neuen Protokoll-/Tafel-Ort,
                 # einschließlich Rückholweg und Lesebefehl; keine neue Test-ID.
                 # Audit E5: Kurzzeile und Marke sind eigenständige sichtbare Pflichtwerte;
                 # ihr Verlust muss auch bei intaktem Volltext rot werden.
-                faelle += [(ident, feld) for ident in ('hp_kpi', 'hz_prot', 'ht_tafel')
+                faelle += [(ident, feld) for ident in ('hz_prot', 'ht_tafel')  # E13: Protokoll-Dublette entfällt.
                            for feld in ('.dl-roh', '.dl-tage', '.dl-feld-ticket', '.dl-status', 'a.dl-original',
                                         '.dl-kurz', '.dl-marke')]
                 faelle += [(ident, '.dl-volltext section:nth-child(2) p:nth-of-type(2)')
-                           for ident in ('hp_kpi', 'hz_prot')]
+                           for ident in ('hz_prot',)]  # E13: Rückholweg weiter vollständig prüfen.
                 faelle += [('ht_tafel', 'code')]
                 # W14 E8: dieselben Mutationszellen nach Datum/Commit/Status (Quote + alle acht Volltext-Felder) am neuen Listen-Ort.
                 faelle += [('te_mut', '.dl-quote')] + [('te_mut', f'.dl-volltext section:nth-child({i}) p') for i in range(1, 9)]
@@ -761,7 +768,8 @@ def test_w8_detailvergleich_zusatz_zuordnung(pruefer, tmp_path):
                 original = probe.detailseite
                 uebersehen = []
                 # W14 E2: beide Handgriff-Seiten teilen den Zuordnungsvertrag.
-                for ident in ('ti_zuletzt', 'hg_tab', 'h_kpi'):
+                # E13: Zuordnungsangriff bleibt für Tickets und Handgriffe.
+                for ident in ('ti_zuletzt', 'hg_tab'):
                     @contextmanager
                     def manipuliert(start, kennung):
                         with original(start, kennung) as detail:
@@ -2419,9 +2427,10 @@ def test_e15_prueft_wiedervorlagen_mit_herkunftszahlen(pruefer, tmp_path):
             try:
                 page = br.new_page()
                 page.goto(url + '/uebersicht')
-                seiten = {'wv_tab', 'wv_kpi'}
+                seiten = {'wv_tab'}  # E13: Kopfzahlen der bleibenden Seite, keine Dublette.
                 gut = probe.detailseiten_vollstaendig(page, huellen, kennungen=seiten)
-                assert len(gut) == 2 and all(b['ok'] for b in gut.values()), gut
+                # E13: nur wv_tab bleibt, alle Herkunftszahlen und Mutationen bleiben geprüft.
+                assert len(gut) == 1 and all(b['ok'] for b in gut.values()), gut
                 original = probe.detailseite
                 unbemerkt = []
                 for quelle in herkunft:

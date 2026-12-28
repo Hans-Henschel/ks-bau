@@ -233,5 +233,9 @@
   {"bereich": 7, "kachel": "rk_bringt", "art": "kopfzahl", "alt": "", "neu": "Was das Abo bringt"},
   {"bereich": 7, "kachel": "ke_woche", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"},
   {"bereich": 7, "kachel": "ke_modelle", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"},
-  {"bereich": 12, "kachel": "lf0", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"}
+  {"bereich": 12, "kachel": "lf0", "art": "rohwert", "alt": "langfuse", "neu": "realkosten"},
+  {"bereich": 1, "kachel": "w_kpi", "art": "E13-Link", "alt": "/w_kpi-detail", "neu": "/w_tab-detail"},
+  {"bereich": 1, "kachel": "h_kpi", "art": "E13-Link", "alt": "/h_kpi-detail", "neu": "/hg_tab-detail"},
+  {"bereich": 1, "kachel": "wv_kpi", "art": "E13-Link", "alt": "/wv_kpi-detail", "neu": "/wv_tab-detail"},
+  {"bereich": 1, "kachel": "hp_kpi", "art": "E13-Link", "alt": "/hp_kpi-detail", "neu": "/hz_prot-detail"}
 ]

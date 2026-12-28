@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import warnings
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -261,6 +262,9 @@ def test_fenster_alle_arten_gleiche_felder_wie_vorher(e11):
         for t in ETAPPEN['W13E6']:
             for link in alt.select(f'a[href="#m-{t}"]'):
                 link['href'] = f'/{t}-detail'
+        for weg, bleibt in E13_WEG.items():  # W14 E13 (Seitenbestand): vier Link-Ziele.
+            for link in alt.select(f'a[href="/{weg}-detail"]'):
+                link['href'] = f'/{bleibt}-detail'
         assert _e11_ohne_fenster(neu) == _e11_ohne_fenster(alt), f'{slug}: außerhalb der Fenster geändert'
 
 
@@ -323,9 +327,17 @@ def _e11_kacheln_ohne_fenster(kacheln):
     return reste, fenster
 
 
+def _e13_alte_links(html):
+    """W14 E13 (Seitenbestand): nur im Vorher-Stand die vier Link-Ziele auf die bleibende Seite umschreiben."""
+    for weg, bleibt in E13_WEG.items():
+        html = html.replace(f'href="/{weg}-detail"', f'href="/{bleibt}-detail"')
+    return html
+
+
 def _e11_startseite_vergleichen(namen, neu, alt, ohne_titel=False):
     """W14 E11 Begründung (V7): die Fenster in den Kacheln ändern sich gewollt (Beispiel 16). Außerhalb der Fenster
     bleibt der Vergleich zeichengenau, im Fenster gilt „kein Feld fehlt“ (Beispiel 1) statt Zeichengleichheit."""
+    alt = [_e13_alte_links(k) for k in alt]  # W14 E13 (Seitenbestand)
     (neu_rest, neu_f), (alt_rest, alt_f) = _e11_kacheln_ohne_fenster(neu), _e11_kacheln_ohne_fenster(alt)
     if ohne_titel:
         neu_rest, alt_rest = ([re.sub(r'\stitle="[^"]*"', '', k) for k in rest] for rest in (neu_rest, alt_rest))
@@ -391,7 +403,8 @@ def test_fenster_langtext_per_tastatur_erreichbar(w14_render):
 # Testgrenzen: Fixture-Daten, nicht Live; Lesbarkeit, Höhe, Eindruck, andere Browser,
 # Tastatur und Bildschirmleser prüft keiner dieser Tests.
 # ===========================================================================
-E2_SEITEN = ('hg_tab-detail', 'h_kpi-detail')
+# W14 E13 (Seitenbestand): je Seitenpaar eine Seite, die entfallene fällt aus der Erwartung.
+E2_SEITEN = ('hg_tab-detail',)
 # Echte Vorlage des Zweigs. Nicht bestand.VORLAGE: das modulweite w14_render (E1) lässt die Umlegung auf den
 # Vorher-Stand bis zum Modulende stehen, E2 würde sonst den alten Stand prüfen.
 ECHTE_VORLAGE = bestand.ROOT / 'tools/cockpit'
@@ -571,8 +584,8 @@ def test_kopf_hat_zurueck_link_und_nachbarn(e2):
     Grenze: alle 37 Seiten verlangen nur Kopf; Kennzahlen nur auf den zwei E2-Seiten.
     """
     slugs = _alle_slugs()
-    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
-    assert len(slugs) == 45
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen.
+    assert len(slugs) == 41
     for slug in slugs:
         kopf = e2.dom(slug).select('.detail-kopf')
         assert len(kopf) == 1, f'{slug}: genau ein .detail-kopf erwartet, gefunden {len(kopf)}'
@@ -794,13 +807,15 @@ def test_startseite_bereich1_unveraendert(e2, tmp_path):
     kacheln = [t['data-id'] for t in bestand.Seite(neu).teile if t['data-area'] == '1']
     assert len(kacheln) >= 10
     for ident in kacheln:
-        assert bestand.kachel_html(neu, ident) == bestand.kachel_html(basis, ident), ident
+        # W14 E13 (Seitenbestand): vier Kachel-Links zeigen auf die bleibende Seite.
+        assert bestand.kachel_html(neu, ident) == _e13_alte_links(bestand.kachel_html(basis, ident)), ident
 
 
 ETAPPEN = {  # Bauplan „Die Seiten je Etappe“ und E4 bis E10; 2 + 4 + 3 + 3 + 4 + 5 + 4 + 12 = 37
-    'E2': ['hg_tab', 'h_kpi'],
-    'E4': ['w_kpi', 'w_tab', 'wv_kpi', 'wv_tab'],
-    'E5': ['hp_kpi', 'hz_prot', 'ht_tafel'],
+    # W14 E13 (Seitenbestand): w_kpi, h_kpi, wv_kpi, hp_kpi haben keine Detailseite mehr.
+    'E2': ['hg_tab'],
+    'E4': ['w_tab', 'wv_tab'],
+    'E5': ['hz_prot', 'ht_tafel'],
     'E6': ['ti_zuletzt', 'vg_liste', 'vg_ideen'],
     'E7': ['ro_tab', 'ro_meld', 'ro_alle', 'gl_tab'],
     'E8': ['te_mut', 'te_quar', 'te_ci', 'sy_dienste', 'sy_kenn'],
@@ -821,8 +836,8 @@ def test_seitenbestand_je_etappe_genau_einmal():
     """
     zuordnung = [f'{teil}-detail' for teile in ETAPPEN.values() for teil in teile]
     ist = _alle_slugs()
-    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
-    assert len(ist) == 45
+    # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8); W14 E13: vier doppelte entfallen.
+    assert len(ist) == 41
     assert sorted(zuordnung) == sorted(ist), (
         f'ohne Etappe: {sorted(set(ist) - set(zuordnung))}; doppelt/unbekannt: '
         f'{sorted(s for s in set(zuordnung) if zuordnung.count(s) > 1 or s not in ist)}')
@@ -2339,8 +2354,17 @@ def test_handgriffe_seiten_bleiben_nach_umbau_gleich(e2, tmp_path):
                                        flags=re.DOTALL)
                 assert anzahl == 1, f'{slug}: Menü-Abschnitt 7 nicht genau einmal'
                 return rest
-            vorher = _abzug(ohne_bereich7(bestand.warte_auf(_mit_stand(alt_url, slug, erzeugt),
-                                                            f'{slug}: Vorher-Stand zeigt die Daten nicht')))
+
+            def menue_e13(html):
+                # W14 E13 (Seitenbestand, Titel): vier Einträge entfallen; drei bleibende Seiten und sy_top5 heißen neu.
+                for weg in E13_WEG:
+                    html, anzahl = re.subn(rf'<a href="/{weg}-detail"[^>]*>[^<]*</a>', '', html)
+                    assert anzahl >= 1, f'{slug}: Vorher-Stand ohne Eintrag {weg}'
+                for bleibt, titel in {**E13_TITEL, 'sy_top5': 'CPU- und RAM-Gruppen'}.items():
+                    html = re.sub(rf'(<a href="/{bleibt}-detail"[^>]*>)[^<]*(</a>)', rf'\g<1>{titel}\g<2>', html)
+                return html
+            vorher = _abzug(menue_e13(ohne_bereich7(bestand.warte_auf(
+                _mit_stand(alt_url, slug, erzeugt), f'{slug}: Vorher-Stand zeigt die Daten nicht'))))
             nachher = _abzug(ohne_bereich7(bestand.http(f'{e2.url}/api/pages/{slug}/content/')))
             assert len([d for d in vorher['daten'] if 'data-alter' in d[1]]) == 45, 'Testaufbau: Vorher-Stand leer'
             for teil in vorher:
@@ -2434,8 +2458,9 @@ def test_messung_meldet_ja_nur_ohne_gescheiterten_lauf(tmp_path, monkeypatch, ca
 
     code, zeilen = urteil()
     assert code == 0 and len(zeilen) == 1 and re.search(r':\s*ja\b', zeilen[0]), ('Kontrolle ohne Fehler', code, zeilen)
-    for stand, slug, nummer in (('live', 'hg_tab-detail', 1), ('1500', 'h_kpi-detail', 2),
-                                ('247', 'hg_tab-detail', 3), ('322', 'h_kpi-detail', 1)):
+    # W14 E13 (Seitenbestand): h_kpi-detail entfallen, dieselben vier Stände laufen über hg_tab-detail.
+    for stand, slug, nummer in (('live', 'hg_tab-detail', 1), ('1500', 'hg_tab-detail', 2),
+                                ('247', 'hg_tab-detail', 3), ('322', 'hg_tab-detail', 1)):
         lauf['scheitert'], lauf['gescheitert'] = (stand, slug, nummer), 0
         code, zeilen = urteil()
         assert lauf['gescheitert'] == 1, 'Testaufbau: der Lauf ist nicht gescheitert'
@@ -2913,8 +2938,9 @@ def test_langer_textschluessel_bleibt_in_seiner_spalte(probe):
 #                vergangen sind, ohne auf den nächsten Takt zu warten; auch wenn der Browser dem Suchfeld beim
 #                Zurückkehren ein focus-Ereignis vor visibilitychange schickt.
 # ===========================================================================
-E4_WARTENDE = ('w_kpi-detail', 'w_tab-detail')
-E4_WIEDERVORLAGEN = ('wv_kpi-detail', 'wv_tab-detail')
+# W14 E13 (Seitenbestand): je Seitenpaar eine Seite, die entfallene fällt aus der Erwartung.
+E4_WARTENDE = ('w_tab-detail',)
+E4_WIEDERVORLAGEN = ('wv_tab-detail',)
 E4_SEITEN = (*E4_WARTENDE, *E4_WIEDERVORLAGEN)
 # Stand vor dem Bau E4: Zweig-HEAD beim Schreiben der Tests (E3b war noch nicht auf origin/main gelandet).
 VOR_E4 = '4799218b6ca9dc0ebf13f93ecfda5cb197fc6259'
@@ -3708,7 +3734,8 @@ def test_messskript_versteht_e4_ohne_ausgabepfad(tmp_path, monkeypatch, capsys):
 #                statt beider Zahlen „Ticket-Zustand nicht lesbar: <Grund>“ (Grund escaped), keine Zahl für offen
 #                oder geschlossen; Gesamtzahl und alle Zeilen bleiben. Ohne Fehler wie bisher.
 # ===========================================================================
-E5_PROTOKOLLE = ('hp_kpi-detail', 'hz_prot-detail')
+# W14 E13 (Seitenbestand): je Seitenpaar eine Seite, die entfallene fällt aus der Erwartung.
+E5_PROTOKOLLE = ('hz_prot-detail',)
 E5_TAFEL = 'ht_tafel-detail'
 E5_SEITEN = (*E5_PROTOKOLLE, E5_TAFEL)
 # Stand vor dem Bau E5: Zweig-HEAD beim Schreiben der Tests.
@@ -4211,7 +4238,8 @@ def test_e5_kein_feld_fehlt_gegenueber_vorher(e2, tmp_path):
                     if not (karte and _hat_zahl(_glatt(karte[0]), int(zahl))) and not re.search(
                             muster.replace(r'(\d+)', zahl + r'(?!\d)'), text_neu):
                         fehlt.append(f'{slug}: Summe {pfad} = {zahl}')
-    assert gefunden['hp_kpi-detail'] >= 247 * 7 and gefunden['hz_prot-detail'] >= 247 * 4 and (
+    # W14 E13 (Seitenbestand): hp_kpi-detail entfallen.
+    assert gefunden['hz_prot-detail'] >= 247 * 4 and (
         gefunden[E5_TAFEL] >= 247 * 2), f'Testaufbau: Vorher-Stand fast leer {gefunden}'
     assert not fehlt, f'{len(fehlt)} Angaben fehlen: {fehlt[:12]}'
 
@@ -4537,7 +4565,9 @@ def _e6_url(nr):
 
 
 def _e6_wort(marke):
-    return {'laeuft': 'läuft'}.get(marke, marke)
+    # W14 E13 (Wörter): die Ticket-Liste zeigt dieselben Wörter wie ti_marken-detail.
+    return {'laeuft': 'läuft', 'wartet-auf-hans': 'wartet auf Dich',
+            'notwendigkeit:muss': 'Notwendigkeit: muss'}.get(marke, marke)
 
 
 def _e6_kurzfelder(zeilen):
@@ -5035,14 +5065,15 @@ def test_e6_marken_verteilung_vollstaendig_und_geordnet(e2):
 
     Nächster: test_kopfkarten_tickets_und_ideen (nur Marken ohne Sonderzeichen);
     nur neu: Marke mit . * | # oder Rückstrich fällt weg oder zeigt eine falsche Zahl, Gleichstand nach Rohwert.
-    Grenze: Fixture-Marken; „down“ steht nur da, weil sein Wort „unten“ anders einsortiert als der Rohwert.
+    Grenze: Fixture-Marken; „idee“ steht nur da, weil sein Wort „Idee“ anders einsortiert als der Rohwert.
     """
     daten = _e6_tickets()
-    daten['marken_zaehlung'] = {'down': 9, 'geparkt': 9, 'modell:gpt-6.1': 7, 'c\\d': 6, 'v1.2': 5, 'a*b': 4,
+    # W14 E13 (Wörter): Balken nutzen die Marken-Wörter; „down“ ist keine Marke und bliebe roh.
+    daten['marken_zaehlung'] = {'idee': 9, 'geparkt': 9, 'modell:gpt-6.1': 7, 'c\\d': 6, 'v1.2': 5, 'a*b': 4,
                                 'x|y': 3, 'p#q': 2}
-    woerter = {'down': 'unten'}
+    woerter = {'idee': 'Idee'}
     soll = sorted(daten['marken_zaehlung'].items(), key=lambda kv: (-kv[1], woerter.get(kv[0], kv[0])))
-    assert [m for m, _ in soll][:2] == ['geparkt', 'down'], 'Testaufbau: Wort und Rohwert ordnen gleich'
+    assert [m for m, _ in soll][:2] == ['idee', 'geparkt'], 'Testaufbau: Wort und Rohwert ordnen gleich'
     with _e6_daten(e2, tickets=daten):
         kopf = _e4_dom(e2, E6_TICKETS).select_one('.detail-kopf')
         balken = {b['data-marke']: b for b in kopf.select('.dk-verteilung [data-marke]')}
@@ -5174,7 +5205,9 @@ def _e7_wort(roh, meld=False):
     # E11c: gewollte Wort-Änderung nur auf ro_meld-detail (meld); ro_tab führt dieselben Rohwerte unverändert.
     if meld and roh in ('eingeschraenkt', 'kein_ergebnis'):
         return {'eingeschraenkt': 'Eingeschränkt', 'kein_ergebnis': 'Kein Ergebnis'}[roh]
-    return {'laeuft': 'läuft', 'fehler': 'Fehler', 'kein_termin_im_fenster': 'kein Termin',
+    # W14 E13 (Wörter): ohne_ende_ungeprueft steht auf gl_tab-detail als Wort.
+    return {'ohne_ende_ungeprueft': 'ohne Ende, ungeprüft',
+            'laeuft': 'läuft', 'fehler': 'Fehler', 'kein_termin_im_fenster': 'kein Termin',
             'nicht_messbar': 'nicht messbar', 'true': 'ja', 'false': 'nein'}.get(roh, roh)
 
 
@@ -8687,7 +8720,7 @@ def test_e9_marke_veraltet_ist_sichtbar(e2):
     with _e9_daten(e2, hooks_skripte=_e9_hs(hooks), wartende=wartende):
         for breite in (1600, 400):
             with _browser(viewport={'width': breite, 'height': 900}) as page:
-                for slug in (E9_HO, E4_WARTENDE[1]):
+                for slug in (E9_HO, E4_WARTENDE[0]):  # W14 E13: nur noch w_tab-detail
                     _e4_oeffnen(page, e2, slug, fehler)
                     eintrag = page.locator('.detail-liste details.dl-eintrag[data-pos="0"]')
                     maengel += [f'{slug} {breite} px: {m}' for m in eintrag.evaluate(JS_E9_MARKE)]
@@ -8704,7 +8737,8 @@ W14_ENTFALLEN = {
        for slug in (E7_TAB, E7_GRAPH)},
     **{(slug, 'Keine Einträge im Schnappschuss.'):
         'cockpit_w14/tests_e9.md, Entscheid zum Nachtrag 973f7dcdd519: „Keine Einträge.“ ist der Einheitssatz'
-       for slug in (E2_SEITEN[0], E4_WARTENDE[1], E4_WIEDERVORLAGEN[1], E5_PROTOKOLLE[1])},
+       # W14 E13 (Seitenbestand): dieselben vier bleibenden Seiten, jetzt an Platz 0.
+       for slug in (E2_SEITEN[0], E4_WARTENDE[0], E4_WIEDERVORLAGEN[0], E5_PROTOKOLLE[0])},
     (E8_DIENSTE, 'Keine Einträge im Schnappschuss.'):
         'cockpit_w14/bericht_e8.md: leere Liste der Detailseiten zeigt „Keine Einträge.“',
     **{(slug, 'Keine Einträge im Schnappschuss.'):
@@ -9332,7 +9366,7 @@ def test_e10_wort_balken_zahl_je_seite(e2):
             'hz_halt': [f'Offene Zeilen gesamt: {daten["halte"]["offen_gesamt"]}'],
             'hz_alter': [f'Offene Zeilen gesamt: {daten["halte"]["offen_gesamt"]}', 'Ältestes Alter: 30 Tage'],
             'wv_art': ['Befunde gesamt: 27 · Sonstige: 19', 'Ein Park kann mehrere Befunde haben'],
-            'sy_top5': ['CPU in Kernen (Top 5)', 'RAM in GB (Top 5)'], 'ti_marken': ['Tickets je Marke']}
+            'sy_top5': _e13_blocktitel(daten), 'ti_marken': ['Tickets je Marke']}  # W14 E13 (Titel)
         for seite, texte in saetze.items():
             text = _glatt(_e10_panel(_e4_dom(e2, f'{seite}-detail'), seite))
             maengel += [f'{seite}: Satz {s!r} fehlt' for s in texte if s not in text]
@@ -9521,6 +9555,14 @@ def _e10_sichtbar(html, seite):
     return _glatt(panel), titel, {a['href'] for a in panel.select('a[href]')}, quelle and quelle[1]
 
 
+def _e13_blocktitel(d):
+    """W14 E13 (Titel): sy_top5-detail nennt alle Gruppen statt „Top 5“; die Startseiten-Kachel bleibt."""
+    def gruppen(n):
+        return '1 Gruppe' if n == 1 else f'alle {n} Gruppen'
+    return [f'{wort} ({gruppen(len(d["system"][feld]))})'
+            for wort, feld in (('CPU in Kernen', 'top_cpu'), ('RAM in GB', 'top_ram'))]
+
+
 def _e10_vorher_werte(d):
     """Je Seite (Feld, Schreibweisen); welche davon zählen, entscheidet der Vorher-Stand."""
     halte, wv, marken = d['halte'], d['wiedervorlagen'], d['tickets']['marken_zaehlung']
@@ -9560,6 +9602,10 @@ def _e10_vorher_werte(d):
                     *[f'{b} gesamt: {sum(marken.get(k, 0) for k in w)}' for b, w in E10_EINORDNUNG.items()]]}
     for seite, liste in texte.items():
         werte[seite] += [(f'Text {t[:30]}', (t,)) for t in liste]
+    # W14 E13 (Titel): der alte Blocktitel zählt als erhalten, wenn der neue mit Gruppenzahl dasteht.
+    neu = {t.split(' (')[0]: t for t in _e13_blocktitel(d)}
+    werte['sy_top5'] = [(f, (*v, neu[v[0].split(' (')[0]]) if v[0].endswith('(Top 5)') else v)
+                        for f, v in werte['sy_top5']]
     return werte
 
 
@@ -9817,7 +9863,7 @@ def test_alle_detailseiten_vollstaendig(e2):
             page.goto(e2.url + '/uebersicht')
             gut = probe.detailseiten_vollstaendig(page, huellen)
             # W13 E6: acht Detailseiten in Bereich 7 kommen dazu (37 + 8).
-            assert len(gut) == 45, f'{len(gut)} statt 45 Detailseiten'
+            assert len(gut) == 41, f'{len(gut)} statt 41 Detailseiten'  # W14 E13 (Seitenbestand)
             assert all(b['ok'] for b in gut.values()), {
                 k: {f: b.get(f) for f in ('grund', 'anzahl_soll', 'anzahl_ist', 'kopf_soll', 'kopf_ist')}
                 for k, b in gut.items() if not b['ok']}
@@ -11251,3 +11297,396 @@ def test_e11c_meldungen_woerter_ohne_ueberdeckung(e2):
                 eintrag.locator('summary').click()
     maengel = list(dict.fromkeys(maengel))
     assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel)
+
+
+# ---------------------------------------------------------------------------
+# W14 E13 (letzte Runde nach der Abnahme). Vorher-Stand der entfallenen Seiten: E13_VORHER.
+E13_VORHER = '9460478951'
+E13_WEG = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
+E13_TITEL = {'w_tab': 'Wartende Tickets', 'hg_tab': 'Handgriffe', 'wv_tab': 'Wiedervorlagen',
+             'hz_prot': 'Halte-Protokolle'}
+
+
+def _e13_inhalt(html):
+    """Was eine Detailseite zeigt, ohne Navigation, Seitentitel, Bedienung und Uhrzeit-Zeilen."""
+    dom = _dom(html)
+    for weg in dom.select('.dk-navigation, .detail-kopf h1, .ph h2, .dk-stand, .kopfstand, .ks-alter, '
+                          '.dl-bedienung, script, style'):
+        weg.decompose()
+    texte = {' '.join(t.split()) for t in dom.stripped_strings}
+    ziele = {a['href'] for a in dom.select('a[href]')}
+    titel = {' '.join(n['title'].split()) for n in dom.select('[title]')}
+    zahlen = [_glatt(k) for k in dom.select('.dk-kennzahl')]
+    return _glatt(dom), texte, ziele, titel, zahlen
+
+
+def _e13_nur_alt(alt, neu):
+    text, texte, ziele, titel, zahlen = alt
+    ganz, _, neue_ziele, neue_titel, neue_zahlen = neu
+    assert len(texte) > 20, f'Testaufbau: Vorher-Seite fast leer {sorted(texte)}'
+    return ([f'Text {t!r}' for t in sorted(texte) if t not in ganz]
+            + [f'Link {z}' for z in sorted(ziele - neue_ziele)]
+            + [f'Tooltip {t!r}' for t in sorted(titel - neue_titel)]
+            + [f'Kennzahl {k!r}' for k in zahlen if k not in neue_zahlen])
+
+
+def _e13_interne_ziele(dom):
+    """Seitenkennung je Link innerhalb des Cockpits (Anker, Dateien und fremde Adressen zählen nicht)."""
+    return {a['href'].split('#')[0].split('?')[0].strip('/') for a in dom.select('a[href^="/"]')
+            if not a['href'].startswith(('//', '/assets/'))}
+
+
+def test_e13_je_seitenpaar_eine_seite(e2, tmp_path):
+    """Beispiel 16 (E13 Punkt 1): „dann sieht sie aus wie am 2026-12-20“; je Seitenpaar eine Seite, nichts geht verloren.
+
+    Nächster: test_alle_detailseiten_vollstaendig (Zahlen je vorhandener Seite); nur neu: eine entfallene Seite lebt
+    weiter, ein Link zeigt ins Leere, ein Titel bleibt alt oder ein Inhalt der entfallenen Seite verschwindet.
+    Grenze: Fixture-Daten; ob der Wert beim richtigen Wort steht, prüfen die Seiten-Tests.
+    """
+    slugs = _alle_slugs()
+    assert not {f'{a}-detail' for a in E13_WEG} & set(slugs), 'entfallene Seiten stehen noch in der Konfiguration'
+    assert len(slugs) == 41, f'{len(slugs)} statt 41 Detailseiten'
+    alle_seiten = {p.get('slug') for p in bestand.config_lesen()['pages']} | {'', 'uebersicht', 'mein-dashboard'}
+    maengel = []
+    for alt_id in E13_WEG:
+        try:
+            bestand.http(f'{e2.url}/api/pages/{alt_id}-detail/content/')
+            maengel.append(f'{alt_id}-detail: alte Adresse liefert noch eine Seite')
+        except urllib.error.HTTPError as fehler:
+            assert fehler.code == 404, f'{alt_id}-detail: HTTP {fehler.code}'
+
+    alt = tmp_path / 'alt-vorlage'
+    shutil.copytree(ECHTE_VORLAGE, alt)
+    for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
+        inhalt = subprocess.run(['git', 'show', f'{E13_VORHER}:tools/cockpit/{pfad}'], cwd=bestand.ROOT,
+            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL, **verborgen_kwargs()).stdout
+        (alt / pfad).write_bytes(inhalt)
+    with _e4_daten(e2) as e4_stand, _e5_daten(e2) as e5_stand, _vorlage(alt), \
+            bestand.glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
+        for p in (e2.ziel / 'assets/daten').glob('*.json'):
+            shutil.copyfile(p, alt_ziel / 'assets/daten' / p.name)
+
+        # Links: Startseite, „Mein Dashboard“ und jede Detailseite.
+        seiten = {s: _e4_dom(e2, s) for s in ('uebersicht', 'mein-dashboard', *slugs)}
+        for slug, dom in seiten.items():
+            tot = _e13_interne_ziele(dom) - alle_seiten
+            if tot:
+                maengel.append(f'{slug}: Links auf fehlende Seiten {sorted(tot)}')
+
+        # Kacheln: die vier Kennzahlen bleiben, führen auf die bleibende Seite, Kachel-Titel unverändert.
+        start_alt = _dom(bestand.warte_auf(lambda: bestand.http(alt_url + '/api/pages/uebersicht/content/'),
+                                           'E13: Vorher-Startseite fehlt'))
+        for slug in ('uebersicht', 'mein-dashboard'):
+            for weg, bleibt in E13_WEG.items():
+                kachel = seiten[slug].select_one(f'#p-{weg}')
+                if kachel is None:
+                    maengel.append(f'{slug}: Kachel {weg} fehlt')
+                    continue
+                ziele = {z for z in _e13_interne_ziele(kachel) if z.endswith('-detail')}
+                if ziele != {f'{bleibt}-detail'}:
+                    maengel.append(f'{slug}/{weg}: Kachel führt auf {sorted(ziele)} statt {bleibt}-detail')
+                for teil in (weg, bleibt):
+                    ist, soll = (_glatt(d.select_one(f'#p-{teil} h2')) for d in (seiten[slug], start_alt))
+                    if ist != soll:
+                        maengel.append(f'{slug}/{teil}: Kachel-Titel {ist!r} statt {soll!r}')
+
+        # Titel in Kopf, Nachbarseiten und Menü.
+        for slug in slugs:
+            dom = seiten[slug]
+            for bleibt, titel in E13_TITEL.items():
+                ziel = f'/{bleibt}-detail'
+                menue = [_glatt(a) for a in dom.select(f'details.alle-seiten a[href="{ziel}"]')]
+                if menue != [titel]:
+                    maengel.append(f'{slug}: Menü nennt {bleibt} {menue} statt {titel!r}')
+                nachbar = [_glatt(a) for a in dom.select(f'nav.dk-nachbarn a[href="{ziel}"]')]
+                if any(n != titel for n in nachbar):
+                    maengel.append(f'{slug}: Nachbarseite {bleibt} heißt {nachbar} statt {titel!r}')
+                if slug == f'{bleibt}-detail':
+                    kopf = [_glatt(n) for n in (*dom.select('.detail-kopf h1'), dom.select_one(f'#p-{bleibt} .ph h2'))]
+                    if set(kopf) != {titel}:
+                        maengel.append(f'{slug}: Kopf heißt {kopf} statt {titel!r}')
+
+        # Inhalt: was auf der entfallenen oder der bleibenden Seite stand, steht auf der bleibenden.
+        for weg, bleibt in E13_WEG.items():
+            stand = e4_stand if weg in ('w_kpi', 'wv_kpi') else e5_stand
+            neu = _e13_inhalt(bestand.http(f'{e2.url}/api/pages/{bleibt}-detail/content/'))
+            for quelle in (weg, bleibt):
+                vorher = _e13_inhalt(bestand.warte_auf(_mit_stand(alt_url, f'{quelle}-detail', stand),
+                                                       f'E13: Vorher-Seite {quelle} zeigt die Daten nicht'))
+                maengel += [f'{bleibt}-detail verliert von {quelle}: {m}' for m in _e13_nur_alt(vorher, neu)[:6]]
+    assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel[:60])
+
+
+E13_MARKEN = {'wartet-auf-hans': 'wartet auf Dich', 'laeuft': 'läuft', 'halte-offen': 'Halt offen',
+              'geparkt': 'geparkt', 'idee': 'Idee', 'notwendigkeit:muss': 'Notwendigkeit: muss',
+              'grund:sperre': 'Halt: Sperre', 'sondermarke': 'sondermarke'}
+
+
+@contextmanager
+def _e13_daten(e2, seiten, **quellen):
+    """Ersetzt Quellen im vorhandenen E2-Glance, wartet je genannter Seite auf den Stand und stellt zurück."""
+    original = {}
+    erzeugt = bestand.datetime.now(bestand.timezone.utc).isoformat()
+    try:
+        for quelle, felder in quellen.items():
+            pfad = e2.ziel / f'assets/daten/{quelle}.json'
+            original[pfad] = pfad.read_bytes()
+            huelle = json.loads(original[pfad])
+            huelle['daten'].update(felder)
+            huelle.update(erzeugt_um=erzeugt, zustand='ok', fehler=None)
+            bestand.ce.schema_pruefen(quelle, huelle['daten'])
+            bestand.ce.json_schreiben(pfad, huelle)
+        for slug in seiten:
+            bestand.warte_auf(_mit_stand(e2.url, slug, erzeugt), f'E13: {slug} zeigt die Fixture-Daten nicht')
+        yield
+    finally:
+        for pfad, inhalt in original.items():
+            pfad.write_bytes(inhalt)
+
+
+def _e13_sichtbar(dom, seite):
+    """Texte der Seite ohne versteckte Such- und Filterwerte."""
+    panel = _dom(str(_e10_panel(dom, seite)))
+    for weg in panel.select('[hidden], .dl-bedienung, script, style'):
+        weg.decompose()
+    return {' '.join(t.split()) for t in panel.stripped_strings}
+
+
+def _e13_marken(e2, maengel):
+    zeilen = [{'nr': 8800 + i, 'titel': f'Vorgang {i}', 'marken': [roh], 'zuletzt_aktiv': '2026-12-20T10:00:00+00:00',
+               'url': _e6_url(8800 + i), 'text': 'Beschreibung', 'kommentare': [], 'kurz_text': None,
+               'kurz_aktuell': None} for i, roh in enumerate(E13_MARKEN)]
+    daten = {'offen': len(zeilen), 'wartend': 1, 'laeuft': 1, 'geparkt': 1, 'zuletzt': zeilen,
+             'marken_zaehlung': dict.fromkeys(E13_MARKEN, 1)}
+    with _e13_daten(e2, ('ti_zuletzt-detail', 'ti_marken-detail'), tickets=daten), _browser() as page:
+        wie_dort = {z['data-schluessel']: _glatt(z.select_one('.zb-wort'))
+                    for z in _e4_dom(e2, 'ti_marken-detail').select('#p-ti_marken .zb-zeile')}
+        assert wie_dort == E13_MARKEN, f'Testaufbau: Wörter auf ti_marken-detail {wie_dort}'
+        dom = _e4_dom(e2, 'ti_zuletzt-detail')
+        for i, (roh, wort) in enumerate(E13_MARKEN.items()):
+            marken = [m for e in dom.select('#p-ti_zuletzt .dl-eintrag')
+                      if _glatt(e.select_one('summary .dl-ticket')) == f'#{8800 + i}'
+                      for m in e.select('summary .dl-wortmarke')]
+            ist = [_glatt(m) for m in marken]
+            if ist != [wort]:
+                maengel.append(f'ti_zuletzt: Marke {roh} steht als {ist} statt {wort!r}')
+            elif wort != roh and not (marken[0].get('title') == f'Original: {roh}'
+                                      or marken[0].select_one(f'[title="Original: {roh}"]')):
+                maengel.append(f'ti_zuletzt: Marke {roh} ohne Original im Tooltip')
+        for roh, wort in E13_MARKEN.items():  # die Marken-Balken der Kopfkarten derselben Seite
+            balken = dom.select_one(f'.detail-kopf .dk-halt[data-marke="{roh}"]')
+            if balken is None or _glatt(balken.select_one('span')) != wort or balken.get('title') != f'Original: {roh}':
+                maengel.append(f'ti_zuletzt: Marken-Balken {roh} zeigt {balken and _glatt(balken)!r} statt {wort!r}')
+        page.goto(f'{e2.url}/ti_zuletzt-detail')
+        page.wait_for_selector('#p-ti_zuletzt .dl-filter option:nth-child(2)', state='attached')
+        wahl = {o[0]: (o[1], o[2]) for o in page.eval_on_selector_all(
+            '#p-ti_zuletzt .dl-filter option', 'os => os.map(o => [o.value, o.textContent.trim(), o.title])')}
+        nummern = """() => [...document.querySelectorAll('#p-ti_zuletzt .dl-eintrag')].filter(e =>
+            e.checkVisibility()).map(e => e.querySelector('summary .dl-ticket').textContent.trim())"""
+        for i, (roh, wort) in enumerate(E13_MARKEN.items()):
+            text, titel = wahl.get(roh, ('fehlt', ''))
+            if text != wort:
+                maengel.append(f'ti_zuletzt: Auswahl „Marke“ zeigt {roh} als {text!r} statt {wort!r}')
+            if wort != roh and roh not in titel:
+                maengel.append(f'ti_zuletzt: Auswahl „Marke“ {roh} ohne Original im Tooltip ({titel!r})')
+            soll = [f'#{8800 + i}']
+            page.select_option('#p-ti_zuletzt .dl-filter', value=roh)
+            if page.evaluate(nummern) != soll:
+                maengel.append(f'ti_zuletzt: Filter {roh} zeigt {page.evaluate(nummern)} statt {soll}')
+            page.select_option('#p-ti_zuletzt .dl-filter', value='')
+            for suche in {wort, roh}:
+                page.fill('#p-ti_zuletzt input[type=search]', suche)
+                if page.evaluate(nummern) != soll:
+                    maengel.append(f'ti_zuletzt: Suche {suche!r} zeigt {page.evaluate(nummern)} statt {soll}')
+            page.fill('#p-ti_zuletzt input[type=search]', '')
+
+
+def _e13_marken_getrennt(e2, maengel):
+    """W14 E13 Runde 2 d: je Marke ein eigenes Element, mindestens 4px Abstand oder Umbruch, bei 1600 und 400px."""
+    marken = ['wartet-auf-hans', 'halte-offen', 'laeuft', 'notwendigkeit:muss', 'dringlichkeit:d1', 'sondermarke']
+    zeile = {'nr': 8899, 'titel': 'Viele Marken', 'marken': marken, 'zuletzt_aktiv': '2026-12-20T10:00:00+00:00',
+             'url': _e6_url(8899), 'text': 'Beschreibung', 'kommentare': [], 'kurz_text': None, 'kurz_aktuell': None}
+    daten = {'offen': 1, 'wartend': 1, 'laeuft': 1, 'geparkt': 0, 'zuletzt': [zeile],
+             'marken_zaehlung': dict.fromkeys(marken, 1)}
+    with _e13_daten(e2, ('ti_zuletzt-detail',), tickets=daten):
+        for breite in (1600, 400):
+            with _browser(viewport={'width': breite, 'height': 900}) as page:
+                page.goto(f'{e2.url}/ti_zuletzt-detail')
+                page.wait_for_selector('#p-ti_zuletzt summary .dl-marken')
+                kaesten = page.evaluate("""marken => marken.map(m => {
+                    const e = document.querySelector(`#p-ti_zuletzt summary .dl-marken [title="Original: ${m}"]`);
+                    if (!e) return null;
+                    const r = e.getBoundingClientRect();
+                    return [r.left, r.top, r.right, r.bottom, e.querySelectorAll('[title]').length
+                        && [...e.querySelectorAll('[title]')].some(k => k.title !== e.title)];
+                })""", marken)
+                fehlt = [m for m, k in zip(marken, kaesten, strict=True) if k is None or k[2] <= k[0] or k[4]]
+                if fehlt:
+                    maengel.append(f'ti_zuletzt {breite}px: ohne eigenes Element mit Original: {fehlt}')
+                    continue
+                for i, (a, ka) in enumerate(zip(marken, kaesten, strict=True)):
+                    for b, kb in zip(marken[i + 1:], kaesten[i + 1:], strict=True):
+                        waagerecht = max(kb[0] - ka[2], ka[0] - kb[2])
+                        senkrecht = max(kb[1] - ka[3], ka[1] - kb[3])
+                        if waagerecht < 4 and senkrecht < -.5:
+                            maengel.append(f'ti_zuletzt {breite}px: {a} und {b} nur {waagerecht:.1f}px auseinander')
+
+
+def _e13_graph(e2, maengel):
+    roh, wort = 'ohne_ende_ungeprueft', 'ohne Ende, ungeprüft'
+    laeufe = [{'welle': f'welle-{i}', 'quittungen': 1, 'juengster_start': '2026-12-01T10:00:00+00:00', 'stand': s,
+               'text': 'Lauf', 'ticket': None} for i, s in enumerate((roh, 'beendet', 'wartet_am_halt', roh))]
+    with _e13_daten(e2, ('gl_tab-detail',), graph={'laeufe': laeufe, 'quittungen': 4}), _browser() as page:
+        dom = _e4_dom(e2, 'gl_tab-detail')
+        sichtbar = _e13_sichtbar(dom, 'gl_tab')
+        if roh in sichtbar:
+            maengel.append(f'gl_tab: {roh} steht roh auf der Seite')
+        zellen = [e for e in dom.select('#p-gl_tab .dl-eintrag summary .dl-status') if _glatt(e).endswith(wort)]
+        if len(zellen) != 2 or not all(z.select_one(f'[title="Original: {roh}"]') or
+                                       z.get('title') == f'Original: {roh}' for z in zellen):
+            maengel.append(f'gl_tab: {len(zellen)} von 2 Läufen zeigen {wort!r} mit Original im Tooltip')
+        page.goto(f'{e2.url}/gl_tab-detail')
+        page.wait_for_selector('#p-gl_tab select[data-auswahl], #p-gl_tab .dl-bedienung select >> nth=1',
+                               state='attached')
+        auswahl = page.locator('#p-gl_tab .dl-bedienung select:has(option[value="beendet"])')
+        texte = dict(auswahl.evaluate('s => [...s.options].map(o => [o.value, o.textContent.trim()])'))
+        if texte.get(roh) != wort or texte.get('beendet') != 'beendet':
+            maengel.append(f'gl_tab: Auswahlfeld zeigt {texte}')
+        auswahl.select_option(value=roh)
+        offen = page.locator('#p-gl_tab .dl-eintrag:visible').count()
+        if offen != 2:
+            maengel.append(f'gl_tab: Filter {roh} zeigt {offen} statt 2 Läufe')
+
+
+def _e13_ereignis(e2, maengel):
+    pfad = e2.ziel / 'assets/daten/hooks_skripte.json'
+    vorbild = json.loads(pfad.read_text(encoding='utf-8'))['daten']['hooks'][0]
+    hooks = [dict(vorbild, ereignis=name, huelle=f'python scripts/hooks/e13_{i}.py') for i, name in
+             enumerate(('SubagentStart', 'SubagentStart', 'PreToolUse', 'SonderEreignis'))]
+    with _e13_daten(e2, ('ho_ev-detail',), hooks_skripte={'hooks': hooks, 'hook_eintraege': 4}):
+        dom = _e4_dom(e2, 'ho_ev-detail')
+        for roh, wort in (('SubagentStart', 'Helfer-Start'), ('SonderEreignis', 'SonderEreignis')):
+            zeile = dom.select_one(f'#p-ho_ev .zb-zeile[data-schluessel="{roh}"] .zb-wort')
+            if zeile is None or _glatt(zeile) != wort:
+                maengel.append(f'ho_ev: {roh} steht als {zeile and _glatt(zeile)!r} statt {wort!r}')
+            elif wort != roh and not zeile.select_one(f'[title="Original: {roh}"]'):
+                maengel.append(f'ho_ev: {roh} ohne Original im Tooltip')
+
+
+def _e13_gruppen(e2, maengel):
+    def gruppen(n, wert):
+        return [{'gruppe': f'gruppe-{i}', wert: float(20 - i)} for i in range(n)]
+
+    def anzahl(n):
+        return '1 Gruppe' if n == 1 else f'alle {n} Gruppen'
+
+    for cpu, ram in ((1, 11), (5, 1), (11, 5)):
+        with _e13_daten(e2, ('sy_top5-detail',), system={'top_cpu': gruppen(cpu, 'kerne'),
+                                                         'top_ram': gruppen(ram, 'gb')}):
+            dom = _e4_dom(e2, 'sy_top5-detail')
+            titel = _glatt(_e10_panel(dom, 'sy_top5').select_one('.ph h2'))
+            menue = [_glatt(a) for a in dom.select('details.alle-seiten a[href="/sy_top5-detail"]')]
+            if titel != 'CPU- und RAM-Gruppen' or menue != ['CPU- und RAM-Gruppen']:
+                maengel.append(f'sy_top5: Seitentitel {titel!r}, Menü {menue}')
+            sichtbar = _e13_sichtbar(dom, 'sy_top5')
+            for soll in (f'CPU in Kernen ({anzahl(cpu)})', f'RAM in GB ({anzahl(ram)})'):
+                if soll not in sichtbar:
+                    maengel.append(f'sy_top5 {cpu}/{ram}: Blocktitel {soll!r} fehlt '
+                                   f'({sorted(t for t in sichtbar if t.startswith(("CPU in", "RAM in")))})')
+    kachel = _glatt(e2.dom('uebersicht').select_one('#p-sy_top5 h2'))
+    if kachel != 'Top-5 CPU- und RAM-Gruppen':
+        maengel.append(f'sy_top5: Kachel der Startseite heißt {kachel!r}')
+
+
+def test_e13_marken_und_ueberschriften_in_worten(e2):
+    """Beispiel 13 (E13 Punkte 2, 3, 5): „Kürzel wie `h4` stehen als Wort, das Original im Tooltip“.
+
+    Nächster: test_e10_wort_balken_zahl_je_seite und test_e6_marken_verteilung_vollstaendig_und_geordnet; nur neu:
+    rohe Marke in der Ticket-Liste, ihrer Auswahl oder Suche, „Top 5“ trotz aller Gruppen, rohes
+    ohne_ende_ungeprueft oder SubagentStart. Grenze: Fixture-Daten.
+    """
+    maengel = []
+    _e13_marken(e2, maengel)
+    _e13_marken_getrennt(e2, maengel)
+    _e13_gruppen(e2, maengel)
+    _e13_graph(e2, maengel)
+    _e13_ereignis(e2, maengel)
+    assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel[:60])
+
+
+E13_PROTOKOLL = 'KS-PRUEFUNG plan bestanden\n\nPrüfer **eins** ohne Einwand, Prüfer zwei mit Hinweis.'
+E13_MITTEN = 'Hinweis: KS-PRUEFUNG lief gestern durch'
+E13_AEHNLICH = 'KS-PRUEFUNGEN folgen morgen'
+E13_UNLESBAR = '2026-99-99T99:99:99+01:00'
+
+
+def _e13_fenstertext(page, e11, ident):
+    """Fenster öffnen: sichtbarer Text und {Tooltip: Text}."""
+    _e11_seite(page, e11)
+    _e11_auf(page, ident, taste=False)
+    fenster = page.locator(f'#{ident}')
+    titel = dict(fenster.evaluate("f => [...f.querySelectorAll('[title]')].map(n => [n.title, n.textContent.trim()])"))
+    return fenster.inner_text(), titel
+
+
+def test_e13_fenster_protokoll_und_ortszeit(e11, tmp_path):
+    """Beispiel 14 (E13 Punkte 4, 6): „die Zeit lesbar“; ein Prüf-Protokoll zeigt zugeklappt nur seinen Namen.
+
+    Nächster: test_e11_ticket_fenster_gegliedert_und_zeit (Ticket-Fenster ohne Protokoll, keine Kosten-Fenster);
+    nur neu: Protokoll-Rohtext in der Vorschau, verkürzter Volltext, ein normaler Kommentar falsch benannt, rohe
+    ISO-Zeit in den Fenstern lf0, lf1, lf3. Grenze: Fixture-Daten, Ortszeit dieses Rechners.
+    """
+    maengel = []
+    texte = {'P-protokoll': E13_PROTOKOLL, 'P-mitten': E13_MITTEN, 'P-aehnlich': E13_AEHNLICH}
+    tickets = _e11_sammeln([dict(nr=8601, titel='Protokoll', zeit='2026-12-24T23:07:09Z', marken=[], body='Kurz',
+        kommentare=[_e11_kommentar(k, f'2026-12-2{i}T08:00:00Z', t) for i, (k, t) in enumerate(texte.items())])],
+        tmp_path)
+    with e11.mit({'tickets': tickets}), _browser() as page:
+        _e11_seite(page, e11)
+        _e11_auf(page, 'm-t8601', taste=False)
+        for kid, roh in texte.items():
+            kommentar = page.locator(f'#m-t8601 li[data-kid="{kid}"] > details')
+            vorschau = kommentar.locator('.mdl-vorschau').inner_text().strip()
+            soll = 'Prüf-Protokoll' if kid == 'P-protokoll' else roh
+            if vorschau != soll:
+                maengel.append(f'{kid}: Vorschau {vorschau!r} statt {soll!r}')
+            kommentar.locator(':scope > summary').click()
+            offen = ' '.join(kommentar.inner_text().split())
+            gliederung = roh.split('\n')[-1].replace('**', '')
+            if gliederung not in offen:
+                maengel.append(f'{kid}: aufgeklappt fehlt {gliederung!r}')
+            original = kommentar.locator('p.txt').all_text_contents()
+            if roh not in original:
+                maengel.append(f'{kid}: Original nicht unverändert {original}')
+
+    orca, verbrauch = '2026-12-26T06:33:12+00:00', '2026-12-25T23:07:09.500Z'
+    kacheln = copy.deepcopy(e11.basis['realkosten'])
+    for ident, k in kacheln['kacheln'].items():
+        if ident == 'lf0':
+            k['datenalter'] = (f'Datenstand: Orca-Scan {orca} · übrige Anbieter: Langfuse-Token (UTC), '
+                               f'Verbrauchsstand {verbrauch} · Listenpreis unbekannt')
+    with e11.mit({'realkosten': kacheln}), _browser() as page:
+        for ident in ('m-lf0', 'm-lf1', 'm-lf3'):
+            sicht, titel = _e13_fenstertext(page, e11, ident)
+            roh = re.findall(r'\d{4}-\d\d-\d\dT\d\d:\d\d[^ ·]*', sicht)
+            if roh:
+                maengel.append(f'{ident}: rohe Zeit {roh}')
+            if ident == 'm-lf0':
+                for iso in (orca, verbrauch):
+                    ort = _e11_zeit(iso)
+                    if ort not in sicht or titel.get(f'Original: {iso}') != ort:
+                        maengel.append(f'{ident}: {iso} nicht als {ort!r} mit Original im Tooltip')
+                if 'Listenpreis unbekannt' not in sicht:
+                    maengel.append(f'{ident}: Rest der Datenstand-Zeile verloren')
+    kacheln['kacheln']['lf0']['datenalter'] = f'Datenstand: Orca-Scan {E13_UNLESBAR} · Verbrauchsstand unbekannt'
+    with e11.mit({'realkosten': kacheln}), _browser() as page:
+        sicht, _ = _e13_fenstertext(page, e11, 'm-lf0')
+        if E13_UNLESBAR not in sicht:
+            maengel.append(f'm-lf0: unlesbare Zeit steht nicht im Original: {sicht!r}')
+    # Ausfall der Quelle: auch „Stand …“ im Fenster ist eine Zeit.
+    with e11.mit({'realkosten': e11.basis['realkosten']}, zustand='ausgefallen'), _browser() as page:
+        stand = json.loads((e11.ziel / 'assets/daten/realkosten.json').read_text(encoding='utf-8'))['erzeugt_um']
+        sicht, titel = _e13_fenstertext(page, e11, 'm-lf0')
+        if stand in sicht or titel.get(f'Original: {stand}') != _e11_zeit(stand):
+            maengel.append(f'm-lf0 bei Ausfall: Stand {stand} nicht als {_e11_zeit(stand)!r}')
+    assert not maengel, f'{len(maengel)} Mängel:\n' + '\n'.join(maengel[:60])

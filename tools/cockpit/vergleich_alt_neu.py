@@ -36,7 +36,9 @@ BUDGET_S = 120
 VIEWPORT = {'width': 1600, 'height': 1000}
 SPEICHER = 'ks_w1_r5b_auswahl_v1'  # cockpit.js:18,505-512, Plan E7.
 ARTEN = {'rohwert', 'spalte', 'spaltenfolge', 'kopfzahl', 'reihe',
-         'zahlformat', 'doppelpunkt', 'tooltip_praefix', 'stand', 'pille', 'E4-Zusatz'}
+         'zahlformat', 'doppelpunkt', 'tooltip_praefix', 'stand', 'pille', 'E4-Zusatz', 'E13-Link'}
+# Hans' E13-Vertrag: ausschließlich diese vier Ersetzungen, keine neuen Links.
+E13_LINKS = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
 
 
 def text(wert):
@@ -71,7 +73,13 @@ def ausnahmen_pruefen(regeln):
             # Lauf23(a): only exact, sourced additions; no wildcard/pattern
             # approval. Existing E2/E3 pattern semantics remain unchanged.
             raise ValueError('E4-Zusatz braucht Kachel, Bereich, Commit, Plan und exakten Zusatztext')
-        if r['bereich'] != '*' and (type(r['bereich']) is not int or not 2 <= r['bereich'] <= 12):
+        e13 = r.get('art') == 'E13-Link'
+        if e13 and (type(r['bereich']) is not int or r['bereich'] != 1
+                    or r['kachel'] not in E13_LINKS
+                    or r['alt'] != '/' + r['kachel'] + '-detail'
+                    or r['neu'] != '/' + E13_LINKS[r['kachel']] + '-detail'):
+            raise ValueError('E13-Link erlaubt nur die vier abgenommenen Ziel-Ersetzungen in Bereich 1')
+        if not e13 and r['bereich'] != '*' and (type(r['bereich']) is not int or not 2 <= r['bereich'] <= 12):
             raise ValueError('Bereich 1 hat keine Ausnahme; Bereich muss 2..12 oder * sein')
         if r['art'] not in ARTEN or not all(isinstance(r[k], str) for k in ('kachel', 'alt', 'neu')):
             raise ValueError(f'Ungültige Ausnahme: {r}')
@@ -725,6 +733,15 @@ def vergleichen(alt, neu, regeln, tiefenlinks=()):
             if a['bereich'] != b['bereich']:
                 melden('bereich', a['bereich'], b['bereich'])
             sa, sb = BeautifulSoup(a['html'], 'html.parser'), BeautifulSoup(b['html'], 'html.parser')
+            # E13: nur href am alten DOM umsetzen. Anzahl, Text-Ziel-Zuordnung,
+            # Attribute und alle übrigen Vergleiche bleiben danach unverändert streng.
+            for regel in regeln:
+                if (regel['art'] == 'E13-Link' and a['bereich'] == regel['bereich']
+                        and ident == regel['kachel']):
+                    for link in sa.select('a[href]'):
+                        if link['href'] == regel['alt']:
+                            link['href'] = regel['neu']
+                            melden('E13-Link', regel['alt'], regel['neu'], True)
             links_a = Counter(n['href'] for n in sa.select('a[href]'))
             links_b = Counter(n['href'] for n in sb.select('a[href]'))
             if links_a - links_b:

@@ -68,18 +68,28 @@ DETAIL_HTML_GOLDEN = {
     # E5 Audit: Gruppenkopf zählt Protokolle; Ticket im Fuß genau einmal als Link.
     # Nur diese beiden Detail-Goldwerte; S9 prüft alle Quellfelder plus Kurztext/Marke.
     'hp_kpi': 'c79ec4ebb69a2191d19d214c2d073e370a3a542599b980d33077c040b7871bfa',
-    'hz_prot': '39f8fa792726c8613dd728f298c033c43ad8fa73731e7b8d321eb1a343c674de',
+    # E13: nur Paneltitel „Halte-Protokolle“; voller Quellvergleich unten und E13-Vorhervergleich bleiben.
+    'hz_prot': '5efad9c156a7414594accc7d5a32510289e9e6ac7412d3bae7207e8fab0fad0b',
     'hg_tab': '5497038a3ca740990f4938f6617ec8803958ef5f88324139746241c0d3f5aefe',
     # W14 E10: nur die drei Zähl-Detailpanels nach unabhängigem Quellmultimengen-
     # und Vorher/Nachher-Vertragstest neu; sämtliche Startseiten-Goldwerte bleiben gleich.
     'hz_halt': '878e9c5728111f0de0fdc9767e4304138d77b0e52cc6ea79947faf564b45c8f6',
     'hz_alter': '90c18f7d95022cad398ba5055b40dd557edd90a1f3d54f53276cd5f4390f963c',
     # W14 E9: wie w_kpi nur der beauftragte Kurzfassungs-Umbau; Volltext und neue Kurzzeile separat geprüft.
-    'w_tab': '99edf19dc61f96f78264ddeb759eed1d1543858bd47c90002fe77471adf05fdf',
+    # E13: nur Paneltitel „Wartende Tickets“; Inhalt weiterhin vollständig geprüft.
+    'w_tab': '4f0002b6615b5eaa6288bc0cf5b1ec469601890b539e52a093087e6a0e35d953',
     # W15 Runde 5 q: wv_tab nur acht data-kurz-Attribute entfernt; DOM sonst gleich (tests_e4_e5.md).
-    'wv_tab': '652c3f8e2fa258375482c53da6019d625e894749e95ab75b08095b8aa02efc5d',
+    # E13: nur Paneltitel „Wiedervorlagen“; keine Zeile oder Feldprüfung entfällt.
+    'wv_tab': 'f3c758a8f208b57f3eb3414967371d98c9e2e9a3f31b149281bb662a736629e8',
     'wv_art': 'a4398629790bbfe4973f4d9a94eef28eadfb384b62676ff8c16d8ec8e788d7d9',
 }
+# W14 E13: nur die vier entfallenen Detailseiten aus den Goldens entfernen;
+# sämtliche sieben bleibenden Seiten behalten ihre vollständigen Goldwerte.
+E13_ZIELE = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
+for _kennung in E13_ZIELE:
+    DETAIL_GOLDEN.pop(_kennung)
+    DETAIL_HTML_GOLDEN.pop(_kennung)
+
 BALKEN_GOLDEN = '''.verteilung{display:flex;flex-direction:column;gap:8px;min-width:0}
 .balken{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) minmax(30px,auto);align-items:center;gap:10px;font-size:11.5px}
 .balken-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
@@ -464,7 +474,8 @@ def test_T_LB_S1(b1):
         assert text(n.select_one('.kpi-quelle')) == 'Quelle: ' + quelle
         assert not n.select('.mini-balken,.donut')
         if ident in ('h_kpi', 'hp_kpi'):
-            assert n.select_one('.b1-sub a')['href'] == '/' + ident + '-detail'
+            # E13: Kachel bleibt, nur das Ziel wird zusammengeführt.
+            assert n.select_one('.b1-sub a')['href'] == '/' + E13_ZIELE[ident] + '-detail'
     _kpi_bindungen()
 
 
@@ -687,8 +698,9 @@ def test_e5_kurzfelder_nicht_als_rohfeld(b1):
     mit echten Kurzwerten (#5201: w_kpi Runde 4 m, hp_kpi W14 E5, vg_ideen W14 E6).
     """
     d = b1_daten()
-    faelle = [('w_kpi', 'wartende', 'eintraege'),
-              ('hp_kpi', 'halte', 'protokolle'),
+    # E13: dieselben vollständigen Kurzfeld-Prüfungen an den bleibenden Seiten.
+    faelle = [('w_tab', 'wartende', 'eintraege'),
+              ('hz_prot', 'halte', 'protokolle'),
               ('vg_ideen', 'vergessen', 'ideen')]
     for _, quelle, liste in faelle:
         for row in d[quelle][liste]:
@@ -701,7 +713,8 @@ def test_e5_kurzfelder_nicht_als_rohfeld(b1):
         assert dom is not None, ident
         assert 'kurz_text' not in text(dom) and 'kurz_aktuell' not in text(dom), ident
         erwartet = d[quelle][liste]
-        if ident == 'w_kpi':
+        if ident == 'w_tab':
+            # E13: bisherige w_kpi-Prüfung unverändert auf w_tab.
             # Runde 4 m/V7: keine KV-Paare mehr; dieselben vollstaendigen
             # Datensaetze in den nativen Feldern pruefen, nicht die Auswahl kuerzen.
             rows = dom.select('.dl-eintrag')
@@ -1038,16 +1051,17 @@ def test_T_LB_S18(b1):
     # Alle übrigen geerbten Optionen bleiben gegen die feste Basis geprüft.
     assert ist == DETAIL_GOLDEN
     p = b1()
-    for ident, wort in [('h_kpi', 'Handgriffe'), ('hp_kpi', 'Offene Protokolle')]:
+    # E13: Kopfzahlen und vollständige Listen weiter an den bleibenden Seiten prüfen.
+    for ident, wort in [('hg_tab', 'Handgriffe'), ('hz_prot', 'Offene Protokolle')]:
         dom = BeautifulSoup(seite.http(p.url + '/api/pages/' + ident + '-detail/content/'), 'html.parser')
         # W14 E2/E5: dieselbe Zahl und vollständige Liste, jetzt jeweils im Kopf.
-        if ident == 'h_kpi':
+        if ident == 'hg_tab':
             fact = dom.select_one('.detail-kopf .dk-kennzahl')
             assert fact and text(fact.select_one('span')) == 'Handgriffe, die nur Du machen kannst'
             assert text(fact.select_one('b')) == '6'
-            assert len(dom.select('#p-h_kpi .dl-eintrag')) == 6
+            assert len(dom.select('#p-hg_tab .dl-eintrag')) == 6
         else:
             fact = dom.select_one('.detail-kopf [data-feld="daten.protokolle.#"]')
             assert text(fact.select_one('span')) == wort
             assert text(fact.select_one('b')) == '6'
-            assert len(dom.select('#p-hp_kpi .dl-eintrag')) == 6
+            assert len(dom.select('#p-hz_prot .dl-eintrag')) == 6
