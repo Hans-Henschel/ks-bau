@@ -1421,6 +1421,11 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
     if not isinstance(findings, list) or not findings:
         return None
 
+    def ohne_file_links(text):
+        return re.sub(r"\[([^\]]*)\]\(file:/+([^)]*)\)",
+                      lambda m: "%s (`%s`)" % (m.group(1), m.group(2)),
+                      text, flags=re.IGNORECASE)
+
     teile = []
     for f in findings:
         if not isinstance(f, dict):
@@ -1461,11 +1466,11 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
             stueck += ["  - %s" % e for e in einwaende]
         if roh:
             # Der Rohtext ist die massgebliche Quelle (s. Modul-Kommentar oben).
-            # Uebernommen wird er unveraendert — einzige Ausnahme ist Whitespace
-            # am Rand (`.strip()`); nichts wird gekuerzt oder umgeformt.
+            # Nur Rand-Whitespace und lokale Markdown-file:-Links werden
+            # umgeformt; Pfad und Zeile bleiben lesbar, nichts wird gekuerzt.
             stueck.append("Befund im Wortlaut:")
             stueck.append(roh)
-        teile.append("\n".join(stueck))
+        teile.append(ohne_file_links("\n".join(stueck)))
 
     if not teile:
         return None
@@ -3460,6 +3465,38 @@ def commit_node(state: GraphState) -> dict:
     nr, nr_grund = ticket_nr_aus_ordner(wurzel)
     if nr is None:
         return block(nr_grund)
+
+    def datei_fehler(inhalt, pfad):
+        if Path(pfad).suffix.lower() == ".py":
+            import warnings
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    compile(inhalt, pfad, "exec", dont_inherit=True)
+            except (SyntaxError, ValueError) as exc:
+                return str(exc)
+        elif bytes([0]) in inhalt:
+            return "Null-Byte im Dateiinhalt"
+        return None
+
+    def pruefe_datei(pfad):
+        datei = Path(wurzel) / pfad
+        if (datei.suffix.lower() not in {
+                ".py", ".json", ".md", ".yml", ".yaml", ".toml",
+                ".js", ".css", ".html", ".sh"} or not datei.is_file()):
+            return None
+        fehler = datei_fehler(datei.read_bytes(), pfad)
+        if fehler is None:
+            return None
+        basis = state.get("bau_start_head") or "HEAD"
+        alt = subprocess.run(["git", "show", "%s:%s" % (basis, pfad)],
+                             cwd=wurzel, capture_output=True)
+        if alt.returncode == 0 and datei_fehler(alt.stdout, pfad) is not None:
+            sys.stderr.write("[COMMIT] Hinweis: %s schon vor Bau-Start "
+                             "beschaedigt: %s\n" % (_pfad_anzeige(pfad), fehler))
+            return None
+        return "%s: %s" % (_pfad_anzeige(pfad), fehler)
+
     # Dieselben Ausnahmen in `status` und `add`: Eine Sitzung, die nur ihre
     # Uebergabe geschrieben hat, hat nichts gebaut.
     pfade = ["--", ".", ":(exclude)%s" % ticket_sitzung.UEBERGABE,
@@ -3538,6 +3575,10 @@ def commit_node(state: GraphState) -> dict:
                 else:
                     vorab = state.get("bau_start_stand")
                     for p in (diff.stdout or "").split(chr(0)):
+                        if p:
+                            fehler = pruefe_datei(p)
+                            if fehler is not None:
+                                return block(fehler)
                         if p and _E2_RUNDEN_BRIEF.search(
                                 p.replace(chr(92), "/").rsplit("/", 1)[-1]):
                             sys.stderr.write("[COMMIT] ⚠ Runden-Brief %s im "
@@ -3552,6 +3593,11 @@ def commit_node(state: GraphState) -> dict:
             if runde == 1 and state.get("build_returncode") == 0:
                 return block("Bau hat nichts geändert")
             return {}
+        # Vor jedem Index-Schreiben nur die Bau-Kandidaten pruefen.
+        for p in kandidaten:
+            fehler = pruefe_datei(p)
+            if fehler is not None:
+                return block(fehler)
         # Kein :(exclude) beim add: Git lehnt es fuer eine per info/exclude
         # ignorierte Datei mit Exit 1 ab (Befund 58-t992). Das reset haelt beide
         # Papiere auch dann draussen, wenn sie schon vorgemerkt sind (add -f).
@@ -5289,8 +5335,9 @@ def _hinweis_kommentar_schreiben(state):
     windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw).
     Eine vom Server abgewiesene Ueberlaenge wird nie still gekuerzt.
     """
-    if (state.get("pruefen_verdict") != "GO"
-            or state.get("pruefen_returncode") != 0
+    if (not ((state.get("pruefen_verdict") == "GO"
+              and state.get("pruefen_returncode") == 0)
+             or _router_urteil_bindet_nicht(state))
             or not _hinweise_ungesichtet(state)):
         return "nicht_noetig", None
     welle = state["welle_id"]
@@ -7152,6 +7199,19 @@ def _treue_luecken_zeilen(treue_report) -> list:
             if kopf:
                 in_liste = True
                 rest = kopf.group(1).strip()
+                leer_kopf = re.match(r"^(?:keine(?: lücken)?|entfällt)[.;]\s*(.*)$", rest)
+                if leer_kopf:
+                    folge = leer_kopf.group(1)
+                    signal = re.search(
+                        r"\b(?:aber|jedoch|allerdings|außer|ausgenommen|bis auf|"
+                        r"fehl\w*|ungedeckt|offen|[a-z]+\d+[a-z]*)\b|"
+                        r"\bnicht\s+(?:abgedeckt|gedeckt|enthalten|geliefert|"
+                        r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b", folge)
+                    luecken_satz = any(
+                        re.search(r"\blücke\b", s) and not re.search(r"\b(?:kein\w*|nicht)\b", s)
+                        for s in re.split(r"[.;!?]", folge))
+                    if not signal and not luecken_satz:
+                        continue
                 if rest and rest not in ("keine", "keine lücken", "entfällt", "—", "-"):
                     listen.append((normalisiert(rest), line.strip()))
                 continue
@@ -9657,8 +9717,9 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                        teil_faden["ende_vor"]))
             elif (not _naechste and not final_state.get("abbruch_grund")
                     and not final_state.get("abschluss_ergebnis")
-                    and final_state.get("pruefen_verdict") == "GO"
-                    and final_state.get("pruefen_returncode") == 0
+                    and ((final_state.get("pruefen_verdict") == "GO"
+                          and final_state.get("pruefen_returncode") == 0)
+                         or _router_urteil_bindet_nicht(final_state))
                     and _teile.station_lief(final_state.get("teil"), "pruefung")
                     and _abschluss_bereit(final_state)
                     and (_hinweise_unlesbar(final_state)
