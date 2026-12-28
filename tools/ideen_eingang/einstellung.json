@@ -1,0 +1,13 @@
+{
+  "rechner": "Hans02",
+  "drive": "G:/Google Drive",
+  "lokal": "%LOCALAPPDATA%/ideen-eingang",
+  "modell": "large-v3-turbo",
+  "ffmpeg_ordner": "",
+  "takt_minuten": 15,
+  "link_datei_max_bytes": 4096,
+  "pause_sekunden": 60,
+  "versuch_pausen_stunden": [0, 1, 24],
+  "bremse_sperrzeit_stunden": 6,
+  "einzelbilder": 10
+}
