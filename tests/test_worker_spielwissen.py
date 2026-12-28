@@ -103,10 +103,11 @@ def test_b4_alt_wird_gemeldet_aktuell_bleibt_still(welt, monkeypatch, capsys):
         assert argv[0] == sys.executable and zeitgrenze is None
         assert env["GCM_INTERACTIVE"] == "never" and env["GIT_CONFIG_VALUE_0"] == ""
         assert "GIT_ASKPASS" not in env and "SSH_ASKPASS" not in env
-        assert "sort_version_keys" in argv[2] and "create_subprocess_shell" in argv[2]
-        assert "netrc.netrc=lambda" in argv[2]  # No implicit ~/.netrc credential read.
-        compile(argv[2], "nvchecker-bootstrap", "exec")
-        root = Path(argv[4]).parent
+        bootstrap = Path(argv[1]).read_text(encoding='utf-8')
+        assert "sort_version_keys" in bootstrap and "create_subprocess_shell" in bootstrap
+        assert "netrc.netrc=lambda" in bootstrap  # No implicit ~/.netrc credential read.
+        compile(bootstrap, "nvchecker-bootstrap", "exec")
+        root = Path(argv[3]).parent
         config = tomllib.loads((root / "nv.toml").read_text(encoding="utf-8"))
         configs.append(root)
         assert config["__config__"]["max_concurrency"] == w.PARALLEL
@@ -263,7 +264,8 @@ def test_tag_vorabruf_ausfaelle(welt, monkeypatch):
 
 @pytest.mark.schwer(warum_nicht_leichter="Echter Prozessbaum mit gehaltenem Kindgriff, eingespeiste 0.05 s Grenze",
                     zustaendig="Ticket #5820 W8-E1")
-def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path):
+@pytest.mark.parametrize('waise', [False, True])
+def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path, waise):
     env = w.git_umgebung({"GIT_ASKPASS": "secret", "SSH_ASKPASS": "secret"})
     expected = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": "2",
                     "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
@@ -274,7 +276,8 @@ def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path):
     pidfile = tmp_path / "pid"
     parent_code = ("import subprocess,sys,time; from pathlib import Path; "
                    "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],stdin=subprocess.DEVNULL); "
-                   f"Path({str(pidfile)!r}).write_text(str(p.pid)); time.sleep(120)")
+                   f"Path({str(pidfile)!r}).write_text(str(p.pid)); "
+                   + ('sys.exit(0)' if waise else 'time.sleep(120)'))
     original = subprocess.Popen
     griffe, prozesse = [], []
 
@@ -283,19 +286,35 @@ def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path):
         if args[0][0] != sys.executable:
             return proc  # Real taskkill from the shared tree-kill helper.
         prozesse.append(proc)
-        # 10 s: test handshake bound, not product wait; actual timeout is .05 s.
-        warte_bis(pidfile.exists, deckel_s=10, meldung="Kind gestartet")
-        griffe.append(halte(int(pidfile.read_text())))
-        assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
         return proc
 
+    def warten(proc, *, timeout):
+        # Handshake after the production job assignment/resume, not Popen:
+        # the suspended child deliberately cannot run before containment.
+        if not griffe:
+            warte_bis(pidfile.exists, deckel_s=10, meldung='Kind gestartet')
+            griffe.append(halte(int(pidfile.read_text())))
+            assert griffe[-1].zustand() == LEBT, griffe[-1].meldung()
+            if waise:
+                original_wait(proc, timeout=10)
+                # Force the exact race: TimeoutExpired delivered after the
+                # direct parent exited; orphan is still held by our test grip.
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+        return original_wait(proc, timeout=timeout)
+
+    original_wait = subprocess.Popen.wait
+
     with griffe_bis_testende():
+        monkeypatch.setattr(original, 'wait', warten)
         monkeypatch.setattr(w.subprocess, "Popen", starten)
         try:
-            with pytest.raises(w.AbrufFehler, match="Zeitgrenze"):
+            ohne_baumbeleg = waise and w.os.name != 'nt'
+            fehler = w.Abbruch if ohne_baumbeleg else w.AbrufFehler
+            with pytest.raises(fehler, match="Zeitgrenze"):
                 w.prozess_ausgabe([sys.executable, "-c", parent_code], w.git_umgebung(), zeitgrenze=.05)
-            warte_bis(lambda: griffe[0].zustand() == TOT, deckel_s=10, meldung="Kind beendet")
-            assert griffe[0].zustand() == TOT, griffe[0].meldung()
+            if not ohne_baumbeleg:
+                warte_bis(lambda: griffe[0].zustand() == TOT, deckel_s=10, meldung="Kind beendet")
+                assert griffe[0].zustand() == TOT, griffe[0].meldung()
         finally:
             for griff in griffe:
                 if griff.zustand() == LEBT:
@@ -393,8 +412,10 @@ mainmod.main=retrieve
 sys.modules['nvchecker.__main__']=mainmod
 '''
         supplied = {str(i): neu for i, (_, neu, _) in enumerate(paare)}
-        return echt([argv[0], '-c', prefix + 'supplied=' + repr(supplied) + '\n' + argv[2], *argv[3:]],
-                    env, zeitgrenze=10)
+        bootstrap = Path(argv[1])
+        shim = bootstrap.with_name('offline.py')
+        shim.write_text(prefix + 'supplied=' + repr(supplied) + '\n' + bootstrap.read_text(encoding='utf-8'), encoding='utf-8')
+        return echt([argv[0], str(shim), *argv[2:]], env, zeitgrenze=10)
 
     monkeypatch.setattr(w, "nvchecker_aufrufen", ECHTES_NV)
     monkeypatch.setattr(w, "prozess_ausgabe", kind)
@@ -494,12 +515,17 @@ def test_zeitgrenze_kind_schon_weg_und_nicht_beendbar(monkeypatch):
             raise subprocess.TimeoutExpired("git", timeout)
 
     monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **kw: Kind())
-    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, False, "war_schon_weg", "bereits beendet"))
+    # Stronger tree contract: a dead direct child ALONE no longer proves
+    # orphan termination. Confirmed whole-tree end remains a source failure.
+    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, True, "taskkill_rc_job_leer", "Job leer"))
     with pytest.raises(w.AbrufFehler, match="Zeitgrenze"):
-        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01)
+        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01, plattform='posix')
+    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, False, "war_schon_weg", "bereits beendet"))
+    with pytest.raises(w.Abbruch, match='nicht bestaetigt'):
+        w.prozess_ausgabe(['git'], {}, zeitgrenze=.01, plattform='posix')
     monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(False, False, "taskkill_rc", "lebt weiter"))
     with pytest.raises(w.Abbruch, match="nicht bestaetigt"):
-        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01)
+        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01, plattform='posix')
 
 
 def test_kaputter_block_faellt_auf(welt, capsys):
@@ -561,8 +587,15 @@ sys.modules['nvchecker.__main__']=mainmod
 '''
 
     def kind(argv, env, *, zeitgrenze):
-        return echt([argv[0], '-c', prefix + 'supplied=' + repr(treffer) + '\n' + argv[2], *argv[3:]],
-                    env, zeitgrenze=10)  # H6 transport bound, as existing bootstrap test.
+        # Support the old transport too so Verify RED still tests its real
+        # overlong Windows command, rather than failing on test setup.
+        if argv[1] == '-c':
+            return echt([argv[0], '-c', prefix + 'supplied=' + repr(treffer) + '\n' + argv[2], *argv[3:]],
+                        env, zeitgrenze=10)
+        bootstrap = Path(argv[1])
+        shim = bootstrap.with_name('offline.py')
+        shim.write_text(prefix + 'supplied=' + repr(treffer) + '\n' + bootstrap.read_text(encoding='utf-8'), encoding='utf-8')
+        return echt([argv[0], str(shim), *argv[2:]], env, zeitgrenze=10)  # H6 transport bound.
 
     with monkeypatch.context() as mp:
         mp.setattr(w, 'prozess_ausgabe', kind)
@@ -635,6 +668,65 @@ def test_hinweis_hinter_der_version_stoert_nicht(welt):
         assert d['melden'][0]['neu'] == neu
         assert 'alt' in gesehen and 'dev' not in gesehen and 'pre' not in gesehen
         assert {e['kennung'] for e in d['nicht_pruefbar']} == {'dev', 'pre'}
+
+
+def test_grosser_bestand_startet_unter_windows(monkeypatch):
+    # V1: genuine bootstrap child is the Windows command-line regression target;
+    # retrieval alone is replaced by the shared offline boundary.
+    config, old, treffer = {}, {}, {}
+    form = w.tag_form(eintrag(), '1.0', ['v1.0'])
+    for i in range(400):
+        k = str(i)
+        config[k] = {'source': 'git', 'git': 'https://github.com/a/b', **form}
+        old[k], treffer[k] = '1.0', ['v1.0', 'v1.1']
+    values, errors, comparisons = auswahl_im_bootstrap(monkeypatch, config, old, treffer)
+    assert values == dict.fromkeys(config, '1.1')
+    assert not errors and comparisons == dict.fromkeys(config, 1)
+
+
+def test_form_passt_immer_zum_eigenen_tag(monkeypatch):
+    cases = [('3.0', ['python3-v3.0', 'python3-v3.1'], 'python3-v3.0', '3.1'),
+             ('1.0.0', ['r1', 'v1.0.0', 'v1.1.0'], 'v1.0.0', '1.1.0'),
+             ('1.0.post1', ['v1.0', 'v1.0.post1', 'v1.0.post2'], 'v1.0.post1', '1.0.post2'),
+             ('4.0', ['v4'], None, None),
+             ('4.0', ['v4.0.0', 'release-4.0', 'release-4.1'], 'release-4.0', '4.1')]
+    for n, tags, own, newest in cases:
+        form = w.tag_form(eintrag(version=n), n, tags)
+        if own is None:
+            assert form is None
+            continue
+        assert form is not None
+        assert re.fullmatch(form['include_regex'], own)
+        extracted = re.sub(form['from_pattern'], form['to_pattern'], own)
+        assert Version(extracted) == Version(n)
+        values, errors, comparisons = auswahl_im_bootstrap(
+            monkeypatch, {'x': {'source': 'git', 'git': 'https://github.com/a/b', **form}},
+            {'x': n}, {'x': tags})
+        assert values == {'x': newest} and not errors and comparisons == {'x': 1}
+
+
+def test_build_zusatz_ist_fertige_fassung(welt, monkeypatch):
+    lauf, v, *_ = welt
+    v['alt'] = '1.0.1+spec-1.1.0'
+    d = lauf([eintrag(version='1.0.0', quelle='https://crates.io/api/v1/crates/demo')])
+    assert d['melden'][0]['neu'] == '1.0.1'
+    assert not d['nicht_pruefbar']
+    values, errors, comparisons = auswahl_im_bootstrap(
+        monkeypatch, {'x': {'source': 'cratesio', 'cratesio': 'demo'}},
+        {'x': '1.0.0'}, {'x': ['1.0.1+spec-1.1.0']})
+    assert values == {'x': '1.0.1+spec-1.1.0'}
+    assert not errors and comparisons == {'x': 1}
+
+
+def test_offener_block_vor_fremdem_codeblock(welt, capsys):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag()])
+    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    text = p.read_text(encoding='utf-8').replace('version: 1.0\n', '').removesuffix('```')
+    p.write_text(text + '\n```yaml\nversion: 3.9\n```\n', encoding='utf-8')
+    assert w.main(['--json']) == 1
+    err = capsys.readouterr().err
+    assert p.name in err and 'alt' in err
 
 
 def test_zwei_laeufe_kennung(welt):

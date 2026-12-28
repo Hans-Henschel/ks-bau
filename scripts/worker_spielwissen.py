@@ -13,12 +13,20 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from urllib.parse import unquote
 
-from adapter_puls import kill_baum, prozessgruppe_kwargs
+from adapter_puls import (
+    KILL_NACHPRUEF_S,
+    KILL_NACHPRUEF_TAKT_S,
+    kill_baum,
+    prozessgruppe_kwargs,
+)
+from job_objekt import CREATE_SUSPENDED, Job
 from start_hilfe import verborgen_kwargs
 from worker_tafel import werkstatt_wurzel
 
@@ -55,26 +63,51 @@ def git_umgebung(basis=None):
     return env
 
 
-def prozess_ausgabe(argv, env, *, zeitgrenze):
+def prozess_ausgabe(argv, env, *, zeitgrenze, plattform=None):
     """Eigene Prozessgruppe; beim Timeout gemeinsamer Baum-Kill aus dem Bestand.
 
     Keine Gesamt-Stoppuhr fuer nvchecker (zeitgrenze=None); seine Abrufe tragen
     die 60-s-Grenze. Temp-Dateien statt PIPE verhindern blockierende Enkel-Pipes.
     """
+    plattform = os.name if plattform is None else plattform  # Test seam, like kill_baum.
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with ExitStack() as ressourcen, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             flags = prozessgruppe_kwargs()
             gruppenflags = flags.pop("creationflags", 0)
+            job = None
+            if plattform == 'nt' and zeitgrenze is not None:
+                job = Job()
+                ressourcen.callback(job.schliessen)
+                gruppenflags |= CREATE_SUSPENDED
             # Deliberately NOT a Popen context: __exit__ waits without a limit,
             # including after a failed kill. kill_baum owns bounded confirmation.
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     env=env, **flags, **verborgen_kwargs(gruppenflags))
+            if job is not None:
+                import psutil
+                try:
+                    job.zuweisen(proc.pid)
+                    psutil.Process(proc.pid).resume()
+                except (OSError, psutil.Error) as exc:
+                    proc.kill()
+                    raise Abbruch('Prozessbaum-Schutz konnte nicht starten: ' + str(exc)) from exc
             try:
                 proc.wait(timeout=zeitgrenze)
             except subprocess.TimeoutExpired as exc:
+                if job is not None:
+                    # Job termination reaches orphans too, without reusing a PID.
+                    # Confirmation bound/tick: shared adapter kill contract.
+                    try:
+                        job.beenden()
+                        bis = time.monotonic() + KILL_NACHPRUEF_S
+                        while job.pids() or proc.poll() is None:
+                            if time.monotonic() >= bis:
+                                raise Abbruch('Prozessbaum nach Zeitgrenze nicht bestaetigt: Job nicht leer') from exc
+                            time.sleep(KILL_NACHPRUEF_TAKT_S)
+                    except OSError as fehler:
+                        raise Abbruch('Prozessbaum nach Zeitgrenze nicht bestaetigt: ' + str(fehler)) from fehler
+                    raise AbrufFehler(f'Zeitgrenze {zeitgrenze} s: Prozessbaum beendet, Job leer') from exc
                 ende = kill_baum(proc)
-                if ende.weg == "war_schon_weg" and ende.bestaetigt:
-                    raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Kind bereits beendet") from exc
                 if not ende.baum or not ende.bestaetigt:
                     raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt: " + str(ende)) from exc
                 raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Prozessbaum beendet") from exc
@@ -102,6 +135,7 @@ def nummer(wert):
     if eingebettet:
         t = eingebettet[1]
     t = t.split()[0].removeprefix("v").rstrip(";,.")
+    t = re.sub(r"\+[0-9A-Za-z.-]+$", "", t)
     t = re.sub(r"-stable$", "", t)
     return t if not PRE.search(t) and re.fullmatch(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", t) else None
 
@@ -113,6 +147,7 @@ def versions_schluessel(wert, parse_version):
     final-letter suffix as PEP-440 local metadata, with a separate numeric part.
     Dependency injection permits the same adapter contract with packaging in CI.
     """
+    wert = re.sub(r'\+[0-9A-Za-z.-]+$', '', wert)
     if PRE.search(wert):
         return (0, parse_version("0"))  # Every prerelease ranks below every final.
     m = re.search(r"\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?", wert)
@@ -142,6 +177,9 @@ def sammlung_lesen(root):
             kennungen = re.findall(r"^kennung:\s*(.+)$", text, re.MULTILINE)
             raise Abbruch(f"Sammlung {pfad.name}: ungeschlossener spielwissen-Block; Kennungen {', '.join(kennungen)}")
         for block in bloecke:
+            if re.search(r'^```', block, re.MULTILINE):
+                kennung = re.search(r'^kennung:\s*(.+)$', block, re.MULTILINE)
+                raise Abbruch(f'Sammlung {pfad.name}, Kennung {kennung[1] if kennung else "noch unbekannt"}: weiterer Codezaun im spielwissen-Block')
             e = {}
             for zeile in block.splitlines():
                 k, trenn, v = zeile.partition(":")
@@ -234,13 +272,17 @@ def tag_form(e, n, tags):
     # end-zero-normalized tokens, never turn a version letter into fixed framing.
     pattern = re.compile(r"(?<![\d.])\d+(?:\.\d+)*(?:\.post\d+|[a-z]\d*)?(?![\w.])")
     kandidaten = {}
+    mehrteilig = '.' in n.split('.post', 1)[0]
     for t in tags:
         if PRE.search(t):
             continue
-        for m in pattern.finditer(t):
-            if re.sub(r"(?:\.0)+$", "", m[0]) == re.sub(r"(?:\.0)+$", "", n):
-                kandidaten[t] = m
-                break
+        treffer = [m for m in pattern.finditer(t)
+                   if (not mehrteilig or '.' in m[0].split('.post', 1)[0])
+                   and re.sub(r'(?:\.0)+$', '', m[0]) == re.sub(r'(?:\.0)+$', '', n)]
+        if treffer:
+            kandidaten[t] = min(treffer, key=lambda m: (m[0] != n, -m[0].count('.')))
+    if any(m[0] == n for m in kandidaten.values()):
+        kandidaten = {t: m for t, m in kandidaten.items() if m[0] == n}
     links = [unquote(t) for t in re.findall(r"/releases/tag/([^\s|?#]+)", e["quelle"])]
     passend = [t for t in links if t in kandidaten]
     if passend:
@@ -252,10 +294,16 @@ def tag_form(e, n, tags):
     m = kandidaten[pick]
     pre, suf = re.escape(pick[:m.start()]), re.escape(pick[m.end():])
     # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
-    body = r"\d+(?:\.\d+)+" if "." in n else r"\d+(?:\.\d+)*"
-    body += r"(?:[a-z]\d*)?"
-    return {"include_regex": "(?!.*(?i:" + PRE.pattern + "))" + pre + body + suf,
+    body = r"\d+(?:\.\d+)+" if mehrteilig else r"\d+(?:\.\d+)*"
+    body += r"(?:\.post\d+|[a-z]\d*)?"
+    form = {"include_regex": "(?!.*(?i:" + PRE.pattern + "))" + pre + body + suf,
             "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
+    if not re.fullmatch(form['include_regex'], pick):
+        return None
+    eigene_nummer = re.sub(form['from_pattern'], form['to_pattern'], pick)
+    if re.sub(r'(?:\.0)+$', '', eigene_nummer) != re.sub(r'(?:\.0)+$', '', n):
+        return None
+    return form
 
 
 def nvchecker_aufrufen(config, old, env):
@@ -296,7 +344,10 @@ def nvchecker_aufrufen(config, old, env):
         bootstrap += "PRE=re.compile(" + repr(PRE.pattern) + ",re.IGNORECASE)\n"
         bootstrap += inspect.getsource(versions_schluessel) + "\n" + inspect.getsource(eintrag_schluessel) + "\n"
         bootstrap += "parser=sort_version_keys['parse_version']\n"
-        bootstrap += "config=" + repr(config) + "\n"
+        (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+        bootstrap += "import json\nfrom pathlib import Path\n"
+        bootstrap += "root=Path(__file__).parent\n"
+        bootstrap += "config=json.loads((root/'config.json').read_text(encoding='utf-8'))\n"
         bootstrap += ("for k,c in config.items():\n"
                       " sort_version_keys['spielwissen:'+k]=lambda v,c=c: eintrag_schluessel(v,c,parser)\n")
         bootstrap += "from nvchecker.__main__ import main; main()\n"
@@ -318,8 +369,9 @@ def nvchecker_aufrufen(config, old, env):
                       "  comparisons[k]=(b>a)-(b<a)\n"
                       " except (TypeError,ValueError): comparisons[k]=None\n"
                       "(root/'comparisons.json').write_text(json.dumps(comparisons),encoding='utf-8')\n")
+        (root / 'bootstrap.py').write_text(bootstrap, encoding='utf-8')
         try:
-            rc, log, err = prozess_ausgabe([sys.executable, "-c", bootstrap, "-c", str(root / "nv.toml"),
+            rc, log, err = prozess_ausgabe([sys.executable, str(root / 'bootstrap.py'), "-c", str(root / "nv.toml"),
                                            "--logger", "json"], env, zeitgrenze=None)
         except AbrufFehler as exc:
             raise Abbruch("nvchecker konnte nicht starten: " + str(exc)) from exc
