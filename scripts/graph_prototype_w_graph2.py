@@ -1422,8 +1422,10 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
         return None
 
     def ohne_file_links(text):
-        return re.sub(r"\[([^\]]*)\]\(file:/+([^)]*)\)",
-                      lambda m: "%s (`%s`)" % (m.group(1), m.group(2)),
+        return re.sub(r"\[([^\]]*)\]\(file:(?://)?(/[^)]*)\)",
+                      lambda m: "%s (`%s`)" % (
+                          m.group(1), re.sub(r"^/(?=[a-z]:/)", "", m.group(2),
+                                             flags=re.IGNORECASE)),
                       text, flags=re.IGNORECASE)
 
     teile = []
@@ -7219,7 +7221,8 @@ def _treue_luecken_zeilen(treue_report) -> list:
                     folge = leer_kopf.group(1)
                     signal = re.search(
                         r"\b(?:aber|jedoch|allerdings|außer|ausgenommen|bis auf|"
-                        r"fehl\w*|ungedeckt|offen|offene|offenen|[a-z]+\d+[a-z]*)\b|"
+                        r"fehl\w*|ungedeckt|[a-z]+\d+[a-z]*)\b|"
+                        r"\boffen(?:e|en)?\b(?!\s+lücken?\b)|"
                         r"\bnicht\s+(?:abgedeckt|gedeckt|enthalten|geliefert|"
                         r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b",
                         folge, re.IGNORECASE)
