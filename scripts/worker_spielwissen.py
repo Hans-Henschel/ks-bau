@@ -606,7 +606,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         elif cmp < 0:
             nicht(e, "Quelle kleiner als Sammlung", raw)
         elif cmp > 0:
-            melden.append({"kennung": "{}: {} → {}".format(k, e["version"], neu),
+            melden.append({"kennung": f"{k}: {old[k]} → {neu}",
                            "eintrag": k, "alt": e["version"], "neu": neu, "quelle": e["quelle"],
                            "abruf": e["abruf"], "lauf_abruf": heute.isoformat()})
     ueber = [e["kennung"] for e in es if (heute - date.fromisoformat(e["geprueft"])).days > FRIST_TAGE]
@@ -622,7 +622,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
     zeilen = ["Spielwissen · Abruf " + heute.isoformat(), "Neuere Versionen:"]
     for m in melden:
         zeilen.append("{} | Quelle {} | abruf {} | Lauf-Abruf {}".format(
-            m["kennung"], m["quelle"], m["abruf"], m["lauf_abruf"]))
+            m["kennung"] + " | Sammlung " + m["alt"], m["quelle"], m["abruf"], m["lauf_abruf"]))
     zeilen.append("nicht prüfbar:")
     zeilen.extend("{}: {}{}{}".format(f["kennung"], f["grund"],
                   " | Sammlung " + f["alt"] if "alt" in f else "",
