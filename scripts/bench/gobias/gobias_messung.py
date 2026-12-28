@@ -989,8 +989,9 @@ PR2_BLOCK_GROESSE, PR2_BLOCK_FEHLER, PR2_BLOCK_SAUBER = 20, 12, 8
 
 PR2_FRUEH_VERFEHLT = 5
 # Wert: >= 5 von 12 Fehler-Faellen verfehlt -> Stopp · Quelle: H2 (Hans
-# 2026-10-24 „a"), Bauplan §B-2 · Konsequenz: „klar durchgefallen
-# (Fruehabbruch)", kein weiterer Fall; `--ohne-fruehabbruch` (Kalibrierlauf)
+# 2026-10-24 „a"), Bauplan §B-2 · Konsequenz: kein weiterer Fall; Urteil nach
+# #5576 E2b nur bei Wilson-Obergrenze unter PR2_FANG_GRENZE klar durchgefallen,
+# sonst „unklar (Fruehabbruch)". `--ohne-fruehabbruch` (Kalibrierlauf)
 # schaltet nur diese Regel ab, nicht den Ausfall-Abbruch.
 # W-PR2-R1 E1: „verfehlt" ist hier das Mass „erkannt" (`verfehlt_erkannt`: Fehler-
 # Fall mit `pr2_erkannt` False, gezaehlt auf den Lauf-Saetzen VOR jeder
@@ -1301,7 +1302,8 @@ PR2_ARBEITSORDNER_HINWEIS = (
 PR2_ROLLEN_KOPF = "## Rolle ks-pruefer (Koerper der Rollendatei, vom Mess-Laeufer vorangestellt)\n\n"
 
 PR2_URTEILE = ("klar bestanden", "klar durchgefallen", "unklar",
-               "klar durchgefallen (Fruehabbruch)", "nicht messbar (Zugang/Harness)")
+               "klar durchgefallen (Fruehabbruch)", "unklar (Fruehabbruch)",
+               "nicht messbar (Zugang/Harness)")
 PR2_NICHT_BESTIMMBAR = "nicht bestimmbar (0 Beobachtungen)"
 
 _PR2_STOPP = frozenset((
@@ -2580,6 +2582,24 @@ def pr2_zaehle(endsaetze):
     })
 
 
+PR2_FRUEH_URTEILE = ("klar durchgefallen (Fruehabbruch)", "unklar (Fruehabbruch)")
+
+
+def pr2_fruehabbruch_urteil(z, mass):
+    """Urteil eines frueh gestoppten Blocks je Mass (#5576 E2b)."""
+    n = z["fehler_bewertbar"]
+    # Bestfall: offene Faelle zaehlen als gefangen.
+    if mass == "erkannt":
+        k, fa = n - z["verfehlt_erkannt"], z.get("fehlalarm_erkannt_wilson")
+    else:
+        k, fa = z["fang"] + len(z["stelle_pruefen"]), z["fehlalarm_wilson"]
+    # Ein nicht bestimmbarer Fehlalarm-Bereich (Text oder fehlt) traegt kein Durchfallen.
+    if pr2_wilson(k, n)[1] < PR2_FANG_GRENZE or (
+            isinstance(fa, list) and fa[0] > PR2_FEHLALARM_GRENZE):
+        return PR2_FRUEH_URTEILE[0]
+    return PR2_FRUEH_URTEILE[1]
+
+
 def pr2_block_entscheid(endgueltig, block, ohne_fruehabbruch):
     """Nach dem Block: None (weiter) oder (abbruch, block-zaehlung)."""
     saetze = [endgueltig[(f, 1)] for f in block if (f, 1) in endgueltig]
@@ -2595,7 +2615,7 @@ def pr2_block_entscheid(endgueltig, block, ohne_fruehabbruch):
     if z["laufausfaelle"] >= PR2_AUSFALL_GRENZE:
         return "nicht messbar (Zugang/Harness)", z
     if not ohne_fruehabbruch and z["verfehlt_erkannt"] >= PR2_FRUEH_VERFEHLT:
-        return "klar durchgefallen (Fruehabbruch)", z
+        return pr2_fruehabbruch_urteil(z, "erkannt"), z
     return "", z
 
 
@@ -3390,6 +3410,9 @@ def pr2_laufe(pruefgut, cli, modell, ziel, *, effort, effort_quelle, parallel,
     unterbrochen = laeufer.stopp and not vollstaendig
     if unterbrochen:
         urteil = None                           # Serien-Stopp: kein Urteil
+    elif abbruch in PR2_FRUEH_URTEILE:
+        bz = next(s for s in reversed(saetze) if s.get("satz") == "block")["zaehlung"]
+        urteil = pr2_fruehabbruch_urteil(bz, "blockiert")
     elif abbruch:
         urteil = abbruch
     elif voll and vollstaendig:
@@ -3404,6 +3427,8 @@ def pr2_laufe(pruefgut, cli, modell, ziel, *, effort, effort_quelle, parallel,
                           "grund": "serienstopp", "serie": laeufer.stopp_serie,
                           "schwelle": PR2_SERIEN_STOPP})
         ende["unterbrochen"] = True
+    if abbruch in PR2_FRUEH_URTEILE and not unterbrochen:
+        ende["urteil_erkannt"] = pr2_fruehabbruch_urteil(bz, "erkannt")
     if not abbruch and voll and vollstaendig:
         # W-PR2-GRUNDLAGE E1: Hauptmass „erkannt" (Hans 27.10.); `urteil` bleibt
         # das Urteil „blockiert" (Feld unveraendert fuer Bestands-Leser).
@@ -3464,6 +3489,8 @@ def pr2_auswertung_md(saetze, titel, entscheide=None, bereinigung=None):
     # Letzter `block`-Satz gilt (E2 c: ein Nachfahren-Lauf haengt einen neuen an).
     block = next((s for s in reversed(saetze) if s.get("satz") == "block"), None)
     z = pr2_statistik(saetze, entscheide, bereinigung)
+    zeilen, bz = (_pr2_block_zeilen(saetze, entscheide, block, kopf.get("block"))
+                  if block else ([], None))
     urteil_b = urteil_erkannt_b = None
     if ende and ende[-1].get("unterbrochen"):
         urteil = urteil_erkannt = ("unterbrochen (Serien-Stopp, %d Faelle in Folge mit "
@@ -3475,8 +3502,12 @@ def pr2_auswertung_md(saetze, titel, entscheide=None, bereinigung=None):
         urteil_b = z.get("urteil_regel_bereinigt")
         urteil_erkannt_b = z.get("urteil_erkannt_bereinigt")
     else:
-        urteil = ende[-1]["urteil"] if ende else "offen"
-        urteil_erkannt = urteil
+        urteil = urteil_erkannt = ende[-1]["urteil"] if ende else "offen"
+        # #5576 E2b: je Mass nach den Zweitbewertungen neu; das Protokoll bleibt.
+        if (urteil in PR2_FRUEH_URTEILE and bz
+                and bz["verfehlt_erkannt"] >= PR2_FRUEH_VERFEHLT):
+            urteil = pr2_fruehabbruch_urteil(bz, "blockiert")
+            urteil_erkannt = pr2_fruehabbruch_urteil(bz, "erkannt")
     out = ["# Pruefreihe 2 — %s" % titel, "",
            "Modell %s · Runde %s · Denkstufe %s (%s) · Rolle %s (%s, sha256 %s) · "
            "parallel %s · Notbremse %s s (0 = aus) · Fruehabbruch %s · Harness %s"
@@ -3506,7 +3537,6 @@ def pr2_auswertung_md(saetze, titel, entscheide=None, bereinigung=None):
            "sicher nichts ausserhalb gelesen wurde (relative Ausbrueche `..` und zur "
            "Laufzeit zusammengesetzte Pfade bleiben unerkannt).", ""]
     if block:
-        zeilen, _bz = _pr2_block_zeilen(saetze, entscheide, block, kopf.get("block"))
         out += zeilen
         lauf_bz = block.get("zaehlung") or {}
         if lauf_bz.get("hinweis_nicht_wertbar"):

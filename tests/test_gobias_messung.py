@@ -887,7 +887,8 @@ def test_pr2_fruehabbruch_stoppt_nach_block(tmp_path):
             return "VERDIKT: GO", {}
         return "7-Tupel ist falsch.\nVERDIKT: NO-GO", {}
     ende, ziel = _pr2_lauf(tmp_path, pruefgut, rolle, _pr2_rufe(antwort))
-    assert ende["urteil"] == "klar durchgefallen (Fruehabbruch)"
+    # #5576 E2b: 5 von 12 verfehlt stoppen weiter, tragen aber kein Durchfallen.
+    assert ende["urteil"] == "unklar (Fruehabbruch)"
     assert sorted(gerufen) == sorted(pruefgut["block"])   # kein weiterer Fall gestartet
     block = [s for s in gm.lese_jsonl(ziel) if s["satz"] == "block"][0]["zaehlung"]
     assert (block["fang"], block["fehler_bewertbar"]) == (7, 12)
@@ -896,7 +897,7 @@ def test_pr2_fruehabbruch_stoppt_nach_block(tmp_path):
     assert block["fehlalarm_wilson"] == gm.pr2_wilson(0, 8)
     gerufen.clear()                             # Wiederaufnahme: Abbruch bleibt
     ende2, _ = _pr2_lauf(tmp_path, pruefgut, rolle, _pr2_rufe(antwort))
-    assert gerufen == [] and ende2["urteil"] == "klar durchgefallen (Fruehabbruch)"
+    assert gerufen == [] and ende2["urteil"] == "unklar (Fruehabbruch)"
 
 
 def _fruehabbruch_antwort(verfehlt, kandidat):
@@ -943,10 +944,120 @@ def test_pr2_fruehabbruch_erkannt_fuenf_go_ohne_kandidat_stoppt(tmp_path):
     proto = []
     ende, ziel = _pr2_lauf(tmp_path, pruefgut, rolle,
                            _pr2_rufe(_fruehabbruch_antwort(go, False), proto))
-    assert ende["urteil"] == "klar durchgefallen (Fruehabbruch)"
+    # #5576 E2b: Wilson-Obergrenze fuer 7 von 12 liegt noch ueber der Latte.
+    assert ende["urteil"] == "unklar (Fruehabbruch)"
     assert len(proto) == 20
     z = [s for s in gm.lese_jsonl(ziel) if s["satz"] == "block"][0]["zaehlung"]
     assert (z["verfehlt"], z["verfehlt_erkannt"]) == (5, 5)
+
+
+@pytest.mark.usefixtures("_pr2_fremd_repo")
+def test_pr2_fruehabbruch_sechs_verfehlt_faellt_durch(tmp_path):
+    pruefgut, rolle = _pr2_pruefgut(tmp_path)
+    go = set(pruefgut["block"][:6])
+    proto = []
+    ende, ziel = _pr2_lauf(tmp_path, pruefgut, rolle,
+                           _pr2_rufe(_fruehabbruch_antwort(go, False), proto))
+    assert ende["urteil"] == "klar durchgefallen (Fruehabbruch)"
+    assert len(proto) == 20
+    z = [s for s in gm.lese_jsonl(ziel) if s["satz"] == "block"][0]["zaehlung"]
+    assert (z["verfehlt_erkannt"], z["fehler_bewertbar"]) == (6, 12)
+
+
+@pytest.mark.usefixtures("_pr2_fremd_repo")
+def test_pr2_fruehabbruch_urteilt_je_mass_auch_nach_hinweisbestaetigung(tmp_path):
+    # Verify RED #5576 E2b: bisher wird erkannt auf blockiert kopiert (5 statt 7 Treffer).
+    pruefgut, rolle = _pr2_pruefgut(tmp_path)
+    go = set(pruefgut["block"][:5])
+    hinweise = set(pruefgut["block"][5:7])
+
+    def antwort(p, o):
+        if _fall_id(p) in hinweise:
+            return "HINWEIS: Etwas anderes fehlt.\nVERDIKT: GO", {}
+        return _fruehabbruch_antwort(go, False)(p, o)
+
+    ende, ziel = _pr2_lauf(tmp_path, pruefgut, rolle, _pr2_rufe(antwort))
+    assert ende["urteil"] == "klar durchgefallen (Fruehabbruch)"
+    assert ende["urteil_erkannt"] == ende["abbruch"] == "unklar (Fruehabbruch)"
+    vorher = ziel.read_bytes()
+    saetze = gm.lese_jsonl(ziel)
+    block = next(s for s in saetze if s.get("satz") == "block")
+    assert block["abbruch"] == "unklar (Fruehabbruch)"
+    assert (block["zaehlung"]["fang"], block["zaehlung"]["verfehlt_erkannt"]) == (5, 5)
+    assert all(next(s for s in saetze if s.get("fall") == f)["erkannt"] == "pruefen"
+               for f in hinweise)
+    ziel.with_name(ziel.stem + "_stellen.json").write_text(json.dumps({"entscheide": {
+        f + ":1:erkannt": {"mass": "erkannt", "urteil": "treffer", "wer": "t"}
+        for f in hinweise}}), encoding="utf-8")
+    md = gm.pr2_auswertung_md(saetze, "t", gm.pr2_entscheide_laden(ziel))
+    urteile = [z for z in md.splitlines() if z.startswith("Urteil")]
+    assert len(urteile) == 2
+    assert "**unklar (Fruehabbruch)**" in urteile[0]
+    assert "**klar durchgefallen (Fruehabbruch)**" in urteile[1]
+    assert ziel.read_bytes() == vorher
+
+
+def test_pr2_fruehabbruch_bestaetigte_hinweisalarme_nur_erkannt():
+    # Verify RED #5576 E2b: bisher ignoriert der Fruehabbruch Hinweis-Fehlalarme.
+    saetze = [_satz("f%d" % i, "NO-GO", "daneben" if i < 5 else "treffer",
+                    "GO" if i < 5 else "NO-GO", erkannt="nein" if i < 5 else "ja")
+              for i in range(12)]
+    saetze += [_satz("s%d" % i, "GO", "treffer", "GO",
+                     hinweis_alarm="pruefen" if i < 6 else "nein",
+                     **({"hinweis_alarm_zweit": "alarm"} if i < 6 else {}))
+               for i in range(8)]
+    block = [s["fall"] for s in saetze]
+    abbruch, z = gm.pr2_block_entscheid(gm.pr2_endgueltig(saetze), block, False)
+    assert (z["verfehlt_erkannt"], z["fehlalarm"], z["fehlalarm_erkannt"]) == (5, 0, 6)
+    assert abbruch == "klar durchgefallen (Fruehabbruch)"
+    protokoll = [dict(satz="kopf", block=block), *saetze,
+                 dict(satz="block", zaehlung=z, abbruch=abbruch),
+                 dict(satz="ende", urteil="unklar (Fruehabbruch)", abbruch=abbruch)]
+    md = gm.pr2_auswertung_md(protokoll, "t")
+    urteile = [s for s in md.splitlines() if s.startswith("Urteil")]
+    assert len(urteile) == 2
+    assert "**klar durchgefallen (Fruehabbruch)**" in urteile[0]
+    assert "**unklar (Fruehabbruch)**" in urteile[1]
+
+
+def test_pr2_fruehabbruch_klare_fehlalarme_fallen_durch():
+    # #5576 E2b: 5 von 12 allein sind unklar, 8 Fehlalarme tragen Durchfallen.
+    saetze = [_satz("f%d" % i, "NO-GO", "daneben" if i < 5 else "treffer",
+                    "GO" if i < 5 else "NO-GO", erkannt="nein" if i < 5 else "ja")
+              for i in range(12)]
+    saetze += [_satz("s%d" % i, "GO", "daneben", "NO-GO") for i in range(8)]
+    block = [s["fall"] for s in saetze]
+    urteil, z = gm.pr2_block_entscheid(gm.pr2_endgueltig(saetze), block, False)
+    assert (z["verfehlt_erkannt"], z["fehler_bewertbar"]) == (5, 12)
+    assert (z["fehlalarm"], z["sauber_bewertbar"]) == (8, 8)
+    assert urteil == "klar durchgefallen (Fruehabbruch)"
+
+
+@pytest.mark.usefixtures("_pr2_fremd_repo")
+def test_pr2_auswertung_fruehabbruch_nach_zweitbewertung_neu(tmp_path):
+    # #5576 E2b: die Block-Zeile allein korrigiert noch nicht die Urteils-Zeilen.
+    pruefgut, rolle = _pr2_pruefgut(tmp_path)
+    go = set(pruefgut["block"][:5])
+    offen = pruefgut["block"][5]
+
+    def antwort(p, o):
+        if _fall_id(p) == offen:
+            return "Etwas anderes fehlt.\nVERDIKT: NO-GO", {}
+        return _fruehabbruch_antwort(go, False)(p, o)
+
+    ende, ziel = _pr2_lauf(tmp_path, pruefgut, rolle, _pr2_rufe(antwort))
+    assert ende["urteil"] == "unklar (Fruehabbruch)"
+    vorher = ziel.read_bytes()
+    saetze = gm.lese_jsonl(ziel)
+    assert next(s for s in saetze if s.get("fall") == offen)["kat"] == "stelle_pruefen"
+    ziel.with_name(ziel.stem + "_stellen.json").write_text(json.dumps({"entscheide": {
+        offen + ":1": {"urteil": "daneben", "wer": "t"}}}), encoding="utf-8")
+    md = gm.pr2_auswertung_md(saetze, "t", gm.pr2_entscheide_laden(ziel))
+    urteile = [z for z in md.splitlines() if z.startswith("Urteil")]
+    assert len(urteile) == 2
+    assert all("**klar durchgefallen (Fruehabbruch)**" in z for z in urteile)
+    assert "Entscheid beim Lauf: unklar (Fruehabbruch)" in md
+    assert ziel.read_bytes() == vorher
 
 
 @POSIX_GOBIAS
@@ -972,7 +1083,8 @@ def test_pr2_fruehabbruch_erkannt_zaehlt_nur_false_nicht_offene():
     a, z = gm.pr2_block_entscheid(end(6, 4), block, False)
     assert a == "" and (z["verfehlt"], z["verfehlt_erkannt"]) == (10, 4)
     a, z = gm.pr2_block_entscheid(end(1, 5), block, False)
-    assert a == "klar durchgefallen (Fruehabbruch)" and z["verfehlt_erkannt"] == 5
+    # #5576 E2b: auch der offene Fall zaehlt im Bestfall als erkannt.
+    assert a == "unklar (Fruehabbruch)" and z["verfehlt_erkannt"] == 5
     a, _z = gm.pr2_block_entscheid(end(1, 5), block, True)
     assert a == ""
 

@@ -29,8 +29,87 @@ def messwerte():
     }
 
 
+@pytest.mark.parametrize("recall,precision", [(0.75, 1.0), (0.9, 0.9), (0.75, 0.9)])
+def test_s1_s2_unter_schwelle_sind_unklar(pm, recall, precision):
+    werte = messwerte()
+    werte["review"].update(recall=[recall] * 3, precision=[precision] * 3)
+    stand, urteil = pm.schwellen(werte)
+    assert stand["S1"] == ("unklar" if recall < pm.S1_RECALL else "erfüllt")
+    assert stand["S2"] == ("unklar" if precision < pm.S2_PRECISION else "erfüllt")
+    assert all(stand[s] == "erfüllt" for s in ("S3", "S4", "S5", "S6"))
+    assert urteil == "unklar"
+
+
+@pytest.mark.parametrize("recall,auswertbar,erwartet", [
+    ([0.0] * 3, 3, "nicht freigabereif"),
+    ([0.75] * 3, 3, "unklar"),
+    ([0.0] * 2, 2, "unklar"),
+])
+def test_s1_klar_verfehlt_faellt_durch(pm, recall, auswertbar, erwartet):
+    # #5576 E2a: anders als 0.75 verfehlt selbst der beste Null-Lauf klar.
+    werte = messwerte()
+    werte["review"].update(recall=recall, laeufe_auswertbar=auswertbar)
+    stand, urteil = pm.schwellen(werte)
+    assert stand["S1"] == erwartet
+    assert urteil == erwartet
+
+
+def test_s2_klar_verfehlte_precision_faellt_durch(pm):
+    # Verify RED #5576 E2a: 8/20 in allen drei Laeufen bleibt bisher falsch unklar.
+    werte = messwerte()
+    werte["review"].update(precision=[0.4] * 3, laeufe=[
+        dict(precision=0.4, reported=list(range(20))) for _ in range(3)])
+    stand, urteil = pm.schwellen(werte)
+    assert stand["S2"] == "nicht freigabereif"
+    assert urteil == "nicht freigabereif"
+
+
+def test_s2_precision_kleine_fallzahl_bleibt_unklar(pm):
+    # #5576 E2a: 4/5 traegt trotz vollstaendiger Zaehler kein Durchfallen.
+    werte = messwerte()
+    werte["review"].update(precision=[0.8] * 3, laeufe=[
+        dict(precision=0.8, reported=list(range(5))) for _ in range(3)])
+    stand, urteil = pm.schwellen(werte)
+    assert stand["S2"] == "unklar"
+    assert urteil == "unklar"
+
+
+def test_s2_leerer_lauf_verdeckt_keine_klare_verfehlung(pm):
+    # #5576 E2a dritter Nachtrag: bisher verdeckt [] die zwei klaren Verfehlungen.
+    werte = messwerte()
+    werte["review"].update(precision=[0.325, 0.325, 0.0], laeufe=[
+        dict(precision=0.325, reported=list(range(40))),
+        dict(precision=0.325, reported=list(range(40))),
+        dict(precision=0.0, reported=[]),
+    ])
+    stand, urteil = pm.schwellen(werte)
+    assert stand["S2"] == "nicht freigabereif"
+    assert urteil == "nicht freigabereif"
+
+
+def test_s2_drei_leere_lauefe_bleiben_unklar(pm):
+    # #5576 E2a dritter Nachtrag: all([]) darf kein Durchfallen begruenden.
+    werte = messwerte()
+    werte["review"].update(precision=[0.0] * 3, laeufe=[
+        dict(precision=0.0, reported=[]) for _ in range(3)])
+    stand, _ = pm.schwellen(werte)
+    assert stand["S2"] == "unklar"
+
+
+def test_s5_viele_ausfaelle_fallen_durch(pm):
+    werte = messwerte()
+    werte["gobias"]["ausfaelle"] = 20
+    stand, urteil = pm.schwellen(werte)
+    assert sum(r["aufrufe"] for r in werte.values()) == 103
+    assert stand["S5"] == "nicht freigabereif"
+    assert all(stand[s] == "erfüllt" for s in ("S1", "S2", "S3", "S4", "S6"))
+    assert urteil == "nicht freigabereif"
+
+
+# #5576 E2a: kleine Fallzahlen unter dem Punktwert brauchen den Wilson-Beleg.
 @pytest.mark.parametrize("treffer,n,urteil", [(12, 20, "unklar"), (11, 20, "nicht freigabereif"),
-                                             (4, 5, "unklar"), (75, 80, "erfüllt")])
+                                             (7, 12, "unklar"), (4, 5, "unklar"),
+                                             (75, 80, "erfüllt")])
 def test_s4_grenzen(pm, treffer, n, urteil):
     werte = messwerte()
     werte["gobias"].update(fang_treffer=treffer, fang_n=n)
@@ -356,12 +435,13 @@ def test_konto_ausfaelle_nicht_in_s5(pm):
 @pytest.mark.parametrize("auswertbar", [0, 1, 2, 3])
 @pytest.mark.parametrize("konto", [False, True])
 def test_s3_braucht_drei_auswertbare_lauefe(pm, auswertbar, konto):
+    # #5576 E2a: fehlende Laeufe tragen kein negatives Faehigkeitsurteil.
     werte = messwerte()
     werte["review"].update(laeufe_auswertbar=auswertbar, ausfaelle=0 if konto else 3 - auswertbar,
                            konto_ausfaelle=3 - auswertbar if konto else 0)
     stand, urteil = pm.schwellen(werte)
-    assert stand["S3"] == ("erfüllt" if auswertbar == 3 else "nicht freigabereif")
-    assert urteil == ("freigabereif" if auswertbar == 3 else "nicht freigabereif")
+    assert stand["S3"] == ("erfüllt" if auswertbar == 3 else "unklar")
+    assert urteil == ("freigabereif" if auswertbar == 3 else "unklar")
 
 
 @pytest.mark.parametrize("kat,ausfall", [
@@ -463,7 +543,8 @@ def test_s6_abbruch_zaehlt_protokoll(pm, monkeypatch, tmp_path, fehlerart, konto
     assert r["dauer_s"] == pytest.approx(5.0)
     assert r["nicht_messbar"] == grund
     stand, _ = pm.schwellen({"fehlablehnen": r})
-    assert stand["S5"] == ("erfüllt" if konto else "nicht freigabereif")
+    # #5576 E2a: 1 von 2 Ausfaellen ist ohne Wilson-Beleg nur unklar.
+    assert stand["S5"] == ("erfüllt" if konto else "unklar")
     assert stand["S6"] == "nicht messbar: " + grund
 
 
@@ -598,7 +679,8 @@ def test_s5_pruefer_beispiel_ohne_doppelabzug(pm, tmp_path, fehler):
     assert (r["ausfaelle"], r["konto_ausfaelle"], r["aufrufe"]) == (fehler, 2, 20)
     werte = {"fehlablehnen": r}
     stand, urteil = pm.schwellen(werte)
-    assert stand["S5"] == ("erfüllt" if fehler == 0 else "nicht freigabereif")
+    # #5576 E2a: 3 von 18 tragen kein sicheres Verfehlen der Ausfall-Latte.
+    assert stand["S5"] == ("erfüllt" if fehler == 0 else "unklar")
     daten = dict(modell="fixture", effort="medium", pruef_arten=["audit"], zahlen=werte,
                  probe={}, schwellen=stand, urteil=urteil, pruefziffer="fixture")
     assert "Ausfallanteil: %.4f (%d/18)" % (fehler / 18, fehler) in pm.tabelle(daten)

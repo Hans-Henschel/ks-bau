@@ -3820,6 +3820,7 @@ def test_plan_pflichtfrage_fremdloesung_inhalt():
     Ausnahme-Pruefung, kein Eigenbau-Urteil durch den Pruefer, Abgrenzung zu
     Frage 2."""
     f = gc.PROMPT_PLAN_PFLICHTFRAGEN
+    assert f.count("laesst den Kandidaten offen") == 2
     _erwarte_drei_planfragen_mit_ausschluss(f)
     i3 = f.index(_FVE_MARKER)
     frage3 = " ".join(f[i3:].split())
@@ -6665,6 +6666,7 @@ def _kv_teile(text):
 def test_plan_pflichtfrage_kein_verzicht_wegen_aufwand():
     """Frage 2 und 3 des Prueferauftrags tragen die vier Ausschlusswege; die alte Konto-Erlaubnis ist weg."""
     prompt = gc.PROMPT_PLAN_PFLICHTFRAGEN
+    assert prompt.count("laesst den Kandidaten offen") == 2
     i2, i3 = prompt.index("2. Enthält"), prompt.index("3. Baut")
     assert "drei Ausschlusswege" not in prompt, "Rueckfall auf drei Ausschlusswege"
     assert "soweit sie im Repo liegt" not in prompt, "alter Satz zur Quelle"
