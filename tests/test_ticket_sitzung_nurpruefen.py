@@ -358,6 +358,17 @@ def _inproc(w, monkeypatch):
         return run(*a, **kw)
 
     monkeypatch.setattr(ts.subprocess, "run", begrenzt)
+    # P-B'7b: Wie tool(): Produkt-Attrappen sind hier Testdaten fuer andere
+    # Landetore, keine versehentliche Werkzeug-Lieferung nach kalter-stern.
+    main = ts.main
+
+    def mit_werkzeug_grund(argv):
+        if argv[0] == "landen":
+            argv = [*argv, "--werkzeug-in-kalter-stern",
+                    "Bestands-Pruefwelt prueft Landetore mit Produkt-Attrappen"]
+        return main(argv)
+
+    monkeypatch.setattr(ts, "main", mit_werkzeug_grund)
     return ts
 
 
@@ -526,8 +537,11 @@ def test_schrumpf_im_formblock_ohne_index_aenderung(welt, monkeypatch):
 
 def test_landung_formblock_sammelt_vor_fetch_rebase_und_tests(welt, monkeypatch, capsys):
     w = welt
+    # Die Check-Konfiguration liegt auf main: der Ticket-Diff bleibt Papier,
+    # damit der Werkzeug-Halt keinen eigenen Fetch vor dem Formblock braucht.
+    _grossdatei_config(w["klon"])
+    git(w["klon"], "push", "origin", "main")
     ordner = ticket(w)
-    _grossdatei_config(ordner)
     _commit_datei(ordner, "gross.bin", "x" * (500 * 1024 + 1))          # seit GL-5 Landung 3 kein Mangel in `landen`
     uebergabe(ordner).write_text("## Was und warum\nleer\n", encoding="utf-8")
     origin_main_aendern(w, "c.txt", "main weiter\n")
@@ -564,7 +578,9 @@ def test_reihenfolge_konflikt_folgelauf_formblock_nur_bei_neuem_rebase_doppelt(
         welt, monkeypatch, capsys, nochmal_rebase):
     w = welt
     ordner = ticket(w, datei="a.txt", inhalt="ticket\n")
-    _commit_datei(ordner, "tests/test_gruen.py", "def test_gruen():\n    pass\n")
+    # Reine Papier-Datei: geprueft wird die Formblock-/Rebase-Reihenfolge,
+    # nicht die Testauswahl; Produkt-Dateien wuerden vorab selbst fetchen.
+    _commit_datei(ordner, "papier_gruen.txt", "gruen\n")
     origin_main_aendern(w, "a.txt", "main\n")
     ts = _inproc(w, monkeypatch)
     argv = ["landen", "42", "--worktrees-dir", str(w["wt"])]

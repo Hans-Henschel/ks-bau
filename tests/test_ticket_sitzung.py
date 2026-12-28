@@ -157,8 +157,11 @@ def r17_landen(umgebung, monkeypatch, capsys):
             fehler.append(True)
 
     def laufen(nur_pruefen=False):
+        # P-B'7b: R17-Wegwerf-Welt baut bei bauplan=False neu.py; begruendeter Ausweg,
+        # damit weiterhin der Park-Hinweis (nicht das Werkzeug-Tor) geprueft wird.
         args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
-                               tests=None, papier=False)
+                               tests=None, papier=False,
+                               werkzeug_in_kalter_stern="Wegwerf-Welt prueft Park-Hinweise")
         rc = ts.cmd_landen(args)
         return rc, capsys.readouterr().out
 
@@ -203,8 +206,10 @@ def test_fund_einordnungen_nur_nach_echter_landung(
     monkeypatch.setattr(lb, "schreibe_fund_einordnungen",
                         lambda funde, nr, ordner: aufrufe.append((funde, nr, ordner)))
 
+    # P-B'7b: neu.py bleibt fuer den Testbau-/Inventar-Abgleich noetig; Ausweg der Testwelt.
     args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
-                           tests=None, papier=False)
+                           tests=None, papier=False,
+                           werkzeug_in_kalter_stern="W-AR-5-Wegwerf-Welt prueft Fund-Einordnungen")
     rc = welt.ts.cmd_landen(args)
     ausgabe = capsys.readouterr()
 
@@ -216,6 +221,320 @@ def test_fund_einordnungen_nur_nach_echter_landung(
         ], "42", repo)]
     else:
         assert aufrufe == []
+
+
+def _b76_git(repo, *args):
+    """Kleine lokale Git-Welt; bestehende 120-s-Haengergrenze, kein Netz."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    return subprocess.run(["git", *args], cwd=repo, env=env, check=True,
+                          capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())
+
+
+@pytest.fixture
+def b76_landen(r17_landen, umgebung, monkeypatch, capsys):
+    """P-B'7b: echter Formblock/Git/Telemetrie, Netz und fremde Tore ersetzt.
+
+    H/F/N pruefen Park-Hinweise, nicht die Antragsdateien. Kein echter gh-Aufruf.
+    """
+    ts, repo = r17_landen.ts, umgebung["klon"]
+    # Die Sortierliste gehoert zur gelandeten Git-Welt, nicht zum Runner.
+    regel_pfad = "config/ks_bau_sortierung.json"
+    ziel = repo / regel_pfad
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    ziel.write_bytes((SKRIPTE.parent / regel_pfad).read_bytes())
+    _b76_git(repo, "add", regel_pfad)
+    _b76_git(repo, "commit", "-qm", "Sortierliste der Testwelt")
+    _b76_git(repo, "push", "origin", "HEAD:main")
+    kommentare, eingereiht, git_aufrufe = [], [], []
+    echt_git = ts.git
+
+    def git_spur(*args, **kw):
+        git_aufrufe.append(args)
+        return echt_git(*args, **kw)
+
+    monkeypatch.setattr(ts, "git", git_spur)
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    monkeypatch.setattr(ts, "_audit_funde_maengel", lambda *a, **k: [])
+    monkeypatch.setattr(ts, "_landen_park_hinweis", lambda *a: [])
+    monkeypatch.setattr(ts, "_zustand_landen", lambda *a: ["ZUSTAND: Test"])
+    monkeypatch.setattr(ts, "_issue_kommentar", lambda nr, text, **kw: kommentare.append(text))
+    monkeypatch.setattr(ts, "_pr_landen_mit_vortest", lambda *a, **k: (
+        eingereiht.append((a, k)) or SimpleNamespace(status="LANDED", message="Test", pr="17")))
+
+    def commit(dateien):
+        for name, inhalt in dateien.items():
+            p = repo / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(inhalt, encoding="utf-8")
+        _b76_git(repo, "add", "-A")
+        _b76_git(repo, "commit", "-qm", "Test-Antrag")
+
+    def laufen(nur=False, grund=None, cli=False):
+        if cli:
+            try:
+                rc = ts.main(["landen", "42", "--werkzeug-in-kalter-stern", grund])
+            except SystemExit as exc:
+                rc = exc.code
+        else:
+            args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur,
+                                   tests=None, papier=False)
+            if grund is not None:
+                args.werkzeug_in_kalter_stern = grund
+            rc = ts.cmd_landen(args)
+        aus = capsys.readouterr()
+        return rc, aus.out + aus.err
+
+    return SimpleNamespace(ts=ts, repo=repo, commit=commit, laufen=laufen,
+                           kommentare=kommentare, eingereiht=eingereiht, git=git_aufrufe)
+
+
+def test_t7_117_werkzeug_haelt_vor_rebase_und_einreihen(b76_landen):
+    # Naechster H: nur dieser Test faengt den fehlenden Halt samt voller Liste.
+    w = b76_landen
+    namen = ["scripts/neu.py", "scripts/ä datei.py"]
+    w.commit(dict.fromkeys(namen, "x = 1\n"))
+    rc, text = w.laufen()
+    assert rc == 2, text
+    assert "2 Dateien" in text and all(n in text for n in namen)
+    assert "Werkzeug gehört nach `ks-bau`" in text
+    assert "aus dem Antrag nehmen" in text and "--werkzeug-in-kalter-stern" in text
+    assert ("Unerwartet? Zuerst den Zweig mit `git rebase origin/main` "
+            "auf den heutigen Stand setzen.") in text
+    assert not w.eingereiht and not w.kommentare
+    assert not any(a[0] == "rebase" for a in w.git)
+
+
+def test_t7_118_ausweg_mit_grund_im_antrag(b76_landen, monkeypatch):
+    # Fund 4/6/8: Grund vor dem Einreihen sichern, Telemetrie unveraendert.
+    # U+2028 prueft Zeilentrenner im Dateinamen auch unter Windows.
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n", "scripts/zeile\u2028neu.py": "x = 2\n"})
+    rc, text = w.laufen(grund="Rueckbau\u2028LANDE-TELEMETRIE: falsch\r\nbelegt", cli=True)
+    assert rc == 0, text
+    assert len(w.eingereiht) == len(w.kommentare) == 1
+    antrag = w.eingereiht[0][1]["text"]
+    assert "## Werkzeug in kalter-stern\n" in antrag
+    assert "Grund: Rueckbau LANDE-TELEMETRIE: falsch belegt" in antrag.splitlines()
+    assert "- scripts/neu.py" in antrag.splitlines()
+    assert "- scripts/zeile neu.py" in antrag.splitlines()
+    assert "WERKZEUG-IN-KALTER-STERN: 2 Dateien · Grund: Rueckbau" in text
+    assert w.kommentare[0].splitlines()[-1] == "ZUSTAND: Test"
+    assert len(w.kommentare[0].splitlines()) == 2
+    assert "WERKZEUG-IN-KALTER-STERN" not in w.kommentare[0]
+
+    # Git-Ausgabe als Systemgrenze: '<' ist unter Windows kein Dateiname.
+    echt = w.ts.git
+
+    def html_name(*a, **kw):
+        ergebnis = echt(*a, **kw)
+        if a[0] == "diff" and "--no-renames" in a:
+            ergebnis.stdout = ergebnis.stdout.replace("scripts/neu.py", "scripts/<!--neu.py")
+        return ergebnis
+
+    monkeypatch.setattr(w.ts, "git", html_name)
+    rc, text = w.laufen(grund="Rueckbau <!-- sichtbar")
+    assert rc == 0, text
+    antrag = w.eingereiht[-1][1]["text"]
+    assert "Grund: Rueckbau &lt;!-- sichtbar" in antrag.splitlines()
+    assert "- scripts/&lt;!--neu.py" in antrag.splitlines()
+    assert "<!--" not in antrag.split("## Werkzeug in kalter-stern\n", 1)[1]
+
+
+def test_t7_119_papier_und_werkstatt_ohne_werkzeug_meldung(b76_landen):
+    # Naechster H: Ausschluesse der echten Sortierliste statt Park-Hinweis.
+    w = b76_landen
+    w.commit({f"{_REL_VORHABEN}/test.md": "Papier\n",
+              "tests/test_ks_umzugs_probe_werkstatt.py": "# Werkstatt\n"})
+    rc, text = w.laufen()
+    assert rc == 0, text
+    assert "Werkzeug" not in text and "WERKZEUG-IN-KALTER-STERN" not in text
+    assert len(w.eingereiht) == 1
+
+
+def test_b76_option_ohne_produkt_ohne_wirkung(b76_landen):
+    w = b76_landen
+    w.commit({f"{_REL_VORHABEN}/test.md": "Papier\n"})
+    rc, text = w.laufen(grund="nicht gebraucht")
+    assert rc == 0 and "Option ohne Wirkung" in text
+    assert all("WERKZEUG-IN-KALTER-STERN" not in k for k in w.kommentare)
+
+
+def test_t7_120_loeschung_frei_umbenennung_neuer_name(b76_landen):
+    # Naechster H: echte Git-Loeschung/Umbenennung mit unveraendertem Inhalt.
+    w = b76_landen
+    w.commit({"scripts/alt.py": "x = 1\n"})
+    _b76_git(w.repo, "push", "origin", "HEAD:main")
+    _b76_git(w.repo, "rm", "scripts/alt.py")
+    _b76_git(w.repo, "commit", "-qm", "Loeschung")
+    rc, text = w.laufen()
+    assert rc == 0 and "Werkzeug" not in text, text
+    _b76_git(w.repo, "reset", "--hard", "origin/main")
+    _b76_git(w.repo, "mv", "scripts/alt.py", "scripts/neu.py")
+    _b76_git(w.repo, "commit", "-qm", "Umbenennung")
+    w.eingereiht.clear()
+    w.git.clear()
+    rc, text = w.laufen()
+    assert rc == 2 and "scripts/neu.py" in text, text
+    assert "scripts/alt.py" not in text
+    assert not w.eingereiht and not any(a[0] == "rebase" for a in w.git)
+
+
+@pytest.mark.parametrize("grund", [None, "Rueckbau <!-- belegt"])
+@pytest.mark.parametrize("fehler", ["sortierliste", "diff", "systemexit", "fetch"])
+def test_t7_121_unlesbar_hinweis_landet_weiter(b76_landen, monkeypatch, fehler, grund):
+    # Naechster F: reale Sortier-/Git-Grenze; kein verschluckter Fehler/Fehlhalt.
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    if fehler == "sortierliste":
+        lesen = Path.read_text
+
+        def kaputt(p, *a, **kw):
+            if p.name == "ks_bau_sortierung.json":
+                raise OSError("Test-Lesefehler →\nweitere\r\n\tUrsache")
+            return lesen(p, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", kaputt)
+    else:
+        echt = w.ts.git
+        einmal = []
+
+        def kaputt(*a, **kw):
+            trifft = (a[0] == "diff" and "--no-renames" in a) if fehler != "fetch" else a[0] == "fetch"
+            if trifft and (not einmal or (grund is not None and fehler != "fetch")):
+                einmal.append(True)
+                if fehler == "systemexit":
+                    raise SystemExit("Test-Gitfehler →\nweitere\r\n\tUrsache")
+                raise OSError("Test-Gitfehler →\nweitere\r\n\tUrsache")
+            return echt(*a, **kw)
+
+        monkeypatch.setattr(w.ts, "git", kaputt)
+    rc, text = w.laufen(grund=grund)
+    if grund is not None:
+        assert rc == 0, text
+        assert len(w.eingereiht) == 1
+        antrag = w.eingereiht[0][1]["text"]
+        assert "## Werkzeug in kalter-stern\nGrund: Rueckbau &lt;!-- belegt" in antrag
+        if fehler == "fetch":
+            assert "- scripts/neu.py" in antrag
+        else:
+            ursache = "Test-Lesefehler" if fehler == "sortierliste" else "Test-Gitfehler"
+            assert "Dateiliste nicht ermittelbar: " + ursache + " →" in antrag
+            assert ("Dateiliste nicht ermittelbar: " + ursache + " → weitere Ursache") in antrag.splitlines()
+            assert "Werkzeug-Prüfung nicht möglich:" in text
+    elif fehler == "fetch":
+        # Fund 3: lesbarer Produkt-Befund bleibt bei Abruf-Fehler bindend.
+        assert rc == 2, text
+        assert "gegen lokales origin/main, Abruf gescheitert: Test-Gitfehler" in text
+        assert "scripts/neu.py" in text
+        assert not w.eingereiht and not w.kommentare
+        assert not any(a[0] == "rebase" for a in w.git)
+    else:
+        assert rc == 0, text
+        assert "Werkzeug-Prüfung nicht möglich:" in text and "Test-" in text
+        assert len(w.eingereiht) == 1
+    text.encode("cp1252")
+
+
+def test_t7_123_nur_pruefen_lokal_mangel_ohne_schreiben(b76_landen):
+    # Naechster N: Werkzeug-Mangel bei veralteter lokaler Basis, ohne fetch.
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    vorher = _b76_git(w.repo, "rev-parse", "HEAD").stdout
+    rc, text = w.laufen(nur=True)
+    assert rc == 2 and "scripts/neu.py" in text, text
+    assert "gegen lokales origin/main" in text
+    rc, text = w.laufen(nur=True, grund="Rueckbau, fixes #4610")
+    assert rc == 2 and "schliessende Ticket-Referenz" in text, text
+    assert not w.eingereiht and not w.kommentare
+    assert not any(a[0] in ("fetch", "rebase", "push", "commit") or
+                   (a[0] == "config" and a[1] != "--get") for a in w.git)
+    assert _b76_git(w.repo, "rev-parse", "HEAD").stdout == vorher
+    assert not _b76_git(w.repo, "status", "--porcelain").stdout
+
+
+def test_t7_124_fremd_ohne_pruefung_option_abgelehnt(b76_landen, monkeypatch):
+    # Naechster H: Werkzeug-Pfad im echten Fremd-Formzweig, Ausweg unzulaessig.
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    ziel = SimpleNamespace(rolle="werkstueck", projekt="test", ordner=w.repo, steuer=w.repo)
+    monkeypatch.setattr(w.ts, "_landeziel", lambda *a, **k: ziel)
+    monkeypatch.setattr(w.ts, "_projekt_repo_erreichbar", lambda *a: None)
+    monkeypatch.setattr(w.ts, "_bau_repo", lambda: "test/werkstatt")
+    monkeypatch.setattr(w.ts, "_repo_von", lambda *a: "test/produkt")
+    monkeypatch.setattr(w.ts, "_gitleaks_pruefen", lambda *a, **k: iter(()))
+    monkeypatch.setattr(w.ts, "_nach_landen", lambda *a: 0)
+    monkeypatch.setattr(w.ts, "_fremd_tests", lambda *a: None)
+    rc, text = w.laufen()
+    assert rc == 0 and "Werkzeug" not in text, text
+    assert len(w.eingereiht) == 1
+    w.eingereiht.clear()
+    rc, text = w.laufen(grund="Fremd-Ausweg", cli=True)
+    assert rc == 2, text
+    assert not w.eingereiht
+
+
+def test_t7_129_frisch_gelandetes_produkt_keine_falsche_sperre(b76_landen, tmp_path):
+    # Naechster H: nur dieser Fall faengt den Halt gegen veraltetes origin/main.
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    produkt = _b76_git(w.repo, "rev-parse", "HEAD").stdout.strip()
+    lokal_alt = _b76_git(w.repo, "rev-parse", "origin/main").stdout.strip()
+    # Zweiter lokaler Klon spielt echtes remote-main vor, ohne lokale Ref nachzuziehen.
+    remote = tmp_path / "anderer"
+    _b76_git(tmp_path, "clone", str(w.repo), str(remote))
+    _b76_git(remote, "remote", "set-url", "origin", str(w.repo.parent / "origin.git"))
+    _b76_git(remote, "push", "origin", "HEAD:main")
+    assert _b76_git(w.repo, "rev-parse", "origin/main").stdout.strip() == lokal_alt
+    w.commit({f"{_REL_VORHABEN}/test.md": "nur Papier\n"})
+    rc, text = w.laufen()
+    assert rc == 0 and "Werkzeug" not in text, text
+    assert len(w.eingereiht) == 1
+    assert _b76_git(w.repo, "rev-parse", "origin/main").stdout.strip() == produkt
+
+
+def test_t7_130_neue_werkstatt_mit_sortiereintrag_ohne_halt(b76_landen):
+    # Fund 7; T7-119 hat nur eine bereits einsortierte Werkstatt-Datei.
+    w = b76_landen
+    regel_pfad = "config/ks_bau_sortierung.json"
+    regeln = json.loads((w.ts.SKRIPTE.parent / regel_pfad).read_text(encoding="utf-8"))
+    name = "tests/test_neu_werkstatt.py"
+    regeln["einzeln"].append({"pfad": name, "seite": "papier", "grund": "Werkstatt-Test"})
+    w.commit({name: "# Werkstatt\n", regel_pfad: json.dumps(regeln)})
+    rc, text = w.laufen()
+    assert rc == 0 and "Werkzeug" not in text, text
+    assert len(w.eingereiht) == 1
+    assert "## Werkzeug in kalter-stern" not in w.eingereiht[0][1]["text"]
+
+
+def test_t7_131_gleicher_inhalt_anderer_commit_plus_papier(b76_landen, tmp_path):
+    # Fund 6; T7-129 hat denselben SHA, hier ist nur der Dateiinhalt gleich.
+    w = b76_landen
+    remote = tmp_path / "anderer"
+    _b76_git(tmp_path, "clone", str(w.repo.parent / "origin.git"), str(remote))
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    produkt = _b76_git(w.repo, "rev-parse", "HEAD").stdout.strip()
+    p = remote / "scripts/neu.py"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x = 1\n", encoding="utf-8")
+    _b76_git(remote, "add", "-A")
+    _b76_git(remote, "commit", "-qm", "Anderer Commit, gleicher Inhalt")
+    assert _b76_git(remote, "rev-parse", "HEAD").stdout.strip() != produkt
+    _b76_git(remote, "push", "origin", "HEAD:main")
+    w.commit({f"{_REL_VORHABEN}/test.md": "nur Papier\n"})
+    rc, text = w.laufen()
+    assert rc == 0 and "Werkzeug" not in text, text
+    assert len(w.eingereiht) == 1
+    assert "## Werkzeug in kalter-stern" not in w.eingereiht[0][1]["text"]
+
+
+def test_b76_leerer_grund_exit_2_vor_jedem_schreiben(b76_landen):
+    w = b76_landen
+    w.commit({"scripts/neu.py": "x = 1\n"})
+    rc, text = w.laufen(grund=" \r\n\t ", cli=True)
+    assert rc == 2 and "nicht leer" in text
+    assert not w.eingereiht and not w.kommentare and not w.git
 
 
 def test_landen_zeigt_park_hinweis_exit_unveraendert(r17_landen, monkeypatch):
@@ -780,6 +1099,10 @@ def tool(w, *argumente, echt=False):
     # jetzt ein fundfreier Audit-Beleg an der HTTP-Grenze bereitgestellt.
     # Keine Audit-Pruefung wird ersetzt; gezielte E9-Gegentests nutzen nicht tool().
     if argumente[0] == "landen":
+        # P-B'7b: Bestand baut Pruefer-/Produkt-Attrappen. Expliziter Ausweg nur
+        # dieser Wegwerf-Welt; alle bisherigen Assertions/Tore bleiben unveraendert.
+        argumente = (*argumente, "--werkzeug-in-kalter-stern",
+                     "Bestands-Landewelt prueft Landeweg mit Produkt-Attrappen")
         ordner = w["wt"] / argumente[1]
         pfad = ordner / "Uebergabe.md"
         text = pfad.read_text(encoding="utf-8")
