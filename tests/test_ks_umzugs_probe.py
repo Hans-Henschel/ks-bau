@@ -928,22 +928,28 @@ def test_probe_ohne_ks_bau_ticket_zeigt_nein_nicht_gruen(b7a2):
 
 # --- Fund 1 (Audit-Lauf b43ce8259880, cr-1): kein Bytecode in den echten Ort -------------------------
 
-def test_probe_import_schreibt_keinen_bytecode_in_den_echten_ort():
+def test_probe_import_schreibt_keinen_bytecode_in_den_echten_ort(tmp_path):
     """Fehler, den nur dieser Test faengt (Fund 1, cr-1): `zeile_11()` importiert `ks_bau_a2_lauf` erst
     NACH dem Vorher-Abzug; ohne `sys.dont_write_bytecode` schrieb der Import neue `.pyc` in
     `scripts/__pycache__` des echten Orts, und Zeile 11 wurde durch die Probe selbst rot.
-    Frischer Interpreter ohne `PYTHONDONTWRITEBYTECODE` und ohne `-B`: importiert das echte Modul und
-    danach das spaet importierte `ks_bau_a2_lauf`, praeft die Marke und die ungeaenderte `.pyc`-Menge."""
-    code = ('import sys, glob\n'
+    Frischer Interpreter ohne `PYTHONDONTWRITEBYTECODE` und ohne `-B`: eigener Bytecode-Ort unter
+    `tmp_path` via `PYTHONPYCACHEPREFIX`, unabhaengig von Nachbar-Tests. Nach dem echten Probe-Import
+    muss dort Bytecode liegen (Schreiben war moeglich); der spaete Import von `ks_bau_a2_lauf` darf
+    die `.pyc`-Menge nicht erweitern, und die Schreibsperre muss gesetzt sein."""
+    code = ('import sys\n'
+            'from pathlib import Path\n'
             'sys.dont_write_bytecode = False\n'
             'sys.path.insert(0, %r)\n'          # Repo-Wurzel: `scripts` als Paket
             'sys.path.insert(0, %r)\n'          # scripts/-Ordner wie beim echten Aufruf `python scripts/ks_umzugs_probe.py`
-            'vor = set(glob.glob("scripts/__pycache__/*.pyc"))\n'
+            'cache = Path(sys.pycache_prefix)\n'
             'import scripts.ks_umzugs_probe\n'
+            'vor = set(cache.rglob("*.pyc"))\n'
+            'assert vor, "Vorbedingung: Bytecode-Schreiben im eigenen Ort muss moeglich sein"\n'
             'from scripts import ks_bau_a2_lauf\n'
-            'nach = set(glob.glob("scripts/__pycache__/*.pyc"))\n'
+            'nach = set(cache.rglob("*.pyc"))\n'
             'print(int(sys.dont_write_bytecode), sorted(nach - vor))' % (REPO, os.path.join(REPO, 'scripts')))
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONDONTWRITEBYTECODE'}
+    env['PYTHONPYCACHEPREFIX'] = str(tmp_path / 'pycache')
     p = subprocess.run([sys.executable, '-c', code], cwd=REPO, capture_output=True, text=True,
                        encoding='utf-8', errors='replace', env=env, timeout=120, **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
