@@ -6623,8 +6623,9 @@ def planer_zuordnen(naht, nr, *, ordner=None, rolle=None, rolle_angegeben=False,
 def sitzungs_prompt(rolle, nr, titel, ordner):
     """Lesepflicht wie die Legacy-Start-Meldung (`wieder`-Ausloeser) plus Verweis auf Auftrag.md."""
     import ticket_sitzung as ts
+    from absender_marke import mit_absender_marke
     pflicht = ts.LESEPFLICHT_TICKET if rolle == "ticket" else ts.LESEPFLICHT
-    return (f"#{nr} {titel}\n"
+    return mit_absender_marke(f"#{nr} {titel}\n"
             f"{pflicht}{ts.LESEPFLICHT_WIEDER}. Danach {Path(ordner) / ts.AUFTRAG} lesen und Ticket #{nr} "
             f"abarbeiten: {titel}")
 

@@ -33,6 +33,7 @@ def zeitplan(tmp_path, monkeypatch):
 
 
 def test_beispiel_10_erzeugen_wache(zeitplan):
+    from ereignis import mit_absender_marke
     plan = wau.plan_lesen(zeitplan)
     ausgabe = []
     rc = wau.erzeugen(plan, "ks-chef", routing=lambda: [("claude", "claude-haiku-5-5")],
@@ -48,7 +49,8 @@ def test_beispiel_10_erzeugen_wache(zeitplan):
                               # #4085: Chef-Wache hat ein Zustandstor; Routinen-Standard wird separat geprüft.
                               ("--precheck", "python %s/scripts/chef_lage.py precheck" % wau.wecker_hauptordner()),
                               ("--precheck-timeout", "180"),
-                              ("--prompt", AUFTRAG),
+                              #5614: Absender-Marke am Wecker-Text gewollt (BAUPLAN KO-2)
+                              ("--prompt", mit_absender_marke(AUFTRAG)),
                               ("--runs-in", "chat"),
                               ("--missed-run-grace-minutes", "525600")):
         assert argv.count(schalter) == 1
