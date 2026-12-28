@@ -49,6 +49,7 @@ MEDIUM = re.compile(r"medium_\d+\.(mp4|mkv|webm|mov|jpg|png|webp)")
 MUSIK_HINWEIS = "Musik unter Foto-Beiträgen wird nicht erfasst."
 DATEN_MARKE = "<!-- AB HIER NUR DATEN AUS FREMDEN TEXTEN -->"
 BEREICHE = ("fertig", "unvollstaendig")
+DATEN_FELDER = frozenset(("konto", "datum", "beschreibung", "erwartet", "ton"))  # daten.json
 
 ANLEITUNG = """# Ideen-Eingang — Verzeichnis
 
@@ -391,9 +392,34 @@ def video_dauer(video: Path) -> float:
         return behaelter.duration / av.time_base
 
 
+def paket_zeiten(behaelter, spur) -> tuple:
+    """(Zeitangaben der Pakete, ist eines beschaedigt); liest nur, dekodiert nichts."""
+    zeiten, beschaedigt = [], False
+    for paket in behaelter.demux(spur):
+        beschaedigt = beschaedigt or paket.is_corrupt
+        if paket.pts is not None:
+            zeiten.append(paket.pts)
+    return zeiten, beschaedigt
+
+
+def pakete_vollstaendig(video: Path) -> bool:
+    """Alle Bilder, die der Kopf nennt, liegen heil in der Datei (frames 0: keine Zahl genannt)."""
+    import av
+
+    with av.open(str(video)) as behaelter:
+        spur = behaelter.streams.video[0]
+        zeiten, beschaedigt = paket_zeiten(behaelter, spur)
+        genannt = spur.frames
+    if beschaedigt or len(zeiten) < genannt:
+        warne(f"Video nicht lesbar: {video.name}: {len(zeiten)} Bildpakete, Kopf nennt {genannt}"
+              f"{', beschaedigtes Paket' if beschaedigt else ''}")
+        return False
+    return True
+
+
 def video_lesbar(video: Path) -> bool:
     try:
-        return video_dauer(video) > 0
+        return video_dauer(video) > 0 and pakete_vollstaendig(video)
     except ImportError:  # ein fehlendes Paket ist kein Fehler des Videos
         raise
     except Exception as fehler:  # noqa: BLE001 -- PyAV wirft je nach Schaden Verschiedenes
@@ -427,7 +453,10 @@ def dekodiere(datei: Path) -> bool:
 
 
 def bild_lesbar(datei: Path) -> bool:
-    return bild_vollstaendig(datei.read_bytes()) and dekodiere(datei)
+    if not bild_vollstaendig(datei.read_bytes()):
+        warne(f"Bild nicht lesbar: {datei.name}: Dateiende passt nicht zum Anfang")
+        return False
+    return dekodiere(datei)
 
 
 def brauchbar(datei: Path) -> bool:
@@ -445,7 +474,7 @@ def letzte_bildzeit(video: Path) -> float:
 
     with av.open(str(video)) as behaelter:
         spur = behaelter.streams.video[0]
-        zeiten = [p.pts for p in behaelter.demux(spur) if p.pts is not None]
+        zeiten, _ = paket_zeiten(behaelter, spur)
         if not zeiten:
             raise RuntimeError(f"Videobilder ohne Zeitangabe: {video.name}")
         beginn = (behaelter.start_time or 0) / av.time_base
@@ -588,12 +617,12 @@ def finde_ordner(eingang: Path, kennung: str):
 
 
 def lies_daten(ordner: Path) -> dict:
-    """Gesicherter Stand des Beitrags (daten.json); {} wenn keiner lesbar ist."""
+    """Gesicherter Stand des Beitrags (daten.json); {} ohne lesbare Datei des Helfers."""
     try:
         daten = json.loads((ordner / "daten.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return {}
-    return daten if isinstance(daten, dict) else {}
+    return daten if isinstance(daten, dict) and DATEN_FELDER <= daten.keys() else {}
 
 
 def medien_in(ordner: Path) -> list:
@@ -1014,6 +1043,8 @@ class Helfer:
         ordner.mkdir(parents=True, exist_ok=True)
         if (ordner / "inhalt.md").is_file() and not alt:  # fremde oder von Hand angelegte Fassung
             shutil.copyfile(ordner / "inhalt.md", freier_name(ordner, "inhalt_vorher.md"))
+        if (ordner / "daten.json").is_file() and not alt:  # nicht vom Helfer: beiseitelegen
+            (ordner / "daten.json").rename(freier_name(ordner, "daten_vorher.json"))
         # vor den Medien: bricht das Kopieren ab, bleiben Zahl, Konto und Beschreibung bekannt
         schreibe_atomar(ordner / "daten.json", json.dumps(daten, ensure_ascii=False, indent=1))
         for defekt in [d for d in ordner.iterdir() if MEDIUM.fullmatch(d.name) and not brauchbar(d)]:
