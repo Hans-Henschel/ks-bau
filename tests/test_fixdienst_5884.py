@@ -13,6 +13,7 @@ import test_graph_hinweis_teilende as hinweise
 import test_graph_steuer_profil as profil
 import test_graph_teile_beispiele as teile
 import ticket_sitzung as ts
+import start_hilfe
 
 gp = hinweise.gp
 lauf = profil.lauf
@@ -32,8 +33,9 @@ pytestmark = pytest.mark.schwer(
 
 
 def _git(repo, *args):
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                       stdin=subprocess.DEVNULL, timeout=15, check=True)
+    p = profil._ECHTE_RUN(["git", "-C", str(repo), *args], capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=15, check=True,
+                       **start_hilfe.verborgen_kwargs())
     return p.stdout.decode("utf-8", "surrogateescape").strip()
 
 
@@ -52,8 +54,9 @@ def test_f1_beschaedigte_datei_wird_nicht_committet(
         _git(ticket_ordner, "commit", "-m", "Bauer")
     kopf = _git(ticket_ordner, "rev-parse", "HEAD")
     ergebnis = gp.commit_node(commits._state(
-        ticket_ordner, bau_start_head=start, bau_start_stand={}))
-    assert name in ergebnis.get("commit_block_grund", ""), ergebnis
+        ticket_ordner, bau_start_head=start, bau_start_stand={}, eskalation_aktiv=True))
+    assert name in str(ergebnis.get("test_rot_block")), ergebnis
+    assert gp.route_nach_commit(ergebnis) == "eskalation_node"
     assert _git(ticket_ordner, "rev-parse", "HEAD") == kopf
     assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
 
@@ -70,9 +73,10 @@ def test_f1_selbst_commit_prueft_ergebnisfassung(ticket_ordner, vorab_unveraende
     datei.write_bytes(repariert)
     vorab = {"selbst.py": gp._pfad_fingerabdruck(ticket_ordner, "selbst.py")} if vorab_unveraendert else {}
     ergebnis = gp.commit_node(commits._state(
-        ticket_ordner, bau_start_head=start, bau_start_stand=vorab))
+        ticket_ordner, bau_start_head=start, bau_start_stand=vorab, eskalation_aktiv=True))
     if vorab_unveraendert:
-        assert "selbst.py" in ergebnis.get("commit_block_grund", ""), ergebnis
+        assert "selbst.py" in str(ergebnis.get("test_rot_block")), ergebnis
+        assert gp.route_nach_commit(ergebnis) == "eskalation_node"
         assert _git(ticket_ordner, "rev-parse", "HEAD") == kaputter_kopf
     else:
         assert ergebnis == {"bau_commits": 1}
@@ -86,6 +90,7 @@ def test_f1_schon_vorher_kaputte_datei_blockiert_nicht(ticket_ordner, capsys):
     _git(ticket_ordner, "add", "alt.py")
     _git(ticket_ordner, "commit", "-m", "Altfehler")
     start = _git(ticket_ordner, "rev-parse", "HEAD")
+    _git(ticket_ordner, "update-ref", "refs/remotes/origin/main", start)
     (ticket_ordner / "alt.py").write_bytes(b"def alt(:" + bytes([10]))
     (ticket_ordner / "neu.py").write_bytes(b"x = 1" + bytes([10]))
     assert gp.commit_node(commits._state(
@@ -177,6 +182,9 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     ("Lückenliste: keine. Es gibt keine offenen Lücken.", 0),
     ("Lückenliste: keine. Es gibt keine offene Lücke.", 0),
     ("Lückenliste: keine. Es gibt keine Lücken, offene Punkte bleiben.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken, die Zusage zur Anmeldung wurde ausgelassen.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken; die Zusage zur Anmeldung ist nur teilweise umgesetzt.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücke in Abschnitt 4. Die Zusage steht nicht im Plan.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken! Die Zusage wurde ausgelassen.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken? Die Zusage wurde ausgelassen.", 1),
     ('Lückenliste: keine. Es gibt kein „Lücke"-Urteil. "Die Zusage wurde ausgelassen."', 1),
@@ -187,9 +195,12 @@ def test_f4_keine_mit_folgetext(text, anzahl):
 
 
 @pytest.mark.parametrize("feld", ["raw_output", "blockers", "einwaende", "note"])
-@pytest.mark.parametrize("pfad", ["C:/ks/x/graph.py#L3", "/home/projekt/datei.py#L3"])
-def test_f5_rundenbrief_ohne_file_links(feld, pfad):
-    text = "[graph.py](file://%s)" % ("/" + pfad if pfad.startswith("C:") else pfad)
+@pytest.mark.parametrize("pfad", ["C:/ks/x/graph.py#L3", "/home/projekt/datei.py#L3",
+                                   "C:/ks/x/(probe)/graph.py#L3"])
+@pytest.mark.parametrize("winkel", [False, True])
+def test_f5_rundenbrief_ohne_file_links(feld, pfad, winkel):
+    ziel = "file://%s" % ("/" + pfad if pfad.startswith("C:") else pfad)
+    text = "[graph.py](%s)" % ("<%s>" % ziel if winkel else ziel)
     finding = {"cli": "test", "model": "test", "verdict": "NO-GO",
                feld: [text] if feld in ("blockers", "einwaende") else text}
     block = gp.e2_maengel_block({"findings": [finding]}, 1)
@@ -197,3 +208,105 @@ def test_f5_rundenbrief_ohne_file_links(feld, pfad):
     assert "graph.py" in block and "(`%s`)" % pfad in block
     finding[feld] = ["[Web](https://example.invalid)"] if isinstance(finding[feld], list) else "[Web](https://example.invalid)"
     assert "[Web](https://example.invalid)" in gp.e2_maengel_block({"findings": [finding]}, 1)
+
+
+def test_f1_schaden_geht_in_reparatur_runde(lauf, tmp_path, monkeypatch, spur):
+    # Echt: Graph, Eskalation, Git, Rundenbrief. Nur Bauer/Pruefer sind Attrappen.
+    state, _, _ = lauf
+    _, ticket = teile._ticket_state(state, tmp_path, monkeypatch, eigener_commit=False)
+    monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: _git(cwd, "rev-parse", "HEAD"))
+    start = _git(ticket, "rev-parse", "HEAD")
+    briefe = []
+
+    def antwort(etikett, namen):
+        if etikett == "bau":
+            brief = gp.Path(namen[namen.index("--task-file") + 1]).read_text(encoding="utf-8")
+            briefe.append(brief)
+            if len(briefe) == 1:
+                (ticket / "kaputt.py").write_bytes(b"def kaputt(:")
+                (ticket / "gesund.py").write_bytes(b"x = 1" + bytes([10]))
+            else:
+                assert _git(ticket, "rev-parse", "HEAD") == start
+                assert not _git(ticket, "diff", "--cached", "--name-only")
+                assert "kaputt.py" in brief and "syntax" in brief.lower()
+                (ticket / "kaputt.py").write_bytes(b"x = 2" + bytes([10]))
+        return None
+
+    teile._runner_einhaengen(monkeypatch, spur, antwort)
+    out = gp.run(state, von="bau", bis="pruefung")
+    assert len(briefe) == 2, out.get("commit_block_grund")
+    assert not out.get("commit_block_grund")
+    assert out["test_returncode"] == 0
+    assert {"kaputt.py", "gesund.py"} <= set(_git(ticket, "show", "--name-only", "--format=", "HEAD").splitlines())
+    assert _git(ticket, "rev-list", "--count", "origin/main..HEAD") == "1"
+    assert _git(ticket, "show", "HEAD:kaputt.py") == "x = 2"
+
+
+def test_f1_eskalation_aus_blockt(ticket_ordner):
+    (ticket_ordner / "kaputt.py").write_bytes(b"def kaputt(:")
+    start = _git(ticket_ordner, "rev-parse", "HEAD")
+    out = gp.commit_node(commits._state(ticket_ordner, eskalation_aktiv=False))
+    assert "kaputt.py" in out["commit_block_grund"]
+    assert gp.route_nach_commit(out) == gp.END
+    assert _git(ticket_ordner, "rev-parse", "HEAD") == start
+
+
+def test_f1_schaden_nach_neustart_erkannt(ticket_ordner):
+    (ticket_ordner / "kaputt.py").write_bytes(b"def kaputt(:")
+    _git(ticket_ordner, "add", "kaputt.py")
+    _git(ticket_ordner, "commit", "-m", "Frueherer Bauer")
+    kopf = _git(ticket_ordner, "rev-parse", "HEAD")
+    out = gp.commit_node(commits._state(
+        ticket_ordner, bau_start_head=kopf, bau_start_stand={}, eskalation_aktiv=True))
+    assert "kaputt.py" in str(out.get("test_rot_block")), out
+    assert out["test_returncode"] != 0 and out["letzte_quelle"] == "test"
+    assert gp.route_nach_commit(out) == "eskalation_node"
+    assert _git(ticket_ordner, "rev-parse", "HEAD") == kopf
+
+
+@pytest.mark.parametrize("fehler", [RecursionError, MemoryError])
+def test_f1_compile_ressourcenfehler_ist_schaden(ticket_ordner, monkeypatch, fehler):
+    (ticket_ordner / "neu.py").write_bytes(b"x = 1")
+    def kaputt(*args, **kwargs):
+        raise fehler("compile Grenze")
+    monkeypatch.setattr(gp, "compile", kaputt, raising=False)
+    out = gp.commit_node(commits._state(ticket_ordner, eskalation_aktiv=True))
+    assert "neu.py" in str(out["test_rot_block"])
+    assert gp.route_nach_commit(out) == "eskalation_node"
+
+
+def test_f1_unlesbare_merge_basis_blockt(ticket_ordner):
+    _git(ticket_ordner, "update-ref", "-d", "refs/remotes/origin/main")
+    (ticket_ordner / "neu.py").write_bytes(b"x = 1")
+    kopf = _git(ticket_ordner, "rev-parse", "HEAD")
+    out = gp.commit_node(commits._state(ticket_ordner, eskalation_aktiv=True))
+    assert "Merge-Basis" in out["commit_block_grund"]
+    assert _git(ticket_ordner, "rev-parse", "HEAD") == kopf
+
+
+def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys):
+    werte = hinweise._bereit_state(
+        pruefen_verdict="NO-GO", pruefen_returncode=2,
+        audit_urteil_vermerk="go: bindet nicht",
+        pruefen_report={"router_lektuere_noetig": True})
+    rc = hinweise._status_hinweis_stub(monkeypatch, tmp_path, "ticket-92", werte)
+    text = capsys.readouterr().out
+    assert rc == 0, text
+    assert "Teil-Ende vor abschluss_node" in text, text
+    assert "sein Ende erreicht" not in text
+
+
+def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
+    state = hinweise._hinweis_state(ticket_ordner, pruefen_verdict="NO-GO", pruefen_returncode=2,
+                                    audit_urteil_vermerk="go: bindet nicht")
+    state["pruefen_report"]["findings"][0].update(
+        blockers=["Blocker-Wortlaut"], einwaende=["Einwand-Wortlaut"])
+    texte = []
+    def gh(*args):
+        texte.append(gp.Path(args[-1]).read_text(encoding="utf-8"))
+        return "https://github.com/test/repo/issues/4711#issuecomment-99"
+    monkeypatch.setattr(ts, "_gh", gh)
+    status, grund = gp._hinweis_kommentar_schreiben(state)
+    assert status == "bestaetigt", grund
+    assert "Blocker-Wortlaut" in texte[0] and "Einwand-Wortlaut" in texte[0]
+    assert "Rand-Hinweis eins" in texte[0]

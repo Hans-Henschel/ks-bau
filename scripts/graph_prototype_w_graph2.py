@@ -1071,6 +1071,7 @@ class GraphState(TypedDict):
     # --- W-GRAPH-ABSCHLUSS-KNOTEN-1 E3: Speichern und Abschluss. ---
     bau_commits: int                        # Commits dieses Laufs auf dem Ticket-Zweig
     commit_block_grund: Optional[str]       # gesetzt = Lauf endet vor dem Test
+    commit_schaden: bool                   # roter Commit-Inhalt -> Reparatur mit alten Bau-Start-Marken
     # --- Ticket #1266, rein ADDITIV (Alt-Checkpoints ohne Feld = heute). ---
     kern_budget_go: Optional[str]           # Hans' Go-Wortlaut "<JJJJ-MM-TT> <Wortlaut>" (--kern-budget-go); None = keine Go-Zeile
     bau_start_head: Optional[str]           # HEAD beim Eintritt der laufenden Bau-Runde; None = nicht gemessen
@@ -1422,9 +1423,10 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
         return None
 
     def ohne_file_links(text):
-        return re.sub(r"\[([^\]]*)\]\(file:(?://)?(/[^)]*)\)",
+        return re.sub(r"\[([^\]]*)\]\((?:<file:(?://)?(/[^>]+)>|"
+                      r"file:(?://)?(/(?:[^()]|\([^()]*\))*))\)",
                       lambda m: "%s (`%s`)" % (
-                          m.group(1), re.sub(r"^/(?=[a-z]:/)", "", m.group(2),
+                          m.group(1), re.sub(r"^/(?=[a-z]:/)", "", m.group(2) or m.group(3),
                                              flags=re.IGNORECASE)),
                       text, flags=re.IGNORECASE)
 
@@ -1978,7 +1980,10 @@ def build_node(state: GraphState) -> dict:
     # immer in der Rueckgabe: ein ausgelassener liesse die Marke der
     # Vorrunde stehen. Lesefehler -> ausdruecklich None (laut), dann wertet
     # `commit_node` kein "HEAD neu".
-    if not _ist_test_welle(state["welle_id"]):
+    if state.get("commit_schaden"):
+        # Reparatur derselben Runde: gesunde Bau-Dateien sind keine Fremdarbeit.
+        marke_updates["commit_schaden"] = False
+    elif not _ist_test_welle(state["welle_id"]):
         try:
             marke_updates["bau_start_head"] = _current_head_sha(
                 Path(arbeits_wurzel(state)))
@@ -2018,7 +2023,7 @@ def build_node(state: GraphState) -> dict:
     # E2 #2221: `bindet` am Audit-Halt ist das Router-Urteil, dass der Einwand
     # im Auftrag ankommt - auch wenn der Schalter `e2_rueckkanal_scharf` aus ist.
     bindet_urteil = state.get("audit_halt_weg") == AUDIT_HALT_BINDET
-    if state.get("e2_rueckkanal_scharf") or bindet_urteil:
+    if state.get("e2_rueckkanal_scharf") or bindet_urteil or state.get("commit_schaden"):
         e2_updates = e2_auftrag_ableiten(state)
         if bindet_urteil:
             if not e2_updates.get("e2_task_file"):
@@ -3463,6 +3468,15 @@ def commit_node(state: GraphState) -> dict:
         sys.stderr.write("[COMMIT] ⛔ %s\n" % text)
         return {"commit_block_grund": text}
 
+    def schaden(grund):
+        if not _eskalation_an(state):
+            return block(grund)
+        text = "Commit-Inhalt beschaedigt: %s" % grund
+        sys.stderr.write("[COMMIT] Reparatur noetig: %s\n" % text)
+        return {"commit_schaden": True, "test_returncode": 1,
+                "test_rot_block": [text], "test_output_tail": [text],
+                "letzte_quelle": "test"}
+
     wurzel = arbeits_wurzel(state)
     nr, nr_grund = ticket_nr_aus_ordner(wurzel)
     if nr is None:
@@ -3475,7 +3489,7 @@ def commit_node(state: GraphState) -> dict:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     compile(inhalt, pfad, "exec", dont_inherit=True)
-            except (SyntaxError, ValueError) as exc:
+            except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
                 return str(exc)
         elif bytes([0]) in inhalt:
             return "Null-Byte im Dateiinhalt"
@@ -3488,21 +3502,27 @@ def commit_node(state: GraphState) -> dict:
                 ".js", ".css", ".html", ".sh"}:
             return None
         if ref is not None:
+            modus = _git_im_ordner(wurzel, "ls-tree", ref, "--", ":(literal)%s" % pfad)
+            if modus.returncode != 0:
+                return "%s: committierter Modus nicht lesbar" % _pfad_anzeige(pfad)
+            if not modus.stdout.startswith(("100644 ", "100755 ")):
+                return None  # Symlinks/Submodule sind kein pruefbarer Quelltext.
             blob = subprocess.run(["git", "show", "%s:%s" % (ref, pfad)],
-                                  cwd=wurzel, capture_output=True)
+                                  cwd=wurzel, capture_output=True,
+                                  **start_hilfe.verborgen_kwargs())
             if blob.returncode != 0:
                 return "%s: committierter Inhalt nicht lesbar" % _pfad_anzeige(pfad)
             inhalt = blob.stdout
         else:
-            if not datei.is_file():
+            if datei.is_symlink() or not datei.is_file():
                 return None
             inhalt = datei.read_bytes()
         fehler = datei_fehler(inhalt, pfad)
         if fehler is None:
             return None
-        basis = state.get("bau_start_head") or "HEAD"
         alt = subprocess.run(["git", "show", "%s:%s" % (basis, pfad)],
-                             cwd=wurzel, capture_output=True)
+                             cwd=wurzel, capture_output=True,
+                             **start_hilfe.verborgen_kwargs())
         if alt.returncode == 0 and datei_fehler(alt.stdout, pfad) is not None:
             sys.stderr.write("[COMMIT] Hinweis: %s schon vor Bau-Start "
                              "beschaedigt: %s\n" % (_pfad_anzeige(pfad), fehler))
@@ -3515,6 +3535,11 @@ def commit_node(state: GraphState) -> dict:
              ":(exclude)%s" % ticket_sitzung.AUFTRAG]
     runde = int(state.get("bau_commits") or 0) + 1
     try:
+        basis_lauf = _git_im_ordner(wurzel, "merge-base", "origin/main", "HEAD")
+        if basis_lauf.returncode != 0 or not basis_lauf.stdout.strip():
+            return block("Merge-Basis mit origin/main nicht lesbar: %s"
+                         % _git_fehlertext(basis_lauf))
+        basis = basis_lauf.stdout.strip()
         stand = _git_im_ordner(wurzel, "status", "--porcelain", *pfade,
                                fehler="surrogateescape")
         if stand.returncode != 0:
@@ -3578,7 +3603,6 @@ def commit_node(state: GraphState) -> dict:
                 # Historie bleibt unangetastet, ein Runden-Brief im
                 # Selbst-Commit des Bauers wird nur laut gemeldet.
                 diff = _git_im_ordner(wurzel, "diff", "--name-only", "-z",
-                                      "--diff-filter=d",
                                       "%s..%s" % (start_head, jetzt_head),
                                       fehler="surrogateescape")
                 if diff.returncode != 0:
@@ -3588,13 +3612,6 @@ def commit_node(state: GraphState) -> dict:
                 else:
                     vorab = state.get("bau_start_stand")
                     for p in (diff.stdout or "").split(chr(0)):
-                        # Offene Bau-Dateien werden unten in der Fassung
-                        # geprueft, die wir neu committen. Fuer alle anderen
-                        # zaehlt nur der Blob im Bauer-Commit, nicht der Ordner.
-                        if p and p not in kandidaten:
-                            fehler = pruefe_datei(p, ref=jetzt_head)
-                            if fehler is not None:
-                                return block(fehler)
                         if p and _E2_RUNDEN_BRIEF.search(
                                 p.replace(chr(92), "/").rsplit("/", 1)[-1]):
                             sys.stderr.write("[COMMIT] ⚠ Runden-Brief %s im "
@@ -3603,6 +3620,18 @@ def commit_node(state: GraphState) -> dict:
                                 and vorab[p] == _fingerabdruck_oder_none(wurzel, p)):
                             sys.stderr.write("[COMMIT] ⚠ fremde Vorab-Aenderung "
                                              "%s im Selbst-Commit des Bauers\n" % _pfad_anzeige(p))
+        # Auch nach Neustart: alle eigenen HEAD-Dateien seit der Merge-Basis.
+        # Offene Kandidaten werden dagegen in der zu committenden Fassung geprueft.
+        eigen = _git_im_ordner(wurzel, "diff", "--name-only", "-z",
+                               "--diff-filter=d", "%s..HEAD" % basis,
+                               fehler="surrogateescape")
+        if eigen.returncode != 0:
+            return block("eigene Commit-Dateien nicht lesbar: %s" % _git_fehlertext(eigen))
+        for p in (eigen.stdout or "").split(chr(0)):
+            if p and p not in kandidaten:
+                fehler = pruefe_datei(p, ref="HEAD")
+                if fehler is not None:
+                    return schaden(fehler)
         if not kandidaten:
             if kopf_bewegt:
                 return {"bau_commits": runde}
@@ -3613,7 +3642,7 @@ def commit_node(state: GraphState) -> dict:
         for p in kandidaten:
             fehler = pruefe_datei(p)
             if fehler is not None:
-                return block(fehler)
+                return schaden(fehler)
         # Kein :(exclude) beim add: Git lehnt es fuer eine per info/exclude
         # ignorierte Datei mit Exit 1 ab (Befund 58-t992). Das reset haelt beide
         # Papiere auch dann draussen, wenn sie schon vorgemerkt sind (add -f).
@@ -3625,7 +3654,8 @@ def commit_node(state: GraphState) -> dict:
             return subprocess.run(
                 ["git", *args, "--pathspec-from-file=-", "--pathspec-file-nul"],
                 cwd=wurzel, capture_output=True, text=True, encoding="utf-8",
-                errors="surrogateescape", input=pfade)
+                errors="surrogateescape", input=pfade,
+                **start_hilfe.verborgen_kwargs())
 
         # Pfade, die weder im Arbeitsbaum noch im Index stehen (Quelle einer
         # vorgemerkten Umbenennung), kennt weder `add` noch `commit --only`:
@@ -3685,8 +3715,10 @@ def commit_node(state: GraphState) -> dict:
 
 
 def route_nach_commit(state) -> str:
-    """Reine Routen-Funktion — mutiert NICHTS. Block gesetzt -> END, sonst Test."""
-    return END if state.get("commit_block_grund") else "test_node"
+    """Rein: Git-Block -> END, beschaedigter Inhalt -> Reparatur, sonst Test."""
+    if state.get("commit_block_grund"):
+        return END
+    return "eskalation_node" if state.get("commit_schaden") else "test_node"
 
 
 def e4_testbericht_zaehlen(bericht_pfad) -> tuple:
@@ -5383,6 +5415,11 @@ def _hinweis_kommentar_schreiben(state):
             zeilen.append("Hinweis %d/%d · %s:" % (
                 i, len(hinweise), _pruef_zeilen._einzeilig(h["pruefer"])))
             zeilen.extend(_pruef_zeilen._zitat([h["hinweis"]], ""))
+    if _router_urteil_bindet_nicht(state):
+        # NO-GO bleibt als Wortlaut erhalten, auch wenn der Router weitergeht.
+        befund = e2_maengel_block(state.get("pruefen_report"), 1)
+        if befund:
+            zeilen.extend(_pruef_zeilen._zitat([befund], ""))
     import absender_vormerkung
     text = absender_vormerkung.mit_sitzungsmarke("\n".join(zeilen))
     try:
@@ -5888,7 +5925,7 @@ def build_graph(checkpoint_db=None):
     graph.add_conditional_edges(
         "commit_node",
         route_nach_commit,
-        {"test_node": "test_node", END: END},
+        {"test_node": "test_node", "eskalation_node": "eskalation_node", END: END},
     )
     graph.add_node("abschluss_node", abschluss_node)
     graph.add_edge("abschluss_node", END)
@@ -7221,21 +7258,35 @@ def _treue_luecken_zeilen(treue_report) -> list:
                     folge = leer_kopf.group(1)
                     signal = re.search(
                         r"\b(?:aber|jedoch|allerdings|außer|ausgenommen|bis auf|"
-                        r"fehl\w*|ungedeckt|[a-z]+\d+[a-z]*)\b|"
+                        r"fehl\w*|ungedeckt|ausgelassen|weggelassen|gestrichen|"
+                        r"vergessen|entfallen|[a-z]+\d+[a-z]*)\b|"
                         r"\boffen(?:e|en)?\b(?!\s+lücken?\b)|"
                         r"\bnicht\s+(?:abgedeckt|gedeckt|enthalten|geliefert|"
                         r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b",
                         folge, re.IGNORECASE)
-                    # Vor dem Kleinschreiben trennen: Abkuerzungen (u. a.,
-                    # Z. 425) und Semikola sind keine Satzgrenzen.
-                    saetze = re.split(
-                        r'(?:(?<=[^\W\d_]{3})|(?<=[)"„“”»«]))[.!?]'
-                        r'["„“”»«]*\s+(?=[A-ZÄÖÜ"„“”»«])', folge)
+                    # Jeder Teilsatz muss selbst verneinen; Klammer-Inhalt
+                    # (z. B. u. a., Z. 425) erzeugt dabei keine Teilsaetze.
+                    tiefe = 0
+                    saetze = []
+                    anfang = 0
+                    for i, zeichen in enumerate(folge):
+                        if zeichen == "(":
+                            tiefe += 1
+                        elif zeichen == ")":
+                            tiefe = max(0, tiefe - 1)
+                        elif tiefe == 0 and zeichen in ".!?;,":
+                            saetze.append(folge[anfang:i])
+                            anfang = i + 1
+                    saetze.append(folge[anfang:])
                     alle_verneint = all(
                         re.search(r'\bkein(?:e|en)?\b.*?\blücken?\b|'
                                   r'\bnicht\s+als\s+["„“”»«]*lücken?\b',
                                   s, re.IGNORECASE)
-                        for s in saetze if s.strip())
+                        or re.fullmatch(
+                            r'(?:sie sind unter|siehe|vgl|verweis auf)\s*'
+                            r'["„“”»«]*freie befunde["„“”»«]*\s*(?:aufgeführt)?',
+                            s.strip(), re.IGNORECASE)
+                        for s in saetze if s.strip(' "„“”»«'))
                     if not signal and alle_verneint:
                         continue
                 if rest and rest not in ("keine", "keine lücken", "entfällt", "—", "-"):
