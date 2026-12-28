@@ -601,6 +601,9 @@ def klassifiziere(mitschriften: list, huellen: list, zaehler: dict, fenster_ende
     nach_kennung: dict = defaultdict(list)
     nach_welle: dict = defaultdict(list)
     for h in huellen:
+        # Nachtraegliche Verbrauchs-Pakete belegen keine laufende Aufzeichnung.
+        if h["anlass"] == "sitzung":
+            continue
         if h["pruefung_id"]:
             nach_kennung[h["pruefung_id"]].append(h)
         nach_welle[h["welle"]].append(h)
@@ -610,7 +613,8 @@ def klassifiziere(mitschriften: list, huellen: list, zaehler: dict, fenster_ende
         erwartet = max(1, len(m["zeilen"]))
         a = m["zeit"] - timedelta(seconds=MITSCHRIFT_VORLAUF_S)
         b = m["zeit"]
-        # Geschwister koennen auch Bau-Huellen (anlass=bau) sein; Weg war aktiv, wenn irgendeine Huelle der Welle laeuft
+        # Geschwister koennen auch Bau-Huellen (anlass=bau) sein,
+        # aber keine nachtraeglichen Sitzungs-Pakete.
         geschwister = [h for h in nach_welle.get(m["welle"], [])
                        if h["pruefung_id"] != m["kennung"] and passt_set(m["set_id"], h["set_id"])
                        and _ueberlappt(h, a, b, fenster_ende)]
@@ -935,9 +939,11 @@ def ram_obergrenze(von: datetime, bis: datetime) -> str:
 
 
 def sets_je_stunde(huellen: list, von: datetime, bis: datetime) -> dict:
-    """{Stunde (UTC, ISO): Anzahl verschiedener set_id} ueber Huellen mit Start im Fenster."""
+    """Aktive Sets je Startstunde (UTC), ohne nachtraegliche Sitzungs-Pakete."""
     je: dict = defaultdict(set)
     for h in huellen:
+        if h["anlass"] == "sitzung":
+            continue
         if h["start"] and von <= h["start"] <= bis and h["set_id"]:
             je[h["start"].strftime("%Y-%m-%dT%H:00Z")].add(h["set_id"])
     return {k: len(v) for k, v in sorted(je.items())}
@@ -1200,7 +1206,7 @@ def bericht_text(d: dict) -> str:
     else:
         if d["huellen_abgeschnitten"]:
             out += ["**Achtung:** Hüllen-Abfrage abgeschnitten (Seitengrenze %d) — Zahlen unvollständig." % LANGFUSE_MAX_SEITEN, ""]
-        out += ["Hinweis: „Geschwister“ sind alle anderen Hüllen der Welle im Zeitfenster, auch Bau-Hüllen (`anlass=bau`); "
+        out += ["Hinweis: „Geschwister“ sind andere Hüllen der Welle im Zeitfenster, auch Bau-Hüllen (`anlass=bau`), aber keine Sitzungs-Nachträge (`anlass=sitzung`); "
                 "die Art steht je Zeile im Grund.", ""]
         k = Counter(m["klasse"] for m in d["klassifiziert"])
         out += _tabelle(["Klasse", "Anzahl", "Bedeutung"], [

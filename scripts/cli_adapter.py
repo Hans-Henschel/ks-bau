@@ -809,7 +809,7 @@ def _trace_felder(args, *, mit_kontingent=True):
         if kontolabel:
             felder["konto"] = kontolabel
             felder["kostenart"] = kostenart(kontolabel)
-            if mit_kontingent and _trace_an():
+            if mit_kontingent and felder['anlass'] != 'sitzung' and _trace_an():
                 stand = kontingent_stand(kontolabel, modell=args.model)
                 if stand:
                     felder["kontingent_start"] = stand
@@ -1049,7 +1049,7 @@ def _sitzungs_spur(name, run_type, startzeit, metadata, *, inputs=None, run_id=N
             with tracing_context(parent=lauf, client=lauf.client):
                 yield lauf
         finally:
-            lauf.end()
+            lauf.end(end_time=startzeit)
             lauf.patch()
     return spur()
 
@@ -1164,7 +1164,8 @@ def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
                        if kurzname == "sitzung" else _ls_trace(
                            name=VERBRAUCH_NAME, run_type="llm", metadata=metadata, **_kw))
             with kontext as lauf:
-                lauf.end(outputs={"usage_metadata": usage})
+                ende = {"end_time": startzeit} if kurzname == "sitzung" else {}
+                lauf.end(outputs={"usage_metadata": usage}, **ende)
     except Exception as exc:
         sys.stderr.write("[trace] Verbrauchs-Generation nicht erzeugt: %s\n" % exc)
         _LETZTER_LAUF["verbrauch_quelle"] = "export_fehler"
@@ -1391,7 +1392,7 @@ def _mit_trace(fn, args):
             try:
                 from lauf_kosten import kontingent_stand
                 kontolabel = _felder.get("konto")
-                if kontolabel and _trace_an():
+                if kontolabel and _felder.get('anlass') != 'sitzung' and _trace_an():
                     stand = kontingent_stand(kontolabel, modell=args.model)
                     if stand:
                         _LETZTER_LAUF["kontingent_ende"] = stand
@@ -1421,7 +1422,7 @@ def _mit_trace(fn, args):
         if getattr(args, "anlass", None) == "sitzung":
             with _sitzungs_spur(TRACE_NAME, "chain", args.sitzungs_startzeit,
                                metadaten, inputs=felder, run_id=run_id) as lauf:
-                lauf.end(outputs=_kern(**felder))
+                lauf.end(outputs=_kern(**felder), end_time=args.sitzungs_startzeit)
         else:
             gehuellt(**felder, langsmith_extra={"metadata": metadaten,
                                                 "run_id": run_id})
