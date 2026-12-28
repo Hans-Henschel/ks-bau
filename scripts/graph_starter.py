@@ -2525,6 +2525,20 @@ def _vorflug_pruefer_override(args, teil):
     return None
 
 
+def _startnamen_setzen(args):
+    """#5420: alle Modell-Angaben des Starts EINMAL auf den Startnamen setzen (laut),
+    bevor Namens-, Freigabe- und Widerspruchs-Pruefung sie vergleichen."""
+    import model_registry
+    for feld in ("build_model", "beispiel_model", "plan_modell"):
+        wert: str | None = getattr(args, feld, None)
+        start: str | None = model_registry.startname(wert)
+        if start != wert:
+            print(f"[graph-starter] HINWEIS (Startname): --{feld.replace('_', '-')} "
+                  f"{wert} startet als {start} — {model_registry.startgrund(wert)}",
+                  file=sys.stderr)
+            setattr(args, feld, start)
+
+
 def starte(args) -> int:
     # Nur die eigene Kennung darf die Quelle der geerbten Angaben sein.
     try:
@@ -2536,6 +2550,7 @@ def starte(args) -> int:
     angaben_fehler = _angaben_aus_quittung(args)
     if angaben_fehler:
         return _fail(angaben_fehler)
+    _startnamen_setzen(args)  # nach der Quittung: auch geerbte Angaben
     python = args.python or sys.executable
 
     # SYS-GRAPH-PFLEGE-01 E3: ein gewaehlter Teil verlangt nur, was seine

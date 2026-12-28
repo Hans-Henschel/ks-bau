@@ -470,8 +470,14 @@ def modell_aus_rotation(native_key, ausschluss_familie=None, nur_clis=None):
         wahl = frei[0]
         return wahl, [(wahl["cli"], wahl["model"])]
 
-    return pruefer_rotation.zieh(native_key, waehle_fn,
+    wahl: dict | None = pruefer_rotation.zieh(native_key, waehle_fn,
                                  melder=_rotation_melder)[0]
+    if wahl is None:
+        return None
+    # #5420: Startname erst NACH `zieh` — der Vermerk behaelt den Platz, Lauf und
+    # gespeichertes Modell nennen, was startet.
+    import model_registry  # noqa: PLC0415
+    return dict(wahl, model=model_registry.startname(wahl["model"]))
 
 
 def sperre_konto_bei_kontingent(modell, meta):

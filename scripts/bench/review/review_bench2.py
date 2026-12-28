@@ -186,6 +186,8 @@ def messe(modell, wiederholungen=3, effort=None):
     from pathlib import Path
     from gegencheck import ist_anbieter_absage
     from bench.gobias import gobias_messung as gm
+    # #5420: Modell und Denkstufe aus dem Startnamen.
+    modell, effort = gm.startangabe(modell, effort)
     # Gemeinsamer Eingang: Konto-Liste und Effort gelten fuer jeden Aufrufer (auch pruefer_messung).
     pruefe_effort(pruefe_modell(modell)[0], effort)
     cli, name = gm.pr2_zerlege_modell(modell)

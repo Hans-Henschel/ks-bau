@@ -522,6 +522,9 @@ def main(argv=None):
     try:
         if args.befehl == "vorbereiten":
             return vorbereiten(args)
+        if args.befehl in ("vorflug", "messen"):
+            # #5420: Beleg, Denkstufe und Lauf nennen das Modell, das startet.
+            args.modell, args.effort = gm.startangabe(args.modell, args.effort)
         if args.befehl == "vorflug":
             return vorflug(args.modell, args.effort)
         if args.befehl == "tabelle":

@@ -720,6 +720,24 @@ def _pruef_beleg(basis, pruef_art, freigabe, freigabe_fn=None, karte_fn=None):
     return freigabe_fn(basis, art)
 
 
+def _bau_startname(bau_modell):
+    """#5420: `--bau-modell` unter dem Startnamen, damit ein Modell in keiner
+    Schreibweise den eigenen Bau prueft; ohne Angabe unveraendert."""
+    if bau_modell is None or not str(bau_modell).strip():
+        return bau_modell
+    return model_registry.startname(str(bau_modell).strip())
+
+
+def _bau_modell_umschreiben(args):
+    """#5420: `args.bau_modell` auf den Startnamen setzen, bei Aenderung laut."""
+    angabe: str | None = getattr(args, "bau_modell", None)
+    start: str | None = _bau_startname(angabe)
+    if start != angabe:
+        sys.stderr.write("HINWEIS (Startname): --bau-modell %s zaehlt als %s\n"
+                         % (angabe, start))
+        args.bau_modell = start
+
+
 def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
                          freigabe=STANDARD_FREIGABE, pruef_art=None, pruef_stufe=None,
                          freigabe_fn=None):
@@ -740,6 +758,7 @@ def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
     das die Arbeit gebaut hat). Kein Karten-Treffer: keine Wirkung, denn ein
     Pruefer braucht eine Karten-Freigabe.
     """
+    bau_modell = _bau_startname(bau_modell)
     anzahl = pruefer_zahl(pruef_art, pruef_stufe)
     if len(pairing) != anzahl:
         return False, (("Pruefer-Paar muss GENAU zwei Pruefer haben, hat %d"
@@ -876,6 +895,7 @@ def bau_familie(bau_modell):
     stillen Freigabe. Dieselbe Linie wie `assert_pairing_fremd` bei einer
     unbekannten Native-Familie.
     """
+    bau_modell = _bau_startname(bau_modell)
     if bau_modell is None or not str(bau_modell).strip():
         return None, None
     fam = familie(bau_modell)
@@ -911,6 +931,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     gemeldet; sie ordnet und schliesst nichts aus.
     """
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
+    bau_modell = _bau_startname(bau_modell)
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     roh = list(zugangsliste(kandidaten_fn))
@@ -4533,6 +4554,8 @@ def cmd_check(args, register=None):
     else:
         pruefung_id = uuid.uuid4().hex[:12]
     pruef_runde = getattr(args, "pruef_runde", None) or "unbekannt"
+    # #5420: --bau-modell EINMAL am Eingang; alle Leser unten sehen den Startnamen.
+    _bau_modell_umschreiben(args)
     # E23 T5: der Schalter ist die einzige Quelle; er gilt nur im Audit.
     mit_rueckverfolgung = bool(getattr(args, "mit_rueckverfolgung", False)
                                and getattr(args, "pruef_art", None) == "audit")
@@ -5727,6 +5750,7 @@ def main(argv=None):
                              "Zustandsort. Ohne Schalter: Halt, und der Plan "
                              "wird repariert.")
     args = parser.parse_args(argv)
+    _bau_modell_umschreiben(args)  # #5420: vor den Audit-Pflichtangaben
     # F2a (W-LANGSTACK-SETID-AUTO): fehlt --set-id, aus dem Worktree-Pfad ableiten;
     # explizit gesetzter Wert gewinnt. Fail-open (bei None bleibt der sichtbare
     # Platzhalter `unbekannt`). Setzt KEINEN Absturz-Merker (gegencheck hat keinen).

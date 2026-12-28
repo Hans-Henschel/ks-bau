@@ -6108,6 +6108,28 @@ def _mit_kern_waechter(fn, args):
     return rc
 
 
+def _startname_setzen(args):
+    """#5420: `args.model` auf den Startnamen (`model_registry.STARTNAMEN`) setzen,
+    bei Aenderung laut; so nennen Start, Bericht und Mitschrift denselben Namen.
+    Eine genannte Denkstufe folgt dem Startnamen (bei agy laeuft die aus dem Namen),
+    auch wenn der Name selbst schon der Startname ist."""
+    grund: str | None = model_registry.startgrund(args.model)
+    if grund is None:
+        return
+    start: str = model_registry.startname(args.model)
+    if start != args.model:
+        sys.stderr.write("HINWEIS (Startname): %s startet als %s — %s\n"
+                         % (args.model, start, grund))
+        args.model = start
+    stufe: str = start.rpartition("-")[2]
+    effort: str | None = getattr(args, "effort", None)
+    if effort and effort != stufe and stufe in ("low", "medium", "high"):
+        sys.stderr.write("HINWEIS (Startname): Denkstufe %s gilt nicht, Lauf und "
+                         "Mitschrift von %s nennen %s (Stufe des Startnamens)\n"
+                         % (effort, start, stufe))
+        args.effort = stufe
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="cli_adapter — ein fremdes CLI-Modell headless (Mechanismus).")
     sub = parser.add_subparsers(dest="cmd")
@@ -6270,6 +6292,7 @@ def main(argv=None):
 
     if args.cmd == "run":
         lastsicht.messe_prozessbaum("cli_adapter")  # GL-18: erste Anweisung des Laufs
+        _startname_setzen(args)  # #5420: VOR _mit_trace, die Huelle liest args.model
         # F2a (W-LANGSTACK-SETID-AUTO): fehlt --set-id, aus dem Worktree-Pfad
         # ableiten; explizit gesetzter Wert gewinnt. Sitzt VOR _mit_trace, damit
         # sowohl das Trace-Feld (_trace_felder :533) als auch cmd_run den

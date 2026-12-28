@@ -593,6 +593,7 @@ def laufe(faelle, cli, modell, ergebnis_pfad, parallel, rufe_fn,
 
 
 def cmd_laufen(args):
+    args.modell, args.effort = startangabe(args.modell, args.effort)
     cli, modell = langstack_probe._zerlege_modell(args.modell)
     if args.parallel < 1:
         print("FEHLER: --parallel muss >= 1 sein", file=sys.stderr)
@@ -835,13 +836,39 @@ def auswertung_markdown(zeilen, modell_name, vergleiche=None, nur_soll=None):
     return "\n".join(out)
 
 
+def _auswerte_modell(angefordert, datei=None):
+    """#5420: `--modell` unter dem Startnamen. Nennt `--datei` eine alte Datei der
+    angeforderten Schreibweise, bleibt es bei dieser (ihr Lauf lief so)."""
+    import model_registry  # noqa: PLC0415
+    if datei is not None and datei.startswith(modell_slug(angefordert) + "_"):
+        return angefordert
+    return model_registry.startspec(angefordert)
+
+
+def _melde_alte_dateien(angefordert, modell, ordner, ende, striche, gewertet):
+    """Gibt es zur angeforderten Schreibweise alte Dateien, nennt eine Zeile beide."""
+    if modell == angefordert:
+        return
+    alt_slug: str = modell_slug(angefordert)
+    alte: list[str] = sorted(
+        p.name for p in ordner.glob("%s_*%s.jsonl" % (alt_slug, ende))
+        if p.stem.count("_") == alt_slug.count("_") + striche)
+    neu: str = gewertet.name if gewertet else "keine %s_*%s.jsonl" % (modell_slug(modell), ende)
+    print("HINWEIS (Startname): --modell %s gilt als %s; gewertet: %s; alte, nicht "
+          "gewertete Datei(en): %s" % (angefordert, modell, neu, ", ".join(alte) or "keine"),
+          file=sys.stderr)
+
+
 def cmd_auswerten(args):
-    slug = modell_slug(args.modell)  # akzeptiert Slug UND cli:modell
+    modell: str = _auswerte_modell(args.modell, args.datei)
+    slug = modell_slug(modell)  # akzeptiert Slug UND cli:modell
     kandidaten = sorted(p for p in BELEGE_DIR.glob("%s_*.jsonl" % slug)
                         if (args.datei is None or p.name == args.datei))
     if args.datei is None:
         kandidaten = [p for p in kandidaten if p.stem.count("_") ==
                       slug.count("_") + 1]  # ohne Suffix-Laeufe (_smoke)
+    _melde_alte_dateien(args.modell, modell, BELEGE_DIR, "", 1,
+                        kandidaten[-1] if kandidaten else None)
     if not kandidaten:
         print("FEHLER: keine Ergebnisdatei %s_*.jsonl in %s" % (slug, BELEGE_DIR),
               file=sys.stderr)
@@ -857,7 +884,7 @@ def cmd_auswerten(args):
         vz, skip = normalisiere_qwen(roh)
         print("[auswerten] Vergleich: %d Zeilen, %d skip_* ausgelassen" % (len(vz), skip))
         vergleiche.append(("qwen3:8b (Altlauf 2026-09-17)", vz))
-    md = auswertung_markdown(zeilen, args.modell, vergleiche, nur_soll=args.nur_soll)
+    md = auswertung_markdown(zeilen, modell, vergleiche, nur_soll=args.nur_soll)
     print(md)
     # Gefilterte Auswertung bekommt eigenen Namen — ueberschreibt nie die volle.
     zusatz = "" if args.nur_soll is None else "_nur-%s" % args.nur_soll.lower()
@@ -911,10 +938,13 @@ def begruendungen_markdown(zeilen, modell_name, quelle_name, nur_predicted=None,
 
 
 def cmd_begruendungen(args):
-    slug = modell_slug(args.modell)
+    modell: str = _auswerte_modell(args.modell)
+    slug = modell_slug(modell)
     # Nur Haupt-Laeufe (ohne Suffix wie _smoke): <slug>_<datum>_antworten
     kandidaten = sorted(p for p in RUNTIME_DIR.glob("%s_*_antworten.jsonl" % slug)
                         if p.stem.count("_") == slug.count("_") + 2)
+    _melde_alte_dateien(args.modell, modell, RUNTIME_DIR, "_antworten", 2,
+                        kandidaten[-1] if kandidaten else None)
     if not kandidaten:
         print("FEHLER: keine Antwortdatei %s_*_antworten.jsonl in %s — Antworttexte "
               "werden erst seit dieser Fassung von `laufen` gespeichert."
@@ -924,7 +954,7 @@ def cmd_begruendungen(args):
     zeilen = lese_jsonl(quelle)
     nur_predicted = None if args.nur is None else args.nur.split("=", 1)[1]
     try:
-        md = begruendungen_markdown(zeilen, args.modell, quelle.name,
+        md = begruendungen_markdown(zeilen, modell, quelle.name,
                                     nur_predicted, args.max_zeichen)
     except ValueError as e:
         print("FEHLER: %s" % e, file=sys.stderr)
@@ -1157,6 +1187,24 @@ def _agy_stufe_aus_modell(modell):
         if (modell or "").lower().endswith("-" + stufe):
             return stufe
     return None
+
+
+def startangabe(spec, effort):
+    """#5420: (`cli:modell`, Denkstufe) so, wie das Modell wirklich startet.
+
+    Fuer Modelle aus `model_registry.STARTNAMEN` kommen Name UND eine genannte
+    Denkstufe aus dem Startnamen, damit ein Ergebnis nicht unter einer Stufe
+    gespeichert wird, die nicht lief. Ohne Zeile unveraendert.
+    """
+    import model_registry  # noqa: PLC0415
+    if model_registry.startgrund(spec.partition(":")[2]) is None:
+        return spec, effort
+    start: str = model_registry.startspec(spec)
+    stufe: str | None = None if effort is None else _agy_stufe_aus_modell(start)
+    if (start, stufe) != (spec, effort):
+        print("HINWEIS (Startname): %s (Denkstufe %s) startet als %s (Denkstufe %s)"
+              % (spec, effort, start, stufe), file=sys.stderr)
+    return start, stufe
 
 
 def pr2_denkstufe(cli, modell, effort):
@@ -3701,6 +3749,9 @@ def cmd_pruefreihe(args):
                 "(Bauplan W-PR2-HARNESS; Leiter je Harness: %s)"
                 % ", ".join("%s %s" % (c, w[1]) for c, w in
                             sorted(PR2_DENKSTUFEN_WEG.items())))
+        # #5420: ab hier Name und Stufe, unter denen das Modell startet.
+        args.modell, args.effort = startangabe(args.modell, args.effort)
+        cli, modell = pr2_zerlege_modell(args.modell)
         effort = pr2_denkstufe(cli, modell, args.effort)
         quelle = "--effort (ausdruecklich je Paar)"
         pruefgut = pr2_lade_pruefgut(args.runde, belege=args.pruefgut_ordner)
@@ -4140,6 +4191,7 @@ def pr2_abdichtung_vorschlag(ergebnisse):
 
 
 def cmd_abdichtung(args):
+    args.modell, args.effort = startangabe(args.modell, args.effort)
     cli, modell = pr2_zerlege_modell(args.modell)
     import eskalation  # noqa: PLC0415
     if args.effort is None and cli == "agy":
