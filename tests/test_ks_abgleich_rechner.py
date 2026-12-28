@@ -9,6 +9,7 @@ import copy
 import io
 import json
 import os
+import shutil
 import threading
 import subprocess
 import sys
@@ -499,7 +500,8 @@ WINGET_TREFFER = "Name Id      Version Available Source\r\n---------------------
 
 
 def _fragen(**teile):
-    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": False}
+    # RV-6-W4 E1: anmeldung ist eine Liste von Programm-Namen (Ja/Nein wird Liste).
+    fragen = {"programme": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False, "anmeldung": []}
     fragen.update(teile)
     return fragen
 
@@ -532,6 +534,31 @@ def _ersatz(monkeypatch, antworten):
         return Prozess(argv, code, None if text is None else text.encode("utf-8"), kw)
 
     monkeypatch.setattr(subprocess, "Popen", fake)
+    return aufrufe
+
+
+def _ersatz_anmeldung(monkeypatch, antworten, pfade=None):
+    """Ersetzt subprocess.Popen und shutil.which (nie ein echtes Programm): antworten[programm](argv) ->
+    (exit, stdout-Text, stderr-Text); stderr haengt nur dann an stdout, wenn der Aufruf stderr=subprocess.STDOUT
+    verlangt. `pfade[programm]` ist der which-Treffer (Vorgabe C:/ersatz/<name>.CMD), None = nicht gefunden."""
+    aufrufe = []
+    pfade = {} if pfade is None else pfade
+
+    def which(name):
+        return pfade.get(name, "C:/ersatz/%s.CMD" % name)
+
+    def fake(argv, **kw):
+        aufrufe.append((list(argv), kw))
+        programm = Path(argv[0]).stem.lower()
+        assert programm in antworten, "unerwarteter Programmaufruf: " + programm
+        code, aus, fehl = antworten[programm](list(argv))
+        text = "" if aus is None else aus
+        if kw.get("stderr") is subprocess.STDOUT and fehl:
+            text += fehl
+        return Prozess(argv, code, text.encode("utf-8"), kw)
+
+    monkeypatch.setattr(subprocess, "Popen", fake)
+    monkeypatch.setattr(shutil, "which", which)
     return aufrufe
 
 
@@ -628,6 +655,7 @@ def test_mcp_ist_nur_namen(monkeypatch, capsys):
 
 def test_einstellung_nur_der_wert(tmp_path, monkeypatch, capsys):
     # Faengt: Ausgabe von env-Block, Dateiinhalt oder Parser-Fehlertext (Auflage Halt 2); Attrappe, nie die echte Datei.
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)  # sonst gewinnt die Prozess-Umgebung vor der Attrappe
     datei = tmp_path / "settings.json"
 
     def frage(ort):
@@ -663,18 +691,163 @@ def test_einstellung_nur_der_wert(tmp_path, monkeypatch, capsys):
     assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
 
 
-def test_gh_anmeldung_nur_exit_code(monkeypatch, capsys):
-    # Faengt: Lesen oder Weitergeben der gh-Ausgabe; Exit != 0 als Messfehler statt "Anmeldung offen" (Plan: Hinweis, kein Fehler).
-    for code, erwartet in ((0, "vorhanden"), (1, "Anmeldung offen")):
-        aufrufe = _ersatz(monkeypatch, {"gh": lambda argv, c=code: (c, "Logged in " + GEHEIM)})
-        ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
-        assert _ist(ergebnis) == {"anmeldung:gh": erwartet}
+def test_compact_umgebung_vor_datei(tmp_path, monkeypatch, capsys):
+    # Faengt: Datei-Schluessel schlaegt die Prozess-Umgebung; "1M" wird nicht als 1000000 gelesen.
+    datei = tmp_path / "settings.json"
+    datei.write_text(json.dumps({"autoCompactWindow": 7}), encoding="utf-8")
+    frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(datei),
+                                    "schluessel": "autoCompactWindow"}])
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1M")
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 1000000}
+    assert ergebnis[0]["lage"] == "gemessen"
+    _kein_geheimnis(ergebnis, capsys)
+    # Umgebung gewinnt auch ohne lesbare Datei
+    ergebnis = kar.sammle(_fragen(einstellungen=[{"id": "einstellung:autoCompactWindow",
+                                                    "ort": str(tmp_path / "gibtsnicht.json"),
+                                                    "schluessel": "autoCompactWindow"}]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 1000000}
+    assert ergebnis[0]["lage"] == "gemessen"
+
+
+def test_compact_nur_datei_und_nirgends(tmp_path, monkeypatch):
+    # Faengt: leerer Umgebungswert gilt als gesetzter Wert; ohne Umgebung kein Datei-Schluessel gelesen;
+    # der Datei-Wert wird unveraendert gemeldet (kein Nachlesen der Form); fehlender Schluessel meldet "fehlt".
+    datei = tmp_path / "settings.json"
+    frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(datei),
+                                    "schluessel": "autoCompactWindow"}])
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    datei.write_text(json.dumps({"autoCompactWindow": "1M"}), encoding="utf-8")
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": "1M"}
+    assert ergebnis[0]["lage"] == "gemessen"
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")  # leer = nicht gesetzt, Datei gilt
+    assert _ist(kar.sammle(frage, wurzel=WURZEL)) == {"einstellung:autoCompactWindow": "1M"}
+    datei.write_text(json.dumps({"fremder_schluessel": GEHEIM}), encoding="utf-8")  # Schlüssel nirgends gesetzt
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": "fehlt"}
+    assert ergebnis[0]["lage"] == "gemessen"
+
+
+def test_compact_ungueltig_nie_fehlt(tmp_path, monkeypatch, capsys):
+    # Faengt: ungueltige Umgebungsform faellt still auf die Datei zurueck oder meldet "fehlt"; falsch typisierter
+    # Datei-Wert (kein int, Text oder bool) wird gemeldet oder "fehlt"; der Hinweis nennt die Quelle und gibt keinen
+    # ungueltigen Wert weiter.
+    datei = tmp_path / "settings.json"
+    frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(datei),
+                                    "schluessel": "autoCompactWindow"}])
+    datei.write_text(json.dumps({"autoCompactWindow": 1000000}), encoding="utf-8")
+    for roh in (GEHEIM, "1.5", "0", "2M"):
+        monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", roh)
+        ergebnis = kar.sammle(frage, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}, roh
+        assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"]
+        assert "Umgebung" in ergebnis[0]["hinweis"] and "Datei" not in ergebnis[0]["hinweis"]
+        _kein_geheimnis(ergebnis, capsys)
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    for wert in (1.5, None, [1], {"tief": GEHEIM}):
+        datei.write_text(json.dumps({"autoCompactWindow": wert}), encoding="utf-8")
+        ergebnis = kar.sammle(frage, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}, wert
+        assert ergebnis[0]["lage"] == "nicht_messbar" and "Datei" in ergebnis[0]["hinweis"]
+        _kein_geheimnis(ergebnis, capsys)
+
+
+def test_compact_dateiwert_unveraendert(tmp_path, monkeypatch, capsys):
+    # Nachtrag Runde 2: Der Wert aus settings.json kommt unveraendert als Ist an (int, Text, bool) und ergibt im
+    # Vergleich gegen das Soll 1000000 eine unbegruendete Abweichung, nie "gleich" und nie "nicht messbar".
+    # Fehlt der Leser im Klon, misst eine leere Umgebung die Datei weiter; nur der Umgebungs-Zweig verliert die Zeile.
+    datei = tmp_path / "settings.json"
+    frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(datei),
+                                    "schluessel": "autoCompactWindow"}])
+    zeilen = [{"id": "einstellung:autoCompactWindow", "soll": 1000000, "quelle": "q"}]
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    for wert in ("1000000", "1M", 2000000, 0, True):
+        datei.write_text(json.dumps({"autoCompactWindow": wert}), encoding="utf-8")
+        ergebnis = kar.sammle(frage, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"einstellung:autoCompactWindow": wert}, wert
+        assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None
+        rows, hinweise, anmeldungen = kar._vergleiche(zeilen, ergebnis, {}, {})
+        assert rows[0]["status"] == "unbegruendet", wert
+        assert hinweise == [] and anmeldungen == []
+        _kein_geheimnis(ergebnis, capsys)
+    datei.write_text(json.dumps({"autoCompactWindow": 1000000}), encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "kontext_fuellstand", None)  # alter Klon ohne den Leser
+    for umgebung in ("", None):
+        if umgebung is None:
+            monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", umgebung)
+        ergebnis = kar.sammle(frage, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 1000000}
         assert ergebnis[0]["lage"] == "gemessen"
-        if code == 1:
-            assert ergebnis[0]["hinweis"] == "gh: nicht angemeldet oder nicht pruefbar"
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1M")
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar"
+    assert "Umgebung" in ergebnis[0]["hinweis"] and "1M" not in ergebnis[0]["hinweis"]
+    _kein_geheimnis(ergebnis, capsys)
+
+
+def test_compact_nur_ein_schluessel_angefasst(tmp_path, monkeypatch, capsys):
+    # Faengt (Bau-Auflage Halt 2): Lesen des env-Blocks oder eines fremden Schluessels aus settings.json.
+    # Attrappe ohne env-Block; json.load liefert ein Objekt, das jeden Zugriff mitschreibt und Durchlaufen abweist.
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    zugegriffe = []
+
+    class Protokoll(dict):
+        def __contains__(self, schluessel):
+            zugegriffe.append(("in", schluessel))
+            return dict.__contains__(self, schluessel)
+
+        def __getitem__(self, schluessel):
+            zugegriffe.append(("[]", schluessel))
+            return dict.__getitem__(self, schluessel)
+
+        def __iter__(self):
+            raise AssertionError("Datei durchlaufen")
+
+        def keys(self):
+            raise AssertionError("Datei durchlaufen")
+
+        def items(self):
+            raise AssertionError("Datei durchlaufen")
+
+        def values(self):
+            raise AssertionError("Datei durchlaufen")
+
+        def get(self, schluessel, *args):
+            zugegriffe.append(("get", schluessel))
+            return dict.get(self, schluessel, *args)
+
+    daten = Protokoll({"fremder_schluessel": GEHEIM, "autoCompactWindow": 1000000})
+    assert "env" not in dict.keys(daten)  # Attrappe ohne env-Block
+    datei = tmp_path / "settings.json"
+    datei.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(kar.json, "load", lambda datei: daten)
+    frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow",
+                                    "ort": str(datei), "schluessel": "autoCompactWindow"}])
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": 1000000}
+    arten = {art for art, _ in zugegriffe}
+    assert zugegriffe and {schluessel for _, schluessel in zugegriffe} == {"autoCompactWindow"}
+    assert arten and arten <= {"in", "[]", "get"}  # jede korrekte Zugriffsart erlaubt, kein anderer Schluessel
+    _kein_geheimnis(ergebnis, capsys)
+
+
+def test_gh_anmeldung_nur_exit_code(monkeypatch, capsys):
+    # Faengt: Lesen oder Weitergeben der gh-Ausgabe; Exit 1 ohne Abmelde-Text als "Anmeldung offen" (Plan Abschnitt f).
+    # RV-6-W4 E1: anmeldung ist eine Liste; gh liest beide Stroeme zusammen im Speicher, nur Exit 1 mit Abmelde-Text ist offen.
+    for code, text, erwartet, hinweis in ((0, "Logged in " + GEHEIM, "vorhanden", None),
+                                          (1, "Logged in " + GEHEIM, None, kar.HINWEIS_ANTWORT_UNPASSEND)):
+        aufrufe = _ersatz(monkeypatch, {"gh": lambda argv, c=code, t=text: (c, t)})
+        ergebnis = kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:gh": erwartet}
+        assert ergebnis[0]["lage"] == ("gemessen" if erwartet else "nicht_messbar")
+        assert ergebnis[0]["hinweis"] == hinweis
         argv, kw = aufrufe[0]
         assert argv == ["gh", "auth", "status"]
-        assert kw["stdout"] is subprocess.DEVNULL and kw["stderr"] is subprocess.DEVNULL
+        assert kw["stdout"] is subprocess.PIPE and kw["stderr"] is subprocess.STDOUT
         _kein_geheimnis(ergebnis, capsys)
 
 
@@ -710,6 +883,7 @@ def test_pfad_ist(tmp_path):
 
 def test_fragen_aus_soll():
     # Faengt: Soll-Datei im Sammler statt Fragen vom Aufrufer; MCP in der Fern-Frage; soll_aus nicht aufgeloest.
+    # RV-6-W4 E1: anmeldung ist eine Liste der sieben Namen in Soll-Reihenfolge, je Rechner.
     soll, fehler = kar.lade_soll()
     assert fehler == []
     fragen, vorab = kar.fragen_aus_soll(soll, "hans02")
@@ -723,13 +897,18 @@ def test_fragen_aus_soll():
     assert fragen["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": "D:/00_AI_Projekte/01_Bau_System/Bau_System"}]
     assert fragen["einstellungen"] == [{"id": "einstellung:autoCompactWindow", "ort": "%USERPROFILE%\\.claude\\settings.json",
                                         "schluessel": "autoCompactWindow"}]
-    assert fragen["ablage"] is True and fragen["anmeldung"] is True
+    assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
     razer, _ = kar.fragen_aus_soll(soll, "razer")
     assert razer["pfade"] == [{"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True
+    assert razer["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     mini, _ = kar.fragen_aus_soll(soll, "hans-mini")
     assert mini["pfade"][0]["pfad"] == "C:/ks/Bau_System"
+    assert mini["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
+    for name in ("hans02", "hans-mini", "razer"):
+        assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("anmeldung:")] == [
+            "anmeldung:" + n for n in ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscale")]
     assert mini["aufgaben"] == [
         "KS-Herzschlag-Anmeldung", "KS_windows_exporter", "KS_lastwaechter", "KS_wartezeit",
         "KS_cswap_auto", "KS-Links-Dienst", "KS_prometheus", "KS_set_phase", "KS-Modell-Hinweise",
@@ -737,9 +916,10 @@ def test_fragen_aus_soll():
     json.dumps(fragen)  # muss als Text in den Quelltext des Sammlers passen
 
 
-def test_sammler_zeile_aus_quelltext(tmp_path):
+def test_sammler_zeile_aus_quelltext(tmp_path, monkeypatch):
     # Faengt: Sammler, der Modul-Namen der Datei braucht (Quelltext laeuft allein per python -c), mehr als eine
     # KS_ABGLEICH_IST-Zeile auf stdout, Dateiinhalt in der Ausgabe.
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)  # der Kind-Prozess erbt die Umgebung
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps({"fremder_schluessel": GEHEIM, "autoCompactWindow": 7}), encoding="utf-8")
     (tmp_path / "ordner").mkdir()
@@ -867,17 +1047,247 @@ def test_mcp_orca_suchweg(tmp_path, monkeypatch):
 
 
 def test_gh_nicht_startbar_nicht_messbar(monkeypatch):
-    # Faengt: nicht startbares gh als "Anmeldung offen" (Messfehler als Urteil); Exit 2 ist dagegen "Anmeldung offen" (Plan).
+    # Faengt: nicht startbares gh als "Anmeldung offen" (Messfehler als Urteil); Exit 2 ist "Alles andere: nicht messbar"
+    # (Plan Abschnitt f). RV-6-W4 E1: anmeldung ist eine Liste.
     def gh_weg(argv):
         raise FileNotFoundError("gh")
 
     _ersatz(monkeypatch, {"gh": gh_weg})
-    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+    ergebnis = kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL)
     assert _ist(ergebnis) == {"anmeldung:gh": None}
     assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"]
     _ersatz(monkeypatch, {"gh": lambda argv: (2, None)})
-    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
-    assert _ist(ergebnis) == {"anmeldung:gh": "Anmeldung offen"}
+    ergebnis = kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:gh": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"] == kar.HINWEIS_ANTWORT_UNPASSEND
+
+
+# --------------------------------------------------------------------------- #
+# RV-6-W4 E1 (#4648): Anmelde-Status von sieben Programmen, eine Schluss-Liste, rollen in --json.
+# Alle Programme sind Ersatz-Funktionen fuer subprocess.Popen und shutil.which; Ausgaben sind erfunden.
+# --------------------------------------------------------------------------- #
+def test_anmeldung_exit_null_ist_vorhanden(monkeypatch):
+    # Faengt: Programm fehlt in der Befehls-Tabelle oder verlangt bei Exit 0 ein Merkmal.
+    for name in ("gh", "claude", "codex", "pi", "agy"):
+        _ersatz_anmeldung(monkeypatch, {name: lambda argv: (0, "", "")})
+        ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:" + name: "vorhanden"}, name
+        assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None, name
+
+
+def test_anmeldung_ausdruecklich_abgemeldet_ist_offen(monkeypatch):
+    # Faengt: stderr wird bei gh/codex/agy verworfen; ausdrueckliche Abmeldung gilt nicht als offen.
+    faelle = {
+        "gh": (1, "", "You are not logged into any GitHub hosts. Run gh auth login to authenticate.\n"),
+        "claude": (1, '{"loggedIn": false}', ""),
+        "codex": (1, "", "Not logged in\n"),
+        "agy": (1, "", "Error: not signed in; run 'agy.exe login' to sign in\n"),
+    }
+    for name, antwort in faelle.items():
+        _ersatz_anmeldung(monkeypatch, {name: lambda argv, a=antwort: a})
+        ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:" + name: "Anmeldung offen"}, name
+        assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] == "nicht angemeldet", name
+
+
+def test_anmeldung_abgemeldet_bei_exit_null_ist_offen(monkeypatch):
+    # Faengt: Exit 0 gilt als "vorhanden", auch wenn die Antwort die Abmeldung ausdruecklich nennt (claude, pi).
+    # Faengt nicht: ob ein echtes Programm die Abmeldung unter einem anderen Feldnamen meldet.
+    faelle = {
+        "claude": ('{"loggedIn": false}', '{"loggedIn": true}'),
+        "pi": ('{"status": "not_ready"}', '{"status": "ready"}'),
+    }
+    for name, (abgemeldet, angemeldet) in faelle.items():
+        _ersatz_anmeldung(monkeypatch, {name: lambda argv, t=abgemeldet: (0, t, "")})
+        ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:" + name: "Anmeldung offen"}, name
+        assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] == "nicht angemeldet", name
+        _ersatz_anmeldung(monkeypatch, {name: lambda argv, t=angemeldet: (0, t, "")})
+        ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:" + name: "vorhanden"}, name
+        assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None, name
+
+
+def test_anmeldung_programm_fehlt_ist_nicht_messbar(monkeypatch):
+    # Faengt: fehlendes Programm gilt als "offen" oder wird trotzdem gestartet.
+    namen = ["claude", "codex", "opencode", "pi", "agy", "tailscale"]
+    aufrufe = _ersatz_anmeldung(monkeypatch, {n: lambda argv: (0, "", "") for n in namen}, {n: None for n in namen})
+    ergebnis = kar.sammle(_fragen(anmeldung=namen), wurzel=WURZEL)
+    assert aufrufe == []
+    assert _ist(ergebnis) == {"anmeldung:" + n: None for n in namen}
+    assert [z["lage"] for z in ergebnis] == ["nicht_messbar"] * len(namen)
+    assert {z["hinweis"] for z in ergebnis} == {"Programm nicht gefunden"}
+
+
+@pytest.mark.parametrize("name,antwort", [
+    ("claude", (3, '{"loggedIn": true}', "")),
+    ("claude", (1, "{}", "")),
+    ("claude", (1, '{"loggedIn": ', "")),
+    ("codex", (3, "", "")),
+    ("pi", (1, '{"status": "ready"}', "")),
+    ("pi", (1, "kein json", "")),
+    ("opencode", (1, "[]", "")),
+    ("opencode", (0, '{"nicht": "eine Liste"}', "")),
+    ("tailscale", (0, "[]", "")),
+    ("tailscale", (0, "kein json", "")),
+])
+def test_anmeldung_unerwartete_antwort_ist_nicht_messbar(monkeypatch, name, antwort):
+    # Faengt: ein Merkmal wird nicht verlangt oder kaputtes JSON wirft.
+    _ersatz_anmeldung(monkeypatch, {name: lambda argv, a=antwort: a})
+    ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:" + name: None}, antwort
+    assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"] == "Antwort passt nicht"
+
+
+def test_anmeldung_opencode_nur_credential_zaehlt(monkeypatch):
+    # Faengt: jede Verbindung zaehlt; der Aufruf traegt --standalone.
+    faelle = [
+        ("[]", "Anmeldung offen"),
+        ('[{"connections": [{"type": "env"}]}]', "Anmeldung offen"),
+        ('[{"connections": [{"type": "env"}, {"type": "credential"}]}]', "vorhanden"),
+    ]
+    for text, erwartet in faelle:
+        aufrufe = _ersatz_anmeldung(monkeypatch, {"opencode": lambda argv, t=text: (0, t, "")})
+        ergebnis = kar.sammle(_fragen(anmeldung=["opencode"]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:opencode": erwartet}, text
+        assert ergebnis[0]["lage"] == "gemessen"
+        argv = aufrufe[0][0]
+        assert "--standalone" in argv and "--format" in argv and "json" in argv, argv
+
+
+def test_anmeldung_pi_aufruf_ohne_erneuern(monkeypatch):
+    # Faengt: Aufruf kann Zugang erneuern (fehlendes --no-refresh oder PI_OFFLINE).
+    aufrufe = _ersatz_anmeldung(monkeypatch, {"pi": lambda argv: (1, '{"status": "not_ready"}', "")})
+    ergebnis = kar.sammle(_fragen(anmeldung=["pi"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:pi": "Anmeldung offen"}
+    argv, kw = aufrufe[0]
+    assert "--no-refresh" in argv and argv[argv.index("--provider") + 1] == "openai-codex"
+    assert kw["env"]["PI_OFFLINE"] == "1"
+
+
+def test_anmeldung_tailscale_backend_state(monkeypatch):
+    # Faengt: Exit-Code statt BackendState als Merkmal.
+    faelle = [
+        ((0, '{"BackendState": "NeedsLogin"}', ""), "Anmeldung offen"),
+        ((0, '{"BackendState": "Running"}', ""), "vorhanden"),
+        ((1, '{"BackendState": "Running"}', ""), "vorhanden"),
+        ((0, '{"BackendState": "Stopped"}', ""), None),
+        ((1, "", ""), None),
+    ]
+    for antwort, erwartet in faelle:
+        _ersatz_anmeldung(monkeypatch, {"tailscale": lambda argv, a=antwort: a})
+        ergebnis = kar.sammle(_fragen(anmeldung=["tailscale"]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:tailscale": erwartet}, antwort
+
+
+def test_anmeldung_starter_defekt_nie_offen(monkeypatch):
+    # Faengt: Teiltext zaehlt als Abmeldung; ein Startfehler bricht alle ab.
+    faelle = (("codex", (1, "fremder Fehler", "")),
+              ("codex", (1, "xx Not logged in yy", "")),
+              ("agy", (1, "fremder Fehler", "")),
+              ("agy", (1, "Fehler vor Freude", "")))
+    for name, antwort in faelle:
+        _ersatz_anmeldung(monkeypatch, {name: lambda argv, a=antwort: a})
+        ergebnis = kar.sammle(_fragen(anmeldung=[name]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:" + name: None}, antwort
+        assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"] == "Antwort passt nicht"
+
+    def wirft(argv):
+        raise OSError("kaputter Starter")
+
+    aufrufe = _ersatz_anmeldung(monkeypatch, {"codex": wirft, "agy": lambda argv: (0, "", "")})
+    ergebnis = kar.sammle(_fragen(anmeldung=["codex", "agy"]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"anmeldung:codex": None, "anmeldung:agy": "vorhanden"}
+    assert ergebnis[0]["lage"] == "nicht_messbar" and ergebnis[0]["hinweis"] == "Programm nicht startbar"
+    assert [Path(a[0]).stem.lower() for a, _ in aufrufe] == ["codex", "agy"]
+
+
+def test_anmeldung_gh_offen_nur_mit_abmelde_text(monkeypatch):
+    # Faengt: jeder Exit 1 gilt als offen.
+    faelle = [
+        ((1, "error connecting to api.github.com: Netz", ""), None),
+        ((1, "", "HTTP 401: Bad credentials\n"), None),
+        ((1, "", "You are not logged into any GitHub hosts. Run gh auth login to authenticate.\n"), "Anmeldung offen"),
+    ]
+    for antwort, erwartet in faelle:
+        _ersatz_anmeldung(monkeypatch, {"gh": lambda argv, a=antwort: a})
+        ergebnis = kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL)
+        assert _ist(ergebnis) == {"anmeldung:gh": erwartet}, antwort
+
+
+def test_anmeldung_kind_ohne_ordner_zeiger(monkeypatch):
+    # Faengt: Ordner-Zeiger/Schluessel bleiben in der Umgebung des Kindes; die eigene Umgebung wird geaendert.
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR",
+                 "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                 "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(name, "wert-" + name)
+    vorher = dict(os.environ)
+    antworten = {
+        "gh": lambda argv: (0, "", ""),
+        "claude": lambda argv: (0, "", ""),
+        "codex": lambda argv: (0, "", ""),
+        "opencode": lambda argv: (0, "[]", ""),
+        "pi": lambda argv: (0, "", ""),
+        "agy": lambda argv: (0, "", ""),
+        "tailscale": lambda argv: (0, '{"BackendState": "Running"}', ""),
+    }
+    aufrufe = _ersatz_anmeldung(monkeypatch, antworten)
+    kar.sammle(_fragen(anmeldung=list(kar.ANMELDE_PROGRAMME)), wurzel=WURZEL)
+    assert len(aufrufe) == 7
+    for argv, kw in aufrufe:
+        env = kw["env"]
+        assert env is not None and env is not os.environ
+        for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"):
+            assert var not in env, (argv, var)
+        if Path(argv[0]).stem.lower() == "claude":
+            for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+                assert var not in env, var
+            assert env["DISABLE_AUTOUPDATER"] == "1"
+        if Path(argv[0]).stem.lower() == "gh":
+            for var in ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"):
+                assert var not in env, var
+        if Path(argv[0]).stem.lower() == "opencode":
+            for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                assert var not in env, var
+    assert dict(os.environ) == vorher
+
+
+def test_anmeldung_fragen_namen_und_unbekannter_name():
+    # Faengt: unbekannter Name wird still geschluckt oder wirft in sammle().
+    def zeile(zid):
+        return {"id": zid, "soll": "vorhanden", "quelle": "q"}
+
+    soll = {"schichten": {"grund": {}, "verbund": {"anmeldungen": [
+        zeile("anmeldung:claude"), zeile("anmeldung:claude"), zeile("anmeldung:pi"), zeile("anmeldung:unbekannt")]}},
+        "rechner": {"x": {}}}
+    fragen, vorab = kar.fragen_aus_soll(soll, "x")
+    assert fragen["anmeldung"] == ["claude", "pi"]
+    assert vorab == {"anmeldung:unbekannt": "Anmelde-Programm unbekannt"}
+
+
+def test_anmeldung_sammler_quelltext_traegt_texte(monkeypatch, capsys):
+    # Faengt: Konstante fehlt im gesendeten Text (NameError am Zielrechner).
+    antworten = {
+        "gh": lambda argv: (1, "fremder Text", ""),
+        "claude": lambda argv: (1, '{"loggedIn": false}', ""),
+        "codex": lambda argv: (1, "fremder Fehler", ""),
+    }
+    pfade = {"claude": "C:/ersatz/claude.CMD", "codex": "C:/ersatz/codex.CMD",
+             "opencode": None, "pi": None, "agy": None, "tailscale": None}
+    _ersatz_anmeldung(monkeypatch, antworten, pfade)
+    fragen = _fragen(anmeldung=list(kar.ANMELDE_PROGRAMME))
+    exec(kar.sammler_quelltext(fragen), {})
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_ABGLEICH_IST ")]
+    assert len(zeilen) == 1
+    ergebnis = json.loads(zeilen[0][len("KS_ABGLEICH_IST "):])
+    assert [z["id"] for z in ergebnis] == ["anmeldung:" + n for n in kar.ANMELDE_PROGRAMME]
+    ist = {z["id"]: z["ist"] for z in ergebnis}
+    assert ist == {"anmeldung:gh": None, "anmeldung:claude": "Anmeldung offen", "anmeldung:codex": None,
+                   "anmeldung:opencode": None, "anmeldung:pi": None, "anmeldung:agy": None, "anmeldung:tailscale": None}
+    hinweise = {z["id"]: z["hinweis"] for z in ergebnis}
+    assert hinweise["anmeldung:claude"] == "nicht angemeldet"
+    assert hinweise["anmeldung:gh"] == "Antwort passt nicht" and hinweise["anmeldung:codex"] == "Antwort passt nicht"
+    assert {hinweise["anmeldung:" + n] for n in ("opencode", "pi", "agy", "tailscale")} == {"Programm nicht gefunden"}
 
 
 # --------------------------------------------------------------------------- #
@@ -892,8 +1302,15 @@ def test_kind_strg_c_beendet_kind(monkeypatch, weg):
     # (Kind laeuft dann bis zum Ende: Exit 0). Richtig: KeyboardInterrupt nach ~1 s und das Kind ist beendet (Exit != 0).
     # Nicht gefangen: ein echtes Strg-C an der Konsole (hier nur _thread.interrupt_main), Enkel-Prozesse am Rohr.
     kinder = []
+    taskkills = []
 
     def merk_popen(argv, **kw):
+        if argv and argv[0] == "taskkill":
+            # Begruendung: der Abbruch-Zweig ruft jetzt taskkill; die Attrappe erkennt den Aufruf getrennt, prueft die
+            # eigene Kind-PID und laesst nie ein echtes Fremdprogramm gegen eine fremde PID laufen.
+            assert argv[1:] == ["/T", "/F", "/PID", str(kinder[0].pid)], argv
+            taskkills.append(argv)
+            return _TaskkillAttrappe(argv)
         assert kw["stdin"] is subprocess.DEVNULL and "timeout" not in kw
         p = EchtesPopen(KIND if argv[0] == "gh" else argv,  # das gh-argv wird gegen das Kind getauscht
                          stdin=subprocess.DEVNULL, stdout=kw["stdout"], stderr=subprocess.DEVNULL, **verborgen_kwargs())
@@ -905,7 +1322,7 @@ def test_kind_strg_c_beendet_kind(monkeypatch, weg):
         "helfer_pipe": lambda: kar._kind(KIND, True),
         "helfer_devnull": lambda: kar._kind(KIND, False),
         "orca_json": lambda: kar._orca_json(KIND, ["x"]),
-        "sammle_gh": lambda: kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL),
+        "sammle_gh": lambda: kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL),  # RV-6-W4 E1: anmeldung ist Liste
     }[weg]
     timer = threading.Timer(1.0, _thread.interrupt_main)
     zustand = []
@@ -923,12 +1340,15 @@ def test_kind_strg_c_beendet_kind(monkeypatch, weg):
     assert len(kinder) == 1 and len(zustand) == 1
     beendet, code = zustand[0]
     assert beendet is not None and code != 0
+    if os.name == "nt":
+        assert len(taskkills) == 1, taskkills  # Begruendung: der Abbruch muss den Baum ueber taskkill beenden (eigene Kind-PID)
 
 
 def test_sammler_quelltext_traegt_kind_helfer(monkeypatch, capsys):
     # Faengt: der Kind-Helfer steht nicht im gesendeten Quelltext (NameError am Zielrechner, der Sammler hat nur sammle()).
+    # RV-6-W4 E1: anmeldung ist eine Liste von Programm-Namen.
     _ersatz(monkeypatch, {"gh": lambda argv: (0, None)})
-    exec(kar.sammler_quelltext(_fragen(anmeldung=True)), {})
+    exec(kar.sammler_quelltext(_fragen(anmeldung=["gh"])), {})
     zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_ABGLEICH_IST ")]
     assert len(zeilen) == 1
     assert _ist(json.loads(zeilen[0][len("KS_ABGLEICH_IST "):])) == {"anmeldung:gh": "vorhanden"}
@@ -944,6 +1364,7 @@ class _Zaehlprozess:
         self.returncode = 0
         self.kills = 0
         self.waits = []
+        self.pid = 424242  # Begruendung: der Abbruch ruft taskkill mit p.pid; die Attrappe faengt den Aufruf ab, kein echtes Ziel
 
         class _Rohr:
             def read(self):
@@ -964,8 +1385,46 @@ class _Zaehlprozess:
         self.kills += 1
 
 
+class _TaskkillAttrappe:
+    """Popen-Ersatz fuer den taskkill-Aufruf im Abbruch-Zweig (subprocess.run nutzt Popen als Kontextmanager)."""
+
+    def __init__(self, args):
+        self.args = args
+        self.returncode = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self, input=None, timeout=None):
+        return None, None
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+    def wait(self, *args, **kw):
+        return self.returncode
+
+
 def _popen_ersatz(monkeypatch, prozess):
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: prozess)
+    taskkills = []
+
+    def popen_ersatz(argv, **kw):
+        if argv and argv[0] == "taskkill":
+            # Begruendung: der Abbruch-Zweig ruft jetzt taskkill; die Attrappe erkennt den Aufruf getrennt, prueft die
+            # Attrappe-PID und laesst nie ein echtes Fremdprogramm gegen eine fremde PID laufen.
+            assert argv[1:] == ["/T", "/F", "/PID", str(prozess.pid)], argv
+            taskkills.append(argv)
+            return _TaskkillAttrappe(argv)
+        return prozess
+
+    monkeypatch.setattr(subprocess, "Popen", popen_ersatz)
+    return taskkills
 
 
 @pytest.mark.parametrize("strom", ["none", "geschlossen"])
@@ -979,7 +1438,7 @@ def test_sammler_schritt_ohne_stderr(monkeypatch, capsys, strom):
         zu = io.StringIO()
         zu.close()
         monkeypatch.setattr(sys, "stderr", zu)
-    ergebnis = kar.sammle(_fragen(anmeldung=True), wurzel=WURZEL)
+    ergebnis = kar.sammle(_fragen(anmeldung=["gh"]), wurzel=WURZEL)  # RV-6-W4 E1: anmeldung ist eine Liste
     assert capsys.readouterr().out == ""
     assert _ist(ergebnis) == {"anmeldung:gh": "vorhanden"}
 
@@ -987,7 +1446,7 @@ def test_sammler_schritt_ohne_stderr(monkeypatch, capsys, strom):
 def test_kind_abbruch_beim_fadenstart_beendet_kind(monkeypatch):
     # Faengt: Strg-C (Ausnahme) in Thread.start() ausserhalb des geschuetzten Bereichs; das Kind lief dann weiter.
     p = _Zaehlprozess()
-    _popen_ersatz(monkeypatch, p)
+    taskkills = _popen_ersatz(monkeypatch, p)
 
     def start_wirft(self):
         raise KeyboardInterrupt
@@ -996,6 +1455,8 @@ def test_kind_abbruch_beim_fadenstart_beendet_kind(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         kar._kind(["x"], True)
     assert p.kills == 1 and len(p.waits) == 1
+    if os.name == "nt":
+        assert len(taskkills) == 1, taskkills  # Begruendung: der Abbruch muss den Baum ueber taskkill beenden (Attrappe-PID)
 
 
 @pytest.mark.parametrize("mit_ausgabe", [True, False])
@@ -1014,3 +1475,53 @@ def test_kind_lesefehler_erreicht_hauptfaden(monkeypatch):
     with pytest.raises(OSError):
         kar._kind(["x"], True)
     assert p.kills == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="taskkill, .cmd-Starter und Prozessbaum gibt es nur unter Windows")
+def test_kind_abbruch_beendet_enkel_hinter_cmd(tmp_path):
+    # Faengt: p.kill() trifft nur cmd.exe; das Programm hinter dem .cmd-Starter laeuft ohne Fenster weiter.
+    # Nicht gefangen: ein echtes Strg-C an der Konsole, Programme, die sich selbst vom Prozessbaum loesen.
+    # Naechster: test_kind_strg_c_beendet_kind (startet das Programm direkt, ohne .cmd dazwischen).
+    # 30 s sind nur die Laufzeit des Enkel-Skripts (Testreiz), kein Abbruchwert des Produkts.
+    from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
+    from _warten import warte_bis
+    import prozess_kennung as pk
+
+    pid_datei = tmp_path / "enkel.pid"
+    skript = tmp_path / "enkel.py"
+    skript.write_text(
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "Path(%s).write_text(str(os.getpid()), encoding='utf-8')\n"
+        "time.sleep(30)\n" % json.dumps(str(pid_datei)),
+        encoding="utf-8")
+    cmd = tmp_path / "starter.cmd"
+    cmd.write_text('@echo off\r\n"%s" "%s"\r\n' % (sys.executable, skript), encoding="utf-8")
+
+    roh = []
+
+    def beobachte():
+        try:
+            warte_bis(lambda: pid_datei.exists() and pid_datei.stat().st_size > 0,
+                      15, "Enkel hinter .cmd schreibt keine PID")
+            nummer = int(pid_datei.read_text(encoding="utf-8"))
+            roh.append(pk._win_handle(nummer, pk._PROCESS_TERMINATE | pk._SYNCHRONIZE
+                                      | pk._PROCESS_QUERY_LIMITED_INFORMATION))
+        finally:
+            _thread.interrupt_main()
+
+    with griffe_bis_testende():
+        griff = None
+        threading.Thread(target=beobachte, daemon=True).start()
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                kar._kind([str(cmd)], True)
+            assert roh and roh[0], "Enkel hinter .cmd nicht auffindbar"
+            griff = halte_kopie(roh[0])
+            assert griff.zustand() == TOT, griff.meldung()
+        finally:
+            if griff is not None and griff.zustand() == LEBT:
+                griff.beenden(0)
+                warte_bis(lambda: griff.zustand() == TOT, 10, griff.meldung())
+            if roh and roh[0]:
+                pk._win_api()["k"].CloseHandle(roh[0])

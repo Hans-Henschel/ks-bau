@@ -11,6 +11,7 @@ import io
 import json
 import os
 from collections import Counter
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -355,6 +356,152 @@ def test_vergleich_anmeldung_offen_nie_exit_eins(welt):
     assert code == 4 and rechner(obj, "beta")["anmeldungen_offen"] == []
 
 
+# --------------------------------------------------------------------------- #
+# RV-6-W4 E1 (#4648): Schluss-Liste, feste Zeilen, rollen in --json, keine Ausgabe entkommt.
+# --------------------------------------------------------------------------- #
+def _ersatz_anmeldung(monkeypatch, antworten, pfade=None):
+    """Ersetzt subprocess.Popen und shutil.which: antworten[programm](argv) -> (exit, stdout, stderr); stderr haengt
+    nur an stdout, wenn der Aufruf stderr=subprocess.STDOUT verlangt. `pfade` wie in test_ks_abgleich_rechner.py."""
+    aufrufe = []
+    pfade = {} if pfade is None else pfade
+
+    class Prozess:
+        def __init__(self, argv, code, roh, kw):
+            self.args = argv
+            self.returncode = code
+            self.stdout = io.BytesIO(roh) if kw.get("stdout") == subprocess.PIPE else None
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+    def which(name):
+        return pfade.get(name, "C:/ersatz/%s.CMD" % name)
+
+    def fake(argv, **kw):
+        aufrufe.append((list(argv), kw))
+        programm = Path(argv[0]).stem.lower()
+        assert programm in antworten, "unerwarteter Programmaufruf: " + programm
+        antwort = antworten[programm]
+        if not callable(antwort):
+            antwort = lambda *args, a=antwort: a
+        code, aus, fehl = antwort(list(argv))
+        text = "" if aus is None else aus
+        if kw.get("stderr") is subprocess.STDOUT and fehl:
+            text += fehl
+        return Prozess(argv, code, text.encode("utf-8"), kw)
+
+    monkeypatch.setattr(subprocess, "Popen", fake)
+    monkeypatch.setattr(shutil, "which", which)
+    return aufrufe
+
+
+def test_vergleich_anmeldung_ausgabe_entkommt_nicht(welt):
+    # Faengt: Ausgabe landet in ist, Hinweis, Schritt-Zeile oder Meldung.
+    mail = "geheim-" + GEHEIM + "@example.test"
+    token = "tok-" + GEHEIM
+    welt.soll = {"_zweck": "Test", "_schema": 1,
+                 "schichten": {"grund": {},
+                               "verbund": {"anmeldungen": [_zeile("anmeldung:" + n) for n in kar.ANMELDE_PROGRAMME]}},
+                 "rechner": {"alpha": {}}}
+    welt.abw = {"_zweck": "Test", "_schema": 1, "rechner": {"alpha": []}, "feste_stellen": FESTE}
+    welt.mp.setattr(kar, "ist_lokal", welt.echter_ist_lokal)
+    geheim = mail + " " + token
+    vorhanden = {
+        "gh": (0, "Logged in " + geheim, ""),
+        "claude": (0, json.dumps({"loggedIn": True, "user": mail, "token": token}), ""),
+        "codex": (0, "Logged in " + mail, token),
+        "opencode": (0, json.dumps([{"connections": [{"type": "credential", "mail": mail, "token": token}]}]), ""),
+        "pi": (0, json.dumps({"status": "ready", "mail": mail, "token": token}), ""),
+        "agy": (0, geheim, ""),
+        "tailscale": (0, json.dumps({"BackendState": "Running", "mail": mail, "token": token}), ""),
+    }
+    offen = {
+        "gh": (1, "", "You are not logged into any GitHub hosts. " + geheim + "\n"),
+        "claude": (1, json.dumps({"loggedIn": False, "user": mail, "token": token}), geheim),
+        "codex": (1, mail + " " + token, geheim + "\nNot logged in\n"),
+        "opencode": (0, json.dumps([{"connections": [{"type": "env", "mail": mail, "token": token}]}]), geheim),
+        "pi": (1, json.dumps({"status": "not_ready", "mail": mail, "token": token}), geheim),
+        "agy": (1, "", "Error: not signed in; " + geheim + "\n"),
+        "tailscale": (0, json.dumps({"BackendState": "NeedsLogin", "mail": mail, "token": token}), geheim),
+    }
+    unpassend = {n: (3, geheim, "fremd " + geheim) for n in kar.ANMELDE_PROGRAMME}
+    for antworten, erwartet in ((vorhanden, 0), (offen, 0), (unpassend, 4)):
+        aufrufe = _ersatz_anmeldung(welt.mp, antworten)
+        assert welt.lauf("--nur-ich") == erwartet, welt.out + welt.err
+        assert len(aufrufe) == 7
+        assert mail not in welt.out + welt.err and token not in welt.out + welt.err
+        code, obj = welt.json("--nur-ich")
+        assert code == erwartet
+        assert mail not in welt.out + welt.err and token not in welt.out + welt.err
+        assert mail not in json.dumps(obj) and token not in json.dumps(obj)
+
+
+def test_vergleich_schluss_liste_mit_rechnern(welt):
+    # Faengt: Zeilen bleiben in den Bloecken oder ohne Rechner-Name.
+    welt.soll["schichten"]["verbund"]["anmeldungen"].append(_zeile("anmeldung:claude"))
+    welt.werte["alpha"] = {"anmeldung:gh": "Anmeldung offen"}
+    welt.werte["beta"] = {"anmeldung:gh": "Anmeldung offen", "anmeldung:claude": NM("Antwort passt nicht")}
+    welt.fern["gamma"] = "nicht_erreichbar"
+    code = welt.lauf()
+    assert code == 4 and code != 1
+    zeilen = welt.out.splitlines()
+    letzter_block = max(i for i, z in enumerate(zeilen) if z.startswith("Rechner "))
+    exit_i = next(i for i, z in enumerate(zeilen) if z.startswith("Exit "))
+    for erwartet in ("Anmeldung offen: anmeldung:gh (alpha)",
+                     "Anmeldung offen: anmeldung:gh (beta)",
+                     "Anmeldung nicht messbar: anmeldung:claude (beta)",
+                     "Anmeldungen nicht erhoben: gamma (nicht erreichbar)"):
+        treffer = [i for i, z in enumerate(zeilen) if z == erwartet]
+        assert len(treffer) == 1, (erwartet, zeilen)
+        assert letzter_block < treffer[0] < exit_i, erwartet
+    assert not any(z.startswith("  Anmeldung offen:") for z in zeilen)
+    assert kar.SATZ_VORHANDEN in zeilen and kar.ZEILE_NICHT_GEMESSEN in zeilen
+    # ohne die nicht messbare Zeile: offene Anmeldung bleibt ohne Fehler-Exit (nie 1)
+    welt.fern.pop("gamma", None)
+    welt.werte["beta"] = {"anmeldung:gh": "Anmeldung offen"}
+    code = welt.lauf()
+    assert code == 0 and code != 1
+    zeilen = welt.out.splitlines()
+    assert len([z for z in zeilen if z == "Anmeldung offen: anmeldung:gh (alpha)"]) == 1
+    assert len([z for z in zeilen if z == "Anmeldung offen: anmeldung:gh (beta)"]) == 1
+    assert not any(z == "Anmeldung nicht messbar: anmeldung:claude (beta)" for z in zeilen)
+
+
+def test_vergleich_schluss_liste_feste_zeilen(welt):
+    # Faengt: feste Zeile nur bei offenen Faellen; in --json enthalten.
+    satz = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
+    zeile_un = ("Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), "
+                "Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen")
+    assert kar.SATZ_VORHANDEN == satz and kar.ZEILE_NICHT_GEMESSEN == zeile_un
+    assert welt.lauf() == 0
+    zeilen = welt.out.splitlines()
+    assert zeilen.count(satz) == 1 and zeilen.count(zeile_un) == 1
+    exit_i = next(i for i, z in enumerate(zeilen) if z.startswith("Exit "))
+    assert zeilen.index(satz) < zeilen.index(zeile_un) < exit_i
+    code, obj = welt.json()
+    assert code == 0
+    assert satz not in welt.out and zeile_un not in welt.out and "Nicht gemessen" not in welt.out
+
+
+def test_vergleich_json_rollen(welt):
+    # Faengt: Schluessel fehlt oder ist None.
+    welt.soll["schichten"]["server"] = {}
+    welt.soll["rechner"]["alpha"]["rollen"] = ["worker"]
+    welt.soll["rechner"]["beta"]["rollen"] = ["server", "worker"]
+    welt.soll["rechner"]["gamma"].pop("rollen", None)
+    code, obj = welt.json()
+    assert code == 0
+    assert rechner(obj, "alpha")["rollen"] == ["worker"]
+    assert rechner(obj, "beta")["rollen"] == ["server", "worker"]
+    assert rechner(obj, "gamma")["rollen"] == []
+
+
 def test_vergleich_nicht_erreichbar_exit_drei(welt, monkeypatch):
     # Faengt: nicht erreichbar gilt als gleich (Exit 0) oder wird durch `soll: null` zu Exit 4. Der echte ist_fern()
     # laeuft mit Ersatz-subprocess.run und ersetztem orca_befehl_bestand (kein echtes orca).
@@ -473,7 +620,8 @@ def test_vergleich_json_form(welt):
     code, obj = welt.json()
     assert code == 0 and set(obj) == {"exit", "rechner"}
     for r in obj["rechner"]:
-        assert set(r) == {"rechner", "urteil", "hinweis", "zeilen", "anmeldungen_offen", "hinweise", "warnungen"}
+        # RV-6-W4 E1 (Plan Abschnitt d): je Rechner zusaetzlicher Schluessel rollen.
+        assert set(r) == {"rechner", "urteil", "hinweis", "zeilen", "anmeldungen_offen", "hinweise", "warnungen", "rollen"}
         assert r["urteil"] in ("gleich", "begruendet", "unbegruendet", "nicht_erreichbar", "nicht_messbar")
         for z in r["zeilen"]:
             assert set(z) == {"id", "soll", "ist", "status", "grund"}
@@ -524,8 +672,9 @@ def test_vergleich_absichtliche_abweichung_exit_eins(tmp_path, monkeypatch, caps
 
 
 def test_vergleich_echte_daten_mini_begruendet(tmp_path, monkeypatch, capsys):
-    # Faengt (RV-4-2): die echten Eintraege des hans-mini passen nicht zu den Ist-Werten des Sammlers (drei MCP-Dienste
-    # fehlen, autoCompactWindow nicht gesetzt = "fehlt"; Ablage-Ort entspricht dem Soll, Eintrag nur Hinweis).
+    # Faengt (RV-4-2, RV-6): die echten Eintraege des hans-mini passen nicht zu den Ist-Werten des Sammlers (drei MCP-Dienste
+    # fehlen; Ablage-Ort entspricht dem Soll, Eintrag nur Hinweis). autoCompactWindow ist seit RV-6 gesetzt (Ist 1000000 =
+    # Soll, Eintrag entfernt); ein Ist "fehlt" bleibt ohne Eintrag unbegruendet und Exit 1.
     echt = WURZEL / "config"
     w = Welt(tmp_path, monkeypatch, capsys)
     w.soll = json.loads((echt / "rechner_soll.json").read_text(encoding="utf-8"))
@@ -533,15 +682,21 @@ def test_vergleich_echte_daten_mini_begruendet(tmp_path, monkeypatch, capsys):
     w.rechner_daten = json.loads((echt / "rechner.json").read_text(encoding="utf-8"))
     monkeypatch.setenv("COMPUTERNAME", "HANS02")
     w.werte = {"hans-mini": {"mcp:blender": "fehlt", "mcp:comfy-mcp": "fehlt", "mcp:higgsfield": "fehlt",
-                             "einstellung:autoCompactWindow": "fehlt"}}
+                             "einstellung:autoCompactWindow": 1000000}}
     code, obj = w.json("--rechner", "hans-mini")
     assert code == 0 and rechner(obj, "hans-mini")["urteil"] == "begruendet"
     zeilen = {z["id"]: z for z in rechner(obj, "hans-mini")["zeilen"]}
     for zid in ("mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield"):
         assert zeilen[zid]["status"] == "begruendet" and zeilen[zid]["grund"] == "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18"
-    assert zeilen["einstellung:autoCompactWindow"]["status"] == "begruendet"
+    assert zeilen["einstellung:autoCompactWindow"]["status"] == "gleich"
     assert zeilen["ablage:worktrees"]["status"] == "gleich" and zeilen["ablage:worktrees"]["soll"] == "C:/ks/Bau_System.worktrees"
     assert rechner(obj, "hans-mini")["hinweise"] == ["Eintrag ohne Abweichung: ablage:worktrees"]
+    # Zweiter Lauf: Ist "fehlt" ergibt ohne Eintrag unbegruendet und Exit 1.
+    w.werte["hans-mini"]["einstellung:autoCompactWindow"] = "fehlt"
+    code, obj = w.json("--rechner", "hans-mini")
+    assert code == 1 and rechner(obj, "hans-mini")["urteil"] == "unbegruendet"
+    zeilen = {z["id"]: z for z in rechner(obj, "hans-mini")["zeilen"]}
+    assert zeilen["einstellung:autoCompactWindow"]["status"] == "unbegruendet"
 
 
 def test_vergleich_abbruch_exit_vier(welt):
