@@ -1153,7 +1153,7 @@ def test_fest_create_argv_loest_namen_auf(tmp_path):
     orca = ChatOrca([chat("zu", FEST_NEWS, closed=True), chat("aehnlich", FEST_NEWS + " 2"),
                      chat("n-1", FEST_NEWS), chat("p-1", FEST_PREISE)])
     assert lauf(wau.anlegen, plan, BOT, ausfuehren=True, orca=orca, routing=routing)[0] == 0
-    assert [wert(a, "--runs-in") for a in orca.angelegt()] == ["chat:n-1", "chat:p-1"]
+    assert [a[a.index("--runs-in") + 1] for a in orca.angelegt()] == ["chat:n-1", "chat:p-1"]
     assert not any("--agent" in a or "--model" in a for a in orca.angelegt())
     assert len(orca.chat_aufrufe()) == 1
     rc, text = lauf(wau.erzeugen, plan, BOT, "preise", orca=orca, routing=routing)
