@@ -46,8 +46,9 @@ def kontingent_stand(konto, pfad=None, jetzt=None, modell=None):
 
     Bei Claude stehen ALLE Konten dort: welches Login ein Helfer benutzt,
     ist nicht belegt. Kuerzel kommen allein aus _konto(), nie Rohkennungen.
-    Der bestehende _verlauf()-Vertrag bestimmt die bekannten Fenster und
-    verwirft Punkte ohne Reset. Fehlende Messung bleibt leer, nie Null.
+    Der bestehende _verlauf()-Vertrag bestimmt die bekannten Fenster.
+    Ein Punkt ohne Reset behaelt seinen Prozentwert; seine Ruecksetz-Zeit
+    steht als `unbekannt` im Text. Fehlende Messung bleibt leer, nie Null.
     `jetzt` ist fuer Tests als Epoch-Sekunden oder datetime uebergebbar.
     Optionales `modell`: bei agy ist gemini-weekly nur fuer Gemini belegt;
     fuer ein angegebenes Nicht-Gemini-Modell bleibt die Messung leer.
@@ -75,7 +76,8 @@ def kontingent_stand(konto, pfad=None, jetzt=None, modell=None):
                 continue
             zeit, prozent, reset = max(vergangen, key=lambda p: p[0])
             kuerzel = _konto(ident).removeprefix("Konto ")
-            stand.append(f"{kuerzel}:{fenster}={prozent:g}@{_sekunden(zeit)}/{_sekunden(reset)}")
+            reset_text = "unbekannt" if reset is None else _sekunden(reset)
+            stand.append(f"{kuerzel}:{fenster}={prozent:g}@{_sekunden(zeit)}/{reset_text}")
         return ";".join(sorted(stand))
     except FileNotFoundError:
         return ""
