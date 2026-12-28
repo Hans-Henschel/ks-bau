@@ -204,9 +204,9 @@ def _quellenstand():
 def _quellen_vergleichen(vorher):
     nachher = _quellenstand()
     verloren = [n for n, z in vorher.items() if z == 'ok' and nachher.get(n) != 'ok']
-    if verloren:
-        raise ValueError('Quellen nach Umstellung ausgefallen: ' + ', '.join(verloren))
-    print(f"Quellen ok: {sum(z == 'ok' for z in nachher.values())}", flush=True)
+    if not verloren:
+        print(f"Quellen ok: {sum(z == 'ok' for z in nachher.values())}", flush=True)
+    return verloren
 
 
 def _start_abgelehnt(ergebnis):
@@ -231,9 +231,12 @@ def _tafelstand():
 
 
 def _starten(kopie, quellen, tafel_ok):
-    for name in NAMEN:
-        vorher = aufgabe_startzeit(name)
+    ausstehend = list(NAMEN)
+    takt_aussetzer = False
+    while ausstehend:
+        name = ausstehend.pop(0)
         tafel_vor = _tafelstand() if name == NAMEN[1] else None
+        vorher = aufgabe_startzeit(name)
         aussetzer = False
         # Aktivieren kann bereits einen planmaessigen Lauf ausloesen. Erst dessen
         # Ende abwarten; ein NEUER Lauf nach vorher gilt auch ohne eigenes /run.
@@ -250,7 +253,11 @@ def _starten(kopie, quellen, tafel_ok):
             try:
                 ergebnis = schtasks(["/run", "/tn", name])
             except (abgleich.AbgleichFehler, subprocess.CalledProcessError) as exc:
-                if not _start_abgelehnt(exc):
+                info = _aufgabe_info(name)
+                if info['laeuft'] or info['start'] > vorher:
+                    print(f'{name}: /run fehlgeschlagen: {exc}; '
+                          'laufende oder neu gestartete Aufgabe abwarten', flush=True)
+                elif not _start_abgelehnt(exc):
                     raise
                 ergebnis = exc
             if _start_abgelehnt(ergebnis):
@@ -295,8 +302,8 @@ def _starten(kopie, quellen, tafel_ok):
                               'ohne weiteres /run.', flush=True)
                         aussetzer = True
                         # Gemeinsam vor dem naechsten Lauf lesen, kein erneutes /run.
-                        vorher = aufgabe_startzeit(name)
                         tafel_vor = _tafelstand()
+                        vorher = aufgabe_startzeit(name)
                         gesehen = False
                         letzte_meldung = None
                         continue
@@ -311,7 +318,14 @@ def _starten(kopie, quellen, tafel_ok):
             warten(SUCHABSTAND)
         print(f"{name}: {kopie}, exit={code}", flush=True)
         if name == NAMEN[0]:
-            _quellen_vergleichen(quellen)
+            verloren = _quellen_vergleichen(quellen)
+            if verloren:
+                if takt_aussetzer:
+                    raise ValueError('Quellen nach Umstellung ausgefallen: ' + ', '.join(verloren))
+                print('Quellen-Aussetzer: ' + ', '.join(verloren)
+                      + '; Takt genau einmal erneut starten.', flush=True)
+                takt_aussetzer = True
+                ausstehend.insert(0, name)
 
 
 def _rueckweg(name, basis, sicherung):
