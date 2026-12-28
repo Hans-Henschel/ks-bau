@@ -24,6 +24,228 @@ def welt(tmp_path, monkeypatch):
     return buch
 
 
+# W13 E8a notwendigkeit: muss. Abhaengigkeiten: git_orte -> Buchdateien ->
+# runden_je_plan -> cockpit_quellen; andere Buch-Leser/Schreiber: leer.
+def _e8a_buch(welt, pid='e8a', *, art='plan', ticket='ticket-42'):
+    b = welt(pid, art=art, ticket=ticket)
+    b.eintrag['plan_doc'] = 'PLAN.md'
+    b.beenden(0, [{'adapter_exit': 0, 'returncode': 0, 'verdict': 'GO', 'model': 'fixture'}])
+    return b
+
+
+def _e8a_spur(monkeypatch):
+    echt = pr._lauf_lesen
+    gelesen = []
+    def lesen(p):
+        gelesen.append(p.name)
+        return echt(p)
+    monkeypatch.setattr(pr, '_lauf_lesen', lesen)
+    return gelesen
+
+
+def test_e8a_zweiter_aufruf_oeffnet_keine_datei(welt, monkeypatch):
+    _e8a_buch(welt)
+    erwartet = pr.runden_je_plan()
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan() == erwartet
+    assert gelesen == []
+
+
+def test_e8a_geaenderte_und_geloeschte_datei(welt, monkeypatch):
+    b = _e8a_buch(welt)
+    c = _e8a_buch(welt, 'anderes', ticket='ticket-43')
+    _e8a_buch(welt, 'unveraendert', art='audit')
+    assert pr.runden_je_plan()['freigegeben'] == 2
+    b.eintrag.update(alle_go=False, hans_go='geaendert')
+    b.schreiben()
+    c.pfad.unlink()  # Nur synthetische Buchdatei in tmp_path.
+    gelesen = _e8a_spur(monkeypatch)
+    aus = pr.runden_je_plan()
+    assert gelesen == [b.pfad.name]
+    assert aus['freigegeben'] == 0 and aus['offen'] == 1
+
+
+def test_e8a_kompakt_gleich_voll_lesen(welt, monkeypatch):
+    _e8a_buch(welt)
+    _e8a_buch(welt, 'audit', art='audit', ticket=None)
+    b = _e8a_buch(welt, 'test')
+    b.eintrag['plan_doc'] = '../../pytest-of-fixture/PLAN.md'
+    b.schreiben()
+    _, ordner = pr.git_orte()
+    voll = [pr._lauf_lesen(p) for p in ordner.glob('*.json')]
+    erwartet = pr._runden_rechnen(
+        [l for l in voll if not pr._test_eintrag(l) and l['ticket'] is not None],
+        min(l['start'] for l in voll))
+    kalt = pr.runden_je_plan()
+    assert kalt == erwartet
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan() == erwartet
+    assert kalt['runden'] == [1] and kalt['offen'] == 0
+    assert gelesen == []
+    _, ordner = pr.git_orte()
+    speicher = json.loads(ordner.with_name('ks_pruef_runden_verdichtet.json').read_text(encoding='utf-8'))
+    assert 'kette' not in json.dumps(speicher)
+
+
+@pytest.mark.parametrize('roh', ['kaputt', '{"form": -1}',
+                                '{"form": 1, "dateien": {"x": []}}', 'fremde-form'])
+def test_e8a_kaputter_speicher_wird_neu_gebaut(welt, monkeypatch, roh):
+    _e8a_buch(welt)
+    erwartet = pr.runden_je_plan()
+    _, ordner = pr.git_orte()
+    pfad = ordner.with_name('ks_pruef_runden_verdichtet.json')
+    if roh == 'fremde-form':
+        # W13 E8a: passende Dateimerkmale, aber falsches Ergebnis aus fremder Form.
+        speicher = json.loads(pfad.read_text(encoding='utf-8'))
+        speicher['form'] = pr.RUNDEN_SPEICHER_FORM + 1
+        speicher['dateien']['e8a.json'][3]['alle_go'] = False
+        roh = json.dumps(speicher)
+    pfad.write_text(roh, encoding='utf-8')
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan() == erwartet
+    assert gelesen == ['e8a.json']
+    assert pfad.read_text(encoding='utf-8') != roh
+
+
+def test_e8a_kaputte_buchdatei_bleibt_fehler(welt):
+    b = _e8a_buch(welt)
+    pr.runden_je_plan()
+    b.pfad.write_text('{"kaputt": true}', encoding='utf-8')
+    with pytest.raises(ValueError):
+        pr.runden_je_plan()
+
+
+@pytest.mark.parametrize('sichern_scheitert', [False, True])
+def test_e8a_zeitgrenze_x_von_y_und_weiter(welt, monkeypatch, capsys, sichern_scheitert):
+    _e8a_buch(welt)
+    _e8a_buch(welt, 'zweites', ticket='ticket-43')
+    with monkeypatch.context() as patch:
+        patch.setattr(pr, 'RUNDEN_LESEZEIT_S', 0)
+        with pytest.raises(pr.BuchWirdEingelesen, match='Buch wird eingelesen: 0 von 2'):
+            pr.runden_je_plan()
+    # Uhr statt Warten: nach der ersten Datei ist die Lesezeit aufgebraucht.
+    echt = pr._lauf_lesen
+    ersetzen = pr.os.replace
+    sicherungen = []
+    def ersetzen_mit_fehler(quelle, ziel):
+        sicherungen.append(ziel)
+        if sichern_scheitert and len(sicherungen) == 1:
+            raise OSError('Fixture: Zwischensichern fehlgeschlagen')
+        return ersetzen(quelle, ziel)
+    monkeypatch.setattr(pr.os, 'replace', ersetzen_mit_fehler)
+    uhr = [0.0]
+    def lesen(p):
+        lauf = echt(p)
+        uhr[0] += 21
+        return lauf
+    monkeypatch.setattr(pr, '_lauf_lesen', lesen)
+    import time
+    monkeypatch.setattr(time, 'monotonic', lambda: uhr[0])
+    with pytest.raises(pr.BuchWirdEingelesen, match='Buch wird eingelesen: 1 von 2'):
+        pr.runden_je_plan()
+    _, ordner = pr.git_orte()
+    speicher = json.loads(ordner.with_name('ks_pruef_runden_verdichtet.json').read_text(encoding='utf-8'))
+    # W13 E8a: auch nach fehlgeschlagenem Zwischensichern abschliessend sichern.
+    assert len(speicher['dateien']) == 1
+    assert len(sicherungen) == (2 if sichern_scheitert else 1)
+    fehler = capsys.readouterr().err
+    assert ('Runden-Speicher nicht geschrieben' in fehler) is sichern_scheitert
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan()['freigegeben'] == 2
+    assert len(gelesen) == 1
+
+
+def test_e8a_verschwundene_datei_ist_fehler(welt, monkeypatch):
+    b = _e8a_buch(welt)
+    echt = pr._lauf_lesen
+    def lesen(p):
+        p.unlink()  # Nur Fixture-Datei, nach Liste/Stat, vor Oeffnen.
+        return echt(p)
+    monkeypatch.setattr(pr, '_lauf_lesen', lesen)
+    with pytest.raises(OSError):
+        pr.runden_je_plan()
+    monkeypatch.setattr(pr, '_lauf_lesen', echt)
+    assert not b.pfad.exists()
+    assert pr.runden_je_plan()['freigegeben'] == 0
+
+
+def test_e8a_aelterer_speicher_ueber_neuerem(welt, monkeypatch):
+    b = _e8a_buch(welt)
+    pr.runden_je_plan()
+    _, ordner = pr.git_orte()
+    pfad = ordner.with_name('ks_pruef_runden_verdichtet.json')
+    alt = pfad.read_bytes()
+    b.eintrag.update(alle_go=False, hans_go='neuer')
+    b.schreiben()
+    neu = pr.runden_je_plan()
+    pfad.write_bytes(alt)
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan() == neu
+    assert neu['offen'] == 1 and neu['freigegeben'] == 0
+    assert gelesen == [b.pfad.name]
+
+
+def test_e8a_ersetzt_zwischen_erfassen_und_oeffnen(welt, monkeypatch):
+    b = _e8a_buch(welt)
+    _e8a_buch(welt, 'unveraendert', art='audit')
+    echt = pr._lauf_lesen
+    def lesen(p):
+        if p == b.pfad:
+            b.eintrag.update(alle_go=False, hans_go='ersetzt und andere Groesse')
+            b.schreiben()
+        return echt(p)
+    monkeypatch.setattr(pr, '_lauf_lesen', lesen)
+    assert pr.runden_je_plan()['offen'] == 1
+    monkeypatch.setattr(pr, '_lauf_lesen', echt)
+    gelesen = _e8a_spur(monkeypatch)
+    assert pr.runden_je_plan()['offen'] == 1
+    assert gelesen == [b.pfad.name]
+
+
+@pytest.mark.parametrize('wertbar', [False, True])
+def test_e8a_unbekannte_stufe_verwirft_speicher_nicht(welt, monkeypatch, wertbar):
+    # RED: fremder Stufentext verwirft heute auch einen gesunden Speicher.
+    b = _e8a_buch(welt)
+    b.eintrag.update(stufe='anderer-code-stand', exit=0 if wertbar else 3)
+    b.schreiben()
+    if wertbar:
+        # Voll-Lesen meldet fuer eine wertbare unbekannte Stufe weiterhin KeyError.
+        with pytest.raises(KeyError):
+            pr.runden_je_plan()
+    else:
+        erwartet = pr.runden_je_plan()
+    gelesen = _e8a_spur(monkeypatch)
+    if wertbar:
+        with pytest.raises(KeyError):
+            pr.runden_je_plan()
+    else:
+        assert pr.runden_je_plan() == erwartet
+    assert gelesen == []
+
+
+def test_e8a_gesperrter_speicher_wird_nicht_ueberschrieben(welt, monkeypatch):
+    # RED: PermissionError wird heute als kaputter Inhalt behandelt und ersetzt.
+    _e8a_buch(welt)
+    erwartet = pr.runden_je_plan()
+    _, ordner = pr.git_orte()
+    pfad = ordner.with_name('ks_pruef_runden_verdichtet.json')
+    vorher = pfad.read_bytes()
+    from pathlib import Path
+    echt = Path.read_text
+    gelesen = _e8a_spur(monkeypatch)
+    with monkeypatch.context() as patch:
+        def lesen(p, *a, **kw):
+            if p == pfad:
+                raise PermissionError('Fixture: kurz gesperrt')
+            return echt(p, *a, **kw)
+        patch.setattr(Path, 'read_text', lesen)
+        with pytest.raises(PermissionError):
+            pr.runden_je_plan()
+    assert pfad.read_bytes() == vorher
+    assert gelesen == []
+    assert pr.runden_je_plan() == erwartet
+
+
 def huelle(pid, art="plan", **meta):
     return {"extra": {"metadata": dict(meta, pruefung_id=pid, pruef_art=art)}}
 

@@ -1,0 +1,790 @@
+"""W13 E4c: Fenster, vier isolierte Teile und echte Leser an Netzgrenzen.
+
+Betroffen: elf Brief-Dateien. Abhaengigkeiten: Rechenkern, MODELLE,
+PREIS_SCHLUESSEL, ablage_zustand; Kacheln/langfuse unveraendert.
+notwendigkeit: muss. Fixtures schreiben ausschliesslich tmp_path.
+V5: Auftrag erlaubt nur die benannten Verifikationslaeufe, keine Lastprobe.
+RED-Fehler: altes Scanfenster; Nulltoken/Cache-Pille; heutiger Preis sperrt
+Fenster; eine Beobachtung sperrt alles; Preise bleiben aus; Alias verschwindet;
+fehlender Anschluss liefert keine Wochen-/Modell-/Indiz-/Heute-/Ausfalldaten.
+"""
+from copy import deepcopy
+from datetime import datetime, time, timedelta, timezone
+import importlib
+
+import pytest
+
+import cockpit_quellen as cq
+import cockpit_realkosten as rk
+from test_cockpit_claude_verbrauch import lesen as orca, quelle, zeile, JETZT, TAG, OPUS
+from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beobachtung, MODELL, MIO
+
+__all__ = ['orca', 'welt']  # pytest-Fixture-Exports; keine unbenutzten Helfer-Importe.
+
+
+# W13 E5a2: betroffene Dateien: dieser Test, test_cockpit_nichtclaude_verbrauch,
+# cockpit_realkosten_quelle, cockpit_realkosten, cockpit_nichtclaude_verbrauch.
+# Abhaengigkeiten: nv.lesen -> Quelle -> rk.summe_kacheln/verhaeltnis;
+# Observations-Filter -> Modellname -> Preis/Zuordnung; SCHEMATA unveraendert.
+# Weitere Aenderungsstellen/Kacheln: leer.
+
+
+# W13 E5i notwendigkeit: muss. Aenderungen: dieser Test, Nicht-Claude-Test,
+# Seitentest, cockpit_realkosten_quelle.py, cockpit_realkosten.py,
+# cockpit_nichtclaude_verbrauch.py und glance.yml. Abhaengigkeiten:
+# Tagesablage -> Leser -> summe_kacheln/verhaeltnis -> Kacheln -> Template.
+# SCHEMATA bleibt gleich; weitere Aenderungen: leer.
+@pytest.mark.parametrize('usage', [{}, {'input': 0, 'total': 100}])
+@pytest.mark.parametrize('preis_fehlt', [False, True])
+def test_e5i_ohne_menge_nie_ohne_preis(daten, welt, monkeypatch, usage, preis_fehlt):
+    # RED: bekannter Preis mit fehlender Menge wird als Preisfehler angezeigt.
+    # Nachbar: test_e5h_aufruf_ohne_menge_getrennt prueft keine Null-Gegenwerte.
+    lauf, _, u, _ = daten
+    if preis_fehlt:
+        welt.katalog.clear()
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [{'model': MODELL, 'usageDetails': usage}])
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen',
+                        importlib.import_module('scripts.cockpit_nichtclaude_verbrauch').lesen)
+    teil = welt.lauf()
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', lambda **kw: deepcopy(u))
+    u['tage'] = {t: {} for t in u['tage']}
+    u['tage'][tag] = teil['tage'][tag]
+    u['heute']['modelle'] = deepcopy(teil['tage'][tag])
+    aus = lauf()
+    for ident in ('ke_woche', 'ke_modelle', 'lf0', 'rk_bringt'):
+        text = str(aus['kacheln'][ident])
+        assert 'ohne Mengenangabe' in text
+        assert ('ohne Preis' in text) == preis_fehlt
+    assert 'ohne Mengenangabe' in aus['woche']['uebrige_grund']
+    assert 'ohne Mengenangabe' in aus['woche']['reihe'][-1]['uebrige_grund']
+    gruende = ' '.join(aus['verhaeltnisse']['ChatGPT/Codex']['gruende'])
+    assert ('ohne Preis' in gruende) == preis_fehlt
+
+
+def test_e5i_kein_abo_bleibt_kein_abo(daten, monkeypatch):
+    # RED: Mengenwarnung ueberschreibt den sachlichen Abo-Status.
+    # Nachbar: test_e5h_aufruf_ohne_menge_getrennt hat ein aktives Abo.
+    lauf, _, u, _ = daten
+    liste = rk.lade_preisliste()
+    for abo in liste['abos']:
+        if abo['anbieter'] == 'ChatGPT/Codex':
+            abo['bis'] = '2020-01-01'
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    for tag in u['tage']:
+        u['tage'][tag] = {MODELL: dict(usd=None, tokens=0, ohne_preis=0,
+            ohne_menge=1, beobachtungen=1, anbieter='ChatGPT/Codex')}
+    v = lauf()['verhaeltnisse']['ChatGPT/Codex']
+    assert v['status'] == 'kein_aktives_abo'
+    assert v['text'] == 'kein aktives Abo'
+    assert any('ohne Mengenangabe' in g for g in v['gruende'])
+
+
+def test_e5i_unbekanntes_modell_je_anbieter(daten):
+    # RED: gleicher unbekannter Modellname ueberschreibt den Claude-Betrag.
+    # Nachbar: test_beispiel04_realkosten_woche_und_modelle hat disjunkte Namen.
+    lauf, c, u, _ = daten
+    name = 'unbekanntes Modell'
+    for tag in c['tage']:
+        c['tage'][tag] = {name: dict(usd=10, tokens=100)}
+        u['tage'][tag] = {name: dict(usd=None, tokens=100, ohne_preis=1,
+                                    anbieter='ohne Zuordnung')}
+    aus = lauf()
+    modelle = list(aus['modelle'].values())
+    assert len(modelle) == 2
+    assert next(w for w in modelle if w['anbieter'] == 'Claude')['usd'] == 70
+    assert next(w for w in modelle if w['anbieter'] != 'Claude')['usd'] is None
+    fenster = aus['kacheln']['ke_modelle']['fenster_modelle']
+    assert len(fenster) == 2
+    assert any('Claude' in z['name'] and '70,00 $' in z['wert'] for z in fenster)
+
+
+# W13 E5j notwendigkeit: muss. Stellen: Quelle, Nicht-Claude-Leser,
+# Erzeuger-Schema, deren beide Tests, Seitentest, W14-/Werkstatt-Test und CSS.
+# Abhaengigkeiten: Tagesmodelle -> Teilgruende/Modellgruende -> Schema -> Kacheln;
+# W13-CSS vor E22 (Selektoren disjunkt); weitere Stellen: leer.
+@pytest.mark.parametrize('teil', ['claude', 'uebrige'])
+def test_e5j_teilsumme_bleibt_bei_modell_ohne_preis(daten, teil):
+    # W13 E5j: Fehler: ein unbepreistes Modell ersetzt bekannte Teilbetraege.
+    # Nachbar: test_e5i_ohne_menge_nie_ohne_preis hat keine bekannte Teilsumme.
+    lauf, c, u, _ = daten
+    quelle = c if teil == 'claude' else u
+    bekannt, unbekannt, mengenlos = 'fixture-bekannt', 'fixture-ohne-preis', 'fixture-ohne-menge'
+    werte = {
+        bekannt: dict(usd=10, tokens=100, anbieter='Claude' if teil == 'claude' else 'ChatGPT/Codex'),
+        unbekannt: dict(usd=None, tokens=100, ohne_preis=1, anbieter='Claude' if teil == 'claude' else 'ChatGPT/Codex'),
+        mengenlos: dict(usd=None, tokens=0, ohne_menge=1, anbieter='Claude' if teil == 'claude' else 'ChatGPT/Codex'),
+    }
+    for tag in quelle['tage']:
+        quelle['tage'][tag] = deepcopy(werte)
+    quelle['heute']['modelle'] = deepcopy(werte)
+    aus = lauf()
+    assert aus['woche'][teil + '_grund'] == ''
+    assert aus['woche']['heute'][teil + '_grund'] == ''
+    assert all(t[teil + '_grund'] == '' for t in aus['woche']['reihe'])
+    assert aus['woche'][teil + '_usd'] == 70
+    for ident in ('ke_woche', 'ke_modelle', 'lf0'):
+        text = str(aus['kacheln'][ident])
+        assert 'ohne Preis' in text and unbekannt in text
+        assert 'ohne Mengenangabe' in text
+    fenster = aus['kacheln']['ke_modelle']['fenster_modelle']
+    assert next(z['wert'] for z in fenster if z['name'].startswith(mengenlos)) == 'ohne Mengenangabe'
+    assert next(z['wert'] for z in fenster if z['name'].startswith(unbekannt)) == 'ohne Preis'
+    assert 'noch nicht belastbar: ohne Preis' not in str(aus['kacheln']['ke_modelle'])
+
+
+@pytest.mark.parametrize('bekannte', [99, 98])
+def test_e5h_aufruf_ohne_menge_getrennt(daten, welt, monkeypatch, bekannte):
+    # RED: fehlende Menge wird als fehlender Preis gezaehlt und immer gesperrt.
+    # Naechster: test_e4e_token_angabe_fehlt_behaelt_modell (keine 1%-Grenze).
+    lauf, _, u, _ = daten
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [beobachtung()] * bekannte + [{'model': MODELL}])
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen',
+                        importlib.import_module('scripts.cockpit_nichtclaude_verbrauch').lesen)
+    teil = welt.lauf()
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', lambda **kw: deepcopy(u))
+    w = teil['tage'][tag][MODELL]
+    assert w['ohne_preis'] == 0
+    assert w['ohne_menge'] == 1
+    assert MODELL not in teil['modelle_ohne_preis']
+    u['tage'] = {t: {} for t in u['tage']}
+    u['tage'][tag] = teil['tage'][tag]
+    aus = lauf()
+    v = aus['verhaeltnisse']['ChatGPT/Codex']
+    assert (v['wert'] is None) == (bekannte == 98)
+    hinweise = ' '.join(v['gruende'] + v['pillen'])
+    assert '1 Aufruf ohne Mengenangabe' in hinweise
+    assert 'ohne Preis' not in hinweise
+    assert '1 Aufruf ohne Mengenangabe' in str(aus['kacheln']['rk_bringt'])
+
+
+def test_e5b_a_indiz_vor_nachlese(daten, monkeypatch):
+    # Fehler: die Nachlese verbraucht das gemeinsame Budget vor der Indiz-Abfrage.
+    # Naechster: test_e4d_indiz_deckt_ganzes_fenster (nicht die Aufrufreihenfolge).
+    lauf, _, u, _ = daten
+    import cockpit_realkosten_quelle as rq
+    reihenfolge = []
+    alt = rq._indiz
+    def indiz(*args):
+        reihenfolge.append('indiz')
+        return alt(*args)
+    def nachlese(**kwargs):
+        reihenfolge.append('nachlese')
+        return deepcopy(u)
+    monkeypatch.setattr(rq, '_indiz', indiz)
+    monkeypatch.setattr(rq.nv, 'lesen', nachlese)
+    lauf()
+    assert reihenfolge == ['indiz', 'nachlese']
+
+
+def test_e5a2_heute_nicht_abrufbar_haelt_quelle(daten, welt, monkeypatch):
+    # RED: echte Teilrueckgabe mit heute={} wirft KeyError im Konsumenten.
+    # Naechster: test_e5a_netzfehler_heute_behaelt_tage (nur nv, kein Konsument).
+    lauf, _, u, _ = daten
+    # daten ersetzt den Leser; fuer diese Integration den echten Ablauf fahren.
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen',
+                        importlib.import_module('scripts.cockpit_nichtclaude_verbrauch').lesen)
+    tag = JETZT.date() - 3 * TAG
+    welt.setze(tag, [beobachtung()])
+    assert welt.lauf()['lesbar']
+    import spuren_backend as sb
+    welt.daten[(JETZT.date(), None)] = sb.SpurenBackendFehler('PRIVATE')
+    teil = welt.lauf()
+    assert teil['lesbar'] and teil['heute'] == {}
+    assert teil['tage'][tag][MODELL]['usd'] == 2
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', lambda **kw: deepcopy(teil))
+    aus = lauf()
+    assert aus['preisliste']['lesbar'] and aus['claude']['lesbar']
+    assert aus['verhaeltnisse']['Claude']['wert'] is not None
+    assert aus['modelle'][MODELL]['usd'] == 2
+    assert aus['woche']['heute']['erfasst_usd'] is None
+    assert aus['woche']['heute']['pille'] == 'übrige Anbieter: heute nicht abrufbar'
+    assert aus['woche']['heute']['summe_text'] == 'übrige Anbieter: heute nicht abrufbar'
+    assert aus['woche']['heute']['claude_usd'] == 40
+    assert u['heute']  # Die Ausgangsfixture wurde nicht zu einer Teilantwort umgebaut.
+
+
+def test_e5a2_fehlender_tag_uebrige_sperrt_summe(daten):
+    # RED: fehlender ganzer Tag zaehlt in der Mischsumme wie Null.
+    # Naechster: test_e4d_teilsumme_mit_ohne_preis (Tagesluecke nur im Verhaeltnis).
+    lauf, _, u, rows = daten
+    vorher = lauf()
+    tag = JETZT.date() - TAG
+    del u['tage'][tag]
+    # Derselbe Tag ist auch auffaellig: Pille darf ihn nicht doppelt nennen.
+    rows[:] = [dict(r, sum_totalTokens=0) if r['time_dimension'].startswith(tag.isoformat())
+               else r for r in rows]
+    aus = lauf()
+    tage_text = rk._tagesbereiche([tag])
+    assert aus['woche']['erfasst_usd'] is None
+    assert aus['woche']['summe_text'] == ('noch nicht belastbar, Tage der übrigen Anbieter fehlen ('
+                                           + tage_text + ')')
+    assert aus['woche']['pille'] == 'übrige Anbieter unvollständig (' + tage_text + ')'
+    for feld in ('claude_usd', 'claude_anteile', 'claude_vorwoche_usd',
+                 'claude_vorwoche_veraenderung'):
+        assert aus['woche'][feld] == vorher['woche'][feld]
+    for a in rk.BEKANNTE_ANBIETER:
+        if a != 'Claude':
+            v = aus['verhaeltnisse'][a]
+            assert v['wert'] is None and 'noch nicht belastbar' in v['text']
+    # Ein vorhandener, beobachtungsfreier Tag ist echte Null, keine Luecke.
+    u['tage'][tag] = {}
+    assert lauf()['woche']['erfasst_usd'] is not None
+    assert lauf()['woche']['reihe'][-1]['uebrige_usd'] == 0
+    # Unterschiedliche auffaellige und fehlende Tage werden gemeinsam genannt.
+    weiterer = tag - TAG
+    del u['tage'][weiterer]
+    assert lauf()['woche']['pille'] == ('übrige Anbieter unvollständig ('
+                                       + rk._tagesbereiche([tag, weiterer]) + ')')
+
+
+# E4e RED: gemeinsames Fenster verliert nachts einen UTC-Tag; Vortag wird heute.
+# Naechster: test_beispiel08_realkosten_heute_bisher (nur gleicher Kalender-Tag).
+@pytest.mark.parametrize('zeit', ['2026-12-23T00:30:00+01:00',
+                                 '2026-07-23T01:30:00+02:00',
+                                 '2026-12-23T12:00:00+01:00'])
+def test_e4e_kurz_nach_mitternacht(daten, monkeypatch, zeit):
+    import cockpit_realkosten_quelle as rq
+    _, c, u, rows = daten
+    jetzt = datetime.fromisoformat(zeit)
+    heute = jetzt.date()
+    utc_heute = jetzt.astimezone(timezone.utc).date()
+    bis = min(heute - TAG, utc_heute - TAG)
+    c.update(stand=jetzt.isoformat(), letzter_voller_tag=heute - TAG,
+             tage={heute - n * TAG: {OPUS: {'usd': 100., 'tokens': 100}}
+                   for n in range(1, 33)})
+    c['heute'].update(tag=heute)
+    u['tage'] = {bis - n * TAG: {MODELL: {'usd': 10., 'tokens': 100,
+                  'anbieter': 'ChatGPT/Codex', 'ohne_preis': 0}} for n in range(30)}
+    u['heute'].update(tag=utc_heute)
+    rows[:] = [{'time_dimension': t.isoformat() + 'T00:00:00Z',
+                'providedModelName': OPUS, 'sum_totalTokens': 100} for t in c['tage']]
+    fenster = []
+    def nichtclaude(**kw):
+        fenster.append(kw['bis'])
+        return deepcopy(u)
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', nichtclaude)
+    aus = rq.lesen(jetzt=jetzt)
+    assert fenster == [bis]
+    assert aus['woche']['bis'] == bis.isoformat()
+    assert aus['woche']['claude_usd'] == 700
+    assert aus['woche']['erfasst_usd'] == 770
+    assert aus['woche']['claude_vorwoche_usd'] == 700
+    assert aus['woche']['reihe'][-1]['tag'] == bis.isoformat()
+    assert aus['woche']['reihe'][-1]['uebrige_usd'] == 10
+    assert aus['modelle'][MODELL]['usd'] == 70
+    for v in aus['verhaeltnisse'].values():
+        assert v['bis'] == bis.isoformat()
+        assert v['von'] == (bis - 29 * TAG).isoformat()
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
+    assert aus['indiz']['auffaellige_tage'] == []
+    if utc_heute != heute:
+        assert aus['woche']['heute']['erfasst_usd'] is None
+        assert 'heute noch nicht begonnen (UTC)' in str(aus['woche']['heute'])
+    else:
+        assert aus['woche']['heute']['erfasst_usd'] == 42
+    assert aus['woche']['heute']['text'] == 'heute bisher'
+
+
+# E4e RED: 0-Token-Zeilen verdecken nur unbepreisten Verbrauch als Null.
+# Naechster: test_e4d_teilsumme_mit_ohne_preis (positiver bekannter Preis).
+def test_e4e_null_token_verdeckt_keinen_preis(daten):
+    lauf, c, u, _ = daten
+    for tage, name, anbieter in ((c['tage'], 'claude-neu', 'Claude'),
+                                 (u['tage'], 'agy/neu', 'Agy')):
+        for t in tage:
+            tage[t] = {name: {'usd': 0., 'tokens': 0, 'ohne_preis': 0, 'anbieter': anbieter}}
+        tage[JETZT.date() - TAG][name] = {'usd': None, 'tokens': 100,
+                                         'ohne_preis': 1, 'anbieter': anbieter}
+        tage[JETZT.date() - TAG]['claude-null' if anbieter == 'Claude' else 'agy/null'] = {
+            'usd': 0., 'tokens': 0, 'ohne_preis': 0, 'anbieter': anbieter}
+    for h, anbieter, name in ((c['heute'], 'Claude', 'claude-neu'),
+                              (u['heute'], 'Agy', 'agy/neu')):
+        h['modelle'] = {name: {'usd': None, 'tokens': 100, 'ohne_preis': 1, 'anbieter': anbieter},
+                        name + '-null': {'usd': 0., 'tokens': 0, 'ohne_preis': 0, 'anbieter': anbieter}}
+    aus = lauf()
+    assert aus['woche']['reihe'][-1]['claude_usd'] is None
+    assert aus['woche']['reihe'][-1]['uebrige_usd'] is None
+    assert aus['woche']['claude_usd'] is None
+    assert aus['woche']['erfasst_usd'] is None
+    assert aus['woche']['summe_text'] == 'ohne Preis'
+    assert aus['claude']['heute_usd'] is None
+    assert aus['woche']['heute']['claude_usd'] is None
+    assert aus['woche']['heute']['erfasst_usd'] is None
+    assert aus['modelle']['claude-neu']['usd'] is None
+    assert aus['modelle']['agy/neu']['usd'] is None
+    # Ohne jeden Verbrauch ist Null weiterhin richtig.
+    for h in (c['heute'], u['heute']):
+        h['modelle'].clear()
+    assert lauf()['woche']['heute']['erfasst_usd'] == 0.
+
+
+# E4e RED: unbepreiste Vorwoche liefert einen falschen Prozentwert.
+# Naechster: test_beispiel04_realkosten_woche_und_modelle (komplette Vorwoche).
+def test_e4e_vorwoche_ohne_preis(daten):
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - 10 * TAG
+    c['tage'][tag]['claude-neu'] = {'usd': None, 'tokens': 100}
+    aus = lauf()
+    assert aus['woche']['claude_vorwoche_usd'] is None
+    assert aus['woche']['claude_vorwoche_veraenderung'] is None
+    del c['tage'][tag]
+    aus = lauf()
+    assert aus['woche']['claude_vorwoche_usd'] is None
+    assert aus['woche']['claude_vorwoche_veraenderung'] is None
+
+
+# E4e RED: ohne Orca behauptet das Indiz einen erfolgreichen Vergleich.
+# Naechster: test_realkosten_ausfall_je_teil (prueft den Indiz-Status nicht).
+def test_e4e_indiz_ohne_orca(daten, monkeypatch):
+    lauf, c, _, _ = daten
+    c.update(lesbar=False, hinweis='Quelle nicht lesbar: Claude-Verbrauch', tage={}, heute={})
+    aus = lauf()
+    assert not aus['indiz']['lesbar']
+    assert aus['indiz']['hinweis'] == 'Indiz nicht abrufbar: Orca fehlt'
+    assert aus['woche']['pille'] == 'übrige Anbieter: Indiz nicht abrufbar'
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is None
+    assert 'Indiz nicht abrufbar' in aus['verhaeltnisse']['ChatGPT/Codex']['text']
+    import langfuse_modelle as lm
+    for name in lm.UMGEBUNG:
+        monkeypatch.delenv(name)
+    assert lauf()['indiz']['hinweis'] == 'Indiz nicht abrufbar: Orca fehlt'
+
+
+# E4e RED: agy/claude verdeckt fehlende Orca-Claude-Token.
+# Naechster: test_beispiel06_realkosten_indiz (nur native Claude-Namen).
+def test_e4e_indiz_nur_orca_claude(daten):
+    lauf, _, _, rows = daten
+    tag = JETZT.date() - TAG
+    rows[:] = [r for r in rows if not r['time_dimension'].startswith(tag.isoformat())]
+    for name in (OPUS, 'claude/' + OPUS, 'anthropic/' + OPUS):
+        rows.append({'time_dimension': tag.isoformat() + 'T00:00:00Z',
+                     'providedModelName': name, 'sum_totalTokens': 10})
+    rows.append({'time_dimension': tag.isoformat() + 'T00:00:00Z',
+                 'providedModelName': 'agy/' + OPUS, 'sum_totalTokens': 100})
+    assert lauf()['indiz']['auffaellige_tage'] == [tag.isoformat()]
+    rows[-1]['providedModelName'] = 'claude/' + OPUS
+    assert lauf()['indiz']['auffaellige_tage'] == []
+
+
+# E4d RED: alter Scan wird als heutige Null behandelt (Nachbar prueft nur heute mit Zeile).
+def test_e4d_heute_nicht_gezaehlt(orca, daten):
+    lauf, c, _, _ = daten
+    roh = quelle()
+    roh['scanState']['lastScanCompletedAt'] = (JETZT - TAG).timestamp() * 1000
+    alt = orca(roh)
+    c.clear()
+    c.update(alt)
+    aus = lauf()
+    assert aus['claude']['heute_usd'] is None
+    assert aus['claude']['text'] == 'heute noch nicht gezählt'
+    assert aus['woche']['heute']['claude_usd'] is None
+    assert aus['woche']['heute']['erfasst_usd'] is None
+    assert 'Orca-Tag fehlt' in aus['woche']['heute']['summe_text']
+    # Scan exakt an lokaler Mitternacht: keine Claude-Zeile ist echte Null.
+    roh['scanState']['lastScanCompletedAt'] = datetime.combine(
+        JETZT.date(), time.min, JETZT.tzinfo).timestamp() * 1000
+    c.update(orca(roh))
+    aus = lauf()
+    assert aus['claude']['heute_usd'] == 0.0
+    assert aus['claude']['text'] == 'heute bisher'
+    assert aus['woche']['heute']['claude_usd'] == 0.0
+
+
+# E4d RED: ein unbepreistes Modell vernichtet die bekannte Tagesteilsumme.
+def test_e4d_teilsumme_mit_ohne_preis(daten):
+    lauf, c, u, _ = daten
+    tag = JETZT.date() - TAG
+    for tage, name, anbieter in ((c['tage'], 'claude-neu', 'Claude'),
+                                 (u['tage'], 'openai/neu', 'ChatGPT/Codex')):
+        tage[tag][name] = {'usd': None, 'tokens': 100, 'ohne_preis': 1, 'anbieter': anbieter}
+    aus = lauf()
+    punkt = aus['woche']['reihe'][-1]
+    assert punkt['claude_usd'] == pytest.approx(7954.03 / 7)
+    assert punkt['uebrige_usd'] == pytest.approx(630.48 / 7)
+    assert punkt['ohne_preis'] is True
+    assert aus['woche']['reihe'][0]['ohne_preis'] is False
+    assert 'ohne Preis: ' in aus['woche']['ohne_preis_text']
+    for a in ('Claude', 'ChatGPT/Codex'):
+        assert 'Tageswerte fehlen' not in aus['verhaeltnisse'][a]['text']
+        assert 'ohne Preis:' in aus['verhaeltnisse'][a]['text']
+    # Nur unbepreiste Token bleiben None; wirklich fehlender Tag ebenso.
+    c['tage'][tag].pop(OPUS)
+    u['tage'][tag].pop(MODELL)
+    aus = lauf()
+    assert aus['woche']['reihe'][-1]['claude_usd'] is None
+    assert aus['woche']['reihe'][-1]['uebrige_usd'] is None
+    for a in ('Claude', 'ChatGPT/Codex'):
+        assert 'Tageswerte fehlen' not in aus['verhaeltnisse'][a]['text']
+        assert 'ohne Preis:' in aus['verhaeltnisse'][a]['text']
+    del u['tage'][tag]
+    assert 'Tageswerte fehlen' in lauf()['verhaeltnisse']['ChatGPT/Codex']['text']
+
+
+# E4d RED: ohne irgendeinen Modellpreis wird faelschlich Tagesluecke gemeldet.
+def test_e4d_anbieter_ganz_ohne_preis(daten):
+    lauf, _, u, rows = daten
+    for modelle in u['tage'].values():
+        modelle['agy/gemini-neu'] = {'usd': None, 'tokens': 100,
+                                    'ohne_preis': 1, 'anbieter': 'Agy'}
+    rows[0]['sum_totalTokens'] = 0  # Auch ein auffaelliges Indiz aendert den Grund nicht.
+    aus = lauf()['verhaeltnisse']['Agy']
+    assert aus['status'] == 'gegenwert_nicht_berechnet'
+    assert aus['text'] == 'Gegenwert nicht berechnet (Preistabelle ohne Preis)'
+    assert aus['gegenwert_eur'] is None
+
+
+# E4d RED: festes Heute-minus-30-Fenster schneidet den ersten Indiz-Tag ab.
+def test_e4d_indiz_deckt_ganzes_fenster(daten, monkeypatch):
+    lauf, c, u, rows = daten
+    c['letzter_voller_tag'] -= TAG
+    erster = c['letzter_voller_tag'] - 29 * TAG  # 30 Tage laut W13.
+    c['tage'][erster] = {OPUS: {'usd': 4., 'tokens': 100}}
+    u['tage'][erster] = {MODELL: {'usd': 2., 'tokens': 100, 'ohne_preis': 0,
+                                'anbieter': 'ChatGPT/Codex'}}
+    rows.append({'time_dimension': erster.isoformat() + 'T00:00:00Z',
+                 'providedModelName': OPUS, 'sum_totalTokens': 100})
+    abfragen = []
+    def metrics(sb, query, ende):
+        abfragen.append(query)
+        start = datetime.fromisoformat(query['fromTimestamp']).astimezone(timezone.utc)
+        return {'daten': [r for r in rows if datetime.fromisoformat(
+            r['time_dimension'].replace('Z', '+00:00')) >= start]}
+    monkeypatch.setattr('cockpit_quellen._lf_block', metrics)
+    aus = lauf()
+    assert aus['indiz']['auffaellige_tage'] == []
+    assert len(abfragen) == 1
+    assert datetime.fromisoformat(abfragen[0]['fromTimestamp']).date() == erster
+    assert abfragen[0]['config']['row_limit'] == 1000
+
+
+# E4d RED: dict verbirgt Pflichtfelder und liefert dem Muster-Generator Typen.
+def test_e4d_schema_ausgeschrieben(daten, monkeypatch):
+    import cockpit_erzeuger as ce
+    from _cockpit_probe import schema_probe, probedaten
+    def ausgeschrieben(schema):
+        assert schema is not dict
+        if isinstance(schema, dict):
+            for s in schema.values():
+                ausgeschrieben(s)
+        elif isinstance(schema, (tuple, list)):
+            for s in schema:
+                ausgeschrieben(s)
+    schema = ce.SCHEMATA['realkosten']
+    ausgeschrieben(schema)
+    ce.pruefe(schema_probe(schema), schema)
+    aus = daten[0]()
+    ce.schema_pruefen('realkosten', aus)
+    for teil in ('preisliste', 'claude', 'uebrige', 'indiz', 'woche'):
+        for feld in schema[teil]:
+            kaputt = deepcopy(aus)
+            del kaputt[teil][feld]
+            with pytest.raises(ValueError):
+                ce.schema_pruefen('realkosten', kaputt)
+    ce.schema_pruefen('realkosten', probedaten()['realkosten'])
+    lauf, c, u, _ = daten
+    # Jeder Ausfall behaelt die vollstaendige Form, ohne Zahlen im defekten Teil.
+    monkeypatch.setattr('cockpit_quellen._lf_block', lambda *args: {})
+    ce.schema_pruefen('realkosten', lauf())
+    u.update(lesbar=False, hinweis='Quelle nicht lesbar: übrige Anbieter', tage={}, heute={})
+    ce.schema_pruefen('realkosten', lauf())
+    c.update(lesbar=False, hinweis='Quelle nicht lesbar: Claude-Verbrauch', tage={}, heute={})
+    ce.schema_pruefen('realkosten', lauf())
+    def kaputt():
+        raise rk.QuelleNichtLesbar('Quelle nicht lesbar')
+    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', kaputt)
+    ce.schema_pruefen('realkosten', lauf())
+
+
+def test_e4c_fenster_endet_am_letzten_vollen_orca_tag(orca):
+    roh = quelle()
+    roh['scanState']['lastScanCompletedAt'] = (JETZT - 2 * TAG).timestamp() * 1000
+    aus = orca(roh)
+    assert aus.get('letzter_voller_tag') == JETZT.date() - 3 * TAG
+    assert aus['fehlende_tage'] == [JETZT.date() - 32 * TAG, JETZT.date() - 31 * TAG]
+
+
+def test_e4c_null_token_und_cache_hinweis(orca, welt):
+    roh = quelle()
+    roh['dailyAggregates'].append(zeile(JETZT.date() - TAG, 'claude-null', inputTokens=0))
+    del roh['dailyAggregates'][0]['cacheWrite1hTokens']
+    aus = orca(roh)
+    assert aus['tage'][JETZT.date() - TAG]['claude-null']['usd'] == 0.0
+    assert not aus['cache_dauer_angenommen']
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [beobachtung(input=0)])
+    assert welt.lauf()['tage'][tag][MODELL]['usd'] == 0.0
+
+
+def test_e4c_ohne_preis_fenster_und_heute_getrennt(orca, welt):
+    roh = quelle()
+    roh['dailyAggregates'].append(zeile(JETZT.date(), 'claude-neu'))
+    aus = orca(roh)
+    assert aus['modelle_ohne_preis'] == []
+    assert aus['heute']['modelle_ohne_preis'] == ['claude-neu']
+    bis = JETZT.date() - 3 * TAG
+    welt.setze(bis + TAG, [beobachtung('agy/zwischen')])
+    aus = welt.lauf(bis=bis)
+    assert max(aus['tage']) == bis
+    assert min(aus['tage']) == bis - 29 * TAG
+    assert aus['modelle_ohne_preis'] == []
+    assert bis + TAG in aus['zusaetzliche_tage']
+
+
+def test_e4c_einzelne_beobachtung_macht_quelle_nicht_unlesbar(welt):
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [beobachtung(), {'model': 'PRIVATE name', 'usageDetails': None},
+                    beobachtung('openai/x:free@v+1')])
+    aus = welt.lauf()
+    assert aus['lesbar']
+    assert 'PRIVATE' not in str(aus)
+    assert aus['tage'][tag]['unbekanntes Modell']['ohne_preis'] == 1
+    assert aus['tage'][tag]['openai/x:free@v+1']['ohne_preis'] == 1
+    assert aus['tage'][tag][MODELL]['usd'] == 2
+
+
+def test_e4c_preise_nachholen(welt, monkeypatch):
+    tag = JETZT.date() - 3 * TAG
+    welt.setze(tag, [beobachtung()])
+    welt.katalog.clear()
+    # Einheitliche Uhr: welt.lauf hat sonst einen UTC-Default, JETZT ist Berlin.
+    assert welt.lauf(jetzt=JETZT)['tage'][tag][MODELL]['usd'] is None
+    welt.katalog.update({'openai/kaputt': {'preis_quelle': 'liste'}, MODELL: preis()})
+    # Vor einer Stunde kein neuer Versuch, danach fehlende fertige Tage neu.
+    assert welt.lauf(jetzt=JETZT + timedelta(minutes=59))['tage'][tag][MODELL]['usd'] is None
+    aus = welt.lauf(jetzt=JETZT + timedelta(hours=1))
+    assert aus['tage'][tag][MODELL]['usd'] == 2
+    assert aus['preis_stand'][MODELL]['art'] == 'liste'
+    original = importlib.import_module('scripts.langfuse_modelle').preise_abrufen
+    monkeypatch.setattr('langfuse_modelle.preise_abrufen', original)
+    for falsch in (None, [], {'message': 'rate limited'}):
+        welt.leer()
+        assert welt.lauf(holen=lambda url: falsch)['lesbar']
+
+
+def test_e4c_token_alias(welt):
+    tag = JETZT.date() - TAG
+    welt.katalog[MODELL] = preis(cache_schreiben_1h=8)
+    welt.setze(tag, [beobachtung(input=0, input_tokens=MIO, input_cache_read=MIO,
+                               input_cached_tokens=MIO, input_cache_creation_5m=MIO,
+                               input_cache_creation_1h=MIO)])
+    aus = welt.lauf()['tage'][tag][MODELL]
+    assert aus['tokens'] == 4 * MIO
+    assert aus['usd'] == pytest.approx(12.6)
+    welt.leer()
+    welt.setze(tag, [beobachtung(input=0, total=100)])
+    aus = welt.lauf()['tage'][tag][MODELL]
+    # W13 E5h: bekannter Preis, aber nur total statt Token-Arten: Menge fehlt,
+    # nicht der Preis. Betroffen: dieser Alt-Test; Abhaengigkeit: nv._tag;
+    # weitere Aenderungsstellen: leer (E5h-Code und neue Tests bereits gebaut).
+    assert aus['usd'] is None
+    assert aus['ohne_preis'] == 0
+    assert aus['ohne_menge'] == 1
+
+
+@pytest.fixture
+def daten(tmp_path, monkeypatch):
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
+    import langfuse_modelle as lm
+    for name in lm.UMGEBUNG:
+        monkeypatch.setenv(name, 'fixture')
+    heute = JETZT.date()
+    bis = heute - TAG
+    tage = {heute - n * TAG: {OPUS: {'usd': 7954.03 / 7, 'tokens': 100}}
+            for n in range(1, 31)}
+    uebrige = {t: {MODELL: {'usd': 630.48 / 7, 'tokens': 100, 'ohne_preis': 0,
+                           'beobachtungen': 1, 'anbieter': 'ChatGPT/Codex'}} for t in tage}
+    c = {'lesbar': True, 'hinweis': '', 'stand': JETZT.isoformat(), 'letzter_voller_tag': bis,
+         'tage': tage, 'fehlende_tage': [], 'modelle_ohne_preis': [], 'pillen': [],
+         'heute': {'tag': heute, 'modelle': {OPUS: {'usd': 40., 'tokens': 100}},
+                   'modelle_ohne_preis': [], 'text': 'heute bisher'}}
+    u = {'lesbar': True, 'hinweis': '', 'tage': uebrige, 'zusaetzliche_tage': {},
+         'modelle_ohne_preis': [], 'preis_stand': {},
+         'heute': {'tag': heute, 'modelle': {MODELL: {'usd': 2., 'tokens': 100,
+                    'anbieter': 'ChatGPT/Codex', 'ohne_preis': 0}}, 'text': 'heute bisher'}}
+    liste = {'abos': [{'anbieter': a, 'bezeichnung': a, 'betrag': 180 if a == 'Claude' else 20,
+                       'ab': None, 'bis': None} for a in rk.BEKANNTE_ANBIETER],
+             'aufladungen': [], 'aufladbar': [], 'kurs': None, 'journal': []}
+    rows = [{'time_dimension': t.isoformat() + 'T00:00:00Z', 'providedModelName': OPUS,
+             'sum_totalTokens': 100} for t in tage]
+    monkeypatch.setattr('cockpit_claude_verbrauch.lesen', lambda **kw: deepcopy(c))
+    monkeypatch.setattr('cockpit_nichtclaude_verbrauch.lesen', lambda **kw: deepcopy(u))
+    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_quellen._lf_block', lambda sb, query, ende: {'daten': deepcopy(rows)})
+
+    def lauf():
+        assert 'realkosten' in cq.LESER, 'Realkosten-Quelle fehlt im echten Leser-Verzeichnis'
+        return importlib.import_module('cockpit_realkosten_quelle').lesen(jetzt=JETZT)
+    return lauf, c, u, rows
+
+
+# W13 E6e RED: fehlende Quellen werden in Tageszeile/Wochensumme als 0 angezeigt.
+# Nachbar: test_e5a2_fehlender_tag_uebrige_sperrt_summe prueft nur erfasst_usd.
+@pytest.mark.parametrize('fall', ['utc', 'tag', 'unlesbar', 'nicht_angeschlossen', 'leer'])
+def test_e6e_heute_uebrige_nie_erfundene_null(daten, monkeypatch, fall):
+    lauf, _, u, _ = daten
+    if fall == 'utc':
+        u['heute']['tag'] = JETZT.date() - TAG
+    elif fall == 'tag':
+        u['heute'] = {}
+        del u['tage'][JETZT.date() - TAG]
+    elif fall == 'unlesbar':
+        u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
+    elif fall == 'nicht_angeschlossen':
+        import langfuse_modelle as lm
+        for name in lm.UMGEBUNG:
+            monkeypatch.delenv(name)
+    else:
+        u['heute']['modelle'] = {}
+        u['tage'] = {t: {} for t in u['tage']}
+    aus = lauf()
+    h, k = aus['woche']['heute'], aus['kacheln']
+    assert h['uebrige_usd'] == (0 if fall == 'leer' else None)
+    heutezeile = k['ke_woche']['fenster_tage'][-1]['wert']
+    lfzeile = next(z['wert'] for z in k['lf0']['zeilen'] if z['name'] == 'übrige Anbieter heute')
+    if fall == 'leer':
+        assert 'übrige 0,00 $' in heutezeile and lfzeile == '0,00 $'
+        assert aus['woche']['uebrige_usd'] == 0
+    else:
+        assert h['uebrige_grund'] and h['uebrige_grund'] in heutezeile
+        assert lfzeile == h['uebrige_grund']
+        assert 'übrige 0,00 $' not in heutezeile
+    if fall in ('tag', 'unlesbar', 'nicht_angeschlossen'):
+        assert aus['woche']['uebrige_usd'] is None
+        assert aus['woche']['reihe'][-1]['uebrige_usd'] is None
+        assert 'übrige 0,00 $' not in k['ke_woche']['fenster_tage'][-2]['wert']
+
+
+# W13 E6e RED: fehlender Orca-Tag wird beim groessten Posten nicht ausgegrenzt.
+# Nachbar: test_e6c_modelle_bei_veraltetem_scan prueft nur Scan-Alter.
+@pytest.mark.parametrize('fall', ['tag', 'unlesbar', 'veraltet'])
+def test_e6e_groesster_posten_bei_fehlendem_orca_tag(daten, fall):
+    lauf, c, _, _ = daten
+    if fall == 'tag':
+        del c['tage'][JETZT.date() - TAG]
+        grundteil = 'Orca-Tag fehlt'
+    elif fall == 'unlesbar':
+        c.update(lesbar=False, hinweis='Quelle nicht lesbar: Claude-Verbrauch', tage={}, heute={})
+        grundteil = c['hinweis']
+    else:
+        c['stand'] = (JETZT - 2 * TAG).isoformat()
+        grundteil = 'Scan veraltet'
+    k = lauf()['kacheln']['ke_modelle']
+    d = k['detail']
+    assert 'ohne Claude' in k['text'] and grundteil in k['text']
+    assert 'ohne Claude' in k['kopf_zusatz'] and grundteil in k['kopf_zusatz']
+    assert d['zahlen'][1]['titel'] == 'Größter Posten ohne Claude'
+    assert grundteil in ' '.join(d['zahlen'][1]['info'])
+    assert 'ohne Claude' in d['liste_titel'] and grundteil in d['liste_titel']
+    assert 'ohne Claude' in d['balken_titel'] and grundteil in d['balken_titel']
+    assert not k['segmente']
+    assert all(not e['balken'] and not e['sort_wert'] for e in d['eintraege'] if e['anbieter'] == 'Claude')
+    assert all(r['breite'] == 0 for r in d['balken'] if r['name'] == 'Claude')
+
+
+# W13 E8a notwendigkeit: muss. Quellen -> Modell-Summe -> drei Detailtitel;
+# Template/Schema/Rechenkern: leer. Fixture-Ablage ausschliesslich tmp_path.
+@pytest.mark.parametrize('fall', ['tag', 'unlesbar', 'vollstaendig', 'teilsumme'])
+def test_e8a_groesster_posten_ohne_uebrige(daten, fall):
+    lauf, _, u, _ = daten
+    if fall == 'tag':
+        del u['tage'][JETZT.date() - TAG]
+    elif fall == 'unlesbar':
+        u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
+    elif fall == 'teilsumme':
+        for modelle in u['tage'].values():
+            modelle['ohne-preis'] = dict(usd=None, tokens=100, ohne_preis=1,
+                                         anbieter='ChatGPT/Codex')
+    d = lauf()['kacheln']['ke_modelle']['detail']
+    fehlt = fall in ('tag', 'unlesbar')
+    for titel in (d['zahlen'][1]['titel'], d['liste_titel'], d['balken_titel']):
+        assert ('ohne übrige Anbieter' in titel) == fehlt
+    assert d['zahlen'][1]['titel'] == 'Größter Posten' + (' ohne übrige Anbieter' if fehlt else '')
+
+
+@pytest.mark.parametrize('mengenlos,token', [(1, 0), (0, 0), (1, 17)])
+def test_e8a_token_unbekannt_statt_null(daten, mengenlos, token):
+    lauf, _, u, _ = daten
+    for modelle in u['tage'].values():
+        modelle[MODELL].update(tokens=token, ohne_menge=mengenlos,
+                               usd=None if mengenlos and not token else 0)
+    aus = lauf()
+    erwartet = 'Token unbekannt' if mengenlos and not token else str(7 * token)
+    e = next(e for e in aus['kacheln']['ke_modelle']['detail']['eintraege'] if e['name'] == MODELL)
+    assert e['token'] == erwartet
+    assert aus['modelle'][MODELL]['tokens'] == (None if mengenlos and not token else 7 * token)
+
+
+def test_beispiel04_realkosten_woche_und_modelle(daten):
+    lauf, _, _, _ = daten
+    aus = lauf()
+    assert aus['woche']['claude_usd'] == pytest.approx(7954.03)
+    assert aus['woche']['erfasst_usd'] == pytest.approx(8584.51)
+    assert aus['woche']['summe_text'] == 'erfasst 8.585 $'
+    assert aus['woche']['vorwoche_summe_text'] == 'nicht belastbar'
+    assert aus['modelle'][OPUS]['anteil'] == pytest.approx(1)
+    assert aus['modelle'][MODELL]['anteil'] is None
+    assert len(aus['woche']['reihe']) == 14
+
+
+def test_beispiel06_realkosten_indiz(daten):
+    lauf, _, _, rows = daten
+    for row in rows:
+        if row['time_dimension'][:10] >= '2026-12-18':
+            row['sum_totalTokens'] = 0
+    aus = lauf()
+    v = aus['verhaeltnisse']['ChatGPT/Codex']
+    assert v['wert'] is None and 'Indiz auffällig 18.–20.12.' in v['text']
+    assert aus['woche']['pille'] == 'übrige Anbieter unvollständig (18.–20.12.)'
+    assert aus['verhaeltnisse']['Claude']['wert'] is not None
+
+
+def test_beispiel08_realkosten_heute_bisher(daten):
+    aus = daten[0]()
+    assert aus['woche']['heute']['text'] == 'heute bisher'
+    assert aus['woche']['heute']['claude_usd'] == 40
+    assert aus['woche']['heute']['erfasst_usd'] == 42
+    assert aus['verhaeltnisse']['Claude']['bis'] == '2026-12-20'
+    assert aus['verhaeltnisse']['Claude']['von'] == '2026-11-21'
+
+
+def test_beispiel10a_indiz_abgeschnitten(daten):
+    lauf, _, _, rows = daten
+    rows[:] = [rows[0]] * 1000
+    aus = lauf()
+    assert not aus['indiz']['lesbar']
+    assert aus['indiz']['hinweis'] == 'Abfrage abgeschnitten'
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is None
+    assert 'Indiz nicht abrufbar' in aus['verhaeltnisse']['ChatGPT/Codex']['text']
+    assert aus['woche']['pille'] == 'übrige Anbieter: Indiz nicht abrufbar'
+
+
+def test_realkosten_ausfall_je_teil(daten, monkeypatch):
+    lauf, c, u, _ = daten
+    aus = lauf()
+    erwartet = aus['woche']['claude_usd']
+    u.update(lesbar=False, hinweis='Quelle nicht lesbar: übrige Anbieter', tage={}, heute={})
+    aus = lauf()
+    assert aus['woche']['claude_usd'] == erwartet
+    assert aus['woche']['erfasst_usd'] is None
+    assert aus['woche']['pille'] == 'übrige Anbieter: Quelle nicht lesbar'
+    c.update(lesbar=False, hinweis='Quelle nicht lesbar: Claude-Verbrauch', tage={}, heute={})
+    assert lauf()['preisliste']['lesbar']
+    def kaputt():
+        raise rk.QuelleNichtLesbar('Quelle nicht lesbar')
+    monkeypatch.setattr('cockpit_realkosten.lade_preisliste', kaputt)
+    aus = lauf()
+    assert not aus['preisliste']['lesbar'] and aus['verhaeltnisse'] == {}
+
+
+def test_realkosten_quelle_angeschlossen(daten):
+    import cockpit_erzeuger as ce
+    from tools.cockpit.pruefen_e15 import Probe
+    aus = daten[0]()
+    assert 'realkosten' in ce.QUELLEN
+    assert 'realkosten' in Probe.KEIN_GH
+    ce.schema_pruefen('realkosten', aus)
+    aus['claude'] = {'lesbar': False, 'hinweis': '', 'heute_usd': 10}
+    with pytest.raises(ValueError):
+        ce.schema_pruefen('realkosten', aus)

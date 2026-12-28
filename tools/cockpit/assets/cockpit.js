@@ -27,7 +27,7 @@
   const TEILE = [
     'w_kpi h_kpi wv_kpi hp_kpi w_tab hg_tab hz_halt hz_alter hz_prot wv_tab wv_art',
     'ht_tafel', 'ro_tab ro_faelle ro_meld ro_herz ro_alle ro_nachholen', 'mo_kenn mo_matrix mo_prog mo_konto mo_kz mo_hinweis',
-    'gl_tab gl_zahlen gl_aus', 'te_quar te_ci te_mut', 'ke_woche ke_modelle ke_nein ke_merge ke_runden',
+    'gl_tab gl_zahlen gl_aus', 'te_quar te_ci te_mut', 'rk_zahlt rk_voll rk_bringt ke_woche ke_modelle ke_nein ke_merge ke_runden',
     'sy_tacho sy_top5 sy_kenn sy_dienste', 'ho_kenn ho_tab ho_ev sk_tab',
     'ti_zahlen ti_zuletzt ti_marken ti_notw', 'vg_liste vg_ideen',
     'le_tacho le_kenn le_dienste le_tor lf0 lf1 lf3 lf_weg'
@@ -406,6 +406,19 @@
       // W10 Runde 5: Wochenwert statt leerer generischer Kennzahl.
       // Ohne beschlossene Schwellen bleibt dieser Bereich neutral (info).
       const woche = teile.find(n => n.dataset.id === 'ke_woche');
+      // W13 E5b: zusaetzliche Kopfzahl, die bestehende Wochenzahl bleibt.
+      if (gruppe.id === 'g7') {
+        let bekannt = kopf.querySelector('.rk-bekannt');
+        if (!bekannt) {
+          bekannt = element('span', 'rk-bekannt');
+          kopf.insertBefore(bekannt, kopf.querySelector('.kz'));
+        }
+        const zahlkopf = gruppe.querySelector('#p-rk_zahlt .rk-kopf');
+        bekannt.replaceChildren();
+        if (zahlkopf) {
+          for (const kind of zahlkopf.childNodes) bekannt.appendChild(kind.cloneNode(true));
+        } else bekannt.textContent = 'Quelle nicht lesbar: Preisliste';
+      }
       const zahl = woche ? woche.querySelector('.ks-lf-text') : quelle?.querySelector('.num');
       const routinenAmpel = teile.find(n => n.dataset.id === 'ro_meld')?.querySelector('.num')?.textContent.trim();
       const zustand = routinenAmpel === 'rot' || teile.some(n => n.classList.contains('ks-rot') || n.dataset.zustand === 'ausgefallen') ? 'bad' : routinenAmpel === 'gelb' || teile.some(n => n.classList.contains('ks-alt')) ? 'warn' : teile.some(n => n.dataset.zustand === 'ok') && !woche ? 'ok' : 'info';
@@ -413,7 +426,13 @@
       kopf.querySelector('.pill').textContent = zustand;
       kopf.querySelector('.kz b').textContent = zahl ? zahl.textContent : '—';
       // B7: Bereich 1 hat ein kurzes Kopfetikett; der KPI-Langtext bleibt in der Kachel.
-      const label = gruppe.id === 'g1' ? 'Wartende' : woche && zahl ? 'Kosten der Woche' : zahl?.parentElement.querySelector('span')?.textContent;
+      const label = gruppe.id === 'g1' ? 'Wartende' : woche && zahl ? 'erfasst · Kosten der Woche' : zahl?.parentElement.querySelector('span')?.textContent;
+      if (woche) {
+        let pille = kopf.querySelector('.rk-wochenpille');
+        if (!pille) { pille = element('span', 'pill mute rk-wochenpille'); }
+        kopf.querySelector('.kz').appendChild(pille);
+        pille.textContent = woche.querySelector('.rk-quellpille')?.textContent || 'Quelle nicht lesbar';
+      }
       kopf.querySelector('.kz span').textContent = label || '';
       // D2(4): aus den sieben echten Stellungszeilen, keine neue Quelle und
       // keine Aenderung der ht_tafel-Logik. Fehler => weiterhin kein Zaehler.
@@ -553,7 +572,7 @@
     const leer = element('p', 'dleer', 'Noch keine Teile gewählt. Wähle sie im Katalog.'); leer.id = 'dleer';
     const grid = element('div', 'dgrid'); grid.id = 'dgrid'; dash.append(leer, grid);
     const katalog = element('details', 'katalog'); katalog.id = 'katalog'; katalog.open = true;
-    katalog.appendChild(element('summary', '', 'Katalog · 57 Teile'));
+    katalog.appendChild(element('summary', '', 'Katalog · ' + TEILE.join(' ').split(' ').length + ' Teile'));
     const kgrid = element('div', 'kgrid'); katalog.appendChild(kgrid);
     BEREICHE.forEach(function (name, i) {
       const gruppe = element('div', 'grp'); gruppe.id = 'g' + (i + 1);
@@ -650,6 +669,25 @@
     if (location.pathname.replace(/\/$/, '').endsWith('-detail')) {
       const teil = d.querySelector('.teil');
       if (teil && !teil.dataset.ksFertig) {
+        // W13 E6b: nur die acht Bereich-7-Seiten, Textknoten statt innerHTML.
+        // Browser-Ortszeit samt Sommerzeit; Rohattribute/Sortierwerte bleiben erhalten.
+        if (TEILE[6].split(' ').includes(teil.dataset.id)) {
+          d.querySelectorAll('.detail-kopf, .rk-seite').forEach(function (wurzel) {
+            const walker = d.createTreeWalker(wurzel, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const text = walker.currentNode;
+              text.textContent = text.textContent.replace(
+                /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g,
+                function (iso) {
+                  const zeit = new Date(iso);
+                  if (!Number.isFinite(zeit.getTime())) return iso;
+                  const zwei = n => String(n).padStart(2, '0');
+                  return zwei(zeit.getDate()) + '.' + zwei(zeit.getMonth() + 1) + '. ' +
+                    zwei(zeit.getHours()) + ':' + zwei(zeit.getMinutes());
+                });
+            }
+          });
+        }
         teil.dataset.ksFertig = '1';
         const speicherplatz = 'ks-detail:' + location.pathname;
         let stand = null;
