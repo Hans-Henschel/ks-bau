@@ -12,6 +12,8 @@
 #   aendern sich die Schluessel | GitHub verwirft unbenutzte Speicher nach 7 Tagen, dann Handlauf.
 # - Anlass | Probe ks-bau Antrag 67, Lauf 52266495971: Vortest auf GitHub 9,5 min, davon rund 7 min Einrichtung der
 #   Haken und 2 min venv | ohne diesen Ablauf baut jeder Antrag neu.
+# - Wirkung | Lauf 52275774747: Vortest ohne Speicher 3 min 58 s, mit Speicher 2 min 28 s (je ein Lauf) | Messwert, keine
+#   Zusage.
 # - contents: read, keine Job-Stoppuhr, kein continue-on-error | Muster der Werkstatt | ein Fehlschlag macht den Lauf
 #   rot und blockt keinen Antrag.
 name: ks-cache-main

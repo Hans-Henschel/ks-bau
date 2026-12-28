@@ -14,13 +14,17 @@
 # - Textfile-Ordner C:\prometheus\textfile | ks-bau-pruefung.yml | nur eigene Rechner: Erfassung der Testlast.
 # - keine Job-Stoppuhr | Regel Lebenszeichen vor Stoppuhr, kein Haenger belegt | ein Haenger haelt einen Rechner bis
 #   zum naechsten Push (cancel-in-progress) oder Abbruch.
+# - Dauer auf GitHub-Rechnern, Lauf 52275774747 am eigenen Antrag | ohne Speicher 3 min 58 s, mit Speicher 2 min 28 s
+#   (je ein Lauf), Pruefschritte 8,2 und 14,7 s; Probe davor rund 9,5 min | Speicher: ks-cache-main.yml.
 # - Summe der Pruefschritte <= 60 s | vortest_zeiten.GRENZE_S | Ueberschreitung ist ein Hinweis, kein Rot.
 name: ks-vortest
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Ohne ready_for_review: der Vortest laeuft schon am Entwurf. `landen` schiebt den Zweig und setzt danach auf
+    # bereit; ein zweiter Lauf braeche den ersten ab (cancel-in-progress), und `landen` liest den Abbruch als rot.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
