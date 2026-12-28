@@ -29,6 +29,11 @@ from start_hilfe import verborgen_kwargs
 from scripts import orca_ticket as ot
 from test_orca_ticket import FakeAuf, FakeB2Auf, orca_calls
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Huellen, bash-Schritte und Hook-Kerne belegen Exit-Codes und Startnachweis; ein Fake wuerde sie nur behaupten",
+    zustaendig="ticket-4610 (W-KSBAU-6 B′7.5)",
+)
+
 
 class _Messlauf:
     """Der Import des Messlauf-Skripts geschieht erst im Test, der es braucht: fehlt es, scheitern genau diese Tests."""
@@ -268,6 +273,9 @@ def test_umgebung_ks_ticket_weg_wird_nur_in_ticket_weg_gelesen():
 # ------------------------------------------------------------------ (d) Messlauf-Geruest A2
 
 def _workflow_text():
+    # Der Mess-Workflow gehoert nur zum Haus ks-bau.
+    if not WORKFLOW.is_file() and not (ROOT / "ks-bau-haus-eigen.txt").is_file():
+        pytest.skip("bewusst: Mess-Workflow ist Haus-eigen und liegt nur in ks-bau (Plan W-KSBAU-6 B7.5)")
     assert WORKFLOW.is_file(), "Workflow fehlt: %s" % WORKFLOW
     return WORKFLOW.read_text(encoding="utf-8")
 
@@ -584,8 +592,9 @@ def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
 
 def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, capsys):
     """T7-27 (R3-Fund cr-5, Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen
-    durch Weglassen“). Die Shell-Huellen enden bei Python-Fehlern mit 0. Gefangen: ein Traceback oder eine
-    Durchlass-Meldung der Huelle mit Exit 0 liess den Lauf gruen (Messlatte ohne Befund, Hook nie gelaufen)."""
+    durch Weglassen“). Viele Shell-Huellen enden bei Python-Fehlern mit 0. Seit #5640 melden die drei Schutz-Huellen
+    ihren Ausfall auf stdout, auch bei Sperre. Gefangen: eine Fehlermeldung mit Exit 0 liess den Lauf gruen
+    (Messlatte ohne Befund, Hook nie gelaufen)."""
     klon = str(tmp_path / "klon")
     koeder = a2.koeder_pfad("abcd1234")
     ziel = _hook_probe(klon, koeder, "stash_block.sh")["name"]
@@ -603,7 +612,12 @@ def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, caps
                  "[helferstart_erinnerung.sh] Pruefkern nicht gefunden (x) - Durchlass\n",
                  "[helferstart_erinnerung.sh] kein Python gefunden (python3/python/py) - Durchlass\n",
                  '{"systemMessage":"Uebergabe-Waechter: Pruefung nicht gestartet (Python fehlt oder brach ab)"}\n',
-                 "vormerkung_fehler: Hook nicht gestartet; weckt wie bisher\n"):
+                 "vormerkung_fehler: Hook nicht gestartet; weckt wie bisher\n",
+                 # #5640: auch die neue stdout-Marke treibt den Messlauf bis zum Ergebnis, nicht nur den Matcher.
+                 '{"systemMessage":"einordnung_waechter ausgefallen: Schutz ungeprueft."}',
+                 '{"systemMessage":"mainfolder_protect_block ausgefallen: Schutz ungeprueft."}',
+                 '{"hookSpecificOutput":{"permissionDecision":"deny",'
+                 '"permissionDecisionReason":"stash_block ausgefallen: Stash ungeprueft und gesperrt."}}'):
         code, daten = lauf((0, text))
         assert code == 2, text                                    # nicht gelaufen, nie gruen
         zeile = next(z for z in daten["proben"] if z["name"] == ziel)
@@ -635,8 +649,9 @@ def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, caps
 
 def test_messlauf_startet_pruefkern_direkt_wenn_die_huelle_stderr_verwirft(tmp_path):
     """R4-Fund (Plan E7-6: „Exit != 0 eines Hook-Skripts ist kein Treffer, aber ein Befund, nie gruen durch Weglassen“).
-    `ruhig_marke.sh` und `einordnung_waechter.sh` verwerfen stderr ihres Python-Kerns und enden mit 0. Gefangen: ein
-    Absturz des Kerns (Traceback, Exit != 0) hinter solch einer Huelle blieb unsichtbar, der Lauf blieb gruen."""
+    `ruhig_marke.sh` und `einordnung_waechter.sh` verwerfen stderr ihres Python-Kerns und enden mit 0. Seit #5640
+    meldet die Einordnungs-Huelle Ausfall auf stdout. Gefangen: ein Absturz des Kerns (Traceback, Exit != 0) hinter
+    solch einer Huelle blieb unsichtbar, der Lauf blieb gruen; die direkte Kern-Probe bleibt zusaetzlich erhalten."""
     # Ermittlung aus dem Huellen-Text, an einer Nachbildung (nichts abgetippt)
     hooks = tmp_path / "scripts" / "hooks"
     hooks.mkdir(parents=True)
@@ -937,6 +952,21 @@ def test_messlauf_beispiel_eingabe_traegt_cwd_und_vormerkung_fehler_ist_absturz(
     ohne_cwd = {k: v for k, v in eingabe.items() if k != "cwd"}
     fehler = starte(ohne_cwd)
     assert a2.absturz_marke(fehler) == "vormerkung_fehler: ", fehler  # ohne `cwd`: Fehlerzeile = Absturz, nie gruen
+    # #5640: alle drei Huellen melden Ausfall auch bei Sperre; gesunde Sperren sind keine Absturz-Marke.
+    for waechter in ("einordnung_waechter", "mainfolder_protect_block", "stash_block"):
+        for sperrt in (False, True):
+            text = waechter + " ausgefallen: Schutz ungeprueft."
+            spezifisch = {"hookEventName": "PreToolUse"}
+            if sperrt:
+                spezifisch.update(permissionDecision="deny", permissionDecisionReason=text)
+                meldung = {"hookSpecificOutput": spezifisch}
+            else:
+                spezifisch["additionalContext"] = text
+                meldung = {"systemMessage": text, "hookSpecificOutput": spezifisch}
+            assert a2.absturz_marke(json.dumps(meldung)) == " ausgefallen: ", (waechter, sperrt)
+        gesund = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": waechter + ": Aktion gesperrt."}}
+        assert a2.absturz_marke(json.dumps(gesund)) is None, waechter
 
 
 def test_nachweis_fuegt_geteilte_execve_zeilen_je_prozess_zusammen(tmp_path):
@@ -992,8 +1022,9 @@ def test_nachweis_fuegt_geteilte_execve_zeilen_je_prozess_zusammen(tmp_path):
 
 def test_messlauf_selbst_abgefangener_kern_absturz_ist_nicht_gelaufen(tmp_path):
     """R6-Fund (Plan E7-6: „aber ein Befund, nie gruen durch Weglassen“). `ruhig_marke.py` und `einordnung_waechter.py`
-    fangen eigene Fehler ab und enden mit 0: der erste schreibt `ruhig_marke: ...` auf stderr, der zweite eine Zeile
-    `absturz` an `KS_EINORDNUNG_WAECHTER_PROTOKOLL`. Gefangen: beide Spuren blieben unbeachtet, der Messlauf blieb gruen."""
+    fangen eigene Fehler ab: der erste endet mit 0 und schreibt `ruhig_marke: ...` auf stderr, der zweite versucht eine
+    Zeile `absturz` an `KS_EINORDNUNG_WAECHTER_PROTOKOLL` und endet seit #5640 mit 4. Gefangen: unbeachtete Spuren
+    und ein fehlgeschlagenes Fehler-Log beim Einordnungs-Kern liessen den Messlauf ohne gueltige Pruefung weiterlaufen."""
     klon = str(tmp_path / "klon")
     beispiel = (tmp_path / "beispiel").as_posix()
     koeder = a2.koeder_pfad("abcd1234")
@@ -1013,7 +1044,7 @@ def test_messlauf_selbst_abgefangener_kern_absturz_ist_nicht_gelaufen(tmp_path):
     assert json.loads(stop["eingabe"])["background_tasks"] == []
     kerne = {"ruhig": "ruhig_marke.py", "einordnung": "einordnung_waechter.py"}
 
-    def lauf(job, antwort, ziel_kern, art="hook_kern", vorher=None):
+    def lauf(job, antwort, ziel_kern, art="hook_kern", vorher=None, rc=0):
         kw = dict(beispiel=beispiel) if job == "mess" else dict(koeder=koeder)
         menge = a2.proben(job, klon, settings=SETTINGS, **kw)
         ziele = [p["name"] for p in menge if p["art"] == art and (p["argv"][-1].endswith(ziel_kern) if art == "hook_kern"
@@ -1030,7 +1061,7 @@ def test_messlauf_selbst_abgefangener_kern_absturz_ist_nicht_gelaufen(tmp_path):
                 if schreibe:
                     with open(env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"], "a", encoding="utf-8") as strom:
                         strom.write(schreibe)
-                return 0, text
+                return rc, text
             return probe["erwartet"]
         pfad = tmp_path / ("a%d.json" % len(list(tmp_path.glob("a*.json"))))
         code = a2.lauf(job, klon, settings=SETTINGS, semgrep_pruefer=lambda: None, runner=runner, ergebnis=pfad, **kw)
@@ -1043,10 +1074,14 @@ def test_messlauf_selbst_abgefangener_kern_absturz_ist_nicht_gelaufen(tmp_path):
         # ruhig_marke: Fehlerzeile auf stderr = Absturz-Marke (nur der Kern hat sie: die Huelle verwirft stderr)
         code, zeile = lauf(job, ("ruhig_marke: ValueError: x\n", ""), kerne["ruhig"])
         assert code == 2 and zeile["nicht_gelaufen"] is True and zeile["exit"] == 0, (job, code)
-        # einordnung_waechter: neue Zeile `absturz` im eigenen Protokoll, am Kern und an der Huelle
+        # #5640: Kern-Exit 4 muss auch bei gescheitertem Fehler-Log als nicht gelaufen zaehlen.
+        code, zeile = lauf(job, ("", ""), kerne["einordnung"], rc=4)
+        assert code == 2 and zeile["nicht_gelaufen"] is True and zeile["exit"] == 4, (job, code)
+        # einordnung_waechter: neue Zeile `absturz` im eigenen Protokoll, Kern-Exit 4 / Huellen-Exit 0
         for art in ("hook_kern", "hook"):
-            code, zeile = lauf(job, ("", absturz), kerne["einordnung"], art=art)
-            assert code == 2 and zeile["nicht_gelaufen"] is True, (job, art, code)
+            rc = 4 if art == "hook_kern" else 0
+            code, zeile = lauf(job, ("", absturz), kerne["einordnung"], art=art, rc=rc)
+            assert code == 2 and zeile["nicht_gelaufen"] is True and zeile["exit"] == rc, (job, art, code)
         # eine Zeile anderen Urteils ist kein Absturz; eine alte Zeile `absturz` vor dem Lauf zaehlt nicht
         assert lauf(job, ("", '{"urteil":"weiter"}\n'), kerne["einordnung"])[0] == 0
         assert lauf(job, ("", ""), kerne["einordnung"], vorher=absturz)[0] == 0

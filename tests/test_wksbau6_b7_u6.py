@@ -18,6 +18,11 @@ from test_wksbau6_b7_u3 import (
     CODE_REPO, PAPIER_REPO,
 )
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Wegwerf-Git (bare Repos, 25 echte Commits, Fall #5280) belegt Zweig-Suche und Aufsetzen; ein Fake wuerde sie nur behaupten",
+    zustaendig="ticket-4610 (W-KSBAU-6 B′7.5)",
+)
+
 
 def _marke(art, farbe="GRUEN", tag=6):
     return {"body": f"PRAXIS-LAUF {farbe} commit={'a' * 40} datum=2026-12-0{tag} art={art}",

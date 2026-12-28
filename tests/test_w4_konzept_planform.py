@@ -72,9 +72,11 @@ def test_hauptplan_geruest_traegt_konzept_keines_und_hinweis(tmp_path, typ):
 
 def test_wellen_geruest_traegt_konzept_keines(tmp_path):
     haupt = tmp_path / "BAUPLAN_Probe.md"
-    haupt.write_text("# BAUPLAN — Probe\n", encoding="utf-8")
+    from test_docwacht_bauplan_waechter import haupt_text
+    haupt.write_text(haupt_text(), encoding="utf-8")
     ziel = tmp_path / "BAUPLAN_Probe_W1.md"
-    rc, msg = gate_vorflug.write_skelett("wellenbauplan", str(ziel), ROOT, hauptplan=str(haupt))
+    rc, msg = gate_vorflug.write_skelett("wellenbauplan", str(ziel), ROOT,
+                                        hauptplan=str(haupt), kernziele="Z1")
     assert rc == 0, msg
     text = ziel.read_text(encoding="utf-8")
     assert "**Konzept:** keines" in text

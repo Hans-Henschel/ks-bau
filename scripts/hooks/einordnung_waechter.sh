@@ -1,25 +1,48 @@
 #!/bin/sh
-# W-RG-4 E4 / RB-E11 (#2916): immer Exit 0. stdout traegt hoechstens die eine
-# Sperr-Zeile (JSON) des Python-Teils; die .sh selbst schreibt nie auf stdout.
-# Jeder Fehler laesst durch (fail-open). Auch ein kaputtes Python
-# wird protokolliert. Kein eigener Timer; Settings: 10 s wie Helfer-Erinnerung.
-# Protokoll-Ort wie im Python-Teil: Elternordner des gemeinsamen Git-Ordners
-# (im Arbeitsordner derselbe Hauptordner). Ohne Git und ohne Test-Naht wird
-# NICHT in das jeweilige cwd geschrieben (kein Streufile am falschen Ort).
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)"
+# #5640 W13-B1: gesundes Urteil unveraendert; eigener Ausfall laut auf stdout.
+# Loeschen bzw. Stash wird nur im Ausfall durch den Bordmittel-Filter gesperrt.
+# Gesund: ein Python-Start plus cat zum Puffern, sonst nur Shell-Bordmittel.
+# stdout erst nach Exit pruefen; keine Dateien. stderr verwerfen.
+# Exit 49/126/127: naechster Interpreter. Harness-Zeitgrenze unveraendert.
+# Begleit-Skript neben dieser Huelle: kein git/dirname-Prozess zum Aufloesen.
+case "$0" in
+    */*) SCRIPT_DIR=${0%/*} ;;
+    *) SCRIPT_DIR=. ;;
+esac
 SCRIPT="$SCRIPT_DIR/einordnung_waechter.py"
-PYBIN=""
-for cand in python3 python py; do
-    if command -v "$cand" >/dev/null 2>&1; then PYBIN="$cand"; break; fi
-done
-if [ -n "$PYBIN" ]; then
-    "$PYBIN" "$SCRIPT" 2>/dev/null
-    RC=$?
-    [ "$RC" -eq 0 ] && exit 0
-    GRUND="python-exit-$RC"
+WAECHTER=einordnung_waechter
+# cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
+EINGABE_RC=0
+if command -v cat >/dev/null 2>&1; then
+    EINGABE="$(cat)" || EINGABE_RC=$?
 else
-    GRUND="python-fehlt"
+    EINGABE="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)"
 fi
+# Bei cat-Ausfall den ungelesenen Rest anhaengen; nur der Melder sieht ihn.
+if [ "$EINGABE_RC" != 0 ]; then
+    REST="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)"
+    EINGABE="$EINGABE$REST"
+fi
+RC=127
+if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
+    for cand in python3 python py; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            PYBIN=$cand
+            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT" 2>/dev/null)"; RC=$?
+            case "$RC" in
+                0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
+                49|126|127) continue ;;
+                *) break ;;
+            esac
+        fi
+    done
+fi
+# Exit 4 gehoert dem Python-Teil: genau dort schon datensparsam protokolliert.
+# Alle anderen Abbrueche (auch Import vor main) schreibt nur die Huelle.
+if [ "$RC" -ne 4 ]; then
+    GRUND="python-exit-$RC"
+    [ "$RC" -ne 127 ] || GRUND="python-fehlt"
+    [ "$EINGABE_RC" = 0 ] || GRUND="eingabe-lesefehler"
 if [ "${KS_EINORDNUNG_WAECHTER_PROTOKOLL+x}" = x ]; then
     PROTOKOLL="$KS_EINORDNUNG_WAECHTER_PROTOKOLL"
 else
@@ -43,7 +66,16 @@ else
     fi
 fi
 if [ -n "$PROTOKOLL" ]; then
-    ZEIT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    # Ohne PATH fehlt auch date; Diagnose bleibt allein das stdout-JSON.
+    ZEIT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     { printf '{"zeit":"%s","urteil":"absturz","grund":"%s"}\n' "$ZEIT" "$GRUND" >> "$PROTOKOLL"; } 2>/dev/null
+fi
+fi
+MELDUNG="$(. "$SCRIPT_DIR/ausfall_melden.sh" 2>/dev/null && ausfall_melden)"
+if [ -n "$MELDUNG" ]; then
+    printf '%s\n' "$MELDUNG"
+else
+    # Letzte Systemgrenze: auch ein fehlender Melder darf nie still bleiben.
+    printf '{"systemMessage":"%s ausgefallen: Ausfall-Melder fehlt, Schutz ungeprueft. Aktion laeuft durch; Waechter reparieren und erneut pruefen. Nicht landen, bevor die Go-Zeile belegt ist.","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Ausfall-Melder fehlt: Schutz ungeprueft; Waechter reparieren und erneut pruefen."}}\n' "$WAECHTER"
 fi
 exit 0

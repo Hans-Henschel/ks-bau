@@ -851,6 +851,11 @@ def cmd_lauf(args):
             "Modell-Aufruf."
         )
     else:
+        import model_registry  # noqa: PLC0415
+        start: str = model_registry.startspec(args.modell)
+        if start != args.modell:
+            sys.stderr.write("HINWEIS (Startname): %s startet als %s\n" % (args.modell, start))
+            args.modell = start  # #5420: Experiment-Name und Metadaten nennen, was lief
         try:
             cli, modell = _zerlege_modell(args.modell)
             netz_voraussetzung_pruefen(braucht_modell=True)

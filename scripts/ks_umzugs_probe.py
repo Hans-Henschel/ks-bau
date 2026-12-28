@@ -2,7 +2,7 @@
 
 Laien-Ebene: Bevor das System wirklich umzieht (#3517), spielt dieses Skript den Umzug an einer
 KOPIE durch: Hauptordner, zwei Arbeitsordner und ein Fremd-Projekt werden in einen Wegwerf-Ordner
-kopiert, dort bekommt das System den neuen Ort, und eine Liste von zehn Pruefzeilen sagt je
+kopiert, dort bekommt das System den neuen Ort, und eine Liste von Pruefzeilen sagt je
 "ja" oder "nein" mit einer Zahl. Das echte System wird nur gelesen, nie veraendert.
 Was nur Hans ausfuehren kann (Aufgabe anlegen, Ueberwachung, Orca), prueft der Modus
 `nachpruefen` danach nur lesend nach.
@@ -17,6 +17,9 @@ der Arbeitsordner-Kopien auf die Kopie setzen, `core.hooksPath` in der Kopie rel
 `KS_SYSTEM_ORT` NUR in dessen Umgebung (`--ja-echt`, weil die Ort-Einstellung die Kopie als "echt"
 ausweist; Schutz: Schritt (c) und die Ort-Pruefung dieses Skripts); (e) Pruefzeilen (1)-(10) und `S`
 (Sicherheits-Schritt), `O` (Git-Verweisdateien der Original-Arbeitsordner unveraendert, nicht das ganze Original); jede Zeile erscheint immer (nicht gelaufen = nein).
+Zusaetzlich (11): mit --ks-bau-ticket dessen Kopie samt Hook-Aufrufen und echtem Vorher/Nachher-Abzug
+(B'7a.2, A12); ohne Option nein. Grenzen des Abzugs: Metadaten plus Hash der benannten Zustandsorte,
+nicht Lesen, nicht jede Schreibwirkung und nicht .git/objects.
 Exit 0 nur, wenn jede Zeile "ja" ist, sonst 1; Abbruch/Fehler 2. Schreibt nur nach `--wegwerf-ort`
 (Entfernen nur in den eigenen Kopien). Grenzen: gleicher Rechner; Aufgabe/Ueberwachung/Orca nur im
 Modus `nachpruefen`; die Umgebung (6) wird im Wegwerf-Ort GEBAUT und installiert
@@ -33,12 +36,20 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
+
+# Fund 1 (Audit-Lauf b43ce8259880, cr-1): die Probe importiert `ks_bau_a2_lauf` erst INNERHALB von
+# `zeile_11()`, also NACH dem Vorher-Abzug am echten Ort. Ohne diese Zeile schreibt der Import neue
+# `.pyc`-Dateien in `scripts/__pycache__` des echten Orts; der zweite Abzug zaehlte sie als "neu" und
+# Zeile 11 wurde rot, obwohl kein Hook den Original-Ordner anfasste. Auch alle Kindprozesse der Probe
+# schreiben keinen Bytecode (`PYTHONDONTWRITEBYTECODE`, siehe `_kind` und `umgebung_im_wegwerf_ort`).
+sys.dont_write_bytecode = True
 
 try:
     from scripts import wurzeln
@@ -47,6 +58,7 @@ try:
     from scripts import ks_aussen_bindungen as ab
     from scripts import ks_claude_verlauf as cv
     from scripts import ks_paths
+    from scripts.hooks import codex_user_einstieg as codex_einstieg   # Fund 8: bash-Aufloesung importiert, nie kopiert
 except ImportError:  # Aufruf als `python scripts/ks_umzugs_probe.py`
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from scripts import wurzeln
@@ -55,6 +67,7 @@ except ImportError:  # Aufruf als `python scripts/ks_umzugs_probe.py`
     from scripts import ks_aussen_bindungen as ab
     from scripts import ks_claude_verlauf as cv
     from scripts import ks_paths
+    from scripts.hooks import codex_user_einstieg as codex_einstieg
 from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
 
 PROBE_ORDNER = "_probe"
@@ -110,8 +123,79 @@ def _git(args: list, cwd: str, *, env=None, pruefen: bool = False):
 
 
 def _kind(skript: str, args: list, env: dict):
+    kind_env = dict(env)
+    # Fund 1: kein Bytecode aus irgendeinem Kindprozess der Probe (Fundamental: `-B` allein reicht nicht,
+    # wenn der Kindprozess selbst weitere Python-Kinder ohne `-B` startet).
+    kind_env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     return subprocess.run([sys.executable, "-B", skript] + [str(x) for x in args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+                          encoding="utf-8", errors="replace", env=kind_env, stdin=subprocess.DEVNULL, **verborgen_kwargs())
+
+
+def _ist_pfad_fortsetzung(ch: str) -> bool:
+    """Zeichen, die einen Pfadnamen fortsetzen koennen (Buchstabe, Ziffer, `_`, `-`, `.`)."""
+    return bool(ch) and (ch.isalnum() or ch in "_-.")
+
+
+def _pfad_treffer(text: str, ort: str, *, nur_endgrenze: bool = False) -> int:
+    """Zahl der Vorkommen von `ort` in `text` an einer Pfadgrenze (Fund 9 cr-9; Audit 493399243380 Fund 8):
+    Grenze ist Textanfang/-ende oder jedes Zeichen, das einen Pfadnamen nicht fortsetzen kann (also alles
+    ausser Buchstabe, Ziffer, `_`, `-`, `.` — damit auch Shell-Operatoren wie `>`, `<`, `|`, `&` und
+    Backtick). `C:/ks` trifft daher in `>C:/ks/x` oder `` `C:/ks` ``, nicht aber in `C:/ks_probe`,
+    `C:/ks-x` oder `C:/ks.y`. `nur_endgrenze` laesst fuer die zusaetzliche Git-Bash-Form
+    die Anfangsgrenze weg (auch PATH-Listen, `-C/c/...`, `/mnt/c/...`, `/cygdrive/c/...`)."""
+    if not ort:
+        return 0
+    n, start = 0, 0
+    while True:
+        i = text.find(ort, start)
+        if i < 0:
+            return n
+        vor = text[i - 1] if i else ""
+        nach = text[i + len(ort)] if i + len(ort) < len(text) else ""
+        if (nur_endgrenze or not _ist_pfad_fortsetzung(vor)) and not _ist_pfad_fortsetzung(nach):
+            n += 1
+        start = i + 1
+
+
+def _original_pfad_treffer(wert: str, ort: str) -> int:
+    """Je Original-Ort auch dessen Git-Bash-Form suchen (Fund 4, Audit ec8a0c067bba).
+
+    Nur bei der Git-Bash-Form entfaellt die Anfangsgrenze: ein Treffer zu viel ist die sichere
+    Richtung. Beide Formen haben verschiedene Anfaenge (`c:/` und `/c/`), daher wird dasselbe
+    Vorkommen nie doppelt gezaehlt. Orte ohne Laufwerksbuchstaben haben keine zweite Form.
+    """
+    # Audit 4ba054bae40d Fund 2: auch dekodierte Shell-Werte mit Trennerfolgen.
+    text = re.sub(r'[\\/]+', '/', wert).lower()
+    ort = _kanon(ort)
+    treffer = _pfad_treffer(text, ort)
+    if len(ort) >= 3 and ort[0] in 'abcdefghijklmnopqrstuvwxyz' and ort[1:3] == ':/':
+        msys = '/' + ort[0] + ort[2:]
+        treffer += _pfad_treffer(text, msys, nur_endgrenze=True)
+    return treffer
+
+
+def _aufruf_werte(aufruf: dict, cwd: str, schreibziele: dict) -> list:
+    """Rohe Feldwerte eines Hook-Aufrufs (Fund 5, cr-5, Audit ec8a0c067bba): Befehl, dekodierte
+    Ereignis-Eingabe (jeder String-Wert, geschachtelt), cwd und Schreibziele. Gesucht wird in diesen
+    Werten, nicht im JSON-Text mit Escapes — ein Pfad nach Zeilenumbruch oder Tabulator zaehlt."""
+    werte = [aufruf.get('befehl') or '', cwd] + list(schreibziele.values())
+    roh = aufruf.get('eingabe')
+    if roh:
+        try:
+            daten = json.loads(roh)
+        except ValueError:
+            werte.append(roh)
+        else:
+            stapel = [daten]
+            while stapel:
+                x = stapel.pop()
+                if isinstance(x, str):
+                    werte.append(x)
+                elif isinstance(x, dict):
+                    stapel.extend(x.values())
+                elif isinstance(x, list):
+                    stapel.extend(x)
+    return werte
 
 
 def _zeile(nr: str, ok, zahl, text: str, status=None) -> dict:
@@ -125,7 +209,8 @@ def original_stand(haupt: str, arbeitsordner: list) -> dict:
     """{relpfad: sha256} der Verweis-Dateien, die ein git-Schreiben der Probe im Original verraten wuerde: `.git/config`,
     `.git/worktrees/*/gitdir` des Hauptordners und die `.git`-Datei jedes Original-Arbeitsordners. Bewusst NICHT `HEAD`/`index`/
     Refs: die aendern sich im laufenden System durch fremde Sitzungen, ohne dass die Probe etwas tat (Konsequenz: ein Schreiben
-    der Probe in Refs oder Index des Originals faende dieser Nachweis nicht; die Probe fuehrt in Originalen nie git aus)."""
+    der Probe in Refs oder Index des Originals faende dieser Nachweis nicht; diese Funktion fuehrt nie git aus).
+    Der separate A12-Abzug ergaenzt Status/HEAD mit ausschliesslich lesenden git-Aufrufen."""
     erg = {}
     g = os.path.join(haupt, ".git")
     erg["haupt/.git/config"] = _sha(os.path.join(g, "config"))
@@ -453,6 +538,7 @@ def umgebung_im_wegwerf_ort(wurzel: str, basis: dict) -> dict:
     Windows (`TEMP`/`TMP`). Konsequenz: der erste Lauf baut ohne warmen Zwischenspeicher, `uv`/`pip` laden neu (Netz, Zeit)."""
     cache = os.path.join(wurzel, "_cache")
     env = dict(basis)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"   # Fund 1: kein Bytecode aus Kindprozessen der Probe
     for name, unter in (("UV_CACHE_DIR", "uv"), ("PIP_CACHE_DIR", "pip"), ("TEMP", "temp"), ("TMP", "temp")):
         ziel = os.path.join(cache, unter)
         pruefe_schreibpfad(ziel, wurzel)
@@ -495,7 +581,7 @@ def baue_umgebung(wurzel: str, weg: str, req_datei: str = None) -> dict:
     benutzt = "uv" if uv_gebaut else "python -m venv + pip"
     if p.returncode == 0 and os.path.isfile(py):
         q = subprocess.run([py, "-c", "import sys; print(sys.prefix)"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, **verborgen_kwargs())
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env, **verborgen_kwargs())
         prefix = q.stdout.strip()
         argv = [uv, "pip", "check", "--python", py] if (uv_gebaut and uv) else [py, "-m", "pip", "check"]
         check_rc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -611,6 +697,377 @@ def zeile_10b(wurzel: str, claude_projekte: str, orig_arbeit: list, kopie_arbeit
     return _zeile("10b", False, 0, "kein Claude-Verlauf-Ordner fuer die Probe-Arbeitsordner gefunden in %s" % claude_projekte)
 
 
+# --- B'7a.2 / A12: ks-bau-Ticket und Gegenprobe am echten Ort ----------------------------
+
+def ks_bau_haupt(ticket: str) -> str:
+    """Git-Zuordnung und ks-bau-Herkunft nur lesen, kein Netz und kein Schreiben."""
+    text = _lies(os.path.join(ticket, '.git')).strip()
+    if not text.startswith('gitdir:'):
+        raise ProbeFehler('--ks-bau-ticket braucht einen Arbeitsordner mit .git-Datei')
+    gitdir = og._loese_auf(text[len('gitdir:'):].strip(), ticket)
+    common = _lies(os.path.join(gitdir, 'commondir')).strip()
+    if not common:
+        raise ProbeFehler('ks-bau-Ticket: commondir fehlt')
+    g = og._loese_auf(common, gitdir)
+    haupt = os.path.dirname(g)
+    if os.path.basename(g) != '.git' or not os.path.isdir(g):
+        raise ProbeFehler('ks-bau-Ticket: kein Hauptordner mit .git-Verzeichnis')
+    if not any(_norm(e['ordner'] or '') == _norm(ticket) for e in og.eintraege(haupt)):
+        raise ProbeFehler('ks-bau-Ticket nicht im Hauptordner registriert')
+    # Audit 6dcf7a2f4bd6 cr-1: registriert in irgendeinem Repo reicht nicht.
+    # Nur die lokale config lesen; vorhandene Herkunftserkennung wiederverwenden.
+    from scripts.ticket_sitzung import _weg_herkunft
+    p = _git(['config', '--file', os.path.join(g, 'config'), '--get', 'remote.origin.url'], haupt)
+    adresse = p.stdout.strip() if p.returncode == 0 else ''
+    if p.returncode != 0 or _weg_herkunft(adresse) != 'ks-bau':
+        if p.returncode == 1 or (p.returncode == 0 and not adresse):
+            herkunft = 'origin fehlt'
+        elif p.returncode != 0:
+            # stderr kann Konfigurationswerte enthalten: keine Zugangsdaten ausgeben.
+            herkunft = 'origin nicht lesbar (git rc=%s)' % p.returncode
+        else:
+            # URL-Nutzerinfo, Query und Fragment koennen Zugangsdaten tragen.
+            herkunft = adresse.split('?', 1)[0].split('#', 1)[0]
+            if '://' in herkunft:
+                herkunft = re.sub(r'(://)[^/]*@', r'\1', herkunft)
+            elif '@' in herkunft:  # scp-Form
+                herkunft = herkunft.rsplit('@', 1)[1]
+        raise ProbeFehler('ks-bau-Ticket %s: Hauptordner %s ist kein ks-bau-Klon; Herkunft: %s'
+                          % (ticket, haupt, herkunft))
+    return haupt
+
+
+def echte_zustandsorte() -> list:
+    """Dieselben Aufloeser wie die Hooks; legen nichts an (auch fehlende Orte beobachten)."""
+    from scripts import ablage_zustand
+    from scripts.hooks import ruhig_marke, selbstanklage_waechter
+    return [p for p in (ablage_zustand.ordner(), ruhig_marke._ziel_ordner(),
+                        selbstanklage_waechter._log_pfad()) if p]
+
+
+def _lesefehler_wert(exc: BaseException, st=None) -> tuple:
+    """Wert eines nicht lesbaren Eintrags im Abzug: (Marke, Fehlerart, Groesse, mtime_ns soweit lesbar)."""
+    return ('lesefehler', type(exc).__name__,
+            st.st_size if st is not None else None,
+            st.st_mtime_ns if st is not None else None)
+
+
+def _ist_lesefehler(wert) -> bool:
+    return isinstance(wert, tuple) and len(wert) == 4 and wert[0] == 'lesefehler'
+
+
+def _gitfehler_wert(exc: BaseException) -> tuple:
+    """Wert eines Ordners, in dem git scheitert (Fund 2, cr-2, Audit ec8a0c067bba): erkennbare Form
+    `(git-fehler, Fehlerart, Fehlertext)` statt freier Zeichenkette — gleich vorher/nachher = keine
+    Aenderung, sonst rot; und `_nicht_lesbare_pfade` erkennt und meldet sie wie Lesefehler."""
+    return ('git-fehler', type(exc).__name__, str(exc))
+
+
+def _ist_gitfehler(wert) -> bool:
+    return isinstance(wert, tuple) and len(wert) == 3 and wert[0] == 'git-fehler'
+
+
+def _nicht_lesbare_pfade(*abzuege: dict) -> list:
+    """Pfade, deren Wert im Abzug nicht voll gemessen ist: Lesefehler UND git-Fehler (Fund 2, cr-2)."""
+    return sorted({p for abzug in abzuege if abzug for p, w in abzug.items()
+                   if _ist_lesefehler(w) or _ist_gitfehler(w)})
+
+
+def echter_abzug(orte: list, repos: list, zustand: list) -> dict:
+    """scandir + lstat: keine Datei-Inhalte ausser benannten Zustands-Dateien.
+
+    .git/objects ist ausdruecklich ausserhalb der Aussage. Links/Reparse-Punkte
+    werden unterhalb der ausdruecklichen Wurzeln nicht verfolgt; die Wurzeln
+    selbst werden an ihrem realpath-Ziel gemessen (Audit 4ba054bae40d Fund 3).
+    Eine zwischendurch VERSCHWUNDENE Datei/Ordner fehlt im
+    Abzug nur bei bestaetigtem Fehlen (Windows: lstat mit Langpfad-Praefix).
+    Noch vorhandene oder nicht sicher pruefbare Pfade stehen als Lesefehler
+    im Abzug, auch bei FileNotFoundError durch MAX_PATH (Audit 0d4529442cb6
+    Fund 2). Echtes Verschwinden erscheint im Vergleich als `geloescht` (rot), statt den Lauf mit
+    Exit 2 zu verlieren (Fund 2/6, Audit-Lauf b43ce8259880). Ein Lesefehler wegen
+    Rechten, Sperre oder jeder andere `OSError` (auch NotADirectoryError und
+    WinError 1920/362 bei Cloud-/Reparse-Eintraegen, Audit e32f17cac6e7 cr-1;
+    auch beim Hashen, Audit-Lauf 493399243380 Fund 5/10) steht als Wert `(lesefehler,
+    Fehlerart, Groesse, mtime_ns soweit lesbar)` im Abzug — vorher wie nachher
+    gleich = keine Aenderung, sonst rot; nichts wird still ausgelassen, und
+    Zeile 11 nennt die Zahl samt ersten 5 Pfaden. Scheitert git in einem Ordner,
+    steht `(git-fehler, Fehlerart, Fehlertext)` als Wert im Abzug (Fund 2, cr-2:
+    erkennbare Form, gezaehlt unter `nicht_lesbar`): vorher wie nachher gleich
+    = keine Aenderung, sonst rot. Jeder Ordner steht selbst als eigener Eintrag
+    `(ordner,)` im Abzug (Existenz, ohne mtime — Fund 3, cr-3): neue und
+    geloeschte leere Ordner fallen auf. Git liest Status/HEAD ohne optionale
+    Index-Schreibsperren.
+    """
+    stand = {}
+
+    def verschwunden_oder_lesefehler(pfad, exc, st=None):
+        # Audit 0d4529442cb6 Fund 2: Windows meldet auch MAX_PATH als
+        # FileNotFoundError. Nur bestaetigtes Fehlen darf aus dem Abzug fallen.
+        # lstat folgt keinen Links; die Langpfad-Form dient nur der Existenzsicht,
+        # nicht zum Lesen von Inhalten oder zum Verfolgen eines Teilbaums.
+        pruefpfad = os.path.abspath(pfad)
+        if os.name == 'nt':
+            pruefpfad = pruefpfad.replace('/', '\\')
+            if not pruefpfad.startswith('\\\\?\\'):
+                pruefpfad = ('\\\\?\\UNC\\' + pruefpfad[2:] if pruefpfad.startswith('\\\\')
+                             else '\\\\?\\' + pruefpfad)
+        try:
+            os.lstat(pruefpfad)
+        except FileNotFoundError:
+            return
+        except OSError:
+            # Auch ein Typwechsel (NotADirectoryError) ist kein bestaetigtes Verschwinden.
+            # Existenz ungeklaert ist kein bestaetigtes Verschwinden.
+            pass
+        stand[os.path.abspath(pfad)] = _lesefehler_wert(exc, st)
+
+    def datei(pfad, st, hashen):
+        digest = None
+        if hashen:
+            if ab.zugangs_name(os.path.basename(pfad)):
+                raise ProbeFehler('Zustands-Abzug: Zugangsdaten-Datei nicht gelesen: %s' % pfad)
+            try:
+                with open(pfad, 'rb') as f:
+                    digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            except FileNotFoundError as exc:
+                verschwunden_oder_lesefehler(pfad, exc, st)
+                return
+            except OSError as exc:   # Audit e32f17cac6e7 cr-1: jeder Lesefehler als Wert
+                stand[os.path.abspath(pfad)] = _lesefehler_wert(exc, st)
+                return
+        stand[os.path.abspath(pfad)] = (st.st_size, st.st_mtime_ns, digest)
+
+    def baum(pfad, hashen=False):
+        st = None
+        try:
+            st = os.lstat(pfad)
+            ist_link = stat.S_ISLNK(st.st_mode) or (hasattr(os.path, 'isjunction') and os.path.isjunction(pfad))
+            if ist_link:
+                datei(pfad, st, False)
+            elif stat.S_ISDIR(st.st_mode):
+                with os.scandir(pfad) as entries:
+                    kinder = list(entries)
+                # Fund 3 (cr-3, Audit ec8a0c067bba): auch leere Ordner als eigene Eintraege.
+                stand[os.path.abspath(pfad)] = ('ordner',)
+                for e in kinder:
+                    if e.name == 'objects' and os.path.basename(pfad) == '.git':
+                        continue
+                    try:
+                        # Auch Windows-Junctions nicht verfolgen (sonst unbenannte echte Orte).
+                        if e.is_symlink() or (hasattr(os.path, 'isjunction') and os.path.isjunction(e.path)):
+                            datei(e.path, e.stat(follow_symlinks=False), False)
+                        elif e.is_dir(follow_symlinks=False):
+                            baum(e.path, hashen)
+                        else:
+                            datei(e.path, e.stat(follow_symlinks=False), hashen)
+                    except FileNotFoundError as exc:
+                        verschwunden_oder_lesefehler(e.path, exc)
+                    except OSError as exc:
+                        stand[os.path.abspath(e.path)] = _lesefehler_wert(exc)
+            else:
+                datei(pfad, st, hashen)
+        except FileNotFoundError as exc:
+            verschwunden_oder_lesefehler(pfad, exc, st)
+        except OSError as exc:
+            # Audit e32f17cac6e7 cr-1: lstat, Junction-Pruefung und scandir teilen den Fehlerweg.
+            stand[os.path.abspath(pfad)] = _lesefehler_wert(exc, st)
+
+    def git_wert(args, repo):
+        """Lesender Wert `git status`/`HEAD`; scheitert git (beschaedigter Eintrag, verschwundener Ordner,
+        Fund 2/6), steht `(git-fehler, Fehlerart, Fehlertext)` als Wert im Abzug statt den Lauf
+        abzubrechen (Fund 2, cr-2: erkennbare Form, gezaehlt unter `nicht_lesbar`)."""
+        try:
+            p = _git(args, repo, env={'GIT_OPTIONAL_LOCKS': '0'}, pruefen=True)
+        except (ProbeFehler, og.OrtGitFehler, OSError, subprocess.SubprocessError) as exc:
+            return _gitfehler_wert(exc)
+        return p.stdout
+
+    wurzeln_echt = sorted(set(map(os.path.realpath, orte)))
+    for p in wurzeln_echt:
+        if not any(_norm(p) != _norm(q) and _unter(p, q) for q in wurzeln_echt):
+            baum(p)
+    for p in sorted(set(map(os.path.realpath, zustand))):
+        baum(p, True)
+    for repo in sorted(set(repos)):
+        for name, args in (('git status', ['--no-optional-locks', 'status', '--porcelain']),
+                           ('HEAD', ['rev-parse', 'HEAD'])):
+            stand[os.path.abspath(repo) + ' [' + name + ']'] = git_wert(args, repo)
+    return stand
+
+
+def abzug_aenderungen(vorher: dict, nachher: dict) -> list:
+    return [{'pfad': p, 'art': 'neu' if p not in vorher else 'geloescht' if p not in nachher else 'geaendert'}
+            for p in sorted(set(vorher) | set(nachher)) if vorher.get(p) != nachher.get(p)]
+
+
+# Audit-Lauf 493399243380 Fund 6/7: Umgebung der Hook-Kindprozesse als Positivliste statt Sperrliste.
+# Uebernommen werden nur Variablen fuer Programmstart, Benutzerordner und Shell/Locale; dazu kommen
+# die ausdruecklich gesetzten Probe-Werte. Keine geerbte `KS_*`-, `CLAUDE_*`-, `MAIN_ROOT`-,
+# `REPO_ROOT`-, `GIT_*`- oder Mitschrift-Variable (`LANGFUSE_*`, `OTEL_*`) kommt durch.
+_HOOK_ENV_ERLAUBT = frozenset((
+    "PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+    "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "USERNAME", "USER",
+    "APPDATA", "LOCALAPPDATA",
+    "LANG", "MSYSTEM", "TERM",
+))
+_HOOK_ENV_PRAEFIXE = ("LC_",)
+
+
+def _hook_basis_umgebung(quelle: dict = None) -> dict:
+    """Uebernimmt aus `quelle` (Vorgabe `os.environ`) nur die Positivliste der Hook-Kindprozesse."""
+    basis = os.environ if quelle is None else quelle
+    return {k: v for k, v in basis.items()
+            if k.upper() in _HOOK_ENV_ERLAUBT or any(k.upper().startswith(p) for p in _HOOK_ENV_PRAEFIXE)}
+
+
+def zeile_11(ticket: str, haupt: str, wegwerf: str, originale: list) -> dict:
+    """Aufruf-Protokoll ist KEIN Dateizugriffs-Nachweis; ergaenzt durch echter_abzug().
+    Fund 3: die Ticket-Kopie liegt unter dem Arbeitsordner-Dach des Probe-Orts
+    (`<wegwerf>/<Hauptordner>.worktrees/<Name>`), damit `set_schalter.ticket_kennung_aus_cwd()` sie am
+    echten Weg erkennt; Namensgleichheit mit einem kopierten Arbeitsordner bricht laut ab, BEVOR kopiert
+    wird. Das Papier-Gegenstueck scheitert nicht an einem fehlenden Papier-Ordner: `KS_PAPIER_ROOT`
+    zeigt auf die kopierte Ticket-Kopie im Probe-Ort. Fund 4: ein Absturz hinter einer Huelle mit
+    verworfenem stderr zaehlt als Fehler — neue `absturz`-Zeilen im umgeleiteten Waechter-Protokoll
+    (`a2.absturz_zeilen`) und direkt gestartete Kerne (`a2.huellen_mit_verworfenem_stderr`).
+    Fund 8: bash kommt aus `codex_user_einstieg._bash()` (importierte Aufloesung; der WSL-Starter aus
+    System32 wird nie benutzt). Fund 9: Pfad-Treffer zaehlen nur an einer Pfadgrenze. Fund 4 (cr-4,
+    Audit ec8a0c067bba): je Original-Ort wird zusaetzlich seine Git-Bash-Form `/c/...` im Wert
+    gesucht, nur mit Endgrenze (auch PATH-Listen, `-C/c/...` und `/mnt/c/...`). Fund 5 (cr-5): gesucht wird in den rohen Feldwerten (Befehl, dekodierte
+    Ereignis-Eingabe, cwd, Schreibziele), nicht im JSON-Text mit Escapes — ein Pfad nach
+    Zeilenumbruch oder Tabulator zaehlt."""
+    from scripts import ks_bau_a2_lauf as a2
+    protokoll = []
+    env = _hook_basis_umgebung()
+    entfernt = []
+    # Audit 4ba054bae40d Fund 4: Hooks wie ohne den alten Ort starten.
+    # Dieselbe Pfadsuche wie fuer Aufruf-Werte (inkl. Trennerfolgen/Git-Bash).
+    for key in list(env):
+        if key.upper() == 'PATH':
+            behalten = []
+            for eintrag in env[key].split(os.pathsep):
+                if any(_original_pfad_treffer(eintrag, o) for o in originale):
+                    entfernt.append(eintrag)
+                else:
+                    behalten.append(eintrag)
+            env[key] = os.pathsep.join(behalten)
+
+    def ergebnis(ok, zahl, text):
+        # 5 ist nur die beauftragte Anzeigegrenze, kein Filter-/Messlimit.
+        return _zeile('11', ok, zahl, text + '; PATH-Eintraege entfernt: %d; erste 5: %s'
+                      % (len(entfernt), entfernt[:5]))
+
+    try:
+        dach = os.path.join(wegwerf, wurzeln.HAUPTORDNER_NAME + wurzeln.DACH_ENDUNG)
+        w_haupt = os.path.join(wegwerf, '_ks_bau_ticket_haupt')
+        w_ticket = os.path.join(dach, os.path.basename(ticket))
+        # Fund 3: Kollision mit einem kopierten Arbeitsordner laut benennen, bevor kopiert wird.
+        if os.path.isdir(dach) and os.path.basename(ticket) in os.listdir(dach):
+            raise ProbeFehler('ks-bau-Ticket-Kopie kollidiert mit kopiertem Arbeitsordner im Dach: %s' % w_ticket)
+        kopiere_baum(haupt, pruefe_schreibpfad(w_haupt, wegwerf), wegwerf)
+        kopiere_baum(ticket, pruefe_schreibpfad(w_ticket, wegwerf), wegwerf)
+        eintraege = og.eintraege(haupt)
+        name = next(e['name'] for e in eintraege if _norm(e['ordner'] or '') == _norm(ticket))
+        # commondir darf im Original absolut sein: ebenfalls VOR jedem git-Schreiben umsetzen.
+        _schreibe_zeile(os.path.join(w_haupt, '.git', 'worktrees', name, 'commondir'), '../..', wegwerf)
+        sich = sicherheits_schritt(w_haupt, wegwerf, eintraege, {_norm(ticket): w_ticket}, originale)
+        if sich['summe']:
+            return ergebnis(False, sich['summe'], 'ks-bau-Ticket: Pfade auf das Original: %d; keine Hooks gestartet' % sich['summe'])
+        p = _git(['worktree', 'list', '--porcelain'], w_ticket, pruefen=True)
+        pfade = [z[len('worktree '):] for z in p.stdout.splitlines() if z.startswith('worktree ')]
+        draussen = [p for p in pfade if not _unter(p, wegwerf)]
+        if draussen or len(pfade) != 2:
+            return ergebnis(False, len(draussen), 'ks-bau-Ticket: worktree list nicht ausschliesslich im Probe-Ort: %s' % pfade)
+        aufrufe = a2.hook_aufrufe(os.path.join(w_ticket, '.claude', 'settings.json'), klon=w_ticket)
+        if not aufrufe:
+            return ergebnis(False, 0, 'ks-bau-Ticket: 0 konfigurierte Hook-Aufrufe, nicht gelaufen')
+        env.update(KS_SYSTEM_ORT=wegwerf, CLAUDE_PROJECT_DIR=w_ticket, PYTHONDONTWRITEBYTECODE='1',
+                   KS_MAIN_ROOT=w_ticket, KS_PAPIER_ROOT=w_ticket)
+        # Werte: alle unter _probe; Quelle: Hook-Aufloeser, A2.umgebung() und tor_metrik.ENV_DIR.
+        # Konsequenz: keine echten Zustands-/Metrik-/Temp-Ablagen der Sitzung fuer diese Kinder.
+        ablage = os.path.join(wegwerf, PROBE_ORDNER, 'ks_bau_hook_ablage')
+        schreibziele = {k: env[k] for k in ('KS_SYSTEM_ORT', 'CLAUDE_PROJECT_DIR', 'KS_MAIN_ROOT', 'KS_PAPIER_ROOT')}
+        for var, rel in (('KS_ABLAGE_ORDNER', 'zustand'), ('KS_RUHIG_DIR', 'ruhig'),
+                         ('KS_SELBSTANKLAGE_LOG', 'selbstanklage/waechter.log'),
+                         ('KS_EINORDNUNG_WAECHTER_PROTOKOLL', 'einordnung/protokoll.jsonl'),
+                         ('KS_START_DIR', 'start'), ('KS_TOR_TEXTFILE_DIR', 'tor_metrik'),
+                         ('TMPDIR', 'temp'), ('TEMP', 'temp'), ('TMP', 'temp')):
+            ziel = pruefe_schreibpfad(os.path.join(ablage, *rel.split('/')), wegwerf)
+            os.makedirs(os.path.dirname(ziel) if rel.endswith(('.log', '.jsonl')) else ziel, exist_ok=True)
+            env[var] = ziel
+            schreibziele[var] = ziel
+        # Fund 8: bash ausdruecklich aufgloest (dieselbe Aufloesung wie `codex_user_einstieg`, importiert,
+        # nicht kopiert); der WSL-Starter `C:\\Windows\\System32\\bash.exe` wird nie benutzt.
+        bash_pfad = codex_einstieg._bash()
+        if not bash_pfad:
+            raise ProbeFehler('ks-bau-Ticket: kein bash ohne WSL-Starter gefunden (Aufloesung wie codex_user_einstieg)')
+        # Fund 4: Huellem mit verworfenem stderr verstecken Abstuerze ihres Python-Kerns; der Umweg
+        # ueber das Waechter-Protokoll (umgeleitet in die Hook-Ablage) und direkte Kern-Starte decken sie auf.
+        huellen = a2.huellen_mit_verworfenem_stderr(os.path.join(w_ticket, 'scripts', 'hooks'))
+        protokoll_datei = env['KS_EINORDNUNG_WAECHTER_PROTOKOLL']
+        bekannte_abstuerze = a2.absturz_zeilen(protokoll_datei)
+        # Audit 0d4529442cb6 Fund 1: dieselbe Einlass-Pruefung wie A2,
+        # bevor irgendein Hook in einen unsichtbaren Wartelauf geraten kann.
+        # Spaeter steigende Last kann weiterhin einen Hook warten lassen.
+        einlass_rc, einlass_text = a2.einlass_vorab()
+        if einlass_rc != 0:
+            return ergebnis(False, 0, 'ks-bau-Ticket: Einlass-Vorabpruefung rc=%s: %s; keine Hooks gestartet'
+                            % (einlass_rc, einlass_text))
+        treffer = fehler = 0
+        for aufruf in aufrufe:
+            # Zaehlt nur protokollierte Aufruf-/Ziel-Pfade, keine behaupteten Dateizugriffe. Fund 5 (cr-5):
+            # gesucht wird in den rohen Feldwerten (Befehl, dekodierte Eingabe, cwd, Schreibziele), nicht
+            # im JSON-Text mit Escapes; Fund 4 (cr-4): Git-Bash-Laufwerksform `/c/...` ueberall im Wert.
+            alt = sum(_original_pfad_treffer(wert, o)
+                      for o in originale for wert in _aufruf_werte(aufruf, w_ticket, schreibziele))
+            treffer += alt
+            if alt:
+                fehler += 1
+                protokoll.append(dict(aufruf, nicht_gelaufen=True, treffer=alt))
+                continue
+            # Eigenes Praefix belegt den vom bash-Kind gesehenen Wert, nicht nur das env-Dict des Elternprozesses.
+            cmd = 'printf "__KS_PROJEKT__%s\\n" "$CLAUDE_PROJECT_DIR"; ' + aufruf['befehl']
+            p = subprocess.run([bash_pfad, '-c', cmd], input=aufruf['eingabe'], cwd=w_ticket, env=env,
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', **verborgen_kwargs())
+            erste, _, stdout = p.stdout.partition('\n')
+            gesehen = erste.removeprefix('__KS_PROJEKT__')
+            abstuerze = a2.absturz_zeilen(protokoll_datei)
+            protokoll_absturz = abstuerze > bekannte_abstuerze
+            bekannte_abstuerze = abstuerze
+            ok = (erste.startswith('__KS_PROJEKT__') and gesehen == w_ticket
+                  and p.returncode == a2.erwarteter_exit(aufruf['befehl'])
+                  and a2.absturz_marke(stdout + p.stderr) is None and not protokoll_absturz)
+            fehler += not ok
+            protokoll.append(dict(aufruf, cwd=w_ticket, projekt_gesehen=gesehen, stdout=stdout,
+                                  stderr=p.stderr, exit=p.returncode, ok=ok, treffer=alt,
+                                  absturz_protokoll=protokoll_absturz, schreibziele=schreibziele))
+            # Fund 4: Kern einer Huelle mit verworfenem stderr direkt starten (wie im A2-Messlauf):
+            # sein Exit und sein Traceback zaehlen, die Huelle selbst endet immer mit 0.
+            huelle = re.search(r'scripts/hooks/([\w.-]+\.sh)', aufruf['befehl'])
+            if huelle and huelle[1] in huellen:
+                kern = os.path.join(w_ticket, 'scripts', 'hooks', huellen[huelle[1]])
+                k = subprocess.run([sys.executable, kern], input=aufruf['eingabe'], cwd=w_ticket, env=env,
+                                   capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                   **verborgen_kwargs())
+                abstuerze = a2.absturz_zeilen(protokoll_datei)
+                kern_absturz = abstuerze > bekannte_abstuerze
+                bekannte_abstuerze = abstuerze
+                kern_ok = (k.returncode == 0 and a2.absturz_marke((k.stdout or '') + (k.stderr or '')) is None
+                           and not kern_absturz)
+                fehler += not kern_ok
+                protokoll.append(dict(aufruf, art='kern-direkt', kern=kern, stdout=k.stdout, stderr=k.stderr,
+                                      exit=k.returncode, ok=kern_ok, absturz_protokoll=kern_absturz))
+        datei = pruefe_schreibpfad(os.path.join(wegwerf, PROBE_ORDNER, 'ks_bau_ticket_aufrufe.json'), wegwerf)
+        _schreibe_zeile(datei, json.dumps(protokoll, ensure_ascii=True, indent=1), wegwerf)
+        return ergebnis(fehler == 0 and treffer == 0, len(protokoll),
+                      'ks-bau-Ticket: %d Hook-Aufrufe, %d Fehler; worktree list: %d Pfade im Probe-Ort; '
+                      'Pfade auf das Original: %d; Absturz-Pruefung hinter Huellem mit verworfenem stderr: '
+                      '%d Kern(e) direkt; Aufruf-Protokoll (kein Dateizugriffs-Nachweis): %s'
+                      % (len(protokoll), fehler, len(pfade), treffer, sum(1 for e in protokoll if e.get('art') == 'kern-direkt'), datei))
+    except (OSError, ValueError, ProbeFehler, og.OrtGitFehler) as exc:
+        return ergebnis(False, len(protokoll), 'ks-bau-Ticket nicht vollstaendig gelaufen: %s' % exc)
+
+
 # --- Hauptablauf ------------------------------------------------------------------------
 
 def _pruefe_wegwerf(wegwerf: str, quellen: list, echter_ort: str) -> str:
@@ -652,11 +1109,27 @@ def probe(a) -> tuple:
             if f["haupt"]:
                 fremd_quelle = f["haupt"]
                 break
+    ticket = os.path.abspath(a.ks_bau_ticket) if getattr(a, 'ks_bau_ticket', None) else None
+    ticket_haupt = ks_bau_haupt(ticket) if ticket else None
     quellen = [orig_haupt] + orig_arbeit + ([fremd_quelle] if fremd_quelle else [])
+    if ticket:
+        quellen += [ticket, ticket_haupt]
     wegwerf = _pruefe_wegwerf(a.wegwerf_ort, quellen, orig_ort)
     originale = [orig_ort]      # nur der Ort selbst: ein Laufwerks-Literal waere in der Kopie auf demselben Laufwerk ueberall
 
     vorher = original_stand(orig_haupt, orig_arbeit)
+    abzug_vorher = None
+    if ticket:
+        echte_repos = [orig_haupt, ticket_haupt]
+        for h in (orig_haupt, ticket_haupt):
+            echte_repos += [e['ordner'] for e in og.eintraege(h) if e['ordner'] and os.path.isfile(os.path.join(e['ordner'], '.git'))]
+        echte_orte = [orig_ort] + echte_repos
+        zustandsorte = echte_zustandsorte()
+        # Auch die externen Zustandsorte duerfen nicht in/ueber dem Wegwerf-Ort liegen.
+        for p in echte_orte + zustandsorte:
+            if _unter(wegwerf, os.path.realpath(p)) or _unter(os.path.realpath(p), wegwerf):
+                raise ProbeFehler('Wegwerf-Ort ueberschneidet echten Abzug-Ort: %s' % p)
+        abzug_vorher = echter_abzug(echte_orte, echte_repos, zustandsorte)
     os.makedirs(wegwerf, exist_ok=True)
     w_haupt = os.path.join(wegwerf, wurzeln.HAUPTORDNER_NAME)
     dach = os.path.join(wegwerf, wurzeln.HAUPTORDNER_NAME + wurzeln.DACH_ENDUNG)
@@ -738,6 +1211,41 @@ def probe(a) -> tuple:
                         ("6", "Umgebung"), ("7", "Zwei-Orte-Test"), ("8", "Runner-Sperrpfad"), ("9", "PATH/Orte"),
                         ("10", "Codex"), ("10b", "Claude-Verlauf")):
             zeilen.append(_zeile(nr, False, None, "nicht gelaufen (%s): Sicherheits-Schritt rot, es wurde nichts geschrieben" % was))
+    if ticket and sicher_ok:
+        z11 = zeile_11(ticket, ticket_haupt, wegwerf, list(set(originale + [ticket_haupt, ticket])))
+    else:
+        z11 = _zeile('11', False, 0, 'nicht gelaufen (ks-bau-Ticket): ' +
+                     ('Sicherheits-Schritt rot' if ticket else '--ks-bau-ticket nicht angegeben'))
+    if abzug_vorher is not None:
+        abzug_nachher = None
+        try:
+            abzug_nachher = echter_abzug(echte_orte, echte_repos, zustandsorte)
+        except (ProbeFehler, og.OrtGitFehler, wurzeln.WurzelFehler, OSError) as exc:
+            # Fund 2/6: der zweite Abzug verliert den Lauf nicht — sonstige laute Fehler landen hier;
+            # verschwundene Eintraege sind nachgeprueft, OSError und git-Fehler schon Werte im Abzug.
+            # Alle fertigen Zeilen und `probe_ergebnis.json` erscheinen trotzdem; Zeile 11 ist dann "nein".
+            z11['status'] = 'nein'
+            z11['text'] += '; zweiter Abzug scheiterte laut: %s' % exc
+            aenderungen = []
+        else:
+            aenderungen = abzug_aenderungen(abzug_vorher, abzug_nachher)
+            z11['aenderungen'] = aenderungen
+            if aenderungen:
+                z11['status'] = 'nein'
+            # 20: ausdruecklicher Auftragswert; alle Aenderungen zaehlen, nur die Anzeige ist begrenzt.
+            z11['text'] += '; Abzug echter Ort: %d geaenderte Pfade; erste 20: %s' % (
+                len(aenderungen), '; '.join('%s: %s' % (a['art'], a['pfad']) for a in aenderungen[:20]) or 'keine')
+        nicht_lesbar = _nicht_lesbare_pfade(abzug_vorher, abzug_nachher)
+        z11['nicht_lesbar'] = nicht_lesbar
+        if nicht_lesbar:
+            # 5: ausdrueckliche Anzeigegrenze (alle Pfade stehen in `nicht_lesbar`), damit "gruen" nie mehr
+            # behauptet als gemessen wurde (Audit-Lauf 493399243380 Fund 5/10).
+            z11['text'] += '; nicht lesbare Eintraege (nicht vollstaendig gemessen): %d; erste 5: %s' % (
+                len(nicht_lesbar), '; '.join(nicht_lesbar[:5]))
+        else:
+            z11['text'] += '; nicht lesbare Eintraege: 0'
+        z11['text'] += '; gruen = keine erkennbare Schreibwirkung (kein Beweis fuer nie Lesen/Schreiben)'
+    zeilen.append(z11)
     nachher = original_stand(orig_haupt, orig_arbeit)
     geaendert = sorted(k for k in set(vorher) | set(nachher) if vorher.get(k) != nachher.get(k))
     zeilen.append(_zeile("O", not geaendert, len(geaendert),
@@ -1089,6 +1597,7 @@ def main(argv=None) -> int:
     ap.add_argument("--quelle-haupt", default=None, help="Hauptordner des Echt-Systems (nur gelesen); Vorgabe: wurzeln ohne Einstellung")
     ap.add_argument("--arbeitsordner", action="append", default=None, help="Original-Arbeitsordner (genau zwei); Vorgabe: die ersten zwei gesunden")
     ap.add_argument("--fremd-probe", default=None, help="Grundkopie eines Fremd-Projekts (nur gelesen); Vorgabe: das erste vorhandene")
+    ap.add_argument('--ks-bau-ticket', default=None, help='ks-bau-Ticket-Ordner fuer Zeile 11; ohne Option: nein (nicht gelaufen)')
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort (mehrfach); Vorgabe: Ort des Hauptordners + Laufwerk")
     ap.add_argument("--repo", default=None, help="Repo mit Skripten und Vorlagen; Vorgabe: Repo dieses Skripts")
     ap.add_argument("--claude-projekte", default=None, help="Claude-Projekte-Ordner (nur gelesen); Vorgabe: ks_paths")

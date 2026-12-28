@@ -610,7 +610,10 @@ def test_fuellstand_nur_agy_root_und_kennung(fuellstand, monkeypatch):
 
 # --- 7. --model-Alias ---------------------------------------------------------------------------------------
 
-ROH = "gemini-4-neon-high"
+# Geaendert (Hans 2026-12-24, #5420 "neon soll ueberall auf medium"): Karte und Erwartung
+# fuehren medium; die Eingaben unten fordern auch high und die stufenlose Schreibweise an.
+ROH = "gemini-4-neon-medium"
+ANGEFORDERT = [ROH, f"agy/{ROH}", "gemini-4-neon-high", "agy/gemini-4-neon-high", "gemini-4-neon"]
 
 
 @pytest.fixture
@@ -621,7 +624,7 @@ def agy_karte(monkeypatch):
                         lambda: [("agy", f"agy/{ROH}"), ("opencode", "fremd/modell")])
 
 
-@pytest.mark.parametrize("eingabe", [ROH, f"agy/{ROH}"])
+@pytest.mark.parametrize("eingabe", ANGEFORDERT)
 def test_modell_aufloesen_antigravity_liefert_rohe_cli_id(agy_karte, eingabe):
     assert orca_ticket.modell_aufloesen("antigravity", eingabe) == ROH
 
@@ -637,7 +640,7 @@ def test_modell_aufloesen_antigravity_ablehnung_nennt_rohe_id(agy_karte, eingabe
     assert f"freigegeben: {ROH}; nichts geaendert" in str(fehler.value)
 
 
-@pytest.mark.parametrize("eingabe", [ROH, f"agy/{ROH}"])
+@pytest.mark.parametrize("eingabe", ANGEFORDERT)
 def test_auf_antigravity_gibt_orca_die_rohe_cli_id(agy_karte, tmp_path, monkeypatch, eingabe):
     """Konsumentenpfad `auf`: echter Ablauf, nur die Effektnaht ist ersetzt."""
     welt = FakeAuf(tmp_path, monkeypatch)
@@ -653,7 +656,8 @@ def test_modell_aufloesen_antigravity_echte_karte():
     agy = [m for cli, m in modellkarte.routing_freigegebene() if cli == "agy"]
     assert agy, "die Karte fuehrt kein routing-freigegebenes agy-Modell"
     roh = agy[0].removeprefix("agy/")
-    assert orca_ticket.modell_aufloesen("antigravity", agy[0]) == roh
-    assert orca_ticket.modell_aufloesen("antigravity", roh) == roh
+    # Geaendert (Hans 2026-12-24, #5420): jede Neon-Zeile der Karte startet auf medium.
+    assert orca_ticket.modell_aufloesen("antigravity", agy[0]) == "gemini-4-neon-medium"
+    assert orca_ticket.modell_aufloesen("antigravity", roh) == "gemini-4-neon-medium"
 
 # Ticket #3126 E5: die agy-Parametrisierungen von Gemini 3.8 Flash sind entfernt (Gemini 3.8 Flash ausgetragen, Hans 2026-12-04).

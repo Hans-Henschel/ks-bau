@@ -735,6 +735,10 @@ Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11z
 
 Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ablage_reparatur.md) — Trockenlauf · `--ausfuehren` · `--zurueck` für die vom Test-Leck verfälschte `worker.sqlite`
 
+## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2, #5614)*
+
+Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung.
+
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
 Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`

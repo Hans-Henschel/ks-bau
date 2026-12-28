@@ -320,24 +320,61 @@ GESPERRT = {
 
 _NEON_NUR_MEDIUM = (
     "agy/gemini-4-neon-medium",
-    "#5420: Neon prueft nur auf medium; die Freigabe-Messung liegt nur dort vor "
-    "(E4-Messung Gemini 4 Neon, Ticket #3126)",
+    "#5420: Neon laeuft ueberall auf medium (Hans 2026-12-24); die Freigabe-Messung "
+    "liegt nur dort vor (E4-Messung Gemini 4 Neon, Ticket #3126)",
 )
-#: Platz-Name -> (gestarteter Name, Grund mit Beleg). Kein Ausschluss: der Platz
-#: bleibt in Registry, Karte und Rotation, nur der Pruefer-Start nutzt den
-#: anderen Namen (bei agy steckt die Denkstufe im Modellnamen).
+#: Platz-Name oder angeforderte Schreibweise -> (gestarteter Name, Grund mit Beleg).
+#: Gilt ueberall, wo Neon startet (Pruefer, Bauer, Handaufruf, Antigravity-Sitzung).
+#: Kein Ausschluss: der Platz bleibt in Registry, Karte und Rotation, nur der Start
+#: nutzt den anderen Namen (bei agy steckt die Denkstufe im Modellnamen).
 STARTNAMEN = {
     "agy/gemini-4-neon-low": _NEON_NUR_MEDIUM,
     "agy/gemini-4-neon-high": _NEON_NUR_MEDIUM,
     "agy/gemini-4-neon-xhigh": _NEON_NUR_MEDIUM,
+    "agy/gemini-4-neon": _NEON_NUR_MEDIUM,
+    "gemini-4-neon-low": _NEON_NUR_MEDIUM,
+    "gemini-4-neon-high": _NEON_NUR_MEDIUM,
+    "gemini-4-neon-xhigh": _NEON_NUR_MEDIUM,
+    "gemini-4-neon": _NEON_NUR_MEDIUM,
+    # Auch medium selbst: ohne Konto-Praefix oder in Grossschreibung wird daraus
+    # dieselbe eine Schreibweise.
+    "gemini-4-neon-medium": _NEON_NUR_MEDIUM,
+    "agy/gemini-4-neon-medium": _NEON_NUR_MEDIUM,
 }
 
 
+def _startzeile(model):
+    """Zeile aus `STARTNAMEN`, Gross-/Kleinschreibung egal; sonst None."""
+    if not isinstance(model, str):
+        return None
+    return STARTNAMEN.get(model.casefold())
+
+
 def startname(model):
-    """Der Name, unter dem `model` als Pruefer startet; ohne Zeile unveraendert."""
-    if model in STARTNAMEN:
-        return STARTNAMEN[model][0]
-    return model
+    """Der Name, unter dem `model` startet (ueberall); ohne Zeile unveraendert."""
+    zeile: tuple[str, str] | None = _startzeile(model)
+    return model if zeile is None else zeile[0]
+
+
+def startgrund(model):
+    """Beleg-Text zur Umschreibung von `model`; None = keine Zeile."""
+    zeile: tuple[str, str] | None = _startzeile(model)
+    return None if zeile is None else zeile[1]
+
+
+def startspec(spec):
+    """`cli:modell` (Messskripte) unter dem Startnamen; die Schreibart mit oder
+    ohne Konto-Praefix bleibt. Ohne Zeile unveraendert."""
+    cli: str
+    trenner: str
+    name: str
+    cli, trenner, name = spec.partition(":")
+    if not trenner or _startzeile(name) is None:
+        return spec
+    start: str = startname(name)
+    if "/" not in name:
+        start = start.partition("/")[2]
+    return cli + trenner + start
 
 
 #: W5/W6 (SYS-MODELLWAHL-01 E1/E2) — DATEN-Positivliste je Konto: Konto-Praefix

@@ -616,6 +616,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 
 import eskalation  # noqa: E402  (W-GRAPH-5: die Entscheidungs-Substanz)
 import gegencheck  # noqa: E402  (gemeinsame Inhaltsurteil-Klassifikation)
+import model_registry  # noqa: E402  (#5420: Startnamen)
 import start_hilfe  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor den zwei pytest-/Projekt-Starts)
 import graph_telemetrie as _telemetrie  # noqa: E402  (W-LANGFUSE-GRAPH-1: Graph-Spur nach Langfuse, fail-open)
@@ -5992,7 +5993,7 @@ def erstwahl(rolle, profil):
     if not kand:
         return None
     best = kand[0]
-    return best["cli"], best["model"]
+    return best["cli"], model_registry.startname(best["model"])
 
 
 # --------------------------------------------------------------------------- #
@@ -7371,7 +7372,8 @@ def _beispiel_start_fehler(args, docs):
         return "--beispiel-auftrag ohne --beispiel-cli/--beispiel-model"
     if not docs:
         return "--beispiel-auftrag ohne Plan-Dokument"
-    if args.beispiel_model.casefold() == str(args.build_model or "").casefold():
+    if (model_registry.startname(args.beispiel_model).casefold()
+            == model_registry.startname(str(args.build_model or "")).casefold()):
         return "Test-Schreiber-Modell = Bau-Modell"
     return None
 
@@ -7476,7 +7478,8 @@ def beispiel_node(state: GraphState) -> dict:
             return block("Test-Schreiber: Beispiel-Test-Pfade, CLI oder Modell fehlen.")
         bau_modell = state.get("bau_modell_override") or state.get("build_model")
         if (not abgenommen
-                and state["beispiel_model"].casefold() == str(bau_modell or "").casefold()):
+                and model_registry.startname(state["beispiel_model"]).casefold()
+                == model_registry.startname(str(bau_modell or "")).casefold()):
             return block("Test-Schreiber-Modell muss sich vom Bau-Modell unterscheiden.")
         for pfad in tests:
             p = Path(pfad)
@@ -10041,6 +10044,15 @@ _VOLL_LAUF_PFLICHT = ("build_cli", "build_model", "build_task_file",
 def main(argv: Optional[list] = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    # #5420: alle Modell-Angaben am Eingang auf den Startnamen, vor jedem Vergleich;
+    # so stehen sie auch im Zustand.
+    for feld in ("build_model", "beispiel_model", "plan_modell"):
+        wert: Optional[str] = getattr(args, feld)
+        start: Optional[str] = model_registry.startname(wert)
+        if start != wert:
+            sys.stderr.write("[STARTNAME] --%s %s startet als %s\n"
+                             % (feld.replace("_", "-"), wert, start))
+            setattr(args, feld, start)
     modell_fehler = _teile.plan_modell_fehler(vars(args))
     if modell_fehler:
         parser.error(modell_fehler)
