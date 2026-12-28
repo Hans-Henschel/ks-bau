@@ -85,9 +85,23 @@ def test_leere_ausgabe_schreibt_nichts():
     assert build.sichere_rohausgabe(None, "grund") is None
 
 
-def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sperren", [0, 2, build.adapter_puls.ERSETZ_VERSUCHE])
+def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch, sperren):
     ziel = tmp_path / "build_TEST_out.txt"
     monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: ziel)
+    # Audit Fund 3: kurze Windows-Sperre und endgueltig gesperrtes Rename.
+    # Zeitnaht: kein echtes Warten; Anzahl/Backoff bleiben Produktwerte.
+    echt_replace = os.replace
+    versuche, pausen = [], []
+
+    def replace(quelle, ziel):
+        versuche.append(quelle)
+        if len(versuche) <= sperren:
+            raise PermissionError("kurze Windows-Sperre")
+        return echt_replace(quelle, ziel)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(build.time, "sleep", pausen.append)
     p = build.sichere_rohausgabe("MODELL-TEXT-42", "Envelope fehlt",
                                  cli="opencode", model="m/x")
     assert p == ziel
@@ -95,6 +109,10 @@ def test_schreibt_datei_mit_inhalt_und_kopf(tmp_path, monkeypatch):
     assert "MODELL-TEXT-42" in text
     assert "Envelope fehlt" in text          # Grund steht im Kopf
     assert "opencode" in text and "m/x" in text
+    assert len(versuche) == min(sperren + 1, build.adapter_puls.ERSETZ_VERSUCHE)
+    assert pausen == [build.adapter_puls.ERSETZ_PAUSE_S * (2 ** i)
+                      for i in range(len(versuche) - 1)]
+    assert list(tmp_path.iterdir()) == [ziel]
 
 
 def test_schreibfehler_ist_kein_absturz(tmp_path, monkeypatch):

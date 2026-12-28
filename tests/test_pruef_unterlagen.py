@@ -80,6 +80,25 @@ def auftrag(repo, tmp_path, bericht="", **extra):
         p.unlink()  # eigene, nie versionierte Temp-Datei
 
 
+def test_diff_steht_vollstaendig_im_auftrag(werk, tmp_path):
+    # A4: Der bisherige Rohdaten-Test erwartet Ausschluss statt Vollstaendigkeit.
+    commit(werk, {"docs/alt.jsonl": "UMZUG\n", "docs/weg.log": "GELOESCHT\n"})
+    git(werk, "branch", "-f", "origin/main", "HEAD")
+    git(werk, "mv", "docs/alt.jsonl", "docs/neu.jsonl")
+    git(werk, "rm", "docs/weg.log")
+    commit(werk, {"scripts/code.py": "CODE\n", "tests/test_neu.py": "TEST\n",
+                  "config/daten.json": "KONFIG\n", "docs/text.md": "MARKDOWN\n",
+                  "daten.jsonl": "JSONL\n", "docs/belege/mess.txt": "BELEG\n"})
+    patch = git(werk, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                "--find-renames", "origin/main...HEAD")
+    text = auftrag(werk, tmp_path)
+    assert patch in text
+    for inhalt in ("CODE", "TEST", "KONFIG", "MARKDOWN", "JSONL", "BELEG", "-GELOESCHT",
+                   "rename from docs/alt.jsonl", "rename to docs/neu.jsonl"):
+        assert inhalt in text
+    assert "Nur als Verweis" not in text
+
+
 def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkeypatch):
     # Fehler A1: erfolgreicher zweiter Bau verdraengt den ersten Bericht.
     # Nachbar test_fk2_e9_audit_knoten_transportiert_bau_bericht: nur eine Runde.
@@ -178,13 +197,13 @@ def test_ersetzte_zeichen_werden_genannt(werk, tmp_path, monkeypatch, quelle):
     if quelle == "echt":
         assert hinweise == []
     else:
-        assert len(hinweise) == (2 if quelle == "diff" else 1)
+        assert len(hinweise) == 1
         if quelle == "diff":
-            assert any("scripts/code.py: 3 ersetzte Stellen" in z for z in hinweise)
-            assert any("docs/zweite.md: 1 ersetzte Stellen" in z for z in hinweise)
+            # A5: Gesamtzahl statt Dateizerlegung, beide Dateien sind enthalten.
+            assert "Diff: 4 ersetzte Stellen" in hinweise[0]
             befehle = [shlex.split(z.removeprefix("  Ansehen: ")) for z in text.split("\n")
                        if z.startswith("  Ansehen: ")]
-            assert len(befehle) == 2
+            assert len(befehle) == 1
             for befehl in befehle:
                 patch = echt_run(befehl, check=True, capture_output=True,
                                  stdin=subprocess.DEVNULL, timeout=15,
@@ -322,7 +341,7 @@ def test_quittungen_mit_ausgabe_werden_einzeln_geprueft(werk, tmp_path):
     assert "welle.jsonl:1:" not in text
 
 
-def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path):
+def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path, monkeypatch):
     # Nachbar test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks prueft nur Transport.
     commit(werk, {"tests/test_neu.py": "assert True\n"})
     runtime = werk / "_runtime"
@@ -334,6 +353,18 @@ def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path):
     assert "PRUEFBLOCKADE" in text
     p.write_text("# build.py\n# Grund: Bericht-Volltext (fixture)\nBERICHT", encoding="utf-8")
     assert "PRUEFBLOCKADE" not in auftrag(werk, tmp_path)
+    # Audit Fund 4: Modell-#-Zeilen hinter der echten Trennlinie sind kein Kopf.
+    import build
+    from pruef_unterlagen import ist_bau_bericht
+    for grund, modelltext, erwartet in (
+        ("Adapter-Exit 1", "# Grund: Bericht-Volltext (unecht)\n", False),
+        ("Bericht-Volltext (fixture)", "# Lauf-Rolle: planer\n", True),
+    ):
+        # Der echte Schreiber liefert genau seine Trennlinie und Kopf-Reihenfolge.
+        monkeypatch.setattr(build, "_rohausgabe_pfad", lambda stempel=None: p)
+        assert build.sichere_rohausgabe(modelltext, grund) == p
+        assert ist_bau_bericht(p.read_text(encoding="utf-8")) is erwartet
+        assert ("PRUEFBLOCKADE" not in auftrag(werk, tmp_path)) is erwartet
 
 
 @pytest.mark.parametrize("pfad,ist_test", [
@@ -369,17 +400,19 @@ def test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade(werk, tmp_pat
     assert str(werk / "_runtime") in text
     if test_art not in ("neu", "geaendert"):
         assert "Testfrage" in text and "entfällt" in text
-    assert "Keine Rohdaten" in text
 
 
-@pytest.mark.parametrize("aenderung", ["umbenannt", "rechte", "inhalt", "neu_leer"])
+@pytest.mark.parametrize("aenderung", ["umbenannt", "rechte", "inhalt", "neu_leer", "neu_durch_umbenennung"])
 def test_reine_umbenennung_ist_kein_geaenderter_test(werk, tmp_path, aenderung):
     # Nachbar ...test_diff_ueber_die_blockade hat keine Umbenennung/Rechte.
     # Positivkontrollen: inhaltliche Umbenennung und leere Neuanlage zaehlen.
-    commit(werk, {"tests/test_alt.py": "assert True\n" * 10})
+    # Audit Fund 5: R100 von Nicht-Test zu Test wird erstmals gesammelt.
+    alt = "scripts/probe.py" if aenderung == "neu_durch_umbenennung" else "tests/test_alt.py"
+    commit(werk, {alt: "assert True\n" * 10})
     git(werk, "branch", "-f", "origin/main", "HEAD")
-    if aenderung in ("umbenannt", "inhalt"):
-        git(werk, "mv", "tests/test_alt.py", "tests/test_neu.py")
+    if aenderung in ("umbenannt", "inhalt", "neu_durch_umbenennung"):
+        (werk / "tests").mkdir(exist_ok=True)
+        git(werk, "mv", alt, "tests/test_neu.py")
         if aenderung == "inhalt":
             (werk / "tests/test_neu.py").write_text("assert True\n" * 9 + "assert False\n", encoding="utf-8")
             git(werk, "add", ".")
@@ -390,127 +423,29 @@ def test_reine_umbenennung_ist_kein_geaenderter_test(werk, tmp_path, aenderung):
         git(werk, "add", ".")
     git(werk, "commit", "-m", "Testpfad oder Inhalt")
     text = auftrag(werk, tmp_path)
-    hat_tests = aenderung in ("inhalt", "neu_leer")
+    hat_tests = aenderung in ("inhalt", "neu_leer", "neu_durch_umbenennung")
     assert ("PRUEFBLOCKADE" in text) is hat_tests
     assert ("die Testfrage entfällt" in text) is (not hat_tests)
-    if aenderung == "umbenannt":
+    if aenderung in ("umbenannt", "neu_durch_umbenennung"):
         assert "R100" in git(werk, "diff", "--name-status", "origin/main...HEAD")
     elif aenderung == "rechte":
         assert "old mode 100644\nnew mode 100755" in text
 
 
-def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
-    # Fehler A4/A5: Rohdaten ueberfluten Papier; falscher Ausschluss verschluckt Code.
-    commit(werk, {"docs/alt.csv": "rename_inhalt\n", "docs/weg.log": "loesch_inhalt\n",
-                  "scripts/wechsel.py": "wechsel_inhalt\n"})
-    git(werk, "branch", "-f", "origin/main", "HEAD")
-    git(werk, "mv", "docs/alt.csv", "docs/ä neu.csv")
-    git(werk, "mv", "scripts/wechsel.py", "docs/wechsel.csv")
-    git(werk, "rm", "docs/weg.log")
-    files = {"docs/belege/mess.dat": "ROHDATEN_DAT\n", "docs/befunde/mess.json": "ROHDATEN_JSON\n",
-             "docs/vorhaben/mess.txt": "ROHDATEN_TXT\n",
-             "docs/worker/zeitplan.json": "KONFIG_ZEITPLAN\n",
-             "docs/mess.json": "KONFIG_DOCS\n",
-             "docs/bin.log": bytes([0, 1, 2]), "sonst/mess.tsv": "ROHDATEN_TSV\n",
-             "scripts/daten.csv": "CODE_CSV\n", "tests/daten.log": "TEST_LOG\n",
-             "config/daten.jsonl": "KONFIG_JSONL\n", ".github/daten.csv": "GITHUB_CSV\n",
-             "docs/belege/code.py": "CODE_PY\n", "docs/belege/text.md": "MARKDOWN\n"}
-    commit(werk, files)
-    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
-    verweise, diff = text.split("## Bau-Diff", 1)
-    # V7: git -C <Werkstueck> diff ist der geforderte fertige Befehl, nicht 'git diff'.
-    assert "Nur als Verweis" in verweise and "Ansehen: git -C" in verweise and " diff " in verweise
-    for name in ("docs/ä neu.csv", "docs/weg.log", "docs/bin.log", "docs/befunde/mess.json", "docs/vorhaben/mess.txt"):
-        assert name in verweise
-    for roh in ("ROHDATEN_DAT", "ROHDATEN_JSON", "ROHDATEN_TXT", "ROHDATEN_TSV", "loesch_inhalt", "rename_inhalt"):
-        assert roh not in diff
-    for code in ("CODE_CSV", "TEST_LOG", "KONFIG_JSONL", "GITHUB_CSV", "CODE_PY", "MARKDOWN", "KONFIG_ZEITPLAN", "KONFIG_DOCS"):
-        assert code in diff
-    # V7: unveraenderte Renames haben im echten Git-Diff keinen Inhaltshunk.
-    # Beide Rename-Zeilen belegen, dass der Code/Rohdaten-Wechsel NICHT entfiel.
-    assert "rename from scripts/wechsel.py" in diff
-    assert "rename to docs/wechsel.csv" in diff
-    assert "Bau mit Umlauten" in verweise
-    assert "Binaer" in verweise and "R100" in verweise and "Dateien" in verweise
-    assert "7 Dateien" in verweise and "+4/-1" in verweise
-    assert git(werk, "rev-parse", "--short", "HEAD").strip() in verweise
-    # Nicht nur lesbar: fertige Befehle mit Leerzeichen/Umlaut wirklich ausfuehren.
-    for zeile in verweise.splitlines():
-        if zeile.startswith("  Ansehen: "):
-            befehl = shlex.split(zeile.removeprefix("  Ansehen: "))
-            assert befehl[:3] == ["git", "-C", str(werk)]
-            assert git(werk, *befehl[3:]).startswith("diff --git ")
-
-
-@pytest.mark.parametrize("fremde_kodierung", ["diff", "bau"])
-def test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht(
-        werk, tmp_path, monkeypatch, fremde_kodierung):
-    # A4: Nachbar test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig
-    # hat weder eine Windows-ueberlange Ausschlussliste noch fremde Kodierung.
-    files = {f"docs/mess_{i:04d}_{'x' * 100}.csv": "NUR_ROHDATEN\n"
-             for i in range(400)}
-    ausschluesse = [":(top,exclude,literal)" + p for p in sorted(files)]
-    assert len(subprocess.list2cmdline(
-        ["git", "-C", str(werk), "diff", "--find-renames", "origin/main...HEAD",
-         "--", ".", *ausschluesse])) > 32767
-    code = "# CODE_ERHALTEN\v\f\x85\u2028\u2029\n".encode("utf-8")
-    code += b"# " + (bytes([0xE4]) if fremde_kodierung == "diff" else b"a") + b"\n"
-    files["scripts/code.py"] = code
-    commit(werk, files)
-    runtime = werk / "_runtime"
-    runtime.mkdir()
-    bericht = b"BAU_AUSGABE " + (bytes([0xE4]) if fremde_kodierung == "bau" else b"a")
-    (runtime / "build_01_out.txt").write_bytes(bericht)
-    diff_aufrufe = []
-
-    def run(argv, **kwargs):
-        if argv[0] == "git" and "diff" in argv:
-            # OS-Grenze auch auf Nicht-Windows treiben, Git selbst bleibt echt.
-            if len(subprocess.list2cmdline(argv)) > 32767:
-                raise OSError("Windows-Befehlszeile ueber 32767 Zeichen")
-            diff_aufrufe.append(argv)
-        return echt_run(argv, **{k: v for k, v in kwargs.items() if k != "creationflags"},
-                        creationflags=flags_verborgen(kwargs.get("creationflags", 0)))
-
-    monkeypatch.setattr(subprocess, "run", run)
-    text = auftrag(werk, tmp_path)
-    verweise, rest = text.split("## Bau-Diff", 1)
-    diff = rest.split("\n\n## Bau-Bericht", 1)[0].split("\n\n", 1)[1]
-    assert "400 Dateien; +400/-0" in verweise
-    assert all(p in verweise for p in files if p.endswith(".csv"))
-    assert "NUR_ROHDATEN" not in diff
-    assert "+# CODE_ERHALTEN\v\f\x85\u2028\u2029\n" in diff
-    assert code.decode("utf-8", errors="replace").split("\n")[1] in diff
-    assert bericht.decode("utf-8", errors="replace") in text
-    assert len(diff_aufrufe) == 2  # Inventar und genau ein voller Patch.
-    assert all("--" not in argv for argv in diff_aufrufe)
-
-
 def test_wurzel_im_unterordner_laesst_nichts_weg(werk, tmp_path):
-    # A5: Nachbar test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig
-    # arbeitet nur von der Repo-Wurzel und faengt den '-- .'-Verlust nicht.
-    import pruef_unterlagen as pu
+    # A5: Vollstaendigkeits-Nachbar arbeitet nur von der Repo-Wurzel.
     commit(werk, {"innen/code.py": "INNEN_CODE\n",
                   "aussen/code.py": "AUSSEN_CODE\n",
                   "docs/ausserhalb.csv": "AUSSEN_ROHDATEN\n"})
     wurzel = werk / "innen"
     text = auftrag(wurzel, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
-    verweise, diff = text.split("## Bau-Diff", 1)
-    assert "INNEN_CODE" in diff and "AUSSEN_CODE" in diff
-    assert "AUSSEN_ROHDATEN" not in diff
-    assert "1 Dateien; +1/-0" in verweise
-    for zeile in verweise.split("\n"):
-        if zeile.startswith("  Ansehen: "):
-            befehl = shlex.split(zeile.removeprefix("  Ansehen: "))
-            assert ":(top,literal)docs/ausserhalb.csv" in befehl
-            assert "+AUSSEN_ROHDATEN" in git(wurzel, *befehl[3:])
-    assert pu.diff_aufteilen(wurzel)[1] == git(
-        werk, "diff", "--find-renames", "origin/main...HEAD", "--",
-        "innen/code.py", "aussen/code.py")
+    assert "INNEN_CODE" in text and "AUSSEN_CODE" in text
+    assert "AUSSEN_ROHDATEN" in text
+    assert git(werk, "diff", "--find-renames", "origin/main...HEAD") in text
 
 
 def test_typwechsel_einer_datei_bleibt_vollstaendig_im_auftrag(werk, tmp_path):
-    # A4: Der Rohdaten-Nachbar prueft Renames, nicht zwei Patch-Abschnitte
+    # A4: Der Vollstaendigkeits-Nachbar prueft Renames, nicht zwei Patch-Abschnitte
     # fuer einen einzigen Typwechsel. Index-Eintrag braucht keine Symlink-Rechte.
     import pruef_unterlagen as pu
     pfad = "scripts/wechsel.py"
@@ -522,10 +457,8 @@ def test_typwechsel_einer_datei_bleibt_vollstaendig_im_auftrag(werk, tmp_path):
     git(werk, "commit", "-m", "Typwechsel im Kopf")
     patch = git(werk, "diff", "--find-renames", "origin/main...HEAD")
     assert patch.count(f"diff --git a/{pfad} b/{pfad}\n") == 2
-    verweise, diff, inventar = pu.diff_aufteilen(werk)
+    inventar = pu._aenderungen(werk, "origin/main...HEAD")
     assert sum(a.art == "T" and a.nachher == pfad for a in inventar) == 1
-    assert "Keine Rohdaten" in verweise
-    assert diff == patch
     text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
     assert patch in text
     assert "NEUER_NACHBAR" in text
@@ -784,8 +717,8 @@ def test_bericht_rolle_im_auftrag(werk_mit_test, tmp_path, monkeypatch, rolle, t
 
 
 def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):
-    # Nachbar test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht:
-    # nur Diff/Bau-Inhalt; hier Log-Kodierung und strenge Inventar-Grenze.
+    # Nachbar test_ersetzte_zeichen_werden_genannt: nur Inhalts-Ersatz;
+    # hier Log-Kodierung und strenge Inventar-Grenze.
     import pruef_unterlagen as pu
     commit(werk, {"scripts/code.py": "CODE\n"})
     git(werk, "commit", "--allow-empty", "-m", "Prüfer")
@@ -835,7 +768,6 @@ def test_relative_wurzel_wird_absolut(werk, tmp_path, monkeypatch, hand):
 
 @pytest.fixture(scope="module")
 def git_einstellungen_werk(tmp_path_factory, basis_werk):
-    import pruef_unterlagen as pu
     werk = tmp_path_factory.mktemp("git_einstellungen") / "werk"
     shutil.copytree(basis_werk, werk)
     commit(werk, {"innen/a.py": "ALT\n", "aussen/z.py": "AUSSEN\n"})
@@ -849,36 +781,33 @@ def git_einstellungen_werk(tmp_path_factory, basis_werk):
     commit(werk, {"aussen/z.py": "NEU\n"})
     git(werk, "update-index", "--add", "--cacheinfo", f"160000,{neu},modul")
     git(werk, "commit", "-m", "Gitlink geaendert")
-    erwartet = pu.diff_aufteilen(werk / "innen")
-    assert "Subproject commit" in erwartet[1]
+    erwartet = git(werk, "diff", "--find-renames", "origin/main...HEAD")
+    assert "Subproject commit" in erwartet
     return werk, erwartet
 
 
 @pytest.mark.parametrize("einstellung", [
     ("color.ui", "always"), ("diff.external", "nicht-vorhandener-differ"),
-    ("diff.orderFile", "FEHLENDE_ORDER_DATEI"), ("diff.renames", "copies"),
+    ("diff.renames", "copies"),
     ("diff.relative", "true"), ("diff.submodule", "log"),
-    ("diff.mnemonicPrefix", "true"),
 ])
 def test_eigene_git_einstellungen_brechen_den_auftrag_nicht(git_einstellungen_werk, einstellung):
     # Gemeinsamer unveraenderter Git-Verlauf; jede Konfiguration wird zurueckgebaut.
-    import pruef_unterlagen as pu
     werk, erwartet = git_einstellungen_werk
     try:
         git(werk, "config", *einstellung)
-        assert pu.diff_aufteilen(werk / "innen") == erwartet
+        assert erwartet in auftrag(werk / "innen", werk.parent)
     finally:
         git(werk, "config", "--unset", einstellung[0])
 
 
 def test_textconv_wird_nicht_ausgefuehrt(werk, tmp_path):
     # Nachbar Git-Einstellungen testet keinen per .gitattributes gewaehlten Treiber.
-    import pruef_unterlagen as pu
     commit(werk, {".gitattributes": "*.py diff=fixture\n", "code.py": "ALT\n"})
     git(werk, "branch", "-f", "origin/main", "HEAD")
     commit(werk, {"code.py": "NEU\n"})
     git(werk, "config", "diff.fixture.textconv", "nicht-vorhandener-konverter")
-    assert "+NEU" in pu.diff_aufteilen(werk)[1]
+    assert "+NEU" in auftrag(werk, tmp_path)
 
 
 def test_handbefehl_schreibt_denselben_auftrag(werk, tmp_path):

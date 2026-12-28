@@ -17,34 +17,22 @@ import tempfile
 import start_hilfe
 from wurzeln import runtime_pfad
 
-# Quelle: #5815 / PLAN_KOPIE A4, explizite Pfad-/Endungsregel des Bauauftrags.
-# Konsequenz: nur diese Rohdaten werden referenziert; kein Laengenlimit.
-GESCHUETZTE_ORDNER = frozenset({"tests", "config", "scripts", ".github"})
-MARKDOWN_ENDUNGEN = frozenset({".md", ".markdown", ".mdx"})
-CODE_ENDUNGEN = frozenset({
+# Quelle: #5815 / A3: Code-Endungen zur Erkennung neuer/geaenderter Tests.
+TEST_CODE_ENDUNGEN = frozenset({
     ".py", ".pyi", ".pyw", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
     ".c", ".h", ".cc", ".cpp", ".hpp", ".cxx", ".hxx", ".cs", ".fs",
     ".go", ".rs", ".java", ".kt", ".kts", ".swift", ".scala", ".rb", ".php",
     ".r", ".lua", ".pl", ".pm", ".sh", ".bash", ".zsh", ".ps1", ".psm1",
     ".bat", ".cmd", ".sql", ".vue", ".svelte", ".ipynb",
-    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties",
 })
-DOCS_ROHDATEN_ENDUNGEN = frozenset({
-    ".txt", ".log", ".json", ".jsonl", ".csv", ".tsv", ".xml", ".html", ".svg",
-})
-ALLGEMEINE_ROHDATEN_ENDUNGEN = frozenset({".jsonl", ".csv", ".tsv", ".log"})
 # Quelle: #5815 Nachbesserung, Fund 3: auch fremde Test-Layouts erkennen.
 # Konsequenz: nur Code-Endungen; Fixtures/Rohdaten sind keine Testdateien.
 TEST_ORDNER = frozenset({"test", "tests", "__tests__", "spec"})
 TEST_DATEI_MUSTER = ("test_*", "*_test.*", "*.test.*", "*.spec.*")
-TEST_CODE_ENDUNGEN = CODE_ENDUNGEN - frozenset({
-    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties",
-})
-# Git-Einstellungen duerfen Inventar und Patch weder umformen noch umordnen.
-GIT_DIFF_CONFIG = ("-c", "diff.renames=true",
-                   "-c", "diff.relative=false", "-c", "core.quotePath=true")
+# Auch bei einer Unterordner-Wurzel alle Dateien; keine Inhalts-Konvertierung.
+GIT_DIFF_CONFIG = ("-c", "diff.relative=false")
 GIT_DIFF_OPTIONEN = ("--no-ext-diff", "--no-textconv", "--no-color",
-                     "--submodule=short", "--find-renames", "-O/dev/null")
+                     "--submodule=short", "--find-renames")
 # Vorhandener E3-Wert: Hinweis ab 200000 Zeichen, niemals Kappung.
 E3_DIFF_GROSS_ZEICHEN = 200_000
 # Ausgabe-Vertrag aus build.py: _zeige_bericht() und _cmd_build_inner().
@@ -77,7 +65,7 @@ def ist_bau_bericht(text: str, *, zustand=False, lauf_rolle="bauer") -> bool:
         return False
     kopf = []
     for zeile in text.split("\n"):
-        if not zeile.startswith("#"):
+        if zeile == "# ---------------------------------------------------------" or not zeile.startswith("#"):
             break
         kopf.append(zeile)
     rollen = [z.removeprefix("# Lauf-Rolle: ") for z in kopf
@@ -104,24 +92,6 @@ def _stderr(text: str) -> None:
     """Systemgrenze Windows-Konsole: auch nicht-cp1252-Pfade laut melden."""
     encoding = sys.stderr.encoding or "utf-8"
     sys.stderr.write(text.encode(encoding, errors="backslashreplace").decode(encoding))
-
-
-def rohdaten_grund(pfad: str) -> str:
-    """Leerer Grund = vollstaendig im Diff, sonst begruendeter Verweis."""
-    p = PurePosixPath(pfad)
-    if p.parts[0] in GESCHUETZTE_ORDNER:
-        return ""
-    endung = p.suffix.lower()
-    if endung in MARKDOWN_ENDUNGEN or endung in CODE_ENDUNGEN:
-        return ""
-    if p.parts[:2] == ("docs", "belege"):
-        return "docs/belege/: weder Markdown noch Code"
-    if (p.parts[:2] in (("docs", "befunde"), ("docs", "vorhaben"))
-            and endung in DOCS_ROHDATEN_ENDUNGEN):
-        return "/".join(p.parts[:2]) + "/: Rohdaten-Endung " + endung
-    if endung in ALLGEMEINE_ROHDATEN_ENDUNGEN:
-        return "Rohdaten-Endung " + endung + " ausserhalb geschuetzter Ordner"
-    return ""
 
 
 # Einmal registrierter Handler, aber aufruflokale Zaehler auch in Threads.
@@ -186,13 +156,6 @@ class Aenderung:
     plus: str
     minus: str
 
-    @property
-    def grund(self) -> str:
-        # Auch eine Umbenennung von/zu Code bleibt vollstaendig im Diff.
-        alt = rohdaten_grund(self.vorher)
-        neu = rohdaten_grund(self.nachher)
-        return neu if alt and neu else ""
-
 
 def _aenderungen(wurzel, bereich) -> list[Aenderung]:
     """Ein --numstat-Lauf mit --raw, beide NUL-separiert (auch Rename/Binaer)."""
@@ -226,84 +189,6 @@ def _aenderungen(wurzel, bereich) -> list[Aenderung]:
             raise RuntimeError("git diff: --raw/--numstat liefern verschiedene Pfade")
         ergebnis.append(Aenderung(art, alt, neu, plus, minus))
     return ergebnis
-
-
-def _diff_pfad(pfad: str) -> str:
-    """Git-C-Quoting fuer Header (core.quotePath=true), ohne Pfadraten."""
-    escapes = {7: r"\a", 8: r"\b", 9: r"\t", 10: r"\n", 11: r"\v",
-               12: r"\f", 13: r"\r", 34: r'\"', 92: r"\\"}
-    teile = []
-    for byte in pfad.encode("utf-8"):
-        if byte in escapes:
-            teile.append(escapes[byte])
-        elif byte < 32 or byte >= 127:
-            teile.append(f"\\{byte:03o}")
-        else:
-            teile.append(chr(byte))
-    text = "".join(teile)
-    return '"' + text + '"' if text != pfad else text
-
-
-def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list[Aenderung]]:
-    """Verweisblock, ungekappter Code-Diff, Inventar (auch fuer Gegenproben)."""
-    wurzel = Path(wurzel).resolve()
-    inventar = _aenderungen(wurzel, bereich)
-    roh = [a for a in inventar if a.grund]
-    zeilen = ["## Nur als Verweis", ""]
-    for a in roh:
-        pfad = a.vorher if a.vorher == a.nachher else f"{a.vorher} -> {a.nachher}"
-        binaer = " (Binaer; Zeilenzahl nicht bestimmbar)" if a.plus == "-" else ""
-        befehl = shlex.join(["git", "-C", str(wurzel), "diff", bereich, "--",
-                              ":(top,literal)" + a.vorher,
-                              *([":(top,literal)" + a.nachher] if a.vorher != a.nachher else [])])
-        zeilen.append(f"- {pfad}: +{a.plus}/-{a.minus}{binaer}; Art {a.art}; "
-                      f"Grund: {a.grund}\n  Ansehen: {befehl}")
-    if roh:
-        plus = sum(int(a.plus) for a in roh if a.plus != "-")
-        minus = sum(int(a.minus) for a in roh if a.minus != "-")
-        binaer = sum(a.plus == "-" for a in roh)
-        zeilen.append(f"\nSumme: {len(roh)} Dateien; +{plus}/-{minus} Textzeilen; "
-                      f"{binaer} Binaerdateien (ohne Zeilenzahl).")
-    else:
-        zeilen.append("Keine Rohdaten: keine Dateien nur als Verweis.")
-    # Keine pfadabhaengig wachsende Befehlszeile; auch aus Unterordnern alles.
-    diff = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
-                "--src-prefix=a/", "--dst-prefix=b/", bereich, errors="surrogateescape")
-    # Nur LF trennt Git-Zeilen: splitlines() wuerde Code-Inhalte veraendern.
-    diff_zeilen = diff.split("\n")
-    anfaenge = [i for i, z in enumerate(diff_zeilen) if z.startswith("diff --git ")]
-    if diff and (not anfaenge or anfaenge[0] != 0):
-        raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
-    behalten = []
-    i = 0
-    for a in inventar:
-        if i >= len(anfaenge):
-            raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
-        start = anfaenge[i]
-        kopf = f"diff --git {_diff_pfad('a/' + a.vorher)} {_diff_pfad('b/' + a.nachher)}"
-        if diff_zeilen[start] != kopf:
-            raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Pfade/Reihenfolge")
-        i += 1
-        # Git stellt einen Typwechsel als Loeschung und Neuanlage dar:
-        # zwei Patch-Abschnitte, aber genau ein --raw/--numstat-Eintrag.
-        if a.art == "T" and i < len(anfaenge) and diff_zeilen[anfaenge[i]] == kopf:
-            i += 1
-        ende = anfaenge[i] if i < len(anfaenge) else len(diff_zeilen)
-        abschnitt, ersetzte_stellen = _dekodiere(
-            "\n".join(diff_zeilen[start:ende]).encode("utf-8", errors="surrogateescape"))
-        if ersetzte_stellen:
-            befehl = shlex.join(["git", "-C", str(wurzel), "diff", bereich, "--",
-                                 ":(top,literal)" + a.vorher,
-                                 *([":(top,literal)" + a.nachher] if a.vorher != a.nachher else [])])
-            zeilen.append(f"\nUTF-8-Dekodierung Diff {a.nachher}: "
-                          f"{ersetzte_stellen} ersetzte Stellen.\n  Ansehen: {befehl}")
-        if not a.grund:
-            behalten.append(abschnitt)
-            if ende < len(diff_zeilen):
-                behalten.append("\n")
-    if i != len(anfaenge):
-        raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
-    return "\n".join(zeilen), "".join(behalten), inventar
 
 
 def _bau_ausgaben(runtime, wurzel, erlaubte_ordner) -> tuple[dict[Path, str], list[str]]:
@@ -450,8 +335,9 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
         if not hat_bericht:
-            hat_tests = any(a.art[0] != "D" and a.art != "R100"
-                            and (a.art[0] == "A" or (a.plus, a.minus) != ("0", "0"))
+            hat_tests = any(a.art[0] != "D"
+                            and not (a.art == "R100" and _ist_testdatei(a.vorher))
+                            and (a.art[0] in ("A", "R") or (a.plus, a.minus) != ("0", "0"))
                             and _ist_testdatei(a.nachher) for a in inventar)
             if hat_tests:
                 teile.append("PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
@@ -468,7 +354,10 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
                   rueckverfolgung_text: str = "", bau_bericht: str = "", *,
                   diff_gross_zeichen: int = E3_DIFF_GROSS_ZEICHEN) -> str:
     wurzel = str(Path(wurzel).resolve())
-    verweise, diff, inventar = diff_aufteilen(wurzel)
+    inventar = _aenderungen(wurzel, "origin/main...HEAD")
+    diff_befehl = [*GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN, "origin/main...HEAD"]
+    diff_ersetzungen = []
+    diff = _git(wurzel, *diff_befehl, errors="replace", ersetzungen=diff_ersetzungen)
     if len(diff) > diff_gross_zeichen:
         _stderr("[PRUEFEN] Hinweis: Bau-Diff ist gross (%d Zeichen, Schwelle %d, "
                 "Quelle: im Bau gesetzt, E3_DIFF_GROSS_ZEICHEN); er geht "
@@ -491,7 +380,10 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
                 "Weitere Bau-Ausgaben mit Fundort.\n\n"
                 "## Commits im geprueften Bereich\n\n" +
                 (commits if commits.strip() else "Keine Commits im Bereich.\n"))
-    auftrag += "\n" + verweise
+    if diff_ersetzungen[0]:
+        befehl = shlex.join(["git", "-C", wurzel, *diff_befehl])
+        auftrag += (f"\nUTF-8-Dekodierung Diff: {diff_ersetzungen[0]} ersetzte Stellen."
+                    f"\n  Ansehen: {befehl}\n")
     auftrag += "\n\n## Bau-Diff des Werkstuecks (git diff origin/main...HEAD)\n\n" + diff
     auftrag += "\n\n## Bau-Bericht (build-Anzeige, ggf. Auszug; #3236)\n\n"
     auftrag += _bericht_block(wurzel, bau_bericht, inventar)

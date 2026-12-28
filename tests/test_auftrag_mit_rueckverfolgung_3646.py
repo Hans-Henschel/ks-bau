@@ -36,15 +36,7 @@ AUFTRAG_MIT = ("# Bau-Auftrag\n\n## Was du tun sollst\nBaue es.\n\n%s\n%s\n"
                % (ZEILE_A, ZEILE_B))
 AUFTRAG_ENTFAELLT = ("# Bau-Auftrag\n\nRückverfolgung: entfällt, weil kein neuer Test "
                      "geplant ist.\n")
-DIFF = ("diff --git a/kern.py b/kern.py\n"
-        "--- a/kern.py\n+++ b/kern.py\n@@ -1 +1 @@\n-x = 1\n+DIFF-INHALT\n")
-
-
-def _git_ausgabe(cmd):
-    """Inventar und Patch beschreiben dieselbe Datei, ohne Git-Aufruf."""
-    if "--raw" in cmd and "--numstat" in cmd and "-z" in cmd:
-        return ":100644 100644 1111111 2222222 M\0kern.py\0" + "1\t1\tkern.py\0"
-    return DIFF
+DIFF = "DIFF-INHALT\n"
 
 
 def _git(wurzel, *args):
@@ -122,7 +114,7 @@ def _lauf_knoten(monkeypatch, tmp_path, task_text, task_schluessel="datei"):
     def fake_run(cmd, **kw):
         if cmd[0] == "git":
             # #5815: Git-Grenze liefert ohne text=True Bytes; Zusicherungen bleiben gleich.
-            ausgabe = _git_ausgabe(cmd)
+            ausgabe = "" if "--raw" in cmd else DIFF
             if not kw.get("text"):
                 return subprocess.CompletedProcess(cmd, 0, ausgabe.encode("utf-8"), b"")
             return subprocess.CompletedProcess(cmd, 0, ausgabe, "")

@@ -873,7 +873,27 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
         with io.open(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(kopf)
             fh.write(raw_output)
-        os.replace(tmp, ziel)
+        # Windows-Sperren: vorhandener Backoff aus adapter_puls, keine Stoppuhr.
+        for versuch in range(adapter_puls.ERSETZ_VERSUCHE):
+            try:
+                os.replace(tmp, ziel)
+                break
+            except PermissionError:
+                if versuch < adapter_puls.ERSETZ_VERSUCHE - 1:
+                    time.sleep(adapter_puls.ERSETZ_PAUSE_S * (2 ** versuch))
+                    continue
+                # Dateisystemgrenze: bei dauerhaft gesperrtem Rename direkt
+                # schreiben. Scheitert auch das, die vollstaendige Kopie behalten.
+                try:
+                    with io.open(ziel, "w", encoding="utf-8", newline="") as fh:
+                        fh.write(kopf)
+                        fh.write(raw_output)
+                except OSError:
+                    rest = tmp
+                    tmp = None
+                    print("[BUILD] Volltext-Zwischendatei erhalten: %s" % rest,
+                          file=sys.stderr)
+                    raise
     except Exception:  # noqa: BLE001 — fail-soft ist hier die Zusicherung
         return None
     finally:

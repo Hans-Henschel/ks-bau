@@ -2449,8 +2449,6 @@ Keine pauschale Ablehnung grüner Absicherungstests: der zusätzliche Fehler
 entscheidet. Fehlt Prüfmaterial, melde PRUEFBLOCKADE statt erfundenem GO.
 Fehlt der Bau-Bericht, ist das nur bei neuen oder geänderten Tests im Diff
 PRUEFBLOCKADE; ohne solche Tests entfällt die Testfrage.
-Als Verweis genannte Rohdaten sind nicht eingebettet; öffne sie, soweit eine
-Aussage daran hängt, Du musst sie nicht ganz lesen.
 
 Prüfmaterial-Vertrag für Graph und Hand-Weg: Bau-Bericht, neue Tests und
 vorhandene Nachbartests müssen erreichbar sein. Der --prompt-file-Auftrag
