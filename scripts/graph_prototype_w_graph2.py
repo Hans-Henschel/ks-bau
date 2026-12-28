@@ -617,6 +617,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 import eskalation  # noqa: E402  (W-GRAPH-5: die Entscheidungs-Substanz)
 import gegencheck  # noqa: E402  (gemeinsame Inhaltsurteil-Klassifikation)
 import model_registry  # noqa: E402  (#5420: Startnamen)
+from lauf_kosten import BAU_LAUF_GESTARTET  # noqa: E402
 import start_hilfe  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor den zwei pytest-/Projekt-Starts)
 import graph_telemetrie as _telemetrie  # noqa: E402  (W-LANGFUSE-GRAPH-1: Graph-Spur nach Langfuse, fail-open)
@@ -785,6 +786,7 @@ class GraphState(TypedDict):
     # leeren Konten kommt aus dem endlichen Konto-Pool des Werkzeugs
     # (BAU_KEIN_MODELL). Alt-Zustaende ohne das Feld gelten als 0.
     versuche_kontingent: int
+    bau_laeufe: int  # gestartete Adapter-Laeufe; fehlend in Alt-Checkpoints = 0
     # SYS-GRAPH-PFLEGE-01 (Befund 76-t1265): zaehlt NUR belegte Audit-NO-GOs
     # (Situation PRUEF_NO_GO), nicht TEST_ROT/BAU_FEHLER/PRUEF_UNPARSBAR. Grenze
     # `max_audit_runden` (eskalation.py). Reset bei GRUEN nach Pruefung.
@@ -2083,6 +2085,14 @@ def build_node(state: GraphState) -> dict:
         "--set-id",
         state["set_id"],
     ]
+    # W-MW-1a: nur gesetzte Folge-Bau-Merkmale; Erstbau bleibt byte-gleich.
+    bau_versuch = state.get("bau_laeufe", 0)
+    if bau_versuch > 0:
+        cmd += ["--bau-versuch", str(bau_versuch)]
+    if state.get("stufe", 0) > 0:
+        cmd += ["--bau-stufe", str(state["stufe"])]
+    if wechsel:
+        cmd += ["--bau-wechsel", wechsel["art"]]
     # S1-2: WO gebaut wird, reist als Parameter mit — bisher stand das Ziel nur
     # im Prompt. Nur anhaengen, wenn ausdruecklich gesetzt: ohne
     # `--workspace-root` ist das Kommando byte-gleich zu vor dieser Welle.
@@ -2245,6 +2255,12 @@ def build_node(state: GraphState) -> dict:
                        + bericht)
         else:
             bericht = alter_bericht
+    modell_laeufe = sum(
+        zeile.rstrip("\r\n") == BAU_LAUF_GESTARTET
+        for zeile in io.StringIO(result.stderr)
+    )
+    if modell_laeufe:
+        updates["bau_laeufe"] = bau_versuch + modell_laeufe
     return dict(e2_updates, **e1_updates, **updates, **marke_updates,
                 bau_bericht=bericht,
                 build_returncode=result.returncode)
@@ -10166,6 +10182,7 @@ def main(argv: Optional[list] = None) -> int:
         "versuche_infra": 0,
         "versuche_stale": 0,
         "versuche_kontingent": 0,
+        "bau_laeufe": 0,
         "audit_nogo_runden": 0,
         "modell_wechsel": 0,
         "fingerprint_historie": [],

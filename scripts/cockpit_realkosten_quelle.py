@@ -82,7 +82,9 @@ def _indiz(jetzt, ende, von, bis, claude):
     query = {'view': 'observations', 'metrics': [{'measure': 'totalTokens', 'aggregation': 'sum'}],
              'dimensions': [{'field': 'providedModelName'}],
              'filters': [{'column': 'providedModelName', 'operator': 'contains',
-                          'value': 'claude', 'type': 'string'}],
+                          'value': 'claude', 'type': 'string'},
+                         {'column': 'name', 'operator': 'does not contain',
+                          'value': 'cli_adapter.sitzung', 'type': 'string'}],
              'timeDimension': {'granularity': 'day'}, 'fromTimestamp': start.isoformat(),
              'toTimestamp': jetzt.isoformat(), 'config': {'row_limit': INDIZ_ZEILEN}}
     result = cq._lf_block(sb, query, ende)

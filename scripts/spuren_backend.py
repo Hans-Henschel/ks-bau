@@ -205,7 +205,7 @@ def _als_lauf(beob: dict) -> dict:
             "feedback_stats": None}
 
 
-def _huellen_holen(schluessel: str, wert: str, limit: int) -> tuple:
+def _huellen_holen(schluessel: str, wert: str, limit: int, *, ohne_sitzungen=False) -> tuple:
     """Cursor-Schleife ueber v2/observations (E0 F1); (laeufe, abgeschnitten)."""
     laeufe: list = []
     cursor = None
@@ -219,7 +219,13 @@ def _huellen_holen(schluessel: str, wert: str, limit: int) -> tuple:
         daten = antwort.get("data") if isinstance(antwort, dict) else None
         if not isinstance(daten, list):
             raise SpurenBackendFehler("Langfuse v2/observations: Antwort ohne `data`-Liste")
-        laeufe.extend(_als_lauf(b) for b in daten if b.get("name") == HUELLE_NAME)
+        for b in daten:
+            if b.get("name") != HUELLE_NAME:
+                continue
+            lauf = _als_lauf(b)
+            if ohne_sitzungen and lauf["extra"]["metadata"].get(MERKMAL_ANLASS) == "sitzung":
+                continue
+            laeufe.append(lauf)
         meta = antwort.get("meta")
         cursor = meta.get("cursor") if isinstance(meta, dict) else None
         if len(laeufe) >= limit:
@@ -299,14 +305,18 @@ def _urteile_haengen(laeufe: list) -> None:
 def laeufe_der_welle(welle_id: str, limit: int | None = None) -> tuple:
     """(laeufe, abgeschnitten) — Huellen zur Kennung (welle_id oder set_id).
 
-    Je Teilabfrage gilt das Aufruferlimit (Standard LANGFUSE_MAX_LAUFE 1000);
-    hoechstens 2000 Huellen gelesen, Vereinigung auf limit gekuerzt und laut
-    als abgeschnitten markiert. Erste Abfrage hat bei gleicher Id Vorrang.
+    Je Teilabfrage gilt das Aufruferlimit fuer echte Laeufe (Standard
+    LANGFUSE_MAX_LAUFE 1000); Sitzungs-Pakete zaehlen nicht zum Mengenlimit.
+    Die bestehende Seitengrenze MAX_SEITEN gilt weiterhin. Vereinigung auf
+    limit gekuerzt und laut als abgeschnitten markiert. Erste Abfrage hat
+    bei gleicher Id Vorrang.
     """
     modus()
     limit = LANGFUSE_MAX_LAUFE if limit is None else limit
-    erste, a1 = _huellen_holen(MERKMAL_WELLE, welle_id, limit)
-    zweite, a2 = _huellen_holen(MERKMAL_SET, welle_id, limit)
+    # Kein Leser dieser Operation benoetigt Verbrauchs-Pakete. Bereits vor
+    # den Teilabfrage-Limits auslassen, nicht erst nach deren Kuerzung.
+    erste, a1 = _huellen_holen(MERKMAL_WELLE, welle_id, limit, ohne_sitzungen=True)
+    zweite, a2 = _huellen_holen(MERKMAL_SET, welle_id, limit, ohne_sitzungen=True)
     nach_id = {}
     for lauf in erste + zweite:
         nach_id.setdefault(lauf["id"], lauf)
