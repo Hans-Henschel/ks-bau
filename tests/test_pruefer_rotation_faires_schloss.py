@@ -263,8 +263,24 @@ if sys.platform == 'win32':
             assert not offen, f'Schloss-Handles nicht geschlossen: {list(offen)}'
             assert all(anzahl == 1 for _, anzahl in ressourcen)
             assert all(fh.closed for fh in dateien), 'Schloss-Datei noch offen'
+            # Auch geschlossene Dateiobjekte halten je einen Griff, solange sie
+            # leben: nach der Pruefung loslassen, sonst zaehlt _handles() die Messung.
+            dateien.clear()
 
         return pruefen
+
+    def _handles():
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        anzahl = wintypes.DWORD()
+        assert k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(anzahl))
+        return anzahl.value
+
+    # Jedes Leck je Durchgang, gleich welcher Ressourcen-Art, hebt die Prozesssumme
+    # um mindestens DURCHGAENGE; einzelne fremde Griffe duerfen schwanken
+    # (Lauf 52378573758 Teil 5).
+    DURCHGAENGE = 50
 
     @SCHWER
     def test_w11b_keine_handle_lecks(gehalten, schloss_griffe):
@@ -272,11 +288,15 @@ if sys.platform == 'win32':
         # Warm-up vor der Messung: nur Ressourcen des Schlosses vergleichen.
         with rot._Schloss(ziel, timeout=0.01) as schloss:
             assert not schloss.hat
-        for _ in range(50):
+        vorher = _handles()
+        for _ in range(DURCHGAENGE):
             with rot._Schloss(ziel, timeout=0.01) as schloss:
                 assert not schloss.hat
             assert schloss.fh is None
         schloss_griffe()
+        nachher = _handles()
+        print('W11b Handles vorher/nachher:', vorher, nachher)
+        assert nachher - vorher < DURCHGAENGE
 
     @pytest.mark.parametrize('abbruch_erfolg', [False, True])
     @SCHWER

@@ -914,10 +914,12 @@ def test_rundruf_harte_grenze_acht_worker_kein_nachlauf(monkeypatch):
                 alle_fertig.notify_all()
     f.seam.orca_senden = senden
     monkeypatch.setattr(pc, 'RUNDRUF_GESAMT', .1)
+    beginn = time.monotonic()
     try:
         pc.rundruf(f.seam, f.now, f.now)
         assert erster_aufruf is not None, 'kein gemeldeter Aufruf vor Sicherheitsdeckel'
         assert time.monotonic() - erster_aufruf < 2  # echte Uhr ab erstem Aufruf
+        assert time.monotonic() - beginn < 2  # gesamter Rueckweg, grosszuegig gegen Maschinenlast
         assert 0 < len(aufrufe) <= pc.RUNDRUF_PARALLEL
         assert sum('nicht rechtzeitig' in line for line in f.lines) == 20
     finally:
