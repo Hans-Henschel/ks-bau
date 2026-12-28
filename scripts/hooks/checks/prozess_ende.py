@@ -2,15 +2,19 @@
 
 Bewusste Grenzen: verschachtelte Shells (bash -c, cmd /c, powershell -Command),
 Variablen als Befehl, Einsetzungen, Skripte, kombinierte Filter und vorgeschaltete
-Programme wie timeout/xargs werden nicht aufgeloest. Im Zweifel durchlassen.
-Ab dem ersten Heredoc wird nur noch dessen Befehlszeile geprueft, nie der Rumpf.
+Programme wie timeout/xargs werden nicht aufgeloest. Ebenso nicht: Klammern und
+Steuerwoerter ((, {, then, do), sudo mit Optionen, Programmpfade in Quotes,
+abgekuerzte oder mit : gebundene PowerShell-Schalter, Aliase kill/ps und
+Get-Process mit weiteren Schaltern. Im Zweifel durchlassen. Zeilen nach << oder
+<<< werden nicht geprueft; Pfadende Backslash + Anfuehrungszeichen in PowerShell
+wird nicht als Quote-Ende erkannt.
 """
 import re
 
 GRUND = ("Beenden nach Programmnamen ist gesperrt, weil es alle gleichnamigen Programme "
          "des Rechners trifft, auch fremde Laeufe; eigenen Lauf nur ueber seine Nummer "
          "beenden (taskkill /PID <nr> /T /F, Stop-Process -Id <nr>, kill <nr>).")
-_LEX = re.compile(r'''"(?:\\.|[^"\\])*"|'[^']*'|(?<!\S)\#[^\n]*|<<|\n|2>&1|&>|&&|\|\||[;|&]|.''',
+_LEX = re.compile(r'''"(?:\\.|[^"\\])*"|'[^']*'|(?<!\S)\#[^\n]*|\\.|<<|\n|2>&1|&>|&&|\|\||[;|&]|.''',
                   re.DOTALL)
 _ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -46,7 +50,7 @@ def _befehl(text):
     if not woerter:
         return "", []
     name = re.split(r"[/\\]", woerter[0])[-1].lower()
-    return name.removesuffix(".exe"), [wort.lower() for wort in woerter[1:]]
+    return name.removesuffix(".exe"), woerter[1:]
 
 
 def beendet_nach_namen(command: str) -> str | None:
@@ -54,6 +58,8 @@ def beendet_nach_namen(command: str) -> str | None:
     teile = _teile(command)
     for index, (text, trenner) in enumerate(teile):
         name, args = _befehl(text)
+        if name in {"taskkill", "stop-process", "spps", "get-process", "gps"}:
+            args = [arg.lower() for arg in args]
         if name == "taskkill":
             schalter = [re.sub(r"^(?://|/|-)", "", arg) for arg in args]
             if "?" not in schalter and any(
@@ -70,11 +76,14 @@ def beendet_nach_namen(command: str) -> str | None:
             if nach_name and folge in {"stop-process", "spps"}:
                 return GRUND
         elif name in {"pkill", "killall"} and args:
-            if any(arg in {"--help", "-v", "--version"} for arg in args):
+            if any(arg in {"--help", "-V", "--version"} for arg in args):
                 continue
             if name == "killall" and any(arg in {"-l", "--list"} for arg in args):
                 continue
-            if name == "pkill" and any(arg in {"-p", "--parent", "-g", "--pgroup"} for arg in args):
+            if name == "pkill" and any(
+                    arg.startswith(("-P", "-g", "-F"))
+                    or arg.split("=", 1)[0] in {"--parent", "--pgroup", "--pidfile"}
+                    for arg in args):
                 continue
             return GRUND
     return None
