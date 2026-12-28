@@ -106,6 +106,7 @@ def _git(*args):
 
 # --- (a) ------------------------------------------------------------------------------------------
 
+@pytest.mark.bestand
 def test_a_keine_versionierte_datei_an_den_alten_orten():
     p = _git("ls-files", "--", *ALT_ORTE_GIT)
     assert p.returncode == 0, p.stderr
@@ -143,6 +144,7 @@ def _a7_treffer():
     return out
 
 
+@pytest.mark.bestand
 def test_c_kein_alter_papier_pfad_im_lebenden_code():
     treffer = _a7_treffer()
     benutzt = set()

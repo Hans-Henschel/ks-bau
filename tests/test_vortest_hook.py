@@ -1,8 +1,8 @@
 """GL-5 Landung 3 E8: Pruefreihe in `.pre-commit-config.yaml`, Kleber `scripts/vortest_hook.py`,
 `befunde_schutz.py --ohne-tests` und die Zeiten-Auswertung `scripts/vortest_zeiten.py`.
 
-Die Tests starten keinen Kindprozess: die Git- und Pruefer-Aufrufe der Kleber sind ersetzt, geprueft wird,
-WAS aufgerufen wird (Argumente, Bereich, Stufe) und dass nichts still gruen wird."""
+Die Git- und Pruefer-Aufrufe der Kleber sind ersetzt; der Bestands-Pfadfehler-Test faehrt einen echten
+pytest-Kindprozess. Geprueft wird, WAS aufgerufen wird und dass nichts still gruen wird."""
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,7 @@ import yaml
 import befunde_schutz
 import vortest_hook
 import vortest_zeiten
+from start_hilfe import verborgen_kwargs
 from _ort_hilfe import wurzeln as _ort_wurzeln  # noqa: E402
 
 _REL_BEFUNDE = _ort_wurzeln.REL_BEFUNDE
@@ -18,6 +19,11 @@ _REL_VORHABEN = _ort_wurzeln.REL_VORHABEN
 
 ROOT = Path(__file__).resolve().parents[1]
 KONFIG = ROOT / ".pre-commit-config.yaml"
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="echter pytest-Kindprozess belegt Hook-Rot und Fundstelle; gemessen 2,10 s (#5578)",
+    zustaendig="ticket-5578",
+)
 
 
 def _hooks():
@@ -50,11 +56,12 @@ def test_jede_pruefung_des_klebers_hat_einen_hook_nur_in_der_stufe_manual():
 def test_keine_testdatei_in_der_pruefreihe():
     # Aufnahme-Regel (Hans 2026-11-24, "kein Test aus dem Bau-Graphen"): kein Hook startet pytest.
     # Ausnahme (Hans 2026-11-25): der Kern-Test bei geaenderter AGENTS.md, nur ueber den Kleber `kerntest`.
+    # #5578: zusaetzlich schnelle Bestands-Tests, nur ueber `bestand` und die Marke (keine zweite Testliste).
     for i, h in _hooks().items():
         if i.startswith("vortest-"):
             assert "pytest" not in h["entry"] and "pytest" not in " ".join(h.get("args", [])), i
     quelle = (ROOT / "scripts" / "vortest_hook.py").read_text(encoding="utf-8")
-    # pytest darf NUR in den zwei benannten Pruefern vorkommen (Kern-Test, E14-Sammellauf), jeder andere Aufruf bleibt rot.
+    # pytest darf NUR in den drei benannten Pruefern vorkommen (#5578), jeder andere Aufruf bleibt rot.
     import ast
     baum = ast.parse(quelle)
     orte = set()
@@ -64,7 +71,7 @@ def test_keine_testdatei_in_der_pruefreihe():
                 orte.add(f.name)
     ausserhalb = [n for n in baum.body if not isinstance(n, ast.FunctionDef)
                   and any(isinstance(c, ast.Constant) and c.value == "pytest" for c in ast.walk(n))]
-    assert orte == {"kerntest", "testliste_vergleich"} and not ausserhalb, (orte, ausserhalb)
+    assert orte == {"kerntest", "testliste_vergleich", "bestand"} and not ausserhalb, (orte, ausserhalb)
     # der Sammellauf in testliste_vergleich ist nur ein Collect: jede Argumentliste mit "pytest" traegt --collect-only
     for f in baum.body:
         if isinstance(f, ast.FunctionDef) and f.name == "testliste_vergleich":
@@ -110,8 +117,9 @@ def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
 def aufrufe(monkeypatch):
     liste = []
     monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 0)
-    monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl: liste.append(tuple(befehl)) or 0)
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl, **kw: liste.append(tuple(befehl)) or 0)
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("origin/main", "KOPF", "BASIS"))
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "", ""))
     monkeypatch.setattr(vortest_hook, "index_pruefen", lambda kopf, basis: liste.append(("index", kopf, basis)))
     monkeypatch.delenv("KS_VORTEST_WEG", raising=False)
     return liste
@@ -177,7 +185,7 @@ def test_kein_ueberspring_mechanismus_mehr():
 
 
 @pytest.mark.parametrize("name", ["docwacht", "papier-check", "befund-schutz", "secret", "schrumpf", "fenster",
-                                  "testlisten", "schwer", "integritaet", "gitleaks", "kerntest"])
+                                  "testlisten", "schwer", "integritaet", "gitleaks", "kerntest", "bestand"])
 def test_hosted_ruft_jeden_pruefer_wirklich_auf(aufrufe, monkeypatch, capsys, name):
     monkeypatch.setenv("KS_VORTEST_WEG", "github")
     monkeypatch.setenv("KS_GITLEAKS", "gitleaks.exe")
@@ -239,6 +247,213 @@ def test_ohne_tests_ist_ein_kommandozeilenschalter(tmp_path, monkeypatch, capsys
     liste.write_text("README.md\n", encoding="utf-8")
     assert befunde_schutz.main(["--dateien", str(liste), "--ohne-tests"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "befunde_schutz=entfaellt"
+
+
+# --- Bestands-Tests im Vortest (#5578) ----------------------------------------------------------
+
+@pytest.fixture
+def bestand_bereich(monkeypatch):
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("VON", "KOPF", "BASIS"))
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "", ""))
+
+
+def test_bestand_startet_nur_markierte_tests(tmp_path, monkeypatch, bestand_bereich):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_markiert.py").write_text(
+        "import pytest\n@pytest.mark.bestand\ndef test_ok(): pass\ndef test_anders(): pass\n",
+        encoding="utf-8")
+    (tests / "test_auch_markiert.py").write_text(
+        "import pytest\n@pytest.mark.bestand\ndef test_ok(): pass\n", encoding="utf-8")
+    (tests / "test_anders.py").write_text("def test_anders(): pass\n", encoding="utf-8")
+    aufrufe = []
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl, **kw: aufrufe.append((befehl, kw)) or 0)
+    assert callable(getattr(vortest_hook, "bestand", None)), "Bestands-Pruefung fehlt"
+    assert vortest_hook.bestand(tmp_path) == 0
+    assert len(aufrufe) == 1
+    befehl, _ = aufrufe[0]
+    # #5578: zugesichert sind Auswahl/Filter und ein serieller pytest-Lauf,
+    # nicht Ausgabeoptionen, deren Reihenfolge oder interne _lauf-Kwargs.
+    assert sum(befehl[i:i + 2] == ["-m", "pytest"] for i in range(len(befehl) - 1)) == 1
+    assert {arg for arg in befehl if arg.endswith(".py")} == {
+        "tests/test_markiert.py", "tests/test_auch_markiert.py"}
+    assert any(befehl[i:i + 2] == ["-m", "bestand"] for i in range(len(befehl) - 1))
+    assert not any(arg.startswith("-n") or arg.startswith("--numprocesses") for arg in befehl)
+
+
+def test_bestand_laesst_quarantaene_dateien_aus(tmp_path, monkeypatch, bestand_bereich):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_aktiv.py", "test_quarantaene.py"):
+        (tests / name).write_text(
+            "import pytest\n@pytest.mark.bestand\ndef test_ok(): pass\n", encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "testgate_ausnahmen.txt").write_text(
+        "tests/test_quarantaene.py | neuer Test noch rot | nach Ursachenreparatur\n", encoding="utf-8")
+    aufrufe = []
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl, **kw: aufrufe.append(befehl) or 0)
+
+    assert vortest_hook.bestand(tmp_path) == 0
+    assert len(aufrufe) == 1
+    assert {arg for arg in aufrufe[0] if arg.endswith(".py")} == {"tests/test_aktiv.py"}
+
+
+def test_bestand_ohne_markierte_datei_ist_laut(tmp_path, monkeypatch, bestand_bereich):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_anders.py").write_text("def test_anders(): pass\n", encoding="utf-8")
+    assert callable(getattr(vortest_hook, "bestand", None)), "Bestands-Pruefung fehlt"
+    with pytest.raises(vortest_hook.HookFehler, match="keine.*mark.bestand"):
+        vortest_hook.bestand(tmp_path)
+    (tests / "test_leer.py").write_text("# mark.bestand, aber kein Test\n", encoding="utf-8")
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda *a, **kw: 5)
+    with pytest.raises(vortest_hook.HookFehler, match="keine.*Tests"):
+        vortest_hook.bestand(tmp_path)
+
+
+def test_bestand_pfadfehler_macht_den_hook_rot(tmp_path, monkeypatch, capsys, bestand_bereich):
+    import subprocess
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    bestand: Bestands-Test\n", encoding="utf-8")
+    (tmp_path / "verbotener_pfad.txt").write_text("kaputt", encoding="utf-8")
+    (tests / "test_pfad.py").write_text(
+        "from pathlib import Path\nimport pytest\n@pytest.mark.bestand\n"
+        "def test_keine_verbotenen_pfade():\n"
+        "    funde = [p.name for p in Path('.').glob('verbotener_pfad*')]\n"
+        "    assert not funde, funde\n"
+        "def test_unmarkiert():\n    assert False, 'DARF_NICHT_LAUFEN'\n", encoding="utf-8")
+    def mit_zeitgrenze(befehl, repo):
+        # 60 s nur Haengerschutz des kleinen Kindprozesses (H6), kein Laufzeit-Tor des Hooks.
+        p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, timeout=60,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           **verborgen_kwargs())
+        print(p.stdout)
+        print(p.stderr)
+        return p.returncode
+
+    monkeypatch.setattr(vortest_hook, "_lauf", mit_zeitgrenze)
+    assert callable(getattr(vortest_hook, "bestand", None)), "Bestands-Pruefung fehlt"
+    bestand = vortest_hook.bestand
+    monkeypatch.setattr(vortest_hook, "bestand", lambda: bestand(tmp_path))
+    assert vortest_hook.main(["bestand"]) == 1
+    aus = capsys.readouterr().out
+    assert "test_keine_verbotenen_pfade" in aus and "verbotener_pfad.txt" in aus
+    # #5578: Fundstelle und Nicht-Ausfuehrung zaehlen, nicht Zeilennummer
+    # oder pytest-Wortlaut zur Deselektion.
+    assert "test_pfad.py:" in aus
+    assert "test_unmarkiert" not in aus and "DARF_NICHT_LAUFEN" not in aus
+
+
+@pytest.mark.parametrize("status", ["A", "C100", "M", "R100"])
+@pytest.mark.parametrize("fehler", ["benutzerpfad", "utf8"])
+def test_bestand_prueft_geaenderte_dateien_mit_den_echten_suchen(tmp_path, monkeypatch, capsys, status, fehler):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_markiert.py").write_text(
+        "import pytest\n@pytest.mark.bestand\ndef test_ok(): pass\n", encoding="utf-8")
+    (tests / "test_alt.py").write_text("from pathlib import Path\nx = Path.home()\n", encoding="utf-8")
+    (tests / "test_neu.py").write_text("from pathlib import Path\nx = Path.home()\n", encoding="utf-8")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "alt.md").write_bytes(b"\xff")
+    (docs / "neu.md").write_bytes(b"\xff")
+    ziel = "tests/test_neu.py" if fehler == "benutzerpfad" else "docs/neu.md"
+    quelle = "tests/test_vorher.py" if fehler == "benutzerpfad" else "docs/vorher.md"
+    git_aufrufe, laeufe = [], []
+
+    def git(*args):
+        git_aufrufe.append(args)
+        # #5578: nur Attrappen-Format an Git --name-status -z angepasst; Erwartungen unveraendert.
+        zeile = "\0".join([status, quelle, ziel, ""] if status[0] in "CR" else [status, ziel, ""])
+        return 0, zeile, ""
+
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("VON", "KOPF", "BASIS"))
+    monkeypatch.setattr(vortest_hook, "_git", git)
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda *a, **kw: laeufe.append(a) or 0)
+    assert vortest_hook.bestand(tmp_path) != 0, "Formfehler der geaenderten Datei blieb unbemerkt"
+    aus = capsys.readouterr().out
+    assert ziel in aus and "test_alt.py" not in aus and "alt.md" not in aus
+    assert len(laeufe) == 1, "pytest muss auch nach Such-Funden laufen"
+    assert any("BASIS..KOPF" in a and "--diff-filter=ACMR" in a and "core.quotePath=false" in a
+               for a in git_aufrufe)
+    # Unveraenderte Altlasten duerfen im Vortest nicht gelesen werden; leere Auswahl ist nicht None.
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "", ""))
+    assert vortest_hook.bestand(tmp_path) == 0
+    monkeypatch.setattr(vortest_hook, "_lauf", lambda *a, **kw: 1)
+    assert vortest_hook.bestand(tmp_path) == 1, "roter pytest-Lauf wurde verschluckt"
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "Diff kaputt"))
+    with pytest.raises(vortest_hook.HookFehler, match="Diff kaputt"):
+        vortest_hook.bestand(tmp_path)
+
+
+@pytest.mark.parametrize("status", ["A", "C100", "M", "R100"])
+@pytest.mark.parametrize("name", ["mit\tTab.md", "\u00dcbung.md", 'mit"Zitat.md'])
+def test_geaenderte_dateien_liest_sonderzeichen_unquotiert(monkeypatch, status, name):
+    import json
+
+    ziel = "docs/" + name
+    quelle = "docs/vorher.md"
+
+    def git(*args):
+        pfade = [quelle, ziel] if status[0] in "CR" else [ziel]
+        # Git-Systemgrenze: -z liefert rohe Namen, sonst C-quotierte Sonderzeichen.
+        if "-z" in args:
+            return 0, "\0".join([status, *pfade, ""]), ""
+        return 0, "\t".join([status, *(json.dumps(p, ensure_ascii=False)
+                                        if '\t' in p or '"' in p else p for p in pfade)]), ""
+
+    monkeypatch.setattr(vortest_hook, "_git", git)
+    assert vortest_hook.geaenderte_dateien("BASIS", "KOPF") == [(status, ziel)]
+    plaene, papiere = vortest_hook.geaenderte_papiere("BASIS", "KOPF")
+    assert plaene == []
+    assert papiere == ([] if status.startswith("R") else [ziel])
+
+
+def test_zeiten_punktzeile_uebernimmt_keinen_schritt():
+    log = """Bestands-Pruefung........[ATOMIC-WRITE] Beobachter
+Beobachter wartet weiter...
+Passed
+- hook id: vortest-bestand
+- duration: 2.10s
+Naechster Schritt........Passed
+- hook id: naechster
+- duration: 0.30s
+"""
+    assert vortest_zeiten.lies_pruefungen(log) == [
+        ("vortest-bestand", "Bestands-Pruefung", "Passed", 2.10),
+        ("naechster", "Naechster Schritt", "Passed", 0.30),
+    ]
+
+
+def test_zeiten_ergebnis_in_eigener_zeile_zaehlt():
+    log = """ruff........................Passed
+- hook id: ruff
+- duration: 0.38s
+Schwer-Pruefung (Bestand).....[ATOMIC-WRITE] Beobachter
+[ATOMIC-WRITE] weitere Ausgabe
+Passed
+- hook id: vortest-schwer
+- duration: 2.10s
+Integritaet..................[ATOMIC-WRITE] Beobachter
+[ATOMIC-WRITE] weitere Ausgabe
+Passed
+- hook id: vortest-integritaet
+- duration: 0.94s
+Naechster Schritt...........Failed
+- hook id: vortest-naechster
+- duration: 61.86s
+"""
+    p = vortest_zeiten.lies_pruefungen(log)
+    assert [(i, e, s) for i, _n, e, s in p] == [
+        ("ruff", "Passed", 0.38), ("vortest-schwer", "Passed", 2.10),
+        ("vortest-integritaet", "Passed", 0.94), ("vortest-naechster", "Failed", 61.86)]
+    assert vortest_zeiten.tabelle(p)[1] == pytest.approx(65.28)
+    # Ohne Ergebnis darf die folgende Dauer nicht rueckwaerts beim vorigen Schritt landen.
+    p = vortest_zeiten.lies_pruefungen("Erster........Passed\nZweiter........[ATOMIC-WRITE] x\n"
+                                       "- hook id: zweiter\n- duration: 3.0s\nPassed\n")
+    assert [(i, s) for i, _n, _e, s in p] == [("Erster", None), ("zweiter", 3.0)]
 
 
 # --- Zeiten -----------------------------------------------------------------------------------
@@ -321,12 +536,13 @@ def test_geaenderte_papiere_umlaut_pfad_und_inhaltsgleiche_verschiebung(monkeypa
     # Audit R1 A2 (frueher test_l2b_umlaut_pfad...): ohne core.quotePath=false fiele ein Umlaut-Pfad durch den
     # Filter; eine inhaltsgleiche Verschiebung (R100) ist kein geaendertes Papier.
     aufrufe = []
-    ausgabe = "\n".join([
-        f"A\t{_REL_VORHABEN}/memos/MEMO_\u00dcbung.md",
-        f"M\t{_REL_VORHABEN}/bau-system/1-x/BAUPLAN_X.md",
-        "R100\tdocs/alt/MEMO_A.md\tdocs/neu/MEMO_A.md",
-        "M\tscripts/x.py",
-        "A\tREADME.md",
+    # #5578: nur Attrappen-Format an Git --name-status -z angepasst; Erwartungen unveraendert.
+    ausgabe = "\0".join([
+        "A", f"{_REL_VORHABEN}/memos/MEMO_\u00dcbung.md",
+        "M", f"{_REL_VORHABEN}/bau-system/1-x/BAUPLAN_X.md",
+        "R100", "docs/alt/MEMO_A.md", "docs/neu/MEMO_A.md",
+        "M", "scripts/x.py",
+        "A", "README.md", "",
     ])
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: aufrufe.append(a) or (0, ausgabe, ""))
     plaene, docs = vortest_hook.geaenderte_papiere("BASIS", "KOPF")
