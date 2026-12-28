@@ -116,7 +116,8 @@ def sender(monkeypatch, tmp_path):
                               sdk_startzeit=self.start_time)
                 generationen.append(self.g)
 
-        def end(self, *, outputs=None):
+        def end(self, *, outputs=None, end_time=None):
+            self.meta.setdefault('sdk_endzeiten', []).append(end_time)
             if outputs is not None:
                 self.out = outputs
 
@@ -294,7 +295,92 @@ def test_nutzung_ohne_cwd_ist_unlesbar(welt, sender):
     del z['cwd']
     spur(projekt / 's.jsonl', z)
     e = sv.schreiben(5533, ziel, projects=projects)
-    assert e['dateien_unlesbar'] == 1 and e['geschrieben'] == 0
+    # Geaenderter Vertrag: fehlender Ort ist eine Nachrichten-Luecke,
+    # kein OSError und damit keine Schreibsperre fuer andere Dateien.
+    assert e['dateien_unlesbar'] == 0 and e['unlesbar'] == 1
+    assert e['geschrieben'] == 0
+    assert sender[0] == sender[1] == []
+
+
+@pytest.mark.parametrize('sdk', [False, True])
+@pytest.mark.parametrize('mit_nutzung', [False, True])
+def test_elternsitzung_ohne_ort_sperrt_das_ticket_nicht(welt, sender, sdk, mit_nutzung):
+    """Faengt Ortverlust durch Eltern ohne cwd; nicht andere Harnesses."""
+    ziel, projects, projekt = welt
+    eltern = zeile(ziel, 'ohne-ort')
+    del eltern['cwd']
+    if sdk:
+        eltern['entrypoint'] = 'sdk-cli'
+    if not mit_nutzung:
+        del eltern['message']
+    spur(projekt / 's.jsonl', eltern, {'type': 'verwaltung'})
+    spur(projekt / 's' / 'subagents' / 'agent-x.jsonl', zeile(ziel, 'kind'))
+    spur(projekt / 'eigene.jsonl', zeile(ziel, 'eigene'))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e['dateien_unlesbar'] == 0
+    assert e['unlesbar'] == int(mit_nutzung and not sdk)
+    assert e['geschrieben'] == (1 if sdk else 2) and e['offen'] == []
+    assert [g['rolle'] for g in e['gruppen']] == (
+        ['hauptsitzung'] if sdk else ['hauptsitzung', 'helfer'])
+
+
+def test_sitzungs_huelle_hat_ende_gleich_start_und_keinen_kontingent_stand(welt, sender, monkeypatch):
+    """Faengt historische Dauer und heutiges Kontingent; nicht Langfuse-Anzeige."""
+    import lauf_kosten
+    import model_registry
+    aufrufe = []
+    monkeypatch.setattr(model_registry, 'konto', lambda *a: 'erfundenes-konto')
+    monkeypatch.setattr(lauf_kosten, 'kostenart', lambda k: 'abo')
+    monkeypatch.setattr(lauf_kosten, 'kontingent_stand',
+                        lambda *a, **kw: aufrufe.append(kw) or 'heutiger-stand')
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    e = sv.schreiben(5533, ziel, projects=projects)
+    assert e['geschrieben'] == 1
+    for meta in [sender[0][0], sender[1][0]['metadata']]:
+        assert meta['sdk_endzeiten'] == [sender[0][0]['sdk_startzeit']] * 2
+    assert sender[0][0]['konto'] == 'erfundenes-konto'
+    assert sender[0][0]['kostenart'] == 'abo'
+    assert 'kontingent_start' not in sender[0][0]
+    assert 'kontingent_ende' not in sender[2][0]['output']
+    assert aufrufe == []
+
+
+def test_verlust_bericht_nimmt_sitzungs_huelle_nicht_als_beleg():
+    """Faengt falschen Verlust-Verdacht durch Nachtrag; nicht Backend-Abfrage."""
+    from datetime import datetime, timezone
+    import langfuse_verlust_bericht as lvb
+    zeit = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+    m = dict(kennung='erfundene-pruefung', set_id='ticket-5533',
+             welle='ticket-5533', zeit=zeit, zeilen=['GO'])
+    h = dict(pruefung_id=None, set_id='ticket-5533', welle='ticket-5533',
+             start=zeit, ende=zeit, anlass='sitzung')
+    ohne = lvb.klassifiziere([m], [], {'fehler': 'erfundene Luecke'})
+    assert ohne[0]['klasse'] == 'unklar'
+    assert lvb.klassifiziere([m], [h], {'fehler': 'erfundene Luecke'}) == ohne
+    assert lvb.sets_je_stunde([h], zeit, zeit) == {}
+    # Ein echter Bau-Geschwisterlauf bleibt dagegen ein Beleg.
+    h['anlass'] = 'bau'
+    assert lvb.klassifiziere([m], [h], {'fehler': 'erfundene Luecke'})[0]['klasse'] == 'a'
+    assert lvb.sets_je_stunde([h], zeit, zeit) == {'2026-12-25T10:00Z': 1}
+
+
+@pytest.mark.parametrize('schreiben', [False, True])
+def test_unbekannte_preisbedingung_hat_eigene_meldung(welt, sender, monkeypatch, capsys, schreiben):
+    """Faengt Zaehlbuch-/Mitschrift-Fehlmeldung bei Preisfehler; keine Serverpreise."""
+    import langfuse_modelle
+    ziel, projects, projekt = welt
+    monkeypatch.setitem(langfuse_modelle.MODELLE, 'erfundene-preisbedingung', {
+        'stufen': [{'preise': {}}, {'bedingung': None, 'preise': {}}]})
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    spur(projekt / 's.jsonl', zeile(ziel, model='erfundene-preisbedingung'))
+    args = ['5533', '--steuer-ordner', str(ziel)]
+    if schreiben:
+        args.append('--schreiben')
+    assert sv.main(args) == 1
+    aus = capsys.readouterr()
+    assert 'Unbekannte Preisbedingung' in aus.err
+    assert 'Zaehlbuch' not in aus.err and 'Mitschriften nicht lesbar' not in aus.err
     assert sender[0] == sender[1] == []
 
 
@@ -339,6 +425,7 @@ def test_startzeit_erreicht_installiertes_sdk(monkeypatch):
     assert {u['name'] for u in updates} == {ca.TRACE_NAME, ca.VERBRAUCH_NAME}
     assert {u['name'] for u in creates} == {ca.TRACE_NAME, ca.VERBRAUCH_NAME}
     assert all(u['start_time'] == zeit for u in creates + updates)
+    assert all(u['end_time'] == zeit for u in updates)
 
 
 def test_harness_stichprobe_und_rollen_lassen_sitzungen_aus():

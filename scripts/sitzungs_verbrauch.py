@@ -104,6 +104,10 @@ def _datei(pfad):
     return cwd, adapter, nachrichten, fehler, dateifehler
 
 
+class PreisbedingungUnbekannt(ValueError):
+    """Die Preistabelle verlangt eine noch nicht unterstuetzte Bedingung."""
+
+
 def _listenpreis(modell, usage):
     """USD je voller Anfrage; unbekannte Modelle bleiben Langfuses Rechnung.
 
@@ -121,7 +125,7 @@ def _listenpreis(modell, usage):
         if (bed is None or bed["operator"] != "gt" or
                 bed["usageDetailPattern"] != "(input|prompt|cached)" or
                 bed["caseSensitive"]):
-            raise ValueError("Unbekannte Preisbedingung; nichts geschrieben")
+            raise PreisbedingungUnbekannt("Unbekannte Preisbedingung; nichts geschrieben")
         if eingabe > bed["value"]:
             preise = stufe["preise"]
     je_token = {alias: preise[name] / 1e6
@@ -158,7 +162,8 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
     """Zahlen je Rolle/Modell/UTC-Tag; keine Langfuse-Abfrage.
 
     Alle Dateien einmal, ohne Anzahl-/Zeitlimit. Erster cwd entscheidet auch
-    bei spaeterem Ordnerwechsel; Helfer folgen bekannten Eltern allein.
+    bei spaeterem Ordnerwechsel; Helfer folgen dem bekannten Eltern-Ort,
+    sonst ihrem eigenen. Die Eltern-Herkunft entscheidet weiterhin allein.
     Erste Datei besitzt die message.id, letzte Zeile darin liefert die volle
     Nutzung. IDs im oertlichen Zaehlbuch sind unabhaengig von Zeit und Rolle
     erledigt. Waechst eine erledigte Nachricht doch nach, bleibt der Zuwachs
@@ -183,7 +188,9 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
             eltern_pfad = projekt.joinpath(*teile[:teile.index("subagents")]).with_suffix(".jsonl")
             eltern = daten.get(eltern_pfad)
             if eltern is not None:
-                cwd, adapter = eltern[:2]
+                if eltern[0] is not None:
+                    cwd = eltern[0]
+                adapter = eltern[1]
         # Bekannte ausgeschlossene Herkunft zaehlt auch ihre Fehler nicht.
         # Unbekannte Herkunft bleibt dagegen als Luecke sichtbar.
         if adapter or (cwd is not None and cwd != ziel):
@@ -191,8 +198,7 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
         fehler += f
         dateifehler += df
         if cwd != ziel:
-            if nachrichten and not df:
-                dateifehler += 1  # Nutzung ohne zuordenbaren Ort ist eine Luecke.
+            fehler += len(nachrichten)  # Fehlender Ort: Nachrichten-Luecke, kein OSError.
             continue
         for ident, (modell, zeit, usage) in nachrichten.items():
             if ident not in alle:
@@ -328,6 +334,9 @@ def schreiben(nr, ticket_ordner, *, projects=None):
 
     try:
         gespeichert = az.aendere(_zaehlbuch_name(nr), unter_schloss, melder=buchfehler)
+    except PreisbedingungUnbekannt:
+        _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
+        return None
     except (OSError, ValueError):
         _warn("Zaehlbuch nicht lesbar/schreibbar; NICHTS bestaetigt, naechstes Landen holt nach.")
         return None
@@ -348,6 +357,9 @@ def main(argv=None):
               else Path(__file__).resolve().parents[2] / str(args.nr))
     try:
         erg = (schreiben(args.nr, ordner) if args.schreiben else lesen(ordner))
+    except PreisbedingungUnbekannt:
+        _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
+        return 1
     except (OSError, ValueError):
         _warn("Mitschriften nicht lesbar; keine Inhalte ausgegeben oder gesendet.")
         return 1
