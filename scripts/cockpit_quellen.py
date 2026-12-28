@@ -288,15 +288,20 @@ def wartende(*, jetzt=None):
     return daten
 
 
+def _papier_pruefen(root):
+    root = Path(root)
+    for rel in ("docs/vorhaben", "docs/worker"):
+        if not (root / rel).is_dir():
+            raise FileNotFoundError(f"Papier-Ort fehlt: {root / rel}")
+    return root
+
+
 def papier_ort():
     """E16: Papier bleibt in der Werkstatt, auch beim direkten Quellen-Aufruf."""
     import wurzeln
     root = Path(os.environ["KS_PAPIER_ROOT"] if "KS_PAPIER_ROOT" in os.environ
                 else wurzeln.systemorte().hauptordner)
-    for rel in ("docs/vorhaben", "docs/worker"):
-        if not (root / rel).is_dir():
-            raise FileNotFoundError(f"Papier-Ort fehlt: {root / rel}")
-    return root
+    return _papier_pruefen(root)
 
 
 def wiedervorlagen():
@@ -355,9 +360,9 @@ def _faelle_gleich(handlung, faelle, zeitzone='Europe/Berlin'):
 
 
 def routinen():
-    papier_ort()
+    from worker_tafel import zeitplan_lesen, werkstatt_wurzel
+    _papier_pruefen(werkstatt_wurzel())
     from cockpit_erzeuger import routinen_kartendaten_pruefen
-    from worker_tafel import zeitplan_lesen
     d = json.loads(aufruf(skript("worker_tafel.py", "lage", "--json")))
     plan = zeitplan_lesen()
     karten_befehl = ([sys.executable, os.environ["KS_KARTE_SKRIPT"]]

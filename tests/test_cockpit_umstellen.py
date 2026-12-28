@@ -67,11 +67,17 @@ def _xml(haupt, name):
     intervall = 'PT1M' if name.endswith('tafel') else 'PT15M'
     argumente = escape(f'"{haupt}\\scripts\\cockpit_takt_start.py"{zusatz}')
     return ('<?xml version="1.0" encoding="UTF-16"?>\n'
-            '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+            '<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
             f'  <Triggers><TimeTrigger><Repetition><Interval>{intervall}</Interval></Repetition>'
             '<StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers>\n'
-            '  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>'
-            '<Enabled>true</Enabled></Settings>\n'
+            # Settings-Form aus echter schreibgeschuetzter Windows-Abfrage;
+            # keine echten Namen, Konten oder Pfade uebernommen. Aktiv: Enabled fehlt.
+            '  <Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>'
+            '<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>'
+            '<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>'
+            '<IdleSettings><Duration>PT10M</Duration><WaitTimeout>PT1H</WaitTimeout>'
+            '<StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>'
+            '<UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>\n'
             '  <Actions><Exec><Command>C:\\Python\\pythonw.exe</Command>'
             f'<Arguments>{argumente}</Arguments>'
             f'<WorkingDirectory>{escape(str(haupt))}</WorkingDirectory></Exec></Actions>\n'
@@ -168,7 +174,9 @@ class Welt:
             if '/xml' in args:
                 self._schritt(('query', name))
                 a = self.aufgaben[name]
-                xml = a['xml'] if a['aktiv'] else a['xml'].replace('<Enabled>true<', '<Enabled>false<')
+                xml = a['xml'].replace('<Enabled>false</Enabled>', '').replace('<Enabled>true</Enabled>', '')
+                if not a['aktiv']:
+                    xml = xml.replace('</Settings>', '<Enabled>false</Enabled></Settings>')
                 return xml
             self._schritt()
             return ''.join(f'"\\{n}","N/A","Ready"\n' for n in self.aufgaben)
@@ -191,7 +199,7 @@ class Welt:
                 del self.fehler['ignorieren', name]
                 return ''
             xml = _decode(roh)
-            self.aufgaben[name] = dict(xml=xml.replace('<Enabled>false<', '<Enabled>true<'),
+            self.aufgaben[name] = dict(xml=xml.replace('<Enabled>false</Enabled>', ''),
                                        aktiv='<Enabled>false<' not in xml)
             return ''
         self.ereignisse.append((art, name))
@@ -284,6 +292,12 @@ def welt(tmp_path, monkeypatch):
     for naht in ('schtasks', 'prozessliste', 'warten', 'uhr',
                  'aufgabe_startzeit', 'aufgabe_ergebnis', 'git'):
         monkeypatch.setattr(modul, naht, getattr(w, naht))
+    def powershell(code):
+        assert 'Export-ScheduledTask' in code, code
+        name = next(n for n in NAMEN if n in code)
+        return w.schtasks(['/query', '/tn', name, '/xml'])
+
+    monkeypatch.setattr(modul, '_powershell', powershell)
     # ks_ort_abgleich.registrierte_abfragen() geht an dieselbe Attrappe.
     monkeypatch.setattr(ks_ort_abgleich, '_schtasks', w.schtasks)
     if 'scripts.ks_ort_abgleich' in sys.modules:
@@ -413,6 +427,8 @@ def test_altes_ergebnis_zaehlt_nicht(welt, capsys, monkeypatch, startet):
     def powershell(code):
         # Echte Ergebnis-Auswertung, nur die PowerShell-Systemgrenze ist ersetzt.
         name = next(n for n in NAMEN if n in code)
+        if 'Export-ScheduledTask' in code:
+            return welt.schtasks(['/query', '/tn', name, '/xml'])
         neu = welt.startzeiten[name] > 1
         return json.dumps(dict(start=welt.startzeiten[name], laeuft=False,
                                exit=7 if neu else 0))
@@ -617,3 +633,157 @@ def test_pruefen_aendert_nichts(welt, capsys):
     assert rc != 0, text
     assert welt.aendernde() == []
     _wie_vorher(welt, welt.alt)
+
+
+def test_enabled_feld_fehlt_wie_bei_windows(welt, capsys):
+    """Aktiv: kein Enabled; deaktiviert: Enabled=false (echte Windows-Form)."""
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+
+
+def test_rueckrollen_scheitert_dauerhaft_aktiviert_trotzdem(welt, capsys, monkeypatch):
+    original = welt.modul.schtasks
+    versuche = []
+
+    def planer(args):
+        if args[0] == '/create':
+            versuche.append(args[args.index('/tn') + 1])
+            raise RuntimeError('dauerhaftes Schreibproblem')
+        return original(args)
+
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0
+    assert all(a['aktiv'] for a in welt.aufgaben.values()), text
+    assert set(versuche) == set(NAMEN)
+    assert 'wiederhergestellt' not in text
+    for n in NAMEN:
+        assert any(n in z and 'schtasks /create' in z and str(welt.sicherung / f'{n}.xml') in z
+                   for z in text.splitlines()), text
+        assert any(n in z and 'aktiv' in z and str(welt.haupt) in z for z in text.splitlines())
+
+
+def test_zweites_strg_c_beim_rueckrollen(welt, capsys, monkeypatch):
+    original = welt.modul.schtasks
+    anzahl = 0
+
+    def planer(args):
+        nonlocal anzahl
+        if args[0] == '/create':
+            anzahl += 1
+            if anzahl in (2, 3):
+                raise KeyboardInterrupt()
+        return original(args)
+
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0
+    assert anzahl >= 4, text
+    assert all(a['aktiv'] for a in welt.aufgaben.values()), text
+    assert not any(NAMEN[0] in z and 'wiederhergestellt' in z for z in text.splitlines())
+    assert any(NAMEN[0] in z and 'Rueckrollen unvollstaendig' in z for z in text.splitlines())
+    assert 'schtasks /create' in text
+
+
+def test_zurueck_ohne_saubere_kopie(welt, capsys, monkeypatch):
+    welt.sicherung.mkdir(parents=True)
+    for n in NAMEN:
+        (welt.sicherung / f'{n}.xml').write_text(_xml(welt.haupt, n), encoding='utf-16')
+        welt.aufgaben[n]['xml'] = _xml(welt.kopie, n)
+    welt.schmutzig = ' M reparatur.py'
+    monkeypatch.delenv('KS_SYSTEM_ORT')
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(welt.ort / 'fehlt'))
+    rc, text = _lauf(welt, capsys, '--zurueck')
+    assert rc == 0, text
+    assert welt.stand() == welt.alt
+
+
+@pytest.mark.parametrize('code', [267009, 267011])
+def test_laeuft_code_ist_kein_fehler(welt, monkeypatch, code):
+    monkeypatch.setattr(welt.modul, '_powershell', lambda _: json.dumps(
+        dict(start=2, laeuft=False, exit=code)))
+    assert welt.ergebnis_echt(NAMEN[0], 1) is None
+
+
+def test_fremde_prozesse_zaehlen_nicht(welt, capsys, monkeypatch):
+    fremde = [dict(name=name, pid=i, sekunden=1, befehlszeile=zeile)
+              for i, (name, zeile) in enumerate([
+                  ('python.exe', 'python.exe -m pytest tests/test_cockpit_quellen.py'),
+                  ('editor.exe', 'editor.exe cockpit_erzeuger.py'),
+                  ('cmd.exe', 'cmd.exe /c python cockpit_takt_start.py'),
+                  ('python.exe', 'python.exe anderes.py cockpit_erzeuger.py'),
+                  ('python.exe', 'python.exe -c "print(1)" cockpit_takt_start.py')])]
+    original = welt.modul.prozessliste
+    monkeypatch.setattr(welt.modul, 'prozessliste', lambda: fremde + original())
+    schlafen = welt.modul.warten
+
+    def warten(sekunden):
+        assert sekunden != 10, 'Fremder Prozess haelt das Warten'
+        schlafen(sekunden)
+
+    monkeypatch.setattr(welt.modul, 'warten', warten)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert 'anderes.py' not in text and 'editor.exe' not in text
+
+
+def test_umgestellt_aber_deaktiviert_wird_aktiviert(welt, capsys):
+    welt.sicherung.mkdir(parents=True)
+    for n in NAMEN:
+        (welt.sicherung / f'{n}.xml').write_text(_xml(welt.haupt, n), encoding='utf-16')
+        welt.aufgaben[n] = dict(xml=_xml(welt.kopie, n), aktiv=False)
+    sicherung = welt.sicherungen()
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()
+    assert welt.sicherungen() == sicherung
+    assert not welt.stellen('create')
+    assert all(welt.stellen('enable', n)[0] < welt.stellen('run', n)[0] for n in NAMEN)
+
+
+def test_umlaute_bleiben_erhalten(welt, capsys, monkeypatch):
+    for n in NAMEN:
+        welt.aufgaben[n]['xml'] = welt.aufgaben[n]['xml'].replace(
+            '<Settings>', '<RegistrationInfo><Description>Grüße für später</Description></RegistrationInfo><Settings>')
+    original = welt.modul.schtasks
+
+    def planer(args):
+        text = original(args)
+        # Alte Konsolen-Lesung ist verlustbehaftet; Export-Naht bleibt Unicode.
+        return text.replace('Grüße', 'Gr�ße') if '/query' in args and '/xml' in args else text
+
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert all('Grüße für später' in a['xml'] for a in welt.aufgaben.values())
+    assert all('Grüße für später' in _decode(b) for b in welt.sicherungen().values())
+    rc, text = _lauf(welt, capsys, '--zurueck')
+    assert rc == 0, text
+    assert all('Grüße für später' in a['xml'] for a in welt.aufgaben.values())
+    welt.ereignisse.clear()
+    welt.aufgaben[NAMEN[0]]['xml'] = welt.aufgaben[NAMEN[0]]['xml'].replace('Grüße', 'Gr�ße')
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0
+    assert welt.aendernde() == []
+
+
+def test_geaenderte_alte_aufgabe_neu_gesichert(welt, capsys):
+    welt.sicherung.mkdir(parents=True)
+    for n in NAMEN:
+        (welt.sicherung / f'{n}.xml').write_text(_xml(welt.haupt, n), encoding='utf-16')
+        welt.aufgaben[n]['xml'] = _xml(welt.haupt, n).replace('PT15M', 'PT17M').replace('PT1M', 'PT2M')
+    alte_sicherungen = welt.sicherungen()
+    geaendert = welt.stand()
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert len(welt.sicherungen()) == 4
+    assert all(welt.sicherungen()[n] == b for n, b in alte_sicherungen.items())
+    neu = welt.sicherungen()
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.sicherungen() == neu
+    rc, text = _lauf(welt, capsys, '--zurueck')
+    assert rc == 0, text
+    assert welt.stand() == geaendert

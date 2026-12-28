@@ -21,7 +21,10 @@ haben. Kein Fetch: Der Nachzug muss vorher abgeschlossen sein.
 `KS_SYSTEM_ORT` muss gesetzt und vorhanden sein. Hauptordner und Papier-Ort
 (`KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
 einschließlich `docs/vorhaben` und `docs/worker`. Beide Aufgaben müssen lesbar
-sein. Eine bereits umgestellte Aufgabe ohne alte Sicherung ist ein Fehler.
+sein. Die Definitionen werden mit `Export-ScheduledTask` über den UTF-8-PowerShell-Weg
+verlustfrei gelesen; U+FFFD im XML führt vor Änderungen zum Abbruch. Windows lässt
+`Settings/Enabled` bei aktiven Aufgaben weg: der Vergleich lässt dieses ganze
+Element aus, nicht nur seinen Text. Eine bereits umgestellte Aufgabe ohne alte Sicherung ist ein Fehler.
 Exit 0 = bereit/Erfolg, Exit 1 = Abbruch mit Schritt, Grund und Rückweg;
 unzulässige Schalter meldet argparse mit Exit 2.
 
@@ -29,8 +32,14 @@ unzulässige Schalter meldet argparse mit Exit 2.
 
 1. Beide alten Aufgaben nach `%LOCALAPPDATA%/ks-bau/cockpit_umstellung/sicherung/<Name>.xml`
    sichern und zurücklesen (UTF-16 mit BOM). Vorhandene Sicherungen bleiben erhalten.
-2. Beide deaktivieren. Solange irgendwo `cockpit_takt_start.py`,
-   `cockpit_erzeuger.py` oder `cockpit_quellen.py` läuft, warten. Je Prozess alle
+   Weicht eine noch auf den alten Ort gerichtete Definition von der jüngsten
+   Sicherung ab, entsteht eine weitere Datei `<Name>.<Datum-Uhrzeit>.xml`
+   (Mikrosekunden im Dateinamen zur Unterscheidung); der Rückweg nimmt die jüngste
+   Datei nach Änderungszeit, bei Gleichstand nach Dateinamen.
+2. Beide deaktivieren. Solange ein Python-Prozess `cockpit_takt_start.py`,
+   `cockpit_erzeuger.py` oder `cockpit_quellen.py` als sein Skript-Argument hat, warten.
+   Editor, Shell, pytest und bloße Erwähnungen in weiteren Argumenten zählen nicht;
+   derselbe Filter gilt für den Start-Beleg. Je Prozess alle
    **10 Sekunden** Name, PID und Laufzeit ausgeben (Plan E16 C2); keine Stoppuhr,
    kein Prozess-Abschuss. Strg+C löst den Rückweg aus.
 3. Die deaktivierten Definitionen über `ks_ort_abgleich.ort_ersetzen()` auf die
@@ -40,7 +49,8 @@ unzulässige Schalter meldet argparse mit Exit 2.
 4. Beide aktivieren. Vor jedem `/run` den letzten Startzeitpunkt
    (`Get-ScheduledTaskInfo.LastRunTime.Ticks`) merken. Ein Ergebnis zählt erst,
    wenn dieser Zeitpunkt neuer ist und die Aufgabe nicht mehr läuft; ein altes
-   `LastTaskResult=0` ist kein Beleg. Die Prozessliste alle **0,5 Sekunden**
+   `LastTaskResult=0` ist kein Beleg. Die Planer-Zustände 267009 (läuft) und
+   267011 (noch nie gelaufen) bedeuten ebenfalls „noch nicht fertig“. Die Prozessliste alle **0,5 Sekunden**
    durchsuchen (kurzer Suchabstand für die Start-Lücke); alle **10 Sekunden**
    den Wartestand melden (Auftrag E16), ohne Zeitgrenze. Ein ausbleibender Start
    wird ausdrücklich als „noch nicht neu gestartet“ gemeldet; Strg+C stellt den
@@ -51,15 +61,21 @@ unzulässige Schalter meldet argparse mit Exit 2.
    stattdessen die Aufgaben-Definition zurücklesen und ihren Kopie-Pfad prüfen:
    ausdrücklich „Kein Prozess gesehen“, Aufgaben-Definition, neue Startzeit und
    `exit=0` ausgeben, keinen beobachteten Prozess behaupten. Beim erneuten Aufruf
-   unverändert umgestellter Aufgaben nur den Laufbeleg wiederholen, keine
-   Definition oder Sicherung erneut schreiben.
+   unverändert umgestellter Aufgaben zuerst aktivieren, dann den Laufbeleg
+   wiederholen, keine Definition oder Sicherung erneut schreiben.
 
 Das Risiko ist die zeitweise deaktivierte Planung. Bei Ausnahme oder Strg+C
 werden nach bereits erfolgtem Umschreiben beide Definitionen aus dem Stand vor
 **diesem Aufruf** wieder eingespielt und aktiviert. Diese Aufruf-Snapshots sind
 von der dauerhaften alten Sicherung getrennt; auch ein fehlgeschlagener Rückweg
-stellt den unmittelbar vorherigen Stand wieder her. Ein Fehler während der
-Wiederherstellung bleibt ein lauter Abbruch, keine Erfolgsmeldung.
+stellt den unmittelbar vorherigen Stand wieder her. Die Fehlerbehandlung wartet nicht auf laufende Prozesse. Pro Aufgabe wird die
+alte Definition eingespielt und unabhängig vom Ergebnis die Aktivierung versucht;
+Fehler einer Aufgabe verhindern die andere nicht. Währenddessen wird weiteres
+Strg+C ignoriert und danach der bisherige Signal-Handler wieder eingesetzt.
+Anschließend wird je Aufgabe der tatsächliche Zustand (aktiv oder nicht, Ordner)
+gelesen. „Wiederhergestellt“ steht nur bei erfolgreicher Rücklesung ohne Fehler;
+sonst wird je betroffener Aufgabe die fertige `schtasks`-Zeile mit der dauerhaften
+Sicherung genannt. Nicht lesbarer Zustand ist ausdrücklich unbekannt, nie Erfolg.
 Scheitert ein aufgerufenes Programm, enthält die Abbruchmeldung neben dem
 Exit-Code auch dessen vorhandene Fehler- und Standardausgabe.
 Aufrufe nie gleichzeitig ausführen. Prozesse starten verborgen über
@@ -72,7 +88,9 @@ python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\cockpit_umstel
 ```
 
 Deaktivieren, laufende Prozesse abwarten, beide alten Sicherungen einspielen,
-aktivieren. Keine Sicherung wird dabei überschrieben. Das Skript gibt je Aufgabe
+aktivieren. Dafür sind nur lesbare Sicherungen und abfragbare Aufgaben nötig,
+keine Git-, System-Ort- oder Papier-Prüfung. Keine Sicherung wird dabei überschrieben.
+Das Skript gibt je Aufgabe
 zusätzlich den von `ks_ort_abgleich.rueckweg_aufgabe()` erzeugten
 `schtasks /create /tn <Name> /xml <Sicherung> /f`-Notweg aus.
 Der Rückweg gilt nur, solange der alte Produkt-Ort noch existiert.
@@ -82,7 +100,9 @@ Der Rückweg gilt nur, solange der alte Produkt-Ort noch existiert.
 `cockpit_quellen.main()` überschreibt geerbtes `GH_REPO` mit
 `welle_merge.TICKET_REPO` und setzt `KS_PAPIER_ROOT` nur im eigenen Prozess
 (gesetzter Wert gilt, sonst Hauptordner). Nur die beiden Papier-Quellen prüfen
-beide Teilordner laut mit Pfad; auch direkte Aufrufe von `wiedervorlagen()`
+beide Teilordner des tatsächlich gelesenen Ortes laut mit Pfad:
+`wiedervorlagen()` prüft den Papier-Ort, `routinen()` die
+`worker_tafel.werkstatt_wurzel()`. Auch direkte Aufrufe von `wiedervorlagen()`
 ermitteln den Ort. Der Park-Leser bekommt `--root <Papier-Ort> --github`.
 `tests_ci` fragt ausdrücklich `Hans-Henschel/ks-bau`, Workflow
 `ks-bau-pruefung.yml`. Graph liest Hauptordner, Arbeitsordner-Dach und die
@@ -98,8 +118,7 @@ geparkt. Kein stiller Zusatzumbau.
 ## Prüfung und Grenzen
 
 ```text
-python -m pytest -q -p no:cacheprovider tests/test_cockpit_umstellen.py tests/test_routinen_karte.py tests/test_cockpit_quellen.py
-python -m pytest -q -p no:cacheprovider tests/test_ks_ort_abgleich.py tests/test_chef_lage.py
+python -m pytest -q -p no:cacheprovider tests/test_cockpit_umstellen.py tests/test_cockpit_quellen.py
 ```
 
 Nachgebildeter Aufgabenplaner, Prozessliste, Uhr und Git; keine echten Aufgaben,
