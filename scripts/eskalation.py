@@ -1214,11 +1214,16 @@ def _adapter_exits(report):
 #     empty." (402), Ausfall-Akte t3660_*/t3586_* (2026-12-04, opencode-go,
 #     insgesamt 31 Zeilen laut Sichtung 17.12.). `insufficient credits` (commandcode
 #     429) und `quota reached` (agy) trafen schon `insufficient`/`quota`.
-_MUSTER_LIMIT = re.compile(
-    r"rate.?limit|quota|insufficient|429|too many requests|usage limit|billing"
+#: #5871: Limit-Menge in zwei Teilen. Die reinen Status-Woerter traegt auch eine
+#: voruebergehende Anbieter-Stoerung; `_MUSTER_LIMIT_ABSAGE` belegt ein Konto-Limit.
+_LIMIT_STATUS = r"rate.?limit|429|too many requests"
+_MUSTER_LIMIT_ABSAGE = re.compile(
+    r"quota|insufficient|usage limit|billing"
     r"|limit is used up"
     r"|(?:weekly|monthly)(?:/(?:weekly|monthly))?\s+limit\s+exhausted",
     re.IGNORECASE)
+_MUSTER_LIMIT = re.compile(_LIMIT_STATUS + "|" + _MUSTER_LIMIT_ABSAGE.pattern,
+                           re.IGNORECASE)
 #: W-FIX-5 (d): die BELEGTEN Absage-Wortlaute, die als Anbieter-Antwort zaehlen
 #: (Akte MEMO_Pruefer-Ausfaelle, Einzeldateien t3340/t1887/t3660/t3586): commandcode
 #: `You have insufficient credits to make this request` (429), OpenCode Go
@@ -1388,9 +1393,14 @@ def _ohne_exporter_zeilen(text):
 
 def _ohne_stoerung_zeilen(text):
     """#5871: eine voruebergehende Anbieter-Stoerung ist kein Konto-Limit. Nur
-    fuer die Limit-Pruefung ausblenden; Zeilen daneben zaehlen weiter."""
-    return "\n".join(zeile for zeile in text.splitlines()
-                     if not gegencheck.adapter_puls.ist_anbieter_stoerung(zeile))
+    fuer die Limit-Pruefung ausblenden. Ist sie im ganzen Text belegt (ohne
+    echte Absage, `small=true` zaehlt nicht), sind alle uebrigen Treffer reine
+    Status-Zeilen desselben Fehlers und zaehlen nicht."""
+    ist_stoerung = gegencheck.adapter_puls.ist_anbieter_stoerung
+    zeilen = text.splitlines()
+    if ist_stoerung("\n".join(z for z in zeilen if "small=true" not in z)):
+        return ""
+    return "\n".join(z for z in zeilen if not ist_stoerung(z))
 
 
 def _ist_leerlauf(report):

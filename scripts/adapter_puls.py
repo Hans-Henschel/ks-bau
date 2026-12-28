@@ -600,17 +600,26 @@ def agy_ist_anbieter_zeile(zeile):
 #: Wortlaute erst nach eigenem Beleg ergaenzen.
 _ANBIETER_STOERUNG = re.compile(
     r"upstream model provider is temporarily unavailable", re.IGNORECASE)
-#: Echte Absage im selben Text gewinnt ueber die Stoerung.
-_ECHTE_ABSAGE = re.compile(
-    r"insufficient credits|limit is used up|quota reached", re.IGNORECASE)
 
 
 def ist_anbieter_stoerung(text):
-    """#5871: Stoerungs-Wortlaut OHNE echte Absage im selben Text? Als Absage
-    zaehlen auch die belegten bleibenden Signale (`SIGNALE`)."""
+    """#5871: Stoerungs-Wortlaut OHNE echte Absage im selben Text? Absage ist
+    die Limit-Menge ohne reine Status-Woerter (`eskalation._MUSTER_LIMIT_ABSAGE`)
+    und jedes belegte bleibende Signal (`SIGNALE`)."""
     if not isinstance(text, str) or not _ANBIETER_STOERUNG.search(text):
         return False
-    if _ECHTE_ABSAGE.search(text):
+    try:
+        hier = os.path.dirname(os.path.abspath(__file__))
+        if hier not in sys.path:
+            sys.path.insert(0, hier)
+        import eskalation  # noqa: PLC0415 -- lazy, sonst Import-Zyklus
+        absage = eskalation._MUSTER_LIMIT_ABSAGE
+    except Exception as exc:  # noqa: BLE001
+        # Ohne Limit-Menge ist eine Absage nicht auszuschliessen: keine Stoerung.
+        sys.stderr.write("[adapter_puls] WARNUNG: Limit-Muster nicht verfuegbar "
+                         "(%s) - Stoerung gilt als Limit.\n" % exc)
+        return False
+    if absage.search(text):
         return False
     return not any(klasse == KLASSE_BLEIBEND and re.search(rx, text)
                    for rx, _code, klasse, _herkunft in SIGNALE)

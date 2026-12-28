@@ -267,10 +267,17 @@ def _gegencheck_bericht(stdout: str) -> dict | None:
     return None
 
 
-def _bericht_nicht_pruefbar(stdout: str) -> bool:
-    """Meldet der letzte lesbare Bericht Kontingent-Mangel? Sonst wie bisher nein."""
+_NICHT_PRUEFBAR_GRUND = {
+    "kontingent": "nicht pruefbar: Kontingent",
+    "anbieter_stoerung": "nicht pruefbar: Anbieter-Stoerung",
+}
+
+
+def _bericht_nicht_pruefbar(stdout: str) -> str:
+    """Grund-Text, wenn der letzte lesbare Bericht "nicht pruefbar" meldet, sonst ""."""
     bericht = _gegencheck_bericht(stdout)
-    return bericht is not None and bericht.get("nicht_pruefbar") == "kontingent"
+    wert = None if bericht is None else bericht.get("nicht_pruefbar")
+    return _NICHT_PRUEFBAR_GRUND.get(wert, "") if isinstance(wert, str) else ""
 
 
 # Wert 160; Quelle: Plan B3-E1 (eigener, ungemessener Wert).
@@ -552,11 +559,11 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen) -> SchrittErgebnis:
         grund = f"exit {code}"
         # #3839 E10b: gegencheck sagt im Bericht, dass nur das Kontingent fehlt.
         # Exit-Code bleibt, der Schritt ist dann "nicht pruefbar", nicht ROT.
-        if (schritt.name == "gegencheck"
-                and _bericht_nicht_pruefbar("".join(ausgabe[0]).replace("\r\n", "\n"))):
+        offen = (_bericht_nicht_pruefbar("".join(ausgabe[0]).replace("\r\n", "\n"))
+                 if schritt.name == "gegencheck" else "")
+        if offen:
             return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
-                                   False, "nicht pruefbar: Kontingent",
-                                   nicht_pruefbar=True)
+                                   False, offen, nicht_pruefbar=True)
         if schritt.name == "gegencheck":
             grund, auszug = gegencheck_rotgrund(
                 code, "".join(ausgabe[0]).replace("\r\n", "\n"), "".join(ausgabe[1]))

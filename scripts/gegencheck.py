@@ -3276,9 +3276,10 @@ def _urteil_anhaengen(findings, verworfen, pruefung_id):
 
 
 def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
-    # Konto-Limits sind weder Pruefqualitaet noch ein Modell-Ausfallscore.
+    # Konto-Limits und Anbieter-Stoerungen (#5871) sind weder Pruefqualitaet noch
+    # ein Modell-Ausfallscore.
     befunde = [f for f in list(findings) + list(verworfen)
-               if not ist_anbieter_absage(f)[0]]
+               if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     if not befunde:
         return
     gesucht = {
@@ -3417,19 +3418,29 @@ def ist_anbieter_stoerung(finding):
     Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
 
     Quellen sind nur Anbieter-Felder: `strukturierter_fehler_text` bei Art
-    "provider" und Anbieter-Kanal-Zeilen; nie `raw_output`, nie `note`. Steht
-    in irgendeiner dieser Quellen eine echte Absage, gewinnt die Absage.
+    "provider" und Anbieter-Kanal-Zeilen; nie `raw_output`, nie `note`, keine
+    `small=true`-Zeile (Titelmodell) und keine Exporter-Zeile. Der getypte
+    Endfehler entscheidet; die Zeilen sind nur Rueckfall, und nicht nach einem
+    lokalen Endfehler oder der Notbremse. Steht in irgendeiner dieser Quellen
+    eine echte Absage, gewinnt die Absage.
     Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
     if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
         return False, ""
-    texte = list(_anbieter_zeilen(dict(finding, note="")))
-    if finding.get("strukturierter_fehler_art") == "provider":
-        texte.append(finding.get("strukturierter_fehler_text") or "")
-    alles = "\n".join(t for t in texte if isinstance(t, str))
-    if not adapter_puls.ist_anbieter_stoerung(alles):
+    texte = [z for z in _anbieter_zeilen(dict(finding, note=""))
+             if "small=true" not in z
+             and "failed to export span batch" not in z.lower()]
+    art = finding.get("strukturierter_fehler_art")
+    getypt = finding.get("strukturierter_fehler_text")
+    if art == "provider" and isinstance(getypt, str) and getypt.strip():
+        if not adapter_puls._ANBIETER_STOERUNG.search(getypt):
+            return False, ""
+        texte.append(getypt)
+    elif art == "local" or finding.get("abbruch_grund") == "notbremse":
+        return False, ""
+    if not adapter_puls.ist_anbieter_stoerung("\n".join(texte)):
         return False, ""
     return True, "Voruebergehende Anbieter-Stoerung (kein Konto-Limit)"
 
@@ -3774,12 +3785,16 @@ def ausfall_einordnung(finding):
 def ausfall_statistik(findings):
     """S5-Basis: Limits neben der Wertung, nie in Zaehler oder Nenner.
 
+    Belegte Anbieter-Stoerungen (#5871, `ist_anbieter_stoerung`) stehen ebenso
+    ausserhalb der Wertung und werden in `limit_ausfaelle` mitgezaehlt.
+
     W-PRF-ABLAUF/pruefer_messung.py existiert noch nicht; diese Zahlen sind die
     additive Uebergabe an dessen spaeteren S1-S6-Konsumenten, kein neues Urteil.
     """
     from verteiler import ist_transportstoerung
     findings = [f for f in findings if not ist_transportstoerung(f.get('abbruch_grund'), f.get('note'))]
-    wertbar = [f for f in findings if not ist_anbieter_absage(f)[0]]
+    wertbar = [f for f in findings
+               if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     n = len(wertbar)
     ausfall = sum(f.get("adapter_exit") != 0 or f.get("returncode") != 0
                   or f.get("verdict") is None for f in wertbar)
@@ -3917,7 +3932,8 @@ def _nicht_pruefbar_ausschluss(statistik, anzahl):
 
 def _nicht_pruefbar_nach_lauf(findings):
     """Frei-ab-Text, wenn jeder gescheiterte Pruefer ein BELEGTER Kontingent-Ausfall
-    war (Ersatz-Kette erschoepft), sonst `None` — jede andere Ursache bleibt ROT.
+    oder eine belegte Anbieter-Stoerung (#5871) war (Ersatz-Kette erschoepft),
+    sonst `None` — jede andere Ursache bleibt ROT.
 
     Zwei Bedingungen (B2-fix): (1) ein auswertbares Urteil des anderen Prueferes
     (NO-GO oder unparsbar) gewinnt immer — es wird nie als Kontingent verdeckt;
@@ -3931,7 +3947,8 @@ def _nicht_pruefbar_nach_lauf(findings):
     if any(f.get("verdict") in (None, "NO-GO")
            for f in findings if f not in gescheitert):
         return None
-    if not all(ist_anbieter_absage(f)[0] for f in gescheitert):
+    if not all(ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0]
+               for f in gescheitert):
         return None
     bis = [str(f.get("fenster_ende")) for f in gescheitert
            if f.get("fenster_ende") not in (None, "", "unbekannt")]
@@ -5422,10 +5439,14 @@ def cmd_check(args, register=None):
     if code == EX_RUN_ERROR:
         kontingent_bis = _nicht_pruefbar_nach_lauf(findings)
         if kontingent_bis is not None:
-            report["nicht_pruefbar"] = "kontingent"
-            report["kontingent_bis"] = kontingent_bis
-            sys.stderr.write("[gegencheck] nicht pruefbar: Kontingent (frei ab %s)\n"
-                             % kontingent_bis)
+            if any(ist_anbieter_stoerung(f)[0] for f in findings):
+                report["nicht_pruefbar"] = "anbieter_stoerung"
+                sys.stderr.write("[gegencheck] nicht pruefbar: Anbieter-Stoerung\n")
+            else:
+                report["nicht_pruefbar"] = "kontingent"
+                report["kontingent_bis"] = kontingent_bis
+                sys.stderr.write("[gegencheck] nicht pruefbar: Kontingent (frei ab %s)\n"
+                                 % kontingent_bis)
     if findings and all(f["adapter_exit"] in (2, 5) and f["returncode"] is None
                         for f in findings):
         gruende = ["Platz %s %s/%s: %s" % (i, f["cli"], f["model"], f["note"])

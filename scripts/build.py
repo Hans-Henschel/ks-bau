@@ -84,7 +84,10 @@ Exit-Vertrag (eindeutig, argparse-Usage-2 frei gelassen wie im cli_adapter):
   6 = gewaehlter CLI-Zweig darf nicht schreiben (EX_UNFAEHIG)
   7 = belegtes Kontingent-Ende (EX_KONTINGENT, W-KONT-4-INTEG): der Adapter
       meldet ein leeres Konto (geurteilt von gegencheck.ist_wechsel_fall) —
-      eine Infra-Lage, kein Bau-Fehler; ein leerer Kandidaten-Pool bleibt
+      eine Infra-Lage, kein Bau-Fehler. Denselben Code traegt eine belegte
+      voruebergehende Anbieter-Stoerung (#5871; Meldung "ANBIETER-STOERUNG",
+      keine Konto-Sperre, mit --modellwahl zieht sie ebenfalls weiter).
+      Ein leerer Kandidaten-Pool bleibt
       bewusst Exit 1. Mit --modellwahl wird IMMER im selben Aufruf das
       naechste freie Konto gezogen (W-KONT-BAUSCHLEIFE-1, Fassung F4;
       hoechstens so viele Modell-Laeufe je Aufruf wie Bau-Konten, heute 5,
@@ -100,6 +103,7 @@ der Sperrtafel (W-GRAPH-1b) ist mit W-ABBAU-3 E5 gestrichen, in build.py wie
 im Adapter: auf dem Ticket-Weg gibt es keinen Lock-Eintrag.
 """
 import argparse
+import copy
 import io
 import json
 import os
@@ -650,6 +654,18 @@ def _ist_kontingent_ende(res):
     return gegencheck.ist_wechsel_fall(res)
 
 
+def _ist_stoerungs_ende(res, cli):
+    """(ja, grund) - belegte voruebergehende Anbieter-Stoerung (#5871), geurteilt
+    von `gegencheck.ist_anbieter_stoerung`. Nicht ladbar => (False, "")."""
+    try:
+        import gegencheck                                     # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write("WARNUNG: Stoerungs-Klassifikation nicht ladbar (%s: %s).\n"
+                         % (type(exc).__name__, exc))
+        return False, ""
+    return gegencheck.ist_anbieter_stoerung(dict(res, cli=cli))
+
+
 def _merke_bau_kontingent(res):
     """W7b §G: reuse the reviewer's two-stage provider-evidence gate."""
     import gegencheck  # noqa: PLC0415
@@ -1016,6 +1032,13 @@ def _zaehle_stillen_ausfall(res, args, set_id, grund, vorher=None, out_dir=None)
 HINWEIS_VORGAENGER_UEBERSCHRIFT = "## HINWEIS — Vorgaenger am leeren Konto abgebrochen"
 
 
+class _Vorgaenger(list):
+    """Vorgaenger-Paare eines Aufrufs; `stoerung` = mindestens einer endete an
+    einer Anbieter-Stoerung (#5871), nur fuer den Wortlaut der Meldungen."""
+
+    stoerung = False
+
+
 def _bau_konto(cli, model):
     """Konto-Schluessel des Paars (gegencheck.konto — derselbe Schluessel wie
     `kandidaten['konto']` und die Kontingent-Sperre) oder "".
@@ -1075,11 +1098,16 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     Hilfe ohne Gewaehr (sie kann unvollstaendig sein oder fehlen, z. B. fuer
     ignorierte Orte oder ausserhalb eines Repos)."""
     pfade = _git_pfade(out_dir)
+    if getattr(vorgaenger, "stoerung", False):
+        ueberschrift = "## HINWEIS — Vorgaenger abgebrochen (Anbieter-Stoerung)"
+        anlass = "an Anbieter-Stoerung oder leerem Konto"
+    else:
+        ueberschrift, anlass = HINWEIS_VORGAENGER_UEBERSCHRIFT, "am leeren Konto"
     zeilen = [
-        HINWEIS_VORGAENGER_UEBERSCHRIFT,
-        "Vor dir lief(en) fuer diesen Auftrag %d Bau-Modell(e), die am leeren "
-        "Konto endeten: %s." % (len(vorgaenger),
-                                ", ".join("%s/%s" % paar for paar in vorgaenger)),
+        ueberschrift,
+        "Vor dir lief(en) fuer diesen Auftrag %d Bau-Modell(e), die %s "
+        "endeten: %s." % (len(vorgaenger), anlass,
+                          ", ".join("%s/%s" % paar for paar in vorgaenger)),
         "Pruefe den vorgefundenen Stand, bevor du weiterbaust.",
         "Laut git veraenderte Pfade im Bau-Ordner (nur als Hilfe, ohne Gewaehr "
         "— die Liste kann unvollstaendig sein oder fehlen, obwohl etwas "
@@ -1094,9 +1122,11 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     return "\n\n" + "\n".join(zeilen)
 
 
-def _vermerk_weitergezogen(anzahl):
+def _vermerk_weitergezogen(vorgaenger):
     """Der eine Vermerk-Wortlaut fuer Abschluss-Zeile und Ausfall-Akte."""
-    return "nach leerem Konto weitergezogen, %d Vorgaenger" % anzahl
+    anlass = ("Anbieter-Stoerung" if getattr(vorgaenger, "stoerung", False)
+              else "leerem Konto")
+    return "nach %s weitergezogen, %d Vorgaenger" % (anlass, len(vorgaenger))
 
 
 def _mit_vermerk(grund, vorgaenger):
@@ -1104,7 +1134,7 @@ def _mit_vermerk(grund, vorgaenger):
     Weg, erster Zug ohne Ausschluss-Konto), sonst mit angehaengtem Vermerk."""
     if not vorgaenger:
         return grund
-    return "%s — %s" % (grund, _vermerk_weitergezogen(len(vorgaenger)))
+    return "%s — %s" % (grund, _vermerk_weitergezogen(vorgaenger))
 
 
 # --------------------------------------------------------------------------- #
@@ -1956,6 +1986,21 @@ def _bau_vorlauf(args):
     return None, task_text, Path(args.out_dir)
 
 
+def _ende_bei_stoerung(res, args, set_id, grund, vorgaenger, kontext,
+                       vorher=None, out_dir=None):
+    """#5871: Ende eines Zugs an einer Anbieter-Stoerung -> EX_KONTINGENT (kein
+    neuer Code), ohne Konto-Sperre; `kontext["stoerung"]` steuert die Schleife."""
+    sys.stderr.write(
+        "ANBIETER-STOERUNG (Exit %d): %s -> build.py hat nichts geschrieben; "
+        "kein Bau-Fehler, das Konto bleibt frei.\n" % (EX_KONTINGENT, grund))
+    _melde_sicherung(res.get("raw_output"), "Anbieter-Stoerung", args)
+    _zaehle_stillen_ausfall(res, args, set_id, _mit_vermerk(grund, vorgaenger),
+                            vorher, out_dir)
+    if kontext is not None:
+        kontext["stoerung"] = True
+    return EX_KONTINGENT
+
+
 def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
     """W-KONT-BAUSCHLEIFE-1 B1: Weiterzieh-Schleife im --modellwahl-Zweig.
 
@@ -1991,7 +2036,7 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
     """
     leere_konten = set()
     benutzt = set()
-    vorgaenger = []
+    vorgaenger = _Vorgaenger()
     if ausschluss is not None and ausschluss[0] == AUSSCHLUSS_ART_KONTO:
         vorgaenger.append((ausschluss[1], ausschluss[2]))
     try:
@@ -2000,7 +2045,7 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
     finally:
         if vorgaenger:
             sys.stderr.write("[build:modellwahl] %s.\n"
-                             % _vermerk_weitergezogen(len(vorgaenger)))
+                             % _vermerk_weitergezogen(vorgaenger))
 
 
 def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
@@ -2014,6 +2059,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
     args = argparse.Namespace(**vars(args))
     laeufe = 0
     leer_gemeldet = False
+    gestoert = []
+    stoerung_zuletzt = False
     while True:
         try:
             gewaehlt = _waehle_bau_modell(
@@ -2048,6 +2095,10 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                     "  In diesem Aufruf leer gemeldete Konten: %s — nach %d "
                     "Modell-Lauf/Laeufen.\n"
                     % (", ".join(sorted(leere_konten)), laeufe))
+            if gestoert:
+                sys.stderr.write(
+                    "  Anbieter-Stoerung in diesem Aufruf bei: %s - nach %d "
+                    "Modell-Lauf/Laeufen.\n" % (", ".join(gestoert), laeufe))
             return EX_RUN_ERROR
         args.cli, args.model = gewaehlt
         # Nur die lokale Abschluss-Quittung braucht das zuletzt gezogene Paar.
@@ -2073,13 +2124,13 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
         main_root = getattr(args, "main_root", None)
         if laeufe > 0:
             args.bau_weiterzug = laeufe
-            args.bau_wechsel = "konto"
+            args.bau_wechsel = "modell" if stoerung_zuletzt else "konto"
         laeufe += 1
         kontext = {}
         try:
             ergebnis = _cmd_build_inner(
                 args, task_text, out_dir, welle_id, set_id, main_root,
-                vorgaenger=list(vorgaenger), kontext=kontext)
+                vorgaenger=copy.copy(vorgaenger), kontext=kontext)
         finally:
             if bericht_args is not None:
                 for name in ("_bericht_pfade", "_bericht_quittung"):
@@ -2094,6 +2145,15 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
         paar = (args.cli, args.model)
         benutzt.add(paar)
         vorgaenger.append(paar)
+        stoerung_zuletzt = bool(kontext.get("stoerung"))
+        if stoerung_zuletzt:
+            # #5871: naechstes Modell; das Konto bleibt frei, keine Sperre.
+            vorgaenger.stoerung = True
+            gestoert.append("%s/%s" % paar)
+            sys.stderr.write(
+                "[build:modellwahl] WECHSEL: %s/%s faellt aus (Anbieter-Stoerung) "
+                "-> im selben Aufruf neu ziehen.\n" % paar)
+            continue
         kg = kontext["konto"]
         if kg:
             leere_konten.add(kg)
@@ -2426,6 +2486,10 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
             return EX_KONTINGENT
+        ja, sgrund = _ist_stoerungs_ende(res, args.cli)
+        if ja:
+            return _ende_bei_stoerung(res, args, set_id, sgrund, vorgaenger,
+                                      kontext)
     if adapter_exit != 0:
         sys.stderr.write("FEHLER: Adapter-Lauf fehlgeschlagen (Exit %s)%s -> build.py hat "
                          "nichts geschrieben (das Modell kann teilweise gelaufen sein und "
@@ -2483,6 +2547,10 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
             return EX_KONTINGENT
+        ja, sgrund = _ist_stoerungs_ende(res, args.cli)
+        if ja:
+            return _ende_bei_stoerung(res, args, set_id, sgrund, vorgaenger,
+                                      kontext, stand_vorher, out_dir)
         sys.stderr.write("FEHLER: Modell-Lauf fehlgeschlagen (returncode %s)%s -> build.py "
                          "hat nichts geschrieben (das Modell lief und kann Dateien "
                          "hinterlassen haben).\n"

@@ -3,16 +3,28 @@
 Belegter Wortlaut "Upstream model provider is temporarily unavailable": keine
 Konto-Sperre, stattdessen naechstes Modell. Echte Absagen sperren weiter.
 
-Kein Kindprozess, kein Netz; die Sperr-Datei liegt nur im tmp_path.
+Kein Netz, keine echte CLI; die Sperr-Datei liegt nur im tmp_path.
+Abweichung V1: der Praxis-Test startet kleine python-Kindprozesse, weil
+`praxis_lauf` Bericht und Exit nur von einem Schritt-Prozess liest.
 """
+import json
+import os
+import sys
+from pathlib import WindowsPath
 from types import SimpleNamespace
+
+import pytest
 
 import adapter_puls as ap
 import eskalation
 import gegencheck as gc
 import pruefer_rotation as pr
 
-_STOERUNG = "Upstream model provider is temporarily unavailable"
+import test_kontingent_agy_3839 as k
+
+welt = k.welt     # Fixture der Nachbar-Datei
+
+_STOERUNG ="Upstream model provider is temporarily unavailable"
 _STOERUNG_429 = ('429: {"message":"%s","type":"rate_limit_error"}' % _STOERUNG)
 _STOERUNG_STDERR = ('timestamp=2026-12-28T19:13:00.000Z level=ERROR '
                     'message="stream error" providerID=commandcode '
@@ -138,3 +150,202 @@ def test_ersatz_zieht_anderes_modell_desselben_kontos():
         SimpleNamespace(pruef_art="smoke"), melder=lambda t: None)
     assert [h["ersatz"]["model"] for h in historie] == [_CC_B[1]]
     assert neu[0]["model"] == _CC_B[1] and neu[0]["verdict"] == "GO"
+
+
+# --- Audit-Nachbesserung: Mischbefunde, Endfehler, Folge-Leser ------------------- #
+
+_MEHRZEILIG = ("statusCode: 429\ntype: rate_limit_error\nmessage: " + _STOERUNG)
+_ABSAGEN = ("insufficient quota", "quota exceeded",
+            "Weekly/Monthly Limit Exhausted", "usage limit")
+
+
+def test_absage_neben_stoerung_gewinnt(tmp_path):
+    for i, absage in enumerate(_ABSAGEN):
+        faelle = [
+            _finding(_STOERUNG + " - " + absage, "kontingent_erschoepft"),
+            _finding(_STOERUNG, "kontingent_erschoepft",
+                     stderr='level=ERROR error.error="%s"' % absage),
+        ]
+        for j, f in enumerate(faelle):
+            pfad = str(tmp_path / ("sperren%d_%d.json" % (i, j)))
+            assert gc._ist_ersetzbar(f)[:2] == (True, "konto"), f
+            gc._merke_kontingent_sperren([f], pfad=pfad, melder=lambda t: None)
+            assert set(pr.lies_sperren(pfad)) == {"commandcode"}, f
+
+
+def test_getypter_endfehler_schlaegt_alte_stderr_zeile():
+    alt = _finding("Too many requests", "kontingent_erschoepft",
+                   stderr=_STOERUNG_STDERR)
+    assert gc._ist_ersetzbar(alt)[:2] == (True, "konto")
+    lokal = _finding(stderr=_STOERUNG_STDERR, strukturierter_fehler_art="local",
+                     strukturierter_fehler_text="tool crashed")
+    notbremse = _finding(grund="notbremse", stderr=_STOERUNG_STDERR)
+    klein = _finding(stderr=_STOERUNG_STDERR + " small=true")
+    for f in (lokal, notbremse, klein):
+        assert gc.ist_anbieter_stoerung(f) == (False, ""), f
+        assert gc._ist_ersetzbar(f)[0] is False, f
+
+
+def test_graph_lage_mehrzeilige_stoerung():
+    def lage(stderr):
+        return eskalation.classify({}, {"exit_code": gc.EX_RUN_ERROR,
+                                        "findings": [_finding(stderr=stderr)]})
+
+    assert lage(_MEHRZEILIG) != eskalation.Situation.PRUEF_INFRA_LIMIT
+    assert (lage(_MEHRZEILIG + "\ninsufficient quota")
+            == eskalation.Situation.PRUEF_INFRA_LIMIT)
+
+
+def test_bau_zieht_bei_stoerung_naechstes_modell(tmp_path, monkeypatch):
+    import test_build_bauschleife as s
+    stoerung = {"adapter_exit": 1, "returncode": None, "error": "",
+                "abbruch_grund": "opencode_strukturierter_fehler",
+                "raw_output": "", "strukturierter_fehler_art": "provider",
+                "strukturierter_fehler_text": _STOERUNG_429}
+    pool, karte = s._pool(s._k("opencode", "konto-a/m1", "konto-a"),
+                          s._k("opencode", "konto-a/m2", "konto-a"))
+    sperren = []
+    for i, ergebnisse in enumerate(([stoerung, s._ERFOLG_RES], [stoerung])):
+        ordner = tmp_path / str(i)
+        ordner.mkdir()
+        code, laeufe, stderr, *_rest = s._lauf(
+            monkeypatch, ordner, pool, karte, ergebnisse,
+            sperre_scheitert=True, sperre_versuche=sperren)
+        assert len(laeufe) == 2 and len(set(laeufe)) == 2, stderr
+        assert code == (0 if i == 0 else s.build.EX_RUN_ERROR), stderr
+        assert sperren == [], sperren
+        assert "Anbieter-Stoerung" in stderr and "leer:" not in stderr, stderr
+    fest = tmp_path / "fest"
+    fest.mkdir()
+    code, laeufe, stderr, *_rest = s._lauf(
+        monkeypatch, fest, pool, karte, [stoerung], modellwahl=None,
+        model="konto-a/m1", sperre_scheitert=True, sperre_versuche=sperren)
+    assert code == s.build.EX_KONTINGENT and len(laeufe) == 1, stderr
+    assert "Anbieter-Stoerung" in stderr and "Konto ist leer" not in stderr
+    assert sperren == []
+
+
+def test_stoerung_ist_nicht_pruefbar_statt_rot(monkeypatch, welt, capsys):
+    from scripts import praxis_lauf as pl
+
+    def bericht_fuer(zweiter_text):
+        def adapter(cli, model):
+            if cli == "claude" and zweiter_text is not None:
+                return {"cli": cli, "model": model, "adapter_exit": 0,
+                        "returncode": 0, "raw_output": zweiter_text, "error": ""}
+            return _finding(_STOERUNG_429, "pi_assistant_error",
+                            cli=cli, model=model)
+        capsys.readouterr()     # Ausgabe frueherer Praxis-Laeufe verwerfen
+        return k._cmd_check(monkeypatch, welt, capsys, [k._AGY, k._SONNET],
+                            adapter=adapter)[1]
+
+    def praxis(bericht):
+        code = ("import sys\nsys.stdout.write(%r)\nraise SystemExit(1)\n"
+                % (json.dumps(bericht, indent=2) + "\n"))
+        akten = []
+        ergebnis = pl.praxis_lauf(
+            5871, [pl.Schritt("gegencheck", [sys.executable, "-c", code])],
+            commit="a" * 40, art="code", heute="2026-12-28",
+            kommentar_fn=lambda *a: None, befund_fn=lambda *a: akten.append(a))
+        return ergebnis, akten
+
+    bericht = bericht_fuer("VERDIKT: GO\n")
+    assert bericht["nicht_pruefbar"] == "anbieter_stoerung", bericht
+    ergebnis, akten = praxis(bericht)
+    assert ergebnis.nicht_pruefbar and not ergebnis.gruen and akten == []
+    assert "nicht pruefbar: Anbieter-Stoerung" in ergebnis.protokoll
+    rot = bericht_fuer("VERDIKT: NO-GO\n")
+    assert "nicht_pruefbar" not in rot, rot
+    ergebnis, akten = praxis(rot)
+    assert not ergebnis.nicht_pruefbar and len(akten) == 1
+    stoerung = _finding(_STOERUNG_429, "pi_assistant_error")
+    assert gc._nicht_pruefbar_nach_lauf([stoerung, k._finding()]) is not None
+
+
+def test_bench_wertet_stoerung_nicht_gegen_das_modell(monkeypatch):
+    import langstack_probe
+    from bench.gobias import gobias_messung as gm
+    from bench.review import review_bench2 as rb
+
+    meta = _finding(_STOERUNG_429, "opencode_strukturierter_fehler")
+    assert gm.pr2_betriebs_grund(meta) == "anbieter_stoerung"
+    monkeypatch.setattr(gm, "startangabe", lambda m, e: (m, e))
+    monkeypatch.setattr(rb, "pruefe_modell", lambda m: tuple(m.split(":", 1)))
+    monkeypatch.setattr(rb, "pruefe_effort", lambda c, e: None)
+    monkeypatch.setattr(gm, "pr2_richte_arbeitsordner_ein", lambda *a, **kw: None)
+    monkeypatch.setattr(gm, "pr2_sitzung_lesen", lambda *a: ({}, None))
+    monkeypatch.setattr(langstack_probe, "rufe_modell",
+                        lambda *a, **kw: ("", {"meta": meta}))
+    ergebnis = rb.messe("opencode:commandcode/x", wiederholungen=1)
+    assert ergebnis["konto_ausfaelle"] == 1 and ergebnis["ausfaelle"] == 0
+    assert ergebnis["recall"] == []
+
+
+def test_bench_konto_ausfall_zaehlt_stoerung(tmp_path, monkeypatch):
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    # Der Import braucht einen Papier-Ordner; der Test haengt nicht am echten.
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    import test_gobias_messung as g
+    gm = g.gm     # die Nachbar-Datei laedt das Skript unter eigenem Modulnamen
+
+    lauf_fehler = {"adapter_exit": 1, "returncode": None,
+                   "abbruch_grund": "opencode_strukturierter_fehler"}
+    stoerung = dict(lauf_fehler, strukturierter_fehler_art="provider",
+                    strukturierter_fehler_text=_STOERUNG_429)
+    gewoehnlich = dict(lauf_fehler, strukturierter_fehler_art="local",
+                       strukturierter_fehler_text="tool crashed")
+    faelle = (("r1-f01", stoerung, True), ("r1-f13", gewoehnlich, False))
+    fall = {"id": "f1", "prompt": "p", "art": "plan", "gruppe": 1, "typ": "t",
+            "pid": "p1", "soll": "GO", "regel": "r", "cli": "opencode",
+            "model": "x/m"}
+
+    for fid, meta, soll in faelle:
+        ziel = tmp_path / (fid + ".jsonl")
+        gm.Laeufer("opencode", "x/m", ziel, "s", 1,
+                   lambda *a, **kw: ("", {"meta": meta}),
+                   tmp_path / "f.jsonl", tmp_path / "a.jsonl").ein_fall(fall)
+        assert gm.lese_jsonl(ziel)[0]["konto_ausfall"] is soll, meta
+
+    if os.name != "nt":
+        pytest.skip("Gobias-Pruefreihe: Laufwerks-Sperre, L9")
+    monkeypatch.setattr(gm, "pr2_harness_version", lambda cli: ["test"])
+    # Repo-Laufwerk != Temp-Laufwerk, wie `_pr2_fremd_repo` der Nachbar-Datei.
+    lw = next(b for b in "ZYXWV" if b != tmp_path.resolve().drive[:1].upper())
+    monkeypatch.setattr(gm, "_REPO", WindowsPath("%s:/fake_repo" % lw))
+    pruefgut, rolle = g._pr2_pruefgut(tmp_path)
+    fehler = {fid: meta for fid, meta, _soll in faelle}
+    rufe = g._pr2_rufe(lambda p, o: ("", fehler[g._fall_id(p)])
+                       if g._fall_id(p) in fehler else ("VERDIKT: GO", {}))
+    _ende, ziel = g._pr2_lauf(tmp_path, pruefgut, rolle, rufe)
+    saetze = [s for s in gm.lese_jsonl(ziel) if s["satz"] == "aufruf"]
+    for fid, _meta, soll in faelle:
+        werte = [s["konto_ausfall"] for s in saetze if s["fall"] == fid]
+        assert werte and all(w is soll for w in werte), (fid, werte)
+
+
+def test_wertung_zaehlt_stoerung_nicht_als_modell_ausfall(monkeypatch):
+    """Ticket #5871, issuecomment-8157351500: "Diese Meldung ist voruebergehend"."""
+    sb = gc.spuren_backend
+    stoerungen = _formen()
+    fehler = _finding("tool crashed", strukturierter_fehler_art="local")
+    runs = []
+    for platz, f in enumerate(stoerungen + [fehler]):
+        f[sb.MERKMAL_PRUEF_PLATZ] = platz
+        f[sb.MERKMAL_PRUEF_VERSUCH] = 0
+        meta = dict([(sb.MERKMAL_PRUEFUNG, "p"), (sb.MERKMAL_PRUEF_PLATZ, platz),
+                     (sb.MERKMAL_PRUEF_VERSUCH, 0)])
+        runs.append(dict(extra=dict(metadata=meta)))
+    angehaengt = []
+    monkeypatch.setattr(sb, "huellen_zu_pruefung", lambda *a, **kw: runs)
+    monkeypatch.setattr(sb, "urteil_anhaengen",
+                        lambda run, *a, **kw: angehaengt.append(run))
+
+    assert gc.ausfall_statistik(stoerungen) == dict(
+        limit_ausfaelle=3, s5_zaehler=0, s5_nenner=0, ausfallanteil=None)
+    gc._urteil_anhaengen_mit(stoerungen[:2], stoerungen[2:], "p")
+    assert angehaengt == []
+
+    assert gc.ausfall_statistik(stoerungen + [fehler]) == dict(
+        limit_ausfaelle=3, s5_zaehler=1, s5_nenner=1, ausfallanteil=1.0)
+    gc._urteil_anhaengen_mit(stoerungen + [fehler], [], "p")
+    assert angehaengt == runs[-1:]
