@@ -2719,7 +2719,7 @@ class _LaufFakten:
         self.zusatz_beleg = None
         self.werkzeug_fakten_luecke = None
 
-    def beginn(self, ident, name, eingabe, quittung=False):
+    def beginn(self, ident, name, eingabe, quittung=False, hauptauftrag=True):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
             return
         pfade = []
@@ -2739,7 +2739,8 @@ class _LaufFakten:
             if quittung and bisher["pfade"] == pfade:
                 # OpenCode repeats its combined completion event; not a new start.
                 return
-        self.abschluss = False
+        if hauptauftrag:
+            self.abschluss = False
         aufruf = {"id": ident, "name": name, "status": "offen", "pfade": pfade}
         self.aufrufe[ident] = aufruf  # Receipts always address the latest start.
         self.aufruf_folge.append(aufruf)
@@ -2784,15 +2785,19 @@ class _LaufFakten:
                     "args", "arguments", "success", "code", "exit", "data",
                     "level", "severity"}
         verwandte = ("tool", "response", "answer", "severity", "level", "data")
-        fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota")
+        fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota",
+                       "timeout", "timedout", "exception", "kill", "interrupt", "terminat",
+                       "overload", "crash", "panic")
 
         def fehlername(name):
-            return any(teil in name.lower() for teil in fehlerteile)
+            normalisiert = name.lower().replace("_", "").replace("-", "").replace(" ", "")
+            return any(teil in normalisiert for teil in fehlerteile)
 
         def unkritisch(wert):
             if isinstance(wert, dict):
                 namen = (k.lower().replace("_", "").replace("-", "") for k in wert)
                 return (not any(k in verboten or k.startswith(verwandte)
+                                or k.endswith(("code", "status")) or k.startswith("exit")
                                 or fehlername(k) for k in namen)
                         and all(unkritisch(v) for v in wert.values()))
             if isinstance(wert, list):
@@ -2888,7 +2893,8 @@ def _claude_fakten(obj, fakten):
             if not isinstance(block, dict):
                 continue
             if typ == "assistant" and block.get("type") == "tool_use":
-                fakten.beginn(block.get("id"), block.get("name"), block.get("input"))
+                fakten.beginn(block.get("id"), block.get("name"), block.get("input"),
+                              hauptauftrag=obj.get("parent_tool_use_id") is None)
             elif typ == "user" and block.get("type") == "tool_result":
                 fakten.quittung(block.get("tool_use_id"),
                                 "fehler" if block.get("is_error") is True else "ok")
@@ -2912,6 +2918,7 @@ def _pi_fakten(obj, fakten):
     elif typ == "message_end":
         msg = obj.get("message")
         if isinstance(msg, dict) and msg.get("role") == "assistant":
+            fakten.grund = None  # The latest response supersedes any recovered error.
             fakten.ende(msg.get("stopReason"), False)
     elif typ == "agent_settled":
         fakten.abschluss = obj.get("aborted") is False
@@ -6332,12 +6339,12 @@ def cmd_run(args):
         abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
             args.cli, "unbekanntes_ereignis")
         abbruch_beleg = ""
-        if (args.cli == "pi" and unauswertbar and fakten_fehler is None
+        if (abbruch_grund == "pi_unbekanntes_ereignis"
                 and getattr(args, "pruef_art", None) == "treue"):
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
-            # claude/opencode/agy). Jeder unauswertbare Pi-Treue-Strom bleibt
-            # unvollstaendig, auch wenn spaeter agent_settled eintrifft.
+            # claude/opencode/agy). Auch gescheiterte Zusatz-Duldung bleibt
+            # unvollstaendig; benannte IO-Fehler werden nicht umgeschrieben.
             abbruch_grund = "pi_strom_unvollstaendig"
         # W-KONT-ADAPTER-1 S1/K2: `unauswertbar_beleg` traegt das erste ANDERE
         # unauswertbare Ereignis. Zaehlt die geduldete ueberlange Zeile mit

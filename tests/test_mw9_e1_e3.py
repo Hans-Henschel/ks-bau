@@ -348,7 +348,9 @@ def test_letzter_endegrund_und_restzeile(lauf, cli):
     assert env["meta"].get("geaenderte_dateien") == _expected(rows, cli)[1]
 
 
-def test_pi_neuversuch_mit_erholung(lauf):
+@pytest.mark.parametrize("letzter_grund", ("stop", "toolUse"))
+@pytest.mark.parametrize("via_build", (False, True))
+def test_pi_neuversuch_mit_erholung(lauf, letzter_grund, via_build):
     rows = _rows("pi")
     retry = copy.deepcopy(_final(rows, "pi"))
     retry.update(stopReason="error", content=[], errorMessage="529 overloaded")
@@ -357,11 +359,19 @@ def test_pi_neuversuch_mit_erholung(lauf):
                  {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3,
                   "delayMs": 2000, "errorMessage": "529 overloaded"},
                  {"type": "auto_retry_end", "success": True, "attempt": 2}]
-    code, env, err = lauf("pi", rows)
-    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    _final(rows, "pi")["stopReason"] = letzter_grund
+    if via_build:
+        meta, err = lauf("pi", rows, via_build=True)
+        code, raw = meta["adapter_exit"], meta["raw_output"]
+    else:
+        code, env, err = lauf("pi", rows)
+        meta, raw = env["meta"], env["raw_output"]
+    assert code == (0 if letzter_grund == "stop" else 1), err
+    assert meta["run_status"] == ("ok" if letzter_grund == "stop" else "run_error")
+    assert meta["abbruch_grund"] == (None if letzter_grund == "stop" else "pi_unvollstaendig")
     # Native pi_A.jsonl message_end: "fertig."; router release, no weaker check.
-    assert env["raw_output"].strip() == "fertig."
-    assert env["meta"].get("ende") == _ende("pi")
+    assert raw.strip() == "fertig."
+    assert meta["ende"] == {"programm": "pi", "grund": "stop" if letzter_grund == "stop" else None}
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -654,6 +664,17 @@ def test_leerer_lauf_bleibt_leerlauf(lauf, cli, grund):
     {"type": "extra", "success": True},
     {"type": "extra", "code": 0},
     {"type": "extra", "exit": 0},
+    *({"type": "notice", "nested": {key: 0}} for key in
+      ("status_code", "exit_code", "result-code", "httpStatus", "EXIT-reason")),
+    *({"type": "notice", "nested": {key: True}} for key in
+      ("timed_out", "provider_exception", "killed", "interrupted", "terminated",
+       "overloaded", "crashed", "panic", "timeout")),
+    *({"type": "provider_" + word} for word in
+      ("timeout", "timed_out", "exception", "killed", "interrupted", "terminated",
+       "overloaded", "crash", "panic")),
+    *({"type": "notice", "nested": ["Provider " + word]} for word in
+      ("TIME OUT", "Timed_Out", "ex-ception", "ki ll", "inter_rupt",
+       "ter-minated", "over load", "cr ash", "pa nic")),
     *({"type": "notice", "nested": {key: "Bash"}} for key in
       ("tool_name", "TOOL-NAME", "tool_calls", "toolCall", "data", "response",
        "answer", "level", "severity", "response_delta", "tool_call_id")),
@@ -771,6 +792,60 @@ def test_pi_treue_beschaedigt_trotz_settled_zaehlt_nicht(lauf, defekt):
     assert env["meta"]["abbruch_grund"] == "pi_strom_unvollstaendig"
     assert not kontra.ist_adapter_ende_mit_antwort(
         dict(env["meta"], raw_output=env["raw_output"]))
+
+
+@pytest.mark.parametrize("fall", ("nach_abschluss", "offenes_werkzeug", "fremde_sitzung"))
+def test_pi_treue_gescheiterte_duldung_zaehlt_nicht(lauf, fall):
+    import kontra
+    rows = _rows("pi")
+    antwort = "| Ziel | Befund |\n| Z5 | unveraendert |\nLückenliste: keine."
+    _final(rows, "pi")["content"] = [{"type": "text", "text": antwort}]
+    zusatz = {"type": "neu", "hinweis": "x"}
+    if fall == "nach_abschluss":
+        rows.append(zusatz)
+    else:
+        if fall == "offenes_werkzeug":
+            _tool_change(rows, "pi", "offen")
+        else:
+            zusatz["session_id"] = "FREMDE_SITZUNG_2657"
+        rows.insert(1, zusatz)
+    code, env, err = lauf("pi", rows, pruef_art="treue")
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["raw_output"].strip() == antwort
+    assert env["meta"]["returncode"] == 0
+    assert env["meta"]["abbruch_grund"] == "pi_strom_unvollstaendig"
+    assert not kontra.ist_adapter_ende_mit_antwort(
+        dict(env["meta"], raw_output=env["raw_output"]))
+
+
+@pytest.mark.parametrize("via_build", (False, True))
+@pytest.mark.parametrize("quittiert", (False, True))
+def test_unterhelfer_nach_abschluss_bricht_nichts(lauf, via_build, quittiert):
+    rows = _rows("claude")
+    calls, changed = _expected(rows, "claude")
+    _, _, _, start, end = _tools(rows, "claude")[-1]
+    begin, receipt = copy.deepcopy(rows[start]), copy.deepcopy(rows[end])
+    begin["parent_tool_use_id"] = receipt["parent_tool_use_id"] = "unterauftrag_2657"
+    block = begin["message"]["content"][0]
+    block["id"] = "kind_edit_2657"
+    block["input"]["file_path"] = "kind.txt"
+    receipt["message"]["content"][0]["tool_use_id"] = block["id"]
+    rows.append(begin)
+    if quittiert:
+        rows.append(receipt)
+    if via_build:
+        meta, err = lauf("claude", rows, via_build=True)
+        code = meta["adapter_exit"]
+    else:
+        code, env, err = lauf("claude", rows)
+        meta = env["meta"]
+    assert code == 0 and meta["run_status"] == "ok", err
+    assert meta["ende"] == _ende("claude")
+    assert meta["werkzeug_aufrufe"] == calls + [{"id": "kind_edit_2657",
+        "name": block["name"], "status": "ok" if quittiert else "offen",
+        "pfade": ["kind.txt"]}]
+    assert meta["geaenderte_dateien"] == changed + ([{"pfad": "kind.txt",
+        "quelle": "kind_edit_2657", "beleg": "werkzeug_abschluss"}] if quittiert else [])
 
 
 def test_opencode_nachgereichte_pfade_werden_belegt(lauf):
