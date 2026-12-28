@@ -69,8 +69,17 @@ def _kind(tmp_path, code, name="kind.py", **extra):
 
 
 def _text(tmp_path, set_id=SET):
-    pfad = tmp_path / "prom" / f"ks_last_{set_id}.prom"
-    return pfad.read_text(encoding="ascii") if pfad.exists() else ""
+    ordner = tmp_path / "prom"
+    pfad = ordner / f"ks_last_{set_id}.prom"
+    # Lauf 49979677244: Lesen kollidierte auf Windows mit os.replace im Kind.
+    # Jeder Schreiber haelt diese Sperre bis nach _atomar_schreiben.
+    sperre = tor_metrik._sperre_erwerben(str(ordner), set_id, "ks_last")
+    if sperre is None:
+        raise TimeoutError(f"Messdatei nicht lesbar: Sperre fuer {pfad.name} nicht bekommen")
+    try:
+        return pfad.read_text(encoding="ascii") if pfad.exists() else ""
+    finally:
+        tor_metrik._sperre_freigeben(sperre)
 
 
 def _reihen(text, name):
@@ -83,8 +92,12 @@ def _warte_bis(bedingung, was, deckel=60.0):
     """Zustand neu lesen, bis er gilt (H2: kein feste Wartezeit als Synchronisation)."""
     ende = time.monotonic() + deckel
     while time.monotonic() < ende:
-        if bedingung():
-            return
+        try:
+            if bedingung():
+                return
+        except TimeoutError:
+            # Sperrfrist abgelaufen: Zustand noch nicht lesbar; Gesamtdeckel bleibt.
+            pass
         time.sleep(0.05)
     raise AssertionError(f"nicht eingetreten: {was}")
 

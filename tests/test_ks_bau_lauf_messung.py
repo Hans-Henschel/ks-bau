@@ -774,10 +774,6 @@ def test_default_probes_has_no_import_or_identity_whitelist(tmp_path):
 
 
 def test_failure_diagnostics_and_headline(tmp_path, capsys, monkeypatch):
-    # Neutraler Mini-Baum: Auto-Plugins fragen platform.uname() ab; bei WMI-
-    # Ausfall startet das unter Windows cmd /c ver (Lauf 52342514014).
-    # Die Umgebung wird von run_probes an alle Mess-Kindprozesse weitergegeben.
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     real_run = m.run_probes
     monkeypatch.setattr(m, "run_probes", lambda *a: real_run(*a, execute=bounded_execute))
     repo = tmp_path / "repo"
@@ -787,6 +783,11 @@ def test_failure_diagnostics_and_headline(tmp_path, capsys, monkeypatch):
     # --basetemp im echten Repo dessen pytest.ini (reale Eltern-Kopplung).
     # Nicht die Messung abschwaechen, sondern den zugesagten neutralen Baum bauen.
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # pytest selbst importiert readline (_readline_workaround), kein Auto-Plugin:
+    # pyreadline3 fragt platform.system(); bei WMI-Ausfall folgt cmd /c ver
+    # (Laeufe 52342514014, 52363028757). run_probes setzt die Mini-Wurzel im
+    # PYTHONPATH vor site-packages: neutraler Baum ohne diesen fremden Start.
+    (repo / "readline.py").write_text("", encoding="utf-8")
     # Nur Mini-Repo: echte pytest-Collection kann hier keine Werkstatt kennen.
     for filename in (Path(path).name for path in m.SMALL_TESTS):
         (repo / "tests" / filename).write_text("def test_ok():\n assert True\n", encoding="utf-8")

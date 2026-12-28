@@ -217,32 +217,70 @@ if sys.platform == 'win32':
                 if not fh.closed:
                     fh.close()
 
-    def _handles():
-        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-        anzahl = wintypes.DWORD()
-        assert k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(anzahl))
-        return anzahl.value
+    @pytest.fixture
+    def schloss_griffe(monkeypatch):
+        # Lauf 52378573758 Teil 5: fremde Freigaben veraendern die Prozesssumme.
+        # Vollstaendige Schloss-Grenze: CreateFileW/CreateEventW -> CloseHandle;
+        # CRT-Dateien aus open() separat. Auch wiederverwendete Handle-Werte
+        # sind je Oeffnung eine eigene Ressource, Doppel-Schliessen wird rot.
+        k32 = rot._k32
+        offen, ressourcen, dateien = {}, [], []
+        oeffnen, ereignis, schliessen = k32.CreateFileW, k32.CreateEventW, k32.CloseHandle
+        datei_open = open
+
+        def merken(api, *args):
+            griff = api(*args)
+            fehler = ctypes.get_last_error()
+            if griff and griff != wintypes.HANDLE(-1).value:
+                assert griff not in offen, 'Handle erneut geoeffnet, obwohl noch offen'
+                eintrag = [griff, 0]
+                offen[griff] = eintrag
+                ressourcen.append(eintrag)
+            ctypes.set_last_error(fehler)
+            return griff
+
+        def schliessen_pruefen(griff):
+            assert griff in offen, 'Handle fremd oder doppelt geschlossen'
+            ok = schliessen(griff)
+            fehler = ctypes.get_last_error()
+            assert ok, 'CloseHandle gescheitert'
+            offen.pop(griff)[1] += 1
+            ctypes.set_last_error(fehler)
+            return ok
+
+        def datei_oeffnen(*args, **kwargs):
+            fh = datei_open(*args, **kwargs)
+            dateien.append(fh)
+            return fh
+
+        monkeypatch.setattr(k32, 'CreateFileW', lambda *a: merken(oeffnen, *a))
+        monkeypatch.setattr(k32, 'CreateEventW', lambda *a: merken(ereignis, *a))
+        monkeypatch.setattr(k32, 'CloseHandle', schliessen_pruefen)
+        monkeypatch.setattr(rot, 'open', datei_oeffnen, raising=False)
+
+        def pruefen():
+            assert ressourcen and dateien, 'keine Schloss-Ressourcen erfasst'
+            assert not offen, f'Schloss-Handles nicht geschlossen: {list(offen)}'
+            assert all(anzahl == 1 for _, anzahl in ressourcen)
+            assert all(fh.closed for fh in dateien), 'Schloss-Datei noch offen'
+
+        return pruefen
 
     @SCHWER
-    def test_w11b_keine_handle_lecks(gehalten):
+    def test_w11b_keine_handle_lecks(gehalten, schloss_griffe):
         ziel, _, _ = gehalten
         # Warm-up vor der Messung: nur Ressourcen des Schlosses vergleichen.
         with rot._Schloss(ziel, timeout=0.01) as schloss:
             assert not schloss.hat
-        vorher = _handles()
         for _ in range(50):
             with rot._Schloss(ziel, timeout=0.01) as schloss:
                 assert not schloss.hat
             assert schloss.fh is None
-        nachher = _handles()
-        print('W11b Handles vorher/nachher:', vorher, nachher)
-        assert nachher == vorher
+        schloss_griffe()
 
     @pytest.mark.parametrize('abbruch_erfolg', [False, True])
     @SCHWER
-    def test_w11b_asynchrones_ergebnis(tmp_path, monkeypatch, abbruch_erfolg):
+    def test_w11b_asynchrones_ergebnis(tmp_path, monkeypatch, abbruch_erfolg, schloss_griffe):
         # Naht _os_lock_warte bleibt echt; nur die Windows-Systemgrenze ersetzt.
         # RED im Bestand: kein Warteschlangenpfad/keine Ergebnispruefung vorhanden.
         assert callable(getattr(rot, '_os_lock_warte', None)), 'Warteschlangenpfad fehlt'
@@ -271,7 +309,6 @@ if sys.platform == 'win32':
         monkeypatch.setattr(k32, 'WaitForSingleObject', lambda *args: 258 if abbruch_erfolg else 0)
         monkeypatch.setattr(k32, 'CancelIoEx', abbrechen)
         monkeypatch.setattr(k32, 'GetOverlappedResult', ergebnis)
-        vorher = _handles()
         with rot._Schloss(ziel, timeout=1.0) as schloss:
             assert schloss.hat is abbruch_erfolg
             if schloss.hat:
@@ -279,7 +316,7 @@ if sys.platform == 'win32':
         assert not schloss.hat and schloss.fh is None
         assert Path(ziel).exists() is abbruch_erfolg
         assert aufrufe == (['cancel', 'result'] if abbruch_erfolg else ['result'])
-        assert _handles() == vorher
+        schloss_griffe()
         ctx = multiprocessing.get_context('spawn')
         kind = ctx.Process(target=_frei_pruefen, args=(ziel,))
         try:
