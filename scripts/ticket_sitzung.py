@@ -140,7 +140,8 @@ import testgate_klassen
 import startkoordination
 import wartet_marke
 import wurzeln
-from sitzung_rolle import (ROLLE_MANAGER, ROLLE_PLANER, ROLLE_TICKET, ROLLEN, ROLLEN_DELEGATOR,
+from sitzung_rolle import (ANFAENGE, VERALTET_ANFAENGE,
+                           ROLLE_MANAGER, ROLLE_PLANER, ROLLE_TICKET, ROLLEN, ROLLEN_DELEGATOR,
                            rolle_aus_auftragstext, rolle_veraltet_aus_auftragstext, veraltet_zeile)
 from start_hilfe import verborgen_kwargs
 
@@ -1022,20 +1023,65 @@ def _rolle_block(rolle, nr):
 
 
 def _rolle_setzen(ordner, nr, rolle):
-    """Bestandsordner: ersetzt NUR den Abschnitt `## Rolle` der Auftragsdatei, fehlt er, kommt er vor
-    `## Erster Schritt`. Alles andere bleibt Zeichen fuer Zeichen; kein gh, kein Abbruch bei vollem Ordner."""
+    """Bestandsordner: ersetzt nur die Rollen-Zeile, fehlt der Abschnitt, kommt er vor
+    `## Erster Schritt`. Nur eindeutige Stellen; Rollen-Pruefung vor atomarem Tausch, kein gh."""
     datei = ordner / AUFTRAG
-    text = datei.read_text(encoding="utf-8")
+    # Kein Universal-Newline-Textmodus: auch gemischte Zeilenenden bleiben ausserhalb der Rolle stehen.
+    vorher = datei.read_bytes()
+    text = vorher.decode("utf-8")
     block = _rolle_block(rolle, nr)
-    treffer = re.search(r"^## Rolle\n.*?(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
-    if treffer:
-        neu = text[:treffer.start()] + block + text[treffer.end():]
+    rollen = list(re.finditer(r"^## Rolle(\r?\n|\Z)", text, re.MULTILINE))
+    if len(rollen) > 1:
+        sys.exit("ABBRUCH: %s hat mehrere Abschnitte `## Rolle` - Stelle mehrdeutig." % datei)
+    if rollen:
+        kopf = rollen[0]
+        folge = text[kopf.end():].split("\n", 1)[0]
+        anfaenge = tuple(anfang for anfang, _ in (*ANFAENGE, *VERALTET_ANFAENGE))
+        if not folge.startswith(anfaenge) or "gh issue view %s --comments" % nr not in folge:
+            sys.exit("ABBRUCH: %s hat unter `## Rolle` keine bekannte Rollen-Zeile - fremder Abschnitt." % datei)
+        zeilenende = kopf.end() + len(folge.rstrip("\r"))
+        neu = text[:kopf.end()] + block.split("\n")[1] + text[zeilenende:]
     else:
-        stelle = text.find("\n## Erster Schritt\n")
-        if stelle < 0:
+        stellen = list(re.finditer(r"^## Erster Schritt(\r?\n|\Z)", text, re.MULTILINE))
+        if not stellen:
             sys.exit("ABBRUCH: %s hat keinen Abschnitt `## Erster Schritt` - Rolle nicht eingetragen." % datei)
-        neu = text[:stelle + 1] + block + text[stelle + 1:]
-    datei.write_text(neu, encoding="utf-8")
+        if len(stellen) > 1:
+            sys.exit("ABBRUCH: %s hat mehrere Abschnitte `## Erster Schritt` - Stelle mehrdeutig." % datei)
+        stelle = stellen[0]
+        if stelle.group(1):
+            block = block.replace("\n", stelle.group(1))
+        neu = text[:stelle.start()] + block + text[stelle.start():]
+    gelesen = rolle_aus_auftragstext(neu)
+    if gelesen != rolle:
+        sys.exit("ABBRUCH: %s belegt vor dem Tausch Rolle %r statt %r." % (datei, gelesen, rolle))
+    griff, pfad = tempfile.mkstemp(prefix=datei.name + ".", suffix=".tmp", dir=str(ordner))
+    tmp = Path(pfad)
+    getauscht = False
+    try:
+        os.close(griff)
+        tmp.write_bytes(neu.encode("utf-8"))
+        shutil.copymode(datei, tmp)
+        # Windows-Leser koennen den Tausch kurz sperren; gleiche Werte wie _atomar().
+        beginn = time.monotonic()
+        erster_fehler = None
+        while True:
+            try:
+                if datei.read_bytes() != vorher:
+                    sys.exit("ABBRUCH: %s während des Rollenwechsels geändert - Befehl wiederholen." % datei)
+                os.replace(str(tmp), str(datei))
+                break
+            except PermissionError as exc:
+                if erster_fehler is None:
+                    erster_fehler = exc
+                rest = startkoordination._ERSETZ_KAPPE_S - (time.monotonic() - beginn)
+                if rest > 0:
+                    time.sleep(min(startkoordination._ERSETZ_PAUSE_S, rest))
+                if time.monotonic() - beginn >= startkoordination._ERSETZ_KAPPE_S:
+                    raise erster_fehler
+        getauscht = True
+    finally:
+        if not getauscht:
+            tmp.unlink(missing_ok=True)
 
 
 def _pruef_anlass(issue):
