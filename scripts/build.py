@@ -386,7 +386,7 @@ def _bau_aufraeumen(proc, job):
 def run_adapter(cli, model, prompt_file, timeout, effort=None,
                 welle_id=None, set_id=None, main_root=None, rolle=None,
                 workspace_root=None, control_root=None, lauf_rolle="bauer",
-                bau_versuch=None, bau_stufe=None, bau_wechsel=None):
+                bau_versuch=None, bau_stufe=None, bau_wechsel=None, bau_weiterzug=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
 
     Returns:
@@ -451,7 +451,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
             # Audit-/Panel-/smoke-/langstack-Pfad setzt ihn (fail-closed).
             "--erlaube-datei-schreiben"]
     for name, wert in (("bau-versuch", bau_versuch), ("bau-stufe", bau_stufe),
-                       ("bau-wechsel", bau_wechsel)):
+                       ("bau-wechsel", bau_wechsel), ("bau-weiterzug", bau_weiterzug)):
         if wert is not None:
             argv += ["--" + name, str(wert)]
     if effort:
@@ -1687,6 +1687,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
 
 def cmd_build(args):
     """SYS-BILANZ-BAUER-01: genau eine Quittung je gekennzeichnetem Aufruf."""
+    args = argparse.Namespace(**vars(args))
     args._bericht_pfade = []
     args._bericht_quittung = False
     # W-TESTGATE-LASTSICHT-1 / GL-18: Set-Zuordnung VOR jedem Vorlauf/git-Start (die
@@ -1972,7 +1973,7 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
         vorgaenger.append((ausschluss[1], ausschluss[2]))
     try:
         return _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten,
-                                 benutzt, vorgaenger)
+                                 benutzt, vorgaenger, bericht_args=args)
     finally:
         if vorgaenger:
             sys.stderr.write("[build:modellwahl] %s.\n"
@@ -1980,12 +1981,14 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
 
 
 def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
-                      vorgaenger):
+                      vorgaenger, bericht_args=None):
     """Die Zuege der Weiterzieh-Schleife (Vertrag: `_bau_mit_weiterziehen`).
 
     `leere_konten`, `benutzt`, `vorgaenger` sind die Listen DIESES Aufrufs und
     werden hier fortgeschrieben (der Aufrufer liest `vorgaenger` fuer die
     Abschluss-Zeile)."""
+    # Modell und Mitschrift gelten nur fuer diesen Aufruf, nicht den Aufrufer.
+    args = argparse.Namespace(**vars(args))
     laeufe = 0
     leer_gemeldet = False
     while True:
@@ -2024,6 +2027,10 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                     % (", ".join(sorted(leere_konten)), laeufe))
             return EX_RUN_ERROR
         args.cli, args.model = gewaehlt
+        # Nur die lokale Abschluss-Quittung braucht das zuletzt gezogene Paar.
+        # Folgezug-Merkmale bleiben ausschliesslich in dieser Argument-Kopie.
+        if bericht_args is not None:
+            bericht_args.cli, bericht_args.model = gewaehlt
         sys.stderr.write("[build:modellwahl] Rotation gezogen: %s / %s\n"
                          % (args.cli, args.model))
         if wahl_bericht is not None:
@@ -2041,11 +2048,20 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
         welle_id = getattr(args, "welle_id", None)
         set_id = getattr(args, "set_id", None)
         main_root = getattr(args, "main_root", None)
+        if laeufe > 0:
+            args.bau_weiterzug = laeufe
+            args.bau_wechsel = "konto"
         laeufe += 1
         kontext = {}
-        ergebnis = _cmd_build_inner(
-            args, task_text, out_dir, welle_id, set_id, main_root,
-            vorgaenger=list(vorgaenger), kontext=kontext)
+        try:
+            ergebnis = _cmd_build_inner(
+                args, task_text, out_dir, welle_id, set_id, main_root,
+                vorgaenger=list(vorgaenger), kontext=kontext)
+        finally:
+            if bericht_args is not None:
+                for name in ("_bericht_pfade", "_bericht_quittung"):
+                    if hasattr(args, name):
+                        setattr(bericht_args, name, getattr(args, name))
         if ergebnis != EX_KONTINGENT:
             return ergebnis
         # Belegtes Kontingent-Ende -> IMMER weiterziehen (F4): Konto des
@@ -2274,7 +2290,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         # run_adapter-Default `bauer`.
         if getattr(args, "lauf_rolle", None) is not None:
             marker_kwargs["lauf_rolle"] = args.lauf_rolle
-        for name in ("bau_versuch", "bau_stufe", "bau_wechsel"):
+        for name in ("bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
             wert = getattr(args, name, None)
             if wert is not None:
                 marker_kwargs[name] = wert
@@ -2672,6 +2688,8 @@ def main(argv=None):
                              "'bauer'; der Plan-Schreib-Knoten setzt 'planer'.")
     parser.add_argument("--bau-versuch", type=int, default=None,
                         help="Bau-Versuch ab 1, nur Mitschrift.")
+    parser.add_argument("--bau-weiterzug", type=int, default=None,
+                        help="Weiterer Zug im selben Bau-Aufruf ab 1, nur Mitschrift.")
     parser.add_argument("--bau-stufe", type=int, default=None,
                         help="Bau-Stufe ab 0, nur Mitschrift.")
     parser.add_argument("--bau-wechsel", choices=("modell", "konto"), default=None,
@@ -2690,7 +2708,7 @@ def main(argv=None):
                         help="WIRKUNGSLOS seit W-ABBAU-3 E5 (frueher Test-Seam der "
                              "Sperrtafel); wird nur an cli_adapter durchgereicht.")
     args = parser.parse_args(argv)
-    for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0)):
+    for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0), ("bau_weiterzug", 1)):
         wert = getattr(args, name)
         if wert is not None and wert < minimum:
             parser.error("--%s muss mindestens %d sein" % (name.replace("_", "-"), minimum))
