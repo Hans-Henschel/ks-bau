@@ -300,6 +300,7 @@ def test_verzeichnis_trennt_anleitung_und_daten(welt):
 ECHT_ABRUFEN = ie.abrufen
 ECHT_EINZELBILDER = ie.einzelbilder
 ECHT_BILD_LESBAR = getattr(ie, "bild_lesbar", None)
+ECHT_VIDEO_LESBAR = ie.video_lesbar
 CDN = "https://scontent-fra3-1.cdninstagram.com/v/"
 JPG, WEBP, PNG = b"\xff\xd8\xff\xe0rest", b"RIFF\x04\x00\x00\x00WEBPrest", b"\x89PNG\r\n\x1a\nrest"
 
@@ -1074,7 +1075,8 @@ def test_einzelbilder_nie_hinter_dem_letzten_bild(tmp_path, monkeypatch, versatz
             return False
 
         def demux(self, spur):
-            return [SimpleNamespace(pts=z) for z in (*zeiten, None)]  # None: Spuelpaket am Ende
+            # None: Spuelpaket am Ende
+            return [SimpleNamespace(pts=z, is_corrupt=False) for z in (*zeiten, None)]
 
     gewaehlt = []
 
@@ -1121,3 +1123,62 @@ def test_grund_eines_fehlenden_mediums_steht_im_protokoll(welt, monkeypatch):
     assert FOTO_KENNUNG in grund and "403 Forbidden" in grund and "geheim" not in "\n".join(zeilen)
     assert any(FOTO_KENNUNG in z and "moov atom not found" in z for z in zeilen)
     assert "geheim" not in welt.inhalt("unvollstaendig")
+
+
+# ---------------------------------------------------------------- Pruefrunde 8
+
+
+@pytest.mark.parametrize("frames,pakete,beschaedigt,fertig", [
+    (4, 4, False, True),
+    (4, 2, False, False),  # abgeschnitten: der Kopf nennt mehr Bilder, als da sind
+    (4, 4, True, False),
+    (0, 2, False, True),  # der Kopf nennt keine Zahl
+    (0, 2, True, False),
+], ids=["ganz", "zu_wenig", "beschaedigt", "ohne_zahl", "ohne_zahl_beschaedigt"])
+def test_abgeschnittenes_video_ist_nie_fertig(welt, monkeypatch, frames, pakete, beschaedigt, fertig):
+    class Behaelter:
+        duration = 4_000_000
+        streams = SimpleNamespace(video=[SimpleNamespace(duration=400, time_base=0.01, frames=frames)])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def demux(self, spur):
+            da = [SimpleNamespace(pts=nr * 100, is_corrupt=beschaedigt and nr == pakete - 1)
+                  for nr in range(pakete)]
+            return [*da, SimpleNamespace(pts=None, is_corrupt=False)]  # Spuelpaket am Ende
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=lambda _: Behaelter(), time_base=1_000_000))
+    monkeypatch.setattr(ie, "video_lesbar", ECHT_VIDEO_LESBAR)
+    welt.teile(REEL)
+    welt.lauf()
+    if fertig:
+        assert len(welt.ordner("fertig")) == 1
+        return
+    assert welt.ordner("fertig") == []
+    assert "0 von 1 Videos" in welt.inhalt("unvollstaendig")
+    protokoll = (welt.lokal / "protokoll.log").read_text(encoding="utf-8")
+    assert "Video nicht lesbar: medium_01.mp4" in protokoll
+
+
+@pytest.mark.parametrize("fremd", ["{kaputt", '{"notiz": "meins", "erwartet": "viele"}', "[1]"],
+                         ids=["nicht_lesbar", "ohne_felder", "keine_zuordnung"])
+def test_fremde_daten_json_bleibt_erhalten(welt, fremd):
+    ordner = welt.eingang / "unvollstaendig" / f"2026-01-01_hand_{KENNUNG}"
+    ordner.mkdir(parents=True)
+    (ordner / "daten.json").write_text(fremd, encoding="utf-8")
+    welt.bilder = (1, 1)
+    welt.fehler = RuntimeError("Beitrag nicht verfuegbar")
+    welt.teile(REEL)
+    welt.lauf()
+    (ordner,) = welt.ordner("unvollstaendig")
+    assert (ordner / "daten_vorher.json").read_text(encoding="utf-8") == fremd
+    assert "konto" in json.loads((ordner / "daten.json").read_text(encoding="utf-8"))
+    welt.fehler = None
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()  # die eigene daten.json wird fortgeschrieben, ohne Kopie
+    (ordner,) = welt.ordner("fertig")
+    assert sorted(p.name for p in ordner.glob("daten*")) == ["daten.json", "daten_vorher.json"]
