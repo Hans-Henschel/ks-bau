@@ -699,6 +699,10 @@ Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11z
 
 Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ablage_reparatur.md) — Trockenlauf · `--ausfuehren` · `--zurueck` für die vom Test-Leck verfälschte `worker.sqlite`
 
+## Spielwissen-Abgleich — `scripts/worker_spielwissen.py` *(SPIELE-BASIS-01 W8-E1, #5820)*
+
+Text: [docs/tech/scripts/11zd_worker_spielwissen.md](scripts/11zd_worker_spielwissen.md) — lesender Quellenvergleich mit `nvchecker` · `--json` · `--nur-pruefen` · `--stand` · Monats-Sammelfall nach 180 Tagen
+
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
 Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`
