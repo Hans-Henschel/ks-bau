@@ -120,6 +120,25 @@ def _waechter(zusatz=None):
     befunde.extend({"modul": name, "datei": "_vorladen.MODULE", "zeile": 0,
                     "abfrage": "Vorlade-Eintrag fehlt"}
                    for name in BENCH_NACKT if name not in MODULE)
+    # #5852, Lauf 52366406560 Teil 7: runner_namen liest beim Erstimport
+    # config/rechner.json. Nur diese Datei pruefen, kein allgemeines Dateitor.
+    rechner_nachimporte = []
+    rechner_datei = (ROOT / "config" / "rechner.json").resolve()
+    read_text = Path.read_text
+
+    def rechner_lesen(pfad, *args, **kwargs):
+        if pfad.resolve() == rechner_datei:
+            rechner_nachimporte.append("Erneutes Lesen: " + runner_name)
+        return read_text(pfad, *args, **kwargs)
+
+    try:
+        Path.read_text = rechner_lesen
+        for runner_name in ("runner_namen", "scripts.runner_namen"):
+            if runner_name not in MODULE:
+                rechner_nachimporte.append("Vorlade-Eintrag fehlt: " + runner_name)
+            importlib.import_module(runner_name)
+    finally:
+        Path.read_text = read_text
     aktuell = ""
 
     class Abfrage(BaseException):
@@ -192,7 +211,8 @@ def _waechter(zusatz=None):
         for w, name, funktion in originale:
             setattr(w, name, funktion)
     return {"befunde": befunde, "vorladen_s": dauer,
-            "nebenwirkungen": nebenwirkungen, "kopien": kopien}
+            "nebenwirkungen": nebenwirkungen, "kopien": kopien,
+            "rechner_nachimporte": rechner_nachimporte}
 
 
 def _kind(zusatz=None, *, voll=False):
@@ -218,6 +238,10 @@ def bestandsprobe():
 
 def test_kein_modul_fragt_nach_dem_vorladen_git_oder_orte_ab(bestandsprobe):
     assert bestandsprobe["befunde"] == [], json.dumps(bestandsprobe, indent=2, ensure_ascii=False)
+
+
+def test_runner_namen_nach_vorladen_liest_keine_rechnerdatei(bestandsprobe):
+    assert bestandsprobe["rechner_nachimporte"] == []
 
 
 def test_vorladen_hinterlaesst_keine_nebenwirkung(bestandsprobe):
