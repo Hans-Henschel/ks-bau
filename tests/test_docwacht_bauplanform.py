@@ -127,6 +127,44 @@ def test_wellen_skelett_bricht_ohne_datei_ab(tmp_path, capsys, monkeypatch, fall
         assert not ziel.parent.exists()
 
 
+@pytest.mark.parametrize("zusatz,wert,kernziele,code,erwartet", [
+    ("<!--\n- **Z2 — Alt:** gilt nicht.\n-->\n", "keins", "Z2", 2,
+     "unbekannte Kernziele: Z2; vorhanden: Z1"),
+    ("<!--\n| **Versuchsobjekt** | SYS-ALT-01 |\n-->\n", "keins", "Z1", 0,
+     "**Versuchsobjekt:** keins"),
+    ("```\n<!--\n```\n", "keins", "Z1", 0, "**Versuchsobjekt:** keins"),
+    ("", "SYS-", "Z1", 2, "Versuchsobjekt nicht lesbar"),
+    ("", "I-_", "Z1", 2, "Versuchsobjekt nicht lesbar"),
+    ("", "SYS--X", "Z1", 2, "Versuchsobjekt nicht lesbar"),
+    ("| **Versuchsobjekt** | SYS-ALT-01 |\n", "keins", "Z1", 2,
+     "Versuchsobjekt steht 2-mal in der Ziel-Karte"),
+    ("| **Versuchsobjekt** ||\n", "keins", "Z1", 2,
+     "Versuchsobjekt steht 2-mal in der Ziel-Karte"),
+])
+def test_wellen_skelett_nimmt_nur_geltende_hauptplan_werte(
+        tmp_path, zusatz, wert, kernziele, code, erwartet):
+    # W13-D6: echte Dateianlage, kein Mock der Wertepruefung oder des Schreibers.
+    haupt = tmp_path / "BAUPLAN_Main.md"
+    zeile = "| **Versuchsobjekt** | keins |"
+    text = haupt_text().replace(zeile, zusatz + zeile.replace("keins", wert))
+    haupt.write_text(text, encoding="utf-8")
+    ziel = tmp_path / "BAUPLAN_W.md"
+    result, message = gv.write_skelett("wellenbauplan", str(ziel), str(ROOT),
+                                      hauptplan=str(haupt), kernziele=kernziele)
+    assert result == code, message
+    if code == 0:
+        block = gv._ziel_karte_block(ziel.read_text(encoding="utf-8"))
+        assert erwartet in block
+        assert "SYS-ALT-01" not in block
+        assert "**Kernziele:** Z1" in block
+        # V7: Keine Aussage ueber andere Hauptplan-Fehler: zielfaden_defekte()
+        # liest Kommentare absichtlich weiterhin wie bisher (Auftragsgrenze).
+        assert haupt.read_text(encoding="utf-8") == text
+    else:
+        assert erwartet in message
+        assert not ziel.exists()
+
+
 def test_skelett_akte_entfaellt(tmp_path):
     ziel = tmp_path / "MEMO_Main_Akte.md"
     code, message = gv.write_skelett("akte", str(ziel), str(ROOT),

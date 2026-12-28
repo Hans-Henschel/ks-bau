@@ -786,9 +786,10 @@ ZIELFADEN_PFLICHT_MARKER = {
 # Name der fehlenden Versuchsobjekt-Zeile (H12-A) in der Defekt-Liste.
 ZIELFADEN_VERSUCHSOBJEKT_NAME = "Ziel-Karte-Zeile `Versuchsobjekt: <Initiative-ID> | keins`"
 # Zeile in der Ziel-Karten-Tabelle; Wert = Initiative-ID (`SYS-…`/`I-…`) oder `keins`.
+_VERSUCHSOBJEKT_WERT_MUSTER = r"(?:SYS-[A-Za-z0-9][A-Za-z0-9-]*|I-[A-Za-z0-9][A-Za-z0-9_-]*|keins)"
 _VERSUCHSOBJEKT_RE = re.compile(
     r"^\|\s*\*\*Versuchsobjekt\*\*\s*\|\s*"
-    r"(?:SYS-[A-Za-z0-9][A-Za-z0-9-]*|I-[A-Za-z0-9][A-Za-z0-9_-]*|keins)\s*\|",
+    + _VERSUCHSOBJEKT_WERT_MUSTER + r"\s*\|",
     re.MULTILINE)
 # Stufe klein (H3-A): eine Zeile „entfällt, Stufe klein …" im Ziel-Karten-Block
 # ersetzt Felder, Versuchsobjekt-Zeile und die Zuordnungs-Tabelle.
@@ -1317,17 +1318,19 @@ def hauptplan_verweis_im_block(block, hauptplan, pfad):
 
 
 def _hauptplan_zielwerte(text):
-    """Liest Ziel-Karten-Block, geordnete Z-Kennungen und rohes Versuchsobjekt.
+    """Liest Block, Z-Kennungen, bisherigen ersten Wert und alle Rohwerte.
 
-    Keine Bewertung: der Ziel-Faden-Leser behaelt sein bisheriges Urteil;
-    der Skelett-Schreiber prueft die Werte vor jeder Dateianlage.
+    Keine Bewertung: der Ziel-Faden-Leser behaelt seine bisherige Suche
+    (auch bei leeren Zeilen); der Schreiber prueft alle Zeilen vor Dateianlage.
     """
     block = _ziel_karte_block(_text_ohne_code_fences(text))
     if block is None:
-        return None, [], None
+        return None, [], None, []
     ids = list(dict.fromkeys(re.findall(r"^\s*-\s*\*\*(Z\d+)\b", block, re.MULTILINE)))
-    versuch = re.search(r"^\|\s*\*\*Versuchsobjekt\*\*\s*\|\s*([^|]+)\|", block, re.MULTILINE)
-    return block, ids, versuch.group(1).strip() if versuch else None
+    zeile = r"^\|\s*\*\*Versuchsobjekt\*\*\s*\|\s*"
+    versuch = re.search(zeile + r"([^|]+)\|", block, re.MULTILINE)
+    versuche = re.findall(zeile + r"([^|]*)\|", block, re.MULTILINE)
+    return block, ids, versuch.group(1).strip() if versuch else None, versuche
 
 
 def zielfaden_defekte(doc_typ, text, pfad=None):
@@ -1366,7 +1369,7 @@ def zielfaden_defekte(doc_typ, text, pfad=None):
     if haupt is not None and block is not None:
         ziel, haupt_text = haupt
         referenz = _HTML_KOMMENTAR_RE.sub("", block)
-        _haupt_block, haupt_ids, haupt_versuch = _hauptplan_zielwerte(haupt_text)
+        _haupt_block, haupt_ids, haupt_versuch, _haupt_versuche = _hauptplan_zielwerte(haupt_text)
         ids = set(haupt_ids)
         kern = re.search(r"\*\*Kernziele:\*\*\s*([^\n·]+)", referenz)
         genannt = set(re.findall(r"\bZ\d+\b", kern.group(1))) if kern else set()
@@ -2008,7 +2011,8 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
                 haupt_text = f.read()
         except (OSError, UnicodeDecodeError) as exc:
             return 2, f"Hauptplan nicht lesbar: {hauptplan}: {exc}"
-        block, vorhandene_ids, versuchsobjekt = _hauptplan_zielwerte(haupt_text)
+        haupt_sauber = _HTML_KOMMENTAR_RE.sub("", _text_ohne_code_fences(haupt_text))
+        block, vorhandene_ids, versuchsobjekt, versuchsobjekte = _hauptplan_zielwerte(haupt_sauber)
         if block is None:
             return 2, "Hauptplan ohne Ziel-Karte"
         if not vorhandene_ids:
@@ -2017,7 +2021,9 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
         if unbekannt:
             return 2, (f"unbekannte Kernziele: {', '.join(unbekannt)}; "
                        f"vorhanden: {', '.join(vorhandene_ids)}")
-        if versuchsobjekt is None or not re.fullmatch(r"SYS-[A-Za-z0-9-]+|I-[A-Za-z0-9_-]+|keins", versuchsobjekt):
+        if len(versuchsobjekte) > 1:
+            return 2, f"Versuchsobjekt steht {len(versuchsobjekte)}-mal in der Ziel-Karte"
+        if versuchsobjekt is None or not re.fullmatch(_VERSUCHSOBJEKT_WERT_MUSTER, versuchsobjekt):
             return 2, "Versuchsobjekt nicht lesbar im Hauptplan (erwartet SYS-…, I-… oder keins)"
     # Header-Reha SYS-SCHLANK-01 E2b: nur das Bauplan-Skelett lädt den Copy-Anker;
     # Konzept und Wellen-Bauplan tragen keinen Anker-Header (wellenbauplan rendert
