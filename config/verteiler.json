@@ -1,5 +1,6 @@
 {
   "an": false,
+  "transport_server": null,
   "protokoll_ausgaben": ["docs/befunde/ausfaelle/"],
   "puls_abstand_s": 5,
   "worker_klon": null,
