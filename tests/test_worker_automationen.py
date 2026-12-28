@@ -1207,6 +1207,32 @@ def test_fest_zeigen_vergleicht_namen(tmp_path):
     assert rc == 0 and "newsfeed · Info · fester Chat fehlt" in text
 
 
+def home_chat_zeigen(tmp_path, chat_feld):
+    """`zeigen` fuer eine Routine mit Soll `runs_in` `chat`; `chat_feld` ist Orcas `bot.chat` (None: fehlt)."""
+    routine = fest_routine(runs_in="chat")
+    del routine["chat_name"]
+    plan = fest_plan(tmp_path, [routine])
+    w = als_orca_wecker(wau.soll_wecker(plan, plan["routinen"][0], *HAIKU))
+    w["bot"] = {"botId": "bot-1", "runsIn": "chat", "resultsTo": "chat"}
+    if chat_feld is not None:
+        w["bot"]["chat"] = chat_feld
+    return lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[w]), routing=routing)
+
+
+# Fehler: Soll ist der Home-Chat, der Wecker haengt an einem anderen Chat und gilt als stimmig (cr-…-d03bc8b-1).
+def test_home_chat_wecker_an_anderem_chat_ist_abweichung(tmp_path):
+    rc, text = home_chat_zeigen(tmp_path, {"sessionId": "s-fremd", "title": "Neuerungen-Probe"})
+    assert rc == 1 and "Abweichungen: 1" in text
+    assert "newsfeed · ABWEICHUNG · Chat: Orca 'Neuerungen-Probe' (ID 's-fremd') · soll Home-Chat" in text
+    assert "newsfeed · stimmt überein" not in text
+
+
+# Absicherung: am Home-Chat liefert Orca kein Feld `chat` (gemessen 2026-12-28); das bleibt stimmig.
+def test_home_chat_wecker_ohne_chat_feld_stimmt(tmp_path):
+    rc, text = home_chat_zeigen(tmp_path, None)
+    assert rc == 0 and "newsfeed · stimmt überein" in text and "Abweichungen: 0" in text
+
+
 def test_eigener_bot_wecker_ist_info(tmp_path):
     ohne_fest = fest_routine(runs_in="new")
     del ohne_fest["chat_name"]
