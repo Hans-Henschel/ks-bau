@@ -1,0 +1,389 @@
+"""W-MW-9 RED tests: main -> replay child -> parser -> envelope/build.
+Affected: this file, fixtures/mw9_e1. Production dependencies read-only:
+cli_adapter.py, build.py, adapter_puls.py. Other changed dependencies: none.
+Necessity: muss. Router budget <60 s/file, sequential EOF-driven replays.
+H6: timeout=10 s is a hung-child safeguard, not synchronization.
+V5: load probe deferred to landing, this delivery is intentionally RED.
+Nearest tests and traceability: fixtures/mw9_e1/HERKUNFT.md.
+"""
+import contextlib
+import copy
+import io
+import json
+import shlex
+from pathlib import Path
+
+import pytest
+import cli_adapter
+import build
+
+FIX = Path(__file__).parent / "fixtures" / "mw9_e1"
+PROGRAMME = ("opencode", "pi", "claude")
+FELDER = ("werkzeug_aufrufe", "geaenderte_dateien", "ende")
+
+
+def _rows(cli, fall="A"):
+    return [json.loads(z) for z in (FIX / f"{cli}_{fall}.jsonl").read_text(
+        encoding="utf-8").splitlines()]
+
+
+def _strom(rows):
+    return "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+
+
+def _tools(rows, cli):
+    """Independent fixture oracle: native begin and receipt, not parser output."""
+    tools = []
+    for i, r in enumerate(rows):
+        if cli == "opencode" and r["type"] == "tool_use":
+            p = r["part"]
+            tools.append((p["id"], p["tool"], p["state"]["input"], i, i))
+        elif cli == "pi" and r["type"] == "tool_execution_start":
+            end = next(j for j, x in enumerate(rows) if x["type"] ==
+                       "tool_execution_end" and x["toolCallId"] == r["toolCallId"])
+            tools.append((r["toolCallId"], r["toolName"], r["args"], i, end))
+        elif cli == "claude" and r["type"] == "assistant":
+            for b in r["message"]["content"]:
+                if b["type"] == "tool_use":
+                    end = next(j for j, x in enumerate(rows) if x["type"] == "user"
+                               and any(c.get("tool_use_id") == b["id"]
+                                       for c in x["message"]["content"]))
+                    tools.append((b["id"], b["name"], b["input"], i, end))
+    return tools
+
+
+def _expected(rows, cli, fall="A"):
+    calls = [{"id": ident, "name": name,
+              "status": "fehler" if fall == "B" and i == 0 else "ok",
+              "pfade": [args["file_path" if cli == "claude" else "path"]]}
+             for i, (ident, name, args, _, _) in enumerate(_tools(rows, cli))]
+    edit = next(c for c in calls if c["name"].lower() == "edit")
+    return calls, [{"pfad": edit["pfade"][0], "quelle": edit["id"],
+                    "beleg": "werkzeug_abschluss"}]
+
+
+def _final(rows, cli):
+    if cli == "opencode":
+        return next(r["part"] for r in reversed(rows) if r["type"] == "step_finish")
+    if cli == "pi":
+        return next(r["message"] for r in reversed(rows) if r["type"] == "message_end")
+    return next(r for r in reversed(rows) if r["type"] == "result")
+
+
+def _ende(cli, grund=None):
+    return {"programm": cli, "grund": grund or ("end_turn" if cli == "claude" else "stop")}
+
+
+def _without_end(rows, cli):
+    if cli == "opencode":
+        return [r for r in rows if not (r["type"] == "step_finish" and
+                                       r["part"]["reason"] == "stop")]
+    if cli == "pi":
+        return [r for r in rows if r["type"] != "agent_settled" and not (
+            r["type"] == "message_end" and r["message"]["stopReason"] == "stop")]
+    return [r for r in rows if r["type"] != "result"]
+
+
+def _tool_change(rows, cli, mode):
+    _, _, args, start, end = _tools(rows, cli)[-1]
+    begin, receipt = rows[start], rows[end]
+    if mode == "offen":
+        if cli == "opencode":
+            s = begin["part"]["state"]
+            s["status"] = "running"
+            s.pop("output", None)
+            s["time"].pop("end", None)
+        else:
+            rows.pop(end)
+    elif mode == "fehler":
+        if cli == "opencode":
+            receipt["part"]["state"].update(status="error", error="Test: edit failed")
+            receipt["part"]["state"].pop("output", None)
+        elif cli == "pi":
+            receipt["isError"] = True
+        else:
+            receipt["message"]["content"][0]["is_error"] = True
+    else:
+        name = "read" if mode == "lesen" else "bash"
+        if mode == "shell":
+            args.clear()
+            args["command"] = "echo notiz.txt"
+        if cli == "opencode":
+            begin["part"]["tool"] = name
+        elif cli == "pi":
+            begin["toolName"] = receipt["toolName"] = name
+        else:
+            begin["message"]["content"][0]["name"] = name.capitalize()
+
+
+@pytest.fixture
+def lauf(monkeypatch, tmp_path):
+    # Only foreign CLI boundary replaced: no parser/verdict/transport mocks.
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setenv("KS_TRACE", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    monkeypatch.setenv("KS_FAKE_CLI", str(FIX / "wiedergabe.py"))
+    monkeypatch.delenv("KS_FAKE_CLI_ARGS", raising=False)
+    for key in ("_LETZTER_LAUF", "_KIND_TELEMETRIE"):
+        monkeypatch.setattr(cli_adapter, key, {})  # H4: restore mutable slots.
+    roles = tmp_path / ".opencode" / "agent"
+    roles.mkdir(parents=True)
+    (roles / "ks-maschine.md").write_text(
+        (FIX.parents[2] / ".opencode/agent/ks-maschine.md").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Offline replay, keine echte Arbeit.", encoding="utf-8")
+
+    def run(cli, rows, rc=0, chunks=False, newline=True, via_build=False):
+        payload = tmp_path / "strom.jsonl"
+        text = rows if isinstance(rows, str) else _strom(rows)
+        payload.write_text(text if newline else text.rstrip("\n"), encoding="utf-8")
+        # The child environment is intentionally allowlisted; transport test data
+        # over argv, not custom environment variables stripped by that boundary.
+        monkeypatch.setenv("KS_FAKE_CLI_ARGS", shlex.join([
+            payload.as_posix(), str(rc), "1" if chunks else "0"]))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            if via_build:
+                result = build.run_adapter(cli, "fixture/model", prompt, 10,
+                    workspace_root=str(tmp_path), control_root=str(FIX.parents[2]))
+                return result, err.getvalue()
+            code = cli_adapter.main(["run", "--cli", cli, "--model", "fixture/model",
+                "--prompt-file", str(prompt), "--timeout", "10",
+                "--workspace-root", str(tmp_path), "--control-root", str(FIX.parents[2])])
+        assert out.getvalue().strip(), ("no envelope", code, err.getvalue())
+        envelope = json.loads(out.getvalue())
+        assert set(envelope) == {"cli", "model", "raw_output", "meta"}
+        return code, envelope, err.getvalue()
+    return run
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("fall", ("A", "B"))
+def test_erfolg_nennt_werkzeug_und_aenderung(lauf, cli, fall):
+    rows = _rows(cli, fall)
+    calls, changed = _expected(rows, cli, fall)
+    code, env, err = lauf(cli, rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["meta"].get("werkzeug_aufrufe") == calls, "Werkzeugspur fehlt/verfaelscht"
+    assert env["meta"].get("geaenderte_dateien") == changed, "Aenderungsbeleg fehlt"
+    assert env["meta"].get("ende") == _ende(cli)
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("abschluss", (True, False))
+def test_fehler_nach_aenderung_zeigt_beides(lauf, cli, abschluss):
+    rows = _rows(cli, "B")
+    calls, changed = _expected(rows, cli, "B")
+    if not abschluss:
+        rows = _without_end(rows, cli)
+    code, env, err = lauf(cli, rows, rc=9)
+    # Contract: inner nonzero with answer may still have adapter exit 0.
+    assert code in (0, 1), err
+    assert env["meta"]["returncode"] == 9
+    assert env["meta"]["run_status"] == "run_error"
+    assert env["meta"].get("werkzeug_aufrufe") == calls, "Fehler verliert Werkzeugspur"
+    assert env["meta"].get("geaenderte_dateien") == changed, "Fehler verschweigt Aenderung"
+    if abschluss:
+        assert env["meta"].get("ende") == _ende(cli)
+    else:
+        assert env["meta"].get("ende") == {"programm": cli, "grund": None}
+
+
+@pytest.mark.parametrize("grund", ("length", "deferred", "toolUse"))
+def test_abgeschnitten_oder_verweigert_ist_kein_erfolg(lauf, grund):
+    # Pi docs/message-types.md AssistantMessage: other providers unproved.
+    rows = _rows("pi")
+    _final(rows, "pi")["stopReason"] = grund
+    code, env, err = lauf("pi", rows)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == "pi_unvollstaendig"
+    assert env["raw_output"].strip() == "fertig"
+    assert env["meta"].get("ende") == _ende("pi", grund), "Ende-Grund fehlt"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("position", ("anfang", "werkzeug", "rand"))
+def test_harmloser_zusatz_stoert_nicht(lauf, cli, position):
+    rows = _rows(cli)
+    calls, changed = _expected(rows, cli)
+    typ = f"wetterballon_{cli}_{position}_271"
+    index = {"anfang": 1, "werkzeug": _tools(rows, cli)[-1][3] + 1,
+             "rand": len(rows) - 1}[position]
+    rows.insert(index, {"type": typ, "hinweis": "nebensaechlich"})
+    code, env, err = lauf(cli, rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["raw_output"].strip() in ("fertig", "fertig.")
+    assert env["meta"].get("werkzeug_aufrufe") == calls
+    assert env["meta"].get("geaenderte_dateien") == changed
+    assert any(typ in z or "zusatz" in z.lower() or "geduld" in z.lower()
+               for z in err.splitlines()), "Duldung muss auf stderr sichtbar sein"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("defekt", ("fehler_feld", "werkzeug_feld", "steuer_feld",
+    "antwort_feld", "andere_sitzung", "kein_type", "leerer_type", "json",
+    "kein_abschluss", "offenes_werkzeug", "leere_antwort", "innerer_fehler"))
+def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
+    rows = _rows(cli)
+    zusatz = {"type": f"kometenpost_{cli}_{defekt}_819"}
+    rc = 0
+    if defekt == "fehler_feld":
+        zusatz["error"] = {"message": "kaputt"}
+    elif defekt == "werkzeug_feld":
+        zusatz["toolCallId"] = "unerwarteter-aufruf"
+    elif defekt == "steuer_feld":
+        zusatz["command"] = "resume"
+    elif defekt == "antwort_feld":
+        zusatz["text"] = "unerwartete Antwort"
+    elif defekt == "andere_sitzung":
+        zusatz["sessionID" if cli == "opencode" else "session_id"] = "FREMDE_SITZUNG"
+    elif defekt == "kein_type":
+        zusatz.pop("type")
+    elif defekt == "leerer_type":
+        zusatz["type"] = ""
+    elif defekt == "kein_abschluss":
+        rows = _without_end(rows, cli)
+    elif defekt == "offenes_werkzeug":
+        _tool_change(rows, cli, "offen")
+    elif defekt == "leere_antwort":
+        if cli == "opencode":
+            rows = [r for r in rows if r["type"] != "text"]
+        elif cli == "pi":
+            _final(rows, cli)["content"] = []
+        else:
+            rows = [r for r in rows if not (r["type"] == "assistant" and
+                    r["message"]["content"][0]["type"] == "text")]
+            _final(rows, cli)["result"] = ""
+    elif defekt == "innerer_fehler":
+        rc = 9
+    text = _strom(rows[:-1]) + ("{kaputt\n" if defekt == "json" else _strom([zusatz]))
+    text += _strom(rows[-1:])
+    code, env, err = lauf(cli, text, rc=rc)
+    assert code == 1, err
+    assert env["meta"]["run_status"] == "run_error", env
+    assert env["meta"]["abbruch_grund"], "Beschaedigung braucht benannten Grund"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("art", ("offen", "fehler", "lesen", "shell"))
+def test_ohne_beleg_keine_aenderung(lauf, cli, art):
+    rows = _rows(cli)
+    calls, _ = _expected(rows, cli)
+    _tool_change(rows, cli, art)
+    call = calls[-1]
+    if art in ("offen", "fehler"):
+        call["status"] = "offen" if art == "offen" else "fehler"
+    else:
+        call["name"] = ("Read" if cli == "claude" else "read") if art == "lesen" else (
+            "Bash" if cli == "claude" else "bash")
+        if art == "shell":
+            call["pfade"] = []
+    code, env, err = lauf(cli, rows)
+    assert env["meta"].get("geaenderte_dateien") == [], "Absicht/Lesen/Shell ist keine Aenderung"
+    assert env["meta"].get("werkzeug_aufrufe") == calls
+    if art == "offen":
+        assert code == 1 and env["meta"]["run_status"] == "run_error", err
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("art", ("quittung", "gleicher_pfad"))
+def test_doppelte_belege_verdoppeln_nichts(lauf, cli, art):
+    rows = _rows(cli)
+    calls, changed = _expected(rows, cli)
+    ident, name, args, start, end = _tools(rows, cli)[-1]
+    if art == "quittung":
+        rows.insert(end + 1, copy.deepcopy(rows[end]))
+    else:
+        extra = copy.deepcopy(rows[start:end + 1])
+        extra = json.loads(json.dumps(extra).replace(ident, "zweite_edit_id"))
+        rows[end + 1:end + 1] = extra
+        calls.append({"id": "zweite_edit_id", "name": name, "status": "ok",
+                      "pfade": [args["file_path" if cli == "claude" else "path"]]})
+    code, env, err = lauf(cli, rows)
+    assert code == 0, err
+    assert env["raw_output"].strip() in ("fertig", "fertig.")
+    assert env["meta"].get("werkzeug_aufrufe") == calls
+    actual = env["meta"].get("geaenderte_dateien")
+    assert isinstance(actual, list) and len(actual) == 1, "Pfad doppelt/Belege fehlen"
+    assert actual[0]["pfad"] == changed[0]["pfad"]
+    assert actual[0]["beleg"] == "werkzeug_abschluss"
+    assert actual[0]["quelle"] in {ident, "zweite_edit_id"}
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_letzter_endegrund_und_restzeile(lauf, cli):
+    rows = _rows(cli)
+    code, env, err = lauf(cli, rows, chunks=True, newline=False)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["meta"].get("ende") == _ende(cli)
+    assert env["meta"].get("geaenderte_dateien") == _expected(rows, cli)[1]
+
+
+def test_pi_neuversuch_mit_erholung(lauf):
+    rows = _rows("pi")
+    retry = copy.deepcopy(_final(rows, "pi"))
+    retry.update(stopReason="error", content=[], errorMessage="529 overloaded")
+    # Installed Pi json.md, auto_retry_start/end documented shapes; no sleep.
+    rows[1:1] = [{"type": "message_end", "message": retry},
+                 {"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3,
+                  "delayMs": 2000, "errorMessage": "529 overloaded"},
+                 {"type": "auto_retry_end", "success": True, "attempt": 2}]
+    code, env, err = lauf("pi", rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["raw_output"].strip() == "fertig"
+    assert env["meta"].get("ende") == _ende("pi")
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("rc", (0, 9))
+def test_build_reicht_fakten_weiter(lauf, cli, rc):
+    rows = _rows(cli, "B")
+    calls, changed = _expected(rows, cli, "B")
+    payload = rows if rc == 0 else _strom(rows) + "{kaputt\n"
+    result, err = lauf(cli, payload, rc=rc, via_build=True)
+    assert result["adapter_exit"] == (0 if rc == 0 else 1), (result, err)
+    assert result["returncode"] == rc, (result, err)
+    assert result["run_status"] == ("ok" if rc == 0 else "run_error")
+    assert result.get("werkzeug_aufrufe") == calls, "build verliert Werkzeugfakten"
+    assert result.get("geaenderte_dateien") == changed, "build verliert Aenderungsfakten"
+    assert result.get("ende") == _ende(cli)
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_erhalt_leere_antwort_ist_fehler(lauf, cli):
+    code, env, err = lauf(cli, "")
+    assert code == 1, err
+    assert env["raw_output"] == ""
+    assert env["meta"]["run_status"] != "ok"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_erhalt_teiltext_bleibt_raw_output(lauf, cli):
+    rows = _rows(cli)
+    code, env, err = lauf(cli, _strom(rows) + "{kaputt\n")
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["raw_output"].strip() in ("fertig", "fertig.")
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_ohne_abschluss_ist_kein_erfolg(lauf, cli):
+    code, env, err = lauf(cli, _without_end(_rows(cli, "B"), cli))
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_unbekannter_endegrund_ist_fehler(lauf, cli):
+    rows = _rows(cli)
+    key = {"opencode": "reason", "pi": "stopReason", "claude": "stop_reason"}[cli]
+    _final(rows, cli)[key] = "nicht_dokumentiertes_ende_582"
+    code, env, err = lauf(cli, rows)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+
+
+def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
+    source = FIX.parent / "cli_struct_20260901_agy_stream_stdout.jsonl"
+    code, env, err = lauf("agy", source.read_text(encoding="utf-8"))
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert all(field not in env["meta"] for field in FELDER)
