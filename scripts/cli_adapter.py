@@ -972,6 +972,9 @@ def _trace_ergebnis(rc):
 VERBRAUCH_NAME = "cli_adapter.verbrauch"
 """W6 (#1508): Name des Kind-Laufs `run_type="llm"` unter der Huelle."""
 
+SITZUNGS_NAME = "cli_adapter.sitzung"
+"""W-MW-1a (#5533): Nachgetragene Sitzungs-Generation, keine Adapter-Nutzung."""
+
 _HUELLE_FADEN = {}
 """W6: der Faden (`ks_tp`) der laufenden Huelle, den `_mit_trace` ablegt; leer
 = kein Faden bekannt (dann bleibt die Generation ein normales Kind)."""
@@ -1165,7 +1168,7 @@ def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
                 # Text. Freie numerische Metadaten bleiben numerisch; der
                 # Collector mappt sie nach gen_ai.usage.cache_*_input_tokens.
                 metadata.update({"ks_" + k: v for k, v in details.items()})
-            kontext = (_sitzungs_spur(VERBRAUCH_NAME, "llm", startzeit, metadata)
+            kontext = (_sitzungs_spur(SITZUNGS_NAME, "llm", startzeit, metadata)
                        if kurzname == "sitzung" else _ls_trace(
                            name=VERBRAUCH_NAME, run_type="llm", metadata=metadata, **_kw))
             with kontext as lauf:

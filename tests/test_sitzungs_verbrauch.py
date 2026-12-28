@@ -672,8 +672,11 @@ def test_startzeit_erreicht_installiertes_sdk(monkeypatch):
         return 0
     with tracing_context(enabled=True, client=client):
         assert ca._mit_trace(senden, args) == 0
-    assert {u['name'] for u in updates} == {ca.TRACE_NAME, ca.VERBRAUCH_NAME}
-    assert {u['name'] for u in creates} == {ca.TRACE_NAME, ca.VERBRAUCH_NAME}
+    assert ca.SITZUNGS_NAME == 'cli_adapter.sitzung'
+    assert ca.VERBRAUCH_NAME == 'cli_adapter.verbrauch'
+    assert ca.TRACE_NAME == 'cli_adapter.run'
+    assert {u['name'] for u in updates} == {ca.TRACE_NAME, ca.SITZUNGS_NAME}
+    assert {u['name'] for u in creates} == {ca.TRACE_NAME, ca.SITZUNGS_NAME}
     assert all(u['start_time'] == zeit for u in creates + updates)
     assert all(u['end_time'] == zeit for u in updates)
 
@@ -689,7 +692,7 @@ def test_harness_stichprobe_und_rollen_lassen_sitzungen_aus():
                 metadata={'cli': 'claude', 'rolle': 'bau'})
     sitzung = dict(id='sitzung', traceId='ts', name='cli_adapter.run', startTime=zeit,
                    metadata={'cli': 'claude', 'rolle': 'hauptsitzung', 'anlass': 'sitzung'})
-    kind = dict(id='generation', traceId='ts', name='cli_adapter.verbrauch', startTime=zeit)
+    kind = dict(id='generation', traceId='ts', name='cli_adapter.sitzung', startTime=zeit)
     daten = [echt, sitzung, kind]
     assert hm.rollen_anteile(daten)['claude']['n'] == 1
     assert hm.messen(daten, {}, datetime(2026, 12, 26, tzinfo=timezone.utc)) == hm.messen(
@@ -872,7 +875,7 @@ def test_huelle_traegt_rolle_ticket_und_nutzung_mit_1h_cache(welt, sender):
     regel = config["processors"]["transform/sitzungs_usage"]["trace_statements"][0]
     assert regel == ('set(span.attributes["langfuse.observation.usage_details"], '
         'span.attributes["langsmith.metadata.ks_sitzungs_usage"]) '
-        'where span.name == "cli_adapter.verbrauch" and '
+        'where span.name == "cli_adapter.sitzung" and '
         'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
         'span.attributes["langsmith.metadata.ks_sitzungs_usage"] != nil')
     assert "transform/sitzungs_usage" in config["service"]["pipelines"]["traces/langfuse"]["processors"]
@@ -1177,7 +1180,7 @@ def test_haiku_wird_je_anfrage_in_die_richtige_preisstufe_gelegt(welt, sender):
     regel = config['processors']['transform/sitzungs_usage']['trace_statements'][1]
     assert regel == ('set(span.attributes["langfuse.observation.cost_details"], '
         'span.attributes["langsmith.metadata.ks_sitzungs_kosten"]) '
-        'where span.name == "cli_adapter.verbrauch" and '
+        'where span.name == "cli_adapter.sitzung" and '
         'span.attributes["langsmith.metadata.ks_verbrauch_cli"] == "sitzung" and '
         'span.attributes["langsmith.metadata.ks_sitzungs_kosten"] != nil')
 

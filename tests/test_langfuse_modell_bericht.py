@@ -544,6 +544,33 @@ def test_sitzungs_pakete_zaehlen_nicht_als_laeufe(fake, kosten_lesen, lauf_lesba
     assert ('1.25' in ausgabe) if kosten_lesen else ('nicht abgefragt' in ausgabe)
 
 
+@pytest.mark.parametrize('kosten_lesen', [True, False])
+@pytest.mark.parametrize('wiederholt', [False, True])
+def test_gescheitertes_sitzungs_paket_zaehlt_nur_als_exportfehler(fake, kosten_lesen, wiederholt):
+    """Faengt doppelt gezaehlte Nachrichten/Kosten beim Wiederholen eines Pakets.
+    Nachbar test_sitzungs_pakete_zaehlen_nicht_als_laeufe kennt kein run_error.
+    Grenze: echte Bericht-Pipeline, nicht die Langfuse-Filter-Schnittstelle.
+    Rueckverfolgung: BAUPLAN_SYS-MODELLWAHL-NEU-01.md, Messen (W-MW-1),
+    Ebene B: „nichts Altes wird umgedeutet“.
+    """
+    fehler = huelle(1, rolle='hauptsitzung', anlass='sitzung')
+    fehler['metadata']['verbrauch_nachrichten'] = '5'
+    fehler['output'] = json.dumps({'run_status': 'run_error'})
+    hs = [fehler]
+    if wiederholt:
+        ok = huelle(2, rolle='hauptsitzung', anlass='sitzung')
+        ok['metadata']['verbrauch_nachrichten'] = '5'
+        hs.append(ok)
+    fake(Fake(hs, kosten={'t1': .75, 't2': .75}))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=kosten_lesen)
+    assert b['sitzungen'] == [dict(modell='m1', rolle='hauptsitzung',
+        pakete=int(wiederholt), nachrichten=5 if wiederholt else 0,
+        kosten_usd=.75 if wiederholt and kosten_lesen else None, export_fehler=1)]
+    assert b['huellen_im_fenster'] == 0 and b['zellen'] == []
+    abschnitt = mb.text(b).split('## Hauptsitzung und Helfer', 1)[1].split('## ', 1)[0]
+    assert '| m1 | hauptsitzung | %d | %d |' % (int(wiederholt), 5 if wiederholt else 0) in abschnitt
+
+
 def test_zellen_bildung_modell_rolle_aufgabenart(fake):
     hs = [huelle(1, "m1", rolle="bauer", fassung="direkt"),
           huelle(2, "m1", attr_rolle="ks-pruefer", attr_fassung="attribut"),
