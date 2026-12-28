@@ -184,7 +184,12 @@ _LAUF_INTERN = "--lauf-intern"
 #: Kindprozess erbt die Umfeld-Umgebung, nicht die Sitzungs-Umgebung; CLIs, die
 #: nur über den Sitzungs-PATH erreichbar sind, waeren im Lauf sonst nicht
 #: auffindbar. Start- und Log-Meldung nennen die Grenze laut (kein stilles Limit).
+#: Orts-Lesestelle: wurzeln.py; nur System-Ort und Papier-Wurzel uebernehmen,
+#: keine weiteren Orts-Variablen (deren Ordner muessen hier nicht existieren).
+#: PYTHONPATH fehlt bewusst: wirkt auf jeden Python-Unterprozess und kann
+#: gleichnamige Module der ausgewaehlten Code-Fassung verdecken.
 _STEUER_ENV = (
+    *_wurzeln.ENV_SYSTEM_ORT, *_wurzeln.ENV_PAPIER_ROOT,
     "KS_TEST_TOR", "KS_PLAN_TOR", "KS_ESKALATION",
     "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_TEST_ROOT",
     "KS_FAKE_CLI", "KS_FAKE_CLI_ARGS",
@@ -2043,13 +2048,20 @@ def _plan_doc_liste(args):
     return []
 
 
-def _vorflug_plan_docs(args):
+def _plan_wurzel():
+    """Plan-Papiere wie im Graphen aufloesen; Code und Papier koennen getrennt sein."""
+    try:
+        return _gp().plan_wurzel({"workspace_root": str(REPO_ROOT)})
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _wurzeln.WurzelFehler(
+            f"Plan-Wurzel fuer {REPO_ROOT} nicht lesbar: {exc}") from exc
+
+
+def _vorflug_plan_docs(args, ticket_nr=None):
     """Fehlertext oder None: dieselbe Pruefung wie der Graph spaeter
-    (`plan_fingerprint`), gegen dieselbe Wurzel. Die Plan-Papiere liegen immer
-    im Steuer-Ordner `REPO_ROOT` (Graph: `plan_wurzel` = REPO_ROOT mit
-    `--plan-im-steuerordner`, das der Starter bei `--workspace-root` mitgibt,
-    sonst `arbeits_wurzel` = REPO_ROOT). Mit `--plan-auftrag` schreibt der
-    Plan-Knoten das Ziel-Dokument erst: dann nur die Form, nicht die Existenz."""
+    (`plan_fingerprint`), gegen dessen Plan-Wurzel (ggf. Papier-Ordner).
+    Mit `--plan-auftrag` schreibt der Plan-Knoten das Ziel-Dokument erst:
+    dann nur die Form, nicht die Existenz."""
     try:
         docs = _plan_doc_liste(args)
     except (OSError, UnicodeDecodeError) as exc:
@@ -2064,11 +2076,29 @@ def _vorflug_plan_docs(args):
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
     import plan_fingerprint  # noqa: E402
+    try:
+        wurzel = _plan_wurzel()
+    except _wurzeln.WurzelFehler as exc:
+        return f"{exc}. Abbruch vor dem Graph-Start."
+    if any(os.environ.get(name, "").strip() for name in _wurzeln.ENV_PAPIER_ROOT):
+        try:
+            # Ein zusaetzlicher Git-Leseaufruf nur bei gesetzter Papier-Wurzel;
+            # die eigene Nummer liefert starte() aus seiner vorhandenen Pruefung.
+            zweig = _wurzeln._ticket_git(wurzel, "rev-parse", "--abbrev-ref", "HEAD")
+            fremd = re.fullmatch(r"ticket/(\d+)-.+", zweig) if zweig else None
+            if fremd is not None:
+                eigene_nr = ticket_nr if ticket_nr is not None else _ticket_identitaet()[0]
+                if fremd.group(1) != eigene_nr:
+                    return (f"KS_PAPIER_ROOT: Plan-Wurzel {wurzel} gehoert zu Ticket "
+                            f"#{fremd.group(1)} statt zum eigenen Ticket #{eigene_nr}. "
+                            "Abbruch vor dem Graph-Start.")
+        except (_wurzeln.WurzelFehler, TicketOrdnerFehler) as exc:
+            return f"{exc}. Abbruch vor dem Graph-Start."
     if args.plan_auftrag is not None:
         gesehen = {}
         for roh in docs:
             schluessel, _voll, grund = plan_fingerprint._plan_doc_kanonisch(
-                REPO_ROOT, roh)
+                wurzel, roh)
             if schluessel is None:
                 return f"Plan-Doc ungueltig: {grund}. Abbruch vor dem Graph-Start."
             if schluessel in gesehen:
@@ -2076,11 +2106,17 @@ def _vorflug_plan_docs(args):
                         f"(normalisiert {schluessel!r}, zuerst als "
                         f"{gesehen[schluessel]!r}). Abbruch vor dem Graph-Start.")
             gesehen[schluessel] = roh
-        return None
-    fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(REPO_ROOT, docs)
-    if fp is None:
-        return (f"Plan-Doc ungueltig: {grund} (Wurzel {REPO_ROOT}). "
-                f"Abbruch vor dem Graph-Start.")
+    else:
+        fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(wurzel, docs)
+        if fp is None:
+            return (f"Plan-Doc ungueltig: {grund} (Wurzel {wurzel}). "
+                    f"Abbruch vor dem Graph-Start.")
+    for name in _wurzeln.ENV_PAPIER_ROOT:
+        if os.environ.get(name, "").strip():
+            print(f"[graph-starter] Plan-Wurzel: {wurzel} "
+                  f"(aus {name}, Vorrang vor dem Papier-Ordner des Tickets)",
+                  file=sys.stderr)
+            break
     return None
 
 
@@ -2123,7 +2159,11 @@ def _vorflug_bau_auftrag_plan(args, teil):
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
     import plan_bindung  # noqa: E402
-    treffer = plan_bindung.urteil(REPO_ROOT, text, docs)
+    try:
+        wurzel = _plan_wurzel()
+    except _wurzeln.WurzelFehler as exc:
+        return f"{exc}. Abbruch vor dem Graph-Start."
+    treffer = plan_bindung.urteil(wurzel, text, docs)
     if not treffer:
         return None
     return (plan_bindung.meldung(
@@ -2406,11 +2446,16 @@ def _vorflug_regel_draft(args, teil):
         docs = _plan_doc_liste(args)
     except (OSError, UnicodeDecodeError):
         docs = []  # den Lesefehler meldet _vorflug_plan_docs schon vorher
+    if docs:
+        try:
+            wurzel = _plan_wurzel()
+        except _wurzeln.WurzelFehler as exc:
+            return f"{exc}. Abbruch vor dem Graph-Start."
     quellen = []
     for doc in docs:
         pfad = Path(doc)
         if not pfad.is_absolute():
-            pfad = Path(REPO_ROOT) / doc
+            pfad = Path(wurzel) / doc
         try:
             text = pfad.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -2717,7 +2762,7 @@ def starte(args) -> int:
         fehler = _vorflug_native(args.native)
         if fehler:
             return _fail(fehler)
-    fehler = _vorflug_plan_docs(args)
+    fehler = _vorflug_plan_docs(args, ticket_nr=_nr)
     if fehler:
         return _fail(fehler)
     fehler = _vorflug_pruefer_override(args, teil)
