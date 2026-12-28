@@ -2146,8 +2146,10 @@ def build_node(state: GraphState) -> dict:
     if result.returncode == 0 and not _ist_test_welle(state["welle_id"]):
         try:
             umfang = bau_umfang.messen(
-                task_file, marke_updates["bau_start_head"],
-                marke_updates["bau_start_stand"],
+                task_file, (marke_updates["bau_start_head"] if "bau_start_head" in marke_updates
+                            else state.get("bau_start_head")),
+                (marke_updates["bau_start_stand"] if "bau_start_stand" in marke_updates
+                 else state.get("bau_start_stand")),
                 (marke_updates["umfang_erststand"] if "umfang_erststand" in marke_updates
                  else state.get("umfang_erststand")),
                 Path(_arbeitsbaum), state["welle_id"], vorher_stand=umfang_vorher)
@@ -3537,9 +3539,12 @@ def commit_node(state: GraphState) -> dict:
     try:
         basis_lauf = _git_im_ordner(wurzel, "merge-base", "origin/main", "HEAD")
         if basis_lauf.returncode != 0 or not basis_lauf.stdout.strip():
-            return block("Merge-Basis mit origin/main nicht lesbar: %s"
-                         % _git_fehlertext(basis_lauf))
-        basis = basis_lauf.stdout.strip()
+            basis = state.get("bau_start_head") or "HEAD"
+            sys.stderr.write("[COMMIT] WARNUNG: Merge-Basis mit origin/main nicht lesbar: "
+                             "%s; Vergleichsbasis: %s; Inhaltspruefung laeuft weiter.\n"
+                             % (_git_fehlertext(basis_lauf), basis))
+        else:
+            basis = basis_lauf.stdout.strip()
         stand = _git_im_ordner(wurzel, "status", "--porcelain", *pfade,
                                fehler="surrogateescape")
         if stand.returncode != 0:
@@ -3627,22 +3632,26 @@ def commit_node(state: GraphState) -> dict:
                                fehler="surrogateescape")
         if eigen.returncode != 0:
             return block("eigene Commit-Dateien nicht lesbar: %s" % _git_fehlertext(eigen))
+        schaeden = []
         for p in (eigen.stdout or "").split(chr(0)):
             if p and p not in kandidaten:
                 fehler = pruefe_datei(p, ref="HEAD")
                 if fehler is not None:
-                    return schaden(fehler)
+                    schaeden.append("Fassung in HEAD: %s" % fehler)
+        # Vor jedem Index-Schreiben alle Bau-Kandidaten pruefen, auch wenn
+        # daneben bereits ein Schaden in HEAD gefunden wurde.
+        for p in kandidaten:
+            fehler = pruefe_datei(p)
+            if fehler is not None:
+                schaeden.append(fehler)
+        if schaeden:
+            return schaden("; ".join(schaeden))
         if not kandidaten:
             if kopf_bewegt:
                 return {"bau_commits": runde}
             if runde == 1 and state.get("build_returncode") == 0:
                 return block("Bau hat nichts geändert")
             return {}
-        # Vor jedem Index-Schreiben nur die Bau-Kandidaten pruefen.
-        for p in kandidaten:
-            fehler = pruefe_datei(p)
-            if fehler is not None:
-                return schaden(fehler)
         # Kein :(exclude) beim add: Git lehnt es fuer eine per info/exclude
         # ignorierte Datei mit Exit 1 ab (Befund 58-t992). Das reset haelt beide
         # Papiere auch dann draussen, wenn sie schon vorgemerkt sind (add -f).
@@ -5416,10 +5425,21 @@ def _hinweis_kommentar_schreiben(state):
                 i, len(hinweise), _pruef_zeilen._einzeilig(h["pruefer"])))
             zeilen.extend(_pruef_zeilen._zitat([h["hinweis"]], ""))
     if _router_urteil_bindet_nicht(state):
-        # NO-GO bleibt als Wortlaut erhalten, auch wenn der Router weitergeht.
-        befund = e2_maengel_block(state.get("pruefen_report"), 1)
-        if befund:
-            zeilen.extend(_pruef_zeilen._zitat([befund], ""))
+        # Nur die strukturierten NO-GO-Funde sichern, keinen Rohbericht.
+        report = state.get("pruefen_report")
+        if isinstance(report, dict) and isinstance(report.get("findings"), list):
+            for finding in report["findings"]:
+                if not isinstance(finding, dict) or finding.get("verdict") != "NO-GO":
+                    continue
+                for feld, titel in (("blockers", "Blocker"), ("einwaende", "Einwand"),
+                                    ("note", "Notiz")):
+                    wert = finding.get(feld)
+                    werte = [wert] if feld == "note" else wert
+                    if isinstance(werte, (list, tuple)):
+                        for textwert in werte:
+                            if isinstance(textwert, str) and textwert.strip():
+                                zeilen.extend(_pruef_zeilen._zitat(
+                                    ["%s: %s" % (titel, textwert)], ""))
     import absender_vormerkung
     text = absender_vormerkung.mit_sitzungsmarke("\n".join(zeilen))
     try:
@@ -7279,9 +7299,11 @@ def _treue_luecken_zeilen(treue_report) -> list:
                             anfang = i + 1
                     saetze.append(folge[anfang:])
                     alle_verneint = all(
-                        re.search(r'\bkein(?:e|en)?\b.*?\blücken?\b|'
-                                  r'\bnicht\s+als\s+["„“”»«]*lücken?\b',
-                                  s, re.IGNORECASE)
+                        (re.search(r'\bkein(?:e|en)?\s+(?:\w+\s+){0,2}["„“”»«]*lücken?\b|'
+                                   r'\bnicht\s+als\s+["„“”»«]*lücken?\b',
+                                   s, re.IGNORECASE)
+                         and not re.search(r'\blücken?\b.*?(?:\bund\b|\bsowie\b|:|[—–])',
+                                           s, re.IGNORECASE))
                         or re.fullmatch(
                             r'(?:sie sind unter|siehe|vgl|verweis auf)\s*'
                             r'["„“”»«]*freie befunde["„“”»«]*\s*(?:aufgeführt)?',

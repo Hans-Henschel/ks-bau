@@ -70,7 +70,6 @@ def ticket_ordner(tmp_path, monkeypatch):
     _schreibe(wurzel, "fremd.txt", "alt\n")
     _git(wurzel, "add", "-A")
     _git(wurzel, "commit", "-q", "-m", "Anfang")
-    _git(wurzel, "update-ref", "refs/remotes/origin/main", "HEAD")
     return wurzel
 
 

@@ -18,7 +18,13 @@ import start_hilfe
 gp = hinweise.gp
 lauf = profil.lauf
 spur = teile.spur
-ticket_ordner = commits.ticket_ordner
+basis_ticket_ordner = commits.ticket_ordner
+
+
+@pytest.fixture
+def ticket_ordner(basis_ticket_ordner):
+    _git(basis_ticket_ordner, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return basis_ticket_ordner
 rohrepo = texte.rohrepo
 _hinweis_versand_grenze = hinweise._hinweis_versand_grenze
 _griffe_zu = hinweise._griffe_zu
@@ -178,6 +184,11 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     ("Lückenliste: keine. Es gibt kein Lücke-Urteil. Die Zusage zur Anmeldung wurde ausgelassen.", 1),
     ("Lückenliste: keine. Zwei Lücken bleiben.", 1),
     ('**Lückenliste: keine.** Unter den Aussagen gibt es kein „Lücke"-Urteil. Die verworfenen Bausteine (u. a. Rückfall, ≈Z. 425–441) sind keine Aussagen der Ziel-Karte und werden daher nicht als Lücken gegen sie gewertet; sie sind unter „Freie Befunde" aufgeführt.', 0),
+    ("Lückenliste: keine. Es gibt keine Lücken und die Zusage zur Anmeldung ist nur teilweise umgesetzt.", 1),
+    ("Lückenliste: keine. Für die Anmeldung steht keine Zeile im Plan und das ist eine Lücke.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken sowie eine unvollständige Zusage.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken: die Zusage ist teilweise umgesetzt.", 1),
+    ("Lückenliste: keine. Es gibt keine Lücken — die Zusage ist teilweise umgesetzt.", 1),
     # Router Runde 2: ausdruecklich verneinte offene Luecken sind keine Luecke.
     ("Lückenliste: keine. Es gibt keine offenen Lücken.", 0),
     ("Lückenliste: keine. Es gibt keine offene Lücke.", 0),
@@ -217,6 +228,12 @@ def test_f1_schaden_geht_in_reparatur_runde(lauf, tmp_path, monkeypatch, spur):
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd: _git(cwd, "rev-parse", "HEAD"))
     start = _git(ticket, "rev-parse", "HEAD")
     briefe = []
+    messungen = []
+    import bau_umfang
+    def messen(task, head, stand, *args, **kwargs):
+        messungen.append((head, stand))
+        return None  # Beobachtungs-Grenze; Git und Reparatur-Graph bleiben echt.
+    monkeypatch.setattr(bau_umfang, "messen", messen)
 
     def antwort(etikett, namen):
         if etikett == "bau":
@@ -235,6 +252,9 @@ def test_f1_schaden_geht_in_reparatur_runde(lauf, tmp_path, monkeypatch, spur):
     teile._runner_einhaengen(monkeypatch, spur, antwort)
     out = gp.run(state, von="bau", bis="pruefung")
     assert len(briefe) == 2, out.get("commit_block_grund")
+    assert len(messungen) == 2, messungen
+    assert messungen[0] == messungen[1]
+    assert messungen[1][0] == start
     assert not out.get("commit_block_grund")
     assert out["test_returncode"] == 0
     assert {"kaputt.py", "gesund.py"} <= set(_git(ticket, "show", "--name-only", "--format=", "HEAD").splitlines())
@@ -275,13 +295,37 @@ def test_f1_compile_ressourcenfehler_ist_schaden(ticket_ordner, monkeypatch, feh
     assert gp.route_nach_commit(out) == "eskalation_node"
 
 
-def test_f1_unlesbare_merge_basis_blockt(ticket_ordner):
+@pytest.mark.parametrize("mit_start", [True, False])
+def test_f1_ohne_merge_basis_gilt_bau_start(ticket_ordner, capsys, mit_start):
     _git(ticket_ordner, "update-ref", "-d", "refs/remotes/origin/main")
+    start = _git(ticket_ordner, "rev-parse", "HEAD")
     (ticket_ordner / "neu.py").write_bytes(b"x = 1")
+    (ticket_ordner / "kaputt.py").write_bytes(b"def kaputt(:")
+    state = commits._state(ticket_ordner, eskalation_aktiv=True,
+                           bau_start_head=start if mit_start else None)
+    out = gp.commit_node(state)
+    assert "kaputt.py" in str(out.get("test_rot_block")), out
+    assert "Merge-Basis" in capsys.readouterr().err
+    assert _git(ticket_ordner, "rev-parse", "HEAD") == start
+    (ticket_ordner / "kaputt.py").write_bytes(b"x = 2")
+    assert gp.commit_node(state) == {"bau_commits": 1}
+    assert {"neu.py", "kaputt.py"} <= set(_git(
+        ticket_ordner, "show", "--name-only", "--format=", "HEAD").splitlines())
+
+
+def test_f1_alle_schaeden_mit_head_fassung(ticket_ordner):
+    (ticket_ordner / "frueher.py").write_bytes(b"def kaputt(:")
+    _git(ticket_ordner, "add", "frueher.py")
+    _git(ticket_ordner, "commit", "-m", "Fruehere Runde")
     kopf = _git(ticket_ordner, "rev-parse", "HEAD")
-    out = gp.commit_node(commits._state(ticket_ordner, eskalation_aktiv=True))
-    assert "Merge-Basis" in out["commit_block_grund"]
+    (ticket_ordner / "jetzt.md").write_bytes(b"Text" + bytes([0]))
+    out = gp.commit_node(commits._state(
+        ticket_ordner, bau_start_head=kopf, eskalation_aktiv=True))
+    grund = str(out.get("test_rot_block"))
+    assert "frueher.py" in grund and "jetzt.md" in grund, grund
+    assert "Fassung in HEAD" in grund
     assert _git(ticket_ordner, "rev-parse", "HEAD") == kopf
+    assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
 
 
 def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys):
@@ -300,7 +344,11 @@ def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
     state = hinweise._hinweis_state(ticket_ordner, pruefen_verdict="NO-GO", pruefen_returncode=2,
                                     audit_urteil_vermerk="go: bindet nicht")
     state["pruefen_report"]["findings"][0].update(
-        blockers=["Blocker-Wortlaut"], einwaende=["Einwand-Wortlaut"])
+        verdict="NO-GO", blockers=["Blocker-Wortlaut"], einwaende=["Einwand-Wortlaut"],
+        note="Notiz-Wortlaut", raw_output="Rohtext darf nicht in den Kommentar")
+    state["pruefen_report"]["findings"].append({
+        "cli": "test", "model": "test", "verdict": "GO",
+        "note": "GO-Notiz nicht anhaengen", "hinweise": [], "unter_schwelle": []})
     texte = []
     def gh(*args):
         texte.append(gp.Path(args[-1]).read_text(encoding="utf-8"))
@@ -310,3 +358,19 @@ def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
     assert status == "bestaetigt", grund
     assert "Blocker-Wortlaut" in texte[0] and "Einwand-Wortlaut" in texte[0]
     assert "Rand-Hinweis eins" in texte[0]
+    assert "Notiz-Wortlaut" in texte[0]
+    assert "Rohtext darf nicht" not in texte[0]
+    assert "GO-Notiz nicht" not in texte[0]
+
+
+def test_f3_status_liest_nur_faden_ohne_netz(tmp_path, monkeypatch, capsys):
+    werte = hinweise._bereit_state(
+        pruefen_report={"router_lektuere_noetig": True,
+                        "audit_inventar": {"ticket": 92}})
+    def kein_netz(*args, **kwargs):
+        pytest.fail("Status darf Hinweise nicht ueber das Netz sichten")
+    monkeypatch.setattr(gp, "_hinweise_ungesichtet", kein_netz)
+    rc = hinweise._status_hinweis_stub(monkeypatch, tmp_path, "ticket-92", werte)
+    text = capsys.readouterr().out
+    assert rc == 0, text
+    assert "Teil-Ende vor abschluss_node" in text
