@@ -46,6 +46,10 @@ def welt(tmp_path, monkeypatch):
     zu.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(w, "werkstatt_wurzel", lambda: tmp_path)
     werte, tags, gesehen = {}, {}, {}
+    # Package discovery is the external boundary too, including empty queries.
+    original_spec = w.importlib.util.find_spec
+    monkeypatch.setattr(w.importlib.util, 'find_spec', lambda name: (
+        object() if name in ('nvchecker', 'jq', 'packaging') else original_spec(name)))
 
     def nv(config, old, env):
         # Fake external selection: generated regexes are also asserted directly.
@@ -386,7 +390,7 @@ def test_totalausfall_exit_1(welt, monkeypatch, capsys):
     assert "nvchecker fehlt" in capsys.readouterr().err
     monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(w.Abbruch, match="nvchecker fehlt"):
-        ECHTES_NV({}, {}, w.git_umgebung())
+        w.laufen(heute=HEUTE)  # Discovery moved to the run entrance, before queries.
 
 
 def test_buchstaben_anhang_echter_vergleich(welt, monkeypatch):
@@ -1077,6 +1081,47 @@ def test_link_vergleich_und_weitere_vorab_woerter(welt, monkeypatch):
             assert 'alt' not in gesehen
         assert w.tag_form(eintrag(), '1.0', tags[repo], repo=repo) is None
     assert w.tag_form(eintrag(), '1.0', ['v1.0-linux'], repo=repo) is not None
+
+
+def test_fehlendes_paket_auch_ohne_abfrage_exit_1(welt, monkeypatch, capsys):
+    lauf, _, tags, _, _ = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['v2.0']
+    for e in (eintrag(version=None), eintrag(version='latest'),
+              eintrag(quelle='Text'), eintrag(quelle=repo)):
+        lauf([e])
+        with monkeypatch.context() as mp:
+            mp.setattr(w.importlib.util, 'find_spec', lambda name: None if name == 'nvchecker' else object())
+            mp.setattr(w, 'tags_abrufen', lambda *args: pytest.fail('Paketpruefung muss vor Netz liegen'))
+            assert w.main(['--json', '--nur-pruefen']) == 1
+            err = capsys.readouterr().err
+            assert 'nvchecker fehlt' in err and 'requirements-worker.txt' in err
+
+
+def test_offener_block_nennt_seine_kennung(welt, capsys):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag(f'SW-{i:04}') for i in range(50)])
+    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    normal = p.read_text(encoding='utf-8')
+    # The 30th block, not the first or the last, lacks its closing fence.
+    text = normal.replace('kennung: SW-0029', 'kennung: SW-OFFEN-' + 'x' * 100)
+    blocks = text.split('```spielwissen')
+    blocks[30] = blocks[30].removesuffix('```\n')
+    p.write_text('```spielwissen'.join(blocks), encoding='utf-8')
+    assert w.main(['--json']) == 1
+    err = capsys.readouterr().err
+    assert p.name in err and 'SW-OFFEN-' + 'x' * 100 in err
+    assert 'SW-0000' not in err and 'SW-0030' not in err
+    assert str(p.parent) not in err and '…' not in err
+
+
+def test_npm_paket_mit_kodiertem_schraegstrich(welt):
+    lauf, v, _, gesehen, _ = welt
+    v['alt'] = '1.1'
+    for path in ('@babel%2Fcore/latest', '@babel%2fcore/latest', '@babel/core/latest'):
+        d = lauf([eintrag(quelle='https://registry.npmjs.org/' + path)])
+        assert gesehen['alt'] == {'source': 'npm', 'npm': '@babel/core'}
+        assert d['melden'][0]['neu'] == '1.1' and not d['eingeschraenkt']
 
 
 def test_zwei_laeufe_kennung(welt):
