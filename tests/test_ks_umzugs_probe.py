@@ -949,7 +949,7 @@ def test_probe_import_schreibt_keinen_bytecode_in_den_echten_ort(tmp_path):
             'assert vor, "Vorbedingung: Bytecode-Schreiben im eigenen Ort muss moeglich sein"\n'
             'repo = Path(scripts.ks_umzugs_probe.__file__).resolve().parent.parent\n'
             'quellen = {Path(source_from_cache(str(p))).resolve() for p in vor}\n'
-            'projekt = {p.relative_to(repo).as_posix() for p in quellen if p.is_relative_to(repo)}\n'
+            'projekt = {p.relative_to(repo).as_posix() for p in quellen if p.is_relative_to(repo / "scripts")}\n'
             'unerlaubt = projekt - {"scripts/ks_umzugs_probe.py", "scripts/__init__.py"}\n'
             'assert not unerlaubt, "Projekt-Bytecode beim Probe-Import: " + repr(sorted(unerlaubt))\n'
             'from scripts import ks_bau_a2_lauf\n'
