@@ -1,5 +1,5 @@
 {
-  "handgriff": {"frei": false},
+  "handgriff": {"frei": true, "modell": "claude-sonnet-5-6", "prompt_fassung": "37c96d4226cd", "eintraege": 20, "fehler": 0, "pruefer_familie": "deepseek, google", "beleg": "docs/belege/cockpit_w15/stichprobe_handgriff.json"},
   "hook_zweck": {"frei": false},
   "ticket_titel": {"frei": false},
   "idee": {"frei": false}
