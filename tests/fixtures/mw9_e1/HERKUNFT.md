@@ -98,6 +98,36 @@ tests/test_mw9_e1_e3.py::test_ohne_abschluss_ist_kein_erfolg | BAUPLAN W-MW-9, B
 tests/test_mw9_e1_e3.py::test_unbekannter_endegrund_ist_fehler | BAUPLAN W-MW-9, Ergebnis und Zusätze richtig melden | „unbekannter Stopgrund“
 tests/test_mw9_e1_e3.py::test_erhalt_agy_ohne_unbelegte_fakten | BAUPLAN W-MW-9, Vertrag, Leser und Rückweg | „Unbekannt bleibt unbekannt“
 
+## E1/E3-Bau: ergaenzte Quellen und Vertragsberichtigungen
+
+Die RED-Zahlen und damaligen Belegluecken oben bleiben als Herkunft erhalten.
+Im Bau nachgeholt, ohne Modell-/Programmstarts:
+- Anthropic, **Stop reasons**, abgerufen 2026-12-28:
+  https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons.md
+  (`end_turn`: natuerliches Ende; `stop_sequence`: Stoppfolge;
+  `max_tokens`: Antwortlimit erreicht; `refusal`: Antwort verweigert).
+  Die HTML-Adresse gab zuerst HTTP 403; die offizielle Markdown-Fassung war erreichbar.
+- AI SDK, **generateText / Returns / finishReason**, abgerufen 2026-12-28:
+  https://ai-sdk.dev/docs/reference/ai-sdk-core/generate-text
+  nennt `stop | length | content-filter | tool-calls | error | interrupted | other`.
+  OpenCode-Mapping: native `step_finish.part.reason`, wie in opencode_A.jsonl;
+  die beiden negativen Werte sind gezielte Testmutationen, kein real beobachteter Lauf.
+- Neue Tests: `test_grund_fehlt_ist_kein_eigener_fehler` (fehlender Claude-Grund
+  bleibt null), `test_max_tokens_und_refusal_sind_kein_erfolg` (vier Mutationen,
+  Claude max_tokens/refusal, OpenCode length/content-filter; Teiltext und Belege bleiben).
+- Freigegebene Berichtigung im Pi-Test `test_abgeschnitten_oder_verweigert_ist_kein_erfolg`:
+  `toolUse` alt Ende-Grund toolUse, neu null (Vertrag: Werkzeug-Zwischenschritt ist kein Ende).
+  Dessen drei Textfaelle und `test_pi_neuversuch_mit_erholung`:
+  alt `fertig`, neu `fertig.`; Beleg pi_A.jsonl, letzte assistant message_end.
+- Weitere Vertragswidersprueche in test_cli_adapter.py, test_cli_adapter_pi.py und test_build.py wurden
+  gemaess allgemeiner Router-Freigabe berichtigt: kaputter/unvollstaendiger Strom
+  bekommt nicht mehr den von kontra geduldeten `*_unbekanntes_ereignis`-Grund;
+  `length` ist `antwort_abgeschnitten`; ein harmloser Zusatz mit spaeterem Resultat
+  ist Erfolg. Zwei Erfolgsattrappen bekamen den nativen finalen step_finish(stop),
+  eine Werkzeugattrappe part.id statt erfundenem part.callID. Rohpraefix-Diagnose
+  wurde durch explizit gepruefte Redaktion ersetzt (keine Werkzeug-Inhalte).
+  Jede Stelle mit alt/neu/Beleg steht im Baubericht `_runtime/2657/e1e3_BAUBERICHT.md`.
+
 ## Rot: je Instanz der Grund
 tests/test_mw9_e1_e3.py::test_erfolg_nennt_werkzeug_und_aenderung[A-opencode] | Werkzeugspur/ID/Status/Pfad fehlt trotz nativer Editierung
 tests/test_mw9_e1_e3.py::test_erfolg_nennt_werkzeug_und_aenderung[A-pi] | Werkzeugspur/ID/Status/Pfad fehlt trotz nativer Editierung

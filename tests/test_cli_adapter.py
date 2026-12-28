@@ -7,6 +7,11 @@ Modelle/Subprozesse gemockt — KEINE echten CLI-Calls. Deckt:
   * Binary nicht gefunden -> Exit 4
   * Happy-Path mit gemocktem Subprozess -> sauberes JSON auf stdout, Exit 0
 
+W-MW-9 contract refresh (V7, router release): broken/incomplete streams must
+not use *_unbekanntes_ereignis (kontra accepts that as an answer). Exact new
+reasons and redacted diagnostics follow vertrag_e1e3.md; checks remain active.
+Native field evidence: fixtures/mw9_e1/opencode_A.jsonl (part.id, final stop).
+
 Lauffaehig ohne pytest:  python tests/test_cli_adapter.py
 """
 import contextlib
@@ -2013,7 +2018,7 @@ def test_e2e_gesunder_lauf_laeuft_ohne_zeit_riegel_bis_ende():
     # ging die volle Dauer durch; der Grund ist AUSSCHLIESSLICH das fail-closed
     # unknown, nicht ein vorzeitiger Riegel.
     assert env["meta"]["duration_s"] >= 3.5, env["meta"]["duration_s"]
-    assert env["meta"]["abbruch_grund"] == "opencode_unbekanntes_ereignis", env["meta"]
+    assert env["meta"]["abbruch_grund"] == "opencode_strom_beschaedigt", env["meta"]
     assert env["meta"]["run_status"] == "run_error", env["meta"]
     # E2 fail-closed: nicht-JSON-Heartbeat wird weder Modelltext noch Falsch-`ok`.
     assert env["raw_output"] == "", repr(env["raw_output"])
@@ -2042,7 +2047,9 @@ def test_e2e_puls_datei_zeigt_den_zustand_waehrend_des_laufs():
     Limit-Wortlaut-Fall ist deterministisch anderswo abgedeckt (dieser Datei
     :987 via `_spawn_opencode`; Anlauf-Stopp in test_adapter_puls.py)."""
     import adapter_puls
-    stdout_jsonl = '{"type":"text","part":{"type":"text","text":"Paris"}}\n'
+    # The pulse test needs a complete native run, not an unterminated answer.
+    stdout_jsonl = ('{"type":"text","part":{"type":"text","text":"Paris"}}\n'
+                    '{"type":"step_finish","part":{"reason":"stop"}}\n')
     debug_stderr = "timestamp=2026-09-05T10:00:00Z level=INFO message=loading plugin cache\n"
     with tempfile.TemporaryDirectory() as d:
         pd = os.path.join(d, "puls.json")
@@ -2472,7 +2479,7 @@ def test_e2_gueltiger_text_dann_unknown_endet_run_error_nie_ok():
     assert set(env) == {"cli", "model", "raw_output", "meta"}, set(env)
     assert env["meta"]["run_status"] == "run_error", env["meta"]
     assert env["meta"]["run_status"] != "ok"
-    assert env["meta"]["abbruch_grund"] == "opencode_unbekanntes_ereignis", env["meta"]
+    assert env["meta"]["abbruch_grund"] == "opencode_strom_beschaedigt", env["meta"]
     assert env["raw_output"] == "Paris"                    # Teiltext sichtbar, aber NICHT ok
 
 
@@ -2866,7 +2873,7 @@ def test_e3_gueltiger_assistant_dann_kaputt_endet_run_error_nie_ok():
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-600:])
     env = json.loads(cp.stdout.strip().splitlines()[-1])
     assert env["meta"]["run_status"] == "run_error", env["meta"]
-    assert env["meta"]["abbruch_grund"] == "claude_unbekanntes_ereignis", env["meta"]
+    assert env["meta"]["abbruch_grund"] == "claude_strom_beschaedigt", env["meta"]
     assert env["raw_output"] == "Paris"
 
 
@@ -3267,7 +3274,9 @@ class _MarkeProc:
         self.captured_env = k.get("env")
         self.stdin = _MarkeStdin()
         # #5111: Der Markentest braucht eine Antwort, keinen Leerlauf (Exit 1).
-        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n')
+        # Native final stop is required for a successful, complete stream.
+        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n'
+                                b'{"type":"step_finish","part":{"reason":"stop"}}\n')
         self.stderr = _MarkeStrom()
 
     def poll(self):
@@ -3766,10 +3775,12 @@ def test_claude_command_lifecycle_dann_bericht_endet_ok(monkeypatch, tmp_path):
 
 
 def test_claude_erfundener_typ_bleibt_unauswertbar(monkeypatch, tmp_path):
+    # E3: structure-only extra before a complete result is explicitly harmless.
     code, env = _fix1_claude_lauf(monkeypatch, tmp_path, {"type": "erfunden"}, "Fertig")
-    assert code == ca.EX_RUN_ERROR
-    assert env["meta"]["run_status"] == "run_error"
-    assert env["meta"]["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert code == ca.EX_OK
+    assert env["meta"]["run_status"] == "ok"
+    assert env["meta"]["abbruch_grund"] is None
+    assert env["raw_output"] == "Fertig"
 
 
 # --------------------------------------------------------------------------- #
@@ -4327,11 +4338,13 @@ def test_wkont_s1_json_unlesbar_beleg():
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     beleg = meta["abbruch_beleg"]
     assert "art=json_unlesbar" in beleg, beleg
     assert "bytes=%d" % len(roh.encode("utf-8")) in beleg, beleg
-    assert _beleg_anfang(beleg).startswith(roh)
+    # No raw prefix: it could contain tool arguments. Shape/byte checks remain.
+    assert _beleg_anfang(beleg) == "[Inhalt ausgelassen]"
+    assert roh not in beleg
     assert len(_beleg_anfang(beleg)) <= ca.UNAUSWERTBAR_ANFANG_MAX
 
 
@@ -4340,7 +4353,7 @@ def test_wkont_s1_kein_objekt_beleg():
     cp = _lauf_echt_claude_jsonl("[1,2,3]\n")
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=kein_objekt" in meta["abbruch_beleg"]
 
 
@@ -4362,7 +4375,7 @@ def test_wkont_s1_zeile_zu_lang_beleg():
     cp = _lauf_echt_claude_jsonl(big)
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-300:])
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_unvollstaendig"
     beleg = meta["abbruch_beleg"]
     assert "art=zeile_zu_lang" in beleg, beleg
     assert "type=assistant" in beleg, beleg
@@ -4375,7 +4388,7 @@ def test_wkont_s1_rest_am_stromende_beleg():
     cp = _lauf_echt_claude_jsonl('{"type":"assistant"')
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-300:])
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=rest_am_stromende" in meta["abbruch_beleg"]
 
 
@@ -4406,7 +4419,7 @@ def test_wkont_s1_opencode_beleg_gefuellt_rest_unveraendert():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "opencode_strom_beschaedigt"
     assert "art=json_unlesbar" in meta["abbruch_beleg"]
 
 
@@ -4448,7 +4461,7 @@ def test_wkont_s2l_gegenprobe_ohne_result():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_unvollstaendig"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"]
     assert "type=user" in meta["abbruch_beleg"]
 
@@ -4460,7 +4473,7 @@ def test_wkont_s2l_gegenprobe_result_nur_vor_der_zeile():
         + _claude_ueberlange_user_zeile())
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_unvollstaendig"
 
 
 def test_wkont_s2l_gegenprobe_result_is_error():
@@ -4487,7 +4500,7 @@ def test_wkont_s2l_gegenprobe_rueckgabewert_ungleich_null():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"]
 
 
@@ -4525,7 +4538,7 @@ def test_wkont_s2l_gegenprobe_user_nicht_an_erster_stelle():
         _CLAUDE_ASSISTANT_PARIS + zeile + _CLAUDE_RESULT_OK)
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"]
 
 
@@ -4535,7 +4548,7 @@ def test_wkont_s2l_gegenprobe_ueberlange_user_zeile_bei_opencode():
     cp = _lauf_echt_opencode_jsonl(_claude_ueberlange_user_zeile())
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "opencode_strom_beschaedigt"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"]
 
 
@@ -4548,7 +4561,7 @@ def test_wkont_s2l_kaputte_kurze_zeile_neben_geduldeter_ueberlanger():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=json_unlesbar" in meta["abbruch_beleg"]
 
 
@@ -4568,7 +4581,7 @@ def test_wkont_k1_zweite_ueberlange_ohne_result_ist_fehler():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
 
 
 def test_wkont_k1_zwei_ueberlange_mit_result_danach_ok():
@@ -4592,7 +4605,7 @@ def test_wkont_k2_beleg_nennt_kaputte_kurze_zeile_nach_geduldeter():
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=json_unlesbar" in meta["abbruch_beleg"], meta["abbruch_beleg"]
 
 
@@ -4602,7 +4615,7 @@ def test_wkont_k2_beleg_der_ueberlangen_ohne_result():
     cp = _lauf_echt_claude_jsonl(_claude_ueberlange_user_zeile())
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_unvollstaendig"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"], meta["abbruch_beleg"]
 
 
@@ -4613,7 +4626,7 @@ def test_wkont_k2_beleg_kaputte_kurze_vor_ueberlanger_ohne_result():
         "kaputt\n" + _claude_ueberlange_user_zeile())
     meta = json.loads(cp.stdout.strip().splitlines()[-1])["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
-    assert meta["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "claude_strom_beschaedigt"
     assert "art=json_unlesbar" in meta["abbruch_beleg"], meta["abbruch_beleg"]
 
 
@@ -4697,7 +4710,8 @@ def test_t1267_ohne_sauberes_ende_bleibt_run_error(ende):
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    erwartet = "antwort_abgeschnitten" if '"length"' in ende else "opencode_strom_unvollstaendig"
+    assert meta["abbruch_grund"] == erwartet
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"], meta["abbruch_beleg"]
     assert "type=tool_use" in meta["abbruch_beleg"], meta["abbruch_beleg"]
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
@@ -4712,7 +4726,7 @@ def test_t1267_stop_vor_zweiter_ueberlanger_ohne_ende_ist_fehler():
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "opencode_strom_beschaedigt"
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
 
 
@@ -4731,7 +4745,7 @@ def test_t1267_ueberlange_zeile_mit_unbekanntem_anfang_ist_fehler(zeile):
         _OC_START + zeile + _OC_TEXT_PARIS + _OC_FINISH_STOP)
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "opencode_strom_beschaedigt"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"], meta["abbruch_beleg"]
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
 
@@ -4744,7 +4758,7 @@ def test_t1267_rueckgabewert_ungleich_null_kein_erfolg():
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "opencode_strom_beschaedigt"
     assert "art=zeile_zu_lang" in meta["abbruch_beleg"], meta["abbruch_beleg"]
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
 
@@ -4764,14 +4778,18 @@ def test_t1267_stop_dann_neuer_schritt_ohne_stop_ist_fehler(nachlauf):
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    erwartet = ("antwort_abgeschnitten" if '"length"' in nachlauf else
+                "opencode_strom_unvollstaendig" if nachlauf == _OC_START else
+                "opencode_strom_beschaedigt")
+    assert meta["abbruch_grund"] == erwartet
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
 
 
 def test_t1267_stop_dann_weiterer_schritt_mit_stop_ok():
     """Audit-Runde 1 (b): ueberlang -> stop -> step_start -> kurzes tool_use ->
     step_finish(stop) -> ok."""
-    kurz = _oc("tool_use", type="tool", tool="read", callID="call_2",
+    # Native opencode_A.jsonl uses part.id, not the former synthetic callID.
+    kurz = _oc("tool_use", type="tool", tool="read", id="call_2",
                state={"status": "completed", "input": {"filePath": "x"},
                       "output": "ok"})
     cp = _lauf_echt_opencode_jsonl(
@@ -4795,7 +4813,7 @@ def test_t1267_rest_ohne_zeilenende_length_ist_fehler():
     meta = _oc_meta(cp)["meta"]
     assert cp.returncode == ca.EX_RUN_ERROR, (cp.returncode, cp.stderr[-400:])
     assert meta["run_status"] == "run_error"
-    assert meta["abbruch_grund"] == "opencode_unbekanntes_ereignis"
+    assert meta["abbruch_grund"] == "antwort_abgeschnitten"
     assert "geduldet" not in cp.stderr, cp.stderr[-400:]
 
 

@@ -589,7 +589,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         res["abbruch_beleg"] = meta.get("abbruch_beleg") or ""
         res["run_status"] = meta.get("run_status")
         res["zustand"] = meta.get("zustand")
-        for key in ("thinking_verlangt", "thinking_gemessen", "thinking_abweichung"):
+        for key in ("thinking_verlangt", "thinking_gemessen", "thinking_abweichung",
+                    "werkzeug_aufrufe", "geaenderte_dateien", "ende"):
             if key in meta:
                 res[key] = meta[key]
         # Adapter-owned metadata, never parsed from the model's raw_output.

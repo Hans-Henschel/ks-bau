@@ -201,8 +201,11 @@ def test_pi_werkzeug_spur_envelope(tmp_path):
         events.append(json.dumps({"type": "tool_execution_start", "toolName": tool,
                                   "toolCallId": tool, "args": args}))
         erwartet.append({"werkzeug": tool, "pfad": args.get("path", ".")})
-    events.append(json.dumps({"type": "tool_execution_end", "toolName": "read",
-                              "result": {"content": "NICHT-SPEICHERN"}}))
+        # W-MW-9 contract: successful runs need matched, closed calls.
+        # Native shape: fixtures/mw9_e1/pi_A.jsonl tool_execution_end.
+        events.append(json.dumps({"type": "tool_execution_end", "toolName": tool,
+                                  "toolCallId": tool, "isError": False,
+                                  "result": {"content": "NICHT-SPEICHERN"}}))
     cp, _ = _adapter(tmp_path, "\n".join(events) + "\n" + _strom("fertig"), ws)
     meta = _umschlag(cp)["meta"]
     assert cp.returncode == 0
@@ -306,14 +309,15 @@ def test_pi_text_only_at_message_end():
 
 @pytest.mark.parametrize("case,reason,status", [
     ("error", "pi_assistant_error", "run_error"),
-    ("unknown", "pi_unbekanntes_ereignis", "run_error"),
-    ("stop_unknown", "pi_unbekanntes_ereignis", "run_error"),
-    ("unsettled", "pi_unbekanntes_ereignis", "run_error"),
+    # W-MW-9 / kontra: these are failures, not tolerated unknown-event answers.
+    ("unknown", "pi_zusatz_ungeklaert", "run_error"),
+    ("stop_unknown", "pi_endegrund_unbekannt", "run_error"),
+    ("unsettled", "pi_strom_unvollstaendig", "run_error"),
     ("aborted", "pi_abgebrochen", "abgebrochen"),
     ("length", "pi_unvollstaendig", "run_error"),
     ("deferred", "pi_unvollstaendig", "run_error"),
     ("toolUse", "pi_unvollstaendig", "run_error"),
-    ("pending", "pi_unbekanntes_ereignis", "run_error"),
+    ("pending", "pi_strom_beschaedigt", "run_error"),
     ("stop_aborted", "pi_abgebrochen", "abgebrochen")])
 def test_pi_envelope_end_states(tmp_path, case, reason, status):
     ws = tmp_path / "work"
@@ -340,7 +344,11 @@ def test_pi_tool_use_then_final_stop_is_ok(tmp_path):
     ws = tmp_path / "work"
     ws.mkdir()
     strom = _strom("calling tool", stop="toolUse", settle=False)
-    strom += json.dumps({"type": "tool_execution_end", "toolName": "read"}) + "\n"
+    # Native receipt ID must join a real start; an orphan is a broken stream.
+    strom += json.dumps({"type": "tool_execution_start", "toolName": "read",
+                         "toolCallId": "read_1", "args": {"path": "a.txt"}}) + "\n"
+    strom += json.dumps({"type": "tool_execution_end", "toolName": "read",
+                         "toolCallId": "read_1", "isError": False}) + "\n"
     strom += _strom("finished", stop="stop")
     cp, _ = _adapter(tmp_path, strom, ws)
     env = _umschlag(cp)
@@ -706,7 +714,8 @@ def test_pi_windows_probe_abort_stream_is_unsettled(tmp_path):
     # W-PI-1a_windows_probe.md:111-116: final two native events, no settled.
     strom = (ROOT / "tests/fixtures/pi_probe/windows_abort_tail.jsonl").read_text(encoding="utf-8")
     cp, _ = _adapter(tmp_path, strom, ws)
-    assert _umschlag(cp)["meta"]["abbruch_grund"] == "pi_unbekanntes_ereignis"
+    # Same native tail and same failure; contract gives missing completion its own reason.
+    assert _umschlag(cp)["meta"]["abbruch_grund"] == "pi_strom_unvollstaendig"
     assert "agent_settled" in _umschlag(cp)["meta"]["abbruch_beleg"]
 
 

@@ -11,6 +11,7 @@ import copy
 import io
 import json
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -199,8 +200,11 @@ def test_abgeschnitten_oder_verweigert_ist_kein_erfolg(lauf, grund):
     code, env, err = lauf("pi", rows)
     assert code == 1 and env["meta"]["run_status"] == "run_error", err
     assert env["meta"]["abbruch_grund"] == "pi_unvollstaendig"
-    assert env["raw_output"].strip() == "fertig"
-    assert env["meta"].get("ende") == _ende("pi", grund), "Ende-Grund fehlt"
+    # Native pi_A.jsonl message_end: "fertig."; router release, no weaker check.
+    assert env["raw_output"].strip() == "fertig."
+    # Router: toolUse is an intermediate step, not a native end (contract E1).
+    erwartet = {"programm": "pi", "grund": None} if grund == "toolUse" else _ende("pi", grund)
+    assert env["meta"].get("ende") == erwartet, "Ende-Grund fehlt"
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -223,7 +227,7 @@ def test_harmloser_zusatz_stoert_nicht(lauf, cli, position):
 
 @pytest.mark.parametrize("cli", PROGRAMME)
 @pytest.mark.parametrize("defekt", ("fehler_feld", "werkzeug_feld", "steuer_feld",
-    "antwort_feld", "andere_sitzung", "kein_type", "leerer_type", "json",
+    "antwort_feld", "andere_sitzung", "andere_sitzung_voran", "kein_type", "leerer_type", "json",
     "kein_abschluss", "offenes_werkzeug", "leere_antwort", "innerer_fehler"))
 def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
     rows = _rows(cli)
@@ -233,11 +237,12 @@ def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
         zusatz["error"] = {"message": "kaputt"}
     elif defekt == "werkzeug_feld":
         zusatz["toolCallId"] = "unerwarteter-aufruf"
+        zusatz["args"] = {"command": "tool_payload_never_export_2657"}
     elif defekt == "steuer_feld":
         zusatz["command"] = "resume"
     elif defekt == "antwort_feld":
         zusatz["text"] = "unerwartete Antwort"
-    elif defekt == "andere_sitzung":
+    elif defekt in ("andere_sitzung", "andere_sitzung_voran"):
         zusatz["sessionID" if cli == "opencode" else "session_id"] = "FREMDE_SITZUNG"
     elif defekt == "kein_type":
         zusatz.pop("type")
@@ -260,10 +265,16 @@ def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
         rc = 9
     text = _strom(rows[:-1]) + ("{kaputt\n" if defekt == "json" else _strom([zusatz]))
     text += _strom(rows[-1:])
+    if defekt == "andere_sitzung_voran":
+        # An unknown extra must never establish the authoritative session.
+        text = _strom([zusatz]) + _strom(rows)
     code, env, err = lauf(cli, text, rc=rc)
     assert code == 1, err
     assert env["meta"]["run_status"] == "run_error", env
     assert env["meta"]["abbruch_grund"], "Beschaedigung braucht benannten Grund"
+    # kontra accepts *_unbekanntes_ereignis as an answer; damage must not use it.
+    assert not env["meta"]["abbruch_grund"].endswith("_unbekanntes_ereignis")
+    assert "tool_payload_never_export_2657" not in json.dumps(env) + err
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -332,7 +343,8 @@ def test_pi_neuversuch_mit_erholung(lauf):
                  {"type": "auto_retry_end", "success": True, "attempt": 2}]
     code, env, err = lauf("pi", rows)
     assert code == 0 and env["meta"]["run_status"] == "ok", err
-    assert env["raw_output"].strip() == "fertig"
+    # Native pi_A.jsonl message_end: "fertig."; router release, no weaker check.
+    assert env["raw_output"].strip() == "fertig."
     assert env["meta"].get("ende") == _ende("pi")
 
 
@@ -380,6 +392,60 @@ def test_unbekannter_endegrund_ist_fehler(lauf, cli):
     _final(rows, cli)[key] = "nicht_dokumentiertes_ende_582"
     code, env, err = lauf(cli, rows)
     assert code == 1 and env["meta"]["run_status"] == "run_error", err
+
+
+def test_grund_fehlt_ist_kein_eigener_fehler(lauf):
+    # Contract: absent native reason stays null, not an invented parser failure.
+    rows = _rows("claude")
+    _final(rows, "claude").pop("stop_reason")
+    code, env, err = lauf("claude", rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["meta"]["ende"] == {"programm": "claude", "grund": None}
+
+
+@pytest.mark.parametrize("cli,grund,fehler", (
+    ("claude", "max_tokens", "antwort_abgeschnitten"),
+    ("claude", "refusal", "antwort_verweigert"),
+    ("opencode", "length", "antwort_abgeschnitten"),
+    ("opencode", "content-filter", "antwort_verweigert"),
+))
+def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler):
+    # Native enum semantics: Anthropic Stop reasons / AI SDK generateText;
+    # fetched sources and exact field mapping are recorded in HERKUNFT.md.
+    rows = _rows(cli)
+    _final(rows, cli)["stop_reason" if cli == "claude" else "reason"] = grund
+    code, env, err = lauf(cli, rows)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == fehler
+    assert env["raw_output"].strip() in ("fertig", "fertig.")
+    assert env["meta"]["ende"] == _ende(cli, grund)
+    assert env["meta"]["geaenderte_dateien"] == _expected(rows, cli)[1]
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("art", ("zeitgrenze", "io"))
+def test_fakten_ueberleben_ausnahme_nach_stromstart(lauf, monkeypatch, cli, art):
+    # The real replay/parser finishes; only the outer process-error boundary is
+    # injected. No timer, new deadline or model call; receipts already exist.
+    echt = cli_adapter._spawn
+
+    def fehler_nach_strom(*args, **kwargs):
+        out, err, _ = echt(*args, **kwargs)
+        if art == "zeitgrenze":
+            raise subprocess.TimeoutExpired("replay", 10, output=out, stderr=err)
+        raise OSError("fixture: pipe failed after receipts")
+
+    monkeypatch.setattr(cli_adapter, "_spawn", fehler_nach_strom)
+    rows = _rows(cli, "B")
+    calls, changed = _expected(rows, cli, "B")
+    code, env, err = lauf(cli, rows)
+    assert code == (4 if art == "zeitgrenze" else 1), err
+    assert env["meta"]["run_status"] == ("abgebrochen" if art == "zeitgrenze" else "run_error")
+    assert env["meta"]["abbruch_grund"] == ("notbremse" if art == "zeitgrenze" else cli + "_strom_io_fehler")
+    assert env["meta"]["werkzeug_aufrufe"] == calls
+    assert env["meta"]["geaenderte_dateien"] == changed
+    assert env["meta"]["ende"] == _ende(cli)
+    assert env["raw_output"].strip() in ("fertig", "fertig.")
 
 
 def test_erhalt_agy_ohne_unbelegte_fakten(lauf):

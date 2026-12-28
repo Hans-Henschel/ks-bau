@@ -2671,7 +2671,193 @@ def _kill_tree(proc):
 _OPENCODE_OTEL_PLUGIN_AUS = "[opencode-plugin-otel] telemetry disabled"
 
 
-def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+class _LaufFakten:
+    """Safe receipts collected during the single native JSON decode (W-MW-9)."""
+    def __init__(self, programm):
+        self.programm = programm
+        self.aufrufe = {}
+        self.dateien = {}
+        self.grund = None
+        self.abschluss = False
+        self.zeilennr = self.ende_zeile = self.zusatz_zeile = self.zusaetze = 0
+        self.sitzung = None
+        self.zusatz_sitzungen = set()
+        self.kandidat = self.defekt = self.gestartet = False
+        self.teiltext = []
+        self.typ = None
+        self.zeilen_sitzung = None
+        self.fall_art = "json_unlesbar"
+        self.zusatz_beleg = None
+
+    def beginn(self, ident, name, eingabe):
+        if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
+            self.defekt = True
+            return
+        if ident in self.aufrufe:
+            return
+        pfade = []
+        # Only explicit native path fields; never shell commands, contents or outputs.
+        if isinstance(eingabe, dict):
+            for key in ("file_path", "path", "filePath"):
+                pfad = eingabe.get(key)
+                if isinstance(pfad, str) and pfad and pfad not in pfade:
+                    pfade.append(pfad)
+        self.abschluss = False
+        self.aufrufe[ident] = {"id": ident, "name": name, "status": "offen", "pfade": pfade}
+
+    def quittung(self, ident, status):
+        if not isinstance(ident, str) or ident not in self.aufrufe:
+            self.defekt = True
+            return
+        aufruf = self.aufrufe[ident]
+        aufruf["status"] = status
+        if status == "ok" and aufruf["name"].lower() in ("write", "edit", "multiedit"):
+            for pfad in aufruf["pfade"]:
+                if pfad not in self.dateien:
+                    self.dateien[pfad] = {"pfad": pfad, "quelle": ident,
+                                          "beleg": "werkzeug_abschluss"}
+
+    def ende(self, grund, abschluss):
+        if grund is not None and (not isinstance(grund, str) or not grund):
+            self.defekt = True
+            return
+        if grund not in (None, "tool_use", "tool-calls", "toolUse"):
+            self.grund = grund
+        self.abschluss = abschluss
+        if abschluss:
+            self.ende_zeile = self.zeilennr
+
+    def zeile(self, sid, typ):
+        self.typ = typ if isinstance(typ, str) else None
+        self.fall_art = "type_unbekannt"
+        self.zeilennr += 1
+        self.kandidat = False
+        # Only recognized events establish the session, never an unknown extra.
+        self.zeilen_sitzung = sid
+
+    def unbekannt(self, obj):
+        # Structural, never a list of unknown event type names.
+        verboten = {"error", "errors", "is_error", "isError", "command", "state",
+                    "status", "subtype", "stop_reason", "stopReason", "reason",
+                    "finishReason", "terminal_reason", "aborted", "result", "text",
+                    "content", "message", "messages", "part", "delta", "input",
+                    "output", "args", "arguments", "tool", "toolCallId", "toolName",
+                    "tool_use_id", "tool_use", "tool_result", "tool_use_result"}
+        def unkritisch(wert):
+            if isinstance(wert, dict):
+                return not (verboten & wert.keys()) and all(unkritisch(v) for v in wert.values())
+            if isinstance(wert, list):
+                return all(unkritisch(v) for v in wert)
+            return True
+        typ = obj.get("type")
+        self.kandidat = isinstance(typ, str) and bool(typ.strip()) and unkritisch(obj)
+        if self.kandidat:
+            self.zusaetze += 1
+            self.zusatz_zeile = self.zeilennr
+            for key in ("session_id", "sessionID"):
+                sid = obj.get(key)
+                if sid is not None:
+                    if not isinstance(sid, str) or not sid:
+                        self.kandidat = False
+                    else:
+                        self.zusatz_sitzungen.add(sid)
+        if not self.kandidat:
+            self.defekt = True
+
+    def fehlergrund(self, returncode, text):
+        if self.programm != "pi":
+            if self.grund in ("max_tokens", "length"):
+                return "antwort_abgeschnitten"
+            if self.grund in ("refusal", "content-filter", "content_filter"):
+                return "antwort_verweigert"
+            gut = ("end_turn", "stop_sequence") if self.programm == "claude" else ("stop",)
+            if self.grund is not None and self.grund not in gut:
+                return self.programm + "_endegrund_unbekannt"
+        elif self.grund is not None and self.grund not in PI_STOP_GRUENDE:
+            return "pi_endegrund_unbekannt"
+        if self.defekt:
+            return self.programm + "_strom_beschaedigt"
+        if not self.abschluss:
+            return self.programm + "_strom_unvollstaendig"
+        if any(a["status"] == "offen" for a in self.aufrufe.values()):
+            return self.programm + "_werkzeug_offen"
+        if self.zusaetze and (returncode != 0 or not text.strip()
+                or self.ende_zeile <= self.zusatz_zeile
+                or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
+            return self.programm + "_zusatz_ungeklaert"
+        return None
+
+    def meta(self):
+        return {"werkzeug_aufrufe": list(self.aufrufe.values()),
+                "geaenderte_dateien": list(self.dateien.values()),
+                "ende": {"programm": self.programm, "grund": self.grund}}
+
+
+def _opencode_fakten(obj, fakten):
+    """Translate native fields without decoding the line again."""
+    typ = obj.get("type")
+    part = obj.get("part")
+    if not isinstance(part, dict):
+        part = {}
+    fakten.zeile(obj.get("sessionID") or part.get("sessionID"), typ)
+    if typ == "tool_use":
+        state = part.get("state")
+        if not isinstance(state, dict):
+            fakten.defekt = True
+            return
+        ident = part.get("id")
+        fakten.beginn(ident, part.get("tool"), state.get("input"))
+        status = state.get("status")
+        if status in ("completed", "error"):
+            fakten.quittung(ident, "ok" if status == "completed" else "fehler")
+    elif typ == "step_finish":
+        grund = part.get("reason")
+        fakten.ende(grund, grund != "tool-calls")
+    elif typ == "step_start":
+        fakten.abschluss = False
+
+
+def _claude_fakten(obj, fakten):
+    typ = obj.get("type")
+    fakten.zeile(obj.get("session_id"), typ)
+    msg = obj.get("message")
+    if not isinstance(msg, dict):
+        msg = {}
+    inhalt = msg.get("content")
+    if isinstance(inhalt, list):
+        for block in inhalt:
+            if not isinstance(block, dict):
+                continue
+            if typ == "assistant" and block.get("type") == "tool_use":
+                fakten.beginn(block.get("id"), block.get("name"), block.get("input"))
+            elif typ == "user" and block.get("type") == "tool_result":
+                fakten.quittung(block.get("tool_use_id"),
+                                "fehler" if block.get("is_error") is True else "ok")
+    if typ == "assistant":
+        fakten.ende(msg.get("stop_reason"), False)
+    elif typ == "result":
+        fakten.ende(obj.get("stop_reason"), obj.get("is_error") is not True)
+
+
+def _pi_fakten(obj, fakten):
+    typ = obj.get("type")
+    fakten.zeile(obj.get("id") if typ == "session" else obj.get("session_id"), typ)
+    if typ == "tool_execution_start":
+        fakten.beginn(obj.get("toolCallId"), obj.get("toolName"), obj.get("args"))
+    elif typ == "tool_execution_end":
+        fakten.quittung(obj.get("toolCallId"),
+                        "fehler" if obj.get("isError") is True else "ok")
+    elif typ == "message_end":
+        msg = obj.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            fakten.ende(msg.get("stopReason"), False)
+    elif typ == "agent_settled":
+        fakten.abschluss = obj.get("aborted") is False
+        if fakten.abschluss:
+            fakten.ende_zeile = fakten.zeilennr
+
+
+def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `opencode --format json` in ein `LaufEreignis` typen
     (SYS-HERKUNFT-01 E2). Rein, seiteneffektfrei, je Zeile eigenstaendig — daher
     direkt testbar und STRUKTURELL unfaehig, eine ID aus einer Nachbarzeile zu
@@ -2716,9 +2902,13 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        _opencode_fakten(obj, fakten)
     typ = obj.get("type")
     part = obj.get("part")
     if not isinstance(part, dict):
@@ -2769,11 +2959,13 @@ def _opencode_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
             status=fehler_typ or err.get("name"),
             exit_code=err.get("status") if anbieter_v2 else data.get("statusCode"),
             session_id=sid)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
 
 
-def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `claude --output-format stream-json` in ein
     `LaufEreignis` typen (SYS-HERKUNFT-01 E3 Teil 1). Rein, seiteneffektfrei, je
     Zeile eigenstaendig — genau wie `_opencode_ereignis_aus_zeile`, nur fuer Claudes
@@ -2832,9 +3024,13 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        _claude_fakten(obj, fakten)
     typ = obj.get("type")
     sid = obj.get("session_id")
     if typ == "assistant":
@@ -2940,6 +3136,8 @@ def _claude_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         return LE(kind=adapter_puls.KIND_ACTIVITY, source=adapter_puls.SOURCE_CLI,
                   stream=stream, status=state if isinstance(state, str) and state
                   else "command_lifecycle", session_id=sid)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
               stream=stream, text=roh, session_id=sid)
 
@@ -3110,7 +3308,7 @@ PI_FREMDE_ROLLEN = frozenset((
     "branchSummary", "compactionSummary"))
 
 
-def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """E0 M4 + Zusatz C: text ONLY at assistant message_end, errors may retry."""
     roh = (zeile or "").strip()
     if not roh:
@@ -3122,8 +3320,12 @@ def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
         obj = json.loads(roh)
     except (ValueError, TypeError):
         return unbekannt()
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return unbekannt()
+    if fakten is not None:
+        _pi_fakten(obj, fakten)
     typ = obj.get("type")
     if not isinstance(typ, str):
         return unbekannt()
@@ -3177,21 +3379,27 @@ def _pi_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
             if not isinstance(msg.get("stopReason"), str) or msg["stopReason"] not in PI_STOP_GRUENDE:
                 return unbekannt()
         return _PiEreignis(**kw)
+    if fakten is not None:
+        fakten.unbekannt(obj)
     return unbekannt()
 
 
-def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT):
+def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Den richtigen Zeilentyper fuer die strukturierte CLI waehlen (EIN Weg, nicht
     mehrere parallele): `claude` -> `_claude_ereignis_aus_zeile`, `agy` ->
     `_agy_ereignis_aus_zeile`, sonst opencode. Das Ergebnis (ein `LaufEreignis`)
     durchlaeuft danach dieselbe Verbuchungs-Naht."""
+    if fakten is not None:
+        fakten.typ = None
+        fakten.kandidat = False
+        fakten.fall_art = "json_unlesbar"
     if cli == "claude":
-        return _claude_ereignis_aus_zeile(zeile, stream=stream)
+        return _claude_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
     if cli == "agy":
         return _agy_ereignis_aus_zeile(zeile, stream=stream)
     if cli == "pi":
-        return _pi_ereignis_aus_zeile(zeile, stream=stream)
-    return _opencode_ereignis_aus_zeile(zeile, stream=stream)
+        return _pi_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
+    return _opencode_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
 
 
 def _ist_fehler_ereignis(ereignis):
@@ -3220,13 +3428,22 @@ def _unauswertbar_fall_art(roh):
     return "type_unbekannt"
 
 
-def _unauswertbar_beleg(roh, fall_art=None):
+def _unauswertbar_beleg(roh, fall_art=None, fakten=None):
     """S1-Diagnose-Satz zum ERSTEN unauswertbaren Ereignis eines Laufs. Feste
     Reihenfolge: Fall-Art · `type`/`subtype`, soweit lesbar · Laenge in Bytes
     (UTF-8) · gekuerzter Anfang der Rohzeile. Einzeilig (Zeilenumbrueche im
     Anfang werden ersetzt). Der Satz geht unveraendert in die Envelope
     (der Ausgabe-Riegel ist seit E1b-B abgebaut)."""
     roh = roh or ""
+    if fakten is not None:
+        # Native fields have already been decoded. Never reparse or quote tool
+        # inputs/results in diagnostics, including truncated tool-use lines.
+        typ = fakten.typ
+        if fall_art in ("zeile_zu_lang", "rest_am_stromende"):
+            match = re.match(r'^\s*\{\s*"type"\s*:\s*"([^"]*)"', roh)
+            typ = match.group(1) if match else None
+        return ("unauswertbare Zeile: art=%s type=%s bytes=%d anfang=[Inhalt ausgelassen]"
+                % (fall_art or fakten.fall_art, typ or "-", len(roh.encode("utf-8", "replace"))))
     typ = "-"
     subtype = "-"
     try:
@@ -4247,7 +4464,16 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     if puls is not None:
         puls.setze_fremd_pid(proc.pid)
 
+    fakten = getattr(puls, "lauf_fakten", None)
+    if fakten is None and cli in ("opencode", "claude", "pi"):
+        fakten = _LaufFakten(cli)
+        if puls is not None:
+            puls.lauf_fakten = fakten
+    if fakten is not None:
+        fakten.gestartet = True
     puffer = {"stdout": [], "stderr": []}
+    if fakten is not None:
+        fakten.teiltext = puffer["stdout"]
     # SYS-HERKUNFT-01 E2: Zustand des opencode-JSONL-Zweigs.
     #  * `_jsonl_rest`: unvollstaendige JSONL-Zeile ueber mehrere LESE_CHUNK-
     #    Portionen zusammengehalten (ein 54-KB-`tool_use`-Block kommt in ~14
@@ -4298,6 +4524,16 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         auf DEMSELBEN Pfad hier, ohne opencode-Semantik zu brechen."""
         if ereignis is None:
             return
+        if fakten is not None and ereignis.kind == adapter_puls.KIND_UNKNOWN:
+            if fakten.kandidat and unauswertbar_art is None:
+                if fakten.zusatz_beleg is None:
+                    fakten.zusatz_beleg = _unauswertbar_beleg(ereignis.text, fakten=fakten)
+                return  # provisional: final completion gate decides E3
+            fakten.defekt = True
+        if fakten is not None and ereignis.kind != adapter_puls.KIND_UNKNOWN:
+            sid = fakten.zeilen_sitzung
+            if fakten.sitzung is None and isinstance(sid, str) and sid:
+                fakten.sitzung = sid
         if cli == "pi" and isinstance(ereignis, _PiEreignis) and puls is not None:
             if ereignis.assistant:
                 # Last assistant wins, E0/plan Ea: a provider error may be retried.
@@ -4386,7 +4622,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             # `cmd_run` schreibt ihn als `abbruch_beleg` statt "".
             if getattr(puls, "unauswertbar_beleg", None) is None:
                 puls.unauswertbar_beleg = _unauswertbar_beleg(
-                    ereignis.text, unauswertbar_art)
+                    ereignis.text, unauswertbar_art, fakten=fakten)
 
     def _merke_opencode_ende(zeile):
         """Ticket #1267: die EINE Stelle fuer Bedingung (2) bei opencode — fuer
@@ -4492,7 +4728,9 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     puls.opencode_verbrauch.zeile(zeile)
                 if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                     puls.papier_leseprotokoll.zeile(zeile)
-                _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(cli, zeile))
+                if fakten is not None:
+                    fakten.kandidat = False
+                _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(cli, zeile, fakten=fakten))
                 # Bedingung 2: ein sauberes `result` zaehlt NUR, wenn es NACH der
                 # geduldeten Zeile kommt (`aufgetreten` vorher gesetzt).
                 if (_ueberlang["aufgetreten"] and cli == "claude"
@@ -4569,7 +4807,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     # und festhalten, ob ein anderes unauswertbares Ereignis bereits
                     # davor kam — `cmd_run` waehlt danach den chronologisch ersten.
                     _ueberlang["beleg"] = _unauswertbar_beleg(
-                        rest, "zeile_zu_lang")
+                        rest, "zeile_zu_lang", fakten=fakten)
                     _ueberlang["anderes_zuerst"] = (
                         puls is not None
                         and getattr(puls, "unauswertbar_beleg", None) is not None)
@@ -4669,7 +4907,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                     if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                         puls.papier_leseprotokoll.zeile(_jsonl_rest["stdout"])
                     _verbuche_strukturiertes_ereignis(_ereignis_aus_zeile(
-                        cli, _jsonl_rest["stdout"]),
+                        cli, _jsonl_rest["stdout"], fakten=fakten),
                         unauswertbar_art="rest_am_stromende")
                     _merke_opencode_ende(_jsonl_rest["stdout"])
                     _jsonl_rest["stdout"] = ""
@@ -5631,6 +5869,8 @@ def cmd_run(args):
     # aus den (optionalen) CLI-Argumenten; fehlen sie (Alt-Aufrufer/Tests), gelten
     # die Modul-Standardwerte.
     puls = adapter_puls.puls_aus_args(args)
+    if args.cli in ("opencode", "claude", "pi"):
+        puls.lauf_fakten = _LaufFakten(args.cli)
     if args.cli == "claude" and getattr(args, "claude_code_review", False):
         puls.code_review_stream = []
     if args.cli == "pi":
@@ -5802,6 +6042,7 @@ def cmd_run(args):
             **extra_env, DIENST_SPERRE_ENV: json.dumps(overlay)}
     t0 = time.time()
     notbremse = False
+    aufruf_fehler = False
     try:
         stdin_text = "" if args.cli == "agy" else prompt_text
         # SYS-PCLAST-01 W7 E3 (#1670): Einlass nur um den Modell-Lauf, nicht um die
@@ -5866,7 +6107,11 @@ def cmd_run(args):
         # aus dem Kill-Pfad (_kill_tree :1229-1247, taskkill ungekapselt),
         # aufgerufen NACH Lauf-Abbruch (:1806/:1813/:1816) -> Kind lief
         # bereits, es kann gesendet worden sein. Zustand nicht eindeutig.
-        return EX_RUN_ERROR
+        fakten = getattr(puls, "lauf_fakten", None)
+        if fakten is None or not fakten.gestartet:
+            return EX_RUN_ERROR
+        aufruf_fehler = True
+        stdout, stderr, returncode = "".join(fakten.teiltext), "", None
     finally:
         # D1: die Rollendatei lebt nur fuer den Lauf — nach dem Prozess weg
         # (atexit deckt den Absturz-Fall, hier der normale Weg).
@@ -5895,6 +6140,14 @@ def cmd_run(args):
         unauswertbar = True
         if not getattr(puls, "unauswertbar_beleg", None):
             puls.unauswertbar_beleg = "Pi-Strom ohne agent_settled"
+    fakten = getattr(puls, "lauf_fakten", None)
+    fakten_fehler = None
+    if fakten is not None and fakten.gestartet:
+        fakten_fehler = fakten.fehlergrund(returncode, stdout)
+        if unauswertbar and fakten_fehler is None:
+            fakten_fehler = args.cli + "_strom_beschaedigt"
+        if aufruf_fehler:
+            fakten_fehler = args.cli + "_strom_io_fehler"
     pi_thinking = getattr(puls, "pi_thinking", None)
     pi_stop_reason = getattr(puls, "pi_stop_reason", None)
     # E0 Zusatz C: length is truncated; deferred needs a separate retrieval.
@@ -5929,6 +6182,8 @@ def cmd_run(args):
         and returncode == 0)
     if ueberlang_geduldet and not ueberlang_geduldet_sauber:
         unauswertbar = True
+        if fakten is not None and fakten.gestartet and fakten_fehler is None:
+            fakten_fehler = args.cli + "_strom_beschaedigt"
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
     if ueberlang_geduldet_sauber:
@@ -5985,9 +6240,10 @@ def cmd_run(args):
         # bevor sie hier eingetragen ist — nie stilles Verschlucken.
         abbruch_grund, abbruch_beleg = _GRUND_STRUKTURIERTER_FEHLER.get(
             args.cli, "strukturierter_fehler"), ""
-    elif unauswertbar:
-        abbruch_grund, abbruch_beleg = _GRUND_UNAUSWERTBAR.get(
-            args.cli, "unbekanntes_ereignis"), ""
+    elif fakten_fehler is not None or unauswertbar:
+        abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
+            args.cli, "unbekanntes_ereignis")
+        abbruch_beleg = ""
         if args.cli == "pi" and getattr(args, "pruef_art", None) == "treue":
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
@@ -6001,6 +6257,8 @@ def cmd_run(args):
         # ihr getrennt gehaltener Beleg der richtige. Er geht wie stdout/stderr
         # unveraendert in die Envelope (kein Ausgabe-Riegel mehr, E1b-B).
         diagnose = getattr(puls, "unauswertbar_beleg", None)
+        if diagnose is None and fakten is not None:
+            diagnose = fakten.zusatz_beleg
         if (ueberlang_geduldet and not ueberlang_geduldet_sauber
                 and not getattr(puls, "ueberlang_anderes_zuerst", False)):
             diagnose = getattr(puls, "ueberlang_beleg", None) or diagnose
@@ -6030,7 +6288,7 @@ def cmd_run(args):
     stderr_tail = ausfall_beleg.stderr_auszug(stderr, STDERR_TAIL_MAX)
     if werkzeug_abweichung is not None:
         run_status = "run_error"
-    elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig) and treffer is None and not notbremse and not pi_aborted:
+    elif (strukturierter_fehler or unauswertbar or pi_unvollstaendig or fakten_fehler) and treffer is None and not notbremse and not pi_aborted:
         # E2 fail-closed: ein GETYPTES Fehlerereignis (strukturierter_fehler) ODER
         # ein unbekanntes/unparsebares Ereignis (unauswertbar) im strukturierten
         # opencode-Strom -> Ende nicht sicher/nicht gruen. `run_error` UNABHAENGIG
@@ -6088,6 +6346,10 @@ def cmd_run(args):
             "adapter_dateien": angelegte_dateien,
         },
     }
+    if fakten is not None and fakten.gestartet:
+        envelope["meta"].update(fakten.meta())
+        if (fakten.zusaetze and fakten_fehler is None and run_status == "ok"):
+            sys.stderr.write("[adapter] harmloser Zusatz nach vollstaendigem Abschluss geduldet\n")
     if hasattr(puls, "code_review_stream"):
         envelope["meta"]["code_review_stream"] = puls.code_review_stream
     if werkzeug_probe is not None:
