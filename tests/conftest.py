@@ -44,6 +44,7 @@ Beides zusammen macht die Suite reihenfolge- UND umgebungs-unabhaengig gruen.
 from __future__ import annotations
 
 import atexit
+import gc
 import os
 import shutil
 import sys
@@ -244,8 +245,8 @@ def _rot_tor_isoliert(request):
 
 
 @pytest.fixture
-def monkeypatch(_rot_tor_isoliert, monkeypatch):
-    """#5385: `monkeypatch` wird erst NACH `_rot_tor_isoliert` aufgebaut.
+def monkeypatch(_rot_tor_isoliert, _graph_checkpoint_je_test, monkeypatch):
+    """#5385/#5852: `monkeypatch` entsteht NACH Rot-Tor und Checkpoint-Isolation.
 
     Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
     Stand der Aufbau von `monkeypatch` vor der zentralen Isolation (viele
@@ -257,6 +258,8 @@ def monkeypatch(_rot_tor_isoliert, monkeypatch):
     baut `monkeypatch` zuerst ab und `_rot_tor_isoliert` stellt danach das
     Original her.
 
+    Dasselbe gilt fuer die Checkpoint-Vorgabe: Test-Patches bauen zuerst ab,
+    erst danach stellt deren eigener Kontext das Original wieder her.
     Rueckgabe ist unveraendert das eingebaute Objekt.
     """
     return monkeypatch
@@ -752,6 +755,49 @@ def _e3_auftrag_mit_diff_hermetisch(request, tmp_path_factory):
         patch.setattr(gp, "_auftrag_mit_diff", fake)
         patch.setattr(gp, "e3_beispiele_block", lambda state: "")
         yield
+
+
+# --- #5852: Checkpoint-Vorgabe je Test statt je Repository -----------------
+_RMTREE = shutil.rmtree  # Original binden, bevor Tests shutil.rmtree ersetzen.
+
+
+@pytest.fixture(autouse=True)
+def _graph_checkpoint_je_test():
+    """Wie #3639: eigene Checkpoint-Vorgabe je Test und pytest-Prozess.
+
+    Nur das bereits geladene Standardmodul wird umgelenkt; eigene Vorgaben
+    bleiben erhalten. Ein eigener Kontext ueberlebt monkeypatch.undo() im
+    Test und stellt nach dessen Patch-Rueckbau den produktiven Wert wieder her.
+    Wer den Graphen erst im Testkoerper oder als eigene Kopie laedt, setzt
+    seinen Speicher selbst.
+    Grenze: Bleibt eine offene Verbindung ueber das Testende hinaus
+    referenziert, haelt Windows ihren Ordner fest; geloescht wird er dann
+    fruehestens am Prozessende, sonst bleibt er unter _runtime/_pytest
+    liegen. Die Trennung beruehrt das nicht: Jeder Test hat seinen Ordner.
+    """
+    gp = sys.modules.get("graph_prototype_w_graph2")
+    if (gp is None or gp.CHECKPOINT_DB_VORGABE != gp._wurzeln.runtime_pfad(
+            gp.REPO_ROOT, "graph_checkpoints.sqlite")):
+        yield
+        return
+
+    basis = Path(gp.REPO_ROOT) / "_runtime" / "_pytest"
+    basis.mkdir(parents=True, exist_ok=True)
+    ordner = Path(tempfile.mkdtemp(prefix="checkpoint-", dir=basis))
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(gp, "CHECKPOINT_DB_VORGABE",
+                          ordner / "graph_checkpoints.sqlite")
+            yield
+    finally:
+        # SQLite -wal/-shm mitnehmen; Windows haelt offene Verbindungen fest.
+        _RMTREE(ordner, ignore_errors=True)
+        if ordner.exists():
+            # Nur bei blockiertem Loeschen: Referenz-Kreise samt SQLite freigeben.
+            gc.collect()
+            _RMTREE(ordner, ignore_errors=True)
+            if ordner.exists():
+                atexit.register(_RMTREE, ordner, ignore_errors=True)
 
 
 # --- SYS-TESTBAU-01 T3-1: Temp-Reste nicht liegen lassen (nicht autouse) ------
