@@ -433,7 +433,7 @@ def einzelbilder(video: Path, anzahl: int, einst: dict) -> list:
             [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", f"{zeit:.3f}",
              "-i", str(video), "-frames:v", "1", str(bild)],
             check=True, stdin=subprocess.DEVNULL, timeout=FFMPEG_ZEITGRENZE_S,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         if bild.is_file() and bild.stat().st_size:
             bilder.append(bild)
     return bilder
@@ -629,7 +629,7 @@ def link_schluessel(datei: Path, stand: os.stat_result) -> str:
 class Helfer:
     def __init__(self, einst: dict, uhr, schlafe):
         self.einst, self.uhr, self.schlafe = einst, uhr, schlafe
-        self.drive = Path(einst["drive"])
+        self.drive = Path(einst.get("drive", ""))  # fehlt er, endet lauf() vor jedem Zugriff
         self.eingang = self.drive / "Ideen-Eingang"
         self.lokal = lokal_pfad(einst)
         self.zustand: dict = {"beitraege": {}}
@@ -710,6 +710,9 @@ class Helfer:
         return bool(bis) and self.uhr() < datetime.fromisoformat(bis)
 
     def lauf(self, probe: bool) -> int:
+        if not self.einst.get("drive"):  # Path("") waere der Arbeitsordner
+            self.melde("Drive-Pfad fehlt: einrichten.ps1 -Drive <Pfad> ausfuehren")
+            return 1
         if not self.drive.is_dir():
             if not probe:
                 self.melde(f"Drive-Pfad fehlt: {self.drive}")
@@ -1032,6 +1035,18 @@ def lauf(einst: dict, *, probe: bool = False, rechner: str | None = None,
             sperre.close()
 
 
+def oertlicher_drive(einst: dict) -> dict:
+    """{"drive": ...} aus <lokal>/ort.json; {} ohne Datei oder Eintrag."""
+    try:
+        text = (lokal_pfad(einst) / "ort.json").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    ort = json.loads(text)
+    if not isinstance(ort, dict) or not isinstance(ort.get("drive", ""), str):
+        raise TypeError('erwartet ist {"drive": "<Pfad>"}')
+    return {"drive": ort["drive"]} if ort.get("drive") else {}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("befehl", choices=["lauf"])
@@ -1042,6 +1057,15 @@ def main(argv=None) -> int:
         if strom is None:  # pythonw: keine Konsole
             sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     einst = json.loads(Path(args.einstellung).read_text(encoding="utf-8"))
+    try:
+        einst.update(oertlicher_drive(einst))
+    except (OSError, ValueError, TypeError) as fehler:
+        if platform.node().lower() != einst["rechner"].lower():
+            return 0  # fremder Rechner: nichts schreiben
+        helfer = Helfer(einst, datetime.now, time.sleep)
+        helfer.probe = args.probe
+        helfer.melde(f"Lauf abgebrochen, ort.json nicht lesbar: {type(fehler).__name__}: {fehler}")
+        return 1
     return lauf(einst, probe=args.probe)
 
 

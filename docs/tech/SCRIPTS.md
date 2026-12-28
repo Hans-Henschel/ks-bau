@@ -1055,7 +1055,7 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 
 **Aufruf:** `python tools/ideen_eingang/ideen_eingang.py lauf [--probe] [--einstellung DATEI]` — ein Durchgang, dann Ende; `--probe` nennt nur, was geschähe. Auf einem anderen Rechner als `rechner` in `einstellung.json` tut er nichts (Exit 0). Exit 1: Drive-Pfad fehlt oder Lauf abgebrochen.
 
-**Einrichten:** `tools/ideen_eingang/einrichten.ps1 [-NurZeigen]` aus `ks-bau-installiert` (die Aufgabe zeigt auf den Ordner, aus dem eingerichtet wird): Umgebung und Modell unter `%LOCALAPPDATA%\ideen-eingang`, Windows-Aufgabe `Ideen-Eingang` alle 15 Minuten. Braucht Python 3.12 und ffmpeg.
+**Einrichten:** `tools/ideen_eingang/einrichten.ps1 [-NurZeigen]` aus `ks-bau-installiert` (die Aufgabe zeigt auf den Ordner, aus dem eingerichtet wird): Umgebung und Modell unter `%LOCALAPPDATA%\ideen-eingang`, Windows-Aufgabe `Ideen-Eingang` alle 15 Minuten. Braucht Python 3.12 und ffmpeg. Der Drive-Ordner steht nicht im Repo, sondern in `%LOCALAPPDATA%\ideen-eingang\ort.json` (Feld `drive`, geht einem `drive` der Einstellung vor); `einrichten.ps1 -Drive <Pfad>` legt die Datei an und ist nötig, solange sie fehlt.
 
 **Lokale Dateien:** `zustand.json` (Versuche, Zeitpunkte, Gründe, `gebremst_bis`; kaputt: wird als `zustand_defekt.json` beiseitegelegt), `protokoll.log`, `sperre` (nur ein Lauf zugleich), `arbeit/` (Wegwerf-Ordner je Versuch). **Grenzen:** 3 Versuche (sofort, +1 h, +24 h), erneutes Teilen startet neu; 60 s Pause zwischen Beiträgen; Werte in `einstellung.json`. `/share/`-Links werden nicht aufgelöst und bleiben liegen.
 

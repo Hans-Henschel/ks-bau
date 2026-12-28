@@ -1,7 +1,8 @@
 # Ideen-Eingang (#5795): Umgebung und Modell anlegen, Windows-Aufgabe eintragen.
 # -NurZeigen nennt nur, was geschehen wuerde.
+# -Drive <Pfad>: Google-Drive-Ordner dieses Rechners; bleibt in <lokal>\ort.json.
 [CmdletBinding()]
-param([switch]$NurZeigen)
+param([switch]$NurZeigen, [string]$Drive)
 
 $ErrorActionPreference = 'Stop'
 $einst = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'einstellung.json') | ConvertFrom-Json
@@ -19,8 +20,18 @@ if ($env:COMPUTERNAME -ne $einst.rechner) {
     exit 0
 }
 
+$ort = Join-Path $lokal 'ort.json'
+if ($Drive) {
+    if (-not (Test-Path -LiteralPath $Drive -PathType Container)) { throw "Drive-Ordner besteht nicht: $Drive" }
+    # voller Pfad: die Aufgabe laeuft in einem anderen Arbeitsordner
+    $Drive = (Resolve-Path -LiteralPath $Drive).ProviderPath
+}
+
 if ($NurZeigen) {
     Write-Output "NUR ZEIGEN, nichts wird geaendert."
+    if ($Drive) { Write-Output "0. Drive:    `"$Drive`" nach `"$ort`"" }
+    elseif (Test-Path -LiteralPath $ort) { Write-Output "0. Drive:    `"$ort`" bleibt" }
+    else { Write-Output "0. Drive:    fehlt, einrichten.ps1 -Drive <Pfad> angeben" }
     Write-Output "1. Umgebung: py -3.12 -m venv `"$venv`""
     Write-Output "2. Pakete:   $python -m pip install -r `"$pakete`""
     Write-Output "3. Modell:   $($einst.modell) nach `"$modelle`""
@@ -30,8 +41,15 @@ if ($NurZeigen) {
     exit 0
 }
 
+if (-not $Drive -and -not (Test-Path -LiteralPath $ort)) {
+    throw 'Drive-Pfad fehlt: einrichten.ps1 -Drive <Pfad> angeben. Nichts wurde geaendert.'
+}
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and -not $einst.ffmpeg_ordner) {
     throw 'ffmpeg nicht im PATH und ffmpeg_ordner in einstellung.json leer.'
+}
+if ($Drive) {
+    New-Item -ItemType Directory -Force -Path $lokal | Out-Null
+    @{ drive = $Drive } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $ort
 }
 if (-not (Test-Path $python)) {
     & py -3.12 -m venv $venv

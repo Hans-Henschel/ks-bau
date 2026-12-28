@@ -1,6 +1,5 @@
 {
   "rechner": "Hans02",
-  "drive": "G:/Google Drive",
   "lokal": "%LOCALAPPDATA%/ideen-eingang",
   "modell": "large-v3-turbo",
   "ffmpeg_ordner": "",
