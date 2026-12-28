@@ -60,10 +60,10 @@ def rohdaten_grund(pfad: str) -> str:
     return ""
 
 
-def _git(wurzel, *args) -> str:
+def _git(wurzel, *args, errors="strict") -> str:
     result = subprocess.run(
         ["git", "-C", str(wurzel), *args], capture_output=True, text=True,
-        encoding="utf-8", errors="strict", stdin=subprocess.DEVNULL,
+        encoding="utf-8", errors=errors, stdin=subprocess.DEVNULL,
         **start_hilfe.verborgen_kwargs())
     if result.returncode != 0:
         raise RuntimeError(
@@ -122,6 +122,22 @@ def _aenderungen(wurzel, bereich) -> list[Aenderung]:
     return ergebnis
 
 
+def _diff_pfad(pfad: str) -> str:
+    """Git-C-Quoting fuer Header (core.quotePath=true), ohne Pfadraten."""
+    escapes = {7: r"\a", 8: r"\b", 9: r"\t", 10: r"\n", 11: r"\v",
+               12: r"\f", 13: r"\r", 34: r'\"', 92: r"\\"}
+    teile = []
+    for byte in pfad.encode("utf-8"):
+        if byte in escapes:
+            teile.append(escapes[byte])
+        elif byte < 32 or byte >= 127:
+            teile.append(f"\\{byte:03o}")
+        else:
+            teile.append(chr(byte))
+    text = "".join(teile)
+    return '"' + text + '"' if text != pfad else text
+
+
 def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list[Aenderung]]:
     """Verweisblock, ungekappter Code-Diff, Inventar (auch fuer Gegenproben)."""
     inventar = _aenderungen(wurzel, bereich)
@@ -131,8 +147,8 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
         pfad = a.vorher if a.vorher == a.nachher else f"{a.vorher} -> {a.nachher}"
         binaer = " (Binaer; Zeilenzahl nicht bestimmbar)" if a.plus == "-" else ""
         befehl = shlex.join(["git", "-C", str(wurzel), "diff", bereich, "--",
-                              ":(literal)" + a.vorher,
-                              *([":(literal)" + a.nachher] if a.vorher != a.nachher else [])])
+                              ":(top,literal)" + a.vorher,
+                              *([":(top,literal)" + a.nachher] if a.vorher != a.nachher else [])])
         zeilen.append(f"- {pfad}: +{a.plus}/-{a.minus}{binaer}; Art {a.art}; "
                       f"Grund: {a.grund}\n  Ansehen: {befehl}")
     if roh:
@@ -143,12 +159,25 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
                       f"{binaer} Binaerdateien (ohne Zeilenzahl).")
     else:
         zeilen.append("Keine Rohdaten: keine Dateien nur als Verweis.")
-    ausgeschlossen = sorted({p for a in roh for p in (a.vorher, a.nachher)})
-    # Positive Wurzel plus literale Ausschluesse: Sonderzeichen sind keine Globs.
-    # Gemischte Umbenennungen haben keinen Grund und werden nie ausgeschlossen.
-    diff = _git(wurzel, "diff", "--find-renames", bereich, "--", ".",
-                *[":(top,exclude,literal)" + p for p in ausgeschlossen])
-    return "\n".join(zeilen), diff, inventar
+    # Keine pfadabhaengig wachsende Befehlszeile; auch aus Unterordnern alles.
+    diff = _git(wurzel, "-c", "core.quotePath=true", "diff", "--find-renames",
+                "--src-prefix=a/", "--dst-prefix=b/", bereich, errors="replace")
+    # Nur LF trennt Git-Zeilen: splitlines() wuerde Code-Inhalte veraendern.
+    diff_zeilen = diff.split("\n")
+    anfaenge = [i for i, z in enumerate(diff_zeilen) if z.startswith("diff --git ")]
+    if len(anfaenge) != len(inventar) or (diff and (not anfaenge or anfaenge[0] != 0)):
+        raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Dateizahlen")
+    behalten = []
+    for i, (start, a) in enumerate(zip(anfaenge, inventar)):
+        kopf = f"diff --git {_diff_pfad('a/' + a.vorher)} {_diff_pfad('b/' + a.nachher)}"
+        if diff_zeilen[start] != kopf:
+            raise RuntimeError("git diff: Patch/Inventar liefern verschiedene Pfade/Reihenfolge")
+        ende = anfaenge[i + 1] if i + 1 < len(anfaenge) else len(diff_zeilen)
+        if not a.grund:
+            behalten.append("\n".join(diff_zeilen[start:ende]))
+            if ende < len(diff_zeilen):
+                behalten.append("\n")
+    return "\n".join(zeilen), "".join(behalten), inventar
 
 
 def _bericht_block(wurzel, bau_bericht, inventar) -> str:
@@ -163,7 +192,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
     else:
         hat_bericht = False
         for p in dateien:
-            text = p.read_text(encoding="utf-8")
+            text = p.read_text(encoding="utf-8", errors="replace")
             hat_bericht = hat_bericht or bool(text.strip())
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
@@ -198,8 +227,9 @@ def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
     auftrag = Path(prompt_file).read_text(encoding="utf-8")
     auftrag += ("\n\n## Audit-Bereich (#3236)\n\n"
                 f"Basis: {basis}\nKopf: {kopf}\nWerkstueck: {wurzel}\n"
-                "Bericht-Fundort: vollstaendiger Bau-Bericht im folgenden Block; "
-                "weitere Bau-Ausgaben mit Fundort.\n\n"
+                "Bericht-Fundort: build-Anzeige, ggf. Auszug, im folgenden Block; "
+                "bei Kappung steht der Volltext-Fundort dort hinter 'Volltext:'. "
+                "Weitere Bau-Ausgaben mit Fundort.\n\n"
                 "## Commits im geprueften Bereich\n\n" +
                 (commits if commits.strip() else "Keine Commits im Bereich.\n"))
     auftrag += "\n" + verweise

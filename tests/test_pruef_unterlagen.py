@@ -165,6 +165,84 @@ def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
             assert git(werk, *befehl[3:]).startswith("diff --git ")
 
 
+@pytest.mark.parametrize("fremde_kodierung", ["diff", "bau"])
+def test_viele_rohdaten_und_fremde_kodierung_brechen_den_auftrag_nicht(
+        werk, tmp_path, monkeypatch, fremde_kodierung):
+    # A4: Nachbar test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig
+    # hat weder eine Windows-ueberlange Ausschlussliste noch fremde Kodierung.
+    files = {f"docs/mess_{i:04d}_{'x' * 100}.csv": "NUR_ROHDATEN\n"
+             for i in range(400)}
+    ausschluesse = [":(top,exclude,literal)" + p for p in sorted(files)]
+    assert len(subprocess.list2cmdline(
+        ["git", "-C", str(werk), "diff", "--find-renames", "origin/main...HEAD",
+         "--", ".", *ausschluesse])) > 32767
+    code = "# CODE_ERHALTEN\v\f\x85\u2028\u2029\n".encode("utf-8")
+    code += b"# " + (bytes([0xE4]) if fremde_kodierung == "diff" else b"a") + b"\n"
+    files["scripts/code.py"] = code
+    commit(werk, files)
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    bericht = b"BAU_AUSGABE " + (bytes([0xE4]) if fremde_kodierung == "bau" else b"a")
+    (runtime / "build_01_out.txt").write_bytes(bericht)
+    echt = subprocess.run
+    diff_aufrufe = []
+
+    def run(argv, **kwargs):
+        if argv[0] == "git" and "diff" in argv:
+            # OS-Grenze auch auf Nicht-Windows treiben, Git selbst bleibt echt.
+            if len(subprocess.list2cmdline(argv)) > 32767:
+                raise OSError("Windows-Befehlszeile ueber 32767 Zeichen")
+            diff_aufrufe.append(argv)
+        return echt(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    text = auftrag(werk, tmp_path)
+    verweise, rest = text.split("## Bau-Diff", 1)
+    diff = rest.split("\n\n## Bau-Bericht", 1)[0].split("\n\n", 1)[1]
+    assert "400 Dateien; +400/-0" in verweise
+    assert all(p in verweise for p in files if p.endswith(".csv"))
+    assert "NUR_ROHDATEN" not in diff
+    assert "+# CODE_ERHALTEN\v\f\x85\u2028\u2029\n" in diff
+    assert code.decode("utf-8", errors="replace").split("\n")[1] in diff
+    assert bericht.decode("utf-8", errors="replace") in text
+    assert len(diff_aufrufe) == 2  # Inventar und genau ein voller Patch.
+    assert all("--" not in argv for argv in diff_aufrufe)
+
+
+def test_wurzel_im_unterordner_laesst_nichts_weg(werk, tmp_path):
+    # A5: Nachbar test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig
+    # arbeitet nur von der Repo-Wurzel und faengt den '-- .'-Verlust nicht.
+    import pruef_unterlagen as pu
+    commit(werk, {"innen/code.py": "INNEN_CODE\n",
+                  "aussen/code.py": "AUSSEN_CODE\n",
+                  "docs/ausserhalb.csv": "AUSSEN_ROHDATEN\n"})
+    wurzel = werk / "innen"
+    text = auftrag(wurzel, tmp_path, "BERICHT")
+    verweise, diff = text.split("## Bau-Diff", 1)
+    assert "INNEN_CODE" in diff and "AUSSEN_CODE" in diff
+    assert "AUSSEN_ROHDATEN" not in diff
+    assert "1 Dateien; +1/-0" in verweise
+    for zeile in verweise.split("\n"):
+        if zeile.startswith("  Ansehen: "):
+            befehl = shlex.split(zeile.removeprefix("  Ansehen: "))
+            assert ":(top,literal)docs/ausserhalb.csv" in befehl
+            assert "+AUSSEN_ROHDATEN" in git(wurzel, *befehl[3:])
+    assert pu.diff_aufteilen(wurzel)[1] == git(
+        werk, "diff", "--find-renames", "origin/main...HEAD", "--",
+        "innen/code.py", "aussen/code.py")
+
+
+def test_auftrag_nennt_bericht_als_moeglichen_auszug(werk, tmp_path):
+    # A5: Nachbar test_fk2_s21_auftrag_benennt_auszug_und_volltext prueft
+    # 'Auszug' irgendwo, nicht die falsche Zusicherung in Bericht-Fundort.
+    text = auftrag(werk, tmp_path, "ANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt")
+    fundort = next(z for z in text.split("\n") if z.startswith("Bericht-Fundort:"))
+    assert "build-Anzeige, ggf. Auszug" in fundort
+    assert "Volltext:" in fundort
+    assert "vollstaendiger Bau-Bericht im folgenden Block" not in text
+    assert "ANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt" in text
+
+
 def test_handbefehl_schreibt_denselben_auftrag(werk, tmp_path):
     # Fehler A6: Hand-Weg baut andere Unterlagen als Graph.
     import pruef_unterlagen as pu
