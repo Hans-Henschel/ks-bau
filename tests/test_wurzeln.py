@@ -60,6 +60,32 @@ def test_git_toplevel_startet_ohne_fenster(monkeypatch, tmp_path):
     assert aufrufe[0][1].get("creationflags", 0) == 0x08000000
 
 
+def test_git_toplevel_mit_umlaut_im_ordner(tmp_path):
+    # V1: Die Zeichentabelle entsteht beim Prozessstart; -X utf8=0 ist noetig.
+    # 60 s wie die vorhandenen Python-Proben; H6: Hänger wird roter Test.
+    repo = tmp_path / "Ort für KS ö"
+    repo.mkdir()
+    init = subprocess.run(
+        ["git", "-C", str(repo), "init"], env=w._git_umgebung(),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        stdin=subprocess.DEVNULL, timeout=60, **verborgen_kwargs())
+    assert init.returncode == 0, init.stderr
+    probe = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import wurzeln as w
+erwartet = w._norm(sys.argv[2])
+ist = w._git_toplevel(sys.argv[2])
+assert ist == erwartet, (ascii(ist), ascii(erwartet))
+'''
+    out = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8=0", "-c", probe, _SCRIPTS, str(repo)],
+        env=w._git_umgebung(), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+        timeout=60, **verborgen_kwargs())
+    assert out.returncode == 0, out.stderr
+
+
 def test_hauptordner_git_startet_ohne_fenster(monkeypatch, tmp_path):
     monkeypatch.setattr(w, "_GIT_FENSTERLOS", {"creationflags": 0x08000000})
     (tmp_path / ".git").mkdir()
