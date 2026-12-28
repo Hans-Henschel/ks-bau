@@ -5,7 +5,7 @@ import argparse
 from dataclasses import dataclass
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
 import subprocess
@@ -84,7 +84,7 @@ def ist_bau_bericht(text: str, *, zustand=False, lauf_rolle="bauer") -> bool:
 
 def _erlaubte_ausgabe(pfad, wurzel, erlaubte_ordner) -> Path:
     """Vor JEDEM Zugriff UNC ablehnen; erst aufloesen, dann Ziel erlauben."""
-    if str(pfad).startswith(("\\\\", "//")):
+    if PureWindowsPath(pfad).drive.startswith("\\\\"):
         raise ValueError("Netzwerkpfad nicht zugelassen")
     p = Path(pfad)
     if not p.is_absolute():
@@ -450,10 +450,6 @@ def bau_bericht_anhaengen(alt: str, neu: str, exit_code: int, stand: str) -> str
     """Chronik ohne Verdraengen und ohne wortgleiche Ausgabe doppelt zu fuehren."""
     if not neu.strip():
         return alt if alt.strip() else neu
-    herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
-    if alt.startswith(herkunft):
-        rest = "\n".join(z for z in alt.split("\n") if not z.startswith(herkunft))
-        alt = herkunft + stand + "\n" + rest
     koepfe = list(_BERICHT_KOPF.finditer(alt))
     inhalte = []
     for i, kopf in enumerate(koepfe):

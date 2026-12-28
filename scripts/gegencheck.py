@@ -4548,7 +4548,8 @@ def _audit_start(args, pruefung_id, pairing):
         _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s\n" % exc)
     else:
         if not re.search(r"^## Bau-Bericht(?:[ \t(]|$)", prueftext, re.MULTILINE):
-            befehl = "python scripts/pruef_unterlagen.py --prompt-file %s --wurzel %s --out %s" % (
+            befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
+                shlex.quote(str(_HERE / "pruef_unterlagen.py")),
                 shlex.quote(str(prompt)), shlex.quote(str(repo)),
                 shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
             _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "

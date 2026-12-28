@@ -9140,8 +9140,11 @@ def _erbe_aus_altem_faden(compiled, config, state_in, teil):
     bericht = alt.get("bau_bericht", "")
     if bericht.strip():
         herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
-        bericht = "\n".join(z for z in bericht.split("\n") if not z.startswith(herkunft))
-        bericht = herkunft + (alt.get("test_commit_sha") or "unbekannt") + "\n" + bericht
+        zeilen = bericht.split("\n")
+        bisher = next((z.removeprefix(herkunft) for z in zeilen if z.startswith(herkunft)), "")
+        commit = alt.get("test_commit_sha") or bisher or "unbekannt"
+        bericht = "\n".join(z for z in zeilen if not z.startswith(herkunft))
+        bericht = herkunft + commit + "\n" + bericht
         erbe["bau_bericht"] = bericht
         sys.stderr.write("[BERICHT] Bau-Bericht aus dem Vorlauf uebernommen.\n")
     if alt.get("einwaende_entschieden"):

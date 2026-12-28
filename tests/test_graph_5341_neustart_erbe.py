@@ -82,9 +82,8 @@ def test_5341_bericht_kommt_bei_neustart_ab_pruefung_im_pruefauftrag_an(welt, be
         _erg, eintritt, err, ab = w.lauf2(von="pruefung")
         geerbt = eintritt.get("bau_bericht", "")
         assert bericht in geerbt
-        # Neuer Vertrag: der zweite Audit-Neustart hat keinen Test-Commit mehr;
-        # er darf nicht weiter den Commit des ersten Vorlaufs behaupten.
-        commit = "getesteter-vorlauf" if runde == 0 else "unbekannt"
+        # Ohne neue Tests bleibt der letzte belegte Test-Commit erhalten.
+        commit = "getesteter-vorlauf"
         assert geerbt.splitlines()[0] == (
             "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: " + commit)
         assert geerbt.count("[BERICHT]") == 1
@@ -101,6 +100,33 @@ def test_5341_bericht_kommt_bei_neustart_ab_pruefung_im_pruefauftrag_an(welt, be
     w.faden_setzen({"bau_bericht": " \n"})
     _erg, eintritt, _err, _ab = w.lauf2(von="bau", stopp=True)
     assert "bau_bericht" not in eintritt
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_5815_herkunft_nennt_nur_getestete_commits(welt, bericht_patch, rc):
+    # Fund 4/5: der Nachbar prueft nur einen ausdruecklich neu gesetzten Test-SHA,
+    # nicht den ungetesteten Bau-Stand oder den Verlust beim Audit-Neustart.
+    w = welt()
+    _welt_5341(w, bericht_patch, bau=lambda n: _Prozess(0, "ERSTER-BERICHT"))
+    w.lauf1()
+    w.faden_setzen({"test_commit_sha": "commit-A"})
+    _welt_5341(w, bericht_patch, bau=lambda n: _Prozess(rc, "ZWEITER-BERICHT"))
+    erg, eintritt, _err, _ab = w.lauf2(von="bau")
+    herkunft = "[BERICHT] Aus dem Vorlauf uebernommen; getesteter Commit: "
+    assert eintritt["bau_bericht"].splitlines()[0] == herkunft + "commit-A"
+    assert erg["bau_bericht"].splitlines()[0] == herkunft + "commit-A"
+    assert "Stand fixture-head" in erg["bau_bericht"]
+    # Audit-only setzt selbst keinen Test-SHA; der bekannte muss bleiben.
+    w.faden_setzen({"test_commit_sha": None})
+    _erg, eintritt, _err, _ab = w.lauf2(von="pruefung", stopp=True)
+    assert eintritt["bau_bericht"].splitlines()[0] == herkunft + "commit-A"
+    assert eintritt["bau_bericht"].count(herkunft) == 1
+    assert "ERSTER-BERICHT" in eintritt["bau_bericht"]
+    assert "ZWEITER-BERICHT" in eintritt["bau_bericht"]
+    w.faden_setzen({"test_commit_sha": "commit-B"})
+    _erg, eintritt, _err, _ab = w.lauf2(von="pruefung", stopp=True)
+    assert eintritt["bau_bericht"].splitlines()[0] == herkunft + "commit-B"
+    assert eintritt["bau_bericht"].count(herkunft) == 1
 
 
 def test_5815_zweiter_neustart_nennt_den_juengsten_commit(welt, bericht_patch):

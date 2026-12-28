@@ -5,8 +5,9 @@ entsteht durch die gleichzeitig gestarteten Nachbarmodule, ohne xdist.
 Git-Zeitgrenze 15 s: vorhandene Git-Testgrenze; ein haengendes Git wird rot.
 """
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shlex
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -21,19 +22,25 @@ def git(repo, *args):
                           timeout=15, **verborgen_kwargs()).stdout.decode("utf-8")
 
 
-@pytest.fixture
-def werk(tmp_path, monkeypatch):
-    # Fremde Steuerbaum-Ausgaben duerfen nie im Werkstueck-Auftrag landen.
-    import pruef_unterlagen
-    monkeypatch.setattr(pruef_unterlagen, "__file__",
-                        str(tmp_path / "steuer" / "scripts" / "pruef_unterlagen.py"))
-    repo = tmp_path / "werk"
-    repo.mkdir()
+@pytest.fixture(scope="module")
+def basis_werk(tmp_path_factory):
+    repo = tmp_path_factory.mktemp("basis_werk")
     git(repo, "init")
     git(repo, "config", "user.name", "Test")
     git(repo, "config", "user.email", "test@example.invalid")
     git(repo, "commit", "--allow-empty", "-m", "basis")
     git(repo, "branch", "origin/main")
+    return repo
+
+
+@pytest.fixture
+def werk(tmp_path, monkeypatch, basis_werk):
+    # Git-Grundzustand nur einmal erzeugen; Mutationen bleiben fall-lokal.
+    import pruef_unterlagen
+    monkeypatch.setattr(pruef_unterlagen, "__file__",
+                        str(tmp_path / "steuer" / "scripts" / "pruef_unterlagen.py"))
+    repo = tmp_path / "werk"
+    shutil.copytree(basis_werk, repo)
     return repo
 
 
@@ -47,6 +54,19 @@ def commit(repo, files):
             p.write_text(text, encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-m", "Bau mit Umlauten")
+
+
+@pytest.fixture(scope="module")
+def werk_mit_test(tmp_path_factory):
+    # Ein unveraendertes Repo fuer alle Rollen-/Transportfaelle.
+    repo = tmp_path_factory.mktemp("rollen_werk")
+    git(repo, "init")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "commit", "--allow-empty", "-m", "basis")
+    git(repo, "branch", "origin/main")
+    commit(repo, {"tests/test_neu.py": "assert True\n"})
+    return repo
 
 
 def auftrag(repo, tmp_path, bericht="", **extra):
@@ -208,12 +228,10 @@ def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path):
     ("tests/fixture.json", False), ("spec/snapshot.txt", False),
     ("src/api.test.csv", False), ("src/normal.ts", False),
 ])
-def test_testdateien_fremder_projekte_werden_erkannt(werk, tmp_path, pfad, ist_test):
-    # Nachbar test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade ist Python/top-level.
-    commit(werk, {pfad: "TESTINHALT\n"})
-    text = auftrag(werk, tmp_path)
-    assert ("PRUEFBLOCKADE" in text) is ist_test
-    assert ("die Testfrage entfällt" in text) is not ist_test
+def test_testdateien_fremder_projekte_werden_erkannt(pfad, ist_test):
+    # Die Auftragskette prueft der Nachbar ...test_diff_ueber_die_blockade.
+    import pruef_unterlagen as pu
+    assert pu._ist_testdatei(pfad) is ist_test
 
 
 @pytest.mark.parametrize("test_art", ["neu", "geaendert", "geloescht", "kein", "testdaten"])
@@ -450,10 +468,35 @@ def test_echte_zustandsmarken_lassen_weitere_ausgaben_als_pfadliste(
     assert "NUR_PFAD_KEIN_INHALT" not in text
 
 
+@pytest.mark.parametrize("zielart", ["fremder_ordner", "falscher_name", "netz", "netz_slash",
+                                      "netz_gemischt", "netz_gemischt_umgekehrt", "link"])
+def test_nur_erlaubte_ausgabedateien_werden_gelesen(tmp_path, monkeypatch, zielart):
+    import pruef_unterlagen as pu
+    runtime = tmp_path / "_runtime"
+    runtime.mkdir()
+    fremd = tmp_path / "build_fremd_out.txt"
+    ziel = {"fremder_ordner": fremd, "falscher_name": runtime / "privat.txt",
+            "netz": r"\\server\share\build_x_out.txt",
+            "netz_slash": "//server/share/build_x_out.txt",
+            "netz_gemischt": r"/\server/share/build_x_out.txt",
+            "netz_gemischt_umgekehrt": r"\/server/share/build_x_out.txt",
+            "link": runtime / "build_link_out.txt"}[zielart]
+    echt_resolve = Path.resolve
+
+    def resolve(p, *a, **k):
+        assert not PureWindowsPath(p).drive.startswith("\\\\"), "Netzpfad wurde aufgeloest"
+        return fremd if zielart == "link" and p == ziel else echt_resolve(p, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(ValueError, match="nicht zugelassen"):
+        pu._erlaubte_ausgabe(ziel, tmp_path, {runtime})
+    assert pu._erlaubte_ausgabe(runtime / "build_ok_out.txt", tmp_path, {runtime}) == runtime / "build_ok_out.txt"
+
+
 @pytest.mark.parametrize("quelle", ["quittung", "volltext", "modelltext"])
-@pytest.mark.parametrize("zielart", ["fremder_ordner", "falscher_name", "netz", "netz_slash", "link"])
-def test_nur_erlaubte_ausgabedateien_werden_gelesen(
-        werk, tmp_path, monkeypatch, quelle, zielart):
+def test_ausgabepfad_schutz_im_auftrag(werk, tmp_path, monkeypatch, quelle):
+    # Tabellen oben pruefen alle Pfadarten; hier bleibt jeder Transport echt.
+    zielart = "netz_gemischt"
     # Nachbar: test_nur_ausgaben_des_werkstuecks_und_seiner_quittungen
     # prueft Transport, nicht das Ablehnen fremder Inhalte vor Dateizugriff.
     runtime = werk / "_runtime"
@@ -464,6 +507,8 @@ def test_nur_erlaubte_ausgabedateien_werden_gelesen(
     ziel = {"fremder_ordner": fremd, "falscher_name": runtime / "privat.txt",
             "netz": r"\\server\share\build_x_out.txt",
             "netz_slash": "//server/share/build_x_out.txt",
+            "netz_gemischt": r"/\server/share/build_x_out.txt",
+            "netz_gemischt_umgekehrt": r"\/server/share/build_x_out.txt",
             "link": runtime / "build_link_out.txt"}[zielart]
     if zielart == "falscher_name":
         ziel.write_text("FREMDER_INHALT", encoding="utf-8")
@@ -471,7 +516,7 @@ def test_nur_erlaubte_ausgabedateien_werden_gelesen(
     echt_read = Path.read_text
 
     def resolve(p, *a, **k):
-        assert not str(p).startswith(("\\\\", "//")), "Netzpfad wurde aufgeloest"
+        assert not PureWindowsPath(p).drive.startswith("\\\\"), "Netzpfad wurde aufgeloest"
         # Dateisystemgrenze: Windows erlaubt Symlinks nicht auf jedem Konto.
         if zielart == "link" and p == ziel:
             return fremd
@@ -510,14 +555,15 @@ def test_unterordner_wurzel_findet_die_berichte(werk, tmp_path):
 
 @pytest.mark.parametrize("rolle", [None, "bauer", "planer", "test-schreiber"])
 @pytest.mark.parametrize("art", ["bericht", "meldung", "rohausgabe"])
-@pytest.mark.parametrize("transport", ["zustand", "datei", "quittung"])
+@pytest.mark.parametrize("transport", ["zustand", "datei"])
 def test_nur_bauer_berichte_zaehlen_als_bau_bericht(
-        werk, tmp_path, capsys, monkeypatch, rolle, art, transport):
+        tmp_path, capsys, monkeypatch, rolle, art, transport):
     # Nachbarn: test_gescheiterte_ausgabe_ersetzt_keinen_bericht und
     # test_echte_zustandsmarken_lassen_weitere_ausgaben_als_pfadliste:
     # nur hier gleiche Semantik fuer Rollen, Rohausgabe und Bauer-Meldung.
     import build
-    commit(werk, {"tests/test_neu.py": "assert True\n"})
+    import pruef_unterlagen as pu
+    werk = tmp_path
     runtime = werk / "_runtime"
     runtime.mkdir()
     ziel = runtime / "build_TEST_out.txt"
@@ -550,18 +596,44 @@ def test_nur_bauer_berichte_zaehlen_als_bau_bericht(
         else:
             assert build.sichere_rohausgabe("BERICHT", grund, lauf_rolle=rolle) == ziel
             assert f"# Lauf-Rolle: {rolle}\n" in ziel.read_text(encoding="utf-8")
+        bericht = ""
+    if transport == "zustand":
+        erkannt = pu.ist_bau_bericht(bericht, zustand=True)
+    else:
+        erkannt = pu.ist_bau_bericht(ziel.read_text(encoding="utf-8"),
+                                    lauf_rolle=rolle if rolle is not None else "bauer")
+    assert erkannt is (rolle in (None, "bauer") and art != "rohausgabe")
+
+
+@pytest.mark.parametrize("rolle", [None, "bauer", "planer", "test-schreiber"])
+@pytest.mark.parametrize("transport", ["zustand", "datei", "quittung"])
+def test_bericht_rolle_im_auftrag(werk_mit_test, tmp_path, monkeypatch, rolle, transport):
+    # Tabelle oben prueft alle Rahmen; hier prueft jeder Transport die Blockade.
+    import build
+    import pruef_unterlagen as pu
+    runtime = tmp_path / "_runtime"
+    runtime.mkdir()
+    # Git-Repo bleibt unveraendert; die Ausgaben liegen je Fall getrennt.
+    monkeypatch.setattr(pu, "runtime_pfad", lambda root: runtime)
+    monkeypatch.setattr(build.wurzeln, "runtime_pfad", lambda root, *teile: runtime.joinpath(*teile))
+    datei = runtime / "build_TEST_out.txt"
+    bericht = ""
+    if transport == "zustand":
+        rollenmarke = f"; lauf_rolle={rolle}" if rolle is not None else ""
+        bericht = f"--- Modell-Bericht (fixture{rollenmarke}) ---\nBERICHT"
+    else:
+        rollenmarke = f"# Lauf-Rolle: {rolle}\n" if rolle is not None else ""
+        datei.write_text(rollenmarke + "# Grund: Bericht-Volltext (fixture)\nBERICHT", encoding="utf-8")
         if transport == "quittung":
-            args = SimpleNamespace(out_dir=str(werk), welle_id="TEST", set_id="TEST",
-                                   _bericht_pfade=[], _bericht_quittung=True,
-                                   _bericht_ausgabe=ziel)
+            args = SimpleNamespace(out_dir=str(werk_mit_test), welle_id="TEST", set_id="TEST",
+                                   _bericht_pfade=[], _bericht_quittung=True, _bericht_ausgabe=datei)
             if rolle is not None:
                 args.lauf_rolle = rolle
             build._schreibe_bau_bericht(args, 3)
             quittung = json.loads((runtime / "bau_berichte" / "TEST.jsonl").read_text(encoding="utf-8"))
             assert quittung["lauf_rolle"] == (rolle if rolle is not None else "bauer")
-        bericht = ""
-    text = auftrag(werk, tmp_path, bericht)
-    assert ("PRUEFBLOCKADE" not in text) is (rolle in (None, "bauer") and art != "rohausgabe")
+    text = auftrag(werk_mit_test, tmp_path, bericht)
+    assert ("PRUEFBLOCKADE" not in text) is (rolle in (None, "bauer"))
 
 
 def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):
@@ -614,15 +686,11 @@ def test_relative_wurzel_wird_absolut(werk, tmp_path, monkeypatch, hand):
             assert shlex.split(zeile.removeprefix("  Ansehen: "))[2] == str(werk)
 
 
-@pytest.mark.parametrize("einstellung", [
-    ("color.ui", "always"), ("diff.external", "nicht-vorhandener-differ"),
-    ("diff.orderFile", "FEHLENDE_ORDER_DATEI"), ("diff.renames", "copies"),
-    ("diff.relative", "true"), ("diff.submodule", "log"),
-    ("diff.mnemonicPrefix", "true"),
-])
-def test_eigene_git_einstellungen_brechen_den_auftrag_nicht(werk, tmp_path, einstellung):
-    # Nachbar test_wurzel_im_unterordner_laesst_nichts_weg: keine Git-Format-Konfiguration.
+@pytest.fixture(scope="module")
+def git_einstellungen_werk(tmp_path_factory, basis_werk):
     import pruef_unterlagen as pu
+    werk = tmp_path_factory.mktemp("git_einstellungen") / "werk"
+    shutil.copytree(basis_werk, werk)
     commit(werk, {"innen/a.py": "ALT\n", "aussen/z.py": "AUSSEN\n"})
     # Ein echter Gitlink-Wechsel treibt diff.submodule=log, ohne Fremd-Repo/Netz.
     alt = git(werk, "rev-parse", "HEAD").strip()
@@ -636,8 +704,24 @@ def test_eigene_git_einstellungen_brechen_den_auftrag_nicht(werk, tmp_path, eins
     git(werk, "commit", "-m", "Gitlink geaendert")
     erwartet = pu.diff_aufteilen(werk / "innen")
     assert "Subproject commit" in erwartet[1]
-    git(werk, "config", *einstellung)
-    assert pu.diff_aufteilen(werk / "innen") == erwartet
+    return werk, erwartet
+
+
+@pytest.mark.parametrize("einstellung", [
+    ("color.ui", "always"), ("diff.external", "nicht-vorhandener-differ"),
+    ("diff.orderFile", "FEHLENDE_ORDER_DATEI"), ("diff.renames", "copies"),
+    ("diff.relative", "true"), ("diff.submodule", "log"),
+    ("diff.mnemonicPrefix", "true"),
+])
+def test_eigene_git_einstellungen_brechen_den_auftrag_nicht(git_einstellungen_werk, einstellung):
+    # Gemeinsamer unveraenderter Git-Verlauf; jede Konfiguration wird zurueckgebaut.
+    import pruef_unterlagen as pu
+    werk, erwartet = git_einstellungen_werk
+    try:
+        git(werk, "config", *einstellung)
+        assert pu.diff_aufteilen(werk / "innen") == erwartet
+    finally:
+        git(werk, "config", "--unset", einstellung[0])
 
 
 def test_textconv_wird_nicht_ausgefuehrt(werk, tmp_path):
@@ -673,7 +757,8 @@ def test_audit_ohne_bericht_block_meldet_hinweis_und_laeuft(werk, tmp_path, monk
     assert gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")]) == "LAUF"
     assert len(aufrufe) == 1
     err = capsys.readouterr().err
-    assert "Hinweis" in err and "scripts/pruef_unterlagen.py --prompt-file" in err
+    assert "Hinweis" in err
+    assert shlex.quote(str(Path(gc.__file__).resolve().with_name("pruef_unterlagen.py"))) + " --prompt-file" in err
     assert "--wurzel" in err and "--out" in err
     prompt.write_text("## Bau-Bericht\nVOLLSTAENDIG", encoding="utf-8")
     gc._audit_start(args, "lauf", [("opencode", "openai/gpt-6.1-sol")])
