@@ -218,6 +218,25 @@ processors:
       - key: langfuse.trace.metadata.pruef_runde
         from_attribute: langsmith.metadata.pruef_runde
         action: upsert
+      # W-MW-1a: Konto-Routen und lokale Messung, keine Anmelde-Kennungen.
+      - key: langfuse.trace.metadata.konto
+        from_attribute: langsmith.metadata.konto
+        action: upsert
+      - key: langfuse.trace.metadata.kostenart
+        from_attribute: langsmith.metadata.kostenart
+        action: upsert
+      - key: langfuse.trace.metadata.kontingent_start
+        from_attribute: langsmith.metadata.kontingent_start
+        action: upsert
+      - key: langfuse.trace.metadata.bau_versuch
+        from_attribute: langsmith.metadata.bau_versuch
+        action: upsert
+      - key: langfuse.trace.metadata.bau_stufe
+        from_attribute: langsmith.metadata.bau_stufe
+        action: upsert
+      - key: langfuse.trace.metadata.bau_wechsel
+        from_attribute: langsmith.metadata.bau_wechsel
+        action: upsert
       # F7 (W-LANGFUSE-DOPPEL-1): BAUM-1 E4 leitet die Rolle aus `anlass` +
       # `pruef_art` ab; ohne diese Zeile fehlt `anlass` an der Langfuse-Huelle.
       - key: langfuse.trace.metadata.anlass

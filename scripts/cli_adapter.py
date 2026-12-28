@@ -354,7 +354,7 @@ TRACE_ERGEBNIS_FELDER = ("duration_s", "returncode", "run_status", "abbruch_grun
 Quelle: Bauplan Schicht 4 · Konsequenz: genau diese vier stehen am Eintrag,
 `raw_output`/`stderr_tail` bewusst NICHT (Modelltext ist Stufe S2)."""
 
-TRACE_ERGEBNIS_OPTIONAL = ("verbrauch_quelle", "verbrauch_cache")
+TRACE_ERGEBNIS_OPTIONAL = ("verbrauch_quelle", "verbrauch_cache", "kontingent_ende")
 """Wie oben, aber nur wenn der Lauf den Wert gesetzt hat (W6 #1508):
 `verbrauch_quelle` = `pi`/`agy` (Token-Generation erzeugt), `pi_unvollstaendig`
 (erzeugt, Nebenzahlen lueckenhaft), `unvollstaendig` (der Anbieter meldete
@@ -430,6 +430,8 @@ TRACE_METADATA_FELDER = (
     "set_id", "welle_id", "anlass", "pruef_art",
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
+    "konto", "kostenart", "kontingent_start",
+    "bau_versuch", "bau_stufe", "bau_wechsel",
 )
 """Welche unserer Felder als METADATEN mitgehen statt nur als Eingabe.
 Quelle: `langsmith/_internal/otel/_otel_exporter.py:101,588-595` — der Exporter
@@ -591,7 +593,7 @@ def _kind_merkmale(args):
     """Set/Welle/Anlass fuer beide Kind-Zweige, ohne fehlende oder leere Werte."""
     merkmale = []
     if args is not None:
-        felder = _trace_felder(args)
+        felder = _trace_felder(args, mit_kontingent=False)
         for feld, name in OPENCODE_SPAN_MERKMALE:
             wert = felder.get(feld)
             if wert and wert != TRACE_UNBEKANNT:
@@ -762,12 +764,13 @@ def prompt_fassung_argument(wert: str) -> str:
     return wert.lower()
 
 
-def _trace_felder(args):
+def _trace_felder(args, *, mit_kontingent=True):
     """Die AUSDRUECKLICHE Feldliste — nie das ganze args-Objekt (Bauplan M4).
 
     Nur Zeichenketten: damit kann die Serialisierung der Trace-Schicht praktisch
     nicht scheitern. Prompt-Pfad, Prompt-Text und Modell-Antwort sind bewusst
-    NICHT dabei.
+    NICHT dabei. Kind-Merkmale setzen `mit_kontingent=False`, damit je Lauf
+    nur die Huelle am Start und Ende die lokale Verlaufsdatei liest.
     """
     felder = {
         # cli/model OHNE Platzhalter — Pflichtargumente, siehe TRACE_UNBEKANNT.
@@ -791,6 +794,24 @@ def _trace_felder(args):
         wert = getattr(args, name, None)
         if wert:
             felder[name] = str(wert)
+    for name in ("bau_versuch", "bau_stufe", "bau_wechsel"):
+        wert = getattr(args, name, None)
+        if wert is not None:
+            felder[name] = str(wert)
+    # W-MW-1a: optionale Messung an der lokalen Dateigrenze, nie Lauf-Fehler.
+    try:
+        from model_registry import konto
+        from lauf_kosten import kostenart, kontingent_stand
+        kontolabel = konto(args.model, args.cli)
+        if kontolabel:
+            felder["konto"] = kontolabel
+            felder["kostenart"] = kostenart(kontolabel)
+            if mit_kontingent and _trace_an():
+                stand = kontingent_stand(kontolabel)
+                if stand:
+                    felder["kontingent_start"] = stand
+    except Exception:
+        sys.stderr.write("[trace] Kosten-/Kontingent-Messung am Start fehlgeschlagen.\n")
     return {k: (v if isinstance(v, str) else str(v)) for k, v in felder.items()}
 
 
@@ -1313,6 +1334,16 @@ def _mit_trace(fn, args):
         except BaseException as exc:      # nur markieren, sofort weiterwerfen
             zustand["exc"] = exc
             raise
+        finally:
+            try:
+                from lauf_kosten import kontingent_stand
+                kontolabel = _felder.get("konto")
+                if kontolabel and _trace_an():
+                    stand = kontingent_stand(kontolabel)
+                    if stand:
+                        _LETZTER_LAUF["kontingent_ende"] = stand
+            except Exception:
+                sys.stderr.write("[trace] Kontingent-Messung am Ende fehlgeschlagen.\n")
         return _trace_ergebnis(zustand["rc"])
 
     try:                                                  # Riegel 3
@@ -6729,6 +6760,12 @@ def main(argv=None):
                     help="OPTIONAL: Ueberarbeitungs-Runde fuer die Mitschrift.")
     pr.add_argument("--pruef-platz", default=None,
                     help="OPTIONAL: Pruefer-Platz fuer die Mitschrift.")
+    pr.add_argument("--bau-versuch", type=int, default=None,
+                    help="Bau-Versuch ab 1, nur Mitschrift.")
+    pr.add_argument("--bau-stufe", type=int, default=None,
+                    help="Bau-Stufe ab 0, nur Mitschrift.")
+    pr.add_argument("--bau-wechsel", choices=("modell", "konto"), default=None,
+                    help="Art des Bau-Wechsels, nur Mitschrift.")
     pr.add_argument("--pruef-versuch", default=None,
                     help="OPTIONAL: Anlauf auf dem Pruefer-Platz fuer die Mitschrift.")
     pr.add_argument("--main-root", default=None,
@@ -6844,6 +6881,11 @@ def main(argv=None):
     pr.add_argument("--papier-datei", action="append", default=None,
                     help="Bezeichnete Papier-Fassung, wiederholbar; Treue genau zwei.")
     args = parser.parse_args(argv)
+    if args.cmd == "run":
+        for name, minimum in (("bau_versuch", 1), ("bau_stufe", 0)):
+            wert = getattr(args, name, None)
+            if wert is not None and wert < minimum:
+                parser.error("--%s muss mindestens %d sein" % (name.replace("_", "-"), minimum))
 
     if args.cmd == "run":
         lastsicht.messe_prozessbaum("cli_adapter")  # GL-18: erste Anweisung des Laufs
