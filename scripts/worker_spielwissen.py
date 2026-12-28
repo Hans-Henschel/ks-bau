@@ -16,7 +16,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from adapter_puls import kill_baum, prozessgruppe_kwargs
 from start_hilfe import verborgen_kwargs
@@ -30,7 +30,7 @@ ABRUF_SEKUNDEN = 60
 PARALLEL = 20
 # 180 Tage, Entscheid 4 (BAUCH): strikt aelter meldet einen Monats-Sammelfall.
 FRIST_TAGE = 180
-PRE = re.compile(r"alpha|beta|preview|(?<![a-z])rc(?![a-z])|(?<![a-z])dev(?![a-z])", re.IGNORECASE)
+PRE = re.compile(r"alpha|beta|preview|(?<![a-z])rc(?![a-z])|(?<![a-z])dev(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
 BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
 
 
@@ -64,20 +64,23 @@ def prozess_ausgabe(argv, env, *, zeitgrenze):
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             flags = prozessgruppe_kwargs()
-            if os.name == "nt":
-                flags.update(verborgen_kwargs(flags["creationflags"]))
-            with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                  env=env, **flags) as proc:
-                try:
-                    proc.wait(timeout=zeitgrenze)
-                except subprocess.TimeoutExpired as exc:
-                    ende = kill_baum(proc)
-                    if not ende.baum or not ende.bestaetigt:
-                        raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt: " + str(ende)) from exc
-                    raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Prozessbaum beendet") from exc
-                out.seek(0)
-                err.seek(0)
-                return proc.returncode, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
+            gruppenflags = flags.pop("creationflags", 0)
+            # Deliberately NOT a Popen context: __exit__ waits without a limit,
+            # including after a failed kill. kill_baum owns bounded confirmation.
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                    env=env, **flags, **verborgen_kwargs(gruppenflags))
+            try:
+                proc.wait(timeout=zeitgrenze)
+            except subprocess.TimeoutExpired as exc:
+                ende = kill_baum(proc)
+                if ende.weg == "war_schon_weg" and ende.bestaetigt:
+                    raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Kind bereits beendet") from exc
+                if not ende.baum or not ende.bestaetigt:
+                    raise Abbruch("Prozessbaum nach Zeitgrenze nicht bestaetigt: " + str(ende)) from exc
+                raise AbrufFehler(f"Zeitgrenze {zeitgrenze} s: Prozessbaum beendet") from exc
+            out.seek(0)
+            err.seek(0)
+            return proc.returncode, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
     except OSError as exc:
         raise AbrufFehler(f"Start-/Prozessfehler: {exc}") from exc
 
@@ -92,7 +95,7 @@ def tags_abrufen(repo, env):
 
 def nummer(wert):
     """Nur planmaessige Schreibweisen angleichen; Vorabfassungen bleiben draussen."""
-    if not isinstance(wert, str) or not wert.strip():
+    if not isinstance(wert, str) or not wert.strip() or PRE.search(wert):
         return None
     t = wert.strip()
     eingebettet = re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
@@ -103,15 +106,37 @@ def nummer(wert):
     return t if re.fullmatch(r"\d+(?:\.\d+)*(?:[a-z]\d*)?", t) else None
 
 
+def versions_schluessel(wert, parse_version):
+    """Adapt raw tags AND plain pairs; ordering stays with the supplied parser.
+
+    nvchecker sorts BEFORE from_pattern. Strip tag framing, then represent the
+    final-letter suffix as PEP-440 local metadata, with a separate numeric part.
+    Dependency injection permits the same adapter contract with packaging in CI.
+    """
+    m = re.search(r"\d+(?:\.\d+)*(?:[a-z]\d*)?", wert)
+    if m is None:
+        raise ValueError("keine Nummer im Versionsschluessel: " + wert)
+    n = re.sub(r"([a-z])(\d*)$", lambda x: "+" + x[1] + ("." + x[2] if x[2] else ""), m[0])
+    return parse_version(n)
+
+
 def sammlung_lesen(root):
     """Schluessel/Wert-Format der spielwissen-Zaunbloecke, keine YAML-Ausfuehrung."""
     eintraege, gesehen = [], set()
     for pfad in sorted((Path(root) / "docs/referenz").glob("REFERENZ_Spiele-Wissen*.md")):
-        for block in BLOCK.findall(pfad.read_text(encoding="utf-8-sig")):
+        text = pfad.read_text(encoding="utf-8-sig")
+        bloecke = BLOCK.findall(text)
+        starts = list(re.finditer(r"^```spielwissen[^\S\n]*$", text, re.MULTILINE))
+        if len(starts) != len(bloecke):
+            kennungen = re.findall(r"^kennung:\s*(.+)$", text, re.MULTILINE)
+            raise Abbruch(f"Sammlung {pfad.name}: ungeschlossener spielwissen-Block; Kennungen {', '.join(kennungen)}")
+        for block in bloecke:
             e = {}
             for zeile in block.splitlines():
                 k, trenn, v = zeile.partition(":")
                 if trenn:
+                    if k.strip() in e:
+                        raise Abbruch(f"Sammlung {pfad.name}, Kennung {e.get('kennung', 'noch unbekannt')}: doppelter Schluessel {k.strip()}")
                     e[k.strip()] = v.strip()
             for k in ("kennung", "quelle", "abruf", "geprueft"):
                 if k not in e or not e[k]:
@@ -140,7 +165,26 @@ def zuordnung_lesen(root):
             or any(not isinstance(f, str) or not isinstance(v, (str, bool, int)) for f, v in c.items())
             for k, c in daten.items()):
         raise Abbruch("Zuordnung erwartet Kennung -> nvchecker-Felder")
+    felder = {
+        "regex": {"url", "regex"},
+        "httpheader": {"url", "header", "regex", "follow_redirects"},
+        "jq": {"url", "filter"},
+        "npm": {"npm"}, "pypi": {"pypi"}, "cratesio": {"cratesio"}, "git": {"git"},
+    }
+    for k, c in daten.items():
+        source = c["source"]
+        if source not in felder or set(c) - ({"source"} | felder[source]) or not felder[source] <= set(c):
+            raise Abbruch(f"Zuordnung {k}: unbekannte Quelle/Felder oder Pflichtfeld fehlt")
+        if any(type(v) is not (bool if f == "follow_redirects" else str) for f, v in c.items()):
+            raise Abbruch(f"Zuordnung {k}: falscher Feldtyp")
+        if source == "git" and not git_adresse_gueltig(c["git"]):
+            raise Abbruch(f"Zuordnung {k}: ungueltige Git-Adresse")
     return daten
+
+
+def git_adresse_gueltig(url):
+    """Whole shell-bound URL, not just parsed host/path (nvchecker git uses shell)."""
+    return re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", url) is not None
 
 
 def quelle_ableiten(text):
@@ -189,9 +233,8 @@ def tag_form(e, n, tags):
     pre, suf = re.escape(pick[:m.start()]), re.escape(pick[m.end():])
     # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
     body = r"\d+(?:\.\d+)+" if "." in n else r"\d+(?:\.\d+)*"
-    if re.search(r"[a-z]", n):
-        body += r"(?:[a-z]\d*)?"
-    return {"include_regex": pre + body + suf,
+    body += r"(?:[a-z]\d*)?"
+    return {"include_regex": r"(?!.*\d(?:a|b|c|m|rc)\d)" + pre + body + suf,
             "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
 
 
@@ -214,6 +257,7 @@ def nvchecker_aufrufen(config, old, env):
         for k, c in config.items():
             zeilen.append("\n[" + json.dumps(k) + "]")
             zeilen.extend(f + " = " + json.dumps(v, ensure_ascii=True) for f, v in c.items())
+            zeilen.append('sort_version_key = "spielwissen"')
         (root / "nv.toml").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
         (root / "oldver.json").write_text(json.dumps({"version": 2, "data": {
             k: {"version": n} for k, n in old.items()}}), encoding="utf-8")
@@ -227,17 +271,23 @@ def nvchecker_aufrufen(config, old, env):
                      "exec_=asyncio.create_subprocess_exec; "
                      "asyncio.create_subprocess_shell=lambda *a,**kw: shell(*a,**dict(kw,**" + repr(verborgen_kwargs()) + ")); "
                      "asyncio.create_subprocess_exec=lambda *a,**kw: exec_(*a,**dict(kw,**" + repr(verborgen_kwargs()) + ")); "
-                     "from nvchecker.__main__ import main; main()\n")
+                     "\n")
+        bootstrap += "import re\nfrom nvchecker.sortversion import sort_version_keys\n"
+        bootstrap += inspect.getsource(versions_schluessel) + "\n"
+        bootstrap += "parser=sort_version_keys['parse_version']\n"
+        bootstrap += "sort_version_keys['spielwissen']=lambda v: versions_schluessel(v,parser)\n"
+        bootstrap += "from nvchecker.__main__ import main; main()\n"
         # Use the SAME sort key as nvchecker for pair comparisons too, including
         # legacy suffixes (Unity f1, Picotron e). No home-grown ordering and no
         # dependency fallback in the parent. Version equality ignores end-zeroes.
         bootstrap += "import json,re\nfrom pathlib import Path\n"
         bootstrap += "from nvchecker.sortversion import sort_version_keys\n"
+        bootstrap += "PRE=re.compile(" + repr(PRE.pattern) + ",re.IGNORECASE)\n"
         bootstrap += inspect.getsource(nummer) + "\n"
         bootstrap += "root=Path(" + repr(str(root)) + ")\n"
         bootstrap += "old=json.loads((root/'oldver.json').read_text(encoding='utf-8'))['data']\n"
         bootstrap += "new=json.loads((root/'newver.json').read_text(encoding='utf-8'))['data']\n"
-        bootstrap += "key=sort_version_keys['parse_version']\ncomparisons={}\n"
+        bootstrap += "key=sort_version_keys['spielwissen']\ncomparisons={}\n"
         bootstrap += ("for k,v in new.items():\n"
                       " n=nummer(v['version'])\n"
                       " if n is None: continue\n"
@@ -318,11 +368,10 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         if c is None:
             nicht(e, "keine ableitbare Quelle")
             continue
-        # Mapping is trusted configuration, not an arbitrary shell command source.
-        if c["source"] == "git":
-            u = urlsplit(c["git"])
-            if u.scheme != "https" or u.hostname != "github.com" or not re.fullmatch(r"/[\w.-]+/[\w.-]+", u.path):
-                raise Abbruch("Ungueltige Git-Adresse bei " + e["kennung"])
+        # Mapping defects were rejected above; derived data fails per entry.
+        if c["source"] == "git" and not git_adresse_gueltig(c["git"]):
+            ausfall(e, "Ungueltige abgeleitete Git-Adresse: " + c["git"])
+            continue
         config[e["kennung"]], old[e["kennung"]] = c, n
     repos = sorted({c["git"] for c in config.values() if c["source"] == "git"})
 

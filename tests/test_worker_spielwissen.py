@@ -16,6 +16,10 @@ from packaging.version import Version
 from worker_ablage import eingeschraenkt_pruefen
 from worker_start import _fall_schluessel, neue_faelle, pruefe_ergebnis
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Datei enthaelt echten Prozessbaum und Bootstrap-Kind; sonst reine Offline-Tests",
+    zustaendig="Ticket #5820 W8-E1")
+
 HEUTE = date(2026, 12, 27)
 ECHTES_NV = w.nvchecker_aufrufen
 ECHTE_TAGS = w.tags_abrufen
@@ -257,7 +261,8 @@ def test_tag_vorabruf_ausfaelle(welt, monkeypatch):
         assert "kein Tag zur Version" not in d["klartext"]
 
 
-@pytest.mark.schwer  # Real process tree; small injected timeout, no fixed sync sleep.
+@pytest.mark.schwer(warum_nicht_leichter="Echter Prozessbaum mit gehaltenem Kindgriff, eingespeiste 0.05 s Grenze",
+                    zustaendig="Ticket #5820 W8-E1")
 def test_git_umgebung_und_prozessbaum(welt, monkeypatch, tmp_path):
     env = w.git_umgebung({"GIT_ASKPASS": "secret", "SSH_ASKPASS": "secret"})
     expected = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": "2",
@@ -358,6 +363,168 @@ def test_totalausfall_exit_1(welt, monkeypatch, capsys):
     monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(w.Abbruch, match="nvchecker fehlt"):
         ECHTES_NV({}, {}, w.git_umgebung())
+
+
+def test_buchstaben_anhang_echter_vergleich(welt, monkeypatch):
+    lauf, _, _, _, _ = welt
+    echt = w.prozess_ausgabe
+    paare = [("0.2.7", "0.2.7b", 1), ("0.3.0e", "0.3.0", -1),
+             ("0.3.0e", "0.3.1e", 1), ("6000.1.0f2", "6000.1.0f10", 1)]
+
+    def kind(argv, env, *, zeitgrenze):
+        # External retrieval only is replaced. Production bootstrap, comparison,
+        # and (when installed) nvchecker's actual parser run in a real child.
+        # CI installs packaging but not nvchecker/jq: a narrow package shim there
+        # supplies the parser, never the comparison or the suffix adapter.
+        prefix = '''import sys,types,importlib.util,json
+from pathlib import Path
+if importlib.util.find_spec('nvchecker') is None:
+ from packaging.version import parse
+ pkg=types.ModuleType('nvchecker'); pkg.__path__=[]
+ sort=types.ModuleType('nvchecker.sortversion'); sort.sort_version_keys={'parse_version':parse}
+ sys.modules['nvchecker']=pkg; sys.modules['nvchecker.sortversion']=sort
+mainmod=types.ModuleType('nvchecker.__main__')
+def retrieve():
+ root=Path(sys.argv[2]).parent
+ old=json.loads((root/'oldver.json').read_text(encoding='utf-8'))['data']
+ values={k:{'version':supplied[k]} for k in old}
+ (root/'newver.json').write_text(json.dumps({'version':2,'data':values}),encoding='utf-8')
+mainmod.main=retrieve
+sys.modules['nvchecker.__main__']=mainmod
+'''
+        supplied = {str(i): neu for i, (_, neu, _) in enumerate(paare)}
+        return echt([argv[0], '-c', prefix + 'supplied=' + repr(supplied) + '\n' + argv[2], *argv[3:]],
+                    env, zeitgrenze=10)
+
+    monkeypatch.setattr(w, "nvchecker_aufrufen", ECHTES_NV)
+    monkeypatch.setattr(w, "prozess_ausgabe", kind)
+    # Dependency check only; actual child parser import above remains genuine.
+    original_spec = w.importlib.util.find_spec
+    monkeypatch.setattr(w.importlib.util, "find_spec", lambda name: object() if name in ("nvchecker", "jq") else original_spec(name))
+    d = lauf([eintrag(str(i), alt) for i, (alt, _, _) in enumerate(paare)])
+    assert {m["eintrag"] for m in d["melden"]} == {"0", "2", "3"}
+    assert d["nicht_pruefbar"][0]["kennung"] == "1"
+    assert "kleiner" in d["nicht_pruefbar"][0]["grund"]
+
+
+def test_auswahl_mehrere_treffer_mit_anhang():
+    # CI's declared dependency is packaging. Always check the production key
+    # contract; when nvchecker is installed, also drive its WHOLE real CLI path.
+    # No skip: the packaging contract remains mandatory on every test runner.
+    if w.importlib.util.find_spec("nvchecker") is not None and w.importlib.util.find_spec("jq") is not None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        class Seite(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"0.3.0e 0.3.0 v4.8-stable v4.10-stable release-4.9 release-4.10"
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Seite)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            config = {
+                "suffix": {"source": "regex", "url": url, "regex": r"(0\.3\.0e?)"},
+                "v": {"source": "regex", "url": url, "regex": r"(v4\.\d+-stable)",
+                      "from_pattern": r"^v(.*)-stable$", "to_pattern": r"\1"},
+                "release": {"source": "regex", "url": url, "regex": r"(release-4\.\d+)",
+                            "from_pattern": r"^release-(.*)$", "to_pattern": r"\1"},
+            }
+            values, errors, comparisons = ECHTES_NV(config, {"suffix": "0.2.9", "v": "4.8", "release": "4.9"}, w.git_umgebung())
+            assert values == {"suffix": "0.3.0e", "v": "4.10", "release": "4.10"}
+            assert not errors and comparisons == {"suffix": 1, "v": 1, "release": 1}
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=10)  # Generous test cleanup bound; not a product limit.
+            assert not thread.is_alive()
+
+    # max is the test caller, not another production sorting algorithm.
+    def key(t):
+        return w.versions_schluessel(t, Version)
+
+    assert max(["0.3.0e", "0.3.0"], key=key) == "0.3.0e"
+    assert max(["v4.8-stable", "v4.10-stable"], key=key) == "v4.10-stable"
+    assert max(["release-4.9", "release-4.10"], key=key) == "release-4.10"
+    assert max(["1.0f10", "1.0f2"], key=key) == "1.0f10"
+
+
+def test_kurzform_vorabfassung_zaehlt_nicht(welt):
+    lauf, v, _, gesehen, _ = welt
+    for pre in ("0.4.0b1", "1.3.0a1", "1.3.0rc1", "1.3.0m1", "1.3.0c1"):
+        v["alt"] = pre
+        d = lauf([eintrag(), eintrag("vorab", pre)])
+        assert not d["melden"] and "vorab" not in gesehen
+        assert "Quelle nennt Vorabfassung" in d["klartext"]
+        for q in ("https://github.com/a/b", "https://github.com/a/b/releases/tag/v" + pre):
+            assert w.tag_form(eintrag(version="1.3.0", quelle=q), "1.3.0", ["v" + pre]) is None
+        form = w.tag_form(eintrag(version="1.0"), "1.0", ["v1.0"])
+        assert not re.fullmatch(form["include_regex"], "v" + pre)
+    assert w.nummer("0.2.7b") == "0.2.7b"
+    assert w.nummer("0.3.0e") == "0.3.0e"
+    assert w.nummer("6000.1.0f1") == "6000.1.0f1"
+
+
+def test_einzelne_unsaubere_adresse_bricht_nicht_ab(welt):
+    lauf, *_ = welt
+    d = lauf([eintrag(quelle="https://github.com/a/b)"), eintrag("gut")])
+    assert len(d["eingeschraenkt"]) == 1
+    assert d["nicht_pruefbar"][0]["kennung"] == "alt"
+    assert "Git-Adresse" in d["nicht_pruefbar"][0]["grund"]
+    assert d["zaehler"]["nach_gegencheck"] == 1
+
+
+def test_zeitgrenze_kind_schon_weg_und_nicht_beendbar(monkeypatch):
+    from adapter_puls import KillErgebnis
+
+    class Kind:
+        returncode = 0
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pytest.fail("Popen-Kontext wartet nach unbestaetigtem Ende unbegrenzt")
+        def wait(self, *, timeout):
+            assert timeout == .01
+            raise subprocess.TimeoutExpired("git", timeout)
+
+    monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **kw: Kind())
+    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, False, "war_schon_weg", "bereits beendet"))
+    with pytest.raises(w.AbrufFehler, match="Zeitgrenze"):
+        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01)
+    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(False, False, "taskkill_rc", "lebt weiter"))
+    with pytest.raises(w.Abbruch, match="nicht bestaetigt"):
+        w.prozess_ausgabe(["git"], {}, zeitgrenze=.01)
+
+
+def test_kaputter_block_faellt_auf(welt, capsys):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag()])
+    pfad = zu.parents[2] / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
+    normal = pfad.read_text(encoding="utf-8")
+    for kaputt in (normal + "\n```spielwissen\nkennung: kaputt\n", normal.replace("kennung: alt", "kennung: alt\nkennung: verschluckt")):
+        pfad.write_text(kaputt, encoding="utf-8")
+        assert w.main(["--json"]) == 1
+        err = capsys.readouterr().err
+        assert pfad.name in err and ("kaputt" in err or "alt" in err)
+
+
+def test_zuordnung_nur_bekannte_quellen_und_felder(welt, capsys):
+    lauf, _, _, _, zu = welt
+    lauf([eintrag()])
+    for c in ({"source": "cmd", "cmd": "calc"},
+              {"source": "git", "git": "https://github.com/a/b?x&calc"},
+              {"source": "npm", "npm": "demo", "unbekannt": "ja"},
+              {"source": "git", "git": "https://github.com/a/b#fragment"},
+              {"source": "git", "git": "https://user@github.com/a/b"}):
+        zu.write_text(json.dumps({"alt": c}), encoding="utf-8")
+        assert w.main(["--json"]) == 1
+        assert "Zuordnung" in capsys.readouterr().err
 
 
 def test_zwei_laeufe_kennung(welt):
