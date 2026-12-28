@@ -2,7 +2,8 @@
 
 Abhaengigkeiten: cockpit_kurz (Vertrag/Cache/Freigabe), cockpit_erzeuger
 (atomar/ausgabeort/lauf_sperre), cli_adapter.py (einzige Prozessgrenze),
-secret_scan und hooks.checks.secret (Versandriegel). Anzeige/Aufgaben: leer.
+secret_scan und hooks.checks.secret (Versandriegel), cockpit_quellen.papier_ort
+(nur Stichprobe), wurzeln (REL_BELEGE/WurzelFehler). Anzeige/Aufgaben: leer.
 """
 import argparse
 import json
@@ -480,10 +481,11 @@ def main(argv=None):
         beleg_ordner = None
         if args.stichprobe:
             try:
-                beleg_ordner = (Path(wurzeln.papier_basis()) / wurzeln.REL_BELEGE / "cockpit_w15"
+                from cockpit_quellen import papier_ort
+                beleg_ordner = (papier_ort() / wurzeln.REL_BELEGE / "cockpit_w15"
                                 if BELEG_ORDNER is None else Path(BELEG_ORDNER))
                 beleg_ordner.mkdir(parents=True, exist_ok=True)
-            except (OSError, wurzeln.WurzelFehler) as exc:
+            except (OSError, ValueError, wurzeln.WurzelFehler) as exc:
                 zeile["fehler"].append(f"Probe-Beleg nicht schreibbar: {type(exc).__name__}")
         try:
             if not zeile["fehler"]:

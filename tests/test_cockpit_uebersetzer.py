@@ -451,6 +451,79 @@ def test_stichprobe_weg(welt):
         assert f"Dienst starten n{i}" in beleg and f"Kurz zu n{i}" in beleg
 
 
+@pytest.mark.parametrize("papier_wahl", [None, "", "   ", "gesetzt", "explizit"],
+                         ids=["ohne_variable", "leer", "leerzeichen", "variable", "beleg_ordner"])
+def test_stichprobe_beleg_im_papier_ort(welt, tmp_path, monkeypatch, papier_wahl):
+    # Nachbar test_stichprobe_weg setzt BELEG_ORDNER; er faengt keine falsche Ortsaufloesung.
+    system = tmp_path / "system"
+    haupt = system / "Bau_System"
+    gesetzt = tmp_path / "papier"
+    aufruf = tmp_path / "aufruf"
+    code = tmp_path / "code"
+    for root in (haupt, gesetzt):
+        for rel in (welt.ue.wurzeln.REL_VORHABEN, "docs/worker"):
+            (root / rel).mkdir(parents=True)
+    aufruf.mkdir()
+    code.mkdir()
+    monkeypatch.chdir(aufruf)
+    # Arbeitsbaum und Papier bewusst trennen: ohne Git faellt papier_basis sonst auf haupt.
+    monkeypatch.setenv("REPO_ROOT", str(aufruf))
+    monkeypatch.setattr(welt.ue, "ROOT", code)
+    monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(system))
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    if papier_wahl is not None:
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(gesetzt) if papier_wahl == "gesetzt" else papier_wahl)
+    erwartet = (gesetzt if papier_wahl == "gesetzt" else haupt) / welt.ue.wurzeln.REL_BELEGE / "cockpit_w15"
+    if papier_wahl == "explizit":
+        monkeypatch.setattr(welt.ue, "BELEG_ORDNER", welt.belege)
+        monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
+        erwartet = welt.belege  # Explizites Ziel braucht keinen gueltigen Papier-Ort.
+    welt.quellen(hand=[f"Dienst starten n{i}" for i in range(10)])
+    assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 0
+    beleg = erwartet / "stichprobe_handgriff.json"
+    assert beleg.is_file()
+    assert len(json.loads(beleg.read_text(encoding="utf-8"))["eintraege"]) == 10
+    assert len(welt.aufrufe) == 2
+    assert not list(aufruf.rglob("stichprobe_*.json"))
+    assert not list(code.rglob("stichprobe_*.json"))
+
+
+@pytest.mark.parametrize("fall,fehlerart", [("fehlt", "FileNotFoundError"),
+                                          ("wurzel", "WurzelFehler"),
+                                          ("ungueltig", "ValueError")])
+def test_stichprobe_ohne_papier_ort_kein_modellaufruf(welt, tmp_path, monkeypatch, capsys,
+                                                  fall, fehlerart):
+    # Nachbar test_r5_probe_ablehnungsgrund_klartext prueft Anzahl, nicht Papier vor Versand.
+    import cockpit_quellen  # noqa: F401 (keine Attrappe der geprueften Ortsaufloesung)
+    aufruf = tmp_path / "aufruf"
+    aufruf.mkdir()
+    monkeypatch.chdir(aufruf)
+    monkeypatch.setattr(welt.ue, "BELEG_ORDNER", None)
+    monkeypatch.setenv("REPO_ROOT", str(aufruf))
+    (tmp_path / "system").mkdir()
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "system"))
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    if fall == "wurzel":
+        monkeypatch.setenv("KS_SYSTEM_ORT", "relativ/ungueltig")
+    elif fall == "ungueltig":
+        # Plattformunabhaengige Fehler-Injektion nur fuer den ungueltigen Ort.
+        def ungueltiger_ort(root):
+            raise ValueError("synthetisches Ortsdetail")
+        monkeypatch.setattr(cockpit_quellen, "_papier_pruefen", ungueltiger_ort)
+    welt.quellen(hand=[f"Dienst starten n{i}" for i in range(10)])
+    assert welt.ue.main(["--stichprobe", "handgriff", "--anzahl", "10"]) == 1
+    assert welt.aufrufe == []
+    aus = capsys.readouterr()
+    assert json.loads(aus.err)["fehler"] == [f"Probe-Beleg nicht schreibbar: {fehlerart}"]
+    assert "Traceback" not in aus.err
+    assert not list(aufruf.rglob("stichprobe_*.json"))
+    assert not list(welt.belege.iterdir())
+    freigabe_schreiben(welt.freigabe)  # lauf bleibt auch ohne Papier-Ort unveraendert.
+    assert welt.lauf() == 0
+    assert welt.aufrufe == []
+
+
 def test_stichprobe_weg_beleg_ordner_im_repo():
     ue = importlib.import_module("cockpit_uebersetzer")
     # E7-27: ohne explizites Ziel erst bei Nutzung am Papier-Ort aufloesen (T7-65).
