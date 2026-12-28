@@ -590,7 +590,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
         res["run_status"] = meta.get("run_status")
         res["zustand"] = meta.get("zustand")
         for key in ("thinking_verlangt", "thinking_gemessen", "thinking_abweichung",
-                    "werkzeug_aufrufe", "geaenderte_dateien", "ende"):
+                    "werkzeug_aufrufe", "geaenderte_dateien", "ende", "werkzeug_fakten_luecke"):
             if key in meta:
                 res[key] = meta[key]
         # Adapter-owned metadata, never parsed from the model's raw_output.

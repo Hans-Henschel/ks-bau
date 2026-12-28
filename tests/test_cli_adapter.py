@@ -3774,7 +3774,7 @@ def test_claude_command_lifecycle_dann_bericht_endet_ok(monkeypatch, tmp_path):
     assert err == "" and files == [{"path": "ok.py"}]
 
 
-def test_claude_erfundener_typ_bleibt_unauswertbar(monkeypatch, tmp_path):
+def test_claude_struktureller_zusatz_vor_abschluss_bleibt_erfolg(monkeypatch, tmp_path):
     # E3: structure-only extra before a complete result is explicitly harmless.
     code, env = _fix1_claude_lauf(monkeypatch, tmp_path, {"type": "erfunden"}, "Fertig")
     assert code == ca.EX_OK

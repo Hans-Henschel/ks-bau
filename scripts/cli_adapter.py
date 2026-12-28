@@ -2690,6 +2690,7 @@ class _LaufFakten:
         self.zeilen_sitzung = None
         self.fall_art = "json_unlesbar"
         self.zusatz_beleg = None
+        self.werkzeug_fakten_luecke = False
 
     def beginn(self, ident, name, eingabe):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -2700,7 +2701,7 @@ class _LaufFakten:
         pfade = []
         # Only explicit native path fields; never shell commands, contents or outputs.
         if isinstance(eingabe, dict):
-            for key in ("file_path", "path", "filePath"):
+            for key in ("file_path", "path", "filePath", "notebook_path"):
                 pfad = eingabe.get(key)
                 if isinstance(pfad, str) and pfad and pfad not in pfade:
                     pfade.append(pfad)
@@ -2709,11 +2710,14 @@ class _LaufFakten:
 
     def quittung(self, ident, status):
         if not isinstance(ident, str) or ident not in self.aufrufe:
-            self.defekt = True
+            # Runde 3: a discarded native tool line may have held the begin.
+            # Never invent a call/path from a receipt, or forgive earlier damage.
+            if not self.werkzeug_fakten_luecke:
+                self.defekt = True
             return
         aufruf = self.aufrufe[ident]
         aufruf["status"] = status
-        if status == "ok" and aufruf["name"].lower() in ("write", "edit", "multiedit"):
+        if status == "ok" and aufruf["name"].lower() in ("write", "edit", "multiedit", "notebookedit"):
             for pfad in aufruf["pfade"]:
                 if pfad not in self.dateien:
                     self.dateien[pfad] = {"pfad": pfad, "quelle": ident,
@@ -2745,14 +2749,22 @@ class _LaufFakten:
                     "content", "message", "messages", "part", "delta", "input",
                     "output", "args", "arguments", "tool", "toolCallId", "toolName",
                     "tool_use_id", "tool_use", "tool_result", "tool_use_result"}
+        fehlerteile = ("error", "fail", "denied", "refus", "abort", "cancel", "limit", "quota")
+
+        def fehlername(name):
+            return any(teil in name.lower() for teil in fehlerteile)
+
         def unkritisch(wert):
             if isinstance(wert, dict):
-                return not (verboten & wert.keys()) and all(unkritisch(v) for v in wert.values())
+                return (not any(k in verboten or k.lower() in ("success", "code", "exit")
+                                or fehlername(k) for k in wert)
+                        and all(unkritisch(v) for v in wert.values()))
             if isinstance(wert, list):
                 return all(unkritisch(v) for v in wert)
             return True
         typ = obj.get("type")
-        self.kandidat = isinstance(typ, str) and bool(typ.strip()) and unkritisch(obj)
+        self.kandidat = (isinstance(typ, str) and bool(typ.strip())
+                         and not fehlername(typ) and unkritisch(obj))
         if self.kandidat:
             self.zusaetze += 1
             self.zusatz_zeile = self.zeilennr
@@ -2768,29 +2780,32 @@ class _LaufFakten:
 
     def fehlergrund(self, returncode, text, ueberlang_sauber=False):
         if self.programm != "pi":
-            if self.grund in ("max_tokens", "length"):
+            if self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn"):
                 return "antwort_abgeschnitten"
             if self.grund in ("refusal", "content-filter", "content_filter"):
                 return "antwort_verweigert"
-            gut = ("end_turn", "stop_sequence") if self.programm == "claude" else ("stop",)
+            gut = ("end_turn", "stop_sequence") if self.programm == "claude" else ("stop", "other", "unknown")
             if self.grund is not None and self.grund not in gut:
                 return self.programm + "_endegrund_unbekannt"
         elif self.grund is not None and self.grund not in PI_STOP_GRUENDE:
             return "pi_endegrund_unbekannt"
+        # Vertrag Runde 3: Ende-Grund > unlesbarer Strom > fehlender
+        # Abschluss > offenes Werkzeug > unbekanntes Ereignis.
         if self.defekt:
             return self.programm + "_strom_beschaedigt"
-        if any(a["status"] == "offen" for a in self.aufrufe.values()):
+        offen = any(a["status"] == "offen" for a in self.aufrufe.values())
+        if (returncode == 0 and not text.strip() and not offen
+                and not self.unbekannt_fehler and not self.zusaetze):
+            return None  # step_start/system-init alone is still an idle run.
+        if not self.abschluss and returncode == 0:
+            return self.programm + "_strom_unvollstaendig"
+        if offen:
             # An existing overlong-line exemption cannot supply a receipt.
             # E3 extras still require every tool to be closed.
             if not ueberlang_sauber or self.zusaetze:
                 return self.programm + "_werkzeug_offen"
         if self.unbekannt_fehler:
             return self.programm + "_unbekanntes_ereignis"
-        if not self.abschluss:
-            # Preserve the existing empty-run status and inner nonzero exit.
-            if returncode != 0 or not (text.strip() or self.zeilennr):
-                return None
-            return self.programm + "_strom_unvollstaendig"
         if self.zusaetze and (returncode != 0 or not text.strip()
                 or self.ende_zeile <= self.zusatz_zeile
                 or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
@@ -2798,9 +2813,12 @@ class _LaufFakten:
         return None
 
     def meta(self):
-        return {"werkzeug_aufrufe": list(self.aufrufe.values()),
+        meta = {"werkzeug_aufrufe": list(self.aufrufe.values()),
                 "geaenderte_dateien": list(self.dateien.values()),
                 "ende": {"programm": self.programm, "grund": self.grund}}
+        if self.werkzeug_fakten_luecke:
+            meta["werkzeug_fakten_luecke"] = "zeile_zu_lang"
+        return meta
 
 
 def _opencode_fakten(obj, fakten):
@@ -2815,7 +2833,9 @@ def _opencode_fakten(obj, fakten):
         if not isinstance(state, dict):
             fakten.defekt = True
             return
-        ident = part.get("id")
+        ident = part.get("id") or part.get("callID")  # native older OpenCode shape
+        if not ident:
+            return  # no ID: no attributable tool facts, unchanged native verdict
         fakten.beginn(ident, part.get("tool"), state.get("input"))
         status = state.get("status")
         if status in ("completed", "error"):
@@ -4547,6 +4567,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             if fakten.kandidat and unauswertbar_art is None:
                 if fakten.zusatz_beleg is None:
                     fakten.zusatz_beleg = _unauswertbar_beleg(ereignis.text, fakten=fakten)
+                if puls is not None:
+                    puls.notiere_ereignis(ereignis)
                 return  # provisional: final completion gate decides E3
             if (unauswertbar_art not in (None, "rest_am_stromende")
                     or fakten.fall_art != "type_unbekannt"):
@@ -4835,6 +4857,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                         puls is not None
                         and getattr(puls, "unauswertbar_beleg", None) is not None)
                 _ueberlang["anzahl"] += 1
+                if fakten is not None:
+                    fakten.werkzeug_fakten_luecke = True
                 _jsonl_rest["stdout"] = ""
                 return
             _verbuche_strukturiertes_ereignis(adapter_puls.LaufEreignis(

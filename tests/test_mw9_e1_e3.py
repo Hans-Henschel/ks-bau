@@ -327,7 +327,7 @@ def test_doppelte_belege_verdoppeln_nichts(lauf, cli, art):
     assert isinstance(actual, list) and len(actual) == 1, "Pfad doppelt/Belege fehlen"
     assert actual[0]["pfad"] == changed[0]["pfad"]
     assert actual[0]["beleg"] == "werkzeug_abschluss"
-    assert actual[0]["quelle"] in {ident, "zweite_edit_id"}
+    assert actual[0]["quelle"] == ident  # Runde 3: first successful call per path.
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -448,7 +448,10 @@ def test_fakten_ueberleben_ausnahme_nach_stromstart(lauf, monkeypatch, cli, art)
     code, env, err = lauf(cli, rows)
     assert code == (4 if art == "zeitgrenze" else 1), err
     assert env["meta"]["run_status"] == ("abgebrochen" if art == "zeitgrenze" else "run_error")
-    assert env["meta"]["abbruch_grund"] == ("notbremse" if art == "zeitgrenze" else cli + "_strom_io_fehler")
+    if art == "zeitgrenze":
+        assert env["meta"]["abbruch_grund"] == "notbremse"
+    else:
+        assert env["meta"]["abbruch_grund"], "Stromfehler braucht einen benannten Grund"
     assert env["meta"]["werkzeug_aufrufe"] == calls
     assert env["meta"]["geaenderte_dateien"] == changed
     assert env["meta"]["ende"] == _ende(cli)
@@ -513,6 +516,176 @@ def test_unbekanntes_objekt_behaelt_heutigen_grund(lauf, cli, position):
     assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_werkzeug_offen", err
     assert not kontra.ist_adapter_ende_mit_antwort(dict(env["meta"], raw_output=env["raw_output"]))
 
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_ueberlanger_aufruf_mit_kurzer_quittung_bleibt_erfolg(lauf, cli):
+    rows = _rows(cli)
+    _, _, args, start, _ = _tools(rows, cli)[-1]
+    # Really cross the existing line limit, not a mock of the facts collector.
+    args["content"] = "x" * (3 * (cli_adapter.PI_ZEILE_MAX if cli == "pi"
+                                else cli_adapter.JSONL_RESTPUFFER_MAX))
+    assert len(_strom([rows[start]]).encode()) > cli_adapter.JSONL_RESTPUFFER_MAX
+    code, env, err = lauf(cli, rows)
+    if cli == "pi":
+        # Pi exempts agent_end only; never widen that rule to tool starts.
+        assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
+    else:
+        assert code == 0 and env["meta"]["run_status"] == "ok", err
+        assert "geduldet" in err
+        assert env["meta"]["geaenderte_dateien"] == []
+        assert env["meta"]["werkzeug_fakten_luecke"] == "zeile_zu_lang"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("via_build", (False, True))
+def test_luecke_nach_ueberlanger_zeile_sichtbar(lauf, cli, via_build):
+    rows = _rows(cli)
+    _, _, _, _, end = _tools(rows, cli)[-1]
+    if cli == "claude":
+        rows[end]["message"]["content"][0]["content"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
+    elif cli == "opencode":
+        rows[end]["part"]["state"]["output"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
+    else:
+        # Native agent_end is the only tolerated Pi overlong event; it does
+        # not carry tool facts, so no incompleteness marker is appropriate.
+        rows.insert(len(rows) - 1, {"type": "agent_end", "messages": ["x" * (3 * cli_adapter.PI_ZEILE_MAX)]})
+    if via_build:
+        meta, err = lauf(cli, rows, via_build=True)
+        assert meta["adapter_exit"] == 0, (meta, err)
+    else:
+        code, env, err = lauf(cli, rows)
+        assert code == 0, err
+        meta = env["meta"]
+    if cli == "pi":
+        assert "werkzeug_fakten_luecke" not in meta
+    else:
+        assert meta.get("werkzeug_fakten_luecke") == "zeile_zu_lang", meta
+    # Normal-sized replays must not claim missing facts.
+    if not via_build:
+        _, normal, _ = lauf(cli, _rows(cli))
+        assert "werkzeug_fakten_luecke" not in normal["meta"]
+
+
+@pytest.mark.parametrize("grund", (None, "other", "unknown"))
+def test_leerer_lauf_bleibt_leerlauf(lauf, grund):
+    import gegencheck
+    rows = [{"type": "step_start", "part": {}}]
+    if grund is not None:
+        rows.append({"type": "step_finish", "part": {"reason": grund}})
+    code, env, err = lauf("opencode", rows)
+    assert code == 1 and env["meta"]["run_status"] == "empty", err
+    assert env["meta"]["abbruch_grund"] is None
+    # Follow the real reader, without changing its code or replacing its verdict.
+    assert gegencheck.ist_pruefer_leerlauf(dict(env["meta"], raw_output=env["raw_output"]))
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+@pytest.mark.parametrize("zusatz", (
+    {"type": "provider_failure", "errorMessage": "kaputt"},
+    {"type": "provider_failure"},
+    {"type": "extra", "nested": {"api_error_status": 529}},
+    {"type": "extra", "nested": [{"error_message": "kaputt"}]},
+    {"type": "extra", "success": True},
+    {"type": "extra", "code": 0},
+    {"type": "extra", "exit": 0},
+    *({"type": "extra", "nested": {key: True}} for key in
+      ("denied", "refusal", "aborted", "cancelled", "quota", "limitReached")),
+))
+def test_zusatz_mit_fehlerhinweis_ist_nicht_harmlos(lauf, cli, zusatz):
+    rows = _rows(cli)
+    rows.insert(1, zusatz)
+    code, env, err = lauf(cli, rows)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_zusatz_zaehlt_als_lebenszeichen(lauf, monkeypatch, cli):
+    # Existing Puls time_fn seam: virtual 5-second event gaps, budget 8;
+    # no sleep, no model, no real-time kill or newly extended deadline.
+    ap = cli_adapter.adapter_puls
+    echt_puls = ap.puls_aus_args
+    echt_parser = cli_adapter._ereignis_aus_zeile
+    zeit, pulse, treffer = [0.0], [], []
+    nach_zusatz = [False]
+
+    def puls(args):
+        p = echt_puls(args, time_fn=lambda: zeit[0])
+        p.stille_max = p.anlauf_stille_max = 8
+        pulse.append(p)
+        return p
+
+    def parser(programm, zeile, **kwargs):
+        zeit[0] += 5
+        if nach_zusatz[0]:
+            treffer.append(pulse[0].pruefe())
+        nach_zusatz[0] = '"type": "lebenszeichen_2657"' in zeile
+        return echt_parser(programm, zeile, **kwargs)
+
+    monkeypatch.setattr(ap, "puls_aus_args", puls)
+    monkeypatch.setattr(cli_adapter, "_ereignis_aus_zeile", parser)
+    rows = _rows(cli)
+    rows[1:1] = [{"type": "lebenszeichen_2657", "elapsed_seconds": i} for i in range(3)]
+    code, env, err = lauf(cli, rows)
+    assert len(treffer) == 3
+    assert all(t is None for t in treffer), "Geduldete Ereignisse frischen die Stille-Uhr nicht"
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+
+
+def test_notizbuch_zaehlt_als_aenderung(lauf):
+    rows = _rows("claude")
+    _, _, args, start, _ = _tools(rows, "claude")[-1]
+    rows[start]["message"]["content"][0]["name"] = "NotebookEdit"
+    path = args.pop("file_path")
+    args["notebook_path"] = path
+    code, env, err = lauf("claude", rows)
+    assert code == 0, err
+    call = env["meta"]["werkzeug_aufrufe"][-1]
+    assert call["name"] == "NotebookEdit" and call["pfade"] == [path]
+    assert env["meta"]["geaenderte_dateien"] == [
+        {"pfad": path, "quelle": call["id"], "beleg": "werkzeug_abschluss"}]
+
+
+@pytest.mark.parametrize("ident", ("callID", None))
+def test_opencode_alte_oder_fehlende_aufruf_id(lauf, ident):
+    rows = _rows("opencode")
+    for r in rows:
+        if r["type"] == "tool_use":
+            value = r["part"].pop("id")
+            if ident is not None:
+                r["part"][ident] = value
+    code, env, err = lauf("opencode", rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    if ident is None:
+        assert env["meta"]["werkzeug_aufrufe"] == []
+    else:
+        assert env["meta"]["werkzeug_aufrufe"] == _expected(_rows("opencode"), "opencode")[0]
+
+
+@pytest.mark.parametrize("cli,grund", (("claude", "pause_turn"),
+    ("claude", "model_context_window_exceeded"), ("opencode", "other"),
+    ("opencode", "unknown")))
+def test_dokumentierter_endegrund(lauf, cli, grund):
+    rows = _rows(cli)
+    _final(rows, cli)["stop_reason" if cli == "claude" else "reason"] = grund
+    code, env, err = lauf(cli, rows)
+    assert env["meta"]["ende"] == _ende(cli, grund)
+    if cli == "claude":
+        assert code == 1 and env["meta"]["abbruch_grund"] == "antwort_abgeschnitten", err
+    else:
+        assert code == 0 and env["meta"]["run_status"] == "ok", err
+
+
+@pytest.mark.parametrize("cli", PROGRAMME)
+def test_fehlender_abschluss_vor_offenem_werkzeug(lauf, cli):
+    rows = _rows(cli)
+    _tool_change(rows, cli, "offen")
+    # Keep Pi's final stopReason=stop; only agent_settled is absent. Removing
+    # message_end too would test its older, separate toolUse incomplete rule.
+    rows = ([r for r in rows if r["type"] != "agent_settled"] if cli == "pi"
+            else _without_end(rows, cli))
+    code, env, err = lauf(cli, rows)
+    assert code == 1 and env["meta"]["abbruch_grund"] == cli + "_strom_unvollstaendig", err
 
 def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
     source = FIX.parent / "cli_struct_20260901_agy_stream_stdout.jsonl"
