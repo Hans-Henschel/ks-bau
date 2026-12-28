@@ -1318,12 +1318,14 @@ def hauptplan_verweis_im_block(block, hauptplan, pfad):
 
 
 def _hauptplan_zielwerte(text):
-    """Liest Block, Z-Kennungen, bisherigen ersten Wert und alle Rohwerte.
+    """Liest Block, Z-Kennungen, ersten Wert und alle Rohwerte ohne Beispiele.
 
-    Keine Bewertung: der Ziel-Faden-Leser behaelt seine bisherige Suche
-    (auch bei leeren Zeilen); der Schreiber prueft alle Zeilen vor Dateianlage.
+    Code-Bloecke und danach HTML-Kommentare werden fuer beide Aufrufer entfernt.
+    Keine Bewertung (auch bei leeren Zeilen); der Schreiber prueft alle Zeilen
+    vor Dateianlage.
     """
-    block = _ziel_karte_block(_text_ohne_code_fences(text))
+    sauber = _HTML_KOMMENTAR_RE.sub("", _text_ohne_code_fences(text))
+    block = _ziel_karte_block(sauber)
     if block is None:
         return None, [], None, []
     ids = list(dict.fromkeys(re.findall(r"^\s*-\s*\*\*(Z\d+)\b", block, re.MULTILINE)))
@@ -2011,8 +2013,7 @@ def write_skelett(doc_typ, ziel, repo_root, titel=None, stand=None, hauptplan=No
                 haupt_text = f.read()
         except (OSError, UnicodeDecodeError) as exc:
             return 2, f"Hauptplan nicht lesbar: {hauptplan}: {exc}"
-        haupt_sauber = _HTML_KOMMENTAR_RE.sub("", _text_ohne_code_fences(haupt_text))
-        block, vorhandene_ids, versuchsobjekt, versuchsobjekte = _hauptplan_zielwerte(haupt_sauber)
+        block, vorhandene_ids, versuchsobjekt, versuchsobjekte = _hauptplan_zielwerte(haupt_text)
         if block is None:
             return 2, "Hauptplan ohne Ziel-Karte"
         if not vorhandene_ids:

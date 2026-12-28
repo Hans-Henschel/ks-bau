@@ -157,12 +157,35 @@ def test_wellen_skelett_nimmt_nur_geltende_hauptplan_werte(
         assert erwartet in block
         assert "SYS-ALT-01" not in block
         assert "**Kernziele:** Z1" in block
-        # V7: Keine Aussage ueber andere Hauptplan-Fehler: zielfaden_defekte()
-        # liest Kommentare absichtlich weiterhin wie bisher (Auftragsgrenze).
+        assert gv.zielfaden_defekte("bauplan", ziel.read_text(encoding="utf-8"),
+                                    pfad=str(ziel)) == []
         assert haupt.read_text(encoding="utf-8") == text
     else:
         assert erwartet in message
         assert not ziel.exists()
+
+
+@pytest.mark.parametrize("fall,zusatz", [
+    ("versuchsobjekt", "<!--\n| **Versuchsobjekt** | SYS-ALT-01 |\n-->\n"),
+    ("kernziel", "<!--\n- **Z2 — Alt:** gilt nicht.\n-->\n"),
+])
+def test_geruest_und_zielfaden_lesen_hauptplan_gleich(tmp_path, fall, zusatz):
+    # Fehler: Das echte Geruest ignoriert alte Kommentarwerte, die Lande-Pruefung nicht.
+    # Naechster Test oben prueft die Schreiberwerte, nicht beide Leser samt Z2-Ablehnung.
+    haupt = tmp_path / "BAUPLAN_Main.md"
+    zeile = "| **Versuchsobjekt** | keins |"
+    haupt.write_text(haupt_text().replace(zeile, zusatz + zeile), encoding="utf-8")
+    ziel = tmp_path / "BAUPLAN_W.md"
+    code, message = gv.write_skelett("wellenbauplan", str(ziel), str(ROOT),
+                                     hauptplan=str(haupt), kernziele="Z1")
+    assert code == 0, message
+    text = ziel.read_text(encoding="utf-8")
+    assert gv.zielfaden_defekte("bauplan", text, pfad=str(ziel)) == []
+    if fall == "kernziel":
+        teilplan = text.replace("**Kernziele:** Z1", "**Kernziele:** Z2")
+        assert teilplan != text
+        assert "Kernziel-IDs aus Hauptplan fehlen/ungueltig" in gv.zielfaden_defekte(
+            "bauplan", teilplan, pfad=str(ziel))
 
 
 def test_skelett_akte_entfaellt(tmp_path):
