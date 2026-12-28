@@ -160,6 +160,36 @@ def test_helferstart_huelle_ausfall_ist_laut_und_sperrt_nie(tmp_path, fehler, co
     assert "PYTHON_UNERLAUBT" not in p.stderr
 
 
+def test_helferstart_huelle_findet_melder_bei_windows_pfad(tmp_path):
+    # V1/V4: Codex startet bash mit str(Path), auf Windows also Backslashes.
+    # Verify RED: trotz vorhandenem Melder faelschlich "Ausfall-Melder fehlt".
+    # POSIX faehrt denselben echten Start mit seinem vorhandenen nativen Pfad.
+    hooks = tmp_path / "scripts/hooks"
+    hooks.mkdir(parents=True)
+    for name in ("helferstart_erinnerung.sh", "ausfall_melden.sh"):
+        shutil.copy2(HOOKS / name, hooks / name)
+    # Kein PATH: Ordner-Aufloesung und gemeinsamer Melder brauchen nur Bordmittel.
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path), PATH="",
+               MSYS_NO_PATHCONV="1")
+    bash = shutil.which("bash", path=str(Path(SH).parent))
+    assert bash is not None, "bash neben der Test-Shell erforderlich"
+    p = subprocess.run([bash, str(hooks / "helferstart_erinnerung.sh"),
+                        "--werkzeug", "codex"],
+                       input='{"tool_name":"spawn_agent","tool_input":{"prompt":"GEHEIM"}}',
+                       text=True, encoding="utf-8", capture_output=True,
+                       cwd=tmp_path, env=env, timeout=20, **verborgen_kwargs())
+    assert p.returncode == 0
+    assert len(p.stdout.splitlines()) == 1 and p.stdout.isascii()
+    obj = json.loads(p.stdout)
+    text = ("helferstart_erinnerung ausgefallen: Modellwahl, Weg-Zeile, Bau-Freigabe "
+            "und Einlass blieben ungeprueft. Helfer startet; Waechter reparieren "
+            "und erneut pruefen.")
+    assert obj == {"systemMessage": text, "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": text}}
+    assert "Ausfall-Melder fehlt" not in p.stdout and "GEHEIM" not in p.stdout
+    assert "Pruefkern nicht gefunden" in p.stderr
+
+
 # Runde 3 Verify RED: Ausfall-JSON war laut, aber die Huelle verschwieg ihre Ursache.
 # V1/V4: echte kopierte Huelle; nur die Eingabe-/Interpreter-/Dateigrenze stoeren.
 @pytest.mark.parametrize("fehler,ursache", [

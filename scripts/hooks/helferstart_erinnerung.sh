@@ -3,8 +3,17 @@
 # Ein eigener Ausfall laesst laut durch: Teil-stdout verwerfen, stderr durchreichen.
 # Gesund: ein Python-Start plus cat. Exit 49/126/127: naechster Kandidat.
 # Root-Suche unveraendert; der gemeinsame Melder liegt neben dieser Huelle.
-case "$0" in
-    */*) SCRIPT_DIR=${0%/*} ;;
+# Codex uebergibt unter Windows str(Path): Backslashes ohne PATH normalisieren.
+SCRIPT_PFAD=""
+REST_PFAD=$0
+while :; do
+    case "$REST_PFAD" in
+        *\\*) SCRIPT_PFAD="$SCRIPT_PFAD${REST_PFAD%%\\*}/"; REST_PFAD=${REST_PFAD#*\\} ;;
+        *) SCRIPT_PFAD="$SCRIPT_PFAD$REST_PFAD"; break ;;
+    esac
+done
+case "$SCRIPT_PFAD" in
+    */*) SCRIPT_DIR=${SCRIPT_PFAD%/*} ;;
     *) SCRIPT_DIR=. ;;
 esac
 ROOT="${CLAUDE_PROJECT_DIR:-}"
