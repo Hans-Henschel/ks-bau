@@ -4,7 +4,7 @@
 
 Vergleicht `scripts/sperren_verzeichnis.json` mit dem heutigen Quelltext und den Einstellungen. Jede Sperre braucht einen auffindbaren Durchsetzer oder eine benannte Lücke. Umgekehrt müssen die eingehängten Haken, Verbotsmuster, Adapter und CI-Jobs in einer der Listen stehen. Das Skript ändert nichts.
 
-Quelle der 43 Sperren: der Entwurf `SPERREN_ENTWURF.md` aus Ticket #5515 (Werkstatt-Papier, nicht im Export). `blockt_ohne_sperre` ist ein Inventar, kein Urteil über die Klasse einer Regel. `meldet_nur` führt die vier nicht blockenden Haken mit begründender Code-Fundstelle. `nachzug_melder` gehört zur blockenden Zeile `nachzug.py --bericht`. Die Starter-Pfade stehen bei den Werkzeugen in `dateien`, bei reinen Meldern und zwei Sperren-Durchsetzern ergänzend in `starter`. So enthalten kleine Eingabekopien auch die Shell-Hüllen; daraus entstehen keine zusätzlichen Sperren oder Durchsetzer.
+Quelle der 43 Sperren: der Entwurf `SPERREN_ENTWURF.md` aus Ticket #5515 (Werkstatt-Papier, nicht im Export). `blockt_ohne_sperre` ist ein Inventar, kein Urteil über die Klasse einer Regel. `meldet_nur` führt die sechs nicht blockenden Haken mit begründender Code-Fundstelle. `nachzug_melder` gehört zur blockenden Zeile `nachzug.py --bericht`. Die Starter-Pfade stehen bei den Werkzeugen in `dateien`, bei reinen Meldern und zwei Sperren-Durchsetzern ergänzend in `starter`. So enthalten kleine Eingabekopien auch die Shell-Hüllen; daraus entstehen keine zusätzlichen Sperren oder Durchsetzer.
 
 ### Aufruf
 
