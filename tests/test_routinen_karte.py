@@ -540,3 +540,24 @@ def test_ungueltiger_cron_bleibt_routinenlokal(karte, monkeypatch):
     assert rows[0]["zustand"] == "nicht_messbar"
     assert rows[0]["grund"]
     assert rows[1]["name"] == "gut" and len(rows[1]["termine"]) == 1
+
+
+@pytest.mark.parametrize("zeile,erwartet", [
+    ("ERGEBNIS · KS-Morgen-Briefing · Exit 0 · Briefing geliefert · Stand 2026-12-25T05:31Z", "gelungen"),
+    ("ERGEBNIS · KS-Morgen-Briefing · Exit 1 · Netz nicht erreichbar", "gescheitert")])
+def test_ergebnis_morgen_briefing_zeile(karte, monkeypatch, zeile, erwartet):
+    # Naechster: test_ergebnis_exit1_ist_gescheitert (fester Name "probe"); neu: Name aus dem Wecker-Namen
+    # (ohne Vorsatz KS-Worker-) ueber den echten Weg karte_lesen. Zeile wie in docs/worker/morgen-briefing.md.
+    r = lauf(zeit(6, 30), text="Briefing-Text\n\n" + zeile)
+    r["automationId"] = "briefing"
+    def quelle(args):
+        if args == ["status", "--json"]:
+            return {"app": {"running": True}, "runtime": {"reachable": True}}
+        return {"automations": [{"id": "briefing", "name": "KS-Morgen-Briefing", "enabled": True,
+                                 "rrule": "30 6 * * *", "timezone": "UTC", "createdAt": ms(zeit(0))}]}
+    monkeypatch.setattr(karte, "_orca_json", quelle)
+    monkeypatch.setattr(karte, "app_fenster_lesen", lambda status: ([(zeit(0), None)], None))
+    monkeypatch.setattr(karte, "laeufe_lesen", lambda *a: karte.LaufHistorie([r], zeit(0)))
+    eintrag = karte.karte_lesen(zeit(8))["routinen"][0]
+    assert eintrag["name"] == "KS-Morgen-Briefing"
+    assert [t["ergebnis"] for t in eintrag["termine"]] == [erwartet]
