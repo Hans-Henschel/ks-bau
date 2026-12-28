@@ -1012,6 +1012,7 @@ def test_sperr_text_frage_statt_handgriff(waechter, monkeypatch, tmp_path):
     assert zeile["lage"]["sperre"] == "gesperrt"
     assert "auch nach einem Ja" in loeschen and "ohne Frage und ohne Handgriff" in loeschen
     assert "halte_tafel.py handgriff --ticket <nr>" in loeschen
+    assert "--fester-halt loeschung" in loeschen
     assert "--warum '<Halt (2) und Pfad>'" in loeschen
     assert ", außer bei Kern-, Regel- und Hook-Pfaden: dort gilt auch fürs Verschieben `h4`" in loeschen
 

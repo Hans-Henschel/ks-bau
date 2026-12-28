@@ -84,7 +84,7 @@ def test_auftrag_hat_abschnitt_pruef_stufe_mit_ticket_nummer(tmp_path, monkeypat
     assert "pruef_stufe.py setzen %s " % TICKET in abschnitt
     assert "pruef_stufe.py herabsetzen %s " % TICKET in abschnitt
     assert "pruef_stufe.py vorschlagen" in abschnitt
-    assert "halte_tafel.py handgriff" in abschnitt
+    assert "halte_tafel.py handgriff … --fester-halt urteil" in abschnitt
     # nur EIN Abschnitt, und der Rollen-Leser bleibt unberuehrt
     assert text.count("\n## Prüf-Stufe\n") == 1
     assert "## Erster Schritt" in text

@@ -22,7 +22,6 @@ C3	docs/referenz/REFERENZ_SYS-CONTROLPLANE-01_Landkarte.md	1
 C3	docs/referenz/REFERENZ_Wurzel-Vertrag.md	5
 C3	docs/tech/SCRIPTS.md	3
 C3	docs/tech/scripts/11j_worker_systemzustand.md	1
-C3	docs/tech/scripts/11s_lastwaechter.md	1
 C3	docs/tech/scripts/11t_ks_aussen_bindungen.md	1
 C3	docs/tech/scripts/11v_ks_ort_abgleich.md	1
 C3	docs/tech/scripts/11w_ks_claude_verlauf.md	1

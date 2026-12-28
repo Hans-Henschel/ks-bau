@@ -289,9 +289,13 @@ den gelandeten Stand und wird nur gelesen und ausgeführt, nie von Hand editiert
 Das Anlegen braucht eine Administrator-PowerShell (Aufgabe mit Start-Auslöser
 beim Hochfahren). Stand 2026-12-09: Aufgabe läuft, `status` meldet „frisch“.
 
+In der Administrator-PowerShell zuerst in den Hauptordner dieses Rechners wechseln (`Set-Location <Hauptordner>`).
+
 ```powershell
 $ErrorActionPreference = 'Stop'
-$wurzel = 'G:\00_AI_Projekte\01_Bau_System\Bau_System'
+$git = git rev-parse --path-format=absolute --git-common-dir
+if ($LASTEXITCODE -ne 0 -or -not $git) { throw 'Nicht im Repo-Ordner: zuerst Set-Location <Hauptordner>' }
+$wurzel = Split-Path -Parent $git
 $py = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
 $skript = Join-Path $wurzel 'scripts\lastwaechter.py'
 if (-not (Test-Path -LiteralPath $skript)) { throw 'Lastwaechter fehlt: Abbruch' }

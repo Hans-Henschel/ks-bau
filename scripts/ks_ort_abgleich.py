@@ -519,7 +519,9 @@ def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT
             "sicherung": sicherung_befehl(name, z),
             "befehl": 'schtasks /create /tn "%s" /xml "%s" /f' % (name, pfad),
             "vorbereitet": "%s (Ort eingesetzt; Erzeugnis NIE ändern: Kopie `<Datei>.registriert.xml` anlegen, Konto-/Interpreter-Platzhalter nur dort setzen und den Dateinamen im Befehl durch die Kopie ersetzen; meldet schtasks einen Kodierungsfehler, UTF-16-Kopie laut docs/tech/scripts/16_herzschlag.md); ZUERST die Sicherung der bestehenden Aufgabe, denn /f ersetzt sie" % pfad,
-            "grund": "Kern \"Geplante Aufgaben\": angelegt nur von Hans",
+            "grund": ("Aufgabe ohne Vorlage im Repo: ersetzt eine bestehende, Hans entscheidet"
+                      if (rel, name) in registriert else
+                      "Geplante Aufgabe: die Sitzung legt sie nach Hans' Ja im Chat selbst an"),
             "rueckweg": rueckweg_aufgabe(name, z)})
     zeilen += [
         {"befehl": "Zeile rule_files in der laufenden Prometheus-Konfiguration ersetzen",
