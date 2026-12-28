@@ -18,6 +18,7 @@ import ablage_zustand  # noqa: E402
 import herzschlag_dauer as dauer  # noqa: E402
 import herzschlag_runner as runner  # noqa: E402
 import herzschlag_umstellen as um  # noqa: E402
+import wurzeln  # noqa: E402
 
 ALT = r"X:\erfunden\alt"
 ORCA = r"X:\erfunden\orca\orca.exe"
@@ -381,3 +382,64 @@ def test_neu_vergebene_pid_wird_nicht_beendet(klon):
 
     um.Umstellung(welt, klon).prozesse_beenden()
     assert ziele == []
+
+
+def test_ungueltiger_ort_ist_vorpruefungsgrund(klon, capsys):
+    welt = alter_rechner(klon)
+
+    def kaputt():
+        raise wurzeln.StandortRegisterFehler("system_ort ist kein absoluter Pfad")
+
+    welt.hauptordner = kaputt
+    for argv in ((), ("--pruefen",)):
+        assert lauf(welt, *argv) == 1
+        aus = capsys.readouterr().out
+        assert "kein absoluter Pfad" in aus
+        assert aus.strip().splitlines()[-1].startswith("Ergebnis:")
+    assert welt.ereignisse == []
+
+
+def abgebrochene_ersteinrichtung(welt, stelle, monkeypatch):
+    """Erster Lauf auf einem Rechner ohne Aufgabe scheitert an `stelle`; danach ist alles heil."""
+    echt = welt.schtasks
+    with monkeypatch.context() as m:
+        if stelle in ("enable", "run"):
+            welt.ablehnen = {stelle}
+        elif stelle == "startpunkt":
+            def voll(*a, **k):
+                raise OSError("Platte voll")
+            m.setattr(dauer, "startpunkt_setzen", voll)
+        elif stelle == "freigabe":
+            m.setattr(dauer, "sperre_setzen", lambda gesperrt: False)
+        else:  # /create gelingt, erst das Zuruecklesen scheitert
+            def schtasks(*a):
+                if a[0] == "/query" and "/xml" in a:
+                    return 1, b"", "Zugriff verweigert"
+                antwort = echt(*a)
+                if a[0] == "/create" and stelle == "bleibt_an":
+                    welt.xml = welt.xml.replace("Enabled>false<", "Enabled>true<")
+                return antwort
+            m.setattr(welt, "schtasks", schtasks)
+        assert lauf(welt) == 1
+    welt.ablehnen = set()
+
+
+STELLEN = ["ruecklesen", "bleibt_an", "startpunkt", "freigabe", "enable", "run"]
+
+
+@pytest.mark.parametrize("stelle", STELLEN)
+def test_halbe_ersteinrichtung_laesst_sich_wiederholen(klon, monkeypatch, stelle):
+    welt = Welt(klon)
+    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch)
+    assert lauf(welt) == 0
+    assert dauer.ist_gesperrt() is False and len(welt.proz) == 2
+    assert not sicherung().exists()
+
+
+@pytest.mark.parametrize("stelle", STELLEN)
+def test_halbe_ersteinrichtung_laesst_sich_zurueckstellen(klon, monkeypatch, stelle):
+    welt = Welt(klon)
+    abgebrochene_ersteinrichtung(welt, stelle, monkeypatch)
+    assert lauf(welt, "--zurueck") == 0
+    assert dauer.ist_gesperrt() is True and welt.proz == []
+    assert um._aktiv(um._baum(welt.xml)) is False
