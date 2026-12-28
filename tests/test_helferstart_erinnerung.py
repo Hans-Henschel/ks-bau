@@ -67,7 +67,7 @@ ZEILE_BAU_SONNET = ("Weg: nativ, weil Code-Tests · Auftrag: bau · "
                     "Modell: claude-sonnet-5-6, weil Code-Tests")
 
 
-def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlauf=""):
+def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlauf="", hook_vorlauf=""):
     env = {k: v for k, v in os.environ.items() if k != "KS_HELFER_ERINNERUNG_AUS"}
     env.update(env_extra or {})
     eingabe = raw if raw is not None else json.dumps(payload)
@@ -79,6 +79,13 @@ def lauf(payload, werkzeug="claude", env_extra=None, raw=None, args=None, vorlau
             "import startkoordination; startkoordination.messen = lambda: 10.0; "
             + vorlauf +
             f"sys.argv[0] = {str(SCRIPT)!r}; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    if hook_vorlauf:
+        code = ("import runpy, sys; "
+                f"sys.path.insert(0, {str(REPO / 'scripts')!r}); "
+                "import startkoordination; startkoordination.messen = lambda: 10.0; "
+                + vorlauf + f"hook = runpy.run_path({str(SCRIPT)!r}); "
+                + f"exec({hook_vorlauf!r}, hook['main'].__globals__); "
+                + "sys.exit(hook['main'](sys.argv[1:]))")
     p = subprocess.run([sys.executable, "-c", code] + argv, input=eingabe.encode("utf-8"),
                        capture_output=True, env=env, timeout=30,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
@@ -172,12 +179,15 @@ def test_claude_pass_opus_mit_grund_und_pipe_trenner():
 @pytest.mark.parametrize("w", ["opencode", "foo"])
 def test_unbekanntes_werkzeug(w):
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"), w)
-    assert rc == 0 and out == "" and "unbekanntes --werkzeug" in err
+    # W13-B3: eigener argv-Ausfall ist jetzt laut auf stdout, nicht mehr still.
+    _lauter_ausfall((rc, out, err))
+    assert "unbekanntes --werkzeug" in err
 
 
 def test_werkzeug_argument_fehlt():
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"), args=[])
-    assert rc == 0 and out == "" and err.strip()
+    # W13-B3: fehlendes Argument ist eigener Ausfall, nicht stiller Durchlass.
+    _lauter_ausfall((rc, out, err))
 
 
 # 7 + Beispiel 5 (Codex)
@@ -238,7 +248,8 @@ def test_fremdes_werkzeug(w, tool):
 @pytest.mark.parametrize("raw", ["", "   ", "{kaputt", "[1,2]"])
 def test_kaputte_eingabe(raw):
     rc, out, err = lauf(None, raw=raw)
-    assert rc == 0 and out == "" and err.strip()
+    # W13-B3: Eingabe-Ausfall muss im Ergebnis erscheinen; Exit bleibt 0.
+    _lauter_ausfall((rc, out, err))
 
 
 # 14
@@ -374,9 +385,13 @@ def test_zaehlung_fail_open_mit_einer_diagnose_zeile(tmp_path, koordination, mon
     datei.write_text("x", encoding="utf-8")
     monkeypatch.setenv("KS_START_DIR", str(datei))  # Ordner nicht anlegbar: Fehler an der Systemgrenze
     rc, out, err = lauf(agent(ZEILE_HAIKU, "haiku"))
-    _pass_mit_hinweis((rc, out, ""))  # Form-Hinweis trotz gescheitertem Einlass
+    # W13-B3: Einlass-Ausfall und Form-Hinweis bilden ein lautes JSON, auch bei lesen.
+    text = _lauter_ausfall((rc, out, err))
+    assert text.count("Pflicht-Abschnitte") == 1 and "Einlass/Warten" in text
     zeilen = err.strip().splitlines()
-    assert len(zeilen) == 1 and "Einlass/Warten" in zeilen[0] and "Einlass-Pruefung beendet" in zeilen[0]
+    # Runde 2 cr-4: Kern-Ursache bleibt neben der lauten Ausfall-Zeile sichtbar.
+    assert any("Einlass/Warten:" in z and "FEHLER" in z for z in zeilen)
+    assert any("Einlass-Pruefung beendet" in z for z in zeilen)
 
 
 @pytest.mark.parametrize("cpu,wartezeit", [(90, 15), (50, 0)])
@@ -561,13 +576,23 @@ def test_lesen_ohne_abschnitte_nur_hinweis(auftrag):
 @pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
 @pytest.mark.parametrize("fehler", ["import", "laufzeit"])
 @pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
-def test_abschnitts_pruefer_ausfall_ist_laut_und_laesst_durch(koordination, werkzeug, fehler, encoding):
+@pytest.mark.parametrize("auftrag", ["bau", "lesen", "pruefen"])
+def test_abschnitts_pruefer_ausfall_ist_laut_und_laesst_durch(koordination, werkzeug, fehler, encoding, auftrag):
     vorlauf = ("sys.modules['brief_preflight'] = None; " if fehler == "import" else
                "import brief_preflight; brief_preflight.fehlende_pflicht_sektionen = "
                "lambda text: (_ for _ in ()).throw(RuntimeError('Testausfall')); ")
-    text = _brief_meldung(*lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug,
-                               vorlauf=vorlauf, env_extra={"PYTHONIOENCODING": encoding}), werkzeug)
-    assert "Abschnitts-Pruefung" in text and "trotzdem" in text
+    # Runde 2 cr-6: eigener Pruefausfall ist bei jeder Auftragsart laut,
+    # nicht der unveraenderte gesunde Hinweis auf fehlende Abschnitte.
+    zeile = ZEILE_BAU_SONNET.replace("Auftrag: bau", "Auftrag: " + auftrag)
+    result = lauf(_bau_payload(zeile, werkzeug), werkzeug,
+                  vorlauf=vorlauf, env_extra={"PYTHONIOENCODING": encoding})
+    if werkzeug == "antigravity":
+        assert result[0] == 0 and json.loads(result[1]) == {"decision": "allow"}
+        text = result[2]
+    else:
+        text = _lauter_ausfall(result)
+    assert "Abschnitts-Pruefung" in text and "startet" in text
+    assert ("ModuleNotFoundError" if fehler == "import" else "RuntimeError: Testausfall") in text
     assert len(_ereignisse(koordination[0])) == 1
 
 
@@ -593,6 +618,188 @@ def test_brief_pfad_suche_ist_linear_und_trennt_zitate(tmp_path):
         assert dauer < 1.0, f"Pfadsuche braucht {dauer:.3f} s fuer {len(zeile)} Zeichen"
         assert ("pfad.md" in kandidaten) if ".md" in wert else not kandidaten
     assert ergebnis == (0, "", "")
+
+
+def _lauter_ausfall(ergebnis):
+    rc, out, err = ergebnis
+    assert rc == 0
+    assert len(out.splitlines()) == 1 and out.isascii()
+    obj = json.loads(out)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse"
+    assert "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    assert "ungeprueft" in obj["systemMessage"] and "startet" in obj["systemMessage"]
+    assert "GEHEIM" not in out
+    assert err.strip()
+    return obj["systemMessage"]
+
+
+# W13-B3 V1/V4: echte stdin-/stdout-/Encoding-Grenze; nur der Defekt wird injiziert.
+# Verify RED: bisher stdout leer bei Eingabe/argv/Exception/Einlass-Ausfall.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("fall", ["leer", "json", "objekt", "stdin", "argv", "unbekannt",
+                                  "laufzeit", "innen", "darstellung", "einlass", "kern_fehler", "spaet"]) # V4: Defekt-Injektion prueft den Guard, nicht den Befund.
+def test_eigener_ausfall_ist_laut_und_laesst_durch(werkzeug, fall):
+    raw, args, vorlauf, hook_vorlauf = None, None, "", ""
+    if fall in ("leer", "json", "objekt"):
+        raw = {"leer": "", "json": "{GEHEIM", "objekt": "[]"}[fall]
+    elif fall == "stdin":
+        vorlauf = "import io; sys.stdin = io.StringIO('GEHEIM'); "
+    elif fall in ("argv", "unbekannt"):
+        args = [] if fall == "argv" else ["--werkzeug", "GEHEIM"]
+    elif fall == "laufzeit":
+        hook_vorlauf = "def _lauf(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "innen":
+        hook_vorlauf = "def pruefe(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "darstellung":
+        hook_vorlauf = ("class Defekt(Exception):\n def __str__(self):\n  raise ValueError('GEHEIM')\n"
+                        "def pruefe(*a):\n raise Defekt()\n")
+    elif fall == "spaet":
+        hook_vorlauf = "def einlass_helfer(*a):\n raise RuntimeError('GEHEIM')\n"
+    elif fall == "einlass":
+        vorlauf = ("startkoordination.einlass = lambda *a, **k: "
+                   "(_ for _ in ()).throw(RuntimeError('Kernursache')); ")
+    elif fall == "kern_fehler":
+        # Runde 2 cr-2: nur Ticket.grund=fehler ist Einlass-Ausfall, nicht jede FEHLER-Zeile.
+        vorlauf = ("import contextlib; from types import SimpleNamespace; exec(\"@contextlib.contextmanager\\n"
+                   "def fehler(*a, **k):\\n print('[startkoordination] FEHLER Kernursache', file=sys.stderr)\\n yield SimpleNamespace(grund='fehler')\\n\"); "
+                   "startkoordination.einlass = fehler; ")
+    payload = _bau_payload(ZEILE_BAU_SONNET.replace("Auftrag: bau", "Auftrag: lesen"), werkzeug)
+    result = lauf(payload, werkzeug, raw=raw, args=args, vorlauf=vorlauf,
+                  hook_vorlauf=hook_vorlauf, env_extra={"PYTHONIOENCODING": "cp1252"})
+    # Runde 2 cr-4: unerwartete innere Fehler bleiben im JSON typ-only,
+    # ihre Darstellung ist aber auf stderr auffindbar (kein stiller Ursachenverlust).
+    if fall in ("laufzeit", "innen", "spaet"):
+        assert "RuntimeError: GEHEIM" in result[2] and "GEHEIM" not in result[1]
+    if werkzeug == "antigravity" and fall not in ("argv", "unbekannt"):
+        assert result[0] == 0 and json.loads(result[1]) == {"decision": "allow"}
+        assert result[2].strip()
+    else:
+        text = _lauter_ausfall(result)
+        if fall == "spaet":
+            assert "Pflicht-Abschnitte" in text
+
+
+# Verify RED: beide Karten-Lesestellen lieferten deny statt lautem Durchlass.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+# Runde 2 cr-3: liste ist kein ungeprueftes Urteil; ersetzt durch Abweisungs-Test unten.
+@pytest.mark.parametrize("stelle", ["quelle", "freigabe"])
+def test_unlesbare_karte_bei_bau_laesst_laut_durch(koordination, werkzeug, stelle):
+    vorlauf = ("import modellkarte; "
+               "modellkarte.kategorie_quelle = lambda: {('claude', 'x'): {}, ('codex', 'x'): {}}; "
+               "modellkarte.bau_freigegeben = lambda *a: False; ")
+    name = {"quelle": "kategorie_quelle", "freigabe": "bau_freigegeben"}[stelle]
+    # Eigene Baustein-Ursache ist kein Auftragstext und muss sichtbar bleiben (cr-4).
+    vorlauf += f"modellkarte.{name} = lambda *a: (_ for _ in ()).throw(OSError('Kernursache')); "
+    text = _lauter_ausfall(lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug, vorlauf=vorlauf))
+    assert "Bau-Freigabe" in text and "Karte reparieren" in text and "OSError" in text
+    assert text.count("Pflicht-Abschnitte") == 1
+    assert len(_ereignisse(koordination[0])) == 1
+
+
+# Verify RED: Einlass-Ausfall nur stderr, nicht im bereits ausgegebenen Hinweis-JSON.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+@pytest.mark.parametrize("karte_auch", [False, True])
+def test_einlass_ausfall_und_abschnitts_hinweis_sind_ein_json(werkzeug, karte_auch):
+    vorlauf = ("startkoordination.einlass = lambda *a, **k: "
+               "(_ for _ in ()).throw(RuntimeError('Kernursache')); ")
+    payload = agent(ZEILE_HAIKU, "haiku")
+    if karte_auch:
+        vorlauf += ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                    "(_ for _ in ()).throw(OSError('Kernursache')); ")
+        payload = _bau_payload(ZEILE_BAU_SONNET, werkzeug)
+    text = _lauter_ausfall(lauf(payload, werkzeug, vorlauf=vorlauf))
+    assert text.count("Pflicht-Abschnitte") == 1 and "Einlass" in text
+    if karte_auch:
+        assert text.count("Bau-Freigabe ungeprueft") == 1
+
+
+# Runde 2 Verify RED: bekanntes Nein wurde bei defektem Erlaeuterungstext zum Durchlass.
+@pytest.mark.parametrize("werkzeug,check", [("claude", ist_claude_deny), ("codex", ist_codex_deny)])
+@pytest.mark.parametrize("stelle", ["tokens", "liste", "alias_stand"])
+def test_abweisung_haelt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, werkzeug, check, stelle):
+    vorlauf = ("import modellkarte; "
+               "modellkarte.kategorie_quelle = lambda: {('claude', 'x'): {}, ('codex', 'x'): {}}; "
+               "modellkarte.bau_freigegeben = lambda *a: False; ")
+    if stelle == "liste":
+        vorlauf += "modellkarte.bau_freigegebene = lambda: (_ for _ in ()).throw(OSError('Kartenursache')); "
+    elif stelle == "alias_stand":
+        # Runde 3 Verify RED: fehlender Alias-Stand hob das feststehende Nein auf.
+        vorlauf += "del modellkarte.AGENT_ALIAS_STAND; "
+    else:
+        vorlauf += ("modellkarte.kategorie_quelle = lambda: {('claude', 'claude-sonnet-5-6'): "
+                    "{'freigabe': [None, 'bau']}, ('codex', 'claude-sonnet-5-6'): "
+                    "{'freigabe': [None, 'bau']}}; ")
+    rc, out, err = lauf(_bau_payload(ZEILE_BAU_SONNET, werkzeug), werkzeug, vorlauf=vorlauf)
+    assert rc == 0
+    text = check(out)
+    assert "keine Bau-Freigabe" in text and "nicht lesbar" in text
+    assert "ausgefallen" not in out and "Abweisung" in err
+    if stelle == "alias_stand":
+        assert "Alias-Stand: nicht lesbar" in text
+        assert "Alias-Stand nicht lesbar: AttributeError" in err
+    assert not _ereignisse(koordination[0])
+
+
+# Runde 2 Verify RED: Nebenfehler nach gewaehrtem Einlass wurde faelschlich Ausfall.
+@pytest.mark.parametrize("art", ["export", "messung", "loeschen", "zusatz"])
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+def test_nebenfehler_des_einlasses_ist_kein_ausfall(werkzeug, art):
+    vorlauf = ("import contextlib; from types import SimpleNamespace; exec("
+               + repr("@contextlib.contextmanager\ndef nebenfehler(*a, **k):\n"
+                      f" print('[startkoordination] FEHLER {art}: Nebenursache', file=sys.stderr)\n"
+                      " print('[startkoordination] wartet auf Einlass: Platz 1', file=sys.stderr)\n"
+                      " yield SimpleNamespace(grund='frei')\n")
+               + "); startkoordination.einlass = nebenfehler; ")
+    rc, out, err = lauf(agent(ZEILE_HAIKU + PFLICHT_TEXT, "haiku"), werkzeug, vorlauf=vorlauf)
+    assert (rc, out) == (0, "")
+    assert "ausgefallen" not in err
+    assert "Einlass/Warten:" in err and "wartet auf Einlass" in err
+    assert f"FEHLER {art}: Nebenursache" in err
+
+
+# Runde 2 Verify RED: Ursache/Wartezeilen gingen verloren, Typ allein reicht nicht.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex"])
+@pytest.mark.parametrize("stelle", ["karte", "einlass", "ticket", "abschnitt", "darstellung"])
+def test_ausfall_ursache_bleibt_auffindbar(werkzeug, stelle):
+    vorlauf, hook_vorlauf = "", ""
+    payload = agent(ZEILE_HAIKU + PFLICHT_TEXT, "haiku")
+    if stelle == "karte":
+        payload = _bau_payload(ZEILE_BAU_SONNET + PFLICHT_TEXT, werkzeug)
+        vorlauf = ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                   "(_ for _ in ()).throw(OSError('Bausteinursache\\nzweite Zeile\\u2192')); ")
+    elif stelle in ("einlass", "ticket"):
+        code = ("@contextlib.contextmanager\ndef defekt(*a, **k):\n"
+                " print('[startkoordination] wartet auf Einlass: Platz 1', file=sys.stderr)\n"
+                " print('[startkoordination] FEHLER sperre_ordner: ' + 'x'*450 + ' ENDE', file=sys.stderr)\n")
+        code += (" raise OSError('Bausteinursache\\nzweite Zeile\\u2192')\n yield\n" if stelle == "einlass"
+                 else " yield SimpleNamespace(grund='fehler')\n")
+        vorlauf = ("import contextlib; from types import SimpleNamespace; exec(" + repr(code)
+                   + "); startkoordination.einlass = defekt; ")
+    elif stelle == "abschnitt":
+        vorlauf = ("import brief_preflight; brief_preflight.fehlende_pflicht_sektionen = "
+                   "lambda text: (_ for _ in ()).throw(OSError('Bausteinursache\\nzweite Zeile\\u2192')); ")
+    else:
+        hook_vorlauf = ("class Defekt(Exception):\n def __str__(self):\n  raise ValueError('GEHEIM')\n"
+                        "def kaputt(*a):\n raise Defekt()\n"
+                        "bau_freigabe_deny = kaputt\n")
+        payload = _bau_payload(ZEILE_BAU_SONNET + PFLICHT_TEXT, werkzeug)
+    # brief_preflight stellt beim Import stderr auf UTF-8 um; die echte cp1252-
+    # Grenze daher NACH diesem Import herstellen, nicht nur per Umgebungsvariable.
+    vorlauf = "import brief_preflight; " + vorlauf
+    hook_vorlauf += "\nsys.stderr.reconfigure(encoding='cp1252')\n"
+    result = lauf(payload, werkzeug, vorlauf=vorlauf, hook_vorlauf=hook_vorlauf,
+                  env_extra={"PYTHONIOENCODING": "cp1252"})
+    text = _lauter_ausfall(result)
+    if stelle in ("karte", "einlass", "abschnitt"):
+        assert "OSError: Bausteinursache zweite Zeile\u2192" in text
+        assert "OSError: Bausteinursache zweite Zeile\\u2192" in result[2]
+    if stelle in ("einlass", "ticket"):
+        assert "Einlass/Warten:" in result[2] and "wartet auf Einlass" in result[2]
+        assert "x"*450 + " ENDE" in result[2]  # kein Abschneiden der Kern-Ursache
+    if stelle == "darstellung":
+        assert "Defekt" in text
 
 
 if __name__ == "__main__":

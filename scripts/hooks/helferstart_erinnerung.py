@@ -26,9 +26,10 @@ Geprueft wird nur FORM, nie Inhalt (kein NLP, keine Aufgaben-Zensur, Plan §2/§
   5. Modell ausserhalb der Kleinliste -> Modell-Grund Pflicht.
   6. Nur bei `Auftrag: bau`: Bau-Freigabe aus der Karte; ohne Freigabe Zurueckweisung
      mit Modell, Karten-Freigaben und Liste der Freigegebenen (B.4). Unlesbare Karte
-     -> fail-closed mit Kill-Switch-Hinweis (B.1).
-  7. Pflicht-Abschnitte im Auftrag oder einer genannten Markdown-Datei: nur Hinweis,
-     auch bei Pruefausfall. Unter-Agenten und Kill-Switch bleiben unveraendert.
+     -> lauter Durchlass: Bau-Freigabe ungeprueft, Karte reparieren (W13-B3).
+  7. Fehlende Pflicht-Abschnitte im Auftrag oder einer genannten Markdown-Datei:
+     nur Hinweis. Eigener Pruefausfall: lauter Durchlass fuer jede Auftragsart.
+     Unter-Agenten und Kill-Switch bleiben unveraendert.
 
 Ausgabe:
   Claude  : exit 0, stdout {"hookSpecificOutput": {hookEventName, permissionDecision:"deny",
@@ -38,14 +39,21 @@ Ausgabe:
   Pass    : exit 0, ohne Hinweis stdout leer; ohne Warte-/Fehlerdiagnose stderr leer.
   Hinweis : Claude ein JSON mit additionalContext (bau auch systemMessage), nie
             permissionDecision; Codex/Antigravity eine stderr-Zeile, AGY weiterhin allow.
-  Fail-open (technisch / fremdes Werkzeug / Kill-Switch / Textfeld unbekannt):
-            exit 0, stdout leer, EINE Diagnose-Zeile auf stderr (nichts still, Plan §7 Nr. 4a).
+  Eigener Ausfall: exit 0, ein ASCII-JSON mit systemMessage und gleichlautendem
+            additionalContext (Claude/Codex), zusaetzlich stderr; nie permissionDecision.
+            Hinweise werden gesammelt; bei Abweisung steht nur das Urteil auf stdout.
+            Karte/Einlass/Abschnitts-Pruefung: Ausnahmetyp und -text einzeilig;
+            Eingabe/unerwartete innere Ausnahme: nur Typ, Text allein auf stderr.
+            Bekanntes Nein zur Bau-Freigabe bleibt trotz unlesbarem
+            Erlaeuterungstext bestehen (Platzhalter: nicht lesbar).
+  Fremdes Werkzeug / Kill-Switch / Textfeld unbekannt: stdout leer, Diagnose auf stderr.
   Unter-Agent (`agent_id` gesetzt): stiller Durchlass (Plan §7 Nr. 1).
 
 Einlass (SYS-PCLAST-01 GL-2e, #2860): ein bestandener oder lauter durchgelassener
 Helfer-Start wird an die Koordination gemeldet (`scripts/startkoordination.py`, Stelle `helfer`,
 Rang 2: Hans 2026-11-24). Ab 80 % Last nach Einlass wartet er wie alle Stellen;
-ohne Last keine Einschwingpause. Fehler sind fail-open mit EINER Diagnose-Zeile.
+ohne Last keine Einschwingpause. Ausnahme oder Ticket.grund == 'fehler' laesst laut
+ durch (JSON plus Diagnose-Zeile); Nebenfehler bei Einlass bleiben stderr-only.
 Die Routine-Zeile des Kerns ("Einlass (...): Stelle helfer ...") bleibt stumm;
 Wartehinweise erscheinen nach dem Einlass gesammelt als eine Diagnose-Zeile.
 Settings seit Hans' Go 2026-11-24: 600 s Hook-Grenze + statusMessage (0921a1eab).
@@ -141,12 +149,10 @@ TEXT_FREIGABE = (
     "Modells: {tokens}. Freigegebene Bauer (cli/modell): {liste}. "
     "(Nur claude/* ist über den Agent-Aufruf erreichbar; die übrigen Bauer laufen über "
     "scripts/build.py/cli_adapter.py. Alias-Stand: {stand}.)")
-# B.1: unlesbare Karte ist bei `bau` fail-closed; Ausweg Kill-Switch.
+# W13-B3: Lese-Ausfall ist kein Befund fehlender Bau-Freigabe.
 TEXT_KARTE_UNLESBAR = (
-    "[KS-HELFERSTART-DISZIPLIN] Helfer-Start zurückgewiesen: Die Bau-Freigabe-Karte ist "
-    "nicht lesbar ({ursache}); fail-closed, damit ein Lese-Ausfall nicht als 'niemand "
-    "freigegeben' gilt. Ausweg: Karte reparieren oder Kill-Switch "
-    "KS_HELFER_ERINNERUNG_AUS=1 setzen.")
+    "helferstart_erinnerung ausgefallen: Bau-Freigabe ungeprueft ({ursache}); "
+    "der Helfer startet. Karte reparieren und erneut pruefen.")
 # Plan §2 "Hans' Erinnerungsblock" (Hans-Entscheid 2026-10-15), Musterzeile nach B.3.
 ERINNERUNG_BLOCK = (
     "Bitte Auftrag um folgende Zeile ergänzen / korrigieren:\n"
@@ -168,10 +174,33 @@ ERINNERUNG_BLOCK = (
 
 def diagnose(text):
     """Eine Diagnose-Zeile auf stderr (nichts still)."""
+    zeile = "%s %s\n" % (PREFIX, text)
     try:
-        sys.stderr.write("%s %s\n" % (PREFIX, text))
+        sys.stderr.write(zeile)
+    except UnicodeEncodeError:
+        try:
+            sys.stderr.write(zeile.encode("ascii", errors="backslashreplace").decode("ascii"))
+        except Exception:
+            pass
     except Exception:
         pass
+
+
+def ausnahme_ursache(exc):
+    """Eigene Baustein-Fehler einzeilig; auch defektes __str__ verhindert nichts."""
+    ursache = type(exc).__name__
+    try:
+        ursache += ": " + str(exc)
+    except (Exception, SystemExit):
+        pass  # Fehlerdarstellung an der Hook-Systemgrenze ist selbst unzuverlaessig.
+    return " ".join(ursache.splitlines())
+
+
+def ausfall_hinweis(meldungen, text):
+    """Eigener Ausfall an der Hook-Grenze; keine Auftrags-Nutzlast."""
+    diagnose(text)
+    meldungen.append({"systemMessage": text, "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": text}})
 
 
 def _brief_pfad_kandidaten(text):
@@ -248,24 +277,24 @@ def abschnitts_hinweis(werkzeug, payload):
             meldung += (" Bitte python scripts/brief_preflight.py brief-skelett und "
                         "python scripts/brief_preflight.py self-check verwenden.")
     except (Exception, SystemExit) as exc:
-        ursache = type(exc).__name__
-        try:
-            ursache += ": " + str(exc)
-        except Exception:
-            pass  # Auch eine defekte Exception-Darstellung darf den Einlass nicht verhindern.
-        meldung = ("Abschnitts-Pruefung ausgefallen (%s); der Helfer startet trotzdem."
-                   % ursache)
+        meldungen = []
+        ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Abschnitts-Pruefung "
+                        "ungeprueft (%s); der Helfer startet trotzdem. Waechter reparieren "
+                        "und erneut pruefen." % ausnahme_ursache(exc))
+        return meldungen[0]
     meldung = " ".join(meldung.splitlines())
     if werkzeug == "claude":
         obj = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                       "additionalContext": meldung}}
         if bau:
             obj["systemMessage"] = meldung
-        sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
-        sys.stdout.flush()
+        return obj
     else:
         # ASCII-Diagnose auch fuer Dateinamen ausserhalb Windows cp1252.
         diagnose(meldung.encode("ascii", errors="backslashreplace").decode("ascii"))
+        # Gesund bleibt Codex stderr-only; bei weiterem Ausfall Teil des einen JSON.
+        return {"nur_stderr": True, "hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "additionalContext": meldung}}
 
 
 def ist_kleinliste(name):
@@ -288,8 +317,8 @@ def modelle_passen(a, b):
 def bau_freigabe_deny(werkzeug, call_model):
     """B.1/B.4: (art, text) fuer den Zweig `Auftrag: bau`.
 
-    `art` ist None (Pass), "deny" (Zurueckweisung) oder "diag" (lauter Durchlass).
-    Die Karte wird erst hier geladen; unlesbar -> deny (fail-closed).
+    `art`: None (Pass), deny (Fund), diag (nicht abfragbar), ausfall (Lese-Fehler).
+    Die Karte wird erst hier geladen; unlesbar -> ausfall (lauter Durchlass).
     """
     # Der Hook liegt unter scripts/hooks/; `modellkarte` liegt eine Ebene
     # darueber. Nur hier (Auftrag: bau) wird der Pfad gesetzt und importiert.
@@ -299,33 +328,43 @@ def bau_freigabe_deny(werkzeug, call_model):
     try:
         import modellkarte
         quelle = modellkarte.kategorie_quelle()
-    except Exception as exc:  # noqa: BLE001 - Lese-Ausfall der Karte ist fail-closed
-        return "deny", TEXT_KARTE_UNLESBAR.format(
-            ursache="%s: %s" % (type(exc).__name__, exc))
+    except Exception as exc:  # Systemgrenze Modellkarte: Fehler ist kein Sperrbefund
+        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=ausnahme_ursache(exc))
     # Entscheidung 3: eine CLI, die die Karte nicht kennt (codex), wird laut
     # durchgelassen statt fail-closed - der Weg ist nicht abfragbar.
     if not any(cli == werkzeug for cli, _model in quelle):
         return "diag", ("Karte kennt %s nicht - Bau-Freigabe nicht abfragbar, "
                         "Durchlass (nicht fail-closed, sonst waere jeder %s-Bau-Helfer "
                         "gesperrt)" % (werkzeug, werkzeug))
-    # B.1: auch das zweite und dritte Karten-Lesen (bau_freigegeben,
-    # bau_freigegebene) ist fail-closed - ein Lese-Ausfall hier darf nicht in
-    # den allgemeinen fail-open-Zweig von main() fallen.
+    # Auch spaete Karten-Lesefehler sind Ausfaelle, keine fehlende Freigabe.
     try:
         schluessel = modellkarte.agent_alias(call_model)
         freigegeben = modellkarte.bau_freigegeben(werkzeug, schluessel)
-        if freigegeben:
-            return None, None
+    except Exception as exc:  # Systemgrenze Modellkarte: Urteil noch nicht bekannt
+        return "ausfall", TEXT_KARTE_UNLESBAR.format(ursache=ausnahme_ursache(exc))
+    if freigegeben:
+        return None, None
+    # Das Nein steht fest. Nur die Erlaeuterung der Abweisung ist noch lesbar zu machen.
+    try:
         urteil = quelle.get((werkzeug, schluessel)) or {}
         tokens = ", ".join(sorted(urteil.get("freigabe", ()))) or "keine"
+    except Exception as exc:
+        diagnose("Karten-Freigaben nicht lesbar: %s" % ausnahme_ursache(exc))
+        tokens = "nicht lesbar"
+    try:
         liste = ", ".join("%s/%s" % (c, m)
                           for c, m in modellkarte.bau_freigegebene()) or "keine"
-    except Exception as exc:  # noqa: BLE001 - Lese-Ausfall der Karte ist fail-closed
-        return "deny", TEXT_KARTE_UNLESBAR.format(
-            ursache="%s: %s" % (type(exc).__name__, exc))
+    except Exception as exc:
+        diagnose("Freigegebene Bauer nicht lesbar: %s" % ausnahme_ursache(exc))
+        liste = "nicht lesbar"
+    try:
+        stand = modellkarte.AGENT_ALIAS_STAND
+    except Exception as exc:
+        diagnose("Alias-Stand nicht lesbar: %s" % ausnahme_ursache(exc))
+        stand = "nicht lesbar"
     return "deny", TEXT_FREIGABE.format(
         call_model=call_model, cli=werkzeug, schluessel=schluessel,
-        tokens=tokens, liste=liste, stand=modellkarte.AGENT_ALIAS_STAND)
+        tokens=tokens, liste=liste, stand=stand)
 
 
 def normalisiere(werkzeug, payload):
@@ -354,28 +393,33 @@ def einlass_helfer(payload):
 
     Der Platz wird sofort wieder freigegeben (der Hook endet gleich, der Helfer ist kein
     Prozess dieses Hooks). Set-Kennung aus `payload["cwd"]` (Kern: `set_ordner`).
-    Fail-open: jeder Fehler und jede nicht-routinemaessige Kern-Zeile -> EINE Diagnose-Zeile.
+    Fehler: nutzlastfreier Ausfalltext fuer die gesammelte Ausgabe; Warten nur stderr.
     """
     cwd = payload.get("cwd")
     cwd = cwd if isinstance(cwd, str) and cwd.strip() else None
     puffer = io.StringIO()
     fehler = None
+    einlass_fehler = False
     try:
         scripts_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         with contextlib.redirect_stderr(puffer):
             import startkoordination
-            with startkoordination.einlass("helfer", None, set_ordner=cwd):
-                pass  # Einlass erhalten: Platz sofort wieder frei, Vorgriff bleibt bestehen
+            with startkoordination.einlass("helfer", None, set_ordner=cwd) as ticket:
+                einlass_fehler = ticket.grund == "fehler"
+                # Platz sofort wieder frei, Vorgriff bleibt bestehen.
     except Exception as exc:  # noqa: BLE001 - Systemgrenze, der Helfer startet trotzdem (Z3)
-        fehler = "%s: %s" % (type(exc).__name__, exc)
+        fehler = ausnahme_ursache(exc)
     laut = [z.strip() for z in puffer.getvalue().splitlines()
             if z.strip() and not EINLASS_ROUTINE.match(z.strip())]
-    if fehler:
-        laut.append(fehler)
     if laut:
-        diagnose("Einlass/Warten: %s - Einlass-Pruefung beendet" % " | ".join(laut)[:400])
+        diagnose("Einlass/Warten: %s - Einlass-Pruefung beendet" % " | ".join(laut))
+    if fehler or einlass_fehler:
+        ursache = fehler if fehler else "Ticket.grund=fehler"
+        return ("helferstart_erinnerung ausgefallen: Einlass/Warten ungeprueft (%s) - "
+                "Einlass-Pruefung beendet; der Helfer startet. Waechter reparieren "
+                "und erneut pruefen." % ursache)
 
 
 def pruefe(werkzeug, payload):
@@ -452,15 +496,33 @@ def werkzeug_aus_argv(argv):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    abgewiesen = _lauf(argv)
-    if not abgewiesen and werkzeug_aus_argv(argv) == "antigravity":
-        # Antigravity verlangt auf jedem Durchlass ein Urteil (hooks.md PreToolUse-Schema).
-        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+    meldungen = []
+    abgewiesen = False
+    try:
+        abgewiesen = _lauf(argv, meldungen)
+    except Exception as exc:  # Hook-Systemgrenze, auch ein Defekt in _lauf selbst
+        diagnose("Interne Ursache: %s" % ausnahme_ursache(exc))
+        ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Pruefung "
+                        "ungeprueft (%s); der Helfer startet. Waechter reparieren "
+                        "und erneut pruefen." % type(exc).__name__)
+    if not abgewiesen:
+        if werkzeug_aus_argv(argv) == "antigravity":
+            # AGY verlangt auf jedem Durchlass allein dieses Urteil.
+            obj = {"decision": "allow"}
+        elif meldungen and not all(m.get("nur_stderr", False) for m in meldungen):
+            text = "\n".join(m["hookSpecificOutput"]["additionalContext"] for m in meldungen)
+            obj = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                          "additionalContext": text}}
+            if any("systemMessage" in m for m in meldungen):
+                obj["systemMessage"] = text
+        else:
+            return 0
+        sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
         sys.stdout.flush()
     return 0
 
 
-def _lauf(argv):
+def _lauf(argv, meldungen):
     """Pruefung samt Einlass; True nur, wenn eine Abweisung ausgegeben wurde."""
     try:
         if os.environ.get(KILL_SWITCH_ENV) == "1":
@@ -470,36 +532,56 @@ def _lauf(argv):
         try:
             roh = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         except Exception as e:
-            diagnose("stdin nicht lesbar (%s) - Durchlass" % e)
+            diagnose("Eingabe-Ursache: %s" % ausnahme_ursache(e))
+            ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: stdin nicht lesbar "
+                            "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
+                            % type(e).__name__)
             return False
         if not roh.strip():
-            diagnose("stdin leer - Durchlass")
+            ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: stdin leer, "
+                            "Pruefung ungeprueft; der Helfer startet. Waechter reparieren.")
             return False
         try:
             payload = json.loads(roh)
         except ValueError as e:
-            diagnose("Hook-JSON ungueltig (%s) - Durchlass" % e)
+            diagnose("Eingabe-Ursache: %s" % ausnahme_ursache(e))
+            ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Hook-JSON ungueltig "
+                            "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
+                            % type(e).__name__)
             return False
         if not isinstance(payload, dict):
-            diagnose("Hook-JSON ist kein Objekt - Durchlass")
+            ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: Hook-JSON ist kein "
+                            "Objekt, Pruefung ungeprueft; der Helfer startet. Waechter reparieren.")
             return False
         if werkzeug not in ERLAUBTE_TOOLS:
-            diagnose("unbekanntes --werkzeug %r (erlaubt: claude|codex|antigravity) - Durchlass" % werkzeug)
+            ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: unbekanntes --werkzeug "
+                            "oder Argument fehlt, Pruefung ungeprueft; der Helfer startet. "
+                            "Waechter reparieren (erlaubt: claude|codex|antigravity).")
             return False
         art, text = pruefe(werkzeug, payload)
-        if art in (None, "diag"):
+        if art in (None, "diag", "ausfall"):
             if art == "diag":
                 diagnose(text)
+            elif art == "ausfall":
+                ausfall_hinweis(meldungen, text)
             if ist_helferstart(werkzeug, payload):
-                abschnitts_hinweis(werkzeug, payload)
-                einlass_helfer(payload)  # Einlass Rang 2, wartet ab 80 % (GL-2e); nie nach einem deny
+                hinweis = abschnitts_hinweis(werkzeug, payload)
+                if hinweis is not None:
+                    meldungen.append(hinweis)
+                # Einlass Rang 2, wartet ab 80 % (GL-2e); nie nach einem deny.
+                fehler = einlass_helfer(payload)
+                if fehler:
+                    ausfall_hinweis(meldungen, fehler)
             return False
         diagnose("Abweisung (%s): %s" % (werkzeug, text.split("zurückgewiesen: ", 1)[-1]))
         sys.stdout.write(ausgabe_deny(werkzeug, text) + "\n")
         sys.stdout.flush()
         return True
     except Exception as e:  # Systemgrenze: ein Hook-Defekt blockiert nie die Arbeit (§7 Nr. 4a)
-        diagnose("interner Fehler %s: %s - Durchlass" % (type(e).__name__, e))
+        diagnose("Interne Ursache: %s" % ausnahme_ursache(e))
+        ausfall_hinweis(meldungen, "helferstart_erinnerung ausgefallen: interner Fehler "
+                        "(%s), Pruefung ungeprueft; der Helfer startet. Waechter reparieren."
+                        % type(e).__name__)
         return False
 
 

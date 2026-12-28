@@ -1,14 +1,21 @@
 #!/bin/sh
-# SYS-PAPIERLAST-01 REST-3 E2/E4 - Anlasser fuer den Helfer-Start-Waechter (PreToolUse).
-# Claude Code: matcher "Agent"; Codex: matcher "spawn_agent|Agent".
-# Aufruf:  <hook-json auf stdin> | helferstart_erinnerung.sh --werkzeug claude|codex
-#          (Kurzform: helferstart_erinnerung.sh claude|codex)
-# Duenn: sucht Projektwurzel und Python, ruft helferstart_erinnerung.py auf, reicht stdin,
-# stdout, stderr und Exit-Code unveraendert durch. Pruefkern: scripts/hooks/helferstart_erinnerung.py.
-# FAIL-OPEN (ein eigener Fehler blockiert nie die Arbeit), aber NIE STILL: jeder
-# Anlasser-Fehler (Skript/Python fehlt) schreibt EINE Diagnose-Zeile auf stderr.
-# ROOT: CLAUDE_PROJECT_DIR zuerst, dann git rev-parse, dann Pfad dieser Datei (Muster popup_block.sh).
-PREFIX="[helferstart_erinnerung.sh]"
+# W13-B3: gesunder Pruefkern endet immer mit 0 (auch bei echter Abweisung).
+# Ein eigener Ausfall laesst laut durch: Teil-stdout verwerfen, stderr durchreichen.
+# Gesund: ein Python-Start plus cat. Exit 49/126/127: naechster Kandidat.
+# Root-Suche unveraendert; der gemeinsame Melder liegt neben dieser Huelle.
+# Codex uebergibt unter Windows str(Path): Backslashes ohne PATH normalisieren.
+SCRIPT_PFAD=""
+REST_PFAD=$0
+while :; do
+    case "$REST_PFAD" in
+        *\\*) SCRIPT_PFAD="$SCRIPT_PFAD${REST_PFAD%%\\*}/"; REST_PFAD=${REST_PFAD#*\\} ;;
+        *) SCRIPT_PFAD="$SCRIPT_PFAD$REST_PFAD"; break ;;
+    esac
+done
+case "$SCRIPT_PFAD" in
+    */*) SCRIPT_DIR=${SCRIPT_PFAD%/*} ;;
+    *) SCRIPT_DIR=. ;;
+esac
 ROOT="${CLAUDE_PROJECT_DIR:-}"
 if [ -z "$ROOT" ]; then
     ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
@@ -17,19 +24,46 @@ if [ -z "$ROOT" ]; then
     ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd)"
 fi
 SCRIPT="$ROOT/scripts/hooks/helferstart_erinnerung.py"
-if [ ! -f "$SCRIPT" ]; then
-    echo "$PREFIX Pruefkern nicht gefunden ($SCRIPT) - Durchlass" >&2
-    exit 0
-fi
-PYBIN=""
-for cand in python3 python py; do
-    if command -v "$cand" >/dev/null 2>&1; then PYBIN="$cand"; break; fi
-done
-if [ -z "$PYBIN" ]; then
-    echo "$PREFIX kein Python gefunden (python3/python/py) - Durchlass" >&2
-    exit 0
-fi
+WAECHTER=helferstart_erinnerung
 case "${1:-}" in
-    claude|codex) W="$1"; shift; exec "$PYBIN" "$SCRIPT" --werkzeug "$W" "$@" ;;
-    *) exec "$PYBIN" "$SCRIPT" "$@" ;;
+    claude|codex) W="$1"; shift; set -- --werkzeug "$W" "$@" ;;
 esac
+EINGABE_RC=0
+if command -v cat >/dev/null 2>&1; then
+    EINGABE="$(cat)" || EINGABE_RC=$?
+else
+    EINGABE="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)" || EINGABE_RC=$?
+fi
+RC=127
+PYBIN=""
+if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
+    for cand in python3 python py; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            PYBIN=$cand
+            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT" "$@")"; RC=$?
+            case "$RC" in
+                0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
+                49|126|127) continue ;;
+                *) break ;;
+            esac
+        fi
+    done
+fi
+if [ "$EINGABE_RC" != 0 ]; then
+    printf '%s\n' '[helferstart_erinnerung.sh] Eingabe nicht lesbar' >&2
+elif [ ! -f "$SCRIPT" ]; then
+    printf '[helferstart_erinnerung.sh] Pruefkern nicht gefunden: %s\n' "$SCRIPT" >&2
+elif [ -z "$PYBIN" ]; then
+    printf '%s\n' '[helferstart_erinnerung.sh] kein Python gefunden' >&2
+else
+    printf '[helferstart_erinnerung.sh] Python-Code %s\n' "$RC" >&2
+fi
+MELDUNG="$(. "$SCRIPT_DIR/ausfall_melden.sh" 2>/dev/null && ausfall_melden)"
+if [ -n "$MELDUNG" ]; then
+    printf '%s\n' "$MELDUNG"
+else
+    # Letzte Systemgrenze: feste, nutzlastfreie Meldung, auch ohne Melder/PATH.
+    TEXT='helferstart_erinnerung ausgefallen: Ausfall-Melder fehlt, Schutz ungeprueft. Helfer startet; Waechter reparieren und erneut pruefen.'
+    printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
+fi
+exit 0
