@@ -357,7 +357,8 @@ def test_registry_wird_je_lauf_nur_einmal_gefragt():
 # --------------------------------------------------------------------------- #
 def test_claude_namen_aus_dem_katalog(katalog_datei):
     liste, quelle = mr.claude_modelle(pfad=katalog_datei)
-    assert quelle == "katalog"
+    # #5536: Quellenwechsel ist Vertragsaenderung, keine abgeschwaechte Pruefung.
+    assert quelle == "modellkarte"
     assert "claude-opus-5" in liste
     # Aliase gehoeren dazu, sonst waere der heutige Pruefer abgelehnt worden.
     for alias in mr.CLAUDE_ALIASE:
@@ -366,9 +367,9 @@ def test_claude_namen_aus_dem_katalog(katalog_datei):
 
 def test_katalog_ausfall_meldet_laut(tmp_path):
     meldungen = []
-    liste, quelle = mr.claude_modelle(pfad=str(tmp_path / "gibtsnicht.json"),
-                                      melder=meldungen.append)
-    assert liste is None and quelle is None
+    # #5536: der Katalog ist nur noch Herstellerquelle; sein Ausfall bleibt laut.
+    daten = mr.katalog(pfad=str(tmp_path / "gibtsnicht.json"), melder=meldungen.append)
+    assert daten is None
     assert any("KATALOG-AUSFALL" in m for m in meldungen)
 
 
@@ -512,13 +513,16 @@ def test_fremdheits_sperre_lehnt_erfundenen_durchreicher_namen_ab():
 
 
 def test_leerer_katalog_meldet_laut(tmp_path):
-    """B-Punkt: lesbar, aber ohne Anthropic-Abschnitt war vorher stumm."""
+    """#5536: ein Katalog ohne Anthropic-Namen darf Claude nicht sperren."""
     p = tmp_path / "leer.json"
     p.write_text('{"openai": {"models": {"gpt-5.6-sol": {}}}}', encoding="utf-8")
     meldungen = []
     liste, quelle = mr.claude_modelle(pfad=str(p), melder=meldungen.append)
-    assert liste is None and quelle is None
-    assert any("KATALOG-AUSFALL" in m for m in meldungen)
+    # #5536: statt des entfallenen Rueckfalls wird die echte Kartenquelle geprueft.
+    import modellkarte
+    assert set(liste) == {m for cli, m in modellkarte.kategorie_quelle() if cli == "claude"} | set(mr.CLAUDE_ALIASE)
+    assert quelle == "modellkarte"
+    assert meldungen == []
 
 
 def test_unbekannte_cli_wird_abgelehnt(katalog_datei):
@@ -560,15 +564,16 @@ def test_bekannte_praefixe_bleiben_unberuehrt():
     ('{"openai": {"models": {"x": {}}}}', "Anthropic-Abschnitt fehlt"),
 ])
 def test_katalog_formen_melden_laut_statt_stumm_oder_absturz(tmp_path, inhalt, teil):
-    """B-Punkt R2: leere und struktur-fremde Kataloge fielen stumm durch bzw.
-    liessen `claude_modelle()` abstuerzen."""
+    """#5536: fremde Katalogformen beeinflussen Claude-Namen nicht mehr."""
     p = tmp_path / "k.json"
     p.write_text(inhalt, encoding="utf-8")
     meldungen = []
     liste, quelle = mr.claude_modelle(pfad=str(p), melder=meldungen.append)
-    assert liste is None and quelle is None
-    assert len(meldungen) == 1, meldungen
-    assert teil in meldungen[0]
+    # #5536: geaenderter Vertrag, nicht weniger Schutz: alle Kartennamen muessen da sein.
+    import modellkarte
+    assert set(liste) == {m for cli, m in modellkarte.kategorie_quelle() if cli == "claude"} | set(mr.CLAUDE_ALIASE), teil
+    assert quelle == "modellkarte"
+    assert meldungen == []
 
 
 # --------------------------------------------------------------------------- #
@@ -1563,7 +1568,9 @@ def test_w10_flash_im_normal_topf_ohne_pro_und_kimi(tmp_path):
     meldungen = []
     kandidaten = _ECHTE_ALLE_KANDIDATEN(
         runner=lambda: roh, katalog_pfad=str(katalog), melder=meldungen.append)
-    assert not kandidaten
+    # #5536: Claude bleibt ohne Katalog-Namen waehlbar; Konto-Sperren bleiben gleich.
+    assert not [k for k in kandidaten if k["cli"] != "claude"]
+    assert {k["model"] for k in kandidaten} == {"claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"}
     assert any("CLI_KONTO_AUSSCHLUSS" in m and "deepseek/deepseek-v4-pro" in m
                and "kimi-code-plan-cn/k3" in m for m in meldungen)
 
