@@ -133,7 +133,8 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     st = dict(welle_id="TEST-E9", native="claude", workspace_root=str(repo),
-              prompt_file=str(prompt), bau_bericht="E9-Nachbartest und Zusatzfehler")
+              prompt_file=str(prompt),
+              bau_bericht="--- Modell-Bericht (fixture) ---\nE9-Nachbartest und Zusatzfehler")
     gp.pruefen_node(st)
     assert len(gesehen) == 1
     assert "## Bau-Bericht" in gesehen[0]

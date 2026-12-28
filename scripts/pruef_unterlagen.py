@@ -45,6 +45,15 @@ GIT_DIFF_OPTIONEN = ("--no-ext-diff", "--no-textconv", "--no-color",
                      "--submodule=short", "--find-renames", "-O/dev/null")
 # Vorhandener E3-Wert: Hinweis ab 200000 Zeichen, niemals Kappung.
 E3_DIFF_GROSS_ZEICHEN = 200_000
+# Ausgabe-Vertrag aus build.py: _zeige_bericht() und _cmd_build_inner().
+# Nur Rahmen am Zeilenanfang zaehlen, nicht eingerueckter Modell-Inhalt.
+ZUSTANDSBERICHT_MARKEN = ("--- Modell-Bericht (", "BAUER-MELDUNG (")
+ZUSTANDSBERICHT_MUSTER = re.compile(
+    r"^(?:" + "|".join(re.escape(m) for m in ZUSTANDSBERICHT_MARKEN) + r")",
+    re.MULTILINE)
+VOLLTEXT_PFAD_MUSTER = re.compile(r"Volltext: ([^\r\n]+)\]")
+ROHBERICHT_MUSTER = re.compile(
+    r"\A(?:#[^\n]*\n)*?# Grund: Bericht-Volltext(?:[ (\r\n]|$)")
 
 
 def _stderr(text: str) -> None:
@@ -273,13 +282,39 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
     teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)
-        if dateien:
+    hat_bericht = bool(ZUSTANDSBERICHT_MUSTER.search(bau_bericht))
+    volltexte = set()
+    volltext_hat_bericht = False
+    for match in VOLLTEXT_PFAD_MUSTER.finditer(bau_bericht):
+        p = Path(match.group(1))
+        # Modell-Ausgabe ist nicht vertrauenswuerdig: keine beliebigen Dateien.
+        if not p.match("build_*_out.txt"):
+            teile.append(f"Volltext-Pfad nicht zugelassen: {p}")
+            continue
+        if not p.is_absolute():
+            p = Path(wurzel) / p
+        try:
+            p = p.resolve()
+            if p in volltexte:
+                continue
+            volltexte.add(p)
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError) as exc:
+            teile.append(f"Bau-Volltext nicht lesbar: {p}: {exc}")
+            continue
+        volltext_hat_bericht = volltext_hat_bericht or bool(ROHBERICHT_MUSTER.match(text))
+        teile.append(f"### {p.name}\n\nFundort: {p}\n\n" + text)
+    if hat_bericht:
+        uebrige = [p for p in dateien if p not in volltexte]
+        if uebrige:
             teile.append("Bau-Ausgaben (nur Pfade; Bericht oben):\n" +
-                         "\n".join(str(p) for p in dateien))
+                         "\n".join(str(p) for p in uebrige))
     else:
         teile.extend(hinweise)
-        hat_bericht = False
+        hat_bericht = volltext_hat_bericht
         for p in dateien:
+            if p in volltexte:
+                continue
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError as exc:
@@ -287,8 +322,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
                 continue
             # Nur der von build.py gesicherte Bericht-Kopf ist ein Bericht,
             # nicht beliebiger Inhalt oder eine gescheiterte Adapter-Ausgabe.
-            hat_bericht = hat_bericht or bool(re.match(
-                r"\A(?:#[^\n]*\n)*?# Grund: Bericht-Volltext(?:[ (\r\n]|$)", text))
+            hat_bericht = hat_bericht or bool(ROHBERICHT_MUSTER.match(text))
             teile.append(f"### {p.name}\n\nFundort: {p}\n"
                          "Zuordnung zum geprüften Kopf nicht geprüft\n\n" + text)
         if not hat_bericht:

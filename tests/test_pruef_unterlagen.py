@@ -65,7 +65,8 @@ def test_zwei_bau_runden_geben_dem_pruefer_beide_berichte(werk, tmp_path, monkey
     prompt = tmp_path / "prompt.md"
     prompt.write_text("PRUEFTEXT", encoding="utf-8")
     echt = subprocess.run
-    berichte = iter(["ERSTER-BAUBERICHT", "ZWEITER-BAUBERICHT", "ZWEITER-BAUBERICHT"])
+    berichte = iter(["--- Modell-Bericht (fixture) ---\n" + text for text in
+                     ("ERSTER-BAUBERICHT", "ZWEITER-BAUBERICHT", "ZWEITER-BAUBERICHT")])
     gesehen = []
 
     def run(argv, **kwargs):
@@ -102,7 +103,7 @@ def test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks(werk, tmp_path):
     assert text.index("ERSTE AUSGABE") < text.index("ZWEITE AUSGABE")
     assert "build_01_out.txt" in text and "build_02_out.txt" in text
     assert "Zuordnung zum geprüften Kopf nicht geprüft" in text
-    text = auftrag(werk, tmp_path, "STATE-BERICHT")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nSTATE-BERICHT")
     assert "STATE-BERICHT" in text and "build_01_out.txt" in text
     assert "ERSTE AUSGABE" not in text and "ZWEITE AUSGABE" not in text
 
@@ -127,7 +128,7 @@ def test_bau_laeufe_ohne_ausgabe_werden_genannt(werk, tmp_path, kaputt):
     if kaputt:
         assert "Unlesbare Bau-Bericht-Zeile" in text
         assert "welle.jsonl:2" in text
-    text = auftrag(werk, tmp_path, "ZUSTANDSBERICHT")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nZUSTANDSBERICHT")
     assert "Berichte fehlen" not in text
     assert "Unlesbare Bau-Bericht-Zeile" not in text
 
@@ -158,7 +159,7 @@ def test_nur_ausgaben_des_werkstuecks_und_seiner_quittungen(werk, tmp_path, monk
     assert ("FREMDER_BERICHT" in text) is gleicher_ordner
     assert text.count("STEUER-AUSGABE") == 1
     assert ("WERK-AUSGABE" in text) is not gleicher_ordner
-    text = auftrag(werk, tmp_path, "ZUSTANDSBERICHT")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nZUSTANDSBERICHT")
     assert str(steuer / "_runtime" / "build_01_out.txt") in text
     assert "STEUER-AUSGABE" not in text
 
@@ -254,7 +255,7 @@ def test_rohdaten_nur_als_verweis_code_bleibt_vollstaendig(werk, tmp_path):
              "config/daten.jsonl": "KONFIG_JSONL\n", ".github/daten.csv": "GITHUB_CSV\n",
              "docs/belege/code.py": "CODE_PY\n", "docs/belege/text.md": "MARKDOWN\n"}
     commit(werk, files)
-    text = auftrag(werk, tmp_path, "BERICHT")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
     verweise, diff = text.split("## Bau-Diff", 1)
     # V7: git -C <Werkstueck> diff ist der geforderte fertige Befehl, nicht 'git diff'.
     assert "Nur als Verweis" in verweise and "Ansehen: git -C" in verweise and " diff " in verweise
@@ -332,7 +333,7 @@ def test_wurzel_im_unterordner_laesst_nichts_weg(werk, tmp_path):
                   "aussen/code.py": "AUSSEN_CODE\n",
                   "docs/ausserhalb.csv": "AUSSEN_ROHDATEN\n"})
     wurzel = werk / "innen"
-    text = auftrag(wurzel, tmp_path, "BERICHT")
+    text = auftrag(wurzel, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
     verweise, diff = text.split("## Bau-Diff", 1)
     assert "INNEN_CODE" in diff and "AUSSEN_CODE" in diff
     assert "AUSSEN_ROHDATEN" not in diff
@@ -364,7 +365,7 @@ def test_typwechsel_einer_datei_bleibt_vollstaendig_im_auftrag(werk, tmp_path):
     assert sum(a.art == "T" and a.nachher == pfad for a in inventar) == 1
     assert "Keine Rohdaten" in verweise
     assert diff == patch
-    text = auftrag(werk, tmp_path, "BERICHT")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nBERICHT")
     assert patch in text
     assert "NEUER_NACHBAR" in text
 
@@ -372,12 +373,78 @@ def test_typwechsel_einer_datei_bleibt_vollstaendig_im_auftrag(werk, tmp_path):
 def test_auftrag_nennt_bericht_als_moeglichen_auszug(werk, tmp_path):
     # A5: Nachbar test_fk2_s21_auftrag_benennt_auszug_und_volltext prueft
     # 'Auszug' irgendwo, nicht die falsche Zusicherung in Bericht-Fundort.
-    text = auftrag(werk, tmp_path, "ANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt")
+    text = auftrag(werk, tmp_path, "--- Modell-Bericht (fixture) ---\nANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt")
     fundort = next(z for z in text.split("\n") if z.startswith("Bericht-Fundort:"))
     assert "build-Anzeige, ggf. Auszug" in fundort
     assert "Volltext:" in fundort
     assert "vollstaendiger Bau-Bericht im folgenden Block" not in text
     assert "ANZEIGE_AUSZUG\nVolltext: _runtime/voll.txt" in text
+
+
+@pytest.mark.parametrize("ablage", ["vorhanden", "fehlt", "unlesbar", "falscher_name"])
+def test_gekappter_zustandsbericht_bringt_seinen_volltext_mit(
+        werk, tmp_path, capsys, ablage):
+    # Nachbar test_auftrag_nennt_bericht_als_moeglichen_auszug prueft nur den Verweis.
+    # Hier muss der echte build-Anzeigepfad den ungekappten Inhalt transportieren.
+    import build
+    voll = "A" * (build.BERICHT_MAX_ZEICHEN + 1) + "ENDE_DES_VOLLTEXTS"
+    ziel = tmp_path / ("fremd.txt" if ablage == "falscher_name" else "build_TEST_out.txt")
+    if ablage in ("vorhanden", "falscher_name"):
+        ziel.write_text("# Grund: Bericht-Volltext (fixture)\n" + voll, encoding="utf-8")
+    elif ablage == "unlesbar":
+        ziel.mkdir()
+    build._zeige_bericht(voll, "fixture", volltext_pfad=ziel)
+    anzeige = capsys.readouterr().err
+    assert "ENDE_DES_VOLLTEXTS" not in anzeige
+    # Chronik kann denselben Pfad mehrfach nennen; jede Datei nur einmal lesen/einbetten.
+    text = auftrag(werk, tmp_path, anzeige + anzeige)
+    if ablage == "vorhanden":
+        assert text.count(voll) == 1
+        assert f"### {ziel.name}" in text
+        assert text.index(voll) > text.index(anzeige)
+        assert "PRUEFBLOCKADE" not in text
+    elif ablage == "falscher_name":
+        assert "ENDE_DES_VOLLTEXTS" not in text
+        assert "Volltext-Pfad nicht zugelassen" in text
+    else:
+        assert "Bau-Volltext nicht lesbar" in text
+        assert str(ziel) in text
+
+
+@pytest.mark.parametrize("mit_tests", [False, True])
+@pytest.mark.parametrize("ausgabe", ["keine", "prozess", "bericht"])
+def test_reine_prozessausgabe_im_zustand_ist_kein_bericht(
+        werk, tmp_path, mit_tests, ausgabe):
+    # Nachbar test_gescheiterte_ausgabe_ersetzt_keinen_bericht hat keinen Zustand.
+    if mit_tests:
+        commit(werk, {"tests/test_neu.py": "assert True\n"})
+    if ausgabe != "keine":
+        runtime = werk / "_runtime"
+        runtime.mkdir()
+        grund = "Bericht-Volltext (fixture)" if ausgabe == "bericht" else "Adapter-Exit 1"
+        (runtime / "build_TEST_out.txt").write_text(
+            f"# Grund: {grund}\nWERK_AUSGABE", encoding="utf-8")
+    zustand = "[BUILD] Status\nFEHLER: Prozess gescheitert\n  | --- Modell-Bericht (unecht)"
+    text = auftrag(werk, tmp_path, zustand)
+    assert zustand in text
+    assert ("WERK_AUSGABE" in text) is (ausgabe != "keine")
+    fehlt = ausgabe != "bericht"
+    assert ("PRUEFBLOCKADE" in text) is (fehlt and mit_tests)
+    assert ("die Testfrage entfällt" in text) is (fehlt and not mit_tests)
+
+
+@pytest.mark.parametrize("marke", ["--- Modell-Bericht (fixture) ---", "BAUER-MELDUNG (Exit 3): leer"])
+def test_echte_zustandsmarken_lassen_weitere_ausgaben_als_pfadliste(
+        werk, tmp_path, marke):
+    # Nachbar Prozessausgabe: hier die beiden echten build.py-Rahmen statt Inhalt.
+    commit(werk, {"tests/test_neu.py": "assert True\n"})
+    runtime = werk / "_runtime"
+    runtime.mkdir()
+    (runtime / "build_TEST_out.txt").write_text("NUR_PFAD_KEIN_INHALT", encoding="utf-8")
+    text = auftrag(werk, tmp_path, "Status\n" + marke + "\nBERICHT")
+    assert "PRUEFBLOCKADE" not in text
+    assert "build_TEST_out.txt" in text
+    assert "NUR_PFAD_KEIN_INHALT" not in text
 
 
 def test_commit_kodierung_und_strenger_pfadfehler(werk, tmp_path, monkeypatch, capsys):
