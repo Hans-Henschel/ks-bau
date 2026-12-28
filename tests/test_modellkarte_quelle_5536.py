@@ -2,6 +2,9 @@
 import ast
 import builtins
 import importlib.util
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,7 +15,7 @@ KARTE = ROOT / "docs/referenz/REFERENZ_Modell-Kategorien-v0.md"
 
 
 def _laden(name, monkeypatch):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name.rsplit(".", 1)[-1] + ".py"))
     modul = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, modul)
     spec.loader.exec_module(modul)
@@ -33,7 +36,9 @@ def _welt(monkeypatch, tmp_path, text):
     monkeypatch.setattr(builtins, "open", karten_open)
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     # Auch ein bereits importierter reiner Leser darf keine alte Karte behalten.
-    monkeypatch.delitem(sys.modules, "modellkarte_tabellen", raising=False)
+    import scripts
+    tabellen = _laden("scripts.modellkarte_tabellen", monkeypatch)
+    monkeypatch.setattr(scripts, "modellkarte_tabellen", tabellen, raising=False)
     mr = _laden("model_registry", monkeypatch)
     mk = _laden("modellkarte", monkeypatch)
     monkeypatch.setattr(mr, "gesperrte_clis", lambda melder=None: {})
@@ -79,7 +84,6 @@ def test_unlesbare_karte_bricht_laut_ab(monkeypatch):
 
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     monkeypatch.setattr(builtins, "open", unlesbar)
-    monkeypatch.delitem(sys.modules, "modellkarte_tabellen", raising=False)
     with pytest.raises((OSError, RuntimeError), match="Karte.*unlesbar"):
         _laden("model_registry", monkeypatch)
 
@@ -135,3 +139,144 @@ def test_klein_kennzeichen_gleicht_waechter(monkeypatch, tmp_path):
         "google": {"gemini-4-neon"}, "deepseek": {"deepseek-v4.1-flash"},
         "zai": {"glm-5.3-flash"}, "alibaba": {"qwen3.8-flash"},
     }
+
+
+@pytest.mark.parametrize("fehler", ["leer_a", "leer_b", "token", "basis", "keine_freigabe", "abgeschnitten", "beschriftung"])
+def test_leere_oder_widerspruechliche_karte_schaltet_filter_nicht_aus(monkeypatch, tmp_path, fehler):
+    # Fehler vorab: leere Ableitung liefert {} und schaltet den Familienfilter aus;
+    # unbekannte Freigabe wird sogar als Erlaubnis gewertet (Verify RED).
+    text = KARTE.read_text(encoding="utf-8")
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    zeilen = text.splitlines()
+    if fehler in {"leer_a", "leer_b"}:
+        start = next(i for i, z in enumerate(zeilen) if z.startswith(
+            "| basismodell |" if fehler == "leer_a" else "| cli | model |"))
+        ende = start + 2
+        while ende < len(zeilen) and zeilen[ende].startswith("|"):
+            ende += 1
+        zeilen[start + 2:ende] = []
+    elif fehler == "token":
+        zeilen = [z.replace("| code-review |", "| unbekannt |") for z in zeilen]
+    elif fehler == "basis":
+        zeilen = [z.replace("| claude-opus-5-6 | Claude Opus 5.6 |", "| claude-opus-5-6 | Fehlt |") for z in zeilen]
+    elif fehler == "keine_freigabe":
+        in_a = False
+        for i, z in enumerate(zeilen):
+            if z.startswith("| basismodell |"):
+                in_a = True
+            elif in_a and not z.startswith("|"):
+                in_a = False
+            elif in_a and z.startswith("| "):
+                zeilen[i] = z.rsplit("|", 2)[0] + "| — |"
+    elif fehler == "abgeschnitten":
+        i = next(i for i, z in enumerate(zeilen) if z.startswith("| Claude Opus 5.6 |"))
+        zeilen[i] = "| Claude Opus 5.6 | anthropic |"
+    else:
+        zeilen = [z.replace("| freigabe |", "| freigaben |") for z in zeilen]
+    (tmp_path / "karte.md").write_text("\n".join(zeilen), encoding="utf-8")
+    for lesen in (mr._kartenlisten, mk.kategorie_quelle,
+                  lambda: _laden("model_registry", monkeypatch)):
+        with pytest.raises(mk.ModellkarteError) as exc:
+            lesen()
+        assert KARTE.name in str(exc.value)
+        assert len(str(exc.value).split(":", 1)[-1].strip()) > 10
+    # Selbst bei einer kaputten Karte muss der Waechter laden und berichten.
+    monkeypatch.delitem(sys.modules, "model_registry", raising=False)
+    monkeypatch.delitem(sys.modules, "modellkarte", raising=False)
+    mw = _laden("modellkarte_waechter", monkeypatch)
+    erg = mw.pruefe()
+    assert not erg["gelistet_ok"] and not erg["live_ok"]
+    report = mw.render_report(erg)
+    assert KARTE.name in report and "ausgefallen" in report
+    assert not erg["tot"] and not erg["uneingeordnet"]
+    # Nur die ausdrueckliche Prozess-Setzung darf die Reissleine betaetigen.
+    monkeypatch.setattr(mr, "FAMILIEN_ALLOWLIST", {})
+    assert mr._familie_erlaubt("claude-erfunden", "anthropic")
+
+
+def test_registry_als_paket_importierbar(monkeypatch):
+    # Unterprozess zwingend: conftest verdeckt den fehlenden scripts-Suchpfad.
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    code = '''
+import sys
+from pathlib import Path
+root = Path.cwd()
+assert str(root / "scripts") not in sys.path
+from scripts import model_registry, langfuse_modelle
+from scripts import modellkarte_tabellen as paket
+import modellkarte
+assert paket.ModellkarteError is modellkarte.ModellkarteError
+assert paket.ModellkarteError is model_registry._kartentabellen.ModellkarteError
+assert langfuse_modelle._register_modelle()
+'''
+    p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    # 60 s: grosszuegiger Haenger-Schutz des reinen Importtests, keine Betriebsgrenze.
+    assert p.returncode == 0, p.stderr
+
+
+def test_waechter_prueft_claude_gegen_katalog(monkeypatch, tmp_path):
+    # Naechster: test_toter_zugang_erkannt injiziert die Live-Liste; nur hier
+    # muss der echte Default-Leser den unabhaengigen Katalog verwenden.
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    mw = _laden("modellkarte_waechter", monkeypatch)
+    pfad = tmp_path / "katalog.json"
+    pfad.write_text(json.dumps({"anthropic": {"models": {"claude-nur-katalog": {}}}}), encoding="utf-8")
+    monkeypatch.setattr(mr, "KATALOG_PFAD", str(pfad))
+    monkeypatch.setattr(mr, "_cli_namen", lambda: ("claude",))
+    monkeypatch.setattr(mr, "cache_leeren", lambda: None)
+    erg = mw.pruefe(kategorie_fn=lambda: {("claude", "claude-nur-karte"): {}})
+    assert erg["tot"] == [("claude", "claude-nur-karte")]
+    assert erg["uneingeordnet"] == [("claude", "claude-nur-katalog")]
+    assert not erg["fehler"]
+    pfad.write_text("{}", encoding="utf-8")
+    erg = mw.pruefe(kategorie_fn=lambda: {("claude", "claude-nur-karte"): {}})
+    assert not erg["live_ok"]
+    assert not erg["tot"] and not erg["uneingeordnet"]
+    assert "Claude" in mw.render_report(erg) and "nicht pruefbar" in mw.render_report(erg)
+
+
+def test_ausdruecklicher_claude_name_aus_katalog_bleibt_erlaubt(monkeypatch, tmp_path):
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    pfad = tmp_path / "katalog.json"
+    pfad.write_text(json.dumps({"anthropic": {"models": {"claude-fable-5-2": {}}}}), encoding="utf-8")
+    assert mr.pruefe_modellname("claude", "claude-fable-5-2", katalog_pfad=str(pfad))[0]
+    assert "claude-fable-5-2" not in mr.claude_modelle()[0]
+    kandidaten = mr.alle_kandidaten(runner=lambda: "", katalog_pfad=str(pfad), melder=lambda _: None)
+    assert "claude-fable-5-2" not in {k["model"] for k in kandidaten}
+    ok, meldung = mr.pruefe_modellname("claude", "claude-tippfehler", katalog_pfad=str(pfad))
+    assert not ok and KARTE.name in meldung
+    pfad.write_text("{}", encoding="utf-8")
+    meldungen = []
+    ok, meldung = mr.pruefe_modellname("claude", "claude-tippfehler", katalog_pfad=str(pfad), melder=meldungen.append)
+    assert ok and "NICHT geprueft" in meldung
+    assert any("KATALOG-AUSFALL" in m for m in meldungen)
+
+
+@pytest.mark.parametrize("inhalt", ["{}", "[]", "null", '"text"'])
+def test_leerer_katalog_wird_laut_gemeldet(monkeypatch, tmp_path, inhalt):
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    pfad = tmp_path / "katalog.json"
+    pfad.write_text(inhalt, encoding="utf-8")
+    meldungen = []
+    assert mr.katalog(str(pfad), meldungen.append) is None
+    assert len(meldungen) == 1 and "KATALOG-AUSFALL" in meldungen[0]
+    assert "leer oder kein Objekt" in meldungen[0]
+
+
+def test_fehlender_preis_sperrt_andere_modelle_nicht(monkeypatch, tmp_path, capsys):
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    lm = _laden("langfuse_modelle", monkeypatch)
+    monkeypatch.setattr(lm, "model_registry", mr)
+    altpreise = {n: json.dumps(v, sort_keys=True) for n, v in lm.MODELLE.items()}
+    monkeypatch.setattr(mr, "FAMILIEN_ALLOWLIST", {"anthropic": {"claude-sonnet-5-6", "claude-ohne-preis"}})
+    assert lm._register_modelle() == ["claude-sonnet-5-6"]
+    err = capsys.readouterr().err
+    assert "HINWEIS" in err and "claude-ohne-preis" in err and "Preis" in err
+    assert {n: json.dumps(v, sort_keys=True) for n, v in lm.MODELLE.items()} == altpreise
+    monkeypatch.setattr(lm, "_umgebung", lambda: {})
+    monkeypatch.setattr(lm, "_kopf", lambda: None)
+    monkeypatch.setattr(lm, "_alle_definitionen", lambda _: [])
+    assert lm.main(["pruefen"]) == 1  # fehlende Definition, NICHT globaler Exit 3
+    assert "claude-sonnet-5-6" in capsys.readouterr().out

@@ -9,7 +9,10 @@ _REFERENZ_PFAD = os.path.join(
 )
 
 
-class ModellkarteError(Exception):
+_FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review"})
+
+
+class ModellkarteError(RuntimeError):
     """Daten-Drift in der Referenz-Datei."""
 
 
@@ -39,7 +42,12 @@ def _parse_tabelle(zeilen: list[str], start_idx: int) -> list[dict]:
         roh = zeilen[i].strip()
         if not roh.startswith("|"):
             break
-        ergebnis.append(dict(zip(header, _split_zeile(zeilen[i]))))
+        zellen = _split_zeile(zeilen[i])
+        if len(zellen) != len(header):
+            raise ModellkarteError(
+                f"Abgeschnittene/falsche Tabellenzeile {i + 1}: "
+                f"{len(zellen)} statt {len(header)} Spalten")
+        ergebnis.append(dict(zip(header, zellen)))
         i += 1
     return ergebnis
 
@@ -59,5 +67,69 @@ def _finde_header(zeilen: list[str], erste_spalte: str, zweite_spalte: str) -> i
 def lese_zeilen(pfad=None) -> list[str]:
     """Unlesbare Quelle wirft laut; kein Ersatz fuer die einzige Eintragsstelle."""
     ziel = _REFERENZ_PFAD if pfad is None else pfad
-    with open(ziel, encoding="utf-8") as datei:
-        return datei.read().splitlines()
+    try:
+        with open(ziel, encoding="utf-8") as datei:
+            return datei.read().splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ModellkarteError(f"{ziel}: Karte nicht lesbar: {exc}") from exc
+
+
+def freigaben(wert):
+    """Einzige Token-Pruefung fuer beide Kartenleser."""
+    tokens = frozenset(t.strip() for t in wert.split(",")) if wert not in {"", "—"} else frozenset()
+    unbekannt = tokens - _FREIGABEN
+    if unbekannt:
+        raise ModellkarteError(f"Unbekanntes Freigabe-Token {sorted(unbekannt)}")
+    return tokens
+
+
+def pruefe_tabellen(zeilen, pfad=None):
+    """Gemeinsamer Datenvertrag A/B; ungueltig ist nie eine leere Freigabeliste.
+
+    Liefert die geprueften Rohzeilen. Kein Registry-Import: die Registry kann
+    diesen Vertrag bereits waehrend ihres Imports anwenden.
+    """
+    ziel = _REFERENZ_PFAD if pfad is None else pfad
+    try:
+        a, b = [
+            _parse_tabelle(zeilen, _finde_header(zeilen, *anfang))
+            for anfang in (("basismodell", "hersteller"), ("cli", "model"))
+        ]
+        for name, saetze, pflicht in (
+            ("A", a, {"basismodell", "hersteller", "stärke", "klein", "freigabe"}),
+            ("B", b, {"cli", "model", "basismodell", "abstellgleis"}),
+        ):
+            if not saetze:
+                raise ModellkarteError(f"Tabelle {name} ist leer")
+            for satz in saetze:
+                fehlt = pflicht - satz.keys()
+                if fehlt:
+                    raise ModellkarteError(f"Tabelle {name}: Pflichtspalten fehlen: {sorted(fehlt)}")
+        basis = {}
+        for satz in a:
+            name = satz["basismodell"]
+            if not name or not satz["hersteller"] or name in basis:
+                raise ModellkarteError(f"Leeres/doppeltes Basismodell oder Hersteller: '{name}'")
+            try:
+                freigaben(satz["freigabe"])
+            except ModellkarteError as exc:
+                raise ModellkarteError(f"{exc} bei basismodell '{name}'") from exc
+            if satz["stärke"] not in {"frontier", "stark", "leicht-schnell"}:
+                raise ModellkarteError(f"Unbekanntes Stärke-Label '{satz['stärke']}' bei '{name}'")
+            if satz["klein"] not in {"ja", "—"}:
+                raise ModellkarteError(f"Unbekanntes klein-Kennzeichen '{satz['klein']}' bei '{name}'")
+            basis[name] = satz
+        gesehen = set()
+        for satz in b:
+            name = satz["basismodell"]
+            if name not in basis:
+                raise ModellkarteError(f"Daten-Drift: basismodell '{name}' aus Tabelle B fehlt in Tabelle A")
+            paar = (satz["cli"], satz["model"])
+            if not all(paar) or paar in gesehen:
+                raise ModellkarteError(f"Leerer/doppelter Abrufname: {paar}")
+            gesehen.add(paar)
+        if not any(freigaben(basis[s["basismodell"]]["freigabe"]) for s in b):
+            raise ModellkarteError("Abgeleitete Freigabeliste ist leer; kein Abschalten des Filters")
+        return a, b
+    except ModellkarteError as exc:
+        raise ModellkarteError(f"{ziel}: {exc}") from exc

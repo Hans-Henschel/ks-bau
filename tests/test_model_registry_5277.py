@@ -157,19 +157,22 @@ def test_register_modelle_deckung_5277():
     Deckungsgleichheit zwischen langfuse_modelle.MODELLE und
     FAMILIEN_ALLOWLIST["anthropic"]; die noch gefuehrten 5.5-Eintraege zaehlten
     als "ohne Register" und brachen zeigen/pruefen/anlegen mit Exit 3. Die
-    historischen Eintraege sind jetzt markiert (`historisch: True`), und die
-    Deckungspflicht gilt nur fuer die nicht-historischen. Direkt
+    alten Preise bleiben seit #5536 unabhaengig von heutiger Freigabe erhalten.
+    Eine Sonderkennung ist dafuer nicht mehr noetig. Direkt
     `_register_modelle()` aufrufen (nicht nur den Dict-Inhalt pruefen).
     """
     import langfuse_modelle as lm
 
-    # Die beiden 5.5-Eintraege bleiben in der Tabelle (preise_abrufen/taeglich
-    # bedienen alte Kennungen weiter), sind aber als historisch markiert.
-    assert lm.MODELLE["claude-opus-5-5"].get("historisch") is True
-    assert lm.MODELLE["claude-sonnet-5-5"].get("historisch") is True
+    # #5536: Vertragswechsel, keine Abschwaechung: alte Preise bleiben auch ohne
+    # Sonderkennung abrufbar, duerfen aber nicht in die heutige Auswahl gelangen.
+    assert "claude-opus-5-5" in lm.MODELLE
+    assert "claude-sonnet-5-5" in lm.MODELLE
+    assert "historisch" not in lm.MODELLE["claude-opus-5-5"]
+    assert "historisch" not in lm.MODELLE["claude-sonnet-5-5"]
     assert "historisch" not in lm.MODELLE["claude-sonnet-5-6"]
     assert "historisch" not in lm.MODELLE["claude-opus-5-6"]
     # Register-Drift direkt am echten Ablauf pruefen: nicht None.
     ergebnis = lm._register_modelle()
     assert ergebnis is not None, "Register-Drift: _register_modelle() bricht ab"
     assert ergebnis == sorted(mr.FAMILIEN_ALLOWLIST["anthropic"])
+    assert {"claude-opus-5-5", "claude-sonnet-5-5"}.isdisjoint(ergebnis)
