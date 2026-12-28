@@ -73,6 +73,21 @@ def test_kontingent_stand_nur_eigener_anbieter(tmp_path):
     assert kontingent_stand("commandcode", pfad, 150) == ""
 
 
+def test_punkt_ohne_reset_verdeckt_keine_andere_messung(tmp_path, capsys):
+    """Fehler: fehlender Reset wirft und verliert auch andere Konten/Fenster.
+    Nachbar: test_kontingent_stand_nur_eigener_anbieter hat nur bekannte Resets.
+    Grenze: echter Verlaufsparser, keine Orca-Formatveraenderung.
+    """
+    pfad = tmp_path / "verlauf.json"
+    atomic_write_json(pfad, {"version": 1, "series": {
+        "local|opencode-go|alph|weekly": {"points": [[90, 10, 300], [100, 25, None]]},
+        "local|opencode-go|alph|monthly": {"points": [[100, 40, 400]]},
+        "local|opencode-go|beta|weekly": {"points": [[100, 50, 300]]}}})
+    assert kontingent_stand("opencode-go", pfad, 150) == (
+        "alph:monthly=40@100/400;alph:weekly=25@100/unbekannt;beta:weekly=50@100/300")
+    assert capsys.readouterr().err == ""
+
+
 def test_kontingent_stand_ohne_datei_oder_defekt_leer(tmp_path, capsys, monkeypatch):
     pfad = tmp_path / "fehlt.json"
     assert kontingent_stand("openai", pfad, 150) == ""

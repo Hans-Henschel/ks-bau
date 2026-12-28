@@ -112,13 +112,17 @@ class PreisbedingungUnbekannt(ValueError):
 def _listenpreis(modell, usage):
     """USD je voller Anfrage; unbekannte Modelle bleiben Langfuses Rechnung.
 
-    MODELLE/PREIS_SCHLUESSEL sind die einzige Preistabelle. Die derzeitigen
-    Bedingungen gelten fuer Eingabe SAMT allen Cache-Arten je Nachricht.
+    Preise aus MODELLE, sonst NUR_BELEGT als einzige bedingungslose Stufe;
+    fehlt beides, bleibt der Betrag weg. PREIS_SCHLUESSEL benennt die Arten.
+    Die Bedingungen gelten fuer Eingabe SAMT allen Cache-Arten je Nachricht.
     """
-    from langfuse_modelle import MODELLE, PREIS_SCHLUESSEL
-    if modell not in MODELLE:
+    from langfuse_modelle import MODELLE, NUR_BELEGT, PREIS_SCHLUESSEL
+    if modell in MODELLE:
+        stufen = MODELLE[modell]["stufen"]
+    elif modell in NUR_BELEGT:
+        stufen = [{"bedingung": None, "preise": NUR_BELEGT[modell]}]
+    else:
         return None
-    stufen = MODELLE[modell]["stufen"]
     preise = stufen[0]["preise"]
     eingabe = sum(v for k, v in usage.items() if k != "output")
     for stufe in stufen[1:]:
@@ -284,7 +288,14 @@ def schreiben(nr, ticket_ordner, *, projects=None):
         nonlocal erg
         if any(not isinstance(k, str) or not k or v is not True for k, v in buch.items()):
             raise ValueError("Zaehlbuch hat ungueltige Eintraege")
-        erg = lesen(ticket_ordner, projects=projects, gezaehlt=buch)
+        try:
+            erg = lesen(ticket_ordner, projects=projects, gezaehlt=buch)
+        except PreisbedingungUnbekannt:
+            raise
+        except (OSError, ValueError):
+            _warn("Mitschriften nicht lesbar (Ordner fehlt, nicht eindeutig oder nicht lesbar); "
+                  "NICHTS geschrieben, naechstes Landen holt nach.")
+            return buch
         erg["geschrieben"] = 0
         erg["offen"] = [g["ids"] for g in erg["gruppen"]]
         if erg["dateien_unlesbar"]:
