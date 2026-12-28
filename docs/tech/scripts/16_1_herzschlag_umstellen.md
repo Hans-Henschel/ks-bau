@@ -29,14 +29,17 @@ Aufgabe, die schon auf den Klon zeigt, wird gesichert, wenn weder Sicherung noch
 **Vorprüfung** (ändert nichts): Ordner ist der `ks-bau`-Klon (Endung `ks-bau/_haupt`, `origin` endet auf
 `ks-bau`), auf `main` und sauber, `KS_SYSTEM_ORT` **dauerhaft** (Benutzer- oder
 Maschinen-Umgebung) und gleich dem Wert der Konsole, Orca erreichbar (`terminal list`; Orca vorher öffnen),
-Argumente für den neuen Runner lesbar, GitHub-Zugriff, Sperre, keine
+Argumente für den neuen Runner lesbar (zerlegt nach Windows-Regeln), das
+Paket `psutil` im Python des Herzschlags (`python.exe` neben dem `pythonw.exe` der Aufgabe; fehlt es, nennt die
+Meldung den Installationsbefehl), GitHub-Zugriff, Sperre, keine
 virtuelle Python-Umgebung (weder Konsole noch Aufgabe). `--zurueck` prüft vorab, dass Interpreter und Skripte
 der alten Aufgabe noch da sind und (mit Sicherung) die Sperre frei ist. Orca wird vor dem Beenden der Prozesse erneut
 geprüft.
 
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.
 Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe, oder nach `--zurueck` eine ausgeschaltete mit
-Vermerk), gesperrt nur bei deren Rückweg. Nach bestätigter Ersteinrichtung ist der Vermerk als
+Vermerk), gesperrt nur bei deren Rückweg. Sobald die neue Aufgabe eingeschaltet ist (auch bei Exit 3 oder
+späterem Abbruch), ist der Vermerk als
 `eingerichtet` gekennzeichnet; eine später ausgeschaltete Aufgabe wird nicht selbst freigegeben. `--zurueck`
 erlaubt die erneute Ersteinrichtung. Bei erneuter Ersteinrichtung rückt der Startpunkt auf jetzt minus
 120 s vor, nie zurück.
@@ -44,7 +47,8 @@ erlaubt die erneute Ersteinrichtung. Bei erneuter Ersteinrichtung rückt der Sta
 **Abbruch (auch Strg+C):** Vor dem Beenden der Prozesse kommt der Stand von vorher zurück (eine
 ausgeschaltete Aufgabe bleibt aus). Danach wird die geschriebene Aufgabe eingeschaltet, damit wieder ein
 Herzschlag startet; die Meldung nennt welche. Dasselbe gilt, sobald die neue Aufgabe eingeschaltet wurde:
-nach ihrem Start wird nie auf den alten Stand zurückgeschrieben. Auch ein zweites Strg+C zeigt die Handbefehle.
+nach ihrem Start wird nie auf den alten Stand zurückgeschrieben. Auch ein zweites Strg+C zeigt die Handbefehle; lässt
+sich beim Rückweg einer Ersteinrichtung die Sperre nicht wieder aufheben, steht der Befehl `sperre aus` dabei.
 Scheitert beim Bestätigen eine Prozessabfrage, wird bis zur Grenze erneut gefragt; sind Prozesse nicht lesbar,
 nennt die Schlusszeile ihre Zahl. Orca wird ohne alte Aufgabe wie im Herzschlag gefunden (`KS_ORCA_BIN`, PATH,
 Standard-Installation) und absolut eingetragen. Nach dem Beenden ist ein nicht schließbares Terminal nur eine
@@ -53,7 +57,8 @@ Warnung.
 **Fehlende Schreibrechte:** kein Prozess wird beendet; in einer PowerShell als Administrator wiederholen.
 
 **Beendet werden** nur Python-Prozesse, deren gestartetes Skript `herzschlag_dauer.py schleife|lauf` oder
-`herzschlag_runner.py` ist, nach erneuter Prüfung von PID und Startzeit.
+`herzschlag_runner.py` ist, nach erneuter Prüfung von PID und Startzeit. Endet ein Prozess dabei von selbst,
+ist das kein Fehler.
 
 **Werte:** Die neue Aufgabe bekommt `ExecutionTimeLimit` PT20M (20 s Sperre + 240 s Abruf + zweiter Abruf und
 Merge + bis 504 s `anmelden`, rund 764 s; Reserve ist BAUCH). Warten auf eine laufende Aufgabe bis zu deren

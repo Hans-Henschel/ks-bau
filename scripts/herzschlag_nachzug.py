@@ -101,7 +101,9 @@ def _git(klon, argumente, sekunden=None):
 def nachziehen(klon):
     """Erst eigener begrenzter Abruf, dann `_hauptordner_nachziehen()`. Immer 0.
 
-    Die Sperre haelt nur das Vorspulen: Ein haengender Abruf blockiert keine Landung.
+    Der erste Abruf laeuft ohne Sperre und mit ABRUF_S. `_hauptordner_nachziehen()` ruft
+    unter der Sperre ein zweites Mal ab; diesen begrenzt nur die Langsam-Grenze aus
+    GIT_UMGEBUNG. Unter der Sperre laufen also Abruf und Vorspulen.
     """
     _protokoll("nachzug_start")
     try:

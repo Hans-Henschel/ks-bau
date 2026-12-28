@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -57,6 +58,10 @@ STAND_ENV = "KS_HERZSCHLAG_STAND"
 # #5840: Grenze der Startprobe, gleich ORCA_SEKUNDEN in herzschlag (BAUCH). Ein haengender
 # Import hielte sonst die Zustellung an. Folge: Ergebnis unbekannt, der alte Lauf bleibt.
 STARTPROBE_S = 60
+# 60 s, gleich STARTPROBE_S (BAUCH). Ein haengendes git (Virenscanner, Laufwerk) hielte sonst
+# die Zustellung still an, und `anmelden` hielte den Prozess fuer lebendig. Folge bei Ablauf:
+# der Stand gilt als unlesbar, `lauf` stellt weiter zu und prueft im naechsten Takt erneut.
+STAND_LESEN_S = 60
 # 300 s bis zur Wiederholung einer unklaren Probe, gleich dem Aufgaben-Takt PT5M (BAUCH).
 # Folge: eine haengende Probe haelt die Zustellung hoechstens 60 s je rund 6 min auf
 # (mit 30 s Takt unter VERSPAETUNG_S 120 s); ein heiler Stand kommt bis 5 min spaeter.
@@ -124,17 +129,25 @@ def _warte(sekunden):
 
 
 def _stand_lesen():
-    """Git-Tree von scripts/. Lokaler Lesebefehl ohne Netz, daher keine Stoppuhr."""
-    try:
-        p = subprocess.run(["git", "rev-parse", "HEAD:scripts"], cwd=str(_SKRIPTE),
-                           env=git_lesen.lese_umgebung(), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", **verborgen_kwargs())
-    except OSError as exc:
-        raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
-    if p.returncode:
-        raise hz.HerzschlagFehler("Stand nicht lesbar: " + p.stderr.strip())
-    return p.stdout.strip()
+    """Git-Tree von scripts/, hoechstens STAND_LESEN_S.
+
+    Ausgabe in Dateien statt Rohre: Unter Windows wartete `run` an Rohren auch nach dem
+    Abbruch, solange ein Enkel von git sie haelt.
+    """
+    with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
+        try:
+            p = subprocess.run(["git", "rev-parse", "HEAD:scripts"], cwd=str(_SKRIPTE),
+                               env=git_lesen.lese_umgebung(), stdin=subprocess.DEVNULL,
+                               stdout=aus, stderr=fehl, timeout=STAND_LESEN_S,
+                               **verborgen_kwargs())
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise hz.HerzschlagFehler("Stand nicht lesbar: %s" % exc) from exc
+        aus.seek(0)
+        fehl.seek(0)
+        if p.returncode:
+            raise hz.HerzschlagFehler("Stand nicht lesbar: "
+                                      + fehl.read().decode("utf-8", "replace").strip())
+        return aus.read().decode("utf-8", "replace").strip()
 
 
 def spaete_module_laden():

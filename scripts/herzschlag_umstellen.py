@@ -37,8 +37,9 @@ AUFGABE = "KS-Herzschlag-Anmeldung"
 SICHERUNG_ORDNER = "herzschlag_umstellung"
 SICHERUNG_NAME = "aufgabe_vorher.xml"
 VERMERK_NAME = "vorher_keine_aufgabe.txt"
-# Inhalt des Vermerks: nach bestaetigter Ersteinrichtung "eingerichtet" - dann ist eine spaeter
-# ausgeschaltete Aufgabe keine Ersteinrichtung mehr; der Rueckweg setzt ihn wieder zurueck.
+# Inhalt des Vermerks: sobald die neue Aufgabe eingeschaltet ist "eingerichtet" (auch ohne
+# Bestaetigung) - dann ist eine spaeter ausgeschaltete Aufgabe keine Ersteinrichtung mehr und
+# eine Sperre bleibt; der Rueckweg setzt ihn wieder zurueck.
 VERMERK_OFFEN = "vorher keine Aufgabe\n"
 VERMERK_EINGERICHTET = "vorher keine Aufgabe; eingerichtet\n"
 # 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden laut
@@ -86,6 +87,55 @@ AUFRAEUMEN = "Raeume auf, bitte nicht erneut abbrechen (kann einige Sekunden dau
 
 def _grund(exc):
     return "mit Strg+C abgebrochen" if isinstance(exc, KeyboardInterrupt) else str(exc)
+
+
+def _zerlegen(befehlszeile):
+    """Teile nach den Windows-Regeln der C-Laufzeit: Anfuehrungszeichen duerfen mitten im Teil
+    stehen; vor einem Anfuehrungszeichen zaehlen je zwei Schraegstriche als einer, ein
+    ueberzaehliger macht das Zeichen woertlich; "" innerhalb der Anfuehrung ist eines."""
+    teile, teil, offen, i = [], None, False, 0
+    while i < len(befehlszeile):
+        zeichen = befehlszeile[i]
+        if zeichen in " \t\r\n" and not offen:
+            if teil is not None:
+                teile.append(teil)
+                teil = None
+            i += 1
+            continue
+        teil = teil or ""
+        ende = i
+        while ende < len(befehlszeile) and befehlszeile[ende] == "\\":
+            ende += 1
+        anzahl = ende - i
+        if befehlszeile[ende:ende + 1] == '"':
+            teil += "\\" * (anzahl // 2)
+            if anzahl % 2:
+                teil += '"'
+            elif offen and befehlszeile[ende + 1:ende + 2] == '"':
+                teil += '"'
+                ende += 1
+            else:
+                offen = not offen
+            i = ende + 1
+        elif anzahl:
+            teil += "\\" * anzahl
+            i = ende
+        else:
+            teil += zeichen
+            i += 1
+    if teil is not None:
+        teile.append(teil)
+    return teile
+
+
+def _herzschlag_python(programm):
+    """Interpreter, unter dem Schleife und Lauf dieser Aufgabe laufen: neben pythonw nimmt
+    der Runner python.exe (`_schleifen_interpreter()`)."""
+    programm = os.path.expandvars(programm.strip('"'))
+    ordner, name = ntpath.split(programm)
+    if name.lower() in ("pythonw", "pythonw.exe"):
+        return ntpath.join(ordner, "python" + name[len("pythonw"):])
+    return programm
 
 
 class Aussen:
@@ -144,11 +194,18 @@ class Aussen:
 
     def beenden(self, pid, start):
         """Beendet nur, wenn PID und Startzeit noch derselbe Prozess sind."""
-        self._powershell(
-            "$ErrorActionPreference='Stop'; "
-            "$p = Get-CimInstance Win32_Process -Filter 'ProcessId=%d'; "
-            "if ($p -and $p.CreationDate.ToUniversalTime().Ticks -eq %d) "
-            "{ Stop-Process -Id %d -Force }" % (pid, start, pid))
+        try:
+            self._powershell(
+                "$ErrorActionPreference='Stop'; "
+                "$p = Get-CimInstance Win32_Process -Filter 'ProcessId=%d'; "
+                "if ($p -and $p.CreationDate.ToUniversalTime().Ticks -eq %d) "
+                "{ Stop-Process -Id %d -Force }" % (pid, start, pid))
+        except UmstellFehler:
+            # Endet der Prozess zwischen Abfrage und Stop-Process selbst, ist das Ziel erreicht.
+            # Jeder andere Fehler (er lebt noch oder ist nicht lesbar) bleibt laut.
+            liste, unlesbar = self.prozesse()
+            if pid in unlesbar or any(p[:2] == (pid, start) for p in liste):
+                raise
 
     def orca(self, orca_bin, argumente):
         return runner._orca(orca_bin, argumente).stdout
@@ -161,6 +218,10 @@ class Aussen:
         befehl = hz._bin_naht(hz.GH_BIN_ENV, "gh")
         rc, _, fehl = self._lauf(befehl + ["api", "repos/%s" % dauer.HERZSCHLAG_REPO, "--silent"])
         return rc, fehl
+
+    def importiert(self, python, modul):
+        """Nur der Exit-Code zaehlt: pythonw hat keine Ausgabe."""
+        return self._lauf([python, "-B", "-c", "import %s" % modul])[0] == 0
 
     def hauptordner(self):
         return wurzeln.systemorte().hauptordner
@@ -334,8 +395,7 @@ def _skript_ordner(wurzel):
     """Ordner des Runners, den die Aufgabe startet: absoluter Pfad aus den Argumenten, sonst
     relativ zum Arbeitsordner."""
     _, argumente, ordner = _anmelden_aktion(wurzel)
-    for teil in re.findall(r'"[^"\r\n]*"|\S+', argumente):
-        teil = teil.strip('"')
+    for teil in _zerlegen(argumente):
         if ntpath.basename(teil).lower() == "herzschlag_runner.py":
             return (ntpath.dirname(teil) if ntpath.isabs(teil)
                     else ntpath.join(ordner, ntpath.dirname(teil)))
@@ -344,7 +404,7 @@ def _skript_ordner(wurzel):
 
 def _pruefe_argumente(argumente):
     """Die Argumente vorab mit dem Parser des neuen Runners lesen, ohne sein Protokoll."""
-    teile = [t.strip('"') for t in re.findall(r'"[^"\r\n]*"|\S+', argumente)]
+    teile = _zerlegen(argumente)
     start = next((i for i, t in enumerate(teile)
                   if ntpath.basename(t).lower() == "herzschlag_runner.py"), None)
     if start is None:
@@ -391,10 +451,16 @@ def _erst_aufgabe(befehl, orca_bin, konto, klon):
 
 
 def _orca_aus(wurzel):
-    treffer = re.search(r'--orca-bin[ =]+(?:"([^"]+)"|(\S+))', _anmelden_aktion(wurzel)[1])
-    if not treffer:
+    teile = _zerlegen(_anmelden_aktion(wurzel)[1])
+    pfad = None
+    for index, teil in enumerate(teile):
+        if teil.startswith("--orca-bin="):
+            pfad = teil.partition("=")[2]
+        elif teil == "--orca-bin" and index + 1 < len(teile):
+            pfad = teile[index + 1]
+    if not pfad:
         raise UmstellFehler("Die Aufgabe nennt keinen Orca-Pfad")
-    return treffer.group(1) or treffer.group(2)
+    return pfad
 
 
 # --- Prozesse ----------------------------------------------------------------
@@ -402,7 +468,7 @@ def _orca_aus(wurzel):
 def _herzschlag_art(befehl):
     """('schleife'|'lauf'|'runner', Skriptpfad) oder None; Zerlegung wie
     runner._dauer_prozess_laeuft(): nur das gestartete Skript zaehlt."""
-    teile = [t.strip('"') for t in re.findall(r'"[^"\r\n]*"|\S+', befehl)]
+    teile = _zerlegen(befehl)
     if not teile or not ntpath.basename(teile[0]).lower().startswith("python"):
         return None
     index = 1
@@ -531,6 +597,13 @@ class Umstellung:
                 rest = ("ACHTUNG: %s ist nicht aktiv (%s), es laeuft kein Herzschlag. Von Hand in "
                         "einer PowerShell als Administrator:\nschtasks /change /tn %s /enable"
                         % (welche, _grund(fehler), AUFGABE))
+            else:
+                # Auch ein Abbruch mitten im Einschalten endet hier mit eingeschalteter Aufgabe.
+                try:
+                    self._vermerk_eingerichtet()
+                except ABBRUECHE as fehler:
+                    rest += (" ACHTUNG: der Vermerk %s liess sich nicht auf 'eingerichtet' setzen (%s)."
+                             % (self.vermerk, _grund(fehler)))
         elif erst or vorher is None:
             rest = ""  # Ersteinrichtung: derselbe Befehl bringt den Stand zu Ende
         else:
@@ -687,6 +760,11 @@ class Umstellung:
         zeit = _stempel_zeit(stempel)
         return stempel.get("pid") == lauf and zeit is not None and zeit > seit
 
+    def _vermerk_eingerichtet(self):
+        """Die neue Aufgabe ist eingeschaltet: ab jetzt gibt kein Aufruf mehr selbst frei."""
+        if self.vermerk.exists() and not self.sicherung.exists():
+            self.vermerk.write_text(VERMERK_EINGERICHTET, encoding="utf-8")
+
     def starten_und_pruefen(self, skript_ordner):
         """True: bestaetigt. False: Wartegrenze abgelaufen (kein Fehler)."""
         self.schritt = "6 (neue Aufgabe starten)"
@@ -697,6 +775,7 @@ class Umstellung:
         except UmstellFehler:
             self.gestartet = False  # abgelehnt: die Aufgabe ist noch aus
             raise
+        self._vermerk_eingerichtet()
         self._sch("/run", "/tn", AUFGABE)
         frist = self.a.uhr() + START_GRENZE_S
         print("Warte, bis der Herzschlag laeuft (hoechstens %d Minuten)." % (START_GRENZE_S // 60))
@@ -843,6 +922,16 @@ class Umstellung:
             if quelle is not None:
                 _pruefe_argumente(_anmelden_aktion(_baum(_neue_aufgabe(quelle, self.klon)))[1])
 
+        def psutil():
+            quelle = self.quelle(aktuell)
+            programm = (ntpath.join(ntpath.dirname(self.a.python()), "pythonw.exe") if quelle is None
+                        else _anmelden_aktion(_baum(quelle))[0])
+            python = _herzschlag_python(programm)
+            if not self.a.importiert(python, "psutil"):
+                return ('dem Python des Herzschlags fehlt das Paket psutil, ohne es kommt kein '
+                        'Kommentar an; in PowerShell installieren mit: & "%s" -m pip install psutil'
+                        % python)
+
         def github():
             rc, fehl = self.a.gh()
             if rc != 0:
@@ -875,7 +964,8 @@ class Umstellung:
         for name, pruefung in (("ks-bau-Klon", ks_bau), ("Zweig main", klon_main),
                                ("Kopie sauber", klon_sauber),
                                ("Sicherung lesbar", sicherung), ("Ort", ort), ("Orca", orca),
-                               ("Argumente", argumente), ("GitHub", github),
+                               ("Argumente", argumente), ("psutil da", psutil),
+                               ("GitHub", github),
                                ("Sperre frei", sperre), ("kein Herzschlag ohne Aufgabe", ohne_aufgabe),
                                ("keine virtuelle Umgebung", virtuell)):
             try:
@@ -935,8 +1025,6 @@ class Umstellung:
         if not bestaetigt:
             print("Noch nicht bestaetigt, bitte spaeter mit --pruefen nachsehen.")
             return self._unbestaetigt()
-        if self.vermerk.exists() and not self.sicherung.exists():
-            self.vermerk.write_text(VERMERK_EINGERICHTET, encoding="utf-8")
         self._fertig("Fertig: genau ein Herzschlag aus der neuen Kopie", ", keiner aus der alten.")
         return 0
 
@@ -1031,13 +1119,17 @@ class Umstellung:
             self.terminals_schliessen(orca_bin)
         except ABBRUECHE as exc:
             print(AUFRAEUMEN, flush=True)
-            frei = war_gesperrt or dauer.sperre_setzen(False)
+            try:
+                frei, warum = war_gesperrt or dauer.sperre_setzen(False), ""
+            except ABBRUECHE as fehler:
+                frei, warum = False, " (%s)" % _grund(fehler)
             if aktuell is None:
                 rest = "Es gibt keine Aufgabe."
             else:
                 rest = self._wiederherstellen(aktuell, war_aktiv or self.beendet)
             if not frei:
-                rest += " ACHTUNG: die Sperre liess sich nicht wieder aufheben."
+                rest += ('\nACHTUNG: die Sperre liess sich nicht wieder aufheben%s. Von Hand:\n'
+                         'python "%s" sperre aus' % (warum, self.klon / "scripts" / "herzschlag_dauer.py"))
             if not self.beendet:
                 rest = "Kein Prozess wurde beendet. " + rest
             raise UmstellFehler("%s\n%s" % (_grund(exc), rest)) from exc
