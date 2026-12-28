@@ -182,7 +182,12 @@ _LAUF_INTERN = "--lauf-intern"
 #: Kindprozess erbt die Umfeld-Umgebung, nicht die Sitzungs-Umgebung; CLIs, die
 #: nur über den Sitzungs-PATH erreichbar sind, waeren im Lauf sonst nicht
 #: auffindbar. Start- und Log-Meldung nennen die Grenze laut (kein stilles Limit).
+#: Orts-Lesestelle: wurzeln.py; Namensgruppen von dort uebernehmen.
+#: PYTHONPATH fehlt bewusst: wirkt auf jeden Python-Unterprozess und kann
+#: gleichnamige Module der ausgewaehlten Code-Fassung verdecken.
 _STEUER_ENV = (
+    *_wurzeln.ENV_SYSTEM_ORT, *_wurzeln.ENV_PAPIER_ROOT,
+    *_wurzeln.ENV_FREMD_ORDNER, *_wurzeln.ENV_ARBEITSORDNER_DACH,
     "KS_TEST_TOR", "KS_PLAN_TOR", "KS_ESKALATION",
     "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_TEST_ROOT",
     "KS_FAKE_CLI", "KS_FAKE_CLI_ARGS",
@@ -2041,13 +2046,16 @@ def _plan_doc_liste(args):
     return []
 
 
+def _plan_wurzel():
+    """Plan-Papiere wie im Graphen aufloesen; Code und Papier koennen getrennt sein."""
+    return _gp().plan_wurzel({"workspace_root": str(REPO_ROOT)})
+
+
 def _vorflug_plan_docs(args):
     """Fehlertext oder None: dieselbe Pruefung wie der Graph spaeter
-    (`plan_fingerprint`), gegen dieselbe Wurzel. Die Plan-Papiere liegen immer
-    im Steuer-Ordner `REPO_ROOT` (Graph: `plan_wurzel` = REPO_ROOT mit
-    `--plan-im-steuerordner`, das der Starter bei `--workspace-root` mitgibt,
-    sonst `arbeits_wurzel` = REPO_ROOT). Mit `--plan-auftrag` schreibt der
-    Plan-Knoten das Ziel-Dokument erst: dann nur die Form, nicht die Existenz."""
+    (`plan_fingerprint`), gegen dessen Plan-Wurzel (ggf. Papier-Ordner).
+    Mit `--plan-auftrag` schreibt der Plan-Knoten das Ziel-Dokument erst:
+    dann nur die Form, nicht die Existenz."""
     try:
         docs = _plan_doc_liste(args)
     except (OSError, UnicodeDecodeError) as exc:
@@ -2062,11 +2070,15 @@ def _vorflug_plan_docs(args):
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
     import plan_fingerprint  # noqa: E402
+    try:
+        wurzel = _plan_wurzel()
+    except _wurzeln.WurzelFehler as exc:
+        return f"{exc}. Abbruch vor dem Graph-Start."
     if args.plan_auftrag is not None:
         gesehen = {}
         for roh in docs:
             schluessel, _voll, grund = plan_fingerprint._plan_doc_kanonisch(
-                REPO_ROOT, roh)
+                wurzel, roh)
             if schluessel is None:
                 return f"Plan-Doc ungueltig: {grund}. Abbruch vor dem Graph-Start."
             if schluessel in gesehen:
@@ -2075,9 +2087,9 @@ def _vorflug_plan_docs(args):
                         f"{gesehen[schluessel]!r}). Abbruch vor dem Graph-Start.")
             gesehen[schluessel] = roh
         return None
-    fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(REPO_ROOT, docs)
+    fp, grund, _anzeige = plan_fingerprint.plan_fingerprint(wurzel, docs)
     if fp is None:
-        return (f"Plan-Doc ungueltig: {grund} (Wurzel {REPO_ROOT}). "
+        return (f"Plan-Doc ungueltig: {grund} (Wurzel {wurzel}). "
                 f"Abbruch vor dem Graph-Start.")
     return None
 
@@ -2121,7 +2133,11 @@ def _vorflug_bau_auftrag_plan(args, teil):
     if _SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, _SCRIPTS_DIR)
     import plan_bindung  # noqa: E402
-    treffer = plan_bindung.urteil(REPO_ROOT, text, docs)
+    try:
+        wurzel = _plan_wurzel()
+    except _wurzeln.WurzelFehler as exc:
+        return f"{exc}. Abbruch vor dem Graph-Start."
+    treffer = plan_bindung.urteil(wurzel, text, docs)
     if not treffer:
         return None
     return (plan_bindung.meldung(
@@ -2355,11 +2371,16 @@ def _vorflug_regel_draft(args, teil):
         docs = _plan_doc_liste(args)
     except (OSError, UnicodeDecodeError):
         docs = []  # den Lesefehler meldet _vorflug_plan_docs schon vorher
+    if docs:
+        try:
+            wurzel = _plan_wurzel()
+        except _wurzeln.WurzelFehler as exc:
+            return f"{exc}. Abbruch vor dem Graph-Start."
     quellen = []
     for doc in docs:
         pfad = Path(doc)
         if not pfad.is_absolute():
-            pfad = Path(REPO_ROOT) / doc
+            pfad = Path(wurzel) / doc
         try:
             text = pfad.read_text(encoding="utf-8", errors="replace")
         except OSError:
