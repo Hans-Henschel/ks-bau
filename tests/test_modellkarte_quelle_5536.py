@@ -531,6 +531,41 @@ def test_voller_listen_ausfall_bleibt_erkennbar(monkeypatch, tmp_path):
         "claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"}
 
 
+@pytest.mark.parametrize("daten", [
+    {"openai": {"models": {"gpt-6.1-sol": {}}}},
+    {},
+    {"anthropic": {"models": {}}},
+], ids=["ohne-anthropic", "leer", "leere-anthropic-modelle"])
+@pytest.mark.parametrize("antwort", ["", "openai/gpt-6.1-sol"],
+                         ids=["totalausfall", "andere-liste-antwortet"])
+def test_katalog_ohne_claude_belegt_keinen_zugang(monkeypatch, tmp_path, daten, antwort):
+    # Fehler vorab: Lesbarer Katalog ohne Claude-Inventar verdeckt Totalausfall.
+    # Naechster: test_voller_listen_ausfall_bleibt_erkennbar nutzt nur fehlenden Katalog.
+    mr, _ = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
+    pfad = tmp_path / "katalog.json"
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+    inventar_lesen = mr.claude_katalog_modelle
+    auswertungen = []
+
+    def inventar(*args, **kwargs):
+        auswertungen.append(kwargs["katalog_daten"])
+        return inventar_lesen(*args, **kwargs)
+
+    monkeypatch.setattr(mr, "claude_katalog_modelle", inventar)
+    meldungen = []
+    kandidaten = mr.alle_kandidaten(
+        runner=lambda: antwort, katalog_pfad=str(pfad), melder=meldungen.append)
+    if antwort:
+        assert {k["model"] for k in kandidaten if k["cli"] == "claude"} == {
+            "claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"}
+        assert not any("keine Kandidaten" in m for m in meldungen)
+    else:
+        assert kandidaten == []
+        assert any("REGISTRY-AUSFALL" in m and "keine Kandidaten" in m for m in meldungen)
+    assert sum("KATALOG-AUSFALL" in m for m in meldungen) == 1
+    assert len(auswertungen) == (1 if daten else 0)
+
+
 def test_taeglich_startet_als_skript(tmp_path):
     # Fehler vorab: Paketimport im Tagespfad scheitert ohne Repo-Wurzel.
     # Naechster: test_registry_als_paket_importierbar startet keinen Dateipfad.

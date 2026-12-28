@@ -1455,12 +1455,12 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
         ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
     # Karten-Namen allein beweisen keine antwortende Zugangsliste. Das leere
     # Ergebnis bleibt das Ausfall-Signal fuer gegencheck und eskalation.
-    if katalog_daten is None and not any(
+    inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
+    if inventar is None and not any(
             modelle for cli, modelle in namen.items() if cli != "claude"):
         melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")
         return []
     if "claude" in namen:
-        inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
         _melde_claude_kartenluecken(
             set(namen["claude"]) & _kartenbestand()[3], inventar, melder)
     gesperrt_gefunden = []
