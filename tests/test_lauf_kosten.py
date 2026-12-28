@@ -11,7 +11,7 @@ import types
 import cli_adapter
 import pytest
 
-from lauf_kosten import kontingent_stand, kostenart
+from lauf_kosten import MODELL_LAUF_GESTARTET, kontingent_stand, kostenart
 from utils import atomic_write_json
 
 
@@ -153,6 +153,7 @@ def test_bau_versuch_reist_vom_graphen_bis_zur_huelle(monkeypatch, tmp_path):
     adapter_argv = []
     def warte(argv, *a, **kw):
         adapter_argv.append(argv)
+        sys.stderr.write(MODELL_LAUF_GESTARTET + "\n")
         assert cli_adapter.main(argv[2:]) == 4
         return 4, "", ""
     monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warte)
@@ -212,7 +213,7 @@ def test_pruefer_wiederholung_erhoeht_bau_versuch_nicht(monkeypatch, tmp_path):
     cmds = []
     def starten(cmd, **kw):
         cmds.append(cmd)
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr=MODELL_LAUF_GESTARTET + "\n")
     monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=starten))
     # Alter Checkpoint ohne bau_laeufe: der erste echte Bau beginnt bei 0.
     state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
@@ -231,13 +232,98 @@ def test_pruefer_wiederholung_erhoeht_bau_versuch_nicht(monkeypatch, tmp_path):
     state.update(gp.build_node(state))
     assert cmds[1][cmds[1].index("--bau-versuch") + 1] == "1"
     assert state["bau_laeufe"] == 2
-    # Auch Fehler und Kontingent-Ende sind beendete Bau-Laeufe.
+    # Auch gestartete Fehler- und Kontingent-Laeufe zaehlen.
     for code in (1, gp.eskalation.BAU_EX_KONTINGENT):
         monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(
-            run=lambda *a, **k: types.SimpleNamespace(returncode=code, stdout="", stderr="")))
+            run=lambda *a, **k: types.SimpleNamespace(
+                returncode=code, stdout="", stderr=MODELL_LAUF_GESTARTET + "\n")))
         vorher = state["bau_laeufe"]
         state.update(gp.build_node(state))
         assert state["bau_laeufe"] == vorher + 1
+
+
+def test_bau_ohne_modell_start_zaehlt_nicht_als_versuch(monkeypatch, tmp_path, capsys):
+    # Bestand: test_pruefer_wiederholung_erhoeht_bau_versuch_nicht bildet
+    # nur gestartete Laeufe nach; hier laeuft build.main samt echtem Vorlauf.
+    import json
+    import build
+    import graph_prototype_w_graph2 as gp
+    import model_registry
+    from utils import atomic_write_text
+
+    task = tmp_path / "task.md"
+    atomic_write_text(task, "Test-Auftrag", caller_hint="test-5533")
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    monkeypatch.setattr(model_registry, "pruefe_modellname", lambda *a: (True, ""))
+    def kaputte_karte():
+        raise OSError("Test-Karte unlesbar")
+    monkeypatch.setattr(build, "_bau_karte", kaputte_karte)
+    monkeypatch.setattr(build, "_git_stand", lambda *a: {})
+    monkeypatch.setattr(gp, "_require_test_welle", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "_bau_start_stand", lambda *a: {})
+    monkeypatch.setattr(gp, "plan_wurzel", lambda *a: tmp_path)
+    cmds = []
+    def starten(cmd, **kw):
+        cmds.append(list(cmd))
+        capsys.readouterr()
+        rc = build.main(cmd[2:])
+        ausgabe = capsys.readouterr()
+        return types.SimpleNamespace(returncode=rc, stdout=ausgabe.out, stderr=ausgabe.err)
+    monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=starten))
+    state = dict(welle_id="TEST-5533", set_id="TEST-5533", native="claude",
+                 build_cli="opencode", build_model="test", build_task_file=str(task),
+                 build_out_dir=str(tmp_path), e1_bau_ausgabe_scharf=True)
+    abbruch = gp.build_node(state)
+    assert abbruch["build_returncode"] == build.EX_RUN_ERROR
+    assert "Bau-Freigabe nicht lesbar" in abbruch["bau_bericht"]
+    assert "bau_laeufe" not in abbruch
+    state.update(abbruch)
+
+    monkeypatch.setattr(build, "_bau_karte", lambda: {
+        ("opencode", "test"): {"freigabe": frozenset({"bau"})}})
+    # Modell-/OS-Grenze ersetzt, run_adapter samt Start-Rueckmeldung bleibt echt.
+    monkeypatch.setattr(build, "_bau_job", lambda: None)
+    monkeypatch.setattr(build, "_bau_aufraeumen", lambda *a: None)
+    starts = []
+    def prozess(*a, **kw):
+        starts.append(a)
+        return types.SimpleNamespace(pid=123)
+    monkeypatch.setattr(build.lastsicht, "starte", prozess)
+    quittung = build.BUILD_BEGIN + json.dumps({"files": [{"path": "test.txt"}]}) + build.BUILD_END
+    envelope = json.dumps({"raw_output": quittung, "meta": {"returncode": 0}})
+    def warte(argv, *a, **kw):
+        kw["popen_fn"](argv)
+        return 0, envelope, ""
+    monkeypatch.setattr(build.adapter_puls, "warte_beobachtet", warte)
+    gebaut = gp.build_node(state)
+    assert gebaut["build_returncode"] == 0
+    assert gebaut["bau_laeufe"] == 1
+    assert len(starts) == 1
+    assert cmds[0] == cmds[1]  # erster Bau bleibt byte-gleich trotz Vorlauf-Abbruch
+    assert "--bau-versuch" not in cmds[1]
+    stderr = gebaut["bau_bericht"].split("\n", 1)[1]
+    assert stderr.splitlines().count(MODELL_LAUF_GESTARTET) == 1
+    assert gp.e1_fehlergrund("", MODELL_LAUF_GESTARTET + "\n") == []
+    assert gp.e1_fehlergrund("", "FEHLER: Test\n" + MODELL_LAUF_GESTARTET + "\n") == ["FEHLER: Test"]
+    state.update(gebaut)
+    assert gp.build_node(state)["bau_laeufe"] == 2
+    assert cmds[2][cmds[2].index("--bau-versuch") + 1] == "1"
+
+    # Ganze Zeilen zaehlen; Zusatztext darf keinen Phantom-Lauf erzeugen.
+    def mehrfach(cmd, **kw):
+        return types.SimpleNamespace(returncode=1, stdout="", stderr=(
+            MODELL_LAUF_GESTARTET + "\n" + MODELL_LAUF_GESTARTET + "\r\n"
+            + "Zusatz " + MODELL_LAUF_GESTARTET + "\n"))
+    monkeypatch.setattr(gp, "subprocess", types.SimpleNamespace(run=mehrfach))
+    assert gp.build_node(state)["bau_laeufe"] == 3
+
+    # Misslingt Popen selbst, darf run_adapter keine Startzeile ausgeben.
+    def startfehler(*a, **kw):
+        raise OSError("Test-Startfehler")
+    monkeypatch.setattr(build.lastsicht, "starte", startfehler)
+    capsys.readouterr()
+    assert build.run_adapter("opencode", "test", str(task), 0)["adapter_exit"] == 1
+    assert MODELL_LAUF_GESTARTET not in capsys.readouterr().err.splitlines()
 
 
 def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
@@ -255,6 +341,7 @@ def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
     merkmale, argv_liste = [], []
     def warte(argv, *a, **kw):
         argv_liste.append(list(argv))
+        sys.stderr.write(MODELL_LAUF_GESTARTET + "\n")
         cli_adapter.main(argv[2:])
         merkmale.append(dict(gesehen["langsmith_extra"]["metadata"]))
         return 4, "", ""
