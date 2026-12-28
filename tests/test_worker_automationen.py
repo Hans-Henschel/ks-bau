@@ -1288,3 +1288,21 @@ def test_eigener_bot_wecker_doppelt_ist_abweichung(tmp_path):
     eigen = {"name": name, "enabled": True, "bot": {"botId": "bot-1"}}
     rc, text = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(wecker=[eigen, dict(eigen)]), routing=routing)
     assert rc == 1 and f"{name} · ABWEICHUNG · 2 Wecker mit dem Namen {name}" in text and "Abweichungen: 1" in text
+
+
+# Fehler: `zeigen` nennt fuer Chat-Wecker ein Modell, das der Lauf nicht nimmt und niemand prueft (cr-…-7bdab70-1).
+def test_chat_wecker_nennt_modell_als_nicht_geprueft(tmp_path):
+    im_chat = fest_wache(wache="heim", runs_in="chat")
+    neu = fest_wache(wache="neu", runs_in="new")
+    del im_chat["chat_name"], neu["chat_name"]
+    plan = fest_plan(tmp_path, [fest_routine()], [fest_wache(), im_chat, neu])
+    zeilen = lauf(wau.zeigen, plan, BOT, orca=ChatOrca(), routing=routing)[1].splitlines()
+    ungeprueft = "Modell nicht geprüft: es gilt das Modell des Chats"
+    assert f"newsfeed · {ungeprueft}" in zeilen
+    for name in ("preise", "heim"):
+        assert f"{name} · {ungeprueft} (Zeitplan nennt {HAIKU[1]})" in zeilen
+        assert f"{name} · Modell laut Zeitplan: {HAIKU[1]}" not in zeilen
+    assert f"neu · Modell laut Zeitplan: {HAIKU[1]}" in zeilen
+    assert not any(z.startswith(f"neu · {ungeprueft}") for z in zeilen)
+    # Keine Routine laeuft in `new`: die Schlusszeile nennt kein routing-Modell, die Zaehlung bleibt.
+    assert zeilen[-1].startswith("Abweichungen: ")
