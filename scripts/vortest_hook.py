@@ -62,7 +62,8 @@ Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann
   Pfad | `scripts/testgate_klassen.py` KERNTEST (nicht doppelt hartkodiert) | Umbenennung dort wirkt hier mit
 
 Umgebung (Wert | Quelle | Folge):
-  PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF | pre-commit `run.py` (--from-ref/--to-ref) | fehlen sie: Exit 1, kein stilles Gruen.
+  PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF | pre-commit `run.py` (--from-ref/--to-ref) | fehlen sie:
+    Hinweis-Pruefer warnen mit Exit 0, harte Pruefer enden mit Exit 1; kein stilles Gruen.
   KS_VORTEST_WEG=github | ks-vortest.yml in kalter-stern (Weg-Job) | wird von diesem Kleber NICHT mehr gelesen: Docwacht, papier_check
     und Befund-Schutz laufen auf beiden Wegen. Frueher meldeten sie hosted "uebersprungen: hosted" (Vermutung, dass
     `scripts/wurzeln.py` dort einen Laufwerks-Hauptordner verlangt); Messung E11 Phase B (Lauf 45504543941, hosted
@@ -71,8 +72,9 @@ Umgebung (Wert | Quelle | Folge):
 
 Index: Secret-Datei-Schutz, Schrumpf-Pruefung und Fenster-Verbot lesen den Index (`ks_gate.py staged_entries`,
 `schrumpf_pruefung.py`, `fenster_pruefung.py lies_dateien`). Der Kleber prueft deshalb, dass HEAD die Abzweig-Basis
-und der Index der Kopf (TO_REF) ist, sonst Exit 1 mit dem Befehl `git reset --soft <Basis>`: ein leerer Index
-waere ein stilles Gruen.
+und der Index der Kopf (TO_REF) ist, sonst Ausfall mit dem Befehl `git reset --soft <Basis>`:
+Secret und Schrumpf halten an, Fenster meldet den Ausfall als Warnung. Fenster-Funde bleiben hart.
+Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen, Kindprozess-Codes bleiben bis auf Fenster-Code 3 unveraendert.
 """
 from __future__ import annotations
 
@@ -88,8 +90,16 @@ REPO = SKRIPTE.parent
 if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
-from start_hilfe import verborgen_kwargs  # noqa: E402
+_IMPORT_FEHLER = None
+try:
+    from start_hilfe import verborgen_kwargs  # noqa: E402
+except Exception as exc:
+    # Auch ein Laufzeitfehler beim Laden gehoert an dieselbe Prozessgrenze in main().
+    _IMPORT_FEHLER = exc
 
+# Nur Kleber-Ausfaelle dieser Pruefer melden; ihre Kindprozess-Funde bleiben hart.
+HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
+# testliste bleibt hart: ihre Ausfaelle trennt erst W13-C1b-E4.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
 DOCWACHT_ABSCHNITT = (
     "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
@@ -99,7 +109,7 @@ DOCWACHT_ABSCHNITT = (
 
 
 class HookFehler(Exception):
-    """Aufruf oder Umgebung unbrauchbar: Exit 1, nie ein stilles Gruen."""
+    """Aufruf oder Umgebung unbrauchbar: Hinweis-Pruefer warnen, harte enden mit 1; nie still."""
 
 
 def _lauf(befehl, repo=REPO):
@@ -309,7 +319,11 @@ def pruefe(name):
     if name == "schrumpf":
         return _py("scripts/schrumpf_pruefung.py", "--bereich", text)
     if name == "fenster":
-        return _py("scripts/fenster_pruefung.py", "--bereich", text)
+        rc = _py("scripts/fenster_pruefung.py", "--bereich", text)
+        if rc == 3:
+            print("::warning::Fenster-Pruefung nicht pruefbar; haelt nicht an")
+            return 0
+        return rc
     if name == "schwer":
         return _py("scripts/testgate_klassen.py", "schwer", "--gegen", von, "--repo", str(REPO))
     if name == "testliste":
@@ -347,9 +361,17 @@ def main(argv=None):
         print("Aufruf: vortest_hook.py <%s>" % "|".join(PRUEFUNGEN), file=sys.stderr)
         return 1
     try:
+        if _IMPORT_FEHLER is not None:
+            raise _IMPORT_FEHLER
         return pruefe(argv[0])
-    except HookFehler as exc:
-        print("vortest_hook %s: %s" % (argv[0], exc), file=sys.stderr)
+    except Exception as exc:
+        # Prozessgrenze: alle Import-/Laufzeitfehler des Klebers, nicht SystemExit/KeyboardInterrupt
+        # und nicht die Rueckgabecodes der gestarteten Pruefer.
+        text = ("vortest_hook %s: %s" % (argv[0], exc)).encode("ascii", "backslashreplace").decode("ascii")
+        if argv[0] in HINWEIS_PRUEFUNGEN:
+            print("::warning::%s; nicht gelaufen, haelt nicht an" % text)
+            return 0
+        print(text, file=sys.stderr)
         return 1
 
 

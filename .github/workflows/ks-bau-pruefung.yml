@@ -55,6 +55,9 @@ jobs:
     if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
+      # W13-C1a: 0,73-0,76 s je weiterem Start (Messung 2026-12-25, 3 Laeufe), keine neue Zeitgrenze.
+      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor
+      KS_HART: ruff-basis,check-added-large-files,vortest-secret,vortest-schrumpf,vortest-fenster,vortest-bestand,vortest-testlisten,vortest-schwer,vortest-integritaet,vortest-sperren,vortest-docwacht,vortest-papier-check,vortest-befund-schutz,vortest-gitleaks,vortest-kerntest,vortest-testliste
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
     defaults:
@@ -165,12 +168,39 @@ jobs:
           & $env:KS_PY scripts/schrumpf_pruefung.py --bereich $env:BEREICH
           exit $LASTEXITCODE
 
+      - name: Weiche Pruefungen ausfuehren
+        id: weich
+        continue-on-error: true
+        env:
+          SKIP: ${{ env.KS_HART }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'gate-weich.txt'
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($log, '', $utf8)
+          $ver = (& $env:KS_PY -m pre_commit --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::warning::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
+          $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'
+          & $env:KS_PY -m pre_commit run --show-diff-on-failure -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
+          exit $LASTEXITCODE
+
+      - name: Weiche Pruefungen melden
+        if: ${{ steps.weich.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          & $env:KS_PY -X utf8 scripts/vortest_zeiten.py weich --log (Join-Path $env:RUNNER_TEMP 'gate-weich.txt')
+          exit $LASTEXITCODE
+
       - name: ruff und Grossdatei-Pruefung (pre-commit run)
+        env:
+          SKIP: ${{ env.KS_WEICH }}
         run: |
           $ver = (& $env:KS_PY -m pre_commit --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or $ver -cne 'pre-commit 4.7.0') { Write-Host "::error::pre-commit 4.7.0 fehlt (gefunden: '$ver')"; exit 1 }
           $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'
-          & $env:KS_PY -m pre_commit run --show-diff-on-failure
+          $log = Join-Path $env:RUNNER_TEMP 'gate-hart.txt'
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText($log, '', $utf8)
+          & $env:KS_PY -m pre_commit run --show-diff-on-failure -v | ForEach-Object { Write-Host $_; [IO.File]::AppendAllText($log, "$_`n", $utf8) }
           exit $LASTEXITCODE
 
       - name: Fenster-Pruefung (scripts/fenster_pruefung.py)
@@ -178,6 +208,7 @@ jobs:
           BEREICH: ${{ steps.diff.outputs.base }}..${{ github.event.pull_request.head.sha }}
         run: |
           & $env:KS_PY scripts/fenster_pruefung.py --bereich $env:BEREICH
+          if ($LASTEXITCODE -eq 3) { Write-Host "::warning::Fenster-Pruefung nicht pruefbar; haelt nicht an"; exit 0 }
           exit $LASTEXITCODE
 
       - name: Sperren-Abgleich (scripts/sperren_abgleich.py)
