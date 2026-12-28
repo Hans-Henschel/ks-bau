@@ -2042,7 +2042,9 @@ def test_e2e_puls_datei_zeigt_den_zustand_waehrend_des_laufs():
     Limit-Wortlaut-Fall ist deterministisch anderswo abgedeckt (dieser Datei
     :987 via `_spawn_opencode`; Anlauf-Stopp in test_adapter_puls.py)."""
     import adapter_puls
-    stdout_jsonl = '{"type":"text","part":{"type":"text","text":"Paris"}}\n'
+    # The pulse test needs a complete native run, not an unterminated answer.
+    stdout_jsonl = ('{"type":"text","part":{"type":"text","text":"Paris"}}\n'
+                    '{"type":"step_finish","part":{"reason":"stop"}}\n')
     debug_stderr = "timestamp=2026-09-05T10:00:00Z level=INFO message=loading plugin cache\n"
     with tempfile.TemporaryDirectory() as d:
         pd = os.path.join(d, "puls.json")
@@ -3267,7 +3269,9 @@ class _MarkeProc:
         self.captured_env = k.get("env")
         self.stdin = _MarkeStdin()
         # #5111: Der Markentest braucht eine Antwort, keinen Leerlauf (Exit 1).
-        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n')
+        # Native final stop is required for a successful, complete stream.
+        self.stdout = io.BytesIO(b'{"type":"text","part":{"text":"OK"}}\n'
+                                b'{"type":"step_finish","part":{"reason":"stop"}}\n')
         self.stderr = _MarkeStrom()
 
     def poll(self):
@@ -3765,11 +3769,13 @@ def test_claude_command_lifecycle_dann_bericht_endet_ok(monkeypatch, tmp_path):
     assert err == "" and files == [{"path": "ok.py"}]
 
 
-def test_claude_erfundener_typ_bleibt_unauswertbar(monkeypatch, tmp_path):
+def test_claude_struktureller_zusatz_vor_abschluss_bleibt_erfolg(monkeypatch, tmp_path):
+    # E3: structure-only extra before a complete result is explicitly harmless.
     code, env = _fix1_claude_lauf(monkeypatch, tmp_path, {"type": "erfunden"}, "Fertig")
-    assert code == ca.EX_RUN_ERROR
-    assert env["meta"]["run_status"] == "run_error"
-    assert env["meta"]["abbruch_grund"] == "claude_unbekanntes_ereignis"
+    assert code == ca.EX_OK
+    assert env["meta"]["run_status"] == "ok"
+    assert env["meta"]["abbruch_grund"] is None
+    assert env["raw_output"] == "Fertig"
 
 
 # --------------------------------------------------------------------------- #

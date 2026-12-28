@@ -30,6 +30,10 @@ def _lauf(tmp_path, antwort, kind_exit):
     rolle.write_text("---\nmode: primary\n---\nTestrolle", encoding="utf-8")
     fake = tmp_path / "fake.py"
     strom = json.dumps({"type": "text", "part": {"text": antwort}}) if antwort else ""
+    # Only the successful reply needs a native completion. The partial/error
+    # replay deliberately remains incomplete to preserve its exit-only check.
+    if antwort and kind_exit == 0:
+        strom += '\n{"type":"step_finish","part":{"reason":"stop"}}\n'
     fake.write_text("import sys\nsys.stdin.read()\nsys.stdout.write(%r)\nsys.exit(%d)\n"
                     % (strom, kind_exit), encoding="utf-8")
     env = dict(os.environ, KS_FAKE_CLI=str(fake), KS_FAKE_CLI_ARGS="",

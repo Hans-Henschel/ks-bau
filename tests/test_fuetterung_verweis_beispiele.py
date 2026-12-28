@@ -378,7 +378,8 @@ def test_fv3_drittpapier_denial(monkeypatch, tmp_path):
             events += _read_events(cli, docs[1], "read-b", outcome, "ALLOWED_BODY_NOT_METADATA_B")
             events += _read_events(cli, foreign, "read-c", "deny", foreign.read_text(encoding="utf-8"))
             if cli == "opencode":
-                events += [{"type": "text", "sessionID": "fixture-session", "part": {"text": "VERDIKT GO\n"}}]
+                events += [{"type": "text", "sessionID": "fixture-session", "part": {"text": "VERDIKT GO\n"}},
+                           {"type": "step_finish", "sessionID": "fixture-session", "part": {"reason": "stop"}}]
             else:
                 events += [{"type": "assistant", "session_id": "fixture-session",
                             "message": {"role": "assistant", "content": [{"type": "text", "text": "VERDIKT GO\n"}]}},

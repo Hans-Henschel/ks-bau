@@ -48,6 +48,9 @@ def main():
     except (AttributeError, OSError):
         pass
     sys.stdout.write(json.dumps(ereignis) + "\n")
+    # W-MW-9: the location replay must end like a complete native run.
+    sys.stdout.write(json.dumps({"type": "step_finish", "sessionID": "ses_fake_cli_ort",
+                                "part": {"reason": "stop"}}) + "\n")
     sys.stdout.flush()
     return 0
 
