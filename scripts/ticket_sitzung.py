@@ -19,7 +19,9 @@
                            fetch + merge --ff-only origin/main, dann `start` dort mit --worktrees-dir <Ablage>/<projekt>.
                            Wiederholbar: Vorhandenes wird uebersprungen, ein unbrauchbarer Rest endet laut mit Pfad.
                            Ablage: Umgebung KS_FREMD_ABLAGE > Fremd-Ordner aus wurzeln.systemorte().
-   landen <nr>              Ticket, Uebergabe.md und alle Formmaengel pruefen, dann fetch + rebase
+   landen <nr>              Werkzeug-Dateien in kalter-stern halten vor dem Einreihen an; Ausweg: --werkzeug-in-kalter-stern GRUND.
+                            Der Grund steht im Antragstext, nicht im Lande-Kommentar (nicht im Fremd-Weg).
+                            Ticket, Uebergabe.md und alle Formmaengel pruefen, dann fetch + rebase
                             auf origin/main (zaehlt Rebases), EINE Landung ueber welle_merge.pr_landen:
                              ein PR aus der Uebergabe immer mit "Refs #<nr>". `landen` liest den
                              Schalter `abschluss` nicht, schliesst nie, bietet das Schliessen nicht an
@@ -4657,6 +4659,58 @@ def _landen_park_hinweis(ordner):
         return [f"Park-Datum nicht geprüft: {grund} (ungemessen)"]
 
 
+def _werkzeug_in_kalter_stern(ordner, grund, nur_pruefen=False):
+    """P-B'7b: (Formmangel, PR-Abschnitt, Bildschirm-Hinweis), nur im Werkstatt-Weg.
+
+    Unlesbare Sortierliste/Diffs werden laut; Abruf-Fehler erhalten den lokalen Befund.
+    nur_pruefen liest ausschliesslich lokal, auch fuer den Abschnitt nach dem Rebase.
+    """
+    from ks_bau_sortierung import REGEL_DATEI, _validiere, seite
+
+    try:
+        regeln = json.loads((ordner / REGEL_DATEI).read_text(encoding="utf-8"))
+        _validiere(regeln)
+        def produkt_dateien():
+            diff = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d",
+                       "origin/main...HEAD", cwd=str(ordner))
+            inhalt = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d",
+                         "origin/main..HEAD", cwd=str(ordner))
+            verschieden = set(inhalt.stdout.split("\0"))
+            # Papier-/Werkstatt-Neuzugaenge brauchen ihren Sortiereintrag in kalter-stern.
+            return [p for p in diff.stdout.split("\0")
+                    if p and p != REGEL_DATEI and p in verschieden and seite(p, regeln) == "produkt"]
+
+        produkt = produkt_dateien()
+        basis_hinweis = " (gegen lokales origin/main)" if nur_pruefen else ""
+        if produkt and not nur_pruefen:
+            try:
+                git("fetch", "origin", cwd=str(ordner))
+            except (OSError, ValueError, SystemExit) as exc:
+                basis_hinweis = " (gegen lokales origin/main, Abruf gescheitert: %s)" % exc
+            else:
+                produkt = produkt_dateien()
+        if not produkt:
+            return "", "", ("--werkzeug-in-kalter-stern: keine Produkt-Dateien; Option ohne Wirkung."
+                            if grund is not None else "")
+        if grund is None:
+            return ("ABBRUCH: %d Dateien%s: Werkzeug gehört nach `ks-bau`.\n%s\n"
+                    "Auswege: Dateien aus dem Antrag nehmen und in `ks-bau` landen oder "
+                    '--werkzeug-in-kalter-stern "<Grund>" verwenden.\n'
+                    "Unerwartet? Zuerst den Zweig mit `git rebase origin/main` auf den heutigen Stand setzen."
+                    % (len(produkt), basis_hinweis, "\n".join(produkt)), "", "")
+        liste = "\n".join("- " + " ".join(p.splitlines()) for p in produkt)
+        hinweis = "WERKZEUG-IN-KALTER-STERN: %d Dateien · Grund: %s%s" % (
+            len(produkt), " ".join(grund.split()), basis_hinweis)
+    except (OSError, ValueError, SystemExit) as exc:
+        hinweis = "Werkzeug-Prüfung nicht möglich: %s" % exc
+        if grund is None:
+            return "", "", hinweis
+        liste = "Dateiliste nicht ermittelbar: %s" % " ".join(str(exc).split())
+    # Eine Zeile je Grund/Datei; HTML-Kommentare duerfen nichts verdecken.
+    abschnitt = "## Werkzeug in kalter-stern\nGrund: %s\n\n%s" % (" ".join(grund.split()), liste)
+    return "", abschnitt.replace("<", "&lt;"), hinweis
+
+
 def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
     """Eine Reihe: Formblock bis FORM_ENDE sammeln, dann Rebase und Vergleich.
     Probelauf: dieselben Formpruefungen und Vergleich, ohne Fetch/Rebase/Schreiben.
@@ -4696,6 +4750,12 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
         if fremd:
             yield from fremd_formblock()
             return
+        mangel, _, hinweis = _werkzeug_in_kalter_stern(
+            ordner, getattr(args, "werkzeug_in_kalter_stern", None), nur_pruefen)
+        if mangel:
+            yield mangel.encode("cp1252", "backslashreplace").decode("cp1252")
+        if hinweis:
+            print(hinweis.encode("cp1252", "backslashreplace").decode("cp1252"))
         # GL-5 Landung 3 E10b (Hans 2026-11-24, Entscheidung 5 "ja"): das Papier-Vorab (Befund-Schutz, Abbau-Waechter,
         # Docwacht, `papier_check`) startet `landen` nicht mehr; Docwacht, `papier_check` und Befund-Schutz-`check` laufen
         # als GitHub-Pruefung `ks-vortest`, Befund-Tests und Abbau-Waechter in `ks-papier` der Warteschlange. Auch die
@@ -5169,6 +5229,10 @@ def _cmd_landen(args, lauf):
     Eingabe; ohne sie gibt es keine ausdrückliche Zustandswahl (kein erratener
     Zustand und kein Ersatz für ein fehlendes Feld im erzeugten `stand`)."""
     nr = nr_pruefen(args.nr)
+    werkzeug_grund = getattr(args, "werkzeug_in_kalter_stern", None)
+    if werkzeug_grund is not None and not werkzeug_grund.strip():
+        print("ABBRUCH: --werkzeug-in-kalter-stern braucht einen Grund, nicht leer.", file=sys.stderr)
+        return 2
     ohne_projekt = getattr(args, "ohne_projekt", False)
     if ohne_projekt and not args.nur_pruefen:
         print("ABBRUCH: --ohne-projekt ist nur mit --nur-pruefen erlaubt.", file=sys.stderr)
@@ -5222,6 +5286,9 @@ def _cmd_landen(args, lauf):
     projekt = ziel.projekt
     stand["projekt"] = projekt
     stand["fremd"] = ziel.rolle in ("code", "werkstueck")
+    if stand["fremd"] and werkzeug_grund is not None:
+        print("ABBRUCH: --werkzeug-in-kalter-stern gilt nicht im Fremd-Weg.", file=sys.stderr)
+        return 2
     if ziel.rolle in ("code", "papier"):
         seiten = lauf["seiten"]
         # Probelauf: Lage nur lokal lesen. B'4.2 holt beim Beispielvergleich
@@ -5316,11 +5383,21 @@ def _cmd_landen(args, lauf):
     except ValueError as exc:
         print(f"ABBRUCH: {exc} - nichts geschrieben.", file=sys.stderr)
         return 2
+    def antragstext(uebergabe):
+        if not stand["fremd"] and werkzeug_grund is not None:
+            # Lokal: im Probelauf und nach Rebase/Papier-Commits dieselbe Textpruefung.
+            _, abschnitt, hinweis = _werkzeug_in_kalter_stern(ordner, werkzeug_grund, nur_pruefen=True)
+            if hinweis.startswith("Werkzeug-Prüfung nicht möglich:"):
+                print(hinweis.encode("cp1252", "backslashreplace").decode("cp1252"))
+            if abschnitt:
+                uebergabe += "\n\n" + abschnitt
+        return _pr_text(ordner, nr, uebergabe, ticket_repo)
+
     if args.nur_pruefen:
         maengel.extend(reihe)
         if stand.get("uebergabe") is not None:
             try:
-                pr_text = _pr_text(ordner, nr, stand["uebergabe"], ticket_repo)
+                pr_text = antragstext(stand["uebergabe"])
                 _pr_text_begrenzen(pr_text, nr, stand, nur_pruefen=True)
             except ValueError as exc:
                 maengel.append(str(exc).encode("cp1252", errors="backslashreplace").decode("cp1252"))
@@ -5382,7 +5459,7 @@ def _cmd_landen(args, lauf):
     commit = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
     labels = [LABEL_WEG, "rebase:%d" % zaehler]
     try:
-        text = _pr_text(ordner, nr, uebergabe, ticket_repo)  # E7.10e: immer Refs, keine Abschluss-Tafel
+        text = antragstext(uebergabe)
         text = _pr_text_begrenzen(text, nr, stand)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -6920,6 +6997,9 @@ def main(argv=None):
             sp.add_argument("kurz_pos", nargs="?", metavar="kurz", help="Kurztitel fuer den Zweig")
             sp.add_argument("--kurz", help="Kurztitel (statt Positionsargument)")
         if name == "landen":
+            sp.add_argument("--werkzeug-in-kalter-stern", metavar="GRUND", default=None,
+                            help="Werkzeug ausnahmsweise in kalter-stern landen; nichtleerer Grund "
+                                 "wird sichtbar im Antragstext vermerkt (nicht im Fremd-Weg)")
             sp.add_argument("--zustand", action="append", default=[], metavar="PLAN=gebaut|offen",
                             help="Zustand je eigenem Plan ausdrücklich setzen (mehrfach)")
             sp.add_argument("--nur-pruefen", action="store_true",

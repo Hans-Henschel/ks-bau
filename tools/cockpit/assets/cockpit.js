@@ -217,7 +217,11 @@
     // Top-5-Budget nicht mehr ausgegebene Gruppen erhalten keinen leeren Rahmen.
     pb.querySelectorAll('.facts > .ks-listendaten').forEach(function (block) {
       const label = block.querySelector(':scope > span');
-      if (!block.querySelector('td, li, .verteilung, .num')) { block.remove(); return; }
+      // W14 E8 (Beispiel 12): ein Block, der nur „Keine Einträge." trägt, bleibt stehen;
+      // Blöcke mit „Quelle liefert dazu nichts" verhalten sich wie bisher (kein Rahmen).
+      const leerzeile = block.querySelector('.nolese');
+      const leer = leerzeile && leerzeile.textContent.trim() === 'Keine Einträge.';
+      if (!block.querySelector('td, li, .verteilung, .num') && !leer) { block.remove(); return; }
       block.className = 'datenblock';
       if (label) { label.className = 'mini'; label.title = label.textContent; }
       block.parentElement.before(block);
@@ -306,7 +310,8 @@
         // W12 E2: strukturierte Meldungen und Original-Tooltips stammen aus
         // dem Template. Nicht erneut beschriften, als Pfad kürzen oder glätten.
         if (n.closest('[data-w12-meldungen]')) {
-          if (n.matches('td')) n.title = n.textContent.trim();
+          // W14 E7: Original stammt aus der Vorlage, nicht aus dem gekürzten Zellentext.
+          // Kein Ersatztext: eine fehlende Originalangabe muss sichtbar prüfbar bleiben.
           return;
         }
         // W12 Lauf 11: Bereich-7-Label/Wert und Original-title kommen
@@ -665,6 +670,41 @@
   }
 
   function initialisieren() {
+    // E13: nur die Kostenfenster, kein Netz und keine Änderung der Startkacheln.
+    // Erst Textknoten sammeln: beim Ersetzen wird der TreeWalker nicht erweitert.
+    d.querySelectorAll('#m-lf0, #m-lf1, #m-lf3').forEach(function (fenster) {
+      const walker = d.createTreeWalker(fenster, NodeFilter.SHOW_TEXT);
+      const texte = [];
+      while (walker.nextNode()) texte.push(walker.currentNode);
+      texte.forEach(function (text) {
+        if (text.parentElement.closest('[data-e13-zeit]')) return;
+        const muster = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
+        const teile = d.createDocumentFragment();
+        let ende = 0, ersetzt = false;
+        for (const treffer of text.textContent.matchAll(muster)) {
+          const zeit = new Date(treffer[0]);
+          if (!Number.isFinite(zeit.getTime())) continue;
+          // Date normalisiert z. B. den 31. Februar. Solche Rohwerte nicht umdeuten.
+          const tag = treffer[0].slice(0, 10);
+          const kalender = new Date(tag + 'T00:00:00Z');
+          if (!Number.isFinite(kalender.getTime()) || kalender.toISOString().slice(0, 10) !== tag) continue;
+          teile.append(text.textContent.slice(ende, treffer.index));
+          const span = d.createElement('span');
+          const zwei = n => String(n).padStart(2, '0');
+          span.textContent = zwei(zeit.getDate()) + '.' + zwei(zeit.getMonth() + 1) + '. ' +
+            zwei(zeit.getHours()) + ':' + zwei(zeit.getMinutes());
+          span.title = 'Original: ' + treffer[0];
+          span.dataset.e13Zeit = '1';
+          teile.append(span);
+          ende = treffer.index + treffer[0].length;
+          ersetzt = true;
+        }
+        if (ersetzt) {
+          teile.append(text.textContent.slice(ende));
+          text.replaceWith(teile);
+        }
+      });
+    });
     // W8: Detail-Seiten sind vollständige Leseansichten, kein Baukasten.
     if (location.pathname.replace(/\/$/, '').endsWith('-detail')) {
       const teil = d.querySelector('.teil');
@@ -698,17 +738,35 @@
           stand = JSON.parse(gemerkt);
         } catch (e) { console.warn('Cockpit: Detailansicht nicht lesbar', e); }
         const liste = teil.querySelector('.detail-liste');
-        if (liste) {
+        const bedienung = teil.querySelector('.dl-bedienung');
+        // Quellausfall ohne Listenbedienung: nur den Listen-Zweig auslassen,
+        // nicht die übrige Initialisierung und die Altersanzeige unten.
+        if (liste && bedienung) {
           // W14 E2: nur Ansicht; feste Quellposition bricht jeden Gleichstand.
           // Dieselben Knoten wandern, open/hidden und laufende Suche bleiben erhalten.
           const gruppen = Array.from(liste.querySelectorAll('.dl-gruppe'));
           const eintraege = Array.from(liste.querySelectorAll('.dl-eintrag'));
+          // W14 E7 (Nachbesserung): aufgeklappte Meldungen ohne Fall (außerhalb der Liste)
+          // überstehen das Neuladen; Kennung ist Art, Volltext ohne laufende „seit N min“
+          // und das wievielte Vorkommen — nicht der Platz, und der laufende Minutenzähler
+          // (worker_tafel.py) schließt die Meldung nicht.
+          const meldungen = Array.from(teil.querySelectorAll('.rm-meldung'));
+          const meldungsArt = e => (e.querySelector('.rm-art')?.getAttribute('title') || '').replace(/^Original: /, '');
+          const meldungsText = e => (e.querySelector('.rm-kurz')?.textContent ?? '').replace(/\bseit\s+\d+\s+min\b/g, 'seit min');
+          const meldungenMitNummer = () => {
+            const gesehen = new Map();
+            return meldungen.map(e => {
+              const k = JSON.stringify([meldungsArt(e), meldungsText(e)]);
+              const n = gesehen.get(k) || 0;
+              gesehen.set(k, n + 1);
+              return [k, n];
+            });
+          };
           const jeGruppe = new Map(gruppen.map(g => [g, Array.from(g.querySelectorAll('.dl-eintrag'))]));
           // E6: Marken-Wörter kommen aus der Vorlage "wort", nicht aus einer zweiten Wortliste.
           const suchwerte = new Map(eintraege.map(e => [e, Array.from(e.querySelectorAll('.dl-suchwert'), f =>
             (f.dataset.inhalt + (f.dataset.wortAusText ? ' ' + f.textContent : '')).toLocaleLowerCase('de'))]));
           const sortwerte = new Map(eintraege.map(e => [e, new Map(Array.from(e.querySelectorAll('.dl-sortwert'), f => [f.dataset.wert, f.dataset.inhalt]))]));
-          const bedienung = teil.querySelector('.dl-bedienung');
           const suche = bedienung.querySelector('input[type="search"]');
           const auswahl = bedienung.querySelector('.dl-reihenfolge');
           const filter = Array.from(bedienung.querySelectorAll('.dl-filter'));
@@ -724,14 +782,21 @@
               if (w.dataset.inhalt && (w.dataset.auswahl || '') === filterId(f)) woerter.set(w.dataset.inhalt, w.dataset.wortAusText ? w.textContent.trim() : w.dataset.wort || w.dataset.inhalt);
             }));
             Array.from(woerter).sort((a, b) => a[1].localeCompare(b[1], 'de')).forEach(([wert, wort]) => {
-              const o = d.createElement('option'); o.value = wert; o.textContent = wort; f.appendChild(o);
+              const o = d.createElement('option'); o.value = wert; o.textContent = wort;
+              if (teil.dataset.id === 'ti_zuletzt') o.title = 'Original: ' + wert;
+              f.appendChild(o);
             });
           });
           const pos = n => Number(n.dataset.pos);
-          const identitaet = e => JSON.stringify([
-            e.dataset.nr, e.querySelector('.dl-roh')?.textContent,
-            e.querySelector('.dl-original')?.getAttribute('href') || suchwerte.get(e)
-          ]);
+          // W14 E7/E8: E7-/E8-Einträge tragen ihren festen Schlüssel aus der
+          // Vorlage (u. a. lauf_id für Graph-Läufe, merkfelder für E8) als
+          // Daten-Attribut; Sonderfälle ohne Ordner-Angabe entfallen.
+          const identitaet = e => e.dataset.schluessel !== undefined
+            ? JSON.stringify(['e7', e.dataset.schluessel])
+            : JSON.stringify([
+              e.dataset.nr, e.querySelector('.dl-roh')?.textContent,
+              e.querySelector('.dl-original')?.getAttribute('href') || suchwerte.get(e)
+            ]);
           const textvergleich = new Intl.Collator('de', {sensitivity: 'base'});
           const sortfeld = () => auswahl.selectedOptions[0];
           function wert(e) {
@@ -755,6 +820,7 @@
                 fokusFilter: filter.includes(d.activeElement) ? filterId(d.activeElement) : null,
                 cursor: [suche.selectionStart, suche.selectionEnd, suche.selectionDirection],
                 offen: eintraege.filter(e => e.open).map(identitaet),
+                meldungenOffen: (() => { const nr = meldungenMitNummer(); return meldungen.flatMap((e, i) => e.open ? [nr[i]] : []); })(),
                 zu: gruppen.filter(g => !(vorSuche ? vorSuche.get(g) : g.open)).map(g => g.dataset.nr)
               }));
             } catch (e) { console.warn('Cockpit: Detailansicht nicht merkbar', e); }
@@ -839,7 +905,14 @@
               });
               if (gruppen.length && ['ticket', 'alter'].includes(stand.ansicht)) liste.dataset.ansicht = stand.ansicht;
               bedienung.querySelectorAll('.dl-ansicht').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.ansicht === liste.dataset.ansicht)));
-              if (Array.isArray(stand.offen)) eintraege.forEach(e => { e.open = stand.offen.includes(identitaet(e)); });
+              if (Array.isArray(stand.offen)) {
+                eintraege.forEach(e => { e.open = stand.offen.includes(identitaet(e)); });
+              }
+              if (Array.isArray(stand.meldungenOffen)) {
+                const gewuenscht = new Set(stand.meldungenOffen.map(p => JSON.stringify(p)));
+                const meldungsNummern = meldungenMitNummer();
+                meldungen.forEach((e, i) => { e.open = gewuenscht.has(JSON.stringify(meldungsNummern[i])); });
+              }
               if (Array.isArray(stand.zu)) gruppen.forEach(g => { g.open = !stand.zu.includes(g.dataset.nr); });
             }
           } catch (e) { console.warn('Cockpit: Detailansicht nicht lesbar', e); }

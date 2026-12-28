@@ -1120,7 +1120,10 @@ def test_nach_landen_papier_fuehrt_nicht_aus(w):
     (w["steuer"] / "antwort.txt").write_text("A\n", encoding="utf-8")
     git(w["steuer"], "add", "antwort.txt", "scripts/praxis_lauf.py")
     git(w["steuer"], "commit", "-m", "Antworten")
-    p = lauf(w, "landen", "42", "--papier")
+    # P-B'7b: Der Praxis-Stub ist absichtlich Teil des Papier-Testbaums;
+    # geprueft wird der verbotene Projekt-Nachlauf, nicht die Werkzeug-Zuordnung.
+    p = lauf(w, "landen", "42", "--papier", "--werkzeug-in-kalter-stern",
+             "Papier-Testwelt braucht Praxis-Stub zur Abgrenzung vom Projekt-Nachlauf")
     # H3/V7: Der Temp-Pfad enthaelt den Testnamen ("nach_landen"); er ist kein
     # Nachlauf-Beleg. Die echten Nachlauf-Meldungen bleiben ausdruecklich verboten.
     assert p.returncode == 0, p.stdout + p.stderr

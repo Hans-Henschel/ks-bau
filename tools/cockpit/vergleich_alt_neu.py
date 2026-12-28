@@ -36,7 +36,9 @@ BUDGET_S = 120
 VIEWPORT = {'width': 1600, 'height': 1000}
 SPEICHER = 'ks_w1_r5b_auswahl_v1'  # cockpit.js:18,505-512, Plan E7.
 ARTEN = {'rohwert', 'spalte', 'spaltenfolge', 'kopfzahl', 'reihe',
-         'zahlformat', 'doppelpunkt', 'tooltip_praefix', 'stand', 'pille', 'E4-Zusatz'}
+         'zahlformat', 'doppelpunkt', 'tooltip_praefix', 'stand', 'pille', 'E4-Zusatz', 'E13-Link'}
+# Hans' E13-Vertrag: ausschließlich diese vier Ersetzungen, keine neuen Links.
+E13_LINKS = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
 
 
 def text(wert):
@@ -71,7 +73,13 @@ def ausnahmen_pruefen(regeln):
             # Lauf23(a): only exact, sourced additions; no wildcard/pattern
             # approval. Existing E2/E3 pattern semantics remain unchanged.
             raise ValueError('E4-Zusatz braucht Kachel, Bereich, Commit, Plan und exakten Zusatztext')
-        if r['bereich'] != '*' and (type(r['bereich']) is not int or not 2 <= r['bereich'] <= 12):
+        e13 = r.get('art') == 'E13-Link'
+        if e13 and (type(r['bereich']) is not int or r['bereich'] != 1
+                    or r['kachel'] not in E13_LINKS
+                    or r['alt'] != '/' + r['kachel'] + '-detail'
+                    or r['neu'] != '/' + E13_LINKS[r['kachel']] + '-detail'):
+            raise ValueError('E13-Link erlaubt nur die vier abgenommenen Ziel-Ersetzungen in Bereich 1')
+        if not e13 and r['bereich'] != '*' and (type(r['bereich']) is not int or not 2 <= r['bereich'] <= 12):
             raise ValueError('Bereich 1 hat keine Ausnahme; Bereich muss 2..12 oder * sein')
         if r['art'] not in ARTEN or not all(isinstance(r[k], str) for k in ('kachel', 'alt', 'neu')):
             raise ValueError(f'Ungültige Ausnahme: {r}')
@@ -238,6 +246,39 @@ def _meldungen_normalisieren(alt, neu, kachel, regeln, melden):
         return
     for a, b in zip(alt.select('table'), neu.select('table')):
         ha, hb = [_inhalt(n) for n in a.select('thead th')], [_inhalt(n) for n in b.select('thead th')]
+        # W14 E7 / Beispiel 11: sieben Spalten bleiben gleich; nur die Zell-Tooltips
+        # wechseln vom Zellentext zum bereits am selben Datensatz belegten Original.
+        # Kein Freibrief für fremde Originale, vertauschte Zeilen oder sonstige Attribute.
+        sieben = ['art', 'routine', 'grund', 'datei', 'funktion', 'zeile', 'vertrauen']
+        if ([h.casefold() for h in ha] == [h.casefold() for h in hb] == sieben
+                and a.has_attr('data-w12-meldungen') and b.has_attr('data-w12-meldungen')):
+            ra, rb = a.select('tbody tr'), b.select('tbody tr')
+            if len(ra) != len(rb):
+                continue
+            for x, y in zip(ra, rb):
+                original = text(x.get('title', ''))
+                if not original.startswith('Original: ') or text(y.get('title', '')) != original:
+                    continue
+                ca, cb = x.find_all('td', recursive=False), y.find_all('td', recursive=False)
+                if len(ca) != 7 or len(cb) != 7:
+                    continue
+                for i, (z1, z2) in enumerate(zip(ca, cb)):
+                    vorher = text(z1.get('title', ''))
+                    art_originale = {_original(text(n['title'])) for n in z1.select('[title]')
+                                     if text(n['title']).startswith('Original: ')}
+                    roh = next(iter(art_originale)) if len(art_originale) == 1 else _original(vorher or _inhalt(z1))
+                    erwartet = 'Original: ' + roh if i == 0 else original
+                    nachher = text(z2.get('title', ''))
+                    if (vorher != nachher and nachher == erwartet
+                            and (not vorher or vorher in {_inhalt(z1), erwartet})
+                            and _inhalt(z1) == _inhalt(z2)
+                            and _regel(regeln, kachel, 'tooltip_praefix', vorher, nachher)):
+                        if z1.has_attr('title'):
+                            z2['title'] = z1['title']
+                        else:
+                            z2.attrs.pop('title', None)
+                        melden('tooltip_praefix', vorher, nachher, True)
+            continue
         if [h.casefold() for h in ha] != ['art', 'text']:
             continue
         if [h.casefold() for h in hb] != ['art', 'routine', 'grund', 'datei', 'funktion', 'zeile', 'vertrauen']:
@@ -692,6 +733,15 @@ def vergleichen(alt, neu, regeln, tiefenlinks=()):
             if a['bereich'] != b['bereich']:
                 melden('bereich', a['bereich'], b['bereich'])
             sa, sb = BeautifulSoup(a['html'], 'html.parser'), BeautifulSoup(b['html'], 'html.parser')
+            # E13: nur href am alten DOM umsetzen. Anzahl, Text-Ziel-Zuordnung,
+            # Attribute und alle übrigen Vergleiche bleiben danach unverändert streng.
+            for regel in regeln:
+                if (regel['art'] == 'E13-Link' and a['bereich'] == regel['bereich']
+                        and ident == regel['kachel']):
+                    for link in sa.select('a[href]'):
+                        if link['href'] == regel['alt']:
+                            link['href'] = regel['neu']
+                            melden('E13-Link', regel['alt'], regel['neu'], True)
             links_a = Counter(n['href'] for n in sa.select('a[href]'))
             links_b = Counter(n['href'] for n in sb.select('a[href]'))
             if links_a - links_b:
