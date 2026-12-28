@@ -840,6 +840,18 @@ def test_abo_ohne_betrag_ist_nicht_preis_fehlt(fake):
     assert "vor E1" in t
 
 
+def test_kostenart_unter_altem_collector_namen(fake):
+    """Faengt Abo als vor E1 bei altem Collector, nicht Serverpreisberechnung.
+    Naechster: test_abo_ohne_betrag_ist_nicht_preis_fehlt nutzt direkte Merkmale.
+    """
+    h = huelle(1)
+    h["metadata"]["attributes.langsmith.metadata.kostenart"] = "abo"
+    fake(Fake([h]))
+    b = mb.bericht(date(2026, 11, 1), HEUTE, heute=HEUTE)
+    assert b["kostenarten"]["abo"]["ohne_listenpreis"] == 1
+    assert b["kostenarten"]["vor_e1"]["ohne_listenpreis"] == 0
+
+
 def test_kosten_je_spur_mittel(fake):
     fake(Fake([huelle(1), huelle(2), huelle(3)], kosten={"t1": 2.0, "t2": 4.0}))
     b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE)
