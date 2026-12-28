@@ -783,6 +783,11 @@ def test_failure_diagnostics_and_headline(tmp_path, capsys, monkeypatch):
     # --basetemp im echten Repo dessen pytest.ini (reale Eltern-Kopplung).
     # Nicht die Messung abschwaechen, sondern den zugesagten neutralen Baum bauen.
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # pytest selbst importiert readline (_readline_workaround), kein Auto-Plugin:
+    # pyreadline3 fragt platform.system(); bei WMI-Ausfall folgt cmd /c ver
+    # (Laeufe 52342514014, 52363028757). run_probes setzt die Mini-Wurzel im
+    # PYTHONPATH vor site-packages: neutraler Baum ohne diesen fremden Start.
+    (repo / "readline.py").write_text("", encoding="utf-8")
     # Nur Mini-Repo: echte pytest-Collection kann hier keine Werkstatt kennen.
     for filename in (Path(path).name for path in m.SMALL_TESTS):
         (repo / "tests" / filename).write_text("def test_ok():\n assert True\n", encoding="utf-8")
