@@ -70,6 +70,11 @@ def prozess_ausgabe(argv, env, *, zeitgrenze, plattform=None):
     die 60-s-Grenze. Temp-Dateien statt PIPE verhindern blockierende Enkel-Pipes.
     """
     plattform = os.name if plattform is None else plattform  # Test seam, like kill_baum.
+    if plattform == 'nt' and zeitgrenze is not None:
+        try:
+            import psutil
+        except ImportError as exc:
+            raise Abbruch('psutil fehlt im Python des Starters; requirements-worker.txt einrichten') from exc
     try:
         with ExitStack() as ressourcen, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             flags = prozessgruppe_kwargs()
@@ -84,13 +89,17 @@ def prozess_ausgabe(argv, env, *, zeitgrenze, plattform=None):
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     env=env, **flags, **verborgen_kwargs(gruppenflags))
             if job is not None:
-                import psutil
                 try:
                     job.zuweisen(proc.pid)
                     psutil.Process(proc.pid).resume()
-                except (OSError, psutil.Error) as exc:
+                except BaseException as exc:
+                    # Even unexpected assignment/resume errors must not strand
+                    # a suspended process outside the job. Reap the held child.
                     proc.kill()
-                    raise Abbruch('Prozessbaum-Schutz konnte nicht starten: ' + str(exc)) from exc
+                    proc.wait()
+                    if isinstance(exc, (OSError, psutil.Error)):
+                        raise Abbruch('Prozessbaum-Schutz konnte nicht starten: ' + str(exc)) from exc
+                    raise
             try:
                 proc.wait(timeout=zeitgrenze)
             except subprocess.TimeoutExpired as exc:
@@ -131,7 +140,7 @@ def nummer(wert):
     if not isinstance(wert, str) or not wert.strip():
         return None
     t = wert.strip()
-    eingebettet = re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
+    eingebettet = None if re.match(r"v?\d", t) else re.search(r"(?:Schema|Unreal Engine) ([\d.]+)", t)
     if eingebettet:
         t = eingebettet[1]
     t = t.split()[0].removeprefix("v").rstrip(";,.")
@@ -274,21 +283,25 @@ def tag_form(e, n, tags):
     kandidaten = {}
     mehrteilig = '.' in n.split('.post', 1)[0]
     for t in tags:
-        if PRE.search(t):
-            continue
-        treffer = [m for m in pattern.finditer(t)
-                   if (not mehrteilig or '.' in m[0].split('.post', 1)[0])
-                   and re.sub(r'(?:\.0)+$', '', m[0]) == re.sub(r'(?:\.0)+$', '', n)]
+        treffer = []
+        for m in pattern.finditer(t):
+            # Only the word immediately before the number can mark a
+            # prerelease series; package words in fixed framing cannot.
+            davor = re.search(r'([a-zA-Z]+)[^a-zA-Z0-9]*$', t[:m.start()])
+            if ((not mehrteilig or '.' in m[0].split('.post', 1)[0])
+                    and re.sub(r'(?:\.0)+$', '', m[0]) == re.sub(r'(?:\.0)+$', '', n)
+                    and not PRE.search(t[m.start():])
+                    and not (davor and PRE.fullmatch(davor[1]))):
+                treffer.append(m)
         if treffer:
             kandidaten[t] = min(treffer, key=lambda m: (m[0] != n, -m[0].count('.')))
-    if any(m[0] == n for m in kandidaten.values()):
-        kandidaten = {t: m for t, m in kandidaten.items() if m[0] == n}
     links = [unquote(t) for t in re.findall(r"/releases/tag/([^\s|?#]+)", e["quelle"])]
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
     elif kandidaten:
-        pick = min(kandidaten, key=lambda t: (t[kandidaten[t].end():] not in ("", "-stable"), len(t), t))
+        pick = min(kandidaten, key=lambda t: (kandidaten[t][0] != n,
+                   t[kandidaten[t].end():] not in ("", "-stable"), len(t), t))
     else:
         return None
     m = kandidaten[pick]
@@ -296,7 +309,7 @@ def tag_form(e, n, tags):
     # >=2 Abschnitte im Bestand -> >=2 im Tag, niemals Zeiger wie v5.
     body = r"\d+(?:\.\d+)+" if mehrteilig else r"\d+(?:\.\d+)*"
     body += r"(?:\.post\d+|[a-z]\d*)?"
-    form = {"include_regex": "(?!.*(?i:" + PRE.pattern + "))" + pre + body + suf,
+    form = {"include_regex": pre + "(?!.*(?i:" + PRE.pattern + "))" + body + suf,
             "from_pattern": "^" + pre + "(" + body + ")" + suf + "$", "to_pattern": r"\1"}
     if not re.fullmatch(form['include_regex'], pick):
         return None
@@ -323,9 +336,9 @@ def nvchecker_aufrufen(config, old, env):
         for k, v in header.items():
             zeilen.append(k + " = " + json.dumps(v))
         for k, c in config.items():
-            zeilen.append("\n[" + json.dumps(k) + "]")
-            zeilen.extend(f + " = " + json.dumps(v, ensure_ascii=True) for f, v in c.items())
-            zeilen.append('sort_version_key = ' + json.dumps("spielwissen:" + k))
+            zeilen.append("\n[" + json.dumps(k, ensure_ascii=False).replace('\x7f', r'\u007f') + "]")
+            zeilen.extend(f + " = " + json.dumps(v, ensure_ascii=False).replace('\x7f', r'\u007f') for f, v in c.items())
+            zeilen.append('sort_version_key = ' + json.dumps("spielwissen:" + k, ensure_ascii=False).replace('\x7f', r'\u007f'))
         (root / "nv.toml").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
         (root / "oldver.json").write_text(json.dumps({"version": 2, "data": {
             k: {"version": n} for k, n in old.items()}}), encoding="utf-8")
