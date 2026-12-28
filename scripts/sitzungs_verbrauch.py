@@ -43,12 +43,14 @@ def _datei(pfad):
     """Externe JSONL-Grenze: nur Kennung, Ort, Herkunft, Zeit und Usage behalten.
 
     Keine Rohzeile/Exception im Fehlerkanal. Kaputte Zeilen werden gezaehlt;
-    eine unlesbare Schlusszeile ohne LF bleibt zum Nachholen offen.
+    eine unlesbare Schlusszeile ohne LF bleibt zum Nachholen offen, samt
+    der zuletzt gelesenen Nachricht (deren Nutzung noch vorlaeufig sein kann).
     Nur ein Dateilesefehler sperrt Schreiben bis zum naechsten Landen.
     """
     cwd = None
     adapter = False
     nachrichten = {}
+    letzte_nachricht = None
     fehler = 0
     dateifehler = 0
     zeilen_offen = 0
@@ -100,6 +102,7 @@ def _datei(pfad):
                     if ident in nachrichten:
                         zeit = nachrichten[ident][1]
                     nachrichten[ident] = (modell, zeit, dict(zip(NUTZUNG, werte)))
+                    letzte_nachricht = ident
                 except (ValueError, KeyError, TypeError, AttributeError):
                     if not zeile.endswith(b"\n"):
                         zeilen_offen += 1
@@ -107,6 +110,10 @@ def _datei(pfad):
                         fehler += 1
     except OSError:
         dateifehler = 1
+    if zeilen_offen and letzte_nachricht is not None:
+        # Die halbe Fortsetzung kann zur letzten lesbaren Nachricht gehoeren.
+        # Weder vorlaeufige Token noch eine leere Nachricht endgueltig buchen.
+        del nachrichten[letzte_nachricht]
     return cwd, adapter, nachrichten, fehler, dateifehler, zeilen_offen
 
 
