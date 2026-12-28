@@ -363,7 +363,7 @@ svg text.c2{font-size:9px;fill:var(--muted);font-family:inherit}
 .donut [data-anteil]:nth-of-type(6n+5){stroke:#a78bfa}
 .donut [data-anteil]:nth-of-type(6n+6){stroke:#f06292}
 .donut [data-anteil]:nth-of-type(6n+7){stroke:#8b98a8}
-.matrix-rollen{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;text-align:center}
+.matrix-rollen{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;text-align:center}
 .matrix-rollen>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px}
 .dot{color:var(--info)}.nodot{color:var(--muted)}
 .legend{flex:1;min-width:0;font-size:12px}

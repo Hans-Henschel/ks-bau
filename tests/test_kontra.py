@@ -794,7 +794,7 @@ def _papier_motor_naht(monkeypatch, tmp_path, version="1.19.0"):
     monkeypatch.setattr(kontra, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "_runtime")
     karte = {(cli, model): {"freigabe": frozenset({"pruefung"})}
-             for cli, model in (("claude", "claude-sonnet-5-5"),
+             for cli, model in (("claude", "claude-sonnet-5-6"),
                                 ("opencode", "openai/gpt-6.1-sol"),
                                 ("opencode", "opencode-go/deepseek-v4.1-flash"))}
     monkeypatch.setattr(gc, "_pruefkarte", lambda _fn=None: karte)
@@ -1016,7 +1016,7 @@ def test_treue_public_motor_job_materialerhalt(monkeypatch, tmp_path, ersatz, vo
     if vo:
         originals[vo_pfad] = vo_pfad.read_bytes()
     args = ["treue", "--native", "claude", "--plan-doc", "keins" if ersatz else str(konzept),
-            "--plan-doc", str(plan), "--pruefer-override", "0=claude:claude-sonnet-5-5",
+            "--plan-doc", str(plan), "--pruefer-override", "0=claude:claude-sonnet-5-6",
             "--set-id", "ticket-9002", "--welle-id", "TEST-material", "--out", str(tmp_path / "request.md")]
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -1148,7 +1148,7 @@ def test_treue_vo_fassung_ersatz_und_verlust_public(monkeypatch, tmp_path, verlu
             if verlust and len(seen) == 2:
                 seen[0]["papers"][0].unlink()
             model = argv[argv.index("--model") + 1]
-            if model == "claude-sonnet-5-5":
+            if model == "claude-sonnet-5-6":
                 return 1, json.dumps({"cli": "claude", "model": model, "raw_output": "",
                     "meta": {"returncode": 1, "run_status": "run_error", "strukturierter_fehler": True,
                              "strukturierter_fehler_art": "provider", "strukturierter_fehler_text":
@@ -1159,7 +1159,7 @@ def test_treue_vo_fassung_ersatz_und_verlust_public(monkeypatch, tmp_path, verlu
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = kontra.main(["treue", "--native", "claude", "--plan-doc", str(konzept),
-                            "--plan-doc", str(plan), "--pruefer-override", "0=claude:claude-sonnet-5-5",
+                            "--plan-doc", str(plan), "--pruefer-override", "0=claude:claude-sonnet-5-6",
                             "--out", str(tmp_path / "request.md")])
     if verlust:
         assert code == 1 and len(seen) == 2

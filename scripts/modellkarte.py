@@ -18,7 +18,8 @@ Datenvertrag (Referenz-Datei ist die Wahrheit):
   abstellgleis` — alle Abrufnamen; Join-Schluessel ist `basismodell`.
 
 `freigabe` ist `—` (keine Erlaubnis) oder eine Komma-Liste aus `pruefung`,
-`bau`, `bau-aufsicht`, `recon`, `routing`. Unbekannte Tokens brechen
+`bau`, `bau-aufsicht`, `recon`, `routing`, `code-review`. `code-review` erlaubt
+nur den festen Code-Review, weder allgemeine Pruefung noch Bau. Unbekannte Tokens brechen
 laut ab; eine leere Zelle gibt keine Erlaubnis. `routing` ist eine
 Hans-Zuweisung, keine Messung und noch ohne Verbraucher in dieser Welle.
 Alle Pruef-Arten, auch `treue`, ziehen Pruefer und Ersatz aus `pruefung`
@@ -47,7 +48,7 @@ _RANG_MAP = {
     "leicht-schnell": 0,
 }
 
-_FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing"})
+_FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review"})
 
 
 class ModellkarteError(Exception):
@@ -139,7 +140,7 @@ def kategorie_quelle() -> dict:
         - rang: aus Tabelle-A-`staerke` (frontier=2, stark=1, leicht-schnell=0)
         - einsatz: aus Tabelle-A-`einsatz_primaer` (String oder None)
         - abgestellt: True wenn Tabelle-B-`abstellgleis` == "ja"
-        - freigabe: Tokens aus Tabelle A; `—`, leere Zelle oder Pilot-CLI = leere Menge
+        - freigabe: Tokens aus Tabelle A; `—`, leere Zelle, Pilot-CLI oder Claude-Kurzname = leere Menge
         - basismodell: der Join-Schluessel (Tabelle-A-`basismodell`), damit ein
           Aufrufer pro echtem Modell entdupeln kann (mehrere Abrufnamen -> ein Basis)
 
@@ -200,8 +201,11 @@ def kategorie_quelle() -> dict:
         abgestellt = satz.get("abstellgleis", "").strip() == "ja"
         # Plan Ec / W-PI-FREI-1 F1: CLIs in PILOT_CLIS (heute kein einziger)
         # erben ihre Freigabe nicht — die Sperre haengt an der einzigen Quelle
-        # model_registry.PILOT_CLIS; alles andere erbt ueber `basismodell`.
-        freigabe = frozenset() if cli in model_registry.PILOT_CLIS else urteil["freigabe"]
+        # model_registry.PILOT_CLIS; Claude-Kurznamen tragen wegen wanderndem
+        # Ziel ebenfalls keine Freigabe, volle Kennungen erben ueber `basismodell`.
+        ohne_freigabe = (cli in model_registry.PILOT_CLIS
+                         or (cli == "claude" and model in model_registry.CLAUDE_ALIASE))
+        freigabe = frozenset() if ohne_freigabe else urteil["freigabe"]
         ergebnis[(cli, model)] = {
             "rang": urteil["rang"],
             "einsatz": urteil["einsatz"],
@@ -220,16 +224,9 @@ def kategorie_quelle() -> dict:
 #: eskalation.BAU_FREIGABEN und build._hat_bau_freigabe.
 _BAU_FREIGABEN = frozenset({"bau", "bau-aufsicht"})
 
-#: Messfakt, keine Freigabe: Alias des Agent-Werkzeugs -> Live-ID.
-#: Gemessen 2026-11-09 mit Claude Code 2.1.282 (Plan B.2/B.2a);
-#: erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5.
-AGENT_ALIAS_STAND = "2026-11-09, Claude Code 2.1.282; erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5"
-_AGENT_ALIAS = {
-    # erneut gemessen 2026-12-21 (#5277): Aliasse liefern weiter 5.5
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
-    "haiku": "claude-haiku-5-5",
-}
+#: Messfakt, keine Freigabe: Alias-Ziele stehen ausschliesslich in Tabelle B.
+#: Gemessen auf zwei Wegen: Helfer-Laufprotokoll und CLI-`modelUsage` (#5536).
+AGENT_ALIAS_STAND = "2026-12-25, Claude Code 2.1.356; sonnet/opus: 5.6, haiku: 5.5; fable ungemessen (#5536)"
 
 
 def bau_freigegeben(cli, model) -> bool:
@@ -265,12 +262,27 @@ def routing_freigegebene() -> list:
 
 
 def agent_alias(name: str) -> str:
-    """Agent-Werkzeug-Alias -> Live-ID (Messfakt 2026-11-09, Claude Code 2.1.282).
+    """Claude-Kurzname -> erster voller Claude-Abrufname derselben Tabellen-B-Basis.
 
-    Unbekannte Namen und volle IDs bleiben unveraendert; `fable` hat keinen
-    Eintrag (ungemessen) und bleibt damit unveraendert.
+    Nur `model_registry.CLAUDE_ALIASE` werden aufgeloest. Andere Namen und
+    Kurznamen ohne vollen Claude-Zugang bleiben unveraendert. Auch das
+    ungemessene `fable` folgt seinem vorhandenen Tabellen-B-Eintrag.
+    Eine unlesbare Karte wirft ModellkarteError, damit der Waechter sperrt.
     """
-    return _AGENT_ALIAS.get(name, name)
+    if name not in model_registry.CLAUDE_ALIASE:
+        return name
+    try:
+        quelle = kategorie_quelle()
+    except (OSError, UnicodeError) as exc:
+        raise ModellkarteError(f"Alias-Karte unlesbar: {exc}") from exc
+    alias = quelle.get(("claude", name))
+    if alias is None:
+        return name
+    for (cli, model), urteil in quelle.items():
+        if (cli == "claude" and model not in model_registry.CLAUDE_ALIASE
+                and urteil["basismodell"] == alias["basismodell"]):
+            return model
+    return name
 
 
 if __name__ == "__main__":

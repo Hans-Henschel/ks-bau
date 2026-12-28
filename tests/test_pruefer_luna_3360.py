@@ -31,14 +31,14 @@ def test_b2_luna_ist_kein_pruefer_aber_weiter_prozess_kandidat():
     """Beispiel 2: `kandidaten('pruefer')` ohne Luna, Meldung nennt sie, `prozess` führt sie."""
     liste = [{"cli": "opencode", "model": LUNA},
              {"cli": "opencode", "model": "openai/gpt-6.1-sol"},
-             {"cli": "claude", "model": "claude-sonnet-5-5"}]
+             {"cli": "claude", "model": "claude-sonnet-5-6"}]
     meldungen = []
     pruefer = es.kandidaten(
         "pruefer", (), melder=meldungen.append,
         kandidaten_fn=lambda: [dict(k) for k in liste])
     modelle = [k["model"] for k in pruefer]
     assert not any("gpt-6-luna" in m for m in modelle), modelle
-    assert "openai/gpt-6.1-sol" in modelle and "claude-sonnet-5-5" in modelle, modelle
+    assert "openai/gpt-6.1-sol" in modelle and "claude-sonnet-5-6" in modelle, modelle
     assert any(t.startswith(es.PRUEF_FREIGABE_MARKE) and "gpt-6-luna" in t
                for t in meldungen), meldungen
     prozess = [k["model"] for k in es.kandidaten(

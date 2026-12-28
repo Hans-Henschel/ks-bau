@@ -33,7 +33,7 @@ lauf = _steuer_profil.lauf
 _PRUEFER_0 = (0, "pi", "openai/gpt-6.1-sol")
 _PRUEFER_1 = (1, "opencode", "commandcode/z-ai/glm-5.3-flash")
 _START_0 = (0, "opencode", "deepseek/deepseek-flash")
-_START_1 = (1, "claude", "claude-sonnet-5-5")
+_START_1 = (1, "claude", "claude-sonnet-5-6")
 
 
 def _argv_form(eintraege):

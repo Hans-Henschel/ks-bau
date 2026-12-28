@@ -506,11 +506,11 @@ def w8_zeilen_soll(widget, huellen, *, alle=False):
             for f in o['felder']:
                 v = row.get(f['pfad'])
                 if ident == 'mo_matrix' and f['pfad'] == 'rollen' and not alle:
-                    # W9 C: fuenf Punkte-Spalten laut Plan C / Entwurf 5a.
+                    # #5536: sechs Punkte-Spalten einschliesslich Code-Review.
                     # Unabhaengige Projektion direkt aus den Quell-Rollen;
                     # Detail bleibt der vollstaendige Rollen-Wortlaut.
                     text = ''.join('●' if rolle in v else '–' for rolle in
-                                   ('pruefung', 'bau', 'bau-aufsicht', 'recon', 'routing'))
+                                   ('pruefung', 'bau', 'bau-aufsicht', 'recon', 'routing', 'code-review'))
                 elif f.get('typ') == 'liste':
                     text = ' '.join(map(str, v or []))
                 elif f['pfad'] in {'nr', 'ticket'} and v is not None and v != '':

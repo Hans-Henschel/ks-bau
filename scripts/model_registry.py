@@ -388,16 +388,12 @@ UNTERPFAD_ANBIETER = frozenset({"commandcode"})
 #: Werte sind normalisierte Basisnamen; Varianten-Suffixe werden ausschliesslich
 #: durch `_basisname_fuer_familie` entfernt. Familie ohne Eintrag faellt LAUT
 #: heraus. Konsequenz: dieselbe Kuratierung gilt fuer Normal-Topf UND Zen-Reserve.
-#: `claude --help` beschreibt Aliasse als Verweis auf das neueste Modell der Reihe;
-#: fuer `sonnet` stimmt das laut Messung nicht. Der Kurzname bleibt draussen,
-#: weil die Claude CLI ihn auf `claude-sonnet-5` aufloest (gemessen 2026-10-02,
-#: CLI 2.1.282, `modelUsage`); Sonnet 5.5 nur ueber `claude-sonnet-5-5` (Hans
-#: 2026-10-02). Vorbild: Kurzname `opus` (W9) — bleibt trotz gelistetem Opus 5.5
-#: draussen, weil das Alias-Ziel bei einer neuen Version driften kann.
-#: `haiku` loest auf `claude-haiku-4-5-20251001` auf (gemessen 2026-10-08,
-#: Claude-CLI `modelUsage`, canonicalModel `claude-haiku-4-5`), bleibt draussen.
-#: Haiku 5.5 nur ueber `claude-haiku-5-5` (derselbe Smoke: `modelUsage`
-#: `claude-haiku-5-5`, Antwort OK; Hans 2026-10-08).
+#: `claude --help` beschreibt Aliasse als Verweis auf das neueste Modell der Reihe.
+#: Messung 2026-12-25, Claude Code 2.1.356 (#5536): sonnet/opus -> 5.6,
+#: haiku -> 5.5; zwei gleiche Ergebnisse (Helfer-Laufprotokoll und CLI-modelUsage).
+#: Die Ziele stehen in Tabelle B der Modellkarte, `fable` bleibt ungemessen.
+#: Die Kurznamen bleiben aus der Wahl, weil ihr Ziel bei einer neuen Version
+#: wandern kann; gewaehlt werden die vollen Kennungen.
 FAMILIEN_ALLOWLIST = {
     "anthropic": {
         "claude-opus-5-6", "claude-sonnet-5-6",
@@ -449,8 +445,9 @@ RESERVE_CLI = "opencode"
 #: (gemessen 2026-08-06).
 #:
 #: Die Eingangspruefung erkennt damit Claude-Kurznamen als Anthropic-Namen.
-#: Das erlaubt nicht automatisch ihre Wahl: `sonnet` ist wegen der gemessenen
-#: Aufloesung auf Sonnet 5 nicht in FAMILIEN_ALLOWLIST.
+#: Das erlaubt nicht automatisch ihre Wahl: trotz Messung 2026-12-25
+#: (Claude Code 2.1.356: sonnet/opus -> 5.6, haiku -> 5.5, #5536) bleiben die
+#: Kurznamen aus FAMILIEN_ALLOWLIST, weil ihr Ziel mit neuen Versionen wandert.
 CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
 
 #: Katalog-Verzug (#5277, Befund 1, Audit c58defa00d23): der herstellerneutrale
