@@ -1,0 +1,84 @@
+# ks-bau: fuellt auf main den pip- und den pre-commit-Speicher des Vortests (ks-vortest.yml) fuer GitHub-Rechner
+# (SYS-FIXDIENST-01, Ticket #5809). Ein Speicher aus einem Antrag gilt nur fuer denselben Antrag; einen Speicher des
+# Standardzweigs darf jeder Antrag lesen (GitHub-Doku "Restrictions for accessing a cache").
+# Feste Regel: tests/test_ks_bau_pruefweg.py.
+#
+# Werte (Wert | Quelle | Folge):
+# - Schluessel, Pfad, Python 3.12.10, Rechner windows-latest | ks-vortest.yml | muss zeichengleich sein, sonst trifft
+#   der Antrag den Speicher nicht. ks-gate (ks-bau-pruefung.yml) nutzt denselben Schluessel und liest ihn mit.
+# - Haken aller Stufen, auch manual mit osv-scanner und typ-tor | `install-hooks` legt jede Umgebung der
+#   Konfiguration an | ein neuer Haken braucht keine Aenderung hier.
+# - Ausloeser: Aenderung an Paketliste, Haken-Konfiguration oder dieser Datei auf main, dazu Handlauf | nur dann
+#   aendern sich die Schluessel | GitHub verwirft unbenutzte Speicher nach 7 Tagen, dann Handlauf.
+# - Anlass | Probe ks-bau Antrag 67, Lauf 52266495971: Vortest auf GitHub 9,5 min, davon rund 7 min Einrichtung der
+#   Haken und 2 min venv | ohne diesen Ablauf baut jeder Antrag neu.
+# - contents: read, keine Job-Stoppuhr, kein continue-on-error | Muster der Werkstatt | ein Fehlschlag macht den Lauf
+#   rot und blockt keinen Antrag.
+name: ks-cache-main
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - requirements-ci-hosted.txt
+      - .pre-commit-config.yaml
+      - .github/workflows/ks-cache-main.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ks-cache-main
+  cancel-in-progress: false
+
+jobs:
+  cache-fuellen:
+    name: cache-fuellen
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    defaults:
+      run:
+        shell: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Python 3.12.10
+        id: py
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          cache: pip
+          cache-dependency-path: requirements-ci-hosted.txt
+
+      # Die Installation fuellt den pip-Speicher, den setup-python im Nachlauf sichert.
+      - name: Umgebung (venv, Pakete)
+        env:
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $venv = Join-Path $env:RUNNER_TEMP 'ks-venv'
+          & $env:PY -m venv $venv
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::venv nicht anlegbar"; exit 1 }
+          $venvPy = Join-Path $venv 'Scripts\python.exe'
+          & $venvPy -m pip install -r requirements-ci-hosted.txt
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Pakete nicht installierbar (keine Ersatz-Pins)"; exit 1 }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "KS_PY=$venvPy`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$((Split-Path -Parent $venvPy))`n")
+
+      - name: pre-commit-Cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\pre-commit
+          key: pre-commit-${{ runner.os }}-py3.12.10-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Haken-Umgebungen anlegen
+        run: |
+          $env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'
+          & $env:KS_PY -X utf8 -m pre_commit install-hooks
+          exit $LASTEXITCODE

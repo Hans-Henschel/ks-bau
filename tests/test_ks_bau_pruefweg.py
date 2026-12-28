@@ -525,7 +525,8 @@ def test_gegenproben_einreih_sperre():
     }
     abweichungen = {
         "merge_conditions": default["merge_conditions"][:-1],
-        "batch_size": 4,
+        "batch_size": 1,
+        "batch_max_failure_resolution_attempts": 1,
         "batch_max_wait_time": "1 seconds",
         "merge_method": "squash",
         "branch_protection_injection_mode": "none",
@@ -536,4 +537,82 @@ def test_gegenproben_einreih_sperre():
 
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_einreih(probe)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+# L2 (#5809): der Speicher auf main nutzt nur, wenn Schluessel, Pfad, Python und Rechner zeichengleich sind; ein
+# Speicher aus einem Antrag gilt nur fuer denselben Antrag.
+SPEICHER = ".github/workflows/ks-cache-main.yml"
+SPEICHER_PFADE = ("requirements-ci-hosted.txt", ".pre-commit-config.yaml", SPEICHER)
+
+
+def _schritte(job: dict, aktion: str) -> list[dict]:
+    return [s.get("with", {}) for s in job.get("steps", []) if str(s.get("uses", "")).startswith(aktion)]
+
+
+def _verstoesse_zwischenspeicher(dateien: dict[str, str]) -> list[str]:
+    if SPEICHER not in dateien:
+        return [f"{SPEICHER}: Datei fehlt"]
+    ablauf = yaml.safe_load(dateien[SPEICHER])
+    fehler = []
+    ausloeser = ablauf.get(True, ablauf.get("on"))
+    push = ausloeser.get("push") if isinstance(ausloeser, dict) else None
+    if push is None or _liste(push.get("branches")) != ["main"]:
+        fehler.append(f"{SPEICHER}: kein Ausloeser push auf main")
+    else:
+        fehler += [f"{SPEICHER}: Pfad {p} fehlt" for p in SPEICHER_PFADE if p not in _liste(push.get("paths"))]
+    fuellen = ablauf["jobs"]["cache-fuellen"]
+    vortest = yaml.safe_load(dateien[VORTEST])["jobs"]["ks-vortest"]
+    gate = yaml.safe_load(dateien[PRUEFUNG])["jobs"]["ks-gate"]
+    if "if" in fuellen or fuellen.get("runs-on") != "windows-latest" or "'\"windows-latest\"'" not in vortest["runs-on"]:
+        fehler.append(f"{SPEICHER}: anderer Rechner als der GitHub-Rechner des Vortests")
+    for titel, job in (("Vortest", vortest), ("ks-gate", gate)):
+        if _schritte(fuellen, "actions/cache@") != _schritte(job, "actions/cache@"):
+            fehler.append(f"{SPEICHER}: Schluessel oder Pfad anders als {titel}")
+    if not _schritte(fuellen, "actions/setup-python@") or (
+            _schritte(fuellen, "actions/setup-python@") != _schritte(vortest, "actions/setup-python@")):
+        fehler.append(f"{SPEICHER}: Python oder pip-Speicher anders als Vortest")
+    befehle = _befehle(fuellen)
+    if not any("-m pip install -r requirements-ci-hosted.txt" in z for z in befehle):
+        fehler.append(f"{SPEICHER}: Pakete werden nicht installiert")
+    ort = "$env:PRE_COMMIT_HOME = Join-Path $env:RUNNER_TEMP 'pre-commit'"
+    if ort not in befehle or ort not in _befehle(vortest):
+        fehler.append(f"{SPEICHER}: PRE_COMMIT_HOME passt nicht zum Speicher-Pfad")
+    # install-hooks legt die Umgebungen aller Stufen an, auch manual.
+    if not any("-m pre_commit install-hooks" in z for z in befehle):
+        fehler.append(f"{SPEICHER}: Haken-Umgebungen werden nicht angelegt")
+    return fehler
+
+
+def test_zwischenspeicher_main_passt_zum_vortest():
+    assert _verstoesse_zwischenspeicher(_echter_stand()) == []
+
+
+def test_gegenproben_zwischenspeicher():
+    stand = _echter_stand()
+    assert _verstoesse_zwischenspeicher(stand) == []
+
+    def neu(alt: str, ersatz: str, datei: str = SPEICHER) -> dict[str, str]:
+        return _ersetzt(stand, datei, alt, ersatz)
+
+    proben = {
+        "Datei fehlt": ({k: v for k, v in stand.items() if k != SPEICHER}, "Datei fehlt"),
+        "anderer Zweig": (neu("branches: [main]", "branches: [dev]"), "kein Ausloeser push auf main"),
+        "anderer Schluessel": (neu("-py3.12.10-", "-py3.12-"), "anders als Vortest"),
+        "anderer Pfad": (neu("path: ${{ runner.temp }}\\pre-commit", "path: ${{ runner.temp }}/pre-commit"),
+                         "anders als Vortest"),
+        "Schluessel in ks-gate": (neu("key: pre-commit-", "key: gate-", PRUEFUNG), "anders als ks-gate"),
+        "anderes Python": (neu("python-version: '3.12.10'", "python-version: '3.12.9'"), "Python oder pip-Speicher"),
+        "ohne pip-Speicher": (neu("          cache: pip\n", ""), "Python oder pip-Speicher"),
+        "anderer Rechner": (neu("runs-on: windows-latest", "runs-on: ubuntu-latest"), "anderer Rechner"),
+        "anderer Haken-Ort": (
+            neu("$env:RUNNER_TEMP 'pre-commit'", "$env:RUNNER_TEMP 'anders'"), "PRE_COMMIT_HOME passt nicht"),
+        "ohne install-hooks": (neu("pre_commit install-hooks", "pre_commit --version"), "nicht angelegt"),
+        "ohne Pakete": (neu("-r requirements-ci-hosted.txt", "pre-commit==4.7.0"), "nicht installiert"),
+    }
+    for pfad in SPEICHER_PFADE:
+        proben[f"Pfad {pfad} weg"] = (neu(f"      - {pfad}\n", ""), f"Pfad {pfad} fehlt")
+
+    for titel, (probe, erwartet) in proben.items():
+        fehler = _verstoesse_zwischenspeicher(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"

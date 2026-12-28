@@ -1,12 +1,12 @@
 # ks-bau: kurze Pruefreihe (Vortest) am Antrag (SYS-FIXDIENST-01 L1, Ticket #5809). Die Reihe sind die Haken der
 # Stufe manual in .pre-commit-config.yaml. Die volle Testreihe laeuft erst im Pruefzweig der Warteschlange
-# (ks-bau-pruefung.yml), dort laeuft dieser Ablauf nicht; Fork-Antraege bekommen keinen Lauf (kein fremder Code auf
-# eigenen Rechnern). Eingereiht wird nur mit gruenem Vortest (.mergify.yml, Regel default; Notweg ks-notweg).
+# (ks-bau-pruefung.yml), dort laeuft dieser Ablauf nicht; Fork-Antraege bekommen keinen Lauf (sie kommen auch nicht
+# in die Schlange). Eingereiht wird nur mit gruenem Vortest (.mergify.yml, Regel default; Notweg ks-notweg).
 # Feste Regel: tests/test_ks_bau_pruefweg.py.
 #
 # Werte (Wert | Quelle | Folge):
-# - Rechner KS_RUNNER_VORTEST, sonst KS_RUNNER, sonst windows-latest | Repo-Variablen, Plan L1 | ohne beide Variablen
-#   laeuft der Job auf einem GitHub-Rechner.
+# - Rechner KS_RUNNER_VORTEST, sonst KS_RUNNER, sonst windows-latest | Repo-Variablen, Plan L1 | eigene Rechner nur,
+#   solange eine der Variablen gesetzt ist; sonst GitHub-Rechner (Speicher dafuer: ks-cache-main.yml).
 # - Python 3.12.10, pre-commit 4.7.0 | ks-bau-pruefung.yml | andere Version: rot.
 # - Pakete requirements-ci-hosted.txt | nur GitHub-Rechner; eigene Rechner nutzen ihr KS_TEST_PYTHON | nicht
 #   installierbar: rot.
@@ -40,9 +40,9 @@ jobs:
       GIT_EDITOR: "true"
       # Test-Commits brauchen eine Identitaet, ohne Dienst- oder Systemkonfiguration zu aendern.
       GIT_AUTHOR_NAME: "ks-runner"
-      GIT_AUTHOR_EMAIL: "ks-runner@ks-pc.invalid"
+      GIT_AUTHOR_EMAIL: "ks-runner@example.invalid"
       GIT_COMMITTER_NAME: "ks-runner"
-      GIT_COMMITTER_EMAIL: "ks-runner@ks-pc.invalid"
+      GIT_COMMITTER_EMAIL: "ks-runner@example.invalid"
       KOPF_SHA: ${{ github.event.pull_request.head.sha }}
     defaults:
       run:

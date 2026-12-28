@@ -2,10 +2,11 @@
 # Haus-eigen (ks-bau-haus-eigen.txt): ersetzt im Haus die Werkstatt-Datei; den Werkstatt-Job
 # ks-papier gibt es hier nicht, ks-vortest laeuft am Antrag (.github/workflows/ks-vortest.yml) und muss zum
 # Einreihen gruen sein. Landen laeuft unveraendert ueber `@mergifyio queue`
-# (welle_merge.pr_landen); Pruefungen in .github/workflows/ks-bau-pruefung.yml, Rechner ueber KS_RUNNER (Etappe 5.3b).
+# (welle_merge.pr_landen); Pruefungen in .github/workflows/ks-bau-pruefung.yml. Eigene Rechner nur, solange die
+# Repo-Variable KS_RUNNER (Vortest: auch KS_RUNNER_VORTEST) gesetzt ist, sonst GitHub-Rechner (Etappe 5.3b).
 # Werte (Wert | Quelle | Folge):
 # - queue_conditions base = main, -from-fork | BAUPLAN W-KSBAU-6 (L1), Mergify-Doku "Two-step" | ein Fork-Antrag
-#   kommt nicht in die Schlange (kein fremder Code auf eigenen Runnern).
+#   kommt nicht in die Schlange (kein fremder Code im Pruefzweig, auch nicht auf eigenen Rechnern).
 # - default: queue_conditions check-success = ks-vortest | SYS-FIXDIENST-01 L2, Ticket #5809 | ohne gruenen Vortest
 #   am Kopf wird nicht eingereiht; die volle Testreihe folgt erst im Pruefzweig.
 # - notweg: label = ks-notweg statt ks-vortest, alles andere wie default | derselbe Plan | bewusster Weg bei
@@ -35,7 +36,8 @@ queue_rules:
       - check-success = ks-gate
       - check-success = gitleaks
       - check-success = ks-tests
-    batch_size: 1
+    batch_size: 4
+    batch_max_failure_resolution_attempts: 0
     batch_max_wait_time: 30 seconds
     merge_method: merge
   - name: notweg
