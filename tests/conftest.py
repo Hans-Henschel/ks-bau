@@ -244,8 +244,10 @@ def _rot_tor_isoliert(request):
 
 
 @pytest.fixture
-def monkeypatch(_rot_tor_isoliert, monkeypatch):
-    """#5385: `monkeypatch` wird erst NACH `_rot_tor_isoliert` aufgebaut.
+def monkeypatch(_rot_tor_isoliert, _e9_altwelt_eingaben,
+                _e3_auftrag_mit_diff_hermetisch, _spuren_umgebung_je_test,
+                _isolate_sys_path, _isolate_process_wide_profile_slots, monkeypatch):
+    """#5385/#5852: `monkeypatch` entsteht NACH jeder eigenen Isolation.
 
     Warum die Reihenfolge zaehlt: pytest baut in umgekehrter Reihenfolge ab.
     Stand der Aufbau von `monkeypatch` vor der zentralen Isolation (viele
@@ -257,6 +259,11 @@ def monkeypatch(_rot_tor_isoliert, monkeypatch):
     baut `monkeypatch` zuerst ab und `_rot_tor_isoliert` stellt danach das
     Original her.
 
+    Dasselbe gilt fuer die Audit-Altwelt und den hermetischen Auftrag mit
+    eigenen MonkeyPatch-Kontexten. Auch die manuellen Snapshots von Umgebung,
+    Suchpfad und Profil-Slots muessen zuletzt abbauen: sonst koennte undo()
+    einen vom Test vor seiner Ersetzung veraenderten Wert zurueckschreiben.
+    Fixtures, die selbst monkeypatch brauchen, sind keine Vorgaenger (Kreis).
     Rueckgabe ist unveraendert das eingebaute Objekt.
     """
     return monkeypatch
