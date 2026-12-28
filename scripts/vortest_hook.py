@@ -28,7 +28,8 @@ Bestands-Tests (#5578): Wert | Quelle | Folge:
   Hook 22,06 s, ganze Reihe 52,85 s | gemessen in kalter-stern (22 markierte Tests), Lauf 51706816060
   auf eigenem Runner bei 58 % Last | ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
   pytest 9,6 s; ganze Reihe auf GitHub-Rechnern (Lauf 52275774747) Pruefschritte 8,2 und 14,7 s; mit
-  bestand (Lauf 52280041075) 21,11 s, davon bestand 10,89 s. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
+  bestand (Lauf 52280041075) 21,11 s, davon bestand 10,89 s. Seit #5809 12 Tests (Zaehler-Stand
+  dazu): Hook lokal vorher 35 und 21 s, nachher 24 und 21 s. Grenze 60 s (Hans 2026-11-24, vortest_zeiten.GRENZE_S); ein
   neuer Bestands-Test muss das einhalten. Seriell, ein Prozess, kein -n; kein Laufzeit-Tor.
   In ks-bau ruft ks-vortest.yml die Vortest-Reihe an jedem Antrag aus diesem Repo auf. Von Hand: PRE_COMMIT_FROM_REF und PRE_COMMIT_TO_REF setzen, dann
   `python -X utf8 scripts/vortest_hook.py bestand`.

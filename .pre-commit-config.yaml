@@ -139,8 +139,9 @@ repos:
       # Gemessen in kalter-stern (22 markierte Tests): Hook 22,06 s, ganze Reihe 52,85 s; Lauf 51706816060,
       # eigener Runner bei 58 % Last. ks-bau (11 Tests, 2026-12-28 lokal): Hook 16,8 s mit Start, davon
       # pytest 9,6 s. ks-bau auf GitHub-Rechnern (Lauf 52275774747): Pruefschritte 8,2 und 14,7 s.
-      # Mit vortest-bestand, Lauf 52280041075: Pruefschritte 21,11 s, davon bestand 10,89 s. Grenze 60 s; ein
-      # neuer Bestands-Test muss das einhalten.
+      # Mit vortest-bestand, Lauf 52280041075: Pruefschritte 21,11 s, davon bestand 10,89 s. Seit #5809 12 Tests
+      # (Zaehler-Stand dazu): Hook lokal vorher 35 und 21 s, nachher 24 und 21 s. Grenze 60 s; ein neuer Bestands-Test
+      # muss das einhalten.
       # Ein Prozess; bau_auswahl liest nur Listen und Dateinamen, keine Testinhalte.
       # Gesamtreihe ohne Ausloeser <= 60 s; gemessen in kalter-stern: Basis 21,79 s inkl. Integritaet 0,94 s
       # (51686319253).

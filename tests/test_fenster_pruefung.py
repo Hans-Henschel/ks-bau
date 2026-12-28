@@ -637,6 +637,16 @@ def test_main_liest_bereich_und_gibt_exit_code(tmp_path, monkeypatch, capsys):
     assert "ROT: scripts/a.py:5" in capsys.readouterr().err
 
 
+def test_nichts_vorgemerkt_trotz_aenderungen_im_bereich_ist_nicht_pruefbar(tmp_path, monkeypatch):
+    # #5809: direkt aufgerufen (ohne `reset --soft`) meldete die Pruefung gruen, obwohl sie nichts las.
+    bereich = _pr(tmp_path, monkeypatch, {"scripts/a.py": BASIS}, {"scripts/a.py": BASIS + "subprocess.run(['a'])\n"})
+    basis, kopf = bereich.split("..")
+    _git(tmp_path, "reset", "-q", "--soft", kopf)
+    rc, aus = fp.pruefe(bereich)
+    assert rc == 1 and len(aus) == 1 and "nicht pruefbar" in aus[0] and f"git reset --soft {basis}" in aus[0], aus
+    assert fp.pruefe(f"{kopf}..{kopf}")[0] == 0  # wirklich leerer Bereich bleibt gruen
+
+
 # ---------------------------------------------------------------------------------------------
 # Workflow: neuer Schritt im Job ks-gate (keine neuen Jobs)
 # ---------------------------------------------------------------------------------------------

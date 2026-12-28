@@ -567,7 +567,7 @@ def test_gegenproben_vortest():
         "Pfad-Filter": (neu("    branches: [main]\n", "    branches: [main]\n    paths-ignore: ['**.md']\n"),
                         "Filter an pull_request"),
         "Schreibrechte": (neu("  contents: read\n", "  contents: write\n"), "Rechte"),
-        "feste eigene Rechner": (neu("""'"windows-latest"') }}""", """'["self-hosted"]') }}"""), "Rechner-Wahl"),
+        "feste eigene Rechner": (neu("""'"windows-latest"') }}""", """'["eigener-rechner"]') }}"""), "Rechner-Wahl"),
     })
 
     for titel, (probe, erwartet) in proben.items():
