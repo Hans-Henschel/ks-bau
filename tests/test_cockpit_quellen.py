@@ -4732,3 +4732,145 @@ def test_e13_schonmodus_endet_vor_der_zeitgrenze(tmp_path, monkeypatch, capsys, 
     monkeypatch.setattr(cq, "aufruf", kaputt)
     with pytest.raises(subprocess.CalledProcessError):
         cq.tickets(epoch=lambda: 1001, uhr=lambda: uhr[0])
+
+
+# W14 E16: Cockpit laeuft aus ks-bau, Tickets und Papiere bleiben bei kalter-stern.
+# Naechste Tests: test_ci_zaehlung_und_aussagekraeftiger_lauf, test_wiedervorlagen_art_und_alle_parks,
+# test_graph_alle_ordner_und_eigene_endmarke; keiner prueft Ticket-Repo, Papier-Ort oder ks-bau.
+def _e16_umgebung(monkeypatch, tmp_path):
+    """Eigener System-Ort mit Papier; main() setzt Variablen, monkeypatch raeumt sie wieder ab."""
+    for name in ('GH_REPO', 'KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT', 'KS_KARTE_SKRIPT'):
+        monkeypatch.setenv(name, 'x')
+        monkeypatch.delenv(name)
+    ort = tmp_path / 'ort'
+    for ordner in ('docs/vorhaben', 'docs/worker'):
+        (ort / 'Bau_System' / ordner).mkdir(parents=True)
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(ort))
+    monkeypatch.setenv('KS_COCKPIT_ORDNER', str(tmp_path / 'ausgabe'))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
+    return ort
+
+
+def _e16_repo_lauf(monkeypatch, capsys):
+    """Echter Einstieg `wartende`; aufgezeichnet wird GH_REPO, das jedes Kind saehe."""
+    import cockpit_kurz  # noqa: F401  (Import ruft git; vor der Prozess-Attrappe laden)
+    gesehen = []
+
+    def run(args, **kw):
+        env = kw.get('env')
+        env = os.environ if env is None else env
+        gesehen.append(('gh' if args[0] == 'gh' else Path(args[1]).name, env.get('GH_REPO')))
+        return subprocess.CompletedProcess(args, 0, '[]', '')
+
+    monkeypatch.setattr(cq.subprocess, 'run', run)
+    assert cq.main(['wartende']) == 0
+    assert json.loads(capsys.readouterr().out)['anzahl'] == 0
+    return gesehen
+
+
+def test_e16_ticket_repo_gebunden(tmp_path, monkeypatch, capsys):
+    _e16_umgebung(monkeypatch, tmp_path)
+    ziel = 'Hans-Henschel/kalter-stern'
+    assert _e16_repo_lauf(monkeypatch, capsys) == [('wartet_liste.py', ziel), ('gh', ziel)]
+
+
+def test_e16_geerbtes_gh_repo_ueberschrieben(tmp_path, monkeypatch, capsys):
+    _e16_umgebung(monkeypatch, tmp_path)
+    monkeypatch.setenv('GH_REPO', 'fremd/projekt')
+    ziel = 'Hans-Henschel/kalter-stern'
+    assert _e16_repo_lauf(monkeypatch, capsys) == [('wartet_liste.py', ziel), ('gh', ziel)]
+
+
+def _e16_leere_quellen(monkeypatch):
+    """Jede Kind-Antwort ist gueltig und LEER: ohne Papier-Pruefung entstuende eine leere Liste."""
+    import worker_tafel
+    monkeypatch.setattr(worker_tafel, 'zeitplan_lesen', lambda *a, **k: dict(
+        zeitzone='Europe/Berlin', routinen=[], wachen=[]))
+
+    def aufruf(args, **kw):
+        name = Path(args[1]).name
+        if name == 'park_wiedervorlage.py':
+            return json.dumps(dict(stichtag='2026-12-28', quellen=[], parks=[], eintraege=[]))
+        if name == 'worker_tafel.py':
+            return json.dumps(dict(handlung=[], ausgeblieben=[], verspaetet_offen=[],
+                                   verspaetet_offen_termine=[], laeuft=[], routinen=[], faelle=[]))
+        assert name == 'routinen_karte.py'
+        return json.dumps(dict(zustand='gelesen', grund=None, erreichbar=True, routinen=[],
+                               ausserhalb=dict(routinen=[], grund=None)))
+
+    monkeypatch.setattr(cq, 'aufruf', aufruf)
+
+
+def test_e16_papier_ort_fehlt_ist_fehler(tmp_path, monkeypatch, capsys):
+    _e16_umgebung(monkeypatch, tmp_path)
+    _e16_leere_quellen(monkeypatch)
+    for fall, vorhanden in [('ohne_vorhaben', 'docs/worker'), ('ohne_worker', 'docs/vorhaben'),
+                            ('ohne_beides', None)]:
+        papier = tmp_path / fall
+        papier.mkdir()
+        if vorhanden:
+            (papier / vorhanden).mkdir(parents=True)
+        for quelle in ('wiedervorlagen', 'routinen'):
+            monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+            rc = cq.main([quelle])
+            aus = capsys.readouterr()
+            ergebnis = json.loads(aus.out) if aus.out.strip() else None
+            # Fehler heisst: Exit != 0 oder die Fehler-Huelle (JSON-Text), nie ein Datensatz.
+            assert not isinstance(ergebnis, (dict, list)), (fall, quelle, 'stille Leere')
+            assert rc != 0 or isinstance(ergebnis, str), (fall, quelle)
+            assert papier.as_posix() in aus.err.replace('\\\\', '/').replace('\\', '/'), (fall, quelle)
+
+
+def test_e16_tests_ci_fragt_ks_bau(tmp_path, monkeypatch, capsys):
+    _e16_umgebung(monkeypatch, tmp_path)
+    aufrufe = []
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: aufrufe.append(args) or '[]')
+    assert cq.main(['tests_ci']) == 0
+    [args] = aufrufe
+    assert args[:3] == ['gh', 'run', 'list']
+    assert '-R' in args, args
+    assert args[args.index('-R') + 1] == 'Hans-Henschel/ks-bau'
+    assert args[args.index('--workflow') + 1] == 'ks-bau-pruefung.yml'
+    assert args[args.index('--limit') + 1] == str(cq.TEST_LIMIT)
+
+
+def test_e16_wiedervorlagen_mit_papier_ort(tmp_path, monkeypatch, capsys):
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    gesetzt = tmp_path / 'anderes_papier'
+    for ordner in ('docs/vorhaben', 'docs/worker'):
+        (gesetzt / ordner).mkdir(parents=True)
+    aufrufe = []
+    leer = json.dumps(dict(stichtag='2026-12-28', quellen=[], parks=[], eintraege=[]))
+    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: aufrufe.append(args) or leer)
+    # Erst die Vorgabe (Hauptordner aus systemorte), dann ein gesetzter Wert, der gilt.
+    for papier in (ort / 'Bau_System', gesetzt):
+        if papier == gesetzt:
+            monkeypatch.setenv('KS_PAPIER_ROOT', str(gesetzt))
+        aufrufe.clear()
+        assert cq.main(['wiedervorlagen']) == 0
+        [args] = aufrufe
+        assert '--root' in args, args
+        assert Path(args[args.index('--root') + 1]) == papier
+        assert {'--github', '--json', '--alle'} <= set(args)
+        assert Path(os.environ['KS_PAPIER_ROOT']) == papier
+    capsys.readouterr()
+
+
+def test_e16_graph_beide_projekte(tmp_path, monkeypatch):
+    import prozess_kennung as pk
+    import wurzeln
+    ort = _e16_umgebung(monkeypatch, tmp_path)
+    kopie = ort / 'Bau_System.fremd/ks-bau/_haupt'
+    quittung(ort / 'Bau_System', 'a', welle_id='ticket-1')
+    quittung(ort / 'Bau_System.worktrees/2', 'b', welle_id='ticket-2')
+    quittung(kopie, 'c', welle_id='ticket-3')
+    quittung(ort / 'Bau_System.fremd/ks-bau/4', 'd', welle_id='ticket-4')
+    quittung(ort / 'Bau_System.fremd/anderes/_haupt', 'e', welle_id='ticket-5')  # anderes Projekt
+    # Produktionslage: der Code liegt in der Kopie, nicht im Hauptordner.
+    monkeypatch.setattr(wurzeln, 'DEFAULT_MAIN_ROOT', str(kopie))
+    monkeypatch.setattr(pk, '_marker_target_status', lambda pid, start, **kw: 'dead')
+    d = cq.graph()
+    ce.schema_pruefen('graph', d)
+    assert d['quittungen'] == 4
+    assert sorted(r['ticket'] for r in d['laeufe']) == [1, 2, 3, 4]
+    assert 'nicht_lesbar' not in d
