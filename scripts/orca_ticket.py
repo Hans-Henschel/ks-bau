@@ -8523,6 +8523,95 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
     return ende("gesetzt")
 
 
+def einhaengen(naht, nr):
+    """Vorhandenes Kind von Hand einhaengen; nur frische Lesungen und hoechstens ein Set."""
+    try:
+        eltern_nr, _ = github_eltern_nummer(
+            naht, nr, naht.basis() / str(nr), [], nachsetzen=True)
+    except Abbruch as exc:
+        raise Abbruch(f"Eltern-Ticket nicht lesbar: {exc}") from exc
+    if eltern_nr is None:
+        raise Abbruch(f"Kind #{nr}: kein Eltern-Ticket auf GitHub; nichts gesetzt")
+
+    suche = TicketOrdnerSuche(naht)
+    lokal = suche.liste(None)
+    if lokal is None:
+        raise Abbruch("; ".join(suche.nicht_einsehbar))
+    # Beide oertlichen Pfade aus demselben Snapshot belegen, unabhaengig vom Repo.
+    # Ein ungueltiger Bestand darf auch durch einen Fern-Treffer nicht verschwinden.
+    repos = {}
+    for rolle, nummer in (("Kind", nr), ("Eltern-Ticket", eltern_nr)):
+        pfad = naht.basis() / str(nummer)
+        oertlich = eintrag_finden(lokal["worktrees"], pfad)
+        vorhanden = os.path.lexists(pfad)
+        if oertlich is None:
+            if vorhanden:
+                raise Abbruch(f"{rolle} #{nummer}: {pfad} steht ohne Orca-Eintrag; nichts gesetzt")
+            continue
+        if not vorhanden:
+            raise Abbruch(f"{rolle} #{nummer}: oertlicher Eintrag ohne Ordner auf der Platte: "
+                          f"{pfad}; nichts gesetzt")
+        if oertlich.get("hostId") != "local":
+            raise Abbruch(f"{rolle} #{nummer}: {pfad} hat hostId {oertlich.get('hostId')!r} "
+                          "statt local; nichts gesetzt")
+        zweig = oertlich.get("branch")
+        ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
+        if ticket is None or ticket[1] != str(nummer):
+            raise Abbruch(f"{rolle} #{nummer}: {pfad} hat keinen passenden Ticket-Zweig "
+                          f"({zweig!r}); nichts gesetzt")
+        repos[nummer] = oertlich["repoId"]
+    # Ohne oertlichen Eintrag ist ein oertlicher Treffer bereits ausgeschlossen.
+    # repo_id() dient dann nur als Platzhalter fuer die unveraenderte Fern-Suche.
+    platzhalter = naht.repo_id() if nr not in repos or eltern_nr not in repos else None
+    kind_repo = repos[nr] if nr in repos else platzhalter
+    eltern_repo = repos[eltern_nr] if eltern_nr in repos else platzhalter
+    kinder = suche.finden(nr, kind_repo)
+    if not kinder:
+        grenzen = suche.nicht_einsehbar + suche.sichtgrenzen
+        raise Abbruch(f"Kind-Ordner #{nr} fehlt im einsehbaren Bestand; nichts gesetzt"
+                      + ("; " + "; ".join(grenzen) if grenzen else ""))
+    if len(kinder) > 1:
+        raise Abbruch(f"mehrere Kind-Ordner fuer #{nr}: " + ", ".join(
+            f"{'local' if u is None else u}: {e['id']}" for u, e in kinder)
+            + "; nichts gesetzt")
+    kind_umgebung, kind = kinder[0]
+    warnungen = []
+    try:
+        eltern = suche.eltern(eltern_nr, eltern_repo, warnungen, nachsetzen=True)
+    except Abbruch as exc:
+        raise Abbruch(f"Kind #{nr}, Eltern-Ticket #{eltern_nr}: {exc}; nichts gesetzt") from exc
+    if eltern is None:
+        # eltern() beschreibt hier den Start-Fall; dessen Starter-Ersatz gilt nicht
+        # beim Handaufruf. Feste Sichtgrenzen dagegen gehoeren in die Fehlermeldung.
+        grenzen = suche.nicht_einsehbar + suche.sichtgrenzen
+        raise Abbruch(f"Eltern-Ordner #{eltern_nr} fehlt im einsehbaren Bestand; nichts gesetzt"
+                      + ("; " + "; ".join(grenzen) if grenzen else "")
+                      + f"; Kind #{nr} wird beim Start des Eltern-Tickets #{eltern_nr}"
+                        " von selbst nachgehaengt, sofern es dann keinen anderen Eltern-Eintrag traegt")
+    grenzen = list(dict.fromkeys(suche.nicht_einsehbar + suche.sichtgrenzen))
+    kind_folge = f"weitere Ordner desselben Kindes #{nr} dort nicht pruefbar"
+    for warnung in warnungen:
+        # Eltern-Hinweise nennen dieselben Quellen bereits: nur die Kind-Folge ergaenzen.
+        if any(grenze in warnung for grenze in grenzen):
+            warnung += "; " + kind_folge
+        print(warnung, file=sys.stderr)
+    ungenannt = [grenze for grenze in grenzen
+                if not any(grenze in warnung for warnung in warnungen)]
+    if ungenannt:
+        print("HINWEIS: einziger belegter Kind-Ordner wird verwendet; Quelle: "
+              + "; ".join(ungenannt) + "; Konsequenz: " + kind_folge, file=sys.stderr)
+    eltern_umgebung, eltern_ordner = eltern
+    status = []
+    meldung = kind_einhaengen(
+        naht, kind_umgebung, kind["path"], "id:" + eltern_ordner["id"],
+        eltern_umgebung=eltern_umgebung, ergebnis=status, suche=suche,
+        klon=suche.klone.get(kind_umgebung), repo_pruefen=False)
+    if status[0] not in ("gesetzt", "richtig"):
+        raise Abbruch(meldung)
+    ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
+    return f"Kind #{nr} unter Eltern-Ticket #{eltern_nr}: {ausgang}"
+
+
 def kinder_nachhaengen(naht, nr, umgebung, ordner, suche, repo):
     """Nach erfolgreichem auf: Unter-Tickets lesen; Fehler nehmen den Start nicht zurueck."""
     meldungen, gesetzt, fremd, kreise = [], [], [], []
@@ -10658,6 +10747,9 @@ def main(argv=None, *, naht=None):
                               help="Hans' Wortlaut (traegt das Raeumen der bekannten Wegwerf-Dateien)")
     sub.add_parser("lage", help="je offenem Ticket eine Zeile: Nummer, Orca-Sitzungszustand, Meldungs-Marke "
                                 "(Exit 0 vollstaendig, 1 Abbruch, 3 unvollstaendig: Fremd-Host nicht erreichbar)")
+    einhaengen_parser = sub.add_parser(
+        "einhaengen", help="vorhandenen Kind-Ordner unter sein GitHub-Eltern-Ticket haengen")
+    einhaengen_parser.add_argument("kind", help="positive Ticket-Nummer des Kindes")
     marken_parser = sub.add_parser("marken", help="laeuft gegen Ordner aller Rechner pruefen (ohne Sitzungen)")
     marken_parser.add_argument("--wirken", action="store_true", help="eindeutige Abweichungen korrigieren")
     neustart_parser = sub.add_parser(
@@ -10685,6 +10777,16 @@ def main(argv=None, *, naht=None):
     neustart_parser.add_argument("--selbst-lauf", help=argparse.SUPPRESS)
     neustart_parser.add_argument("--zeichen", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.befehl == "einhaengen":
+        ausgabe_utf8()
+        if re.fullmatch(r"[1-9][0-9]*", args.kind) is None:
+            parser.error("einhaengen: Kind-Nummer muss eine positive Zahl sein")
+        try:
+            print(einhaengen(Naht() if naht is None else naht, args.kind))
+            return 0
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            print("ABBRUCH: " + (str(exc.code) if isinstance(exc, SystemExit) else str(exc)), file=sys.stderr)
+            return 1
     if args.befehl == "wegwerf":
         ausgabe_utf8()
         try:
