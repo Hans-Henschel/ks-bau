@@ -35,7 +35,8 @@ ein Start aus dem Hauptordner scheiterte, weil der Empfangs-Port belegt war).
 `status` und `ensure` melden deshalb, WESSEN Konfiguration laeuft, und
 `ensure` fasst einen fremd gestarteten Dienst nicht an.
 
-Reine Stdlib. Ausgaben ASCII-sicher (Windows cp1252).
+Betriebsmechanik Stdlib; schritt_aktiv liest YAML mit PyYAML.
+Ausgaben ASCII-sicher (Windows cp1252).
 """
 import argparse
 import os
@@ -317,6 +318,77 @@ def _laufende_konfiguration():
         if pfad:
             return pfad
     return None
+
+
+def _laufende_einstellung():
+    """(Konfigurationspfad, Startzeit UTC) genau eines Windows-Dienstes.
+
+    Keine Aussage bei mehreren Prozessen, Abfragefehler oder anderer Plattform.
+    DIENST_PRUEF_TIMEOUT_S (30 s) laesst die einmalige Abfrage beim Landen
+    auch nach Rechnerlast antworten; erst danach gilt nicht feststellbar.
+    Andere CIM-Abfragen behalten PS_TIMEOUT (2 s).
+    Es werden weder Umgebung noch weitere Kommandozeilenwerte ausgegeben.
+    """
+    if os.name != "nt":
+        return None
+    import json
+    from datetime import datetime
+    befehl = ('@(Get-CimInstance Win32_Process -Filter '
+              '"Name=\'otelcol-contrib.exe\'" | ForEach-Object { '
+              '[pscustomobject]@{CommandLine=$_.CommandLine; '
+              'Start=$_.CreationDate.ToUniversalTime().ToString("o")} }) '
+              '| ConvertTo-Json -Compress')
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", befehl],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=DIENST_PRUEF_TIMEOUT_S,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        if res.returncode != 0:
+            return None
+        daten = json.loads(res.stdout)
+        if isinstance(daten, dict):  # PowerShell entfaltet ein einziges Objekt.
+            daten = [daten]
+        if not isinstance(daten, list) or len(daten) != 1:
+            return None
+        if (not isinstance(daten[0], dict) or
+                not isinstance(daten[0].get("CommandLine"), str) or
+                not isinstance(daten[0].get("Start"), str)):
+            return None
+        pfad = _config_aus_kommandozeile(daten[0]["CommandLine"])
+        zeit = datetime.fromisoformat(daten[0]["Start"].replace("Z", "+00:00"))
+        if not pfad or zeit.tzinfo is None:
+            return None
+        return Path(pfad), zeit.timestamp()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def schritt_aktiv(name):
+    """Kennt die laufende Einstellung den aktiven Schritt UND ist sie frisch?
+
+    Nur Lesen, kein Start/Neustart. False heisst auch nicht feststellbar.
+    Der Konfigurationspfad allein genuegt nicht: der Dienst liest nur beim
+    Start. Deshalb Prozessstart strikt nach Datei-mtime, mit Gegenprobe nach
+    dem Lesen. Ein definierter, aber nicht eingebundener Prozessor gilt nicht.
+    """
+    try:
+        import yaml
+    except ImportError:
+        return False
+    stand = _laufende_einstellung()
+    if stand is None:
+        return False
+    pfad, gestartet = stand
+    try:
+        vorher = pfad.stat().st_mtime_ns
+        config = yaml.safe_load(pfad.read_text(encoding="utf-8"))
+        nachher = pfad.stat().st_mtime_ns
+        return (vorher == nachher and gestartet > nachher / 1e9
+                and name in config["processors"]
+                and name in config["service"]["pipelines"]["traces/langfuse"]["processors"])
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+        return False
 
 
 def _gleicher_pfad(einer, anderer):

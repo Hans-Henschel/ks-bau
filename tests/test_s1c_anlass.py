@@ -119,14 +119,14 @@ class TestFeldliste(unittest.TestCase):
                 self.assertIsInstance(v, str, msg=k)
 
     def test_die_sechs_alten_felder_sind_unveraendert(self):
-        """S1c fuegt hinzu, es baut nicht um."""
+        """S1c/E1 fuegen hinzu: konto/kostenart bewusst als Zusatzfelder."""
         felder = cli_adapter._trace_felder(
             self._args(set_id="ticket-9001", welle_id="W-X", rolle="r",
                        effort="high", anlass="bau"))
         self.assertEqual(
             set(felder),
             {"cli", "model", "set_id", "welle_id", "rolle", "effort", "anlass",
-             "pruef_art"})
+             "pruef_art", "konto", "kostenart"})
 
 
 # --------------------------------------------------------------------------- #
@@ -143,7 +143,7 @@ class TestGeschlosseneMenge(unittest.TestCase):
 
     def test_die_fuenf_werte_stehen_fest(self):
         self.assertEqual(cli_adapter.TRACE_ANLAESSE,
-                         ("bau", "pruefung", "panel", "abnahme", "smoke"))
+                         ("bau", "pruefung", "panel", "abnahme", "smoke", "sitzung"))
 
     def test_unbekannt_ist_KEIN_erlaubter_schalterwert(self):
         """Der Platzhalter entsteht durch WEGLASSEN, nicht durch Angabe —
@@ -213,6 +213,10 @@ class TestGeschlosseneMenge(unittest.TestCase):
         """
         for wert in cli_adapter.TRACE_ANLAESSE:
             art, ergebnis = self._parse_im_prozess(wert)
+            if wert == "sitzung":
+                # W-MW-1a: geschlossener interner Wert, kein CLI-Auftrag.
+                self.assertEqual((art, ergebnis), ("abgewiesen", 2))
+                continue
             self.assertEqual(
                 art, "angenommen",
                 msg="Wert %r wurde als Aufruf-Fehler abgewiesen (Exit %r)"

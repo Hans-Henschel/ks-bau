@@ -43,7 +43,9 @@ def _heim_ohne_opencode_einstellung(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(name, vorher or "")
         if vorher is None:
             monkeypatch.delenv(name)
+    import cockpit_orca_limits
     heim = tmp_path_factory.mktemp("heim_ohne_opencode")
+    monkeypatch.setattr(cockpit_orca_limits, "VERLAUF_PFAD", heim / "kein_verlauf.json")
     monkeypatch.setattr(cli_adapter, "_opencode_global_dir",
                         lambda: heim / ".config" / "opencode", raising=False)
 
@@ -855,7 +857,7 @@ class TestFelder(TraceHuelleBasis):
         felder = cli_adapter._trace_felder(args)
         self.assertEqual(set(felder),
                          {"cli", "model", "set_id", "welle_id", "anlass",
-                          "pruef_art", "rolle"})
+                          "pruef_art", "rolle", "konto", "kostenart"})
         self.assertNotIn("prompt.md", repr(felder))
 
     def test_cli_und_model_bekommen_keinen_platzhalter(self):
@@ -1225,6 +1227,7 @@ class TestE1a1Metadaten(TraceHuelleBasis):
                          {"set_id": "ticket-9001", "welle_id": "W-TEST",
                           "anlass": "pruefung", "pruef_art": "unbekannt",
                           "cli": "opencode", "model": "glm-5.2",
+                          "konto": "opencode:opencode", "kostenart": "ungewiss",
                           # W1c-E1 (#1502): opencode-Maschinen-Schild zaehlt.
                           "rolle": cli_adapter.OC_MASCHINEN_ROLLE})
         # BAUM-1: der Faden kommt als Merkmal dazu und gleicht der Run-ID.
