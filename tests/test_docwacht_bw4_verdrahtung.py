@@ -34,7 +34,7 @@ WARNUNG = "[DOCWACHT] ⚠"
 
 # Bauplan mit beiden Pflicht-Markern + Ziel-Faden, aber falscher Reihenfolge
 # (Vision-Anker vor Hans-Übersicht → R4) — Präsenz-Tore grün, Kern meldet.
-_ZF = ("\n## Ziel-Karte\n| **Versuchsobjekt** | keins |\n"
+_ZF = ("\n## Ziel-Karte\n| **Versuchsobjekt** | keins |\n\n- **Z1 — Probe:** Test.\n"
        "\n## Zuordnung Kernziel → Welle\n")
 BAUPLAN_R4 = ("# BAUPLAN — Probe\n\n## Vision-Anker\n\nText\n\n"
               "## Hans-Übersicht\n\nText\n" + _ZF)
@@ -61,7 +61,7 @@ def test_skelett_zeigt_hauptplan_befunde_ohne_exitwechsel(tmp_path, capsys):
     h = _hauptplan(tmp_path)
     ziel = h.parent / "BAUPLAN_PROBE_W1.md"
     rc, msg = gate_vorflug.write_skelett("wellenbauplan", str(ziel), _REPO,
-                                         hauptplan=str(h))
+                                         hauptplan=str(h), kernziele="Z1")
     out, err = capsys.readouterr()
     assert rc == 0, msg
     assert ziel.is_file()
@@ -79,12 +79,16 @@ def test_skelett_zeigt_hauptplan_befunde_ohne_exitwechsel(tmp_path, capsys):
     assert rc2 == 0
     assert not _docwacht(out2 + err2)
 
-    # Hauptplan unlesbar (künftiger Autor-Platzhalter): genau eine laute Zeile, rc 0.
-    rc3, _ = gate_vorflug.write_skelett(
-        "wellenbauplan", str(h.parent / "BAUPLAN_PROBE_W2.md"), _REPO,
-        hauptplan=str(h.parent / "BAUPLAN_GIBTSNOCHNICHT.md"))
+    # W13-D6: Teil-Plan bricht vor Write ab; nur Nicht-Teil-Plaene erlauben Zukunftslinks.
+    ziel2 = h.parent / "BAUPLAN_PROBE_W2.md"
+    fehlt = h.parent / "BAUPLAN_GIBTSNOCHNICHT.md"
+    rc3, msg3 = gate_vorflug.write_skelett(
+        "wellenbauplan", str(ziel2), _REPO, hauptplan=str(fehlt), kernziele="Z1")
+    assert rc3 == 2 and "Hauptplan nicht lesbar" in msg3
+    assert not ziel2.exists()
+    rc4, _ = gate_vorflug.write_skelett("bauplan", str(ziel2), _REPO, hauptplan=str(fehlt))
     out3, err3 = capsys.readouterr()
-    assert rc3 == 0
+    assert rc4 == 0
     assert len(_docwacht(err3)) == 1 and _docwacht(err3)[0].startswith(WARNUNG)
     assert not _docwacht(out3)
 
@@ -93,7 +97,7 @@ def test_skelett_cli_json_bleibt_gueltiges_json(tmp_path, capsys):
     h = _hauptplan(tmp_path)
     ziel = h.parent / "BAUPLAN_PROBE_W1.md"
     rc = gate_vorflug.main(["--json", "skelett", "--doc-typ", "wellenbauplan",
-                            "--ziel", str(ziel), "--hauptplan", str(h)])
+                            "--ziel", str(ziel), "--hauptplan", str(h), "--kernziele", "Z1"])
     out, err = capsys.readouterr()
     assert rc == 0
     daten = json.loads(out)
@@ -106,7 +110,7 @@ def test_skelett_ladefehler_ist_laute_zeile_ohne_exitwechsel(tmp_path, capsys, m
     monkeypatch.setattr(wd, "pruefe_plan",
                         lambda *a: (_ for _ in ()).throw(wd.KernFehler("kaputt")))
     rc, _ = gate_vorflug.write_skelett("wellenbauplan", str(h.parent / "BAUPLAN_PROBE_W1.md"),
-                                       _REPO, hauptplan=str(h))
+                                       _REPO, hauptplan=str(h), kernziele="Z1")
     err = capsys.readouterr().err
     assert rc == 0
     assert _docwacht(err) == [z for z in err.splitlines() if z.startswith(WARNUNG)]
