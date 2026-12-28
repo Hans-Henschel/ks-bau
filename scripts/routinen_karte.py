@@ -375,7 +375,20 @@ def karte_lesen(jetzt):
 
 # E1/E3: Karte -> feste lesende Quellen -> Bewertung, unabhaengig von Orca.
 # --limit 3: Plan E3; zeigt nur drei juengste GitHub-Laeufe, keine Deckungsaussage.
-KARTEN_PFAD = Path(__file__).resolve().parents[1] / 'docs/worker/routinen_ausserhalb.json'
+from worker_tafel import werkstatt_wurzel
+from wurzeln import WurzelFehler
+
+# Optionaler Ersatzpfad; die Werkstatt wird erst beim Lesen bestimmt.
+KARTEN_PFAD = None
+
+
+def karten_pfad():
+    """Aktueller Karten-Ort, ohne Ortsabfrage beim Laden des Moduls."""
+    if KARTEN_PFAD is not None:
+        return Path(KARTEN_PFAD)
+    return werkstatt_wurzel() / 'docs/worker/routinen_ausserhalb.json'
+
+
 GITHUB_WORKFLOWS = frozenset({'ks-modell-hinweise.yml', 'ks-schwer-messung.yml',
                               'ks-mutation-trend.yml'})
 DESKTOP_INVENTAR = frozenset({'ks-probe-worker', 'magnific-credits-taeglich',
@@ -501,11 +514,12 @@ def _windows_bewerten(r):
     return 'gelungen'
 
 
-def routinen_lesen(pfad=KARTEN_PFAD):
+def routinen_lesen(pfad=None):
     """E1/E3-Nachbarfunktion: Quellenfehler isoliert; keine falsche Fehl-Drift."""
     try:
-        karte = karte_pruefen(json.loads(Path(pfad).read_text(encoding='utf-8')))
-    except (OSError, ValueError) as exc:
+        pfad = karten_pfad() if pfad is None else Path(pfad)
+        karte = karte_pruefen(json.loads(pfad.read_text(encoding='utf-8')))
+    except (OSError, ValueError, WurzelFehler) as exc:
         return {'zustand': 'nicht_messbar', 'grund': 'Karte: ' + str(exc), 'routinen': None}
     zeilen = []
     fehler = []
