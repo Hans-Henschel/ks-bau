@@ -468,7 +468,6 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""
     """Existing lastsicht.starte seam (3d7abff): only OS bytes/status replaced, not parser."""
     fertig = threading.Event()
     stderr_fertig = threading.Event()
-    echt = cli_adapter.lastsicht.starte
 
     class FehlerStrom(io.BytesIO):
         def close(self):
@@ -504,12 +503,7 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""
                 raise fehler
             return self.returncode
 
-    def starte(popen, argv, *args, **kwargs):
-        if any("wiedergabe.py" in str(a) for a in argv):
-            return Prozess()
-        return echt(popen, argv, *args, **kwargs)
-
-    monkeypatch.setattr(cli_adapter.lastsicht, "starte", starte)
+    monkeypatch.setattr(cli_adapter.lastsicht, "starte", lambda *a, **k: Prozess())
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
