@@ -1,19 +1,48 @@
 #!/bin/sh
-# SYS-ENF-01 W-ENF-2 - Anlasser fuer die Hauptordner-Sperre (PreToolUse, beide Gruppen: Edit|Write|MultiEdit und Bash|PowerShell).
-# block NUR bei positiv bestaetigtem Hauptordner-Ziel (exit 2); jeder andere Pfad/Fehler -> exit 0.
-# Python-Aufloesung robust (python3/python/py). Pruefung: scripts/hooks/checks/mainfolder.py (pruefe_edit/pruefe_shell).
-# Tests: tests/test_bau_system_sperre.py, tests/test_mainfolder.py (SYS-SPERRABRISS-01 E4/E4N).
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
-if [ -z "$ROOT" ]; then
-    ROOT="${CLAUDE_PROJECT_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd)}"
+# #5640 W13-B1: gesundes Urteil unveraendert; eigener Ausfall laut auf stdout.
+# Loeschen bzw. Stash wird nur im Ausfall durch den Bordmittel-Filter gesperrt.
+# Gesund: ein Python-Start plus cat zum Puffern, sonst nur Shell-Bordmittel.
+# Nur stdout puffern; stderr direkt durchreichen (gesunder Exit-2-Sperrgrund).
+# Exit 49/126/127: naechster Interpreter. Harness-Zeitgrenze unveraendert.
+# Begleit-Skript neben dieser Huelle: kein git/dirname-Prozess zum Aufloesen.
+case "$0" in
+    */*) SCRIPT_DIR=${0%/*} ;;
+    *) SCRIPT_DIR=. ;;
+esac
+SCRIPT="$SCRIPT_DIR/mainfolder_protect_block.py"
+WAECHTER=mainfolder_protect_block
+# cat puffert grosse Edit-Inhalte zuegig; ohne PATH bleibt POSIX-read.
+EINGABE_RC=0
+if command -v cat >/dev/null 2>&1; then
+    EINGABE="$(cat)" || EINGABE_RC=$?
+else
+    EINGABE="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)"
 fi
-SCRIPT="$ROOT/scripts/hooks/mainfolder_protect_block.py"
-[ -f "$SCRIPT" ] || exit 0   # fail-open: Waechter nicht gefunden -> durchlassen
-PYBIN=""
-for cand in python3 python py; do
-    if command -v "$cand" >/dev/null 2>&1; then PYBIN="$cand"; break; fi
-done
-[ -n "$PYBIN" ] || exit 0     # fail-open: kein Python -> durchlassen (Selbsttest meldet toten Hook)
-"$PYBIN" "$SCRIPT"
-[ $? -eq 2 ] && exit 2
+# Bei cat-Ausfall den ungelesenen Rest anhaengen; nur der Melder sieht ihn.
+if [ "$EINGABE_RC" != 0 ]; then
+    REST="$(while IFS= read -r ZEILE || [ -n "$ZEILE" ]; do printf '%s\n' "$ZEILE"; done)"
+    EINGABE="$EINGABE$REST"
+fi
+RC=127
+if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
+    for cand in python3 python py; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            PYBIN=$cand
+            AUS="$(printf '%s' "$EINGABE" | "$PYBIN" "$SCRIPT")"; RC=$?
+            case "$RC" in
+                0) [ -z "$AUS" ] || printf '%s\n' "$AUS"; exit 0 ;;
+                2) if [ -n "$AUS" ]; then printf '%s\n' "$AUS"; exit 2; fi; break ;;
+                49|126|127) continue ;;
+                *) break ;;
+            esac
+        fi
+    done
+fi
+MELDUNG="$(. "$SCRIPT_DIR/ausfall_melden.sh" 2>/dev/null && ausfall_melden)"
+if [ -n "$MELDUNG" ]; then
+    printf '%s\n' "$MELDUNG"
+else
+    # Letzte Systemgrenze: auch ein fehlender Melder darf nie still bleiben.
+    printf '{"systemMessage":"%s ausgefallen: Ausfall-Melder fehlt, Schutz ungeprueft. Aktion laeuft durch; Waechter reparieren und erneut pruefen.","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Ausfall-Melder fehlt: Schutz ungeprueft; Waechter reparieren und erneut pruefen."}}\n' "$WAECHTER"
+fi
 exit 0

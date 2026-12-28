@@ -14,12 +14,12 @@ DIE PRUEFUNG (im Kern): ein aufgeloestes Ziel mit Verzeichnis-Segment EXAKT `01_
 zweite Stufe (fremde Set-Arbeitskopie) ist mit W-ABBAU-11 entfallen.
 
 FAILURE-MODE:
-- fremdes Tool / leeres stdin / unlesbares stdin-JSON / fehlendes file_path -> exit 0
+- fremdes Tool / leeres stdin / fehlendes file_path -> exit 0
   (hier liegt gar kein beurteilbares Schreib-Ziel vor; der Hook feuert vor JEDEM Edit).
 - Ziel im Hauptordner -> exit 2 (+ deny-JSON auf stdout).
 - Jeder andere Ort -> exit 0.
-- Eigener Ausfall der Pruefung -> block mit benanntem Grund (ein unsicheres Urteil wird nicht
-  still durchgelassen).
+- #5640: unlesbare Eingabe oder eigener Ausfall in beiden Kanaelen -> Exit 3.
+  Die Huelle sperrt dann Loeschbefehle und laesst alles andere laut durch.
 - Im Durchlass-Pfad (nach dem Sperr-Urteil) kann ein Orts-Hinweis als `additionalContext` folgen
   (W-B #5428, `checks/orte_hinweis.py`); jeder Fehler dort laesst durch und aendert kein Urteil.
 
@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Der eine Pruef-Kern.
 from checks.mainfolder import (  # noqa: E402,F401  (F401: Re-Export der Kern-Namen)
-    is_main_path, is_main_target, pruefe_edit, pruefe_shell,
+    HAUPTORDNER_GRUND, is_main_path, is_main_target, pruefe_edit, pruefe_shell,
 )
 __all__ = ["is_main_path", "is_main_target", "pruefe_edit", "pruefe_shell", "main"]
 
@@ -89,15 +89,15 @@ def _orte_hinweis(tool, tool_input, base, data):
 
 
 def main():
-    # Stufe 0 - unlesbare/uninteressante Hook-Eingabe: kein beurteilbares Schreib-Ziel -> exit 0.
+    # #5640: unlesbare Eingabe ist Ausfall; leere/uninteressante Eingabe bleibt Exit 0.
     try:
         # Hook-JSON ist UTF-8; sys.stdin.read() nutzt unter Windows cp1252 und verfaelscht Nicht-ASCII (#2477). Bytes selbst dekodieren.
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         data = json.loads(raw) if raw.strip() else {}
     except Exception:
-        return 0
+        return 3
     if not isinstance(data, dict):
-        return 0
+        return 3
     tool = data.get("tool_name") or ""
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -111,10 +111,8 @@ def main():
         base = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
     # EIN Skript fuer BEIDE Werkzeug-Gruppen (SYS-SPERRABRISS-01 E4): Datei-Edit und Shell
-    # laufen ueber denselben Kern. Die beiden Gruppen behalten ihre getrennten Fehler-Doktrinen:
-    # Datei-Kanal blockt bei eigenem Ausfall (fail-closed), Shell-Kanal laesst durch (fail-open,
-    # weil er vor JEDEM Shell-Aufruf in allen Sets feuert). Beide Gruppen (Edit|Write|MultiEdit
-    # und Bash|PowerShell) sind seit E4N ueber dieses Skript verdrahtet.
+    # laufen ueber denselben Kern. #5640: eigener Ausfall meldet in beiden Kanaelen Exit 3;
+    # nur die Huelle entscheidet dann anhand der rohen Eingabe ueber Sperre oder Meldung.
     if tool in ("Bash", "PowerShell"):
         command = tool_input.get("command") or ""
         if not isinstance(command, str) or not command:
@@ -122,7 +120,7 @@ def main():
         try:
             urteil = pruefe_shell(command, base)
         except Exception:
-            return 0  # Shell-Kanal: fail-open (Shell-Doktrin, s. oben)
+            return 3  # #5640: kein eigenes Ersatz-Urteil bei Pruef-Ausfall.
         if urteil.blockiert:
             return _emit_block(urteil.grund, "SYS-ENF-01 Hauptordner-Sperre (Shell)")
         _orte_hinweis(tool, tool_input, base, data)
@@ -136,15 +134,17 @@ def main():
 
     try:
         urteil = pruefe_edit(file_path, base)
-    except Exception as exc:
-        return _emit_block(
-            "Hauptordner-Pruefung fuer %r ist fehlgeschlagen (%s: %s) -> BLOCKIERT. Ein "
-            "unsicheres Urteil wird nicht mehr still durchgelassen (W-BAUSYS-S2-3)."
-            % (file_path, type(exc).__name__, exc))
+    except Exception:
+        return 3  # #5640: Edit-Ausfall ist keine positive Hauptordner-Erkennung.
 
     if not urteil.blockiert:
         _orte_hinweis(tool, tool_input, base, data)
         return 0
+    # #5640 Runde 4: der geteilte Kern sperrt auch bei eigenem Fehler.
+    # Nur die positive Hauptordner-Erkennung ist hier eine gesunde Sperre;
+    # Fehlertext (mit moeglicher Nutzlast) nie an stdout/stderr weitergeben.
+    if urteil.grund != HAUPTORDNER_GRUND:
+        return 3
     return _emit_block(urteil.grund)
 
 
