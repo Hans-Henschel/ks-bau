@@ -1,5 +1,7 @@
 # Standard-Scripts / Checks — Katalog
 
+Herzschlag #5448: [örtlicher Planer-Zusatzweg, Ablage und Betriebsnachweis](scripts/16_herzschlag.md#5448--kommentare-zusätzlich-an-den-örtlichen-planer).
+
 ## Runden je Welle — `scripts/pruef_runden.py` (W13 E8a)
 
 `runden_je_plan()` liest das Prüf-Buch über einen abgeleiteten Zwischenspeicher

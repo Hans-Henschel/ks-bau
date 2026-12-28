@@ -168,7 +168,9 @@ def test_b1_vorschau_gekuerzt_und_als_daten_zitiert(welt):
 
 
 def test_b1_verzug_misst_bis_nach_erfolgreichem_versand(welt):
-    zeiten = iter(ERSTELLT + datetime.timedelta(seconds=s) for s in (17, 72, 127))
+    # #5448: Der anschliessende Zusatzweg liest seine eigene Uhr; die drei
+    # Direktzeitpunkte und alle Verzug-Assertions bleiben unveraendert (V7).
+    zeiten = iter(ERSTELLT + datetime.timedelta(seconds=s) for s in (17, 72, 127, 127))
     welt.mp.setattr(hz, "_jetzt", lambda: next(zeiten))
     assert hz.main(["ereignis"]) == 0
     [zeile] = welt.zeilen()
