@@ -2,8 +2,28 @@
 """Ort-Tests gate_vorflug (#3544, W-KSBAU-2 2.2-B1)."""
 from pathlib import Path
 
+import pytest
+
 import gate_vorflug
 from _ort_hilfe import frisch, ohne_orte
+
+
+@pytest.mark.parametrize(
+    ("skript", "hauptkonstante"),
+    [("scripts/gate_vorflug.py", "MAIN_ROOT_DEFAULT"),
+     ("scripts/hygiene_checks.py", "MAIN_ROOT")],
+    ids=["gate_vorflug", "hygiene_checks"],
+)
+def test_ort_laden_ohne_fremd_ordner(tmp_path, monkeypatch, skript, hauptkonstante):
+    """Faengt: Laden prueft einen Fremd-Ordner, obwohl nur der Hauptordner noetig ist."""
+    ohne_orte(monkeypatch)
+    fremd = tmp_path / "fehlender_fremd_ordner"
+    monkeypatch.setenv("KS_MAIN_ROOT", str(tmp_path))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(fremd))
+    assert not fremd.exists()
+    modul = frisch(monkeypatch, skript)
+    assert Path(getattr(modul, hauptkonstante)) == tmp_path
+    assert not fremd.exists()
 
 
 def test_ort_hauptordner_vorgabe_folgt_system_ort(tmp_path, monkeypatch):
