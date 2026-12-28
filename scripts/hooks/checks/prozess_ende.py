@@ -72,9 +72,9 @@ def beendet_nach_namen(command: str) -> str | None:
         elif name in {"pkill", "killall"} and args:
             if any(arg in {"--help", "-v", "--version"} for arg in args):
                 continue
-            if name == "killall" and "-l" in args:
+            if name == "killall" and any(arg in {"-l", "--list"} for arg in args):
                 continue
-            if name == "pkill" and len(args) == 2 and args[0] == "-p" and args[1].isdigit():
+            if name == "pkill" and any(arg in {"-p", "--parent", "-g", "--pgroup"} for arg in args):
                 continue
             return GRUND
     return None
