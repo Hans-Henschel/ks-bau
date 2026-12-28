@@ -67,7 +67,9 @@ def test_bau_im_test_schreibt_nicht_ins_echte_runtime(tmp_path, monkeypatch, lad
     assert set(runtime.glob("build_*_out.txt")) == vorher
 
 
-def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(tmp_path, monkeypatch):
+@pytest.mark.parametrize("loeschen_gesperrt", [False, True])
+def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(
+        tmp_path, monkeypatch, loeschen_gesperrt):
     # Nachbar test_schreibfehler_ist_kein_absturz scheitert schon vor dem Oeffnen.
     # Hier scheitert UTF-8 erst nach dem bereits geschriebenen Bericht-Kopf.
     ziel = tmp_path / "build_TEST_out.txt"
@@ -78,6 +80,46 @@ def test_abgebrochenes_schreiben_hinterlaesst_keinen_bericht(tmp_path, monkeypat
     assert build.sichere_rohausgabe("VOLLSTAENDIG", "Bericht-Volltext") == ziel
     assert ziel.read_text(encoding="utf-8").endswith("VOLLSTAENDIG")
     assert list(tmp_path.iterdir()) == [ziel]
+
+    from contextlib import contextmanager
+
+    echt_open = io.open
+    echt_unlink = os.unlink
+
+    @contextmanager
+    def abgebrochen_open(datei, *args, **kwargs):
+        with echt_open(datei, *args, **kwargs) as fh:
+            if datei == ziel:
+                def write(text):
+                    if text == "VOLLSTAENDIG":
+                        raise OSError("Schreiben nach Bericht-Kopf abgebrochen")
+                    return fh.write(text)
+                yield types.SimpleNamespace(write=write)
+            else:
+                yield fh
+
+    def gesperrt_replace(*args):
+        raise PermissionError("Umbenennen gesperrt")
+
+    def unlink(datei):
+        if Path(datei) == ziel and loeschen_gesperrt:
+            raise PermissionError("Loeschen gesperrt")
+        return echt_unlink(datei)
+
+    monkeypatch.setattr(build.io, "open", abgebrochen_open)
+    monkeypatch.setattr(build.os, "replace", gesperrt_replace)
+    monkeypatch.setattr(build.os, "unlink", unlink)
+    # Zeitnaht: kein echtes Warten, Backoff wird im Nachbartest geprueft.
+    monkeypatch.setattr(build.time, "sleep", lambda sekunden: None)
+    assert build.sichere_rohausgabe("VOLLSTAENDIG", "Bericht-Volltext") is None
+    if loeschen_gesperrt:
+        assert ziel.stat().st_size == 0
+    else:
+        assert not ziel.exists()
+    kopien = list(tmp_path.glob(".bau_roh_*.tmp"))
+    assert len(kopien) == 1
+    assert kopien[0].read_text(encoding="utf-8").endswith("VOLLSTAENDIG")
+    assert all(p.stat().st_size == 0 for p in tmp_path.glob("build_*_out.txt"))
 
 
 def test_leere_ausgabe_schreibt_nichts():

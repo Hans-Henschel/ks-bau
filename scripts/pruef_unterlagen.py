@@ -28,7 +28,7 @@ TEST_CODE_ENDUNGEN = frozenset({
 # Quelle: #5815 Nachbesserung, Fund 3: auch fremde Test-Layouts erkennen.
 # Konsequenz: nur Code-Endungen; Fixtures/Rohdaten sind keine Testdateien.
 TEST_ORDNER = frozenset({"test", "tests", "__tests__", "spec"})
-TEST_DATEI_MUSTER = ("test_*", "*_test.*", "*.test.*", "*.spec.*")
+TEST_DATEI_MUSTER = ("test_*", "*_test.*", "*.test.*", "*.spec.*", "*Test.*", "*Tests.*")
 # Auch bei einer Unterordner-Wurzel alle Dateien; keine Inhalts-Konvertierung.
 GIT_DIFF_CONFIG = ("-c", "diff.relative=false")
 GIT_DIFF_OPTIONEN = ("--no-ext-diff", "--no-textconv", "--no-color",
@@ -262,7 +262,7 @@ def _bau_ausgaben(runtime, wurzel, erlaubte_ordner) -> tuple[dict[Path, str], li
 def _ist_testdatei(pfad: str) -> bool:
     p = PurePosixPath(pfad)
     return p.suffix.lower() in TEST_CODE_ENDUNGEN and (
-        any(teil in TEST_ORDNER for teil in p.parts[:-1])
+        any(teil.lower() in TEST_ORDNER for teil in p.parts[:-1])
         or any(p.match(muster) for muster in TEST_DATEI_MUSTER))
 
 

@@ -374,6 +374,9 @@ def test_gescheiterte_ausgabe_ersetzt_keinen_bericht(werk, tmp_path, monkeypatch
     ("src/api_test.go", True), ("src/api.spec.js", True),
     ("tests/fixture.json", False), ("spec/snapshot.txt", False),
     ("src/api.test.csv", False), ("src/normal.ts", False),
+    ("Tests/AppTests/LoginTests.swift", True), ("Tests/Login.swift", True),
+    ("src/FooTest.java", True), ("src/LoginTests.swift", True),
+    ("scripts/latest.py", False),
 ])
 def test_testdateien_fremder_projekte_werden_erkannt(pfad, ist_test):
     # Die Auftragskette prueft der Nachbar ...test_diff_ueber_die_blockade.

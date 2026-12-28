@@ -891,6 +891,14 @@ def sichere_rohausgabe(raw_output, grund, cli=None, model=None, stempel=None,
                 except OSError:
                     rest = tmp
                     tmp = None
+                    # Kein Bericht-Kopf mit abgebrochenem Text im Bericht-Muster.
+                    # Die vollstaendige Zwischenkopie bleibt auch bei Sperren.
+                    try:
+                        os.unlink(ziel)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        os.truncate(ziel, 0)
                     print("[BUILD] Volltext-Zwischendatei erhalten: %s" % rest,
                           file=sys.stderr)
                     raise
