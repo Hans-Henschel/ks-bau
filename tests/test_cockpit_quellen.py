@@ -4856,7 +4856,11 @@ def test_e16_tests_ci_ohne_uebersprungene_laeufe(tmp_path, monkeypatch, capsys, 
         assert rc == 0
         assert [r['titel'] for r in daten['laeufe']] == [str(i) for i in range(11, 1, -1)]
         assert daten['zaehlung']['skipped'] == 0  # bestehendes Schemafeld bleibt
-    assert befehle[0][befehle[0].index('--limit') + 1] == '100'
+    [args] = befehle
+    assert args[:3] == ['gh', 'run', 'list']
+    assert args[args.index('-R') + 1] == 'Hans-Henschel/ks-bau'
+    assert args[args.index('--workflow') + 1] == 'ks-bau-pruefung.yml'
+    assert args[args.index('--limit') + 1] == str(cq.TEST_ABRUF_LIMIT) == '100'
 
 
 def test_e16_pruef_runden_beider_projekte(tmp_path, monkeypatch, ke, w10_quellgrenzen):
@@ -4954,20 +4958,6 @@ def test_e16_papier_ort_fehlt_ist_fehler(tmp_path, monkeypatch, capsys):
             assert papier.as_posix() in aus.err.replace('\\\\', '/').replace('\\', '/'), (fall, quelle)
 
 
-def test_e16_tests_ci_fragt_ks_bau(tmp_path, monkeypatch, capsys):
-    _e16_umgebung(monkeypatch, tmp_path)
-    aufrufe = []
-    monkeypatch.setattr(cq, 'aufruf', lambda args, **kw: aufrufe.append(args) or '[]')
-    assert cq.main(['tests_ci']) == 0
-    [args] = aufrufe
-    assert args[:3] == ['gh', 'run', 'list']
-    assert '-R' in args, args
-    assert args[args.index('-R') + 1] == 'Hans-Henschel/ks-bau'
-    assert args[args.index('--workflow') + 1] == 'ks-bau-pruefung.yml'
-    # E16: Abruffenster 100, erst danach skipped entfernen und TEST_LIMIT nehmen.
-    assert args[args.index('--limit') + 1] == str(cq.TEST_ABRUF_LIMIT)
-
-
 def test_e16_wiedervorlagen_mit_papier_ort(tmp_path, monkeypatch, capsys):
     ort = _e16_umgebung(monkeypatch, tmp_path)
     gesetzt = tmp_path / 'anderes_papier'
@@ -5009,6 +4999,70 @@ def test_e16_graph_beide_projekte(tmp_path, monkeypatch):
     assert d['quittungen'] == 4
     assert sorted(r['ticket'] for r in d['laeufe']) == [1, 2, 3, 4]
     assert 'nicht_lesbar' not in d
+
+
+@pytest.mark.parametrize('papier_variable', [None, '', '   ', 'gesetzt'])
+def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, papier_variable):
+    import cockpit_kurz as kurz
+    from test_cockpit_uebersetzer import freigabe_eintrag
+    _e16_umgebung(monkeypatch, tmp_path)
+    papier = cq.papier_ort()
+    if papier_variable == 'gesetzt':
+        papier = tmp_path / 'anderes_papier'
+        papier.mkdir()
+        monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
+    elif papier_variable is None:
+        monkeypatch.delenv('KS_PAPIER_ROOT', raising=False)
+    else:
+        monkeypatch.setenv('KS_PAPIER_ROOT', papier_variable)
+    code = tmp_path / 'code'
+    code.mkdir()
+    monkeypatch.setattr(kurz, 'ROOT', code)
+    freigabe = code / 'freigabe.json'
+    monkeypatch.setattr(kurz, 'FREIGABE_DATEI', freigabe)
+    freigabe.write_text(json.dumps({'handgriff': freigabe_eintrag('beleg.json')}), encoding='utf-8')
+    beleg = papier / 'beleg.json'
+    beleg.write_text('{}', encoding='utf-8')
+    assert kurz.freigegeben('handgriff')
+    beleg.rename(papier / 'beleg.weg')
+    (code / 'beleg.json').write_text('{}', encoding='utf-8')
+    assert not kurz.freigegeben('handgriff')  # Code-Beleg ersetzt Papier niemals.
+
+
+def test_e16_vergessen_ueberlebt_kaputten_ort(tmp_path, monkeypatch):
+    _e16_umgebung(monkeypatch, tmp_path)
+    monkeypatch.setenv('KS_SYSTEM_ORT', 'relativ/ungueltig')
+    monkeypatch.setattr(cq, 'worker_faelle', lambda: [])
+    monkeypatch.setattr(cq, 'ticket_liste', lambda **kw: ([], None))
+    daten = cq.vergessen()
+    assert daten['faellige_wiedervorlagen'] is None
+    assert daten['ideen_offen'] == daten['geparkte_tickets'] == 0
+    assert any('Wiedervorlagen ausgefallen' in h and 'KS_SYSTEM_ORT' in h for h in daten['hinweise'])
+
+
+@pytest.mark.parametrize('buch', [False, True])
+def test_e16_lf_lesen_ueberlebt_kaputten_ort(buch):
+    import wurzeln
+    def kaputt(**kw):
+        raise wurzeln.WurzelFehler('KS_SYSTEM_ORT: relativ/ungueltig')
+    ergebnis = cq._lf_lesen(kaputt, cq._lf_uhr() + 10, 5, buch=buch)
+    assert 'fehler' in ergebnis and 'daten' not in ergebnis
+    assert 'ungültig oder ausgefallen' in ergebnis['fehler']
+
+
+@pytest.mark.parametrize('nur_abgebrochen', [False, True])
+def test_e16_abgebrochener_lauf_ist_kein_ausfall(tmp_path, monkeypatch, capsys, nur_abgebrochen):
+    _e16_umgebung(monkeypatch, tmp_path)
+    roh = [_e16_ci_lauf(i, 'cancelled' if nur_abgebrochen or i >= 12 else 'success') for i in range(50)]
+    monkeypatch.setattr(cq, 'aufruf', lambda *a, **k: json.dumps(roh))
+    assert cq.main(['tests_ci']) == 0
+    aus = capsys.readouterr()
+    daten = json.loads(aus.out)
+    if nur_abgebrochen:
+        assert not isinstance(daten, dict) and 'FEHLER' in aus.err
+    else:
+        assert [r['titel'] for r in daten['laeufe']] == [str(i) for i in range(11, 1, -1)]
+        assert daten['zaehlung'] == dict(success=10, failure=0, skipped=0, sonstige=0)
 
 
 def test_e16_routinen_prueft_gelesenen_ort(tmp_path, monkeypatch, capsys):

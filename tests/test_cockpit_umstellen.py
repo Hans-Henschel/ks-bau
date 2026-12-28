@@ -284,7 +284,10 @@ def welt(tmp_path, monkeypatch):
     w.daten = tmp_path / 'cockpit/assets/daten'
     w.daten.mkdir(parents=True)
     (w.daten / 'tickets.json').write_text(json.dumps(dict(zustand='ok', daten={})), encoding='utf-8')
-    monkeypatch.setenv('KS_COCKPIT_ORDNER', str(w.daten.parent.parent))
+    # Ausgabe ist eine Systemgrenze: kein Shell-Override, den die Vorpruefung verbietet.
+    import cockpit_erzeuger
+    monkeypatch.delenv('KS_COCKPIT_ORDNER', raising=False)
+    monkeypatch.setattr(cockpit_erzeuger, 'ausgabeort', lambda: w.daten.parent.parent)
     # Das Skript liegt in der Kopie: so leitet es sie aus __file__ ab.
     ziel = w.kopie / 'scripts/cockpit_umstellen.py'
     shutil.copyfile(quelle, ziel)
@@ -335,6 +338,78 @@ def _lauf(welt, capsys, *argv):
 def _wie_vorher(welt, vorher):
     assert welt.stand() == vorher
     assert all(aktiv for _, aktiv in welt.stand().values())
+
+
+@pytest.mark.parametrize('code', ['0x800710E0', '2147946720', '-2147020576'])
+@pytest.mark.parametrize('fehler', [None, 'abgleich', 'prozess', 'anderer'])
+def test_abgelehnter_start_wartet_auf_laufenden(welt, capsys, monkeypatch, fehler, code):
+    original = welt.modul.schtasks
+    def planer(args):
+        if args[0] == '/run' and args[-1] == NAMEN[0]:
+            original(args)  # Planung gewinnt das Rennen unmittelbar vor /run.
+            if fehler == 'anderer':
+                raise ks_ort_abgleich.AbgleichFehler('Zugriff verweigert')
+            if fehler == 'abgleich':
+                raise ks_ort_abgleich.AbgleichFehler(f'schtasks /run endete mit Exit 1: {code}')
+            if fehler == 'prozess':
+                raise subprocess.CalledProcessError(1, ['schtasks', *args], stderr=code)
+            return code
+        return original(args)
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    if fehler == 'anderer':
+        assert rc != 0 and welt.stand() == welt.alt
+    else:
+        assert rc == 0, text
+        assert welt.stand() == welt.neu()
+        assert all(f'{n}: {welt.kopie}, exit=0' in text for n in NAMEN)
+        assert not welt.laeufe
+        assert len(welt.stellen('run', NAMEN[0])) == 1
+
+
+def test_tafel_quelle_zaehlt_nicht_beim_vergleich(welt, capsys, monkeypatch):
+    tafel = welt.daten / 'tafel.json'
+    tafel.write_text(json.dumps(dict(zustand='ok')), encoding='utf-8')
+    original = welt.modul.schtasks
+    def planer(args):
+        if args[0] == '/run':
+            tafel.write_text(json.dumps(dict(zustand='fehler')), encoding='utf-8')
+        return original(args)
+    monkeypatch.setattr(welt.modul, 'schtasks', planer)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert 'Quellen ok: 1' in text
+    assert welt.modul._quellenstand() == {'tickets': 'ok'}
+
+
+def test_bereits_laufend_meldet_nur_alle_zehn_sekunden(welt, capsys, monkeypatch):
+    original = welt.modul._aufgabe_info
+    meldungen = []
+    def info(name):
+        if name == NAMEN[0] and welt.stellen('enable', name) and welt.zeit < 21:
+            return dict(start=1, laeuft=True, exit=267009)
+        return original(name)
+    warten = welt.modul.warten
+    def schritt(sekunden):
+        text = capsys.readouterr().out
+        if 'Aufgabe laeuft bereits' in text:
+            meldungen.append(welt.zeit)
+        warten(sekunden)
+    monkeypatch.setattr(welt.modul, '_aufgabe_info', info)
+    monkeypatch.setattr(welt.modul, 'warten', schritt)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert len(meldungen) == 3
+    assert all(b - a >= 10 for a, b in zip(meldungen, meldungen[1:]))
+
+
+@pytest.mark.parametrize('wert', ['probe', '', '   '])
+def test_vorpruefung_verbietet_cockpit_ordner(welt, capsys, monkeypatch, wert):
+    monkeypatch.setenv('KS_COCKPIT_ORDNER', wert)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0
+    assert 'KS_COCKPIT_ORDNER' in text and 'Probe-Ordner' in text
+    assert not welt.aendernde() and not welt.sicherungen()
 
 
 def test_index_datei_ist_keine_quellenhuelle(welt, capsys):

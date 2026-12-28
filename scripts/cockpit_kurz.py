@@ -71,10 +71,9 @@ def lesen(pfad):
 
 
 def freigegeben(sorte):
-    """Beleg nur lesen: expliziter Papier-Ort, sonst ROOT ohne Git-Abfrage.
+    """Beleg nur lesen: wie papier_ort() Variable, sonst Hauptordner.
 
-    Ohne lokalen Beleg bleibt die Sorte gesperrt; getrenntes Papier braucht
-    KS_PAPIER_ROOT, auch im numerischen Ticket-Ordner.
+    Fehlender oder nicht pruefbarer Papier-Beleg bleibt gesperrt.
     """
     e = lesen(FREIGABE_DATEI).get(sorte)
     if not isinstance(e, dict):
@@ -96,7 +95,8 @@ def freigegeben(sorte):
         # Dieselbe Frage wie _env_text in wurzeln: reiner Leerraum ist leer und
         # traegt keinen Ort; sonst faellt der Zweig in papiersuchende Git-Abfragen.
         papier_variable = (os.environ.get("KS_PAPIER_ROOT") or "").strip()
-        basis = Path(wurzeln.papier_basis()) if papier_variable else ROOT
+        basis = (Path(wurzeln.papier_basis()) if papier_variable
+                 else Path(wurzeln.systemorte().hauptordner))
         beleg = basis / e["beleg"]
         if beleg.is_file():
             return True

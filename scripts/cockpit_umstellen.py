@@ -169,6 +169,8 @@ def _aktivieren():
 
 
 def _vorpruefung(kopie):
+    if 'KS_COCKPIT_ORDNER' in os.environ:
+        raise ValueError('KS_COCKPIT_ORDNER entfernen: sonst wird der Probe-Ordner mit sich selbst verglichen')
     ort = os.environ.get("KS_SYSTEM_ORT")
     if not ort or not Path(ort).is_dir():
         raise ValueError("KS_SYSTEM_ORT fehlt oder ist kein Ordner")
@@ -188,10 +190,10 @@ def _vorpruefung(kopie):
 
 
 def _quellenstand():
-    from cockpit_erzeuger import ausgabeort
+    from cockpit_erzeuger import QUELLEN, ausgabeort
     ordner = ausgabeort() / 'assets/daten'
-    # index.json ist das Sammler-Verzeichnis (quellen/sammler_lauf_um), keine Huelle.
-    pfade = sorted(p for p in ordner.glob('*.json') if p.name != 'index.json')
+    # Nur der Takt: tafel hat einen eigenen Lauf, index ist keine Quelle.
+    pfade = sorted(p for p in ordner.glob('*.json') if p.stem in QUELLEN)
     return {p.stem: json.loads(p.read_text(encoding='utf-8'))['zustand'] for p in pfade}
 
 
@@ -203,18 +205,38 @@ def _quellen_vergleichen(vorher):
     print(f"Quellen ok: {sum(z == 'ok' for z in nachher.values())}", flush=True)
 
 
+def _start_abgelehnt(ergebnis):
+    """Nur ERROR_REQUEST_REFUSED: der planmaessige Lauf gewinnt /run."""
+    texte = [str(ergebnis)]
+    if isinstance(ergebnis, subprocess.CalledProcessError):
+        texte.extend(str(t) for t in (ergebnis.returncode, ergebnis.stdout, ergebnis.stderr) if t is not None)
+    return bool(re.search(r'(?<![\w-])(?:0x800710e0|2147946720|-2147020576)(?!\w)',
+                          '\n'.join(texte), re.I))
+
+
 def _starten(kopie, quellen):
     for name in NAMEN:
         vorher = aufgabe_startzeit(name)
         # Aktivieren kann bereits einen planmaessigen Lauf ausloesen. Erst dessen
         # Ende abwarten; ein NEUER Lauf nach vorher gilt auch ohne eigenes /run.
         info = _aufgabe_info(name)
+        letzte_meldung = None
         while info['laeuft']:
-            print(f'{name}: Warten: Aufgabe laeuft bereits', flush=True)
+            jetzt = uhr()
+            if letzte_meldung is None or jetzt - letzte_meldung >= MELDEABSTAND:
+                print(f'{name}: Warten: Aufgabe laeuft bereits', flush=True)
+                letzte_meldung = jetzt
             warten(SUCHABSTAND)
             info = _aufgabe_info(name)
         if info['start'] <= vorher:
-            schtasks(["/run", "/tn", name])
+            try:
+                ergebnis = schtasks(["/run", "/tn", name])
+            except (abgleich.AbgleichFehler, subprocess.CalledProcessError) as exc:
+                if not _start_abgelehnt(exc):
+                    raise
+                ergebnis = exc
+            if _start_abgelehnt(ergebnis):
+                print(f'{name}: /run abgelehnt (0x800710E0); planmaessigen Lauf abwarten', flush=True)
         gesehen = False
         letzte_meldung = None  # Auch einen noch ausstehenden Start sofort zeigen.
         while True:
