@@ -777,7 +777,13 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
             from kontra import hat_zaehlende_zeile
             if hat_zaehlende_zeile((envelope or {}).get('raw_output') or ''):
                 verdict = 'BEFUND'
-        usable = urteil_verwertbar(role, verdict, status, meta)
+        dienst = slot.get('sammeldienst')
+        dienst_ok = dienst is None or dienst.get('verwertbar') is True
+        dienst_negativ = slot['status'] == 'abgeschlossen' and not dienst_ok
+        if dienst_negativ:
+            warnings.append(label + ': ' + dienst.get('grund', 'nicht verwertbar: Nachpruefung nicht ermittelbar'))
+        usable = (slot['status'] == 'abgeschlossen' and dienst_ok
+                  and urteil_verwertbar(role, verdict, status, meta))
         rows = measurements[index]
         linked = (len(rows) == 1 and rows[0].get('huelle_id') and rows[0].get('trace_id')
                   and len(identities[('huelle', rows[0]['huelle_id'])]) == 1
@@ -810,9 +816,27 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
             ts = [(g.get('usageDetails') or {}).get('total') for g in gens]
             costs = sum(cs) if all(_e7_zahl(c) for c in cs) else None
             tokens = sum(ts) if all(_e7_zahl(t) for t in ts) else None
+        from scripts.harness_vergleich import _cachekosten_grund
+        cachegrund = _cachekosten_grund(slot, gens or [])
+        if cachegrund:
+            costs = None
+            warnings.append(label + ': ' + cachegrund)
+        if not dienst_ok:
+            costs = tokens = None
         if not complete or costs is None or tokens is None:
             warnings.append(label + ': unvollstaendige Generationen/Kosten/Tokens')
         reference = case.get('referenz')
+        # R15: grobe, eigene Kennzahl nur fuer Urteil GO/NO-GO gegen die
+        # Fall-Referenz; Fundstelle/Kategorie bleiben aussen vor.
+        urteil_gleich_fall = (
+            status == 'ok' and usable and linked and slot['status'] == 'abgeschlossen'
+            and slot['versuch'] == versuch and role in ('plan', 'audit', 'kontra')
+            and reference in ('GO', 'NO-GO')
+            and seen[(fid, harness, slot['versuch'])] == 1
+            and result.get('kat') not in ('zugriff_aussen', 'spur_fehlt',
+                                          'betrieb', 'lauf_fehler')
+            and verdict in ('GO', 'NO-GO')
+            and result.get('soll', reference) == reference)
         quality = (status == 'ok' and usable and linked and slot['status'] == 'abgeschlossen'
                    and slot['versuch'] == versuch and role not in ('treue', 'bau')
                    and reference in ('GO', 'NO-GO')
@@ -854,6 +878,11 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
                  'dauer': duration if _e7_zahl(duration) else None, 'status': status,
                  'gestartet': slot['status'] != 'reserviert', 'huelle': bool(linked),
                  'verwertbar': usable, 'qualitaet': bool(quality), 'treffer': hit,
+                 'urteil_gleich_fall': bool(urteil_gleich_fall),
+                 'nicht_verwertbar': dienst_negativ,
+                 'fremdpfade_im_prompt': (slot['fremdpfade_im_prompt']
+                     if type(slot.get('fremdpfade_im_prompt')) is int
+                     and slot['fremdpfade_im_prompt'] >= 0 else None),
                  'referenz': reference, 'kosten': costs, 'tokens': tokens,
                  'expected': expected, 'router_korrektur': case.get('wertung'),
                  'antwort': (envelope or {}).get('raw_output'), 'urteil': verdict,
@@ -870,11 +899,20 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
         okds = [e['dauer'] for e in entries if e['dauer'] is not None and e['status'] == 'ok']
         cs = [e['kosten'] for e in entries if e['kosten'] is not None]
         ts = [e['tokens'] for e in entries if e['tokens'] is not None]
+        fremdpfade = [e['fremdpfade_im_prompt'] for e in entries
+                      if e['fremdpfade_im_prompt'] is not None]
         audits = [e['audit'] for e in independent if role == 'bau' and type(e['audit']) is bool]
+        dienst_verwertbar = [e for e in independent if not e['nicht_verwertbar']]
+        ug = [e for e in entries if e['urteil_gleich_fall']]
+        ug_go = [e for e in ug if e['referenz'] == 'GO']
+        ug_nogo = [e for e in ug if e['referenz'] == 'NO-GO']
         cells.append({'modell': model, 'rolle': role, 'harness': harness,
                       'sollfaelle': len(manifest['rollen'][role]['reihenfolge']),
                       'reservierungen': len(entries), 'starts': sum(e['gestartet'] for e in entries),
                       'huellen': sum(e['huelle'] for e in entries),
+                      'nicht_verwertbar': sum(e['nicht_verwertbar'] for e in entries),
+                      'fremdpfade_im_prompt': sum(fremdpfade) if fremdpfade else None,
+                      'fremdpfade_nicht_gemessen': len(entries) - len(fremdpfade),
                       'dauer_gesamt': _e7_dauern(ds), 'dauer_ok': _e7_dauern(okds),
                       'kosten_usd': sum(cs) if cs else None, 'kosten_n': len(cs),
                       'tokens': sum(ts) if ts else None, 'tokens_n': len(ts),
@@ -882,8 +920,12 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
                                        'n': sum(e['gestartet'] for e in entries)},
                       'ausfall': quote(sum(e['status'] != 'ok' for e in independent if e['gestartet']),
                                        sum(e['gestartet'] for e in independent)),
-                      'verwertbarkeit': quote(sum(e['verwertbar'] for e in independent), len(independent)),
+                      'verwertbarkeit': quote(sum(e['verwertbar'] for e in dienst_verwertbar), len(dienst_verwertbar)),
                       'referenztreffer': quote(sum(e['treffer'] for e in quality), len(quality)),
+                      'urteil_gleich': quote(sum(e['urteil'] == e['referenz'] for e in ug), len(ug)),
+                      'urteil_gleich_go': quote(sum(e['urteil'] == 'GO' for e in ug_go), len(ug_go)),
+                      'urteil_gleich_nogo': quote(sum(e['urteil'] == 'NO-GO' for e in ug_nogo),
+                                                  len(ug_nogo)),
                       'audit_bestanden': quote(sum(audits), len(audits))})
     pairs = []
     for role in sorted(selected_roles):
@@ -911,22 +953,36 @@ def e7_bericht(manifest, journal, *, messung_leser=None, versuch=1,
                       'pr2_saetze': projected, 'dauer_differenz': difference,
                       'mass': 'Referenzgleichheit (PR2 blockiert); erkannt bleibt separat, keine Rundenpflicht'})
     return {'modus': 'e7', 'versuch': versuch, 'messluecken': warnings,
+            'treue': 'nicht gemessen (kein Fallsatz)',
             'zellen': cells, 'paare': pairs, 'rohwerte': raw}
 
 
 def e7_text(b):
-    lines = ['# E7 Harness-Vergleich', '', '## Messluecken']
+    lines = ['# E7 Harness-Vergleich', '', 'Treue: nicht gemessen (kein Fallsatz)', '', '## Messluecken']
     lines += ['- ' + w for w in b['messluecken']] or ['keine']
     lines += ['', 'Kleine Probe: keine belastbare Produktions-p90. Kosten: Listenpreis-Gegenwert, keine Rechnung.',
               'Dauer in Sekunden; Differenz pi minus opencode. Wiederholungen sind keine neuen Qualitaetsfaelle.']
     for cell in b['zellen']:
         lines += ['', f"## {cell['modell']} / {cell['rolle']} / {cell['harness']}"]
-        for key in ('referenztreffer', 'ausfall', 'verwertbarkeit', 'audit_bestanden'):
+        for key in ('referenztreffer', 'urteil_gleich', 'urteil_gleich_go',
+                    'urteil_gleich_nogo', 'ausfall', 'verwertbarkeit', 'audit_bestanden'):
             q = cell[key]
             value = 'zu wenig Fälle' if q['zu_wenig'] else q['quote']
-            lines.append(f"{key}: {value} ({q['k']}/{q['n']}; Wilson 95% {q['von']}..{q['bis']})")
+            zusatz = (' — grob: nur GO/NO-GO, Fundstelle ungeprüft'
+                      if key.startswith('urteil_gleich') else '')
+            lines.append(f"{key}: {value} ({q['k']}/{q['n']}; Wilson 95% {q['von']}..{q['bis']}){zusatz}")
         lines.append(json.dumps({k: v for k, v in cell.items() if not isinstance(v, dict)}, ensure_ascii=False))
         lines.append(f"Dauer gesamt/ok: {cell['dauer_gesamt']} / {cell['dauer_ok']}")
+        fremdpfade = cell['fremdpfade_im_prompt']
+        ungemessen = cell['fremdpfade_nicht_gemessen']
+        if fremdpfade is None:
+            lines.append('Fremdpfad im Prompt: nicht gemessen')
+        elif ungemessen:
+            lines.append(f'Fremdpfad im Prompt: {fremdpfade} '
+                         f"(nicht gemessen: {ungemessen} von {cell['reservierungen']} Laeufen)")
+        else:
+            lines.append(f'Fremdpfad im Prompt: {fremdpfade}')
+        lines.append(f"Nicht verwertbare Laeufe: {cell['nicht_verwertbar']}")
     lines += ['', '## Gueltige Paare', json.dumps(b['paare'], ensure_ascii=False)]
     return '\n'.join(lines)
 

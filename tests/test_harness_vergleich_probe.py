@@ -196,7 +196,10 @@ def test_faelle_je_rolle_startet_nur_die_ersten_n_in_manifestreihenfolge(tmp_pat
                     '--pi-version', 'fixture', '--opencode-version', 'fixture',
                     '--steuercommit', 'fixture', '--budget-usd', '100',
                     '--reservierung-usd', '1', '--faelle-je-rolle', 'plan=2']) == 0
-    order = manifest['rollen']['plan']['reihenfolge']
+    # Hans-Go Kommentar 7946148988: Probe braucht beide Referenzen.
+    order = [next(f for f in manifest['rollen']['plan']['reihenfolge']
+                  if next(x for x in manifest['faelle'] if x['fall'] == f)['referenz'] == ref)
+             for ref in ('NO-GO', 'GO')]
     assert calls == [(order[0], 'pi'), (order[0], 'opencode'),
                      (order[1], 'opencode'), (order[1], 'pi')]
     assert len(json.loads((tmp_path / 'journal/journal.json').read_bytes())['slots']) == 4
@@ -220,9 +223,14 @@ def test_faelle_je_rolle_bewahrt_ab_reihenfolge_und_resume(tmp_path):
     # Hans 2026-12-22, Kommentar 7930637355: costs no longer truncate selection.
     assert len(calls) == 6 and first['stoppgrund'] is None
     resumed = fahren(root, journal, adapter, faelle_je_rolle={'plan': 3})
-    order = manifest['rollen']['plan']['reihenfolge'][:3]
+    # Hans-Go Kommentar 7946148988: Referenzwechsel und ab N=4 Entkopplung.
+    refs = {f['fall']: f['referenz'] for f in manifest['faelle']}
+    ids = manifest['rollen']['plan']['reihenfolge']
+    nein = [f for f in ids if refs[f] == 'NO-GO']
+    ja = [f for f in ids if refs[f] == 'GO']
+    order = [nein[0], ja[0], nein[1]]
     assert calls == [(fid, cli) for i, fid in enumerate(order)
-                     for cli in (('pi', 'opencode') if i % 2 == 0 else ('opencode', 'pi'))]
+                     for cli in (('pi', 'opencode') if (i + i // 2) % 2 == 0 else ('opencode', 'pi'))]
     assert resumed['kopf']['faelle_je_rolle'] == {'plan': 3}
     fahren(root, journal, adapter, faelle_je_rolle={'plan': 3})
     assert len(calls) == 6

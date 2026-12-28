@@ -3380,7 +3380,11 @@ SELBSTLAUF_STILL_ENV = {SELBSTLAUF_STILL_VAR: "1"}
 
 
 class PiWerkzeugSpur:
-    """Nur Pfad-Argumente der Lese-Aufrufe, keine Suchtexte oder Ergebnisse."""
+    """Werkzeug-Spur fuer die Pruefung von Zugriffen nach aussen: Pfade und
+    Shell-Befehle. Ein Shell-Befehl wird vollstaendig gespeichert und kann
+    selbst Text enthalten (etwa ein Suchwort oder eingebetteter Datei-Inhalt);
+    Ergebnisse, Datei-Inhalte und Suchtexte der uebrigen Werkzeuge werden nie
+    gespeichert. Die Spur bleibt in lokalen Laufdateien."""
 
     def __init__(self):
         self.spur = []
@@ -3393,11 +3397,19 @@ class PiWerkzeugSpur:
         if not isinstance(obj, dict) or obj.get("type") != "tool_execution_start":
             return
         tool = obj.get("toolName")
-        if tool not in ("read", "grep", "find", "ls"):
-            return
         args = obj.get("args")
-        path = args.get("path", "." if tool != "read" else None) if isinstance(args, dict) else None
-        self.spur.append({"werkzeug": tool, "pfad": path})
+        if tool in ("read", "grep", "find", "ls"):
+            path = args.get("path", "." if tool != "read" else None) if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": tool, "pfad": path})
+        elif tool == "bash":
+            befehl = args.get("command") if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": "bash",
+                              "befehl": befehl if isinstance(befehl, str) else None})
+        elif tool in ("edit", "write"):
+            path = args.get("path") if isinstance(args, dict) else None
+            self.spur.append({"werkzeug": tool, "pfad": path})
+        else:
+            self.spur.append({"werkzeug": tool})
 
 
 class PiVerbrauch:
@@ -3410,8 +3422,8 @@ class PiVerbrauch:
             "ausgabe", "laenge_stopps", "ueberlauf_fehler", "verdichtung_laeufe",
             "verdichtung_eingabe", "verdichtung_cache_lesen", "verdichtung_cache_schreiben",
             "verdichtung_ausgabe", "verdichtung_usage_fehlt", "wiederholungen",
-            "usage_unvollstaendig", "fehler_ohne_usage", "verdichtung_wiederholungen",
-            "pflicht_fehlt", "cache_fehlt"), 0)
+            "usage_unvollstaendig", "fehler_ohne_usage", "abgewiesen_429",
+            "verdichtung_wiederholungen", "pflicht_fehlt", "cache_fehlt"), 0)
         self.daten.update(spitze_kontext=None, spitze_prompt=None, ueberlauf_prompt_max=None,
                           stop_gruende={}, verdichtungen=[])
         self._offen = None
@@ -3474,9 +3486,14 @@ class PiVerbrauch:
             if grund == "length":
                 d["laenge_stopps"] += 1
             if grund == "error":
-                if all(self._zahl(usage.get(k)) and usage[k] == 0 for k in self._felder):
-                    d["fehler_ohne_usage"] += 1
                 fehler = msg.get("errorMessage")
+                if all(self._zahl(usage.get(k)) and usage[k] == 0 for k in self._felder):
+                    # #3583 probe7b, 2026-12-25: HTTP 429 abgewiesen, keine Antwort,
+                    # keine Token; keine Messluecke, getrennt von echten Fehlern.
+                    if isinstance(fehler, str) and re.match(r"^\s*429\b", fehler):
+                        d["abgewiesen_429"] += 1
+                    else:
+                        d["fehler_ohne_usage"] += 1
                 if isinstance(fehler, str) and re.search(
                         r"exceeds the available context size", fehler, re.IGNORECASE):
                     d["ueberlauf_fehler"] += 1

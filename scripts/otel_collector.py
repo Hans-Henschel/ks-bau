@@ -69,6 +69,11 @@ mit Rand ab · Konsequenz: nach Ablauf gibt es KEINE Aussage ueber die
 laufende Konfiguration ("nicht ermittelbar") — fail-open, der Aufrufer
 behandelt das wie "eigene Konfiguration" und bricht nie ab."""
 
+# Wert: 30 s je Abfrage. Quelle: Messung 2026-12-24: Get-NetTCPConnection
+# 4,7-5,9 s, gesamtes pruefe_dienst mit 60-s-Grenze 5,5 s und passt.
+# Konsequenz: eine haengende Abfrage blockiert bis 30 s, dann Sperre.
+DIENST_PRUEF_TIMEOUT_S = 30.0
+
 FREMD_GRUND = "fremde Konfiguration; nicht anfassen"
 """Der eine Grund-Text, den `ensure` bei fremder Konfiguration zurueckgibt —
 `cli_adapter._collector_sicherstellen` reicht ihn in seiner Melde-Zeile durch."""
@@ -395,6 +400,57 @@ def erreichbar(host=None, port=None, timeout=ERREICHBAR_TIMEOUT):
             return True
     except (OSError, ValueError):
         return False
+
+
+def pruefe_dienst():
+    """Read-only proof: the listener at the destination owns CONFIG_PATH.
+
+    No PID file, lifecycle action or process-wide name search is evidence.
+    DIENST_PRUEF_TIMEOUT_S bounds each of the two queries; failure blocks E7.
+    """
+    result = {'zustand': 'nicht_ermittelbar', 'adresse': None, 'pid': None,
+              'konfiguration': None, 'erwartete_konfiguration': str(CONFIG_PATH)}
+    try:
+        host, port = _empfaenger()
+        result['adresse'] = f'http://[{host}]:{port}' if ':' in host else f'http://{host}:{port}'
+        if host.lower() not in ('127.0.0.1', 'localhost', '::1'):
+            return result
+        if not erreichbar(host, port):
+            result['zustand'] = 'nicht_erreichbar'
+            return result
+        if os.name != 'nt':
+            return result
+        # Query only the destination port, not the first collector process.
+        options = {'stdin': subprocess.DEVNULL, 'capture_output': True, 'text': True,
+                   'encoding': 'utf-8', 'errors': 'replace', 'timeout': DIENST_PRUEF_TIMEOUT_S}
+        cp = subprocess.run(['powershell', '-NoProfile', '-Command',
+                             (f'Get-NetTCPConnection -LocalPort {port} -State Listen '
+                              '| Select-Object -ExpandProperty OwningProcess')], check=False, **options,
+                            **verborgen_kwargs())
+        if cp.returncode:
+            return result
+        pids = {int(p.strip()) for p in cp.stdout.splitlines() if p.strip()}
+        if len(pids) != 1 or next(iter(pids)) <= 0:
+            return result
+        result['pid'] = pid = next(iter(pids))
+        cp = subprocess.run(['powershell', '-NoProfile', '-Command',
+                             ('Get-CimInstance Win32_Process -Filter '
+                              f'"ProcessId={pid}" | Select-Object -ExpandProperty CommandLine')], check=False, **options,
+                            **verborgen_kwargs())
+        if cp.returncode:
+            return result
+        words = _zerlegen(cp.stdout.strip())
+        if not words or Path(words[0]).name.lower() not in ('otelcol-contrib.exe', 'otelcol-contrib'):
+            return result
+        config = _config_aus_kommandozeile(cp.stdout.strip())
+        if not config:
+            return result
+        result['konfiguration'] = config
+        result['zustand'] = 'passt' if _gleicher_pfad(config, CONFIG_PATH) else 'fremd'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Unreadable operating-system evidence is not permission to start.
+        pass
+    return result
 
 
 def starte_dienst():
