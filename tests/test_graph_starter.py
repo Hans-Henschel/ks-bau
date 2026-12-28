@@ -1315,6 +1315,34 @@ def test_m2_steuer_variable_kommt_im_kind_an_namen_hinweis_ohne_wert(
     assert "Umgebungs-Grenze" in log_text           # die Grenze selbst
 
 
+def test_orts_variablen_erreichen_den_lauf(tmp_path, monkeypatch):
+    """Faengt verlorene Ortswerte im echten Datei-Transport, nicht den WMI-Start."""
+    import io
+    namen = gs._wurzeln.ENV_SYSTEM_ORT + gs._wurzeln.ENV_PAPIER_ROOT
+    weitere = gs._wurzeln.ENV_FREMD_ORDNER + gs._wurzeln.ENV_ARBEITSORDNER_DACH
+    for name in weitere:
+        monkeypatch.setenv(name, str(tmp_path / name))
+    erwartet = {name: str(tmp_path / name) for name in namen}
+    for name, wert in erwartet.items():
+        monkeypatch.setenv(name, wert)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "falsche_module"))
+    log_pfad = str(tmp_path / "orte.log")
+    gs._schreibe_kind_umgebung(log_pfad)
+    daten = json.loads(Path(gs._env_datei_pfad(log_pfad)).read_text(encoding="utf-8"))
+    assert "PYTHONPATH" not in daten["env"]
+    assert "PYTHONPATH" not in gs._STEUER_ENV
+    for name in weitere:
+        assert name not in daten["env"]
+        assert name not in gs._STEUER_ENV
+    for name in namen:
+        monkeypatch.delenv(name)
+    uebernommen, _fehlt = gs._kind_umgebung_uebernehmen(log_pfad, io.StringIO())
+    for name, wert in erwartet.items():
+        assert name in uebernommen
+        assert os.environ[name] == wert
+    assert not Path(gs._env_datei_pfad(log_pfad)).exists()
+
+
 # (e) Nachbesserung 2 (Audit R2, Umgebungs-Grenze laut): Zulassungsliste
 #     traegt die nicht-geheimen Telemetrie-Schalter von cli_adapter.py UND den
 #     PATH der aufrufenden Sitzung; Geheimnis-Namen bleiben draussen, Werte
@@ -3573,6 +3601,37 @@ def test_vorflug_plan_doc_absolut_bricht_ab(tmp_path, monkeypatch, capsys):
     argv = _basis_args(tmp_path)
     argv[argv.index("--plan-doc") + 1] = str(tmp_path / "auftrag.md")
     _vorflug_abgelehnt(monkeypatch, capsys, argv, "absolut")
+
+
+@pytest.mark.parametrize("papier_gesetzt", [False, True])
+@pytest.mark.parametrize("plan_auftrag", [False, True])
+def test_gesetzter_papier_ort_wird_genannt(
+        tmp_path, monkeypatch, capsys, papier_gesetzt, plan_auftrag):
+    """Faengt stille Plan-Wurzel aus Umgebung, nicht den echten WMI-Start."""
+    code = tmp_path / "code"
+    papier = tmp_path / "papier"
+    code.mkdir()
+    papier.mkdir()
+    for ort in (code, papier):
+        (ort / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    monkeypatch.setattr(gs, "REPO_ROOT", str(code))
+    for name in gs._wurzeln.ENV_PAPIER_ROOT:
+        monkeypatch.delenv(name, raising=False)
+    if papier_gesetzt:
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    flags = ["--plan-doc", "plan.md"]
+    if plan_auftrag:
+        flags += ["--plan-auftrag", "auftrag.md"]
+    args = gs.build_parser().parse_args(flags)
+    assert gs._vorflug_plan_docs(args) is None
+    ausgabe = capsys.readouterr()
+    assert ausgabe.out == ""
+    # V7: Wurzel und Quellenname sind der Vertrag, nicht der genaue Meldungssatz.
+    if papier_gesetzt:
+        assert papier.as_posix() in ausgabe.err
+        assert "KS_PAPIER_ROOT" in ausgabe.err
+    else:
+        assert ausgabe.err == ""
 
 
 def test_vorflug_plan_doc_fehlt_bricht_ab(tmp_path, monkeypatch, capsys):

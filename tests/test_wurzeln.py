@@ -32,12 +32,27 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 from _ort_hilfe import REPO, _ORTS_VARIABLEN, frisch, ohne_orte  # noqa: E402,F401
 from _ort_hilfe import PROBE_ORT  # noqa: E402
 
+@pytest.fixture(scope="module")
+def _neutraler_arbeitsbaum(tmp_path_factory):
+    """Allgemeiner Wurzel-Vertrag an einem echten fremden Git-Baum."""
+    haupt = _bestand(tmp_path_factory.mktemp("wurzel_vertrag") / "Werkstatt")
+    (haupt / "tests").mkdir()
+    return haupt
+
+
 @pytest.fixture(autouse=True)
-def _ohne_orts_einstellung(monkeypatch):
+def _ohne_orts_einstellung(monkeypatch, _neutraler_arbeitsbaum):
     """Eine am Rechner gesetzte Ort-Einstellung darf keinen Test verschieben
     (auch nicht die Kindprozesse, die `os.environ` erben)."""
     for name in ("KS_SYSTEM_ORT", "KS_PAPIER_ROOT"):
         monkeypatch.delenv(name, raising=False)
+    # V7: Keine Pruefung abschwaechen: Die allgemeinen Vorgabe-Tests brauchen
+    # einen fremden Git-Baum, nicht den echten ks-bau-Ticketbaum mit Pflicht-
+    # Papier. Git und Papier-Schutz bleiben echt; Erwartungen unveraendert.
+    # _HIER ist hier nur der Test-CWD; _SCRIPTS und __file__ bleiben am Code.
+    monkeypatch.chdir(_neutraler_arbeitsbaum)
+    monkeypatch.setattr(sys.modules[__name__], "_HIER",
+                        str(_neutraler_arbeitsbaum / "tests"))
 
 
 # W9.12: _git_toplevel -> workspace_root; _finde_bau_system_standort ->
@@ -707,6 +722,8 @@ def test_standort_posix_und_windows_als_zeichenketten(monkeypatch, main, dach, d
     monkeypatch.setattr(w, "_lese_hauptordner_vermerk", lambda _: None)
     assert w._finde_bau_system_standort("probe") == (main, dach, drive)
     monkeypatch.setattr(w, "_WORKTREE_DAECHER", ((re.escape(drive), re.escape(dach)),))
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT",
+                        tuple(os.environ.get(n) for n in w.ENV_SYSTEM_ORT))
     muster = w.worktree_prefix_re()
     assert muster.match(main + "/scripts/x.py")
     assert not muster.match(main + "-fremd/scripts/x.py")
@@ -908,6 +925,7 @@ def test_anzeige_lauf_mit_ungueltigem_system_ort_endet_mit_exit_2(tmp_path):
 def test_worktree_praefix_mit_ungueltigem_ort_bricht_beim_gebrauch_ab(monkeypatch,
                                                                       tmp_path):
     monkeypatch.setattr(w, "_WORKTREE_DAECHER", None)
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
     monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "fehlt"))
     with pytest.raises(w.WurzelFehler, match="system_ort"):
         w.worktree_prefix_re()
@@ -926,6 +944,22 @@ def test_worktree_praefix_meldet_leeren_system_ort():
         stdin=subprocess.DEVNULL, timeout=60, **verborgen_kwargs())
     assert (out.returncode, out.stdout.strip()) == (0, "True"), out.stderr
     assert "KS_SYSTEM_ORT" in out.stderr and "LEER" in out.stderr
+
+
+def test_worktree_prefix_folgt_spaeter_gesetztem_ort(tmp_path, monkeypatch):
+    """Faengt ein beim Laden eingefrorenes Muster nach spaeterem Ortswechsel."""
+    ort = _ordner(tmp_path / "spaeter")
+    vorher = w.worktree_prefix_re()
+    monkeypatch.setenv("KS_SYSTEM_ORT", ort)
+    # Cache-Aenderungen des echten Aufrufs am Testende ebenfalls zurueckbauen.
+    monkeypatch.setattr(w, "_WORKTREE_DAECHER", w._WORKTREE_DAECHER)
+    monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
+    ziel = ort + "/Bau_System/x"
+    assert not vorher.match(ziel)
+    assert w.systemorte().hauptordner == ort + "/Bau_System"
+    assert w.worktree_prefix_re().match(ziel)
+    # V7: Keine erneute Berechnung zu verlangen pruefte ein Cache-Detail;
+    # der Ortswechsel bleibt durch das echte Muster und sein Ziel abgesichert.
 
 
 def test_worktree_praefix_folgt_system_ort(tmp_path):

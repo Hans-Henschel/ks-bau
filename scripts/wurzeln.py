@@ -884,6 +884,7 @@ def _worktree_daecher(meldungen: list):
     return ((re.escape(laufwerk), re.escape(dach)),)
 
 
+_WORKTREE_SYSTEM_ORT = tuple(os.environ.get(n) for n in ENV_SYSTEM_ORT)
 try:
     _lade_meldungen: list = []
     _WORKTREE_DAECHER = _worktree_daecher(_lade_meldungen)
@@ -902,11 +903,18 @@ def worktree_prefix_re():
 
     IGNORECASE (g:/G: beide). Ein leeres Daecher-Tupel kompiliert bewusst ein
     NIE-Treffer-Muster ((?!)) statt eines leer gemusterten Prefixes."""
+    global _WORKTREE_DAECHER, _WORKTREE_SYSTEM_ORT
+    # Der abgekoppelte Lauf uebernimmt die Orts-Variable erst nach dem Import.
+    ort = tuple(os.environ.get(n) for n in ENV_SYSTEM_ORT)
+    geaendert = ort != _WORKTREE_SYSTEM_ORT
     # Leeres Laufwerk liefert fuer POSIX genau einen fuehrenden Slash.
     daecher = _WORKTREE_DAECHER
-    if daecher is None:
+    if daecher is None or geaendert:
         meldungen: list = []
         daecher = _worktree_daecher(meldungen)
+        if geaendert:
+            _WORKTREE_DAECHER = None if meldungen else daecher
+            _WORKTREE_SYSTEM_ORT = ort
         for m in meldungen:
             print("[wurzeln] ⚠ " + m, file=sys.stderr)
     aeste = "|".join(drive + "/" + dach
