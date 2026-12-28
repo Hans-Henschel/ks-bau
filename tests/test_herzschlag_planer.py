@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
+import io
 import subprocess
 import threading
 
@@ -257,12 +258,17 @@ def test_5448_wiederlesen_und_parallel_ein_versand(welt):
     with ThreadPoolExecutor(max_workers=4) as pool:
         ergebnisse = list(pool.map(lambda _: welt.run(), range(4)))
     assert ergebnisse == [(0, "keine_sitzung")] * 4
+    vorher = welt.zeilen()
+    aufrufe = list(welt.calls)
     welt.run()
     assert len(welt.sends) == 1
     assert welt.anzahl()[1] == 1
-    # V7: Fuenf Beginn-Zeilen, ein Versand und vier reserviert-Abschluesse.
-    assert sorted(z["ergebnis"] for z in welt.zeilen()) == sorted(
-        ["begonnen"] * 5 + ["gesendet"] + ["reserviert"] * 4)
+    # V7 Runde 6: Wiederlesen ist still; nur echte atomare Verlierer protokollieren.
+    assert welt.zeilen() == vorher and welt.calls == aufrufe
+    ausgaenge = [z["ergebnis"] for z in vorher]
+    assert ausgaenge.count("gesendet") == 1
+    assert set(ausgaenge) <= {"begonnen", "reserviert", "gesendet"}
+    assert ausgaenge.count("reserviert") <= 3
 
 
 @pytest.mark.parametrize("direkt", ["eigen", "unzugestellt", "fehler"])
@@ -332,10 +338,12 @@ def test_5448_reservierung_verfaellt_nach_14_tagen(welt, monkeypatch):
     bestand = hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
     assert set(bestand) == {"grenze", "frisch", "unlesbar", "300"}
     welt.run()
-    assert welt.anzahl() == (2, 1) and len(welt.sends) == 1
-    # Auch beim Duplikat muss die Bereinigung gespeichert werden.
+    # V7 Runde 6: Bereits reservierte ID sucht/schreibt nichts; Bereinigung nur atomar.
+    assert welt.anzahl() == (1, 1) and len(welt.sends) == 1
     monkeypatch.setattr(hz, "_jetzt", lambda: jetzt + datetime.timedelta(seconds=2))
     welt.run()
+    assert "grenze" in hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
+    assert not hz._planer_reservieren(bestand["300"])
     assert "grenze" not in hz.ablage_zustand.lies(hz.PLANER_RESERVIERUNG)
     assert len(welt.sends) == 1
     monkeypatch.setattr(hz, "_jetzt", lambda: jetzt + datetime.timedelta(days=14, seconds=1))
@@ -506,13 +514,16 @@ def test_5448_zugestellt_trotz_protokollfehler(welt, monkeypatch, capsys, dauerh
     monkeypatch.setattr(hz.ablage_zustand, "anhaengen", anhaengen)
     assert welt.run() == (0, "keine_sitzung")
     aus = capsys.readouterr()
-    assert "zugestellt, Protokoll fehlt" in aus.err and "Nachlieferbedarf" not in aus.err
+    # V7 Runde 6: Ein reparierter Schreibfehler ist kein fehlendes Protokoll.
+    assert ("zugestellt, Protokoll fehlt" in aus.err) is dauerhaft
+    assert "Nachlieferbedarf" not in aus.err
     assert welt.anzahl() == (1, 1) and len(welt.sends) == 1
     assert hz.main(["lage"]) == 0
     aus = capsys.readouterr()
     assert "Nachlieferbedarf" not in aus.out and "unklar" not in aus.out
     welt.run()
-    assert welt.anzahl() == (2, 1) and len(welt.sends) == 1
+    # V7 Runde 6: vorhandene Reservierung beendet den Zusatzweg vor der Suche.
+    assert welt.anzahl() == (1, 1) and len(welt.sends) == 1
 
 
 @pytest.mark.parametrize("defekt", ["abbruch", "protokoll", "filter", "trocken", "normal"])
@@ -575,11 +586,10 @@ def test_5448_abbruch_vor_reservierung_sichtbar(welt, monkeypatch, capsys, defek
     assert zeile["zeit"] == reserviert["zeit"]
     if defekt == "normal":
         assert welt.zeilen()[0]["zeit"] == zeile["zeit"]
+        vorher = welt.zeilen()
         welt.run()
-        beginn, ende = welt.zeilen()[-2:]
-        assert beginn["ergebnis"] == "begonnen" and ende["ergebnis"] == "reserviert"
-        assert beginn["zeit"] == ende["zeit"] != reserviert["zeit"]
-        assert ende["nachliefern"] == "nein" and welt.anzahl() == (2, 1)
+        # V7 Runde 6: Wiederlesen erzeugt weder Beginn noch reserviert-Ergebnis.
+        assert welt.zeilen() == vorher and welt.anzahl() == (1, 1)
 
 
 def test_5448_gekuerzte_orca_liste_ist_fehler(welt, monkeypatch, capsys):
@@ -617,15 +627,18 @@ def test_5448_versuch_kennung_trennt_gleiche_uhrzeit(welt, monkeypatch, capsys):
             raise KeyboardInterrupt("Abbruch nach Reservierung")
         return original(befehl, sekunden, was)
 
+    # V7 Runde 6: Zweiter Versuch muss schon vor der Reservierung begonnen haben;
+    # spaeteres Wiederlesen ist jetzt still. So bleibt der echte Renn-Verlierer geprueft.
+    zweite_basis = hz._planer_beginnen(**welt.felder)
     monkeypatch.setattr(hz, "_lauf", lauf)
     with pytest.raises(KeyboardInterrupt):
         welt.run()
     monkeypatch.setattr(hz, "_lauf", original)
-    welt.run()
+    hz._planer_zusatz(**welt.felder, basis=zweite_basis)
     assert hz.main(["lage"]) == 0
     aus = capsys.readouterr()
     assert "unklar" in aus.out and welt.felder["url"] in aus.out
-    erster, zweiter, ende = welt.zeilen()
+    zweiter, erster, ende = welt.zeilen()
     assert erster["zeit"] == zweiter["zeit"] == ende["zeit"]
     assert erster["versuch"] != zweiter["versuch"] == ende["versuch"]
     assert len(erster["versuch"]) == 32 and int(erster["versuch"], 16) >= 0
@@ -775,8 +788,8 @@ def test_5448_issue_ohne_beschreibung_ist_luecke(welt, capsys, fehlend):
         assert "Zustaendigkeitsluecken (Manager klaert): 200" in aus.out
 
 
-@pytest.mark.parametrize("alt", ["fehler", "begonnen", "reservierung"])
-@pytest.mark.parametrize("neu", ["gefiltert", "planer_nicht_hier", "zustaendigkeitsluecke", "reserviert", "begonnen", "gesendet"])
+@pytest.mark.parametrize("alt", ["fehler", "begonnen", "reservierung", "unzugestellt"])
+@pytest.mark.parametrize("neu", ["gefiltert", "planer_nicht_hier", "eigen", "zustaendigkeitsluecke", "reserviert", "begonnen", "gesendet"])
 def test_5448_spaeteres_ergebnis_hebt_nachlieferbedarf_auf(welt, capsys, alt, neu):
     # Fehler: spaeterer regulaerer Abschluss hebt alten Nachlieferfall/unklar nicht auf.
     jetzt = hz._jetzt()
@@ -786,13 +799,19 @@ def test_5448_spaeteres_ergebnis_hebt_nachlieferbedarf_auf(welt, capsys, alt, ne
     if alt == "reservierung":
         assert hz.ablage_zustand.aendere(hz.PLANER_RESERVIERUNG, lambda _: {"300": basis})
     else:
-        hz._planer_ergebnis(basis, alt, "alter Fehler", nachliefern=alt == "fehler")
+        hz._planer_ergebnis(basis, alt, "alter Fehler", nachliefern=alt in {"fehler", "unzugestellt"})
     hz._planer_ergebnis(dict(basis, zeit=jetzt.isoformat(), versuch="neu"), neu, "neuer Abschluss")
     capsys.readouterr()
     assert hz.main(["lage"]) == 0
     aus = capsys.readouterr()
-    assert ("Nachlieferbedarf" in aus.out) is (neu in {"reserviert", "begonnen"})
-    if neu == "zustaendigkeitsluecke":
+    # V7 Runde 6: oertliche Negativbefunde schliessen nur Vor-Reservierungs-Faelle.
+    offen = (neu in {"reserviert", "begonnen"}
+             or (alt == "unzugestellt" and neu != "gesendet")
+             or (neu in {"planer_nicht_hier", "eigen"} and alt == "reservierung"))
+    assert ("Nachlieferbedarf" in aus.out) is offen
+    if alt == "unzugestellt" and neu != "gesendet":
+        assert "alter Fehler" in aus.out
+    if neu == "zustaendigkeitsluecke" and alt != "unzugestellt":
         assert "Zustaendigkeitsluecken (Manager klaert): 200" in aus.out
     assert welt.anzahl() == (0, 0)
 
@@ -831,8 +850,104 @@ def test_5448_protokollfehler_aendert_ergebnis_nicht(welt, monkeypatch, capsys, 
         assert "Protokoll fehlt" in aus.err and ergebnis in aus.err
         assert welt.felder["url"] in aus.err
     else:
+        assert "Protokoll fehlt" not in aus.err
         assert welt.zeilen()[-1] == versuche[0]
     assert welt.anzahl() == ((0, 0) if ergebnis == "gefiltert" else (1, 1))
+
+
+@pytest.mark.parametrize("ausgang", ["gesendet", "unzugestellt", "abbruch"])
+def test_5448_reservierte_id_ohne_suche_und_ohne_neue_zeilen(welt, monkeypatch, capsys, ausgang):
+    # Fehler: Direktfehler wiederholt Suche/Protokoll; reserviert verdeckt Sendefehler.
+    # Nachbar: wiederlesen_und_parallel_ein_versand prueft nur den Versandzaehler.
+    welt.ordner(100, session="plan")
+    welt.ordner(200, "Ticket-Sitzung", session="direkt")
+    welt.sendefehler.add("orca_session_id:direkt")
+    if ausgang == "unzugestellt":
+        welt.sendefehler.add("orca_session_id:plan")
+    if ausgang == "abbruch":
+        basis = hz._planer_basis(**{k: welt.felder[k] for k in ("ticket", "kommentar_id")},
+                                 url=welt.felder["url"])
+        assert hz._planer_reservieren(basis)
+    else:
+        welt.run()
+    vorher = welt.zeilen()
+    aufrufe = list(welt.calls)
+    def suche_verboten():
+        pytest.fail("Reservierte ID darf keinen Ordner suchen")
+    monkeypatch.setattr(hz, "_planer_sitzungen", suche_verboten)
+    vorher_anzahl = welt.anzahl()
+    for _ in range(3):
+        assert welt.run() == (1, "unzugestellt")
+    assert welt.anzahl() == vorher_anzahl and welt.zeilen() == vorher
+    # Nur der unveraenderte Direktweg darf weiterhin je Liste + Versand aufrufen.
+    neue_aufrufe = welt.calls[len(aufrufe):]
+    assert len(neue_aufrufe) == 6
+    assert all("--worktree" in c or "orca_session_id:direkt" in c for c in neue_aufrufe)
+    capsys.readouterr()
+    assert hz.main(["lage"]) == 0
+    aus = capsys.readouterr()
+    assert ("Nachlieferbedarf" in aus.out) is (ausgang != "gesendet")
+
+
+@pytest.mark.parametrize("art", ["false", "oserror"])
+def test_5448_ziel_nicht_gesichert_sendet_trotzdem(welt, monkeypatch, capsys, art):
+    # Fehler: optionale Ziel-Nachschau sperrt den einzigen Versandversuch.
+    # Nachbar: zugestellt_trotz_protokollfehler stoert erst nach dem Versand.
+    welt.ordner(100, session="plan")
+    original = hz.ablage_zustand.aendere
+    aufrufe = []
+    def aendere(name, funktion, **kw):
+        if name == hz.PLANER_RESERVIERUNG:
+            aufrufe.append(name)
+            if len(aufrufe) == 2:
+                if art == "oserror":
+                    raise OSError("kurzer Schreibfehler")
+                return False
+        return original(name, funktion, **kw)
+    monkeypatch.setattr(hz.ablage_zustand, "aendere", aendere)
+    assert welt.run() == (0, "keine_sitzung")
+    assert [s["--to"] for s in welt.sends] == ["orca_session_id:plan"]
+    assert welt.zeilen()[-1]["ergebnis"] == "gesendet"
+    assert "Ziel" in capsys.readouterr().err
+    welt.run()
+    assert len(welt.sends) == 1 and welt.anzahl() == (1, 1)
+
+
+def test_5448_lage_ausgabe_mit_fremden_zeichen(welt, monkeypatch):
+    # Fehler: fremder Sendegrund/Link beendet lage unter Windows-cp1252.
+    # Nachbar: lage_ueberlebt_beschaedigte_eintraege prueft Eingabe, nicht Ausgabe.
+    basis = dict(zeit=hz._jetzt().isoformat(), versuch="test", ticket="200\U0001f600",
+                 kommentar_id="300", link="https://example.test/\u6f22", planer="100\u6f22",
+                 rechner="test", sitzung="plan")
+    hz._planer_ergebnis(basis, "unzugestellt", "Versand \U0001f600 \u6f22", nachliefern=True)
+    roh = io.BytesIO()
+    with io.TextIOWrapper(roh, encoding="cp1252", errors="strict") as aus:
+        monkeypatch.setattr(hz.sys, "stdout", aus)
+        assert hz.main(["lage"]) == 0
+        aus.flush()
+        text = roh.getvalue().decode("cp1252")
+        assert "Nachlieferbedarf" in text and r"\U0001f600" in text and r"\u6f22" in text
+
+
+@pytest.mark.parametrize("art", ["false", "oserror"])
+def test_5448_begonnen_ein_versuch_ohne_schlosswarten(welt, monkeypatch, capsys, art):
+    # Fehler: Beginn wartet am Schloss und wiederholt den Schreibversuch vor Direktweg.
+    # Nachbar: protokollfehler_aendert_ergebnis_nicht prueft Ergebniszeilen, nicht Beginn.
+    welt.ordner(100, session="plan")
+    original = hz.ablage_zustand.anhaengen
+    versuche = []
+    def anhaengen(name, zeile, **kw):
+        if name == hz.PLANER_PROTOKOLL and zeile["ergebnis"] == "begonnen":
+            versuche.append(kw)
+            if art == "oserror":
+                raise OSError("Schreibfehler")
+            return False
+        return original(name, zeile, **kw)
+    monkeypatch.setattr(hz.ablage_zustand, "anhaengen", anhaengen)
+    assert welt.run() == (0, "keine_sitzung")
+    assert len(versuche) == 1 and versuche[0]["timeout"] == 0
+    assert len(welt.sends) == 1 and welt.anzahl() == (1, 1)
+    assert "Protokoll fehlt" in capsys.readouterr().err
 
 
 def test_5448_trocken_und_lage(welt, monkeypatch, capsys):

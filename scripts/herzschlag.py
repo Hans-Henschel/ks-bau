@@ -800,6 +800,21 @@ def _planer_sitzungen():
     return lokal, fehler
 
 
+def _planer_schon_reserviert(kommentar_id):
+    """Nur lesen; dieselbe Altersgrenze wie die atomare Reservierung."""
+    eintraege = ablage_zustand.lies(PLANER_RESERVIERUNG, melder=_planer_ablage_fehler)
+    kennung = str(kommentar_id)
+    if kennung not in eintraege:
+        return False
+    eintrag = eintraege[kennung]
+    if isinstance(eintrag, dict) and isinstance(eintrag.get("zeit"), str):
+        try:
+            return _jetzt().timestamp() - _epoch(eintrag["zeit"], "Reservierungszeit") <= PLANER_RESERVIERUNG_FENSTER_S
+        except HerzschlagFehler:
+            pass
+    return True  # Unlesbare Zeit verfaellt auch unter dem Schloss nicht.
+
+
 def _planer_reservieren(basis):
     doppelt = False
     bereinigt = False
@@ -891,20 +906,19 @@ def _planer_ergebnis(basis, ergebnis, grund, nachliefern=False, trocken=False):
     if nachliefern:
         print("FEHLER: Planer-Zusatzweg Nachlieferbedarf: " + json.dumps(zeile, ensure_ascii=True),
               file=sys.stderr)
-    # Zwei Schreibversuche derselben Zeile (Auftrag Runde 5), kein Versand-Retry.
-    for schreibversuch in range(2):
+    # Beginn darf den Direktweg nicht am Schloss aufhalten (Hook-Vertrag timeout=0).
+    # Ergebnis: zwei identische Schreibversuche an der Bestandsgrenze, kein Versand-Retry.
+    beginn = ergebnis == "begonnen"
+    for _ in range(1 if beginn else 2):
         try:
-            if ablage_zustand.anhaengen(PLANER_PROTOKOLL, zeile, melder=lambda _: None):
+            if ablage_zustand.anhaengen(PLANER_PROTOKOLL, zeile, melder=lambda _: None,
+                                       timeout=0 if beginn else None):
                 return
         except Exception:
             pass
-        if schreibversuch == 0 and ergebnis in ("gesendet", "begonnen"):
-            hinweis = "zugestellt, Protokoll fehlt" if ergebnis == "gesendet" else "Protokoll fehlt"
-            print("FEHLER: Planer-Zusatzweg " + hinweis + ": " +
-                  json.dumps(zeile, ensure_ascii=True), file=sys.stderr)
-    if ergebnis not in ("gesendet", "begonnen"):
-        print("FEHLER: Planer-Zusatzweg Protokoll fehlt: " +
-              json.dumps(zeile, ensure_ascii=True), file=sys.stderr)
+    hinweis = "zugestellt, Protokoll fehlt" if ergebnis == "gesendet" else "Protokoll fehlt"
+    print("FEHLER: Planer-Zusatzweg " + hinweis + ": " +
+          json.dumps(zeile, ensure_ascii=True), file=sys.stderr)
     if ergebnis == "gesendet":
         try:
             _planer_reservierung_ziel(zeile)
@@ -927,6 +941,8 @@ def _planer_basis(ticket, kommentar_id, url):
 def _planer_beginnen(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=False):
     """Gesamte Zusatz-Vorbereitung kapseln; nach Direktweg bei Bedarf neu aufbauen."""
     try:
+        if not trocken and _planer_schon_reserviert(kommentar_id):
+            return False  # Zusatzweg fuer diesen Aufruf ganz erledigt; Direktweg bleibt.
         basis = _planer_basis(ticket, kommentar_id, url)
         text, marke = marke_abtrennen(text)
         if _filtergrund(text, marke, ticket) is None and not trocken:
@@ -940,6 +956,8 @@ def _planer_beginnen(*, ticket, kommentar_id, url, erstellt, autor, text, trocke
 
 def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=False, basis=None):
     """Entscheidung vor Protokollierung; kein Ablagefehler aendert das Ergebnis."""
+    if basis is False:
+        return
     try:
         if basis is None:
             basis = _planer_basis(ticket, kommentar_id, url)
@@ -975,7 +993,11 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
         basis["planer"] = planer
         basis["sitzung"] = sitzungen.get(planer)
         if not trocken:
-            _planer_reservierung_ziel(basis)
+            try:
+                _planer_reservierung_ziel(basis)
+            except Exception as exc:
+                print("FEHLER: Planer-Zusatzweg Ziel nicht gesichert: %s | %s" %
+                      (type(exc).__name__, json.dumps(basis, ensure_ascii=True)), file=sys.stderr)
         if "laeuft" in labels and kinder == 0:
             return "laeuft_ohne_kinder", "nur Direktweg", False
         if fehler or planer is None:
@@ -1006,8 +1028,14 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
     _planer_ergebnis(basis, ergebnis, grund, nachliefern=nachliefern, trocken=trocken)
 
 
+def _lage_ausgabe(text, *, file=None):
+    """Freitext an der Terminal-Grenze verlustarm als ASCII-Ersatzschreibweise."""
+    print(text.encode("ascii", "backslashreplace").decode("ascii"), file=file)
+
+
 def _planer_lage(jetzt):
     """Versuche nach (ID, versuch) abschliessen, Sendebeleg gilt fuer die ganze ID."""
+    print = _lage_ausgabe
     zeilen = []
     unlesbar = 0
     basisfelder = {"zeit", "versuch", "ticket", "kommentar_id", "link", "planer", "rechner", "sitzung"}
@@ -1049,11 +1077,13 @@ def _planer_lage(jetzt):
         print("FEHLER: Planer-Ablage nicht gelesen: %s" % exc, file=sys.stderr)
         reserviert = {}
     offene = {}
+    reservierte_versuche = set()
     for kennung, z in reserviert.items():
         if (not isinstance(z, dict) or not basisfelder <= z.keys()
                 or not isinstance(z["versuch"], str) or not z["versuch"]):
             print("FEHLER: Planer-Ablage unlesbarer Eintrag ID %s" % kennung, file=sys.stderr)
             continue
+        reservierte_versuche.add((str(kennung), z["versuch"]))
         try:
             zeit = zeit_lesen(z)
         except (ValueError, HerzschlagFehler, OverflowError, OSError):
@@ -1077,6 +1107,16 @@ def _planer_lage(jetzt):
     zaehler = {}
     faelle = {}
     abgeschlossen = {}
+
+    def hebt_auf(neu, alt):
+        if alt.get("ergebnis") == "unzugestellt":
+            return neu["ergebnis"] == "gesendet"
+        # Oertliche Negativbefunde beweisen nichts ueber einen reservierten Versand.
+        if neu["ergebnis"] in ("planer_nicht_hier", "eigen"):
+            return (alt.get("ergebnis") != "unzugestellt"
+                    and (str(alt["kommentar_id"]), alt["versuch"]) not in reservierte_versuche)
+        return True
+
     # Aeltere Versuche koennen spaeter ins Protokoll gelangen; Zeit, nicht Dateiposition.
     for zeit, z in sorted(frisch, key=lambda paar: paar[0]):
         ergebnis = z["ergebnis"]
@@ -1084,19 +1124,24 @@ def _planer_lage(jetzt):
             zaehler[ergebnis] = zaehler.get(ergebnis, 0) + 1
         kennung = str(z["kommentar_id"])
         if ergebnis not in ("begonnen", "reserviert") and z["nachliefern"] == "nein":
-            abgeschlossen[kennung] = zeit
-            faelle.pop(kennung, None)
+            abgeschlossen[kennung] = (zeit, z)
+            if kennung in faelle and hebt_auf(z, faelle[kennung][1]):
+                faelle.pop(kennung)
         if kennung not in gesendet and (z["nachliefern"] == "ja"
                                         or ergebnis == "zustaendigkeitsluecke"):
-            # reserviert/begonnen sind kein regulaerer Abschluss einer ID.
-            faelle[kennung] = (zeit, z, None)
+            # Ein gescheiterter Versand bleibt bis zu einem Sendebeleg sichtbar.
+            if kennung not in faelle or hebt_auf(z, faelle[kennung][1]):
+                faelle[kennung] = (zeit, z, None)
     for versuch, (zeit, z) in offene.items():
         kennung = versuch[0]
         if kennung in gesendet or versuch in fertig:
             continue
-        if zeit is not None and kennung in abgeschlossen and abgeschlossen[kennung] > zeit:
+        if (zeit is not None and kennung in abgeschlossen
+                and abgeschlossen[kennung][0] > zeit and hebt_auf(abgeschlossen[kennung][1], z)):
             continue
         if zeit is not None and jetzt.timestamp() - zeit > KEINE_SITZUNG_FENSTER_S:
+            continue
+        if kennung in faelle and faelle[kennung][1].get("ergebnis") == "unzugestellt":
             continue
         grund = "unklar, Zeit unlesbar" if zeit is None else "unklar"
         if (kennung not in faelle or zeit is None
@@ -1159,6 +1204,7 @@ def _direkt_trocken(args):
 
 def cmd_lage(args):
     """Lokales Lagebild; Workflow seit 2026-12-13 aus, keine GitHub-Abfrage."""
+    print = _lage_ausgabe
     jetzt = _jetzt()
     zeilen = _protokoll_lesen()
     if not zeilen:
