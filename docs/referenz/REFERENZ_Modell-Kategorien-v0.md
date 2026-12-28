@@ -276,7 +276,7 @@ haelt ihre feste Wahl mit dieser Dokumentation gleich (#5536).
 | zweck | fundstelle | cli | model |
 |-------|------------|-----|-------|
 | Code-Review | scripts/audit_code_review.py:REVIEW_MODELL | claude | claude-opus-5-6 |
-| Cockpit-Kurzfassung | scripts/cockpit_kurz.py:MODELL | claude | claude-haiku-5-5 |
+| Cockpit-Kurzfassung | scripts/cockpit_kurz.py:MODELL | claude | claude-sonnet-5-6 |
 | Langstack-Bau | scripts/langstack_bau.py:STANDARD_MODELL | opencode | openai/gpt-5.6-sol |
 | Langstack-Probe | scripts/langstack_probe.py:STANDARD_MODELL | opencode | openai/gpt-5.6-sol |
 | OpenCode-Sitzungsvorgabe | scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL | opencode | openai/gpt-6.1-terra |
