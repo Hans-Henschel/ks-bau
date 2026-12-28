@@ -252,11 +252,16 @@ def sammlung_lesen(root):
     eintraege, gesehen = [], set()
     for pfad in sorted((Path(root) / "docs/referenz").glob("REFERENZ_Spiele-Wissen*.md")):
         text = pfad.read_text(encoding="utf-8-sig")
-        bloecke = BLOCK.findall(text)
+        matches = list(BLOCK.finditer(text))
+        bloecke = [m[1] for m in matches]
         starts = list(re.finditer(r"^```spielwissen[^\S\n]*$", text, re.MULTILINE))
-        if len(starts) != len(bloecke):
-            kennungen = re.findall(r"^kennung:\s*(.+)$", text, re.MULTILINE)
-            raise Abbruch(f"Sammlung {pfad.name}: ungeschlossener spielwissen-Block; Kennungen {', '.join(kennungen)}")
+        geschlossen = {m.start(): m.end() for m in matches}
+        for i, start in enumerate(starts):
+            ende = starts[i + 1].start() if i + 1 < len(starts) else len(text)
+            if start.start() not in geschlossen or geschlossen[start.start()] > ende:
+                kennung = re.search(r"^kennung:[^\S\n]*(\S[^\n]*)$", text[start.end():ende], re.MULTILINE)
+                ort = 'Kennung ' + kennung[1] if kennung else 'Zeile ' + str(text.count('\n', 0, start.start()) + 1)
+                raise Abbruch(f"Sammlung {pfad.name}, {ort}: ungeschlossener spielwissen-Block")
         for block in bloecke:
             if re.search(r'^```', block, re.MULTILINE):
                 kennung = re.search(r'^kennung:\s*(.+)$', block, re.MULTILINE)
@@ -323,9 +328,9 @@ def quelle_ableiten(text):
     wurzel = r"https://(?:github\.com|api\.github\.com/repos)/[^/]+/[^/?#]+/?$"
     urls = [u for u in urls if not re.fullmatch(wurzel, u)] + [u for u in urls if re.fullmatch(wurzel, u)]
     for u in urls:
-        m = re.match(r"https://registry\.npmjs\.org/((?:@[^/]+/)?[^/?#]+)", u)
+        m = re.match(r"https://registry\.npmjs\.org/((?:@[^/]+/)?[^/?#]+)", unquote(u))
         if m:
-            return {"source": "npm", "npm": unquote(m[1])}
+            return {"source": "npm", "npm": m[1]}
         m = re.match(r"https://packages\.unity\.com/[^/?#]+", u)
         if m:
             return {"source": "jq", "url": m[0], "filter": '."dist-tags".latest'}
@@ -396,9 +401,6 @@ def nvchecker_aufrufen(config, old, env):
     Schemas: offizielle v2.21 docs/usage.rst, core.load_file/read_verfile,
     __main__.main; Abruf beim Bau. stdout ist JSON-Lines, Ergebnis verfile v2.
     """
-    for paket in ("nvchecker", "jq", "packaging"):
-        if importlib.util.find_spec(paket) is None:
-            raise Abbruch(f"{paket} fehlt im Python des Starters; requirements-worker.txt einrichten")
     with tempfile.TemporaryDirectory(prefix="spielwissen_") as tmp:
         root = Path(tmp)
         header = {"oldver": "oldver.json", "newver": "newver.json", "max_concurrency": PARALLEL,
@@ -493,6 +495,9 @@ def nvchecker_aufrufen(config, old, env):
 
 
 def laufen(*, heute=None, stand=None, nur_pruefen=False):
+    for paket in ("nvchecker", "jq", "packaging"):
+        if importlib.util.find_spec(paket) is None:
+            raise Abbruch(f"{paket} fehlt im Python des Starters; requirements-worker.txt einrichten")
     heute = date.today() if heute is None else heute
     stand = {} if stand is None else stand
     if not isinstance(stand, dict) or set(stand) - {"frist"} or any(not isinstance(v, str) or not v for v in stand.values()):
@@ -631,7 +636,7 @@ def main(argv=None):
         daten = laufen(stand=args.stand, nur_pruefen=args.nur_pruefen)
     except (Abbruch, OSError, ValueError) as exc:
         grund = str(exc) if isinstance(exc, Abbruch) else fehler_kurz(exc)
-        print("ABBRUCH: " + grund_begrenzen(grund), file=sys.stderr)
+        print("ABBRUCH: " + grund, file=sys.stderr)
         return 1
     print(json.dumps(daten, ensure_ascii=True) if args.json else daten["klartext"])
     return 0
