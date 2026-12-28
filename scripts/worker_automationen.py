@@ -15,6 +15,9 @@ Das Skript legt nie einen Bot an, aendert und loescht nie einen Wecker (`angleic
 Abschnitt `wachen` im Zeitplan: je Eintrag ein Wecker `KS-Worker-<wache>` mit eigenem Auftrag als Prompt
 und dem Modell aus dem Eintrag.
 
+Fester Chat (#5508 E2): `runs_in` `fest` + `chat_name`, nie eine Chat-ID im Zeitplan; die ID kommt je Befehl aus
+`orca bot chats --bot <bot> --all --json` (nur offene Chats, genau gleicher Titel).
+
 Schema der `orca ... --json`-Ausgaben: gelesen aus dem oeffentlichen Quelltext stablyai/orca, Zweig main,
 Abruf 2026-11-29 (`automation-definition.ts`, `automation-bot-target.ts`, `bot-roster.ts`); am echten
 Bestand UNGEMESSEN (M1, heute keine Automation). Ein fehlendes Feld ist in `zeigen` eine Abweichung
@@ -102,6 +105,7 @@ PROMPT_ABGEKOPPELT = (
     "Bei einem Fehler der Abholung melde ihn, statt endlos zu wiederholen. "
     "Kein GitHub-Schreiben, keine Nachricht nach außen, keine Datei außer dem, was der Befehl selbst schreibt.")
 BOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+RUNS_IN_WERTE = ("new", "chat", "fest")
 # Zeichen, die cmd.exe beim Durchreichen an eine .cmd/.bat-Huelle veraendert.
 ORCA_BIN_ENV = "KS_ORCA_BIN"  # wie herzschlag.ORCA_BIN_ENV
 CMD_SONDERZEICHEN = '"%&|<>^\r\n'
@@ -177,6 +181,36 @@ def wecker_lesen(orca):
     return _orca_liste(["automations", "list", "--json"], "automations", orca)
 
 
+def chats_lesen(orca, bot):
+    """Alle Chats des Bots; `--all` liefert auch geschlossene (`offene_chats` filtert)."""
+    return _orca_liste(["bot", "chats", "--bot", bot, "--all", "--json"], "chats", orca)
+
+
+class ChatFehler(WorkerFehler):
+    """Der feste Chat fehlt oder ist nicht eindeutig; `zeigen` meldet das je Routine und laeuft weiter."""
+
+
+def offene_chats(chats):
+    return [c for c in chats if c.get("closed") is False]
+
+
+def chat_aufloesen(chats, bot, name):
+    """ID des einen offenen Chats mit genau diesem Titel; nie raten, nie auf `new` ausweichen."""
+    treffer = [c for c in offene_chats(chats) if c.get("title") == name]
+    if not treffer:
+        raise ChatFehler("fester Chat fehlt: %r (Bot %s)" % (name, bot))
+    if not all(c.get("id") for c in treffer):
+        raise ChatFehler("fester Chat ohne id: %r (Bot %s)" % (name, bot))
+    if len(treffer) > 1:
+        raise ChatFehler("fester Chat doppelt: %r (Bot %s) · IDs %s"
+                         % (name, bot, ", ".join(c["id"] for c in treffer)))
+    return treffer[0]["id"]
+
+
+def _braucht_chats(eintraege):
+    return any(r.get("runs_in") == "fest" for r in eintraege)
+
+
 def bot_id(bots, name):
     """ID des Bots mit genau diesem Namen; None, wenn Orca ihn nicht kennt."""
     treffer = [b for b in bots if b.get("name") == name]
@@ -226,7 +260,8 @@ def plan_lesen(pfad=None):
     pflicht = {"wache", "bot", "cron", "modell", "auftrag"}
     jetzt = worker_tafel.lokale_zeit(None, plan["zeitzone"])
     for w in wachen:
-        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (pflicht | {"aktiv", "runs_in", "precheck", "precheck_timeout_s"}):
+        if not isinstance(w, dict) or not pflicht <= w.keys() or w.keys() - (
+                pflicht | {"aktiv", "runs_in", "chat_name", "precheck", "precheck_timeout_s"}):
             raise WorkerFehler("Zeitplan · wachen: Objekt mit wache, bot, cron, modell, auftrag "
                                "und optional aktiv erwartet")
         if not isinstance(w["wache"], str) or not re.fullmatch(r"[a-z0-9_-]+", w["wache"]):
@@ -245,15 +280,35 @@ def plan_lesen(pfad=None):
                                % w["wache"])
         if not isinstance(w["auftrag"], str) or not w["auftrag"].strip():
             raise WorkerFehler("Zeitplan · %s · auftrag fehlt" % w["wache"])
-        if "runs_in" in w and w["runs_in"] not in ("new", "chat"):
-            raise WorkerFehler("Zeitplan · runs_in muss new oder chat sein")
         if "precheck" in w and w["precheck"] != "chef-tor":
             raise WorkerFehler("Zeitplan · precheck muss chef-tor sein")
         if "precheck_timeout_s" in w and (type(w["precheck_timeout_s"]) is not int or w["precheck_timeout_s"] <= 0):
             raise WorkerFehler("Zeitplan · precheck_timeout_s muss eine positive ganze Zahl sein")
         if type(w.get("aktiv", True)) is not bool:
             raise WorkerFehler("Zeitplan · %s · aktiv muss bool sein" % w["wache"])
+    _feste_chats_pruefen([*plan["routinen"], *wachen])
     return plan
+
+
+def _feste_chats_pruefen(eintraege):
+    """`runs_in` bei Routinen und Wachen; `fest` braucht `chat_name`, je Bot nur einmal."""
+    vergeben = set()
+    for r in eintraege:
+        name = wecker_name(r)
+        if "runs_in" in r and r["runs_in"] not in RUNS_IN_WERTE:
+            raise WorkerFehler("Zeitplan · %s · runs_in muss %s sein" % (name, ", ".join(RUNS_IN_WERTE)))
+        if r.get("runs_in") != "fest":
+            if "chat_name" in r:
+                raise WorkerFehler("Zeitplan · %s · chat_name gilt nur mit runs_in fest" % name)
+            continue
+        chat_name = r.get("chat_name")
+        if not isinstance(chat_name, str) or not chat_name.strip():
+            raise WorkerFehler("Zeitplan · %s · runs_in fest braucht chat_name" % name)
+        if "bot" in r:
+            if (r["bot"], chat_name) in vergeben:
+                raise WorkerFehler("Zeitplan · %s · chat_name %r beim Bot %s doppelt"
+                                   % (name, chat_name, r["bot"]))
+            vergeben.add((r["bot"], chat_name))
 
 
 def routinen_des_bots(plan, bot):
@@ -293,7 +348,8 @@ def wecker_hauptordner():
         lambda z: print(z, file=sys.stderr))  # Meldungen der Ort-Bestimmung auf stderr, nie in die Befehlsausgabe
 
 
-def soll_wecker(plan, r, agent, modell, main_root=None):
+def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None):
+    """`chats` (Liste aus `chats_lesen`) ist bei `runs_in` `fest` Pflicht."""
     from absender_marke import mit_absender_marke
     if "wache" in r:
         modell = r["modell"]
@@ -313,10 +369,14 @@ def soll_wecker(plan, r, agent, modell, main_root=None):
         wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
         precheck = "python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
     runs_in = r.get("runs_in", RUNS_IN)
-    if runs_in == "chat":
+    chat_name = chat_id = None
+    if runs_in == "fest":
+        chat_name = r["chat_name"]
+        chat_id = chat_aufloesen(chats, r["bot"], chat_name)
+    if runs_in in ("chat", "fest"):
         # Orca-Vertrag E5a: der feste Chat traegt Agent und Modell des Bots.
         agent = modell = None
-    return {"name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
+    return {"chat_name": chat_name, "chat_id": chat_id, "name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": mit_absender_marke(prompt),
             "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
             "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
@@ -326,7 +386,7 @@ def create_argv(soll):
     """Argumente nach `orca`; immer ausgeschaltet (E11: kein Doppellauf bis T6)."""
     argv = ["automations", "create", "--name", soll["name"], "--bot", soll["bot"],
             "--trigger", soll["cron"], "--timezone", soll["zeitzone"],
-            "--runs-in", soll["runs_in"],
+            "--runs-in", "chat:%s" % soll["chat_id"] if soll["runs_in"] == "fest" else soll["runs_in"],
             "--missed-run-grace-minutes", str(soll["nachhol"]), "--precheck", soll["precheck"],
             "--disabled", "--prompt", soll["prompt"], "--json"]
     if soll["runs_in"] == "new":
@@ -343,11 +403,14 @@ def befehlstext(argv):
 # --------------------------------------------------------------------------- #
 # Befehle
 # --------------------------------------------------------------------------- #
-def erzeugen(plan, bot, routine=None, *, routing=None, ausgabe=print):
+def erzeugen(plan, bot, routine=None, *, orca=orca_lauf, routing=None, ausgabe=print):
+    """Orca wird nur gelesen (Chat-Liste), wenn eine gewaehlte Routine einen festen Chat nutzt."""
     agent, modell = modell_waehlen(routing)
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
-    for r in gewaehlt:
-        ausgabe(befehlstext(create_argv(soll_wecker(plan, r, agent, modell))))
+    chats = chats_lesen(orca, bot) if _braucht_chats(gewaehlt) else None
+    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats) for r in gewaehlt]
+    for soll in soll_liste:
+        ausgabe(befehlstext(create_argv(soll)))
     for name in inaktiv:
         ausgabe("# übersprungen (aktiv: false): %s — nur mit --routine %s" % (name, name))
     return EXIT_OK
@@ -357,9 +420,10 @@ def anlegen(plan, bot, routine=None, *, ausfuehren=False, orca=orca_lauf, routin
     """Alle Vorbedingungen fuer alle gewaehlten Routinen VOR dem ersten Anlegen (auch im Trockenlauf)."""
     agent, modell = modell_waehlen(routing)
     gewaehlt, inaktiv = auswahl(plan, bot, routine)
-    soll_liste = [soll_wecker(plan, r, agent, modell) for r in gewaehlt]
     if bot_id(bots_lesen(orca), bot) is None:
         raise WorkerFehler("Bot %r kennt `orca bot list` nicht; dieses Skript legt keinen Bot an" % bot)
+    chats = chats_lesen(orca, bot) if _braucht_chats(gewaehlt) else None
+    soll_liste = [soll_wecker(plan, r, agent, modell, chats=chats) for r in gewaehlt]
     vorhanden = {w.get("name") for w in wecker_lesen(orca)}
     doppelt = [s["name"] for s in soll_liste if s["name"] in vorhanden]
     if doppelt:
@@ -401,14 +465,15 @@ def _alte_absender_marke(soll, wecker):
             and not hat_absender_marke(ist) and ist == ohne_absender_marke(soll["prompt"]))
 
 
-def vergleichen(soll, wecker, soll_bot_id):
-    """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll."""
+def vergleichen(soll, wecker, soll_bot_id, chats=None):
+    """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll.
+    Bei `fest` wird der Chat ueber seinen Namen verglichen (`chats` ist dann Pflicht)."""
     pruefungen = (
         ("Name", soll["name"], ("name",)),
         ("Cron", soll["cron"], ("rrule",)),
         ("Zeitzone", soll["zeitzone"], ("timezone",)),
         ("Bot", soll_bot_id, ("bot", "botId")),
-        ("Läuft in", soll["runs_in"], ("bot", "runsIn")),
+        ("Läuft in", "chat" if soll["runs_in"] == "fest" else soll["runs_in"], ("bot", "runsIn")),
         ("Prompt", soll["prompt"], ("prompt",)),
         ("Precheck", soll["precheck"], ("precheck", "command")),
         ("Nachholfrist", soll["nachhol"], ("missedRunGraceMinutes",)),
@@ -429,6 +494,15 @@ def vergleichen(soll, wecker, soll_bot_id):
             if titel == "Prompt" and _alte_absender_marke(soll, wecker):
                 continue
             unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
+    if soll["runs_in"] == "fest" and _feld(wecker, "bot", "runsIn") == (True, "chat"):
+        da, sitzung = _feld(wecker, "bot", "chat", "sessionId")
+        namen = [c.get("title") for c in offene_chats(chats) if c.get("id") == sitzung] if da else []
+        if not da:
+            unterschiede.append("Chat: nicht messbar, Feld `bot.chat.sessionId` fehlt in der Orca-Ausgabe")
+        elif not namen:
+            unterschiede.append("Chat: Orca %r ist kein offener Chat · soll %r" % (sitzung, soll["chat_name"]))
+        elif namen[0] != soll["chat_name"]:
+            unterschiede.append("Chat: Orca %r · soll %r" % (namen[0], soll["chat_name"]))
     return unterschiede
 
 
@@ -446,17 +520,28 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
     abweichungen = 0
     if kennung is None:
         ausgabe("Info · Bot %r ist in `orca bot list` noch nicht angelegt" % bot)
+    chats = None
+    if _braucht_chats(eigene):
+        chats = chats_lesen(orca, bot) if kennung is not None else []  # ohne Bot gibt es keinen Chat
     for r in eigene:
         name = wecker_name(r)
-        soll = soll_wecker(plan, r, agent, modell)
-        treffer = [w for w in wecker if w.get("name") == soll["name"]]
+        treffer = [w for w in wecker if w.get("name") == NAMENS_VORSATZ + name]
+        try:
+            soll = soll_wecker(plan, r, agent, modell, chats=chats)
+        except ChatFehler as exc:
+            aktiv = r.get("aktiv", True)
+            abweichungen += 1 if aktiv else 0
+            ausgabe("%s · %s · %s" % (name, "ABWEICHUNG" if aktiv else "Info", exc))
+            for w in treffer:
+                ausgabe("%s · Info · Wecker vorhanden, %s, nicht verglichen" % (name, _zustand(w)))
+            continue
         if not r.get("aktiv", True):
             ausgabe("%s · nicht geplant (aktiv: false)" % name)
             for w in treffer:
                 ausgabe("%s · Info · Wecker vorhanden, %s" % (name, _zustand(w)))
                 if _alte_absender_marke(soll, w):
                     ausgabe("%s · Info · bestehender Wecker ohne Absender-Marke (bleibt unverändert)" % name)
-                for u in vergleichen(soll, w, kennung):
+                for u in vergleichen(soll, w, kennung, chats):
                     ausgabe("%s · Info · %s" % (name, u))
             continue
         if not treffer:
@@ -470,7 +555,7 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
         for w in treffer:
             if _alte_absender_marke(soll, w):
                 ausgabe("%s · Info · bestehender Wecker ohne Absender-Marke (bleibt unverändert)" % name)
-            unterschiede = vergleichen(soll, w, kennung)
+            unterschiede = vergleichen(soll, w, kennung, chats)
             abweichungen += len(unterschiede)
             for u in unterschiede:
                 ausgabe("%s · ABWEICHUNG · %s" % (name, u))
@@ -486,6 +571,10 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             if routine in {wecker_name(r) for r in eigene}:
                 ausnahmen[w["name"]] = ausnahmen.get(w["name"], 0) + 1
                 ausgabe(f"{w['name']} · Info · außerhalb des Zeitplans laut Regel (#{ticket}) · {_zustand(w)}")
+                continue
+            # Eigener Wecker des Bots (#5508 E2): Name "Bot · <Botname> · <Zweck>" erlaubt, nur Info.
+            if str(w.get("name")).startswith("Bot · %s · " % bot):
+                ausgabe(f"{w['name']} · Info · eigener Bot-Wecker · {_zustand(w)}")
                 continue
             abweichungen += 1
             ausgabe("ABWEICHUNG · Wecker %r am Bot %s steht nicht im Zeitplan" % (w.get("name"), bot))
@@ -751,7 +840,7 @@ def main(argv=None, *, zeitplan=None, orca=orca_lauf):
             return soul_angleichen(args.bot, schreiben=args.schreiben)
         plan = plan_lesen(zeitplan)
         if args.befehl == "erzeugen":
-            return erzeugen(plan, args.bot, args.routine)
+            return erzeugen(plan, args.bot, args.routine, orca=orca)
         if args.befehl == "anlegen":
             return anlegen(plan, args.bot, args.routine, ausfuehren=args.ausfuehren, orca=orca)
         return zeigen(plan, args.bot, orca=orca)
