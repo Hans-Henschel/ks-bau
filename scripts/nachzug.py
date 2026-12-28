@@ -1562,8 +1562,8 @@ FUELLSTAND_ANGABE = "Füllstand: {prozent:g} % ({tokens:.0f} von {fenster:.0f} T
 HINWEIS_AN = ("`h7` steht auf `an`: Halt. Hans wählt, wie es weitergeht; melde ihm den Füllstand mit "
               "`ZWISCHENSTAND:` und schlage nichts vor. " + FUELLSTAND_ANGABE)
 HINWEIS_SELBST = ("`h7` steht auf `{stellung}`: starte Deine Nachfolge selbst und bitte Hans um nichts. "
-                  + FUELLSTAND_ANGABE + " Beende laufende Arbeit, ziehe Stand-Notiz, Protokoll-Zeile (bei `semi` "
-                  "bleibt sie bis zu Hans' Abhaken offen) und Handgriff-Zeile nach (Regel "
+                  + FUELLSTAND_ANGABE + " Beende laufende Arbeit, ziehe Stand-Notiz und Protokoll-Zeile (bei `semi` "
+                  "bleibt sie bis zu Hans' Abhaken offen) nach (Regel "
                   "`regel_ticket_start_auftrag_mini`, „Halt 7 über Clear“, Schritt 1 bis 3), rufe "
                   "`python scripts/orca_ticket.py neustart {nr} --selbst` und beende den Zug mit `ZWISCHENSTAND:`. "
                   "Verweigert er sich, melde mit `ZWISCHENSTAND:` den konkreten Grund aus seiner Ausgabe "

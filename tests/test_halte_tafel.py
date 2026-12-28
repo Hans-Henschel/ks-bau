@@ -798,6 +798,155 @@ def test_setzen_gh_fehler_beim_kommentar_exit_1(welt, capsys):
     assert rc == 1 and "gh weg" in err
 
 
+# E1 #5574: main() mit gh-Attrappe; kein echter Handgriff-Aufruf.
+def _e1(welt, capsys, *nachweis, handgriff="Programm installieren", warum="Rechner verweigert es"):
+    try:
+        return welt.lauf(capsys, "handgriff", "--ticket", "1844", "--handgriff", handgriff,
+                         "--vorbereitet", "Befehl bereit", "--warum", warum, *nachweis)
+    except SystemExit as exc:
+        o = capsys.readouterr()
+        return exc.code, o.out, o.err
+
+
+@pytest.mark.parametrize("nachweis,text", [
+    (("--versuch", "x", "--fehler", "y", "--fester-halt", "zugang"), "Nur ein Nachweis:"),
+    (("--versuch", "x"), "--versuch und --fehler gehören zusammen; es fehlt --fehler."),
+    (("--fehler", "y"), "--versuch und --fehler gehören zusammen; es fehlt --versuch."),
+    (("--versuch", " ", "--fehler", "y"), "es fehlt --versuch."),
+    (("--fester-halt", "admin"), "--fester-halt kennt nur loeschung, nachricht, zugang, geld, geraet, urteil."),
+    (("--versuch", "Probe", "--fehler", "".join(("https://nutzer:", "geheim123", "@host/repo.git"))),
+     "Feld Fehlermeldung enthält vermutlich einen Zugangsschlüssel."),
+    (("--versuch", "".join(("Authorization: Bearer ", "erfunden123")), "--fehler", "Zugriff verweigert"),
+     "Feld Versuch enthält vermutlich einen Zugangsschlüssel."),
+    *[(("--versuch", "Probe", "--fehler", "".join(teile)),
+       "Feld Fehlermeldung enthält vermutlich einen Zugangsschlüssel.")
+      for teile in [
+          ("Authorization: Bearer ", "abc123"), ("Authorization: Basic ", "aGFuczpnZWhlaW0="),
+          ("https://n:", "geheim1", "@h/r.git"), ("https://n:", "%40geheim1", "@h/r.git"),
+          ("curl -u hans:", "geheim123", " https://h"), ("curl -uhans:", "geheim123", " h"),
+          ("curl --user hans:", "geheim123", " h"), ("tool login --password ", "geheim123"),
+          ("--token=", "abc"), ("PASSWORD=", "x1"), ("GH_TOKEN=", "abc"), ("x --api-key ", "k"),
+          ("X-Api-Key: ", "abcdef12"),
+      ]],
+    *[(("--versuch", "Probe", "--fehler", meldung), None)
+      for meldung in [
+          "Authorization: Bearer <geschwärzt>", "https://n:<geschwärzt>@h/r.git",
+          "postgres://n:<geschwärzt>@h/db", "OPENAI_API_KEY=<geschwärzt>",
+          'OPENAI_API_KEY="<geschwärzt>"',
+          "invalid bearer token provided", "curl -u hans:<geschwärzt> h",
+          "git push -u origin main:main", "docker run -u 1000:1000 x", "docker run --user 1000:1000 x",
+          "--password <geschwärzt>", "--token $TOKEN", "GH_TOKEN=%X%", "token: invalid",
+          "Zugriff verweigert", "https://h:8080/a@b", "C:/ks/token.txt fehlt", "ssh://git@host/r",
+          "--token --json", "password authentication failed", "GET https://h/p?x=1",
+          "basic auth failed", "python -u skript.py", "sort -u datei",
+      ]],
+    *[(("--versuch", "Probe", "--fehler", "Zugriff verweigert", schalter,
+        "".join(("gh", "p_", "a" * 36))),
+       "Feld %s enthält vermutlich einen Zugangsschlüssel." % feld)
+      for schalter, feld in (("--handgriff", "Handgriff"), ("--vorbereitet", "Vorbereitet"),
+                             ("--warum", "Warum nur Hans"), ("--versuch", "Versuch"),
+                             ("--fehler", "Fehlermeldung"), ("--nach-ja", "Nach Ja"))],
+])
+def test_handgriff_nachweis_form(welt, capsys, nachweis, text):
+    # Meldungen mit führendem Bindestrich als ein Argument an argparse geben.
+    argumente = list(nachweis)
+    if len(argumente) == 4 and argumente[2] == "--fehler":
+        argumente[2:] = ["--fehler=" + argumente[3]]
+    rc, out, err = _e1(welt, capsys, *argumente)
+    if text is None:
+        assert rc == 0, err
+        assert "Fehlermeldung: " + nachweis[-1] in welt.tickets["1844"]["comments"][-1]["body"]
+        return
+    assert rc == 2 and text in err, err
+    assert welt.aufrufe == []
+    if "Zugangsschlüssel" in text:
+        feld = text.split("Feld ", 1)[1].split(" enthält", 1)[0]
+        assert err == ('FEHLER: Feld %s enthält vermutlich einen Zugangsschlüssel. '
+                       'Ersetze ihn durch <geschwärzt> und rufe erneut auf.\nNichts geschrieben.\n' % feld)
+        assert out == ""
+        if nachweis[-1].startswith("https://nutzer:"):
+            # Der Meldung folgen: nur den Schlüssel in der URL schwärzen.
+            bereinigt = list(nachweis)
+            bereinigt[-1] = bereinigt[-1].replace("geheim123", "<geschwärzt>")
+            rc, _, err = _e1(welt, capsys, *bereinigt)
+            assert rc == 0, err
+            assert "Fehlermeldung: " + bereinigt[-1] in welt.tickets["1844"]["comments"][-1]["body"]
+
+
+@pytest.mark.parametrize("halt,anzeige", [(None, None), ("loeschung", "Löschung"),
+    ("nachricht", "Nachricht nach außen"), ("zugang", "Zugangsdaten/Anmeldung"),
+    ("geld", "Geld/Lizenz"), ("geraet", "am Gerät"), ("urteil", "eigenes Urteil")])
+def test_handgriff_versuch_und_fester_halt_im_kommentar(welt, capsys, halt, anzeige):
+    nachweis = (("--fester-halt", halt) if halt else
+                ("--versuch", "winget\ninstall X", "--fehler", "Zugriff\nverweigert"))
+    rc, out, err = _e1(welt, capsys, *nachweis, handgriff="Konto anmelden")
+    assert rc == 0, err
+    text = welt.tickets["1844"]["comments"][0]["body"]
+    if halt:
+        assert "Fester Halt: " + anzeige in text
+        assert "Hinweis:" not in out
+    else:
+        assert "Versuch: winget install X\nFehlermeldung: Zugriff verweigert" in text
+    assert text.index("Warum nur Hans:") < text.index("Fester Halt:" if halt else "Versuch:")
+
+
+@pytest.mark.parametrize("halt", ["zugang", "geld", "nachricht", "urteil", "geraet", "loeschung"])
+@pytest.mark.parametrize("handgriff,getrennt", [
+    ("Programm herunterladen, installieren und anmelden", True), ("INSTALLIERE X", True),
+    ("Lade das Paket herunter", True), ("npm install X", True), ("pip install X", True),
+    ("winget install X", True), ("choco install X", True), ("scoop install X", True),
+    ("Paket downloaden", True), ("installiertes Programm anmelden", False),
+    ("nach der Installation anmelden", False),
+    ("UAC-Abfrage von winget install X bestätigen", True),
+    ("Löschen von _runtime/npm-install.log freigeben", True),
+])
+def test_handgriff_installation_mit_festem_halt_getrennt(welt, capsys, halt, handgriff, getrennt):
+    getrennt = getrennt and halt in ("zugang", "geld", "nachricht", "urteil")
+    rc, _, err = _e1(welt, capsys, "--fester-halt", halt, handgriff=handgriff)
+    assert rc == (2 if getrennt else 0), err
+    if getrennt:
+        assert "Trenne: installiere selbst" in err and welt.aufrufe == []
+    welt.aufrufe.clear()
+    rc, _, err = _e1(welt, capsys, "--versuch", "pip install X", "--fehler", "Permission denied",
+                     handgriff=handgriff)
+    assert rc == 0, err
+
+
+@pytest.mark.parametrize("meldung,gesperrt", [
+    ("sed command requires approval now", True),
+    ("This command requires approval", True),
+    ("The following part requires approval: cd x", True),
+    ("The following parts require approval: cd x, sed y", True),
+    ("This workflow requires approval from a maintainer", False),
+    ("The following part REQUIRES APPROVAL:", True),
+    ("requested permissions to run bash but you haven't granted it", True),
+    ("Permission to use Bash has been denied", True),
+    ("denied by your permission settings", True),
+    ("Permission for this action was denied by the Claude Code auto mode classifier", True),
+    ("rejected permission to use this specific tool call", True),
+    ("Zugriff verweigert", False), ("Access is denied", False), ("Permission denied", False),
+    ("https://host/repo.git", False),
+])
+@pytest.mark.parametrize("versuch,hinweis", [
+    ("sed -i s/a/b/ x", True), ("rm -rf alt", False), ("cswap login", False),
+])
+def test_handgriff_sperre_der_rechtepruefung(welt, capsys, meldung, gesperrt, versuch, hinweis):
+    nachweis = ("--versuch", versuch, "--fehler", meldung)
+    rc, out, err = _e1(welt, capsys, *nachweis)
+    assert rc == (2 if gesperrt else 0), err
+    if gesperrt:
+        assert "Frag Hans im Chat mit genauem Befehl und Wirkung" in err
+        assert welt.aufrufe == []
+    else:
+        assert ("Hinweis:" in out) == hinweis
+    rc, out, err = _e1(welt, capsys, *nachweis, "--nach-ja", "Ja, führe das aus")
+    assert rc == 0, err
+    assert "Hinweis:" not in out
+    assert "Nach Ja: Ja, führe das aus" in welt.tickets["1844"]["comments"][-1]["body"]
+    rc, _, err = _e1(welt, capsys, "--fester-halt", "loeschung", handgriff="Löschen freigeben")
+    assert rc == 0, err
+
+
 # RV-9: Alle Aufrufe laufen ueber main() und die gh-Attrappe der Welt.
 SITZUNGS_GRUENDE = [
     "Sessions startet nur Hans",
@@ -842,9 +991,11 @@ SITZUNGS_GRUENDE = [
 ]
 
 
-def _handgriff(welt, capsys, grund):
+def _handgriff(welt, capsys, grund, *nachweis):
+    if not nachweis:
+        nachweis = ("--versuch", "Probe-Befehl", "--fehler", "Zugriff verweigert")
     return welt.lauf(capsys, "handgriff", "--ticket", "1844", "--handgriff", "Probe-Befehl",
-                     "--vorbereitet", "Probe liegt bereit", "--warum", grund)
+                     "--vorbereitet", "Probe liegt bereit", "--warum", grund, *nachweis)
 
 
 @pytest.mark.parametrize("stellung", ["aus", "semi"])
@@ -903,6 +1054,23 @@ def test_handgriff_halt_2_ohne_meldung(welt, monkeypatch, capsys, grund):
     assert len(welt.tickets["1844"]["comments"]) == 1
     assert "Hinweis:" not in out
     assert not any(a[:2] == ["issue", "view"] for a, _ in welt.aufrufe)
+
+
+@pytest.mark.parametrize("halt", ["loeschung", "nachricht", "zugang", "geld", "geraet", "urteil", None])
+def test_handgriff_fester_halt_hebt_sitzungssatz_auf(welt, monkeypatch, capsys, halt):
+    # Anders als FESTE_GRUENDE: reiner Sitzungs-Satz, Ausnahme nur durch den Schalter.
+    monkeypatch.setenv("CLAUDECODE", "1")
+    welt.tickets[TAFEL]["comments"] = [_k("Halte-Tafel: start=aus")]
+    nachweis = (("--fester-halt", halt) if halt else
+                ("--versuch", "Probe-Befehl", "--fehler", "Zugriff verweigert"))
+    rc, _, err = _handgriff(welt, capsys, "Sessions startet nur Hans", *nachweis)
+    erlaubt = halt in ("loeschung", "nachricht", "zugang")
+    assert rc == (0 if erlaubt else 2), err
+    if erlaubt:
+        assert len(welt.tickets["1844"]["comments"]) == 1
+    else:
+        assert "trägt hier nicht" in err
+        assert welt.schreibend() == []
 
 
 @pytest.mark.parametrize("fall", ["tafel", "ticket", "gilt_nicht", "ungueltig"])
@@ -974,6 +1142,7 @@ def test_handgriff_hinweis_berechtigungs_frage(welt, monkeypatch, capsys, grund,
     argv = ["handgriff", "--ticket", "1844"]
     for name, wert in werte.items():
         argv.extend(["--" + name, wert])
+    argv.extend(["--versuch", "Probe-Befehl", "--fehler", "Zugriff verweigert"])
     rc, out, err = welt.lauf(capsys, *argv)
     assert rc == 0 and err == ""
     text = ("Hinweis: Scheitert das nur an einer Berechtigung, die Hans im Chat geben kann? "

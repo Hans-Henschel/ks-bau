@@ -220,7 +220,8 @@ def test_gl39_n6_bsp5_ordner_fehlt_benannter_abbruch(welt, monkeypatch, capsys):
     assert roh is None, f"roher Fehler statt benanntem Abbruch: {roh}"
     assert rc == 1, text
     assert WORT_ORDNER_FEHLT in text, text
-    assert "Handgriff" in text and "Registrierung von Hand prüfen" in text, text
+    assert "--fester-halt loeschung" in text and '--vorbereitet "<Pruefergebnis>"' in text
+    assert "Handgriff" in text and "Registrierung selbst prüfen (git worktree list, Ordner ansehen)" in text, text
     assert not welt.target.exists()
     assert _angefasst(welt) == [] and not any(_restore_call(c) or c[:3] == RM for c in welt.calls)
     assert not any(e[:3] == ("gh", "issue", "close") for e in welt.effects)
