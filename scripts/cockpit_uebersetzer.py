@@ -269,6 +269,14 @@ def _lauf(ziel, args, zeile):
             raise LaufFehler("Zwischenspeicher nicht lesbar; kein Versand/Neuaufbau") from exc
         except ValueError:
             zeile["fehler"].append("Zwischenspeicher ungueltig; Neuaufbau")
+    # #5209 Speicher-Haertung: einzelne Defekte isolieren, auch wenn alle
+    # Sorten gesperrt sind. Nur Anzahl loggen, nie Key, Kennung oder Inhalt.
+    gueltig = {k: e for k, e in cache.items() if kurz.cache_eintrag_gueltig(e)}
+    beschaedigt = len(cache) - len(gueltig)
+    if beschaedigt:
+        zeile.setdefault("hinweise", []).append(
+            f"Zwischenspeicher: {beschaedigt} beschaedigte Eintraege uebergangen")
+    cache = gueltig
     verworfen = {}
     verworfen_pfad = ziel / "uebersetzer_verworfen.json"
     if not probe and verworfen_pfad.exists():
