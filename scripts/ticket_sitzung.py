@@ -3936,8 +3936,18 @@ def _sitzungs_verbrauch(nr, ziel):
         import cli_adapter
         if not cli_adapter._trace_an():
             return None
-        import sitzungs_verbrauch
-        return sitzungs_verbrauch.schreiben(nr, ziel.steuer)
+        befehl = [sys.executable, str(SKRIPTE / "sitzungs_verbrauch.py"),
+                  str(nr), "--schreiben"]
+        standard = SKRIPTE.parent.parent / str(nr)
+        if Path(ziel.steuer).resolve() != standard.resolve():
+            befehl += ["--steuer-ordner", str(ziel.steuer)]
+        # Eigener Prozess: _mit_trace darf die Umgebung der Landung nicht aendern.
+        erg = subprocess.run(befehl, stdin=subprocess.DEVNULL, check=False,
+                             **verborgen_kwargs())
+        if erg.returncode:
+            print("[landen] Sitzungs-Verbrauch nicht vollstaendig geschrieben; "
+                  "naechstes Landen holt nach.", file=sys.stderr)
+        return None
     except Exception:  # Telemetrie-Grenze; keine Mitschrift-/Exception-Inhalte ausgeben
         print("[landen] Sitzungs-Verbrauch nicht geschrieben; naechstes Landen holt nach.",
               file=sys.stderr)

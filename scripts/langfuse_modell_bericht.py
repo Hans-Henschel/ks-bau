@@ -378,7 +378,9 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
                 warn["nicht_lesbar"] += 1
             meta = _meta(h)
             hat_preis = h.get("traceId") in kosten
-            kostenart = meta.get("kostenart", "vor_e1")
+            kostenart = next((meta[s] for s in (
+                "kostenart", "attributes.langsmith.metadata.kostenart")
+                if meta.get(s)), "vor_e1")
             if kostenart not in kostenarten:
                 kostenart = "ungewiss"
             kostenarten[kostenart]["mit_listenpreis" if hat_preis else "ohne_listenpreis"] += 1

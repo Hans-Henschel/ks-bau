@@ -74,16 +74,28 @@ def _datei(pfad):
                     u = m["usage"]
                     # Anthropic-Schema: optionale Cache-Zahlen fehlen bei Null;
                     # aeltere Mitschriften kennen nur den Gesamt-5m-Wert.
-                    c = u.get("cache_creation", {})
-                    werte = (u["input_tokens"], u["output_tokens"],
-                             u.get("cache_read_input_tokens", 0),
+                    c = u.get("cache_creation")
+                    if c is None:
+                        c = {}
+                    # Nullable optionale Anthropic-Felder sind wie fehlende
+                    # Felder; andere Typen bleiben Fehler (auch bool/Leertext).
+                    c = {k: v for k, v in c.items() if v is not None}
+                    cache_read = u.get("cache_read_input_tokens")
+                    cache_creation = u.get("cache_creation_input_tokens")
+                    if cache_read is None:
+                        cache_read = 0
+                    if cache_creation is None:
+                        cache_creation = 0
+                    werte = (u["input_tokens"], u["output_tokens"], cache_read,
                              c.get("ephemeral_5m_input_tokens",
-                                   u.get("cache_creation_input_tokens", 0)
-                                   - c.get("ephemeral_1h_input_tokens", 0)),
+                                   cache_creation - c.get("ephemeral_1h_input_tokens", 0)),
                              c.get("ephemeral_1h_input_tokens", 0))
                     if any(type(w) is not int or w < 0 for w in werte):
                         raise ValueError("Usage ungueltig")
-                    nachrichten[ident] = (modell, _zeit(e["timestamp"]), dict(zip(NUTZUNG, werte)))
+                    zeit = _zeit(e["timestamp"])
+                    if ident in nachrichten:
+                        zeit = nachrichten[ident][1]
+                    nachrichten[ident] = (modell, zeit, dict(zip(NUTZUNG, werte)))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     fehler += 1
     except OSError:
@@ -95,7 +107,10 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
     """Zahlen je Rolle/Modell; `nach` = bestaetigter Wasserstand je Paar.
 
     Alle Dateien einmal, ohne Anzahl-/Zeitlimit. Erster cwd entscheidet auch
-    bei spaeterem Ordnerwechsel; exakt ganzer Pfad, nie Nummer-Teilstring.
+    bei spaeterem Ordnerwechsel; Helfer folgen bekannten Eltern allein.
+    Erster Zeitstempel je message.id fuer Wasserstand und verbrauch_bis,
+    letzte Zeile fuer Usage. Waechst eine schon erfasste Nachricht nach der
+    Landung weiter, bleibt deren Rest bewusst ungezaehlt statt doppelt erfasst.
     """
     ziel = _pfad(ticket_ordner)
     wurzel = Path(ks_paths.claude_projects_dir() if projects is None else projects)
@@ -105,7 +120,7 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
         raise ValueError("Ticket-Mitschriftordner fehlt oder ist nicht eindeutig")
     projekt = kandidaten[0]
     dateien = sorted(projekt.glob("*.jsonl"))
-    dateien += sorted(projekt.glob("*/subagents/agent-*.jsonl"))
+    dateien += sorted(projekt.glob("*/subagents/**/agent-*.jsonl"))
     daten = {p: _datei(p) for p in dateien}
     alle = {}
     fehler = sum(d[3] for d in daten.values())
@@ -113,9 +128,11 @@ def lesen(ticket_ordner, *, projects=None, nach=None):
     for p, (cwd, adapter, nachrichten, _f, _df) in daten.items():
         rolle = "hauptsitzung" if p.parent == projekt else "helfer"
         if rolle == "helfer":
-            eltern = daten.get(projekt / (p.parent.parent.name + ".jsonl"))
-            if eltern is not None and (eltern[1] or eltern[0] != ziel):
-                continue
+            teile = p.relative_to(projekt).parts
+            eltern_pfad = projekt.joinpath(*teile[:teile.index("subagents")]).with_suffix(".jsonl")
+            eltern = daten.get(eltern_pfad)
+            if eltern is not None:
+                cwd, adapter = eltern[:2]
         if cwd != ziel or adapter:
             continue
         for ident, (modell, zeit, usage) in nachrichten.items():
@@ -150,13 +167,23 @@ def wasserstaende(nr):
     staende = {}
     for lauf in laeufe:
         m = lauf["extra"]["metadata"]
-        if m.get("anlass") != "sitzung" or m.get("rolle") not in ROLLEN:
+        # Externe Collector-Grenze: dieselben zwei Namen wie ROLLE_SCHLUESSEL
+        # im Modell-Bericht; alte laufende Dienste bilden nicht alle Felder ab.
+        def merkmal(name):
+            return m.get(name) or m.get("attributes.langsmith.metadata." + name)
+
+        if merkmal("anlass") != "sitzung":
             continue
-        # Ohne Endmarke kein bestaetigter Export; spaeter erneut versuchen.
-        if "verbrauch_bis" not in m:
+        rolle, modell = merkmal("rolle"), merkmal("model")
+        if rolle not in ROLLEN or not isinstance(modell, str) or not modell.strip():
+            raise ValueError("Sitzungs-Huelle ohne lesbare Rolle/Modell")
+        # Ohne Endmarke unter beiden Namen kein bestaetigter Export.
+        bis = merkmal("verbrauch_bis")
+        if bis is None and not any(k in m for k in (
+                "verbrauch_bis", "attributes.langsmith.metadata.verbrauch_bis")):
             continue
-        paar = (m["rolle"], m["model"])
-        zeit = _zeit(m["verbrauch_bis"])
+        paar = (rolle, modell)
+        zeit = _zeit(bis)
         staende[paar] = max(staende.get(paar, zeit), zeit)
     return staende
 
@@ -175,6 +202,9 @@ def schreiben(nr, ticket_ordner, *, projects=None):
     erg = lesen(ticket_ordner, projects=projects, nach=nach)
     if erg["dateien_unlesbar"]:
         return erg
+    if erg["gruppen"] and not ca._collector_sicherstellen():
+        _warn("Sammel-Dienst nicht erreichbar; NICHTS geschrieben, keine Endmarke; naechstes Landen holt nach.")
+        return None
     for g in erg["gruppen"]:
         args = SimpleNamespace(cli="claude", model=g["model"], lauf_rolle=g["rolle"],
                                set_id="ticket-" + str(nr), welle_id="ticket-" + str(nr),
@@ -188,6 +218,9 @@ def schreiben(nr, ticket_ordner, *, projects=None):
             quelle = ca._verbrauch_in_spur("sitzung", a.model, {
                 "input_tokens": g["usage"]["input"], "output_tokens": g["usage"]["output"],
                 "sitzungs_usage": g["usage"]})
+            ca._LETZTER_LAUF.update(
+                run_status="ok" if quelle == "sitzung" else "run_error",
+                returncode=0 if quelle == "sitzung" else 1)
             if quelle != "sitzung":
                 _warn("Verbrauch nicht exportiert; keine Endmarke, naechstes Landen holt nach.")
             return 0
@@ -200,9 +233,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("nr", type=int)
     parser.add_argument("--schreiben", action="store_true")
+    parser.add_argument("--steuer-ordner", type=Path)
     args = parser.parse_args(argv)
     # Auch geloeschte Ticket-Ordner sind als Pfad bestimmbar.
-    ordner = Path(__file__).resolve().parents[2] / str(args.nr)
+    ordner = (args.steuer_ordner if args.steuer_ordner is not None
+              else Path(__file__).resolve().parents[2] / str(args.nr))
     try:
         erg = (schreiben(args.nr, ordner) if args.schreiben else lesen(ordner))
     except (OSError, ValueError):
