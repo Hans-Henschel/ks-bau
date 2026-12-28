@@ -41,11 +41,11 @@ FRIST_TAGE = 180
 # 10 s = 20 parallele Abrufe * Adapter-Einzelbeleg 0.5 s (R7, Lastreserve,
 # nicht gemessen): nach Kill bis zum leeren Baum warten, sonst laut abbrechen.
 BAUM_NACHPRUEF_S = PARALLEL * KILL_NACHPRUEF_S
-# 96 Zeichen je Grund: Starter-Kommentargrenze 65536 (worker_start.py).
+# 96 Zeichen je Grund/ungeprueftem Quellenwert: Starter-Kommentargrenze 65536 (worker_start.py).
 # 225 Ausfaelle brauchen so hoechstens 21600 Grund-Zeichen; Rest fuer
 # Kennungen/Fristen/Neuerungen. Kuerzung sichtbar, keine Rohlogs im Bericht.
 GRUND_ZEICHEN = 96
-PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot|ea|milestone|next)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
+PRE = re.compile(r"(?<![a-z])(?:alpha|beta|preview|rc|dev|pre|exp|experimental|canary|nightly|snapshot|ea|milestone|next|prerelease|devel|unstable|insiders?|cr\d+)(?![a-z])|\d(?:a|b|c|m|rc)\d", re.IGNORECASE)
 # Positive grammar shared by judgement, tag search and generated nvchecker form.
 NUMMER_MUSTER = r"\d+(?:\.\d+)*(?:\.post\d+|(?![abcm]\d)[a-z]\d*)?"
 BLOCK = re.compile(r"^```spielwissen[^\S\n]*\n(.*?)^```[^\S\n]*$", re.MULTILINE | re.DOTALL)
@@ -360,10 +360,13 @@ def tag_form(e, n, tags, repo=None):
         repo = c['git'] if c is not None and c['source'] == 'git' else None
     links = []
     if repo is not None:
-        for basis, weg in ((repo, '/releases/tag/'),
-                           (repo.replace('https://github.com/', 'https://api.github.com/repos/', 1), '/releases/tags/')):
-            links.extend(unquote(t) for t in re.findall(
-                r'(?<!\S)' + re.escape(basis + weg) + r'([^\s|?#]+)', e['quelle']))
+        repo_pfad = repo.removeprefix('https://github.com/').lower().removesuffix('.git')
+        for pfad, t in re.findall(
+                r'(?<!\S)https://(?:github\.com|api\.github\.com/repos)/'
+                r'([^/]+/[^/?#]+)/releases/tags?/([^\s|?#]+)',
+                e['quelle']):
+            if pfad.lower().removesuffix('.git') == repo_pfad:
+                links.append(unquote(t))
     passend = [t for t in links if t in kandidaten]
     if passend:
         pick = passend[0]
@@ -507,7 +510,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
         if "version" in e:
             f["alt"] = e["version"]
         if neu is not None:
-            f["neu"] = neu
+            f["neu"] = grund_begrenzen(' '.join(neu.split()))
         unklar.append(f)
 
     def ausfall(e, grund):
