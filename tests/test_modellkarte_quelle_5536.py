@@ -10,8 +10,15 @@ from pathlib import Path
 
 import pytest
 
+from scripts.start_hilfe import verborgen_kwargs
+
 ROOT = Path(__file__).resolve().parents[1]
 KARTE = ROOT / "docs/referenz/REFERENZ_Modell-Kategorien-v0.md"
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="zwei Tests starten Python als Kindprozess: Paketimport ohne scripts/ im Suchpfad und Dateistart des Preis-Laufs lassen sich im selben Prozess nicht nachstellen",
+    zustaendig="#5536",
+)
 
 
 def _laden(name, monkeypatch):
@@ -305,7 +312,8 @@ for name in ('model_registry', 'modellkarte', 'langfuse_modelle'):
         assert m.model_registry is direkt
 '''
     p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                       **verborgen_kwargs())
     # 60 s: grosszuegiger Haenger-Schutz des reinen Importtests, keine Betriebsgrenze.
     assert p.returncode == 0, p.stderr
 
@@ -547,7 +555,8 @@ def test_taeglich_startet_als_skript(tmp_path):
                         "taeglich", "--namensliste", str(tmp_path / "namen.json"),
                         "--bericht", str(tmp_path / "bericht.json")],
                        cwd=fremd, env=env, stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60,
+                       **verborgen_kwargs())
     assert p.returncode == 3, p.stderr
     assert "E1 BLOCKER: NETZGRENZE_5536" in p.stdout
     assert "Traceback" not in p.stderr
