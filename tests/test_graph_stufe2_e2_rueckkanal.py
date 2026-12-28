@@ -69,6 +69,9 @@ class _FakeRun:
 
 
 def _run_build(monkeypatch, state):
+    # Die Bau-Attrappe darf keine Git-/Papier-Suche im echten Ticket ausloesen.
+    # REPO_ROOT statt workspace_root: Alt-Aufrufer behalten ihre volle argv.
+    monkeypatch.setattr(g, "REPO_ROOT", g.Path(state["build_task_file"]).parent)
     fake = _FakeRun()
     monkeypatch.setattr(g.subprocess, "run", fake)
     monkeypatch.setattr(g, "_require_test_welle", lambda *a, **k: None)
