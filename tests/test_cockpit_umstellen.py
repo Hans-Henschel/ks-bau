@@ -1,0 +1,476 @@
+"""W14 E16: `scripts/cockpit_umstellen.py` gegen einen nachgebildeten Aufgabenplaner.
+
+Faengt: falsche Reihenfolge, verlorene/ueberschriebene Sicherung, stehen gebliebene oder
+deaktivierte Aufgaben nach Abbruch/Strg+C, Schreiben bei `--pruefen`. Faengt NICHT den echten
+Aufgabenplaner, die echte Prozessliste und echte Daten (Trockenlauf und Live-Beleg).
+
+SCHNITTSTELLE (bindend fuer den Bau):
+  main(argv) -> int   argv = [] (umstellen) | ['--pruefen'] | ['--zurueck']; 0 = Erfolg, sonst != 0.
+                      Strg+C (KeyboardInterrupt) faengt main selbst ab und gibt != 0 zurueck.
+  Naehte = Modul-Attribute, zur AUFRUFZEIT nachgeschlagen (nie als Vorgabewert gebunden):
+    schtasks(args: list[str]) -> str      einziger Weg zum Aufgabenplaner, args ohne 'schtasks'
+                                          (Vorgabe: ks_ort_abgleich._schtasks). Benutzt:
+                                          /query /fo csv /nh | /query /tn N /xml |
+                                          /change /tn N /disable|/enable | /run /tn N |
+                                          /create /tn N /xml DATEI /f
+    prozessliste() -> list[dict]          alle Prozesse: name, pid, befehlszeile, sekunden (int);
+                                          das Skript filtert selbst nach den drei Skriptnamen.
+    warten(sekunden) -> None              einziger Warteschritt UND einzige Uhr (kein time.sleep,
+                                          keine Zeitgrenze). Schritt 2: je Runde erst je Prozess eine
+                                          Zeile (Skriptname, PID, Laufzeit in Sekunden), dann warten(10).
+    aufgabe_ergebnis(name) -> int | None  letzter Exit-Code der Aufgabe, None = laeuft noch.
+    git(args: list[str], ordner) -> str   Vorpruefung: ['rev-parse','--abbrev-ref','HEAD'],
+                                          ['status','--porcelain'], ['rev-parse','HEAD'],
+                                          ['rev-parse','origin/main'] (['fetch', ...] erlaubt).
+  Kopie = Elternordner von scripts/ aus `__file__`. Alter Ort = wurzeln.systemorte().hauptordner.
+  Sicherung = %LOCALAPPDATA%/ks-bau/cockpit_umstellung/sicherung/<Name>.xml, UTF-16 mit BOM
+  (Pfad wie ks_ort_abgleich.rueckweg_aufgabe(name, <...>/cockpit_umstellung)).
+  Die an /create uebergebene Datei ist UTF-16 mit BOM.
+  Nach /run zeigt der naechste Aufruf von prozessliste() den gestarteten Prozess.
+"""
+import importlib.util
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from xml.sax.saxutils import escape, unescape
+
+import pytest
+
+SKRIPTE = Path(__file__).resolve().parents[1] / 'scripts'
+if str(SKRIPTE) not in sys.path:
+    sys.path.insert(0, str(SKRIPTE))
+import ks_ort_abgleich  # noqa: E402
+# Diese Importe rufen git auf: vor der Prozess-Sperre der Fixture laden.
+import cockpit_kurz  # noqa: E402,F401
+import wurzeln  # noqa: E402,F401
+
+NAMEN = ('KS_cockpit_takt', 'KS_cockpit_tafel')
+# Selbst gesetzte, unverwechselbare Werte (H3): sie duerfen in keinem Temp-Pfad zufaellig vorkommen.
+FREMDE_PID = 740011
+LAUFZEIT = 432117
+# Notbremse der Attrappe gegen Endlosschleifen, keine Grenze des Skripts.
+NOTBREMSE = 20000
+
+
+def _xml(haupt, name):
+    zusatz = ' --tafel' if name.endswith('tafel') else ''
+    intervall = 'PT1M' if name.endswith('tafel') else 'PT15M'
+    argumente = escape(f'"{haupt}\\scripts\\cockpit_takt_start.py"{zusatz}')
+    return ('<?xml version="1.0" encoding="UTF-16"?>\n'
+            '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+            f'  <Triggers><TimeTrigger><Repetition><Interval>{intervall}</Interval></Repetition>'
+            '<StartBoundary>2026-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers>\n'
+            '  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>'
+            '<Enabled>true</Enabled></Settings>\n'
+            '  <Actions><Exec><Command>C:\\Python\\pythonw.exe</Command>'
+            f'<Arguments>{argumente}</Arguments>'
+            f'<WorkingDirectory>{escape(str(haupt))}</WorkingDirectory></Exec></Actions>\n'
+            '</Task>\n')
+
+
+def _kern(xml):
+    """Programm, Argumente, Arbeitsordner, Takt."""
+    werte = []
+    for feld in ('Command', 'Arguments', 'WorkingDirectory', 'Interval'):
+        werte.append(unescape(re.search(f'<{feld}>(.*?)</{feld}>', xml, re.S)[1], {'&quot;': '"'}))
+    return tuple(werte)
+
+
+def _decode(roh):
+    return roh.decode('utf-16' if roh[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8-sig')
+
+
+class Welt:
+    """Aufgabenplaner, Prozessliste, Uhr und Git als Attrappe."""
+
+    def __init__(self, tmp_path):
+        self.ort = tmp_path / 'ort'
+        self.haupt = self.ort / 'Bau_System'
+        self.kopie = self.ort / 'Bau_System.fremd' / 'ks-bau' / '_haupt'
+        self.local = tmp_path / 'local'
+        self.sicherung = self.local / 'ks-bau' / 'cockpit_umstellung' / 'sicherung'
+        for ordner in ('docs/vorhaben', 'docs/worker', 'scripts'):
+            (self.haupt / ordner).mkdir(parents=True)
+        (self.kopie / 'scripts').mkdir(parents=True)
+        for wurzel in (self.haupt, self.kopie):
+            (wurzel / 'scripts/cockpit_takt_start.py').write_text('', encoding='utf-8')
+        self.aufgaben = {n: dict(xml=_xml(self.haupt, n), aktiv=True) for n in NAMEN}
+        self.alt = self.stand()
+        self.ereignisse = []
+        self.fremde = []
+        self.laeufe = {}
+        self.gestartet = set()
+        self.exit = {}
+        self.fehler = {}
+        self.warte = []
+        self.verboten = []
+        self.schmutzig = ''
+        self.pfad_beim_lauf = None
+        self.sicherung_vor_erster_aenderung = None
+        self.schritte = 0
+
+    # -- Beobachtung --------------------------------------------------------
+    def stand(self):
+        return {n: (_kern(a['xml']), a['aktiv']) for n, a in self.aufgaben.items()}
+
+    def neu(self):
+        """Erwarteter Zustand nach der Umstellung."""
+        return {n: (_kern(_xml(self.kopie, n)), True) for n in NAMEN}
+
+    def sicherungen(self):
+        if not self.sicherung.is_dir():
+            return {}
+        return {p.stem: p.read_bytes() for p in sorted(self.sicherung.glob('*.xml'))}
+
+    def aendernde(self):
+        return [e for e in self.ereignisse if e[0] in ('disable', 'enable', 'create', 'run')]
+
+    def stellen(self, art, name=None):
+        return [i for i, e in enumerate(self.ereignisse)
+                if e[0] == art and (name is None or e[1] == name)]
+
+    def fremd(self, pid, ordner, skript, runden, sekunden=LAUFZEIT):
+        self.fremde.append(dict(name='python.exe', pid=pid, sekunden=sekunden, runden=runden,
+                                befehlszeile=f'python.exe "{ordner}\\scripts\\{skript}"'))
+
+    # -- Fehler-Einspeisung -------------------------------------------------
+    def _schritt(self, schluessel=None):
+        self.schritte += 1
+        if self.schritte > NOTBREMSE:
+            raise RuntimeError('Attrappe: Notbremse, das Skript dreht sich im Kreis')
+        if schluessel in self.fehler:
+            raise self.fehler.pop(schluessel)  # genau einmal
+
+    def _tick(self):
+        for name in list(self.laeufe):
+            self.laeufe[name]['runden'] -= 1
+            if self.laeufe[name]['runden'] <= 0:
+                del self.laeufe[name]
+
+    # -- Naehte -------------------------------------------------------------
+    def schtasks(self, args):
+        args = [str(a) for a in args]
+        befehl = args[0].lower()
+        name = args[args.index('/tn') + 1].lstrip('\\') if '/tn' in args else None
+        if befehl == '/query':
+            if '/xml' in args:
+                self._schritt(('query', name))
+                a = self.aufgaben[name]
+                xml = a['xml'] if a['aktiv'] else a['xml'].replace('<Enabled>true<', '<Enabled>false<')
+                return xml
+            self._schritt()
+            return ''.join(f'"\\{n}","N/A","Ready"\n' for n in self.aufgaben)
+        if befehl == '/change':
+            art = 'disable' if '/disable' in [a.lower() for a in args] else 'enable'
+        elif befehl in ('/run', '/create'):
+            art = befehl[1:]
+        else:
+            self.verboten.append(args)
+            raise RuntimeError(f'Attrappe: unerwarteter Planer-Befehl {args}')
+        if self.sicherung_vor_erster_aenderung is None:
+            self.sicherung_vor_erster_aenderung = self.sicherungen()
+        self._schritt((art, name))
+        if art == 'create':
+            assert '/f' in args
+            roh = Path(args[args.index('/xml') + 1]).read_bytes()
+            assert roh[:2] in (b'\xff\xfe', b'\xfe\xff'), 'an /create geht eine UTF-16-Datei'
+            self.ereignisse.append(('create', name, len(self._cockpit_prozesse())))
+            if ('ignorieren', name) in self.fehler:
+                del self.fehler['ignorieren', name]
+                return ''
+            xml = _decode(roh)
+            self.aufgaben[name] = dict(xml=xml.replace('<Enabled>false<', '<Enabled>true<'),
+                                       aktiv='<Enabled>false<' not in xml)
+            return ''
+        self.ereignisse.append((art, name))
+        if art == 'run':
+            if not self.aufgaben[name]['aktiv']:
+                raise RuntimeError('Attrappe: deaktivierte Aufgabe laesst sich nicht starten')
+            kern = _kern(self.aufgaben[name]['xml'])
+            zeile = self.pfad_beim_lauf or f'"{kern[0]}" {kern[1]}'
+            self.gestartet.add(name)
+            self.laeufe[name] = dict(name='pythonw.exe', pid=7000 + NAMEN.index(name),
+                                     befehlszeile=zeile, sekunden=1, runden=3)
+        else:
+            self.aufgaben[name]['aktiv'] = art == 'enable'
+        return ''
+
+    def _cockpit_prozesse(self):
+        muster = ('cockpit_takt_start.py', 'cockpit_erzeuger.py', 'cockpit_quellen.py')
+        return [p for p in self.fremde if any(m in p['befehlszeile'] for m in muster)]
+
+    def prozessliste(self):
+        self._schritt('prozessliste')
+        liste = [{k: v for k, v in p.items() if k != 'runden'}
+                 for p in [*self.fremde, *self.laeufe.values()]]
+        self._tick()
+        return liste
+
+    def warten(self, sekunden):
+        self._schritt('warten')
+        assert sekunden > 0
+        self.warte.append((sekunden, bool(self._cockpit_prozesse())))
+        for p in list(self.fremde):
+            if p['runden'] is not None:
+                p['runden'] -= 1
+                if p['runden'] <= 0:
+                    self.fremde.remove(p)
+        self._tick()
+
+    def aufgabe_ergebnis(self, name):
+        self._schritt(('ergebnis', name))
+        laeuft = name in self.laeufe
+        self._tick()
+        if laeuft or name not in self.gestartet:
+            return None
+        return self.exit.get(name, 0)
+
+    def git(self, args, ordner):
+        self._schritt('git')
+        args = [str(a) for a in args]
+        assert Path(ordner).resolve() == self.kopie.resolve(), 'Vorpruefung gilt der Kopie'
+        if args == ['rev-parse', '--abbrev-ref', 'HEAD']:
+            return 'main\n'
+        if args == ['status', '--porcelain']:
+            return self.schmutzig
+        if args in (['rev-parse', 'HEAD'], ['rev-parse', 'origin/main']):
+            return 'a' * 40 + '\n'
+        if args[0] == 'fetch':
+            return ''
+        raise RuntimeError(f'Attrappe: unerwarteter git-Aufruf {args}')
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    quelle = SKRIPTE / 'cockpit_umstellen.py'
+    assert quelle.is_file(), 'scripts/cockpit_umstellen.py fehlt'
+    w = Welt(tmp_path)
+    for name in ('KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT'):
+        monkeypatch.setenv(name, 'x')
+        monkeypatch.delenv(name)
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(w.ort))
+    monkeypatch.setenv('LOCALAPPDATA', str(w.local))
+    # Das Skript liegt in der Kopie: so leitet es sie aus __file__ ab.
+    ziel = w.kopie / 'scripts/cockpit_umstellen.py'
+    shutil.copyfile(quelle, ziel)
+    spec = importlib.util.spec_from_file_location('cockpit_umstellen_e16', ziel)
+    modul = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, modul)
+    spec.loader.exec_module(modul)
+    for naht in ('schtasks', 'prozessliste', 'warten', 'aufgabe_ergebnis', 'git'):
+        monkeypatch.setattr(modul, naht, getattr(w, naht))
+    # ks_ort_abgleich.registrierte_abfragen() geht an dieselbe Attrappe.
+    monkeypatch.setattr(ks_ort_abgleich, '_schtasks', w.schtasks)
+    if 'scripts.ks_ort_abgleich' in sys.modules:
+        monkeypatch.setattr(sys.modules['scripts.ks_ort_abgleich'], '_schtasks', w.schtasks)
+
+    # Sperre: kein Weg am Test vorbei zum echten Planer, Prozess oder zur echten Uhr.
+    def verboten(*args, **kwargs):
+        w.verboten.append(args)
+        raise RuntimeError(f'Test: echter Prozess/Schlaf verboten: {args}')
+
+    monkeypatch.setattr(subprocess, 'run', verboten)
+    monkeypatch.setattr(subprocess, 'Popen', verboten)
+    monkeypatch.setattr(time, 'sleep', verboten)
+    w.modul = modul
+    yield w
+    assert w.verboten == []
+
+
+def _lauf(welt, capsys, *argv):
+    try:
+        rc = welt.modul.main(list(argv))
+    except KeyboardInterrupt:
+        pytest.fail('main faengt Strg+C nicht selbst ab')
+    aus = capsys.readouterr()
+    return rc, aus.out + aus.err
+
+
+def _wie_vorher(welt, vorher):
+    assert welt.stand() == vorher
+    assert all(aktiv for _, aktiv in welt.stand().values())
+
+
+def test_reihenfolge_und_beleg(welt, capsys):
+    """E16-1: ein Befehl; sichern, deaktivieren, warten, umschreiben, aktivieren, starten."""
+    welt.fremd(FREMDE_PID, r'X:\anderswo', 'cockpit_erzeuger.py', 400)  # > 1 h Warten
+    welt.fremd(4002, welt.kopie, 'cockpit_quellen.py', 3)
+    welt.fremd(4003, welt.haupt, 'cockpit_takt_start.py', 1)
+    welt.fremd(9999, welt.haupt, 'anderes.py', None)  # darf das Warten nicht halten
+
+    rc, text = _lauf(welt, capsys)
+
+    assert rc == 0, text
+    assert welt.stand() == welt.neu()  # nur Argument und Arbeitsordner auf die Kopie
+    # Sicherung beider Aufgaben steht VOR der ersten Aenderung und zeigt den alten Stand.
+    assert set(welt.sicherung_vor_erster_aenderung) == set(NAMEN)
+    for name, roh in welt.sicherungen().items():
+        assert roh[:2] in (b'\xff\xfe', b'\xfe\xff')
+        assert _kern(_decode(roh)) == welt.alt[name][0]
+    disable = [welt.stellen('disable', n)[0] for n in NAMEN]
+    create = [welt.stellen('create', n) for n in NAMEN]
+    assert all(len(c) == 1 for c in create)
+    enable = [welt.stellen('enable', n) for n in NAMEN]
+    run = [welt.stellen('run', n) for n in NAMEN]
+    assert all(len(r) == 1 for r in run)
+    assert max(disable) < min(c[0] for c in create)
+    assert max(c[0] for c in create) < min(e[0] for e in enable)
+    assert all(e[0] < r[0] for e, r in zip(enable, run))
+    # Beim Umschreiben lief kein Cockpit-Prozess mehr.
+    assert [welt.ereignisse[c[0]][2] for c in create] == [0, 0]
+    # Ohne Stoppuhr, alle zehn Sekunden je Prozess eine Zeile mit Name, PID, Laufzeit.
+    beim_warten = [s for s, cockpit in welt.warte if cockpit]
+    assert len(beim_warten) == 400 and set(beim_warten) == {10}
+    zeilen = [z for z in text.splitlines() if str(FREMDE_PID) in z]
+    assert len(zeilen) >= 400
+    assert all('cockpit_erzeuger.py' in z and str(LAUFZEIT) in z for z in zeilen)
+    assert 'anderes.py' not in text
+    # Am Ende steht da: beide Aufgaben laufen aus der neuen Kopie.
+    assert str(welt.kopie).lower() in text.lower()
+    assert all(n in text for n in NAMEN)
+
+
+ABBRUECHE = ['vorpruefung', 'sichern', 'deaktivieren', 'prozessliste', 'anlegen_erste',
+             'anlegen_zweite', 'ruecklesen', 'aktivieren', 'starten', 'exit_code', 'falscher_pfad']
+
+
+@pytest.mark.parametrize('stelle', ABBRUECHE)
+def test_abbruch_je_schritt_stellt_alten_zustand_her(welt, capsys, stelle):
+    """E16-4: jeder Schritt scheitert einmal; danach alte Aufgaben, aktiv, Rueckweg genannt."""
+    takt, tafel = NAMEN
+    grund = f'E16-ATTRAPPE-{stelle}'
+    wurf = {'sichern': ('query', tafel), 'deaktivieren': ('disable', tafel),
+            'prozessliste': 'prozessliste', 'anlegen_erste': ('create', takt),
+            'anlegen_zweite': ('create', tafel), 'aktivieren': ('enable', tafel),
+            'starten': ('run', takt)}
+    if stelle in wurf:
+        welt.fehler[wurf[stelle]] = ks_ort_abgleich.AbgleichFehler(grund)
+    elif stelle == 'vorpruefung':
+        welt.schmutzig = ' M scripts/x.py\n'
+    elif stelle == 'ruecklesen':
+        welt.fehler['ignorieren', takt] = True
+    elif stelle == 'exit_code':
+        welt.exit[takt] = 1
+    else:
+        welt.pfad_beim_lauf = f'pythonw.exe "{welt.haupt}\\scripts\\cockpit_takt_start.py"'
+
+    rc, text = _lauf(welt, capsys)
+
+    assert rc != 0, text
+    assert not [k for k in welt.fehler if k[0] != 'ignorieren'], 'Fehlerstelle nie erreicht'
+    _wie_vorher(welt, welt.alt)
+    for name, roh in welt.sicherungen().items():
+        assert _kern(_decode(roh)) == welt.alt[name][0]
+    if stelle == 'vorpruefung':
+        assert welt.aendernde() == [] and welt.sicherungen() == {}
+        return
+    assert '--zurueck' in text
+    if stelle in wurf:
+        assert grund in text
+
+
+@pytest.mark.parametrize('stelle', ['beim_warten', 'beim_umschreiben', 'beim_aktivieren', 'beim_starten'])
+def test_strg_c_aktiviert_alte_aufgaben(welt, capsys, stelle):
+    """E16-4: Strg+C vor und nach dem Umschreiben."""
+    takt, tafel = NAMEN
+    welt.fremd(FREMDE_PID, welt.haupt, 'cockpit_takt_start.py', 3)
+    schluessel = {'beim_warten': 'warten', 'beim_umschreiben': ('create', tafel),
+                  'beim_aktivieren': ('enable', tafel), 'beim_starten': ('run', takt)}[stelle]
+    welt.fehler[schluessel] = KeyboardInterrupt()
+
+    rc, text = _lauf(welt, capsys)
+
+    assert rc != 0, text
+    assert schluessel not in welt.fehler, 'Fehlerstelle nie erreicht'
+    _wie_vorher(welt, welt.alt)
+    if stelle == 'beim_warten':
+        assert welt.stellen('create') == []  # noch nichts umgeschrieben
+    assert '--zurueck' in text
+
+
+def test_zweiter_aufruf_aendert_nichts(welt, capsys):
+    """E16-5: zweiter Aufruf; Sicherung des alten Stands bleibt, auch beim Abbruch darin."""
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    sicherung = welt.sicherungen()
+    assert set(sicherung) == set(NAMEN)
+
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    _wie_vorher(welt, welt.neu())
+    assert welt.sicherungen() == sicherung
+
+    # Abbruch im zweiten Lauf: "wie vorher" ist jetzt der Stand aus der Kopie.
+    welt.fehler['run', NAMEN[0]] = ks_ort_abgleich.AbgleichFehler('E16-ATTRAPPE')
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0, text
+    _wie_vorher(welt, welt.neu())
+    assert welt.sicherungen() == sicherung
+
+    # Halber Stand: nur die noch alte Aufgabe wird neu gesichert.
+    takt, tafel = NAMEN
+    welt.aufgaben[tafel]['xml'] = _xml(welt.haupt, tafel)
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    _wie_vorher(welt, welt.neu())
+    assert welt.sicherungen()[takt] == sicherung[takt]
+    assert _kern(_decode(welt.sicherungen()[tafel])) == welt.alt[tafel][0]
+
+
+def test_zurueck_spielt_sicherung_ein(welt, capsys):
+    """Rueckweg: deaktivieren, warten, Sicherung einspielen, aktivieren."""
+    # Ohne Sicherung: laut, nichts angefasst.
+    rc, text = _lauf(welt, capsys, '--zurueck')
+    assert rc != 0, text
+    _wie_vorher(welt, welt.alt)
+    assert welt.stellen('create') == []
+
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    sicherung = welt.sicherungen()
+
+    # Abbruch im Rueckweg: Stand wie vor dem Aufruf.
+    welt.fehler['create', NAMEN[1]] = ks_ort_abgleich.AbgleichFehler('E16-ATTRAPPE')
+    rc, text = _lauf(welt, capsys, '--zurueck')
+    assert rc != 0, text
+    _wie_vorher(welt, welt.neu())
+    assert welt.sicherungen() == sicherung
+
+    welt.ereignisse.clear()
+    welt.warte.clear()
+    welt.fremd(FREMDE_PID, welt.kopie, 'cockpit_takt_start.py', 2)
+    rc, text = _lauf(welt, capsys, '--zurueck')
+
+    assert rc == 0, text
+    _wie_vorher(welt, welt.alt)
+    assert welt.sicherungen() == sicherung
+    disable = [welt.stellen('disable', n)[0] for n in NAMEN]
+    create = [welt.stellen('create', n)[0] for n in NAMEN]
+    enable = [welt.stellen('enable', n)[-1] for n in NAMEN]
+    assert max(disable) < min(create) and max(create) < min(enable)
+    assert [welt.ereignisse[i][2] for i in create] == [0, 0]
+    assert [s for s, cockpit in welt.warte if cockpit] == [10, 10]
+    # Notweg fuer eine kaputte Kopie: je Aufgabe die schtasks-Zeile mit der Sicherung.
+    for name in NAMEN:
+        datei = str(welt.sicherung / f'{name}.xml')
+        assert any('schtasks /create' in z and name in z and datei.lower() in z.lower()
+                   for z in text.splitlines()), name
+
+
+def test_pruefen_aendert_nichts(welt, capsys):
+    """Plan E16, A3: `--pruefen` meldet "bereit" und schreibt nirgends."""
+    rc, text = _lauf(welt, capsys, '--pruefen')
+    assert rc == 0, text
+    assert 'bereit' in text
+    assert welt.aendernde() == []
+    _wie_vorher(welt, welt.alt)
+    assert not welt.local.exists() or not [p for p in welt.local.rglob('*') if p.is_file()]
+
+    welt.schmutzig = ' M scripts/x.py\n'
+    rc, text = _lauf(welt, capsys, '--pruefen')
+    assert rc != 0, text
+    assert welt.aendernde() == []
+    _wie_vorher(welt, welt.alt)

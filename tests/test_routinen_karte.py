@@ -561,3 +561,32 @@ def test_ergebnis_morgen_briefing_zeile(karte, monkeypatch, zeile, erwartet):
     eintrag = karte.karte_lesen(zeit(8))["routinen"][0]
     assert eintrag["name"] == "KS-Morgen-Briefing"
     assert [t["ergebnis"] for t in eintrag["termine"]] == [erwartet]
+
+
+def test_e16_karte_aus_werkstatt(tmp_path, monkeypatch):
+    """W14 E16: die Routinen-Karte liegt bei der Werkstatt (kalter-stern), nicht beim Code.
+
+    Naechster Test: test_routinen_karte_werkstatt prueft die Karte selbst, nicht ihren Ort.
+    """
+    import importlib.util
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    for name in ("REPO_ROOT", "KS_STATE_ROOT"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    ort = tmp_path / "ort"
+    worker = ort / "Bau_System" / "docs" / "worker"
+    worker.mkdir(parents=True)
+    eintrag = dict(id="desktop:e16", welt="claude-desktop", name="E16-Werkstatt", takt_text="nie",
+                   zweck="Ort-Beleg", ticket="5201", warum_ausserhalb="Test", lesen="ks-probe-worker")
+    (worker / "routinen_ausserhalb.json").write_text(json.dumps([eintrag]), encoding="utf-8")
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    # Frisch geladen unter eigenem Namen: KARTEN_PFAD entsteht beim Import, andere Tests bleiben heil.
+    spec = importlib.util.spec_from_file_location("routinen_karte_e16", scripts / "routinen_karte.py")
+    modul = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, modul)
+    spec.loader.exec_module(modul)
+    assert Path(modul.KARTEN_PFAD) == worker / "routinen_ausserhalb.json"
+    monkeypatch.setattr(modul, "windows_liste_lesen", lambda: {})
+    d = modul.routinen_lesen()
+    assert [r["name"] for r in d["routinen"] or []] == ["E16-Werkstatt"], d
