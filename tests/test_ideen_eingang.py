@@ -49,6 +49,7 @@ class Welt:
         monkeypatch.setattr(ie, "ton_zu_text", lambda video, einst: list(self.saetze))
         monkeypatch.setattr(ie, "einzelbilder", self._einzelbilder)
         monkeypatch.setattr(ie, "video_lesbar", lambda video: video.read_bytes() != b"kaputt", raising=False)
+        monkeypatch.setattr(ie, "bild_lesbar", lambda bild: bild.read_bytes() != b"kaputt", raising=False)
 
     def _abrufen(self, art, kennung, ziel: Path, einst):
         self.abrufe.append(kennung)
@@ -298,6 +299,7 @@ def test_verzeichnis_trennt_anleitung_und_daten(welt):
 
 ECHT_ABRUFEN = ie.abrufen
 ECHT_EINZELBILDER = ie.einzelbilder
+ECHT_BILD_LESBAR = getattr(ie, "bild_lesbar", None)
 CDN = "https://scontent-fra3-1.cdninstagram.com/v/"
 JPG, WEBP, PNG = b"\xff\xd8\xff\xe0rest", b"RIFF\x04\x00\x00\x00WEBPrest", b"\x89PNG\r\n\x1a\nrest"
 
@@ -941,3 +943,61 @@ def test_probe_schreibt_kein_protokoll(welt, monkeypatch, capsys):
     monkeypatch.setattr(Path, "read_text", gesperrt)
     assert ie.lauf(welt.einst(), probe=True, rechner="Hans02") == 0
     assert "nicht lesbar" in capsys.readouterr().out and not welt.lokal.exists()
+
+
+# ---------------------------------------------------------------- Pruefrunde 5
+
+
+def test_abgeschnittenes_bild_fehlt(welt, monkeypatch):
+    ganz = JPG + b"\xff\xd9"
+    zweites = [ganz[:-3]]
+
+    def abruf(art, kennung, ziel, einst):
+        (ziel / "medium_01.jpg").write_bytes(ganz)
+        (ziel / "medium_02.jpg").write_bytes(zweites[0])
+        return ie.Abruf("konto_x", "Text", [ziel / "medium_01.jpg", ziel / "medium_02.jpg"], 2)
+
+    monkeypatch.setattr(ie, "abrufen", abruf)
+    monkeypatch.setattr(ie, "bild_lesbar", ECHT_BILD_LESBAR, raising=False)
+    monkeypatch.setattr(ie, "dekodiere", lambda bild: True, raising=False)
+    welt.teile(FOTO)
+    welt.lauf()
+    assert "1 von 2 Bildern" in welt.inhalt("unvollstaendig")
+    (ordner,) = welt.ordner("unvollstaendig")
+    (ordner / "medium_02.jpg").write_bytes(ganz[:-3])  # schon defekt gesichert
+    zweites[0] = ganz
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    (ordner,) = welt.ordner("fertig")
+    assert (ordner / "medium_02.jpg").read_bytes() == ganz
+    assert (ordner / "defekt_medium_02.jpg").read_bytes() == ganz[:-3]
+    webp = b"RIFF\x08\x00\x00\x00WEBPrest"
+    for voll in (webp, PNG[:8] + b"IEND\xaeB`\x82", ganz):
+        assert ie.bild_vollstaendig(voll) and not ie.bild_vollstaendig(voll[:-1]), voll
+
+
+def test_ohne_bekannte_zahl_nie_fertig(welt, monkeypatch):
+    welt.bilder = (5, 5)
+    echt = ie.kopiere
+
+    def voll(quelle, ziel):
+        if ziel.name == "medium_03.jpg":
+            raise OSError("Drive voll")
+        echt(quelle, ziel)
+
+    monkeypatch.setattr(ie, "kopiere", voll)
+    datei = welt.teile(FOTO)
+    welt.lauf()
+    welt.fehler = RuntimeError("Redirected to login page.")
+    welt.jetzt += timedelta(hours=1)
+    welt.lauf()
+    protokoll = welt.lokal / "protokoll.log"
+    text = welt.inhalt("unvollstaendig")
+    assert "Zweite Zeile" in text and "Konto: konto_x" in text
+    assert "2 von 5 Bildern" in protokoll.read_text(encoding="utf-8")
+    (ordner,) = welt.ordner("unvollstaendig")
+    (ordner / "daten.json").write_text("{kaputt", encoding="utf-8")  # Zahl verloren
+    welt.jetzt += timedelta(hours=24)
+    welt.lauf()
+    assert "erwartete Zahl unbekannt" in protokoll.read_text(encoding="utf-8")
+    assert welt.ordner("fertig") == [] and datei.exists()

@@ -384,8 +384,39 @@ def video_lesbar(video: Path) -> bool:
         return False
 
 
+def bild_vollstaendig(daten: bytes) -> bool:
+    """Das Dateiende passt zum Anfang; drei Anfangsbytes machen noch kein Bild."""
+    if daten.startswith(b"\xff\xd8\xff"):
+        return daten.endswith(b"\xff\xd9")
+    if daten.startswith(b"\x89PNG\r\n\x1a\n"):
+        return daten.endswith(b"IEND\xaeB`\x82")
+    if daten[:4] == b"RIFF" and daten[8:12] == b"WEBP":
+        laenge = int.from_bytes(daten[4:8], "little") + 8
+        return len(daten) == laenge + laenge % 2  # ungerade Laenge traegt ein Fuellbyte
+    return False
+
+
+def dekodiere(datei: Path) -> bool:
+    import av  # ein fehlendes Paket ist kein Fehler des Bildes
+
+    try:
+        with av.open(str(datei)) as behaelter:
+            spur = behaelter.streams.video[0]
+            spur.codec_context.options = {"err_detect": "explode"}
+            return any(True for _ in behaelter.decode(spur))
+    except Exception as fehler:  # noqa: BLE001 -- PyAV wirft je nach Schaden Verschiedenes
+        print(f"Bild nicht lesbar: {datei.name}: {fehler}", file=sys.stderr)
+        return False
+
+
+def bild_lesbar(datei: Path) -> bool:
+    return bild_vollstaendig(datei.read_bytes()) and dekodiere(datei)
+
+
 def brauchbar(datei: Path) -> bool:
-    return bool(datei.stat().st_size) and (datei.suffix.lower() in BILD_ENDUNGEN or video_lesbar(datei))
+    if not datei.stat().st_size:
+        return False
+    return bild_lesbar(datei) if datei.suffix.lower() in BILD_ENDUNGEN else video_lesbar(datei)
 
 
 def einzelbilder(video: Path, anzahl: int, einst: dict) -> list:
@@ -529,7 +560,7 @@ def medien_in(ordner: Path) -> list:
 
 
 def bilder_in(ordner: Path, video: str) -> list:
-    return sorted(d for d in ordner.glob(f"{Path(video).stem}_bild_*.jpg") if d.stat().st_size)
+    return sorted(d for d in ordner.glob(f"{Path(video).stem}_bild_*.jpg") if brauchbar(d))
 
 
 # ---------------------------------------------------------------- inhalt.md und Verzeichnis
@@ -847,9 +878,11 @@ class Helfer:
 
                 erwartet = max(abruf.erwartet if abruf else 0, alt.get("erwartet", 0))
                 maengel, ton, neu = [], {}, []
-                if not medien or len(medien) < erwartet:
+                # ohne bekannte Zahl nie "fertig"
+                if not erwartet or len(medien) < erwartet:
                     wort = "Bildern" if art == "p" else "Videos"
-                    maengel.append(f"{len(medien)} von {max(erwartet, 1)} {wort}")
+                    maengel.append(f"{len(medien)} von {erwartet} {wort}" if erwartet
+                                   else "erwartete Zahl unbekannt")
                     if fehler is not None:
                         maengel.append(f"Abruf: {fehler}")
                 elif fehler is not None:
@@ -930,16 +963,16 @@ class Helfer:
         if ordner is None:
             ordner = wurzel / name
         ordner.mkdir(parents=True, exist_ok=True)
-        for datei in dateien:
-            ziel = ordner / datei.name
-            if ziel.is_file():
-                if brauchbar(ziel):
-                    continue
-                ziel.rename(freier_name(ordner, f"defekt_{datei.name}"))
-            kopiere(datei, ziel)
         if (ordner / "inhalt.md").is_file() and not alt:  # fremde oder von Hand angelegte Fassung
             shutil.copyfile(ordner / "inhalt.md", freier_name(ordner, "inhalt_vorher.md"))
+        # vor den Medien: bricht das Kopieren ab, bleiben Zahl, Konto und Beschreibung bekannt
         schreibe_atomar(ordner / "daten.json", json.dumps(daten, ensure_ascii=False, indent=1))
+        for defekt in [d for d in ordner.iterdir() if MEDIUM.fullmatch(d.name) and not brauchbar(d)]:
+            defekt.rename(freier_name(ordner, f"defekt_{defekt.name}"))
+        for datei in dateien:
+            ziel = ordner / datei.name
+            if not (ziel.is_file() and brauchbar(ziel)):
+                kopiere(datei, ziel)
 
         namen = sorted(d.name for d in ordner.glob("medium_*") if d.suffix != ".neu")
         videos = [m.name for m in medien_in(ordner) if m.suffix.lower() not in BILD_ENDUNGEN]
