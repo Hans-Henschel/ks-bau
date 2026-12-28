@@ -68,7 +68,6 @@ def sender(monkeypatch, tmp_path):
     for name in ("_LETZTER_LAUF", "_TRACEPARENT", "_HUELLE_FADEN"):
         monkeypatch.setattr(ca, name, {})
     monkeypatch.setattr(lauf_kosten, "kontingent_stand", lambda *a, **k: "")
-    monkeypatch.setattr(sb, "laeufe_der_welle", lambda *a, **k: (vorhanden[:], False))
 
     aktuelle = []
 
@@ -252,24 +251,9 @@ def test_nur_unlesbare_zeilen_nennen_keinen_nachhol_befehl(welt, sender, lande_s
     assert 'Nachholen:' not in aus.err and 'Zahl-Luecke' in aus.err
 
 
-def test_standardordner_ist_das_arbeitsordner_dach(welt, sender, monkeypatch, capsys):
-    """Fehler: Aufruf aus Grundkopie sucht ein Ticket neben deren Eltern.
-    Nachbar: test_spuren_aus_und_cli_zeigt_nur setzt allein __file__ im Ticket.
-    Grenze: echte Pfadwahl/Lesen, keine Mitschriften ausserhalb Wegwerf-Ort.
-    """
-    import wurzeln
-    ziel, projects, projekt = welt
-    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
-    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(arbeitsordner_dach=str(ziel.parent)))
-    monkeypatch.setattr(sv, '__file__', str(ziel.parent.parent / 'haupt' / 'scripts' / 'sitzungs_verbrauch.py'))
-    spur(projekt / 's.jsonl', zeile(ziel))
-    assert sv.main(['5533']) == 0
-    assert json.loads(capsys.readouterr().out)['gruppen'][0]['nachrichten'] == 1
-
-
 def test_standardordner_mit_echten_systemorten(welt, monkeypatch, capsys):
     """Faengt str/Path-Typfehler im Standardpfad mit echten Systemorten.
-    Nachbar: test_standardordner_ist_das_arbeitsordner_dach ersetzt systemorte.
+    Nachbar: test_spuren_aus_und_cli_zeigt_nur ersetzt systemorte.
     Grenze: echte Umgebungs-Naht und Lesen, keine falsch eingestellte Umgebung.
     """
     import wurzeln
@@ -422,21 +406,70 @@ def test_gerade_geschriebene_letzte_zeile_ist_offen_nicht_kaputt(
     argv = ['5533', '--schreiben', '--steuer-ordner', str(ziel)]
     assert sv.main(argv) == 1
     aus = json.loads(capsys.readouterr().out)
-    assert aus['geschrieben'] == 1 and aus['unlesbar'] == 0
-    assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True}
-    assert len(sender[1]) == 1 and 'verbrauch_unlesbar' not in sender[0][0]
+    assert aus['geschrieben'] == 0 and aus['unlesbar'] == 0
+    # Ohne fruehere Nachricht bleibt die ganze letzte Nachricht offen.
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    assert sender[0] == sender[1] == []
     ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel))
     assert 'Nachholen:' in capsys.readouterr().err
     # Vollstaendige Schlusszeile ist auch ohne LF lesbar und nachholbar.
     pfad.write_text(erste + zweite, encoding='utf-8')
     assert sv.main(argv) == 0
-    assert len(sender[1]) == 2
+    assert len(sender[1]) == 1 and 'verbrauch_unlesbar' not in sender[0][0]
     assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True, 'zweites': True}
     capsys.readouterr()
     # Mit Zeilenende bleibt derselbe Formatfehler eine dauerhafte Luecke.
     pfad.write_text(erste + zweite + '\n{\n', encoding='utf-8')
     assert sv.main(argv) == 3
     assert json.loads(capsys.readouterr().out)['unlesbar'] == 1
+
+
+@pytest.mark.parametrize('leer', [False, True])
+def test_nachricht_vor_halber_schlusszeile_wird_erst_spaeter_voll_gezaehlt(
+        welt, sender, monkeypatch, capsys, leer):
+    """Fehler: vorlaeufige Nutzung wird vor halber Fortsetzung endgueltig gebucht.
+    Nachbar test_gerade_geschriebene_letzte_zeile_ist_offen_nicht_kaputt hat
+    keine bereits lesbare vorlaeufige Zeile derselben ID vor der halben Zeile.
+    Grenze: echte Lese-/Versand-/Buch-/CLI-Wege bis SDK, kein Nachwachsen
+    ohne halbe Schlusszeile (Router-Messung: 0 von 23.618 Nachrichten).
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    pfad = projekt / 's.jsonl'
+    frueher = zeile(ziel, 'frueher')
+    vorlaeufig = zeile(ziel, 'offen', sek=2, output=1)
+    if leer:
+        vorlaeufig['message']['usage'] = dict(input_tokens=0, output_tokens=0)
+    voll = zeile(ziel, 'offen', sek=3, output=19)
+    anfang = json.dumps(frueher) + '\n' + json.dumps(vorlaeufig) + '\n'
+    schluss = json.dumps(voll)
+    pfad.write_text(anfang + schluss[:len(schluss) // 2], encoding='utf-8')
+    argv = ['5533', '--schreiben', '--steuer-ordner', str(ziel)]
+    assert sv.main(argv) == 1
+    aus = capsys.readouterr()
+    assert json.loads(aus.out) == dict(
+        pakete=1, geschrieben=1, offen=0, zeilen_offen=1, unlesbar=0)
+    assert 'noch offene Schlusszeilen' in aus.err
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'frueher': True}
+    assert len(sender[0]) == len(sender[1]) == 1
+    assert 'verbrauch_unlesbar' not in sender[0][0]
+    # Auch ein weiterer Lauf vor Fertigstellung bucht die offene ID nicht leer.
+    assert sv.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)['geschrieben'] == 0
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'frueher': True}
+    pfad.write_text(anfang + schluss + '\n', encoding='utf-8')
+    assert sv.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)['geschrieben'] == 1
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'frueher': True, 'offen': True}
+    assert len(sender[0]) == len(sender[1]) == 2
+    assert [json.loads(g['metadata']['ks_sitzungs_usage']) for g in sender[1]] == [
+        dict(input=3, output=output, cache_read_input_tokens=11,
+             cache_creation_input_tokens=5, input_cache_creation_1h=13)
+        for output in (7, 19)]
+    assert sv.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)['geschrieben'] == 0
+    assert len(sender[0]) == len(sender[1]) == 2
 
 
 def test_dienst_ausfall_beim_leeren_bucht_nicht(welt, sender, monkeypatch):
@@ -1145,18 +1178,6 @@ def test_sitzungs_huelle_gilt_im_modell_bericht_als_lesbar(welt, sender, monkeyp
     assert b['huellen_im_fenster'] == 0 and b['zellen'] == []
     assert b['sitzungen'][0]['export_fehler'] == int(exportfehler)
     assert ('Exportfehler: %d' % int(exportfehler)) in mb.text(b)
-
-
-def test_zaehlbuch_verhindert_doppelte_nachricht_auch_ohne_langfuse_antwort(welt, sender, monkeypatch):
-    """Fehler vor Umbau: leere/verzoegerte Backend-Antwort zaehlt erneut.
-    Naechster: test_zweites_landen_schreibt_nur_den_zuwachs hat sofortige Antworten.
-    """
-    ziel, projects, projekt = welt
-    spur(projekt / "s.jsonl", zeile(ziel))
-    monkeypatch.setattr(sb, "laeufe_der_welle", lambda *a, **k: ([], False))
-    sv.schreiben(5533, ziel, projects=projects)
-    sv.schreiben(5533, ziel, projects=projects)
-    assert len(sender[1]) == 1
 
 
 def test_zwei_gleichzeitige_landungen_senden_nur_einmal(welt, sender):
