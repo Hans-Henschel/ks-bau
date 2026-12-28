@@ -43,13 +43,15 @@ def _datei(pfad):
     """Externe JSONL-Grenze: nur Kennung, Ort, Herkunft, Zeit und Usage behalten.
 
     Keine Rohzeile/Exception im Fehlerkanal. Kaputte Zeilen werden gezaehlt;
-    nur ein Dateilesefehler sperrt Schreiben bis zum naechsten Landen.
+    eine unlesbare Schlusszeile ohne LF bleibt zum Nachholen offen.
+    Nur ein Dateilesefehler sperrt Schreiben bis zum naechsten Landen.
     """
     cwd = None
     adapter = False
     nachrichten = {}
     fehler = 0
     dateifehler = 0
+    zeilen_offen = 0
     try:
         with pfad.open("rb") as quelle:
             for zeile in quelle:
@@ -99,10 +101,13 @@ def _datei(pfad):
                         zeit = nachrichten[ident][1]
                     nachrichten[ident] = (modell, zeit, dict(zip(NUTZUNG, werte)))
                 except (ValueError, KeyError, TypeError, AttributeError):
-                    fehler += 1
+                    if not zeile.endswith(b"\n"):
+                        zeilen_offen += 1
+                    else:
+                        fehler += 1
     except OSError:
         dateifehler = 1
-    return cwd, adapter, nachrichten, fehler, dateifehler
+    return cwd, adapter, nachrichten, fehler, dateifehler, zeilen_offen
 
 
 class PreisbedingungUnbekannt(ValueError):
@@ -186,8 +191,8 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
     dateien += sorted(projekt.glob("*/subagents/**/agent-*.jsonl"))
     daten = {p: _datei(p) for p in dateien}
     alle = {}
-    fehler = dateifehler = 0
-    for p, (cwd, adapter, nachrichten, f, df) in daten.items():
+    fehler = dateifehler = zeilen_offen = 0
+    for p, (cwd, adapter, nachrichten, f, df, zo) in daten.items():
         rolle = "hauptsitzung" if p.parent == projekt else "helfer"
         if rolle == "helfer":
             teile = p.relative_to(projekt).parts
@@ -203,6 +208,7 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
             continue
         fehler += f
         dateifehler += df
+        zeilen_offen += zo
         if cwd != ziel:
             fehler += len(nachrichten)  # Fehlender Ort: Nachrichten-Luecke, kein OSError.
             continue
@@ -216,8 +222,10 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
         _warn("%d unlesbare Zeilen; lesbarer Verbrauch wird erfasst, Luecke als verbrauch_unlesbar markiert." % fehler)
     if dateifehler:
         _warn("%d unlesbare Dateien; Schreiben gesperrt, naechstes Landen holt nach." % dateifehler)
+    if zeilen_offen:
+        _warn("%d noch offene Schlusszeilen; lesbarer Verbrauch wird erfasst, naechstes Landen holt nach." % zeilen_offen)
     return dict(dateien=len(dateien), unlesbar=fehler, dateien_unlesbar=dateifehler,
-                gruppen=gruppen, leere=leere)
+                zeilen_offen=zeilen_offen, gruppen=gruppen, leere=leere)
 
 
 def _zaehlbuch_name(nr):
@@ -247,6 +255,11 @@ def _versand_leeren():
         try:
             client = get_cached_client()
             client.flush(timeout=VERSAND_WARTE_MS / 1000)
+            # langsmith 0.18.2 kehrt auch bei Fristablauf ohne Fehler zurueck.
+            # Fehlende/unlesbare Queue ist kein Beleg fuer geleerten Versand.
+            if client.tracing_queue.unfinished_tasks != 0:
+                ergebnis.append(False)
+                return
             ergebnis.append(trace.get_tracer_provider().force_flush(
                 timeout_millis=VERSAND_WARTE_MS))
         except Exception:  # SDK-Grenze, keine Fremdtexte protokollieren
@@ -402,13 +415,15 @@ def main(argv=None):
         print(json.dumps(dict(pakete=len(erg["gruppen"]) if erg is not None else 0,
                               geschrieben=erg["geschrieben"] if erg is not None else 0,
                               offen=sum(len(ids) for ids in erg["offen"]) if erg is not None else None,
+                              zeilen_offen=erg["zeilen_offen"] if erg is not None else None,
                               unlesbar=erg["unlesbar"] + erg["dateien_unlesbar"] if erg is not None else None)))
     else:
         print(json.dumps(erg, ensure_ascii=True))
     if (args.schreiben and erg is not None and erg["unlesbar"]
-            and not erg["dateien_unlesbar"] and not erg["offen"]):
+            and not erg["dateien_unlesbar"] and not erg["zeilen_offen"] and not erg["offen"]):
         return EXIT_ZEILEN_LUECKE
-    return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"] or erg.get("offen")) else 1
+    return 0 if erg is not None and not (erg["unlesbar"] or erg["dateien_unlesbar"]
+                                       or erg["zeilen_offen"] or erg.get("offen")) else 1
 
 
 if __name__ == "__main__":
