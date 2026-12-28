@@ -3,8 +3,8 @@
 
 Reihenfolge je Zug-Ende:
   1. nachzug.py --stop                    (Chef/Mini; Ticket stumm)
-  2. selbstanklage_waechter.py            blockt er, endet der Lauf hier (kein Bericht)
-  3. nachzug.py --bericht                 Marken-Pflicht und Meldung an den Mini
+  2. selbstanklage_waechter.py            meldet nur (systemMessage + stderr), kein Anhalten
+  3. nachzug.py --bericht                 Marke/Beleg/Versand blocken einmal; fehlende FERTIG-Zeilen melden nur
 Schritt 2 und 3 laufen nur bei terminationReason NO_TOOL_CALL (oder leer/fehlend).
 
 stdout: {"decision": "continue", "reason": "..."} haelt die Sitzung offen, sonst {"decision": ""}.
