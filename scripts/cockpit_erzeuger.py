@@ -556,8 +556,8 @@ def json_schreiben(pfad, daten):
 
 
 @contextmanager
-def lauf_sperre(ziel, name="laeufe.lock"):
-    """V26: OS-Sperre, auch nach ungeordnetem Prozessende freigegeben."""
+def lauf_sperre(ziel, name="laeufe.lock", warten=True):
+    """V26: OS-Sperre; ohne Warten meldet BlockingIOError sofort belegt."""
     fd = os.open(Path(ziel) / name, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as f:
         # V26: genau ein Sperrbyte (Bestand pruefer_rotation); O_EXCL ist
@@ -577,6 +577,8 @@ def lauf_sperre(ziel, name="laeufe.lock"):
             except OSError as exc:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise
+                if not warten:
+                    raise BlockingIOError(exc.errno, f"Sperre {name} belegt") from exc
                 if time.monotonic() >= meldung:
                     print(f"V26: wartet auf Sperre {name}", file=sys.stderr, flush=True)
                     meldung = time.monotonic() + SPERR_MELDUNG_S

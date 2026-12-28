@@ -225,6 +225,17 @@ Takt das Ergebnis und sendet genau einen Nachtrag. Nur eine Zählung gleichzeiti
 kein Timeout im Produkt und kein Warten der Schleife auf den Faden. Nachtrags-
 Sendefehler behalten das Ergebnis für den erneuten Versuch.
 
+**Belegter Platz (B10-E2/E3, #5401):** `_ordner_bytes()` zählt den Platz auf
+der Platte statt `st_size`, über die gemeinsame Funktion `belegter_platz()`
+hier im Modul (auch von `ticket_sitzung.py` genutzt): unter Windows
+`GetCompressedFileSizeW` mit Fehlerkennung über `GetLastError`, sonst
+`st_blocks * 512`. Mehrfach verknüpfte Dateien (gleiche Kennung
+`(st_dev, st_ino)`) zählen je Messordner einmal; die Kennung wird nur bei
+`st_nlink > 1` gemerkt. Für `st_nlink`/`st_ino` gilt `os.stat`, weil
+`DirEntry.stat()` unter Windows beide als 0 liefert. Der Nachtrag schreibt
+„GB belegt". Lässt sich der belegte Platz nicht lesen, gilt die Regel für
+unlesbare Stellen (`FileNotFoundError` zählt nicht, andere `OSError` schon).
+
 Rechnerlast/Zeit: Platzabruf **0,026 ms laut E1-Auftrag** (Plan-Messung
 0,016 ms); Zählung nur beim Auslösen, warm unter 1 s, kalt für vier parallele
 Ordner bis rund 50 s laut Plan. Der gebaute einzelne Hintergrund-Faden zählt

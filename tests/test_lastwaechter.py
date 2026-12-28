@@ -1295,7 +1295,7 @@ def test_platte_nachtrag_genau_einmal(tmp_path, monkeypatch):
     assert not nachtraege(versand)  # Faden versendet nie selbst
     for _ in range(3):
         a.schritt()
-    assert len(nachtraege(versand)) == 1 and "5273/messprotokoll: 349.0 GB" in nachtraege(versand)[0]
+    assert len(nachtraege(versand)) == 1 and "5273/messprotokoll: 349.0 GB belegt" in nachtraege(versand)[0]
     assert sender_faeden == [threading.get_ident()] * 2
     assert zaehlungen == [a.messwurzel]
     b, neu = platte_probe(tmp_path, frei=290, zaehler=zaehlen)
@@ -1361,38 +1361,24 @@ def test_platte_zaehlung_eintrag_verschwindet(tmp_path, monkeypatch, eintrag, fe
     else:
         weg.write_bytes(b"x")
     scandir = w.os.scandir
+    stat = w.os.stat
     getroffen = []
-
-    class Dateieintrag:
-        def __init__(self, echt):
-            self.echt = echt
-
-        def __getattr__(self, name):
-            return getattr(self.echt, name)
-
-        def stat(self, **kwargs):
-            if Path(self.echt.path) == weg:
-                getroffen.append("stat")
-                raise fehlerklasse("NICHT_PROTOKOLLIEREN")
-            return self.echt.stat(**kwargs)
-
-    class Eintraege:
-        def __init__(self, pfad):
-            self.echt = scandir(pfad)
-
-        def __enter__(self):
-            return (Dateieintrag(e) for e in self.echt.__enter__())
-
-        def __exit__(self, *args):
-            return self.echt.__exit__(*args)
 
     def lesen(pfad):
         if eintrag == "verzeichnis" and Path(pfad) == weg:
             getroffen.append("scandir")
             raise fehlerklasse("NICHT_PROTOKOLLIEREN")
-        return Eintraege(pfad)
+        return scandir(pfad)
+
+    def statist(pfad, *args, **kwargs):
+        if eintrag == "datei" and Path(pfad) == weg:
+            getroffen.append("stat")
+            raise fehlerklasse("NICHT_PROTOKOLLIEREN")
+        return stat(pfad, *args, **kwargs)
 
     monkeypatch.setattr(w.os, "scandir", lesen)
+    # R6: _ordner_bytes nutzt os.stat statt DirEntry.stat (Windows-st_nlink).
+    monkeypatch.setattr(w.os, "stat", statist)
     ergebnisse = []
 
     def zaehler(wurzel):
@@ -1578,31 +1564,15 @@ def test_platte_zaehlung_teilbytes_und_fehlerzahl(tmp_path, monkeypatch):
         (ort / name).write_bytes(b"abcde")
     fehler = {"zugriff.bin": PermissionError, "io.bin": OSError,
               "weg.bin": FileNotFoundError}
-    scandir = w.os.scandir
+    stat = w.os.stat
 
-    class Eintrag:
-        def __init__(self, echt):
-            self.echt = echt
+    def statist(pfad, *args, **kwargs):
+        if Path(pfad).parent == ort and Path(pfad).name in fehler:
+            raise fehler[Path(pfad).name]("NICHT_PROTOKOLLIEREN")
+        return stat(pfad, *args, **kwargs)
 
-        def __getattr__(self, name):
-            return getattr(self.echt, name)
-
-        def stat(self, **kwargs):
-            if self.echt.name in fehler:
-                raise fehler[self.echt.name]("NICHT_PROTOKOLLIEREN")
-            return self.echt.stat(**kwargs)
-
-    class Inhalt:
-        def __init__(self, pfad):
-            self.echt = scandir(pfad)
-
-        def __enter__(self):
-            return (Eintrag(e) for e in self.echt.__enter__())
-
-        def __exit__(self, *args):
-            return self.echt.__exit__(*args)
-
-    monkeypatch.setattr(w.os, "scandir", Inhalt)
+    # R6: _ordner_bytes nutzt os.stat statt DirEntry.stat (Windows-st_nlink).
+    monkeypatch.setattr(w.os, "stat", statist)
     ergebnisse = []
 
     def zaehler(wurzel):
@@ -1619,3 +1589,118 @@ def test_platte_zaehlung_teilbytes_und_fehlerzahl(tmp_path, monkeypatch):
     assert "unvollständig, 2 Stellen nicht lesbar" in nachtraege(versand)[0]
     unlesbar = [z for z in protokollzeilen(tmp_path) if z.get("quelle") == "messordner"]
     assert len(unlesbar) == 1 and unlesbar[0]["anzahl"] == 2
+
+
+# R6: notwendigkeit muss. Betroffen: lastwaechter.py, tests/test_lastwaechter.py,
+# 11s-Doku; ticket_sitzung.py nutzt dieselbe Messfunktion. Keine neuen Abhaengigkeiten.
+def test_belegter_platz_grundzweige(tmp_path, monkeypatch):
+    """Beispiel 1/5 | B10_SATZ_1. Nachbar: keiner (Suche `GetCompressedFileSizeW` in
+    tests/ vor Bau: 0 Treffer). Faengt: Windows-API-Fehler wird als Riesenzahl
+    statt als OSError geliefert oder der POSIX-Zweig nutzt st_size.
+    """
+    import os
+    datei = tmp_path / "da.bin"
+    datei.write_bytes(b"x" * 10)
+    with pytest.raises(OSError):
+        w.belegter_platz(tmp_path / "fehlt.bin")
+    monkeypatch.setattr(w, "_NT", False)
+    monkeypatch.setattr(os, "stat", lambda pfad, *a, **k: SimpleNamespace(st_blocks=3))
+    assert w.belegter_platz(datei) == 3 * 512
+
+
+def test_platte_belegter_platz_komprimiert(tmp_path, monkeypatch):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_platte_groesste_drei_ohne_verknuepfung:
+    nur neu: komprimierte Datei zaehlt belegten Platz statt st_size; echte NTFS-
+    Komprimierung, sonst hineingereichte Messfunktion (kein skip).
+    """
+    import os
+    ort = tmp_path / "fremd" / "rts-br" / "5273" / "messprotokoll"
+    ort.mkdir(parents=True)
+    datei = ort / "gross.bin"
+    datei.write_bytes(b"A" * 1_000_000)
+    groesse = datei.stat().st_size
+    belegt = None
+    if os.name == "nt":
+        try:
+            rc = subprocess.run(["compact", "/c", "/q", str(datei)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, **verborgen_kwargs()).returncode
+        except OSError:
+            rc = 1
+        if rc == 0:
+            wert = w.belegter_platz(datei)
+            if 0 <= wert < groesse:
+                belegt = wert
+    if belegt is None:
+        monkeypatch.setattr(w, "belegter_platz", lambda pfad, info=None: 4321)
+        belegt = 4321
+    assert belegt < groesse
+    assert w.messordner_zaehlen(tmp_path / "fremd") == [
+        ("rts-br/5273/messprotokoll", belegt)]
+
+
+def test_platte_hardlink_einmal(tmp_path):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_platte_belegter_platz_komprimiert:
+    nur neu: zwei Namen derselben Datei im Messordner zaehlen einmal; mit
+    DirEntry.stat (Windows st_nlink/st_ino = 0) waeren es zwei.
+    """
+    import os
+    ort = tmp_path / "fremd" / "rts-br" / "5273" / "messprotokoll"
+    ort.mkdir(parents=True)
+    datei = ort / "a.bin"
+    datei.write_bytes(b"x" * 1000)
+    os.link(datei, ort / "b.bin")
+    assert datei.stat().st_nlink > 1
+    belegt = w.belegter_platz(datei)
+    assert w.messordner_zaehlen(tmp_path / "fremd") == [
+        ("rts-br/5273/messprotokoll", belegt)]
+
+
+@pytest.mark.parametrize("fehlerklasse", [FileNotFoundError, PermissionError])
+def test_platte_belegter_platz_unlesbar(tmp_path, monkeypatch, fehlerklasse):
+    """Beispiel 1 | B10_SATZ_1. Nachbar test_platte_zaehlung_teilbytes_und_fehlerzahl:
+    nur neu: Fehler der Messfunktion folgt der Regel fuer unlesbare Stellen
+    (FileNotFound zaehlt nicht, andere OSError schon) und Restbytes bleiben.
+    """
+    import os
+    ort = tmp_path / "messprotokoll"
+    ort.mkdir()
+    (ort / "kaputt.bin").write_bytes(b"abc")
+    (ort / "gut.bin").write_bytes(b"defg")
+    stat = os.stat
+
+    def messen(pfad, info=None):
+        if Path(pfad).name == "kaputt.bin":
+            raise fehlerklasse("NICHT_PROTOKOLLIEREN")
+        return stat(pfad).st_size
+
+    monkeypatch.setattr(w, "belegter_platz", messen, raising=False)
+    ergebnis = w.MessordnerGroessen()
+    assert w._ordner_bytes(ort, ergebnis) == 4
+    assert ergebnis.unlesbar == (0 if fehlerklasse is FileNotFoundError else 1)
+
+
+def test_platte_r7_verschwundener_elternordner(tmp_path, monkeypatch):
+    """R7.1: WinError 3 ist verschwunden, nicht unlesbar (Beispiel 1/5).
+
+    Nachbar: test_platte_belegter_platz_unlesbar reicht FileNotFoundError
+    schon fertig hinein; nur hier muss die Windows-API ihn selbst erzeugen.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    # Systemgrenze Windows: deterministischer Fehler auch ohne Timing-Rennen.
+    # Auf POSIX bildet nur der API-Adapter die Windows-Fehlerklasse nach.
+    api_ctypes = SimpleNamespace(
+        set_last_error=lambda _: None, get_last_error=lambda: 3,
+        byref=ctypes.byref,
+        WinError=getattr(ctypes, "WinError", lambda code: FileNotFoundError(code, "weg")),
+    )
+    monkeypatch.setattr(w, "_NT", True)
+    monkeypatch.setattr(w, "_WIN_GROESSE", (
+        api_ctypes, wintypes.DWORD, lambda *_: 0xFFFFFFFF))
+    with pytest.raises(FileNotFoundError) as fehler:
+        w.belegter_platz(tmp_path / "weg" / "datei.bin")
+    ergebnis = w.MessordnerGroessen()
+    ergebnis.lesefehler(fehler.value)
+    assert ergebnis.unlesbar == 0

@@ -12,7 +12,9 @@
 # Rückverfolgung: test_b3_worker_weiter_nach_kindfehler | Vorgabe B3 „Neu 3“ | „geht die Einträge der Reihe nach durch“
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,8 +23,8 @@ import pytest
 from scripts import worker_orte_raeumen as wo
 
 pytestmark = pytest.mark.schwer(
-    warum_nicht_leichter="Importiert den Worker, der Kindprozesse startet; die Kindnaht `_kind` ist in jedem "
-                         "Test ersetzt, es läuft kein echter Prozess.",
+    warum_nicht_leichter="Meist ersetzt die Kindnaht echte Prozesse; der E3-4-Audittest faehrt einen "
+                         "echten hermetischen Messdaten-Kindprozess fuer JSON/Exit und lokale Git-Repos.",
     zustaendig="ticket-4362 / SYS-ENTRUEMPELN-01-B3",
 )
 
@@ -206,6 +208,43 @@ def test_b3_worker_ausgabe_schluessel_und_ort(monkeypatch, tmp_path, capsys, kin
     assert teil["eintraege"]["O1"]["kandidaten"] == 3
 
 
+@pytest.mark.parametrize("stellung,flag", [("zaehlen", True), ("raeumen", False), ("raeumen", True)])
+def test_b10_messdaten_kind_statt_wegwerf(monkeypatch, tmp_path, capsys, kind, stellung, flag):
+    # Plan E3a: unbekannte Mechanik darf nicht in wegwerf fallen. Nachbar:
+    # test_b8_worker_ps1_kind_statt_warnung prueft nur den PowerShell-Zweig.
+    _liste(monkeypatch, tmp_path, [_eintrag("M1", mechanik="messdaten", stellung=stellung), _eintrag("O1")])
+    rc, ausgabe = _lauf(capsys, "--json", *(["--ausfuehren"] if flag else []))
+    assert rc == 0
+    assert Path(kind.aufrufe[0][1]).name == "messdaten_raeumen.py"
+    assert kind.aufrufe[0][2:] == ["--json"] + (["--ausfuehren"] if flag and stellung == "raeumen" else [])
+    assert kind.aufrufe[1][2:] == ["wegwerf", "--json"] + (["--ausfuehren"] if flag else [])
+    assert set(json.loads(ausgabe.out)["eintraege"]) == {"M1", "O1"}
+
+
+def test_b10_e3_gemischte_testliste_behaelt_o1_c1_c2(monkeypatch, tmp_path, capsys):
+    # Plan E3a: Nachbar test_b10_messdaten_kind_statt_wegwerf prueft nur M1/O1;
+    # neu: C1/C2 bleiben PowerShell-Kinder, M1 wird niemals zum wegwerf-Kind.
+    orte = [_eintrag("O1"), _eintrag("C1", "ps1-kindprozess"),
+            _eintrag("C2", "ps1-kindprozess"), _eintrag("M1", "messdaten")]
+    _liste(monkeypatch, tmp_path, orte)
+    monkeypatch.setattr(shutil, "which", lambda _: "C:/fake/pwsh.exe")
+    monkeypatch.setattr(wo, "kern_raeum_orte_eingebaut", lambda: True)
+    aufrufe = []
+    def kind(argv):
+        aufrufe.append(argv)
+        if "-File" in argv:
+            return 0, "Probe SUMME\nNachpruefung vor dem Loeschen\n", ""
+        return Kind()(argv)
+    monkeypatch.setattr(wo, "_kind", kind)
+    rc, ausgabe = _lauf(capsys, "--json", "--ausfuehren")
+    assert rc == 0
+    assert aufrufe[0][2:] == ["wegwerf", "--json", "--ausfuehren"]
+    assert all("-Ausfuehren" in argv and "-File" in argv for argv in aufrufe[1:3])
+    assert Path(aufrufe[3][1]).name == "messdaten_raeumen.py"
+    assert aufrufe[3][2:] == ["--json", "--ausfuehren"]
+    assert set(json.loads(ausgabe.out)["eintraege"]) == {"O1", "C1", "C2", "M1"}
+
+
 def test_b3_worker_ausgabe_text_ohne_json(monkeypatch, tmp_path, capsys, kind):
     # Fehler: ohne --json wird kein lesbarer Text ausgegeben (oder doch JSON).
     _liste(monkeypatch, tmp_path, [_eintrag("O1")])
@@ -214,3 +253,47 @@ def test_b3_worker_ausgabe_text_ohne_json(monkeypatch, tmp_path, capsys, kind):
     with pytest.raises(ValueError):
         json.loads(ausgabe.out)
     assert "--json" in kind.aufrufe[0]   # das Kind liefert immer JSON
+
+
+def test_audit_e3_4_echtes_messdaten_kind_warnung_und_exit(monkeypatch, tmp_path, capsys):
+    # Audit 8/E3-4: naechster kind_exit_fehler hat nur ein Ersatz-Kind;
+    # hier laufen echte main(), lauf() und Kind-JSON bis zum Worker-Bericht.
+    from types import SimpleNamespace
+    scriptdir = str(Path(wo.__file__).parent)
+    schlecht = tmp_path / "43"
+    (schlecht / "sub").mkdir(parents=True)
+    for p in (schlecht, schlecht / "sub"):
+        subprocess.run(["git", "-C", str(p), "init", "-q"], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    (schlecht / "sub/a.txt").write_text("Unter-Repo", encoding="utf-8")
+    rt = tmp_path / "rt"
+    _liste(monkeypatch, tmp_path, [_eintrag("M1", "messdaten", "zaehlen")])
+    echt_kind = wo._kind
+    def begrenzt(*a, check=False, **kind_kwargs):
+        # H6: nur dieser hermetische Kind-Test hat eine 30-s-Haenger-Grenze.
+        return subprocess.run(*a, check=check, timeout=30, **{**kind_kwargs,
+            "creationflags": subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0})
+    monkeypatch.setattr(wo, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": begrenzt}))
+    for fehler in (False, True):
+        code = (f"import sys; sys.path.insert(0, {scriptdir!r}); "
+                "import messdaten_raeumen as m; "
+                "from pathlib import Path; "
+                "original_open=Path.open; "
+                # Unter-Repos sind jetzt lesbar, kein Fehler mehr. OS-Lesefehler
+                # am Nachweis ersetzen; Warnungs-/Exit-Vertrag bleibt streng.
+                "Path.open=lambda p, *a, **k: (_ for _ in ()).throw(PermissionError('Nachweis unlesbar')) "
+                "if p.name == 'a.txt' else original_open(p, *a, **k); "
+                "m.prozess_schnappschuss=list; ")
+        if fehler:
+            code += "m.umgebung=lambda *a, **k: (_ for _ in ()).throw(m.NichtPruefbar('GitHub offline')); "
+        else:
+            code += f"m.umgebung=lambda *a, **k: ({{'43': [{str(schlecht)!r}]}}, [], {str(rt)!r}, [], False); "
+        code += "sys.exit(m.main(['--json']))"
+        monkeypatch.setattr(wo, "_kind", lambda argv, code=code: echt_kind([sys.executable, "-c", code]))
+        rc, out = _lauf(capsys, "--json")
+        r = json.loads(out.out)
+        assert rc == int(fehler)
+        assert r["eintraege"]["M1"]["warnungen"]
+        assert ("GitHub offline" if fehler else "Nachweis unlesbar") in _alles(r["warnungen"])
+        assert r["eintraege"]["M1"]["geraeumt"] == []

@@ -140,6 +140,16 @@ def test_b3_liste_jede_mechanik_der_echten_liste_laeuft_im_worker(monkeypatch, c
 # --- Lese-Funktion fail-closed (tmp-Dateien) --------------------------------------------------------------
 
 
+def test_b10_e3_mechanik_messdaten_testliste(tmp_path):
+    # Plan E3a: neue Mechanik darf nicht die gesamte Liste verwerfen.
+    # Nachbar test_b3_lesen_gueltige_liste_roundtrip kennt nur orca-worktree-rm.
+    orte = [_eintrag(id="O1"), _eintrag(id="C1", mechanik="ps1-kindprozess"),
+            _eintrag(id="C2", mechanik="ps1-kindprozess"),
+            _eintrag(id="M1", mechanik="messdaten", stellung="raeumen", go="Test-Ja")]
+    assert ot.raeum_liste_lesen(_datei(tmp_path, orte)) == orte
+    assert {e["id"] for e in _echt()["orte"]} == {"O1", "C1", "C2"}
+
+
 def test_b3_lesen_gueltige_liste_roundtrip(tmp_path):
     # Fehler: eine gültige Liste wird abgelehnt oder verändert zurückgegeben.
     orte = [_eintrag(id="A"), _eintrag(id="B", stellung="raeumen", go="https://x/1")]

@@ -280,15 +280,29 @@ class Aussen:
                 pfad.write_text(json.dumps(gedaechtnis, ensure_ascii=False), encoding="utf-8")
                 argv += ["--gedaechtnis", str(pfad)]
             p = _lauf(argv, self.root)
-        if p.returncode != 0:
-            raise WorkerFehler("festes Skript %s endete mit Exit %d: %s"
-                               % (Path(skript_pfad).name, p.returncode,
-                                  fehlertext_schwaerzen((p.stderr or p.stdout).strip())[0][-400:]))
         try:
             daten = json.loads(p.stdout)
         except ValueError as exc:
-            raise WorkerFehler("festes Skript %s lieferte kein JSON: %s"
-                               % (Path(skript_pfad).name, exc)) from exc
+            daten = None
+            grund = f"kein JSON: {exc}\nstdout:\n{p.stdout}"
+            if p.returncode == 0:
+                raise WorkerFehler(f"festes Skript {Path(skript_pfad).name} lieferte {grund}"
+                                   f"\nstderr:\n{p.stderr}") from exc
+        else:
+            grund = "Bericht:\n" + json.dumps(daten, ensure_ascii=False, indent=1)
+        if p.returncode != 0:
+            # Ursache zuerst: sie bleibt auch im begrenzten ERGEBNIS-Block sichtbar.
+            ursachen = [z.strip() for z in (p.stderr or "").splitlines() if z.strip()]
+            if not ursachen and isinstance(daten, dict):
+                for warnung in daten.get("warnungen", []):
+                    wert = warnung.get("text", "") if isinstance(warnung, dict) else str(warnung)
+                    ursachen.extend(z.strip() for z in wert.splitlines() if z.strip())
+            ursache = ursachen[-1] if ursachen else f"festes Skript endete mit Exit {p.returncode}"
+            # Vor jedem Kuerzen/Zusammenziehen alles pruefen; JSON mehrzeilig,
+            # damit ein Geheimnis-Treffer nicht den ganzen Teilbericht entfernt.
+            text = (f"{ursache}\nfestes Skript {Path(skript_pfad).name} endete mit Exit {p.returncode}"
+                    + "\nstderr:\n" + (p.stderr or "") + "\n" + grund)
+            raise WorkerFehler(fehlertext_schwaerzen(text)[0])
         # Warnungen des Skripts (stderr, z. B. abgeschnittene gh-Liste) gehen bei Erfolg nicht verloren:
         # sie stehen als Warnung im Ergebnis und damit im Bericht.
         # Keine Kappe: `_lauf` faengt stderr ab, ein abgeschnittener Rest ginge verloren. Der Text steht
@@ -574,10 +588,10 @@ def kopfzeile(routine, heute, vorher, modell, daten, neue, skriptstand, nur_prue
             z.get("gelesen", 0), z.get("nach_stichwort", 0), z.get("nach_gegencheck", 0))
     elif nur_pruefen:  # nichts wurde geraeumt, der Kopf nennt nur, was geraeumt WAERE
         geraeumt, wort = daten.get("waere_geraeumt") or [], "wäre geräumt"
-        zahlen = "%s %d" % (wort, len(geraeumt))
+        zahlen = f"{wort} {sum(g.get('ort') != 'M1' for g in geraeumt)}"
     else:
         geraeumt, wort = daten["geraeumt"], "geräumt"
-        zahlen = "%s %d" % (wort, len(geraeumt))
+        zahlen = f"{wort} {sum(g.get('ort') != 'M1' for g in geraeumt)}"
     urteil = " · Vorschläge %d" % vorschlaege if vorschlaege is not None else ""
     return ("%s · Lauf %s · vorheriger Lauf %s · Modell %s · %s · übersprungen %d · "
             "melden %d · Warnungen %d%s · Skriptstand %s"
@@ -634,11 +648,22 @@ def klartext_bericht(daten, neue, bekannte_zahl):
     neue_felder = any("gruppe" in f or "meldung" in f for f in [*daten.get("melden", []), *neue])
     fall_block = ["Ungelöst, bitte ansehen (neu):", *_fallzeilen(neue)] if neue else []
     z = list(fall_block) if neue_felder else []
-    if daten["geraeumt"]:
-        nummern = ["#%s" % g["nr"] for g in daten["geraeumt"]]
+    ordner = [g for g in daten["geraeumt"] if g.get("ort") != "M1"]
+    messdaten = {}
+    for g in daten["geraeumt"]:
+        if g.get("ort") == "M1":
+            mengen = messdaten.setdefault(str(g["nr"]), [0, 0, 0])
+            mengen[0] += 1
+            mengen[1] += g["anzahl"]
+            mengen[2] += g["bytes"]
+    if ordner:
+        nummern = [f"#{g['nr']}" for g in ordner]
         z.append(_raeumungszeile(nummern) if neue_felder else "Geräumt: " + ", ".join(nummern) + ".")
-    else:
+    elif not messdaten:
         z.append("Nichts geräumt.")
+    for nr, (einheiten, dateien, byte) in messdaten.items():
+        gb = f"{byte / 1e9:.1f}".replace(".", ",")
+        z.append(f"Alte Messdaten entfernt (Ordner bleibt): #{nr} {einheiten} Einheiten, {dateien} Dateien, {gb} GB")
     if daten["uebersprungen"]:
         z.append("Übersprungen (kein Handlungsbedarf): " + "; ".join(
             "#%s %s" % (u["nr"], u.get("grund", "")) for u in daten["uebersprungen"]) + ".")
@@ -1664,7 +1689,7 @@ def skriptstand(aussen):
 
 def fehler_kommentar(routine, heute, grund):
     return erwaehnungen_entschaerfen("%s · Lauf %s · FEHLER · %s" % (
-        routine, heute.isoformat(), " ".join(str(grund).split())))
+        routine, heute.isoformat(), str(grund)))
 
 
 def merkmale_entschaerfen(text):
@@ -2114,7 +2139,8 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
                 ausgabe("FEHLER · %s" % fehlertext_schwaerzen(exc)[0])
                 # Zwei unabhängige Fehler: die fehlende Ablage darf die
                 # ursprüngliche Lauf-Ursache nicht aus dem Chat verdrängen.
-        ausgabe("FEHLER · %s" % grund if ablagefehler else "FEHLER · %s · %s" % (routine, grund))
+        kurzgrund = _fehlergrund(grund.splitlines()[0] if grund.splitlines() else grund)
+        ausgabe(f"FEHLER · {kurzgrund}" if ablagefehler else f"FEHLER · {routine} · {kurzgrund}")
         if bericht is not None:
             ausgabe(chat_ansicht(bericht, 0))
         if not trocken:
