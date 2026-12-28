@@ -57,7 +57,7 @@ if _SCRIPTS_DIR not in sys.path:
 import wurzeln  # noqa: E402 (Ort des Hauptordners aus der einen Quelle)
 from start_hilfe import verborgen_kwargs  # noqa: E402  (Fenster-Verbot: Kindprozess ohne Konsolenfenster)
 # Hauptordner-Single-Source: Ort-Einstellung bzw. KS_MAIN_ROOT, sonst Lage des Hauptordners.
-MAIN_ROOT_DEFAULT = wurzeln.systemorte().hauptordner
+MAIN_ROOT_DEFAULT = wurzeln.hauptordner_ort()
 
 
 # ---------------------------------------------------------------------------

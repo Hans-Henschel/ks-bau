@@ -11,7 +11,7 @@ Aufrufe (Details: docs/tech/SCRIPTS.md):
   nachzug.py --start   startup/resume/fork -> ruhig; clear -> zug (helfer bleibt); stumm
   nachzug.py --werkzeug jede Aktivitaet, auch von Helfern, erneuert zug samt Uhr; helfer bleibt
   nachzug.py --bericht Stop-Hook fuer Ticket-Sitzungen (SYS-RUHE-01 E4): Bericht muss mit einer Marke beginnen;
-                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen ans Starter-Ticket; nur ohne Starter-Zeile wird GitHub-Eltern gelesen
+                       FERTIG/BLOCKER/ENTSCHEIDUNG gehen an den Planer; ohne Zuordnung bleibt der Starter-/Eltern-Weg
 Funktion fuer den Melder: pruefe(cwd, session_id, erinnern=False) -> Text oder None.
 
 Wer: nur Ordner, deren Auftrag.md unter `## Rolle` Manager oder Planer traegt. Es schweigt ohne diese Rolle, bei
@@ -781,10 +781,10 @@ def _bericht(daten, *, start=None):
     E4-0: das Stop-Hook-Eingabefeld trennt Hans' getippte Zuege nicht von selbst ausgeloesten (nicht bestaetigt),
     darum traegt jeder Zug einer Ticket-Sitzung eine Marke.
 
-    Nach bestandener Marken-Pruefung geht FERTIG/BLOCKER/ENTSCHEIDUNG als Kommentar ans Starter-Ticket;
-    nur ohne Starter-Zeile wird GitHub-Eltern gelesen: gefunden -> Eltern, 404 -> bisheriger Weg,
-    Lesefehler/Zeit -> laut (Melde-Weg-2, #4403). Bei `Meldeweg: worker` bleibt der Bericht eine
-    Beleg-Kopie am eigenen Ticket, sofern nicht ersatzweise GitHub-Eltern gefunden wird. Der
+    Nach bestandener Marken-Pruefung geht FERTIG/BLOCKER/ENTSCHEIDUNG als Kommentar an den Planer;
+    zuerst örtlicher Steuertext, nur bei fehlender Zeile frischer Issue-Text. Fehlt die Zuordnung auch
+    dort, bleibt der Starter-/Eltern-Weg. Lesefehler/Zeit sind laut (V-1, #5442).
+    `Meldeweg: worker` bleibt nur ohne Planer und ohne ersatzweise GitHub-Eltern eine Beleg-Kopie. Der
     Versand laeuft auch im zweiten Durchlauf (`stop_hook_active`): der erste kann nur der Marken-Block gewesen
     sein (oder der eines anderen Stop-Hooks). Ein gescheiterter Versuch wird in jedem Durchlauf laut: als Block,
     im zweiten Durchlauf als stderr-Zeile. ZWISCHENSTAND sendet nichts."""
@@ -907,6 +907,10 @@ def _bericht_formfehler(daten, cwd, marke, text, grund):
                                     % (type(exc).__name__, exc, grund)))
 
 
+# Belegte Fuehrung (Quelle aus _melde_ziel) geht dem alten Worker-Belegweg vor; gilt fuer Bericht und Formfehler.
+ZIEL_VOR_WORKER = ("GitHub-Eltern", "Planer (örtlich)", "Planer (GitHub)")
+
+
 def _formfehler_melden(daten, cwd, marke, text, grund, *, protokoll=True, h20=False):
     """Formfehler zustellen, ohne Abschluss-Stand; liefert (Zustellung, Protokolltext).
     H20 sofort: True nur am vorgesehenen Ziel, False bei sicherem Versandfehler,
@@ -936,7 +940,7 @@ def _formfehler_melden(daten, cwd, marke, text, grund, *, protokoll=True, h20=Fa
         weg = _meldeweg(ordner)
         ziel_info = _melde_ziel(ordner, cwd)
         kommentar_weg = ziel_info[1] == "Lesefehler" or _kommentar_meldeweg(ordner, weg, ziel_info[0])
-        if h20 and weg == "worker" and ziel_info[1] not in ("GitHub-Eltern", "Lesefehler"):
+        if h20 and weg == "worker" and ziel_info[1] not in (*ZIEL_VOR_WORKER, "Lesefehler"):
             kommentar_weg = False  # Der Worker-Bericht hat das eigene Ticket als vorgesehenes Ziel.
         weg_fehler = None
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -1212,9 +1216,8 @@ def _mini_melden(cwd, session, marke, text, zweiter):
         if not zweiter:
             return "fehler", ziel_hinweis
         return "fehler", _versand_gescheitert(ordner, cwd, merk, betreff, koerper, ziel_hinweis)
-    # Ohne GitHub-Eltern bleibt der explizite Worker-Bericht eine Beleg-Kopie wie bisher.
-    # Nur ein ersatzweise gelesenes Eltern (ohne Starter-Ticket) ueberstimmt ihn.
-    worker = weg == "worker" and quelle != "GitHub-Eltern"
+    # Belegte Fuehrung geht vor dem alten Worker-Belegweg.
+    worker = weg == "worker" and quelle not in ZIEL_VOR_WORKER
     kommentar_weg = not worker and _kommentar_meldeweg(ordner, weg, ziel)
     if not kommentar_weg and starter is None:
         if grund is None:  # Kein Eltern und kein lokaler Kommentar-Weg: Legacy wie bisher.
@@ -1343,8 +1346,59 @@ def _steuertext(text):
     return text.replace("\r\n", "\n").rpartition("## Erster Schritt\n")[2]
 
 
+def _planer_steuerstellen(text):
+    """(Zeilenindex, Steuerzeile) ausserhalb Zitaten/Fences, plus offener Fence.
+    Leser und Schreiber teilen dieselbe Grammatik, auch beim Entfernen.
+    """
+    zeilen, fence = [], None
+    for index, zeile in enumerate(text.splitlines()):
+        treffer = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", zeile)
+        if fence is not None:
+            if treffer and treffer[1][0] == fence[0] and len(treffer[1]) >= fence[1] and not treffer[2].strip():
+                fence = None
+            continue
+        if treffer:
+            if treffer[1][0] != "`" or "`" not in treffer[2]:
+                fence = (treffer[1][0], len(treffer[1]))
+            continue
+        if re.match(r"^Planer:[ \t]*#", zeile):
+            zeilen.append((index, zeile))
+    return zeilen, fence is not None
+
+
+def _planer_steuerzeilen(text):
+    stellen, offen = _planer_steuerstellen(text)
+    return [zeile for _, zeile in stellen], offen
+
+
+def planer_steuerzeilen_entfernen(text, *, leerzeile_danach=False):
+    """Nur echte Steuerzeilen entfernen; Beispiele und uebriger Text bleiben unveraendert."""
+    stellen, _ = _planer_steuerstellen(text)
+    indizes = {index for index, _ in stellen}
+    zeilen = text.splitlines(keepends=True)
+    if leerzeile_danach:
+        indizes.update(index + 1 for index, _ in stellen
+                       if index + 1 < len(zeilen) and not zeilen[index + 1].strip())
+    return "".join(z for index, z in enumerate(zeilen) if index not in indizes)
+
+
+def planer_lesen(text):
+    """Gemeinsamer reiner V-1/V-7-Leser: (Nummer, Grund); (None, None) heisst fehlt.
+    Nur genau eine nicht eingerueckte Zeile `Planer: #<positive Zahl>` gilt.
+    """
+    zeilen, _ = _planer_steuerzeilen(text)
+    if not zeilen:
+        return None, None
+    if len(zeilen) != 1:
+        return None, "mehrfache Planer-Zeile (%s)" % len(zeilen)
+    treffer = re.fullmatch(r"Planer:[ \t]*#([0-9]+)[ \t]*", zeilen[0])
+    if treffer is None or not treffer[1].lstrip("0"):
+        return None, "ungueltige Planer-Zeile: %s" % zeilen[0]
+    return treffer[1].lstrip("0"), None
+
+
 def _meldeweg(ordner):
-    """Lokale Transport-Wahl ohne Netz; ohne Starter-Ticket kann GitHub-Eltern den Kommentar erzwingen."""
+    """Lokale Transport-Wahl ohne Netz; ein belegtes Planer-/Eltern-Ziel erzwingt den Kommentar."""
     if ordner is None:
         return None
     try:
@@ -1391,26 +1445,90 @@ def _uebergabe_kurz(kurz):
 
 
 def _uebergabe_kopf(eigene_nr, ziel_nr, marke, kurz):
-    """Erste Zeile der Uebergabe an das ermittelte Ziel (Starter, ersatzweise Eltern).
+    """Erste Zeile der Uebergabe an das ermittelte Ziel (Planer, sonst Starter/Eltern).
     Der Herzschlag stellt an laufende Sitzungen zu (Uebergabe zwischen Tickets, AGENTS.md)."""
     return "Übergabe von ticket-%s (%s) an ticket-%s: %s — %s" % (
         eigene_nr, socket.gethostname(), ziel_nr, marke, _uebergabe_kurz(kurz))
 
 
-def _melde_ziel(ordner, cwd):
-    """Einmal je Zustellung: Starter-Ticket vor GitHub-Eltern, (Nummer, Quelle, Hinweis).
-    Ohne Starter-Ticket erlaubt nur der genaue 404-Marker den lokalen Rueckfall.
+def planer_melde_ziel(ordner, cwd, lesen=None):
+    """Gemeinsame Planer-Quellenfolge fuer Hook und Selbstmeldung.
+
+    (None, None, None) bedeutet: kein Planer, Altweg weiterverwenden.
+    Lokale Dateifehler bleiben Ausnahmen (Selbstmeldung behaelt dafuer Orca);
+    defekte Angaben und GitHub-Lesefehler ergeben explizit Lesefehler ohne Rueckfall.
+    `lesen(nummer, feld)` ist die gh-Grenze; ohne Vorgabe gilt die Hook-Restfrist.
     """
+    if ordner is None or _rolle(cwd) in ROLLEN_DELEGATOR:
+        return None, None, None
     try:
+        text = (ordner / "Auftrag.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    planer, grund = planer_lesen(_steuertext(text))
+    nr = _ticket_nr(ordner, cwd)
+    if planer is not None and nr is not None and int(planer) == int(nr):
+        grund = f"Ticket #{nr} ist sein eigener Planer"
+    if grund:
+        return None, "Lesefehler", f"Planer-Zeile nicht lesbar: {grund}"
+    if planer is not None:
+        return planer, "Planer (örtlich)", None
+    if nr is None:
+        return None, None, None
+    try:
+        if lesen is None:
+            import welle_merge as wm
+            gh = wm._gh_befehl()
+            def lesen(nummer, feld):
+                p = subprocess.run([*gh, "issue", "view", nummer, "--repo", _bau_repo(gh, cwd), "--json", feld],
+                                   cwd=str(cwd), check=False, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", stdin=subprocess.DEVNULL,
+                                   timeout=_zeit(ELTERN_SEKUNDEN, 1), **verborgen_kwargs())
+                if p.returncode != 0:
+                    raise ValueError("GitHub-%s-Lesung Exit %s: %s" % (feld, p.returncode, p.stdout[:200]))
+                return json.loads(p.stdout)
+        def feld_lesen(nummer, feld):
+            daten = lesen(nummer, feld)
+            if not isinstance(daten, dict) or not isinstance(daten.get(feld), str):
+                raise ValueError("ungueltige GitHub-%s-Antwort" % feld)
+            return daten[feld]
+        planer, grund = planer_lesen(feld_lesen(nr, "body"))
+        if grund:
+            raise ValueError(grund)
+        if planer is not None:
+            if int(planer) == int(nr):
+                raise ValueError(f"Ticket #{nr} ist sein eigener Planer")
+            zustand = feld_lesen(planer, "state")
+            if zustand != "OPEN":
+                raise ValueError("Planer #%s geschlossen" % planer if zustand == "CLOSED" else
+                                 "ungueltiger Planer-Zustand: %s" % zustand)
+            return planer, "Planer (GitHub)", None
+    except (OSError, subprocess.SubprocessError, ValueError, ImportError, AttributeError) as exc:
+        return None, "Lesefehler", f"Planer nicht lesbar ({type(exc).__name__}: {exc}), Meldung noch nicht zugestellt"
+    return None, None, None
+
+
+def _melde_ziel(ordner, cwd):
+    """Planer vor Starter/Eltern, (Nummer, Quelle, Hinweis). Delegatoren behalten den Altweg.
+    Oertlicher Steuertext vermeidet Netz; fehlende Zeile liest das eigene Issue nach.
+    Jede gh-Lesung bleibt innerhalb ELTERN_SEKUNDEN und der gesamten Hook-Frist.
+    """
+    lesestelle = "Eltern-Ticket"
+    try:
+        lesestelle = "Planer"
+        ziel_info = planer_melde_ziel(ordner, cwd)
+        if ziel_info[1] is not None:
+            return ziel_info
+        lesestelle = "Eltern-Ticket"
         starter = _starter_ticket(ordner)
         if starter is not None:
             return starter, "Starter-Ticket", None
-        import welle_merge as wm
-        gh = wm._gh_befehl()
-        repo = _bau_repo(gh, cwd)
         nr = _ticket_nr(ordner, cwd)
         if nr is None:
             raise ValueError("keine Ticket-Nummer")
+        import welle_merge as wm
+        gh = wm._gh_befehl()
+        repo = _bau_repo(gh, cwd)
         p = subprocess.run([*gh, "api", f"repos/{repo}/issues/{nr}/parent"],
                            cwd=str(cwd), check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=_zeit(ELTERN_SEKUNDEN, 1), **verborgen_kwargs())
@@ -1423,11 +1541,11 @@ def _melde_ziel(ordner, cwd):
             return None, "kein GitHub-Eltern", None
         raise ValueError(f"ungueltige Eltern-Antwort (Exit {p.returncode}): {p.stdout[:200]}")
     except (OSError, subprocess.SubprocessError, ValueError, ImportError, AttributeError) as exc:
-        return None, "Lesefehler", f"Eltern-Ticket nicht lesbar ({type(exc).__name__}: {exc}), Meldung noch nicht zugestellt"
+        return None, "Lesefehler", f"{lesestelle} nicht lesbar ({type(exc).__name__}: {exc}), Meldung noch nicht zugestellt"
 
 
 def _uebergabe_kommentar(ordner, cwd, marke, betreff, koerper_voll, kurz, ziel_info=None):
-    """Voller Bericht ans Starter-Ticket; nur ohne Starter-Zeile an GitHub-Eltern.
+    """Voller Bericht an den Planer, sonst Starter-Ticket/GitHub-Eltern.
     Lesefehler im zweiten Stop: eigenes Ticket mit lautem Hinweis, nie Starter.
     """
     eigene = _ticket_nr(ordner, cwd) or "?"
@@ -1522,7 +1640,7 @@ def _orca_senden(starter, betreff, koerper):
 
 def _ticket_kommentar(ordner, cwd, betreff, koerper, fehler=None, *, kopf=None, nr=None):
     """M15-Ausweg an der Systemgrenze: der ohnehin vorgesehene Beleg als Kommentar am eigenen Ticket
-    (`nr`: ein anderes Ticket, Uebergabe ans Starter-Ticket oder ersatzweise Eltern).
+    (`nr`: ein anderes Ticket, Uebergabe an Planer, sonst Starter-Ticket/Eltern).
     Rueckgabe: 'geschrieben' oder der Grund, warum nicht. Nie ein stiller Zweitweg: der Fehler steht im Block."""
     nr = nr or _ticket_nr(ordner, cwd)
     if not nr:
@@ -1879,7 +1997,7 @@ def _fuellstand_verarbeiten(daten, werte, start=None):
             hinweis = None
             if ticket is not None and not _nachfolge_laeuft(ordner, ticket):
                 hinweis = _hinweis_entscheiden(zustand, lesung, alt_ueber)
-            # Starter-Ticket zuerst; nur ohne Starter-Zeile wird GitHub-Eltern als Empfaenger geprueft.
+            # Planer zuerst; ohne Zuständigkeit bleibt der Starter-/Eltern-Weg.
             sende = not (alt_ueber and (alt["versand"] == "erledigt" or alt["wiederholt"] == "ja"))
             wiederholung = sende and zustand["versand"] == "ungewiss"
             text = _fuellstand_text(nr, prozent, tokens, fenster, quelle) if sende else ""
@@ -1916,7 +2034,7 @@ def _fuellstand_verarbeiten(daten, werte, start=None):
                 if weg_fehler:                               # laut, kein stiller Versand
                     fehler = weg_fehler
                 elif kommentar_weg:
-                    # Starter-Ticket hat Vorrang; nur ohne die Zeile wird das Eltern gelesen.
+                    # Dieselbe Planer-/Starter-/Eltern-Wahl wie bei Bericht und Formfehler.
                     status, _ = _uebergabe_kommentar(ordner, cwd, "KONTEXT", betreff, koerper, text, ziel_info)
                     fehler = (None if status == "geschrieben" else KOMMENTAR_UNGEWISS
                               if status == KOMMENTAR_UNGEWISS else "Übergabe-Kommentar %s" % status)

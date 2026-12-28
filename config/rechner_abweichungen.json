@@ -2,7 +2,15 @@
   "_zweck": "RV-4 (#4646): Begruendete Abweichungen vom Soll (config/rechner_soll.json) je Rechner. Jeder Eintrag zeigt per id auf eine Soll-Zeile und braucht grund und quelle. Ein nicht erreichbarer Rechner (razer) ist zur Laufzeit 'nicht erreichbar', keine Abweichung. Eine unbegruendete Abweichung ist ein Fehler.",
   "_schema": 1,
   "rechner": {
-    "hans02": [],
+    "hans02": [
+      {
+        "id": "programm:Anthropic.ClaudeCode",
+        "ist": "fehlt",
+        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Umstellen gehoert zu RV-6.",
+        "quelle": "docs/belege/rechnerverbund/rv5_w1_e1/hans02_claude_code.txt",
+        "bis": null
+      }
+    ],
     "hans-mini": [
       {
         "id": "mcp:blender",

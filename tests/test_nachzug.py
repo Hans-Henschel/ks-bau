@@ -20,6 +20,17 @@ sys.path.insert(0, str(REPO / "scripts"))
 import nachzug  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 
+
+def test_5442_prosa_ist_keine_steuerzeile():
+    # Naechster Bestand: test_5442_planer_zeile_lesen; neu: Prosa und erlaubter Leerraum.
+    for text in ("Planer: Hans entscheidet", "Planer: Du führst dieses Ticket", "Planer:"):
+        assert nachzug.planer_lesen(text) == (None, None)
+        assert nachzug.planer_steuerzeilen_entfernen(text) == text
+    assert nachzug.planer_lesen("Planer:\t #05136  \t") == ("5136", None)
+    for text in ("Planer: #abc", "Planer: #0", "Planer: #1\nPlaner:\t#2"):
+        assert nachzug.planer_lesen(text)[1]
+
+
 NACHZUG_PY = REPO / "scripts" / "nachzug.py"
 NACHZUG_SH = REPO / "scripts" / "hooks" / "nachzug_melder.sh"
 GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
@@ -1280,6 +1291,10 @@ if os.environ.get("KS_FAKE_ORCA_FEHLER"):
 FAKE_GH_E710C = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n" + r'''
 import json, os
 from _spur_datei import zeile_anhaengen
+# V-1: fehlende lokale Zeile liest zuerst den Issue-Text; kein Versand in der Bestandsspur.
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
+    sys.stdout.write(json.dumps({"body": ""}))
+    sys.exit(0)
 # Die Bestandsspur beschreibt Repo/Versand; die neue Eltern-Lesung ist kein Versand.
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))
@@ -2477,3 +2492,108 @@ def test_gl31_uebergabe_kopf_kuerzt_mit_vermerk(meldung, capsys):
     assert kurz_teil == "E" * 99 + "…"          # sichtbarer Kuerzungsvermerk, nie still geschnitten
     assert len(kurz_teil) == 100
     assert ("Ergebnis: " + ergebnis) in koerper          # voller Text im Rumpf, nicht nur im Kopf
+
+
+# V-1: Systemgrenzen gh/Orca nachgebaut; Zielwahl und Grammatik bleiben echt.
+def test_5442_planer_zeile_lesen():
+    for text in ("> Planer: #12", "    Planer: #12", "```\nPlaner: #12\n```",
+                 "~~~python\nPlaner: #12\n~~~", "```\n~~~\nPlaner: #12\n```", "\tPlaner: #12"):
+        assert nachzug.planer_lesen(text) == (None, None)
+    assert nachzug.planer_lesen("Daten\nPlaner: #12\n") == ("12", None)
+    # Nur #-Angaben sind Steuerzeilen; Prosa wird im Runde-5-Test gesondert geprueft.
+    for text in ("Planer: #0", "Planer: #-2", "Planer: #x", "Planer: #12\nPlaner: #12"):
+        nummer, grund = nachzug.planer_lesen(text)
+        assert nummer is None and grund
+
+
+def _5442_ordner(tmp_path, text):
+    ordner = tmp_path / "5442"
+    ordner.mkdir(exist_ok=True)
+    (ordner / "Auftrag.md").write_text(text, encoding="utf-8")
+    return ordner
+
+
+def test_5442_melde_ziel_oertliche_planer_zeile_ohne_gh(tmp_path, monkeypatch):
+    # Fehler vor Bau: trotz belegtem Planer wird der Starter gewaehlt.
+    ordner = _5442_ordner(tmp_path, ROLLE_TICKET + "Starter-Ticket: #872\nPlaner: #5136\n")
+    def kein_netz(*a, **k):
+        pytest.fail("oertliche Planer-Zeile darf gh nicht fragen")
+    monkeypatch.setattr(nachzug.subprocess, "run", kein_netz)
+    assert nachzug._melde_ziel(ordner, ordner) == ("5136", "Planer (örtlich)", None)
+
+
+def _5442_gh(monkeypatch, antworten):
+    from types import SimpleNamespace
+    import welle_merge
+    calls = []
+    monkeypatch.setattr(welle_merge, "_gh_befehl", lambda: ["fake-gh"])
+    monkeypatch.setattr(nachzug, "_bau_repo", lambda *a: "o/r")
+    def run(args, **kw):
+        calls.append(args)
+        assert 0 < kw["timeout"] <= nachzug.ELTERN_SEKUNDEN
+        antwort = antworten[len(calls) - 1]
+        if isinstance(antwort, Exception):
+            raise antwort
+        return SimpleNamespace(returncode=0, stdout=json.dumps(antwort))
+    monkeypatch.setattr(nachzug.subprocess, "run", run)
+    return calls
+
+
+def test_5442_melde_ziel_fehlende_zeile_liest_github(tmp_path, monkeypatch):
+    ordner = _5442_ordner(tmp_path, ROLLE_TICKET + "Starter-Ticket: #872\n")
+    _5442_gh(monkeypatch, [{"body": "Planer: #5136"}, {"state": "OPEN"}])
+    assert nachzug._melde_ziel(ordner, ordner) == ("5136", "Planer (GitHub)", None)
+
+
+@pytest.mark.parametrize("quelle", ["ungueltig", "mehrfach", "lesefehler", "geschlossen"])
+def test_5442_melde_ziel_ungueltig_mehrfach_lesefehler_geschlossen_laut(tmp_path, monkeypatch, quelle):
+    zeile = {"ungueltig": "Planer: #x\n", "mehrfach": "Planer: #1\nPlaner: #2\n"}.get(quelle, "")
+    ordner = _5442_ordner(tmp_path, ROLLE_TICKET + "Starter-Ticket: #872\n" + zeile)
+    _5442_gh(monkeypatch, [OSError("Lesung kaputt")] if quelle == "lesefehler" else
+             [{"body": "Planer: #5136"}, {"state": "CLOSED"}])
+    ziel, quelle_ist, grund = nachzug._melde_ziel(ordner, ordner)
+    assert ziel is None and quelle_ist == "Lesefehler" and grund
+
+
+@pytest.mark.parametrize("rolle", [ROLLE_MINI, "## Rolle\nManager: Du leitest.\n\n## Erster Schritt\nx\n"])
+def test_5442_planer_ordner_meldet_an_starter(tmp_path, monkeypatch, rolle):
+    ordner = _5442_ordner(tmp_path, rolle + "Starter-Ticket: #867\nPlaner: ungueltig\n")
+    assert nachzug._melde_ziel(ordner, ordner) == ("867", "Starter-Ticket", None)
+
+
+@pytest.mark.parametrize("art", ["FERTIG", "FORMFEHLER", "PFLICHTZEILEN", "KONTEXT"])
+def test_5442_planer_vor_worker_altweg(meldung, monkeypatch, capsys, art):
+    _kommentar_weg(meldung)
+    datei = meldung.ordner / "Auftrag.md"
+    text = datei.read_text(encoding="utf-8").replace("Meldeweg: kommentar", "Meldeweg: worker")
+    datei.write_text(text + "\nPlaner: #5136\n", encoding="utf-8")
+    if art == "FERTIG":
+        meldung.bericht(capsys, FERTIG)
+    elif art == "FORMFEHLER":
+        meldung.bericht(capsys, FERTIG_OHNE_BELEG, stop_hook_active=True)
+    elif art == "PFLICHTZEILEN":     # W13-B2: fehlende FERTIG-Zeilen gehen schon im ersten Stop hinaus
+        meldung.bericht(capsys, "FERTIG: alles gebaut")
+    else:
+        nachzug._fuellstand_verarbeiten(
+            dict(cwd=str(meldung.ordner), session_id="probe", last_assistant_message="ZWISCHENSTAND: x"),
+            (700, 1000, 70, 1000))
+    kommentar, = _issue_kommentare(meldung)
+    assert kommentar[2] == "5136"
+    assert f"an ticket-5136: {art if art == 'KONTEXT' else 'FERTIG'}" in kommentar[kommentar.index("--body") + 1]
+    assert meldung.sendungen() == []
+
+
+@pytest.mark.parametrize("starter", [True, False])
+def test_5442_ohne_ticketnummer_bleibt_starterweg(tmp_path, monkeypatch, starter):
+    # Fehler: fehlende eigene Nummer verhindert die rein lokale Starter-Zustellung.
+    ordner = tmp_path / "ohne-nummer"
+    ordner.mkdir()
+    (ordner / "Auftrag.md").write_text(ROLLE_TICKET + ("Starter-Ticket: #872\n" if starter else ""), encoding="utf-8")
+    def kein_netz(*a, **kw):
+        pytest.fail("ohne eigene Nummer keine GitHub-Lesung")
+    monkeypatch.setattr(nachzug.subprocess, "run", kein_netz)
+    ziel, quelle, grund = nachzug._melde_ziel(ordner, ordner)
+    if starter:
+        assert (ziel, quelle, grund) == ("872", "Starter-Ticket", None)
+    else:
+        assert ziel is None and quelle == "Lesefehler" and "keine Ticket-Nummer" in grund

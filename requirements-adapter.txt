@@ -14,3 +14,12 @@ codeowners==0.9.0
 # (Zaeune, Code-Bloecke, Link-Text, Link-Ziele); Lazy-Import, fehlt das Paket, bricht der Befehl
 # mit Exit 2 und Klartext ab. Version = Stand der Python-Umgebung beim Bau (E3b, 2026-11-08).
 markdown-it-py==4.2.0
+# Wozu: integrity_check.py prueft unbekannte Python-Namen; fehlt es, ist die Pruefung FAIL.
+# Version wie requirements-ci-hosted.txt (RV-5-W2 E1).
+pyflakes==3.4.0
+# Wozu: scripts/ticket_sitzung.py braucht Prozess-Informationen schon beim Start.
+# Version wie requirements-ci-hosted.txt (RV-5-W2 E1).
+psutil==7.2.2
+# Wozu: scripts/regeln_index.py erzeugt die Regel-Liste aus YAML-Metadaten.
+# Version wie requirements-ci-hosted.txt (RV-5-W2 E1).
+PyYAML==6.0.3
