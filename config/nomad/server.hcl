@@ -1,6 +1,12 @@
 # Nomad 2.1.1, ausschliesslich Benutzerkonto; HTTP/Serf bleiben oertlich.
 data_dir = @DATEN@
 bind_addr = "127.0.0.1"
+# Bisherige Nomad-Ports ausdruecklich; der oertliche Client nutzt 5646-5648.
+ports {
+  http = 4646
+  rpc = 4647
+  serf = 4648
+}
 advertise {
   http = "127.0.0.1"
   rpc = @RPC_IP@

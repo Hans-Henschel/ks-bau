@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -303,6 +304,14 @@ def starten(ordner, rolle):
     config = ordner / (rolle + '.hcl')
     if not config.is_file():
         raise NomadFehler('Agent nicht eingerichtet')
+    # Eigene erzeugte HCL-Vorlagen: ausdruecklichen HTTP-Port lesen, kein
+    # stiller Nomad-Standardport (Client und Server laufen auf demselben Rechner).
+    text = config.read_text(encoding='utf-8')
+    ports = re.search(r'(?m)^ports\s*\{([^}]+)\}', text)
+    http = None if ports is None else re.search(r'\bhttp\s*=\s*(\d+)\b', ports[1])
+    if http is None or not 1 <= int(http[1]) <= 65535:
+        raise NomadFehler('Agent-Konfiguration braucht einen ausdruecklichen HTTP-Port')
+    liste = Liste({'adresse': 'http://127.0.0.1:' + http[1], 'ordner': str(ordner)})
     logs = ordner / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / (rolle + '.log')).open('ab') as log:
@@ -311,7 +320,7 @@ def starten(ordner, rolle):
             close_fds=True, **verborgen_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0))
     with _prozess(p.pid, ordner / 'nomad.exe') as griff:
         if griff is None:
-            raise NomadFehler('Agent bereits vor Speicherung seiner Kennung beendet')
+            raise NomadFehler('Agent bereits vor Speicherung seiner Kennung beendet; Log: ' + str(logs / (rolle + '.log')))
         k, h = griff
         kennung = {'pid': p.pid, 'startzeit': _startzeit(k, h)}
         try:
@@ -320,6 +329,8 @@ def starten(ordner, rolle):
             # Ohne gespeicherte Kennung keinen unbeaufsichtigten Agenten lassen.
             k.TerminateProcess(h, 1)
             raise NomadFehler('Agent-Kennung nicht schreibbar; eigenen Start beendet') from None
+    # Takt 0,5 s laut Start-Vertrag; keine Frist fuer einen lebenden Prozess.
+    _bereit(liste, ordner, rolle, pfad='/v1/agent/health', prozess=p, takt=0.5)
     print(rolle + ' gestartet')
 
 
@@ -353,17 +364,25 @@ def _geschuetzte_datei(pfad):
         os.chmod(pfad, 0o600)
 
 
-def _bereit(liste, ordner, rolle):
-    # Keine Stoppuhr fuer lebende Agenten. Takt 5 s: vorhandener Verteiler-Puls.
-    while True:
+def _bereit(liste, ordner, rolle, *, pfad='/v1/status/leader', prozess=None, takt=5):
+    # Keine Stoppuhr. Bootstrap behaelt den Verteiler-Puls von 5 s;
+    # starten prueft alle 0,5 s den eigenen Popen-Griff und Agent-Health.
+    def lebt():
+        return _laeuft(ordner, rolle) if prozess is None else prozess.poll() is None
+
+    while lebt():
         try:
-            if liste.anfrage('GET', '/v1/status/leader', token=''):
+            if liste.anfrage('GET', pfad, token='') and lebt():
                 return
         except OSError:
             pass
-        if not _laeuft(ordner, rolle):
-            raise NomadFehler('Agent vor Erreichbarkeit beendet; Agent-Log pruefen')
-        time.sleep(5)
+        except NomadHTTPFehler as exc:
+            # Laut Nomad-Agent-API: Health liefert 500, solange ungesund.
+            if pfad != '/v1/agent/health' or exc.status != 500:
+                raise
+        if lebt():
+            time.sleep(takt)
+    raise NomadFehler('Agent vor Erreichbarkeit beendet; Log: ' + str(ordner / 'logs' / (rolle + '.log')))
 
 
 def einrichten_server(liste, *, nomad_zip=None, sha256=None):

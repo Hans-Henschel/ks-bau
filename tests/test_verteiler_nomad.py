@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import threading
 from types import SimpleNamespace
 import zipfile
@@ -23,7 +24,8 @@ from scripts import verteiler_worker as w
 @pytest.fixture
 def nomad(tmp_path):
     zustand = {'job': None, 'allocs': [], 'evals': [], 'requests': [], 'bootstrap': 0,
-               'verwaltung': 'attrappe-verwaltung', 'einreich': 'attrappe-einreich'}
+               'verwaltung': 'attrappe-verwaltung', 'einreich': 'attrappe-einreich',
+               'health_codes': [], 'health_requests': []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -37,6 +39,10 @@ def nomad(tmp_path):
             self.wfile.write(roh)
 
         def do_GET(self):
+            if self.path == '/v1/agent/health':
+                zustand['health_requests'].append((self.path, self.headers.get('X-Nomad-Token')))
+                code = zustand['health_codes'].pop(0) if zustand['health_codes'] else 200
+                return self.antwort(code, {'client': {'ok': code == 200}})
             if self.path == '/v1/status/leader':
                 return self.antwort(200, '192.0.2.1:4647')
             if self.path == '/v1/nodes':
@@ -196,6 +202,8 @@ def server_vorbereiten(liste, monkeypatch):
     befehle = []
     monkeypatch.setattr(n, '_installieren', lambda *args: None)
     monkeypatch.setattr(n, 'starten', lambda *args: befehle.append(['starten']))
+    # Der ersetzte Agent bleibt an der OS-Grenze lebend; _bereit laeuft echt.
+    monkeypatch.setattr(n, '_laeuft', lambda ordner, rolle: rolle == 'server')
     def programm(argv):
         befehle.append(list(map(str, argv)))
         if argv[0] == 'tailscale' and argv[1] == 'ip':
@@ -276,6 +284,93 @@ def test_einrichten_worker_schreibt_erwartete_dateien(nomad, monkeypatch):
     assert any('fetch' in b for b in befehle) and any('merge' in b and '--ff-only' in b for b in befehle)
 
 
+def test_server_und_client_teilen_keinen_port():
+    ports = []
+    for rolle, erwartet in (('server', [4646, 4647, 4648]), ('client', [5646, 5647, 5648])):
+        text = (n.ROOT / 'config/nomad' / (rolle + '.hcl')).read_text(encoding='utf-8')
+        block = re.search(r'(?m)^ports\s*\{([^}]+)\}', text)
+        assert block is not None, rolle + ': ausdrueckliche Ports fehlen'
+        werte = []
+        for name in ('http', 'rpc', 'serf'):
+            feld = re.search(r'\b' + name + r'\s*=\s*(\d+)\b', block[1])
+            assert feld is not None, rolle + ': Port ' + name + ' fehlt'
+            werte.append(int(feld[1]))
+        assert werte == erwartet
+        ports.extend(werte)
+    assert len(set(ports)) == 6
+
+
+def test_client_vorlage_nennt_advertise():
+    text = (n.ROOT / 'config/nomad/client.hcl').read_text(encoding='utf-8')
+    block = re.search(r'(?m)^advertise\s*\{([^}]+)\}', text)
+    assert block is not None, 'Loopback braucht ausdrueckliches advertise'
+    for name in ('http', 'rpc', 'serf'):
+        assert re.search(r'\b' + name + r'\s*=\s*"127\.0\.0\.1"', block[1])
+    client = re.search(r'(?m)^client\s*\{([^}]+)', text)
+    assert client is not None
+    assert 'network_interface = "Loopback Pseudo-Interface 1"' in client[1]
+
+
+@pytest.mark.parametrize('vor_kennung', [True, False])
+def test_starten_meldet_sofort_beendeten_agenten(tmp_path, monkeypatch, capsys, vor_kennung):
+    (tmp_path / 'client.hcl').write_text('ports { http = 5646 }', encoding='utf-8')
+    logtext = 'Fremder Log-Inhalt darf nicht in die Diagnose'
+    (tmp_path / 'logs').mkdir()
+    logpfad = tmp_path / 'logs/client.log'
+    logpfad.write_text(logtext, encoding='utf-8')
+    monkeypatch.setattr(n, 'einstellungen', lambda: {'adresse': 'http://127.0.0.1:4646', 'ordner': str(tmp_path)})
+    monkeypatch.setattr(n.subprocess, 'Popen', lambda *a, **kw: SimpleNamespace(pid=123, poll=lambda: 1))
+    @contextmanager
+    def prozess(*args):
+        yield None if vor_kennung else (SimpleNamespace(), 'griff')
+    monkeypatch.setattr(n, '_prozess', prozess)
+    monkeypatch.setattr(n, '_startzeit', lambda *args: 987654)
+    def anfrage(*args, **kwargs):
+        raise OSError('HTTP noch nicht bereit')
+    monkeypatch.setattr(n.Liste, 'anfrage', anfrage)
+    assert n.main(['starten', '--worker']) == 1
+    aus = capsys.readouterr()
+    assert 'gestartet' not in aus.out
+    assert str(logpfad) in aus.err
+    assert logtext not in aus.out + aus.err
+
+
+@pytest.mark.parametrize('beendet', [False, True])
+def test_starten_wartet_auf_agent_health(nomad, monkeypatch, capsys, beendet):
+    liste, s = nomad
+    # Dynamischer HTTP-Port aus eigener HCL, nicht der Server-Standardport.
+    port = liste.adresse.rsplit(':', 1)[1]
+    (liste.ordner / 'client.hcl').write_text('ports { http = ' + port + ' }', encoding='utf-8')
+    s['health_codes'] = [500, 500] if beendet else [500, 200]
+    lauf = {'lebt': True, 'takte': []}
+    monkeypatch.setattr(n.subprocess, 'Popen', lambda *a, **kw: SimpleNamespace(
+        pid=123, poll=lambda: None if lauf['lebt'] else 1))
+    @contextmanager
+    def prozess(*args):
+        yield SimpleNamespace(), 'griff'
+    monkeypatch.setattr(n, '_prozess', prozess)
+    monkeypatch.setattr(n, '_startzeit', lambda *args: 987654)
+    def schlafen(takt):
+        lauf['takte'].append(takt)
+        assert len(lauf['takte']) <= 2, 'kein weiterer Versuch nach Bereitschaft oder Prozessende'
+        assert 'gestartet' not in capsys.readouterr().out
+        if beendet and len(lauf['takte']) == 2:
+            lauf['lebt'] = False
+    monkeypatch.setattr(n.time, 'sleep', schlafen)
+    if beendet:
+        with pytest.raises(n.NomadFehler, match='Agent vor Erreichbarkeit beendet') as exc:
+            n.starten(liste.ordner, 'client')
+        assert str(liste.ordner / 'logs/client.log') in str(exc.value)
+        assert 'gestartet' not in capsys.readouterr().out
+        assert lauf['takte'] == [0.5, 0.5]
+    else:
+        n.starten(liste.ordner, 'client')
+        assert capsys.readouterr().out == 'client gestartet\n'
+        assert lauf['takte'] == [0.5]
+    assert s['health_requests'] == [('/v1/agent/health', None)] * 2
+    assert s['health_codes'] == []
+
+
 def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
     klon, arbeit = tmp_path / 'klon', tmp_path / 'arbeit'
     monkeypatch.setenv('KS_WORKER_KLON', str(klon))
@@ -338,11 +433,12 @@ def test_installieren_prueft_sha256(tmp_path, monkeypatch):
 
 def test_agent_start_stop_und_stand(nomad, monkeypatch):
     liste, s = nomad
-    (liste.ordner / 'server.hcl').write_text('server {}')
+    port = liste.adresse.rsplit(':', 1)[1]
+    (liste.ordner / 'server.hcl').write_text('ports { http = ' + port + ' }\nserver {}')
     gestartet = []
     beendet = []
     monkeypatch.setattr(n.subprocess, 'Popen', lambda argv, **kw: (
-        gestartet.append((argv, kw)) or SimpleNamespace(pid=123)))
+        gestartet.append((argv, kw)) or SimpleNamespace(pid=123, poll=lambda: None)))
     @contextmanager
     def prozess(pid, programm, startzeit=None):
         assert pid == 123 and programm == liste.ordner / 'nomad.exe'
