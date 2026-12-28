@@ -3,6 +3,9 @@
 Faengt Wurzel-/Zweiglogik und Test-Pruefziffern, nicht echte Hosts oder Export B′7.
 60s Git-Zeitgrenze aus dem gemeinsamen Wegwerf-Helfer, nur Haengerschutz.
 """
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -126,6 +129,44 @@ def test_audit_start_findet_plan_im_papier_ordner(welt, monkeypatch, fall):
     fp, paare = pz.plan_stand(basis, ["plan.md"])
     assert lauf.daten["fingerabdruck"] == fp
     assert lauf.daten["plan_paare"] == [list(p) for p in paare]
+
+
+def test_audit_handweg_braucht_keinen_papier_ordner(welt, monkeypatch):
+    """Faengt den Abbruch absoluter Code-Papiere ohne Ticket-Papier-Ordner."""
+    import gegencheck as gc
+    import pruef_zeilen as pz
+    import ticket_sitzung as ts
+    (welt.ticket / "plan.md").write_text("# Handplan\n", encoding="utf-8")
+    git(welt.ticket, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(gc, "_HERE", welt.ticket / "scripts")
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda nr: [])
+    args = SimpleNamespace(pruef_art="audit", bau_modell="claude-opus-5-5",
+                           audit_ticket="9102",
+                           audit_plan_doc=[str(welt.ticket / "plan.md")],
+                           audit_workspace_root=str(welt.ticket))
+    lauf = gc._audit_start(args, "handweg", [("opencode", "openai/gpt-6.1-sol")])
+    fp, paare = pz.plan_stand(welt.ticket, ["plan.md"])
+    assert lauf.daten["fingerabdruck"] == fp
+    assert lauf.daten["plan_paare"] == [list(p) for p in paare]
+    assert not welt.papier.exists()
+
+
+def test_testreihe_ohne_geerbten_papier_ort(tmp_path):
+    """Faengt geerbtes KS_PAPIER_ROOT schon beim Laden der Test-Umgebung."""
+    # V1: Kindprozess prueft den echten conftest-Ladezeitpunkt, ohne Elternzustand.
+    # 60 s wie Git-Helfer dieser Datei: Haengerschutz, keine Synchronisation.
+    papier = tmp_path / "leeres_papier"
+    papier.mkdir()
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import os, runpy, sys; runpy.run_path(sys.argv[1]); "
+         "assert 'KS_PAPIER_ROOT' not in os.environ, 'geerbter Papier-Ort'",
+         str(root / "tests/conftest.py")],
+        cwd=root, env={**os.environ, "KS_PAPIER_ROOT": str(papier)},
+        capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr
 
 
 def test_audit_weicht_nie_still_auf_codeplan_aus(welt, monkeypatch):

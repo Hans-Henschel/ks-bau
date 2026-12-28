@@ -928,6 +928,26 @@ def test_worktree_praefix_meldet_leeren_system_ort():
     assert "KS_SYSTEM_ORT" in out.stderr and "LEER" in out.stderr
 
 
+def test_worktree_prefix_folgt_spaeter_gesetztem_ort(tmp_path, monkeypatch):
+    """Faengt ein beim Laden eingefrorenes Muster nach spaeterem Ortswechsel."""
+    ort = _ordner(tmp_path / "spaeter")
+    vorher = w.worktree_prefix_re()
+    monkeypatch.setenv("KS_SYSTEM_ORT", ort)
+    # Cache-Aenderungen des echten Aufrufs am Testende ebenfalls zurueckbauen.
+    monkeypatch.setattr(w, "_WORKTREE_DAECHER", w._WORKTREE_DAECHER)
+    if hasattr(w, "_WORKTREE_SYSTEM_ORT"):
+        monkeypatch.setattr(w, "_WORKTREE_SYSTEM_ORT", w._WORKTREE_SYSTEM_ORT)
+    ziel = ort + "/Bau_System/x"
+    assert not vorher.match(ziel)
+    assert w.systemorte().hauptordner == ort + "/Bau_System"
+    assert w.worktree_prefix_re().match(ziel)
+    # Unveraenderte Einstellung darf das Dach nicht nochmals berechnen.
+    def verboten(*args):
+        pytest.fail("Unveraenderter Ort berechnet das Dach erneut")
+    monkeypatch.setattr(w, "_worktree_daecher", verboten)
+    assert w.worktree_prefix_re().match(ziel)
+
+
 def test_worktree_praefix_folgt_system_ort(tmp_path):
     """`_WORKTREE_DAECHER` entsteht beim Laden aus der Einstellung."""
     # V1-Abweichung: eigener Prozess, weil das Verhalten beim LADEN geprueft wird.
