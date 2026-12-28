@@ -356,6 +356,40 @@ def einwand_enden(scores):
 def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten: dict,
            von: date, bis: date, heute: date, *, kosten_lesen: bool = True) -> dict:
     """Bericht-Struktur aus Huellen (alle) + Scores. `im_fenster` = IDs der Huellen im Fenster."""
+    # Sitzungs-Huellen sind Verbrauchs-Pakete, keine gestarteten Laeufe.
+    # Vor ALLEN Laufkennzahlen trennen, auch vor Score-Zuordnung/Reissleine.
+    sitzungs_ids = {h["id"] for h in huellen if _meta(h).get("anlass") == "sitzung"}
+    sitzungen = {}
+    for h in huellen:
+        if h["id"] not in sitzungs_ids or h["id"] not in im_fenster:
+            continue
+        modell, rolle, _art = zelle_von(h)
+        s = sitzungen.setdefault((modell, rolle), dict(
+            modell=modell, rolle=rolle, pakete=0, nachrichten=0,
+            kosten_usd=None, export_fehler=0))
+        s["pakete"] += 1
+        try:
+            n = int(_meta(h)["verbrauch_nachrichten"])
+            if n < 0:
+                raise ValueError("negative Nachrichtenzahl")
+        except (KeyError, TypeError, ValueError):  # optionale externe Metadaten
+            s["nachrichten"] = None
+        else:
+            if s["nachrichten"] is not None:
+                s["nachrichten"] += n
+        if kosten_lesen and h.get("traceId") in kosten:
+            preis = kosten[h["traceId"]]
+            s["kosten_usd"] = preis if s["kosten_usd"] is None else s["kosten_usd"] + preis
+        out = ausgabe_von(h)
+        s["export_fehler"] += bool(out and out.get("run_status") == "run_error")
+    huellen = [h for h in huellen if h["id"] not in sitzungs_ids]
+    im_fenster = im_fenster - sitzungs_ids
+    # fund_einordnung hat bewusst keinen Huelle-Anker (Quelle im Kommentar).
+    scores = {name: werte if name == FUND_EINORDNUNG_NAME else
+              [s for s in werte if s["obs"] not in sitzungs_ids]
+              for name, werte in scores.items()}
+    nachlauf = {name: [s for s in werte if s["obs"] not in sitzungs_ids]
+                for name, werte in nachlauf.items()}
     nach_id = {h["id"]: h for h in huellen}
     zellen: dict = defaultdict(_leer)
     warn = {"ohne_huelle": defaultdict(int), "ohne_landedatum": 0, "zu_jung": 0,
@@ -545,6 +579,7 @@ def rechne(huellen: list, im_fenster: set, scores: dict, nachlauf: dict, kosten:
             "fenster": {"von": von.isoformat(), "bis": bis.isoformat(), "heute": heute.isoformat()},
             "pruef_urteil_gesamt": gesamt_urteile,
             "huellen_im_fenster": len(im_fenster),
+            "sitzungen": [sitzungen[k] for k in sorted(sitzungen)],
             "herkunft": {"fund_bestaetigt": fund_alle, "fund_bestaetigt_gesamt": fund_n,
                           "go_paar_signal": sum(s["anzahl"] for s in nachlauf.get(N_PAAR, [])),
                           "go_nachpruefung": len({s["obs"] for s in nachlauf.get(N_NACHPRUEFUNG, [])}),
@@ -612,6 +647,17 @@ def text(b: dict) -> str:
             n["hinweis_ungesichtet"], n["bestaetigt"], n["verworfen"], _q(n["praezision"]), n["unentscheidbar"],
             _q(r["erstrunden_go"]), _q(r["einigkeit"]),
             "%.0f" % r["dauer_s"] if r["dauer_s"] is not None else "keine Werte", kosten))
+    z += ["", "## Hauptsitzung und Helfer",
+          "Verbrauchs-Pakete im Fenster, keine Laeufe. Listenpreis als Summe der vorhandenen Preise.",
+          "| Modell | Rolle | Pakete | Nachrichten | Listenpreis | Exportfehler |",
+          "|---|---|---|---|---|---|"]
+    for s in b["sitzungen"]:
+        preis = ("nicht abgefragt" if not b["kosten_abgefragt"] else
+                 "ungewiss" if s["kosten_usd"] is None else "%.2f USD" % s["kosten_usd"])
+        z.append("| %s | %s | %d | %s | %s | Exportfehler: %d |" % (
+            s["modell"], s["rolle"], s["pakete"],
+            "ungewiss" if s["nachrichten"] is None else str(s["nachrichten"]),
+            preis, s["export_fehler"]))
     z += ["", "## Ohne Auftrag", "Zahl und Listenpreis-Gegenwert je Rolle (nur Laeufe im Fenster)."]
     if not b["ohne_auftrag"]:
         z.append("Keine Laeufe ohne Auftrag.")

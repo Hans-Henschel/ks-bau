@@ -319,7 +319,8 @@ def schreiben(nr, ticket_ordner, *, projects=None):
 
             try:
                 ca._mit_trace(senden, args)
-                ok = erzeugt and _versand_leeren() and otel_collector.erreichbar()
+                ok = (erzeugt and args.sitzungs_huelle_ok and _versand_leeren()
+                      and otel_collector.erreichbar())
             except Exception:  # SDK-/Versandgrenze: keine Fremdtexte ausgeben
                 ok = False
             if ok:
