@@ -3710,12 +3710,13 @@ def test_audit_einwand_block_nur_bei_audit():
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_AUDIT_EINWAND_BLOCK + gc.PROMPT_AUDIT_WEG_ZEILE
         + gc.PROMPT_AUDIT_TESTFRAGE  # #3236 E9.2: neuer Audit-Auftragsblock
-        + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
+        + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
     for art in (None, "plan", "kontra", "treue", "smoke"):
         assert gc.PROMPT_AUDIT_EINWAND_BLOCK not in gc.prompt_mit_format(roh, art)
     assert gc.prompt_mit_format(roh, "plan") == (
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
-        + gc.PROMPT_PLAN_PFLICHTFRAGEN + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
+        + gc.PROMPT_PLAN_PFLICHTFRAGEN + gc.PROMPT_EINWAND_KLASSEN
+        + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
 
 
 @pytest.mark.parametrize("prefix", ["", "- ", "* ", "+ ", "1. ", "**", "- **", "__"])

@@ -6,6 +6,8 @@ Ruft AUSSCHLIESSLICH bestehende, IO-freie Pruef-Kerne auf - KEINE eigene Erkennu
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4 - die
     Pruefung liegt im Kern, dieser Adapter liefert nur Nutzlast und Failure-Policy)
   - checks.git_stash                                           -> Stash-Riegel am Shell-Kanal
+  - checks.prozess_ende                                        -> direkte Namens-Beendigung
+    (wie Stash: bei eigenem Lade-/Prueffehler fail-open)
   - checks.secret._is_secret -> read-Dateiziel (E2, #575; kein Such-Riegel)
     Suchen bleiben frei (W-SPERRABRISS-E1A).
 Der Persona-Schutz (checks.persona + Shell-Scan auf prompts/*.md) ist entfernt
@@ -68,6 +70,11 @@ try:
     from checks.git_stash import uses_git_stash as _uses_git_stash
 except Exception:
     _uses_git_stash = None  # fail-open: Kern nicht ladbar -> Stash-Scan laesst durch
+
+try:
+    from checks.prozess_ende import beendet_nach_namen as _beendet_nach_namen
+except Exception:
+    _beendet_nach_namen = None  # fail-open wie die Stash-Pruefung
 
 # Geteilter V4A-Patch-Parser (scripts/hooks/_v4a_patch.py) - OpenCodes apply_patch-Tool sendet
 # denselben V4A-Text wie Codex' apply_patch (WebFetch-verifiziert gegen packages/core/src/patch.ts
@@ -206,6 +213,13 @@ def _check_bash(args, cwd=None):
                         "Kein git stash in keiner Form (Hans-Direktive, checks/git_stash.py).")
         except Exception:
             pass  # fail-open pro Scanner: ein Crash blockt nicht die Session
+    if _beendet_nach_namen is not None:
+        try:
+            grund = _beendet_nach_namen(command)
+            if grund:
+                return grund
+        except Exception:
+            pass  # fail-open wie Stash: nur positiv erkannte Treffer blockieren
     return None
 
 

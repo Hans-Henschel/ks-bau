@@ -1822,7 +1822,14 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
                  "--allowedTools", "Bash", "Read", "Grep", "Glob", "Agent", "Skill",
                  "--disallowedTools", "Edit", "Write", "NotebookEdit", "Bash(gh:*)",
                  "Bash(git push:*)", "Bash(git commit:*)", "Bash(git checkout:*)",
-                 "Bash(git reset:*)", "Bash(rm:*)"]
+                 "Bash(git reset:*)", "Bash(rm:*)",
+                 # Quelle https://code.claude.com/docs/en/permissions:
+                 # Textmuster ohne Sicherheitsgrenze.
+                 "Bash(taskkill*/IM *)", "Bash(taskkill*/im *)",
+                 "Bash(taskkill*/FI *)", "Bash(taskkill*/fi *)",
+                 "Bash(taskkill*-IM *)", "Bash(taskkill*-im *)",
+                 "Bash(taskkill*-FI *)", "Bash(taskkill*-fi *)",
+                 "Bash(pkill *)", "Bash(killall *)", "Bash(Stop-Process -Name *)"]
     if profil is not None:
         if bau_modus or werkzeuge is not None or freigaben is not None:
             raise ValueError("werkzeuge_ablehnung: claude: widersprechender Werkzeug-Satz")
