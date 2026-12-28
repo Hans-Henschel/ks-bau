@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import importlib.util
 import json
@@ -31,6 +32,16 @@ DATEI_GRENZE = 100 * 1024 * 1024
 # (dort begruendet; maximal 1,27 s Pause). Danach laut fehlschlagen, nie verwerfen.
 DATEI_VERSUCHE = 8
 DATEI_PAUSE_S = 0.01
+_START_KWARGS = ContextVar('verteiler_start_kwargs', default=None)
+
+
+def _verborgen_kwargs():
+    start = _START_KWARGS.get()
+    if start is None:
+        # Bibliotheks-Aufruf auf dem Steuerrechner, kein eingebetteter Worker.
+        from scripts.start_hilfe import verborgen_kwargs
+        start = verborgen_kwargs
+    return start()
 
 
 def lesen_mit_wiederholung(pfad):
@@ -92,7 +103,7 @@ def git(wo, *args, eingabe=None, env=None):
     kwargs = {'input': eingabe} if eingabe is not None else {'stdin': subprocess.DEVNULL}
     r = subprocess.run(['git', '-c', 'core.longpaths=true', '-C', str(wo), *map(str, args)],
                        capture_output=True, env=umgebung, **kwargs,
-                       **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
+                       **_verborgen_kwargs())
     if r.returncode:
         # Git kann z.B. eine URL mit Zugangsdaten ausgeben. Nie stderr uebernehmen.
         raise TransportFehler('Git-Schritt fehlgeschlagen: ' + next(a for a in args if not a.startswith('-') and '=' not in a))
@@ -506,12 +517,21 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
 
 
 def ausfuehren(angaben, *, pause=time.sleep):
-    """75 nur VOR Modellstart. Danach auch bei eigenem Fehler immer 0.
+    """75 Last, 76 Holen/Anlegen, 77 Einrichtung; nur VOR Modellstart.
+
+    Nach Modellstart auch bei eigenem Fehler immer 0.
 
     angaben: Auftrag, Server, Eingabe-Ref, Worker-Klon, Arbeitsordner,
     Status-Datei, eingereicht und puls_abstand_s sind Pflichtfelder.
     """
-    a = angaben
+    a = dict(angaben)
+    orte = ('KS_WORKER_KLON', 'KS_WORKER_ARBEIT')
+    if any(name in os.environ for name in orte):
+        if not all(name in os.environ and Path(os.environ[name]).is_absolute() for name in orte):
+            print('Worker-Einrichtung unbrauchbar: beide eigenen Orte muessen absolut sein', file=sys.stderr)
+            return 77
+        a.update(worker_klon=os.environ['KS_WORKER_KLON'], arbeitsordner=os.environ['KS_WORKER_ARBEIT'])
+        a['status_datei'] = str(Path(a['arbeitsordner']) / 'status' / (a['auftrag'] + '.json'))
     alloc = os.environ['NOMAD_ALLOC_ID']
     rechner = socket.gethostname()
     status = Path(a['status_datei'])
@@ -525,10 +545,15 @@ def ausfuehren(angaben, *, pause=time.sleep):
     blind_kopien = []
     paketphase = False
     texte_lesen = False
+    eingerichtet = False
+    start_token = None
     karte = {}
     try:
         scan, geheim = schutz(a['worker_klon'])
+        start = modul(a['worker_klon'], '_verteiler_start_hilfe', 'scripts/start_hilfe.py')
+        start_token = _START_KWARGS.set(start.verborgen_kwargs)
         sk = modul(a['worker_klon'], '_verteiler_start', 'scripts/startkoordination.py')
+        eingerichtet = True
         platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
                             eingereicht=a['eingereicht'])
         if platz is None:
@@ -624,8 +649,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Ab HIER darf keine Exception einen Neustart des Modell-Laufs ausloesen.
         begonnen = True
         lauf = subprocess.run(befehl, cwd=kopie / paket['arbeits_rel'], env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True,
-                              **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
+                              capture_output=True, **_verborgen_kwargs())
         stdout, stderr = lauf.stdout, lauf.stderr
         repos = git_ordner(kopie)
         if repos:
@@ -699,8 +723,10 @@ def ausfuehren(angaben, *, pause=time.sleep):
             except Exception:
                 # Auch ein kaputter Fehlerbericht darf den Modelllauf nie wiederholen.
                 pass
-        return 0 if begonnen or dauerhaft else 75
+        return 0 if begonnen or dauerhaft else 76 if eingerichtet else 77
     finally:
+        if start_token is not None:
+            _START_KWARGS.reset(start_token)
         if not begonnen:
             for selbst_angelegt in ([eigene_kopie] if eigene_kopie is not None else []) + blind_kopien:
                 try:
@@ -773,8 +799,13 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         print('Aufruf: verteiler_worker.py <Angaben.json>', file=sys.stderr)
-        return 75
-    return ausfuehren(json.loads(Path(args[0]).read_text(encoding='utf-8')))
+        return 77
+    try:
+        angaben = json.loads(Path(args[0]).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        print('Worker-Einrichtung unbrauchbar: Angaben nicht lesbar', file=sys.stderr)
+        return 77
+    return ausfuehren(angaben)
 
 
 if __name__ == '__main__':
