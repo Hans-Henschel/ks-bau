@@ -1095,7 +1095,7 @@ def _verbrauch_in_spur(kurzname, modell, zahlen, *, startzeit=None):
     ist nie ein Lauf-Fehler. Gibt die gesetzte Quelle zurueck (oder `None`, wenn
     die Spur aus ist).
     """
-    if not _trace_an():
+    if not _trace_an() or (kurzname == "sitzung" and _TRACE_VERSAND_GESPERRT.get()):
         return None
 
     def _ok(v):
@@ -1340,6 +1340,10 @@ def _mit_trace(fn, args):
       `_spawn` — und die faengt `cmd_run` selbst ab (Exit 4), sie erreicht diese
       Huelle nicht. `cmd_run` wirft selbst nirgends.
     """
+    sitzung = getattr(args, "anlass", None) == "sitzung"
+    if sitzung:
+        args.sitzungs_huelle_ok = False
+
     def _ohne_huelle():
         # Jeder ungehuellte Kern sperrt auch den Adapter-Verbrauchsweg.
         # ContextVar-Token stellt bei Rueckgabe UND Ausnahme den Vorwert her.
@@ -1418,10 +1422,12 @@ def _mit_trace(fn, args):
         if faden:
             metadaten[TRACE_FADEN_MERKMAL] = faden
             _HUELLE_FADEN["tp"] = faden
-        if getattr(args, "anlass", None) == "sitzung":
+        if sitzung:
             with _sitzungs_spur(TRACE_NAME, "chain", args.sitzungs_startzeit,
                                metadaten, inputs=felder, run_id=run_id) as lauf:
                 lauf.end(outputs=_kern(**felder), end_time=args.sitzungs_startzeit)
+            # Erst NACH dem Context-Ende: post UND patch muessen gelaufen sein.
+            args.sitzungs_huelle_ok = True
         else:
             gehuellt(**felder, langsmith_extra={"metadata": metadaten,
                                                 "run_id": run_id})

@@ -3932,19 +3932,17 @@ def _pr_landung(pr_nr, ordner=None):
 
 def _sitzungs_verbrauch(nr, ziel):
     """W-MW-1a: Steuer-Ticket auch nach Papier-/Werkstueck-Landung lesen."""
-    nachholen = "python scripts/sitzungs_verbrauch.py %s --schreiben" % nr
-    standard = SKRIPTE.parent.parent / str(nr)
-    if Path(ziel.steuer).resolve() != standard.resolve():
-        nachholen += " --steuer-ordner " + subprocess.list2cmdline([str(ziel.steuer)])
+    steuer = str(Path(ziel.steuer).resolve())
+    # Die Grundkopie ueberlebt den Ticket-Ordner; beide Pfade sind CWD-unabhaengig.
+    skript = Path(wurzeln.hauptordner_ort()).resolve() / "scripts/sitzungs_verbrauch.py"
+    nachholen = "python " + subprocess.list2cmdline(
+        [str(skript), str(nr), "--schreiben", "--steuer-ordner", steuer])
     try:
         import cli_adapter
         if not cli_adapter._trace_an():
             return None
         befehl = [sys.executable, str(SKRIPTE / "sitzungs_verbrauch.py"),
-                  str(nr), "--schreiben"]
-        standard = SKRIPTE.parent.parent / str(nr)
-        if Path(ziel.steuer).resolve() != standard.resolve():
-            befehl += ["--steuer-ordner", str(ziel.steuer)]
+                  str(nr), "--schreiben", "--steuer-ordner", steuer]
         # Eigener Prozess: _mit_trace darf die Umgebung der Landung nicht aendern.
         erg = subprocess.run(befehl, stdin=subprocess.DEVNULL, check=False,
                              **verborgen_kwargs())
