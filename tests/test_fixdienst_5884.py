@@ -173,8 +173,10 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     ("Lückenliste: keine. Es gibt kein Lücke-Urteil. Die Zusage zur Anmeldung wurde ausgelassen.", 1),
     ("Lückenliste: keine. Zwei Lücken bleiben.", 1),
     ('**Lückenliste: keine.** Unter den Aussagen gibt es kein „Lücke"-Urteil. Die verworfenen Bausteine (u. a. Rückfall, ≈Z. 425–441) sind keine Aussagen der Ziel-Karte und werden daher nicht als Lücken gegen sie gewertet; sie sind unter „Freie Befunde" aufgeführt.', 0),
-    ("Lückenliste: keine. Es gibt keine offenen Lücken.", 1),
-    ("Lückenliste: keine. Es gibt keine offene Lücke.", 1),
+    # Router Runde 2: ausdruecklich verneinte offene Luecken sind keine Luecke.
+    ("Lückenliste: keine. Es gibt keine offenen Lücken.", 0),
+    ("Lückenliste: keine. Es gibt keine offene Lücke.", 0),
+    ("Lückenliste: keine. Es gibt keine Lücken, offene Punkte bleiben.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken! Die Zusage wurde ausgelassen.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken? Die Zusage wurde ausgelassen.", 1),
     ('Lückenliste: keine. Es gibt kein „Lücke"-Urteil. "Die Zusage wurde ausgelassen."', 1),
@@ -185,12 +187,13 @@ def test_f4_keine_mit_folgetext(text, anzahl):
 
 
 @pytest.mark.parametrize("feld", ["raw_output", "blockers", "einwaende", "note"])
-def test_f5_rundenbrief_ohne_file_links(feld):
-    text = "[graph.py](file:///C:/ks/x/graph.py#L3)"
+@pytest.mark.parametrize("pfad", ["C:/ks/x/graph.py#L3", "/home/projekt/datei.py#L3"])
+def test_f5_rundenbrief_ohne_file_links(feld, pfad):
+    text = "[graph.py](file://%s)" % ("/" + pfad if pfad.startswith("C:") else pfad)
     finding = {"cli": "test", "model": "test", "verdict": "NO-GO",
                feld: [text] if feld in ("blockers", "einwaende") else text}
     block = gp.e2_maengel_block({"findings": [finding]}, 1)
     assert "file:" not in block
-    assert "graph.py" in block and "C:/ks/x/graph.py#L3" in block
+    assert "graph.py" in block and "(`%s`)" % pfad in block
     finding[feld] = ["[Web](https://example.invalid)"] if isinstance(finding[feld], list) else "[Web](https://example.invalid)"
     assert "[Web](https://example.invalid)" in gp.e2_maengel_block({"findings": [finding]}, 1)
