@@ -30,4 +30,20 @@ kein Mitschnitt. Synthetische Endegründe sind keine real beobachteten Abbrüche
   stop, length, content-filter, tool-calls, error, interrupted, other.
   OpenCode-Feldzuordnung ist nativ belegt; negative Gründe nur Testmutationen.
 - Vorrangige Urteilszuordnung: `_runtime/2657/briefe/vertrag_e1e3.md`,
-  einschließlich Nachtrag Runde 5; OpenCode unknown bleibt wie bisher unbestimmt.
+  einschließlich Nachtrag Runde 6; OpenCode unknown bleibt wie bisher unbestimmt.
+
+## Audit-Nachbesserung 138161dba45b
+Vier neue Testfunktionen fahren unveränderte native Vorlagen mit gezielten
+Mutationen über main → Pipe → Parser → Hülle, die Pfad-Lücke auch über build:
+Unterhelfer/alte Schritte; bestätigtes Schreiben ohne Pfad-Feld; leere Antworten
+bei Exit 0/9; OSError nach EOF mit schon gelesenem stderr (Pi auch Treue).
+Die überlangen Diagnose-/Lückentests enthalten zusätzliche Varianten, keine
+zusätzlichen Testfunktionen. Pi-Leerlauf folgt dem gelesenen `git show
+3d7abff:scripts/cli_adapter.py`: length/deferred/toolUse bleiben unvollständig.
+Schreibnamen: vorhandenes `SCHREIB_TOOLS` in
+`scripts/vergleichslauf_p0_pruefer.py`, ergänzt um bereits im Adapter belegte
+MultiEdit/NotebookEdit. apply_patch ist durch
+`scripts/hooks/tests/test_opencode_gate_adapter.sh` (native Quelle im Kommentar)
+belegt; Patch-Pfade werden absichtlich nicht extrahiert.
+Synthetische Unterhelfer-/Ende-/Pfadmutationen sind keine neuen Mitschnitte.
+Pflichtfelder je neuer Test-ID: `_runtime/2657/e1e3_BAUBERICHT_AKTUELL.md`.

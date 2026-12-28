@@ -22,6 +22,9 @@ import build
 FIX = Path(__file__).parent / "fixtures" / "mw9_e1"
 PROGRAMME = ("opencode", "pi", "claude")
 FELDER = ("werkzeug_aufrufe", "geaenderte_dateien", "ende")
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Native JSONL replays require the real pipe/parser/envelope boundary.",
+    zustaendig="Ticket #2657")
 
 
 def _rows(cli, fall="A"):
@@ -416,18 +419,19 @@ def test_grund_fehlt_ist_kein_eigener_fehler(lauf):
     assert env["meta"]["ende"] == {"programm": "claude", "grund": None}
 
 
+@pytest.mark.parametrize("rc", (0, 9))
 @pytest.mark.parametrize("cli,grund,fehler", (
     ("claude", "max_tokens", "antwort_abgeschnitten"),
     ("claude", "refusal", "antwort_verweigert"),
     ("opencode", "length", "antwort_abgeschnitten"),
     ("opencode", "content-filter", "antwort_verweigert"),
 ))
-def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler):
+def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler, rc):
     # Native enum semantics: Anthropic Stop reasons / AI SDK generateText;
     # fetched sources and exact field mapping are recorded in HERKUNFT.md.
     rows = _rows(cli)
     _final(rows, cli)["stop_reason" if cli == "claude" else "reason"] = grund
-    code, env, err = lauf(cli, rows)
+    code, env, err = lauf(cli, rows, rc=rc)
     assert code == 1 and env["meta"]["run_status"] == "run_error", err
     assert env["meta"]["abbruch_grund"] == fehler
     assert env["raw_output"].strip() in ("fertig", "fertig.")
@@ -435,10 +439,16 @@ def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler):
     assert env["meta"]["geaenderte_dateien"] == _expected(rows, cli)[1]
 
 
-def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None):
+def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""):
     """Existing Popen seam (3d7abff): only OS bytes/status replaced, not parser."""
     fertig = threading.Event()
+    stderr_fertig = threading.Event()
     echt = subprocess.Popen
+
+    class FehlerStrom(io.BytesIO):
+        def close(self):
+            super().close()
+            stderr_fertig.set()
 
     class Strom(io.BytesIO):
         def read(self, size=-1):
@@ -459,11 +469,12 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None):
 
         def __init__(self):
             self.stdin = io.BytesIO()
-            self.stderr = io.BytesIO()
+            self.stderr = FehlerStrom(stderr)
             self.stdout = Strom(_strom(rows).encode("utf-8"))
 
         def poll(self):
             assert fertig.wait(10), "Reader did not reach EOF"  # H6 hang safeguard.
+            assert stderr_fertig.wait(10), "stderr reader did not reach EOF"
             if fehler is not None:
                 raise fehler
             return self.returncode
@@ -521,6 +532,7 @@ def test_geduldete_ueberlange_quittung_bleibt_erfolg(lauf, cli):
     code, env, err = lauf(cli, rows)
     assert env["meta"]["werkzeug_aufrufe"] == calls
     assert env["meta"]["geaenderte_dateien"] == []
+    assert env["meta"]["werkzeug_fakten_luecke"] == "zeile_zu_lang"
     assert env["meta"]["ende"] == _ende(cli)
     if cli == "pi":
         # Pi exempts only agent_end, never tool_execution_end. Do not expand it.
@@ -569,6 +581,7 @@ def test_ueberlanger_aufruf_mit_kurzer_quittung_bleibt_erfolg(lauf, cli):
                                 else cli_adapter.JSONL_RESTPUFFER_MAX))
     assert len(_strom([rows[start]]).encode()) > cli_adapter.JSONL_RESTPUFFER_MAX
     code, env, err = lauf(cli, rows)
+    assert env["meta"]["werkzeug_fakten_luecke"] == "zeile_zu_lang"
     if cli == "pi":
         # Pi exempts agent_end only; never widen that rule to tool starts.
         assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
@@ -589,8 +602,8 @@ def test_luecke_nach_ueberlanger_zeile_sichtbar(lauf, cli, via_build):
     elif cli == "opencode":
         rows[end]["part"]["state"]["output"] = "x" * (3 * cli_adapter.JSONL_RESTPUFFER_MAX)
     else:
-        # Native agent_end is the only tolerated Pi overlong event; it does
-        # not carry tool facts, so no incompleteness marker is appropriate.
+        # Native agent_end is the only tolerated Pi overlong event; discarding
+        # any overlong line now marks potentially incomplete facts (Nachtrag 6).
         rows.insert(len(rows) - 1, {"type": "agent_end", "messages": ["x" * (3 * cli_adapter.PI_ZEILE_MAX)]})
     if via_build:
         meta, err = lauf(cli, rows, via_build=True)
@@ -599,10 +612,7 @@ def test_luecke_nach_ueberlanger_zeile_sichtbar(lauf, cli, via_build):
         code, env, err = lauf(cli, rows)
         assert code == 0, err
         meta = env["meta"]
-    if cli == "pi":
-        assert "werkzeug_fakten_luecke" not in meta
-    else:
-        assert meta.get("werkzeug_fakten_luecke") == "zeile_zu_lang", meta
+    assert meta.get("werkzeug_fakten_luecke") == "zeile_zu_lang", meta
     # Normal-sized replays must not claim missing facts.
     if not via_build:
         _, normal, _ = lauf(cli, _rows(cli))
@@ -626,11 +636,13 @@ def test_leerer_lauf_bleibt_leerlauf(lauf, cli, grund):
                  "stopReason": grund, "content": []}},
                 {"type": "agent_settled", "aborted": False}]
     code, env, err = lauf(cli, rows)
-    assert code == 1 and env["meta"]["run_status"] == "empty", err
-    assert env["meta"]["abbruch_grund"] is None
+    # Nachtrag 6 restores Pi length/deferred/toolUse at 3d7abff, even empty.
+    pi_unvollstaendig = cli == "pi" and grund in ("length", "deferred", "toolUse")
+    assert code == 1 and env["meta"]["run_status"] == ("run_error" if pi_unvollstaendig else "empty"), err
+    assert env["meta"]["abbruch_grund"] == ("pi_unvollstaendig" if pi_unvollstaendig else None)
     assert env["meta"]["ende"] == {"programm": cli, "grund": grund}
     # Follow the real reader, without changing its code or replacing its verdict.
-    assert gegencheck.ist_pruefer_leerlauf(dict(env["meta"], raw_output=env["raw_output"]))
+    assert gegencheck.ist_pruefer_leerlauf(dict(env["meta"], raw_output=env["raw_output"])) is not pi_unvollstaendig
 
 
 @pytest.mark.parametrize("cli", PROGRAMME)
@@ -801,17 +813,25 @@ def test_wiederverwendete_id_quittiert_nur_juengsten_aufruf(lauf, cli, name):
         {"pfad": "neu.py", "quelle": calls[-1]["id"], "beleg": "werkzeug_abschluss"}])
 
 
-def test_pi_ueberlang_diagnose_nennt_betroffene_zeile(lauf):
+@pytest.mark.parametrize("kopf", (
+    {"type": "message_end", "subtype": "betroffen"},
+    {"type": "message_end", "message": {"subtype": "verschachtelt"}},
+    {"message": {"type": "falsch", "subtype": "verschachtelt"}},
+))
+def test_pi_ueberlang_diagnose_nennt_betroffene_zeile(lauf, kopf):
     rows = _rows("pi")
     # Previous line deliberately has another type/subtype. The next line crosses
     # the existing Pi limit; no changed limit or second decode is requested.
     rows[1:1] = [{"type": "message_start", "subtype": "vorher"},
-        {"type": "message_end", "subtype": "betroffen", "padding": "x" *
-         (3 * cli_adapter.PI_ZEILE_MAX)}]
+        dict(kopf, padding="x" * (3 * cli_adapter.PI_ZEILE_MAX))]
     code, env, err = lauf("pi", rows)
     assert code == 1 and env["meta"]["abbruch_grund"] == "pi_antwort_zu_lang", err
     beleg = env["meta"]["abbruch_beleg"]
-    assert "type=message_end" in beleg and "subtype=betroffen" in beleg
+    if "type" in kopf:
+        assert "type=message_end" in beleg
+    if "subtype" in kopf:
+        assert "subtype=betroffen" in beleg
+    assert "type=falsch" not in beleg and "subtype=verschachtelt" not in beleg
     assert "type=message_start" not in beleg and "subtype=vorher" not in beleg
 
 
@@ -820,3 +840,115 @@ def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
     code, env, err = lauf("agy", source.read_text(encoding="utf-8"))
     assert code == 0 and env["meta"]["run_status"] == "ok", err
     assert all(field not in env["meta"] for field in FELDER)
+
+
+@pytest.mark.parametrize("fall", ("unterhelfer", "unterhelfer_result", "neue_antwort", "letzte_antwort", "neuer_schritt"))
+def test_unterhelfer_grund_zaehlt_nicht(lauf, fall):
+    cli = "opencode" if fall == "neuer_schritt" else "claude"
+    rows = _rows(cli)
+    if cli == "opencode":
+        rows.insert(1, {"type": "step_finish", "part": {"reason": "length"}})
+        rows.insert(2, {"type": "step_start", "part": {}})
+        _final(rows, cli).pop("reason")
+        erwartet = None
+    else:
+        assistant = next(r for r in reversed(rows) if r["type"] == "assistant")
+        final = _final(rows, cli)
+        final.pop("stop_reason")
+        if fall.startswith("unterhelfer"):
+            assistant["message"]["stop_reason"] = "end_turn"
+            extra = copy.deepcopy(assistant if fall == "unterhelfer" else final)
+            extra["parent_tool_use_id"] = "unterauftrag_2657"
+            if fall == "unterhelfer":
+                extra["message"]["stop_reason"] = "max_tokens"
+            else:
+                extra["stop_reason"] = "max_tokens"
+            rows.insert(len(rows) - 1, extra)
+            erwartet = "end_turn"
+        else:
+            extra = copy.deepcopy(assistant)
+            extra["message"]["stop_reason"] = "max_tokens"
+            rows.insert(rows.index(assistant), extra)
+            assistant["message"]["stop_reason"] = None if fall == "neue_antwort" else "end_turn"
+            erwartet = assistant["message"]["stop_reason"]
+    code, env, err = lauf(cli, rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    assert env["meta"]["ende"] == {"programm": cli, "grund": erwartet}
+
+
+@pytest.mark.parametrize("cli,name", (("opencode", "apply_patch"), ("opencode", "edit"),
+    ("pi", "write"), ("claude", "NotebookEdit")))
+@pytest.mark.parametrize("via_build", (False, True))
+@pytest.mark.parametrize("status", ("ok", "fehler", "offen"))
+def test_schreibwerkzeug_ohne_pfad_zeigt_luecke(lauf, cli, name, via_build, status):
+    rows = _rows(cli)
+    _, _, args, start, end = _tools(rows, cli)[-1]
+    args.clear()
+    args["patchText"] = "*** Begin Patch\n*** Add File: geheim.py\n+INHALT\n*** End Patch"
+    if cli == "opencode":
+        rows[start]["part"]["tool"] = name
+    elif cli == "pi":
+        rows[start]["toolName"] = rows[end]["toolName"] = name
+    else:
+        rows[start]["message"]["content"][0]["name"] = name
+    if status != "ok":
+        _tool_change(rows, cli, status)
+    if via_build:
+        meta, err = lauf(cli, rows, via_build=True)
+        assert meta["adapter_exit"] == 0, err
+    else:
+        code, env, err = lauf(cli, rows)
+        assert code == 0, err
+        meta = env["meta"]
+    call = meta["werkzeug_aufrufe"][-1]
+    assert call["name"] == name and call["pfade"] == [] and call["status"] == status
+    assert meta["geaenderte_dateien"] == []
+    if status == "ok":
+        assert meta.get("werkzeug_fakten_luecke") == "schreibwerkzeug_ohne_pfad", meta
+    else:
+        assert "werkzeug_fakten_luecke" not in meta
+    assert "INHALT" not in json.dumps({k: meta[k] for k in FELDER})
+
+
+@pytest.mark.parametrize("cli,grund", (
+    *(("opencode", g) for g in ("length", "content-filter", "unbekannt_2657")),
+    *(("claude", g) for g in ("max_tokens", "refusal", "unbekannt_2657")),
+    *(("pi", g) for g in ("length", "deferred", "toolUse", "unbekannt_2657"))))
+@pytest.mark.parametrize("rc", (0, 9))
+def test_ohne_text_kein_neuer_grund(lauf, cli, grund, rc):
+    if cli == "opencode":
+        rows = [{"type": "step_finish", "part": {"reason": grund}}]
+    elif cli == "claude":
+        rows = [{"type": "result", "subtype": "success", "is_error": False,
+                 "stop_reason": grund, "result": ""}]
+    else:
+        rows = [{"type": "message_end", "message": {"role": "assistant",
+                 "stopReason": grund, "content": []}},
+                {"type": "agent_settled", "aborted": False}]
+    code, env, err = lauf(cli, rows, rc=rc)
+    pi_alt = cli == "pi" and grund in ("length", "deferred", "toolUse")
+    assert code == 1, err
+    assert env["raw_output"] == ""
+    assert env["meta"]["returncode"] == rc
+    pi_unbekannt = cli == "pi" and grund == "unbekannt_2657"  # Already unknown at 3d7abff.
+    assert env["meta"]["run_status"] == ("run_error" if rc or pi_alt or pi_unbekannt else "empty")
+    erwartet = "pi_unvollstaendig" if pi_alt else ("pi_unbekanntes_ereignis" if pi_unbekannt else None)
+    assert env["meta"]["abbruch_grund"] == erwartet
+    assert env["meta"]["ende"] == {"programm": cli, "grund": None if grund == "toolUse" else grund}
+    if pi_alt:
+        assert "Antwort nicht vollstaendig" in err
+        # No usage/trace in this minimal replay: verbrauch_quelle is not an envelope field.
+
+
+@pytest.mark.parametrize("cli,pruef_art", (("opencode", None), ("claude", None),
+                                         ("pi", None), ("pi", "treue")))
+def test_lesefehler_behaelt_grund_und_stderr(lauf, monkeypatch, cli, pruef_art):
+    rows = _rows(cli, "B")
+    _prozessgrenze(monkeypatch, rows, fehler=OSError("fixture read failed"),
+                   stderr=b"provider detail already read\n")
+    code, env, err = lauf(cli, rows, pruef_art=pruef_art)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == cli + "_strom_io_fehler"
+    assert "provider detail already read" in env["meta"]["stderr_tail"]
+    assert env["meta"]["werkzeug_aufrufe"] == _expected(rows, cli, "B")[0]
+    assert env["meta"]["geaenderte_dateien"] == _expected(rows, cli, "B")[1]

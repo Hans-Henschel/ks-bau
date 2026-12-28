@@ -84,7 +84,8 @@ import wurzeln  # noqa: E402
 from clean_child_env import clean_child_env, echtes_home  # noqa: E402
 import lastsicht  # noqa: E402  (W-TESTGATE-LASTSICHT-1: Prozessstart-Zaehlstelle, gleicher Ordner)
 from start_hilfe import verborgen_kwargs  # noqa: E402
-import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
+import startkoordination  # noqa: E402
+from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -2671,6 +2672,31 @@ def _kill_tree(proc):
 _OPENCODE_OTEL_PLUGIN_AUS = "[opencode-plugin-otel] telemetry disabled"
 
 
+def _ueberlang_kopf_fakten(zeile, fakten):
+    """Conservative top-level prefix only; never search nested or cut strings.
+
+    No JSON decode: once a field cannot be read in full, later fields are
+    unknown. This is diagnostic evidence, not a second event parser.
+    """
+    fakten.typ = fakten.subtyp = None
+    anfang = re.match(r'^\s*\{', zeile)
+    if anfang is None:
+        return
+    pos = anfang.end()
+    while True:
+        feld = re.compile(r'\s*"([^"\\]*)"\s*:\s*"([^"\\]*)"\s*([,}])').match(zeile, pos)
+        if feld is None:
+            return
+        key, wert, trenner = feld.groups()
+        if key == "type":
+            fakten.typ = wert
+        elif key == "subtype":
+            fakten.subtyp = wert
+        if trenner == "}" or (fakten.typ is not None and fakten.subtyp is not None):
+            return
+        pos = feld.end()
+
+
 class _LaufFakten:
     """Safe receipts collected during the single native JSON decode (W-MW-9)."""
     def __init__(self, programm):
@@ -2685,12 +2711,13 @@ class _LaufFakten:
         self.zusatz_sitzungen = set()
         self.kandidat = self.gestartet = False
         self.teiltext = []
+        self.stderr = []
         self.typ = None
         self.subtyp = None
         self.zeilen_sitzung = None
         self.fall_art = "json_unlesbar"
         self.zusatz_beleg = None
-        self.werkzeug_fakten_luecke = False
+        self.werkzeug_fakten_luecke = None
 
     def beginn(self, ident, name, eingabe, quittung=False):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -2723,7 +2750,9 @@ class _LaufFakten:
             return
         aufruf = self.aufrufe[ident]
         aufruf["status"] = status
-        if status == "ok" and aufruf["name"].lower() in ("write", "edit", "multiedit", "notebookedit"):
+        if status == "ok" and aufruf["name"].lower() in SCHREIB_TOOLS | {"multiedit", "notebookedit"}:
+            if not aufruf["pfade"] and self.werkzeug_fakten_luecke != "zeile_zu_lang":
+                self.werkzeug_fakten_luecke = "schreibwerkzeug_ohne_pfad"
             for pfad in aufruf["pfade"]:
                 if pfad not in self.dateien:
                     self.dateien[pfad] = {"pfad": pfad, "quelle": ident,
@@ -2793,8 +2822,8 @@ class _LaufFakten:
                 or self.ende_zeile <= self.zusatz_zeile
                 or any(sid != self.sitzung for sid in self.zusatz_sitzungen)):
             return self.programm + "_unbekanntes_ereignis"
-        if returncode == 0 and not text.strip():
-            return None  # Empty reviewer output remains eligible for replacement.
+        if not text.strip():
+            return None  # New end-reason errors require text at every inner exit.
         if self.programm != "pi":
             if (self.grund in ("max_tokens", "length", "model_context_window_exceeded", "pause_turn")
                     or (self.programm == "opencode" and self.grund in ("error", "interrupted"))):
@@ -2816,7 +2845,7 @@ class _LaufFakten:
                 "geaenderte_dateien": list(self.dateien.values()),
                 "ende": {"programm": self.programm, "grund": self.grund}}
         if self.werkzeug_fakten_luecke:
-            meta["werkzeug_fakten_luecke"] = "zeile_zu_lang"
+            meta["werkzeug_fakten_luecke"] = self.werkzeug_fakten_luecke
         return meta
 
 
@@ -2843,6 +2872,7 @@ def _opencode_fakten(obj, fakten):
         grund = part.get("reason")
         fakten.ende(grund, grund != "tool-calls")
     elif typ == "step_start":
+        fakten.grund = None
         fakten.abschluss = False
 
 
@@ -2862,7 +2892,10 @@ def _claude_fakten(obj, fakten):
             elif typ == "user" and block.get("type") == "tool_result":
                 fakten.quittung(block.get("tool_use_id"),
                                 "fehler" if block.get("is_error") is True else "ok")
+    if obj.get("parent_tool_use_id") is not None:
+        return  # A child response/result never determines the main task's end.
     if typ == "assistant":
+        fakten.grund = None  # Only the latest main response can supply a reason.
         fakten.ende(msg.get("stop_reason"), False)
     elif typ == "result":
         fakten.ende(obj.get("stop_reason"), obj.get("is_error") is not True)
@@ -3471,11 +3504,10 @@ def _unauswertbar_beleg(roh, fall_art=None, fakten=None):
     if fakten is not None:
         # Native fields have already been decoded; retain the established
         # bounded diagnostic prefix without a second JSON decode.
+        if fall_art in ("zeile_zu_lang", "pi_antwort_zu_lang"):
+            _ueberlang_kopf_fakten(roh, fakten)
         typ = fakten.typ
-        if typ is None or fall_art == "zeile_zu_lang":
-            match = re.match(r'^\s*\{\s*"type"\s*:\s*"([^"]*)"', roh)
-            typ = match.group(1) if match else None
-        subtyp = None if fall_art == "zeile_zu_lang" else fakten.subtyp
+        subtyp = fakten.subtyp
         anfang = (roh[:UNAUSWERTBAR_ANFANG_MAX].replace("\r\n", "\\n")
                   .replace("\n", "\\n").replace("\r", "\\r"))[:UNAUSWERTBAR_ANFANG_MAX]
         return ("unauswertbare Zeile: art=%s type=%s subtype=%s bytes=%d anfang=%s"
@@ -4512,6 +4544,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     puffer = {"stdout": [], "stderr": []}
     if fakten is not None:
         fakten.teiltext = puffer["stdout"]
+        fakten.stderr = puffer["stderr"]
     # SYS-HERKUNFT-01 E2: Zustand des opencode-JSONL-Zweigs.
     #  * `_jsonl_rest`: unvollstaendige JSONL-Zeile ueber mehrere LESE_CHUNK-
     #    Portionen zusammengehalten (ein 54-KB-`tool_use`-Block kommt in ~14
@@ -4695,9 +4728,8 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         if fakten is not None:
             # This path deliberately precedes JSON decoding (possibly only a
             # prefix exists). Diagnose THIS line, never stale preceding facts.
-            for key, attr in (("type", "typ"), ("subtype", "subtyp")):
-                match = re.search(r'"' + key + r'"\s*:\s*"([^"\\]*)"', zeile)
-                setattr(fakten, attr, match.group(1) if match else None)
+            _ueberlang_kopf_fakten(zeile, fakten)
+            fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
             fakten.kandidat = False
         m = re.match(
             r'^\s*\{\s*"type"\s*:\s*(?:'
@@ -4800,6 +4832,9 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         # Konsequenz bei PI_ZEILE_MAX). Darueber: generischer `zeile_zu_lang`.
         deckel = PI_ZEILE_MAX if cli in ("pi", "agy") else JSONL_RESTPUFFER_MAX
         if len(rest.encode("utf-8", "replace")) > deckel:
+            if fakten is not None:
+                fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
+                _ueberlang_kopf_fakten(rest, fakten)
             if stdin_stufen is not None:
                 # Bestehender Parser-Deckel: ohne auswertbare Zeile kein Nachweis.
                 stdin_stufen.abbrechen("JSON-Zeile ueber bestehendem Parser-Deckel")
@@ -4859,7 +4894,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
                         and getattr(puls, "unauswertbar_beleg", None) is not None)
                 _ueberlang["anzahl"] += 1
                 if fakten is not None:
-                    fakten.werkzeug_fakten_luecke = True
+                    fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
                 _jsonl_rest["stdout"] = ""
                 return
             _verbuche_strukturiertes_ereignis(adapter_puls.LaufEreignis(
@@ -6150,7 +6185,9 @@ def cmd_run(args):
         # already parsed answer just as on the OSError path; never parse twice.
         stdout = exc.output if exc.output is not None else (
             "".join(fakten.teiltext) if fakten is not None and fakten.gestartet else "")
-        stderr, returncode = (exc.stderr or ""), None
+        stderr = exc.stderr if exc.stderr is not None else (
+            "".join(fakten.stderr) if fakten is not None and fakten.gestartet else "")
+        returncode = None
     except OSError as exc:
         sys.stderr.write("FEHLER: %s-Aufruf fehlgeschlagen: %s\n" % (args.cli, exc))
         # SYS-ADAPTER-ZEITPUNKT-01: MEHRDEUTIG - kein pauschales "nichts
@@ -6164,7 +6201,7 @@ def cmd_run(args):
         if fakten is None or not fakten.gestartet:
             return EX_RUN_ERROR
         aufruf_fehler = True
-        stdout, stderr, returncode = "".join(fakten.teiltext), "", None
+        stdout, stderr, returncode = "".join(fakten.teiltext), "".join(fakten.stderr), None
     finally:
         # D1: die Rollendatei lebt nur fuer den Lauf — nach dem Prozess weg
         # (atexit deckt den Absturz-Fall, hier der normale Weg).
@@ -6200,7 +6237,7 @@ def cmd_run(args):
     # E0 Zusatz C: length is truncated; deferred needs a separate retrieval.
     # toolUse still awaits a follow-up assistant answer; agent_settled does not
     # complete it. Only the LAST assistant stopReason decides (normal tools work).
-    pi_unvollstaendig = (args.cli == "pi" and (bool(stdout.strip()) or unauswertbar)
+    pi_unvollstaendig = (args.cli == "pi"
                          and pi_stop_reason in ("length", "deferred", "toolUse"))
     if pi_unvollstaendig:
         sys.stderr.write("[pi] Antwort nicht vollstaendig: stopReason=%s\n" % pi_stop_reason)
@@ -6295,7 +6332,8 @@ def cmd_run(args):
         abbruch_grund = fakten_fehler if fakten_fehler is not None else _GRUND_UNAUSWERTBAR.get(
             args.cli, "unbekanntes_ereignis")
         abbruch_beleg = ""
-        if args.cli == "pi" and getattr(args, "pruef_art", None) == "treue":
+        if (args.cli == "pi" and unauswertbar and fakten_fehler is None
+                and getattr(args, "pruef_art", None) == "treue"):
             # PI-A10: kontra.ist_adapter_ende_mit_antwort zaehlt jedes
             # `*_unbekanntes_ereignis` mit Befund-Form als Antwort (gemessen fuer
             # claude/opencode/agy). Jeder unauswertbare Pi-Treue-Strom bleibt
