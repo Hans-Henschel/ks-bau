@@ -561,3 +561,96 @@ def test_wiederherstellen_scheitert_handbefehl_hilft(klon, capsys, ruecklesen):
         teile = [t.strip('"') for t in re.findall(r'"[^"]*"|\S+', zeile)][1:]
         assert echt(*teile)[0] == 0
     assert um._aktionen(um._baum(welt.xml)) == [(PY, ANMELDEN, ALT)] and um._aktiv(um._baum(welt.xml))
+
+
+def alte_sicherungen():
+    return sorted(sicherung().parent.glob("aufgabe_vorher_*.xml"))
+
+
+def aendere_aufgabe(welt, alt=None, neu=None, aktiv=None):
+    text = welt.xml.replace(alt, neu) if alt else welt.xml
+    baum = um._baum(text)
+    if aktiv is not None:
+        um._setze_aktiv(baum, aktiv)
+    welt.xml = um._als_text(baum)
+
+
+@pytest.mark.parametrize("aktiv", [True, False])
+def test_gleiche_aktionen_lassen_sicherung_bytegleich(klon, aktiv):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    erste = sicherung().read_bytes()
+    assert lauf(welt, "--zurueck") == 0
+    # Ausgeschaltet bzw. von Windows umgeschrieben (Zeitgrenze): dieselben Aktionen.
+    aendere_aufgabe(welt, aktiv=aktiv)
+    aendere_aufgabe(welt, "PT10M", "PT11M")
+    assert lauf(welt) == 0
+    assert sicherung().read_bytes() == erste and alte_sicherungen() == []
+
+
+def test_geaenderte_aufgabe_neue_sicherung_alte_bleibt(klon, capsys):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    erste = sicherung().read_bytes()
+    assert lauf(welt, "--zurueck") == 0
+    aendere_aufgabe(welt, "--worktrees-wurzel", "--takt 3 --worktrees-wurzel")
+    capsys.readouterr()
+    assert lauf(welt) == 0
+    assert [p.read_bytes() for p in alte_sicherungen()] == [erste]
+    assert "--takt 3" in sicherung().read_bytes().decode("utf-16")
+    assert "Hinweis: die Aufgabe wurde geaendert" in capsys.readouterr().out
+    assert not list(sicherung().parent.glob("*.neu"))
+
+
+def test_ausgeschaltete_abweichende_fassung_wird_kein_ursprung(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    erste = sicherung().read_bytes()
+    assert lauf(welt, "--zurueck") == 0
+    aendere_aufgabe(welt, "--worktrees-wurzel", "--takt 3 --worktrees-wurzel", aktiv=False)
+    assert lauf(welt) == 0
+    assert sicherung().read_bytes() == erste and alte_sicherungen() == []
+    assert "--takt" not in um._aktionen(um._baum(welt.xml))[1][1]
+
+
+def test_unlesbare_sicherung_wird_nicht_ersetzt(klon, capsys):
+    welt = alter_rechner(klon)
+    sicherung().parent.mkdir(parents=True)
+    sicherung().write_bytes(b"\xff\xfekaputt")
+    assert lauf(welt) == 1
+    assert "Sicherung" in capsys.readouterr().out
+    assert sicherung().read_bytes() == b"\xff\xfekaputt" and welt.ereignisse == []
+
+
+@pytest.mark.parametrize("stempel", [{"pid": None, "zeit": None}, {}, {"zeit": "gestern"},
+                                     {"zeit": "2030-01-02T00:00:00"}])
+def test_kaputtes_lebenszeichen_ist_nicht_bestaetigt(klon, capsys, stempel):
+    welt = alter_rechner(klon)
+    echt = welt.kinder_starten
+
+    def start():
+        welt.protokoll("anmelden_dauer_angelegt")
+        echt()
+        kaputt = dict(stempel)
+        if kaputt:
+            kaputt["pid"] = welt.naechste_pid - 1
+        assert ablage_zustand.aendere(dauer.STEMPEL_NAME, lambda alt: kaputt)
+
+    welt.beim_start = start
+    assert lauf(welt) == 3
+    assert "Noch nicht bestaetigt" in capsys.readouterr().out
+    lauf(welt, "--pruefen")
+    assert "Lebenszeichen: keins oder unbrauchbar" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("befehl_, stand", [
+    ((), "die alte Aufgabe"), (("--zurueck",), "der Stand von eben")])
+def test_achtung_nennt_den_richtigen_stand(klon, capsys, befehl_, stand):
+    welt = alter_rechner(klon)
+    if befehl_:
+        assert lauf(welt) == 0
+        capsys.readouterr()
+    stoere_nach_dem_schreiben(welt, "scheitert", wiederherstellen_scheitert=True)
+    assert lauf(welt, *befehl_) == 1
+    zeile = next(z for z in capsys.readouterr().out.splitlines() if "ACHTUNG" in z)
+    assert "%s ist nicht wiederhergestellt" % stand in zeile

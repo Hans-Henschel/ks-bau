@@ -10,7 +10,7 @@ Zustellung und toleranter Protokoll-Leser benutzen den gemeinsamen Herzschlag-Ke
 `schleife` startet `lauf` nach jedem Ende neu; `lauf` endet nach einem Takt selbst,
 sobald sich `scripts/` im Klon geaendert hat (#5840); `sperre an|aus|zeigen` verwaltet
 die lokale Freigabe (Vorgabe gesperrt).
-Anbindung an die Anmelde-Aufgabe (W9.8 (2)) ist gebaut, gesperrt und nicht eingeschaltet.
+Die Anmelde-Aufgabe (W9.8 (2)) startet `schleife` nur auf Rechnern, deren Sperre frei ist.
 """
 import argparse
 import datetime
