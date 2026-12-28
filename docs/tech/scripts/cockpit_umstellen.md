@@ -18,6 +18,9 @@ python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\cockpit_umstel
 Die Kopie folgt `__file__`, nicht dem Arbeitsordner. Sie muss auf `main` stehen,
 sauber sein und denselben Stand wie die lokal bekannte Referenz `origin/main`
 haben. Kein Fetch: Der Nachzug muss vorher abgeschlossen sein.
+`KS_COCKPIT_ORDNER` darf in der Shell nicht gesetzt sein (auch nicht leer):
+sonst vergleicht der Umstieg seinen Probe-Ordner mit sich selbst. Die Vorprüfung
+bricht mit Hinweis ab, bevor Aufgaben oder Sicherungen angefasst werden.
 `KS_SYSTEM_ORT` muss gesetzt und vorhanden sein. Hauptordner und Papier-Ort
 (nichtleeres `KS_PAPIER_ROOT`, sonst `wurzeln.systemorte().hauptordner`) müssen existieren,
 auch nur aus Leerzeichen bestehende Werte gelten als nicht gesetzt,
@@ -55,6 +58,9 @@ unzulässige Schalter meldet argparse mit Exit 2.
    `LastTaskResult=0` ist kein Beleg. Die Planer-Zustände 267009 (läuft) und
    267011 (noch nie gelaufen) sowie 0x800710E0 (Start wegen laufender Instanz
    abgelehnt, auch als vorzeichenbehafteter Wert) bedeuten „noch kein Ergebnis“.
+   Liefert `/run` selbst 0x800710E0, auch als `schtasks`-Fehler, wird der inzwischen
+   planmäßig gestartete Lauf abgewartet, nicht zurückgerollt. Andere Startfehler
+   bleiben ein Abbruch. „Aufgabe läuft bereits“ erscheint höchstens alle zehn Sekunden.
    Die Prozessliste alle **0,5 Sekunden**
    durchsuchen (kurzer Suchabstand für die Start-Lücke); alle **10 Sekunden**
    den Wartestand melden (Auftrag E16), ohne Zeitgrenze. Ein ausbleibender Start
@@ -70,7 +76,8 @@ unzulässige Schalter meldet argparse mit Exit 2.
    ausdrücklich „Kein Prozess gesehen“, Aufgaben-Definition, neue Startzeit und
    das echte Exit-Ergebnis ausgeben, keinen beobachteten Prozess behaupten.
    Vor dem Aktivieren die Hüllen unter `cockpit_erzeuger.ausgabeort()/assets/daten/*.json`
-   lesen (`index.json` ist nur das Verzeichnis, keine Quelle), nach dem Takt
+   lesen, ausschließlich Quellen aus `cockpit_erzeuger.QUELLEN`
+   (`index.json` ist das Verzeichnis, `tafel` gehört zum getrennten Tafel-Lauf), nach dem Takt
    erneut vergleichen: war eine Quelle vorher `ok` und ist
    sie jetzt nicht mehr `ok` oder fehlt, Abbruch mit Quellnamen und Rückrollen.
    Sonst die Zahl der Quellen `ok` ausgeben. Fehlende Hüllen vorab sind ein Fehler.
@@ -121,11 +128,18 @@ Quellen nicht still und wird als normale Fehlerausgabe ohne Traceback gemeldet.
 ermitteln den Ort. Der Park-Leser bekommt `--root <Papier-Ort> --github`.
 `tests_ci` fragt ausdrücklich `Hans-Henschel/ks-bau`, Workflow
 `ks-bau-pruefung.yml`: 100 Läufe holen (Auftrag: 62/100 am 2026-12-28
-übersprungen), übersprungene entfernen, dann die jüngsten `TEST_LIMIT=10` nehmen.
+übersprungen), übersprungene und abgebrochene (`cancelled`) entfernen, dann
+die jüngsten `TEST_LIMIT=10` nehmen. Ältere Läufe werden beim nächsten Stand
+vom Ablauf selbst abgebrochen; sie belegen keinen Werkzeug-Ausfall.
 Kein verbleibender Lauf ist ein Fehler statt Leere. `zaehlung.skipped` bleibt
 für Schema und Seite vorhanden, in der Auswahl ist es 0. Die drei CI-Links
 zeigen auf denselben ks-bau-Ablauf, `ks-mutation-trend.yml` bleibt unverändert.
 `pruefen_e15.Probe.direkt()` nutzt dieselben Befehls-/Ortsfunktionen.
+`cockpit_kurz.freigegeben()` sucht den unverändert streng geprüften Beleg am
+selben Papier-Ort (Variable, sonst Hauptordner), nie ersatzweise neben dem Code.
+Fehlt er dort, bleibt die Freigabe zu. `vergessen()` und `_lf_lesen()` behandeln
+auch `wurzeln.WurzelFehler` an ihren Quellgrenzen: nur der betroffene Einzelwert
+fehlt mit sichtbarem Fehler; unabhängige Zahlen bleiben erhalten.
 Prüf-Runden zählen die Bücher beider Projekte (Hauptordner und
 `Bau_System.fremd/ks-bau/_haupt`); fehlt eines, zählt das andere, fehlen beide,
 ist der Zahlenblock fehlerhaft. Gleichnamige Pläne verschiedener Projekte werden
