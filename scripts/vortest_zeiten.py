@@ -142,7 +142,9 @@ def sammle(laeufe, workflow, gh=_gh):
     ergebnisse = []
     for lauf in antwort.get("workflow_runs", [])[:laeufe]:
         jobs = json.loads(gh(["repos/{owner}/{repo}/actions/runs/%s/jobs?per_page=100" % lauf["id"]]))["jobs"]
-        test = next((j for j in jobs if j["name"] == "ks-vortest-test" and j.get("conclusion") in ("success", "failure")), None)
+        # Mit `ks-vortest-test` (kalter-stern) ist `ks-vortest` nur der Ergebnis-Job; sonst prueft er selbst (ks-bau).
+        pruefjob = "ks-vortest-test" if any(j["name"] == "ks-vortest-test" for j in jobs) else "ks-vortest"
+        test = next((j for j in jobs if j["name"] == pruefjob and j.get("conclusion") in ("success", "failure")), None)
         if test is None:
             continue
         pruefungen = lies_pruefungen(gh(["repos/{owner}/{repo}/actions/jobs/%s/logs" % test["id"]]))
@@ -158,7 +160,7 @@ def sammle(laeufe, workflow, gh=_gh):
 def auswerten(ergebnisse):
     """Zeilen der Auswertung: Median der Summe, je Pruefung Median/Maximum, Wartezeit."""
     if not ergebnisse:
-        return ["keine auswertbaren Laeufe (Job `ks-vortest-test` abgeschlossen)"]
+        return ["keine auswertbaren Laeufe (Job `ks-vortest-test` bzw. `ks-vortest` abgeschlossen)"]
     je = {}
     for e in ergebnisse:
         for _id, name, _erg, s in e["pruefungen"]:
