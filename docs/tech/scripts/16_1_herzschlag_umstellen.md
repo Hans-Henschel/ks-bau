@@ -22,19 +22,34 @@ bytegleich, solange die Aufgabe auf den Klon zeigt, ausgeschaltet ist oder diese
 sie von Hand geändert, liegt die alte Sicherung unter `aufgabe_vorher_<Zeitstempel>.xml` und die neue ersetzt sie
 (Zwischendatei, Rücklesen, Umbenennen). Eine unlesbare Sicherung bricht die Vorprüfung ab.
 
+**Quelle der neuen Aufgabe** ist die vorhandene Aufgabe (samt Handänderungen); die Sicherung nur, wenn es
+keine gibt oder eine ausgeschaltete noch auf die alte Kopie zeigt. Sonst dient sie `--zurueck`. Auch eine
+Aufgabe, die schon auf den Klon zeigt, wird gesichert, wenn weder Sicherung noch Vermerk da ist.
+
+**Vorprüfung** (ändert nichts): Klon auf `main` und sauber, `KS_SYSTEM_ORT` **dauerhaft** (Benutzer- oder
+Maschinen-Umgebung) und gleich dem Wert der Konsole, Orca erreichbar (`terminal list`; Orca vorher öffnen),
+Argumente für den neuen Runner lesbar, GitHub-Zugriff, Sperre. Orca wird vor dem Beenden der Prozesse erneut
+geprüft.
+
 **Sperre:** Auf einem Rechner mit Aufgabe wird sie nie geändert; ist sie gesetzt, bricht der Befehl ab.
 Freigegeben wird nur bei der Ersteinrichtung (keine Aufgabe, oder nach `--zurueck` eine ausgeschaltete mit
-Vermerk), gesperrt nur bei deren Rückweg.
+Vermerk), gesperrt nur bei deren Rückweg. Bei erneuter Ersteinrichtung rückt der Startpunkt auf jetzt minus
+120 s vor, nie zurück.
 
-**Fehlende Schreibrechte:** kein Prozess wird beendet, die alte Aufgabe wird wieder aktiv; in einer
-PowerShell als Administrator wiederholen.
+**Abbruch (auch Strg+C):** Vor dem Beenden der Prozesse kommt der Stand von vorher zurück (eine
+ausgeschaltete Aufgabe bleibt aus). Danach wird die geschriebene Aufgabe eingeschaltet, damit wieder ein
+Herzschlag startet; die Meldung nennt welche. Nach dem Beenden ist ein nicht schließbares Terminal nur eine
+Warnung.
+
+**Fehlende Schreibrechte:** kein Prozess wird beendet; in einer PowerShell als Administrator wiederholen.
 
 **Beendet werden** nur Python-Prozesse, deren gestartetes Skript `herzschlag_dauer.py schleife|lauf` oder
 `herzschlag_runner.py` ist, nach erneuter Prüfung von PID und Startzeit.
 
-**Werte:** Warten auf das Ende der alten Aufgabe 600 s (deren `ExecutionTimeLimit` PT10M); Bestätigung des
-Starts 900 s (BAUCH: 600 s Lauf + 300 s Takt); Prozess-Ende 30 s (BAUCH); Abfrage-Takt 5 s; je
-Fremdaufruf 60 s.
+**Werte:** Die neue Aufgabe bekommt `ExecutionTimeLimit` PT20M (20 s Sperre + 240 s Abruf + zweiter Abruf und
+Merge + bis 504 s `anmelden`, rund 764 s; Reserve ist BAUCH). Warten auf eine laufende Aufgabe bis zu deren
+Zeitgrenze, höchstens 1200 s; Bestätigung des Starts 1500 s (1200 s + Takt 300 s); Prozess-Ende 30 s (BAUCH);
+Abfrage-Takt 5 s; je Fremdaufruf 60 s.
 
 **Grenzen:** Taskplaner, Orca und Windows-Rechte sind in den Tests nachgestellt; belegt werden sie erst am
 Rechner.

@@ -110,7 +110,8 @@ class Welt:
             f.write(json.dumps(dict(zeit=self.jetzt().isoformat(), ereignis=ereignis, **felder)) + "\n")
 
     def kinder_starten(self):
-        ordner = self.ordner_der_aufgabe()
+        ordner = self.ordner_der_aufgabe() or ALT
+        ordner = self.aufgeloest(ordner)
         for art in ("schleife", "lauf"):
             self.neu(befehl(ordner, art))
         stempel = {"pid": self.naechste_pid - 1,
@@ -137,6 +138,8 @@ class Welt:
 
     def orca(self, orca_bin, argumente):
         if argumente[1] == "list":
+            if "list" in self.ablehnen:
+                raise runner.RunnerFehler("orca terminal list: Runtime nicht erreichbar")
             return json.dumps({"result": {"terminals": self.terminals}})
         if "close" in self.ablehnen:
             raise runner.RunnerFehler("orca terminal endet mit 1")
@@ -156,6 +159,12 @@ class Welt:
 
     def datei_da(self, pfad):
         return True
+
+    def dauerhaft(self, name):
+        return self.env.get(name)
+
+    def aufgeloest(self, pfad):
+        return pfad.replace(r"X:\erfunden\alias", ALT)
 
     def python(self):
         return r"X:\erfunden\py\python.exe"
@@ -223,7 +232,7 @@ def test_schreibrecht_fehlt_kein_prozess_beendet(klon, capsys, ablehnen):
 
 
 @pytest.mark.parametrize("ablehnen, schritt", [
-    ("beenden", "4 ("), ("close", "5 ("), ("run", "6 (")])
+    ("beenden", "4 ("), ("run", "6 (")])
 def test_abbruch_nennt_schritt_und_rueckweg(klon, capsys, ablehnen, schritt):
     welt = alter_rechner(klon)
     welt.ablehnen = {ablehnen}
@@ -654,3 +663,235 @@ def test_achtung_nennt_den_richtigen_stand(klon, capsys, befehl_, stand):
     assert lauf(welt, *befehl_) == 1
     zeile = next(z for z in capsys.readouterr().out.splitlines() if "ACHTUNG" in z)
     assert "%s ist nicht wiederhergestellt" % stand in zeile
+
+
+# --- Code-Review ec8e5a4 ------------------------------------------------------
+
+def aktiv(welt):
+    return um._aktiv(um._baum(welt.xml))
+
+
+def ordner_der(welt):
+    return um._aktionen(um._baum(welt.xml))[-1][2]
+
+
+def unterbrich(welt, wann):
+    """Strg+C in der ersten Wartepause, sobald `wann()` gilt."""
+    echt = welt.schlaf
+
+    def schlaf(sekunden):
+        if wann():
+            welt.schlaf = echt
+            raise KeyboardInterrupt
+        echt(sekunden)
+
+    welt.schlaf = schlaf
+
+
+def test_strg_c_vor_dem_beenden_alte_aufgabe_wieder_an(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.aufgabe_laeuft = lambda: True
+    unterbrich(welt, lambda: True)
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "Warte, bis der laufende Aufgaben-Lauf endet" in aus
+    assert "Strg+C" in aus and "--zurueck" in aus
+    assert aktiv(welt) and ordner_der(welt) == ALT and not beendet(welt)
+
+
+def test_strg_c_nach_dem_beenden_eine_aufgabe_aktiv(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.beim_start = lambda: None
+    unterbrich(welt, lambda: "run" in welt.ereignisse)
+    assert lauf(welt) == 1
+    aus = capsys.readouterr().out
+    assert "Warte, bis der Herzschlag" in aus and "Strg+C" in aus
+    assert "Aktiv ist jetzt die neue Aufgabe" in aus and aktiv(welt) and ordner_der(welt) == str(klon)
+
+
+@pytest.mark.parametrize("argv", [(), ("--zurueck",)])
+def test_orca_nicht_erreichbar_aendert_nichts(klon, capsys, argv):
+    welt = alter_rechner(klon)
+    if argv:
+        assert lauf(welt) == 0
+        welt.ereignisse.clear()
+    welt.ablehnen = {"list"}
+    assert lauf(welt, *argv) == 1
+    aus = capsys.readouterr().out
+    assert "Orca antwortet nicht" in aus and welt.ereignisse == []
+
+
+def test_orca_faellt_vor_dem_beenden_aus(klon, capsys):
+    welt = alter_rechner(klon)
+    echt = welt.schtasks
+
+    def schtasks(*a):
+        antwort = echt(*a)
+        if a[0] == "/create":
+            welt.ablehnen = {"list"}
+        return antwort
+
+    welt.schtasks = schtasks
+    assert lauf(welt) == 1
+    assert "Orca antwortet nicht" in capsys.readouterr().out
+    assert not beendet(welt) and aktiv(welt) and ordner_der(welt) == ALT
+
+
+@pytest.mark.parametrize("stoerung", ["close", "list"])
+def test_terminal_nach_dem_beenden_nur_warnung(klon, capsys, stoerung):
+    welt = alter_rechner(klon)
+    echt = welt.beenden
+
+    def beenden(pid, start):
+        welt.ablehnen = {stoerung}
+        echt(pid, start)
+
+    welt.beenden = beenden
+    assert lauf(welt) == 0
+    assert "Warnung" in capsys.readouterr().out and aktiv(welt)
+
+
+@pytest.mark.parametrize("argv, welche, soll", [
+    ((), "die neue Aufgabe", None), (("--zurueck",), "die alte Aufgabe", ALT)])
+def test_nach_dem_beenden_bleibt_eine_aufgabe_aktiv(klon, capsys, argv, welche, soll):
+    welt = alter_rechner(klon)
+    if argv:
+        assert lauf(welt) == 0
+    capsys.readouterr()
+    echt = welt.beenden
+
+    def beenden(pid, start):
+        if welt.ereignisse[-1].startswith("beenden"):
+            raise um.UmstellFehler("Beenden verweigert")
+        echt(pid, start)
+
+    welt.beenden = beenden
+    assert lauf(welt, *argv) == 1
+    aus = capsys.readouterr().out
+    assert "Beenden verweigert" in aus and "Aktiv ist jetzt " + welche in aus
+    assert aktiv(welt) and ordner_der(welt) == (soll or str(klon))
+
+
+def test_sperre_scheitert_beim_rueckweg_vor_dem_beenden(klon, monkeypatch):
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    monkeypatch.setattr(dauer, "sperre_setzen", lambda gesperrt: False)
+    welt.ereignisse.clear()
+    assert lauf(welt, "--zurueck") == 1
+    assert not beendet(welt) and len(welt.proz) == 2 and aktiv(welt)
+
+
+@pytest.mark.parametrize("skript, ordner", [
+    (ALT + r"\scripts\herzschlag_runner.py", ""),
+    (r"scripts\herzschlag_runner.py", r"X:\erfunden\alias")])
+def test_zurueck_bestaetigt_alten_herzschlag_trotz_pfadform(klon, skript, ordner):
+    welt = alter_rechner(klon)
+    welt.xml = welt.xml.replace(r"-B scripts\herzschlag_runner.py", '-B "%s"' % skript).replace(
+        "<WorkingDirectory>%s</WorkingDirectory>" % ALT, "<WorkingDirectory>%s</WorkingDirectory>" % ordner)
+    assert lauf(welt) == 0
+    assert lauf(welt, "--zurueck") == 0
+    assert welt.t < um.START_GRENZE_S
+
+
+def test_abgeschaltete_aufgabe_bleibt_nach_fehlschlag_aus(klon):
+    welt = alter_rechner(klon)
+    aendere_aufgabe(welt, aktiv=False)
+    welt.ablehnen = {"create"}
+    assert lauf(welt) == 1
+    assert aktiv(welt) is False and "enable" not in welt.ereignisse
+
+
+def test_klon_aufgabe_ohne_sicherung_wird_vorher_gesichert(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.xml = um._neue_aufgabe(welt.xml, klon)
+    aendere_aufgabe(welt, aktiv=True)
+    vorher = um._aktionen(um._baum(welt.xml))
+    assert lauf(welt) == 0
+    assert um._aktionen(um._baum(sicherung().read_bytes().decode("utf-16"))) == vorher
+    assert lauf(welt, "--zurueck") == 0
+    assert um._aktionen(um._baum(welt.xml)) == vorher
+
+
+def test_klon_aufgabe_ist_selbst_die_quelle(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    erste = sicherung().read_bytes()
+    aendere_aufgabe(welt, "--worktrees-wurzel", "--takt 3 --worktrees-wurzel")
+    assert lauf(welt) == 0
+    assert "--takt 3" in um._aktionen(um._baum(welt.xml))[1][1]
+    assert sicherung().read_bytes() == erste
+
+
+def test_neue_aufgabe_hat_zwanzig_minuten(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    assert "PT20M<" in welt.xml
+
+
+@pytest.mark.parametrize("zweiter, grenze", [(False, 600), (True, 1200)])
+def test_warten_auf_laufende_aufgabe_folgt_ihrer_zeitgrenze(klon, zweiter, grenze):
+    welt = alter_rechner(klon)
+    if zweiter:
+        assert lauf(welt) == 0
+    welt.aufgabe_laeuft = lambda: True
+    anfang = welt.t
+    assert lauf(welt) == 1
+    assert welt.t - anfang == grenze
+
+
+def test_aufruf_fehler_des_runners_bricht_ab(klon, capsys):
+    welt = alter_rechner(klon)
+    welt.beim_start = lambda: welt.protokoll("aufruf_fehler", grund="unbekannte Option")
+    assert lauf(welt) == 1
+    assert "unbekannte Option" in capsys.readouterr().out and welt.t < um.START_GRENZE_S
+
+
+@pytest.mark.parametrize("zusatz", ["--run-cmd x", "--takt 0"])
+def test_unbrauchbare_argumente_stoppen_in_der_vorpruefung(klon, capsys, zusatz):
+    welt = alter_rechner(klon)
+    welt.xml = welt.xml.replace("--worktrees-wurzel", zusatz + " --worktrees-wurzel")
+    assert lauf(welt) == 1
+    assert "Argumente" in capsys.readouterr().out and welt.ereignisse == []
+    assert not Path(ablage_zustand.pfad(runner.PROTOKOLL_NAME)).exists()
+
+
+@pytest.mark.parametrize("dauerhaft", [None, r"X:\anderswo"])
+def test_ort_nur_in_der_sitzung_stoppt(klon, capsys, dauerhaft):
+    welt = alter_rechner(klon)
+    welt.dauerhaft = lambda name: dauerhaft
+    assert lauf(welt) == 1
+    assert "dauerhaft" in capsys.readouterr().out and welt.ereignisse == []
+
+
+@pytest.mark.parametrize("spaeter_s, erwartet_s", [(1000, 880), (-1000, -120)])
+def test_erneute_ersteinrichtung_startpunkt_nie_zurueck(klon, spaeter_s, erwartet_s):
+    welt = Welt(klon)
+    assert lauf(welt) == 0
+    assert lauf(welt, "--zurueck") == 0
+    welt.t = spaeter_s if spaeter_s > 0 else 0
+    if spaeter_s < 0:  # Merkzettel liegt spaeter als jetzt minus 120 s
+        welt.t = 0
+        dauer.startpunkt_setzen((BASIS + datetime.timedelta(seconds=5000)).isoformat(), erzwingen=True)
+        erwartet_s = 5000
+    assert lauf(welt) == 0
+    seit = ablage_zustand.lies(dauer.MERKZETTEL_NAME)["since"]
+    assert datetime.datetime.fromisoformat(seit) == BASIS + datetime.timedelta(seconds=erwartet_s)
+
+
+def test_geaenderte_ausloeser_werden_auch_beim_zweiten_lauf_zurueckgeschrieben(klon):
+    welt = alter_rechner(klon)
+    assert lauf(welt) == 0
+    echt = welt.schtasks
+    geschrieben = []
+
+    def schtasks(*a):
+        antwort = echt(*a)
+        if a[0] == "/create":
+            if not geschrieben:  # Windows legt den Takt anders an als geschrieben
+                welt.xml = welt.xml.replace("PT5M<", "PT1H<")
+            geschrieben.append(a)
+        return antwort
+
+    welt.schtasks = schtasks
+    assert lauf(welt) == 1
+    assert "PT5M<" in welt.xml and aktiv(welt)
