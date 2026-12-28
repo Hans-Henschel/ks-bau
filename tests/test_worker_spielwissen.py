@@ -14,7 +14,12 @@ from _prozess import LEBT, TOT, griffe_bis_testende, halte
 from _warten import warte_bis
 from packaging.version import Version
 from worker_ablage import eingeschraenkt_pruefen
-from worker_start import _fall_schluessel, neue_faelle, pruefe_ergebnis
+from worker_start import (
+    _fall_schluessel,
+    klartext_bericht,
+    neue_faelle,
+    pruefe_ergebnis,
+)
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Datei enthaelt echten Prozessbaum und Bootstrap-Kind; sonst reine Offline-Tests",
@@ -517,13 +522,13 @@ def test_zeitgrenze_kind_schon_weg_und_nicht_beendbar(monkeypatch):
     monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **kw: Kind())
     # Stronger tree contract: a dead direct child ALONE no longer proves
     # orphan termination. Confirmed whole-tree end remains a source failure.
-    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, True, "taskkill_rc_job_leer", "Job leer"))
+    monkeypatch.setattr(w, "kill_baum", lambda proc, **kw: KillErgebnis(True, True, "taskkill_rc_job_leer", "Job leer"))
     with pytest.raises(w.AbrufFehler, match="Zeitgrenze"):
         w.prozess_ausgabe(["git"], {}, zeitgrenze=.01, plattform='posix')
-    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(True, False, "war_schon_weg", "bereits beendet"))
+    monkeypatch.setattr(w, "kill_baum", lambda proc, **kw: KillErgebnis(True, False, "war_schon_weg", "bereits beendet"))
     with pytest.raises(w.Abbruch, match='nicht bestaetigt'):
         w.prozess_ausgabe(['git'], {}, zeitgrenze=.01, plattform='posix')
-    monkeypatch.setattr(w, "kill_baum", lambda proc: KillErgebnis(False, False, "taskkill_rc", "lebt weiter"))
+    monkeypatch.setattr(w, "kill_baum", lambda proc, **kw: KillErgebnis(False, False, "taskkill_rc", "lebt weiter"))
     with pytest.raises(w.Abbruch, match="nicht bestaetigt"):
         w.prozess_ausgabe(["git"], {}, zeitgrenze=.01, plattform='posix')
 
@@ -883,6 +888,145 @@ def test_ausfall_nennt_die_erste_ursache(welt, monkeypatch):
     d = lauf([eintrag(), eintrag('gut')])
     assert 'remote offline' in d['eingeschraenkt'][0]['grund']
     assert '128' in d['klartext'] and 'remote offline' in d['klartext']
+
+
+def test_ausfall_grund_kurz_und_ohne_lokale_pfade(welt, monkeypatch, capsys):
+    lauf, _, _, _, _ = welt
+    geheim = 'C:\\Users\\Testbenutzer\\AppData\\nvchecker.py'
+    unix = '/home/Testbenutzer/.local/nvchecker.py'
+    antwort = 'ANTWORT-AUSZUG' * 1000
+
+    def prozess(argv, env, *, zeitgrenze):
+        root = Path(argv[3]).parent
+        (root / 'newver.json').write_text(json.dumps({'version': 2, 'data': {'gut': {'version': '1.1'}}}), encoding='utf-8')
+        (root / 'comparisons.json').write_text('{"gut": 1}', encoding='utf-8')
+        events = [{'level': 'error', 'name': f'SW-{i:04}', 'event': 'unexpected error happened',
+                   'error': 'HTTP 503: ' + antwort, 'returncode': 1,
+                   'exception': 'Traceback\nFile "' + geheim + '"\n' + unix} for i in range(225)]
+        return 1, '\n'.join(json.dumps(e) for e in events), geheim + antwort
+
+    monkeypatch.setattr(w, 'nvchecker_aufrufen', ECHTES_NV)
+    monkeypatch.setattr(w, 'prozess_ausgabe', prozess)
+    monkeypatch.setattr(w.importlib.util, 'find_spec', lambda name: object())
+    entries = [eintrag(f'SW-{i:04}', geprueft='2020-01-01') for i in range(225)]
+    entries += [eintrag('gut', geprueft='2020-01-01')]
+    entries += [eintrag(f'FRIST-{i:04}', version=None, geprueft='2020-01-01') for i in range(829)]
+    d = lauf(entries)
+    assert len(d['eingeschraenkt']) == 225 and len(d['melden']) == 2
+    assert len(d['ueberfaellig']) == 1055
+    assert len(klartext_bericht(d, d['melden'], 0)) < 65536
+    for f in d['eingeschraenkt']:
+        assert len(f['grund']) <= 96 and '503' in f['grund'] and '1' in f['grund']
+        assert '\n' not in f['grund'] and '…' in f['grund']
+    text = json.dumps(d)
+    assert all(s not in text for s in ('Testbenutzer', 'Traceback', 'ANTWORT-AUSZUG', 'AppData', '/home/'))
+    # Real git error adapter, not merely a pre-sanitized fake reason.
+    monkeypatch.setattr(w, 'prozess_ausgabe', lambda *a, **kw: (128, '', geheim + '\n' + antwort))
+    with pytest.raises(w.AbrufFehler) as exc:
+        ECHTE_TAGS('https://github.com/a/b', {})
+    assert '128' in str(exc.value) and 'Testbenutzer' not in str(exc.value)
+    # Missing verfile and total failure also must not echo stdout/stderr.
+    with pytest.raises(w.Abbruch) as exc:
+        ECHTES_NV({'x': {'source': 'npm', 'npm': 'demo'}}, {'x': '1.0'}, {})
+    assert all(s not in str(exc.value) for s in ('Testbenutzer', 'ANTWORT-AUSZUG'))
+    monkeypatch.setattr(w, 'tags_abrufen', ECHTE_TAGS)
+    monkeypatch.setattr(w, 'nvchecker_aufrufen', lambda *a: ({}, {}, {}))
+    with pytest.raises(w.Abbruch):
+        lauf([eintrag(quelle='https://github.com/a/b')])
+    assert w.main(['--json']) == 1
+    assert 'Testbenutzer' not in capsys.readouterr().err
+
+
+def test_schluessel_urteilt_wie_nummer(monkeypatch):
+    for source in ('regex', 'jq', 'httpheader'):
+        values, errors, comparisons = auswahl_im_bootstrap(
+            monkeypatch, {'x': {'source': source, 'url': 'https://example.invalid/'}},
+            {'x': '1.9'}, {'x': ['1.10', 'release-9.0']})
+        assert values == {'x': '1.10'} and not errors and comparisons == {'x': 1}
+        assert w.eintrag_schluessel('release-9.0', {}, Version) < w.eintrag_schluessel('1.10', {}, Version)
+    assert w.nummer('release-9.0') is None
+
+
+def test_ohne_abfragbare_eintraege_bleibt_die_frist(welt, monkeypatch):
+    lauf, _, tags, _, _ = welt
+    def kein_abruf(*args):
+        pytest.fail('Keine abfragbaren Eintraege: nvchecker darf nicht starten')
+    monkeypatch.setattr(w, 'nvchecker_aufrufen', kein_abruf)
+    for entries in ([eintrag(version=None)], [eintrag(version='latest')],
+                    [eintrag(quelle='Text')], [eintrag(quelle='https://github.com/a/b')]):
+        tags['https://github.com/a/b'] = ['v2.0']  # Reply, but no matching form.
+        for e in entries:
+            e['geprueft'] = '2020-01-01'
+        d = lauf(entries)
+        assert d['melden'] == [{'kennung': 'Frist 180 Tage, Stand 2026-12'}]
+        assert d['ueberfaellig'] == ['alt'] and 'Frist >180 Tage: 1' in d['klartext']
+        assert not d['eingeschraenkt']
+        if 'version' in entries[0]:
+            assert d['nicht_pruefbar']
+    # Invalid derived URL is not an attempted fetch either.
+    d = lauf([eintrag(quelle='https://github.com/a/b)', geprueft='2020-01-01')])
+    assert d['melden'] == [{'kennung': 'Frist 180 Tage, Stand 2026-12'}]
+    assert d['eingeschraenkt'] and 'Git-Adresse' in d['klartext']
+
+
+def test_tag_mit_unterstrich_und_api_link(welt, monkeypatch):
+    lauf, _, tags, gesehen, _ = welt
+    repo = 'https://github.com/a/b'
+    tags[repo] = ['v1.2.3_release', 'v1.3.0_release', 'v1.2.3', 'v9.0']
+    d = lauf([eintrag(version='1.2.3', quelle='https://api.github.com/repos/a/b/releases/tags/v1.2.3_release')])
+    assert d['melden'][0]['neu'] == '1.3.0'
+    assert re.fullmatch(gesehen['alt']['include_regex'], 'v1.2.3_release')
+    values, errors, comparisons = auswahl_im_bootstrap(monkeypatch, gesehen, {'alt': '1.2.3'}, {'alt': tags[repo]})
+    assert values == {'alt': '1.3.0'} and not errors and comparisons == {'alt': 1}
+    for suffix in ('-EA', '-milestone', '-next', '-M1', '_EA', '_next', '-M23'):
+        tags[repo] = ['v1.2.3' + suffix, 'v1.3.0' + suffix]
+        d = lauf([eintrag(version='1.2.3', quelle=repo), eintrag('gut')])
+        assert not d['melden'] and 'kein Tag zur Version' in d['klartext']
+        assert w.tag_form(eintrag(), '1.2.3', tags[repo], repo=repo) is None
+    tags[repo] = ['v1.2.3_release', 'v1.3.0_release', 'v1.2.3', 'v9.0']
+    d = lauf([eintrag(version='1.2.3', quelle=repo + '/releases | https://api.github.com/repos/c/d/releases/tags/v1.2.3_release')])
+    assert d['melden'][0]['neu'] == '9.0'  # foreign API link cannot choose the frame
+
+
+def test_zuordnung_ohne_eintrag_wird_gewarnt(welt):
+    lauf, _, _, _, zu = welt
+    zu.write_text(json.dumps({'vertippt': {'source': 'npm', 'npm': 'demo'}}), encoding='utf-8')
+    d = lauf([eintrag()])
+    assert len(d['warnungen']) == 1 and 'vertippt' in json.dumps(d['warnungen'])
+    assert 'Sammlung' in json.dumps(d['warnungen'])
+
+
+def test_baum_bestaetigung_nach_halber_sekunde(monkeypatch):
+    import psutil
+    zeit = [0.0]
+    class Kind:
+        pid = 123  # synthetic interface only, not a liveness assertion
+        def wait(self, *, timeout):
+            raise subprocess.TimeoutExpired('git', timeout)
+        def poll(self):
+            return 0
+    class Job:
+        def zuweisen(self, pid):
+            pass
+        def beenden(self):
+            pass
+        def pids(self):
+            return [123] if zeit[0] < .8 else []
+        def schliessen(self):
+            pass
+    class Prozess:
+        def __init__(self, pid):
+            pass
+        def resume(self):
+            pass
+    monkeypatch.setattr(w, 'Job', Job)
+    monkeypatch.setattr(psutil, 'Process', Prozess)
+    monkeypatch.setattr(w.subprocess, 'Popen', lambda *a, **kw: Kind())
+    monkeypatch.setattr(w.time, 'monotonic', lambda: zeit[0])
+    monkeypatch.setattr(w.time, 'sleep', lambda dt: zeit.__setitem__(0, zeit[0] + dt))
+    with pytest.raises(w.AbrufFehler, match='Job leer'):
+        w.prozess_ausgabe(['git'], {}, zeitgrenze=.01, plattform='nt')
+    assert zeit[0] >= .8
 
 
 def test_zwei_laeufe_kennung(welt):
