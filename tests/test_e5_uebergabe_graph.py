@@ -116,6 +116,11 @@ def test_fk2_e9_audit_knoten_transportiert_bau_bericht(tmp_path, monkeypatch):
                  stdin=subprocess.DEVNULL, timeout=15, **verborgen_kwargs())
     prompt = tmp_path / "auftrag.md"
     prompt.write_text("Plan-Abgrenzung: E9.2\n", encoding="utf-8")
+    # #5815: Auch der Steuerbaum wird durchsucht. Leere Testwelt statt echter
+    # Lauf-Ausgaben; die bestehende Fehlbericht-Pruefung bleibt unveraendert.
+    import pruef_unterlagen
+    monkeypatch.setattr(pruef_unterlagen, "__file__",
+                        str(repo / "scripts" / "pruef_unterlagen.py"))
     gesehen = []
 
     def run(argv, **kwargs):

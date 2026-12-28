@@ -1104,8 +1104,10 @@ def _zeige_bericht(text, quelle, args=None, volltext_pfad=None):
 
     Blocker 2 (Audit-Fix-Runde): ueberschreitet der Bericht den Anzeige-Deckel,
     geht der VOLLTEXT NICHT verloren — auf BEIDEN Pfaden (Erfolg wie Fehler).
-    Ist die Rohausgabe schon gesichert, wird ihr Pfad hereingereicht
-    (`volltext_pfad`); sonst sichert diese Funktion selbst ueber
+    Erfolgs-Berichte werden unabhaengig von der Laenge vorab gesichert und
+    ihr Pfad hereingereicht (`volltext_pfad`), ohne `args`: kein zweiter Versuch
+    bei einem Schreibfehler. Kurze Anzeigen nennen keinen zusaetzlichen Pfad
+    (wortgleiche Graph-Berichte bleiben gleich). Sonst sichert die Funktion ueber
     `sichere_rohausgabe` (braucht `args` fuer cli/model). Gelingt keine Sicherung,
     wird der Verlust EHRLICH beziffert statt still zugesagt.
 
@@ -2524,9 +2526,13 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
     # Umschlag — dem Aufrufer nach erfolgreichem Bau auf stderr sichtbar machen.
     bericht = extract_bericht(res["raw_output"])
     if bericht:
-        # Blocker 2: args weitergeben, damit ein Bericht > Anzeige-Deckel auf dem
-        # ERFOLGS-Pfad als Volltext gesichert wird (kein stiller Verlust).
-        _zeige_bericht(bericht, "%s/%s" % (args.cli, args.model), args=args)
+        # Auch kurze Erfolgs-Berichte ablegen; genau ein Sicherungsversuch.
+        # Ohne args an der Anzeige erfolgt bei Schreibfehlern kein Neuversuch.
+        pfad = sichere_rohausgabe(bericht, "Bericht-Volltext (%s/%s)" %
+                                  (args.cli, args.model), args.cli, args.model)
+        if pfad is None:
+            sys.stderr.write("  Bericht konnte NICHT gesichert werden.\n")
+        _zeige_bericht(bericht, "%s/%s" % (args.cli, args.model), volltext_pfad=pfad)
 
     # --- Gemeldete Pfade pruefen + Quittung (SYS-BUILD-ENVELOPE-01) ---
     # build.py schreibt SELBST keine Datei mehr — das Modell hat den Zielordner

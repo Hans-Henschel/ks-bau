@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -191,9 +192,43 @@ def diff_aufteilen(wurzel, bereich="origin/main...HEAD") -> tuple[str, str, list
     return "\n".join(zeilen), "".join(behalten), inventar
 
 
+def _bau_lauf_hinweise(runtime, ausgaben) -> list[str]:
+    """Dateisystem-/JSONL-Grenze: fehlende und unlesbare Belege nur benennen."""
+    laeufe = erfolgreich = 0
+    hinweise = []
+    for p in sorted((runtime / "bau_berichte").glob("*.jsonl")):
+        try:
+            with p.open("rb") as datei:
+                for nummer, roh in enumerate(datei, 1):
+                    if not roh.strip():
+                        continue
+                    try:
+                        eintrag = json.loads(roh.decode("utf-8"))
+                        # Schema: _schreibe_bau_bericht() in build.py.
+                        if not isinstance(eintrag, dict) or type(eintrag.get("erfolg")) is not bool:
+                            raise ValueError("erfolg muss ein Boolean sein")
+                    except (UnicodeError, ValueError) as exc:
+                        hinweise.append(f"Unlesbare Bau-Bericht-Zeile {p}:{nummer}: {exc}")
+                        continue
+                    laeufe += 1
+                    erfolgreich += int(eintrag["erfolg"])
+        except OSError as exc:
+            hinweise.append(f"Bau-Bericht-Datei nicht lesbar: {p}: {exc}")
+    if laeufe > ausgaben:
+        hinweise.append(f"{laeufe} Bau-Läufe, davon {erfolgreich} erfolgreich; "
+                        f"{ausgaben} Bau-Ausgaben; Berichte fehlen. "
+                        "Zuordnung einzelner Läufe zu Dateien nicht geprüft.")
+    return hinweise
+
+
 def _bericht_block(wurzel, bau_bericht, inventar) -> str:
-    runtime = runtime_pfad(wurzel)
-    dateien = sorted(runtime.glob("build_*_out.txt"), key=lambda p: p.name)
+    runtime = runtime_pfad(wurzel).resolve()
+    # Wie build._rohausgabe_pfad(): Steuerbaum an __file__, nicht am CWD.
+    steuer_runtime = runtime_pfad(Path(__file__).resolve().parent.parent).resolve()
+    suchorte = list(dict.fromkeys((runtime, steuer_runtime)))
+    dateien = sorted({p.resolve() for ort in suchorte
+                      for p in ort.glob("build_*_out.txt")},
+                     key=lambda p: (p.name, str(p)))
     teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)
@@ -201,6 +236,7 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             teile.append("Bau-Ausgaben (nur Pfade; Bericht oben):\n" +
                          "\n".join(str(p) for p in dateien))
     else:
+        teile.extend(_bau_lauf_hinweise(runtime, len(dateien)))
         hat_bericht = False
         for p in dateien:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -218,7 +254,8 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
             else:
                 teile.append("Bau-Bericht fehlt; der Diff enthält keinen neuen oder "
                              "geänderten Test; die Testfrage entfällt deshalb.")
-            teile.append(f"Gesucht: übergebener Bau-Bericht und {runtime / 'build_*_out.txt'}")
+            teile.append("Gesucht: übergebener Bau-Bericht und " +
+                         ", ".join(str(ort / "build_*_out.txt") for ort in suchorte))
     return "\n\n".join(teile)
 
 

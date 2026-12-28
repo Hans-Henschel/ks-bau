@@ -117,8 +117,8 @@ def test_envelope_fehlt_sichert(tmp_path, monkeypatch):
 
 
 def test_erfolg_sichert_nichts(tmp_path, monkeypatch):
-    """Erfolg (gueltige Quittung) sichert nichts — und build.py schreibt selbst
-    nichts (SYS-BUILD-ENVELOPE-01: das Modell schreibt; build.py meldet nur)."""
+    """Erfolg ohne optionalen Bericht hat keinen Bericht zu sichern.
+    Die gemeldete Nutzdatei schreibt allein das Modell, nicht build.py."""
     env = ('<<<KS_BUILD_BEGIN>>>{"files":[{"path":"a.txt"}]}'
            '<<<KS_BUILD_END>>>')
     res = {"adapter_exit": 0, "raw_output": env, "returncode": 0,
@@ -189,8 +189,50 @@ def test_git_meldet_dateien_kein_falsches_nichts(tmp_path, monkeypatch, capsys):
     assert "hat NICHTS geschrieben" not in err
 
 
+@pytest.mark.parametrize("schreibfehler", [False, True])
+@pytest.mark.parametrize("lang", [False, True])
+def test_kurzer_erfolgsbericht_wird_abgelegt(tmp_path, monkeypatch, capsys,
+                                           schreibfehler, lang):
+    # Nachbar: test_blocker2_erfolg_grosser_bericht_volltext_gesichert prueft
+    # nur Kappung; hier auch kurze Berichte, genau ein Versuch und Schreibfehler.
+    import json
+    bericht = "Kurzer Bau-Bericht" if not lang else "B" * (build.BERICHT_MAX_ZEICHEN + 1)
+    env = ("<<<KS_BUILD_BEGIN>>>"
+           + json.dumps({"files": [{"path": "a.txt"}], "bericht": bericht})
+           + "<<<KS_BUILD_END>>>")
+    ziel = tmp_path / "build_TEST_out.txt"
+    versuche = []
+
+    def pfad(stempel=None):
+        versuche.append(stempel)
+        if schreibfehler:
+            raise OSError("Ablage nicht schreibbar")
+        return ziel
+
+    monkeypatch.setattr(build, "_rohausgabe_pfad", pfad)
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {
+        "adapter_exit": 0, "raw_output": env, "returncode": 0,
+        "error": "", "run_status": "ok"})
+    rc = build._cmd_build_inner(_args(out_dir=str(tmp_path)), "auftrag", tmp_path,
+                                None, None, None)
+    err = capsys.readouterr().err
+    assert rc == build.EX_OK
+    assert len(versuche) == 1
+    assert ziel.exists() is not schreibfehler
+    if schreibfehler:
+        assert "Bericht konnte NICHT gesichert werden" in err
+    else:
+        assert bericht in ziel.read_text(encoding="utf-8")
+    if not lang:
+        assert bericht in err
+        assert str(ziel) not in err  # Graph-Deduplizierung bleibt wortgleich.
+        assert "Volltext:" not in err
+
+
 def test_erfolg_zeigt_optionalen_bericht(tmp_path, monkeypatch, capsys):
     """Handgriff 1: ein Umschlag mit 'bericht' zeigt den Text nach Erfolg auf stderr."""
+    monkeypatch.setattr(build, "_rohausgabe_pfad",
+                        lambda stempel=None: tmp_path / "build_TEST_out.txt")
     env = ('<<<KS_BUILD_BEGIN>>>{"files":[{"path":"a.txt"}],'
            '"bericht":"habe a.txt gebaut, offen: nichts"}<<<KS_BUILD_END>>>')
     monkeypatch.setattr(build, "run_adapter", lambda *a, **k: {

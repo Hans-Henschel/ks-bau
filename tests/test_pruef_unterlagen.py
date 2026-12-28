@@ -22,7 +22,11 @@ def git(repo, *args):
 
 
 @pytest.fixture
-def werk(tmp_path):
+def werk(tmp_path, monkeypatch):
+    # Neue Steuerbaum-Suche darf keine echten Lauf-Ausgaben in Tests einlesen.
+    import pruef_unterlagen
+    monkeypatch.setattr(pruef_unterlagen, "__file__",
+                        str(tmp_path / "steuer" / "scripts" / "pruef_unterlagen.py"))
     repo = tmp_path / "werk"
     repo.mkdir()
     git(repo, "init")
@@ -101,6 +105,54 @@ def test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks(werk, tmp_path):
     text = auftrag(werk, tmp_path, "STATE-BERICHT")
     assert "STATE-BERICHT" in text and "build_01_out.txt" in text
     assert "ERSTE AUSGABE" not in text and "ZWEITE AUSGABE" not in text
+
+
+@pytest.mark.parametrize("kaputt", [False, True])
+def test_bau_laeufe_ohne_ausgabe_werden_genannt(werk, tmp_path, kaputt):
+    # Nachbar: test_ohne_bericht_entscheidet_der_test_diff_ueber_die_blockade
+    # erkennt keinen teilweisen Verlust, wenn schon eine Ausgabe existiert.
+    runtime = werk / "_runtime"
+    berichte = runtime / "bau_berichte"
+    berichte.mkdir(parents=True)
+    (runtime / "build_01_out.txt").write_text("EIN BERICHT", encoding="utf-8")
+    zeilen = [json.dumps({"exit": 0, "erfolg": True}),
+              json.dumps({"exit": 1, "erfolg": False}),
+              json.dumps({"exit": 0, "erfolg": True})]
+    if kaputt:
+        zeilen.insert(1, "KEIN JSON")
+    (berichte / "welle.jsonl").write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+    text = auftrag(werk, tmp_path)
+    assert "3 Bau-Läufe, davon 2 erfolgreich; 1 Bau-Ausgaben; Berichte fehlen" in text
+    assert "EIN BERICHT" in text
+    if kaputt:
+        assert "Unlesbare Bau-Bericht-Zeile" in text
+        assert "welle.jsonl:2" in text
+    text = auftrag(werk, tmp_path, "ZUSTANDSBERICHT")
+    assert "Berichte fehlen" not in text
+    assert "Unlesbare Bau-Bericht-Zeile" not in text
+
+
+@pytest.mark.parametrize("gleicher_ordner", [False, True])
+def test_bau_ausgaben_auch_aus_dem_steuerordner(werk, tmp_path, monkeypatch,
+                                              gleicher_ordner):
+    # Nachbar: test_ohne_zustand_kommen_bau_ausgaben_des_werkstuecks
+    # prueft nur Werkstueck-Dateien, nicht die __file__-verankerte Bau-Ablage.
+    import pruef_unterlagen
+    steuer = werk if gleicher_ordner else tmp_path / "steuer"
+    (steuer / "scripts").mkdir(parents=True)
+    monkeypatch.setattr(pruef_unterlagen, "__file__",
+                        str(steuer / "scripts" / "pruef_unterlagen.py"))
+    monkeypatch.chdir(tmp_path)  # Nicht CWD, sondern den Skript-Ort durchsuchen.
+    for root, inhalt in ((werk, "WERK-AUSGABE"), (steuer, "STEUER-AUSGABE")):
+        runtime = root / "_runtime"
+        runtime.mkdir(exist_ok=True)
+        (runtime / "build_01_out.txt").write_text(inhalt, encoding="utf-8")
+    text = auftrag(werk, tmp_path)
+    assert text.count("STEUER-AUSGABE") == 1
+    assert ("WERK-AUSGABE" in text) is not gleicher_ordner
+    text = auftrag(werk, tmp_path, "ZUSTANDSBERICHT")
+    assert str(steuer / "_runtime" / "build_01_out.txt") in text
+    assert "STEUER-AUSGABE" not in text
 
 
 @pytest.mark.parametrize("test_art", ["neu", "geaendert", "geloescht", "kein", "testdaten"])
