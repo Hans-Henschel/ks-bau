@@ -135,7 +135,11 @@ def _prozess_argumente(p):
     """Nur Python mit einem der drei Skripte als Skript-Argument, nicht als Text."""
     if not re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?", p["name"], re.I):
         return []
-    teile = [t.strip('"') for t in shlex.split(p["befehlszeile"], posix=False)]
+    try:
+        teile = [t.strip('"') for t in shlex.split(p["befehlszeile"], posix=False)]
+    except ValueError:
+        # Fremde Befehlszeilen sind keine zugesicherte Python-Syntax.
+        return []
     i = 1  # Programm, dann Python-Optionen, dann genau das Skript.
     while i < len(teile) and teile[i].startswith('-'):
         if teile[i] in ('-c', '-m'):
@@ -214,9 +218,23 @@ def _start_abgelehnt(ergebnis):
                           '\n'.join(texte), re.I))
 
 
-def _starten(kopie, quellen):
+def _tafelstand():
+    from cockpit_erzeuger import ausgabeort
+    pfad = ausgabeort() / 'assets/daten/tafel.json'
+    try:
+        daten = json.loads(pfad.read_text(encoding='utf-8'))
+        if not isinstance(daten, dict):
+            raise TypeError('Huelle ist kein Objekt')
+        return daten
+    except (OSError, ValueError, TypeError) as exc:
+        return {'zustand': 'nicht lesbar', 'versuch_um': None, 'fehler': str(exc)}
+
+
+def _starten(kopie, quellen, tafel_ok):
     for name in NAMEN:
         vorher = aufgabe_startzeit(name)
+        tafel_vor = _tafelstand() if name == NAMEN[1] else None
+        aussetzer = False
         # Aktivieren kann bereits einen planmaessigen Lauf ausloesen. Erst dessen
         # Ende abwarten; ein NEUER Lauf nach vorher gilt auch ohne eigenes /run.
         info = _aufgabe_info(name)
@@ -261,6 +279,27 @@ def _starten(kopie, quellen):
                         raise ValueError(f"{name}: Aufgaben-Definition zeigt nicht auf {kopie}")
                     print(f"{name}: Kein Prozess gesehen; Aufgaben-Definition aus {kopie}, "
                           f"neue Startzeit und exit={code} belegt", flush=True)
+                if name == NAMEN[1]:
+                    tafel = _tafelstand()
+                    versuch = tafel.get('versuch_um')
+                    frisch = bool(versuch) and versuch != tafel_vor.get('versuch_um')
+                    gelungen = frisch and (not tafel_ok or (code == 0 and tafel.get('zustand') == 'ok'))
+                    detail = (f"exit={code}, zustand={tafel.get('zustand', 'fehlt')}, "
+                              f"{'frisch' if frisch else 'nicht frisch'}, "
+                              f"Fehlertext: {tafel.get('fehler')}")
+                    print(f'{name}: {detail}', flush=True)
+                    if not gelungen:
+                        if aussetzer:
+                            raise ValueError(f'{name}: zweiter Lauf misslungen: {detail}')
+                        print(f'{name}: Aussetzer; naechsten planmaessigen Lauf abwarten, '
+                              'ohne weiteres /run.', flush=True)
+                        aussetzer = True
+                        # Gemeinsam vor dem naechsten Lauf lesen, kein erneutes /run.
+                        vorher = aufgabe_startzeit(name)
+                        tafel_vor = _tafelstand()
+                        gesehen = False
+                        letzte_meldung = None
+                        continue
                 break
             jetzt = uhr()
             if letzte_meldung is None or jetzt - letzte_meldung >= MELDEABSTAND:
@@ -271,8 +310,6 @@ def _starten(kopie, quellen):
                 letzte_meldung = jetzt
             warten(SUCHABSTAND)
         print(f"{name}: {kopie}, exit={code}", flush=True)
-        if code != 0:
-            print(f'{name}: Aussetzer einer Quelle; aus der Kopie gestartet, kein Rueckrollen.', flush=True)
         if name == NAMEN[0]:
             _quellen_vergleichen(quellen)
 
@@ -360,6 +397,13 @@ def main(argv=None):
         quellen = None if args.zurueck else _quellenstand()
         if quellen == {}:
             raise ValueError('Keine Quellen-Huellen vor der Umstellung vorhanden')
+        tafel_ok = False
+        if not args.zurueck:
+            tafel = _tafelstand()
+            tafel_ok = tafel.get('zustand') == 'ok'
+            if not tafel_ok:
+                print(f"Tafel vorher nicht ok: zustand={tafel.get('zustand', 'fehlt')}, "
+                      f"Fehlertext: {tafel.get('fehler')}", flush=True)
         schritt = 1
         if not args.zurueck:
             for n, text in vorher.items():
@@ -375,7 +419,7 @@ def main(argv=None):
             schritt = 4
             try:
                 _aktivieren()
-                _starten(kopie, quellen)
+                _starten(kopie, quellen, tafel_ok)
             except (Exception, KeyboardInterrupt):
                 _rueckrollen({}, vorher, False, basis, sicherungen)
                 raise
@@ -409,7 +453,7 @@ def main(argv=None):
                 schritt = 4
                 _aktivieren()
                 if not args.zurueck:
-                    _starten(kopie, quellen)
+                    _starten(kopie, quellen, tafel_ok)
                 print("Beide Aufgaben aktiv: " + ", ".join(NAMEN))
                 if args.zurueck:
                     for n in NAMEN:

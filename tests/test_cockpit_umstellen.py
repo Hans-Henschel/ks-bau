@@ -210,6 +210,9 @@ class Welt:
             zeile = self.pfad_beim_lauf or f'"{kern[0]}" {kern[1]}'
             self.gestartet.add(name)
             self.startzeiten[name] += 1
+            if name == NAMEN[1]:
+                (self.daten / 'tafel.json').write_text(json.dumps({
+                    'zustand': 'ok', 'versuch_um': f'lauf-{self.startzeiten[name]}', 'fehler': None}), encoding='utf-8')
             self.laeufe[name] = dict(name='pythonw.exe', pid=7000 + NAMEN.index(name),
                                      befehlszeile=zeile, sekunden=1, runden=3)
         else:
@@ -284,6 +287,8 @@ def welt(tmp_path, monkeypatch):
     w.daten = tmp_path / 'cockpit/assets/daten'
     w.daten.mkdir(parents=True)
     (w.daten / 'tickets.json').write_text(json.dumps(dict(zustand='ok', daten={})), encoding='utf-8')
+    (w.daten / 'tafel.json').write_text(json.dumps({
+        'zustand': 'ok', 'versuch_um': 'alt', 'fehler': None}), encoding='utf-8')
     # Ausgabe ist eine Systemgrenze: kein Shell-Override, den die Vorpruefung verbietet.
     import cockpit_erzeuger
     monkeypatch.delenv('KS_COCKPIT_ORDNER', raising=False)
@@ -421,13 +426,126 @@ def test_index_datei_ist_keine_quellenhuelle(welt, capsys):
     assert welt.stand() == welt.neu()
 
 
-def test_tafel_aussetzer_rollt_nicht_zurueck(welt, capsys):
-    welt.exit[NAMEN[1]] = 1
+def _tafel_folgen(welt, monkeypatch, folgen):
+    """Nur Planer/Dateigrenze ersetzen; zweiter Lauf entsteht durch die Planung."""
+    planer = welt.modul.schtasks
+    ergebnis = welt.modul.aufgabe_ergebnis
+    schlafen = welt.modul.warten
+    pfad = welt.daten / 'tafel.json'
+    alter_text = pfad.read_text(encoding='utf-8') if pfad.exists() else None
+    fertig = {}
+    ende = None
+
+    def starten(args):
+        result = planer(args)
+        if args[0] == '/run' and args[-1] == NAMEN[1]:
+            if alter_text is None:
+                pfad.unlink(missing_ok=True)
+            else:
+                pfad.write_text(alter_text, encoding='utf-8')
+        return result
+
+    def lesen(name, nach=None):
+        nonlocal ende
+        code = ergebnis(name, nach)
+        if name != NAMEN[1] or code is None:
+            return code
+        start = welt.startzeiten[name]
+        if start not in fertig:
+            nummer = len(fertig)
+            assert nummer < len(folgen), 'unerwarteter weiterer Tafel-Lauf'
+            exit_code, zustand, frisch = folgen[nummer]
+            fertig[start] = exit_code
+            if frisch:
+                pfad.write_text(json.dumps({'zustand': zustand,
+                    'versuch_um': f'versuch-{start}', 'fehler': 'TAFEL-TESTFEHLER'}), encoding='utf-8')
+            if ende is None:
+                ende = welt.zeit
+        return fertig[start]
+
+    def warten(sekunden):
+        schlafen(sekunden)
+        if ende is not None and welt.zeit - ende >= 22 and len(fertig) == 1:
+            # Ein nachgebildeter planmaessiger Start, kein zweites /run.
+            name = NAMEN[1]
+            if welt.startzeiten[name] in fertig:
+                welt.ereignisse.append(('plan', name))
+                welt.startzeiten[name] += 1
+                welt.laeufe[name] = {'name': 'pythonw.exe', 'pid': 7001, 'sekunden': 1,
+                    'befehlszeile': f'pythonw.exe "{welt.kopie}/scripts/cockpit_takt_start.py" --tafel',
+                    'runden': 3}
+
+    monkeypatch.setattr(welt.modul, 'schtasks', starten)
+    monkeypatch.setattr(welt.modul, 'aufgabe_ergebnis', lesen)
+    monkeypatch.setattr(welt.modul, 'warten', warten)
+    return fertig
+
+
+@pytest.mark.parametrize('erneut', [False, True])
+@pytest.mark.parametrize('vorzustand', ['ok', 'fehler', 'fehlt', 'unlesbar'])
+def test_tafel_aussetzer_wartet_naechsten_lauf(welt, capsys, monkeypatch, erneut, vorzustand):
+    if erneut:
+        rc, text = _lauf(welt, capsys)
+        assert rc == 0, text
+        welt.ereignisse.clear()
+    sicherung = welt.sicherungen()
+    pfad = welt.daten / 'tafel.json'
+    if vorzustand == 'fehlt':
+        pfad.unlink()
+    elif vorzustand == 'unlesbar':
+        pfad.write_text('{kaputt', encoding='utf-8')
+    else:
+        pfad.write_text(json.dumps({'zustand': vorzustand, 'versuch_um': 'vorher'}), encoding='utf-8')
+    # Auch ein vorher kranker Stand braucht einen frischen Lauf, nicht nur Exit 0.
+    folgen = [(1, 'fehler', vorzustand == 'ok'),
+              (0, 'ok', True) if vorzustand == 'ok' else (1, 'fehler', True)]
+    fertig = _tafel_folgen(welt, monkeypatch, folgen)
     rc, text = _lauf(welt, capsys)
     assert rc == 0, text
+    assert len(fertig) == 2, 'Erfolg ohne den zweiten planmaessigen Lauf'
     assert welt.stand() == welt.neu()
-    assert 'exit=1' in text and 'Aussetzer' in text
+    assert 'exit=1' in text and 'zustand=' in text and 'Aussetzer' in text
+    assert len(welt.stellen('run', NAMEN[1])) == 1
+    assert len(welt.stellen('plan', NAMEN[1])) == 1
+    assert len(welt.stellen('create', NAMEN[0])) == (0 if erneut else 1)
+    assert text.count('KS_cockpit_tafel: Warten:') >= 3
+    if vorzustand != 'ok':
+        assert 'vorher nicht ok' in text
+    if erneut:
+        assert welt.sicherungen() == sicherung
+
+
+@pytest.mark.parametrize('erneut', [False, True])
+@pytest.mark.parametrize('code,zustand,frisch', [(1, 'fehler', True), (0, 'fehler', True),
+                                               (1, 'ok', False)])
+def test_tafel_bleibt_aus_rollt_zurueck(welt, capsys, monkeypatch, erneut, code, zustand, frisch):
+    if erneut:
+        rc, text = _lauf(welt, capsys)
+        assert rc == 0, text
+        welt.ereignisse.clear()
+    vorher = welt.stand()
+    fertig = _tafel_folgen(welt, monkeypatch, [(code, zustand, frisch)] * 2)
+    rc, text = _lauf(welt, capsys)
+    assert rc != 0, text
+    assert len(fertig) == 2
+    _wie_vorher(welt, vorher)
+    assert f'exit={code}' in text and f'zustand={zustand}' in text
+    assert 'TAFEL-TESTFEHLER' in text if frisch else 'nicht frisch' in text
+    assert '--zurueck' in text
+    assert len(welt.stellen('run', NAMEN[1])) == 1
+
+
+def test_unlesbare_fremde_befehlszeile_zaehlt_nicht(welt, capsys, monkeypatch):
+    fremd = {'name': 'python.exe', 'pid': FREMDE_PID, 'sekunden': 1,
+             'befehlszeile': 'python -c "cockpit_quellen.py'}
+    original = welt.modul.prozessliste
+    monkeypatch.setattr(welt.modul, 'prozessliste', lambda: [fremd, *original()])
+    rc, text = _lauf(welt, capsys)
+    assert rc == 0, text
+    assert welt.modul._prozess_argumente(fremd) == []
+    assert welt.stand() == welt.neu()
     assert len(welt.stellen('create', NAMEN[0])) == 1
+    assert str(FREMDE_PID) not in text
 
 
 @pytest.mark.parametrize('zustand', ['ausgefallen', 'ungueltig', 'fehlt'])
