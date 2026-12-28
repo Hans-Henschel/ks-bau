@@ -34,7 +34,8 @@ weil weitere Kanaele daneben liegen). Fuer den Pi-Weg ist das der gemeldete Fehl
 Runde 0, NO-GO Punkt 1): Pi hat KEINEN zweiten Kanal.
 
 Dieser Adapter ruft deshalb NICHT die OC-Huellen-Funktionen _check_* auf, sondern
-laedt die Pruef-Module DIREKT (checks/mainfolder, checks/git_stash, checks/secret).
+laedt die Pruef-Module DIREKT (checks/mainfolder, checks/git_stash, checks/secret,
+checks/prozess_ende: direkte Namens-Beendigung; Fehler blockieren, fail-closed).
 Ein Fehler beim Laden oder im Lauf schlaegt hier durch und wird zu einem benannten
 BLOCK - nie zu einem stillen Durchlassen. Verworfen wurde die Alternative (b) "fail-closed-
 Schalter im geteilten opencode_gate_adapter.py als Diff": groesserer Radius, gleicher Zweck.
@@ -123,6 +124,7 @@ _KERN = {
     "is_main_target": None,
     "is_main_path": None,
     "uses_git_stash": None,
+    "beendet_nach_namen": None,
     "secret": None,
 }
 _KERN_FEHLER = None
@@ -140,6 +142,7 @@ def _kerne_laden():
         from checks import mainfolder as mainfolder_mod
         from checks.mainfolder import is_main_target, is_main_path
         from checks.git_stash import uses_git_stash
+        from checks.prozess_ende import beendet_nach_namen
         from checks import secret as secret_mod
     except Exception as exc:  # noqa: BLE001 - jeder Ladefehler blockt (fail-closed)
         _KERN_FEHLER = "Pruef-Kern nicht ladbar (%s: %s)" % (type(exc).__name__, exc)
@@ -154,6 +157,7 @@ def _kerne_laden():
         is_main_target=is_main_target,
         is_main_path=is_main_path,
         uses_git_stash=uses_git_stash,
+        beendet_nach_namen=beendet_nach_namen,
         secret=secret_mod,
     )
 
@@ -601,7 +605,7 @@ def _shell_find_aktion(command, cwd, _depth=0):
 
 
 def _shell_urteil(command, cwd, _depth=0):
-    """Voller Shell-Pruefsatz (Hauptordner, Stash, find-Aktion) fuer EINEN Befehlstext.
+    """Voller Shell-Pruefsatz (Hauptordner, Stash, Namens-Ende, find-Aktion), fail-closed.
     Returns Grund|None. Auch fuer den Befehl hinter `find -exec` (R1)."""
     try:
         # Hauptordner am Shell-Kanal: derselbe Pruef-Kern wie der Claude-Hook (SYS-SPERRABRISS-01 E4).
@@ -618,6 +622,13 @@ def _shell_urteil(command, cwd, _depth=0):
                     "in keiner Form).")
     except Exception as exc:  # noqa: BLE001
         return ("Stash-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
+                % type(exc).__name__)
+    try:
+        grund = _KERN["beendet_nach_namen"](command)
+        if grund:
+            return grund
+    except Exception as exc:  # noqa: BLE001 - jeder Kernfehler blockiert
+        return ("Prozess-Ende-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
                 % type(exc).__name__)
     try:
         return _shell_find_aktion(command, cwd, _depth=_depth)
