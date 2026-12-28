@@ -33,9 +33,9 @@ SUCHABSTAND = 0.5
 MELDEABSTAND = 10
 
 
-def _run(args, **kw):
+def _run(args):
     p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
-                       stdin=subprocess.DEVNULL, check=True, **verborgen_kwargs(), **kw)
+                       stdin=subprocess.DEVNULL, check=True, **verborgen_kwargs())
     return p.stdout
 
 
@@ -88,7 +88,7 @@ def _xml_kern(text, *, ort_ignorieren=False):
     """Semantischer Ruecklesevergleich; Enabled wird separat per /change gesetzt."""
     if '\ufffd' in text:
         raise ValueError("Aufgaben-XML enthaelt U+FFFD: verlustbehaftete Lesung")
-    root = ET.fromstring(text)
+    root = ET.fromstring(text)  # noqa: S314 - XML des eigenen Aufgabenplaners bzw. seiner eigenen Sicherung
 
     def kern(e):
         return (e.tag, sorted(e.attrib.items()),
@@ -102,7 +102,7 @@ def _xml_kern(text, *, ort_ignorieren=False):
 
 
 def _aus_kopie(text, kopie):
-    root = ET.fromstring(text)
+    root = ET.fromstring(text)  # noqa: S314 - XML des eigenen Aufgabenplaners
     args = root.findtext("t:Actions/t:Exec/t:Arguments", namespaces=NS)
     cwd = root.findtext("t:Actions/t:Exec/t:WorkingDirectory", namespaces=NS)
     return (args is not None and cwd is not None and _norm(cwd) == _norm(kopie)
@@ -186,7 +186,7 @@ def _vorpruefung(kopie):
             raise ValueError(f"Papier-/System-Ort fehlt: {p}")
     if git(["rev-parse", "--abbrev-ref", "HEAD"], kopie).strip() != "main":
         raise ValueError("Kopie steht nicht auf main")
-    if git(["status", "--porcelain"], kopie).strip():
+    if git(["--no-optional-locks", "status", "--porcelain"], kopie).strip():
         raise ValueError("Kopie ist nicht sauber")
     if git(["rev-parse", "HEAD"], kopie).strip() != git(["rev-parse", "origin/main"], kopie).strip():
         raise ValueError("Kopie ist nicht gleich origin/main")
@@ -354,7 +354,7 @@ def _rueckrollen(rollback, vorher, umgeschrieben, basis, sicherungen):
                 fehler.append('Aktivieren: ' + (str(exc) or 'Strg+C'))
             try:
                 text = _lesen(n)
-                root = ET.fromstring(text)
+                root = ET.fromstring(text)  # noqa: S314 - XML des eigenen Aufgabenplaners nach dem Rueckrollen
                 aktiv = root.findtext('t:Settings/t:Enabled', default='true', namespaces=NS) == 'true'
                 ort = root.findtext('t:Actions/t:Exec/t:WorkingDirectory', namespaces=NS)
                 print(f"{n}: {'aktiv' if aktiv else 'nicht aktiv'}, Ordner: {ort}", flush=True)
