@@ -499,6 +499,51 @@ def test_einwand_enden_summieren_ueber_zwei_tickets(fake, capsys):
     assert json.loads(json.dumps(b))["einwand_enden"] == enden
 
 
+@pytest.mark.parametrize('kosten_lesen', [True, False])
+@pytest.mark.parametrize('lauf_lesbar', [True, False])
+def test_sitzungs_pakete_zaehlen_nicht_als_laeufe(fake, kosten_lesen, lauf_lesbar):
+    """Fehler: Sitzungs-Pakete verfaelschen Laeufe, Dauer und Reissleinen-Nenner.
+    Nachbar test_zellen_bildung_modell_rolle_aufgabenart kennt nur echte Laeufe.
+    Grenze: echte Bericht-Pipeline, nur HTTP-Grenze ersetzt, kein Dienst-Ingest.
+    """
+    lauf = huelle(1, rolle='bauer', welle='unbekannt', fassung='bau', latency=17)
+    if not lauf_lesbar:
+        lauf['output'] = 'nicht lesbar'
+    pakete = [huelle(i, rolle='hauptsitzung' if i < 24 else 'helfer',
+                     anlass='sitzung', welle='unbekannt', fassung='paket', latency=999)
+               for i in range(2, 25)]
+    for h in pakete:
+        h['metadata']['verbrauch_nachrichten'] = '3'
+        h['metadata']['kostenart'] = 'abo'
+        # Guter Lauf + kaputte Pakete darf nicht alarmieren; kaputter Lauf
+        # + lesbare Pakete darf den Fehleranteil nicht unter 5 % verduennen.
+        if lauf_lesbar:
+            h['output'] = 'nicht lesbar'
+    del pakete[-1]['metadata']['verbrauch_nachrichten']
+    fake(Fake([lauf, *pakete], kosten={'t1': .25, 't2': .5, 't3': .75}))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=kosten_lesen)
+    assert b['huellen_im_fenster'] == 1
+    assert b['warnungen']['nicht_lesbar'] == int(not lauf_lesbar)
+    assert b['reissleine']['nicht_lesbar'] is (not lauf_lesbar)
+    assert len(b['zellen']) == 1
+    z = b['zellen'][0]
+    assert z['laeufe'] == 1 and z['dauer_s'] == 17
+    assert z['prompt_fassungen'] == {'bau': 1}
+    assert b['ohne_auftrag'][0]['laeufe'] == 1 and len(b['ohne_auftrag']) == 1
+    assert b['kostenarten_laeufe'] == {'abo': 0, 'ungewiss': 0, 'vor_e1': 1}
+    sitzungen = {r['rolle']: r for r in b['sitzungen']}
+    assert sitzungen['hauptsitzung']['pakete'] == 22
+    assert sitzungen['hauptsitzung']['nachrichten'] == 66
+    assert sitzungen['hauptsitzung']['kosten_usd'] == (1.25 if kosten_lesen else None)
+    assert sitzungen['helfer']['pakete'] == 1
+    assert sitzungen['helfer']['nachrichten'] is None
+    assert sitzungen['helfer']['kosten_usd'] is None
+    ausgabe = mb.text(b).split('## Hauptsitzung und Helfer', 1)[1].split('## ', 1)[0]
+    assert 'Dauer' not in ausgabe and '999' not in ausgabe
+    assert 'ungewiss' in ausgabe
+    assert ('1.25' in ausgabe) if kosten_lesen else ('nicht abgefragt' in ausgabe)
+
+
 def test_zellen_bildung_modell_rolle_aufgabenart(fake):
     hs = [huelle(1, "m1", rolle="bauer", fassung="direkt"),
           huelle(2, "m1", attr_rolle="ks-pruefer", attr_fassung="attribut"),

@@ -282,8 +282,56 @@ def test_schreiben_gibt_nur_zaehler_und_den_nachhol_befehl_aus(welt, sender, lan
     aus = capsys.readouterr()
     assert json.loads(aus.out) == dict(pakete=1, geschrieben=0, offen=1, unlesbar=0)
     assert 'kennung' not in aus.out + aus.err
-    assert 'python scripts/sitzungs_verbrauch.py 5533 --schreiben --steuer-ordner' in aus.err
+    assert '5533 --schreiben --steuer-ordner' in aus.err
+    assert ts.subprocess.list2cmdline([str(Path(ts.wurzeln.hauptordner_ort()).resolve()
+                                          / 'scripts/sitzungs_verbrauch.py')]) in aus.err
     assert str(ziel) in aus.err and 'naechstes Landen' not in aus.err
+
+
+def test_nachhol_befehl_nennt_immer_den_vollen_steuer_ordner(welt, sender, monkeypatch, capsys):
+    """Fehler: Standard-Ticket ohne Pfad liest nach Raeumen das falsche Ticket.
+    Nachbar test_schreiben_gibt_nur_zaehler_und_den_nachhol_befehl_aus
+    prueft nur einen vom Skript-Standard abweichenden Steuer-Ordner.
+    """
+    import ticket_sitzung as ts
+    ziel, _, _ = welt
+    haupt = ziel.parent.parent / 'haupt mit leerzeichen'
+    monkeypatch.setattr(ts, 'SKRIPTE', ziel / 'scripts')
+    monkeypatch.setattr(ts.wurzeln, 'hauptordner_ort', lambda: str(haupt))
+    monkeypatch.setattr(ts.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=1))
+    ziel.parent.mkdir(parents=True)
+    monkeypatch.chdir(ziel.parent)  # Ticket selbst existiert nicht mehr.
+    ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel))
+    meldung = capsys.readouterr().err
+    assert '--steuer-ordner ' + ts.subprocess.list2cmdline([str(ziel.resolve())]) in meldung
+    assert ts.subprocess.list2cmdline([str(haupt / 'scripts/sitzungs_verbrauch.py')]) in meldung
+
+
+@pytest.mark.parametrize('schritt', ['post', 'patch'])
+def test_gescheiterte_huelle_wird_nicht_als_gezaehlt_gebucht(welt, sender, monkeypatch, capsys, schritt):
+    """Fehler: Generation erfolgreich, Huelle kaputt, Nachricht trotzdem gebucht.
+    Nachbar test_exportfehler_bestaetigt_keinen_wasserstand bricht nur Generation ab.
+    """
+    import ablage_zustand as az
+    ziel, projects, projekt = welt
+    spur(projekt / 's.jsonl', zeile(ziel))
+    monkeypatch.setenv('KS_CLAUDE_PROJECTS_DIR', str(projects))
+    sdk = sys.modules['langsmith.run_trees']
+    original = getattr(sdk.RunTree, schritt)
+
+    def kaputt(self):
+        if self.run_type == 'chain':
+            raise OSError('erfundener Huellenfehler')
+        return original(self)
+
+    monkeypatch.setattr(sdk.RunTree, schritt, kaputt)
+    assert sv.main(['5533', '--schreiben', '--steuer-ordner', str(ziel)]) == 1
+    assert az.lies(sv._zaehlbuch_name(5533)) == {}
+    assert 'Gruppe bleibt offen' in capsys.readouterr().err
+    assert len(sender[1]) == (0 if schritt == 'post' else 1)
+    monkeypatch.setattr(sdk.RunTree, schritt, original)
+    assert sv.main(['5533', '--schreiben', '--steuer-ordner', str(ziel)]) == 0
+    assert az.lies(sv._zaehlbuch_name(5533)) == {'m1': True}
 
 
 def test_nutzung_ohne_cwd_ist_unlesbar(welt, sender):
@@ -786,6 +834,9 @@ def test_sitzungs_huelle_gilt_im_modell_bericht_als_lesbar(welt, sender, monkeyp
     b = mb.rechne([h], {h["id"]}, {}, {}, {}, tag, tag, tag)
     assert b["warnungen"]["nicht_lesbar"] == 0
     assert not b["reissleine"]["nicht_lesbar"]
+    assert b['huellen_im_fenster'] == 0 and b['zellen'] == []
+    assert b['sitzungen'][0]['export_fehler'] == int(exportfehler)
+    assert ('Exportfehler: %d' % int(exportfehler)) in mb.text(b)
 
 
 def test_zaehlbuch_verhindert_doppelte_nachricht_auch_ohne_langfuse_antwort(welt, sender, monkeypatch):
