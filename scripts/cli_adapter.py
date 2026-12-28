@@ -807,7 +807,7 @@ def _trace_felder(args, *, mit_kontingent=True):
             felder["konto"] = kontolabel
             felder["kostenart"] = kostenart(kontolabel)
             if mit_kontingent and _trace_an():
-                stand = kontingent_stand(kontolabel)
+                stand = kontingent_stand(kontolabel, modell=args.model)
                 if stand:
                     felder["kontingent_start"] = stand
     except Exception:
@@ -1339,7 +1339,7 @@ def _mit_trace(fn, args):
                 from lauf_kosten import kontingent_stand
                 kontolabel = _felder.get("konto")
                 if kontolabel and _trace_an():
-                    stand = kontingent_stand(kontolabel)
+                    stand = kontingent_stand(kontolabel, modell=args.model)
                     if stand:
                         _LETZTER_LAUF["kontingent_ende"] = stand
             except Exception:

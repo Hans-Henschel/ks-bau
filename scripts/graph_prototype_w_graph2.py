@@ -617,7 +617,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 import eskalation  # noqa: E402  (W-GRAPH-5: die Entscheidungs-Substanz)
 import gegencheck  # noqa: E402  (gemeinsame Inhaltsurteil-Klassifikation)
 import model_registry  # noqa: E402  (#5420: Startnamen)
-from lauf_kosten import MODELL_LAUF_GESTARTET  # noqa: E402
+from lauf_kosten import BAU_LAUF_GESTARTET  # noqa: E402
 import start_hilfe  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor den zwei pytest-/Projekt-Starts)
 import graph_telemetrie as _telemetrie  # noqa: E402  (W-LANGFUSE-GRAPH-1: Graph-Spur nach Langfuse, fail-open)
@@ -2256,7 +2256,7 @@ def build_node(state: GraphState) -> dict:
         else:
             bericht = alter_bericht
     modell_laeufe = sum(
-        zeile.rstrip("\r\n") == MODELL_LAUF_GESTARTET
+        zeile.rstrip("\r\n") == BAU_LAUF_GESTARTET
         for zeile in io.StringIO(result.stderr)
     )
     if modell_laeufe:
