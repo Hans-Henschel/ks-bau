@@ -98,6 +98,27 @@ W12_LF_ZIELE = {
 }
 
 
+def wmw3_referenz_mit_sechster_rolle(rel, referenz):
+    # V7 / #5536: nur die sechste Rolle in mo_matrix auf die alte Vorlage
+    # projizieren, samt ihrem sechsten Rasterplatz. Alle Inhalte/Stile bleiben
+    # danach streng verglichen; keine ganzen Panels/Knoten ausnehmen.
+    if rel == 'glance.yml':
+        treffer = re.search(r'(options: &o_mo_matrix [^\n]*rollen_satz: )(\[[^\n]*?\])', referenz)
+        assert treffer is not None, 'Historische Matrix-Option fehlt'
+        rollen = yaml.safe_load(treffer[2])
+        aktuell = next(w['options']['rollen_satz'] for w in teile(config_lesen())
+                       if w.get('options', {}).get('teil') == 'mo_matrix')
+        assert len(aktuell) == 6 and aktuell[-1]['name'] == 'code-review'
+        assert rollen == aktuell[:5], 'Nur die sechste Rolle darf abweichen'
+        zusatz = yaml.safe_dump(aktuell[-1], default_flow_style=True, allow_unicode=True).strip()
+        return referenz[:treffer.start(2)] + treffer[2][:-1] + ', ' + zusatz + ']' + referenz[treffer.end(2):]
+    if rel == 'assets/cockpit.css':
+        alt = '.matrix-rollen{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))'
+        assert referenz.count(alt) == 1, 'Historisches Fünfer-Raster fehlt'
+        return referenz.replace(alt, alt.replace('repeat(5,', 'repeat(6,'), 1)
+    return referenz
+
+
 # E13: nur die vier abgenommenen Link-Ziele in historischen Referenzen nachziehen.
 E13_ZIELE = {'w_kpi': 'w_tab', 'h_kpi': 'hg_tab', 'wv_kpi': 'wv_tab', 'hp_kpi': 'hz_prot'}
 # E16 / V7: genau dieser beauftragte CI-Link wechselt; alle anderen hrefs bleiben streng.
@@ -368,6 +389,26 @@ def test_w12_bereich3_kopfzahlen_spalten_und_ergebnis_zuletzt(w12_glance):
     assert not dom.select('#g1 .kopfzahl')
 
 
+def test_matrix_rollen_kopf_passt_in_spalte():
+    """#5536 / W-MW-3, Beispiel 2: Review bleibt in der Modell-Liste.
+
+    Fängt zu lange Kurz-Titel ohne Browser/Glance; fängt nicht das Rendering.
+    Nächster: test_d2_spaltenkoepfe_ohne_abschnitt_browser misst echtes DOM,
+    entfällt aber ohne die externen Programme. RED: „Review“ hat sechs Zeichen.
+    """
+    optionen = next(w['options'] for w in teile(config_lesen())
+                    if w.get('options', {}).get('teil') == 'mo_matrix')
+    rollen = optionen['rollen_satz']
+    assert len(rollen) == 6
+    assert rollen[-1]['name'] == 'code-review'
+    # Bestehender Kurz-Titelrahmen: Recon/Route haben fünf Zeichen;
+    # die sechsteilige Matrix darf keinen längeren Kopf einführen.
+    assert all(0 < len(r['titel']) <= 5 for r in rollen), rollen
+    css = (VORLAGE / 'assets/cockpit.css').read_text(encoding='utf-8')
+    assert '.matrix-rollen{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))' in css
+    assert '<span title="{{ .name }}">{{ .titel }}</span>' in CONFIG.read_text(encoding='utf-8')
+
+
 def test_w12_bereich4_kopfzahl_spalten_und_breiten(w12_glance):
     """Lauf 9(b), Plan E3: „je Tabelle Kopfzahl“, feste Spalten.
 
@@ -527,7 +568,8 @@ def test_w12_bereich4_5_bestand_und_css_scope_auf_fixture(w12_glance, tmp_path, 
         cp = subprocess.run(['git', 'show', '219a711a64:tools/cockpit/' + rel],
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
-        ce.atomar(alt / rel, cp.stdout.decode('utf-8'))
+        # V7 / #5536: ausschließlich die sechste Matrix-Rolle ausnehmen.
+        ce.atomar(alt / rel, wmw3_referenz_mit_sechster_rolle(rel, cp.stdout.decode('utf-8')))
     with monkeypatch.context() as m:
         m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)
         with glance_starten(tmp_path / 'alt-lauf', False) as (alt_url, alt_ziel):
@@ -764,6 +806,8 @@ def test_w12_bereich6_7_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
         referenz = cp.stdout.decode('utf-8')
+        # V7 / #5536: ausschließlich die sechste Matrix-Rolle ausnehmen.
+        referenz = wmw3_referenz_mit_sechster_rolle(rel, referenz)
         # V7 Lauf27: E19-Balkenvertrag auch fuer diese historische Referenz.
         if rel == 'assets/cockpit.css':
             referenz = w12_e19_referenz_css(referenz)
@@ -1176,6 +1220,8 @@ def test_w12_bereich8_9_bestand_und_css_scope_auf_fixture(ke_browser, glance, tm
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
         referenz = cp.stdout.decode('utf-8')
+        # V7 / #5536: ausschließlich die sechste Matrix-Rolle ausnehmen.
+        referenz = wmw3_referenz_mit_sechster_rolle(rel, referenz)
         # V7 Lauf27: exakte Referenzkorrektur, weiterhin ALLE Stile vergleichen.
         if rel == 'assets/cockpit.css':
             referenz = w12_e19_referenz_css(referenz)
