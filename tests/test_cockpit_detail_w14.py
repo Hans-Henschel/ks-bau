@@ -143,11 +143,15 @@ def _vorlage(pfad):
         yield
 
 
-@pytest.fixture(scope='module')
-def w14_render(tmp_path_factory):
+def _ohne_glance_aussetzen():
     # Wie glance_starten: ohne Runtime vor jedem Zugriff auf die Git-Historie aussetzen.
     if not os.environ.get('KS_COCKPIT_GLANCE_EXE'):
         pytest.skip("bewusst: Echter Glance-Lauf nur mit ausdrücklich benanntem KS_COCKPIT_GLANCE_EXE (Prüfrechner ohne Glance)")
+
+
+@pytest.fixture(scope='module')
+def w14_render(tmp_path_factory):
+    _ohne_glance_aussetzen()
     tmp = tmp_path_factory.mktemp('w14-fenster')
     alt = tmp / 'alt-vorlage'
     neu = tmp / 'neu-vorlage'
@@ -8800,6 +8804,7 @@ def test_w14_hinweis_saetze_bleiben_auf_allen_seiten(tmp_path):
     Grenze: Sätze ab drei Wörtern mit Satzzeichen (und jedes `hinweis`); Probedaten voll und mit leeren Listen;
     Ausfall-Zustände prüfen die Ausfall-Tests.
     """
+    _ohne_glance_aussetzen()  # vor git show: einem frischen Klon fehlen die alten Stände.
     staende = {'voll': probedaten()}
     staende['leer'] = {q: _w14_ohne_listen(d) for q, d in staende['voll'].items()}
     vorher_seiten = {s: commit for seiten, commit in W14_VORHER for s in seiten}
@@ -10138,8 +10143,7 @@ def _e11_glance(vorlage, ziel):
 
 @pytest.fixture(scope='module')
 def e11(tmp_path_factory):
-    if not os.environ.get('KS_COCKPIT_GLANCE_EXE'):
-        pytest.skip("bewusst: Echter Glance-Lauf nur mit ausdrücklich benanntem KS_COCKPIT_GLANCE_EXE (Prüfrechner ohne Glance)")
+    _ohne_glance_aussetzen()
     tmp = tmp_path_factory.mktemp('w14-e11')
     alt = tmp / 'alt-vorlage'
     shutil.copytree(ECHTE_VORLAGE, alt)
@@ -11185,6 +11189,7 @@ JS_E11C_MELDUNGEN = """() => [...document.querySelectorAll('.rm-meldung>summary'
 @pytest.fixture
 def e11c_alt(tmp_path):
     """Vorlage im Vergleichsstand; muss vor e5b_seite stehen, das subprocess.run ersetzt."""
+    _ohne_glance_aussetzen()  # vor git show: einem frischen Klon fehlen die alten Stände.
     alt = tmp_path / 'alt-vorlage'
     shutil.copytree(bestand.VORLAGE, alt)
     for pfad in ('glance.yml', 'assets/cockpit.css', 'assets/cockpit.js'):
