@@ -1556,6 +1556,7 @@ def modell_kandidaten():
     # Z5: Registry-Cache ausschalten; Rotation nur als Kopie im V9-Ausgabeort,
     # denn lies_sperren kann alte Achsen beim Lesen migrieren (Bestand :287-290).
     import cockpit_erzeuger
+    import modellkarte
     vorher = os.environ.get("KS_MODELLE_OHNE_ABLAGE")
     os.environ["KS_MODELLE_OHNE_ABLAGE"] = "1"
     try:
@@ -1588,6 +1589,8 @@ def modell_kandidaten():
             if any("AUSFALL" in m or "FEHLER" in m for m in meldungen):
                 raise ValueError("Modelle: Kandidaten-Suche meldet Ausfall; keine Ersatzliste")
             return bauer, pruefer
+    except modellkarte.ModellkarteError as exc:
+        raise ValueError(f"Modell-Referenz ungueltig: {exc}") from exc
     finally:
         if vorher is None:
             os.environ.pop("KS_MODELLE_OHNE_ABLAGE")

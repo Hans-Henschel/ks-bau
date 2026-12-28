@@ -9,8 +9,11 @@ aendert aber NICHTS von selbst (keine Selbst-Pflege, kein Schreiben).
 
 Tech-Ebene: Zwei-Wege-Mengen-Diff zwischen den GELISTETEN Abrufnamen (Tabelle B
 der Referenz, gelesen ueber `modellkarte.kategorie_quelle()`) und den LIVE-Zugaengen
-(`model_registry.bekannte_namen()`). Beide Richtungen:
+(`model_registry.bekannte_namen()`, fuer Claude unabhaengig
+`model_registry.claude_katalog_modelle()` aus `anthropic.models`). Beide Richtungen:
   1. Toter Zugang     : (cli, model) in Tabelle B, aber live nicht vorhanden.
+     Claude-Ausnahme: Kurznamen werden nicht mit Katalog-IDs verglichen;
+     nur gemessene Namen aus Tabelle D melden Katalog-Verzug (#5277).
   2. Uneingeordneter  : (cli, model) live vorhanden, aber nicht in Tabelle B.
 
 INVENTAR statt gefilterter Auswahl (SYS-MODELLWAHL-01 E0): der Live-Read zieht
@@ -27,8 +30,9 @@ existenz-bedingte Erkennung eines wirklich verschwundenen Modells zu verlieren.
 Datenquellen werden WIEDERVERWENDET, nicht neu geparst:
   - GELISTET: `modellkarte.kategorie_quelle()` -> {(cli, model): {...}}. Die
     Schluessel sind die gelisteten (cli, model)-Paare (W1, scripts/modellkarte.py).
-  - LIVE:     `model_registry.bekannte_namen()` -> {cli: [modellname, ...]}. Die
-    Live-Paare sind (cli, model) je Eintrag (scripts/model_registry.py:752-757).
+  - LIVE:     `model_registry.bekannte_namen()` -> {cli: [modellname, ...]}.
+    Claude wird durch `claude_katalog_modelle()` ersetzt, weil die Wahl-Namen
+    seit #5536 aus der Karte kommen. Ohne Katalog ist Claude nicht pruefbar.
 
 Disziplin (Anti-Pflaster, keine stillen Limits): faellt ein Leser aus (Exception),
 ist das ein EXPLIZITER Befund in der Ausgabe — kein stiller `{}`/Absturz, und der
@@ -38,8 +42,8 @@ Meldet statt zu raten: KEINE Auto-Korrektur, KEIN Schreiben in die Referenz,
 keine Selbst-Pflege der Liste. „Read-only" gilt praezise fuer die Referenz-Datei
 (sie wird nur gelesen, nie veraendert). Der LIVE-Leser dagegen ruft die
 registrierten CLIs real ab — `model_registry.bekannte_namen()` startet
-`opencode`/`agy models`-Prozesse und liest den Claude-Katalog
-(model_registry.py:739-757). Kein Netz-/Datei-SCHREIB-Zugriff.
+`opencode`/`agy models`-Prozesse; `claude_katalog_modelle()` liest den
+Claude-Katalog. Kein Netz-/Datei-SCHREIB-Zugriff.
 
 Exit-Konvention: 0 = deckungsgleich & fehlerfrei · 1 = Drift ODER Leser-Ausfall.
     (Bewusst abweichend von `owner_drift_check.py`, das als reiner Hygiene-Report
@@ -63,9 +67,6 @@ _REPO_ROOT = os.path.dirname(_HERE)
 for _p in (_HERE, _REPO_ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-
-
-import model_registry  # noqa: E402
 
 
 # --- Leser (fail-soft, aber laut) ------------------------------------------
@@ -138,8 +139,12 @@ def _lade_live(namen_fn, fehler):
             # Registry-Pfad — bei injiziertem `namen_fn` nicht (Tests
             # brauchen das Modul dann nicht).
             model_registry.cache_leeren()
-            namen_fn = model_registry.bekannte_namen
-        namen = namen_fn(melder=_sammler) or {}
+            namen = model_registry.bekannte_namen(melder=_sammler)
+            # Die Wahl liest Claude aus der Karte. Drift braucht dagegen eine
+            # unabhaengige Quelle, sonst vergliche die Karte sich selbst.
+            namen["claude"] = model_registry.claude_katalog_modelle(melder=_sammler) or []
+        else:
+            namen = namen_fn(melder=_sammler) or {}
         live = {(cli, model)
                 for cli, modelle in namen.items()
                 for model in (modelle or [])}
@@ -174,6 +179,7 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     Rueckgabe (dict):
         tot            : sortierte Liste (cli, model) — gelistet, aber live weg.
         uneingeordnet  : sortierte Liste (cli, model) — live, aber nicht gelistet.
+        nicht_gefuehrt : sortierte Claude-Paare — nur im Katalog fehlend, kein Drift.
         ausgeschlossen : sortierte Liste (cli, model) — bewusst gesperrtes Konto.
         fehler         : Liste von {quelle, text} — ausgefallene Leser (leer = clean).
         n_gelistet     : Anzahl gelisteter Paare.
@@ -189,8 +195,19 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     gelistet, gelistet_ok = _lade_gelistet(kategorie_fn, fehler)
     live, live_ok = _lade_live(namen_fn, fehler)
 
+    nicht_gefuehrt = []
     if gelistet_ok and live_ok:
-        tot = sorted(gelistet - live)
+        import model_registry  # lazy: Kartenfehler werden oben als Befund gefangen
+        # Kurznamen sind CLI-Aliasse, keine Katalog-Kennungen. Nur Tabelle D
+        # belegt Katalog-Verzug; sonst ist ein fehlender voller Name Drift.
+        aliase = {("claude", name) for name in model_registry.CLAUDE_ALIASE}
+        gelistet = gelistet - aliase
+        live = live - aliase
+        fehlend = gelistet - live
+        gemessen = model_registry._kartenbestand()[2]
+        nicht_gefuehrt = sorted(paar for paar in fehlend
+                                if paar[0] == "claude" and paar[1] in gemessen)
+        tot = sorted(fehlend - set(nicht_gefuehrt))
         ausgeschlossen = sorted(
             (cli, model) for cli, model in live - gelistet
             if model_registry.konto(model) in model_registry.CLI_KONTO_AUSSCHLUSS.get(cli, ()))
@@ -203,6 +220,7 @@ def pruefe(kategorie_fn=None, namen_fn=None):
 
     return {
         "tot": tot,
+        "nicht_gefuehrt": nicht_gefuehrt,
         "uneingeordnet": uneingeordnet,
         "ausgeschlossen": ausgeschlossen,
         "fehler": fehler,
@@ -213,14 +231,14 @@ def pruefe(kategorie_fn=None, namen_fn=None):
     }
 
 
-# --- Report (ASCII-sicher; dieses Windows crasht auf → im nackten stdout) --
+# --- Report (UTF-8 ueber stdout.buffer, auch bei Windows-Konsole) ----------
 def _fmt_paar(paar):
     cli, model = paar
     return "%s/%s" % (cli, model)
 
 
 def render_report(ergebnis):
-    """Mensch-Ausgabe: beide Richtungen getrennt, mit Anzahl. ASCII-only."""
+    """Mensch-Ausgabe: Drift und Katalog-Hinweise getrennt, mit Anzahl."""
     L = []
     L.append("# Modellkarte-Waechter -- Tabelle B vs. Live-Zugaenge")
     L.append("")
@@ -251,6 +269,12 @@ def render_report(ergebnis):
             L.append("- %s" % _fmt_paar(paar))
     L.append("")
 
+    L.append("## Claude -- im Katalog nicht geführt (%d)" % len(ergebnis["nicht_gefuehrt"]))
+    L.append("")
+    for paar in ergebnis["nicht_gefuehrt"]:
+        L.append("- %s (im Katalog nicht geführt; kein Beleg fuer toten Zugang)" % _fmt_paar(paar))
+    L.append("")
+
     L.append("## Uneingeordneter Zugang -- live, nicht in Tabelle B (%d)"
              % len(uneingeordnet))
     L.append("")
@@ -273,7 +297,10 @@ def render_report(ergebnis):
     L.append("")
 
     if not fehler and not tot and not uneingeordnet:
-        L.append("**OK: deckungsgleich** -- Tabelle B und Live-Zugaenge decken sich.")
+        if ergebnis["nicht_gefuehrt"]:
+            L.append("**OK: kein Zugangsausfall belegt** -- Claude-Katalog unvollstaendig.")
+        else:
+            L.append("**OK: deckungsgleich** -- Tabelle B und Live-Zugaenge decken sich.")
         L.append("")
 
     return "\n".join(L) + "\n"
@@ -301,8 +328,8 @@ def main(argv=None):
                   if z.startswith("- ") or z.startswith("## ")]
         text = "\n".join(zeilen) + "\n"
 
-    # Konsole kann cp1252 sein (Windows) — Text ist ASCII, daher unkritisch;
-    # UTF-8-Bytes in den Buffer wie owner_drift_check, mit Fallback.
+    # Konsole kann cp1252 sein (Windows): UTF-8-Bytes in den Buffer wie
+    # owner_drift_check; StringIO und andere bufferlose Senken bekommen Text.
     try:
         sys.stdout.buffer.write(text.encode("utf-8"))
     except (AttributeError, ValueError):

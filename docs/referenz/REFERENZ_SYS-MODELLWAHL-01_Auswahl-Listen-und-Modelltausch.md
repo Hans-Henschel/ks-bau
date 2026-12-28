@@ -6,7 +6,7 @@
 
 ## Worum es geht (Hans-Ebene)
 
-Die Maschine darf nicht einfach jedes erreichbare Modell wählen: Es muss auf der Erlaubt-Liste stehen und für die Aufgabe freigegeben sein. Beim Austausch eines Modells müssen deshalb beide Quellen zusammen geändert werden; ein ausdrücklich verlangtes Modell folgt dagegen eigenen Prüfungen und kann beim Bauen mit begründeter Ausnahme weiterlaufen.
+Die Maschine darf nicht einfach jedes erreichbare Modell wählen: Es muss auf der Erlaubt-Liste stehen und für die Aufgabe freigegeben sein. Beim Austausch eines Modells werden deshalb Abrufname und Freigabe gemeinsam in der Modellkarte gepflegt; die Erlaubt-Liste entsteht daraus automatisch; ein ausdrücklich verlangtes Modell folgt dagegen eigenen Prüfungen und kann beim Bauen mit begründeter Ausnahme weiterlaufen.
 
 ## Regeln und Dauerwissen
 
@@ -14,8 +14,8 @@ Die Maschine darf nicht einfach jedes erreichbare Modell wählen: Es muss auf de
 
 Ein Tausch ist Datenpflege an bestehenden Stellen, nicht automatisch ein Umbau der Auswahl:
 
-- In `scripts/model_registry.py` `FAMILIEN_ALLOWLIST` den Vorgänger durch den Nachfolger ersetzen.
-- In der [Modellkarte](./REFERENZ_Modell-Kategorien-v0.md) Tabelle A die neue Zeile mit Stärke und Freigaben aufnehmen; die alte Zeile bleibt als Nachschlagewissen, ihre Freigabe wird `—`. Tabelle B bekommt den neuen Abrufnamen mit dem passenden `basismodell`; Zählzeilen werden aus den Tabellen neu ausgezählt.
+- Einzige Eintragsstelle für Modellnamen und Freigaben ist die [Modellkarte](./REFERENZ_Modell-Kategorien-v0.md); `FAMILIEN_ALLOWLIST` in `scripts/model_registry.py` wird daraus abgeleitet und nicht von Hand gesetzt.
+- In der Modellkarte Tabelle A die neue Zeile mit Stärke und Freigaben aufnehmen; die alte Zeile bleibt als Nachschlagewissen, ihre Freigabe wird `—`. Tabelle B bekommt den neuen Abrufnamen mit dem passenden `basismodell`; Zählzeilen werden aus den Tabellen neu ausgezählt.
 - Für eine nicht gewollte `-fast`-Variante eine eigene vollqualifizierte Zeile in `scripts/model_registry.py` `GESPERRT` setzen. Die Familien-Liste allein hält sie nicht draußen: `FAMILIEN_VARIANTEN_SUFFIXE` und `_basisname_fuer_familie` kürzen sie auf denselben Basisnamen wie das erlaubte Modell.
 - Die gemeinsame Test-Fixture `tests/conftest.py` `W5_TEST_KANDIDATEN` und die betroffenen Pins nachziehen. Die Fixture ersetzt die echte Kandidatenliste, nicht die echte Karten-Freigabe; grüne Tests allein belegen daher nicht den Live-Inhalt.
 - Den echten Konsumenten-Pfad über `scripts/model_registry.py` `alle_kandidaten()` durchspielen: Nachfolger enthalten, Vorgänger und gesperrte Schnell-Variante nicht enthalten.
@@ -53,6 +53,8 @@ Die Zen-Reserve ist kein solcher Blind-Rückfall: Sie wird live gelesen und nur 
 
 `scripts/modellkarte_waechter.py` `_lade_live` benutzt `scripts/model_registry.py` `bekannte_namen()` — die ungefilterte Frage „was existiert?“, nicht `alle_kandidaten()` — die gefilterte Frage „was darf gewählt werden?“. Sonst würden absichtlich herausgefilterte, weiterhin erreichbare Modelle fälschlich als tot gemeldet (Bauart 24 in der [Baufehler-Akte](../befunde/MEMO_Bau-Fehlerbilder.md)).
 
+Für Claude liest `_lade_live` getrennt `claude_katalog_modelle()` aus `anthropic.models`: Die wählbaren Claude-Namen stammen aus der Karte und wären sonst kein unabhängiger Vergleich. Kurznamen bleiben aus diesem Vergleich. Fehlt ein voller Name aus Tabelle B im lesbaren Katalog, ist er ein toter Zugang (Exit 1); nur ein Messbeleg in Tabelle D macht daraus den Hinweis „im Katalog nicht geführt“ ohne Exit 1. Tabelle D gibt keine Freigabe und ihre Zeile entfällt, sobald der Katalog den Namen führt. Die Registry meldet fehlende Kartennamen ohne D-Beleg ebenfalls laut, lässt sie aber wählbar; `alle_kandidaten()` meldet nur freigegebene Namen gebündelt.
+
 Ein ausgefallener oder nur teilweise antwortender Inventar-Leser darf keinen falschen Mengenvergleich erzeugen: `_lade_live` sammelt das `AUSFALL`-Signal, `pruefe` unterdrückt bei Leser-Ausfall die beiden Drift-Vergleiche. Echte verschwundene Zugänge bleiben beim erfolgreichen Inventar-Abruf erkennbar.
 
 ### 7 · Risiken beim Tausch
@@ -64,7 +66,7 @@ Künftige bekannte Laufvarianten wie `-high` und `-low` werden durch `scripts/mo
 ## Zeiger auf den Code — Listen nicht doppelt pflegen
 
 - `scripts/model_registry.py`: `GESPERRT`, `KONTO_ALLOWLIST`, `FAMILIEN_ALLOWLIST`, `FAMILIEN_VARIANTEN_SUFFIXE`, `ZEN_RESERVE`; Filter-Reihenfolge und Reichweite im Docstring `alle_kandidaten`.
-- Kurzname-Regel für `sonnet` und `opus`: Kommentar an `FAMILIEN_ALLOWLIST`; die tatsächlich erlaubten Namen stehen ausschließlich in dieser Liste.
+- `FAMILIEN_ALLOWLIST` ist aus Tabelle A/B der Modellkarte abgeleitet, kein zweiter Pflege-Ort und nicht von Hand zu setzen. Kurzname-Regel für `sonnet` und `opus`: Kommentar bei der Ableitung; die Eintragsstelle der vollen Namen bleibt Tabelle B, die Freigabe steht in Tabelle A.
 - Inventar-/Auswahl-Trennung und Ausfall-Schutz: `scripts/modellkarte_waechter.py` `_lade_live`, `pruefe`.
 
 ## Offene Hinweise
