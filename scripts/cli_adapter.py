@@ -3591,6 +3591,7 @@ def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=No
     `_agy_ereignis_aus_zeile`, sonst opencode. Das Ergebnis (ein `LaufEreignis`)
     durchlaeuft danach dieselbe Verbuchungs-Naht."""
     if fakten is not None:
+        fakten.zeilen_sitzung = None
         fakten.typ = None
         fakten.subtyp = None
         fakten.kandidat = False
@@ -4870,6 +4871,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         if fakten is not None:
             # This path deliberately precedes JSON decoding (possibly only a
             # prefix exists). Diagnose THIS line, never stale preceding facts.
+            fakten.zeilen_sitzung = None
             _ueberlang_kopf_fakten(zeile, fakten)
             fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
             fakten.kandidat = False

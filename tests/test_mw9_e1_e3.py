@@ -293,6 +293,47 @@ def test_beschaedigter_strom_bleibt_fehler(lauf, cli, defekt):
         {key: env["meta"][key] for key in FELDER})
 
 
+@pytest.mark.parametrize("cli,folge", (("opencode", "json"), ("claude", "json"),
+                                         ("pi", "json"), ("pi", "ueberlang")))
+def test_fremde_sitzung_voran_haftet_nicht_an_folgezeile(lauf, monkeypatch, cli, folge):
+    # Variant of test_beschaedigter_strom_bleibt_fehler[andere_sitzung_voran]:
+    # insert a line bypassing fakten.zeile(), so stale native session data leaks.
+    original_fakten = cli_adapter._LaufFakten
+    instances, observed = [], []
+
+    def faktory(programm):
+        facts = original_fakten(programm)
+        instances.append(facts)
+        return facts
+
+    original_parser = cli_adapter._ereignis_aus_zeile
+
+    def parser(programm, zeile, *args, **kwargs):
+        result = original_parser(programm, zeile, *args, **kwargs)
+        if zeile.strip() == "{kaputt":
+            observed.append(kwargs["fakten"].zeilen_sitzung)
+        return result
+
+    monkeypatch.setattr(cli_adapter, "_LaufFakten", faktory)
+    monkeypatch.setattr(cli_adapter, "_ereignis_aus_zeile", parser)
+    unknown = {"type": "kometenpost_2657", "sessionID" if cli == "opencode"
+               else "session_id": "FREMDE_SITZUNG"}
+    if folge == "json":
+        middle = "{kaputt\n"
+    else:
+        middle = _strom([{"type": "agent_end", "padding": "x" * cli_adapter.PI_ZEILE_MAX}])
+    code, env, err = lauf(cli, _strom([unknown]) + middle + _strom(_rows(cli)))
+    assert code == 1, err
+    assert env["meta"]["abbruch_grund"] == cli + "_unbekanntes_ereignis"
+    if folge == "json":
+        assert observed == [None], "unknown session survives into an unparseable line"
+    else:
+        # The following native session event must establish ITS id (fixture
+        # schema: type=session, id), not inherit the unknown line's foreign id.
+        assert instances and instances[-1].sitzung == _rows(cli)[0]["id"], (
+            "overlong heartbeat adopts foreign session")
+
+
 @pytest.mark.parametrize("cli", PROGRAMME)
 @pytest.mark.parametrize("art", ("offen", "fehler", "lesen", "shell"))
 def test_ohne_beleg_keine_aenderung(lauf, cli, art):
