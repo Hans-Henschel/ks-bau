@@ -225,17 +225,28 @@ def test_t13_umbenennung(welt, capsys):
 
 def test_t14_leere_liste_ist_rot(welt, capsys):
     code, _out, err = _lauf(welt, capsys, [])
+    # W13-C1b Runde 3: leere Sammlung kann am Antrag liegen und bleibt hart.
     assert code == 2 and "Testliste leer" in err
+    assert "::error::" in _out and "::warning::" not in _out
 
 
-def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path):
+def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, monkeypatch):
     code = ctv.main(["--repo", str(welt["repo"]), "--basis", welt["basis"], "--kopf", welt["kopf"],
                      "--basis-liste", str(tmp_path / "gibtsnicht.txt"),
                      "--kopf-liste", str(tmp_path / "gibtsnicht.txt")])
-    assert code == 2 and "unlesbar" in capsys.readouterr().err
+    # W13-C1b E1: Listen-/Git-Ausfall hat eigenen Code und neuen Ausfall-Text.
+    assert code == 3 and "unlesbar" in capsys.readouterr().err
     welt["kopf"] = "0" * 40
     code, _out, err = _lauf(welt, capsys, BASIS_IDS)
-    assert code == 2 and "git log" in err and "fail-closed" in err
+    assert code == 3 and "git log" in err and "Testlisten-Vergleich Ausfall" in err
+    # W13-C1b Runde 3: lesbare, aber ungueltige Inhalte sind keine Ausfaelle.
+    monkeypatch.setattr(ctv, "_git", lambda *a: "unerwartete Satzform")
+    code, out, err = _lauf(welt, capsys, BASIS_IDS)
+    assert code == 2 and "git log: unerwartete Satzform" in err
+    assert "::error::" in out and "::warning::" not in out
+    code, out, err = _lauf(welt, capsys, ["tests/test_x.py::"])
+    assert code == 2 and "keine Node-ID-Form" in err
+    assert "::error::" in out and "::warning::" not in out
 
 
 @pytest.mark.parametrize("fall, befund", [

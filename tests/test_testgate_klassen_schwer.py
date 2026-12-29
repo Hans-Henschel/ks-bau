@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -268,6 +269,60 @@ def test_cli_exit_codes_und_meldung(tmp_path, capsys):
     assert tk.main(["schwer", "--repo", str(tmp_path), "--geaendert", rel]) == tk.EX_SAUBER
 
 
+def test_schwer_ausfall_hat_eigenen_code(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import verschiebung_erkennen as ve
+
+    def git(repo, args, **kw):
+        if args[0] == "merge-base":
+            return subprocess.CompletedProcess(args, 1, "", "keine Basis")
+        raise AssertionError(args)
+    monkeypatch.setattr(tk, "_git", git)
+    with pytest.raises(SystemExit) as exc:
+        tk.main(["schwer", "--repo", str(tmp_path), "--gegen", "basis"])
+    assert exc.value.code == 3
+    monkeypatch.setattr(tk, "_git", lambda repo, args, **kw:
+                        subprocess.CompletedProcess(args, 0, "B", ""))
+    def diff(*a):
+        raise tk.ListenFehler("Diff nicht lesbar")
+    monkeypatch.setattr(tk, "_diff_entries_arbeitsbaum", diff)
+    with pytest.raises(SystemExit) as exc:
+        tk.main(["schwer", "--repo", str(tmp_path), "--gegen", "basis"])
+    assert exc.value.code == 3
+    def verschoben(*a, **kw):
+        raise ve.VerschiebungsFehler("Merkmal kaputt")
+    monkeypatch.setattr(ve, "verschoben_stand", verschoben)
+    with pytest.raises(SystemExit) as exc:
+        tk._schwer_verschiebung(tmp_path, "B", [("M", "tests/test_x.py", None)])
+    assert exc.value.code == 3
+    from types import SimpleNamespace
+    monkeypatch.setattr(ve, "verschoben_stand", lambda *a, **kw: SimpleNamespace(umzuege={}))
+    monkeypatch.setattr(tk, "_git", lambda repo, args, **kw:
+                        subprocess.CompletedProcess(args, 1, "", "Dateiliste kaputt"))
+    with pytest.raises(SystemExit) as exc:
+        tk._schwer_verschiebung(tmp_path, "B", [("M", "tests/test_x.py", None)])
+    assert exc.value.code == 3
+    rel = _datei(tmp_path, "tests/test_x.py", "import subprocess\nsubprocess.run(['x'])\n")
+    assert tk.main(["schwer", "--repo", str(tmp_path), "--geaendert", rel]) == 2
+    # W13-C1b E1: auch ein nicht startbares Git ist ein benannter Lese-Ausfall.
+    for grenze in ("merge-base", "diff", "ls-tree"):
+        with monkeypatch.context() as m:
+            def git_start(repo, args, **kw):
+                if args[0] == grenze:
+                    raise OSError("Git nicht startbar")
+                return subprocess.CompletedProcess(args, 0, "B", "")
+            def diff_start(*a):
+                if grenze == "diff":
+                    raise OSError("Diff nicht startbar")
+                return [("M", rel, None)]
+            m.setattr(tk, "_git", git_start)
+            m.setattr(tk, "_diff_entries_arbeitsbaum", diff_start)
+            with pytest.raises(SystemExit) as exc:
+                tk.main(["schwer", "--repo", str(tmp_path), "--gegen", "basis"])
+            assert exc.value.code == 3, grenze
+    capsys.readouterr()
+
+
 def test_rot_meldung_nennt_ausweg_und_regel(tmp_path, capsys):
     rel = _datei(tmp_path, "tests/test_p.py", "import subprocess\nsubprocess.run(['x'])\n")
     assert tk.main(["schwer", "--repo", str(tmp_path), "--geaendert", rel]) == tk.EX_BEFUND
@@ -481,10 +536,33 @@ ERST_NACHZUG = ("test_ticket_sitzung_nurpruefen", "test_schlank_w3_landen", "tes
                 "test_kontra")
 
 
+def test_fehlende_datei_marke_meldet_ohne_rot(tmp_path, monkeypatch, capsys):
+    _datei(tmp_path, "tests/test_probe.py", "def test_ok(): pass\n")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    with pytest.warns(UserWarning, match="test_probe"):
+        test_erst_nachzug_traegt_gueltige_datei_marke("test_probe")
+    assert "::warning::" in capsys.readouterr().out
+    assert "test_probe" in summary.read_text(encoding="utf-8")
+    _datei(tmp_path, "tests/test_probe.py", "def (\n")
+    with pytest.raises(SyntaxError):
+        test_erst_nachzug_traegt_gueltige_datei_marke("test_probe")
+    (tmp_path / "tests/test_probe.py").write_bytes(b"\xff")
+    with pytest.raises(UnicodeError):
+        test_erst_nachzug_traegt_gueltige_datei_marke("test_probe")
+
+
 @pytest.mark.parametrize("name", ERST_NACHZUG)
 def test_erst_nachzug_traegt_gueltige_datei_marke(name):
     pfad = ROOT / "tests" / ("%s.py" % name)
     if not pfad.is_file():
         pytest.skip("Datei steht nicht mehr (Abbau)")
     info = tk.lies_schwer_datei(tk._lies_quelle(pfad))
-    assert tk._marken_urteil(info.datei_marken) is None
+    # W13-C1b E1, C23: fehlende Marke meldet; Lese- und Parsefehler bleiben rot.
+    urteil = tk._marken_urteil(info.datei_marken)
+    if urteil is not None:
+        from vortest_hook import ausfall_warnung
+        text = "%s: %s; haelt nicht an" % (pfad.name, urteil)
+        ausfall_warnung(text)
+        warnings.warn(text, UserWarning, stacklevel=2)
