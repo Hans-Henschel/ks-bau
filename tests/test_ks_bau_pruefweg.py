@@ -555,7 +555,8 @@ def _trennung(dateien):
     config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     haken = {h.get("alias", h["id"]) for r in config["repos"] for h in r["hooks"]}
     # E3/E6 (Hans: c/i): Zuordnung erweitert, Vollstaendigkeit und harte Schutz-Haken bleiben geprueft.
-    weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor",
+    # W13-C1b E1: dazu vortest-schwer; testlisten/testliste bleiben hart.
+    weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor", "vortest-schwer",
                   "vortest-fenster", "check-added-large-files"}
     listen = []
     for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
@@ -611,7 +612,7 @@ def test_fenster_und_grossdatei_sind_weich():
     for eintrag in verzeichnis["blockt_ohne_sperre"]:
         assert "check-added-large-files" not in eintrag["werkzeug"]
         assert "scripts/fenster_pruefung.py" not in eintrag["dateien"]
-    erwartet = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor",
+    erwartet = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor", "vortest-schwer",
                 "vortest-fenster", "check-added-large-files"}
     for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
         job = yaml.safe_load(stand[datei])["jobs"][name]

@@ -126,9 +126,9 @@ def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
 # W13-C1a: Fehlergrenze ist der Kleber, Kindprozess-Funde bleiben hart.
 def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     hinweise = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
-    # Ohne verbose verschluckt pre-commit Warnungen bestandener Hinweis-Haken.
+    # W13-C1b E4: auch testliste braucht verbose fuer seine gezielten Ausfall-Warnungen.
     assert {name for name, hook in _hooks().items() if hook.get("verbose") is True} == {
-        "vortest-" + name for name in hinweise
+        "vortest-" + name for name in (*hinweise, "testliste")
     }
     for fehler in (vortest_hook.HookFehler, ImportError, RuntimeError, OSError):
         def kaputt(name):
@@ -147,14 +147,14 @@ def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     assert "::warning::" in capsys.readouterr().out
     assert vortest_hook.main(["secret"]) == 1
     assert vortest_hook.main(["unbekannt"]) == 1
-    # Nur Fenster-Code 3 wird uebersetzt; kein pauschales Durchlassen von Kindprozess-Ausfaellen.
+    # W13-C1b E1: auch Testlisten-Code 3 wird uebersetzt, alle anderen Codes bleiben hart.
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("basis", "kopf", "basis"))
     monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
     for rc in (0, 1, 2, 3, 7):
         monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
         assert vortest_hook.main(["fenster"]) == (0 if rc == 3 else rc)
         assert vortest_hook.main(["secret"]) == rc
-        assert vortest_hook.main(["testlisten"]) == rc
+        assert vortest_hook.main(["testlisten"]) == (0 if rc == 3 else rc)
     # Auch ein Import-Fehler VOR main() folgt derselben Positivliste am Skript-Einstieg.
     import builtins
     import runpy
@@ -571,6 +571,150 @@ Naechster Schritt...........Failed
     p = vortest_zeiten.lies_pruefungen("Erster........Passed\nZweiter........[ATOMIC-WRITE] x\n"
                                        "- hook id: zweiter\n- duration: 3.0s\nPassed\n")
     assert [(i, s) for i, _n, _e, s in p] == [("Erster", None), ("zweiter", 3.0)]
+
+
+@pytest.mark.parametrize("zusatz", [None, "collect_remove", "collect_prune", "fund_remove", "fund_prune",
+                                   "basis_exit5", "kopf_exit5", "basis_exit5_kopf_collect",
+                                   "basis_collect_kopf_exit5", "vergleich_diff", "vergleich_log",
+                                   "vergleich_ohne_verlust"])
+def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, zusatz):
+    import ci_testliste_vergleich as cv
+    import testgate_klassen as tk
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "B")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", "K")
+    # W13-C1b E4: echter Kleber-Ablauf, nur Git/Prozess-Systemgrenzen ersetzt.
+    vergleich = vortest_hook.testliste_vergleich
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/test_probe.py").write_text("def test_bleibt(): pass\n", encoding="utf-8")
+    # W13-C1b Runde 3: erfolgreiche Sammlung ohne Node-IDs bleibt hart.
+    # W13-C1b Runde 5: Exit 5 ist leer, kein Ausfall; Aufraeumen verdeckt kein Ergebnis.
+    faelle = (("baum", 0), ("collect", 0), ("auswahl", 1), ("fund", 1), ("kopf_leer", 2))
+    if zusatz is not None:
+        faelle = ((zusatz, 0 if zusatz.startswith(("collect_", "vergleich_")) else 1),)
+    for fall, erwartet in faelle:
+        with monkeypatch.context() as m:
+            def git(*args):
+                if args[0] == "merge-base":
+                    return 0, "B", ""
+                if ("remove" in args and fall.endswith("_remove")) or (
+                        "prune" in args and fall.endswith("_prune")):
+                    raise OSError("Aufraeumen git nicht startbar")
+                if "add" in args:
+                    if fall == "baum":
+                        return 1, "", "Arbeitsbaum nicht anlegbar"
+                    baum = Path(args[-2])
+                    if fall != "auswahl":
+                        (baum / "tests").mkdir(parents=True)
+                        (baum / "tests/test_probe.py").write_text(
+                            "def test_bleibt(): pass\ndef test_weg(): pass\n", encoding="utf-8")
+                return 0, "", ""
+            class Collect:
+                def __init__(self, befehl, *, cwd, stdout, stderr, **kw):
+                    self.returncode = 1 if fall.startswith("collect") else 0
+                    seite = "kopf" if Path(cwd) == repo else "basis"
+                    if seite + "_exit5" in fall:
+                        self.returncode = 5
+                    elif seite + "_collect" in fall:
+                        self.returncode = 2
+                    ids = "tests/test_probe.py::test_bleibt\n"
+                    if Path(cwd) != repo and fall != "vergleich_ohne_verlust":
+                        ids += "tests/test_probe.py::test_weg\n"
+                    if fall == "kopf_leer" and Path(cwd) == repo:
+                        ids = "1 test collected in 0.01s\n"
+                    stdout.write(ids.encode("utf-8"))
+                    stdout.flush()  # Kindprozess schreibt direkt, nicht in den Eltern-Puffer.
+                def wait(self):
+                    return self.returncode
+                def poll(self):
+                    return self.returncode
+            m.setattr(vortest_hook, "_git", git)
+            m.setattr(cv, "testliste_verdacht", lambda *a: (True, ""))
+            def vergleich_git(*args):
+                if fall.startswith("vergleich_") and (
+                        (fall == "vergleich_diff" and args[1] == "diff-tree")
+                        or (fall != "vergleich_diff" and args[1] == "log")):
+                    raise cv.VergleichsAusfall("git log/diff nicht lesbar")
+                return ""  # keine Abmeldung oder Verschiebung
+            m.setattr(cv, "_git", vergleich_git)
+            m.setattr(vortest_hook.subprocess, "Popen", Collect)
+            m.setattr(vortest_hook, "testliste_vergleich", lambda b, k: vergleich(b, k, repo=repo))
+            assert vortest_hook.main(["testliste"]) == erwartet, fall
+            aus = capsys.readouterr()
+            aufraeumfehler = fall.endswith(("_remove", "_prune"))
+            assert ("::warning::" in aus.out) is (erwartet == 0 or aufraeumfehler), fall
+            if aufraeumfehler:
+                assert "Aufraeumen git nicht startbar" in aus.out
+                assert "Aufraeumen git nicht startbar" in summary.read_text(encoding="utf-8")
+            if "exit5" in fall:
+                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "pytest Exit 5" in aus.out
+            if fall.startswith("vergleich_"):
+                # W13-C1b Runde 6: Verlust trotz Ausfall im Log, Zahl auch in Annotation/Summary.
+                warnung = next(z for z in aus.out.splitlines() if z.startswith("::warning::"))
+                zusammenfassung = summary.read_text(encoding="utf-8")
+                if fall == "vergleich_ohne_verlust":
+                    assert "Abmeldung nicht geprueft" not in warnung + zusammenfassung
+                else:
+                    assert "tests.test_probe::test_weg" in aus.out + aus.err
+                    assert "1 fehlende Test-ID(s); Abmeldung nicht geprueft" in warnung
+                    assert "1 fehlende Test-ID(s); Abmeldung nicht geprueft" in zusammenfassung
+            elif erwartet == 0:
+                assert ("Arbeitsbaum" if fall == "baum" else "Collect") in summary.read_text(encoding="utf-8")
+            elif fall.startswith("fund"):
+                assert "verschwunden ohne Abmeldung" in aus.out
+            elif fall == "kopf_leer":
+                assert "::error::" in aus.out and "Testliste leer" in aus.out
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "git kaputt"))
+    assert vortest_hook.main(["testliste"]) == 0
+    assert "::warning::" in capsys.readouterr().out
+    assert "merge-base" in summary.read_text(encoding="utf-8")
+    assert vortest_hook.main(["secret"]) == 1
+    monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "B", ""))
+    monkeypatch.setattr(cv, "testliste_verdacht", lambda *a: (False, "Vorfilter kaputt"))
+    assert vortest_hook.main(["testliste"]) == 0
+    assert "Vorfilter kaputt" in summary.read_text(encoding="utf-8")
+    monkeypatch.delenv("PRE_COMMIT_FROM_REF")
+    assert vortest_hook.main(["testliste"]) == 1
+    monkeypatch.setenv("PRE_COMMIT_FROM_REF", "B")
+    for fehler in (tk.ListenFehler, ImportError, RuntimeError, vortest_hook.HookFehler):
+        def kaputt(*a):
+            raise fehler("hart")
+        with monkeypatch.context() as m:
+            m.setattr(vortest_hook, "testliste_vergleich", kaputt)
+            assert vortest_hook.main(["testliste"]) == 1
+    assert "testliste" not in vortest_hook.HINWEIS_PRUEFUNGEN
+
+
+def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
+    monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
+    for rc in (0, 1, 2, 3, 4, 7):
+        monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
+        monkeypatch.setattr(vortest_hook, "testliste_vergleich", lambda *a: rc)
+        for name in ("testlisten", "schwer", "testliste"):
+            assert vortest_hook.main([name]) == (0 if rc == 3 else rc)
+            aus = capsys.readouterr()
+            assert ("::warning::" in aus.out) is (rc == 3)
+            if rc == 3:
+                assert name in summary.read_text(encoding="utf-8")
+        assert vortest_hook.main(["secret"]) == rc
+    # Derselbe Warnweg fuer Kleber-Fehler: ASCII und Actions-Escaping, kein Zeilen-Injizieren.
+    def kaputt(name):
+        raise OSError("100%\n\r\u2192")
+    monkeypatch.setattr(vortest_hook, "pruefe", kaputt)
+    assert vortest_hook.main(["fenster"]) == 0
+    aus = capsys.readouterr().out
+    assert "%25%0A%0D" in aus and aus.isascii()
+    assert "100%" in summary.read_text(encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
+    assert vortest_hook.main(["fenster"]) == 0
+    assert "summary" in capsys.readouterr().err.lower()
 
 
 # --- Zeiten -----------------------------------------------------------------------------------

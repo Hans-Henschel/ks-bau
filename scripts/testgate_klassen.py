@@ -85,8 +85,10 @@ Exit-Codes:
     2  Befund — doppelt gefuehrte Datei, verwaiste Listen-Zeile, Ausnahme-Zeile
        ohne Grund/Wiedereinstieg, Test-Zeile ohne Zustaendigen/Frist oder mit
        unlesbarer Datumszelle, Test-Zeile einer Datei, die nicht laeuft, Regel
-       R-Datei verletzt, oder eine Liste ist unlesbar bzw. die
-       Auswahl waere leer (waere sonst falsch-gruen). Fail-closed: im Zweifel rot.
+       R-Datei verletzt oder die Auswahl waere leer (waere sonst falsch-gruen).
+       auswahl, diff-auswahl, delta und benutzerpfad behalten Exit 2 bei Fehlern.
+    3  Ausfall nur bei check (Listen-Datei unlesbar) und schwer (Merge-Basis,
+       Diff, Basis-Dateiliste oder Verschiebungs-Merkmal nicht lesbar).
 """
 from __future__ import annotations
 
@@ -146,6 +148,7 @@ KERNTEST = "tests/test_kernumbau_beispiele.py"
 
 EX_SAUBER = 0
 EX_BEFUND = 2
+EX_AUSFALL = 3
 
 LOESUNGSWEG = (
     "eine neue Testdatei braucht nichts — sie laeuft automatisch mit. Nicht laufen "
@@ -166,7 +169,11 @@ QUARANTAENE_DATUM_PRAEFIX = "bis"
 
 
 class ListenFehler(RuntimeError):
-    """Listen-Datei unlesbar — der Waechter kann nicht urteilen (fail-closed)."""
+    """Auswahl nicht bildbar; harte Auswahl-Aufrufer behalten Exit 2."""
+
+
+class ListenLeseFehler(ListenFehler):
+    """Nur eine unlesbare Listen-Datei: check meldet Ausfall mit Exit 3."""
 
 
 # --------------------------------------------------------------------------- #
@@ -218,13 +225,13 @@ def _zeilen(text: str) -> list[str]:
 
 
 def _lies_text(pfad: Path) -> str | None:
-    """Datei-Text oder None, wenn die Datei fehlt. Unlesbar -> ListenFehler."""
+    """Datei-Text oder None, wenn die Datei fehlt. Unlesbar -> ListenLeseFehler."""
     if not pfad.is_file():
         return None
     try:
         return pfad.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise ListenFehler("Listen-Datei unlesbar: %s (%s)" % (pfad, exc)) from exc
+        raise ListenLeseFehler("Listen-Datei unlesbar: %s (%s)" % (pfad, exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -452,6 +459,12 @@ def _befund_fatal(text: str) -> None:
     raise SystemExit(EX_BEFUND)
 
 
+def _ausfall_fatal(text: str) -> None:
+    text = text.encode("ascii", "backslashreplace").decode("ascii")
+    sys.stderr.write("AUSFALL: " + text.rstrip() + "\n")
+    raise SystemExit(EX_AUSFALL)
+
+
 def quarantaene_aktiv(ausnahmen: Ausnahmen, heute: date) -> dict[str, TestZeile]:
     """Test-Zeilen, deren Frist am `heute` noch laeuft (Randtag zaehlt mit).
 
@@ -609,6 +622,8 @@ def cmd_check(_args: argparse.Namespace) -> int:
     try:
         bau_auswahl(REPO_ROOT)
         listen = lies_listen(REPO_ROOT)
+    except ListenLeseFehler as exc:
+        _ausfall_fatal(str(exc))
     except ListenFehler as exc:
         _befund_fatal(str(exc))
     b = bestand_befunde(REPO_ROOT, listen)
@@ -1595,7 +1610,7 @@ def _schwer_geaenderte(entries: Iterable[Entry], root: Path) -> list[str]:
 def _schwer_verschiebung(repo: Path, basis: str, entries: Iterable[Entry]) -> dict | None:
     """Ticket #4260 (E25.4): Sicht `umzuege` (Basis -> Arbeitsbaum, nur die `.py` unter tests/ im Diff beider
     Seiten), alle geaenderten Pfade (Hilfsdatei-Regel) und die Dateiliste der Basis (Import-Teilmengen-Regel).
-    None ohne geaenderte `.py` unter tests/ (kein Hash-Lauf). Git-Fehler: laut (Exit 2)."""
+    None ohne geaenderte `.py` unter tests/ (kein Hash-Lauf). Ausfall: laut (Exit 3)."""
     import verschiebung_erkennen as ve
     aenderungen = {p.replace("\\", "/") for _s, pfad, ziel in entries for p in (pfad, ziel) if p}
     py = sorted(p for p in aenderungen if p.startswith("tests/") and p.endswith(".py"))
@@ -1604,10 +1619,13 @@ def _schwer_verschiebung(repo: Path, basis: str, entries: Iterable[Entry]) -> di
     try:
         umzuege = ve.verschoben_stand(repo, ve.Ref(basis), ve.ARBEITSBAUM, pfade=py).umzuege
     except ve.VerschiebungsFehler as exc:
-        _befund_fatal("Verschiebungs-Merkmal nicht lesbar: %s" % exc)
-    res = _git(repo, ["ls-tree", "-r", "-z", "--name-only", basis])
+        _ausfall_fatal("Verschiebungs-Merkmal nicht lesbar: %s" % exc)
+    try:
+        res = _git(repo, ["ls-tree", "-r", "-z", "--name-only", basis])
+    except OSError as exc:
+        _ausfall_fatal("Dateiliste der Merge-Basis nicht lesbar: %s" % exc)
     if res.returncode != 0:
-        _befund_fatal("Dateiliste der Merge-Basis %s nicht lesbar: %s" % (basis[:12], res.stderr.strip()))
+        _ausfall_fatal("Dateiliste der Merge-Basis %s nicht lesbar: %s" % (basis[:12], res.stderr.strip()))
     return {"umzuege": umzuege, "aenderungen": aenderungen,
             "basis_dateien": {p for p in res.stdout.split("\0") if p}}
 
@@ -1620,15 +1638,18 @@ def cmd_schwer(args: argparse.Namespace) -> int:
     basis_text = None
     verschiebung = None
     if args.gegen:
-        mb = _git(repo, ["merge-base", args.gegen, "HEAD"])
+        try:
+            mb = _git(repo, ["merge-base", args.gegen, "HEAD"])
+        except OSError as exc:
+            _ausfall_fatal("Merge-Basis nicht bestimmbar: %s" % exc)
         if mb.returncode != 0 or not mb.stdout.strip():
-            _befund_fatal("Merge-Basis von %s und HEAD nicht bestimmbar: %s"
+            _ausfall_fatal("Merge-Basis von %s und HEAD nicht bestimmbar: %s"
                           % (args.gegen, mb.stderr.strip()))
         basis = mb.stdout.strip()
         try:
             entries = _diff_entries_arbeitsbaum(repo, basis)
-        except ListenFehler as exc:
-            _befund_fatal(str(exc))
+        except (ListenFehler, OSError) as exc:
+            _ausfall_fatal(str(exc))
         geaendert = _schwer_geaenderte(entries, repo)
         kopf = "gegen %s (Merge-Basis %s)" % (args.gegen, basis[:12])
 
@@ -1674,7 +1695,7 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--root", default=None, help="Baum (Vorgabe: dieses Repo).")
     p_diff.add_argument("--basis", required=True, help="Ref oder SHA, Drei-Punkte-Diff zu HEAD.")
     p_diff.add_argument("--ausgabe", required=True, help="Zieldatei fuer pytest @datei.")
-    sub.add_parser("check", help="Ganzer Bestand, nur melden (Exit 0 sauber / 2 Befund).")
+    sub.add_parser("check", help="Ganzer Bestand (Exit 0 sauber / 2 Befund / 3 Listen-Lesefehler).")
     p_benutzer = sub.add_parser("benutzerpfad", help="Benutzerpfade in Testquellen anzeigen (Exit 0 / 2).")
     p_benutzer.add_argument("--root", default=None)
     p_delta = sub.add_parser("delta", help="Nur der eigene Diff gegen --gegen (Exit 0 / 2).")
@@ -1682,7 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
                          "gebildet wird (Merge-Basis zu HEAD), z. B. main.")
     p_delta.add_argument("--repo", default=None, help="Arbeitsordner (Vorgabe: dieses Repo).")
     p_schwer = sub.add_parser("schwer", help="Marke `schwer` an neuen/geaenderten schweren "
-                              "Testdateien, rein lesend per ast (Exit 0 / 2).")
+                              "Testdateien, rein lesend per ast (Exit 0 / 2 Befund / 3 Ausfall).")
     eingabe = p_schwer.add_mutually_exclusive_group(required=True)
     eingabe.add_argument("--gegen", help="Ref wie bei delta (Merge-Basis zu HEAD plus Arbeitsbaum).")
     eingabe.add_argument("--geaendert", action="append", help="geaenderte Testdatei (repo-relativ, "
