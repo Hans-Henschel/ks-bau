@@ -3496,6 +3496,7 @@ def test_6047_urteil_no_go_vetot():
         "```\nURTEIL: NO-GO",
         "URTEIL: GO\nich sage URTEIL: NO-GO",
         "URTEIL: GO\n> URTEIL: NO-GO",
+        "URTEIL: GO\nIch lehne ab: URTEIL: NO-GO\nURTEIL: GO",
     ]:
         assert gc.extract_verdict(text)[0] == "NO-GO", text
     assert gc.extract_verdict("URTEIL: NO-GO\n1. Test rot") == (

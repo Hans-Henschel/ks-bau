@@ -1957,7 +1957,7 @@ def _blocker_nach(lines, stufen, start):
 
 def _urteil_zeilen(lines, stufen, verdict, blockers):
     """Eigener Schritt fuer `URTEIL:`-Zeilen nach der heutigen Auswertung (#6047)."""
-    nein_idx = ja_idx = None
+    nein_idx = erstes_ja = ja_idx = None
     erwaehnt = []
     for i, roh_ln in enumerate(lines):
         if stufen[i] == ZITAT_ZU:
@@ -1970,10 +1970,12 @@ def _urteil_zeilen(lines, stufen, verdict, blockers):
         elif (m and stufen[i] == SICHTBAR
               and _URTEIL_REST_RE.match(ln[m.end():])):
             ja_idx = i
+            erstes_ja = i if erstes_ja is None else erstes_ja
         elif _URTEIL_ERWAEHNT_NEIN_RE.search(ln):
             erwaehnt.append(i)
     if nein_idx is None and verdict is None and ja_idx is not None:
-        spaeter = [i for i in erwaehnt if i > ja_idx]
+        # ab der ERSTEN Zustimmung: eine wiederholte loescht den Widerspruch nicht
+        spaeter = [i for i in erwaehnt if i > erstes_ja]
         if spaeter:
             nein_idx = spaeter[-1]
         else:
