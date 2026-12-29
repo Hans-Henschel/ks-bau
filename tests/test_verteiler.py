@@ -354,17 +354,18 @@ def test_transport_server_getrennt_von_origin(welt):
 
 
 @pytest.mark.parametrize('feld', ['nachricht', 'author', 'committer'])
-def test_geheimnis_in_commit_nachricht_sperrt(welt, feld):
+def test_geheimnis_in_commit_nachricht_sperrt(welt, feld, monkeypatch):
     t = welt['ticket']
     # Ausschliesslich synthetisches Scanner-Testmaterial.
     geheimnis = 'ghp_' + 'A' * 36
-    args = ['-c', 'core.hooksPath=NUL']
-    if feld == 'committer':
-        args += ['-c', 'user.name=' + geheimnis]
-    args += ['commit', '--allow-empty', '-qm', geheimnis if feld == 'nachricht' else 'Text']
-    if feld == 'author':
-        args += ['--author=' + geheimnis + ' <test@example.invalid>']
-    git(t, *args)
+    args = ['-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm',
+            geheimnis if feld == 'nachricht' else 'Text']
+    with monkeypatch.context() as commit_umgebung:
+        commit_umgebung.setenv('GIT_AUTHOR_NAME', geheimnis if feld == 'author' else 'Test')
+        commit_umgebung.setenv('GIT_AUTHOR_EMAIL', 'test@example.invalid')
+        commit_umgebung.setenv('GIT_COMMITTER_NAME', geheimnis if feld == 'committer' else 'Test')
+        commit_umgebung.setenv('GIT_COMMITTER_EMAIL', 'test@example.invalid')
+        git(t, *args)
     sha = git(t, 'rev-parse', 'HEAD')
     argv, _ = auftrag(welt)
     code, stdout, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=None)
