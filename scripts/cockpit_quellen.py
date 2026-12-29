@@ -1986,14 +1986,15 @@ def mutation_trend(lauf_id=None):
     import cockpit_erzeuger
     import herzschlag as hz
     import mutation_trend as mt
+    from welle_merge import TICKET_REPO  # ausdruecklich, nie aus dem Arbeitsordner
 
     gh = hz._bin_naht(hz.GH_BIN_ENV, "gh")
     if lauf_id is None:
-        liste = json.loads(aufruf([*gh, "api", "repos/{owner}/{repo}/actions/artifacts?name=%s&per_page=100"
-                                   % MUTATION_ARTEFAKT], timeout=MUTATION_GH_SEKUNDEN))
+        liste = json.loads(aufruf([*gh, "api", "repos/%s/actions/artifacts?name=%s&per_page=100"
+                                   % (TICKET_REPO, MUTATION_ARTEFAKT)], timeout=MUTATION_GH_SEKUNDEN))
     else:
-        liste = json.loads(aufruf([*gh, "api", "repos/{owner}/{repo}/actions/runs/%s/artifacts?name=%s&per_page=100"
-                                   % (lauf_id, MUTATION_ARTEFAKT)], timeout=MUTATION_GH_SEKUNDEN))
+        liste = json.loads(aufruf([*gh, "api", "repos/%s/actions/runs/%s/artifacts?name=%s&per_page=100"
+                                   % (TICKET_REPO, lauf_id, MUTATION_ARTEFAKT)], timeout=MUTATION_GH_SEKUNDEN))
     artefakte = liste["artifacts"]
     if liste["total_count"] == 0:
         raise OSError("kein Artefakt %s vorhanden" % MUTATION_ARTEFAKT if lauf_id is None
@@ -2010,8 +2011,8 @@ def mutation_trend(lauf_id=None):
                       % (len(artefakte), MUTATION_ARTEFAKT, max(a["created_at"] for a in artefakte)))
     jung = max(frisch, key=lambda a: a["created_at"])
     with arbeitsordner(cockpit_erzeuger.ausgabeort(), "mutation_trend") as temp:
-        aufruf([*gh, "run", "download", str(jung["workflow_run"]["id"]), "-n", MUTATION_ARTEFAKT, "-D", str(temp)],
-               timeout=MUTATION_GH_SEKUNDEN)
+        aufruf([*gh, "run", "download", str(jung["workflow_run"]["id"]), "-n", MUTATION_ARTEFAKT, "-D", str(temp),
+                "--repo", TICKET_REPO], timeout=MUTATION_GH_SEKUNDEN)
         datei = Path(temp) / "verlauf.jsonl"
         if not datei.is_file():
             raise OSError("Artefakt %s ohne verlauf.jsonl" % MUTATION_ARTEFAKT)

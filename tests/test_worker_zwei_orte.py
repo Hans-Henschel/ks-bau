@@ -1,0 +1,308 @@
+"""E1: Auftrags-Ort und Werkzeug-Ort getrennt. Echte Starter-Kette, nur Prozess-Grenzen ersetzt; keine Wecker."""
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import worker_automationen as wau
+import worker_start as ws
+import worker_tafel as wt
+import wurzeln
+from test_worker_start import AUFTRAG, Fake, HEUTE
+from worker_ablage import WorkerFehler
+
+KLON_URL = "https://example.invalid/team/ks-bau.git"
+
+
+def repo(p):
+    (p / ".git").mkdir(parents=True)
+    (p / "scripts").mkdir()
+    (p / "scripts/worker_start.py").write_text("# starter", encoding="utf-8")
+    (p / "scripts/worker_aufraeumen.py").write_text("# script", encoding="utf-8")
+    (p / "docs/worker").mkdir(parents=True)
+    (p / "docs/worker/aufraeumen.md").write_text(AUFTRAG.format(modell="nein"), encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def orte(tmp_path, monkeypatch):
+    """(Auftrags-Ort, Werkzeug-Klon); die origin-Frage an git beantwortet eine Naht."""
+    auftrag, klon = repo(tmp_path / "auftrag"), repo(tmp_path / "ks-bau/_haupt")
+    for name in ("KS_AUFTRAG_ORT", "KS_MAIN_ROOT", "MAIN_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    monkeypatch.setenv("REPO_ROOT", str(auftrag))
+    monkeypatch.setattr(wurzeln, "_origin_adresse", lambda pfad, *args: (0, KLON_URL))
+    monkeypatch.setattr(ws, "_HERE", klon / "scripts")
+    monkeypatch.setattr(ws, "_repo", lambda: auftrag)
+    monkeypatch.setattr(ws, "startort_hauptordner", lambda: str(auftrag))
+    monkeypatch.setattr(wau, "_HERE", klon / "scripts")
+    monkeypatch.setattr(wau, "wecker_hauptordner", lambda: auftrag.as_posix())
+    return auftrag, klon
+
+
+def mitschreiben(fake, monkeypatch):
+    pfade, original = [], fake.festes_skript
+
+    def skript(p, **kw):
+        pfade.append(Path(p))
+        return original(p, **kw)
+
+    monkeypatch.setattr(fake, "festes_skript", skript)
+    return pfade
+
+
+# Naechster: test_routine_ohne_modell_kein_adapter; dort sind Auftrag und Werkzeug eins.
+# Rueckverfolgung: Plan E1 Geplante Tests | Skript aus dem Werkzeug-Ort, Auftrag aus dem Auftrags-Ort
+def test_skript_aus_werkzeug_auftrag_aus_auftragsort(orte, monkeypatch):
+    auftrag, klon = orte
+    monkeypatch.setattr(ws, "_lauf", lambda argv, cwd, *a, **kw: SimpleNamespace(
+        returncode=0, stdout=("c" if Path(cwd) == klon else "d") * 40, stderr=""))
+    (klon / "docs/worker/aufraeumen.md").unlink()     # der Auftrag liegt nur am Auftrags-Ort
+    fake = Fake(auftrag, modell="nein")
+    pfade, aus = mitschreiben(fake, monkeypatch), []
+    assert ws.starten("aufraeumen", True, aussen=fake, heute=HEUTE, ausgabe=aus.append) == 0, aus
+    assert pfade == [klon / "scripts/worker_aufraeumen.py"]
+    assert "Skriptstand ccccccccc" in "\n".join(aus)
+    assert wau.precheck_befehl() == "python %s/scripts/worker_automationen.py precheck" % klon.as_posix()
+
+
+# Rueckverfolgung: Plan E1 Geplante Tests | ohne KS_SYSTEM_ORT oder Hauptordner gleich Kopie bricht vor jedem Skript ab
+@pytest.mark.parametrize("lage", ["ohne_system_ort", "hauptordner_ist_kopie"])
+def test_loeschschutz_bricht_vor_jedem_skript_ab(orte, monkeypatch, lage):
+    auftrag, klon = orte
+    if lage == "ohne_system_ort":
+        monkeypatch.delenv("KS_SYSTEM_ORT")
+    else:
+        monkeypatch.setenv("KS_MAIN_ROOT", str(klon))
+    fake = Fake(auftrag, modell="nein")
+    pfade, aus = mitschreiben(fake, monkeypatch), []
+    assert ws.starten("aufraeumen", True, aussen=fake, heute=HEUTE, ausgabe=aus.append) == ws.EXIT_FEHLSCHLAG
+    assert pfade == [] and "Loesch-Schutz" in "\n".join(aus)
+    kinder, abgelegt = [], []
+    gekapselt = SimpleNamespace(durchreichen=kinder.append,
+                                bericht_ablegen=lambda *a, **kw: abgelegt.append(a[2]))
+    assert ws.langfuse_preise(gekapselt) == ws.EXIT_FEHLSCHLAG
+    assert kinder == [] and "Loesch-Schutz" in abgelegt[0]
+
+
+# Rueckverfolgung: Plan E1 Geplante Tests | fehlender oder leerer Ort bricht ab; Ticket-Ordner abgelehnt
+def test_auftragsort_fehlt_oder_leer_bricht_ab(orte, tmp_path, monkeypatch):
+    monkeypatch.setitem(ws.__dict__, "_REPO", None)
+    ohne = tmp_path / "ohne"
+    ohne.mkdir()
+    for wert in ("", "   ", str(ohne)):
+        monkeypatch.setenv("KS_AUFTRAG_ORT", wert)     # REPO_ROOT bleibt gueltig: kein Ausweichen dorthin
+        with pytest.raises(WorkerFehler, match="KS_AUFTRAG_ORT"):
+            wt.werkstatt_wurzel()
+    gut = repo(tmp_path / "anderswo")
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(gut))
+    assert wt.werkstatt_wurzel() == gut
+    ticket = repo(tmp_path / "Bau_System.worktrees" / "7")
+    with pytest.raises(WorkerFehler, match="Ticket-Ordner"):
+        ws.auftragsort_pruefen(ticket)
+
+
+def git_naht(klon_oder_alle, rufe, nachgezogen):
+    def git(wurzel, *args):
+        rufe.append((Path(wurzel).as_posix(), args[0]))
+        if args == ("rev-parse", "origin/main"):
+            return "neu"
+        if args == ("rev-parse", "HEAD"):
+            return "neu" if Path(wurzel).as_posix() in nachgezogen else "alt"
+        return ""
+
+    return git
+
+
+# Rueckverfolgung: Plan E1 Geplante Tests | Vorpruefung zieht beide nach
+def test_vorpruefung_zieht_beide_orte_nach(orte):
+    auftrag, klon = orte
+    rufe, nachgezogen = [], []
+
+    def kind(wurzel, rest):
+        nachgezogen.append(Path(wurzel).as_posix())
+        return 0, "ok"
+
+    assert wau.precheck(git=git_naht(None, rufe, nachgezogen), kind=kind, ausgabe=lambda z: None,
+                        uhr=lambda: 0.0) == wau.EXIT_OK
+    beide = [klon.as_posix(), auftrag.as_posix()]
+    assert nachgezogen == beide
+    assert [ort for ort, befehl in rufe if befehl == "fetch"] == beide
+
+
+# Rueckverfolgung: Plan E1 Geplante Tests | erster Ort nicht nachziehbar: Abbruch, Meldung nennt ihn, zweiter unberuehrt
+def test_vorpruefung_bricht_beim_ersten_ort_ab(orte):
+    auftrag, klon = orte
+    rufe, zeilen = [], []
+    assert wau.precheck(git=git_naht(None, rufe, []), kind=lambda *_: (1, "eigene Aenderungen"),
+                        ausgabe=zeilen.append, uhr=lambda: 0.0) == wau.EXIT_ABWEICHUNG
+    assert {ort for ort, _ in rufe} == {klon.as_posix()}
+    assert any(klon.as_posix() in z and "Abbruch" in z for z in zeilen)
+    assert any("eigene Aenderungen" in z for z in zeilen)
+
+
+# Naechster: test_skript_aus_werkzeug_auftrag_aus_auftragsort; dort laeuft alles aus der Kopie.
+# Rueckverfolgung: Auftrag Nachbesserung Punkt 5 | nur Klon oder Hauptordner
+def test_werkzeug_ort_aus_ticket_ordner_bricht_ab(orte, tmp_path, monkeypatch):
+    auftrag, klon = orte
+    ticket = repo(tmp_path / "Bau_System.worktrees" / "7")
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrag))
+    monkeypatch.setattr(wau, "_HERE", ticket / "scripts")
+    with pytest.raises(WorkerFehler, match="Wecker-Text"):
+        wau.precheck_befehl()
+    monkeypatch.setattr(wau, "_HERE", auftrag / "scripts")      # Hauptordner bleibt erlaubt
+    assert auftrag.as_posix() in wau.precheck_befehl()
+
+
+# Naechster: test_abgekoppelt_startet_kind_mit_ergebnis_block; dort ist der Ort gueltig.
+# Rueckverfolgung: Auftrag Nachbesserung Punkt 6 | keine Marke ohne Ergebnis, sondern eine FEHLER-Zeile
+def test_abgekoppelt_schlechter_auftragsort_ohne_start_marke(tmp_path, monkeypatch):
+    marken, aus = [], []
+    monkeypatch.setitem(ws.__dict__, "_REPO", None)
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(tmp_path))         # ohne docs/worker
+    monkeypatch.setattr(ws, "_echt_start", lambda *a, **kw: None)
+    monkeypatch.setattr(ws, "start_marke_schreiben", lambda *a, **kw: marken.append(a))
+    rc = ws._abgekoppelt_starten("aufraeumen", ausgabe=lambda z, **kw: aus.append(z))
+    assert rc == ws.EXIT_FEHLSCHLAG and marken == []
+    assert any(z.startswith("FEHLER · aufraeumen") and "KS_AUFTRAG_ORT" in z for z in aus), aus
+
+
+# Naechster: test_lokale_git_lesungen_teilen_sammelfrist; dort gibt es nur einen Ort.
+# Rueckverfolgung: Auftrag Nachbesserung Punkt 3 | zieht dieselben Orte nach wie _precheck_orte()
+def test_chef_tor_zieht_beide_orte_nach(orte, monkeypatch):
+    import chef_lage as cl
+    import welle_merge
+    auftrag, klon = orte
+
+    def git(haupt, *args, check=True, frist=None):
+        alt = Path(haupt).as_posix() == klon.as_posix()          # nur die Kopie haengt zurueck
+        aus = {("rev-parse", "HEAD"): "alt" if alt else "neu", ("rev-parse", "origin/main"): "neu",
+               ("rev-parse", "--git-path", "FETCH_HEAD"): "fehlt"}.get(args, "")
+        if args[0] == "rev-list":
+            aus = "2"
+        if args[0] == "log":
+            aus = "2000-01-01T00:00:00+00:00"
+        return SimpleNamespace(stdout=aus, returncode=0)
+
+    monkeypatch.setattr(cl, "_git", git)
+    monkeypatch.setattr(cl.ablage, "chef_nachzug_lesen",
+                        lambda: {"ok_utc": cl.jetzt().isoformat(), "art": "abgelehnt", "grund": "g"})
+    punkte = cl.rueckstand_lesen()
+    assert [(p["schluessel"], p["klasse"]) for p in punkte] == [("werkzeugort", "Hauptordner-Rückstand")]
+    gezogen, enden = [], []
+
+    def nachzug(repo_ort, haupt, *a, **kw):
+        gezogen.append(Path(haupt).as_posix())
+        return SimpleNamespace(status="LANDED", message="ok")
+
+    monkeypatch.setattr(welle_merge, "_pr_nachzug_unter_g", nachzug)
+    monkeypatch.setattr(cl.ablage, "chef_nachzug_ende", lambda *a, **kw: enden.append(a))
+    assert cl.nachziehen_kern("lauf") == 0
+    assert gezogen == [klon.as_posix(), auftrag.as_posix()] and enden[0][1] == "ok", enden
+
+
+# Naechster: tests/test_langfuse_bewertung.py (Stichprobe); dort gibt es nur ein Repo.
+# Rueckverfolgung: Auftrag Nachbesserung Punkt 4 | erst als nicht aufloesbar, wenn er in beiden Repos fehlt
+def test_go_stichprobe_prueft_commit_in_beiden_repos(orte, monkeypatch):
+    import langfuse_bewertung as lb
+    auftrag, klon = orte
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrag))
+    monkeypatch.setattr(lb, "__file__", str(klon / "scripts" / "langfuse_bewertung.py"))
+
+    def git(args, *, input=None, ort=None):
+        aus = ""
+        if args[0] == "cat-file":
+            sha = input.split("^")[0]
+            aus = "%s commit" % sha if ort == klon.resolve() and sha == "beef" else input.strip() + " missing"
+        if args[0] == "show":
+            aus = "1\nkein Ticket"
+        return SimpleNamespace(stdout=aus, stderr="", returncode=0)
+
+    monkeypatch.setattr(lb, "_stichprobe_git", git)
+    faelle = [{"expected": {"verdict": "GO"}, "metadata": {"stand": "sauber", "commit": sha},
+               "input": {"papier": []}} for sha in ("beef", "dead")]
+    gruende = {}
+    lb.stichprobe_pool(faelle, gruende=gruende)
+    assert gruende["Ticket nicht bestimmbar"] == 1 and gruende["Commit nicht aufloesbar"] == 1, gruende
+
+
+# Rueckverfolgung: Plan E1 Geplante Tests | Klon-Erkennung nach Umzug an einen anderen Elternordner
+def test_klon_erkennung_nach_umzug(tmp_path):
+    def git(*args):     # 60 s: grosszuegig, ein Haenger endet rot (H6)
+        subprocess.run(["git", *args], check=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    alt = tmp_path / "a" / "ks-bau" / "_haupt"
+    alt.mkdir(parents=True)
+    git("init", "-q", str(alt))
+    git("-C", str(alt), "remote", "add", "origin", KLON_URL)
+    assert wurzeln.ist_werkzeug_klon(alt)
+    neu = tmp_path / "b" / "tiefer" / "ks-bau" / "_haupt"
+    neu.parent.mkdir(parents=True)
+    alt.rename(neu)
+    assert wurzeln.ist_werkzeug_klon(neu)
+    git("-C", str(neu), "remote", "set-url", "origin", "git@example.invalid:team/kalter-stern.git")
+    assert not wurzeln.ist_werkzeug_klon(neu)
+
+
+# Naechster: test_go_stichprobe_prueft_commit_in_beiden_repos; dort endet es bei der Ziehung, nicht beim Export.
+# Rueckverfolgung: Auftrag Punkt 1 | das Repo, in dem der Commit gefunden wurde, mitgeben und dort benutzen
+def test_go_nachpruefung_und_sichtung_exportieren_aus_dem_fund_repo(orte, monkeypatch):
+    import go_nachpruefung as gn
+    import go_sichtung_lauf as gs
+    import langfuse_bewertung as lb
+    auftrag, klon = orte
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrag))
+    monkeypatch.setattr(lb, "__file__", str(klon / "scripts" / "langfuse_bewertung.py"))
+    liegt = {"beef": klon.resolve(), "cafe": auftrag}
+
+    def git(args, *, input=None, ort=None):
+        sha = args[-1].split("^")[0]
+        return SimpleNamespace(returncode=0 if liegt[sha] == (ort or auftrag) else 1, stdout="", stderr="")
+
+    exporte = []
+
+    def export(commit, ordner, repo=None):
+        exporte.append((commit, Path(repo or ".")))
+        raise ValueError("Ende der Probe")
+
+    monkeypatch.setattr(lb, "_stichprobe_git", git)
+    monkeypatch.setattr(gn.gc, "_stand_exportieren", export)
+    monkeypatch.setattr(gn.gc, "_blind_basis_anlegen", lambda lauf: auftrag.parent / "basis" / lauf)
+    monkeypatch.setattr(gn.gc, "_blind_basis_entfernen", lambda basis: None)
+    monkeypatch.setattr(gn, "modell_waehlen", lambda *a, **kw: {"cli": "c", "model": "m"})
+    monkeypatch.setattr(gn, "melden", lambda text: None)
+    monkeypatch.setattr(gs, "ausfall_ablegen", lambda *a: None)
+    for sha in ("beef", "cafe"):
+        fall = {"metadata": {"pruefung_id": "p", "pruef_platz": 1, "pruef_versuch": 1, "model": "m",
+                             "stand": "sauber", "commit": sha},
+                "expected": {"verdict": "GO", "begruendung": "b", "begruendung_gekuerzt": False},
+                "input": {"prompt": "p", "papier": []}}
+        register = SimpleNamespace(abbruch_laeuft=lambda: False, austragen=lambda slot: None)
+        assert gn.fall_pruefen(fall, register) is False
+        gs.gruppe_sichten(7, [("p", 1, "k", fall)], "m", {"ausfall": 0})
+    je_sha = {sha: {repo for c, repo in exporte if c == sha} for sha in ("beef", "cafe")}
+    assert je_sha == {"beef": {klon.resolve()}, "cafe": {auftrag}}, exporte
+
+
+# Naechster: test_abgekoppelt_schlechter_auftragsort_ohne_start_marke; dort faellt der Auftrags-Ort, nicht die Herkunft.
+# Rueckverfolgung: Auftrag Punkt 2 | In den geschuetzten Block ziehen und vor der Start-Marke pruefen
+def test_herkunft_nicht_lesbar_endet_mit_ergebnis_statt_traceback(orte, tmp_path, monkeypatch):
+    auftrag, klon = orte
+    monkeypatch.setattr(wurzeln, "_origin_adresse", lambda pfad, *args: (1, ""))
+    marken, zeilen, aus = [], [], []
+    monkeypatch.setattr(ws, "start_marke_schreiben", lambda *a, **kw: marken.append(a))
+    monkeypatch.setattr(ws, "_letzter_lauf", lambda routine: (None, 0))
+    fake = Fake(auftrag, modell="nein")
+    monkeypatch.setattr(fake, "bericht_ablegen", lambda *a, **kw: zeilen.append((a[1], kw.get("kennung"))))
+    with ws._lauf_kontext("kennung-kind", True):       # abgekoppeltes Kind: die Marke steht schon
+        rc = ws.starten("aufraeumen", aussen=fake, heute=HEUTE, ausgabe=aus.append)
+    assert rc == ws.EXIT_FEHLSCHLAG and zeilen == [("fehler", "kennung-kind")] and marken == []
+    text = "\n".join(aus)
+    assert "FEHLER · aufraeumen" in text and "ERGEBNIS · aufraeumen" in text and "origin" in text, text
+    monkeypatch.setattr(ws, "_echt_start", lambda *a, **kw: None)
+    aus.clear()
+    rc = ws._abgekoppelt_starten("aufraeumen", ausgabe=lambda z, **kw: aus.append(z))
+    assert rc == ws.EXIT_FEHLSCHLAG and marken == [], aus
+    assert any(z.startswith("ERGEBNIS · aufraeumen") for z in aus), aus

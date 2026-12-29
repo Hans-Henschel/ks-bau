@@ -62,7 +62,7 @@ def holen(tag):
     anfang, ende = fenster(tag)
     suche = "merged:%s..%s" % (anfang.isoformat(timespec="seconds"), ende.isoformat(timespec="seconds"))
     try:
-        roh = ts._gh("pr", "list", "--state", "merged", "--base", "main", "--limit", str(PR_HOECHSTZAHL + 1),
+        roh = ts._gh("pr", "list", "--repo", ts.TICKET_REPO, "--state", "merged", "--base", "main", "--limit", str(PR_HOECHSTZAHL + 1),
                      "--search", suche, "--json", PR_FELDER)
     except SystemExit as exc:
         raise RuntimeError(str(exc.code)) from exc

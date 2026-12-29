@@ -1,0 +1,172 @@
+"""E3: `worker_automationen.py umstellen`. Orca ist eine Naht, Orte sind Wegwerf-Ordner; kein echter Wecker."""
+import copy
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import worker_automationen as wau
+import wurzeln
+from worker_ablage import WorkerFehler
+
+RAEUMEN = "KS-Worker-orte-raeumen"
+
+
+def _repo(pfad):
+    (pfad / "scripts").mkdir(parents=True)
+    (pfad / "scripts/worker_automationen.py").write_text("# x", encoding="utf-8")
+    return pfad
+
+
+@pytest.fixture
+def lage(tmp_path, monkeypatch):
+    """(Hauptordner, Klon, Sicherungs-Ordner) in Wegwerf-Ordnern; die origin-Frage an git beantwortet eine Naht."""
+    haupt = _repo(tmp_path / "Bau_System")
+    klon = _repo(tmp_path / "Bau_System.fremd" / "ks-bau" / "_haupt")
+    for name in ("KS_AUFTRAG_ORT", "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT", "KS_FREMD_ABLAGE",
+                 "KS_WORKTREES_ROOT", "KS_TICKET_WORKTREES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    ablage = Path(os.environ["KS_ABLAGE_ORDNER"])      # Wegwerf-Ordner aus conftest
+    monkeypatch.setattr(wurzeln, "_origin_adresse", lambda pfad, *a: (0, "https://example.invalid/t/ks-bau.git"))
+    monkeypatch.setattr(wau, "_HERE", klon / "scripts")
+    monkeypatch.setattr(wau, "wecker_hauptordner", lambda: haupt.as_posix())
+    return haupt.as_posix(), klon.as_posix(), ablage
+
+
+def wecker(haupt, name, nr, an=True):
+    prompt = ('Führe aus: `python "%s/scripts/worker_start.py" x --abgekoppelt`.\n'
+              'Danach `python "%s\\scripts\\worker_start.py" warten x` – "wörtlich" melden.\n'
+              'Lies %s/docs/worker/x.md.' % (haupt, haupt.replace("/", "\\"), haupt))
+    return {"id": "id-%d" % nr, "name": name, "enabled": an, "rrule": "0 4 * * *", "timezone": "Europe/Berlin",
+            "missedRunGraceMinutes": 525600, "prompt": prompt,
+            "precheck": {"command": "python %s/scripts/worker_automationen.py precheck" % haupt,
+                         "timeoutSeconds": 180},
+            "bot": {"botId": "b1", "runsIn": "new", "agentSetup": {"launch": {"model": "claude-haiku-4-5"}}}}
+
+
+class Orca:
+    def __init__(self, eintraege, verfaelschen=None):
+        self.stand = copy.deepcopy(eintraege)
+        self.aufrufe = []
+        self.verfaelschen = verfaelschen
+
+    def __call__(self, argv):
+        self.aufrufe.append(list(argv))
+        if argv[:2] == ["automations", "list"]:
+            return 0, json.dumps({"ok": True, "result": {"automations": self.stand}}), ""
+        assert argv[:2] == ["automations", "edit"], argv
+        ziel = next(w for w in self.stand if w["id"] == argv[2])
+        for flag, wert in zip(argv[3::2], argv[4::2]):
+            if flag == "--prompt":
+                ziel["prompt"] = wert
+            else:
+                assert flag == "--precheck", flag
+                ziel["precheck"]["command"] = wert
+        if self.verfaelschen:
+            self.verfaelschen(ziel)
+        return 0, "{}", ""
+
+    def edits(self):
+        return [a for a in self.aufrufe if a[1] == "edit"]
+
+
+def lauf(orca, **kw):
+    aus = []
+    assert wau.umstellen(orca=orca, ausgabe=aus.append, **kw) == wau.EXIT_OK
+    return "\n".join(aus)
+
+
+# Naechster: test_anlegen_ohne_ausfuehren (Anlegen); ein Trockenlauf des Umstellens ist nirgends geprueft.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | Trockenlauf aendert nichts
+def test_trockenlauf_aendert_nichts(lage, tmp_path, monkeypatch):
+    haupt, klon, ablage = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1), wecker(haupt, RAEUMEN, 2)])
+    vorher = copy.deepcopy(orca.stand)
+    for zurueck in (False, True):
+        lauf(orca, zurueck=zurueck)
+    ticket = _repo(tmp_path / "Bau_System.worktrees" / "7")
+    monkeypatch.setattr(wau, "_HERE", ticket / "scripts")
+    text = lauf(orca)
+    assert "%s/scripts/worker_start.py" % klon in text and "Trockenlauf" in text, text
+    with pytest.raises(WorkerFehler, match="Werkzeug-Kopie"):
+        wau.umstellen(ausfuehren=True, orca=orca, ausgabe=lambda z: None)
+    assert orca.stand == vorher and orca.edits() == [] and not (ablage / "wecker-umstellen").exists()
+
+
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | nur der Pfad aendert sich
+def test_nur_der_pfad_aendert_sich(lage):
+    haupt, klon, _ = lage
+    fremd = dict(wecker(haupt, "Briefing", 3), prompt="Lies %s/docs/a.md" % haupt)
+    fremd["precheck"] = {"command": "exit 0", "timeoutSeconds": 60}
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1), wecker(haupt, "KS-Neuerungen-Bericht", 2, an=False), fremd])
+    vorher = copy.deepcopy(orca.stand)
+    text = lauf(orca, ausfuehren=True)
+    for alt, neu in zip(vorher[:2], orca.stand[:2]):
+        soll = copy.deepcopy(alt)
+        soll["prompt"] = (alt["prompt"].replace(haupt + "/scripts/", klon + "/scripts/")
+                          .replace(haupt.replace("/", "\\") + "\\scripts\\", klon.replace("/", "\\") + "\\scripts\\"))
+        soll["precheck"]["command"] = alt["precheck"]["command"].replace(haupt, klon)
+        assert neu == soll
+    assert orca.stand[2] == fremd
+    assert "Briefing · nur genannt" in text and "%s/docs/worker/x.md" % haupt in text, text
+    assert [a[1] for a in orca.aufrufe] == ["list", "edit", "list", "edit", "list"]
+    lauf(orca, ausfuehren=True)
+    assert len(orca.edits()) == 2      # zweiter Lauf: nichts mehr zu aendern
+
+
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--zurueck` stellt byte-gleich her
+def test_zurueck_stellt_gleich_her(lage):
+    haupt, klon, ablage = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1)])
+    vorher = copy.deepcopy(orca.stand)
+    lauf(orca, ausfuehren=True)
+    sicherung = ablage / "wecker-umstellen" / "id-1.json"
+    erste = sicherung.read_bytes()
+    orca.stand[0]["prompt"] = "von Hand: %s/scripts/y.py" % haupt
+    lauf(orca, ausfuehren=True)
+    assert sicherung.read_bytes() == erste      # Sicherung des Ursprungs bleibt
+    lauf(orca, ausfuehren=True, zurueck=True)
+    assert orca.stand == vorher
+    zahl = len(orca.edits())
+    lauf(orca, ausfuehren=True, zurueck=True)
+    assert len(orca.edits()) == zahl
+
+
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | abweichendes Ruecklesen ist laut
+@pytest.mark.parametrize("verfaelschen", [
+    lambda w: w.update(prompt=w["prompt"].replace("ü", "?")),
+    lambda w: w.update(enabled=not w["enabled"]),
+    lambda w: w["precheck"].update(timeoutSeconds=60),
+    lambda w: w["bot"]["agentSetup"]["launch"].update(model="claude-sonnet-4-5"),
+])
+def test_abweichendes_ruecklesen_ist_laut(lage, verfaelschen):
+    haupt, _, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1), wecker(haupt, "KS-Worker-b", 2)], verfaelschen)
+    with pytest.raises(WorkerFehler, match="umstellen --zurueck --nur KS-Worker-a --ausfuehren"):
+        wau.umstellen(ausfuehren=True, orca=orca, ausgabe=lambda z: None)
+    assert len(orca.edits()) == 1
+
+
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | ausgeschaltet bleibt ausgeschaltet
+def test_ausgeschaltet_bleibt_ausgeschaltet(lage):
+    haupt, klon, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1, an=False)])
+    lauf(orca, ausfuehren=True)
+    assert orca.stand[0]["enabled"] is False and klon in orca.stand[0]["prompt"]
+    assert set(orca.edits()[0][3::2]) == {"--prompt", "--precheck"}
+
+
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--ausfuehren` ohne `--nur` aendert `orte-raeumen` nicht
+def test_ohne_nur_bleibt_orte_raeumen(lage):
+    haupt, klon, _ = lage
+    orca = Orca([wecker(haupt, RAEUMEN, 1), wecker(haupt, "KS-Worker-a", 2)])
+    vorher = copy.deepcopy(orca.stand)
+    text = lauf(orca, ausfuehren=True)
+    assert orca.stand[0] == vorher[0] and klon in orca.stand[1]["prompt"]
+    assert "ausgelassen" in text and "--nur %s" % RAEUMEN in text, text
+    lauf(orca, ausfuehren=True, nur="orte-raeumen")
+    assert klon in orca.stand[0]["prompt"]
+    with pytest.raises(WorkerFehler, match="gibt-es-nicht"):
+        wau.umstellen(nur="gibt-es-nicht", orca=orca, ausgabe=lambda z: None)

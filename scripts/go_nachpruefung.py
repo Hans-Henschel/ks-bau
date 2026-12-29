@@ -371,7 +371,8 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
         basis = gc._blind_basis_anlegen(lauf_id)
         slot = "%s:%d" % (lauf_id, nr)
         try:
-            stand = gc._stand_exportieren(m["commit"], basis)
+            repo = lb.commit_repo(m["commit"])     # None = ein Repo: Arbeitsordner wie bisher
+            stand = gc._stand_exportieren(m["commit"], basis, **({"repo": repo} if repo else {}))
             # SYS-WORKER-01 P-DAEMON (#1846): gehoert der bereitgestellte Stand
             # offensichtlich zu einem Fremd-Repo, ist der Fall ohne Modell-Lauf
             # unentscheidbar (Vermerk nimmt ihn aus der Ziehung). Nur der erste

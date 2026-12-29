@@ -125,7 +125,9 @@ def gruppe_sichten(nr, faelle, modell, zaehler):
             for i, (_, _, _, fall) in enumerate(offen):
                 fallordner = basis / "faelle" / str(i)
                 fallordner.mkdir(parents=True)
-                staende.append(gc._stand_exportieren(fall["metadata"]["commit"], fallordner))
+                commit = fall["metadata"]["commit"]
+                repo = lb.commit_repo(commit)     # None = ein Repo: Arbeitsordner wie bisher
+                staende.append(gc._stand_exportieren(commit, fallordner, **({"repo": repo} if repo else {})))
             prompt = basis / "auftrag.txt"
             atomic_write_text(str(prompt), auftrag_bauen(offen, staende), caller_hint="go_sichtung")
             papiere = [str(prompt.resolve())]
