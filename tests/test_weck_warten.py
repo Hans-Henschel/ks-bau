@@ -306,6 +306,8 @@ def test_unzustellbar_endet_nach_frist(welt, capsys, fall):
     assert welt.eintragen("pr", 123, "--frist-stunden", "1") == 0
     welt.sitzung = fall != "keine_sitzung"
     welt.sendefehler = fall == "sendefehler"
+    welt.jetzt = START + datetime.timedelta(hours=1)
+    welt.takt()
     welt.jetzt = START + datetime.timedelta(hours=24, minutes=59)
     welt.takt()
     assert welt.eintrag()["ausgang"] == "frist"  # erkannt und gemerkt, noch nicht zugestellt
@@ -378,3 +380,13 @@ def test_hoechstens_ein_eintrag_je_takt(welt):
     assert takt_nach(239) == ["123", "124"]  # 299 s nach dem ersten: noch nicht faellig
     assert takt_nach(1) == ["123", "124", "123"]
     assert takt_nach(30) == ["123", "124", "123", "124"]
+
+
+def test_unzustellbar_zaehlt_ab_erkennen(welt):
+    """Rechner-Pause weit ueber die Frist hinaus: der erste Sendefehler ist nicht endgueltig."""
+    assert welt.eintragen("pr", 123, "--frist-stunden", "1") == 0
+    welt.sendefehler = True
+    for stunden, erwartet in ((100, "frist"), (123, "frist"), (124, "unzustellbar")):
+        welt.jetzt = START + datetime.timedelta(hours=stunden)
+        welt.takt()
+        assert welt.eintrag()["ausgang"] == erwartet

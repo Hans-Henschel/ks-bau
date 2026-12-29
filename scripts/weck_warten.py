@@ -7,8 +7,8 @@
     python scripts/weck_warten.py zurueckziehen <eigene-nr> --auf pr|ticket --repo <owner/name> --nr <n>
 
 Der Dauerlauf (herzschlag_dauer.lauf_takte) ruft `takt()` und weckt genau einmal mit dem Ausgang
-`gelandet`, `gescheitert` oder `frist`; bleibt er UNZUSTELLBAR_STUNDEN nach der Frist ohne
-zustellbare Sitzung, endet der Eintrag mit `unzustellbar`. Ablage je Rechner: weck_warteliste.json.
+`gelandet`, `gescheitert` oder `frist`; bleibt er UNZUSTELLBAR_STUNDEN nach Frist und erstem
+Erkennen ohne zustellbare Sitzung, endet der Eintrag mit `unzustellbar`. Ablage je Rechner: weck_warteliste.json.
 """
 import argparse
 import datetime
@@ -30,8 +30,9 @@ LISTE_NAME = "weck_warteliste.json"
 ABFRAGE_S = 300
 # Wert: 24 h, BAUCH; je Eintrag waehlbar. Folge: danach ist ein Wecken mit `frist` faellig.
 FRIST_STUNDEN = 24
-# Wert: 24 h nach `frist_bis`, BAUCH. Folge: danach endet der Eintrag mit `unzustellbar`, keine
-# Abfrage und kein Wecken mehr; `zeigen` und `herzschlag.py lage` nennen ihn.
+# Wert: 24 h, BAUCH; ab dem spaeteren aus `frist_bis` und dem ersten Erkennen des Ausgangs (`erkannt`),
+# damit nach langer Rechner-Pause nicht der erste Sendefehler endgueltig ist. Folge: danach endet der
+# Eintrag mit `unzustellbar`, keine Abfrage und kein Wecken mehr; `zeigen` und `lage` nennen ihn.
 UNZUSTELLBAR_STUNDEN = 24
 # Wert: 60 s, gleich cockpit_quellen.DAUER_STEMPEL_FRISCH_S. Folge: ein aelterer Stempel gilt als
 # toter Lauf, `eintragen` verweigert; auch ein sehr langer Takt kann so einmal verweigert werden.
@@ -159,7 +160,8 @@ def _bearbeiten(schluessel, eintrag):
         if ausgang is None and _jetzt() >= frist:
             ausgang = "frist"
         if ausgang is not None:  # vor dem Senden merken: ein Sendefehler darf ihn nicht verlieren
-            _vermerken(schluessel, eintrag["eingetragen"], {"ausgang": ausgang})
+            eintrag.update(ausgang=ausgang, erkannt=_jetzt().isoformat())
+            _vermerken(schluessel, eintrag["eingetragen"], {"ausgang": ausgang, "erkannt": eintrag["erkannt"]})
     geweckt = None
     if ausgang is not None:
         try:
@@ -170,8 +172,10 @@ def _bearbeiten(schluessel, eintrag):
             _gesendet.add(marke)
             geweckt = _jetzt().isoformat()
     stand = ausgang
-    if ausgang is not None and not geweckt and _jetzt() >= frist + datetime.timedelta(hours=UNZUSTELLBAR_STUNDEN):
-        stand = "unzustellbar"
+    if ausgang is not None and not geweckt:
+        ab = max(frist, datetime.datetime.fromisoformat(eintrag["erkannt"]))
+        if _jetzt() >= ab + datetime.timedelta(hours=UNZUSTELLBAR_STUNDEN):
+            stand = "unzustellbar"
     _vermerken(schluessel, eintrag["eingetragen"],
                {"geweckt": geweckt, "ausgang": stand, "letzter_fehler": fehler})
 
@@ -255,7 +259,7 @@ def cmd_eintragen(args):
     eintrag = {"wartend": args.wartend, "art": args.auf, "repo": args.repo, "nr": args.nr,
                "eingetragen": jetzt.isoformat(),
                "frist_bis": (jetzt + datetime.timedelta(hours=args.frist_stunden)).isoformat(),
-               "geweckt": None, "ausgang": None, "letzter_fehler": None}
+               "geweckt": None, "ausgang": None, "erkannt": None, "letzter_fehler": None}
     schluessel = _schluessel(args.wartend, args.auf, args.repo, args.nr)
     if not ablage_zustand.aendere(LISTE_NAME, lambda alt: dict(alt, **{schluessel: eintrag}), melder=_werfen):
         raise ValueError("Warteliste nicht geschrieben")
