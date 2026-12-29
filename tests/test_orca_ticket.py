@@ -6166,6 +6166,84 @@ def test_t5325_lage_gleicher_ticket_pfad_fragt_richtigen_rechner(lage_welt, caps
     assert "#2701 · unbekannt (2 Ticket-Ordner in Orca, nicht eindeutig)" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("reihenfolge", [(0, 1), (1, 0), (0, 1, 2), (2, 1, 0)])
+def test_5994_lage_zweiter_arbeitsbereich_laeuft_durch(lage_welt, capsys, reihenfolge):
+    """Mehrere Arbeitsbereiche eines Hauptordners lassen alle Ticket-Zeilen stehen."""
+    w = lage_welt
+    _razer_welt(w)
+    umgebung = next(iter(w.fremd))
+    basis = {"repoId": "beispiel-repo", "path": "C:/beispiel/projekt", "branch": None}
+    arbeitsbereiche = [dict(basis), dict(basis, id="beispiel::workspace:eins"),
+                      dict(basis, id="beispiel::workspace:zwei")]
+    erwartet = [arbeitsbereiche[i] for i in reihenfolge]
+    w.fremd[umgebung]["worktrees"].extend(erwartet)
+    assert ot.main(["lage"], naht=w) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "#2700 · arbeitet · ZWISCHENSTAND", "#2701 · arbeitet · FERTIG"]
+    eintraege, herkunft, luecken = ot.lage_eintraege(w, "unvollstaendig")
+    assert not luecken
+    assert len(eintraege) == 2 + len(erwartet)
+    for original, erhalten in zip(erwartet, eintraege[-len(erwartet):]):
+        assert erhalten is original
+        assert herkunft.selektor(erhalten) == ("--environment", umgebung)
+
+
+def test_5994_ordnerlos_zweiter_arbeitsbereich_sperrt_nicht(lage_welt):
+    """Ein Hauptordner-Doppel darf die ordnerlose Vollsicht nicht sperren."""
+    w = lage_welt
+    _razer_welt(w)
+    umgebung = next(iter(w.fremd))
+    basis = {"repoId": "beispiel-repo", "path": "C:/beispiel/projekt", "branch": ""}
+    w.fremd[umgebung]["worktrees"].extend([
+        dict(basis, id="beispiel"), dict(basis, id="beispiel::workspace:eins")])
+    assert ot.ordnerlos_pruefen(w, "9999", "ruhen") is None
+    assert ("orca", "worktree", "list", "--environment", umgebung) in w.aufrufe
+    with pytest.raises(ot.Abbruch, match=f"Ordner liegt am Rechner {umgebung}"):
+        ot.ordnerlos_pruefen(w, "2701", "ruhen")
+
+
+@pytest.mark.parametrize("variante", ["andere_repoId", "zwei_ohne_kennung", "ohne_repoId",
+                                    "ticket_zweig", "ziffern_ordner", "drittes_doppel",
+                                    "repoId_kein_text", "repoId_leer", "ticket_zweig_kurz",
+                                    "id_kein_text", "branch_kein_text", "ziffern_ordner_punkt"])
+def test_5994_lage_echtes_doppel_bricht_ab(lage_welt, capsys, variante):
+    """Die Arbeitsbereich-Ausnahme laesst weder echte Doppel noch Ticket-Doppel durch."""
+    w = lage_welt
+    _razer_welt(w)
+    umgebung = next(iter(w.fremd))
+    basis = {"repoId": "beispiel-repo", "path": "C:/beispiel/projekt", "branch": ""}
+    eintraege = [dict(basis, id="beispiel"), dict(basis, id="beispiel::workspace:eins")]
+    if variante == "andere_repoId":
+        eintraege[1]["repoId"] = "anderes-beispiel-repo"
+    elif variante == "id_kein_text":
+        eintraege[0]["id"] = 123
+    elif variante == "branch_kein_text":
+        eintraege[0]["branch"] = 123
+    elif variante == "zwei_ohne_kennung":
+        eintraege[1].pop("id")
+    elif variante == "ohne_repoId":
+        eintraege[1].pop("repoId")
+    elif variante in ("ticket_zweig", "ticket_zweig_kurz"):
+        eintraege[1]["branch"] = ("refs/heads/" if variante == "ticket_zweig" else "") + "ticket/5994-kurz"
+    elif variante in ("ziffern_ordner", "ziffern_ordner_punkt"):
+        for e in eintraege:
+            e["path"] = "C:/beispiel/5994/." if variante == "ziffern_ordner_punkt" else "C:/beispiel/5994"
+    elif variante == "drittes_doppel":
+        eintraege.append(dict(basis, id="zweiter-ohne-kennung"))
+    elif variante == "repoId_kein_text":
+        for e in eintraege:
+            e["repoId"] = 123
+    elif variante == "repoId_leer":
+        for e in eintraege:
+            e["repoId"] = ""
+    w.fremd[umgebung]["worktrees"].extend(eintraege)
+    assert ot.main(["lage"], naht=w) == 1
+    ausgabe = capsys.readouterr()
+    assert not ausgabe.out
+    assert (f"Pfad {eintraege[-1]['path']} steht doppelt in der Liste von Host "
+            f"{w.ausgelassen[0]}; Zuordnung nicht eindeutig") in ausgabe.err
+
+
 def test_t5325_lage_doppelter_pfad_in_einer_liste_bricht_ab(lage_welt, capsys):
     """Absicherung: eine einzelne Fremd-Liste bleibt bei Pfad-Doppelung unlesbar."""
     w = lage_welt
