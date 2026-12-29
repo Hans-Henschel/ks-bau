@@ -22,10 +22,13 @@ Gruen als Absicherung bleiben: erster Meldungsteil, Datei-Zeile "fehlt; Erzeuger
 lesbar", Ausgang von Ebene 1 (beendet beziehungsweise lebt), keine zusaetzliche Wartezeit.
 """
 import functools
+import gc
 import json
 import re
 import sys
+import threading
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -200,6 +203,87 @@ class _Auswertung:
 # --------------------------------------------------------------------------- Lauf-Hilfen
 
 
+class _AuswertungsMitschrift:
+    """Nur der auswertende Faden: Aufrufe statt fremdlastabhaengiger Frist pruefen."""
+
+    def __init__(self):
+        self.aufrufe = []
+        self.warten = []
+        self.stapel = []
+        self.faden = threading.get_ident()
+        self.an = False
+
+    @staticmethod
+    def stelle(frame):
+        # Keine lokalen/privaten absoluten Pfade in der Diagnose veroeffentlichen.
+        return f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} ({frame.f_code.co_name})"
+
+    def profil(self, frame, ereignis, arg):
+        if ereignis in ("call", "c_call"):
+            if ereignis == "c_call":
+                name = getattr(arg, "__qualname__", arg.__name__)
+                modul = getattr(arg, "__module__", None)
+                if modul:
+                    name = f"{modul}.{name}"
+                kurz = arg.__name__.lower()
+                sperre = type(getattr(arg, "__self__", None))
+                sperren_eintritt = (kurz == "__enter__" and sperre.__module__ in
+                                   {"_thread", "_multiprocessing"})
+                if (kurz in {"sleep", "acquire", "acquire_lock", "select", "poll",
+                             "pause", "sigtimedwait", "sigwait", "sigwaitinfo"}
+                        or kurz.startswith(("wait", "sleep")) or sperren_eintritt):
+                    self.warten.append((name, self.stelle(frame)))
+                stelle = self.stelle(frame)
+            else:
+                name = f"{frame.f_globals['__name__']}.{frame.f_code.co_qualname}"
+                kurz = frame.f_code.co_name.lower()
+                if kurz in {"wait", "wait_for"} or (kurz == "join" and frame.f_globals['__name__'] == "threading"):
+                    self.warten.append((name, self.stelle(frame.f_back)))
+                stelle = self.stelle(frame.f_back)
+            self.stapel.append((name, stelle, time.perf_counter()))
+        elif ereignis in ("return", "c_return", "c_exception") and self.stapel:
+            name, stelle, beginn = self.stapel.pop()
+            self.aufrufe.append((name, stelle, time.perf_counter() - beginn))
+
+    def kernel(self, echt):
+        mitschrift = self
+        # Windows-API-Signaturen: Millisekunden-Position (0-basiert). Auch Ex-/Mehrfach-
+        # Varianten erfassen; unbekannte Wait*-APIs sind keine stillen Ausnahmen.
+        ms_position = {"WaitForSingleObject": 1, "WaitForSingleObjectEx": 1,
+                       "WaitForMultipleObjects": 3, "WaitForMultipleObjectsEx": 3,
+                       "SignalObjectAndWait": 2, "MsgWaitForMultipleObjects": 3,
+                       "MsgWaitForMultipleObjectsEx": 2}
+
+        class Kernel:
+            def __getattr__(self, name):
+                funktion = getattr(echt, name)
+                if not callable(funktion):
+                    return funktion
+
+                def aufruf(*args, **kwargs):
+                    if not mitschrift.an or threading.get_ident() != mitschrift.faden:
+                        return funktion(*args, **kwargs)
+                    stelle = mitschrift.stelle(sys._getframe(1))
+                    bezeichnung = f"kernel32.{name}"
+                    if name in ms_position:
+                        ms = args[ms_position[name]]
+                        bezeichnung += f"(ms={ms})"
+                        if ms != 0:
+                            mitschrift.warten.append((bezeichnung, stelle))
+                    elif name.lower().startswith(("wait", "sleep", "msgwait")):
+                        bezeichnung += repr(args)
+                        mitschrift.warten.append((bezeichnung, stelle))
+                    vor = time.perf_counter()
+                    try:
+                        return funktion(*args, **kwargs)
+                    finally:
+                        mitschrift.aufrufe.append((bezeichnung, stelle, time.perf_counter() - vor))
+
+                return aufruf
+
+        return Kernel()
+
+
 def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vor_ende=None,
                   nach_start=None, kind_gestartet=False):
     """Spielt `text` als `_DUMMY` ein und ruft den echten b6-Test auf; die Kappe wird erst nach
@@ -207,8 +291,10 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
 
     Keine zusaetzliche Wartezeit (Beispiel 6, W14-A6) wird an der Auswertung selbst geprueft, nicht
     an der Gesamtdauer von `_warte`, die jede Fremdlast mitmisst: genau die zwei bisherigen
-    `_warte`-Aufrufe (Start, 3.json), genau eine Auswertung unter 2 s (W14-A6, W10-Grenze), ab
-    ihrem Beginn kein Schlafen mehr und davor nur im Takt `_TAKT_S`."""
+    `_warte`-Aufrufe (Start, 3.json), genau eine Auswertung ohne Schlaf-/Warte-Aufruf im eigenen
+    Faden; Windows-Zustandsabfragen nur mit 0 ms. Automatische GC bleibt dabei aus, damit fremde
+    Aufraeumer nicht in die Auswertung fallen. Ab Beginn kein Schlafen mehr und davor nur im
+    Takt `_TAKT_S`. Ab 2 s werden Dauer und laengste Aufrufe gemeldet, nicht als Fehler gewertet."""
     monkeypatch.setattr(graph, "_DUMMY", text)
     original_starten = dummy.starten
     # Vorhandener Test-Deckel (60 s), nicht die kurze Diagnose-Frist: unter Last
@@ -227,6 +313,7 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     warte_aufrufe = []
     auswertungen_begonnen = []
     dauern = []
+    mitschrift = _AuswertungsMitschrift()
     takte = set()
     schlaf_ab_auswertung = []
 
@@ -261,13 +348,34 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
                 auswertungen_begonnen.append(True)
                 if auswertung is not None:
                     auswertung.an = True
+                gc_war_an = gc.isenabled()
+                gc.disable()
+                vorheriges_profil = sys.getprofile()
+                original_api = dummy.pk._win_api
                 vor = time.perf_counter()
                 try:
-                    return echt()
+                    with monkeypatch.context() as lokal:
+                        def api():
+                            a = dict(original_api())
+                            a["k"] = mitschrift.kernel(a["k"])
+                            return a
+
+                        lokal.setattr(dummy.pk, "_win_api", api)
+                        mitschrift.an = True
+                        sys.setprofile(mitschrift.profil)
+                        try:
+                            return echt()
+                        finally:
+                            sys.setprofile(vorheriges_profil)
+                            mitschrift.an = False
                 finally:
                     dauern.append(time.perf_counter() - vor)
                     if auswertung is not None:
                         auswertung.an = False
+                    if gc_war_an:
+                        gc.enable()
+                    else:
+                        gc.disable()
 
         return original_warte(funktion, diagnose)
 
@@ -284,7 +392,17 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     finally:
         (dummy.tmp / "ende").touch()
     assert len(warte_aufrufe) == 2, f"zusaetzlicher _warte-Aufruf: {len(warte_aufrufe)}"
-    assert len(dauern) == 1 and dauern[0] < 2.0, f"zusaetzliche Wartezeit in der Auswertung: {dauern}"
+    assert len(dauern) == 1, f"genau eine Auswertung erwartet: {dauern}"
+    # V7: staerkere Aufruf-Pruefung ersetzt die Uhr (Job 162320067492: 5.003 s
+    # ohne belegtes Warten; Fremdpause wurde faelschlich der Auswertung zugerechnet).
+    # 2 s bleibt nur die bisherige Meldeschwelle; fuenf laengste Einzelaufrufe
+    # halten die Warnung lesbar, die Warte-Pruefung erfasst ungekürzt alle Aufrufe.
+    if dauern[0] >= 2.0:
+        laengste = sorted(mitschrift.aufrufe, key=lambda a: a[2], reverse=True)[:5]
+        meldung = f"Auswertung {dauern[0]:.6f} s; laengste Aufrufe (Name, Stelle, Sekunden): {laengste}"
+        record_property("auswertung_langsam", meldung)
+        warnings.warn(meldung, RuntimeWarning, stacklevel=2)
+    assert not mitschrift.warten, f"Warte-Aufrufe in der Auswertung: {mitschrift.warten}"
     assert not schlaf_ab_auswertung, f"Schlafen ab Beginn der Auswertung: {schlaf_ab_auswertung}"
     assert takte <= {graph._TAKT_S}, f"Schlafen ausserhalb des Takts: {takte}"
     assert graph._TAKT_S == 0.01
