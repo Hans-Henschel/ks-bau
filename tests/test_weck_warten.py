@@ -47,6 +47,12 @@ class Welt:
         self.sends = []
         self.gh_aufrufe = []
         assert hd.sperre_setzen(False)
+        self.stempeln()
+
+    def stempeln(self, alter_s=0):
+        import ablage_zustand
+        zeit = (self.jetzt - datetime.timedelta(seconds=alter_s)).isoformat()
+        assert ablage_zustand.aendere(hd.STEMPEL_NAME, lambda alt: {"zeit": zeit, "pid": 1})
 
     def lauf(self, befehl, sekunden, was):
         if befehl[0] == "gh-test":
@@ -216,3 +222,90 @@ def test_fehler_und_stillstand_halten_den_lauf_nicht_an(welt):
     protokoll = (welt.ablage / hd.PROTOKOLL_NAME).read_text(encoding="utf-8")
     assert "dauer_warteliste_fehler" in protokoll
     assert (welt.ablage / "weck_warteliste.json").read_text(encoding="utf-8") == "{kaputt"
+
+
+@pytest.mark.parametrize("fall", ["sperre", "stempel_fehlt", "stempel_defekt", "stempel_alt"])
+def test_eintragen_verweigert_bei_sperre_oder_totem_lauf(welt, capsys, fall):
+    stempel = welt.ablage / hd.STEMPEL_NAME
+    if fall == "sperre":
+        assert hd.sperre_setzen(True)
+    elif fall == "stempel_fehlt":
+        stempel.unlink()
+    elif fall == "stempel_defekt":
+        stempel.write_text("{kaputt", encoding="utf-8")
+    else:
+        welt.stempeln(alter_s=61)
+    assert welt.eintragen() == 1
+    assert not (welt.ablage / "weck_warteliste.json").exists()
+    assert ("gesperrt" if fall == "sperre" else "Dauerlauf") in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("art", ["pr", "ticket"])
+def test_zweiter_rauswurf_nach_altem_label_scheitert(welt, art):
+    def stand(label):
+        return pr(label=label) if art == "pr" else [pr(label=label)]
+
+    welt.gh = stand(True)
+    assert welt.eintragen(art, 123 if art == "pr" else 55) == 0
+    welt.takt()
+    welt.gh = stand(False)
+    welt.takt()
+    assert welt.sends == [] and welt.eintrag()["label_beim_eintrag"] is False
+    welt.gh = stand(True)
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["ausgang"] == "gescheitert"
+
+
+def test_geschlossener_pr_neben_offenem_bleibt_offen(welt):
+    welt.gh = [pr(number=100), pr("CLOSED")]
+    assert welt.eintragen("ticket", 55) == 0
+    welt.takt()
+    assert welt.sends == []
+    assert welt.eintrag()["geweckt"] is None and welt.eintrag()["ausgang"] is None
+
+
+@pytest.mark.parametrize("fall", ["keine_sitzung", "sendefehler"])
+def test_unzustellbar_endet_nach_frist(welt, capsys, fall):
+    assert welt.eintragen("pr", 123, "--frist-stunden", "1") == 0
+    welt.sitzung = fall != "keine_sitzung"
+    welt.sendefehler = fall == "sendefehler"
+    welt.jetzt = START + datetime.timedelta(hours=24, minutes=59)
+    welt.takt()
+    assert welt.eintrag()["ausgang"] is None
+    welt.jetzt = START + datetime.timedelta(hours=25)
+    welt.takt()
+    eintrag = welt.eintrag()
+    assert (eintrag["ausgang"], eintrag["geweckt"]) == ("unzustellbar", None)
+    assert eintrag["letzter_fehler"]
+    welt.sitzung, welt.sendefehler = True, False
+    welt.gh_aufrufe.clear()
+    welt.takt()
+    assert welt.gh_aufrufe == [] and welt.sends == []
+    capsys.readouterr()
+    assert welt.ww.main(["zeigen"]) == 0
+    assert "unzustellbar" in capsys.readouterr().out
+    assert hz.main(["lage"]) == 0
+    assert "Warteliste unzustellbar: 867|pr:owner/name#123" in capsys.readouterr().out
+
+
+def test_wartelisten_weckruf_zeigt_liste(welt):
+    import weck_weiche
+    assert weck_weiche.ablegen("867", "7", quelle_ticket="867", link="https://example.test/7",
+                               erstellt="2026-12-29T11:00:00Z", vorschau="Abgelegt-7", grund="regel",
+                               modell_grund=None)
+    liste = welt.ablage / "weck_ablage_867.json"
+
+    def gelesen():
+        return json.loads(liste.read_text(encoding="utf-8"))["eintraege"]["7"]["gelesen"]
+
+    assert welt.eintragen() == 0
+    welt.gh = pr("MERGED")
+    welt.sendefehler = True
+    welt.takt()
+    assert gelesen() is None
+    welt.sendefehler = False
+    welt.takt()
+    [nachricht] = welt.sends
+    assert "Abgelegt-7" in nachricht["--body"]
+    assert gelesen()

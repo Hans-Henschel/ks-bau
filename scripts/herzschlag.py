@@ -1317,6 +1317,12 @@ def cmd_lage(args):
             print(text)
     except Exception as exc:
         print("FEHLER: Weiche nicht gelesen: %s" % type(exc).__name__, file=sys.stderr)
+    try:
+        import weck_warten
+        for text in weck_warten.lage_zeilen():
+            print(text)
+    except Exception as exc:
+        print("FEHLER: Warteliste nicht gelesen: %s" % type(exc).__name__, file=sys.stderr)
     _planer_lage(jetzt)
     return 0
 

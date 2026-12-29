@@ -7,7 +7,8 @@
     python scripts/weck_warten.py zurueckziehen <eigene-nr> --auf pr|ticket --repo <owner/name> --nr <n>
 
 Der Dauerlauf (herzschlag_dauer.lauf_takte) ruft `takt()` und weckt genau einmal mit dem Ausgang
-`gelandet`, `gescheitert` oder `frist`. Ablage je Rechner: weck_warteliste.json.
+`gelandet`, `gescheitert` oder `frist`; bleibt er UNZUSTELLBAR_STUNDEN nach der Frist ohne
+zustellbare Sitzung, endet der Eintrag mit `unzustellbar`. Ablage je Rechner: weck_warteliste.json.
 """
 import argparse
 import datetime
@@ -29,6 +30,12 @@ LISTE_NAME = "weck_warteliste.json"
 ABFRAGE_S = 300
 # Wert: 24 h, BAUCH; je Eintrag waehlbar. Folge: danach ist ein Wecken mit `frist` faellig.
 FRIST_STUNDEN = 24
+# Wert: 24 h nach `frist_bis`, BAUCH. Folge: danach endet der Eintrag mit `unzustellbar`, keine
+# Abfrage und kein Wecken mehr; `zeigen` und `herzschlag.py lage` nennen ihn.
+UNZUSTELLBAR_STUNDEN = 24
+# Wert: 60 s, gleich cockpit_quellen.DAUER_STEMPEL_FRISCH_S. Folge: ein aelterer Stempel gilt als
+# toter Lauf, `eintragen` verweigert; auch ein sehr langer Takt kann so einmal verweigert werden.
+STEMPEL_FRISCH_S = 60
 # Wert: 100, GitHub-Seitengroesse. Folge: eine volle Antwort gilt als unbekannt.
 PR_LIMIT = 100
 # Gleich welle_merge.MERGIFY_AUSTRITT_LABEL (Test vergleicht); ohne Import des Merge-Werkzeugs.
@@ -87,15 +94,11 @@ def _abfragen(art, repo, nr):
             raise ValueError("PR-Antwort unvollstaendig")
         if pr["headRefName"].startswith("ticket/%s-" % nr):
             passend.append(_pr_pruefen(pr))
-    if not passend:
-        return None, False
+    offen = [hat for _, state, hat in passend if state == "OPEN"]
+    if offen or not passend:
+        return None, any(offen)
     _, hoechster, _ = max(passend)
-    label = any(state == "OPEN" and hat for _, state, hat in passend)
-    if hoechster == "CLOSED":
-        return "gescheitert", label
-    if hoechster == "MERGED" and all(state != "OPEN" for _, state, _ in passend):
-        return "gelandet", label
-    return None, label
+    return ("gelandet" if hoechster == "MERGED" else "gescheitert"), False
 
 
 # ---------------------------------------------------------------- Takt
@@ -113,7 +116,11 @@ def _wecken(eintrag, ausgang):
     koerper = "\n".join([
         "Warteliste von ticket-%s: %s %s (ausgang: %s)." % (eintrag["wartend"], ziel, satz, ausgang),
         "Automatisch vom Herzschlag, keine Quittung am Ticket."])
-    return hz._orca_senden(sitzung, "Warteliste ticket-%s: %s %s" % (eintrag["wartend"], ziel, ausgang), koerper)
+    koerper, gelesen = hz._mit_liste(eintrag["wartend"], koerper)
+    fehler = hz._orca_senden(sitzung, "Warteliste ticket-%s: %s %s" % (eintrag["wartend"], ziel, ausgang), koerper)
+    if fehler is None:
+        gelesen()
+    return fehler
 
 
 def _vermerken(schluessel, eingetragen, felder):
@@ -130,13 +137,17 @@ def _vermerken(schluessel, eingetragen, felder):
 def _bearbeiten(schluessel, eintrag):
     marke = (schluessel, eintrag["eingetragen"])
     ausgang = fehler = None
+    neu = {}
     try:
         ausgang, label = _abfragen(eintrag["art"], eintrag["repo"], eintrag["nr"])
         if ausgang is None and label and not eintrag["label_beim_eintrag"]:
             ausgang = "gescheitert"
+        elif ausgang is None and not label and eintrag["label_beim_eintrag"]:
+            neu["label_beim_eintrag"] = False  # Label weg: ein spaeteres gilt wieder als neu
     except Exception as exc:  # Systemgrenze GitHub: offen lassen, die Frist gilt weiter.
         fehler = "Abfrage: %s: %s" % (type(exc).__name__, exc)
-    if ausgang is None and _jetzt() >= datetime.datetime.fromisoformat(eintrag["frist_bis"]):
+    frist = datetime.datetime.fromisoformat(eintrag["frist_bis"])
+    if ausgang is None and _jetzt() >= frist:
         ausgang = "frist"
     geweckt = None
     if ausgang is not None:
@@ -144,8 +155,15 @@ def _bearbeiten(schluessel, eintrag):
         if fehler is None:
             _gesendet.add(marke)
             geweckt = _jetzt().isoformat()
+    stand = ausgang if geweckt else None
+    if ausgang is not None and not geweckt and _jetzt() >= frist + datetime.timedelta(hours=UNZUSTELLBAR_STUNDEN):
+        stand = "unzustellbar"
     _vermerken(schluessel, eintrag["eingetragen"],
-               {"geweckt": geweckt, "ausgang": ausgang if geweckt else None, "letzter_fehler": fehler})
+               dict(neu, geweckt=geweckt, ausgang=stand, letzter_fehler=fehler))
+
+
+def _erledigt(eintrag):
+    return isinstance(eintrag, dict) and bool(eintrag.get("geweckt") or eintrag.get("ausgang") == "unzustellbar")
 
 
 def takt(*, gesperrt):
@@ -154,7 +172,7 @@ def takt(*, gesperrt):
     if time.monotonic() < _naechste:
         return
     _naechste = time.monotonic() + ABFRAGE_S  # auch nach Fehlern erst wieder nach der Pause
-    offen = [(k, e) for k, e in _lies().items() if not (isinstance(e, dict) and e.get("geweckt"))]
+    offen = [(k, e) for k, e in _lies().items() if not _erledigt(e)]
     if not offen or gesperrt():
         return
     fehler = []
@@ -170,9 +188,35 @@ def takt(*, gesperrt):
 # ---------------------------------------------------------------- Befehle
 
 
+def lage_zeilen():
+    """Zeilen fuer `herzschlag.py lage`: Eintraege, die niemand mehr weckt."""
+    return ["Warteliste unzustellbar: %s (%s)" % (k, e.get("letzter_fehler"))
+            for k, e in sorted(_lies().items()) if isinstance(e, dict) and e.get("ausgang") == "unzustellbar"]
+
+
+def _lauf_fehlt():
+    """None, wenn der Dauerlauf wecken kann; sonst der Grund als ein Satz."""
+    import herzschlag_dauer as hd  # spaet: der Dauerlauf laedt dieses Modul selbst
+    if hd.ist_gesperrt():
+        return "Herzschlag ist gesperrt"
+    meldungen = []
+    try:
+        zeit = datetime.datetime.fromisoformat(
+            ablage_zustand.lies(hd.STEMPEL_NAME, melder=meldungen.append)["zeit"])
+        alter = (_jetzt() - zeit).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return "Dauerlauf nicht belegbar: Stempel %s fehlt oder ist unlesbar" % hd.STEMPEL_NAME
+    if alter > STEMPEL_FRISCH_S:
+        return "Dauerlauf nicht belegbar: Stempel ist %.0f s alt" % alter
+    return None
+
+
 def cmd_eintragen(args):
     if args.frist_stunden <= 0:
         raise ValueError("--frist-stunden muss groesser als 0 sein")
+    grund = _lauf_fehlt()
+    if grund is not None:
+        raise ValueError(grund + "; nichts eingetragen")
     ausgang, label = _abfragen(args.auf, args.repo, args.nr)
     if ausgang is not None:
         print("Schon entschieden: %s; nichts eingetragen." % ausgang)
