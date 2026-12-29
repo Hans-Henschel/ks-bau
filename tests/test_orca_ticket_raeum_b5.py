@@ -619,6 +619,9 @@ def _nur_papier_pr(w):
 
     def git(*args, **kw):
         # V7 (#5938): Papier-PR gibt ungelandeten Code nicht frei; Erwartungen bleiben unveraendert.
+        if Path(kw.get("cwd", ot.ROOT)) == w.klon and args == ("status", "--porcelain", "--untracked-files=all"):
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="", returncode=0)
         if Path(kw.get("cwd", ot.ROOT)) in (w.target, w.klon) and args[:2] == ("rev-list", "--count"):
             w.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout="1", returncode=0)

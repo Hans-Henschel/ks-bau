@@ -4,10 +4,10 @@ V4: Fake statt echtem Git/Orca/GitHub, weil kein Loesch-/Schliesslauf erlaubt is
 Schema: orca worktree list --json und rm --help, live abgerufen 2026-11-21:
 ok/result.worktrees mit id/path/branch, truncated und hostScope.omittedHostIds.
 
-SYS-TICKET-DOPPEL-01: `auf --titel` sucht vor dem Anlegen aehnliche offene Tickets und haelt ohne
-`--eltern`/`--eigenstaendig` an (Exit 4). Alle bestehenden `auf --titel`-Aufrufe dieser Datei tragen
-daher `--eigenstaendig`; ihre Erwartungen (Exit-Codes, Meldungen, log-Tupel) bleiben unveraendert, weil
-`FakeAuf.gh()` fuer `issue list` eine leere Liste liefert (kein Treffer, kein Halt).
+SYS-TICKET-DOPPEL-01, W13-D4 (#5826): `auf --titel` meldet Treffer und fehlende Eltern-Wahl,
+legt aber weiter an. Die bestehenden Aufrufe mit `--eigenstaendig` bleiben bewusst erhalten;
+ihre Erwartungen (Exit-Codes, Meldungen, log-Tupel) bleiben unveraendert, weil `FakeAuf.gh()`
+fuer `issue list` eine leere Liste liefert. Neue Melde-Faelle: test_orca_ticket_doppel.py.
 """
 
 import json
@@ -4777,6 +4777,15 @@ def test_ende_ks_bau_ohne_landung_bleibt_zu_bei_ungelandeter_arbeit_oder_roter_m
                          "createdAt": "2026-12-07T00:00:00Z"})
     frei, grund = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert not frei and "Praxis-Lauf" in grund
+    if fall == "unlesbar":
+        # V7 #5826 W13-D4: unlesbare Git-Antwort ist Ausfall, kein lesbarer Fund;
+        # nur Schliessen mit belegtem Vermerk, niemals Raeumen, wird freigegeben.
+        assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 0
+        assert w.state == "CLOSED" and w.target.exists() and w.papier.exists()
+        assert any("<!-- ks-praxis-ausfall #2118 " in k["body"] for k in w.praxis)
+        assert w.branch and w.entry and w.p_reg and w.p_branch
+        assert not any(e[:3] == ("orca", "worktree", "rm") or e[:3] == ("git", "branch", "-D") for e in w.effects)
+        return
     assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 1
     assert w.state == "OPEN" and w.effects == []
 
