@@ -598,7 +598,7 @@ def test_r3_fehlgeschlagener_export_bleibt_retryfaehig(tmp_path, monkeypatch, fe
 # --- R5 A1 (Audit 94fa38ce0826): bekannte Spiegelstoerung sichtbar -----------
 
 
-def _testbaum_reihen(*, jetzt=1100, messzeit=1090, generation=1000, aktiv=1, runner_namen=("ks-pc", "ks-pc-2")):
+def _testbaum_reihen(*, jetzt=1100, messzeit=1090, generation=1000, aktiv=1, runner_namen=("ks-razer-test-1", "ks-razer-test-2")):
     reihen = []
     for runner in runner_namen:
         for feld, value in dict(tests_baum_kerne=0.3, cpu_seconds=6.09375,
@@ -621,6 +621,22 @@ def test_testbaum_separat_von_python_prozesssicht_und_hostformel():
     assert "6.09375" in json.dumps(befund)  # Exakte CPU-s getrennt von Kernen.
     assert "instrumentierter Testbaum" in "\n".join(lastsicht.startauskunft_zeilen(
         lastsicht.startauskunft(ressourcen=befund)))
+
+
+def test_testbaum_zeile_nennt_rechner_nur_bei_zahl():
+    # Festlegung 6 (E5b, #4648). Faengt: die Zeile "instrumentierter Testbaum" zeigt eine Zahl ohne den Rechner
+    # (instance), von dem sie stammt, oder nennt den Rechner auch bei "unbekannt".
+    # Faengt nicht: ob der genannte Rechner der eigene ist.
+    befund = lastsicht.ressourcen_lesen(oeffner=lambda *a, **k: _prom_antwort(
+        _testbaum_reihen(runner_namen=("ks-mini-test-1", "ks-mini-test-2"))))
+    zeile = next(z for z in lastsicht.startauskunft_zeilen(lastsicht.startauskunft(ressourcen=befund))
+                 if "instrumentierter Testbaum" in z)
+    assert "0.6 Kerne" in zeile and "host:9182" in zeile
+    veraltet = lastsicht.ressourcen_lesen(oeffner=lambda *a, **k: _prom_antwort(
+        _testbaum_reihen(messzeit=1069, runner_namen=("ks-mini-test-1", "ks-mini-test-2"))))
+    zeile_unbekannt = next(z for z in lastsicht.startauskunft_zeilen(lastsicht.startauskunft(ressourcen=veraltet))
+                           if "instrumentierter Testbaum" in z)
+    assert "unbekannt" in zeile_unbekannt and "host:9182" not in zeile_unbekannt
 
 
 # Fall "fehlt" (ein Runner fehlt) entfiel mit GL11-E2: ein einzelner Test-Runner je Rechner ist gueltig, siehe test_testbaum_runner_je_rechner_nach_namensquelle.
@@ -655,11 +671,11 @@ def test_lastsicht_mini_paar_vollstaendig():
 
 
 @pytest.mark.parametrize("namen, zustand", [
-    (("ks-pc",), "unvollständig"),                                   # ein einzelner Runner ist gueltig (GL11-E2)
+    (("ks-mini-test-1",), "unvollständig"),                          # ein einzelner Runner ist gueltig (GL11-E2)
     (("ks-razer-test-1", "ks-razer-test-2"), "unvollständig"),       # Razer-Paar
     (("ks-razer-test-2",), "unvollständig"),
-    (("ks-pc", "ks-razer-test-1"), "unvollständig"),                 # zwei Test-Runner, Grenze ist sechs (#4128)
-    (("ks-pc", "ks-pc-2", "ks-razer-test-1"), "unvollständig"),      # drei Namen: noch unter der Grenze 6 (#4128)
+    (("ks-mini-test-1", "ks-razer-test-1"), "unvollständig"),        # zwei Test-Runner, Grenze ist sechs (#4128)
+    (("ks-mini-test-2", "ks-mini-test-3", "ks-razer-test-1"), "unvollständig"),  # drei Namen: noch unter der Grenze 6 (#4128)
     (("ks-fremd-1",), "unbekannt"),                          # Name nicht in der Quelle
     (("ks-mini-test-1", "ks-mini-test-2"), "unvollständig"),         # Mini-Paar (GL25-R1)
 ])
@@ -678,7 +694,7 @@ def test_testbaum_runner_je_rechner_nach_namensquelle(namen, zustand):
     (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
       "ks-mini-test-5", "ks-mini-test-6"), "unvollständig"),         # 6 Mini-Runner gueltig (#4128)
     (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
-      "ks-mini-test-5", "ks-mini-test-6", "ks-pc"), "unbekannt"),    # 7 > Grenze 6 (#4128)
+      "ks-mini-test-5", "ks-mini-test-6", "ks-razer-test-1"), "unbekannt"),    # 7 > Grenze 6 (#4128)
 ])
 def test_testbaum_mini_sechs_test_runner_grenze(namen, zustand):
     befund = lastsicht.ressourcen_lesen(

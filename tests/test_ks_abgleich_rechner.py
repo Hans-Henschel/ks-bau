@@ -1183,8 +1183,8 @@ def test_fragen_aus_soll():
                                         "schluessel": "autoCompactWindow"}]
     assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
-    # RV-6-W2 E5: genau ein Runner-Eintrag je Rechner, Namen aus config/rechner.json (test, vortest, gate, org).
-    assert fragen["runner"] == [{"id": "runner:namen", "namen": ["ks-pc", "ks-pc-2", "ks-vortest-1", "ks-vortest-2"]}]
+    # RV-6-W2 E5b: hans02 hat bewusst keine Runner; der Eintrag bleibt eine Frage mit leerer Namensliste.
+    assert fragen["runner"] == [{"id": "runner:namen", "namen": []}]
     # RV-6-W2 E4: genau eine Paket-Frage je Rechner, Namen und Pins aus requirements-worker.txt (filelock 4.3.0).
     razer, _ = kar.fragen_aus_soll(soll, "razer")
     assert razer["runner"] == [{"id": "runner:namen", "namen": [
@@ -1863,7 +1863,7 @@ def test_runner_namen_gegen_dienste(monkeypatch, capsys):
 def test_runner_abfrage_fehler_nie_fehlt(tmp_path, monkeypatch, capsys):
     # Festlegungen 1 und 3. Faengt: Abfragefehler (Exit, fehlende/falsche Schlussmarke, fremde Zeile, nicht
     # startbares PowerShell) als "fehlt" oder "vorhanden"; Programmausgabe in Ist oder Hinweis; Rechner ohne Eintrag
-    # oder ohne einen einzigen Namen als messbar.
+    # als messbar; ein Eintrag mit leeren Listen ist eine Frage mit leerer Namensliste (nie vorab).
     frage = _fragen(runner=[{"id": "runner:namen", "namen": ["ks-pc-1"]}])
 
     def weg(argv):
@@ -1894,4 +1894,42 @@ def test_runner_abfrage_fehler_nie_fehlt(tmp_path, monkeypatch, capsys):
                     "zusaetze": [{"id": "runner:namen", "soll": "vorhanden", "quelle": "q"}]}},
                 "rechner": {name: {}}}
         fragen, vorab = kar.fragen_aus_soll(soll, name, pfad)
-        assert fragen["runner"] == [] and vorab.get("runner:namen") == "keine Runner-Namen in config/rechner.json"
+        if name == "unbekannt":
+            assert fragen["runner"] == [] and vorab.get("runner:namen") == "keine Runner-Namen in config/rechner.json"
+        else:
+            # V7: Erwartung geaendert nach Festlegung 1 (E5b, #4648) und Planer-Kommentar: ein Eintrag mit bewusst
+            # leeren Namenslisten ist keine Abweichung mehr, sondern eine Frage mit leerer Liste (vorher vorab).
+            assert fragen["runner"] == [{"id": "runner:namen", "namen": []}]
+            assert "runner:namen" not in vorab
+
+
+def test_runner_leere_listen_vorhanden_ohne_aufruf(tmp_path, monkeypatch, capsys):
+    # Festlegung 1 (E5b, #4648). Faengt: ein Rechner mit bewusst leeren Namenslisten (ein fehlendes runner_org zaehlt
+    # als leer) bleibt "nicht messbar" oder loest einen PowerShell-Aufruf aus, lokal wie fern.
+    # Faengt nicht: ob ein Rechner ohne Eintrag doch Dienste hat oder Prometheus die Regel geladen hat.
+    rechner = {"_zweck": "x", "rechner": {"leer": {
+        "runner_praefix": "p", "runner_test": [], "runner_vortest": [], "runner_gate": []}}}
+    pfad = tmp_path / "rechner.json"
+    pfad.write_text(json.dumps(rechner), encoding="utf-8")
+    soll = {"schichten": {"grund": {}, "verbund": {"zusaetze": [
+                {"id": "runner:namen", "soll": "vorhanden", "quelle": "q"}]}},
+            "rechner": {"leer": {}}}
+    aufrufe = _ersatz(monkeypatch, {})  # jeder Popen-Aufruf waere hier ein Fehler
+    fragen, vorab = kar.fragen_aus_soll(soll, "leer", pfad)
+    assert fragen["runner"] == [{"id": "runner:namen", "namen": []}]
+    assert vorab == {}
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"runner:namen": "vorhanden"}
+    assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None
+    assert aufrufe == []
+    ist = kar.ist_lokal(soll, "leer", pfad, wurzel=WURZEL)
+    assert _ist(ist) == {"runner:namen": "vorhanden"}
+    assert ist[0]["lage"] == "gemessen" and ist[0]["hinweis"] is None
+    assert aufrufe == []
+    # Fern-Weg: der mitgesendete Sammler-Quelltext liefert dasselbe ohne Aufruf.
+    exec(kar.sammler_quelltext(fragen), {})
+    zeilen = [z for z in capsys.readouterr().out.splitlines() if z.startswith("KS_ABGLEICH_IST ")]
+    assert len(zeilen) == 1
+    fern = json.loads(zeilen[0][len("KS_ABGLEICH_IST "):])
+    assert _ist(fern) == {"runner:namen": "vorhanden"}
+    assert fern[0]["lage"] == "gemessen" and aufrufe == []
