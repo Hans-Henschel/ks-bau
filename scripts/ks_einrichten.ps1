@@ -244,7 +244,8 @@ function Import-WingetWerkzeug([bool]$FallA) {
     }
     $script:WingetSchritt = 'Modul entpacken'
     $Modul = Join-Path $Ordner 'modul'
-    Expand-Archive -LiteralPath $Zip -DestinationPath $Modul -ErrorAction Stop
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Modul)
     $script:WingetSchritt = 'Modul Signatur'
     foreach ($Datei in @('Microsoft.WinGet.Client.psd1', 'net48\Microsoft.WinGet.Client.Cmdlets.dll',
         'net48\DirectDependencies\Microsoft.WinGet.Client.Engine.dll', 'net48\SharedDependencies\Microsoft.WinGet.SharedLib.dll')) {
