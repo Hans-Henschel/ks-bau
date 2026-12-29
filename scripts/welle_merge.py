@@ -1183,8 +1183,8 @@ def pruefweg_grund_fehler(grund: str) -> str:
 
 def pruefweg_dateien(repo: str, commit: str) -> list[str]:
     """Dateien von `commit` gegenueber origin/main, die eine `-files ~=`-Zeile der `.mergify.yml` auf origin/main
-    treffen (dort gilt die Regel). Kein Muster oder keine Regel-Datei: leer. Alte Pfade von Umbenennungen und
-    Loeschungen zaehlen mit."""
+    treffen (dort gilt die Regel). Keine Regel-Datei, keine Bedingung `label = ks-pruefweg` oder kein Muster: leer.
+    Alte Pfade von Umbenennungen und Loeschungen zaehlen mit."""
     def lesen(*args):
         lauf = _git(list(args), cwd=repo)
         if lauf.returncode != 0:
@@ -1194,9 +1194,13 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
     lesen("rev-parse", "--verify", "origin/main^{commit}")
     if not lesen("ls-tree", "--name-only", "origin/main", "--", ".mergify.yml").strip():
         return []
+    zeilen = [zeile.strip() for zeile in lesen("show", "origin/main:.mergify.yml").splitlines()]
+    # Ohne die Label-Bedingung sind `-files`-Zeilen eigene Regeln des Repos.
+    bedingung = r"""-\s+(['"]?)label\s*=\s*%s\1(?:\s+#.*)?""" % re.escape(PRUEFWEG_LABEL)
+    if not any(re.fullmatch(bedingung, inhalt) for inhalt in zeilen):
+        return []
     muster = []
-    for zeile in lesen("show", "origin/main:.mergify.yml").splitlines():
-        inhalt = zeile.strip()
+    for inhalt in zeilen:
         if not re.match(r"""-\s+['"]?-files\b""", inhalt):
             continue
         treffer = re.fullmatch(r"""-\s+(['"]?)-files\s*~=\s*(\S+?)\1(?:\s+#.*)?""", inhalt)

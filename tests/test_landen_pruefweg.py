@@ -92,21 +92,25 @@ def test_pruefweg_dateien(tmp_path):
     assert wm.pruefweg_dateien(str(repo), _commit(repo)) == [ABLAUF, "scripts/pruefer.py"]
 
     # Ein Check-Name mit `-files` im Wort ist kein Muster.
-    anderer_name = "      - check-success = lint-files\n"
-    for name, mergify in (("ohne_muster", "queue_rules: []\n"), ("check_name", anderer_name), ("ohne_datei", None)):
+    riegel = "      - label = ks-pruefweg\n"
+    anderer_name = riegel + "      - check-success = lint-files\n"
+    # Ohne die Label-Bedingung sind `-files`-Zeilen eigene Regeln des Repos: keine Wirkung.
+    eigene = "      - -files ~= ^\\.github/\n      - -files = a\n"
+    for name, mergify in (("ohne_muster", "queue_rules: []\n"), ("check_name", anderer_name), ("ohne_datei", None),
+                          ("eigene_regeln", eigene)):
         leer = _repo(tmp_path / name, mergify)
         _schreiben(leer, ABLAUF, "neu\n")
         assert wm.pruefweg_dateien(str(leer), _commit(leer)) == [], name
 
     for name, mergify in (("kaputt", "      - -files ~= ^(offen\n"), ("andere_form", "      - -files = a\n"),
                           ("leeres_muster", "      - -files ~=\n")):
-        kaputt = _repo(tmp_path / name, mergify)
+        kaputt = _repo(tmp_path / name, riegel + mergify)
         with pytest.raises(wm.PruefwegUnlesbar, match="Muster"):
             wm.pruefweg_dateien(str(kaputt), "HEAD")
 
     # Ein Muster-Wert in eigenen Anfuehrungszeichen ist kein gueltiges Muster.
     for name, wert in (("doppelt", '"^x$"'), ("einfach", "'^x$'")):
-        zeichen = _repo(tmp_path / name, "      - -files ~= %s\n" % wert)
+        zeichen = _repo(tmp_path / name, riegel + "      - -files ~= %s\n" % wert)
         with pytest.raises(wm.PruefwegUnlesbar, match="Muster"):
             wm.pruefweg_dateien(str(zeichen), "HEAD")
 

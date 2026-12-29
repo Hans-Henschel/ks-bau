@@ -35,7 +35,7 @@ Berührt ein Antrag eine Datei aus den `-files ~=`-Zeilen der `.mergify.yml` auf
 - Mit `--pruefweg "<Grund>"` geht der Grund mit den Dateien als Kommentar ans Ticket (nicht in den Antrag); das Label folgt nach bestandener Vorprüfung, im Notweg ohne Vortest, unmittelbar vor dem Einreihen (`pruefweg_freigeben()` in `scripts/welle_merge.py`). Scheitert Kommentar oder Label, wird nicht eingereiht.
 - Leerer Grund oder der Platzhalter `<Grund>`: Exit 2. Ohne betroffene Datei bewirkt der Schalter nichts (Hinweis).
 - `--nur-pruefen` prüft gegen das örtliche `origin/main` und schreibt nichts; mit Schalter kündigt es nur an.
-- Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml` oder ohne solche Zeile hat der Schritt keine Wirkung.
+- Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml`, ohne die Bedingung `label = ks-pruefweg` darin oder ohne solche Zeile hat der Schritt keine Wirkung.
 - Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2).
 
 ## W3: Herkunft, Zustand und Ersatz (#3190)
