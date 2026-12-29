@@ -949,10 +949,6 @@ def _leer_papier_ungemergt(w):
     w.papier_prs = []
 
 
-def _leer_zeile_fehlt(w):
-    w.praxis = w.praxis[:1]
-
-
 def _leer_code_offen(w):
     w.praxis = w.praxis[:1]
     w.landung("Landestand: code=OFFEN papier=GELANDET")

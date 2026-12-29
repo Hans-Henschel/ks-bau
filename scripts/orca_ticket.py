@@ -5696,7 +5696,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     """Code-Seite leer beweisen: neuester Landestand gilt, fehlt er, zaehlt der Git-Beweis.
     Mit Landung/ Papier-Antrag: HEAD, Projekte und mindestens ein Papier-/Projekt-Merge;
     ohne Landestand auch neueste Marken je Art auf Code-origin/main. Unlesbar sperrt.
-    P-B'7m ohne jede Landung und ohne Antraege bleibt unveraendert."""
+    Ohne Landung/Papier-Antrag werden auch Projekte vor der Freigabe geprueft."""
     from welle_merge import TICKET_REPO
 
     nie_gelandet = landung is None and not papier_prs
@@ -5737,6 +5737,11 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                                              papier_prs=papier_prs, leer=True)
         if papier_grund is not None:
             return False, papier_grund
+        grund, projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit)
+        if grund is not None:
+            return False, grund
+        if projekt_gemergt:
+            return True, "Praxis-Lauf: gruen, Code-/Papier-Seite leer, Projekt-Antrag gemergt"
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
     if papier_prs is None:
         papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)

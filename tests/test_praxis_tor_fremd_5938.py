@@ -62,6 +62,9 @@ class _Welt(_FakeTor):
 
     def git(self, *args, **kw):
         cwd = Path(kw.get("cwd", ot.ROOT))
+        if cwd == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="0", returncode=0)
         if cwd == self.target:
             if args == ("rev-list", "--count", "origin/main..HEAD"):
                 self.protokoll_git.append((args, dict(kw)))
@@ -183,6 +186,32 @@ def test_fehlende_auskunft_sperrt(tmp_path, monkeypatch, fall):
     assert frei is False, text
     assert "praxis_lauf.py 2118" in text
     assert w.effects == []
+
+
+@pytest.mark.parametrize("fall", ["projekt-lokal", "projekt-origin", "projekt-unsauber", "grundkopie"])
+def test_ohne_lande_kommentar_sperrt_offene_projekt_arbeit(tmp_path, monkeypatch, fall):
+    ohne = _Welt(tmp_path / "ohne-projekt", monkeypatch, projekt=False)
+    ohne.papier_prs = []
+    assert _frei(ohne) == "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
+
+    w = _Welt(tmp_path / "mit-projekt", monkeypatch)
+    w.praxis = [p for p in w.praxis if "LANDE-TELEMETRIE" not in p["body"]]
+    assert w.papier_prs == []
+    freigabe = _frei(w)
+    if fall == "projekt-lokal":
+        w.projekt_lokal_rc = 1
+    elif fall == "projekt-origin":
+        w.projekt_lokal, w.projekt_fern, w.projekt_fern_rc = False, "d" * 40, 1
+    elif fall == "projekt-unsauber":
+        w.projekt_status = " M datei.py"
+    else:
+        w.haupt.rmdir()
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert "Projekt" in text and "praxis_lauf.py 2118" in text
+    assert w.effects == []
+    assert "Projekt-Antrag gemergt" in freigabe
+    assert "auf keiner Seite etwas gelandet" not in freigabe
 
 
 @pytest.mark.parametrize("art,sha", [("code", "a"), ("papier", "c")])
