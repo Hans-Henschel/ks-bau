@@ -50,7 +50,10 @@ Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_v
   Trailern aus Basis..Kopf. Der Kopf-Stand ist der Arbeitsbaum (im Job: Index = Kopf nach `git reset --soft`).
   Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s
     nur bei Verdacht (wenige PRs), laut ausgewiesen; merge-base-, Vorfilter-, Baum- und Collect-Ausfaelle
-    sowie Vergleichs-Code 3 warnen mit Exit 0. Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1;
+    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen bleiben hart: pytest Exit 5 auf einer
+    Seite endet mit ::error:: und Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
+    ohne Node-IDs trotz erfolgreichem Sammeln endet der Vergleich mit Exit 2.
+    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1;
     fehlende Umgebung, nicht bildbare Auswahl, Import- und sonstige Laufzeitfehler bleiben hart.
 
 Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann muss das in den Vortest rein."):
@@ -257,7 +260,11 @@ def bestand(repo=REPO):
 
 
 def testliste_vergleich(basis, kopf, repo=REPO):
-    """E14: Testlisten-Vergleich `basis..kopf` wie `ks-tests-pc.yml` (Schritt Testlisten-Vergleich), nur bei Verdacht."""
+    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung (Exit 5) bleibt hart.
+
+    Andere Sammel-Fehler sind Ausfaelle. Git-Startfehler beim Aufraeumen warnen,
+    ohne das vorherige Vergleichs-Ergebnis oder dessen Ausnahme zu verdecken.
+    """
     import ci_testliste_vergleich
     import testgate_klassen
     try:
@@ -310,10 +317,13 @@ def testliste_vergleich(basis, kopf, repo=REPO):
             prozesse.append((p, seite, liste, fehler_datei))
             listen[seite] = liste
         gescheitert = []
+        leer = []
         for p, seite, liste, fehler_datei in prozesse:
             try:
                 p.wait()
-                if p.returncode != 0:
+                if p.returncode == 5:
+                    leer.append(seite)
+                elif p.returncode != 0:
                     for h in handles:
                         h.flush()
                     aus = (liste.read_text(encoding="utf-8", errors="replace")
@@ -322,6 +332,10 @@ def testliste_vergleich(basis, kopf, repo=REPO):
                     gescheitert.append(seite)
             except OSError as exc:
                 raise TestlistenAusfall("Collect %s gescheitert: %s" % (seite, exc)) from exc
+        if leer:
+            text = "Testliste leer: Collect %s hat keine Tests gefunden (pytest Exit 5)" % ", ".join(leer)
+            print("::error::" + text)
+            raise HookFehler(text)
         if gescheitert:
             raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))
         return ci_testliste_vergleich.main(["--repo", str(repo), "--basis", basis, "--kopf", kopf,
@@ -335,13 +349,20 @@ def testliste_vergleich(basis, kopf, repo=REPO):
         for h in handles:
             h.close()
         if angelegt:
-            rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "remove", "--force", str(baum))
-            if rc != 0:
-                ausfall_warnung("Wegwerf-Baum %s nicht entfernt: %s" % (baum, fehler))
+            try:
+                rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "remove", "--force", str(baum))
+            except OSError as exc:
+                ausfall_warnung("Wegwerf-Baum %s nicht entfernt: %s" % (baum, exc))
+            else:
+                if rc != 0:
+                    ausfall_warnung("Wegwerf-Baum %s nicht entfernt: %s" % (baum, fehler))
         shutil.rmtree(tmp, ignore_errors=True)
         if angelegt:
             # wie ks-tests-pc.yml (Schritt Testlisten-Vergleich): verwaiste Eintraege auch im Fehlerpfad raeumen
-            _git("worktree", "prune")
+            try:
+                _git("worktree", "prune")
+            except OSError as exc:
+                ausfall_warnung("Wegwerf-Baum-Verzeichnis nicht bereinigt: %s" % exc)
 
 
 def pruefe(name):

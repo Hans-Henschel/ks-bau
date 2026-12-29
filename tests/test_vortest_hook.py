@@ -573,7 +573,10 @@ Naechster Schritt...........Failed
     assert [(i, s) for i, _n, _e, s in p] == [("Erster", None), ("zweiter", 3.0)]
 
 
-def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("zusatz", [None, "collect_remove", "collect_prune", "fund_remove", "fund_prune",
+                                   "basis_exit5", "kopf_exit5", "basis_exit5_kopf_collect",
+                                   "basis_collect_kopf_exit5"])
+def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, zusatz):
     import ci_testliste_vergleich as cv
     import testgate_klassen as tk
 
@@ -587,12 +590,18 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys):
     (repo / "tests").mkdir(parents=True)
     (repo / "tests/test_probe.py").write_text("def test_bleibt(): pass\n", encoding="utf-8")
     # W13-C1b Runde 3: erfolgreiche Sammlung ohne Node-IDs bleibt hart.
-    for fall, erwartet in (("baum", 0), ("collect", 0), ("auswahl", 1),
-                           ("fund", 1), ("kopf_leer", 2)):
+    # W13-C1b Runde 5: Exit 5 ist leer, kein Ausfall; Aufraeumen verdeckt kein Ergebnis.
+    faelle = (("baum", 0), ("collect", 0), ("auswahl", 1), ("fund", 1), ("kopf_leer", 2))
+    if zusatz is not None:
+        faelle = ((zusatz, 0 if zusatz.startswith("collect_") else 1),)
+    for fall, erwartet in faelle:
         with monkeypatch.context() as m:
             def git(*args):
                 if args[0] == "merge-base":
                     return 0, "B", ""
+                if ("remove" in args and fall.endswith("_remove")) or (
+                        "prune" in args and fall.endswith("_prune")):
+                    raise OSError("Aufraeumen git nicht startbar")
                 if "add" in args:
                     if fall == "baum":
                         return 1, "", "Arbeitsbaum nicht anlegbar"
@@ -604,7 +613,12 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys):
                 return 0, "", ""
             class Collect:
                 def __init__(self, befehl, *, cwd, stdout, stderr, **kw):
-                    self.returncode = 1 if fall == "collect" else 0
+                    self.returncode = 1 if fall.startswith("collect") else 0
+                    seite = "kopf" if Path(cwd) == repo else "basis"
+                    if seite + "_exit5" in fall:
+                        self.returncode = 5
+                    elif seite + "_collect" in fall:
+                        self.returncode = 2
                     ids = "tests/test_probe.py::test_bleibt\n"
                     if Path(cwd) != repo:
                         ids += "tests/test_probe.py::test_weg\n"
@@ -623,10 +637,17 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys):
             m.setattr(vortest_hook, "testliste_vergleich", lambda b, k: vergleich(b, k, repo=repo))
             assert vortest_hook.main(["testliste"]) == erwartet, fall
             aus = capsys.readouterr()
-            assert ("::warning::" in aus.out) is (erwartet == 0), fall
+            aufraeumfehler = fall.endswith(("_remove", "_prune"))
+            assert ("::warning::" in aus.out) is (erwartet == 0 or aufraeumfehler), fall
+            if aufraeumfehler:
+                assert "Aufraeumen git nicht startbar" in aus.out
+                assert "Aufraeumen git nicht startbar" in summary.read_text(encoding="utf-8")
+            if "exit5" in fall:
+                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "pytest Exit 5" in aus.out
             if erwartet == 0:
                 assert ("Arbeitsbaum" if fall == "baum" else "Collect") in summary.read_text(encoding="utf-8")
-            elif fall == "fund":
+            elif fall.startswith("fund"):
                 assert "verschwunden ohne Abmeldung" in aus.out
             elif fall == "kopf_leer":
                 assert "::error::" in aus.out and "Testliste leer" in aus.out
