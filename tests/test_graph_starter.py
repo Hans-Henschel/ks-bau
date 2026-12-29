@@ -3661,6 +3661,33 @@ def test_6051_ungleiche_plan_kopie_bricht_ab(tmp_path, monkeypatch):
     assert gs._vorflug_plan_docs(mit_auftrag) is None
 
 
+def test_6051_verknuepfte_plan_datei_ist_keine_zweite_fassung(tmp_path, monkeypatch):
+    """Faengt falschen Abbruch bei derselben Datei, nicht unaufloesbare Links."""
+    code = tmp_path / "code"
+    papier = tmp_path / "papier"
+    code.mkdir()
+    plan_ordner = papier / "docs"
+    plan_ordner.mkdir(parents=True)
+    (plan_ordner / "plan.md").write_bytes(b"# Plan\nA\n")
+    link = code / "docs"
+    if os.name == "nt":
+        # Muster: test_graph_stufe1_e5_freigabe; H6: Haenger wird nach 30 s rot.
+        cp = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(plan_ordner)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=30)
+        assert cp.returncode == 0, cp.stdout + cp.stderr
+    else:
+        link.symlink_to(plan_ordner, target_is_directory=True)
+    monkeypatch.setattr(gs, "REPO_ROOT", str(code))
+    for name in gs._wurzeln.ENV_PAPIER_ROOT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    args = gs.build_parser().parse_args(["--plan-doc", "docs/plan.md"])
+
+    assert gs._vorflug_plan_docs(args) is None
+
+
 def test_vorflug_plan_doc_fehlt_bricht_ab(tmp_path, monkeypatch, capsys):
     _modell_ok(monkeypatch)
     argv = _basis_args(tmp_path)

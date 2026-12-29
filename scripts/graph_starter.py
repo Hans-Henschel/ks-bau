@@ -2070,6 +2070,8 @@ def _vorflug_plan_kopien(wurzel, docs):
         if not os.path.isfile(kopie):
             continue
         gelesen = os.path.normpath(os.path.join(str(wurzel), rel))
+        if os.path.samefile(kopie, gelesen):
+            continue
         fp_wurzel = plan_fingerprint.plan_fingerprint(wurzel, [roh])[0]
         fp_kopie, grund, _anzeige = plan_fingerprint.plan_fingerprint(
             str(REPO_ROOT), [roh])
