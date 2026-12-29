@@ -3747,6 +3747,14 @@ def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt():
     abschnitt = "\n".join(zeilen[letzte + 1:])
     assert "Bis zum Urteil arbeiten" in abschnitt
     assert "PRUEFBLOCKADE" in abschnitt
+    # #5971 Nachbesserung 3: die Blockade-Ausnahme steht im Teil nach der
+    # Unterüberschrift und nennt fehlendes Material oder Werkzeug-Ausfall
+    # selbst (kein Verweis auf einen anderen Abschnitt).
+    kopf = max(i for i, z in enumerate(abschnitt.splitlines())
+               if "Bis zum Urteil arbeiten" in z)
+    teil = "\n".join(abschnitt.splitlines()[kopf + 1:])
+    assert "ohne das kein Urteil möglich ist" in teil, teil
+    assert "Werkzeug" in teil, teil
 
 
 def test_5971_audit_endet_mit_bis_zum_urteil():

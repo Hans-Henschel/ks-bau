@@ -2393,11 +2393,11 @@ PROMPT_AUDIT_EINWAND_BLOCK = """
 Schreibe jeden Einwand als eigene EINWAND-Zeile VOR dem Urteil mit Klasse,
 Ausloeser und Folge. NO-GO nur mit mindestens einem Einwand; jeder Einwand trägt seine Klasse.
 Ein NO-GO ohne eine EINWAND-Zeile zaehlt nicht als Befund und loest keinen
-Neubau aus. Fehlt Material, ohne das kein Urteil möglich ist, und
-hilft auch ein zweiter Weg nicht, schreibe keine Einwand-Zeile, sondern
-PRUEFBLOCKADE: <Datei und Fehlermeldung>
+Neubau aus. Fehlt Material, ohne das kein Urteil möglich ist, oder fällt ein
+nötiges Werkzeug dauerhaft aus, und hilft auch ein zweiter Weg nicht, schreibe
+keine Einwand-Zeile, sondern
+PRUEFBLOCKADE: <Datei oder Werkzeug und Fehlermeldung>
 und gib kein zustimmendes Urteil ab. Eine unfertige Prüfung ist keine Blockade.
-Hast Du schon einen belegten Einwand, geht er vor: EINWAND und NO-GO, das Fehlende als HINWEIS.
 Verlangte Testläufe, die Du nicht ausführen kannst oder darfst, sind keine Blockade,
 wenn Testausgaben beiliegen: nenne sie als HINWEIS, werte die Ausgaben aus und urteile
 am Code. Liegt keine Ausgabe bei, fehlt Material.
@@ -2413,8 +2413,9 @@ Umfang und Zahl der Aufrufe sind kein Grund aufzuhören. Antworte deshalb erst, 
    genannten Zeile weiterlesen) und
 2. jeden Prüfpunkt und jeden neuen Test am Werkstück geprüft hast.
 Ist etwas davon offen, mach mit dem nächsten Werkzeug-Aufruf weiter, statt es zu
-melden. Einzige Ausnahme: Material fehlt, wie im Einwand-Abschnitt beschrieben; dann
-melde PRUEFBLOCKADE. Ein zustimmendes Urteil setzt das ganz gelesene Papier voraus.
+melden. Einzige Ausnahme: Material, ohne das kein Urteil möglich ist, fehlt, oder ein
+nötiges Werkzeug fällt dauerhaft aus; dann melde PRUEFBLOCKADE mit dem Grund.
+Ein zustimmendes Urteil setzt das ganz gelesene Papier voraus.
 """
 
 

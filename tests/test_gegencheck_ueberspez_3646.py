@@ -38,11 +38,13 @@ def _e9_audit_transport_isoliert(monkeypatch):
 #: `vorlagen_text("audit")` ohne die drei neueren Blöcke (Testfrage, eigene
 #: Laeufe, #5971-Schluss-Block); der geaenderte Einwand-Block (#5971) bleibt
 #: im Pin. Laenge, SHA-256, `prompt_fassung(...)`.
+#: Nachbesserung 3 (#5971): Einwand-Block vereinfacht (Vorrang-Satz gestrichen,
+#: Blockade nennt Material oder Werkzeug-Ausfall selbst), Pruefsumme neu gesetzt.
 #: NICHT aus dem Code abgeleitet, sonst wuerde der Test zwei Seiten derselben
 #: aktuellen Funktion vergleichen.
-_ALT_AUDIT_LAENGE = 5078
-_ALT_AUDIT_SHA256 = "ff6144a7f5608adf43eb1d0e7c71e0cf7b2ce1f9bf6fbb23c3a56d23bf8b4400"
-_ALT_AUDIT_FASSUNG = "ff6144a7f560"
+_ALT_AUDIT_LAENGE = 5043
+_ALT_AUDIT_SHA256 = "840dd256c92683b610e844a18a755e7539168be5d417762eb5be523d975b7a5e"
+_ALT_AUDIT_FASSUNG = "840dd256c926"
 
 _BLOCK = (bp.RUECKVERFOLGUNG_BLOCK_UEBERSCHRIFT + "\n\n"
           "Rückverfolgung: test_x | Plan Abschnitt 1 | „x tut y.“\n")
