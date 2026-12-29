@@ -210,6 +210,7 @@ function Find-Winget {
 
 function Assert-WingetDesktop {
     if ($PSVersionTable.PSEdition -eq 'Core') {
+        $script:WingetHaltRat = 'core'
         $Start = "powershell -NoProfile -ExecutionPolicy Bypass -File '" +
             [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($PSCommandPath) + "' -Soll '" +
             [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Soll) + "'"
@@ -217,16 +218,18 @@ function Assert-WingetDesktop {
     }
 }
 
-function Import-WingetWerkzeug {
+function Import-WingetWerkzeug([bool]$FallA) {
     # Vorhandensein reicht: niemals einen Token-Wert lesen oder veraendern.
     $Gesetzt = @(foreach ($Name in @('GH_TOKEN', 'GITHUB_TOKEN')) {
         if (Test-Path -LiteralPath ('Env:' + $Name)) { $Name }
     })
     if ($Gesetzt.Count -gt 0) {
+        $script:WingetHaltRat = 'token'
         $Rat = @($Gesetzt | ForEach-Object { 'Remove-Item Env:' + $_ }) -join "`n"
         throw ('Reparatur nicht gestartet: ' + ($Gesetzt -join ', ') +
             " vorhanden. Den Befehl in einem Fenster ohne diese Variablen neu starten. Nur fuer dieses Fenster entfernen:`n" + $Rat)
     }
+    Write-Host ('Ein Werkzeug von Microsoft wird geladen, weil winget ' + $(if ($FallA) { 'fehlt.' } else { 'nichts findet.' }))
     $ProgressPreference = 'SilentlyContinue'
     $script:WingetSchritt = 'Modul laden'
     $Ordner = Join-Path $env:TEMP ('ks-winget-' + [guid]::NewGuid().ToString('N'))
@@ -257,8 +260,7 @@ function Import-WingetWerkzeug {
 
 function Repair-Winget([bool]$FallA) {
     Assert-WingetDesktop
-    Write-Host ('Ein Werkzeug von Microsoft wird geladen, weil winget ' + $(if ($FallA) { 'fehlt.' } else { 'nichts findet.' }))
-    Import-WingetWerkzeug
+    Import-WingetWerkzeug -FallA $FallA
     $script:WingetSchritt = 'winget reparieren'
     if ($FallA) { Repair-WinGetPackageManager -Version v1.30.320 -ErrorAction Stop }
     else { Repair-WinGetPackageManager -ErrorAction Stop }
@@ -267,12 +269,15 @@ function Repair-Winget([bool]$FallA) {
     $script:WingetPfad = Find-Winget
     if (-not $script:WingetPfad) { throw 'winget fehlt nach Reparatur weiterhin' }
     $script:WingetSchritt = 'Herausgeber nach Reparatur'
+    $script:WingetHaltRat = 'herausgeber'
     foreach ($Name in @('Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source')) {
+        $script:WingetPruefPaket = $Name
         $Pakete = @(Get-AppxPackage -Name $Name -ErrorAction Stop)
         if ($Pakete.Count -ne 1 -or ($Pakete[0].Publisher -split ',\s*')[0] -cne 'CN=Microsoft Corporation') {
             throw ("Herausgeber nicht erwartet oder Paket fehlt: $Name")
         }
     }
+    $script:WingetHaltRat = 'alias'
 }
 
 function Get-WingetSuche {
@@ -289,6 +294,7 @@ function Write-WingetSuchHinweis($Suche) {
 }
 
 function Initialize-Winget {
+    $script:WingetHaltRat = 'alias'
     $script:WingetFallA = $false
     $script:WingetSchritt = 'winget suchen'
     $Repariert = $false
@@ -310,8 +316,9 @@ function Initialize-Winget {
                 Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop
             } catch { $RegistrierFehler = $_.Exception.Message }
             $script:WingetPfad = Find-Winget
-            if ($RegistrierFehler) {
-                # Z3 nur bei fehlerfreier leerer Abfrage; sonst Z4, keine Reparatur.
+            if ($RegistrierFehler) { Write-Host ('Hinweis: ' + $RegistrierFehler) }
+            if ($RegistrierFehler -and -not $script:WingetPfad) {
+                # Z3 nur ohne winget und bei fehlerfreier leerer Abfrage; sonst Z4.
                 $script:WingetSchritt = 'App-Installer abfragen'
                 try { $Pakete = @(Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction Stop) }
                 catch { throw ($RegistrierFehler + '; Paket-Abfrage: ' + $_.Exception.Message) }
@@ -782,11 +789,19 @@ try {
 try { Initialize-Winget }
 catch {
     Write-Host ("winget | fehler | ${script:WingetSchritt}: " + $_.Exception.Message)
-    Write-Host 'App-Ausfuehrungsalias fuer winget in den Windows-Einstellungen einschalten oder den App-Installer im Microsoft Store aktualisieren; danach den Einrichtungs-Befehl neu starten.'
-    if ($script:WingetFallA) {
-        Write-Host 'GitHub erlaubt ohne Anmeldung nur 60 Anfragen je Stunde; bei 403 oder 429 spaeter noch einmal starten.'
+    if ($script:WingetHaltRat -eq 'herausgeber') {
+        Write-Host 'winget nicht benutzen und den Befehl nicht noch einmal starten, bevor das Paket geprueft ist.'
+        Write-Host ('Get-AppxPackage -Name ' + $script:WingetPruefPaket + ' | Select-Object Name, Publisher, PackageFullName')
+        Write-Host 'Erwarteter Herausgeber: CN=Microsoft Corporation'
+    } else {
+        if ($script:WingetHaltRat -eq 'alias') {
+            Write-Host 'App-Ausfuehrungsalias fuer winget in den Windows-Einstellungen einschalten oder den App-Installer im Microsoft Store aktualisieren; danach den Einrichtungs-Befehl neu starten.'
+            if ($script:WingetFallA) {
+                Write-Host 'GitHub erlaubt ohne Anmeldung nur 60 Anfragen je Stunde; bei 403 oder 429 spaeter noch einmal starten.'
+            }
+        }
+        Write-Host (Get-KSNeustartOrt)
     }
-    Write-Host (Get-KSNeustartOrt)
     exit 1
 }
 

@@ -199,19 +199,23 @@ function Write-E2([string]$Art, $Argumente) {
 function Add-AppxPackage {
     param([switch]$RegisterByFamilyName, [string]$MainPackage, [string]$ErrorAction)
     Write-E2 'register' @([bool]$RegisterByFamilyName, $MainPackage)
-    if ($global:E2.register -eq 'throw') { throw 'register-testfehler' }
-    if ($global:E2.register -eq 'find') {
+    if ($global:E2.register -in @('find', 'throw_find')) {
         Copy-Item (Join-Path $env:FAKE_ROOT 'winget-vorrat.cmd') (Join-Path $Bin 'winget.cmd')
     }
+    if ($global:E2.register -in @('throw', 'throw_find')) { throw 'register-testfehler' }
 }
 function Get-AppxPackage {
     param([string]$Name, [string]$ErrorAction)
     Write-E2 'package' @($Name)
-    if ($global:E2.package -eq 'throw') { throw 'package-testfehler' }
     if (Test-Path -LiteralPath (Join-Path $env:FAKE_ROOT 'repaired')) {
-        if ($global:E2.publisher -eq 'missing') { return }
-        return [pscustomobject]@{Publisher=$global:E2.publisher}
+        if ($Name -eq $global:E2.publisher_name) {
+            if ($global:E2.publisher -eq 'throw') { throw 'publisher-query-testfehler' }
+            if ($global:E2.publisher -eq 'missing') { return }
+            return [pscustomobject]@{Publisher=$global:E2.publisher}
+        }
+        return [pscustomobject]@{Publisher='CN=Microsoft Corporation, O=Microsoft Corporation'}
     }
+    if ($global:E2.package -eq 'throw') { throw 'package-testfehler' }
     if ($global:E2.package -eq 'present') {
         return [pscustomobject]@{Version='99.0.0'; Publisher='CN=Microsoft Corporation, O=Microsoft Corporation'}
     }
@@ -275,6 +279,36 @@ if ($env:FAKE_ENGLISH) {
 $Aufruf = @{Soll=$Soll}
 if ($Winget) { $Aufruf.Winget = $Winget }
 $Vorher = [Console]::OutputEncoding.CodePage
+$Hive = [IntPtr]::Zero
+if ($global:E2.registry_sandbox) {
+    # Win32-Doku RegLoadAppKeyW: fehlende Datei erzeugt einen leeren App-Hive.
+    # REG_PROCESS_APPKEY=1, KEY_ALL_ACCESS=0xF003F; kein echter HKCU-Schluessel.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class E2Registry {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode)]
+    public static extern int RegLoadAppKey(string file, out IntPtr key, int access, int options, int reserved);
+    [DllImport("advapi32.dll")]
+    public static extern int RegOverridePredefKey(IntPtr key, IntPtr replacement);
+    [DllImport("advapi32.dll")]
+    public static extern int RegCloseKey(IntPtr key);
+}
+'@
+    $Status = [E2Registry]::RegLoadAppKey((Join-Path $env:FAKE_ROOT 'user.hive'), [ref]$Hive, 0xF003F, 1, 0)
+    if ($Status -ne 0) { throw "RegLoadAppKey: $Status" }
+    $Status = [E2Registry]::RegOverridePredefKey([IntPtr](-2147483647), $Hive)
+    if ($Status -ne 0) { [E2Registry]::RegCloseKey($Hive) | Out-Null; throw "RegOverridePredefKey: $Status" }
+    # PS-Provider neu oeffnen, damit kein vor der Umlenkung geoeffneter Griff bleibt.
+    Remove-PSDrive HKCU
+    New-PSDrive -Name HKCU -PSProvider Registry -Root HKEY_CURRENT_USER | Out-Null
+    $Key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try { $Key.SetValue('Path', 'e2-isolated-user-path') } finally { $Key.Dispose() }
+    if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne 'e2-isolated-user-path' -or
+        (Microsoft.PowerShell.Management\Get-ItemProperty -LiteralPath 'HKCU:\Environment').Path -cne 'e2-isolated-user-path') {
+        throw 'Benutzer-PATH nicht isoliert'
+    }
+}
 try {
     if (Test-Path -LiteralPath (Join-Path $env:FAKE_ROOT 'stderr-host')) {
         # PS5.1-Systemgrenze: native stderr als ErrorRecord unter Stop.
@@ -284,6 +318,17 @@ try {
     }
     $Code = $LASTEXITCODE
 } finally {
+    if ($Hive -ne [IntPtr]::Zero) {
+        try {
+            $Unveraendert = [Environment]::GetEnvironmentVariable('Path', 'User') -ceq 'e2-isolated-user-path'
+            $Unveraendert | Set-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'user-path-unveraendert.txt') -Encoding ASCII
+        } finally {
+            Remove-PSDrive HKCU
+            $Status = [E2Registry]::RegOverridePredefKey([IntPtr](-2147483647), [IntPtr]::Zero)
+            [E2Registry]::RegCloseKey($Hive) | Out-Null
+            if ($Status -ne 0) { throw "HKCU wiederherstellen: $Status" }
+        }
+    }
     $PSVersionTable.PSEdition = $EditionVorher
     # Nur die vom Test selbst erfundenen Werte vergleichen, niemals echte Tokens.
     $Gleich = $true
@@ -319,7 +364,8 @@ def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_
     cfg = dict(register='find', package='empty', repair='ok', search=[0], version_code=0,
                hash=E2_HASH, bad_file='', signature_status='Valid',
                subject='CN=Microsoft Corporation', publisher='CN=Microsoft Corporation, O=Microsoft Corporation',
-               edition='Desktop', search_throw=False)
+               edition='Desktop', search_throw=False, registry_sandbox=False,
+               publisher_name='Microsoft.DesktopAppInstaller')
     cfg.update(e2 or {})
     (welt.root / 'e2.json').write_text(json.dumps(cfg), encoding='ascii')
     if not (welt.root / 'winget-vorrat.cmd').exists():
@@ -1980,10 +2026,20 @@ def e2_keine_module(welt):
                 ('download', 'hash', 'expand', 'signature', 'import', 'repair')]
 
 
-def e2_halt(welt, r):
+def e2_halt(welt, r, rat='alias'):
     assert r.returncode == 1, r.stdout + r.stderr
-    assert 'App-Ausfuehrungsalias' in r.stdout and 'Microsoft Store' in r.stdout
-    assert 'neu starten' in r.stdout
+    if rat == 'alias':
+        assert 'App-Ausfuehrungsalias' in r.stdout and 'Microsoft Store' in r.stdout
+        assert 'neu starten' in r.stdout
+    else:
+        assert rat in ('herausgeber', 'token', 'core')
+        assert 'App-Ausfuehrungsalias' not in r.stdout and 'Microsoft Store' not in r.stdout
+        assert '60 Anfragen je Stunde' not in r.stdout
+        if rat == 'herausgeber':
+            assert 'neu starten' not in r.stdout and 'Neustart' not in r.stdout
+        else:
+            assert 'neu starten' in r.stdout
+            assert 'Ein Werkzeug von Microsoft wird geladen' not in r.stdout
     assert not aufrufe(welt, 'list') and not aufrufe(welt, 'install') and not proben(welt)
     assert 'KS |' not in r.stdout and 'KS NICHT' not in r.stdout
     assert len(e2_spur(welt, 'repair')) <= 1
@@ -2000,15 +2056,30 @@ def test_e2_01_normalfall(welt):
 
 def test_e2_02_windowsapps_ohne_rueckstufung(welt):
     e2_ohne(welt, windowsapps=True)
-    user_path = welt.root / 'user-path.txt'
-    user_path.write_text('benutzer-pfad', encoding='ascii')
-    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2={'package': 'present'})
+    # Echte OS-Grenze im Kindprozess umgelenkt: beide Schreibwege treffen den Hive.
+    # Der Elternprozess liest nur zum Vergleich, er schreibt den echten PATH nie.
+    import winreg
+    def benutzer_path():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+                return winreg.QueryValueEx(key, 'Path')
+        except FileNotFoundError:
+            # Fehlender Schluessel/Wert ist nicht dasselbe wie ein leerer PATH.
+            return None
+
+    vorher = benutzer_path()
+    try:
+        r = lauf(welt, ['GitHub.cli'], automatisch=True,
+                 e2={'package': 'present', 'registry_sandbox': True})
+    finally:
+        unveraendert = benutzer_path() == vorher
+        assert unveraendert, 'Echter Benutzer-PATH veraendert (Wert wird nicht ausgegeben)'
     assert r.returncode == 0, r.stdout + r.stderr
     assert not e2_spur(welt, 'register')
     e2_keine_module(welt)
     assert aufrufe(welt, 'search') == [E2_SEARCH]
     assert len(aufrufe(welt, 'install')) == 1
-    assert user_path.read_text() == 'benutzer-pfad'
+    assert (welt.root / 'user-path-unveraendert.txt').read_text().strip() == 'True', 'Skript schreibt Benutzer-PATH'
     assert str(welt.root / 'local/Microsoft/WindowsApps') in (welt.root / 'prozess-path.txt').read_text(encoding='utf-8-sig')
 
 
@@ -2133,18 +2204,32 @@ def test_e2_10_reparatur_hoechstens_einmal(welt, fall, fehler):
         assert '60 Anfragen je Stunde' in r.stdout and '403' in r.stdout and '429' in r.stdout
 
 
+@pytest.mark.parametrize('fall', ['A', 'B'])
+@pytest.mark.parametrize('paket', ['Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source'])
 @pytest.mark.parametrize('publisher', ['CN=Microsoft Corporation, O=Microsoft Corporation',
-                                      'CN=Foreign Corporation', 'CN=Microsoft Corporation X', 'missing'])
-def test_e2_11_herausgeber_genau(welt, publisher):
-    r = lauf(welt, ['GitHub.cli'], automatisch=True,
-             e2={'search': [0x8A15000F, 0], 'publisher': publisher})
+                                      'CN=Foreign Corporation', 'CN=Microsoft Corporation X', 'missing', 'throw'])
+def test_e2_11_herausgeber_genau(welt, publisher, paket, fall):
+    cfg = {'publisher': publisher, 'publisher_name': paket}
+    if fall == 'A':
+        e2_ohne(welt)
+        cfg['register'] = 'throw'
+    else:
+        cfg['search'] = [0x8A15000F, 0]
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg)
     if publisher == 'CN=Microsoft Corporation, O=Microsoft Corporation':
         assert r.returncode == 0, r.stdout + r.stderr
-        assert [z['argumente'][0] for z in e2_spur(welt, 'package')] == [
+        vorab = ['Microsoft.DesktopAppInstaller'] if fall == 'A' else []
+        assert [z['argumente'][0] for z in e2_spur(welt, 'package')] == vorab + [
             'Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source']
     else:
-        e2_halt(welt, r)
+        e2_halt(welt, r, rat='herausgeber')
         assert 'Herausgeber' in r.stdout
+        assert 'winget nicht benutzen' in r.stdout
+        assert 'Befehl nicht noch einmal starten' in r.stdout and 'bevor das Paket geprueft ist' in r.stdout
+        assert f'Get-AppxPackage -Name {paket} | Select-Object Name, Publisher, PackageFullName' in r.stdout
+        assert 'CN=Microsoft Corporation' in r.stdout
+        if publisher == 'throw':
+            assert 'publisher-query-testfehler' in r.stdout
 
 
 @pytest.mark.parametrize('namen', [('GH_TOKEN',), ('GITHUB_TOKEN',), ('GH_TOKEN', 'GITHUB_TOKEN')])
@@ -2162,7 +2247,9 @@ def test_e2_12_token_nur_vorhandensein(welt, namen, fall):
     assert not any(v in r.stdout + r.stderr for v in tokens.values())
     assert (welt.root / 'tokens-unveraendert.txt').read_text().strip() == 'True'
     if fall in ('A', 'B'):
-        e2_halt(welt, r)
+        e2_halt(welt, r, rat='token')
+        assert 'Fenster ohne diese Variablen' in r.stdout
+        assert 'Windows PowerShell 5.1' not in r.stdout
         for name in namen:
             assert name in r.stdout and f'Remove-Item Env:{name}' in r.stdout
     else:
@@ -2199,7 +2286,35 @@ def test_e2_14_core_nur_gesund(welt, fall):
         assert r.returncode == 0, r.stdout + r.stderr
         assert len(aufrufe(welt, 'install')) == 1
     else:
-        assert r.returncode == 1, r.stdout + r.stderr
+        e2_halt(welt, r, rat='core')
         assert "powershell -NoProfile -ExecutionPolicy Bypass -File '" in r.stdout
-        assert not aufrufe(welt, 'install') and not proben(welt)
+        assert 'Windows PowerShell 5.1' in r.stdout
+        assert 'Remove-Item Env:' not in r.stdout
+
+
+@pytest.mark.parametrize('code', [0, 0x8A15000F])
+def test_e2_15_registrieren_wirft_winget_trotzdem_da(welt, code):
+    # Naechster Bestand: e2_03 kennt nur gelungenes Registrieren, e2_05 kein winget.
+    # Nur dieser Test faengt die Paket-Abfrage/feste Reparatur trotz gefundenem winget.
+    e2_ohne(welt)
+    r = lauf(welt, ['GitHub.cli'], automatisch=True,
+             e2={'register': 'throw_find', 'package': 'throw', 'search': [code, 0]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [z['argumente'] for z in e2_spur(welt, 'register')] == [
+        [True, 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe']]
+    assert 'Hinweis: register-testfehler' in r.stdout
+    if code == 0:
+        e2_keine_module(welt)
+        assert not e2_spur(welt, 'package')
+        assert aufrufe(welt, 'search') == [E2_SEARCH]
+    else:
+        # Paket-Abfragen sind nur NACH der normalen Fall-B-Reparatur erlaubt.
+        # Die Attrappe wirft davor; danach beantwortet sie die Herausgeber-Pruefung.
+        a, = e2_spur(welt, 'repair')
+        assert a['argumente'][:2] == ['', False]
+        spur = [z['art'] for z in e2_spur(welt)]
+        assert spur.index('repair') < spur.index('package')
+        assert aufrufe(welt, 'search') == [E2_SEARCH, E2_SEARCH]
+        assert aufrufe(welt, '--version') == [['--version']]
+    assert len(aufrufe(welt, 'install')) == 1
 
