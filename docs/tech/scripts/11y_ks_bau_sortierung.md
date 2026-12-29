@@ -4,7 +4,7 @@ W-KSBAU-3.1, Ticket #3545. Eingabe: `config/ks_bau_sortierung.json` und Git-Date
 
 ## Zweck
 
-Prüft die versionierte Positiv-Liste und gibt den Export-Satz aus; Rest ist Papier. Kein Export, keine Dateiänderung, kein Geheimnis-Scan (3.2/3.3 bleiben getrennt). Jede Datei bekommt genau eine Seite, damit Werkstatt-Unterlagen nicht versehentlich als Produkt weitergegeben werden.
+Prüft die versionierte Sortier-Liste und gibt den Export-Satz aus; eine Datei ist Produkt, außer es gibt einen Grund dagegen (Regel: `regeln/bei-konzept-und-planungsarbeit/regel_oeffentlich_ist_der_normalfall_2026-12-29_ticket-5942.md`). Kein Export, keine Dateiänderung, kein Geheimnis-Scan (3.2/3.3 bleiben getrennt). Jede Datei bekommt genau eine Seite, damit Werkstatt-Unterlagen nicht versehentlich als Produkt weitergegeben werden.
 
 ## Aufruf / Dry-run
 
@@ -12,6 +12,7 @@ Prüft die versionierte Positiv-Liste und gibt den Export-Satz aus; Rest ist Pap
 python scripts/ks_bau_sortierung.py pruefen
 python scripts/ks_bau_sortierung.py liste --seite produkt
 python scripts/ks_bau_sortierung.py liste --seite papier
+python scripts/ks_bau_sortierung.py liste --wurzel <repo> --seite papier --art umzug_offen
 python scripts/ks_bau_sortierung.py pruefen --wurzel <repo> --revision <rev> --regeln <json>
 ```
 
@@ -21,9 +22,23 @@ Neue Dateien vor der Repo-Selbstprüfung über den Ticket-Weg in den Index aufne
 
 ## Sortiervertrag / Ausgabe
 
-Wurzelverankerte, gitignore-artige positive Globs: `*`, `?`, `[]` je Pfadkomponente; `**` als ganze Komponente für null oder mehr Komponenten; keine Negation. Ausschluss vor Einzelzuordnung vor Produkt-Muster vor Papier. Breite Produkt-Muster dürfen Ausschlüsse überdecken, aber niemals effektiv Produkt liefern. Mehrere Produkt-Muster sind dieselbe Seite. Ein ausdrückliches Produkt-Einzelurteil unter einem Ausschluss ist ein Befund.
+Wurzelverankerte, gitignore-artige positive Globs: `*`, `?`, `[]` je Pfadkomponente; `**` als ganze Komponente für null oder mehr Komponenten; keine Negation. Fester Ausschluss vor Ausschluss der Liste vor Einzelzuordnung vor Produkt: Eine Datei ohne Muster und Zeile ist Produkt. Breite Produkt-Muster dürfen Ausschlüsse überdecken, aber niemals effektiv Produkt liefern. Mehrere Produkt-Muster sind dieselbe Seite. Ein ausdrückliches Produkt-Einzelurteil unter einem Ausschluss ist ein Befund.
 
-Alle Dateien unter `docs/referenz/`, `docs/worker/`, `config/` brauchen eine begründete Einzelzeile. Doppelte/widersprüchliche Zeilen, nicht getrackte Einzelpfade und tote Muster werden gemeldet. Ein Produktmuster mit ausschließlich ausgeschlossenen oder einzeln als Papier zugeordneten Treffern meldet „ohne wirksamen Produkt-Treffer“; Ausschlussmuster brauchen rohe Dateitreffer. Die festen Abnahme-Schranken (jeder `_archive`-Ordner, `docs/vorhaben`, `docs/befunde`, `docs/belege`, `_runtime`, lokale Claude-Settings) lassen sich durch die JSON-Liste nicht abschalten. `.claude/settings.local.json` wird der nicht exportierbaren Papier-Seite zugerechnet; das legitimiert nicht ihre Versionierung.
+Doppelte/widersprüchliche Zeilen, nicht getrackte Einzelpfade und tote Muster werden gemeldet; nur Ausschlussmuster der Art `muell` dürfen ohne Treffer bleiben. Ein Produktmuster mit ausschließlich ausgeschlossenen oder einzeln als Papier zugeordneten Treffern meldet „ohne wirksamen Produkt-Treffer“.
+
+Feste Ausschlüsse, die die JSON-Liste nicht abschalten kann: jeder `_archive`-Ordner, `docs/vorhaben`, `docs/befunde`, `docs/belege`, `_runtime`, lokale Claude-Settings sowie die Wegwerf-Formen `_wegwerf/**`, `_tmp/**` und in der obersten Ebene `graph_state*.json`, `Uebergabe.md`, `Auftrag.md`. `.claude/settings.local.json` wird der nicht exportierbaren Papier-Seite zugerechnet; das legitimiert nicht ihre Versionierung.
+
+### Art eines Eintrags
+
+Jeder Ausschluss und jede `papier`-Zeile trägt `art`:
+
+| art | Bedeutung | Muster ohne Treffer |
+|---|---|---|
+| `muell` | Plan, Akte, Beleg, Archiv, Verlauf | erlaubt |
+| `werkstatt` | eigene Werte und Prüfläufe der Werkstatt | Befund |
+| `umzug_offen` | kommt nach `ks-bau`, ist noch nicht dort; darf vorher nicht entfernt werden | Befund |
+
+Die exakte Einzelzeile geht vor Mustern; treffen mehrere Muster, gewinnt die schützende Art (`umzug_offen` vor `werkstatt` vor `muell`). Fehlende oder unbekannte `art` ist ein Befund von `pruefen`; `seite()` und das Landen verlangen sie nicht. `liste --seite papier --art <art>` nennt nur die Dateien dieser Art (mit `--seite produkt` Exit 2). Bei Befunden gibt `liste` nichts aus und endet mit Exit 1: Eine leere Ausgabe heißt dann nicht „nichts gesperrt“.
 
 `pruefen` nennt Befunde und bei sauberer Prüfung Produkt-/Papier-/Gesamtzahl. `liste` liefert ausschließlich sortierte UTF-8-Dateinamen mit `/` auf stdout, Zahlen auf stderr; bei Befunden keinen partiellen Export-Satz. Bei ungeklärten Seiten werden keine freigegebenen Seitenzahlen behauptet.
 
@@ -37,7 +52,7 @@ Keine Zeitgrenze, Trefferdeckel oder automatische Wiederholung im Produktpfad. G
 
 ## Risiko / Rückweg
 
-Nur Git-Dateinamen und Regeldatei werden gelesen, keine Produkt-/Papierinhalte (insbesondere keine lokalen Settings). Die Liste ist ein Urteil, keine Geheimnisfreigabe. Inhaltlich falsche Einzelurteile werden nicht automatisch erkannt.
+Nur Git-Dateinamen und Regeldatei werden gelesen, keine Produkt-/Papierinhalte (insbesondere keine lokalen Settings). Die Liste ist ein Urteil, keine Geheimnisfreigabe. Inhaltlich falsche Einzelurteile werden nicht automatisch erkannt; auch eine neue Messung außerhalb von `docs/belege/` und `docs/befunde/` gilt als Produkt.
 
 Rückweg: versionierte Sortierliste über den Ticket-Weg korrigieren und erneut prüfen; keine verschobenen, gelöschten oder erzeugten Export-Dateien zurückzuholen.
 
@@ -50,4 +65,4 @@ python -m pytest tests/test_ks_bau_sortierung.py --durations=10 -q
 
 Künstliche Dateimengen, CLI im Prozess und ein rein lesender Repo-Rauchtest; die Datei trägt wegen dieses Kindprozesses die begründete Marke `schwer`. Zusätzliche Regressionen prüfen Fenster-Schutz an der Prozessgrenze, doppelte Einzelzeilen, Git-Fehler → Exit 2 und vollständig verdeckte Produktmuster. Fängt nicht die inhaltliche Richtigkeit der Einzelurteile, Geheimnisse/Benutzerpfade oder die Lauffähigkeit aller Tests im späteren Export. Der Testprozess-Schutz von 120 Sekunden stammt aus Testbau H6 und beendet hängende Tests rot; er ist kein Limit des Werkzeugs.
 
-Bekannte Export-Grenzen (Befunde, keine stillen Ausnahmen): `tests/test_ks_ort_abgleich.py::vorlagen_repo` und `tests/test_ks_umzugs_probe.py::baue_system` lesen/kopieren `docs/worker` direkt aus dem Repo. Beide Dateien bleiben als gemischte W8-Produktdateien in der Liste ausdrücklich benannt; ihre Export-Lauffähigkeit ist damit noch nicht belegt. Der Sortier-Rauchtest prüft die vollständige Werkstatt-Dateimenge: im späteren reinen Produkt-Repo wären Papier-Ausschlussmuster tot und Papier-Einzelzeilen verwaist. Auch `REFERENZ_Park-Register.md` bleibt Papier, obwohl `park_wiedervorlage.py` und `hygiene_checks.py` es lesen; der echte Konsumentenpfad ohne Werkstatt ist hier nicht geprüft. Diese Grenzen sind vor der Export-Abnahme zu klären, nicht durch Skip oder stilles Entfernen von Tests.
+Bekannte Export-Grenzen (Befunde, keine stillen Ausnahmen): `tests/test_ks_ort_abgleich.py::vorlagen_repo` und `tests/test_ks_umzugs_probe.py::baue_system` lesen/kopieren `docs/worker` direkt aus dem Repo. Beide Dateien bleiben als gemischte W8-Produktdateien in der Liste ausdrücklich benannt; ihre Export-Lauffähigkeit ist damit noch nicht belegt. Im reinen Produkt-Repo fehlen die Dateien der `papier`-Einzelzeilen; `pruefen` meldet diese Zeilen dort als nicht getrackt. Auch `REFERENZ_Park-Register.md` bleibt Papier, obwohl `park_wiedervorlage.py` und `hygiene_checks.py` es lesen; der echte Konsumentenpfad ohne Werkstatt ist hier nicht geprüft. Diese Grenzen sind vor der Export-Abnahme zu klären, nicht durch Skip oder stilles Entfernen von Tests.

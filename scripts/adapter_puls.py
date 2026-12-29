@@ -371,7 +371,7 @@ UNKNOWN_DIAGNOSE_MAX_BYTES = 2000
 Ereignisses.
 
 Wert: 2000 UTF-8-Bytes · Quelle: **Hans-Entscheid 2026-09-01**
-(docs/referenz/REFERENZ_SYS-HERKUNFT-01_Grenzwert-Messung.md, gemessen
+(docs/tech/scripts/10b_cli_adapter.md, Abschnitt „Grenzwerte“, gemessen
 2026-09-01): gleiche Groessenordnung wie der bestehende Nachbarwert
 `cli_adapter.STDERR_TAIL_MAX = 2000`, aber BYTEGENAU statt in Zeichen; gibt nur
 3,7 % des groessten gemessenen Ereignisses (54269 B) frei.

@@ -885,7 +885,11 @@ Text: `docs/tech/scripts/10f_brief_preflight.md`
 
 ## 10b. Ziel-Verzeichnis am Bau-Adapter — `scripts/cli_adapter.py run` *(SYS-BAUSYSTEM-01 S1-1, 2026-08-15)*
 
-Text: `docs/tech/scripts/10b_cli_adapter.md`
+Text: `docs/tech/scripts/10b_cli_adapter.md` (mit den Grenzwerten für strukturierte CLI-Ereignisse)
+
+## 8g. Feld-Vertrag Ausführungsbefunde — `scripts/bench_live_schema.py`
+
+Text: `docs/tech/scripts/8g_bench_live_befunde.md`
 
 ## 10d. Ziel-Verzeichnis an Bau und Ablauf-Graph *(SYS-BAUSYSTEM-01 S1-2, 2026-08-15)*
 

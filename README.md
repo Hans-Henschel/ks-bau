@@ -14,7 +14,7 @@ in ein Projekt gelangen. Er ist keine fertige Anwendung und kein KI-Modell.
 - `agents/`: Rollen-Übersicht; `.opencode/` enthält die kanonischen Rollen.
 - `regeln/` und [AGENTS.md](AGENTS.md): Regelwissen und verbindlicher Ablaufkern.
 - `.claude/`, `.codex/`, `.pi/`, `.agents/`: Adapter für KI-Werkzeuge.
-- `config/`: ausgewählte Produkt-Konfigurationen, darunter die Export-Sortierung.
+- `config/`: Konfigurationen, darunter die Export-Sortierung.
 - `docs/tech/`, `docs/decisions/`, ausgewählte Dateien in `docs/referenz/`:
   technische Dokumentation, Architekturentscheidungen und dauerhafte Verträge.
 - `.github/`: CI-Prüfungen und Vorlagen.
@@ -81,12 +81,14 @@ exportiert wird: Ihre Sortier-Liste nennt auch den nicht exportierten Bestand.
 In `ks-bau` selbst fehlen diese Dateien; `pruefen` meldet sie dort als
 „Einzelzeile nicht getrackt“ und „ausschluss-Muster ohne Treffer“ und endet mit
 Exit 1 (`liste` endet dort ebenso mit Exit 1). Diese zwei Befund-Arten sind im
-exportierten Stand erwartet; jede andere
+exportierten Stand erwartet (Muster der Art `muell` dürfen leer sein); jede andere
 Befund-Art bleibt ein echter Sortier-Befund.
 
 Die Sortierung benötigt nur
 Python-Standardbibliothek und Git; sie ordnet Dateien dem Produkt oder dem
-nicht exportierten Bestand zu, prüft aber keine Geheimnisse.
+nicht exportierten Bestand zu, prüft aber keine Geheimnisse. Eine Datei ist
+Produkt, außer es gibt einen benannten Grund dagegen:
+[Öffentlich ist der Normalfall](regeln/bei-konzept-und-planungsarbeit/regel_oeffentlich_ist_der_normalfall_2026-12-29_ticket-5942.md).
 
 ```sh
 python scripts/ks_bau_sortierung.py pruefen

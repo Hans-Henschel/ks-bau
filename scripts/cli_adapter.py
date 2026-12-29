@@ -140,7 +140,7 @@ ueber mehrere `LESE_CHUNK`-Portionen zusammengehalten wird, bevor sie als
 `unknown` verworfen wird (SYS-HERKUNFT-01).
 
 Wert: 131072 Bytes (128 KiB) · Quelle: **Hans-Entscheid 2026-09-01**
-(docs/referenz/REFERENZ_SYS-HERKUNFT-01_Grenzwert-Messung.md, gemessen
+(docs/tech/scripts/10b_cli_adapter.md, Abschnitt „Grenzwerte“, gemessen
 2026-09-01): 141,5 % Abstand (76803 B) ueber dem groessten gemessenen Ereignis
 (54269 B); 64 KiB haetten nur 20,8 % Reserve gelassen. Entspricht 32 Lese-Portionen
 zu je LESE_CHUNK = 4096 B.
