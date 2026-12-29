@@ -1784,7 +1784,7 @@ def _war8_runner(antwort, gesehen=None):
     """Adapter-Grenze: Antwort der letzten Fork-Antwort; add-ausfall ist Erfolg."""
     def runner(root, argv):
         if "add-ausfall" in argv:
-            return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md",
+            return SimpleNamespace(returncode=0, stdout="Akte: probe.md",
                                    stderr="")
         if gesehen is not None:
             pfad = Path(argv[argv.index("--prompt-file") + 1])
@@ -2381,7 +2381,7 @@ def test_war8_geheimnis_vor_gescheiterter_gegenpruefung(werk, issue, monkeypatch
         echt(*a, **kw), adapter_exit=gc._ADAPTER_EXIT_SECRET))
     # Ausfall-Akte und Runden-Buch sind Systemgrenzen (Papier-Ordner).
     monkeypatch.setattr(cr, "_lauf", lambda *a: SimpleNamespace(
-        returncode=0, stdout="Akte: docs/befunde/probe.md", stderr=""))
+        returncode=0, stdout="Akte: probe.md", stderr=""))
     beendet = []
 
     class Buch:
