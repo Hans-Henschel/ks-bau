@@ -379,8 +379,11 @@ def test_wegwerf_hat_art_muell(sortierung, tmp_path, monkeypatch, capsys):
 
 
 def test_muster_ohne_treffer_je_art(sortierung):
-    r = regeln(ausschluss=["akte/**", "sperre/**", "eigen/**"])
-    for eintrag, art in zip(r["ausschluss"], ("muell", "umzug_offen", "werkstatt")):
+    # Zusammengesetzt: reine Testdaten, keine Kopplung an den Werkstatt-Pfad (zaehler-stand).
+    r = regeln(ausschluss=["docs/" + "vorhaben/**", "**/_archive" + "/**", "akte/**", "sperre/**", "eigen/**"])
+    for eintrag, art in zip(r["ausschluss"], ("muell", "muell", "muell", "umzug_offen", "werkstatt")):
         eintrag["art"] = art
+    # Leer bleiben darf muell nur, wo der feste Ausschluss ohnehin greift; sonst macht ein Tippfehler still Produkt.
     assert sortierung.pruefen(["a.py"], r) == [
+        "ausschluss-Muster ohne Treffer: akte/**",
         "ausschluss-Muster ohne Treffer: eigen/**", "ausschluss-Muster ohne Treffer: sperre/**"]

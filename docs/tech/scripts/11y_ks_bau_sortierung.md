@@ -24,7 +24,7 @@ Neue Dateien vor der Repo-Selbstprüfung über den Ticket-Weg in den Index aufne
 
 Wurzelverankerte, gitignore-artige positive Globs: `*`, `?`, `[]` je Pfadkomponente; `**` als ganze Komponente für null oder mehr Komponenten; keine Negation. Fester Ausschluss vor Ausschluss der Liste vor Einzelzuordnung vor Produkt: Eine Datei ohne Muster und Zeile ist Produkt. Breite Produkt-Muster dürfen Ausschlüsse überdecken, aber niemals effektiv Produkt liefern. Mehrere Produkt-Muster sind dieselbe Seite. Ein ausdrückliches Produkt-Einzelurteil unter einem Ausschluss ist ein Befund.
 
-Doppelte/widersprüchliche Zeilen, nicht getrackte Einzelpfade und tote Muster werden gemeldet; nur Ausschlussmuster der Art `muell` dürfen ohne Treffer bleiben. Ein Produktmuster mit ausschließlich ausgeschlossenen oder einzeln als Papier zugeordneten Treffern meldet „ohne wirksamen Produkt-Treffer“.
+Doppelte/widersprüchliche Zeilen, nicht getrackte Einzelpfade und tote Muster werden gemeldet; ohne Treffer bleiben darf nur ein `muell`-Ausschlussmuster, dessen Dateien der feste Ausschluss ohnehin trifft. Ein Produktmuster mit ausschließlich ausgeschlossenen oder einzeln als Papier zugeordneten Treffern meldet „ohne wirksamen Produkt-Treffer“.
 
 Feste Ausschlüsse, die die JSON-Liste nicht abschalten kann: jeder `_archive`-Ordner, `docs/vorhaben`, `docs/befunde`, `docs/belege`, `_runtime`, lokale Claude-Settings sowie die Wegwerf-Formen `_wegwerf/**`, `_tmp/**` und in der obersten Ebene `graph_state*.json`, `Uebergabe.md`, `Auftrag.md`. `.claude/settings.local.json` wird der nicht exportierbaren Papier-Seite zugerechnet; das legitimiert nicht ihre Versionierung.
 
@@ -34,7 +34,7 @@ Jeder Ausschluss und jede `papier`-Zeile trägt `art`:
 
 | art | Bedeutung | Muster ohne Treffer |
 |---|---|---|
-| `muell` | wird nie ausgeliefert: Plan, Akte, Beleg, Archiv, Verlauf | erlaubt |
+| `muell` | wird nie ausgeliefert: Plan, Akte, Beleg, Archiv, Verlauf | erlaubt, wenn der feste Ausschluss greift; sonst Befund |
 | `werkstatt` | eigene Werte und Prüfläufe der Werkstatt | Befund |
 | `umzug_offen` | kommt nach `ks-bau`, ist noch nicht dort; darf vorher nicht entfernt werden | Befund |
 

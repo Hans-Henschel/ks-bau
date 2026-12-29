@@ -155,8 +155,11 @@ def pruefen(dateien, regeln: dict) -> list[str]:
     for feld in ("produkt", "ausschluss"):
         for e in regeln[feld]:
             if not any(_trifft(p, e["muster"]) for p in pfade):
-                if feld == "ausschluss" and e.get("art") == "muell":
-                    continue  # Bau-Muell-Muster duerfen leer sein (Klon ohne Werkstatt).
+                # Leer bleiben darf muell nur, wo der feste Ausschluss ohnehin greift (Klon
+                # ohne Werkstatt); sonst machte ein Tippfehler die Dateien still zu Produkt.
+                beispiel = e["muster"].replace("**", "x").replace("*", "x")
+                if feld == "ausschluss" and e.get("art") == "muell" and _fest_papier(beispiel):
+                    continue
                 befunde.append(f"{feld}-Muster ohne Treffer: {e['muster']}")
             elif feld == "produkt" and not any(_trifft(p, e["muster"]) for p in produktfaehig):
                 befunde.append(f"produkt-Muster ohne wirksamen Produkt-Treffer: {e['muster']}")

@@ -292,7 +292,7 @@
     {"pfad": "docs/worker/deadcode.md", "seite": "papier", "grund": "Auftrag der Deadcode-Betriebsroutine dieser Instanz.", "art": "umzug_offen"},
     {"pfad": "docs/worker/deadcode.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Deadcode-Zeitplan.", "art": "umzug_offen"},
     {"pfad": "docs/worker/fixdienst.md", "seite": "papier", "grund": "Auftrag der Fix-Dienst-Betriebsroutine (Eigen-Blick auf neue Funde) dieser Instanz.", "art": "umzug_offen"},
-    {"pfad": "docs/worker/fixdienst.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Fix-Dienst-Zeitplan.", "art": "werkstatt"},
+    {"pfad": "docs/worker/fixdienst.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage, durch einen App-Wecker abgeloest; Altbestand, den ein Skript und ein Test noch lesen.", "art": "werkstatt"},
     {"pfad": "docs/worker/herzschlag_anmeldung.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer die Herzschlag-Anmeldung dieser Instanz.", "art": "umzug_offen"},
     {"pfad": "docs/worker/modell_hinweise.task.xml", "seite": "papier", "grund": "Aufgaben-Vorlage fuer Hans' Modell-Hinweise-Zeitplan.", "art": "umzug_offen"},
     {"pfad": "docs/worker/neuerungen-prompt.md", "seite": "papier", "grund": "Prompt des Neuerungen-Berichts des Spaeher-Bots dieser Instanz.", "art": "umzug_offen"},
