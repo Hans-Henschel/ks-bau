@@ -489,6 +489,115 @@ def server_vorbereiten(liste, monkeypatch):
     return befehle
 
 
+@pytest.mark.parametrize('phase', ['neu', 'wiederholung', 'ungueltig', 'leer'])
+def test_freigabe_erst_nach_token(nomad, monkeypatch, phase):
+    liste, s = nomad
+    server_vorbereiten(liste, monkeypatch)
+    programm = n._programm
+    freigaben = []
+    def freigeben(argv):
+        if argv[:2] == ['tailscale', 'serve']:
+            for name, typ in [('verwaltung_token', 'management'), ('einreich_token', 'client')]:
+                token = liste._token(name)
+                assert liste.anfrage('GET', '/v1/acl/token/self', token=token)['Type'] == typ
+            freigaben.append(True)
+        return programm(argv)
+    monkeypatch.setattr(n, '_programm', freigeben)
+    if phase != 'neu':
+        n.einrichten_server(liste)
+        freigaben.clear()  # Fehlende Freigabe nach unterbrochenem serve nachholen.
+    if phase == 'ungueltig':
+        (liste.ordner / 'einreich_token').write_text('ungueltige-attrappe')
+        with pytest.raises(n.NomadFehler):
+            n.einrichten_server(liste)
+        assert not freigaben
+    elif phase == 'leer':
+        echt = liste.anfrage
+        def anfrage(methode, pfad, *args, **kw):
+            if pfad == '/v1/acl/token':
+                return {'SecretID': ''}
+            return echt(methode, pfad, *args, **kw)
+        (liste.ordner / 'einreich_token').write_text('')
+        monkeypatch.setattr(liste, 'anfrage', anfrage)
+        with pytest.raises(n.NomadFehler):
+            n.einrichten_server(liste)
+        assert not freigaben
+    else:
+        n.einrichten_server(liste)
+        assert freigaben == [True]
+        assert s['bootstrap'] == 1
+
+
+@pytest.mark.parametrize('schritt', ['oeffnen', 'pruefen', 'startzeit', 'speichern', 'kontextende'])
+def test_fehler_nach_start_laesst_keinen_agenten(tmp_path, monkeypatch, schritt):
+    (tmp_path / 'client.hcl').write_text('ports { http = 5646 }', encoding='utf-8')
+    beendet = []
+    p = SimpleNamespace(pid=123, poll=lambda: None,
+                        terminate=lambda: beendet.append('terminate'),
+                        wait=lambda: beendet.append('wait'))
+    monkeypatch.setattr(n, '_laeuft', lambda *args: False)
+    agent_port_vor_start_frei(monkeypatch, lambda *args, **kw: p)
+    @contextmanager
+    def prozess(*args):
+        if schritt == 'oeffnen':
+            raise n.NomadFehler('Prozesskennung nicht pruefbar')
+        yield None if schritt == 'pruefen' else (SimpleNamespace(), 'griff')
+        if schritt == 'kontextende':
+            raise OSError('synthetischer Fremdtext')
+    monkeypatch.setattr(n, '_prozess', prozess)
+    def startzeit(*args):
+        if schritt == 'startzeit':
+            raise n.NomadFehler('Startzeit nicht pruefbar')
+        return 987654
+    monkeypatch.setattr(n, '_startzeit', startzeit)
+    echt_write = Path.write_text
+    def schreiben(pfad, *args, **kw):
+        if schritt == 'speichern' and pfad.suffix == '.pid':
+            raise PermissionError('synthetischer Fremdtext')
+        return echt_write(pfad, *args, **kw)
+    monkeypatch.setattr(Path, 'write_text', schreiben)
+    with pytest.raises(n.NomadFehler) as exc:
+        n.starten(tmp_path, 'client')
+    assert beendet == ['terminate', 'wait'], 'Nur der eigene Popen-Griff darf beendet werden'
+    assert 'synthetischer Fremdtext' not in str(exc.value)
+
+
+@pytest.mark.parametrize('art', ['exe', 'hcl'])
+@pytest.mark.parametrize('abbruch', [True, False])
+def test_einrichten_schreibt_dateien_atomar(tmp_path, monkeypatch, art, abbruch):
+    ziel = tmp_path / ('nomad.exe' if art == 'exe' else 'client.hcl')
+    ersetzt = []
+    echt_replace = n.os.replace
+    def ersetzen(quelle, nach):
+        assert Path(quelle).parent == ziel.parent and Path(nach) == ziel
+        assert Path(quelle).read_bytes()
+        assert not ziel.exists(), 'Zieldatei darf vor replace nicht halb geschrieben sein'
+        ersetzt.append(True)
+        if abbruch:
+            raise OSError('synthetischer Schreibfehler')
+        return echt_replace(quelle, nach)
+    monkeypatch.setattr(n.os, 'replace', ersetzen)
+    monkeypatch.setattr(n, '_programm', lambda *args: 'Nomad v2.1.1')
+    archiv = tmp_path / 'nomad.zip'
+    with zipfile.ZipFile(archiv, 'w') as z:
+        z.writestr('nomad.exe', b'attrappe-exe')
+    def schreiben():
+        if art == 'exe':
+            n._installieren(tmp_path, archiv, hashlib.sha256(archiv.read_bytes()).hexdigest())
+        else:
+            n._vorlage('client', tmp_path, {'DATEN': tmp_path / 'daten'})
+    if abbruch:
+        with pytest.raises(OSError):
+            schreiben()
+        assert not ziel.exists()
+        monkeypatch.setattr(n.os, 'replace', echt_replace)
+        schreiben()  # Der zweite Versuch darf nicht an einem Rest scheitern.
+    else:
+        schreiben()
+    assert ersetzt == [True] and ziel.read_bytes()
+    assert {p.name for p in tmp_path.iterdir()} == {'nomad.zip', ziel.name}
+
+
 def test_einrichten_server_gibt_kein_token_aus(nomad, monkeypatch, capsys):
     liste, s = nomad
     befehle = server_vorbereiten(liste, monkeypatch)

@@ -89,7 +89,7 @@ def _transport_server(config, server=None):
     ziel = config.get('transport_server') if server is None else server
     if not isinstance(ziel, str) or not ziel.strip():
         raise VerteilerFehler('verteiler_transport_fehlt: transport_server muss ein privates Repo bezeichnen')
-    return _adresse_bereinigen(ziel)
+    return _adresse_bereinigen(ziel.strip())
 
 
 def _adresse_bereinigen(adresse):

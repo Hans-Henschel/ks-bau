@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -51,7 +52,12 @@ class NomadHTTPFehler(NomadFehler):
 
 def einstellungen():
     pfad = Path(os.environ['KS_VERTEILER_CONFIG']) if 'KS_VERTEILER_CONFIG' in os.environ else ROOT / 'config/verteiler.json'
-    config = json.loads(pfad.read_text(encoding='utf-8'))
+    try:
+        config = json.loads(pfad.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        raise NomadFehler('Nomad-Einstellung fehlt, ist nicht lesbar oder ungueltig') from None
+    if not isinstance(config, dict):
+        raise NomadFehler('Nomad-Einstellung ist kein Objekt')
     # Optionales Feld an der Konfigurationsgrenze, Grundstellung laut E2-Vertrag.
     return config.get('nomad', {'adresse': 'http://127.0.0.1:4646', 'ordner': None})
 
@@ -78,7 +84,7 @@ class Liste:
     def _token(self, name):
         try:
             token = (self.ordner / name).read_text(encoding='utf-8').strip()
-        except OSError:
+        except (OSError, UnicodeError):
             raise NomadFehler('Nomad-Zugang fehlt oder ist nicht lesbar; einrichten pruefen') from None
         if not token:
             raise NomadFehler('Nomad-Zugang unvollstaendig; Einrichtung pruefen')
@@ -129,7 +135,10 @@ class Liste:
         return bool(self.anfrage('GET', '/v1/status/leader'))
 
     def einreichen(self, auftrag, angaben):
-        quelle = (ROOT / 'scripts/verteiler_worker.py').read_text(encoding='utf-8')
+        try:
+            quelle = (ROOT / 'scripts/verteiler_worker.py').read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            raise NomadFehler('Worker-Quelltext fehlt oder ist nicht lesbar; nicht eingereicht') from None
         daten = json.dumps(angaben, ensure_ascii=True)
         if any(b in text for text in (quelle, daten) for b in BEGRENZER):
             raise NomadFehler('Nomad-Template-Begrenzer in Worker oder Angaben; nicht eingereicht')
@@ -257,6 +266,21 @@ def _programm(argv):
     return p.stdout.decode('utf-8', errors=fehler).strip()
 
 
+def _atomar_schreiben(ziel, inhalt):
+    """Nur vollstaendige EXE/HCL sichtbar machen; Tempdatei auf demselben Laufwerk."""
+    datei = tempfile.NamedTemporaryFile(dir=ziel.parent, prefix=ziel.name + '.',
+                                       suffix='.tmp', delete=False)
+    temp = Path(datei.name)
+    try:
+        with datei:
+            datei.write(inhalt)
+            datei.flush()
+            os.fsync(datei.fileno())
+        os.replace(temp, ziel)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def _installieren(ordner, archiv, sha256):
     if archiv is None or sha256 is None:
         raise NomadFehler('--nomad-zip und --sha256 sind Pflicht')
@@ -271,7 +295,7 @@ def _installieren(ordner, archiv, sha256):
     if ziel.exists() and ziel.read_bytes() != exe:
         raise NomadFehler('Andere Nomad-EXE vorhanden; nichts ersetzt')
     if not ziel.exists():
-        ziel.write_bytes(exe)
+        _atomar_schreiben(ziel, exe)
     if _programm([ziel, 'version']).partition('\n')[0] != 'Nomad v2.1.1':
         raise NomadFehler('Nomad 2.1.1 erforderlich')
 
@@ -280,7 +304,7 @@ def _vorlage(rolle, ordner, werte):
     text = (ROOT / 'config/nomad' / (rolle + '.hcl')).read_text(encoding='utf-8')
     for name, wert in werte.items():
         text = text.replace('@' + name + '@', json.dumps(str(wert)))
-    (ordner / (rolle + '.hcl')).write_text(text, encoding='utf-8')
+    _atomar_schreiben(ordner / (rolle + '.hcl'), text.encode('utf-8'))
 
 
 def _startzeit(k, h):
@@ -390,21 +414,31 @@ def starten(ordner, rolle):
         raise NomadFehler('HTTP-Port bereits belegt; kein Agent gestartet')
     logs = ordner / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
-    with (logs / (rolle + '.log')).open('ab') as log:
-        p = subprocess.Popen([str(ordner / 'nomad.exe'), 'agent', '-config=' + str(config)],
-            cwd=ordner, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            close_fds=True, **verborgen_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0))
-    with _prozess(p.pid, ordner / 'nomad.exe') as griff:
-        if griff is None:
-            raise NomadFehler('Agent bereits vor Speicherung seiner Kennung beendet; Log: ' + str(logs / (rolle + '.log')))
-        k, h = griff
-        kennung = {'pid': p.pid, 'startzeit': _startzeit(k, h)}
-        try:
+    p = None
+    try:
+        with (logs / (rolle + '.log')).open('ab') as log:
+            p = subprocess.Popen([str(ordner / 'nomad.exe'), 'agent', '-config=' + str(config)],
+                cwd=ordner, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                close_fds=True, **verborgen_kwargs(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0))
+        with _prozess(p.pid, ordner / 'nomad.exe') as griff:
+            if griff is None:
+                raise NomadFehler('Agent bereits vor Speicherung seiner Kennung beendet; Log: ' + str(logs / (rolle + '.log')))
+            k, h = griff
+            kennung = {'pid': p.pid, 'startzeit': _startzeit(k, h)}
             (ordner / (rolle + '.pid')).write_text(json.dumps(kennung), encoding='ascii')
-        except OSError:
-            # Ohne gespeicherte Kennung keinen unbeaufsichtigten Agenten lassen.
-            k.TerminateProcess(h, 1)
-            raise NomadFehler('Agent-Kennung nicht schreibbar; eigenen Start beendet') from None
+    except BaseException as exc:
+        # Auch Pruef-/Startzeit-/Kontextfehler duerfen keinen unregistrierten
+        # Agenten hinterlassen. Popen haelt den eigenen Griff, keine PID-Suche.
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait()
+            except OSError:
+                raise NomadFehler('Start fehlgeschlagen; Ende des eigenen Agenten nicht bestaetigt') from None
+        if isinstance(exc, (NomadFehler, KeyboardInterrupt, SystemExit)):
+            raise
+        raise NomadFehler('Agent-Start oder Speicherung seiner Kennung fehlgeschlagen; eigenen Start beendet') from None
     # Takt 0,5 s laut Start-Vertrag; keine Frist fuer einen lebenden Prozess.
     _bereit(liste, ordner, rolle, pfad='/v1/agent/health', prozess=p, takt=0.5)
     print(rolle + ' gestartet')
@@ -484,16 +518,12 @@ def einrichten_server(liste, *, nomad_zip=None, sha256=None):
         if not inhalt:
             _geschuetzte_datei(p)
     starten(ordner, 'server')
-    _programm(['tailscale', 'serve', '--bg', '--yes', '--tcp=4647', 'tcp://127.0.0.1:4647'])
     _bereit(liste, ordner, 'server')
     for token, typ in zip(inhalte, ('management', 'client')):
         if token:
             info = liste.anfrage('GET', '/v1/acl/token/self', token=token)
             if info['Type'] != typ:
                 raise NomadFehler('Vorhandener Server-Zugang ungueltig; nichts ueberschrieben')
-    if all(inhalte):
-        print('Server bereits eingerichtet')
-        return
     verwaltung = inhalte[0]
     if not verwaltung:
         try:
@@ -504,15 +534,21 @@ def einrichten_server(liste, *, nomad_zip=None, sha256=None):
             raise
         # Unmittelbar persistieren; kein weiterer API-Aufruf davor.
         pfade[0].write_text(verwaltung, encoding='utf-8')
-    if inhalte[1]:
-        print('Server eingerichtet; Zugang nur in geschuetzten Dateien')
-        return
-    liste.anfrage('POST', '/v1/acl/policy/ks-einreichen',
-                  {'Name': 'ks-einreichen', 'Description': 'KS Auftragsliste', 'Rules': REGEL}, token=verwaltung)
-    einreich = liste.anfrage('POST', '/v1/acl/token',
-                {'Name': 'ks-einreichen', 'Type': 'client', 'Policies': ['ks-einreichen']}, token=verwaltung)['SecretID']
-    pfade[1].write_text(einreich, encoding='utf-8')
-    print('Server eingerichtet; Zugang nur in geschuetzten Dateien')
+    if not inhalte[1]:
+        liste.anfrage('POST', '/v1/acl/policy/ks-einreichen',
+                      {'Name': 'ks-einreichen', 'Description': 'KS Auftragsliste', 'Rules': REGEL}, token=verwaltung)
+        einreich = liste.anfrage('POST', '/v1/acl/token',
+                    {'Name': 'ks-einreichen', 'Type': 'client', 'Policies': ['ks-einreichen']}, token=verwaltung)['SecretID']
+        pfade[1].write_text(einreich, encoding='utf-8')
+    # Erst die gespeicherten Zugaenge pruefen, dann RPC im Tailnet freigeben.
+    # Auch ein Wiederholungsaufruf holt eine fehlgeschlagene Freigabe nach.
+    for pfad, typ in zip(pfade, ('management', 'client')):
+        token = liste._token(pfad.name)
+        info = liste.anfrage('GET', '/v1/acl/token/self', token=token)
+        if info['Type'] != typ:
+            raise NomadFehler('Server-Zugang ungueltig; keine Freigabe')
+    _programm(['tailscale', 'serve', '--bg', '--yes', '--tcp=4647', 'tcp://127.0.0.1:4647'])
+    print('Server bereits eingerichtet' if all(inhalte) else 'Server eingerichtet; Zugang nur in geschuetzten Dateien')
 
 
 def einrichten_worker(liste, *, server_adresse, klon_quelle, zweig=None, nomad_zip=None, sha256=None):
