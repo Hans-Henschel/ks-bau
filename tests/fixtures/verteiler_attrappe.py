@@ -59,10 +59,14 @@ def _start(auftrag, a):
         'tmp.write_text(json.dumps(ende), encoding="utf-8")\n'
         'os.replace(tmp, ziel)\n',
         encoding='utf-8')
+    env = dict(os.environ, NOMAD_ALLOC_ID=alloc)
+    # Die Attrappe benutzt ausschliesslich die Wegwerf-Orte aus angaben.
+    for name in ('KS_WORKER_KLON', 'KS_WORKER_ARBEIT'):
+        env.pop(name, None)
     out = open(verzeichnis / 'prozess.log', 'wb')
     try:
         p = subprocess.Popen([sys.executable, str(wrapper), sys.executable, str(worker), str(eingabe)],
-                             env=dict(os.environ, NOMAD_ALLOC_ID=alloc),
+                             env=env,
                              stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                              **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     finally:

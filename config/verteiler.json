@@ -1,7 +1,9 @@
 {
   "an": false,
+  "transport_server": null,
   "protokoll_ausgaben": ["docs/befunde/ausfaelle/"],
   "puls_abstand_s": 5,
   "worker_klon": null,
-  "arbeitsordner": null
+  "arbeitsordner": null,
+  "nomad": {"adresse": "http://127.0.0.1:4646", "ordner": null}
 }

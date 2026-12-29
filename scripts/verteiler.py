@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import uuid
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 
 if __package__ in (None, ''):
@@ -84,6 +85,21 @@ def aktiv(umgebung=None) -> bool:
         return False
 
 
+def _transport_server(config, server=None):
+    ziel = config.get('transport_server') if server is None else server
+    if not isinstance(ziel, str) or not ziel.strip():
+        raise VerteilerFehler('verteiler_transport_fehlt: transport_server muss ein privates Repo bezeichnen')
+    return _adresse_bereinigen(ziel.strip())
+
+
+def _adresse_bereinigen(adresse):
+    if adresse.lower().startswith(('http://', 'https://')):
+        url = urlsplit(adresse)
+        return urlunsplit((url.scheme, url.netloc.rsplit('@', 1)[-1],
+                           url.path, url.query, url.fragment))
+    return adresse
+
+
 def projekt_ticket(argv, ticket_ordner):
     """Teil 2 kann Projekt-Tickets mit Meldezeile oertlich fahren.
 
@@ -129,9 +145,10 @@ def _argumente(argv):
 
 def _liste():
     pfad = os.environ.get('KS_VERTEILER_LISTE')
-    if not pfad:
-        raise VerteilerFehler('auftragsliste_fehlt: Verteiler an, aber keine Auftragsliste eingerichtet')
-    return _liste_laden(pfad)
+    if pfad:
+        return _liste_laden(pfad)
+    from scripts import verteiler_nomad
+    return verteiler_nomad
 
 
 @lru_cache(maxsize=None)
@@ -143,16 +160,24 @@ def _liste_laden(pfad):
     return modul
 
 
+def _listen_aufruf(name, *args):
+    from scripts.verteiler_nomad import NomadFehler
+    try:
+        return getattr(_liste(), name)(*args)
+    except NomadFehler as exc:
+        raise VerteilerFehler('auftragsliste_fehler: ' + str(exc)) from None
+
+
 def einreichen(auftrag, angaben):
-    return _liste().einreichen(auftrag, angaben)
+    return _listen_aufruf('einreichen', auftrag, angaben)
 
 
 def lage(auftrag):
-    return _liste().lage(auftrag)
+    return _listen_aufruf('lage', auftrag)
 
 
 def abbrechen(auftrag):
-    return _liste().abbrechen(auftrag)
+    return _listen_aufruf('abbrechen', auftrag)
 
 
 def _akte_schreiben(a):
@@ -201,7 +226,7 @@ def _papier_inhalt(daten, karte):
 def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetzen=False):
     """Nur lokal packen; schiebt NICHT. Rueckgabe ist die persistierte Akte.
 
-    server ist optional und bedeutet ohne Angabe remote.origin.url (Git-Grenze).
+    server ersetzt fuer Tests das Pflichtziel transport_server; nie origin.
     blind_ordner ist der ausdruecklich erlaubte externe Treue-Ordner.
     nur_fortsetzen sucht ausschliesslich eine passende Akte im Zustand
     uebernimmt; ohne Treffer None, niemals neuer Schnappschuss oder neue Akte.
@@ -209,6 +234,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     ticket = Path(ticket_ordner).resolve()
     arbeits_rel = Path.cwd().resolve().relative_to(ticket).as_posix()
     config = einstellungen()
+    server = _transport_server(config, server)
     scan, geheim = w.schutz(ROOT)
     werte = _argumente(argv)  # Werte pruefen, bevor Dateien gelesen werden.
     papier_ordner = []
@@ -225,13 +251,10 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     papier_relkarte = {Path(p).relative_to(ticket).as_posix():
                        Path(z).relative_to(ticket).as_posix() for p, z in papier_karte.items()}
     head = w.textgit(ticket, 'rev-parse', 'HEAD')
-    if server is None:
-        server = w.textgit(ticket, 'remote', 'get-url', 'origin')
-    # Nur HTTP(S)-Userinfo entfernen; SSH und lokale Pfade unveraendert lassen.
-    if str(server).lower().startswith(('http://', 'https://')):
-        url = urlsplit(str(server))
-        server = urlunsplit((url.scheme, url.netloc.rsplit('@', 1)[-1],
-                             url.path, url.query, url.fragment))
+    origin = _adresse_bereinigen(w.textgit(ticket, 'remote', 'get-url', 'origin'))
+    main = w.textgit(ticket, 'for-each-ref', '--format=%(objectname)',
+                     'refs/remotes/origin/main')
+    origin_main = main if main else None
     repos = w.git_ordner(ticket, ignorierte=False)
     if repos:
         raise VerteilerFehler('Eigenes Git-Repo beim Packen: ' + ', '.join(repos))
@@ -315,9 +338,11 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         i += 1
     # Auftragstext: genannte existierende Pfade unter Ticket mitnehmen.
     # Andere absolute Pfade sind nur Hinweise (z.B. Verbot des Hauptordners).
+    hinweise = []
     auftragstexte = [daten[p].decode('utf-8') for p in texte]
     auftragstexte += [base64.b64decode(b['dateien'][b['datei']]).decode('utf-8')
                       for b in beigaben if b['text'] and b['datei']]
+    kandidaten = {}
     for text in auftragstexte:
         # Quoted paths may contain spaces; unquoted paths end at whitespace.
         # JSON-escaped prompt strings use the same delimiters after decoding.
@@ -325,32 +350,53 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         anfang = '(?:' + re.escape(ticket.as_posix()) + r'/|(?:\./)?_runtime/)'
         muster = (r'''["'`](''' + anfang + r'''[^"'`\n]+)["'`]|(?<![\w/])(''' +
                   anfang + r'''[^\s"'`<>|]+)''')
-        for zitiert, wort in re.findall(muster, text, flags=re.IGNORECASE):
-            treffer = (zitiert or wort).rstrip('.,;:)!?')
-            treffer = re.sub(r':\d+(?::\d+)?$', '', treffer)
-            voll = Path(treffer)
-            if not voll.is_absolute():
-                if not treffer.startswith(('_runtime/', './_runtime/')):
+        treffer_pfade = [(z or w, False) for z, w in re.findall(muster, text, flags=re.IGNORECASE)]
+        # Relative Ordner sind nur Hinweise, niemals Ergebnis-Pflichten.
+        treffer_pfade += [(z or w, True) for z, w in re.findall(
+            r'''["'`]([^"'`\n]+)["'`]|([^\s"'`<>|]+)''', text)]
+        for treffer, nur_hinweis in treffer_pfade:
+            treffer = re.sub(r':\d+(?::\d+)?$', '', treffer.rstrip('.,;:)!?'))
+            try:
+                p = Path(treffer)
+                if nur_hinweis and (p.is_absolute() or not p.parts or '..' in p.parts):
                     continue
-                voll = Path.cwd() / voll
-            voll = voll.resolve()
-            if not voll.is_relative_to(ticket):
+                voll = (Path.cwd() / p).resolve()
+                if not voll.is_relative_to(ticket):
+                    continue
+                ist_ordner = voll.is_dir()
+                if nur_hinweis and not ist_ordner:
+                    continue
+            except (OSError, ValueError):
+                # Freitext, etwa Base64 oder ein ungueltiger Dateiname, ist kein Pfad.
                 continue
             rel = voll.relative_to(ticket).as_posix()
-            # Verwaltungs-Pfade im Text sind Hinweise, keine Eingaben/Ziele.
             teile = [p.casefold() for p in Path(rel).parts]
             if '.git' in teile or teile[:2] == ['_runtime', 'verteiler']:
                 continue
+            if rel in kandidaten:
+                nur_hinweis = nur_hinweis and kandidaten[rel][2]
+            kandidaten[rel] = (voll, ist_ordner, nur_hinweis)
+    for rel, (voll, ist_ordner, nur_hinweis) in kandidaten.items():
+        if not nur_hinweis:
             genannte_ziele.add(rel)
             if rel.startswith('_runtime/'):
                 runtime_ziele.add(rel.rstrip('/'))
-            if voll.is_file() or (voll.is_dir() and rel.startswith('_runtime/')):
-                bei = _beigabe(voll, False, geheim)
-                for name, b64 in bei['dateien'].items():
-                    ziel = (voll.parent if bei['datei'] else voll) / name
-                    relativ = ziel.relative_to(ticket).as_posix()
-                    daten[relativ] = base64.b64decode(b64)
-                    pruef_extra.add(relativ)
+        if ist_ordner and not rel.startswith('_runtime/'):
+            ignoriert = w.git(ticket, '--literal-pathspecs', 'ls-files', '--others',
+                             '--ignored', '--exclude-standard', '-z', '--', rel)
+            mitreisend = w.git(ticket, '--literal-pathspecs', 'ls-files', '--cached',
+                               '--others', '--exclude-standard', '-z', '--', rel) if ignoriert else b''
+            if ignoriert and not mitreisend:
+                hinweis = '[verteiler] Genannter ignorierter Ordner reist nicht mit: ' + voll.as_posix()
+                hinweise.append(hinweis)
+                print(hinweis, file=sys.stderr, flush=True)
+        if not nur_hinweis and (voll.is_file() or (ist_ordner and rel.startswith('_runtime/'))):
+            bei = _beigabe(voll, False, geheim)
+            for name, b64 in bei['dateien'].items():
+                ziel = (voll.parent if bei['datei'] else voll) / name
+                relativ = ziel.relative_to(ticket).as_posix()
+                daten[relativ] = base64.b64decode(b64)
+                pruef_extra.add(relativ)
     # Bestehende Pfadargumente ausserhalb der erlaubten Liste nicht still verlieren.
     for arg in befehl[1:]:
         if arg.startswith('-') or arg == ticket.as_posix():
@@ -415,7 +461,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         beigaben_fp.append({'blind': b['blind'], 'text': b['text'],
                             'inhalt': list(inhalt.values()) if b['datei'] else inhalt})
     identitaet = {'ticket': ticket.as_posix(), 'cwd': arbeits_rel, 'argv': norm, 'head': head,
-                  'beigaben': beigaben_fp}
+                  'beigaben': beigaben_fp, 'server': server,
+                  'origin': origin}
     identitaet = w.summe(json.dumps(identitaet, sort_keys=True).encode())
     text_summen = [text_summe(daten[p]) for p in texte]
     fp = w.summe(json.dumps({'identitaet': identitaet, 'dateien': fingerprint_daten,
@@ -458,6 +505,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     # Blindes Workspace zuerst auspacken; darunterliegende Papiere benutzen es.
     beigaben.sort(key=lambda b: not b['blind'])
     paket = {'ticket_ordner': ticket.as_posix(), 'head': head, 'argv': befehl,
+             'origin': origin, 'origin_main': origin_main,
              'arbeits_rel': arbeits_rel, 'genannte_ziele': sorted(genannte_ziele | runtime_ziele),
              'blind_ordner': None if blind is None else blind.as_posix(),
              'beigaben': beigaben, 'texte': texte}
@@ -467,7 +515,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     sha = w.commit(ticket, commit_daten, [head], schnappschuss=True)
     a = {'auftrag': auftrag, 'ticket_ordner': ticket.as_posix(), 'head': head, 'fingerabdruck': fp,
          'eingabe': sha, 'eingabe_ref': 'refs/ks-auftrag/' + auftrag + '/eingabe',
-         'server': str(server), 'summen': summen, 'runtime_ziele': sorted(runtime_ziele),
+         'server': str(server), 'origin': origin, 'origin_main': origin_main,
+         'main_ref': 'refs/ks-auftrag/' + auftrag + '/main', 'hinweise': hinweise,
+         'summen': summen, 'runtime_ziele': sorted(runtime_ziele),
          'identitaet': identitaet, 'fingerprint_daten': fingerprint_daten,
          'texte': texte, 'text_summen': text_summen,
          'papier_ordner': papier_ordner, 'papier_aktuell': papier_ordner,
@@ -483,7 +533,7 @@ def warten(auftrag, *, ticket_ordner, puls_datei, pause=time.sleep):
     from adapter_puls import schreibe_puls
     a = json.loads(w.lesen_mit_wiederholung(Path(ticket_ordner) / '_runtime/verteiler' / (auftrag + '.json')))
     while True:
-        stand = lage(auftrag)
+        stand = _lage_mit_wiederholung(a, puls_datei, pause)
         a['ablehnungen'] = stand['ablehnungen']
         a['rechner'] = stand['rechner']
         if 'grund' in stand:
@@ -525,6 +575,25 @@ def warten(auftrag, *, ticket_ordner, puls_datei, pause=time.sleep):
         pause(a['puls_abstand_s'])
 
 
+def _lage_mit_wiederholung(a, puls_datei, pause=time.sleep):
+    from adapter_puls import schreibe_puls
+    while True:
+        try:
+            return lage(a['auftrag'])
+        except OSError as exc:
+            if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
+                raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code)) from None
+            text = '[verteiler] Lage-Verbindung unterbrochen; Abfrage wird wiederholt'
+            a.setdefault('listen_aussetzer', []).append(text)
+            _akte_schreiben(a)
+            print(text, file=sys.stderr, flush=True)
+            if puls_datei is not None:
+                schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+                                         'zustand': 'wartet', 'text': text,
+                                         'last_activity_at': time.time()})
+            pause(a['puls_abstand_s'])
+
+
 def _verschwunden(a):
     a['zustand'] = 'verschwunden'
     _akte_schreiben(a)
@@ -546,7 +615,7 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
     ticket = Path(a['ticket_ordner'])
     fortsetzen = a['zustand'] == 'übernimmt'
     if not fortsetzen:
-        stand = lage(a['auftrag'])
+        stand = _lage_mit_wiederholung(a, puls_datei, pause)
         if stand['zuweisung'] != a['zuweisung'] or stand['zustand'] not in ('fertig', 'eigener_fehler'):
             raise VerteilerFehler('Zuweisung nicht mehr gueltig')
     while True:
@@ -704,9 +773,12 @@ def _oertliche_commits_pruefen(a):
     """Nur noch nicht auf dem Server erreichbare Geschichte vor Push pruefen."""
     ticket = Path(a['ticket_ordner'])
     scan, geheim = w.schutz(ROOT)
+    origin = _adresse_bereinigen(w.textgit(ticket, 'remote', 'get-url', 'origin'))
     server_refs = [zeile.split() for zeile in
                    w.textgit(ticket, 'ls-remote', a['server']).splitlines()]
-    tips = {sha for sha, _ in server_refs}
+    origin_refs = (server_refs if origin == a['server'] else
+                   [zeile.split() for zeile in w.textgit(ticket, 'ls-remote', origin).splitlines()])
+    tips = {sha for sha, _ in server_refs + origin_refs}
     # Server-Tips koennen oertlich fehlen oder Tags statt Commits sein.
     # Batch-Aufloesung und stdin vermeiden O(Refs) Prozesse / Windows-argv-Limit.
     bekannt = set()
@@ -717,17 +789,25 @@ def _oertliche_commits_pruefen(a):
             felder = zeile.split()
             if len(felder) == 3 and felder[1] == 'commit':
                 bekannt.add(felder[0])
-    # Tracking-Refs sind kein Servernachweis. Nur aktuell angebotene Spitzen
-    # ausschliessen; fehlendes HEAD direkt als Objekt holen, ohne Ref/FETCH_HEAD.
-    for sha, name in server_refs:
+    # Tracking-Refs sind kein Nachweis. Fremde Transport-Historie nie holen;
+    # nur origin darf fehlendes HEAD liefern, ohne Ref/FETCH_HEAD zu schreiben.
+    for sha, name in origin_refs:
         if name == 'HEAD' and sha not in bekannt:
             w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
-                  '--refmap=', a['server'], sha)
+                  '--refmap=', origin, sha)
             bekannt.add(sha)
-    revisionen = [a['head']] + ['^' + sha for sha in sorted(bekannt)]
+    startpunkte = [a['head']]
+    if a['origin_main'] is not None:
+        startpunkte.append(a['origin_main'])
+    revisionen = startpunkte + ['^' + sha for sha in sorted(bekannt)]
     commits = w.textgit(ticket, 'rev-list', '--stdin',
                         eingabe=('\n'.join(revisionen) + '\n').encode()).splitlines()
     for sha in commits:
+        # Raw-Commit enthaelt Nachricht und beide Verfasser-Zeilen. Kein
+        # Treffer-Inhalt und keine Identitaet darf in die Diagnose gelangen.
+        roh = w.git(ticket, 'cat-file', 'commit', sha)
+        if w.pruefen({'commit': roh}, scan, geheim):
+            raise VerteilerFehler('Geheimnis-Treffer; Commit: ' + sha, 3)
         namen = {p.decode('utf-8') for p in w.git(
             ticket, 'diff-tree', '-m', '--root', '--no-commit-id', '--no-renames',
             '--name-only', '-r', '-z', sha).split(b'\0') if p}
@@ -746,12 +826,21 @@ def _oertliche_commits_pruefen(a):
 
 
 def vertreten(argv, *, ticket_ordner, puls_datei):
-    schritt = 'Auftragsliste'
+    schritt = 'Transportziel'
     try:
-        # Eine fertige Uebernahme braucht nur ihren gespeicherten Ergebnis-Ref.
-        # Ohne Liste nur dann den Stand abgleichen, wenn eine solche Akte vorliegt;
-        # die reine Suche darf weder einen Snapshot noch eine neue Akte erzeugen.
+        _transport_server(einstellungen())
+        schritt = 'Auftragsliste'
+        # Erreichbarkeit vor Packen/Schieben pruefen, nie oertlich zurueckfallen.
+        # Bei einer Listenstoerung bleibt eine halb fertige Uebernahme moeglich.
+        liste = _liste()
+        listen_fehler = None
         if not os.environ.get('KS_VERTEILER_LISTE'):
+            try:
+                if not liste.erreichbar():
+                    listen_fehler = 'Nomad hat keinen erreichbaren Fuehrer'
+            except (OSError, liste.NomadFehler):
+                listen_fehler = 'Nomad-Zugang nicht erreichbar; Einrichtung pruefen'
+        if listen_fehler is not None:
             ordner = Path(ticket_ordner).resolve() / '_runtime/verteiler'
             if any(json.loads(w.lesen_mit_wiederholung(p))['zustand'] == 'übernimmt'
                    for p in sorted(ordner.glob('*.json'))):
@@ -760,16 +849,14 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
                 if a is not None:
                     schritt = 'Uebernehmen'
                     return uebernehmen(a, puls_datei=puls_datei)
-            schritt = 'Auftragsliste'
-        # Alle anderen Aufrufe scheitern ohne Liste vor dem Packen/Schieben.
-        _liste()
+            raise VerteilerFehler('auftragsliste_nicht_erreichbar: ' + listen_fehler)
         schritt = 'Packen'
         a = packen(argv, ticket_ordner=ticket_ordner)
         if a['zustand'] == 'übernimmt':
             schritt = 'Uebernehmen'
             return uebernehmen(a, puls_datei=puls_datei)
         schritt = 'Auftragslage'
-        stand = lage(a['auftrag'])
+        stand = _lage_mit_wiederholung(a, puls_datei)
         if stand['zustand'] == 'unbekannt':
             if a.get('listen_eingereicht'):
                 _verschwunden(a)
@@ -777,7 +864,10 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
             schritt = 'Oertliche Commits pruefen'
             _oertliche_commits_pruefen(a)
             schritt = 'Eingabe schieben'
-            w.git(ticket_ordner, 'push', '-q', a['server'], a['eingabe'] + ':' + a['eingabe_ref'])
+            refs = [a['eingabe'] + ':' + a['eingabe_ref']]
+            if a['origin_main'] is not None:
+                refs.append(a['origin_main'] + ':' + a['main_ref'])
+            w.git(ticket_ordner, 'push', '-q', a['server'], *refs)
             config = einstellungen()
             arbeitsordner = (Path(ticket_ordner).resolve() / '_runtime/verteiler'
                              if config['arbeitsordner'] is None else Path(config['arbeitsordner']))
@@ -789,7 +879,27 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
             # Antwort darf der naechste Aufruf einen verschwundenen Job erkennen.
             a['listen_eingereicht'] = True
             _akte_schreiben(a)
-            einreichen(a['auftrag'], angaben)
+            while True:
+                try:
+                    einreichen(a['auftrag'], angaben)
+                    break
+                except VerteilerFehler:
+                    # Eindeutig abgelehnt statt unklarer Netz-Ausgang: nicht
+                    # als offenen Auftrag beim naechsten Aufruf wiederfinden.
+                    a['zustand'] = 'einreichen_abgelehnt'
+                    _akte_schreiben(a)
+                    raise
+                except OSError as exc:
+                    if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
+                        raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code)) from None
+                    text = '[verteiler] Einreich-Antwort verloren; dieselbe Kennung wird wiedergefunden'
+                    a.setdefault('listen_aussetzer', []).append(text)
+                    _akte_schreiben(a)
+                    _hol_puls(a, puls_datei, 'Einreichen')
+                    time.sleep(a['puls_abstand_s'])
+                    if _lage_mit_wiederholung(a, puls_datei)['zustand'] != 'unbekannt':
+                        break
+                    # Unklarer Ausgang: nur dieselbe CAS-Kennung erneut einreichen.
         schritt = 'Warten'
         a = warten(a['auftrag'], ticket_ordner=ticket_ordner, puls_datei=puls_datei)
         schritt = 'Uebernehmen'
