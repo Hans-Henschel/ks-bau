@@ -367,6 +367,17 @@ def test_fehlende_art_ist_befund(sortierung):
         assert [sortierung.seite(p, r) for p in dateien] == ["papier", "papier", "produkt"]
 
 
+def test_wegwerf_hat_art_muell(sortierung, tmp_path, monkeypatch, capsys):
+    # Gefangener Fehler: fest ausgeschlossene Dateien ohne Eintrag fehlen in jeder art-Abfrage.
+    r = regeln(einzeln=[einzel("offen.md", "papier", "umzug_offen"), einzel("eigen.md", "papier")])
+    fest = ["_wegwerf/a.py", "graph_state_1.json"]
+    dateien = [*fest, "eigen.md", "offen.md", "rest.py"]
+    je_art = {art: abfrage(sortierung, tmp_path, monkeypatch, capsys, r, dateien, art) for art in sortierung.ARTEN}
+    assert je_art["muell"] == fest
+    zusammen = sorted(p for liste in je_art.values() for p in liste)
+    assert zusammen == sorted(p for p in dateien if sortierung.seite(p, r) == "papier")
+
+
 def test_muster_ohne_treffer_je_art(sortierung):
     r = regeln(ausschluss=["akte/**", "sperre/**", "eigen/**"])
     for eintrag, art in zip(r["ausschluss"], ("muell", "umzug_offen", "werkstatt")):

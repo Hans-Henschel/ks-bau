@@ -34,9 +34,11 @@ Jeder Ausschluss und jede `papier`-Zeile trägt `art`:
 
 | art | Bedeutung | Muster ohne Treffer |
 |---|---|---|
-| `muell` | Plan, Akte, Beleg, Archiv, Verlauf | erlaubt |
+| `muell` | wird nie ausgeliefert: Plan, Akte, Beleg, Archiv, Verlauf | erlaubt |
 | `werkstatt` | eigene Werte und Prüfläufe der Werkstatt | Befund |
 | `umzug_offen` | kommt nach `ks-bau`, ist noch nicht dort; darf vorher nicht entfernt werden | Befund |
+
+Keine Art ist eine Löschfreigabe. `muell` heißt nur „wird nie ausgeliefert“; auch dort liegen Bestände, in die Werkzeuge noch schreiben. Fest ausgeschlossene Dateien ohne Zeile und ohne Muster mit Art gelten als `muell`.
 
 Die exakte Einzelzeile geht vor Mustern; treffen mehrere Muster, gewinnt die schützende Art (`umzug_offen` vor `werkstatt` vor `muell`). Fehlende oder unbekannte `art` ist ein Befund von `pruefen`; `seite()` und das Landen verlangen sie nicht. `liste --seite papier --art <art>` nennt nur die Dateien dieser Art (mit `--seite produkt` Exit 2). Bei Befunden gibt `liste` nichts aus und endet mit Exit 1: Eine leere Ausgabe heißt dann nicht „nichts gesperrt“.
 

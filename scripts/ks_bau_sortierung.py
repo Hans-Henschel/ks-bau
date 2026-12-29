@@ -111,11 +111,13 @@ def seite(pfad: str, regeln: dict) -> str:
 
 
 def art_von(pfad: str, regeln: dict) -> str | None:
-    """Art eines Pfads: exakte Einzelzeile vor Muster, unter Mustern die schuetzende. None: keine art eingetragen."""
+    """Art eines Pfads: exakte Einzelzeile vor Muster, unter Mustern die schuetzende.
+    Ohne Eintrag: fester Ausschluss ist muell, sonst None."""
     p = _pfad(pfad)
     zeilen = [e for e in regeln["einzeln"] if e["pfad"] == p]
     treffer = zeilen or [e for e in regeln["ausschluss"] if _trifft(p, e["muster"])]
-    return next((art for art in ARTEN if any(e.get("art") == art for e in treffer)), None)
+    ohne_eintrag = "muell" if _fest_papier(p) else None
+    return next((art for art in ARTEN if any(e.get("art") == art for e in treffer)), ohne_eintrag)
 
 
 def pruefen(dateien, regeln: dict) -> list[str]:
