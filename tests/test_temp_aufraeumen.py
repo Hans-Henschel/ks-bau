@@ -703,7 +703,9 @@ def test_abstand_aus_aufbaudauern(tmp_path):
     skript.write_text(f"$ErrorActionPreference = 'Stop'\n. {_ps(LIB)}\n" + "\n".join(
         f"if ([Math]::Abs((Get-VerlaufAbstand -Wert {wert} -Dauern @({','.join(map(str, dauern))})) - {erwartet}) -gt 0.000001) {{ throw 'Abstand falsch' }}"
         for wert, dauern, erwartet in [(.5, [.2], .5), (.5, [.38, .38, 5, .38, .38], .57), (.5, [.38, .38, .38, .38, 5], .57), (.5, [1.7]*5, 2.55), (.5, [.1]+[1.7]*5, 2.55), (0, [5], 0)]), encoding="utf-8-sig")
-    r = subprocess.run(_pwsh_argv() + ["-File", str(skript)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, **verborgen_kwargs())
+    # PowerShell-Fehlerausgaben koennen UTF-8 statt der Windows-Codepage tragen;
+    # auch RED muss den eigentlichen fehlenden Befehl statt eines Decoderfehlers zeigen.
+    r = subprocess.run(_pwsh_argv() + ["-File", str(skript)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=60, **verborgen_kwargs())
     assert r.returncode == 0, r.stdout + r.stderr
 
 

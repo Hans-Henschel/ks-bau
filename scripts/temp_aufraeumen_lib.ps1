@@ -4,7 +4,11 @@
 # (Get-ZugriffszeitWert) ist eine eigene Funktion, die der Test ersetzt.
 # Regeln: Alter 7 Tage an der juengsten Datei der Einheit (Hans' Wort 11.12., Ticket-Kommentar 7606542074); keine
 # Mengen-Schwelle, keine Stoppuhr; Lebenszeichen alle 100.000 Dateien. Sitzungsschutz wird unmittelbar vor jeder
-# Sitzungseinheit neu geprueft: Verlaufsdatei direkt neu gelesen, Prozessliste neu geholt, wenn der Schnappschuss aelter als
+# Sitzungseinheit neu geprueft: jede bekannte Verlaufs-Fundstelle direkt neu gelesen. Der C#-Verzeichnisindex wird nach
+# max(0,5 s; 1,5 x kleinste der letzten 5 Aufbaudauern) ab Aufbaubeginn erneuert (VerlaufMaxAlterSek, 0 = immer).
+# Wurzeln werden physisch dedupliziert; rohe Verweise und verschwundene Projektordner bleiben Schutz-Belege.
+# Aufbaufehler schuetzen bis zum fehlerfreien Aufbau; Fehler beim Loeschstart und verlorene/umgebogene Verweise
+# schuetzen bis zum Ende. Prozessliste neu geholt, wenn der Schnappschuss aelter als
 # 60 s ist (Wert 60 s: Abwaegung Laufzeit Get-CimInstance ca. 1 s je Abruf gegen ca. 23.000 Einheiten je Lauf). Restfenster:
 # ein in diesen <= 60 s neu gestarteter Prozess ohne Verlaufsaenderung wird nicht gesehen. TempRoot und alle uebergeordneten
 # Pfad-Teile duerfen kein Reparse-Punkt sein (sonst Abbruch); vor jedem Loeschen wird der konkrete Pfad physisch geprueft.
@@ -19,6 +23,85 @@ using System.Runtime.InteropServices;
 using System.Text;
 public class KsFInfo { public string Path; public long Len; public long Ticks; public long ATicks; }
 public class KsDInfo { public string Path; public long Ticks; }
+// Der Index entsteht vollstaendig in C#: keine PowerShell-Schleife ueber Projektordner/Dateien.
+public class KsVerlaufIndex {
+  public Dictionary<string, List<KsFInfo>> Files = new Dictionary<string, List<KsFInfo>>(StringComparer.OrdinalIgnoreCase);
+  public Dictionary<string, string> RawRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+  public HashSet<string> Dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  public HashSet<string> Roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  public List<string> Errors = new List<string>();
+  public int Queries;
+  public void AddRoot(string raw) {
+    string final = KsTmpWalk.FinalPath(raw);
+    RawRoots[raw] = final;
+    // Bei nicht bestimmbarem Endpfad nicht weglassen: roh abfragen und Fehler schuetzen lassen.
+    string root = final ?? raw;
+    if (!Roots.Add(root)) return;
+    try {
+      foreach (string d in Directory.EnumerateDirectories(root)) {
+        Dirs.Add(d); Queries++;
+        try {
+          foreach (string f in Directory.EnumerateFiles(d, "*.jsonl")) {
+            FileInfo fi = new FileInfo(f); fi.Refresh();
+            if (!fi.Exists) throw new IOException("Verlaufsdatei verschwunden: " + f);
+            string id = Path.GetFileNameWithoutExtension(f);
+            List<KsFInfo> list;
+            if (!Files.TryGetValue(id, out list)) { list = new List<KsFInfo>(); Files.Add(id, list); }
+            list.Add(new KsFInfo { Path = f, Ticks = fi.LastWriteTimeUtc.Ticks });
+          }
+        } catch (Exception e) { Errors.Add("Verlauf-Ordner nicht lesbar (" + d + "): " + e.Message); }
+      }
+    } catch (Exception e) { Errors.Add("Verlauf-Abfrage fehlgeschlagen (" + raw + "): " + e.Message); }
+  }
+  public string Lost(KsVerlaufIndex old) {
+    if (old == null) return null;
+    foreach (KeyValuePair<string, string> r in old.RawRoots) {
+      string target;
+      if (!RawRoots.TryGetValue(r.Key, out target) || target == null ||
+          !String.Equals(target, r.Value, StringComparison.OrdinalIgnoreCase))
+        return "Verlauf-Wurzel fehlt oder Endpfad geaendert/nicht bestimmbar: " + r.Key;
+    }
+    // Eine fehlgeschlagene Aufzaehlung belegt kein Verschwinden. Bis zur
+    // vollstaendigen Abfrage bleiben die bekannten Ordner als Vergleich erhalten.
+    if (Errors.Count == 0)
+      foreach (string d in old.Dirs) if (!Dirs.Contains(d)) return "Verlauf-Projekt-Ordner verschwunden: " + d;
+    return null;
+  }
+  // Bekannte Fundstellen nicht vergessen, wenn sie zwischen zwei Aufbauten verschwinden.
+  public void KeepFiles(KsVerlaufIndex old) {
+    if (old == null) return;
+    if (Errors.Count > 0) Dirs.UnionWith(old.Dirs);
+    foreach (KeyValuePair<string, List<KsFInfo>> entry in old.Files) {
+      List<KsFInfo> list;
+      if (!Files.TryGetValue(entry.Key, out list)) { list = new List<KsFInfo>(); Files.Add(entry.Key, list); }
+      HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (KsFInfo f in list) paths.Add(f.Path);
+      foreach (KsFInfo f in entry.Value) if (paths.Add(f.Path)) list.Add(f);
+    }
+  }
+  public bool ContainsKey(string id) { return Files.ContainsKey(id); }
+  public int Count { get { return Files.Count; } }
+  public string Reason(string id, long cutoff, bool fresh) {
+    List<KsFInfo> list;
+    if (!Files.TryGetValue(id, out list)) return "";
+    bool active = false;
+    foreach (KsFInfo f in list) {
+      long ticks = f.Ticks;
+      if (fresh) {
+        try {
+          // GetLastWriteTime alleine liefert bei fehlenden Dateien einen Scheinwert.
+          FileInfo fi = new FileInfo(f.Path); fi.Refresh();
+          if (!fi.Exists) return "fehler";
+          // Oeffnen prueft auch Leserechte; kein Inhalt muss kopiert werden.
+          using (FileStream stream = new FileStream(f.Path, FileMode.Open, FileAccess.Read,
+                   FileShare.ReadWrite | FileShare.Delete)) { ticks = fi.LastWriteTimeUtc.Ticks; }
+        } catch { return "fehler"; }
+      }
+      if (ticks >= cutoff) active = true;
+    }
+    return active ? "verlauf" : "";
+  }
+}
 public class KsTmpWalk {
   public List<KsFInfo> Files = new List<KsFInfo>();
   public List<KsDInfo> Dirs = new List<KsDInfo>();
@@ -101,7 +184,8 @@ function Initialize-TempAufraeumen {
     [Parameter(Mandatory)][string[]]$VerlaufWurzeln,
     [Parameter(Mandatory)][string]$Protokoll,
     [string]$PytestOrdner = "pytest-of-$env:USERNAME",
-    [int]$ProzessMaxAlterSek = 60
+    [int]$ProzessMaxAlterSek = 60,
+    [ValidateRange(0, [double]::MaxValue)][double]$VerlaufMaxAlterSek = 0.5
   )
   $script:mode = if ($Ausfuehren) { 'ECHT' } else { 'PROBE' }
   $script:Ausfuehren = [bool]$Ausfuehren
@@ -110,6 +194,14 @@ function Initialize-TempAufraeumen {
   $script:VerlaufWurzeln = $VerlaufWurzeln
   $script:PytestOrdner = $PytestOrdner
   $script:ProzessMaxAlterSek = $ProzessMaxAlterSek
+  $script:VerlaufMaxAlterSek = $VerlaufMaxAlterSek
+  $script:verlauf = $null
+  $script:verlaufDauern = New-Object 'System.Collections.Generic.List[double]'
+  $script:verlaufVerlust = $false
+  $script:verlaufStartFehler = $false
+  $script:verlaufNeuaufbauten = 0
+  $script:verlaufLaengsteDauer = 0.0
+  $script:verlaufGroesstesAlter = 0.0
   $script:guidExact = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
   $script:guidFind = [regex]'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 
@@ -145,24 +237,48 @@ function Initialize-TempAufraeumen {
 }
 
 # ---- Sitzungsschutz: Verlauf <uuid>.jsonl und laufende Prozesse -------------------------------------------------------
-function Update-Schutz {
-  $script:verlauf = @{}; $script:verlaufFehler = $false; $script:verlaufDirs = New-Object System.Collections.Generic.List[string]
-  foreach ($pat in $script:VerlaufWurzeln) {
-    $dirs = @()
-    try { $dirs = @(Get-ChildItem -Path $pat -Directory -Force -ErrorAction Stop) }
-    catch [System.Management.Automation.ItemNotFoundException] { continue }
-    catch { $script:verlaufFehler = $true; Log "Verlauf-Abfrage fehlgeschlagen ($pat): $($_.Exception.Message)"; continue }
-    foreach ($d in $dirs) {
-      $script:verlaufDirs.Add($d.FullName)
-      try {
-        foreach ($f in [IO.Directory]::EnumerateFiles($d.FullName, '*.jsonl')) {
-          $id = [IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
-          $t = [IO.File]::GetLastWriteTimeUtc($f).Ticks
-          if (-not $script:verlauf.ContainsKey($id) -or $script:verlauf[$id] -lt $t) { $script:verlauf[$id] = $t }
-        }
-      } catch { $script:verlaufFehler = $true; Log "Verlauf-Ordner nicht lesbar ($($d.FullName)): $($_.Exception.Message)" }
-    }
+function Get-VerlaufAbstand {
+  param([double]$Wert, [double[]]$Dauern)
+  if ($Wert -eq 0) { return 0.0 }
+  $kleinste = [double]::PositiveInfinity
+  for ($i = [Math]::Max(0, $Dauern.Count - 5); $i -lt $Dauern.Count; $i++) {
+    $kleinste = [Math]::Min($kleinste, $Dauern[$i])
   }
+  if ([double]::IsPositiveInfinity($kleinste)) { return $Wert }
+  return [Math]::Max($Wert, 1.5 * $kleinste)
+}
+function Update-Verlauf {
+  $script:verlaufBeginn = [Diagnostics.Stopwatch]::GetTimestamp()
+  $neu = New-Object KsVerlaufIndex
+  foreach ($pat in $script:VerlaufWurzeln) {
+    # Nur die Wurzeln in PowerShell aufloesen, nie ihre Projektordner umkopieren.
+    $wurzelMuster = $pat -replace '[\\/][*]$', ''
+    try {
+      foreach ($r in @(Get-Item -Path $wurzelMuster -Force -ErrorAction Stop)) {
+        $neu.AddRoot($r.FullName)
+      }
+    }
+    catch [System.Management.Automation.ItemNotFoundException] { continue }
+    catch { $neu.Errors.Add("Verlauf-Abfrage fehlgeschlagen ($pat): $($_.Exception.Message)") }
+  }
+  $verlust = $neu.Lost($script:verlauf)
+  if ($verlust) {
+    $script:verlaufVerlust = $true
+    Log "$verlust; alle restlichen Einheiten geschuetzt"
+  }
+  $neu.KeepFiles($script:verlauf)
+  $script:verlauf = $neu
+  $script:verlaufFehler = $neu.Errors.Count -gt 0
+  foreach ($fehler in $neu.Errors) { Log $fehler }
+  $dauer = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
+  $script:verlaufDauern.Add($dauer)
+  if ($script:verlaufDauern.Count -gt 5) { $script:verlaufDauern.RemoveAt(0) }
+  $script:verlaufNeuaufbauten++
+  $script:verlaufLaengsteDauer = [Math]::Max($script:verlaufLaengsteDauer, $dauer)
+  Log ("Verlauf-Neuaufbau: Wurzeln={0} Ordner-Abfragen={1}" -f $neu.Roots.Count, $neu.Queries)
+}
+function Update-Schutz {
+  Update-Verlauf
   Update-Prozesse
 }
 # Prozess-UUIDs neu holen (Restfenster siehe Kopf).
@@ -179,11 +295,10 @@ function Update-Prozesse {
 
 # Schutzgrund einer Sitzungs-UUID aus dem Schnappschuss ('' = ungeschuetzt). Abfragefehler = geschuetzt (fail-closed).
 function Get-Schutzgrund([string]$name) {
-  if ($script:prozFehler -or $script:verlaufFehler) { return 'fehler' }
+  if ($script:prozFehler -or $script:verlaufFehler -or $script:verlaufVerlust -or $script:verlaufStartFehler) { return 'fehler' }
   if ($name -notmatch $script:guidExact) { return '' }
   if ($script:prozIds.Contains($name)) { return 'prozess' }
-  if ($script:verlauf.ContainsKey($name) -and $script:verlauf[$name] -ge $script:cutTicks) { return 'verlauf' }
-  return ''
+  return $script:verlauf.Reason($name, $script:cutTicks, $false)
 }
 
 # Unmittelbar vor dem Loeschen einer Sitzungseinheit: Verlaufsdatei-Zeitstempel direkt neu lesen (kein Zwischenspeicher),
@@ -191,23 +306,14 @@ function Get-Schutzgrund([string]$name) {
 function Get-SchutzgrundFrisch([string]$name) {
   if ($name -notmatch $script:guidExact) { return '' }
   if (([DateTime]::UtcNow - $script:prozZeit).TotalSeconds -gt $script:ProzessMaxAlterSek) { Update-Prozesse }
-  if ($script:prozFehler) { return 'fehler' }
+  $alter = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
+  $abstand = Get-VerlaufAbstand -Wert $script:VerlaufMaxAlterSek -Dauern $script:verlaufDauern.ToArray()
+  if ($script:VerlaufMaxAlterSek -eq 0 -or $alter -gt $abstand) { Update-Verlauf }
+  $alter = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
+  $script:verlaufGroesstesAlter = [Math]::Max($script:verlaufGroesstesAlter, $alter)
+  if ($script:prozFehler -or $script:verlaufFehler -or $script:verlaufVerlust -or $script:verlaufStartFehler) { return 'fehler' }
   if ($script:prozIds.Contains($name)) { return 'prozess' }
-  # "fehlt" gilt nur, wenn der Elternordner lesbar aufgezaehlt werden konnte und die Datei darin nicht vorkommt.
-  foreach ($d in $script:verlaufDirs) {
-    $f = Join-Path $d "$name.jsonl"
-    try {
-      $gefunden = $false
-      foreach ($x in [IO.Directory]::EnumerateFiles($d, "$name.jsonl")) { $gefunden = $true }
-      if ($gefunden) {
-        $fi = [IO.FileInfo]::new($f); $fi.Refresh()
-        if (-not $fi.Exists) { return 'fehler' }
-        if ($fi.LastWriteTimeUtc.Ticks -ge $script:cutTicks) { return 'verlauf' }
-      }
-    } catch { return 'fehler' }
-  }
-  if ($script:verlaufFehler) { return 'fehler' }
-  return ''
+  return $script:verlauf.Reason($name, $script:cutTicks, $true)
 }
 
 # ---- Zugriffszeit (nur fuer Temp\opencode) ----------------------------------------------------------------------------
@@ -412,7 +518,11 @@ function Get-Frisch($u, [string]$name) {
 
 # Loeschphase vorbereiten: frischer Schutz-Stand. Je Sitzungseinheit wird zusaetzlich neu gelesen (Get-SchutzgrundFrisch).
 function Start-Loeschphase {
+  $script:verlaufNeuaufbauten = 0
+  $script:verlaufLaengsteDauer = 0.0
+  $script:verlaufGroesstesAlter = 0.0
   Update-Schutz
+  $script:verlaufStartFehler = $script:verlaufFehler
   Log "Loeschphase beginnt; Restfenster fuer neu gestartete Prozesse ohne Verlaufsaenderung: hoechstens $($script:ProzessMaxAlterSek) s"
 }
 
@@ -493,6 +603,9 @@ function Invoke-Loeschphase {
     }
     $sumDel += $acc.B; $sumFail += $acc.Fail
     Log ("ECHT {0}: Einheiten={1} Dateien geloescht={2} GB={3:N2} fehlgeschlagen={4}" -f $name, $nUnit, $acc.F, ($acc.B/1GB), $acc.Fail)
+    if ($name -eq 'E1a-Temp-claude') {
+      Log ("Verlauf E1a: Neuaufbauten={0} LaengsteAufbaudauerSek={1:F6} GroesstesAlterSek={2:F6}" -f $script:verlaufNeuaufbauten, $script:verlaufLaengsteDauer, $script:verlaufGroesstesAlter)
+    }
   }
   $z = $script:frischZaehler
   Log ("Nachpruefung vor dem Loeschen: wieder-aktiv(uebersprungen)={0} Reparse-Pfad(uebersprungen)={1} Schutz/Scan-Fehler(uebersprungen)={2}; Loeschen fehlgeschlagen gesamt={3}" -f $z.Geweckt, $z.Reparse, $z.Schutz, $sumFail)

@@ -706,7 +706,13 @@ def faelle_merkmal(routine, melden):
     liste = sorted({_fall_schluessel(f) for f in melden})
     # W1 behaelt sein altes Zahlenformat auf dem Draht; intern sind alle Schluessel Text.
     nummern = {str(f["nr"]) for f in melden if "kennung" not in f and "nr" in f}
-    liste = [(int(e[0]) if e[0] in nummern else e[0], *e[1:]) for e in liste]
+    zahlen = {}
+    for nr in nummern:
+        try:
+            zahlen[nr] = int(nr)
+        except ValueError:
+            pass  # Raeum-Orte wie C1 bleiben Text; Zahlen behalten das bisherige Format.
+    liste = [(zahlen.get(e[0], e[0]), *e[1:]) for e in liste]
     return "<!-- worker-faelle: %s %s -->" % (
         routine, marker_json([list(e) for e in liste]))
 
