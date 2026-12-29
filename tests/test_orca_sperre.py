@@ -4,16 +4,20 @@ V1-Abweichung: isolierte pytest-Kinder sind noetig, um rote Abbau-Berichte
 nach verschluckter Ausnahme zu pruefen, ohne die eigene Sitzung rot zu machen.
 H6: 30 s Deckel je kurzer Kind-Sitzung, stdin=DEVNULL; keine Last-Wartezeit.
 """
+import builtins
 import json
 import os
 import shutil
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
+import zipfile
 
 import pytest
 
+import _orca_sperre
 from _orca_sperre import OrcaSperre, echte_pfade, einrichten, launcher_anlegen, norm
 
 
@@ -36,7 +40,8 @@ def orca_probe(tmp_path_factory):
     return echt, marker, fake, fake_marker, lokal, installation
 
 
-def sitzung(tmp_path, orca_probe, code, *, modul=None, hooks="", parallel=False, junit=False):
+def sitzung(tmp_path, orca_probe, code, *, modul=None, hooks="", parallel=False, junit=False,
+            zusatz=()):
     echt, marker, fake, fake_marker, lokal, installation = orca_probe
     # Nur die echten Sperr-Einstiege des Repo-conftest laden. Auf dem alten
     # Stand fehlen sie: derselbe Verhaltenstest laeuft dann ungeschuetzt rot,
@@ -58,6 +63,7 @@ def sitzung(tmp_path, orca_probe, code, *, modul=None, hooks="", parallel=False,
     env = dict(os.environ, PATH=str(echt.parent) + os.pathsep + os.environ["PATH"],
                KS_ORCA_BIN=str(echt), LOCALAPPDATA=str(lokal), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
     optionen = ["-p", "xdist.plugin", "-n", "2"] if parallel else []
+    optionen += list(zusatz)
     if junit:
         optionen += ["--junitxml", str(tmp_path / "berichte.xml")]
     ergebnis = subprocess.run([sys.executable, "-m", "pytest", "-q", *optionen, "--confcutdir", str(tmp_path),
@@ -119,6 +125,53 @@ def test_kindprozess_erreicht_orca_nicht(tmp_path, orca_probe, befehl):
     assert "ORCA-SPERRE" in p.stdout
 
 
+def test_abgestuerzter_arbeiter_wird_gemeldet(tmp_path, orca_probe):
+    # H1/V1/V6: os._exit nur im isolierten xdist-Kind; zwei Arbeiter wie in
+    # den vorhandenen Sitzungsproben, ohne Ersatz-Arbeiter nach dem Absturz.
+    # Naechster: test_versuch_ausserhalb_eines_tests_macht_sitzung_rot;
+    # nur hier: workeroutput fehlt nach hartem Absturz, Controller bleibt intakt.
+    p, _ = sitzung(tmp_path, orca_probe, "", parallel=True,
+                  zusatz=("--max-worker-restart=0",),
+                  modul="def test_absturz():\n    os._exit(23)\n"
+                        "def test_unberuehrt():\n    pass\n")
+    ausgabe = p.stdout + p.stderr
+    assert p.returncode == 1, ausgabe
+    assert "INTERNALERROR" not in ausgabe, ausgabe
+    assert "crashed while running" in ausgabe, ausgabe
+    assert "test_probe.py::test_absturz" in ausgabe, ausgabe
+    assert "1 failed, 1 passed" in ausgabe, ausgabe
+
+
+def test_launcher_ohne_pip(tmp_path, monkeypatch):
+    # Naechster: test_attrappe_laeuft_unveraendert; nur hier: der Windows-
+    # EXE-Launcher wird trotz gesperrtem pip aus eigenstaendigem distlib gebaut.
+    # Die echte installierte Vorlage dient auch Hosts ohne separates distlib;
+    # nur der Importweg wird isoliert, nicht die Launcher-Erzeugung.
+    try:
+        import distlib
+    except ModuleNotFoundError:
+        from pip._vendor import distlib
+    monkeypatch.setitem(sys.modules, "distlib", distlib)
+    importieren = builtins.__import__
+
+    def ohne_pip(name, *args, **kwargs):
+        if name == "pip" or name.startswith("pip."):
+            raise ModuleNotFoundError("pip im Test nicht vorhanden", name="pip")
+        return importieren(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", ohne_pip)
+    # Auf POSIX ebenfalls den Windows-Baupfad pruefen, ohne os.name global
+    # (und damit pathlib oder pytest) zu veraendern. Keine EXE-Ausfuehrung.
+    monkeypatch.setattr(_orca_sperre, "os", SimpleNamespace(name="nt"))
+    code = "raise SystemExit(97)\n"
+    ziel = launcher_anlegen(tmp_path / "launcher", code, isoliert=True)
+    assert ziel.name == "orca.exe"
+    assert ziel.read_bytes().startswith(b"MZ")
+    assert ('#!"' + sys.executable + '" -I -S\n').encode() in ziel.read_bytes()
+    with zipfile.ZipFile(ziel) as archiv:
+        assert archiv.read("__main__.py").decode("utf-8") == code
+
+
 def test_attrappe_laeuft_unveraendert(tmp_path, orca_probe):
     # Naechster: test_3202_ende_rechner_raeumt_nur_am_razer_und_schliesst;
     # neu: nackter Orca-Name darf eine eigene Attrappe im Testordner starten.
@@ -147,20 +200,36 @@ def test_pfade_und_zeichenketten(tmp_path, monkeypatch, fall):
             start(object(), befehl)
         assert len(gesehen) == 3
     elif fall == "leerzeichen":
-        with pytest.raises(RuntimeError, match="ORCA-SPERRE"):
+        if os.name == "nt":
+            with pytest.raises(RuntimeError, match="ORCA-SPERRE"):
+                start(object(), str(echt) + ' --argument "offen')
+        else:
+            # POSIX ohne Shell: der gesamte String ist der Programmname,
+            # also kein Orca-Basisname, auch mit Leerzeichen und offenen Quotes.
             start(object(), str(echt) + ' --argument "offen')
+            assert len(gesehen) == 1
     elif fall == "createprocess_reihenfolge":
-        # Ein frueher gefundenes EXE gewinnt: nicht irrtuemlich das spaetere Orca sperren.
+        # Nur CreateProcess probiert fruehere EXE-Praefixe; POSIX verwendet
+        # den vollstaendigen Pfad und muss deshalb das echte Orca sperren.
         prefix = tmp_path / "Mit.exe"
         prefix.touch()
-        start(object(), str(echt))
-        assert len(gesehen) == 1
+        if os.name == "nt":
+            start(object(), str(echt))
+            assert len(gesehen) == 1
+        else:
+            with pytest.raises(RuntimeError, match="ORCA-SPERRE"):
+                start(object(), str(echt))
+            assert not gesehen
     else:
         monkeypatch.setenv("PATH", str(echt.parent))
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
         monkeypatch.delenv("KS_ORCA_BIN", raising=False)
         if fall == "gemeinsamer_path":
-            (echt.parent / "anderes.exe").touch()
+            anderes = echt.parent / "anderes.exe"
+            anderes.touch()
+            if os.name != "nt":
+                # POSIX which verlangt Ausfuehrungsrechte, Windows nicht.
+                anderes.chmod(0o755)
         elif fall == "vererbung":
             monkeypatch.setenv("PATH", "")
             monkeypatch.setenv("KS_TEST_ORCA_ECHTE_PFADE", json.dumps([str(echt)]))

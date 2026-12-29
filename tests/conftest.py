@@ -140,8 +140,11 @@ def pytest_sessionfinish(session, exitstatus):
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
-    node.config._ks_orca_sitzungsfunde.extend(
-        node.workeroutput.get("ks_orca_sitzungsfunde", []))
+    # xdist setzt workeroutput nur bei workerfinished, nicht bei errordown.
+    # Den harten Absturz meldet anschliessend der Controller selbst.
+    if hasattr(node, "workeroutput"):
+        node.config._ks_orca_sitzungsfunde.extend(
+            node.workeroutput.get("ks_orca_sitzungsfunde", []))
 
 
 @pytest.hookimpl(hookwrapper=True)

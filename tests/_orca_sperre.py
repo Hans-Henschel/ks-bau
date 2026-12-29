@@ -11,8 +11,9 @@ Der -I -S-Ersatz protokolliert erst nach dem Interpreterstart: wird er davor
 Messungen unter Last sind eine Stichprobe, keine garantierte Startzeit.
 Einrichtung/Launcher/Journal einmal pro Worker, kein Prozess/Dateibau je Test.
 Windows: echter EXE-Sperr-Ersatz, nicht nur CMD (CreateProcess sucht keine CMD).
-Dafuer wird der mit pip ausgelieferte distlib-Launcher benutzt; fehlt er, ist
-bereits die Einrichtung laut rot, niemals ein ungeschuetzter Testlauf.
+Dafuer wird der eigenstaendige distlib-Launcher benutzt, ersatzweise die mit
+pip ausgelieferte Kopie. Fehlen beide, ist bereits die Einrichtung laut rot,
+niemals ein ungeschuetzter Testlauf.
 """
 import inspect
 import io
@@ -81,11 +82,16 @@ def programm_aus_zeichenkette(befehl, cwd=None):
 
 
 def launcher_anlegen(ordner, code, *, isoliert=False):
-    """Einmaliger Launcher. Format wie pip._vendor.distlib.scripts._write_script."""
+    """Einmaliger Launcher. Format wie distlib.scripts.ScriptMaker._write_script."""
     ordner = Path(ordner)
     ordner.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        from pip._vendor import distlib
+        try:
+            import distlib
+        except ModuleNotFoundError as fehler:
+            if fehler.name != "distlib":
+                raise
+            from pip._vendor import distlib
         arch = "-arm" if platform.machine().lower() == "arm64" else ""
         bits = "64" if sys.maxsize > 2**32 else "32"
         vorlage = Path(distlib.__file__).parent / ("t" + bits + arch + ".exe")
