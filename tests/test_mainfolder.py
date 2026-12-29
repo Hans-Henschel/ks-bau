@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(_REPO, "scripts", "hooks"))
 
 import pytest  # noqa: E402
 
+import wurzeln  # noqa: E402
 from checks.mainfolder import is_main_path, is_main_target  # noqa: E402
 from _ort_hilfe import PROBE_DACH, PROBE_HAUPT, PROBE_LAUFWERK, PROBE_ORT  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
@@ -360,12 +361,17 @@ def test_huelle_schuetzt_hauptordner_aus_fremdem_git_ordner(tmp_path, werkzeug, 
     """#6037: der Befehl aus settings.json sperrt auch, wenn der Arbeitsordner ein fremdes
     Git-Repo ist; im fremden Repo selbst bleibt Schreiben frei. Der Hook wird nur gefragt,
     der Schreibbefehl laeuft nie."""
-    bash = shutil.which("bash")  # aufgeloest ueber PATH, sonst naehme Windows System32/bash (WSL)
+    # Git-Bash zuerst: unter Windows kann `which` das WSL-bash aus System32 liefern.
+    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+    bash = str(git_bash) if git_bash.exists() else shutil.which("bash")
     assert bash, "bash fehlt: die Huelle ist nicht pruefbar"
     fremd = tmp_path / "fremd"
     fremd.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=fremd, stdin=subprocess.DEVNULL,
+    # Ohne GIT_DIR & Co.: sonst trifft `git init` das geerbte Repo statt `fremd`.
+    env = {k: v for k, v in os.environ.items() if k not in wurzeln._GIT_LEAK_VARS}
+    subprocess.run(["git", "init", "-q"], cwd=fremd, env=env, stdin=subprocess.DEVNULL,
                    capture_output=True, check=True, timeout=60, **verborgen_kwargs())
+    assert (fremd / ".git").exists(), "fremdes Git-Repo wurde nicht angelegt"
     with open(ROOT / ".claude" / "settings.json", encoding="utf-8") as fh:
         settings = json.load(fh)
     befehle = {hook.get("command", "")
@@ -380,7 +386,6 @@ def test_huelle_schuetzt_hauptordner_aus_fremdem_git_ordner(tmp_path, werkzeug, 
     else:
         payload = {"tool_name": "Write", "tool_input": {"file_path": ziel, "content": "x"},
                    "cwd": fremd.as_posix()}
-    env = dict(os.environ)
     env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"] = os.devnull
     env["CLAUDE_PROJECT_DIR"] = ROOT.as_posix()
     r = subprocess.run([bash, "-c", befehle.pop()], input=json.dumps(payload), cwd=fremd,
@@ -392,6 +397,8 @@ def test_huelle_schuetzt_hauptordner_aus_fremdem_git_ordner(tmp_path, werkzeug, 
     else:
         assert r.returncode == 0, (r.stdout, r.stderr)
         assert "deny" not in r.stdout, r.stdout
+        # Ein Waechter-Ausfall endet auch mit 0, meldet sich aber per systemMessage.
+        assert "systemMessage" not in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------- W-SPERRABRISS-E1A: Suchen sind frei
