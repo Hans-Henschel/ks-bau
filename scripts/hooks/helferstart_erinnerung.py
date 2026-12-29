@@ -127,12 +127,10 @@ TEXT_ZEILE_FEHLT = ("[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: "
                     "Begründungszeile fehlt im Auftrag.")
 TEXT_AUFTRAG_FEHLT = (
     "[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: Feld 'Auftrag' fehlt in "
-    "der Begründungszeile. Bitte die Zeile in dieser Form ergänzen: "
-    "'Weg: nativ, weil <Grund> · Auftrag: bau|lesen|prüfen · Modell: <Modell>, weil <Grund>'.")
+    "der Begründungszeile.")
 TEXT_AUFTRAG_UNBEKANNT = (
     "[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: Auftrag '{auftrag}' ist "
-    "unbekannt (erlaubt: bau, lesen, prüfen). Bitte die Zeile in dieser Form ergänzen: "
-    "'Weg: nativ, weil <Grund> · Auftrag: bau|lesen|prüfen · Modell: <Modell>, weil <Grund>'.")
+    "unbekannt (erlaubt: bau, lesen, prüfen).")
 TEXT_MISMATCH = (
     "[KS-HELFERSTART-DISZIPLIN] Hinweis zum Helfer-Start: Modell in Begründungszeile "
     "('{prompt_modell}') stimmt nicht mit gesetztem Aufruf-Parameter 'model' "
@@ -428,8 +426,10 @@ def pruefe(werkzeug, payload):
     else:
         call_model = ti.get("model")
     call_model = call_model.strip() if isinstance(call_model, str) else ""
-    if not call_model or call_model.lower() == "inherit":
-        return "hinweis", TEXT_MODELL_FEHLT  # inherit erbt wie ein fehlender Parameter
+    funde = []
+    modell_gesetzt = bool(call_model) and call_model.lower() != "inherit"
+    if not modell_gesetzt:
+        funde.append(TEXT_MODELL_FEHLT)  # inherit erbt wie ein fehlender Parameter
     text = ""
     for feld in TEXTFELDER[werkzeug]:
         wert = ti.get(feld)
@@ -437,25 +437,42 @@ def pruefe(werkzeug, payload):
             text = wert
             break
     if not text and werkzeug == "codex":
-        return "diag", ("Codex: Auftragstext-Feld nicht ermittelbar (geprueft: %s; Keys: %s) - "
-                        "Durchlass" % (", ".join(TEXTFELDER["codex"]), sorted(ti.keys())))
-    m = BEGRUENDUNG_MUSTER.search(text)
-    if not m or not m.group("weg_grund").strip():
-        # B.3: Altzeile ohne Auftrag bekommt den eigenen Text, nicht "Zeile fehlt".
-        if ALT_OHNE_AUFTRAG.search(text):
-            return "hinweis", TEXT_AUFTRAG_FEHLT
-        return "hinweis", TEXT_ZEILE_FEHLT
-    auftrag = m.group("auftrag").strip().lower()
-    if auftrag not in AUFTRAEGE:
-        return "hinweis", TEXT_AUFTRAG_UNBEKANNT.format(auftrag=m.group("auftrag"))
-    prompt_modell = m.group("modell")
-    if not modelle_passen(prompt_modell, call_model):
-        return "hinweis", TEXT_MISMATCH.format(prompt_modell=prompt_modell, call_model=call_model)
-    grund = (m.group("grund") or "").strip()
-    if not (ist_kleinliste(call_model) or ist_kleinliste(prompt_modell)) and not grund:
-        return "hinweis", TEXT_GRUND_FEHLT.format(call_model=call_model)
-    if auftrag == "bau":
-        return bau_freigabe_hinweis(werkzeug, call_model)
+        diag = ("Codex: Auftragstext-Feld nicht ermittelbar (geprueft: %s; Keys: %s) - "
+                "Durchlass" % (", ".join(TEXTFELDER["codex"]), sorted(ti.keys())))
+        if not funde:
+            return "diag", diag
+        diagnose(diag)
+        funde.append(diag)
+    else:
+        m = BEGRUENDUNG_MUSTER.search(text)
+        if not m or not m.group("weg_grund").strip():
+            # B.3: Altzeile ohne Auftrag bekommt den eigenen Text, nicht "Zeile fehlt".
+            funde.append(TEXT_AUFTRAG_FEHLT if ALT_OHNE_AUFTRAG.search(text)
+                         else TEXT_ZEILE_FEHLT)
+        else:
+            auftrag = m.group("auftrag").strip().lower()
+            if auftrag not in AUFTRAEGE:
+                funde.append(TEXT_AUFTRAG_UNBEKANNT.format(auftrag=m.group("auftrag")))
+            if modell_gesetzt:
+                prompt_modell = m.group("modell")
+                if not modelle_passen(prompt_modell, call_model):
+                    funde.append(TEXT_MISMATCH.format(prompt_modell=prompt_modell,
+                                                     call_model=call_model))
+                grund = (m.group("grund") or "").strip()
+                if not ist_kleinliste(call_model) and not grund:
+                    funde.append(TEXT_GRUND_FEHLT.format(call_model=call_model))
+                if auftrag == "bau":
+                    art, hinweis = bau_freigabe_hinweis(werkzeug, call_model)
+                    if not funde:
+                        return art, hinweis
+                    if art is not None:
+                        # AGY zeigt den gesammelten Fund bereits auf stderr;
+                        # dort keine zweite Kopie desselben Karten-Funds.
+                        if art in ("diag", "ausfall") and werkzeug != "antigravity":
+                            diagnose(hinweis)
+                        funde.append(hinweis)
+    if funde:
+        return "hinweis", "\n".join(funde)
     return None, None
 
 

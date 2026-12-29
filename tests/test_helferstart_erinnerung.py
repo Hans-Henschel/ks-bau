@@ -888,5 +888,63 @@ def test_fund_und_weitere_meldungen_sind_ein_json(koordination, werkzeug):
     assert text.count("Einlass/Warten ungeprueft") == 1
 
 
+# Verify RED: ein frueher Return verdeckt weitere Form-Funde und die Karte.
+# V1/V4: echter Hook-/Encoding-Vertrag; nur Karten-Systemgrenze injiziert.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("fall", ["modell_und_weg", "grund_und_freigabe",
+                                  "mismatch_grund_freigabe", "karte", "nicht_abfragbar"])
+def test_mehrere_funde_stehen_alle_im_hinweis(koordination, werkzeug, fall):
+    text = "Weg: nativ, weil Formtest · Auftrag: bau · Modell: opus"
+    modell, vorlauf = "opus", ""
+    erwartet = ["erfordert eine Begründung", "keine Bau-Freigabe"]
+    if fall == "modell_und_weg":
+        text, modell = "GEHEIMER_AUFTRAG", None
+        erwartet = ["Parameter 'model' fehlt", "Begründungszeile fehlt"]
+        # Ohne Modell darf die Bau-Karte gar nicht angefragt werden.
+        vorlauf = ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                   "(_ for _ in ()).throw(AssertionError('Karte nicht erwartet')); ")
+    elif fall == "mismatch_grund_freigabe":
+        # Der Aufruf (opus), nicht die Kleinliste im Text, bestimmt Grund/Freigabe.
+        text = text.replace("Modell: opus", "Modell: haiku")
+        erwartet.insert(0, "stimmt nicht")
+    elif fall == "karte":
+        erwartet = ["erfordert eine Begründung", "Bau-Freigabe ungeprueft", "OSError: Kartenursache"]
+        vorlauf = ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                   "(_ for _ in ()).throw(OSError('Kartenursache')); ")
+    elif fall == "nicht_abfragbar":
+        erwartet = ["erfordert eine Begründung", "Bau-Freigabe nicht abfragbar"]
+        vorlauf = "import modellkarte; modellkarte.kategorie_quelle = lambda: {}; "
+    if fall in ("grund_und_freigabe", "mismatch_grund_freigabe"):
+        # Die isolierte Karte hat keinen Alias-Eintrag: agent_alias('opus')
+        # liefert darum 'opus', nicht den Abrufnamen der echten Karte.
+        vorlauf = ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+                   "{('claude', 'x'): {}, ('codex', 'x'): {}, ('antigravity', 'x'): {}}; "
+                   "modellkarte.bau_freigegeben = lambda cli, model: False if model == "
+                   "'opus' else (_ for _ in ()).throw(AssertionError('falsches Modell')); ")
+    if werkzeug == "antigravity":
+        payload = {"toolCall": {"name": "invoke_subagent", "args": {"Prompt": text + PFLICHT_TEXT,
+                                                                        "Model": modell}}}
+    else:
+        payload = agent(text + PFLICHT_TEXT, modell,
+                        tool="spawn_agent" if werkzeug == "codex" else "Agent")
+    rc, out, err = lauf(payload, werkzeug, vorlauf=vorlauf,
+                        env_extra={"PYTHONIOENCODING": "cp1252"})
+    assert rc == 0 and len(out.splitlines()) == 1 and out.isascii()
+    if werkzeug == "antigravity":
+        assert json.loads(out) == {"decision": "allow"}
+        meldung = err
+        erwartet = [w.encode("ascii", errors="backslashreplace").decode("ascii") for w in erwartet]
+    else:
+        meldung = ist_fund_hinweis(out)
+    for wort in erwartet:
+        assert meldung.count(wort) == 1, meldung
+    assert meldung.count("Bitte Auftrag um folgende Zeile") == 1
+    assert meldung.count("Der Helfer startet trotzdem") == 1
+    assert "GEHEIMER_AUFTRAG" not in out + err
+    assert "Karte nicht erwartet" not in out + err
+    assert len(_ereignisse(koordination[0])) == 1
+    assert len(_ereignisse(koordination[0], "freigabe")) == 1
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

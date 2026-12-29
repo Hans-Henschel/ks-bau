@@ -39,7 +39,7 @@ def test_jedes_popup_tool_blockt(monkeypatch):
         assert code == 2, f"Popup-Tool {tool} wurde NICHT blockiert (exit {code})"
 
 
-def test_askuserquestion_blockt_konkret(monkeypatch, capsys):
+def test_askuserquestion_meldet_konkret(monkeypatch, capsys):
     # V7: Hans 2026-12-29 H8: Meldung statt Sperre, Verbot bleibt Regeltext.
     assert "AskUserQuestion" not in pb.BLOCKSET
     assert _run(json.dumps({"tool_name": "AskUserQuestion"}), monkeypatch) == 0
@@ -143,6 +143,20 @@ def test_fail_open_bei_kaputtem_input(monkeypatch):
     assert _run(json.dumps({"tool_name": None}), monkeypatch) == 0
 
 
+def test_ungueltiges_byte_hebt_sperre_nicht_auf(monkeypatch, capsys):
+    # Verify RED: striktes UTF-8-Dekodieren liess RemoteTrigger bei kaputtem
+    # Byte im Auftrag als eigenen Ausfall durch; der Werkzeugname ist lesbar.
+    raw = b'{"tool_name":"RemoteTrigger","tool_input":{"prompt":"GEHEIM\xff"}}'
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert pb.main() == 2
+    out = capsys.readouterr()
+    assert len(out.out.splitlines()) == 1 and out.out.isascii()
+    h = json.loads(out.out)["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and h["permissionDecision"] == "deny"
+    assert h["permissionDecisionReason"] == out.err
+    assert "RemoteTrigger" in out.err and "GEHEIM" not in out.out + out.err
+
+
 def test_settings_matcher_deckt_blockset():
     """Kein Drift: der Matcher in .claude/settings.json muss JEDEN BLOCKSET-Namen
     treffen — sonst erreicht der Tool-Call den Waechter gar nicht (stille Luecke)."""
@@ -177,7 +191,7 @@ def test_eigene_laeufe_aufraeumen_ist_frei(tool, monkeypatch, capsys):
 
 @pytest.mark.parametrize("tool", ["TaskCreate", "TaskUpdate", "AskUserQuestion",
                                   "RemoteTrigger"])
-def test_popup_und_fremd_task_bleiben_gesperrt(tool, monkeypatch, capsys):
+def test_popups_melden_nur_remote_trigger_bleibt_gesperrt(tool, monkeypatch, capsys):
     # V7: Hans 2026-12-29: nur H9 bleibt Sperre, H8 muss laut durchlaufen.
     assert _popup(tool, monkeypatch) == (2 if tool == "RemoteTrigger" else 0)
     out = capsys.readouterr()

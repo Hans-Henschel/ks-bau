@@ -27,7 +27,7 @@ def _hinweis(text):
 def main():
     try:
         # Externe Hook-Eingabe ist UTF-8, unabhaengig von Windows cp1252.
-        raw = sys.stdin.buffer.read().decode("utf-8")
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise TypeError("Hook-Eingabe ist kein Objekt")
