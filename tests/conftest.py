@@ -193,6 +193,12 @@ _E9_ALTWELTEN = {
 
 
 @pytest.fixture(autouse=True)
+def _kontingent_lesen_aus(monkeypatch):
+    """Keine echten Orca-Aufrufe, auch nicht aus erbenden Test-Kindprozessen."""
+    monkeypatch.setenv("KS_KONTINGENT_LESEN", "aus")
+
+
+@pytest.fixture(autouse=True)
 def _e9_altwelt_eingaben(request):
     """Liefert Audit-Eingaben nur dort, wo ein anderer Vertrag geprueft wird."""
     if request.module.__name__.split(".")[-1] not in _E9_ALTWELTEN:

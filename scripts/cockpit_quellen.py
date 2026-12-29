@@ -1582,10 +1582,16 @@ def modell_kandidaten():
                 # ihre öffentliche Melder-Naht mitlesen, damit ein Bestands-
                 # Rückfall nicht unbemerkt zu scheinbar gültigen Zahlen wird.
                 pool = model_registry.alle_kandidaten(melder=melden)
-                bauer = eskalation.kandidaten("bauer", kandidaten_fn=lambda: pool,
-                    melder=melden, rotation_pfad=str(kopie))
-                pruefer = eskalation.kandidaten("pruefer", kandidaten_fn=lambda: pool,
-                    melder=melden, rotation_pfad=str(kopie))
+
+                def kandidat_ohne_lesen(rolle):
+                    # E3: Bestandszählung, kein Start -> Kontingent-Stand nicht
+                    # lesen (`kontingent=False`).
+                    return eskalation.kandidaten(
+                        rolle, kandidaten_fn=lambda: pool, melder=melden,
+                        rotation_pfad=str(kopie), kontingent=False)
+
+                bauer = kandidat_ohne_lesen("bauer")
+                pruefer = kandidat_ohne_lesen("pruefer")
             if any("AUSFALL" in m or "FEHLER" in m for m in meldungen):
                 raise ValueError("Modelle: Kandidaten-Suche meldet Ausfall; keine Ersatzliste")
             return bauer, pruefer

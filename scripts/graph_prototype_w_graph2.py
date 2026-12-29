@@ -818,6 +818,8 @@ class GraphState(TypedDict):
     # terminale Lage BAU_KEIN_MODELL — ohne das Neu-Setzen liese sie einen
     # alten Wert stehen.
     bau_wahl_lage: Optional[str]
+    # Optionale frueheste Rueckkehr aus demselben Bau-Wahl-Bericht.
+    bau_kontingent_bis: Optional[str]
     # Anstehender Bau-Wechsel aus der Eskalation: {"art": "modell"|"konto",
     # "cli": ..., "model": ...} — die Art des Ausfalls und GENAU das gerade
     # ausgefallene Bau-Paar (keine wachsende Liste). build_node verbraucht den
@@ -1840,7 +1842,7 @@ def _wahl_bericht_pfad_frisch() -> str:
     return os.path.join(verzeichnis, "wahl.json")
 
 
-def _lies_wahl_bericht(pfad: str, returncode: int) -> tuple:
+def _lies_wahl_bericht(pfad: str, returncode: int, wahl_info=None) -> tuple:
     """Liest den Wahl-Bericht und ordnet die Lage. Liefert `(lage, gezogen)`.
 
     lage = WAHL_GEZOGEN (mit dem gezogenen (cli, model)-Paar) oder
@@ -1892,6 +1894,11 @@ def _lies_wahl_bericht(pfad: str, returncode: int) -> tuple:
         return WAHL_GEZOGEN, (daten[WAHL_BERICHT_FELD_CLI],
                               daten[WAHL_BERICHT_FELD_MODEL])
     if wort == eskalation.BAU_WAHL_KEIN_MODELL_FREI:
+        # Optionales Zusatzfeld an der Werkzeug-Grenze: alte Berichte und
+        # unbrauchbare Werte lassen den bisherigen Ablauf unveraendert.
+        bis = daten.get("kontingent_bis")
+        if wahl_info is not None and isinstance(bis, str) and bis.strip():
+            wahl_info["kontingent_bis"] = bis
         return eskalation.BAU_WAHL_KEIN_MODELL_FREI, None
     raise RuntimeError(
         "Vertragsbruch: Wahl-Bericht %s nennt unbekanntes Wort %r — kein "
@@ -2176,7 +2183,9 @@ def build_node(state: GraphState) -> dict:
                     "weiter und kehrt nur mit Erfolg, 'kein_modell_frei' oder "
                     "einem anderen Fehler-Exit zurueck. Stilles Weiterkreisen "
                     "waere Raten — Abbruch statt Raten." % result.returncode)
-            lage, gezogen = _lies_wahl_bericht(bericht_pfad, result.returncode)
+            wahl_info = {}
+            lage, gezogen = _lies_wahl_bericht(
+                bericht_pfad, result.returncode, wahl_info=wahl_info)
         finally:
             # Wegwerf-Artefakt aufraeumen — laut, wenn es haengen bleibt (Stil
             # von uebernahme_node); der Ordner ist der frisch angelegte
@@ -2195,6 +2204,7 @@ def build_node(state: GraphState) -> dict:
             updates["bau_cli_override"] = gezogen[0]
             updates["bau_modell_override"] = gezogen[1]
         updates["bau_wahl_lage"] = lage
+        updates["bau_kontingent_bis"] = wahl_info.get("kontingent_bis")
         # SYS-GRAPH-PFLEGE-01 E11: der Zaehler steigt erst NACH der Wahl, nur
         # bei Art "modell" und nur bei echtem Wechsel (anderes Paar).
         if (lage == WAHL_GEZOGEN
@@ -2234,6 +2244,8 @@ def build_node(state: GraphState) -> dict:
         # ohne das Feld) fehlt der Wahl-Schluessel in der Rueckgabe;
         # die unabhaengige Bau-Plan-Marke #3473 bleibt davon unberuehrt.
         updates["bau_wahl_lage"] = None
+    if not wechsel and state.get("bau_kontingent_bis") is not None:
+        updates["bau_kontingent_bis"] = None
     # #1528: Bauer-Meldung (build.py Exit 3 + stdout-Feld `meldung`). Unlesbares
     # stdout ist keine Meldung; eine alte Meldung wird zurueckgesetzt.
     meldung = ""
@@ -4377,6 +4389,8 @@ def eskalation_node(state: GraphState) -> dict:
         "stufe": ent.neue_stufe,
         "fingerprint": ent.fingerprint,
         "abbruch": ent.abbruch,
+        "nicht_pruefbar": ent.nicht_pruefbar,
+        "kontingent_bis": ent.kontingent_bis,
         "grund": ent.grund + (" " + ohne_quittung_satz if ohne_quittung_satz else ""),
         "pruef_urteil_arten": eskalation.pruef_urteile(
             state.get("pruefen_report") if quelle == "pruefung" else None, []
@@ -4652,6 +4666,14 @@ def abbruch_node(state: GraphState) -> dict:
             "build.py (Exit 4). Ein weiterer Bau-Lauf waere ein zweiter "
             "Versuch, an Geheimnisse zu kommen — hier entscheidet ein Mensch, "
             "nicht der laufende Ablauf.")
+    elif (letzter.get("nicht_pruefbar") == "kontingent"
+          and letzter.get("situation") != eskalation.Situation.BAU_KEIN_MODELL.value):
+        einstieg = "Pruefer-Ersatz nicht pruefbar — Kontingent leer."
+        deutung = (
+            "Was das heisst: Alle passenden Ersatz-Konten sind leer; "
+            "frueheste Rueckkehr %s. Werkzeug-Ausfall ohne Ausweg, kein GO "
+            "und keine erreichte Eskalations-Obergrenze."
+            % (letzter.get("kontingent_bis") or "unbekannt"))
     elif letzter.get("situation") == eskalation.Situation.BAU_KEIN_MODELL.value:
         einstieg = "Kein Bau-Modell frei — nichts gebaut, kein Modell-Lauf."
         deutung = (
@@ -4661,6 +4683,12 @@ def abbruch_node(state: GraphState) -> dict:
             "bewusst kein Modell gestartet. Das ist ausdruecklich kein "
             "Kontingent und kein inhaltlicher Baufehler — hier entscheidet "
             "ein Mensch, nicht der laufende Ablauf.")
+        if state.get("bau_kontingent_bis"):
+            deutung = (
+                "Was das heisst: Alle passenden Bau-Konten sind leer "
+                "(Kontingent); frueheste Rueckkehr %s. Kein Modell gestartet, "
+                "kein inhaltlicher Baufehler — hier entscheidet ein Mensch, "
+                "nicht der laufende Ablauf." % state["bau_kontingent_bis"])
     elif letzter.get("situation") == eskalation.Situation.PRUEF_INFRA_LIMIT.value:
         einstieg = "Pruef-Konto leer — das Pruef-Werkzeug hat keinen Ersatz mehr."
         deutung = (
@@ -4743,7 +4771,9 @@ def abbruch_node(state: GraphState) -> dict:
     sys.stderr.write("[ESKALATION-ABBRUCH] %s\n" % substanz)
     if not _ist_test_welle(state["welle_id"]):
         _halt_spur_schreiben(state, grund, substanz,
-                             anlass=_abbruch_anlass(letzter.get("situation"), grund))
+                             anlass=_abbruch_anlass(
+                                 letzter.get("situation"), grund,
+                                 nicht_pruefbar=letzter.get("nicht_pruefbar")))
     return {"abbruch_grund": grund}
 
 
@@ -4813,7 +4843,7 @@ _WERKZEUG_AUSFALL_SITUATIONEN = frozenset(
 _OBERGRENZE_GRUND_ANFAENGE = ("Grenze max_", "Obergrenze max_", "LangGraph-recursion_limit=")
 
 
-def _abbruch_anlass(situation, grund) -> str:
+def _abbruch_anlass(situation, grund, *, nicht_pruefbar=None) -> str:
     """Anlass des Eskalations-Abbruchs aus Situation (Enum-Wert) und Grund.
 
     Ein Grund, der keinem bekannten Anlass entspricht (z. B. „Bau liegt
@@ -4823,6 +4853,8 @@ def _abbruch_anlass(situation, grund) -> str:
     if situation in (eskalation.Situation.BAU_SECRET.value,
                      eskalation.Situation.PRUEF_SECRET.value):
         return "geheimnis_riegel"
+    if nicht_pruefbar == "kontingent":
+        return "werkzeug_ausfall"
     if "liegt außerhalb des Teils" in grund:
         return grund
     # Gerissener Infra-Deckel = Werkzeug-Ausfall ohne Ausweg (5), unabhaengig von
@@ -6066,25 +6098,60 @@ def lade_stations_profil(pfad=None):
     return data
 
 
+class ErstwahlKontingentLeer(RuntimeError):
+    """Station haelt an: alle passenden Konten sind leer (Kontingent), statt auf
+    das durchgereichte Modell zurueckzufallen."""
+
+
 def erstwahl(rolle, profil):
     """Erst-Modellwahl fuer eine Station: das rang-beste RUFBARE Modell der Rolle
     (Hand-Kategorie, Kontingent, Name) — mit LEEREM Familien-Ausschluss (es gab keinen Fehlschlag; die 'gescheiterte
     Familie'-Annahme der reaktiven Eskalation gilt hier NICHT, R2/R3 Plan-Gegencheck).
     Returns (cli, model) oder None (Profil aus / Station nicht erstwahl / keine Kandidaten ->
-    Aufrufer faellt auf das durchgereichte Modell zurueck, fail-open)."""
+    Aufrufer faellt auf das durchgereichte Modell zurueck, fail-open).
+    E3: sind alle passenden Konten nur wegen Kontingent leer, haelt die Station an
+    (`ErstwahlKontingentLeer`) statt auf das durchgereichte Modell zurueckzufallen."""
     if not profil:
         return None
     st = (profil.get("stationen") or {}).get(rolle) or {}
     if not st.get("erstwahl"):
         return None
+    statistik = {}
     try:
-        kand = eskalation.kandidaten(rolle)  # ausschluss_familien=() -> leer
+        kand = eskalation.kandidaten(rolle, statistik=statistik)
     except Exception as exc:
         # fail-open: eine kaputte/nicht ladbare Modellliste darf den Graphen NIE zum Absturz
         # bringen -> Rueckfall auf das durchgereichte Modell (kein stiller Bruch: laut auf stderr).
         sys.stderr.write("[ERSTWAHL] %s: Modellliste nicht abrufbar (%s) -> durchgereichtes Modell\n"
                          % (rolle, exc))
         return None
+    if statistik.get("kontingent_leer"):
+        # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
+        # nur ein Kandidat ohne Merker-Sperre als frei. Ohne Stand-Ausschluss
+        # bleibt die bisherige Erstwahl (Merker nur als Rang) unveraendert.
+        frei = [k for k in kand if k.get("rang_gesperrt", 0) == 0]
+        if not frei:
+            import kontingent_stand
+            import pruefer_rotation
+            sperren = pruefer_rotation.lies_sperren()
+            rueckkehr = {}
+            for cli, model, _familie, bis in statistik["kontingent_leer"]:
+                konto = model_registry.konto(model, cli)
+                rueckkehr[konto] = kontingent_stand.zeit_wahl(
+                    [rueckkehr.get(konto), bis], spaeteste=True)
+            for k in kand:
+                rueckkehr.setdefault(k["konto"], None)
+            for konto, bis in rueckkehr.items():
+                merker = sperren.get(konto, {}).get("bis")
+                rueckkehr[konto] = kontingent_stand.zeit_wahl(
+                    [bis, kontingent_stand.merker_zeit(merker)], spaeteste=True)
+            zeit = kontingent_stand.zeit_wahl(rueckkehr.values())
+            bis = kontingent_stand.bis_kurz(zeit) or "unbekannt"
+            raise ErstwahlKontingentLeer(
+                "Station %s haelt an: alle passenden Konten leer (Kontingent), "
+                "frueheste Rueckkehr %s; kein Rueckfall auf das durchgereichte Modell."
+                % (rolle, bis))
+        kand = frei
     if not kand:
         return None
     best = kand[0]
@@ -6877,6 +6944,10 @@ def kontra_node(state: GraphState) -> dict:
         grund = ("Kontra-Station: kein auswertbarer Befund oder Werkzeug-/"
                   "Aufruf-/IO-Fehler (kontra.py Exit 1) — niemals 'erfolgreich "
                   "geprueft ohne Angriff'. Lauf endet nach einer Wiederholung ohne Bau.")
+        report = _parse_report(result.stdout, result.returncode)
+        kontingent_text = _kontingent_ausfall_text(report.get("gegencheck"))
+        if kontingent_text:
+            grund += " " + kontingent_text
         sys.stderr.write("[VORFELD-KONTRA] Letzter Versuch: %s\n" % result.stdout)
         sys.stderr.write("[VORFELD-KONTRA] ⛔ %s\n" % grund)
         return {"vorfeld_block_grund": grund, "kontra_returncode": 1,
@@ -7131,6 +7202,14 @@ def treue_node(state: GraphState) -> dict:
             grund = "Treue-Station: Geheimnis-Riegel (Exit 3), Ende ohne Halt/Bau."
         elif rc not in (0, 1, 2):
             grund = "Treue-Station: undokumentierter Exit %s, Ende ohne Halt/Bau." % rc
+        elif (rc == 1 and isinstance(report, dict) and report.get("verb") == "treue"
+              and report.get("geprueft_von") == "0 von 2" and report.get("pruefer") == []
+              and _kontingent_ausfall_text(report)):
+            # Kein Pruefer gestartet: bekannter Kontingent-Halt, kein defektes
+            # JSON und kein aussichtsloser zweiter Aufruf.
+            return _treue_halt("Treue-Station: " + _kontingent_ausfall_text(report),
+                               treue_returncode=rc, treue_report=report,
+                               treue_geprueft_von="0 von 2")
         elif not (isinstance(report, dict) and report.get("verb") == "treue"
                   and report.get("geprueft_von") in ("0 von 2", "1 von 2", "2 von 2")
                   and isinstance(report.get("pruefer"), list)
@@ -7180,6 +7259,8 @@ def treue_node(state: GraphState) -> dict:
                         p.get("note"), p["raw_output"])
                        for p in start_abbrueche]
             grund = "Treue-Station: Start-Abbruch vor dem Senden; keine Wiederholung: " + "; ".join(gruende)
+            if _kontingent_ausfall_text(report):
+                grund += "; " + _kontingent_ausfall_text(report)
             if len(start_abbrueche) == len(report["pruefer"]):
                 grund = "KONSTRUKTIONSFEHLER: " + grund
             if ablage_fehler:
@@ -7202,6 +7283,8 @@ def treue_node(state: GraphState) -> dict:
             if p["abbruch_grund"] is not None or not p["auswertbar"]:
                 ausfaelle.append("Platz %s (%s): %s\n%s" %
                                 (p["platz"], p["model"], p["abbruch_grund"], p["raw_output"]))
+    if anzahl != "2 von 2" and _kontingent_ausfall_text(report):
+        ausfaelle.append(_kontingent_ausfall_text(report))
     ausfall = "\n".join(ausfaelle)
     try:
         berichte = _treue_bericht_ablegen(state, cmd, versuche)
@@ -7689,6 +7772,7 @@ def beispiel_node(state: GraphState) -> dict:
             cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
         laeufe, wortlaut, nogo = [], [], []
         sauber, ausfaelle = set(), {}
+        kontingent_text = None
         for versuch in range(BEISPIEL_AUSFALL_WIEDERHOLUNGEN + 1):
             sys.stderr.write("[BEISPIEL] Machbarkeits-Prüfung, Versuch %d.\n" % (versuch + 1))
             result, report, werte = _plan_gc_lauf(cmd)
@@ -7699,6 +7783,9 @@ def beispiel_node(state: GraphState) -> dict:
                 return {**block("Machbarkeits-Prüfung: " + "\n".join(dw)),
                         **_docwacht_halt_rueckgabe("Beispiel", dw, {})}
             laeufe.append({"returncode": result.returncode, "report": report})
+            kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
+            if _kontingent_ausfall_text(report) and not report.get("findings"):
+                break  # Keine Pruefer gestartet: ohne Wiederholung benannt enden.
             for finding in report.get("findings", []):
                 key = (finding.get("cli"), finding.get("model"))
                 raw = "%s/%s — %s" % (*key, finding.get("raw_output") or "")
@@ -7724,6 +7811,8 @@ def beispiel_node(state: GraphState) -> dict:
                 break
         bericht = datei(json.dumps({"laeufe": laeufe}, ensure_ascii=False, indent=2),
                          "_beispiel_bericht_", ".json")
+        if len(sauber) < 2 and kontingent_text:
+            ausfaelle[(None, None)] = kontingent_text
         if not sauber:
             return block("Machbarkeits-Prüfung nicht gelaufen: geprüft von 0 von 2; "
                          + "; ".join(ausfaelle.values()))
@@ -8567,6 +8656,14 @@ def route_nach_plandoc(state) -> str:
     return "kontra_node"
 
 
+def _kontingent_ausfall_text(report):
+    """Kontingent-Abbruch ohne findings bleibt ein benannter Ausfall."""
+    if isinstance(report, dict) and report.get("nicht_pruefbar") == "kontingent":
+        return "Kontingent: passende Pruefer-Konten leer; frueheste Rueckkehr %s" % (
+            report.get("kontingent_bis") or "unbekannt")
+    return None
+
+
 def _plan_gc_werte(report: dict, returncode: int) -> dict:
     """EINZEL-Verdikte aus gegencheck-findings[] werten — nie der Gesamt-Exit.
 
@@ -8927,8 +9024,19 @@ def gegencheck_node(state: GraphState) -> dict:
         router_urteil += werte["router_urteil"]
         if wiederholung is not None:
             router_urteil += werte2["router_urteil"]
-        ausfaelle = werte["ausgefallen"]
-        lauf_eintrag["ausfaelle"] = list(ausfaelle)
+        ausfaelle = list(werte["ausgefallen"])
+        # Geheilte Kontingent-Ausfaelle sperren die Freigabe nicht erneut.
+        # Fehlen noch Pflichturteile, gilt die letzte Kontingent-Meldung;
+        # ein anderer Wiederholungs-Fehler loescht diesen Grund nicht.
+        if len(urteile) < _pruef_stufe.PRUEFER_ZAHL[state.get("pruef_stufe") or "schwer"]:
+            for prueflauf in (wiederholung, lauf_eintrag):
+                if prueflauf is not None:
+                    kontingent_text = _kontingent_ausfall_text(prueflauf["report"])
+                    if kontingent_text:
+                        if kontingent_text not in ausfaelle:
+                            ausfaelle.append(kontingent_text)
+                        break
+        lauf_eintrag["ausfaelle"] = ausfaelle
         if geheimnis:
             break  # fail-closed: ein zweites Doc prueft den Riegel nicht weg
 
@@ -9543,7 +9651,16 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
     # (stations_profil.json: pruefer.erstwahl=false, Grund dort). Fehlt das Profil -> None
     # -> unveraendert das durchgereichte --build-cli/--build-model.
     _profil = lade_stations_profil()
-    _wahl_bauer = erstwahl("bauer", _profil)
+    try:
+        _wahl_bauer = erstwahl("bauer", _profil)
+    except ErstwahlKontingentLeer as exc:
+        if fortsetzen is None and _teile.station_lief(teil, "bau"):
+            state_in["vorfeld_block_grund"] = str(exc)
+            sys.stderr.write("[ERSTWAHL] ⛔ %s\n" % exc)
+            return state_in  # type: ignore[return-value]
+        sys.stderr.write("[ERSTWAHL] HINWEIS: %s; kein frischer Bau-Start, "
+                         "durchgereichtes Modell bleibt.\n" % exc)
+        _wahl_bauer = None
     if _wahl_bauer:
         _cli, _model = _wahl_bauer
         if (_cli, _model) != (state_in.get("build_cli"), state_in.get("build_model")):
@@ -10317,6 +10434,7 @@ def main(argv: Optional[list] = None) -> int:
         "bau_modell_override": None,
         "bau_cli_override": None,
         "bau_wahl_lage": None,          # W-KONT-GRAPH-S2-BAU-1
+        "bau_kontingent_bis": None,
         "bau_wechsel_ausschluss": None, # W-KONT-GRAPH-S2-BAU-1
         "pruefen_report": None,
         "eskalation_log": [],

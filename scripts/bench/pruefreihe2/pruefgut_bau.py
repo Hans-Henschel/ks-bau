@@ -431,7 +431,8 @@ def _rotation_kandidaten(ausschluss_familie=None, nur_clis=None):
     for k in eskalation.kandidaten(ROTATION_ROLLE, melder=_rotation_melder):
         modell = {"cli": k.get("cli"), "model": k.get("model"),
                   "familie": k.get("familie"), "konto": k.get("konto"),
-                  "rang_gesperrt": int(k.get("rang_gesperrt") or 0)}
+                  "rang_gesperrt": int(k.get("rang_gesperrt") or 0),
+                  "kontingent_hinten": bool(k.get("kontingent_hinten"))}
         if modell["cli"] not in ROTATION_CLIS or not modell["familie"]:
             continue
         if nur_clis is not None and modell["cli"] not in nur_clis:
@@ -466,6 +467,7 @@ def modell_aus_rotation(native_key, ausschluss_familie=None, nur_clis=None):
     def waehle_fn(zuletzt):
         geordnet = pruefer_rotation.reihum(kandidaten, zuletzt)
         frei = [k for k in geordnet if k["rang_gesperrt"] == 0]
+        frei.sort(key=lambda k: bool(k.get("kontingent_hinten")))
         if not frei:
             return None, []
         wahl = frei[0]
