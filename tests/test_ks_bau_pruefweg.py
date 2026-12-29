@@ -6,10 +6,16 @@ faengt der Test nicht.
 """
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
+
+pytestmark = pytest.mark.schwer(warum_nicht_leichter="test_ks_gate_fenster_schritt_meldet_fund_und_ausfall prueft echten PowerShell-Workflow-Schritt aus ks-bau-pruefung.yml", zustaendig="ticket-5872")
 
 ROOT = Path(__file__).resolve().parents[1]
 PRUEFUNG = ".github/workflows/ks-bau-pruefung.yml"
@@ -548,7 +554,9 @@ def _trennung(dateien):
     fehler = []
     config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     haken = {h.get("alias", h["id"]) for r in config["repos"] for h in r["hooks"]}
-    weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor"}
+    # E3/E6 (Hans: c/i): Zuordnung erweitert, Vollstaendigkeit und harte Schutz-Haken bleiben geprueft.
+    weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor",
+                  "vortest-fenster", "check-added-large-files"}
     listen = []
     for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
         ablauf = yaml.safe_load(dateien[datei])
@@ -593,6 +601,58 @@ def _trennung(dateien):
     if listen[0] != listen[1]:
         fehler.append("Listen nicht gleich")
     return fehler
+
+
+def test_fenster_und_grossdatei_sind_weich():
+    """E3/E6: beide Haken melden; die harte Reihe ueberspringt sie, nie Secret/Ruff."""
+    stand = _echter_stand()
+    # Anders als _trennung: kein harter Rest im Sperren-Verzeichnis fuer E3/E6.
+    verzeichnis = json.loads((ROOT / "scripts/sperren_verzeichnis.json").read_text(encoding="utf-8"))
+    for eintrag in verzeichnis["blockt_ohne_sperre"]:
+        assert "check-added-large-files" not in eintrag["werkzeug"]
+        assert "scripts/fenster_pruefung.py" not in eintrag["dateien"]
+    erwartet = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor",
+                "vortest-fenster", "check-added-large-files"}
+    for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
+        job = yaml.safe_load(stand[datei])["jobs"][name]
+        weich = set(job["env"]["KS_WEICH"].split(","))
+        hart = set(job["env"]["KS_HART"].split(","))
+        assert weich == erwartet, datei
+        assert not weich & hart, datei
+        assert {"vortest-secret", "ruff-basis"} <= hart, datei
+        w, h = [s for s in job["steps"] if REIHE in str(s.get("run", ""))]
+        assert w["env"]["SKIP"] == "${{ env.KS_HART }}"
+        assert h["env"]["SKIP"] == "${{ env.KS_WEICH }}"
+        assert w["continue-on-error"] is True
+        assert "continue-on-error" not in h
+
+
+def test_ks_gate_fenster_schritt_meldet_fund_und_ausfall():
+    """E3: echten Shell-Schritt fahren, nur den Python-Prozess an der Grenze ersetzen."""
+    job = yaml.safe_load(_echter_stand()[PRUEFUNG])["jobs"]["ks-gate"]
+    schritt, = [s for s in job["steps"]
+                if s.get("name") == "Fenster-Pruefung (scripts/fenster_pruefung.py)"]
+    assert "continue-on-error" not in schritt
+    assert "if" not in schritt
+    # H6/V1: Workflow ist PowerShell, kein main(); 30 s nur als Haengerschutz je Shell-Start.
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    assert shell, "PowerShell fuer den echten Workflow-Schritt erforderlich"
+    for code in (0, 1, 3, 2, 4, 17, 255):
+        treiber = (
+            f"function Invoke-FensterProbe {{ $global:LASTEXITCODE = {code} }}\n"
+            "$env:KS_PY = 'Invoke-FensterProbe'\n" + schritt["run"]
+        )
+        lauf = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-Command", treiber],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+        )
+        assert lauf.returncode == (0 if code in (1, 3) else code), (code, lauf.stdout, lauf.stderr)
+        meldung = lauf.stdout.lower()
+        if code in (1, 3):
+            assert "::warning::" in meldung and "haelt nicht an" in meldung, (code, meldung)
+            assert ("funde" if code == 1 else "nicht pruefbar") in meldung
+        else:
+            assert "::warning::" not in meldung, (code, meldung)
 
 
 def test_hart_und_weich_getrennt():
