@@ -94,14 +94,25 @@ class Liste:
         req = Request(self.adresse + pfad, data=roh, headers=kopf, method=methode)
         try:
             try:
-                with self.netz.open(req) as antwort:
+                # 30 s je Socket-Abfrage, Quelle: Auftrag (BAUCH; gemessene
+                # Antworten < 1 s). Nur die Abfrage endet; als Verbindungsfehler
+                # wird sie wiederholt, niemals der lebende Auftrag beendet.
+                with self.netz.open(req, timeout=30) as antwort:
                     inhalt = antwort.read()
             except HTTPError as exc:
-                # Nomad 2.1.1 meldet genau diesen CAS-Konflikt als HTTP 500.
-                vorhanden = (neu and exc.code == 500 and
-                             b'Enforcing job modify index 0: job already exists' in exc.read())
-                if vorhanden:
-                    return None
+                # Nomad 2.1.1, gemessen am 29.12.: CAS-Konflikt und
+                # Job-Validierung beide 500; Bootstrap bereits vergeben 400.
+                # Nur klassifizieren, niemals fremden Antworttext weitergeben.
+                with exc:
+                    fehlertext = exc.read()
+                if methode == 'POST' and pfad == '/v1/jobs' and exc.code == 500:
+                    if neu and b'Enforcing job modify index 0: job already exists' in fehlertext:
+                        return None
+                    if re.match(rb'(?:1 error|[0-9]+ errors) occurred\b', fehlertext):
+                        raise NomadFehler('Nomad lehnt den Auftrag als unzulässig ab') from None
+                if (methode == 'POST' and pfad == '/v1/acl/bootstrap' and exc.code == 400
+                        and fehlertext.startswith(b'ACL bootstrap already done')):
+                    raise NomadFehler('Bootstrap bereits vergeben; Verwaltungs-Zugang fehlt; nichts ueberschrieben') from None
                 if exc.code == 429 or 500 <= exc.code < 600:
                     raise NomadHTTPAussetzer('auftragsliste_nicht_erreichbar: Nomad voruebergehend nicht bereit') from None
                 raise NomadHTTPFehler(exc.code) from None
@@ -236,6 +247,10 @@ def _programm(argv):
         raise NomadFehler('Programm nicht startbar: ' + Path(argv[0]).name) from None
     if p.returncode:
         raise NomadFehler('Programm fehlgeschlagen: ' + Path(argv[0]).name)
+    # icacls liefert lokalisierte Ausgabe in der Windows-Codepage.
+    # Nur der Exit ist relevant; die Ausgabe wird weder benutzt noch dekodiert.
+    if str(argv[0]).lower() == 'icacls':
+        return ''
     # whoami liefert unter Windows die lokale Codepage; nur die ASCII-SID
     # wird verwendet. Ein Umlaut im verworfenen Benutzernamen darf nicht scheitern.
     fehler = 'replace' if str(argv[0]).lower() == 'whoami' else 'strict'

@@ -883,6 +883,12 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
                 try:
                     einreichen(a['auftrag'], angaben)
                     break
+                except VerteilerFehler:
+                    # Eindeutig abgelehnt statt unklarer Netz-Ausgang: nicht
+                    # als offenen Auftrag beim naechsten Aufruf wiederfinden.
+                    a['zustand'] = 'einreichen_abgelehnt'
+                    _akte_schreiben(a)
+                    raise
                 except OSError as exc:
                     if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
                         raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code)) from None

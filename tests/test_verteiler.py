@@ -107,6 +107,8 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setenv('KS_TOR_TEXTFILE_DIR', str(tmp_path / 'export'))
     monkeypatch.setenv('KS_FAKE_CLI', str(ticket / 'fake.py'))
     monkeypatch.setenv('NOMAD_ALLOC_ID', 'test-alloc')
+    monkeypatch.delenv('KS_WORKER_KLON', raising=False)
+    monkeypatch.delenv('KS_WORKER_ARBEIT', raising=False)
     monkeypatch.delenv('KS_VERTEILER_WORKER', raising=False)
     monkeypatch.delenv('KS_START_KOORDINATION', raising=False)
     monkeypatch.delenv('KS_START_VORRANG', raising=False)
@@ -475,6 +477,52 @@ def test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu(welt, monkeypatch):
     assert len(modell_starts) == 1
     assert git(welt['server'], 'rev-parse', ref) == vorher
     assert set((welt['tmp'] / 'arbeit').iterdir()) == kopien
+
+
+def test_abgeliefertes_ergebnis_trotz_statusfehler(welt, monkeypatch, capsys):
+    _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
+    code, status = worker(welt, a)
+    assert code == 0
+    ref = status['ref']
+    vorher = git(welt['server'], 'rev-parse', ref)
+    echt_run = subprocess.run
+
+    def lauf(argv, **kwargs):
+        assert argv[0] == 'git', 'Abgeliefertes Ergebnis darf keinen Modellstart ausloesen'
+        return echt_run(argv, **kwargs)
+
+    def statusfehler(*args, **kwargs):
+        raise PermissionError('synthetischer Fremdtext')
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
+    monkeypatch.setattr(w, '_status', statusfehler)
+    capsys.readouterr()
+    code, _ = worker(welt, a)
+    assert code == 0, 'Statusmedium darf einen belegten Ergebnis-Ref nicht entwerten'
+    aus = capsys.readouterr()
+    assert 'Endstatus nicht schreibbar' in aus.err
+    assert 'synthetischer Fremdtext' not in aus.out + aus.err
+    assert git(welt['server'], 'rev-parse', ref) == vorher
+
+
+def test_worker_orte_gelangen_nicht_zum_modell(welt, monkeypatch):
+    schreiben(welt['ticket'] / 'fake.py',
+              b'import json, os, pathlib\n'
+              b'pathlib.Path("umgebung.json").write_text(json.dumps({k: os.environ[k] '
+              b'for k in ("KS_WORKER_KLON", "KS_WORKER_ARBEIT", "KS_VERTEILER_WORKER") if k in os.environ}))\n')
+    _, a = auftrag(welt)
+    monkeypatch.setenv('KS_WORKER_KLON', str(welt['klon']))
+    monkeypatch.setenv('KS_WORKER_ARBEIT', str(welt['tmp'] / 'arbeit'))
+    w.git(welt['ticket'], 'push', '-q', str(welt['server']), a['eingabe'] + ':' + a['eingabe_ref'])
+    angaben = dict(a, worker_klon='nicht-benutzt', arbeitsordner='nicht-benutzt',
+                   status_datei=str(welt['tmp'] / 'nicht-benutzt.json'))
+    assert w.ausfuehren(angaben, pause=begrenzte_pause()) == 0
+    status = json.loads((welt['tmp'] / 'arbeit/status' / (a['auftrag'] + '.json')).read_text())
+    ref = w.holen(welt['ticket'], a['server'], status['ref'])
+    umgebung = json.loads(w.lesen(welt['ticket'], ref, 'umgebung.json'))
+    assert umgebung == {'KS_VERTEILER_WORKER': '1'}
+    assert os.environ['KS_WORKER_KLON'] == str(welt['klon']), 'Nur Kindumgebung bereinigen'
+    assert os.environ['KS_WORKER_ARBEIT'] == str(welt['tmp'] / 'arbeit')
 
 
 def test_fremder_ergebnis_ref_endet_statt_endlos(welt, monkeypatch):
