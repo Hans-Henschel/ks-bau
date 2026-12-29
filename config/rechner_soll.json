@@ -55,6 +55,9 @@
         {"id": "anmeldung:pi", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (pi auth check --provider openai-codex --json --no-refresh), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
         {"id": "anmeldung:agy", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (agy login --status), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"},
         {"id": "anmeldung:tailscale", "soll": "vorhanden", "pruefung": "nur Vorhanden-Pruefung (tailscale status --json), nie Inhalt", "quelle": "docs/belege/rechnerverbund/rv6/abfrage_s0/ERGEBNIS.md, Tabelle"}
+      ],
+      "zusaetze": [
+        {"id": "runner:namen", "soll": "vorhanden", "quelle": "config/rechner.json (runner_test, runner_vortest, runner_gate, runner_org)"}
       ]
     },
     "server": {
