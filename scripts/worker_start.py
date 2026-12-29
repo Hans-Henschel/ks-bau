@@ -82,11 +82,11 @@ def _repo():
     return globals().get("_REPO") or werkstatt_wurzel()
 
 
-def _werkzeug(auftrag):
+def _werkzeug(auftrag, streng=False):
     """Werkzeug-Ort (Skripte, Skriptstand): das Repo dieses Starters; bei einem Repo fuer beides = `auftrag`."""
     import worker_tafel
-    # streng=False: der Starter prueft den Ort selbst (`startort_pruefen`); kein Wecker-Text entsteht hier.
-    return worker_tafel.werkzeug_ort(_HERE.parent, auftrag, streng=False)
+    # streng=False: `starten` prueft den Ort selbst (`startort_pruefen`); gekapselte Routinen verlangen streng.
+    return worker_tafel.werkzeug_ort(_HERE.parent, auftrag, streng=streng)
 
 
 def _loesch_schutz(werkzeug):
@@ -2462,7 +2462,7 @@ def sicherung_ablage():
 def _hauptordner_scripts():
     """Skripte der gekapselten Routinen am Werkzeug-Ort (ein Repo fuer beides: die Werkstatt-Wurzel).
     Der Loesch-Schutz greift hier, bevor das erste Kind laeuft."""
-    werkzeug = _werkzeug(_repo())
+    werkzeug = _werkzeug(_repo(), streng=True)     # kein Lauf aus einem Ticket-Ordner
     _loesch_schutz(werkzeug)
     return werkzeug / "scripts"
 

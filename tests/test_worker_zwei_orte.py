@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
+import programm_liste as pl
 import worker_automationen as wau
+import worker_neuerungen as wn
 import worker_start as ws
 import worker_tafel as wt
 import wurzeln
@@ -385,3 +387,45 @@ def test_skriptstand_der_kopie_wird_vorher_abgerufen(orte, monkeypatch):
     ws.starten("aufraeumen", aussen=fake, heute=HEUTE, ausgabe=aus.append)
     assert [befehl for ort, befehl in rufe if ort.resolve() == klon.resolve()][:1] == ["fetch"], rufe
     assert "(origin/main %s" % ("d" * 7) in "\n".join(aus), "\n".join(aus)
+
+
+# Naechster: tests/test_programm_liste.py (ein Repo fuer beides); dort liegen Zuordnung und Inventar am selben Ort.
+# Rueckverfolgung: Plan, Abschnitt a, Tabelle Zwei Orte | `docs/worker/*`, `git fetch`, `origin/main` des Auftrags
+def test_neuerungen_liest_quellen_am_auftragsort(orte, monkeypatch, capsys):
+    auftrag, klon = orte
+    (auftrag / "requirements-a.txt").write_text("nur-auftrag==1\nbeide==1\n", encoding="utf-8")
+    (klon / "requirements-k.txt").write_text("nur-werkzeug==1\nbeide==1\n", encoding="utf-8")
+    zuordnung = auftrag / "docs/worker/programm_quellen.json"
+    zuordnung.write_text('{"nur-werkzeug": {"art": "github", "adresse": "a/b", "grund": "Probe"}}',
+                         encoding="utf-8")
+
+    def nicht_da(*a, **kw):
+        raise OSError("nicht da")
+
+    monkeypatch.setattr(pl, "Befehle", lambda root: SimpleNamespace(root=root, lauf=nicht_da))
+    monkeypatch.setattr(pl, "Register", lambda: SimpleNamespace(pypi=nicht_da, npm=nicht_da, endoflife=nicht_da))
+    gesehen = []
+    monkeypatch.setattr(wn, "Quellen", lambda *a, **kw: None)
+    monkeypatch.setattr(wn, "verarbeite", lambda q, stand, root, inventar: gesehen.append(inventar) or {})
+    assert wn.main([], root=klon) == 0
+    programme = [p for p in gesehen[0]["programme"] if p["art"] == "bibliothek"]
+    assert [p["name"] for p in programme] == ["beide", "nur-auftrag", "nur-werkzeug"]
+    assert programme[2]["quelle"] == {"art": "github", "adresse": "a/b"}
+    zuordnung.unlink()                       # Wegwerf-Datei dieses Tests
+    capsys.readouterr()
+    assert wn.main([], root=klon) == 1 and len(gesehen) == 1
+    assert "programm_quellen.json" in capsys.readouterr().err
+
+
+# Naechster: test_werkzeug_ort_aus_ticket_ordner_bricht_ab (nur Wecker-Text); dort laeuft keine gekapselte Routine.
+# Rueckverfolgung: Auftrag Punkt 3 | Gekapselte Routinen duerfen nicht aus einem Ticket-Ordner laufen
+def test_gekapselte_routine_laeuft_nicht_aus_ticket_ordner(orte, tmp_path, monkeypatch):
+    auftrag, _ = orte
+    ticket = repo(tmp_path / "Bau_System.worktrees" / "7")
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrag))
+    monkeypatch.setattr(ws, "_HERE", ticket / "scripts")
+    kinder, abgelegt = [], []
+    gekapselt = SimpleNamespace(durchreichen=kinder.append,
+                                bericht_ablegen=lambda *a, **kw: abgelegt.append(a[2]))
+    assert ws.langfuse_preise(gekapselt) == ws.EXIT_FEHLSCHLAG
+    assert kinder == [] and "Werkzeug-Ort" in abgelegt[0]

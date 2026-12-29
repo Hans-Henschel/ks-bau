@@ -107,8 +107,18 @@ def repo_text(root, pfad, warnungen):
     return "\n".join(lines)
 
 
-def inventar(root, befehle):
+def _orte(root, weitere=()):
+    """`weitere` vor `root`, jeder Ort nur einmal (bei doppeltem Pin gewinnt `root`, der Werkzeug-Ort)."""
+    orte = {}
+    for ort in (*weitere, root):
+        ort = Path(ort).resolve()
+        orte.setdefault(os.path.normcase(str(ort)), ort)
+    return list(orte.values())
+
+
+def inventar(root, befehle, weitere=()):
     root = Path(root).resolve()
+    orte = _orte(root, weitere)
     warnungen, gefunden = [], {}
 
     def add(art, name, stelle, version=None, pin=None, **extra):
@@ -132,11 +142,11 @@ def inventar(root, befehle):
                 if value is not None and not gefunden[key].get(field):
                     gefunden[key][field] = value
 
-    def text(p):
+    def text(p, root):
         return repo_text(root, p, warnungen)
 
-    def datei_json(p):
-        raw = text(p)
+    def datei_json(p, root):
+        raw = text(p, root)
         if not raw:
             return {}
         try:
@@ -157,58 +167,61 @@ def inventar(root, befehle):
             warnungen.append({"text": "Fundweg nicht erreichbar: " + " ".join(argv)})
             return []
 
-    for p in sorted(root.glob("requirements*.txt")):
-        for nr, z in enumerate(text(p).splitlines(), 1):
-            line = z.split(" #", 1)[0].strip()
-            if not line or line.startswith(("#", "-r ", "--requirement ", "-c ", "--constraint ")):
-                continue
-            try:
-                req = Requirement(line)
-            except InvalidRequirement:
-                warnungen.append({"text": "Paketzeile nicht lesbar: %s:%d" % (p.name, nr)})
-                continue
-            pins = [s.version for s in req.specifier if s.operator == "==" and "*" not in s.version]
-            add("bibliothek", req.name, "%s:%d" % (p.name, nr), pin=pins[0] if len(pins) == 1 else None)
+    for basis in orte:
+        for p in sorted(basis.glob("requirements*.txt")):
+            for nr, z in enumerate(text(p, basis).splitlines(), 1):
+                line = z.split(" #", 1)[0].strip()
+                if not line or line.startswith(("#", "-r ", "--requirement ", "-c ", "--constraint ")):
+                    continue
+                try:
+                    req = Requirement(line)
+                except InvalidRequirement:
+                    warnungen.append({"text": "Paketzeile nicht lesbar: %s:%d" % (p.name, nr)})
+                    continue
+                pins = [s.version for s in req.specifier if s.operator == "==" and "*" not in s.version]
+                add("bibliothek", req.name, "%s:%d" % (p.name, nr), pin=pins[0] if len(pins) == 1 else None)
     for nr, z in ausgabe(["pip", "list", "--format=freeze"]):
         m = re.fullmatch(r"([\w.-]+)==(.+)", z.strip())
         if m:
             add("bibliothek", m[1], "pip-list:%d" % nr, version=m[2])
 
-    for rel in ("package.json", ".opencode/package.json"):
-        p = root / rel
-        data = datei_json(p)
-        lines = text(p).splitlines()
-        for section in ("dependencies", "devDependencies", "optionalDependencies"):
-            for name, pin in data.get(section, {}).items():
-                nr = next((i for i, z in enumerate(lines, 1) if json.dumps(name) in z), 1)
-                add("npm-paket", name, "%s:%d" % (rel, nr), pin=pin)
+    for basis in orte:
+        for rel in ("package.json", ".opencode/package.json"):
+            p = basis / rel
+            data = datei_json(p, basis)
+            lines = text(p, basis).splitlines()
+            for section in ("dependencies", "devDependencies", "optionalDependencies"):
+                for name, pin in data.get(section, {}).items():
+                    nr = next((i for i, z in enumerate(lines, 1) if json.dumps(name) in z), 1)
+                    add("npm-paket", name, "%s:%d" % (rel, nr), pin=pin)
     for nr, z in ausgabe(["npm", "ls", "-g", "--depth=0"]):
         m = re.search(r"(@?[\w./-]+)@([\w.+-]+)\s*$", z)
         if m:
             add("npm-paket", m[1], "npm-list:%d" % nr, version=m[2])
 
-    for rel, field in (("opencode.json", "mcp"), (".mcp.json", "mcpServers")):
-        p = root / rel
-        data, lines = datei_json(p), text(p).splitlines()
-        for name, config in data.get(field, {}).items():
-            nr = next((i for i, z in enumerate(lines, 1) if json.dumps(name) in z), 1)
-            # Only package coordinates/repository URLs are retained, never env or headers.
-            command = config.get("command", [])
-            if isinstance(command, str):
-                command = [command]
-            args = config.get("args", [])
-            if isinstance(args, str):
-                args = [args]
-            hints = " ".join(str(x) for x in command + args)
-            add("mcp-server", name, "%s:%d" % (rel, nr), paket=_paket(hints),
-                paket_art="npm" if "npx" in command else "pypi",
-                dienst=bool(config.get("url")) or config.get("type") in {
-                    "remote", "http", "sse", "streamable-http"})
-        for name in data.get("plugin", []):
-            if name.startswith((".", "file:")):
-                continue
-            nr = next((i for i, z in enumerate(lines, 1) if name in z), 1)
-            add("plugin", name, "%s:%d" % (rel, nr), paket=name)
+    for basis in orte:
+        for rel, field in (("opencode.json", "mcp"), (".mcp.json", "mcpServers")):
+            p = basis / rel
+            data, lines = datei_json(p, basis), text(p, basis).splitlines()
+            for name, config in data.get(field, {}).items():
+                nr = next((i for i, z in enumerate(lines, 1) if json.dumps(name) in z), 1)
+                # Only package coordinates/repository URLs are retained, never env or headers.
+                command = config.get("command", [])
+                if isinstance(command, str):
+                    command = [command]
+                args = config.get("args", [])
+                if isinstance(args, str):
+                    args = [args]
+                hints = " ".join(str(x) for x in command + args)
+                add("mcp-server", name, "%s:%d" % (rel, nr), paket=_paket(hints),
+                    paket_art="npm" if "npx" in command else "pypi",
+                    dienst=bool(config.get("url")) or config.get("type") in {
+                        "remote", "http", "sse", "streamable-http"})
+            for name in data.get("plugin", []):
+                if name.startswith((".", "file:")):
+                    continue
+                nr = next((i for i, z in enumerate(lines, 1) if name in z), 1)
+                add("plugin", name, "%s:%d" % (rel, nr), paket=name)
 
     for nr, z in ausgabe(["claude", "mcp", "list"]):
         m = re.match(r"^\s*([\w.@/-]+):\s+(.+)", z)
@@ -239,60 +252,61 @@ def inventar(root, befehle):
             name, version = name.rsplit(":", 1)
         add("abbild", name, "docker-ps:%d" % nr, version=version, abbild_ref=image)
 
-    for directory in (".github/workflows", ".github/actions"):
-        for p in sorted((root / directory).rglob("*")):
-            if p.suffix not in {".yml", ".yaml"}:
-                continue
-            for nr, z in enumerate(text(p).splitlines(), 1):
-                m = re.search(r"\buses:\s*['\"]?([\w.-]+/[\w./-]+)@([^\s'\"#]+)", z)
-                if m:
-                    add("action", m[1], "%s:%d" % (p.relative_to(root).as_posix(), nr), pin=m[2],
-                        quelle_repo="/".join(m[1].split("/")[:2]))
+    for basis in orte:
+        for directory in (".github/workflows", ".github/actions"):
+            for p in sorted((basis / directory).rglob("*")):
+                if p.suffix not in {".yml", ".yaml"}:
+                    continue
+                for nr, z in enumerate(text(p, basis).splitlines(), 1):
+                    m = re.search(r"\buses:\s*['\"]?([\w.-]+/[\w./-]+)@([^\s'\"#]+)", z)
+                    if m:
+                        add("action", m[1], "%s:%d" % (p.relative_to(basis).as_posix(), nr), pin=m[2],
+                            quelle_repo="/".join(m[1].split("/")[:2]))
 
-    for p in sorted((root / "scripts").rglob("*.py")):
-        if "_archive" in p.relative_to(root).parts:
-            continue
-        try:
-            tree = ast.parse(text(p))
-        except SyntaxError:
-            warnungen.append({"text": "Fundweg nicht lesbar: " + p.relative_to(root).as_posix()})
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not node.args:
+        for p in sorted((basis / "scripts").rglob("*.py")):
+            if "_archive" in p.relative_to(basis).parts:
                 continue
-            f = node.func
-            name = None
-            if isinstance(f, ast.Attribute) and f.attr == "which" and isinstance(node.args[0], ast.Constant):
-                name = node.args[0].value
-            elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
-                  and f.value.id == "subprocess" and isinstance(node.args[0], (ast.List, ast.Tuple))
-                  and node.args[0].elts and isinstance(node.args[0].elts[0], ast.Constant)):
-                name = node.args[0].elts[0].value
-            if isinstance(name, str) and re.fullmatch(r"[\w.-]+", name):
-                canonical = {"claude": "claude-code"}.get(name, name)
-                art = "werkzeug-cli" if canonical in REPOS else "programm"
-                add(art, canonical, "%s:%d" % (p.relative_to(root).as_posix(), node.lineno))
-        if p.name == "cli_adapter.py":
+            try:
+                tree = ast.parse(text(p, basis))
+            except SyntaxError:
+                warnungen.append({"text": "Fundweg nicht lesbar: " + p.relative_to(basis).as_posix()})
+                continue
             for node in ast.walk(tree):
-                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CLIS"
-                                                        for t in node.targets):
-                    for literal in ast.walk(node.value):
-                        if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
-                            name = {"claude": "claude-code"}.get(literal.value, literal.value)
-                            if name in REPOS:
-                                add("werkzeug-cli", name, "%s:%d" % (p.relative_to(root).as_posix(), literal.lineno))
-        # Aktive Werkzeug-Liste (W10): `worker_neuerungen.WERKZEUGE` fuehrt alle gepflegten
-        # Werkzeug-CLIs. E7.11d (#2678) nahm mit `OEFFNEN_PROGRAMME` die fruehere Quelle fuer
-        # `codex` aus dem Bestand; diese Liste haelt das Inventar vollstaendig.
-        if p.name == "worker_neuerungen.py":
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WERKZEUGE"
-                                                        for t in node.targets):
-                    for literal in ast.walk(node.value):
-                        if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
-                            name = {"claude": "claude-code"}.get(literal.value, literal.value)
-                            if name in REPOS:
-                                add("werkzeug-cli", name, "%s:%d" % (p.relative_to(root).as_posix(), literal.lineno))
+                if not isinstance(node, ast.Call) or not node.args:
+                    continue
+                f = node.func
+                name = None
+                if isinstance(f, ast.Attribute) and f.attr == "which" and isinstance(node.args[0], ast.Constant):
+                    name = node.args[0].value
+                elif (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                      and f.value.id == "subprocess" and isinstance(node.args[0], (ast.List, ast.Tuple))
+                      and node.args[0].elts and isinstance(node.args[0].elts[0], ast.Constant)):
+                    name = node.args[0].elts[0].value
+                if isinstance(name, str) and re.fullmatch(r"[\w.-]+", name):
+                    canonical = {"claude": "claude-code"}.get(name, name)
+                    art = "werkzeug-cli" if canonical in REPOS else "programm"
+                    add(art, canonical, "%s:%d" % (p.relative_to(basis).as_posix(), node.lineno))
+            if p.name == "cli_adapter.py":
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "CLIS"
+                                                            for t in node.targets):
+                        for literal in ast.walk(node.value):
+                            if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
+                                name = {"claude": "claude-code"}.get(literal.value, literal.value)
+                                if name in REPOS:
+                                    add("werkzeug-cli", name, "%s:%d" % (p.relative_to(basis).as_posix(), literal.lineno))
+            # Aktive Werkzeug-Liste (W10): `worker_neuerungen.WERKZEUGE` fuehrt alle gepflegten
+            # Werkzeug-CLIs. E7.11d (#2678) nahm mit `OEFFNEN_PROGRAMME` die fruehere Quelle fuer
+            # `codex` aus dem Bestand; diese Liste haelt das Inventar vollstaendig.
+            if p.name == "worker_neuerungen.py":
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WERKZEUGE"
+                                                            for t in node.targets):
+                        for literal in ast.walk(node.value):
+                            if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
+                                name = {"claude": "claude-code"}.get(literal.value, literal.value)
+                                if name in REPOS:
+                                    add("werkzeug-cli", name, "%s:%d" % (p.relative_to(basis).as_posix(), literal.lineno))
 
     # Versions only; no preferences, Desktop configuration or user configuration.
     for p in list(gefunden.values()):
@@ -486,7 +500,7 @@ def _fassung(text):
     return re.sub(r"\.windows\.\d+$", "", match[1]) if match else None
 
 
-def _npm_installation(root, name):
+def _npm_installation(roots, name):
     # Ausschließlich das Paketmanifest im gemessenen opencode-Cache, keine Home-Konfig.
     if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+", name):
         return None, None
@@ -497,7 +511,7 @@ def _npm_installation(root, name):
             return data["version"], "opencode-Paket-Cache"
     except (OSError, ValueError):
         pass  # Externe Installation fehlt; Sperrdatei belegt ausdrücklich nur die Festlegung.
-    for rel in (".opencode/package-lock.json", "package-lock.json"):
+    for root, rel in ((r, f) for r in roots for f in (".opencode/package-lock.json", "package-lock.json")):
         raw = repo_text(root, root / rel, [])
         if not raw:
             continue
@@ -511,7 +525,7 @@ def _npm_installation(root, name):
     return None, None
 
 
-def installiert_lesen(inv, befehle, zuordnung, register=None, root=None):
+def installiert_lesen(inv, befehle, zuordnung, register=None, root=None, weitere=()):
     """E1: Installation und Installations-Kanal. Pins ersetzen nie eine Installation.
 
     GitHub- und Marktplatz-Neueste liest der gemeinsame, budgetierte Quellen-Leser.
@@ -652,7 +666,7 @@ def installiert_lesen(inv, befehle, zuordnung, register=None, root=None):
 
             if not p["installiert"] and (art == "npm-paket" or (art == "plugin" and p.get("paket"))):
                 paket = p.get("paket") if art == "plugin" else name
-                version, quelle = _npm_installation(root, paket)
+                version, quelle = _npm_installation(_orte(root, weitere), paket)
                 p.update(installiert=version, installiert_quelle=quelle)
                 if quelle == "Sperrdatei":
                     p["installiert_art"] = "sperrdatei"
@@ -798,7 +812,7 @@ def _linien(p, data, warnings):
 TOOL_NAME = re.compile(r"mcp__([A-Za-z0-9_-]+)__([A-Za-z0-9_]+)")
 
 
-def werkzeugnamen_zuordnen(root, inv):
+def werkzeugnamen_zuordnen(root, inv, weitere=()):
     """Tool-Namen (`mcp__<server>__<tool>`) der zur Anwendung passenden MCP-Server.
 
     Fundweg nur im Repo (Projekt-Konfiguration, Regeln, Skripte); keine Home-Datei.
@@ -809,11 +823,13 @@ def werkzeugnamen_zuordnen(root, inv):
     anwendungen = [p for p in inv["programme"] if p["art"] == "anwendung"]
     if not anwendungen:
         return
-    dateien = {root / "opencode.json", root / ".mcp.json", root / "AGENTS.md"}
-    for muster in (".claude/**/*", "regeln/**/*", "scripts/hooks/**/*", "scripts/*.py"):
-        dateien.update(root.glob(muster))
+    dateien = set()
+    for basis in _orte(root, weitere):
+        dateien.update((basis, basis / n) for n in ("opencode.json", ".mcp.json", "AGENTS.md"))
+        for muster in (".claude/**/*", "regeln/**/*", "scripts/hooks/**/*", "scripts/*.py"):
+            dateien.update((basis, p) for p in basis.glob(muster))
     gefunden = {}
-    for pfad in sorted(dateien):
+    for root, pfad in sorted(dateien):
         if pfad.suffix.lower() not in {".md", ".py", ".json", ".toml", ".js", ".ts", ".yml", ".yaml", ".txt"}:
             continue
         if not pfad.is_file() or not pfad.resolve().is_relative_to(root):
@@ -833,13 +849,19 @@ def sammeln(root, befehle=None, register=None):
     root = Path(root).resolve()
     befehle = befehle if befehle is not None else Befehle(root)
     register = register if register is not None else Register()
-    inv = inventar(root, befehle)
-    p = root / "docs/worker/programm_quellen.json"
-    raw = repo_text(root, p, inv["warnungen"])
+    # Werkzeug-Ort (`root`) und Auftrags-Ort; die Quellen-Zuordnung liegt nur am Auftrags-Ort.
+    import worker_tafel
+    auftrag = Path(worker_tafel.auftrag_ort_statt(root)).resolve()
+    weitere = [o for o in _orte(root, [auftrag]) if o != root]
+    inv = inventar(root, befehle, weitere)
+    p = auftrag / "docs/worker/programm_quellen.json"
+    if weitere and not p.is_file():
+        raise FileNotFoundError("Quellen-Zuordnung fehlt am Auftrags-Ort: %s" % p)
+    raw = repo_text(auftrag, p, inv["warnungen"])
     zuordnung = json.loads(raw) if raw else {}
     quellen_aufloesen(inv, register, zuordnung)
-    installiert_lesen(inv, befehle, zuordnung, register, root)
-    werkzeugnamen_zuordnen(root, inv)
+    installiert_lesen(inv, befehle, zuordnung, register, root, weitere)
+    werkzeugnamen_zuordnen(root, inv, weitere)
     inv["messung_sekunden"] = round(time.monotonic() - start, 3)
     return inv
 
