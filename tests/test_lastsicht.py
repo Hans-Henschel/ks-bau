@@ -598,7 +598,7 @@ def test_r3_fehlgeschlagener_export_bleibt_retryfaehig(tmp_path, monkeypatch, fe
 # --- R5 A1 (Audit 94fa38ce0826): bekannte Spiegelstoerung sichtbar -----------
 
 
-def _testbaum_reihen(*, jetzt=1100, messzeit=1090, generation=1000, aktiv=1, runner_namen=("ks-razer-test-1", "ks-razer-test-2")):
+def _testbaum_reihen(*, jetzt=1100, messzeit=1090, generation=1000, aktiv=1, runner_namen=("ks-mini-test-1", "ks-mini-test-2")):
     reihen = []
     for runner in runner_namen:
         for feld, value in dict(tests_baum_kerne=0.3, cpu_seconds=6.09375,
@@ -672,10 +672,10 @@ def test_lastsicht_mini_paar_vollstaendig():
 
 @pytest.mark.parametrize("namen, zustand", [
     (("ks-mini-test-1",), "unvollständig"),                          # ein einzelner Runner ist gueltig (GL11-E2)
-    (("ks-razer-test-1", "ks-razer-test-2"), "unvollständig"),       # Razer-Paar
-    (("ks-razer-test-2",), "unvollständig"),
-    (("ks-mini-test-1", "ks-razer-test-1"), "unvollständig"),        # zwei Test-Runner, Grenze ist sechs (#4128)
-    (("ks-mini-test-2", "ks-mini-test-3", "ks-razer-test-1"), "unvollständig"),  # drei Namen: noch unter der Grenze 6 (#4128)
+    (("ks-mini-test-3", "ks-mini-test-4"), "unvollständig"),       # Mini-Paar
+    (("ks-mini-test-4",), "unvollständig"),
+    (("ks-mini-test-1", "ks-mini-test-3"), "unvollständig"),        # zwei Test-Runner, Grenze ist sechs (#4128)
+    (("ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4"), "unvollständig"),  # drei Namen: noch unter der Grenze 6 (#4128)
     (("ks-fremd-1",), "unbekannt"),                          # Name nicht in der Quelle
     (("ks-mini-test-1", "ks-mini-test-2"), "unvollständig"),         # Mini-Paar (GL25-R1)
 ])
@@ -694,9 +694,11 @@ def test_testbaum_runner_je_rechner_nach_namensquelle(namen, zustand):
     (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
       "ks-mini-test-5", "ks-mini-test-6"), "unvollständig"),         # 6 Mini-Runner gueltig (#4128)
     (("ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4",
-      "ks-mini-test-5", "ks-mini-test-6", "ks-razer-test-1"), "unbekannt"),    # 7 > Grenze 6 (#4128)
+      "ks-mini-test-5", "ks-mini-test-6", "ks-mini-test-7"), "unbekannt"),    # 7 > Grenze 6 (#4128)
 ])
-def test_testbaum_mini_sechs_test_runner_grenze(namen, zustand):
+def test_testbaum_mini_sechs_test_runner_grenze(namen, zustand, monkeypatch):
+    # V7: Der siebte Name muss bekannt sein, damit die Anzahlgrenze statt des Namenfilters geprüft wird.
+    monkeypatch.setattr(lastsicht.runner_namen, "NAMEN_TEST", lastsicht.runner_namen.NAMEN_TEST + ("ks-mini-test-7",))
     befund = lastsicht.ressourcen_lesen(
         oeffner=lambda *a, **k: _prom_antwort(_testbaum_reihen(runner_namen=namen)))
     status = befund["tests_baum_status"]

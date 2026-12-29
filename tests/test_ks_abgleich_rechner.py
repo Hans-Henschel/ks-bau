@@ -1187,9 +1187,8 @@ def test_fragen_aus_soll():
     assert fragen["runner"] == [{"id": "runner:namen", "namen": []}]
     # RV-6-W2 E4: genau eine Paket-Frage je Rechner, Namen und Pins aus requirements-worker.txt (filelock 4.3.0).
     razer, _ = kar.fragen_aus_soll(soll, "razer")
-    assert razer["runner"] == [{"id": "runner:namen", "namen": [
-        "ks-razer-test-1", "ks-razer-test-2", "ks-razer-vortest-1", "ks-razer-vortest-2",
-        "ks-razer-gate-1", "ks-razer-gate-2", "ks-razer-gate-3"]}]
+    # RV-6-W2 E5c: Auch der Razer hat bewusst keine Runner.
+    assert razer["runner"] == [{"id": "runner:namen", "namen": []}]
     assert razer["befehle"] == befehle
     assert razer["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True
