@@ -1,6 +1,6 @@
 """Direkte Beende-Formen nur als Text an echten Gate-Einstiegen testen.
 
-V5: kein xdist, laut Bau-Auftrag nur lokale, begrenzte Texttests.
+V5: kein xdist; lokale Texttests und ein echter Hüllen-Prozesstest.
 """
 import builtins
 import importlib.util
@@ -183,6 +183,11 @@ def test_ausfall_haelt_nichts_auf(module_laden, monkeypatch, capsys, tmp_path, a
         assert ladeversuche == ["checks.prozess_ende"]
 
 
+@pytest.mark.schwer(
+    warum_nicht_leichter="Die echte sh-Hülle ist die Prozessgrenze des Claude-Hakens; "
+                        "nur dort zeigt sich, ob sie die Sperre durchreicht.",
+    zustaendig="ticket-5934",
+)
 def test_claude_huelle_reicht_sperre_durch(module_laden, tmp_path):
     # V1/H6: echte Huelle ist die Prozessgrenze; 20 s wie test_waechter_ausfall._lauf,
     # nur Haenger werden rot. Beende-Befehle bleiben ausschliesslich JSON-Text.
