@@ -671,7 +671,20 @@ def test_orca_weder_variable_noch_path_exit1(welt, capsys):
     welt.mp.setenv("PATH", str(welt.tmp))
     # Absichtlich nichts auffindbar, unabhaengig von der echten Installation.
     welt.mp.setenv("LOCALAPPDATA", str(welt.tmp))
+    popen = hz.subprocess.Popen
+    versucht = []
+
+    def ohne_orca(argv, *args, **kwargs):
+        # Systemgrenze: nur das fehlende Orca ersetzen, andere Starts bleiben echt.
+        if argv[0] == "orca":
+            versucht.append(argv)
+            raise FileNotFoundError("orca nicht installiert")
+        return popen(argv, *args, **kwargs)
+
+    welt.mp.setattr(hz.subprocess, "Popen", ohne_orca)
     assert hz.main(["ereignis"]) == 1
+    assert versucht == [["orca", "agent", "list", "--worktree",
+                         "path:" + str(welt.worktrees / "3119"), "--json"]]
     assert "scheitert" in capsys.readouterr().err
     assert welt.zeilen()[0]["orca_quelle"] == "PATH"
 

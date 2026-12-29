@@ -214,7 +214,7 @@ def test_poodle_echter_clean_run(tmp_path, halter, echte_test_conftest):
         f"import sys\nsys.path[:0] = {[str(ROOT), str(ROOT / 'scripts')]!r}\n"
         + (ROOT / "conftest.py").read_text(encoding="utf-8"), encoding="utf-8")
     if echte_test_conftest:
-        for name in ("conftest.py", "_fenster_schutz.py"):
+        for name in ("conftest.py", "_fenster_schutz.py", "_orca_sperre.py"):
             shutil.copy2(ROOT / "tests" / name, tests / name)
     (tests / "test_mini.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
     env = dict(os.environ, KS_START_DIR=str(tmp_path / "tor"), MUT_SOURCE_FILE="None",
