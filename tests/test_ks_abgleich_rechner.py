@@ -6,6 +6,7 @@ Alle Fehlerfaelle laufen auf Kopien in tmp_path; die echten Dateien werden nur g
 """
 import _thread
 import copy
+import importlib.metadata
 import io
 import json
 import os
@@ -896,6 +897,164 @@ def test_befehl_vorhanden_und_fehlt(monkeypatch):
     assert aufrufe == []
 
 
+# --------------------------------------------------------------------------- #
+# RV-6-W2 E4 (#4648): Python-Pakete gegen requirements-worker.txt
+# --------------------------------------------------------------------------- #
+def _python_im_path(monkeypatch):
+    # Ersetzt shutil.which fuer die Paket-Zeile: "python" trifft sys.executable, andere Namen fehlen.
+    monkeypatch.setattr(shutil, "which", lambda name: sys.executable if name == "python" else None)
+
+
+def _paket_fragen(pakete, zid="pypaket:requirements-worker.txt"):
+    return _fragen(pakete=[{"id": zid, "pakete": pakete}])
+
+
+def test_pypaket_fehlt_und_anders(monkeypatch):
+    # Faengt: falsches "vorhanden"/"fehlt", fremde Version im Text, unsaubere Version mit Text, Paket fehlt in der
+    # Meldung, falsche Reihenfolge (anders vor fehlt). Nicht gefangen: ob Pakete sich laden lassen.
+    _python_im_path(monkeypatch)
+    versionen = {"anderspkg": "2.0", "frei": "9.0", "filelock": "3.32.6", "plus": "1.0+abc", "schmutz": "5.0; x",
+                 "datei": "1.0"}
+
+    def version(name):
+        if name not in versionen:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return versionen[name]
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    ergebnis = kar.sammle(_paket_fragen([
+        {"name": "anderspkg", "pin": "1.0"},
+        {"name": "tzdata", "pin": "2026.3"},
+        {"name": "frei", "pin": None},
+        {"name": "weg2", "pin": "1.1"},
+        {"name": "filelock", "pin": "4.3.0"},
+        {"name": "plus", "pin": "1.0"},
+        {"name": "schmutz", "pin": "5.0"},
+        {"name": "datei", "pin": "1.0"},
+    ]), wurzel=WURZEL)
+    erwartet = "fehlt: tzdata, weg2; anders: anderspkg 2.0, filelock 3.32.6, plus 1.0+abc, schmutz"
+    assert _ist(ergebnis) == {"pypaket:requirements-worker.txt": erwartet}
+    assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None
+    # Festlegung 2: der Ist-Text kommt unveraendert durch _fern_ist_form().
+    roh = kar._fern_ist_form([{"id": "pypaket:requirements-worker.txt", "ist": erwartet, "lage": "gemessen",
+                              "hinweis": None}])
+    assert roh["pypaket:requirements-worker.txt"]["ist"] == erwartet
+    # alles da und in der Pin-Fassung, ein ungepinntes Paket zaehlt als vorhanden
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: {"alpha": "1.0", "beta": "2.0"}[name])
+    ergebnis = kar.sammle(_paket_fragen([{"name": "alpha", "pin": "1.0"}, {"name": "beta", "pin": None}]),
+                          wurzel=WURZEL)
+    assert _ist(ergebnis) == {"pypaket:requirements-worker.txt": "vorhanden"}
+    assert ergebnis[0]["lage"] == "gemessen" and ergebnis[0]["hinweis"] is None
+
+
+def test_pypaket_fremde_form_oder_datei_nicht_messbar(tmp_path, monkeypatch):
+    # Faengt: fremde Form, fehlende/unlesbare/leere Datei oder falscher Dateiname als "vorhanden"; Inhalt der Datei
+    # im Hinweis; anderer Fehler oder eine Version, die kein Text ist, als "fehlt" oder mit Fremdtext.
+    monkeypatch.setattr(kar, "WURZEL", tmp_path)
+
+    def soll_mit(*ids):
+        return {"schichten": {"grund": {}, "verbund": {"programme": [
+            {"id": zid, "soll": "vorhanden", "quelle": "q"} for zid in ids]}}, "rechner": {"x": {}}}
+
+    for zid in ("pypaket:pakete.txt", "pypaket:../requirements-worker.txt", "pypaket:requirements-fehlt.txt"):
+        fragen, vorab = kar.fragen_aus_soll(soll_mit(zid), "x", RECHNER)
+        assert fragen["pakete"] == [] and set(vorab) == {zid}, zid
+        assert vorab[zid] and GEHEIM not in vorab[zid], zid
+    # unlesbar: ein Ordner statt Datei
+    (tmp_path / "requirements-ordner.txt").mkdir()
+    fragen, vorab = kar.fragen_aus_soll(soll_mit("pypaket:requirements-ordner.txt"), "x", RECHNER)
+    assert fragen["pakete"] == [] and set(vorab) == {"pypaket:requirements-ordner.txt"}
+    # fremde Form: Inline-Kommentar, Vergleichszeichen, Text davor, Leerzeichen um ==, doppelte ==, fremdes Zeichen
+    datei = tmp_path / "requirements-worker.txt"
+    for roh in ("vulture==2.16 # " + GEHEIM, "vulture>=2.16", "-r requirements-other.txt",
+                "vulture == 2.16", "vulture==2.16 extra", "vulture==2.16==3", "fremd==1.0@x"):
+        datei.write_text(roh + "\n", encoding="utf-8")
+        fragen, vorab = kar.fragen_aus_soll(soll_mit("pypaket:requirements-worker.txt"), "x", RECHNER)
+        assert fragen["pakete"] == [], roh
+        assert set(vorab) == {"pypaket:requirements-worker.txt"} and GEHEIM not in vorab["pypaket:requirements-worker.txt"]
+    # Datei ohne Paket-Zeile (nur Kommentare und Leerzeilen) ist nicht messbar, nie "vorhanden"
+    datei.write_text("# Kommentar " + GEHEIM + "\n\n   \n\t# noch einer\n", encoding="utf-8")
+    fragen, vorab = kar.fragen_aus_soll(soll_mit("pypaket:requirements-worker.txt"), "x", RECHNER)
+    assert fragen["pakete"] == [] and set(vorab) == {"pypaket:requirements-worker.txt"}
+    assert "Paket-Zeile" in vorab["pypaket:requirements-worker.txt"]
+    assert GEHEIM not in vorab["pypaket:requirements-worker.txt"]
+    # Festlegung 4: anderer Fehler und Version, die kein Text ist, machen die Zeile nicht messbar, nur der Typname;
+    # der Fehler bleibt auf diese Zeile begrenzt.
+    _python_im_path(monkeypatch)
+
+    def version(name):
+        if name == "kaputt":
+            raise RuntimeError(GEHEIM)
+        return "1.0"
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    fragen = _fragen(pakete=[
+        {"id": "pypaket:requirements-a.txt", "pakete": [{"name": "kaputt", "pin": "1.0"}]},
+        {"id": "pypaket:requirements-b.txt", "pakete": [{"name": "gut", "pin": "1.0"}]},
+    ])
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"pypaket:requirements-a.txt": None, "pypaket:requirements-b.txt": "vorhanden"}
+    assert ergebnis[0]["lage"] == "nicht_messbar"
+    assert "RuntimeError" in ergebnis[0]["hinweis"] and GEHEIM not in ergebnis[0]["hinweis"]
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: 123)
+    ergebnis = kar.sammle(_paket_fragen([{"name": "x", "pin": "1.0"}]), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"pypaket:requirements-worker.txt": None}
+    assert ergebnis[0]["lage"] == "nicht_messbar"
+    assert "int" in ergebnis[0]["hinweis"] and "123" not in ergebnis[0]["hinweis"]
+
+
+def test_pypaket_namen_kommen_aus_der_datei(tmp_path, monkeypatch):
+    # Faengt: fest verdrahtete Paket-Liste statt Lesen der Datei aus WURZEL; Pin verloren oder falsch getrennt;
+    # nur requirements-worker.txt lesbar statt jeder Datei requirements-*.txt im Wurzelordner.
+    monkeypatch.setattr(kar, "WURZEL", tmp_path)
+    (tmp_path / "requirements-worker.txt").write_text(
+        "# Kopf\n\nalpha==1.2\nbeta\n  # ganze Zeile\n\ngamma==3.0\n", encoding="utf-8")
+    (tmp_path / "requirements-zusatz.txt").write_text("delta==4.0\n", encoding="utf-8")
+    soll = {"schichten": {"grund": {}, "verbund": {"programme": [
+        {"id": "pypaket:requirements-worker.txt", "soll": "vorhanden", "quelle": "q"},
+        {"id": "pypaket:requirements-zusatz.txt", "soll": "vorhanden", "quelle": "q"}]}}, "rechner": {"x": {}}}
+    fragen, vorab = kar.fragen_aus_soll(soll, "x", RECHNER)
+    assert vorab == {}
+    assert fragen["pakete"] == [
+        {"id": "pypaket:requirements-worker.txt", "pakete": [
+            {"name": "alpha", "pin": "1.2"}, {"name": "beta", "pin": None}, {"name": "gamma", "pin": "3.0"}]},
+        {"id": "pypaket:requirements-zusatz.txt", "pakete": [{"name": "delta", "pin": "4.0"}]},
+    ]
+    _python_im_path(monkeypatch)
+    versionen = {"alpha": "1.2", "beta": "9.9", "gamma": "3.0", "delta": "4.0"}
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: versionen[name])
+    assert _ist(kar.sammle(fragen, wurzel=WURZEL)) == {
+        "pypaket:requirements-worker.txt": "vorhanden", "pypaket:requirements-zusatz.txt": "vorhanden"}
+
+
+def test_pypaket_anderer_interpreter_nicht_messbar(monkeypatch):
+    # Faengt: Urteil oder "fehlt" aus dem laufenden Interpreter, wenn python im PATH fehlt oder anderswohin zeigt;
+    # Paketabfrage laeuft trotz falschem Interpreter; Interpreter-Hinweis erscheint fern statt "am Rechner nicht messbar".
+    fragen = _paket_fragen([{"name": "alpha", "pin": "1.2"}])
+    aufrufe = []
+
+    def version(name):
+        aufrufe.append(name)
+        return "1.2"
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    anderer = os.path.join(os.path.dirname(sys.executable), "anderer-python")
+    for treffer in (None, anderer):
+        monkeypatch.setattr(shutil, "which", lambda name, t=treffer: t if name == "python" else None)
+        ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"pypaket:requirements-worker.txt": None}, treffer
+        assert ergebnis[0]["lage"] == "nicht_messbar"
+        assert ergebnis[0]["hinweis"] == "laufender Interpreter ist nicht das python im PATH"
+        assert aufrufe == [], treffer
+    roh = kar._fern_ist_form([{"id": "pypaket:requirements-worker.txt", "ist": None, "lage": "nicht_messbar",
+                              "hinweis": "laufender Interpreter ist nicht das python im PATH"}])
+    assert roh["pypaket:requirements-worker.txt"]["hinweis"] == kar.HINWEIS_NICHT_MESSBAR
+    _python_im_path(monkeypatch)
+    ergebnis = kar.sammle(fragen, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"pypaket:requirements-worker.txt": "vorhanden"}
+    assert ergebnis[0]["lage"] == "gemessen" and aufrufe == ["alpha"]
+
+
 def test_sammler_pfad_nimmt_umgebung_vor_standard(tmp_path, monkeypatch):
     # Faengt: falscher Vorrang der Variable (Standardpfad vor KS_OTELCOL_EXE) oder _exe() des Klons nicht benutzt.
     # Kein Test liest den echten Benutzerordner als Erwartung: Standardpfad zeigt auf tmp_path.
@@ -1024,6 +1183,7 @@ def test_fragen_aus_soll():
                                         "schluessel": "autoCompactWindow"}]
     assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
+    # RV-6-W2 E4: genau eine Paket-Frage je Rechner, Namen und Pins aus requirements-worker.txt (filelock 4.3.0).
     razer, _ = kar.fragen_aus_soll(soll, "razer")
     assert razer["befehle"] == befehle
     assert razer["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
@@ -1033,6 +1193,10 @@ def test_fragen_aus_soll():
     assert mini["befehle"] == befehle
     assert mini["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": "C:/ks/Bau_System"}]
     assert mini["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
+    for fr in (fragen, razer, mini):
+        assert len(fr["pakete"]) == 1
+        assert fr["pakete"][0]["id"] == "pypaket:requirements-worker.txt"
+        assert [p for p in fr["pakete"][0]["pakete"] if p["name"] == "filelock"] == [{"name": "filelock", "pin": "4.3.0"}]
     for name in ("hans02", "hans-mini", "razer"):
         assert [z["id"] for z in kar.soll_zeilen(soll, name) if z["id"].startswith("anmeldung:")] == [
             "anmeldung:" + n for n in ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscale")]
