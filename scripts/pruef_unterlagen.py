@@ -161,7 +161,7 @@ class Aenderung:
 
 def _aenderungen(wurzel, bereich) -> list[Aenderung]:
     """Ein --numstat-Lauf mit --raw, beide NUL-separiert (auch Rename/Binaer)."""
-    teile = _git(wurzel, *GIT_DIFF_CONFIG, "diff", *GIT_DIFF_OPTIONEN,
+    teile = _git(wurzel, *GIT_DIFF_CONFIG, "--no-optional-locks", "diff", *GIT_DIFF_OPTIONEN,
                  "--raw", "--numstat", "-z", bereich,
                  errors="surrogateescape").split("\0")
     i, raw = 0, []

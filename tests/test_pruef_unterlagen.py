@@ -16,6 +16,11 @@ import pytest
 import graph_prototype_w_graph2 as gp
 from start_hilfe import flags_verborgen, verborgen_kwargs
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Die Faelle brauchen echte Git-Kindprozesse, weil Diff-Form, Umbenennung und Byte-Pfade von Git selbst kommen.",
+    zustaendig="Ticket #5815",
+)
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True,
@@ -88,7 +93,7 @@ def test_diff_steht_vollstaendig_im_auftrag(werk, tmp_path):
     git(werk, "rm", "docs/weg.log")
     commit(werk, {"scripts/code.py": "CODE\n", "tests/test_neu.py": "TEST\n",
                   "config/daten.json": "KONFIG\n", "docs/text.md": "MARKDOWN\n",
-                  "daten.jsonl": "JSONL\n", "docs/belege/mess.txt": "BELEG\n"})
+                  "daten.jsonl": "JSONL\n", "docs/mess.txt": "BELEG\n"})
     patch = git(werk, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
                 "--find-renames", "origin/main...HEAD")
     text = auftrag(werk, tmp_path)
