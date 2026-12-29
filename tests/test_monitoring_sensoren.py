@@ -32,8 +32,18 @@ def test_t6043_1_falsche_pruefsumme_bricht_ab(tmp_path):
         archiv.writestr("OhmGraphite.exe", "kein Programm")
     programme = tmp_path / "programme"
     programme.mkdir()
-    env = {k: v for k, v in os.environ.items() if k.lower() != "programfiles"}
+    env = {k: v for k, v in os.environ.items() if k.lower() not in ("programfiles", "psmodulepath")}
     env["ProgramFiles"] = str(programme)
+    # Wie aus PowerShell 7 heraus gestartet: kein Modulordner von Windows PowerShell im Pfad,
+    # dafuer ein gleichnamiges Modul nur fuer PowerShell 7, das Get-FileHash verdeckt.
+    modul = tmp_path / "module" / "Microsoft.PowerShell.Utility"
+    modul.mkdir(parents=True)
+    (modul / "Microsoft.PowerShell.Utility.psd1").write_text(
+        "@{ ModuleVersion='7.0.0.0'; PowerShellVersion='7.0'; "
+        "CompatiblePSEditions=@('Core'); CmdletsToExport=@('Get-FileHash') }",
+        encoding="ascii",
+    )
+    env["PSModulePath"] = str(modul.parent)
     lauf = powershell("-File", str(SKRIPT), "-Paket", str(paket), env=env)
     assert lauf.returncode != 0
     assert "Pruefsumme" in lauf.stdout + lauf.stderr

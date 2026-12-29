@@ -184,7 +184,7 @@ function Invoke-Einrichtung {
         if ($LASTEXITCODE -ne 0) { throw "OhmGraphite install: Exit-Code $LASTEXITCODE" }
         & $programm start | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "OhmGraphite start: Exit-Code $LASTEXITCODE" }
-        # Neustart 3x nach je 60 s, Zaehler-Ruecksetzung nach 1 Tag; danach bleibt der Dienst aus.
+        # Nach jedem Absturz Neustart nach 60 s (Windows wiederholt die letzte Aktion), Zaehler-Ruecksetzung nach 1 Tag.
         & sc.exe failure $DienstName reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "sc.exe failure: Exit-Code $LASTEXITCODE" }
         Wait-Fuehlerwerte -Adresse "http://${LauschName}:$Port/metrics"
@@ -200,6 +200,12 @@ if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     try {
+        # Wait-Fuehlerwerte faengt nur System.Net.WebException; PowerShell 7 wirft dort andere Fehler.
+        if ($PSVersionTable.PSVersion.Major -gt 5) {
+            throw 'Dieses Skript braucht Windows PowerShell 5.1: mit powershell statt pwsh starten.'
+        }
+        # Aus PowerShell 7 gestartet erbt 5.1 deren Modulpfad; Get-FileHash und andere Befehle fehlen dann.
+        $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
         Invoke-Einrichtung
     } catch {
         Write-Output "FEHLER: $($_.Exception.Message)"
