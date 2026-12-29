@@ -630,6 +630,45 @@ def test_fenster_und_grossdatei_sind_weich():
         assert "continue-on-error" not in h
 
 
+def test_testlisten_funde_melden_nur(tmp_path, monkeypatch, capsys):
+    """Beide Testlisten-Haken verlassen die harte Reihe und melden jeden Fund sichtbar."""
+    import vortest_zeiten
+
+    # W13-C1b E3/E5, Hans 2026-12-29: Zuordnung und echten Meldeweg gemeinsam absichern.
+    stand = _echter_stand()
+    ids = {"vortest-testlisten", "vortest-testliste"}
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    namen = {h["id"]: h["name"] for r in config["repos"] for h in r["hooks"] if h["id"] in ids}
+    assert set(namen) == ids
+    log = tmp_path / "weich.log"
+    log.write_text("\n".join(
+        f"{namen[hook]}....Failed\n- hook id: {hook}\n- exit code: 1"
+        for hook in sorted(ids)
+    ) + "\n", encoding="utf-8")
+    for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
+        job = yaml.safe_load(stand[datei])["jobs"][name]
+        weich, hart = [s for s in job["steps"] if REIHE in str(s.get("run", ""))]
+        assert hart["env"]["SKIP"] == "${{ env.KS_WEICH }}", datei
+        assert ids <= set(job["env"]["KS_WEICH"].split(",")), datei
+        assert ids.isdisjoint(job["env"]["KS_HART"].split(",")), datei
+        assert weich["env"]["SKIP"] == "${{ env.KS_HART }}", datei
+        assert weich["continue-on-error"] is True, datei
+        melde = job["steps"][job["steps"].index(weich) + 1]
+        assert melde["name"] == "Weiche Pruefungen melden", datei
+        assert "scripts/vortest_zeiten.py weich --log" in melde["run"], datei
+        summary = tmp_path / f"{name}-summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        assert vortest_zeiten.main(["weich", "--log", str(log)]) == 0, datei
+        ausgabe = capsys.readouterr()
+        assert ausgabe.err == "", datei
+        assert ausgabe.out.splitlines() == [
+            f"::warning::{namen[hook]}: haelt nicht an" for hook in sorted(ids)
+        ], datei
+        zusammenfassung = summary.read_text(encoding="utf-8")
+        for hook in sorted(ids):
+            assert f"- {namen[hook]}: haelt nicht an" in zusammenfassung, (datei, hook)
+
+
 def test_ks_gate_fenster_schritt_meldet_fund_und_ausfall():
     """E3: echten Shell-Schritt fahren, nur den Python-Prozess an der Grenze ersetzen."""
     job = yaml.safe_load(_echter_stand()[PRUEFUNG])["jobs"]["ks-gate"]
