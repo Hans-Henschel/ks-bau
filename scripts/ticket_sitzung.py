@@ -3630,8 +3630,9 @@ def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
             return
         # Wie worker_start._abgekoppelt_starten: eigene verborgene
         # Prozessgruppe, geerbtes Log-Handle; kein zweiter Loeschweg im Elternteil.
-        haupt = Path(wurzeln.systemorte().hauptordner)
-        skript = haupt / "scripts/messdaten_raeumen.py"
+        systemorte = wurzeln.systemorte()
+        haupt = Path(systemorte.hauptordner)
+        skript = Path(systemorte.installierte_kopie) / "scripts/messdaten_raeumen.py"
         if not skript.is_file():
             print(f"Messdaten: Hintergrund-Nachlauf nicht gestartet; Skript fehlt: {skript}", flush=True)
             return

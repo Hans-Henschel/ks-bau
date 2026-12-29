@@ -1,6 +1,6 @@
 ---
 name: Räum-Orte — geschlossene Liste und Löschfreigabe
-description: "[P0] Nur die Räum-Liste erlaubt Räumen ohne Einzel-Ja: O1 unter fünf Bedingungen, C1 (C:-Temp) und C2 (D:/Temp) nach 7 Tagen mit Sitzungsschutz, D:-Reste nur zählen."
+description: "[P0] Nur die Räum-Liste erlaubt Räumen ohne Einzel-Ja: O1 unter fünf Bedingungen, C1 (C:-Temp) und C2 (D:/Temp) nach 7 Tagen mit Sitzungsschutz, M1 alte RTS-BR-Messdaten auch bei offenen Tickets, D:-Reste nur zählen."
 lagen:
   - Bei Regel-, Kern- und Memory-Pflege
 bindung: P0
@@ -25,7 +25,7 @@ Unter `D:/00_AI_Projekte/01_Bau_System/Bau_System.worktrees/<nr>` darf ein Ordne
 4. Nur bekannte ignorierte Dateien im Steuer-Ordner und in jedem Werkstück; eine unbekannte ignorierte Datei lässt den Ordner stehen (fail-closed), mit Dateiliste als Löschvorschlag.
 5. Keine arbeitende Sitzung im Ordner, vor jeder Wirkung geprüft.
 
-Orca-Repo-Wurzeln werden nicht geräumt; der Sonderfall `1831` bleibt Einzel-Entscheid. Der Wächter räumt keine Ordner mit Fremd-Projekt-Werkstück; er nutzt dieselbe `pruefen()`/`beenden()`-Kette wie `ende`, im Sammel-Modus. O1 trägt `raeumen` mit Hans' Go zum Kern-Draft; scharfes Räumen setzt die gebaute Mechanik und zwei übereinstimmende Trockenläufe gegen die unabhängige Zählung voraus. Ein offenes Ticket wird nie auf dieser Grundlage geschlossen oder geräumt; Halt (8) bleibt dafür unverändert.
+Orca-Repo-Wurzeln werden nicht geräumt; der Sonderfall `1831` bleibt Einzel-Entscheid. Der Wächter räumt keine Ordner mit Fremd-Projekt-Werkstück; er nutzt dieselbe `pruefen()`/`beenden()`-Kette wie `ende`, im Sammel-Modus. O1 trägt `raeumen` mit Hans' Go zum Kern-Draft; scharfes Räumen setzt die gebaute Mechanik und zwei übereinstimmende Trockenläufe gegen die unabhängige Zählung voraus. Ein offenes Ticket wird nie auf dieser Grundlage geschlossen oder geräumt; Ausnahme M1 räumt nur alte Messdaten, schließt kein Ticket. Halt (8) bleibt dafür unverändert.
 
 ## C:-Temp und D:-Temp (C1, C2) — genau die 7-Tage-Regel mit Sitzungsschutz
 
@@ -36,6 +36,16 @@ Hans' stehendes Go (#3516, Kommentar 7653422103) deckt für C1 nur die vier Temp
 Für C2 gilt Hans' Freigabe vom 2026-12-16: https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404 — seine 7-Tage-Freigabe mit Sitzungsschutz (#3516, 7653422103) gilt auch für `D:\Temp`; über die vier Temp-Orte hinaus ist auch damit nichts gedeckt.
 
 Die Ortsbeschreibung und Schutzlogik bleiben in `scripts/temp_aufraeumen.ps1` und `scripts/temp_aufraeumen_lib.ps1` maßgeblich; die C:- und D:-Listen-Einträge verweisen darauf, ein Spiegel-Test hält Liste und Mechanik gleich. Stellung vor Bau und Trockenlauf: `zaehlen`; erst danach `raeumen` mit dem Go-Link im Feld `go`. Die einmalige ClickHouse-Löschung, Größen-/Verkleinerungsaktionen und weitere C:-Orte sind nicht gedeckt und bleiben Einzel-Go.
+
+## M1 — RTS-BR-Ticketordner: alte Messdaten, auch bei offenen Tickets
+
+Gilt nur für `Bau_System.fremd/RTS-BR/<nr>` und `Bau_System.worktrees/<nr>/_runtime` eines RTS-BR-Tickets. Abweichend von O1 darf hier bei einem offenen Ticket geräumt werden, täglich und nach dem Landen, einzig durch `scripts/messdaten_raeumen.py`.
+
+Weg dürfen: (a) Rohdateien ab 10 MB aus abgeschlossenen Läufen, (b) Spielkopien nach dem Lauf, (c) wieder erzeugbare Zwischenspeicher und Builds abgeschlossener Probe-Projekte.
+
+Nie: alles mit Beleg-Verweis (Pfad, Lauf-Kennung, Prüfsumme; auf main, in offenen Zweigen, in Ticket-Kommentaren; ein Verweis auf ein Probe-Projekt behält alle seine Zwischenspeicher und Builds; reine Zwischenspeicher werden nicht gegen Prüfsummen geprüft), die zwei jüngsten Läufe je Art, alles unter 24 Stunden, Ergebnisse, Bilder, Quellen, Ordner mit `BEHALTEN`, Ordner mit laufendem Lauf. Lässt sich eine Prüfung nicht ausführen, wird nicht gelöscht.
+
+Ablauf: erst Liste, dann löschen, dann Platz messen; jede Datei steht im Protokoll. Freigabe: Feld `go` des Eintrags M1 (Hans' Ja vom 2026-12-28: https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882).
 
 ## D:-Wurzel-Reste und Listen-Pflege
 

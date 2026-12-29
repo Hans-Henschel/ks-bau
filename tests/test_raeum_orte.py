@@ -76,7 +76,7 @@ def test_b3_liste_form_und_pflichtfelder():
         assert e["laufwerk"] in ("C:", "D:")
         assert isinstance(e["wurzel"], str) and e["wurzel"]
         assert e["einheit"] in ("ordner", "datei", "worktree")
-        assert e["mechanik"] in ("orca-worktree-rm", "ps1-kindprozess")
+        assert e["mechanik"] in ("orca-worktree-rm", "ps1-kindprozess", "messdaten")
         assert e["alter_tage"] is None or (isinstance(e["alter_tage"], (int, float))
                                            and not isinstance(e["alter_tage"], bool))
         assert isinstance(e["schutz"], list) and all(isinstance(s, str) for s in e["schutz"])
@@ -147,7 +147,7 @@ def test_b10_e3_mechanik_messdaten_testliste(tmp_path):
             _eintrag(id="C2", mechanik="ps1-kindprozess"),
             _eintrag(id="M1", mechanik="messdaten", stellung="raeumen", go="Test-Ja")]
     assert ot.raeum_liste_lesen(_datei(tmp_path, orte)) == orte
-    assert {e["id"] for e in _echt()["orte"]} == {"O1", "C1", "C2"}
+    assert {e["id"] for e in _echt()["orte"]} == {"O1", "C1", "C2", "M1"}
 
 
 def test_b3_lesen_gueltige_liste_roundtrip(tmp_path):
