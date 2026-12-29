@@ -189,7 +189,7 @@ def _protokoll_schreiben(zeile):
                               (meldungen[-1] if meldungen else "Ablagefehler"))
 
 
-def _protokoll_lesen(pfad=None):
+def _protokoll_lesen(pfad=None, melden=True):
     """Lesbare Objekte; fehlende Datei leer, kaputte Zeilen mit Anzahl auf stderr."""
     pfad = pfad or _protokoll_pfad()
     zeilen = []
@@ -212,7 +212,7 @@ def _protokoll_lesen(pfad=None):
         return []
     except OSError as exc:
         raise HerzschlagFehler("Protokoll nicht gelesen: %s" % type(exc).__name__) from None
-    if unlesbar:
+    if unlesbar and melden:
         sys.stderr.write("HINWEIS: Protokoll: %d unlesbare Zeilen uebersprungen\n" % unlesbar)
     return zeilen
 
@@ -1313,7 +1313,8 @@ def cmd_lage(args):
         print("Ohne Sitzung (letzte 24 h): keine")
     try:
         import weck_weiche
-        planer = _protokoll_lesen(Path(ablage_zustand.pfad(PLANER_PROTOKOLL)))
+        # Unlesbare Zeilen der Planer-Datei meldet schon _planer_lage.
+        planer = _protokoll_lesen(Path(ablage_zustand.pfad(PLANER_PROTOKOLL)), melden=False)
         for text in weck_weiche.lage_zeilen(zeilen + planer, jetzt.timestamp()):
             print(text)
     except Exception as exc:
