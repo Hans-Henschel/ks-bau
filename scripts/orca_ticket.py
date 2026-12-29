@@ -5723,7 +5723,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         if re.fullmatch(r"\d+", zahl) is None:
             raise ValueError(f"rev-list nicht lesbar ({zweig}): {zahl!r}")
         if int(zahl) != 0:
-            return False, (f"Praxis-Lauf: Code-Seite {code.repo}: Zweig {zweig} traegt {zahl} Commit(s) "
+            return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo}; Code-Seite: Zweig {zweig} traegt {zahl} Commit(s) "
                            f"vor origin/main; {handgriff}")
     # Audit 8beb4d3b0bf6 (cr-2): auch ein Zweig, der nur auf origin liegt, darf keinen ungelandeten Commit tragen
     # (sonst waere LEER eine Hintertuer); eine unlesbare Antwort ist kein Beleg (ValueError -> "nicht belegbar").
@@ -5734,7 +5734,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
             raise ValueError(f"ls-remote nicht lesbar: {zeile!r}")
         gelandet = naht.git("merge-base", "--is-ancestor", teile[0], "origin/main", erlaubt=(0, 1, 128), cwd=code.cwd)
         if gelandet.returncode != 0:
-            return False, (f"Praxis-Lauf: Code-Seite {code.repo}: der Zweig {teile[1].removeprefix('refs/heads/')} "
+            return False, (f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo}; Code-Seite: der Zweig {teile[1].removeprefix('refs/heads/')} "
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
@@ -5823,11 +5823,13 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
     grund = _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, gemergt=gemergt, repo=TICKET_REPO)
     if grund is not None:
         return grund
-    if gemergt:
+    if gemergt and not leer:
         return None
     from ticket_sitzung import WERKZEUG_PROJEKT
     ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))     # `cwd` = der Klon selbst: kein Ticket-Ordner
     papier = naht.papier_vorhanden(nr, None if ordnerlos else code.cwd)
+    if gemergt and papier is not None and not (Path(papier) / ".git").exists():
+        return None  # Halb geraeumter Rest: kein Git im Eltern-Repo ausfuehren.
     if leer and papier is not None:
         zahl = naht.git("rev-list", "--count", "origin/main..HEAD", cwd=papier).stdout.strip()
         if re.fullmatch(r"\d+", zahl) is None:
@@ -5835,7 +5837,7 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
         if int(zahl) != 0:
             return f"Praxis-Lauf: Papier-Ordner {papier} traegt {zahl} Commit(s) vor origin/main; {handgriff}"
     if papier is not None and naht.git("status", "--porcelain", "--untracked-files=all", cwd=papier).stdout.strip():
-        return f"Praxis-Lauf: Papier-Seite leer, aber Papier-Ordner {papier} nicht sauber; {handgriff}"
+        return f"Praxis-Lauf: {'Papier-Antrag gemergt' if gemergt else 'Papier-Seite leer'}, aber Papier-Ordner {papier} nicht sauber; {handgriff}"
     return None
 
 
@@ -5955,12 +5957,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                     # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und
                     # auf origin ohne ungelandeten Commit); sonst wuerde LEER die Papier-Pruefung umgehen.
                     papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs,
-                                                         leer=landung is None and not papier_prs)
+                                                         leer=True)
                     if papier_grund is not None:
                         return False, papier_grund
                 return leer
         if code is not None:
-            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs)
+            papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs, leer=not code_prs)
             if papier_grund is not None:
                 return False, papier_grund
         passend = code_prs if code is not None else _gemergte_ticket_prs(naht, nr)

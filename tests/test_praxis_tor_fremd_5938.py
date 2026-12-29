@@ -29,6 +29,7 @@ class _Welt(_FakeTor):
         self.marken = ["projekt:spiel"] if projekt else []
         self.kaputt = None
         self.head_vor = "0"
+        self.papier_head = "0"
         self.marken_rc = {}
         self.projekt_lokal = True
         self.projekt_lokal_rc = 0
@@ -65,7 +66,7 @@ class _Welt(_FakeTor):
         cwd = Path(kw.get("cwd", ot.ROOT))
         if cwd == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
             self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout="0", returncode=0)
+            return SimpleNamespace(stdout=self.papier_head, returncode=0)
         if cwd == self.target:
             if args == ("rev-list", "--count", "origin/main..HEAD"):
                 self.protokoll_git.append((args, dict(kw)))
@@ -292,6 +293,39 @@ def test_kopf_der_grundkopie_sperrt_nicht(tmp_path, monkeypatch):
     assert "Code-Seite" in text and w.zweig in text
     w.vor_main, w.zweig_im_ordner, w.fern_sha = "0", False, "d" * 40
     assert _tor(w, ohne_ordner=True)[0] is False  # origin-Ticket-Zweig bleibt ebenso beweispflichtig
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("weg,fall", [("fremd", "head"), ("fremd", "unsauber"),
+                                     ("papier", "head"), ("papier", "unsauber"),
+                                     ("papier", "rest")])
+def test_papier_ordner_mit_abgeloestem_kopf_sperrt(tmp_path, monkeypatch, weg, fall):
+    """#5938: ohne Code-Antrag gilt Papier-HEAD/Status auch nach einer Landung.
+
+    Faengt: abgeloesten Papier-HEAD, offene Dateien, halb geraeumten Papier-Rest.
+    Faengt nicht: echtes gh, Netz, Git-Objektdatenbank oder echtes Raeumen.
+    """
+    w = _Welt(tmp_path, monkeypatch, projekt=weg == "fremd")
+    git_datei = w.papier / ".git"
+    git_datei.write_text("gitdir: fake\n", encoding="utf-8")
+    _frei(w)
+    if fall == "rest":
+        git_datei.unlink()
+        w.protokoll_git.clear()
+        _frei(w)
+        assert not any(Path(k["cwd"]) == w.papier for _, k in w.protokoll_git)
+        return
+    if fall == "head":
+        # Kein Papier-Ticket-Zweig: nur der abgeloeste HEAD traegt den Commit.
+        w.p_branch = False
+        w.papier_head = "1"
+    else:
+        w.p_status = " M papier.md"
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert "Papier" in text and "praxis_lauf.py 2118" in text
+    if weg == "papier":
+        assert "Papier-Seite leer" not in text
     assert w.effects == []
 
 
