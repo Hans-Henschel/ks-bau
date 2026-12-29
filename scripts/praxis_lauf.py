@@ -297,19 +297,47 @@ MELDUNG_NICHT_PRUEFBAR = re.compile(
     r"(?:, Guthaben aufladen)?)")
 
 
+# Anmelde- oder Rechte-Fehler ist nie ein leeres Konto. Nur gegen getypten
+# Fehlertext und Belegzeile halten, nie gegen den ganzen `stderr_tail`: die
+# Claude-CLI meldet dort bei jedem Lauf "permissions.allow".
+_ANMELDE_FEHLER = re.compile(
+    r"\b40[13]\b|unauthorized|forbidden|authentication|permission|not logged in"
+    # Schluessel nur als Fehler-Form, in beiden Wortstellungen; die blosse Erwaehnung
+    # ("use an API key instead" im OpenAI-Abo-Wortlaut) zaehlt nicht.
+    r"|(?:invalid|incorrect|wrong|missing|expired|revoked|bad|no)(?: [\w-]+)?[ _-]api[ _-]?key"
+    r"|api[ _-]?key(?:[ _:-]+(?:is|was|has|been|provided))*[ _:-]+"
+    r"(?:not[ _-](?:valid|found|set|provided)|invalid|incorrect|wrong|missing|expired|revoked)",
+    re.IGNORECASE)
+
+
+def _ist_nein(befund: dict) -> bool:
+    """Geliefertes NO-GO, auch wenn der Lauf danach scheiterte und `verdict`
+    leer blieb. Der Rohtext macht nur rot, er belegt nie einen Ausfall."""
+    from scripts import gegencheck
+
+    if befund.get("verdict"):
+        return befund["verdict"] == "NO-GO"
+    roh = befund.get("raw_output_voll") or befund.get("raw_output") or ""
+    return gegencheck.extract_verdict(str(roh))[0] == "NO-GO"
+
+
 def _belegter_ausfall(befund: dict) -> bool:
     """Ist dieser gescheiterte Lauf ein belegtes leeres Konto oder eine belegte
-    Stoerung? `raw_output` und `note` entscheiden nie; im Zweifel nein."""
+    Stoerung? `raw_output` und `note` belegen nie; im Zweifel nein."""
     from scripts import gegencheck
 
     if befund.get("adapter_exit") == 0 and befund.get("returncode") == 0:
         return False
-    if (befund.get("verdict") == "NO-GO"
+    if (_ist_nein(befund)
             or befund.get("strukturierter_fehler_art") == "local"
-            or befund.get("adapter_exit") == gegencheck._ADAPTER_EXIT_SECRET):
+            or befund.get("adapter_exit") == gegencheck._ADAPTER_EXIT_SECRET
+            or _ANMELDE_FEHLER.search(str(befund.get("strukturierter_fehler_text") or ""))):
         return False
     f = dict(befund, note="")
-    if gegencheck.ist_anbieter_absage(f)[0] or gegencheck.ist_anbieter_stoerung(f)[0]:
+    absage, beleg = gegencheck.ist_anbieter_absage(f)
+    if absage:
+        return _ANMELDE_FEHLER.search(beleg) is None
+    if gegencheck.ist_anbieter_stoerung(f)[0]:
         return True
     if f.get("strukturierter_fehler_art") != "provider":
         return False
@@ -398,7 +426,7 @@ def _ersetztes_nein(stdout: str) -> str:
     bericht = _gegencheck_bericht(stdout)
     verworfen = None if bericht is None else bericht.get("verworfene_befunde")
     for f in verworfen if isinstance(verworfen, list) else []:
-        if isinstance(f, dict) and f.get("verdict") == "NO-GO":
+        if isinstance(f, dict) and _ist_nein(f):
             wer, _ = ausfall_beleg.akten_text(f"{f.get('cli')}/{f.get('model')}")
             if secret_scan.scan_text(wer):
                 wer = "[entfaellt: Geheimnis-Muster]"
@@ -417,7 +445,10 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
         return None
     if not all(isinstance(f, dict) for f in [*findings, *verworfen]):
         return None
-    if any(f.get("verdict") == "NO-GO" for f in [*findings, *verworfen]):
+    if any(_ist_nein(f) for f in [*findings, *verworfen]):
+        return None
+    # Auch ein ersetzter Pruefer muss belegt ausgefallen sein.
+    if not all(_belegter_ausfall(f) for f in verworfen):
         return None
     if not findings:
         # Kein Pruefer gefragt: nur hier entscheidet das Feld des Berichts.
@@ -949,6 +980,10 @@ def _git(repo, *args):
     return stdout.strip()
 
 
+class AufruferVeraltet(ValueError):
+    """Nur der Ticket-Zweig ist alt: kein Werkzeug-Fehler, also weder Marke noch Akte."""
+
+
 def _aufrufer_veraltet_pruefen(ticket: Path, haupt: Path, commit: str) -> None:
     """#5128: Die Schritt-Befehle baut DIESES Skript aus dem Ticket-Ordner, ausgefuehrt wird der Klon auf
     origin/main. Hat main `scripts/praxis_lauf.py` seit dem Abzweig des Tickets geaendert und das Ticket
@@ -971,7 +1006,7 @@ def _aufrufer_veraltet_pruefen(ticket: Path, haupt: Path, commit: str) -> None:
         return
     abzweig = _git(haupt, "merge-base", _git(ticket, "rev-parse", "HEAD"), commit)
     if eigen == blob(abzweig):
-        raise ValueError(
+        raise AufruferVeraltet(
             f"Ticket-Zweig ist veraltet: {rel} auf origin/main hat sich seit dem Abzweig geaendert, der "
             "Aufrufer baute sonst Befehle fuer alten Code. Erst `git rebase origin/main`, dann neu starten.")
 
@@ -1296,6 +1331,7 @@ def _main(argv):
     _reste_beim_start(ticket)
     stand = {"commit": commit, "basis": None, "arbeit": [], "wurzel": ticket}
     ergebnis = None
+    veraltet = None
     phase = "aufbau"
     start = time.monotonic()
     # SIGBREAK gibt es nur unter Windows (CTRL_BREAK_EVENT, Probe c: einziges
@@ -1334,7 +1370,9 @@ def _main(argv):
             ergebnis = praxis_lauf(args.nr, schritte, commit=commit, art=args.art,
                 kommentar_fn=lambda *a: None, befund_fn=lambda *a: None)
     except BaseException as exc:  # noqa: BLE001 -- aeusseres Lauf-Tor inklusive Signal/Abbruch
-        # Anwendungstor, nicht Fehler-Verdeckung: jeder Fehler bleibt ROT mit Typ/Grund.
+        # Anwendungstor, nicht Fehler-Verdeckung: jeder Fehler bleibt ROT mit Typ/Grund
+        # (Ausnahme AufruferVeraltet, unten nach dem Raeumen).
+        veraltet = exc if isinstance(exc, AufruferVeraltet) else None
         dauer = time.monotonic() - start
         e = SchrittErgebnis(phase, -1, dauer, False,
                             f"{type(exc).__name__}: {exc}")
@@ -1361,6 +1399,11 @@ def _main(argv):
     basis = stand["basis"]
     if _AG["tot"]:
         return _abgebrochen_melden(basis, aufraeumzeile, raeum_fehler)
+    if veraltet is not None:
+        print(f"ABBRUCH: {veraltet}", file=sys.stderr, flush=True)
+        for fehler in raeum_fehler:
+            print(f"ROT: Aufraeumen: {fehler}", file=sys.stderr, flush=True)
+        return 1
     text = ergebnis.protokoll
     if aufraeumzeile:
         kopf, dauerzeile = text.rsplit("\n", 1)

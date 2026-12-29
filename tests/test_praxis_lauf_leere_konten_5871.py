@@ -9,6 +9,7 @@ gemessenen Laeufen (Kennungen und Links durch Platzhalter ersetzt), die
 Kindprozesse sind kleine python-Attrappen im tmp_path.
 """
 import json
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ import pytest
 from scripts import orca_ticket as ot
 from scripts import praxis_lauf as pl
 from scripts import schliessen_gegenprobe as sg
+from scripts.start_hilfe import flags_verborgen
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Exit, stdout-Huelle und PONG-Pruefung liest praxis_lauf nur "
@@ -32,7 +34,8 @@ _GO_KONTO = ("pi", "opencode-go/glm-5.3-flash")
 
 _T402 = ('402: {"type":"invalid_request_error","message":"Your OpenCode Go limit is used up. '
          'Use balance is on, but the workspace balance is empty."}')
-_ABO = "The account has reached their Subscription Sharing usage limit."
+_ABO = ("The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user "
+        "to try again after their usage limit resets or use an API key instead.")
 _STOERUNG = "Upstream model provider is temporarily unavailable"
 _HART = "rate_limit_event status=rejected (hartes Limit erreicht)"
 _WOCHE = "You've hit your weekly limit · resets 8am (Europe/Berlin) · out of usage credits"
@@ -343,3 +346,130 @@ def test_freigabe_und_gegenprobe_lesen_neue_zeilen():
         f"PRAXIS-LAUF GRUEN commit={_SHA} datum=2026-12-29 art=code\n"
         "- gegencheck · exit 1 · 1.000 s · gruen · Konto leer: openai (frei wenn Hans will)\n"
         "Gesamtdauer: 1.000 s")
+
+
+# --- Nachbesserung nach Audit: drei Wege zu falschem Gruen ------------------------- #
+
+def _kanal(wortlaut):
+    return f'level=ERROR message="stream error" error.error="{wortlaut}"'
+
+
+# Zeile der Claude-CLI, die bei jedem Lauf im stderr steht.
+_CLAUDE_HINWEIS = "Ignoring 1 permissions.allow entry"
+
+
+def test_anmeldefehler_mit_anbieterzeile_ist_nicht_belegt(tmp_path):
+    rechte = ("403: insufficient permissions",
+              "401: insufficient authentication scopes")
+    for text in rechte:
+        assert not pl._belegter_ausfall(_befund(text=text, stderr_tail=_kanal(text))), text
+        # Auch wenn nur die Belegzeile den Rechte-Fehler nennt.
+        assert not pl._belegter_ausfall(
+            _befund(text="insufficient quota", stderr_tail=_kanal(text))), text
+    for text in (_T402, "429: insufficient credits"):
+        assert pl._belegter_ausfall(_befund(text=text, stderr_tail=_kanal(text))), text
+    assert pl._belegter_ausfall(_claude_hart(stderr_tail=_CLAUDE_HINWEIS))
+    assert pl._belegter_ausfall(_claude_5209(stderr_tail=_CLAUDE_HINWEIS))
+    ergebnis, _schritt, befunde = _gegencheck(
+        _befund(text=rechte[0], stderr_tail=_kanal(rechte[0])), _gut())
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    claude = _aus(rechte[1], "claude_result_is_error", returncode=1)
+    claude["meta"]["stderr_tail"] = _kanal(rechte[1])
+    ergebnis, _zeile, befunde, aufrufe = _echo(tmp_path, claude)
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    assert aufrufe == [_CLAUDE[1]]
+
+
+def test_ersetzter_unbelegter_ausfall_ist_rot():
+    ergebnis, _schritt, befunde = _gegencheck(
+        _befund(text=_T402), _gut(), verworfen=[_befund(text="401 Unauthorized")])
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    ergebnis, _schritt, befunde = _gegencheck(
+        _befund(text=_T402), _gut(), verworfen=[_befund(text=_T402)])
+    assert ergebnis.gruen and befunde == []
+
+
+def test_nein_vor_dem_limit_bleibt_rot():
+    nein = _befund(text=_T402, raw_output="VERDIKT: NO-GO")
+    gekuerzt = _befund(text=_T402, raw_output="Ende",
+                       raw_output_voll="VERDIKT: NO-GO\nEnde")
+    for findings, extra in (((nein, _gut()), {}),
+                            ((_befund(text=_T402), _gut()), {"verworfen": [gekuerzt]}),
+                            ((_gut(), _gut()), {"code": 0, "verworfen": [nein]})):
+        ergebnis, _schritt, befunde = _gegencheck(*findings, **extra)
+        assert not ergebnis.gruen and not ergebnis.nicht_pruefbar, extra
+        assert len(befunde) == 1
+
+
+# --- Voller Abo-Wortlaut und veralteter Zweig ------------------------------------- #
+
+def test_voller_abo_wortlaut_ist_belegt():
+    openai = ("pi", "openai/gpt-6.1-sol")
+    assert pl._belegter_ausfall(_befund(openai, _ABO))
+    ergebnis, schritt, befunde = _gegencheck(_befund(openai, _ABO), _gut())
+    assert ergebnis.gruen and befunde == []
+    assert schritt.grund == "gruen · Konto leer: openai (frei unbekannt)"
+    # Neben dem Limit-Wortlaut, damit allein der Anmelde-Fehler entscheidet.
+    for fehler in ("invalid api key", "API key expired", "missing api key",
+                   "Incorrect API key provided", "API key is not valid", "invalid_api_key"):
+        assert not pl._belegter_ausfall(_befund(openai, f"{_ABO} {fehler}")), fehler
+
+
+def test_veralteter_zweig_ohne_marke_und_akte(tmp_path, monkeypatch, capsys):
+    def git(repo, *args):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.invalid",
+             *args], check=True, capture_output=True, text=True, encoding="utf-8",
+            stdin=subprocess.DEVNULL, timeout=30, creationflags=flags_verborgen()).stdout.strip()
+
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    git(quelle, "init", "-b", "main")
+    datei = quelle / "scripts/praxis_lauf.py"
+    datei.parent.mkdir()
+
+    def stand(text):
+        datei.write_text(text, encoding="utf-8", newline="\n")
+        git(quelle, "add", "scripts/praxis_lauf.py")
+        git(quelle, "commit", "-m", text.strip())
+        return git(quelle, "rev-parse", "HEAD")
+
+    basis_commit = stand("alt\n")
+    ticket = tmp_path / "quelle.worktrees/3393"
+    git(quelle, "worktree", "add", "-b", "ticket/3393-test", str(ticket), basis_commit)
+    main_commit = stand("neu\n")
+    git(quelle, "update-ref", "refs/remotes/origin/main", main_commit)
+    echt = pl._git
+
+    def netzgrenze(repo, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://github.com/test/probe"
+        if args == ("fetch", "origin", "main"):
+            echt(repo, "update-ref", "refs/remotes/origin/main", main_commit)
+            return ""
+        return echt(repo, *args)
+
+    kommentare, akten = [], []
+    monkeypatch.setattr(pl, "_git", netzgrenze)
+    monkeypatch.setattr(pl, "eltern_python", lambda pid: None)
+    monkeypatch.setattr(pl, "_kommentar", lambda *a: kommentare.append(a))
+    monkeypatch.setattr(pl, "_befund", lambda *a, **k: akten.append(a))
+    monkeypatch.chdir(ticket)
+
+    assert pl.main(["3393"]) == 1
+    aus = capsys.readouterr()
+    assert "Ticket-Zweig ist veraltet" in aus.err and "git rebase origin/main" in aus.err
+    assert "PRAXIS-LAUF ROT" not in aus.out + aus.err
+    assert kommentare == [] and akten == []
+    lauf = next((ticket / "_runtime/praxis_lauf").iterdir())
+    assert not (lauf / "haupt").exists() and not (lauf / "haupt.worktrees").exists()
+    assert not (lauf / "protokoll.txt").exists()
+
+    # Gegenprobe: jeder andere ValueError im Aufbau bleibt ROT mit Kommentar und Akte.
+    def kaputt(*a):
+        raise ValueError("Probe: Aufbau kaputt")
+
+    monkeypatch.setattr(pl, "_aufrufer_veraltet_pruefen", kaputt)
+    assert pl.main(["3393"]) == 1
+    assert "PRAXIS-LAUF ROT" in capsys.readouterr().out
+    assert len(kommentare) == 1 and len(akten) == 1
