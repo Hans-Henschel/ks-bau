@@ -18,7 +18,7 @@
         "Sonderfall 1831",
         "Fremd-Werkstueck nur Einzel-Lauf"
       ],
-      "nie": ["Bau_System", "Bau_System.fremd", "_gesichert"],
+      "nie": ["Bau_System", "Bau_System.fremd", "_gesichert", "_haupt"],
       "quelle": "O1, kein Alterslimit · Vorgabe B3 / Go #4220 · echtes Loeschen nur mit --ausfuehren und kern_raeum_orte_eingebaut(); Schutzkette bleibt verbindlich",
       "stellung": "raeumen",
       "go": "https://github.com/Hans-Henschel/kalter-stern/issues/4220#issuecomment-7660382890"

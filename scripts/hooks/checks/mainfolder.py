@@ -4,6 +4,7 @@
 Herausgelöst aus mainfolder_protect_block.py. KERN-REGEL 1:1: ein Schreib-Ziel ist "Hauptordner",
 wenn der aufgelöste Pfad ein Verzeichnis-Segment EXAKT '01_Agent' ODER 'Bau_System' (Bau-System-`main`;
 case-insensitiv) hat. `Bau_System.worktrees` (Ticket-Ordner) ist ein ANDERES Segment -> NICHT betroffen.
+Neben diesen Segmenten sind auch die direkten Segmentpaare aus `GRUNDKOPIE_PAARE` (Grundkopien) gesperrt.
 (Container ≠ main bleibt Regel für jeden Standort.)
 Verschachtelte Ticket-Ordner (Orca nestWorkspaces, #3202): `<X>.worktrees/<Repo>/<nr>` - ein Hauptordner-Segment
 direkt hinter einem `*.worktrees`-Segment ist der Repo-Behälter und zählt NICHT als Hauptordner.
@@ -46,7 +47,8 @@ BAU_SYSTEM_MAIN_SEGMENT = "bau_system"  # Bau-System-main am NEUEN Ort (W-BAUSYS
 # tests/test_namensliste_register_konsistenz.py (ein vergessener Standort faellt im Test auf).
 MAIN_SEGMENTE = (MAIN_SEGMENT, BAU_SYSTEM_MAIN_SEGMENT)
 # B′6 E14: Quelle der ks-bau-Ticket-Baeume, deshalb wie der bisherige Hauptordner geschuetzt.
-GRUNDKOPIE_PAARE = (("ks-bau", "_haupt"),)
+# B′8.1: kalter-stern/_haupt ist die kuenftige Grundkopie (Umbenennung B′8.2b) und vorab geschuetzt.
+GRUNDKOPIE_PAARE = (("ks-bau", "_haupt"), ("kalter-stern", "_haupt"))
 
 
 def is_main_path(path):
@@ -54,7 +56,7 @@ def is_main_path(path):
     als Kern der aufgeloesten Pruefung. `Bau_System.worktrees` -> Segment
     'bau_system.worktrees' != 'bau_system' -> False. Ein Segment direkt hinter einem Segment, das auf
     '.worktrees' endet, zaehlt nicht (Orca nestWorkspaces: `<X>.worktrees/<Repo>/<nr>`, #3202).
-    Zusaetzlich schuetzt GRUNDKOPIE_PAARE die Quelle der ks-bau-Ticket-Baeume:
+    Zusaetzlich schuetzt GRUNDKOPIE_PAARE die Grundkopien von ks-bau und kalter-stern:
     direkte Segmentpaare, roh und normiert, damit auch Umwege gesperrt bleiben."""
     if not path:
         return False

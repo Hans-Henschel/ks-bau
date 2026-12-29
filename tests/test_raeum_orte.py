@@ -106,7 +106,7 @@ def test_b3_liste_o1_inhalt():
     assert o1["einheit"] == "worktree" and o1["mechanik"] == "orca-worktree-rm"
     assert o1["alter_tage"] is None
     assert o1["schutz"] == O1_SCHUTZ
-    assert o1["nie"] == ["Bau_System", "Bau_System.fremd", "_gesichert"]
+    assert o1["nie"] == ["Bau_System", "Bau_System.fremd", "_gesichert", "_haupt"]
     assert o1["stellung"] == "raeumen" and o1["go"] == O1_GO
     assert "kern_raeum_orte_eingebaut" in o1["quelle"] and "--ausfuehren" in o1["quelle"]
 

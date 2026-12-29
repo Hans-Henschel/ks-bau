@@ -29,7 +29,7 @@ O1_ERWARTET = {
     "schutz": ["S1 Ticket CLOSED", "S2 git status leer", "S3 Zweig in origin/main",
                "S4 nur bekannte ignorierte Dateien", "S5 keine arbeitende Sitzung", "keine Orca-Repo-Wurzel",
                "Sonderfall 1831", "Fremd-Werkstueck nur Einzel-Lauf"],
-    "nie": ["Bau_System", "Bau_System.fremd", "_gesichert"],
+    "nie": ["Bau_System", "Bau_System.fremd", "_gesichert", "_haupt"],
     "quelle": "O1, kein Alterslimit · Vorgabe B3 / Go #4220 · echtes Loeschen nur mit --ausfuehren und "
               "kern_raeum_orte_eingebaut(); Schutzkette bleibt verbindlich",
     "stellung": "raeumen",
