@@ -3939,7 +3939,7 @@ def _sitzungs_verbrauch(nr, ziel):
             return None
         steuer = str(Path(ziel.steuer).resolve())
         # Die Grundkopie ueberlebt den Ticket-Ordner; CWD-unabhaengig.
-        skript = Path(wurzeln.hauptordner_ort()).resolve() / "scripts/sitzungs_verbrauch.py"
+        skript = Path(wurzeln.DEFAULT_MAIN_ROOT).resolve() / "scripts/sitzungs_verbrauch.py"
         nachholen = "python " + subprocess.list2cmdline(
             [str(skript), str(nr), "--schreiben", "--steuer-ordner", steuer])
         befehl = [sys.executable, str(SKRIPTE / "sitzungs_verbrauch.py"),
