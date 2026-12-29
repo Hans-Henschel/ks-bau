@@ -575,7 +575,8 @@ Naechster Schritt...........Failed
 
 @pytest.mark.parametrize("zusatz", [None, "collect_remove", "collect_prune", "fund_remove", "fund_prune",
                                    "basis_exit5", "kopf_exit5", "basis_exit5_kopf_collect",
-                                   "basis_collect_kopf_exit5"])
+                                   "basis_collect_kopf_exit5", "vergleich_diff", "vergleich_log",
+                                   "vergleich_ohne_verlust"])
 def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, zusatz):
     import ci_testliste_vergleich as cv
     import testgate_klassen as tk
@@ -593,7 +594,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
     # W13-C1b Runde 5: Exit 5 ist leer, kein Ausfall; Aufraeumen verdeckt kein Ergebnis.
     faelle = (("baum", 0), ("collect", 0), ("auswahl", 1), ("fund", 1), ("kopf_leer", 2))
     if zusatz is not None:
-        faelle = ((zusatz, 0 if zusatz.startswith("collect_") else 1),)
+        faelle = ((zusatz, 0 if zusatz.startswith(("collect_", "vergleich_")) else 1),)
     for fall, erwartet in faelle:
         with monkeypatch.context() as m:
             def git(*args):
@@ -620,7 +621,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
                     elif seite + "_collect" in fall:
                         self.returncode = 2
                     ids = "tests/test_probe.py::test_bleibt\n"
-                    if Path(cwd) != repo:
+                    if Path(cwd) != repo and fall != "vergleich_ohne_verlust":
                         ids += "tests/test_probe.py::test_weg\n"
                     if fall == "kopf_leer" and Path(cwd) == repo:
                         ids = "1 test collected in 0.01s\n"
@@ -632,7 +633,13 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
                     return self.returncode
             m.setattr(vortest_hook, "_git", git)
             m.setattr(cv, "testliste_verdacht", lambda *a: (True, ""))
-            m.setattr(cv, "_git", lambda *a: "")  # keine Abmeldung oder Verschiebung
+            def vergleich_git(*args):
+                if fall.startswith("vergleich_") and (
+                        (fall == "vergleich_diff" and args[1] == "diff-tree")
+                        or (fall != "vergleich_diff" and args[1] == "log")):
+                    raise cv.VergleichsAusfall("git log/diff nicht lesbar")
+                return ""  # keine Abmeldung oder Verschiebung
+            m.setattr(cv, "_git", vergleich_git)
             m.setattr(vortest_hook.subprocess, "Popen", Collect)
             m.setattr(vortest_hook, "testliste_vergleich", lambda b, k: vergleich(b, k, repo=repo))
             assert vortest_hook.main(["testliste"]) == erwartet, fall
@@ -645,7 +652,17 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
             if "exit5" in fall:
                 assert "::error::" in aus.out and "Testliste leer" in aus.out
                 assert "pytest Exit 5" in aus.out
-            if erwartet == 0:
+            if fall.startswith("vergleich_"):
+                # W13-C1b Runde 6: Verlust trotz Ausfall im Log, Zahl auch in Annotation/Summary.
+                warnung = next(z for z in aus.out.splitlines() if z.startswith("::warning::"))
+                zusammenfassung = summary.read_text(encoding="utf-8")
+                if fall == "vergleich_ohne_verlust":
+                    assert "Abmeldung nicht geprueft" not in warnung + zusammenfassung
+                else:
+                    assert "tests.test_probe::test_weg" in aus.out + aus.err
+                    assert "1 fehlende Test-ID(s); Abmeldung nicht geprueft" in warnung
+                    assert "1 fehlende Test-ID(s); Abmeldung nicht geprueft" in zusammenfassung
+            elif erwartet == 0:
                 assert ("Arbeitsbaum" if fall == "baum" else "Collect") in summary.read_text(encoding="utf-8")
             elif fall.startswith("fund"):
                 assert "verschwunden ohne Abmeldung" in aus.out

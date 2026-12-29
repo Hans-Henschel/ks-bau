@@ -35,9 +35,12 @@ Regel: fehlend = Basis - Kopf (je Test-ID, JUnit-Form); davon abgezogen werden d
 gueltig abgemeldeten IDs. Bleibt etwas uebrig -> Exit 1 mit jeder ID einzeln und den
 fertigen Zeilen zum Kopieren. „Abgemeldet und noch vorhanden" ist nur ein Hinweis.
 
-Ausfall: unlesbare Liste, Git nicht ausfuehrbar, Zeitgrenze, Git-Fehler oder
-unlesbares Verschiebungs-Merkmal -> Exit 3; der Vortest-Kleber warnt und laesst
-weiterlaufen. Leere Liste, ungueltige Node-ID oder unerwartete git-log-Satzform
+Ausfall: Listen-Datei nicht lesbar (OSError), Git nicht ausfuehrbar, Zeitgrenze,
+Git-Fehler oder unlesbares Verschiebungs-Merkmal -> Exit 3; der Vortest-Kleber
+warnt und laesst weiterlaufen. Bereits bekannte fehlende IDs werden einzeln
+benannt; die Warnung nennt ihre Zahl und dass die Abmeldung nicht geprueft ist.
+Ungueltige UTF-8-Bytes aus Collect werden ersetzt, nicht als Ausfall gewertet.
+Leere Liste, ungueltige Node-ID oder unerwartete git-log-Satzform
 bleiben Eingabe-Fehler (Exit 2, ::error::), ebenso argparse-Aufruf-Fehler.
 Exit 0 = nichts ohne Abmeldung verschwunden; ein Fund bleibt Exit 1.
 """
@@ -74,6 +77,10 @@ class VergleichsFehler(RuntimeError):
 
 class VergleichsAusfall(VergleichsFehler):
     """Liste, Git oder Verschiebungs-Merkmal nicht lesbar -> Exit 3."""
+
+    def __init__(self, text: str, *, fehlend=()):
+        super().__init__(text)
+        self.fehlend = tuple(fehlend)
 
 
 @dataclass(frozen=True)
@@ -113,8 +120,8 @@ def lies_liste(pfad: Path) -> dict[str, str]:
     nur Zeilen ohne fuehrenden Leerraum, deren Teil vor dem ersten `::` auf
     `.py` endet (Zusammenfassungs- und Warnzeilen fallen so heraus)."""
     try:
-        text = pfad.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
+        text = pfad.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
         raise VergleichsAusfall(f"Testliste unlesbar ({pfad}): {exc}") from exc
     ids: dict[str, str] = {}
     for zeile in text.splitlines():
@@ -291,8 +298,20 @@ def _umgezogene(repo: Path, basis: str, kopf: str, basis_ids: dict[str, str],
 def vergleiche(args: argparse.Namespace) -> int:
     basis_ids = lies_liste(Path(args.basis_liste))
     kopf_ids = lies_liste(Path(args.kopf_liste))
-    repo = Path(args.repo)
     fehlend = sorted(set(basis_ids) - set(kopf_ids))
+    try:
+        return _vergleiche_ids(args, basis_ids, kopf_ids, fehlend)
+    except VergleichsAusfall as exc:
+        if not fehlend:
+            raise
+        raise VergleichsAusfall(
+            f"{exc}; {len(fehlend)} fehlende Test-ID(s); Abmeldung nicht geprueft",
+            fehlend=fehlend) from exc
+
+
+def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
+    """Git-Abgleich nach dem Listenlesen; Ausfaelle behalten die bekannten Verluste."""
+    repo = Path(args.repo)
     umgezogen = _umgezogene(repo, args.basis, args.kopf, basis_ids, kopf_ids, fehlend)
     print(f"Testlisten-Vergleich: Basis {len(basis_ids)} Tests, Kopf {len(kopf_ids)} Tests, "
           f"neu {len(set(kopf_ids) - set(basis_ids))}, fehlend {len(fehlend)}"
@@ -361,7 +380,8 @@ def testliste_verdacht(lauf, basis: str, kopf: str) -> tuple[bool, str]:
     return False, ""
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, ausfall_melden=None) -> int:
+    """CLI-Codes; optionaler Melder reicht bekannte Verluste an den Haken weiter."""
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--basis-liste", required=True)
     p.add_argument("--kopf-liste", required=True)
@@ -372,8 +392,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return vergleiche(args)
     except VergleichsAusfall as exc:
+        for tid in exc.fehlend:
+            _log(f"Fehlende Test-ID (Abmeldung nicht geprueft): {tid}"
+                 .encode("ascii", "backslashreplace").decode("ascii"))
         text = f"Testlisten-Vergleich Ausfall: {exc}"
         _log(text.encode("ascii", "backslashreplace").decode("ascii"))
+        if exc.fehlend and ausfall_melden is not None:
+            ausfall_melden(text)
         return 3
     except VergleichsFehler as exc:
         text = f"Testlisten-Vergleich Eingabe-Fehler: {exc}"

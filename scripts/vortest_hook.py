@@ -122,10 +122,17 @@ class TestlistenAusfall(HookFehler):
     """Benannter Ausfall: nur testliste darf damit warnend weiterlaufen."""
 
 
-def ausfall_warnung(text):
-    """ASCII-Annotation und Job-Zusammenfassung; Melde-Dateifehler aendern keinen Exit."""
+def ausfall_warnung(text, *, annotation=True):
+    """ASCII-Annotation zurueckgeben und melden; pytest kann sie selbst ausgeben.
+
+    Mit annotation=False nur die Job-Zusammenfassung schreiben, damit die
+    Warnliste von pytest die Annotation genau einmal ins Job-Log traegt.
+    Melde-Dateifehler aendern keinen Exit.
+    """
     text = text.encode("ascii", "backslashreplace").decode("ascii")
-    print("::warning::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+    meldung = "::warning::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if annotation:
+        print(meldung)
     ziel = os.environ.get("GITHUB_STEP_SUMMARY")
     if ziel:
         try:
@@ -133,6 +140,7 @@ def ausfall_warnung(text):
                 f.write("- " + text + "\n")
         except OSError:
             print("GITHUB_STEP_SUMMARY: Job-Zusammenfassung nicht beschreibbar", file=sys.stderr)
+    return meldung
 
 
 def _ausfall_code(name, rc):
@@ -338,9 +346,15 @@ def testliste_vergleich(basis, kopf, repo=REPO):
             raise HookFehler(text)
         if gescheitert:
             raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))
+
+        def ausfall_melden(text):
+            # Bekannte Verluste bis in Annotation und Job-Zusammenfassung mitnehmen.
+            raise TestlistenAusfall(text)
+
         return ci_testliste_vergleich.main(["--repo", str(repo), "--basis", basis, "--kopf", kopf,
                                             "--basis-liste", str(listen["basis"]),
-                                            "--kopf-liste", str(listen["kopf"])])
+                                            "--kopf-liste", str(listen["kopf"])],
+                                           ausfall_melden=ausfall_melden)
     finally:
         for p, *_ in prozesse:
             if p.poll() is None:

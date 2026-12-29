@@ -239,6 +239,27 @@ def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, mo
     welt["kopf"] = "0" * 40
     code, _out, err = _lauf(welt, capsys, BASIS_IDS)
     assert code == 3 and "git log" in err and "Testlisten-Vergleich Ausfall" in err
+    # W13-C1b Runde 6: Rohbytes aus Collect sind Inhalt, kein Lese-Ausfall.
+    roh = tmp_path / "roh.txt"
+    roh.write_bytes(b"warnung: \xff\ntests/test_x.py::test_a\n")
+    assert ctv.lies_liste(roh) == {"tests.test_x::test_a": "tests/test_x.py::test_a"}
+    roh.write_bytes(b"warnung: \xff\n")
+    with pytest.raises(ctv.VergleichsFehler) as fehler:
+        ctv.lies_liste(roh)
+    assert not isinstance(fehler.value, ctv.VergleichsAusfall)
+    # Ein bereits bekannter Verlust bleibt bei spaeterem Git-Ausfall sichtbar.
+    def git_ausfall(*args):
+        raise ctv.VergleichsAusfall("git log gescheitert")
+    with monkeypatch.context() as m:
+        m.setattr(ctv, "_git", git_ausfall)
+        kopf = [i for i in BASIS_IDS if i not in (BASIS_IDS[0], BASIS_IDS[-1])]
+        code, out, err = _lauf(welt, capsys, kopf)
+        assert code == 3
+        assert "tests.test_x::test_a" in out + err
+        assert "tests.test_z::test_z2" in out + err
+        assert "2 fehlende Test-ID(s); Abmeldung nicht geprueft" in err
+        code, out, err = _lauf(welt, capsys, BASIS_IDS)
+        assert code == 3 and "Abmeldung nicht geprueft" not in out + err
     # W13-C1b Runde 3: lesbare, aber ungueltige Inhalte sind keine Ausfaelle.
     monkeypatch.setattr(ctv, "_git", lambda *a: "unerwartete Satzform")
     code, out, err = _lauf(welt, capsys, BASIS_IDS)

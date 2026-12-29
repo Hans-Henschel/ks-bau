@@ -541,9 +541,12 @@ def test_fehlende_datei_marke_meldet_ohne_rot(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    with pytest.warns(UserWarning, match="test_probe"):
+    # W13-C1b Runde 6: pytest zeigt bei gruenen Tests nur die Warnliste, nicht print.
+    with pytest.warns(UserWarning, match="test_probe") as warnungen:
         test_erst_nachzug_traegt_gueltige_datei_marke("test_probe")
-    assert "::warning::" in capsys.readouterr().out
+    assert len(warnungen) == 1
+    assert any(z.startswith("::warning::") for z in str(warnungen[0].message).splitlines())
+    assert "::warning::" not in capsys.readouterr().out
     assert "test_probe" in summary.read_text(encoding="utf-8")
     _datei(tmp_path, "tests/test_probe.py", "def (\n")
     with pytest.raises(SyntaxError):
@@ -564,5 +567,6 @@ def test_erst_nachzug_traegt_gueltige_datei_marke(name):
     if urteil is not None:
         from vortest_hook import ausfall_warnung
         text = "%s: %s; haelt nicht an" % (pfad.name, urteil)
-        ausfall_warnung(text)
-        warnings.warn(text, UserWarning, stacklevel=2)
+        # W13-C1b Runde 6: eigene Befehlszeile in der sichtbaren pytest-Warnliste.
+        meldung = ausfall_warnung(text, annotation=False)
+        warnings.warn(text + "\n" + meldung, UserWarning, stacklevel=2)
