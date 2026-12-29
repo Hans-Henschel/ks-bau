@@ -621,6 +621,8 @@ def test_kein_merge_aufruf_im_produktiven_lauf(monkeypatch, zweig_ok, bauplatz_s
     with patch.object(subprocess, "run", side_effect=fake_run):
         g.run(_prod_state(task_file=bauplatz_sauber))
     flach = " ".join(str(x) for c in calls for x in c).lower()
+    # merge-base liest nur die Abzweig-Basis; alle anderen merge-Aufrufe bleiben verboten.
+    flach = flach.replace("git merge-base ", "git abzweigbasis ")
     for verboten in ("welle_merge", "reno" + "_abschluss", "welle_abschluss", "git merge",
                      "git push"):
         assert verboten not in flach

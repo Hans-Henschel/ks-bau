@@ -197,10 +197,17 @@ def __getattr__(name):
     raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
-def git(*args, cwd=None, check=True, env=None, errors="strict"):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                       encoding="utf-8", errors=errors, stdin=subprocess.DEVNULL, check=False,
-                       env=git_lesen.lese_umgebung(env), **verborgen_kwargs())
+def git(*args, cwd=None, check=True, env=None, errors="strict", roh=False):
+    if roh:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                           stdin=subprocess.DEVNULL, check=False,
+                           env=git_lesen.lese_umgebung(env), **verborgen_kwargs())
+        p.stdout = p.stdout.decode("utf-8", errors)
+        p.stderr = p.stderr.decode("utf-8", errors)
+    else:
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                           encoding="utf-8", errors=errors, stdin=subprocess.DEVNULL, check=False,
+                           env=git_lesen.lese_umgebung(env), **verborgen_kwargs())
     if check and p.returncode != 0:
         sys.exit("git %s fehlgeschlagen: %s" % (" ".join(args), (p.stderr or p.stdout).strip()))
     return p
@@ -2196,18 +2203,10 @@ def _audit_patch_id(ordner, diff):
 def _audit_eigener_patch(ordner, bereich):
     """#3236: gleicher Code-/Test-Bereich fuer Aktualitaet und Auditfreiheit."""
     def lesen(*args, roh=False):
-        if roh:
-            # Keine Universal-Newline-Umsetzung: CR CR LF zerteilt sonst
-            # den Diff vor der naechsten Datei in mehrere Patches.
-            res = subprocess.run(
-                ["git", *args], cwd=str(ordner), capture_output=True,
-                stdin=subprocess.DEVNULL, check=False,
-                env=git_lesen.lese_umgebung(), **verborgen_kwargs())
-            stdout = res.stdout.decode("utf-8", "surrogateescape")
-            stderr = res.stderr.decode("utf-8", "surrogateescape")
-        else:
-            res = git(*args, cwd=str(ordner), check=False, errors="surrogateescape")
-            stdout, stderr = res.stdout, res.stderr
+        # Keine Universal-Newline-Umsetzung beim Diff: CR CR LF zerteilt
+        # sonst den Patch vor der naechsten Datei.
+        res = git(*args, cwd=str(ordner), check=False, errors="surrogateescape", roh=roh)
+        stdout, stderr = res.stdout, res.stderr
         if res.returncode:
             raise pruef_zeilen.PruefZeilenFehler(
                 "Audit-Patch nicht lesbar: " + stderr.strip())

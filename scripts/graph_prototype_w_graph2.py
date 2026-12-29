@@ -3540,6 +3540,10 @@ def commit_node(state: GraphState) -> dict:
         basis_lauf = _git_im_ordner(wurzel, "merge-base", "origin/main", "HEAD")
         if basis_lauf.returncode != 0 or not basis_lauf.stdout.strip():
             basis = state.get("bau_start_head") or "HEAD"
+            start_lauf = _git_im_ordner(wurzel, "rev-parse", "--verify", "--quiet",
+                                       basis + "^{commit}")
+            if start_lauf.returncode != 0:
+                basis = "HEAD"
             sys.stderr.write("[COMMIT] WARNUNG: Merge-Basis mit origin/main nicht lesbar: "
                              "%s; Vergleichsbasis: %s; Inhaltspruefung laeuft weiter.\n"
                              % (_git_fehlertext(basis_lauf), basis))

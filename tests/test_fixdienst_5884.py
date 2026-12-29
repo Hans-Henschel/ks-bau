@@ -301,14 +301,19 @@ def test_f1_compile_ressourcenfehler_ist_schaden(ticket_ordner, monkeypatch, feh
     assert gp.route_nach_commit(out) == "eskalation_node"
 
 
-@pytest.mark.parametrize("mit_start", [True, False])
+@pytest.mark.parametrize("mit_start", [True, False, "unaufloesbar", "kein-commit"])
 def test_f1_ohne_merge_basis_gilt_bau_start(ticket_ordner, capsys, mit_start):
     _git(ticket_ordner, "update-ref", "-d", "refs/remotes/origin/main")
     start = _git(ticket_ordner, "rev-parse", "HEAD")
     (ticket_ordner / "neu.py").write_bytes(b"x = 1")
     (ticket_ordner / "kaputt.py").write_bytes(b"def kaputt(:")
+    start_wert = start if mit_start else None
+    if mit_start == "unaufloesbar":
+        start_wert = "nicht-vorhandener-bau-start"
+    elif mit_start == "kein-commit":
+        start_wert = _git(ticket_ordner, "hash-object", "-w", "a.txt")
     state = commits._state(ticket_ordner, eskalation_aktiv=True,
-                           bau_start_head=start if mit_start else None)
+                           bau_start_head=start_wert)
     out = gp.commit_node(state)
     assert "kaputt.py" in str(out.get("test_rot_block")), out
     assert "Merge-Basis" in capsys.readouterr().err
@@ -409,6 +414,55 @@ def test_f3_router_go_ohne_hinweise_voll_lauf_landet(
     assert not rig.final[-1].get("hinweis_teil_ende")
     assert not hinweise.gs._hinweis_teilende_im_faden(gp, rig.final[-1])
     assert gp._hinweis_kommentar_schreiben(rig.final[-1]) == ("nicht_noetig", None)
+
+
+def test_u1_audit_roh_liest_ueber_git(tmp_path, monkeypatch):
+    aufrufe = []
+    def git(*args, **kwargs):
+        aufrufe.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, "basis" if args[0] == "merge-base" else "", "")
+    def kein_direktaufruf(*args, **kwargs):
+        pytest.fail("Audit-Rohlesen umgeht git()")
+    monkeypatch.setattr(ts, "git", git)
+    monkeypatch.setattr(ts.subprocess, "run", kein_direktaufruf)
+    assert ts._audit_eigener_patch(tmp_path, ["."]) == ("", [])
+    roh = [kwargs for args, kwargs in aufrufe if kwargs.get("roh")]
+    assert len(roh) == 1 and roh[0]["errors"] == "surrogateescape"
+
+
+@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
+def test_u1_git_roh_dekodiert_ohne_zeilenumsetzung(monkeypatch, errors):
+    daten = b"diff" + bytes([13, 13, 10])
+    if errors == "surrogateescape":
+        daten += bytes([255])
+    def run(*args, **kwargs):
+        assert not kwargs.get("text") and not kwargs.get("encoding")
+        return subprocess.CompletedProcess(args, 7, daten, daten)
+    monkeypatch.setattr(ts.subprocess, "run", run)
+    res = ts.git("diff", roh=True, errors=errors, check=False)
+    assert res.returncode == 7
+    assert res.stdout == daten.decode("utf-8", errors)
+    assert res.stderr == daten.decode("utf-8", errors)
+
+
+@pytest.mark.parametrize("befehl", [
+    "git merge-base origin/main head", "git merge origin/main",
+    "git merge", "git merge-tree head", "git merge" + chr(9) + "origin/main",
+])
+def test_u3_merge_guard_nimmt_nur_merge_base_aus(monkeypatch, befehl):
+    import test_graph_stufe1_e4_invarianten as invarianten
+
+    # Der echte vorhandene Guard wird ausgefuehrt; nur der Graph-Lauf ist ersetzt,
+    # damit der unabhaengige lokale WurzelFehler diese Guard-Probe nicht verdeckt.
+    monkeypatch.setattr(invarianten, "_fake_runner", lambda **kw: (
+        [befehl.split(" ")], lambda *args, **kwargs: None))
+    monkeypatch.setattr(invarianten, "_prod_state", lambda **kw: {})
+    monkeypatch.setattr(invarianten.g, "run", lambda state: None)
+    if befehl.startswith("git merge-base "):
+        invarianten.test_kein_merge_aufruf_im_produktiven_lauf(monkeypatch, None, None)
+    else:
+        with pytest.raises(AssertionError):
+            invarianten.test_kein_merge_aufruf_im_produktiven_lauf(monkeypatch, None, None)
 
 
 def test_f3_status_liest_nur_faden_ohne_netz(tmp_path, monkeypatch, capsys):
