@@ -101,32 +101,30 @@ def agent(prompt, model=None, tool="Agent", **extra):
     return d
 
 
-def ist_claude_deny(out):
+def ist_fund_hinweis(out):
+    # Hans 2026-12-29, m: Alt-Erwartungen deny/block werden zum lauten Hinweis.
+    assert len(out.splitlines()) == 1 and out.isascii()
     o = json.loads(out)
-    assert set(o) == {"hookSpecificOutput"}, "kein top-level decision erlaubt"
-    h = o["hookSpecificOutput"]
-    assert h["hookEventName"] == "PreToolUse" and h["permissionDecision"] == "deny"
-    return h["permissionDecisionReason"]
-
-
-def ist_codex_deny(out):
-    o = json.loads(out)
-    assert o["decision"] == "block"
-    return o["reason"]
+    assert set(o) == {"systemMessage", "hookSpecificOutput"}
+    assert o["hookSpecificOutput"] == {"hookEventName": "PreToolUse",
+                                      "additionalContext": o["systemMessage"]}
+    assert "Hinweis zum Helfer-Start" in o["systemMessage"]
+    assert "startet trotzdem" in o["systemMessage"]
+    return o["systemMessage"]
 
 
 # 1 + Beispiel 1
 def test_claude_model_fehlt():
     rc, out, err = lauf(agent("Lies die Datei MEMO.md und zähle die Abschnitte."))
     assert rc == 0
-    t = ist_claude_deny(out)
+    t = ist_fund_hinweis(out)
     assert t.startswith("[KS-HELFERSTART-DISZIPLIN]") and "'model' fehlt" in t
     assert "Bitte Auftrag um folgende Zeile" in t
-    assert err.strip()  # Diagnose-Zeile
+    assert err == ""  # Hans 2026-12-29, m: Fund im einen JSON.
 
 
 # 2
-@pytest.mark.parametrize("w,check", [("claude", ist_claude_deny), ("codex", ist_codex_deny)])
+@pytest.mark.parametrize("w,check", [("claude", ist_fund_hinweis), ("codex", ist_fund_hinweis)])
 def test_zeile_fehlt(w, check):
     rc, out, _ = lauf(agent("Lies die Datei MEMO.md.", "haiku", tool="Agent"), w)
     assert rc == 0
@@ -137,14 +135,14 @@ def test_zeile_fehlt(w, check):
 def test_claude_mismatch():
     rc, out, _ = lauf(agent("Weg: nativ, weil x · Auftrag: lesen · Modell: haiku, weil einfach", "opus"))
     assert rc == 0
-    t = ist_claude_deny(out)
+    t = ist_fund_hinweis(out)
     assert "'haiku'" in t and "'opus'" in t and "stimmt nicht" in t
     rc, out, _ = lauf(agent(ZEILE_OPUS_MIT, "haiku"))  # umgekehrt
-    assert "stimmt nicht" in ist_claude_deny(out)
+    assert "stimmt nicht" in ist_fund_hinweis(out)
 
 
 # 4
-@pytest.mark.parametrize("w,check", [("claude", ist_claude_deny), ("codex", ist_codex_deny)])
+@pytest.mark.parametrize("w,check", [("claude", ist_fund_hinweis), ("codex", ist_fund_hinweis)])
 @pytest.mark.parametrize("name", ["opus", "sonnet", "fable", "sol", "gemini", "flash",
                                   "gemini-flash", "gpt-5-codex"])
 def test_gross_ohne_grund(w, check, name):
@@ -196,7 +194,7 @@ def test_codex_pass_und_model_fehlt():
     _pass_mit_hinweis(lauf(p, "codex"), "codex")
     p = agent("Auftrag. " + ZEILE_HAIKU, None, tool="spawn_agent")
     rc, out, _ = lauf(p, "codex")
-    t = ist_codex_deny(out)
+    t = ist_fund_hinweis(out)
     assert rc == 0 and "'model' fehlt" in t and "cli_adapter.py" in t
 
 
@@ -204,7 +202,7 @@ def test_codex_pass_und_model_fehlt():
 def test_codex_ohne_zeile_gleicher_text_ohne_agents_zitat():
     rc, o_cx, _ = lauf(agent("Lies MEMO.md.", "haiku", tool="spawn_agent"), "codex")
     rc2, o_cl, _ = lauf(agent("Lies MEMO.md.", "haiku"), "claude")
-    t_cx, t_cl = ist_codex_deny(o_cx), ist_claude_deny(o_cl)
+    t_cx, t_cl = ist_fund_hinweis(o_cx), ist_fund_hinweis(o_cl)
     assert t_cx == t_cl
     assert "AGENTS.md:42" not in t_cx
 
@@ -216,12 +214,12 @@ def test_modellname_abgleich():
     _pass_mit_hinweis(lauf(agent(z, "haiku")))
     z = "Weg: nativ, weil x · Auftrag: lesen · Modell: haiku"
     _pass_mit_hinweis(lauf(agent(z, "claude-haiku-5-5"), "codex"), "codex")
-    # abweichend -> Abweisung
+    # Hans 2026-12-29, m: abweichend -> Hinweis, kein Block.
     z = "Weg: nativ, weil x · Auftrag: lesen · Modell: luna"
-    assert "stimmt nicht" in ist_claude_deny(lauf(agent(z, "haiku"))[1])
+    assert "stimmt nicht" in ist_fund_hinweis(lauf(agent(z, "haiku"))[1])
     for k in ("sonnet", "fable"):
         z = "Weg: nativ, weil x · Auftrag: lesen · Modell: %s" % k
-        assert "erfordert eine Begründung" in ist_claude_deny(lauf(agent(z, k))[1])
+        assert "erfordert eine Begründung" in ist_fund_hinweis(lauf(agent(z, k))[1])
 
 
 # 10
@@ -255,7 +253,7 @@ def test_kaputte_eingabe(raw):
 # 14
 def test_codex_model_ohne_zeile_und_textfeld_unbekannt():
     rc, out, _ = lauf(agent("Lies MEMO.md.", "haiku", tool="spawn_agent"), "codex")
-    t = ist_codex_deny(out)
+    t = ist_fund_hinweis(out)
     assert "Begründungszeile fehlt" in t and "'model' fehlt" not in t
     _pass_mit_hinweis(lauf(agent(ZEILE_HAIKU, "haiku", tool="spawn_agent"), "codex"), "codex")
     # Textfeld `message` wird gelesen
@@ -269,23 +267,23 @@ def test_codex_model_ohne_zeile_und_textfeld_unbekannt():
 
 def test_weg_grund_pflicht():
     z = "Weg: nativ · Auftrag: lesen · Modell: haiku"
-    assert "Begründungszeile fehlt" in ist_claude_deny(lauf(agent(z, "haiku"))[1])
+    assert "Begründungszeile fehlt" in ist_fund_hinweis(lauf(agent(z, "haiku"))[1])
 
 
 # B.3 + Beispiel 4: Altzeile ohne Auftrag -> eigener Text, nicht "Zeile fehlt".
-def test_altzeile_ohne_auftrag_deny():
+def test_altzeile_ohne_auftrag_hinweis():
     rc, out, _ = lauf(agent(ZEILE_ALT_OHNE_AUFTRAG, "opus"))
     assert rc == 0
-    t = ist_claude_deny(out)
+    t = ist_fund_hinweis(out)
     assert "Feld 'Auftrag' fehlt" in t
     assert "Auftrag: bau|lesen|prüfen" in t
     assert "Begründungszeile fehlt" not in t
 
 
 # B.3: unbekannter Auftrags-Wert wird benannt.
-def test_unbekannter_auftrag_deny():
+def test_unbekannter_auftrag_hinweis():
     z = "Weg: nativ, weil x · Auftrag: bauen · Modell: haiku, weil klein"
-    t = ist_claude_deny(lauf(agent(z, "haiku"))[1])
+    t = ist_fund_hinweis(lauf(agent(z, "haiku"))[1])
     assert "Auftrag 'bauen' ist unbekannt" in t
 
 
@@ -301,10 +299,10 @@ def test_pruefen_opus_pass():
     _pass_mit_hinweis(lauf(agent(z, "opus")))
 
 
-# fable: ungemessen, keine Bau-Freigabe -> bau deny, lesen pass.
-def test_bau_fable_ohne_freigabe_deny():
+# Hans 2026-12-29, m: fable ohne Bau-Freigabe -> Hinweis, lesen pass.
+def test_bau_fable_ohne_freigabe_hinweis():
     z = "Weg: nativ, weil Architektur · Auftrag: bau · Modell: fable, weil Architektur"
-    t = ist_claude_deny(lauf(agent(z, "fable"))[1])
+    t = ist_fund_hinweis(lauf(agent(z, "fable"))[1])
     assert "keine Bau-Freigabe" in t
 
 
@@ -313,11 +311,11 @@ def test_fable_lesen_pass():
     _pass_mit_hinweis(lauf(agent(z, "fable")))
 
 
-# Beispiel 1: bau + opus -> deny nennt Karten-Freigaben und die Freigegebenen.
-def test_bau_opus_ohne_freigabe_deny_nennt_liste():
+# Hans 2026-12-29, m: Hinweis nennt weiter Karten-Freigaben und Freigegebene.
+def test_bau_opus_ohne_freigabe_hinweis_nennt_liste():
     rc, out, _ = lauf(agent(ZEILE_BAU_OPUS, "opus"))
     assert rc == 0
-    t = ist_claude_deny(out)
+    t = ist_fund_hinweis(out)
     assert "keine Bau-Freigabe" in t
     assert "Karten-Freigaben des Modells: code-review" in t
     assert "claude/claude-sonnet-5-6" in t
@@ -328,10 +326,10 @@ def test_bau_freigegebenes_modell_pass():
     _pass_mit_hinweis(lauf(agent(ZEILE_BAU_SONNET, "claude-sonnet-5-6")), bau=True)
 
 
-# Kleinliste ersetzt keine Bau-Freigabe: haiku unter bau -> deny.
-def test_bau_kleinliste_ohne_freigabe_deny():
+# Hans 2026-12-29, m: Kleinliste ersetzt keine Bau-Freigabe; haiku -> Hinweis.
+def test_bau_kleinliste_ohne_freigabe_hinweis():
     z = "Weg: nativ, weil Code-Tests · Auftrag: bau · Modell: haiku, weil Code-Tests"
-    t = ist_claude_deny(lauf(agent(z, "haiku"))[1])
+    t = ist_fund_hinweis(lauf(agent(z, "haiku"))[1])
     assert "keine Bau-Freigabe" in t
 
 
@@ -364,11 +362,11 @@ def test_zaehlung_auch_bei_lautem_durchlass(koordination):
     assert len(_ereignisse(start)) == 1
 
 
-@pytest.mark.parametrize("fall", ["deny", "unteragent", "fremdes_werkzeug", "kill_switch"])
+@pytest.mark.parametrize("fall", ["fund", "unteragent", "fremdes_werkzeug", "kill_switch"])
 def test_keine_zaehlung_ausser_beim_echten_helferstart(koordination, fall):
     start, _ = koordination
     env = None
-    if fall == "deny":
+    if fall == "fund":
         p = agent("ohne Modell")
     elif fall == "unteragent":
         p = agent(ZEILE_HAIKU, "haiku", agent_id="abc123")
@@ -377,7 +375,11 @@ def test_keine_zaehlung_ausser_beim_echten_helferstart(koordination, fall):
     else:
         p, env = agent(ZEILE_HAIKU, "haiku"), {"KS_HELFER_ERINNERUNG_AUS": "1"}
     lauf(p, env_extra=env)
-    assert not (start / "ereignisse.jsonl").exists()
+    # Hans 2026-12-29, m: fehlendes Modell startet jetzt und bekommt einen Einlass.
+    if fall == "fund":
+        assert len(_ereignisse(start)) == 1
+    else:
+        assert not (start / "ereignisse.jsonl").exists()
 
 
 def test_zaehlung_fail_open_mit_einer_diagnose_zeile(tmp_path, koordination, monkeypatch):
@@ -683,7 +685,7 @@ def test_eigener_ausfall_ist_laut_und_laesst_durch(werkzeug, fall):
 
 # Verify RED: beide Karten-Lesestellen lieferten deny statt lautem Durchlass.
 @pytest.mark.parametrize("werkzeug", ["claude", "codex"])
-# Runde 2 cr-3: liste ist kein ungeprueftes Urteil; ersetzt durch Abweisungs-Test unten.
+# Runde 2 cr-3: liste ist kein ungeprueftes Urteil; eigener Hinweis-Test unten.
 @pytest.mark.parametrize("stelle", ["quelle", "freigabe"])
 def test_unlesbare_karte_bei_bau_laesst_laut_durch(koordination, werkzeug, stelle):
     vorlauf = ("import modellkarte; "
@@ -715,10 +717,10 @@ def test_einlass_ausfall_und_abschnitts_hinweis_sind_ein_json(werkzeug, karte_au
         assert text.count("Bau-Freigabe ungeprueft") == 1
 
 
-# Runde 2 Verify RED: bekanntes Nein wurde bei defektem Erlaeuterungstext zum Durchlass.
-@pytest.mark.parametrize("werkzeug,check", [("claude", ist_claude_deny), ("codex", ist_codex_deny)])
+# Hans 2026-12-29, m: bekanntes Nein bleibt Hinweis, auch bei defekter Erlaeuterung.
+@pytest.mark.parametrize("werkzeug,check", [("claude", ist_fund_hinweis), ("codex", ist_fund_hinweis)])
 @pytest.mark.parametrize("stelle", ["tokens", "liste", "alias_stand"])
-def test_abweisung_haelt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, werkzeug, check, stelle):
+def test_fund_bleibt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, werkzeug, check, stelle):
     vorlauf = ("import modellkarte; "
                "modellkarte.kategorie_quelle = lambda: {('claude', 'x'): {}, ('codex', 'x'): {}}; "
                "modellkarte.bau_freigegeben = lambda *a: False; ")
@@ -735,11 +737,11 @@ def test_abweisung_haelt_auch_wenn_die_freigaben_liste_ausfaellt(koordination, w
     assert rc == 0
     text = check(out)
     assert "keine Bau-Freigabe" in text and "nicht lesbar" in text
-    assert "ausgefallen" not in out and "Abweisung" in err
+    assert "ausgefallen" not in out and "Abweisung" not in err
     if stelle == "alias_stand":
         assert "Alias-Stand: nicht lesbar" in text
         assert "Alias-Stand nicht lesbar: AttributeError" in err
-    assert not _ereignisse(koordination[0])
+    assert len(_ereignisse(koordination[0])) == 1
 
 
 # Runde 2 Verify RED: Nebenfehler nach gewaehrtem Einlass wurde faelschlich Ausfall.
@@ -783,7 +785,7 @@ def test_ausfall_ursache_bleibt_auffindbar(werkzeug, stelle):
     else:
         hook_vorlauf = ("class Defekt(Exception):\n def __str__(self):\n  raise ValueError('GEHEIM')\n"
                         "def kaputt(*a):\n raise Defekt()\n"
-                        "bau_freigabe_deny = kaputt\n")
+                        "bau_freigabe_hinweis = kaputt\n")
         payload = _bau_payload(ZEILE_BAU_SONNET + PFLICHT_TEXT, werkzeug)
     # brief_preflight stellt beim Import stderr auf UTF-8 um; die echte cp1252-
     # Grenze daher NACH diesem Import herstellen, nicht nur per Umgebungsvariable.
@@ -800,6 +802,90 @@ def test_ausfall_ursache_bleibt_auffindbar(werkzeug, stelle):
         assert "x"*450 + " ENDE" in result[2]  # kein Abschneiden der Kern-Ursache
     if stelle == "darstellung":
         assert "Defekt" in text
+
+
+# Hans 2026-12-29, m: Form-/Freigabe-Funde sind Hinweise, keine Abweisungen.
+# V1: echte stdin/stdout/cp1252-Grenze; nur CPU-Messquelle ist isoliert.
+# Naechster Alt-Test test_claude_model_fehlt pruefte weder Durchlass noch Einlass.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("fall,erwartet", [
+    ("modell", "Parameter 'model' fehlt"),
+    ("inherit", "Parameter 'model' fehlt"),
+    ("zeile", "Begründungszeile fehlt"),
+    ("auftrag", "Feld 'Auftrag' fehlt"),
+    ("unbekannt", "Auftrag 'bauen' ist unbekannt"),
+    ("mismatch", "stimmt nicht"),
+    ("grund", "erfordert eine Begründung"),
+    ("freigabe", "keine Bau-Freigabe"),
+])
+def test_form_und_freigabe_funde_melden_und_lassen_durch(koordination, werkzeug, fall, erwartet):
+    text, modell = ZEILE_HAIKU, "haiku"
+    if fall in ("modell", "inherit"):
+        modell = "inherit" if fall == "inherit" else None
+    elif fall == "zeile":
+        text = "GEHEIMER_AUFTRAG"
+    elif fall == "auftrag":
+        text, modell = ZEILE_ALT_OHNE_AUFTRAG, "opus"
+    elif fall == "unbekannt":
+        text = ZEILE_HAIKU.replace("Auftrag: lesen", "Auftrag: bauen")
+    elif fall == "mismatch":
+        modell = "opus"
+    elif fall == "grund":
+        text, modell = ZEILE_OPUS_OHNE, "opus"
+    elif fall == "freigabe":
+        text, modell = ZEILE_BAU_OPUS, "opus"
+    if werkzeug == "antigravity":
+        payload = {"toolCall": {"name": "invoke_subagent", "args": {"Prompt": text, "Model": modell}}}
+    else:
+        payload = agent(text, modell, tool="spawn_agent" if werkzeug == "codex" else "Agent")
+    # V4: fremde Kartenquelle simuliert ein bekanntes Nein auch fuer Codex/AGY.
+    vorlauf = ("import modellkarte; modellkarte.kategorie_quelle = lambda: "
+               "{('claude', 'x'): {}, ('codex', 'x'): {}, ('antigravity', 'x'): {}}; "
+               "modellkarte.bau_freigegeben = lambda *a: False; ")
+    rc, out, err = lauf(payload, werkzeug, vorlauf=vorlauf,
+                        env_extra={"PYTHONIOENCODING": "cp1252"})
+    assert rc == 0 and len(out.splitlines()) == 1 and out.isascii()
+    obj = json.loads(out)
+    if werkzeug == "antigravity":
+        assert obj == {"decision": "allow"}
+        meldung = err
+    else:
+        assert set(obj) == {"systemMessage", "hookSpecificOutput"}
+        assert obj["hookSpecificOutput"] == {"hookEventName": "PreToolUse",
+                                              "additionalContext": obj["systemMessage"]}
+        meldung = obj["systemMessage"]
+    # cp1252 stderr kann Umlaute als ASCII-Escape darstellen.
+    assert erwartet in meldung or erwartet.encode("ascii", errors="backslashreplace").decode("ascii") in meldung
+    assert "startet trotzdem" in meldung and "zurückgewiesen" not in meldung
+    assert "GEHEIMER_AUFTRAG" not in out + err
+    assert len(_ereignisse(koordination[0])) == 1
+    assert len(_ereignisse(koordination[0], "freigabe")) == 1
+    if fall in ("zeile", "auftrag", "unbekannt"):
+        assert "Pflicht-Abschnitte" not in out + err
+
+
+# Hans 2026-12-29, m; Plan Beispiel 6: meldet er nur und blockiert nicht.
+# Naechster Alt-Test test_einlass_ausfall_und_abschnitts_hinweis_sind_ein_json
+# hatte keinen Form-Fund; dieser Test faengt fruehen Return und doppeltes JSON.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+def test_fund_und_weitere_meldungen_sind_ein_json(koordination, werkzeug):
+    vorlauf = ("startkoordination.einlass = lambda *a, **k: "
+               "(_ for _ in ()).throw(RuntimeError('Einlassursache')); ")
+    # V1/V4: echter Hook-Prozess, ausschliesslich Einlass-Defekt injiziert.
+    rc, out, err = lauf(_bau_payload(ZEILE_HAIKU, werkzeug), werkzeug, vorlauf=vorlauf)
+    assert rc == 0 and len(out.splitlines()) == 1 and out.isascii()
+    obj = json.loads(out)
+    if werkzeug == "antigravity":
+        assert obj == {"decision": "allow"}
+        text = err
+    else:
+        assert set(obj) == {"systemMessage", "hookSpecificOutput"}
+        assert obj["hookSpecificOutput"] == {"hookEventName": "PreToolUse",
+                                              "additionalContext": obj["systemMessage"]}
+        text = obj["systemMessage"]
+    assert text.count("stimmt nicht") == 1
+    assert text.count("Pflicht-Abschnitte fehlen") == 1
+    assert text.count("Einlass/Warten ungeprueft") == 1
 
 
 if __name__ == "__main__":

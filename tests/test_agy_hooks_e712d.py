@@ -525,7 +525,7 @@ def _helfer(tmp_path, args, **extra):
     daten = {"toolCall": {"name": "invoke_subagent", "args": args}, "cwd": str(tmp_path), **extra}
     return _lauf(HOOKS / "helferstart_erinnerung.py", ["--werkzeug", "antigravity"], daten, tmp_path,
                  {"KS_START_DIR": str(tmp_path / "start"), "KS_TOR_TEXTFILE_DIR": str(tmp_path),
-                  "KS_START_KOORDINATION": "aus"})[0]
+                  "KS_START_KOORDINATION": "aus"})
 
 
 @pytest.mark.parametrize("args,grund", [
@@ -533,9 +533,13 @@ def _helfer(tmp_path, args, **extra):
     ({"Prompt": ZEILE, "Model": "inherit"}, "Parameter 'model' fehlt"),
     ({"Prompt": "ohne Zeile", "Model": "flash"}, "Begr\u00fcndungszeile fehlt"),
 ], ids=["ohne-Model", "inherit", "ohne-Zeile"])
-def test_helferstart_deny(tmp_path, args, grund):
-    aus = _helfer(tmp_path, args)
-    assert aus["decision"] == "deny" and grund in aus["reason"]
+def test_helferstart_hinweis(tmp_path, args, grund):
+    # Hans 2026-12-29, m: Fund auf stderr, kein deny mehr auf stdout.
+    aus, err = _helfer(tmp_path, args)
+    assert aus == {"decision": "allow"}
+    # AGY-Diagnose ist ASCII-sicher, Umlaute stehen als Escape auf stderr.
+    assert grund.encode("ascii", errors="backslashreplace").decode("ascii") in err
+    assert "startet trotzdem" in err
 
 
 @pytest.mark.parametrize("args", [
@@ -543,11 +547,11 @@ def test_helferstart_deny(tmp_path, args, grund):
     {"prompt": ZEILE, "model": "flash"},
 ], ids=["PascalCase", "klein"])
 def test_helferstart_allow(tmp_path, args):
-    assert _helfer(tmp_path, args) == {"decision": "allow"}
+    assert _helfer(tmp_path, args)[0] == {"decision": "allow"}
 
 
 def test_helferstart_unter_agent_allow(tmp_path):
-    assert _helfer(tmp_path, {}, parentConversationId="eltern") == {"decision": "allow"}
+    assert _helfer(tmp_path, {}, parentConversationId="eltern") == ({"decision": "allow"}, "")
 
 
 # --- 6. Fuellstand ------------------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 #!/bin/sh
-# W13-B3: gesunder Pruefkern endet immer mit 0 (auch bei echter Abweisung).
+# W13-B3: gesunder Pruefkern endet immer mit 0 (auch bei einem Form-/Freigabe-Hinweis).
 # Ein eigener Ausfall laesst laut durch: Teil-stdout verwerfen, stderr durchreichen.
 # Gesund: ein Python-Start plus cat. Exit 49/126/127: naechster Kandidat.
 # Root-Suche unveraendert; der gemeinsame Melder liegt neben dieser Huelle.

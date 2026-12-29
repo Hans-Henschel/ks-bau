@@ -287,7 +287,8 @@ def test_helferstart_huelle_nennt_die_ursache_auf_stderr(tmp_path, fehler, ursac
         assert Path(zeilen[0].split(": ", 1)[1]) == tmp_path / "scripts/hooks/helferstart_erinnerung.py"
 
 
-# Verify RED: leere stdin wurde bisher still durchgereicht; echte Abweisung bleibt daneben Pflicht.
+# Verify RED: leere stdin wurde bisher still durchgereicht.
+# Hans 2026-12-29, m: gesunde Form-Funde sind jetzt Hinweise statt Abweisungen.
 @pytest.mark.parametrize("fall", ["gesund", "durchlass", "leer", "kandidat49", "kandidat126", "kandidat127"])
 @pytest.mark.parametrize("helfer_args", ["--werkzeug claude", "claude --weiteres-argument", "codex --weiteres-argument"])
 def test_helferstart_huelle_gesund_reicht_durch(tmp_path, fall, helfer_args):
@@ -300,21 +301,16 @@ def test_helferstart_huelle_gesund_reicht_durch(tmp_path, fall, helfer_args):
         assert p.stdout == "" and p.stderr == ""
         return
     obj = json.loads(p.stdout)
-    assert "[helferstart_erinnerung]" in p.stderr
-    if fall != "leer":
-        assert "Abweisung" in p.stderr  # gesunder stderr-Grund wird wirklich durchgereicht
-    if helfer_args.startswith("codex") and fall != "leer":
-        assert obj["decision"] == "block" and "Begr" in obj["reason"]
-        assert "GEHEIM" not in p.stdout
-        return
+    if fall == "leer":
+        assert "[helferstart_erinnerung]" in p.stderr
     h = obj["hookSpecificOutput"]
     assert h["hookEventName"] == "PreToolUse"
-    if fall == "leer":
-        assert "permissionDecision" not in h and obj["systemMessage"] == h["additionalContext"]
-    else:
-        assert h["permissionDecision"] == "deny"
-        assert "Begr" in h["permissionDecisionReason"]
-        assert "GEHEIM" not in p.stdout
+    assert "permissionDecision" not in h and "decision" not in obj
+    assert obj["systemMessage"] == h["additionalContext"]
+    if fall != "leer":
+        assert "Begr" in h["additionalContext"]
+        assert "startet trotzdem" in h["additionalContext"]
+    assert "GEHEIM" not in p.stdout
 
 
 def _ausfall(p, name, deny):
