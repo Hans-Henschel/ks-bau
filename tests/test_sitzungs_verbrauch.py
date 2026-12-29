@@ -177,10 +177,11 @@ def test_wurzelfehler_nach_der_landung_bricht_nichts_ab(monkeypatch, capsys):
     """
     import ticket_sitzung as ts
     aufrufe = []
-    def kaputt():
-        aufrufe.append(True)
-        raise OSError('erfundener Wurzelfehler')
-    monkeypatch.setattr(ts.wurzeln, 'hauptordner_ort', kaputt)
+    class KaputteWurzel:
+        def __fspath__(self):
+            aufrufe.append(True)
+            raise OSError('erfundener Wurzelfehler')
+    monkeypatch.setattr(ts.wurzeln, 'DEFAULT_MAIN_ROOT', KaputteWurzel())
     monkeypatch.setattr(ca, '_trace_an', lambda: False)
     assert ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer='.')) is None
     assert aufrufe == []
@@ -529,9 +530,35 @@ def test_schreiben_gibt_nur_zaehler_und_den_nachhol_befehl_aus(welt, sender, lan
     assert json.loads(aus.out) == dict(pakete=1, geschrieben=0, offen=1, zeilen_offen=0, unlesbar=0)
     assert 'kennung' not in aus.out + aus.err
     assert '5533 --schreiben --steuer-ordner' in aus.err
-    assert ts.subprocess.list2cmdline([str(Path(ts.wurzeln.hauptordner_ort()).resolve()
+    assert ts.subprocess.list2cmdline([str(Path(ts.wurzeln.DEFAULT_MAIN_ROOT).resolve()
                                           / 'scripts/sitzungs_verbrauch.py')]) in aus.err
     assert str(ziel) in aus.err and 'naechstes Landen' not in aus.err
+
+
+def test_nachhol_befehl_zeigt_auf_die_kopie_mit_dem_werkzeug(tmp_path, monkeypatch, capsys):
+    """Faengt Papier-Hauptordner statt Code-Kopie; nicht deren veralteten Stand.
+    Nachbar test_nachhol_befehl_nennt_immer_den_vollen_steuer_ordner
+    prueft den Steuer-Pfad, aber keine existierende Skriptdatei.
+    """
+    import ticket_sitzung as ts
+    haupt = tmp_path / 'papier haupt'
+    kopie = tmp_path / 'code kopie'
+    skript = kopie / 'scripts' / 'sitzungs_verbrauch.py'
+    haupt.mkdir()
+    skript.parent.mkdir(parents=True)
+    skript.touch()  # Nur der ausgegebene Pfad wird geprueft, keine Ausfuehrung.
+    monkeypatch.setattr(ts.wurzeln, 'hauptordner_ort', lambda: str(haupt))
+    monkeypatch.setattr(ts.wurzeln, 'DEFAULT_MAIN_ROOT', str(kopie))
+    monkeypatch.setattr(ca, '_trace_an', lambda: True)
+    monkeypatch.setattr(ts.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=1))
+    ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=tmp_path / '5533'))
+    meldung = capsys.readouterr().err
+    befehl = meldung.split('Nachholen: python ', 1)[1].strip()
+    # list2cmdline setzt den Skriptpfad mit Leerzeichen in Anfuehrungszeichen.
+    gedruckter_pfad = Path(befehl.split('"', 2)[1])
+    assert gedruckter_pfad.is_file()
+    assert gedruckter_pfad == skript.resolve()
+    assert not (haupt / 'scripts' / 'sitzungs_verbrauch.py').exists()
 
 
 def test_nachhol_befehl_nennt_immer_den_vollen_steuer_ordner(welt, sender, monkeypatch, capsys):
@@ -541,16 +568,16 @@ def test_nachhol_befehl_nennt_immer_den_vollen_steuer_ordner(welt, sender, monke
     """
     import ticket_sitzung as ts
     ziel, _, _ = welt
-    haupt = ziel.parent.parent / 'haupt mit leerzeichen'
+    kopie = ziel.parent.parent / 'code kopie mit leerzeichen'
     monkeypatch.setattr(ts, 'SKRIPTE', ziel / 'scripts')
-    monkeypatch.setattr(ts.wurzeln, 'hauptordner_ort', lambda: str(haupt))
+    monkeypatch.setattr(ts.wurzeln, 'DEFAULT_MAIN_ROOT', str(kopie))
     monkeypatch.setattr(ts.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=1))
     ziel.parent.mkdir(parents=True)
     monkeypatch.chdir(ziel.parent)  # Ticket selbst existiert nicht mehr.
     ts._sitzungs_verbrauch(5533, SimpleNamespace(steuer=ziel))
     meldung = capsys.readouterr().err
     assert '--steuer-ordner ' + ts.subprocess.list2cmdline([str(ziel.resolve())]) in meldung
-    assert ts.subprocess.list2cmdline([str(haupt / 'scripts/sitzungs_verbrauch.py')]) in meldung
+    assert ts.subprocess.list2cmdline([str(kopie / 'scripts/sitzungs_verbrauch.py')]) in meldung
 
 
 @pytest.mark.parametrize('schritt', ['post', 'patch'])
