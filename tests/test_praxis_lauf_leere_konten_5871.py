@@ -1,0 +1,345 @@
+"""#5871 E2-E5: Praxis-Lauf bei leeren Pruefer-Konten.
+
+Gruen, wenn ein Pruefer echt Ja sagt und jeder Ausfall belegt ist; das Echo
+weicht der Reihe nach auf Ersatz-Konten aus; die Meldung nennt Konto und Rat.
+Ein kaputter Pruefweg bleibt rot.
+
+Kein Netz, kein Modell: die Huellen stammen in Form und Wortlaut aus den
+gemessenen Laeufen (Kennungen und Links durch Platzhalter ersetzt), die
+Kindprozesse sind kleine python-Attrappen im tmp_path.
+"""
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import orca_ticket as ot
+from scripts import praxis_lauf as pl
+from scripts import schliessen_gegenprobe as sg
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Exit, stdout-Huelle und PONG-Pruefung liest praxis_lauf nur "
+                         "aus einem echten Kindprozess; die Ersatz-Reihenfolge zeigt "
+                         "sich nur im echten Ablauf.",
+    zustaendig="#5871")
+
+_SHA = "a" * 40
+_CLAUDE = ("claude", "claude-haiku-5-5")
+_OPENAI = ("pi", "openai/gpt-6.1-terra")
+_CC = ("pi", "commandcode/z-ai/glm-5.3-flash")
+_GO_KONTO = ("pi", "opencode-go/glm-5.3-flash")
+
+_T402 = ('402: {"type":"invalid_request_error","message":"Your OpenCode Go limit is used up. '
+         'Use balance is on, but the workspace balance is empty."}')
+_ABO = "The account has reached their Subscription Sharing usage limit."
+_STOERUNG = "Upstream model provider is temporarily unavailable"
+_HART = "rate_limit_event status=rejected (hartes Limit erreicht)"
+_WOCHE = "You've hit your weekly limit · resets 8am (Europe/Berlin) · out of usage credits"
+_ROH_WOCHE = "You've hit your weekly limit · resets Jan 2, 2027, 10am (Europe/Berlin)"
+
+
+def _befund(wer=_GO_KONTO, text="", grund="pi_assistant_error", art="provider", **extra):
+    """Gescheiterter Befund in der Form des gegencheck-Berichts."""
+    f = {"cli": wer[0], "model": wer[1], "adapter_exit": 1, "returncode": 0,
+         "verdict": None, "raw_output": "", "note": "", "blockers": [],
+         "abbruch_grund": grund, "abbruch_beleg": "", "stderr_tail": "",
+         "strukturierter_fehler": bool(text),
+         "strukturierter_fehler_art": art if text else "",
+         "strukturierter_fehler_text": text}
+    f.update(extra)
+    return f
+
+
+def _gut(verdict="GO", wer=("opencode", "commandcode/z-ai/glm-5.3-flash")):
+    return {"cli": wer[0], "model": wer[1], "adapter_exit": 0, "returncode": 0,
+            "verdict": verdict, "raw_output": f"VERDIKT: {verdict}", "note": "",
+            "blockers": []}
+
+
+def _claude_hart(**extra):
+    return _befund(("claude", "claude-sonnet-5-6"), _HART, "kontingent_erschoepft",
+                   returncode=1, raw_output=_ROH_WOCHE, **extra)
+
+
+def _claude_5209(**extra):
+    return _befund(("claude", "claude-sonnet-5-6"), _WOCHE, "claude_result_is_error",
+                   returncode=1, **extra)
+
+
+def _lauf(schritt):
+    kommentare, befunde = [], []
+    ergebnis = pl.praxis_lauf(
+        5871, [schritt], commit=_SHA, art="code", heute="2026-12-29",
+        kommentar_fn=lambda *a: kommentare.append(a),
+        befund_fn=lambda *a: befunde.append(a))
+    return ergebnis, ergebnis.schritte[0], befunde
+
+
+def _gegencheck(*findings, code=1, verworfen=(), **extra):
+    bericht = {"findings": list(findings), "verworfene_befunde": list(verworfen),
+               "exit_verdict": "GO" if code == 0 else "LAUF-FEHLER", **extra}
+    skript = ("import sys\nsys.stdout.write(%r)\nraise SystemExit(%d)\n"
+              % (json.dumps(bericht, indent=2) + "\n", code))
+    return _lauf(pl.Schritt("gegencheck", [sys.executable, "-c", skript]))
+
+
+# --- E2: ein echtes Ja reicht ----------------------------------------------------- #
+
+@pytest.mark.parametrize("ausfall,zeile", [
+    (_befund(text=_T402), "gruen · Konto leer: opencode-go (frei unbekannt)"),
+    (_befund(("pi", "openai/gpt-6.1-sol"), _ABO),
+     "gruen · Konto leer: openai (frei unbekannt)"),
+    (_claude_hart(), "gruen · Konto leer: claude (frei unbekannt)"),
+    (_claude_5209(), "gruen · Konto leer: claude (frei 8am Europe/Berlin)"),
+    (_befund(text=_STOERUNG), "gruen · Anbieter gestoert: opencode-go"),
+    (_befund(text=_T402, fenster_ende="2027-01-02 10:00"),
+     "gruen · Konto leer: opencode-go (frei 2027-01-02 10:00)"),
+], ids=["402", "abo", "claude-hart", "claude-5209", "stoerung", "anbieterzeit"])
+def test_ja_plus_belegter_ausfall_ist_gruen(ausfall, zeile):
+    ergebnis, schritt, befunde = _gegencheck(ausfall, _gut())
+    assert ergebnis.gruen and befunde == []
+    assert schritt.grund == zeile
+    assert f"s · {zeile}" in ergebnis.protokoll
+
+
+@pytest.mark.parametrize("feld", [None, "kontingent", "anbieter_stoerung"])
+@pytest.mark.parametrize("zweiter", [
+    _befund(text="401 Unauthorized"),
+    _gut("NO-GO"),
+    _gut(None),
+    _befund(text=_T402, verdict="NO-GO"),
+], ids=["unbelegt", "nein", "unparsbar", "nein-mit-limit"])
+def test_unbelegt_oder_nein_ist_rot(zweiter, feld):
+    extra = {"nicht_pruefbar": feld} if feld else {}
+    for paar in ((zweiter, _gut()), (_befund(text=_T402), zweiter)):
+        ergebnis, _schritt, befunde = _gegencheck(*paar, **extra)
+        assert not ergebnis.gruen and not ergebnis.nicht_pruefbar, paar
+        assert len(befunde) == 1
+    # Ein ersetztes Nein bleibt auch bei Exit 1 ein Nein.
+    ergebnis, _schritt, _ = _gegencheck(
+        _befund(text=_T402), _gut(), verworfen=[_gut("NO-GO")], **extra)
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar
+    # Leere findings sind nie gruen; nur das Feld macht daraus "nicht pruefbar".
+    ergebnis, _schritt, _ = _gegencheck(**extra)
+    assert not ergebnis.gruen
+    assert ergebnis.nicht_pruefbar is bool(feld)
+
+
+def test_belegter_ausfall_schliesst_anmeldung_aus():
+    for text in ("401 Unauthorized", "403 Forbidden", "401: insufficient authentication scopes",
+                 "invalid api key", "not logged in", "model not found",
+                 "insufficient permissions", "does not have access; check billing",
+                 "429 Too Many Requests"):
+        assert not pl._belegter_ausfall(_befund(text=text)), text
+    for wortlaut in (_T402, _ABO, _WOCHE):
+        for feld in ("raw_output", "note"):
+            f = _befund(grund="claude_result_is_error", **{feld: wortlaut},
+                        wer=("claude", "claude-sonnet-5-6"))
+            assert not pl._belegter_ausfall(f), (feld, wortlaut)
+    kanal = 'level=ERROR error.error="429 insufficient credits"'
+    assert not pl._belegter_ausfall(_befund(note=kanal))
+    for text, grund in ((_T402, "kontingent_erschoepft"), (_ABO, "pi_assistant_error"),
+                        (_WOCHE, "claude_result_is_error"), (_STOERUNG, "pi_assistant_error")):
+        f = _befund(("claude", "claude-sonnet-5-6"), text, grund, art="local")
+        assert not pl._belegter_ausfall(f), text
+    # Gegenprobe: derselbe Aufbau mit Anbieter-Beleg ist belegt; ein Erfolg nie.
+    assert pl._belegter_ausfall(_befund(text=_T402))
+    assert not pl._belegter_ausfall(_befund(text=_T402, adapter_exit=0, returncode=0))
+    assert not pl._belegter_ausfall(_befund(text=_T402, verdict="NO-GO"))
+    # Modellbezogenes Limit (nicht gemessen) bleibt unbelegt.
+    assert not pl._belegter_ausfall(_befund(("claude", "claude-sonnet-5-6"), _HART,
+                                            "claude_result_is_error", returncode=1))
+
+
+def test_kein_ja_alles_belegt_ist_nicht_pruefbar():
+    ergebnis, schritt, befunde = _gegencheck(_befund(text=_T402), _claude_5209())
+    assert not ergebnis.gruen and ergebnis.nicht_pruefbar and befunde == []
+    assert schritt.grund == (
+        "nicht pruefbar: Kontingent · Konto leer: opencode-go (frei unbekannt), "
+        "claude (frei 8am Europe/Berlin) · neuer Versuch: ab 8am Europe/Berlin, "
+        "Guthaben aufladen")
+    ergebnis, schritt, befunde = _gegencheck(
+        _befund(text=_STOERUNG), _befund(("pi", "openai/gpt-6.1-sol"), _ABO))
+    assert ergebnis.nicht_pruefbar and befunde == []
+    assert schritt.grund == (
+        "nicht pruefbar: Anbieter-Stoerung · Konto leer: openai (frei unbekannt) · "
+        "Anbieter gestoert: opencode-go · neuer Versuch: Freigabezeit unbekannt")
+    # Leere findings: die Konten kommen aus `keine_zweite_familie`; unsere eigene
+    # Zurueckstellzeit ist keine Freigabezeit.
+    ergebnis, schritt, _ = _gegencheck(nicht_pruefbar="kontingent", keine_zweite_familie=[
+        {"modell": "pi/openai/gpt-6.1-sol", "grund": "Kontingent bis 2026-12-29 03:00"},
+        {"modell": "opencode/x/y", "grund": "CLI gesperrt (#575)"}])
+    assert ergebnis.nicht_pruefbar
+    assert schritt.grund == (
+        "nicht pruefbar: Kontingent · Konto leer: openai (frei unbekannt) · "
+        "neuer Versuch: Freigabezeit unbekannt")
+
+
+def test_ersetztes_nein_ist_auch_bei_exit_0_rot():
+    nein = _gut("NO-GO", _GO_KONTO)
+    nein.update(adapter_exit=1, returncode=1)
+    ergebnis, schritt, befunde = _gegencheck(_gut(), _gut(), code=0, verworfen=[nein])
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    assert schritt.grund == "NO-GO ersetzt: pi/opencode-go/glm-5.3-flash"
+    ergebnis, schritt, _ = _gegencheck(_gut(), _gut(), code=0,
+                                       verworfen=[_befund(text=_T402)])
+    assert ergebnis.gruen and schritt.grund == ""
+
+
+def test_probe_frage_gibt_kein_zweites_urteilsformat():
+    """Das Urteils-Format gibt allein gegencheck.py vor (am 2026-12-29 ergab die
+    zweite Vorgabe "URTEIL: GO", das als UNPARSBAR rot wurde)."""
+    for wort in ("GO", "VERDIKT", "URTEIL", "Antworte"):
+        assert wort not in pl.GEGENCHECK_PROMPT, wort
+
+
+# --- E3/E5: Echo mit Ersatz-Kette ------------------------------------------------- #
+
+_ATTRAPPE = '''import json, sys
+from pathlib import Path
+hier = Path(__file__).parent
+args = sys.argv
+cli, model = args[args.index("--cli") + 1], args[args.index("--model") + 1]
+with open(hier / "aufrufe.log", "a", encoding="utf-8") as log:
+    log.write(model + "\\n")
+huelle = json.loads((hier / "huellen.json").read_text(encoding="utf-8"))[model]
+print(json.dumps({"cli": cli, "model": model, "raw_output": huelle["raw"],
+                  "meta": huelle["meta"]}))
+sys.exit(huelle["exit"])
+'''
+
+
+def _pong(wort="PONG"):
+    return {"exit": 0, "raw": wort, "meta": {"returncode": 0}}
+
+
+def _aus(text, grund="pi_assistant_error", art="provider", returncode=0, raw=""):
+    return {"exit": 1, "raw": raw, "meta": {
+        "returncode": returncode, "abbruch_grund": grund, "abbruch_beleg": "",
+        "stderr_tail": "", "strukturierter_fehler": True,
+        "strukturierter_fehler_art": art, "strukturierter_fehler_text": text}}
+
+
+def _hart():
+    return _aus(_HART, "kontingent_erschoepft", returncode=1, raw=_ROH_WOCHE)
+
+
+def _woche():
+    return _aus(_WOCHE, "claude_result_is_error", returncode=1)
+
+
+def _echo(tmp_path, claude, openai=None, commandcode=None):
+    """Der echte Schritt `cli_pong` aus `schritte_fuer()` gegen eine Adapter-Attrappe."""
+    klon = tmp_path / "klon"
+    (klon / "scripts").mkdir(parents=True, exist_ok=True)
+    (klon / "scripts" / "cli_adapter.py").write_text(_ATTRAPPE, encoding="utf-8")
+    huellen = {_CLAUDE[1]: claude, _OPENAI[1]: openai or _pong(),
+               _CC[1]: commandcode or _pong()}
+    (klon / "scripts" / "huellen.json").write_text(json.dumps(huellen), encoding="utf-8")
+    (tmp_path / "pong.txt").write_text("PONG?", encoding="utf-8")
+    log = klon / "scripts" / "aufrufe.log"
+    log.unlink(missing_ok=True)
+    schritt = next(s for s in pl.schritte_fuer("code", 5871, klon, tmp_path)
+                   if s.name == "cli_pong")
+    ergebnis, zeile, befunde = _lauf(schritt)
+    return ergebnis, zeile, befunde, log.read_text(encoding="utf-8").split()
+
+
+@pytest.mark.parametrize("claude,frei", [(_hart(), "unbekannt"),
+                                         (_woche(), "8am Europe/Berlin")],
+                         ids=["kontingent_erschoepft", "result_is_error"])
+def test_echo_ersatz_bei_leerem_claude(tmp_path, claude, frei):
+    ergebnis, zeile, befunde, aufrufe = _echo(tmp_path, claude)
+    assert ergebnis.gruen and befunde == []
+    assert zeile.grund == f"gruen · Konto leer: claude (frei {frei})"
+    assert aufrufe == [_CLAUDE[1], _OPENAI[1]]
+    ergebnis, zeile, befunde, aufrufe = _echo(tmp_path, claude, openai=_pong("NEIN"))
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    assert aufrufe == [_CLAUDE[1], _OPENAI[1]]
+
+
+@pytest.mark.parametrize("claude", [
+    _aus("not logged in", "claude_result_is_error", returncode=1),
+    _aus("model not found", "claude_result_is_error", returncode=1),
+    _aus(_WOCHE, "claude_result_is_error", art="local", returncode=1),
+    _aus(_HART, "claude_result_is_error", returncode=1),
+    _aus("unbekannter Fehler", "claude_result_is_error", returncode=1, raw=_ROH_WOCHE),
+    _aus(_WOCHE, "claude_result_is_error", returncode=0),
+    _pong("NEIN"),
+], ids=["anmeldung", "modellname", "local", "modell-limit", "nur-rohtext",
+        "returncode-0", "falsche-antwort"])
+def test_echo_kein_ersatz_bei_echtem_fehler(tmp_path, claude):
+    ergebnis, _zeile, befunde, aufrufe = _echo(tmp_path, claude)
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    assert aufrufe == [_CLAUDE[1]]
+
+
+@pytest.mark.parametrize("openai,zeile", [
+    (_aus(_ABO), "gruen · Konto leer: claude (frei unbekannt), openai (frei unbekannt)"),
+    (_aus(_STOERUNG),
+     "gruen · Konto leer: claude (frei unbekannt) · Anbieter gestoert: openai"),
+], ids=["abo", "stoerung"])
+def test_echo_kette_zweite_stufe(tmp_path, openai, zeile):
+    ergebnis, schritt, befunde, aufrufe = _echo(tmp_path, _hart(), openai=openai)
+    assert ergebnis.gruen and befunde == []
+    assert schritt.grund == zeile
+    assert aufrufe == [_CLAUDE[1], _OPENAI[1], _CC[1]]
+
+
+def test_echo_kette_endet_richtig(tmp_path):
+    ergebnis, schritt, befunde, aufrufe = _echo(
+        tmp_path, _hart(), openai=_aus(_ABO), commandcode=_aus(_T402))
+    assert not ergebnis.gruen and ergebnis.nicht_pruefbar and befunde == []
+    assert schritt.grund == (
+        "nicht pruefbar: Kontingent · Konto leer: claude (frei unbekannt), "
+        "openai (frei unbekannt), commandcode (frei unbekannt) · "
+        "neuer Versuch: Freigabezeit unbekannt, Guthaben aufladen")
+    assert aufrufe == [_CLAUDE[1], _OPENAI[1], _CC[1]]
+    for fehler in (_aus("401 Unauthorized"), _aus("model not found"),
+                   _aus(_T402, art="local"), _pong("NEIN")):
+        ergebnis, _schritt, befunde, aufrufe = _echo(tmp_path, _hart(), openai=fehler)
+        assert not ergebnis.gruen and not ergebnis.nicht_pruefbar, fehler
+        assert len(befunde) == 1 and aufrufe == [_CLAUDE[1], _OPENAI[1]], fehler
+
+
+# --- E4: Leser der neuen Zeilen --------------------------------------------------- #
+
+def _freigabe(text):
+    naht = SimpleNamespace(
+        gh=lambda *a: json.dumps({"comments": [
+            {"body": text, "createdAt": "2026-12-29T12:00:00Z"}]}),
+        git=lambda *a, **k: pytest.fail("git darf bei nicht pruefbar nicht gebraucht werden"))
+    return ot.praxis_freigabe(naht, 5871)
+
+
+def test_freigabe_und_gegenprobe_lesen_neue_zeilen():
+    ergebnis, schritt, _ = _gegencheck(_befund(text=_T402), _claude_5209())
+    frei, grund = _freigabe(ergebnis.protokoll)
+    assert frei is False
+    assert "Praxis-Lauf nicht pruefbar (Kontingent)" in grund and "Lauf wiederholen" in grund
+    assert schritt.grund.removeprefix("nicht pruefbar: Kontingent") in grund
+    kopf = ergebnis.protokoll.splitlines()[0]
+    for fremd in (
+            "Konto leer: https://example.invalid/x (frei unbekannt) · neuer Versuch: "
+            "Freigabezeit unbekannt",
+            "Konto leer: openai (frei morgen, siehe https://example.invalid) · neuer "
+            "Versuch: Freigabezeit unbekannt",
+            "Konto leer: openai (frei unbekannt) · neuer Versuch: Freigabezeit unbekannt "
+            "https://example.invalid"):
+        frei, grund = _freigabe(
+            f"{kopf}\n- cli_pong · exit 1 · 1.000 s · nicht pruefbar: Kontingent · {fremd}")
+        assert frei is False and "example" not in grund and "openai" not in grund, fremd
+
+    for gruen in (_gegencheck(_claude_5209(), _gut()),
+                  _gegencheck(_befund(text=_STOERUNG), _claude_hart(), _gut())):
+        text = gruen[0].protokoll
+        assert sg._praxis_gruen(text), text
+        for zusatz in (" · bitte noch X erledigen", " und X"):
+            zeilen = text.splitlines()
+            zeilen[1] += zusatz
+            assert not sg._praxis_gruen("\n".join(zeilen)), zusatz
+    assert not sg._praxis_gruen(
+        f"PRAXIS-LAUF GRUEN commit={_SHA} datum=2026-12-29 art=code\n"
+        "- gegencheck · exit 1 · 1.000 s · gruen · Konto leer: openai (frei wenn Hans will)\n"
+        "Gesamtdauer: 1.000 s")

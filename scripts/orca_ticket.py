@@ -5723,7 +5723,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
     keine Landung und keine gemergten Antraege; eine fehlende oder gruene Marke ist erlaubt,
     eine neueste rote oder nicht pruefbare Marke sperrt weiterhin.
     """
-    from praxis_lauf import marke_lesen
+    from praxis_lauf import MELDUNG_NICHT_PRUEFBAR, marke_lesen
 
     handgriff = (f"im Ticket-Ordner: python scripts/praxis_lauf.py {nr}"
                  f" (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py {nr} --art papier)")
@@ -5764,8 +5764,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if m.get("nicht_pruefbar"):
                 # #3839 E10b: Kontingent-Mangel ist kein Fehler, aber auch kein
                 # Beleg — nur GRUEN gibt das Schliessen frei (E11 unveraendert).
+                # #5871: Konto und Rat nur im eigenen festen Format, nie Fremdtext.
+                zeilen = kommentare[eintrag[1]]["body"].splitlines()
+                konten = "".join(t.group(1) for t in map(MELDUNG_NICHT_PRUEFBAR.fullmatch, zeilen)
+                                 if t)
                 return (f"Praxis-Lauf nicht pruefbar (Kontingent) "
-                        f"({m['commit'][:12]}) — Lauf wiederholen, sobald ein "
+                        f"({m['commit'][:12]}){konten} — Lauf wiederholen, sobald ein "
                         f"Pruefer-Kontingent frei ist; {handgriff}")
             if not m["gruen"]:
                 return f"Praxis-Lauf: Marke rot ({m['commit'][:12]}); {handgriff}"

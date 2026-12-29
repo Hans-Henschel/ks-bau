@@ -342,6 +342,9 @@ def _fake_gegencheck(bericht, exit_code=1, name="gegencheck"):
 def _bericht(nicht_pruefbar=True, einzeilig=False):
     inhalt = {"findings": [{"cli": "agy", "adapter_exit": 1}], "exit_verdict": "LAUF-FEHLER"}
     if nicht_pruefbar:
+        # #5871 E2: das Urteil faellt an den Befunden; "nicht pruefbar" braucht
+        # eine belegte agy-Absage, das Feld allein reicht nicht mehr.
+        inhalt["findings"] = [_finding()]
         inhalt.update(nicht_pruefbar="kontingent", kontingent_bis="2026-12-11 08:00")
     return json.dumps(inhalt) if einzeilig else json.dumps(inhalt, indent=2)
 

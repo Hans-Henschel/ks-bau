@@ -261,9 +261,11 @@ def test_stoerung_ist_nicht_pruefbar_statt_rot(monkeypatch, welt, capsys):
 
     bericht = bericht_fuer("VERDIKT: GO\n")
     assert bericht["nicht_pruefbar"] == "anbieter_stoerung", bericht
+    # #5871 E2: ein echtes Ja plus belegte Stoerung ist jetzt gruen (vorher
+    # "nicht pruefbar"); der gegencheck-Bericht selbst ist unveraendert.
     ergebnis, akten = praxis(bericht)
-    assert ergebnis.nicht_pruefbar and not ergebnis.gruen and akten == []
-    assert "nicht pruefbar: Anbieter-Stoerung" in ergebnis.protokoll
+    assert ergebnis.gruen and not ergebnis.nicht_pruefbar and akten == []
+    assert "gruen · Anbieter gestoert: " in ergebnis.protokoll
     rot = bericht_fuer("VERDIKT: NO-GO\n")
     assert "nicht_pruefbar" not in rot, rot
     ergebnis, akten = praxis(rot)
