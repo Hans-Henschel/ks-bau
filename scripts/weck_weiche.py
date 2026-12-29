@@ -262,6 +262,9 @@ def ablage_name(nr):
 def ablegen(nr, kommentar_id, *, quelle_ticket, link, erstellt, vorschau, grund, modell_grund):
     """True nur bei sicher geschriebenem Eintrag; ein vorhandener bleibt samt Lese-Stand."""
     def eintragen(eintraege):
+        schluessel = str(kommentar_id)
+        if schluessel in eintraege and not _lesbar(eintraege[schluessel]):
+            raise ValueError("vorhandener Eintrag %s ist nicht lesbar" % schluessel)
         eintraege.setdefault(str(kommentar_id), {
             "quelle_ticket": str(quelle_ticket), "link": link, "erstellt": erstellt,
             "abgelegt": _jetzt().isoformat(), "vorschau": vorschau, "grund": grund,
@@ -275,8 +278,16 @@ def ablegen(nr, kommentar_id, *, quelle_ticket, link, erstellt, vorschau, grund,
         return False
 
 
+def _lesbar(eintrag):
+    """Vollstaendige Form, wie `ablegen` sie schreibt."""
+    return (isinstance(eintrag, dict)
+            and all(isinstance(eintrag.get(f), str) for f in
+                    ("quelle_ticket", "link", "erstellt", "abgelegt", "vorschau", "grund"))
+            and "gelesen" in eintrag and isinstance(eintrag["gelesen"], (str, type(None))))
+
+
 def _ungelesen(eintraege):
-    offen = [(k, e) for k, e in eintraege.items() if isinstance(e, dict) and not e.get("gelesen")]
+    offen = [(k, e) for k, e in eintraege.items() if _lesbar(e) and not e["gelesen"]]
     return sorted(offen, key=lambda p: (str(p[1].get("erstellt")), str(p[1].get("abgelegt")), p[0]))
 
 

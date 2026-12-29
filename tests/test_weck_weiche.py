@@ -329,7 +329,7 @@ def _nachzug_zug(welt, capsys, **daten):
     return capsys.readouterr().out
 
 
-def _wieder(welt, capsys):
+def _wieder(welt, capsys, kurz=False):
     import ticket_sitzung
     welt.mp.chdir(welt.worktrees / "3119")
     # Die Ticket-Erkennung haengt am echten Dach der Ticket-Ordner; hier ist der Ordner nachgebaut.
@@ -337,7 +337,7 @@ def _wieder(welt, capsys):
     welt.mp.setattr(ticket_sitzung, "_wieder_text", lambda args, cwd: "Wieder: ticket-3119")
     welt.mp.setattr(ticket_sitzung, "_erzeugnisse_vorwaermen", lambda ordner: True)
     capsys.readouterr()
-    assert ticket_sitzung.cmd_wieder(argparse.Namespace(kurz=False)) == 0
+    assert ticket_sitzung.cmd_wieder(argparse.Namespace(kurz=kurz)) == 0
     return capsys.readouterr().out
 
 
@@ -467,3 +467,24 @@ def test_trennzeichen_im_text_weckt(welt, text):
 def test_ereignis_vor_pflichtmarke(welt, wort):
     welt.fremd("## Ereignis E7\n%s: zur Kenntnis" % wort)
     geweckt(welt, welt.ereignis(), "ereignis")
+
+
+def test_wieder_kurz_markiert_nicht(welt, capsys):
+    welt.liste_fuellen(1)
+    assert "Eintrag-01" in _wieder(welt, capsys, kurz=True)
+    assert welt.liste()["1"]["gelesen"] is None
+    assert "Eintrag-01" in _wieder(welt, capsys)
+    assert welt.liste()["1"]["gelesen"]
+
+
+@pytest.mark.parametrize("wert", [None, "x", {}, {"gelesen": True}])
+def test_beschaedigter_eintrag_weckt(welt, wert):
+    welt.ablage.mkdir(exist_ok=True)
+    datei = welt.ablage / "weck_ablage_3119.json"
+    datei.write_text(json.dumps({"schema": 1, "eintraege": {"111": wert}}), encoding="utf-8")
+    inhalt = datei.read_bytes()
+    welt.fremd(KENNTNIS)
+    zeile = welt.ereignis()
+    assert (zeile["ergebnis"], zeile["weiche_grund"]) == ("gesendet", "ablage_fehler")
+    assert len(welt.gesendet()) == 1
+    assert datei.read_bytes() == inhalt

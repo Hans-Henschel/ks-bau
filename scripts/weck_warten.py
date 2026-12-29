@@ -42,7 +42,8 @@ PR_LIMIT = 100
 AUSTRITT_LABEL = "dequeued"
 REPO_RE = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
-_naechste = 0.0     # monotone Zeit der naechsten Abfrage
+_faellig = {}       # (Schluessel, eingetragen) -> monotone Zeit, ab der der Eintrag wieder dran ist
+_lesen_ab = 0.0     # nach unlesbarer Liste erst wieder nach ABFRAGE_S (eine Protokollzeile je Pause)
 _gesendet = set()   # (Schluessel, eingetragen) schon geweckt, falls das Vermerken scheiterte
 
 
@@ -78,12 +79,13 @@ def _pr_pruefen(pr):
 
 
 def _abfragen(art, repo, nr):
-    """(Ausgang ohne Label-Blick: 'gelandet'|'gescheitert'|None, Austritts-Label an offenem PR)."""
+    """(Ausgang ohne Label-Blick: 'gelandet'|'gescheitert'|None,
+    Nummern offener PRs mit Austritts-Label, Nummern gesehener PRs ohne das Label)."""
     if art == "pr":
-        _, state, label = _pr_pruefen(_gh(["pr", "view", str(nr), "--repo", repo,
-                                           "--json", "number,state,labels"]))
+        nummer, state, label = _pr_pruefen(_gh(["pr", "view", str(nr), "--repo", repo,
+                                                "--json", "number,state,labels"]))
         ausgang = {"MERGED": "gelandet", "CLOSED": "gescheitert"}.get(state)
-        return ausgang, state == "OPEN" and label
+        return ausgang, {nummer} if state == "OPEN" and label else set(), set() if label else {nummer}
     daten = _gh(["pr", "list", "--repo", repo, "--state", "all", "--search", "head:ticket/%s-" % nr,
                  "--limit", str(PR_LIMIT), "--json", "number,state,labels,headRefName"])
     if not isinstance(daten, list) or len(daten) >= PR_LIMIT:
@@ -94,11 +96,13 @@ def _abfragen(art, repo, nr):
             raise ValueError("PR-Antwort unvollstaendig")
         if pr["headRefName"].startswith("ticket/%s-" % nr):
             passend.append(_pr_pruefen(pr))
-    offen = [hat for _, state, hat in passend if state == "OPEN"]
+    offen = [(nummer, hat) for nummer, state, hat in passend if state == "OPEN"]
+    mit = {nummer for nummer, hat in offen if hat}
+    ohne = {nummer for nummer, _, hat in passend if not hat}
     if offen or not passend:
-        return None, any(offen)
+        return None, mit, ohne
     _, hoechster, _ = max(passend)
-    return ("gelandet" if hoechster == "MERGED" else "gescheitert"), False
+    return ("gelandet" if hoechster == "MERGED" else "gescheitert"), mit, ohne
 
 
 # ---------------------------------------------------------------- Takt
@@ -139,11 +143,12 @@ def _bearbeiten(schluessel, eintrag):
     ausgang = fehler = None
     neu = {}
     try:
-        ausgang, label = _abfragen(eintrag["art"], eintrag["repo"], eintrag["nr"])
-        if ausgang is None and label and not eintrag["label_beim_eintrag"]:
+        ausgang, mit, ohne = _abfragen(eintrag["art"], eintrag["repo"], eintrag["nr"])
+        gemerkt = set(eintrag["label_beim_eintrag"])
+        if gemerkt & ohne:  # Label weg: ein spaeteres an diesem PR gilt wieder als neu
+            neu["label_beim_eintrag"] = sorted(gemerkt - ohne)
+        if ausgang is None and mit - gemerkt:
             ausgang = "gescheitert"
-        elif ausgang is None and not label and eintrag["label_beim_eintrag"]:
-            neu["label_beim_eintrag"] = False  # Label weg: ein spaeteres gilt wieder als neu
     except Exception as exc:  # Systemgrenze GitHub: offen lassen, die Frist gilt weiter.
         fehler = "Abfrage: %s: %s" % (type(exc).__name__, exc)
     frist = datetime.datetime.fromisoformat(eintrag["frist_bis"])
@@ -151,7 +156,10 @@ def _bearbeiten(schluessel, eintrag):
         ausgang = "frist"
     geweckt = None
     if ausgang is not None:
-        fehler = None if marke in _gesendet else _wecken(eintrag, ausgang)
+        try:
+            fehler = None if marke in _gesendet else _wecken(eintrag, ausgang)
+        except Exception as exc:  # Systemgrenze Orca (z. B. Sitzungssuche): Frist-Ende gilt weiter.
+            fehler = "Wecken: %s: %s" % (type(exc).__name__, exc)
         if fehler is None:
             _gesendet.add(marke)
             geweckt = _jetzt().isoformat()
@@ -167,22 +175,34 @@ def _erledigt(eintrag):
 
 
 def takt(*, gesperrt):
-    """Hoechstens alle ABFRAGE_S; ohne offene Eintraege keine Abfrage. Fehler steigen zum Aufrufer."""
-    global _naechste
-    if time.monotonic() < _naechste:
+    """Hoechstens EIN faelliger Eintrag je Aufruf, damit dazwischen Zustellung und Stempel laufen;
+    jeder Eintrag ist fruehestens nach ABFRAGE_S wieder faellig. Folge: bei n offenen Eintraegen
+    liegt zwischen zwei Abfragen desselben Eintrags mindestens n mal der Takt des Dauerlaufs
+    (herzschlag_dauer.ABFRAGE_TAKT_S, 30 s), ab n > 10 also mehr als 300 s; Wecken und Frist
+    kommen entsprechend spaeter. Fehler steigen zum Aufrufer."""
+    global _lesen_ab
+    jetzt = time.monotonic()
+    if jetzt < _lesen_ab:
         return
-    _naechste = time.monotonic() + ABFRAGE_S  # auch nach Fehlern erst wieder nach der Pause
-    offen = [(k, e) for k, e in _lies().items() if not _erledigt(e)]
-    if not offen or gesperrt():
+    try:
+        eintraege = _lies()
+    except Exception:
+        _lesen_ab = jetzt + ABFRAGE_S
+        raise
+    faellig = []
+    for schluessel, eintrag in eintraege.items():
+        marke = (schluessel, str(eintrag.get("eingetragen")) if isinstance(eintrag, dict) else "")
+        ab = _faellig.get(marke, 0.0)
+        if not _erledigt(eintrag) and jetzt >= ab:
+            faellig.append((ab, schluessel, marke))
+    if not faellig or gesperrt():
         return
-    fehler = []
-    for schluessel, eintrag in offen:
-        try:
-            _bearbeiten(schluessel, eintrag)
-        except Exception as exc:  # Ein kaputter Eintrag haelt die uebrigen nicht auf.
-            fehler.append("%s: %s: %s" % (schluessel, type(exc).__name__, exc))
-    if fehler:
-        raise ValueError("; ".join(fehler))
+    _, schluessel, marke = min(faellig)  # am laengsten wartend zuerst
+    _faellig[marke] = jetzt + ABFRAGE_S  # auch nach Fehlern erst wieder nach der Pause
+    try:
+        _bearbeiten(schluessel, eintraege[schluessel])
+    except Exception as exc:
+        raise ValueError("%s: %s: %s" % (schluessel, type(exc).__name__, exc)) from exc
 
 
 # ---------------------------------------------------------------- Befehle
@@ -217,7 +237,7 @@ def cmd_eintragen(args):
     grund = _lauf_fehlt()
     if grund is not None:
         raise ValueError(grund + "; nichts eingetragen")
-    ausgang, label = _abfragen(args.auf, args.repo, args.nr)
+    ausgang, mit, _ = _abfragen(args.auf, args.repo, args.nr)
     if ausgang is not None:
         print("Schon entschieden: %s; nichts eingetragen." % ausgang)
         return 0
@@ -225,7 +245,7 @@ def cmd_eintragen(args):
     eintrag = {"wartend": args.wartend, "art": args.auf, "repo": args.repo, "nr": args.nr,
                "eingetragen": jetzt.isoformat(),
                "frist_bis": (jetzt + datetime.timedelta(hours=args.frist_stunden)).isoformat(),
-               "label_beim_eintrag": label, "geweckt": None, "ausgang": None, "letzter_fehler": None}
+               "label_beim_eintrag": sorted(mit), "geweckt": None, "ausgang": None, "letzter_fehler": None}
     schluessel = _schluessel(args.wartend, args.auf, args.repo, args.nr)
     if not ablage_zustand.aendere(LISTE_NAME, lambda alt: dict(alt, **{schluessel: eintrag}), melder=_werfen):
         raise ValueError("Warteliste nicht geschrieben")
