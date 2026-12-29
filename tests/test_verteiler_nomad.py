@@ -19,20 +19,24 @@ import pytest
 from scripts import verteiler as v
 from scripts import verteiler_nomad as n
 from scripts import verteiler_worker as w
+from tests.test_verteiler import welt as _welt
+
+welt = _welt
 
 
 @pytest.fixture
 def nomad(tmp_path):
     zustand = {'job': None, 'allocs': [], 'evals': [], 'requests': [], 'bootstrap': 0,
                'verwaltung': 'attrappe-verwaltung', 'einreich': 'attrappe-einreich',
-               'health_codes': [], 'health_requests': [], 'job_codes': [], 'leader_codes': []}
+               'health_codes': [], 'health_requests': [], 'job_codes': [], 'leader_codes': [],
+               'submit_responses': [], 'job_error_text': '', 'job_stumm': None}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
-        def antwort(self, code, inhalt):
-            roh = json.dumps(inhalt).encode()
+        def antwort(self, code, inhalt, *, text=False):
+            roh = inhalt.encode() if text else json.dumps(inhalt).encode()
             self.send_response(code)
             self.send_header('Content-Length', str(len(roh)))
             self.end_headers()
@@ -61,7 +65,14 @@ def nomad(tmp_path):
             if self.path.endswith('/evaluations'):
                 return self.antwort(200, zustand['evals'])
             if self.path.startswith('/v1/job/'):
+                if zustand['job_stumm'] is not None:
+                    ereignis = zustand['job_stumm']
+                    zustand['job_stumm'] = None
+                    ereignis.wait()  # Test gibt vor Teardown frei, kein Schlafen als Synchronisation.
+                    return
                 code = zustand['job_codes'].pop(0) if zustand['job_codes'] else (404 if zustand['job'] is None else 200)
+                if code >= 400 and zustand['job_error_text']:
+                    return self.antwort(code, zustand['job_error_text'], text=True)
                 return self.antwort(code, zustand['job'])
             return self.antwort(404, {})
 
@@ -69,14 +80,17 @@ def nomad(tmp_path):
             daten = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             zustand['requests'].append((self.path, daten))
             if self.path == '/v1/jobs':
+                if zustand['submit_responses']:
+                    code, text = zustand['submit_responses'].pop(0)
+                    return self.antwort(code, text, text=True)
                 if zustand['job'] is not None:
-                    return self.antwort(500, 'Enforcing job modify index 0: job already exists')
+                    return self.antwort(500, 'Enforcing job modify index 0: job already exists', text=True)
                 zustand['job'] = daten['Job']
                 return self.antwort(200, {'EvalID': 'evaluation'})
             if self.path == '/v1/acl/bootstrap':
                 zustand['bootstrap'] += 1
                 if zustand['bootstrap'] > 1:
-                    return self.antwort(403, {'error': zustand['verwaltung']})
+                    return self.antwort(400, 'ACL bootstrap already done (reset index: 8)', text=True)
                 return self.antwort(200, {'SecretID': zustand['verwaltung']})
             if self.path == '/v1/acl/token':
                 return self.antwort(200, {'SecretID': zustand['einreich']})
@@ -99,6 +113,8 @@ def nomad(tmp_path):
     try:
         yield liste, zustand
     finally:
+        if zustand['job_stumm'] is not None:
+            zustand['job_stumm'].set()
         server.shutdown()
         thread.join()
         server.server_close()
@@ -138,7 +154,7 @@ def test_abgerissene_antwort_ist_verbindungsfehler(nomad, monkeypatch):
     from http.client import IncompleteRead
     liste, _ = nomad
     @contextmanager
-    def antwort(_):
+    def antwort(_, **kwargs):
         def read():
             raise IncompleteRead(b'privater Antwortteil', 100)
         yield SimpleNamespace(read=read)
@@ -146,6 +162,83 @@ def test_abgerissene_antwort_ist_verbindungsfehler(nomad, monkeypatch):
     with pytest.raises(OSError, match='auftragsliste_nicht_erreichbar') as exc:
         liste.anfrage('GET', '/v1/status/leader')
     assert 'privater Antwortteil' not in str(exc.value)
+
+
+@pytest.mark.parametrize('text', ['1 error occurred: privater Fremdtext',
+                                 '2 errors occurred:\n* privater Fremdtext'])
+def test_dauerhafte_ablehnung_beim_einreichen_endet_laut(nomad, welt, monkeypatch, text):
+    from tests.test_verteiler import auftrag, PollSchutz
+    liste, s = nomad
+    argv, a = auftrag(welt)
+    s['submit_responses'] = [(500, text)]
+    monkeypatch.delenv('KS_VERTEILER_LISTE')
+    monkeypatch.setattr(n, 'Liste', lambda: liste)
+    def kein_retry(_):
+        raise PollSchutz('Dauerhaft unzulaessigen Auftrag nicht wiederholen')
+    monkeypatch.setattr(v.time, 'sleep', kein_retry)
+    code, stdout, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+    assert code == 1 and stdout == ''
+    assert stderr == 'auftragsliste_fehler: Nomad lehnt den Auftrag als unzulässig ab'
+    assert 'privater Fremdtext' not in stderr
+    akte = json.loads((welt['ticket'] / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text())
+    assert akte['zustand'] not in ('offen', 'übernimmt')
+    assert len([p for p, _ in s['requests'] if p == '/v1/jobs']) == 1
+    assert v.packen(argv, ticket_ordner=welt['ticket'])['auftrag'] != a['auftrag']
+
+
+@pytest.mark.parametrize('status,text', [(500, 'anderer Aussetzer'),
+                                       (503, '1 error occurred: voruebergehend')])
+def test_andere_einreich_5xx_bleiben_aussetzer(nomad, status, text):
+    liste, s = nomad
+    s['submit_responses'] = [(status, text)]
+    with pytest.raises(n.NomadHTTPAussetzer):
+        liste.einreichen('auftrag', {})
+
+
+def test_validierungstext_bei_lage_bleibt_aussetzer(nomad, tmp_path, monkeypatch):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['allocs'] = [alloc('fertig', 1, 'complete')]
+    s['job_codes'] = [500, 200]
+    s['job_error_text'] = '1 error occurred: privater Fremdtext'
+    monkeypatch.setattr(v, 'lage', liste.lage)
+    a = {'auftrag': 'auftrag', 'ticket_ordner': str(tmp_path), 'puls_abstand_s': 5}
+    takte = []
+    assert v._lage_mit_wiederholung(a, None, pause=takte.append)['zustand'] == 'fertig'
+    assert takte == [5]
+    assert 'privater Fremdtext' not in json.dumps(a)
+
+
+def test_stummer_dienst_haelt_warten_nicht_an(nomad, tmp_path, monkeypatch):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['allocs'] = [alloc('fertig', 1, 'complete')]
+    freigabe = threading.Event()
+    s['job_stumm'] = freigabe
+    echt_open = liste.netz.open
+    fristen = []
+    def oeffnen(req, *, timeout=None):
+        fristen.append(timeout)
+        # V3: echte Socket-Frist an der Netzgrenze auf 0,05 s verkuerzen;
+        # ohne Produkt-Frist bleibt der Test rot, aber haengt nicht.
+        return echt_open(req, timeout=0.05)
+    monkeypatch.setattr(liste.netz, 'open', oeffnen)
+    monkeypatch.setattr(v, 'lage', liste.lage)
+    a = {'auftrag': 'auftrag', 'ticket_ordner': str(tmp_path), 'puls_abstand_s': 5}
+    puls = tmp_path / 'puls.json'
+    takte = []
+    def pause(takt):
+        takte.append(takt)
+        assert len(takte) == 1
+        assert 'wiederholt' in json.loads(puls.read_text())['text']
+        freigabe.set()
+    try:
+        stand = v._lage_mit_wiederholung(a, puls, pause=pause)
+        assert stand['zustand'] == 'fertig' and takte == [5]
+        assert fristen and all(f == 30 for f in fristen)
+        assert len(a['listen_aussetzer']) == 1
+    finally:
+        freigabe.set()
 
 
 def test_lage_nennt_jeden_fehlstart(nomad):
@@ -267,6 +360,22 @@ def test_whoami_vertraegt_umlaute(tmp_path, monkeypatch):
     n._geschuetzte_datei(tmp_path / 'synthetischer_zugang')
     assert befehle[-1][-1] == '*S-1-5-21-1:(F)'
     assert (tmp_path / 'synthetischer_zugang').read_bytes() == b''
+
+
+def test_icacls_ausgabe_mit_umlaut(tmp_path, monkeypatch):
+    befehle = []
+    def run(argv, **kwargs):
+        befehle.append(argv)
+        roh = b'Profil-\xfc erfolgreich verarbeitet' if argv[0] == 'icacls' else b'"Test","S-1-5-21-1"'
+        return SimpleNamespace(returncode=0, stdout=roh)
+    monkeypatch.setattr(n.subprocess, 'run', run)
+    monkeypatch.setattr(n, 'os', SimpleNamespace(name='nt', open=n.os.open, close=n.os.close,
+                                               O_CREAT=n.os.O_CREAT, O_EXCL=n.os.O_EXCL, O_WRONLY=n.os.O_WRONLY))
+    pfad = tmp_path / 'Profil-ü' / 'synthetischer_zugang'
+    pfad.parent.mkdir()
+    n._geschuetzte_datei(pfad)
+    assert befehle[-1] == ['icacls', str(pfad), '/inheritance:r', '/grant:r', '*S-1-5-21-1:(F)']
+    assert pfad.read_bytes() == b''
 
 
 def test_job_hat_pflichtfelder(nomad):

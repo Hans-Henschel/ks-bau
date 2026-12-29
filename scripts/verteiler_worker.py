@@ -544,8 +544,13 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Ein bereits abgeliefertes Ergebnis gilt fuer genau diese Eingabe.
         ref = 'refs/ks-auftrag/' + a['auftrag'] + '/' + alloc
         if textgit(a['worker_klon'], 'ls-remote', a['server'], ref):
-            _status(status, zustand='fertig', grund='Ergebnis war schon abgeliefert',
-                    rechner=rechner, zuweisung=alloc, kopie=str(kopie), ref=ref)
+            # Ref-Nachweis gilt auch bei einem defekten Beobachtungsmedium.
+            try:
+                _status(status, zustand='fertig', grund='Ergebnis war schon abgeliefert',
+                        rechner=rechner, zuweisung=alloc, kopie=str(kopie), ref=ref)
+            except OSError:
+                print('[verteiler] Ergebnis nachgewiesen; Endstatus nicht schreibbar',
+                      file=sys.stderr, flush=True)
             return 0
         platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
                             eingereicht=a['eingereicht'])
@@ -634,6 +639,10 @@ def ausfuehren(angaben, *, pause=time.sleep):
         if any(Path(arg).name == 'cli_adapter.py' for arg in befehl) and 'run' in befehl:
             befehl += ['--puls-datei', str(kopie / '_runtime/verteiler-worker-puls.json')]
         env = dict(os.environ, KS_VERTEILER_WORKER='1')
+        # Die Worker-Orte dienen nur dem Einlass, niemals dem Modell oder
+        # seinen Tests: deren eigene Worker muessen Wegwerf-Orte verwenden.
+        for name in orte:
+            env.pop(name, None)
         if 'KS_FAKE_CLI' in env:
             env['KS_FAKE_CLI'] = ersetzen(env['KS_FAKE_CLI'], karte)
         _status(status, zustand='laeuft', grund='Adapter laeuft', rechner=rechner,
