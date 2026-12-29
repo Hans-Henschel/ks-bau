@@ -5136,7 +5136,7 @@ def _abschluss_option(nr, res, stand, ticket_repo, projekt_repo, stellung="an"):
     print("  gh issue close %s --repo %s --comment %s" % (nr, bau_repo, link))
 
 
-def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
+def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg=False, **kw):
     """GL-5: Vortest-Vorpruefung und Ausreihen im Landen-Weg; `welle_merge.pr_landen` bleibt
     unveraendert (W-ABBAU-3, Beispiel 2). Die Vorpruefung braucht den PR (er entsteht erst in
     `pr_landen`), darum haengt sie als Vorstufe am Einreihen: `wm._pr_einreihen` wird nur fuer
@@ -5157,6 +5157,9 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
 
     def einreihen_nach_vortest(repo_, nummer, kopf, gh=None):
         grund = wm._vortest_vorpruefung(repo_, nummer, kopf)
+        # Das Label erst nach dem Vortest, unmittelbar vor dem Einreihen; ohne Label wird nicht eingereiht.
+        if not grund and pruefweg:
+            grund = wm.labels_setzen(repo_, nummer, (wm.PRUEFWEG_LABEL,), gh=gh)
         if grund:
             vorpruefung["grund"], vorpruefung["nummer"] = grund, nummer
             return grund
@@ -5251,6 +5254,34 @@ def _ist_ks_bau_ordner(ordner):
     return verzeichnisse[0] == verzeichnisse[1]
 
 
+def _pruefweg_pruefen(wm, args, ordner, nr, commit, *, nur_pruefen=False):
+    """(Label noetig, Mangel). Mit Schalter und Treffer geht der Grund als Kommentar ans Ticket, nicht in den
+    oeffentlichen Antrag; der Probelauf kuendigt das nur an."""
+    grund = getattr(args, "pruefweg", None)
+    try:
+        dateien = wm.pruefweg_dateien(str(ordner), commit)
+    except wm.PruefwegUnlesbar as exc:
+        return False, ("ABBRUCH: Aenderungen an den Pruefungen nicht feststellbar - nicht gelandet: %s" % exc
+                       ).encode("cp1252", "backslashreplace").decode("cp1252")
+    if not dateien:
+        if grund is not None:
+            print("Hinweis: --pruefweg ohne Aenderung an den Pruefungen - kein Label.")
+        return False, ""
+    liste = "\n".join("- %s" % d for d in dateien)
+    if grund is None:
+        return False, ("ABBRUCH: Aenderungen an den Pruefungen brauchen das Label %s:\n%s\n"
+                       "Mit Schalter und eigenem Grund landen: `%s --pruefweg \"%s\"`"
+                       % (wm.PRUEFWEG_LABEL, liste, _befehl(args, "landen", nr), wm.PRUEFWEG_PLATZHALTER)
+                       ).encode("cp1252", "backslashreplace").decode("cp1252")
+    if nur_pruefen:
+        print("würde Grund an #%s schreiben und `%s` setzen" % (nr, wm.PRUEFWEG_LABEL))
+        return True, ""
+    text = "Änderung an den Prüfungen, Grund: %s\nDateien:\n%s" % (grund.strip(), liste)
+    if not _issue_kommentar(nr, text, kopf="", name="landen"):
+        return False, "ABBRUCH: Grund nicht am Ticket #%s vermerkt - nicht gelandet." % nr
+    return True, ""
+
+
 def cmd_landen(args):
     """Oeffentliche Naht: jeder Zwei-Seiten-Lauf endet mit seinem Landestand (L4)."""
     if getattr(args, "messdaten_liste", None) is not None:
@@ -5326,6 +5357,13 @@ def _cmd_landen(args, lauf):
 
     sys.path.insert(0, str(SKRIPTE))
     import welle_merge as wm                 # EINE Landungs-Funktion (E2.1), keine Ersatzlogik
+
+    pruefweg_grund = getattr(args, "pruefweg", None)
+    if pruefweg_grund is not None:
+        fehler = wm.pruefweg_grund_fehler(pruefweg_grund)
+        if fehler:
+            print("ABBRUCH: %s" % fehler, file=sys.stderr)
+            return 2
 
     # Eigene Startwerte des Lande-Laufs (kein Rückfall für fehlende Produzenten).
     stand = {"projekt": None, "papiere": {}, "plaene": {}}
@@ -5462,6 +5500,9 @@ def _cmd_landen(args, lauf):
                 maengel.append(str(exc).encode("cp1252", errors="backslashreplace").decode("cp1252"))
         if ziel.rolle != "code":
             _ersatz_landen(ordner, nr, stand, nur_pruefen=True)
+        _, mangel = _pruefweg_pruefen(wm, args, ordner, nr, "HEAD", nur_pruefen=True)
+        if mangel:
+            maengel.append(mangel)
         for text in maengel:
             if text:
                 print(text)
@@ -5523,10 +5564,16 @@ def _cmd_landen(args, lauf):
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    # Nach dem Rebase, vor dem Push: Aenderungen an den Pruefungen brauchen den Schalter.
+    pruefweg, mangel = _pruefweg_pruefen(wm, args, ordner, nr, commit)
+    if mangel:
+        print(mangel, file=sys.stderr)
+        return 2
     # Auch Label-Aenderungen an bestehenden PRs erst nach gesicherter Auslagerung.
     pr = _pr_lesen(wm, ordner, zweig)
     stale = [n for n in (pr["labels"] if pr else [])
-             if n == LABEL_HALT or n.lower().startswith("grund:") or (n.startswith("rebase:") and n not in labels)]
+             if n in (LABEL_HALT, wm.PRUEFWEG_LABEL) or n.lower().startswith("grund:")
+             or (n.startswith("rebase:") and n not in labels)]
     if pr and stale:
         fehler = wm.labels_setzen(str(ordner), pr["number"], (), stale)
         if fehler:
@@ -5539,7 +5586,7 @@ def _cmd_landen(args, lauf):
         diff = git("diff", "--name-only", "-z", f"origin/main...{zweig}", cwd=str(ordner))
         dateien = [p for p in diff.stdout.split("\0") if p]
         praxis_art = "papier" if dateien and all(p.endswith(".md") for p in dateien) else "code"
-    res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit,
+    res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit, pruefweg=pruefweg,
                                  titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
     print("[landen] %s: %s" % (res.status, res.message))
     if "seiten" in lauf and res.status == "INDETERMINATE":
@@ -7113,6 +7160,9 @@ def main(argv=None):
             sp.add_argument("--werkzeug-in-kalter-stern", metavar="GRUND", default=None,
                             help="Werkzeug ausnahmsweise in kalter-stern landen; nichtleerer Grund "
                                  "wird sichtbar im Antragstext vermerkt (nicht im Fremd-Weg)")
+            sp.add_argument("--pruefweg", metavar="GRUND", default=None,
+                            help="Aenderungen an den Pruefungen (Muster in .mergify.yml) landen: eigener Grund, "
+                                 "er steht als Kommentar am Ticket; der Antrag bekommt das Label ks-pruefweg")
             sp.add_argument("--zustand", action="append", default=[], metavar="PLAN=gebaut|offen",
                             help="Zustand je eigenem Plan ausdrücklich setzen (mehrfach)")
             sp.add_argument("--nur-pruefen", action="store_true",

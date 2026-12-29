@@ -1,0 +1,263 @@
+"""Aenderungen an den Pruefungen brauchen beim Landen den Schalter `--pruefweg` und das Label `ks-pruefweg`.
+
+Git ist echt (Wegwerf-Repo), `gh` und die uebrigen Lande-Schritte sind Attrappen. Wie GitHub und Mergify
+wirklich antworten, faengt diese Datei nicht.
+"""
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import rot_tor  # noqa: E402
+import ticket_sitzung as ts  # noqa: E402
+import welle_merge as wm  # noqa: E402
+
+NR = "42"
+ZWEIG = "ticket/42-pruefweg"
+GRUND = "Zeitgrenze im Pruef-Ablauf angepasst"
+ABLAUF = ".github/workflows/pruefung.yml"
+MERGIFY = """queue_rules:
+  - name: default
+    queue_conditions:
+      - base = main
+      - or:
+          - label = ks-pruefweg
+          - and:
+              # Kommentar mit -files ~= zaehlt nicht
+              - -files ~= ^\\.github/(workflows|actions)/
+              - '-files ~= ^scripts/pruefer\\.py$'
+"""
+
+
+def _git(repo, *args):
+    # H6: ohne Eingabe und mit Zeitgrenze.
+    lauf = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, timeout=60)
+    assert lauf.returncode == 0, lauf.stderr
+    return lauf.stdout.strip()
+
+
+def _schreiben(repo, pfad, text="x\n"):
+    ziel = repo / pfad
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    ziel.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _commit(repo, text="stand"):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", text)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _repo(ordner, mergify=MERGIFY):
+    """`origin/main` traegt die Regel-Datei und je eine Pruef- und Normal-Datei; HEAD steht auf dem Zweig."""
+    ordner.mkdir(parents=True)
+    _git(ordner, "init", "-q", "-b", "main")
+    for schluessel, wert in (("user.name", "t"), ("user.email", "t@example.invalid"), ("core.autocrlf", "false")):
+        _git(ordner, "config", schluessel, wert)
+    if mergify is not None:
+        _schreiben(ordner, ".mergify.yml", mergify)
+    _schreiben(ordner, ABLAUF, "alt\n")
+    _schreiben(ordner, "scripts/pruefer.py", "alt\n" * 20)
+    _schreiben(ordner, "scripts/normal.py", "alt\n")
+    basis = _commit(ordner, "basis")
+    _git(ordner, "update-ref", "refs/remotes/origin/main", basis)
+    _git(ordner, "checkout", "-q", "-b", ZWEIG)
+    return ordner
+
+
+def test_pruefweg_dateien(tmp_path):
+    repo = _repo(tmp_path / "r")
+    assert wm.pruefweg_dateien(str(repo), "HEAD") == []
+
+    _schreiben(repo, "scripts/normal.py", "neu\n")
+    assert wm.pruefweg_dateien(str(repo), _commit(repo)) == []
+
+    _schreiben(repo, ABLAUF, "neu\n")
+    assert wm.pruefweg_dateien(str(repo), _commit(repo)) == [ABLAUF]
+
+    (repo / ABLAUF).unlink()
+    assert wm.pruefweg_dateien(str(repo), _commit(repo)) == [ABLAUF]
+
+    # Umbenennung hinaus: der alte Pfad zaehlt.
+    _git(repo, "mv", "scripts/pruefer.py", "scripts/anders.py")
+    assert wm.pruefweg_dateien(str(repo), _commit(repo)) == [ABLAUF, "scripts/pruefer.py"]
+
+    # Es gilt die Regel von origin/main, nicht die im Zweig.
+    _schreiben(repo, ".mergify.yml", "queue_rules: []\n")
+    assert wm.pruefweg_dateien(str(repo), _commit(repo)) == [ABLAUF, "scripts/pruefer.py"]
+
+    # Ein Check-Name mit `-files` im Wort ist kein Muster.
+    anderer_name = "      - check-success = lint-files\n"
+    for name, mergify in (("ohne_muster", "queue_rules: []\n"), ("check_name", anderer_name), ("ohne_datei", None)):
+        leer = _repo(tmp_path / name, mergify)
+        _schreiben(leer, ABLAUF, "neu\n")
+        assert wm.pruefweg_dateien(str(leer), _commit(leer)) == [], name
+
+    for name, mergify in (("kaputt", "      - -files ~= ^(offen\n"), ("andere_form", "      - -files = a\n"),
+                          ("leeres_muster", "      - -files ~=\n")):
+        kaputt = _repo(tmp_path / name, mergify)
+        with pytest.raises(wm.PruefwegUnlesbar, match="Muster"):
+            wm.pruefweg_dateien(str(kaputt), "HEAD")
+
+    with pytest.raises(wm.PruefwegUnlesbar, match="diff"):
+        wm.pruefweg_dateien(str(repo), "0" * 40)
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    with pytest.raises(wm.PruefwegUnlesbar, match="origin/main"):
+        wm.pruefweg_dateien(str(repo), "HEAD")
+
+
+class Welt:
+    """Echter `_cmd_landen` und echtes `_pr_landen_mit_vortest`; `spur` haelt die Wirkungen nach aussen."""
+
+    def __init__(self, tmp_path, monkeypatch, *, pruefdatei=True):
+        self.spur = []
+        self.vortest_grund = self.label_grund = ""
+        self.kommentar_ok = True
+        self.repo = _repo(tmp_path / "code")
+        _schreiben(self.repo, ABLAUF if pruefdatei else "scripts/normal.py", "neu\n")
+        _commit(self.repo)
+        mp = monkeypatch.setattr
+        mp(ts, "basis", lambda a: tmp_path)
+        mp(ts, "_ablage", lambda: tmp_path / "ablage")
+        mp(ts, "_landeordner_suchen", lambda *a: self.repo)
+        mp(ts, "_landeordner_pruefen", lambda *a: ZWEIG)
+        mp(ts, "_ist_ks_bau_ordner", lambda *a: False)
+        mp(ts, "_ticket_lage", lambda *a: (False, 0))
+
+        def reihe(args, ordner, zweig, nr, steuer, stand, **kw):
+            stand.update(konflikt=False, zaehler=0, uebergabe="Uebergabe", audit_funde=[])
+            yield ts.FORM_ENDE
+
+        mp(ts, "_pruefreihe", reihe)
+        mp(ts, "_landestand_mangel", lambda *a: (None, False))
+        mp(ts, "_pr_text", lambda *a: "Refs #42")
+        mp(ts, "_pr_text_begrenzen", lambda text, *a, **k: text)
+        mp(ts, "_pr_lesen", lambda *a: None)
+        mp(ts, "_offene_prs_nachziehen", lambda *a: 0)
+        mp(ts, "_hauptordner", lambda *a: self.repo)
+        mp(ts, "_issue_kommentar", self._kommentar)
+        for name in ("_papiere_landen", "_abschluss_baustein", "_folge_uebersehen_schreiben", "_merge_nachlese",
+                     "_fund_einordnungen_schreiben", "_sitzungs_verbrauch", "_ersatz_kommentare",
+                     "_praxis_nach_landung", "_aktivierung_abnehmen"):
+            mp(ts, name, lambda *a, **k: None)
+        mp(ts, "_ersatz_landen", lambda *a, **k: [])
+        mp(ts, "_zustand_landen", lambda *a: [])
+        mp(ts, "_landen_zeile", lambda *a, **k: "Landung")
+        mp(rot_tor, "rot_tor_pruefen", lambda *a: (0, "ok"))
+        mp(wm, "_haupt_kern_schalter", lambda *a: "")
+        mp(wm, "_vortest_vorpruefung", self._vortest)
+        mp(wm, "_pr_einreihen", self._einreihen)
+        mp(wm, "labels_setzen", self._labels)
+        mp(wm, "_vortest_ausreihen", lambda *a: None)
+        mp(wm, "pr_landen", self._pr_landen)
+        mp(wm, "_gh", lambda args, cwd: pytest.fail("unerwarteter gh-Aufruf: %r" % (args,)))
+
+    def _kommentar(self, nr, text, **kw):
+        if text != "Landung":
+            self.spur.append(("kommentar", nr, text))
+        return self.kommentar_ok
+
+    def _vortest(self, repo, nummer, kopf):
+        self.spur.append(("vortest",))
+        return self.vortest_grund
+
+    def _labels(self, repo, nummer, add=(), entfernen=(), *, gh=None):
+        self.spur.append(("label", tuple(add)))
+        return self.label_grund
+
+    def _einreihen(self, repo, nummer, kopf, gh=None):
+        self.spur.append(("einreihen",))
+        return ""
+
+    def _pr_landen(self, repo, hauptordner, zweig, commit, **kw):
+        self.spur.append(("push",))
+        grund = wm._pr_einreihen(repo, "7", commit)
+        if grund:
+            return wm.PrLandung("BLOCKED", grund, "7")
+        return wm.PrLandung("LANDED", "ok", "7")
+
+    def landen(self, pruefweg=None, probe=False):
+        args = SimpleNamespace(nr=NR, beispiele_hans_go=None, nur_pruefen=probe, tests=None, papier=False,
+                               worktrees_dir=None, pruefweg=pruefweg)
+        return ts._cmd_landen(args, {})
+
+    def arten(self):
+        return [eintrag[0] for eintrag in self.spur]
+
+
+def test_ohne_schalter_haelt_vor_dem_push(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    assert welt.landen() == 2
+    assert welt.spur == []
+    err = capsys.readouterr().err
+    assert ABLAUF in err and 'landen 42 --pruefweg "<Grund>"' in err
+
+    # Unlesbare Regel: anhalten mit Grund, auch mit Schalter.
+    _git(welt.repo, "update-ref", "-d", "refs/remotes/origin/main")
+    for grund in (None, GRUND):
+        assert welt.landen(pruefweg=grund) == 2
+        assert welt.spur == []
+        assert "origin/main" in capsys.readouterr().err
+
+
+def test_mit_schalter_kommentar_vor_label(tmp_path, monkeypatch):
+    welt = Welt(tmp_path, monkeypatch)
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]
+    _, nr, text = welt.spur[0]
+    assert nr == NR and GRUND in text and ABLAUF in text
+    assert welt.spur[3] == ("label", (wm.PRUEFWEG_LABEL,))
+
+    for name, wert, erwartet in (
+            ("kommentar_ok", False, ["kommentar"]),
+            ("vortest_grund", "gescheitert", ["kommentar", "push", "vortest"]),
+            ("label_grund", "gescheitert", ["kommentar", "push", "vortest", "label"])):
+        welt.spur.clear()
+        welt.kommentar_ok, welt.vortest_grund, welt.label_grund = True, "", ""
+        setattr(welt, name, wert)
+        assert welt.landen(pruefweg=GRUND) == 2, name
+        assert welt.arten() == erwartet, name
+
+
+def test_normaler_antrag_unveraendert(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch, pruefdatei=False)
+    assert welt.landen() == 0
+    assert welt.arten() == ["push", "vortest", "einreihen"]
+
+    welt.spur.clear()
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["push", "vortest", "einreihen"]
+    assert "kein Label" in capsys.readouterr().out
+
+
+def test_grund_leer_oder_platzhalter(tmp_path, monkeypatch, capsys):
+    for i, pruefdatei in enumerate((True, False)):
+        welt = Welt(tmp_path / str(i), monkeypatch, pruefdatei=pruefdatei)
+        for grund in ("", "  ", "<Grund>", " <Grund> "):
+            for probe in (False, True):
+                assert welt.landen(pruefweg=grund, probe=probe) == 2, (grund, probe)
+                assert welt.spur == []
+                assert "--pruefweg" in capsys.readouterr().err
+
+
+def test_probelauf_schreibt_nichts(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    echt = wm._git
+    gesehen = []
+
+    def git(args, cwd=None):
+        gesehen.append(args[0])
+        return echt(args, cwd)
+
+    monkeypatch.setattr(wm, "_git", git)
+    assert welt.landen(probe=True) == 2
+    assert ABLAUF in capsys.readouterr().out
+    assert welt.landen(pruefweg=GRUND, probe=True) == 0
+    assert "würde Grund an #42 schreiben und `ks-pruefweg` setzen" in capsys.readouterr().out
+    assert welt.spur == []
+    assert set(gesehen) <= {"rev-parse", "ls-tree", "show", "diff"}

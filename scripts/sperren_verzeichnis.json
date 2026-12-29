@@ -1440,6 +1440,23 @@
       ]
     },
     {
+      "werkzeug": "`ticket_sitzung.py landen`, `pruefweg_dateien()`",
+      "haelt_an_bei": "Aenderung an den Pruefungen ohne `--pruefweg`; ohne das Label `ks-pruefweg` wird nicht eingereiht",
+      "dateien": [
+        "scripts/welle_merge.py",
+        "scripts/ticket_sitzung.py"
+      ],
+      "symbole": [
+        {
+          "datei": "scripts/welle_merge.py",
+          "symbol": "pruefweg_dateien()"
+        }
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": []
+    },
+    {
       "werkzeug": "`ticket_sitzung.py landen`, `_pruefkommentar_maengel()`",
       "haelt_an_bei": "Formfehler im Prüf-Kommentar am Ticket",
       "dateien": [

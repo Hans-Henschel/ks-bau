@@ -135,6 +135,8 @@ def _landen(tmp_path, monkeypatch, rolle, dateien, *, funde=None, schreiber=None
     mp(ts, "_ersatz_landen", lambda *a: [])
     mp(ts, "_landestand_mangel", lambda *a: (None, None))
     mp(rot_tor, "rot_tor_pruefen", lambda *a: (0, "Fake-Grenze"))
+    import welle_merge
+    mp(welle_merge, "pruefweg_dateien", lambda *a: [])   # liest echtes Git; hier ist git eine Attrappe
     mp(ts, "_abschluss_baustein", lambda *a: None)
     mp(ts, "git", lambda *a, **k: SimpleNamespace(stdout="\0".join(dateien) if a[0] == "diff" else "abc"))
     mp(ts, "_pr_text", lambda *a: "PR")

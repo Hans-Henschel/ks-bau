@@ -1266,6 +1266,7 @@ def test_e710e_beispiel13_landen_refs_ohne_abschluss(tmp_path, monkeypatch, caps
     # hier ist der Hauptordner ein Schein-Ordner (tmp_path, kein Repository) und pr_landen ersetzt.
     # Nur diese Eingangs-Pruefung wird ersetzt; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
     monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
+    monkeypatch.setattr(wm, "pruefweg_dateien", lambda *_: [])   # liest echtes Git; tmp_path ist kein Repo
     args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=False,
                            tests=None, papier=False)
     assert ts.cmd_landen(args) == erwartet

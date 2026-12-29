@@ -120,6 +120,10 @@ Freigabe einer vollständigen Installation. Details und Exit-Codes:
   noch Geheimnisfreiheit. Ein Export-Scan ersetzt kein fachliches Audit.
 - Regeln und Adapter sind keine Sicherheitsgrenze für beliebige fremde Projekte.
 
+## Sicherheit
+
+Schwachstellen bitte vertraulich melden: [SECURITY.md](SECURITY.md).
+
 ## Lizenz
 
 `ks-bau` steht unter der MIT-Lizenz ([LICENSE](LICENSE)); Inhaber ist Hans Henschel.

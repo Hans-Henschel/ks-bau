@@ -111,6 +111,7 @@ class Welt:
         ok("git", self._git)
         mp.setattr(wm, "_gh_json", self._gh_json)
         mp.setattr(wm, "_gh_bedingt", self._gh_bedingt)
+        mp.setattr(wm, "pruefweg_dateien", lambda *a: [])   # liest echtes Git; die Welt hat keins
         import rot_tor
         mp.setattr(rot_tor, "rot_tor_pruefen", lambda *a: (0, "ok"))
         import beispiel_vergleich as bv

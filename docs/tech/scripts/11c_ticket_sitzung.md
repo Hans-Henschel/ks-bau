@@ -27,6 +27,17 @@ Der Audit-Abdruck liest den eigenen Git-Diff als Bytes und dekodiert ihn mit UTF
 
 `landen` zaehlt den unveraendert gebildeten PR-Text konservativ in UTF-16-Einheiten plus einer Einheit je LF gegen die GitHub-Grenze 65536: `welle_merge._gh()` sendet den PR-Text unter Windows im Textmodus, der LF zu CRLF erweitert. Bei Ueberlaenge werden die laengsten `## `-Abschnitte vollstaendig als Ticket-Kommentare abgelegt. Jede Inhaltszeile erhaelt `> · ` (wie in `pruef_zeilen`); die Ueberschrift steht nur im zitierten Inhalt, nicht im festen Kommentar-Kopf mit Teilnummer und SHA-256. Der Teil-Schnitt reserviert unabhaengig von der Sitzung 512 UTF-16-Einheiten fuer die Sitzungsmarke (heutige UUID-Marke: 58); eine laengere echte Marke fuehrt zum lauten Abbruch vor dem ersten Versand. Jeder Teil einschliesslich Kopf und Sitzungsmarke haelt so die konservative Grenze ein. Die Ueberschrift bleibt im PR, darunter stehen Zeichenzahl und Links auf alle Teile. Vorhandene gleiche Teil-Texte werden nach Abtrennen der Sitzungsmarke und beidseitiger Vereinheitlichung von CRLF zu LF wiederverwendet, auch nach Teil-Versand in einer anderen Sitzung; fehlender Kommentar-Link oder ein weiterhin zu langer Text bricht vor Push und PR mit Exit 2 ab. `--nur-pruefen` zeigt die geplante Auslagerung (Laenge, Grenze, Abschnitte, Kommentarzahl) ohne Versand; ausreichende Auslagerung ist kein Mangel. Die Vorschau verwendet fuer neue Kommentare Platzhalter-Links; vor dem echten PR wird mit den zurueckgegebenen Links erneut gezaehlt. Das Zitatpraefix `> · ` verhindert die Lesung der Inhaltszeilen als Halt oder Wartet-/Erledigt-Stand; der ueberschriftsfreie Kopf verhindert die Fehllesung als `KS-PRUEFUNG`-Kommentar. Diese Zusicherung betrifft die bestehenden Leser `halte_tafel`, `wartet_marke` und `pruef_zeilen`, nicht beliebige kuenftige Leser; die Schliess-Gegenprobe kann solche Beleg-Kommentare dennoch als ungeklaerte Kommentare zaehlen (kein neuer Ausnahmefall).
 
+## Änderungen an den Prüfungen: `landen --pruefweg` (#5842)
+
+Berührt ein Antrag eine Datei aus den `-files ~=`-Zeilen der `.mergify.yml` auf `origin/main` (einzige Quelle der Muster, `pruefweg_dateien()` in `scripts/welle_merge.py`), kommt er nur mit dem Label `ks-pruefweg` in die Schlange.
+
+- Ohne Schalter hält `landen` nach dem Rebase und vor dem Push an (Exit 2) und nennt die Dateien und den Befehl.
+- Mit `--pruefweg "<Grund>"` geht der Grund mit den Dateien als Kommentar ans Ticket (nicht in den Antrag); das Label folgt nach grünem `ks-vortest`, unmittelbar vor dem Einreihen. Scheitert Kommentar oder Label, wird nicht eingereiht.
+- Leerer Grund oder der Platzhalter `<Grund>`: Exit 2. Ohne betroffene Datei bewirkt der Schalter nichts (Hinweis).
+- `--nur-pruefen` prüft gegen das örtliche `origin/main` und schreibt nichts; mit Schalter kündigt es nur an.
+- Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml` oder ohne solche Zeile hat der Schritt keine Wirkung.
+- Ein Label aus einem früheren Lauf wird abgenommen; jeder Lauf urteilt neu.
+
 ## W3: Herkunft, Zustand und Ersatz (#3190)
 
 Neue Plan-Köpfe tragen einmal Entstehungsdatum, Code-Stand und Ticket-Link;

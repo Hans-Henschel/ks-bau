@@ -287,6 +287,9 @@ MERGIFY_EINREIHEN = "@mergifyio queue"
 MERGIFY_AUSREIHEN = "@mergifyio dequeue"
 VORTEST_CHECK = "ks-vortest"
 NOTWEG_LABEL = "ks-notweg"
+# Aenderungen an den Pruefungen brauchen dieses Label; die Dateimuster stehen in .mergify.yml.
+PRUEFWEG_LABEL = "ks-pruefweg"
+PRUEFWEG_PLATZHALTER = "<Grund>"
 # Nur Meldetext (kein Tor): Hinweis auf Pannenhilfe, Regel regel_pannenhilfe (#1729).
 VORTEST_ROT_HINWEIS = " - fremder Test, klein? Pannenhilfe: Ursache beheben, nicht den Test (regel_pannenhilfe, Besitzer-Check zuerst)"
 VORTEST_WORKFLOW = "ks-vortest.yml"
@@ -1165,6 +1168,48 @@ def _pr_nachzug_unter_g(repo: str, hauptordner: str, nummer: str, commit: str, *
         return _pr_nachziehen_und_nachweisen(repo, hauptordner, nummer, commit)
     finally:
         g.__exit__(None, None, None)
+
+
+class PruefwegUnlesbar(RuntimeError):
+    """Regel-Datei, Muster oder Dateiliste nicht lesbar: nicht landen."""
+
+
+def pruefweg_grund_fehler(grund: str) -> str:
+    """Leer = Grund brauchbar, sonst die Meldung."""
+    if grund.strip() in ("", PRUEFWEG_PLATZHALTER):
+        return "--pruefweg braucht einen eigenen Grund, nicht leer und nicht den Platzhalter."
+    return ""
+
+
+def pruefweg_dateien(repo: str, commit: str) -> list[str]:
+    """Dateien von `commit` gegenueber origin/main, die eine `-files ~=`-Zeile der `.mergify.yml` auf origin/main
+    treffen (dort gilt die Regel). Kein Muster oder keine Regel-Datei: leer. Alte Pfade von Umbenennungen und
+    Loeschungen zaehlen mit."""
+    def lesen(*args):
+        lauf = _git(list(args), cwd=repo)
+        if lauf.returncode != 0:
+            raise PruefwegUnlesbar(f"git {' '.join(args)} gescheitert: {gekappt(lauf.stderr.strip(), 300)}")
+        return lauf.stdout
+
+    lesen("rev-parse", "--verify", "origin/main^{commit}")
+    if not lesen("ls-tree", "--name-only", "origin/main", "--", ".mergify.yml").strip():
+        return []
+    muster = []
+    for zeile in lesen("show", "origin/main:.mergify.yml").splitlines():
+        inhalt = zeile.strip()
+        if not re.match(r"""-\s+['"]?-files\b""", inhalt):
+            continue
+        treffer = re.fullmatch(r"""-\s+(['"]?)-files\s*~=\s*(\S+?)\1(?:\s+#.*)?""", inhalt)
+        if not treffer:
+            raise PruefwegUnlesbar(f"Muster in .mergify.yml nicht lesbar: {inhalt}")
+        try:
+            muster.append(re.compile(treffer.group(2)))
+        except re.error as exc:
+            raise PruefwegUnlesbar(f"Muster in .mergify.yml nicht lesbar: {inhalt} ({exc})") from exc
+    if not muster:
+        return []
+    namen = lesen("diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}").split("\0")
+    return sorted(n for n in namen if n and any(m.search(n) for m in muster))
 
 
 def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),
