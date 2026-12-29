@@ -1,6 +1,9 @@
 """#6048: Reminder gelesen/bestaetigt; CWD ist Ticket-Worktree.
 Muss-Abhaengigkeiten: ks_gate.js -> _pi_fakten/meta -> run_adapter/cmd_build
 -> build_node -> classify/entscheide. Neue Abhaengigkeiten: leer.
+Nachbesserung: build_node/plan_fp_bau -> plan_wurzel/_plan_pruefwert;
+mit Plan-Papieren unveraendert, ohne Plan-Papiere keine Papier-Abhaengigkeit.
+Bestehende Quittungs-Tests bleiben unveraendert; docs/tech: BAU_MELDUNG leer.
 Vorab/Verify RED: alter Waechter blockiert ohne Urteil nach einem Aufruf;
 test_gate_zweiter_versuch_erlaubt verlangt Wiederholung und Durchlass.
 V1: echtes Node fuer den Subprozess-Vertrag. V3/V8: nur Kopie mit 2000/4000 ms
@@ -198,6 +201,26 @@ def test_ausfall_mit_commit_geht_zum_test(monkeypatch, testcode, erwartet, beleg
     assert _situation(result) == erwartet
     assert not result.get("abbruch_grund")
     assert es.classify(state, quelle="bau") is es.Situation.GRUEN
+
+
+@pytest.mark.parametrize("plan_docs", [None, ["plan.md"]])
+def test_quittung_ohne_plan_braucht_keinen_papierbaum(monkeypatch, plan_docs):
+    # Nearest: test_build_node_meldung_aus_letzter_stdout_zeile prueft die
+    # Meldung, nicht die optionale Papier-Abhaengigkeit. Verify RED: ohne
+    # Plan scheiterte build_node vor der Quittung an plan_wurzel().
+    # Mit Plan muss ein Wurzelfehler weiterhin laut bleiben (kein Fallback).
+    def papier_fehlt(state):
+        raise gp._wurzeln.WurzelFehler("Papier fehlt")
+
+    monkeypatch.setattr(gp, "plan_wurzel", papier_fehlt)
+    state = _state(plan_docs=plan_docs, plan_fp_bau="alte Fassung")
+    if plan_docs:
+        with pytest.raises(gp._wurzeln.WurzelFehler, match="Papier fehlt"):
+            _build_node_mit_stdout(monkeypatch, state, 3, '{"meldung":"Inhalt"}')
+    else:
+        result = _build_node_mit_stdout(monkeypatch, state, 3, '{"meldung":"Inhalt"}')
+        assert result["bau_meldung"] == "Inhalt"
+        assert result["plan_fp_bau"] is None
 
 
 @pytest.mark.parametrize("art", ["blockiert", ""])

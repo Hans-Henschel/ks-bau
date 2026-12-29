@@ -2012,8 +2012,14 @@ def build_node(state: GraphState) -> dict:
     # Ohne gesetzte Marke bleibt die Rueckgabe fuer Alt-Aufrufer unveraendert.
     if state.get("einwaende_entschieden"):
         marke_updates["einwaende_entschieden"] = False
-    fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state.get("plan_docs"))
-    marke_updates["plan_fp_bau"] = fp if state.get("plan_docs") else None
+    # Ohne Plan-Papiere gibt es nichts zu fingerprinten. Insbesondere keine
+    # Papier-Wurzel aufloesen: sie ist dann keine Abhaengigkeit des Bau-Aufrufs
+    # (#6048: Quittungs-Tests scheiterten schon vor dem Werkzeug-Ergebnis).
+    if state.get("plan_docs"):
+        fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state["plan_docs"])
+    else:
+        fp, grund = None, "keine Plan-Papiere"
+    marke_updates["plan_fp_bau"] = fp
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
