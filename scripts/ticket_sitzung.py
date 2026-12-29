@@ -732,7 +732,7 @@ def _issue_finden(nr):
     return daten
 
 
-DRINGLICHKEIT_WERTE = ("d1", "d2", "d3")             # Skala: REFERENZ_Ticketzeilen-Vertrag.md §Dringlichkeit
+DRINGLICHKEIT_WERTE = ("d1", "d2", "d3")             # Skala: regel_ticket_start_auftrag_mini, „Dringlichkeit“
 NOTWENDIGKEIT_WERTE = ("muss", "soll", "kann")       # Wert der Unter-Tickets (SYS-TRIAGE-01)
 
 
@@ -4734,7 +4734,7 @@ def _werkzeug_in_kalter_stern(ordner, grund, nur_pruefen=False):
             inhalt = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=d",
                          "origin/main..HEAD", cwd=str(ordner))
             verschieden = set(inhalt.stdout.split("\0"))
-            # Papier-/Werkstatt-Neuzugaenge brauchen ihren Sortiereintrag in kalter-stern.
+            # Ohne Sortiereintrag ist ein Neuzugang Produkt; wer in kalter-stern bleibt, braucht seinen Eintrag.
             return [p for p in diff.stdout.split("\0")
                     if p and p != REGEL_DATEI and p in verschieden and seite(p, regeln) == "produkt"]
 
@@ -4753,9 +4753,10 @@ def _werkzeug_in_kalter_stern(ordner, grund, nur_pruefen=False):
         if grund is None:
             return ("ABBRUCH: %d Dateien%s: Werkzeug gehört nach `ks-bau`.\n%s\n"
                     "Auswege: Dateien aus dem Antrag nehmen und in `ks-bau` landen oder "
-                    '--werkzeug-in-kalter-stern "<Grund>" verwenden.\n'
+                    '--werkzeug-in-kalter-stern "<Grund>" verwenden. Bleibt eine Datei in kalter-stern, braucht sie '
+                    "einen Eintrag mit Grund und art in %s.\n"
                     "Unerwartet? Zuerst den Zweig mit `git rebase origin/main` auf den heutigen Stand setzen."
-                    % (len(produkt), basis_hinweis, "\n".join(produkt)), "", "")
+                    % (len(produkt), basis_hinweis, "\n".join(produkt), REGEL_DATEI), "", "")
         liste = "\n".join("- " + " ".join(p.splitlines()) for p in produkt)
         hinweis = "WERKZEUG-IN-KALTER-STERN: %d Dateien · Grund: %s%s" % (
             len(produkt), " ".join(grund.split()), basis_hinweis)

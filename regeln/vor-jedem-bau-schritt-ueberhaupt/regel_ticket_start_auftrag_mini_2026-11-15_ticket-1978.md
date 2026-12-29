@@ -34,7 +34,7 @@ Wege je Werkzeug: Der Weg ist Orca (`orca_ticket.py auf`, erster Punkt); die Cla
 
 Scheitert das Öffnen, meldet der Router es laut und Hans öffnet selbst.
 
-**KS-Bau-Weg (gilt, sobald das Repo `ks-bau` steht und der Produkt-Code dort liegt, W-KSBAU-6; bis dahin bleibt der heutige Weg):** `ks-bau` läuft als Fremd-Projekt ohne Sonderfall über den Fremd-Weg oben (Grundkopie `Bau_System.fremd/ks-bau/_haupt`, Werkstück `Bau_System.fremd/ks-bau/<nr>`). Ein Ticket, das Produkt-Dateien ändert, trägt `projekt:ks-bau`; ein reines Papier-Ticket trägt die Marke nicht. Welche Datei Produkt und welche Papier ist, entscheidet `config/ks_bau_sortierung.json`. Mit Marke landet das Ticket zweimal: die Produkt-Dateien mit `python scripts/ticket_sitzung.py landen <nr>` im Repo `ks-bau`, das Papier mit `landen <nr> --papier` in der Werkstatt (Plan-Papier bleibt im Bereich `bau-system`, auch mit Marke: `plan_pfad()` in `scripts/papier_pfade.py`). Liegt im Werkstück keine Änderung, gibt es nur die Papier-Landung. Trägt `ks-projekt.json` das Feld `"pruefung": "gehostet"`, prüft GitHub am Merge-Antrag statt eines lokalen Testlaufs (Doku `docs/tech/scripts/11c_ticket_sitzung.md`). Die Grundkopie wird wie der Hauptordner nie von Hand editiert: ein Eingriff blockiert ihren ff-only-Abgleich in `_grundkopie_holen()`.
+**KS-Bau-Weg (gilt, sobald das Repo `ks-bau` steht und der Produkt-Code dort liegt, W-KSBAU-6; bis dahin bleibt der heutige Weg):** `ks-bau` läuft als Fremd-Projekt ohne Sonderfall über den Fremd-Weg oben (Grundkopie `Bau_System.fremd/ks-bau/_haupt`, Werkstück `Bau_System.fremd/ks-bau/<nr>`). Ein Ticket, das Produkt-Dateien ändert, trägt `projekt:ks-bau`; ein reines Papier-Ticket trägt die Marke nicht. Welche Datei Produkt und welche Papier ist, entscheidet `config/ks_bau_sortierung.json` (Grundsatz: `regeln/bei-konzept-und-planungsarbeit/regel_oeffentlich_ist_der_normalfall_2026-12-29_ticket-5942.md`). Mit Marke landet das Ticket zweimal: die Produkt-Dateien mit `python scripts/ticket_sitzung.py landen <nr>` im Repo `ks-bau`, das Papier mit `landen <nr> --papier` in der Werkstatt (Plan-Papier bleibt im Bereich `bau-system`, auch mit Marke: `plan_pfad()` in `scripts/papier_pfade.py`). Liegt im Werkstück keine Änderung, gibt es nur die Papier-Landung. Trägt `ks-projekt.json` das Feld `"pruefung": "gehostet"`, prüft GitHub am Merge-Antrag statt eines lokalen Testlaufs (Doku `docs/tech/scripts/11c_ticket_sitzung.md`). Die Grundkopie wird wie der Hauptordner nie von Hand editiert: ein Eingriff blockiert ihren ff-only-Abgleich in `_grundkopie_holen()`.
 
 **Prüf-Stufe in der Start-Meldung.** Die Start-Meldung des Bau-Starts (Kern, Halte-Liste) nennt die Prüf-Stufe des Tickets mit Grund in einer Zeile; den Vorschlag trägt der Abschnitt „Prüf-Stufe" in `Auftrag.md`. Hans' Wort zur Stufe gilt sofort (herunter als sein Handgriff); Regel `regel_pruef_stufe` (ab W1, siehe dort „Wirksam ab").
 
@@ -79,7 +79,17 @@ Scheitert das Öffnen, meldet der Router es laut und Hans öffnet selbst.
 
 Hängt ein Ticket an einem anderen, trägt es die Abhängigkeit „blocked by“ (`gh issue edit <nr> --add-blocked-by <andere>`), nicht nur einen Satz im Text.
 
-Jedes offene Wurzel-Ticket trägt genau eine Marke `dringlichkeit:d1`, `:d2` oder `:d3` (Skala: `docs/referenz/REFERENZ_Ticketzeilen-Vertrag.md` §Dringlichkeit); bei `d1` steht im Ticket eine Zeile `D1: <Ticket, das wartet, oder Halbsatz Schaden>`. Jedes offene Unter-Ticket trägt genau eine Marke `notwendigkeit:muss`, `:soll` oder `:kann` aus dem Plan des Eltern-Tickets (Grund: Nur `muss` geht in den Bau, `AGENTS.md`, „Bestandteil-Triage“). Wer ein Ticket anlegt, setzt sie; wechselt ein Ticket die Ebene, wechselt die Marke. Der Zustand folgt aus offen oder zu und den Marken `geparkt`, `laeuft`, `wartet-auf-hans`.
+Jedes offene Wurzel-Ticket trägt genau eine Marke `dringlichkeit:d1`, `:d2` oder `:d3` (Skala: nächster Absatz „Dringlichkeit“); bei `d1` steht im Ticket eine Zeile `D1: <Ticket, das wartet, oder Halbsatz Schaden>`. Jedes offene Unter-Ticket trägt genau eine Marke `notwendigkeit:muss`, `:soll` oder `:kann` aus dem Plan des Eltern-Tickets (Grund: Nur `muss` geht in den Bau, `AGENTS.md`, „Bestandteil-Triage“). Wer ein Ticket anlegt, setzt sie; wechselt ein Ticket die Ebene, wechselt die Marke. Der Zustand folgt aus offen oder zu und den Marken `geparkt`, `laeuft`, `wartet-auf-hans`.
+
+### Dringlichkeit — eigene Skala, nicht die Fund-Klassen
+
+Die Buchstaben `A`–`D` der Fund-Triage (`AGENTS.md`, „Fund-Triage und Parken“) ordnen einen neuen Fund danach, ob er überhaupt ein To-Do wird; über die Baureihenfolge eines bestehenden Tickets sagen sie nichts. Deshalb eine eigene Skala:
+
+- **D1:** hält anderes auf oder richtet laufend Schaden an.
+- **D2:** wertvoll, blockiert aber nichts.
+- **D3:** kann warten, ohne dass etwas teurer wird.
+
+Bei `D1` steht der Beleg mit dem Präfix `D1:`, entweder das wartende Ticket oder ein Halbsatz Schaden; fehlt er, ist das ein Befund. Sitzen zwei Vorhaben in derselben Zone, läuft das mit der niedrigeren `D`-Stufe zuerst; bei Gleichstand entscheidet der Auftraggeber.
 
 ## Delegator
 

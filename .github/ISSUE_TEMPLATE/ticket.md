@@ -28,7 +28,7 @@ Labels (einmalig angelegt, von Werkzeug/Sitzung gesetzt):
 - wartet-auf-hans   Sitzung hält an und braucht Hans; immer mit grund:<wert>.
 - grund:<wert>      Warum gehalten wird: sperre | konflikt | landung | ziel | aktivierung.
 - weg:schlank / weg:alt   PR-Marke: aus welchem Weg des Sets die PR stammt (Messquelle).
-- dringlichkeit:d1|d2|d3   Wurzel-Ticket: Dringlichkeit (Skala: docs/referenz/REFERENZ_Ticketzeilen-Vertrag.md).
+- dringlichkeit:d1|d2|d3   Wurzel-Ticket: Dringlichkeit (Skala: regel_ticket_start_auftrag_mini, „Dringlichkeit“).
 - notwendigkeit:muss|soll|kann   Unter-Ticket: Wert aus dem Plan des Eltern-Tickets. Regel: regeln/vor-jedem-bau-schritt-ueberhaupt/regel_ticket_start_auftrag_mini_2026-11-15_ticket-1978.md.
 - rebase:<n>        Wie oft der Zweig vor dem Landen neu aufgesetzt wurde (n = Wiederholungen
                     nach dem ersten Rebase; Messquelle für die Auswertung).

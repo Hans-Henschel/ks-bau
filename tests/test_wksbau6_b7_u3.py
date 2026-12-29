@@ -184,6 +184,31 @@ def test_weg_von_ordner_mit_fehlendem_klon_bleibt_ks_bau(welt):
     assert ts.weg_von("9602", alt) == "alt"
 
 
+# --- W-KSBAU-9.2: Lande-Halt --------------------------------------------------------------------------------------
+
+
+def test_landen_unbekannter_ort_haelt_an(welt):
+    """Gefangener Fehler: eine neue Datei an unbekanntem Ort rutscht in die Werkstatt, oder ein Bauplan blockiert.
+    Echte Sortierliste und echter Git-Vergleich in `_werkzeug_in_kalter_stern()`."""
+    ordner = welt.ordner("o_werk", welt.alt_bare)
+    regel_pfad = "config/ks_bau_sortierung.json"
+    echt = Path(__file__).resolve().parents[1] / regel_pfad
+    _schreibe(ordner, regel_pfad, echt.read_text(encoding="utf-8"))
+    _g(ordner, "add", "-A")
+    _g(ordner, "commit", "-m", "Sortierliste")
+    _g(ordner, "push", "origin", "HEAD:main")
+    _schreibe(ordner, "docs/" + "vorhaben/neu/BAUPLAN_X.md", "Plan\n")
+    _g(ordner, "add", "-A")
+    _g(ordner, "commit", "-m", "Bauplan")
+    assert ts._werkzeug_in_kalter_stern(ordner, None) == ("", "", "")
+    _schreibe(ordner, "neu/anleitung.md", "Anleitung\n")
+    _g(ordner, "add", "-A")
+    _g(ordner, "commit", "-m", "Anleitung")
+    mangel, _, _ = ts._werkzeug_in_kalter_stern(ordner, None)
+    assert mangel.startswith("ABBRUCH: 1 Dateien"), mangel
+    assert "neu/anleitung.md" in mangel.splitlines() and "BAUPLAN_X" not in mangel
+
+
 # --- T7-42 / T7-56 --------------------------------------------------------------------------------------------
 
 def test_weg_von_ohne_ordner_nimmt_klon_zweig_papier_ordner_und_vermerk(welt):
@@ -1884,7 +1909,8 @@ def test_vier_skripte_loesen_den_papier_ort_ueber_papier_basis_auf(skript, tmp_p
 _SORTIERUNG = {"version": 1, "quelle": "test", "semantik": "test",
                "produkt": [{"muster": "scripts/**", "grund": "t"}, {"muster": ".claude/**", "grund": "t"},
                            {"muster": "config/**", "grund": "t"}],
-               "ausschluss": [], "einzeln": []}
+               # W-KSBAU-9.2: der Rest ist Produkt, die haus-eigene Datei braucht ihre Zeile.
+               "ausschluss": [], "einzeln": [{"pfad": "haus/h.py", "seite": "papier", "grund": "t"}]}
 _HOOK_JSON = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
     {"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/scripts/hooks/x.sh"}]}]}}
 _BASIS_LISTE = ["C3\tscripts/a.py\t1", "C5\tscripts/b.py\t1", "HOOK\t.claude/settings.json\t1", "SH\tscripts/c.py\t1"]

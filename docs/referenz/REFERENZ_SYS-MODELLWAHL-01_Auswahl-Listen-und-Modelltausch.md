@@ -83,6 +83,5 @@ Der W8-E5-Rest „Überarbeitung der Modellkarte“ wurde am 2026-10-04 durch Ha
 ## Wo der Rest steht
 
 - Stärke, Freigabe und Abrufnamen: [Modellkarte](./REFERENZ_Modell-Kategorien-v0.md), maschinell gelesen durch `scripts/modellkarte.py` `kategorie_quelle`.
-- Konten und Preise mit Frische-Vorbehalt: [Referenz opencode-Provider und Preise](./REFERENZ_SYS-MODELLWAHL-01_opencode-Provider-und-Preise.md).
 - Trigger und Review des agy-Rests: Ticket `SYS-AGY-KONTINGENT-01` im [RENOVATION_PLAN](../vorhaben/RENOVATION_PLAN.md); die Referenz trägt die übrigen Park-Felder, kein Park-Register-Eintrag.
 - Entstehung, Prüf-Urteile und historische Messwerte: die sechs Herkunftspapiere oben; sie sind kein zweiter Pflege-Ort für die lebenden Listen.

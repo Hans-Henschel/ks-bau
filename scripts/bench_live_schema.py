@@ -524,8 +524,8 @@ LEDGER_CHAIN_REPAIRS = (
 )
 
 # --- finding_recorded (W-SBL-Exec-1) — eigener, entkoppelter Ereignis-Vertrag ----
-# Feld-Vertrag aus REFERENZ_SYS-BENCH-01_Ausfuehrungsbefunde.md (Lesart-Tabelle +
-# "Geplanter Set-D-Andockpunkt"-Mindestfelder). `set` ist Teil des Umschlags oben.
+# Feld-Vertrag: docs/tech/scripts/8g_bench_live_befunde.md (Lesart-Tabelle +
+# Mindestfelder des Rekorders). `set` ist Teil des Umschlags oben.
 # Design-Entscheidung (Skeptiker-Empfehlung, W-SBL-Exec-1): das REFERENZ-Feld
 # "Ergebnis" ist bewusst in `beobachtung` (was passierte, ohne Deutung) + `wirkung`
 # (Zeit/Kosten/Blockade/Nacharbeit) zerlegt — es gibt KEIN separates `ergebnis`-Feld.
