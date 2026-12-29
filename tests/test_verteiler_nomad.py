@@ -553,7 +553,13 @@ def test_starten_wartet_auf_agent_health(nomad, monkeypatch, capsys, beendet):
 
 
 def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
+    from tests.test_verteiler import git
     klon, arbeit = tmp_path / 'klon', tmp_path / 'arbeit'
+    server = tmp_path / 'server.git'
+    klon.mkdir()
+    server.mkdir()
+    git(klon, 'init', '-q')
+    git(server, 'init', '--bare', '-q')
     monkeypatch.setenv('KS_WORKER_KLON', str(klon))
     monkeypatch.setenv('KS_WORKER_ARBEIT', str(arbeit))
     monkeypatch.setenv('NOMAD_ALLOC_ID', 'allocation-eigen')
@@ -564,7 +570,8 @@ def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
     monkeypatch.setattr(w, 'schutz', schutz)
     monkeypatch.setattr(w, 'modul', lambda *args: SimpleNamespace(
         anfragen=lambda *a, **kw: None, verborgen_kwargs=n.verborgen_kwargs))
-    a = {'auftrag': 'auftrag', 'worker_klon': 'fremder-klon', 'arbeitsordner': 'fremde-arbeit',
+    a = {'auftrag': 'auftrag', 'server': str(server),
+         'worker_klon': 'fremder-klon', 'arbeitsordner': 'fremde-arbeit',
          'status_datei': str(tmp_path / 'fremder-status.json'), 'helfer_lauf': True, 'eingereicht': 0}
     assert w.ausfuehren(a) == 75
     assert gesehen == [str(klon)]
