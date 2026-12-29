@@ -1258,12 +1258,14 @@ def test_m1_kind_erbt_bestimmte_orte(messwelt, messgrenzen, tmp_path, monkeypatc
     monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten",
         "stellung": "raeumen", "go": "Test", "wurzel": str(fremd / "RTS-BR")}])
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
-    popen = subprocess.Popen
     def starten(argv, **kw):
         code = ("import sys,json; sys.path.insert(0,sys.argv[1]); import wurzeln; "
                 "o=wurzeln.systemorte(); print(json.dumps([o.hauptordner,"
                 "o.arbeitsordner_dach,o.fremd_ordner,o.installierte_kopie]))")
-        kind = popen([sys.executable, "-c", code, str(installiert / "scripts")], **kw)
+        kind = subprocess.Popen(
+            [sys.executable, "-c", code, str(installiert / "scripts")],
+            cwd=kw["cwd"], env=kw["env"], stdin=kw["stdin"],
+            stdout=kw["stdout"], stderr=kw["stderr"], **verborgen_kwargs())
         assert kind.wait(timeout=30) == 0
         return kind
     monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(

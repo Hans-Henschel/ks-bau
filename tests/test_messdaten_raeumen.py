@@ -2449,9 +2449,11 @@ def raeum(s, runtime, **kw):
 
 
 @pytest.mark.parametrize("ausfuehren,orte,kern", [(False, M1, True), (True, [], True),
-    (True, [{**M1[0], "go": " "}], True), (True, [{**M1[0], "stellung": "melden"}], True),
+    (True, [{"go": " "}], True), (True, [{"stellung": "melden"}], True),
     (True, M1, False)])
 def test_plan_drei_freigaben_vor_umbenennen(auswahl_welt, tmp_path, ausfuehren, orte, kern):
+    # Erst nach m1_testort kopieren, damit nur die jeweilige Freigabe abweicht.
+    orte = [{**M1[0], **ort} for ort in orte]
     root, runs = auswahl_welt
     s = waehlen(root)
     rt = tmp_path / "runtime"
