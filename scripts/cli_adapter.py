@@ -3045,8 +3045,8 @@ def _pi_fakten(obj, fakten):
                     if not isinstance(block, dict) or block.get("type") != "text":
                         continue
                     text = block.get("text")
-                    if isinstance(text, str) and "KS-GATE-AUSFALL" in text:
-                        fakten.werkzeug_ausfall = text[text.index("KS-GATE-AUSFALL"):]
+                    if isinstance(text, str) and text.startswith("KS-GATE-AUSFALL"):
+                        fakten.werkzeug_ausfall = text
         elif (obj.get("isError") is False
               and obj.get("toolName") in ("write", "edit", "bash", "powershell", "read")):
             fakten.werkzeug_ausfall = None

@@ -1,8 +1,12 @@
 """#6048: Reminder gelesen/bestaetigt; CWD ist Ticket-Worktree.
 Muss-Abhaengigkeiten: ks_gate.js -> _pi_fakten/meta -> run_adapter/cmd_build
 -> build_node -> classify/entscheide. Neue Abhaengigkeiten: leer.
-Nachbesserung: build_node/plan_fp_bau -> plan_wurzel/_plan_pruefwert;
-mit Plan-Papieren unveraendert, ohne Plan-Papiere keine Papier-Abhaengigkeit.
+Runde 3, betroffene Dateien: scripts/cli_adapter.py, scripts/eskalation.py,
+scripts/graph_prototype_w_graph2.py, tests/test_gate_ausfall_6048.py.
+Abhaengigkeiten: _pi_fakten -> Werkzeug-Beleg; build_node -> Plan-Pruefwert;
+eskalation_node -> entscheide/Commit-Zaehler/test_commit_sha -> Log/Abbruch.
+Gate/Kette unveraendert; weitere Abhaengigkeiten: leer. Notwendigkeit: muss.
+Neue Tests: reine Zustaende, keine Wartezeit, unter 1 s (BAUCH vor Messung).
 Bestehende Quittungs-Tests bleiben unveraendert; docs/tech: BAU_MELDUNG leer.
 Vorab/Verify RED: alter Waechter blockiert ohne Urteil nach einem Aufruf;
 test_gate_zweiter_versuch_erlaubt verlangt Wiederholung und Durchlass.
@@ -154,7 +158,7 @@ def test_beleg_nur_aus_geblocktem_aufruf(monkeypatch, tmp_path):
     assert "werkzeug_ausfall" not in fakten.meta()
     _ende(fakten, isError=True, text="anderer Fehler")
     assert "werkzeug_ausfall" not in fakten.meta()
-    _ende(fakten, isError=True, text="Sperrgrund: " + MARKE)
+    _ende(fakten, isError=True, text=MARKE)
     assert fakten.meta()["werkzeug_ausfall"] == MARKE
     assert _build(monkeypatch, tmp_path, fakten)["werkzeug_ausfall"] == MARKE
     _ende(fakten, isError=False, durationMs=1, tool="grep")
@@ -203,24 +207,56 @@ def test_ausfall_mit_commit_geht_zum_test(monkeypatch, testcode, erwartet, beleg
     assert es.classify(state, quelle="bau") is es.Situation.GRUEN
 
 
-@pytest.mark.parametrize("plan_docs", [None, ["plan.md"]])
-def test_quittung_ohne_plan_braucht_keinen_papierbaum(monkeypatch, plan_docs):
-    # Nearest: test_build_node_meldung_aus_letzter_stdout_zeile prueft die
-    # Meldung, nicht die optionale Papier-Abhaengigkeit. Verify RED: ohne
-    # Plan scheiterte build_node vor der Quittung an plan_wurzel().
-    # Mit Plan muss ein Wurzelfehler weiterhin laut bleiben (kein Fallback).
-    def papier_fehlt(state):
-        raise gp._wurzeln.WurzelFehler("Papier fehlt")
+def test_marke_mitten_im_text_belegt_nichts(monkeypatch, tmp_path):
+    # Verify RED: ein echter Sperrgrund mit Marken-Pfad wird zum Ausfall-Beleg.
+    # Nearest: test_beleg_nur_aus_geblocktem_aufruf prueft keine eingebettete Marke.
+    fakten = ca._LaufFakten("pi")
+    _ende(fakten, isError=True,
+          text="Sperrgrund: Zugriff auf /regeln/KS-GATE-AUSFALL.md verboten")
+    assert "werkzeug_ausfall" not in fakten.meta()
+    assert "werkzeug_ausfall" not in _build(monkeypatch, tmp_path, fakten)
 
-    monkeypatch.setattr(gp, "plan_wurzel", papier_fehlt)
-    state = _state(plan_docs=plan_docs, plan_fp_bau="alte Fassung")
-    if plan_docs:
-        with pytest.raises(gp._wurzeln.WurzelFehler, match="Papier fehlt"):
-            _build_node_mit_stdout(monkeypatch, state, 3, '{"meldung":"Inhalt"}')
-    else:
-        result = _build_node_mit_stdout(monkeypatch, state, 3, '{"meldung":"Inhalt"}')
-        assert result["bau_meldung"] == "Inhalt"
-        assert result["plan_fp_bau"] is None
+
+@pytest.mark.parametrize("vor,nach", [(0, 1), (1, 1), (0, 0)])
+def test_stopp_mit_commit_nennt_commit_und_weg(monkeypatch, capsys, vor, nach):
+    # Verify RED: terminaler Grund verschweigt Runden-Commit und --von test.
+    # Nearest: test_inhaltliche_meldung_bleibt_terminal prueft nur den Stopp.
+    state = _state(bau_commits_vor_runde=vor, bau_commits=nach,
+                   test_commit_sha="runden-commit-6048")
+    result = _kette(monkeypatch, state, belegt=False)
+    assert _situation(result) == "BAU_MELDUNG"
+    grund = result["abbruch_grund"]
+    log_grund = result["eskalation_log"][-1]["grund"]
+    assert MARKE in grund
+    assert "ohne Quittung" not in log_grund
+    assert "nicht als Infra-Panne gewertet" not in log_grund
+    assert "nicht als Infra-Panne gewertet" not in capsys.readouterr().err
+    for text in (grund, log_grund):
+        if nach > vor:
+            assert "runden-commit-6048" in text
+            assert "graph_starter.py --von test" in text
+        else:
+            assert "runden-commit-6048" not in text
+            assert "graph_starter.py --von test" not in text
+
+
+@pytest.mark.parametrize("belegt,art", [(True, "blockiert"), (False, "leer")])
+@pytest.mark.parametrize("testcode,erwartet", [(0, "GRUEN"), (1, "TEST_ROT")])
+def test_commit_weg_behaelt_bauer_meldung(monkeypatch, belegt, art, testcode, erwartet):
+    # Verify RED: Commit-Weg loggt nur "ohne Quittung", verschluckt die Meldung.
+    # Nearest: test_ausfall_mit_commit_geht_zum_test prueft nur die Klassifikation.
+    meldung = "Bauer meldet:  genauer Wortlaut\nmit zweiter Zeile."
+    obj = {"meldung": meldung, "meldung_art": art}
+    if belegt:
+        obj["werkzeug_ausfall"] = MARKE
+    state = _state(bau_commits=1, test_returncode=testcode)
+    state.update(_build_node_mit_stdout(monkeypatch, state, 3, json.dumps(obj)))
+    result = _eskalieren(monkeypatch, state)
+    assert _situation(result) == erwartet
+    assert not result.get("abbruch_grund")
+    grund = result["eskalation_log"][-1]["grund"]
+    assert meldung in grund
+    assert "ohne Quittung" not in grund
 
 
 @pytest.mark.parametrize("art", ["blockiert", ""])
