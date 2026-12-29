@@ -328,7 +328,8 @@
           "marke": "Haken Claude",
           "datei": ".claude/settings.json",
           "deny": [
-            "Edit(//**/01_Bau_System/Bau_System/**)"
+            "Edit(//**/01_Bau_System/Bau_System/**)",
+            "Edit(//**/kalter-stern/_haupt/**)"
           ]
         },
         {
@@ -2062,6 +2063,7 @@
     {"werkzeug": "read", "muster": "G:/config.txt", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "read", "muster": "~/.pi/agent/auth.json", "gehoert_zu": "zugangsdaten-nicht-anfassen"},
     {"werkzeug": "edit", "muster": "*/Bau_System/*", "gehoert_zu": "hauptordner-hand-edit"},
+    {"werkzeug": "edit", "muster": "*/kalter-stern/_haupt/*", "gehoert_zu": "hauptordner-hand-edit"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter.py an*", "gehoert_zu": "schalter-nur-hans"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter.py aus*", "gehoert_zu": "schalter-nur-hans"},
     {"werkzeug": "bash", "muster": "*vertretung_schalter an*", "gehoert_zu": "schalter-nur-hans"},
@@ -2105,6 +2107,8 @@
   ],
   "sperren_go": [
     "Sperren-Go: 2026-12-28 sha:13fa2fe69b00 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
-    "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587"
+    "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
+    "Sperren-Go: 2026-12-29 sha:f196d06f5158 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
+    "Sperren-Go: 2026-12-29 sha:298d21511069 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669"
   ]
 }

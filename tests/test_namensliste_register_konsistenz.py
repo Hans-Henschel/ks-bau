@@ -54,6 +54,10 @@ def test_grundkopie_paar_namen_gleich_den_konstanten():
     assert codex_user_einstieg.KLON_PAAR == (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
                                              ticket_sitzung.GRUNDKOPIE)
     assert ticket_sitzung.PAPIER_PROJEKT == wurzeln.PAPIER_ORDNERNAME
+    # B′8.1: genau zwei Grundkopien - Werkzeug-Projekt und kuenftige Papier-Grundkopie.
+    assert set(mainfolder.GRUNDKOPIE_PAARE) == {
+        (ticket_sitzung.WERKZEUG_PROJEKT.casefold(), ticket_sitzung.GRUNDKOPIE),
+        (ticket_sitzung.PAPIER_PROJEKT.casefold(), ticket_sitzung.GRUNDKOPIE)}
     assert set(mainfolder.MAIN_SEGMENTE) == {"01_agent", "bau_system"}
 
 
