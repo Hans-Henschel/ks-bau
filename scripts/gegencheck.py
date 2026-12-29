@@ -2447,6 +2447,8 @@ Nenne konkrete Test-ID, Quelle, Ausloeser und Folge. Doppelung verletzt Z5
 (KLASSE: Kern); ein fehlendes Pflichtfeld ist KLASSE: Pflichtfrage.
 Keine pauschale Ablehnung grüner Absicherungstests: der zusätzliche Fehler
 entscheidet. Fehlt Prüfmaterial, melde PRUEFBLOCKADE statt erfundenem GO.
+Fehlt der Bau-Bericht, ist das nur bei neuen oder geänderten Tests im Diff
+PRUEFBLOCKADE; ohne solche Tests entfällt die Testfrage.
 
 Prüfmaterial-Vertrag für Graph und Hand-Weg: Bau-Bericht, neue Tests und
 vorhandene Nachbartests müssen erreichbar sein. Der --prompt-file-Auftrag
@@ -4655,6 +4657,25 @@ def _audit_start(args, pruefung_id, pairing):
             plan_wurzel = Path(wurzeln.papier_basis(workspace_root=str(_HERE.parent)))
         except wurzeln.WurzelFehler as exc:
             raise pruef_zeilen.PruefZeilenFehler(f"Audit: {exc}") from exc
+    from pruef_unterlagen import _stderr
+    import shlex
+
+    prompt_file = getattr(args, "prompt_file", None)
+    if prompt_file is not None:
+        prompt = Path(prompt_file)
+        try:
+            prueftext = prompt.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            # Der Unterlagen-Hinweis ist kein neues Tor; bestehender Laufweg bleibt.
+            _stderr("[AUDIT] Hinweis: Bau-Bericht-Abschnitt nicht lesbar: %s\n" % exc)
+        else:
+            if not re.search(r"^## Bau-Bericht(?:[ \t(]|$)", prueftext, re.MULTILINE):
+                befehl = "python %s --prompt-file %s --wurzel %s --out %s" % (
+                    shlex.quote(str(_HERE / "pruef_unterlagen.py")),
+                    shlex.quote(str(prompt)), shlex.quote(str(repo)),
+                    shlex.quote(str(prompt.with_name(prompt.stem + "_mit_unterlagen.md"))))
+                _stderr("[AUDIT] Hinweis: Abschnitt '## Bau-Bericht' fehlt; Unterlagen "
+                        "erstellen mit: %s\n" % befehl)
     return audit_code_review.AuditLauf(
         repo, ticket, pruefung_id, docs, plan_wurzel=plan_wurzel)
 

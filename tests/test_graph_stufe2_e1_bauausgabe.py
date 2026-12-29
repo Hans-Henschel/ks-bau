@@ -99,17 +99,18 @@ def test_aus_gibt_returncode_und_planstand_ohne_ausgabe_zurueck(tmp_path, monkey
     st = _build_state(tmp_path)          # Feld fehlt ganz = Alt-Aufrufer
     out, _ = _run_build_node(
         monkeypatch, st, _Result(rc=1, out="Zeile A\n\nZeile B\n"))
-    # #3236 E9.2: Audit-Bericht reist auch ohne die E1-Diagnosefelder.
+    # #5815: Audit-Bericht reist mit Rundenkopf, auch ohne E1-Diagnosefelder.
     assert out == {"build_returncode": 1, "plan_fp_bau": None,
-                   "bau_bericht": "Zeile A\n\nZeile B\n\n"}
+                   "bau_bericht": "## Bau-Nachlauf (Exit 1) · Runde 1 · Stand unbekannt\n\nZeile A\n\nZeile B\n\n"}
     assert "build_output_tail" not in out
 
 
 def test_aus_explizit_falsy_gibt_returncode_und_planstand(tmp_path, monkeypatch):
     st = _build_state(tmp_path, e1_bau_ausgabe_scharf=False)
     out, _ = _run_build_node(monkeypatch, st, _Result(rc=1, out="x\n"))
-    # #3236 E9.2: neuer Bericht, unveraenderte E1-Reissleine.
-    assert out == {"build_returncode": 1, "plan_fp_bau": None, "bau_bericht": "x\n\n"}
+    # #5815: Rundenkopf ergaenzt, unveraenderte E1-Reissleine.
+    assert out == {"build_returncode": 1, "plan_fp_bau": None,
+                   "bau_bericht": "## Bau-Nachlauf (Exit 1) · Runde 1 · Stand unbekannt\n\nx\n\n"}
 
 
 @pytest.mark.parametrize("schalter", [{}, {"e1_bau_ausgabe_scharf": False,
@@ -630,8 +631,9 @@ def test_build_node_fuellt_beide_felder_nur_bei_scharf(tmp_path, monkeypatch):
     assert an["build_output_tail"] and an["build_fehlergrund"]
     aus, _ = _run_build_node(
         monkeypatch, _build_state(tmp_path), _Result(rc=1, err=roh))
-    # #3236 E9.2: Audit-Bericht ja, die beiden E1-Diagnosefelder weiterhin nein.
-    assert aus == {"build_returncode": 1, "plan_fp_bau": None, "bau_bericht": "\n" + roh}
+    # #5815: Rundenkopf ja, Rohtext vollstaendig, E1-Diagnosefelder weiterhin nein.
+    assert aus == {"build_returncode": 1, "plan_fp_bau": None,
+                   "bau_bericht": "## Bau-Nachlauf (Exit 1) · Runde 1 · Stand unbekannt\n\n\n" + roh}
 
 
 # --------------------------------------------------------------------------- #
