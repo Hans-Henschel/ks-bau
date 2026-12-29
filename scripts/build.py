@@ -611,6 +611,9 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None,
                     "werkzeug_aufrufe", "geaenderte_dateien", "ende", "werkzeug_fakten_luecke"):
             if key in meta:
                 res[key] = meta[key]
+        ausfall = meta.get("werkzeug_ausfall")
+        if isinstance(ausfall, str) and ausfall.startswith("KS-GATE-AUSFALL"):
+            res["werkzeug_ausfall"] = ausfall
         # Adapter-owned metadata, never parsed from the model's raw_output.
         res["adapter_dateien"] = meta.get("adapter_dateien", {})
         # W-KONT-4-INTEG B1: die strukturierten Fehlerfelder des Adapters
@@ -2719,10 +2722,12 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             sys.stderr.write("  Arbeitsbaum: %s (%s)\n  Rohausgabe unter %s\n"
                              % (status, detail, pfad_txt))
             args._bericht_quittung = True
-            print(json.dumps({"gemeldet": [], "meldung": meldung,
-                              "meldung_art": extract_meldung_art(roh),
-                              "cli": args.cli, "model": args.model},
-                             ensure_ascii=False))
+            ausgabe = {"gemeldet": [], "meldung": meldung,
+                       "meldung_art": extract_meldung_art(roh),
+                       "cli": args.cli, "model": args.model}
+            if "werkzeug_ausfall" in res:
+                ausgabe["werkzeug_ausfall"] = res["werkzeug_ausfall"]
+            print(json.dumps(ausgabe, ensure_ascii=False))
             return EX_ENVELOPE
         # Handgriff 2 (W-ENVELOPE-BERICHT-1): die Rohausgabe wird nicht nur
         # WEGGELEGT (Datei), sondern dem Aufrufer als BERICHT gezeigt — bei

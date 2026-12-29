@@ -2829,6 +2829,7 @@ class _LaufFakten:
         self.fall_art = "json_unlesbar"
         self.zusatz_beleg = None
         self.werkzeug_fakten_luecke = None
+        self.werkzeug_ausfall = None  # #6048: nur nativer Pi-Sperrbeleg
 
     def beginn(self, ident, name, eingabe, quittung=False, hauptauftrag=True):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -2968,6 +2969,8 @@ class _LaufFakten:
                 "ende": {"programm": self.programm, "grund": self.grund}}
         if self.werkzeug_fakten_luecke:
             meta["werkzeug_fakten_luecke"] = self.werkzeug_fakten_luecke
+        if self.werkzeug_ausfall:
+            meta["werkzeug_ausfall"] = self.werkzeug_ausfall
         return meta
 
 
@@ -3032,6 +3035,21 @@ def _pi_fakten(obj, fakten):
     elif typ == "tool_execution_end":
         fakten.quittung(obj.get("toolCallId"),
                         "fehler" if obj.get("isError") is True else "ok")
+        # Pi blockiert vor Werkzeug-Start: isError, content, KEIN durationMs.
+        # Modelltext/Envelope und normale Werkzeug-Ausgaben belegen nichts.
+        if obj.get("isError") is True and "durationMs" not in obj:
+            result = obj.get("result")
+            content = result.get("content") if isinstance(result, dict) else None
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict) or block.get("type") != "text":
+                        continue
+                    text = block.get("text")
+                    if isinstance(text, str) and "KS-GATE-AUSFALL" in text:
+                        fakten.werkzeug_ausfall = text[text.index("KS-GATE-AUSFALL"):]
+        elif (obj.get("isError") is False
+              and obj.get("toolName") in ("write", "edit", "bash", "powershell", "read")):
+            fakten.werkzeug_ausfall = None
     elif typ == "message_end":
         msg = obj.get("message")
         if isinstance(msg, dict) and msg.get("role") == "assistant":

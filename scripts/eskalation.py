@@ -118,7 +118,10 @@ class Situation(str, Enum):
                            (ausser Commit dieser Runde: dann Test-Wertung)
     BAU_MELDUNG          — build_returncode == 3 UND `bau_meldung` gesetzt: der
                            Bauer hat regelgerecht ohne Dateien gemeldet (#1528);
-                           terminal, kein Werkzeug-Fehler
+                           terminal, ausser belegtem Werkzeug-Ausfall oder
+                           meldung_art leer MIT Commit dieser Runde (#6048)
+    BAU_WERKZEUG_AUSFALL — nativer Pi-Sperrbeleg ohne Runden-Commit: genau eine
+                           Wiederholung im Lauf, gleiches Modell, Zaehler infra
     NACHBAU_LEER         — Bauer-Meldung `files: []` im Nachbau nach TEST_ROT oder BAU_FEHLER (Quelle test);
                            entschieden am Ergebnis des Wiederholungs-Tests
     BAU_KONTINGENT       — build_returncode == 7 (build.EX_KONTINGENT): belegtes
@@ -155,6 +158,7 @@ class Situation(str, Enum):
     BAU_FEHLER = "BAU_FEHLER"
     BAU_ENVELOPE = "BAU_ENVELOPE"
     BAU_MELDUNG = "BAU_MELDUNG"
+    BAU_WERKZEUG_AUSFALL = "BAU_WERKZEUG_AUSFALL"
     NACHBAU_LEER = "NACHBAU_LEER"
     BAU_KONTINGENT = "BAU_KONTINGENT"
     BAU_SECRET = "BAU_SECRET"
@@ -335,6 +339,12 @@ DEFAULT_REAKTIONEN = {
         dict(ziel="bauen", achse="modell", slot="bauer", zaehler="infra",
              terminal=False, richtung=""),
     ],
+    # #6048: ein nativer Waechter-Ausfall ist kein Modell-/Inhaltsfehler.
+    # Die laufweite Wiederhol-Grenze steht vor den allgemeinen Budgets.
+    "BAU_WERKZEUG_AUSFALL": [
+        dict(ziel="bauen", achse="keine", slot="", zaehler="infra",
+             terminal=False, richtung=""),
+    ],
     "BAU_FEHLER": [
         dict(ziel="bauen", achse="effort", slot="bauer", zaehler="inhalt",
              terminal=False, richtung="hoch"),
@@ -361,7 +371,8 @@ DEFAULT_REAKTIONEN = {
              terminal=True, richtung=""),
     ],
     # #1528: der Bauer hat mit gueltiger Quittung `files: []` + Bericht gemeldet
-    # (nichts zu aendern / nicht erfuellbar). Kein Werkzeug-Fehler: terminal,
+    # (nichts zu aendern / nicht erfuellbar), ohne belegten Werkzeug-Ausfall
+    # und ohne leer+Runden-Commit. Kein Werkzeug-Fehler: terminal,
     # der Router/Hans entscheidet.
     "BAU_MELDUNG": [
         dict(ziel="ende", achse="keine", slot="", zaehler="",
@@ -1574,9 +1585,15 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         ohne_quittung = bau_ergebnis_vorhanden(state)
         if state.get("build_returncode") == BAU_EX_ENVELOPE:
             if state.get("bau_meldung"):
-                if quelle == "test" and nachbau_leer_lage(state):
-                    return Situation.NACHBAU_LEER
-                return Situation.BAU_MELDUNG
+                belegt = bool(state.get("bau_werkzeug_ausfall"))
+                if belegt and not _commit_in_runde(state):
+                    return Situation.BAU_WERKZEUG_AUSFALL
+                ergebnis_werten = (_commit_in_runde(state)
+                                   and (belegt or state.get("bau_meldung_art") == "leer"))
+                if not ergebnis_werten:
+                    if quelle == "test" and nachbau_leer_lage(state):
+                        return Situation.NACHBAU_LEER
+                    return Situation.BAU_MELDUNG
             if not ohne_quittung:
                 return Situation.BAU_ENVELOPE
         if (state.get("build_returncode") == BAU_EX_RUN_ERROR
@@ -2116,6 +2133,18 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         return _ent(ziel="ende", achse="keine", neue_stufe=stufe,
                     fingerprint=fp, situation=sit, abbruch=rot, grund=grund)
 
+    # #6048: genau eine Wiederholung JE LAUF, auch mit Zwischenbefunden.
+    # Vor Budgets pruefen, damit der zweite Ausfall seinen Namen behaelt.
+    if sit is Situation.BAU_WERKZEUG_AUSFALL and any(
+            eintrag.get("situation") == sit.value
+            for eintrag in state.get("eskalation_log") or []):
+        return _ent(
+            ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,
+            situation=sit, abbruch=True,
+            grund=("BAU_WERKZEUG_AUSFALL nach einer Wiederholung ohne Ausweg: %s"
+                   % state.get("bau_werkzeug_ausfall")),
+        )
+
     reihe = tabelle[sit]
     zaehler = reihe[0].zaehler
 
@@ -2276,6 +2305,9 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                       reaktion.achse, fp_hinweis))
     if sit is Situation.BAU_ENVELOPE:
         basis_grund += " Modell-Wechsel: keine verwertbare Quittung (Bau-Exit 3)."
+    if sit is Situation.BAU_WERKZEUG_AUSFALL:
+        basis_grund += (" Einmalige Wiederholung mit gleichem Modell; Ausfall: %s"
+                        % state.get("bau_werkzeug_ausfall"))
 
     # --- Achse "keine" -------------------------------------------------------
     if reaktion.achse == "keine":
