@@ -106,7 +106,8 @@ def test_fehlende_rechner_liste_wird_laut_gemeldet(eigene_welt, tmp_path, capsys
     ort, liste = eigene_welt
     erwartet = os.path.abspath(str(tmp_path / "ablage" / "orte_rechner.json"))
     meldung = ("ACHTUNG Orts-Liste: Rechner-Liste fehlt, erwartet %s. Es gelten nur die Zonen aus "
-               "config/orte.json; die Laufwerke dieses Rechners sind nicht geregelt." % erwartet)
+               "config/orte.json; auf den Laufwerken und im Benutzerordner gilt sonst nur die Grundregel: "
+               "ganz oben nichts Neues." % erwartet)
 
     geladen = orte.laden()
     assert geladen["rechner_fehlt"] == erwartet
@@ -206,6 +207,113 @@ def test_system_ort_und_beurteile_fragen_ks_main_root_nie_ab(eigene_welt, tmp_pa
     assert gesehen, "die Messung selbst muss Pfade gesehen haben"
     koeder_v = koeder.replace("\\", "/").casefold()
     assert not [p for p in gesehen if koeder_v in p.replace("\\", "/").casefold()], gesehen
+
+
+# --- Grundregel (B13-E1) ------------------------------------------------------------
+
+def _grundregel_welt(tmp_path, monkeypatch):
+    """Nur Dateisystem-Grenzen stellen; auf keinem echten Laufwerk etwas anlegen."""
+    wurzel = os.path.splitdrive(str(tmp_path))[0] + os.sep
+    home = str(tmp_path / "benutzer")
+    monkeypatch.setenv("USERPROFILE", home)
+    monkeypatch.setenv("HOME", home)
+    bestand = set()
+    fragen = []
+    echt_isdir = os.path.isdir
+
+    def isdir(pfad):
+        fragen.append(("isdir", str(pfad)))
+        return True if _gleich(pfad, wurzel) else echt_isdir(pfad)
+
+    def lexists(pfad):
+        fragen.append(("lexists", str(pfad)))
+        return any(_gleich(pfad, p) for p in bestand)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    monkeypatch.setattr(os.path, "lexists", lexists)
+    return wurzel, home, bestand, fragen
+
+
+def test_grundregel_oben_auf_laufwerk_ohne_zone(tmp_path, monkeypatch):
+    wurzel, _home, bestand, fragen = _grundregel_welt(tmp_path, monkeypatch)
+    liste = {"version": 1, "zwecke": {}, "zonen": []}
+    oben = os.path.join(wurzel, "neutral_neu")
+    for pfad in (oben, os.path.join(oben, "tief", "datei")):
+        fragen.clear()
+        assert orte.beurteile(pfad, liste=liste) == {
+            "zone": wurzel, "name": "neutral_neu", "gelistet": False,
+            "grund": None, "existiert": False, "allgemein": True}
+        assert fragen == [("isdir", wurzel), ("lexists", oben)]
+    bestand.add(oben)  # Auch ein defekter Link zaehlt als vorhandener Eintrag (lexists).
+    assert orte.beurteile(oben, liste=liste) is None
+    assert orte.beurteile(os.path.join(oben, "tief", "neu"), liste=liste) is None
+    assert orte.beurteile(wurzel, liste=liste) is None
+    assert orte.beurteile("//neutral/freigabe/neu", liste=liste) is None
+    monkeypatch.setattr(os.path, "isdir", lambda pfad: False)
+    assert orte.beurteile(os.path.join(wurzel, "neutral_neu"), liste=liste) is None
+
+
+def test_grundregel_oben_im_benutzerordner(tmp_path, monkeypatch):
+    wurzel, home, bestand, _fragen = _grundregel_welt(tmp_path, monkeypatch)
+    liste = {"version": 1, "zwecke": {}, "zonen": []}
+    oben = os.path.join(home, "neutral_neu")
+    for pfad in (oben, os.path.join(oben, "tief", "datei")):
+        assert orte.beurteile(pfad, liste=liste) == {
+            "zone": home, "name": "neutral_neu", "gelistet": False,
+            "grund": None, "existiert": False, "allgemein": True}
+    bestand.add(oben)
+    assert orte.beurteile(os.path.join(oben, "tief", "neu"), liste=liste) is None
+    assert orte.beurteile(os.path.join(home, ".neutral", "neu"), liste=liste) is None
+    assert orte.beurteile(home, liste=liste) is None
+    # Gleicher Textanfang ist kein Benutzerordner (Pfadgrenze).
+    bestand.clear()
+    assert orte.beurteile(home + "_anders/neu", liste=liste)["zone"] == wurzel
+
+
+def test_grundregel_laesst_liste_vorgehen_und_zonen_unveraendert(tmp_path, monkeypatch):
+    wurzel, home, bestand, fragen = _grundregel_welt(tmp_path, monkeypatch)
+    liste = {"version": 1, "zwecke": {}, "zonen": [
+        {"pfad": home, "eintraege": [{"name": "frei", "grund": "gelistet"}]}]}
+    vorher = orte.zonen(liste)
+    bestand.add(os.path.join(home, "vorhanden"))
+    for name in ("neu", "vorhanden", ".neutral", "frei"):
+        fragen.clear()
+        urteil = orte.beurteile(os.path.join(home, name), liste=liste)
+        assert "allgemein" not in urteil
+        assert urteil["gelistet"] == (name == "frei")
+        assert urteil["existiert"] == (name == "vorhanden")
+        assert [art for art, _pfad in fragen] == ["lexists"]
+    assert orte.beurteile(os.path.join(home, "frei", "tief"), liste=liste) is None
+    # Der Leser liefert keine synthetischen Zonen an den Tagesbericht.
+    assert orte.beurteile(os.path.join(wurzel, "neutral_neu"), liste=liste)["allgemein"]
+    assert orte.zonen(liste) == vorher
+    leer = {"version": 1, "zwecke": {}, "zonen": []}
+    orte.beurteile(os.path.join(wurzel, "neutral_neu"), liste=leer)
+    assert orte.zonen(leer) == []
+
+
+def test_grundregel_wenn_ort_selbst_wurzel_oder_benutzerordner_ist(tmp_path, monkeypatch):
+    wurzel, home, bestand, _fragen = _grundregel_welt(tmp_path, monkeypatch)
+    for zone in (wurzel, home):
+        monkeypatch.setattr(orte, "_system_ort", lambda ort, zone=zone: zone)
+        liste = {"version": 1, "zwecke": {}, "rechner_fehlt": "neutral.json", "zonen": [
+            {"pfad": "<Ort>", "eintraege": [{"name": "frei", "grund": "gelistet"}]}]}
+        oben = os.path.join(zone, "neutral_neu")
+        assert orte.beurteile(oben, liste=liste)["allgemein"] is True
+        bestand.add(oben)
+        assert orte.beurteile(os.path.join(oben, "tief"), liste=liste) is None
+        assert orte.beurteile(os.path.join(zone, "frei"), liste=liste)["gelistet"]
+        assert orte.beurteile(os.path.join(zone, "frei", "tief"), liste=liste) is None
+        assert orte.beurteile(zone, liste=liste) is None
+        if zone == home:
+            assert orte.beurteile(os.path.join(zone, ".neutral"), liste=liste) is None
+        del liste["rechner_fehlt"]
+        assert "allgemein" not in orte.beurteile(oben, liste=liste)
+        assert orte.beurteile(oben, liste=liste)["existiert"] is True
+    # Fehlende Rechner-Liste veraendert eine tiefere Produkt-Zone nicht.
+    liste = {"version": 1, "zwecke": {}, "rechner_fehlt": "neutral.json", "zonen": [
+        {"pfad": str(tmp_path / "tiefe_zone"), "eintraege": []}]}
+    assert "allgemein" not in orte.beurteile(tmp_path / "tiefe_zone" / "neu", liste=liste)
 
 
 # --- Fehlformen --------------------------------------------------------------------

@@ -2,7 +2,8 @@
 """W-B (#5428) - Orts-Hinweis im Durchlass-Pfad des Hauptordner-Waechters (und Direktstart).
 
 Reine Stdlib. Dieses Modul haelt NICHTS an: es liefert nur einen Hinweistext (oder None) und
-schreibt je Treffer eine Protokoll-Zeile. Der Aufrufer (mainfolder_protect_block.py) gibt ihn
+schreibt je geregeltem Treffer eine Protokoll-Zeile; allgemeine Grundregel-Treffer
+bleiben ohne Merkzettel, damit der Tagesbericht keine neuen Warnungen zaehlt. Der Aufrufer (mainfolder_protect_block.py) gibt ihn
 als `additionalContext` aus, Exit 0. Kein deny, kein ask, kein systemMessage, kein updatedInput.
 
 Urteil:
@@ -18,11 +19,15 @@ Urteil:
     Ziel aufgeloest wie in `angelegte_ziele()`; bei Programm-Code gegen das Laufwerk des cwd)
     -> "schraegstrich-verloren" | "laufwerk-als-ordner" mit genau dem beanstandeten Pfad.
     Jede `laufwerk-als-ordner`-Stelle wird ueber `orte.beurteile(oben)` beurteilt: gelistet,
-    vorhanden oder None (nicht geregelt) -> diese Stelle entfaellt, die uebrigen bleiben;
+    vorhanden oder None -> diese Stelle entfaellt, die uebrigen bleiben;
+    ohne passende Zone gilt die Grundregel, ihr Treffer traegt `allgemein`.
     `oben` None -> melden. Traegt ein `oben-neu`-Ziel denselben Pfad, bleibt es bei einem Hinweis
     mit der Fehlform als `regel`; andere Ziele behalten "oben-neu". Der erste Satz nennt den
     Fehler, der Rest ab "Vorgesehen:" bleibt gleich.
-  - Je Pfad eine Protokoll-Zeile `warnung` mit den Feldern des Plans, ohne Befehlstext.
+  - Je geregeltem Pfad eine Protokoll-Zeile `warnung` mit den Feldern des Plans, ohne Befehlstext.
+    `allgemein` bei Ziel oder Laufwerks-Fehlform: Nutzer-Ort ist ausdruecklich in Ordnung,
+    kein `aufgehalten`-Befehl und keine Protokoll-Zeile (auch nicht als fehlend gezaehlt).
+    `schraegstrich-verloren` am selben Pfad behaelt bisherigen Text und Protokoll-Zeile.
   - Scheitert das Schreiben einer Zeile (`protokoll_schreiben()` gibt False zurueck oder wirft),
     zaehlt sie im Hinweistext als nicht vermerkt; None aus einem Ersatz-Modul gilt als geschrieben.
   - Enthaelt der Pfad nicht aufgeloeste Teile (`$`, `{`, `}`, Backtick), steht im vorgeschlagenen
@@ -63,7 +68,7 @@ ZWECKE = ("temp", "test", "mess", "sicherung", "erzeugt")
 # geschrieben und der Hinweistext nennt ihre Zahl am Ende (der Hinweis selbst bleibt vollstaendig).
 _PROTOKOLL_S = 0.5
 
-# Erster Satz je Regel; der Rest ab "Vorgesehen:" ist fuer alle Regeln gleich.
+# Bisheriger Text fuer geregelte Treffer; allgemeine Grundregel-Treffer stehen separat.
 _KOPF = {
     "oben-neu": "Orts-Hinweis: %s w\u00e4re ein neuer Eintrag ganz oben und steht nicht in der Orts-Liste.",
     "schraegstrich-verloren": (
@@ -78,6 +83,15 @@ _REST = (
     ' Vorgesehen: %s. Grund nachreichen: python scripts/orte.py grund %s "<Grund>" \u2014 '
     'oder an den vorgesehenen Ort umziehen. Hat die Ordnung Dich aufgehalten: '
     'python scripts/orte.py aufgehalten "<was>".')
+
+
+_GRUNDREGEL_KOPF = (
+    "Orts-Hinweis: %s w\u00e4re ein neuer Eintrag ganz oben. F\u00fcr diesen Ort gibt es keine "
+    "eigenen Regeln, darum gilt die Grundregel: ganz oben nichts Neues.")
+_GRUNDREGEL_REST = (
+    ' Vorgesehen: %s. Hat der Nutzer diesen Ort ausdr\u00fccklich genannt, ist er in Ordnung; '
+    'sonst an den vorgesehenen Ort umziehen oder den Grund nachreichen: '
+    'python scripts/orte.py grund %s "<Grund>".')
 
 
 _VERLOREN = ("$", "{", "}", "`")      # nicht aufgeloeste Teile im Pfad
@@ -170,19 +184,22 @@ def _hinweis(werkzeug, eingabe, basis, session_id, agent_id, budget):
         _fehler_protokoll(werkzeug, basis, session_id, agent_id, exc, budget)
         return None
 
-    treffer = {}  # Schluessel -> {"pfad", "regel", "oben"}, Reihenfolge erhalten
+    treffer = {}  # Schluessel -> {"pfad", "regel", "oben", "allgemein"}, Reihenfolge erhalten
 
-    def merke(pfad, regel, oben=None):
+    def merke(pfad, regel, oben=None, allgemein=False):
         if not (isinstance(pfad, str) and pfad.strip()):
             pfad = "(Pfad nicht lesbar)"
         schluessel = os.path.normcase(os.path.normpath(pfad.replace("\\", "/")))
         if schluessel in treffer:
+            if allgemein and treffer[schluessel]["regel"] == "schraegstrich-verloren":
+                return
             treffer[schluessel]["pfad"] = pfad
             treffer[schluessel]["regel"] = regel
+            treffer[schluessel]["allgemein"] = allgemein
             if isinstance(oben, str) and oben.strip():
                 treffer[schluessel]["oben"] = oben
         else:
-            treffer[schluessel] = {"pfad": pfad, "regel": regel, "oben": oben}
+            treffer[schluessel] = {"pfad": pfad, "regel": regel, "oben": oben, "allgemein": allgemein}
 
     for ziel in ziele:
         urteil = orte.beurteile(ziel, liste=liste)
@@ -192,7 +209,7 @@ def _hinweis(werkzeug, eingabe, basis, session_id, agent_id, budget):
                 zone, name = urteil.get("zone"), urteil.get("name")
                 if isinstance(zone, str) and isinstance(name, str) and zone and name:
                     oben = zone.rstrip("/\\") + "/" + name
-            merke(ziel, "oben-neu", oben or _oberster(ziel))
+            merke(ziel, "oben-neu", oben or _oberster(ziel), urteil.get("allgemein", False))
 
     for stelle in stellen:
         if not isinstance(stelle, dict):
@@ -202,12 +219,14 @@ def _hinweis(werkzeug, eingabe, basis, session_id, agent_id, budget):
             pfad = "(Pfad nicht lesbar)"
         regel = stelle.get("regel") or "oben-neu"
         oben = stelle.get("oben")
+        allgemein = False
         if regel == "laufwerk-als-ordner":
             if oben is not None:
                 urteil = orte.beurteile(oben, liste=liste)
                 if urteil is None or urteil["gelistet"] or urteil["existiert"]:
-                    continue                # gelistet, vorhanden oder nicht geregelt: still
-        merke(pfad, regel, oben if isinstance(oben, str) and oben.strip() else _oberster(pfad))
+                    continue                # gelistet, vorhanden oder frei: still
+                allgemein = urteil.get("allgemein", False)
+        merke(pfad, regel, oben if isinstance(oben, str) and oben.strip() else _oberster(pfad), allgemein)
 
     if not treffer:
         return None
@@ -218,8 +237,14 @@ def _hinweis(werkzeug, eingabe, basis, session_id, agent_id, budget):
     for eintrag in eintraege:
         pfad, regel = eintrag["pfad"], eintrag["regel"]
         kopf = _KOPF.get(regel, _KOPF["oben-neu"])
+        rest = _REST
+        if eintrag["allgemein"]:
+            if regel == "oben-neu":
+                kopf = _GRUNDREGEL_KOPF
+            rest = _GRUNDREGEL_REST
         grund_pfad = _grund_pfad(pfad, eintrag.get("oben"))
-        texte.append(kopf % pfad + _REST % (zweck_orte, _zitat(grund_pfad, werkzeug)))
+        texte.append(kopf % pfad + rest % (zweck_orte, _zitat(grund_pfad, werkzeug)))
+    eintraege = [e for e in eintraege if not e["allgemein"]]
     nicht_vermerkt = 0
     zeitgrenze = False
     schreibfehler = False

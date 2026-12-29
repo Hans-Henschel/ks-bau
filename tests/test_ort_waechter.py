@@ -137,6 +137,105 @@ def test_hinweis_kommt_als_kontext_und_steht_im_protokoll(monkeypatch, tmp_path)
     assert rc == 0 and roh == b"" and fake.protokoll == []
 
 
+def test_grundregel_hinweis_nennt_nutzer_ort_und_schreibt_keinen_merkzettel(monkeypatch, tmp_path):
+    fake = _fake_orte(tmp_path)
+    allgemein = str(tmp_path / "neutral neu")
+    geregelt = str(tmp_path / "geregelt")
+    ziele = [allgemein]
+    fake.angelegte_ziele = lambda werkzeug, eingabe, basis: list(ziele)
+    fake.beurteile = lambda pfad, *, liste=None: {
+        "zone": str(tmp_path), "name": Path(pfad).name, "gelistet": False,
+        "grund": None, "existiert": False, "allgemein": pfad != geregelt}
+    monkeypatch.setitem(sys.modules, "orte", fake)
+    monkeypatch.setitem(sys.modules, "_ks_grundregel_text", None)
+    modul = _modul("_ks_grundregel_text", DIREKT_SCRIPT)
+    eingabe = {"file_path": allgemein}
+    text = modul.hinweis("Write", eingabe, str(tmp_path))
+    assert text == (
+        "Orts-Hinweis: %s w\u00e4re ein neuer Eintrag ganz oben. F\u00fcr diesen Ort gibt es keine "
+        "eigenen Regeln, darum gilt die Grundregel: ganz oben nichts Neues. Vorgesehen: %s. "
+        "Hat der Nutzer diesen Ort ausdr\u00fccklich genannt, ist er in Ordnung; sonst an den "
+        "vorgesehenen Ort umziehen oder den Grund nachreichen: python scripts/orte.py grund "
+        '"%s" "<Grund>".' % (allgemein, modul._zweck_orte(fake), allgemein))
+    assert fake.protokoll == []
+    assert "aufgehalten" not in text and "Nicht im Merkzettel" not in text
+
+    ziele.append(geregelt)
+    text = modul.hinweis("Write", eingabe, str(tmp_path))
+    assert text.count("Orts-Hinweis:") == 2
+    assert [z["pfad"] for z in fake.protokoll] == [geregelt]
+    fake.protokoll.clear()
+    fake.protokoll_schreiben = lambda *a, **k: False
+    text = modul.hinweis("Write", eingabe, str(tmp_path))
+    assert "1 von 1 Protokoll-Zeilen" in text
+
+    ziele[:] = [allgemein]
+    fake.form_stellen = lambda *a: [
+        {"pfad": allgemein, "regel": "laufwerk-als-ordner", "oben": allgemein}]
+    text = modul.hinweis("Write", eingabe, str(tmp_path))
+    assert text.startswith(modul._KOPF["laufwerk-als-ordner"] % allgemein)
+    assert "Hat der Nutzer diesen Ort" in text and "aufgehalten" not in text
+    assert "Nicht im Merkzettel" not in text and fake.protokoll == []
+
+    # Die staerkere Fehlform am selben Pfad behaelt bisherigen Text und Merkzettel.
+    fake.form_stellen = lambda *a: [
+        {"pfad": allgemein, "regel": "laufwerk-als-ordner", "oben": allgemein},
+        {"pfad": allgemein, "regel": "schraegstrich-verloren", "oben": None}]
+    fake.protokoll_schreiben = lambda art, pfad, **felder: fake.protokoll.append(
+        {"art": art, "pfad": pfad, **felder})
+    text = modul.hinweis("Write", eingabe, str(tmp_path))
+    assert text == (modul._KOPF["schraegstrich-verloren"] % allgemein + modul._REST % (
+        modul._zweck_orte(fake), modul._zitat(allgemein, "Write")))
+    assert [z["regel"] for z in fake.protokoll] == ["schraegstrich-verloren"]
+
+
+def test_grundregel_probe_ohne_rechner_liste_mit_echtem_leser(monkeypatch, tmp_path, capsys):
+    import orte as echte_orte
+    from scripts import ablage_zustand
+
+    # Konto-Grenze stellen: die echte Liste und Ablage bleiben unter tmp_path,
+    # auch wenn das Betriebssystem kein geladenes Benutzerprofil bereitstellt.
+    monkeypatch.setattr(ablage_zustand, "konto_standardpfad", lambda: str(tmp_path / "konto" / "ks-bau"))
+    home = tmp_path / "benutzer"
+    home.mkdir()
+    (home / "vorhanden").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "leere_ablage"))
+    liste_pfad = tmp_path / "orte.json"
+    liste_pfad.write_text(json.dumps({
+        "version": 1, "zwecke": {z: str(tmp_path / ("zweck_" + z)) for z in echte_orte.ZWECKE},
+        "zonen": []}), encoding="utf-8")
+    monkeypatch.setattr(echte_orte, "LISTE_PFAD", str(liste_pfad))
+    monkeypatch.setitem(sys.modules, "orte", echte_orte)
+    monkeypatch.setitem(sys.modules, "_ks_grundregel_echt", None)
+    modul = _modul("_ks_grundregel_echt", DIREKT_SCRIPT)
+    geladen = echte_orte.laden()
+    assert "rechner_fehlt" in geladen and echte_orte.zonen(geladen) == []
+    assert "Rechner-Liste fehlt" in capsys.readouterr().err
+    wurzel = os.path.splitdrive(str(tmp_path))[0] + os.sep
+    neu_oben = os.path.join(wurzel, "neutral_neu")
+    alt_oben = os.path.join(wurzel, "neutral_vorhanden")
+    echt_isdir, echt_lexists = os.path.isdir, os.path.lexists
+    monkeypatch.setattr(os.path, "isdir", lambda p: True if str(p) == wurzel else echt_isdir(p))
+    monkeypatch.setattr(os.path, "lexists", lambda p: (
+        False if str(p) == neu_oben else True if str(p) == alt_oben else echt_lexists(p)))
+    text = modul.hinweis("Bash", {"command": 'mkdir "%s"' % neu_oben.replace("\\", "/")}, str(home))
+    assert text is not None and "Grundregel: ganz oben nichts Neues" in text
+    assert "Hat der Nutzer diesen Ort" in text and str(tmp_path / "zweck_temp") in text
+    for pfad in (alt_oben, os.path.join(alt_oben, "tief", "neu")):
+        assert modul.hinweis("Write", {"file_path": pfad}, str(home)) is None
+    for name in ("neu", "neu/tief"):
+        text = modul.hinweis("Bash", {"command": 'mkdir "%s"' % (home / name)}, str(home))
+        assert text is not None and "Grundregel: ganz oben nichts Neues" in text
+        assert "Hat der Nutzer diesen Ort" in text and str(tmp_path / "zweck_temp") in text
+    for name in ("vorhanden", "vorhanden/tief/neu", ".neutral", ".neutral/tief"):
+        assert modul.hinweis("Write", {"file_path": str(home / name)}, str(home)) is None
+    assert echte_orte.protokoll_lesen() == []
+    assert not (tmp_path / "leere_ablage" / echte_orte.PROTOKOLL).exists()
+    assert echte_orte.zonen(echte_orte.laden()) == []
+
+
 # ------------------------------------------------------------------ Beispiel 3
 
 def test_kaputte_pruefung_laesst_beide_kanaele_durch(monkeypatch, tmp_path):
@@ -506,15 +605,15 @@ def _liste_rand(tmp_path, d_zone, d_eintraege):
 
 
 @pytest.mark.parametrize("fall, werkzeug, eingabe, d_zone, d_eintraege, d_existiert, erwartet, cwd", [
-    # Urteil des Hinweises: gelistet, vorhanden, tiefer/nicht geregelt -> still.
+    # Urteil des Hinweises: gelistet, vorhanden, tiefer -> still; ungeregelt -> Grundregel.
     pytest.param("gelistet", "Bash", {"command": "mkdir D:/w"}, True, ("w",), False, None, None,
                  id="gelistet"),
     pytest.param("vorhanden", "Bash", {"command": "mkdir D:/d"}, True, ("00_AI_Projekte",), True, None, None,
                  id="vorhanden"),
     pytest.param("tiefer-gelistet", "Bash", {"command": "mkdir D:/d/sub"}, True, ("d",), False, None, None,
                  id="tiefer-gelistet"),
-    pytest.param("nicht-geregelt", "Bash", {"command": "mkdir D:/d"}, False, (), False, None, None,
-                 id="nicht-geregelt"),
+    pytest.param("nicht-geregelt", "Bash", {"command": "mkdir D:/d"}, False, (), False,
+                 {"regel": "laufwerk", "anzahl": 1, "allgemein": True}, None, id="nicht-geregelt"),
     # neu: warnt, Ziel und Fehlform am selben Pfad bleiben bei einem Hinweis; Write ebenso.
     pytest.param("neu", "Bash", {"command": "mkdir D:/d"}, True, ("00_AI_Projekte",), False,
                  {"regel": "laufwerk", "anzahl": 1}, None, id="neu"),
@@ -602,7 +701,9 @@ def test_fehlform_randfaelle(tmp_path, monkeypatch, fall, werkzeug, eingabe,
             zeilen = [z for z in echte_orte.protokoll_lesen()
                       if z.get("sitzung") == "s-rand-" + fall]
             if "anzahl" in erwartet:
-                assert len(zeilen) == erwartet["anzahl"], (fall, zeilen)
+                # B13: ungeregeltes Laufwerk hat einen Hinweis, aber keinen Tagesbericht-Vermerk.
+                anzahl = 0 if erwartet.get("allgemein") else erwartet["anzahl"]
+                assert len(zeilen) == anzahl, (fall, zeilen)
             if erwarteter_pfad is not None:
                 assert [z["pfad"] for z in zeilen] == [erwarteter_pfad], (fall, zeilen)
                 assert zeilen[0]["regel"] == {"laufwerk": "laufwerk-als-ordner",
