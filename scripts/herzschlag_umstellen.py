@@ -883,10 +883,11 @@ class Umstellung:
 
         def ks_bau():
             # Kein fester Pfad (der Ort zieht mit #4611 um): Endung und Herkunft zaehlen.
-            endung = tuple(t.casefold() for t in self.klon.parts[-2:])
-            rc, adresse = self.a.git(self.klon, "remote", "get-url", "origin")
-            name = re.split(r"[/:\\]", adresse.rstrip("/"))[-1].removesuffix(".git")
-            if endung != wurzeln.KLON_PAAR or rc != 0 or name.casefold() != wurzeln.KLON_PAAR[0]:
+            try:
+                klon = wurzeln.ist_werkzeug_klon(self.klon, self.a.git)
+            except wurzeln.WurzelFehler as exc:
+                return "%s ist nicht der ks-bau-Klon oder nicht belegbar: %s" % (self.klon, exc)
+            if not klon:
                 return ("%s ist nicht der ks-bau-Klon; bitte den Befehl aus %s starten"
                         % (self.klon, "\\".join(wurzeln.KLON_PAAR)))
 

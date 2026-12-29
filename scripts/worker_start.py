@@ -5,9 +5,10 @@
 Aufruf: `python scripts/worker_start.py <routine> [--trocken] [--nur-pruefen] [--abgekoppelt]`
 
 Der Starter ist das feste Stueck zwischen Windows-Aufgabenplanung und Routine:
-  1. Startort pruefen (nur der Hauptordner startet; ein Ticket-Ordner wird laut
-     abgelehnt, weil die Routine Ticket-Ordner raeumt — der Lauf soll sich nicht
-     den Boden unter den Fuessen wegraeumen).
+  1. Startort pruefen (Werkzeug-Ort: ks-bau-Klon oder Hauptordner; ein Ticket-Ordner
+     wird laut abgelehnt, weil die Routine Ticket-Ordner raeumt — der Lauf soll sich
+     nicht den Boden unter den Fuessen wegraeumen). Skripte und Skriptstand kommen vom
+     Werkzeug-Ort, Auftrag und Arbeitsordner vom Auftrags-Ort (`KS_AUFTRAG_ORT`).
   2. `git fetch origin`, Skriptstand fuer den Berichtskopf (HEAD gegen origin/main).
   3. Worker-Auftrag `docs/worker/<routine>.md` aus `origin/main` lesen (Kopf parsen).
   4. Festes Skript des Auftrags ausfuehren (`--json`) und das Ergebnis lesen.
@@ -60,7 +61,7 @@ sys.path.insert(0, str(_HERE))
 
 
 def werkstatt_wurzel():
-    """Werkstatt-Wurzel der Worker (docs/worker/*): `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()`;
+    """Auftrags-Ort der Worker (docs/worker/*): `KS_AUFTRAG_ORT` > `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()`;
     kein stilles Umschalten (Regel in `worker_tafel.werkstatt_wurzel`), fehlende Werkstatt bricht laut ab.
     `worker_tafel`/`wurzeln` werden erst hier geladen: die Teil-Kopie des Herzschlag-Runners
     (sparse-checkout in ks-herzschlag.yml) hat beide Dateien nicht und importiert nur `worker_start`."""
@@ -78,6 +79,22 @@ def __getattr__(name):
 def _repo():
     """Werkstatt-Wurzel; ein gesetztes Modul-Attribut `_REPO` (Tests) gilt vor der Bestimmung."""
     return globals().get("_REPO") or werkstatt_wurzel()
+
+
+def _werkzeug(auftrag):
+    """Werkzeug-Ort (Skripte, Skriptstand): das Repo dieses Starters; bei einem Repo fuer beides = `auftrag`."""
+    import worker_tafel
+    # streng=False: der Starter prueft den Ort selbst (`startort_pruefen`); kein Wecker-Text entsteht hier.
+    return worker_tafel.werkzeug_ort(_HERE.parent, auftrag, streng=False)
+
+
+def _loesch_schutz(werkzeug):
+    """Vor jedem Skript: aus der Kopie ohne brauchbaren Hauptordner wird nichts gestartet."""
+    import wurzeln
+    try:
+        wurzeln.loesch_schutz(werkzeug)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
 
 
 from worker_ablage import WorkerFehler
@@ -353,19 +370,41 @@ def _norm(pfad):
     return os.path.normcase(os.path.realpath(str(pfad))).replace("\\", "/")
 
 
+def _ist_ticket_ordner(pfad):
+    norm = _norm(pfad)
+    return "/" + WORKTREES_DACH + "/" in norm + "/" or norm.endswith("/" + WORKTREES_DACH)
+
+
+def auftragsort_pruefen(auftrag):
+    """Auftrags-Ort abseits des Werkzeug-Orts: kein Ticket-Ordner, `.git` und `docs/worker` da."""
+    auftrag = Path(auftrag)
+    if _ist_ticket_ordner(auftrag):
+        raise WorkerFehler("Auftrags-Ort ist ein Ticket-Ordner (%s)" % auftrag)
+    if not (auftrag / ".git").exists():
+        raise WorkerFehler("Auftrags-Ort %s ohne Git-Arbeitsbaum (.git fehlt)" % auftrag)
+    if not (auftrag / "docs" / "worker").is_dir():
+        raise WorkerFehler("Auftrags-Ort %s ohne docs/worker" % auftrag)
+
+
 def startort_pruefen(root, main_root):
-    """Der Starter laeuft nur im Hauptordner (Git-Arbeitsbaum + dieses Skript da).
+    """Der Werkzeug-Ort `root` ist der ks-bau-Klon oder der Hauptordner selbst (Git-Arbeitsbaum + dieses
+    Skript da).
 
     Ticket-Ordner (unter `Bau_System.worktrees`) werden laut abgelehnt: die Routine
     raeumt CLOSED-Ticket-Ordner, ein Lauf aus so einem Ordner wuerde sich selbst raeumen.
     """
+    import wurzeln
     root = Path(root)
-    norm = _norm(root)
-    if "/" + WORKTREES_DACH + "/" in norm + "/" or norm.endswith("/" + WORKTREES_DACH):
+    if _ist_ticket_ordner(root):
         raise WorkerFehler("Startort ist ein Ticket-Ordner (%s) - der Starter laeuft nur im "
-                           "Hauptordner %s" % (root, main_root))
-    if norm != _norm(main_root):
-        raise WorkerFehler("Startort %s ist nicht der Hauptordner %s" % (root, main_root))
+                           "Hauptordner %s oder in der Werkzeug-Kopie" % (root, main_root))
+    try:
+        fremd = _norm(root) != _norm(main_root) and not wurzeln.ist_werkzeug_klon(root)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    if fremd:
+        raise WorkerFehler("Startort %s ist nicht der Hauptordner %s und nicht die Werkzeug-Kopie"
+                           % (root, main_root))
     if not (root / ".git").exists():
         raise WorkerFehler("Startort %s ohne Git-Arbeitsbaum (.git fehlt)" % root)
     if not (root / "scripts" / "worker_start.py").is_file():
@@ -2122,7 +2161,11 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
     `trocken` schliesst `nur_pruefen` ein."""
     nur_pruefen = nur_pruefen or trocken
     import worker_tafel
-    root = Path(root) if root else worker_tafel.werkstatt_pruefen(_repo())
+    if root:
+        root = werkzeug = Path(root)      # Test-Naht: ein Ort fuer beides
+    else:
+        root = worker_tafel.werkstatt_pruefen(_repo())
+        werkzeug = None                   # erst im geschuetzten Block: die Herkunfts-Frage an git kann scheitern
     if main_root is None:
         main_root = startort_hauptordner()  # Einstellung KS_SYSTEM_ORT, sonst Lage des Hauptordners
     aussen = aussen or Aussen(root)
@@ -2166,19 +2209,26 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
 
     try:
         if not trocken:
+            kennung = _lauf_kennung()     # zuerst: ein frueher Fehler gehoert zur Marke des Eltern-Starts
+        if werkzeug is None:
+            werkzeug = _werkzeug(root)    # vor der Start-Marke: kein Werkzeug-Ort, keine neue Marke
+        if not trocken:
             # T5 (#1846): Start-Marke vor allem anderen; die Ablage-Zeile entsteht erst am Ende des Laufs.
             # Schlägt das fehl, ist das ein lauter Ablage-Fehler (kein stilles Weiterlaufen).
-            kennung = _lauf_kennung()
             if not _marke_steht():
                 # Ohne Kennung vom Starter (direkter Aufruf) erzeugt die Ablage die Kennung selbst.
                 kennung = (start_marke_schreiben(routine, kennung=kennung) if kennung
                            else start_marke_schreiben(routine))
             _nachtragen_melden()
-            startort_pruefen(root, main_root)
+            startort_pruefen(werkzeug, main_root)
+            if _norm(root) != _norm(werkzeug):
+                auftragsort_pruefen(root)
+        _loesch_schutz(werkzeug)
+        if not trocken:
             aussen.git("fetch", "origin")
         auftrag = auftrag_lesen(aussen, root, routine, trocken)
-        stand = skriptstand(aussen)
-        skript = Path(root) / auftrag["skript"]
+        stand = skriptstand(aussen if _norm(root) == _norm(werkzeug) else Aussen(werkzeug))
+        skript = Path(werkzeug) / auftrag["skript"]
         if not skript.is_file():
             raise WorkerFehler("festes Skript %s fehlt" % auftrag["skript"])
         urteile = auftrag.get("urteile", "nein") == "ja"
@@ -2388,8 +2438,11 @@ def sicherung_ablage():
 
 
 def _hauptordner_scripts():
-    """Skripte der Werkstatt-Wurzel (`REPO_ROOT` > Hauptordner aus `systemorte()`), nicht der feste Vorgabe-Ort."""
-    return _repo() / "scripts"
+    """Skripte der gekapselten Routinen am Werkzeug-Ort (ein Repo fuer beides: die Werkstatt-Wurzel).
+    Der Loesch-Schutz greift hier, bevor das erste Kind laeuft."""
+    werkzeug = _werkzeug(_repo())
+    _loesch_schutz(werkzeug)
+    return werkzeug / "scripts"
 
 
 def _log_ordner():
@@ -2549,7 +2602,13 @@ def langfuse_preise(aussen):
     st = 0 if _marke_steht() else aussen.durchreichen(
         [sys.executable, tafel, "start-eintragen", "langfuse-preise", "--kennung", kennung])
     _nachtragen_melden()
-    rc = aussen.durchreichen([sys.executable, str(root / "langfuse_modelle.py"), "taeglich"])
+    argv = [sys.executable, str(root / "langfuse_modelle.py"), "taeglich"]
+    if _norm(root.parent) != _norm(_repo()):
+        # Namensliste und Tagesbericht sind Stand, nicht Werkzeug: sie bleiben am Auftrags-Ort.
+        daten = _repo() / "data" / "langfuse"
+        argv += ["--namensliste", str(daten / "modellnamen.json"),
+                 "--bericht", str(daten / "preise_tagesbericht.json")]
+    rc = aussen.durchreichen(argv)
     return _lauf_eintragen(aussen, tafel, "langfuse-preise", rc, st, _ergebnis_text(aussen), kennung=kennung)
 
 
@@ -2987,6 +3046,23 @@ def _abgekoppelt_starten(routine, ausgabe=print):
     ergebnis = _echt_start(routine, vorpruefung, ausgabe=ausgabe, mit_einlass=False, mit_marke=False)
     if ergebnis is not None:
         return ergebnis
+    # Protokoll-Ordner VOR der Start-Marke: ein schlechter Auftrags-Ort hinterlaesst keine Marke ohne Lauf.
+    try:
+        log_ordner = _log_ordner()
+    except WorkerFehler as exc:
+        ausgabe("FEHLER · %s · Protokoll-Ordner nicht bestimmbar: %s"
+                % (routine, fehlertext_schwaerzen(exc)[0]), flush=True)
+        ausgabe("ERGEBNIS · %s · Exit %d · Protokoll-Ordner nicht bestimmbar · Lauf nicht gespeichert"
+                % (routine, EXIT_FEHLSCHLAG), flush=True)
+        return EXIT_FEHLSCHLAG
+    try:
+        _werkzeug(_repo())      # nur pruefen: scheitert die Herkunfts-Frage, entsteht keine Marke ohne Ergebnis
+    except WorkerFehler as exc:
+        ausgabe("FEHLER · %s · Werkzeug-Ort nicht bestimmbar: %s"
+                % (routine, fehlertext_schwaerzen(exc)[0]), flush=True)
+        ausgabe("ERGEBNIS · %s · Exit %d · Werkzeug-Ort nicht bestimmbar · Lauf nicht gespeichert"
+                % (routine, EXIT_FEHLSCHLAG), flush=True)
+        return EXIT_FEHLSCHLAG
     try:
         start_marke_schreiben(routine, kennung=kennung)
     except WorkerFehler as exc:
@@ -2996,7 +3072,6 @@ def _abgekoppelt_starten(routine, ausgabe=print):
         ausgabe("ERGEBNIS · %s · Exit %d · Start-Marke nicht geschrieben · Lauf nicht gespeichert"
                 % (routine, EXIT_FEHLSCHLAG), flush=True)
         return EXIT_FEHLSCHLAG
-    log_ordner = _log_ordner()
     stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     log_pfad = log_ordner / ("%s_%s.log" % (routine, stempel))
     # CREATE_NO_WINDOW = eigene verborgene Konsole, kein Fenster (#3028 Runde 2;
