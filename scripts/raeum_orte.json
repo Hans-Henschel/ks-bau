@@ -72,6 +72,25 @@
       "quelle": "E1a-Temp-claude, E1b-Temp-opencode, E1c-Temp-rest, E1d-pytest · D:\\Temp = Ziel der Benutzer-Variable TEMP (gemessen, keine Junction) · dieselbe gepruefte Temp-Mechanik wie C1 (#3516, PR #4245), 7-Tage-Regel mit Sitzungsschutz · echtes Loeschen nur mit --ausfuehren und kern_raeum_orte_eingebaut(); Sitzungsschutz bleibt verbindlich",
       "stellung": "raeumen",
       "go": "https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404"
+    },
+    {
+      "id": "M1",
+      "laufwerk": "D:",
+      "wurzel": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd/RTS-BR",
+      "einheit": "datei",
+      "mechanik": "messdaten",
+      "alter_tage": 1,
+      "schutz": [
+        "Beleg-Verweis: Pfad, Lauf-Kennung oder Pruefsumme auf main, in offenen Zweigen, in Ticket-Kommentaren (Verweis auf ein Probe-Projekt: alle Einheiten; reine Zwischenspeicher ohne Pruefsumme)",
+        "zwei juengste Laeufe je Art",
+        "Ergebnisse, Bilder, Quellen, Ordner mit BEHALTEN, Verknuepfungen",
+        "laufender Lauf oder Engine im Ticket",
+        "jede nicht ausfuehrbare Pruefung: nicht loeschen"
+      ],
+      "nie": ["_haupt", "Bau_System", "_gesichert"],
+      "quelle": "Regel aus #1358 (Kommentar 8070162854) · Steuer-Ordner je Ticket: Bau_System.worktrees/<nr>/_runtime · Mechanik scripts/messdaten_raeumen.py",
+      "stellung": "raeumen",
+      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882"
     }
   ]
 }
