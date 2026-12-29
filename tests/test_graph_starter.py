@@ -3634,6 +3634,33 @@ def test_gesetzter_papier_ort_wird_genannt(
         assert ausgabe.err == ""
 
 
+def test_6051_ungleiche_plan_kopie_bricht_ab(tmp_path, monkeypatch):
+    """Faengt das stille Pruefen einer abweichenden Kopie, nicht den Graph-Lauf."""
+    code = tmp_path / "code"
+    papier = tmp_path / "papier"
+    code.mkdir()
+    papier.mkdir()
+    monkeypatch.setattr(gs, "REPO_ROOT", str(code))
+    for name in gs._wurzeln.ENV_PAPIER_ROOT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    args = gs.build_parser().parse_args(["--plan-doc", "plan.md"])
+
+    (papier / "plan.md").write_bytes(b"# Plan\nA\n")
+    assert gs._vorflug_plan_docs(args) is None  # nur im Papier-Ordner
+    (code / "plan.md").write_bytes(b"# Plan\r\nA\r\n")
+    assert gs._vorflug_plan_docs(args) is None  # nur Zeilenenden verschieden
+
+    (code / "plan.md").write_bytes(b"# Plan\nB\n")
+    fehler = gs._vorflug_plan_docs(args)
+    assert fehler and "Abbruch vor dem Graph-Start" in fehler
+    assert (code / "plan.md").as_posix() in fehler.replace("\\", "/")
+    assert (papier / "plan.md").as_posix() in fehler.replace("\\", "/")
+    mit_auftrag = gs.build_parser().parse_args(
+        ["--plan-doc", "plan.md", "--plan-auftrag", "auftrag.md"])
+    assert gs._vorflug_plan_docs(mit_auftrag) is None
+
+
 def test_vorflug_plan_doc_fehlt_bricht_ab(tmp_path, monkeypatch, capsys):
     _modell_ok(monkeypatch)
     argv = _basis_args(tmp_path)

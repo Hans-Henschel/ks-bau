@@ -4612,6 +4612,10 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     # Nicht-Secret-Marke gezielt an Modell und dessen Helfer weiterreichen.
     if os.environ.get('KS_VERTEILER_WORKER'):
         extra_env['KS_VERTEILER_WORKER'] = os.environ['KS_VERTEILER_WORKER']
+    # Ebenso gezielt (#6051): ohne den System-Ort sucht `wurzeln.papier_basis()`
+    # im Bau-Lauf das Ticket-Papier am falschen Ort.
+    if os.environ.get('KS_SYSTEM_ORT', '').strip():
+        extra_env['KS_SYSTEM_ORT'] = os.environ['KS_SYSTEM_ORT']
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP |
