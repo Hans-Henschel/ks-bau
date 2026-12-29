@@ -135,7 +135,11 @@ geaenderter Anlagezeit still; nicht gelistete Eintraege bleiben Funde.
 Zeitbedarf laut Plan-Messung: je Wurzel 0,0001–0,001 s;
 Zuordnung 9,3 s Suche plus 2,6 s Lesen fuer 330 Dateien
 (`anhang_5416/zuordnung_echte_faelle.txt`). Keine Lauf-Stoppuhr.
-Rueckweg: Routine ausgeschaltet lassen bzw. ausschalten.
+Eingeschaltet seit 2026-12-27: taeglich 06:20, nach dem geplanten Ende von
+`orte-raeumen`; Orca-Wecker `KS-Worker-orte-bericht`, keine Windows-Aufgabe.
+Start mit `--abgekoppelt`, weil der direkte Start aus dem Wecker bei
+`orte-raeumen` wiederholt scheiterte. Rueckweg: im Zeitplan `aktiv: false`
+setzen und den Wecker ausschalten.
 
 ## Pruefung und Grenzen
 
