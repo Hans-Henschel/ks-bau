@@ -4,6 +4,7 @@
 Herausgelöst aus mainfolder_protect_block.py. KERN-REGEL 1:1: ein Schreib-Ziel ist "Hauptordner",
 wenn der aufgelöste Pfad ein Verzeichnis-Segment EXAKT '01_Agent' ODER 'Bau_System' (Bau-System-`main`;
 case-insensitiv) hat. `Bau_System.worktrees` (Ticket-Ordner) ist ein ANDERES Segment -> NICHT betroffen.
+Neben diesen Segmenten sind auch die direkten Segmentpaare aus `GRUNDKOPIE_PAARE` (Grundkopien) gesperrt.
 (Container ≠ main bleibt Regel für jeden Standort.)
 Verschachtelte Ticket-Ordner (Orca nestWorkspaces, #3202): `<X>.worktrees/<Repo>/<nr>` - ein Hauptordner-Segment
 direkt hinter einem `*.worktrees`-Segment ist der Repo-Behälter und zählt NICHT als Hauptordner.
