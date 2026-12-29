@@ -181,6 +181,57 @@ def test_ohne_transport_server_wird_nichts_geschoben(welt, monkeypatch, wert):
     assert git(welt['server'], 'for-each-ref') == ''
 
 
+@pytest.mark.parametrize('schritt', ['warten', 'einreichen'])
+@pytest.mark.parametrize('datei', ['einstellung', 'worker'])
+def test_fehlende_einstellung_beendet_warten(welt, monkeypatch, schritt, datei):
+    from scripts import verteiler_nomad as n
+    argv, a = auftrag(welt)
+    monkeypatch.delenv('KS_VERTEILER_LISTE')
+    if datei == 'einstellung':
+        monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['tmp'] / 'fehlt.json'))
+    else:
+        monkeypatch.setattr(n, 'ROOT', welt['tmp'] / 'fehlende-steuerfassung')
+        # Fehlende Worker-Quelle ist nur beim Einreichen relevant.
+        if schritt == 'warten':
+            with pytest.raises(n.NomadFehler):
+                n.Liste({'adresse': 'http://127.0.0.1:1', 'ordner': str(welt['tmp'])}).einreichen(a['auftrag'], {})
+            return
+    def kein_retry(_):
+        raise PollSchutz('Oertlicher Dateifehler darf nicht wiederholt werden')
+    if schritt == 'warten':
+        with pytest.raises(v.VerteilerFehler, match='auftragsliste_fehler'):
+            v._lage_mit_wiederholung(a, None, pause=kein_retry)
+    else:
+        echt_liste = n.Liste
+        if datei == 'einstellung':
+            # Die Datei verschwindet erst an der Einreich-Grenze.
+            monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['config']))
+            def liste():
+                monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['tmp'] / 'fehlt.json'))
+                return echt_liste()
+            monkeypatch.setattr(n, 'Liste', liste)
+        monkeypatch.setattr(n, 'erreichbar', lambda: True)
+        monkeypatch.setattr(v, 'lage', lambda _: {'zustand': 'unbekannt'})
+        monkeypatch.setattr(v.time, 'sleep', kein_retry)
+        code, stdout, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+        assert code == 1 and not stdout and 'auftragsliste_fehler' in stderr
+        gespeichert = json.loads((welt['ticket'] / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text())
+        assert gespeichert['zustand'] == 'einreichen_abgelehnt'
+        assert not gespeichert.get('listen_aussetzer')
+
+
+def test_leerraum_vor_transport_adresse(welt):
+    config = json.loads(welt['config'].read_text())
+    config['transport_server'] = '  https://attrappe:synthetisch@example.invalid/privat.git \t'
+    welt['config'].write_text(json.dumps(config))
+    _, a = auftrag(welt)
+    assert a['server'] == 'https://example.invalid/privat.git'
+    paket = w.lesen(welt['ticket'], a['eingabe'], w.META + '/auftrag.json').decode('utf-8')
+    akte = (welt['ticket'] / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text()
+    for text in (paket, akte):
+        assert 'synthetisch' not in text and 'attrappe:' not in text
+
+
 def test_altes_origin_main_wird_geprueft(welt):
     t = welt['ticket']
     head = git(t, 'rev-parse', 'HEAD')
