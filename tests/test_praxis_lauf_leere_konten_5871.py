@@ -565,3 +565,27 @@ def test_bericht_ohne_lauf_fehler_urteil_ist_rot():
     assert _urteil(_befund(text=_T402, adapter_exit=None, returncode=None), _gut()) is None
     ergebnis, _schritt, befunde = _gegencheck(*paar, exit_verdict="SECRET")
     assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+
+
+def test_meldung_nennt_auch_ersetzte_konten():
+    openai = _befund(("pi", "openai/gpt-6.1-sol"), _ABO)
+    ergebnis, schritt, befunde = _gegencheck(_befund(text=_T402), _gut(), verworfen=[openai])
+    assert ergebnis.gruen and befunde == []
+    assert schritt.grund == ("gruen · Konto leer: openai (frei unbekannt), "
+                             "opencode-go (frei unbekannt)")
+    assert _urteil(_befund(text=_T402), verworfene_befunde=[openai]) == (False, (
+        "nicht pruefbar: Kontingent · Konto leer: openai (frei unbekannt), "
+        "opencode-go (frei unbekannt) · neuer Versuch: Freigabezeit unbekannt, "
+        "Guthaben aufladen"))
+    # Dasselbe Konto in beiden Listen steht nur einmal.
+    assert _urteil(_befund(text=_T402), _gut(), verworfene_befunde=[_befund(text=_T402)]) == (
+        True, "gruen · Konto leer: opencode-go (frei unbekannt)")
+    # Ohne gefragten Pruefer nennt die Zeile die ersetzten Konten ebenfalls.
+    assert "Konto leer: openai (frei unbekannt)" in _urteil(
+        verworfene_befunde=[openai], nicht_pruefbar="kontingent")[1]
+    # Ohne cli oder model als Text: rot statt Absturz.
+    for feld in ("cli", "model"):
+        for wert in (None, 1):
+            assert _urteil(_gut(), verworfene_befunde=[dict(openai, **{feld: wert})]) is None
+        ohne = {k: v for k, v in openai.items() if k != feld}
+        assert _urteil(_befund(text=_T402), _gut(), verworfene_befunde=[ohne]) is None

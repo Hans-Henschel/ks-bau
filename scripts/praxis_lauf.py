@@ -500,7 +500,8 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
     if any(_ist_nein(f) for f in [*findings, *verworfen]):
         return None
     # Auch ein ersetzter Pruefer muss belegt ausgefallen sein.
-    if not all(_belegter_ausfall(f) for f in verworfen):
+    if not all(isinstance(f.get("cli"), str) and isinstance(f.get("model"), str)
+               and _belegter_ausfall(f) for f in verworfen):
         return None
     if not findings:
         # Kein Pruefer gefragt: nur hier entscheidet das Feld des Berichts.
@@ -508,13 +509,13 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
         art = _NICHT_PRUEFBAR_GRUND.get(wert) if isinstance(wert, str) else None
         if art is None:
             return None
-        leer = {}
+        leer, gestoert = _konten(verworfen)
         eintraege = bericht.get("keine_zweite_familie")
         for e in eintraege if isinstance(eintraege, list) else []:
             if isinstance(e, dict) and str(e.get("grund")).startswith("Kontingent bis "):
                 cli, _, model = str(e.get("modell")).partition("/")
-                leer[_konto_name(cli, model)] = ""
-        return False, _nicht_pruefbar_text(art, leer, [])
+                leer.setdefault(_konto_name(cli, model), "")
+        return False, _nicht_pruefbar_text(art, leer, gestoert, verworfen)
     if not all(_befund_lesbar(f) for f in findings):
         return None
     ausfaelle, gute = [], 0
@@ -528,8 +529,8 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
     if not ausfaelle:
         return None     # Exit 1 ohne Ausfall ist unerklaert
     if gute:
-        return True, "gruen" + _ausfall_text(*_konten(ausfaelle))
-    return False, _alle_belegt_text(ausfaelle)
+        return True, "gruen" + _ausfall_text(*_konten([*verworfen, *ausfaelle]))
+    return False, _alle_belegt_text([*verworfen, *ausfaelle])
 
 
 def _echo_befund(stdout: str, code: int) -> dict | None:
