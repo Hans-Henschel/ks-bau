@@ -115,3 +115,28 @@ def test_echte_datei_hans_mini_90_mit_grund_andere_ohne():
     for name, eintrag in rechner.items():
         if name != "hans-mini":
             assert "start_grenze_prozent" not in eintrag
+
+
+# --- RV-6-W2 E5 (#4648): optionales Feld runner_org ---
+
+@pytest.mark.parametrize("aend, gueltig", [
+    ({}, True),
+    ({"runner_org": ["ks-mini-org-1"]}, True),
+    ({"runner_org": None}, False),
+    ({"runner_org": 5}, False),
+    ({"runner_org": "ks-x"}, False),
+    ({"runner_org": ["ks-x", ""]}, False),
+    ({"runner_org": ["ks-x", "   "]}, False),
+    ({"runner_org": ["ks-x", 5]}, False),
+])
+def test_runner_org_form(tmp_path, aend, gueltig):
+    """Festlegung 5. Faengt: eine kaputte Form von runner_org wird still angenommen oder das fehlende Feld
+    verlangt; _VOLL traegt das Feld nicht. Faengt nicht: ob die Namen am echten Rechner stimmen."""
+    assert "runner_org" not in _VOLL
+    pfad = tmp_path / "rechner.json"
+    pfad.write_text(_fall(**aend), encoding="utf-8")
+    if gueltig:
+        assert runner_namen.lade_rechner(pfad)["a"].get("runner_org") == aend.get("runner_org")
+    else:
+        with pytest.raises(ValueError, match=r"a\.runner_org"):
+            runner_namen.lade_rechner(pfad)
