@@ -139,7 +139,7 @@
 - Der externe Erinnerungsordner eines Werkzeugs ist eingefroren; es gibt keinen zweiten Schreibkanal (Ausnahme: Orca-Bot-Gedächtnis, nur ergänzend; Regel „Bot-Team“).
 
 ## On-demand Pointer (neutral)
-- Detail-Regeln (Name ohne Pfad; Suche `scripts/regeln_index.py lookup`): Compact `regel_compact_instructions`, Prioritäten `regel_prioritaeten_skala_p0_p3`, übrige oben.
+- Regeln (ohne Pfad): Compact `regel_compact_instructions`, Prioritäten `regel_prioritaeten_skala_p0_p3`, Reel/Beitrag/Idee aus Instagram `regel_ideen_eingang_instagram`.
 
 ---
 
