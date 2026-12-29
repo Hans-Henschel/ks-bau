@@ -65,7 +65,7 @@ def accounting(user=937500, kernel=2031250, active=0):
                 ActiveProcesses=active, TotalTerminatedProcesses=0)
 
 
-def store(tmp_path, runner="ks-pc"):
+def store(tmp_path, runner="ks-mini-test-1"):
     return m.Speicher(tmp_path, runner, "host")
 
 
@@ -129,7 +129,7 @@ def test_root_vor_enkel_kein_final_und_gap_bleibt(tmp_path):
     s.beginnen(ident("B"), 1002)
     s.abfragen(ident("B"), accounting(), 1003, root_ende=True)
     assert s.lesen()["gap"] is True
-    assert "ks_testbaum_erfassung_vollstaendig{ursprung=\"ci\",runner=\"ks-pc\"} 0" in m.render(s.lesen())
+    assert "ks_testbaum_erfassung_vollstaendig{ursprung=\"ci\",runner=\"ks-mini-test-1\"} 0" in m.render(s.lesen())
 
 
 def test_beobachterausfall_keine_pid_neuoeffnung_oder_doppelzaehlung(tmp_path):
@@ -274,7 +274,7 @@ def fake_windows(monkeypatch, tmp_path, *, assign_fehler=False, active=0):
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
-    for key, value in dict(GITHUB_ACTIONS="true", RUNNER_NAME="ks-pc", GITHUB_RUN_ID="lauf",
+    for key, value in dict(GITHUB_ACTIONS="true", RUNNER_NAME="ks-mini-test-1", GITHUB_RUN_ID="lauf",
                            GITHUB_RUN_ATTEMPT="versuch", TEIL="teil").items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(m.socket, "gethostname", lambda: "host")
@@ -284,7 +284,7 @@ def fake_windows(monkeypatch, tmp_path, *, assign_fehler=False, active=0):
 @pytest.mark.parametrize("active", [0, 1])
 def test_root_lifecycle_exit_und_keine_nachlaeuferwartezeit(tmp_path, monkeypatch, active):
     events = fake_windows(monkeypatch, tmp_path, active=active)
-    rc = m.main(["--runner", "ks-pc", "--textfile-dir", str(tmp_path), "--",
+    rc = m.main(["--runner", "ks-mini-test-1", "--textfile-dir", str(tmp_path), "--",
                  "-X", "utf8", "-m", "pytest", "@auswahl"])
     assert rc == 7
     assert events == ["create", "assign", "resume", "root_ended", "accounting",
@@ -297,7 +297,7 @@ def test_root_lifecycle_exit_und_keine_nachlaeuferwartezeit(tmp_path, monkeypatc
 def test_assign_fehler_resume_desselben_roots(tmp_path, monkeypatch, capsys):
     events = fake_windows(monkeypatch, tmp_path, assign_fehler=True)
     monkeypatch.setattr(m.subprocess, "call", lambda cmd: pytest.fail("Doppelstart"))
-    assert m.ausfuehren(["-X", "utf8", "-m", "pytest", "@auswahl"], "ks-pc", str(tmp_path)) == 7
+    assert m.ausfuehren(["-X", "utf8", "-m", "pytest", "@auswahl"], "ks-mini-test-1", str(tmp_path)) == 7
     assert events.count("create") == events.count("resume") == 1
     assert "Assign verweigert" in capsys.readouterr().err
 
@@ -311,7 +311,7 @@ def test_job_api_fehler_startet_test_genau_einmal(tmp_path, monkeypatch, capsys,
     monkeypatch.setattr(sys.modules["win32job"], "CreateJobObject", kaputt)
     calls = []
     monkeypatch.setattr(m.subprocess, "call", lambda cmd: calls.append(cmd) or 7)
-    assert m.ausfuehren(["-m", "pytest", "@auswahl"], "ks-pc", str(tmp_path)) == 7
+    assert m.ausfuehren(["-m", "pytest", "@auswahl"], "ks-mini-test-1", str(tmp_path)) == 7
     assert calls == [[sys.executable, "-m", "pytest", "@auswahl"]]
     assert events == []  # Kein suspendierter Root, keine Messsperre vor dem Teststart.
     assert str(fehler) in capsys.readouterr().err
@@ -323,7 +323,7 @@ def test_importfehler_laut_und_test_unveraendert(tmp_path, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "win32job", None)
     calls = []
     monkeypatch.setattr(m.subprocess, "call", lambda cmd: calls.append(cmd) or 7)
-    assert m.ausfuehren(["-X", "utf8", "-m", "pytest", "@auswahl"], "ks-pc", str(tmp_path)) == 7
+    assert m.ausfuehren(["-X", "utf8", "-m", "pytest", "@auswahl"], "ks-mini-test-1", str(tmp_path)) == 7
     assert len(calls) == 1
     assert "unbekannt/unvollstaendig" in capsys.readouterr().err
     assert not list(tmp_path.glob("*.prom"))
@@ -392,7 +392,7 @@ def test_windows_gehaltene_handles_nested_ende_cpu(tmp_path, monkeypatch, scrape
     # Nur Testkonfiguration; Produktiv-Interpreterwahl bleibt unveraendert.
     site_packages = json.dumps([p for p in site.getsitepackages() if Path(p).is_dir()])
     monkeypatch.setattr(sys, "executable", sys._base_executable)
-    for key, value in dict(GITHUB_ACTIONS="true", RUNNER_NAME="ks-pc", GITHUB_RUN_ID="test",
+    for key, value in dict(GITHUB_ACTIONS="true", RUNNER_NAME="ks-mini-test-1", GITHUB_RUN_ID="test",
                            GITHUB_RUN_ATTEMPT="test", TEIL="test").items():
         monkeypatch.setenv(key, value)
     evidence = tmp_path / "kind.json"
@@ -434,9 +434,9 @@ inner.Close()
         pytest.fail(f"Basis-Python kann pywin32 trotz site.addsitedir nicht importieren:\n{probe.stderr}")
     # 0/1 Exporter-Ablesungen werden nicht benoetigt: kein Exporter angesprochen.
     assert scrapes in (0, 1)
-    assert m.ausfuehren(["-c", code, str(evidence), site_packages], "ks-pc", str(tmp_path)) == 0
+    assert m.ausfuehren(["-c", code, str(evidence), site_packages], "ks-mini-test-1", str(tmp_path)) == 0
     child = json.loads(evidence.read_text(encoding="utf-8"))
-    state = json.loads((tmp_path / "ks_testbaum_ks-pc.state.json").read_text(encoding="utf-8"))
+    state = json.loads((tmp_path / "ks_testbaum_ks-mini-test-1.state.json").read_text(encoding="utf-8"))
     # Das Kind ist immer enthalten (Untergrenze). Der fruehere utils-Import
     # startete ueber platform unter Last cmd.exe als drittes Job-Mitglied
     # (Diagnose 2026-11-13); diese Import-Ursache ist hier entfernt.

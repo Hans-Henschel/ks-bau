@@ -3,14 +3,8 @@
   "rechner": {
     "hans02": {
       "runner_praefix": "ks-pc",
-      "runner_test": [
-        "ks-pc",
-        "ks-pc-2"
-      ],
-      "runner_vortest": [
-        "ks-vortest-1",
-        "ks-vortest-2"
-      ],
+      "runner_test": [],
+      "runner_vortest": [],
       "runner_gate": []
     },
     "razer": {

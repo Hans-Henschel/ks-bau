@@ -277,7 +277,7 @@ warten bei Last; Hans (Rang 1) fragt nicht an.
 - **Metriken** (Textfile `ks_start_queue.prom` in `KS_TOR_TEXTFILE_DIR`; fehlt die
   Variable, ist der Export aus und das steht in der Meldung des Prozesses):
   `ks_start_wartend{stelle,set,runner}`, `ks_start_eingelassen{stelle,set,runner}`
-  (`runner` = CI-Runner-Name aus `scripts/runner_namen.py`, z. B. `ks-pc`/`ks-pc-2`/`ks-razer-test-1`, leer ausserhalb der CI),
+  (`runner` = CI-Runner-Name aus `scripts/runner_namen.py`, z. B. `ks-mini-test-1`/`ks-razer-test-1`, leer ausserhalb der CI),
   `ks_start_aeltester_wartender_sekunden{stelle}`, `ks_start_stand_zeitpunkt_seconds`,
   `ks_start_einlass_total{stelle,grund}` (Gründe: `beobachtung`, `frei`,
   `messung_unbekannt`, `aus`, `fehler`). Keine Prozess-ID, kein Befehl; je Stelle werden
@@ -359,7 +359,7 @@ Dieser Pilotanspruch entfällt. Es gibt daraus keine Toleranz, keinen neuen
 Schwellwert, Retry oder Wartezeit; kein vierter Fix und kein Planwechsel.
 W3-A4/E1-A bleiben bis zur echten Gegenprobe offen.
 
-**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-pc|ks-pc-2|ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-vortest-1|ks-vortest-2|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
+**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
 ist der laufübergreifende Zähler in CPU-s (Windows-Ticks / **10000000**, 100 ns).
 Gauges mit denselben Kanal-Labels ohne Mode:
 `ks_testbaum_erfasst_zeitpunkt_seconds` (letzte erfolgreiche Accounting-Abfrage),

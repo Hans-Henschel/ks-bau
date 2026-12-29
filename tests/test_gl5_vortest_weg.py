@@ -57,8 +57,12 @@ def test_cli_ausgaben_und_keine_budgetgrenze(tmp_path, monkeypatch, capsys):
     assert "Vortest: github" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("runner", ["ks-vortest-1", "ks-vortest-2"])
+@pytest.mark.parametrize("runner", [
+    pytest.param("ks-mini-vortest-1", id="ks-vortest-1"),
+    pytest.param("ks-mini-vortest-2", id="ks-vortest-2"),
+])
 def test_vortest_kanal_liefert_messreihe(tmp_path, runner):
+    # E5b (#4648): die alten hans02-Vortest-Namen sind entfernt; Werte aus dem Namens-Katalog, IDs bleiben.
     env = dict(GITHUB_ACTIONS="true", RUNNER_NAME=runner, GITHUB_RUN_ID="123",
                GITHUB_RUN_ATTEMPT="1", TEIL="vortest")
     speicher = te._kanal(runner, str(tmp_path), env)
@@ -75,8 +79,8 @@ def test_unbekannter_runner_und_fehlendes_teil_rot(tmp_path):
                GITHUB_RUN_ATTEMPT="1", TEIL="vortest")
     with pytest.raises(ValueError, match="Runner-Vertrags"):
         te._kanal("fremd", str(tmp_path), env)
-    env.update(RUNNER_NAME="ks-vortest-1", TEIL="")
+    env.update(RUNNER_NAME="ks-mini-vortest-1", TEIL="")
     with pytest.raises(ValueError, match="TEIL"):
-        te._kanal("ks-vortest-1", str(tmp_path), env)
+        te._kanal("ks-mini-vortest-1", str(tmp_path), env)
 
 # GL-12 (#2986): test_lastschwelle None-Zeile: Erwartung lokal -> github; alte IDs [None-lokal-*] ersetzt durch [None-github-*].
