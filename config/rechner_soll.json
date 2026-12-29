@@ -21,7 +21,8 @@
         {"id": "befehl:opencode", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:452 (npm install -g @opencode/cli, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
         {"id": "befehl:pi", "soll": "vorhanden", "quelle": "docs/belege/pclast/gl25_mini_einrichtung.md:402 (npm install -g @earendil-works/pi-coding-agent, %APPDATA%\\npm); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
         {"id": "befehl:cswap", "soll": "vorhanden", "quelle": "docs/worker/routinen_ausserhalb.json:6 (KS_cswap_auto: cswap auto --once); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
-        {"id": "befehl:pwsh", "soll": "vorhanden", "quelle": "scripts/runner_zustand.py:34 (PROGRAMME, pwsh); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"}
+        {"id": "befehl:pwsh", "soll": "vorhanden", "quelle": "scripts/runner_zustand.py:34 (PROGRAMME, pwsh); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt c (shutil.which)"},
+        {"id": "pypaket:requirements-worker.txt", "soll": "vorhanden", "quelle": "requirements-worker.txt"}
       ],
       "pfade": [
         {"id": "pfad:otelcol", "art": "datei", "soll_aus": "scripts/otel_collector.py:_exe", "quelle": "scripts/otel_collector.py:196 (_exe: KS_OTELCOL_EXE vor Standardpfad); docs/belege/rechnerverbund/rv6/messung_mini_razer.md Abschnitt e (otelcol-contrib.exe am Mini und razer)"}
