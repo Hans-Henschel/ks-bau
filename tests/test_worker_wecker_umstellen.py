@@ -193,13 +193,70 @@ def test_zurueck_ueberschreibt_spaetere_aenderung_nicht_still(lage):
     assert orca.stand[0] == dict(vorher[0], rrule="0 5 * * *")
 
 
+# Naechster: test_nur_der_pfad_aendert_sich; dort laesst Orca Ein/Aus stehen.
 # Rueckverfolgung: Plan, Etappe E3, Geplante Tests | ausgeschaltet bleibt ausgeschaltet
 def test_ausgeschaltet_bleibt_ausgeschaltet(lage):
+    haupt, _, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1, an=False)], lambda w: w.update(enabled=True))
+    vorher = copy.deepcopy(orca.stand)
+    with pytest.raises(WorkerFehler, match="enabled"):
+        lauf(orca, ausfuehren=True)
+    orca.verfaelschen = None
+    lauf(orca, ausfuehren=True, zurueck=True, nur="a")
+    assert orca.stand == vorher
+
+
+class OrcaStandardZeit(Orca):
+    """Nimmt an: `--precheck` ohne `--precheck-timeout` setzt Orca auf den Standard 60 s zurueck."""
+
+    def __call__(self, argv):
+        if "--precheck" in argv and "--precheck-timeout" not in argv:
+            next(w for w in self.stand if w["id"] == argv[2])["precheck"]["timeoutSeconds"] = 60
+        return super().__call__(argv)
+
+
+# Naechster: test_nur_der_pfad_aendert_sich; dessen Orca behaelt die Zeitgrenze von selbst.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | nur der Pfad aendert sich
+def test_umstellen_gibt_zeitgrenze_mit(lage):
     haupt, klon, _ = lage
-    orca = Orca([wecker(haupt, "KS-Worker-a", 1, an=False)])
+    orca = OrcaStandardZeit([wecker(haupt, "KS-Worker-a", 1)])
     lauf(orca, ausfuehren=True)
-    assert orca.stand[0]["enabled"] is False and klon in orca.stand[0]["prompt"]
-    assert set(orca.edits()[0][3::2]) == {"--prompt", "--precheck"}
+    assert orca.stand[0]["precheck"]["timeoutSeconds"] == 180 and klon in orca.stand[0]["prompt"]
+
+
+# Naechster: test_trockenlauf_aendert_nichts; dort nur `umstellen` aus dem Ticket-Ordner, nie das Soll.
+# Rueckverfolgung: Plan, Abschnitt a | In Befehlen und Vorpruefungen setzt `soll_wecker()` den Werkzeug-Ort ein
+def test_soll_haengt_nicht_am_aufruf_ort(lage, tmp_path, monkeypatch):
+    haupt, klon, _ = lage
+    ticket = _repo(tmp_path / "Bau_System.worktrees" / "7")
+    routine = {"routine": "x", "bot": "b1", "cron": "0 4 * * *",
+               "befehl": 'python "%s/scripts/worker_start.py" x' % wau.HAUPTORDNER_PLATZHALTER}
+    plan = {"zeitzone": "Europe/Berlin", "routinen": [routine]}
+    solls = []
+    for ort in (klon, haupt, ticket.as_posix()):
+        monkeypatch.setattr(wau, "_HERE", Path(ort) / "scripts")
+        solls.append(wau.soll_wecker(plan, routine, "claude", "claude-haiku-4-5"))
+    assert solls[0] == solls[1] == solls[2]
+    soll = solls[0]
+    assert klon + "/scripts/worker_start.py" in soll["prompt"] and klon in soll["precheck"]
+
+    alt = {"id": "id-1", "name": soll["name"], "enabled": False, "rrule": soll["cron"],
+           "timezone": soll["zeitzone"], "missedRunGraceMinutes": soll["nachhol"],
+           "prompt": soll["prompt"].replace(klon, haupt),
+           "precheck": {"command": soll["precheck"].replace(klon, haupt), "timeoutSeconds": 60},
+           "bot": {"botId": "b1", "runsIn": soll["runs_in"],
+                   "agentSetup": {"agent": soll["agent"], "launch": {"model": soll["modell"]}}}}
+
+    def orca(argv):
+        ergebnis = {"bots": [{"id": "b1", "name": "b1"}]} if argv[0] == "bot" else {"automations": [alt]}
+        return 0, json.dumps({"ok": True, "result": ergebnis}), ""
+
+    monkeypatch.setattr(wau, "_HERE", Path(haupt) / "scripts")
+    monkeypatch.setattr(wau, "modell_waehlen", lambda routing: ("claude", "claude-haiku-4-5"))
+    aus = []
+    assert wau.zeigen(plan, "b1", orca=orca, ausgabe=aus.append) == wau.EXIT_ABWEICHUNG
+    text = "\n".join(aus)
+    assert text.count("NICHT UMGESTELLT") == 2 and "ABWEICHUNG" not in text, text
 
 
 # Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--ausfuehren` ohne `--nur` aendert `orte-raeumen` nicht

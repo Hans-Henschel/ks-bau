@@ -2578,7 +2578,7 @@ def main(argv=None, quellen=None, root=None, inventar=None):
                          stand, root, inventar=inventar)
         print(json.dumps(res, ensure_ascii=False, indent=None if args.json else 2))
         return 0
-    except (QuelleFehler, ValueError, OSError, TypeError) as exc:
+    except (QuelleFehler, WorkerFehler, ValueError, OSError, TypeError) as exc:
         print("FEHLER: %s" % exc, file=sys.stderr)
         return 1
 

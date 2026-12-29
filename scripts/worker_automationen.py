@@ -118,7 +118,13 @@ def werkzeug_ort_text(main_root=None):
     """Werkzeug-Ort fuer Wecker-Befehl und Vorpruefung in `/`-Schreibweise; `main_root` ist die Vorgabe/Naht."""
     if main_root:
         return Path(main_root).as_posix()
-    return worker_tafel.werkzeug_ort(_HERE.parent, wecker_hauptordner()).as_posix()
+    # Liegt die Werkzeug-Kopie am zentralen Ort, ist sie das Ziel - gleich, aus welchem Ordner der Befehl laeuft.
+    hier = _HERE.parent
+    try:
+        kopie = None if wurzeln.ist_werkzeug_klon(hier) else _klon_ort()
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    return (kopie or worker_tafel.werkzeug_ort(hier, wecker_hauptordner())).as_posix()
 
 
 def precheck_befehl(main_root=None):
@@ -482,6 +488,16 @@ def _alte_absender_marke(soll, wecker):
             and not hat_absender_marke(ist) and ist == ohne_absender_marke(soll["prompt"]))
 
 
+NICHT_UMGESTELLT = "noch nicht umgestellt"
+
+
+def _zeigt_auf_hauptordner(ist, soll):
+    """Unterscheidet sich `ist` vom Soll nur darin, dass der Skript-Pfad noch im Hauptordner liegt?"""
+    if not isinstance(ist, str) or not isinstance(soll, str):
+        return False
+    return _pfad_tauschen(ist, wecker_hauptordner(), werkzeug_ort_text()) == soll
+
+
 def vergleichen(soll, wecker, soll_bot_id, chats=None):
     """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll.
     Bei `fest` wird der Chat ueber seinen Namen verglichen (`chats` ist dann Pflicht).
@@ -510,6 +526,9 @@ def vergleichen(soll, wecker, soll_bot_id, chats=None):
             unterschiede.append("%s: nicht messbar, Feld `%s` fehlt in der Orca-Ausgabe" % (titel, ".".join(pfad)))
         elif ist != erwartet:
             if titel == "Prompt" and _alte_absender_marke(soll, wecker):
+                continue
+            if titel in ("Prompt", "Precheck") and _zeigt_auf_hauptordner(ist, erwartet):
+                unterschiede.append("%s: %s (zeigt noch auf den Hauptordner)" % (titel, NICHT_UMGESTELLT))
                 continue
             unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
     # Ohne aufgeloeste `chat_id` ist der Chat-Fehler schon gemeldet; kein zweiter Befund dazu.
@@ -585,7 +604,8 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             unterschiede = vergleichen(soll, w, kennung, chats)
             abweichungen += len(unterschiede)
             for u in unterschiede:
-                ausgabe("%s · ABWEICHUNG · %s" % (name, u))
+                art = "NICHT UMGESTELLT" if NICHT_UMGESTELLT in u else "ABWEICHUNG"
+                ausgabe("%s · %s · %s" % (name, art, u))
             if not unterschiede:
                 ausgabe("%s · %s" % (name, "übrige Prüfungen stimmen überein" if chat_fehler
                                      else "stimmt überein"))
@@ -709,10 +729,22 @@ def _klon_ziel():
     if wurzeln.ist_werkzeug_klon(hier):
         wurzeln.loesch_schutz(hier)     # ohne KS_SYSTEM_ORT gaelte die Kopie als Hauptordner: nichts gefunden
         return hier, True
-    ziel = Path(worker_tafel.systemorte_gemeldet().fremd_ordner, *wurzeln.KLON_PAAR)
-    if not (ziel / "scripts" / "worker_automationen.py").is_file() or not wurzeln.ist_werkzeug_klon(ziel):
-        raise WorkerFehler("Werkzeug-Kopie nicht gefunden: %s" % ziel.as_posix())
+    ziel = _klon_ort()
+    if ziel is None:
+        raise WorkerFehler("Werkzeug-Kopie nicht gefunden: %s" % _klon_pfad().as_posix())
     return ziel, False
+
+
+def _klon_pfad():
+    return Path(worker_tafel.systemorte_gemeldet().fremd_ordner, *wurzeln.KLON_PAAR)
+
+
+def _klon_ort():
+    """Die Werkzeug-Kopie am zentral bestimmten Ort oder None."""
+    ziel = _klon_pfad()
+    if (ziel / "scripts" / "worker_automationen.py").is_file() and wurzeln.ist_werkzeug_klon(ziel):
+        return ziel
+    return None
 
 
 def _pfad_muster(ordner):
@@ -854,8 +886,8 @@ def _edit_argv(kennung, alt, neu):
         if alt[feld] != neu[feld]:
             argv += [flag, neu[feld]]
     zeit, an = neu["felder"]["precheck.timeoutSeconds"], neu["felder"]["enabled"]
-    # Beim Zuruecksetzen geht die Zeitgrenze mit jeder Vorpruefung mit: Orca koennte sie dabei neu setzen.
-    mitgeben = neu.get("zurueck") and "--precheck" in argv and type(zeit[1]) is int
+    # Die Zeitgrenze geht in beiden Richtungen mit jeder Vorpruefung mit: Orca koennte sie dabei neu setzen.
+    mitgeben = "--precheck" in argv and type(zeit[1]) is int
     if mitgeben or alt["felder"]["precheck.timeoutSeconds"] != zeit:
         argv += ["--precheck-timeout", str(zeit[1])]
     if alt["felder"]["enabled"] != an:
