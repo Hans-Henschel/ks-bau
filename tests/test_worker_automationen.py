@@ -183,6 +183,7 @@ def test_orca_fehler_exit_2(antwort, capsys):
 
 
 def test_batch_huelle_verweigert_veraenderbare_argumente(monkeypatch):
+    monkeypatch.delenv("KS_ORCA_BIN", raising=False)
     monkeypatch.setattr(wau.shutil, "which", lambda name: "C:/x/orca.cmd")
     monkeypatch.setattr(wau.subprocess, "run", lambda *a, **k: pytest.fail("darf nicht starten"))
     with pytest.raises(WorkerFehler, match="Batch"):
