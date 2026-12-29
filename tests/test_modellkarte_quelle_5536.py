@@ -175,7 +175,8 @@ def _konstanten(datei):
     baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
     return {n.targets[0].id: ast.literal_eval(n.value) for n in baum.body
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
-            and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "ROUTERS", "SUBS"}}
+            and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
+                                     "ROUTERS", "SUBS"}}
 
 
 def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
@@ -193,12 +194,17 @@ def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
         if cli is None:
             cli, model = model.split(":", 1)
         erwartet.append((f"scripts/{datei}:{name}", cli, model))
-    # Pong liegt in einem echten argv, nicht in einer Modulkonstante.
-    baum = ast.parse((ROOT / "scripts/praxis_lauf.py").read_text(encoding="utf-8"))
-    pong = [n for n in ast.walk(baum) if isinstance(n, ast.List) and any(isinstance(v, ast.Constant) and v.value == "--model" for v in n.elts)]
-    assert len(pong) == 1
-    werte = [v.value if isinstance(v, ast.Constant) else None for v in pong[0].elts]
-    erwartet.append(("scripts/praxis_lauf.py:cli_pong", werte[werte.index("--cli") + 1], werte[werte.index("--model") + 1]))
+    # #5871: statt des einen argv liest der Test die Konstante, weil das Echo jetzt
+    # Ersatz-Modelle hat; die argv-Probe darunter faengt ein Skript, das an ihr vorbeigeht.
+    pong = _konstanten("praxis_lauf.py")["PONG_WAHL"]
+    for i, (cli, model) in enumerate(pong):
+        zusatz = f"/ersatz-{i}" if i else ""
+        erwartet.append((f"scripts/praxis_lauf.py:cli_pong{zusatz}", cli, model))
+    from scripts import praxis_lauf
+    schritt = next(s for s in praxis_lauf.schritte_fuer("code", 1, tmp_path, tmp_path)
+                   if s.name == "cli_pong")
+    assert [(a[a.index("--cli") + 1], a[a.index("--model") + 1])
+            for a in [schritt.argv, *schritt.ersatz]] == list(pong)
     for name in ("ROUTERS", "SUBS"):
         for kuerzel, cli, model, _ in _konstanten("abnahme_router_matrix.py")[name]:
             erwartet.append((f"scripts/abnahme_router_matrix.py:{name}/{kuerzel}", cli, model))

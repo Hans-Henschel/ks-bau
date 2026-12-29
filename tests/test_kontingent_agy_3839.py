@@ -39,7 +39,7 @@ def _finding(art="provider", text=_QUOTA_TEXT, stderr=_AGY_ERROR_ZEILE, cli="agy
              model=_AGY[1], **extra):
     """Befund-Form wie im echten Praxis-Lauf (`_judge`): Adapter-Exit 1, `agy_result_error`."""
     f = {"cli": cli, "model": model, "adapter_exit": 1, "returncode": 1,
-         "verdict": None, "raw_output": "", "note": "",
+         "verdict": None, "raw_output": "", "note": "", "blockers": [],
          "abbruch_grund": "agy_result_error", "abbruch_beleg": "",
          "stderr_tail": stderr, "model_error": stderr,
          "strukturierter_fehler": True, "strukturierter_fehler_art": art,
@@ -342,6 +342,9 @@ def _fake_gegencheck(bericht, exit_code=1, name="gegencheck"):
 def _bericht(nicht_pruefbar=True, einzeilig=False):
     inhalt = {"findings": [{"cli": "agy", "adapter_exit": 1}], "exit_verdict": "LAUF-FEHLER"}
     if nicht_pruefbar:
+        # #5871 E2: das Urteil faellt an den Befunden; "nicht pruefbar" braucht
+        # eine belegte agy-Absage, das Feld allein reicht nicht mehr.
+        inhalt["findings"] = [_finding()]
         inhalt.update(nicht_pruefbar="kontingent", kontingent_bis="2026-12-11 08:00")
     return json.dumps(inhalt) if einzeilig else json.dumps(inhalt, indent=2)
 

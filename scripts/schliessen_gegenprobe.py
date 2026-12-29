@@ -263,7 +263,16 @@ def _inhaltlich(texte):
 # art: `\S+` statt (code|papier) | Quelle: nachzug-Test schreibt art=pytest; die Marke selbst prueft praxis_lauf |
 # Folge: eine unbekannte art wird nicht weicher gelesen, nur die Form der Zeile zaehlt (GRUEN oeffnet nichts).
 _PRAXIS_GRUEN = re.compile(r"PRAXIS-LAUF GRUEN commit=(?:[0-9a-f]{40}|[0-9a-f]{64}) datum=\d{4}-\d{2}-\d{2} art=\S+")
-_PRAXIS_SCHRITT = re.compile(r"- [A-Za-z0-9_.-]+ · exit -?\d+ · \d+\.\d{3} s · (?:gruen|ABGEWAEHLT: \S.*)")
+# #5871: `gruen` darf leere/gestoerte Konten in der festen Form von `praxis_lauf.py` nennen.
+_PRAXIS_KONTO = r"[a-z][a-z0-9_-]{0,30}"
+_PRAXIS_LEER = (_PRAXIS_KONTO + r" \(frei (?:unbekannt|\d{4}-\d{2}-\d{2} \d{2}:\d{2}|"
+                r"(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?, )?\d{1,2}(?::\d{2})?(?:am|pm)"
+                r"(?: [A-Za-z_]{1,20}/[A-Za-z_]{1,20})?)\)")
+_PRAXIS_SCHRITT = re.compile(
+    r"- [A-Za-z0-9_.-]+ · exit -?\d+ · \d+\.\d{3} s · (?:gruen"
+    rf"(?: · Konto leer: {_PRAXIS_LEER}(?:, {_PRAXIS_LEER})*)?"
+    rf"(?: · Anbieter gestoert: {_PRAXIS_KONTO}(?:, {_PRAXIS_KONTO})*)?"
+    r"|ABGEWAEHLT: \S.*)")
 _PRAXIS_AUFGERAEUMT = re.compile(r"Aufgeraeumt: [^\n;]+ in \d+\.\d s; Logs bleiben: \S.*")
 _PRAXIS_DAUER = re.compile(r"Gesamtdauer: \d+\.\d{3} s")
 # Kopien von halte_tafel._KOPF_PROTOKOLL/_KOPF_ABHAKEN (Vertragstest test_5107_t15; halte_tafel wird nicht importiert).

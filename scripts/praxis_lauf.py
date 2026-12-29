@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -55,12 +55,16 @@ MARKE = "PRAXIS-LAUF"
 GRUND_MAX_ZEICHEN = 500
 # Reiner Verweis in der Ausgabe (relativ zur Papier-Wurzel), wird nie gelesen.
 ADAPTER_SMOKE_BELEG = wurzeln.REL_BELEGE + "/sys-test-reno-01/praxislauf_adapter_smoke_d6_2026-12-02.md"
-GEGENCHECK_PROMPT = (
-    "Pruefe diese triviale Funktion: def add(a,b): return a+b. Ist sie korrekt? "
-    "Antworte mit GO oder NO-GO."
-)
+# Kein eigenes Urteils-Format: das gibt gegencheck.py selbst vor; eine zweite
+# Vorgabe ergab am 2026-12-29 "URTEIL: GO" und damit UNPARSBAR (#5871).
+GEGENCHECK_PROMPT = "Pruefe diese triviale Funktion: def add(a,b): return a+b. Ist sie korrekt?"
 PONG_PROMPT = "Antworte nur mit dem Wort PONG."
 PRAXIS_PI_PRUEFER = "pi:opencode-go/glm-5.3-flash"
+# Echo: (cli, model), zuerst der regulaere Weg, danach die Ersatz-Konten (#5871).
+# Tabelle C der Modellkarte haelt jede Zeile gleich (#5536).
+PONG_WAHL = (("claude", "claude-haiku-5-5"),
+             ("pi", "openai/gpt-6.1-terra"),
+             ("pi", "commandcode/z-ai/glm-5.3-flash"))
 
 # --- #4204 Auftraggeber -----------------------------------------------------
 # Namen, die NICHT als Auftraggeber gelten (Bildname klein, ohne .exe, fnmatch).
@@ -224,6 +228,8 @@ class Schritt:
     cwd: str | None = None
     wegwerf_landen: bool = False
     abwahl: str = ""
+    # #5871: weitere Befehle, falls dieser belegt am leeren Konto ausfaellt.
+    ersatz: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -233,8 +239,8 @@ class SchrittErgebnis:
     dauer_s: float
     gruen: bool
     grund: str
-    # #3839 E10b: Kontingent-Mangel statt Fehler (nur der Schritt `gegencheck`,
-    # nur wenn sein JSON-Bericht es meldet); zaehlt NICHT als gruen und NICHT als rot.
+    # #3839 E10b / #5871: Kontingent-Mangel oder Stoerung statt Fehler (alle Wege
+    # belegt ausgefallen); zaehlt NICHT als gruen und NICHT als rot.
     nicht_pruefbar: bool = False
     auszug: tuple[str, ...] = ()
 
@@ -272,12 +278,276 @@ _NICHT_PRUEFBAR_GRUND = {
     "anbieter_stoerung": "nicht pruefbar: Anbieter-Stoerung",
 }
 
+# --- #5871 Belegter Ausfall und Meldung -------------------------------------
+# Belegt in den Befund-Akten; kommt als `pi_assistant_error`, den die strenge
+# Sperr-Erkennung nicht nimmt. Die Probe sperrt nichts, der getypte
+# Anbieter-Wortlaut reicht hier. Weitere Wortlaute erst nach eigenem Beleg.
+_ABO_WORTLAUT = "reached their Subscription Sharing usage limit"
+_CLAUDE_LIMIT = re.compile(r"You['\u2019]ve hit your (?:[\w-]+ ){0,2}limit\b")
+# Feste eigene Formen der Meldung; `praxis_freigabe()` liest nur sie (kein
+# Zitat, kein Link). `_PRAXIS_SCHRITT` in schliessen_gegenprobe.py spiegelt sie.
+_KONTO = r"[a-z][a-z0-9_-]{0,30}"
+_UHR = (r"(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?, )?\d{1,2}(?::\d{2})?(?:am|pm)")
+_ZONE = r"[A-Za-z_]{1,20}/[A-Za-z_]{1,20}"
+_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}|{_UHR}(?: {_ZONE})?)"
+_RESETS = re.compile(rf"\bresets ({_UHR})(?: \(({_ZONE})\))?")
+_LEER = rf"{_KONTO} \(frei (?:unbekannt|{_ZEIT})\)"
+_AUSFAELLE = (rf"(?: · Konto leer: {_LEER}(?:, {_LEER})*)?"
+              rf"(?: · Anbieter gestoert: {_KONTO}(?:, {_KONTO})*)?")
+# Gruppe 1 = alles hinter der Art: Konten und Rat.
+MELDUNG_NICHT_PRUEFBAR = re.compile(
+    r"- (?:gegencheck|cli_pong) · exit -?\d+ · \d+\.\d{3} s · "
+    r"nicht pruefbar: (?:Kontingent|Anbieter-Stoerung)"
+    rf"({_AUSFAELLE} · neuer Versuch: (?:ab {_ZEIT}|Freigabezeit unbekannt)"
+    r"(?:, Guthaben aufladen)?)")
 
-def _bericht_nicht_pruefbar(stdout: str) -> str:
-    """Grund-Text, wenn der letzte lesbare Bericht "nicht pruefbar" meldet, sonst ""."""
+
+# Anmelde- oder Rechte-Fehler ist nie ein leeres Konto. Nur gegen getypten
+# Fehlertext und Belegzeile halten, nie gegen den ganzen `stderr_tail`: die
+# Claude-CLI meldet dort bei jedem Lauf "permissions.allow".
+_ANMELDE_FEHLER = re.compile(
+    r"\b40[13]\b|unauthorized|forbidden|authentication|permission|not logged in"
+    # Schluessel nur als Fehler-Form, in beiden Wortstellungen; die blosse Erwaehnung
+    # ("use an API key instead" im OpenAI-Abo-Wortlaut) zaehlt nicht.
+    r"|(?:invalid|incorrect|wrong|missing|expired|revoked|bad|no)(?: [\w-]+)?[ _-]api[ _-]?key"
+    r"|api[ _-]?key(?:[ _:-]+(?:is|was|has|been|provided))*[ _:-]+"
+    r"(?:not[ _-](?:valid|found|set|provided)|invalid|incorrect|wrong|missing|expired|revoked)",
+    re.IGNORECASE)
+
+
+def _ist_nein(befund: dict) -> bool:
+    """Geliefertes NO-GO, auch wenn der Lauf danach scheiterte und `verdict`
+    leer blieb. Der Rohtext macht nur rot, er belegt nie einen Ausfall."""
+    from scripts import gegencheck
+
+    if befund.get("verdict"):
+        return befund["verdict"] == "NO-GO"
+    roh = befund.get("raw_output_voll") or befund.get("raw_output") or ""
+    return gegencheck.extract_verdict(str(roh))[0] == "NO-GO"
+
+
+# 402 nur als Status-Angabe, nie als beliebige Zahl im Text.
+_STATUS_402 = re.compile(r'(?:^|error\.error="|status(?:code)?"?\s*[:=]\s*)402\b',
+                         re.IGNORECASE)
+# Nur dieser belegte Teil von `eskalation._MUSTER_LIMIT_ABSAGE` (W7 E1); das ganze
+# Muster traefe auch Rechte- und Tarif-Fehler.
+_WOCHEN_LIMIT = re.compile(
+    r"(?:weekly|monthly)(?:/(?:weekly|monthly))?\s+limit\s+exhausted", re.IGNORECASE)
+
+
+def _limit_belegt(befund: dict, texte) -> bool:
+    """Positivliste: nur ein belegtes Limit macht aus einer Absage ein leeres
+    Konto. Rechte- und Tarif-Fehler tragen auch Limit-Woerter."""
+    from scripts import gegencheck
+    import eskalation  # noqa: PLC0415 -- gegencheck legt den Suchpfad
+
+    if befund.get("abbruch_grund") == "kontingent_erschoepft":
+        return True
+    agy = befund.get("cli") == "agy"
+    return any(
+        _STATUS_402.search(t)
+        or ((eskalation._MUSTER_ABSAGE_BELEGT.search(t) or _WOCHEN_LIMIT.search(t))
+            and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(t))
+        or (agy and gegencheck.adapter_puls.agy_ist_kontingent(t))
+        for t in texte)
+
+
+def _belegter_ausfall(befund: dict) -> bool:
+    """Ist dieser gescheiterte Lauf ein belegtes leeres Konto oder eine belegte
+    Stoerung? `raw_output` und `note` belegen nie; im Zweifel nein."""
+    from scripts import ausfall_beleg, gegencheck
+
+    if (type(befund.get("adapter_exit")) is not int
+            or befund["adapter_exit"] == 0 and befund.get("returncode") == 0):
+        return False
+    if (_ist_nein(befund)
+            or befund.get("strukturierter_fehler_art") == "local"
+            or befund["adapter_exit"] == gegencheck._ADAPTER_EXIT_SECRET):
+        return False
+    f = dict(befund, note="")
+    getypt = str(f.get("strukturierter_fehler_text") or "")
+    zeilen = list(gegencheck._anbieter_zeilen(f))
+    # Messfelder (`http.span=403`) sind kein Status (#5345).
+    if any(_ANMELDE_FEHLER.search(ausfall_beleg._MESSFELD.sub("", t))
+           for t in [getypt, *zeilen]):
+        return False
+    provider = f.get("strukturierter_fehler_art") == "provider"
+    if (gegencheck.ist_anbieter_absage(f)[0]
+            and _limit_belegt(f, [getypt, *zeilen] if provider else zeilen)):
+        return True
+    if gegencheck.ist_anbieter_stoerung(f)[0]:
+        return True
+    if not provider:
+        return False
+    # Beide belegten Wortlaute kommen auch ohne Status und Kanal-Zeile.
+    if ((_ABO_WORTLAUT in getypt or _WOCHEN_LIMIT.search(getypt))
+            and gegencheck.ist_wechsel_fall(f)[0]):
+        return True
+    return (f.get("cli") == "claude"
+            and f.get("abbruch_grund") == "claude_result_is_error"
+            and _CLAUDE_LIMIT.match(getypt) is not None)
+
+
+def _konto_name(cli, model) -> str:
+    from scripts import gegencheck
+
+    name = (gegencheck.konto(model, cli=cli) or cli).split(":")[0]
+    return name if re.fullmatch(_KONTO, name) else "unbekannt"
+
+
+def _freigabe_zeit(befund) -> str:
+    """Nur eine Zeit des Anbieters; unsere Zurueckstellzeit ist keine."""
+    zeit = str(befund.get("fenster_ende") or "")
+    if re.fullmatch(_ZEIT, zeit):
+        return zeit
+    if (befund.get("cli") == "claude"
+            and befund.get("abbruch_grund") == "claude_result_is_error"
+            and befund.get("strukturierter_fehler_art") == "provider"):
+        treffer = _RESETS.search(str(befund.get("strukturierter_fehler_text") or ""))
+        if treffer:
+            return " ".join(t for t in treffer.groups() if t)
+    return ""
+
+
+def _konten(befunde) -> tuple[dict, list]:
+    """-> ({leeres Konto: Freigabezeit oder ""}, [gestoerte Konten])."""
+    from scripts import gegencheck
+
+    leer, gestoert = {}, []
+    for f in befunde:
+        name = _konto_name(f["cli"], f["model"])
+        if gegencheck.ist_anbieter_stoerung(dict(f, note=""))[0]:
+            if name not in gestoert:
+                gestoert.append(name)
+        else:
+            leer[name] = leer.get(name) or _freigabe_zeit(f)
+    return leer, gestoert
+
+
+def _ausfall_text(leer, gestoert) -> str:
+    text = ""
+    if leer:
+        text += " · Konto leer: " + ", ".join(
+            f"{konto} (frei {zeit or 'unbekannt'})" for konto, zeit in leer.items())
+    if gestoert:
+        text += " · Anbieter gestoert: " + ", ".join(gestoert)
+    return text
+
+
+def _guthaben_leer(befund) -> bool:
+    text = str(befund.get("strukturierter_fehler_text") or "").lower()
+    return (befund.get("strukturierter_fehler_art") == "provider"
+            and ("insufficient credits" in text or "balance is empty" in text)
+            and "while your other requests are still running" not in text)
+
+
+def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
+    zeiten = [zeit for zeit in leer.values() if zeit]
+    datiert = [zeit for zeit in zeiten if zeit[:4].isdigit()]
+    zeit = min(datiert) if datiert else (zeiten[0] if zeiten else "")
+    rat = f"ab {zeit}" if zeit else "Freigabezeit unbekannt"
+    if any(_guthaben_leer(f) for f in befunde):
+        rat += ", Guthaben aufladen"
+    return f"{art}{_ausfall_text(leer, gestoert)} · neuer Versuch: {rat}"
+
+
+def _alle_belegt_text(ausfaelle) -> str:
+    """Zeile, wenn kein Weg durchkam und jeder Ausfall belegt ist."""
+    leer, gestoert = _konten(ausfaelle)
+    art = _NICHT_PRUEFBAR_GRUND["anbieter_stoerung" if gestoert else "kontingent"]
+    return _nicht_pruefbar_text(art, leer, gestoert, ausfaelle)
+
+
+def _ersetztes_nein(stdout: str) -> str:
+    """Grund-Text, wenn ein geliefertes NO-GO durch Ersatz-Pruefer ersetzt wurde."""
+    from scripts import ausfall_beleg, secret_scan
+
     bericht = _gegencheck_bericht(stdout)
-    wert = None if bericht is None else bericht.get("nicht_pruefbar")
-    return _NICHT_PRUEFBAR_GRUND.get(wert, "") if isinstance(wert, str) else ""
+    verworfen = None if bericht is None else bericht.get("verworfene_befunde")
+    for f in verworfen if isinstance(verworfen, list) else []:
+        if isinstance(f, dict) and _ist_nein(f):
+            wer, _ = ausfall_beleg.akten_text(f"{f.get('cli')}/{f.get('model')}")
+            if secret_scan.scan_text(wer):
+                wer = "[entfaellt: Geheimnis-Muster]"
+            return f"NO-GO ersetzt: {wer}"
+    return ""
+
+
+def _befund_lesbar(f) -> bool:
+    """Pflichtfelder nach gegencheck._judge/findings."""
+    return (isinstance(f, dict)
+            and all(k in f for k in ("adapter_exit", "returncode", "verdict"))
+            and all(isinstance(f.get(k), str) for k in ("cli", "model", "note", "raw_output"))
+            and isinstance(f.get("blockers"), list)
+            and all(isinstance(b, str) for b in f["blockers"]))
+
+
+def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
+    """Urteil an den Befunden bei Exit 1: (True, gruen-Zeile), (False,
+    nicht-pruefbar-Zeile) oder None = rot."""
+    from scripts import gegencheck
+
+    bericht = _gegencheck_bericht(stdout)
+    # Ein Bericht, der seinem Exit 1 widerspricht, wird nicht ausgewertet.
+    if (bericht is None or bericht.get("exit_verdict")
+            != gegencheck.EXIT_VERDICT_LABEL[gegencheck.EX_RUN_ERROR]):
+        return None
+    findings, verworfen = bericht.get("findings"), bericht.get("verworfene_befunde", [])
+    if not isinstance(findings, list) or not isinstance(verworfen, list):
+        return None
+    if not all(isinstance(f, dict) for f in [*findings, *verworfen]):
+        return None
+    if any(_ist_nein(f) for f in [*findings, *verworfen]):
+        return None
+    # Auch ein ersetzter Pruefer muss belegt ausgefallen sein.
+    if not all(isinstance(f.get("cli"), str) and isinstance(f.get("model"), str)
+               and _belegter_ausfall(f) for f in verworfen):
+        return None
+    if not findings:
+        # Kein Pruefer gefragt: nur hier entscheidet das Feld des Berichts.
+        wert = bericht.get("nicht_pruefbar")
+        art = _NICHT_PRUEFBAR_GRUND.get(wert) if isinstance(wert, str) else None
+        if art is None:
+            return None
+        leer, gestoert = _konten(verworfen)
+        eintraege = bericht.get("keine_zweite_familie")
+        for e in eintraege if isinstance(eintraege, list) else []:
+            if isinstance(e, dict) and str(e.get("grund")).startswith("Kontingent bis "):
+                cli, _, model = str(e.get("modell")).partition("/")
+                leer.setdefault(_konto_name(cli, model), "")
+        return False, _nicht_pruefbar_text(art, leer, gestoert, verworfen)
+    if not all(_befund_lesbar(f) for f in findings):
+        return None
+    ausfaelle, gute = [], 0
+    for f in findings:
+        if f["adapter_exit"] == 0 and f["returncode"] == 0 and f["verdict"] == "GO":
+            gute += 1
+        elif _belegter_ausfall(f):
+            ausfaelle.append(f)
+        else:
+            return None
+    if not ausfaelle:
+        return None     # Exit 1 ohne Ausfall ist unerklaert
+    if gute:
+        return True, "gruen" + _ausfall_text(*_konten([*verworfen, *ausfaelle]))
+    return False, _alle_belegt_text([*verworfen, *ausfaelle])
+
+
+def _echo_befund(stdout: str, code: int) -> dict | None:
+    """Flacher Befund aus der JSON-Huelle des Adapters (ohne `raw_output`)."""
+    for zeile in reversed(stdout.split("\n")):
+        if not zeile.startswith("{"):
+            continue
+        try:
+            huelle = json.loads(zeile)
+        except ValueError:
+            continue
+        if (isinstance(huelle, dict) and isinstance(huelle.get("meta"), dict)
+                and isinstance(huelle.get("cli"), str)
+                and isinstance(huelle.get("model"), str)):
+            return {**huelle["meta"], "cli": huelle["cli"], "model": huelle["model"],
+                    "adapter_exit": code}
+    return None
 
 
 # Wert 160; Quelle: Plan B3-E1 (eigener, ungemessener Wert).
@@ -301,13 +571,7 @@ def gegencheck_rotgrund(code, stdout, stderr) -> tuple[str, tuple[str, ...]]:
         and isinstance(bericht.get("exit_verdict"), str)
         and isinstance(bericht.get("findings"), list)
         and bool(bericht["findings"])
-        and all(isinstance(f, dict)
-                and all(k in f for k in ("adapter_exit", "returncode", "verdict"))
-                and all(isinstance(f.get(k), str)
-                        for k in ("cli", "model", "note", "raw_output"))
-                and isinstance(f.get("blockers"), list)
-                and all(isinstance(b, str) for b in f["blockers"])
-                for f in bericht["findings"])
+        and all(_befund_lesbar(f) for f in bericht["findings"])
     )
     entfallen = "[Auszug entfällt: Geheimnis-Muster erkannt]"
     # Wert 500; Quelle: ausfall_beleg.STDERR_GRUND_MAX (#3297).
@@ -374,12 +638,38 @@ def gegencheck_rotgrund(code, stdout, stderr) -> tuple[str, tuple[str, ...]]:
 
 
 def fuehre_schritt(schritt, *, stille_max: float = STILLE_MAX) -> SchrittErgebnis:
-    """Byteweise Lebenszeichen; Windows-Job ohne Limits bis zu jedem Schritt-Ende."""
-    with ExitStack() as ressourcen:
-        return _fuehre_schritt(schritt, stille_max=stille_max, ressourcen=ressourcen)
+    """Byteweise Lebenszeichen; Windows-Job ohne Limits bis zu jedem Schritt-Ende.
+
+    #5871: Faellt ein Befehl belegt am leeren Konto oder an einer Stoerung aus,
+    laeuft der naechste aus `schritt.ersatz`, jeder hoechstens einmal. Jeder
+    andere Fehler bleibt rot."""
+    def einmal(teil):
+        befund = []
+        with ExitStack() as ressourcen:
+            ergebnis = _fuehre_schritt(teil, stille_max=stille_max,
+                                       ressourcen=ressourcen, befund=befund)
+        return ergebnis, befund[0] if befund else None
+
+    ergebnis, befund = einmal(schritt)
+    if not schritt.ersatz:
+        return ergebnis
+    reste, ausfaelle, dauer = list(schritt.ersatz), [], ergebnis.dauer_s
+    while (befund is not None and _belegter_ausfall(befund)
+           # Die Claude-CLI meldet ein Limit nie mit innerem Exit 0.
+           and not (befund["cli"] == "claude" and befund.get("returncode") == 0)):
+        ausfaelle.append(befund)
+        if not reste:
+            return replace(ergebnis, dauer_s=dauer, nicht_pruefbar=True,
+                           grund=_alle_belegt_text(ausfaelle))
+        ergebnis, befund = einmal(Schritt(schritt.name, reste.pop(0), cwd=schritt.cwd))
+        dauer += ergebnis.dauer_s
+    grund = ergebnis.grund
+    if ergebnis.gruen and ausfaelle:
+        grund = "gruen" + _ausfall_text(*_konten(ausfaelle))
+    return replace(ergebnis, dauer_s=dauer, grund=grund)
 
 
-def _fuehre_schritt(schritt, *, stille_max, ressourcen) -> SchrittErgebnis:
+def _fuehre_schritt(schritt, *, stille_max, ressourcen, befund) -> SchrittErgebnis:
     """Job vor dem Fortsetzen zuweisen; Schliessen beendet keine Nachkommen."""
     if stille_max <= 0:
         raise ValueError("stille_max muss positiv sein")
@@ -544,6 +834,8 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen) -> SchrittErgebnis:
         grund = "Traceback"
     elif weiter_fehler:
         grund = "; ".join(weiter_fehler)
+    elif schritt.name == "gegencheck" and code == 0:
+        grund = _ersetztes_nein("".join(ausgabe[0]).replace("\r\n", "\n"))
     elif schritt.wegwerf_landen and code == 2:
         stdout, stderr = ("".join(strom).replace("\r\n", "\n") for strom in ausgabe)
         # Vertrag ticket_sitzung._uebergabe_lesen / landen --nur-pruefen:
@@ -557,16 +849,19 @@ def _fuehre_schritt(schritt, *, stille_max, ressourcen) -> SchrittErgebnis:
             grund = f"landen exit 2, unerwartete Maengel: {stdout.strip()} | {stderr.strip()}"
     elif code not in schritt.erwartete_exits:
         grund = f"exit {code}"
-        # #3839 E10b: gegencheck sagt im Bericht, dass nur das Kontingent fehlt.
-        # Exit-Code bleibt, der Schritt ist dann "nicht pruefbar", nicht ROT.
-        offen = (_bericht_nicht_pruefbar("".join(ausgabe[0]).replace("\r\n", "\n"))
-                 if schritt.name == "gegencheck" else "")
-        if offen:
-            return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
-                                   False, offen, nicht_pruefbar=True)
+        stdout = "".join(ausgabe[0]).replace("\r\n", "\n")
+        huelle = _echo_befund(stdout, code)
+        if huelle is not None:
+            befund.append(huelle)
         if schritt.name == "gegencheck":
-            grund, auszug = gegencheck_rotgrund(
-                code, "".join(ausgabe[0]).replace("\r\n", "\n"), "".join(ausgabe[1]))
+            # #3839 E10b / #5871: Ausfaelle am leeren Konto sind kein Fehler; ein
+            # echtes Ja daneben macht die Probe gruen. Der Exit-Code bleibt.
+            urteil = _gegencheck_urteil(stdout) if code == 1 else None
+            if urteil is not None:
+                gruen, zeile = urteil
+                return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
+                                       gruen, zeile, nicht_pruefbar=not gruen)
+            grund, auszug = gegencheck_rotgrund(code, stdout, "".join(ausgabe[1]))
     return SchrittErgebnis(schritt.name, code, time.monotonic() - start,
                            not grund, grund, auszug=auszug)
 
@@ -649,6 +944,12 @@ def schritte_fuer(art: str, nr: int, klon: Path, basis: Path, *,
               "--worktrees-dir", str(klon.parent)]
     if art == "papier":
         landen.append("--papier")
+
+    def echo(cli, model):
+        return [*python, "-c", _PONG_PRUEFER, str(klon / "scripts/cli_adapter.py"), "run",
+                "--cli", cli, "--model", model, "--prompt-file", str(basis / "pong.txt"),
+                "--anlass", "smoke", "--timeout", "0"]
+
     schritte = [
         Schritt("wieder", [*python, ticket, "wieder"], cwd=str(klon)),
         Schritt("lage", [*python, ticket, "lage", str(nr)], cwd=str(klon)),
@@ -672,11 +973,11 @@ def schritte_fuer(art: str, nr: int, klon: Path, basis: Path, *,
                                    "--prompt-file",
                                     str(wurzeln.runtime_pfad(klon, "gegencheck.txt")), "--pruef-art", "smoke",
                                    "--timeout", "0"], cwd=str(klon)),
-            Schritt("cli_pong", [*python, "-c", _PONG_PRUEFER,
-                                 str(klon / "scripts/cli_adapter.py"), "run",
-                                 "--cli", "claude", "--model", "claude-haiku-5-5",
-                                 "--prompt-file", str(basis / "pong.txt"),
-                                 "--anlass", "smoke", "--timeout", "0"], cwd=str(klon)),
+            # #5871: Ist Claude leer, antwortet der Reihe nach ein anderes Konto
+            # (beide Modelle am 2026-12-29 mit PONG gemessen; verschwindet eines,
+            # wird die Stufe rot).
+            Schritt("cli_pong", echo(*PONG_WAHL[0]), cwd=str(klon),
+                    ersatz=[echo(*wahl) for wahl in PONG_WAHL[1:]]),
         ])
         if mit_adapter_smoke:
             schritte.append(Schritt("adapter_smoke", [*python,
@@ -723,6 +1024,10 @@ def _git(repo, *args):
     return stdout.strip()
 
 
+class AufruferVeraltet(ValueError):
+    """Nur der Ticket-Zweig ist alt: kein Werkzeug-Fehler, also weder Marke noch Akte."""
+
+
 def _aufrufer_veraltet_pruefen(ticket: Path, haupt: Path, commit: str) -> None:
     """#5128: Die Schritt-Befehle baut DIESES Skript aus dem Ticket-Ordner, ausgefuehrt wird der Klon auf
     origin/main. Hat main `scripts/praxis_lauf.py` seit dem Abzweig des Tickets geaendert und das Ticket
@@ -745,7 +1050,7 @@ def _aufrufer_veraltet_pruefen(ticket: Path, haupt: Path, commit: str) -> None:
         return
     abzweig = _git(haupt, "merge-base", _git(ticket, "rev-parse", "HEAD"), commit)
     if eigen == blob(abzweig):
-        raise ValueError(
+        raise AufruferVeraltet(
             f"Ticket-Zweig ist veraltet: {rel} auf origin/main hat sich seit dem Abzweig geaendert, der "
             "Aufrufer baute sonst Befehle fuer alten Code. Erst `git rebase origin/main`, dann neu starten.")
 
@@ -1070,6 +1375,7 @@ def _main(argv):
     _reste_beim_start(ticket)
     stand = {"commit": commit, "basis": None, "arbeit": [], "wurzel": ticket}
     ergebnis = None
+    veraltet = None
     phase = "aufbau"
     start = time.monotonic()
     # SIGBREAK gibt es nur unter Windows (CTRL_BREAK_EVENT, Probe c: einziges
@@ -1108,7 +1414,9 @@ def _main(argv):
             ergebnis = praxis_lauf(args.nr, schritte, commit=commit, art=args.art,
                 kommentar_fn=lambda *a: None, befund_fn=lambda *a: None)
     except BaseException as exc:  # noqa: BLE001 -- aeusseres Lauf-Tor inklusive Signal/Abbruch
-        # Anwendungstor, nicht Fehler-Verdeckung: jeder Fehler bleibt ROT mit Typ/Grund.
+        # Anwendungstor, nicht Fehler-Verdeckung: jeder Fehler bleibt ROT mit Typ/Grund
+        # (Ausnahme AufruferVeraltet, unten nach dem Raeumen).
+        veraltet = exc if isinstance(exc, AufruferVeraltet) else None
         dauer = time.monotonic() - start
         e = SchrittErgebnis(phase, -1, dauer, False,
                             f"{type(exc).__name__}: {exc}")
@@ -1135,6 +1443,11 @@ def _main(argv):
     basis = stand["basis"]
     if _AG["tot"]:
         return _abgebrochen_melden(basis, aufraeumzeile, raeum_fehler)
+    if veraltet is not None:
+        print(f"ABBRUCH: {veraltet}", file=sys.stderr, flush=True)
+        for fehler in raeum_fehler:
+            print(f"ROT: Aufraeumen: {fehler}", file=sys.stderr, flush=True)
+        return 1
     text = ergebnis.protokoll
     if aufraeumzeile:
         kopf, dauerzeile = text.rsplit("\n", 1)

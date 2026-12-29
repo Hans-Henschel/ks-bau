@@ -282,6 +282,8 @@ haelt ihre feste Wahl mit dieser Dokumentation gleich (#5536).
 | OpenCode-Sitzungsvorgabe | scripts/orca_ticket.py:OPENCODE_VORGABE_MODELL | opencode | openai/gpt-6.1-terra |
 | Praxis-Pruefer | scripts/praxis_lauf.py:PRAXIS_PI_PRUEFER | pi | opencode-go/glm-5.3-flash |
 | Praxis-Pong | scripts/praxis_lauf.py:cli_pong | claude | claude-haiku-5-5 |
+| Praxis-Pong Ersatz 1 | scripts/praxis_lauf.py:cli_pong/ersatz-1 | pi | openai/gpt-6.1-terra |
+| Praxis-Pong Ersatz 2 | scripts/praxis_lauf.py:cli_pong/ersatz-2 | pi | commandcode/z-ai/glm-5.3-flash |
 | Abnahme-Router Opus | scripts/abnahme_router_matrix.py:ROUTERS/opus | claude | opus |
 | Abnahme-Router Sol | scripts/abnahme_router_matrix.py:ROUTERS/sol | opencode | openai/gpt-6.1-sol |
 | Abnahme-Helfer Terra | scripts/abnahme_router_matrix.py:SUBS/terra | opencode | openai/gpt-5.6-terra |
