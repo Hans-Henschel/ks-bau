@@ -580,9 +580,11 @@ def test_koordinator_bricht_ohne_rollenbeleg_ab(welt_5327, monkeypatch, capsys, 
     assert ot.main(["auf", "2700", "--rolle", "manager", "--rechner", zielrechner()], naht=w) == 1
     ausgabe = capsys.readouterr()
     assert grund in ausgabe.err
+    # #5444 V-3a-2: Fernstart fragt die lokale Repo-Id nicht mehr ab.
+    assert "Lokale Repo-Id nicht lesbar" not in ausgabe.err
     if grund != "unlesbar":
         for teil in ("#2700", "manager", beleg["ordner"], beleg["sitzungen"], "nichts gestartet",
-                     "WARNUNG:", "Lokale Repo-Id nicht lesbar"):
+                     "WARNUNG:"):
             assert teil in ausgabe.err
         if "rolle" not in felder:
             assert "veraltet" in ausgabe.err and "Klon" in ausgabe.err
