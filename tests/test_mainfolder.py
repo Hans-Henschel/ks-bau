@@ -20,6 +20,7 @@ Lauffaehig ohne pytest:  python3 tests/test_mainfolder.py
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,8 +32,10 @@ sys.path.insert(0, os.path.join(_REPO, "scripts", "hooks"))
 
 import pytest  # noqa: E402
 
+import wurzeln  # noqa: E402
 from checks.mainfolder import is_main_path, is_main_target  # noqa: E402
 from _ort_hilfe import PROBE_DACH, PROBE_HAUPT, PROBE_LAUFWERK, PROBE_ORT  # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 
 # Fester Schutzpfad (Wurzel-Vertrag 7.3, K4) und sein Sperr-Eintrag, je einmal woertlich
 # (Restzeilen 7.2); die uebrigen Schreibweisen der Faelle leiten sich daraus ab.
@@ -346,6 +349,56 @@ def test_hauptordner_hooks_sind_verdrahtet():
     assert any("Edit" in (m or "") for m in matcher)
     assert any("Bash" in (m or "") for m in matcher)
     assert not [c for c in eintraege if "mainfolder_write_block" in c or "persona_" in c]
+
+
+@pytest.mark.parametrize("werkzeug,im_hauptordner", [
+    pytest.param("Bash", True, id="bash-haupt"),
+    pytest.param("Write", True, id="write-haupt"),
+    pytest.param("Bash", False, id="bash-fremd"),
+    pytest.param("Write", False, id="write-fremd"),
+])
+def test_huelle_schuetzt_hauptordner_aus_fremdem_git_ordner(tmp_path, werkzeug, im_hauptordner):
+    """#6037: der Befehl aus settings.json sperrt auch, wenn der Arbeitsordner ein fremdes
+    Git-Repo ist; im fremden Repo selbst bleibt Schreiben frei. Der Hook wird nur gefragt,
+    der Schreibbefehl laeuft nie."""
+    # Git-Bash zuerst: unter Windows kann `which` das WSL-bash aus System32 liefern.
+    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+    bash = str(git_bash) if git_bash.exists() else shutil.which("bash")
+    assert bash, "bash fehlt: die Huelle ist nicht pruefbar"
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    # Ohne GIT_DIR & Co.: sonst trifft `git init` das geerbte Repo statt `fremd`.
+    env = {k: v for k, v in os.environ.items() if k not in wurzeln._GIT_LEAK_VARS}
+    subprocess.run(["git", "init", "-q"], cwd=fremd, env=env, stdin=subprocess.DEVNULL,
+                   capture_output=True, check=True, timeout=60, **verborgen_kwargs())
+    assert (fremd / ".git").exists(), "fremdes Git-Repo wurde nicht angelegt"
+    with open(ROOT / ".claude" / "settings.json", encoding="utf-8") as fh:
+        settings = json.load(fh)
+    befehle = {hook.get("command", "")
+               for entry in settings["hooks"]["PreToolUse"]
+               if werkzeug in (entry.get("matcher") or "").split("|")
+               for hook in entry.get("hooks", [])
+               if "mainfolder_protect_block.sh" in hook.get("command", "")}
+    assert len(befehle) == 1, (werkzeug, befehle)
+    ziel = (PROBE_HAUPT if im_hauptordner else fremd.as_posix()) + "/x.md"
+    if werkzeug == "Bash":
+        payload = _shell_payload("echo x > " + ziel, fremd.as_posix())
+    else:
+        payload = {"tool_name": "Write", "tool_input": {"file_path": ziel, "content": "x"},
+                   "cwd": fremd.as_posix()}
+    env["KS_EINORDNUNG_WAECHTER_PROTOKOLL"] = os.devnull
+    env["CLAUDE_PROJECT_DIR"] = ROOT.as_posix()
+    r = subprocess.run([bash, "-c", befehle.pop()], input=json.dumps(payload), cwd=fremd,
+                       env=env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                       **verborgen_kwargs())
+    if im_hauptordner:
+        assert r.returncode == 2, (r.stdout, r.stderr)
+        assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    else:
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert "deny" not in r.stdout, r.stdout
+        # Ein Waechter-Ausfall endet auch mit 0, meldet sich aber per systemMessage.
+        assert "systemMessage" not in r.stdout, r.stdout
 
 
 # ---------------------------------------------------------------- W-SPERRABRISS-E1A: Suchen sind frei
