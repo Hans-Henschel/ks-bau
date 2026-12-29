@@ -190,12 +190,20 @@ class Welt:
         return [eintrag[0] for eintrag in self.spur]
 
 
-def test_ohne_schalter_haelt_vor_dem_push(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("wurzel_aus_umgebung", [False, True])
+def test_ohne_schalter_haelt_vor_dem_push(tmp_path, monkeypatch, capsys, wurzel_aus_umgebung):
     welt = Welt(tmp_path, monkeypatch)
+    # H3/H4: beide CLI-Wurzel-Varianten gezielt setzen, unabhaengig von der aufrufenden Shell.
+    if wurzel_aus_umgebung:
+        monkeypatch.setenv("KS_TICKET_WORKTREES", str(tmp_path))
+        befehl = 'landen 42 --worktrees-dir "%s" --pruefweg "<Grund>"' % tmp_path
+    else:
+        monkeypatch.delenv("KS_TICKET_WORKTREES", raising=False)
+        befehl = 'landen 42 --pruefweg "<Grund>"'
     assert welt.landen() == 2
     assert welt.spur == []
     err = capsys.readouterr().err
-    assert ABLAUF in err and 'landen 42 --pruefweg "<Grund>"' in err
+    assert ABLAUF in err and befehl in err
 
     # Unlesbare Regel: anhalten mit Grund, auch mit Schalter.
     _git(welt.repo, "update-ref", "-d", "refs/remotes/origin/main")
