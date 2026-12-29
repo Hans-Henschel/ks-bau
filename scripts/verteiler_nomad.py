@@ -11,6 +11,7 @@ import ctypes
 from ctypes import wintypes
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 import zipfile
 
@@ -36,6 +37,10 @@ REGEL = 'namespace "default" { capabilities = ["list-jobs", "read-job", "submit-
 
 class NomadFehler(RuntimeError):
     """Nur selbst erzeugte, inhaltsfreie Diagnosen."""
+
+
+class NomadHTTPAussetzer(OSError):
+    """HTTP-Antwort eines lebenden, voruebergehend unbereiten Dienstes."""
 
 
 class NomadHTTPFehler(NomadFehler):
@@ -88,16 +93,21 @@ class Liste:
         roh = None if daten is None else json.dumps(daten).encode('utf-8')
         req = Request(self.adresse + pfad, data=roh, headers=kopf, method=methode)
         try:
-            with self.netz.open(req) as antwort:
-                inhalt = antwort.read()
-        except HTTPError as exc:
-            # Nomad 2.1.1 meldet genau diesen CAS-Konflikt als HTTP 500.
-            vorhanden = (neu and exc.code == 500 and
-                         b'Enforcing job modify index 0: job already exists' in exc.read())
-            if vorhanden:
-                return None
-            raise NomadHTTPFehler(exc.code) from None
-        except (URLError, OSError):
+            try:
+                with self.netz.open(req) as antwort:
+                    inhalt = antwort.read()
+            except HTTPError as exc:
+                # Nomad 2.1.1 meldet genau diesen CAS-Konflikt als HTTP 500.
+                vorhanden = (neu and exc.code == 500 and
+                             b'Enforcing job modify index 0: job already exists' in exc.read())
+                if vorhanden:
+                    return None
+                if exc.code == 429 or 500 <= exc.code < 600:
+                    raise NomadHTTPAussetzer('auftragsliste_nicht_erreichbar: Nomad voruebergehend nicht bereit') from None
+                raise NomadHTTPFehler(exc.code) from None
+        except NomadHTTPAussetzer:
+            raise
+        except (URLError, OSError, HTTPException):
             raise OSError('auftragsliste_nicht_erreichbar: Nomad nicht erreichbar') from None
         try:
             return json.loads(inhalt) if inhalt else None
@@ -143,14 +153,29 @@ class Liste:
         zuweisungen = sorted(zuweisungen or [], key=lambda a: a['CreateIndex'])
         for a in zuweisungen:
             code = None
+            ereignis = None
+            treiber_ereignis = None
             for task in (a.get('TaskStates') or {}).values():
                 for event in task.get('Events') or []:
+                    ereignis = event['Type']
+                    # Nomad 2.1.1 structs.TaskDriverFailure/TaskSetupFailure;
+                    # nachfolgendes Not Restarting darf die Ursache nicht verdecken.
+                    if event['Type'] in ('Driver Failure', 'Setup Failure'):
+                        treiber_ereignis = event['Type']
                     if event['Type'] == 'Terminated':
                         code = event.get('ExitCode')
-            if a['ClientStatus'] == 'lost' or code in ABLEHNUNGEN:
-                stand['ablehnungen'].append({'rechner': a.get('NodeName') or a['NodeID'],
-                    'zuweisung': a['ID'], 'exit_code': code,
-                    'grund': 'Rechner ausgefallen' if a['ClientStatus'] == 'lost' else ABLEHNUNGEN[code]})
+            if a['ClientStatus'] in ('lost', 'failed') or code in ABLEHNUNGEN:
+                if a['ClientStatus'] == 'lost':
+                    grund = 'Rechner ausgefallen'
+                elif code in ABLEHNUNGEN:
+                    grund = ABLEHNUNGEN[code]
+                else:
+                    grund = 'Worker-Programm nicht startbar' if code is None else 'Worker unerwartet beendet'
+                ablehnung = {'rechner': a.get('NodeName') or a['NodeID'],
+                             'zuweisung': a['ID'], 'exit_code': code, 'grund': grund}
+                if code is None and a['ClientStatus'] == 'failed':
+                    ablehnung['ereignis_typ'] = treiber_ereignis if treiber_ereignis is not None else ereignis
+                stand['ablehnungen'].append(ablehnung)
         # Nur DesiredStatus run UND complete kann ein Ergebnis autorisieren.
         gueltig = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'complete']
         laufend = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'running']
@@ -211,7 +236,10 @@ def _programm(argv):
         raise NomadFehler('Programm nicht startbar: ' + Path(argv[0]).name) from None
     if p.returncode:
         raise NomadFehler('Programm fehlgeschlagen: ' + Path(argv[0]).name)
-    return p.stdout.decode('utf-8').strip()
+    # whoami liefert unter Windows die lokale Codepage; nur die ASCII-SID
+    # wird verwendet. Ein Umlaut im verworfenen Benutzernamen darf nicht scheitern.
+    fehler = 'replace' if str(argv[0]).lower() == 'whoami' else 'strict'
+    return p.stdout.decode('utf-8', errors=fehler).strip()
 
 
 def _installieren(ordner, archiv, sha256):
@@ -301,6 +329,27 @@ def _laeuft(ordner, rolle):
         return griff is not None
 
 
+def _http_port(text):
+    ports = re.search(r'(?m)^ports\s*\{([^}]+)\}', text)
+    http = None if ports is None else re.search(r'\bhttp\s*=\s*(\d+)\b', ports[1])
+    if http is None or not 1 <= int(http[1]) <= 65535:
+        raise NomadFehler('Agent-Konfiguration braucht einen ausdruecklichen HTTP-Port')
+    return int(http[1])
+
+
+def _server_adresse_pruefen(liste, text):
+    try:
+        adresse = urlsplit(liste.adresse)
+        gueltig = (adresse.scheme == 'http' and adresse.hostname == '127.0.0.1' and
+                   adresse.port == _http_port(text) and adresse.username is None and
+                   adresse.password is None and adresse.path in ('', '/') and
+                   not adresse.query and not adresse.fragment)
+    except ValueError:
+        gueltig = False
+    if not gueltig:
+        raise NomadFehler('Server-Adresse muss 127.0.0.1 und dem HTTP-Port der server.hcl entsprechen')
+
+
 def starten(ordner, rolle):
     if _laeuft(ordner, rolle):
         print(rolle + ' laeuft bereits')
@@ -311,11 +360,19 @@ def starten(ordner, rolle):
     # Eigene erzeugte HCL-Vorlagen: ausdruecklichen HTTP-Port lesen, kein
     # stiller Nomad-Standardport (Client und Server laufen auf demselben Rechner).
     text = config.read_text(encoding='utf-8')
-    ports = re.search(r'(?m)^ports\s*\{([^}]+)\}', text)
-    http = None if ports is None else re.search(r'\bhttp\s*=\s*(\d+)\b', ports[1])
-    if http is None or not 1 <= int(http[1]) <= 65535:
-        raise NomadFehler('Agent-Konfiguration braucht einen ausdruecklichen HTTP-Port')
-    liste = Liste({'adresse': 'http://127.0.0.1:' + http[1], 'ordner': str(ordner)})
+    http = _http_port(text)
+    liste = Liste({'adresse': 'http://127.0.0.1:' + str(http), 'ordner': str(ordner)})
+    try:
+        liste.anfrage('GET', '/v1/agent/health', token='')
+    except NomadHTTPAussetzer:
+        raise NomadFehler('HTTP-Port bereits belegt; kein Agent gestartet') from None
+    except OSError:
+        pass
+    except NomadFehler:
+        # Auch eine ablehnende/ungueltige HTTP-Antwort belegt einen fremden Dienst.
+        raise NomadFehler('HTTP-Port bereits belegt; kein Agent gestartet') from None
+    else:
+        raise NomadFehler('HTTP-Port bereits belegt; kein Agent gestartet')
     logs = ordner / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / (rolle + '.log')).open('ab') as log:
@@ -358,8 +415,13 @@ def stoppen(ordner, rolle):
 
 def _geschuetzte_datei(pfad):
     # Erst leere Datei exklusiv anlegen, DACL vor JEDEM Inhalt setzen.
-    fd = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(fd)
+    try:
+        fd = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if pfad.is_symlink() or not pfad.is_file():
+            raise NomadFehler('Zugangspfad ist keine regulaere Datei') from None
+    else:
+        os.close(fd)
     if os.name == 'nt':
         # SID statt lokalisierter Benutzer-/Gruppennamen; Token niemals im argv.
         import csv
@@ -384,7 +446,7 @@ def _bereit(liste, ordner, rolle, *, pfad='/v1/status/leader', prozess=None, tak
             pass
         except NomadHTTPFehler as exc:
             # Laut Nomad-Agent-API: Health liefert 500, solange ungesund.
-            if pfad != '/v1/agent/health' or exc.status != 500:
+            if exc.status != 500:
                 raise
         if lebt():
             time.sleep(takt)
@@ -394,30 +456,42 @@ def _bereit(liste, ordner, rolle, *, pfad='/v1/status/leader', prozess=None, tak
 def einrichten_server(liste, *, nomad_zip=None, sha256=None):
     ordner = liste.ordner
     pfade = [ordner / n for n in ('verwaltung_token', 'einreich_token')]
-    vorhanden = [p.exists() for p in pfade]
-    if any(vorhanden):
-        if not all(vorhanden):
-            raise NomadFehler('Server teilweise eingerichtet: Token-Datei fehlt; nichts ueberschrieben')
-        for name, typ in (('verwaltung_token', 'management'), ('einreich_token', 'client')):
-            info = liste.anfrage('GET', '/v1/acl/token/self', token=liste._token(name))
-            if info['Type'] != typ:
-                raise NomadFehler('Vorhandener Server-Zugang ungueltig; nichts ueberschrieben')
-        print('Server bereits eingerichtet')
-        return
-    if (ordner / 'server.hcl').exists() or (ordner / 'daten-server').exists():
-        raise NomadFehler('Server bereits oder teilweise eingerichtet: lokale Token-Dateien fehlen; nichts ueberschrieben')
-    _installieren(ordner, nomad_zip, sha256)
-    ip = _programm(['tailscale', 'ip', '-4'])
-    _vorlage('server', ordner, {'DATEN': ordner / 'daten-server', 'RPC_IP': ip})
+    config = ordner / 'server.hcl'
+    text = (config if config.exists() else ROOT / 'config/nomad/server.hcl').read_text(encoding='utf-8')
+    _server_adresse_pruefen(liste, text)
+    inhalte = [p.read_text(encoding='utf-8').strip() if p.exists() else '' for p in pfade]
+    if not (ordner / 'nomad.exe').exists() or nomad_zip is not None:
+        _installieren(ordner, nomad_zip, sha256)
+    if not config.exists():
+        ip = _programm(['tailscale', 'ip', '-4'])
+        _vorlage('server', ordner, {'DATEN': ordner / 'daten-server', 'RPC_IP': ip})
+    for p, inhalt in zip(pfade, inhalte):
+        if not inhalt:
+            _geschuetzte_datei(p)
     starten(ordner, 'server')
     _programm(['tailscale', 'serve', '--bg', '--yes', '--tcp=4647', 'tcp://127.0.0.1:4647'])
     _bereit(liste, ordner, 'server')
-    # ACL-Bootstrap kann nur einmal gelingen. Bei bestehendem Cluster OHNE
-    # lokale Dateien muss die API-Ablehnung laut bleiben; kein Reset-Versuch.
-    verwaltung = liste.anfrage('POST', '/v1/acl/bootstrap', {}, token='')['SecretID']
-    for p in pfade:
-        _geschuetzte_datei(p)
-    pfade[0].write_text(verwaltung, encoding='utf-8')
+    for token, typ in zip(inhalte, ('management', 'client')):
+        if token:
+            info = liste.anfrage('GET', '/v1/acl/token/self', token=token)
+            if info['Type'] != typ:
+                raise NomadFehler('Vorhandener Server-Zugang ungueltig; nichts ueberschrieben')
+    if all(inhalte):
+        print('Server bereits eingerichtet')
+        return
+    verwaltung = inhalte[0]
+    if not verwaltung:
+        try:
+            verwaltung = liste.anfrage('POST', '/v1/acl/bootstrap', {}, token='')['SecretID']
+        except NomadHTTPFehler as exc:
+            if exc.status == 403:
+                raise NomadFehler('Bootstrap bereits vergeben; Verwaltungs-Zugang fehlt; nichts ueberschrieben') from None
+            raise
+        # Unmittelbar persistieren; kein weiterer API-Aufruf davor.
+        pfade[0].write_text(verwaltung, encoding='utf-8')
+    if inhalte[1]:
+        print('Server eingerichtet; Zugang nur in geschuetzten Dateien')
+        return
     liste.anfrage('POST', '/v1/acl/policy/ks-einreichen',
                   {'Name': 'ks-einreichen', 'Description': 'KS Auftragsliste', 'Rules': REGEL}, token=verwaltung)
     einreich = liste.anfrage('POST', '/v1/acl/token',
@@ -437,7 +511,12 @@ def einrichten_worker(liste, *, server_adresse, klon_quelle, zweig=None, nomad_z
             raise NomadFehler('Worker-Klon hat eine andere Quelle; nichts ersetzt')
         _programm(['git', '-C', klon, 'fetch', 'origin'])
         ziel = 'origin/' + zweig if zweig is not None else '@{upstream}'
+        if zweig is not None:
+            _programm(['git', '-C', klon, 'checkout', zweig])
         _programm(['git', '-C', klon, 'merge', '--ff-only', ziel])
+        if zweig is not None and (_programm(['git', '-C', klon, 'rev-parse', 'HEAD']) !=
+                                  _programm(['git', '-C', klon, 'rev-parse', ziel])):
+            raise NomadFehler('Worker-Klon weicht vom angeforderten Zweig ab; nichts zurueckgesetzt')
     else:
         args = ['git', 'clone']
         if zweig is not None:
