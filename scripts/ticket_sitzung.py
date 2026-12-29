@@ -2038,7 +2038,7 @@ def cmd_pruefung(args):
         ordner = _landeordner_suchen(args, nr)
         if not ordner.is_dir():
             raise pruef_zeilen.PruefZeilenFehler("Ordner fehlt: %s" % ordner)
-        fp, paare = pruef_zeilen.plan_stand(ordner, args.plan_doc)
+        fp, paare, bauteile = pruef_zeilen.plan_stand_mit_bauteilen(ordner, args.plan_doc)
         if args.nur_fingerabdruck:
             print(fp)
             return 0
@@ -2054,6 +2054,7 @@ def cmd_pruefung(args):
             urteile.append((pruefer, urteil))
         text = pruef_zeilen.baue_kommentar(
             station=args.station, pruef_kennung=args.pruef_kennung, fingerabdruck=fp, plan_paare=paare,
+            bauteile=bauteile,
             urteile=urteile, fundstelle=args.fundstelle,
             einwaende=_textdatei_lesen(args.einwaende_datei, "--einwaende-datei"),
             antwort=(_textdatei_lesen(args.antwort_datei, "--antwort-datei")
@@ -2726,6 +2727,145 @@ def _offene_marken_maengel(steuer, ordner, plan_namen, kommentare, nr):
 
 
 _TRENNZEILE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+# --- Lande-Sperre je Pruef-Station (#5625 W12-C1) -----------------------------------------------
+# Ein Urteil zaehlt nur so; `auswertbar=nein`, `fehlt:` und "ohne Verdikt" sind Ausfall.
+_URTEIL_ZAEHLT = re.compile(r"^(?:auswertbar=ja|GO|NO-GO)(?![\w=-])")
+
+
+def _git_baum(ordner, rev):
+    p = git("ls-tree", "-r", "--name-only", "-z", rev, cwd=str(ordner), check=False, roh=True)
+    if p.returncode != 0:
+        raise ValueError("Git-Stand %s nicht lesbar: %s" % (rev, (p.stderr or p.stdout).strip()))
+    return set(p.stdout.split("\0"))
+
+
+def _git_fassung(ordner, rev, pfad):
+    p = git("show", "%s:%s" % (rev, pfad), cwd=str(ordner), check=False, roh=True)
+    if p.returncode != 0:
+        raise ValueError("%s in %s nicht lesbar: %s" % (pfad, rev, (p.stderr or p.stdout).strip()))
+    return p.stdout
+
+
+def _station_belege(station, kommentare, namen):
+    """(Belege, Zahl nicht lesbarer Pruef-Kommentare): je gueltigem Kommentar der Station zu einem
+    Plan-Dateinamen aus `namen` (Fassungs-Hashes, Bauteil-Schluessel oder None ohne Liste)."""
+    belege, unlesbar = [], 0
+    for k in kommentare:
+        try:
+            daten = pruef_zeilen.lies_kommentar(k["body"])
+        except pruef_zeilen.PruefZeilenFehler:
+            unlesbar += 1       # kein Beleg; am Lande-Ticket meldet ihn die Marken-Pruefung
+            continue
+        if daten is None or daten["station"] != station or not any(
+                _URTEIL_ZAEHLT.match(u.split(" · Urteil: ", 1)[1]) for u in daten["urteile"]):
+            continue
+        passend = [(p, h) for p, h in daten["plan_pfade"] if os.path.basename(p) in namen]
+        if not passend:
+            continue
+        listen = [daten["bauteile"][p] for p, _h in passend if p in daten["bauteile"]]
+        belege.append(({h for _p, h in passend},
+                       {s for liste in listen for s in liste} if listen else None))
+    return belege, unlesbar
+
+
+def _station_deckt(belege, fassung, ausloeser, neu):
+    """(gedeckt, nur_ohne_Liste): gleiche Fassung, oder jeder Ausloeser steht in einer Bauteil-Liste;
+    ein alter Kommentar ohne Liste deckt nur einen neuen Plan."""
+    if any(fassung in hashes for hashes, _liste in belege):
+        return True, False
+    listen = [liste for _hashes, liste in belege if liste is not None]
+    if listen and set(ausloeser) <= set().union(*listen):
+        return True, False
+    ohne_liste = neu and any(liste is None for _hashes, liste in belege)
+    return ohne_liste, ohne_liste
+
+
+def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, befehl):
+    """(Maengel, Hinweise): je Bauplan, der neu auf main ist oder ein `muss`-Bauteil dazubekommt,
+    braucht die Station einen Kommentar am Lande-Ticket oder am Ticket aus der Kopfzeile des Plans.
+    Gelesen wird aus Git (Basis und HEAD); nicht Lesbares ist ein Mangel, nie Durchlass."""
+    try:
+        basis_baum, kopf_baum = _git_baum(ordner, basis_sha), _git_baum(ordner, "HEAD")
+        umzuege = _beispiele_verschiebungen(ordner, basis_sha)
+    except (ValueError, OSError) as exc:
+        return ["ABBRUCH: Station %s nicht pruefbar: %s" % (station, exc)], []
+
+    def ist_plan(pfad):
+        return os.path.basename(pfad).startswith("BAUPLAN_") and pfad.endswith(".md")
+
+    # Ein inhaltsgleicher Umzug von einem Nicht-Plan auf BAUPLAN_* fehlt im Manifest, ist aber neu.
+    namen = set(plan_namen) | {neu for alt, (neu, _exakt) in umzuege.items() if not ist_plan(alt)}
+    maengel, hinweise, fremde = [], [], {}
+    for pfad in sorted(namen):
+        if pfad not in kopf_baum:
+            continue                                    # geloescht: zaehlt nicht
+        alt = pfad if pfad in basis_baum else next(
+            (a for a, (n, _e) in umzuege.items() if n == pfad and a in basis_baum and ist_plan(a)), None)
+        try:
+            text = _git_fassung(ordner, "HEAD", pfad)
+            teile = pruef_zeilen.bauteile_aus_text(text)
+            alte_teile = (None if alt is None else
+                          pruef_zeilen.bauteile_aus_text(_git_fassung(ordner, basis_sha, alt)))
+        except (ValueError, OSError) as exc:
+            maengel.append("ABBRUCH: Station %s: Plan nicht lesbar: %s" % (station, exc))
+            continue
+        neu = alt is None
+        if neu:
+            ausloeser = list(dict.fromkeys(s for s, _k in teile))
+        else:
+            ausloeser, tausch = pruef_zeilen.bauteil_zuwachs(alte_teile, teile)
+            if tausch:
+                hinweise.append("HINWEIS: %s: Pflicht-Bauteil ohne Kennung anders benannt - alt: %s; "
+                                "neu: %s (Anzahl nicht gestiegen, haelt nicht an)."
+                                % (pfad, "; ".join(tausch[0]), "; ".join(tausch[1])))
+            if not ausloeser:
+                continue
+        dateinamen = {os.path.basename(p) for p in (pfad, alt) if p}
+        fassung = pruef_zeilen.inhalt_hash(text)
+        was = "%s (%s)" % (pfad, "neuer Plan" if neu else "neues muss-Bauteil")
+        offen = "; ".join(ausloeser) or "keine muss-Zeile, der Plan selbst"
+        if not _kommentare_lesbar(kommentare):
+            maengel.append("ABBRUCH: Station %s: Kommentar-Liste von Ticket #%s nicht lesbar - %s, "
+                           "offen: %s." % (station, nr, was, offen))
+            continue
+        belege, unlesbar = _station_belege(station, kommentare, dateinamen)
+        gedeckt, ohne_liste = _station_deckt(belege, fassung, ausloeser, neu)
+        gruende = []
+        if not gedeckt:
+            import gate_vorflug
+            for ticket in gate_vorflug.ticket_nummern(text):
+                if ticket == int(nr):
+                    continue
+                if ticket not in fremde:              # hoechstens ein Abruf je Ticket
+                    try:
+                        daten = json.loads(_gh("issue", "view", str(ticket), "--json", "comments"))
+                        liste = daten.get("comments") if isinstance(daten, dict) else None
+                        fremde[ticket] = ((liste, None) if _kommentare_lesbar(liste)
+                                          else (None, "Kommentar-Liste nicht lesbar"))
+                    except (SystemExit, ValueError) as exc:
+                        fremde[ticket] = (None, str(exc))
+                liste, fehler = fremde[ticket]
+                if fehler:
+                    gruende.append("Ticket #%s nicht lesbar: %s" % (ticket, fehler))
+                    continue
+                dazu, kaputt = _station_belege(station, liste, dateinamen)
+                belege += dazu
+                unlesbar += kaputt
+            gedeckt, ohne_liste = _station_deckt(belege, fassung, ausloeser, neu)
+        if ohne_liste:
+            hinweise.append("HINWEIS: %s: Bauteile nicht vergleichbar - der Kommentar Station %s traegt "
+                            "keine Bauteil-Liste und zaehlt nur, weil der Plan neu ist." % (pfad, station))
+        if gedeckt:
+            continue
+        if unlesbar:
+            gruende.append("%d Pruef-Kommentar(e) nicht lesbar" % unlesbar)
+        maengel.append(
+            "ABBRUCH: Station %s fehlt: %s - offen: %s.%s Ausweg: `python scripts/%s.py run …`, dann "
+            "`%s --station %s … --plan-doc %s`."
+            % (station, was, offen, "".join(" %s." % g for g in gruende), station, befehl, station, pfad))
+    return maengel, hinweise
 
 
 def _ohne_aufzaehlung(zeile):
@@ -5001,18 +5141,37 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
 
     yield from formblock()
     # E5 (#2224): offene Marken (Router-Urteil / Fuellstand) sind ein gesammelter Mangel (Exit 2).
-    plan_namen = []
+    plan_namen, basis_sha, plan_fehler = [], "", ""
     if not fremd:
         try:
             b = git("merge-base", "origin/main", "HEAD", cwd=str(ordner), check=False)
             if b.returncode == 0 and b.stdout.strip():
-                plan_namen = _beispiele_manifest(ordner, b.stdout.strip())
-        except (ValueError, OSError):
-            plan_namen = []      # Manifest-Fehler meldet der Beispiel-Vergleich schon laut
+                basis_sha = b.stdout.strip()
+                plan_namen = _beispiele_manifest(ordner, basis_sha)
+            else:
+                plan_fehler = "Abzweig-Basis gegen origin/main nicht bestimmbar"
+        except (ValueError, OSError) as exc:
+            plan_fehler = str(exc)
     # Die Pruef-Kommentare haengen am Bau-System-Ticket: sie gelten auch im Fremd-Weg (#3187).
     for marken_mangel in _offene_marken_maengel(steuer, ordner, plan_namen, stand.get("kommentare"), nr):
         print(marken_mangel, file=sys.stderr)    # auch im Probelauf auf stderr; der leere Eintrag zaehlt als Mangel
         yield ""
+    # #5625 W12-C1: neuer Bauplan oder neues muss-Bauteil braucht einen Kontra-Kommentar.
+    if not fremd:
+        befehl = "python scripts/ticket_sitzung.py " + _befehl(args, "pruefung", nr)
+        if stand.get("rolle") == "papier":    # Papier-Ablage nennen: `pruefung` sucht sonst im Code-Ordner
+            befehl = 'python scripts/ticket_sitzung.py pruefung %s --worktrees-dir "%s"' % (
+                nr, Path(ordner).parent.as_posix())
+        if plan_fehler:
+            sperre, sperr_hinweise = ["ABBRUCH: Station kontra nicht pruefbar: %s" % plan_fehler], []
+        else:
+            sperre, sperr_hinweise = _station_maengel(
+                "kontra", ordner, basis_sha, plan_namen, stand.get("kommentare"), nr, befehl)
+        for zeile in sperr_hinweise:
+            print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"))
+        for zeile in sperre:
+            print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"), file=sys.stderr)
+            yield ""
     # #3236 E9.4: auch --nur-pruefen liest alle Seiten. Nie Modellaufrufe.
     try:
         audit_kommentare = _audit_kommentare_lesen(nr)

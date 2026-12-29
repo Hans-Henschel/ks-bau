@@ -17,6 +17,7 @@ import schliessen_gegenprobe
 import ticket_sitzung as ts
 import wartet_marke
 import test_schlank_w3_landen as _landen
+import test_wksbau6_b4_papier_ordner as _b4
 from _pruef_ticket import pruef_ticket_attrappe
 from start_hilfe import verborgen_kwargs
 from test_e5_uebergabe_graph import _plan_im_ticket, pruefe_zeile
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.schwer(
 
 welt = _landen.welt
 tool, ticket = _landen.tool, _landen.ticket
+umgebung = _b4.umgebung
 
 FP = "a" * 64
 OFFEN = "Füllstand: offen (Router misst am Stopp)"
@@ -749,3 +751,230 @@ def test_landen_marke_nachtrag_kaputter_kommentar_liste_und_altzeile(welt):
     _plan_im_ticket(w, ordner, pruefe_zeile("claude/a · " + OFFEN))
     p = pruefen()
     assert p.returncode == 2 and "BAUPLAN_E5_probe.md" in p.stderr, p.stdout + p.stderr
+
+
+# --- Lande-Sperre kontra (#5625 W12-C1) -------------------------------------------------------
+
+PLAN = "docs/BAUPLAN_K.md"
+GEMESSEN = "10 % · test"
+
+
+def _plan(*zeilen, ticket="42", satz="Text."):
+    tabelle = "".join("| %s | tut | %s | %s |\n" % z for z in zeilen)
+    return ("# BAUPLAN K\n\n**Ticket:** #%s\n\n## Übersicht\n\n%s\n\n"
+            "| Welle | Was | notwendigkeit | Status |\n|---|---|---|---|\n%s" % (ticket, satz, tabelle))
+
+
+E1 = ("Liste (E1)", "muss", "offen")
+E2 = ("Sperre (E2)", "muss", "offen")
+E3 = ("Doku (E3)", "muss", "offen")
+
+
+def _kontra(text, liste=None, urteil="auswertbar=ja, Angriffs-Zeilen=1", pfad=PLAN):
+    """Kontra-Kommentar zur Fassung `text`; `liste=None` = alter Kommentar ohne Bauteil-Liste."""
+    felder = {} if liste is None else {"bauteile": {pfad: liste}}
+    return {"url": "https://github.com/o/r/issues/42#issuecomment-1", "body": _text(
+        "kontra", "k1", urteil, plan_paare=[(pfad, pz.inhalt_hash(text))], fuellstand=GEMESSEN,
+        **felder)}
+
+
+def _repo(tmp_path, plaene_auf_main):
+    r = _b4._init_repo(tmp_path / "repo", zweig=None)
+    for pfad, text in plaene_auf_main.items():
+        _commit(r, pfad, text)
+    _b4._git(r, "push", "origin", "main")
+    _b4._git(r, "checkout", "-b", "ticket/42-x")
+    return r
+
+
+def _commit(r, pfad, text):
+    _b4._schreibe(r / pfad, text)
+    _b4._git(r, "add", "--", pfad)
+    _b4._git(r, "commit", "-m", "Plan")
+
+
+def _ohne_nebenwege(monkeypatch):
+    """Alles um die Station herum (gh, Beispiele, Audit, Papiere) ist nicht Gegenstand."""
+    monkeypatch.setattr(ts, "_uebergabe_lesen", lambda *a, **k: (None, ""))
+    monkeypatch.setattr(ts, "_beispiele_pruefen", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(ts, "_werkzeug_in_kalter_stern", lambda *a, **k: ("", "", ""))
+    monkeypatch.setattr(ts, "_papiere_form", lambda *a, **k: iter(()))
+    monkeypatch.setattr(ts, "_landen_park_hinweis", lambda *a, **k: [])
+    monkeypatch.setattr(ts, "_audit_kommentare_lesen", lambda *a, **k: [])
+    monkeypatch.setattr(ts, "_audit_funde_maengel", lambda *a, **k: [])
+
+
+@pytest.fixture
+def reihe(monkeypatch, capsys):
+    """Die echte Formpruefung `_pruefreihe` bis FORM_ENDE: (Zahl Maengel, stderr, stdout)."""
+    _ohne_nebenwege(monkeypatch)
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, tests=[], worktrees_dir=None)
+
+    def lauf(ordner, kommentare):
+        capsys.readouterr()
+        stand = {"fremd": False, "lage_rc": 0, "kommentare": kommentare}
+        maengel = 0
+        for stueck in ts._pruefreihe(args, ordner, "ticket/42-x", "42", ordner, stand, nur_pruefen=True):
+            if stueck is ts.FORM_ENDE:
+                break
+            maengel += 1
+        aus = capsys.readouterr()
+        return maengel, aus.err, aus.out
+
+    return lauf
+
+
+def test_kontra_station_neuer_plan_ohne_kommentar_ist_mangel(tmp_path, reihe):
+    r = _repo(tmp_path, {})
+    _commit(r, PLAN, _plan(E1, E2))
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 1, err
+    assert PLAN in err and "offen: E1; E2." in err
+    assert "kontra.py run" in err and "pruefung 42" in err and "--station kontra" in err
+
+
+def test_kontra_station_liste_deckt_umformulieren_und_streichen(tmp_path, reihe):
+    alt = "docs/BAUPLAN_ALT.md"
+    r = _repo(tmp_path, {alt: _plan(E1, E2)})
+    geprueft = _plan(E1, E2)
+    _commit(r, PLAN, _plan(("Liste neu gesagt (E1)", "muss", "erledigt"), satz="Anders."))
+    _commit(r, alt, _plan(("Liste (E1)", "muss", "erledigt"), satz="Stand 2."))   # ohne Kommentar frei
+    zahl, err, _out = reihe(r, [_kontra(geprueft, ["E1", "E2"])])
+    assert zahl == 0, err
+
+
+def test_kontra_station_umbenennung_ohne_kennung_nur_hinweis(tmp_path, reihe):
+    r = _repo(tmp_path, {PLAN: _plan(("Alpha", "muss", "offen"), ("Beta", "muss", "offen"))})
+    _commit(r, PLAN, _plan(("Alpha", "muss", "offen"), ("Gamma ′ neu", "muss", "offen")))
+    zahl, err, out = reihe(r, [])
+    assert zahl == 0, err
+    assert "HINWEIS" in out and "alt: Beta; neu: Gamma" in out
+
+
+def test_kontra_station_zuwachs_nennt_genau_das_neue(tmp_path, reihe):
+    spaeter = ("Spaeter (E4)", "soll", "offen")
+    r = _repo(tmp_path, {PLAN: _plan(E1, E2, spaeter)})
+    welle = ("[Welle (E9)](BAUPLAN_X_W2.md)", "muss", "offen")   # jener Plan wird selbst geprueft
+    _commit(r, PLAN, _plan(E1, E2, E3, spaeter, welle))
+    alt = _kontra(_plan(E1, E2, spaeter), ["E1", "E2"])
+    zahl, err, _out = reihe(r, [alt])
+    assert zahl == 1 and "offen: E3." in err, err
+    assert reihe(r, [alt, _kontra(_plan(E3), ["E3"])])[0] == 0          # Vereinigung der Listen
+    _commit(r, PLAN, _plan(E1, E2, ("Spaeter (E4)", "**muss**", "offen")))
+    zahl, err, _out = reihe(r, [alt])
+    assert zahl == 1 and "offen: E4." in err, err
+
+
+def test_kontra_station_ausfall_zaehlt_nicht_nogo_zaehlt(tmp_path, reihe):
+    r = _repo(tmp_path, {})
+    text = _plan(E1)
+    _commit(r, PLAN, text)
+    for urteil in ("auswertbar=nein, Lauf-Status=timeout", "fehlt: kein auswertbares Urteil",
+                   "ohne Verdikt"):
+        zahl, err, _out = reihe(r, [_kontra(text, ["E1"], urteil)])
+        assert zahl == 1 and "Station kontra fehlt" in err, (urteil, err)
+    for urteil in ("NO-GO", "GO", "auswertbar=ja, Angriffs-Zeilen=0"):
+        assert reihe(r, [_kontra(text, ["E1"], urteil)])[0] == 0, urteil
+
+
+def test_kontra_station_alter_kommentar_ohne_liste(tmp_path, reihe):
+    alt = "docs/BAUPLAN_ALT.md"
+    r = _repo(tmp_path, {alt: _plan(E1)})
+    _commit(r, PLAN, _plan(E1, E2))
+    zahl, err, out = reihe(r, [_kontra(_plan(E1))])
+    assert zahl == 0 and "Bauteile nicht vergleichbar" in out, err
+    _commit(r, alt, _plan(E1, E3))
+    zahl, err, _out = reihe(r, [_kontra(_plan(E1)), _kontra(_plan(E1), pfad=alt)])
+    assert zahl == 1 and alt in err and "offen: E3." in err, err
+
+
+def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monkeypatch):
+    zweiter = "docs/BAUPLAN_L.md"
+    r = _repo(tmp_path, {})
+    text = _plan(E1, ticket="77")
+    _commit(r, PLAN, text)
+    _commit(r, zweiter, text)
+    am_plan_ticket = [_kontra(text, ["E1"]), _kontra(text, ["E1"], pfad=zweiter)]
+    abrufe = []
+
+    def gh(*args, **kwargs):
+        abrufe.append(args)
+        return json.dumps({"comments": am_plan_ticket})
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
+    assert abrufe == [("issue", "view", "77", "--json", "comments")]      # einmal je Ticket
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: sys.exit("gh aus"))
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 2 and "Ticket #77 nicht lesbar: gh aus" in err, err
+    zahl, err, _out = reihe(r, None)                                      # Lande-Ticket unlesbar
+    assert "Station kontra: Kommentar-Liste von Ticket #42 nicht lesbar" in err, err
+    (r / PLAN).write_bytes(b"\xff\xfe kein utf-8")
+    _b4._git(r, "commit", "-am", "kaputt")
+    zahl, err, _out = reihe(r, am_plan_ticket)
+    assert zahl == 1 and "Plan nicht lesbar" in err, err
+    _b4._git(r, "update-ref", "-d", "refs/remotes/origin/main")           # keine Basis
+    zahl, err, _out = reihe(r, am_plan_ticket)
+    assert zahl == 1 and "nicht pruefbar" in err, err
+
+
+def test_kontra_station_umbenannter_plan(tmp_path, reihe):
+    neu = "docs/neu/BAUPLAN_K.md"
+    text = _plan(E1, E2, satz="\n".join("Zeile %d bleibt." % i for i in range(20)))
+    r = _repo(tmp_path, {PLAN: text})
+    (r / "docs" / "neu").mkdir()
+    _b4._git(r, "mv", PLAN, neu)
+    _b4._git(r, "commit", "-m", "Umzug")
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
+    _commit(r, neu, text.replace("offen", "erledigt"))
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
+    _commit(r, neu, text + "| %s | tut | %s | %s |\n" % E3)
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 1 and neu in err and "offen: E3." in err and "neuer Plan" not in err, err
+
+
+def test_kontra_station_zwei_ordner(umgebung, monkeypatch, capsys):
+    """Echter Ablauf `landen --nur-pruefen`: Ordner- und Rollenwahl laufen ungeaendert."""
+    code, papier = _b4._paar(umgebung, monkeypatch)
+    _commit(papier, _b4.PAPIER, _plan(E1, ticket=_b4.NR))
+    _ohne_nebenwege(monkeypatch)
+    monkeypatch.setattr(ts, "_ticket_lage", lambda wm, ordner, nr, stand: (
+        stand.update(kommentare=[]) or False, 0))
+    monkeypatch.setattr(ts, "_seitenstand", lambda *a, **k: "OFFEN")
+    monkeypatch.setattr(ts, "_ersatz_landen", lambda *a, **k: None)
+    monkeypatch.setattr(ts, "_gitleaks_pruefen", lambda *a, **k: iter(()))
+    monkeypatch.setattr(ts, "_fremd_pruefart", lambda *a, **k: ("gehostet", ""))
+    monkeypatch.setattr(ts, "_fremd_gehostet_melden", lambda *a, **k: None)
+    monkeypatch.setattr(ts, "_landen_vermerke", lambda *a, **k: None)
+    basis = ["--nur-pruefen", "--worktrees-dir", str(umgebung)]
+    zahl = ts.main(["landen", _b4.NR, "--papier", *basis])
+    err = capsys.readouterr().err
+    assert zahl == 2 and _b4.PAPIER in err and "offen: E1." in err, err
+    assert '--worktrees-dir "%s"' % papier.parent.as_posix() in err, err
+    zahl = ts.main(["landen", _b4.NR, *basis])
+    err = capsys.readouterr().err
+    assert zahl == 0 and "Station kontra" not in err, err
+
+
+def test_bauteil_liste_schreiben_lesen_nachtrag(hand, capsys):
+    namen = ["E1", "a; b · 100% @jemand", "Name ohne Kennung"]
+    body = _text("kontra", "k1", plan_paare=[("docs/p.md", "b" * 64)], bauteile={"docs/p.md": namen},
+                 einwaende=["KS-BAUTEILE docs/p.md · E99"])
+    daten = pz.lies_kommentar(body)
+    assert daten["bauteile"] == {"docs/p.md": namen}
+    assert daten["einwaende"] == ["> · KS-BAUTEILE docs/p.md · E99"]     # Pruefer-Text, keine Liste
+    assert "@jemand" not in body
+    nachtrag = pz.ersetze_antwort(pz.ersetze_fuellstand(body, "1 % · x"), ["ja"])
+    assert pz.lies_kommentar(nachtrag)["bauteile"] == {"docs/p.md": namen}
+    assert pz.lies_kommentar(_text())["bauteile"] == {}
+    assert pz.lies_kommentar(_text())["einwaende"] == ["> · keine"]
+
+    tmp, kommentare, lauf = hand                                           # Handweg schreibt sie
+    (tmp / "42" / "docs" / "p.md").write_text(_plan(E1, E2), encoding="utf-8")
+    assert lauf("--nur-fingerabdruck", "--plan-doc", "docs/p.md") == 0
+    fp = capsys.readouterr().out.strip()
+    assert lauf(*_schreib_argv(tmp, fp)) == 0
+    assert pz.lies_kommentar(kommentare[0]["body"])["bauteile"] == {"docs/p.md": ["E1", "E2"]}

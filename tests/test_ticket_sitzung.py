@@ -1597,11 +1597,27 @@ def _papier_im_ticket(ordner, datei=f"{_REL_VORHABEN}/bau-system/1500-t/MEMO_X.m
     landen_git(ordner, "commit", "-m", "papier")
 
 
+def _kontra_vermerk(w, datei, text):
+    """Kontra-Kommentar am Ticket 42 im gh-Fake, passend zur Fassung `text` des Plans `datei`."""
+    import pruef_zeilen as pz
+    body = pz.baue_kommentar(
+        station="kontra", pruef_kennung="k1", fingerabdruck="a" * 64,
+        plan_paare=[(datei, pz.inhalt_hash(text))], urteile=[("claude/m", "GO")],
+        fundstelle="k.log", einwaende=[], fuellstand="10 % · test")
+    s = (json.loads(w["state"].read_text(encoding="utf-8")) if w["state"].exists()
+         else {"prs": [], "calls": [], "merges": []})
+    s.setdefault("issues", {}).setdefault("42", {})["comments"] = [
+        {"url": "https://github.com/o/r/issues/42#issuecomment-1", "body": body}]
+    w["state"].write_text(json.dumps(s), encoding="utf-8")
+
+
 def _landen_ohne_papier_vorab(w, ordner, **papier):
     """Papier mit absichtlich roten Attrappen im Ticket; `landen` startet sie seit GL-5 Landung 3 (E10b, Hans
     2026-11-24 "landen prueft lokal nichts mehr vorab") nicht: Exit 0, kein Papier-Abbruch, keine Antraege verloren."""
     _integritaet(ordner)
     _papier_im_ticket(ordner, **papier)
+    if "BAUPLAN_" in papier.get("datei", ""):
+        _kontra_vermerk(w, papier["datei"], "# Papier\n")     # #5625: neuer Bauplan braucht Kontra
     p = tool(w, "landen", "42")
     assert p.returncode == 0, p.stdout + p.stderr
     aus = p.stdout + p.stderr
@@ -4048,6 +4064,8 @@ def test_e9_pruefreihe_liests_alle_seiten_vor_fetch(tmp_path, monkeypatch, nur_p
     def git_fake(*args, **kwargs):
         git_rufe.append(args)
         assert args[0] != "fetch"
+        if args[0] == "merge-base":     # #5625: ohne Basis hielte die Lande-Sperre
+            return SimpleNamespace(returncode=0, stdout="a" * 40, stderr="")
         return SimpleNamespace(returncode=1, stdout="", stderr="kein Manifest")
 
     monkeypatch.setattr(ts, "_gh", gh)
@@ -4064,7 +4082,10 @@ def test_e9_pruefreihe_liests_alle_seiten_vor_fetch(tmp_path, monkeypatch, nur_p
     monkeypatch.setattr(ts, "_audit_regel_papier", lambda *a, **k: [])
     # Ebenso die Ziel-Karten-Freigabe: ohne lesbare Basis haelt sie an; eigene Faelle in test_landen_zielkarte.py.
     monkeypatch.setattr(ts, "_karten_freigabe", lambda *a: iter(()))
-    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="3392")
+    # #5625: Plan-Lesung und Lande-Sperre sind hier nicht Gegenstand (wie die Marken-Pruefung).
+    monkeypatch.setattr(ts, "_beispiele_manifest", lambda *a: [])
+    monkeypatch.setattr(ts, "_station_maengel", lambda *a: ([], []))
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="3392", worktrees_dir=None)
     stand = {"fremd": False, "lage_rc": 0}
     mangel = list(itertools.takewhile(lambda z: z is not ts.FORM_ENDE,
         ts._pruefreihe(args, tmp_path, "ticket/3392-x", "3392", tmp_path,
@@ -4270,7 +4291,7 @@ def test_5261_pruefreihe_zeigt_papier_hinweis(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(ts, "_offene_marken_maengel", lambda *a: [])
     monkeypatch.setattr(ts, "_landen_park_hinweis", lambda *a: [])
     monkeypatch.setattr(ts, "_beispiele_manifest", lambda *a: [])
-    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="5261")
+    args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="5261", worktrees_dir=None)
     stand = {"fremd": False, "lage_rc": 0}
     mangel = list(itertools.takewhile(
         lambda z: z is not ts.FORM_ENDE,
