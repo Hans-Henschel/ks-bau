@@ -77,6 +77,11 @@ Ein Fund wandert in die Sammlung, wenn alle vier Fragen mit ja beantwortet sind:
 
 Ein Zwei-Spiele-Kriterium gilt für Wissen nicht; wie breit etwas erprobt ist, zeigt das Feld `erprobt_in`. Aufgenommen wird gebündelt, mit einem Audit je Bündel.
 
+## Verwandtes Dauerwissen
+
+- [Spieleentwicklung als KI-Solo-Dev](https://github.com/Hans-Henschel/ks-bau/blob/main/docs/referenz/REFERENZ_Spieleentwicklung-KI-Solo-Dev-2026-11.md): Recherche zu Phasen, KI-Helfern und Recht (Stand 2026-11-09, wird nicht nachgeführt).
+- [Vorlage Spieltest](https://github.com/Hans-Henschel/ks-bau/blob/main/docs/referenz/REFERENZ_Spieltest-Vorlage.md): Seite zum Ausfüllen für jeden Spieltest.
+
 ## Stand der Läufe
 
 - **Ernte-Lauf** (Vorschläge aus laufenden Spielen): noch nicht eingerichtet.
