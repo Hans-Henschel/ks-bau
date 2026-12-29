@@ -80,6 +80,7 @@ ROUTED = {
     ("orca_ticket.py", "verknuepfung_herstellen"): "prozess",
     ("orca_ticket.py", "ordner_sauber_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("orca_ticket.py", "_leer_fall"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
+    ("orca_ticket.py", "_projekt_seiten_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("orca_ticket.py", "_papier_seite_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("worker_regeln.py", "paar_buendel_abarbeiten"): "git",
     ("worker_regeln.py", "buendel_abarbeiten"): "git",
