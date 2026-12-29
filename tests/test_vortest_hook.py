@@ -147,7 +147,7 @@ def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     assert "::warning::" in capsys.readouterr().out
     assert vortest_hook.main(["secret"]) == 1
     assert vortest_hook.main(["unbekannt"]) == 1
-    # W13-C1b E1: auch Testlisten-Code 3 wird uebersetzt, alle anderen Codes bleiben hart.
+    # W13-C1b E1/E3/E5: Code 3 wird uebersetzt, alle anderen Codes bleiben unveraendert.
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("basis", "kopf", "basis"))
     monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
     for rc in (0, 1, 2, 3, 7):
@@ -654,6 +654,9 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
             if "exit5" in fall:
                 assert "::warning::" in aus.out and "Testliste leer" in aus.out
                 assert "pytest Exit 5" in aus.out
+                # W13-C1b E3/E5, Hans 2026-12-29: Eingabe-Fund auch voll im Summary.
+                assert "Testliste leer" in summary.read_text(encoding="utf-8")
+                assert "pytest Exit 5" in summary.read_text(encoding="utf-8")
             if fall.startswith("vergleich_"):
                 # W13-C1b Runde 6: Verlust trotz Ausfall im Log, Zahl auch in Annotation/Summary.
                 warnung = next(z for z in aus.out.splitlines() if z.startswith("::warning::"))
@@ -668,8 +671,10 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
                 assert ("Arbeitsbaum" if fall == "baum" else "Collect") in summary.read_text(encoding="utf-8")
             elif fall.startswith("fund"):
                 assert "verschwunden ohne Abmeldung" in aus.out
+                assert "tests.test_probe::test_weg" in summary.read_text(encoding="utf-8")
             elif fall == "kopf_leer":
                 assert "::warning::" in aus.out and "Testliste leer" in aus.out
+                assert "Testliste leer" in summary.read_text(encoding="utf-8")
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "git kaputt"))
     assert vortest_hook.main(["testliste"]) == 0
     assert "::warning::" in capsys.readouterr().out
@@ -692,6 +697,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
 
 
 def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys):
+    echte_py = vortest_hook._py
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
@@ -706,6 +712,26 @@ def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys
             if rc == 3:
                 assert name in summary.read_text(encoding="utf-8")
         assert vortest_hook.main(["secret"]) == rc
+    # W13-C1b E3/E5, Hans 2026-12-29: echten Kleber mit check-Ausgabe fahren.
+    from types import SimpleNamespace
+    befund = "    ? tests/test_verwaist.py -> Datei umbenannt/geloescht? Zeile nachziehen"
+    def check_lauf(befehl, **kwargs):
+        assert befehl[-2:] == ["scripts/testgate_klassen.py", "check"]
+        return SimpleNamespace(returncode=2, stdout=befund + "\nSumme Befunde: 1\n", stderr="")
+    # Die vorigen Code-Tests ersetzen _py; hier echten _py/_lauf nutzen.
+    monkeypatch.setattr(vortest_hook, "_py", echte_py)
+    monkeypatch.setattr(vortest_hook.subprocess, "run", check_lauf)
+    assert vortest_hook.main(["testlisten"]) == 2
+    aus = capsys.readouterr().out
+    assert aus.count("::warning::") == 1 and "::warning::testlisten: 1 Befund(e)" in aus
+    assert befund in aus and befund in summary.read_text(encoding="utf-8")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY")
+    assert vortest_hook.main(["testlisten"]) == 2
+    capsys.readouterr()
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
+    assert vortest_hook.main(["testlisten"]) == 2
+    assert "nicht beschreibbar" in capsys.readouterr().err
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     # Derselbe Warnweg fuer Kleber-Fehler: ASCII und Actions-Escaping, kein Zeilen-Injizieren.
     def kaputt(name):
         raise OSError("100%\n\r\u2192")

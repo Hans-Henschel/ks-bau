@@ -82,10 +82,13 @@ Secret und Schrumpf halten an, Fenster meldet den Ausfall als Warnung. Fenster-F
 Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen. Nur Code 3 von fenster, testlisten, schwer und
  testliste wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code bleibt unveraendert.
 Jede Ausfall-Warnung steht als Actions-Annotation und, wenn gesetzt, in GITHUB_STEP_SUMMARY.
+Funde von testliste/testlisten: eine Annotation mit Anzahl, alle Befund-Zeilen im Summary;
+bei testliste zusaetzlich die Abmelde-Zeilen. Die vollstaendigen Details bleiben auch im Log.
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -124,11 +127,12 @@ class TestlistenAusfall(HookFehler):
     """Benannter Ausfall: nur testliste darf damit warnend weiterlaufen."""
 
 
-def ausfall_warnung(text, *, annotation=True):
+def ausfall_warnung(text, *, annotation=True, details=()):
     """ASCII-Annotation zurueckgeben und melden; pytest kann sie selbst ausgeben.
 
     Mit annotation=False nur die Job-Zusammenfassung schreiben, damit die
     Warnliste von pytest die Annotation genau einmal ins Job-Log traegt.
+    details ergaenzt vollstaendige Befund-Zeilen im Summary ohne weitere Annotationen.
     Melde-Dateifehler aendern keinen Exit.
     """
     text = text.encode("ascii", "backslashreplace").decode("ascii")
@@ -139,7 +143,8 @@ def ausfall_warnung(text, *, annotation=True):
     if ziel:
         try:
             with open(ziel, "a", encoding="utf-8") as f:
-                f.write("- " + text + "\n")
+                for zeile in (text, *details):
+                    f.write("- " + zeile.encode("ascii", "backslashreplace").decode("ascii") + "\n")
         except OSError:
             print("GITHUB_STEP_SUMMARY: Job-Zusammenfassung nicht beschreibbar", file=sys.stderr)
     return meldung
@@ -161,6 +166,14 @@ def _lauf(befehl, repo=REPO):
     if p.stderr:
         sys.stdout.write(p.stderr)
     sys.stdout.flush()
+    # W13-C1b E5: vorhandene check-Ausgabe lesen, kein zweiter Prozess/Pruefer.
+    if befehl[-2:] == ["scripts/testgate_klassen.py", "check"] and p.returncode == 2:
+        zeilen = (p.stdout + p.stderr).splitlines()
+        summe = next((z.removeprefix("Summe Befunde: ") for z in zeilen
+                      if re.fullmatch(r"Summe Befunde: [0-9]+", z)), None)
+        # Fataler Eingabe-Befund hat keine Summe; Code 2 bezeichnet dann einen Befund.
+        ausfall_warnung("testlisten: %s Befund(e); Details in der Job-Zusammenfassung"
+                        % (summe if summe is not None else "1"), details=zeilen)
     return p.returncode
 
 
@@ -344,7 +357,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
                 raise TestlistenAusfall("Collect %s gescheitert: %s" % (seite, exc)) from exc
         if leer:
             text = "Testliste leer: Collect %s hat keine Tests gefunden (pytest Exit 5)" % ", ".join(leer)
-            print("::warning::" + text)
+            ausfall_warnung("testliste: 1 Eingabe-Fehler; " + text)
             raise HookFehler(text)
         if gescheitert:
             raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))

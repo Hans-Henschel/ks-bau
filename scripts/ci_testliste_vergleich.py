@@ -44,6 +44,8 @@ Leere Liste, ungueltige Node-ID oder unerwartete git-log-Satzform
 bleiben Eingabe-Fehler (Exit 2, ::warning::); argparse-Aufruf-Fehler bleiben Exit 2.
 Exit 0 = nichts ohne Abmeldung verschwunden; ein Fund bleibt Exit 1 mit ::warning::.
 In ks-bau macht der weiche pre-commit-Schritt daraus eine Warnung, ohne anzuhalten.
+Funde: genau eine Annotation mit Anzahl und ersten Namen; alle Befund- und Abmelde-Zeilen
+stehen im Log und, wenn gesetzt, vollstaendig in GITHUB_STEP_SUMMARY (auch Eingabe-Fehler).
 """
 from __future__ import annotations
 
@@ -59,6 +61,7 @@ _SKRIPTE_DIR = str(Path(__file__).resolve().parent)
 if _SKRIPTE_DIR not in sys.path:
     sys.path.insert(0, _SKRIPTE_DIR)
 import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "verschoben, unveraendert")
+from vortest_hook import ausfall_warnung  # noqa: E402
 
 TRAILER_SCHLUESSEL = "Test-entfernt"
 TRENNER = " | "
@@ -73,7 +76,7 @@ _ZEILE_IM_TEXT = re.compile(r"^[ \t]*" + TRAILER_SCHLUESSEL + r"[ \t]*:",
 
 
 class VergleichsFehler(RuntimeError):
-    """Ungueltige Eingabe -> Exit 2; haelt weiter an."""
+    """Ungueltige Eingabe -> Exit 2; der weiche Haken meldet."""
 
 
 class VergleichsAusfall(VergleichsFehler):
@@ -228,7 +231,7 @@ def lies_commit_zeilen(repo: Path, basis: str, kopf: str) -> tuple[list[tuple[st
 
 def gueltige_abmeldungen(repo: Path, basis: str,
                          kopf: str) -> tuple[list[Abmeldung], list[str], list[str]]:
-    """(gueltige Abmeldungen, Befunde, Hinweise). Befunde sind rot (Exit 1). Hinweise sind
+    """(gueltige Abmeldungen, Befunde, Hinweise). Befunde melden (Exit 1). Hinweise sind
     laut, aber nicht blockierend: eine Datei-Zeile, deren Testdatei im Abzweigpunkt fehlt
     (z. B. weil main sie nach der Abmeldung geloescht hat), kann keinen Basis-Test abmelden
     und ist wirkungslos."""
@@ -317,7 +320,7 @@ def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
     print(f"Testlisten-Vergleich: Basis {len(basis_ids)} Tests, Kopf {len(kopf_ids)} Tests, "
           f"neu {len(set(kopf_ids) - set(basis_ids))}, fehlend {len(fehlend)}"
           + (f", davon verschoben {len(umgezogen)}" if umgezogen else ""))
-    # Commit-Zeilen immer pruefen (auch ohne fehlende Tests): eine ungueltige Zeile ist rot.
+    # Commit-Zeilen immer pruefen (auch ohne fehlende Tests): ungueltige Zeilen melden.
     abmeldungen, befunde, hinweise = gueltige_abmeldungen(repo, args.basis, args.kopf)
     ab_ids = {a.ziel for a in abmeldungen if not a.ist_datei}
     ab_dateien = {a.ziel for a in abmeldungen if a.ist_datei}
@@ -339,18 +342,23 @@ def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
     ungedeckt = [tid for tid in fehlend if not abgemeldet(tid) and tid not in umgezogen]
     for hinweis in hinweise:
         print(f"Hinweis: {hinweis}")
-    for befund in befunde:
-        print(f"::warning::{befund}")
-    for tid in ungedeckt:
-        print(f"::warning::Test verschwunden ohne Abmeldung: {tid} ({basis_ids[tid]})")
+    meldungen = [*befunde, *(f"Test verschwunden ohne Abmeldung: {tid} ({basis_ids[tid]})"
+                             for tid in ungedeckt)]
     if ungedeckt:
-        print(f"{len(ungedeckt)} Test(s) verschwunden. Gewollt entfernt? Diese Zeilen in den "
-              "letzten Absatz des Commits schreiben, der die Testdatei aendert (Grund ersetzen):")
-        for tid in ungedeckt:
-            print(f"{TRAILER_SCHLUESSEL}: {basis_ids[tid]} | <Grund>")
-        print(f"Eine ganz geloeschte Testdatei deckt eine Zeile ab: "
-              f"`{TRAILER_SCHLUESSEL}: tests/test_x.py | <Grund>`.")
+        meldungen.append(f"{len(ungedeckt)} Test(s) verschwunden. Gewollt entfernt? Diese Zeilen in den "
+                         "letzten Absatz des Commits schreiben, der die Testdatei aendert (Grund ersetzen):")
+        meldungen.extend(f"{TRAILER_SCHLUESSEL}: {basis_ids[tid]} | <Grund>" for tid in ungedeckt)
+        meldungen.append("Eine ganz geloeschte Testdatei deckt eine Zeile ab: "
+                         f"`{TRAILER_SCHLUESSEL}: tests/test_x.py | <Grund>`.")
     if ungedeckt or befunde:
+        for meldung in meldungen:
+            print(meldung.encode("ascii", "backslashreplace").decode("ascii"))
+        # Eine Annotation statt GitHubs hoechstens 10 je Schritt; Details unbeschraenkt.
+        # Drei erste Namen als Kurzvorschau, keine Begrenzung fuer Log oder Summary.
+        namen = ", ".join(ungedeckt[:3]) if ungedeckt else befunde[0]
+        ausfall_warnung(f"Testlisten-Vergleich: {len(ungedeckt) + len(befunde)} Befund(e), "
+                        f"{len(ungedeckt)} verschwundene Test-ID(s): {namen}; "
+                        "Details in der Job-Zusammenfassung", details=meldungen)
         return 1
     verschoben = len([t for t in fehlend if t in umgezogen and not abgemeldet(t)])
     print("Testlisten-Vergleich gruen: kein Test ohne Abmeldung verschwunden"
@@ -405,8 +413,7 @@ def main(argv: list[str] | None = None, *, ausfall_melden=None) -> int:
         text = f"Testlisten-Vergleich Eingabe-Fehler: {exc}"
         text = text.encode("ascii", "backslashreplace").decode("ascii")
         _log(text)
-        meldung = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::warning::{meldung}")
+        ausfall_warnung(f"Testlisten-Vergleich: 1 Eingabe-Fehler; {text}")
         return 2
 
 

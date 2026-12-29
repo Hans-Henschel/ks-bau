@@ -109,13 +109,31 @@ def _nachricht(*zeilen: str) -> str:
     return "Bau\n\nText.\n\n" + "\n".join([*zeilen, CO]) + "\n"
 
 
-def test_t9_fehlender_test_ohne_abmeldung_ist_rot(welt, capsys):
+def test_t9_fehlender_test_ohne_abmeldung_ist_rot(welt, capsys, tmp_path, monkeypatch):
     welt["commit"]("Bau ohne Zeile\n", "tests/test_x.py")
     code, out, _err = _lauf(welt, capsys, OHNE_A)
     assert code == 1
     assert "Test verschwunden ohne Abmeldung: tests.test_x::test_a" in out
     assert "Test-entfernt: tests/test_x.py::test_a | <Grund>" in out
     assert "Eine ganz geloeschte Testdatei deckt eine Zeile ab" in out
+    # W13-C1b E3/E5, Hans 2026-12-29: eine Annotation, alle 12 Verluste im Summary.
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    weg = [f"tests/test_x.py::test_weg_{i}" for i in range(12)]
+    code, out, _err = _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)
+    assert code == 1
+    assert out.count("::warning::") == 1 and "::error::" not in out
+    warnung = next(z for z in out.splitlines() if z.startswith("::warning::"))
+    assert "12" in warnung and "tests.test_x::test_weg_0" in warnung
+    text = summary.read_text(encoding="utf-8")
+    for tid in weg:
+        assert ctv.junit_id(tid) in text and f"Test-entfernt: {tid} | <Grund>" in text
+    # Optionales Actions-Ziel und Schreibfehler beeinflussen den Fund-Code nicht.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY")
+    assert _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)[0] == 1
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
+    code, out, err = _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)
+    assert code == 1 and "nicht beschreibbar" in err
 
 
 @pytest.mark.parametrize("tid", ["tests/test_x.py::test_a", "tests.test_x::test_a"])
@@ -209,7 +227,7 @@ def test_t12f_dateiweite_abmeldung_deckt_andere_datei_nicht(welt, capsys):
     code, out, _err = _lauf(welt, capsys, [i for i in OHNE_A if "test_z.py" not in i])
     assert code == 1
     # W13-C1b E3/E5, Hans 2026-12-29: jede fehlende ID bleibt sichtbar, nur Annotation weich.
-    assert "::warning::Test verschwunden ohne Abmeldung: tests.test_x::test_a" in out
+    assert "Test verschwunden ohne Abmeldung: tests.test_x::test_a" in out
     assert "::error::" not in out
     assert "verschwunden ohne Abmeldung: tests.test_z" not in out
 
@@ -225,11 +243,16 @@ def test_t13_umbenennung(welt, capsys):
     assert code == 0, out
 
 
-def test_t14_leere_liste_ist_rot(welt, capsys):
+def test_t14_leere_liste_ist_rot(welt, capsys, tmp_path, monkeypatch):
+    # W13-C1b E3/E5, Hans 2026-12-29: Eingabe-Fehler gehoert voll ins Summary.
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     code, _out, err = _lauf(welt, capsys, [])
     # W13-C1b E3/E5, Hans 2026-12-29: Eingabe-Fund warnt, Code 2 bleibt vom Ausfall getrennt.
     assert code == 2 and "Testliste leer" in err
-    assert "::warning::" in _out and "::error::" not in _out
+    assert _out.count("::warning::") == 1 and "::error::" not in _out
+    assert "Testlisten-Vergleich Eingabe-Fehler:" in summary.read_text(encoding="utf-8")
+    assert "Testliste leer" in summary.read_text(encoding="utf-8")
 
 
 def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, monkeypatch):
@@ -279,7 +302,10 @@ def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, mo
     ("datei_unbekannt", "Testdatei im Abzweigpunkt nicht vorhanden"),
     ("nicht_im_trailer", "nicht im letzten Absatz"),
 ], ids=["aendert_datei_nicht", "ohne_grund", "form_falsch", "datei_unbekannt", "nicht_im_trailer"])
-def test_t15_ungueltige_zeile_ist_rot(welt, capsys, fall, befund):
+def test_t15_ungueltige_zeile_ist_rot(welt, capsys, fall, befund, tmp_path, monkeypatch):
+    # W13-C1b E3/E5, Hans 2026-12-29: jede ungueltige Zeile voll im Summary.
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     if fall == "aendert_datei_nicht":
         welt["commit"]("weg\n", "tests/test_x.py")
         welt["commit"](_nachricht("Test-entfernt: tests/test_x.py::test_a | g"), "docs/n.md")
@@ -296,7 +322,9 @@ def test_t15_ungueltige_zeile_ist_rot(welt, capsys, fall, befund):
     # W13-C1b E3/E5, Hans 2026-12-29: Fund bleibt Code 1 mit Text, ohne rote Annotation.
     assert code == 1, out
     assert befund in out
-    assert "::warning::" in out and "::error::" not in out
+    assert out.count("::warning::") == 1 and "::error::" not in out
+    assert befund in summary.read_text(encoding="utf-8")
+    assert "Test verschwunden ohne Abmeldung: tests.test_x::test_a" in summary.read_text(encoding="utf-8")
 
 
 def test_t15a_ungueltige_zeile_ist_auch_ohne_fehlenden_test_rot(welt, capsys):
