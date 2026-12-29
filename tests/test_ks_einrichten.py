@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
+import zipfile
 
 import pytest
 from scripts.start_hilfe import verborgen_kwargs
@@ -125,6 +126,9 @@ def welt(tmp_path, venv_vorlage):
             f'@echo {name} %*>>"{tmp_path / "proben.txt"}"\n@exit /b 0\n', encoding='ascii')
     (tmp_path / 'python.cmd').write_text(
         f'@echo %*>>"{tmp_path / "python-proben.txt"}"\n@echo 3.12.10\n@exit /b 0\n', encoding='ascii')
+    with zipfile.ZipFile(tmp_path / 'modul-vorrat.zip', 'w') as paket:
+        for name in E2_FILES:
+            paket.writestr(name.replace('\\', '/'), 'test-module-file')
     driver = tmp_path / 'treiber.ps1'
     driver.write_text(r"""
 param([string]$Skript, [string]$Soll, [string]$Winget, [string]$Bin)
@@ -223,19 +227,33 @@ function Get-AppxPackage {
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [string]$ErrorAction)
     Write-E2 'download' @($Uri, $ProgressPreference)
-    Set-Content -LiteralPath $OutFile -Value 'test-package' -Encoding ASCII
+    if ($global:E2.zip_kaputt) {
+        Set-Content -LiteralPath $OutFile -Value 'not-a-zip' -Encoding ASCII
+    } else {
+        Copy-Item -LiteralPath (Join-Path $env:FAKE_ROOT 'modul-vorrat.zip') -Destination $OutFile
+    }
 }
 function Get-FileHash {
     param([string]$LiteralPath, [string]$Algorithm, [string]$ErrorAction)
     Write-E2 'hash' @($Algorithm)
+    if (Test-Path -LiteralPath (Join-Path (Split-Path $LiteralPath -Parent) 'modul')) {
+        throw 'Modul vor Pruefsumme entpackt'
+    }
     return [pscustomobject]@{Hash=$global:E2.hash}
 }
 function Expand-Archive {
     param([string]$LiteralPath, [string]$DestinationPath, [string]$ErrorAction)
     Write-E2 'expand' @($DestinationPath)
+    throw 'ArchiveResources.psd1 fehlt: Expand-Archive darf nicht benutzt werden'
 }
 function Get-AuthenticodeSignature {
     param([string]$LiteralPath, [string]$ErrorAction)
+    if (-not (Test-Path -LiteralPath $LiteralPath -PathType Leaf)) {
+        throw 'Signatur vor Entpacken angefragt'
+    }
+    if ($LiteralPath.EndsWith('Microsoft.WinGet.Client.psd1')) {
+        Write-E2 'extracted' @((Split-Path $LiteralPath -Parent))
+    }
     Write-E2 'signature' @($LiteralPath)
     $Status = 'Valid'; $Subject = 'CN=Microsoft Corporation, O=Microsoft Corporation'
     if ($global:E2.bad_file -and $LiteralPath.EndsWith($global:E2.bad_file)) {
@@ -365,7 +383,7 @@ def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_
                hash=E2_HASH, bad_file='', signature_status='Valid',
                subject='CN=Microsoft Corporation', publisher='CN=Microsoft Corporation, O=Microsoft Corporation',
                edition='Desktop', search_throw=False, registry_sandbox=False,
-               publisher_name='Microsoft.DesktopAppInstaller')
+               publisher_name='Microsoft.DesktopAppInstaller', zip_kaputt=False)
     cfg.update(e2 or {})
     (welt.root / 'e2.json').write_text(json.dumps(cfg), encoding='ascii')
     if not (welt.root / 'winget-vorrat.cmd').exists():
@@ -2023,7 +2041,7 @@ def e2_ohne(welt, windowsapps=False):
 
 def e2_keine_module(welt):
     assert not [z for z in e2_spur(welt) if z['art'] in
-                ('download', 'hash', 'expand', 'signature', 'import', 'repair')]
+                ('download', 'hash', 'expand', 'extracted', 'signature', 'import', 'repair')]
 
 
 def e2_halt(welt, r, rat='alias'):
@@ -2107,15 +2125,45 @@ def test_e2_04_fehlendes_winget(welt):
     assert str(welt.root / 'local/Microsoft/WindowsApps') in a['argumente'][2]
     assert len(aufrufe(welt, 'install')) == 1
     assert [z['art'] for z in e2_spur(welt) if z['art'] not in ('register', 'package')] == [
-        'download', 'hash', 'expand', 'signature', 'signature', 'signature', 'signature', 'import', 'repair']
+        'download', 'hash', 'extracted', 'signature', 'signature', 'signature', 'signature', 'import', 'repair']
     assert e2_spur(welt, 'download')[0]['argumente'] == [
         'https://www.powershellgallery.com/api/v2/package/Microsoft.WinGet.Client/1.30.320', 'SilentlyContinue']
     assert e2_spur(welt, 'hash')[0]['argumente'] == ['SHA512']
     assert e2_spur(welt, 'import')[0]['argumente'][1] is True
     signatures = [z['argumente'][0] for z in e2_spur(welt, 'signature')]
     assert all(p.endswith(f) for p, f in zip(signatures, E2_FILES, strict=True))
-    ordner = Path(e2_spur(welt, 'expand')[0]['argumente'][0]).parent
+    modul = Path(e2_spur(welt, 'extracted')[0]['argumente'][0])
+    ordner = modul.parent
+    assert ordner.parent == welt.root and ordner.name.startswith('ks-winget-')
+    assert modul == ordner / 'modul'
+    assert signatures == [str(modul / f) for f in E2_FILES]
+    assert e2_spur(welt, 'import')[0]['argumente'][0] == str(modul / E2_FILES[0])
     assert ordner.is_dir() and str(ordner) in r.stdout
+
+
+@pytest.mark.parametrize('kaputt', [False, True])
+def test_e2_16_entpacken_ohne_archive_modul(welt, kaputt):
+    # Gegen e2_04: echtes Zip und defektes Paket, Archive-Modul wirft immer.
+    # V1: PS5.1 hat kein Python-main; der echte Ablauf muss das Zip entpacken.
+    r = lauf(welt, ['GitHub.cli'], automatisch=True,
+             e2={'search': [0x8A15000F, 0], 'zip_kaputt': kaputt})
+    assert not e2_spur(welt, 'expand'), r.stdout + r.stderr
+    if kaputt:
+        e2_halt(welt, r)
+        assert 'winget | fehler | Modul entpacken:' in r.stdout
+        assert [z['art'] for z in e2_spur(welt)] == ['download', 'hash']
+        assert not e2_spur(welt, 'signature')
+        assert not e2_spur(welt, 'import') and not e2_spur(welt, 'repair')
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+        modul = Path(e2_spur(welt, 'extracted')[0]['argumente'][0])
+        assert modul.name == 'modul' and modul.parent.parent == welt.root
+        assert (modul.parent / 'modul.zip').is_file()
+        for name in E2_FILES:
+            assert (modul / name).read_text(encoding='ascii') == 'test-module-file'
+        assert len(e2_spur(welt, 'signature')) == 4
+        assert len(e2_spur(welt, 'import')) == len(e2_spur(welt, 'repair')) == 1
+        assert len(aufrufe(welt, 'install')) == 1
 
 
 @pytest.mark.parametrize('register,package', [('none', 'empty'), ('throw', 'present'), ('throw', 'throw')])
