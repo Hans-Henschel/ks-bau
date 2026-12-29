@@ -273,7 +273,8 @@ class _AuswertungsMitschrift:
                         if ms != 0:
                             mitschrift.warten.append((bezeichnung, stelle))
                     elif name.lower().startswith(("wait", "sleep", "msgwait")):
-                        bezeichnung += repr(args)
+                        # Nur die Zahl: Argumente koennen private Inhalte tragen (oeffentliche Ausgabe).
+                        bezeichnung += f"({len(args) + len(kwargs)} Argumente)"
                         mitschrift.warten.append((bezeichnung, stelle))
                     vor = time.perf_counter()
                     try:
@@ -298,7 +299,8 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     Aufraeumer nicht in die Auswertung fallen. Ab Beginn kein Schlafen mehr und davor nur im
     Takt `_TAKT_S`.
 
-    Ab `_LANGSAM_S` (2 s) laeuft die Auswertung genau einmal zur Kontrolle, unter denselben
+    Ab `_LANGSAM_S` (2 s) laeuft die Auswertung genau einmal zur Kontrolle (sie entfaellt, wenn
+    schon der erste Lauf wirft), unter denselben
     Bedingungen, mit derselben Attrappe (gleicher Zustandszweig, deren Zaehlungen danach
     zurueckgesetzt) und ohne Wirkung auf das Ergebnis; Dauer, Rechenzeit und laengste Aufrufe werden
     gemeldet. Rot ist der Test, wenn auch die Kontrolle so lange dauert (eigenes Warten tritt wieder
@@ -412,7 +414,10 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
                     try:
                         gemessen(echt, kontroll_dauern)
                     except Exception as exc:
-                        kontroll_fehler.append(f"{type(exc).__name__}: {exc}")
+                        # Ohne Ausnahme-Text: er kann volle Pfade tragen (oeffentliche Ausgabe).
+                        nummern = [f"{feld}={getattr(exc, feld)}" for feld in ("winerror", "errno")
+                                   if isinstance(getattr(exc, feld, None), int)]
+                        kontroll_fehler.append(" ".join([type(exc).__name__, *nummern]))
                     finally:
                         if auswertung is not None:
                             auswertung.an = False
