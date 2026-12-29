@@ -61,7 +61,8 @@ REGEL_RE = re.compile(r"zur kenntnis|keine antwort n(?:\u00f6|oe)tig", re.IGNORE
 # Ganze Woerter. Ein Treffer zu viel kostet nur ein Modell-Urteil oder ein Wecken.
 AUFTRAG_RE = re.compile(
     r"(?<!\w)(?:bitte|stopp|stoppe|stop|stoppt|stoppen|anhalten|halt|sofort|nicht|muss|musst|m\u00fcsst|"
-    r"m\u00fcssen|soll|sollst|sollt|sollen)(?!\w)", re.IGNORECASE)
+    r"m\u00fcssen|soll|sollst|sollt|sollen|freigabe|freigegeben|go|weiter|warte|wartet|fehler|rot|"
+    r"gescheitert|blockiert)(?!\w)", re.IGNORECASE)
 # Wuerde die Daten-Huelle des Modell-Aufrufs aufbrechen.
 TRENNZEICHEN_RE = re.compile(r"</?kommentar>", re.IGNORECASE)
 MARKE_ZEILE_RE = re.compile(r"\A\s*<!-- ks-sitzung [^\s<>]+ -->\s*\Z")
@@ -262,9 +263,9 @@ def ablage_name(nr):
 def ablegen(nr, kommentar_id, *, quelle_ticket, link, erstellt, vorschau, grund, modell_grund):
     """True nur bei sicher geschriebenem Eintrag; ein vorhandener bleibt samt Lese-Stand."""
     def eintragen(eintraege):
-        schluessel = str(kommentar_id)
-        if schluessel in eintraege and not _lesbar(eintraege[schluessel]):
-            raise ValueError("vorhandener Eintrag %s ist nicht lesbar" % schluessel)
+        schaden = _schaden(eintraege)
+        if schaden:
+            raise ValueError(schaden)
         eintraege.setdefault(str(kommentar_id), {
             "quelle_ticket": str(quelle_ticket), "link": link, "erstellt": erstellt,
             "abgelegt": _jetzt().isoformat(), "vorschau": vorschau, "grund": grund,
@@ -286,17 +287,33 @@ def _lesbar(eintrag):
             and "gelesen" in eintrag and isinstance(eintrag["gelesen"], (str, type(None))))
 
 
+def _schaden(eintraege):
+    """Satz zum ersten beschaedigten Eintrag, sonst None. Einer macht die ganze Liste beschaedigt."""
+    for kennung, eintrag in eintraege.items():
+        if not _lesbar(eintrag):
+            return "Eintrag %s ist nicht lesbar" % kennung
+    return None
+
+
+def _liste_lesen(name):
+    """(Eintraege, None) oder ({}, Schaden-Satz)."""
+    meldungen = []
+    eintraege = ablage_zustand.lies(name, melder=meldungen.append)
+    schaden = meldungen[0] if meldungen else _schaden(eintraege)
+    return ({}, schaden) if schaden else (eintraege, None)
+
+
 def _ungelesen(eintraege):
-    offen = [(k, e) for k, e in eintraege.items() if _lesbar(e) and not e["gelesen"]]
+    offen = [(k, e) for k, e in eintraege.items() if not e["gelesen"]]
     return sorted(offen, key=lambda p: (str(p[1].get("erstellt")), str(p[1].get("abgelegt")), p[0]))
 
 
 def ausgabe(nr):
     """(Block oder None, gezeigte IDs). Eine defekte Liste wird als Zeile genannt, nie als leer."""
-    meldungen = []
-    offen = _ungelesen(ablage_zustand.lies(ablage_name(nr), melder=meldungen.append))
-    if meldungen:
-        return "Abgelegte Kommentare nicht lesbar: %s" % meldungen[0], []
+    eintraege, schaden = _liste_lesen(ablage_name(nr))
+    if schaden:
+        return "Abgelegte Kommentare nicht lesbar (%s): %s" % (ablage_name(nr), schaden), []
+    offen = _ungelesen(eintraege)
     if not offen:
         return None, []
     zeigen = offen[:EINTRAEGE_JE_AUSGABE]
@@ -314,6 +331,9 @@ def gelesen_markieren(nr, ids):
         return True
 
     def markieren(eintraege):
+        schaden = _schaden(eintraege)
+        if schaden:
+            raise ValueError(schaden)
         zeit = _jetzt().isoformat()
         for kennung in ids:
             eintrag = eintraege.get(kennung)
@@ -328,6 +348,17 @@ def gelesen_markieren(nr, ids):
         return False
 
 
+def alt_chat(cwd):
+    """True, wenn die lesende Sitzung in der Auftrag.md als `Alt-Chat` steht. Unlesbar wirft."""
+    sitzung = os.environ.get("ORCA_AGENT_SESSION_ID")
+    if not sitzung:
+        return False
+    from nachzug import _auftrag_ordner  # spaet: nur die lesenden Wege brauchen beide
+    import herzschlag
+    ordner = _auftrag_ordner(cwd)
+    return ordner is not None and sitzung in herzschlag._alt_chats_lesen(ordner)
+
+
 # ---------------------------------------------------------------- Lagebild
 
 
@@ -339,7 +370,7 @@ def _sekunden(iso_text):
 
 
 def lage_zeilen(protokoll, jetzt_s):
-    """Zeilen fuer `herzschlag.py lage` aus dem Direktprotokoll und den Listen."""
+    """Zeilen fuer `herzschlag.py lage` aus Direkt- und Planer-Protokoll und den Listen."""
     frisch = []
     for zeile in protokoll:
         try:
@@ -369,10 +400,10 @@ def lage_zeilen(protokoll, jetzt_s):
         treffer = ABLAGE_RE.match(name)
         if not treffer:
             continue
-        meldungen = []
-        offen = _ungelesen(ablage_zustand.lies(name, melder=meldungen.append))
-        if meldungen:
-            aus.append("Weiche Liste nicht lesbar: " + meldungen[0])
+        eintraege, schaden = _liste_lesen(name)
+        offen = _ungelesen(eintraege)
+        if schaden:
+            aus.append("Weiche Liste nicht lesbar (%s): %s" % (name, schaden))
         elif offen:
             try:
                 alter = "%.1f h" % ((jetzt_s - min(_sekunden(e.get("abgelegt")) for _, e in offen)) / 3600)

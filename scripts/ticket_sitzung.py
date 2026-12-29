@@ -7020,6 +7020,8 @@ def _wieder_weck_liste(cwd, kurz):
         if nr is None:
             return
         import weck_weiche
+        if weck_weiche.alt_chat(cwd):
+            return
         block, ids = weck_weiche.ausgabe(nr)
         if block is None:
             return

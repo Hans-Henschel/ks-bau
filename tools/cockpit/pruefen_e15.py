@@ -2658,7 +2658,7 @@ print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}
                 versuch['instabil'] = True
                 continue
             pa, pq = a['protokoll'], h['protokoll']
-            ps = re.search(r'(\d+) versendet · (\d+) eigen · (\d+) gefiltert · (\d+) ohne Sitzung · (\d+) unzugestellt · (\d+) Fehler · (\d+) sonstige · davon verspätet: (\d+)', dom['text'])
+            ps = re.search(r'(\d+) versendet · (\d+) eigen · (\d+) gefiltert · (\d+) ohne Sitzung · (\d+) unzugestellt · (\d+) Fehler · (\d+) abgelegt · (\d+) sonstige · davon verspätet: (\d+)', dom['text'])
 
             def minuten_ok(eintrag, zeit_s):
                 """Alterstext der Kachel gleich jetzt - Zeit, Toleranz T = 120 s (V19)."""
@@ -2673,7 +2673,7 @@ print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}
                                    and (pa['versand'] is None or (abs(datetime.fromisoformat(pq['letzte_zustellung']['zeit']).timestamp() - pa['versand']) < 0.01
                                                                   and pq['letzte_zustellung']['verzug_s'] == pa['verzug'])),
                 'zaehlung_huelle': pq['zaehlung_24h'] == pa['zaehlung'] and pq['verspaetet_24h'] == pa['verspaetet'],
-                'zaehlung_dom': bool(ps) and [int(x) for x in ps.groups()] == [pa['zaehlung'][k] for k in ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'sonstige')] + [pa['verspaetet']],
+                'zaehlung_dom': bool(ps) and [int(x) for x in ps.groups()] == [pa['zaehlung'][k] for k in ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'abgelegt', 'sonstige')] + [pa['verspaetet']],
                 'laufzeit_dom': len(dom['laufzeiten']) == 2 and abs(datetime.fromisoformat(dom['laufzeiten'][0]['zeit']).timestamp() - pa['letzter']) < 0.01
                                 and abs(datetime.fromisoformat(dom['laufzeiten'][1]['zeit']).timestamp() - pa['versand']) < 0.01,
                 'alterstext': len(dom['laufzeiten']) == 2 and minuten_ok(dom['laufzeiten'][0], pa['letzter']) and minuten_ok(dom['laufzeiten'][1], pa['versand']),

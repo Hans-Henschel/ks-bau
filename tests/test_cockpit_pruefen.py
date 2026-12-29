@@ -1751,7 +1751,7 @@ def test_herz_echt_stabil_ohne_wartend(pruefer, tmp_path, monkeypatch, abweichun
     p.ce = SimpleNamespace(sammeln=lambda *args: pfad.write_text(json.dumps(h), encoding='utf-8'))
     alter = (pruefer.datetime.now(pruefer.timezone.utc).timestamp() - epoch) / 60
     monkeypatch.setattr(p, 'herz_dom', lambda *args, **kw: {
-        'text': '0 versendet · 0 eigen · 0 gefiltert · 0 ohne Sitzung · 0 unzugestellt · 0 Fehler · 0 sonstige · davon verspätet: 0',
+        'text': '0 versendet · 0 eigen · 0 gefiltert · 0 ohne Sitzung · 0 unzugestellt · 0 Fehler · 0 abgelegt · 0 sonstige · davon verspätet: 0',
         'laufzeiten': [{'zeit': zeit, 'text': f'vor {int(alter)} min'}] * 2})
     ergebnis = p.herz_echt(None, {})
     assert ergebnis['ok'] is (abweichung is None)

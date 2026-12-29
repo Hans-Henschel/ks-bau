@@ -5611,7 +5611,7 @@ def test_ro_herz_gesund_zeigt_alle_bloecke_und_ist_nicht_rot(glance_herz):
     # W12 E4: Anzeige übersetzt online, Rohstatus bleibt im Original-Tooltip.
     for erwartet in ("Dauerprozess: läuft , Stempel vor 0 s", "Zeilen: 120", "letzter Eintrag:",
                      "letzter Versand:", "Ticket #2818", "Verzug 12.3 s", "10 versendet", "4 eigen",
-                     "3 gefiltert", "2 ohne Sitzung", "davon verspätet: 1", "angekommen 5 von 5 · gelesen 5"):
+                     "3 gefiltert", "2 ohne Sitzung", "0 abgelegt", "davon verspätet: 1", "angekommen 5 von 5 · gelesen 5"):
         assert erwartet in text, (erwartet, text)
     assert herz_rot_zeilen(kachel) == []
     assert kachel.count('class="ks-laufalter"') == 2

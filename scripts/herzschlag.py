@@ -189,9 +189,9 @@ def _protokoll_schreiben(zeile):
                               (meldungen[-1] if meldungen else "Ablagefehler"))
 
 
-def _protokoll_lesen():
+def _protokoll_lesen(pfad=None):
     """Lesbare Objekte; fehlende Datei leer, kaputte Zeilen mit Anzahl auf stderr."""
-    pfad = _protokoll_pfad()
+    pfad = pfad or _protokoll_pfad()
     zeilen = []
     unlesbar = 0
     try:
@@ -1313,7 +1313,8 @@ def cmd_lage(args):
         print("Ohne Sitzung (letzte 24 h): keine")
     try:
         import weck_weiche
-        for text in weck_weiche.lage_zeilen(zeilen, jetzt.timestamp()):
+        planer = _protokoll_lesen(Path(ablage_zustand.pfad(PLANER_PROTOKOLL)))
+        for text in weck_weiche.lage_zeilen(zeilen + planer, jetzt.timestamp()):
             print(text)
     except Exception as exc:
         print("FEHLER: Weiche nicht gelesen: %s" % type(exc).__name__, file=sys.stderr)
