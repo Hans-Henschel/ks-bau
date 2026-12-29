@@ -6151,7 +6151,8 @@ def test_5994_ordnerlos_zweiter_arbeitsbereich_sperrt_nicht(lage_welt):
 
 @pytest.mark.parametrize("variante", ["andere_repoId", "zwei_ohne_kennung", "ohne_repoId",
                                     "ticket_zweig", "ziffern_ordner", "drittes_doppel",
-                                    "repoId_kein_text", "repoId_leer", "ticket_zweig_kurz"])
+                                    "repoId_kein_text", "repoId_leer", "ticket_zweig_kurz",
+                                    "id_kein_text", "branch_kein_text"])
 def test_5994_lage_echtes_doppel_bricht_ab(lage_welt, capsys, variante):
     """Die Arbeitsbereich-Ausnahme laesst weder echte Doppel noch Ticket-Doppel durch."""
     w = lage_welt
@@ -6160,6 +6161,10 @@ def test_5994_lage_echtes_doppel_bricht_ab(lage_welt, capsys, variante):
     eintraege = [dict(basis, id="beispiel"), dict(basis, id="beispiel::workspace:eins")]
     if variante == "andere_repoId":
         eintraege[1]["repoId"] = "anderes-beispiel-repo"
+    elif variante == "id_kein_text":
+        eintraege[0]["id"] = 123
+    elif variante == "branch_kein_text":
+        eintraege[0]["branch"] = 123
     elif variante == "zwei_ohne_kennung":
         eintraege[1].pop("id")
     elif variante == "ohne_repoId":

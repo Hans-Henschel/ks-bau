@@ -7540,9 +7540,13 @@ def _arbeitsbereich_doppel_erlaubt(eintraege):
         if e.get("repoId") != repo:
             return False
         kennung = e.get("id")
+        if kennung is not None and not isinstance(kennung, str):
+            return False
         if not isinstance(kennung, str) or "::workspace:" not in kennung:
             ohne_kennung += 1
         zweig = e.get("branch")
+        if zweig is not None and not isinstance(zweig, str):
+            return False
         if isinstance(zweig, str) and TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")):
             return False
         name = e["path"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
