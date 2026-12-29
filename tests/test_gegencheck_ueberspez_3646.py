@@ -40,9 +40,9 @@ def _e9_audit_transport_isoliert(monkeypatch):
 #: im Pin. Laenge, SHA-256, `prompt_fassung(...)`.
 #: NICHT aus dem Code abgeleitet, sonst wuerde der Test zwei Seiten derselben
 #: aktuellen Funktion vergleichen.
-_ALT_AUDIT_LAENGE = 4879
-_ALT_AUDIT_SHA256 = "dba9d14b6e8d8451a17956c4b299da03be4777cb7e039650c6c1976703dfa46a"
-_ALT_AUDIT_FASSUNG = "dba9d14b6e8d"
+_ALT_AUDIT_LAENGE = 5078
+_ALT_AUDIT_SHA256 = "ff6144a7f5608adf43eb1d0e7c71e0cf7b2ce1f9bf6fbb23c3a56d23bf8b4400"
+_ALT_AUDIT_FASSUNG = "ff6144a7f560"
 
 _BLOCK = (bp.RUECKVERFOLGUNG_BLOCK_UEBERSCHRIFT + "\n\n"
           "Rückverfolgung: test_x | Plan Abschnitt 1 | „x tut y.“\n")

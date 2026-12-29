@@ -3736,16 +3736,29 @@ def test_audit_einwand_block_nur_bei_audit():
         + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
 
 
-def test_5971_audit_endet_mit_bis_zum_urteil():
-    """#5971: der Audit-Auftrag endet mit `## Bis zum Urteil arbeiten`.
+def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt():
+    """#5971: die Rollen-Ansage nimmt nur den Schluss-Abschnitt aus, der sich als
+    von gegencheck.py angehaengt ausweist. „Bis zum Urteil arbeiten“ samt der
+    Blockade-Ausnahme muss deshalb zu diesem `## `-Abschnitt gehoeren.
+    """
+    zeilen = gc.prompt_mit_format("# Bau\n", "audit").splitlines()
+    letzte = max(i for i, z in enumerate(zeilen) if z.startswith("## "))
+    assert "angehaengt von gegencheck.py" in zeilen[letzte], zeilen[letzte]
+    abschnitt = "\n".join(zeilen[letzte + 1:])
+    assert "Bis zum Urteil arbeiten" in abschnitt
+    assert "PRUEFBLOCKADE" in abschnitt
 
-    Der Abschnitt steht ganz am Schluss, NACH dem Format-Block (er zaehlt in
+
+def test_5971_audit_endet_mit_bis_zum_urteil():
+    """#5971: der Audit-Auftrag endet mit `### Bis zum Urteil arbeiten`.
+
+    Der Unterabschnitt steht ganz am Schluss, NACH dem Format-Block (er zaehlt in
     `vorlagen_text()` mit), nur bei `pruef_art == "audit"`, und
     `prompt_mit_format()` haengt ihn hinter den Pruefstoff.
     """
     text = gc.vorlagen_text("audit")
     assert text.endswith(gc.PROMPT_AUDIT_BIS_URTEIL)
-    assert text.index(gc.PROMPT_KLASSEN_FORMAT_BLOCK) < text.index("## Bis zum Urteil arbeiten")
+    assert text.index(gc.PROMPT_KLASSEN_FORMAT_BLOCK) < text.index("### Bis zum Urteil arbeiten")
     voll = gc.prompt_mit_format("# Bau\n", "audit")
     assert voll.endswith(gc.PROMPT_AUDIT_BIS_URTEIL)
     for art in (None, "plan", "kontra", "treue", "smoke", "holdout", "beispiel"):

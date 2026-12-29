@@ -2393,24 +2393,28 @@ PROMPT_AUDIT_EINWAND_BLOCK = """
 Schreibe jeden Einwand als eigene EINWAND-Zeile VOR dem Urteil mit Klasse,
 Ausloeser und Folge. NO-GO nur mit mindestens einem Einwand; jeder Einwand trägt seine Klasse.
 Ein NO-GO ohne eine EINWAND-Zeile zaehlt nicht als Befund und loest keinen
-Neubau aus. Fehlt Prüfmaterial oder scheitert ein Zugriff, schreibe keine Einwand-Zeile, sondern
+Neubau aus. Fehlt Material, ohne das kein Urteil möglich ist, und
+hilft auch ein zweiter Weg nicht, schreibe keine Einwand-Zeile, sondern
 PRUEFBLOCKADE: <Datei und Fehlermeldung>
 und gib kein zustimmendes Urteil ab. Eine unfertige Prüfung ist keine Blockade.
-Verlangte Testläufe, die Du nicht ausführen kannst oder darfst, sind auch keine:
-nenne sie als HINWEIS, werte beiliegende Testausgaben aus und urteile am Code.
+Hast Du schon einen belegten Einwand, geht er vor: EINWAND und NO-GO, das Fehlende als HINWEIS.
+Verlangte Testläufe, die Du nicht ausführen kannst oder darfst, sind keine Blockade,
+wenn Testausgaben beiliegen: nenne sie als HINWEIS, werte die Ausgaben aus und urteile
+am Code. Liegt keine Ausgabe bei, fehlt Material.
 """
 
 
 PROMPT_AUDIT_BIS_URTEIL = """
 
-## Bis zum Urteil arbeiten (Pruef-Auftrag, nicht Pruefstoff)
+### Bis zum Urteil arbeiten (Teil des Antwort-Formats, gilt fuer Dich)
 Deine erste Antwort ohne Werkzeug-Aufruf beendet den Lauf; niemand setzt ihn fort.
-Es gibt keine Zeit- und keine Aufrufgrenze. Antworte deshalb erst, wenn Du
+Umfang und Zahl der Aufrufe sind kein Grund aufzuhören. Antworte deshalb erst, wenn Du
 1. das Papier bis zur letzten Zeile gelesen hast (nach jeder Kürzung ab der
    genannten Zeile weiterlesen) und
 2. jeden Prüfpunkt und jeden neuen Test am Werkstück geprüft hast.
 Ist etwas davon offen, mach mit dem nächsten Werkzeug-Aufruf weiter, statt es zu
-melden. Ein zustimmendes Urteil setzt das ganz gelesene Papier voraus.
+melden. Einzige Ausnahme: Material fehlt, wie im Einwand-Abschnitt beschrieben; dann
+melde PRUEFBLOCKADE. Ein zustimmendes Urteil setzt das ganz gelesene Papier voraus.
 """
 
 
@@ -2513,9 +2517,9 @@ def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     else:
         format_block = PROMPT_FORMAT_BLOCK
     if pruef_art == "audit":
-        # #5971: ganz am Schluss, NACH dem Format-Block — der Abschnitt zaehlt
-        # damit in `vorlagen_text()` mit und steht in `prompt_mit_format()`
-        # hinter dem Pruefstoff.
+        # #5971: ganz am Schluss, NACH dem Format-Block und als `###`-
+        # Unterabschnitt davon, damit die Ausnahme in `PROMPT_ROLLEN_BLOCK` ihn
+        # deckt; er zaehlt in `vorlagen_text()` mit.
         format_block += PROMPT_AUDIT_BIS_URTEIL
     return PROMPT_ROLLEN_BLOCK, pflicht + format_block
 
