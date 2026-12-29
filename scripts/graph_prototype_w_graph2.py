@@ -3634,7 +3634,7 @@ def commit_node(state: GraphState) -> dict:
             return block("eigene Commit-Dateien nicht lesbar: %s" % _git_fehlertext(eigen))
         schaeden = []
         for p in (eigen.stdout or "").split(chr(0)):
-            if p and p not in kandidaten:
+            if p and p not in gewollt:
                 fehler = pruefe_datei(p, ref="HEAD")
                 if fehler is not None:
                     schaeden.append("Fassung in HEAD: %s" % fehler)
@@ -5298,7 +5298,8 @@ def _audit_go_weg(state) -> str:
     am frischen Zustand betritt diese Stelle nie)."""
     return ("abschluss_node"
             if (_abschluss_bereit(state) and not _hinweise_unlesbar(state)
-                and not _hinweise_ungesichtet(state))
+                and not _hinweise_ungesichtet(state)
+                and not _router_urteil_bindet_nicht(state))
             else END)
 
 
@@ -5336,7 +5337,7 @@ def _hinweise_ungesichtet(state) -> bool:
 
 def _hinweis_teilende_text(state) -> str:
     """Der verbliebene Teil-Ende-Grund: Bericht/Feld fehlt oder ist unlesbar."""
-    if _hinweise_ungesichtet(state):
+    if _hinweise_ungesichtet(state) or _router_urteil_bindet_nicht(state):
         return ("Prüf-Funde vor Landung in Uebergabe.md einordnen; "
                 "Router liest state/Log, dann --von landung")
     return ("Prüf-Bericht nicht lesbar, Hinweise nicht prüfbar; Router liest "
@@ -5395,7 +5396,8 @@ def _hinweis_kommentar_schreiben(state):
     if (not ((state.get("pruefen_verdict") == "GO"
               and state.get("pruefen_returncode") == 0)
              or _router_urteil_bindet_nicht(state))
-            or not _hinweise_ungesichtet(state)):
+            or not (_hinweise_ungesichtet(state)
+                    or _router_urteil_bindet_nicht(state))):
         return "nicht_noetig", None
     welle = state["welle_id"]
     wurzel = arbeits_wurzel(state)
@@ -7279,7 +7281,8 @@ def _treue_luecken_zeilen(treue_report) -> list:
                     signal = re.search(
                         r"\b(?:aber|jedoch|allerdings|außer|ausgenommen|bis auf|"
                         r"fehl\w*|ungedeckt|ausgelassen|weggelassen|gestrichen|"
-                        r"vergessen|entfallen|[a-z]+\d+[a-z]*)\b|"
+                        r"vergessen|entfallen|ausnahme|abgesehen|ohne|[a-z]+\d+[a-z]*)\b|"
+                        r"\b(?:steht|stehen|stand|standen)\s+nicht\b|"
                         r"\boffen(?:e|en)?\b(?!\s+lücken?\b)|"
                         r"\bnicht\s+(?:abgedeckt|gedeckt|enthalten|geliefert|"
                         r"übernommen|umgesetzt|eingearbeitet|erfüllt)\b",
@@ -7299,11 +7302,11 @@ def _treue_luecken_zeilen(treue_report) -> list:
                             anfang = i + 1
                     saetze.append(folge[anfang:])
                     alle_verneint = all(
-                        (re.search(r'\bkein(?:e|en)?\s+(?:\w+\s+){0,2}["„“”»«]*lücken?\b|'
-                                   r'\bnicht\s+als\s+["„“”»«]*lücken?\b',
-                                   s, re.IGNORECASE)
-                         and not re.search(r'\blücken?\b.*?(?:\bund\b|\bsowie\b|:|[—–])',
-                                           s, re.IGNORECASE))
+                        re.search(r'(?:\bkein(?:e|en)?\s+(?:\w+\s+){0,2}["„“”»«]*lücken?\b|'
+                                  r'\bnicht\s+als\s+["„“”»«]*lücken?\b)'
+                                  r'["„“”»«]?(?:-Urteil)?'
+                                  r'(?:\s+(?:gegen sie gewertet|gewertet|festgestellt|gefunden|vorhanden))?\s*$',
+                                  s, re.IGNORECASE)
                         or re.fullmatch(
                             r'(?:sie sind unter|siehe|vgl|verweis auf)\s*'
                             r'["„“”»«]*freie befunde["„“”»«]*\s*(?:aufgeführt)?',
@@ -9822,11 +9825,13 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                     and _teile.station_lief(final_state.get("teil"), "pruefung")
                     and _abschluss_bereit(final_state)
                     and (_hinweise_unlesbar(final_state)
-                         or _hinweise_ungesichtet(final_state))):
+                         or _hinweise_ungesichtet(final_state)
+                         or _router_urteil_bindet_nicht(final_state))):
                 # #3236: Wortlaut sichern; der Router ordnet vor der Landung ein.
                 final_state = dict(final_state)
                 final_state["teil_ende_vor"] = "abschluss_node"
-                if _hinweise_ungesichtet(final_state):
+                if (_hinweise_ungesichtet(final_state)
+                        or _router_urteil_bindet_nicht(final_state)):
                     hinweis_status, hinweis_fehler = _hinweis_kommentar_schreiben(final_state)
                     if hinweis_status == "fehler":
                         final_state["abschluss_block_grund"] = hinweis_fehler

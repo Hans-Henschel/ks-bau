@@ -135,12 +135,14 @@ def test_f2_echter_unterschied_aendert_kennung(rohrepo):
     assert ts._audit_baum(rohrepo, ["."]) != erster
 
 
+@pytest.mark.parametrize("mit_hinweisen", [True, False])
 def test_f3_go_nach_nogo_bis_pruefung_exit_0(
-        lauf, tmp_path, monkeypatch, spur, capsys):
-    daten = json.loads(hinweise._audit_stdout(router_lektuere_noetig=True))
+        lauf, tmp_path, monkeypatch, spur, capsys, mit_hinweisen):
+    daten = json.loads(hinweise._audit_stdout(router_lektuere_noetig=mit_hinweisen))
     daten.update(exit_verdict="NO-GO")
     daten["findings"][0].update(verdict="NO-GO", blockers=["Belegter Einwand"],
-                                 hinweise=["Offener Rand-Hinweis"])
+                                 hinweise=["Offener Rand-Hinweis"] if mit_hinweisen else [],
+                                 einwaende=["Einwand ohne Zusatzhinweis"])
     def antwort(etikett, namen):
         if etikett == "audit":
             return hinweise.FakeCompletedProcess(2, json.dumps(daten))
@@ -172,7 +174,10 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     assert not rig.final[-1].get("abschluss_ergebnis")
     assert not spur.von("landen")
     assert len(kommentare) == 1
-    assert "Offener Rand-Hinweis" in kommentare[0]
+    assert "Belegter Einwand" in kommentare[0]
+    assert "Einwand ohne Zusatzhinweis" in kommentare[0]
+    if mit_hinweisen:
+        assert "Offener Rand-Hinweis" in kommentare[0]
 
 
 @pytest.mark.parametrize("text,anzahl", [
@@ -198,6 +203,9 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     ("Lückenliste: keine. Es gibt keine Lücke in Abschnitt 4. Die Zusage steht nicht im Plan.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken! Die Zusage wurde ausgelassen.", 1),
     ("Lückenliste: keine. Es gibt keine Lücken? Die Zusage wurde ausgelassen.", 1),
+    pytest.param("Lückenliste: keine. Es gibt keine Lücken mit Ausnahme der Anmeldung.", 1, id="S1-ausnahme"),
+    pytest.param("Lückenliste: keine. Es gibt keine Lücken (die Zusage zur Anmeldung steht nicht im Plan).", 1, id="S1-klammer"),
+    pytest.param("Lückenliste: keine. Die Anmeldung steht nicht im Plan und wird nicht als Lücke gewertet.", 1, id="S1-steht-nicht"),
     ('Lückenliste: keine. Es gibt kein „Lücke"-Urteil. "Die Zusage wurde ausgelassen."', 1),
 ])
 def test_f4_keine_mit_folgetext(text, anzahl):
@@ -313,6 +321,26 @@ def test_f1_ohne_merge_basis_gilt_bau_start(ticket_ordner, capsys, mit_start):
         ticket_ordner, "show", "--name-only", "--format=", "HEAD").splitlines())
 
 
+def test_f1_datei_durch_ordner_ersetzt(ticket_ordner):
+    start = _git(ticket_ordner, "rev-parse", "HEAD")
+    datei = ticket_ordner / "tool.py"
+    datei.write_bytes(b"def kaputt(:")
+    _git(ticket_ordner, "add", "tool.py")
+    _git(ticket_ordner, "commit", "-m", "Bauer")
+    kopf = _git(ticket_ordner, "rev-parse", "HEAD")
+    datei.unlink()  # Eigene Wegwerf-Datei im tmp_path-Repo, kein Projekt-Inhalt.
+    datei.mkdir()
+    (datei / "gesund.py").write_bytes(b"x = 1" + bytes([10]))
+    out = gp.commit_node(commits._state(
+        ticket_ordner, bau_start_head=start, bau_start_stand={}, eskalation_aktiv=True))
+    assert out == {"bau_commits": 1}, out
+    assert not out.get("test_rot_block") and not out.get("commit_block_grund")
+    assert _git(ticket_ordner, "rev-parse", "HEAD") != kopf
+    assert _git(ticket_ordner, "show", "HEAD:tool.py/gesund.py") == "x = 1"
+    assert _git(ticket_ordner, "cat-file", "-t", "HEAD:tool.py") == "tree"
+    assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
+
+
 def test_f1_alle_schaeden_mit_head_fassung(ticket_ordner):
     (ticket_ordner / "frueher.py").write_bytes(b"def kaputt(:")
     _git(ticket_ordner, "add", "frueher.py")
@@ -328,11 +356,12 @@ def test_f1_alle_schaeden_mit_head_fassung(ticket_ordner):
     assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
 
 
-def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("mit_hinweisen", [True, False])
+def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys, mit_hinweisen):
     werte = hinweise._bereit_state(
         pruefen_verdict="NO-GO", pruefen_returncode=2,
         audit_urteil_vermerk="go: bindet nicht",
-        pruefen_report={"router_lektuere_noetig": True})
+        pruefen_report={"router_lektuere_noetig": mit_hinweisen})
     rc = hinweise._status_hinweis_stub(monkeypatch, tmp_path, "ticket-92", werte)
     text = capsys.readouterr().out
     assert rc == 0, text
@@ -340,15 +369,20 @@ def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys):
     assert "sein Ende erreicht" not in text
 
 
-def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
+@pytest.mark.parametrize("mit_hinweisen", [True, False])
+def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch, mit_hinweisen):
     state = hinweise._hinweis_state(ticket_ordner, pruefen_verdict="NO-GO", pruefen_returncode=2,
                                     audit_urteil_vermerk="go: bindet nicht")
+    state["pruefen_report"]["router_lektuere_noetig"] = mit_hinweisen
     state["pruefen_report"]["findings"][0].update(
         verdict="NO-GO", blockers=["Blocker-Wortlaut"], einwaende=["Einwand-Wortlaut"],
         note="Notiz-Wortlaut", raw_output="Rohtext darf nicht in den Kommentar")
     state["pruefen_report"]["findings"].append({
         "cli": "test", "model": "test", "verdict": "GO",
         "note": "GO-Notiz nicht anhaengen", "hinweise": [], "unter_schwelle": []})
+    if not mit_hinweisen:
+        for finding in state["pruefen_report"]["findings"]:
+            finding.update(hinweise=[], unter_schwelle=[])
     texte = []
     def gh(*args):
         texte.append(gp.Path(args[-1]).read_text(encoding="utf-8"))
@@ -357,7 +391,8 @@ def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
     status, grund = gp._hinweis_kommentar_schreiben(state)
     assert status == "bestaetigt", grund
     assert "Blocker-Wortlaut" in texte[0] and "Einwand-Wortlaut" in texte[0]
-    assert "Rand-Hinweis eins" in texte[0]
+    if mit_hinweisen:
+        assert "Rand-Hinweis eins" in texte[0]
     assert "Notiz-Wortlaut" in texte[0]
     assert "Rohtext darf nicht" not in texte[0]
     assert "GO-Notiz nicht" not in texte[0]

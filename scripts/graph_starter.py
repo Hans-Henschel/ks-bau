@@ -3258,7 +3258,8 @@ def _hinweis_teilende_im_faden(gp, werte) -> bool:
         and gp._teile.station_lief(w.get("teil"), "pruefung")
         and gp._abschluss_bereit(w)
         and (gp._hinweise_unlesbar(w)
-             or w["pruefen_report"].get("router_lektuere_noetig") is True))
+             or w["pruefen_report"].get("router_lektuere_noetig") is True
+             or gp._router_urteil_bindet_nicht(w)))
 
 
 def status(args) -> int:
