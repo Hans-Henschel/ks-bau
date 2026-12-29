@@ -31,7 +31,7 @@ Die Wiedereinstiegs-Rückmeldung nach `wieder` beginnt mit `Wieder:` und trägt 
 
 ## Herzschlag-Nachrichten
 Der Herzschlag meldet automatisch neue Ticket-Kommentare; wegen des gemeinsamen Kontos ist der Absender nicht erkennbar. Ist es Dein eigener Kommentar, antworte ausschließlich mit `ZWISCHENSTAND: Eigener Kommentar, Herzschlag-Quittung.`; bei einem fremden Kommentar lies ihn und handle wie bisher. Schreibe niemals einen neuen Ticket-Kommentar, der nur eine Herzschlag-Nachricht quittiert: Das erzeugt eine Nachrichtenkette.
-Wartest Du auf eine Landung, baust Du keine eigene Wache: `python scripts/weck_warten.py eintragen <eigene-nr> --auf pr|ticket --repo <owner/name> --nr <n>` eintragen und den Zug beenden; der Herzschlag weckt Dich einmal (gelandet, gescheitert oder Frist).
+Wartest Du auf eine Landung, baust Du keine eigene Wache: trage `python scripts/weck_warten.py eintragen <eigene-nr> --auf pr|ticket --repo <owner/name> --nr <n>` ein und beende den Zug nur nach Exit 0 mit „Eingetragen“; der Herzschlag weckt Dich dann einmal (gelandet, gescheitert oder Frist). Bei „Schon entschieden“ arbeite weiter; bei Exit 1 warte nicht auf den Herzschlag, sondern behebe den genannten Grund oder melde ihn.
 
 ## Was Du dem Planer nie schickst
 - Du schickst dem Planer keine eigene Nachricht; der Stop-Hook meldet FERTIG, BLOCKER und ENTSCHEIDUNG. Lange Logs und Ausgaben legst Du als Datei ab und nennst den Pfad.

@@ -35,6 +35,9 @@ MODELL_BIN_ENV = "KS_WECK_MODELL_BIN"
 MODELL_SEKUNDEN = 20
 # Wert: 8000 Zeichen, BAUCH. Folge: laengerer Text weckt (`zu_lang`), nichts wird still gekuerzt.
 TEXT_ZEICHEN = 8000
+# Wert: 300 s, BAUCH (wie herzschlag_dauer.PROBE_WIEDERHOLEN_S). Folge: ein haengender Anbieter
+# kostet hoechstens einen Aufruf je 5 Minuten; unklare Kommentare dazwischen wecken ungeprueft.
+MODELL_PAUSE_S = 300
 # Wert: 10 Eintraege je Ausgabe, BAUCH. Folge: die uebrigen bleiben ungelesen und als Zahl sichtbar.
 EINTRAEGE_JE_AUSGABE = 10
 # Wert: 24 h, gleich dem Zaehlfenster von `lage`. Folge: aeltere Zeilen zaehlen nicht mit.
@@ -54,6 +57,8 @@ PROMPT = (
     '{"entscheid":"wecken"|"ablegen","grund":"<hoechstens 12 Woerter>"}')
 
 PFLICHT_RE = re.compile(r"\b(?:BLOCKER|ENTSCHEIDUNG)\b")
+# Wie ANFAENGE in scripts/hooks/uebergabe_waechter.py; ohne Import, der Haken zieht drei Module nach.
+UEBERGABE_ANFAENGE = ("\u00dcbergabe von ticket-", "Uebergabe von ticket-")
 # Form wie NUMMER in scripts/ereignis.py, ohne Import: dessen Abhaengigkeiten braucht die Weiche nicht.
 EREIGNIS_RE = re.compile(r"\A## (?:Ereignis|Entscheidung) E[1-9]\d*\b")
 FERTIG_RE = re.compile(r"\A[\s*_#]*FERTIG\b")
@@ -64,13 +69,14 @@ AUFTRAG_RE = re.compile(
     r"m\u00fcssen|soll|sollst|sollt|sollen|freigabe|freigegeben|go|weiter|warte|wartet|fehler|rot|"
     r"gescheitert|blockiert)(?!\w)", re.IGNORECASE)
 # Wuerde die Daten-Huelle des Modell-Aufrufs aufbrechen.
-TRENNZEICHEN_RE = re.compile(r"</?kommentar>", re.IGNORECASE)
+TRENNZEICHEN_RE = re.compile(r"<\s*/?\s*kommentar\b[^<>]*>", re.IGNORECASE)
 MARKE_ZEILE_RE = re.compile(r"\A\s*<!-- ks-sitzung [^\s<>]+ -->\s*\Z")
 CODE_INLINE_RE = re.compile(r"(`+)(?:[^\n]|\n(?![ \t\r]*\n))+?\1")
 LINKZIEL_RE = re.compile(r"\]\([^\s)]*\)")
 URL_RE = re.compile(r"https?://[^\s<>)\]]+")
 
 _gemerkt = {}  # (Kommentar-ID, Text) -> Modell-Ergebnis: hoechstens ein Aufruf je Kommentar und Prozess
+_pause_bis = 0.0  # monotone Zeit: nach einer Zeitgrenze bis dahin kein Modell-Aufruf
 
 
 def _jetzt():
@@ -116,7 +122,7 @@ def _anhang():
 def _inhaltliche_zeilen(text):
     """Nicht leere Zeilen ohne Uebergabe-Kopf und Sitzungsmarke."""
     zeilen = [z for z in text.replace("\r\n", "\n").split("\n") if z.strip()]
-    if zeilen and zeilen[0].lstrip().startswith("\u00dcbergabe von ticket-"):
+    if zeilen and zeilen[0].lstrip().startswith(UEBERGABE_ANFAENGE):
         del zeilen[0]
     return [z for z in zeilen if not MARKE_ZEILE_RE.match(z)]
 
@@ -217,6 +223,7 @@ def _ergebnis(grund, ablegen=False, sekunden=None, modell_grund=None):
 
 def entscheiden(kommentar_id, text, marke, *, lauf):
     """Regel-Tabelle ab Zeile 4. `text` ist schon ohne End-Marke, `marke` deren Sitzung oder None."""
+    global _pause_bis
     schalter = schalter_lesen()
     if schalter != "an":
         return _ergebnis("weiche_aus" if schalter == "aus" else "schalter_defekt")
@@ -228,22 +235,25 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
         return _ergebnis("pflicht_marke")
     if TRENNZEICHEN_RE.search(text):
         return _ergebnis("trennzeichen")
-    fertig = bool(marke) and bool(FERTIG_RE.match(erste))
-    if not fertig:
-        if _regel_legt_ab(text):
-            return _ergebnis("regel", ablegen=True)
-        if not marke:
-            return _ergebnis("ohne_marke")
+    if not marke:  # ohne Marke schreibt ein Mensch: immer wecken, auch mit Regel-Satz
+        return _ergebnis("ohne_marke")
+    fertig = bool(FERTIG_RE.match(erste))
+    if not fertig and _regel_legt_ab(text):
+        return _ergebnis("regel", ablegen=True)
     if len(text) > TEXT_ZEICHEN:
         return _ergebnis("zu_lang")
     schluessel = (str(kommentar_id), text)
     sekunden = None
     if schluessel not in _gemerkt:
+        if time.monotonic() < _pause_bis:
+            return _ergebnis("modell_fehler: pause")
         beginn = time.monotonic()
         try:
             _gemerkt[schluessel] = _modell_fragen(text, lauf)
         except _ModellFehler as exc:
             _gemerkt[schluessel] = ("modell_fehler: %s" % exc, None)
+            if str(exc) == "zeitgrenze":
+                _pause_bis = time.monotonic() + MODELL_PAUSE_S
         sekunden = round(time.monotonic() - beginn, 3)
     entscheid, modell_grund = _gemerkt[schluessel]
     if entscheid == "ablegen":
