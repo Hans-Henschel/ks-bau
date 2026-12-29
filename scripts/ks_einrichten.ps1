@@ -6,6 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+$WingetGenannt = $PSBoundParameters.ContainsKey('Winget')
 
 # winget liefert HRESULT als vorzeichenbehafteten Int32, auch unter PS 5.1.
 $KEIN_TREFFER = [int]0x8A150014
@@ -198,6 +199,147 @@ function Invoke-NativeUtf8([string]$Programm, [string[]]$Argumente, [switch]$Feh
             if (-not $OhneKonsole -or $_.Exception.HResult -ne -2147024890) { throw }
         }
     }
+}
+
+# E2: Nur die Systemgrenzen laden/registrieren/reparieren, nie Vorhandenes ersetzen.
+function Find-Winget {
+    try {
+        return (Get-Command -Name winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } catch [System.Management.Automation.CommandNotFoundException] { return $null }
+}
+
+function Assert-WingetDesktop {
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $Start = "powershell -NoProfile -ExecutionPolicy Bypass -File '" +
+            [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($PSCommandPath) + "' -Soll '" +
+            [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Soll) + "'"
+        throw ("Registrieren und Reparatur brauchen Windows PowerShell 5.1. Diesen Befehl neu starten:`n" + $Start)
+    }
+}
+
+function Import-WingetWerkzeug {
+    # Vorhandensein reicht: niemals einen Token-Wert lesen oder veraendern.
+    $Gesetzt = @(foreach ($Name in @('GH_TOKEN', 'GITHUB_TOKEN')) {
+        if (Test-Path -LiteralPath ('Env:' + $Name)) { $Name }
+    })
+    if ($Gesetzt.Count -gt 0) {
+        $Rat = @($Gesetzt | ForEach-Object { 'Remove-Item Env:' + $_ }) -join "`n"
+        throw ('Reparatur nicht gestartet: ' + ($Gesetzt -join ', ') +
+            " vorhanden. Den Befehl in einem Fenster ohne diese Variablen neu starten. Nur fuer dieses Fenster entfernen:`n" + $Rat)
+    }
+    $ProgressPreference = 'SilentlyContinue'
+    $script:WingetSchritt = 'Modul laden'
+    $Ordner = Join-Path $env:TEMP ('ks-winget-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $Ordner -ErrorAction Stop | Out-Null
+    Write-Host ("Werkzeug-Ordner bleibt stehen: $Ordner")
+    $Zip = Join-Path $Ordner 'modul.zip'
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.powershellgallery.com/api/v2/package/Microsoft.WinGet.Client/1.30.320' -OutFile $Zip -ErrorAction Stop
+    $script:WingetSchritt = 'Modul Pruefsumme'
+    $Hash = Get-FileHash -LiteralPath $Zip -Algorithm SHA512 -ErrorAction Stop
+    if ($Hash.Hash -cne 'DD22BB5834D4BAC15DAD00C678B005126B3A1A50E2B3C5662C9ADDC117FFA6774D3CE9F6FF312031C64A65DC5F9A85D047EA6F3F6BD0F88FF42874D940DCC36B') {
+        throw 'Pruefsumme weicht ab'
+    }
+    $script:WingetSchritt = 'Modul entpacken'
+    $Modul = Join-Path $Ordner 'modul'
+    Expand-Archive -LiteralPath $Zip -DestinationPath $Modul -ErrorAction Stop
+    $script:WingetSchritt = 'Modul Signatur'
+    foreach ($Datei in @('Microsoft.WinGet.Client.psd1', 'net48\Microsoft.WinGet.Client.Cmdlets.dll',
+        'net48\DirectDependencies\Microsoft.WinGet.Client.Engine.dll', 'net48\SharedDependencies\Microsoft.WinGet.SharedLib.dll')) {
+        $Signatur = Get-AuthenticodeSignature -LiteralPath (Join-Path $Modul $Datei) -ErrorAction Stop
+        if ($Signatur.Status -ne 'Valid' -or $null -eq $Signatur.SignerCertificate -or
+            ($Signatur.SignerCertificate.Subject -split ',\s*')[0] -cne 'CN=Microsoft Corporation') {
+            throw ("Signatur nicht erwartet: $Datei")
+        }
+    }
+    $script:WingetSchritt = 'Modul importieren'
+    Import-Module (Join-Path $Modul 'Microsoft.WinGet.Client.psd1') -Global -ErrorAction Stop
+}
+
+function Repair-Winget([bool]$FallA) {
+    Assert-WingetDesktop
+    Write-Host ('Ein Werkzeug von Microsoft wird geladen, weil winget ' + $(if ($FallA) { 'fehlt.' } else { 'nichts findet.' }))
+    Import-WingetWerkzeug
+    $script:WingetSchritt = 'winget reparieren'
+    if ($FallA) { Repair-WinGetPackageManager -Version v1.30.320 -ErrorAction Stop }
+    else { Repair-WinGetPackageManager -ErrorAction Stop }
+    $script:WingetSchritt = 'winget nach Reparatur suchen'
+    Update-ProzessPfad
+    $script:WingetPfad = Find-Winget
+    if (-not $script:WingetPfad) { throw 'winget fehlt nach Reparatur weiterhin' }
+    $script:WingetSchritt = 'Herausgeber nach Reparatur'
+    foreach ($Name in @('Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source')) {
+        $Pakete = @(Get-AppxPackage -Name $Name -ErrorAction Stop)
+        if ($Pakete.Count -ne 1 -or ($Pakete[0].Publisher -split ',\s*')[0] -cne 'CN=Microsoft Corporation') {
+            throw ("Herausgeber nicht erwartet oder Paket fehlt: $Name")
+        }
+    }
+}
+
+function Get-WingetSuche {
+    try {
+        $Ergebnis = Invoke-NativeUtf8 -Programm $script:WingetPfad -Argumente @('search', '--id', 'Git.Git',
+            '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
+        return @{Code=$Ergebnis.Code; Fehler=''}
+    } catch { return @{Code=$null; Fehler=$_.Exception.Message} }
+}
+
+function Write-WingetSuchHinweis($Suche) {
+    if ($Suche.Fehler) { Write-Host ('winget search: ' + $Suche.Fehler + '; Programm-Pruefung laeuft weiter.') }
+    elseif ($Suche.Code -ne 0) { Write-Host ('winget search: ' + (Format-Exit $Suche.Code) + '; Programm-Pruefung laeuft weiter.') }
+}
+
+function Initialize-Winget {
+    $script:WingetFallA = $false
+    $script:WingetSchritt = 'winget suchen'
+    $Repariert = $false
+    if (-not $WingetGenannt) {
+        # Z1: vorhandenes winget zuerst; nur den Prozess-Pfad ergaenzen.
+        $script:WingetPfad = Find-Winget
+        if (-not $script:WingetPfad) {
+            $WindowsApps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+            $env:Path += ';' + $WindowsApps
+            $script:WingetPfad = Find-Winget
+        }
+        if (-not $script:WingetPfad) {
+            Assert-WingetDesktop
+            # Z2: ein Registrierungsversuch, noch kein Download.
+            $script:WingetSchritt = 'winget registrieren'
+            Write-Host 'winget wird fuer dieses Konto angemeldet.'
+            $RegistrierFehler = ''
+            try {
+                Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop
+            } catch { $RegistrierFehler = $_.Exception.Message }
+            $script:WingetPfad = Find-Winget
+            if ($RegistrierFehler) {
+                # Z3 nur bei fehlerfreier leerer Abfrage; sonst Z4, keine Reparatur.
+                $script:WingetSchritt = 'App-Installer abfragen'
+                try { $Pakete = @(Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction Stop) }
+                catch { throw ($RegistrierFehler + '; Paket-Abfrage: ' + $_.Exception.Message) }
+                if ($Pakete.Count -ne 0) { throw ($RegistrierFehler + '; App-Installer ist vorhanden') }
+                $script:WingetFallA = $true
+                Repair-Winget -FallA $true
+                $Repariert = $true
+            } elseif (-not $script:WingetPfad) {
+                # Z4: Registrieren gelang, aber Alias startet nicht; nie ersetzen.
+                throw 'Registrieren beendet, aber winget nicht zu finden'
+            }
+        }
+    }
+    $script:WingetSchritt = 'winget search'
+    $Suche = Get-WingetSuche
+    if ($Suche.Code -eq [int]0x8A15000F -and -not $WingetGenannt) {
+        if ($Repariert) { throw ('winget search nach Reparatur: ' + (Format-Exit $Suche.Code)) }
+        # Fall B: eine startende Fassung ist Voraussetzung, sonst wuerde das Modul sie ersetzen.
+        $script:WingetSchritt = 'winget --version vor Reparatur'
+        $Version = Invoke-NativeUtf8 -Programm $script:WingetPfad -Argumente @('--version')
+        if ($Version.Code -ne 0) { throw ('winget --version: ' + (Format-Exit $Version.Code)) }
+        Repair-Winget -FallA $false
+        $script:WingetSchritt = 'winget search nach Reparatur'
+        $Suche = Get-WingetSuche
+        if ($Suche.Code -eq [int]0x8A15000F) { throw ('winget search nach Reparatur: ' + (Format-Exit $Suche.Code)) }
+    }
+    # Auch Z0 und nicht startende Suchaufrufe: melden, Programme entscheiden einzeln.
+    Write-WingetSuchHinweis $Suche
 }
 
 function Test-Python {
@@ -616,10 +758,13 @@ try {
             }
         }
     }
-    try {
-        $WingetPfad = (Get-Command -Name $Winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    } catch [System.Management.Automation.CommandNotFoundException] {
-        throw ('winget fehlt. Bitte App-Installer aus dem Microsoft Store installieren, danach den Einrichtungs-Befehl neu starten' + (Get-KSNeustartOrt))
+    # Z0: ausdrueckliche Datei oder Name bleibt eine reine Eingabe-Pruefung.
+    if ($WingetGenannt) {
+        try {
+            $WingetPfad = (Get-Command -Name $Winget -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        } catch [System.Management.Automation.CommandNotFoundException] {
+            throw ('winget fehlt. Bitte App-Installer aus dem Microsoft Store installieren, danach den Einrichtungs-Befehl neu starten' + (Get-KSNeustartOrt))
+        }
     }
 } catch {
     Write-Host ("Fehler: " + $_.Exception.Message + '. Vor der ersten Aktion abgebrochen, nichts veraendert.')
@@ -633,6 +778,17 @@ try {
         Write-Host 'Dieses Fenster hat erhoehte Rechte. Ein normales Fenster genuegt und ist empfohlen; Einrichtung laeuft weiter.'
     }
 } finally { $Identitaet.Dispose() }
+
+try { Initialize-Winget }
+catch {
+    Write-Host ("winget | fehler | ${script:WingetSchritt}: " + $_.Exception.Message)
+    Write-Host 'App-Ausfuehrungsalias fuer winget in den Windows-Einstellungen einschalten oder den App-Installer im Microsoft Store aktualisieren; danach den Einrichtungs-Befehl neu starten.'
+    if ($script:WingetFallA) {
+        Write-Host 'GitHub erlaubt ohne Anmeldung nur 60 Anfragen je Stunde; bei 403 oder 429 spaeter noch einmal starten.'
+    }
+    Write-Host (Get-KSNeustartOrt)
+    exit 1
+}
 
 $Gesamt = 0
 $script:GitPfad = $null

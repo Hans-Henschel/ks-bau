@@ -20,6 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SKRIPT = ROOT / 'scripts/ks_einrichten.ps1'
 PS = shutil.which('powershell')
 IDS = ['Git.Git', 'GitHub.cli', 'Gitleaks.Gitleaks', 'Anthropic.ClaudeCode']
+E2_HASH = 'DD22BB5834D4BAC15DAD00C678B005126B3A1A50E2B3C5662C9ADDC117FFA6774D3CE9F6FF312031C64A65DC5F9A85D047EA6F3F6BD0F88FF42874D940DCC36B'
+E2_SEARCH = ['search', '--id', 'Git.Git', '--exact', '--source', 'winget',
+             '--accept-source-agreements', '--disable-interactivity']
+E2_FILES = ['Microsoft.WinGet.Client.psd1', r'net48\Microsoft.WinGet.Client.Cmdlets.dll',
+            r'net48\DirectDependencies\Microsoft.WinGet.Client.Engine.dll',
+            r'net48\SharedDependencies\Microsoft.WinGet.SharedLib.dll']
 pytestmark = pytest.mark.schwer(warum_nicht_leichter='Echter PS5.1-Prozess mit cmd-Attrappen', zustaendig='#4647 E3')
 FAKE = r"""
 import ctypes, json, msvcrt, os, pathlib, sys
@@ -46,6 +52,19 @@ if '-c' in a:
 with (root / 'aufrufe.jsonl').open('a', encoding='utf-8') as f:
     f.write(json.dumps(a) + '\n')
 szenen = json.loads((root / 'szenen.json').read_text(encoding='utf-8'))
+if a[0] in ('search', '--version'):
+    cfg = json.loads((root / 'e2.json').read_text())
+    if a[0] == '--version':
+        code = cfg.get('version_code', 0)
+        print('v1.30.999')
+    else:
+        count = root / 'search-count.txt'
+        n = int(count.read_text()) if count.exists() else 0
+        codes = cfg.get('search', [0])
+        code = codes[min(n, len(codes)-1)]
+        count.write_text(str(n+1))
+        print('search-result')
+    sys.exit(code if code < 2**31 else code - 2**32)
 id = a[a.index('--id') + 1]
 s = szenen.get(id, {})
 state = root / (id + '.da')
@@ -171,16 +190,109 @@ if (-not $env:FAKE_OHNE_KONSOLE) {
         Add-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'host.txt') -Value $Object -Encoding UTF8
     }
 }
+# E2: nur Systemgrenzen ersetzen, niemals echte Downloads/Appx/Reparaturen.
+$global:E2 = Get-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'e2.json') -Raw | ConvertFrom-Json
+function Write-E2([string]$Art, $Argumente) {
+    @{art=$Art; argumente=@($Argumente)} | ConvertTo-Json -Compress -Depth 5 |
+        Add-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'e2.jsonl') -Encoding UTF8
+}
+function Add-AppxPackage {
+    param([switch]$RegisterByFamilyName, [string]$MainPackage, [string]$ErrorAction)
+    Write-E2 'register' @([bool]$RegisterByFamilyName, $MainPackage)
+    if ($global:E2.register -eq 'throw') { throw 'register-testfehler' }
+    if ($global:E2.register -eq 'find') {
+        Copy-Item (Join-Path $env:FAKE_ROOT 'winget-vorrat.cmd') (Join-Path $Bin 'winget.cmd')
+    }
+}
+function Get-AppxPackage {
+    param([string]$Name, [string]$ErrorAction)
+    Write-E2 'package' @($Name)
+    if ($global:E2.package -eq 'throw') { throw 'package-testfehler' }
+    if (Test-Path -LiteralPath (Join-Path $env:FAKE_ROOT 'repaired')) {
+        if ($global:E2.publisher -eq 'missing') { return }
+        return [pscustomobject]@{Publisher=$global:E2.publisher}
+    }
+    if ($global:E2.package -eq 'present') {
+        return [pscustomobject]@{Version='99.0.0'; Publisher='CN=Microsoft Corporation, O=Microsoft Corporation'}
+    }
+}
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [string]$ErrorAction)
+    Write-E2 'download' @($Uri, $ProgressPreference)
+    Set-Content -LiteralPath $OutFile -Value 'test-package' -Encoding ASCII
+}
+function Get-FileHash {
+    param([string]$LiteralPath, [string]$Algorithm, [string]$ErrorAction)
+    Write-E2 'hash' @($Algorithm)
+    return [pscustomobject]@{Hash=$global:E2.hash}
+}
+function Expand-Archive {
+    param([string]$LiteralPath, [string]$DestinationPath, [string]$ErrorAction)
+    Write-E2 'expand' @($DestinationPath)
+}
+function Get-AuthenticodeSignature {
+    param([string]$LiteralPath, [string]$ErrorAction)
+    Write-E2 'signature' @($LiteralPath)
+    $Status = 'Valid'; $Subject = 'CN=Microsoft Corporation, O=Microsoft Corporation'
+    if ($global:E2.bad_file -and $LiteralPath.EndsWith($global:E2.bad_file)) {
+        $Status = $global:E2.signature_status; $Subject = $global:E2.subject
+    }
+    return [pscustomobject]@{Status=$Status; SignerCertificate=[pscustomobject]@{Subject=$Subject}}
+}
+function Import-Module {
+    param([string]$Name, [switch]$Global, [string]$ErrorAction)
+    Write-E2 'import' @($Name, [bool]$Global)
+}
+function Repair-WinGetPackageManager {
+    param([string]$Version, [switch]$Latest, [string]$ErrorAction)
+    Write-E2 'repair' @($Version, [bool]$Latest, $env:Path)
+    if ($global:E2.repair -eq 'throw') { throw 'repair-testfehler' }
+    New-Item -ItemType File -Path (Join-Path $env:FAKE_ROOT 'repaired') | Out-Null
+    if ($global:E2.repair -eq 'remove') {
+        Move-Item (Join-Path $Bin 'winget.cmd') (Join-Path $env:FAKE_ROOT 'winget-entfernt.cmd')
+    } elseif ($global:E2.repair -ne 'missing') {
+        Copy-Item (Join-Path $env:FAKE_ROOT 'winget-vorrat.cmd') (Join-Path $Bin 'winget.cmd') -Force
+    }
+}
+# PSVersionTable ist Constant/AllScope; nur das Ausgabefeld an der Host-Grenze ersetzen.
+$EditionVorher = $PSVersionTable.PSEdition
+if ($global:E2.edition -eq 'Core') {
+    $PSVersionTable.PSEdition = 'Core'
+}
+if ($global:E2.search_throw) {
+    function Get-Command {
+        param([string]$Name, [string]$CommandType, [string]$ErrorAction)
+        if ($Name -eq 'winget') { return [pscustomobject]@{Source=(Join-Path $env:FAKE_ROOT 'winget-throw.ps1')} }
+        Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+    }
+}
+if ($env:FAKE_ENGLISH) {
+    [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    try { Microsoft.PowerShell.Core\Get-Command -Name ks-e2-language-probe-missing -ErrorAction Stop | Out-Null }
+    catch { $_.Exception.Message | Set-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'sprache.txt') -Encoding UTF8 }
+}
+$Aufruf = @{Soll=$Soll}
+if ($Winget) { $Aufruf.Winget = $Winget }
 $Vorher = [Console]::OutputEncoding.CodePage
 try {
     if (Test-Path -LiteralPath (Join-Path $env:FAKE_ROOT 'stderr-host')) {
         # PS5.1-Systemgrenze: native stderr als ErrorRecord unter Stop.
-        & $Skript -Soll $Soll -Winget $Winget 2>&1 | ForEach-Object { $_ }
+        & $Skript @Aufruf 2>&1 | ForEach-Object { $_ }
     } else {
-        & $Skript -Soll $Soll -Winget $Winget
+        & $Skript @Aufruf
     }
     $Code = $LASTEXITCODE
 } finally {
+    $PSVersionTable.PSEdition = $EditionVorher
+    # Nur die vom Test selbst erfundenen Werte vergleichen, niemals echte Tokens.
+    $Gleich = $true
+    foreach ($Name in @('GH_TOKEN', 'GITHUB_TOKEN')) {
+        if ($env:FAKE_TEST_TOKENS -split ',' -contains $Name) {
+            if ([Environment]::GetEnvironmentVariable($Name) -cne ('invented-test-value-' + $Name)) { $Gleich = $false }
+        }
+    }
+    $Gleich | Set-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'tokens-unveraendert.txt') -Encoding ASCII
     $env:Path | Set-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'prozess-path.txt') -Encoding UTF8
     @($Vorher, [Console]::OutputEncoding.CodePage) | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $env:FAKE_ROOT 'kodierung.json') -Encoding ASCII
@@ -190,7 +302,13 @@ exit $Code
     return SimpleNamespace(root=tmp_path, bin=bin, winget=winget, driver=driver, venv_vorlage=venv_vorlage)
 
 
-def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_konsole=False):
+def umgebung_ohne_tokens():
+    # Erst Namen filtern, dann Werte lesen: keine echten Token-Werte kopieren.
+    return {k: os.environ[k] for k in os.environ if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+
+
+def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_konsole=False,
+         automatisch=False, e2=None, tokens=None):
     ids = IDS if ids is None else ids
     soll = welt.root / 'soll.json'
     daten = {'_schema': 1, 'schichten': {
@@ -198,6 +316,14 @@ def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_
         'verbund': {'programme': [{'id': 'programm:FingerWeg'}]}}}
     soll.write_text(json.dumps(daten) if roh is None else roh, encoding='utf-8')
     (welt.root / 'szenen.json').write_text(json.dumps(szenen or {}), encoding='utf-8')
+    cfg = dict(register='find', package='empty', repair='ok', search=[0], version_code=0,
+               hash=E2_HASH, bad_file='', signature_status='Valid',
+               subject='CN=Microsoft Corporation', publisher='CN=Microsoft Corporation, O=Microsoft Corporation',
+               edition='Desktop', search_throw=False)
+    cfg.update(e2 or {})
+    (welt.root / 'e2.json').write_text(json.dumps(cfg), encoding='ascii')
+    if not (welt.root / 'winget-vorrat.cmd').exists():
+        shutil.copyfile(welt.winget, welt.root / 'winget-vorrat.cmd')
     # H5: Nie aus dem Arbeitsstand starten oder einen echten KS-Ort erben.
     quelle = welt.quelle if hasattr(welt, 'quelle') else welt.root / 'quelle'
     (quelle / 'scripts').mkdir(parents=True, exist_ok=True)
@@ -205,16 +331,22 @@ def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_
     shutil.copyfile(SKRIPT, skript)
     profil = welt.root / 'profil'
     profil.mkdir(exist_ok=True)
-    env = dict(os.environ, PATH=str(welt.bin), FAKE_ROOT=str(welt.root), LOCALAPPDATA=str(welt.root / 'local'),
+    # Keine echten Token-Werte lesen oder erben, nur Namen filtern.
+    geerbt = umgebung_ohne_tokens()
+    env = dict(geerbt, PATH=str(welt.bin), FAKE_ROOT=str(welt.root), LOCALAPPDATA=str(welt.root / 'local'),
                TEMP=str(welt.root), TMP=str(welt.root), USERPROFILE=str(profil),
                PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1', PIP_CONFIG_FILE=os.devnull,
                GIT_CONFIG_GLOBAL=str(welt.root / 'git-global.test'), GIT_CONFIG_NOSYSTEM='1')
+    env.update(tokens or {})  # Ausschliesslich erfundene Testwerte.
+    env['FAKE_TEST_TOKENS'] = ','.join(tokens or {})
     env.pop('KS_SYSTEM_ORT', None)
     if hasattr(welt, 'ks_ort'):
         env['KS_SYSTEM_ORT'] = str(welt.ks_ort)
     argumente = [PS, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
         str(welt.driver), '-Skript', str(skript), '-Soll', str(soll),
-        '-Winget', str(welt.winget if winget is None else winget), '-Bin', str(welt.bin)]
+        '-Bin', str(welt.bin)]
+    if not automatisch:
+        argumente += ['-Winget', str(welt.winget if winget is None else winget)]
     if ohne_konsole:
         env['FAKE_OHNE_KONSOLE'] = '1'
         r = subprocess.run(argumente, cwd=welt.root, env=env, stdin=subprocess.DEVNULL,
@@ -237,6 +369,8 @@ def lauf(welt, ids=None, szenen=None, roh=None, winget=None, direkt=False, ohne_
     r = subprocess.run(argumente, cwd=welt.root, env=env, stdin=subprocess.DEVNULL,
         capture_output=True, text=True, errors='replace', timeout=120, **verborgen_kwargs())
     assert json.loads((welt.root / 'kodierung.json').read_text()) == [437, 437]
+    if env.get('FAKE_ENGLISH'):
+        assert 'is not recognized' in (welt.root / 'sprache.txt').read_text(encoding='utf-8-sig')
     return r
 
 
@@ -332,7 +466,8 @@ def test_zweiter_aufruf_installiert_nichts(welt):
     r = lauf(welt)
     assert r.returncode == 0, r.stdout + r.stderr
     nachher = aufrufe(welt)[len(vorher):]
-    assert len(nachher) == 4 and all(a[0] == 'list' for a in nachher)
+    assert len(nachher) == 5 and sum(a[0] == 'list' for a in nachher) == 4
+    assert [a for a in nachher if a[0] != 'list'] == [E2_SEARCH]
     assert len(proben(welt)) == 8
 
 
@@ -346,7 +481,8 @@ def test_unbekannte_id_bricht_vorher_ab(welt):
 def test_verbund_wird_nie_angefasst(welt):
     r = lauf(welt, ['GitHub.cli'])
     assert r.returncode == 0, r.stdout + r.stderr
-    assert all(a[a.index('--id')+1] == 'GitHub.cli' for a in aufrufe(welt))
+    assert [a for a in aufrufe(welt) if a[0] == 'search'] == [E2_SEARCH]
+    assert all(a[a.index('--id')+1] == 'GitHub.cli' for a in aufrufe(welt) if a[0] != 'search')
 
 
 @pytest.mark.parametrize('vorhanden', [False, True])
@@ -383,7 +519,7 @@ def test_python_laeuft_schon(welt, hive, wert):
     python_registry(welt, hive, wert, pfad)
     r = lauf(welt, [PYTHON])
     assert r.returncode == 0, r.stdout + r.stderr
-    assert not aufrufe(welt) and 'vorhanden' in r.stdout
+    assert aufrufe(welt) == [E2_SEARCH] and 'vorhanden' in r.stdout
 
 
 @pytest.mark.parametrize('code', [0, 0x8A150061])
@@ -481,7 +617,7 @@ def test_python_registry_probe_entscheidet(welt, fall):
     r = lauf(welt, [PYTHON])
     if fall == 'hkcu_defekt_hklm_gut':
         assert r.returncode == 0, r.stdout + r.stderr
-        assert not aufrufe(welt)
+        assert aufrufe(welt) == [E2_SEARCH]
     else:
         assert len(aufrufe(welt, 'install')) == 1
         assert r.returncode == (0 if fall == 'datei_fehlt' else 1), r.stdout + r.stderr
@@ -513,7 +649,7 @@ def test_python_warnung_auf_stderr_ist_kein_fehler(welt, code):
     r = lauf(welt, [PYTHON], {PYTHON: {'install': [0]}})
     assert r.returncode == (0 if code == 0 else 1), r.stdout + r.stderr
     if code == 0:
-        assert not aufrufe(welt), r.stdout + r.stderr
+        assert aufrufe(welt) == [E2_SEARCH], r.stdout + r.stderr
         assert f'{PYTHON} | vorhanden |' in r.stdout
     else:
         assert len(aufrufe(welt, 'install')) == 1
@@ -778,7 +914,7 @@ def test_git_programm_nimmt_den_installierten_launcher(tmp_path, monkeypatch, or
 
 
 def git_mini(ort, *args):
-    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    env = dict(umgebung_ohne_tokens(), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
     return subprocess.run([git_programm(), '-C', str(ort), *args], env=env,
         capture_output=True, text=True, encoding='utf-8', stdin=subprocess.DEVNULL,
         timeout=120, **verborgen_kwargs())
@@ -1119,7 +1255,8 @@ def test_zweiter_aufruf_im_selben_fenster_findet_git(welt):
     r = ks_lauf(welt)
     assert r.returncode == 0, r.stdout + r.stderr
     assert 'KS-Kopie schon da' in r.stdout and 'MINI-PRUEFUNG' in r.stdout
-    assert all(a[0] == 'list' for a in aufrufe(welt)[vorher:])
+    assert [a for a in aufrufe(welt)[vorher:] if a[0] != 'list'] == [E2_SEARCH]
+    assert len(aufrufe(welt)[vorher:]) == 5
 
 
 @pytest.mark.parametrize('fehlt', ['.git', 'integrity_check.py', 'requirements-adapter.txt', None])
@@ -1161,7 +1298,7 @@ def test_einschaltzeile_laeuft_trotz_restricted(welt):
     python = welt.ks_ort / 'venv/Scripts/python.exe'
     # NoExit bleibt nur fuer Hans offen; Test beendet die Shell ueber stdin.
     eingabe = "python -c \"import sys; print('AKTIV='+sys.executable.encode('utf-8').hex())\"\nexit\n"
-    env = dict(os.environ, PSExecutionPolicyPreference='Restricted',
+    env = dict(umgebung_ohne_tokens(), PSExecutionPolicyPreference='Restricted',
                USERPROFILE=str(welt.root / 'profil'))
     # cmd /c nimmt eine rohe Befehlszeile; list2cmdline liefert hier falsche Quotes.
     for shell in ([PS, '-NoProfile', '-NonInteractive', '-Command', befehle[0]],
@@ -1721,7 +1858,7 @@ def test_ausgegebene_zeilen_mit_sonderzeichen_laufen(welt, fall, monkeypatch):
             befehle = [befehl, befehl]
         assert len(befehle) == 2, r.stdout
         python = welt.ks_ort / 'venv/Scripts/python.exe'
-        env = dict(os.environ, PSExecutionPolicyPreference='Restricted',
+        env = dict(umgebung_ohne_tokens(), PSExecutionPolicyPreference='Restricted',
                    USERPROFILE=str(welt.root / 'profil'))
         eingabe = "python -c \"import sys; print('AKTIV='+sys.executable.encode('utf-8').hex())\"\nexit\n"
         for shell in ([PS, '-NoProfile', '-NonInteractive', '-Command', befehle[0]],
@@ -1818,4 +1955,251 @@ def test_fehlendes_laufwerk_haelt_vorher(welt, ganz, freies_laufwerk):
         assert len(aufrufe(welt, 'install')) == 1 and proben(welt) == ['gh --version']
         assert 'KS NICHT abgelegt' in r.stdout
     assert not (welt.root / 'profil/KS').exists()
+
+
+# E2: laut Auftrag nur diese Datei, seriell ohne -n; neue Tests einzeln mit -k.
+# Testnummern entsprechen E2/Tests im geprueften RV-5-W1-Plan.
+def e2_spur(welt, art=None):
+    p = welt.root / 'e2.jsonl'
+    zeilen = [json.loads(z) for z in p.read_text(encoding='utf-8-sig').splitlines()] if p.exists() else []
+    return [z for z in zeilen if art is None or z['art'] == art]
+
+
+def e2_ohne(welt, windowsapps=False):
+    shutil.copyfile(welt.winget, welt.root / 'winget-vorrat.cmd')
+    if windowsapps:
+        ort = welt.root / 'local/Microsoft/WindowsApps'
+        ort.mkdir(parents=True)
+        welt.winget.rename(ort / 'winget.cmd')
+    else:
+        welt.winget.rename(welt.root / 'winget-aus.cmd')
+
+
+def e2_keine_module(welt):
+    assert not [z for z in e2_spur(welt) if z['art'] in
+                ('download', 'hash', 'expand', 'signature', 'import', 'repair')]
+
+
+def e2_halt(welt, r):
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert 'App-Ausfuehrungsalias' in r.stdout and 'Microsoft Store' in r.stdout
+    assert 'neu starten' in r.stdout
+    assert not aufrufe(welt, 'list') and not aufrufe(welt, 'install') and not proben(welt)
+    assert 'KS |' not in r.stdout and 'KS NICHT' not in r.stdout
+    assert len(e2_spur(welt, 'repair')) <= 1
+
+
+def test_e2_01_normalfall(welt):
+    r = lauf(welt, ['GitHub.cli'], automatisch=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert aufrufe(welt, 'search') == [E2_SEARCH]
+    assert not e2_spur(welt, 'register')
+    e2_keine_module(welt)
+    assert len(aufrufe(welt, 'install')) == 1
+
+
+def test_e2_02_windowsapps_ohne_rueckstufung(welt):
+    e2_ohne(welt, windowsapps=True)
+    user_path = welt.root / 'user-path.txt'
+    user_path.write_text('benutzer-pfad', encoding='ascii')
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2={'package': 'present'})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not e2_spur(welt, 'register')
+    e2_keine_module(welt)
+    assert aufrufe(welt, 'search') == [E2_SEARCH]
+    assert len(aufrufe(welt, 'install')) == 1
+    assert user_path.read_text() == 'benutzer-pfad'
+    assert str(welt.root / 'local/Microsoft/WindowsApps') in (welt.root / 'prozess-path.txt').read_text(encoding='utf-8-sig')
+
+
+@pytest.mark.parametrize('code', [0, 0x8A15000F])
+def test_e2_03_registrieren(welt, code):
+    e2_ohne(welt)
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2={'search': [code, 0]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [z['argumente'] for z in e2_spur(welt, 'register')] == [[True, 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe']]
+    if code == 0:
+        e2_keine_module(welt)
+    else:
+        a, = e2_spur(welt, 'repair')
+        assert a['argumente'][:2] == ['', False]
+    assert len(aufrufe(welt, 'search')) == (1 if code == 0 else 2)
+    assert len(aufrufe(welt, 'install')) == 1
+
+
+def test_e2_04_fehlendes_winget(welt):
+    e2_ohne(welt)
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2={'register': 'throw'})
+    assert r.returncode == 0, r.stdout + r.stderr
+    a, = e2_spur(welt, 'repair')
+    assert a['argumente'][:2] == ['v1.30.320', False]
+    assert str(welt.root / 'local/Microsoft/WindowsApps') in a['argumente'][2]
+    assert len(aufrufe(welt, 'install')) == 1
+    assert [z['art'] for z in e2_spur(welt) if z['art'] not in ('register', 'package')] == [
+        'download', 'hash', 'expand', 'signature', 'signature', 'signature', 'signature', 'import', 'repair']
+    assert e2_spur(welt, 'download')[0]['argumente'] == [
+        'https://www.powershellgallery.com/api/v2/package/Microsoft.WinGet.Client/1.30.320', 'SilentlyContinue']
+    assert e2_spur(welt, 'hash')[0]['argumente'] == ['SHA512']
+    assert e2_spur(welt, 'import')[0]['argumente'][1] is True
+    signatures = [z['argumente'][0] for z in e2_spur(welt, 'signature')]
+    assert all(p.endswith(f) for p, f in zip(signatures, E2_FILES, strict=True))
+    ordner = Path(e2_spur(welt, 'expand')[0]['argumente'][0]).parent
+    assert ordner.is_dir() and str(ordner) in r.stdout
+
+
+@pytest.mark.parametrize('register,package', [('none', 'empty'), ('throw', 'present'), ('throw', 'throw')])
+def test_e2_05_unklar_ist_nicht_fehlend(welt, register, package):
+    e2_ohne(welt)
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2={'register': register, 'package': package})
+    e2_halt(welt, r)
+    e2_keine_module(welt)
+    assert ('register-testfehler' if register == 'throw' else 'winget') in r.stdout
+    if package == 'throw':
+        assert 'package-testfehler' in r.stdout
+
+
+def test_e2_06_explizites_winget_nicht_reparieren(welt):
+    r = lauf(welt, ['GitHub.cli'], e2={'search': [0x8A15000F]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert '0x8A15000F' in r.stdout
+    assert not e2_spur(welt, 'register')
+    e2_keine_module(welt)
+    assert aufrufe(welt, 'search') == [E2_SEARCH] and len(aufrufe(welt, 'install')) == 1
+
+
+@pytest.mark.parametrize('code', [0x8A150001, 0x8A150014, 'throw'])
+def test_e2_07_suchwackler_laeuft_weiter(welt, code):
+    if code == 'throw':
+        # V4: nativer Start ist Systemgrenze; PS-Attrappe wirft nur fuer search.
+        (welt.root / 'winget-throw.ps1').write_text(
+            "if ($args[0] -eq 'search') { throw 'search-start-testfehler' }\n"
+            "& (Join-Path $env:FAKE_ROOT 'bin/winget.cmd') @args\n", encoding='ascii')
+    cfg = {'search_throw': True} if code == 'throw' else {'search': [code]}
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ('search-start-testfehler' if code == 'throw' else f'0x{code:08X}') in r.stdout
+    e2_keine_module(welt)
+    assert len(aufrufe(welt, 'install')) == 1
+
+
+@pytest.mark.parametrize('version_code', [0, 9])
+def test_e2_08_quelle_ohne_versionswechsel(welt, version_code):
+    r = lauf(welt, ['GitHub.cli'], automatisch=True,
+             e2={'search': [0x8A15000F, 0], 'version_code': version_code})
+    assert aufrufe(welt, '--version') == [['--version']]
+    if version_code:
+        e2_halt(welt, r)
+        e2_keine_module(welt)
+        assert '9 (0x00000009)' in r.stdout
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+        a, = e2_spur(welt, 'repair')
+        assert a['argumente'][:2] == ['', False]
+        assert aufrufe(welt, 'search') == [E2_SEARCH, E2_SEARCH]
+
+
+@pytest.mark.parametrize('datei,fehler', [(None, 'hash')] + [(f, s) for f in E2_FILES for s in ('status', 'subject')])
+def test_e2_09_modul_vertrauen_vor_import(welt, datei, fehler):
+    cfg = {'search': [0x8A15000F]}
+    if fehler == 'hash':
+        cfg['hash'] = '00'
+    else:
+        cfg.update(bad_file=datei, signature_status='NotSigned' if fehler == 'status' else 'Valid',
+                   subject='CN=Foreign Corporation' if fehler == 'subject' else 'CN=Microsoft Corporation')
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg)
+    e2_halt(welt, r)
+    assert not e2_spur(welt, 'import') and not e2_spur(welt, 'repair')
+    assert ('Pruefsumme' if fehler == 'hash' else 'Signatur') in r.stdout
+    if datei:
+        assert datei in r.stdout
+
+
+@pytest.mark.parametrize('fall', ['A', 'B'])
+@pytest.mark.parametrize('fehler', ['throw', 'missing', 'search'])
+def test_e2_10_reparatur_hoechstens_einmal(welt, fall, fehler):
+    cfg = {'repair': fehler if fehler != 'search' else 'ok'}
+    if fall == 'A':
+        e2_ohne(welt)
+        cfg.update(register='throw', search=[0x8A15000F] if fehler == 'search' else [0])
+    else:
+        cfg['search'] = [0x8A15000F, 0x8A15000F if fehler == 'search' else 0]
+        if fehler == 'missing':
+            cfg['repair'] = 'remove'
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg)
+    e2_halt(welt, r)
+    assert len(e2_spur(welt, 'repair')) == 1
+    assert ('repair-testfehler' if fehler == 'throw' else ('winget' if fehler == 'missing' else '0x8A15000F')) in r.stdout
+    if fall == 'A':
+        assert '60 Anfragen je Stunde' in r.stdout and '403' in r.stdout and '429' in r.stdout
+
+
+@pytest.mark.parametrize('publisher', ['CN=Microsoft Corporation, O=Microsoft Corporation',
+                                      'CN=Foreign Corporation', 'CN=Microsoft Corporation X', 'missing'])
+def test_e2_11_herausgeber_genau(welt, publisher):
+    r = lauf(welt, ['GitHub.cli'], automatisch=True,
+             e2={'search': [0x8A15000F, 0], 'publisher': publisher})
+    if publisher == 'CN=Microsoft Corporation, O=Microsoft Corporation':
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert [z['argumente'][0] for z in e2_spur(welt, 'package')] == [
+            'Microsoft.DesktopAppInstaller', 'Microsoft.Winget.Source']
+    else:
+        e2_halt(welt, r)
+        assert 'Herausgeber' in r.stdout
+
+
+@pytest.mark.parametrize('namen', [('GH_TOKEN',), ('GITHUB_TOKEN',), ('GH_TOKEN', 'GITHUB_TOKEN')])
+@pytest.mark.parametrize('fall', ['A', 'B', 'Z1', 'Z2'])
+def test_e2_12_token_nur_vorhandensein(welt, namen, fall):
+    cfg = {}
+    if fall in ('A', 'Z2'):
+        e2_ohne(welt)
+        cfg['register'] = 'throw' if fall == 'A' else 'find'
+    if fall == 'B':
+        cfg['search'] = [0x8A15000F]
+    tokens = {name: 'invented-test-value-' + name for name in namen}
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg, tokens=tokens)
+    e2_keine_module(welt)
+    assert not any(v in r.stdout + r.stderr for v in tokens.values())
+    assert (welt.root / 'tokens-unveraendert.txt').read_text().strip() == 'True'
+    if fall in ('A', 'B'):
+        e2_halt(welt, r)
+        for name in namen:
+            assert name in r.stdout and f'Remove-Item Env:{name}' in r.stdout
+    else:
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert len(aufrufe(welt, 'install')) == 1
+
+
+@pytest.mark.parametrize('fall', ['soll', 'ziel'])
+def test_e2_13_eingaben_vor_bereitstellung(welt, fall):
+    if fall == 'ziel':
+        mini_quelle(welt)
+        welt.ks_ort = welt.root / 'ks-ort'
+        ziel = welt.ks_ort / 'Bau_System'
+        ziel.mkdir(parents=True)
+        (ziel / 'fremd.txt').write_text('nicht anfassen', encoding='ascii')
+    e2_ohne(welt)
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, roh='{' if fall == 'soll' else None)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert not e2_spur(welt) and not aufrufe(welt) and not proben(welt)
+    assert 'Vor der ersten Aktion abgebrochen' in r.stdout
+
+
+@pytest.mark.parametrize('fall', ['fehlt', 'quelle', 'gesund'])
+def test_e2_14_core_nur_gesund(welt, fall):
+    cfg = {'edition': 'Core'}
+    if fall == 'fehlt':
+        e2_ohne(welt)
+    elif fall == 'quelle':
+        cfg['search'] = [0x8A15000F]
+    r = lauf(welt, ['GitHub.cli'], automatisch=True, e2=cfg)
+    e2_keine_module(welt)
+    assert not e2_spur(welt, 'register')
+    if fall == 'gesund':
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert len(aufrufe(welt, 'install')) == 1
+    else:
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "powershell -NoProfile -ExecutionPolicy Bypass -File '" in r.stdout
+        assert not aufrufe(welt, 'install') and not proben(welt)
 
