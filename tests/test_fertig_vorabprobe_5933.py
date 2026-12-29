@@ -262,7 +262,7 @@ def test_langsames_lesen_laesst_versandzeit(welt, capsys, monkeypatch, tmp_path)
         if args[-1] == "number,title,body,comments,labels,state":
             uhr[0] += kw["timeout"]
             raise subprocess.TimeoutExpired(args, kw["timeout"])
-        uhr[0] += 0.1
+        uhr[0] += 0.66
         if args[1:3] == ["issue", "comment"]:
             welt.writes.append(args)
             roh = ""
@@ -280,6 +280,53 @@ def test_langsames_lesen_laesst_versandzeit(welt, capsys, monkeypatch, tmp_path)
     assert any(a[-1] == "body" for a in aufrufe)
     assert any(a[-1] == "state" for a in aufrufe)
     assert uhr[0] < nachzug.HOOK_FRIST_SEKUNDEN
+
+
+@pytest.mark.parametrize("zweiter", [False, True])
+def test_beleg_je_lauf_einmal_geprueft(welt, capsys, monkeypatch, tmp_path, zweiter):
+    # Naechster Bestand: test_langsames_lesen_laesst_versandzeit; nur ein Beleg und nur Zweitdurchlauf.
+    auftrag = tmp_path / "731" / "Auftrag.md"
+    auftrag.write_text(auftrag.read_text(encoding="utf-8").replace("Planer: #732", ""), encoding="utf-8")
+    uhr, aufrufe = [0.0], []
+    monkeypatch.setattr(nachzug, "_monotonic", lambda: uhr[0])
+
+    def run(args, **kw):
+        aufrufe.append(args)
+        assert kw["timeout"] >= 1
+        if args[1:3] == ["cat-file", "-t"]:
+            uhr[0] += 0.1
+            return subprocess.CompletedProcess(args, 0, "blob", "")
+        if args[-1] == "number,title,body,comments,labels,state":
+            # Alle Pfad-Belege muessen bereits vor dem haengenden Lesen geprueft sein.
+            assert [a[-1] for a in aufrufe if a[1:3] == ["cat-file", "-t"]] == [
+                "origin/main:docs/x.md", "origin/main:docs/y.md"]
+            uhr[0] += kw["timeout"]
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+        uhr[0] += 0.66
+        if args[1:3] == ["issue", "comment"]:
+            welt.writes.append(args)
+            roh = ""
+        else:
+            assert args[1:3] == ["issue", "view"], args
+            roh = json.dumps({"body": "Planer: #732"}) if args[-1] == "body" else json.dumps({"state": "OPEN"})
+        return subprocess.CompletedProcess(args, 0, roh, "")
+
+    monkeypatch.setattr(nachzug.subprocess, "run", run)
+    text = FERTIG.replace(PR, "docs/x.md docs/y.md docs/x.md")
+    for _ in range(2):  # Neuer Hook-Kontext: derselbe Beleg muss erneut frisch geprueft werden.
+        aufrufe.clear()
+        welt.writes.clear()
+        uhr[0] = 0.0
+        extra = {"stop_hook_active": True} if zweiter else {}
+        aus, err = welt.bericht(capsys, text, **extra)
+        assert aus.get("decision") != "block", aus
+        assert "Vorabprobe" in err and "nicht abgeschlossen" in err
+        assert [a[3] for a in welt.writes] == ["732", "731"], (aufrufe, err)
+        assert [a[-1] for a in aufrufe if a[1:3] == ["cat-file", "-t"]] == [
+            "origin/main:docs/x.md", "origin/main:docs/y.md"]
+        assert uhr[0] < nachzug.HOOK_FRIST_SEKUNDEN
+        # Wiederholte Zustellung erlauben, ohne den Hook-Kontext selbst zu ersetzen.
+        monkeypatch.setattr(nachzug, "_merk_lesen", lambda pfad: None)
 
 
 @pytest.mark.parametrize("fall", ["abschnitt", "luecke", "mehrfach", "entscheid", "entscheid-ohne-wartet"])

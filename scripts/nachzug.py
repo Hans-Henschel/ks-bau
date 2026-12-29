@@ -712,7 +712,7 @@ def _werkzeug(daten):
 
 # Pro Hook eine Frist und ein Repo-Name, niemals ein Eltern-Cache.
 from contextvars import ContextVar
-from functools import wraps
+from functools import cache, wraps
 
 _HOOK = ContextVar("nachzug_hook", default=None)
 MIN_AUFRUF_SEKUNDEN = 1.0  # gh 0,66 s / Orca 0,46–0,65 s gemessen, rund 50 % Spielraum
@@ -726,7 +726,7 @@ def _hook_frist(funktion):
         if start is None and len(args) > 2:
             start = args[2]
         token = _HOOK.set({"ende": (_monotonic() if start is None else start) + HOOK_FRIST_SEKUNDEN,
-                           "repo": None})
+                           "repo": None, "beleg": cache(_beleg_pruefen)})
         try:
             return funktion(*args, **kwargs)
         finally:
@@ -823,7 +823,7 @@ def _bericht(daten, *, start=None):
     # H21/H22 bleiben vorrangig: eine vorhandene Belege-Zeile wird weiterhin geprueft.
     if m == "FERTIG" and "Belege:" not in fehlend:
         try:
-            belegt = any(_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege")))
+            belegt = any([_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege"))])
         except TimeoutError as exc:
             # Die Frist kann schon VOR dem Versand enden; nie an mains stummen Guard verlieren.
             _bericht_fehler_ausgeben(daten, f"FERTIG: Beleg-Pruefung nicht abgeschlossen ({exc}), "
@@ -880,7 +880,7 @@ def _fertig_vorabprobe(daten, cwd, text):
         def lesen(*args):
             p = subprocess.run([*gh, *args], cwd=str(cwd), capture_output=True, text=True,
                                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                               # Beleg-Pruefung, Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand.
+                               # Vier Folge-Aufrufe: Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand; einer Spielraum.
                                timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
             if p.returncode:
                 raise ValueError("gh: " + (p.stderr or p.stdout))
@@ -1206,6 +1206,10 @@ def _beleg_eintraege(text):
 
 
 def _beleg_gueltig(cwd, beleg):
+    return (_HOOK.get()["beleg"] if _HOOK.get() is not None else _beleg_pruefen)(cwd, beleg)
+
+
+def _beleg_pruefen(cwd, beleg):
     """Nur dauerhafte GitHub-Verweise oder lokal bestaetigte origin/main-Dateien; kein Netz.
 
     cat-file: 3 s wie GH_SEKUNDEN/ORCA_SEKUNDEN; Fehler/Timeout = nicht bestaetigt,
