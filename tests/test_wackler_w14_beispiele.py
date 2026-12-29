@@ -22,10 +22,13 @@ Gruen als Absicherung bleiben: erster Meldungsteil, Datei-Zeile "fehlt; Erzeuger
 lesbar", Ausgang von Ebene 1 (beendet beziehungsweise lebt), keine zusaetzliche Wartezeit.
 """
 import functools
+import gc
 import json
 import re
 import sys
+import threading
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +53,8 @@ pytestmark = pytest.mark.schwer(
 _ECHT = graph._ECHT
 # Verkuerzte Test-Kappe fuer die Fehlerpfade (wie W10 `_GRENZE_S`; Quelle: nur Testlaufzeit).
 _KAPPE_S = 6
+# Ab dieser Dauer der Auswertung wird gemeldet und einmal zur Kontrolle gemessen (bisheriger Wert).
+_LANGSAM_S = 2.0
 _ENDE_ZEICHEN = "\u2026"  # Auslassungszeichen der Plan-Formulierung "… <n> weitere Zeilen nicht gezeigt"
 
 # Zustandswoerter wortlich laut Plan (Bauteil 2, Zustandsvertrag).
@@ -200,6 +205,88 @@ class _Auswertung:
 # --------------------------------------------------------------------------- Lauf-Hilfen
 
 
+class _AuswertungsMitschrift:
+    """Nur der auswertende Faden: Aufrufe statt fremdlastabhaengiger Frist pruefen."""
+
+    def __init__(self):
+        self.aufrufe = []
+        self.warten = []
+        self.stapel = []
+        self.faden = threading.get_ident()
+        self.an = False
+
+    @staticmethod
+    def stelle(frame):
+        # Keine lokalen/privaten absoluten Pfade in der Diagnose veroeffentlichen.
+        return f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} ({frame.f_code.co_name})"
+
+    def profil(self, frame, ereignis, arg):
+        if ereignis in ("call", "c_call"):
+            if ereignis == "c_call":
+                name = getattr(arg, "__qualname__", arg.__name__)
+                modul = getattr(arg, "__module__", None)
+                if modul:
+                    name = f"{modul}.{name}"
+                kurz = arg.__name__.lower()
+                sperre = type(getattr(arg, "__self__", None))
+                sperren_eintritt = (kurz == "__enter__" and sperre.__module__ in
+                                   {"_thread", "_multiprocessing"})
+                if (kurz in {"sleep", "acquire", "acquire_lock", "select", "poll",
+                             "pause", "sigtimedwait", "sigwait", "sigwaitinfo"}
+                        or kurz.startswith(("wait", "sleep")) or sperren_eintritt):
+                    self.warten.append((name, self.stelle(frame)))
+                stelle = self.stelle(frame)
+            else:
+                name = f"{frame.f_globals['__name__']}.{frame.f_code.co_qualname}"
+                kurz = frame.f_code.co_name.lower()
+                if kurz in {"wait", "wait_for"} or (kurz == "join" and frame.f_globals['__name__'] == "threading"):
+                    self.warten.append((name, self.stelle(frame.f_back)))
+                stelle = self.stelle(frame.f_back)
+            self.stapel.append((name, stelle, time.perf_counter()))
+        elif ereignis in ("return", "c_return", "c_exception") and self.stapel:
+            name, stelle, beginn = self.stapel.pop()
+            self.aufrufe.append((name, stelle, time.perf_counter() - beginn))
+
+    def kernel(self, echt):
+        mitschrift = self
+        # Windows-API-Signaturen: Millisekunden-Position (0-basiert). Auch Ex-/Mehrfach-
+        # Varianten erfassen; unbekannte Wait*-APIs sind keine stillen Ausnahmen.
+        ms_position = {"WaitForSingleObject": 1, "WaitForSingleObjectEx": 1,
+                       "WaitForMultipleObjects": 3, "WaitForMultipleObjectsEx": 3,
+                       "SignalObjectAndWait": 2, "MsgWaitForMultipleObjects": 3,
+                       "MsgWaitForMultipleObjectsEx": 2}
+
+        class Kernel:
+            def __getattr__(self, name):
+                funktion = getattr(echt, name)
+                if not callable(funktion):
+                    return funktion
+
+                def aufruf(*args, **kwargs):
+                    if not mitschrift.an or threading.get_ident() != mitschrift.faden:
+                        return funktion(*args, **kwargs)
+                    stelle = mitschrift.stelle(sys._getframe(1))
+                    bezeichnung = f"kernel32.{name}"
+                    if name in ms_position:
+                        ms = args[ms_position[name]]
+                        bezeichnung += f"(ms={ms})"
+                        if ms != 0:
+                            mitschrift.warten.append((bezeichnung, stelle))
+                    elif name.lower().startswith(("wait", "sleep", "msgwait")):
+                        # Nur die Zahl: Argumente koennen private Inhalte tragen (oeffentliche Ausgabe).
+                        bezeichnung += f"({len(args) + len(kwargs)} Argumente)"
+                        mitschrift.warten.append((bezeichnung, stelle))
+                    vor = time.perf_counter()
+                    try:
+                        return funktion(*args, **kwargs)
+                    finally:
+                        mitschrift.aufrufe.append((bezeichnung, stelle, time.perf_counter() - vor))
+
+                return aufruf
+
+        return Kernel()
+
+
 def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vor_ende=None,
                   nach_start=None, kind_gestartet=False):
     """Spielt `text` als `_DUMMY` ein und ruft den echten b6-Test auf; die Kappe wird erst nach
@@ -207,8 +294,22 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
 
     Keine zusaetzliche Wartezeit (Beispiel 6, W14-A6) wird an der Auswertung selbst geprueft, nicht
     an der Gesamtdauer von `_warte`, die jede Fremdlast mitmisst: genau die zwei bisherigen
-    `_warte`-Aufrufe (Start, 3.json), genau eine Auswertung unter 2 s (W14-A6, W10-Grenze), ab
-    ihrem Beginn kein Schlafen mehr und davor nur im Takt `_TAKT_S`."""
+    `_warte`-Aufrufe (Start, 3.json), genau eine Auswertung ohne Schlaf-/Warte-Aufruf im eigenen
+    Faden; Windows-Zustandsabfragen nur mit 0 ms. Automatische GC bleibt dabei aus, damit fremde
+    Aufraeumer nicht in die Auswertung fallen. Ab Beginn kein Schlafen mehr und davor nur im
+    Takt `_TAKT_S`.
+
+    Ab `_LANGSAM_S` (2 s) laeuft die Auswertung genau einmal zur Kontrolle (sie entfaellt, wenn
+    schon der erste Lauf wirft), unter denselben
+    Bedingungen, mit derselben Attrappe (gleicher Zustandszweig, deren Zaehlungen danach
+    zurueckgesetzt) und ohne Wirkung auf das Ergebnis; Dauer, Rechenzeit und laengste Aufrufe werden
+    gemeldet. Rot ist der Test, wenn auch die Kontrolle so lange dauert (eigenes Warten tritt wieder
+    auf, eine fremde Pause nicht) oder die erste Auswertung selbst `_LANGSAM_S` Rechenzeit ihres
+    Fadens verbraucht (aktives Warten; eine fremde Pause verbraucht keine). Bewusste Grenzen: Warten
+    unter 2 s ueber einen Weg, den die Mitschrift nicht sieht (Schleife ohne Schlafen, `with` auf
+    eine gehaltene Sperre, andere WinDLL-Instanz), bleibt wie frueher unbemerkt. Ein einmaliges,
+    nicht aktives Warten ueber einen solchen Weg, das im zweiten Lauf nicht wieder auftritt, wird
+    nur gemeldet."""
     monkeypatch.setattr(graph, "_DUMMY", text)
     original_starten = dummy.starten
     # Vorhandener Test-Deckel (60 s), nicht die kurze Diagnose-Frist: unter Last
@@ -227,6 +328,10 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     warte_aufrufe = []
     auswertungen_begonnen = []
     dauern = []
+    rechenzeiten = []  # Rechenzeit des Fadens, nur erste Auswertung
+    kontroll_dauern = []
+    kontroll_fehler = []
+    mitschrift = _AuswertungsMitschrift()
     takte = set()
     schlaf_ab_auswertung = []
 
@@ -239,6 +344,36 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
 
     # Nur das `time` der Bestandsdatei (`_warte`, `_spur_diagnose`), nicht das globale Modul.
     monkeypatch.setattr(graph, "time", SimpleNamespace(**{**vars(time), "sleep": schlafen}))
+
+    def gemessen(echt, ziel):
+        """Ein Lauf von `echt` mit Mitschrift und ohne automatische GC; Dauer nach `ziel`."""
+        gc_war_an = gc.isenabled()
+        gc.disable()
+        vorheriges_profil = sys.getprofile()
+        original_api = dummy.pk._win_api
+        mitschrift.stapel.clear()
+        vor = time.perf_counter()
+        try:
+            with monkeypatch.context() as lokal:
+                def api():
+                    a = dict(original_api())
+                    a["k"] = mitschrift.kernel(a["k"])
+                    return a
+
+                lokal.setattr(dummy.pk, "_win_api", api)
+                mitschrift.an = True
+                sys.setprofile(mitschrift.profil)
+                try:
+                    return echt()
+                finally:
+                    sys.setprofile(vorheriges_profil)
+                    mitschrift.an = False
+        finally:
+            ziel.append(time.perf_counter() - vor)
+            if gc_war_an:
+                gc.enable()
+            else:
+                gc.disable()
 
     def messen(funktion, diagnose=None):
         warte_aufrufe.append(funktion)
@@ -261,13 +396,33 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
                 auswertungen_begonnen.append(True)
                 if auswertung is not None:
                     auswertung.an = True
-                vor = time.perf_counter()
+                rechnen_vor = time.thread_time()
                 try:
-                    return echt()
+                    ergebnis = gemessen(echt, dauern)
                 finally:
-                    dauern.append(time.perf_counter() - vor)
+                    rechenzeiten.append(time.thread_time() - rechnen_vor)
                     if auswertung is not None:
                         auswertung.an = False
+                if dauern[-1] >= _LANGSAM_S:
+                    # Nur Messung (Ergebnis verworfen) mit derselben Attrappe, damit derselbe
+                    # Zustandszweig laeuft; ihre Zaehlungen gelten weiter nur fuer den ersten Lauf.
+                    # Ein Fehler der Kontrolle ersetzt das erste Ergebnis nicht und wird unten
+                    # als Fehler gewertet.
+                    if auswertung is not None:
+                        stand = list(auswertung.handles), list(auswertung.geschlossen)
+                        auswertung.an = True
+                    try:
+                        gemessen(echt, kontroll_dauern)
+                    except Exception as exc:
+                        # Ohne Ausnahme-Text: er kann volle Pfade tragen (oeffentliche Ausgabe).
+                        nummern = [f"{feld}={getattr(exc, feld)}" for feld in ("winerror", "errno")
+                                   if isinstance(getattr(exc, feld, None), int)]
+                        kontroll_fehler.append(" ".join([type(exc).__name__, *nummern]))
+                    finally:
+                        if auswertung is not None:
+                            auswertung.an = False
+                            auswertung.handles[:], auswertung.geschlossen[:] = stand
+                return ergebnis
 
         return original_warte(funktion, diagnose)
 
@@ -284,7 +439,26 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     finally:
         (dummy.tmp / "ende").touch()
     assert len(warte_aufrufe) == 2, f"zusaetzlicher _warte-Aufruf: {len(warte_aufrufe)}"
-    assert len(dauern) == 1 and dauern[0] < 2.0, f"zusaetzliche Wartezeit in der Auswertung: {dauern}"
+    assert len(dauern) == 1, f"genau eine Auswertung erwartet: {dauern}"
+    # V7: staerkere Aufruf-Pruefung ersetzt die Uhr (Job 162320067492: 5.003 s
+    # ohne belegtes Warten; Fremdpause wurde faelschlich der Auswertung zugerechnet).
+    # Ab `_LANGSAM_S` entscheidet eine Kontrollmessung (keine Test-Wiederholung): Sie faengt
+    # Warten ueber Wege, die die Mitschrift nicht sieht. Fuenf laengste Einzelaufrufe halten
+    # die Meldung lesbar, die Warte-Pruefung erfasst ungekürzt alle Aufrufe beider Laeufe.
+    meldung = ""
+    if dauern[0] >= _LANGSAM_S:
+        laengste = sorted(mitschrift.aufrufe, key=lambda a: a[2], reverse=True)[:5]
+        # Ohne Kontrolle nur, wenn schon die erste Auswertung geworfen hat.
+        kontrolle = f"{kontroll_dauern[0]:.6f} s" if kontroll_dauern else "entfaellt"
+        meldung = (f"Auswertung {dauern[0]:.6f} s (Rechenzeit {rechenzeiten[0]:.6f} s), "
+                   f"Kontrolle {kontrolle}; "
+                   f"laengste Aufrufe (Name, Stelle, Sekunden): {laengste}")
+        record_property("auswertung_langsam", meldung)
+        warnings.warn(meldung, RuntimeWarning, stacklevel=2)
+    assert not mitschrift.warten, f"Warte-Aufrufe in der Auswertung: {mitschrift.warten}"
+    assert not kontroll_fehler, f"Kontrolle der Auswertung gescheitert: {kontroll_fehler}; {meldung}"
+    assert all(d < _LANGSAM_S for d in kontroll_dauern), f"Auswertung wartet wiederholt: {meldung}"
+    assert all(r < _LANGSAM_S for r in rechenzeiten), f"Auswertung wartet aktiv: {meldung}"
     assert not schlaf_ab_auswertung, f"Schlafen ab Beginn der Auswertung: {schlaf_ab_auswertung}"
     assert takte <= {graph._TAKT_S}, f"Schlafen ausserhalb des Takts: {takte}"
     assert graph._TAKT_S == 0.01

@@ -1784,7 +1784,8 @@ def test_kind_abbruch_beendet_enkel_hinter_cmd(tmp_path):
     # Faengt: p.kill() trifft nur cmd.exe; das Programm hinter dem .cmd-Starter laeuft ohne Fenster weiter.
     # Nicht gefangen: ein echtes Strg-C an der Konsole, Programme, die sich selbst vom Prozessbaum loesen.
     # Naechster: test_kind_strg_c_beendet_kind (startet das Programm direkt, ohne .cmd dazwischen).
-    # 30 s sind nur die Laufzeit des Enkel-Skripts (Testreiz), kein Abbruchwert des Produkts.
+    # 120 s sind nur die Laufzeit des Enkel-Skripts (Testreiz), kein Abbruchwert des Produkts; sie liegen sicher
+    # ueber den Wartezeiten des Tests (15 s PID, 10 s Ende), sonst gaelte sein eigenes Ende als Abbruch.
     from _prozess import LEBT, TOT, griffe_bis_testende, halte_kopie
     from _warten import warte_bis
     import prozess_kennung as pk
@@ -1795,7 +1796,7 @@ def test_kind_abbruch_beendet_enkel_hinter_cmd(tmp_path):
         "import os, time\n"
         "from pathlib import Path\n"
         "Path(%s).write_text(str(os.getpid()), encoding='utf-8')\n"
-        "time.sleep(30)\n" % json.dumps(str(pid_datei)),
+        "time.sleep(120)\n" % json.dumps(str(pid_datei)),
         encoding="utf-8")
     cmd = tmp_path / "starter.cmd"
     cmd.write_text('@echo off\r\n"%s" "%s"\r\n' % (sys.executable, skript), encoding="utf-8")
@@ -1820,7 +1821,12 @@ def test_kind_abbruch_beendet_enkel_hinter_cmd(tmp_path):
                 kar._kind([str(cmd)], True)
             assert roh and roh[0], "Enkel hinter .cmd nicht auffindbar"
             griff = halte_kopie(roh[0])
-            assert griff.zustand() == TOT, griff.meldung()
+            # taskkill fordert das Ende nur an, Windows vollzieht es unter Last kurz nach der Rueckkehr von _kind()
+            # (ks-bau Lauf 52498909242: 'lebt' == 'tot'); darum warten statt sofort pruefen.
+            try:
+                warte_bis(lambda: griff.zustand() == TOT, 10, "Enkel ueberlebt den Abbruch")
+            except AssertionError as ende:
+                raise AssertionError(griff.meldung()) from ende  # Zustand vom Ende der Wartezeit
         finally:
             if griff is not None and griff.zustand() == LEBT:
                 griff.beenden(0)
