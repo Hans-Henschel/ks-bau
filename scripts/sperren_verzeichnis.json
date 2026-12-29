@@ -534,7 +534,7 @@
         }
       ],
       "melder": [],
-      "luecke": "Die vier Adapter kennen nur `git stash`; frei bleiben einzelne Dateien per `checkout`, Ordner in Variablen und Skripte. Claude prüft die sieben Verwerf-Befehle nur in bestimmbaren Git-Bäumen; ein Verwerfen-Kernausfall läuft laut durch. Stash-Ausfälle bleiben W13-B1.",
+      "luecke": "Die vier Adapter kennen nur `git stash`; frei bleiben einzelne Dateien per `checkout`, Ordner in Variablen, Aliase, Skripte und `rm`/`rm -rf`. `restore --staged` ohne `--worktree` bleibt frei, auch wenn dabei die Vormerkung verloren geht. Claude prüft die sieben Verwerf-Befehle nur in bestimmbaren Git-Bäumen; ein Verwerfen-Kernausfall läuft laut durch. Stash-Ausfälle bleiben W13-B1.",
       "tests": [
         "tests/test_stash_block.py"
       ],

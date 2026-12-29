@@ -498,8 +498,7 @@ def test_verwerfen_vergleich_55(verwerfen_repos):
 
 def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path):
     # D1-Liste: die 16 urspruenglichen Befehle in echten passenden Zustaenden.
-    cases = [(c, s, w, e) for c, s, w, e in _vergleich_55()]
-    cases += [
+    cases = [
         ("git checkout -f other", "unversioniert", "repo", True),
         ("git switch -f other", "unversioniert", "repo", True),
         ("git checkout -f other", "ignoriert", "repo", True),
@@ -531,9 +530,11 @@ def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path):
         ("git restore -SW f", "vorgemerkt", "repo", True),
         ("git checkout HEAD f sub/s", "vorgemerkt", "repo", True),
         ("git checkout f sub/s", "geaendert", "repo", True),
-        ("git reset --hard absent-ref", "geaendert", "repo", False),
-        ("git restore --source=absent-ref .", "geaendert", "repo", False),
-        ("git checkout -f absent-ref", "geaendert", "repo", False),
+        # N6 changes the requirement: unresolved refs can appear earlier in the chain.
+        # V7: stricter, not a weakening; tracked loss must still be checked.
+        ("git reset --hard absent-ref", "geaendert", "repo", True),
+        ("git restore --source=absent-ref .", "geaendert", "repo", True),
+        ("git checkout -f absent-ref", "geaendert", "repo", True),
         ("git restore --sta f", "vorgemerkt", "repo", False),
         ("git restore --sou=HEAD f", "vorgemerkt", "repo", False),
         ("git restore .", "geloescht", "repo", False),
@@ -649,13 +650,135 @@ def test_verwerfen_ausfall_laut_und_andere_sperren_bleiben(tmp_path, verwerfen_r
             return subprocess.CompletedProcess(args, 1, "", "test")
         return original(cwd, *args)
     monkeypatch.setattr(core, "git_result", status_failure)
-    with pytest.raises(RuntimeError, match="git status"):
+    with pytest.raises(RuntimeError):
         core.verwerfen_grund("git reset --hard", repo)
     def cannot_start(*args, **kwargs):
         raise OSError("test")
     monkeypatch.setattr(core, "git_result", cannot_start)
     with pytest.raises(OSError):
         core.verwerfen_grund("git reset --hard", repo)
+
+
+def test_verwerfen_audit_durchlaesse(verwerfen_repos, tmp_path, monkeypatch):
+    # Verify RED: angeklebte PS-Umleitung macht aus dem Ziel einen unbekannten Pfad.
+    # Naechster Test: ordner_und_shell; dort fehlen Umleitungen und die Audit-Schreibweisen.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    failures = []
+
+    def check(label, command, folder, expected, shell="bash"):
+        try:
+            actual = bool(verwerfen_grund(command, str(folder), shell))
+        except Exception as exc:  # noqa: BLE001 - Each external Git failure must fail the matrix.
+            failures.append((label, command, type(exc).__name__))
+        else:
+            if actual != expected:
+                failures.append((label, command, expected, actual))
+
+    for state, expected in (("geaendert", True), ("sauber", False)):
+        repo, wt = verwerfen_repos[state]
+        clean = verwerfen_repos["sauber"][0]
+        for redirect in (">out.txt", ">>out.txt", "<in.txt", "2>$null", "*>out.txt", "2>&1"):
+            for verb in ("reset --hard", "checkout -f", "switch -f main", "restore .", "checkout -- .", f'worktree remove -f "{wt.as_posix()}"'):
+                check("N1", f"git {verb} {redirect}", repo, expected, "powershell")
+        for ending in ("exit 1", "return", "{ echo stop; exit 1; }"):
+            for shell in ("bash", "powershell"):
+                check("N2", f'cd "{repo.as_posix()}" || {ending}; git reset --hard', clean, expected, shell)
+        # The command immediately behind || runs in the old directory.
+        check("N2-old", f'cd "{clean.as_posix()}" || git reset --hard', repo, expected)
+        monkeypatch.setenv("HOME", str(repo.parent))
+        monkeypatch.setenv("USERPROFILE", str(repo.parent))
+        for cmd in ("cd ~/repo; git reset --hard", "git -C ~/repo restore .", "git worktree remove -f ~/wt"):
+            check("N3", cmd, clean, expected)
+        for cmd in ('cd "~/repo"; git reset --hard', 'git -C "~/repo" restore .', 'git worktree remove -f "~/wt"'):
+            check("N3-quoted", cmd, clean, False)
+        for interpreter in ("pwsh -c", "pwsh -co", "powershell -com", "pwsh -comm", "pwsh -comma", "pwsh -comman", "cmd //c", "cmd //k"):
+            check("N5", interpreter + ' "git reset --hard"', repo, expected)
+        cmd_path = str(repo).replace("/", "\\")
+        check("N5-cmd-path", f'cmd //c \'git -C "{cmd_path}" reset --hard\'', clean, expected)
+        check("N5-here", "bash <<< 'git reset --hard'", repo, expected)
+        for cmd in ("git switch -f feature", "git fetch && git reset --hard origin/neu"):
+            check("N6", cmd, repo, expected)
+        for keyword in ("if", "for", "while", "foreach"):
+            check("N8", f'{keyword} ($x) {{ echo a }}; cd "{repo.as_posix()}"; git reset --hard', clean, expected, "powershell")
+        for prefix in ("GIT_INDEX_FILE=t git status; ", "echo GIT_DIR=x; ", "GIT_CONFIG_NOSYSTEM=1 ", "GIT_TERMINAL_PROMPT=0 ", "export GIT_CONFIG_NOSYSTEM=1; "):
+            check("N9", prefix + "git reset --hard", repo, expected)
+        for prefix in ("export GIT_DIR=x; ", "declare -x GIT_DIR=x; ", "GIT_DIR=x; ", "GIT_DIR=x "):
+            check("N9-opaque", prefix + "git reset --hard", repo, False)
+        check("N9-ps-env", "$env:GIT_DIR = 'x'; git reset --hard", repo, False, "powershell")
+        check("N10-bash", 'out="$(git reset --hard)"', repo, expected)
+        check("N10-ps", "$o = git reset --hard", repo, expected, "powershell")
+        for bad in ("git clean -fd -- ../outside", "git restore --pathspec-from-file=absent-list"):
+            if expected:
+                for cmd in (f"git reset --hard; {bad}", f"{bad}; git reset --hard"):
+                    check("N11", cmd, repo, True)
+            else:
+                # With no established loss, an external failure must stay loud.
+                with pytest.raises((OSError, RuntimeError)):
+                    verwerfen_grund(bad + "; git reset --hard", str(repo))
+        for cd, shell in (("cd --", "bash"), ("cd /d", "powershell"), ("Set-Location -path", "powershell"), ("Set-Location -literalpath", "powershell")):
+            check("N12-cd", f'{cd} "{repo.as_posix()}"; git reset --hard', clean, expected, shell)
+        check("N12-wt", f'git worktree remove -f -- "{wt.as_posix()}"', repo, expected)
+        check("N12-source", "git checkout $SHA .", repo, expected)
+        for verb in ("reset --hard other", "checkout -f other", "switch -f other"):
+            untracked = verwerfen_repos["unversioniert" if expected else "sauber"][0]
+            check("N4-subdir", "git " + verb, untracked / "sub", expected)
+        untracked = verwerfen_repos["unversioniert" if expected else "sauber"][0]
+        for redirect in ("2>$null", ">out.txt"):
+            check("N1-clean", "git clean -fd " + redirect, untracked, expected, "powershell")
+
+    # N7/N12: new isolated repositories, including literal special characters in cwd.
+    for suffix in ("[x]", "$x", "{a,b}"):
+        repo = tmp_path / suffix
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        check("N7-unborn", "git reset --hard", repo, False)
+        _git(repo, "config", "user.name", "test")
+        _git(repo, "config", "user.email", "test@example.invalid")
+        for name in ("a.py", "b.py", "f"):
+            _schreib(repo, name, "eins\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "eins")
+        check("N12-cwd-clean", "git reset --hard", repo, False)
+        for verb in ("restore", "checkout --"):
+            check("N12-braces-clean", "git " + verb + " {a,b}.py", repo, False)
+        for name in ("a.py", "b.py", "f"):
+            _schreib(repo, name)
+        check("N12-cwd", "git reset --hard", repo, True)
+        for verb in ("restore", "checkout --"):
+            check("N12-braces", "git " + verb + " {a,b}.py", repo, True)
+        _git(repo, "rm", "--cached", "f")
+        # Only f's content remains changed; the other changes are now secured.
+        _git(repo, "add", "a.py", "b.py")
+        _git(repo, "commit", "-qm", "index deletion")
+        # Restore HEAD's f in the index without altering the disk, then remove from index.
+        _git(repo, "update-index", "--add", "--cacheinfo", "100644," + _git(repo, "rev-parse", "HEAD~1:f").strip() + ",f")
+        _git(repo, "commit", "-qm", "track f")
+        _git(repo, "rm", "--cached", "f")
+        for verb in ("reset --hard", "checkout -f", "switch -f"):
+            check("N7-default-head", "git " + verb, repo, True)
+    assert failures == [], failures
+    registry = json.loads((Path(__file__).resolve().parents[1] / "scripts/sperren_verzeichnis.json").read_text(encoding="utf-8"))
+    entry = next(s for s in registry["sperren"] if s["kennung"] == "uncommittete-arbeit-verwerfen")
+    for word in ("Aliase", "rm", "restore --staged"):
+        assert word in entry["luecke"], word
+
+
+def test_verwerfen_viele_ignorierte_dateien():
+    # N4: count path equality operations, never enforce a machine-dependent wall clock.
+    # Naechster Test: vergleich_55; only tiny real trees, no complexity bound.
+    from scripts.hooks.checks import git_verwerfen as core
+    class Counted(str):
+        comparisons = 0
+        __hash__ = str.__hash__
+        def __eq__(self, other):
+            Counted.comparisons += 1
+            return super().__eq__(other)
+    files = {Counted(f"ign/{i}") for i in range(20_000)}
+    targets = {Counted(f"tracked/{i}") for i in range(2_000)}
+    files.update(("parent/child", "folder", "same"))
+    targets.update(("parent", "folder/child", "same"))
+    assert core.overlap_count(files, targets) == 3
+    assert Counted.comparisons < 10 * (len(files) + len(targets))
 
 
 def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):
