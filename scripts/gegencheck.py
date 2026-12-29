@@ -642,9 +642,12 @@ def konto(model, cli=None):
     (`model_registry.konto`) fuer die realistischen Faelle, statt ein divergentes
     nacktes `<cli>` zu liefern.
 
-    FAIL-OPEN, dokumentiert (safe direction): Die Kontingent-Sperre ist NIE ein
-    Ausschluss — sie sortiert nur nach hinten (`rang_gesperrt`) bzw. ueberspringt
-    einen Slot in der Ersatz-Kette (der Kandidat BLEIBT in der Reserve). Weicht ein
+    Der MERKER (`lies_sperren`) ist fail-soft und sortiert nur nach hinten
+    (`rang_gesperrt`) bzw. ueberspringt einen Slot in der Ersatz-Kette (der
+    Kandidat BLEIBT in der Reserve; Ausnahme `smoke` in `kandidaten_pruefer`).
+    Die Stand-Bewertung (`kontingent_stand`, E3) schliesst ein als `leer`
+    bewertetes Konto dagegen aus der Wahl aus; `ungewiss`+`hinten` bleibt
+    waehlbar (`kontingent_hinten`). Weicht ein
     Label im Ausfallzustand doch ab (z. B. `familie()` liefert `None` ->
     `<cli>:<cli>`), wird eine Sperre HOECHSTENS VERFEHLT: der Pruefer wird dann
     normal versucht und bei echtem leerem Konto ersetzt (Retry). NIE wird ein
@@ -912,7 +915,8 @@ def bau_familie(bau_modell):
 def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None,
                        sortier_fn=None, rotation_pfad=None, bau_modell=None,
                        karte_fn=None, statistik=None, freigabe=STANDARD_FREIGABE,
-                       cli_filter=None, pruef_art=None, freigabe_fn=None):
+                       cli_filter=None, pruef_art=None, freigabe_fn=None,
+                       kontingent=None, kontingent_gegenrechnung=False):
     """Geordnete Pruefer-Kandidaten fuer diesen Native (bester zuerst).
 
     Drei Schritte, jeder mit eigener Begruendung:
@@ -927,6 +931,12 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
           desselben Basismodells fallen gemeinsam raus. Kein Karten-Treffer:
           keine Wirkung. Ein anderes Modell derselben Firma zeigt die Message.
       3. ORDNEN + REIHUM (pruefer_rotation).
+
+    `kontingent` (E3, SYS-MODELLWAHL-NEU-01 W-MW-2): `None` = Stand selbst lesen,
+    `False` = nicht lesen, sonst der hineingereichte Stand (`kontingent_stand`).
+    Ein als `leer` bewertetes Konto wird uebersprungen und in
+    `statistik["kontingent_leer"]` gemeldet; `ungewiss`+`hinten` bekommt
+    `kontingent_hinten` (waehlbar, hinten).
 
     Die Wertung sperrt hier NICHTS (S5.3). Ein ungemessenes oder beschaedigt
     bewertetes Modell steht hinten, nicht draussen.
@@ -959,12 +969,18 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     ausgeschlossen = []
     cli_urteile = {}
     import pruefer_rotation                                  # noqa: PLC0415
+    import kontingent_stand                                  # noqa: PLC0415
+    stand = kontingent_stand.stand_wert(kontingent)
+    stand_lesbar = bool(stand and stand.get("lesbar"))
     # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
     # laufen — nur die Pruef-Art `smoke` schliesst gesperrte Konten aus (#3839 E10b,
     # unten); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
-    smoke_ausschluss = pruef_art == "smoke" and bool(sperren)
+    # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
+    smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
+                       and not kontingent_gegenrechnung)
     kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
+    kontingent_leer = []         # (cli, model, familie, bis) der Stand-Ausgeschlossenen
     kontingent_gemeldet = set()
     erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
     sperr_nr = {}
@@ -1016,19 +1032,36 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                     melder("[gegencheck] HINWEIS: %s" % cli_urteile[cli][1])
             # W-PRF-Z1 E2: capability is diagnostic, never an eligibility gate.
             # The adapter reports an actual start failure on the selected path.
+        kto = konto(model, cli=cli)
+        kontingent_wert = None
+        if stand_lesbar:
+            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
+            if kontingent_wert["status"] == "leer":
+                bis = kontingent_stand.zeitpunkt(kontingent_wert)
+                if smoke_ausschluss and kto in sperren:
+                    # Frei erst nach BEIDEN Sperren; der Merker bleibt unveraendert.
+                    merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
+                    bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
+                if kto not in kontingent_gemeldet:
+                    kontingent_gemeldet.add(kto)
+                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
+                ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
+                                       % kontingent_stand.bis_kurz(bis)))
+                kontingent_leer.append((cli, model, fam, bis))
+                continue
         if smoke_ausschluss:
             # #3839 E10b: der Praxis-Lauf (smoke) zieht kein Konto mit
             # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
             # leeres Konto ist bezahlter Leerlauf. Das Ergebnis ist dann sichtbar
             # NICHT-PRUEFBAR (cmd_check/praxis_lauf) und gibt das Schliessen nie frei.
-            kto = konto(model, cli=cli)
             if kto and kto in sperren:
-                bis = _iso_kurz(sperren[kto].get("bis"))
+                bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
                     melder("[gegencheck] ausgeschlossen (smoke): %s Kontingent bis %s"
-                           % (kto, bis))
-                ausgeschlossen.append((cli, model, "Kontingent bis %s" % bis))
+                           % (kto, kontingent_stand.bis_kurz(bis)))
+                ausgeschlossen.append((cli, model, "Kontingent bis %s"
+                                       % kontingent_stand.bis_kurz(bis)))
                 kontingent_aus.append((cli, model, fam, bis))
                 continue
         eintrag = dict(k)
@@ -1037,7 +1070,9 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # mit `sortiere`, das `rang_gesperrt` auf `konto` abgleicht. Ohne dieses
         # Feld matcht die Kontingent-Sperre ins Leere. `familie` bleibt daneben
         # fuer die Fremdheits-Pruefung.
-        eintrag["konto"] = konto(model, cli=cli)
+        eintrag["konto"] = kto
+        if kontingent_wert is not None and kontingent_wert.get("hinten"):
+            eintrag["kontingent_hinten"] = True
         zulaessig.append(eintrag)
 
     if bau_gesperrt:
@@ -1062,6 +1097,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # #3839 E10b: nur Kontingent-Ausschluesse (smoke) — Grundlage fuer
         # `nicht_pruefbar` im Bericht.
         statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
+        statistik["kontingent_leer"] = list(kontingent_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1095,8 +1131,10 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     modell_hinweise.melde(geordnet, "pruefer", "[gegencheck]", melder)
     rotiert = pruefer_rotation.reihum(geordnet, zuletzt or [])
     # #4034: reihum darf nie-benutzte gesperrte Konten nicht vor freie heben.
-    # Stabil: innerhalb beider Gruppen bleibt die Rotation erhalten; kein Ausschluss.
-    geordnet = sorted(rotiert, key=lambda k: k.get("konto") in sperren)
+    # E3: `kontingent_hinten` (voll+alt) laeuft stabil zusammen mit den
+    # Merker-Konten nach hinten; waehlbar bleibt es. Kein Ausschluss.
+    geordnet = sorted(rotiert, key=lambda k: (
+        k.get("konto") in sperren or bool(k.get("kontingent_hinten"))))
     # #5420: erst NACH Sortierung und reihum den Startnamen einsetzen. Nur ein
     # umbenannter Eintrag traegt zusaetzlich `platz` (optionales Feld): unter
     # diesem Namen zaehlt ihn der Reihum-Vermerk.
@@ -1194,6 +1232,20 @@ def _gleiche_familie_grund(kandidat, findings):
     return None
 
 
+def _einzelpruefer_familiensperren(native_key, pruef_art, pruef_stufe, bau_modell):
+    """Familie -> Grund nur fuer gezogene Einzel-Pruefer, nicht gesetzte Slots."""
+    if pruefer_zahl(pruef_art, pruef_stufe) != 1:
+        return {}
+    if pruef_art == "plan":
+        fam = NATIVE_FAMILIE[native_key]
+        return {fam: "Native-Familie %s im Plan-Modus gesperrt" % fam}
+    if pruef_art == "audit":
+        fam, _grund = bau_familie(bau_modell)
+        if fam is not None:
+            return {fam: "Bau-Hersteller %s im Audit gesperrt" % fam}
+    return {}
+
+
 def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                    rotation_pfad=None, melder=None, sortier_fn=None,
                    bau_modell=None, reserve_fn=None, karte_fn=None,
@@ -1286,6 +1338,10 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         return [], "ausfall-registry", []
 
     # --- Schritt 2: Auswahl UND Vermerk unter EINEM Schloss (S5.3b) ---------
+    # E3: EIN Leser-Aufruf je Auswahl, VOR dem ersten zieh() — nie unter dem
+    # Schloss. Beide Zuege (Normal-Topf und Zen-Reserve) nutzen denselben Stand.
+    import kontingent_stand                                  # noqa: PLC0415
+    stand = kontingent_stand.lies()
     # `quelle_container` haelt die aktuelle Kandidatenquelle: normal `roh`, im
     # E3-Notfall `roh + ZEN_RESERVE` (unten). `_waehle` liest sie indirekt, damit
     # die Reserve-Wiederholung DIESELBE Auswahl-Mechanik unter demselben Schloss
@@ -1306,31 +1362,38 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             if text in faehigkeit_meldungen:
                 return
             faehigkeit_meldungen.add(text)
+        elif text.startswith("[kontingent] HINWEIS:"):
+            # genau eine Zeile je uebersprungenem Konto je Auswahl
+            if text in faehigkeit_meldungen:
+                return
+            faehigkeit_meldungen.add(text)
         melder(text)
 
-    def _waehle(zuletzt):
+    def _waehle(zuletzt, kontingent_wert=stand, statistik=statistik,
+                gegenrechnung=False):
+        wahl_melder = (lambda text: None) if gegenrechnung else auswahl_melder
         geordnet = kandidaten_pruefer(key, kandidaten_fn=lambda: quelle_container[0],
-                                       zuletzt=zuletzt, melder=auswahl_melder,
+                                       zuletzt=zuletzt, melder=wahl_melder,
                                        sortier_fn=sortier_fn,
                                        rotation_pfad=rotation_pfad,
                                        karte_fn=karte_fn, statistik=statistik,
                                        freigabe=freigabe, bau_modell=bau_modell,
                                        cli_filter=cli_filter, pruef_art=pruef_art,
-                                       freigabe_fn=freigabe_fn)
-        if anzahl == 1 and pruef_art == "plan":
+                                       freigabe_fn=freigabe_fn, kontingent=kontingent_wert,
+                                       kontingent_gegenrechnung=gegenrechnung)
+        ausgenommen = _einzelpruefer_familiensperren(
+            key, pruef_art, pruef_stufe, bau_modell)
+        if ausgenommen:
             statistik["ausgeschlossen"].extend(
-                (k["cli"], k["model"], "Native-Familie %s im Plan-Modus gesperrt" % NATIVE_FAMILIE[key])
-                for k in geordnet if k.get("familie") == NATIVE_FAMILIE[key])
-            geordnet = [k for k in geordnet if k.get("familie") != NATIVE_FAMILIE[key]]
-        if anzahl == 1 and pruef_art == "audit":
-            # #3236 Z3: im Audit ist der Bauer, nicht der Router, der Bezug.
-            # Nur der leichte Audit-Slot; andere Auswahlregeln bleiben gleich.
-            bau_hersteller, _grund = bau_familie(bau_modell)
-            if bau_hersteller is not None:
-                statistik["ausgeschlossen"].extend(
-                    (k["cli"], k["model"], "Bau-Hersteller %s im Audit gesperrt" % bau_hersteller)
-                    for k in geordnet if k.get("familie") == bau_hersteller)
-                geordnet = [k for k in geordnet if k.get("familie") != bau_hersteller]
+                (k["cli"], k["model"], ausgenommen[k["familie"]])
+                for k in geordnet if k.get("familie") in ausgenommen)
+            geordnet = [k for k in geordnet if k.get("familie") not in ausgenommen]
+            # Gegenrechnung mit denselben Regeln: plan-/audit-gesperrte Familien
+            # zaehlen weder als frei noch als Kontingent-Grund.
+            statistik["familien"] = {k["familie"] for k in geordnet}
+            for feld in ("kontingent_leer", "kontingent_ausgeschlossen"):
+                statistik[feld] = [e for e in (statistik.get(feld) or [])
+                                   if e[2] not in ausgenommen]
         # Gesetzte Slots duerfen den Belegfilter der Kandidaten nicht umgehen.
         if pruefer_override:
             karte = _pruefkarte(karte_fn)
@@ -1338,11 +1401,17 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                 basis = karte.get((cli, model), {}).get("basismodell")
                 ok, grund = _pruef_beleg(basis, pruef_art, freigabe, freigabe_fn, karte_fn)
                 if not ok or grund:
-                    auswahl_melder("[gegencheck] HINWEIS (Override): %s/%s: %s" %
+                    wahl_melder("[gegencheck] HINWEIS (Override): %s/%s: %s" %
                                    (cli, model, grund))
                 if not ok:
                     statistik["ausgeschlossen"].append((cli, model, grund))
                     return ([], geordnet), []
+            # Gesetzte Slots besetzen Familien auch dann, wenn ihr Konto leer ist:
+            # die Gegenrechnung ohne Leer-Filter zaehlt diese Familien mit.
+            for cli, model in pruefer_override.values():
+                fam_wert = familie(model)
+                if fam_wert:
+                    statistik["familien"] = set(statistik.get("familien") or ()) | {fam_wert}
         paar, rest = _fuelle_paar(geordnet, pruefer_override, anzahl)
         # WAS RESERVIERT WIRD — zwei Einschraenkungen, beide aus Audit-Runde 3
         # (gpt-5.6-terra, angenommen):
@@ -1376,11 +1445,49 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             if len(paar) == anzahl else (False, "")
         return (paar, rest), (selbst if fremd_ok else [])
 
+    # E3: ein ausdruecklich gesetzter Pruefer ist keine Wahl — er startet auch
+    # auf einem leeren Konto, mit lautem Hinweis samt Rueckkehr-Zeit.
+    for _platz, (o_cli, o_model) in (pruefer_override or {}).items():
+        wert = kontingent_stand.bewerte(
+            stand, o_cli, o_model, konto(o_model, cli=o_cli))
+        if wert["status"] == "leer":
+            auswahl_melder(kontingent_stand.override_meldung(wert))
+
     (pairing, reserve), _reserviert = pruefer_rotation.zieh(
         key, _waehle, pfad=rotation_pfad, melder=melder)
 
+    def gegenrechnen(pairing):
+        # Gleiche Wahl ohne Leer-Filter, ohne zieh()/Reservierung und Abruf.
+        # Gilt nur fuer den aktuellen Topf, auch nach Zuzug der Zen-Reserve.
+        statistik.pop("kontingent_gegenrechnung_gueltig", None)
+        if (statistik.get("kontingent_leer") or statistik.get("kontingent_ausgeschlossen")) and (
+                len(pairing) != anzahl or not assert_pairing_fremd(
+                    key, pairing, bau_modell=bau_modell, karte_fn=karte_fn,
+                    freigabe=freigabe, pruef_art=pruef_art, pruef_stufe=pruef_stufe,
+                    freigabe_fn=freigabe_fn)[0]):
+            (gegenpaar, _rest), _selbst = _waehle(
+                {}, kontingent_wert=False, statistik={}, gegenrechnung=True)
+            gegen_ok, _grund = assert_pairing_fremd(
+                key, gegenpaar, bau_modell=bau_modell, karte_fn=karte_fn,
+                freigabe=freigabe, pruef_art=pruef_art, pruef_stufe=pruef_stufe,
+                freigabe_fn=freigabe_fn)
+            statistik["kontingent_gegenrechnung_gueltig"] = gegen_ok
+
+    gegenrechnen(pairing)
+
     quelle = "registry-rotation+override" if pruefer_override else "registry-rotation"
     if len(pairing) < anzahl:
+        kontingent_bis = _nicht_pruefbar_ausschluss(statistik, anzahl)
+        # Leere Konten schon besetzter Familien schliessen die Luecke nicht;
+        # ein Smoke-Merker der fehlenden Familie allein verhindert Zen nicht.
+        passend_leer = any(
+            fam not in (statistik.get("familien") or ())
+            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or [])
+        if passend_leer and kontingent_bis is not None:
+            melder("[gegencheck] HINWEIS: Kontingent ist der Grund — leere "
+                   "Konten uebersprungen, frei ab %s; die Zen-Notfall-Reserve "
+                   "wird nicht gezogen." % kontingent_bis)
+            return pairing, quelle, reserve
         # E3 (SYS-MODELLWAHL-01): der Normal-Topf hat GEANTWORTET (`roh` ist nicht
         # leer — ein toter Registry-Read ist oben bereits fail-closed abgefangen und
         # kehrt vor diesem Punkt zurueck), aber es kamen keine zwei fremden Familien
@@ -1396,6 +1503,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             quelle_container[0] = list(roh) + list(reserve_kand)
             (pairing_r, reserve_r), _rr = pruefer_rotation.zieh(
                 key, _waehle, pfad=rotation_pfad, melder=melder)
+            gegenrechnen(pairing_r)
             if len(pairing_r) >= anzahl:
                 melder("[gegencheck] HINWEIS: Auswahl NUR durch Zen-Notfall-Reserve "
                        "erreicht — der Normal-Topf lieferte keine zwei fremden "
@@ -3807,6 +3915,10 @@ def ist_anbieter_absage(finding):
     Anbieter-Wortlaut MIT Status 402/429 in derselben Zeile, nur in `abbruch_beleg`,
     `stderr_tail`, `model_error` und dem getypten `strukturierter_fehler_text` —
     nie in `note` (kann Modelltext tragen).
+    E2 (#5534) ergaenzt einen dritten Weg: nur der typisierte provider-Text
+    darf mit einem der beiden belegten ChatGPT-Limit-Wortlaute beginnen
+    (`match`, nicht `search`). Zitate in note/raw_output/stderr_tail genuegen
+    nicht; die Beleg-Laenge bleibt 400 Zeichen.
     Der Unterschied zu `ist_wechsel_fall` bleibt damit gewahrt — der Ersatz IM
     Lauf darf grosszuegig ausloesen (er kostet einen Wechsel), der Merker UEBER
     Laeufe braucht zusaetzlich den Anbieter-Beleg (er kostet Stunden).
@@ -3821,6 +3933,12 @@ def ist_anbieter_absage(finding):
             and finding.get("abbruch_grund") == "kontingent_erschoepft"
             and finding.get("strukturierter_fehler_text")):
         return True, finding["strukturierter_fehler_text"][:400]
+    text = finding.get("strukturierter_fehler_text")
+    if (finding.get("strukturierter_fehler_art") == "provider"
+            and isinstance(text, str)
+            and re.match(r"(?:ChatGPT usage limit reached\.|"
+                         r"The ChatGPT user has reached their Subscription Sharing usage limit\.)", text)):
+        return True, text[:400]
     for zeile in _anbieter_zeilen(finding):
         return True, zeile.strip()[:400]
     return False, ""
@@ -3964,6 +4082,9 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             # Fuer die Dauer den UNGEKUERZTEN belegten Kanal verwenden; die
             # vorhandene Absage-Funktion liefert absichtlich nur 400 Zeichen.
             text = "\n".join(_anbieter_zeilen(f))
+            if (f.get("strukturierter_fehler_art") == "provider"
+                    and (f.get("strukturierter_fehler_text") or "").startswith(beleg)):
+                text += "\n" + f["strukturierter_fehler_text"]
             dauer = adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
                 kto, grund="kontingent_erschoepft", beleg=beleg,
@@ -3999,16 +4120,31 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
 
 def _nicht_pruefbar_ausschluss(statistik, anzahl):
     """Frueheste Freigabe-Zeit (Text), wenn die geforderte Prueferzahl NUR am
-    smoke-Kontingent-Ausschluss scheitert, sonst `None`. Gegenprobe: waeren die
-    ausgeschlossenen Familien dabei, kaeme die Zahl zusammen; fehlt auch dann
-    etwas (andere Ursache), bleibt es ein echter Fehler (kein Feld)."""
-    aus = statistik.get("kontingent_ausgeschlossen") or []
+    Kontingent-Ausschluss scheitert (Stand `leer` oder smoke-Merker), sonst
+    `None`. Gegenprobe: waeren die ausgeschlossenen Familien dabei, kaeme die
+    Zahl zusammen; fehlt auch dann etwas (andere Ursache), bleibt es ein echter
+    Fehler (kein Feld). `kontingent_bis` ist der frueheste Zeitpunkt, zu dem die
+    fehlende Zahl an Familien wieder frei ist."""
+    import kontingent_stand
+
+    if statistik.get("kontingent_gegenrechnung_gueltig") is False:
+        return None
+    aus = (list(statistik.get("kontingent_ausgeschlossen") or [])
+           + list(statistik.get("kontingent_leer") or []))
     if not aus:
         return None
     frei = set(statistik.get("familien") or ())
-    if len(frei) >= anzahl or len(frei | {f for _c, _m, f, _b in aus}) < anzahl:
+    if len(frei) >= anzahl:
         return None
-    return min(b for _c, _m, _f, b in aus)
+    fehlt = anzahl - len(frei)
+    verfuegbar = {}
+    for _c, _m, fam, bis in aus:
+        if fam in frei or not bis:
+            continue
+        verfuegbar[fam] = kontingent_stand.zeit_wahl([verfuegbar.get(fam), bis])
+    if len(verfuegbar) < fehlt:
+        return None
+    return kontingent_stand.bis_kurz(sorted(verfuegbar.values())[fehlt - 1])
 
 
 def _nicht_pruefbar_nach_lauf(findings):

@@ -1,0 +1,316 @@
+"""Kontingent bewerten und anzeigen; die Modellwahl nutzt denselben Stand (E3).
+
+Abhaengigkeiten: cockpit_orca_limits.lesen, model_registry; kein Cache.
+"""
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+import subprocess
+import sys
+
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import model_registry
+
+EIN_TAG = timedelta(days=1)  # W-MW-2: frischer Stand hoechstens 24 h alt.
+try:
+    ZONE = ZoneInfo("Europe/Berlin")
+except ZoneInfoNotFoundError:
+    ZONE = timezone.utc  # Ohne tzdata: explizite UTC statt Import-Abbruch.
+
+
+# Einspritzbare Leser-Naht fuer Tests; produktiv kein Import oder Cache hier.
+lesen = None
+
+VOLL = 100  # W-MW-2 Statusregeln, nicht die Anzeige-Warnschwelle 95.
+QUELLE = "Orca (Verlauf und Kommando)"
+FENSTER_HINWEIS = "5-Stunden-Fenster unbekannt"
+
+
+def _hinweis(text):
+    print("[kontingent] HINWEIS: " + text, file=sys.stderr)
+
+
+def _pruefe_zeilen(zeilen, textfelder):
+    """Nur den von Bewertung/Anzeige genutzten Vertrag des Orca-Lesers pruefen."""
+    if not isinstance(zeilen, list):
+        raise ValueError("Leser-Format")
+    for zeile in zeilen:
+        if not isinstance(zeile, dict):
+            raise ValueError("Leser-Format")
+        for feld in textfelder:
+            if not isinstance(zeile[feld], str):
+                raise ValueError("Leser-Format")
+        prozent = zeile["prozent"]
+        if prozent is not None and (type(prozent) not in (int, float)
+                                    or not math.isfinite(prozent)):
+            raise ValueError("Leser-Format")
+        for feld in ("stand", "reset"):
+            wert = zeile[feld]
+            if wert is not None:
+                if not isinstance(wert, str):
+                    raise ValueError("Leser-Format")
+                zeit = datetime.fromisoformat(wert)
+                if zeit.utcoffset() is None:
+                    raise ValueError("Leser-Format")
+                # Auch die spaetere Umrechnung muss innerhalb des Schutzes gehen.
+                zeit.astimezone(ZONE).astimezone(timezone.utc)
+
+
+def lies(*, jetzt=None):
+    """Ein Leser-Aufruf; aus und Prozessfehler sind unlesbar, ohne Rohtexte.
+
+    Ohne ausdrueckliches `jetzt` liest der Leser mit seiner eigenen Uhr (nach dem
+    Abruf); die Bewertung nimmt ihre Uhr ebenfalls erst danach.
+    """
+    if os.environ.get("KS_KONTINGENT_LESEN") == "aus":
+        grund = "KS_KONTINGENT_LESEN=aus: nicht gelesen"
+    else:
+        try:
+            leser = lesen
+            if leser is None:
+                from cockpit_orca_limits import lesen as leser
+            stand = leser() if jetzt is None else leser(jetzt=jetzt)
+            if not isinstance(stand, dict):
+                raise ValueError("Leser-Format")
+            grund = stand["hinweis"]
+            if not isinstance(stand["lesbar"], bool) or not isinstance(grund, str):
+                raise ValueError("Leser-Format")
+            if stand["lesbar"]:
+                _pruefe_zeilen(stand["konten"], ("konto",))
+                _pruefe_zeilen(stand["anbieter"], ("anbieter", "fenster"))
+                return stand
+        except subprocess.TimeoutExpired:
+            grund = "Orca antwortet nicht innerhalb der Leser-Zeitgrenze"
+        except OSError:
+            grund = "Orca-Aufruf nicht moeglich"
+        except subprocess.CalledProcessError:
+            grund = "Orca-Aufruf nicht erfolgreich"
+        except Exception:  # noqa: BLE001
+            # Systemgrenze zu Orca: auch unerwartete Leser-/Dekodierfehler
+            # lassen den Merker gelten; Rohtexte koennen Kontodaten enthalten.
+            grund = "Orca-Stand nicht lesbar"
+    _hinweis(grund)
+    return dict(lesbar=False, hinweis=grund, konten=[], anbieter=[])
+
+
+def stand_wert(kontingent):
+    """`None` = selbst lesen, `False` = nicht lesen, sonst der hineingereichte Stand."""
+    if kontingent is None:
+        return lies()
+    if kontingent is False:
+        return None
+    return kontingent
+
+
+def uebersprungen_meldung(wert):
+    """Meldung fuer ein wegen leer uebersprungenes Konto (nie AUSFALL/FEHLER)."""
+    return ("[kontingent] HINWEIS: %s übersprungen; Quelle %s; Stand %s; "
+            "zurück am %s" % (wert["konto"], wert["quelle"],
+                              _anzeige_zeit(wert["stand"]),
+                              _kurze_zeit(wert["bis"])))
+
+
+def override_meldung(wert):
+    """Meldung fuer einen ausdruecklich gesetzten Pruefer auf leerem Konto."""
+    return ("[kontingent] HINWEIS: %s ist leer; Override läuft trotzdem; "
+            "Quelle %s; Stand %s; zurück am %s"
+            % (wert["konto"], wert["quelle"], _anzeige_zeit(wert["stand"]),
+               _kurze_zeit(wert["bis"])))
+
+
+def zeitpunkt(wert):
+    """Rueckkehr als UTC-Zeitpunkt; keine Wanduhrvergleiche in der Doppelstunde."""
+    if isinstance(wert, dict):
+        wert = wert["bis"]
+    if wert is None:
+        return None
+    if isinstance(wert, str):
+        wert = datetime.fromisoformat(wert)
+    return wert.astimezone(timezone.utc)
+
+
+def merker_zeit(stempel):
+    """Unveraenderten Sekunden-Stempel des Merkers als Zeitpunkt lesen."""
+    return None if stempel is None else datetime.fromtimestamp(stempel, timezone.utc)
+
+
+def zeit_wahl(werte, *, spaeteste=False):
+    """Fruehesten/spaetesten vorhandenen Zeitpunkt waehlen, erst danach rendern."""
+    zeiten = [zeitpunkt(w) for w in werte if w is not None]
+    return (max if spaeteste else min)(zeiten, default=None)
+
+
+def frueheste_rueckkehr(eintraege, zulaessig):
+    """Nur fuer diesen Aufruf zulaessige Leer-Tupel (cli, Modell, Familie, bis)."""
+    return zeit_wahl(e[3] for e in eintraege if zulaessig(e))
+
+
+def _zonen_zusatz(zeit):
+    """Doppelte Herbststunde eindeutig machen; UTC-Fallback bleibt sichtbar."""
+    if ZONE is timezone.utc:
+        return " UTC"
+    if zeit.replace(fold=0).utcoffset() != zeit.replace(fold=1).utcoffset():
+        return zeit.strftime(" %Z")
+    return ""
+
+
+def bis_kurz(wert):
+    """Berliner `YYYY-MM-DD HH:MM`; Zone bei Doppelstunde oder ohne tzdata."""
+    bis = zeitpunkt(wert)
+    if bis is None:
+        return None
+    zeit = bis.astimezone(ZONE)
+    return zeit.strftime("%Y-%m-%d %H:%M") + _zonen_zusatz(zeit)
+
+
+def _kurze_zeit(wert):
+    if wert is None:
+        return "unbekannt"
+    zeit = _zeit(wert)
+    return zeit.strftime("%d.%m. %H:%M") + _zonen_zusatz(zeit)
+
+
+def _zeit(wert):
+    return None if wert is None else datetime.fromisoformat(wert).astimezone(ZONE)
+
+
+def _iso(wert):
+    return None if wert is None else wert.astimezone(ZONE).isoformat()
+
+
+def _fenster(zeile, jetzt):
+    prozent = zeile["prozent"]
+    stand, reset = _zeit(zeile["stand"]), _zeit(zeile["reset"])
+    wert = dict(status="ungewiss", hinten=False, bis=None, prozent=prozent,
+                stand=_iso(stand), reset=_iso(reset), grund="Zahl unbekannt")
+    if prozent is None:
+        return wert
+    # Verstrichene Zeit statt Wanduhrzeit: der Herbst-Tag hat 25 Stunden.
+    jetzt_utc = jetzt.astimezone(timezone.utc)
+    stand_utc = None if stand is None else stand.astimezone(timezone.utc)
+    reset_utc = None if reset is None else reset.astimezone(timezone.utc)
+    if reset_utc is not None and reset_utc <= jetzt_utc:
+        wert["grund"] = "Reset erreicht; neue Messung fehlt"
+        return wert
+    frisch = (stand_utc is not None and stand_utc <= jetzt_utc
+              and jetzt_utc - stand_utc <= EIN_TAG)
+    if prozent >= VOLL:
+        if reset is not None and frisch:
+            wert.update(status="leer", bis=_iso(reset), grund="Fenster ausgeschoepft")
+        else:
+            wert.update(hinten=True, grund="Voller Stand alt oder Reset unbekannt")
+    elif reset is not None and frisch:
+        wert.update(status="ok", grund="Rest im gemessenen Fenster")
+    else:
+        wert["grund"] = "Stand alt oder Reset unbekannt"
+    return wert
+
+
+def _rang(wert):
+    rang = 3 if wert["status"] == "leer" else 2 if wert["hinten"] else 1 if wert["status"] == "ungewiss" else 0
+    bis = _zeit(wert["bis"])
+    return rang, bis.timestamp() if bis is not None else 0
+
+
+def bewerte(stand, cli, model, konto, *, jetzt=None):
+    """Schlechtestes Fenster entscheidet; Claude-Zahlen nur zur Anzeige."""
+    jetzt = datetime.now(ZONE) if jetzt is None else jetzt.astimezone(ZONE)
+    basis = dict(konto=konto, cli=cli, model=model, status="ungewiss", hinten=False,
+                 bis=None, prozent=None, stand=None, reset=None, quelle=QUELLE,
+                 grund="Keine Leser-Zeile", fenster=[])
+    if not stand["lesbar"]:
+        basis.update(status="fehler", grund=stand["hinweis"])
+        return basis
+    namen = {"openai": "ChatGPT/Codex", "opencode-go": "opencode-go",
+             "agy": "Agy (Gemini)", "commandcode": "Command Code"}
+    if konto == "claude:anthropic":
+        zeilen = stand["konten"]
+        zuordnung = "Claude: Zuordnung zum Kindprozess offen"
+    else:
+        name = namen.get(konto)
+        zeilen = [z for z in stand["anbieter"] if name is not None and z["anbieter"] == name]
+        zuordnung = ("Agy: Zahl gilt nur fuer Gemini" if konto == "agy" and
+                     not model.startswith("agy/gemini-") else None)
+    basis["fenster"] = zeilen
+    if zeilen:
+        basis.update(max((_fenster(z, jetzt) for z in zeilen), key=_rang))
+    if zuordnung is not None:
+        basis.update(status="ungewiss", hinten=False, bis=None, grund=zuordnung)
+    elif konto == "commandcode":
+        basis.update(status="ungewiss", grund="Keine Limit-Quelle")
+    return basis
+
+
+def _registry_hinweis(text):
+    _hinweis(text.replace("AUSFALL", "nicht erreichbar").replace("FEHLER", "Problem"))
+
+
+def _kandidaten():
+    return (model_registry.alle_kandidaten(melder=_registry_hinweis)
+            + model_registry.zen_reserve_kandidaten(melder=_registry_hinweis))
+
+
+def konten_ohne_zahl(stand, kandidaten=None, *, jetzt=None):
+    """Freigegebene Konten ohne Zahl/Zuordnung, nicht bloss veraltete Zahlen."""
+    kandidaten = _kandidaten() if kandidaten is None else kandidaten
+    out, gesehen = [], set()
+    for k in kandidaten:
+        key = model_registry.konto(k["model"], k["cli"])
+        w = bewerte(stand, k["cli"], k["model"], key, jetzt=jetzt)
+        luecke = (not w["fenster"] or all(z["prozent"] is None for z in w["fenster"])
+                  or key == "claude:anthropic" or
+                  (key == "agy" and not k["model"].startswith("agy/gemini-")))
+        ident = (key, w["grund"])
+        if w["status"] == "ungewiss" and luecke and ident not in gesehen:
+            gesehen.add(ident)
+            out.append(dict(konto=key, grund=w["grund"]))
+    return out
+
+
+def _anzeige_zeit(wert):
+    return "unbekannt" if wert is None else _zeit(wert).strftime("%d.%m.%Y %H:%M %Z")
+
+
+def main(argv=None, *, jetzt=None, kandidaten=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Stand als JSON anzeigen")
+    args = parser.parse_args(argv)
+    jetzt = None if jetzt is None else jetzt.astimezone(ZONE)
+    stand = lies(jetzt=jetzt)
+    jetzt = datetime.now(ZONE) if jetzt is None else jetzt
+    kandidaten = _kandidaten() if kandidaten is None else kandidaten
+    konten, gesehen = [], set()
+    for k in kandidaten:
+        key = model_registry.konto(k["model"], k["cli"])
+        w = bewerte(stand, k["cli"], k["model"], key, jetzt=jetzt)
+        ident = (key, w["status"], w["grund"])
+        if ident not in gesehen:
+            gesehen.add(ident)
+            konten.append(w)
+    ohne = konten_ohne_zahl(stand, kandidaten, jetzt=jetzt)
+    bericht = dict(konten=konten, konten_ohne_zahl=ohne, hinweis=FENSTER_HINWEIS)
+    if args.json:
+        print(json.dumps(bericht, ensure_ascii=False))
+    else:
+        print("[kontingent] HINWEIS: " + FENSTER_HINWEIS)
+        for w in konten:
+            print(f'[kontingent] HINWEIS: {w["konto"]}: {w["status"]}; Prozent {w["prozent"]}; '
+                  f'Stand {_anzeige_zeit(w["stand"])}; zurueck {_anzeige_zeit(w["bis"])}; '
+                  f'Quelle {w["quelle"]}; {w["grund"]}')
+            for z in w["fenster"]:
+                label = z["konto"] if w["konto"] == "claude:anthropic" else z["fenster"]
+                if not label:
+                    continue  # Command Code hat keine Fensterzeile (leere Quelle)
+                print(f'[kontingent] HINWEIS: {label}: Prozent {z["prozent"]}; '
+                      f'Stand {_anzeige_zeit(z["stand"])}; Reset {_anzeige_zeit(z["reset"])}; Quelle {QUELLE}')
+        print("[kontingent] HINWEIS: Konten ohne Zahl")
+        for w in ohne:
+            print(f'[kontingent] HINWEIS: {w["konto"]}: {w["grund"]}')
+    return 0 if stand["lesbar"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

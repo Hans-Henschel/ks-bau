@@ -139,7 +139,7 @@ def test_beispiel_4_exit3_wechselt_modell_mit_ausschluss_und_ursache(monkeypatch
         return subprocess.CompletedProcess(cmd, 3, "", "")
 
     monkeypatch.setattr(gp.subprocess, "run", build_run)
-    monkeypatch.setattr(gp, "_lies_wahl_bericht", lambda *args: (None, None))
+    monkeypatch.setattr(gp, "_lies_wahl_bericht", lambda *args, **kw: (None, None))
     gp.build_node(state)
     assert seen[0][seen[0].index("--modellwahl") + 1] == "bauer"
     assert seen[0][seen[0].index("--bau-ausschluss") + 1] == "modell=opencode:gescheitert"

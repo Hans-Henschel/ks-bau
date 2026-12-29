@@ -316,7 +316,12 @@ class Aussen:
     # -- Modell ------------------------------------------------------------
     def kandidaten(self):
         import eskalation
-        return eskalation.kandidaten("prozess")
+        statistik = {}
+        liste = eskalation.kandidaten("prozess", statistik=statistik)
+        leer = statistik.get("kontingent_leer") or []
+        # Ergebnis-Metadaten dieses Aufrufs, kein wiederverwendeter Leser-Stand.
+        self.kontingent_leer = leer
+        return liste
 
     def routing_freigegebene(self):
         import modellkarte
@@ -461,6 +466,14 @@ def modell_waehlen(aussen, ausgeschlossen=()):
             start: tuple[str, str] = (k["cli"], model_registry.startname(k["model"]))
             if start not in versucht:
                 return start
+    import kontingent_stand
+    bis = kontingent_stand.frueheste_rueckkehr(
+        getattr(aussen, "kontingent_leer", ()),
+        lambda e: (e[0], e[1]) in traeger
+        and (e[0], model_registry.startname(e[1])) not in versucht)
+    if bis is not None:
+        raise WorkerFehler("kein routing-Modell: Kontingent leer; frueheste Rueckkehr %s"
+                           % kontingent_stand.bis_kurz(bis))
     raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing' "
                        "(%d Traeger in der Karte, %d rufbare Kandidaten, Schnitt leer)"
                        % (len(traeger), len(kandidaten)))
