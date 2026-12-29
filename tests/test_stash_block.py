@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import runpy
+import shutil
 import subprocess
 import sys
 import time
@@ -55,10 +56,14 @@ def test_verwerfen_echter_haken_rot_und_gruen(tmp_path):
     (repo / "f").write_text("eins\n")
     _git(repo, "add", "f")
     _git(repo, "commit", "-qm", "eins")
+    start = time.perf_counter()
     green = _hook("git reset --hard", repo)
+    green_ms = 1000 * (time.perf_counter() - start)
     assert green.returncode == 0, green.stderr
     (repo / "f").write_text("zwei\n")
+    start = time.perf_counter()
     red = _hook("git reset --hard", repo)
+    print(f"Haken gesamt: sauber {green_ms:.2f} ms; Verlust {1000 * (time.perf_counter() - start):.2f} ms")
     assert red.returncode == 2, (red.stdout, red.stderr)
     reason = json.loads(red.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
     # V7: Windows-Textausgabe uebersetzt LF zu CRLF; Inhalt bleibt exakt gleich.
@@ -763,22 +768,189 @@ def test_verwerfen_audit_durchlaesse(verwerfen_repos, tmp_path, monkeypatch):
         assert word in entry["luecke"], word
 
 
-def test_verwerfen_viele_ignorierte_dateien():
-    # N4: count path equality operations, never enforce a machine-dependent wall clock.
-    # Naechster Test: vergleich_55; only tiny real trees, no complexity bound.
+def test_verwerfen_viele_ignorierte_dateien(audit2_repos):
+    # V7: Auftrag fordert Ergebnis und Messung am echten Einstieg, keine interne Vergleichszahl.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    repo = audit2_repos["gross"]
+    start = time.perf_counter()
+    assert verwerfen_grund("git switch -f other", str(repo)) is None
+    assert verwerfen_grund("git clean -fdx", str(repo))
+    print(f"Grosser ignorierter Ordner, zwei Kern-Aufrufe: {time.perf_counter() - start:.3f}s")
+
+
+@pytest.fixture(scope="module")
+def audit2_repos(tmp_path_factory):
+    # Ein Aufbau, lokale Kopien ohne neue Prozesse; alle Pruefungen sind lesend.
+    root = tmp_path_factory.mktemp("audit2")
+    base = root / "vorlage"
+    base.mkdir()
+    _git(base, "init", "-qb", "main")
+    for key, value in (("core.autocrlf", "false"), ("user.name", "test"), ("user.email", "test@example.invalid")):
+        _git(base, "config", key, value)
+    for name in ("f", "g", "bär.txt"):
+        _schreib(base, name, "eins\n")
+    _schreib(base, ".gitignore", "ign/\n")
+    _git(base, "add", ".")
+    _git(base, "commit", "-qm", "basis")
+    _git(base, "checkout", "-qb", "other")
+    for name in ("u.py", "ign/target", "neu/modul.py", "konflikt/kind", "datei"):
+        _schreib(base, name, "ziel\n")
+    _git(base, "add", "-f", ".")
+    _git(base, "commit", "-qm", "ziel")
+    _git(base, "checkout", "-q", "main")
+    repos = {}
+    for state in ("sauber", "ueber", "daneben", "konflikt", "quellegleich", "indexweg", "umlaut", "rename", "gross", "verlust"):
+        repo = root / state
+        shutil.copytree(base, repo)
+        repos[state] = repo
+    for name in ("u.py", "ign/target"):
+        _schreib(repos["ueber"], name)
+        _schreib(repos["verlust"], name)
+    _schreib(repos["verlust"], "f")
+    for name in ("ign/x", "neu/notiz.txt"):
+        _schreib(repos["daneben"], name)
+    (repos["daneben"] / "konflikt").mkdir()  # leer ist kein Verlust
+    _schreib(repos["konflikt"], "konflikt")
+    _schreib(repos["konflikt"], "datei/kind")
+    _schreib(repos["quellegleich"], "f")
+    _git(repos["quellegleich"], "add", "f")
+    _schreib(repos["quellegleich"], "f", "eins\n")
+    _git(repos["indexweg"], "rm", "--cached", "f")
+    _schreib(repos["indexweg"], "f")
+    _schreib(repos["umlaut"], "bär.txt")
+    (repos["rename"] / "f").rename(repos["rename"] / "umbenannt")
+    _git(repos["rename"], "add", "-N", "umbenannt")
+    # Viele echte Dateien statt eines vorgeschriebenen inneren Algorithmus.
+    for i in range(5000):
+        _schreib(repos["gross"], f"ign/{i}")
+    before = _abdruck(repos.values())
+    yield repos
+    assert _abdruck(repos.values()) == before, "Audit2-Pruefung hat Repos veraendert"
+
+
+def test_verwerfen_audit2_durchlaesse(verwerfen_repos, audit2_repos, tmp_path, monkeypatch):
+    # Verify RED: unquotierte Einsetzung zerreisst checkout; Glob-Ueberschreiben fehlt.
+    # Nachbar: audit_durchlaesse prueft N1-N14, nicht K1-K9 aus Audit 2.
     from scripts.hooks.checks import git_verwerfen as core
-    class Counted(str):
-        comparisons = 0
-        __hash__ = str.__hash__
-        def __eq__(self, other):
-            Counted.comparisons += 1
-            return super().__eq__(other)
-    files = {Counted(f"ign/{i}") for i in range(20_000)}
-    targets = {Counted(f"tracked/{i}") for i in range(2_000)}
-    files.update(("parent/child", "folder", "same"))
-    targets.update(("parent", "folder/child", "same"))
-    assert core.overlap_count(files, targets) == 3
-    assert Counted.comparisons < 10 * (len(files) + len(targets))
+    failures = []
+
+    def check(label, command, folder, expected, shell="bash"):
+        try:
+            actual = bool(core.verwerfen_grund(command, str(folder), shell))
+        except Exception as exc:  # noqa: BLE001 - jeder Fall muss ein Urteil liefern
+            failures.append((label, command, type(exc).__name__))
+        else:
+            if actual != expected:
+                failures.append((label, command, expected, actual))
+
+    clean = verwerfen_repos["sauber"][0]
+    for state, expected in (("geaendert", True), ("sauber", False)):
+        repo = verwerfen_repos[state][0]
+        for command in (
+            "git checkout $(git merge-base HEAD origin/main) -- .",
+            "git restore --source=$(git rev-parse HEAD) .",
+            "git reset -q $(git rev-parse HEAD) --hard",
+            "git checkout `git rev-parse HEAD` -- .",
+            "echo $(git restore .)",
+        ):
+            check("K4-bash", command, repo, expected)
+        for command in ("git checkout $(git rev-parse HEAD) -- .", "git checkout (git rev-parse HEAD) -- .", "echo ok; git checkout (git rev-parse HEAD) -- .", "echo $(git restore .)", 'echo "$(git restore .)"'):
+            check("K4-PS", command, repo, expected, "powershell")
+        for shell in ("bash", "powershell"):
+            for command in (
+                f'(cd "{clean.as_posix()}" || exit 1); git reset --hard',
+                f'cd "{repo.as_posix()}" || exit 1 && git reset --hard',
+                f'cd "{repo.as_posix()}" || (echo fail; exit 1); git reset --hard',
+                '(export GIT_DIR=x); git reset --hard',
+                'export GIT_DIR=x; unset GIT_DIR; git reset --hard',
+            ):
+                if shell == "powershell" and "export" in command:
+                    continue  # Bash-export ist keine PS-Umgebungszuweisung.
+                check("K5", command, clean if command.startswith("cd ") else repo, expected, shell)
+        for command in (
+            '($env:GIT_DIR = "x"); git reset --hard',
+            '$env:GIT_DIR = "x"; Remove-Item Env:GIT_DIR; git reset --hard',
+        ):
+            check("K5-PS-env", command, repo, expected, "powershell")
+        for interpreter in ("powershell", "powershell -NoProfile", "powershell -InputFormat Text -NoProfile", "powershell -ExecutionPolicy Bypass -NoProfile"):
+            check("K7-PS", interpreter + ' "git reset --hard"', repo, expected)
+        check("K7-cmd", f'cmd //c \'cd /d "{repo.as_posix()}" & git reset --hard\'', clean, expected)
+        for command in ("cat <<'EOF' | bash\ngit reset --hard\nEOF", "bash <<'EOF'\ngit reset --hard\nEOF", "bash -s -- arg <<'EOF'\ngit reset --hard\nEOF"):
+            check("K6-shell", command, repo, expected)
+        check("K9-magic", "git checkout HEAD -- . ':!g'", repo, expected)
+        check("K2-source", "git restore --source=HEAD .", repo, expected)
+        # Nicht vorhandenes cd bleibt absichtlich unbestimmbar (clone kann es vorher anlegen).
+        check("Grenze", "cd noch-nicht-vorhanden; git reset --hard", repo, False)
+    for state, expected in (("ueber", True), ("sauber", False)):
+        repo = audit2_repos[state]
+        for command in ("git checkout other -- '*.py'", "git checkout other -- ':(glob)**/*.py'", "git checkout other -- . ':!g'", "git switch -f other"):
+            check("K1", command, repo, expected)
+    check("K1-Datei-Ordner", "git switch -f other", audit2_repos["konflikt"], True)
+    check("K1-Datei-Ordner-Glob", "git checkout other -- ':(glob)**/kind'", audit2_repos["konflikt"], True)
+    for state, expected in (("indexweg", True), ("sauber", False)):
+        check("K3", "git restore -SW .", audit2_repos[state], expected)
+    specs = tmp_path / "pfade"
+    specs.write_text('"b\\303\\244r.txt"\n', encoding="utf-8")
+    for state, expected in (("umlaut", True), ("sauber", False)):
+        check("K9-Umlaut", f'git restore --pathspec-from-file="{specs.as_posix()}"', audit2_repos[state], expected)
+    check("K9-Rename-Y", "git restore .", audit2_repos["rename"], True)
+    # K8: nativer Windows-Lauf prueft /tmp am echten Temp-Ort, POSIX bleibt /tmp.
+    if sys.platform == "win32":
+        import tempfile
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(clean.parent))
+        for state, expected in (("geaendert", True), ("sauber", False)):
+            repo = verwerfen_repos[state][0]
+            relative = repo.relative_to(clean.parent.parent).as_posix()
+            monkeypatch.setattr(tempfile, "gettempdir", lambda: str(clean.parent.parent))
+            check("K8", f'cd "/tmp/{relative}" && git reset --hard', clean, expected)
+        assert tempfile.gettempdir() == str(clean.parent.parent)
+    original = core.git_result
+    tree_failures = []
+
+    def failed_tree(cwd, *args):
+        if args[0] == "ls-tree":
+            tree_failures.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "test")
+        return original(cwd, *args)
+
+    monkeypatch.setattr(core, "git_result", failed_tree)
+    # K9: derselbe Befehl hat versionierten Verlust UND benoetigt Ueberschreib-Pruefung.
+    check("K9-belegter-Verlust", "git reset --hard other", audit2_repos["verlust"], True)
+    assert tree_failures, "Ueberschreib-Abfrage muss tatsaechlich scheitern"
+    assert failures == [], failures
+
+
+def test_verwerfen_audit2_kein_falscher_alarm(verwerfen_repos, audit2_repos):
+    # Nachbar: weitere_faelle hat keinen ignorierten Geschwisterpfad/Quellgleichheit.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    failures = []
+    dirty = verwerfen_repos["geaendert"][0]
+    clean = verwerfen_repos["sauber"][0]
+    cases = [
+        ("K1-Geschwister", "git switch -f other", audit2_repos["daneben"], "bash"),
+        ("K1-Ausschluss", "git checkout other -- . ':!ign/target' ':!u.py'", audit2_repos["ueber"], "bash"),
+        ("K1-leer-und-Glob", "git checkout other -- ':(glob)**/*.py'", audit2_repos["daneben"], "bash"),
+        ("K2-gleich", "git restore --source=HEAD f", audit2_repos["quellegleich"], "bash"),
+        ("K2-gleich-glob", "git restore --source=HEAD .", audit2_repos["quellegleich"], "bash"),
+        ("K5-subshell", f'(cd "{dirty.as_posix()}" || exit 1); git reset --hard', clean, "bash"),
+        ("K5-Resume-Scope", f'cd "{clean.as_posix()}" || (echo fail; exit 1); git reset --hard', dirty, "bash"),
+        ("K5-zwei-Merker", "export GIT_DIR=x GIT_INDEX_FILE=y; unset GIT_DIR; git reset --hard", dirty, "bash"),
+        ("K6-Text", "bash build.sh && cat > notiz.md <<'EOF'\ngit reset --hard\nEOF", dirty, "bash"),
+        ("K6-Text-semikolon", "bash build.sh; cat <<'EOF'\ngit reset --hard\nEOF", dirty, "bash"),
+        ("K6-Skript-liest-Datei", "bash build.sh <<'EOF'\ngit reset --hard\nEOF", dirty, "bash"),
+        ("K7-pwsh-Datei", 'pwsh -NoProfile "git reset --hard"', dirty, "bash"),
+    ]
+    for keyword in ("else", "elseif ($ok)", "try", "catch", "finally", "do"):
+        cases.append(("K7-bedingt", f'{keyword} {{ cd "{dirty.as_posix()}" }}; git reset --hard', clean, "powershell"))
+    for label, command, repo, shell in cases:
+        try:
+            reason = verwerfen_grund(command, str(repo), shell)
+        except Exception as exc:  # noqa: BLE001 - Fehler ist kein sicheres Urteil
+            failures.append((label, command, type(exc).__name__))
+        else:
+            if reason:
+                failures.append((label, command, reason))
+    assert failures == [], failures
 
 
 def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):

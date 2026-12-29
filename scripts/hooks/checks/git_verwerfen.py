@@ -6,14 +6,19 @@ Abweichungen: nur D1-Verben; unbestimmbare Ordner laufen durch; keine
 Zeitbudgets oder Laengen-Deckel; vorherige Schreibbefehle aendern das Urteil
 nicht; X/Y-Verlust statt pauschal dirty; einzelne checkout-Datei bleibt frei;
 PowerShell/cmd/Windows-Pfade; deutsche Meldung ohne Stash-Rat; keine CLI/Haken-Huelle.
-Runde 2: Umleitungen ohne Leerzeichen; cd bleibt nach || fuer die Folgeliste
-bekannt (rechter Fehlerzweig nutzt alten Ordner); fuehrendes unquotiertes ~;
-Shell-Kurzflags/Here-Strings; einfache Bash-Klammerlisten; GIT-Umgebung je Befehl.
+Runde 3: Ueberschreiben nur bei echten Dateien/Pfadkonflikten, keine leeren
+oder bloss gleichnamigen Ordner; Git selbst waehlt Glob-/Magic-Pfade aus.
+restore vergleicht Arbeitsdateien auch mit der Quelle; -SW nutzt ohne Quelle HEAD.
+Einsetzungen bleiben Argumente, innere Befehle werden getrennt geprueft.
+Ordner, cd-Fehlerzweig und GIT-Merker gelten je Verschachtelung; unset hebt sie auf.
+Heredocs gehoeren zur eigenen Pipeline. PS-Kontrollbloecke, cmd-& und implizites
+powershell-Command; /tmp unter Windows folgt tempfile statt einem festen Pfad.
+UTF-8-Oktalpfade und beide Rename-Spalten; belegter Verlust bleibt bei Teilfehlern.
 Unaufloesbare Ziele pruefen weiter versionierte Aenderungen; ohne Ziel HEAD.
-Ueberschreib-Pruefung mit Pfad-Mengen/Eltern statt Datei-Kreuzprodukt; ohne
-Pfadgrenze ab Repo-Wurzel. Ein Einzelfehler hebt belegten Verlust nicht auf.
+Aufwand linear in Dateipfaden/Komponenten, kein Datei-Kreuzprodukt.
 Nur lesende Git-Aufrufe, GIT_OPTIONAL_LOCKS=0. Shell-Text wird nie ausgefuehrt.
 Grenzen: keine Variablen-Aufloesung, Aliase, Skripte oder rm; Tiefe wie craft (4).
+cd in noch nicht vorhandene Ordner bleibt unbestimmbar (z.B. nach git clone).
 
 MIT License
 
@@ -44,6 +49,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
@@ -127,7 +133,7 @@ def prepare(command: str) -> str:
     out: list[str] = []
     stack: list[str] = []  # Open contexts: '"' (double quotes), ")" (a substitution or subshell inside one), "`".
     pending: list[tuple[str, bool, str]] = []  # Heredocs whose bodies start at the next line: (delimiter, tabs, kind).
-    line_start, shell_line = 0, False
+    line_start = 0
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -210,10 +216,9 @@ def prepare(command: str) -> str:
         elif command.startswith("<<", i) and not command.startswith("<<<", i):
             match = HEREDOC.match(command, i)
             if match is not None:
-                if not pending:
-                    # A shell named anywhere on the line, before or after `<<`, reads the body.
-                    line_end = command.find("\n", i)
-                    shell_line = names_shell(command[line_start : n if line_end < 0 else line_end])
+                # Each redirection belongs to its own pipeline, even on one line.
+                line_end = command.find("\n", i)
+                shell_line = pipeline_shell(command[line_start : n if line_end < 0 else line_end], i - line_start)
                 quoted = bool(match.group(2) or match.group(4))
                 kind = "shell" if shell_line else "data" if quoted else "expand"
                 pending.append((match.group(3) or match.group(5), match.group(1) == "-", kind))
@@ -254,8 +259,55 @@ def _heredoc_bodies(command: str, i: int, pending: list[tuple[str, bool, str]], 
     return i
 
 
-def names_shell(text: str) -> bool:
-    return any(command_name(word) in SHELLS for word in re.split(r"[\s|;&()]+", text))
+def pipeline_shell(text: str, position: int) -> bool:
+    """Find shell readers in this heredoc's pipeline, respecting quotes and lists."""
+    # Character offsets of list separators, not pipes, delimit the owning pipeline.
+    quote = None
+    start, end, i = 0, len(text), 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if char in "'\"":
+            if quote is None:
+                quote = char
+            elif quote == char:
+                quote = None
+        elif quote is None and (char == ";" or text[i:i + 2] in ("&&", "||") or (char == "&" and text[i - 1:i] != ">")):
+            width = 2 if text[i:i + 2] in ("&&", "||") else 1
+            if i < position:
+                start = i + width
+            else:
+                end = i
+                break
+            i += width
+            continue
+        i += 1
+    lexer = shlex.shlex(text[start:end], posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        for kind, segment in parse(list(lexer)):
+            if kind != "cmd" or segment is None:
+                continue
+            argv, _, _ = strip_prefix(segment.argv, None)
+            if not argv or command_name(argv[0]) not in SHELLS or shell_command_string(argv) is not None:
+                continue
+            # A script filename consumes the shell input; -s explicitly reads stdin.
+            i, stdin_script = 1, False
+            while i < len(argv) and argv[i].startswith(("-", "+")) and argv[i] != "--":
+                flag = argv[i]
+                if flag.startswith("-") and not flag.startswith("--"):
+                    stdin_script = stdin_script or "s" in flag[1:]
+                i += 2 if flag in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+            if i < len(argv) and argv[i] == "--":
+                i += 1
+            if stdin_script or i == len(argv):
+                return True
+    except ValueError:
+        return False  # Incomplete external shell text has no established heredoc reader.
+    return False
 
 
 def word_start(text: str, i: int) -> bool:
@@ -276,13 +328,14 @@ def tokenize(command: str, shell: str = "bash") -> list[str]:
     """Shell words and operators, close enough to bash for finding commands."""
     if shell in ("powershell", "cmd"):
         return powershell_tokens(command)
-    text = prepare(command).replace("\n", " \n ").replace("`", " ` ")
+    text, expansions = protect_substitutions(prepare(command))
+    text = text.replace("\n", " \n ").replace("`", " ` ")
     lexer = shlex.shlex(text, posix=True, punctuation_chars="".join(sorted(OPERATOR_CHARS | {"<", ">"})))
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""  # bash starts a comment only at a word's start; the parser handles that.
     try:
-        return list(lexer)
+        return [restore_substitutions(token, expansions) for token in lexer]
     except ValueError:
         # Unbalanced quotes: still find the operators, so `git reset --hard; echo 'oops` is checked.
         tokens: list[str] = []
@@ -291,7 +344,50 @@ def tokenize(command: str, shell: str = "bash") -> list[str]:
                 tokens.append(part)
             else:
                 tokens += part.split()
-        return tokens
+        return [restore_substitutions(token, expansions) for token in tokens]
+
+
+def substitution_end(text: str, start: int) -> int:
+    """One balanced parenthesized expression, with quotes/escapes kept inside it."""
+    depth, quote, i = 1, None, start + 1
+    while i < len(text):
+        char = text[i]
+        if char in ("\\", "`") and quote != "'":
+            i += 2
+            continue
+        if char in "'\"":
+            if quote is None:
+                quote = char
+            elif quote == char:
+                quote = None
+        elif quote is None:
+            depth += (char == "(") - (char == ")")
+            if not depth:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def protect_substitutions(text: str) -> tuple[str, dict[str, str]]:
+    """Hide live substitutions from shlex operators, not from later classification."""
+    out: list[str] = []
+    expansions: dict[str, str] = {}
+    i = 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            end = substitution_end(text, i + 1)
+            marker = f"\ue010{len(expansions)}\ue011"
+            expansions[marker] = text[i:end]
+            out.append(marker)
+            i = end
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out), expansions
+
+
+def restore_substitutions(token: str, expansions: dict[str, str]) -> str:
+    return re.sub("\ue010[0-9]+\ue011", lambda match: expansions[match[0]], token)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -383,10 +479,7 @@ def substitutions(word: str) -> list[str]:
     i = 0
     while i < len(word):
         if word.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < len(word) and depth:
-                depth += {"(": 1, ")": -1}.get(word[j], 0)
-                j += 1
+            j = substitution_end(word, i + 1)
             found.append(word[i + 2 : j - 1])
             i = j
         elif word[i] == "`":
@@ -473,6 +566,18 @@ def powershell_tokens(command: str) -> list[str]:
 
     while i < len(command):
         c = command[i]
+        if command.startswith("$(", i) or (c == "(" and word):
+            start = i + 1 if c == "$" else i
+            end = substitution_end(command, start)
+            word.append(command[i:end] if c == "$" else "$" + command[i:end])
+            i = end
+            continue
+        if c == "(" and ps_argument_expression(tokens):
+            # PS argument-mode (...), but a leading (...) still opens a scope.
+            end = substitution_end(command, i)
+            word.append("$" + command[i:end])
+            i = end
+            continue
         if c == "@" and i + 1 < len(command) and command[i + 1] in "'\"":
             quote = command[i + 1]
             end = re.search(r"(?m)^" + re.escape(quote + "@"), command[i + 2:])
@@ -498,11 +603,21 @@ def powershell_tokens(command: str) -> list[str]:
                         continue
                     i += 1
                     break
+                if quote == '"' and command.startswith("$(", i):
+                    end = substitution_end(command, i + 1)
+                    text.append(command[i:end])
+                    i = end
+                    continue
                 if quote == '"' and command[i] == "`" and i + 1 < len(command):
                     i += 1
+                    if command.startswith("$(", i):
+                        text.append("$" + PAREN_MARK)
+                        i += 2
+                        continue
                 text.append(command[i])
                 i += 1
-            word.append(as_text("".join(text)))
+            value = "".join(text)
+            word.append(as_text(value) if quote == "'" else value.replace("~", TILDE_MARK))
             continue
         if c == "#" and not word:
             end = command.find("\n", i)
@@ -535,6 +650,15 @@ def powershell_tokens(command: str) -> list[str]:
     return tokens
 
 
+def ps_argument_expression(tokens: list[str]) -> bool:
+    """Parentheses after an argument-mode command are one argument, not a scope."""
+    start = len(tokens)
+    while start and tokens[start - 1] not in SEPARATORS | OPENERS | CLOSERS:
+        start -= 1
+    current = tokens[start:]
+    return bool(current) and command_name(current[0]) not in ("if", "elseif", "while", "for", "foreach", "switch")
+
+
 def command_name(word: str) -> str:
     return word.replace("\\", "/").rsplit("/", 1)[-1].lstrip("=").lower().removesuffix(".exe")
 
@@ -544,6 +668,8 @@ def dynamic(word: str) -> bool:
 
 
 def windows_path(path: str) -> str:
+    if os.name == "nt" and (path == "/tmp" or path.startswith("/tmp/")):
+        return os.path.join(tempfile.gettempdir(), path[5:]).replace("\\", "/")
     match = re.match(r"^/([a-zA-Z])(/.*)$", path)
     if match:
         return match[1].upper() + ":" + match[2]
@@ -661,7 +787,9 @@ def pathspecs(inv: Invocation, paths: list[str]) -> tuple[str, ...] | None:
         paths = text.split("\0") if inv.has("--pathspec-file-nul") else text.splitlines()
         if not inv.has("--pathspec-file-nul"):
             import ast
-            paths = [ast.literal_eval(p) if p.startswith('"') else p for p in paths]
+            paths = [ast.literal_eval('b' + p).decode("utf-8", "surrogateescape")
+                     if p.startswith('"') and p.isascii() else ast.literal_eval(p)
+                     if p.startswith('"') else p for p in paths]
         paths = [p for p in paths if p]
     paths = [expanded for path in paths for expanded in brace_paths(path)]
     if any(dynamic(p) for p in paths):
@@ -740,7 +868,10 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
         paths = pathspecs(inv, inv.after or inv.operands)
         if not paths:
             return None
-        return Risk(sub, here, paths, inv.value("-s", "--source"), index=staged)
+        source = inv.value("-s", "--source")
+        if source is None and staged:
+            source = "HEAD"
+        return Risk(sub, here, paths, source, index=staged)
     forced = inv.has("-f", "--force", "--discard-changes")
     if sub == "switch":
         return Risk(sub, here, target=target if target is not None else "HEAD") if forced else None
@@ -768,14 +899,27 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
         return Risk(sub, here, specs, target, index=forced or target is not None)
     return Risk(sub, here, target=target if target is not None else "HEAD") if forced else None
 
-def sets_git_env(argv: list[str], shell: str) -> bool:
-    """Only persistent assignments affect later commands, not echo arguments."""
+def update_git_env(active: set[str], argv: list[str], shell: str) -> None:
+    """Track each persistent repository variable, so unsetting one leaves the others."""
+    if not argv:
+        return
     if shell == "powershell":
-        return bool(argv and re.match(r"^\$env:GIT_", argv[0], re.IGNORECASE)
-                    and REPO_VARIABLE.match(argv[0][5:] + "="))
-    bare = bool(argv) and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) for word in argv)
-    setter = bool(argv) and (argv[0] == "export" or (argv[0] in ("declare", "typeset") and "-x" in argv))
-    return (bare or setter) and any(REPO_VARIABLE.match(word) for word in argv)
+        if argv[0].lower().startswith("$env:"):
+            name = argv[0][5:].partition("=")[0].upper()
+            if REPO_VARIABLE.match(name + "="):
+                active.add(name)
+        elif command_name(argv[0]) in ("remove-item", "ri"):
+            for word in argv[1:]:
+                if word.lower().startswith("env:"):
+                    active.discard(word[4:].upper())
+        return
+    if argv[0] == "unset":
+        active.difference_update(argv[1:])
+        return
+    bare = all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) for word in argv)
+    setter = argv[0] == "export" or (argv[0] in ("declare", "typeset") and "-x" in argv)
+    if bare or setter:
+        active.update(word.partition("=")[0] for word in argv if REPO_VARIABLE.match(word))
 
 
 def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0) -> list[Risk]:
@@ -783,7 +927,7 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
         return []
     risks: list[Risk] = []
     here = cwd
-    stack: list[str | None] = []
+    stack = []
     prev: str | None = None
     blocks = 0
     groups: list[bool] = []
@@ -792,13 +936,18 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
     # Right side of cd || runs at the old location; the following list uses X.
     resume: tuple[str | None, int] | None = None
     ps_control = False
-    git_env = False
+    git_env: set[str] = set()
     for kind, segment in parse(tokenize(as_shell_text(command), shell)):
+        if shell == "cmd" and kind == "bg":
+            kind = "sep"  # cmd's & is sequencing, never a background cd.
         was_cd, last_cd = last_cd, False
         if kind == "open":
-            stack.append(here)
+            stack.append((here, resume, before_cd, git_env.copy(), prev, blocks, ps_control, list(groups)))
+            resume, prev = None, None
+            before_cd = here
         elif kind == "close":
-            here = stack.pop() if stack else here
+            if stack:
+                here, resume, before_cd, git_env, prev, blocks, ps_control, groups = stack.pop()
         elif kind == "open-group":
             groups.append(prev in ("and", "or", "pipe") or blocks > 0 or ps_control)
             ps_control = False
@@ -819,13 +968,13 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
         elif kind in ("and", "sep", "bg"):
             if kind == "bg" and was_cd:
                 here = None
-            if kind in ("sep", "bg") and resume is not None and len(groups) == resume[1]:
+            if resume is not None and len(groups) == resume[1]:
                 here, resume = resume[0], None
             prev = kind if kind == "and" else None
         elif kind == "cmd" and segment is not None:
             first = segment.argv[0].lower()
             if shell == "powershell":
-                ps_control = ps_control or first in ("if", "for", "while", "foreach", "switch")
+                ps_control = ps_control or first in ("if", "for", "while", "foreach", "switch", "else", "elseif", "try", "catch", "finally", "do")
             else:
                 blocks += first in ("if", "while", "until", "for", "case", "select")
                 blocks = max(0, blocks - (first in ("fi", "done", "esac")))
@@ -834,11 +983,11 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                 raw = raw[2:]
             argv, where, fed = strip_prefix(raw, here)
             # Substitutions run even when the entire simple command is an assignment.
-            if shell == "bash" and not git_env:
+            if shell in ("bash", "powershell") and not git_env:
                 for word in raw:
                     for inner in substitutions(word):
                         risks += classify(inner, where, shell, depth + 1)
-            git_env = git_env or sets_git_env(raw, shell)
+            update_git_env(git_env, raw, shell)
             if not argv:
                 prev = None
                 continue
@@ -867,22 +1016,41 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                     for source in sources:
                         risks += classify(source, where, "bash", depth + 1)
                 elif name in ("pwsh", "powershell", "cmd"):
-                    for j, flag in enumerate(argv[1:], 1):
-                        lower = flag.lower()
-                        ps_flag = lower == "-c" or (len(lower) >= 3 and "-command".startswith(lower))
-                        if (name == "cmd" and lower in ("/c", "/k", "//c", "//k")) or (name != "cmd" and ps_flag):
-                            inner_shell = "powershell" if name != "cmd" else "cmd"
-                            rest = argv[j + 1:]
-                            if len(rest) == 1:
-                                inner = rest[0]
-                            else:
-                                inner = " ".join('"' + p.replace('"', '`"') + '"' if re.search(r"\s", p) else p for p in rest)
-                            risks += classify(inner, where, inner_shell, depth + 1)
-                            break
+                    rest = interpreter_command(argv)
+                    if rest:
+                        inner_shell = "powershell" if name != "cmd" else "cmd"
+                        if len(rest) == 1:
+                            inner = rest[0]
+                        else:
+                            inner = " ".join('"' + p.replace('"', '`"') + '"' if re.search(r"\s", p) else p for p in rest)
+                        risks += classify(inner, where, inner_shell, depth + 1)
                 elif name in ("eval", "invoke-expression", "iex"):
                     risks += classify(" ".join(argv[1:]), where, shell, depth + 1)
             prev = None
     return risks
+
+
+def interpreter_command(argv: list[str]) -> list[str]:
+    """Windows PowerShell defaults to Command; pwsh defaults to File."""
+    name = command_name(argv[0])
+    value_options = ("-executionpolicy", "-inputformat", "-outputformat", "-windowstyle", "-version", "-configurationname", "-workingdirectory", "-settingsfile")
+    i = 1
+    while i < len(argv):
+        lower = argv[i].lower()
+        if name == "cmd":
+            if lower in ("/c", "/k", "//c", "//k"):
+                return argv[i + 1:]
+        else:
+            if lower == "-c" or (len(lower) >= 3 and "-command".startswith(lower)):
+                return argv[i + 1:]
+            if lower in ("-file", "-f", "-encodedcommand", "-enc", "-e"):
+                return []
+            if not lower.startswith("-"):
+                return argv[i:] if name == "powershell" else []
+            if len(lower) > 2 and any(option.startswith(lower) for option in value_options):
+                i += 1
+        i += 1
+    return []
 
 
 def git_result(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -900,7 +1068,7 @@ def run_git(cwd: str, *args: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_files: bool = False) -> dict[str, int]:
+def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_files: bool = False, source: str | None = None) -> dict[str, int]:
     args = ["status", "--porcelain=v1", "-z", "--untracked-files=all" if all_files else "--untracked-files=no"]
     if all_files:
         args.append("--ignored")
@@ -911,11 +1079,12 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
         raise RuntimeError("git status fehlgeschlagen")
     counts = {"tracked": 0, "untracked": 0, "ignored": 0, "dirty": 0}
     entries = iter(status.split("\0"))
+    changed: set[str] = set()
     for entry in entries:
         if not entry:
             continue
         code = entry[:2]
-        if code[0] in "RC":
+        if "R" in code or "C" in code:
             next(entries, None)
         if code in ("??", "!!"):
             counts["untracked" if code == "??" else "ignored"] += 1
@@ -925,6 +1094,15 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
             x, y = code
             if (index and x not in " D") or y not in " D":
                 counts["tracked"] += 1
+                changed.add(entry[3:])
+    if source and not dynamic(source) and changed:
+        # Only a worktree edit that differs from the requested source is lost.
+        difference = run_git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", source, "--", *paths)
+        if difference is not None:
+            counts["tracked"] = len(changed.intersection(difference.split("\0")))
+        elif run_git(cwd, "rev-parse", "--verify", "--quiet", f"{source}^{{tree}}") is not None:
+            raise RuntimeError("git konnte Arbeitsstand nicht mit Quelle vergleichen")
+        # An unresolved source keeps the prior, proven working/index loss check.
     return counts
 
 
@@ -942,20 +1120,57 @@ def overlap_count(files: set[str], targets: set[str]) -> int:
 
 
 def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
-    if run_git(cwd, "rev-parse", "--verify", "--quiet", f"{target}^{{tree}}") is None:
+    root = run_git(cwd, "rev-parse", "--show-toplevel")
+    if root is None:
+        raise RuntimeError("git Wurzel nicht bestimmbar")
+    root = root.strip()
+    # Summarize irrelevant ignored trees (node_modules etc.), never treat a summary
+    # as a lost file. The target paths below decide which disk entries to inspect.
+    others = run_git(root, "ls-files", "--others", "--directory", "--no-empty-directory", "--full-name", "-z")
+    if others is None:
+        raise RuntimeError("git konnte unversionierte Dateien nicht bestimmen")
+    if not others:
         return 0
-    if not paths:
-        root = run_git(cwd, "rev-parse", "--show-toplevel")
-        if root is None:
-            raise RuntimeError("git Wurzel nicht bestimmbar")
-        cwd = root.strip()
-    limit = ["--", *paths] if paths else []
-    others = run_git(cwd, "ls-files", "--others", "--directory", "--full-name", "-z", *limit)
-    tree = run_git(cwd, "ls-tree", "-r", "-z", "--name-only", "--full-name", target, *limit)
-    if others is None or tree is None:
+    tree = run_git(cwd, "ls-tree", "-r", "-z", "--name-only", "--full-tree", target)
+    if tree is None:
+        if run_git(cwd, "rev-parse", "--verify", "--quiet", f"{target}^{{tree}}") is None:
+            return 0  # Unknown source may be established by an earlier fetch.
         raise RuntimeError("git konnte ueberschriebene Dateien nicht bestimmen")
-    files = {p.rstrip("/") for p in others.split("\0") if p}
     targets = {p for p in tree.split("\0") if p}
+    if paths:
+        # ls-tree cannot interpret Git's glob/exclude magic. ls-files can select
+        # the source tree's paths without modifying the index (--with-tree).
+        selected = run_git(cwd, "ls-files", "--cached", f"--with-tree={target}", "--full-name", "-z", "--", *paths)
+        if selected is None:
+            raise RuntimeError("git konnte Zielpfade nicht auswaehlen")
+        targets.intersection_update(selected.split("\0"))
+    entries = {p for p in others.split("\0") if p}
+    directories = {p[:-1] for p in entries if p.endswith("/")}
+    files = {p for p in entries if not p.endswith("/") and os.path.lexists(os.path.join(root, p))}
+    checked: set[str] = set()
+    for target_path in targets:
+        under_directory = False
+        parts = target_path.split("/")
+        for i in range(1, len(parts) + 1):
+            path = "/".join(parts[:i])
+            under_directory = under_directory or path in directories
+            if not under_directory or path in checked:
+                continue
+            checked.add(path)
+            disk_path = os.path.join(root, path)
+            if os.path.islink(disk_path) or os.path.isfile(disk_path):
+                files.add(path)  # Exact target or a file obstructing its parent.
+            elif path == target_path and os.path.isdir(disk_path):
+                # Target is a file, disk is a directory: count actual contents,
+                # never an empty directory and never follow a directory symlink.
+                pending = [disk_path]
+                while pending:
+                    with os.scandir(pending.pop()) as children:
+                        for child in children:
+                            if child.is_dir(follow_symlinks=False):
+                                pending.append(child.path)
+                            else:
+                                files.add(os.path.relpath(child.path, root).replace("\\", "/"))
     return overlap_count(files, targets)
 
 
@@ -1004,12 +1219,18 @@ def at_stake(risk: Risk) -> tuple[str, str] | None:
             return None
         folders = sum(line.endswith("/") for line in removed)
         return cwd, f"{len(removed) - folders} unversionierte/ignorierte Dateien, {folders} Ordner"
-    counts = status_counts(cwd, () if risk.sub == "worktree" else risk.paths, risk.index, risk.sub == "worktree")
+    source = risk.target if risk.sub == "restore" and not risk.index else None
+    counts = status_counts(cwd, () if risk.sub == "worktree" else risk.paths, risk.index, risk.sub == "worktree", source)
     if risk.sub == "worktree" and not risk.force and (counts["dirty"] or counts["untracked"]):
         return None
     text = describe(counts)
     if risk.target and not dynamic(risk.target):
-        count = overwritten(cwd, risk.target, risk.paths)
+        try:
+            count = overwritten(cwd, risk.target, risk.paths)
+        except (OSError, ValueError, RuntimeError):
+            if not text:
+                raise
+            return cwd, text  # Partial Git failure cannot erase an established loss.
         if count:
             text += (", " if text else "") + f"{count} ueberschriebene unversionierte/ignorierte Dateien"
     return (cwd, text) if text else None
