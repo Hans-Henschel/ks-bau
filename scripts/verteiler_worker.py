@@ -31,6 +31,8 @@ DATEI_GRENZE = 100 * 1024 * 1024
 # (dort begruendet; maximal 1,27 s Pause). Danach laut fehlschlagen, nie verwerfen.
 DATEI_VERSUCHE = 8
 DATEI_PAUSE_S = 0.01
+
+
 def lesen_mit_wiederholung(pfad):
     for versuch in range(DATEI_VERSUCHE):
         try:
@@ -538,6 +540,13 @@ def ausfuehren(angaben, *, pause=time.sleep):
         scan, geheim = schutz(a['worker_klon'])
         sk = modul(a['worker_klon'], '_verteiler_start', 'scripts/startkoordination.py')
         eingerichtet = True
+        # Nomad kann nach kurzem Client-Ausfall dieselbe Zuweisung neu starten.
+        # Ein bereits abgeliefertes Ergebnis gilt fuer genau diese Eingabe.
+        ref = 'refs/ks-auftrag/' + a['auftrag'] + '/' + alloc
+        if textgit(a['worker_klon'], 'ls-remote', a['server'], ref):
+            _status(status, zustand='fertig', grund='Ergebnis war schon abgeliefert',
+                    rechner=rechner, zuweisung=alloc, kopie=str(kopie), ref=ref)
+            return 0
         platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
                             eingereicht=a['eingereicht'])
         if platz is None:
