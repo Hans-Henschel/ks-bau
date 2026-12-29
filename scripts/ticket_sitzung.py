@@ -158,7 +158,7 @@ ARCHIV_VORHABEN_REL = wurzeln.ARCHIV_ORDNER + "/" + wurzeln.REL_VORHABEN.rsplit(
 GRUNDKOPIE = "_haupt"              # beginnt nicht mit Ziffer: kollidiert nie mit einer Ticket-Nummer
 PROJEKT_DATEI = "ks-projekt.json"  # Projekt-Wurzel: `pruefung` (lokal/gehostet), lokal braucht `test`
 # SPIELE-BASIS-01 W2 (#5711): Verweise in Auftrag und `wieder`, Wortlaut aus dem Wellen-Plan.
-SPIELE_SAMMLUNG = "https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md"
+SPIELE_SAMMLUNG = "https://github.com/Hans-Henschel/ks-bau/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md"
 SPIELE_REGEL = ("regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/"
                 "regel_spiele_wissen_abruf_2026-12-26_ticket-5711.md")
 MARKE_PROJEKT = "projekt:"         # Marke am Ticket: projekt:<name>; <name> wird Repo-Name und Ordner
@@ -992,7 +992,7 @@ def _spiele_abschnitt(projekt, nr, verweis):
         return ""
     return ("## Spiele-Wissen\n"
             "Dieses Projekt ist ein Spiel. Wissens-Sammlung (Einstieg): %s\n"
-            "Lesen aus jedem Ordner: `gh api repos/Hans-Henschel/kalter-stern/contents/docs/referenz/"
+            "Lesen aus jedem Ordner: `gh api repos/Hans-Henschel/ks-bau/contents/docs/referenz/"
             "REFERENZ_Spiele-Wissen.md -H \"Accept: application/vnd.github.raw\"`\n"
             "Schritt vor dem Plan: Basis-Abgleich mit dem Vorhaben (dem Plan, falls einer da ist, sonst Ziel und "
             "Rahmen aus diesem Auftrag bzw. dem Ticket-Text), nach `%s`. Legt ein späterer Plan wesentlich mehr "
