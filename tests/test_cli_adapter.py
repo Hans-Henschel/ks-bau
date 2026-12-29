@@ -4970,3 +4970,60 @@ def test_e5_pi_argv_ohne_startsatz_haengt_keinen_system_anhang_an():
     zahl = lambda a: a.count("--append-system-prompt")
     assert zahl(mit) == 2 and zahl(ohne) == 1          # AGENTS.md + Startsatz  gegen  nur AGENTS.md
     assert ohne[ohne.index("--tools") + 1] == mit[mit.index("--tools") + 1] == "read,grep,find,ls"
+
+
+def test_war8_sperre_laesst_nur_feste_vorlage_zu(monkeypatch, tmp_path):
+    """W-AR-8: --claude-code-review laesst zusaetzlich nur die eine feste Vorlage
+    mit den zwei Pfaden unter _runtime/audit/<Zahl>/<Laufkennung>/ zu; freier
+    Text, fremde Pfade und zwei verschiedene Ordner werden abgewiesen."""
+    import audit_code_review as cr
+    monkeypatch.delenv("KS_SPUREN_AN", raising=False)
+    monkeypatch.chdir(tmp_path)
+    gesehen = []
+
+    def spawn(argv, stdin, timeout, **kw):
+        gesehen.append(stdin)
+        return "aeussere Antwort", "", 0
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    basis_kopf = "a" * 40 + ".." + "b" * 40
+    ordner = "_runtime/audit/3392/lauf-1/"
+    slash = "/code-review medium --max-findings all " + basis_kopf
+    zusatz = cr.GEGENPRUEF_ZUSATZ.format(einwaende=ordner + "einwaende.md",
+                                         auftrag=ordner + "auftrag.md")
+    pfad = tmp_path / "prompt.txt"
+
+    def lauf(text):
+        pfad.write_text(text, encoding="utf-8")
+        gesehen.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = ca.cmd_run(_args(str(pfad), cli="claude", model="claude-opus-5-6",
+                                    lauf_rolle="pruefer-audit", claude_code_review=True,
+                                    claude_setting_sources="user"))
+        return code, err.getvalue()
+
+    # ohne Einwaende bleibt die Aufruf-Zeile wie heute
+    code, err = lauf(slash + "\n")
+    assert code == 0, err
+    assert len(gesehen) == 1
+    # die feste Vorlage mit genau diesen zwei Pfaden ist zusaetzlich erlaubt
+    code, err = lauf(slash + zusatz + "\n")
+    assert code == 0, err
+    assert len(gesehen) == 1
+    for text in (
+            slash + "\n\nZusatz: bitte pruefe scripts/x.py:1",
+            slash + zusatz.replace(ordner, "scripts/"),
+            slash + zusatz.replace(ordner + "auftrag.md",
+                                   "_runtime/audit/3392/lauf-2/auftrag.md"),
+            slash + zusatz.replace("einwaende.md", "notizen.md"),
+            slash + zusatz.replace("lauf-1", "lauf-1/../fremd"),
+            slash + zusatz.replace("_runtime/audit/3392/lauf-1/",
+                                   "_runtime/audit/abc/lauf-1/"),
+            slash + zusatz + " freier Zusatz",
+    ):
+        gesehen.clear()
+        code, err = lauf(text)
+        assert code == ca.EX_USAGE, (text, err)
+        assert gesehen == [], "gesperrte Vorlage hat den Modellstart erreicht"

@@ -665,9 +665,13 @@ def pruef_einwand_wertungen(finding, stufe):
 
     Fehlende Klassen sind laut konservativ Kern; keine finding-weite Bindung
     auf einzelne, moeglicherweise gemischte Einwaende uebertragen.
+    W-AR-8: was in `unter_schwelle` steht, ist nicht bindend — auch ein von
+    der Gegenpruefung gestrichener Einwand.
     """
     from pruef_stufe import bindet, klasse_normalisieren
     klassen = finding.get("einwand_klassen", [])
+    nicht_bindend = {str(e.get("einwand")) for e in (finding.get("unter_schwelle") or [])
+                     if isinstance(e, dict)}
     werte = []
     for i, text in enumerate(finding.get("einwaende", [])):
         k = klassen[i] if i < len(klassen) else {}
@@ -676,7 +680,7 @@ def pruef_einwand_wertungen(finding, stufe):
         if k.get("klasse_quelle") != "pruefer":
             klasse_text += ", vom Prüfer nicht genannt"
         werte.append({"einwand": text, "klasse": klasse, "klasse_text": klasse_text,
-                      "bindend": bindet(klasse, stufe)})
+                      "bindend": bindet(klasse, stufe) and text not in nicht_bindend})
     return werte
 
 
