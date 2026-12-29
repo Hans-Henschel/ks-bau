@@ -34,13 +34,18 @@ def test_c2_liste_ids_o1_c1_c2():
     assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2", "M1"}
 
 
-def test_m1_echte_liste_und_freigabe():
+def test_m1_echte_liste_und_freigabe(monkeypatch):
     # Auftrag Punkte 1/3, E3-1: fehlendes/falsches M1 oder nicht wirksame Freigabe.
     # Naechster: test_c2_inhalt; neu: echter Parser und Messdaten-Freigabe.
     # Nur Lesen, keine Prozesse, keine Wirkung in echten Ticket-Ordnern.
+    from types import SimpleNamespace
+
     from scripts import messdaten_raeumen, orca_ticket
 
     m1 = _eintrag("M1")
+    fremd = Path(m1["wurzel"]).parent
+    monkeypatch.setattr(messdaten_raeumen.wurzeln, "systemorte", lambda: SimpleNamespace(
+        fremd_ordner=fremd, arbeitsordner_dach=fremd.parent / "Bau_System.worktrees"))
     assert m1["wurzel"] == "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd/RTS-BR"
     assert m1["mechanik"] == "messdaten"
     assert m1["stellung"] == "raeumen"
@@ -49,6 +54,21 @@ def test_m1_echte_liste_und_freigabe():
     assert orte == _orte()
     assert messdaten_raeumen.freigegeben(orte, True)
     assert not messdaten_raeumen.freigegeben(orte, False)
+
+
+def test_m1_alter_und_nie_an_mechanik(tmp_path):
+    # Auftrag 4 / E3-1. Naechster: test_m1_echte_liste_und_freigabe;
+    # nur neu: Listenalter gegen echte Ruhezeit, Nie-Namen durch echten Ticket-Selektor.
+    import pytest
+
+    from scripts import messdaten_raeumen as mr
+    m1 = _eintrag("M1")
+    assert m1["alter_tage"] * 24 * 60 * 60 == mr.TAG == 86400
+    for name in m1["nie"]:
+        (tmp_path / "RTS-BR" / name).mkdir(parents=True)
+        (tmp_path / "Bau_System.worktrees" / name / "_runtime").mkdir(parents=True)
+        with pytest.raises(mr.NichtPruefbar, match="Nicht-Nummer"):
+            mr._tickets_orte({name}, tmp_path / "RTS-BR", tmp_path / "Bau_System.worktrees")
 
 
 def test_c2_inhalt():
