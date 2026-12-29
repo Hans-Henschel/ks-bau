@@ -104,6 +104,12 @@ def test_pruefweg_dateien(tmp_path):
         with pytest.raises(wm.PruefwegUnlesbar, match="Muster"):
             wm.pruefweg_dateien(str(kaputt), "HEAD")
 
+    # Ein Muster-Wert in eigenen Anfuehrungszeichen ist kein gueltiges Muster.
+    for name, wert in (("doppelt", '"^x$"'), ("einfach", "'^x$'")):
+        zeichen = _repo(tmp_path / name, "      - -files ~= %s\n" % wert)
+        with pytest.raises(wm.PruefwegUnlesbar, match="Muster"):
+            wm.pruefweg_dateien(str(zeichen), "HEAD")
+
     with pytest.raises(wm.PruefwegUnlesbar, match="diff"):
         wm.pruefweg_dateien(str(repo), "0" * 40)
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
@@ -268,4 +274,57 @@ def test_probelauf_schreibt_nichts(tmp_path, monkeypatch, capsys):
     assert welt.landen(pruefweg=GRUND, probe=True) == 0
     assert "würde Grund an #42 schreiben und `ks-pruefweg` setzen" in capsys.readouterr().out
     assert welt.spur == []
-    assert set(gesehen) <= {"rev-parse", "ls-tree", "show", "diff"}
+    schreibend = {"add", "branch", "checkout", "commit", "fetch", "merge", "pull", "push", "rebase", "reset",
+                  "stash", "switch", "tag", "update-ref", "worktree"}
+    assert gesehen and not schreibend & set(gesehen)
+
+
+def test_altes_label_nicht_abnehmbar_haelt_an(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    alte = [wm.PRUEFWEG_LABEL]
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: {"number": "7", "labels": alte})
+
+    def labels(repo, nummer, add=(), entfernen=(), *, gh=None):
+        welt.spur.append(("label", tuple(add)))
+        return "abgelehnt" if entfernen else ""
+
+    monkeypatch.setattr(wm, "labels_setzen", labels)
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert "push" not in welt.arten()
+    err = capsys.readouterr().err
+    assert wm.PRUEFWEG_LABEL in err and "abgelehnt" in err
+
+    # Andere alte Labels: Warnung, das Landen laeuft weiter.
+    alte[:] = ["grund:alt"]
+    welt.spur.clear()
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert "push" in welt.arten()
+    assert "WARNUNG Labels" in capsys.readouterr().err
+
+
+def test_notweg_setzt_label_ohne_vortest(tmp_path, monkeypatch):
+    echt = wm._vortest_vorpruefung
+    welt = Welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(wm, "_vortest_vorpruefung", echt)
+    monkeypatch.setattr(wm, "_vortest_pflicht", lambda *a: True)
+    monkeypatch.setattr(wm, "_vortest_schalter", lambda *a: ("aus", ""))
+    monkeypatch.setattr(wm, "_vortest_zustand", lambda *a: pytest.fail("Vortest im Notweg ausgewertet"))
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "label", "label", "einreihen"]
+    assert [e[1] for e in welt.spur if e[0] == "label"] == [(wm.NOTWEG_LABEL,), (wm.PRUEFWEG_LABEL,)]
+
+
+def test_label_nur_mit_grund(tmp_path, monkeypatch):
+    welt = Welt(tmp_path / "a", monkeypatch)
+    repo = str(welt.repo)
+    for grund in (None, "", "  ", wm.PRUEFWEG_PLATZHALTER):
+        assert wm.pruefweg_freigeben(repo, "7", "HEAD", grund), grund
+    assert "diff" in wm.pruefweg_freigeben(repo, "7", "0" * 40, GRUND)
+    assert welt.spur == []
+
+    # Ohne betroffene Datei am Commit: kein Label, kein Mangel.
+    assert wm.pruefweg_freigeben(repo, "7", "HEAD~1", GRUND) == ""
+    assert welt.spur == []
+
+    assert wm.pruefweg_freigeben(repo, "7", "HEAD", GRUND) == ""
+    assert welt.spur == [("label", (wm.PRUEFWEG_LABEL,))]

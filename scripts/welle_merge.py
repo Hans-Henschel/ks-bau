@@ -1200,7 +1200,7 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
         if not re.match(r"""-\s+['"]?-files\b""", inhalt):
             continue
         treffer = re.fullmatch(r"""-\s+(['"]?)-files\s*~=\s*(\S+?)\1(?:\s+#.*)?""", inhalt)
-        if not treffer:
+        if not treffer or treffer.group(2).startswith(("'", '"')):
             raise PruefwegUnlesbar(f"Muster in .mergify.yml nicht lesbar: {inhalt}")
         try:
             muster.append(re.compile(treffer.group(2)))
@@ -1210,6 +1210,21 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
         return []
     namen = lesen("diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}").split("\0")
     return sorted(n for n in namen if n and any(m.search(n) for m in muster))
+
+
+def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *, gh=None) -> str:
+    """Einzige Stelle, die PRUEFWEG_LABEL setzt: nur mit brauchbarem Grund und nur, wenn `commit` eine
+    Pruefweg-Datei aendert. Leer = nichts zu melden, sonst der Grund, nicht einzureihen."""
+    fehler = pruefweg_grund_fehler(grund or "")
+    if fehler:
+        return fehler
+    try:
+        dateien = pruefweg_dateien(repo, commit)
+    except PruefwegUnlesbar as exc:
+        return str(exc)
+    if not dateien:
+        return ""
+    return labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
 
 
 def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),

@@ -1827,6 +1827,8 @@ def test_landen_dispatch_nur_landed(tmp_path, monkeypatch, capsys,
         return SimpleNamespace(status=status, message="Stand", pr="17")
 
     monkeypatch.setattr(ts, "_pr_landen_mit_vortest", landen)
+    import welle_merge
+    monkeypatch.setattr(welle_merge, "pruefweg_dateien", lambda *a: [])   # liest echtes Git; tmp_path ist kein Repo
 
     def prozess(argv, **kw):
         aufrufe.append(("praxis", argv, kw))
