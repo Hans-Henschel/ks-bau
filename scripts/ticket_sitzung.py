@@ -7004,7 +7004,27 @@ def cmd_wieder(args):
     except Exception as exc:                           # Systemgrenze: nie ein Traceback, nie Exit != 0
         text = "Wieder: nicht lesbar (%s: %s)" % (type(exc).__name__, exc)
     print(text)
+    _wieder_weck_liste(os.getcwd())
     return 0
+
+
+def _wieder_weck_liste(cwd):
+    """#6007: abgelegte Kommentare zeigen, erst danach als gelesen markieren. Helfer-Laeufe nicht."""
+    if os.environ.get("KS_SELBSTLAUF_STILL") == "1":
+        return
+    try:
+        nr = _ticket_nr_aus_ordner(cwd)
+        if nr is None:
+            return
+        import weck_weiche
+        block, ids = weck_weiche.ausgabe(nr)
+        if block is None:
+            return
+        print(block)
+        sys.stdout.flush()
+        weck_weiche.gelesen_markieren(nr, ids)
+    except Exception as exc:                           # Systemgrenze: nie ein Traceback, nie Exit != 0
+        print("WARNUNG: abgelegte Kommentare nicht gezeigt (%s: %s)" % (type(exc).__name__, exc))
 
 
 def _befund_hinweis(nr):

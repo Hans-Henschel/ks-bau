@@ -2607,7 +2607,7 @@ print(json.dumps({'id': 'x', 'ok': True, 'result': {'messages': cfg['postfach']}
                 except (ValueError, KeyError, TypeError, AttributeError):
                     unlesbar += 1
         frisch = [z for z in zeilen if jetzt - z['_s'] <= 24 * 3600]
-        namen = ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler')
+        namen = ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'abgelegt')
         zaehl = {n: sum(z['ergebnis'] == n for z in frisch) for n in namen}
         zaehl['sonstige'] = sum(z['ergebnis'] not in namen for z in frisch)
         gesendet = [z for z in zeilen if z['ergebnis'] == 'gesendet']

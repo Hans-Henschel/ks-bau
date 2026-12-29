@@ -256,7 +256,7 @@ SCHEMATA = {
             "endzeile_unvollstaendig_seit_s": nullable(ZAHL), "letzter_eintrag": nullable(ISO),
             "letzte_zustellung": nullable({"zeit": ISO, "ticket": str, "verzug_s": nullable(ZAHL)}),
             "zaehlung_24h": nullable({"gesendet": int, "eigen": int, "gefiltert": int, "keine_sitzung": int,
-                "unzugestellt": int, "fehler": int, "sonstige": int}), "verspaetet_24h": nullable(int)}},
+                "unzugestellt": int, "fehler": int, "abgelegt": int, "sonstige": int}), "verspaetet_24h": nullable(int)}},
     "mutation_trend": {"artefakt": {"lauf": int, "id": int, "erstellt": ISO, "laeuft_ab": nullable(ISO)},
         "zeilen_gesamt": int, "juengste_zeile": nullable(ISO), "ziele": [{"ziel": str, "im_fenster": int,
         "aelter": int, "eintraege": [MUT_ZEILE]}]},
