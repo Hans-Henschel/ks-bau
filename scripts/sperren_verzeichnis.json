@@ -2091,7 +2091,7 @@
     {
       "haken": "helferstart_erinnerung",
       "starter": "scripts/hooks/helferstart_erinnerung.sh",
-      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:481 gibt immer 0 zurück; fund_hinweis():462 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
+      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:498 gibt immer 0 zurück; fund_hinweis():479 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
     }
   ],
   "sperren_go": [
