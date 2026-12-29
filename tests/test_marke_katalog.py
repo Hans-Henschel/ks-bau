@@ -268,6 +268,27 @@ def treiber_orca_ticket_ruhe_vermerk(monkeypatch, tmp_path):
     assert ot._ruhe_vermerk(Naht(), '3119', lage, [('x', 'ticket/3119-a', 'abc123')], 'Test') is False
 
 
+def treiber_orca_ticket_praxis_ausfall(monkeypatch, tmp_path):
+    """#5826: echter Ausfall-Vermerk samt Gegenlesen; feste UUID fuer bytegleiche Laeufe."""
+    import orca_ticket as ot
+
+    class Naht:
+        def __init__(self):
+            self.kommentare = []
+
+        def gh(self, *args):
+            if args[:2] == ('issue', 'comment'):
+                assert args[2:4] == ('3119', '--body')
+                melden(args[2], args[4])
+                self.kommentare.append({'body': args[4]})
+                return ''
+            assert args == ('issue', 'view', '3119', '--json', 'comments')
+            return json.dumps({'comments': self.kommentare})
+
+    monkeypatch.setattr(ot.uuid, 'uuid4', lambda: SimpleNamespace(hex='0123456789abcdef' * 2))
+    assert ot._praxis_ausfall_ablegen(Naht(), '3119', 'Test') is None
+
+
 def treiber_docwacht(monkeypatch, tmp_path):
     import docwacht_bauplan_waechter as dw
     import ticket_sitzung as ts
@@ -336,6 +357,8 @@ DIREKT_LEICHT = [
     ('halte_tafel_zeile_erledigen', ('scripts/halte_tafel.py', 'zeile_erledigen'),
      treiber_halte_tafel_zeile_erledigen),
     ('orca_ticket_ruhe_vermerk', ('scripts/orca_ticket.py', '_ruhe_vermerk'), treiber_orca_ticket_ruhe_vermerk),
+    ('orca_ticket_praxis_ausfall', ('scripts/orca_ticket.py', '_praxis_ausfall_ablegen'),
+     treiber_orca_ticket_praxis_ausfall),
     ('docwacht', ('scripts/docwacht_bauplan_waechter.py', '_notiz_schreiben'), treiber_docwacht),
     ('lastwaechter', ('scripts/lastwaechter.py', '_kommentar_senden'), treiber_lastwaechter),
     # #4833: +_kommentar_senden (scripts/bauplatz.py): Katalog 20 -> 21, Aufrufe 21 -> 22.
@@ -631,14 +654,15 @@ def test_katalog_deckt_jede_marken_stelle():
     # #4833: +_kommentar_senden (scripts/bauplatz.py): Katalog 20 -> 21, Aufrufe 21 -> 22.
     # #3236 E9.4: ein zusaetzlicher echter Inventar-Erstversand.
     # #5344: +_pr_text_begrenzen (scripts/ticket_sitzung.py): Katalog 22 -> 23, Aufrufe 23 -> 24.
-    assert len(katalog) == 23
+    # #5826: +_praxis_ausfall_ablegen (scripts/orca_ticket.py): Katalog 23 -> 24, Aufrufe 24 -> 25.
+    assert len(katalog) == 24
     assert set(stellen) == katalog, f'fehlend: {set(stellen) - katalog}; verwaist: {katalog - set(stellen)}'
     aufrufe = sum(sum(isinstance(k, ast.Call) and isinstance(k.func, ast.Attribute)
                       and isinstance(k.func.value, ast.Name)
                       and k.func.value.id == 'absender_vormerkung'
                       and k.func.attr == 'mit_sitzungsmarke'
                       for k in ast.walk(ast.parse(q))) for q in stellen.values())
-    assert aufrufe == 24
+    assert aufrufe == 25
 
 
 # --------------------------------------------------------------------------- W10.3: keine Vormerkung
