@@ -3587,7 +3587,7 @@ def starter_handgriff(umgebung, ordner, selektor):
     return subprocess.list2cmdline([*befehl, "--json"])
 
 
-def eltern_nachlauf(naht, nr, wahl, bestand, umgebung, ordner, sitzung):
+def eltern_nachlauf(naht, nr, wahl, bestand, umgebung, ordner, sitzung, *, klon=None):
     """V-3: einmal frisch Eltern aufloesen, das gestartete Kind ist bereits bekannt."""
     if wahl is None:
         return ""
@@ -3597,7 +3597,7 @@ def eltern_nachlauf(naht, nr, wahl, bestand, umgebung, ordner, sitzung):
             warnungen = []
             wahl = eltern_aufloesen(naht, nr, suche, warnungen)
             return eltern_einhaengen(naht, nr, umgebung, ordner, suche, wahl, warnungen,
-                                     sitzung=sitzung, angelegt=not bestand)
+                                     sitzung=sitzung, angelegt=not bestand, klon=klon)
         except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
             if isinstance(exc, ElternWahlFehler):
                 wahl = exc.wahl
@@ -8150,7 +8150,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             try:
                 # Vorhandene und fehlende Verweise brauchen dieselbe belegte Soll-Wahl.
                 if ordner_eltern is not None:
-                    selektor = ordner_eltern(ordner, warnungen, nachsetzen=True)
+                    selektor = ordner_eltern(ordner, warnungen)
                 else:
                     selektor = eltern or eltern_selektor(
                         naht, sitzung, folge="Kind wird nicht eingehaengt; Start laeuft weiter")
@@ -8960,13 +8960,21 @@ class TicketOrdnerSuche:
         return (ticket is not None and ticket[1] == str(nr) and e.get("hostId") == "local"
                 and e.get("prunable") is not True and pfad.startswith(dach) and pfad.rsplit("/", 1)[-1] == str(nr))
 
-    def finden(self, nr, *, fern=True):
+    def finden(self, nr, *, fern=True, ortsreste=None):
+        # Nur Kinder-Nachhaengen darf ungueltige Ortsreste melden und fern weitersuchen.
+        # Handweg und Eltern-Wahl bleiben bei jedem ungueltigen Ortsbeleg streng.
         treffer = []
         daten = self.liste(None)
         if daten is not None:
-            selektor = github_eltern_ordner(nr, daten["worktrees"], self.naht.basis())
-            if selektor is not None:
-                treffer.append((None, next(e for e in daten["worktrees"] if "id:" + e["id"] == selektor)))
+            try:
+                selektor = github_eltern_ordner(nr, daten["worktrees"], self.naht.basis())
+            except Abbruch as exc:
+                if ortsreste is None:
+                    raise
+                ortsreste.append(ascii_grund(exc))
+            else:
+                if selektor is not None:
+                    treffer.append((None, next(e for e in daten["worktrees"] if "id:" + e["id"] == selektor)))
         if not fern:
             return treffer
         for umgebung in self.rechner():
@@ -9248,12 +9256,15 @@ def einhaengen(naht, nr):
 
 
 def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
-                      *, sitzung=None, angelegt=False):
+                      *, sitzung=None, angelegt=False, klon=None):
     """Gemeinsamer Eltern-/Set-Kern; Handweg sucht Kind, Nachlauf kennt es schon.
 
     Die Wahl und der Snapshot stammen stets aus der frischen Eltern-Lesung des
     Aufrufers. Nur der Start-Nachlauf darf bei parent:null seinen Starter nehmen.
+    Der Fernstart reicht seinen bereits belegten Klon auch ohne Fern-Eltern-Suche durch.
     """
+    if klon is None:
+        klon = suche.klone.get(kind_umgebung)
     if wahl.zustand == "kein":
         if sitzung is None:
             raise Abbruch(f"Kind #{nr}: kein Eltern-Ticket auf GitHub; nichts gesetzt")
@@ -9265,7 +9276,7 @@ def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
             status = []
             meldung = kind_einhaengen(
                 naht, kind_umgebung, ordner, selektor, suche=suche,
-                klon=suche.klone.get(kind_umgebung), ergebnis=status, angelegt=angelegt)
+                klon=klon, ergebnis=status, angelegt=angelegt)
             if status[0] not in ("gesetzt", "richtig"):
                 if status[0] in ("fremd", "kreis"):
                     return "WARNUNG: " + meldung
@@ -9274,7 +9285,8 @@ def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
         except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
             wahl.grund = ascii_grund(exc)
             raise ElternWahlFehler(str(exc), wahl) from exc
-        return f"Kind #{nr} unter Starter {selektor}: eingehaengt"
+        ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
+        return f"Kind #{nr} unter Starter {selektor}: {ausgang}"
     eltern_nr = wahl.nummer
     if wahl.zustand != "belegt":
         if wahl.zustand == "fehlt":
@@ -9302,7 +9314,7 @@ def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
     meldung = kind_einhaengen(
         naht, kind_umgebung, ordner, "id:" + eltern_ordner["id"],
         eltern_umgebung=eltern_umgebung, ergebnis=status, suche=suche,
-        klon=suche.klone.get(kind_umgebung), angelegt=angelegt)
+        klon=klon, angelegt=angelegt)
     if status[0] not in ("gesetzt", "richtig"):
         raise Abbruch(meldung)
     ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
@@ -9351,7 +9363,10 @@ def kinder_nachhaengen(naht, nr, umgebung, ordner, suche):
                 kind_nr = node["number"]
                 if type(kind_nr) is not int:
                     raise ValueError("Unter-Ticket-Nummer unlesbar")
-                treffer = suche.finden(kind_nr)
+                ortsreste = []
+                treffer = suche.finden(kind_nr, ortsreste=ortsreste)
+                if node["state"] == "OPEN":
+                    meldungen.extend("WARNUNG: Unter-Ticket: " + rest for rest in ortsreste)
                 if not treffer and node["state"] == "OPEN":
                     fehlt_offen = True
                 for kind_umgebung, e in treffer:
@@ -9626,7 +9641,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     elif wahl.zustand == "kein":
         wahl.handgriff = starter_handgriff(umgebung, ordner, eltern)
         if eltern_fehler is not None:
-            wahl.grund = eltern_fehler
+            wahl.grund = ascii_grund(eltern_fehler)
     else:
         eltern = None
     if eltern is not None and not wahl.grund:
@@ -9654,7 +9669,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     except Abbruch as exc:
         laut = wahl.warnung(args.nr, bestand)
         raise Abbruch(str(exc) + ("\n" + laut if laut else "")) from exc
-    nachlauf = eltern_nachlauf(naht, args.nr, wahl, bestand, umgebung, ordner, sitzung)
+    nachlauf = eltern_nachlauf(naht, args.nr, wahl, bestand, umgebung, ordner, sitzung, klon=klon)
     return "\n".join(z for z in (nachlauf, kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche)) if z)
 
 
@@ -9982,7 +9997,7 @@ def starten(naht, args):
 
     eltern_wahl = None
 
-    def ordner_eltern(ordner, warnungen, *, nachsetzen=False):
+    def ordner_eltern(ordner, warnungen):
         nonlocal eltern_wahl
         if args.titel:
             eltern_wahl = (ElternWahl("kein") if eltern_ticket is None
@@ -9993,7 +10008,11 @@ def starten(naht, args):
             return eltern_wahl.ziel
         if eltern_wahl.zustand == "kein":
             eltern_wahl.handgriff = starter_handgriff(None, ordner, starter_selektor)
-            selektor = starter_selektor if starter_selektor is not None else eltern_selektor(naht, sitzung)
+            try:
+                selektor = starter_selektor if starter_selektor is not None else eltern_selektor(naht, sitzung)
+            except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+                eltern_wahl.grund = ascii_grund(exc)
+                return None
             eltern_wahl.handgriff = starter_handgriff(None, ordner, selektor)
             return selektor
         return None
@@ -10076,6 +10095,9 @@ def starten(naht, args):
                     zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
             eltern = None if worker else ordner_eltern(naht.basis() / nr, start_warnungen)
             ferne_eltern = eltern if isinstance(eltern, tuple) and eltern[0] is not None else None
+            if ferne_eltern is not None:
+                # Belegtes Ziel ist erst nach dem Set ein belegter Eltern-Eintrag.
+                eltern_wahl.grund = "noch nicht eingehaengt"
             if isinstance(eltern, tuple) and eltern[0] is None:
                 eltern = "id:" + eltern[1]["id"]
             eltern_flags = (("--no-parent",) if eltern is None or ferne_eltern is not None
@@ -10104,6 +10126,8 @@ def starten(naht, args):
                 warnung = kind_einhaengen(naht, None, ordner, "id:" + eintrag["id"],
                                          eltern_umgebung=eltern_umgebung, suche=suche, angelegt=True,
                                          ergebnis=(status := []))
+                if status[0] in ("gesetzt", "richtig"):
+                    eltern_wahl.grund = ""
                 if warnung:
                     meldung = eltern_set_fehler(warnung, status[0])
                     if meldung:
