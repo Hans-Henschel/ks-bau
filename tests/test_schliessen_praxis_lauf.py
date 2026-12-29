@@ -689,16 +689,92 @@ def test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, o
 # Neue Abhaengigkeiten: leer. Verify RED faengt unlesbare Merge-Zeiten, die
 # freigeben, sowie sachfremden Klon-Status/HEAD als Ticket-Fund. Wurzel-Fix:
 # gemeinsame UTC-Lesung und explizite Trennung von Ordner- und Zweig-Belegen.
+# R14: muss; betroffen: scripts/orca_ticket.py, diese Datei und
+# docs/tech/scripts/11c_8_orca_ticket.md. Abhaengigkeiten: _leer_fall und
+# _praxis_pruefung -> praxis_lage -> ende/Raeum-Vermerk; ruhe_zweig_suchen
+# sperrt auf bei lokalem Restzweig. Neue Abhaengigkeiten: leer.
+# Verify RED: Papier-Gruen verdeckt Code-Rot/Fehlt/Alt bei PR-Ausfall;
+# unbekannte Listen erfinden LEER-Funde; Rueckweg verlangt unnoetiges auf
+# und nennt ruhen nicht. Wurzel: Belegstaerke vor Urteil, nicht Fehler umdeuten.
 @pytest.mark.parametrize("fall", [
     f"mergezeit-{weg}-{zeit}-{beleg}"
     for weg in ("alt", "code")
     for zeit in ("fehlt", "null", "leer", "muell", "ohneZ", "gemischt")
     for beleg in ("enthalten", "fund")
-] + ["cr-1", "cr-1-papier-head", "cr-2", "cr-3", "cr-4", "cr-5-repo", "cr-5-main", "code-ohne-pr-kommentarluecke",
+] + ["r14-code-rot", "r14-code-fehlt", "r14-code-alt", "r14-leer",
+     "r14-ohne-landung-rot", "r14-ordnerlos-papier", "r14-ordnerlos-code",
+     "r14-kein-papier", "r14-rueckweg", "r14-handgriff"]
+  + ["cr-1", "cr-1-papier-head", "cr-2", "cr-3", "cr-4", "cr-5-repo", "cr-5-main", "code-ohne-pr-kommentarluecke",
                                 "merge-fehlt", "merge-null", "merge-oid-ungueltig",
                                 "fetch-merge-ja", "fetch-merge-objekt-fehlt",
                                 "fetch-ohne-pr-ja", "fetch-ohne-pr-objekt-fehlt"])
 def test_unbelegter_fund_bleibt_ausfall(welt, monkeypatch, tmp_path, fall):
+    if fall.startswith("r14-"):
+        from test_wksbau6_b7_u3 import _FakeTor
+        w = _FakeTor(tmp_path / "ks-bau", monkeypatch)
+        w.code_prs = []
+        if fall not in {"r14-ordnerlos-papier", "r14-ordnerlos-code", "r14-kein-papier", "r14-rueckweg"}:
+            w.papier_prs = [{"headRefName": w.zweig, "mergeCommit": {"oid": MERGE},
+                             "mergedAt": "2026-12-04T12:00:00Z"}]
+        code = ot.code_seite(w, w.target)
+        code_landung = dict(landung(zeit="2026-12-04T10:00:00Z"),
+                            body=landung()["body"] + "\nSeite code")
+        papier_landung = dict(landung(zeit="2026-12-04T12:00:00Z"),
+                              body=landung()["body"] + "\nSeite papier")
+        papier_gruen = kommentar(zeit="2026-12-04T13:00:00Z", art="papier")
+        w.praxis = [code_landung]
+        if fall != "r14-code-fehlt":
+            w.praxis.append(kommentar(
+                "ROT" if fall in {"r14-code-rot", "r14-ohne-landung-rot"} else "GRUEN",
+                zeit="2026-12-04T09:00:00Z" if fall == "r14-code-alt" else "2026-12-04T11:00:00Z"))
+        if fall != "r14-kein-papier":
+            w.praxis.extend([papier_landung, papier_gruen])
+        if fall in {"r14-leer", "r14-ohne-landung-rot"}:
+            w.praxis.pop(0)
+        if fall == "r14-leer":
+            w.landung("Landestand: code=LEER papier=GELANDET", zeit="2026-12-04T12:00:00Z")
+        if fall.startswith("r14-ordnerlos-"):
+            w.praxis = [kommentar(art=fall.rsplit("-", 1)[1])]
+        if fall == "r14-rueckweg":
+            w.praxis = [kommentar()]
+        if fall == "r14-handgriff":
+            w.praxis = [papier_gruen]
+            w.landung("Landestand: code=LEER papier=GELANDET", zeit="2026-12-04T12:00:00Z")
+            w.vor_main = "1"
+        fehler = ("" if fall == "r14-handgriff" else
+                  "papier_prs" if fall.startswith("r14-ordnerlos-") else "code_prs")
+        _teil_ausfall(w, monkeypatch, fehler, w.target, w.papier_haupt)
+        ordnerlos = fall.startswith("r14-ordnerlos-")
+        lage = ot.praxis_lage(w, "2118", code=code, ohne_ordner=ordnerlos, ohne_zweig=ordnerlos)
+        if fall == "r14-handgriff":
+            assert not lage.frei and not lage.ausfall and "traegt 1 Commit" in lage.grund, lage.grund
+            assert lage.grund.count(f"kein gemergter Code-Antrag in {code.repo}; ") == 1
+        elif fall.startswith("r14-code-"):
+            erwartet = {"r14-code-rot": "Marke rot", "r14-code-fehlt": "keine Marke art=code",
+                        "r14-code-alt": "aelter als letzte Landung"}[fall]
+            assert not lage.frei and not lage.ausfall and erwartet in lage.grund, lage.grund
+            assert run(w, "--hans-wort", "ja") == 1
+            assert w.state == "OPEN" and w.effects == [] and w.target.exists()
+            assert ot._praxis_ausfall_marken(w.praxis, "2118") == []
+        else:
+            assert not lage.frei and lage.ausfall, lage.grund
+            assert "keine Marke art=code" not in lage.grund
+            assert "keine Marke art=papier" not in lage.grund
+            assert "nicht als leer belegt" not in lage.grund
+            if fall == "r14-rueckweg":
+                ot._praxis_ausfall_ablegen(w, "2118", lage.grund, ohne_ordner=True)
+                body = w.praxis[-1]["body"]
+                sperre = ot.praxis_raeum_vorpruefung(w, "2118", code=code,
+                                                  ohne_ordner=True, frueher=("ks-bau", False))
+                for text in (body, sperre):
+                    assert text.index("ende erneut") < text.index("gh issue reopen 2118")
+                    assert text.index("gh issue reopen 2118") < text.index("orca_ticket.py ruhen --ticket 2118")
+                    assert text.index("orca_ticket.py ruhen --ticket 2118") < text.index("orca_ticket.py auf 2118")
+                # Echter Start-Schutz liest den lokalen Rest und verlangt ruhen;
+                # kein auf/ruhen/ende gegen echte Tickets oder Programme.
+                with pytest.raises(ot.Abbruch, match="erst .*orca_ticket.py ruhen"):
+                    ot.ruhe_zweig_suchen(w, "2118", lambda _: "", cwd=w.target)
+        return
     if fall.startswith("mergezeit-"):
         _, weg, zeit, beleg = fall.split("-")
         if weg == "code":

@@ -5711,7 +5711,6 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     Eine ausgefallene PR-Liste belegt kein LEER; ihr Ausfall bleibt in `teile`.
     """
     fehlt = _PRAXIS_UNLESBAR
-    handgriff = f"kein gemergter Code-Antrag in {code.repo}; {handgriff}"
     nie_gelandet = landung is None and papier_prs == []
     stand_zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
     stand = _letzte_landung(stand_zeilen, nr)
@@ -5765,8 +5764,8 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
-    if landung is not fehlt and (landung is not None or (papier_prs is not fehlt and papier_prs)
-                                or projekt_gemergt is True):
+    if code_prs == [] and landung is not fehlt and (
+            landung is not None or (papier_prs is not fehlt and papier_prs) or projekt_gemergt is True):
         if marke.get("art") != "papier":
             teile.fund(f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}")
         teile.fund(papier_grund)
@@ -5779,7 +5778,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                     naht, commit, "origin/main", lesend=lesend, cwd=code.cwd))
                 if beleg in (1, 128):
                     teile.fund(f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) nicht auf origin/main belegt; {handgriff}")
-    if papier_prs == [] and projekt_gemergt is False:
+    if code_prs == [] and papier_prs == [] and projekt_gemergt is False:
         repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
         if repo is not fehlt:
             teile.fund(f"Praxis-Lauf: kein gemergter Papier-/Projekt-Antrag (Papier: {repo}); {handgriff}")
@@ -6194,7 +6193,19 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if code is not None:
         _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
-    if leer is not None or (leer_moeglich and code_prs is fehlt):
+    # Eine gelesene Code-Landung verlangt ihre eigene Marke auch dann, wenn
+    # die Antrags-Liste ausfaellt. LEER-Telemetrie allein belegt keine Code-Landung.
+    code_landung = _letzte_landung(
+        [k for k in kommentare if not _LANDESTAND_LEER.search(k["body"])], nr, "code")
+    if code is not None and code_prs is fehlt and code_landung is not None:
+        code_marken = [m for m in marken if m[2]["art"] == "code"]
+        if code_marken:
+            teile.fund(marke_tor(max(code_marken, key=lambda m: m[:2])))
+        elif vollstaendig:
+            teile.fund(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}")
+    ordnerlos_offen = (code is not None and ohne_ordner and landung is None
+                       and code_prs == [] and papier_prs is fehlt)
+    if leer is not None or (leer_moeglich and code_prs is fehlt) or ordnerlos_offen:
         return teile.urteil(leer[1] if leer is not None and not teile.fehler else handgriff)
 
     if vollstaendig and code_prs is not fehlt and not code_prs and code is not None:
@@ -6295,10 +6306,19 @@ def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=F
         return None
     if lesend and lage.fetch_noetig:
         return _PRAXIS_FETCH_VORSCHAU + lage.grund
-    nachholen = (f"zuerst gh issue reopen {nr}, dann python scripts/orca_ticket.py auf {nr}, "
-                 f"dann im Ticket-Ordner python scripts/praxis_lauf.py {nr} (Papier: --art papier); "
-                 if ohne_ordner else "")
-    return f"Räumen ausgesetzt: {nachholen}{lage.grund}"
+    return f"Räumen ausgesetzt: {_praxis_rueckweg(nr, ohne_ordner)} {lage.grund}"
+
+
+def _praxis_rueckweg(nr, ohne_ordner):
+    """Ausfall braucht nur Wiederholung; eine neue Marke erst bei echtem Bedarf."""
+    neuer_ordner = (f"zuerst gh issue reopen {nr}; bei vorhandenem lokalem Zweig vorher "
+                    f"python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort <WORT>, "
+                    f"dann python scripts/orca_ticket.py auf {nr}; " if ohne_ordner else "")
+    return (f"Bei reinem Ausfall zuerst nur ende erneut aufrufen "
+            f"(python scripts/orca_ticket.py ende --ticket {nr}, mit den bisherigen Freigaben). "
+            f"Nur wenn wirklich eine neue Marke noetig ist: {neuer_ordner}"
+            f"im Ticket-Ordner: python scripts/praxis_lauf.py {nr} (Papier: --art papier), "
+            "danach ende erneut. Erst eine freie Praxis-Prüfung gibt das Räumen frei.")
 
 
 def _praxis_ausfall_ablegen(naht, nr, grund, *, ohne_ordner=False):
@@ -6312,15 +6332,10 @@ def _praxis_ausfall_ablegen(naht, nr, grund, *, ohne_ordner=False):
                     in kommentar["body"]):
                 return  # gleicher Grund und Kennung gerade frisch gegengelesen
         kennung = uuid.uuid4().hex
-        vorher = (f"Zum Nachholen zuerst gh issue reopen {nr}, dann python scripts/orca_ticket.py auf {nr}, "
-                  f"dann im Ticket-Ordner python scripts/praxis_lauf.py {nr} (Papier: --art papier).\n"
-                  if ohne_ordner else "")
         text = (f"<!-- ks-praxis-ausfall #{nr} {kennung} -->\n"
-                f"{vorher}Praxis-Prüfung ausgefallen: {grund}\n"
-                "Das Ticket wird geschlossen, aber nichts wird geräumt. "
-                f"Zum Nachholen im Ticket-Ordner: python scripts/praxis_lauf.py {nr} "
-                "(für Papier zusätzlich --art papier). Danach ende erneut aufrufen; "
-                "erst eine freie Praxis-Prüfung gibt das Räumen frei.")
+                f"{_praxis_rueckweg(nr, ohne_ordner)}\n"
+                f"Praxis-Prüfung ausgefallen: {grund}\n"
+                "Das Ticket wird geschlossen, aber nichts wird geräumt.")
         naht.gh("issue", "comment", nr, "--body", absender_vormerkung.mit_sitzungsmarke(text))
         if kennung not in _praxis_ausfall_marken(_verworfen_kommentare(naht, nr), nr):
             raise Abbruch("eigene Kennung beim Gegenlesen nicht gefunden")
