@@ -285,6 +285,10 @@ die Kommentar-ID nutzt er nicht. Der Hand-Weg verwendet denselben Abschluss.
 Hand-Aufruf: `--bau-modell <bauer> --audit-ticket <nr>
 --audit-workspace-root <werkstueck> --audit-plan-doc <plan>`.
 Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
+Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück; fehlt dort
+ihre Rolle, wird sie nur beim Audit aus dem Steuerbaum geladen, ohne sie ins Werkstück zu schreiben.
+Ausfall-Akten bleiben im Bau-System (bestehende Akten-Umlenkung gilt weiter);
+Belege aus fremden Werkstücken tragen absolute Pfade.
 Ohne Planangabe (`--audit-plan-doc` oder `--ketten-papier`) bricht der Audit
 laut ab; eine temporäre Auftragsdatei ist kein Plan.
 Das Bau-Modell muss bekannt und mindestens ein Pflichtprüfer eines anderen

@@ -463,9 +463,11 @@ def _ausfall(repo, ticket, grund, roh, runner, *, modell=REVIEW_MODELL,
     argv = [sys.executable, str(SKRIPTE / "befunde.py"), "add-ausfall",
             "--datum", date.today().isoformat(), "--set", "ticket-" + str(ticket),
             "--modell", modell, "--bild", "?", "--grund", grund,
-            "--beleg", roh.relative_to(repo).as_posix()]
+            "--beleg", (roh.relative_to(repo).as_posix()
+                        if Path(repo).resolve() == SKRIPTE.parent.resolve()
+                        else roh.resolve().as_posix())]
     try:
-        res = runner(repo, argv)
+        res = runner(SKRIPTE.parent, argv)
         if res.returncode:
             raise ValueError("Exit %s: %s" % (res.returncode, res.stderr))
         if not res.stdout.strip():

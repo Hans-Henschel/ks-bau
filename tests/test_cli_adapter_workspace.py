@@ -77,6 +77,82 @@ def _args(prompt_file, cli="opencode", **extra):
     return ns
 
 
+@pytest.mark.parametrize("cli", ["opencode", "pi"])
+@pytest.mark.parametrize("art", ["audit", "kontra"])
+@pytest.mark.parametrize("defekt", [None, "rolle-fehlt", "rolle-unlesbar", "config-unlesbar"])
+def test_6053_rolle_aus_steuerbaum_nur_im_audit(
+        tmp_path, prompt, monkeypatch, capsys, cli, art, defekt):
+    """Fehler: fremdes Werk ohne Rolle endet Exit 2; Schutz bleibt fail-closed."""
+    werk, steuer = tmp_path / "werk", tmp_path / "steuer"
+    werk.mkdir()
+    rollen = steuer / ".opencode" / "agent"
+    rollen.mkdir(parents=True)
+    rolle = rollen / "ks-pruefer.md"
+    rolle.write_text("---\ndescription: Probepruefer\nmode: all\ntools:\n"
+        "  read: true\n  bash: true\n  write: false\n  edit: false\npermission:\n"
+        "  bash: allow\n  edit: allow\n---\nPruefe nur lesend.\n", encoding="utf-8")
+    config = steuer / "opencode.json"
+    rechte = {"edit": "deny", "bash": {"*": "ask", "git status*": "allow"}}
+    config.write_text(json.dumps({"permission": rechte}), encoding="utf-8")
+    if defekt == "rolle-fehlt":
+        rolle.rename(rollen / "andere-rolle.md")
+    elif defekt == "rolle-unlesbar":
+        rolle.write_text("ohne Kopf", encoding="utf-8")
+    elif defekt == "config-unlesbar":
+        config.write_text("{kaputt", encoding="utf-8")
+    gate = steuer / ".pi" / "extensions"
+    gate.mkdir(parents=True)
+    (gate / "ks_gate.js").write_text("// Attrappe", encoding="utf-8")
+    (steuer / "AGENTS.md").write_text("Nur pruefen.", encoding="utf-8")
+    gesehen = []
+    def spawn(argv, stdin_text, timeout, **kw):
+        if cli == "pi":
+            # Prozess-Grenze: wie ein sauber beendeter Pi-Strom melden.
+            kw["puls"].pi_settled = True
+            kw["puls"].pi_stop_reason = "stop"
+            kw["rolleninhalt"] = [Path(argv[i + 1]).read_text(encoding="utf-8")
+                for i, a in enumerate(argv) if a == "--append-system-prompt"]
+        gesehen.append((argv, kw))
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    if cli == "opencode":
+        monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
+    else:
+        monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    args = _args(prompt, cli=cli, rolle="ks-pruefer", pruef_art=art,
+        workspace_root=str(werk.resolve()), control_root=str(steuer.resolve()))
+    args.model = "probe/modell"
+    rc = ca.cmd_run(args)
+    # Pi liest keine opencode.json; deren Defekt betrifft nur den OpenCode-Weg.
+    erfolg = art == "audit" and (defekt is None or (cli == "pi" and defekt == "config-unlesbar"))
+    assert bool(gesehen) == erfolg
+    err = capsys.readouterr().err
+    if erfolg:
+        assert rc == ca.EX_OK
+        argv, kw = gesehen[0]
+        assert Path(kw["cwd"]) == werk.resolve()
+        assert "HINWEIS: Audit-Rolle" in err and steuer.as_posix() in err
+        if cli == "opencode":
+            overlay = json.loads(kw["extra_env"][ca.DIENST_SPERRE_ENV])
+            assert overlay["permission"] == rechte
+            agent = overlay["agent"]["ks-pruefer"]
+            assert agent["prompt"] == "Pruefe nur lesend."
+            assert agent["description"] == "Probepruefer" and agent["mode"] == "all"
+            assert agent["permission"]["edit"] == "deny"
+            assert agent["permission"]["write"] == "deny"
+            assert "small_model" in overlay
+        else:
+            # #6053: bestehendes Pi-Leseprofil umfasst auch grep/find/ls;
+            # es wird nicht fuer diesen Fix auf zwei Werkzeuge umdefiniert.
+            assert argv[argv.index("--tools") + 1] == "read,grep,find,ls,bash"
+            assert "Pruefe nur lesend." in kw["rolleninhalt"]
+    else:
+        assert rc == ca.EX_USAGE
+        assert "FEHLER" in err
+    assert list(werk.iterdir()) == []
+
+
 # --- die drei argv-Bauer: nur der gemessene Schalter, nichts erfunden -------
 
 # OpenCode 2 (#575): test_opencode_bekommt_dir und der Fall [opencode-...---dir] von test_schalter_landen_wirklich_im_argv entfallen; --dir gibt es in 2.4.4 nicht mehr, Arbeitsordner ueber Prozess-CWD (E3 Messpunkt 1).

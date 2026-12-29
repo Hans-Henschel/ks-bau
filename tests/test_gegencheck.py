@@ -69,6 +69,96 @@ def test_verteiler_stoerung_ist_kein_pruefer_ausfall(monkeypatch, grund):
     assert statistik['ausfallanteil'] is None
 
 
+def test_6053_ausfall_kennung(monkeypatch, tmp_path):
+    """Fehler: nackte Nummer und audit_ticket verschwinden als set-?."""
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    import befunde
+    akten = []
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    finding = {"adapter_exit": 1, "returncode": 1, "verdict": None,
+               "model": "probe", "note": "Pruefer-Ausfall"}
+    gc._ausfall_akten([dict(finding)], set_id="6053")
+    assert akten[-1]["set_id"] == "ticket-6053"
+    for kennung, ticket, erwartet in [
+        ("ticket-73", "6053", "ticket-73"),
+        ("", "6053", "ticket-6053"),
+        ("unbrauchbar", "6053", "ticket-6053"),
+        ("\u0661\u0662", "6053", "ticket-6053"),
+        (None, None, "set-?"),
+    ]:
+        gc._ausfall_akten([dict(finding)], set_id=kennung, ticket=ticket)
+        assert akten[-1]["set_id"] == erwartet
+
+
+def test_6053_audit_werkstueck_erreicht_pruefer(monkeypatch, tmp_path):
+    """Fehler: cmd_check laesst auch Ersatz-Pruefer im eigenen cwd pruefen."""
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    werk = tmp_path / "werk"
+    werk.mkdir()
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)  # Issue-/gh-Grenze
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test",
+        [{"cli": "claude", "model": "sonnet", "familie": "anthropic"}]))
+    gesehen = []
+
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(list(argv))
+        ausfall = (_argv_wert(argv, "--pruef-platz") == "0"
+                   and _argv_wert(argv, "--pruef-versuch") == "0")
+        return (1 if ausfall else 0), json.dumps({
+            "raw_output": "usage limit has been reached" if ausfall else "VERDIKT: GO\n",
+            "meta": {"returncode": 1 if ausfall else 0,
+                     "abbruch_grund": "kontingent_erschoepft" if ausfall else None,
+                     "run_status": "error" if ausfall else "ok"}}), ""
+
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    tickets = []
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: tickets.append(kw))
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe den Patch.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art="audit", audit_workspace_root=str(werk), audit_ticket="6053")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        gc.cmd_check(args)
+    assert len(gesehen) == 3, (gesehen, out.getvalue(), err.getvalue())
+    assert any(_argv_wert(a, "--pruef-versuch") == "1" for a in gesehen)
+    assert werk.resolve() != Path.cwd().resolve()
+    for argv in gesehen:
+        assert _argv_wert(argv, "--workspace-root") == str(werk.resolve())
+        assert _argv_wert(argv, "--control-root") == str(gc._HERE.parent)
+    assert tickets[0]["ticket"] == "6053"
+    for kw in ({"blind_ordner": tmp_path}, {"papier_ordner": tmp_path}):
+        with pytest.raises(ValueError, match="schliessen sich aus"):
+            gc.run_adapter("opencode", "probe", prompt, 0,
+                           werkstueck_ordner=werk, **kw)
+
+
+@pytest.mark.parametrize("art,werk", [("audit", None), ("plan", "fremd"), ("kontra", "fremd")])
+def test_6053_ohne_werkstueck_argv_unveraendert(monkeypatch, tmp_path, art, werk):
+    """Absicherung: ausserhalb des expliziten Audit-Wegs keine neuen argv."""
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    gesehen = []
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(list(argv))
+        return 0, json.dumps({"raw_output": "VERDIKT: GO\n", "meta": {"returncode": 0}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe den Patch.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=werk)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        gc.cmd_check(args)
+    assert len(gesehen) == 2, (out.getvalue(), err.getvalue())
+    for argv in gesehen:
+        assert "--workspace-root" not in argv
+        assert "--control-root" not in argv
+
+
 def test_go_nachpruefung_stille_ohne_stoppuhr(monkeypatch, tmp_path):
     gesehen = []
 

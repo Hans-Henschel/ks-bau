@@ -2399,7 +2399,7 @@ PI_COMMANDCODE_ERWEITERUNG = "npm:pi-commandcode-provider"
 
 def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
              timeout=None, workspace_root=None, control_root=None, bau_modus=False,
-             treue=False, ohne_startsatz=False, orte_laden=True):
+             treue=False, ohne_startsatz=False, orte_laden=True, rollen_workspace=None):
     """Pi 1.4.0, E0 M1/M3/M4 + F3a: stdin only; no session, contexts, MCP or
     auto-discovered extensions — the existing ks_gate guard extension
     (.pi/extensions/ks_gate.js at control_root or repo) is loaded explicitly,
@@ -2462,7 +2462,8 @@ def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
             argv += ["--append-system-prompt", _pi_rollendatei(body)]
         argv += ["--tools", "read"]
     elif rolle is not None:
-        body, werkzeuge = _pi_rollenprofil(rolle, workspace_root, bau_modus=bau_modus)
+        body, werkzeuge = _pi_rollenprofil(
+            rolle, rollen_workspace or workspace_root, bau_modus=bau_modus)
         argv += ["--append-system-prompt", _pi_rollendatei(body), "--tools", werkzeuge]
     else:
         if not ohne_startsatz:  # #2585 E5: Worker-Lauf (--lauf-rolle worker) ohne Lese-Startsatz
@@ -2649,6 +2650,37 @@ def _resolve_rolle(name, cwd=None, repo_root=None):
                       "abgewiesen: eine Rolle muss in %s liegen."
                       % (name, datei, echt, ordner))
     return name, None
+
+
+def _audit_opencode_rolle(control_root, rolle):
+    """#6053: gemessene Lauf-Konfig, keine Rollenkopie ins Werkstueck."""
+    root = Path(control_root)
+    config = json.loads((root / "opencode.json").read_text(encoding="utf-8"))
+    permission = config["permission"]
+    if not isinstance(permission, dict) or not permission:
+        raise ValueError("Audit-Steuerbaum ohne permission-Block")
+    text = (root / ".opencode" / ROLLEN_DIR / (rolle + ".md")).read_text(encoding="utf-8")
+    teile = re.split(r"(?m)^---\s*$", text, maxsplit=2)
+    if len(teile) != 3 or teile[0].strip() or not teile[2].strip():
+        raise ValueError("Audit-Rolle braucht Kopf und Rollentext: %s" % rolle)
+    kopf = {m.group(1): m.group(2).strip().strip("\"'")
+            for m in (_PI_KOPF_TOP.match(z) for z in teile[1].splitlines()) if m}
+    bloecke = _pi_kopf_rechte(teile[1], rolle)
+    rechte = dict(bloecke["permission"])
+    tools = bloecke["tools"]
+    if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
+        raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
+    if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
+        raise ValueError("Audit-Rolle mit unbekanntem permission-Wert")
+    for tool, erlaubt in tools.items():
+        if not erlaubt:
+            rechte[tool] = "deny"
+    # OpenCode fasst auch write/patch unter edit zusammen. Ein tools:false
+    # darf deshalb nicht durch ein breites permission:edit:allow geoeffnet werden.
+    if any(tools.get(t) is False for t in ("write", "edit", "patch", "apply_patch")):
+        rechte["edit"] = "deny"
+    return permission, {"description": kopf["description"], "mode": kopf["mode"],
+                        "prompt": teile[2].strip(), "permission": rechte}
 
 
 def _which_nativ(name):
@@ -6111,6 +6143,8 @@ def cmd_run(args):
     # durch die Pruefung und der Lauf startete still in der Standard-Rolle —
     # obwohl der Aufrufer ausdruecklich eine Rolle wollte. Jetzt: Exit 2.
     rolle = getattr(args, "rolle", None)
+    audit_rollen_workspace = None
+    audit_rollen_overlay = None
     # W-NEUTRAL-M6-2: rollenloser OpenCode-Dispatch bekommt das Maschinen-Schild
     # (OC_MASCHINEN_ROLLE) — VOR der KS_FAKE_CLI-Abzweigung und vor allen
     # weiteren Pruefungen, damit kein Test- und kein Produktiv-Lauf dem Schild
@@ -6157,7 +6191,21 @@ def cmd_run(args):
             # Docstring von `_resolve_rolle` warnt — S1-1 hat ihn ueber einen
             # neuen Weg wieder aufgemacht. Jetzt wird dort geprueft, wo der Lauf
             # wirklich steht.
+            rollen_name = rolle
             rolle, hinweis = _resolve_rolle(rolle, cwd=lauf_workspace)
+            if (rolle is None and getattr(args, "pruef_art", None) == "audit"
+                    and lauf_control is not None):
+                rolle, hinweis = _resolve_rolle(rollen_name, cwd=lauf_control)
+                if rolle is not None:
+                    audit_rollen_workspace = lauf_control
+                    sys.stderr.write("HINWEIS: Audit-Rolle %s aus Steuerbaum %s, "
+                                     "nicht aus dem Werkstueck.\n" % (rolle, lauf_control))
+                    if args.cli == "opencode":
+                        try:
+                            audit_rollen_overlay = _audit_opencode_rolle(lauf_control, rolle)
+                        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                            sys.stderr.write("FEHLER: Audit-Rolle/Steuer-Konfig unlesbar: %s\n" % exc)
+                            return EX_USAGE
             if rolle is None:
                 # Beim Maschinen-Default (W-NEUTRAL-M6-2) heisst der Fehlertext
                 # auch WARUM der Lauf ohne Angabe einer Rolle abbricht — sonst
@@ -6282,6 +6330,8 @@ def cmd_run(args):
                 if getattr(args, "claude_freigabe", None):
                     zusatz["freigaben"] = list(args.claude_freigabe)
             if args.cli == "pi":
+                if audit_rollen_workspace is not None:
+                    zusatz["rollen_workspace"] = audit_rollen_workspace
                 zusatz["orte_laden"] = not (getattr(args, "pruef_art", None) or profil_name)
                 if begrenztes_lesen:
                     zusatz["treue"] = True
@@ -6479,6 +6529,10 @@ def cmd_run(args):
         extra_env = spawn_kwargs.get("extra_env", {})
         overlay = (json.loads(extra_env[DIENST_SPERRE_ENV])
                    if DIENST_SPERRE_ENV in extra_env else {})
+        if audit_rollen_overlay is not None:
+            permission, agent = audit_rollen_overlay
+            overlay["permission"] = permission
+            overlay.setdefault("agent", {}).setdefault(rolle, {}).update(agent)
         if not fake_cli:
             try:
                 gate = _opencode_v2_gate()

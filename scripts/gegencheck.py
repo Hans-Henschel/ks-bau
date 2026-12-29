@@ -2806,8 +2806,12 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 pruef_versuch=None, pruef_art=None, blind_ordner=None,
                 papier_datei=None, papier_ordner=None, vorlage_fassung=None, stand_ordner=None,
                 mit_rueckverfolgung=False,
-                anlauf_stille_max=None):
+                anlauf_stille_max=None, werkstueck_ordner=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
+
+    `werkstueck_ordner` (#6053): expliziter Audit-Arbeitsordner; der
+    Steuerbaum bleibt _HERE.parent. Nicht mit Blind-/Papierordner kombinierbar.
+    Ohne ihn bleibt der bisherige Adapter-Aufruf unveraendert.
 
     `blind_ordner` (SYS-ZIELFADEN-01 W5): NUR der Treue-Lauf setzt ihn
     (`PRUEF_ART_VERHALTEN`, `blind`). Dann arbeitet der Pruefer in diesem
@@ -2874,6 +2878,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     Der Absturz-Merker im Adapter ist seit W-ABBAU-3 E5 gestrichen, damit
     auch der fruehere Begleit-Schalter `--kein-run-marker`.
     """
+    if werkstueck_ordner is not None and (blind_ordner is not None or papier_ordner is not None):
+        raise ValueError("Werkstueck- und Blind-/Papierordner schliessen sich aus")
     argv = [sys.executable, str(_CLI_ADAPTER), "run",
             "--cli", cli, "--model", model,
             "--prompt-file", str(prompt_file),
@@ -2908,6 +2914,9 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     if papier_datei is not None:
         for pfad in papier_datei:
             argv += ["--papier-datei", str(pfad)]
+    if werkstueck_ordner is not None:
+        argv += ["--workspace-root", str(Path(werkstueck_ordner).resolve()),
+                 "--control-root", str(_HERE.parent)]
     if papier_ordner is not None:
         ws = str(Path(papier_ordner).resolve())
         argv += ["--workspace-root", ws]
@@ -4028,7 +4037,20 @@ def ausfall_statistik(findings):
             "s5_nenner": n, "ausfallanteil": ausfall / n if n else None}
 
 
-def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None):
+def _ausfall_kennung(set_id, ticket=None):
+    """#6053: externe Kennung vor Audit-Ticket; nur ASCII-Ziffern sind Nummern."""
+    import befunde
+    if befunde._ist_set_id(set_id):
+        return set_id
+    if isinstance(set_id, str) and re.fullmatch(r"[0-9]+", set_id):
+        return "ticket-" + set_id
+    if ticket is not None and re.fullmatch(r"[0-9]+", str(ticket)):
+        return "ticket-" + str(ticket)
+    return "set-?"
+
+
+def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None,
+                   ticket=None):
     """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
     import befunde
     from datetime import date
@@ -4051,7 +4073,7 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
             with contextlib.redirect_stdout(sys.stderr):
                 befunde.fuege_ausfall(
                     datum=date.today().isoformat(),
-                    set_id=set_id if befunde._ist_set_id(set_id) else "set-?",
+                    set_id=_ausfall_kennung(set_id, ticket),
                     modell=f.get("model") or "?", bild="?",
                     grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
                     beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
@@ -5375,6 +5397,9 @@ def cmd_check(args, register=None):
         # ueber den Signatur-Filter oben — eine Naht, die ihn nicht kennt,
         # soll laut scheitern (Lauf-Fehler-Befund), nie still sehend laufen.
         blind_kw = {}
+        if (getattr(args, "pruef_art", None) == "audit"
+                and getattr(args, "audit_workspace_root", None)):
+            blind_kw["werkstueck_ordner"] = args.audit_workspace_root
         try:
             _papier_fassungen_pruefen(papier_fassungen)
             blind_kw["papier_datei"] = [f["lauf_pfad"] for f in papier_fassungen]
@@ -5649,7 +5674,8 @@ def cmd_check(args, register=None):
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
-    _ausfall_akten(findings, verworfen, set_id=getattr(args, "set_id", None),
+    _ausfall_akten(findings, verworfen, ticket=getattr(args, "audit_ticket", None),
+                   set_id=getattr(args, "set_id", None),
                    lauf_id=pruefung_id)
     statistik = ausfall_statistik(list(findings) + list(verworfen))
     if statistik["limit_ausfaelle"]:
