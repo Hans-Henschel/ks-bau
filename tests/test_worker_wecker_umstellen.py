@@ -58,12 +58,18 @@ class Orca:
             return 0, json.dumps({"ok": True, "result": {"automations": self.stand}}), ""
         assert argv[:2] == ["automations", "edit"], argv
         ziel = next(w for w in self.stand if w["id"] == argv[2])
-        for flag, wert in zip(argv[3::2], argv[4::2]):
-            if flag == "--prompt":
-                ziel["prompt"] = wert
+        rest = list(argv[3:])
+        while rest:
+            flag = rest.pop(0)
+            if flag in ("--enabled", "--disabled"):
+                ziel["enabled"] = flag == "--enabled"
+            elif flag == "--prompt":
+                ziel["prompt"] = rest.pop(0)
+            elif flag == "--precheck-timeout":
+                ziel["precheck"]["timeoutSeconds"] = int(rest.pop(0))
             else:
                 assert flag == "--precheck", flag
-                ziel["precheck"]["command"] = wert
+                ziel["precheck"]["command"] = rest.pop(0)
         if self.verfaelschen:
             self.verfaelschen(ziel)
         return 0, "{}", ""
@@ -72,13 +78,14 @@ class Orca:
         return [a for a in self.aufrufe if a[1] == "edit"]
 
 
-def lauf(orca, **kw):
+def lauf(orca, erwartet=wau.EXIT_OK, **kw):
     aus = []
-    assert wau.umstellen(orca=orca, ausgabe=aus.append, **kw) == wau.EXIT_OK
+    assert wau.umstellen(orca=orca, ausgabe=aus.append, **kw) == erwartet, "\n".join(aus)
     return "\n".join(aus)
 
 
-# Naechster: test_anlegen_ohne_ausfuehren (Anlegen); ein Trockenlauf des Umstellens ist nirgends geprueft.
+# Naechster: tests/test_worker_automationen.py::test_fest_create_argv_loest_namen_auf (anlegen);
+# `umstellen` und sein Trockenlauf werden dort nicht geprueft.
 # Rueckverfolgung: Plan, Etappe E3, Geplante Tests | Trockenlauf aendert nichts
 def test_trockenlauf_aendert_nichts(lage, tmp_path, monkeypatch):
     haupt, klon, ablage = lage
@@ -127,7 +134,7 @@ def test_zurueck_stellt_gleich_her(lage):
     orca.stand[0]["prompt"] = "von Hand: %s/scripts/y.py" % haupt
     lauf(orca, ausfuehren=True)
     assert sicherung.read_bytes() == erste      # Sicherung des Ursprungs bleibt
-    lauf(orca, ausfuehren=True, zurueck=True)
+    lauf(orca, ausfuehren=True, zurueck=True, nur="a")   # von Hand geaendert: nur ausdruecklich
     assert orca.stand == vorher
     zahl = len(orca.edits())
     lauf(orca, ausfuehren=True, zurueck=True)
@@ -147,6 +154,43 @@ def test_abweichendes_ruecklesen_ist_laut(lage, verfaelschen):
     with pytest.raises(WorkerFehler, match="umstellen --zurueck --nur KS-Worker-a --ausfuehren"):
         wau.umstellen(ausfuehren=True, orca=orca, ausgabe=lambda z: None)
     assert len(orca.edits()) == 1
+
+
+# Naechster: test_zurueck_stellt_gleich_her; dort aendert Orca weder Ein/Aus noch Zeitgrenze.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--zurueck` stellt byte-gleich her
+@pytest.mark.parametrize("an", [True, False])
+def test_zurueck_stellt_auch_zeitgrenze_und_ein_aus_her(lage, an):
+    haupt, _, _ = lage
+
+    def umschalten(w):
+        w["enabled"] = not an
+        w["precheck"]["timeoutSeconds"] = 60
+
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1, an=an)], umschalten)
+    vorher = copy.deepcopy(orca.stand)
+    with pytest.raises(WorkerFehler, match="Rücklesen weicht ab"):
+        lauf(orca, ausfuehren=True)
+    orca.verfaelschen = None
+    lauf(orca, ausfuehren=True, zurueck=True, nur="a")
+    assert orca.stand == vorher
+
+
+# Naechster: test_zurueck_stellt_gleich_her; dort aendert niemand den Wecker zwischen Umstellen und Zuruecksetzen.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | abweichendes Ruecklesen ist laut
+def test_zurueck_ueberschreibt_spaetere_aenderung_nicht_still(lage):
+    haupt, _, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1), wecker(haupt, "KS-Worker-b", 2)])
+    vorher = copy.deepcopy(orca.stand)
+    lauf(orca, ausfuehren=True)
+    orca.stand[0]["enabled"] = False            # von Hand nach der Umstellung
+    orca.stand[0]["rrule"] = "0 5 * * *"
+    bewusst = copy.deepcopy(orca.stand[0])
+    text = lauf(orca, wau.EXIT_ABWEICHUNG, ausfuehren=True, zurueck=True)
+    assert orca.stand == [bewusst, vorher[1]]
+    assert "enabled" in text and "rrule" in text and "--nur KS-Worker-a" in text, text
+    with pytest.raises(WorkerFehler, match="rrule"):      # Zeit laesst sich nicht zuruecksetzen: laut
+        lauf(orca, ausfuehren=True, zurueck=True, nur="a")
+    assert orca.stand[0] == dict(vorher[0], rrule="0 5 * * *")
 
 
 # Rueckverfolgung: Plan, Etappe E3, Geplante Tests | ausgeschaltet bleibt ausgeschaltet

@@ -12,7 +12,7 @@ Aufrufe (der Bot-Name ist immer ein Parameter, kein Name steht im Code):
 
 Exit: 0 ok · 1 Abweichung (`zeigen`, `soul-angleichen` ohne `--schreiben`, `precheck`) · 2 Fehler.
 Das Skript legt nie einen Bot an und loescht nie einen Wecker (`angleichen`: geparkt, T2-H). Aendern kann nur
-`umstellen --ausfuehren`: Auftragstext und Vorpruefung, nichts sonst.
+`umstellen --ausfuehren`: Auftragstext und Vorpruefung; mit `--zurueck` zusaetzlich Zeitgrenze und Ein/Aus.
 
 Abschnitt `wachen` im Zeitplan: je Eintrag ein Wecker `KS-Worker-<wache>` mit eigenem Auftrag als Prompt
 und dem Modell aus dem Eintrag.
@@ -752,33 +752,59 @@ def _kennung_pruefen(wecker):
     return kennung
 
 
+def _stand(wecker):
+    """Alles, was gesichert und verglichen wird: Texte plus GLEICH_FELDER als [vorhanden, Wert]."""
+    return dict(_wecker_texte(wecker), felder={".".join(p): list(_feld(wecker, *p)) for p in GLEICH_FELDER})
+
+
+def _abweichungen(ist, soll):
+    """[(Feld, Ist, Soll)] zweier Staende aus `_stand`."""
+    aus = [(k, ist[k], soll[k]) for k in ("prompt", "precheck") if ist[k] != soll[k]]
+    return aus + [(k, ist["felder"][k][1], w[1]) for k, w in soll["felder"].items() if ist["felder"][k] != w]
+
+
+def _rueck_ziel(ist, gesichert):
+    """(erreichbarer Zielstand, [nicht zuruecksetzbare Felder]). Zuruecksetzen kann das Skript Auftragstext,
+    Vorpruefung, Zeitgrenze und Ein/Aus; einen frueher fehlenden Wert kann es nicht wieder entfernen."""
+    ziel = {"prompt": gesichert["prompt"], "precheck": gesichert["precheck"], "felder": dict(ist["felder"]),
+            "zurueck": True}
+    if ziel["precheck"] is None:
+        ziel["precheck"] = ist["precheck"]
+    for feld, typ in (("precheck.timeoutSeconds", int), ("enabled", bool)):
+        da, wert = gesichert["felder"][feld]
+        if da and type(wert) is typ:
+            ziel["felder"][feld] = [da, wert]
+    return ziel, _abweichungen(ziel, gesichert)
+
+
 def _sicherung_pfad(kennung, zusatz=""):
     import ablage_zustand
     return Path(ablage_zustand.pfad(SICHERUNG_ORDNER)) / ("%s%s.json" % (kennung, zusatz))
 
 
 def _sicherung_lesen(kennung):
-    """Gesicherte Texte des Ursprungs oder None; unlesbar ist ein lauter Fehler."""
+    """Gesicherter Stand des Ursprungs (Form wie `_stand`) oder None; unlesbar ist ein lauter Fehler."""
     pfad = _sicherung_pfad(kennung)
     if not pfad.is_file():
         return None
     try:
         daten = json.loads(pfad.read_text(encoding="utf-8"))
-        texte = {"prompt": daten["prompt"], "precheck": daten["precheck"]}
-        if not isinstance(texte["prompt"], str):
+        stand = {k: daten[k] for k in ("prompt", "precheck", "felder")}
+        if not isinstance(stand["prompt"], str):
             raise ValueError("prompt ist kein Text")
+        if set(stand["felder"]) != {".".join(p) for p in GLEICH_FELDER}:
+            raise ValueError("felder unvollstaendig")
     except (ValueError, KeyError, TypeError) as exc:
         raise WorkerFehler("Sicherung unlesbar: %s · %r" % (pfad, exc)) from exc
-    return texte
+    return stand
 
 
 def _sichern(wecker, zusatz="", ausgabe=print):
-    """Text, Vorpruefung und Zeitgrenze ablegen; eine vorhandene Datei bleibt unberuehrt."""
+    """Stand des Weckers (`_stand`) ablegen; eine vorhandene Datei bleibt unberuehrt."""
     pfad = _sicherung_pfad(wecker["id"], zusatz)
     if pfad.exists():
         return
-    daten = dict(_wecker_texte(wecker), id=wecker["id"], name=wecker.get("name"),
-                 precheck_timeout_s=_feld(wecker, "precheck", "timeoutSeconds")[1])
+    daten = dict(_stand(wecker), id=wecker["id"], name=wecker.get("name"))
     pfad.parent.mkdir(parents=True, exist_ok=True)
     halb = pfad.with_name(pfad.name + ".halb")      # nie eine halbe Datei unter dem gueltigen Namen
     halb.write_text(json.dumps(daten, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -797,28 +823,40 @@ def _unterschied_ausgeben(name, alt, neu, ausgabe):
             ausgabe("%s · %s · neu · %s" % (name, titel, y))
 
 
-def _aendern_und_pruefen(wecker, neu, orca):
-    """Ein `edit`, ein Ruecklesen; jede Abweichung ist ein Fehler."""
-    alt = _wecker_texte(wecker)
-    argv = ["automations", "edit", wecker["id"]]
+def _edit_argv(kennung, alt, neu):
+    """`orca automations edit`-Argumente fuer den Weg von `alt` nach `neu` (Staende aus `_stand`)."""
+    argv = ["automations", "edit", kennung]
     for feld, flag in (("prompt", "--prompt"), ("precheck", "--precheck")):
         if alt[feld] != neu[feld]:
             argv += [flag, neu[feld]]
-    _orca_ok(argv, orca)
+    zeit, an = neu["felder"]["precheck.timeoutSeconds"], neu["felder"]["enabled"]
+    # Beim Zuruecksetzen geht die Zeitgrenze mit jeder Vorpruefung mit: Orca koennte sie dabei neu setzen.
+    mitgeben = neu.get("zurueck") and "--precheck" in argv and type(zeit[1]) is int
+    if mitgeben or alt["felder"]["precheck.timeoutSeconds"] != zeit:
+        argv += ["--precheck-timeout", str(zeit[1])]
+    if alt["felder"]["enabled"] != an:
+        argv.append("--enabled" if an[1] else "--disabled")
+    return argv
+
+
+def _aendern_und_pruefen(wecker, neu, orca):
+    """Ein `edit`, ein Ruecklesen; jede Abweichung vom Zielstand ist ein Fehler. Rueckgabe: gelesener Stand."""
+    _orca_ok(_edit_argv(wecker["id"], _stand(wecker), neu), orca)
     treffer = [w for w in wecker_lesen(orca) if w.get("id") == wecker["id"]]
     if len(treffer) != 1:
         raise WorkerFehler("Rücklesen: %d Wecker mit der id %s" % (len(treffer), wecker["id"]))
-    ist = _wecker_texte(treffer[0])
-    abweichend = ["%s: Orca %r · soll %r" % (feld, ist[feld], neu[feld]) for feld in neu if ist[feld] != neu[feld]]
-    abweichend += ["%s: vorher %r · jetzt %r" % (".".join(p), _feld(wecker, *p)[1], _feld(treffer[0], *p)[1])
-                   for p in GLEICH_FELDER if _feld(wecker, *p) != _feld(treffer[0], *p)]
+    ist = _stand(treffer[0])
+    abweichend = ["%s: Orca %r · soll %r" % a for a in _abweichungen(ist, neu)]
     if abweichend:
         raise WorkerFehler("Rücklesen weicht ab · %s" % " · ".join(abweichend))
+    return ist
 
 
 def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausgabe=print):
     """Bestehende Wecker vom Skript-Pfad des Hauptordners auf die Werkzeug-Kopie umstellen bzw. aus der
-    Sicherung zuruecksetzen. Ohne `ausfuehren` nur Anzeige. Aendert nur Auftragstext und Vorpruefung."""
+    Sicherung zuruecksetzen. Ohne `ausfuehren` nur Anzeige. Umstellen aendert nur Auftragstext und
+    Vorpruefung; `zurueck` stellt zusaetzlich Zeitgrenze und Ein/Aus her. Ein nach der Umstellung geaenderter
+    Wecker wird nur mit `nur` zurueckgesetzt; Ausgelassenes oder nicht Zuruecksetzbares ergibt Exit 1."""
     try:
         ziel_ordner, aus_kopie = _klon_ziel()
     except wurzeln.WurzelFehler as exc:
@@ -838,40 +876,59 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         if not wecker:
             raise WorkerFehler("kein Wecker namens %r" % nur)
 
-    plan, ausgelassen = [], False
+    def umgestellt(stand):
+        """Derselbe Stand mit getauschtem Skript-Pfad in Auftragstext und Vorpruefung."""
+        return dict(stand, **{f: stand[f] if stand[f] is None else _pfad_tauschen(stand[f], haupt, ziel)
+                              for f in ("prompt", "precheck")})
+
+    plan, ausgelassen, offen = [], False, False
     for w in wecker:
-        name, alt = w.get("name"), _wecker_texte(w)
+        name, alt = w.get("name"), _stand(w)
         if zurueck:
             gesichert = _sicherung_lesen(_kennung_pruefen(w))
             if gesichert is None:
                 if nur is not None:
                     ausgabe("%s · keine Sicherung, nichts zurückzusetzen" % name)
                 continue
-            neu = {feld: alt[feld] if gesichert[feld] is None else gesichert[feld] for feld in alt}
+            if not _abweichungen(alt, gesichert):
+                continue
+            neu, fest = _rueck_ziel(alt, gesichert)
         else:
-            neu = {feld: text if text is None else _pfad_tauschen(text, haupt, ziel) for feld, text in alt.items()}
-            for stelle in _andere_fundstellen(neu, haupt):
+            neu = umgestellt(alt)
+            for stelle in _andere_fundstellen({f: neu[f] for f in ("prompt", "precheck")}, haupt):
                 ausgabe("%s · nur genannt, bleibt · %s" % (name, stelle))
-        if neu == alt:
-            continue
+            if neu == alt:
+                continue
         ausgabe("%s · %s" % (name, _zustand(w)))
         _unterschied_ausgeben(name, alt, neu, ausgabe)
-        if zurueck:
-            erwartet = {f: t if t is None else _pfad_tauschen(t, haupt, ziel) for f, t in gesichert.items()}
-            if any(gesichert[f] is not None and alt[f] != erwartet[f] for f in alt):
-                ausgabe("%s · WARNUNG · seit der Umstellung geändert; der heutige Stand wird zusätzlich gesichert"
-                        % name)
         if nur is None and name == NUR_EINZELN:
             ausgelassen = True
             continue
+        if zurueck:
+            # Stand direkt nach der Umstellung: der Ursprung mit getauschtem Pfad, alles andere gleich.
+            spaeter = _abweichungen(alt, umgestellt(gesichert))
+            for feld, ist, soll in spaeter:
+                ausgabe("%s · WARNUNG · seit der Umstellung geändert · %s: Orca %r · nach der Umstellung %r"
+                        % (name, feld, ist, soll))
+            if spaeter and nur is None:
+                ausgabe("%s · nicht zurückgesetzt; bewusst zurücksetzen mit --nur %s" % (name, name))
+                offen = True
+                continue
+            for feld, ist, soll in fest:
+                ausgabe("%s · WARNUNG · lässt sich nicht zurücksetzen · %s: Orca %r · gesichert %r"
+                        % (name, feld, ist, soll))
+            offen = offen or bool(fest)
+            if not _abweichungen(alt, neu):
+                continue
         plan.append((w, neu))
 
     if ausgelassen:
         ausgabe("ausgelassen: %s · nur einzeln mit --nur %s" % (NUR_EINZELN, NUR_EINZELN))
+    ende = EXIT_ABWEICHUNG if offen else EXIT_OK
     if not ausfuehren:
         ausgabe("Trockenlauf: nichts geändert; %d Wecker zu ändern; ausführen mit --ausfuehren." % len(plan))
-        return EXIT_OK
-    for w, _ in plan:       # alles sichern und pruefen VOR der ersten Aenderung
+        return ende
+    for w, _ in plan:      # alles sichern und pruefen VOR der ersten Aenderung
         _kennung_pruefen(w)
         fehlt = [f for f in ("enabled", "rrule") if f not in w]
         if fehlt:
@@ -882,12 +939,16 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         ursprung = _sicherung_lesen(w["id"])
         if ursprung is None:
             _sichern(w, ausgabe=ausgabe)
-        elif ursprung != _wecker_texte(w):
+        elif ursprung != _stand(w):
             _sichern(w, ".%s" % stempel, ausgabe)
     geaendert = []
     for w, neu in plan:
         try:
-            _aendern_und_pruefen(w, neu, orca)
+            gelesen = _aendern_und_pruefen(w, neu, orca)
+            rest = _abweichungen(gelesen, _sicherung_lesen(w["id"])) if zurueck else []
+            if rest:
+                raise WorkerFehler("weicht weiter von der Sicherung ab · %s"
+                                   % " · ".join("%s: Orca %r · gesichert %r" % a for a in rest))
         except WorkerFehler as exc:
             raise WorkerFehler(
                 "ANGEHALTEN bei %s · %s · Rückweg: python %s/scripts/worker_automationen.py umstellen --zurueck "
@@ -897,7 +958,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         geaendert.append(w.get("name"))
         ausgabe("geändert und zurückgelesen · %s" % w.get("name"))
     ausgabe("%d Wecker geändert." % len(geaendert))
-    return EXIT_OK
+    return ende
 
 
 def _git(wurzel, *args, timeout=None):
