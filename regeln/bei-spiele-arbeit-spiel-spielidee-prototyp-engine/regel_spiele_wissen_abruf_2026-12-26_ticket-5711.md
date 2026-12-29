@@ -14,7 +14,7 @@ maschinell geprüft: ""
 
 **Eingang: das Vorhaben.** Der Spiel-Plan, falls einer da ist, sonst Ziel und Rahmen aus `Auftrag.md` bzw. dem Ticket-Text. Der Abgleich läuft vor dem Plan; legt ein späterer Plan wesentlich mehr fest, darf er wiederholt werden (Angebot).
 
-**Sammlung.** `docs/referenz/REFERENZ_Spiele-Wissen*.md` im Repo `Hans-Henschel/kalter-stern`, Einstieg https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md
+**Sammlung.** `docs/referenz/REFERENZ_Spiele-Wissen*.md` im Repo `Hans-Henschel/ks-bau`, Einstieg https://github.com/Hans-Henschel/ks-bau/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md
 
 **Ablauf.**
 1. Kopie holen (der Helfer darf nur lesen), Git Bash im Ticket-Ordner. Endet der Block nicht mit ‚Dateien geholt‘, wird der Ordner nicht verwendet.
@@ -24,7 +24,7 @@ maschinell geprüft: ""
   set -euo pipefail
   d=_runtime/spiele-wissen
   n=$d.neu
-  r=repos/Hans-Henschel/kalter-stern/contents/docs/referenz
+  r=repos/Hans-Henschel/ks-bau/contents/docs/referenz
   trap '[ $? -eq 0 ] || echo "ABBRUCH: Ordner $d nicht verwenden" >&2' EXIT
   mkdir -p "$d" "$n"
   rm -f "$n"/REFERENZ_Spiele-Wissen*

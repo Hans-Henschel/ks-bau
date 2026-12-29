@@ -119,8 +119,8 @@ def test_spiele_abschnitt_bei_spiel_true_genau_einmal(tmp_path, monkeypatch):
     assert text.count("\n## Spiele-Wissen\n") == 1
     assert text.index("## Werkstück") < text.index("## Spiele-Wissen") < text.index("## Erster Schritt")
     block = _spiele_block(text)
-    for teil in ("https://github.com/Hans-Henschel/kalter-stern/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md",
-                 "`gh api repos/Hans-Henschel/kalter-stern/contents/docs/referenz/REFERENZ_Spiele-Wissen.md "
+    for teil in ("https://github.com/Hans-Henschel/ks-bau/blob/main/docs/referenz/REFERENZ_Spiele-Wissen.md",
+                 "`gh api repos/Hans-Henschel/ks-bau/contents/docs/referenz/REFERENZ_Spiele-Wissen.md "
                  '-H "Accept: application/vnd.github.raw"`',
                  "Schritt vor dem Plan: Basis-Abgleich mit dem Vorhaben",
                  "regeln/bei-spiele-arbeit-spiel-spielidee-prototyp-engine/"

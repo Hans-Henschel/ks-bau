@@ -42,10 +42,12 @@ def eintrag(k="alt", version="1.0", quelle="https://registry.npmjs.org/demo", **
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
     (tmp_path / "docs/referenz").mkdir(parents=True)
-    (tmp_path / "docs/worker").mkdir()
-    zu = tmp_path / "docs/worker/spielwissen_quellen.json"
+    (tmp_path / "config").mkdir()
+    zu = tmp_path / "config/spielwissen_quellen.json"
     zu.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(w, "werkstatt_wurzel", lambda: tmp_path)
+    # Der Stamm ist das Repo, in dem das Skript liegt; die Werkstatt-Wurzel bleibt als fremder Ort gesetzt.
+    monkeypatch.setattr(w, "stamm_wurzel", lambda: tmp_path, raising=False)
+    monkeypatch.setattr(w, "werkstatt_wurzel", lambda: tmp_path, raising=False)
     werte, tags, gesehen = {}, {}, {}
     # Package discovery is the external boundary too, including empty queries.
     original_spec = w.importlib.util.find_spec
@@ -202,6 +204,29 @@ def test_quellen_ableitung_und_zuordnung(welt):
     zu.unlink()
     with pytest.raises(w.Abbruch, match="Zuordnung"):
         lauf(welt, [eintrag()])
+
+
+def test_stamm_ist_das_eigene_repo(welt, monkeypatch, tmp_path):
+    """Liest Sammlung und Zuordnung aus dem Repo, in dem das Skript liegt, nicht aus werkstatt_wurzel()."""
+    v = welt[1]
+    fremd = tmp_path / "fremder_stamm"
+    (fremd / "docs/referenz").mkdir(parents=True)
+    (fremd / "docs/worker").mkdir(parents=True)
+    (fremd / "config").mkdir(parents=True)
+    (fremd / "docs/referenz/REFERENZ_Spiele-Wissen_Fremd.md").write_text(
+        "```spielwissen\n" + "\n".join(f"{k}: {val}" for k, val in eintrag("SW-T99-01").items()) + "\n```",
+        encoding="utf-8")
+    for pfad in (fremd / "docs/worker/spielwissen_quellen.json", fremd / "config/spielwissen_quellen.json"):
+        pfad.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(w, "werkstatt_wurzel", lambda: fremd, raising=False)
+    v["alt"] = "1.1"
+    v["SW-T99-01"] = "9.0"
+    d = lauf(welt, [eintrag()])
+    assert [m["eintrag"] for m in d["melden"]] == ["alt"]
+    assert d["zaehler"]["gelesen"] == 1
+    # Ohne Test-Stamm zeigt die Funktion auf das Repo, in dem das Skript liegt.
+    monkeypatch.undo()
+    assert w.stamm_wurzel() == Path(w.__file__).resolve().parents[1]
 
 
 def test_cratesio_und_nuget(welt):
@@ -362,7 +387,7 @@ def test_frist_ausgefallener_monat_und_leer(welt):
 def test_sammlung_unveraendert(welt):
     _, _, _, _, zu = welt
     lauf(welt, [eintrag()])
-    root = zu.parents[2] / "docs/referenz"
+    root = zu.parents[1] / "docs/referenz"
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
     w.laufen(heute=HEUTE)
     assert before == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
@@ -534,7 +559,7 @@ def test_zeitgrenze_kind_schon_weg_und_nicht_beendbar(monkeypatch):
 def test_kaputter_block_faellt_auf(welt, capsys):
     _, _, _, _, zu = welt
     lauf(welt, [eintrag()])
-    pfad = zu.parents[2] / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
+    pfad = zu.parents[1] / "docs/referenz/REFERENZ_Spiele-Wissen_Test.md"
     normal = pfad.read_text(encoding="utf-8")
     for kaputt in (normal + "\n```spielwissen\nkennung: kaputt\n", normal.replace("kennung: alt", "kennung: alt\nkennung: verschluckt")):
         pfad.write_text(kaputt, encoding="utf-8")
@@ -725,7 +750,7 @@ def test_build_zusatz_ist_fertige_fassung(welt, monkeypatch):
 def test_offener_block_vor_fremdem_codeblock(welt, capsys):
     _, _, _, _, zu = welt
     lauf(welt, [eintrag()])
-    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    p = zu.parents[1] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     text = p.read_text(encoding='utf-8').replace('version: 1.0\n', '').removesuffix('```')
     p.write_text(text + '\n```yaml\nversion: 3.9\n```\n', encoding='utf-8')
     assert w.main(['--json']) == 1
@@ -1092,7 +1117,7 @@ def test_fehlendes_paket_auch_ohne_abfrage_exit_1(welt, monkeypatch, capsys):
 def test_offener_block_nennt_seine_kennung(welt, capsys):
     _, _, _, _, zu = welt
     lauf(welt, [eintrag(f'SW-{i:04}') for i in range(50)])
-    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    p = zu.parents[1] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     normal = p.read_text(encoding='utf-8')
     # The 30th block, not the first or the last, lacks its closing fence.
     text = normal.replace('kennung: SW-0029', 'kennung: SW-OFFEN-' + 'x' * 100)
@@ -1163,7 +1188,7 @@ def test_satzzeichen_hinter_adresse_und_tag_link(welt):
 def test_abweichend_geschriebener_block_faellt_auf(welt, capsys):
     _, _, _, _, zu = welt
     lauf(welt, [eintrag()])
-    p = zu.parents[2] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
+    p = zu.parents[1] / 'docs/referenz/REFERENZ_Spiele-Wissen_Test.md'
     normal = p.read_text(encoding='utf-8')
     for fence in ('  ```spielwissen', '\t```spielwissen', '```Spielwissen',
                   '``` spielwissen', '```spielwissen extra', '````spielwissen'):

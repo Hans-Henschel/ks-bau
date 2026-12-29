@@ -28,7 +28,6 @@ from adapter_puls import (
 )
 from job_objekt import CREATE_SUSPENDED, Job
 from start_hilfe import verborgen_kwargs
-from worker_tafel import werkstatt_wurzel
 
 # Wert / Quelle / Folge: 60 s je Abruf, W8-E1 "Wo die Vorlagen nicht gelten"
 # und nvchecker_source.cmd.run_cmd v2.21: Haenger -> nicht pruefbar + eingeschraenkt.
@@ -248,6 +247,11 @@ def eintrag_schluessel(wert, config, parse_version):
     return versions_schluessel('' if n is None else n, parse_version)
 
 
+def stamm_wurzel():
+    """Das Repo, in dem dieses Skript liegt: Sammlung und Zuordnung kommen von dort."""
+    return Path(__file__).resolve().parents[1]
+
+
 def sammlung_lesen(root):
     """Schluessel/Wert-Format der spielwissen-Zaunbloecke, keine YAML-Ausfuehrung."""
     eintraege, gesehen = [], set()
@@ -295,7 +299,7 @@ def sammlung_lesen(root):
 
 
 def zuordnung_lesen(root):
-    pfad = Path(root) / "docs/worker/spielwissen_quellen.json"
+    pfad = Path(root) / "config/spielwissen_quellen.json"
     try:
         daten = json.loads(pfad.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
@@ -515,7 +519,7 @@ def laufen(*, heute=None, stand=None, nur_pruefen=False):
     stand = {} if stand is None else stand
     if not isinstance(stand, dict) or set(stand) - {"frist"} or any(not isinstance(v, str) or not v for v in stand.values()):
         raise Abbruch("Stand muss ein Objekt mit optionaler Frist-Kennung sein")
-    root = werkstatt_wurzel()
+    root = stamm_wurzel()
     sonder = zuordnung_lesen(root)
     es = sammlung_lesen(root)
     warnungen = [{'nr': k, 'text': 'Zuordnung ohne Eintrag in der Sammlung'}
