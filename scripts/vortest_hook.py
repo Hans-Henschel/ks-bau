@@ -50,11 +50,12 @@ Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_v
   Trailern aus Basis..Kopf. Der Kopf-Stand ist der Arbeitsbaum (im Job: Index = Kopf nach `git reset --soft`).
   Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s
     nur bei Verdacht (wenige PRs), laut ausgewiesen; merge-base-, Vorfilter-, Baum- und Collect-Ausfaelle
-    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen bleiben hart: pytest Exit 5 auf einer
-    Seite endet mit ::error:: und Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
+    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen melden mit ::warning:::
+    pytest Exit 5 auf einer Seite bleibt Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
     ohne Node-IDs trotz erfolgreichem Sammeln endet der Vergleich mit Exit 2.
-    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1;
-    fehlende Umgebung, nicht bildbare Auswahl, Import- und sonstige Laufzeitfehler bleiben hart.
+    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1 mit ::warning::.
+    Alle anderen Rueckgabecodes bleiben unveraendert; in ks-bau melden testliste und testlisten
+    im weichen pre-commit-Schritt, ohne anzuhalten. `testgate_klassen.py auswahl` bleibt hart.
 
 Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann muss das in den Vortest rein."):
   Wert | Quelle | Folge
@@ -103,9 +104,10 @@ except Exception as exc:
     # Auch ein Laufzeitfehler beim Laden gehoert an dieselbe Prozessgrenze in main().
     _IMPORT_FEHLER = exc
 
-# Nur Kleber-Ausfaelle dieser Pruefer melden; ihre Kindprozess-Funde bleiben hart.
+# Kleber-Ausfaelle dieser Pruefer melden; Kindprozess-Codes bleiben unveraendert.
+# In ks-bau melden testlisten/schwer im weichen pre-commit-Schritt auch Funde.
 HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
-# testliste: nur TestlistenAusfall wird weich; Auswahl-/Import-/Laufzeitfehler und Funde bleiben hart.
+# testliste: nur TestlistenAusfall wird hier Exit 0; andere Codes meldet der weiche CI-Schritt.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
 DOCWACHT_ABSCHNITT = (
     "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
@@ -268,7 +270,7 @@ def bestand(repo=REPO):
 
 
 def testliste_vergleich(basis, kopf, repo=REPO):
-    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung (Exit 5) bleibt hart.
+    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung warnt bei gleichem Code.
 
     Andere Sammel-Fehler sind Ausfaelle. Git-Startfehler beim Aufraeumen warnen,
     ohne das vorherige Vergleichs-Ergebnis oder dessen Ausnahme zu verdecken.
@@ -311,7 +313,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
             auswahl_datei = tmp / ("testauswahl_%s.txt" % seite)
             liste = tmp / ("testliste_%s.txt" % seite)
             fehler_datei = tmp / ("testliste_%s.err" % seite)
-            # Beide Collect-Laeufe gleichzeitig (W-TESTBAU-LAUF-1); Auswahlfehler oben bleiben hart.
+            # Beide Collect-Laeufe gleichzeitig (W-TESTBAU-LAUF-1); Auswahlfehler oben bleiben HookFehler.
             try:
                 auswahl_datei.write_text("\n".join(auswahl) + "\n", encoding="utf-8")
                 handles.append(open(liste, "wb"))
@@ -342,7 +344,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
                 raise TestlistenAusfall("Collect %s gescheitert: %s" % (seite, exc)) from exc
         if leer:
             text = "Testliste leer: Collect %s hat keine Tests gefunden (pytest Exit 5)" % ", ".join(leer)
-            print("::error::" + text)
+            print("::warning::" + text)
             raise HookFehler(text)
         if gescheitert:
             raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))

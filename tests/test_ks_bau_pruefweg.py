@@ -555,9 +555,9 @@ def _trennung(dateien):
     config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     haken = {h.get("alias", h["id"]) for r in config["repos"] for h in r["hooks"]}
     # E3/E6 (Hans: c/i): Zuordnung erweitert, Vollstaendigkeit und harte Schutz-Haken bleiben geprueft.
-    # W13-C1b E1: dazu vortest-schwer; testlisten/testliste bleiben hart.
+    # W13-C1b E3/E5, Hans 2026-12-29: testlisten/testliste melden, harter Rest unveraendert.
     weich_soll = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor", "vortest-schwer",
-                  "vortest-fenster", "check-added-large-files"}
+                  "vortest-fenster", "check-added-large-files", "vortest-testlisten", "vortest-testliste"}
     listen = []
     for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
         ablauf = yaml.safe_load(dateien[datei])
@@ -612,15 +612,17 @@ def test_fenster_und_grossdatei_sind_weich():
     for eintrag in verzeichnis["blockt_ohne_sperre"]:
         assert "check-added-large-files" not in eintrag["werkzeug"]
         assert "scripts/fenster_pruefung.py" not in eintrag["dateien"]
+    # W13-C1b E3/E5, Hans 2026-12-29: genau zwei weitere Melde-Haken, keine harte Pruefung entfällt.
     erwartet = {"ruff-erweitert", "bandit", "osv-scanner", "typ-tor", "vortest-schwer",
-                "vortest-fenster", "check-added-large-files"}
+                "vortest-fenster", "check-added-large-files", "vortest-testlisten", "vortest-testliste"}
     for datei, name in ((VORTEST, "ks-vortest"), (PRUEFUNG, "ks-gate")):
         job = yaml.safe_load(stand[datei])["jobs"][name]
         weich = set(job["env"]["KS_WEICH"].split(","))
         hart = set(job["env"]["KS_HART"].split(","))
         assert weich == erwartet, datei
         assert not weich & hart, datei
-        assert {"vortest-secret", "ruff-basis"} <= hart, datei
+        assert {"vortest-secret", "vortest-gitleaks", "vortest-schrumpf", "vortest-bestand",
+                "vortest-sperren", "vortest-integritaet", "vortest-kerntest", "ruff-basis"} <= hart, datei
         w, h = [s for s in job["steps"] if REIHE in str(s.get("run", ""))]
         assert w["env"]["SKIP"] == "${{ env.KS_HART }}"
         assert h["env"]["SKIP"] == "${{ env.KS_WEICH }}"

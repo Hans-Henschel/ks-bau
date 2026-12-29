@@ -590,7 +590,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "tests/test_probe.py").write_text("def test_bleibt(): pass\n", encoding="utf-8")
-    # W13-C1b Runde 3: erfolgreiche Sammlung ohne Node-IDs bleibt hart.
+    # W13-C1b E3/E5, Hans 2026-12-29: Fund warnt, Rueckgabecode bleibt vom Ausfall getrennt.
     # W13-C1b Runde 5: Exit 5 ist leer, kein Ausfall; Aufraeumen verdeckt kein Ergebnis.
     faelle = (("baum", 0), ("collect", 0), ("auswahl", 1), ("fund", 1), ("kopf_leer", 2))
     if zusatz is not None:
@@ -645,12 +645,14 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
             assert vortest_hook.main(["testliste"]) == erwartet, fall
             aus = capsys.readouterr()
             aufraeumfehler = fall.endswith(("_remove", "_prune"))
-            assert ("::warning::" in aus.out) is (erwartet == 0 or aufraeumfehler), fall
+            # W13-C1b E3/E5, Hans 2026-12-29: nur Auswahlfehler ohne Aufraeum-Ausfall bleibt ohne Warnung.
+            assert ("::warning::" in aus.out) is (fall != "auswahl" or aufraeumfehler), fall
+            assert "::error::" not in aus.out, fall
             if aufraeumfehler:
                 assert "Aufraeumen git nicht startbar" in aus.out
                 assert "Aufraeumen git nicht startbar" in summary.read_text(encoding="utf-8")
             if "exit5" in fall:
-                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "::warning::" in aus.out and "Testliste leer" in aus.out
                 assert "pytest Exit 5" in aus.out
             if fall.startswith("vergleich_"):
                 # W13-C1b Runde 6: Verlust trotz Ausfall im Log, Zahl auch in Annotation/Summary.
@@ -667,7 +669,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
             elif fall.startswith("fund"):
                 assert "verschwunden ohne Abmeldung" in aus.out
             elif fall == "kopf_leer":
-                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "::warning::" in aus.out and "Testliste leer" in aus.out
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "git kaputt"))
     assert vortest_hook.main(["testliste"]) == 0
     assert "::warning::" in capsys.readouterr().out

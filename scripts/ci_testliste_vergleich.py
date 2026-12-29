@@ -1,8 +1,8 @@
 """Testlisten-Vergleich fuer den GitHub-Testlauf (Karte E3b.4b; Abmeldung W-TESTGATE-ABMELDUNG-1).
 
 In einfach: Ein Test, der auf dem Stand existiert, von dem der Pull-Request
-abzweigt, aber im PR-Kopf fehlt, macht `ks-tests` rot — ausser ein Commit des PR
-meldet ihn mit einer Commit-Zeile ab:
+abzweigt, aber im PR-Kopf fehlt, wird in ks-bau sichtbar gemeldet, ohne den
+Antrag anzuhalten — ausser ein Commit des PR meldet ihn mit einer Commit-Zeile ab:
 
     Test-entfernt: <ID oder Testdatei> | <Grund>
 
@@ -41,8 +41,9 @@ warnt und laesst weiterlaufen. Bereits bekannte fehlende IDs werden einzeln
 benannt; die Warnung nennt ihre Zahl und dass die Abmeldung nicht geprueft ist.
 Ungueltige UTF-8-Bytes aus Collect werden ersetzt, nicht als Ausfall gewertet.
 Leere Liste, ungueltige Node-ID oder unerwartete git-log-Satzform
-bleiben Eingabe-Fehler (Exit 2, ::error::), ebenso argparse-Aufruf-Fehler.
-Exit 0 = nichts ohne Abmeldung verschwunden; ein Fund bleibt Exit 1.
+bleiben Eingabe-Fehler (Exit 2, ::warning::); argparse-Aufruf-Fehler bleiben Exit 2.
+Exit 0 = nichts ohne Abmeldung verschwunden; ein Fund bleibt Exit 1 mit ::warning::.
+In ks-bau macht der weiche pre-commit-Schritt daraus eine Warnung, ohne anzuhalten.
 """
 from __future__ import annotations
 
@@ -339,9 +340,9 @@ def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
     for hinweis in hinweise:
         print(f"Hinweis: {hinweis}")
     for befund in befunde:
-        print(f"::error::{befund}")
+        print(f"::warning::{befund}")
     for tid in ungedeckt:
-        print(f"::error::Test verschwunden ohne Abmeldung: {tid} ({basis_ids[tid]})")
+        print(f"::warning::Test verschwunden ohne Abmeldung: {tid} ({basis_ids[tid]})")
     if ungedeckt:
         print(f"{len(ungedeckt)} Test(s) verschwunden. Gewollt entfernt? Diese Zeilen in den "
               "letzten Absatz des Commits schreiben, der die Testdatei aendert (Grund ersetzen):")
@@ -405,7 +406,7 @@ def main(argv: list[str] | None = None, *, ausfall_melden=None) -> int:
         text = text.encode("ascii", "backslashreplace").decode("ascii")
         _log(text)
         meldung = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error::{meldung}")
+        print(f"::warning::{meldung}")
         return 2
 
 

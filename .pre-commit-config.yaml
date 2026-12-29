@@ -1,5 +1,5 @@
-# W13-C1b: harte Pruefungen halten an, sieben weiche Haken melden sichtbar.
-# Testlisten-Ausfaelle warnen; Funde von testlisten/testliste bleiben hart.
+# W13-C1b: harte Pruefungen halten an, neun weiche Haken melden sichtbar.
+# Testlisten-Ausfaelle und Funde von testlisten/testliste melden nur noch.
 # Job `ks-gate` in .github/workflows/ks-bau-pruefung.yml prueft gestagte PR-Dateien
 # (nach `git reset --soft <merge-base>`); ks-vortest.yml prueft am Antrag. Kein lokaler Haken:
 # der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert

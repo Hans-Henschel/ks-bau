@@ -208,7 +208,9 @@ def test_t12f_dateiweite_abmeldung_deckt_andere_datei_nicht(welt, capsys):
                    "tests/test_x.py")
     code, out, _err = _lauf(welt, capsys, [i for i in OHNE_A if "test_z.py" not in i])
     assert code == 1
-    assert "Test verschwunden ohne Abmeldung: tests.test_x::test_a" in out
+    # W13-C1b E3/E5, Hans 2026-12-29: jede fehlende ID bleibt sichtbar, nur Annotation weich.
+    assert "::warning::Test verschwunden ohne Abmeldung: tests.test_x::test_a" in out
+    assert "::error::" not in out
     assert "verschwunden ohne Abmeldung: tests.test_z" not in out
 
 
@@ -225,9 +227,9 @@ def test_t13_umbenennung(welt, capsys):
 
 def test_t14_leere_liste_ist_rot(welt, capsys):
     code, _out, err = _lauf(welt, capsys, [])
-    # W13-C1b Runde 3: leere Sammlung kann am Antrag liegen und bleibt hart.
+    # W13-C1b E3/E5, Hans 2026-12-29: Eingabe-Fund warnt, Code 2 bleibt vom Ausfall getrennt.
     assert code == 2 and "Testliste leer" in err
-    assert "::error::" in _out and "::warning::" not in _out
+    assert "::warning::" in _out and "::error::" not in _out
 
 
 def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, monkeypatch):
@@ -260,14 +262,14 @@ def test_t14b_unlesbare_liste_und_git_fehler_sind_rot(welt, capsys, tmp_path, mo
         assert "2 fehlende Test-ID(s); Abmeldung nicht geprueft" in err
         code, out, err = _lauf(welt, capsys, BASIS_IDS)
         assert code == 3 and "Abmeldung nicht geprueft" not in out + err
-    # W13-C1b Runde 3: lesbare, aber ungueltige Inhalte sind keine Ausfaelle.
+    # W13-C1b E3/E5, Hans 2026-12-29: ungueltige Inhalte warnen, bleiben Code 2 statt Ausfall 3.
     monkeypatch.setattr(ctv, "_git", lambda *a: "unerwartete Satzform")
     code, out, err = _lauf(welt, capsys, BASIS_IDS)
     assert code == 2 and "git log: unerwartete Satzform" in err
-    assert "::error::" in out and "::warning::" not in out
+    assert "::warning::" in out and "::error::" not in out
     code, out, err = _lauf(welt, capsys, ["tests/test_x.py::"])
     assert code == 2 and "keine Node-ID-Form" in err
-    assert "::error::" in out and "::warning::" not in out
+    assert "::warning::" in out and "::error::" not in out
 
 
 @pytest.mark.parametrize("fall, befund", [
@@ -291,8 +293,10 @@ def test_t15_ungueltige_zeile_ist_rot(welt, capsys, fall, befund):
         welt["commit"]("Bau\n\nTest-entfernt: tests/test_x.py::test_a | g\n\nNoch ein Absatz.\n",
                        "tests/test_x.py")
     code, out, _err = _lauf(welt, capsys, OHNE_A)
+    # W13-C1b E3/E5, Hans 2026-12-29: Fund bleibt Code 1 mit Text, ohne rote Annotation.
     assert code == 1, out
     assert befund in out
+    assert "::warning::" in out and "::error::" not in out
 
 
 def test_t15a_ungueltige_zeile_ist_auch_ohne_fehlenden_test_rot(welt, capsys):
