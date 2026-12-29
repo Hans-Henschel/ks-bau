@@ -3466,6 +3466,64 @@ def test_aau_schlusszaun_traegt_keine_sprachangabe():
     assert gc.extract_verdict(text)[0] is None, "Sprachangabe schloss den Zaun"
 
 
+def test_6047_urteil_zeile_wird_gelesen():
+    for text in ["URTEIL: GO", "Analyse\n\nURTEIL: GO.", "**URTEIL:** GO",
+                 "**URTEIL: GO**", "  urteil : `GO`", "URTEIL: GO\nHINWEIS: x",
+                 "URTEIL: GO\n- HINWEIS: x"]:
+        assert gc.extract_verdict(text) == ("GO", []), text
+    for text in ["URTEIL: NO-GO", "**URTEIL:** NO GO"]:
+        assert gc.extract_verdict(text) == ("NO-GO", []), text
+
+
+def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
+    assert gc.extract_verdict("URTEIL: GO")[0] == "GO"
+    f = "```"
+    for text in [
+        "Gesamturteil: GO", "> URTEIL: GO", "- URTEIL: GO", "* URTEIL: GO",
+        "## URTEIL: GO", "URTEIL: GO/NO-GO", "URTEIL: ~~GO~~", "URTEIL GO",
+        "URTEIL: GO waere hier falsch.", "Format: URTEIL: GO",
+        "    URTEIL: GO", f + "\nURTEIL: GO\n" + f, f + "\nURTEIL: GO",
+        "<pre>\nURTEIL: GO\n</pre>",
+    ]:
+        assert gc.extract_verdict(text)[0] is None, text
+
+
+def test_6047_urteil_no_go_vetot():
+    for text in [
+        "URTEIL: NO-GO\nVERDIKT: GO", "VERDIKT: GO\nURTEIL: NO-GO",
+        "Gate: GO\nURTEIL: NO-GO", "GO\nURTEIL: NO-GO",
+        "URTEIL: NO-GO, der Test ist rot.\nURTEIL: GO",
+        "```\nURTEIL: NO-GO",
+        "URTEIL: GO\nich sage URTEIL: NO-GO",
+        "URTEIL: GO\n> URTEIL: NO-GO",
+    ]:
+        assert gc.extract_verdict(text)[0] == "NO-GO", text
+    assert gc.extract_verdict("URTEIL: NO-GO\n1. Test rot") == (
+        "NO-GO", ["1. Test rot"])
+    # geschlossenes Zitat zaehlt nie
+    assert gc.extract_verdict(
+        "```\nURTEIL: NO-GO\n```\nURTEIL: GO")[0] == "GO"
+
+
+def test_6047_urteil_go_hebt_kein_heutiges_no_go_auf():
+    for text in ["VERDIKT: NO-GO\nURTEIL: GO", "Gate: NO-GO\nURTEIL: GO",
+                 "NO-GO\nURTEIL: GO", "VERDIKT: GO\n1. Test rot\nURTEIL: GO"]:
+        assert gc.extract_verdict(text)[0] == "NO-GO", text
+    # eine nur erwaehnte Ablehnung kippt ein heutiges GO nicht
+    assert gc.extract_verdict(
+        "VERDIKT: GO\nURTEIL: GO\nkein URTEIL: NO-GO noetig")[0] == "GO"
+
+
+def test_6047_urteil_go_kippt_bei_blocker_und_auflage():
+    assert gc.extract_verdict("URTEIL: GO\n1. Test rot") == (
+        "NO-GO", ["1. Test rot"])
+    for wort in ["Auflage", "Bedingung", "Vorbehalt", "condition"]:
+        text = "URTEIL: GO mit " + wort
+        assert gc.extract_verdict(text)[0] == "NO-GO", text
+    # Blocker VOR der letzten Zustimmung zaehlen nicht
+    assert gc.extract_verdict("1. Punkt\nURTEIL: GO") == ("GO", [])
+
+
 def test_aav_die_drei_restfaelle_sind_zu():
     """W-NEU-GEGENCHECK-VERDIKT-2: die drei benannten Reste aus acht Runden.
 
