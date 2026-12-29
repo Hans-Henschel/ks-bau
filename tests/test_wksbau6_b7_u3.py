@@ -897,8 +897,11 @@ def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordne
     # V7 (U6 F8, Festlegung 9): gemergter Papier-Antrag verlangt eine gruene `art=papier`-Marke nach dem Merge.
     w.praxis.append({"body": (_MARKE_TEXT % "GRUEN").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"})
     w.code_prs = []                                    # ohne Code-Antrag bleibt das Tor zu
+    # V7 (#5938): ungelandeter Code sperrt ohne Code-Antrag; ohne ihn waere die Freigabe richtig.
+    w.vor_main = "1"
     assert _ende(w, "--hans-wort", "ja") == 1
     w.code_prs = [_pr(w.zweig)]
+    w.vor_main = "0"
     assert _ende(w, "--hans-wort", "ja") == 0
     pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
     # V7 (Runde 2, cr-6): das Tor fragt jetzt auch die Papier-Seite, aber nie ohne `--repo` am `cwd`: jeder Aufruf traegt `--repo`,
@@ -946,10 +949,6 @@ def _leer_papier_ungemergt(w):
     w.papier_prs = []
 
 
-def _leer_zeile_fehlt(w):
-    w.praxis = w.praxis[:1]
-
-
 def _leer_code_offen(w):
     w.praxis = w.praxis[:1]
     w.landung("Landestand: code=OFFEN papier=GELANDET")
@@ -979,11 +978,13 @@ def _leer_origin_unlesbar(w):
     w.fern_unlesbar = True
 
 
-@pytest.mark.parametrize("fall", [_leer_zeile_fehlt, _leer_code_offen, _leer_vor_main, _leer_unsauber,
+# V7 (#5938): fehlende Landestand-Zeile wird jetzt bewiesen statt abgelehnt;
+# Ersatz: test_praxis_tor_fremd_5938.py::test_papier_landung_ohne_landestand_gibt_frei.
+@pytest.mark.parametrize("fall", [_leer_code_offen, _leer_vor_main, _leer_unsauber,
                                   _leer_rev_unlesbar, _leer_papier_ungemergt, _leer_marke_rot, _leer_marke_aelter,
                                   _leer_nur_origin_zweig_ungelandet, _leer_nur_origin_zweig_unbekannt,
                                   _leer_origin_unlesbar],
-                         ids=["zeile-fehlt", "code-offen", "code-zweig-ungelandet", "ordner-unsauber",
+                         ids=["code-offen", "code-zweig-ungelandet", "ordner-unsauber",
                               "rev-list-unlesbar", "papier-nicht-gemergt", "marke-rot", "marke-aelter",
                               "nur-origin-zweig-ungelandet", "nur-origin-zweig-unbekannt", "origin-unlesbar"])
 def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):

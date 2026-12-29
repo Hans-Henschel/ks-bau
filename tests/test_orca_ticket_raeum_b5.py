@@ -615,6 +615,15 @@ def _nur_papier_pr(w):
             return "[]"
         return original(*args)
     w.gh = gh
+    original_git = w.git
+
+    def git(*args, **kw):
+        # V7 (#5938): Papier-PR gibt ungelandeten Code nicht frei; Erwartungen bleiben unveraendert.
+        if Path(kw.get("cwd", ot.ROOT)) in (w.target, w.klon) and args[:2] == ("rev-list", "--count"):
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="1", returncode=0)
+        return original_git(*args, **kw)
+    w.git = git
 
 
 def test_b5_praxis_sperre_ks_bau_ticket(tmp_path, monkeypatch, capsys):
