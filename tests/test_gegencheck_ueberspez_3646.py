@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import sys
 import tempfile
 import types
@@ -33,13 +34,17 @@ def _e9_audit_transport_isoliert(monkeypatch):
     # Issue-/Modelltransport. Den echten Anschluss prueft test_audit_code_review.py.
     monkeypatch.setattr(gc, "_audit_start", lambda *args: None)
 
-#: Vor dem Bau auf dem alten Stand abgelesen (`vorlagen_text("audit")` bei
-#: fb991416b0, vor E23 T5): Laenge, SHA-256 des Textes, `prompt_fassung(...)`.
+#: Neu gesetzt nach #5971 (vorher: alter Stand bei fb991416b0, vor E23 T5):
+#: `vorlagen_text("audit")` ohne die drei neueren Blöcke (Testfrage, eigene
+#: Laeufe, #5971-Schluss-Block); der geaenderte Einwand-Block (#5971) bleibt
+#: im Pin. Laenge, SHA-256, `prompt_fassung(...)`.
+#: Nachbesserung 3 (#5971): Einwand-Block vereinfacht (Vorrang-Satz gestrichen,
+#: Blockade nennt Material oder Werkzeug-Ausfall selbst), Pruefsumme neu gesetzt.
 #: NICHT aus dem Code abgeleitet, sonst wuerde der Test zwei Seiten derselben
 #: aktuellen Funktion vergleichen.
-_ALT_AUDIT_LAENGE = 4643
-_ALT_AUDIT_SHA256 = "d0e649f2996b14c0866a9c8a096d12a42df1c60544d999aa04e44232a11b573d"
-_ALT_AUDIT_FASSUNG = "d0e649f2996b"
+_ALT_AUDIT_LAENGE = 5043
+_ALT_AUDIT_SHA256 = "840dd256c92683b610e844a18a755e7539168be5d417762eb5be523d975b7a5e"
+_ALT_AUDIT_FASSUNG = "840dd256c926"
 
 _BLOCK = (bp.RUECKVERFOLGUNG_BLOCK_UEBERSCHRIFT + "\n\n"
           "Rückverfolgung: test_x | Plan Abschnitt 1 | „x tut y.“\n")
@@ -88,7 +93,10 @@ def _lauf(prompt_text, **args_extra):
 
     Die gesendete Prompt-Datei (Umschlag) und alle Papierfassungen, die der Prueferlesen
     wuerde, werden waehrend des Aufrufs gelesen (sie werden danach aufgeraeumt).
+    `args_extra["pruef_art"]` ueberschreibt die Vorgabe `audit` (#5971).
     """
+    args_extra = dict(args_extra)
+    pruef_art = args_extra.pop("pruef_art", "audit")
     gesehen = []
 
     def _fake(argv, puls_datei, on_tick=None, **kw):
@@ -104,19 +112,57 @@ def _lauf(prompt_text, **args_extra):
 
     orig = adapter_puls.warte_beobachtet
     adapter_puls.warte_beobachtet = _fake
-    tf = tempfile.NamedTemporaryFile("w", suffix="_prompt.md", delete=False, encoding="utf-8")
+    # newline="": die Datei-Bytes sind exakt `prompt_text` — keine
+    # Plattform-Uebersetzung von \n, sonst waere die Byte-Zahl der
+    # Umfang-Zeile (#5971) betriebssystemabhaengig.
+    tf = tempfile.NamedTemporaryFile("w", suffix="_prompt.md", delete=False,
+                                     encoding="utf-8", newline="")
     tf.write(prompt_text)
     tf.close()
     ausgabe = io.StringIO()
     try:
         args = types.SimpleNamespace(native="claude", prompt_file=tf.name, effort=None,
-                                     timeout=0, pruef_art="audit", **args_extra)
+                                     timeout=0, pruef_art=pruef_art, **args_extra)
         with contextlib.redirect_stdout(ausgabe), contextlib.redirect_stderr(io.StringIO()):
             gc.cmd_check(args)
     finally:
         adapter_puls.warte_beobachtet = orig
         Path(tf.name).unlink(missing_ok=True)
     return json.loads(ausgabe.getvalue()), gesehen
+
+
+def test_5971_umfang_je_papier_nur_im_audit():
+    """#5971 Schritt 3: je Papier eine Umfang-Zeile direkt nach der Pfad-Liste,
+    nur bei `pruef_art == "audit"`; Zeilen und Bytes aus der Lauf-Kopie.
+    Echter Ablauf ueber `_lauf`.
+    """
+    zeile = "x" * 79 + "\n"
+    # Eine Stoff-Zeile mit Seitenvorschub (\f): das Lese-Werkzeug zaehlt sie als
+    # eine Zeile, `str.splitlines()` wuerde zwei daraus machen (#5971).
+    seitenvorschub = "y" * 39 + "\f" + "y" * 39 + "\n"
+    stoff = "# Bau\n" + zeile * 700 + seitenvorschub
+    daten = stoff.encode("utf-8")
+    # Quelle der drei erwarteten Werte: festes Stoff-Mass, Kopf, 700 gleichlange
+    # Zeilen und eine Zeile mit Seitenvorschub; 56086 Bytes -> 54 KB,
+    # mindestens 2 Read-Aufrufe, 702 Zeilen (nur \n trennt).
+    assert len(daten) == 56086
+    bericht, gesehen = _lauf(stoff)
+    assert bericht["rueckverfolgung_zusatz"] is False
+    assert gesehen, "kein Pruefer-Lauf gesehen"
+    for eintrag in gesehen:
+        treffer = re.findall(
+            r"(?m)^Umfang (\d+_[^\n]+\.md): 702 Zeilen, 54 KB, mindestens 2 Read-Aufrufe$",
+            eintrag["auftrag"])
+        assert len(treffer) == 1, eintrag["auftrag"][-500:]
+        # Direkt nach der Pfad-Zeile des Papiers, nicht spaeter im Auftrag.
+        zeilen = eintrag["auftrag"].splitlines()
+        stelle = next(i for i, z in enumerate(zeilen) if z.startswith("Umfang "))
+        assert zeilen[stelle - 1].endswith(treffer[0]), zeilen[stelle - 2:stelle + 1]
+    # Nur im Audit: eine andere Pruef-Art bekommt keine Umfang-Zeile.
+    _bericht2, gesehen2 = _lauf(stoff, pruef_art="holdout")
+    assert gesehen2, "kein Vergleichs-Lauf gesehen"
+    for eintrag in gesehen2:
+        assert "Umfang " not in eintrag["auftrag"]
 
 
 def test_cmd_check_audit_mit_schalter_haengt_zusatz_an_und_pruefer_liest_block():
@@ -210,9 +256,11 @@ def test_vorlagen_text_audit_fingerabdruck_mit_und_ohne_schalter_verschieden(mon
 
 
 def test_vorlagen_text_ohne_schalter_gleich_wie_vorher():
-    """#3236 E9.2 / #5816: nur die zwei neuen Auftragsbloecke aendern den Audittext.
+    """#3236 E9.2 / #5816 / #5971: nur die neuen Auftragsbloecke aendern den Audittext.
 
-    Die alte Byte-Zusicherung bleibt fuer alle bisherigen Bloecke bestehen;
+    Der #5971-Schluss-Block (Schritt 2) ist wie die zwei bisherigen
+    herausgenommen; Schritt 1 (#5971) aendert den Einwand-Block, darum ist die
+    Pruefsumme neu gesetzt und pinnt den Rest samt neuem Einwand-Text.
     T5 bleibt unveraendert bedingt. Kein Abschwaechen der T5-Pruefung.
     """
     neu = gc.vorlagen_text("audit")
@@ -220,6 +268,7 @@ def test_vorlagen_text_ohne_schalter_gleich_wie_vorher():
     assert neu.count(gc.PROMPT_EIGENE_LAEUFE) == 1
     text = neu.replace(gc.PROMPT_AUDIT_TESTFRAGE, "", 1)
     text = text.replace(gc.PROMPT_EIGENE_LAEUFE, "", 1)
+    text = text.replace(gc.PROMPT_AUDIT_BIS_URTEIL, "", 1)
     assert len(text) == _ALT_AUDIT_LAENGE
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _ALT_AUDIT_SHA256
     assert gc.prompt_fassung(text) == _ALT_AUDIT_FASSUNG

@@ -3726,13 +3726,67 @@ def test_audit_einwand_block_nur_bei_audit():
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_AUDIT_EINWAND_BLOCK + gc.PROMPT_AUDIT_WEG_ZEILE
         + gc.PROMPT_AUDIT_TESTFRAGE  # #3236 E9.2: neuer Audit-Auftragsblock
-        + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
+        + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK
+        + gc.PROMPT_AUDIT_BIS_URTEIL)  # #5971: ganz am Schluss, nur im Audit
     for art in (None, "plan", "kontra", "treue", "smoke"):
         assert gc.PROMPT_AUDIT_EINWAND_BLOCK not in gc.prompt_mit_format(roh, art)
     assert gc.prompt_mit_format(roh, "plan") == (
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_PLAN_PFLICHTFRAGEN + gc.PROMPT_EINWAND_KLASSEN
         + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
+
+
+@pytest.mark.parametrize("mit_rueckverfolgung", [False, True])
+def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt(mit_rueckverfolgung):
+    """#5971: die Rollen-Ansage nimmt nur den Schluss-Abschnitt aus, der sich als
+    von gegencheck.py angehaengt ausweist. „Bis zum Urteil arbeiten“ samt der
+    Blockade-Ausnahme muss deshalb zu diesem `## `-Abschnitt gehoeren.
+    """
+    zeilen = gc.prompt_mit_format("# Bau\n", "audit", mit_rueckverfolgung).splitlines()
+    letzte = max(i for i, z in enumerate(zeilen) if z.startswith("## "))
+    assert "angehaengt von gegencheck.py" in zeilen[letzte], zeilen[letzte]
+    abschnitt = "\n".join(zeilen[letzte + 1:])
+    assert "Bis zum Urteil arbeiten" in abschnitt
+    assert "PRUEFBLOCKADE" in abschnitt
+    # #5971 Nachbesserung 3: die Blockade-Ausnahme steht im Teil nach der
+    # Unterüberschrift und nennt fehlendes Material oder Werkzeug-Ausfall
+    # selbst (kein Verweis auf einen anderen Abschnitt).
+    kopf = max(i for i, z in enumerate(abschnitt.splitlines())
+               if "Bis zum Urteil arbeiten" in z)
+    teil = "\n".join(abschnitt.splitlines()[kopf + 1:])
+    assert "ohne das kein Urteil möglich ist" in teil, teil
+    assert "Werkzeug" in teil, teil
+    # #5971 Nachbesserung 4: der Schluss nennt die Werkzeug-Abschnitte vor dem
+    # Antwort-Format (Überschrift-Zusatz „Pruef-Auftrag, nicht Pruefstoff“)
+    # und die Testfrage im Audit ausdruecklich — sie gelten dem Pruefer ebenso.
+    assert "Testfrage im Audit" in teil, teil
+    assert "Pruef-Auftrag, nicht Pruefstoff" in teil, teil
+    # #5971 Nachbesserung 4: jede `## `-Überschrift zwischen Prüfstoff und
+    # Antwort-Format trägt den Zusatz (auch mit Rückverfolgungs-Schalter).
+    format_i = zeilen.index(
+        "## Antwort-Format (angehaengt von gegencheck.py — verbindlich)")
+    stoff = zeilen.index("# Bau")
+    for z in zeilen[stoff + 1:format_i]:
+        if z.startswith("## "):
+            assert "Pruef-Auftrag, nicht Pruefstoff" in z, z
+
+
+def test_5971_audit_endet_mit_bis_zum_urteil():
+    """#5971: der Audit-Auftrag endet mit `### Bis zum Urteil arbeiten`.
+
+    Der Unterabschnitt steht ganz am Schluss, NACH dem Format-Block (er zaehlt in
+    `vorlagen_text()` mit), nur bei `pruef_art == "audit"`, und
+    `prompt_mit_format()` haengt ihn hinter den Pruefstoff.
+    """
+    text = gc.vorlagen_text("audit")
+    assert text.endswith(gc.PROMPT_AUDIT_BIS_URTEIL)
+    assert text.index(gc.PROMPT_KLASSEN_FORMAT_BLOCK) < text.index("### Bis zum Urteil arbeiten")
+    voll = gc.prompt_mit_format("# Bau\n", "audit")
+    assert voll.endswith(gc.PROMPT_AUDIT_BIS_URTEIL)
+    for art in (None, "plan", "kontra", "treue", "smoke", "holdout", "beispiel"):
+        vorlage = gc.vorlagen_text(art)
+        assert gc.PROMPT_AUDIT_BIS_URTEIL not in vorlage, art
+        assert "Bis zum Urteil arbeiten" not in vorlage, art
 
 
 @pytest.mark.parametrize("prefix", ["", "- ", "* ", "+ ", "1. ", "**", "- **", "__"])

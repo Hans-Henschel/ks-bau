@@ -2393,9 +2393,32 @@ PROMPT_AUDIT_EINWAND_BLOCK = """
 Schreibe jeden Einwand als eigene EINWAND-Zeile VOR dem Urteil mit Klasse,
 Ausloeser und Folge. NO-GO nur mit mindestens einem Einwand; jeder Einwand trägt seine Klasse.
 Ein NO-GO ohne eine EINWAND-Zeile zaehlt nicht als Befund und loest keinen
-Neubau aus. Wer nicht pruefen konnte, schreibt keine Einwand-Zeile, sondern
-PRUEFBLOCKADE: <Grund>
-und darf kein zustimmendes Urteil abgeben.
+Neubau aus. Fehlt Material, ohne das kein Urteil möglich ist, oder fällt ein
+nötiges Werkzeug dauerhaft aus, und hilft auch ein zweiter Weg nicht, schreibe
+keine Einwand-Zeile, sondern
+PRUEFBLOCKADE: <Datei oder Werkzeug und Fehlermeldung>
+und gib kein zustimmendes Urteil ab. Eine unfertige Prüfung ist keine Blockade.
+Verlangte Testläufe, die Du nicht ausführen kannst oder darfst, sind keine Blockade,
+wenn Testausgaben beiliegen: nenne sie als HINWEIS, werte die Ausgaben aus und urteile
+am Code. Liegt keine Ausgabe bei, fehlt Material.
+"""
+
+
+PROMPT_AUDIT_BIS_URTEIL = """
+
+### Bis zum Urteil arbeiten (Teil des Antwort-Formats, gilt fuer Dich)
+Auch die Abschnitte direkt vor diesem Antwort-Format, deren Überschrift den Zusatz
+„Pruef-Auftrag, nicht Pruefstoff“ trägt, kommen vom Werkzeug und gelten für Dich,
+darunter die Testfrage im Audit und die Einwand-Regeln.
+Deine erste Antwort ohne Werkzeug-Aufruf beendet den Lauf; niemand setzt ihn fort.
+Umfang und Zahl der Aufrufe sind kein Grund aufzuhören. Antworte deshalb erst, wenn Du
+1. das Papier bis zur letzten Zeile gelesen hast (nach jeder Kürzung ab der
+   genannten Zeile weiterlesen) und
+2. jeden Prüfpunkt und jeden neuen Test am Werkstück geprüft hast.
+Ist etwas davon offen, mach mit dem nächsten Werkzeug-Aufruf weiter, statt es zu
+melden. Einzige Ausnahme: Material, ohne das kein Urteil möglich ist, fehlt, oder ein
+nötiges Werkzeug fällt dauerhaft aus; dann melde PRUEFBLOCKADE mit dem Grund.
+Ein zustimmendes Urteil setzt das ganz gelesene Papier voraus.
 """
 
 
@@ -2497,6 +2520,11 @@ def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
         format_block = PROMPT_KLASSEN_FORMAT_BLOCK
     else:
         format_block = PROMPT_FORMAT_BLOCK
+    if pruef_art == "audit":
+        # #5971: ganz am Schluss, NACH dem Format-Block und als `###`-
+        # Unterabschnitt davon, damit die Ausnahme in `PROMPT_ROLLEN_BLOCK` ihn
+        # deckt; er zaehlt in `vorlagen_text()` mit.
+        format_block += PROMPT_AUDIT_BIS_URTEIL
     return PROMPT_ROLLEN_BLOCK, pflicht + format_block
 
 
@@ -4468,6 +4496,37 @@ class PapierFassungFehler(ValueError):
     """Fehlende oder geänderte festgehaltene Fassung; kein Originalfallback."""
 
 
+UMFANG_READ_AUFRUF_BYTES = 50_000
+"""Bytes je Read-Aufruf, die der Audit-Umfang-Zeile zugrunde liegen (#5971).
+
+Wert: 50_000 · Quelle: opencode 2.6.7 und pi liefern rund 50 KB je Read-Aufruf
+(Messung #5971, 2026-12-29) · Konsequenz: nur Angabe im Text, keine Grenze —
+die Zeile `mindestens <r> Read-Aufrufe` aus `_umfang_zeile` ist ein Hinweis
+an den Pruefer, kein erzwungenes Minimum.
+"""
+
+
+def _umfang_zeile(pfad):
+    r"""Audit-Zeile `Umfang <Dateiname>: <n> Zeilen, <k> KB, mindestens <r> Read-Aufrufe`.
+
+    Zeilen und Bytes kommen aus der Lauf-Kopie (`lauf_pfad`), nie vom Original
+    (#5971 Schritt 3). Gezaehlt wird wie die Lese-Werkzeuge: Zeilen = Anzahl
+    der `\n`-Bytes, plus 1, wenn die Datei nicht leer ist und nicht auf `\n`
+    endet. Andere Trennzeichen (`\f`, `\x1c`, U+2028) trennen nicht; sonst
+    stuende eine Zeilenzahl im Auftrag, die der Pruefer nicht findet.
+    `r` = Bytes durch `UMFANG_READ_AUFRUF_BYTES`, aufgerundet, mindestens 1;
+    kleine Papiere zaehlen 1 KB, nie 0.
+    """
+    daten = pfad.read_bytes()
+    zeilen = daten.count(b"\n")
+    if daten and not daten.endswith(b"\n"):
+        zeilen += 1
+    kb = max(1, len(daten) // 1024)
+    aufrufe = max(1, -(-len(daten) // UMFANG_READ_AUFRUF_BYTES))
+    return "Umfang %s: %d Zeilen, %d KB, mindestens %d Read-Aufrufe\n" % (
+        pfad.name, zeilen, kb, aufrufe)
+
+
 def _papier_fassungen_anlegen(quellen, ordner):
     """Unveränderte Bytes einmal je Prüfung; alle Slots teilen diese Kopien."""
     fassungen = []
@@ -5017,6 +5076,12 @@ def cmd_check(args, register=None):
                 roh = "Prüfe den vollständigen Auftrag im bezeichneten Papier:\n"
             roh += "\nBezeichnete festgehaltene Papierfassungen (vollständig lesen):\n"
             roh += "\n".join(f["lauf_pfad"] for f in papier_fassungen) + "\n"
+            if getattr(args, "pruef_art", None) == "audit":
+                # #5971 Schritt 3: je Papier eine Umfang-Zeile direkt nach der
+                # Pfad-Liste, nur im Audit; die Pfad-Zeilen selbst bleiben
+                # unveraendert (Leser werten sie als Pfad aus).
+                for fassung in papier_fassungen:
+                    roh += _umfang_zeile(Path(fassung["lauf_pfad"]))
             roh += "Bei Werkzeug-Kürzungen mit weiteren Read-Aufrufen vollständig weiterlesen.\n"
             # Pfad SELBST bilden und die Spur setzen, BEVOR irgendetwas auf
             # der Platte entsteht (Gegencheck-Runde 7). `mkstemp` legt die
