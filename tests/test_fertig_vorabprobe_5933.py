@@ -398,7 +398,11 @@ def test_sperrgrund_nennt_kommentar_link(fall, zeilenende):
     urteil, _, beleg = sg.gegenprobe(ticket)
     assert urteil == "gesperrt"
     assert beleg.endswith(URL + {"traeger": "1", "anker": "1", "luecke": "2", "grund": "9"}[fall])
-    # URL-loser Treffer darf die bereits bekannte Herkunft nicht loeschen.
-    ohne_url = {"comments": [{"body": HAND}]}
-    probe = sg._gesperrt("S2", "Wartet auf Hans: Frage")
-    assert sg._beleg_link(ohne_url, probe, HAND, URL + "1")[2].endswith(URL + "1")
+    # URL-loser Grund darf den bekannten Link des gesperrten Auto-Stands nicht loeschen.
+    ohne_url = {"number": 731, "body": "", "comments": [
+        {"body": "Wartet auf Hans: [wahl] Wahl nötig"},
+        kommentar(AUTO.replace(chr(10), zeilenende), 1),
+    ]}
+    urteil, _, beleg = sg.gegenprobe(ohne_url)
+    assert urteil == "gesperrt"
+    assert beleg.endswith(URL + "1")
