@@ -712,7 +712,7 @@ def _werkzeug(daten):
 
 # Pro Hook eine Frist und ein Repo-Name, niemals ein Eltern-Cache.
 from contextvars import ContextVar
-from functools import wraps
+from functools import cache, wraps
 
 _HOOK = ContextVar("nachzug_hook", default=None)
 MIN_AUFRUF_SEKUNDEN = 1.0  # gh 0,66 s / Orca 0,46–0,65 s gemessen, rund 50 % Spielraum
@@ -726,7 +726,8 @@ def _hook_frist(funktion):
         if start is None and len(args) > 2:
             start = args[2]
         token = _HOOK.set({"ende": (_monotonic() if start is None else start) + HOOK_FRIST_SEKUNDEN,
-                           "repo": None})
+                           "repo": None, "beleg": cache(_beleg_pruefen),
+                           "beleg_unbestaetigt": set(), "beleg_folge": 3})
         try:
             return funktion(*args, **kwargs)
         finally:
@@ -823,7 +824,25 @@ def _bericht(daten, *, start=None):
     # H21/H22 bleiben vorrangig: eine vorhandene Belege-Zeile wird weiterhin geprueft.
     if m == "FERTIG" and "Belege:" not in fehlend:
         try:
-            belegt = any(_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege")))
+            belegt = False
+            belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
+            geprueft = set()
+            kontext = _HOOK.get()
+            for i, beleg in enumerate(belege):
+                try:
+                    if belegt:
+                        # Audit 38e7c9d61bdf: vier Folge-Aufrufe fuer den Versand freihalten.
+                        kontext["beleg_folge"] = 4
+                        _zeit(GH_SEKUNDEN, 4)
+                    belegt = _beleg_gueltig(cwd, beleg) or belegt
+                    geprueft.add(beleg)
+                except TimeoutError:
+                    if not belegt:
+                        raise
+                    kontext["beleg_unbestaetigt"].update(b for b in belege[i:] if b not in geprueft)
+                    _protokoll_zeile("FERTIG: Zeit fuer weitere Belege fehlt; nicht bestaetigt: "
+                                     + ", ".join(belege[i:]) + "; Meldung geht hinaus")
+                    break
         except TimeoutError as exc:
             # Die Frist kann schon VOR dem Versand enden; nie an mains stummen Guard verlieren.
             _bericht_fehler_ausgeben(daten, f"FERTIG: Beleg-Pruefung nicht abgeschlossen ({exc}), "
@@ -849,7 +868,9 @@ def _bericht(daten, *, start=None):
             _bericht_fehler_ausgeben(daten, versand + "; " + grund)
         return
     if m == "FERTIG":
-        for hinweis in _geklaert_hinweise(text):      # laut, kein Block: der Stand geht trotzdem raus (#5107 E1)
+        if _fertig_vorabprobe(daten, cwd, text):
+            return
+        for hinweis in _geklaert_hinweise(text):      # Resthinweise nach Vorabprobe/Lesefehler bleiben laut
             _protokoll_zeile(_einzeilig("Hinweis Geklärt-Zeile im FERTIG-Bericht: %s; Gegenprobe wuerde sperren" % hinweis))
     if m in MELDE_MARKEN:
         try:
@@ -858,9 +879,57 @@ def _bericht(daten, *, start=None):
             _bericht_hook_fehler(daten, cwd, m, text, exc)
 
 
+# 5 s | Quelle: 2,4 s bei 205 KB gemessen (28.12.2026) | Folge: bei Ueberschreitung laut ohne Vorabprobe senden.
+PROBE_SEKUNDEN = 5
+
+
+def _fertig_vorabprobe(daten, cwd, text):
+    """Vor FERTIG-Versand; nur der erste Hook-Durchlauf darf blocken."""
+    try:
+        import schliessen_gegenprobe as sg
+        import wartet_marke
+        import welle_merge as wm
+        ordner = _auftrag_ordner(cwd)
+        stand = _abschluss_stand_text(ordner, cwd, text)
+        merk = _meldung_merk_pfad(_sitzung(daten), cwd)
+        if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == hashlib.sha256(stand.encode("utf-8")).hexdigest():
+            return False
+        nr = _ticket_nr(ordner, cwd)
+        gh = wm._gh_befehl()
+        def lesen(*args):
+            p = subprocess.run([*gh, *args], cwd=str(cwd), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                               # Vier Folge-Aufrufe: Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand; einer Spielraum.
+                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
+            if p.returncode:
+                raise ValueError("gh: " + (p.stderr or p.stdout))
+            return p.stdout
+        ticket = json.loads(lesen("issue", "view", nr, "--repo", wm.TICKET_REPO,
+                                  "--json", "number,title,body,comments,labels,state"))
+        if sg._eigene_nummer(ticket) != int(nr):
+            raise ValueError("falsche Ticket-Nummer")
+        sg._lesen(ticket)
+        historie = wartet_marke.historie_fuer(lesen, ticket["number"], ticket["body"], ticket["comments"])
+        if historie is None and wartet_marke.widerspruch(ticket["body"], ticket["comments"]):
+            raise ValueError("Wartet-Historie nicht lesbar")
+        maengel = sg.stand_maengel(ticket, stand, historie=historie)
+        if maengel:
+            grund = "FERTIG-Vorabprobe: Mängel vor dem Schreiben; Offenes nie umformulieren, sondern klären oder als offen melden:\n" + "\n".join(
+                "%d. %s" % (i, m) for i, m in enumerate(maengel, 1))
+            if daten.get("stop_hook_active") is not True:
+                _bericht_block(daten, grund)
+                return True
+            _protokoll_zeile(_einzeilig(grund + "; zweiter Durchlauf, Meldung geht hinaus"))
+    except Exception as exc:  # Systemgrenze: auch Programmfehler duerfen den Versand nie verhindern.
+        try:
+            _protokoll_zeile(_einzeilig("FERTIG-Vorabprobe nicht abgeschlossen (Fehler %s: %s)" % (type(exc).__name__, exc)))
+        except Exception:
+            _bericht_hinweis("FERTIG-Vorabprobe nicht abgeschlossen (Fehler beim Protokoll)", nur_stderr=True)
+    return False
+
+
 def _geklaert_hinweise(text):
-    """Form-Maengel der `Geklärt:`-Zeilen des Berichts (Form, Satz, GitHub-Beleg-Link); [] = in Ordnung. Die Zuordnung
-    zu Anker/Luecke prueft erst die Gegenprobe (sie kennt die Kommentare)."""
+    """Resthinweise zur Form nach der Vorabprobe (etwa bei Lesefehler); [] = in Ordnung."""
     import schliessen_gegenprobe
     return schliessen_gegenprobe.geklaert_form_hinweise("\n".join(_uebernommene_zeilen(text, ("Geklärt",))))
 
@@ -1156,6 +1225,13 @@ def _beleg_eintraege(text):
 
 
 def _beleg_gueltig(cwd, beleg):
+    kontext = _HOOK.get()
+    if kontext is not None and beleg in kontext["beleg_unbestaetigt"]:
+        return False
+    return (kontext["beleg"] if kontext is not None else _beleg_pruefen)(cwd, beleg)
+
+
+def _beleg_pruefen(cwd, beleg):
     """Nur dauerhafte GitHub-Verweise oder lokal bestaetigte origin/main-Dateien; kein Netz.
 
     cat-file: 3 s wie GH_SEKUNDEN/ORCA_SEKUNDEN; Fehler/Timeout = nicht bestaetigt,
@@ -1173,7 +1249,8 @@ def _beleg_gueltig(cwd, beleg):
             or not pfad or ":" in pfad):
         return False
     # -e allein akzeptiert auch Baeume; ein Beleg muss eine Datei (blob) sein.
-    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=_zeit(GH_SEKUNDEN, 3))
+    folge = _HOOK.get()["beleg_folge"] if _HOOK.get() is not None else 3
+    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=_zeit(GH_SEKUNDEN, folge))
     return typ is not None and typ.strip() == "blob"
 
 

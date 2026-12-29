@@ -619,6 +619,19 @@ def _traeger_pruefen(ticket, traeger, davor, danach, heute, rueckwirkend=False):
     return None
 
 
+def _beleg_link(ticket, urteil, text=None, url=None):
+    """Nur Lesehilfe: Urteil/Kennung bleiben gleich, benannter Grund nennt seinen Ursprung."""
+    if urteil is None or urteil[0] != URTEIL_GESPERRT:
+        return urteil
+    grund = re.match(r"Offener Grund \[([^]]+)\]", urteil[2])
+    for k in reversed(ticket.get("comments", [])):
+        hans = urteil[2].startswith("Hans-Entscheid") and _ENTSCHEID_KOPF.match(k["body"].lstrip()) and _bleibt_offen(k["body"])
+        if (grund and grund.group(1) in grund_kennungen(k["body"])) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and k["body"].replace("\r\n", "\n") == text):
+            url = k.get("url") or url
+            break
+    return (urteil[0], urteil[1], urteil[2] + " " + url) if url and url not in urteil[2] else urteil
+
+
 def _stand_urteil(ticket, texte, heute, danach=(), rueckwirkend=False):
     """Der Weg fuer Hand-Staende: Traeger = letzter Text; R1, dann `_traeger_pruefen`. `texte` nicht leer.
     `danach` = Kommentare hinter dem Traeger (Anker-Probe: damit `Erledigt:` des Auto-Stands fuer S2 zaehlt)."""
@@ -627,10 +640,10 @@ def _stand_urteil(ticket, texte, heute, danach=(), rueckwirkend=False):
     if not _TRAEGER_KOPF.match(traeger.lstrip()):
         kopf = _kurz(traeger)[:KOPF_BELEG_MAX]
         if _HANS_FRAGE.search(traeger):
-            return _gesperrt("S2", "letzter Kommentar ist kein Stand/Entscheid und nennt Hans: %s" % kopf)
-        return _gesperrt("S5", "letzter inhaltlicher Kommentar ist kein Stand/Entscheid: %s" % kopf)
+            return _beleg_link(ticket, _gesperrt("S2", "letzter Kommentar ist kein Stand/Entscheid und nennt Hans: %s" % kopf), traeger)
+        return _beleg_link(ticket, _gesperrt("S5", "letzter inhaltlicher Kommentar ist kein Stand/Entscheid: %s" % kopf), traeger)
     urteil = _traeger_pruefen(ticket, traeger, frueher, list(danach), heute, rueckwirkend=rueckwirkend)
-    return urteil or (URTEIL_DURCH, "", "letzter Stand ohne Offenes")
+    return _beleg_link(ticket, urteil, traeger) or (URTEIL_DURCH, "", "letzter Stand ohne Offenes")
 
 
 def _anker_und_luecke(paare, ende):
@@ -779,7 +792,7 @@ def _auto_urteil(ticket, paare, a, heute):
     nummer = _eigene_nummer(ticket)
     sperre = _traeger_pruefen(ticket, texte[a], texte[:a], texte[a + 1:], heute)
     if sperre:
-        return sperre
+        return _beleg_link(ticket, sperre, texte[a], paare[a][1])
     anker, luecke = _anker_und_luecke(paare, a)
     pruefen = ([anker] if anker is not None else []) + luecke
     ids_je_index = {}
@@ -791,11 +804,23 @@ def _auto_urteil(ticket, paare, a, heute):
     kandidaten = {kid for kid, indizes in ids_je_index.items() if len(indizes) == 1}     # genau ein Kommentar
     ids, sperre = _geklaert_pruefen(ticket, texte[a], kandidaten)
     if sperre:
-        return sperre
+        return _beleg_link(ticket, sperre, texte[a], paare[a][1])
     if anker is not None:
         urteil = _stand_urteil(ticket, texte[:anker + 1], heute, texte[anker + 1:])
         if urteil[0] == URTEIL_GESPERRT and (urteil[1] == "S2" or _kommentar_id(paare[anker][1]) not in ids):
             return urteil                                              # S2 loest `Geklaert:` nie
+    return next(_luecken_sperren(ticket, paare, luecke, nummer, ids, heute),
+                (URTEIL_DURCH, "", "Auto-Stand: Anker und Lücke geklärt"))
+
+
+def _luecken_sperren(ticket, paare, luecke, nummer, ids, heute):
+    """Gemeinsame Luecken-Probe: das Tor nimmt den ersten, die Vorabprobe alle Treffer."""
+    for probe, _, _ in _luecken_befunde(ticket, paare, luecke, nummer, ids, heute):
+        yield probe
+
+
+def _luecken_befunde(ticket, paare, luecke, nummer, ids, heute):
+    """Sperren mit Kommentar-Ursprung; Belegtext ist keine Quelle fuer die URL."""
     for i in luecke:
         text, url = paare[i]
         # Feste Form nur als GANZER Kommentar; benannter Grund (waere er offen, haette `_traeger_pruefen` ihn schon mit
@@ -806,14 +831,15 @@ def _auto_urteil(ticket, paare, a, heute):
             rest_sperre = _grund_kommentar_sperre(text, heute, nummer)
             if rest_sperre is None or _kommentar_id(url) in ids:
                 continue                       # Sperrtext neben den Marken bleibt offen, bis `Geklaert:` ihn klaert
-            return rest_sperre
+            yield _beleg_link(ticket, rest_sperre, text, url), url, text
+            continue
         if _halt_semi(text, nummer):
-            return _gesperrt("S5", "ungeklärt (semi löst nur Abhaken, nie Geklärt): %s %s"
-                             % (_kurz(text)[:KOPF_BELEG_MAX], url))
+            yield _gesperrt("S5", "ungeklärt (semi löst nur Abhaken, nie Geklärt): %s %s"
+                            % (_kurz(text)[:KOPF_BELEG_MAX], url)), url, text
+            continue
         if _kommentar_id(url) in ids:
             continue
-        return _gesperrt("S5", "ungeklärt: %s %s" % (_kurz(text)[:KOPF_BELEG_MAX], url))
-    return URTEIL_DURCH, "", "Auto-Stand: Anker und Lücke geklärt"
+        yield _gesperrt("S5", "ungeklärt: %s %s" % (_kurz(text)[:KOPF_BELEG_MAX], url)), url, text
 
 
 def gegenprobe(ticket, heute=None, historie=None):
@@ -832,6 +858,84 @@ def gegenprobe(ticket, heute=None, historie=None):
     if a is None or (h is not None and h > a):          # kein Auto-Stand oder Hand-Stand danach: wie bisher
         return _stand_urteil(ticket, [t for t, _ in paare], heute)
     return _auto_urteil(ticket, paare, a, heute)
+
+
+def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
+    """Alle Mängel eines gedachten letzten Kommentars, ohne Eingabe-Aenderung oder Schreiben."""
+    heute = heute or datetime.date.today()
+    _lesen(ticket)  # Eingabevertrag vor dem Kopieren pruefen.
+    ticket = dict(ticket, comments=[*ticket["comments"],
+                  {"body": text, "createdAt": _marker_jetzt().isoformat()}], wartet_historie=historie)
+    urteil = gegenprobe(ticket, heute, historie)
+    if urteil[0] == URTEIL_DURCH:
+        return []
+    paare = _lesen_paare(ticket)
+    anker, luecke = _anker_und_luecke(paare, len(paare) - 1)
+    indizes = ([anker] if anker is not None else []) + luecke
+    kids = [_kommentar_id(paare[i][1]) for i in indizes]
+    kandidaten = {k for k in kids if k is not None and kids.count(k) == 1}
+    maengel, ids = [], set()
+    def melden(probe, zeile, ersatz):
+        if probe:
+            maengel.append("Zeile %s: %s; Ersatz: %s" % (zeile, probe[2], ersatz))
+    offen = "Offener Punkt: klären und das Ergebnis nennen, oder nicht FERTIG melden."
+    bedingung = "Noch offen oder unsicher? Klären oder nicht FERTIG melden. Nachweislich erledigt? Ergebnis nennen, "
+    erkennbar_offen = (_MESSUNG_OFFEN.search(text) or _TEIL_LANDUNG.search(text)
+                       or _bleibt_offen(text) or _r2(text)
+                       or any(m.group().lower() != "stopp" for m in _TRAEGER_SPERRE.finditer(text)))
+    wort = offen if erkennbar_offen else bedingung + "ohne das Sperrwort ‚Stopp‘."
+    messung = offen if erkennbar_offen else bedingung + "ohne ‚mess…‘ und ‚ables…‘, auch in Pfaden."
+    etappe = offen if erkennbar_offen else bedingung + "mit ‚<Kennung> gelandet‘ als eigenem Satz."
+    datum = offen + " Ein falsches Datum berichtigen."
+    entscheid = "Nur ein neuer `## Entscheid` von Hans hebt das auf; sonst nicht FERTIG melden."
+    for n, z in enumerate(text.splitlines(), 1):
+        ort = "%d (neuer Stand): %s" % (n, z)
+        for m in _TRAEGER_SPERRE.finditer(z):
+            melden(_gesperrt("S2", "Sperrwort '%s'" % m.group()), ort, wort)
+        for satz in _SATZ_ENDE.split(z):
+            melden(_r2b(satz), ort, etappe)
+            probe = _r3(satz, heute)
+            melden(probe, ort, datum if probe and probe[2].startswith("Datum ") else messung)
+        for treffer in _ISO_DATUM.finditer(z):
+            melden(_r3(treffer.group(), heute), ort, datum)
+        if _bleibt_offen(z):
+            melden(_gesperrt("S2", "bleibt offen"), ort, offen)
+        if _GEKLAERT_ZEILE.match(z):
+            geklaert, fehler = _geklaert_pruefen(ticket, z, kandidaten)
+            melden(fehler, ort, "Zeile streichen" if fehler and "keinen Kommentar" in fehler[2]
+                   else "Geklärt: <Kommentar-URL aus Anker/Lücke> · <Satz mit GitHub-Beleg-Link>")
+            ids.update(geklaert or ())
+    for muster in (_OFFEN_ABSCHNITT, _NAECHSTES):
+        for name, inhalt in _abschnitte(text, muster):
+            melden(_r2(name + ": " + inhalt), "neuer Stand: " + name + ": " + inhalt, offen)
+    texte = [t for t, _ in paare]
+    gruende = list(_gruende_mit_historie(ticket, texte) or [])
+    for k, ursprung, g in gruende:
+        if k is not None or (ursprung == ORT_ABSCHNITT and historie is not None and not _leer(g)):
+            probe = _beleg_link(ticket, _gesperrt("S2", "Offener Grund [%s]: %s" % (k, g) if k is not None
+                                               else "Offener Abschnitts-Stand: %s" % g))
+            melden(probe, probe[2], "Nur wenn wirklich erledigt, eigene Zeile:\nErledigt: %s" % k if k else offen)
+    if anker is not None:
+        danach = texte[anker + 1:]
+        # Nur fuer die Maengelliste: auch den nach den gelisteten Erledigungen verbleibenden Anker-Mangel nennen.
+        erledigt = ["Erledigt: " + k for k, _, _ in gruende if k is not None]
+        probe = _stand_urteil(ticket, texte[:anker + 1], heute, danach + erledigt)
+        if probe[0] == URTEIL_GESPERRT and (probe[1] == "S2" or _kommentar_id(paare[anker][1]) not in ids):
+            neuer_stand = ("Ist sie beantwortet: neuen `## Stand` als Kommentar mit `Wartet auf Hans: Nichts` "
+                           "schreiben, danach FERTIG. Sonst nicht FERTIG melden.")
+            melden(probe, paare[anker][1], entscheid if probe[2].startswith("Hans-Entscheid") else neuer_stand if probe[1] == "S2" else
+                   "Geklärt: %s · <Satz mit GitHub-Beleg-Link>" % paare[anker][1])
+    for probe, url, kommentar in _luecken_befunde(ticket, paare, luecke, _eigene_nummer(ticket), ids, heute):
+        melden(probe, url, "Hans hakt ab (halte_tafel.py abhaken); `Geklärt:` hilft nicht."
+               if _halt_semi(kommentar, _eigene_nummer(ticket)) else
+               "Geklärt: %s · <Satz mit GitHub-Beleg-Link>" % url)
+    sperrwort = _TRAEGER_SPERRE.search(text)
+    wort_schon_gemeldet = (sperrwort is not None
+                          and urteil[2] == "'%s' im letzten Stand" % sperrwort.group()
+                          and any("Sperrwort '%s'" % sperrwort.group() in m for m in maengel))
+    if not wort_schon_gemeldet and not any(urteil[2] in m for m in maengel):
+        melden(urteil, "neuer Stand", entscheid if urteil[2].startswith("Hans-Entscheid") else offen)
+    return list(dict.fromkeys(maengel))
 
 
 def luecke_vorlagen(ticket, heute=None, historie=None):

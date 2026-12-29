@@ -294,6 +294,9 @@ if sys.argv[1] == "gh":
     if sys.argv[2:4] == ["repo", "view"]:
         print(json.dumps({"nameWithOwner": "test/repo"}))
         sys.exit(0)
+    if sys.argv[2:4] == ["issue", "view"] and sys.argv[-1] == "number,title,body,comments,labels,state":
+        print(json.dumps({"number": int(sys.argv[4]), "title": "", "body": "", "comments": [], "labels": [], "state": "OPEN"}))
+        sys.exit(0)
     # V-1: fehlende oertliche Planer-Zeile am Issue nachlesen, kein Schreibaufruf.
     if sys.argv[2:4] == ["issue", "view"] and sys.argv[-1] == "body":
         print(json.dumps({"body": ""}))
