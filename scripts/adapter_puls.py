@@ -595,6 +595,43 @@ def agy_ist_anbieter_zeile(zeile):
     return isinstance(zeile, str) and "AGY_ERROR" in zeile and agy_ist_kontingent(zeile)
 
 
+#: #5871: der EINE belegte Wortlaut einer voruebergehenden Anbieter-Stoerung. Er
+#: kommt mit 429/`rate_limit`, sagt aber nichts ueber den Kontostand. Neue
+#: Wortlaute erst nach eigenem Beleg ergaenzen.
+_ANBIETER_STOERUNG = re.compile(
+    r"upstream model provider is temporarily unavailable", re.IGNORECASE)
+
+#: #5871: 402 nur in Status-Form (Zeilenanfang "402:", status/statusCode 402,
+#: direkt nach `error.error=`), nie als Ziffernfolge in Zeitstempel oder Kennung.
+_STATUS_402 = re.compile(
+    r"""^\s*402\s*:|\bstatus(?:_?code)?["']?\s*[=:]\s*402\b"""
+    r"""|\berror\.error=["']?402\b""",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def ist_anbieter_stoerung(text):
+    """#5871: Stoerungs-Wortlaut OHNE echte Absage im selben Text? Absage ist
+    die Limit-Menge ohne reine Status-Woerter (`eskalation._MUSTER_LIMIT_ABSAGE`),
+    Status 402 und jedes belegte bleibende Signal (`SIGNALE`)."""
+    if not isinstance(text, str) or not _ANBIETER_STOERUNG.search(text):
+        return False
+    try:
+        hier = os.path.dirname(os.path.abspath(__file__))
+        if hier not in sys.path:
+            sys.path.insert(0, hier)
+        import eskalation  # noqa: PLC0415 -- lazy, sonst Import-Zyklus
+        absage = eskalation._MUSTER_LIMIT_ABSAGE
+    except Exception as exc:  # noqa: BLE001
+        # Ohne Limit-Menge ist eine Absage nicht auszuschliessen: keine Stoerung.
+        sys.stderr.write("[adapter_puls] WARNUNG: Limit-Muster nicht verfuegbar "
+                         "(%s) - Stoerung gilt als Limit.\n" % exc)
+        return False
+    if absage.search(text) or _STATUS_402.search(text):
+        return False
+    return not any(klasse == KLASSE_BLEIBEND and re.search(rx, text)
+                   for rx, _code, klasse, _herkunft in SIGNALE)
+
+
 def reset_dauer_s(text):
     """W7b §E: relative provider reset only; no timezone guess for 'reset at'.
 
@@ -966,8 +1003,10 @@ class Puls:
         die Kennung nicht mehr (keine Doppelzaehlung).
 
         Native Anbieter-Kontingentfehler (quota/rate_limit/HTTP 429) setzen
-        denselben Signal-Treffer wie V1-Limit-Wortlaute. Andere Signal- und
-        Wiederholungs-Riegel laufen weiterhin ueber `fuettere`/`_zeile`.
+        denselben Signal-Treffer wie V1-Limit-Wortlaute; ausgenommen ist die
+        belegte voruebergehende Stoerung (`ist_anbieter_stoerung`, #5871).
+        Andere Signal- und Wiederholungs-Riegel laufen weiterhin ueber
+        `fuettere`/`_zeile`.
         Der STILLE-Riegel liest `last_activity_at`; damit ein gesunder
         opencode-Langlauf, dessen stdout NUR ueber diesen strukturierten Weg (und
         nicht mehr `fuettere`) laeuft, nicht faelschlich als still getoetet wird,
@@ -1011,6 +1050,18 @@ class Puls:
             # word in model/tool output. Source: #575 quota fixture, HTTP 429.
             # Same permanent account class as the V1 usage-limit signature;
             # no response.body parsing, no stderr/model-text guessing.
+            # #5871: a proven transient outage also arrives as rate_limit/429;
+            # it says nothing about the account, so it gets no quota label.
+            # A typed provider.quota or HTTP 402 is never exempt.
+            # 402 is checked before the status filter: every event shape counts.
+            if (self._treffer is None
+                    and ereignis.kind == KIND_PROVIDER_ERROR
+                    and ereignis.source == SOURCE_PROVIDER
+                    and ereignis.exit_code == 402
+                    and _ANBIETER_STOERUNG.search(ereignis.text or "")):
+                self._treffer = Treffer(
+                    "kontingent_erschoepft", "402: %s" % ereignis.text,
+                    KLASSE_BLEIBEND, "signal")
             if (self._treffer is None
                     and ereignis.kind == KIND_PROVIDER_ERROR
                     and ereignis.source == SOURCE_PROVIDER
@@ -1018,8 +1069,15 @@ class Puls:
                     and ereignis.status.startswith("provider.")
                     and (ereignis.status in ("provider.quota", "provider.rate_limit")
                          or ereignis.exit_code == 429)):
-                self._treffer = Treffer(
-                    "kontingent_erschoepft", ereignis.text, KLASSE_BLEIBEND, "signal")
+                beleg = ereignis.text
+                stoerung = ist_anbieter_stoerung(beleg)
+                # Status und Exit-Code reisen nicht zum Gegencheck: bei Stoerungs-
+                # Wortlaut muss der Beleg selbst die Absage tragen.
+                if stoerung and ereignis.status == "provider.quota":
+                    beleg, stoerung = "provider.quota: %s" % beleg, False
+                if not stoerung:
+                    self._treffer = Treffer(
+                        "kontingent_erschoepft", beleg, KLASSE_BLEIBEND, "signal")
             if not ereignis.ist_modellantwort():
                 return False
             if self.antwort_begonnen:

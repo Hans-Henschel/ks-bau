@@ -50,7 +50,10 @@ und JSON gegeneinander abgleichen kann.
 Kontingent-Mangel (#3839 E10b): scheitert ein Lauf (Exit 1) NUR daran, dass die
 geforderte Prueferzahl wegen erschoepftem Kontingent nicht erreicht wird, traegt
 das JSON zusaetzlich "nicht_pruefbar": "kontingent" (und "kontingent_bis", wenn
-bekannt). Der Exit-Code bleibt 1; jede andere Ursache setzt das Feld nicht.
+bekannt). Ist ein gescheiterter Lauf dabei eine belegte voruebergehende
+Anbieter-Stoerung (#5871), steht dort "nicht_pruefbar": "anbieter_stoerung" ohne
+"kontingent_bis". Der Exit-Code bleibt 1; jede andere Ursache setzt das Feld
+nicht.
 
 Jedes finding traegt zusaetzlich "raw_output" (voller Pruefer-Rohtext) und
 "raw_output_truncated" (bool). Damit ist ein UNPARSBAR-Verdikt (Exit 4) kein
@@ -3276,9 +3279,10 @@ def _urteil_anhaengen(findings, verworfen, pruefung_id):
 
 
 def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
-    # Konto-Limits sind weder Pruefqualitaet noch ein Modell-Ausfallscore.
+    # Konto-Limits und Anbieter-Stoerungen (#5871) sind weder Pruefqualitaet noch
+    # ein Modell-Ausfallscore.
     befunde = [f for f in list(findings) + list(verworfen)
-               if not ist_anbieter_absage(f)[0]]
+               if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     if not befunde:
         return
     gesucht = {
@@ -3412,6 +3416,86 @@ def _urteil_anhaengen_mit(findings, verworfen, pruefung_id):
 # --------------------------------------------------------------------------- #
 
 
+#: #5871: `abbruch_grund`-Namen, die selbst den getypten Anbieter-Fehler
+#: bezeichnen (Werte aus `cli_adapter._GRUND_STRUKTURIERTER_FEHLER`).
+_GRUND_ANBIETER_FEHLER = (
+    "opencode_strukturierter_fehler", "claude_result_is_error",
+    "agy_result_error", "pi_assistant_error")
+
+
+def ist_anbieter_stoerung(finding):
+    """(ja, grund) — ist DIESER Ausfall eine belegte voruebergehende
+    Anbieter-Stoerung (#5871)? Dann naechstes Modell, keine Konto-Sperre.
+
+    Die EINE Stelle dafuer; auch `eskalation.classify` fragt sie.
+    Im Zweifel nein. Belege sind immer alle zusammen: `strukturierter_fehler_text`
+    bei Art "provider", Anbieter-Kanal-Zeilen, `stderr_tail` und bei
+    `abbruch_grund` `kontingent*` der `abbruch_beleg`; nie `raw_output`, nie
+    `note`, keine `small=true`-Zeile (Titelmodell), keine Exporter- und keine
+    reine Protokoll-Zeile. Steht irgendwo darin eine echte Absage, gewinnt die
+    Absage.
+    Der getypte Endfehler entscheidet, ob ueberhaupt eine Stoerung vorliegt. Ohne
+    ihn gilt der Rueckfall nur ohne `abbruch_grund`, nach `kontingent*` oder
+    einem getypten Anbieter-Fehler; dort ist eine eigene Kanal-Zeile mit
+    Limit-Wort ohne Stoerungs-Wortlaut ein eigener Fehler, ebenso jede
+    `level=ERROR`- oder Traceback-Zeile nach der letzten Stoerungs-Zeile.
+    Geheimnis-Riegel und erfolgreiche Laeufe sind nie eine Stoerung, ebenso
+    Befunde mit geliefertem Urteil.
+    """
+    if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
+        return False, ""
+    if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
+        return False, ""
+    # Geliefertes Urteil: nie ersetzen. `_judge` leert `verdict` bei einem GO mit
+    # rc!=0, darum zaehlt dort auch das Urteil im Rohtext. Befunde ohne das Feld
+    # (Bau, Bench) sind nicht betroffen.
+    if "verdict" in finding and (finding["verdict"] or extract_verdict(str(
+            finding.get("raw_output_voll") or finding.get("raw_output") or ""))[0]):
+        return False, ""
+    def brauchbar(zeile):
+        return ("small=true" not in zeile
+                and "failed to export span batch" not in zeile.lower())
+
+    texte = [z for z in _anbieter_zeilen(dict(finding, note="")) if brauchbar(z)]
+    stderr = [z for z in str(finding.get("stderr_tail") or "").splitlines()
+              if brauchbar(z)]
+    art = finding.get("strukturierter_fehler_art")
+    getypt = finding.get("strukturierter_fehler_text")
+    grund = str(finding.get("abbruch_grund") or "")
+    # Ein anderes Ende (still, kreist, ...) schlaegt die alte Stoerungs-Meldung.
+    if (grund and not grund.startswith("kontingent")
+            and grund not in _GRUND_ANBIETER_FEHLER):
+        return False, ""
+    if grund.startswith("kontingent"):
+        # Der Beleg traegt den getypten Quota-Typ bzw. Status 402 des Ereignisses.
+        texte += str(finding.get("abbruch_beleg") or "").splitlines()
+    if art == "provider" and isinstance(getypt, str) and getypt.strip():
+        if not adapter_puls._ANBIETER_STOERUNG.search(getypt):
+            return False, ""
+        texte.append(getypt)
+    else:
+        if art == "local" or (grund and art != "provider"
+                              and not grund.startswith("kontingent")):
+            return False, ""
+        import eskalation  # noqa: PLC0415 -- lazy, sonst Import-Zyklus
+        if any(eskalation._MUSTER_LIMIT.search(z)
+               and not adapter_puls._ANBIETER_STOERUNG.search(z)
+               for z in texte if adapter_puls.ist_anbieter_zeile(z)
+               or finding.get("cli") == "agy"):
+            return False, ""
+        # Nach der Stoerung ein anderer Fehler: der Lauf endete nicht an ihr.
+        stellen = [i for i, z in enumerate(stderr)
+                   if adapter_puls._ANBIETER_STOERUNG.search(z)]
+        if stellen and any("level=ERROR" in z or "Traceback" in z
+                           for z in stderr[stellen[-1] + 1:]):
+            return False, ""
+    # Mehrzeilige Meldung: Wortlaut und Status stehen ohne Kanal-Merkmal da.
+    texte += [z for z in stderr if not ist_protokollzeile(z)]
+    if not adapter_puls.ist_anbieter_stoerung("\n".join(texte)):
+        return False, ""
+    return True, "Voruebergehende Anbieter-Stoerung (kein Konto-Limit)"
+
+
 def ist_wechsel_fall(finding):
     """(ja, grund) — ist DIESER Befund ein nicht heilbarer Pruefer-Ausfall?
 
@@ -3425,13 +3509,16 @@ def ist_wechsel_fall(finding):
     dem die Eskalation ihre Lage `PRUEF_INFRA_LIMIT` bildet (eskalation.py:610).
     Der Import ist lazy — `eskalation` importiert `gegencheck` (Zyklus).
 
+    Eine belegte voruebergehende Anbieter-Stoerung ist KEIN Wechsel-Fall, auch
+    mit 429 oder Kontingent-Etikett (#5871, `ist_anbieter_stoerung`).
+
     Ein Geheimnis-Riegel ist NIE ein Wechsel-Fall: SECRET ist terminal.
     """
     if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
         return False, ""
     gescheitert = (finding.get("adapter_exit") != 0
                    or finding.get("returncode") != 0)
-    if not gescheitert:
+    if not gescheitert or ist_anbieter_stoerung(finding)[0]:
         return False, ""
     try:
         if str(_HERE) not in sys.path:
@@ -3559,7 +3646,8 @@ def _ist_ersetzbar(finding):
     achse == "modell": (b) Modell nicht im Abo -> NUR dieses eine Modell wird
         uebersprungen (ueber `benutzt`), das Konto bleibt fuer seine anderen
         Modelle nutzbar. Signal: `ist_modell_zugang_fehlt`. Harte W-KONT-1-Regel:
-        (b) sperrt NIE das Konto.
+        (b) sperrt NIE das Konto. Dieselbe Achse nutzt eine voruebergehende
+        Anbieter-Stoerung (#5871, `ist_anbieter_stoerung`): naechstes Modell.
     achse == "leerlauf": sauberer Lauf ohne Ausgabe und ohne Rechte-Meldung;
         nur das Modell wird uebersprungen, das Konto bleibt frei.
 
@@ -3577,6 +3665,9 @@ def _ist_ersetzbar(finding):
     ja_b, grund_b = ist_modell_zugang_fehlt(finding)
     if ja_b:
         return True, "modell", grund_b
+    ja, grund = ist_anbieter_stoerung(finding)
+    if ja:
+        return True, "modell", grund
     ja, grund = ist_wechsel_fall(finding)
     if ja:
         return True, "konto", grund
@@ -3745,12 +3836,16 @@ def ausfall_einordnung(finding):
 def ausfall_statistik(findings):
     """S5-Basis: Limits neben der Wertung, nie in Zaehler oder Nenner.
 
+    Belegte Anbieter-Stoerungen (#5871, `ist_anbieter_stoerung`) stehen ebenso
+    ausserhalb der Wertung und werden in `limit_ausfaelle` mitgezaehlt.
+
     W-PRF-ABLAUF/pruefer_messung.py existiert noch nicht; diese Zahlen sind die
     additive Uebergabe an dessen spaeteren S1-S6-Konsumenten, kein neues Urteil.
     """
     from verteiler import ist_transportstoerung
     findings = [f for f in findings if not ist_transportstoerung(f.get('abbruch_grund'), f.get('note'))]
-    wertbar = [f for f in findings if not ist_anbieter_absage(f)[0]]
+    wertbar = [f for f in findings
+               if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     n = len(wertbar)
     ausfall = sum(f.get("adapter_exit") != 0 or f.get("returncode") != 0
                   or f.get("verdict") is None for f in wertbar)
@@ -3888,7 +3983,8 @@ def _nicht_pruefbar_ausschluss(statistik, anzahl):
 
 def _nicht_pruefbar_nach_lauf(findings):
     """Frei-ab-Text, wenn jeder gescheiterte Pruefer ein BELEGTER Kontingent-Ausfall
-    war (Ersatz-Kette erschoepft), sonst `None` — jede andere Ursache bleibt ROT.
+    oder eine belegte Anbieter-Stoerung (#5871) war (Ersatz-Kette erschoepft),
+    sonst `None` — jede andere Ursache bleibt ROT.
 
     Zwei Bedingungen (B2-fix): (1) ein auswertbares Urteil des anderen Prueferes
     (NO-GO oder unparsbar) gewinnt immer — es wird nie als Kontingent verdeckt;
@@ -3902,7 +3998,8 @@ def _nicht_pruefbar_nach_lauf(findings):
     if any(f.get("verdict") in (None, "NO-GO")
            for f in findings if f not in gescheitert):
         return None
-    if not all(ist_anbieter_absage(f)[0] for f in gescheitert):
+    if not all(ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0]
+               for f in gescheitert):
         return None
     bis = [str(f.get("fenster_ende")) for f in gescheitert
            if f.get("fenster_ende") not in (None, "", "unbekannt")]
@@ -5393,10 +5490,14 @@ def cmd_check(args, register=None):
     if code == EX_RUN_ERROR:
         kontingent_bis = _nicht_pruefbar_nach_lauf(findings)
         if kontingent_bis is not None:
-            report["nicht_pruefbar"] = "kontingent"
-            report["kontingent_bis"] = kontingent_bis
-            sys.stderr.write("[gegencheck] nicht pruefbar: Kontingent (frei ab %s)\n"
-                             % kontingent_bis)
+            if any(ist_anbieter_stoerung(f)[0] for f in findings):
+                report["nicht_pruefbar"] = "anbieter_stoerung"
+                sys.stderr.write("[gegencheck] nicht pruefbar: Anbieter-Stoerung\n")
+            else:
+                report["nicht_pruefbar"] = "kontingent"
+                report["kontingent_bis"] = kontingent_bis
+                sys.stderr.write("[gegencheck] nicht pruefbar: Kontingent (frei ab %s)\n"
+                                 % kontingent_bis)
     if findings and all(f["adapter_exit"] in (2, 5) and f["returncode"] is None
                         for f in findings):
         gruende = ["Platz %s %s/%s: %s" % (i, f["cli"], f["model"], f["note"])

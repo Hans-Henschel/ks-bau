@@ -1214,11 +1214,16 @@ def _adapter_exits(report):
 #     empty." (402), Ausfall-Akte t3660_*/t3586_* (2026-12-04, opencode-go,
 #     insgesamt 31 Zeilen laut Sichtung 17.12.). `insufficient credits` (commandcode
 #     429) und `quota reached` (agy) trafen schon `insufficient`/`quota`.
-_MUSTER_LIMIT = re.compile(
-    r"rate.?limit|quota|insufficient|429|too many requests|usage limit|billing"
+#: #5871: Limit-Menge in zwei Teilen. Die reinen Status-Woerter traegt auch eine
+#: voruebergehende Anbieter-Stoerung; `_MUSTER_LIMIT_ABSAGE` belegt ein Konto-Limit.
+_LIMIT_STATUS = r"rate.?limit|429|too many requests"
+_MUSTER_LIMIT_ABSAGE = re.compile(
+    r"quota|insufficient|usage limit|billing"
     r"|limit is used up"
     r"|(?:weekly|monthly)(?:/(?:weekly|monthly))?\s+limit\s+exhausted",
     re.IGNORECASE)
+_MUSTER_LIMIT = re.compile(_LIMIT_STATUS + "|" + _MUSTER_LIMIT_ABSAGE.pattern,
+                           re.IGNORECASE)
 #: W-FIX-5 (d): die BELEGTEN Absage-Wortlaute, die als Anbieter-Antwort zaehlen
 #: (Akte MEMO_Pruefer-Ausfaelle, Einzeldateien t3340/t1887/t3660/t3586): commandcode
 #: `You have insufficient credits to make this request` (429), OpenCode Go
@@ -1596,9 +1601,14 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         # W7b §D: an evidenced provider account refusal beats a timeout.
         # W7's exporter filter is reused, not relaxed. Plain model prose
         # containing 'usage limit' cannot override a time limit.
+        # #5871: eine Anbieter-Stoerung ist kein Konto-Limit; das Urteil faellt
+        # allein `gegencheck.ist_anbieter_stoerung`, fuer beide Limit-Stellen.
+        ohne_stoerung = []
         for f in report.get("findings") or []:
-            if not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]:
+            if (not _ist_fehlschlag(f) or gegencheck.ist_pruefer_leerlauf(f)[0]
+                    or gegencheck.ist_anbieter_stoerung(f)[0]):
                 continue
+            ohne_stoerung.append(f)
             if _text(f.get("abbruch_grund")).startswith("kontingent"):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(all(m in zeile for m in ("level=ERROR", "error.error="))
@@ -1632,7 +1642,10 @@ def classify(state, pruef_report=None, quelle="pruefung"):
             # fuer die Klassifikation ausblenden; Rohbefund bleibt erhalten.
             # Eine echte 429-Zeile daneben muss weiterhin LIMIT ergeben.
             tails = [_ohne_exporter_zeilen(tail) for tail in _stderr_tails(report)]
-            if any(_MUSTER_LIMIT.search(t) for t in tails if t):
+            # #5871: fuer LIMIT zaehlen nur Befunde ohne Stoerung; in `tails`
+            # bleiben alle, damit die TRANSIENT-Lage unten greift.
+            if any(_MUSTER_LIMIT.search(_ohne_exporter_zeilen(
+                    _text(f.get("stderr_tail")))) for f in ohne_stoerung):
                 return Situation.PRUEF_INFRA_LIMIT
             if any(_MUSTER_SERVER.search(t) for t in tails if t):
                 return Situation.PRUEF_INFRA_SERVER

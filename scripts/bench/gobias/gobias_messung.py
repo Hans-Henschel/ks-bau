@@ -479,8 +479,10 @@ class Laeufer:
         rec.update(effort=self.effort, ausfall=kat in ("lauf_fehler", "unparsbar"),
                    dauer_s=ende - start, verbrauch=verbrauch,
                    kosten=verbrauch.get("kosten_usd", "Messweg fehlt"))
-        from gegencheck import ist_anbieter_absage
+        from gegencheck import ist_anbieter_absage, ist_anbieter_stoerung
         konto, _beleg = ist_anbieter_absage(meta)
+        # #5871: eine Anbieter-Stoerung ist Betriebs-Ausfall wie eine Konto-Absage.
+        konto = konto or ist_anbieter_stoerung(meta)[0]
         rec["konto_ausfall"] = kat == "lauf_fehler" and konto
         log = None
         if kat == "lauf_fehler":
@@ -2616,6 +2618,8 @@ def pr2_betriebs_grund(meta):
     """Name des Betriebsfehlers oder None (nur fuer unsaubere Laeufe gerufen)."""
     if meta.get("abbruch_grund") == "kontingent_erschoepft":
         return "kontingent"
+    if gegencheck.ist_anbieter_stoerung(meta)[0]:   # #5871
+        return "anbieter_stoerung"
     text = str(meta.get("stderr_tail") or "")
     for name, muster in PR2_BETRIEB_MUSTER:
         if muster.search(text):
@@ -3312,8 +3316,10 @@ class Pr2Laeufer:
                 "zugriff_aussen_abgewiesen": len(zugriff["abgewiesen"]),
                 "zugriff_aussen_bei": zugriff_bei}
         # Bestehender herkunftsgesicherter Konto-Nachweis, keine neue Limit-Klasse.
-        from gegencheck import ist_anbieter_absage
+        from gegencheck import ist_anbieter_absage, ist_anbieter_stoerung
         konto, _beleg = ist_anbieter_absage(meta)
+        # #5871: eine Anbieter-Stoerung ist Betriebs-Ausfall wie eine Konto-Absage.
+        konto = konto or ist_anbieter_stoerung(meta)[0]
         satz["konto_ausfall"] = bew["kat"] in ("lauf_fehler", "betrieb") and konto
         return satz, antwort, fehlertext, zugriff["treffer"][:PR2_AUSSEN_PFAD_MAX]
 
