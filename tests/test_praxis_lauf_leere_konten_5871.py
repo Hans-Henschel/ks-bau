@@ -519,6 +519,41 @@ def test_nur_belegter_limit_wortlaut_zaehlt():
         assert pl._belegter_ausfall(befund), befund
 
 
+def test_echte_absage_trotz_messfeld_und_wochenlimit():
+    """Messfelder sind kein Status 401/403; der Wochen-/Monats-Wortlaut ist ein Limit."""
+    for feld in ("http.span=403", "durationMs=401"):
+        befund = _befund(text=_T402, stderr_tail=f"{_kanal(_T402)} {feld}")
+        assert pl._belegter_ausfall(befund), feld
+    for fehler in ("403 Forbidden", "status=401", "http.status=403"):
+        befund = _befund(text=_T402, stderr_tail=f"{_kanal(_T402)} {fehler}")
+        assert not pl._belegter_ausfall(befund), fehler
+    woche = "Weekly/Monthly Limit Exhausted"
+    assert pl._belegter_ausfall(_befund(text=woche))
+    # Zeile neben getyptem Text, der selbst kein Limit belegt; eine Zeile ganz ohne
+    # getypten Fehler zaehlt auch bei 402 nicht (gegencheck.ist_anbieter_absage).
+    status = "429 Too Many Requests"
+    assert not pl._belegter_ausfall(_befund(text=status, stderr_tail=_kanal(status)))
+    assert pl._belegter_ausfall(_befund(
+        text=status, grund="opencode_strukturierter_fehler", stderr_tail=_kanal(woche)))
+
+
+def test_unvollstaendiger_befund_ist_rot():
+    """Ein beschaedigter findings-Eintrag macht auch ein sonst gruenes Paar rot."""
+    paar = (_befund(text=_T402), _gut())
+    assert _urteil(*paar)[0] is True
+    fehlt = object()
+    for stelle in (0, 1):
+        for feld, wert in (("note", fehlt), ("note", None), ("raw_output", fehlt),
+                           ("raw_output", 1), ("blockers", fehlt), ("blockers", "x"),
+                           ("blockers", [1])):
+            findings = [dict(f) for f in paar]
+            if wert is fehlt:
+                del findings[stelle][feld]
+            else:
+                findings[stelle][feld] = wert
+            assert _urteil(*findings) is None, (stelle, feld, wert)
+
+
 def test_bericht_ohne_lauf_fehler_urteil_ist_rot():
     paar = (_befund(text=_T402), _gut())
     assert _urteil(*paar)[0] is True

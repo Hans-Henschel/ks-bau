@@ -60,6 +60,11 @@ ADAPTER_SMOKE_BELEG = wurzeln.REL_BELEGE + "/sys-test-reno-01/praxislauf_adapter
 GEGENCHECK_PROMPT = "Pruefe diese triviale Funktion: def add(a,b): return a+b. Ist sie korrekt?"
 PONG_PROMPT = "Antworte nur mit dem Wort PONG."
 PRAXIS_PI_PRUEFER = "pi:opencode-go/glm-5.3-flash"
+# Echo: (cli, model), zuerst der regulaere Weg, danach die Ersatz-Konten (#5871).
+# Tabelle C der Modellkarte haelt jede Zeile gleich (#5536).
+PONG_WAHL = (("claude", "claude-haiku-5-5"),
+             ("pi", "openai/gpt-6.1-terra"),
+             ("pi", "commandcode/z-ai/glm-5.3-flash"))
 
 # --- #4204 Auftraggeber -----------------------------------------------------
 # Namen, die NICHT als Auftraggeber gelten (Bildname klein, ohne .exe, fnmatch).
@@ -324,6 +329,10 @@ def _ist_nein(befund: dict) -> bool:
 # 402 nur als Status-Angabe, nie als beliebige Zahl im Text.
 _STATUS_402 = re.compile(r'(?:^|error\.error="|status(?:code)?"?\s*[:=]\s*)402\b',
                          re.IGNORECASE)
+# Nur dieser belegte Teil von `eskalation._MUSTER_LIMIT_ABSAGE` (W7 E1); das ganze
+# Muster traefe auch Rechte- und Tarif-Fehler.
+_WOCHEN_LIMIT = re.compile(
+    r"(?:weekly|monthly)(?:/(?:weekly|monthly))?\s+limit\s+exhausted", re.IGNORECASE)
 
 
 def _limit_belegt(befund: dict, texte) -> bool:
@@ -337,7 +346,7 @@ def _limit_belegt(befund: dict, texte) -> bool:
     agy = befund.get("cli") == "agy"
     return any(
         _STATUS_402.search(t)
-        or (eskalation._MUSTER_ABSAGE_BELEGT.search(t)
+        or ((eskalation._MUSTER_ABSAGE_BELEGT.search(t) or _WOCHEN_LIMIT.search(t))
             and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(t))
         or (agy and gegencheck.adapter_puls.agy_ist_kontingent(t))
         for t in texte)
@@ -346,7 +355,7 @@ def _limit_belegt(befund: dict, texte) -> bool:
 def _belegter_ausfall(befund: dict) -> bool:
     """Ist dieser gescheiterte Lauf ein belegtes leeres Konto oder eine belegte
     Stoerung? `raw_output` und `note` belegen nie; im Zweifel nein."""
-    from scripts import gegencheck
+    from scripts import ausfall_beleg, gegencheck
 
     if (type(befund.get("adapter_exit")) is not int
             or befund["adapter_exit"] == 0 and befund.get("returncode") == 0):
@@ -358,7 +367,9 @@ def _belegter_ausfall(befund: dict) -> bool:
     f = dict(befund, note="")
     getypt = str(f.get("strukturierter_fehler_text") or "")
     zeilen = list(gegencheck._anbieter_zeilen(f))
-    if any(_ANMELDE_FEHLER.search(t) for t in [getypt, *zeilen]):
+    # Messfelder (`http.span=403`) sind kein Status (#5345).
+    if any(_ANMELDE_FEHLER.search(ausfall_beleg._MESSFELD.sub("", t))
+           for t in [getypt, *zeilen]):
         return False
     provider = f.get("strukturierter_fehler_art") == "provider"
     if (gegencheck.ist_anbieter_absage(f)[0]
@@ -368,7 +379,9 @@ def _belegter_ausfall(befund: dict) -> bool:
         return True
     if not provider:
         return False
-    if _ABO_WORTLAUT in getypt and gegencheck.ist_wechsel_fall(f)[0]:
+    # Beide belegten Wortlaute kommen auch ohne Status und Kanal-Zeile.
+    if ((_ABO_WORTLAUT in getypt or _WOCHEN_LIMIT.search(getypt))
+            and gegencheck.ist_wechsel_fall(f)[0]):
         return True
     return (f.get("cli") == "claude"
             and f.get("abbruch_grund") == "claude_result_is_error"
@@ -460,6 +473,15 @@ def _ersetztes_nein(stdout: str) -> str:
     return ""
 
 
+def _befund_lesbar(f) -> bool:
+    """Pflichtfelder nach gegencheck._judge/findings."""
+    return (isinstance(f, dict)
+            and all(k in f for k in ("adapter_exit", "returncode", "verdict"))
+            and all(isinstance(f.get(k), str) for k in ("cli", "model", "note", "raw_output"))
+            and isinstance(f.get("blockers"), list)
+            and all(isinstance(b, str) for b in f["blockers"]))
+
+
 def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
     """Urteil an den Befunden bei Exit 1: (True, gruen-Zeile), (False,
     nicht-pruefbar-Zeile) oder None = rot."""
@@ -493,9 +515,7 @@ def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
                 cli, _, model = str(e.get("modell")).partition("/")
                 leer[_konto_name(cli, model)] = ""
         return False, _nicht_pruefbar_text(art, leer, [])
-    if not all(all(k in f for k in ("adapter_exit", "returncode", "verdict"))
-               and isinstance(f.get("cli"), str) and isinstance(f.get("model"), str)
-               for f in findings):
+    if not all(_befund_lesbar(f) for f in findings):
         return None
     ausfaelle, gute = [], 0
     for f in findings:
@@ -550,13 +570,7 @@ def gegencheck_rotgrund(code, stdout, stderr) -> tuple[str, tuple[str, ...]]:
         and isinstance(bericht.get("exit_verdict"), str)
         and isinstance(bericht.get("findings"), list)
         and bool(bericht["findings"])
-        and all(isinstance(f, dict)
-                and all(k in f for k in ("adapter_exit", "returncode", "verdict"))
-                and all(isinstance(f.get(k), str)
-                        for k in ("cli", "model", "note", "raw_output"))
-                and isinstance(f.get("blockers"), list)
-                and all(isinstance(b, str) for b in f["blockers"])
-                for f in bericht["findings"])
+        and all(_befund_lesbar(f) for f in bericht["findings"])
     )
     entfallen = "[Auszug entfällt: Geheimnis-Muster erkannt]"
     # Wert 500; Quelle: ausfall_beleg.STDERR_GRUND_MAX (#3297).
@@ -961,9 +975,8 @@ def schritte_fuer(art: str, nr: int, klon: Path, basis: Path, *,
             # #5871: Ist Claude leer, antwortet der Reihe nach ein anderes Konto
             # (beide Modelle am 2026-12-29 mit PONG gemessen; verschwindet eines,
             # wird die Stufe rot).
-            Schritt("cli_pong", echo("claude", "claude-haiku-5-5"), cwd=str(klon),
-                    ersatz=[echo("pi", "openai/gpt-6.1-terra"),
-                            echo("pi", "commandcode/z-ai/glm-5.3-flash")]),
+            Schritt("cli_pong", echo(*PONG_WAHL[0]), cwd=str(klon),
+                    ersatz=[echo(*wahl) for wahl in PONG_WAHL[1:]]),
         ])
         if mit_adapter_smoke:
             schritte.append(Schritt("adapter_smoke", [*python,

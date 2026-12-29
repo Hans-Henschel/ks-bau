@@ -39,7 +39,7 @@ def _finding(art="provider", text=_QUOTA_TEXT, stderr=_AGY_ERROR_ZEILE, cli="agy
              model=_AGY[1], **extra):
     """Befund-Form wie im echten Praxis-Lauf (`_judge`): Adapter-Exit 1, `agy_result_error`."""
     f = {"cli": cli, "model": model, "adapter_exit": 1, "returncode": 1,
-         "verdict": None, "raw_output": "", "note": "",
+         "verdict": None, "raw_output": "", "note": "", "blockers": [],
          "abbruch_grund": "agy_result_error", "abbruch_beleg": "",
          "stderr_tail": stderr, "model_error": stderr,
          "strukturierter_fehler": True, "strukturierter_fehler_art": art,
