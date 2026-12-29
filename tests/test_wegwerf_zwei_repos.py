@@ -103,6 +103,21 @@ def test_raeumen_ohne_systemort_startet_kein_kind(tmp_path, monkeypatch, capsys)
     assert len(kinder) == 1                            # Gegenprobe: mit gueltigem Ort startet das Kind
 
 
+# Naechster: test_schutz_greift_bei_unlesbarer_herkunft; dort wird `wegwerf()` selbst nicht gerufen.
+# Rueckverfolgung: Plan Abschnitt a | bricht der Starter laut ab, bevor irgendein Skript laeuft
+def test_wegwerf_ohne_systemort_liest_und_raeumt_nichts(tmp_path, monkeypatch):
+    klon = tmp_path / "ks-bau" / "_haupt"
+    klon.mkdir(parents=True)
+    git(klon, "init", "-q")
+    git(klon, "remote", "add", "origin", KLON_URL)
+    for name in ("KS_SYSTEM_ORT", "KS_MAIN_ROOT", "MAIN_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(ot, "ROOT", klon)
+    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda pfad=None: pytest.fail("Raeum-Weg ohne Schutz erreicht"))
+    with pytest.raises(ot.Abbruch, match="Loesch-Schutz"):
+        ot.wegwerf(Naht(klon), ausfuehren=True)        # Naht: jeder GitHub-/Orca-Schreibweg waere ein Fehler
+
+
 # Naechster: test_raeumen_ohne_systemort_startet_kein_kind; dort ist KS_SYSTEM_ORT leer oder die Kopie.
 # Rueckverfolgung: Plan Abschnitt a | bricht der Starter laut ab, bevor irgendein Skript laeuft
 def test_schutz_greift_bei_unlesbarer_herkunft(tmp_path, monkeypatch, capsys):
