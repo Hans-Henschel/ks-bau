@@ -7004,12 +7004,15 @@ def cmd_wieder(args):
     except Exception as exc:                           # Systemgrenze: nie ein Traceback, nie Exit != 0
         text = "Wieder: nicht lesbar (%s: %s)" % (type(exc).__name__, exc)
     print(text)
-    _wieder_weck_liste(os.getcwd())
+    _wieder_weck_liste(os.getcwd(), args.kurz)
     return 0
 
 
-def _wieder_weck_liste(cwd):
-    """#6007: abgelegte Kommentare zeigen, erst danach als gelesen markieren. Helfer-Laeufe nicht."""
+def _wieder_weck_liste(cwd, kurz):
+    """#6007: abgelegte Kommentare zeigen, erst danach als gelesen markieren. Helfer-Laeufe nicht.
+
+    `--kurz` (Haken und Plugin) markiert nichts: deren Ausgabe erreicht den Chat nicht belegbar.
+    Folge: ein Eintrag kann einmal doppelt erscheinen."""
     if os.environ.get("KS_SELBSTLAUF_STILL") == "1":
         return
     try:
@@ -7022,7 +7025,8 @@ def _wieder_weck_liste(cwd):
             return
         print(block)
         sys.stdout.flush()
-        weck_weiche.gelesen_markieren(nr, ids)
+        if not kurz:
+            weck_weiche.gelesen_markieren(nr, ids)
     except Exception as exc:                           # Systemgrenze: nie ein Traceback, nie Exit != 0
         print("WARNUNG: abgelegte Kommentare nicht gezeigt (%s: %s)" % (type(exc).__name__, exc))
 

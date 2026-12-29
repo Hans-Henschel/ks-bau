@@ -7,6 +7,7 @@ Mergify-Verhalten oder echtes Wecken.
 import datetime
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,13 +38,15 @@ class Welt:
         monkeypatch.setenv("KS_GH_BIN", "gh-test")
         self.jetzt = START
         monkeypatch.setattr(weck_warten, "_jetzt", lambda: self.jetzt)
-        monkeypatch.setattr(weck_warten, "_naechste", 0.0)
+        monkeypatch.setattr(weck_warten, "_faellig", {})
+        monkeypatch.setattr(weck_warten, "_lesen_ab", 0.0)
         monkeypatch.setattr(weck_warten, "_gesendet", set())
         monkeypatch.setattr(hz, "_lauf", self.lauf)
         self.gh = pr()
         self.gh_fehler = False
         self.sitzung = True
         self.sendefehler = False
+        self.agentfehler = False
         self.sends = []
         self.gh_aufrufe = []
         assert hd.sperre_setzen(False)
@@ -62,6 +65,8 @@ class Welt:
                 raise hz.HerzschlagFehler("gh kaputt")
             return subprocess.CompletedProcess(befehl, 0, json.dumps(self.gh), "")
         if befehl[1:3] == ["agent", "list"]:
+            if self.agentfehler:
+                raise hz.HerzschlagFehler("orca haengt")
             agents = [{"orcaSessionId": "ses-867"}] if self.sitzung else []
             return subprocess.CompletedProcess(befehl, 0, json.dumps({"result": {"agents": agents}}), "")
         if self.sendefehler:
@@ -75,7 +80,7 @@ class Welt:
         return self.ww.main(["eintragen", "867", "--auf", art, "--repo", REPO, "--nr", str(nr), *mehr])
 
     def takt(self):
-        self.ww._naechste = 0.0  # die 300-s-Pause ist im Test vorbei
+        self.ww._faellig.clear()  # die 300-s-Pause ist im Test vorbei
         self.ww.takt(gesperrt=lambda: hd.ist_gesperrt(melder=lambda _: None))
 
     def eintrag(self):
@@ -134,7 +139,7 @@ def test_geschlossen_oder_neues_label_scheitert(welt, art, stand):
 def test_altes_label_weckt_nicht(welt):
     welt.gh = pr(label=True)
     assert welt.eintragen() == 0
-    assert welt.eintrag()["label_beim_eintrag"] is True
+    assert welt.eintrag()["label_beim_eintrag"] == [123]
     welt.takt()
     assert welt.sends == []
     assert welt.eintrag()["geweckt"] is None
@@ -194,7 +199,8 @@ def test_fehler_und_stillstand_halten_den_lauf_nicht_an(welt):
 
         def takt(self):
             takte.append(1)
-            welt.ww._naechste = 0.0
+            welt.ww._faellig.clear()
+            welt.ww._lesen_ab = 0.0
             if len(takte) > 2:
                 raise Ende
 
@@ -250,7 +256,7 @@ def test_zweiter_rauswurf_nach_altem_label_scheitert(welt, art):
     welt.takt()
     welt.gh = stand(False)
     welt.takt()
-    assert welt.sends == [] and welt.eintrag()["label_beim_eintrag"] is False
+    assert welt.sends == [] and welt.eintrag()["label_beim_eintrag"] == []
     welt.gh = stand(True)
     welt.takt()
     assert len(welt.sends) == 1
@@ -309,3 +315,47 @@ def test_wartelisten_weckruf_zeigt_liste(welt):
     [nachricht] = welt.sends
     assert "Abgelegt-7" in nachricht["--body"]
     assert gelesen()
+
+
+def test_ausnahme_beim_wecken_wird_vermerkt(welt):
+    assert welt.eintragen("pr", 123, "--frist-stunden", "1") == 0
+    welt.agentfehler = True
+    welt.jetzt = START + datetime.timedelta(hours=1)
+    welt.takt()
+    eintrag = welt.eintrag()
+    assert (eintrag["ausgang"], eintrag["geweckt"]) == (None, None)
+    assert "orca haengt" in eintrag["letzter_fehler"]
+    welt.jetzt = START + datetime.timedelta(hours=25)
+    welt.takt()
+    assert welt.eintrag()["ausgang"] == "unzustellbar"
+
+
+def test_neuer_rauswurf_neben_altem_label_scheitert(welt):
+    welt.gh = [pr(label=True, number=100), pr()]
+    assert welt.eintragen("ticket", 55) == 0
+    welt.takt()
+    assert welt.sends == []
+    welt.gh = [pr(label=True, number=100), pr(label=True)]
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["ausgang"] == "gescheitert"
+
+
+def test_hoechstens_ein_eintrag_je_takt(welt):
+    uhr = [1000.0]
+    welt.mp.setattr(welt.ww, "time", SimpleNamespace(monotonic=lambda: uhr[0]))
+    assert welt.eintragen("pr", 123) == 0
+    assert welt.eintragen("pr", 124) == 0
+    welt.gh_aufrufe.clear()
+
+    def takt_nach(sekunden):
+        uhr[0] += sekunden
+        welt.ww.takt(gesperrt=lambda: False)
+        return [aufruf[2] for aufruf in welt.gh_aufrufe]
+
+    assert takt_nach(0) == ["123"]
+    assert takt_nach(30) == ["123", "124"]
+    assert takt_nach(30) == ["123", "124"]
+    assert takt_nach(239) == ["123", "124"]  # 299 s nach dem ersten: noch nicht faellig
+    assert takt_nach(1) == ["123", "124", "123"]
+    assert takt_nach(30) == ["123", "124", "123", "124"]
