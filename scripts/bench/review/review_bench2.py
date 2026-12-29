@@ -184,7 +184,7 @@ def messe(modell, wiederholungen=3, effort=None):
     import shutil
     import hashlib
     from pathlib import Path
-    from gegencheck import ist_anbieter_absage
+    from gegencheck import ist_anbieter_absage, ist_anbieter_stoerung
     from bench.gobias import gobias_messung as gm
     # #5420: Modell und Denkstufe aus dem Startnamen.
     modell, effort = gm.startangabe(modell, effort)
@@ -218,6 +218,8 @@ def messe(modell, wiederholungen=3, effort=None):
             meta.get("adapter_exit"), meta.get("returncode"),
             meta.get("abbruch_grund"), meta.get("run_status"))
         konto, _beleg = ist_anbieter_absage(meta)
+        # #5871: eine Anbieter-Stoerung ist Betriebs-Ausfall wie eine Konto-Absage.
+        konto = konto or ist_anbieter_stoerung(meta)[0]
         ergebnisse.append(dict(recall=recall, precision=precision, f1=f1,
                                stabil=sauber and quelle != "none", hits=hits,
                                konto_ausfall=not sauber and konto,
