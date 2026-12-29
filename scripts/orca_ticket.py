@@ -7530,6 +7530,27 @@ class _EintragHerkunft:
         self.eintragen(kopie, self.selektor(original))
 
 
+def _arbeitsbereich_doppel_erlaubt(eintraege):
+    """Nur Arbeitsbereiche desselben Nicht-Ticket-Ordners duerfen den Pfad teilen."""
+    repo = eintraege[0].get("repoId")
+    if not isinstance(repo, str) or not repo:
+        return False
+    ohne_kennung = 0
+    for e in eintraege:
+        if e.get("repoId") != repo:
+            return False
+        kennung = e.get("id")
+        if not isinstance(kennung, str) or "::workspace:" not in kennung:
+            ohne_kennung += 1
+        zweig = e.get("branch")
+        if isinstance(zweig, str) and TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")):
+            return False
+        name = e["path"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if name.isdigit():
+            return False
+    return ohne_kennung <= 1
+
+
 def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
     """Worktree-Eintraege fuer `lage` samt Host-Selektor je Eintrag (nur lesend).
 
@@ -7543,8 +7564,11 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
     Fuehrt die Liste selbst ausgelassene Hosts, ist das die Spiegel-Sicht dieses Rechners (sie
     sieht die anderen Hosts, die sie nicht sieht) - sie wird hingenommen und mit einer Hinweis-Zeile
     auf stderr genannt, weil die Ids je Perspektive verschieden sind. Unlesbarer Selektor, gekuerzte
-    oder schema-kaputte Nachlade-Liste, Pfad-Doppelung innerhalb einer Nachlade-Liste: lauter
-    Abbruch mit Host-Id. Gleiche Pfade auf verschiedenen Rechnern sind dagegen erlaubt.
+    oder schema-kaputte Nachlade-Liste: lauter Abbruch mit Host-Id. Pfad-Doppelungen innerhalb
+    einer Nachlade-Liste sind nur fuer Arbeitsbereiche mit derselben nichtleeren Text-repoId,
+    hoechstens einer Id ohne ::workspace: und ohne Ticket-Zweig oder Ziffern-Ordner erlaubt;
+    sonst lauter Abbruch mit Host-Id. Alle Eintraege samt Herkunft bleiben erhalten.
+    Gleiche Pfade auf verschiedenen Rechnern sind dagegen erlaubt.
     Ohne nutzbaren Selektor ist ein ausgelassener Host von hier wirklich nicht einsehbar, ebenso ein
     Fremd-Host bei `OrcaAusfall` beim Nachladen; beides wird in der dritten Rueckgabe gemeldet statt
     `lage` abzubrechen (lokaler Orca-Ausfall bleibt harter Abbruch).
@@ -7607,16 +7631,17 @@ def lage_eintraege(naht, bei_luecke, *, spiegel_hinweis=True):
             print(f"Hinweis: Host {host} ({text}) fuehrt ausgelassene Hosts "
                   f"{', '.join(str(h) for h in spiegel)}; als Spiegel-Sicht hingenommen",
                   file=sys.stderr)
-        pfade = set()
+        pfade = {}
         for e in fremd["worktrees"]:
             pfad = norm(e["path"]) if isinstance(e, dict) and isinstance(e.get("path"), str) else None
             if pfad is None:
                 raise Abbruch(f"{bei_luecke}: Eintrag ohne Pfad in der Liste von Host {host}")
-            if pfad in pfade:
-                raise Abbruch(f"{bei_luecke}: Pfad {e['path']} steht doppelt in der Liste von Host "
-                              f"{host}; Zuordnung nicht eindeutig")
-            pfade.add(pfad)
+            pfade.setdefault(pfad, []).append(e)
             selektoren.eintragen(e, sel)
+        for gruppe in pfade.values():
+            if len(gruppe) > 1 and not _arbeitsbereich_doppel_erlaubt(gruppe):
+                raise Abbruch(f"{bei_luecke}: Pfad {gruppe[-1]['path']} steht doppelt in der Liste von Host "
+                              f"{host}; Zuordnung nicht eindeutig")
         eintraege += fremd["worktrees"]
     return eintraege, selektoren, nicht_eingesehen
 
