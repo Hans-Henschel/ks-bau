@@ -5651,16 +5651,58 @@ def code_seite(naht, ordner=None):
 _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
 
 
+def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit):
+    """Projekt-Marke und Werkstuecke vereinigen; fehlende Auskunft ist kein leerer Bestand."""
+    from ticket_sitzung import _projekt_repo, WERKZEUG_PROJEKT, PAPIER_PROJEKT
+    try:
+        daten = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))
+        if not isinstance(daten["labels"], list) or not all(isinstance(m["name"], str) for m in daten["labels"]):
+            raise ValueError("labels ist keine Marken-Liste")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"Ticket-Marken nicht lesbar: {exc}") from exc
+    daten["labels"] = [m for m in daten["labels"] if m["name"] not in
+                       (f"projekt:{WERKZEUG_PROJEKT}", f"projekt:{PAPIER_PROJEKT}")]
+    projekt = naht.projekt(dict(daten, number=nr)) if any(m["name"].startswith("projekt:") for m in daten["labels"]) else None
+    projekte = {} if projekt is None else {projekt: []}
+    for pfad in naht.werkstuecke(nr):
+        if naht.rolle_von(nr, pfad) == "werkstueck":
+            projekte.setdefault(Path(pfad).parent.name, []).append(Path(pfad))
+    gemergt = False
+    for projekt, ordner in sorted(projekte.items()):
+        repo, haupt = _projekt_repo(projekt), Path(naht.grundkopie_pfad(projekt))
+        try:
+            if not haupt.is_dir():
+                raise ValueError(f"Grundkopie fehlt: {haupt}")
+            prs = _gemergte_ticket_prs(naht, nr, repo)
+            gemergt |= bool(prs)
+            grund = (_seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, gemergt=bool(prs), repo=repo,
+                                           seite=f"Projekt {repo}")
+                     or _papier_merge_marke(prs, marke, marke_zeit, handgriff, repo))
+            if grund is not None:
+                return grund, gemergt
+            for pfad in ordner:
+                zahl = naht.git("rev-list", "--count", "origin/main..HEAD", cwd=pfad).stdout.strip()
+                if re.fullmatch(r"\d+", zahl) is None or int(zahl) != 0:
+                    return f"Praxis-Lauf: Projekt-Ordner {pfad}: HEAD vor origin/main oder unlesbar ({zahl!r}); {handgriff}", gemergt
+                if naht.git("status", "--porcelain", "--untracked-files=all", cwd=pfad).stdout.strip():
+                    return f"Praxis-Lauf: Projekt-Ordner {pfad} nicht sauber; {handgriff}", gemergt
+        except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"Projekt-Seite {repo} ({haupt}) nicht belegbar: {exc}") from exc
+    return None, gemergt
+
+
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
-               *, code_prs=None, papier_prs=None):
-    """B'7.3b (c) (3): Code-Seite nachweislich leer; `None`: Landung behauptet kein LEER.
-    Mit Landung: `code=LEER papier=GELANDET` und gemergter Papier-Antrag.
-    P-B'7m ohne Landung (Aufrufer belegt beide PR-Listen leer): auch HEAD pruefen,
-    dann Papier-Seite ohne Commit vor origin/main und sauber belegen. Unlesbar = kein LEER."""
+               *, code_prs=None, papier_prs=None, marken=()):
+    """Code-Seite leer beweisen: neuester Landestand gilt, fehlt er, zaehlt der Git-Beweis.
+    Mit Landung/ Papier-Antrag: HEAD, Projekte und mindestens ein Papier-/Projekt-Merge;
+    ohne Landestand auch neueste Marken je Art auf Code-origin/main. Unlesbar sperrt.
+    P-B'7m ohne jede Landung und ohne Antraege bleibt unveraendert."""
     from welle_merge import TICKET_REPO
 
-    nie_gelandet = landung is None
-    if not nie_gelandet and not _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+    nie_gelandet = landung is None and not papier_prs
+    stand_zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
+    stand = _letzte_landung(stand_zeilen, nr)
+    if not nie_gelandet and stand is not None and not _LANDESTAND_LEER.search(stand_zeilen[stand[1]]["body"]):
         return None
     # U6 F1: eine spaetere Papier-Landung macht gelandeten Code nicht wieder leer.
     if (code_prs if code_prs is not None else _gemergte_ticket_prs(naht, nr, code.repo)):
@@ -5669,13 +5711,13 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         naht.git("fetch", "origin", "main", cwd=code.cwd)
     zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
                       cwd=code.cwd).stdout.split()
-    # P-B'7m: auch ein abgeloester HEAD kann Arbeit tragen; bei Landung bleibt der Alt-Vertrag.
-    for zweig in (["HEAD"] if nie_gelandet else []) + zweige:
+    # Auch ein abgeloester HEAD kann ungelandete Arbeit tragen.
+    for zweig in ["HEAD"] + zweige:
         zahl = naht.git("rev-list", "--count", f"origin/main..{zweig}", cwd=code.cwd).stdout.strip()
         if re.fullmatch(r"\d+", zahl) is None:
             raise ValueError(f"rev-list nicht lesbar ({zweig}): {zahl!r}")
         if int(zahl) != 0:
-            return False, (f"Praxis-Lauf: Landestand meldet code=LEER, aber Zweig {zweig} traegt {zahl} Commit(s) "
+            return False, (f"Praxis-Lauf: Code-Seite {code.repo}: Zweig {zweig} traegt {zahl} Commit(s) "
                            f"vor origin/main; {handgriff}")
     # Audit 8beb4d3b0bf6 (cr-2): auch ein Zweig, der nur auf origin liegt, darf keinen ungelandeten Commit tragen
     # (sonst waere LEER eine Hintertuer); eine unlesbare Antwort ist kein Beleg (ValueError -> "nicht belegbar").
@@ -5686,7 +5728,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
             raise ValueError(f"ls-remote nicht lesbar: {zeile!r}")
         gelandet = naht.git("merge-base", "--is-ancestor", teile[0], "origin/main", erlaubt=(0, 1, 128), cwd=code.cwd)
         if gelandet.returncode != 0:
-            return False, (f"Praxis-Lauf: Landestand meldet code=LEER, aber der Zweig {teile[1].removeprefix('refs/heads/')} "
+            return False, (f"Praxis-Lauf: Code-Seite {code.repo}: der Zweig {teile[1].removeprefix('refs/heads/')} "
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
@@ -5698,46 +5740,48 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
     if papier_prs is None:
         papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
-    if not papier_prs:
-        return False, f"Praxis-Lauf: Code-Seite leer, aber kein gemergter Papier-Antrag in {TICKET_REPO}; {handgriff}"
+    if stand is None:
+        for art in ("code", "papier"):
+            eigene = [m for m in marken if m[2].get("art") == art]
+            if eigene:
+                commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
+                if naht.git("merge-base", "--is-ancestor", commit, "origin/main", erlaubt=(0, 1, 128), cwd=code.cwd).returncode != 0:
+                    return False, (f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) "
+                                   f"nicht auf origin/main belegt; {handgriff}")
+    grund, projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit)
+    if grund is not None:
+        return False, grund
+    if not papier_prs and not projekt_gemergt:
+        return False, f"Praxis-Lauf: kein gemergter Papier-/Projekt-Antrag (Papier: {TICKET_REPO}); {handgriff}"
     grund = _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff)
     if grund is not None:
         return False, grund
-    return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer "
-                  f"(code=LEER), Papier-Antrag gemergt")
+    return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer, "
+                  f"Papier-/Projekt-Antrag gemergt")
 
 
-def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff):
+def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None):
     """U6 F8: Papier-Marke gegen jeden Merge lesen; unlesbare Zeit sperrt auch ausserhalb von LEER."""
     from welle_merge import TICKET_REPO
+    repo = TICKET_REPO if repo is None else repo
     zeiten = []
     for p in papier_prs:
         zeit = p.get("mergedAt")
         if not isinstance(zeit, str) or not zeit.endswith("Z"):
-            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {repo}; {handgriff}"
         try:
             zeiten.append(datetime.fromisoformat(zeit[:-1] + "+00:00"))
         except ValueError:
-            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {TICKET_REPO}; {handgriff}"
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {repo}; {handgriff}"
     merge_zeit = max(zeiten, default=None)
     if merge_zeit is not None and marke_zeit < merge_zeit:
         return (f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
-                f"Papier-Antrags in {TICKET_REPO} ({merge_zeit.isoformat()}); {handgriff}")
+                f"Papier-Antrags in {repo} ({merge_zeit.isoformat()}); {handgriff}")
     return None
 
 
-def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None, leer=False):
-    """Runde 2, cr-6: bei einem `ks-bau`-Ticket muss auch die Papier-Seite belegt sein. `None` = belegt, sonst die Tor-Zeile.
-    Belegt ist: ein gemergter Papier-Antrag in `kalter-stern` (`--repo` aus `TICKET_REPO`, nie ueber den `cwd`) ODER eine
-    nachweislich leere Papier-Seite (jeder Papier-Zweig `ticket/<nr>-*`, lokal und auf origin, in origin/main enthalten, und der
-    Papier-Ordner sauber). Eine unlesbare Antwort ist kein Beleg (ValueError -> "nicht belegbar")."""
-    from welle_merge import TICKET_REPO
-    from ticket_sitzung import PAPIER_PROJEKT
-
-    # Schluss-Audit 36dd6fb250e6 (cr-4): auch ein gemergter Papier-Antrag belegt die Papier-Seite nicht, solange ein Papier-Zweig
-    # `ticket/<nr>-*` (lokal oder auf origin) einen Commit vor origin/main traegt; unlesbar = kein Beleg.
-    gemergt = bool(papier_prs if papier_prs is not None else _gemergte_ticket_prs(naht, nr, TICKET_REPO))
-    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier"):
+    """Gemeinsamer Beweis fuer Papier und Projekte: lokale und origin-Zweige auf origin/main."""
     if not lesend:
         naht.git("fetch", "origin", "main", cwd=haupt)
     namen = set(naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=haupt).stdout.split())
@@ -5746,15 +5790,28 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
         teile = zeile.split()
         if (len(teile) != 2 or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", teile[0]) is None
                 or not teile[1].startswith("refs/heads/ticket/")):
-            raise ValueError(f"ls-remote (Papier) nicht lesbar: {zeile!r}")
+            raise ValueError(f"ls-remote ({seite}) nicht lesbar: {zeile!r}")
         kopf_ls.append((teile[1].removeprefix("refs/heads/"), teile[0]))
     for bezug, name in [(z, z) for z in sorted(namen)] + [(sha, n) for n, sha in kopf_ls]:
         beleg = naht.git("merge-base", "--is-ancestor", bezug, "origin/main", erlaubt=(0, 1), cwd=haupt)
         if beleg.returncode == 1:
-            return (f"Praxis-Lauf: {'Papier-Antrag gemergt, aber' if gemergt else f'kein gemergter Papier-Antrag in {TICKET_REPO} und'} "
-                    f"der Papier-Zweig {name} traegt einen ungelandeten Commit; {handgriff}")
+            return (f"Praxis-Lauf: {f'{seite}-Antrag gemergt, aber' if gemergt else f'kein gemergter {seite}-Antrag in {repo} und'} "
+                    f"der {seite}-Zweig {name} traegt einen ungelandeten Commit; {handgriff}")
         if beleg.returncode != 0:
-            raise ValueError(f"Papier-Zweig-Pruefung nicht lesbar ({name}, git Exit {beleg.returncode})")
+            raise ValueError(f"{seite}-Zweig-Pruefung nicht lesbar ({name}, git Exit {beleg.returncode})")
+    return None
+
+
+def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None, leer=False):
+    """Papier-Seite: gemergter Antrag oder nachweislich leer; ungelandete Zweige sperren immer."""
+    from welle_merge import TICKET_REPO
+    from ticket_sitzung import PAPIER_PROJEKT
+
+    gemergt = bool(papier_prs if papier_prs is not None else _gemergte_ticket_prs(naht, nr, TICKET_REPO))
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    grund = _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, gemergt=gemergt, repo=TICKET_REPO)
+    if grund is not None:
+        return grund
     if gemergt:
         return None
     from ticket_sitzung import WERKZEUG_PROJEKT
@@ -5780,8 +5837,8 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
 
     B'7.3b (c): mit `code` (`CodeSeite`, Ticket aus `ks-bau`) werden Marken und Landungs-Zeilen weiter am Issue
     gelesen; der Code-Antrag wird mit `--repo <code.repo>` gefragt, `fetch`/`merge-base` laufen im Ordner
-    `code.cwd`. Ohne Code-Antrag gibt nur der nachgewiesene LEER-Fall frei (`_leer_fall`); ein Papier-Antrag
-    allein belegt nichts. P-B'7m: ohne Landungs-Zeile und gemergte Antraege in beiden Repos reicht
+    `code.cwd`. Ohne Code-Antrag beweist `_leer_fall` Code- und Projekt-Seiten: der neueste
+    Landestand muss LEER melden oder fehlen; dann tragen Git-Beweis und Papier-/Projekt-Merge. P-B'7m: ohne Landungs-Zeile und gemergte Antraege in beiden Repos reicht
     die neueste gruene Marke nur, wenn beide Seiten sauber und ohne ungelandete Commits sind.
     Ausnahme #4324 fuer nie begonnene `ks-bau`-Tickets: `ohne_ordner=True` und `ohne_zweig=True`
     (ausschliesslich von `ohne_ordner_beenden()` nach belegter Zweigfreiheit gesetzt),
@@ -5875,7 +5932,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if not ohne_ordner:
                 return _leer_fall(naht, nr, code, kommentare, None, marke, handgriff,
                                   lesend, marken_eintrag[0], code_prs=code_prs, papier_prs=papier_prs)
-        if code is not None and landung is not None:
+        if code is not None and not code_prs and (landung is not None or papier_prs):
             # Sammel-Nachbesserung 5 (gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur die neueste Marke `art=papier` den
             # Papier-Stand; eine `art=code`-Marke zaehlt dort nicht (ohne Papier-Marke: kein LEER-Beleg).
             papier_marken = [m for m in marken if m[2].get("art") == "papier"]
@@ -5884,10 +5941,10 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                 papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
                 papier_grund = marke_tor(papier_eintrag, alle_seiten=True)   # LEER: gegen die Landung, die LEER behauptet (jede Seite)
                 leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0],
-                                  code_prs=code_prs, papier_prs=papier_prs)
+                                  code_prs=code_prs, papier_prs=papier_prs, marken=marken)
                 if leer is not None and papier_grund is not None:
                     return False, papier_grund
-            elif not code_prs and _LANDESTAND_LEER.search(kommentare[landung[1]]["body"]):
+            elif not code_prs:
                 return False, f"Praxis-Lauf: Code-Seite leer, aber keine Marke art=papier fuer die Papier-Seite; {handgriff}"
             if leer is not None:
                 if leer[0]:

@@ -1,0 +1,219 @@
+"""#5938: fehlender Landestand wird bewiesen, nicht als LEER erfunden.
+
+V4: vorhandene _FakeTor-Systemgrenzen erweitert; der Tor-Entscheid bleibt echt.
+V5: Lastprobe hier nicht lokal: Auftrag verlangt getrennte gezielte Laeufe;
+die volle Reihe und Last bleiben bei CI/Auditor.
+Faengt: Freigabe/Sperre, Repo und cwd je Seite. Faengt nicht: echtes gh,
+Netz, Git-Objektdatenbank oder Raeumen.
+"""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import orca_ticket as ot
+from test_wksbau6_b7_u3 import _FakeTor, _pr, CODE_REPO, PAPIER_REPO
+import ticket_sitzung as ts
+
+PROJEKT_REPO = PAPIER_REPO.rsplit("/", 1)[0] + "/spiel"
+
+
+class _Welt(_FakeTor):
+    def __init__(self, tmp_path, monkeypatch, *, projekt=True):
+        super().__init__(tmp_path, monkeypatch)
+        self.code_prs = []
+        self.tor_status = ""
+        self.papier_prs = [] if projekt else [_pr(self.zweig)]
+        self.projekt_prs = [_pr(self.zweig)]
+        self.marken = ["projekt:spiel"] if projekt else []
+        self.kaputt = None
+        self.head_vor = "0"
+        self.marken_rc = {}
+        self.projekt_lokal = True
+        self.projekt_lokal_rc = 0
+        self.projekt_fern = None
+        self.projekt_fern_rc = 0
+        self.projekt_status = ""
+        self.projekt_head = "0"
+        self.praxis = [{"body": "PRAXIS-LAUF GRUEN commit=" + sha * 40 +
+                        " datum=2026-12-04 art=" + art,
+                        "createdAt": "2026-12-04T00:00:00Z"}
+                       for art, sha in (("code", "a"), ("papier", "c"))]
+        if projekt:
+            self.werk.mkdir()
+            self.landung("PR/Landung: https://example.invalid/spiel/pull/1")
+
+    def projekt(self, issue):
+        return ts._issue_projekt(issue)
+
+    def grundkopie_pfad(self, projekt):
+        return self.haupt if projekt == "spiel" else super().grundkopie_pfad(projekt)
+
+    def gh(self, *args):
+        if args[:2] == ("issue", "view") and "labels" in args:
+            self.calls.append(("gh", *args))
+            return "unlesbar" if self.kaputt == "marken" else json.dumps(
+                {"labels": [{"name": m} for m in self.marken]})
+        if args[:2] == ("pr", "list") and args[args.index("--repo") + 1] == PROJEKT_REPO:
+            self.calls.append(("gh", *args))
+            return "unlesbar" if self.kaputt == "projekt-prs" else json.dumps(self.projekt_prs)
+        return super().gh(*args)
+
+    def git(self, *args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        if cwd == self.target:
+            if args == ("rev-list", "--count", "origin/main..HEAD"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout=self.head_vor, returncode=0)
+            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in ("a" * 40, "c" * 40):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=self.marken_rc.get(args[2], 0))
+        if cwd not in (self.haupt, self.werk):
+            return super().git(*args, **kw)
+        self.protokoll_git.append((args, dict(kw)))
+        rc, out = 0, ""
+        if args == ("fetch", "origin", "main"):
+            pass
+        elif args[:2] == ("branch", "--list"):
+            out = self.zweig if self.projekt_lokal else ""
+        elif args[:2] == ("ls-remote", "--heads"):
+            if self.kaputt == "projekt-ls-remote":
+                raise ot.Abbruch("Projekt spiel: ls-remote unlesbar")
+            if self.projekt_fern:
+                out = f"{self.projekt_fern}\trefs/heads/{self.zweig}\n"
+        elif args[:2] == ("merge-base", "--is-ancestor"):
+            assert args[3] == "origin/main"
+            rc = self.projekt_fern_rc if args[2] == self.projekt_fern else self.projekt_lokal_rc
+            if rc not in kw["erlaubt"]:
+                raise ot.Abbruch(f"Projekt spiel: Commit {args[2]} unbekannt")
+        elif args == ("rev-list", "--count", "origin/main..HEAD"):
+            assert cwd == self.werk
+            out = self.projekt_head
+        elif args == ("status", "--porcelain", "--untracked-files=all"):
+            assert cwd == self.werk
+            out = self.projekt_status
+        else:
+            pytest.fail(f"Unerwarteter Projekt-Aufruf: {args}")
+        return SimpleNamespace(stdout=out, returncode=rc)
+
+
+def _tor(w, **kw):
+    return ot.praxis_freigabe(w, "2118", code=ot.CodeSeite(CODE_REPO, w.target), **kw)
+
+
+def _frei(w, **kw):
+    frei, text = _tor(w, **kw)
+    assert frei is True, text
+    assert w.effects == []
+    return text
+
+
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("quelle", ["marke", "werkstueck", "beide"])
+def test_fremd_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch, lesend, quelle):
+    w = _Welt(tmp_path, monkeypatch)
+    if quelle == "marke":
+        w.werk.rmdir()
+    elif quelle == "werkstueck":
+        w.marken = []
+    text = _frei(w, lesend=lesend)
+    assert "Landestand meldet code=LEER" not in text
+    prs = [c[c.index("--repo") + 1] for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    assert set(prs) == {CODE_REPO, PAPIER_REPO, PROJEKT_REPO}
+    assert prs.count(PROJEKT_REPO) == 1
+    assert any(a[:2] == ("branch", "--list") and k["cwd"] == w.haupt for a, k in w.protokoll_git)
+    fetch = [k["cwd"] for a, k in w.protokoll_git if a[0] == "fetch"]
+    assert fetch == [] if lesend else set(fetch) == {w.target, w.haupt, w.papier_haupt}
+
+
+def test_papier_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch):
+    w = _Welt(tmp_path, monkeypatch, projekt=False)
+    _frei(w)  # auch nur gemergter Papier-Antrag, ganz ohne Telemetrie
+    w.landung("PR/Landung: https://example.invalid/papier/pull/1")
+    _frei(w)
+    assert not any(c[:3] == ("gh", "pr", "list") and PROJEKT_REPO in c for c in w.calls)
+
+
+@pytest.mark.parametrize("fall", ["code-lokal", "code-origin", "head", "code-unsauber",
+                                  "papier-zweig", "projekt-lokal", "projekt-origin",
+                                  "projekt-unsauber", "projekt-head", "code-offen"])
+def test_ungelandete_arbeit_sperrt(tmp_path, monkeypatch, fall):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    if fall == "code-lokal":
+        w.vor_main = "1"
+    elif fall == "code-origin":
+        w.zweig_im_ordner, w.fern_sha = False, "d" * 40
+    elif fall == "head":
+        w.zweig_im_ordner, w.head_vor = False, "1"
+    elif fall == "code-unsauber":
+        w.tor_status = " M code.py"
+    elif fall == "papier-zweig":
+        w.p_ancestor = 1
+    elif fall == "projekt-lokal":
+        w.projekt_lokal_rc = 1
+    elif fall == "projekt-origin":
+        w.projekt_lokal, w.projekt_fern, w.projekt_fern_rc = False, "d" * 40, 1
+    elif fall == "projekt-unsauber":
+        w.projekt_status = " M datei.py"
+    elif fall == "projekt-head":
+        w.projekt_head = "1"
+    else:
+        w.landung("Landestand: code=OFFEN papier=GELANDET")
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert "praxis_lauf.py 2118" in text
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("fall", ["projekt-prs", "projekt-ls-remote", "marken", "grundkopie",
+                                  "unbekannter-commit", "keine-merges"])
+def test_fehlende_auskunft_sperrt(tmp_path, monkeypatch, fall):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    w.kaputt = fall
+    if fall == "grundkopie":
+        w.haupt.rmdir()
+    elif fall == "unbekannter-commit":
+        w.projekt_lokal, w.projekt_fern, w.projekt_fern_rc = False, "d" * 40, 128
+    elif fall == "keine-merges":
+        w.projekt_prs = []
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert "praxis_lauf.py 2118" in text
+    assert w.effects == []
+
+
+@pytest.mark.parametrize("art,sha", [("code", "a"), ("papier", "c")])
+@pytest.mark.parametrize("rc", [1, 128])
+def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    w.marken_rc[sha * 40] = rc
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert sha * 12 in text and "origin/main" in text and "praxis_lauf.py 2118" in text
+    assert art in text
+
+
+def test_marke_aelter_als_fremd_merge_sperrt(tmp_path, monkeypatch):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    w.projekt_prs[0]["mergedAt"] = "2026-12-05T00:00:00Z"
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert PROJEKT_REPO in text and "aelter" in text and "praxis_lauf.py 2118" in text
+
+
+@pytest.mark.parametrize("stand", ["LEER", "OFFEN"])
+def test_neueste_zeile_mit_landestand_entscheidet(tmp_path, monkeypatch, stand):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    w.landung("Landestand: code=" + stand + " papier=GELANDET", zeit="2026-12-03T01:00:00Z")
+    w.landung("PR/Landung: https://example.invalid/spiel/pull/2", zeit="2026-12-03T02:00:00Z")
+    frei, text = _tor(w)
+    assert frei is (stand == "LEER"), text
+    if stand == "LEER":
+        w.projekt_status = " M datei.py"
+        assert _tor(w)[0] is False  # Projekt-Beweis gilt auch mit ausdruecklicher LEER-Zeile

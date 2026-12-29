@@ -979,11 +979,13 @@ def _leer_origin_unlesbar(w):
     w.fern_unlesbar = True
 
 
-@pytest.mark.parametrize("fall", [_leer_zeile_fehlt, _leer_code_offen, _leer_vor_main, _leer_unsauber,
+# V7 (#5938): fehlende Landestand-Zeile wird jetzt bewiesen statt abgelehnt;
+# Ersatz: test_praxis_tor_fremd_5938.py::test_papier_landung_ohne_landestand_gibt_frei.
+@pytest.mark.parametrize("fall", [_leer_code_offen, _leer_vor_main, _leer_unsauber,
                                   _leer_rev_unlesbar, _leer_papier_ungemergt, _leer_marke_rot, _leer_marke_aelter,
                                   _leer_nur_origin_zweig_ungelandet, _leer_nur_origin_zweig_unbekannt,
                                   _leer_origin_unlesbar],
-                         ids=["zeile-fehlt", "code-offen", "code-zweig-ungelandet", "ordner-unsauber",
+                         ids=["code-offen", "code-zweig-ungelandet", "ordner-unsauber",
                               "rev-list-unlesbar", "papier-nicht-gemergt", "marke-rot", "marke-aelter",
                               "nur-origin-zweig-ungelandet", "nur-origin-zweig-unbekannt", "origin-unlesbar"])
 def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):
