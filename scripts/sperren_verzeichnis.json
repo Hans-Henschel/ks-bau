@@ -1841,32 +1841,6 @@
       "haken": []
     },
     {
-      "werkzeug": "`check-added-large-files` (`.pre-commit-config.yaml`)",
-      "haelt_an_bei": "neue Datei über 500 KB",
-      "dateien": [
-        ".pre-commit-config.yaml"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [
-        "ks-gate"
-      ],
-      "haken": []
-    },
-    {
-      "werkzeug": "`scripts/fenster_pruefung.py`",
-      "haelt_an_bei": "neuer Programmstart mit sichtbarem Fenster",
-      "dateien": [
-        "scripts/fenster_pruefung.py"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [
-        "ks-gate"
-      ],
-      "haken": []
-    },
-    {
       "werkzeug": "Testlauf [CI `ks-tests`]",
       "haelt_an_bei": "rote Tests in einem Teil; ks-tests verlangt den Erfolg aller Teile",
       "dateien": [
