@@ -892,7 +892,7 @@ def _fertig_vorabprobe(daten, cwd, text):
         maengel = sg.stand_maengel(ticket, stand, historie=historie)
         if not maengel:
             return False
-        grund = "FERTIG-Vorabprobe: Mängel vor dem Schreiben:\n" + "\n".join(
+        grund = "FERTIG-Vorabprobe: Mängel vor dem Schreiben; Offenes nie umformulieren, sondern klären oder als offen melden:\n" + "\n".join(
             "%d. %s" % (i, m) for i, m in enumerate(maengel, 1))
         merk = _meldung_merk_pfad(_sitzung(daten), cwd) + ".vorabprobe"
         if _merk_lesen(merk) != "block":

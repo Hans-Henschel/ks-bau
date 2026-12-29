@@ -626,7 +626,7 @@ def _beleg_link(ticket, urteil, text=None, url=None):
     grund = re.match(r"Offener Grund \[([^]]+)\]", urteil[2])
     for k in reversed(ticket.get("comments", [])):
         hans = urteil[2].startswith("Hans-Entscheid") and _ENTSCHEID_KOPF.match(k["body"].lstrip()) and _bleibt_offen(k["body"])
-        if (grund and grund.group(1) in grund_kennungen(k["body"])) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and k["body"] == text):
+        if (grund and grund.group(1) in grund_kennungen(k["body"])) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and k["body"].replace("\r\n", "\n") == text):
             url = k.get("url")
             break
     return (urteil[0], urteil[1], urteil[2] + " " + url) if url and url not in urteil[2] else urteil
@@ -878,10 +878,15 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
     def melden(probe, zeile, ersatz):
         if probe:
             maengel.append("Zeile %s: %s; Ersatz: %s" % (zeile, probe[2], ersatz))
-    wort = "Erledigt? Ohne das Wort schreiben (z. B. ‚Abbruch‘). Noch offen? Nicht FERTIG melden."
-    messung = "Erledigt? Umschreiben ohne ‚mess…‘ und ‚ables…‘ (z. B. ‚ermittelt‘), auch in Pfaden. Noch offen? Nicht FERTIG melden."
-    etappe = "Erledigt? ‚<Kennung> gelandet‘ als eigener Satz oder ohne Kennung schreiben. Noch offen? Nicht FERTIG melden."
-    datum = "Datum liegt nach heute: falsches Datum berichtigen. Termin noch offen? Nicht FERTIG melden."
+    offen = "Offener Punkt: klären und das Ergebnis nennen, oder nicht FERTIG melden."
+    bedingung = "Noch offen oder unsicher? Klären oder nicht FERTIG melden. Nachweislich erledigt? Ergebnis nennen, "
+    erkennbar_offen = (_MESSUNG_OFFEN.search(text) or _TEIL_LANDUNG.search(text)
+                       or _bleibt_offen(text) or _r2(text)
+                       or any(m.group().lower() != "stopp" for m in _TRAEGER_SPERRE.finditer(text)))
+    wort = offen if erkennbar_offen else bedingung + "ohne das Sperrwort ‚Stopp‘."
+    messung = offen if erkennbar_offen else bedingung + "ohne ‚mess…‘ und ‚ables…‘, auch in Pfaden."
+    etappe = offen if erkennbar_offen else bedingung + "mit ‚<Kennung> gelandet‘ als eigenem Satz."
+    datum = offen + " Ein falsches Datum berichtigen."
     for n, z in enumerate(text.splitlines(), 1):
         ort = "%d (neuer Stand): %s" % (n, z)
         for m in _TRAEGER_SPERRE.finditer(z):
@@ -890,7 +895,7 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
         probe = _r3(z, heute)
         melden(probe, ort, datum if probe and probe[2].startswith("Datum ") else messung)
         if _bleibt_offen(z):
-            melden(_gesperrt("S2", "bleibt offen"), ort, wort)
+            melden(_gesperrt("S2", "bleibt offen"), ort, offen)
         if _GEKLAERT_ZEILE.match(z):
             geklaert, fehler = _geklaert_pruefen(ticket, z, kandidaten)
             melden(fehler, ort, "Zeile streichen" if fehler and "keinen Kommentar" in fehler[2]
@@ -898,7 +903,7 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
             ids.update(geklaert or ())
     for muster in (_OFFEN_ABSCHNITT, _NAECHSTES):
         for name, inhalt in _abschnitte(text, muster):
-            melden(_r2(name + ": " + inhalt), "neuer Stand: " + name + ": " + inhalt, wort)
+            melden(_r2(name + ": " + inhalt), "neuer Stand: " + name + ": " + inhalt, offen)
     texte = [t for t, _ in paare]
     for k, _, g in _gruende_mit_historie(ticket, texte) or []:
         probe = _beleg_link(ticket, _gesperrt("S2", "Offener Grund [%s]: %s" % (k, g)))

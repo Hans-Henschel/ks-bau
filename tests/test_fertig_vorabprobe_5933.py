@@ -88,6 +88,27 @@ def test_belegfaelle_blocken_vor_dem_schreiben(welt, capsys, fall):
     assert not welt.writes
     assert erwartet in aus["reason"]
     assert "Ersatz" in aus["reason"] and "Zeile" in aus["reason"]
+    assert "Offenes nie umformulieren" in aus["reason"]
+    assert "klären" in aus["reason"] and "als offen melden" in aus["reason"]
+
+
+@pytest.mark.parametrize("offen", [
+    "Messung offen", "ruht", "Ablese-Termin", "bleibt offen", "Blocker: fehlt",
+    "sobald bereit", "Termin: 2026-01-02", "Offen: Bauteil fehlt",
+    "Als Nächstes: Bauteil bauen", "E2 teilweise gelandet",
+])
+def test_offener_punkt_raet_nie_zum_umformulieren(offen):
+    ticket = {"number": 731, "body": "", "comments": [kommentar(HAND, 1)]}
+    text = chr(10).join([AUTO, offen])
+    maengel = sg.stand_maengel(ticket, text, heute=datetime.date(2026, 1, 1))
+    assert maengel
+    for mangel in maengel:
+        hinweis = mangel.split("Ersatz: ", 1)[1].lower()
+        assert "klären" in hinweis and "nicht fertig melden" in hinweis
+        for rat in ("umschreib", "weglass", "ohne das wort", "ohne kennung", "ermittelt", "abbruch", "ohne ‚"):
+            assert rat not in hinweis
+        if "2026-01-02" in offen:
+            assert "falsches datum berichtigen" in hinweis
 
 
 @pytest.mark.parametrize("fall", ["geklaert", "belege", "pfad", "semi", "etappe", "datum", "stopp", "luecken_url"])
@@ -116,25 +137,30 @@ def test_ersatz_hinweis_fuehrt_ans_ziel(fall):
     assert maengel
     hinweis = chr(10).join(maengel)
     if fall in ("geklaert", "belege", "pfad"):
-        assert "Umschreiben ohne ‚mess…‘ und ‚ables…‘" in hinweis
-        assert "auch in Pfaden" in hinweis
+        assert "erledigt" in hinweis.lower() and "mess…" in hinweis and "ables…" in hinweis
+        assert hinweis.index("Noch offen") < hinweis.index("Nachweislich erledigt") < hinweis.index("ohne")
+        assert "Pfaden" in hinweis
+        if fall == "geklaert":
+            assert URL + "1" in hinweis
         text = text.replace("gemessen", "ermittelt").replace("Messung abgeschlossen", "Ergebnis ermittelt").replace("messung.py", "ergebnis.py")
     elif fall == "semi":
-        assert "Hans hakt ab (halte_tafel.py abhaken); `Geklärt:` hilft nicht." in hinweis
+        assert "abhaken" in hinweis and URL + "2" in hinweis
         assert "Ersatz: Geklärt:" not in hinweis
         ticket["comments"].append(kommentar("## Halt-Abhaken 2026-01-01 (ticket-731) — Zeile 2 · abgehakt", 3))
     elif fall == "etappe":
-        assert "<Kennung> gelandet" in hinweis and "eigener Satz" in hinweis
+        assert "erledigt" in hinweis.lower() and "<Kennung> gelandet" in hinweis
+        assert hinweis.index("Noch offen") < hinweis.index("Nachweislich erledigt") < hinweis.index("<Kennung>")
         text = text.replace("Ergebnis: E2 umgesetzt", "E2 gelandet")
     elif fall == "datum":
         assert "Datum" in hinweis.split("Ersatz: ", 1)[1]
         text = text.replace("2026-01-02", "2026-01-01")
     elif fall == "stopp":
         assert len(maengel) == 1, maengel
-        assert "Sperrwort 'Stopp'" in hinweis
-        text = text.replace("Stopp", "Abbruch")
+        assert "Stopp" in hinweis and "erledigt" in hinweis.lower()
+        assert hinweis.index("Noch offen") < hinweis.index("Nachweislich erledigt") < hinweis.index("ohne")
+        text = text.replace("Einreih-Stopp eingehalten", "Einreihung abgeschlossen")
     else:
-        assert f"Ersatz: Geklärt: {URL}2 ·" in hinweis
+        assert "Geklärt:" in hinweis and URL + "2" in hinweis
         text = chr(10).join([text, f"Geklärt: {URL}2 · erledigt mit {PR}"])
     assert sg.stand_maengel(ticket, text, heute=heute) == []
 
@@ -171,6 +197,13 @@ def test_offenes_bleibt_gesperrt(offen):
     auto = chr(10).join([AUTO, f"Geklärt: {URL}1 · erledigt mit {PR}"] + ([offen] if offen.startswith("Fertig") else []))
     ticket["comments"].append(kommentar(auto, 2))
     assert sg.gegenprobe(ticket)[0] == "gesperrt"
+    # Erst die tatsaechliche Klaerung ersetzt den offenen Stand; keine Wortkosmetik.
+    if "[entscheidung]" in offen:
+        geklaert = chr(10).join([AUTO, "Erledigt: entscheidung", "Ergebnis: Variante gewählt"])
+    else:
+        geklaert = chr(10).join([HAND, "Ergebnis: Bauteil geprüft, Variante gewählt und freigegeben"])
+    ticket["comments"].append(kommentar(geklaert, 3))
+    assert sg.gegenprobe(ticket)[0] == "durch"
 
 
 @pytest.mark.parametrize("merker_schreibbar", [True, False])
@@ -209,7 +242,8 @@ def test_lesefehler_laesst_meldung_laut_durch(welt, capsys, fehler):
 
 
 @pytest.mark.parametrize("fall", ["traeger", "anker", "luecke", "grund"])
-def test_sperrgrund_nennt_kommentar_link(fall):
+@pytest.mark.parametrize("zeilenende", [chr(10), chr(13) + chr(10)])
+def test_sperrgrund_nennt_kommentar_link(fall, zeilenende):
     comments = [kommentar(HAND, 1)]
     if fall == "traeger":
         comments[0]["body"] = chr(10).join([HAND, "Blocker: fehlt"])
@@ -221,6 +255,8 @@ def test_sperrgrund_nennt_kommentar_link(fall):
         else:
             comments.append(kommentar("Übergabe: Arbeit nötig", 2))
         comments.append(kommentar(AUTO, 3))
+    for k in comments:
+        k["body"] = k["body"].replace(chr(10), zeilenende)
     ticket = {"number": 731, "body": "", "comments": comments}
     urteil, _, beleg = sg.gegenprobe(ticket)
     assert urteil == "gesperrt"
