@@ -16,7 +16,8 @@ zweiter Schalter. Teile nach Bauplan 8.3: (1) Git-Schicht, (2) Aufgaben-Dateien 
 (`<Hauptordner>`), (3) Ueberwachungs-Regelpfad, (4) Benutzer-Hooks, Benutzer-PATH,
 Codex-Trockenlauf, (5) Runner-Sperrpfad, (6) Umgebungs-Rezepte und Handgriff-Liste;
 dazu 8.4 Orca-Befehlsliste und 8.7 Fremd-Arbeitskopien. Schreibt nie in Taskplaner,
-`C:\\prometheus`, Orca-Daten, Home-Konfiguration, Benutzer-/Rechner-Umgebung oder
+`C:\\ProgramData\\Prometheus` (Haupt-PC; andere Rechner: `C:\\prometheus`),
+Orca-Daten, Home-Konfiguration, Benutzer-/Rechner-Umgebung oder
 Runner-Ordner; Zugangsdaten-Dateien werden nie gelesen.
 """
 from __future__ import annotations
@@ -526,7 +527,7 @@ def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT
     zeilen += [
         {"befehl": "Zeile rule_files in der laufenden Prometheus-Konfiguration ersetzen",
          "vorbereitet": "%s\\ueberwachung\\prometheus_rule_files.yml; Regeldatei %s\\ueberwachung\\ks_gruppen.rules.yml an den dort genannten Pfad kopieren" % (z, z),
-         "grund": "liegt ausserhalb des Repos (C:\\prometheus), das Skript schreibt dort nie",
+         "grund": "liegt ausserhalb des Repos (Haupt-PC: C:\\ProgramData\\Prometheus; andere Rechner: C:\\prometheus), das Skript schreibt dort nie",
          "rueckweg": "vorher angelegte Sicherungskopie von prometheus.yml zurücklegen, Dienst neu starten"},
         {"befehl": 'powershell -File "%s\\benutzer\\benutzer_hooks.ps1"' % z,
          "vorbereitet": "benutzer_hooks.ps1: Hook-Befehle der Benutzer-Datei auf den neuen Hauptordner, mit Sicherungskopie",

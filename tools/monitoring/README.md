@@ -1,5 +1,9 @@
 # KS – Last & Tor (Monitoring 0b + 1)
 
+## Orte je Rechner
+
+Auf dem Haupt-PC liegen die Programme (`prometheus.exe`, `promtool.exe`) unter `C:\Program Files\Prometheus`; Konfiguration (`prometheus.yml`), `data` und `textfile` liegen unter `C:\ProgramData\Prometheus`. Die übrigen Rechner behalten `C:\prometheus`. Die Befehlsblöcke unten zeigen den alten Ort und sind auf dem Haupt-PC zu ersetzen: für Programme durch `C:\Program Files\Prometheus`, für Konfiguration und Daten durch `C:\ProgramData\Prometheus`.
+
 ## Ebene A – für Hans
 
 Unter `http://localhost:3000` zeigt **KS – Last & Tor**, wie viel Rechenkraft und Speicher OpenCode, Claude, weitere Modell-Programme, Tests/Python, Virenschutz, WSL/Docker, Git/Shell (einschließlich OpenConsole), Windows-System, Browser & App-Oberflächen, Monitoring (Messung selbst) und der Rest belegen. Git/Shell macht die Git-Arbeit des Veröffentlichungstors sichtbar, statt sie im Rest zu verstecken. Auch freier Speicher, die Datenträger C:, D: und G: und die zehn rechenstärksten Programmnamen sind zu sehen. Prozessstarts, CPU und Speicher je Set legt `scripts/tor_metrik.py` als kleine Textdatei (`ks_last_<set>.prom`) ab, die der Exporter mit einsammelt — dafür ist einmalig der Admin-Block „Etappe 2 – Textfile einschalten“ unten nötig. Die Ansicht wird aus der veröffentlichten Repo-Fassung geladen, nicht aus diesem Worktree.
