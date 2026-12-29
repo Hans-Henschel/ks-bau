@@ -1,0 +1,208 @@
+# Richtet OhmGraphite als Windows-Dienst ein, der Temperatur und Leistung fuer Prometheus liefert
+# (Port 4445). Als Administrator starten. Rueckweg: einrichten.ps1 -Entfernen (PawnIO bleibt).
+[CmdletBinding()]
+param(
+    [string]$Paket,
+    [string]$LauschName = 'localhost',
+    [string]$SammelstellenAdresse,
+    [switch]$Entfernen
+)
+
+$DienstName = 'OhmGraphite'
+$RegelName = 'KS-Sensoren'
+$Port = 4445
+$PaketAdresse = 'https://github.com/nickbabcock/OhmGraphite/releases/download/v0.38.0/OhmGraphite-0.38.0.zip'
+$PaketSumme = '35dc1fea76f3f2f766ea0d416a1ac01ce61e3e6c239e13aad97b29d7ec9de418'
+$PawnIoAdresse = 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe'
+$PawnIoSumme = '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032'
+$PawnIoMindestens = [version]'2.0'
+# Selbstpruefung: 90 s = 6 Abfrage-Takte zu je 15 s; danach Abbruch mit Grund.
+$PruefSekunden = 90
+$TaktSekunden = 15
+
+function Get-KonfigText {
+    param([string]$LauschName, [string]$SammelstellenAdresse)
+    if ($LauschName -ne 'localhost' -and [string]::IsNullOrWhiteSpace($SammelstellenAdresse)) {
+        throw 'SammelstellenAdresse fehlt: sie ist Pflicht, wenn LauschName nicht localhost ist.'
+    }
+    $name = [System.Security.SecurityElement]::Escape($LauschName)
+    @"
+<?xml version="1.0" encoding="utf-8" ?>
+<configuration>
+  <appSettings>
+    <add key="type" value="prometheus" />
+    <add key="prometheus_host" value="$name" />
+    <add key="prometheus_port" value="$Port" />
+    <add key="/storage/enabled" value="false" />
+    <add key="/network/enabled" value="false" />
+  </appSettings>
+</configuration>
+"@
+}
+
+function Test-Pruefsumme {
+    param([string]$Datei, [string]$Summe)
+    $ist = (Get-FileHash -LiteralPath $Datei -Algorithm SHA256).Hash
+    if ($ist -ne $Summe) {
+        throw "Pruefsumme falsch fuer ${Datei}: erwartet $Summe, gefunden $ist"
+    }
+}
+
+# Liefert die Namen der Werte, die fehlen oder nicht groesser 0 sind.
+function Get-FehlendeWerte {
+    param([string]$Text)
+    $temperatur = $false
+    $leistung = $false
+    foreach ($zeile in ($Text -split "`n")) {
+        if ($zeile -notmatch '^(ohm_cpu_celsius|ohm_cpu_watts)\{(.*)\}\s+(\S+)') { continue }
+        $reihe = $Matches[1]
+        $merkmale = $Matches[2]
+        $wert = [double]::Parse($Matches[3], [Globalization.CultureInfo]::InvariantCulture)
+        if (-not ($wert -gt 0)) { continue }
+        # "Distance to TjMax" (Intel) ist der Abstand zur Grenze, keine Temperatur.
+        if ($reihe -eq 'ohm_cpu_celsius' -and $merkmale -notmatch 'Distance to TjMax') { $temperatur = $true }
+        if ($reihe -eq 'ohm_cpu_watts' -and $merkmale -match 'sensor="(Package|CPU Package)"') { $leistung = $true }
+    }
+    if (-not $temperatur) { 'CPU-Temperatur' }
+    if (-not $leistung) { 'CPU-Leistung' }
+}
+
+function Get-PawnIoVersion {
+    foreach ($ansicht in 'Registry32', 'Registry64') {
+        $basis = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $ansicht)
+        $schluessel = $basis.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
+        if ($null -eq $schluessel) { continue }
+        $version = $null
+        if ([version]::TryParse([string]$schluessel.GetValue('DisplayVersion'), [ref]$version)) { return $version }
+    }
+}
+
+function Install-PawnIoBeiBedarf {
+    param([string]$Ordner)
+    $version = Get-PawnIoVersion
+    if ($version -and $version -ge $PawnIoMindestens) {
+        Write-Output "PawnIO $version ist vorhanden."
+        return
+    }
+    $setup = Join-Path $Ordner 'PawnIO_setup.exe'
+    Invoke-WebRequest -UseBasicParsing -Uri $PawnIoAdresse -OutFile $setup
+    Test-Pruefsumme -Datei $setup -Summe $PawnIoSumme
+    $signatur = (Get-AuthenticodeSignature -LiteralPath $setup).Status
+    if ($signatur -ne 'Valid') { throw "Signatur von PawnIO_setup.exe ist nicht gueltig: $signatur" }
+    $lauf = Start-Process -FilePath $setup -ArgumentList '-install' -Wait -PassThru
+    $version = Get-PawnIoVersion
+    if (-not $version -or $version -lt $PawnIoMindestens) {
+        throw "PawnIO wurde nicht installiert (Exit-Code $($lauf.ExitCode))."
+    }
+    Write-Output "PawnIO $version installiert."
+}
+
+function Remove-DienstUndRegel {
+    param([string]$Ordner)
+    if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+        $programm = Join-Path $Ordner 'OhmGraphite.exe'
+        if (Test-Path -LiteralPath $programm) {
+            & $programm stop | Out-Host
+            & $programm uninstall | Out-Host
+        } else {
+            & sc.exe stop $DienstName | Out-Host
+            & sc.exe delete $DienstName | Out-Host
+        }
+        if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+            Write-Warning "Der Dienst $DienstName ist noch eingetragen (services.msc pruefen)."
+        }
+    }
+    Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
+
+function Wait-Fuehlerwerte {
+    param([string]$Adresse)
+    $ende = (Get-Date).AddSeconds($PruefSekunden)
+    do {
+        Start-Sleep -Seconds $TaktSekunden
+        try {
+            $text = (Invoke-WebRequest -UseBasicParsing -TimeoutSec $TaktSekunden -Uri $Adresse).Content
+            $fehlt = @(Get-FehlendeWerte -Text $text)
+            if ($fehlt.Count -eq 0) { return }
+            $grund = "Nicht groesser 0 geliefert: $($fehlt -join ', ')"
+        } catch [System.Net.WebException] {
+            $grund = "$Adresse antwortet nicht: $($_.Exception.Message)"
+        }
+        Write-Host "Warte auf Werte: $grund"
+    } while ((Get-Date) -lt $ende)
+    throw "Selbstpruefung nach $PruefSekunden s gescheitert. $grund"
+}
+
+function Invoke-Einrichtung {
+    # Ein fremdes Paket faellt vor allem anderen auf, auch ohne Administrator-Rechte.
+    if ($Paket -and -not $Entfernen) { Test-Pruefsumme -Datei $Paket -Summe $PaketSumme }
+    $ordner = Join-Path $env:ProgramFiles 'KS-Sensoren'
+    if (-not $Entfernen) {
+        $konfig = Get-KonfigText -LauschName $LauschName -SammelstellenAdresse $SammelstellenAdresse
+    }
+
+    $ich = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $ich.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Administrator-Rechte fehlen: PowerShell "Als Administrator" starten.'
+    }
+
+    if ($Entfernen) {
+        Remove-DienstUndRegel -Ordner $ordner
+        if (Test-Path -LiteralPath $ordner) { Remove-Item -LiteralPath $ordner -Recurse -Force }
+        Write-Output 'Dienst, Firewall-Regel und Ordner entfernt. PawnIO bleibt installiert.'
+        return
+    }
+
+    if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+        throw "Der Dienst $DienstName ist schon vorhanden: zuerst einrichten.ps1 -Entfernen."
+    }
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    New-Item -ItemType Directory -Path $ordner -Force | Out-Null
+    $archiv = Join-Path $ordner 'OhmGraphite.zip'
+    if ($Paket) {
+        Copy-Item -LiteralPath $Paket -Destination $archiv -Force
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri $PaketAdresse -OutFile $archiv
+    }
+    # Geprueft wird die Datei, die ausgepackt wird.
+    Test-Pruefsumme -Datei $archiv -Summe $PaketSumme
+    Expand-Archive -LiteralPath $archiv -DestinationPath $ordner -Force
+    $programm = Join-Path $ordner 'OhmGraphite.exe'
+    if (-not (Test-Path -LiteralPath $programm)) { throw "OhmGraphite.exe fehlt nach dem Auspacken in $ordner" }
+    [IO.File]::WriteAllText("$programm.config", $konfig, (New-Object Text.UTF8Encoding $false))
+
+    Install-PawnIoBeiBedarf -Ordner $ordner
+
+    try {
+        if ($LauschName -ne 'localhost') {
+            Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            New-NetFirewallRule -DisplayName $RegelName -Direction Inbound -Protocol TCP -LocalPort $Port `
+                -RemoteAddress $SammelstellenAdresse -Action Allow | Out-Null
+        }
+        & $programm install | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "OhmGraphite install: Exit-Code $LASTEXITCODE" }
+        & $programm start | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "OhmGraphite start: Exit-Code $LASTEXITCODE" }
+        # Neustart 3x nach je 60 s, Zaehler-Ruecksetzung nach 1 Tag; danach bleibt der Dienst aus.
+        & sc.exe failure $DienstName reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe failure: Exit-Code $LASTEXITCODE" }
+        Wait-Fuehlerwerte -Adresse "http://${LauschName}:$Port/metrics"
+    } catch {
+        Write-Output "Einrichtung gescheitert, Dienst und Firewall-Regel werden entfernt. Grund: $($_.Exception.Message)"
+        Remove-DienstUndRegel -Ordner $ordner
+        throw
+    }
+    Write-Output "Fertig: http://${LauschName}:$Port/metrics liefert CPU-Temperatur und CPU-Leistung."
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-Einrichtung
+    } catch {
+        Write-Output "FEHLER: $($_.Exception.Message)"
+        exit 1
+    }
+}

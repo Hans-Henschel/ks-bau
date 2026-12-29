@@ -156,6 +156,59 @@ Abnahme Etappe 2 (nach dem Block, in einem frisch geöffneten PowerShell-Fenster
 
 > **Stand GL-23 (E1):** Der Tor-Schreiber und mit ihm die Reihen `ks_tor_*` sind entfernt. Der Messordner enthält noch Dateien `ks_tor_<set>.prom`, die ein anderer Helfer verschiebt (30 Tage nach dem Verschieben verschwinden die Reihen aus Prometheus).
 
+## Wärme und Leistung (SYS-RECHNERVERBUND-01)
+
+**Ebene A – in einfachen Worten.** Temperatur und Stromverbrauch werden mitgeschrieben. Dafür läuft je Rechner das fertige Programm OhmGraphite als Windows-Dienst; die Ansicht **KS – Wärme & Leistung** zeigt Takt, Last, Temperatur, Leistung, Grafikkarte, Lüfter und ob jede Quelle liefert. Die Einrichtung endet nur mit Erfolg, wenn CPU-Temperatur und CPU-Leistung größer 0 ankommen; sonst nennt sie den Grund und nimmt Dienst und Firewall-Regel wieder weg.
+
+**Ein Befehl je Rechner** (PowerShell als Administrator, veröffentlichte Repo-Fassung im `<Repo-Ordner>` des jeweiligen Rechners):
+
+```powershell
+# Sammelstelle (der Rechner mit Prometheus)
+powershell -NoProfile -ExecutionPolicy Bypass -File '<Repo-Ordner>\tools\monitoring\sensoren\einrichten.ps1'
+# Zweiter Rechner: <Netzname> = Name im Ziel des Jobs sensoren_mini, <IP> = IP-Adresse der Sammelstelle
+powershell -NoProfile -ExecutionPolicy Bypass -File '<Repo-Ordner>\tools\monitoring\sensoren\einrichten.ps1' -LauschName '<Netzname>' -SammelstellenAdresse '<IP>'
+```
+
+Ohne Internet: `-Paket <Datei>` mit dem Paket `OhmGraphite-0.38.0.zip`; die Prüfsumme wird geprüft. PawnIO (Treiber zum Lesen der Fühler) lädt das Skript nur, wenn er fehlt oder älter als 2.0 ist.
+
+**Einmalig auf der Sammelstelle: die zwei Jobs übernehmen** (PowerShell als Administrator). Nur der Block zwischen den Markern wird angehängt; die laufende Datei wird nie aus der Vorlage neu geschrieben, weil ihr Regel-Pfad abweichen kann. Voraussetzung: `scrape_configs` ist der letzte Abschnitt der laufenden Datei.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$repo = '<Repo-Ordner>'
+$task = Get-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
+$promtool = Join-Path (Split-Path $task.Actions[0].Execute.Trim('"')) 'promtool.exe'
+if ($task.Actions[0].Arguments -notmatch '--config\.file="?([^"\s]+)') { throw 'Konfigurations-Pfad nicht lesbar: Abbruch' }
+$konfig = $Matches[1]
+$alt = [IO.File]::ReadAllText($konfig)
+if ($alt -match 'KS-SENSOREN-ANFANG') { throw 'Jobs sind schon eingetragen: Abbruch' }
+$vorlage = [IO.File]::ReadAllText("$repo/tools/monitoring/prometheus/prometheus.yml.vorlage")
+$block = [regex]::Match($vorlage, '(?s)  # KS-SENSOREN-ANFANG.*?# KS-SENSOREN-ENDE').Value
+if (-not $block) { throw 'Marker-Block fehlt in der Vorlage: Abbruch' }
+$sicherung = "$konfig.vor-sensoren"
+Copy-Item -LiteralPath $konfig -Destination $sicherung
+[IO.File]::WriteAllText($konfig, $alt.TrimEnd() + "`n" + $block + "`n", (New-Object Text.UTF8Encoding $false))
+& $promtool check config $konfig
+if ($LASTEXITCODE -ne 0) { Copy-Item -LiteralPath $sicherung -Destination $konfig -Force; throw 'promtool: Fehler, Sicherung zurückgelegt' }
+function Restart-Prom { Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 10 }
+Restart-Prom
+try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 'http://127.0.0.1:9090/-/ready' | Out-Null; 'Prometheus ist bereit.' }
+catch { Copy-Item -LiteralPath $sicherung -Destination $konfig -Force; Restart-Prom; throw 'Prometheus nicht bereit: Sicherung zurückgelegt und neu gestartet' }
+```
+
+Die Ansicht erscheint, sobald die veröffentlichte Fassung im Ordner liegt, den `provider.yaml` nennt.
+
+**Rückweg:** je Rechner `einrichten.ps1 -Entfernen` (Dienst, Firewall-Regel und Programm-Ordner; **PawnIO bleibt**, Deinstallation über die Windows-App-Liste). Jobs: die Sicherung `<Konfiguration>.vor-sensoren` zurücklegen und die Aufgabe `KS_prometheus` stoppen, 3 s warten, starten.
+
+**Ebene B – Grenzen (Wert · Quelle · Folge).**
+
+- Port **4445** · README-Beispiel von OhmGraphite · ein Anschluss je Rechner. Auch mit `localhost` zeigt `netstat` `0.0.0.0:4445`; ob von außen erreichbar, ist ungemessen. Die Regel `KS-Sensoren` erlaubt nur die Sammelstelle; schon vorhandene andere Freigaben hebt sie nicht auf.
+- Abfrage alle **15 s** · `scrape_interval` der Vorlage · OhmGraphite liest die Fühler je Abfrage.
+- Selbstprüfung bis **90 s**, je Abruf höchstens **15 s** · Setzung (6 Abfrage-Takte) · danach Abbruch mit Grund.
+- Neustart des Dienstes **3×** nach je **60 s**, Zähler-Rücksetzung 1 Tag · Setzung · danach bleibt er aus, `up` = 0.
+- Protokoll täglich, **7** Dateien · `NLog.config` im Paket · Platz begrenzt.
+- **Last:** rund 0,5 s CPU-Zeit je 20 s und 146–156 MB Speicher · gemessen 2026-12-29 **ohne** Administrator-Rechte; mit Rechten ungemessen (Messweg: `process_cpu_seconds_total`, `process_working_set_bytes` der Jobs nach 10 min).
+
 ## Lastsicht (W-TESTGATE-LASTSICHT-1, M1–M4)
 
 **Ebene A – für Hans.** Die Zeile „Lastsicht – Engpässe, Prozessstarts“ zeigt Engpässe neben der CPU und die Zahl der Programmstarts. Die gemeinsame Auskunft `python scripts/lastsicht.py startauskunft` (auch beim `build.py`-Start) liest nur und reserviert nichts. Davon getrennt lässt die Startkoordination alle Stellen einschließlich Helfern ab 80 % Last nach Einlass warten, nach Rang und dann Ankunft (Hans 2026-11-24, GL-2e #2860); Helfer stehen auf Rang 2 vor Landen.
