@@ -37,6 +37,7 @@ POLL_SEKUNDEN = 10
 # Nur diese zwei Werte sind in .mergify.yml gueltig; jeder andere bricht (kein stilles Raten).
 RUHE_N = 1
 BURST_N = 2
+PRUEFWEG_GRUND = "Burst-Schaltung: ks_burst.py stellt max_parallel_checks in .mergify.yml um"
 NORMALWERTE = {"auto", "lokal", "kombi", "github"}
 ORTE = ("github", "auto")
 
@@ -152,6 +153,12 @@ def konfig_pr(io, ziel):
     # subprocess-Argumentliste (`gh pr edit <nummer>`) -> an der Quelle zu str.
     grund = welle_merge._vortest_vorpruefung(repo, str(pr_daten["number"]),
                                              pr_daten["headRefOid"])
+    if grund:
+        raise BurstFehler(grund)
+    # Der Antrag aendert .mergify.yml und braucht vor dem Einreihen das Pruefweg-Label. Ein vorhandener Antrag
+    # liegt nicht sicher oertlich vor, darum den Kopf holen.
+    io.run(["git", "fetch", "--no-tags", "origin", f"refs/pull/{pr_daten['number']}/head"])
+    grund = welle_merge.pruefweg_freigeben(repo, str(pr_daten["number"]), pr_daten["headRefOid"], PRUEFWEG_GRUND)
     if grund:
         raise BurstFehler(grund)
     io.run(["gh", "pr", "comment", pr, "--body", "@mergifyio queue"])

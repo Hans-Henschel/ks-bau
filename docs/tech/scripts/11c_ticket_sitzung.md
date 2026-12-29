@@ -32,11 +32,13 @@ Der Audit-Abdruck liest den eigenen Git-Diff als Bytes und dekodiert ihn mit UTF
 Berührt ein Antrag eine Datei aus den `-files ~=`-Zeilen der `.mergify.yml` auf `origin/main` (einzige Quelle der Muster, `pruefweg_dateien()` in `scripts/welle_merge.py`), kommt er nur mit dem Label `ks-pruefweg` in die Schlange.
 
 - Ohne Schalter hält `landen` nach dem Rebase und vor dem Push an (Exit 2) und nennt die Dateien und den Befehl.
-- Mit `--pruefweg "<Grund>"` geht der Grund mit den Dateien als Kommentar ans Ticket (nicht in den Antrag); das Label folgt nach bestandener Vorprüfung, im Notweg ohne Vortest, unmittelbar vor dem Einreihen (`pruefweg_freigeben()` in `scripts/welle_merge.py`). Scheitert Kommentar oder Label, wird nicht eingereiht.
+- Mit `--pruefweg "<Grund>"` geht der Grund mit den Dateien als Kommentar ans Ticket (nicht in den Antrag, fester Anfang `KS-PRUEFWEG `, für die Schließ-Prüfung eine Maschinen-Zeile); das Label folgt nach bestandener Vorprüfung, im Notweg ohne Vortest, unmittelbar vor dem Einreihen (`pruefweg_freigeben()` in `scripts/welle_merge.py`). Scheitert Kommentar oder Label, wird nicht eingereiht.
+- Unmittelbar vor dem Einreihen wird `origin/main` geholt und neu geurteilt, auch ohne Schalter. Betroffene Dateien ohne vermerkten Grund: nicht einreihen, Meldung mit Dateien und Schalter.
 - Leerer Grund oder der Platzhalter `<Grund>`: Exit 2. Ohne betroffene Datei bewirkt der Schalter nichts (Hinweis).
 - `--nur-pruefen` prüft gegen das örtliche `origin/main` und schreibt nichts; mit Schalter kündigt es nur an.
 - Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml`, ohne die Bedingung `label = ks-pruefweg` darin oder ohne solche Zeile hat der Schritt keine Wirkung.
-- Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2).
+- Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2). Es bleibt dran, wenn der Antrag schon auf demselben Commit steht und dieser Lauf den Grund vermerkt hat.
+- `ks_burst.py` setzt das Label an seinem Einstellungs-Antrag selbst, mit festem Grund.
 
 ## W3: Herkunft, Zustand und Ersatz (#3190)
 

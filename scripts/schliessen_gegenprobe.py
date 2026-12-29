@@ -62,7 +62,7 @@ KENNUNGEN = ("S1", "S2", "S3", "S4", "S5")
 # (gesehen in #495/#1966, nicht skriptseitig erzeugt). Folge einer unbekannten Maschinenzeile: sie zaehlt als
 # inhaltlich und sperrt (S5).
 MASCHINEN_ANFAENGE = ("LANDE-TELEMETRIE", "Graph-Lauf", "KS-PRUEFUNG ", "Wiederaufnahme bestätigt",
-                     "Zustand: BAUPLAN_")
+                     "Zustand: BAUPLAN_", "KS-PRUEFWEG ")
 
 _TRAEGER_KOPF = re.compile(r"^##\s+(Stand|Entscheid)\b")
 _ENTSCHEID_KOPF = re.compile(r"^##\s+Entscheid\b")

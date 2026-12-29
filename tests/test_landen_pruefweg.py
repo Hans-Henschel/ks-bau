@@ -3,6 +3,8 @@
 Git ist echt (Wegwerf-Repo), `gh` und die uebrigen Lande-Schritte sind Attrappen. Wie GitHub und Mergify
 wirklich antworten, faengt diese Datei nicht.
 """
+import datetime
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -12,9 +14,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT))
 import rot_tor  # noqa: E402
+import schliessen_gegenprobe  # noqa: E402
 import ticket_sitzung as ts  # noqa: E402
 import welle_merge as wm  # noqa: E402
+from scripts import ks_burst  # noqa: E402
+from test_ks_burst import FakeIO  # noqa: E402
 
 NR = "42"
 ZWEIG = "ticket/42-pruefweg"
@@ -66,6 +73,8 @@ def _repo(ordner, mergify=MERGIFY):
     _schreiben(ordner, "scripts/normal.py", "alt\n")
     basis = _commit(ordner, "basis")
     _git(ordner, "update-ref", "refs/remotes/origin/main", basis)
+    # `origin` ist das Repo selbst: ein Holen liest seinen Zweig `main`.
+    _git(ordner, "remote", "add", "origin", str(ordner))
     _git(ordner, "checkout", "-q", "-b", ZWEIG)
     return ordner
 
@@ -128,6 +137,7 @@ class Welt:
         self.spur = []
         self.vortest_grund = self.label_grund = ""
         self.kommentar_ok = True
+        self.beim_vortest = lambda: None
         self.repo = _repo(tmp_path / "code")
         _schreiben(self.repo, ABLAUF if pruefdatei else "scripts/normal.py", "neu\n")
         _commit(self.repo)
@@ -174,10 +184,11 @@ class Welt:
 
     def _vortest(self, repo, nummer, kopf):
         self.spur.append(("vortest",))
+        self.beim_vortest()
         return self.vortest_grund
 
     def _labels(self, repo, nummer, add=(), entfernen=(), *, gh=None):
-        self.spur.append(("label", tuple(add)))
+        self.spur.append(("label", tuple(add)) if add else ("label_weg", tuple(entfernen)))
         return self.label_grund
 
     def _einreihen(self, repo, nummer, kopf, gh=None):
@@ -332,3 +343,112 @@ def test_label_nur_mit_grund(tmp_path, monkeypatch):
 
     assert wm.pruefweg_freigeben(repo, "7", "HEAD", GRUND) == ""
     assert welt.spur == [("label", (wm.PRUEFWEG_LABEL,))]
+
+
+def _main_aendern(repo, ordner, muster):
+    """Waehrend des Wartens bekommt `main` am Fern-Ort eine weitere `-files`-Zeile."""
+    _git(repo, "clone", "-q", "-b", "main", str(repo), str(ordner))
+    for schluessel, wert in (("user.name", "t"), ("user.email", "t@example.invalid"), ("core.autocrlf", "false")):
+        _git(ordner, "config", schluessel, wert)
+    _schreiben(ordner, ".mergify.yml", MERGIFY + "              - -files ~= %s\n" % muster)
+    _commit(ordner, "neue Regel")
+    _git(ordner, "push", "-q", "origin", "main")
+
+
+def test_main_waehrend_des_wartens_geaendert(tmp_path, monkeypatch, capsys):
+    # Ohne Schalter und mit Schalter ohne Treffer beim ersten Urteil: am Ticket steht kein Grund.
+    for name, grund in (("ohne", None), ("mit", GRUND)):
+        welt = Welt(tmp_path / name, monkeypatch, pruefdatei=False)
+        welt.beim_vortest = lambda: _main_aendern(welt.repo, tmp_path / name / "fremd", r"^scripts/normal\.py$")
+        assert welt.landen(pruefweg=grund) == 2, name
+        assert welt.arten() == ["push", "vortest"], name
+        aus = capsys.readouterr().out
+        assert "scripts/normal.py" in aus and "--pruefweg" in aus, name
+
+    # Der Grund steht schon am Ticket: das Label folgt.
+    welt = Welt(tmp_path / "vermerkt", monkeypatch)
+    welt.beim_vortest = lambda: _main_aendern(welt.repo, tmp_path / "vermerkt" / "fremd", r"^scripts/normal\.py$")
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]
+
+
+def test_wiederholtes_landen_behaelt_das_label(tmp_path, monkeypatch):
+    lesen = ts._pr_lesen
+    welt = Welt(tmp_path / "a", monkeypatch)
+    antrag = {"number": "7", "labels": [wm.PRUEFWEG_LABEL], "kopf": _git(welt.repo, "rev-parse", "HEAD")}
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: antrag)
+
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]
+
+    antrag["kopf"] = "0" * 40
+    welt.spur.clear()
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "label_weg", "push", "vortest", "label", "einreihen"]
+
+    # Gleicher Kopf, aber dieser Lauf hat keinen Grund am Ticket: das Label geht ab.
+    normal = Welt(tmp_path / "b", monkeypatch, pruefdatei=False)
+    antrag["kopf"] = _git(normal.repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: antrag)
+    assert normal.landen(pruefweg=GRUND) == 0
+    assert normal.arten() == ["label_weg", "push", "vortest", "einreihen"]
+
+    # Der Kopf des Antrags kommt aus `gh pr view`.
+    def gh(args, cwd):
+        assert "headRefOid" in args[-1].split(",")
+        return SimpleNamespace(returncode=0, stdout='{"number": 7, "state": "OPEN", "labels": [], "headRefOid": "abc"}')
+
+    assert lesen(SimpleNamespace(_gh=gh), welt.repo, ZWEIG)["kopf"] == "abc"
+
+
+def test_grund_kommentar_sperrt_das_schliessen_nicht(tmp_path, monkeypatch):
+    welt = Welt(tmp_path, monkeypatch)
+    assert welt.landen(pruefweg=GRUND) == 0
+    grund_kommentar = welt.spur[0][2]
+    stand = ("## Stand 2026-11-13 (ticket-42)\nFertig: landungsbereit.\nWartet auf Hans: Nichts\n"
+             "Als Nächstes: `landen`\n")
+    ticket = {"title": "T", "body": "", "labels": [], "state": "OPEN",
+              "comments": [{"author": {"login": "x"}, "body": b, "createdAt": "2026-11-13T10:00:00Z"}
+                           for b in (stand, grund_kommentar)]}
+    assert schliessen_gegenprobe.gegenprobe(ticket, datetime.date(2026, 11, 16))[:2] == ("durch", "")
+
+
+def test_burst_antrag_bekommt_das_label(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "code", MERGIFY.replace("scripts/pruefer", r"\.mergify\.yml$|^scripts/pruefer"))
+    _schreiben(repo, ".mergify.yml", "merge_queue:\n  max_parallel_checks: 2\n")
+    kopf = _commit(repo, "burst")
+    spur = []
+    antwort = [""]
+
+    class IO(FakeIO):
+        def run(self, args, *, input=None):
+            if args[:2] == ["git", "fetch"] and args[-1] == "refs/pull/1/head":
+                spur.append("kopf geholt")
+            if args[:3] == ["gh", "pr", "comment"]:
+                spur.append("einreihen")
+            if args[:3] == ["gh", "pr", "view"] and args[-1] == "number,headRefOid":
+                return json.dumps({"number": 1, "headRefOid": kopf})
+            return super().run(args, input=input)
+
+    def labels(repo_, nummer, add=(), entfernen=(), *, gh=None):
+        spur.append(("label", nummer, tuple(add)))
+        return antwort[0]
+
+    monkeypatch.setattr(ks_burst.welle_merge, "_vortest_vorpruefung", lambda *a: "")
+    monkeypatch.setattr(ks_burst.welle_merge, "labels_setzen", labels)
+
+    def offen():
+        # Vorhandener Antrag: sein Kopf liegt nicht sicher oertlich vor.
+        io = IO(weg="burst", root=repo)
+        io.pr = True
+        return io
+
+    ks_burst.konfig_pr(offen(), ks_burst.BURST_N)
+    assert spur == ["kopf geholt", ("label", "1", (wm.PRUEFWEG_LABEL,)), "einreihen"]
+
+    # Scheitert das Label, endet der Lauf laut, ohne einzureihen und ohne zu warten.
+    spur.clear()
+    antwort[0] = "Label abgelehnt"
+    with pytest.raises(ks_burst.BurstFehler, match="Label abgelehnt"):
+        ks_burst.konfig_pr(offen(), ks_burst.BURST_N)
+    assert "einreihen" not in spur

@@ -839,10 +839,11 @@ SPERRE = "check-success = ks-vortest"
 PRUEFWEG_DATEIEN = [
     r"-files ~= ^(\.github/(workflows|actions)/|\.mergify\.yml$|scripts/welle_merge\.py$)",
     r"-files ~= ^(\.pre-commit-config\.yaml|(.*/)?(\.?ruff|pyproject)\.toml|scripts/(ks_gate|schrumpf_pruefung|"
-    r"verschiebung_erkennen|sperren_abgleich)\.py|scripts/hooks/(checks/(secret|kern_budget)\.py|deny_policy\.json))$",
+    r"verschiebung_erkennen|sperren_abgleich)\.py|scripts/hooks/(checks/(__init__|secret|kern_budget)\.py|deny_policy\.json))$",
     r"-files ~= ^\.gitleaks(ignore|\.toml)$",
-    r"-files ~= ^((tests/(.*/)?)?conftest\.py|\.?pytest\.(ini|toml)|requirements-ci-hosted\.txt|"
-    r"scripts/(ci_teststufe|testgate|testgate_klassen|pytest_lastriegel)\.py)$",
+    r"-files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|"
+    r"requirements-ci-hosted\.txt|"
+    r"scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$",
     r"-files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_testliste_vergleich|papier_check|"
     r"docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|"
     r"generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$",
@@ -1018,11 +1019,10 @@ PRUEFWEG_AUSNAHMEN = {
     "scripts/fenster_pruefung.py", "scripts/schwer_messung.py",
     # Melden, verteilen, vorbereiten: kein Urteil ueber den Antrag.
     "scripts/vortest_zeiten.py", "scripts/regeln_index.py", "scripts/startkoordination.py",
-    "scripts/testlast_erfassung.py",
     # Allgemeine Hilfsmodule (Pfade, Git-Lesen, Prozess-Start, Schalter): liefern Eingaben an viele Werkzeuge.
     "bauplan_lookup.py", "utils.py", "scripts/git_lesen.py", "scripts/ks_paths.py", "scripts/lastsicht.py",
-    "scripts/main_read.py", "scripts/papier_pfade.py", "scripts/pfadliste.py", "scripts/set_schalter.py",
-    "scripts/start_hilfe.py", "scripts/wurzeln.py",
+    "scripts/main_read.py", "scripts/papier_pfade.py", "scripts/pfadliste.py", "scripts/runner_namen.py",
+    "scripts/set_schalter.py", "scripts/start_hilfe.py", "scripts/wurzeln.py",
     # Arbeitswerkzeuge, aus denen ein Pruefskript nur eine Hilfe holt.
     "scripts/absender_vormerkung.py", "scripts/ausfall_beleg.py", "scripts/bench_live_schema.py",
     "scripts/papier_umzug.py", "scripts/park_wiedervorlage.py", "scripts/programm_liste.py",
@@ -1057,8 +1057,12 @@ def _direkte_importe(pfad: str, baum: ast.AST) -> set[str]:
     orte = (Path(pfad).parent.as_posix(), "scripts", "scripts/hooks", ".")
     funde = set()
     for name in namen:
+        teile = name.split(".")
         for ort in orte:
-            datei = Path(ort, *name.split(".")).with_suffix(".py")
+            # Mit dem Modul laufen die `__init__.py` der Pakete davor.
+            pakete = [Path(ort, *teile[:i], "__init__.py") for i in range(1, len(teile) + 1)]
+            funde |= {p.as_posix() for p in pakete if (ROOT / p).is_file()}
+            datei = Path(ort, *teile).with_suffix(".py")
             if (ROOT / datei).is_file():
                 funde.add(datei.as_posix())
                 break
@@ -1139,3 +1143,10 @@ def test_pruefskripte_sind_im_pruefweg():
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
     fehler = _verstoesse_deckung({}, PRUEFWEG_AUSNAHMEN | {"scripts/gibt_es_nicht.py"})
     assert fehler == ["scripts/gibt_es_nicht.py: veralteter Ausnahme-Eintrag"]
+    # Ein importiertes Paket zaehlt mit seiner `__init__.py`.
+    assert "scripts/hooks/checks/__init__.py" in _pruefskripte({})
+    # Von pytest gelesene Einstellungs-Dateien zaehlen in jedem Ordner.
+    muster = _pruefweg_muster({})
+    for ordner in ("", "tests/", "tests/unter/"):
+        for name in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"):
+            assert any(m.search(ordner + name) for m in muster), ordner + name

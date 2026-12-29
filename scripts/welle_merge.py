@@ -1217,17 +1217,22 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
 
 
 def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *, gh=None) -> str:
-    """Einzige Stelle, die PRUEFWEG_LABEL setzt: nur mit brauchbarem Grund und nur, wenn `commit` eine
-    Pruefweg-Datei aendert. Leer = nichts zu melden, sonst der Grund, nicht einzureihen."""
-    fehler = pruefweg_grund_fehler(grund or "")
-    if fehler:
-        return fehler
+    """Urteil unmittelbar vor dem Einreihen, gegen das hier geholte origin/main; einzige Stelle, die PRUEFWEG_LABEL
+    setzt. `grund` ist der bereits vermerkte Grund (`landen`: Kommentar am Ticket), None = keiner vermerkt.
+    Leer = nichts zu melden, sonst der Grund, nicht einzureihen."""
+    holen = _git(["fetch", "origin", "main"], cwd=repo)
+    if holen.returncode != 0:
+        return f"fetch origin main gescheitert: {gekappt(holen.stderr.strip(), 300)}"
     try:
         dateien = pruefweg_dateien(repo, commit)
     except PruefwegUnlesbar as exc:
         return str(exc)
     if not dateien:
         return ""
+    if pruefweg_grund_fehler(grund or ""):
+        return (f"Aenderungen an den Pruefungen brauchen das Label {PRUEFWEG_LABEL} und einen vermerkten Grund "
+                f"({', '.join(dateien)}); erneut mit `landen --pruefweg \"{PRUEFWEG_PLATZHALTER}\"`"
+                ).encode("cp1252", "backslashreplace").decode("cp1252")
     return labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
 
 

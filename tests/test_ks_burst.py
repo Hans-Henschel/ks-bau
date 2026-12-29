@@ -26,6 +26,8 @@ BURST = 2
 @pytest.fixture(autouse=True)
 def vortest_netzgrenze(monkeypatch):
     monkeypatch.setattr(burst.welle_merge, "_vortest_vorpruefung", lambda *args: "")
+    # liest echtes Git; das Label prueft test_landen_pruefweg.py
+    monkeypatch.setattr(burst.welle_merge, "pruefweg_freigeben", lambda *args, **kw: "")
 
 
 class FakeIO:
