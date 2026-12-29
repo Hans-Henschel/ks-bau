@@ -632,6 +632,8 @@ def _weck_liste(cwd):
         if nr is None:
             return None, None
         import weck_weiche
+        if weck_weiche.alt_chat(cwd):
+            return None, None
         block, ids = weck_weiche.ausgabe(nr)
     except Exception:  # Hook-Grenze (HF32): stumm, nichts wird als gelesen markiert.
         return None, None

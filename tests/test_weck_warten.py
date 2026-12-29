@@ -43,6 +43,7 @@ class Welt:
         monkeypatch.setattr(weck_warten, "_gesendet", set())
         monkeypatch.setattr(hz, "_lauf", self.lauf)
         self.gh = pr()
+        self.gh_offen = None  # None: die offenen PRs aus `gh`
         self.gh_fehler = False
         self.sitzung = True
         self.sendefehler = False
@@ -63,7 +64,13 @@ class Welt:
             self.gh_aufrufe.append(befehl[1:])
             if self.gh_fehler:
                 raise hz.HerzschlagFehler("gh kaputt")
-            return subprocess.CompletedProcess(befehl, 0, json.dumps(self.gh), "")
+            antwort = self.gh
+            if befehl[1:3] == ["pr", "list"] and "--search" not in befehl:
+                if self.gh_offen is not None:
+                    antwort = self.gh_offen
+                elif isinstance(antwort, list):
+                    antwort = [p for p in antwort if p.get("state") == "OPEN"]
+            return subprocess.CompletedProcess(befehl, 0, json.dumps(antwort), "")
         if befehl[1:3] == ["agent", "list"]:
             if self.agentfehler:
                 raise hz.HerzschlagFehler("orca haengt")
@@ -111,9 +118,10 @@ def test_gelandet_weckt_genau_einmal(welt, art):
     assert "gelandet" in nachricht["--subject"]
     assert welt.eintrag()["ausgang"] == "gelandet"
     if art == "ticket":
-        assert welt.gh_aufrufe[-1] == [
-            "pr", "list", "--repo", REPO, "--state", "all", "--search", "head:ticket/55-",
-            "--limit", "100", "--json", "number,state,labels,headRefName"]
+        felder = ["--limit", "100", "--json", "number,state,labels,headRefName"]
+        assert welt.gh_aufrufe[-2:] == [
+            ["pr", "list", "--repo", REPO, "--state", "all", "--search", "head:ticket/55-", *felder],
+            ["pr", "list", "--repo", REPO, "--state", "open", *felder]]
     # Schon entschieden: nichts eintragen.
     vorher = welt.eintrag()
     assert welt.eintragen(art, nr) == 0
@@ -136,13 +144,52 @@ def test_geschlossen_oder_neues_label_scheitert(welt, art, stand):
     assert welt.eintrag()["ausgang"] == "gescheitert"
 
 
-def test_altes_label_weckt_nicht(welt):
-    welt.gh = pr(label=True)
-    assert welt.eintragen() == 0
-    assert welt.eintrag()["label_beim_eintrag"] == [123]
+@pytest.mark.parametrize("art", ["pr", "ticket"])
+def test_eintragen_bei_altem_label_verweigert(welt, capsys, art):
+    welt.gh = pr(label=True) if art == "pr" else [pr(label=True), pr(number=124)]
+    assert welt.eintragen(art, 123 if art == "pr" else 55) == 1
+    fehler = capsys.readouterr().err
+    assert "#123" in fehler and "#124" not in fehler
+    assert "neu eingereiht" in fehler and "Label entfernt" in fehler
+    assert not (welt.ablage / "weck_warteliste.json").exists()
+
+
+@pytest.mark.parametrize("art", ["pr", "ticket"])
+def test_erkannter_ausgang_ueberlebt_sendefehler(welt, art):
+    def stand(label):
+        return pr(label=label) if art == "pr" else [pr(label=label)]
+
+    welt.gh = stand(False)
+    assert welt.eintragen(art, 123 if art == "pr" else 55) == 0
+    welt.gh = stand(True)
+    welt.sendefehler = True
     welt.takt()
-    assert welt.sends == []
-    assert welt.eintrag()["geweckt"] is None
+    eintrag = welt.eintrag()
+    assert (eintrag["ausgang"], eintrag["geweckt"]) == ("gescheitert", None)
+    welt.gh, welt.sendefehler = stand(False), False
+    welt.gh_aufrufe.clear()
+    welt.takt()
+    [nachricht] = welt.sends
+    assert "gescheitert" in nachricht["--subject"]
+    assert welt.gh_aufrufe == []
+    assert welt.eintrag()["ausgang"] == "gescheitert" and welt.eintrag()["geweckt"]
+
+
+def test_offener_pr_ausserhalb_der_suche_zaehlt(welt):
+    welt.gh, welt.gh_offen = [], [pr()]
+    assert welt.eintragen("ticket", 55) == 0
+    # Der Suchindex kennt nur den alten, gemergten PR; der neue offene steht nur in der offenen Liste.
+    welt.gh = [pr("MERGED", number=100)]
+    welt.gh_offen = [pr(number=200), pr(number=999, label=True, kopf="ticket/555-fremd")]
+    welt.takt()
+    assert welt.sends == [] and welt.eintrag()["letzter_fehler"] is None
+    welt.gh_offen = [pr(number=n, kopf="fremd") for n in range(1, 101)]
+    welt.takt()
+    assert welt.sends == [] and "unbekannt" in welt.eintrag()["letzter_fehler"]
+    welt.gh_offen = [pr(number=200, label=True)]
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["ausgang"] == "gescheitert"
 
 
 def test_frist_weckt(welt):
@@ -246,23 +293,6 @@ def test_eintragen_verweigert_bei_sperre_oder_totem_lauf(welt, capsys, fall):
     assert ("gesperrt" if fall == "sperre" else "Dauerlauf") in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("art", ["pr", "ticket"])
-def test_zweiter_rauswurf_nach_altem_label_scheitert(welt, art):
-    def stand(label):
-        return pr(label=label) if art == "pr" else [pr(label=label)]
-
-    welt.gh = stand(True)
-    assert welt.eintragen(art, 123 if art == "pr" else 55) == 0
-    welt.takt()
-    welt.gh = stand(False)
-    welt.takt()
-    assert welt.sends == [] and welt.eintrag()["label_beim_eintrag"] == []
-    welt.gh = stand(True)
-    welt.takt()
-    assert len(welt.sends) == 1
-    assert welt.eintrag()["ausgang"] == "gescheitert"
-
-
 def test_geschlossener_pr_neben_offenem_bleibt_offen(welt):
     welt.gh = [pr(number=100), pr("CLOSED")]
     assert welt.eintragen("ticket", 55) == 0
@@ -278,7 +308,7 @@ def test_unzustellbar_endet_nach_frist(welt, capsys, fall):
     welt.sendefehler = fall == "sendefehler"
     welt.jetzt = START + datetime.timedelta(hours=24, minutes=59)
     welt.takt()
-    assert welt.eintrag()["ausgang"] is None
+    assert welt.eintrag()["ausgang"] == "frist"  # erkannt und gemerkt, noch nicht zugestellt
     welt.jetzt = START + datetime.timedelta(hours=25)
     welt.takt()
     eintrag = welt.eintrag()
@@ -323,22 +353,11 @@ def test_ausnahme_beim_wecken_wird_vermerkt(welt):
     welt.jetzt = START + datetime.timedelta(hours=1)
     welt.takt()
     eintrag = welt.eintrag()
-    assert (eintrag["ausgang"], eintrag["geweckt"]) == (None, None)
+    assert (eintrag["ausgang"], eintrag["geweckt"]) == ("frist", None)
     assert "orca haengt" in eintrag["letzter_fehler"]
     welt.jetzt = START + datetime.timedelta(hours=25)
     welt.takt()
     assert welt.eintrag()["ausgang"] == "unzustellbar"
-
-
-def test_neuer_rauswurf_neben_altem_label_scheitert(welt):
-    welt.gh = [pr(label=True, number=100), pr()]
-    assert welt.eintragen("ticket", 55) == 0
-    welt.takt()
-    assert welt.sends == []
-    welt.gh = [pr(label=True, number=100), pr(label=True)]
-    welt.takt()
-    assert len(welt.sends) == 1
-    assert welt.eintrag()["ausgang"] == "gescheitert"
 
 
 def test_hoechstens_ein_eintrag_je_takt(welt):

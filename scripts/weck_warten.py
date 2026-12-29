@@ -78,31 +78,38 @@ def _pr_pruefen(pr):
     return pr["number"], pr["state"], label
 
 
-def _abfragen(art, repo, nr):
-    """(Ausgang ohne Label-Blick: 'gelandet'|'gescheitert'|None,
-    Nummern offener PRs mit Austritts-Label, Nummern gesehener PRs ohne das Label)."""
-    if art == "pr":
-        nummer, state, label = _pr_pruefen(_gh(["pr", "view", str(nr), "--repo", repo,
-                                                "--json", "number,state,labels"]))
-        ausgang = {"MERGED": "gelandet", "CLOSED": "gescheitert"}.get(state)
-        return ausgang, {nummer} if state == "OPEN" and label else set(), set() if label else {nummer}
-    daten = _gh(["pr", "list", "--repo", repo, "--state", "all", "--search", "head:ticket/%s-" % nr,
+def _pr_liste(repo, nr, *filter_args):
+    """{Nummer: (Zustand, Austritts-Label)} der PRs `ticket/<nr>-`; eine volle Antwort ist unbekannt."""
+    daten = _gh(["pr", "list", "--repo", repo, *filter_args,
                  "--limit", str(PR_LIMIT), "--json", "number,state,labels,headRefName"])
     if not isinstance(daten, list) or len(daten) >= PR_LIMIT:
         raise ValueError("PR-Liste voll oder keine Liste: Ergebnis unbekannt")
-    passend = []
+    passend = {}
     for pr in daten:
         if not isinstance(pr, dict) or not isinstance(pr.get("headRefName"), str):
             raise ValueError("PR-Antwort unvollstaendig")
         if pr["headRefName"].startswith("ticket/%s-" % nr):
-            passend.append(_pr_pruefen(pr))
-    offen = [(nummer, hat) for nummer, state, hat in passend if state == "OPEN"]
-    mit = {nummer for nummer, hat in offen if hat}
-    ohne = {nummer for nummer, _, hat in passend if not hat}
+            nummer, state, label = _pr_pruefen(pr)
+            passend[nummer] = (state, label)
+    return passend
+
+
+def _abfragen(art, repo, nr):
+    """(Ausgang ohne Label-Blick: 'gelandet'|'gescheitert'|None, Nummern offener PRs mit Austritts-Label)."""
+    if art == "pr":
+        nummer, state, label = _pr_pruefen(_gh(["pr", "view", str(nr), "--repo", repo,
+                                                "--json", "number,state,labels"]))
+        ausgang = {"MERGED": "gelandet", "CLOSED": "gescheitert"}.get(state)
+        return ausgang, [nummer] if state == "OPEN" and label else []
+    passend = _pr_liste(repo, nr, "--state", "all", "--search", "head:ticket/%s-" % nr)
+    # Der Suchindex hinkt nach: die offenen PRs zusaetzlich ohne Suche (zweite Abfrage je Eintrag).
+    # Folge: ab PR_LIMIT offenen PRs im Repo ist jeder Ticket-Eintrag unbekannt, die Frist gilt.
+    passend.update(_pr_liste(repo, nr, "--state", "open"))
+    offen = {nummer: label for nummer, (state, label) in passend.items() if state == "OPEN"}
+    mit = sorted(nummer for nummer, label in offen.items() if label)
     if offen or not passend:
-        return None, mit, ohne
-    _, hoechster, _ = max(passend)
-    return ("gelandet" if hoechster == "MERGED" else "gescheitert"), mit, ohne
+        return None, mit
+    return ("gelandet" if passend[max(passend)][0] == "MERGED" else "gescheitert"), mit
 
 
 # ---------------------------------------------------------------- Takt
@@ -140,20 +147,19 @@ def _vermerken(schluessel, eingetragen, felder):
 
 def _bearbeiten(schluessel, eintrag):
     marke = (schluessel, eintrag["eingetragen"])
-    ausgang = fehler = None
-    neu = {}
-    try:
-        ausgang, mit, ohne = _abfragen(eintrag["art"], eintrag["repo"], eintrag["nr"])
-        gemerkt = set(eintrag["label_beim_eintrag"])
-        if gemerkt & ohne:  # Label weg: ein spaeteres an diesem PR gilt wieder als neu
-            neu["label_beim_eintrag"] = sorted(gemerkt - ohne)
-        if ausgang is None and mit - gemerkt:
-            ausgang = "gescheitert"
-    except Exception as exc:  # Systemgrenze GitHub: offen lassen, die Frist gilt weiter.
-        fehler = "Abfrage: %s: %s" % (type(exc).__name__, exc)
+    ausgang, fehler = eintrag["ausgang"], None
     frist = datetime.datetime.fromisoformat(eintrag["frist_bis"])
-    if ausgang is None and _jetzt() >= frist:
-        ausgang = "frist"
+    if ausgang is None:  # ein einmal erkannter Ausgang wird nicht neu abgefragt
+        try:
+            ausgang, mit = _abfragen(eintrag["art"], eintrag["repo"], eintrag["nr"])
+            if ausgang is None and mit:  # beim Eintragen trug kein offener PR das Label
+                ausgang = "gescheitert"
+        except Exception as exc:  # Systemgrenze GitHub: offen lassen, die Frist gilt weiter.
+            fehler = "Abfrage: %s: %s" % (type(exc).__name__, exc)
+        if ausgang is None and _jetzt() >= frist:
+            ausgang = "frist"
+        if ausgang is not None:  # vor dem Senden merken: ein Sendefehler darf ihn nicht verlieren
+            _vermerken(schluessel, eintrag["eingetragen"], {"ausgang": ausgang})
     geweckt = None
     if ausgang is not None:
         try:
@@ -163,11 +169,11 @@ def _bearbeiten(schluessel, eintrag):
         if fehler is None:
             _gesendet.add(marke)
             geweckt = _jetzt().isoformat()
-    stand = ausgang if geweckt else None
+    stand = ausgang
     if ausgang is not None and not geweckt and _jetzt() >= frist + datetime.timedelta(hours=UNZUSTELLBAR_STUNDEN):
         stand = "unzustellbar"
     _vermerken(schluessel, eintrag["eingetragen"],
-               dict(neu, geweckt=geweckt, ausgang=stand, letzter_fehler=fehler))
+               {"geweckt": geweckt, "ausgang": stand, "letzter_fehler": fehler})
 
 
 def _erledigt(eintrag):
@@ -237,15 +243,19 @@ def cmd_eintragen(args):
     grund = _lauf_fehlt()
     if grund is not None:
         raise ValueError(grund + "; nichts eingetragen")
-    ausgang, mit, _ = _abfragen(args.auf, args.repo, args.nr)
+    ausgang, mit = _abfragen(args.auf, args.repo, args.nr)
     if ausgang is not None:
         print("Schon entschieden: %s; nichts eingetragen." % ausgang)
         return 0
+    if mit:
+        raise ValueError("PR %s traegt schon das Label %s; erst neu eingereiht oder das alte Label entfernt, "
+                         "dann eintragen; nichts eingetragen"
+                         % (", ".join("#%d" % n for n in mit), AUSTRITT_LABEL))
     jetzt = _jetzt()
     eintrag = {"wartend": args.wartend, "art": args.auf, "repo": args.repo, "nr": args.nr,
                "eingetragen": jetzt.isoformat(),
                "frist_bis": (jetzt + datetime.timedelta(hours=args.frist_stunden)).isoformat(),
-               "label_beim_eintrag": sorted(mit), "geweckt": None, "ausgang": None, "letzter_fehler": None}
+               "geweckt": None, "ausgang": None, "letzter_fehler": None}
     schluessel = _schluessel(args.wartend, args.auf, args.repo, args.nr)
     if not ablage_zustand.aendere(LISTE_NAME, lambda alt: dict(alt, **{schluessel: eintrag}), melder=_werfen):
         raise ValueError("Warteliste nicht geschrieben")

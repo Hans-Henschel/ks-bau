@@ -488,3 +488,70 @@ def test_beschaedigter_eintrag_weckt(welt, wert):
     assert (zeile["ergebnis"], zeile["weiche_grund"]) == ("gesendet", "ablage_fehler")
     assert len(welt.gesendet()) == 1
     assert datei.read_bytes() == inhalt
+
+
+@pytest.mark.parametrize("text", ["Zur Kenntnis: Freigabe erteilt, weiter mit Schritt 3."] + [
+    "Zur Kenntnis: %s." % wort for wort in (
+        "Freigabe", "freigegeben", "GO", "weiter", "warte", "wartet", "Fehler", "rot", "gescheitert",
+        "blockiert")])
+def test_freigabe_und_fehler_legen_nicht_ab(welt, text):
+    welt.modell("wecken")
+    welt.fremd(text)
+    geweckt(welt, welt.ereignis(), "modell_wecken")
+    welt.marker.unlink()
+    welt.kommentar(text, kennung="112")
+    assert welt.ereignis()["weiche_grund"] == "ohne_marke"
+
+
+@pytest.mark.parametrize("wert", [None, "x", {"gelesen": True}])
+def test_beschaedigter_fremdeintrag_weckt(welt, wert):
+    import weck_weiche
+    welt.liste_fuellen(1)
+    datei = welt.ablage / "weck_ablage_3119.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["eintraege"]["alt"] = wert
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+    inhalt = datei.read_bytes()
+    welt.fremd(KENNTNIS)
+    zeile = welt.ereignis()
+    assert (zeile["ergebnis"], zeile["weiche_grund"]) == ("gesendet", "ablage_fehler")
+    [nachricht] = welt.gesendet()
+    assert "nicht lesbar" in nachricht["--body"] and "alt" in nachricht["--body"]
+    block, ids = weck_weiche.ausgabe("3119")
+    assert "nicht lesbar" in block and ids == []
+    assert datei.read_bytes() == inhalt
+
+
+def test_lage_zaehlt_planerweg(welt, capsys):
+    planer = welt.worktrees / "867"
+    planer.mkdir()
+    (planer / "Auftrag.md").write_text("## Rolle\nPlaner: Auftrag\n", encoding="utf-8")
+    welt.agenten([{"orcaSessionId": "ses-planer", "hostId": "local", "state": "working", "updatedAt": 1,
+                   "worktreeId": "repo::" + str(planer)}])
+    welt.mp.setattr(hz, "_planer_issue", lambda ticket: ("Planer: #867", set(), 0))
+    (welt.worktrees / "3119").rmdir()  # ohne Direktweg steht der Aufruf nur im Planer-Protokoll
+    welt.fremd("Stand nachgezogen.")
+    welt.ereignis()
+    welt.fake(exit=1)
+    welt.fremd("Stand nachgezogen.", kennung="112")
+    welt.ereignis()
+    assert len(welt.modell_aufrufe()) == 2
+    capsys.readouterr()
+    assert hz.main(["lage"]) == 0
+    aus = capsys.readouterr().out
+    assert 'Weiche abgelegt (letzte 24 h): {"modell": 1}' in aus
+    assert 'Weiche Modell-Fehler (letzte 24 h): {"modell_fehler: exit": 1}' in aus
+    assert "Weiche mittlere Modell-Dauer (letzte 24 h): keine Aufrufe" not in aus
+
+
+@pytest.mark.parametrize("weg", [_wieder, _nachzug_zug])
+def test_alt_chat_nimmt_liste_nicht(welt, capsys, weg):
+    welt.liste_fuellen(1)
+    (welt.worktrees / "3119" / "Auftrag.md").write_text(
+        "Alt-Chat: orca_session_id:ses-alt\n", encoding="utf-8")
+    welt.mp.setenv("ORCA_AGENT_SESSION_ID", "ses-alt")
+    assert "Eintrag-01" not in weg(welt, capsys)
+    assert welt.liste()["1"]["gelesen"] is None
+    welt.mp.setenv("ORCA_AGENT_SESSION_ID", "ses-1")
+    assert "Eintrag-01" in weg(welt, capsys)
+    assert welt.liste()["1"]["gelesen"]
