@@ -438,8 +438,19 @@ def test_T27_klassifizierung_und_pid_liste(monkeypatch):
             kinder.append(k)
             job.zuweisen(k.pid)
             psutil.Process(k.pid).resume()
-        klein = set(job.pids(puffer=1))  # Puffer fuer 1 Eintrag: erzwingt ERROR_MORE_DATA
-        assert {k.pid for k in kinder} <= klein and klein == set(job.pids())
+
+        def ruhig_gelesen():
+            # ks-bau Lauf 52419337638: der conhost.exe eines Kinds kommt erst ms nach resume() in den
+            # Job. Verglichen wird nur bei gleichem Bestand davor und danach, sonst neu lesen.
+            vorher = set(job.pids())
+            gelesen = set(job.pids(puffer=1))  # Puffer fuer 1 Eintrag: erzwingt ERROR_MORE_DATA
+            if vorher != set(job.pids()):
+                return None
+            assert gelesen == vorher
+            return gelesen
+
+        klein = until(ruhig_gelesen, 'Bestand im Job wird nicht ruhig')
+        assert {k.pid for k in kinder} <= klein
         job.entschaerfen()
         job.schliessen()
         time.sleep(.3)
