@@ -2161,6 +2161,11 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                           "mit proposals-Eintrag." % (sit.value, deutung))
         if sit == Situation.BAU_MELDUNG:
             terminal_grund += " Bauer-Meldung (wörtlich): %s" % state.get("bau_meldung")
+            if _commit_in_runde(state):
+                terminal_grund += (
+                    " Commit dieser Runde: %s. Falls der Bau trotz Meldung vollständig "
+                    "ist: graph_starter.py --von test."
+                    % state.get("test_commit_sha"))
         # 80-t1366: Vorab-Fehler des Pruefwerkzeugs bis zum Abbruch durchreichen.
         zeilen = (pruef_report or {}).get("stderr_fehler") or []
         if zeilen:

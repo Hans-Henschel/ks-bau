@@ -2012,14 +2012,8 @@ def build_node(state: GraphState) -> dict:
     # Ohne gesetzte Marke bleibt die Rueckgabe fuer Alt-Aufrufer unveraendert.
     if state.get("einwaende_entschieden"):
         marke_updates["einwaende_entschieden"] = False
-    # Ohne Plan-Papiere gibt es nichts zu fingerprinten. Insbesondere keine
-    # Papier-Wurzel aufloesen: sie ist dann keine Abhaengigkeit des Bau-Aufrufs
-    # (#6048: Quittungs-Tests scheiterten schon vor dem Werkzeug-Ergebnis).
-    if state.get("plan_docs"):
-        fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state["plan_docs"])
-    else:
-        fp, grund = None, "keine Plan-Papiere"
-    marke_updates["plan_fp_bau"] = fp
+    fp, grund, _anzeige = _plan_pruefwert(plan_wurzel(state), state.get("plan_docs"))
+    marke_updates["plan_fp_bau"] = fp if state.get("plan_docs") else None
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
@@ -4421,10 +4415,16 @@ def eskalation_node(state: GraphState) -> dict:
     )
 
     ohne_quittung_satz = ""
-    if eskalation.bau_ergebnis_vorhanden(arbeits_state):
+    if (ent.situation != eskalation.Situation.BAU_MELDUNG
+            and eskalation.bau_ergebnis_vorhanden(arbeits_state)):
         if eskalation.bau_ergebnis_trotz_stille(arbeits_state):
             ohne_quittung_satz = ("Bau-Exit 1 (Abbruch still), Ergebnis dieser Runde "
                                   "vorhanden (Commit) — nicht als Bau-Fehler gewertet.")
+        elif arbeits_state.get("bau_meldung"):
+            ohne_quittung_satz = (
+                "Bau-Exit 3 mit Bauer-Meldung, Ergebnis dieser Runde vorhanden "
+                "(Commit) — Test und Audit entscheiden. Bauer-Meldung (wörtlich): %s"
+                % arbeits_state["bau_meldung"])
         else:
             ohne_quittung_satz = ("Bau-Exit 3 ohne Quittung, Ergebnis dieser Runde "
                                   "vorhanden (Commit) — nicht als Infra-Panne gewertet.")
