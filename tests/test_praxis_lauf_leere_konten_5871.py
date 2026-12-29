@@ -473,3 +473,60 @@ def test_veralteter_zweig_ohne_marke_und_akte(tmp_path, monkeypatch, capsys):
     assert pl.main(["3393"]) == 1
     assert "PRAXIS-LAUF ROT" in capsys.readouterr().out
     assert len(kommentare) == 1 and len(akten) == 1
+
+
+# --- Positivliste der Belege und Bericht-Urteil (Audit Runde 2) ------------------- #
+
+# Form aus tests/test_kontingent_agy_3839.py (`_finding`).
+_AGY_TEXT = ("Individual quota reached. Please upgrade your subscription to "
+             "increase your limits. Resets in 109h35m40s.")
+_AGY_ZEILE = ('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): ' + _AGY_TEXT
+              + '","status":"RESOURCE_EXHAUSTED","error_code":429}')
+
+
+def _urteil(*findings, **extra):
+    bericht = {"findings": list(findings), "verworfene_befunde": [],
+               "exit_verdict": "LAUF-FEHLER", **extra}
+    return pl._gegencheck_urteil(json.dumps(bericht, indent=2))
+
+
+def test_nur_belegter_limit_wortlaut_zaehlt():
+    # Rechte- und Tarif-Fehler, die ein Limit-Wort tragen.
+    for text in ("insufficient privileges", "insufficient_scope",
+                 "access denied; check billing", "billing account disabled",
+                 "quota project not set"):
+        for befund in (_befund(text=text), _befund(text=text, stderr_tail=_kanal(text)),
+                       _befund(grund="", stderr_tail=_kanal(text))):
+            assert not pl._belegter_ausfall(befund), befund
+            assert _urteil(befund, _gut()) is None, befund
+    ergebnis, _schritt, befunde = _gegencheck(
+        _befund(text="insufficient_scope", stderr_tail=_kanal("insufficient_scope")), _gut())
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1
+    # Anmeldefehler erst in der zweiten Anbieter-Zeile.
+    zwei = _kanal("429 insufficient credits") + "\n" + _kanal("401 Unauthorized")
+    for grund in ("pi_assistant_error", "kontingent_erschoepft"):
+        befund = _befund(text="insufficient credits", grund=grund, stderr_tail=zwei)
+        assert not pl._belegter_ausfall(befund), grund
+    # Die echten Formen bleiben belegt.
+    agy = _befund(("agy", "agy/gemini-4-neon-medium"), _AGY_TEXT, "agy_result_error",
+                  returncode=1, stderr_tail=_AGY_ZEILE, model_error=_AGY_ZEILE)
+    credits = "429: insufficient credits"
+    for befund in (
+            _befund(text=_T402), _befund(text=_T402, stderr_tail=_kanal(_T402)),
+            _befund(text=credits, stderr_tail=_kanal(credits)),
+            _befund(("pi", "openai/gpt-6.1-sol"), _ABO, stderr_tail=_kanal(_ABO)),
+            _claude_hart(), _claude_5209(), agy, _befund(text=_STOERUNG)):
+        assert pl._belegter_ausfall(befund), befund
+
+
+def test_bericht_ohne_lauf_fehler_urteil_ist_rot():
+    paar = (_befund(text=_T402), _gut())
+    assert _urteil(*paar)[0] is True
+    for wert in ("SECRET", "GO", "NO-GO", "UNPARSBAR", "unbekannt"):
+        assert _urteil(*paar, exit_verdict=wert) is None, wert
+        assert _urteil(exit_verdict=wert, nicht_pruefbar="kontingent") is None, wert
+    # Getoeteter Prozess hat keinen returncode; der Adapter-Exit muss eine Zahl sein.
+    assert _urteil(_befund(text=_T402, returncode=None), _gut())[0] is True
+    assert _urteil(_befund(text=_T402, adapter_exit=None, returncode=None), _gut()) is None
+    ergebnis, _schritt, befunde = _gegencheck(*paar, exit_verdict="SECRET")
+    assert not ergebnis.gruen and not ergebnis.nicht_pruefbar and len(befunde) == 1

@@ -321,32 +321,58 @@ def _ist_nein(befund: dict) -> bool:
     return gegencheck.extract_verdict(str(roh))[0] == "NO-GO"
 
 
+# 402 nur als Status-Angabe, nie als beliebige Zahl im Text.
+_STATUS_402 = re.compile(r'(?:^|error\.error="|status(?:code)?"?\s*[:=]\s*)402\b',
+                         re.IGNORECASE)
+
+
+def _limit_belegt(befund: dict, texte) -> bool:
+    """Positivliste: nur ein belegtes Limit macht aus einer Absage ein leeres
+    Konto. Rechte- und Tarif-Fehler tragen auch Limit-Woerter."""
+    from scripts import gegencheck
+    import eskalation  # noqa: PLC0415 -- gegencheck legt den Suchpfad
+
+    if befund.get("abbruch_grund") == "kontingent_erschoepft":
+        return True
+    agy = befund.get("cli") == "agy"
+    return any(
+        _STATUS_402.search(t)
+        or (eskalation._MUSTER_ABSAGE_BELEGT.search(t)
+            and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(t))
+        or (agy and gegencheck.adapter_puls.agy_ist_kontingent(t))
+        for t in texte)
+
+
 def _belegter_ausfall(befund: dict) -> bool:
     """Ist dieser gescheiterte Lauf ein belegtes leeres Konto oder eine belegte
     Stoerung? `raw_output` und `note` belegen nie; im Zweifel nein."""
     from scripts import gegencheck
 
-    if befund.get("adapter_exit") == 0 and befund.get("returncode") == 0:
+    if (type(befund.get("adapter_exit")) is not int
+            or befund["adapter_exit"] == 0 and befund.get("returncode") == 0):
         return False
     if (_ist_nein(befund)
             or befund.get("strukturierter_fehler_art") == "local"
-            or befund.get("adapter_exit") == gegencheck._ADAPTER_EXIT_SECRET
-            or _ANMELDE_FEHLER.search(str(befund.get("strukturierter_fehler_text") or ""))):
+            or befund["adapter_exit"] == gegencheck._ADAPTER_EXIT_SECRET):
         return False
     f = dict(befund, note="")
-    absage, beleg = gegencheck.ist_anbieter_absage(f)
-    if absage:
-        return _ANMELDE_FEHLER.search(beleg) is None
+    getypt = str(f.get("strukturierter_fehler_text") or "")
+    zeilen = list(gegencheck._anbieter_zeilen(f))
+    if any(_ANMELDE_FEHLER.search(t) for t in [getypt, *zeilen]):
+        return False
+    provider = f.get("strukturierter_fehler_art") == "provider"
+    if (gegencheck.ist_anbieter_absage(f)[0]
+            and _limit_belegt(f, [getypt, *zeilen] if provider else zeilen)):
+        return True
     if gegencheck.ist_anbieter_stoerung(f)[0]:
         return True
-    if f.get("strukturierter_fehler_art") != "provider":
+    if not provider:
         return False
-    text = str(f.get("strukturierter_fehler_text") or "")
-    if _ABO_WORTLAUT in text and gegencheck.ist_wechsel_fall(f)[0]:
+    if _ABO_WORTLAUT in getypt and gegencheck.ist_wechsel_fall(f)[0]:
         return True
     return (f.get("cli") == "claude"
             and f.get("abbruch_grund") == "claude_result_is_error"
-            and _CLAUDE_LIMIT.match(text) is not None)
+            and _CLAUDE_LIMIT.match(getypt) is not None)
 
 
 def _konto_name(cli, model) -> str:
@@ -437,8 +463,12 @@ def _ersetztes_nein(stdout: str) -> str:
 def _gegencheck_urteil(stdout: str) -> tuple[bool, str] | None:
     """Urteil an den Befunden bei Exit 1: (True, gruen-Zeile), (False,
     nicht-pruefbar-Zeile) oder None = rot."""
+    from scripts import gegencheck
+
     bericht = _gegencheck_bericht(stdout)
-    if bericht is None or not isinstance(bericht.get("exit_verdict"), str):
+    # Ein Bericht, der seinem Exit 1 widerspricht, wird nicht ausgewertet.
+    if (bericht is None or bericht.get("exit_verdict")
+            != gegencheck.EXIT_VERDICT_LABEL[gegencheck.EX_RUN_ERROR]):
         return None
     findings, verworfen = bericht.get("findings"), bericht.get("verworfene_befunde", [])
     if not isinstance(findings, list) or not isinstance(verworfen, list):
