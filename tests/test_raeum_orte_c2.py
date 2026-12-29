@@ -26,12 +26,29 @@ def _eintrag(eid):
 
 
 def test_c2_liste_ids_o1_c1_c2():
-    # Fehler: C2 fehlt, steht nicht direkt nach C1, oder ein weiterer D:-Eintrag außer O1/C2 steht in der Liste.
+    # Auftrag Einschalten M1: M1 steht zuletzt, D:-Eintraege sind genau O1/C2/M1.
     # C2 ist Hans' Freigabe vom 2026-12-16 fuer D:\Temp (Ziel der Benutzer-Variable TEMP): https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404
     # Fängt nicht: die Wirkung des Eintrags.
     orte = _orte()
-    assert [e["id"] for e in orte] == ["O1", "C1", "C2"]
-    assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2"}
+    assert [e["id"] for e in orte] == ["O1", "C1", "C2", "M1"]
+    assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2", "M1"}
+
+
+def test_m1_echte_liste_und_freigabe():
+    # Auftrag Punkte 1/3, E3-1: fehlendes/falsches M1 oder nicht wirksame Freigabe.
+    # Naechster: test_c2_inhalt; neu: echter Parser und Messdaten-Freigabe.
+    # Nur Lesen, keine Prozesse, keine Wirkung in echten Ticket-Ordnern.
+    from scripts import messdaten_raeumen, orca_ticket
+
+    m1 = _eintrag("M1")
+    assert m1["wurzel"] == "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd/RTS-BR"
+    assert m1["mechanik"] == "messdaten"
+    assert m1["stellung"] == "raeumen"
+    assert m1["go"] == "https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882"
+    orte = orca_ticket.raeum_liste_lesen(LISTE)
+    assert orte == _orte()
+    assert messdaten_raeumen.freigegeben(orte, True)
+    assert not messdaten_raeumen.freigegeben(orte, False)
 
 
 def test_c2_inhalt():
