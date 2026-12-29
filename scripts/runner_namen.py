@@ -41,6 +41,11 @@ def lade_rechner(pfad=None) -> dict:
             werte = eintrag.get(feld)
             if not isinstance(werte, list) or any(not isinstance(w, str) or not w.strip() for w in werte):
                 raise ValueError(f"Rechner-Daten ungueltig ({quelle}): {name}.{feld}")
+        if "runner_org" in eintrag:
+            # RV-6-W2 E5: optional; steht es da, eine Liste nicht leerer Texte.
+            werte = eintrag["runner_org"]
+            if not isinstance(werte, list) or any(not isinstance(w, str) or not w.strip() for w in werte):
+                raise ValueError(f"Rechner-Daten ungueltig ({quelle}): {name}.runner_org")
         if "start_grenze_prozent" in eintrag:
             # #5324: Einlass-Grenze der Startbremse je Rechner. Gueltig: Zahl (kein bool) mit
             # 0 < Wert <= 100. Der Bereichsvergleich lehnt NaN (jeder Vergleich mit NaN ist falsch),

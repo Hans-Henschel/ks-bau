@@ -1183,13 +1183,24 @@ def test_fragen_aus_soll():
                                         "schluessel": "autoCompactWindow"}]
     assert fragen["ablage"] is True and fragen["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     assert "mcp" not in json.dumps(fragen) and vorab == {}
+    # RV-6-W2 E5: genau ein Runner-Eintrag je Rechner, Namen aus config/rechner.json (test, vortest, gate, org).
+    assert fragen["runner"] == [{"id": "runner:namen", "namen": ["ks-pc", "ks-pc-2", "ks-vortest-1", "ks-vortest-2"]}]
     # RV-6-W2 E4: genau eine Paket-Frage je Rechner, Namen und Pins aus requirements-worker.txt (filelock 4.3.0).
     razer, _ = kar.fragen_aus_soll(soll, "razer")
+    assert razer["runner"] == [{"id": "runner:namen", "namen": [
+        "ks-razer-test-1", "ks-razer-test-2", "ks-razer-vortest-1", "ks-razer-vortest-2",
+        "ks-razer-gate-1", "ks-razer-gate-2", "ks-razer-gate-3"]}]
     assert razer["befehle"] == befehle
     assert razer["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True
     assert razer["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
     mini, _ = kar.fragen_aus_soll(soll, "hans-mini")
+    assert mini["runner"] == [{"id": "runner:namen", "namen": [
+        "ks-mini-test-1", "ks-mini-test-2", "ks-mini-test-3", "ks-mini-test-4", "ks-mini-test-5", "ks-mini-test-6",
+        "ks-mini-vortest-1", "ks-mini-vortest-2",
+        "ks-mini-gate-1", "ks-mini-gate-2", "ks-mini-gate-3", "ks-mini-gate-4", "ks-mini-gate-5",
+        "ks-mini-gate-6", "ks-mini-gate-7", "ks-mini-gate-8", "ks-mini-gate-9", "ks-mini-gate-10",
+        "ks-mini-org-1", "ks-mini-org-2", "ks-mini-org-3", "ks-mini-org-4"]}]
     assert mini["befehle"] == befehle
     assert mini["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": "C:/ks/Bau_System"}]
     assert mini["anmeldung"] == ["gh", "claude", "codex", "opencode", "pi", "agy", "tailscale"]
@@ -1816,3 +1827,71 @@ def test_kind_abbruch_beendet_enkel_hinter_cmd(tmp_path):
                 warte_bis(lambda: griff.zustand() == TOT, 10, griff.meldung())
             if roh and roh[0]:
                 pk._win_api()["k"].CloseHandle(roh[0])
+
+
+# --------------------------------------------------------------------------- #
+# RV-6-W2 E5 (#4648): Zeile runner:namen gegen die Dienste actions.runner.*
+# --------------------------------------------------------------------------- #
+def test_runner_namen_gegen_dienste(monkeypatch, capsys):
+    # Festlegungen 2 und 4. Faengt: Vergleich am falschen Namensteil, Gross/klein empfindlich, Dienste ausserhalb
+    # der Frage gemeldet, fehlende Namen unsortiert, erfolgreicher Aufruf ohne Treffer als Messfehler, Daten aus der
+    # Frage im Befehl, sichtbares Fenster.
+    frage = _fragen(runner=[{"id": "runner:namen", "namen": ["ks-vortest-1", "ks-pc-2"]}])
+    dienste = ("actions.runner.acme.ks-pc-2\r\nactions.runner.acme.fremd-9\r\n"
+               "actions.runner.acme.KS-VORTEST-1\r\nKS_RUNNER_ENDE\r\n")
+    aufrufe = _ersatz(monkeypatch, {"powershell": lambda argv: (0, dienste)})
+    ergebnis = kar.sammle(frage, wurzel=WURZEL)
+    assert _ist(ergebnis) == {"runner:namen": "vorhanden"}
+    assert ergebnis[0]["lage"] == "gemessen"
+    argv, kw = aufrufe[0]
+    befehl = argv[argv.index("-Command") + 1]
+    assert "actions.runner.*" in befehl and "KS_RUNNER_ENDE" in befehl
+    assert "ks-vortest-1" not in befehl and "ks-pc-2" not in befehl
+    assert kw["stdin"] is subprocess.DEVNULL
+    assert kw.get("creationflags") == verborgen_kwargs().get("creationflags")
+    # Gross/klein egal; fehlender Name einzeln, Dienste ausserhalb der Frage nicht gemeldet
+    _ersatz(monkeypatch, {"powershell": lambda argv: (0, "actions.runner.acme.KS-PC-2\r\nKS_RUNNER_ENDE\r\n")})
+    assert _ist(kar.sammle(frage, wurzel=WURZEL)) == {"runner:namen": "fehlt: ks-vortest-1"}
+    # erfolgreicher Aufruf ohne Treffer: alle Namen fehlen, sortiert
+    _ersatz(monkeypatch, {"powershell": lambda argv: (0, "KS_RUNNER_ENDE\r\n")})
+    assert _ist(kar.sammle(frage, wurzel=WURZEL)) == {"runner:namen": "fehlt: ks-pc-2, ks-vortest-1"}
+    # Frage ohne Schluessel runner: keine Runner-Zeile, kein Aufruf
+    aufrufe = _ersatz(monkeypatch, {})
+    assert kar.sammle(_fragen(), wurzel=WURZEL) == [] and aufrufe == []
+
+
+def test_runner_abfrage_fehler_nie_fehlt(tmp_path, monkeypatch, capsys):
+    # Festlegungen 1 und 3. Faengt: Abfragefehler (Exit, fehlende/falsche Schlussmarke, fremde Zeile, nicht
+    # startbares PowerShell) als "fehlt" oder "vorhanden"; Programmausgabe in Ist oder Hinweis; Rechner ohne Eintrag
+    # oder ohne einen einzigen Namen als messbar.
+    frage = _fragen(runner=[{"id": "runner:namen", "namen": ["ks-pc-1"]}])
+
+    def weg(argv):
+        raise FileNotFoundError("powershell")
+
+    faelle = [
+        lambda argv: (1, "KS_RUNNER_ENDE\r\n"),
+        lambda argv: (0, "actions.runner.acme.ks-pc-1\r\n"),
+        lambda argv: (0, "fremde Zeile\r\nKS_RUNNER_ENDE\r\n"),
+        lambda argv: (0, "KS_RUNNER_ENDE\r\nactions.runner.acme.ks-pc-1\r\n"),
+        lambda argv: (0, "actions.runner.acme.ks-pc-1\r\nKS_RUNNER_ENDE\r\n" + GEHEIM + "\r\n"),
+        lambda argv: (0, GEHEIM + "\r\nKS_RUNNER_ENDE\r\n"),
+        weg,
+    ]
+    for antwort in faelle:
+        _ersatz(monkeypatch, {"powershell": antwort})
+        ergebnis = kar.sammle(frage, wurzel=WURZEL)
+        assert _ist(ergebnis) == {"runner:namen": None}, antwort
+        assert ergebnis[0]["lage"] == "nicht_messbar"
+        assert ergebnis[0]["hinweis"] == "Runner-Dienste nicht messbar"
+        _kein_geheimnis(ergebnis, capsys)
+    voll = {"runner_praefix": "p", "runner_test": ["x"], "runner_vortest": [], "runner_gate": []}
+    for name, daten in (("unbekannt", {"_zweck": "x", "rechner": {"anders": voll}}),
+                        ("leer", {"_zweck": "x", "rechner": {"leer": dict(voll, runner_test=[])}})):
+        pfad = tmp_path / "rechner.json"
+        pfad.write_text(json.dumps(daten), encoding="utf-8")
+        soll = {"schichten": {"grund": {}, "verbund": {
+                    "zusaetze": [{"id": "runner:namen", "soll": "vorhanden", "quelle": "q"}]}},
+                "rechner": {name: {}}}
+        fragen, vorab = kar.fragen_aus_soll(soll, name, pfad)
+        assert fragen["runner"] == [] and vorab.get("runner:namen") == "keine Runner-Namen in config/rechner.json"

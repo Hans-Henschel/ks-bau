@@ -100,6 +100,13 @@ def test_routinen_nach_rollen_verteilt():
         assert len(ids) == len(erwartet)
     assert [z["id"] for z in soll["rechner"]["hans02"]["zusaetze"]] == ["routine:KS_kurzlebig"]
     assert soll["rechner"]["hans-mini"]["zusaetze"] == soll["rechner"]["razer"]["zusaetze"] == []
+    # RV-6-W2 E5: genau die Runner-Zeile im Verbund, ohne Runner-Namen in der Soll-Datei.
+    zus = soll["schichten"]["verbund"]["zusaetze"]
+    assert [z["id"] for z in zus] == ["runner:namen"]
+    assert zus[0]["soll"] == "vorhanden"
+    assert "config/rechner.json" in zus[0]["quelle"]
+    assert all(f in zus[0]["quelle"] for f in ("runner_test", "runner_vortest", "runner_gate", "runner_org"))
+    assert not any("ks-" in z["quelle"] or "ks-" in z["soll"] for z in zus)
 
 
 def test_jede_abweichung_hat_grund_und_quelle():

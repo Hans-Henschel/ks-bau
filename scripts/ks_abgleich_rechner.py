@@ -515,8 +515,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
     return p.returncode, roh[0].decode("utf-8", "replace")
 
 
-# Ist-Sammler fuer acht Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer
-# sieben Programme, Pakete).
+# Ist-Sammler fuer neun Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer
+# sieben Programme, Pakete, Runner-Dienste).
 #
 # Laien-Ebene: Fragt den Rechner, auf dem er laeuft, was dort wirklich da ist, und schreibt nur auf, was er
 # sieht; er urteilt nicht.
@@ -526,7 +526,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # Funktion setzt.
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
 # pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name],
-# pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4; fehlt der Schluessel, wird keine Paket-Zeile gemessen).
+# pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4), runner [{id, namen}] (RV-6-W2 E5; fehlt der Schluessel, wird
+# keine Runner-Zeile gemessen).
 # Befehle: `shutil.which(name)` (Standardbibliothek, kein Unterprozess) ergibt "vorhanden" oder "fehlt".
 # Pakete (RV-6-W2 E4): erst die Interpreter-Pruefung (`shutil.which("python")`; leer oder nach normcase(realpath())
 # eine andere Datei als `sys.executable`: nicht messbar mit festem Hinweis), dann je Paket
@@ -547,6 +548,11 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # oder "nicht_messbar" (ist None, hinweis nennt die Ursache ohne Fremdinhalt). Ein Messfehler ist nie
 # "fehlt". Auf stderr steht je Schritt eine Zeile KS_ABGLEICH_SCHRITT. Keine Zeitkappe, stdin geschlossen,
 # Kindprogramme ueber _kind() (mit Strg-C unterbrechbar).
+# Runner (RV-6-W2 E5): ein `powershell.exe`-Aufruf ueber _kind (ohne Fenster), Kommando ohne Daten aus der Frage:
+# Get-Service -Name 'actions.runner.*', Vergleich mit dem Namensteil nach dem letzten Punkt, ohne Gross/klein.
+# Gemessen nur bei Exit 0, Schlussmarke KS_RUNNER_ENDE als letzter Zeile und davor nur Zeilen mit `actions.runner.`;
+# sonst nicht messbar, nie "fehlt" und nie "vorhanden". Ist "vorhanden" oder "fehlt: <Namen sortiert>"; Dienste
+# ausserhalb der Frage werden nicht gemeldet; kein Laufzustand, kein Programmausgabe-Text im Hinweis.
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -660,6 +666,28 @@ def sammle(fragen, wurzel=None):
         if anders:
             teile.append("anders: " + ", ".join(anders))
         zeile(zid, "; ".join(teile))
+
+    for f in fragen.get("runner", []):
+        zid = f["id"]
+        schritt("Runner " + zid)
+        namen = f["namen"]
+        if not namen:
+            zeile(zid, None, "keine Runner-Namen in der Frage")
+            continue
+        try:
+            code, text = _kind(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                "$ErrorActionPreference='Stop'; @(Get-Service -Name 'actions.runner.*') | "
+                                "ForEach-Object { $_.Name }; 'KS_RUNNER_ENDE'"], True)
+            zeilen = text.splitlines()
+            if code != 0 or not zeilen or zeilen[-1] != "KS_RUNNER_ENDE" or any(
+                    not z.startswith("actions.runner.") for z in zeilen[:-1]):
+                raise ValueError("Runner-Antwort ausserhalb des Vertrags")
+            gefunden = {z.rsplit(".", 1)[-1].casefold() for z in zeilen[:-1]}
+        except (OSError, ValueError):
+            zeile(zid, None, "Runner-Dienste nicht messbar")
+            continue
+        fehlt = sorted(n for n in namen if n.casefold() not in gefunden)
+        zeile(zid, "vorhanden" if not fehlt else "fehlt: " + ", ".join(fehlt))
 
     aufgaben = list(fragen["aufgaben"])
     if aufgaben:
@@ -920,7 +948,7 @@ def _pakete_aus_datei(ordner: Path, dateiname: str):
 
 
 def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=None):
-    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (acht Arten; MCP fragt der Aufrufer zentral).
+    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (neun Arten; MCP fragt der Aufrufer zentral).
 
     Rueckgabe (fragen, vorab): vorab = {id: Hinweis} fuer Zeilen, zu denen keine Frage formulierbar ist
     (kein Soll-Pfad, kein Ort, unbekannte Art); sie werden in ist_lokal() zu "nicht messbar".
@@ -931,9 +959,12 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
     Die Art `pypaket:<datei>` liest die Datei beim Aufruf aus WURZEL (`requirements-*.txt` im Wurzelordner, nur `name`
     oder `name==version`, ganze Kommentarzeilen und Leerzeilen) und legt in fragen["pakete"] einen Eintrag
     {id, pakete: [{name, pin}]} an; falscher Name, fehlende oder unlesbare Datei, fremde Form und eine Datei ohne
-    Paket-Zeile ergeben vorab[zid] mit festem Text ohne Datei-Inhalt."""
+    Paket-Zeile ergeben vorab[zid] mit festem Text ohne Datei-Inhalt.
+    Die Art `runner:namen` liest die Namen aus `config/rechner.json` ueber die gemerkten Rechner-Daten (`rd.holen()`,
+    kein zweites Lesen): runner_test, runner_vortest, runner_gate, runner_org in dieser Reihenfolge; fehlt der Rechner
+    oder ein einziger Name, ergibt das vorab[zid] mit festem Text."""
     fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False,
-              "anmeldung": [], "pakete": []}
+              "anmeldung": [], "pakete": [], "runner": []}
     vorab: dict = {}
     rd = _RechnerDaten(rechner_pfad, []) if rechner_daten is None else rechner_daten
     for z in soll_zeilen(soll, rechner):
@@ -986,6 +1017,19 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
                 vorab[zid] = hinweis
             elif pakete is not None:
                 fragen["pakete"].append({"id": zid, "pakete": pakete})
+        elif art == "runner":
+            daten = rd.holen()
+            eintrag = daten.get(rechner) if isinstance(daten, dict) else None
+            namen: list = []
+            if isinstance(eintrag, dict):
+                for feld in ("runner_test", "runner_vortest", "runner_gate", "runner_org"):
+                    werte = eintrag.get(feld)
+                    if isinstance(werte, list):
+                        namen += [w for w in werte if _text(w)]
+            if namen:
+                fragen["runner"].append({"id": zid, "namen": namen})
+            else:
+                vorab[zid] = "keine Runner-Namen in config/rechner.json"
         elif art != "mcp":
             vorab[zid] = "Soll-Art unbekannt"
     return fragen, vorab
@@ -1112,7 +1156,7 @@ def _ist_zeilen(zeilen, vorab, namen, mcp_hinweis, roh, ohne_roh, nicht_erreichb
 
 
 def ist_lokal(soll, rechner, rechner_pfad=RECHNER_DATEI, orca_befehl=None, wurzel=None, rechner_daten=None):
-    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (neun Soll-Arten), nur lesend.
+    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (zehn Soll-Arten), nur lesend.
 
     Laien-Ebene: Schaut nach, was auf diesem Rechner wirklich da ist, ohne zu bewerten.
     Technik, Ergebnisform (W2-3 und W2-4 setzen darauf auf): Liste in der Reihenfolge von soll_zeilen(), je Soll-Zeile
