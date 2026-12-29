@@ -2,6 +2,7 @@
 V5: Lastprobe bleibt dem Landen vorbehalten; dieser Auftrag landet nicht.
 """
 import copy
+import datetime
 import io
 import json
 import subprocess
@@ -87,6 +88,55 @@ def test_belegfaelle_blocken_vor_dem_schreiben(welt, capsys, fall):
     assert not welt.writes
     assert erwartet in aus["reason"]
     assert "Ersatz" in aus["reason"] and "Zeile" in aus["reason"]
+
+
+@pytest.mark.parametrize("fall", ["geklaert", "belege", "pfad", "semi", "etappe", "datum", "stopp", "luecken_url"])
+def test_ersatz_hinweis_fuehrt_ans_ziel(fall):
+    # Naechster Bestand: test_belegfaelle_blocken_vor_dem_schreiben prueft nur die Sperre,
+    # nicht, ob die empfohlene Korrektur anschliessend durchgeht.
+    heute = datetime.date(2026, 1, 1)
+    ticket = {"number": 731, "body": "", "comments": [kommentar(HAND, 1)]}
+    text = AUTO
+    if fall in ("geklaert", "belege", "pfad"):
+        zeile = (f"Geklärt: {URL}1 · Ursache gemessen mit {PR}" if fall == "geklaert" else
+                 "Belege: " + ("tests/messung.py" if fall == "pfad" else "Messung abgeschlossen mit " + PR))
+        text = chr(10).join([text, zeile])
+    elif fall == "semi":
+        ticket["comments"].append(kommentar("## Halt-Protokoll 2026-01-01 (ticket-731) — sitzung · semi", 2))
+    elif fall == "etappe":
+        text = chr(10).join([text, "Ergebnis: E2 umgesetzt"])
+    elif fall == "datum":
+        text = chr(10).join([text, "Termin: 2026-01-02"])
+    elif fall == "stopp":
+        text = chr(10).join([text, "Einreih-Stopp eingehalten"])
+    else:
+        ticket["comments"].append(kommentar(f"Wartet auf Hans: [wahl] {URL}2 E2 umgesetzt", 2))
+        text = chr(10).join([text, "Erledigt: wahl"])
+    maengel = sg.stand_maengel(ticket, text, heute=heute)
+    assert maengel
+    hinweis = chr(10).join(maengel)
+    if fall in ("geklaert", "belege", "pfad"):
+        assert "Umschreiben ohne ‚mess…‘ und ‚ables…‘" in hinweis
+        assert "auch in Pfaden" in hinweis
+        text = text.replace("gemessen", "ermittelt").replace("Messung abgeschlossen", "Ergebnis ermittelt").replace("messung.py", "ergebnis.py")
+    elif fall == "semi":
+        assert "Hans hakt ab (halte_tafel.py abhaken); `Geklärt:` hilft nicht." in hinweis
+        assert "Ersatz: Geklärt:" not in hinweis
+        ticket["comments"].append(kommentar("## Halt-Abhaken 2026-01-01 (ticket-731) — Zeile 2 · abgehakt", 3))
+    elif fall == "etappe":
+        assert "<Kennung> gelandet" in hinweis and "eigener Satz" in hinweis
+        text = text.replace("Ergebnis: E2 umgesetzt", "E2 gelandet")
+    elif fall == "datum":
+        assert "Datum" in hinweis.split("Ersatz: ", 1)[1]
+        text = text.replace("2026-01-02", "2026-01-01")
+    elif fall == "stopp":
+        assert len(maengel) == 1, maengel
+        assert "Sperrwort 'Stopp'" in hinweis
+        text = text.replace("Stopp", "Abbruch")
+    else:
+        assert f"Ersatz: Geklärt: {URL}2 ·" in hinweis
+        text = chr(10).join([text, f"Geklärt: {URL}2 · erledigt mit {PR}"])
+    assert sg.stand_maengel(ticket, text, heute=heute) == []
 
 
 def test_alle_maengel_auf_einmal(welt, capsys):
