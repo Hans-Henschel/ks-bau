@@ -309,6 +309,17 @@ def test_selbst_commit_pfad_mit_ungueltigem_utf8_wird_gemeldet(ticket_ordner, mo
     _git(ticket_ordner, "commit", "-q", "-m", "Bauer selbst")
     roh = b"plan/bad" + bytes([0xff]) + b".e2-runde1.md" + bytes([0])
     echt = g._git_im_ordner
+    echt_run = g.subprocess.run
+
+    def blob_fuer_gefaelschten_pfad(args, **kw):
+        # Der erfundene Diff-Pfad braucht auch einen erfundenen HEAD-Blob:
+        # commit_node prueft seit #5884 den committierten Inhalt, nicht den Ordner.
+        if args[:2] == ["git", "show"] and args[2].endswith(
+                ":" + roh[:-1].decode("utf-8", "surrogateescape")):
+            return types.SimpleNamespace(returncode=0, stdout=b"Rundenbrief", stderr=b"")
+        return echt_run(args, **kw)
+
+    monkeypatch.setattr(g.subprocess, "run", blob_fuer_gefaelschten_pfad)
 
     def gefaelscht(wurzel, *args, **kw):
         if args and args[0] == "diff" and "--name-only" in args:

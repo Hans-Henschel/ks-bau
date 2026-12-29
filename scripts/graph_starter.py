@@ -3244,18 +3244,21 @@ def stopp(args) -> int:
 
 
 def _hinweis_teilende_im_faden(gp, werte) -> bool:
-    """Endete der Faden mit unlesbarem Pruef-Bericht vor `abschluss_node`?
-    Lesbare Hinweise sperren die Landung nicht. Gleiche Bedingung wie in
+    """Endete der Faden mit unlesbarem Bericht/ungesichteten Hinweisen vor Abschluss?
+    Auch ein Router-`go` nach NO-GO kann dieses Teil-Ende erreichen. Wie in
     `graph_prototype_w_graph2.main()`, nur aus den Faden-Werten gelesen —
     bis auf `not _naechste` (kein Knoten mehr offen): das muss der Aufrufer
     selbst sichern, heute durch den Guard `stand["ende"]` in `status`."""
     w = werte or {}
     return bool(
         not w.get("abbruch_grund") and not w.get("abschluss_ergebnis")
-        and w.get("pruefen_verdict") == "GO"
-        and w.get("pruefen_returncode") == 0
+        and ((w.get("pruefen_verdict") == "GO"
+              and w.get("pruefen_returncode") == 0)
+             or gp._router_urteil_bindet_nicht(w))
         and gp._teile.station_lief(w.get("teil"), "pruefung")
-        and gp._abschluss_bereit(w) and gp._hinweise_unlesbar(w))
+        and gp._abschluss_bereit(w)
+        and (gp._hinweise_unlesbar(w)
+             or w["pruefen_report"].get("router_lektuere_noetig") is True))
 
 
 def status(args) -> int:
@@ -3414,10 +3417,12 @@ def status(args) -> int:
         if eigener_stand and stand["ende"]:
             if not steuere["fehler"] and _hinweis_teilende_im_faden(
                     gp, steuere.get("werte")):
-                # Fail-closed (WFB-AUDIT-00): unlesbarer Bericht, kein Abschluss.
+                # Fail-closed (WFB-AUDIT-00): offene Lektuere, kein Abschluss.
+                grund = ("Prüf-Bericht nicht lesbar"
+                         if gp._hinweise_unlesbar(steuere["werte"])
+                         else "Prüf-Funde vor der Landung einordnen")
                 _status_zeile("Zustand: fertig — Teil-Ende vor abschluss_node "
-                              "(Prüf-Bericht nicht lesbar); nach Lesen des Rohbefunds "
-                              "`--von landung`.")
+                              "(%s); nach Lesen des Rohbefunds `--von landung`." % grund)
                 _reibung_zeile()
                 return 0
             _status_zeile("Zustand: fertig — der Graph hat sein Ende erreicht.")
