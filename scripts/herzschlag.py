@@ -426,9 +426,9 @@ def _job_anlegen():
     return Job()
 
 
-def _im_job_starten(befehl, aus, fehl, job):
+def _im_job_starten(befehl, aus, fehl, job, *, stdin=subprocess.DEVNULL, **popen):
     from job_objekt import CREATE_SUSPENDED
-    p = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=aus, stderr=fehl,
+    p = subprocess.Popen(befehl, stdin=stdin, stdout=aus, stderr=fehl, **popen,
                          **verborgen_kwargs(CREATE_SUSPENDED))
     try:
         import psutil
@@ -502,26 +502,38 @@ def _windows_baum_beenden(job, p):
               (ende.returncode, einzeilig), file=sys.stderr)
 
 
-def _lauf(befehl, sekunden, was):
+def _lauf(befehl, sekunden, was, *, eingabe=None, cwd=None, umgebung=None):
     """Dateien statt Rohre: ein Enkel kann die Rueckkehr nicht aufhalten.
 
     `sendegrund` traegt die bisherige kurze Orca-Rueckgabe neben dem Lauf-Fehler.
+    `eingabe` (Bytes) geht als stdin aus einer Datei an das Kind, sonst DEVNULL.
     """
     unterbrechung = None
     job = None
     try:
-        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl:
+        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehl, \
+                tempfile.TemporaryFile() as ein:
+            popen = {}
+            if eingabe is not None:
+                ein.write(eingabe)
+                ein.seek(0)
+                popen["stdin"] = ein
+            if cwd is not None:
+                popen["cwd"] = cwd
+            if umgebung is not None:
+                popen["env"] = umgebung
             if os.name == "nt":
                 try:
                     job = _job_anlegen()
-                    p = _im_job_starten(befehl, aus, fehl, job)
+                    p = _im_job_starten(befehl, aus, fehl, job, **popen)
                 except Exception as exc:
                     fehler = HerzschlagFehler("%s scheitert: %s: %s" %
                                              (was, type(exc).__name__, exc))
                     fehler.sendegrund = "%s: %s" % (type(exc).__name__, exc)
                     raise fehler from None
             else:
-                p = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=aus, stderr=fehl,
+                popen.setdefault("stdin", subprocess.DEVNULL)
+                p = subprocess.Popen(befehl, stdout=aus, stderr=fehl, **popen,
                                      start_new_session=os.name != "nt", **verborgen_kwargs())
             try:
                 p.wait(timeout=sekunden)
@@ -615,6 +627,46 @@ def _nachricht(nr, url, text, verspaetung_min):
     return "\n".join(zeilen)
 
 
+# ---------------------------------------------------------------- Weiche #6007
+
+
+def _weiche(kommentar_id, text, marke):
+    """Regel und Modell aus scripts/weck_weiche.py; jeder Fehler weckt."""
+    try:
+        import weck_weiche
+        return weck_weiche.entscheiden(kommentar_id, text, marke, lauf=_lauf)
+    except Exception as exc:
+        sys.stderr.write("FEHLER: Weck-Weiche: %s\n" % type(exc).__name__)
+        return {"ablegen": False, "weiche_grund": "weiche_fehler: %s" % type(exc).__name__,
+                "weiche_s": None, "modell_grund": None}
+
+
+def _ablegen(empfaenger, entscheidung, *, ticket, kommentar_id, url, erstellt, text):
+    """True nur bei sicher geschriebenem Listen-Eintrag; sonst wird geweckt."""
+    try:
+        import weck_weiche
+        return weck_weiche.ablegen(
+            empfaenger, kommentar_id, quelle_ticket=ticket, link=url, erstellt=erstellt,
+            vorschau=_vorschau(text), grund=entscheidung["weiche_grund"],
+            modell_grund=entscheidung["modell_grund"])
+    except Exception as exc:
+        sys.stderr.write("FEHLER: Weck-Liste: %s\n" % type(exc).__name__)
+        return False
+
+
+def _mit_liste(nr, koerper):
+    """(Weckruf samt ungelesener Liste, Merk-Aufruf fuer NACH dem gelungenen Versand)."""
+    try:
+        import weck_weiche
+        block, ids = weck_weiche.ausgabe(nr)
+    except Exception as exc:
+        sys.stderr.write("FEHLER: Weck-Liste nicht gelesen: %s\n" % type(exc).__name__)
+        return koerper, lambda: None
+    if block is None:
+        return koerper, lambda: None
+    return koerper + "\n" + block, lambda: weck_weiche.gelesen_markieren(nr, ids)
+
+
 # ---------------------------------------------------------------- ereignis
 
 
@@ -704,15 +756,29 @@ def _direkt_zustellen(*, ticket, kommentar_id, url, erstellt, autor, text):
         print("ereignis: Kommentar %s an #%s eigen; nichts gesendet"
               % (felder["kommentar_id"], felder["ticket"]))
         return 0, "eigen"
+    entscheidung = _weiche(felder["kommentar_id"], felder["text"], marken_sitzung)
+    if entscheidung["ablegen"] and not _ablegen(
+            felder["ticket"], entscheidung, ticket=felder["ticket"], kommentar_id=felder["kommentar_id"],
+            url=felder["url"], erstellt=felder["erstellt"], text=felder["text"]):
+        entscheidung = dict(entscheidung, ablegen=False, weiche_grund="ablage_fehler")
+    basis.update(weiche_grund=entscheidung["weiche_grund"], weiche_s=entscheidung["weiche_s"])
+    if entscheidung["ablegen"]:
+        _protokoll_schreiben({**basis, "ergebnis": "abgelegt", "grund": entscheidung["weiche_grund"],
+                              "sitzung": sitzung, "verzug_s": None})
+        print("ereignis: Kommentar %s an #%s abgelegt (%s); nichts gesendet"
+              % (felder["kommentar_id"], felder["ticket"], entscheidung["weiche_grund"]))
+        return 0, "abgelegt"
     verspaetung = _verspaetung_minuten(_jetzt().timestamp() - erstellt)
     betreff = "Neuer Kommentar an ticket-%s: %s" % (felder["ticket"], _vorschau(felder["text"]))
-    koerper = _nachricht(felder["ticket"], felder["url"], felder["text"], verspaetung)
+    koerper, gelesen = _mit_liste(felder["ticket"], _nachricht(
+        felder["ticket"], felder["url"], felder["text"], verspaetung))
     fehler = _orca_senden(sitzung, betreff, koerper)
     if fehler is not None:
         _protokoll_schreiben({**basis, "ergebnis": "unzugestellt", "grund": fehler,
                               "sitzung": sitzung, "verzug_s": None})
         sys.stderr.write("FEHLER: Nachricht an %s nicht gesendet: %s\n" % (sitzung, fehler))
         return 1, "unzugestellt"
+    gelesen()
     zugestellt = _jetzt()
     verzug = zugestellt.timestamp() - erstellt
     _protokoll_schreiben({**basis, "zugestellt": zugestellt.isoformat(),
@@ -1011,9 +1077,23 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
             return ("eigen" if eigen else "planer_nicht_hier",
                     "Planer-Sitzungsmarke" if eigen else "Planer nicht oertlich gelistet", False)
         basis["sitzung"] = kandidaten[planer]
+        if not trocken:
+            entscheidung = _weiche(kommentar_id, sachtext, marke)
+            if entscheidung["ablegen"] and not _ablegen(
+                    planer, entscheidung, ticket=ticket, kommentar_id=kommentar_id, url=url,
+                    erstellt=erstellt, text=sachtext):
+                entscheidung = dict(entscheidung, ablegen=False, weiche_grund="ablage_fehler")
+            basis.update(weiche_grund=entscheidung["weiche_grund"], weiche_s=entscheidung["weiche_s"])
+            if entscheidung["ablegen"]:
+                return "abgelegt", entscheidung["weiche_grund"], False
         betreff = "Neuer Kommentar an ticket-%s: %s" % (ticket, _vorschau(sachtext))
         koerper = _planer_nachricht(ticket, url, sachtext, erstellt)
-        fehler = None if trocken else _orca_senden(kandidaten[planer], betreff, koerper)
+        fehler = None
+        if not trocken:
+            koerper, gelesen = _mit_liste(planer, koerper)
+            fehler = _orca_senden(kandidaten[planer], betreff, koerper)
+            if fehler is None:
+                gelesen()
         return "unzugestellt" if fehler else "gesendet", fehler, fehler is not None
 
     try:
@@ -1231,6 +1311,12 @@ def cmd_lage(args):
               % ", ".join("#" + t for t in tickets))
     else:
         print("Ohne Sitzung (letzte 24 h): keine")
+    try:
+        import weck_weiche
+        for text in weck_weiche.lage_zeilen(zeilen, jetzt.timestamp()):
+            print(text)
+    except Exception as exc:
+        print("FEHLER: Weiche nicht gelesen: %s" % type(exc).__name__, file=sys.stderr)
     _planer_lage(jetzt)
     return 0
 

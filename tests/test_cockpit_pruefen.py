@@ -1729,7 +1729,7 @@ def test_herz_echt_stabil_ohne_wartend(pruefer, tmp_path, monkeypatch, abweichun
     p.ziel = tmp_path
     zeit = '2026-12-01T12:00:00+00:00'
     epoch = pruefer.datetime.fromisoformat(zeit).timestamp()
-    namen = ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'sonstige')
+    namen = ('gesendet', 'eigen', 'gefiltert', 'keine_sitzung', 'unzugestellt', 'fehler', 'abgelegt', 'sonstige')
     zaehlung = dict.fromkeys(namen, 0)
     a = {'lage_grund': None, 'protokoll': {
         'zeilen': 1, 'unlesbar': 0, 'letzter': epoch, 'versand': epoch,
@@ -1774,7 +1774,7 @@ def test_herz_protokoll_unabhaengig_zaehlt_eigen_nicht_mit_der_funktion_der_quel
     pfad.write_text(chr(10).join([*zeilen, '{kaputt', letzte]) + chr(10) + '{"zeit": "halb', encoding='utf-8')
     w = pruefer.Probe.herz_protokoll_unabhaengig(pfad, jetzt.timestamp())
     assert (w['zeilen'], w['unlesbar'], w['verspaetet']) == (6, 1, 1)
-    assert w['zaehlung'] == {'gesendet': 2, 'eigen': 1, 'gefiltert': 1, 'keine_sitzung': 0, 'unzugestellt': 0, 'fehler': 0, 'sonstige': 1}
+    assert w['zaehlung'] == {'gesendet': 2, 'eigen': 1, 'gefiltert': 1, 'keine_sitzung': 0, 'unzugestellt': 0, 'fehler': 0, 'abgelegt': 0, 'sonstige': 1}
     assert w['versand'] == (jetzt - timedelta(hours=1)).timestamp() and w['verzug'] == 10 and w['letzter'] == (jetzt - timedelta(hours=0.5)).timestamp()
 
 

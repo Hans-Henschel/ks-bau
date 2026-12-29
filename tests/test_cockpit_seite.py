@@ -5524,7 +5524,7 @@ def herz_daten(**aenderungen):
             "endzeile_unvollstaendig_seit_s": None, "letzter_eintrag": jetzt.isoformat(),
             "letzte_zustellung": {"zeit": jetzt.isoformat(), "ticket": "2818", "verzug_s": 12.3},
             "zaehlung_24h": {"gesendet": 10, "eigen": 4, "gefiltert": 3, "keine_sitzung": 2,
-                "unzugestellt": 0, "fehler": 0, "sonstige": 0}, "verspaetet_24h": 1},
+                "unzugestellt": 0, "fehler": 0, "abgelegt": 0, "sonstige": 0}, "verspaetet_24h": 1},
     }
     for pfad, wert in aenderungen.items():
         ziel = daten
@@ -5677,7 +5677,7 @@ def test_ro_herz_vorhandene_leere_datei_sagt_noch_keine_zeilen_nicht_fehlt(glanc
     kachel = herz_kachel(glance_herz, herz_daten(
         protokoll__zeilen=0, protokoll__letzter_eintrag=None, protokoll__letzte_zustellung=None,
         protokoll__zaehlung_24h={"gesendet": 0, "eigen": 0, "gefiltert": 0, "keine_sitzung": 0,
-                                 "unzugestellt": 0, "fehler": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
+                                 "unzugestellt": 0, "fehler": 0, "abgelegt": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
         empfang__geprueft=0, empfang__angekommen=0, empfang__gelesen=0))
     text = herz_text(kachel)
     assert "noch keine Zeilen" in text and "Protokoll fehlt" not in text
@@ -5726,7 +5726,7 @@ def test_ro_herz_protokoll_nur_aus_beschaedigten_zeilen_ist_rot_mit_zaehler_nich
     kachel = herz_kachel(glance_herz, herz_daten(
         protokoll__zeilen=0, protokoll__unlesbar=3, protokoll__letzter_eintrag=None, protokoll__letzte_zustellung=None,
         protokoll__zaehlung_24h={"gesendet": 0, "eigen": 0, "gefiltert": 0, "keine_sitzung": 0,
-                                 "unzugestellt": 0, "fehler": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
+                                 "unzugestellt": 0, "fehler": 0, "abgelegt": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
         empfang__geprueft=0, empfang__angekommen=0, empfang__gelesen=0))
     assert herz_rot_zeilen(kachel) == ["unlesbare Protokollzeilen: 3"]
     assert "keine lesbaren Zeilen" in herz_text(kachel) and "noch keine Zeilen" not in herz_text(kachel)
@@ -5737,7 +5737,7 @@ def test_ro_herz_protokoll_nur_mit_alter_unvollstaendiger_endzeile_ist_rot_sicht
         protokoll__zeilen=0, protokoll__unlesbar=0, protokoll__endzeile_unvollstaendig_seit_s=600.0,
         protokoll__letzter_eintrag=None, protokoll__letzte_zustellung=None,
         protokoll__zaehlung_24h={"gesendet": 0, "eigen": 0, "gefiltert": 0, "keine_sitzung": 0,
-                                 "unzugestellt": 0, "fehler": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
+                                 "unzugestellt": 0, "fehler": 0, "abgelegt": 0, "sonstige": 0}, protokoll__verspaetet_24h=0,
         empfang__geprueft=0, empfang__angekommen=0, empfang__gelesen=0))
     assert herz_rot_zeilen(kachel) == ["letzte Protokollzeile unvollständig seit 10.0 min – nicht prüfbar"]
     assert "noch keine Zeilen" in herz_text(kachel)

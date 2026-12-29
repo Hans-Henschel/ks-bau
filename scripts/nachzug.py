@@ -625,6 +625,19 @@ def angebote_zeile(cwd, nachmerken=None, *, abschluss=None):
     return "\n".join(zeilen) or None
 
 
+def _weck_liste(cwd):
+    """#6007: (abgelegte Kommentare dieses Tickets oder None, Merk-Aufruf). Gilt in jeder Rolle."""
+    try:
+        nr = _ticket_nr(_auftrag_ordner(cwd), cwd)
+        if nr is None:
+            return None, None
+        import weck_weiche
+        block, ids = weck_weiche.ausgabe(nr)
+    except Exception:  # Hook-Grenze (HF32): stumm, nichts wird als gelesen markiert.
+        return None, None
+    return block, lambda: weck_weiche.gelesen_markieren(nr, ids)
+
+
 def _lesen_und_melden(daten):
     if "agent_id" in daten:
         return
@@ -651,10 +664,16 @@ def _lesen_und_melden(daten):
     if any(teile):
         for spur, _ in abschluss:
             teile.append(spur("Hook-Ausgabe"))
+    weck_gelesen = None
+    if os.environ.get(STILL_ENV) != "1":
+        block, weck_gelesen = _weck_liste(cwd)
+        teile.append(block)
     text = "\n".join(t for t in teile if t)
     if text:
         _ausgabe_hook(text)
         sys.stdout.flush()                         # scheitert das Leeren, wird nicht gemerkt (Fehler steigt laut)
+    if weck_gelesen:
+        weck_gelesen()                             # erst nach der echten Ausgabe
     if nachmerken:
         for spur, _ in abschluss:
             if fehler := spur("Merken"):

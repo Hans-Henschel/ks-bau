@@ -1,0 +1,218 @@
+"""Warteliste am Herzschlag (#6007, W-WECK-2).
+
+Faengt Zustandswechsel aus nachgebauten gh-Antworten, einmaliges Wecken, Frist und Fehlerwege;
+`gh` und `orca` sind an der Naht `herzschlag._lauf` ersetzt. Faengt nicht das echte
+Mergify-Verhalten oder echtes Wecken.
+"""
+import datetime
+import json
+import subprocess
+
+import pytest
+
+import herzschlag as hz
+import herzschlag_dauer as hd
+
+REPO = "owner/name"
+START = datetime.datetime(2026, 12, 29, 12, tzinfo=datetime.timezone.utc)
+
+
+def pr(state="OPEN", label=False, number=123, kopf="ticket/55-bau"):
+    return {"number": number, "state": state, "headRefName": kopf,
+            "labels": [{"name": "dequeued"}] if label else []}
+
+
+class Welt:
+    def __init__(self, tmp_path, monkeypatch):
+        import weck_warten
+        self.ww = weck_warten
+        self.mp = monkeypatch
+        self.ablage = tmp_path / "ablage_zustand"
+        root = tmp_path / "worktrees"
+        (root / "867").mkdir(parents=True)
+        monkeypatch.setenv("KS_WORKTREES_ROOT", str(root))
+        monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+        monkeypatch.setenv("KS_ABLAGE_ORDNER", str(self.ablage))
+        monkeypatch.setenv("KS_ORCA_BIN", "orca-test")
+        monkeypatch.setenv("KS_GH_BIN", "gh-test")
+        self.jetzt = START
+        monkeypatch.setattr(weck_warten, "_jetzt", lambda: self.jetzt)
+        monkeypatch.setattr(weck_warten, "_naechste", 0.0)
+        monkeypatch.setattr(weck_warten, "_gesendet", set())
+        monkeypatch.setattr(hz, "_lauf", self.lauf)
+        self.gh = pr()
+        self.gh_fehler = False
+        self.sitzung = True
+        self.sendefehler = False
+        self.sends = []
+        self.gh_aufrufe = []
+        assert hd.sperre_setzen(False)
+
+    def lauf(self, befehl, sekunden, was):
+        if befehl[0] == "gh-test":
+            assert sekunden == hz.GH_SEKUNDEN
+            self.gh_aufrufe.append(befehl[1:])
+            if self.gh_fehler:
+                raise hz.HerzschlagFehler("gh kaputt")
+            return subprocess.CompletedProcess(befehl, 0, json.dumps(self.gh), "")
+        if befehl[1:3] == ["agent", "list"]:
+            agents = [{"orcaSessionId": "ses-867"}] if self.sitzung else []
+            return subprocess.CompletedProcess(befehl, 0, json.dumps({"result": {"agents": agents}}), "")
+        if self.sendefehler:
+            exc = hz.HerzschlagFehler("Versand kaputt")
+            exc.sendegrund = "Versand kaputt"
+            raise exc
+        self.sends.append(dict(zip(befehl[3::2], befehl[4::2])))
+        return subprocess.CompletedProcess(befehl, 0, "", "")
+
+    def eintragen(self, art="pr", nr=123, *mehr):
+        return self.ww.main(["eintragen", "867", "--auf", art, "--repo", REPO, "--nr", str(nr), *mehr])
+
+    def takt(self):
+        self.ww._naechste = 0.0  # die 300-s-Pause ist im Test vorbei
+        self.ww.takt(gesperrt=lambda: hd.ist_gesperrt(melder=lambda _: None))
+
+    def eintrag(self):
+        [wert] = json.loads((self.ablage / "weck_warteliste.json").read_text(
+            encoding="utf-8"))["eintraege"].values()
+        return wert
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    return Welt(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("art", ["pr", "ticket"])
+def test_gelandet_weckt_genau_einmal(welt, art):
+    welt.gh = pr() if art == "pr" else [pr()]
+    nr = 123 if art == "pr" else 55
+    assert welt.eintragen(art, nr) == 0
+    welt.takt()
+    assert welt.sends == []
+    fertig = pr("MERGED")
+    welt.gh = fertig if art == "pr" else [pr("CLOSED", number=100), fertig,
+                                          pr(number=999, kopf="ticket/555-fremd")]
+    welt.takt()
+    welt.takt()
+    [nachricht] = welt.sends
+    assert nachricht["--to"] == "orca_session_id:ses-867"
+    assert "gelandet" in nachricht["--subject"]
+    assert welt.eintrag()["ausgang"] == "gelandet"
+    if art == "ticket":
+        assert welt.gh_aufrufe[-1] == [
+            "pr", "list", "--repo", REPO, "--state", "all", "--search", "head:ticket/55-",
+            "--limit", "100", "--json", "number,state,labels,headRefName"]
+    # Schon entschieden: nichts eintragen.
+    vorher = welt.eintrag()
+    assert welt.eintragen(art, nr) == 0
+    assert welt.eintrag() == vorher
+
+
+@pytest.mark.parametrize("art,stand", [
+    ("pr", pr("CLOSED")), ("pr", pr(label=True)),
+    ("ticket", [pr("MERGED", number=100), pr("CLOSED")]), ("ticket", [pr(label=True)]),
+])
+def test_geschlossen_oder_neues_label_scheitert(welt, art, stand):
+    from welle_merge import MERGIFY_AUSTRITT_LABEL
+    assert welt.ww.AUSTRITT_LABEL == MERGIFY_AUSTRITT_LABEL
+    welt.gh = pr() if art == "pr" else [pr()]
+    assert welt.eintragen(art, 123 if art == "pr" else 55) == 0
+    welt.gh = stand
+    welt.takt()
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["ausgang"] == "gescheitert"
+
+
+def test_altes_label_weckt_nicht(welt):
+    welt.gh = pr(label=True)
+    assert welt.eintragen() == 0
+    assert welt.eintrag()["label_beim_eintrag"] is True
+    welt.takt()
+    assert welt.sends == []
+    assert welt.eintrag()["geweckt"] is None
+
+
+def test_frist_weckt(welt):
+    assert welt.eintragen("pr", 123, "--frist-stunden", "2") == 0
+    welt.jetzt = START + datetime.timedelta(hours=1, minutes=59)
+    welt.takt()
+    assert welt.sends == []
+    welt.gh_fehler = True
+    welt.jetzt = START + datetime.timedelta(hours=2)
+    welt.takt()
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["ausgang"] == "frist"
+
+
+@pytest.mark.parametrize("antwort", [
+    [pr("MERGED", number=n) for n in range(1, 101)], {"keine": "liste"},
+    [{"number": 1, "state": "MERGED"}], [],
+])
+def test_unvollstaendige_pr_liste_meldet_nie_gelandet(welt, antwort):
+    welt.gh = [pr()]
+    assert welt.eintragen("ticket", 55) == 0
+    welt.gh = antwort
+    welt.takt()
+    assert welt.sends == []
+    eintrag = welt.eintrag()
+    assert eintrag["geweckt"] is None
+    assert bool(eintrag["letzter_fehler"]) is (antwort != [])
+
+
+@pytest.mark.parametrize("fall", ["keine_sitzung", "sendefehler"])
+def test_ohne_sitzung_bleibt_offen(welt, fall):
+    assert welt.eintragen() == 0
+    welt.gh = pr("MERGED")
+    welt.sitzung = fall != "keine_sitzung"
+    welt.sendefehler = fall == "sendefehler"
+    welt.takt()
+    assert welt.sends == []
+    assert welt.eintrag()["geweckt"] is None and welt.eintrag()["letzter_fehler"]
+    welt.sitzung, welt.sendefehler = True, False
+    welt.takt()
+    assert len(welt.sends) == 1
+    assert welt.eintrag()["geweckt"] and welt.eintrag()["letzter_fehler"] is None
+
+
+def test_fehler_und_stillstand_halten_den_lauf_nicht_an(welt):
+    class Ende(Exception):
+        pass
+
+    takte = []
+
+    class Abfrager:
+        letzter_kommentar_id = None
+
+        def takt(self):
+            takte.append(1)
+            welt.ww._naechste = 0.0
+            if len(takte) > 2:
+                raise Ende
+
+    assert welt.eintragen() == 0
+    welt.gh = pr("MERGED")
+    welt.mp.setattr(hd, "_stand_lesen", lambda: "stand")
+    welt.mp.delenv(hd.STAND_ENV, raising=False)
+    uhr = [0.0]
+
+    def schlaf(sekunden):
+        uhr[0] += sekunden
+
+    assert hd.sperre_setzen(True)
+    welt.gh_aufrufe.clear()
+    with pytest.raises(Ende):
+        hd.lauf_takte(Abfrager(), uhr=lambda: uhr[0], schlaf=schlaf)
+    assert welt.gh_aufrufe == [] and welt.sends == []
+
+    assert hd.sperre_setzen(False)
+    (welt.ablage / "weck_warteliste.json").write_text("{kaputt", encoding="utf-8")
+    takte.clear()
+    with pytest.raises(Ende):
+        hd.lauf_takte(Abfrager(), uhr=lambda: uhr[0], schlaf=schlaf)
+    assert len(takte) == 3
+    protokoll = (welt.ablage / hd.PROTOKOLL_NAME).read_text(encoding="utf-8")
+    assert "dauer_warteliste_fehler" in protokoll
+    assert (welt.ablage / "weck_warteliste.json").read_text(encoding="utf-8") == "{kaputt"
