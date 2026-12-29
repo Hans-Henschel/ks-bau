@@ -7,7 +7,66 @@ Paket). tests/conftest.py setzt den Repo-Root bereits in sys.path -> der Import
 `from scripts.hooks.checks.git_stash import uses_git_stash` funktioniert direkt,
 identisch zu jedem anderen `import scripts.x.y`-Pfad in dieser Suite.
 """
+import builtins
+import hashlib
+import io
+import json
+import runpy
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
 from scripts.hooks.checks.git_stash import evaluate, uses_git_stash
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Zustaende und echter Haken sichern die Verlustpruefung ab.",
+    zustaendig="Ticket #6035",
+)
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True,
+        stdin=subprocess.DEVNULL, timeout=30,
+    ).stdout.decode("utf-8", "replace")
+
+
+def _hook(command, cwd, tool="Bash", script=None):
+    if script is None:
+        script = Path(__file__).resolve().parents[1] / "scripts/hooks/stash_block.py"
+    return subprocess.run(
+        [sys.executable, str(script)], check=False, input=json.dumps({
+            "tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd),
+        }).encode(), capture_output=True, timeout=60,
+    )
+
+
+def test_verwerfen_echter_haken_rot_und_gruen(tmp_path):
+    # Verify RED: bisher lief reset --hard trotz ungesicherter Datei durch.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.name", "test")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    (repo / "f").write_text("eins\n")
+    _git(repo, "add", "f")
+    _git(repo, "commit", "-qm", "eins")
+    green = _hook("git reset --hard", repo)
+    assert green.returncode == 0, green.stderr
+    (repo / "f").write_text("zwei\n")
+    red = _hook("git reset --hard", repo)
+    assert red.returncode == 2, (red.stdout, red.stderr)
+    reason = json.loads(red.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    # V7: Windows-Textausgabe uebersetzt LF zu CRLF; Inhalt bleibt exakt gleich.
+    assert reason == red.stderr.decode().replace("\r\n", "\n")
+    assert "1" in reason and str(repo) in reason
+    assert "_runtime/" in reason and "git checkout -- <datei>" in reason
+    assert "git stash" not in reason
+    assert (repo / "f").read_text() == "zwei\n"
 
 # Pflicht-Block-Faelle (Bauplan EBENE B, Codex-Auflage 5/6/2/9).
 BLOCK_CASES = [
@@ -305,3 +364,321 @@ def test_rekursionstiefe_begrenzt():
     # Kuenstlich tief verschachtelt - darf nicht crashen, liefert False jenseits der
     # Rekursionsgrenze (Guardrail 1:1 zu checks/secret.py).
     assert uses_git_stash("git stash", _depth=10) is False
+
+
+def _schreib(repo, name, text="zwei\n"):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _abdruck(repos):
+    result = {}
+    for repo in repos:
+        data = [_git(repo, "for-each-ref"), _git(repo, "ls-files", "-s"), _git(repo, "rev-parse", "HEAD")]
+        for path in sorted(repo.rglob("*")):
+            if ".git" not in path.relative_to(repo).parts and path.is_file():
+                data.append(path.relative_to(repo).as_posix() + hashlib.sha256(path.read_bytes()).hexdigest())
+        result[str(repo)] = hashlib.sha256("\n".join(data).encode()).hexdigest()
+    return result
+
+
+@pytest.fixture(scope="module")
+def verwerfen_repos(tmp_path_factory):
+    # V2: alle Vergleichs-Repos nur einmal; kein Verwerf-Befehl wird ausgefuehrt.
+    root = tmp_path_factory.mktemp("verwerfen mit platz")
+    states = ("sauber", "geaendert", "vorgemerkt", "unversioniert", "ignoriert", "geloescht", "AD", "MD")
+    repos = {}
+    for state in states:
+        repo = root / state / "repo"
+        repo.mkdir(parents=True)
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "config", "core.autocrlf", "false")
+        _git(repo, "config", "user.name", "test")
+        _git(repo, "config", "user.email", "test@example.invalid")
+        for name, text in ((".gitignore", "ign/\n"), ("f", "eins\n"), ("g", "eins\n"), ("sub/s", "eins\n")):
+            _schreib(repo, name, text)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "eins")
+        _git(repo, "checkout", "-qb", "other")
+        _schreib(repo, "u", "aus other\n")
+        _schreib(repo, "ign/target", "aus other\n")
+        _git(repo, "add", "-f", "u", "ign/target")
+        _git(repo, "commit", "-qm", "other")
+        # Gewoehnlicher Zweig-Wechsel, kein verwerfender Git-Aufruf.
+        _git(repo, "checkout", "-q", "main")
+        wt = root / state / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "wtz", str(wt))
+        for folder in (repo, wt):
+            if state in ("geaendert", "vorgemerkt", "MD"):
+                _schreib(folder, "f")
+                _schreib(folder, "sub/s")
+            if state in ("vorgemerkt", "MD"):
+                _git(folder, "add", "f", "sub/s")
+            if state == "unversioniert":
+                _schreib(folder, "u")
+                _schreib(folder, "neu/n")
+            if state == "ignoriert":
+                _schreib(folder, "ign/x")
+                _schreib(folder, "ign/target")
+            if state == "geloescht":
+                (folder / "f").unlink()
+            if state == "AD":
+                _schreib(folder, "a")
+                _git(folder, "add", "a")
+                (folder / "a").unlink()
+            if state == "MD":
+                (folder / "f").unlink()
+        repos[state] = (repo, wt)
+    all_repos = [p for pair in repos.values() for p in pair]
+    before = _abdruck(all_repos)
+    yield repos
+    assert _abdruck(all_repos) == before, "Pruefung hat Repos veraendert"
+
+
+def _vergleich_55():
+    # W12-P/R20 faelle(), unveraendertes Soll; nur portable Pfad-Platzhalter.
+    cases = []
+    def paar(command, state, cwd="repo"):
+        cases.extend(((command, state, cwd, True), (command, "sauber", cwd, False)))
+    for command in (
+        "git reset --hard", "git checkout -f", "git switch -f main",
+        "git switch --discard-changes main", "git restore .", "git restore f",
+        "git checkout -- .", "git checkout .", "git checkout HEAD -- .",
+        "git checkout -- :/", "git reset -q --hard", "git checkout -- sub/",
+    ):
+        paar(command, "geaendert")
+    paar("git clean -fd", "unversioniert")
+    paar("git clean -fdq", "unversioniert")
+    paar("git clean -fdx", "ignoriert")
+    paar("git worktree remove --force {W}", "geaendert")
+    paar("git worktree remove -f {W}", "geaendert")
+    paar("git worktree remove {W}", "ignoriert")
+    paar("git -C {R} checkout -- .", "geaendert", "sauber")
+    paar("git -C {R} reset --hard", "geaendert", "sauber")
+    paar("git reset --hard other", "unversioniert")
+    cases += [
+        ("git clean -n", "unversioniert", "repo", False),
+        ("git restore --staged f", "vorgemerkt", "repo", False),
+        ("git checkout main", "geaendert", "repo", False),
+        ("git checkout -- f", "geaendert", "repo", False),
+        ("git restore g", "geaendert", "repo", False),
+        ("git restore .", "unversioniert", "repo", False),
+        ("git restore .", "vorgemerkt", "repo", False),
+        ("git restore --source=HEAD f", "geaendert", "repo", True),
+        ("git restore --source=HEAD f", "vorgemerkt", "repo", False),
+        ("git restore --staged --worktree f", "vorgemerkt", "repo", True),
+        ("git checkout HEAD -- f sub/s", "vorgemerkt", "repo", True),
+        ("git reset -q --hard $H", "geaendert", "repo", True),
+        ("cd $D && git reset --hard", "geaendert", "repo", False),
+    ]
+    return cases
+
+
+def _urteile(repos, cases, shell="bash"):
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    failures = []
+    start = time.perf_counter()
+    for command, state, cwd, expected in cases:
+        repo, wt = repos[state]
+        command = command.replace("{R}", '"' + repo.as_posix() + '"').replace("{W}", '"' + wt.as_posix() + '"')
+        folder = repos["sauber"][0] if cwd == "sauber" else repo
+        reason = verwerfen_grund(command, str(folder), shell)
+        if bool(reason) != expected:
+            failures.append((command, state, expected, reason))
+    print(f"{len(cases)} Urteile ({shell}): {time.perf_counter() - start:.3f}s")
+    assert failures == []
+
+
+def test_verwerfen_vergleich_55(verwerfen_repos):
+    cases = _vergleich_55()
+    assert len(cases) == 55
+    _urteile(verwerfen_repos, cases)
+
+
+def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path):
+    # D1-Liste: die 16 urspruenglichen Befehle in echten passenden Zustaenden.
+    cases = [(c, s, w, e) for c, s, w, e in _vergleich_55()]
+    cases += [
+        ("git checkout -f other", "unversioniert", "repo", True),
+        ("git switch -f other", "unversioniert", "repo", True),
+        ("git checkout -f other", "ignoriert", "repo", True),
+        ("git switch -f other", "ignoriert", "repo", True),
+        ("git checkout -f $H", "geaendert", "repo", True),
+        ("git switch -f $H", "geaendert", "repo", True),
+        ("git reset --hard $H", "unversioniert", "repo", False),
+        ("git restore -p .", "geaendert", "repo", False),
+        ("git checkout -p .", "geaendert", "repo", False),
+        ("git reset --keep other", "geaendert", "repo", False),
+        ("git reset --merge other", "geaendert", "repo", False),
+        ("git checkout -- $F", "geaendert", "repo", False),
+        ("git checkout f", "geaendert", "repo", False),
+        ("git checkout HEAD -- f", "geaendert", "repo", False),
+        ("git restore sub/../g", "geaendert", "repo", False),
+        ("git worktree remove {W}", "geaendert", "repo", False),
+        ("git worktree remove {W}", "unversioniert", "repo", False),
+        ("git clean -fd -e -n", "unversioniert", "repo", True),
+        ("git clean -fde -n", "unversioniert", "repo", True),
+        ("git clean -fd --exclude='*'", "unversioniert", "repo", False),
+        ("git clean -fd -e u -e neu/", "unversioniert", "repo", False),
+        ("git clean -fd -- g", "unversioniert", "repo", False),
+        ("git clean -fdi", "unversioniert", "repo", False),
+        ("git clean", "unversioniert", "repo", False),
+        ("git -c clean.requireForce=false clean", "unversioniert", "repo", False),
+        ("git reset --ha", "geaendert", "repo", True),
+        ("git switch --discard-ch main", "geaendert", "repo", True),
+        ("git -c color.ui=false reset -q --hard", "geaendert", "repo", True),
+        ("git restore -SW f", "vorgemerkt", "repo", True),
+        ("git checkout HEAD f sub/s", "vorgemerkt", "repo", True),
+        ("git checkout f sub/s", "geaendert", "repo", True),
+        ("git reset --hard absent-ref", "geaendert", "repo", False),
+        ("git restore --source=absent-ref .", "geaendert", "repo", False),
+        ("git checkout -f absent-ref", "geaendert", "repo", False),
+        ("git restore --sta f", "vorgemerkt", "repo", False),
+        ("git restore --sou=HEAD f", "vorgemerkt", "repo", False),
+        ("git restore .", "geloescht", "repo", False),
+        ("git reset --hard", "geloescht", "repo", False),
+        ("git reset --hard", "AD", "repo", True),
+        ("git restore .", "AD", "repo", False),
+        ("git reset --hard", "MD", "repo", True),
+        ("git restore f", "MD", "repo", False),
+        ('echo "git reset --hard"', "geaendert", "repo", False),
+        ("cat <<'EOF'\ngit reset --hard\nEOF", "geaendert", "repo", False),
+        ("echo x > f; git reset --hard", "sauber", "repo", False),
+        ("git add f; git reset --hard", "geaendert", "repo", True),
+        ("git --git-dir=.git reset --hard", "geaendert", "repo", False),
+        ("git --work-tree=. reset --hard", "geaendert", "repo", False),
+        ("git -ccore.worktree=. reset --hard", "geaendert", "repo", False),
+        ("git -c alias.z='reset --hard' z", "geaendert", "repo", False),
+        ("./do-reset.sh", "geaendert", "repo", False),
+        ("GIT_WORK_TREE=. git reset --hard", "geaendert", "repo", False),
+        ("export GIT_DIR=.git; git reset --hard", "geaendert", "repo", False),
+        ("xargs git reset --hard", "geaendert", "repo", False),
+        ("find . -exec git reset --hard ;", "geaendert", "repo", False),
+        ("rm -rf .", "geaendert", "repo", False),
+    ]
+    specs = tmp_path / "paths"
+    specs.write_text("f\n", encoding="utf-8")
+    cases += [(f'git {verb} --pathspec-from-file="{specs.as_posix()}"', state, "repo", expected)
+              for verb in ("checkout", "restore") for state, expected in (("geaendert", True), ("sauber", False))]
+    _urteile(verwerfen_repos, cases)
+
+
+def test_verwerfen_ordner_und_shell(verwerfen_repos, tmp_path):
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    dirty, wt = verwerfen_repos["geaendert"]
+    clean = verwerfen_repos["sauber"][0]
+    # Wörtlicher Ordner mit Leerzeichen und Backtick-Escape in PowerShell.
+    space = tmp_path / "ordner mit platz"
+    space.mkdir()
+    commands = [
+        "git reset --hard", "git clean -fd", "git checkout -f",
+        "git switch -f main", "git switch --discard-changes main", "git restore .",
+        "git checkout -- .", f'git worktree remove -f "{wt.as_posix()}"',
+    ]
+    for shell in ("bash", "powershell"):
+        for command in commands:
+            repo = verwerfen_repos["unversioniert"][0] if "clean" in command else dirty
+            for prefix in (f'cd "{repo.as_posix()}" && ', f'cd "{repo.as_posix()}"; ', f'cd "{repo.as_posix()}"\n'):
+                assert verwerfen_grund(prefix + command, str(clean), shell), (shell, prefix, command)
+        for command in (
+            "cd $D && git reset --hard", 'cd "$(mktemp -d)"; git reset --hard',
+            "cd -; git reset --hard", "popd; git reset --hard",
+            f'false || cd "{dirty.as_posix()}"; git reset --hard',
+            f'echo x | cd "{dirty.as_posix()}"; git reset --hard',
+            f'cd "{dirty.as_posix()}" | cat; git reset --hard',
+            f'if cd "{dirty.as_posix()}"; then git reset --hard; fi',
+        ):
+            assert verwerfen_grund(command, str(dirty), shell) is None, (shell, command)
+        assert verwerfen_grund("git reset --hard", str(tmp_path), shell) is None
+        assert verwerfen_grund(f'git -C "{dirty.as_posix()}" reset --hard', None, shell)
+        assert verwerfen_grund(f'git worktree remove -f "{wt.as_posix()}"', None, shell)
+    for cd in ("Set-Location", "sl", "Push-Location"):
+        assert verwerfen_grund(f'{cd} "{dirty!s}"; git reset --hard', str(clean), "powershell")
+    for command in ("@'\ngit reset --hard\n'@", '@"\ngit reset --hard\n"@'):
+        assert verwerfen_grund(command, str(dirty), "powershell") is None
+    assert verwerfen_grund(f'Set-Location {space.as_posix().replace(" ", "` ")}; git reset --hard', str(dirty), "powershell") is None
+    if dirty.drive:
+        bash_path = "/" + dirty.drive[0].lower() + dirty.as_posix()[2:]
+        assert verwerfen_grund(f'git -C "{bash_path}" reset --hard', str(clean))
+    for interpreter in ("pwsh -Command", "powershell -Command", "cmd /c"):
+        assert verwerfen_grund(interpreter + " git reset --hard", str(dirty))
+        assert verwerfen_grund(interpreter + ' "git reset --hard"', str(dirty))
+        assert verwerfen_grund(interpreter + f' git -C "{dirty.as_posix()}" reset --hard', str(clean))
+    assert verwerfen_grund('bash -lc "git reset --hard"', str(dirty))
+    assert verwerfen_grund("eval " * 6 + "git reset --hard", str(dirty)) is None
+    assert verwerfen_grund(f'cd "{dirty.as_posix()}" && echo ok; git reset --hard', str(clean))
+    # V7: git braucht selbst einen Git-CWD; relativer Zielbaum aus dem Repo.
+    assert verwerfen_grund('git worktree remove -f "../wt"', str(dirty))
+    assert verwerfen_grund('git worktree remove -f wt', str(dirty))
+    assert verwerfen_grund(f'git worktree remove -f "{dirty.as_posix()}"', str(dirty)) is None
+
+
+def test_verwerfen_ausfall_laut_und_andere_sperren_bleiben(tmp_path, verwerfen_repos, monkeypatch):
+    # V1: zusaetzliche Prozesse sind noetig, um echten Lade-/Lauffehler zu beweisen.
+    root = Path(__file__).resolve().parents[1]
+    hook = tmp_path / "stash_block.py"
+    hook.write_bytes((root / "scripts/hooks/stash_block.py").read_bytes())
+    (tmp_path / "deny_policy.json").write_bytes((root / "scripts/hooks/deny_policy.json").read_bytes())
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    for name in ("__init__.py", "git_stash.py", "secret.py", "prozess_ende.py"):
+        (checks / name).write_bytes((root / "scripts/hooks/checks" / name).read_bytes())
+    for failure in ("raise ImportError('test')", "def verwerfen_grund(*args):\n    raise RuntimeError('test')"):
+        (checks / "git_verwerfen.py").write_text(failure)
+        for command in ("git reset --hard", "git stash", "git reset --hard; taskkill /IM demo.exe"):
+            result = _hook(command, tmp_path, script=hook)
+            assert result.returncode == (0 if command == "git reset --hard" else 2), result.stderr
+            obj = json.loads(result.stdout)
+            if result.returncode == 0:
+                assert "Verwerfen-Pruefung ausgefallen" in obj["systemMessage"]
+                assert obj["systemMessage"] == obj["hookSpecificOutput"]["additionalContext"]
+            else:
+                assert obj["hookSpecificOutput"]["permissionDecision"] == "deny"
+    (checks / "prozess_ende.py").write_text("raise ImportError('test')")
+    result = _hook("git reset --hard", tmp_path, script=hook)
+    assert result.returncode == 0
+    obj = json.loads(result.stdout)
+    assert "Verwerfen-Pruefung ausgefallen" in obj["systemMessage"]
+    assert "Prozess-Ende-Pruefung ausgefallen" in obj["systemMessage"]
+    from scripts.hooks.checks import git_verwerfen as core
+    repo = str(verwerfen_repos["geaendert"][0])
+    original = core.git_result
+    def status_failure(cwd, *args):
+        if args[0] == "status":
+            return subprocess.CompletedProcess(args, 1, "", "test")
+        return original(cwd, *args)
+    monkeypatch.setattr(core, "git_result", status_failure)
+    with pytest.raises(RuntimeError, match="git status"):
+        core.verwerfen_grund("git reset --hard", repo)
+    def cannot_start(*args, **kwargs):
+        raise OSError("test")
+    monkeypatch.setattr(core, "git_result", cannot_start)
+    with pytest.raises(OSError):
+        core.verwerfen_grund("git reset --hard", repo)
+
+
+def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    with patch.dict(sys.modules):
+        mod = runpy.run_path(str(root / "scripts/hooks/stash_block.py"))
+        original = builtins.__import__
+        calls = []
+        def importing(name, *args, **kwargs):
+            if name == "checks.git_verwerfen":
+                calls.append(name)
+                raise ImportError("test")
+            return original(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, "__import__", importing)
+        for command in ("echo ok", "git status", "git stash list", "reset --hard"):
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+            assert mod["main"]() == 0
+            assert capsys.readouterr().out == ""
+        assert calls == []
+        payload["tool_input"]["command"] = "GIT RESET --hard"
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+        assert mod["main"]() == 0
+        assert calls == ["checks.git_verwerfen"]
+        assert "Verwerfen-Pruefung ausgefallen" in capsys.readouterr().out

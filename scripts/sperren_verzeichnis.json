@@ -506,7 +506,7 @@
           "marke": "Haken Claude",
           "datei": "scripts/hooks/stash_block.py",
           "symbol": "main()",
-          "zusatz": "nur schreibendes `git stash`"
+          "zusatz": "schreibendes `git stash`; zustandsabhängig `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, `checkout` auf mehrere Dateien oder Ordner, `worktree remove`"
         },
         {
           "marke": "Haken andere",
@@ -534,7 +534,7 @@
         }
       ],
       "melder": [],
-      "luecke": "`git restore`, `git checkout` und `git reset --hard` erkennt kein Wächter; der Stash-Haken lässt bei eigenem Fehler durch",
+      "luecke": "Die vier Adapter kennen nur `git stash`; frei bleiben einzelne Dateien per `checkout`, Ordner in Variablen und Skripte. Claude prüft die sieben Verwerf-Befehle nur in bestimmbaren Git-Bäumen; ein Verwerfen-Kernausfall läuft laut durch. Stash-Ausfälle bleiben W13-B1.",
       "tests": [
         "tests/test_stash_block.py"
       ],
@@ -597,15 +597,22 @@
           "marke": "Skript",
           "datei": "scripts/orca_ticket.py",
           "symbol": "ruhen()"
+        },
+        {
+          "marke": "Haken Claude",
+          "datei": "scripts/hooks/stash_block.py",
+          "symbol": "main()",
+          "zusatz": "nur `git worktree remove`"
         }
       ],
       "melder": [],
-      "luecke": "gilt nur für `ende`, `ruhen` und `wegwerf`; `git worktree remove` oder Löschen eines fremden Ordners von Hand erkennt kein Wächter",
+      "luecke": "Räum-Liste und aktive Sitzung werden nur bei `ende`, `ruhen` und `wegwerf` geprüft; Claude hält `git worktree remove` bei Verlust ungesicherter Inhalte an. Andere Adapter, variable Ordner, Skripte und manuelles Löschen bleiben ungedeckt.",
       "tests": [
         "tests/test_orca_ticket_raeum_b2.py",
         "tests/test_raeum_orte.py",
         "tests/test_orca_ticket_ruhen.py",
-        "tests/test_schliessen_praxis_lauf.py"
+        "tests/test_schliessen_praxis_lauf.py",
+        "tests/test_stash_block.py"
       ],
       "saetze": [
         "dc433cc55d02",
@@ -1360,7 +1367,7 @@
     },
     {
       "werkzeug": "`stash_block.py` [Haken]",
-      "haelt_an_bei": "schreibendes `git stash`; siehe Abweichung 15",
+      "haelt_an_bei": "schreibendes `git stash`; zustandsabhängiger Verlust bei `reset --hard`, `clean -f`, `checkout -f`, `switch -f`/`--discard-changes`, `restore` auf den Arbeitsstand, pauschalem `checkout`, `worktree remove`; direkte Namens-Beendigung; siehe Abweichung 15",
       "dateien": [
         "scripts/hooks/stash_block.py",
         "scripts/hooks/stash_block.sh"
