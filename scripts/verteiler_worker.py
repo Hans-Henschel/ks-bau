@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
-from contextvars import ContextVar
 import hashlib
 import importlib.util
 import json
@@ -32,18 +31,6 @@ DATEI_GRENZE = 100 * 1024 * 1024
 # (dort begruendet; maximal 1,27 s Pause). Danach laut fehlschlagen, nie verwerfen.
 DATEI_VERSUCHE = 8
 DATEI_PAUSE_S = 0.01
-_START_KWARGS = ContextVar('verteiler_start_kwargs', default=None)
-
-
-def _verborgen_kwargs():
-    start = _START_KWARGS.get()
-    if start is None:
-        # Bibliotheks-Aufruf auf dem Steuerrechner, kein eingebetteter Worker.
-        from scripts.start_hilfe import verborgen_kwargs
-        start = verborgen_kwargs
-    return start()
-
-
 def lesen_mit_wiederholung(pfad):
     for versuch in range(DATEI_VERSUCHE):
         try:
@@ -103,7 +90,7 @@ def git(wo, *args, eingabe=None, env=None):
     kwargs = {'input': eingabe} if eingabe is not None else {'stdin': subprocess.DEVNULL}
     r = subprocess.run(['git', '-c', 'core.longpaths=true', '-C', str(wo), *map(str, args)],
                        capture_output=True, env=umgebung, **kwargs,
-                       **_verborgen_kwargs())
+                       **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     if r.returncode:
         # Git kann z.B. eine URL mit Zugangsdaten ausgeben. Nie stderr uebernehmen.
         raise TransportFehler('Git-Schritt fehlgeschlagen: ' + next(a for a in args if not a.startswith('-') and '=' not in a))
@@ -546,12 +533,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
     paketphase = False
     texte_lesen = False
     eingerichtet = False
-    start_token = None
     karte = {}
     try:
         scan, geheim = schutz(a['worker_klon'])
-        start = modul(a['worker_klon'], '_verteiler_start_hilfe', 'scripts/start_hilfe.py')
-        start_token = _START_KWARGS.set(start.verborgen_kwargs)
         sk = modul(a['worker_klon'], '_verteiler_start', 'scripts/startkoordination.py')
         eingerichtet = True
         platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
@@ -649,7 +633,8 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # Ab HIER darf keine Exception einen Neustart des Modell-Laufs ausloesen.
         begonnen = True
         lauf = subprocess.run(befehl, cwd=kopie / paket['arbeits_rel'], env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, **_verborgen_kwargs())
+                              capture_output=True,
+                              **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
         stdout, stderr = lauf.stdout, lauf.stderr
         repos = git_ordner(kopie)
         if repos:
@@ -725,8 +710,6 @@ def ausfuehren(angaben, *, pause=time.sleep):
                 pass
         return 0 if begonnen or dauerhaft else 76 if eingerichtet else 77
     finally:
-        if start_token is not None:
-            _START_KWARGS.reset(start_token)
         if not begonnen:
             for selbst_angelegt in ([eigene_kopie] if eigene_kopie is not None else []) + blind_kopien:
                 try:

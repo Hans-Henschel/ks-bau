@@ -25,7 +25,7 @@ from scripts import verteiler_worker as w
 def nomad(tmp_path):
     zustand = {'job': None, 'allocs': [], 'evals': [], 'requests': [], 'bootstrap': 0,
                'verwaltung': 'attrappe-verwaltung', 'einreich': 'attrappe-einreich',
-               'health_codes': [], 'health_requests': []}
+               'health_codes': [], 'health_requests': [], 'job_codes': [], 'leader_codes': []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -44,7 +44,8 @@ def nomad(tmp_path):
                 code = zustand['health_codes'].pop(0) if zustand['health_codes'] else 200
                 return self.antwort(code, {'client': {'ok': code == 200}})
             if self.path == '/v1/status/leader':
-                return self.antwort(200, '192.0.2.1:4647')
+                code = zustand['leader_codes'].pop(0) if zustand['leader_codes'] else 200
+                return self.antwort(code, '192.0.2.1:4647')
             if self.path == '/v1/nodes':
                 return self.antwort(200, [{'ID': 'bereit', 'Status': 'ready', 'SchedulingEligibility': 'eligible'},
                                           {'ID': 'weg', 'Status': 'down', 'SchedulingEligibility': 'eligible'}])
@@ -60,7 +61,8 @@ def nomad(tmp_path):
             if self.path.endswith('/evaluations'):
                 return self.antwort(200, zustand['evals'])
             if self.path.startswith('/v1/job/'):
-                return self.antwort(404 if zustand['job'] is None else 200, zustand['job'])
+                code = zustand['job_codes'].pop(0) if zustand['job_codes'] else (404 if zustand['job'] is None else 200)
+                return self.antwort(code, zustand['job'])
             return self.antwort(404, {})
 
         def do_POST(self):
@@ -108,6 +110,163 @@ def alloc(kennung, index, client, desired='run', code=None):
             'NodeName': 'worker-' + kennung,
             'TaskStates': {'worker': {'Events': [] if code is None else [
                 {'Type': 'Terminated', 'ExitCode': code}]}}}
+
+
+@pytest.mark.parametrize('status', [500, 503, 429, 403])
+def test_http_500_beim_warten_wird_wiederholt(nomad, tmp_path, monkeypatch, status):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['allocs'] = [alloc('fertig', 1, 'complete')]
+    s['job_codes'] = [status, 200]
+    monkeypatch.setattr(v, 'lage', liste.lage)
+    a = {'auftrag': 'auftrag', 'ticket_ordner': str(tmp_path), 'puls_abstand_s': 5}
+    takte = []
+    if status == 403:
+        with pytest.raises(n.NomadHTTPFehler, match='403'):
+            v._lage_mit_wiederholung(a, None, pause=takte.append)
+        assert not takte and s['job_codes'] == [200]
+    else:
+        puls = tmp_path / 'puls.json'
+        stand = v._lage_mit_wiederholung(a, puls, pause=takte.append)
+        assert stand['zustand'] == 'fertig' and takte == [5]
+        akte = json.loads((tmp_path / '_runtime/verteiler/auftrag.json').read_text())
+        assert len(akte['listen_aussetzer']) == 1
+        assert 'wiederholt' in json.loads(puls.read_text())['text']
+
+
+def test_abgerissene_antwort_ist_verbindungsfehler(nomad, monkeypatch):
+    from http.client import IncompleteRead
+    liste, _ = nomad
+    @contextmanager
+    def antwort(_):
+        def read():
+            raise IncompleteRead(b'privater Antwortteil', 100)
+        yield SimpleNamespace(read=read)
+    monkeypatch.setattr(liste.netz, 'open', antwort)
+    with pytest.raises(OSError, match='auftragsliste_nicht_erreichbar') as exc:
+        liste.anfrage('GET', '/v1/status/leader')
+    assert 'privater Antwortteil' not in str(exc.value)
+
+
+def test_lage_nennt_jeden_fehlstart(nomad):
+    liste, s = nomad
+    s['job'] = {'ID': 'auftrag'}
+    s['allocs'] = [alloc('exit', 1, 'failed', 'stop', 2), alloc('treiber', 2, 'failed', 'stop')]
+    s['allocs'][1]['TaskStates']['worker']['Events'] = [
+        {'Type': 'Driver Failure', 'DisplayMessage': 'fremder privater Freitext'},
+        {'Type': 'Not Restarting', 'DisplayMessage': 'ebenfalls kein Diagnose-Inhalt'}]
+    ablehnungen = liste.lage('auftrag')['ablehnungen']
+    assert len(ablehnungen) == 2
+    assert ablehnungen[0]['exit_code'] == 2
+    assert ablehnungen[0]['grund'] == 'Worker unerwartet beendet'
+    assert ablehnungen[1]['ereignis_typ'] == 'Driver Failure'
+    assert ablehnungen[1]['grund'] == 'Worker-Programm nicht startbar'
+    assert 'fremder privater Freitext' not in json.dumps(ablehnungen)
+
+
+@pytest.mark.parametrize('status', [200, 403, 429, 500])
+def test_starten_verweigert_belegten_port(nomad, monkeypatch, status):
+    liste, s = nomad
+    s['health_codes'] = [status]
+    port = liste.adresse.rsplit(':', 1)[1]
+    (liste.ordner / 'client.hcl').write_text('ports { http = ' + port + ' }')
+    def verboten(*_a, **_kw):
+        pytest.fail('Fremder Port darf keinen Agentenstart ausloesen')
+    monkeypatch.setattr(n.subprocess, 'Popen', verboten)
+    with pytest.raises(n.NomadFehler, match='Port.*belegt'):
+        n.starten(liste.ordner, 'client')
+    assert not (liste.ordner / 'client.pid').exists()
+
+
+@pytest.mark.parametrize('phase', ['vor_bootstrap', 'nach_bootstrap', 'vor_einreich_token'])
+def test_einrichten_server_setzt_fort(nomad, monkeypatch, phase):
+    liste, s = nomad
+    server_vorbereiten(liste, monkeypatch)
+    echt = liste.anfrage
+    ziel = {'vor_bootstrap': '/v1/acl/bootstrap', 'nach_bootstrap': '/v1/acl/policy/ks-einreichen',
+            'vor_einreich_token': '/v1/acl/token'}[phase]
+    def anfrage(methode, pfad, *args, **kw):
+        if pfad == '/v1/acl/bootstrap':
+            assert all((liste.ordner / name).exists() for name in ('verwaltung_token', 'einreich_token'))
+        if pfad == ziel:
+            raise OSError('synthetischer Abbruch vor dem Schritt')
+        return echt(methode, pfad, *args, **kw)
+    monkeypatch.setattr(liste, 'anfrage', anfrage)
+    with pytest.raises(OSError):
+        n.einrichten_server(liste)
+    assert all((liste.ordner / name).exists() for name in ('verwaltung_token', 'einreich_token'))
+    monkeypatch.setattr(liste, 'anfrage', echt)
+    n.einrichten_server(liste)
+    assert (liste.ordner / 'verwaltung_token').read_text() == s['verwaltung']
+    assert (liste.ordner / 'einreich_token').read_text() == s['einreich']
+    assert s['bootstrap'] == 1
+
+
+def test_einrichten_server_wartet_auf_fuehrer(nomad, monkeypatch):
+    liste, s = nomad
+    server_vorbereiten(liste, monkeypatch)
+    s['leader_codes'] = [500, 200]
+    takte = []
+    monkeypatch.setattr(n.time, 'sleep', takte.append)
+    n.einrichten_server(liste)
+    assert takte == [5] and s['bootstrap'] == 1
+
+
+@pytest.mark.parametrize('adresse', ['http://192.0.2.2:4646', 'http://127.0.0.1:4645'])
+def test_einrichten_server_lehnt_fremde_adresse_ab(nomad, monkeypatch, adresse):
+    liste, s = nomad
+    server_vorbereiten(liste, monkeypatch)
+    n._vorlage('server', liste.ordner, {'DATEN': liste.ordner / 'daten-server', 'RPC_IP': '192.0.2.1'})
+    liste.adresse = adresse
+    def verboten(*_a, **_kw):
+        pytest.fail('Falsche Adresse muss vor dem Start abgewiesen werden')
+    monkeypatch.setattr(n, 'starten', verboten)
+    with pytest.raises(n.NomadFehler, match='Adresse'):
+        n.einrichten_server(liste)
+    assert not s['requests']
+
+
+@pytest.mark.parametrize('lokal_voraus', [False, True])
+def test_einrichten_worker_wechselt_zweig(nomad, tmp_path, monkeypatch, lokal_voraus):
+    from tests.test_verteiler import git
+    liste, _ = nomad
+    quelle = tmp_path / 'quelle'
+    quelle.mkdir()
+    git(quelle, 'init', '-q', '-b', 'main')
+    git(quelle, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', 'Basis')
+    git(quelle, 'checkout', '-qb', 'bau')
+    git(quelle, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', 'Bau')
+    git(liste.ordner, 'clone', '-q', '--branch', 'main', str(quelle), 'klon')
+    monkeypatch.setattr(n, '_installieren', lambda *args: None)
+    klon = liste.ordner / 'klon'
+    if lokal_voraus:
+        git(klon, 'checkout', '-q', 'bau')
+        git(klon, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', 'Lokal voraus')
+        vorher = git(klon, 'rev-parse', 'HEAD')
+        with pytest.raises(n.NomadFehler, match='weicht.*ab'):
+            n.einrichten_worker(liste, server_adresse='192.0.2.1:4647', klon_quelle=str(quelle), zweig='bau')
+        assert git(klon, 'rev-parse', 'HEAD') == vorher, 'kein reset --hard'
+        return
+    n.einrichten_worker(liste, server_adresse='192.0.2.1:4647', klon_quelle=str(quelle), zweig='bau')
+    assert git(klon, 'branch', '--show-current') == 'bau'
+    assert git(klon, 'rev-parse', 'HEAD') == git(klon, 'rev-parse', 'origin/bau')
+
+
+def test_whoami_vertraegt_umlaute(tmp_path, monkeypatch):
+    befehle = []
+    def run(argv, **kwargs):
+        befehle.append(argv)
+        roh = b'"Test-\xfc","S-1-5-21-1"' if argv[0] == 'whoami' else b''
+        return SimpleNamespace(returncode=0, stdout=roh)
+    monkeypatch.setattr(n.subprocess, 'run', run)
+    monkeypatch.setattr(n, 'os', SimpleNamespace(name='nt', open=n.os.open, close=n.os.close,
+                                               O_CREAT=n.os.O_CREAT, O_EXCL=n.os.O_EXCL, O_WRONLY=n.os.O_WRONLY))
+    n._geschuetzte_datei(tmp_path / 'synthetischer_zugang')
+    assert befehle[-1][-1] == '*S-1-5-21-1:(F)'
+    assert (tmp_path / 'synthetischer_zugang').read_bytes() == b''
 
 
 def test_job_hat_pflichtfelder(nomad):
@@ -215,6 +374,9 @@ def server_vorbereiten(liste, monkeypatch):
         return ''
     monkeypatch.setattr(n, '_programm', programm)
     (liste.ordner / 'einreich_token').unlink()  # eigene, unversionierte Attrappen-Datei
+    n._vorlage('server', liste.ordner, {'DATEN': liste.ordner / 'daten-server', 'RPC_IP': '192.0.2.1'})
+    p = liste.ordner / 'server.hcl'
+    p.write_text(p.read_text().replace('http = 4646', 'http = ' + liste.adresse.rsplit(':', 1)[1]))
     return befehle
 
 
@@ -248,16 +410,19 @@ def test_einrichten_server_wiederholbar(nomad, monkeypatch):
     assert vorher == {p.name: p.read_bytes() for p in liste.ordner.iterdir()}
     assert s['bootstrap'] == 1
     (liste.ordner / 'einreich_token').unlink()  # nur eigene Attrappe
-    with pytest.raises(n.NomadFehler, match='fehlt'):
-        n.einrichten_server(liste)
+    # Neuer Vertrag: fehlendes Einreich-Token wird mit bestehender Verwaltung ergaenzt.
+    n.einrichten_server(liste)
     assert (liste.ordner / 'verwaltung_token').read_text() == s['verwaltung']
+    assert (liste.ordner / 'einreich_token').read_text() == s['einreich']
     assert s['bootstrap'] == 1
     (liste.ordner / 'verwaltung_token').unlink()  # nur eigene Attrappe
     hcl = (liste.ordner / 'server.hcl').read_bytes()
-    with pytest.raises(n.NomadFehler, match='fehlen'):
+    with pytest.raises(n.NomadFehler, match='Bootstrap bereits vergeben'):
         n.einrichten_server(liste)
     assert (liste.ordner / 'server.hcl').read_bytes() == hcl
-    assert s['bootstrap'] == 1
+    assert (liste.ordner / 'verwaltung_token').read_bytes() == b''
+    assert (liste.ordner / 'einreich_token').read_text() == s['einreich']
+    assert s['bootstrap'] == 2, 'ein abgewiesener Bootstrap, niemals Reset oder Ueberschreiben'
 
 
 def test_einrichten_worker_schreibt_erwartete_dateien(nomad, monkeypatch):
@@ -311,6 +476,22 @@ def test_client_vorlage_nennt_advertise():
     assert 'network_interface = "Loopback Pseudo-Interface 1"' in client[1]
 
 
+def agent_port_vor_start_frei(monkeypatch, popen_attrappe):
+    """OS-/HTTP-Grenze: erst der ersetzte Popen macht die Attrappe erreichbar."""
+    gestartet = False
+    echt_anfrage = n.Liste.anfrage
+    def starten(*args, **kwargs):
+        nonlocal gestartet
+        gestartet = True
+        return popen_attrappe(*args, **kwargs)
+    def anfrage(self, methode, pfad, *args, **kwargs):
+        if pfad == '/v1/agent/health' and not gestartet:
+            raise ConnectionRefusedError('noch kein Agent')
+        return echt_anfrage(self, methode, pfad, *args, **kwargs)
+    monkeypatch.setattr(n.subprocess, 'Popen', starten)
+    monkeypatch.setattr(n.Liste, 'anfrage', anfrage)
+
+
 @pytest.mark.parametrize('vor_kennung', [True, False])
 def test_starten_meldet_sofort_beendeten_agenten(tmp_path, monkeypatch, capsys, vor_kennung):
     (tmp_path / 'client.hcl').write_text('ports { http = 5646 }', encoding='utf-8')
@@ -343,7 +524,7 @@ def test_starten_wartet_auf_agent_health(nomad, monkeypatch, capsys, beendet):
     (liste.ordner / 'client.hcl').write_text('ports { http = ' + port + ' }', encoding='utf-8')
     s['health_codes'] = [500, 500] if beendet else [500, 200]
     lauf = {'lebt': True, 'takte': []}
-    monkeypatch.setattr(n.subprocess, 'Popen', lambda *a, **kw: SimpleNamespace(
+    agent_port_vor_start_frei(monkeypatch, lambda *a, **kw: SimpleNamespace(
         pid=123, poll=lambda: None if lauf['lebt'] else 1))
     @contextmanager
     def prozess(*args):
@@ -437,7 +618,7 @@ def test_agent_start_stop_und_stand(nomad, monkeypatch):
     (liste.ordner / 'server.hcl').write_text('ports { http = ' + port + ' }\nserver {}')
     gestartet = []
     beendet = []
-    monkeypatch.setattr(n.subprocess, 'Popen', lambda argv, **kw: (
+    agent_port_vor_start_frei(monkeypatch, lambda argv, **kw: (
         gestartet.append((argv, kw)) or SimpleNamespace(pid=123, poll=lambda: None)))
     @contextmanager
     def prozess(pid, programm, startzeit=None):
@@ -497,9 +678,8 @@ def test_starten_nach_neustart_mit_fremder_pid(nomad, monkeypatch, capsys, fremd
     monkeypatch.setattr(n.ctypes, 'get_last_error', lambda: 5, raising=False)
     monkeypatch.setattr(n.subprocess, 'CREATE_NEW_PROCESS_GROUP', 0, raising=False)
     monkeypatch.setattr(n.subprocess, 'CREATE_NO_WINDOW', 0, raising=False)
-    monkeypatch.setattr(n.subprocess, 'Popen', lambda argv, **kw: (
+    agent_port_vor_start_frei(monkeypatch, lambda argv, **kw: (
         gestartet.append(argv) or SimpleNamespace(pid=456, poll=lambda: None)))
-
     assert n.stand(liste)['server'] is False
     n.stoppen(ordner, 'server')
     assert 'server nicht gestartet' in capsys.readouterr().out

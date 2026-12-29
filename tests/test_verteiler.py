@@ -179,6 +179,92 @@ def test_ohne_transport_server_wird_nichts_geschoben(welt, monkeypatch, wert):
     assert git(welt['server'], 'for-each-ref') == ''
 
 
+def test_altes_origin_main_wird_geprueft(welt):
+    t = welt['ticket']
+    head = git(t, 'rev-parse', 'HEAD')
+    geheimnis = 'ghp_' + 'A' * 36  # ausschliesslich synthetischer Scanner-Fall
+    git(t, '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', geheimnis)
+    alt = git(t, 'rev-parse', 'HEAD')
+    git(t, 'update-ref', 'refs/remotes/origin/main', alt)
+    git(t, 'checkout', '-q', '--detach', head)
+    argv, a = auftrag(welt)
+    assert a['origin_main'] == alt and a['head'] == head
+    code, stdout, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=None)
+    assert code == 3 and not stdout
+    assert stderr == 'Geheimnis-Treffer; Commit: ' + alt
+    assert geheimnis not in stderr
+    assert git(welt['server'], 'for-each-ref') == ''
+
+
+def test_aussetzer_nach_fertig_verliert_ergebnis_nicht(welt, monkeypatch):
+    _, a = auftrag(welt, {'offen.txt': 'fertig'})
+    s = ergebnis(welt, a, monkeypatch)
+    aufrufe = []
+    def lage(_):
+        aufrufe.append(1)
+        if len(aufrufe) == 1:
+            raise ConnectionResetError('unterbrochen')
+        return s
+    monkeypatch.setattr(v, 'lage', lage)
+    code, _, stderr = v.uebernehmen(a, pause=begrenzte_pause())
+    assert code == 0, stderr
+    assert (welt['ticket'] / 'offen.txt').read_bytes() == b'fertig'
+    assert len(aufrufe) == 2 and len(a['listen_aussetzer']) == 1
+
+
+@pytest.mark.parametrize('angenommen', [True, False])
+def test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag(welt, monkeypatch, angenommen):
+    argv, _ = auftrag(welt, {'offen.txt': 'fertig'})
+    einreichen_original = v.einreichen
+    kennungen = []
+    def einreichen(kennung, angaben):
+        kennungen.append(kennung)
+        if len(kennungen) == 1:
+            if angenommen:
+                einreichen_original(kennung, angaben)
+            raise ConnectionResetError('Antwort verloren')
+        return einreichen_original(kennung, angaben)
+    monkeypatch.setattr(v, 'einreichen', einreichen)
+    code, _, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+    assert code == 0, stderr
+    assert len(kennungen) == (1 if angenommen else 2) and len(set(kennungen)) == 1
+    assert (welt['ticket'] / 'offen.txt').read_bytes() == b'fertig'
+    assert len(list((welt['ticket'] / '_runtime/verteiler').glob('*.json'))) == 1
+
+
+def test_gewoehnliches_wort_ist_kein_ziel(welt, monkeypatch):
+    t = welt['ticket']
+    schreiben(t / '.git/info/exclude', b'build/\n')
+    schreiben(t / 'build/beigabe.txt', b'bleibt hier')
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'build build "build/"'
+    p.write_text(json.dumps(daten))
+    git_original_ordner = w.git
+    prozesse = []
+    def git_naht(wo, *args, **kw):
+        if 'ls-files' in args and '--' in args and args[-1] == 'build':
+            prozesse.append(args)
+        return git_original_ordner(wo, *args, **kw)
+    monkeypatch.setattr(w, 'git', git_naht)
+    a = v.packen(argv, ticket_ordner=t)
+    paket = json.loads(w.lesen(t, a['eingabe'], w.META + '/auftrag.json'))
+    assert 'build' not in paket['genannte_ziele']
+    assert len(a['hinweise']) == 1
+    assert len(prozesse) == 2, 'hoechstens zwei ls-files je verschiedenem Ordner'
+
+
+def test_langes_wort_im_auftrag_stoert_packen_nicht(welt):
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'A' * 40000
+    p.write_text(json.dumps(daten))
+    a = v.packen(argv, ticket_ordner=welt['ticket'])
+    assert a['eingabe'] and a['hinweise'] == []
+
+
 def test_transport_server_getrennt_von_origin(welt):
     t = welt['ticket']
     origin = welt['tmp'] / 'origin.git'
@@ -251,10 +337,10 @@ def test_unverwandter_server_holt_keine_fremde_historie(welt, monkeypatch):
     git(fremd, 'push', '-q', str(welt['server']), 'HEAD:refs/heads/main')
     git(welt['server'], 'symbolic-ref', 'HEAD', 'refs/heads/main')
     _, a = auftrag(welt)
-    echt = w.git
+    git_original_historie = w.git
     def naht(wo, *args, **kw):
         assert not (args[0] == 'fetch' and str(welt['server']) in args), 'Fremde Historie geholt'
-        return echt(wo, *args, **kw)
+        return git_original_historie(wo, *args, **kw)
     monkeypatch.setattr(w, 'git', naht)
     v._oertliche_commits_pruefen(a)
     with pytest.raises(w.TransportFehler):
@@ -389,12 +475,12 @@ def test_commit_pruefung_mit_vielen_refs(welt, monkeypatch):
         assert set(revisionen[1:]) == {'^' + sha for sha in lokal}
         return b''
     monkeypatch.setattr(w, 'git', git_naht)
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': None})
     gross = len(prozesse)
     prozesse.clear()
     tips = set(sorted(tips)[:4])
     lokal = set(tips)
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': None})
     assert gross == len(prozesse), 'Prozesszahl darf nicht mit der Ref-Zahl wachsen'
 
 
@@ -2030,7 +2116,7 @@ def test_veroeffentlichte_geschichte_wird_nicht_geprueft(welt, monkeypatch):
     refs = git(t, 'show-ref')
     fetch_head = t / '.git/FETCH_HEAD'
     vorher = fetch_head.read_bytes() if fetch_head.exists() else None
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': head})
     assert git(t, 'show-ref') == refs
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == vorher
 
