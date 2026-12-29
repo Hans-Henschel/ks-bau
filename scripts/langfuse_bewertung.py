@@ -60,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -707,18 +708,32 @@ def _werkzeug_git():
     return lambda args, *, input=None: _stichprobe_git(args, input=input, ort=skript)
 
 
-def commit_repo(commit):
-    """Repo, aus dem der Stand eines gezogenen Falls zu exportieren ist: Auftrags-Ort, sonst das zweite Repo.
-    None bei nur einem Repo und wenn der Commit in keinem liegt (der Export nimmt dann den Arbeitsordner
-    und scheitert dort laut)."""
-    skript = _zweites_repo()
-    if skript is None:
+class RepoWahl:
+    """Aufruf mit einem Commit: Repo, aus dem der Stand eines gezogenen Falls zu exportieren ist (Auftrags-Ort,
+    sonst das zweite Repo). None bei nur einem Repo und wenn der Commit in keinem liegt (der Export nimmt dann
+    den Arbeitsordner und scheitert dort laut).
+
+    Eine Instanz je Lauf: die beiden Repos werden einmal bestimmt. Ein Aussetzer dabei wirft und wird nicht
+    gemerkt - er trifft nur den fragenden Fall, der naechste fragt neu."""
+
+    def __init__(self):
+        self._orte = None
+        self._sperre = threading.Lock()     # Faelle laufen parallel
+
+    def __call__(self, commit):
+        with self._sperre:
+            if self._orte is None:
+                skript = _zweites_repo()
+                if skript is None:
+                    self._orte = ()
+                else:
+                    import worker_tafel
+                    self._orte = (worker_tafel.auftrag_ort_statt(skript), skript)
+        fragen = ["cat-file", "-e", "%s^{commit}" % commit]
+        for ort in self._orte:
+            if _stichprobe_git(fragen, ort=ort).returncode == 0:
+                return ort
         return None
-    import worker_tafel
-    fragen = ["cat-file", "-e", "%s^{commit}" % commit]
-    if _stichprobe_git(fragen).returncode == 0:
-        return worker_tafel.auftrag_ort_statt(skript)
-    return skript if _stichprobe_git(fragen, ort=skript).returncode == 0 else None
 
 
 def _landungs_pruefer(git):

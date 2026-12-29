@@ -2244,7 +2244,12 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
         if not trocken:
             aussen.git("fetch", "origin")
         auftrag = auftrag_lesen(aussen, root, routine, trocken)
-        stand = skriptstand(aussen if _norm(root) == _norm(werkzeug) else Aussen(werkzeug))
+        kopie = aussen
+        if _norm(root) != _norm(werkzeug):
+            kopie = Aussen(werkzeug)
+            if not trocken:
+                kopie.git("fetch", "origin")    # sonst nennt der Berichtskopf ein veraltetes origin/main
+        stand = skriptstand(kopie)
         skript = Path(werkzeug) / auftrag["skript"]
         if not skript.is_file():
             raise WorkerFehler("festes Skript %s fehlt" % auftrag["skript"])
