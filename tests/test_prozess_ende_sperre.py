@@ -1,16 +1,24 @@
 """Direkte Beende-Formen nur als Text an echten Gate-Einstiegen testen.
 
-V5: kein xdist, laut Bau-Auftrag nur lokale, begrenzte Texttests.
+V5: kein xdist; lokale Texttests und ein echter Hüllen-Prozesstest.
 """
+import builtins
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 import pytest
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Die echte sh-Hülle ist die Prozessgrenze des Claude-Hakens; "
+                        "nur dort zeigt sich, ob sie die Sperre durchreicht.",
+    zustaendig="ticket-5934",
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 MELDUNG = ("Beenden nach Programmnamen ist gesperrt, weil es alle gleichnamigen Programme "
@@ -50,7 +58,8 @@ def module_laden(monkeypatch):
         sys.modules.pop(name, None)
 
 
-@pytest.fixture(params=["pi-bash", "pi-powershell", "opencode"])
+@pytest.fixture(params=["pi-bash", "pi-powershell", "opencode",
+                        "claude-bash", "claude-powershell", "codex"])
 def urteil(request, module_laden, monkeypatch, tmp_path, capsys):
     def verboten(*args, **kwargs):
         raise AssertionError("Beende-Befehle sind ausschliesslich Prueftext")
@@ -60,13 +69,32 @@ def urteil(request, module_laden, monkeypatch, tmp_path, capsys):
         mod = module_laden("pi_gate_adapter")
         tool = request.param.split("-", 1)[1]
         return lambda command: mod.pruefe(tool, {"command": command}, str(tmp_path))
-    mod = module_laden("opencode_gate_adapter")
+    adapter = ("stash_block" if request.param.startswith("claude-") else
+               "codex_gate_adapter" if request.param == "codex" else "opencode_gate_adapter")
+    mod = module_laden(adapter)
+    if request.param == "codex":
+        monkeypatch.setattr(mod, "_orte_hinweis", lambda *a, **kw: None)
 
     def pruefen(command):
-        payload = {"tool": "shell", "args": {"command": command}, "cwd": str(tmp_path)}
+        if request.param == "opencode":
+            payload = {"tool": "shell", "args": {"command": command}, "cwd": str(tmp_path)}
+        else:
+            tool = "PowerShell" if request.param == "claude-powershell" else "Bash"
+            payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(tmp_path)}
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
         rc = mod.main()
         ausgabe = capsys.readouterr()
+        if request.param == "codex":
+            assert rc == 0
+            obj = json.loads(ausgabe.out) if ausgabe.out else {}
+            return obj.get("decision") != "block", obj.get("reason", "")
+        if request.param.startswith("claude-"):
+            assert rc in (0, 2)
+            if rc == 2:
+                h = json.loads(ausgabe.out)["hookSpecificOutput"]
+                assert h["hookEventName"] == "PreToolUse"
+                assert h["permissionDecision"] == "deny"
+                assert h["permissionDecisionReason"] == ausgabe.err
         return rc != 2, ausgabe.err
 
     return pruefen
@@ -110,6 +138,84 @@ def test_sperrt_direkte_formen(urteil, command):
 def test_laesst_uebliche_befehle_durch(urteil, command):
     erlaubt, grund = urteil(command)
     assert erlaubt is True, grund
+
+
+@pytest.mark.parametrize("adapter", ["stash_block", "codex_gate_adapter"])
+@pytest.mark.parametrize("fehler", ["laden", "lauf"])
+def test_ausfall_haelt_nichts_auf(module_laden, monkeypatch, capsys, tmp_path, adapter, fehler):
+    original_import = builtins.__import__
+    ladeversuche = []
+
+    def importieren(name, *args, **kwargs):
+        if name == "checks.prozess_ende":
+            ladeversuche.append(name)
+            raise ImportError("Test-Ausfall")
+        return original_import(name, *args, **kwargs)
+
+    if fehler == "laden":
+        monkeypatch.setattr(builtins, "__import__", importieren)
+    mod = module_laden(adapter)
+    if fehler == "lauf":
+        def wirft(command):
+            raise RuntimeError("Test-Ausfall")
+        monkeypatch.setattr(mod, "_beendet_nach_namen", wirft, raising=False)
+    if adapter == "codex_gate_adapter":
+        monkeypatch.setattr(mod, "_orte_hinweis", lambda *a, **kw: None)
+    for command in ("git status", "git stash list", "taskkill /IM x.exe", "git stash"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+        rc = mod.main()
+        ausgabe = capsys.readouterr()
+        obj = json.loads(ausgabe.out) if ausgabe.out else {}
+        if adapter == "stash_block":
+            assert rc == (2 if command == "git stash" else 0)
+            h = obj["hookSpecificOutput"]
+            assert h["hookEventName"] == "PreToolUse"
+            if command == "git stash":
+                assert h["permissionDecision"] == "deny"
+                assert "W-Disz-StashGuard-1" in ausgabe.err
+            else:
+                assert "permissionDecision" not in h
+                assert obj["systemMessage"] == h["additionalContext"]
+                for text in ("Prozess-Ende-Pruefung ausgefallen", "ungeprueft", "Aktion laeuft durch",
+                             "Waechter reparieren"):
+                    assert text in obj["systemMessage"]
+        else:
+            assert rc == 0
+            assert (obj.get("decision") == "block") == (command == "git stash")
+            if command == "git stash":
+                assert "Git-Stash" in obj["reason"]
+    if fehler == "laden":
+        assert ladeversuche == ["checks.prozess_ende"]
+
+
+def test_claude_huelle_reicht_sperre_durch(module_laden, tmp_path):
+    # V1/H6: echte Huelle ist die Prozessgrenze; 20 s wie test_waechter_ausfall._lauf,
+    # nur Haenger werden rot. Beende-Befehle bleiben ausschliesslich JSON-Text.
+    from start_hilfe import verborgen_kwargs
+
+    sh = shutil.which("sh")
+    assert sh is not None, "sh fuer die vorhandene Claude-Huelle erforderlich"
+    bash = shutil.which("bash", path=str(Path(sh).parent))
+    assert bash is not None, "bash neben der Test-Shell erforderlich"
+    env = dict(os.environ, REAL_PY=sys.executable, PYTHONIOENCODING="utf-8",
+               CLAUDE_PROJECT_DIR=str(tmp_path), MSYS_NO_PATHCONV="1")
+    setup = ('python3() { "$REAL_PY" "$@"; }; python() { "$REAL_PY" "$@"; }; '
+             'py() { "$REAL_PY" "$@"; }; . "$0"')
+    for command, gesperrt in (("taskkill /IM ks-gibt-es-nicht-5934.exe", True),
+                              ("taskkill /PID 4711", False)):
+        p = subprocess.run([bash, "-c", setup, (ROOT / "scripts/hooks/stash_block.sh").as_posix()],
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                           text=True, encoding="utf-8", capture_output=True, cwd=tmp_path,
+                           env=env, timeout=20, **verborgen_kwargs())
+        assert p.returncode == (2 if gesperrt else 0), (p.stdout, p.stderr)
+        if gesperrt:
+            h = json.loads(p.stdout)["hookSpecificOutput"]
+            assert h["hookEventName"] == "PreToolUse" and h["permissionDecision"] == "deny"
+            assert h["permissionDecisionReason"] == p.stderr
+            assert MELDUNG in p.stderr
+        else:
+            assert (p.stdout, p.stderr) == ("", "")
 
 
 def test_commit_text_im_heredoc_frei(module_laden):
