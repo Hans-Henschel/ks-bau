@@ -101,7 +101,16 @@ _PROGRAMM_ORTE = ("KS_TEST_PYTHON", "KS_ORCA_BIN", "KS_GH_BIN")
 # Quelle: Bauplan 8.3/8.6 (Rechner-Orte ausserhalb des Repos). Konsequenz: weitere
 # Umgebungen findet nur `--venv`; im Modus probe sucht der Zaehler alle `pyvenv.cfg`
 # im Ort (Dauer proportional zur Probe-Kopie, `.git` ausgenommen).
-PROMETHEUS_KONFIG = "C:/prometheus/prometheus.yml"
+def prometheus_konfig(kandidaten: tuple[str, str] = (
+        "C:/ProgramData/Prometheus/prometheus.yml", "C:/prometheus/prometheus.yml")) -> str:
+    """Rechner-Orte (#5430): erster vorhandener, sonst neuer Ort fuer die Fehlanzeige."""
+    for pfad in kandidaten:
+        if os.path.isfile(pfad):
+            return pfad
+    return kandidaten[0]
+
+
+PROMETHEUS_KONFIG = prometheus_konfig()
 _VENV_FEST = ("C:/ks-runner-py",)
 _ZEITLIMIT = 120  # Wartezeit fuer schtasks/git, kein Produkt-Limit
 
