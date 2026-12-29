@@ -12,7 +12,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
+
+pytestmark = pytest.mark.schwer(warum_nicht_leichter="test_ks_gate_fenster_schritt_meldet_fund_und_ausfall prueft echten PowerShell-Workflow-Schritt aus ks-bau-pruefung.yml", zustaendig="ticket-5872")
 
 ROOT = Path(__file__).resolve().parents[1]
 PRUEFUNG = ".github/workflows/ks-bau-pruefung.yml"
