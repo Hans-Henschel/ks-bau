@@ -244,8 +244,62 @@ def _rot_tor_isoliert(request):
         yield
 
 
+# #5815: Nur diese beiden Tests behaupten den echten Produkt-Pfad; sie schreiben
+# nichts. Keine pauschale Modul-Ausnahme, alle Bau-Laeufe bleiben umgelenkt.
+_BUILD_ROHAUSGABE_ECHTER_PFAD = {
+    "tests/test_build_rohausgabe.py::test_pfad_ist_cwd_unabhaengig_und_gitignore_konform",
+    "tests/test_graph_stufe2_e1_bauausgabe.py::test_echter_sicherungspfad_traegt_wirklich_einen_zeitstempel",
+}
+
+
+@pytest.fixture(autouse=True)
+def _build_rohausgabe_isoliert(request, tmp_path):
+    """Kunst-Berichte bleiben im Test, auch bei erst spaeter geladenem build.py.
+
+    Nur die Pfad-Funktion wird ersetzt, kein Produktcode und keine Schreiblogik.
+    Der Unterordner entsteht erst durch sichere_rohausgabe beim Schreiben.
+    Grenze: eigenstaendige build.py-Kindprozesse sehen diesen Patch nicht.
+    """
+    if request.node.nodeid.replace("\\", "/") in _BUILD_ROHAUSGABE_ECHTER_PFAD:
+        yield
+        return
+    import importlib.machinery
+    import types
+
+    with pytest.MonkeyPatch.context() as patch:
+        def umleiten(modul):
+            if not isinstance(modul, types.ModuleType):
+                return
+            datei = vars(modul).get("__file__")
+            if (datei is None or Path(datei).name != "build.py"
+                    or Path(datei).resolve() != _SCRIPTS / "build.py"):
+                return
+            original = modul._rohausgabe_pfad
+
+            def pfad(stempel=None):
+                # Original liefert Namen und Stempel unveraendert; kein mkdir.
+                # Geschwister-Ort: Tests duerfen ihren eigenen out_dir weiter
+                # auf Leerheit pruefen; pytest raeumt beide unter basetemp auf.
+                return (tmp_path.with_name(tmp_path.name + "_build_rohausgabe")
+                        / "_runtime" / original(stempel).name)
+
+            patch.setattr(modul, "_rohausgabe_pfad", pfad)
+
+        for modul in set(sys.modules.values()) | {
+                m for m in request.module.__dict__.values() if isinstance(m, types.ModuleType)}:
+            umleiten(modul)
+        laden = importlib.machinery.SourceFileLoader.exec_module
+
+        def mit_umleitung(loader, modul):
+            laden(loader, modul)
+            umleiten(modul)
+
+        patch.setattr(importlib.machinery.SourceFileLoader, "exec_module", mit_umleitung)
+        yield
+
+
 @pytest.fixture
-def monkeypatch(_rot_tor_isoliert, _e9_altwelt_eingaben,
+def monkeypatch(_rot_tor_isoliert, _build_rohausgabe_isoliert, _e9_altwelt_eingaben,
                 _e3_auftrag_mit_diff_hermetisch, _spuren_umgebung_je_test,
                 _isolate_sys_path, _isolate_process_wide_profile_slots,
                 _graph_checkpoint_je_test, monkeypatch):
@@ -266,6 +320,8 @@ def monkeypatch(_rot_tor_isoliert, _e9_altwelt_eingaben,
     Suchpfad und Profil-Slots muessen zuletzt abbauen: sonst koennte undo()
     einen vom Test vor seiner Ersetzung veraenderten Wert zurueckschreiben.
     Fixtures, die selbst monkeypatch brauchen, sind keine Vorgaenger (Kreis).
+    #5815: dieselbe Rueckbau-Reihenfolge gilt fuer die Bau-Ausgaben-Isolation;
+    auch monkeypatch.undo() darf deren Grundwelt nicht vorzeitig entfernen.
     Rueckgabe ist unveraendert das eingebaute Objekt.
     """
     return monkeypatch
@@ -731,7 +787,8 @@ def _git_nie_interaktiv(monkeypatch):
 # Pfad wird in den `test_fk2_*`-Tests und in
 # tests/test_graph_pflege01_e3_beispiele.py ohne Fake geprueft (dort aus).
 _E3_OHNE_FAKE_MODULE = ("test_graph_pflege01_e3_beispiele",
-                        "test_auftrag_mit_rueckverfolgung_3646")
+                        "test_auftrag_mit_rueckverfolgung_3646",
+                        "test_pruef_unterlagen")
 
 
 @pytest.fixture(autouse=True)

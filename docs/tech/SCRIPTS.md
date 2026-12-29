@@ -817,6 +817,8 @@ Text: `docs/tech/scripts/7_ledger_schnitt_entfernt_mit_r6_1980.md`
 
 Text: `docs/tech/scripts/8_gegencheck.md`
 
+**Prüf-Unterlagen (#5815)** — `python scripts/pruef_unterlagen.py --prompt-file <Prüftext> --wurzel <Werkstück> --out <Datei>`: derselbe Unterlagen-Bauer wie im Graphen, mit Bau-Berichten nur aus dem Werkstück und dessen Quittungs-Pfaden (`ausgabe`), vollständigem Diff und Commit-Liste; Exit 0 bei Erfolg, sonst lauter Fehler und Exit 1 (Aufruffehler: 2). Nur lesend am Werkstück; schreibt die bezeichnete Ausgabe. Details und Grenzen: `docs/tech/scripts/8_gegencheck.md`, „Prüf-Unterlagen“.
+
 ## 8b. Kontra-Station — `scripts/kontra.py` *(W-KONTRA-1 / SYS-KONTRA-01, 2026-08-05)*
 
 Text: `docs/tech/scripts/8b_kontra.md`
