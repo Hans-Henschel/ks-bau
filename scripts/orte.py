@@ -2,7 +2,10 @@
 
 Laien-Ebene: Eine Liste sagt, was auf den Laufwerken ganz oben liegen darf und wohin welche Art
 Datei gehoert. Dieses Modul liest sie, beurteilt Pfade, erkennt zwei verlorene Pfad-Schreibweisen
-und fuehrt den Merkzettel. Es sperrt nichts.
+und fuehrt den Merkzettel. Ohne passende Zone gilt auf Laufwerken und im Benutzerordner
+nur die Grundregel: ganz oben nichts Neues (Vorhandenes bleibt frei, Punkt-Namen im
+Benutzerordner auch). Das Urteil traegt dann `allgemein`; es erweitert keine Zonen-Liste.
+Es sperrt nichts.
 
 Listen: `config/orte.json` (neutral, Produkt) und `orte_rechner.json` (dieser Rechner) in der
 rechnerweiten Ablage (`ablage_zustand`, sonst `%LOCALAPPDATA%/ks-bau`); fehlt die Rechner-Liste,
@@ -90,7 +93,8 @@ def _datei(pfad: str) -> dict:
 
 def _fehlt_meldung(rechner: str) -> str:
     return ("ACHTUNG Orts-Liste: Rechner-Liste fehlt, erwartet %s. Es gelten nur die Zonen aus "
-            "config/orte.json; die Laufwerke dieses Rechners sind nicht geregelt." % rechner)
+            "config/orte.json; auf den Laufwerken und im Benutzerordner gilt sonst nur die Grundregel: "
+            "ganz oben nichts Neues." % rechner)
 
 
 def laden(pfad=None) -> dict:
@@ -218,9 +222,40 @@ def zonen(liste=None, *, ort=None):
     return list(erg.values())
 
 
+def _grundregel(voll):
+    """Nur neue oberste Eintraege, ohne eine Zone zur Liste hinzuzufuegen.
+
+    Hoechstens zwei Dateisystem-Abfragen: Wurzel isdir, oberster Eintrag lexists.
+    Quelle: 11y_orte_hinweis.md, Rechnerlast/Zeit (Wurzel hoechstens 1 ms gemessen).
+    Kein eigener Prozess und kein Zwischenspeicher.
+    """
+    laufwerk = os.path.splitdrive(voll)[0]
+    if voll.startswith(("//", "\\\\")) or (laufwerk and not re.fullmatch(r"[A-Za-z]:", laufwerk)):
+        return None                     # UNC und andere Nicht-Laufwerke
+    wurzel = laufwerk + os.sep
+    home = os.path.normpath(os.path.expanduser("~"))
+    norm = os.path.normcase(voll)
+    if norm in (os.path.normcase(wurzel), os.path.normcase(home)):
+        return None
+    home_vorn = os.path.normcase(home).rstrip(os.sep) + os.sep
+    im_home = norm.startswith(home_vorn)
+    zone = home if im_home else wurzel
+    vorn = zone.rstrip(os.sep) + os.sep
+    name = voll[len(vorn):].split(os.sep)[0]
+    if not name or (im_home and name.startswith(".")):
+        return None
+    if not os.path.isdir(wurzel) or os.path.lexists(vorn + name):
+        return None
+    return {"zone": zone, "name": name, "gelistet": False, "grund": None,
+            "existiert": False, "allgemein": True}
+
+
 def beurteile(pfad, *, liste=None):
-    """None = frei (tiefer in Erlaubtem, oder Laufwerk ohne Zone). Sonst der oberste Eintrag
-    unter der tiefsten passenden Zone: {zone, name, gelistet, grund, existiert}."""
+    """None = frei. Sonst oberster Eintrag unter der tiefsten passenden Zone:
+    {zone, name, gelistet, grund, existiert}. Ohne passende Zone gilt `_grundregel`
+    mit zusaetzlich `allgemein: True`; auch bei `rechner_fehlt` und nicht gelistetem
+    Eintrag unter einer Zone, die selbst Wurzel oder Benutzerordner ist.
+    """
     liste = laden() if liste is None else liste
     voll = os.path.abspath(str(pfad))
     try:
@@ -235,7 +270,7 @@ def beurteile(pfad, *, liste=None):
             if treffer is None or len(vorn) > treffer[0]:
                 treffer = (len(vorn), zone, eintraege)
     if treffer is None:
-        return None
+        return _grundregel(voll)
     laenge, zone, eintraege = treffer
     teile = voll[laenge:].split(os.sep)
     name = teile[0]
@@ -243,6 +278,11 @@ def beurteile(pfad, *, liste=None):
                   if fnmatch.fnmatchcase(name.casefold(), e["name"].casefold())), None)
     if grund is not None and len(teile) > 1:
         return None
+    if grund is None and "rechner_fehlt" in liste:
+        norm_zone = os.path.normcase(zone)
+        home = os.path.normcase(os.path.normpath(os.path.expanduser("~")))
+        if norm_zone == home or os.path.dirname(zone) == zone:
+            return _grundregel(voll)
     return {"zone": zone, "name": name, "gelistet": grund is not None, "grund": grund,
             "existiert": os.path.lexists(voll[:laenge] + name)}
 
