@@ -47,6 +47,10 @@ class TransportFehler(ValueError):
     """Selbst erzeugte, inhaltsfreie Diagnose; darf im Wortlaut hinaus."""
 
 
+class ErgebnisRefBelegt(TransportFehler):
+    """Dauerhafter Ref-Konflikt; Kopie behalten, Modell nicht neu starten."""
+
+
 class PaketFehler(TransportFehler):
     """Unbrauchbare Eingabe; ein anderer Worker kann sie nicht reparieren."""
 
@@ -502,12 +506,21 @@ def _ignorierte_aufnehmen(kopie, env, *, geschuetzt=(), ziele=(), scan=None, geh
 
 
 def ausfuehren(angaben, *, pause=time.sleep):
-    """75 nur VOR Modellstart. Danach auch bei eigenem Fehler immer 0.
+    """75 Last, 76 Holen/Anlegen, 77 Einrichtung; nur VOR Modellstart.
+
+    Nach Modellstart auch bei eigenem Fehler immer 0.
 
     angaben: Auftrag, Server, Eingabe-Ref, Worker-Klon, Arbeitsordner,
     Status-Datei, eingereicht und puls_abstand_s sind Pflichtfelder.
     """
-    a = angaben
+    a = dict(angaben)
+    orte = ('KS_WORKER_KLON', 'KS_WORKER_ARBEIT')
+    if any(name in os.environ for name in orte):
+        if not all(name in os.environ and Path(os.environ[name]).is_absolute() for name in orte):
+            print('Worker-Einrichtung unbrauchbar: beide eigenen Orte muessen absolut sein', file=sys.stderr)
+            return 77
+        a.update(worker_klon=os.environ['KS_WORKER_KLON'], arbeitsordner=os.environ['KS_WORKER_ARBEIT'])
+        a['status_datei'] = str(Path(a['arbeitsordner']) / 'status' / (a['auftrag'] + '.json'))
     alloc = os.environ['NOMAD_ALLOC_ID']
     rechner = socket.gethostname()
     status = Path(a['status_datei'])
@@ -521,10 +534,24 @@ def ausfuehren(angaben, *, pause=time.sleep):
     blind_kopien = []
     paketphase = False
     texte_lesen = False
+    eingerichtet = False
     karte = {}
     try:
         scan, geheim = schutz(a['worker_klon'])
         sk = modul(a['worker_klon'], '_verteiler_start', 'scripts/startkoordination.py')
+        eingerichtet = True
+        # Nomad kann nach kurzem Client-Ausfall dieselbe Zuweisung neu starten.
+        # Ein bereits abgeliefertes Ergebnis gilt fuer genau diese Eingabe.
+        ref = 'refs/ks-auftrag/' + a['auftrag'] + '/' + alloc
+        if textgit(a['worker_klon'], 'ls-remote', a['server'], ref):
+            # Ref-Nachweis gilt auch bei einem defekten Beobachtungsmedium.
+            try:
+                _status(status, zustand='fertig', grund='Ergebnis war schon abgeliefert',
+                        rechner=rechner, zuweisung=alloc, kopie=str(kopie), ref=ref)
+            except OSError:
+                print('[verteiler] Ergebnis nachgewiesen; Endstatus nicht schreibbar',
+                      file=sys.stderr, flush=True)
+            return 0
         platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
                             eingereicht=a['eingereicht'])
         if platz is None:
@@ -535,9 +562,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
         # mkdtemp reserviert atomar einen kurzen eindeutigen Namen (w- + 8).
         kopie = Path(tempfile.mkdtemp(prefix='w-', dir=kopie))
         eigene_kopie = kopie
-        git(kopie.parent, 'clone', '-q', '--shared', '--no-checkout', a['worker_klon'], str(kopie))
+        git(kopie.parent, 'clone', '-q', '--shared', '--no-checkout',
+            '--origin', 'ks-worker', a['worker_klon'], str(kopie))
         git(kopie, 'config', '--local', 'core.longpaths', 'true')
-        git(kopie, 'remote', 'set-url', 'origin', a['server'])
         eingabe = holen(kopie, a['server'], a['eingabe_ref'])
         paketphase = True
         try:
@@ -545,6 +572,13 @@ def ausfuehren(angaben, *, pause=time.sleep):
         except TransportFehler as exc:
             raise PaketFehler('Auftrag im Paket unlesbar') from exc
         paket = json.loads(roh)
+        git(kopie, 'remote', 'add', 'origin', paket['origin'])
+        if paket['origin_main'] is not None:
+            try:
+                git(kopie, 'cat-file', '-e', paket['origin_main'] + '^{commit}')
+            except TransportFehler:
+                holen(kopie, a['server'], a['main_ref'])
+            git(kopie, 'update-ref', 'refs/remotes/origin/main', paket['origin_main'])
         if paket['arbeits_rel'] != '.':
             sicherer_pfad(kopie, paket['arbeits_rel'])
         git(kopie, '-c', 'core.autocrlf=false', 'checkout', '-q', '--detach', eingabe)
@@ -605,6 +639,10 @@ def ausfuehren(angaben, *, pause=time.sleep):
         if any(Path(arg).name == 'cli_adapter.py' for arg in befehl) and 'run' in befehl:
             befehl += ['--puls-datei', str(kopie / '_runtime/verteiler-worker-puls.json')]
         env = dict(os.environ, KS_VERTEILER_WORKER='1')
+        # Die Worker-Orte dienen nur dem Einlass, niemals dem Modell oder
+        # seinen Tests: deren eigene Worker muessen Wegwerf-Orte verwenden.
+        for name in orte:
+            env.pop(name, None)
         if 'KS_FAKE_CLI' in env:
             env['KS_FAKE_CLI'] = ersetzen(env['KS_FAKE_CLI'], karte)
         _status(status, zustand='laeuft', grund='Adapter laeuft', rechner=rechner,
@@ -679,7 +717,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
             # Volle Platte/kaputtes Statusmedium: auch das Fehlerlog darf keinen
             # zweiten Modellstart ausloesen. Vertreter erkennt beendet-ohne-Ref.
             pass
-        if (begonnen or dauerhaft) and not geschoben:
+        if (begonnen or dauerhaft) and not geschoben and not isinstance(exc, ErgebnisRefBelegt):
             try:
                 ergebnis = {'exit_code': 1, 'stdout': '', 'stderr': grund,
                             'grund': grund, 'funde': [], 'dateien': {}, 'karte': karte,
@@ -688,7 +726,7 @@ def ausfuehren(angaben, *, pause=time.sleep):
             except Exception:
                 # Auch ein kaputter Fehlerbericht darf den Modelllauf nie wiederholen.
                 pass
-        return 0 if begonnen or dauerhaft else 75
+        return 0 if begonnen or dauerhaft else 76 if eingerichtet else 77
     finally:
         if not begonnen:
             for selbst_angelegt in ([eigene_kopie] if eigene_kopie is not None else []) + blind_kopien:
@@ -725,11 +763,21 @@ def _ergebnis_schieben(a, kopie, eingabe, ergebnis, status, alloc, pause, dateie
     ref = 'refs/ks-auftrag/' + a['auftrag'] + '/' + alloc
     while True:
         try:
-            git(kopie, 'push', '-q', a['server'], sha + ':' + ref)
             belegt = textgit(kopie, 'ls-remote', a['server'], ref).split()
-            if not belegt or belegt[0] != sha:
+            if belegt and belegt[0] != sha:
+                raise ErgebnisRefBelegt('ergebnis_ref_belegt: ' + ref)
+            # Leere Erwartung schuetzt auch vor einem Rennen nach ls-remote.
+            if not belegt:
+                git(kopie, 'push', '-q', '--force-with-lease=' + ref + ':',
+                    a['server'], sha + ':' + ref)
+            belegt = textgit(kopie, 'ls-remote', a['server'], ref).split()
+            if belegt and belegt[0] != sha:
+                raise ErgebnisRefBelegt('ergebnis_ref_belegt: ' + ref)
+            if not belegt:
                 raise OSError('Ergebnis-Ref nicht nachgewiesen')
             break
+        except ErgebnisRefBelegt:
+            raise
         except (OSError, TransportFehler):
             try:
                 _status(status, zustand='schiebt', grund='Schieben wird wiederholt',
@@ -752,8 +800,13 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         print('Aufruf: verteiler_worker.py <Angaben.json>', file=sys.stderr)
-        return 75
-    return ausfuehren(json.loads(Path(args[0]).read_text(encoding='utf-8')))
+        return 77
+    try:
+        angaben = json.loads(Path(args[0]).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        print('Worker-Einrichtung unbrauchbar: Angaben nicht lesbar', file=sys.stderr)
+        return 77
+    return ausfuehren(angaben)
 
 
 if __name__ == '__main__':

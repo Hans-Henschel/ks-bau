@@ -44,7 +44,7 @@ def schreiben(p, daten):
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'path', list(sys.path))
-    for name in ('_verteiler_scan', '_verteiler_namen', '_verteiler_start'):
+    for name in ('_verteiler_scan', '_verteiler_namen', '_verteiler_start', '_verteiler_start_hilfe'):
         monkeypatch.setitem(sys.modules, name, None)
     ticket = tmp_path / 'ticket'
     ticket.mkdir()
@@ -95,8 +95,11 @@ def welt(tmp_path, monkeypatch):
     git(klon, 'init', '-q')
     config = tmp_path / 'config.json'
     config.write_text(json.dumps({'an': True, 'protokoll_ausgaben': ['docs/befunde/ausfaelle/'],
-                                 'puls_abstand_s': 0.01, 'worker_klon': str(klon),
-                                 'arbeitsordner': str(tmp_path / 'arbeit')}))
+                                 'puls_abstand_s': 0.01, 'transport_server': str(server),
+                                 'worker_klon': str(klon),
+                                 'arbeitsordner': str(tmp_path / 'arbeit'),
+                                 'nomad': {'adresse': 'http://127.0.0.1:4646',
+                                           'ordner': str(tmp_path / 'nomad-nicht-eingerichtet')}}))
     monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
     monkeypatch.setenv('KS_VERTEILER_LISTE', str(ATTRAPPE))
     monkeypatch.setenv('KS_VERTEILER_ATTRAPPE_DIR', str(tmp_path / 'liste'))
@@ -104,6 +107,8 @@ def welt(tmp_path, monkeypatch):
     monkeypatch.setenv('KS_TOR_TEXTFILE_DIR', str(tmp_path / 'export'))
     monkeypatch.setenv('KS_FAKE_CLI', str(ticket / 'fake.py'))
     monkeypatch.setenv('NOMAD_ALLOC_ID', 'test-alloc')
+    monkeypatch.delenv('KS_WORKER_KLON', raising=False)
+    monkeypatch.delenv('KS_WORKER_ARBEIT', raising=False)
     monkeypatch.delenv('KS_VERTEILER_WORKER', raising=False)
     monkeypatch.delenv('KS_START_KOORDINATION', raising=False)
     monkeypatch.delenv('KS_START_VORRANG', raising=False)
@@ -160,6 +165,439 @@ def ergebnis(welt, a, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize('wert', [None, '', '  ', 7])
+def test_ohne_transport_server_wird_nichts_geschoben(welt, monkeypatch, wert):
+    argv, _ = auftrag(welt, {'offen.txt': 'privater offener Stand'})
+    config = json.loads(welt['config'].read_text())
+    config['transport_server'] = wert
+    welt['config'].write_text(json.dumps(config))
+    assert v.aktiv() is True, 'Fehlender Transport darf keinen oertlichen Lauf erlauben'
+    def verboten(*_a, **_kw):
+        pytest.fail('Packen vor Pruefung des Transportziels')
+    monkeypatch.setattr(v, 'packen', verboten)
+    code, stdout, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+    assert code == 1 and not stdout
+    assert 'verteiler_transport_fehlt' in stderr and 'privat' in stderr
+    assert git(welt['server'], 'for-each-ref') == ''
+
+
+@pytest.mark.parametrize('schritt', ['warten', 'einreichen'])
+@pytest.mark.parametrize('datei', ['einstellung', 'worker'])
+def test_fehlende_einstellung_beendet_warten(welt, monkeypatch, schritt, datei):
+    from scripts import verteiler_nomad as n
+    argv, a = auftrag(welt)
+    monkeypatch.delenv('KS_VERTEILER_LISTE')
+    if datei == 'einstellung':
+        monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['tmp'] / 'fehlt.json'))
+    else:
+        monkeypatch.setattr(n, 'ROOT', welt['tmp'] / 'fehlende-steuerfassung')
+        # Fehlende Worker-Quelle ist nur beim Einreichen relevant.
+        if schritt == 'warten':
+            with pytest.raises(n.NomadFehler):
+                n.Liste({'adresse': 'http://127.0.0.1:1', 'ordner': str(welt['tmp'])}).einreichen(a['auftrag'], {})
+            return
+    def kein_retry(_):
+        raise PollSchutz('Oertlicher Dateifehler darf nicht wiederholt werden')
+    if schritt == 'warten':
+        with pytest.raises(v.VerteilerFehler, match='auftragsliste_fehler'):
+            v._lage_mit_wiederholung(a, None, pause=kein_retry)
+    else:
+        echt_liste = n.Liste
+        if datei == 'einstellung':
+            # Die Datei verschwindet erst an der Einreich-Grenze.
+            monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['config']))
+            def liste():
+                monkeypatch.setenv('KS_VERTEILER_CONFIG', str(welt['tmp'] / 'fehlt.json'))
+                return echt_liste()
+            monkeypatch.setattr(n, 'Liste', liste)
+        monkeypatch.setattr(n, 'erreichbar', lambda: True)
+        monkeypatch.setattr(v, 'lage', lambda _: {'zustand': 'unbekannt'})
+        monkeypatch.setattr(v.time, 'sleep', kein_retry)
+        code, stdout, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+        assert code == 1 and not stdout and 'auftragsliste_fehler' in stderr
+        gespeichert = json.loads((welt['ticket'] / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text())
+        assert gespeichert['zustand'] == 'einreichen_abgelehnt'
+        assert not gespeichert.get('listen_aussetzer')
+
+
+def test_leerraum_vor_transport_adresse(welt):
+    config = json.loads(welt['config'].read_text())
+    config['transport_server'] = '  https://attrappe:synthetisch@example.invalid/privat.git \t'
+    welt['config'].write_text(json.dumps(config))
+    _, a = auftrag(welt)
+    assert a['server'] == 'https://example.invalid/privat.git'
+    paket = w.lesen(welt['ticket'], a['eingabe'], w.META + '/auftrag.json').decode('utf-8')
+    akte = (welt['ticket'] / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text()
+    for text in (paket, akte):
+        assert 'synthetisch' not in text and 'attrappe:' not in text
+
+
+def test_altes_origin_main_wird_geprueft(welt):
+    t = welt['ticket']
+    head = git(t, 'rev-parse', 'HEAD')
+    geheimnis = 'ghp_' + 'A' * 36  # ausschliesslich synthetischer Scanner-Fall
+    git(t, '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', geheimnis)
+    alt = git(t, 'rev-parse', 'HEAD')
+    git(t, 'update-ref', 'refs/remotes/origin/main', alt)
+    git(t, 'checkout', '-q', '--detach', head)
+    argv, a = auftrag(welt)
+    assert a['origin_main'] == alt and a['head'] == head
+    code, stdout, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=None)
+    assert code == 3 and not stdout
+    assert stderr == 'Geheimnis-Treffer; Commit: ' + alt
+    assert geheimnis not in stderr
+    assert git(welt['server'], 'for-each-ref') == ''
+
+
+def test_aussetzer_nach_fertig_verliert_ergebnis_nicht(welt, monkeypatch):
+    _, a = auftrag(welt, {'offen.txt': 'fertig'})
+    s = ergebnis(welt, a, monkeypatch)
+    aufrufe = []
+    def lage(_):
+        aufrufe.append(1)
+        if len(aufrufe) == 1:
+            raise ConnectionResetError('unterbrochen')
+        return s
+    monkeypatch.setattr(v, 'lage', lage)
+    code, _, stderr = v.uebernehmen(a, pause=begrenzte_pause())
+    assert code == 0, stderr
+    assert (welt['ticket'] / 'offen.txt').read_bytes() == b'fertig'
+    assert len(aufrufe) == 2 and len(a['listen_aussetzer']) == 1
+
+
+@pytest.mark.parametrize('angenommen', [True, False])
+def test_verlorene_einreich_antwort_erzeugt_keinen_zweiten_auftrag(welt, monkeypatch, angenommen):
+    argv, _ = auftrag(welt, {'offen.txt': 'fertig'})
+    einreichen_original = v.einreichen
+    kennungen = []
+    def einreichen(kennung, angaben):
+        kennungen.append(kennung)
+        if len(kennungen) == 1:
+            if angenommen:
+                einreichen_original(kennung, angaben)
+            raise ConnectionResetError('Antwort verloren')
+        return einreichen_original(kennung, angaben)
+    monkeypatch.setattr(v, 'einreichen', einreichen)
+    code, _, stderr = v.vertreten(argv, ticket_ordner=welt['ticket'], puls_datei=None)
+    assert code == 0, stderr
+    assert len(kennungen) == (1 if angenommen else 2) and len(set(kennungen)) == 1
+    assert (welt['ticket'] / 'offen.txt').read_bytes() == b'fertig'
+    assert len(list((welt['ticket'] / '_runtime/verteiler').glob('*.json'))) == 1
+
+
+def test_gewoehnliches_wort_ist_kein_ziel(welt, monkeypatch):
+    t = welt['ticket']
+    schreiben(t / '.git/info/exclude', b'build/\n')
+    schreiben(t / 'build/beigabe.txt', b'bleibt hier')
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'build build "build/"'
+    p.write_text(json.dumps(daten))
+    git_original_ordner = w.git
+    prozesse = []
+    def git_naht(wo, *args, **kw):
+        if 'ls-files' in args and '--' in args and args[-1] == 'build':
+            prozesse.append(args)
+        return git_original_ordner(wo, *args, **kw)
+    monkeypatch.setattr(w, 'git', git_naht)
+    a = v.packen(argv, ticket_ordner=t)
+    paket = json.loads(w.lesen(t, a['eingabe'], w.META + '/auftrag.json'))
+    assert 'build' not in paket['genannte_ziele']
+    assert len(a['hinweise']) == 1
+    assert len(prozesse) == 2, 'hoechstens zwei ls-files je verschiedenem Ordner'
+
+
+def test_langes_wort_im_auftrag_stoert_packen_nicht(welt):
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'A' * 40000
+    p.write_text(json.dumps(daten))
+    a = v.packen(argv, ticket_ordner=welt['ticket'])
+    assert a['eingabe'] and a['hinweise'] == []
+
+
+def test_transport_server_getrennt_von_origin(welt):
+    t = welt['ticket']
+    origin = welt['tmp'] / 'origin.git'
+    origin.mkdir()
+    git(origin, 'init', '--bare', '-q')
+    git(t, 'remote', 'set-url', 'origin', str(origin))
+    head = git(t, 'rev-parse', 'HEAD')
+    # main ist absichtlich kein Vorfahr des Tickets; Eingabe allein reicht nicht.
+    schreiben(t / 'nur-main.txt', b'Main')
+    git(t, 'add', '.')
+    git(t, '-c', 'core.hooksPath=NUL', 'commit', '-qm', 'Main voraus')
+    main = git(t, 'rev-parse', 'HEAD')
+    git(t, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    git(t, 'checkout', '-q', '--detach', head)
+    fake = ('import json, pathlib, subprocess\n'
+            'def g(*a):\n'
+            ' return subprocess.check_output(["git", *a], '
+            '**({"creationflags": subprocess.CREATE_NO_WINDOW} if __import__("os").name == "nt" else {})).decode().strip()\n'
+            'pathlib.Path("pruefung.json").write_text(json.dumps({'
+            '"origin":g("remote","get-url","origin"), '
+            '"main":g("rev-parse","refs/remotes/origin/main"),'
+            '"head":g("rev-parse","HEAD"),"index":g("write-tree")}))\n')
+    schreiben(t / 'fake.py', fake.encode())
+    argv, _ = auftrag(welt)
+    code, _, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=None)
+    assert code == 0, stderr
+    pruefung = json.loads((t / 'pruefung.json').read_text())
+    assert pruefung == {'origin': str(origin), 'main': main, 'head': head,
+                        'index': git(t, 'rev-parse', head + '^{tree}')}
+    assert git(origin, 'for-each-ref', '--format=%(refname)') == 'refs/heads/main'
+    refs = git(welt['server'], 'for-each-ref', '--format=%(refname)').splitlines()
+    assert any(r.endswith('/main') for r in refs)
+    assert any(r.endswith('/eingabe') for r in refs)
+
+
+@pytest.mark.parametrize('feld', ['nachricht', 'author', 'committer'])
+def test_geheimnis_in_commit_nachricht_sperrt(welt, feld, monkeypatch):
+    t = welt['ticket']
+    # Ausschliesslich synthetisches Scanner-Testmaterial.
+    geheimnis = 'ghp_' + 'A' * 36
+    args = ['-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm',
+            geheimnis if feld == 'nachricht' else 'Text']
+    with monkeypatch.context() as commit_umgebung:
+        commit_umgebung.setenv('GIT_AUTHOR_NAME', geheimnis if feld == 'author' else 'Test')
+        commit_umgebung.setenv('GIT_AUTHOR_EMAIL', 'test@example.invalid')
+        commit_umgebung.setenv('GIT_COMMITTER_NAME', geheimnis if feld == 'committer' else 'Test')
+        commit_umgebung.setenv('GIT_COMMITTER_EMAIL', 'test@example.invalid')
+        git(t, *args)
+    sha = git(t, 'rev-parse', 'HEAD')
+    argv, _ = auftrag(welt)
+    code, stdout, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=None)
+    assert code == 3 and not stdout
+    assert stderr == 'Geheimnis-Treffer; Commit: ' + sha
+    assert geheimnis not in stderr
+    assert git(welt['server'], 'for-each-ref') == ''
+
+
+def test_unverwandter_server_holt_keine_fremde_historie(welt, monkeypatch):
+    t = welt['ticket']
+    origin = welt['tmp'] / 'origin.git'
+    origin.mkdir()
+    git(origin, 'init', '--bare', '-q')
+    git(t, 'remote', 'set-url', 'origin', str(origin))
+    git(t, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    fremd = welt['tmp'] / 'fremd'
+    fremd.mkdir()
+    git(fremd, 'init', '-q')
+    git(fremd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        '-c', 'core.hooksPath=NUL', 'commit', '--allow-empty', '-qm', 'Fremder Baum')
+    sha = git(fremd, 'rev-parse', 'HEAD')
+    git(fremd, 'push', '-q', str(welt['server']), 'HEAD:refs/heads/main')
+    git(welt['server'], 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    _, a = auftrag(welt)
+    git_original_historie = w.git
+    def naht(wo, *args, **kw):
+        assert not (args[0] == 'fetch' and str(welt['server']) in args), 'Fremde Historie geholt'
+        return git_original_historie(wo, *args, **kw)
+    monkeypatch.setattr(w, 'git', naht)
+    v._oertliche_commits_pruefen(a)
+    with pytest.raises(w.TransportFehler):
+        w.git(t, 'cat-file', '-e', sha)
+
+
+@pytest.mark.parametrize('schreibweise', ['absolut', 'relativ'])
+def test_genannter_ignorierter_ordner_wird_gemeldet(welt, capsys, schreibweise):
+    t = welt['ticket']
+    schreiben(t / '.git/info/exclude', b'beigaben/\n')
+    ordner = t / 'beigaben'
+    schreiben(ordner / 'daten.txt', b'Nicht mitnehmen')
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'Lies "' + (ordner.as_posix() if schreibweise == 'absolut' else 'beigaben/') + '".'
+    p.write_text(json.dumps(daten))
+    a = v.packen(argv, ticket_ordner=t)
+    aus = capsys.readouterr().err
+    assert ordner.as_posix() in aus and 'ignorierter Ordner' in aus
+    assert len(a['hinweise']) == 1 and ordner.as_posix() in a['hinweise'][0]
+    akte = json.loads((t / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text())
+    assert akte['hinweise'] == a['hinweise']
+    assert 'beigaben/daten.txt' not in git(t, 'ls-tree', '-r', '--name-only', a['eingabe']).splitlines()
+
+
+@pytest.mark.parametrize('versioniert', [True, False])
+def test_ordner_mit_versionierten_dateien_ohne_hinweis(welt, capsys, versioniert):
+    t = welt['ticket']
+    schreiben(t / '.git/info/exclude', b'beigaben/__pycache__/\n')
+    schreiben(t / 'beigaben/regel.md', b'Mitreisender Inhalt\n')
+    if versioniert:
+        git(t, 'add', 'beigaben/regel.md')
+    schreiben(t / 'beigaben/__pycache__/regel.pyc', b'Ignoriertes Beiwerk')
+    argv, _ = auftrag(welt)
+    p = Path(argv[-1])
+    daten = json.loads(p.read_text())
+    daten['hinweis'] = 'Lies "beigaben/".'
+    p.write_text(json.dumps(daten))
+    capsys.readouterr()
+    a = v.packen(argv, ticket_ordner=t)
+    assert 'ignorierter Ordner' not in capsys.readouterr().err
+    assert a['hinweise'] == []
+    baum = git(t, 'ls-tree', '-r', '--name-only', a['eingabe']).splitlines()
+    assert 'beigaben/regel.md' in baum
+    assert 'beigaben/__pycache__/regel.pyc' not in baum
+
+
+@pytest.mark.parametrize('erste', [False, True])
+@pytest.mark.parametrize('fehler', ['netz', 'http403', 'http503', 'wert'])
+def test_lage_aussetzer_beendet_warten_nicht(welt, monkeypatch, erste, fehler):
+    from urllib.error import HTTPError
+    t = welt['ticket']
+    argv, a = auftrag(welt, {'offen.txt': 'fertig'})
+    s = ergebnis(welt, a, monkeypatch)
+    echt_lage = v.lage
+    aufrufe = []
+    def lage(kennung):
+        aufrufe.append(kennung)
+        if len(aufrufe) == 1:
+            if fehler.startswith('http'):
+                raise HTTPError('https://example.invalid/', int(fehler[4:]), 'Fehler', {}, None)
+            if fehler == 'wert':
+                raise ValueError('Kein Verbindungsfehler')
+            raise ConnectionResetError('Verbindung weg')
+        return echt_lage(kennung)
+    monkeypatch.setattr(v, 'lage', lage)
+    puls = welt['tmp'] / 'puls.json'
+    if fehler in ('http403', 'wert'):
+        if erste:
+            code, _, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=puls)
+            assert code == 1
+            assert ('Status 403' if fehler == 'http403' else 'ValueError') in stderr
+        else:
+            with pytest.raises(v.VerteilerFehler if fehler == 'http403' else ValueError,
+                               match='Status 403' if fehler == 'http403' else 'Verbindungsfehler'):
+                v.warten(a['auftrag'], ticket_ordner=t, puls_datei=puls, pause=begrenzte_pause())
+        assert len(aufrufe) == 1
+        return
+    if erste:
+        code, _, stderr = v.vertreten(argv, ticket_ordner=t, puls_datei=puls)
+        assert code == 0, stderr
+        assert (t / 'offen.txt').read_bytes() == b'fertig'
+    else:
+        fertig = v.warten(a['auftrag'], ticket_ordner=t, puls_datei=puls, pause=begrenzte_pause())
+        assert fertig['ergebnis_ref'] == s['ref']
+    akte = json.loads((t / '_runtime/verteiler' / (a['auftrag'] + '.json')).read_text())
+    assert len(akte['listen_aussetzer']) == 1
+    assert 'wiederholt' in json.loads(puls.read_text())['text']
+    assert len(aufrufe) >= 2
+
+
+def test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu(welt, monkeypatch):
+    _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
+    echt_run = subprocess.run
+    modell_starts = []
+
+    def lauf(argv, **kwargs):
+        if argv[0] != 'git':
+            modell_starts.append(tuple(argv))
+        return echt_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
+    code, status = worker(welt, a)
+    assert code == 0 and status['zustand'] == 'fertig'
+    ref = status['ref']
+    vorher = git(welt['server'], 'rev-parse', ref)
+    assert len(modell_starts) == 1
+    kopien = set((welt['tmp'] / 'arbeit').iterdir())
+    echt_modul = w.modul
+    platz_anfragen = []
+
+    def modul(klon, name, relativ):
+        m = echt_modul(klon, name, relativ)
+        if relativ == 'scripts/startkoordination.py':
+            echt_anfragen = m.anfragen
+
+            def anfragen(*args, **kwargs):
+                platz_anfragen.append(args)
+                return echt_anfragen(*args, **kwargs)
+
+            m.anfragen = anfragen
+        return m
+
+    monkeypatch.setattr(w, 'modul', modul)
+    code, status = worker(welt, a)
+    assert len(modell_starts) == 1, 'Gleiche Zuweisung darf das Modell nicht neu starten'
+    assert platz_anfragen == []
+    assert code == 0 and status['zustand'] == 'fertig'
+    assert status['grund'] == 'Ergebnis war schon abgeliefert'
+    assert status['ref'] == ref and status['zuweisung'] == 'test-alloc'
+    assert len(modell_starts) == 1
+    assert git(welt['server'], 'rev-parse', ref) == vorher
+    assert set((welt['tmp'] / 'arbeit').iterdir()) == kopien
+
+
+def test_abgeliefertes_ergebnis_trotz_statusfehler(welt, monkeypatch, capsys):
+    _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
+    code, status = worker(welt, a)
+    assert code == 0
+    ref = status['ref']
+    vorher = git(welt['server'], 'rev-parse', ref)
+    echt_run = subprocess.run
+
+    def lauf(argv, **kwargs):
+        assert argv[0] == 'git', 'Abgeliefertes Ergebnis darf keinen Modellstart ausloesen'
+        return echt_run(argv, **kwargs)
+
+    def statusfehler(*args, **kwargs):
+        raise PermissionError('synthetischer Fremdtext')
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
+    monkeypatch.setattr(w, '_status', statusfehler)
+    capsys.readouterr()
+    code, _ = worker(welt, a)
+    assert code == 0, 'Statusmedium darf einen belegten Ergebnis-Ref nicht entwerten'
+    aus = capsys.readouterr()
+    assert 'Endstatus nicht schreibbar' in aus.err
+    assert 'synthetischer Fremdtext' not in aus.out + aus.err
+    assert git(welt['server'], 'rev-parse', ref) == vorher
+
+
+def test_worker_orte_gelangen_nicht_zum_modell(welt, monkeypatch):
+    schreiben(welt['ticket'] / 'fake.py',
+              b'import json, os, pathlib\n'
+              b'pathlib.Path("umgebung.json").write_text(json.dumps({k: os.environ[k] '
+              b'for k in ("KS_WORKER_KLON", "KS_WORKER_ARBEIT", "KS_VERTEILER_WORKER") if k in os.environ}))\n')
+    _, a = auftrag(welt)
+    monkeypatch.setenv('KS_WORKER_KLON', str(welt['klon']))
+    monkeypatch.setenv('KS_WORKER_ARBEIT', str(welt['tmp'] / 'arbeit'))
+    w.git(welt['ticket'], 'push', '-q', str(welt['server']), a['eingabe'] + ':' + a['eingabe_ref'])
+    angaben = dict(a, worker_klon='nicht-benutzt', arbeitsordner='nicht-benutzt',
+                   status_datei=str(welt['tmp'] / 'nicht-benutzt.json'))
+    assert w.ausfuehren(angaben, pause=begrenzte_pause()) == 0
+    status = json.loads((welt['tmp'] / 'arbeit/status' / (a['auftrag'] + '.json')).read_text())
+    ref = w.holen(welt['ticket'], a['server'], status['ref'])
+    umgebung = json.loads(w.lesen(welt['ticket'], ref, 'umgebung.json'))
+    assert umgebung == {'KS_VERTEILER_WORKER': '1'}
+    assert os.environ['KS_WORKER_KLON'] == str(welt['klon']), 'Nur Kindumgebung bereinigen'
+    assert os.environ['KS_WORKER_ARBEIT'] == str(welt['tmp'] / 'arbeit')
+
+
+def test_fremder_ergebnis_ref_endet_statt_endlos(welt, monkeypatch):
+    t = welt['ticket']
+    _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
+    ref = 'refs/ks-auftrag/' + a['auftrag'] + '/test-alloc'
+    head = git(t, 'rev-parse', 'HEAD')
+    echt_run = subprocess.run
+
+    def lauf(argv, **kwargs):
+        # Der konkurrierende Ref entsteht erst waehrend des Modell-Laufs.
+        if argv[0] != 'git':
+            git(t, 'push', '-q', str(welt['server']), head + ':' + ref)
+        return echt_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
+    code, status = worker(welt, a)
+    assert code == 0 and status['zustand'] == 'eigener_fehler'
+    assert 'ergebnis_ref_belegt' in status['grund']
+    assert (Path(status['kopie']) / 'offen.txt').read_bytes() == b'fertiges Ergebnis'
+    assert git(welt['server'], 'rev-parse', ref) == head
+
+
 def test_commit_pruefung_mit_vielen_refs(welt, monkeypatch):
     t = welt['ticket']
     head = git(t, 'rev-parse', 'HEAD')
@@ -189,12 +627,12 @@ def test_commit_pruefung_mit_vielen_refs(welt, monkeypatch):
         assert set(revisionen[1:]) == {'^' + sha for sha in lokal}
         return b''
     monkeypatch.setattr(w, 'git', git_naht)
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': None})
     gross = len(prozesse)
     prozesse.clear()
     tips = set(sorted(tips)[:4])
     lokal = set(tips)
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': None})
     assert gross == len(prozesse), 'Prozesszahl darf nicht mit der Ref-Zahl wachsen'
 
 
@@ -737,7 +1175,8 @@ def test_holen_scheitert_ist_ablehnung(welt):
     a['eingabe_ref'] = 'refs/ks-auftrag/fehlt/eingabe'
     args = dict(a, worker_klon=str(welt['klon']), arbeitsordner=str(welt['tmp'] / 'arbeit'),
                 status_datei=str(welt['tmp'] / 'status.json'))
-    assert w.ausfuehren(args) == 75
+    # E2 unterscheidet Holen/Anlegen (76) von voller Last-Warteschlange (75).
+    assert w.ausfuehren(args) == 76
     s = json.loads((welt['tmp'] / 'status.json').read_text())
     assert s['zustand'] == 'abgelehnt' and 'Holen' in s['grund']
 
@@ -748,6 +1187,24 @@ def test_beendet_ohne_ergebnis_ist_eigener_fehler(welt, monkeypatch):
                                             'rechner': 'Test-Rechner', 'ablehnungen': []})
     with pytest.raises(v.VerteilerFehler, match='beendet_ohne_ergebnis: Test-Rechner / test-alloc'):
         v.warten(a['auftrag'], ticket_ordner=welt['ticket'], puls_datei=welt['tmp'] / 'puls.json')
+
+
+def test_neues_origin_main_bricht_wiederfinden_nicht(welt, monkeypatch):
+    # Ein Fetch in einer anderen Sitzung darf den laufenden Auftrag nicht ersetzen.
+    t = welt['ticket']
+    alt = git(t, 'rev-parse', 'HEAD')
+    git(t, 'update-ref', 'refs/remotes/origin/main', alt)
+    _, a = auftrag(welt)
+    eingereicht = {}
+    # Nur die Listen-/Prozessgrenze ersetzen; Packen und gemeinsame Refs bleiben echt.
+    monkeypatch.setattr(v, 'einreichen', lambda kennung, daten: eingereicht.setdefault(kennung, daten))
+    v.einreichen(a['auftrag'], a)
+    neu = git(t, 'commit-tree', git(t, 'rev-parse', 'HEAD^{tree}'), '-p', alt, '-m', 'Neuer Main')
+    git(t, 'update-ref', 'refs/remotes/origin/main', neu)
+    _, b = auftrag(welt)
+    assert b['auftrag'] == a['auftrag']
+    assert b['auftrag'] in eingereicht
+    assert b['origin_main'] == alt
 
 
 def test_wiederfinden_nach_fingerabdruck(welt):
@@ -923,7 +1380,10 @@ def test_halbes_uebernehmen_ohne_eingerichtete_liste(welt, monkeypatch):
     def verboten(*_args, **_kwargs):
         raise AssertionError('Kein neuer Commit, Push, Listenaufruf oder Modelllauf erlaubt')
 
-    monkeypatch.setattr(v, '_liste', verboten)
+    from scripts import verteiler_nomad
+    def nicht_erreichbar():
+        raise OSError('Liste nicht erreichbar')
+    monkeypatch.setattr(verteiler_nomad, 'erreichbar', nicht_erreichbar)
     monkeypatch.setattr(v, 'einreichen', verboten)
     monkeypatch.setattr(v, 'lage', verboten)
     monkeypatch.setattr(w, 'commit', verboten)
@@ -1545,7 +2005,8 @@ def test_abgelehnter_lauf_raeumt_seine_kopie(welt, monkeypatch, helfer):
         raise w.TransportFehler('Test-Holen fehlgeschlagen')
     monkeypatch.setattr(w, 'holen', holen)
     code, s = worker(welt, a)
-    assert code == 75 and s['zustand'] == 'abgelehnt'
+    # Seit d1e80ec5e: 76 fuer gescheitertes Holen; 75 nur fuer volle Last-Warteschlange.
+    assert code == 76 and s['zustand'] == 'abgelehnt'
     assert len(gesehen) == 1 and not gesehen[0].exists()
     monkeypatch.setattr(w, 'holen', original)
     # An der Systemgrenze der oertlichen Lastmessung den angefragten Rang sehen.
@@ -1807,7 +2268,7 @@ def test_veroeffentlichte_geschichte_wird_nicht_geprueft(welt, monkeypatch):
     refs = git(t, 'show-ref')
     fetch_head = t / '.git/FETCH_HEAD'
     vorher = fetch_head.read_bytes() if fetch_head.exists() else None
-    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head})
+    v._oertliche_commits_pruefen({'ticket_ordner': str(t), 'server': str(welt['server']), 'head': head, 'origin_main': head})
     assert git(t, 'show-ref') == refs
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == vorher
 
@@ -1861,6 +2322,9 @@ def test_zugangsdaten_der_server_adresse_reisen_nicht(welt, monkeypatch, schema)
     sauber = schema + '://example.invalid/repo.git'
     adresse = schema + '://testbenutzer:' + kennwort + '@example.invalid/repo.git'
     git(t, 'remote', 'set-url', 'origin', adresse)
+    config = json.loads(welt['config'].read_text())
+    config['transport_server'] = adresse
+    welt['config'].write_text(json.dumps(config))
     argv, _ = auftrag(welt)
     echt = w.git
     def git_grenze(wo, *args, **kw):
