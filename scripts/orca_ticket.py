@@ -3560,7 +3560,8 @@ class ElternWahl:
         stand = "Eintrag unveraendert" if bestand else "ohne Eltern-Eintrag"
         if self.zustand == "kein":
             return (f"WARNUNG: Kind #{nr} {stand}; kein Eltern-Ticket auf GitHub (parent:null belegt); "
-                    f"Starter nicht eingehaengt: {self.grund}; Handgriff: {self.handgriff}")
+                    f"Starter nicht eingehaengt: {self.grund}"
+                    + (f"; Handgriff: {self.handgriff}" if self.handgriff else ""))
         bezug = (f"Eltern-Ticket #{self.nummer}" if self.nummer is not None
                  else f"Eltern-Ticket nicht lesbar: {self.grund}")
         heilung = ("; haengt sich beim Start des Eltern-Tickets selbst ein"
@@ -8156,13 +8157,13 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                     if isinstance(selektor, tuple):
                         eltern_umgebung, eintrag = selektor
                         selektor = "id:" + eintrag["id"]
-                    status = []
+                    status, freigabe = [], []
                     meldung = kind_einhaengen(naht, None, ordner, selektor,
                                              eltern_umgebung=eltern_umgebung, ergebnis=status,
-                                             suche=ordner_suche)
+                                             handgriff_freigabe=freigabe, suche=ordner_suche)
                     if meldung:
                         if eltern_fehler is not None:
-                            meldung = eltern_fehler(meldung, status[0])
+                            meldung = eltern_fehler(meldung, status[0], freigabe[0])
                         if meldung:
                             warnungen.append(meldung)
                     elif status == ["gesetzt"]:
@@ -9103,11 +9104,12 @@ def ascii_grund(grund):
 
 
 def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klon=None,
-                    ergebnis=None, suche=None, angelegt=False):
+                    ergebnis=None, suche=None, angelegt=False, handgriff_freigabe=None):
     """Ein einziger Set-/Show-Weg fuer alle Rechnerpaare; bestehende Eltern bleiben.
 
     Fern-Anlage --ohne-start darf nur ihren belegten Klon-Platzhalter ersetzen.
     Optionales ergebnis sammelt genau einen Status fuer die Kinder-Bilanz.
+    handgriff_freigabe gibt die Sicherheitsentscheidung unabhaengig vom Text weiter.
     """
     ziel = (() if umgebung is None else ("--environment", umgebung)) + ("--worktree", "path:" + str(ordner))
     quer = umgebung != eltern_umgebung
@@ -9119,6 +9121,8 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
     def ende(status, grund=None, *, handgriff_erlaubt=True):
         if ergebnis is not None:
             ergebnis.append(status)
+        if handgriff_freigabe is not None:
+            handgriff_freigabe.append(handgriff_erlaubt)
         if grund is None:
             return ""
         meldung = f"Kind nicht eingehaengt ({ordner}): {ascii_grund(grund)}."
@@ -9269,10 +9273,12 @@ def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
         try:
             selektor = eltern_selektor(naht, sitzung, folge="Kind wird nicht eingehaengt; Start laeuft weiter")
             wahl.handgriff = starter_handgriff(kind_umgebung, ordner, selektor)
-            status = []
+            status, freigabe = [], []
             meldung = kind_einhaengen(
                 naht, kind_umgebung, ordner, selektor, suche=suche,
-                klon=klon, ergebnis=status, angelegt=angelegt)
+                klon=klon, ergebnis=status, angelegt=angelegt, handgriff_freigabe=freigabe)
+            if not freigabe[0]:
+                wahl.handgriff = ""
             if status[0] not in ("gesetzt", "richtig"):
                 if status[0] in ("fremd", "kreis"):
                     return "WARNUNG: " + meldung
@@ -9312,6 +9318,8 @@ def eltern_einhaengen(naht, nr, kind_umgebung, ordner, suche, wahl, warnungen,
         eltern_umgebung=eltern_umgebung, ergebnis=status, suche=suche,
         klon=klon, angelegt=angelegt)
     if status[0] not in ("gesetzt", "richtig"):
+        if sitzung is not None and status[0] in ("fremd", "kreis"):
+            return "WARNUNG: " + meldung
         raise Abbruch(meldung)
     ausgang = "eingehaengt" if status[0] == "gesetzt" else "schon richtig"
     return f"Kind #{nr} unter Eltern-Ticket #{eltern_nr}: {ausgang}"
@@ -9641,10 +9649,12 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     else:
         eltern = None
     if eltern is not None and not wahl.grund:
-        status = []
+        status, freigabe = [], []
         warnung = kind_einhaengen(naht, umgebung, ordner, eltern,
                                  eltern_umgebung=eltern_umgebung, klon=klon, suche=suche,
-                                 angelegt=not bestand, ergebnis=status)
+                                 angelegt=not bestand, ergebnis=status, handgriff_freigabe=freigabe)
+        if not freigabe[0]:
+            wahl.handgriff = ""
         if warnung:
             if status[0] in ("fremd", "kreis"):
                 warnungen.append(warnung)
@@ -10013,8 +10023,11 @@ def starten(naht, args):
             return selektor
         return None
 
-    def eltern_set_fehler(meldung, status):
+    def eltern_set_fehler(meldung, status, handgriff_erlaubt):
+        if not handgriff_erlaubt:
+            eltern_wahl.handgriff = ""
         if status in ("fremd", "kreis"):
+            eltern_wahl.grund = ""
             return meldung
         eltern_wahl.grund = ascii_grund(meldung)
         return ""
@@ -10121,11 +10134,11 @@ def starten(naht, args):
                 eltern_umgebung, eintrag = ferne_eltern
                 warnung = kind_einhaengen(naht, None, ordner, "id:" + eintrag["id"],
                                          eltern_umgebung=eltern_umgebung, suche=suche, angelegt=True,
-                                         ergebnis=(status := []))
+                                         ergebnis=(status := []), handgriff_freigabe=(freigabe := []))
                 if status[0] in ("gesetzt", "richtig"):
                     eltern_wahl.grund = ""
                 if warnung:
-                    meldung = eltern_set_fehler(warnung, status[0])
+                    meldung = eltern_set_fehler(warnung, status[0], freigabe[0])
                     if meldung:
                         start_warnungen.append(meldung)
             if gesichert is not None:                                             # E4 (c)
