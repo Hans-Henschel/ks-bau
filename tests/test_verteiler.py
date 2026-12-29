@@ -433,12 +433,64 @@ def test_lage_aussetzer_beendet_warten_nicht(welt, monkeypatch, erste, fehler):
     assert len(aufrufe) >= 2
 
 
-def test_fremder_ergebnis_ref_endet_statt_endlos(welt):
+def test_neustart_nach_abgeliefertem_ergebnis_baut_nicht_neu(welt, monkeypatch):
+    _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
+    echt_run = subprocess.run
+    modell_starts = []
+
+    def lauf(argv, **kwargs):
+        if argv[0] != 'git':
+            modell_starts.append(tuple(argv))
+        return echt_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
+    code, status = worker(welt, a)
+    assert code == 0 and status['zustand'] == 'fertig'
+    ref = status['ref']
+    vorher = git(welt['server'], 'rev-parse', ref)
+    assert len(modell_starts) == 1
+    kopien = set((welt['tmp'] / 'arbeit').iterdir())
+    echt_modul = w.modul
+    platz_anfragen = []
+
+    def modul(klon, name, relativ):
+        m = echt_modul(klon, name, relativ)
+        if relativ == 'scripts/startkoordination.py':
+            echt_anfragen = m.anfragen
+
+            def anfragen(*args, **kwargs):
+                platz_anfragen.append(args)
+                return echt_anfragen(*args, **kwargs)
+
+            m.anfragen = anfragen
+        return m
+
+    monkeypatch.setattr(w, 'modul', modul)
+    code, status = worker(welt, a)
+    assert len(modell_starts) == 1, 'Gleiche Zuweisung darf das Modell nicht neu starten'
+    assert platz_anfragen == []
+    assert code == 0 and status['zustand'] == 'fertig'
+    assert status['grund'] == 'Ergebnis war schon abgeliefert'
+    assert status['ref'] == ref and status['zuweisung'] == 'test-alloc'
+    assert len(modell_starts) == 1
+    assert git(welt['server'], 'rev-parse', ref) == vorher
+    assert set((welt['tmp'] / 'arbeit').iterdir()) == kopien
+
+
+def test_fremder_ergebnis_ref_endet_statt_endlos(welt, monkeypatch):
     t = welt['ticket']
     _, a = auftrag(welt, {'offen.txt': 'fertiges Ergebnis'})
     ref = 'refs/ks-auftrag/' + a['auftrag'] + '/test-alloc'
     head = git(t, 'rev-parse', 'HEAD')
-    git(t, 'push', '-q', str(welt['server']), head + ':' + ref)
+    echt_run = subprocess.run
+
+    def lauf(argv, **kwargs):
+        # Der konkurrierende Ref entsteht erst waehrend des Modell-Laufs.
+        if argv[0] != 'git':
+            git(t, 'push', '-q', str(welt['server']), head + ':' + ref)
+        return echt_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', lauf)
     code, status = worker(welt, a)
     assert code == 0 and status['zustand'] == 'eigener_fehler'
     assert 'ergebnis_ref_belegt' in status['grund']
