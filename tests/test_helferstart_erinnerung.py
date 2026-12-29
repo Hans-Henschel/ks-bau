@@ -946,5 +946,35 @@ def test_mehrere_funde_stehen_alle_im_hinweis(koordination, werkzeug, fall):
     assert len(_ereignisse(koordination[0], "freigabe")) == 1
 
 
+# Verify RED: Nicht-Objekt-Argumente loesten einen internen Ausfall aus und
+# uebersprangen den Einlass; Codex verdeckte ausserdem die fehlende Weg-Zeile.
+# V1: echte stdin/stdout/cp1252-Grenze; nur CPU-Messquelle ist isoliert.
+@pytest.mark.parametrize("werkzeug", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("argumente", ["GEHEIMER_AUFTRAG", ["GEHEIMER_AUFTRAG"], 7, True])
+def test_falsch_geformte_argumente_melden_und_zaehlen(koordination, werkzeug, argumente):
+    if werkzeug == "antigravity":
+        payload = {"toolCall": {"name": "invoke_subagent", "args": argumente}}
+    else:
+        payload = {"tool_name": "spawn_agent" if werkzeug == "codex" else "Agent",
+                   "tool_input": argumente}
+    rc, out, err = lauf(payload, werkzeug, env_extra={"PYTHONIOENCODING": "cp1252"})
+    assert rc == 0 and len(out.splitlines()) == 1 and out.isascii()
+    if werkzeug == "antigravity":
+        assert json.loads(out) == {"decision": "allow"}
+        meldung = err
+    else:
+        meldung = ist_fund_hinweis(out)
+    for fund in ("Parameter 'model' fehlt", "Begründungszeile fehlt"):
+        erwartet = (fund.encode("ascii", errors="backslashreplace").decode("ascii")
+                    if werkzeug == "antigravity" else fund)
+        assert meldung.count(erwartet) == 1
+    assert "startet trotzdem" in meldung
+    assert "GEHEIMER_AUFTRAG" not in out + err
+    for falsch in ("interner Fehler", "Interne Ursache", "ausgefallen", "Pflicht-Abschnitte"):
+        assert falsch not in out + err
+    assert len(_ereignisse(koordination[0])) == 1
+    assert len(_ereignisse(koordination[0], "freigabe")) == 1
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

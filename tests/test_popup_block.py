@@ -33,10 +33,10 @@ def _run(payload, monkeypatch):
     return pb.main()
 
 
-def test_jedes_popup_tool_blockt(monkeypatch):
+def test_fremdstart_werkzeuge_im_blockset_bleiben_gesperrt(monkeypatch):
     for tool in sorted(pb.BLOCKSET):
         code = _run(json.dumps({"tool_name": tool, "tool_input": {}}), monkeypatch)
-        assert code == 2, f"Popup-Tool {tool} wurde NICHT blockiert (exit {code})"
+        assert code == 2, f"Fremdstart-Werkzeug {tool} wurde NICHT blockiert (exit {code})"
 
 
 def test_askuserquestion_meldet_konkret(monkeypatch, capsys):

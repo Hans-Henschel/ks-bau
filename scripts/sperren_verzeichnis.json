@@ -1344,28 +1344,6 @@
   ],
   "blockt_ohne_sperre": [
     {
-      "werkzeug": "`popup_block.py` [Haken]",
-      "haelt_an_bei": "Werkzeugname `RemoteTrigger`",
-      "dateien": [
-        "scripts/hooks/popup_block.py",
-        "scripts/hooks/popup_block.sh"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [],
-      "haken": [
-        "popup_block"
-      ],
-      "saetze": [
-        "74e15ff604b8",
-        "2fdfb7a12b60",
-        "df85467df343",
-        "60478103800c",
-        "4560ee954b10",
-        "eda3888539a3"
-      ]
-    },
-    {
       "werkzeug": "`stash_block.py` [Haken]",
       "haelt_an_bei": "schreibendes `git stash`; siehe Abweichung 15",
       "dateien": [
@@ -2091,7 +2069,7 @@
     {
       "haken": "helferstart_erinnerung",
       "starter": "scripts/hooks/helferstart_erinnerung.sh",
-      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:498 gibt immer 0 zurück; fund_hinweis():479 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
+      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:500 gibt immer 0 zurück; fund_hinweis():481 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
     }
   ],
   "sperren_go": [

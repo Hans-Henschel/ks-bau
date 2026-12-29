@@ -216,7 +216,9 @@ def _brief_pfad_kandidaten(text):
 def abschnitts_hinweis(werkzeug, payload):
     """Bei jedem echten Start mit bekannter Auftragsart: fehlende Form melden, nie sperren."""
     payload = normalisiere(werkzeug, payload)
-    ti = payload.get("tool_input") or {}
+    ti = payload.get("tool_input")
+    if not isinstance(ti, dict):
+        ti = {}
     text = next((ti[f] for f in TEXTFELDER[werkzeug]
                  if isinstance(ti.get(f), str) and ti[f].strip()), "")
     m = BEGRUENDUNG_MUSTER.search(text)
@@ -321,8 +323,7 @@ def bau_freigabe_hinweis(werkzeug, call_model):
     # durchgelassen statt fail-closed - der Weg ist nicht abfragbar.
     if not any(cli == werkzeug for cli, _model in quelle):
         return "diag", ("Karte kennt %s nicht - Bau-Freigabe nicht abfragbar, "
-                        "Durchlass (nicht fail-closed, sonst waere jeder %s-Bau-Helfer "
-                        "gesperrt)" % (werkzeug, werkzeug))
+                        "Durchlass" % werkzeug)
     # Auch spaete Karten-Lesefehler sind Ausfaelle, keine fehlende Freigabe.
     try:
         schluessel = modellkarte.agent_alias(call_model)
@@ -443,6 +444,7 @@ def pruefe(werkzeug, payload):
             return "diag", diag
         diagnose(diag)
         funde.append(diag)
+        funde.append(TEXT_ZEILE_FEHLT)
     else:
         m = BEGRUENDUNG_MUSTER.search(text)
         if not m or not m.group("weg_grund").strip():
