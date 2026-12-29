@@ -1,6 +1,6 @@
 # Probe-Export — `scripts/ks_bau_export.py`
 
-W-KSBAU-3.2, Ticket #3545. Eingabe: versionierte Dateimenge einer Revision und `config/ks_bau_sortierung.json` aus dem Arbeitsbaum (wie beim Sortierwerkzeug). Konsumenten: Probe/Abnahme und Trefferklärung 3.3; keine automatische Übergabe oder Bereinigung. Abhängigkeiten: Stdlib, Git, gitleaks (belegt mit 8.30.1), `ks_bau_sortierung.py`, `start_hilfe.py`. Hooks, Settings und Regeln werden nicht geändert.
+W-KSBAU-3.2, Ticket #3545. Eingabe: versionierte Dateimenge einer Revision und `config/ks_bau_sortierung.json` aus dem Arbeitsbaum (wie beim Sortierwerkzeug). Konsumenten: Probe/Abnahme und Trefferklärung 3.3; keine automatische Übergabe oder Bereinigung. Abhängigkeiten: Stdlib, Git, gitleaks (belegt mit 8.30.1), `ks_bau_sortierung.py`, `start_hilfe.py`. Hooks, Settings und Regeln werden nicht geändert. Eine Datei ohne Ausschluss und ohne Einzelzeile ist Produkt und geht mit in den Export (Sortiervertrag: `11y_ks_bau_sortierung.md`).
 
 ## Zweck
 

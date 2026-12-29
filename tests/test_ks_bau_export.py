@@ -85,8 +85,9 @@ def welt(tmp_path, monkeypatch):
                "scripts/_archive/alt.txt": "alt\n", ".claude/settings.local.json": "{}\n",
                "papier.md": "papier\n"}
     regeln = {"produkt": [{"muster": "scripts/**", "grund": "Test"}],
-              "ausschluss": [], "einzeln": [{"pfad": "config/ks_bau_sortierung.json",
-                                             "seite": "papier", "grund": "Test"}]}
+              # W-KSBAU-9.2: der Rest ist Produkt, papier.md braucht ihre Zeile.
+              "ausschluss": [], "einzeln": [{"pfad": p, "seite": "papier", "grund": "Test", "art": "werkstatt"}
+                                            for p in ("config/ks_bau_sortierung.json", "papier.md")]}
     dateien["config/ks_bau_sortierung.json"] = json.dumps(regeln)
     for name, text in dateien.items():
         p = quelle / name

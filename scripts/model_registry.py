@@ -136,8 +136,7 @@ KATALOG_FAMILY_HERSTELLER = (
     # muse -> Meta (Superintelligence Labs) Muse Spark: family 'muse'/'muse-free'
     #   (muse-spark-1.2/1.3 [+contributor-free]). Beleg: techcrunch.com 2026-07-09
     #   'Meta enters the crowded AI coding battle with Muse Spark 1.1', cnbc.com
-    #   2026-08-05, openrouter.ai/meta/muse-spark-1.3-contributor; deckungsgleich
-    #   mit REFERENZ_SYS-MODELLWAHL-01_opencode-Provider-und-Preise.md:53.
+    #   2026-08-05, openrouter.ai/meta/muse-spark-1.3-contributor.
     ("muse", "meta"),
 )
 

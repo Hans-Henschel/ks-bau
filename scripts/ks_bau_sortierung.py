@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""W-KSBAU-3.1: versionierte Positiv-Liste, Rest ist Papier (kein Export).
+"""Sortierung des Repos: Produkt, ausser es gibt einen Grund dagegen (kein Export).
+
+Regel: regeln/bei-konzept-und-planungsarbeit/regel_oeffentlich_ist_der_normalfall_2026-12-29_ticket-5942.md
 
 Globs sind an der Repo-Wurzel verankert: * / ? / [] innerhalb einer
 Pfadkomponente, ** als ganze Komponente fuer null bis beliebig viele Ordner.
-Ausschluss > Einzelurteil > Produkt-Muster > Papier. Mehrere Produkt-Muster
-sind keine zwei Seiten. Breite Muster duerfen Archive ueberdecken: der
-Ausschluss gewinnt; ein ausdrueckliches Einzelurteil Produkt dort ist ein Fehler.
-Die Sicherheits-Ausschluesse und Einzelordner sind feste Abnahme-Invarianten,
-keine konfigurierbaren Defaults. Die JSON-Liste darf sie nur erweitern.
+Fester Ausschluss > Ausschluss der Liste > Einzelurteil > Produkt. Breite
+Muster duerfen Archive ueberdecken: der Ausschluss gewinnt; ein
+ausdrueckliches Einzelurteil Produkt dort ist ein Fehler.
+Die festen Ausschluesse (Sicherheit, Akten, Wegwerf-Dateien) sind
+Abnahme-Invarianten, keine konfigurierbaren Defaults. Die JSON-Liste darf sie
+nur erweitern.
+Jeder Ausschluss und jede Papier-Zeile traegt eine art (muell, werkstatt,
+umzug_offen); nur `pruefen` verlangt sie, `seite()` nicht.
 """
 from __future__ import annotations
 
@@ -25,9 +30,12 @@ if __package__ in (None, ""):  # Direkter Aufruf braucht die Repo-Wurzel fuer sc
 from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
 
 
-EINZEL_ORDNER = ("docs/referenz/", "docs/worker/", "config/")
 PAPIER_ORDNER = ("docs/vorhaben/", "docs/befunde/", "docs/belege/", "_runtime/")
 REGEL_DATEI = "config/ks_bau_sortierung.json"
+# Wegwerf-Formen stehen nur im Code: ein JSON-Muster ohne Treffer machte die aeltere Fassung des Skripts rot.
+WEGWERF = ("_wegwerf/**", "_tmp/**", "graph_state*.json", "Uebergabe.md", "Auftrag.md")
+# Reihenfolge = Schutz: treffen mehrere Muster, gewinnt die fruehere art.
+ARTEN = ("umzug_offen", "werkstatt", "muell")
 
 
 def _pfad(pfad: str) -> str:
@@ -59,7 +67,8 @@ def _trifft(pfad: str, muster: str) -> bool:
 def _fest_papier(pfad: str) -> bool:
     return ("_archive" in pfad.split("/")[:-1]
             or pfad.startswith(PAPIER_ORDNER)
-            or pfad == ".claude/settings.local.json")
+            or pfad == ".claude/settings.local.json"
+            or any(_trifft(pfad, m) for m in WEGWERF))
 
 
 def _ausgeschlossen(pfad: str, regeln: dict) -> bool:
@@ -98,7 +107,17 @@ def seite(pfad: str, regeln: dict) -> str:
         return "papier"
     if einzeln:
         return next(iter(einzeln))
-    return "produkt" if any(_trifft(p, e["muster"]) for e in regeln["produkt"]) else "papier"
+    return "produkt"
+
+
+def art_von(pfad: str, regeln: dict) -> str | None:
+    """Art eines Pfads: exakte Einzelzeile vor Muster, unter Mustern die schuetzende.
+    Ohne Eintrag: fester Ausschluss ist muell, sonst None."""
+    p = _pfad(pfad)
+    zeilen = [e for e in regeln["einzeln"] if e["pfad"] == p]
+    treffer = zeilen or [e for e in regeln["ausschluss"] if _trifft(p, e["muster"])]
+    ohne_eintrag = "muell" if _fest_papier(p) else None
+    return next((art for art in ARTEN if any(e.get("art") == art for e in treffer)), ohne_eintrag)
 
 
 def pruefen(dateien, regeln: dict) -> list[str]:
@@ -117,6 +136,8 @@ def pruefen(dateien, regeln: dict) -> list[str]:
         zuordnungen[p].append(e["seite"])
         if p not in pfade:
             befunde.append(f"Einzelzeile nicht getrackt: {p}")
+        if e["seite"] == "papier" and e.get("art") not in ARTEN:
+            befunde.append(f"Einzelzeile ohne gueltige art: {p}")
         if e["seite"] == "produkt" and _ausgeschlossen(p, regeln):
             befunde.append(f"Einzelurteil Produkt unter Ausschluss: {p}")
     for p, seiten in sorted(zuordnungen.items()):
@@ -128,15 +149,21 @@ def pruefen(dateien, regeln: dict) -> list[str]:
         p for p in pfade if not _ausgeschlossen(p, regeln)
         and set(zuordnungen.get(p, ["produkt"])) == {"produkt"}
     }
+    for e in regeln["ausschluss"]:
+        if e.get("art") not in ARTEN:
+            befunde.append(f"Ausschluss ohne gueltige art: {e['muster']}")
     for feld in ("produkt", "ausschluss"):
         for e in regeln[feld]:
             if not any(_trifft(p, e["muster"]) for p in pfade):
+                # Leer bleiben darf muell nur, wo der feste Ausschluss ohnehin greift (Klon
+                # ohne Werkstatt); sonst machte ein Tippfehler die Dateien still zu Produkt.
+                beispiel = e["muster"].replace("**", "x").replace("*", "x")
+                if feld == "ausschluss" and e.get("art") == "muell" and _fest_papier(beispiel):
+                    continue
                 befunde.append(f"{feld}-Muster ohne Treffer: {e['muster']}")
             elif feld == "produkt" and not any(_trifft(p, e["muster"]) for p in produktfaehig):
                 befunde.append(f"produkt-Muster ohne wirksamen Produkt-Treffer: {e['muster']}")
     for p in sorted(pfade):
-        if p.startswith(EINZEL_ORDNER) and p not in zuordnungen:
-            befunde.append(f"Datei ohne Einzelzuordnung: {p}")
         try:
             s = seite(p, regeln)
         except ValueError as exc:
@@ -184,8 +211,11 @@ def main(argv=None) -> int:
             cmd.add_argument(option, default=argparse.SUPPRESS)
         if name == "liste":
             cmd.add_argument("--seite", choices=("produkt", "papier"), required=True)
+            cmd.add_argument("--art", choices=ARTEN, help="nur Papier-Dateien dieser art")
     try:
         a = parser.parse_args(argv)
+        if a.befehl == "liste" and a.art is not None and a.seite != "papier":
+            raise ValueError("--art gilt nur mit --seite papier")
         wurzel = Path(a.wurzel) if a.wurzel is not None else Path(
             _git(["rev-parse", "--show-toplevel"], Path.cwd()).strip())
         regelpfad = Path(a.regeln) if a.regeln is not None else Path(REGEL_DATEI)
@@ -210,7 +240,7 @@ def main(argv=None) -> int:
             if hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8", newline="\n")
             for p in sorted(seiten):
-                if seiten[p] == a.seite:
+                if seiten[p] == a.seite and (a.art is None or art_von(p, regeln) == a.art):
                     print(p)
         return 0
     except (OSError, ValueError, UnicodeError, RecursionError) as exc:
