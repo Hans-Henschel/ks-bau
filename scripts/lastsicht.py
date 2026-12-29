@@ -1002,8 +1002,15 @@ def startauskunft_zeilen(auskunft: dict) -> list:
             f"{w.get('datentraeger_warteschlange', 'unbekannt')}")
         baum = res.get("tests_baum_status")
         if baum is not None:
+            zahl = w.get("tests_baum_kerne", "unbekannt")
+            kanaele = baum.get("kanaele") or []
+            rechner = sorted({k["instance"] for k in kanaele
+                              if isinstance(k, dict) and isinstance(k.get("instance"), str)})
+            hat_zahl = isinstance(zahl, (int, float)) and not isinstance(zahl, bool)
+            herkunft = (f" (Rechner {rechner[0]})"
+                        if hat_zahl and baum.get("zustand") != "unbekannt" and len(rechner) == 1 else "")
             zeilen.append("[lastsicht] instrumentierter Testbaum: "
-                          f"{w.get('tests_baum_kerne', 'unbekannt')} Kerne; "
+                          f"{zahl} Kerne{herkunft}; "
                           f"{baum['zustand']} ({baum['grund']}); "
                           "nicht zur Python-Prozesssicht addieren")
     else:

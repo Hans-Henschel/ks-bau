@@ -4,10 +4,12 @@ Laien-Ebene: Rechner-Besonderheiten stehen als Daten in einer Datei; fehlt sie o
 meldet das System es laut, statt mit alten Festwerten weiterzumachen.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -140,3 +142,16 @@ def test_runner_org_form(tmp_path, aend, gueltig):
     else:
         with pytest.raises(ValueError, match=r"a\.runner_org"):
             runner_namen.lade_rechner(pfad)
+
+
+def test_prometheus_regex_gleich_quelle():
+    """Festlegung 3 (E5b, #4648). Faengt: der Runner-Regex in ks_gruppen.rules.yml und
+    runner_namen.erfassung_regex() laufen auseinander (etwa nach einem Namenswechsel in
+    config/rechner.json). Faengt nicht: ob Prometheus die geaenderte Regel geladen hat."""
+    regeln = yaml.safe_load(
+        (ROOT / "tools" / "monitoring" / "prometheus" / "ks_gruppen.rules.yml").read_text(encoding="utf-8"))
+    gruppe = next(g for g in regeln["groups"] if g["name"] == "ks_testbaum")
+    regel = next(r for r in gruppe["rules"] if r["record"] == "ks:testbaum_cpu_kerne")
+    treffer = re.search(r'runner=~"([^"]+)"', regel["expr"])
+    assert treffer is not None
+    assert treffer.group(1) == runner_namen.erfassung_regex()

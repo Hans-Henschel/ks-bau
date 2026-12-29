@@ -527,7 +527,7 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
 # pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name],
 # pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4), runner [{id, namen}] (RV-6-W2 E5; fehlt der Schluessel, wird
-# keine Runner-Zeile gemessen).
+# keine Runner-Zeile gemessen; eine leere Namen-Liste ergibt "vorhanden" ohne Aufruf).
 # Befehle: `shutil.which(name)` (Standardbibliothek, kein Unterprozess) ergibt "vorhanden" oder "fehlt".
 # Pakete (RV-6-W2 E4): erst die Interpreter-Pruefung (`shutil.which("python")`; leer oder nach normcase(realpath())
 # eine andere Datei als `sys.executable`: nicht messbar mit festem Hinweis), dann je Paket
@@ -553,6 +553,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # Gemessen nur bei Exit 0, Schlussmarke KS_RUNNER_ENDE als letzter Zeile und davor nur Zeilen mit `actions.runner.`;
 # sonst nicht messbar, nie "fehlt" und nie "vorhanden". Ist "vorhanden" oder "fehlt: <Namen sortiert>"; Dienste
 # ausserhalb der Frage werden nicht gemeldet; kein Laufzustand, kein Programmausgabe-Text im Hinweis.
+# Eine leere Namensliste (RV-6-W2 E5b: Rechner mit bewusst keinen Runnern) ist ohne Aufruf "vorhanden" mit Lage
+# gemessen, lokal wie fern.
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -672,7 +674,7 @@ def sammle(fragen, wurzel=None):
         schritt("Runner " + zid)
         namen = f["namen"]
         if not namen:
-            zeile(zid, None, "keine Runner-Namen in der Frage")
+            zeile(zid, "vorhanden")
             continue
         try:
             code, text = _kind(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
@@ -961,8 +963,9 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
     {id, pakete: [{name, pin}]} an; falscher Name, fehlende oder unlesbare Datei, fremde Form und eine Datei ohne
     Paket-Zeile ergeben vorab[zid] mit festem Text ohne Datei-Inhalt.
     Die Art `runner:namen` liest die Namen aus `config/rechner.json` ueber die gemerkten Rechner-Daten (`rd.holen()`,
-    kein zweites Lesen): runner_test, runner_vortest, runner_gate, runner_org in dieser Reihenfolge; fehlt der Rechner
-    oder ein einziger Name, ergibt das vorab[zid] mit festem Text."""
+    kein zweites Lesen): runner_test, runner_vortest, runner_gate, runner_org in dieser Reihenfolge; fehlt der Rechner,
+    ergibt das vorab[zid] mit festem Text. Sind alle Listen leer (ein fehlendes `runner_org` zaehlt als leer), entsteht
+    eine Frage mit leerer Namen-Liste; der Sammler meldet sie ohne Aufruf als "vorhanden"."""
     fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False,
               "anmeldung": [], "pakete": [], "runner": []}
     vorab: dict = {}
@@ -1020,16 +1023,15 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
         elif art == "runner":
             daten = rd.holen()
             eintrag = daten.get(rechner) if isinstance(daten, dict) else None
-            namen: list = []
-            if isinstance(eintrag, dict):
-                for feld in ("runner_test", "runner_vortest", "runner_gate", "runner_org"):
-                    werte = eintrag.get(feld)
-                    if isinstance(werte, list):
-                        namen += [w for w in werte if _text(w)]
-            if namen:
-                fragen["runner"].append({"id": zid, "namen": namen})
-            else:
+            if not isinstance(eintrag, dict):
                 vorab[zid] = "keine Runner-Namen in config/rechner.json"
+                continue
+            namen: list = []
+            for feld in ("runner_test", "runner_vortest", "runner_gate", "runner_org"):
+                werte = eintrag.get(feld)
+                if isinstance(werte, list):
+                    namen += [w for w in werte if _text(w)]
+            fragen["runner"].append({"id": zid, "namen": namen})
         elif art != "mcp":
             vorab[zid] = "Soll-Art unbekannt"
     return fragen, vorab
