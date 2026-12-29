@@ -629,6 +629,70 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
     return quelle
 
 
+def funde_aus_bericht(repo, quelle):
+    """Je Inventar-Kennung Klartext aus derselben Datei, auch beim Resume.
+
+    Die Berichtsdatei ist eine Systemgrenze: fehlende/unlesbare Bloecke
+    bleiben als ausdruecklicher Fund sichtbar, nie als Null-Fund-Ergebnis.
+    """
+    try:
+        text = (Path(repo) / quelle["bericht"]).read_text(encoding="utf-8")
+        lesegrund = None
+    except (OSError, UnicodeError) as exc:
+        text = ""
+        lesegrund = f"Datei nicht lesbar ({type(exc).__name__})"
+    erwartete = set(quelle["fund_ids"])
+    grenzen = [m for m in re.finditer(r"(?m)^## ([^\r\n]+)\r?$", text)
+               if m.group(1).rstrip("\r") in erwartete | {"Zugeordnete Rohantwort"}]
+    bloecke = {}
+    for i, treffer in enumerate(grenzen):
+        kennung = treffer.group(1).rstrip("\r")
+        if kennung in erwartete:
+            ende = grenzen[i + 1].start() if i + 1 < len(grenzen) else len(text)
+            bloecke[kennung] = text[treffer.end():ende].strip()
+    funde = []
+    for kennung in quelle["fund_ids"]:
+        grund = lesegrund or "Kennungs-Block fehlt"
+        eintrag = {"kennung": kennung, "schweregrad": "nicht lesbar",
+                   "fundstelle": "ohne Fundstelle", "zusammenfassung": ""}
+        if kennung in bloecke:
+            block = bloecke[kennung]
+            # Vor jeder Ausgabe erneut pruefen, auch Schweregrad/Fundstelle.
+            if secret_scan.scan_text(block, immer_fenster=True):
+                eintrag.update(schweregrad="zurückgehalten",
+                               zusammenfassung="Text zurückgehalten (Secret-Muster)")
+                funde.append(eintrag)
+                continue
+            schwere = re.match(r"Schweregrad: ([^\r\n]+)\r?\n", block)
+            if schwere:
+                fundtext = block[schwere.end():].strip()
+                try:
+                    if fundtext.startswith("{"):
+                        fund = json.loads(fundtext)
+                        zusammenfassung = fund["summary"]
+                        if not isinstance(zusammenfassung, str):
+                            raise ValueError("summary ist kein Text")
+                        datei, zeile = fund.get("file"), fund.get("line")
+                        stelle = str(datei) if datei else "ohne Fundstelle"
+                        if datei and zeile is not None:
+                            stelle += ":" + str(zeile)
+                    else:
+                        zusammenfassung, stelle = fundtext, "ohne Fundstelle"
+                    if not zusammenfassung.strip():
+                        raise ValueError("Fundtext leer")
+                    eintrag.update(schweregrad=schwere.group(1).strip(),
+                                   fundstelle=" ".join(stelle.split()),
+                                   zusammenfassung=" ".join(zusammenfassung.split()))
+                except (ValueError, KeyError, TypeError):
+                    grund = "Fundtext unlesbar"
+            else:
+                grund = "Schweregrad/Fundtext fehlt"
+        if eintrag["schweregrad"] == "nicht lesbar":
+            eintrag["zusammenfassung"] = f"Fundtext nicht lesbar: {grund}, {quelle['bericht']}"
+        funde.append(eintrag)
+    return funde
+
+
 def fremde_quelle(repo, daten, finding, nummer):
     """Alle Hinweise/Einwaende erhalten, auch NO-GO und verworfene Vorlaeufe."""
     quelle = finding["cli"] + "/" + finding["model"]
@@ -973,5 +1037,8 @@ class AuditLauf:
         if not self.daten["abgeschlossen"]:
             self.daten["abgeschlossen"] = True
             self._sichern()
+        quelle = self.daten["quellen"]["code-review"]
         return {"audit_inventar": self.daten, "audit_kommentar_id": self.kommentar_id,
-                "code_review": self.daten["quellen"]["code-review"]}
+                "code_review": quelle,
+                "code_review_funde": (funde_aus_bericht(self.repo, quelle)
+                                      if quelle["status"] == "erfolgreich" else [])}
