@@ -6,6 +6,7 @@ Aufruf), Beispiel 5 in-process, weil der Kommentar-Weg ueber die Naht `ts._gh` g
 Beispiel-Nummern sind die des Bauauftrags W-SCHLANK-UMZUG-L5-1.
 """
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -85,6 +86,20 @@ def ticket_ohne_arbeit(w, nr="42"):
     return w["wt"] / nr
 
 
+def kontra_vermerk(w, text):
+    """#5625: neuer Bauplan braucht beim Landen einen Kontra-Kommentar am Ticket 42 (gh-Fake)."""
+    import pruef_zeilen as pz
+    body = pz.baue_kommentar(
+        station="kontra", pruef_kennung="k1", fingerabdruck="a" * 64,
+        plan_paare=[(PLAN, pz.inhalt_hash(text))], urteile=[("claude/m", "GO")],
+        fundstelle="k.log", einwaende=[], fuellstand="10 % · test")
+    s = (json.loads(w["state"].read_text(encoding="utf-8")) if w["state"].exists()
+         else {"prs": [], "calls": [], "merges": []})
+    s.setdefault("issues", {}).setdefault("42", {})["comments"] = [
+        {"url": "https://github.com/o/r/issues/42#issuecomment-1", "body": body}]
+    w["state"].write_text(json.dumps(s), encoding="utf-8")
+
+
 def keine_antraege(w):
     s = gh_state(w) if w["state"].exists() else {"prs": [], "merges": []}
     return s["prs"] == [] and s["merges"] == []
@@ -115,6 +130,7 @@ def test_l5_beispiel2_passender_block_gruen_mit_zahl_und_ziffern(welt):
     text, ziffer = plan_text(ordner)
     schreibe(ordner, PLAN, text)
     commit(ordner, "Plan mit Abnahme")
+    kontra_vermerk(w, text)
     p = tool(w, "landen", "42")
     assert p.returncode == 0, p.stdout + p.stderr
     assert "🟢 1 Papier(e)" in p.stdout and ziffer in p.stdout
