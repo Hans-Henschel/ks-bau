@@ -978,3 +978,68 @@ def test_bauteil_liste_schreiben_lesen_nachtrag(hand, capsys):
     fp = capsys.readouterr().out.strip()
     assert lauf(*_schreib_argv(tmp, fp)) == 0
     assert pz.lies_kommentar(kommentare[0]["body"])["bauteile"] == {"docs/p.md": ["E1", "E2"]}
+
+
+_KOPF = "| Welle | Was | notwendigkeit | Status |\n|---|---|---|---|\n"
+
+
+@pytest.mark.parametrize("text, schluessel", [
+    # ohne aeussere Striche; Spaltenkoepfe wie in echten Plaenen
+    ("Bauteil | notwendigkeit:\n---|---\nA (E1) | muss\nE2 | muss\n", ["E1", "E2"]),
+    ("| Bauteil | Notwendigkeit / Triage |\n|--|--|\n| E1 | muss |\n", ["E1"]),
+    ("Bauteil | notwendigkeit (Vorschlag)\n:--|--:\nE1 | **muss**\n", ["E1"]),
+    # Backticks hinter dem Zaun: kein Code-Zaun
+    ("``` so `nicht` ```\n\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),
+    # nur der nackte Zaun gleicher Art und Laenge schliesst
+    ("````\n```\n~~~~\n```` text\n" + _KOPF + "| E8 | tut | muss | x |\n````\n"
+     + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),
+    # HTML-Kommentare zaehlen nicht, `<!--` als Code oeffnet keinen
+    ("<!--\n" + _KOPF + "| E8 | tut | muss | x |\n-->\n" + _KOPF
+     + "<!-- | E9 | tut | muss | x | -->\n| E1 | tut | muss | x |\n", ["E1"]),
+    ("Marke `<!--` im Satz.\n<!-- a --> <!-- b\n-->\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),
+    # leere erste Zelle
+    (_KOPF + "|  | Liste | muss | x |\n|  |  | muss |  |\n", ["Liste", "(Zeile ohne Namen)"]),
+])
+def test_bauteile_tabellenformen(text, schluessel):
+    assert [s for s, _k in pz.bauteile_aus_text(text)] == schluessel
+
+
+def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: json.dumps({"comments": []}))
+    alt, neu = "docs/BAUPLAN_ALT.md", "docs/BAUPLAN_NEU.md"
+    satz = "\n".join("Zeile %d bleibt." % i for i in range(20))
+
+    def umzug(ordner, ticket):
+        (tmp_path / ordner).mkdir()
+        r = _repo(tmp_path / ordner, {alt: _plan(E1, satz=satz)})
+        _b4._git(r, "mv", alt, neu)
+        _commit(r, neu, _plan(E1, satz=satz, ticket=ticket))
+        return r
+
+    am_vorgaenger = [_kontra(_plan(E1), ["E1"], pfad=alt)]
+    zahl, err, _out = reihe(umzug("fremd", "99"), am_vorgaenger)      # fremder Vorgaenger
+    assert zahl == 1 and neu in err and "neuer Plan" in err, err
+    r = umzug("gleich", "42")                                         # gleiches Ticket: Umbenennung
+    _commit(r, neu, _plan(E1, E2, satz=satz))
+    zahl, err, _out = reihe(r, am_vorgaenger)
+    assert zahl == 1 and "offen: E2." in err and "neuer Plan" not in err, err
+
+    (tmp_path / "name").mkdir()
+    r = _repo(tmp_path / "name", {})
+    text = _plan(E1)
+    _commit(r, PLAN, text)
+    assert reihe(r, [_kontra(text, ["E9"], pfad="docs/BAUPLAN_ENTWURF.md")])[0] == 0   # gleiche Fassung
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/BAUPLAN_ENTWURF.md")])[0] == 1
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/bauplan_k.md")])[0] == 0    # Schreibweise
+
+
+def test_kontra_station_gleiche_namen_zaehlen(tmp_path, reihe):
+    eins = ("1", "muss", "offen")
+    r = _repo(tmp_path, {PLAN: _plan(eins, E1)})
+    text = _plan(eins, eins, E1, E1, satz="Neu.")
+    _commit(r, PLAN, text)
+    assert pz.plan_stand_mit_bauteilen(r, [PLAN])[2] == {PLAN: ["1", "1", "E1"]}
+    alt = _kontra(_plan(eins, E1), ["1", "E1"])
+    zahl, err, _out = reihe(r, [alt, alt])                 # hoechste Anzahl je Kommentar, keine Summe
+    assert zahl == 1 and "offen: 1." in err, err
+    assert reihe(r, [alt, _kontra(_plan(eins), ["1", "1"])])[0] == 0
