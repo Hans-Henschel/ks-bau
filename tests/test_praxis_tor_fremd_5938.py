@@ -42,6 +42,7 @@ class _Welt(_FakeTor):
                        for art, sha in (("code", "a"), ("papier", "c"))]
         if projekt:
             self.werk.mkdir()
+            (self.werk / ".git").write_text("gitdir: fake\n", encoding="utf-8")
             self.landung("PR/Landung: https://example.invalid/spiel/pull/1")
 
     def projekt(self, issue):
@@ -117,6 +118,7 @@ def _frei(w, **kw):
 def test_fremd_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch, lesend, quelle):
     w = _Welt(tmp_path, monkeypatch)
     if quelle == "marke":
+        (w.werk / ".git").unlink()
         w.werk.rmdir()
     elif quelle == "werkstueck":
         w.marken = []
@@ -233,6 +235,64 @@ def test_marke_aelter_als_fremd_merge_sperrt(tmp_path, monkeypatch):
     frei, text = _tor(w)
     assert frei is False, text
     assert PROJEKT_REPO in text and "aelter" in text and "praxis_lauf.py 2118" in text
+
+
+@pytest.mark.parametrize("fall", ["nur-code", "commit-1", "commit-128", "papier-rot"])
+@pytest.mark.parametrize("mit_landung", [False, True])
+def test_projekt_merge_ohne_lande_kommentar_verlangt_marken_beleg(tmp_path, monkeypatch, fall, mit_landung):
+    w = _Welt(tmp_path, monkeypatch)
+    if not mit_landung:
+        w.praxis = [p for p in w.praxis if "LANDE-TELEMETRIE" not in p["body"]]
+    _frei(w)
+    if fall == "nur-code":
+        w.praxis = [p for p in w.praxis if "art=papier" not in p["body"]]
+    elif fall.startswith("commit-"):
+        w.marken_rc["c" * 40] = int(fall.split("-")[1])
+    else:
+        # Eine spaetere gruene Code-Marke darf die rote Papier-Marke nicht verdecken.
+        w.praxis = [dict(p, body=p["body"].replace("GRUEN", "ROT"))
+                    if "art=papier" in p["body"] else p for p in w.praxis]
+        w.praxis.append({"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40 +
+                        " datum=2026-12-05 art=code", "createdAt": "2026-12-05T00:00:00Z"})
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert "papier" in text.lower() and "praxis_lauf.py 2118" in text
+    assert w.effects == []
+
+
+def test_projekt_rest_ohne_git_verknuepfung_gibt_frei(tmp_path, monkeypatch):
+    w = _Welt(tmp_path, monkeypatch)
+    _frei(w)
+    (w.werk / ".git").unlink()
+    w.protokoll_git.clear()
+    _frei(w)
+    assert not any(Path(k["cwd"]) == w.werk for _, k in w.protokoll_git)
+    w.projekt_lokal_rc = 1
+    frei, text = _tor(w)
+    assert frei is False, text
+    # V7: Der bestehende Meldungsvertrag nennt das Repo zwischen "Projekt" und "-Zweig".
+    assert f"Projekt {PROJEKT_REPO}-Zweig {w.zweig}" in text
+    assert w.effects == []
+
+
+def test_kopf_der_grundkopie_sperrt_nicht(tmp_path, monkeypatch):
+    w = _Welt(tmp_path, monkeypatch, projekt=False)
+    grundkopie = w.grundkopie_pfad
+    monkeypatch.setattr(w, "grundkopie_pfad", lambda p: w.target if p == ts.WERKZEUG_PROJEKT else grundkopie(p))
+    assert w.target == w.grundkopie_pfad(ts.WERKZEUG_PROJEKT)
+    _frei(w, ohne_ordner=True)
+    w.head_vor = "1"
+    w.protokoll_git.clear()
+    _frei(w, ohne_ordner=True)
+    assert not any(a == ("rev-list", "--count", "origin/main..HEAD") and k["cwd"] == w.target
+                   for a, k in w.protokoll_git)
+    w.vor_main = "1"
+    frei, text = _tor(w, ohne_ordner=True)
+    assert frei is False, text
+    assert "Code-Seite" in text and w.zweig in text
+    w.vor_main, w.zweig_im_ordner, w.fern_sha = "0", False, "d" * 40
+    assert _tor(w, ohne_ordner=True)[0] is False  # origin-Ticket-Zweig bleibt ebenso beweispflichtig
+    assert w.effects == []
 
 
 @pytest.mark.parametrize("stand", ["LEER", "OFFEN"])

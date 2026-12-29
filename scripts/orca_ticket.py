@@ -5681,6 +5681,10 @@ def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit):
             if grund is not None:
                 return grund, gemergt
             for pfad in ordner:
+                # Ohne .git wuerde Git ins Eltern-Repo ausweichen. Den Rest-Inhalt
+                # prueft werkstuecke_pruefen(); hier traegt der Zweig-Beweis der Grundkopie.
+                if not (pfad / ".git").exists():
+                    continue
                 zahl = naht.git("rev-list", "--count", "origin/main..HEAD", cwd=pfad).stdout.strip()
                 if re.fullmatch(r"\d+", zahl) is None or int(zahl) != 0:
                     return f"Praxis-Lauf: Projekt-Ordner {pfad}: HEAD vor origin/main oder unlesbar ({zahl!r}); {handgriff}", gemergt
@@ -5692,12 +5696,13 @@ def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit):
 
 
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
-               *, code_prs=None, papier_prs=None, marken=()):
+               *, code_prs=None, papier_prs=None, marken=(), papier_grund=None):
     """Code-Seite leer beweisen: neuester Landestand gilt, fehlt er, zaehlt der Git-Beweis.
-    Mit Landung/ Papier-Antrag: HEAD, Projekte und mindestens ein Papier-/Projekt-Merge;
+    Papier-/Projekt-Merges verlangen dieselbe gruene Papier-Marke, mit oder ohne Landung;
     ohne Landestand auch neueste Marken je Art auf Code-origin/main. Unlesbar sperrt.
-    Ohne Landung/Papier-Antrag werden auch Projekte vor der Freigabe geprueft."""
+    Ohne Landung und ohne Merge bleibt die bisherige Markenregel bestehen."""
     from welle_merge import TICKET_REPO
+    from ticket_sitzung import WERKZEUG_PROJEKT
 
     nie_gelandet = landung is None and not papier_prs
     stand_zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
@@ -5711,8 +5716,9 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         naht.git("fetch", "origin", "main", cwd=code.cwd)
     zweige = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)",
                       cwd=code.cwd).stdout.split()
-    # Auch ein abgeloester HEAD kann ungelandete Arbeit tragen.
-    for zweig in ["HEAD"] + zweige:
+    # Nur der Ticket-HEAD gehoert zum Beweis, nicht fremde Arbeit im Grundklon.
+    ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+    for zweig in ([] if ordnerlos else ["HEAD"]) + zweige:
         zahl = naht.git("rev-list", "--count", f"origin/main..{zweig}", cwd=code.cwd).stdout.strip()
         if re.fullmatch(r"\d+", zahl) is None:
             raise ValueError(f"rev-list nicht lesbar ({zweig}): {zahl!r}")
@@ -5732,17 +5738,15 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                            f"auf origin ist nicht in origin/main belegt; {handgriff}")
     if naht.git("status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip():
         return False, f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}"
-    if nie_gelandet:
-        papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
-                                             papier_prs=papier_prs, leer=True)
-        if papier_grund is not None:
-            return False, papier_grund
-        grund, projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit)
-        if grund is not None:
-            return False, grund
-        if projekt_gemergt:
-            return True, "Praxis-Lauf: gruen, Code-/Papier-Seite leer, Projekt-Antrag gemergt"
+    grund, projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit)
+    if grund is not None:
+        return False, grund
+    if nie_gelandet and not projekt_gemergt:
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
+    if marke.get("art") != "papier":
+        return False, f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}"
+    if papier_grund is not None:
+        return False, papier_grund
     if papier_prs is None:
         papier_prs = _gemergte_ticket_prs(naht, nr, TICKET_REPO)
     if stand is None:
@@ -5753,9 +5757,6 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                 if naht.git("merge-base", "--is-ancestor", commit, "origin/main", erlaubt=(0, 1, 128), cwd=code.cwd).returncode != 0:
                     return False, (f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) "
                                    f"nicht auf origin/main belegt; {handgriff}")
-    grund, projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit)
-    if grund is not None:
-        return False, grund
     if not papier_prs and not projekt_gemergt:
         return False, f"Praxis-Lauf: kein gemergter Papier-/Projekt-Antrag (Papier: {TICKET_REPO}); {handgriff}"
     grund = _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff)
@@ -5939,28 +5940,22 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
             if ohne_ordner and ohne_zweig:
                 return True, ("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
                               "auf keiner Seite etwas gelandet oder begonnen (#4324)")
-            if not ohne_ordner:
-                return _leer_fall(naht, nr, code, kommentare, None, marke, handgriff,
-                                  lesend, marken_eintrag[0], code_prs=code_prs, papier_prs=papier_prs)
-        if code is not None and not code_prs and (landung is not None or papier_prs):
+        if code is not None and not code_prs and (not ohne_ordner or landung is not None or papier_prs):
             # Sammel-Nachbesserung 5 (gc-52a5711ea583-r0-s1-v0-4): im LEER-Fall belegt nur die neueste Marke `art=papier` den
             # Papier-Stand; eine `art=code`-Marke zaehlt dort nicht (ohne Papier-Marke: kein LEER-Beleg).
             papier_marken = [m for m in marken if m[2].get("art") == "papier"]
-            leer = None
-            if papier_marken:
-                papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1]))
-                papier_grund = marke_tor(papier_eintrag, alle_seiten=True)   # LEER: gegen die Landung, die LEER behauptet (jede Seite)
-                leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0],
-                                  code_prs=code_prs, papier_prs=papier_prs, marken=marken)
-                if leer is not None and papier_grund is not None:
-                    return False, papier_grund
-            elif not code_prs:
+            if not papier_marken and (landung is not None or papier_prs):
                 return False, f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}"
+            papier_eintrag = max(papier_marken, key=lambda m: (m[0], m[1])) if papier_marken else marken_eintrag
+            leer = _leer_fall(naht, nr, code, kommentare, landung, papier_eintrag[2], handgriff, lesend, papier_eintrag[0],
+                              code_prs=code_prs, papier_prs=papier_prs, marken=marken,
+                              papier_grund=marke_tor(papier_eintrag, alle_seiten=True))
             if leer is not None:
                 if leer[0]:
                     # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und
                     # auf origin ohne ungelandeten Commit); sonst wuerde LEER die Papier-Pruefung umgehen.
-                    papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs)
+                    papier_grund = _papier_seite_pruefen(naht, nr, code, handgriff, lesend, papier_prs=papier_prs,
+                                                         leer=landung is None and not papier_prs)
                     if papier_grund is not None:
                         return False, papier_grund
                 return leer
