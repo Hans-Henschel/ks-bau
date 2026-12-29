@@ -299,11 +299,15 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     Takt `_TAKT_S`.
 
     Ab `_LANGSAM_S` (2 s) laeuft die Auswertung genau einmal zur Kontrolle, unter denselben
-    Bedingungen, ohne Attrappe und ohne Wirkung auf das Ergebnis; Dauer und laengste Aufrufe werden
-    gemeldet. Rot ist der Test erst, wenn auch die Kontrolle so lange dauert: Eigenes Warten tritt
-    wieder auf, eine fremde Pause nicht. Bewusste Grenze: Warten unter 2 s ueber einen Weg, den die
-    Mitschrift nicht sieht (Schleife ohne Schlafen, `with` auf eine gehaltene Sperre, andere
-    WinDLL-Instanz), bleibt wie frueher unbemerkt."""
+    Bedingungen, mit derselben Attrappe (gleicher Zustandszweig, deren Zaehlungen danach
+    zurueckgesetzt) und ohne Wirkung auf das Ergebnis; Dauer, Rechenzeit und laengste Aufrufe werden
+    gemeldet. Rot ist der Test, wenn auch die Kontrolle so lange dauert (eigenes Warten tritt wieder
+    auf, eine fremde Pause nicht) oder die erste Auswertung selbst `_LANGSAM_S` Rechenzeit ihres
+    Fadens verbraucht (aktives Warten; eine fremde Pause verbraucht keine). Bewusste Grenzen: Warten
+    unter 2 s ueber einen Weg, den die Mitschrift nicht sieht (Schleife ohne Schlafen, `with` auf
+    eine gehaltene Sperre, andere WinDLL-Instanz), bleibt wie frueher unbemerkt. Ein einmaliges,
+    nicht aktives Warten ueber einen solchen Weg, das im zweiten Lauf nicht wieder auftritt, wird
+    nur gemeldet."""
     monkeypatch.setattr(graph, "_DUMMY", text)
     original_starten = dummy.starten
     # Vorhandener Test-Deckel (60 s), nicht die kurze Diagnose-Frist: unter Last
@@ -322,6 +326,7 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
     warte_aufrufe = []
     auswertungen_begonnen = []
     dauern = []
+    rechenzeiten = []  # Rechenzeit des Fadens, nur erste Auswertung
     kontroll_dauern = []
     kontroll_fehler = []
     mitschrift = _AuswertungsMitschrift()
@@ -389,18 +394,29 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
                 auswertungen_begonnen.append(True)
                 if auswertung is not None:
                     auswertung.an = True
+                rechnen_vor = time.thread_time()
                 try:
                     ergebnis = gemessen(echt, dauern)
                 finally:
+                    rechenzeiten.append(time.thread_time() - rechnen_vor)
                     if auswertung is not None:
                         auswertung.an = False
                 if dauern[-1] >= _LANGSAM_S:
-                    # Nur Messung (Attrappe aus, Ergebnis verworfen); ein Fehler der Kontrolle
-                    # ersetzt das erste Ergebnis nicht und wird unten als Fehler gewertet.
+                    # Nur Messung (Ergebnis verworfen) mit derselben Attrappe, damit derselbe
+                    # Zustandszweig laeuft; ihre Zaehlungen gelten weiter nur fuer den ersten Lauf.
+                    # Ein Fehler der Kontrolle ersetzt das erste Ergebnis nicht und wird unten
+                    # als Fehler gewertet.
+                    if auswertung is not None:
+                        stand = list(auswertung.handles), list(auswertung.geschlossen)
+                        auswertung.an = True
                     try:
                         gemessen(echt, kontroll_dauern)
                     except Exception as exc:
                         kontroll_fehler.append(f"{type(exc).__name__}: {exc}")
+                    finally:
+                        if auswertung is not None:
+                            auswertung.an = False
+                            auswertung.handles[:], auswertung.geschlossen[:] = stand
                 return ergebnis
 
         return original_warte(funktion, diagnose)
@@ -429,13 +445,15 @@ def _b6_scheitern(dummy, monkeypatch, record_property, text, auswertung=None, vo
         laengste = sorted(mitschrift.aufrufe, key=lambda a: a[2], reverse=True)[:5]
         # Ohne Kontrolle nur, wenn schon die erste Auswertung geworfen hat.
         kontrolle = f"{kontroll_dauern[0]:.6f} s" if kontroll_dauern else "entfaellt"
-        meldung = (f"Auswertung {dauern[0]:.6f} s, Kontrolle {kontrolle}; "
+        meldung = (f"Auswertung {dauern[0]:.6f} s (Rechenzeit {rechenzeiten[0]:.6f} s), "
+                   f"Kontrolle {kontrolle}; "
                    f"laengste Aufrufe (Name, Stelle, Sekunden): {laengste}")
         record_property("auswertung_langsam", meldung)
         warnings.warn(meldung, RuntimeWarning, stacklevel=2)
     assert not mitschrift.warten, f"Warte-Aufrufe in der Auswertung: {mitschrift.warten}"
     assert not kontroll_fehler, f"Kontrolle der Auswertung gescheitert: {kontroll_fehler}; {meldung}"
     assert all(d < _LANGSAM_S for d in kontroll_dauern), f"Auswertung wartet wiederholt: {meldung}"
+    assert all(r < _LANGSAM_S for r in rechenzeiten), f"Auswertung wartet aktiv: {meldung}"
     assert not schlaf_ab_auswertung, f"Schlafen ab Beginn der Auswertung: {schlaf_ab_auswertung}"
     assert takte <= {graph._TAKT_S}, f"Schlafen ausserhalb des Takts: {takte}"
     assert graph._TAKT_S == 0.01
