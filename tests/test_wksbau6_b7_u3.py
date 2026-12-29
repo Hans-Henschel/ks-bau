@@ -897,8 +897,11 @@ def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordne
     # V7 (U6 F8, Festlegung 9): gemergter Papier-Antrag verlangt eine gruene `art=papier`-Marke nach dem Merge.
     w.praxis.append({"body": (_MARKE_TEXT % "GRUEN").replace("art=code", "art=papier"), "createdAt": "2026-12-04T00:00:00Z"})
     w.code_prs = []                                    # ohne Code-Antrag bleibt das Tor zu
+    # V7 (#5938): ungelandeter Code sperrt ohne Code-Antrag; ohne ihn waere die Freigabe richtig.
+    w.vor_main = "1"
     assert _ende(w, "--hans-wort", "ja") == 1
     w.code_prs = [_pr(w.zweig)]
+    w.vor_main = "0"
     assert _ende(w, "--hans-wort", "ja") == 0
     pr = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
     # V7 (Runde 2, cr-6): das Tor fragt jetzt auch die Papier-Seite, aber nie ohne `--repo` am `cwd`: jeder Aufruf traegt `--repo`,

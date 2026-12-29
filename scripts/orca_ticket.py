@@ -5764,24 +5764,27 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None):
     """U6 F8: Papier-Marke gegen jeden Merge lesen; unlesbare Zeit sperrt auch ausserhalb von LEER."""
     from welle_merge import TICKET_REPO
     repo = TICKET_REPO if repo is None else repo
+    seite = "Papier" if repo == TICKET_REPO else "Projekt"
     zeiten = []
     for p in papier_prs:
         zeit = p.get("mergedAt")
         if not isinstance(zeit, str) or not zeit.endswith("Z"):
-            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {repo}; {handgriff}"
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im {seite}-Antrag in {repo}; {handgriff}"
         try:
             zeiten.append(datetime.fromisoformat(zeit[:-1] + "+00:00"))
         except ValueError:
-            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im Papier-Antrag in {repo}; {handgriff}"
+            return f"Praxis-Lauf: Merge-Zeit nicht lesbar ({zeit!r}) im {seite}-Antrag in {repo}; {handgriff}"
     merge_zeit = max(zeiten, default=None)
     if merge_zeit is not None and marke_zeit < merge_zeit:
         return (f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
-                f"Papier-Antrags in {repo} ({merge_zeit.isoformat()}); {handgriff}")
+                f"{seite}-Antrags in {repo} ({merge_zeit.isoformat()}); {handgriff}")
     return None
 
 
 def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier"):
     """Gemeinsamer Beweis fuer Papier und Projekte: lokale und origin-Zweige auf origin/main."""
+    # Audit 36dd6fb250e6 cr-4: auch ein gemergter Antrag belegt die Seite nicht,
+    # solange ein lokaler oder origin-Zweig ungelandet ist; unlesbar ist kein Beleg.
     if not lesend:
         naht.git("fetch", "origin", "main", cwd=haupt)
     namen = set(naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=haupt).stdout.split())
@@ -5807,6 +5810,8 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
     from welle_merge import TICKET_REPO
     from ticket_sitzung import PAPIER_PROJEKT
 
+    # Runde 2 cr-6: belegt heisst gemergter Papier-Antrag oder nachweislich leere Seite;
+    # die Repo-Wahl erfolgt immer per --repo, nie ueber den cwd des Code-Ordners.
     gemergt = bool(papier_prs if papier_prs is not None else _gemergte_ticket_prs(naht, nr, TICKET_REPO))
     haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
     grund = _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, gemergt=gemergt, repo=TICKET_REPO)
@@ -5945,7 +5950,7 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
                 if leer is not None and papier_grund is not None:
                     return False, papier_grund
             elif not code_prs:
-                return False, f"Praxis-Lauf: Code-Seite leer, aber keine Marke art=papier fuer die Papier-Seite; {handgriff}"
+                return False, f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}"
             if leer is not None:
                 if leer[0]:
                     # Sammel-Nachbesserung 4 (gc-s0-v0-1): auch im LEER-Fall muss die Papier-Seite belegt sein (Papier-Zweige lokal und
