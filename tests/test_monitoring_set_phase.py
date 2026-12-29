@@ -19,11 +19,13 @@ from start_hilfe import verborgen_kwargs
 PROM = WURZEL / "tools" / "monitoring" / "prometheus"
 REGELN = PROM / "ks_gruppen.rules.yml"
 REGEL_TEST = PROM / "ks_set_phase.test.yml"
-PROMTOOL = Path(r"C:\prometheus\promtool.exe")
+PROMTOOL_KANDIDATEN = (Path("C:/Program Files/Prometheus/promtool.exe"),
+                       Path("C:/prometheus/promtool.exe"))
+PROMTOOL = next((pfad for pfad in PROMTOOL_KANDIDATEN if pfad.exists()), PROMTOOL_KANDIDATEN[0])
 
 pytestmark_skip = pytest.mark.skipif(
     not PROMTOOL.exists(),
-    reason=("bewusst: promtool fehlt (C:\\prometheus\\promtool.exe) — der Regel-Test läuft nur auf "
+    reason=("bewusst: promtool fehlt (C:\\Program Files\\Prometheus\\promtool.exe und C:\\prometheus\\promtool.exe) — der Regel-Test läuft nur auf "
             "Hans' PC mit dem lokalen Prometheus-Stack"))
 
 

@@ -21,7 +21,9 @@ PROM = WURZEL / "tools" / "monitoring" / "prometheus"
 REGELN = PROM / "ks_gruppen.rules.yml"
 REGEL_TEST = PROM / "ks_ohne_zuordnung.test.yml"
 DASHBOARD = WURZEL / "tools" / "monitoring" / "grafana" / "dashboards" / "ks_last_und_tor.json"
-PROMTOOL = Path(r"C:\prometheus\promtool.exe")
+PROMTOOL_KANDIDATEN = (Path("C:/Program Files/Prometheus/promtool.exe"),
+                       Path("C:/prometheus/promtool.exe"))
+PROMTOOL = next((pfad for pfad in PROMTOOL_KANDIDATEN if pfad.exists()), PROMTOOL_KANDIDATEN[0])
 
 NAMEN = [
     "ks:cpu_gesamt_kerne",
@@ -32,7 +34,7 @@ NAMEN = [
 ]
 
 
-@pytest.mark.skipif(not PROMTOOL.exists(), reason=("bewusst: promtool fehlt (C:\\prometheus\\promtool.exe) — der Regel-Test läuft nur auf "
+@pytest.mark.skipif(not PROMTOOL.exists(), reason=("bewusst: promtool fehlt (C:\\Program Files\\Prometheus\\promtool.exe und C:\\prometheus\\promtool.exe) — der Regel-Test läuft nur auf "
             "Hans' PC mit dem lokalen Prometheus-Stack"))
 def test_promtool_regel_test_und_check():
     for args in (["check", "rules", str(REGELN)], ["test", "rules", str(REGEL_TEST)]):

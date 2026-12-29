@@ -358,6 +358,24 @@ def test_benutzer_hooks_nur_zahl_nie_inhalt(tmp_path):
     assert "GEHEIM123" not in json.dumps(erg) + ab.text_ausgabe(erg)
 
 
+@pytest.mark.parametrize("neu_da,alt_da,erwartet", [
+    (True, False, "neu"),
+    (False, True, "alt"),
+    (True, True, "neu"),
+    (False, False, "neu"),
+])
+def test_prometheus_konfig_nimmt_neuen_ort_vor_altem(tmp_path, neu_da, alt_da, erwartet):
+    """Faengt festen Einzel-Ort und falschen Vorrang; prueft keinen laufenden Dienst."""
+    neu = tmp_path / "neu" / "prometheus.yml"
+    alt = tmp_path / "alt" / "prometheus.yml"
+    for pfad, vorhanden in ((neu, neu_da), (alt, alt_da)):
+        if vorhanden:
+            pfad.parent.mkdir()
+            pfad.write_text("global: {}\n", encoding="utf-8")
+    kandidaten = (str(neu), str(alt))
+    assert ab.prometheus_konfig(kandidaten) == str(neu if erwartet == "neu" else alt)
+
+
 def test_ueberwachung_konfig_fehlende_datei_ist_k2_nicht_treffer(tmp_path):
     a = ab.art_ueberwachung(ctx(prometheus_datei=str(tmp_path / "nein.yml")))
     assert (a["k2_fehlt"], a["treffer"]) == (1, 0)
