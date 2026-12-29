@@ -17,6 +17,100 @@ pytestmark = pytest.mark.schwer(
 
 NOW = 2_000_000_000  # injizierte Uhr: auch Anlagezeit der Testdateien ist alt
 
+# Ort-Bindung: betroffen sind die sieben Auftragsdateien; Abhaengigkeiten:
+# wurzeln.systemorte, orca_ticket.raeum_liste_lesen und Wiederanlauf/Landung.
+# Neue Abhaengigkeiten: leer. Tageslauf/Schutzfristen bleiben unveraendert.
+@pytest.fixture(autouse=True)
+def m1_testort(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import wurzeln
+    fremd = tmp_path / "Bau_System.fremd"
+    monkeypatch.setitem(M1[0], "wurzel", str(fremd / "RTS-BR"))
+    orte = SimpleNamespace(fremd_ordner=fremd,
+        arbeitsordner_dach=tmp_path / "Bau_System.worktrees", hauptordner=tmp_path / "haupt")
+    monkeypatch.setattr(wurzeln, "systemorte", lambda: orte)
+    return orte
+
+
+@pytest.mark.parametrize("abweichung", ["wurzel", "dach", "fehlt", "unpruefbar", "gleich"])
+def test_m1_ort_bindet_alle_wirkungswege(auswahl_welt, repos, tmp_path, monkeypatch,
+                                        m1_testort, abweichung):
+    # E3-1 / Auftrag 1. Naechster: test_plan_drei_freigaben_vor_umbenennen;
+    # nur neu: formal gueltiges M1 am falschen/unpruefbaren Ort, auch Rename-Reste.
+    root, runs = auswahl_welt
+    if abweichung == "wurzel":
+        monkeypatch.setitem(M1[0], "wurzel", str(tmp_path / "anders/RTS-BR"))
+    elif abweichung == "dach":
+        monkeypatch.setattr(m1_testort, "arbeitsordner_dach", tmp_path / "anderes.worktrees")
+    elif abweichung == "fehlt":
+        monkeypatch.delitem(M1[0], "wurzel")
+    elif abweichung == "unpruefbar":
+        import wurzeln
+        monkeypatch.setattr(wurzeln, "systemorte", lambda: (_ for _ in ()).throw(
+            wurzeln.WurzelFehler("Test: Ort unlesbar")))
+    else:
+        monkeypatch.setitem(M1[0], "wurzel", M1[0]["wurzel"].upper().replace("/", "\\"))
+    rest = root / "messprotokoll/rest.raeumen"
+    rest.mkdir()
+    (rest / "bleibt.txt").write_text("Rest", encoding="utf-8")
+    vor = {p.relative_to(root).as_posix() for p in root.rglob("*")}
+    s = mr.auswahl("42", [root], mr.Belege(stand=NOW), {}, jetzt=NOW, prozesse=[])
+    direkt = mr.raeumen([s], tmp_path / "direkt", M1, True, ausfuehren=True,
+                        schnappschuss=list, jetzt=NOW)
+    if abweichung != "gleich":
+        assert not direkt
+        assert not mr._lokaler_wiederanlauf({"42": [root]}, tmp_path / "lokal", M1,
+            True, schnappschuss=list, jetzt=NOW)
+    result = mr.lauf({"42": [root]}, repos, tmp_path / "rt", ausfuehren=True,
+        orte=M1, kern=True, gh=github_leer, schnappschuss=list, jetzt=NOW)
+    if abweichung == "gleich":
+        assert direkt and not (runs[0] / "roh.bin").exists()
+    else:
+        assert not result["geraeumt"] and result["geprueft"]
+        assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == vor
+        grund = next(e for e in result["uebersprungen"] if e["nr"] == "M1")
+        assert grund["grund"] == "anderer Ort als freigegeben"
+        assert "RTS-BR" in grund["detail"] and "Bau_System.worktrees" in grund["detail"]
+
+
+@pytest.mark.parametrize("fehler", [
+    "wsarecv: An established connection was aborted by the software in your host machine",
+    "connection was reset by peer", "connection was refused",
+    "A connection attempt failed because the connected party did not properly respond",
+    'Get "https://api.github.com/repos/test/probe": EOF',
+    "error connecting to api.github.com", "tls: handshake failure",
+])
+def test_m1_gh_echte_fehlertexte(monkeypatch, kein_echtes_gh, fehler):
+    # E3-4 / Auftrag 3. Naechster: test_m1_gh_netzfehler_wiederholt;
+    # nur neu: echte Windows-/gh-Kurztexte statt bisheriger enger Muster.
+    aufrufe, pausen = [], []
+    def run(argv, **kwargs):
+        aufrufe.append(argv)
+        return subprocess.CompletedProcess(argv, int(len(aufrufe) == 1),
+            stdout=b'{"ok": true}', stderr=fehler.encode())
+    monkeypatch.setattr(mr.subprocess, "run", run)
+    monkeypatch.setattr(mr.time, "sleep", pausen.append)
+    monkeypatch.setattr(mr, "_kommando", kein_echtes_gh)
+    assert mr.gh_lesen("repos/test/probe") == {"ok": True}
+    assert len(aufrufe) == 2 and pausen == [5]
+
+
+def test_m1_umgebung_falscher_ort_keine_reste(tmp_path, monkeypatch, m1_testort):
+    # Auftrag 1 / E3-1. Naechster: test_e3b_audit_wiederanlauf_vor_ticketliste;
+    # nur neu: fehlende Ortsfreigabe blockiert Wiederanlauf schon in umgebung().
+    import orca_ticket
+    fremd = m1_testort.fremd_ordner / "RTS-BR"
+    rest = fremd / "42/messprotokoll/20200101T120000Z.raeumen"
+    datei(rest / "roh.bin")
+    monkeypatch.setitem(M1[0], "wurzel", str(tmp_path / "anders/RTS-BR"))
+    monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
+    monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
+    mr.umgebung(gh=lambda _: [], wiederherstellen=True, schnappschuss=list, jetzt=NOW)
+    assert (rest / "roh.bin").exists()
+    assert not rest.with_suffix("").exists()
+    assert not list(tmp_path.rglob("*.jsonl"))
+
 
 # Einschalten M1: Fehler vorab: einzelner Netzfehler beendet bisher den Abruf.
 # Beruehrt: raeum_orte.json, messdaten_raeumen.py, Raeum-Regel, C2-/Messdaten-Tests, 11p.
@@ -1364,8 +1458,11 @@ def test_e3b_audit_wiederanlauf_vor_ticketliste(tmp_path, monkeypatch):
     alt.rename(neu)
     haupt = tmp_path / "haupt"
     haupt.mkdir()
+    # M1-Attrappe jetzt mit passender Wurzel und kanonischem Steuer-Dach.
+    monkeypatch.setitem(M1[0], "wurzel", str(fremd))
     monkeypatch.setattr(wurzeln, "systemorte", lambda: SimpleNamespace(
-        fremd_ordner=fremd.parent, hauptordner=haupt, arbeitsordner_dach=tmp_path / "steuer"))
+        fremd_ordner=fremd.parent, hauptordner=haupt,
+        arbeitsordner_dach=tmp_path / "Bau_System.worktrees"))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
     def offline(_):

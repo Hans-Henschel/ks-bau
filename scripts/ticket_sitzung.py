@@ -3645,7 +3645,11 @@ def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
                  "--nr", str(nr), "--ausfuehren", "--json"],
                 cwd=str(haupt), stdin=subprocess.DEVNULL,
                 stdout=ausgabe, stderr=subprocess.STDOUT,
-                env=dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8"),
+                env=dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
+                         KS_SYSTEM_ORT=str(systemorte.system_ort),
+                         KS_MAIN_ROOT=str(systemorte.hauptordner),
+                         KS_WORKTREES_ROOT=str(systemorte.arbeitsordner_dach),
+                         KS_FREMD_ABLAGE=str(systemorte.fremd_ordner)),
                 start_new_session=os.name != "nt",
                 **verborgen_kwargs(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)))
         print(f"Messdaten: Hintergrund-Nachlauf gestartet; Ausgabe: {log}", flush=True)
