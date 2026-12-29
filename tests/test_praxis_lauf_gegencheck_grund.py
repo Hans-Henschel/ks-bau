@@ -145,11 +145,18 @@ def test_lauf_fehler_grund_mit_fehlzeile_und_kontingent_gegenprobe():
     _gesamtdauer(lauf.zeilen[4])
     _wege_einmal(lauf)
 
-    # Gegenprobe: derselbe Bericht mit nicht_pruefbar "kontingent" wie heute.
-    kont = _lauf(_bericht("LAUF-FEHLER", ausfall, gut, nicht_pruefbar="kontingent"), 1)
+    # Gegenprobe: Kontingent. #5871 E2: das Urteil faellt an den Befunden — nur ein
+    # BELEGTER Ausfall ohne Ja ist "nicht pruefbar" (der Verbindungsfehler oben
+    # bliebe trotz Feld rot, GO plus belegter Ausfall waere gruen).
+    leer = dict(ausfall, note="", abbruch_grund="pi_assistant_error",
+                strukturierter_fehler_art="provider",
+                strukturierter_fehler_text="402: Your OpenCode Go limit is used up")
+    kont = _lauf(_bericht("LAUF-FEHLER", leer, nicht_pruefbar="kontingent"), 1)
     assert len(kont.zeilen) == 3, kont.text
     assert kont.zeilen[0] == f"PRAXIS-LAUF NICHT-PRUEFBAR commit={_SHA} datum=2026-12-18 art=code"
-    _passt(kont.zeilen[1], "- gegencheck · exit 1 · <dauer> s · nicht pruefbar: Kontingent")
+    _passt(kont.zeilen[1], "- gegencheck · exit 1 · <dauer> s · nicht pruefbar: Kontingent"
+           " · Konto leer: opencode-go (frei unbekannt)"
+           " · neuer Versuch: Freigabezeit unbekannt")
     _gesamtdauer(kont.zeilen[2])
     assert kont.ergebnis.nicht_pruefbar
     assert pl.marke_lesen(kont.text)["nicht_pruefbar"] is True
