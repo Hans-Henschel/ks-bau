@@ -3736,12 +3736,13 @@ def test_audit_einwand_block_nur_bei_audit():
         + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
 
 
-def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt():
+@pytest.mark.parametrize("mit_rueckverfolgung", [False, True])
+def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt(mit_rueckverfolgung):
     """#5971: die Rollen-Ansage nimmt nur den Schluss-Abschnitt aus, der sich als
     von gegencheck.py angehaengt ausweist. „Bis zum Urteil arbeiten“ samt der
     Blockade-Ausnahme muss deshalb zu diesem `## `-Abschnitt gehoeren.
     """
-    zeilen = gc.prompt_mit_format("# Bau\n", "audit").splitlines()
+    zeilen = gc.prompt_mit_format("# Bau\n", "audit", mit_rueckverfolgung).splitlines()
     letzte = max(i for i, z in enumerate(zeilen) if z.startswith("## "))
     assert "angehaengt von gegencheck.py" in zeilen[letzte], zeilen[letzte]
     abschnitt = "\n".join(zeilen[letzte + 1:])
@@ -3755,6 +3756,19 @@ def test_5971_schluss_gehoert_zum_ausgewiesenen_abschnitt():
     teil = "\n".join(abschnitt.splitlines()[kopf + 1:])
     assert "ohne das kein Urteil möglich ist" in teil, teil
     assert "Werkzeug" in teil, teil
+    # #5971 Nachbesserung 4: der Schluss nennt die Werkzeug-Abschnitte vor dem
+    # Antwort-Format (Überschrift-Zusatz „Pruef-Auftrag, nicht Pruefstoff“)
+    # und die Testfrage im Audit ausdruecklich — sie gelten dem Pruefer ebenso.
+    assert "Testfrage im Audit" in teil, teil
+    assert "Pruef-Auftrag, nicht Pruefstoff" in teil, teil
+    # #5971 Nachbesserung 4: jede `## `-Überschrift zwischen Prüfstoff und
+    # Antwort-Format trägt den Zusatz (auch mit Rückverfolgungs-Schalter).
+    format_i = zeilen.index(
+        "## Antwort-Format (angehaengt von gegencheck.py — verbindlich)")
+    stoff = zeilen.index("# Bau")
+    for z in zeilen[stoff + 1:format_i]:
+        if z.startswith("## "):
+            assert "Pruef-Auftrag, nicht Pruefstoff" in z, z
 
 
 def test_5971_audit_endet_mit_bis_zum_urteil():

@@ -2407,6 +2407,9 @@ am Code. Liegt keine Ausgabe bei, fehlt Material.
 PROMPT_AUDIT_BIS_URTEIL = """
 
 ### Bis zum Urteil arbeiten (Teil des Antwort-Formats, gilt fuer Dich)
+Auch die Abschnitte direkt vor diesem Antwort-Format, deren Überschrift den Zusatz
+„Pruef-Auftrag, nicht Pruefstoff“ trägt, kommen vom Werkzeug und gelten für Dich,
+darunter die Testfrage im Audit und die Einwand-Regeln.
 Deine erste Antwort ohne Werkzeug-Aufruf beendet den Lauf; niemand setzt ihn fort.
 Umfang und Zahl der Aufrufe sind kein Grund aufzuhören. Antworte deshalb erst, wenn Du
 1. das Papier bis zur letzten Zeile gelesen hast (nach jeder Kürzung ab der
