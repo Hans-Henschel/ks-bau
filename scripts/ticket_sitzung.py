@@ -134,6 +134,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -2748,9 +2749,10 @@ def _git_fassung(ordner, rev, pfad):
     return p.stdout
 
 
-def _station_belege(station, kommentare, namen):
+def _station_belege(station, kommentare, namen, fassung):
     """(Belege, Zahl nicht lesbarer Pruef-Kommentare): je gueltigem Kommentar der Station zu einem
-    Plan-Dateinamen aus `namen` (Fassungs-Hashes, Bauteil-Schluessel oder None ohne Liste)."""
+    Plan-Dateinamen aus `namen` (casefold) oder genau zur gelandeten `fassung`:
+    (Fassungs-Hashes, Anzahl je Bauteil-Schluessel oder None ohne Liste)."""
     belege, unlesbar = [], 0
     for k in kommentare:
         try:
@@ -2761,22 +2763,28 @@ def _station_belege(station, kommentare, namen):
         if daten is None or daten["station"] != station or not any(
                 _URTEIL_ZAEHLT.match(u.split(" · Urteil: ", 1)[1]) for u in daten["urteile"]):
             continue
-        passend = [(p, h) for p, h in daten["plan_pfade"] if os.path.basename(p) in namen]
+        passend = [(p, h) for p, h in daten["plan_pfade"]
+                   if h == fassung or os.path.basename(p).casefold() in namen]
         if not passend:
             continue
-        listen = [daten["bauteile"][p] for p, _h in passend if p in daten["bauteile"]]
-        belege.append(({h for _p, h in passend},
-                       {s for liste in listen for s in liste} if listen else None))
+        anzahl = None
+        for p, _h in passend:
+            if p in daten["bauteile"]:
+                anzahl = (anzahl or Counter()) | Counter(daten["bauteile"][p])
+        belege.append(({h for _p, h in passend}, anzahl))
     return belege, unlesbar
 
 
-def _station_deckt(belege, fassung, ausloeser, neu):
-    """(gedeckt, nur_ohne_Liste): gleiche Fassung, oder jeder Ausloeser steht in einer Bauteil-Liste;
-    ein alter Kommentar ohne Liste deckt nur einen neuen Plan."""
+def _station_deckt(belege, fassung, bedarf, neu):
+    """(gedeckt, nur_ohne_Liste): gleiche Fassung, oder je Ausloeser reicht die hoechste Anzahl
+    EINER Bauteil-Liste an `bedarf`; ein alter Kommentar ohne Liste deckt nur einen neuen Plan."""
     if any(fassung in hashes for hashes, _liste in belege):
         return True, False
     listen = [liste for _hashes, liste in belege if liste is not None]
-    if listen and set(ausloeser) <= set().union(*listen):
+    hoechste = Counter()
+    for liste in listen:
+        hoechste |= liste                   # Maximum je Schluessel, keine Summe
+    if listen and not bedarf - hoechste:
         return True, False
     ohne_liste = neu and any(liste is None for _hashes, liste in belege)
     return ohne_liste, ohne_liste
@@ -2797,6 +2805,7 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
 
     # Ein inhaltsgleicher Umzug von einem Nicht-Plan auf BAUPLAN_* fehlt im Manifest, ist aber neu.
     namen = set(plan_namen) | {neu for alt, (neu, _exakt) in umzuege.items() if not ist_plan(alt)}
+    import gate_vorflug
     maengel, hinweise, fremde = [], [], {}
     for pfad in sorted(namen):
         if pfad not in kopf_baum:
@@ -2806,8 +2815,14 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
         try:
             text = _git_fassung(ordner, "HEAD", pfad)
             teile = pruef_zeilen.bauteile_aus_text(text)
-            alte_teile = (None if alt is None else
-                          pruef_zeilen.bauteile_aus_text(_git_fassung(ordner, basis_sha, alt)))
+            alt_text = None if alt is None else _git_fassung(ordner, basis_sha, alt)
+            # Gits Umbenennungs-Fund gilt nur bei gleichem Dateinamen oder gleichem Plan-Ticket.
+            if (alt not in (None, pfad)
+                    and os.path.basename(alt).casefold() != os.path.basename(pfad).casefold()
+                    and not set(gate_vorflug.ticket_nummern(alt_text))
+                    & set(gate_vorflug.ticket_nummern(text))):
+                alt = None
+            alte_teile = None if alt is None else pruef_zeilen.bauteile_aus_text(alt_text)
         except (ValueError, OSError) as exc:
             maengel.append("ABBRUCH: Station %s: Plan nicht lesbar: %s" % (station, exc))
             continue
@@ -2822,7 +2837,9 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                                 % (pfad, "; ".join(tausch[0]), "; ".join(tausch[1])))
             if not ausloeser:
                 continue
-        dateinamen = {os.path.basename(p) for p in (pfad, alt) if p}
+        dateinamen = {os.path.basename(p).casefold() for p in (pfad, alt) if p}
+        anzahl = Counter(s for s, kennung in teile if not kennung)
+        bedarf = Counter({s: anzahl[s] or 1 for s in ausloeser})     # Kennung: einmal
         fassung = pruef_zeilen.inhalt_hash(text)
         was = "%s (%s)" % (pfad, "neuer Plan" if neu else "neues muss-Bauteil")
         offen = "; ".join(ausloeser) or "keine muss-Zeile, der Plan selbst"
@@ -2830,11 +2847,10 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
             maengel.append("ABBRUCH: Station %s: Kommentar-Liste von Ticket #%s nicht lesbar - %s, "
                            "offen: %s." % (station, nr, was, offen))
             continue
-        belege, unlesbar = _station_belege(station, kommentare, dateinamen)
-        gedeckt, ohne_liste = _station_deckt(belege, fassung, ausloeser, neu)
+        belege, unlesbar = _station_belege(station, kommentare, dateinamen, fassung)
+        gedeckt, ohne_liste = _station_deckt(belege, fassung, bedarf, neu)
         gruende = []
         if not gedeckt:
-            import gate_vorflug
             for ticket in gate_vorflug.ticket_nummern(text):
                 if ticket == int(nr):
                     continue
@@ -2850,10 +2866,10 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                 if fehler:
                     gruende.append("Ticket #%s nicht lesbar: %s" % (ticket, fehler))
                     continue
-                dazu, kaputt = _station_belege(station, liste, dateinamen)
+                dazu, kaputt = _station_belege(station, liste, dateinamen, fassung)
                 belege += dazu
                 unlesbar += kaputt
-            gedeckt, ohne_liste = _station_deckt(belege, fassung, ausloeser, neu)
+            gedeckt, ohne_liste = _station_deckt(belege, fassung, bedarf, neu)
         if ohne_liste:
             hinweise.append("HINWEIS: %s: Bauteile nicht vergleichbar - der Kommentar Station %s traegt "
                             "keine Bauteil-Liste und zaehlt nur, weil der Plan neu ist." % (pfad, station))

@@ -115,7 +115,19 @@ def r17_landen(umgebung, monkeypatch, capsys):
     monkeypatch.setattr(tempo_ableitung, "abstand_grenze", abstand)
     monkeypatch.setattr(ts, "_landeordner_suchen", lambda *a: repo)
     monkeypatch.setattr(ts, "_ist_ks_bau_ordner", lambda *a: False)
-    monkeypatch.setattr(ts, "_ticket_lage", lambda *a: (False, 0))
+
+    def lage(_wm, _ordner, _nr, stand):
+        # #5625: die neuen Bauplaene dieser Welt brauchen einen Kontra-Kommentar.
+        import pruef_zeilen as pz
+        paare = [(p.relative_to(repo).as_posix(), pz.inhalt_hash(p.read_text(encoding="utf-8")))
+                 for p in repo.rglob("BAUPLAN_*.md")]
+        stand["kommentare"] = [{"url": "https://github.com/o/r/issues/42#issuecomment-1", "body":
+            pz.baue_kommentar(station="kontra", pruef_kennung="k1", fingerabdruck="a" * 64,
+                              plan_paare=paare, urteile=[("claude/m", "GO")], fundstelle="k.log",
+                              einwaende=[], fuellstand="10 % · test")}] if paare else []
+        return False, 0
+
+    monkeypatch.setattr(ts, "_ticket_lage", lage)
     # #3236 E9.4: R17 prueft Park-Hinweise, nicht den Audit-Transport.
     # Nur die Netzgrenze ersetzen; der echte Fund-Abgleich bleibt aktiv.
     # #3236 Runde 12: Auch der R17-Fall ohne Plan baut neu.py. Die externe
@@ -159,7 +171,7 @@ def r17_landen(umgebung, monkeypatch, capsys):
     def laufen(nur_pruefen=False):
         # P-B'7b: R17-Wegwerf-Welt baut bei bauplan=False neu.py; begruendeter Ausweg,
         # damit weiterhin der Park-Hinweis (nicht das Werkzeug-Tor) geprueft wird.
-        args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
+        args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen, worktrees_dir=None,
                                tests=None, papier=False,
                                werkzeug_in_kalter_stern="Wegwerf-Welt prueft Park-Hinweise")
         rc = ts.cmd_landen(args)
@@ -207,7 +219,7 @@ def test_fund_einordnungen_nur_nach_echter_landung(
                         lambda funde, nr, ordner: aufrufe.append((funde, nr, ordner)))
 
     # P-B'7b: neu.py bleibt fuer den Testbau-/Inventar-Abgleich noetig; Ausweg der Testwelt.
-    args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen,
+    args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur_pruefen, worktrees_dir=None,
                            tests=None, papier=False,
                            werkzeug_in_kalter_stern="W-AR-5-Wegwerf-Welt prueft Fund-Einordnungen")
     rc = welt.ts.cmd_landen(args)
@@ -278,7 +290,7 @@ def b76_landen(r17_landen, umgebung, monkeypatch, capsys):
             except SystemExit as exc:
                 rc = exc.code
         else:
-            args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur,
+            args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=nur, worktrees_dir=None,
                                    tests=None, papier=False)
             if grund is not None:
                 args.werkzeug_in_kalter_stern = grund
@@ -1374,7 +1386,7 @@ def test_e710e_beispiel13_landen_refs_ohne_abschluss(tmp_path, monkeypatch, caps
     # Nur diese Eingangs-Pruefung wird ersetzt; Prüfung selbst in tests/test_welle_merge_kern_schalter.py
     monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *_: "")
     monkeypatch.setattr(wm, "pruefweg_dateien", lambda *_: [])   # liest echtes Git; tmp_path ist kein Repo
-    args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=False,
+    args = SimpleNamespace(nr="42", beispiele_hans_go=None, nur_pruefen=False, worktrees_dir=None,
                            tests=None, papier=False)
     assert ts.cmd_landen(args) == erwartet
     assert texte[0].startswith("Refs #42\n")
