@@ -104,11 +104,44 @@ else:
 
 def pytest_configure(config):
     config._ks_orca_sperre, config._ks_orca_abbau = _orca_sperre.einrichten()
+    config._ks_orca_sitzungsfunde = []
 
 
 def pytest_unconfigure(config):
     if hasattr(config, "_ks_orca_abbau"):
         config._ks_orca_abbau()
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection_finish(session):
+    yield
+    session.config._ks_orca_sitzungsfunde.extend(session.config._ks_orca_sperre.pruefen())
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    # Innen vor xdist.workerfinished auswerten: der Controller bekommt auch
+    # Funde aus Collection und nach dem letzten Test-Abbau jedes Arbeiters.
+    yield
+    config = session.config
+    config._ks_orca_sitzungsfunde.extend(config._ks_orca_sperre.pruefen())
+    meldungen = config._ks_orca_sitzungsfunde
+    if hasattr(config, "workeroutput"):
+        config.workeroutput["ks_orca_sitzungsfunde"] = meldungen
+    if meldungen:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        if hasattr(config, "workeroutput"):
+            config.workeroutput["exitstatus"] = int(session.exitstatus)
+        terminal = config.pluginmanager.getplugin("terminalreporter")
+        if terminal is not None:
+            for meldung in meldungen:
+                terminal.write_line(meldung, red=True)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    node.config._ks_orca_sitzungsfunde.extend(
+        node.workeroutput.get("ks_orca_sitzungsfunde", []))
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -118,10 +151,14 @@ def pytest_runtest_makereport(item, call):
         # Erst nach ALLEN Fixture-Abbauten pruefen: auch ein dort verschluckter
         # Startversuch gehoert noch zum verursachenden Test, nicht zum naechsten.
         meldungen = item.config._ks_orca_sperre.pruefen()
-        if meldungen:
+        eigene = [m for m in meldungen if "Test=" + item.nodeid + " (" in m]
+        # Verzoegerte Kind-Eintraege tragen ihren Ursprung schon im Journal.
+        # Nicht den zufaellig naechsten Test dafuer verantwortlich machen.
+        item.config._ks_orca_sitzungsfunde.extend(m for m in meldungen if m not in eigene)
+        if eigene:
             bericht = ergebnis.get_result()
             bericht.outcome = "failed"
-            bericht.longrepr = str(bericht.longrepr or "") + "\n" + "\n".join(meldungen)
+            bericht.longrepr = str(bericht.longrepr or "") + "\n" + "\n".join(eigene)
 
 
 # Repo-Root in sys.path, damit `import model_resolver` etc. die Projekt-Module

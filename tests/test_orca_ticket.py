@@ -1146,6 +1146,31 @@ def test_5982_abgebrochener_fernlauf_laesst_attrappe_benutzbar(fern_ende_3202):
     assert s["lokal_calls"] == []
 
 
+def test_5982_leichte_aufrufe_laden_orca_ticket_nicht(fern_ende_3202):
+    """Naechster: test_5982_abgebrochener_fernlauf_laesst_attrappe_benutzbar.
+
+    Nur hier: echte leichte Attrappen-Aufrufe pruefen die Importgrenze statt Zeit.
+    V1: ein frischer Interpreter je Aufruf ist genau die zu pruefende Ladegrenze.
+    """
+    code = (
+        "import runpy, sys\n"
+        "class ImportGrenze:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname in ('orca_ticket', 'scripts.orca_ticket'):\n"
+        "            raise AssertionError('leichter Aufruf laedt orca_ticket')\n"
+        "sys.meta_path.insert(0, ImportGrenze())\n"
+        "programm = sys.argv.pop(1)\n"
+        "runpy.run_path(programm, run_name='__main__')\n")
+    for args in [("agent", "list"), ("worktree", "list"), ("terminal", "close")]:
+        p = subprocess.run([sys.executable, "-c", code, ot.ORCA_BEFEHL[1], *args,
+                            "--environment", "razer", "--json"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=30, **verborgen_kwargs())
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert json.loads(p.stdout)["ok"] is True
+    assert len(fern_ende_3202.lesen()["calls"]) == 3
+
+
 def test_e712f_fernweg_lesungen_tragen_umgebung(fern_ende_3202):
     """Test (h2): die Lesungen des fernen Wegs tragen `--environment <umgebung>`; die Lesungen
     innerhalb von `beenden` laufen am Klon lokal (ohne `--environment`, wie bisher)."""
