@@ -137,6 +137,9 @@ class Welt(alt.Fake):
             if self.kommentar_lesen_fehler:
                 raise ot.Abbruch("Kommentare nicht lesbar")
             return json.dumps({"comments": [{"body": k} for k in self.kommentare]})
+        if args[:2] == ("issue", "view") and "comments" in args:
+            # #5826: auch Tickets ohne Kommentare liefern das echte gh-Objekt.
+            return json.dumps({"comments": []})
         if args[:2] == ("issue", "view") and "comments" not in args:
             return json.dumps({"state": self.t[args[2]].state})
         if args[:2] == ("pr", "list"):

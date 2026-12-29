@@ -225,13 +225,14 @@ def test_fern_ende_pruefen_nutzt_das_ks_bau_tor(tmp_path, monkeypatch):
     papier = tmp_path / "papier-haupt"
     papier.mkdir()
     aufrufe = {"code": [], "gh": []}
-    echt_freigabe = ot.praxis_freigabe
+    # V7 W13-D4: Spy folgt dem benannten Urteil; keine Tor-Logik ersetzt.
+    echt_lage = ot.praxis_lage
 
-    def praxis_freigabe_ersatz(naht, nr, **kwargs):
+    def praxis_lage_spur(naht, nr, **kwargs):
         aufrufe["code"].append(kwargs.get("code"))
-        return echt_freigabe(naht, nr, **kwargs)
+        return echt_lage(naht, nr, **kwargs)
 
-    monkeypatch.setattr(ot, "praxis_freigabe", praxis_freigabe_ersatz)
+    monkeypatch.setattr(ot, "praxis_lage", praxis_lage_spur)
 
     class Naht88:
         sitzungen_im = ot.Naht.sitzungen_im

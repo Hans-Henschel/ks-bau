@@ -20,7 +20,7 @@ Nur Python-Standardbibliothek und Git sind nötig, kein Repo-Import und keine YA
 
 ### Exit und Ausgabe
 
-- **0:** eine Erfolgszeile mit Zahlen für Sperren, Durchsetzer, Sperren ohne Durchsetzer, Haken, deny und Jobs. Heute: `43 Sperren, 86 Durchsetzer, 7 ohne Durchsetzer, 12 Haken, 15 deny, 4 Jobs`. Die sieben zählen auch `kontext-halt` mit, obwohl dort ein reiner Melder steht.
+- **0:** eine Erfolgszeile mit Zahlen für Sperren, Durchsetzer, Sperren ohne Durchsetzer, Haken, deny und Jobs. Heute: `43 Sperren, 87 Durchsetzer, 7 ohne Durchsetzer, 12 Haken, 16 deny, 4 Jobs`. Die sieben zählen auch `kontext-halt` mit, obwohl dort ein reiner Melder steht.
 - **1:** je Abweichung eine Zeile `R1 <Kennung>: <Grund>`, `R2 <Haken/Muster/Job>: <Grund>` oder `R3 <Liste>/<Schlüssel>: <Grund>`, danach die Handlungszeile. Fehlende Durchsetzer-Dateien nennen Kennung und Pfad mit `/`.
 - **2:** Eingabe fehlt, ist kaputt oder unerwartet geformt, Git scheitert, Syntaxbaum nicht lesbar oder unerwarteter interner Fehler. Das ist keine Entwarnung.
 

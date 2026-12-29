@@ -882,16 +882,23 @@ def test_auf_aus_ks_bau_baum_erlaubt_neues_und_ks_bau_ticket(tmp_path, monkeypat
 
 @pytest.mark.parametrize("fall", ["fehlt", "rot", "alt", "unlesbar", "gruen"])
 def test_ende_papier_antrag_ohne_telemetrie_braucht_gruene_papier_marke(tmp_path, monkeypatch, capsys, fall):
-    """T7-102: verlorene Telemetrie darf fehlende/rote/alte Marke oder unlesbares mergedAt nicht freigeben."""
+    """T7-102, V7 W13-D4: Funde stoppen; unlesbares mergedAt erlaubt nur Schliessen mit belegtem Vermerk."""
     w = _FakeTor(tmp_path, monkeypatch)
     w.papier_prs = [dict(_pr(w.zweig), mergedAt="unlesbar" if fall == "unlesbar" else "2026-12-05T00:00:00Z")]
     w.praxis = [_landung("code")]
     if fall != "fehlt":
         w.praxis.append(_marke("papier", "ROT" if fall == "rot" else "GRUEN", 4 if fall == "alt" else 6))
     w.praxis.append(_marke("code", tag=7))
-    assert _ende(w, "--hans-wort", "ja") == (0 if fall == "gruen" else 1)
-    if fall != "gruen":
-        assert "--art papier" in capsys.readouterr().err
+    assert _ende(w, "--hans-wort", "ja") == (0 if fall in ("gruen", "unlesbar") else 1)
+    ausgabe = capsys.readouterr()
+    if fall == "unlesbar":
+        # Ausfall ist keine gruene Freigabe: die sonst echten Raeumwirkungen bleiben verboten.
+        assert "Ticket zu, Räumen ausgesetzt:" in ausgabe.out
+        assert w.state == "CLOSED" and w.target.exists() and w.papier.exists()
+        assert w.entry and w.branch
+        assert len([k for k in w.praxis if k["body"].startswith("<!-- ks-praxis-ausfall #2118 ")]) == 1
+    elif fall != "gruen":
+        assert "--art papier" in ausgabe.err
         assert w.effects == [] and w.state == "OPEN"
     else:
         assert w.state == "CLOSED"
