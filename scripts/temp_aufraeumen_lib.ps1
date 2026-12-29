@@ -41,13 +41,13 @@ public class KsVerlaufIndex {
       foreach (string d in Directory.EnumerateDirectories(root)) {
         Dirs.Add(d); Queries++;
         try {
-          foreach (string f in Directory.EnumerateFiles(d, "*.jsonl")) {
-            FileInfo fi = new FileInfo(f); fi.Refresh();
-            if (!fi.Exists) throw new IOException("Verlaufsdatei verschwunden: " + f);
-            string id = Path.GetFileNameWithoutExtension(f);
+          foreach (FileInfo fi in new DirectoryInfo(d).EnumerateFiles("*.jsonl")) {
+            if (!fi.Exists) throw new IOException("Verlaufsdatei verschwunden: " + fi.FullName);
+            string id = Path.GetFileNameWithoutExtension(fi.Name);
             List<KsFInfo> list;
             if (!Files.TryGetValue(id, out list)) { list = new List<KsFInfo>(); Files.Add(id, list); }
-            list.Add(new KsFInfo { Path = f, Ticks = fi.LastWriteTimeUtc.Ticks });
+            // Index-Zeit nur vorlaeufig zum Vorsortieren; Reason(..., fresh: true) liest vor dem Loeschen neu.
+            list.Add(new KsFInfo { Path = fi.FullName, Len = fi.Length, Ticks = fi.LastWriteTimeUtc.Ticks });
           }
         } catch (Exception e) { Errors.Add("Verlauf-Ordner nicht lesbar (" + d + "): " + e.Message); }
       }
