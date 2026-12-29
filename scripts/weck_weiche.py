@@ -58,7 +58,12 @@ PFLICHT_RE = re.compile(r"\b(?:BLOCKER|ENTSCHEIDUNG)\b")
 EREIGNIS_RE = re.compile(r"\A## (?:Ereignis|Entscheidung) E[1-9]\d*\b")
 FERTIG_RE = re.compile(r"\A[\s*_#]*FERTIG\b")
 REGEL_RE = re.compile(r"zur kenntnis|keine antwort n(?:\u00f6|oe)tig", re.IGNORECASE)
-AUFTRAG_RE = re.compile(r"(?<!\w)(?:bitte|stopp|stoppe|halt|sofort)(?!\w)", re.IGNORECASE)
+# Ganze Woerter. Ein Treffer zu viel kostet nur ein Modell-Urteil oder ein Wecken.
+AUFTRAG_RE = re.compile(
+    r"(?<!\w)(?:bitte|stopp|stoppe|stop|stoppt|stoppen|anhalten|halt|sofort|nicht|muss|musst|m\u00fcsst|"
+    r"m\u00fcssen|soll|sollst|sollt|sollen)(?!\w)", re.IGNORECASE)
+# Wuerde die Daten-Huelle des Modell-Aufrufs aufbrechen.
+TRENNZEICHEN_RE = re.compile(r"</?kommentar>", re.IGNORECASE)
 MARKE_ZEILE_RE = re.compile(r"\A\s*<!-- ks-sitzung [^\s<>]+ -->\s*\Z")
 CODE_INLINE_RE = re.compile(r"(`+)(?:[^\n]|\n(?![ \t\r]*\n))+?\1")
 LINKZIEL_RE = re.compile(r"\]\([^\s)]*\)")
@@ -181,9 +186,10 @@ def _modell_fragen(text, lauf):
               "--system-prompt", PROMPT, "--output-format", "json"]
     eingabe = ("<kommentar>\n%s\n</kommentar>\n" % text).encode("utf-8", "replace")
     try:
+        from clean_child_env import clean_child_env  # spaet: stellt beim Import stdout um
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as leer:
             p = lauf(befehl, MODELL_SEKUNDEN, "weck-modell", eingabe=eingabe, cwd=leer,
-                     umgebung=dict(os.environ, KS_SELBSTLAUF_STILL="1"))
+                     umgebung=clean_child_env(extra={"KS_SELBSTLAUF_STILL": "1"}))
     except Exception as exc:  # Systemgrenze Fremdprogramm: jede Art weckt.
         meldung = str(exc)
         raise _ModellFehler("zeitgrenze" if "ohne Antwort nach" in meldung else
@@ -215,10 +221,12 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
         return _ergebnis("weiche_aus" if schalter == "aus" else "schalter_defekt")
     zeilen = _inhaltliche_zeilen(text)
     erste = zeilen[0] if zeilen else ""
-    if PFLICHT_RE.search(text):
-        return _ergebnis("pflicht_marke")
     if EREIGNIS_RE.match(erste):
         return _ergebnis("ereignis")
+    if PFLICHT_RE.search(text):
+        return _ergebnis("pflicht_marke")
+    if TRENNZEICHEN_RE.search(text):
+        return _ergebnis("trennzeichen")
     fertig = bool(marke) and bool(FERTIG_RE.match(erste))
     if not fertig:
         if _regel_legt_ab(text):
