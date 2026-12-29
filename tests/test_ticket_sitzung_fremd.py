@@ -1157,13 +1157,22 @@ def _messlaeufe(werk):
     _messdatei(werk, "messprotokoll/ohne-muster.bin")
 
 
+def _mess_m1():
+    # Bestehende scharfe Attrappen binden ihre Freigabe an den Wegwerf-Ort.
+    return [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen",
+             "go": "Test-Ja", "wurzel": str(ts.wurzeln.systemorte().fremd_ordner / "RTS-BR")}]
+
+
 @pytest.fixture
 def messgrenzen(tmp_path, monkeypatch):
     import orca_ticket as ot
     monkeypatch.setattr(mr, "time", types.SimpleNamespace(time=lambda: MESS_NOW))
     monkeypatch.setattr(mr, "prozess_schnappschuss", list)
     monkeypatch.setattr(ts.wurzeln, "systemorte", lambda: types.SimpleNamespace(
-        hauptordner=tmp_path / "haupt", installierte_kopie=tmp_path / "ks-bau"))
+        system_ort=tmp_path, hauptordner=tmp_path / "haupt",
+        fremd_ordner=tmp_path / "Bau_System.fremd",
+        arbeitsordner_dach=tmp_path / "Bau_System.worktrees",
+        installierte_kopie=tmp_path / "ks-bau"))
     monkeypatch.setattr(ot, "raeum_liste_lesen", list)
     messdaten_kommando = mr._kommando
     def nur_namen(argv):
@@ -1193,6 +1202,83 @@ def test_n3_liste_und_landungszaehlung_ganze_tagesauswahl(messwelt, messgrenzen,
     assert "entfernbar 1" in out and "eingeschraenkt" in out
 
 
+@pytest.mark.parametrize("abweichung", ["wurzel", "dach", "unpruefbar"])
+def test_m1_landung_anderer_ort_zaehlt_nur(messwelt, messgrenzen, tmp_path, monkeypatch,
+                                         abweichung, capsys):
+    # Auftrag 1. Naechster: test_b10_e3_landung_mit_testfreigabe_raeumt_nur_alten_lauf;
+    # nur neu: formal scharfes M1 an anderem Ort startet kein Kind, schreibt nichts.
+    import orca_ticket as ot
+    orte = ts.wurzeln.systemorte()
+    m1 = _mess_m1()
+    if abweichung == "wurzel":
+        m1[0]["wurzel"] = str(tmp_path / "anders/RTS-BR")
+    elif abweichung == "dach":
+        orte.arbeitsordner_dach = tmp_path / "anders.worktrees"
+    else:
+        # Unpruefbarer Freigabe-Ort; Hauptordner fuer die reine Liste bleibt bekannt.
+        del orte.fremd_ordner
+    monkeypatch.setattr(ts.wurzeln, "systemorte", lambda: orte)
+    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: m1)
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
+    monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(**{**vars(subprocess),
+        "Popen": lambda *a, **k: pytest.fail("Ortsabweichung startet Kind")}))
+    vor = _messbestand(messwelt)
+    ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42",
+        types.SimpleNamespace(status="LANDED"), projekt="RTS-BR")
+    assert _messbestand(messwelt) == vor and not messgrenzen.exists()
+    out = capsys.readouterr()
+    assert "entfernbar" in out.out and not out.err
+
+
+def test_m1_kind_erbt_bestimmte_orte(messwelt, messgrenzen, tmp_path, monkeypatch):
+    # Auftrag 2. Naechster: test_b10_n3_hintergrund_aus_installierter_kopie;
+    # nur neu: echtes harmloses Kind importiert wurzeln aus einer installierten Kopie.
+    # Kein Raeumskript wird gestartet. 30 s: H6-Haengerschutz, keine Synchronisationspause.
+    import shutil
+    from pathlib import Path
+
+    import orca_ticket as ot
+    haupt = tmp_path / "haupt"
+    fremd = tmp_path / "Bau_System.fremd"
+    dach = tmp_path / "Bau_System.worktrees"
+    installiert = tmp_path / "ks-bau-installiert"
+    for p in (haupt, fremd, dach, installiert / "scripts", installiert / "agents"):
+        p.mkdir(parents=True, exist_ok=True)
+    git(installiert, "init")
+    (installiert / "scripts/messdaten_raeumen.py").touch()
+    shutil.copy2(ts.wurzeln.__file__, installiert / "scripts/wurzeln.py")
+    shutil.copy2(Path(ts.wurzeln.__file__).with_name("code_root.py"),
+                 installiert / "scripts/code_root.py")
+    orte = types.SimpleNamespace(system_ort=tmp_path, hauptordner=haupt,
+        fremd_ordner=fremd, arbeitsordner_dach=dach, installierte_kopie=installiert)
+    for key in ("KS_SYSTEM_ORT", "KS_MAIN_ROOT", "MAIN_ROOT", "KS_WORKTREES_ROOT",
+                "KS_TICKET_WORKTREES", "KS_FREMD_ABLAGE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(ts.wurzeln, "systemorte", lambda: orte)
+    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten",
+        "stellung": "raeumen", "go": "Test", "wurzel": str(fremd / "RTS-BR")}])
+    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
+    def starten(argv, **kw):
+        code = ("import sys,json; sys.path.insert(0,sys.argv[1]); import wurzeln; "
+                "o=wurzeln.systemorte(); print(json.dumps([o.hauptordner,"
+                "o.arbeitsordner_dach,o.fremd_ordner,o.installierte_kopie]))")
+        kind = subprocess.Popen(
+            [sys.executable, "-c", code, str(installiert / "scripts")],
+            cwd=kw["cwd"], env=kw["env"], stdin=kw["stdin"],
+            stdout=kw["stdout"], stderr=kw["stderr"], **verborgen_kwargs())
+        assert kind.wait(timeout=30) == 0
+        return kind
+    monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(
+        **{**vars(subprocess), "Popen": starten}))
+    ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42",
+        types.SimpleNamespace(status="LANDED"), projekt="RTS-BR")
+    logs = list(messgrenzen.glob("landung_42_*.log"))
+    assert len(logs) == 1
+    assert [Path(p) for p in json.loads(logs[0].read_text(encoding="utf-8"))] == [
+        haupt, dach, fremd, installiert]
+    assert "KS_SYSTEM_ORT" not in os.environ and "KS_FREMD_ABLAGE" not in os.environ
+
+
 # Plan Landung: Nachbar landung_mit_testfreigabe prueft Ergebnis, nicht
 # Startorte. Neu: installierte Kopie, Hauptordner-CWD; kein Rueckfall.
 # Testgrenze: prueft Startpfad/CWD und fehlendes Skript, nicht das echte Kind.
@@ -1208,7 +1294,7 @@ def test_b10_n3_hintergrund_aus_installierter_kopie(messwelt, messgrenzen, tmp_p
         vorhanden = skript if skriptort == "installiert" else haupt / "scripts/messdaten_raeumen.py"
         vorhanden.parent.mkdir(parents=True)
         vorhanden.touch()
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test"}])
+    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     aufrufe = []
     monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(
@@ -1343,7 +1429,7 @@ def test_b10_e2_9_cli_gleiche_liste_schreibfrei(messwelt, messgrenzen, tmp_path,
     import orca_ticket as ot
     steuer = tmp_path / "steuer"
     steuer.mkdir()
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test-Ja"}])
+    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     _messcli(monkeypatch, messwelt, steuer)
     def verboten(*a, **k):
@@ -1388,7 +1474,7 @@ def messkind(messwelt, messgrenzen, tmp_path, monkeypatch):
     aufrufe = []
     monkeypatch.setattr(mr, "umgebung", lambda *a, **k: (
         {"42": [messwelt], "43": [andere]}, [], messgrenzen,
-        [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test-Ja"}], True))
+        _mess_m1(), True))
     def starten(argv, **kw):
         aufrufe.append((argv, kw))
         assert argv[2:] == ["--nr", "42", "--ausfuehren", "--json"]
@@ -1416,7 +1502,7 @@ def test_b10_e3_landung_sperre_belegt_ueberspringt(messwelt, messgrenzen, messki
     monkeypatch.setattr(mr, "lauf", lambda *a, **lauf_kwargs: messdaten_lauf(
         *a, **lauf_kwargs, warten=False, schnappschuss=list))
     import orca_ticket as ot
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test-Ja"}])
+    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     def verboten(*a, **k):
         pytest.fail("Belegte Sperre darf keine Quellen lesen")
@@ -1439,7 +1525,7 @@ def test_b10_e3_landung_mit_testfreigabe_raeumt_nur_alten_lauf(messwelt, messgre
     # Beispiel 6/E3-1/8/10: Nachbar e2_6 prueft nur die Liste; neu: der echte
     # Nachlauf fuehrt Auswahl, Sperre, Umbenennen und Loeschen in tmp_path aus.
     import orca_ticket as ot
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test-Ja"}])
+    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     # Nur die externe Quellen-Grenze ersetzt; keine echte gh-/fetch-Verbindung.
     monkeypatch.setattr(mr, "belege_bauen", lambda *a, **k: mr.Belege(stand=MESS_NOW))
@@ -1461,7 +1547,7 @@ def test_b10_e3_landung_mit_testfreigabe_raeumt_nur_alten_lauf(messwelt, messgre
 # Loeschung, nicht Quellschutz aus einem anderen Ticket im echten Kind-CLI.
 def test_n2_landung_kind_sieht_fremden_link(messwelt, messgrenzen, messkind, tmp_path, monkeypatch, capsys):
     import orca_ticket as ot
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test-Ja"}])
+    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     monkeypatch.setattr(mr, "belege_bauen", lambda *a, **k: mr.Belege(stand=MESS_NOW))
     link = messkind[1] / "verweis"

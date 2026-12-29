@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import html
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -18,9 +19,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 if __package__:
+    from . import wurzeln
     from .cockpit_erzeuger import lauf_sperre
     from .lastwaechter import belegter_platz
 else:
+    import wurzeln
     from cockpit_erzeuger import lauf_sperre
     from lastwaechter import belegter_platz
 
@@ -426,10 +429,12 @@ def gh_lesen(endpoint):
                          or any(s not in ("500", "502", "503", "504") for s in status))
             netzfehler = bool(status) or bool(re.search(
                 r"\btimeout\b|\btimed out\b|\bdeadline exceeded\b|"
-                r"\bconnection (?:reset|aborted|refused)\b|"
+                r"\bconnection (?:was )?(?:reset|aborted|refused)\b|"
+                r"\bconnection attempt failed\b|\berror connecting to\b|"
+                r"\btls: handshake failure\b|"
                 r"\bconnection was forcibly closed\b|\bactively refused it\b|"
                 r"\bno such host\b|\bname resolution\b|\bname or service not known\b|"
-                r"\bcould not resolve host\b|\bunexpected eof\b|"
+                r"\bcould not resolve host\b|\beof\b|"
                 r"\bgetaddrinfo\b|\bhost is unknown\b", fehler))
             if dauerhaft or not netzfehler or versuch == len(pausen):
                 raise
@@ -1393,10 +1398,39 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
     return result
 
 
+def freigabe_ort_fehler(orte):
+    """Ein gemeinsamer Orts-Guard fuer Loeschen, Wiederanlauf und Landung."""
+    m1 = next((o for o in orte if o["id"] == "M1"), None)
+    if m1 is None:
+        return None
+    freigegeben = m1.get("wurzel")
+    ziel, dach = "nicht pruefbar", "nicht pruefbar"
+    solldach = "<Elternordner von fremd_ordner>/Bau_System.worktrees (nicht pruefbar)"
+    def normal(p):
+        p = os.fspath(p).replace("\\", "/")
+        if not p or not ntpath.isabs(p):
+            raise ValueError("kein absoluter Ort")
+        return ntpath.normpath(p).casefold()
+    try:
+        orte_system = wurzeln.systemorte()
+        fremd = ntpath.normpath(os.fspath(orte_system.fremd_ordner))
+        ziel = ntpath.join(fremd, "RTS-BR")
+        dach = os.fspath(orte_system.arbeitsordner_dach)
+        solldach = ntpath.join(ntpath.dirname(fremd), "Bau_System.worktrees")
+        if normal(freigegeben) == normal(ziel) and normal(dach) == normal(solldach):
+            return None
+        ursache = "Abweichung"
+    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler) as exc:
+        ursache = str(exc)
+    return (f"M1-Wurzel: {freigegeben}; Ziel: {ziel}; "
+            f"Steuer-Dach: {dach}; freigegebenes Dach: {solldach}; {ursache}")
+
+
 def freigegeben(orte, kern):
-    return kern and any(o["id"] == "M1" and o["stellung"] == "raeumen"
+    return (kern and any(o["id"] == "M1" and o["stellung"] == "raeumen"
                         and isinstance(o.get("go"), str) and o["go"].strip()
                         and o["mechanik"] == "messdaten" for o in orte)
+            and freigabe_ort_fehler(orte) is None)
 
 
 class ProtokollFehler(RuntimeError):
@@ -1950,8 +1984,10 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     result["geraeumt"].extend(gruppen.values())
                 protokoll.zeile(phase="ende", frei_nachher=shutil.disk_usage(runtime).free)
             elif ausfuehren:
-                result["uebersprungen"].append({"nr": "M1", "grund": "Freigabe fehlt",
-                                               "detail": "M1/go/Kern nicht freigegeben"})
+                ortfehler = freigabe_ort_fehler(orte)
+                result["uebersprungen"].append({"nr": "M1",
+                    "grund": "anderer Ort als freigegeben" if ortfehler else "Freigabe fehlt",
+                    "detail": ortfehler if ortfehler else "M1/go/Kern nicht freigegeben"})
             cache["belege"] = b.daten() if not erlaubt else frisch.daten()
             speichern()
             result["geprueft"] = True
