@@ -135,13 +135,12 @@ def test_f2_echter_unterschied_aendert_kennung(rohrepo):
     assert ts._audit_baum(rohrepo, ["."]) != erster
 
 
-@pytest.mark.parametrize("mit_hinweisen", [True, False])
 def test_f3_go_nach_nogo_bis_pruefung_exit_0(
-        lauf, tmp_path, monkeypatch, spur, capsys, mit_hinweisen):
-    daten = json.loads(hinweise._audit_stdout(router_lektuere_noetig=mit_hinweisen))
+        lauf, tmp_path, monkeypatch, spur, capsys):
+    daten = json.loads(hinweise._audit_stdout(router_lektuere_noetig=True))
     daten.update(exit_verdict="NO-GO")
     daten["findings"][0].update(verdict="NO-GO", blockers=["Belegter Einwand"],
-                                 hinweise=["Offener Rand-Hinweis"] if mit_hinweisen else [],
+                                 hinweise=["Offener Rand-Hinweis"],
                                  einwaende=["Einwand ohne Zusatzhinweis"])
     def antwort(etikett, namen):
         if etikett == "audit":
@@ -176,8 +175,7 @@ def test_f3_go_nach_nogo_bis_pruefung_exit_0(
     assert len(kommentare) == 1
     assert "Belegter Einwand" in kommentare[0]
     assert "Einwand ohne Zusatzhinweis" in kommentare[0]
-    if mit_hinweisen:
-        assert "Offener Rand-Hinweis" in kommentare[0]
+    assert "Offener Rand-Hinweis" in kommentare[0]
 
 
 @pytest.mark.parametrize("text,anzahl", [
@@ -356,33 +354,30 @@ def test_f1_alle_schaeden_mit_head_fassung(ticket_ordner):
     assert not _git(ticket_ordner, "diff", "--cached", "--name-only")
 
 
-@pytest.mark.parametrize("mit_hinweisen", [True, False])
-def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys, mit_hinweisen):
+def test_f3_status_nennt_teilende(tmp_path, monkeypatch, capsys):
     werte = hinweise._bereit_state(
         pruefen_verdict="NO-GO", pruefen_returncode=2,
         audit_urteil_vermerk="go: bindet nicht",
-        pruefen_report={"router_lektuere_noetig": mit_hinweisen})
+        pruefen_report={"router_lektuere_noetig": True})
     rc = hinweise._status_hinweis_stub(monkeypatch, tmp_path, "ticket-92", werte)
     text = capsys.readouterr().out
     assert rc == 0, text
     assert "Teil-Ende vor abschluss_node" in text, text
+    assert "Prüf-Funde vor der Landung einordnen" in text, text
+    assert "Prüf-Bericht nicht lesbar" not in text
     assert "sein Ende erreicht" not in text
 
 
-@pytest.mark.parametrize("mit_hinweisen", [True, False])
-def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch, mit_hinweisen):
+def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch):
     state = hinweise._hinweis_state(ticket_ordner, pruefen_verdict="NO-GO", pruefen_returncode=2,
                                     audit_urteil_vermerk="go: bindet nicht")
-    state["pruefen_report"]["router_lektuere_noetig"] = mit_hinweisen
+    state["pruefen_report"]["router_lektuere_noetig"] = True
     state["pruefen_report"]["findings"][0].update(
         verdict="NO-GO", blockers=["Blocker-Wortlaut"], einwaende=["Einwand-Wortlaut"],
         note="Notiz-Wortlaut", raw_output="Rohtext darf nicht in den Kommentar")
     state["pruefen_report"]["findings"].append({
         "cli": "test", "model": "test", "verdict": "GO",
         "note": "GO-Notiz nicht anhaengen", "hinweise": [], "unter_schwelle": []})
-    if not mit_hinweisen:
-        for finding in state["pruefen_report"]["findings"]:
-            finding.update(hinweise=[], unter_schwelle=[])
     texte = []
     def gh(*args):
         texte.append(gp.Path(args[-1]).read_text(encoding="utf-8"))
@@ -391,11 +386,29 @@ def test_f3_kommentar_nennt_einwaende(ticket_ordner, monkeypatch, mit_hinweisen)
     status, grund = gp._hinweis_kommentar_schreiben(state)
     assert status == "bestaetigt", grund
     assert "Blocker-Wortlaut" in texte[0] and "Einwand-Wortlaut" in texte[0]
-    if mit_hinweisen:
-        assert "Rand-Hinweis eins" in texte[0]
+    assert "Rand-Hinweis eins" in texte[0]
     assert "Notiz-Wortlaut" in texte[0]
     assert "Rohtext darf nicht" not in texte[0]
     assert "GO-Notiz nicht" not in texte[0]
+
+
+def test_f3_router_go_ohne_hinweise_voll_lauf_landet(
+        lauf, tmp_path, monkeypatch, spur, capsys):
+    import test_graph_pflege01_e1_beispiele as e1
+
+    rig = teile._rig(tmp_path, monkeypatch, spur,
+                     antwort=e1._mit_nogo_belegt(e1._nogo_belegt_stdout()))
+    argv = teile._argv(rig, "--konzept-doc", profil.PLAN_DOC,
+                      "--hauptplan-doc", profil.PLAN_DOC)
+    assert gp.main(argv) != 0
+    assert not spur.von("landen")
+    assert gp.main(teile._argv(rig, "--fortsetzen", "go")) == 0
+    text = capsys.readouterr()
+    assert spur.von("landen"), text.err + text.out
+    assert rig.final[-1]["abschluss_ergebnis"] in ("gelandet", "nachzug_offen")
+    assert not rig.final[-1].get("hinweis_teil_ende")
+    assert not hinweise.gs._hinweis_teilende_im_faden(gp, rig.final[-1])
+    assert gp._hinweis_kommentar_schreiben(rig.final[-1]) == ("nicht_noetig", None)
 
 
 def test_f3_status_liest_nur_faden_ohne_netz(tmp_path, monkeypatch, capsys):

@@ -3258,8 +3258,7 @@ def _hinweis_teilende_im_faden(gp, werte) -> bool:
         and gp._teile.station_lief(w.get("teil"), "pruefung")
         and gp._abschluss_bereit(w)
         and (gp._hinweise_unlesbar(w)
-             or w["pruefen_report"].get("router_lektuere_noetig") is True
-             or gp._router_urteil_bindet_nicht(w)))
+             or w["pruefen_report"].get("router_lektuere_noetig") is True))
 
 
 def status(args) -> int:
@@ -3418,10 +3417,12 @@ def status(args) -> int:
         if eigener_stand and stand["ende"]:
             if not steuere["fehler"] and _hinweis_teilende_im_faden(
                     gp, steuere.get("werte")):
-                # Fail-closed (WFB-AUDIT-00): unlesbarer Bericht, kein Abschluss.
+                # Fail-closed (WFB-AUDIT-00): offene Lektuere, kein Abschluss.
+                grund = ("Prüf-Bericht nicht lesbar"
+                         if gp._hinweise_unlesbar(steuere["werte"])
+                         else "Prüf-Funde vor der Landung einordnen")
                 _status_zeile("Zustand: fertig — Teil-Ende vor abschluss_node "
-                              "(Prüf-Bericht nicht lesbar); nach Lesen des Rohbefunds "
-                              "`--von landung`.")
+                              "(%s); nach Lesen des Rohbefunds `--von landung`." % grund)
                 _reibung_zeile()
                 return 0
             _status_zeile("Zustand: fertig — der Graph hat sein Ende erreicht.")
