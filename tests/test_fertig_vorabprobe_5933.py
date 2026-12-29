@@ -111,7 +111,8 @@ def test_offener_punkt_raet_nie_zum_umformulieren(offen):
             assert "falsches datum berichtigen" in hinweis
 
 
-@pytest.mark.parametrize("fall", ["geklaert", "belege", "pfad", "semi", "etappe", "datum", "stopp", "luecken_url"])
+@pytest.mark.parametrize("fall", ["geklaert", "belege", "pfad", "semi", "etappe", "datum", "stopp", "luecken_url",
+                                 "benannt", "anker-rest", "freie-frage", "anker-blocker"])
 def test_ersatz_hinweis_fuehrt_ans_ziel(fall):
     # Naechster Bestand: test_belegfaelle_blocken_vor_dem_schreiben prueft nur die Sperre,
     # nicht, ob die empfohlene Korrektur anschliessend durchgeht.
@@ -130,6 +131,13 @@ def test_ersatz_hinweis_fuehrt_ans_ziel(fall):
         text = chr(10).join([text, "Termin: 2026-01-02"])
     elif fall == "stopp":
         text = chr(10).join([text, "Einreih-Stopp eingehalten"])
+    elif fall in ("benannt", "anker-rest"):
+        ticket["comments"][0]["body"] = HAND.replace("Nichts", "[wahl] Variante wählen")
+        if fall == "anker-rest":
+            ticket["comments"][0]["body"] = chr(10).join([ticket["comments"][0]["body"], "Als Nächstes: E2 bauen"])
+    elif fall in ("freie-frage", "anker-blocker"):
+        ticket["comments"][0]["body"] = (HAND.replace("Nichts", "Welche Variante?") if fall == "freie-frage"
+                                           else chr(10).join([HAND, "Blocker: fehlt"]))
     else:
         ticket["comments"].append(kommentar(f"Wartet auf Hans: [wahl] {URL}2 E2 umgesetzt", 2))
         text = chr(10).join([text, "Erledigt: wahl"])
@@ -159,13 +167,34 @@ def test_ersatz_hinweis_fuehrt_ans_ziel(fall):
         assert "Stopp" in hinweis and "erledigt" in hinweis.lower()
         assert hinweis.index("Noch offen") < hinweis.index("Nachweislich erledigt") < hinweis.index("ohne")
         text = text.replace("Einreih-Stopp eingehalten", "Einreihung abgeschlossen")
+    elif fall in ("benannt", "anker-rest"):
+        ersatz = next(m.split("Ersatz: ", 1)[1] for m in maengel if "Offener Grund [wahl]" in m)
+        # Die eigene Zeile wortgetreu uebernehmen, nicht selbst eine gueltige Marke erfinden.
+        text = chr(10).join([text, ersatz.split(chr(10))[-1]])
+        if fall == "anker-rest":
+            assert any("Als Nächstes" in m.split("; Ersatz:")[0] and
+                       "Geklärt: " + URL + "1" in m for m in maengel)
+            text = chr(10).join([text, f"Geklärt: {URL}1 · Arbeit abgeschlossen mit {PR}"])
+    elif fall in ("freie-frage", "anker-blocker"):
+        assert "neuen `## Stand` als Kommentar" in hinweis
+        assert "`Wartet auf Hans: Nichts`" in hinweis and "Sonst nicht FERTIG melden" in hinweis
+        # Erst nach der wirklichen Antwort/Reparatur den empfohlenen neuen Hand-Stand schreiben.
+        ticket["comments"].append(kommentar(HAND, 2))
     else:
         assert "Geklärt:" in hinweis and URL + "2" in hinweis
         text = chr(10).join([text, f"Geklärt: {URL}2 · erledigt mit {PR}"])
     assert sg.stand_maengel(ticket, text, heute=heute) == []
 
 
-def test_alle_maengel_auf_einmal(welt, capsys):
+@pytest.mark.parametrize("anker", [None, "benannt", "freie-frage", "anker-blocker"])
+def test_alle_maengel_auf_einmal(welt, capsys, anker):
+    if anker == "benannt":
+        welt.ticket["comments"][0]["body"] = chr(10).join([
+            HAND.replace("Nichts", "[wahl] Variante wählen"), "Als Nächstes: E2 bauen"])
+    elif anker == "freie-frage":
+        welt.ticket["comments"][0]["body"] = HAND.replace("Nichts", "Welche Variante?")
+    elif anker == "anker-blocker":
+        welt.ticket["comments"][0]["body"] = chr(10).join([HAND, "Blocker: fehlt"])
     welt.ticket["comments"] += [kommentar("Übergabe alpha", 2), kommentar("Übergabe beta", 3)]
     text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: Blocker: fehlt, sobald bereit")
     text = chr(10).join([text, f"Geklärt: {URL}88 · ohne Beleg", f"Geklärt: {URL}89 · auch ohne Beleg",
@@ -175,6 +204,21 @@ def test_alle_maengel_auf_einmal(welt, capsys):
     for wort in ("Blocker", "sobald", URL + "88", URL + "89", URL + "2", URL + "3", "Bauteil alpha", "bauen"):
         assert wort in aus["reason"]
     assert not welt.writes
+    korrigiert = chr(10).join([AUTO, f"Geklärt: {URL}2 · erledigt mit {PR}",
+                               f"Geklärt: {URL}3 · erledigt mit {PR}"])
+    if anker == "benannt":
+        assert any("Als Nächstes" in m.split("; Ersatz:")[0] and
+                   "Geklärt: " + URL + "1" in m for m in aus["reason"].split("Zeile "))
+        ersatz = next(m.split("Ersatz: ", 1)[1] for m in aus["reason"].split("Zeile ")
+                      if "Offener Grund [wahl]" in m)
+        erledigt = ersatz.split(chr(10))[1] if chr(10) in ersatz else ersatz
+        korrigiert = chr(10).join([korrigiert, erledigt, f"Geklärt: {URL}1 · Arbeit abgeschlossen mit {PR}"])
+    elif anker is not None:
+        assert "neuen `## Stand` als Kommentar" in aus["reason"]
+        welt.ticket["comments"].append(kommentar(HAND, 4))
+        # Die alten Uebergaben liegen nun vor dem neuen, geklaerten Hand-Stand.
+        korrigiert = AUTO
+    assert sg.stand_maengel(welt.ticket, korrigiert) == []
 
 
 def test_sauberer_stand_geht_durch(welt, capsys):
@@ -279,6 +323,40 @@ def test_langsames_lesen_laesst_versandzeit(welt, capsys, monkeypatch, tmp_path)
     assert [a[3] for a in welt.writes] == ["732", "731"]
     assert any(a[-1] == "body" for a in aufrufe)
     assert any(a[-1] == "state" for a in aufrufe)
+    assert uhr[0] < nachzug.HOOK_FRIST_SEKUNDEN
+
+
+@pytest.mark.parametrize("zweiter", [False, True])
+def test_gueltiger_beleg_genuegt_bei_zeitnot(welt, capsys, monkeypatch, tmp_path, zweiter):
+    # Naechster Bestand: test_beleg_je_lauf_einmal_geprueft hat nur zwei schnelle Pfade,
+    # keine gueltige URL vor neun langsamen Pfaden und prueft daher nicht den Abbruch trotz Beleg.
+    auftrag = tmp_path / "731" / "Auftrag.md"
+    auftrag.write_text(auftrag.read_text(encoding="utf-8").replace("Planer: #732", ""), encoding="utf-8")
+    uhr = [0.0]
+    monkeypatch.setattr(nachzug, "_monotonic", lambda: uhr[0])
+
+    def run(args, **kw):
+        if args[1:3] == ["cat-file", "-t"]:
+            uhr[0] += 0.7
+            return subprocess.CompletedProcess(args, 0, "blob", "")
+        if args[-1] == "number,title,body,comments,labels,state":
+            uhr[0] += kw["timeout"]
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+        assert kw["timeout"] >= 1
+        uhr[0] += 0.66
+        if args[1:3] == ["issue", "comment"]:
+            welt.writes.append(args)
+            roh = ""
+        else:
+            roh = json.dumps({"body": "Planer: #732"} if args[-1] == "body" else {"state": "OPEN"})
+        return subprocess.CompletedProcess(args, 0, roh, "")
+
+    monkeypatch.setattr(nachzug.subprocess, "run", run)
+    text = FERTIG.replace(PR, PR + " " + " ".join(f"docs/beleg{i}.md" for i in range(9)))
+    aus, err = welt.bericht(capsys, text, stop_hook_active=zweiter)
+    assert aus.get("decision") != "block", (aus, err)
+    assert [a[3] for a in welt.writes] == ["732", "731"], err
+    assert "nicht bestätigt" in err or "nicht bestaetigt" in err
     assert uhr[0] < nachzug.HOOK_FRIST_SEKUNDEN
 
 

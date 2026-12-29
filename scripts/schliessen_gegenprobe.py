@@ -909,15 +909,21 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
         for name, inhalt in _abschnitte(text, muster):
             melden(_r2(name + ": " + inhalt), "neuer Stand: " + name + ": " + inhalt, offen)
     texte = [t for t, _ in paare]
-    for k, ursprung, g in _gruende_mit_historie(ticket, texte) or []:
+    gruende = list(_gruende_mit_historie(ticket, texte) or [])
+    for k, ursprung, g in gruende:
         if k is not None or (ursprung == ORT_ABSCHNITT and historie is not None and not _leer(g)):
             probe = _beleg_link(ticket, _gesperrt("S2", "Offener Grund [%s]: %s" % (k, g) if k is not None
                                                else "Offener Abschnitts-Stand: %s" % g))
-            melden(probe, probe[2], "Erledigt: %s — nur, wenn wirklich erledigt" % k if k else offen)
+            melden(probe, probe[2], "Nur wenn wirklich erledigt, eigene Zeile:\nErledigt: %s" % k if k else offen)
     if anker is not None:
-        probe = _stand_urteil(ticket, texte[:anker + 1], heute, texte[anker + 1:])
+        danach = texte[anker + 1:]
+        # Nur fuer die Maengelliste: auch den nach den gelisteten Erledigungen verbleibenden Anker-Mangel nennen.
+        erledigt = ["Erledigt: " + k for k, _, _ in gruende if k is not None]
+        probe = _stand_urteil(ticket, texte[:anker + 1], heute, danach + erledigt)
         if probe[0] == URTEIL_GESPERRT and (probe[1] == "S2" or _kommentar_id(paare[anker][1]) not in ids):
-            melden(probe, paare[anker][1], entscheid if probe[2].startswith("Hans-Entscheid") else offen if probe[1] == "S2" else
+            neuer_stand = ("Ist sie beantwortet: neuen `## Stand` als Kommentar mit `Wartet auf Hans: Nichts` "
+                           "schreiben, danach FERTIG. Sonst nicht FERTIG melden.")
+            melden(probe, paare[anker][1], entscheid if probe[2].startswith("Hans-Entscheid") else neuer_stand if probe[1] == "S2" else
                    "Geklärt: %s · <Satz mit GitHub-Beleg-Link>" % paare[anker][1])
     for probe, url, kommentar in _luecken_befunde(ticket, paare, luecke, _eigene_nummer(ticket), ids, heute):
         melden(probe, url, "Hans hakt ab (halte_tafel.py abhaken); `Geklärt:` hilft nicht."

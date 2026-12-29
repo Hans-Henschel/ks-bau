@@ -726,7 +726,8 @@ def _hook_frist(funktion):
         if start is None and len(args) > 2:
             start = args[2]
         token = _HOOK.set({"ende": (_monotonic() if start is None else start) + HOOK_FRIST_SEKUNDEN,
-                           "repo": None, "beleg": cache(_beleg_pruefen)})
+                           "repo": None, "beleg": cache(_beleg_pruefen),
+                           "beleg_unbestaetigt": set(), "beleg_folge": 3})
         try:
             return funktion(*args, **kwargs)
         finally:
@@ -823,7 +824,25 @@ def _bericht(daten, *, start=None):
     # H21/H22 bleiben vorrangig: eine vorhandene Belege-Zeile wird weiterhin geprueft.
     if m == "FERTIG" and "Belege:" not in fehlend:
         try:
-            belegt = any([_beleg_gueltig(cwd, b) for b in _beleg_eintraege(_bericht_feld(text, "Belege"))])
+            belegt = False
+            belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
+            geprueft = set()
+            kontext = _HOOK.get()
+            for i, beleg in enumerate(belege):
+                try:
+                    if belegt:
+                        # Audit 38e7c9d61bdf: vier Folge-Aufrufe fuer den Versand freihalten.
+                        kontext["beleg_folge"] = 4
+                        _zeit(GH_SEKUNDEN, 4)
+                    belegt = _beleg_gueltig(cwd, beleg) or belegt
+                    geprueft.add(beleg)
+                except TimeoutError:
+                    if not belegt:
+                        raise
+                    kontext["beleg_unbestaetigt"].update(b for b in belege[i:] if b not in geprueft)
+                    _protokoll_zeile("FERTIG: Zeit fuer weitere Belege fehlt; nicht bestaetigt: "
+                                     + ", ".join(belege[i:]) + "; Meldung geht hinaus")
+                    break
         except TimeoutError as exc:
             # Die Frist kann schon VOR dem Versand enden; nie an mains stummen Guard verlieren.
             _bericht_fehler_ausgeben(daten, f"FERTIG: Beleg-Pruefung nicht abgeschlossen ({exc}), "
@@ -1206,7 +1225,10 @@ def _beleg_eintraege(text):
 
 
 def _beleg_gueltig(cwd, beleg):
-    return (_HOOK.get()["beleg"] if _HOOK.get() is not None else _beleg_pruefen)(cwd, beleg)
+    kontext = _HOOK.get()
+    if kontext is not None and beleg in kontext["beleg_unbestaetigt"]:
+        return False
+    return (kontext["beleg"] if kontext is not None else _beleg_pruefen)(cwd, beleg)
 
 
 def _beleg_pruefen(cwd, beleg):
@@ -1227,7 +1249,8 @@ def _beleg_pruefen(cwd, beleg):
             or not pfad or ":" in pfad):
         return False
     # -e allein akzeptiert auch Baeume; ein Beleg muss eine Datei (blob) sein.
-    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=_zeit(GH_SEKUNDEN, 3))
+    folge = _HOOK.get()["beleg_folge"] if _HOOK.get() is not None else 3
+    typ = _git(cwd, "cat-file", "-t", "origin/main:" + pfad, timeout=_zeit(GH_SEKUNDEN, folge))
     return typ is not None and typ.strip() == "blob"
 
 
