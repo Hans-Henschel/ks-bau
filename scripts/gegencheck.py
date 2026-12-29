@@ -4050,38 +4050,46 @@ def _ausfall_kennung(set_id, ticket=None):
 
 
 def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None,
-                   ticket=None):
+                   ticket=None, workspace_root=None):
     """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
-    import befunde
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
     from verteiler import ist_transportstoerung
-    for i, f in enumerate(list(findings) + list(verworfen or [])):
-        if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
-            continue
-        if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
-                and f.get("verdict") is not None):
-            continue
-        klasse, treffer = ausfall_einordnung(f)
-        f["ausfall_art"] = klasse
-        f["ausfall_treffer"] = treffer
-        roh = ausfall_rohtext(f)
+    with contextlib.ExitStack() as akten:
         try:
-            # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
-            # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
-            with contextlib.redirect_stdout(sys.stderr):
-                befunde.fuege_ausfall(
-                    datum=date.today().isoformat(),
-                    set_id=_ausfall_kennung(set_id, ticket),
-                    modell=f.get("model") or "?", bild="?",
-                    grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
-                    beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
-                    klasse=klasse, treffer=treffer,
-                    konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
-                    fenster_ende=f.get("fenster_ende", "unbekannt"))
-        except (OSError, ValueError, befunde.AktenFehler) as exc:
+            import befunde
+            akten.enter_context(befunde.akten_ort(workspace_root))
+        except wurzeln.WurzelFehler as exc:
+            if workspace_root is None:
+                raise  # Ohne ausdruecklichen Audit-Ort bleibt der alte Fehlerpfad.
             melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
+            return
+        for i, f in enumerate(list(findings) + list(verworfen or [])):
+            if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+                continue
+            if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
+                    and f.get("verdict") is not None):
+                continue
+            klasse, treffer = ausfall_einordnung(f)
+            f["ausfall_art"] = klasse
+            f["ausfall_treffer"] = treffer
+            roh = ausfall_rohtext(f)
+            try:
+                # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
+                # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
+                with contextlib.redirect_stdout(sys.stderr):
+                    befunde.fuege_ausfall(
+                        datum=date.today().isoformat(),
+                        set_id=_ausfall_kennung(set_id, ticket),
+                        modell=f.get("model") or "?", bild="?",
+                        grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
+                        beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
+                        klasse=klasse, treffer=treffer,
+                        konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
+                        fenster_ende=f.get("fenster_ende", "unbekannt"))
+            except (OSError, ValueError, befunde.AktenFehler) as exc:
+                melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
 
 
 def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
@@ -5676,7 +5684,10 @@ def cmd_check(args, register=None):
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
     _ausfall_akten(findings, verworfen, ticket=getattr(args, "audit_ticket", None),
                    set_id=getattr(args, "set_id", None),
-                   lauf_id=pruefung_id)
+                   lauf_id=pruefung_id,
+                   **({"workspace_root": _HERE.parent}
+                      if (getattr(args, "pruef_art", "plan") == "audit"
+                          and getattr(args, "audit_workspace_root", None)) else {}))
     statistik = ausfall_statistik(list(findings) + list(verworfen))
     if statistik["limit_ausfaelle"]:
         sys.stderr.write("[gegencheck] Limit-Ausfaelle: %d\n" % statistik["limit_ausfaelle"])

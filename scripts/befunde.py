@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import datetime
 import os
 import re
@@ -93,6 +94,39 @@ FREMDREPO = _AKTEN_BASIS / "MEMO_Fremdrepo-Befunde.md"
 # Befund-Ordner der Papier-Wurzel und NICHT KS_BEFUNDE_DIR (die Testsuite lenkt dieses auf eingefrorene Kopien um, die noch
 # Marker tragen); Tests lenken nur diese Konstante um.
 MARKER_BASIS = Path(wurzeln.papier_basis()) / wurzeln.REL_BEFUNDE
+
+
+@contextlib.contextmanager
+def akten_ort(workspace_root=None):
+    """Akten fuer einen ausdruecklichen Aufrufer-Baum, danach den Ort zuruecksetzen.
+
+    Ohne Baum bleibt der Import-Ort unveraendert. KS_BEFUNDE_DIR geht wie
+    bisher vor; der Marker-Waechter folgt unabhaengig davon der Papier-Wurzel.
+    Modul-Pfade werden nur fuer den synchronen Schreib-Abschnitt umgebunden.
+    """
+    if workspace_root is None:
+        yield
+        return
+    umlenkung = os.environ.get("KS_BEFUNDE_DIR", "").strip()
+    if umlenkung:
+        # Die ausdrueckliche Sandbox braucht keine Papier-Aufloesung.
+        repo = basis = Path(umlenkung)
+        marker = MARKER_BASIS
+    else:
+        repo = Path(wurzeln.papier_basis(workspace_root=workspace_root))
+        basis = repo / wurzeln.REL_BEFUNDE
+        marker = basis
+    pfade = ("AUSFALL", "FEHLERBILDER", "AUSFALL_ARCHIV", "GRAPH", "TICKETWEG", "FREMDREPO")
+    neu = {name: basis / globals()[name].name for name in pfade}
+    neu.update(REPO=repo, _AKTEN_BASIS=basis, MARKER_BASIS=marker)
+    vorher = {name: globals()[name] for name in neu}
+    try:
+        globals().update(neu)
+        yield
+    finally:
+        globals().update(vorher)
+
+
 MARKER_ZEILE = re.compile(r"^<!-- /?befunde:[a-z]+ -->\s*$")
 
 AKTE_AUSFALL_REL = wurzeln.REL_BEFUNDE + "/MEMO_Pruefer-Ausfaelle.md"

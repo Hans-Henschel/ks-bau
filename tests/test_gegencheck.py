@@ -90,6 +90,118 @@ def test_6053_ausfall_kennung(monkeypatch, tmp_path):
         assert akten[-1]["set_id"] == erwartet
 
 
+@pytest.mark.parametrize("umlenken", [False, True])
+def test_6053_ausfall_akten_aus_fremdem_cwd(tmp_path, umlenken):
+    """Fehler: Audit schreibt bei fremdem cwd in die Akte des Werkstuecks.
+
+    Naechster Test: test_6053_audit_werkstueck_erreicht_pruefer prueft nur
+    Adapter-Argumente; sein Akten-Schreiber ist ersetzt und faengt das nicht.
+    V1: eigener Prozess noetig, weil befunde seine Pfade beim Import bindet.
+    """
+    import subprocess
+    import textwrap
+
+    fremd = tmp_path / "werkstueck"
+    bau = tmp_path / "bau"
+    papier = tmp_path / "papier"
+    sandbox = tmp_path / "umgelenkt"
+    for ort in (fremd, bau / "scripts", papier, sandbox):
+        ort.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(fremd)], check=True,
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    ziel = sandbox if umlenken else papier / "docs" / "befunde"
+    ziel.mkdir(parents=True, exist_ok=True)
+    (ziel / "MEMO_Pruefer-Ausfaelle.md").write_text(
+        "# Test-Akte\n\n## Die Reihe\n\n"
+        "| Datum | Set | Modell | Bild | Ausfallgrund/Beleg |\n"
+        "|---|---|---|---|---|\n", encoding="utf-8")
+    umgebung = dict(os.environ)
+    for name in ("KS_PAPIER_ROOT", "KS_BEFUNDE_DIR", "KS_WORKSPACE_ROOT"):
+        umgebung.pop(name, None)
+    if umlenken:
+        umgebung["KS_BEFUNDE_DIR"] = str(sandbox)
+    code = textwrap.dedent(r'''
+        import contextlib, io, json, os, sys, types
+        from pathlib import Path
+        from unittest.mock import patch
+        sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "scripts")]
+        import gegencheck as gc
+        import befunde
+        bau, papier = map(Path, sys.argv[2:4])
+        namen = ("REPO", "_AKTEN_BASIS", "AUSFALL", "FEHLERBILDER",
+                 "AUSFALL_ARCHIV", "GRAPH", "TICKETWEG", "FREMDREPO", "MARKER_BASIS")
+        vorher = {n: getattr(befunde, n) for n in namen}
+        env_vorher, cwd_vorher = dict(os.environ), Path.cwd()
+        original = gc.wurzeln.papier_basis
+        aufrufe = []
+        def papier_basis(**kw):
+            # Papier-Ticket-Zuordnung ist hier die Systemgrenze; echte
+            # Aufrufer-Auswahl und echter Akten-Schreibkern bleiben erhalten.
+            if kw.get("workspace_root") is not None:
+                aufrufe.append(Path(kw["workspace_root"]))
+                assert aufrufe[-1] == bau
+                return str(papier)
+            return original(**kw)
+        def warte(argv, puls_datei=None, **kw):
+            return 1, json.dumps({"raw_output": "probe failure",
+                "meta": {"returncode": 1, "run_status": "error"}}), ""
+        prompt = bau / "auftrag.md"
+        prompt.write_text("Pruefe.\n", encoding="utf-8")
+        args = types.SimpleNamespace(native="claude", prompt_file=str(prompt),
+            effort=None, timeout=0, pruef_art="audit",
+            audit_workspace_root=str(Path.cwd()), audit_ticket="6053")
+        with patch.object(gc, "_HERE", bau / "scripts"), \
+             patch.object(gc.wurzeln, "papier_basis", papier_basis), \
+             patch.object(gc, "_audit_start", return_value=None), \
+             patch.object(gc, "waehle_pairing", return_value=(
+                 [("opencode", "openai/gpt-6.1-sol"),
+                  ("opencode", "opencode-go/deepseek-v4.1-flash")], "test", [])), \
+             patch.object(gc.adapter_puls, "warte_beobachtet", side_effect=warte), \
+             patch.object(gc, "_merke_kontingent_sperren", return_value=[]), \
+             patch.object(gc.lauf_log, "_RUNTIME_DIR", bau / "logs"), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            gc.cmd_check(args)
+        print(log.getvalue())
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        assert dict(os.environ) == env_vorher
+        assert Path.cwd() == cwd_vorher
+        finding = {"adapter_exit": 1, "returncode": 1, "verdict": None,
+                   "model": "probe", "note": "probe failure"}
+        meldungen = []
+        with patch.object(gc.wurzeln, "papier_basis", papier_basis), \
+             patch.object(befunde, "fuege_ausfall", side_effect=OSError("probe write")):
+            gc._ausfall_akten([dict(finding)], workspace_root=bau,
+                             melder=meldungen.append)
+        assert any("probe write" in m for m in meldungen)
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        # Auch eine unaufloesbare Wurzel darf den Audit nicht abbrechen.
+        with patch.object(gc.wurzeln, "papier_basis",
+                          side_effect=gc.wurzeln.WurzelFehler("probe root")), \
+             patch.object(befunde, "fuege_ausfall") as schreiben:
+            gc._ausfall_akten([dict(finding)], workspace_root=bau,
+                             melder=meldungen.append)
+        if "KS_BEFUNDE_DIR" not in os.environ:
+            assert any("WARNUNG" in m and "probe root" in m for m in meldungen)
+            schreiben.assert_not_called()
+        else:
+            schreiben.assert_called_once()  # Sandbox schlaegt Wurzel-Fehler.
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        assert dict(os.environ) == env_vorher
+        assert Path.cwd() == cwd_vorher
+    ''')
+    lauf = subprocess.run([sys.executable, "-c", code, str(_REPO), str(bau), str(papier)],
+                          cwd=fremd, env=umgebung, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert lauf.returncode == 0, (lauf.stdout, lauf.stderr)
+    eintraege = list((ziel / "ausfaelle").glob("*.md"))
+    assert eintraege, ("Audit-Ausfall fehlt in der Bau-System-Akte", lauf.stdout, lauf.stderr)
+    assert all("ticket-6053" in p.read_text(encoding="utf-8") for p in eintraege)
+    assert not (fremd / "docs").exists(), "Akte im Werkstueck angelegt"
+    if umlenken:
+        assert not (papier / "docs").exists(), "KS_BEFUNDE_DIR hat keinen Vorrang"
+
+
 def test_6053_audit_werkstueck_erreicht_pruefer(monkeypatch, tmp_path):
     """Fehler: cmd_check laesst auch Ersatz-Pruefer im eigenen cwd pruefen."""
     monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
