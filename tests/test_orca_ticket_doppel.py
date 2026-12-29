@@ -483,14 +483,20 @@ def test_ticket_holen_haengt_parent_an_und_nennt_bei_gh_fehler_den_reparaturweg(
 
 
 def test_eltern_ticket_ohne_orca_eintrag_nimmt_starter(w, capsys):
-    """T17: ohne Orca-Eintrag des Eltern-Tickets bleibt der Starter das Ordner-Ziel."""
+    """T17: ohne Orca-Eintrag des Eltern-Tickets bleibt der Ordner ohne Eltern-Eintrag."""
     # Umbenannt aus test_eltern_ticket_vermischt_sich_nicht_mit_eltern_worktree (#5165): Eltern-Ticket MIT Orca-Eintrag wird jetzt Ordner-Ziel.
     # Kein lokaler Ordner zu #3236: der GitHub-Verweis allein ist kein Orca-Selektor.
     w.offene_liste = liste()
     assert ot.main(["auf", "--titel", TITEL_3639, "--eltern", "3236", "--trotz", "3236"], naht=w) == 0
     create = orca_calls(w, "worktree", "create")[0]
-    assert create[create.index("--parent-worktree") + 1] == "id:" + w.starter_wt
-    capsys.readouterr()
+    # #5444 V-3a-2: Starter-Ersatz wuerde das spaetere Nachhaengen dauerhaft sperren.
+    assert "--no-parent" in create and "--parent-worktree" not in create
+    assert not orca_calls(w, "worktree", "set")
+    ausgabe = capsys.readouterr()
+    assert "WARNUNG: Kind #2701 ohne Eltern-Eintrag" in ausgabe.out
+    assert "Eltern-Ticket #3236" in ausgabe.out
+    assert "python scripts/orca_ticket.py einhaengen 2701" in ausgabe.out
+    assert "beim Start des Eltern-Tickets" in ausgabe.out
 
 
 def test_rechner_mit_titel_bleibt_abgelehnt(neuer_fake):
@@ -516,7 +522,10 @@ def test_fern_anlage_ohne_start_mit_titel_sucht_nach_dem_worker_zweig(neuer_fake
     eintrag = next(c for c in w.log if c[0] == "ticket")
     assert eintrag[5] == ("eltern", "3236")
     create = orca_calls(w, "worktree", "create")[0]
-    assert create[create.index("--parent-worktree") + 1].startswith("path:")
+    # #5444 V-3a-2: auch mit --titel legt der Worker ohne Klon-Eltern an.
+    assert "--no-parent" in create and "--parent-worktree" not in create
+    assert not orca_calls(w, "worktree", "set")
+    assert not orca_calls(w, "agent", "launch")
     capsys.readouterr()
 
 

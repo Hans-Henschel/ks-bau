@@ -65,13 +65,14 @@ def test_fern_weg_laeuft_bei_ks_bau_an_den_ziel_rechner(tmp_path, monkeypatch):
     echt_starten = ot.fern_starten
     aufgerufen = {}
 
-    def fern_starten_ersatz(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
-        aufgerufen["klon"], aufgerufen["lokaler_klon"] = klon, lokaler_klon
+    # #5444 V-3a-2: unbenutztes lokaler_klon entfernt; Ziel-Klon bleibt belegt.
+    def fern_starten_ersatz(naht, args, sitzung, rolle, klon=None):
+        aufgerufen["klon"] = klon
         return "#2700: fern"
 
     monkeypatch.setattr(ot, "fern_starten", fern_starten_ersatz)
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
-    assert aufgerufen == {"klon": "C:/fern/klon", "lokaler_klon": w.klon}
+    assert aufgerufen == {"klon": "C:/fern/klon"}
 
     # Der Fern-Befehl selbst: `auf` traegt die Zuweisung des geprueften Schalters.
     starten = _FernNaht()
@@ -137,8 +138,9 @@ def test_fern_auf_bricht_ab_wenn_lokaler_weg_vom_schalter_abweicht(tmp_path, mon
     monkeypatch.setattr(ot, "lade_rechner", lambda pfad=None: {})
     echt, befehle, aufgerufen = ot.fern_starten, [], []
 
-    def fern_starten_ersatz(naht, args, sitzung, rolle, klon=None, *, lokaler_klon=None):
-        aufgerufen.append((klon, lokaler_klon))
+    # #5444 V-3a-2: kein toter lokaler_klon-Parameter; Ziel-Klon und Weg bleiben geprueft.
+    def fern_starten_ersatz(naht, args, sitzung, rolle, klon=None):
+        aufgerufen.append(klon)
         ziel = _FernNaht()
         with pytest.raises(_Ende):
             echt(ziel, args, sitzung, rolle, klon="C:/fern/klon")
@@ -179,14 +181,14 @@ def test_fern_auf_bricht_ab_wenn_lokaler_weg_vom_schalter_abweicht(tmp_path, mon
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     assert "$env:KS_TICKET_WEG = 'ks-bau'; " in befehle[-1], befehle[-1]
-    assert aufgerufen[-1] == ("C:/fern/klon", w.klon)
+    assert aufgerufen[-1] == "C:/fern/klon"
 
     # Gleichstand (Richtung 2): Alt-Beleg und Schalter `alt` -> Start laeuft, Befehl traegt den Wert.
     w.ziele = [(alt_ordner, "ticket/2700-x")]
     monkeypatch.setenv("KS_TICKET_WEG", "alt")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     assert "$env:KS_TICKET_WEG = 'alt'; " in befehle[-1], befehle[-1]
-    assert aufgerufen[-1] == ("C:/fern/klon", None)
+    assert aufgerufen[-1] == "C:/fern/klon"
 
 
 # ------------------------------------------------------------------ T7-87

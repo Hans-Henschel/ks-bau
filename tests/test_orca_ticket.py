@@ -2649,7 +2649,8 @@ def test_3202_fern_anlage_ohne_start(auf_welt, monkeypatch, capsys):
     assert "\nMeldeweg: kommentar\n" in text and "Meldeweg: worker" not in text   # GL-31: Weg per Kommentar
     assert capsys.readouterr().out.splitlines()[-1] == f"Ticket-Ordner: {ordner.resolve()}"
     create = orca_calls(w, "worktree", "create")[0]
-    assert create[create.index("--parent-worktree") + 1] == "path:" + str(w.caller)
+    # #5444 V-3a-2: Worker startet ohne Eltern, niemals unter dem Ziel-Klon.
+    assert "--no-parent" in create and "--parent-worktree" not in create
     assert not orca_calls(w, "agent", "launch")
     assert ("marke", "2700") in w.log and ("board",) in w.log
     assert [c for c in w.log if c[0] == "starter-ticket"] == [("starter-ticket", None)]
@@ -2968,8 +2969,14 @@ def test_4029_fern_beleg_fehlt_warnt_laut(fern_3202, monkeypatch, capsys, kind):
     monkeypatch.setenv("FERN_KIND", kind)  # Absichtlich fehlender/abweichender Nachher-Beleg.
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: parent:null ist belegt; der fehlende Starter-Beleg braucht
+    # den direkten Set-Handgriff, nicht das hier wirkungslose einhaengen.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "nicht belegt" in capture.out
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.out
+    assert "Starter nicht eingehaengt:" in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
     assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
     assert "Sitzung: fern-1" in capture.out
     # Audit Runde 3: Neuanlage braucht keine Vorfahren-Lesung, beide Kind-Belege bleiben.
@@ -2984,8 +2991,15 @@ def test_4029_fern_set_scheitert_warnt_mit_handgriff(fern_3202, monkeypatch, cap
     monkeypatch.setenv("FERN_KIND", "set-fehler")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out and "Einhaengen kaputt" in capture.out
+    # #5444 V-3a-2: bei parent:null ist der Starter das Soll, kein Ersatz.
+    # Sein gescheitertes Set braucht den Handgriff mit dem belegten Selektor.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out and "Einhaengen kaputt" in capture.out
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.out
+    assert "Starter nicht eingehaengt:" in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
     assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.out
+    assert [c for c in fern_calls_4029(spur) if c[:2] == ["worktree", "set"]] == [kind_set_4029(w)]
     assert "Sitzung: fern-1" in capture.out
     assert [c[:2] for c in fern_calls_4029(spur)[-3:]] == [["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
 
@@ -3025,13 +3039,14 @@ def test_4029_fern_starter_nicht_bestimmbar_warnt_und_startet(fern_3202, monkeyp
     monkeypatch.setenv("FERN_KIND", "starter-fehlt")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: parent:null ist belegt; Starter bestimmen, dann direkt setzen.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "sess-mini-1" in capture.out
-    handgriff = kind_set_4029(w)
-    handgriff[handgriff.index("--parent-worktree") + 1] = "<Starter-Selektor>"
-    assert subprocess.list2cmdline(["orca", *handgriff]) in capture.out
-    assert "orca worktree list" in capture.out
-    assert "Ordner der startenden Sitzung" in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "kein Eltern-Ticket auf GitHub" in capture.out
+    assert "orca agent list" in capture.out
+    assert "--parent-worktree <Starter-Selektor>" in capture.out
     assert "Sitzung: fern-1" in capture.out
     calls = fern_calls_4029(spur)
     assert any(c[:2] == ["terminal", "create"] for c in calls)
@@ -3045,21 +3060,22 @@ def test_4029_fern_starter_lesefehler_warnt_und_startet(fern_3202, monkeypatch, 
     w, spur = fern_3202
     orca = w.orca
 
-    def lesefehler(*args):
+    # #5444 V-3a-2: die Fern-Listengrenze zeit= bleibt eine funktionierende Systemgrenze.
+    def lesefehler(*args, **kw):
         if args[:2] == ("agent", "list") and "--environment" not in args:   # nur das Starter-Lesen am Haupt-PC
             raise OSError("Starter-Lesen kaputt")
-        return orca(*args)
+        return orca(*args, **kw)
 
     monkeypatch.setattr(w, "orca", lesefehler)
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.out
+    # #5444 V-3a-2: GitHub ist lesbar; nur der Starter braucht den Handgriff.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.out
     assert "Starter-Lesen kaputt" in capture.out
-    handgriff = kind_set_4029(w)
-    handgriff[handgriff.index("--parent-worktree") + 1] = "<Starter-Selektor>"
-    assert subprocess.list2cmdline(["orca", *handgriff]) in capture.out
-    assert "orca worktree list" in capture.out
-    assert "Ordner der startenden Sitzung" in capture.out
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.out
+    assert "Eltern-Ticket nicht lesbar:" not in capture.out
+    assert "kein Eltern-Ticket auf GitHub" in capture.out
+    assert "--parent-worktree <Starter-Selektor>" in capture.out
     assert "Sitzung: fern-1" in capture.out
     calls = fern_calls_4029(spur)
     assert any(c[:2] == ["terminal", "create"] for c in calls)
@@ -3087,7 +3103,12 @@ def test_4029_fern_worker_start_scheitert_nach_einhaenge_warnung_traegt_warnung_
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
     capture = capsys.readouterr()
     assert not capture.out
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.err and "Einhaengen kaputt" in capture.err
+    # #5444 V-3a-2: auch der Abbruch behaelt bei parent:null den direkten
+    # Starter-Handgriff; der bedingte Fern-Ersatztext allein belegt das nicht.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err and "Einhaengen kaputt" in capture.err
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.err
+    assert "Starter nicht eingehaengt:" in capture.err
+    assert "Eltern-Ticket nicht lesbar:" not in capture.err
     assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
     assert "Start von Hand: orca agent launch --environment razer" in capture.err
     assert "Start-Zustand unklar" in capture.err
@@ -3106,8 +3127,14 @@ def test_gl31_chat_pruefung_fehler_behaelt_warnungen(fern_3202, monkeypatch, cap
     assert not capture.out
     assert "Fern-Sitzung nicht als Chat gestartet (kind='terminal')" in capture.err
     assert "laeuft schon und wurde nicht beendet" in capture.err
-    assert "WARNUNG: Kind nicht eingehaengt" in capture.err
+    # #5444 V-3a-2: Chat-Pruefungsabbruch verliert bei belegtem parent:null
+    # weder die Starter-Ursache noch den direkten Set-Handgriff.
+    assert "WARNUNG: Kind #2700 ohne Eltern-Eintrag" in capture.err
     assert "Einhaengen kaputt" in capture.err
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in capture.err
+    assert "Starter nicht eingehaengt:" in capture.err
+    assert "Eltern-Ticket nicht lesbar:" not in capture.err
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in capture.err
     assert subprocess.list2cmdline(["orca", *kind_set_4029(w)]) in capture.err
     assert "WARNUNG: Chat-Name nicht gesetzt" in capture.err
     assert "Umbenennen kaputt" in capture.err
@@ -3454,6 +3481,8 @@ def eltern_5165(w, repo="repo-1", host="local"):
     e = {"id": "repo-1::eltern-3330", "path": str(w.basis_dir / "3330"),
          "repoId": repo, "hostId": host, "branch": "refs/heads/ticket/3330-eltern"}
     w.starter_eintraege.append(e)
+    # #5444 V-3a-2: oertliche Eintraege brauchen auch den Platten-Beleg.
+    Path(e["path"]).mkdir(parents=True, exist_ok=True)
     return e
 
 
@@ -3511,15 +3540,22 @@ def test_5165_3_kein_eltern_ordner(auf_welt):
     w = auf_welt
     w.github_parent = {"number": 3330}
     assert ot.main(["auf", "2700"], naht=w) == 0
-    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    # #5444 V-3a-2: fehlende Eltern blockieren das spaetere Nachhaengen nicht.
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert w.kind_eltern is None
 
 
 @pytest.mark.parametrize("repo,host", [("anderes-repo", "local"), ("repo-1", "remote")])
 def test_5165_4_eltern_repo_und_host_eingrenzen(auf_welt, repo, host):
     w = auf_welt
-    eltern_5165(w, repo, host)
+    e = eltern_5165(w, repo, host)
     assert ot.main(["auf", "2700"], naht=w) == 0
-    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    # #5444 V-3a-2: Repo ist frei, der lokale Host-Beleg bleibt zwingend.
+    if host == "local":
+        assert create_eltern_5165(w) == "id:" + e["id"]
+    else:
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert w.kind_eltern is None
 
 
 def test_5165_5_titel_eltern_ohne_parent_abruf(auf_welt):
@@ -3538,13 +3574,14 @@ def test_5165_6_gh_grenze_warnt_mit_handgriff(auf_welt, capsys, quelle):
     else:
         w.github_parent = {"number": "unlesbar"}
     assert ot.main(["auf", "2700"], naht=w) == 0
-    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    # #5444 V-3a-2: Lesefehler ist kein parent:null; Wiederholung genau einmal.
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert w.kind_eltern is None and len(parent_aufrufe_5165(w)) == 2
     out = capsys.readouterr().out
-    for teil in ("WARNUNG", "Eltern = startende Sitzung", quelle,
-                 "Ordner haengt unter der startenden Sitzung, nicht unter dem GitHub-Eltern",
-                 "orca worktree set", "path:" + str(w.basis_dir / "2700"),
-                 "--parent-worktree id:<Eltern-Ordner>"):
+    for teil in ("WARNUNG:", "Eltern-Ticket nicht lesbar", quelle,
+                 "ohne Eltern-Eintrag", "python scripts/orca_ticket.py einhaengen 2700"):
         assert teil in out
+    assert "Eltern = startende Sitzung" not in out
 
 
 def test_5165_7_starter_ticket_bleibt_starter(auf_welt):
@@ -3725,7 +3762,9 @@ def test_5165_9_worker_ohne_parent_abruf(auf_welt, monkeypatch):
         return original(*args, **kwargs)
     monkeypatch.setattr(w, "git", git)
     assert ot.main(["auf", "2700", "--ohne-start", "--starter", "orca_session_id:mini"], naht=w) == 0
-    assert create_eltern_5165(w) == "path:" + str(w.caller)
+    # #5444 V-3a-2: Worker legt nie den Klon als Eltern ein.
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert "--parent-worktree" not in orca_calls(w, "worktree", "create")[0]
     assert not parent_aufrufe_5165(w)
 
 
@@ -3795,12 +3834,14 @@ def test_5165_13_wiederanlauf_gh_ausfall_bewahrt_verweis(
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
     assert quelle in out and "WARNUNG" in out
-    assert len(parent_aufrufe_5165(w)) == 1
+    # #5444 V-3a-2: ein frischer zweiter Versuch, kein Starter-Ersatz.
+    assert len(parent_aufrufe_5165(w)) == 2
     # Audit R2-4: auch ohne Verweis ist ein unbekanntes Soll-Ziel kein Starter-Beleg.
     assert not orca_calls(w, "worktree", "set")
     assert (w.kind_eltern, w.kind_lineage) == vorher
-    assert "Eltern-Ziel nicht bestimmbar" in out
-    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
+    # #5444 V-3a-2: einheitliche laute Zeile statt blindem Set-Handgriff.
+    assert "Eintrag unveraendert" in out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in out
     assert "fremder Eltern-Verweis" not in out
     assert "Ordner haengt unter der startenden Sitzung" not in out
     assert "Eltern = startende Sitzung" not in out
@@ -3849,9 +3890,10 @@ def test_5165_12_unbestimmtes_ziel_ohne_set_handgriff(
     assert w.kind_eltern == vorher
     assert "--parent-worktree" not in out
     assert "fremder Eltern-Verweis" not in out
-    assert "Eltern-Ziel nicht bestimmbar" in out
-    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
-    assert len(parent_aufrufe_5165(w)) == 1
+    # #5444 V-3a-2: ein frischer zweiter Versuch endet mit Selbstheil-Befehl.
+    assert "Eintrag unveraendert" in out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in out
+    assert len(parent_aufrufe_5165(w)) == 2
     assert len(orca_calls(w, "agent", "launch")) == 1
 
 
@@ -3918,10 +3960,13 @@ def test_4029_w2_starter_nicht_bestimmbar_warnt_und_startet(wiederholung_4029, c
     w.starter_agenten = []
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
-    # Audit R2-4: unbekanntes Soll-Ziel verbietet einen Set-Handgriff, auch fuer Starter.
-    assert "Eltern-Ziel nicht bestimmbar" in out and "Sitzung gestartet" in out
-    assert "vorhandener Verweis unveraendert; nichts gesetzt" in out
-    assert "Handgriff:" not in out and "--parent-worktree" not in out
+    # #5444 V-3a-2: parent:null ist belegt; unbekannten Starter offen mit Set-Handgriff nennen.
+    assert "WARNUNG: Kind #2700 Eintrag unveraendert" in out and "Sitzung gestartet" in out
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in out
+    assert "Starter nicht eingehaengt" in out
+    assert "Handgriff: orca worktree set --worktree" in out
+    assert "--parent-worktree <Starter-Selektor> --json" in out
+    assert "Eltern-Ticket nicht lesbar" not in out and "einhaengen 2700" not in out
     assert not orca_calls(w, "worktree", "set")
 
 
@@ -10184,7 +10229,10 @@ def test_razer_klon_und_ssh_aus_rechner_daten_ohne_abfrage():
     text = ot.fern_ersatz("9", "sess-1", None, "razer", RAZER_KLON_DATEN)
     assert text == (f'Ersatz: ssh {RAZER_SSH_DATEN} "set KS_TICKET_WEG={ot.fern_weg_wert()}&& cd {RAZER_KLON_DATEN} && python scripts/orca_ticket.py '
                     'auf 9 --starter orca_session_id:sess-1 --ohne-start" und danach '
-                    '`orca agent launch --environment razer --surface chat ...` von Hand')   # GL-31: kein worker-start
+                    # #5444 V-3a-2: Worker legt ohne Eltern an; der Hand-Ersatz
+                    # nennt deshalb nach dem Launch den bedingten Einhaenge-Weg.
+                    '`orca agent launch --environment razer --surface chat ...` von Hand; '
+                    'bei Eltern-Ticket auf GitHub danach `python scripts/orca_ticket.py einhaengen 9`')   # GL-31: kein worker-start
 
 
 def test_klon_pfad_kein_namenszweig(monkeypatch):
@@ -11671,6 +11719,8 @@ def welt_5327(auf_welt, monkeypatch):
              "hostId": "local", "branch": "refs/heads/ticket/" + str(nr) + "-test"}
         if host is None:
             w.starter_eintraege.append(e)
+            # #5444 V-3a-2: derselbe Pfad-/Platten-Beleg wie bei einhaengen.
+            Path(pfad).mkdir(parents=True, exist_ok=True)
         else:
             if host not in w.hosts:
                 w.hosts[host] = []
@@ -11739,9 +11789,10 @@ def welt_5327(auf_welt, monkeypatch):
             return data
         if args[:2] == ("terminal", "create"):
             w.log.append(("orca", *args))
-            # Fern-Anlage --ohne-start hinterlaesst genau den Klon-Platzhalter.
+            # #5444 V-3a-2: aktueller Worker legt mit --no-parent an.
+            # Alte Klon-Verweise werden in den betreffenden Tests ausdruecklich gesetzt.
             if (host, ot.norm(w.remote_klon + ".worktrees/2700")) not in w.shows:
-                ordner_anlegen(2700, host, "repo-" + host + "::" + w.remote_klon)
+                ordner_anlegen(2700, host)
             return {"terminal": {"handle": "fern-terminal"}}
         if args[:2] == ("terminal", "read"):
             w.log.append(("orca", *args))
@@ -11797,15 +11848,15 @@ def test_5327_31_feste_sichtgrenze_ist_kein_ausfall(welt_5327, monkeypatch, caps
     out = capsys.readouterr().out
     if fall == "ausfall":
         assert not sets_5327(w) and "Vorfahren-Kette unbekannt" in out
-    elif fall == "neu":
-        assert create_eltern_5165(w) == "id:" + w.starter_wt
-        assert "HINWEIS" in out and "haupt-pc" in out
-        assert "WARNUNG" not in out
+    elif fall in ("neu", "bestand"):
+        # #5444 V-3a-2: feste Sichtgrenze ist fehlt, nie Starter-Ersatz.
+        assert not sets_5327(w) and w.kind_eltern is None
+        if fall == "neu":
+            assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert "WARNUNG:" in out and "haupt-pc" in out and "feste Sichtgrenze" in out
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
     else:
         assert len(sets_5327(w)) == 1
-        if fall == "bestand":
-            assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
-            assert "HINWEIS" in out and "haupt-pc" in out
         assert "Vorfahren-Kette unbekannt" not in out
 
 
@@ -11861,12 +11912,13 @@ def test_5327_33_fern_lauf_belegt_neuanlage(welt_5327, monkeypatch, capsys, fall
     monkeypatch.setattr(w, "orca", orca)
     assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
-    assert len(listen) == (2 if fall.endswith("ausfall") else 1)
-    if fall in ("marker-bestand", "alt-ausfall"):
-        assert not sets_5327(w) and "nichts gesetzt" in out
-    else:
-        assert len(sets_5327(w)) == 1
-        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+    # #5444 V-3a-2: Ziel-Liste nach erfolgreicher Fern-Anlage einmal erneuern;
+    # getrennt von den weiter genau zwei GitHub-Eltern-Lesungen.
+    assert len(listen) == (2 if fall in ("alt-ausfall", "neu-ausfall") else 1)
+    assert len(parent_aufrufe_5165(w)) == 2
+    assert not sets_5327(w) and "gh Testfehler" in out
+    stand = "Eintrag unveraendert" if fall in ("marker-bestand", "alt-ausfall") else "ohne Eltern-Eintrag"
+    assert stand in out and "python scripts/orca_ticket.py einhaengen 2700" in out
 
 
 def test_5327_33_worker_meldet_ordner_herkunft(welt_5327, monkeypatch, capsys):
@@ -11918,14 +11970,17 @@ def test_5327_34_kein_klon_ist_kein_ausfall(welt_5327, monkeypatch, capsys, fall
     monkeypatch.setattr(w, "orca", orca)
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
+    # #5444 V-3a-2: ohne Eltern-Ordner kein Starter; Mehrdeutigkeit genau einmal erneut lesen.
     if fall == "mehrdeutig":
         assert not sets_5327(w) and "nicht einsehbar (razer:" in out
+    elif fall == "leer":
+        assert not sets_5327(w) and "Eltern-Ordner fehlt" in out
+        assert "nicht einsehbar" not in out
     else:
         assert len(sets_5327(w)) == 1
         assert "nicht einsehbar" not in out and "Vorfahren-Kette unbekannt" not in out
-        if fall == "vorfahr":
-            assert any("id:fremd::X:/vorfahr" in c for c in orca_calls(w, "worktree", "show"))
-    assert len([c for c in orca_calls(w, "worktree", "list") if "--environment" in c]) == 1
+        assert any("id:fremd::X:/vorfahr" in c for c in orca_calls(w, "worktree", "show"))
+    assert len([c for c in orca_calls(w, "worktree", "list") if "--environment" in c]) == (2 if fall == "mehrdeutig" else 1)
 
 
 @pytest.mark.parametrize("bestand", [False, True])
@@ -11942,12 +11997,10 @@ def test_5327_35_unbekannte_repo_id_keine_fernen_eltern(welt_5327, monkeypatch, 
     monkeypatch.setattr(w, "repo_id", repo_id)
     assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
-    assert out.count("WARNUNG:") == 1 and "Repo-Testfehler" in out
-    if bestand:
-        assert not sets_5327(w) and "nichts gesetzt" in out
-    else:
-        assert len(sets_5327(w)) == 1 and "Starter bleibt Eltern" in out
-        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
+    # #5444 V-3a-2: die Eltern-Suche braucht keine lokale Repo-Id mehr.
+    assert "Repo-Testfehler" not in out
+    assert len(sets_5327(w)) == 1
+    assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:repo-hans-mini::" + w.remote_klon + ".worktrees/3330"
 
 
 @pytest.mark.parametrize("fall", ["set", "beleg-fehlt", "beleg-ausfall", "beleg-doch", "fremd"])
@@ -11992,9 +12045,11 @@ def test_5327_36_neuanlage_behaelt_eltern_bei_fern_fehler(welt_5327, monkeypatch
         else:
             assert wt["parentWorktreeId"] == "fremd::X:/bestand"
     else:
-        assert len(sets_5327(w)) == 2
-        assert wt["parentWorktreeId"] == w.starter_wt and wt["crossStoreLineage"] is None
-        assert "Starter als Ersatz" in out and "Konsequenz:" in out
+        # #5444 V-3a-2: gescheitertes Set bleibt ohne Eltern, niemals Starter-Ersatz.
+        assert len(sets_5327(w)) == 1
+        assert wt["parentWorktreeId"] is None and wt["crossStoreLineage"] is None
+        assert "Starter als Ersatz" not in out
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
 
 
 @pytest.mark.parametrize("fall", ["eltern", "kinder"])
@@ -12010,9 +12065,14 @@ def test_5327_37_geloeschte_fern_ordner_zaehlen_nicht(welt_5327, capsys, fall):
         kinder_5327(w, nr)
     assert ot.main(["auf", "2700"], naht=w) == 0
     assert not sets_5327(w)
+    out = capsys.readouterr().out
     if fall == "eltern":
-        assert create_eltern_5165(w) == "id:" + w.starter_wt
-    assert "WARNUNG" not in capsys.readouterr().out
+        # #5444 V-3a-2: prunable ist kein Eltern-Beleg, lauter fehlender Ordner.
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert "WARNUNG:" in out and "Eltern-Ticket #3330" in out
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
+    else:
+        assert "WARNUNG" not in out
 
 
 # Audit Runde 3: Fehler vor dem Fix jeweils im Kommentar, main bleibt der echte Einstieg.
@@ -12034,8 +12094,13 @@ def test_5327_25_handgriff_nur_bei_reparierbarem_set(welt_5327, capsys, grund):
         w.shows[(None, ot.norm(kind["path"]))]["parentWorktreeId"] = "fremd::X:/alt"
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
-    assert "Kind nicht eingehaengt" in out
-    if grund in ("kreis", "repo", "unbekannt"):
+    # #5444 V-3a-2: Repo-uebergreifende Eltern sind in Orca erlaubt.
+    if grund == "repo":
+        assert len(sets_5327(w)) == 1
+        assert "Kind nicht eingehaengt" not in out
+        assert w.shows[(None, ot.norm(kind["path"]))]["parentWorktreeId"] == "r::" + str(w.basis_dir / "2700")
+    elif grund in ("kreis", "unbekannt"):
+        assert "Kind nicht eingehaengt" in out
         assert "Handgriff:" not in out
         assert not sets_5327(w)
     else:
@@ -12097,13 +12162,11 @@ def test_5327_28_neuer_fern_ordner_trotz_repo_fehler(welt_5327, monkeypatch, cap
     monkeypatch.setattr(w, "repo_id", repo_id)
     assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
     out = capsys.readouterr().out
-    assert out.count("WARNUNG:") == 1
-    assert "Repo-Testfehler" in out
-    if bestand:
-        assert not sets_5327(w) and "nichts gesetzt" in out
-    else:
-        assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
-        assert "nichts gesetzt" not in out and "Starter bleibt Eltern" in out
+    # #5444 V-3a-2: kein Repo-Nachschlag und kein Starter bei fehlenden Eltern.
+    assert out.count("WARNUNG:") == 1 and "Repo-Testfehler" not in out
+    assert not sets_5327(w) and "Eltern-Ticket #3330" in out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in out
+    assert ("Eintrag unveraendert" if bestand else "ohne Eltern-Eintrag") in out
 
 
 @pytest.mark.parametrize("fern", [False, True])
@@ -12151,10 +12214,12 @@ def test_5327_30_fern_listen_nutzen_gemessene_zeitgrenze(welt_5327, monkeypatch,
         return original(*args)
     monkeypatch.setattr(w, "orca", orca)
     assert ot.main(["auf", "2700"], naht=w) == 0
-    assert zeiten == [20]
+    # #5444 V-3a-2: genau ein zweiter Versuch, derselbe unveraenderte Zeitwert.
+    assert zeiten == [20, 20]
     out = capsys.readouterr().out
     assert "nicht einsehbar (razer:" in out and "Zeitgrenze 20 s" in out
-    assert create_eltern_5165(w) == "id:" + w.starter_wt
+    assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert w.kind_eltern is None
 
 
 def kinder_5327(w, *nummern):
@@ -12309,25 +12374,18 @@ def test_5327_8_unbestimmte_eltern_warnen(welt_5327, monkeypatch, capsys, bestan
         w.kind_eltern = None
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
+    # #5444 V-3a-2: kein Starter bei unbelegten Eltern, auch bei fester Sichtgrenze.
+    assert "WARNUNG:" in out and "Eltern-Ticket #3330" in out
+    assert "python scripts/orca_ticket.py einhaengen 2700" in out
+    assert not sets_5327(w) and w.kind_eltern is None
+    if not bestand:
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+    assert ("Eintrag unveraendert" if bestand else "ohne Eltern-Eintrag") in out
     if grund == "selektor-fehlt":
-        # Fachliche Aenderung Audit Runde 4 Punkt 1: feste Sichtgrenze ist kein Ausfall;
-        # auch Bestand darf den Starter erhalten. Offline/Mehrdeutigkeit bleiben gesperrt.
-        assert "HINWEIS" in out and "WARNUNG" not in out
-        assert "Quelle:" in out and "Konsequenz:" in out
-        if bestand:
-            assert len(sets_5327(w)) == 1
-            assert sets_5327(w)[0][sets_5327(w)[0].index("--parent-worktree") + 1] == "id:" + w.starter_wt
-        else:
-            assert create_eltern_5165(w) == "id:" + w.starter_wt
+        assert "feste Sichtgrenze" in out and len(parent_aufrufe_5165(w)) == 1
     else:
-        assert "WARNUNG" in out
-        if bestand:
-            assert "Eltern-Ziel nicht bestimmbar" in out and "nichts gesetzt" in out
-            assert "Handgriff:" not in out and "fremder Eltern-Verweis" not in out
-            assert not sets_5327(w)
-        else:
-            assert create_eltern_5165(w) == "id:" + w.starter_wt
-            assert "Quelle:" in out and "Konsequenz:" in out
+        assert len(parent_aufrufe_5165(w)) == 2
+        assert "Handgriff:" not in out and "fremder Eltern-Verweis" not in out
 
 
 def test_5327_9_fern_github_eltern_statt_starter(welt_5327):
@@ -12419,7 +12477,9 @@ def test_5327_13_fern_ordner_am_zweig(welt_5327, capsys, doppelt):
         w.eintrag(3330, "razer")
     assert ot.main(["auf", "2700"], naht=w) == 0
     if doppelt:
-        assert create_eltern_5165(w) == "id:" + w.starter_wt
+        # #5444 V-3a-2: Mehrdeutigkeit bleibt ohne Eltern nach genau einem Retry.
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert w.kind_eltern is None and not sets_5327(w)
         assert "mehrere Eltern-Ordner" in capsys.readouterr().out
     else:
         assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
@@ -12504,8 +12564,10 @@ def test_5327_17_gh_fehler_handgriff_ohne_geratenen_pfad(welt_5327, capsys):
     out = capsys.readouterr().out
     handgriff = next(z for z in out.splitlines() if "gh kaputt" in z)
     assert "path:C:/ks/Bau_System.worktrees/2700" not in handgriff
-    assert "--parent-environment <Rechner des Eltern-Ordners>" in handgriff
-    assert "entfaellt" in handgriff and "demselben Rechner" in handgriff
+    # #5444 V-3a-2: fertiger Selbstheil-Befehl statt geratener Orca-Selektoren.
+    assert "Eltern-Ticket nicht lesbar: gh kaputt" in handgriff
+    assert "python scripts/orca_ticket.py einhaengen 2700" in handgriff
+    assert not sets_5327(w) and len(parent_aufrufe_5165(w)) == 2
 
 
 @pytest.mark.parametrize("art", ["selbst", "lokal", "quer", "vorfahr"])
@@ -12557,8 +12619,9 @@ def test_5327_19_ks_bau_repo_fuer_lokale_suche(welt_5327, monkeypatch, fern):
     # B′7.5a: die ks-bau-Fern-Sperre von B'7.3 (b) ist gefallen; `auf --rechner` laeuft jetzt selbst
     # (Exit 0) und benutzt denselben Koordinator-Weg wie der direkte Aufruf unten — die Repo-Wahl bleibt die Zusicherung.
     assert ot.main(["auf", "2700", "--rechner", "hans-mini"], naht=w) == 0
+    # #5444 V-3a-2: lokaler_klon war unbenutzt; Eltern-/Kind-Belege bleiben geprueft.
     ot.fern_starten(w, SimpleNamespace(nr="2700", rechner="hans-mini", rolle=None),
-                   os.environ[ot.SESSION_VAR], "ticket", lokaler_klon=klon)
+                   os.environ[ot.SESSION_VAR], "ticket")
     if fern:
         assert any(s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"] for s in sets_5327(w))
     assert any("--environment" not in s and "5188" in str(s) for s in sets_5327(w))
@@ -12585,8 +12648,10 @@ def test_5327_20_leere_antwort_und_unlesbarer_selektor(welt_5327, monkeypatch, c
     assert ot.main(["auf", "2700"], naht=w) == 0
     out = capsys.readouterr().out
     if art == "selektor":
-        assert "nicht einsehbar (razer:" in out and "Konsequenz:" in out
-        assert create_eltern_5165(w) == "id:" + w.starter_wt
+        # #5444 V-3a-2: kaputter Selektor ist unklar, niemals Starter.
+        assert "nicht einsehbar (razer:" in out and "ohne Eltern-Eintrag" in out
+        assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
     else:
         assert "WARNUNG" not in out and "Kinder" not in out
 
@@ -12619,16 +12684,14 @@ def test_5327_21_ticket_ordner_und_repo_grenze(welt_5327, monkeypatch, capsys, f
         argv = ["auf", "2700", "--rechner", "hans-mini"]
     assert ot.main(argv, naht=w) == 0
     out = capsys.readouterr().out
-    if fall == "repo-anders":
-        assert not sets_5327(w)
-        assert "repoId" in out and "2700" in out and "nicht eingehaengt" in out
+    # #5444 V-3a-2: auch verschiedene Repos auf demselben Rechner sind erlaubt.
+    assert len(sets_5327(w)) == 1 and "nicht eingehaengt" not in out
+    s = sets_5327(w)[0]
+    assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
+    if fall in ("suche", "verschachtelt"):
+        assert s[s.index("--parent-environment") + 1] == "hans-mini"
     else:
-        s = sets_5327(w)[0]
-        assert s[s.index("--parent-worktree") + 1] == "id:" + eltern["id"]
-        if fall in ("suche", "verschachtelt"):
-            assert s[s.index("--parent-environment") + 1] == "hans-mini"
-        else:
-            assert "--parent-environment" not in s
+        assert "--parent-environment" not in s
 
 
 @pytest.mark.parametrize("bestand", [False, True])
@@ -12660,11 +12723,13 @@ def test_5327_22_erreichbarer_treffer_trotz_ausgeschaltetem_rechner(welt_5327, m
             assert "HINWEIS" in out and "nicht einsehbar (razer:" in out
         else:
             assert "nicht einsehbar" not in out
-    elif bestand:
-        assert not sets_5327(w) and "Eltern-Ziel nicht bestimmbar" in out
     else:
-        assert create_eltern_5165(w) == "id:" + w.starter_wt
-        assert "Quelle:" in out and "Konsequenz:" in out
+        # #5444 V-3a-2: kein belegter Treffer bzw. mehrere Treffer bleiben ohne Ersatz.
+        assert not sets_5327(w) and w.kind_eltern is None
+        assert "WARNUNG:" in out and "Eltern-Ticket #3330" in out
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
+        if not bestand:
+            assert "--no-parent" in orca_calls(w, "worktree", "create")[0]
 
 
 @pytest.mark.parametrize("weg,kette", [(w, k) for w in ("neu", "nachsetzen", "fern", "kinder")
@@ -12788,7 +12853,9 @@ def test_5327_24_fern_bestand_nur_belegtes_ziel(welt_5327, monkeypatch, capsys, 
         assert "nicht eingehaengt" not in out and "Eltern =" not in out
         assert "gh kaputt" not in out and "ist erreichbar" in out
     else:
-        assert "Eltern-Ziel nicht bestimmbar" in out and "nichts gesetzt" in out
+        # #5444 V-3a-2: neue einheitliche Warnung; fehlende Repo-Id ist kein Suchargument.
+        assert "Eintrag unveraendert" in out and "WARNUNG:" in out
+        assert "python scripts/orca_ticket.py einhaengen 2700" in out
         assert orca_calls(w, "agent", "launch")
 
 
@@ -13216,12 +13283,19 @@ def _5442_github(w, monkeypatch, *, body="", parent=None, labels=()):
     monkeypatch.setattr(w, "bau_repo", lambda: "Hans-Henschel/kalter-stern", raising=False)
     calls = []
     def gh(*args, **kw):
-        if args[:2] == ("issue", "view") and args[-1] in ("body,parent,labels,state", "body", "state", "labels"):
+        # #5444 V-3a-2: Rollenpruefung liest denselben GitHub-Bestand wie der Label-Abgleich.
+        if args[:2] == ("issue", "list") and "--label" in args and "rolle:planer" in args:
+            calls.append(args)
+            return json.dumps([{"number": int(n)} for n, d in store.items()
+                               if isinstance(d, dict) and any(x["name"] == "rolle:planer" for x in d["labels"])])
+        if args[:2] == ("issue", "view") and args[-1] in (
+                "body,parent,labels,state", "body", "state", "labels", "number,parent,labels"):
             calls.append(args)
             daten = store[str(args[2])]
             if isinstance(daten, Exception):
                 raise daten
-            return json.dumps({k: daten[k] for k in args[-1].split(",")})
+            return json.dumps({k: int(args[2]) if k == "number" else daten[k]
+                               for k in args[-1].split(",")})
         if args[:2] == ("issue", "edit") and any(k in args for k in ("--body", "--body-file")):
             calls.append(args)
             store[str(args[2])]["body"] = (Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
@@ -13252,6 +13326,7 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
     # Fehler: erreichbarer Worker schreibt die Rolle, laesst aber das Planer-Label liegen.
     # Bestand: #5593 test_worker_setzt_nur_rollenabschnitt prueft keine GitHub-Marke.
     from scripts.ticket_sitzung import _rolle_block
+    from scripts import ticket_sitzung as ts
     w = welt_5327
     ordner = w.basis_dir / "2700"
     ordner.mkdir(parents=True)
@@ -13293,7 +13368,13 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
     assert "schon-da" in beleg["sitzungen"]
     if rolle is None or fehler == "rolle":
         assert datei.read_bytes() == vorher
-        assert not versucht
+        # #5444 V-3a-2: explizite Planer-Pruefung liegt auch vor gescheiterter Rollen-Schreibung.
+        assert versucht == ([("issue", "view", "2700", "--json", "number,parent,labels"),
+                            ("issue", "list", "--state", "all", "--label", "rolle:planer",
+                             "--limit", str(ts.LAGE_TICKET_LIMIT), "--json", "number"),
+                            ("issue", "view", "872", "--json", "number,parent,labels"),
+                            ("issue", "view", "5136", "--json", "number,parent,labels")]
+                           if rolle == "planer" else [])
         if rolle is None:
             assert set(beleg) == {"ordner", "sitzungen"}
         else:
@@ -13310,10 +13391,13 @@ def test_5442_label_bei_erreichbarer_fern_sitzung(welt_5327, monkeypatch, capsys
             assert "Label-Grenze kaputt" in ausgabe.out + ausgabe.err
         else:
             assert bool(store["2700"]["labels"]) == (rolle == "planer")
-            assert sum(a[:2] == ("label", "create") for a in calls) == int(rolle == "planer")
-            assert sum("--add-label" in a for a in calls) == int(rolle == "planer")
+            # #5444 V-3a-2: vorhandenes Label braucht weder Anlage noch erneutes Setzen.
+            assert sum(a[:2] == ("label", "create") for a in calls) == int(rolle == "planer" and not label)
+            assert sum("--add-label" in a for a in calls) == int(rolle == "planer" and not label)
             assert sum("--remove-label" in a for a in calls) == int(label and rolle != "planer")
-        assert sum(a[:2] == ("issue", "view") for a in versucht) == 1
+        # #5444 V-3a-2: drei Ticket-Lesungen der expliziten Pruefung plus Label-Lesung.
+        assert sum(a[:2] == ("issue", "view") for a in versucht) == (4 if rolle == "planer" else 1)
+    assert sum(a[:2] == ("issue", "list") for a in versucht) == int(rolle == "planer")
     assert store["2700"]["body"] == ""
     assert not any("--body" in a or "--body-file" in a for a in calls)
     assert not [c for c in w.log if c[0] in ("auftrag", "starter", "starter-ticket", "marke", "board")]
@@ -13505,7 +13589,10 @@ def test_5442_rolle_planer_label_ohne_zeile(neustart_welt, monkeypatch, rolle):
     assert nachzug._rolle(w.ordner) == rolle
     assert _5442_lokal(w) == (None, None)
     assert bool(store["2700"]["labels"]) == (rolle == "planer")
-    assert any("--add-label" in a for a in calls) == (rolle == "planer")
+    # #5444 V-3a-2: geerbter Planer mit vorhandenem Label braucht keine erneute Setzung/Pruefung.
+    assert not any("--add-label" in a or a[:2] == ("label", "create") for a in calls)
+    if rolle == "planer":
+        assert not any(a[:2] == ("issue", "list") or a[-1] == "number,parent,labels" for a in calls)
 
 
 def test_5442_selbst_melden_an_planer(selbst_welt):
@@ -14603,3 +14690,740 @@ def test_5445_8_offenes_kind_zuerst(abschluss_5445, capsys, tiefe, frisch):
     hinweis = "Alles unter #200 ist zu: Ziel prüfen, dann Hans das Schließen anbieten."
     assert aus.out.splitlines().count(hinweis) == (1 if frisch == "CLOSED" else 0)
     assert "Abschluss-Hinweis" not in aus.err and a.w.state == "CLOSED"
+
+
+# #5444 V-3a-2: Start ueber main, nur die GitHub-/Orca-Grenze ist gefaelscht.
+# Fehler gegen test_5165_3: fehlender Eltern-Ordner darf keinen Starter-Ersatz
+# erzeugen; auch Bestand ohne Eintrag braucht die laute Selbstheil-Meldung.
+@pytest.mark.parametrize("bestand", [False, True], ids=["neuanlage", "bestand-ohne-eintrag"])
+def test_5444_1_eltern_ordner_fehlt(auf_welt, capsys, bestand):
+    w = auf_welt
+    w.github_parent = {"number": 3330}
+    if bestand:
+        ordner = w.basis_dir / "2700"
+        ordner.mkdir(parents=True)
+        w.ziele.append((ordner, "ticket/2700-neuer-bau-test"))
+        w.kind_eltern = None
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert w.kind_eltern is None
+    if not bestand:
+        create = orca_calls(w, "worktree", "create")
+        assert len(create) == 1 and "--no-parent" in create[0]
+        assert "--parent-worktree" not in create[0]
+    assert not orca_calls(w, "worktree", "set")
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert "WARNUNG:" in text and "Eltern-Ticket #3330" in text
+    assert "python scripts/orca_ticket.py einhaengen 2700" in text
+    assert "beim Start des Eltern-Tickets" in text
+    assert ("Eintrag unveraendert" if bestand else "ohne Eltern-Eintrag") in text
+
+
+def _5444_github(w, monkeypatch):
+    store, calls = _5442_github(w, monkeypatch)
+    store["872"]["labels"] = []
+    store.pop("5136")
+    original = w.gh
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "list") and "--label" in args and "rolle:planer" in args:
+            calls.append(args)
+            return json.dumps([{"number": int(n)} for n, d in store.items()
+                               if isinstance(d, dict) and any(x["name"] == "rolle:planer" for x in d["labels"])])
+        if args[:2] == ("issue", "view") and args[-1] in ("number,parent,labels", "number,parent"):
+            calls.append(args)
+            d = store[str(args[2])]
+            if isinstance(d, Exception):
+                raise d
+            return json.dumps({k: int(args[2]) if k == "number" else d[k]
+                               for k in args[-1].split(",")})
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    return store, calls
+
+
+def _5444_parent(n):
+    return {"number": n, "state": "OPEN", "title": "Eltern", "id": "I_" + str(n),
+            "url": f"https://github.com/Hans-Henschel/kalter-stern/issues/{n}"}
+
+
+def _5444_ticket(parent=None, planer=False):
+    return {"body": "", "parent": None if parent is None else _5444_parent(parent),
+            "state": "OPEN", "labels": [{"name": "rolle:planer"}] if planer else []}
+
+
+# Naechster 5443_5 wiederholt einen Handaufruf, nicht denselben Start.
+@pytest.mark.parametrize("fern", [False, True], ids=["oertlich", "rechner"])
+@pytest.mark.parametrize("quelle", ["github", "fern-liste"])
+@pytest.mark.parametrize("stoerungen", [1, 2])
+def test_5444_2_zweite_aufloesung(welt_5443, monkeypatch, capsys, fern, quelle, stoerungen):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    original_gh, original_orca = w.gh, w.orca
+    gelesen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent" and quelle == "github":
+            gelesen.append(args)
+            if len(gelesen) <= stoerungen:
+                raise ot.Abbruch("GitHub einmal nicht lesbar")
+        return original_gh(*args, **kw)
+
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "list") and "--environment" in args and args[3] == "hans-mini" and quelle == "fern-liste":
+            gelesen.append(args)
+            if len(gelesen) <= stoerungen:
+                raise ot.OrcaAusfall("Fern-Liste nicht lesbar")
+        return original_orca(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700", *(["--rechner", "razer"] if fern else [])], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    kind = w.shows[("razer" if fern else None, ot.norm(w.remote_klon + ".worktrees/2700" if fern else w.basis_dir / "2700"))]
+    if stoerungen == 1:
+        assert kind["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + eltern["id"]
+        assert "eingehaengt" in text
+        assert "ohne Eltern-Eintrag" not in text
+    else:
+        assert not kind.get("parentWorktreeId") and not kind.get("crossStoreLineage")
+        assert "WARNUNG:" in text and "python scripts/orca_ticket.py einhaengen 2700" in text
+    # Nachhaengen kann dieselbe Fern-Liste brauchen; es darf die gescheiterte
+    # Eltern-Aufloesung nicht ein drittes Mal versuchen.
+    assert len(gelesen) == 2
+
+
+# Naechster 5327_8 erwartete noch den falschen Starter-Ersatz.
+@pytest.mark.parametrize("grund", ["fehlt", "unlesbar", "mehrdeutig"])
+def test_5444_3_fernstart_ohne_eintrag(welt_5443, capsys, grund):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    if grund == "unlesbar":
+        w.hosts["hans-mini"] = []
+        w.host_fehler["hans-mini"] = "offline"
+    if grund == "mehrdeutig":
+        w.eintrag(3330, "hans-mini")
+        w.eintrag(3330, "razer")
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
+    kind = w.shows[("razer", ot.norm(w.remote_klon + ".worktrees/2700"))]
+    assert not kind.get("parentWorktreeId") and not kind.get("crossStoreLineage")
+    assert not orca_calls(w, "worktree", "set")
+    aus = capsys.readouterr()
+    assert "Eltern-Ticket #3330" in aus.out + aus.err
+    assert "python scripts/orca_ticket.py einhaengen 2700" in aus.out + aus.err
+    if grund == "mehrdeutig":
+        for host in ("hans-mini", "razer"):
+            assert host in aus.out + aus.err
+            assert "repo-" + host + "::" in aus.out + aus.err
+
+
+# Naechster 5165_9 prueft nur den entfallenden GitHub-Abruf, nicht --no-parent.
+def test_5444_4_worker_legt_ohne_eltern_an(auf_welt):
+    w = auf_welt
+    assert ot.main(["auf", "2700", "--ohne-start", "--starter", "orca_session_id:sess-mini-1"], naht=w) == 0
+    create = orca_calls(w, "worktree", "create")
+    assert len(create) == 1 and "--no-parent" in create[0]
+    assert "--parent-worktree" not in create[0] and w.kind_eltern is None
+    assert not parent_aufrufe_5165(w)
+
+
+# Naechster 5165_2 hat weder Fernstart noch --titel --eigenstaendig.
+@pytest.mark.parametrize("weg", ["oertlich", "rechner", "titel"])
+def test_5444_5_ohne_github_eltern_bleibt_starter(welt_5443, weg):
+    w = welt_5443
+    args = ["auf", "2700"]
+    if weg == "rechner":
+        args += ["--rechner", "razer"]
+    if weg == "titel":
+        args = ["auf", "--titel", "Neuer Bau", "--eigenstaendig"]
+    assert ot.main(args, naht=w) == 0
+    if weg == "rechner":
+        kind = w.shows[("razer", ot.norm(w.remote_klon + ".worktrees/2700"))]
+        assert kind["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + w.starter_wt
+    else:
+        assert w.kind_eltern == w.starter_wt
+
+
+# Naechster 5327_4 beginnt mit fertigen Kind-Ordnern; nur hier startet erst das Kind.
+@pytest.mark.parametrize("anderes_repo", [False, True])
+def test_5444_7_eltern_start_haengt_kind_nach(welt_5443, capsys, anderes_repo):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert w.kind_eltern is None
+    kind = w.shows[(None, ot.norm(w.basis_dir / "2700"))]
+    if anderes_repo:
+        kind["repoId"] = "kind-repo"
+        kind["id"] = "kind-repo::" + str(w.basis_dir / "2700")
+    w.issue = dict(w.issue, number="3330", url="https://github.com/o/r/issues/3330")
+    w.github_parent = None
+    w.sub_issues = {"nodes": [{"number": 2700, "state": "OPEN", "url": "https://github.com/o/r/issues/2700"}], "totalCount": 1}
+    assert ot.main(["auf", "3330"], naht=w) == 0
+    assert kind["parentWorktreeId"] == "r::" + str(w.basis_dir / "3330")
+    assert len(orca_calls(w, "agent", "launch")) == 2
+
+
+# Naechster 5443_12 belegt andere Repos nur im Handaufruf, nicht beim Start.
+@pytest.mark.parametrize("bestand", [False, True])
+def test_5444_8_eltern_in_anderem_repo(welt_5443, capsys, bestand):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, repo="papier-repo")
+    if bestand:
+        ordner = w.basis_dir / "2700"
+        ordner.mkdir(parents=True)
+        w.ziele.append((ordner, "ticket/2700-neuer-bau-test"))
+        w.kind_eltern = None
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert w.kind_eltern == eltern["id"]
+    aus = capsys.readouterr()
+    assert "fremder Eltern-Verweis" not in aus.out + aus.err
+
+
+# Naechster 5442_auf_schreibt_planer (Suche: rg 'planer' tests/test_orca_ticket.py)
+# prueft die Zuordnung, aber nicht die Ablehnung vor jeder Wirkung.
+@pytest.mark.parametrize("richtung", ["oben", "unten"])
+@pytest.mark.parametrize("weg", ["neu", "bestand", "rechner", "titel", "neustart", "fern-neustart"])
+def test_5444_9_planer_unter_planer_abgelehnt(request, monkeypatch, capsys, richtung, weg):
+    w = request.getfixturevalue("neustart_welt" if weg == "neustart" else "welt_5443")
+    store, calls = _5444_github(w, monkeypatch)
+    store["3000"] = _5444_ticket(4000 if richtung == "oben" else 2700)
+    store["4000"] = _5444_ticket(None if richtung == "oben" else 3000, planer=True)
+    store["2700"]["parent"] = _5444_parent(3000) if richtung == "oben" else None
+    args = ["auf", "2700", "--rolle", "planer"]
+    if weg == "bestand":
+        p = w.basis_dir / "2700"
+        p.mkdir(parents=True)
+        w.ziele.append((p, "ticket/2700-neuer-bau-test"))
+    elif weg == "rechner":
+        args += ["--rechner", "razer"]
+    elif weg == "titel":
+        # Neues Ticket existiert noch nicht: sein kuenftiger Eltern-Knoten zaehlt selbst.
+        store["2700"]["labels"] = [{"name": "rolle:planer"}]
+        args = ["auf", "--titel", "Neuer Planer", "--eltern", "2700", "--rolle", "planer"]
+    elif weg in ("neustart", "fern-neustart"):
+        args = ["neustart", "2700", "--rolle", "planer"]
+        if weg == "fern-neustart":
+            args += ["--rechner", "razer"]
+    assert ot.main(args, naht=w) == 1
+    aus = capsys.readouterr()
+    assert "nichts geaendert" in aus.err and "Planer" in aus.err
+    assert "#4000" in aus.err or (weg == "titel" and "#2700" in aus.err)
+    assert not [c for c in calls if c[:2] in (("label", "create"), ("issue", "edit"))]
+    assert not [c for c in w.log if c[0] != "orca" or c[1:3] in (
+        ("worktree", "create"), ("worktree", "set"), ("agent", "launch"), ("terminal", "create"))]
+
+
+# Naechster 5444_9 ist nur negativ; Geschwister und das Ziel-Label sind keine Vorfahren.
+@pytest.mark.parametrize("fall", ["geschwister", "ziel-label", "ticket"])
+def test_5444_10_erlaubte_rollen(welt_5443, monkeypatch, fall):
+    w = welt_5443
+    store, calls = _5444_github(w, monkeypatch)
+    store["3000"] = _5444_ticket()
+    store["2700"]["parent"] = _5444_parent(3000)
+    if fall == "geschwister":
+        store["4000"] = _5444_ticket(3000, planer=True)
+    if fall == "ziel-label":
+        store["2700"]["labels"] = [{"name": "rolle:planer"}]
+    if fall == "ticket":
+        store["3000"]["labels"] = [{"name": "rolle:planer"}]
+    assert ot.main(["auf", "2700", "--rolle", "ticket" if fall == "ticket" else "planer"], naht=w) == 0
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# Naechster 5445_4 schuetzt den Abschluss-Hinweis, nicht die Planer-Rollensetzung.
+@pytest.mark.parametrize("fall", ["gh-fehler", "kreis", "feld-fehlt", "anderes-repo"])
+def test_5444_11_rollenpruefung_unlesbar(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    store, calls = _5444_github(w, monkeypatch)
+    store["2700"]["parent"] = _5444_parent(3000)
+    store["3000"] = _5444_ticket()
+    if fall == "gh-fehler":
+        store["3000"] = ot.Abbruch("GitHub nicht lesbar")
+    elif fall == "kreis":
+        store["3000"]["parent"] = _5444_parent(2700)
+    elif fall == "feld-fehlt":
+        del store["3000"]["parent"]
+    else:
+        store["2700"]["parent"]["url"] = "https://github.com/fremd/repo/issues/3000"
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 1
+    assert "nichts geaendert" in capsys.readouterr().err
+    assert not [c for c in calls if c[:2] in (("label", "create"), ("issue", "edit"))]
+    assert not orca_calls(w, "worktree", "create")
+
+
+# Naechster 5442_label_bei_erreichbarer_fern_sitzung setzt ausdruecklich die Rolle;
+# nur hier darf eine geerbte Rolle den Start fortsetzen, ohne das neue Label zu setzen.
+def test_5444_12_geerbte_rolle_ohne_label(welt_5443, monkeypatch, capsys):
+    w = welt_5443
+    store, calls = _5444_github(w, monkeypatch)
+    store["2700"]["parent"] = _5444_parent(3000)
+    store["3000"] = _5444_ticket(planer=True)
+    p = w.basis_dir / "2700"
+    p.mkdir(parents=True)
+    w.ziele.append((p, "ticket/2700-neuer-bau-test"))
+    w.auftrag_schreiben(p, w.issue, "planer")
+    w.log.clear()
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    assert store["2700"]["labels"] == []
+    assert not [c for c in calls if c[:2] == ("label", "create") or "--add-label" in c]
+    aus = capsys.readouterr()
+    assert "Planer-Label nicht gesetzt" in aus.out + aus.err
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# Betroffene Abhaengigkeiten: orca_ticket.py (ElternWahl, Nachlauf, einhaengen,
+# starten/fern_starten, Rollenpruefung); Aufruf-Attrappen in den sieben
+# beauftragten Testdateien; Bedienungsnachzug 11c_8. Weitere Abhaengigkeiten: leer.
+# RED: Nach kurzer GitHub-Stoerung bleibt parent:null ohne Starter; 5444_5
+# liest schon beim ersten Mal erfolgreich, 5444_2 hat immer GitHub-Eltern.
+@pytest.mark.parametrize("fern", [False, True], ids=["oertlich", "rechner"])
+@pytest.mark.parametrize("fehler", [ot.Abbruch, ValueError, KeyError, OSError])
+def test_5444_13_zweiter_versuch_ohne_github_eltern(welt_5443, monkeypatch, capsys, fern, fehler):
+    w = welt_5443
+    original = w.gh
+    lesungen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            lesungen.append(args)
+            if len(lesungen) == 1:
+                raise ot.Abbruch("erste Eltern-Lesung kaputt")
+            if fehler is not ot.Abbruch:
+                raise fehler("zweite Eltern-Lesung kaputt")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(["auf", "2700", *(["--rechner", "razer"] if fern else [])], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert len(lesungen) == 2
+    if fehler is ot.Abbruch:
+        if fern:
+            kind = w.shows[("razer", ot.norm(w.remote_klon + ".worktrees/2700"))]
+            assert kind["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + w.starter_wt
+        else:
+            assert w.shows[(None, ot.norm(w.basis_dir / "2700"))]["parentWorktreeId"] == w.starter_wt
+        assert "eingehaengt" in text and "ohne Eltern-Eintrag" not in text
+        assert len(orca_calls(w, "worktree", "set")) == 1
+    else:
+        assert "WARNUNG:" in text and "zweite Eltern-Lesung kaputt" in text
+        assert "python scripts/orca_ticket.py einhaengen 2700" in text
+        assert not orca_calls(w, "worktree", "set")
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# RED: Abbrueche vor sitzung_starten verlieren die Eltern-Zeile. Naechster
+# 5444_1 startet erfolgreich; 4649-Kopf-Tests hatten parent:null.
+@pytest.mark.parametrize("fall", ["pfad", "kopf", "papier", "create"])
+def test_5444_14_abbruch_nach_anlage_nennt_befehl(tmp_path, monkeypatch, capsys, fall):
+    w = FakeB2Auf(tmp_path, monkeypatch) if fall == "papier" else FakeAuf(tmp_path, monkeypatch)
+    w.github_parent = {"number": 3330}
+    if fall == "papier":
+        monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
+        # Die gesicherte Quelle kommt von der Git-Grenze; Papier-Kopf weicht ab.
+        original_git, original_gh = w.git, w.gh
+
+        def gh(*args):
+            if args[:2] == ("issue", "view") and args[-1] == "labels,comments":
+                return json.dumps({"labels": [{"name": "projekt:ks-bau"}], "comments": []})
+            return original_gh(*args)
+
+        def git(*args, **kw):
+            if Path(kw.get("cwd", ot.ROOT)) == w.haupt:
+                if args[:3] == ("ls-remote", "--heads", "origin"):
+                    return SimpleNamespace(stdout=f"{'b' * 40}\trefs/heads/{w.zweig}\n", returncode=0)
+                if args == ("rev-parse", "origin/" + w.zweig):
+                    return SimpleNamespace(stdout="b" * 40, returncode=0)
+            if args[:2] == ("worktree", "add"):
+                Path(args[4]).mkdir(parents=True)
+                return SimpleNamespace(stdout="", returncode=0)
+            return original_git(*args, **kw)
+
+        monkeypatch.setattr(w, "git", git)
+        monkeypatch.setattr(w, "gh", gh)
+    elif fall == "kopf":
+        w.remote_zweige["ticket/2700-neuer-bau-test"] = "b" * 40
+        w.ist_kopf = "c" * 40
+    elif fall == "create":
+        w.create_fehler = True
+    else:
+        original_orca = w.orca
+
+        def orca(*args, **kw):
+            daten = original_orca(*args, **kw)
+            if args[:2] == ("worktree", "create"):
+                return {"worktree": {}}
+            if args[:2] == ("worktree", "list") and w.angelegt is not None:
+                daten["worktrees"] = w.starter_eintraege
+            return daten
+
+        monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 1
+    text = capsys.readouterr().err
+    assert {"pfad": "Pfad nicht lesbar", "kopf": "Zweig oder Kopf weicht ab",
+            "papier": "Papier-Ordner angelegt, Kopf weicht ab", "create": "Orca kaputt"}[fall] in text
+    assert text.count("WARNUNG: Kind #2700 ohne Eltern-Eintrag") == 1
+    assert "Eltern-Ticket #3330" in text
+    assert "python scripts/orca_ticket.py einhaengen 2700" in text
+    if fall == "create":
+        assert "falls der Ordner steht" in text
+    assert not orca_calls(w, "agent", "launch")
+
+
+# RED: parent:null bekommt eine falsche GitHub-Ursache/toten einhaengen-Befehl.
+# Naechster 4029_fern_starter_* prueft nur den fehlenden/unlesbaren Starter,
+# nicht den Set-Fehler mit bekanntem Selektor.
+@pytest.mark.parametrize("fall", ["unbekannt", "set"])
+def test_5444_15_starter_nicht_setzbar(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    if fall == "unbekannt":
+        w.starter_agenten = []
+    else:
+        # #5444 V-3a-2: oertlicher Bestand; Fern-Set ist durch 4029_fern_set_scheitert geprueft.
+        ordner = w.basis_dir / "2700"
+        ordner.mkdir(parents=True)
+        w.ziele.append((ordner, "ticket/2700-test"))
+        w.kind_eltern = None
+        w.kind_set_fehler = True
+    assert ot.main(["auf", "2700", *(["--rechner", "razer"] if fall == "unbekannt" else [])], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert "WARNUNG: Kind #2700 " + ("ohne Eltern-Eintrag" if fall == "unbekannt" else "Eintrag unveraendert") in text
+    assert "kein Eltern-Ticket auf GitHub" in text and "Starter" in text
+    assert "Eltern-Ticket nicht lesbar" not in text
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in text
+    assert ("orca worktree set --environment razer --worktree" if fall == "unbekannt"
+            else "orca worktree set --worktree") in text
+    assert "--parent-worktree " + ("<Starter-Selektor>" if fall == "unbekannt" else "id:" + w.starter_wt) in text
+    assert len(orca_calls(w, "worktree", "set")) == (0 if fall == "unbekannt" else 1)
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# RED: fremde Planer-Kette sperrt alle Ziele. Naechster 5444_11 prueft
+# die Vorfahren des Ziels selbst; die bleiben streng.
+@pytest.mark.parametrize("fall", ["anderes-repo", "kreis", "lesefehler"])
+def test_5444_16_fremde_planer_kette_sperrt_nicht(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    store, calls = _5444_github(w, monkeypatch)
+    store["4000"] = _5444_ticket(5000, planer=True)
+    store["5000"] = _5444_ticket(4000 if fall == "kreis" else None)
+    if fall == "anderes-repo":
+        store["4000"]["parent"]["url"] = "https://github.com/anderes/repo/issues/5000"
+    if fall == "lesefehler":
+        store["5000"] = ot.Abbruch("Planer-Kette nicht lesbar")
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == (1 if fall == "lesefehler" else 0)
+    text = capsys.readouterr()
+    if fall == "lesefehler":
+        assert "nichts geaendert" in text.err and "Planer-Kette nicht lesbar" in text.err
+        assert not orca_calls(w, "worktree", "create")
+    else:
+        assert store["2700"]["labels"] == [{"name": "rolle:planer"}]
+        assert len(orca_calls(w, "agent", "launch")) == 1
+    gelesen = [c[2] for c in calls if c[:2] == ("issue", "view") and c[-1] == "number,parent,labels"]
+    assert len(gelesen) == len(set(gelesen))
+
+
+# RED: Nachlauf sucht das bekannte Kind erneut und scheitert an Namensvettern
+# oder Alt-Pfad. Naechster 5444_2 hat immer genau einen Standard-Kindordner.
+@pytest.mark.parametrize("fall", ["namensvetter", "alt-pfad"])
+def test_5444_17_bekannter_kind_ordner(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    if fall == "namensvetter":
+        fremd = w.eintrag(2700, "hans-mini")
+        fremd_vorher = dict(w.shows[("hans-mini", ot.norm(fremd["path"]))])
+        args = ["auf", "2700", "--rechner", "razer"]
+        host, pfad = "razer", w.remote_klon + ".worktrees/2700"
+    else:
+        p = w.basis_dir.parent / "alter-ort" / "2700"
+        p.mkdir(parents=True)
+        w.ziele.append((p, "ticket/2700-neuer-bau-test"))
+        w.auftrag_schreiben(p, w.issue, "ticket")
+        w.kind_eltern = None
+        # Der Alt-Ordner liefert wie ein Standard-Ordner getrennten Orca-Zustand,
+        # auch fuer crossStoreLineage (FakeAuf allein bildet nur parentWorktreeId ab).
+        w.shows[(None, ot.norm(p))] = w.orca("worktree", "show", "--worktree", "path:" + str(p))["worktree"]
+        args, host, pfad = ["auf", "2700"], None, p
+    original = w.gh
+    lesungen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            lesungen.append(args)
+            if len(lesungen) == 1:
+                raise ot.Abbruch("erste Lesung kaputt")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(args, naht=w) == 0
+    aus = capsys.readouterr()
+    assert "eingehaengt" in aus.out + aus.err
+    assert "ohne Eltern-Eintrag" not in aus.out + aus.err
+    assert len(lesungen) == 2 and len(orca_calls(w, "worktree", "set")) == 1
+    flags = () if host is None else ("--environment", host)
+    gelesen = w.orca("worktree", "show", *flags, "--worktree", "path:" + str(pfad))["worktree"]
+    assert gelesen["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + eltern["id"]
+    if fall == "namensvetter":
+        assert w.shows[("hans-mini", ot.norm(fremd["path"]))] == fremd_vorher
+
+
+# RED: Fern-Handweg verschweigt den fehlenden Eltern-Eintrag. Naechster
+# 3202-Fernfehler prueft Handstart, aber keinen Einhaenge-Befehl danach.
+def test_5444_18_fern_ersatz_nennt_einhaengen(welt_5443, monkeypatch, capsys):
+    w = welt_5443
+    original = w.orca
+
+    def orca(*args, **kw):
+        if args[:2] == ("terminal", "create"):
+            raise ot.OrcaAusfall("Fern-Terminal kaputt")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 1
+    text = capsys.readouterr().err
+    assert "Fern-Terminal kaputt" in text and "--ohne-start" in text
+    assert "bei Eltern-Ticket auf GitHub" in text
+    assert "python scripts/orca_ticket.py einhaengen 2700" in text
+    assert text.index("orca agent launch") < text.index("python scripts/orca_ticket.py einhaengen 2700")
+    assert not orca_calls(w, "agent", "launch")
+
+
+# #5444 V-3a-2 Nachbesserung 2, notwendigkeit: muss.
+# Beruehrt: dieses Testmodul und scripts/orca_ticket.py; Abhaengigkeiten:
+# ordner_eltern -> sitzung_vorbereiten; fern_starten -> eltern_nachlauf ->
+# eltern_einhaengen -> kind_einhaengen; kinder_nachhaengen -> finden.
+# Weitere Aenderungen (Nachbar-Tests, Doku, Hooks, Plan): leer.
+# Normalfall: keine weitere Abfrage. Zweiter Eltern-Versuch: 1 (Bauplan V-3),
+# keine Schleife. RED: Bestand parent:null ohne Starter verliert den Set-Handgriff.
+# Naechster 4029_w2_starter_nicht_bestimmbar haelt bisher die alte Warnung fest.
+def test_5444_19_bestand_ohne_starter(wiederholung_4029, capsys):
+    w = wiederholung_4029
+    w.starter_agenten = []
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert "WARNUNG: Kind #2700 Eintrag unveraendert" in text
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in text
+    assert "Starter nicht eingehaengt" in text
+    assert "Handgriff: orca worktree set --worktree" in text
+    assert "--parent-worktree <Starter-Selektor> --json" in text
+    assert "Eltern-Ticket nicht lesbar" not in text and "Eltern-Ziel nicht bestimmbar" not in text
+    assert "python scripts/orca_ticket.py einhaengen" not in text
+    assert not orca_calls(w, "worktree", "set")
+    assert len(parent_aufrufe_5165(w)) == 1
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# RED: Nachlauf behandelt den bekannten Ziel-Klon als fremden Verweis.
+# Naechster 5444_17 kennt das Kind, hat aber keinen alten Klon-Eintrag.
+@pytest.mark.parametrize("eltern", ["oertlich", "parent:null", "starter-schon-richtig"])
+def test_5444_20_zweiter_versuch_kennt_klon(welt_5443, monkeypatch, capsys, eltern):
+    w = welt_5443
+    if eltern == "oertlich":
+        w.github_parent = {"number": 3330}
+        ziel = w.eintrag(3330)["id"]
+    else:
+        ziel = w.starter_wt
+    kind = w.eintrag(2700, "razer", parent="repo-razer::" + w.remote_klon)
+    key = ("razer", ot.norm(kind["path"]))
+    if eltern == "starter-schon-richtig":
+        w.shows[key].update(parentWorktreeId=None, crossStoreLineage={
+            "parent": {"workspaceKey": "worktree:" + ziel}})
+    original = w.gh
+    lesungen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            lesungen.append(args)
+            if len(lesungen) == 1:
+                raise ot.Abbruch("erste Eltern-Lesung kaputt")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert w.shows[key]["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + ziel
+    assert "fremder Eltern-Verweis" not in text and "WARNUNG: Kind #2700" not in text
+    assert ("schon richtig" if eltern == "starter-schon-richtig" else "eingehaengt") in text
+    assert len(lesungen) == 2
+    assert len(orca_calls(w, "worktree", "set")) == (0 if eltern == "starter-schon-richtig" else 1)
+    assert len(orca_calls(w, "agent", "launch")) == 1
+
+
+# RED: belegt auf anderem Rechner ist vor dem Set noch kein Eltern-Eintrag.
+# Naechster 5444_14 bricht nur mit fehlendem GitHub-Eltern-Ordner ab.
+@pytest.mark.parametrize("fall", ["pfad", "create", "erfolg"])
+def test_5444_21_abbruch_vor_fernem_einhaengen(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    eltern = w.eintrag(3330, "hans-mini")
+    if fall == "create":
+        w.create_fehler = True
+    original = w.orca
+
+    def orca(*args, **kw):
+        daten = original(*args, **kw)
+        if fall == "pfad":
+            if args[:2] == ("worktree", "create"):
+                return {"worktree": {}}
+            if args[:2] == ("worktree", "list") and "--environment" not in args and w.angelegt is not None:
+                daten["worktrees"] = w.starter_eintraege
+                # Der Pfad-Nachlese-Snapshot ist vollstaendig, nur das neue Kind fehlt.
+                daten["hostScope"] = {"omittedHostIds": []}
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == (0 if fall == "erfolg" else 1)
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    if fall == "erfolg":
+        kind = w.shows[(None, ot.norm(w.basis_dir / "2700"))]
+        assert kind["crossStoreLineage"]["parent"]["workspaceKey"] == "worktree:" + eltern["id"]
+        assert "WARNUNG: Kind #2700" not in text
+        assert len(orca_calls(w, "worktree", "set")) == 1
+    else:
+        assert ("Pfad nicht lesbar" if fall == "pfad" else "Orca kaputt") in aus.err
+        assert text.count("WARNUNG: Kind #2700 ohne Eltern-Eintrag") == 1
+        assert "Eltern-Ticket #3330" in text
+        assert "python scripts/orca_ticket.py einhaengen 2700" in text
+        assert ("falls der Ordner steht" in text) == (fall == "create")
+        assert not orca_calls(w, "worktree", "set")
+        assert not orca_calls(w, "agent", "launch")
+
+
+# RED: ungueltiger oertlicher Rest sperrt ein echtes Fern-Kind; bei CLOSED
+# erzeugt er eine unnoetige Warnung. Naechster 5444_7 hat nur gueltige Kinder.
+@pytest.mark.parametrize("rest", ["ohne-eintrag", "ohne-pfad", "falscher-zweig"])
+@pytest.mark.parametrize("state", ["OPEN", "CLOSED"])
+def test_5444_22_ortsrest_sperrt_fernes_kind_nicht(welt_5443, capsys, rest, state):
+    w = welt_5443
+    kind = w.eintrag(2701, "razer")
+    pfad = w.basis_dir / "2701"
+    if rest == "ohne-eintrag":
+        pfad.mkdir(parents=True)
+    else:
+        w.eintrag(2701, zweig="refs/heads/main" if rest == "falscher-zweig" else "standard")
+        if rest == "ohne-pfad":
+            pfad.rmdir()  # eigener leerer Wegwerf-Ordner unter tmp_path
+    w.sub_issues = {"nodes": [{"number": 2701, "state": state,
+                              "url": "https://github.com/o/r/issues/2701"}], "totalCount": 1}
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    if state == "OPEN":
+        assert w.shows[("razer", ot.norm(kind["path"]))]["crossStoreLineage"]["parent"]["workspaceKey"] == (
+            "worktree:r::" + str(w.basis_dir / "2700"))
+        assert "Kinder eingehaengt: #2701" in text
+        assert "WARNUNG:" in text and str(pfad) in text
+        assert {"ohne-eintrag": "ohne Orca-Eintrag", "ohne-pfad": "ohne Ordner auf der Platte",
+                "falscher-zweig": "keinen passenden Ticket-Zweig"}[rest] in text
+    else:
+        assert str(pfad) not in text
+        assert "Unter-Ticket nicht eingehaengt" not in text
+
+
+# Nachbesserung 3, notwendigkeit: muss. Betroffen: scripts/orca_ticket.py,
+# dieses Testmodul, docs/tech/SCRIPTS.md, docs/tech/scripts/11c_8_orca_ticket.md.
+# Abhaengigkeiten: kind_einhaengen -> sitzung_vorbereiten/eltern_set_fehler,
+# fern_starten, eltern_einhaengen -> eltern_nachlauf -> ElternWahl.warnung.
+# Weitere Dateien/Hooks/Plan: leer. Keine neue Abfrage oder Grenze.
+# RED: 5444_15 prueft den erlaubten Handgriff nach Set-Ausfall, nicht die
+# ausdrueckliche Sperre bei unbekannter Vorfahren-Kette (alle drei Wege).
+@pytest.mark.parametrize("weg", ["oertlich", "fern", "nachlauf"])
+def test_5444_23_kein_handgriff_bei_gesperrtem_set(welt_5443, monkeypatch, capsys, weg):
+    w = welt_5443
+    fern = weg == "fern"
+    if fern:
+        kind = w.eintrag(2700, "razer")
+    else:
+        pfad = w.basis_dir / "2700"
+        pfad.mkdir(parents=True)
+        w.ziele.append((pfad, "ticket/2700-test"))
+        w.kind_eltern = None
+    original_orca, original_gh = w.orca, w.gh
+    lesungen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            lesungen.append(args)
+            if weg == "nachlauf" and len(lesungen) == 1:
+                raise ot.Abbruch("erste Eltern-Lesung kaputt")
+        return original_gh(*args, **kw)
+
+    def orca(*args, **kw):
+        if args[:2] == ("worktree", "show") and "id:" + w.starter_wt in args:
+            raise ot.OrcaAusfall("Starter-Vorfahren nicht lesbar")
+        return original_orca(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700", *(["--rechner", "razer"] if fern else [])], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert "Vorfahren-Kette unbekannt" in text
+    assert "kein Eltern-Ticket auf GitHub (parent:null belegt)" in text
+    assert "Handgriff:" not in text and "orca worktree set" not in text
+    assert "python scripts/orca_ticket.py einhaengen" not in text
+    assert not orca_calls(w, "worktree", "set")
+    assert len(lesungen) == (2 if weg == "nachlauf" else 1)
+    assert len(orca_calls(w, "agent", "launch")) == 1
+    if fern:
+        assert w.shows[("razer", ot.norm(kind["path"]))]["parentWorktreeId"] is None
+    else:
+        assert w.kind_eltern is None
+
+
+# RED: 5444_2 prueft erfolgreiche zweite Aufloesung, nicht Fremd-/Kreis-Schutz
+# nach erfolgreicher Eltern-Lesung. 5327_36 scheitert erst beim Set, nicht davor.
+@pytest.mark.parametrize("fall", ["fremd", "kreis", "neuanlage-fremd"])
+def test_5444_24_fremder_eintrag_im_zweiten_versuch(welt_5443, monkeypatch, capsys, fall):
+    w = welt_5443
+    w.github_parent = {"number": 3330}
+    neu = fall == "neuanlage-fremd"
+    eltern = w.eintrag(3330, "hans-mini" if neu else None)
+    fremd = "fremd::X:/bestand"
+    if not neu:
+        pfad = w.basis_dir / "2700"
+        pfad.mkdir(parents=True)
+        w.ziele.append((pfad, "ticket/2700-test"))
+        w.kind_eltern = fremd if fall == "fremd" else None
+        if fall == "kreis":
+            w.shows[(None, ot.norm(eltern["path"]))]["parentWorktreeId"] = "r::" + str(pfad)
+    original_gh, original_orca = w.gh, w.orca
+    lesungen = []
+
+    def gh(*args, **kw):
+        if args[:2] == ("issue", "view") and args[-1] == "number,parent":
+            lesungen.append(args)
+            if not neu and len(lesungen) == 1:
+                raise ot.Abbruch("erste Eltern-Lesung kaputt")
+        return original_gh(*args, **kw)
+
+    def orca(*args, **kw):
+        daten = original_orca(*args, **kw)
+        if neu and args[:2] == ("worktree", "create"):
+            w.shows[(None, ot.norm(w.basis_dir / "2700"))]["parentWorktreeId"] = fremd
+        return daten
+
+    monkeypatch.setattr(w, "gh", gh)
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700"], naht=w) == 0
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    assert ("Kreis vermieden" if fall == "kreis" else "fremder Eltern-Verweis") in text
+    assert "WARNUNG: Kind #2700" not in text
+    assert "ohne Eltern-Eintrag" not in text and "noch nicht eingehaengt" not in text
+    assert "python scripts/orca_ticket.py einhaengen 2700" not in text
+    assert not orca_calls(w, "worktree", "set")
+    assert len(lesungen) == (1 if neu else 2)
+    assert len(orca_calls(w, "agent", "launch")) == 1
+    if neu:
+        assert w.shows[(None, ot.norm(w.basis_dir / "2700"))]["parentWorktreeId"] == fremd
+    else:
+        assert w.kind_eltern == (fremd if fall == "fremd" else None)
