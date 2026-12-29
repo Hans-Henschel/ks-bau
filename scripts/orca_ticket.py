@@ -7549,7 +7549,7 @@ def _arbeitsbereich_doppel_erlaubt(eintraege):
             return False
         if isinstance(zweig, str) and TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")):
             return False
-        name = e["path"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        name = norm(e["path"]).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
         if name.isdigit():
             return False
     return ohne_kennung <= 1
