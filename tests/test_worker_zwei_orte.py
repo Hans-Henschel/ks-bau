@@ -306,3 +306,82 @@ def test_herkunft_nicht_lesbar_endet_mit_ergebnis_statt_traceback(orte, tmp_path
     rc = ws._abgekoppelt_starten("aufraeumen", ausgabe=lambda z, **kw: aus.append(z))
     assert rc == ws.EXIT_FEHLSCHLAG and marken == [], aus
     assert any(z.startswith("ERGEBNIS · aufraeumen") for z in aus), aus
+
+
+# Naechster: test_go_nachpruefung_und_sichtung_exportieren_aus_dem_fund_repo; dort antwortet git immer.
+# Rueckverfolgung: Auftrag Audit-Funde Punkt 3 | Ein git-Aussetzer beim Bestimmen des Repos kostet hoechstens den einen Fall
+def test_go_repo_aussetzer_kostet_nur_den_fall(orte, monkeypatch):
+    import go_nachpruefung as gn
+    import go_sichtung_lauf as gs
+    import langfuse_bewertung as lb
+    auftrag, klon = orte
+    # Ohne KS_AUFTRAG_ORT: nur dann fragt das Bestimmen der Repos git nach der Herkunft (Fall aus dem Audit).
+    monkeypatch.setattr(lb, "__file__", str(klon / "scripts" / "langfuse_bewertung.py"))
+    herkunft, aussetzer, exporte, meldungen = [], [True], [], []
+
+    def origin(pfad, *args):
+        herkunft.append(pfad)
+        return (1, "") if aussetzer and aussetzer.pop() else (0, KLON_URL)
+
+    def export(commit, ordner, repo=None):
+        exporte.append(commit)
+        raise ValueError("Ende der Probe")
+
+    monkeypatch.setattr(wurzeln, "_origin_adresse", origin)
+    monkeypatch.setattr(lb, "_stichprobe_git",
+                        lambda args, *, input=None, ort=None: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(gn.gc, "_stand_exportieren", export)
+    monkeypatch.setattr(gn.gc, "_blind_basis_anlegen", lambda lauf: auftrag.parent / "basis" / lauf)
+    monkeypatch.setattr(gn.gc, "_blind_basis_entfernen", lambda basis: None)
+    monkeypatch.setattr(gn, "modell_waehlen", lambda *a, **kw: {"cli": "c", "model": "m"})
+    monkeypatch.setattr(gn, "melden", meldungen.append)
+    monkeypatch.setattr(gs, "ausfall_ablegen", lambda *a: None)
+
+    def fall(nr, sha):
+        return {"metadata": {"pruefung_id": "p%d" % nr, "pruef_platz": 1, "pruef_versuch": 1, "model": "m",
+                             "stand": "sauber", "commit": sha},
+                "expected": {"verdict": "GO", "begruendung": "b", "begruendung_gekuerzt": False},
+                "input": {"prompt": "p", "papier": []}}
+
+    repos = lb.RepoWahl()
+    register = SimpleNamespace(abbruch_laeuft=lambda: False, austragen=lambda slot: None)
+    assert gn.fall_pruefen(fall(1, "aaaa"), register, repos=repos) is False
+    assert exporte == [] and any("p1" in z and "origin" in z for z in meldungen), meldungen
+    assert gn.fall_pruefen(fall(2, "bbbb"), register, repos=repos) is False
+    assert set(exporte) == {"bbbb"}
+    fragen = len(herkunft)
+    assert gn.fall_pruefen(fall(3, "cccc"), register, repos=repos) is False
+    assert len(herkunft) == fragen      # beide Repos nur einmal je Lauf bestimmt
+
+    aussetzer.append(True)
+    exporte.clear()
+    zaehler = {"ausfall": 0}
+    gs.gruppe_sichten(7, [("p1", 1, "k", fall(1, "aaaa")), ("p2", 1, "k", fall(2, "bbbb"))], "m", zaehler)
+    assert set(exporte) == {"bbbb"} and zaehler["ausfall"] == 2, (exporte, zaehler)
+
+
+# Naechster: test_skript_aus_werkzeug_auftrag_aus_auftragsort; dort ist der Stand der Kopie nicht geprueft.
+# Rueckverfolgung: Auftrag Audit-Funde Punkt 4 | vor skriptstand auch im Werkzeug-Ort abrufen
+def test_skriptstand_der_kopie_wird_vorher_abgerufen(orte, monkeypatch):
+    auftrag, klon = orte
+    rufe = []
+
+    class Kopie:
+        def __init__(self, root):
+            self.root = Path(root)
+
+        def git(self, *args):
+            rufe.append((self.root, args[0]))
+            if args == ("rev-parse", "origin/main"):
+                return ("d" if (self.root, "fetch") in rufe else "c") * 40
+            return "c" * 40
+
+    monkeypatch.setattr(ws, "Aussen", Kopie)
+    monkeypatch.setattr(ws, "start_marke_schreiben", lambda *a, **kw: "k")
+    monkeypatch.setattr(ws, "_letzter_lauf", lambda routine: (None, 0))
+    fake = Fake(auftrag, modell="nein")
+    monkeypatch.setattr(fake, "bericht_ablegen", lambda *a, **kw: "1")
+    aus = []
+    ws.starten("aufraeumen", aussen=fake, heute=HEUTE, ausgabe=aus.append)
+    assert [befehl for ort, befehl in rufe if ort.resolve() == klon.resolve()][:1] == ["fetch"], rufe
+    assert "(origin/main %s" % ("d" * 7) in "\n".join(aus), "\n".join(aus)

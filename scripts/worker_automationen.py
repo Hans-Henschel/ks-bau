@@ -35,6 +35,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -694,7 +695,8 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
 # Quelle: Plan #5849 E3 Reihenfolge. Folge: der loeschende Wecker wechselt nur einzeln (--nur).
 NUR_EINZELN = NAMENS_VORSATZ + "orte-raeumen"
 # Unterordner der lokalen Ablage (`ablage_zustand`, Test-Naht KS_ABLAGE_ORDNER). Folge: je Wecker-ID eine Datei
-# mit dem Stand vor der ersten Aenderung; sie wird nie ueberschrieben und nie vom Skript geloescht.
+# mit dem Stand vor der ersten Aenderung; sie wird nie ueberschrieben und nie vom Skript geloescht. Nach einem
+# erfolgreichen `--zurueck` ist sie verbraucht und wird zu `<id>.verbraucht-<Zeitstempel>.json` umbenannt.
 SICHERUNG_ORDNER = "wecker-umstellen"
 # Muessen nach dem Aendern gleich sein (Plan #5849 E3: Zeit, Modell, Ein/Aus, Zeitgrenze).
 GLEICH_FELDER = (("name",), ("rrule",), ("timezone",), ("enabled",), ("missedRunGraceMinutes",), ("agentId",),
@@ -800,16 +802,38 @@ def _sicherung_lesen(kennung):
 
 
 def _sichern(wecker, zusatz="", ausgabe=print):
-    """Stand des Weckers (`_stand`) ablegen; eine vorhandene Datei bleibt unberuehrt."""
+    """Stand des Weckers (`_stand`) exklusiv ablegen. False = die Datei gab es schon; sie bleibt unberuehrt."""
     pfad = _sicherung_pfad(wecker["id"], zusatz)
-    if pfad.exists():
-        return
     daten = dict(_stand(wecker), id=wecker["id"], name=wecker.get("name"))
     pfad.parent.mkdir(parents=True, exist_ok=True)
-    halb = pfad.with_name(pfad.name + ".halb")      # nie eine halbe Datei unter dem gueltigen Namen
-    halb.write_text(json.dumps(daten, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(halb, pfad)
+    # Erst vollstaendig in eine eigene Datei schreiben, dann unter dem gueltigen Namen verlinken: `os.link`
+    # scheitert, wenn es den Namen gibt - das Betriebssystem ueberschreibt nie, und nie steht dort eine halbe Datei.
+    griff, halb = tempfile.mkstemp(prefix=pfad.name + ".", suffix=".halb", dir=pfad.parent)
+    try:
+        with os.fdopen(griff, "w", encoding="utf-8") as datei:
+            json.dump(daten, datei, ensure_ascii=False, indent=1)
+            datei.flush()
+            os.fsync(datei.fileno())
+        try:
+            os.link(halb, pfad)
+        except FileExistsError:
+            return False
+    finally:
+        os.unlink(halb)     # eigene Zwischendatei, nie die Sicherung
     ausgabe("Sicherung · %s" % pfad)
+    return True
+
+
+def _verbrauchen(kennung, stempel, ausgabe):
+    """Ursprungs-Sicherung nach erfolgreichem Zuruecksetzen beiseitelegen (umbenennen ohne Ueberschreiben)."""
+    alt, neu = _sicherung_pfad(kennung), _sicherung_pfad(kennung, ".verbraucht-%s" % stempel)
+    try:
+        os.link(alt, neu)
+        os.unlink(alt)
+    except OSError as exc:
+        raise WorkerFehler("Wecker steht auf der Sicherung, sie ließ sich nicht beiseitelegen: %s · %s"
+                           % (alt, exc)) from exc
+    ausgabe("Sicherung verbraucht, beiseitegelegt · %s" % neu)
 
 
 def _unterschied_ausgeben(name, alt, neu, ausgabe):
@@ -856,7 +880,8 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
     """Bestehende Wecker vom Skript-Pfad des Hauptordners auf die Werkzeug-Kopie umstellen bzw. aus der
     Sicherung zuruecksetzen. Ohne `ausfuehren` nur Anzeige. Umstellen aendert nur Auftragstext und
     Vorpruefung; `zurueck` stellt zusaetzlich Zeitgrenze und Ein/Aus her. Ein nach der Umstellung geaenderter
-    Wecker wird nur mit `nur` zurueckgesetzt; Ausgelassenes oder nicht Zuruecksetzbares ergibt Exit 1."""
+    Wecker wird nur mit `nur` zurueckgesetzt; Ausgelassenes oder nicht Zuruecksetzbares ergibt Exit 1.
+    Ein erfolgreich zurueckgesetzter Wecker verbraucht seine Sicherung; die naechste Umstellung legt eine neue an."""
     try:
         ziel_ordner, aus_kopie = _klon_ziel()
     except wurzeln.WurzelFehler as exc:
@@ -881,7 +906,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         return dict(stand, **{f: stand[f] if stand[f] is None else _pfad_tauschen(stand[f], haupt, ziel)
                               for f in ("prompt", "precheck")})
 
-    plan, ausgelassen, offen = [], False, False
+    plan, am_ziel, ausgelassen, offen = [], [], False, False
     for w in wecker:
         name, alt = w.get("name"), _stand(w)
         if zurueck:
@@ -891,6 +916,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                     ausgabe("%s · keine Sicherung, nichts zurückzusetzen" % name)
                 continue
             if not _abweichungen(alt, gesichert):
+                am_ziel.append(w)
                 continue
             neu, fest = _rueck_ziel(alt, gesichert)
         else:
@@ -935,12 +961,17 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
             raise WorkerFehler("Wecker %r: nicht messbar, Feld %s fehlt (nichts geändert)"
                                % (w.get("name"), ", ".join(fehlt)))
     stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    for w in am_ziel:
+        _verbrauchen(w["id"], stempel, ausgabe)
+    aelter = {}     # id -> Hinweis: die Ursprungs-Sicherung weicht vom Stand vor diesem Lauf ab
     for w, _ in plan:
-        ursprung = _sicherung_lesen(w["id"])
-        if ursprung is None:
-            _sichern(w, ausgabe=ausgabe)
-        elif ursprung != _stand(w):
+        if _sichern(w, ausgabe=ausgabe):
+            continue
+        abstand = _abweichungen(_stand(w), _sicherung_lesen(w["id"]))
+        if abstand:
             _sichern(w, ".%s" % stempel, ausgabe)
+            aelter[w["id"]] = (" · Sicherung ist älter als der Stand vor diesem Lauf, abweichend: %s · dieser Stand: %s"
+                               % (", ".join(a[0] for a in abstand), _sicherung_pfad(w["id"], ".%s" % stempel)))
     geaendert = []
     for w, neu in plan:
         try:
@@ -952,11 +983,14 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         except WorkerFehler as exc:
             raise WorkerFehler(
                 "ANGEHALTEN bei %s · %s · Rückweg: python %s/scripts/worker_automationen.py umstellen --zurueck "
-                "--nur %s --ausfuehren · Sicherung: %s · vorher geändert: %s"
-                % (w.get("name"), exc, ziel, w.get("name"), _sicherung_pfad(w["id"]),
+                "--nur %s --ausfuehren (Achtung: --nur übergeht den Schutz und setzt auch seit der Umstellung "
+                "geänderte Felder auf die Sicherung zurück)%s · Sicherung: %s · vorher geändert: %s"
+                % (w.get("name"), exc, ziel, w.get("name"), aelter.get(w["id"], ""), _sicherung_pfad(w["id"]),
                    ", ".join(geaendert) or "keiner")) from exc
         geaendert.append(w.get("name"))
         ausgabe("geändert und zurückgelesen · %s" % w.get("name"))
+        if zurueck:
+            _verbrauchen(w["id"], stempel, ausgabe)
     ausgabe("%d Wecker geändert." % len(geaendert))
     return ende
 

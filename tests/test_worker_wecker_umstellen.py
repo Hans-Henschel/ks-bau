@@ -214,3 +214,67 @@ def test_ohne_nur_bleibt_orte_raeumen(lage):
     assert klon in orca.stand[0]["prompt"]
     with pytest.raises(WorkerFehler, match="gibt-es-nicht"):
         wau.umstellen(nur="gibt-es-nicht", orca=orca, ausgabe=lambda z: None)
+
+
+# Naechster: test_zurueck_stellt_gleich_her; dort schreibt niemand zwischen Pruefen und Ablegen der Sicherung.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--zurueck` stellt byte-gleich her
+def test_ursprungs_sicherung_wird_nie_ersetzt(lage, monkeypatch):
+    haupt, _, ablage = lage
+    sicherung = ablage / "wecker-umstellen" / "id-1.json"
+    fremd = b'{"von": "anderem Lauf"}'
+    echt = wau._stand
+
+    def dazwischen(w):      # ein zweiter Lauf legt die Sicherung an, waehrend dieser sie vorbereitet
+        sicherung.parent.mkdir(parents=True, exist_ok=True)
+        sicherung.write_bytes(fremd)
+        return echt(w)
+
+    monkeypatch.setattr(wau, "_stand", dazwischen)
+    wau._sichern(wecker(haupt, "KS-Worker-a", 1), ausgabe=lambda z: None)
+    assert sicherung.read_bytes() == fremd
+    assert [p.name for p in sicherung.parent.iterdir()] == ["id-1.json"]
+    sicherung.unlink()      # Wegwerf-Datei dieses Tests
+    monkeypatch.setattr(wau, "_stand", echt)
+
+    def abbruch(*a, **kw):
+        raise OSError("Platte voll")
+
+    monkeypatch.setattr(wau.os, "fsync", abbruch)      # Schreiben bricht ab, bevor die Datei fertig ist
+    with pytest.raises(OSError, match="Platte voll"):
+        wau._sichern(wecker(haupt, "KS-Worker-a", 1), ausgabe=lambda z: None)
+    assert list(sicherung.parent.iterdir()) == []      # nichts Halbes, auch nicht unter dem gueltigen Namen
+
+
+# Naechster: test_zurueck_stellt_gleich_her; dort folgt auf den Rueckweg keine neue Umstellung.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | `--zurueck` stellt byte-gleich her
+def test_zweite_umstellung_nach_rueckweg_hat_neue_sicherung(lage):
+    haupt, _, ablage = lage
+    ursprung = ablage / "wecker-umstellen" / "id-1.json"
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1)])
+    lauf(orca, ausfuehren=True)
+    erste = ursprung.read_bytes()
+    lauf(orca, zurueck=True)      # Trockenlauf verbraucht nichts
+    assert ursprung.read_bytes() == erste
+    lauf(orca, ausfuehren=True, zurueck=True)
+    verbraucht = list(ursprung.parent.glob("id-1.verbraucht-*.json"))
+    assert [p.read_bytes() for p in verbraucht] == [erste] and not ursprung.exists()
+    orca.stand[0]["prompt"] += "\nneue Zeile"
+    orca.stand[0]["enabled"] = False
+    zweiter = copy.deepcopy(orca.stand)
+    lauf(orca, ausfuehren=True)
+    lauf(orca, ausfuehren=True, zurueck=True)
+    assert orca.stand == zweiter
+
+
+# Naechster: test_abweichendes_ruecklesen_ist_laut; dort ist die Sicherung so alt wie der Lauf.
+# Rueckverfolgung: Plan, Etappe E3, Geplante Tests | abweichendes Ruecklesen ist laut
+def test_angehalten_nennt_was_der_rueckweg_ueberschreibt(lage):
+    haupt, _, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1)])
+    lauf(orca, ausfuehren=True)
+    orca.stand[0] = wecker(haupt, "KS-Worker-a", 1, an=False)     # von Hand zurueck und ausgeschaltet
+    orca.verfaelschen = lambda w: w.update(prompt="kaputt")
+    with pytest.raises(WorkerFehler) as fehler:
+        lauf(orca, ausfuehren=True)
+    text = str(fehler.value)
+    assert "--nur" in text and "Sicherung ist älter" in text and "enabled" in text, text
