@@ -909,8 +909,9 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
 
     STAERKE-DISKRIMINATOR ist seit SYS-MODELLKARTE-01 W2 allein die von Hand
     gepflegte Kategorien-Liste (`_kategorie_quelle`), NICHT die gemessene
-    Note: der Schluessel ordnet nach `rang_gesperrt` -> `rang_abgestellt` ->
-    Kategorie-Rang -> (weich, nur Pruefer) Einsatz-Vorzug -> Laeufer-Rang -> Name. Seit
+    Note: der Schluessel ordnet nach `rang_gesperrt` -> `kontingent_hinten` ->
+    `rang_abgestellt` -> Kategorie-Rang -> (weich, nur Pruefer) Einsatz-Vorzug ->
+    Laeufer-Rang -> Name. Seit
     W-LANGFUSE-WERTUNG-ABBAU-1 E1 liest die Funktion keine Wertung mehr; die
     Mess-Felder (`rang_stufe`, `rang_wert`, `meta_key`) gibt es nicht mehr.
 
@@ -928,15 +929,22 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     aus `lies_sperren` oder eine blosse Menge von Konto-Schluesseln. Der Abgleich
     laeuft auf `eintrag["konto"]` (die Route/Wallet), NICHT mehr auf `familie` —
     ein leeres Konto zieht nur SEINE Route nach hinten, nicht die ganze Marke. Wer
-    darin steht, rutscht ans ENDE — **ausgeschlossen wird niemand.** (Traegt ein
+    im Merker steht, rutscht ans ENDE — **der Merker schliesst niemanden aus**
+    (ausser `smoke` in `gegencheck.kandidaten_pruefer`; die Stand-Bewertung
+    `kontingent_stand` filtert leere Konten bereits VOR `sortiere`). (Traegt ein
     Kandidat kein `konto`-Feld, matcht er nie eine Sperre; der Aufrufer reichert
     es an — `gegencheck.py:529`, im Graph `eskalation.py` (Welle B-a).)
+
+    `kontingent_hinten` (SYS-MODELLWAHL-NEU-01 W-MW-2 E3): ein volles Konto mit
+    veraltetem Stand oder unbekanntem Reset bleibt waehlbar, steht aber als
+    zweites Sortiermerkmal hinter den freien (nach `rang_gesperrt`).
 
     `kategorie` (SYS-MODELLKARTE-01 W2): `{(cli, model): {"rang", "einsatz",
     "abgestellt"}}` aus `_kategorie_quelle`. Fehlt das Argument, wird die Liste
     lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
     Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
-    `gesperrt` sind reine 'nach-hinten'-Flags, NIE Ausschluss.
+    `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
+    Merker ist NIE Ausschluss (Stand-Filter und smoke stehen in gegencheck).
     """
     if kategorie is None:
         kategorie = _kategorie_quelle()
@@ -968,13 +976,14 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     # SYS-MODELLKARTE-01 W2: die Kategorien-Liste ist der alleinige Staerke-
     # Diskriminator.
     angereichert.sort(key=lambda e: (
-        e["rang_gesperrt"],                    # 0. Kontingent leer -> ganz hinten
-        e["rang_abgestellt"],                  # 1. abgestellt -> hinter die Aktiven
-        -e["_kat_rang"],                       # 2. Kategorie-Rang (frontier>...>leicht)
-        _einsatz_vorzug(e.get("_kat_einsatz"), rolle),  # 3. weich, nur Pruefer
+        e["rang_gesperrt"],                    # 0. Merker-Sperre -> ganz hinten
+        bool(e.get("kontingent_hinten")),       # 1. voll+alt -> hinter die freien
+        e["rang_abgestellt"],                  # 2. abgestellt -> hinter die Aktiven
+        -e["_kat_rang"],                       # 3. Kategorie-Rang (frontier>...>leicht)
+        _einsatz_vorzug(e.get("_kat_einsatz"), rolle),  # 4. weich, nur Pruefer
         LAEUFER_RANG.get(e.get("cli"),
-                        (str(e.get("cli") or "").strip(), 0)),  # 4. Pi direkt vor OpenCode
-        schluessel(e.get("cli"), e.get("model")),       # 5. Name, Determinismus-Anker
+                        (str(e.get("cli") or "").strip(), 0)),  # 5. Pi direkt vor OpenCode
+        schluessel(e.get("cli"), e.get("model")),       # 6. Name, Determinismus-Anker
     ))
     for e in angereichert:
         e.pop("_kat_rang", None)

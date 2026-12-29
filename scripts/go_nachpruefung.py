@@ -178,8 +178,10 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     melden("kandidaten('pruefer', ausschluss_familien=%r)" % ((fam,),))
     # #3299 R3: die bekannte Art weiterreichen, nicht den Audit-Ersatz verwenden.
     # Das gilt auch fuer go_sichtung, das dieselbe Modellwahl benutzt.
+    statistik = {}
     liste = eskalation.kandidaten("pruefer", ausschluss_familien=(fam,),
-                                 melder=melden, pruef_art=pruef_art)
+                                 melder=melden, pruef_art=pruef_art,
+                                 statistik=statistik)
     karte = gc._pruefkarte()
     freigabe = gc.pruef_verhalten(pruef_art)["freigabe"]
     # Zurueckgestellter Kandidat auf einem leeren Konto (weiche Stellung): erst
@@ -233,6 +235,19 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         melden("alle zulaessigen Kandidaten stehen auf leeren Konten; erster wird "
                "trotzdem versucht")
         return zurueck
+    # Nur auch fuer DIESE Nachpruefung passende, vom Stand entfernte Modelle
+    # begruenden Kontingent (kein zweiter Leser-/Kandidaten-Aufruf).
+    import kontingent_stand
+    bis = kontingent_stand.frueheste_rueckkehr(
+        statistik.get("kontingent_leer", ()),
+        lambda e: e[0] in ("opencode", "pi") and e[1] not in ausgeschlossen
+        and e[2] is not None and e[2] != fam
+        and freigabe in karte.get((e[0], e[1]), {}).get("freigabe", ())
+        and (e[0] != "pi" or gc.treue_faehig("pi", "papiere_und_stand")[0])
+        and not (konten_hart and gc.konto(e[1], cli=e[0]) in gesperrte_konten))
+    if bis is not None:
+        raise ValueError("kein Nachpruefer: Kontingent leer; frueheste Rueckkehr %s"
+                         % kontingent_stand.bis_kurz(bis))
     raise ValueError("kein opencode-Nachpruefer oder belegter pi-Nachpruefer mit Karten-Freigabe " + freigabe)
 
 

@@ -1645,7 +1645,7 @@ def _bau_karte(melder=None):
 
 
 def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
-                       benutzt=None):
+                       benutzt=None, wahl_info=None):
     """Bau-Modell ueber die GETEILTE Rotations-Engine ziehen (opt-in --modellwahl).
 
     `ausschluss` (optional, nur aus --bau-ausschluss): (art, cli, modell) aus
@@ -1682,7 +1682,12 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
       reihum(pool, zuletzt)          -> wer zuletzt baute, ans ENDE
                                         (Modellflexibilitaet: nicht immer dasselbe)
       erstes rang_gesperrt == 0      -> gesperrte Konten UEBERSPRINGEN
+      kontingent_hinten              -> voll+alt bleibt waehlbar, stabil hinten
       alles unter EINEM Schloss ueber zieh("bauer", waehle_fn) (Wahl + Vermerk).
+
+    E3 (SYS-MODELLWAHL-NEU-01 W-MW-2): der Kontingent-Stand wird EINMAL je Zug,
+    VOR `zieh("bauer")` gelesen (`kontingent_stand.lies`) und an
+    `eskalation.kandidaten` hineingereicht; leere Konten ueberspringt die Wahl.
 
     KEIN cli-Vorzug, KEIN Claude-Sonder-Rueckfall, kein Modell bevorzugt/
     benachteiligt (Claude gleichberechtigt IN der freigegebenen Menge) — Hans-Entscheid
@@ -1690,6 +1695,10 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     `reihum` merkt sich Modellnamen bis VERMERK_MAX=8, nicht Wallets — Ziel ist
     Modellflexibilitaet UEBER die geeignete Menge (nicht mehr nur der Claude-Kopf
     der langen Kandidatenliste, der Audit-NO-GO von Welle A).
+
+    `wahl_info` (optional): erhaelt `kontingent_bis` nur, wenn kein Modell
+    frei ist, mindestens ein geeignetes Bau-Konto wegen `leer` fehlt und
+    kein geeignetes Konto ausschliesslich durch das Aufruf-Gedaechtnis fehlt.
 
     Rueckgabe: (cli, model) — oder None, wenn NICHTS geeignet+frei ist (Pool leer,
     nichts fuer Bau freigegeben oder alle geeigneten Konten gesperrt). None fuehrt in
@@ -1710,17 +1719,20 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     import eskalation                                          # noqa: PLC0415
     import model_registry                                      # noqa: PLC0415
     import pruefer_rotation                                    # noqa: PLC0415
+    import kontingent_stand                                    # noqa: PLC0415
 
     karte = _bau_karte(melder=melder)
+    # E3: EIN Leser-Aufruf je Zug der Weiterzieh-Schleife, VOR dem zieh-Schloss;
+    # die Wahl unter dem Schloss bekommt den fertigen Stand hineingereicht.
+    stand = kontingent_stand.lies()
 
-    def waehle_fn(zuletzt):
-        # laeuft UNTER dem zieh-Schloss (Wahl + Vermerk atomar).
-        kand = eskalation.kandidaten("bauer", melder=melder)
+    def bau_filter(kand, melder, *, rueckkehr=False):
+        # Dieselben Bau-Bedingungen fuer freie und kontingent-leere Eintraege.
         pool = [k for k in kand if k.get("cli") in SCHREIBFAEHIGE_CLIS]  # Bau-Filter, KEIN cli-Vorzug
         # Freigabe-Filter: ohne Karten-Eintrag keine Bau-Erlaubnis.
         geeignet = [k for k in pool
                     if _hat_bau_freigabe(karte.get((k.get("cli"), k.get("model")), {}))]
-        if ausschluss is not None:
+        if ausschluss is not None and (not rueckkehr or ausschluss[0] == AUSSCHLUSS_ART_MODELL):
             art, a_cli, a_modell = ausschluss
             # #5420: beide Seiten ueber den Startnamen, sonst kaeme Neon unter einem
             # anderen Platz-Namen zurueck.
@@ -1742,14 +1754,14 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         # W-KONT-BAUSCHLEIFE-1 (Vertrag Punkt 3): das Gedaechnis DIESES Aufrufs —
         # an derselben Stelle wie --bau-ausschluss (danach), vor dem Dedupe,
         # weiter unter dem zieh-Schloss. Laut, nicht still (P0).
-        if leere_konten:
+        if leere_konten and not rueckkehr:
             rest = [k for k in geeignet if k.get("konto") not in leere_konten]
             if len(rest) != len(geeignet):
                 melder("[build:modellwahl] %d Kandidat(en) fallen weg: Konto in diesem "
                        "Aufruf leer gemeldet (%s)"
                        % (len(geeignet) - len(rest), ", ".join(sorted(leere_konten))))
             geeignet = rest
-        if benutzt:
+        if benutzt and not rueckkehr:
             benutzt_start: set[tuple[str, str]] = {(c, model_registry.startname(m)) for c, m in benutzt}
             rest = [k for k in geeignet
                     if (k.get("cli"), model_registry.startname(k.get("model")))
@@ -1758,6 +1770,14 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
                 melder("[build:modellwahl] %d Kandidat(en) fallen weg: Paar in diesem "
                        "Aufruf bereits gebaut" % (len(geeignet) - len(rest)))
             geeignet = rest
+        return geeignet
+
+    def waehle_fn(zuletzt):
+        # laeuft UNTER dem zieh-Schloss (Wahl + Vermerk atomar).
+        statistik = {}
+        kand = eskalation.kandidaten("bauer", melder=melder,
+                                     kontingent=stand, statistik=statistik)
+        geeignet = bau_filter(kand, melder)
         # BASISMODELL-DEDUPE: pro echtem Modell nur EIN Abrufname. Stabile Wahl =
         # der ERSTE in der bestehenden Kandidaten-Ordnung (eskalation.kandidaten
         # ist deterministisch sortiert) — kein Zufall, reproduzierbar. Die Dedupe
@@ -1774,7 +1794,58 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         geordnet = pruefer_rotation.reihum(dedup, zuletzt)             # zuletzt-gebautes ans Ende
         frei = [k for k in geordnet if k.get("rang_gesperrt", 0) == 0]  # gesperrte ueberspringen
         if not frei:
+            # E3: kein freies Modell, mindestens eines wegen leer -> bestehende
+            # Meldung kein_modell_frei, ergaenzt um die frueheste Rueckkehr.
+            leere = [{"cli": cli, "model": model,
+                      "konto": _bau_konto(cli, model), "bis": bis}
+                     for cli, model, _familie, bis
+                     in (statistik.get("kontingent_leer") or [])]
+            sperren = pruefer_rotation.lies_sperren()
+            bis_liste = []
+            # Aufruf-Gedaechtnis und Konto-Ausschluss verhindern die Wahl,
+            # nicht die Prognose eines laut Stand leeren geeigneten Bau-Kontos.
+            # Ein Merker ist dafuer nicht erforderlich; Art modell bleibt draussen.
+            leere_rueckkehr = bau_filter(leere, lambda text: None, rueckkehr=True)
+            for k in leere_rueckkehr:
+                if k["bis"]:
+                    merker = sperren.get(k["konto"], {}).get("bis")
+                    bis = k["bis"]
+                    if merker is not None:
+                        bis = kontingent_stand.zeit_wahl(
+                            [bis, kontingent_stand.merker_zeit(merker)], spaeteste=True)
+                    bis_liste.append(bis)
+            rueckkehr_pool = bau_filter(kand + leere, lambda text: None, rueckkehr=True)
+            # Der Stand kann nur fuer ein Modell auf dem Konto gelten (Agy:
+            # Gemini leer, andere Modelle ungewiss). Merker bleiben konto-weit.
+            laut_stand_leer = {(k["cli"], model_registry.startname(k["model"]))
+                               for k in leere_rueckkehr}
+            # Ein ungesperrtes Konto, das nur benutzt/Art konto ausschliesst,
+            # ist kein Kontingent-Ausfall. Dann waere "alle leer" falsch.
+            alle_kontingent = all(
+                (k.get("cli"), model_registry.startname(k.get("model"))) in laut_stand_leer
+                or sperren.get(k.get("konto"), {}).get("bis") is not None
+                or k.get("konto") in (leere_konten or set())
+                for k in rueckkehr_pool)
+            if bis_liste and alle_kontingent:
+                # Ein in DIESEM Aufruf geleertes Konto verschwindet aus der
+                # Wahl, nicht aus der Rueckkehr-Prognose. Ohne kontingent-leeres
+                # Bau-Konto bleibt die bisherige reine Merker-Meldung erhalten.
+                for k in rueckkehr_pool:
+                    merker = sperren.get(k.get("konto"), {}).get("bis")
+                    if merker is not None:
+                        bis = kontingent_stand.zeit_wahl(
+                            [kontingent_stand.merker_zeit(merker), k.get("bis")],
+                            spaeteste=True)
+                        bis_liste.append(bis)
+                bis = kontingent_stand.bis_kurz(kontingent_stand.zeit_wahl(bis_liste))
+                if wahl_info is not None:
+                    wahl_info["kontingent_bis"] = bis
+                melder("[build:modellwahl] kein_modell_frei: früheste Rückkehr "
+                       "am %s" % bis)
             return None, []                                            # nichts geeignet/frei -> fail-closed
+        # E3: `kontingent_hinten` (voll+alt) bleibt waehlbar, steht aber innerhalb
+        # der freien stabil hinten.
+        frei = sorted(frei, key=lambda k: bool(k.get("kontingent_hinten")))
         wahl = frei[0]                                                  # erstes freies nach reihum
         paar = (wahl["cli"], wahl["model"])
         return paar, [paar]                                            # als neuen 'zuletzt'-Stand vermerken
@@ -2117,11 +2188,12 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
     gestoert = []
     stoerung_zuletzt = False
     while True:
+        wahl_info = {}
         try:
             gewaehlt = _waehle_bau_modell(
                 ausschluss=ausschluss,
                 leere_konten=leere_konten or None,
-                benutzt=benutzt or None)
+                benutzt=benutzt or None, wahl_info=wahl_info)
         except Exception as exc:  # noqa: BLE001 — fail-closed statt roher Traceback
             # Daten-Drift Handliste<->Registry (modellkarte.ModellkarteError) oder
             # ein anderer Ausfall beim Aufloesen des Bau-Modells schlug bisher als
@@ -2137,7 +2209,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             # fail-closed: KEIN Griff auf ein gesperrtes/festes Modell.
             if wahl_bericht is not None:
                 fehler = _wahl_bericht_oder_fehler(
-                    wahl_bericht, {WAHL_BERICHT_FELD_WAHL: WAHL_KEIN_MODELL_FREI})
+                    wahl_bericht, {WAHL_BERICHT_FELD_WAHL: WAHL_KEIN_MODELL_FREI,
+                                   **wahl_info})
                 if fehler:
                     sys.stderr.write(fehler)
             sys.stderr.write(

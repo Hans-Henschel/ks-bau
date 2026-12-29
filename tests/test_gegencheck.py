@@ -1177,6 +1177,41 @@ def test_v244_account_marker_requires_native_limit_stop(art, grund, expected):
     assert gc.ist_anbieter_absage(finding)[0] is expected
 
 
+@pytest.mark.parametrize("text,cli,grund", [
+    ("ChatGPT usage limit reached.", "opencode", "opencode_strukturierter_fehler"),
+    ("The ChatGPT user has reached their Subscription Sharing usage limit.", "pi", "pi_assistant_error"),
+])
+def test_chatgpt_limit_wird_gemerkt(tmp_path, text, cli, grund):
+    """Anders als V2: typisierter ChatGPT-Anfang ohne kontingent-Grund."""
+    finding = dict(cli=cli, model="openai/test", adapter_exit=1, returncode=1,
+                   verdict=None, abbruch_grund=grund,
+                   strukturierter_fehler_art="provider",
+                   strukturierter_fehler_text=text + " " + "x" * 500)
+    assert gc.ist_anbieter_absage(finding) == (True, finding["strukturierter_fehler_text"][:400])
+    pfad = str(tmp_path / "sperren.json")
+    gc._merke_kontingent_sperren([], [finding], pfad=pfad, melder=lambda _: None)
+    from pruefer_rotation import lies_sperren
+    assert "openai" in lies_sperren(pfad=pfad)
+
+
+@pytest.mark.parametrize("text", [
+    "ChatGPT usage limit reached.",
+    "The ChatGPT user has reached their Subscription Sharing usage limit.",
+])
+@pytest.mark.parametrize("feld,art,prefix", [
+    ("note", "provider", ""), ("raw_output", "provider", ""),
+    ("stderr_tail", "provider", ""), ("strukturierter_fehler_text", "local", ""),
+    ("strukturierter_fehler_text", "provider", "Zitat: "),
+    ("strukturierter_fehler_text", "provider", "\n"),
+])
+def test_chatgpt_limit_zitat_wird_nicht_gemerkt(text, feld, art, prefix):
+    finding = dict(cli="pi", model="openai/test", adapter_exit=1, returncode=1,
+                   verdict=None, abbruch_grund="pi_assistant_error",
+                   strukturierter_fehler_art=art)
+    finding[feld] = prefix + text
+    assert gc.ist_anbieter_absage(finding) == (False, "")
+
+
 def test_d2_notbremse_mit_limit_muster_sperrt_dasselbe_konto():
     ausgefallen = {
         "cli": "opencode", "model": "opencode-go/kimi-k3", "adapter_exit": 1,

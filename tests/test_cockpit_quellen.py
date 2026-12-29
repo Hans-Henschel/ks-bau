@@ -2313,7 +2313,7 @@ def test_modell_kandidaten_keine_echte_rotationsmigration(tmp_path, monkeypatch)
     original.write_bytes(b'{"achse":"alt"}')
     aufrufe = []
 
-    def kandidaten(rolle, *, kandidaten_fn, melder, rotation_pfad):
+    def kandidaten(rolle, *, kandidaten_fn, melder, rotation_pfad, kontingent):
         assert cq.os.environ["KS_MODELLE_OHNE_ABLAGE"] == "1"
         assert Path(rotation_pfad) != original
         assert Path(rotation_pfad).read_bytes() == original.read_bytes()

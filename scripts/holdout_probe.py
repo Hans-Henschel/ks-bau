@@ -681,9 +681,18 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
 def _erster_kandidat(slot, ausschluss_familien):
     """Bester Kandidat aus `eskalation.kandidaten(slot, …)`; leer → laut."""
     import eskalation  # noqa: PLC0415
+    statistik = {}
     liste = eskalation.kandidaten(slot,
-                                  ausschluss_familien=tuple(ausschluss_familien or ()))
+                                  ausschluss_familien=tuple(ausschluss_familien or ()),
+                                  statistik=statistik)
     if not liste:
+        import kontingent_stand
+        bis = kontingent_stand.frueheste_rueckkehr(
+            statistik.get("kontingent_leer") or (),
+            lambda e: e[2] not in (ausschluss_familien or ()))
+        if bis is not None:
+            raise RuntimeError("kein %s-Kandidat: Kontingent leer; frueheste Rueckkehr %s"
+                               % (slot, kontingent_stand.bis_kurz(bis)))
         raise RuntimeError("kein %s-Kandidat nach Familien-Ausschluss %s"
                            % (slot, list(ausschluss_familien or ())))
     # #5420: jeder Slot startet unter dem Startnamen.
@@ -793,10 +802,17 @@ def _echter_bestaetiger(arbeit, native):
         cp = subprocess.run(argv, cwd=str(_REPO), capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
         ausgabe = cp.stdout + "\n" + cp.stderr
-        urteile = _parse_gegencheck(ausgabe) or [
-            {"modell": "unbekannt", "verdikt": "AUSFALL",
-             "grund": "Bestätigung nicht beantwortet (gegencheck Exit %s, kein Befund)"
-             % cp.returncode}]
+        urteile = _parse_gegencheck(ausgabe)
+        if not urteile:
+            grund = "Bestätigung nicht beantwortet (gegencheck Exit %s, kein Befund)" % cp.returncode
+            try:
+                report = json.loads(cp.stdout)
+            except ValueError:
+                report = None
+            if isinstance(report, dict) and report.get("nicht_pruefbar") == "kontingent":
+                grund += "; Kontingent: passende Pruefer-Konten leer; frueheste Rueckkehr %s" % (
+                    report.get("kontingent_bis") or "unbekannt")
+            urteile = [{"modell": "unbekannt", "verdikt": "AUSFALL", "grund": grund}]
         return {"urteile": urteile, "dauer_s": round(time.monotonic() - start, 1)}
     return bestaetiger
 

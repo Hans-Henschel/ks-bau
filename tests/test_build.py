@@ -1928,7 +1928,11 @@ def test_ba1_h_ohne_beide_angaben_byte_gleich_und_keine_datei():
     # nur diese eine bekannte Zeile wird ausgenommen, jeder andere HINWEIS faellt weiter auf.
     stderr_ohne_waechter = lauf["ohne_felder"][3].replace(
         "HINWEIS (Kern-Wächter): ausgelassen — kein Repository\n", "")
-    assert "HINWEIS" not in stderr_ohne_waechter, lauf
+    # E3: der Test schaltet den Kontingent-Leser aus; genau dessen bekannte
+    # Zeile ausnehmen, jeder andere HINWEIS faellt weiterhin auf.
+    stderr_ohne_kontingent = stderr_ohne_waechter.replace(
+        "[kontingent] HINWEIS: KS_KONTINGENT_LESEN=aus: nicht gelesen\n", "")
+    assert "HINWEIS" not in stderr_ohne_kontingent, lauf
 
 
 def test_ba1_i_fehlformen_geben_exit_2_ueber_main():
