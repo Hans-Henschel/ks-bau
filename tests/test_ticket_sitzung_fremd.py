@@ -1162,7 +1162,8 @@ def messgrenzen(tmp_path, monkeypatch):
     import orca_ticket as ot
     monkeypatch.setattr(mr, "time", types.SimpleNamespace(time=lambda: MESS_NOW))
     monkeypatch.setattr(mr, "prozess_schnappschuss", list)
-    monkeypatch.setattr(ts.wurzeln, "systemorte", lambda: types.SimpleNamespace(hauptordner=tmp_path / "haupt"))
+    monkeypatch.setattr(ts.wurzeln, "systemorte", lambda: types.SimpleNamespace(
+        hauptordner=tmp_path / "haupt", installierte_kopie=tmp_path / "ks-bau"))
     monkeypatch.setattr(ot, "raeum_liste_lesen", list)
     messdaten_kommando = mr._kommando
     def nur_namen(argv):
@@ -1193,17 +1194,20 @@ def test_n3_liste_und_landungszaehlung_ganze_tagesauswahl(messwelt, messgrenzen,
 
 
 # Plan Landung: Nachbar landung_mit_testfreigabe prueft Ergebnis, nicht
-# Startorte. Neu: Hauptordner statt Ticket-CWD, fehlt Skript => kein Start.
-@pytest.mark.parametrize("vorhanden", [False, True])
-def test_n3_hintergrund_aus_hauptordner(messwelt, messgrenzen, tmp_path, monkeypatch, capsys, vorhanden):
+# Startorte. Neu: installierte Kopie, Hauptordner-CWD; kein Rueckfall.
+# Testgrenze: prueft Startpfad/CWD und fehlendes Skript, nicht das echte Kind.
+@pytest.mark.parametrize("skriptort", ["fehlt", "installiert", "nur_hauptordner"])
+def test_b10_n3_hintergrund_aus_installierter_kopie(messwelt, messgrenzen, tmp_path, monkeypatch, capsys, skriptort):
     from pathlib import Path
 
     import orca_ticket as ot
     haupt = tmp_path / "haupt"
-    skript = haupt / "scripts/messdaten_raeumen.py"
-    if vorhanden:
-        skript.parent.mkdir(parents=True)
-        skript.touch()
+    skript = tmp_path / "ks-bau/scripts/messdaten_raeumen.py"
+    haupt.mkdir(exist_ok=True)
+    if skriptort != "fehlt":
+        vorhanden = skript if skriptort == "installiert" else haupt / "scripts/messdaten_raeumen.py"
+        vorhanden.parent.mkdir(parents=True)
+        vorhanden.touch()
     monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: [{"id": "M1", "mechanik": "messdaten", "stellung": "raeumen", "go": "Test"}])
     monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
     aufrufe = []
@@ -1211,7 +1215,7 @@ def test_n3_hintergrund_aus_hauptordner(messwelt, messgrenzen, tmp_path, monkeyp
         **{**vars(subprocess), "Popen": lambda argv, **kw: aufrufe.append((argv, kw))}))
     ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42", types.SimpleNamespace(status="LANDED"), projekt="RTS-BR")
     out = capsys.readouterr()
-    if vorhanden:
+    if skriptort == "installiert":
         assert len(aufrufe) == 1
         argv, kw = aufrufe[0]
         assert Path(argv[1]) == skript and Path(kw["cwd"]) == haupt
@@ -1376,9 +1380,9 @@ def messkind(messwelt, messgrenzen, tmp_path, monkeypatch):
     from contextlib import redirect_stdout
     andere = tmp_path / "43"
     andere.mkdir()
-    # Hauptordner-Grenze: nur Existenz fuer den Start, Ausfuehrung bleibt
+    # Installations-Grenze: nur Existenz fuer den Start, Ausfuehrung bleibt
     # an der Prozessnaht simuliert und liest nie echte Ticket-/Netzquellen.
-    skript = tmp_path / "haupt/scripts/messdaten_raeumen.py"
+    skript = tmp_path / "ks-bau/scripts/messdaten_raeumen.py"
     skript.parent.mkdir(parents=True, exist_ok=True)
     skript.touch()
     aufrufe = []
@@ -1921,7 +1925,7 @@ import orca_ticket as ot
 # Beispiel 5/9: keine E2-Listenablage mehr; Nachlauf bleibt auch ohne utils lesend.
 sys.modules.pop("utils", None)
 sys.path[:] = [p for p in sys.path if p and Path(p).resolve() != ts.SKRIPTE.parent]
-ts.wurzeln.systemorte = lambda: types.SimpleNamespace(hauptordner=Path(steuer))
+ts.wurzeln.systemorte = lambda: types.SimpleNamespace(hauptordner=Path(steuer), installierte_kopie=Path(steuer) / "ks-bau")
 ot.raeum_liste_lesen = lambda: []
 ts.messdaten_raeumen.prozess_schnappschuss = lambda: []
 ts.messdaten_raeumen.time = types.SimpleNamespace(time=lambda: 2_000_000_000)

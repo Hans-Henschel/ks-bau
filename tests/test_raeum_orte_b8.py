@@ -49,10 +49,11 @@ def _c1():
 def test_b8_liste_ids_o1_c1():
     # Fehler: C1 oder C2 fehlt, C2 steht nicht nach C1, oder es steht ein weiterer (z. B. D:-)Eintrag in der Liste, oder O1 wurde angefasst.
     # C2 ist Hans' Freigabe vom 2026-12-16 fuer D:\Temp (Ziel der Benutzer-Variable TEMP): https://github.com/Hans-Henschel/kalter-stern/issues/4425#issuecomment-7753432404
+    # M1 ist Hans' Freigabe vom 2026-12-28 fuer D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd/RTS-BR (Messdaten, Mechanik messdaten): https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882
     # Fängt nicht: die Werte von C1 und C2.
     orte = _orte()
-    assert [e["id"] for e in orte] == ["O1", "C1", "C2"]
-    assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2"}
+    assert [e["id"] for e in orte] == ["O1", "C1", "C2", "M1"]
+    assert {e["id"] for e in orte if e["laufwerk"] == "D:"} == {"O1", "C2", "M1"}
     assert orte[0] == O1_ERWARTET
 
 

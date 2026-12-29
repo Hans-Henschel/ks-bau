@@ -18,6 +18,107 @@ pytestmark = pytest.mark.schwer(
 NOW = 2_000_000_000  # injizierte Uhr: auch Anlagezeit der Testdateien ist alt
 
 
+# Einschalten M1: Fehler vorab: einzelner Netzfehler beendet bisher den Abruf.
+# Beruehrt: raeum_orte.json, messdaten_raeumen.py, Raeum-Regel, C2-/Messdaten-Tests, 11p.
+# Abhaengigkeiten: orca_ticket.raeum_liste_lesen/freigegeben, Worker und Landung;
+# deren Code unveraendert. Neue Abhaengigkeiten: leer.
+# Naechster Bestand fuer gh-Tests: test_e3_4_gh_fehler_verhindert_jede_wirkung;
+# neu: echte gh_lesen/_kommando-Kette statt vorab werfender gh-Attrappe.
+@pytest.mark.parametrize("fehler", [
+    "context deadline exceeded", "i/o timeout", "TLS handshake timeout",
+    "connection reset by peer", "connection aborted", "connection refused",
+    "An existing connection was forcibly closed by the remote host",
+    "No connection could be made because the target machine actively refused it",
+    "no such host", "temporary failure in name resolution", "Name or service not known",
+    "unexpected EOF",
+    "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+])
+@pytest.mark.parametrize("fehlschlaege", [1, 3])
+def test_m1_gh_netzfehler_wiederholt(monkeypatch, kein_echtes_gh, fehler, fehlschlaege):
+    # Auftrag Punkt 4 / E3-4: Erfolg nach voruebergehendem Fehler, keine echte Pause.
+    aufrufe, pausen = [], []
+    def run(argv, **kwargs):
+        aufrufe.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 1 if len(aufrufe) <= fehlschlaege else 0,
+            stdout=b'{"ok": true}', stderr=fehler.encode())
+    monkeypatch.setattr(mr.subprocess, "run", run)
+    monkeypatch.setattr(mr.time, "sleep", pausen.append)
+    monkeypatch.setattr(mr, "_kommando", kein_echtes_gh)
+    assert mr.gh_lesen("repos/test/probe") == {"ok": True}
+    assert len(aufrufe) == fehlschlaege + 1 and pausen == [5, 15, 45][:fehlschlaege]
+    assert all(a == ["gh", "api", "repos/test/probe"] for a, _ in aufrufe)
+    assert all(k["creationflags"] == (subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+               for _, k in aufrufe)
+
+
+@pytest.mark.parametrize("fehler", [
+    "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 422", "API rate limit exceeded",
+    "HTTP 403: rate limit exceeded; upstream HTTP 503", "anderer Fehler",
+])
+def test_m1_gh_andere_fehler_sofort(monkeypatch, kein_echtes_gh, fehler):
+    # Auftrag Punkt 4: keine Wiederholung fuer Rechte/Abruf-Grenze/andere Fehler.
+    aufrufe = []
+    def run(argv, **kwargs):
+        aufrufe.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=fehler.encode())
+    monkeypatch.setattr(mr.subprocess, "run", run)
+    monkeypatch.setattr(mr.time, "sleep", lambda _: pytest.fail("unerlaubte Pause"))
+    monkeypatch.setattr(mr, "_kommando", kein_echtes_gh)
+    with pytest.raises(mr.NichtPruefbar, match=fehler):
+        mr.gh_lesen("repos/test/probe")
+    assert len(aufrufe) == 1
+
+
+def test_m1_gh_json_sofort(monkeypatch, kein_echtes_gh):
+    # Auftrag Punkt 4: unlesbares JSON ist kein Netzfehler, auch mit TLS-Text.
+    aufrufe = []
+    def run(argv, **kwargs):
+        aufrufe.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"TLS handshake timeout", stderr=b"")
+    monkeypatch.setattr(mr.subprocess, "run", run)
+    monkeypatch.setattr(mr.time, "sleep", lambda _: pytest.fail("JSON wiederholt"))
+    monkeypatch.setattr(mr, "_kommando", kein_echtes_gh)
+    with pytest.raises(json.JSONDecodeError):
+        mr.gh_lesen("repos/test/probe")
+    assert len(aufrufe) == 1
+
+
+def test_m1_gh_dauerfehler_nicht_pruefbar(monkeypatch, kein_echtes_gh):
+    # E3-4 / Auftrag Punkt 4: genau drei Wiederholungen, danach NichtPruefbar.
+    aufrufe, pausen = [], []
+    def run(argv, **kwargs):
+        aufrufe.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"TLS handshake timeout")
+    monkeypatch.setattr(mr.subprocess, "run", run)
+    monkeypatch.setattr(mr.time, "sleep", pausen.append)
+    monkeypatch.setattr(mr, "_kommando", kein_echtes_gh)
+    with pytest.raises(mr.NichtPruefbar, match="TLS handshake timeout"):
+        mr.gh_lesen("repos/test/probe")
+    assert len(aufrufe) == 4 and pausen == [5, 15, 45]
+
+
+def test_m1_gh_dauerfehler_keine_loeschung(auswahl_welt, repos, tmp_path, monkeypatch):
+    # E3-4: echter Retry im Lauf sperrt globale Auswahl ohne Umbenennen/Loeschen.
+    # Naechster: test_e3_4_gh_fehler_verhindert_jede_wirkung; neu: Retry ausgeschoepft.
+    root, runs = auswahl_welt
+    nur_git = mr._kommando
+    aufrufe, pausen = [], []
+    def kommando(argv):
+        if argv[0] == "gh":
+            aufrufe.append(argv)
+            raise mr.NichtPruefbar("gh: Exit 1: TLS handshake timeout")
+        return nur_git(argv)
+    monkeypatch.setattr(mr, "_kommando", kommando)
+    monkeypatch.setattr(mr.time, "sleep", pausen.append)
+    result = mr.lauf({"42": [root]}, repos, tmp_path / "rt", ausfuehren=True,
+                     orte=M1, kern=True, gh=mr.gh_lesen, schnappschuss=list, jetzt=NOW)
+    assert len(aufrufe) == 4 and pausen == [5, 15, 45]
+    assert not result["geraeumt"]
+    assert any("TLS handshake timeout" in w for w in result["warnungen"])
+    assert all((r / "roh.bin").exists() for r in runs)
+    assert not list(root.rglob("*.raeumen"))
+
+
 # Vor Einschalten: Fehler vorab / Planpunkte 1-10, E3-2/3/7/9/10.
 # Beruehrt: Modul, worker_start, Tests, Zeitplan, 11c/11p/Worker-Doku;
 # Konsumenten ticket_sitzung/orca/cockpit/lastwaechter bleiben unveraendert.
@@ -1536,6 +1637,8 @@ def kein_echtes_gh(monkeypatch):
         assert argv[0] == "git", "Tests duerfen kein echtes gh/Netz aufrufen"
         return original(argv)
     monkeypatch.setattr(mr, "_kommando", nur_git)
+    # Neue gh_lesen-Tests nutzen das Original nur hinter ersetztem subprocess.run.
+    return original
 
 
 @pytest.fixture

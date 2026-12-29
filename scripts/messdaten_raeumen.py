@@ -411,7 +411,34 @@ def git(repo, *args):
 
 
 def gh_lesen(endpoint):
-    return json.loads(_kommando(["gh", "api", endpoint]))
+    # Externe Netzgrenze: am 2026-12-27 brach ein Lauf nach 76 Minuten
+    # an einem einzigen TLS-Fehler ab (Auftrag #5401). Drei Wiederholungen,
+    # 5/15/45 s = 65 s zusaetzliche Pausen; kein neues Abruf-Zeitlimit.
+    pausen = (5, 15, 45)
+    for versuch in range(len(pausen) + 1):
+        try:
+            roh = _kommando(["gh", "api", endpoint])
+        except NichtPruefbar as exc:
+            # Nur stderr klassifizieren, nicht einen zufaelligen URL-Teil.
+            fehler = re.split(r": Exit \d+: ", str(exc), maxsplit=1)[-1].lower()
+            status = re.findall(r"\bhttp\s+(\d{3})\b", fehler)
+            dauerhaft = ("rate limit" in fehler or "rate-limit" in fehler
+                         or any(s not in ("500", "502", "503", "504") for s in status))
+            netzfehler = bool(status) or bool(re.search(
+                r"\btimeout\b|\btimed out\b|\bdeadline exceeded\b|"
+                r"\bconnection (?:reset|aborted|refused)\b|"
+                r"\bconnection was forcibly closed\b|\bactively refused it\b|"
+                r"\bno such host\b|\bname resolution\b|\bname or service not known\b|"
+                r"\bcould not resolve host\b|\bunexpected eof\b|"
+                r"\bgetaddrinfo\b|\bhost is unknown\b", fehler))
+            if dauerhaft or not netzfehler or versuch == len(pausen):
+                raise
+            print(f"[FALLBACK_GH_RETRY] Wiederholung {versuch + 1}/3 "
+                  f"nach {pausen[versuch]} s: {exc}", file=sys.stderr)
+            time.sleep(pausen[versuch])
+        else:
+            # JSON-Fehler werden nicht wiederholt, auch bei Netzfehler-Worten.
+            return json.loads(roh)
 
 
 def _cache_lesen(pfad):
