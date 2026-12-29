@@ -801,18 +801,15 @@ def fern_ende_3202(welt, tmp_path, monkeypatch):
 import contextlib
 import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, REPO)
 sys.path.insert(0, str(Path(REPO) / "scripts"))
-from scripts import orca_ticket as ot
-# Auch bei ausgelagerten Bau-Artefakten genau die getestete Bibliotheksfassung nutzen.
-# Kein Schutz ersetzt: das Ersatzprogramm ist die Git/Orca/GitHub-Systemgrenze.
-exec(compile(Path(MODUL_PFAD).read_text(encoding="utf-8"), MODUL_PFAD, "exec"), ot.__dict__)
-ot.ROOT = Path(REPO)
-sys.modules["orca_ticket"] = ot
+# Leichte Orca-Aufrufe laden keine Produkt-Bibliothek. Nur terminal read
+# braucht sie fuer den wirklich transportierten Quelltext.
 STAND = Path(STAND_PFAD)
 PROGRAMM = str(Path(__file__))
 
@@ -830,8 +827,6 @@ def effekt(*args):
     schreiben(s)
 
 class FernNaht:
-    orca = ot.Naht.orca
-
     def prozess(self, argv, cwd, erlaubt=(0,), zeit=None):
         # H6: jeder echte Kindprozess ist begrenzt und ohne Terminal-Eingabe.
         import subprocess
@@ -917,14 +912,10 @@ class FernNaht:
     def board(self):
         effekt("board")
 
-    sitzungen_im = ot.Naht.sitzungen_im
-    sitzung_offen = ot.Naht.sitzung_offen
-
-ot.ORCA_BEFEHL = (sys.executable, PROGRAMM)
-ot.Naht = FernNaht
 args = sys.argv[1:]
 s = lesen()
-if s.get("vor_ort"):
+vor_ort = os.environ.get("KS_TEST_FERN_ORT") == str(STAND)
+if vor_ort:
     # Aufruf aus dem transportierten Quelltext: laeuft am Razer lokal, dort ist "razer"
     # kein gekoppelter Server (echtes Orca: ok:false, Unknown Orca server in --environment).
     s["lokal_calls"].append(args)
@@ -945,7 +936,7 @@ if modus == "offline":
     print(json.dumps({"ok": False, "error": {"code": "remote_runtime_unavailable"}}))
     raise SystemExit(0)
 if args[:2] == ["worktree", "list"]:
-    if not s.get("vor_ort") and "--environment" not in args:
+    if not vor_ort and "--environment" not in args:
         print(json.dumps({"ok": True, "result": {"worktrees": [], "truncated": False,
               "hostScope": {"omittedHostIds": ["other"] if modus == "omitted" else [],
                             "omittedHostSelectors": []}}}))
@@ -990,12 +981,23 @@ elif args[:2] == ["terminal", "create"]:
     schreiben(s)
     result = {"terminal": {"handle": "test-ende"}}
 elif args[:2] == ["terminal", "read"]:
+    # Genau die getestete Fassung einmal laden (kein Import plus zweites exec).
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scripts.orca_ticket", MODUL_PFAD)
+    ot = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ot
+    sys.modules["orca_ticket"] = ot
+    spec.loader.exec_module(ot)
+    ot.ROOT = Path(REPO)
+    FernNaht.orca = ot.Naht.orca
+    FernNaht.sitzungen_im = ot.Naht.sitzungen_im
+    FernNaht.sitzung_offen = ot.Naht.sitzung_offen
+    ot.ORCA_BEFEHL = (sys.executable, PROGRAMM)
+    ot.Naht = FernNaht
     # Fuehrt GENAU den transportierten Funktionsquelltext aus (kein vorgefertigtes Gruen).
     kodiert = re.search(r"b64decode\\(''([A-Za-z0-9+/=]+)''\\)", s["command"]).group(1)
     aus = io.StringIO()
     exitcode = 0
-    s["vor_ort"] = True
-    schreiben(s)
     with contextlib.redirect_stdout(aus), contextlib.redirect_stderr(aus):
         try:
             # Neue lesende Standardbibliotheks-Naht bleibt in derselben virtuellen Git-Welt.
@@ -1012,7 +1014,9 @@ elif args[:2] == ["terminal", "read"]:
                     ergebnis.stdout = ergebnis.stdout.replace('\\0', '\\n')
                 return ergebnis
 
-            with patch('subprocess.run', side_effect=fern_run):
+            # Der lokale Ort lebt nur in diesem Prozess und seinen Kindern.
+            # Selbst ein harter Abbruch hinterlaesst keinen globalen Stand.
+            with patch.dict(os.environ, {"KS_TEST_FERN_ORT": str(STAND)}), patch('subprocess.run', side_effect=fern_run):
                 exec(base64.b64decode(kodiert), {})
         except SystemExit as exc:
             # #867 Befund 2: der transportierte Code faengt Ausnahmen selbst (KS_ENDE_FEHLER-Zeile)
@@ -1021,9 +1025,6 @@ elif args[:2] == ["terminal", "read"]:
         except Exception as exc:
             print(type(exc).__name__ + ": " + str(exc))
             exitcode = 1
-    s = lesen()
-    s["vor_ort"] = False
-    schreiben(s)
     result = {"terminal": {"tail": aus.getvalue().splitlines() + ["KS_ENDE_EXIT " + str(exitcode)],
                            "nextCursor": 1, "status": "running"}}
 elif args[:2] != ["terminal", "close"]:
@@ -1118,6 +1119,31 @@ def test_e712f_fernweg_zustand_wechselt_nach_sitzungen_teilen(fern_ende_3202, ca
     else:
         assert "Kind arbeitet wieder" in err
         assert "laeuft noch" not in err
+
+
+def test_5982_abgebrochener_fernlauf_laesst_attrappe_benutzbar(fern_ende_3202):
+    """Naechster: test_e712f_fernweg_lesungen_tragen_umgebung.
+
+    Neu: harter Abbruch von terminal read darf den virtuellen Ort nicht fuer
+    spaetere close-/Lese-Aufrufe festhalten. H1: os._exit nur im gehaltenen Kind;
+    H6/V1: echte Prozessgrenze ist hier das gepruefte Verhalten, Deckel bleibt 30 s.
+    """
+    import base64
+
+    f = fern_ende_3202
+    code = base64.b64encode(b"import os; os._exit(23)").decode("ascii")
+    f.konfigurieren(command="b64decode(''" + code + "'')")
+    p = subprocess.run([*ot.ORCA_BEFEHL, "terminal", "read", "--environment", "razer"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=30, **verborgen_kwargs())
+    assert p.returncode == 23, p.stdout + p.stderr
+    f.welt.orca("terminal", "close", "--environment", "razer")
+    f.welt.orca("agent", "list", "--environment", "razer")
+    s = f.lesen()
+    assert "vor_ort" not in s
+    assert s["calls"][-2:] == [["terminal", "close", "--environment", "razer", "--json"],
+                               ["agent", "list", "--environment", "razer", "--json"]]
+    assert s["lokal_calls"] == []
 
 
 def test_e712f_fernweg_lesungen_tragen_umgebung(fern_ende_3202):
@@ -14588,7 +14614,7 @@ def test_5445_5_fern_auf_der_aufrufer_seite(fern_ende_3202, abschluss_5445, caps
     f.konfigurieren(modus=modus)
     def geschlossen():
         s = f.lesen()
-        assert s["state"] == "CLOSED" and not s["vor_ort"]
+        assert s["state"] == "CLOSED" and "vor_ort" not in s
         return s["state"]
     a = abschluss_5445(f.welt, zustand=geschlossen)
     assert run(f.welt, "--rechner", "razer", "--hans-wort", "schliessen") == (0 if modus == "ok" else 1)

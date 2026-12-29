@@ -1,0 +1,171 @@
+"""Orca-Sperre der Tests (#5982), nur Standardbibliothek im Prozess-Waechter.
+
+Faengt: Popen/run im Test-Prozess (auch verschluckte Ausnahmen), Python-Kinder
+mit geerbter Umgebung, PATH/which und LOCALAPPDATA-Rueckfall im Test-Prozess.
+Faengt nicht: Kinder mit vollstaendig ersetzter Umgebung oder absolutem
+Orca-Pfad; native Starts ausserhalb subprocess, Shell-Kommandoketten. Keine
+Sandbox gegen absichtliche Umgehung. Eigene Attrappen bleiben erlaubt.
+Einrichtung/Launcher/Journal einmal pro Worker, kein Prozess/Dateibau je Test.
+Windows: echter EXE-Sperr-Ersatz, nicht nur CMD (CreateProcess sucht keine CMD).
+Dafuer wird der mit pip ausgelieferte distlib-Launcher benutzt; fehlt er, ist
+bereits die Einrichtung laut rot, niemals ein ungeschuetzter Testlauf.
+"""
+import inspect
+import io
+import json
+import ntpath
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+_WHICH = shutil.which
+_SIGNATURE = inspect.signature(subprocess.Popen.__init__)
+_NAMEN = {"orca", "orca.exe", "orca.cmd"}
+
+
+def norm(pfad):
+    return os.path.normcase(str(Path(pfad).resolve()))
+
+
+def echte_pfade(umgebung):
+    """Vor jeder Umlenkung alle PATH-Treffer und die Installation festhalten."""
+    pfade = set()
+    for ordner in umgebung.get("PATH", "").split(os.pathsep):
+        for name in _NAMEN:
+            kandidat = Path(ordner.strip('"')) / name
+            if kandidat.is_file():
+                pfade.add(norm(kandidat))
+    lokal = umgebung.get("LOCALAPPDATA")
+    if lokal:
+        basis = Path(lokal) / "Programs" / "orca" / "resources" / "bin"
+        pfade.update(norm(basis / name) for name in _NAMEN)
+    return pfade
+
+
+def launcher_anlegen(ordner, code):
+    """Einmaliger Launcher. Format wie pip._vendor.distlib.scripts._write_script."""
+    ordner = Path(ordner)
+    ordner.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        from pip._vendor import distlib
+        arch = "-arm" if platform.machine().lower() == "arm64" else ""
+        bits = "64" if sys.maxsize > 2**32 else "32"
+        vorlage = Path(distlib.__file__).parent / ("t" + bits + arch + ".exe")
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archiv:
+            archiv.writestr("__main__.py", code)
+        ziel = ordner / "orca.exe"
+        ziel.write_bytes(vorlage.read_bytes() + ('#!"' + sys.executable + '"\n').encode() + stream.getvalue())
+    else:
+        ziel = ordner / "orca"
+        ziel.write_text("#!" + sys.executable + "\n" + code, encoding="utf-8")
+        ziel.chmod(0o755)
+    return ziel
+
+
+class OrcaSperre:
+    def __init__(self, echte, journal, ersatz=None):
+        self.echte = set(echte)
+        self.ersatz = norm(ersatz) if ersatz else None
+        self.journal = Path(journal)
+        self.position = 0
+        self.versuche = []
+
+    def init_bauen(self, original):
+        def init(prozess, *a, **k):
+            args = a[0] if a else k.get("args")
+            programm = args[0] if isinstance(args, (list, tuple)) and args else args
+            executable = a[2] if len(a) > 2 else k.get("executable")
+            for kandidat in (programm, executable):
+                if kandidat is None:
+                    continue
+                if isinstance(kandidat, (str, bytes, os.PathLike)):
+                    kandidat = os.fsdecode(kandidat)
+                else:
+                    continue
+                if isinstance(args, str) and kandidat == programm:
+                    teile = shlex.split(kandidat, posix=os.name != "nt")
+                    kandidat = teile[0].strip('"') if teile else ""
+                if ntpath.basename(kandidat).lower() not in _NAMEN:
+                    continue  # Nur dieser Vergleich fuer normale Prozessstarts.
+                gebunden = _SIGNATURE.bind(prozess, *a, **k).arguments
+                env = gebunden.get("env")
+                env = os.environ if env is None else env
+                cwd = gebunden.get("cwd")
+                if ntpath.dirname(kandidat):
+                    weg = Path(kandidat)
+                    if not weg.is_absolute() and cwd:
+                        weg = Path(cwd) / weg
+                    gefunden = norm(weg) if weg.is_file() else None
+                else:
+                    # CreateProcess sucht bei nacktem orca ohne Shell nur EXE,
+                    # nicht die von shutil.which ebenfalls gelieferte CMD.
+                    suche = "orca.exe" if os.name == "nt" and kandidat.lower() == "orca" and not gebunden.get("shell", False) else kandidat
+                    treffer = _WHICH(suche, path=env.get("PATH", ""))
+                    gefunden = norm(treffer) if treffer else None
+                if gefunden is None or gefunden == self.ersatz or gefunden in self.echte:
+                    meldung = "ORCA-SPERRE: Test=%s Programm=%r Argumente=%r" % (
+                        os.environ.get("PYTEST_CURRENT_TEST", "collection/setup"), kandidat, args)
+                    self.versuche.append(meldung)
+                    raise RuntimeError(meldung)
+            return original(prozess, *a, **k)
+        return init
+
+    def pruefen(self):
+        """Verbraucht Versuche seit der letzten Pruefung, auch bei gefangener Exception."""
+        meldungen = self.versuche[:]
+        self.versuche.clear()
+        if self.journal.exists() and self.journal.stat().st_size != self.position:
+            with self.journal.open("r", encoding="utf-8") as datei:
+                datei.seek(self.position)
+                meldungen.extend(zeile.rstrip() for zeile in datei)
+                self.position = datei.tell()
+        return meldungen
+
+
+def einrichten():
+    """Konfigurationszeit: vor Collection, vor Test-Monkeypatches und Umgebungen."""
+    vorher = dict(os.environ)
+    echte = echte_pfade(vorher)
+    temporaer = tempfile.TemporaryDirectory(prefix="ks-orca-sperre-")
+    ordner = Path(temporaer.name)
+    journal = ordner / "versuche.jsonl"
+    journal.touch()
+    code = (
+        "import json, os, sys\n"
+        "meldung = 'ORCA-SPERRE: Test=%s Programm=%r Argumente=%r' % "
+        "(os.environ.get('PYTEST_CURRENT_TEST', 'Kindprozess'), sys.argv[0], sys.argv[1:])\n"
+        f"with open({str(journal)!r}, 'a', encoding='utf-8') as datei:\n"
+        "    datei.write(json.dumps(meldung) + chr(10))\n"
+        "print(meldung, file=sys.stderr)\n"
+        "sys.exit(97)\n")
+    ersatz = launcher_anlegen(ordner, code)
+    sperre = OrcaSperre(echte, journal, ersatz)
+    original = subprocess.Popen.__init__
+    subprocess.Popen.__init__ = sperre.init_bauen(original)
+    echt_ordner = {norm(Path(p).parent) for p in echte}
+    path = [p for p in vorher.get("PATH", "").split(os.pathsep)
+            if norm(p.strip('"')) not in echt_ordner]
+    os.environ["PATH"] = str(ordner) + os.pathsep + os.pathsep.join(path)
+    # Standard-Naht verhindert den Installations-Rueckfall auch in erbenden Kindern.
+    # Eine ausdruecklich konfigurierte eigene Attrappe bleibt unveraendert.
+    roh = vorher.get("KS_ORCA_BIN", "").strip()
+    befehl = json.loads(roh)[0] if roh.startswith("[") else roh
+    if not befehl or norm(befehl) in echte or befehl.lower() in _NAMEN:
+        os.environ["KS_ORCA_BIN"] = str(ersatz)
+
+    def abbauen():
+        subprocess.Popen.__init__ = original
+        for name in ("PATH", "KS_ORCA_BIN"):
+            if name in vorher:
+                os.environ[name] = vorher[name]
+            else:
+                os.environ.pop(name, None)
+        temporaer.cleanup()
+    return sperre, abbauen
