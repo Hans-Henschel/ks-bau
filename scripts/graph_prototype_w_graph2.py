@@ -6134,16 +6134,19 @@ def erstwahl(rolle, profil):
             import kontingent_stand
             import pruefer_rotation
             sperren = pruefer_rotation.lies_sperren()
+            # Der Stand gilt je Modell (Agy: nur Gemini), der Merker
+            # weiterhin fuer das ganze Konto. Erst je Paar kombinieren.
             rueckkehr = {}
             for cli, model, _familie, bis in statistik["kontingent_leer"]:
-                konto = model_registry.konto(model, cli)
-                rueckkehr[konto] = kontingent_stand.zeit_wahl(
-                    [rueckkehr.get(konto), bis], spaeteste=True)
+                paar = (cli, model_registry.startname(model))
+                rueckkehr[paar] = kontingent_stand.zeit_wahl(
+                    [rueckkehr.get(paar), bis], spaeteste=True)
             for k in kand:
-                rueckkehr.setdefault(k["konto"], None)
-            for konto, bis in rueckkehr.items():
+                rueckkehr.setdefault((k["cli"], model_registry.startname(k["model"])), None)
+            for (cli, model), bis in rueckkehr.items():
+                konto = model_registry.konto(model, cli)
                 merker = sperren.get(konto, {}).get("bis")
-                rueckkehr[konto] = kontingent_stand.zeit_wahl(
+                rueckkehr[(cli, model)] = kontingent_stand.zeit_wahl(
                     [bis, kontingent_stand.merker_zeit(merker)], spaeteste=True)
             zeit = kontingent_stand.zeit_wahl(rueckkehr.values())
             bis = kontingent_stand.bis_kurz(zeit) or "unbekannt"
@@ -7207,9 +7210,27 @@ def treue_node(state: GraphState) -> dict:
               and _kontingent_ausfall_text(report)):
             # Kein Pruefer gestartet: bekannter Kontingent-Halt, kein defektes
             # JSON und kein aussichtsloser zweiter Aufruf.
-            return _treue_halt("Treue-Station: " + _kontingent_ausfall_text(report),
-                               treue_returncode=rc, treue_report=report,
-                               treue_geprueft_von="0 von 2")
+            grund = "Treue-Station: " + _kontingent_ausfall_text(report)
+            extra = {}
+            if versuche:
+                vorher = versuche[-1]["report"]
+                grund += "; geantwortet im vorherigen Versuch: " + vorher["geprueft_von"]
+                for p in vorher["pruefer"]:
+                    if p["abbruch_grund"] is not None or not p["auswertbar"]:
+                        grund += "; Platz %s (%s): %s\n%s" % (
+                            p["platz"], p["model"], p["abbruch_grund"], p["raw_output"])
+                versuche.append({"returncode": rc, "report": report,
+                                 "stdout": result.stdout, "stderr": result.stderr})
+                try:
+                    berichte = _treue_bericht_ablegen(state, cmd, versuche)
+                except (OSError, UnicodeError) as exc:
+                    berichte = None
+                    grund += " — Treue-Berichte nicht vollständig ablegbar: " + str(exc)
+                else:
+                    sys.stderr.write("[VORFELD-TREUE] Berichte: %s\n" % berichte)
+                extra["treue_berichte"] = berichte
+            return _treue_halt(grund, treue_returncode=rc, treue_report=report,
+                               treue_geprueft_von="0 von 2", **extra)
         elif not (isinstance(report, dict) and report.get("verb") == "treue"
                   and report.get("geprueft_von") in ("0 von 2", "1 von 2", "2 von 2")
                   and isinstance(report.get("pruefer"), list)

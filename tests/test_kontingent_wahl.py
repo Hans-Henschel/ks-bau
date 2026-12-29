@@ -124,6 +124,94 @@ def _ersatz_entscheidung(rep):
     return es._entscheide_kern(st, rep, "pruefung", jetzt=1001.0)
 
 
+# Runde vierundzwanzig: notwendigkeit muss. Schreibstellen: dieser Test und
+# graph_prototype_w_graph2.erstwahl/treue_node. Abhaengigkeiten (nur lesen):
+# eskalation.kandidaten, kontingent_stand, model_registry, pruefer_rotation,
+# _treue_bericht_ablegen. Weitere Schreibstellen: leer.
+def test_erstwahl_rueckkehr_je_modell_nicht_je_konto(monkeypatch, welt):
+    # Anders als der vorhandene Merker-Test teilen sich hier zwei Modelle
+    # dasselbe Konto, aber nur Gemini hat einen laut Stand leeren Vorrat.
+    anderes = ("agy", "agy/claude-x")
+    zeile = _zeile(anbieter="Agy (Gemini)", reset_in_h=10)
+    monkeypatch.setitem(FAM, anderes[1], "anthropic")
+    monkeypatch.setitem(KARTE, anderes, {
+        "freigabe": {"pruefung", "bau"}, "basismodell": anderes[1]})
+    reset = ks._zeit(zeile["reset"])
+    merker = reset - timedelta(hours=5)
+    _leser(monkeypatch, _stand(zeile))
+    monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {
+        mr.konto(C[1], C[0]): {"bis": merker.timestamp()}})
+    original = es.kandidaten
+
+    def kandidaten(rolle, **kw):
+        kw["kandidaten_fn"] = lambda: _paare([C, anderes])
+        return original(rolle, **kw)
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    profil = {"aktiv": True, "stationen": {"bauer": {"erstwahl": True}}}
+    with pytest.raises(gp.ErstwahlKontingentLeer) as exc:
+        gp.erstwahl("bauer", profil)
+    assert "frueheste Rueckkehr " + ks.bis_kurz(merker) in str(exc.value)
+    assert ks.bis_kurz(reset) not in str(exc.value)
+
+
+@pytest.mark.parametrize("frueherer_versuch", [False, True])
+@pytest.mark.parametrize("ablage_fehler", [False, True])
+def test_treue_kontingent_halt_behaelt_ersten_bericht(
+        monkeypatch, welt, frueherer_versuch, ablage_fehler):
+    # Der bisherige Stationstest prueft nur den sofortigen Kontingent-Halt.
+    # Hier wird vorher eine echte Teilantwort durch den Knoten transportiert.
+    import kontra  # vor dem Patch der Prozessgrenze laden
+    assert kontra is not None
+    monkeypatch.setattr(gp, "_pruef_kommentar_pflicht", lambda state: False)
+    monkeypatch.setattr(gp, "_treue_ablage_ordner", lambda: welt)
+    vorher = {"verb": "treue", "geprueft_von": "1 von 2", "pruefer": [
+        {"platz": 0, "model": A[1], "auswertbar": True,
+         "abbruch_grund": None, "raw_output": "Vollstaendige erste Antwort"},
+        {"platz": 1, "model": B[1], "auswertbar": False,
+         "abbruch_grund": "kontingent_erschoepft", "raw_output": "Limit"}]}
+    halt = {"verb": "treue", "geprueft_von": "0 von 2", "pruefer": [],
+            "nicht_pruefbar": "kontingent", "kontingent_bis": "2026-12-31 03:00 CET"}
+    folge = ([(2, vorher)] if frueherer_versuch else []) + [(1, halt)]
+    aufrufe = []
+
+    def run(cmd, **kw):
+        rc, report = folge[len(aufrufe)]
+        aufrufe.append(cmd)
+        return subprocess.CompletedProcess(cmd, rc, json.dumps(report), "")
+
+    if ablage_fehler:
+        def ablegen(*args):
+            raise OSError("Test-Ablagefehler")
+        monkeypatch.setattr(gp, "_treue_bericht_ablegen", ablegen)
+    monkeypatch.setattr(gp.subprocess, "run", run)
+    st = _state(vorfeld_tor_scharf=True, workspace_root=str(welt), plan_docs=[],
+                konzept_doc="konzept.md", hauptplan_doc="hauptplan.md")
+    result = gp.treue_node(st)
+    assert len(aufrufe) == len(folge)
+    assert gp.route_nach_treue({**st, **result}) == gp.END
+    assert result["treue_returncode"] == 1
+    assert result["treue_report"] == halt
+    assert result["treue_geprueft_von"] == "0 von 2"
+    grund = result["vorfeld_block_grund"]
+    assert "Kontingent" in grund and halt["kontingent_bis"] in grund
+    if not frueherer_versuch:
+        assert "treue_berichte" not in result
+        assert "Test-Ablagefehler" not in grund
+    else:
+        assert "vorherigen Versuch: 1 von 2" in grund
+        assert "kontingent_erschoepft" in grund
+        if ablage_fehler:
+            assert result["treue_berichte"] is None
+            assert "Test-Ablagefehler" in grund
+        else:
+            ablage = json.loads(Path(result["treue_berichte"]).read_text(encoding="utf-8"))
+            assert ablage["versuche"] == [
+                {"returncode": rc, "report": report,
+                 "stdout": json.dumps(report), "stderr": ""} for rc, report in folge]
+            assert ablage["argv"] == aufrufe[0] == aufrufe[1]
+
+
 # Runde achtzehn: notwendigkeit muss. Schreibstellen: dieser Test,
 # eskalation._entscheide_kern, gegencheck.kandidaten_pruefer,
 # build._waehle_bau_modell, graph.gegencheck_node/kontra_node.
