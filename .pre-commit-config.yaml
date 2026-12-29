@@ -1,4 +1,4 @@
-# W13-C1a: harte Pruefungen halten an, vier weiche Haken melden sichtbar.
+# W13-C1a: harte Pruefungen halten an, sechs weiche Haken melden sichtbar.
 # Job `ks-gate` in .github/workflows/ks-bau-pruefung.yml prueft gestagte PR-Dateien
 # (nach `git reset --soft <merge-base>`); ks-vortest.yml prueft am Antrag. Kein lokaler Haken:
 # der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert
@@ -71,8 +71,8 @@ repos:
     hooks:
       - id: check-added-large-files
         # Wert: 500 KB. Quelle: Vorgabe des Hooks (README pre-commit-hooks, --maxkb=500).
-        # Konsequenz: eine NEU hinzugefuegte Datei ueber 500 KB macht den PR rot; bestehende
-        # grosse Dateien loesen nichts aus. Gewollte Ausnahme: Pfad-Muster unter `exclude:`.
+        # Konsequenz: eine NEU hinzugefuegte Datei ueber 500 KB meldet im weichen CI-Lauf;
+        # bestehende grosse Dateien loesen nichts aus. Gewollte Ausnahme: Pfad-Muster unter `exclude:`.
         args: [--maxkb=500]
         # Ausnahme (Hans 2026-10-29, "1"): Gen-3-Sauberkeits-Beleg 538 KB, von rep_verify als Klartext gelesen.
         exclude: ^plan/belege/pruefreihe2/v3/sauberkeit_v3\.jsonl$

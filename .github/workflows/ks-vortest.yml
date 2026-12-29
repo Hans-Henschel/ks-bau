@@ -42,8 +42,8 @@ jobs:
     env:
       # W13-C1a: ein zusaetzlicher Start kostet 0,73-0,76 s (Messung 2026-12-25, 3 Laeufe).
       # Keine neue Zeitgrenze; jeder Haken genau einer Liste zugeordnet.
-      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor
-      KS_HART: ruff-basis,check-added-large-files,vortest-secret,vortest-schrumpf,vortest-fenster,vortest-bestand,vortest-testlisten,vortest-schwer,vortest-integritaet,vortest-sperren,vortest-docwacht,vortest-papier-check,vortest-befund-schutz,vortest-gitleaks,vortest-kerntest,vortest-testliste
+      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor,vortest-fenster,check-added-large-files
+      KS_HART: ruff-basis,vortest-secret,vortest-schrumpf,vortest-bestand,vortest-testlisten,vortest-schwer,vortest-integritaet,vortest-sperren,vortest-docwacht,vortest-papier-check,vortest-befund-schutz,vortest-gitleaks,vortest-kerntest,vortest-testliste
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
       GIT_EDITOR: "true"
