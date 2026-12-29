@@ -206,26 +206,54 @@ def test_gemeinsam_blendet_haeufige_woerter_aus():
     assert ot.anzeige_gemeinsam(set(df), df, 100) == ["a", "c", "e"]
 
 
-# --- E2: Halt vor dem Anlegen ---------------------------------------------------------------------------------
+# --- E2: Meldung vor dem Anlegen ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("flags", [[], ["--eigenstaendig"], ["--eigenstaendig", "--trotz", "3236"]])
+def test_auf_titel_treffer_meldet_und_legt_an(w, capsys, flags):
+    # W13-D4: Anlage darf weder bei Treffern noch bei unvollstaendigem --trotz halten.
+    w.offene_liste = liste() + [ticket(3700, TITEL_3639, eltern=3236)]
+    assert ot.main(["auf", "--titel", TITEL_3639, *flags], naht=w) == 0
+    err = capsys.readouterr().err
+    assert "3700" in err and "gh issue edit <neu> --parent <nr>" in err
+    assert "Nichts angelegt" not in err and "nichts angelegt" not in err
+    assert next(c for c in w.log if c[0] == "ticket") == ("ticket", None, TITEL_3639, None, None)
+    if "--trotz" in flags:
+        assert "fehlt: #3700" in err
+        assert "Neue Treffer unter bereits gesehenem #3236: #3700" in err
+        assert "  #3236 " not in err  # gesehene Wurzel nicht erneut ausfuehrlich melden
+
+
+@pytest.mark.parametrize("antwort", [ot.Abbruch("HTTP 502"), "kein json", [{"number": 1}]])
+def test_auf_titel_suche_ausgefallen_meldet_und_legt_an(w, capsys, antwort):
+    # W13-D4: nur die ausgefallene Treffersuche wird weich; Anlage bleibt echt.
+    if isinstance(antwort, BaseException):
+        w.liste_fehler = antwort
+    else:
+        w.offene_liste = antwort
+    assert ot.main(["auf", "--titel", TITEL_3639], naht=w) == 0
+    err = capsys.readouterr().err
+    assert "Treffersuche ausgefallen:" in err and "Nichts angelegt" not in err
+    assert next(c for c in w.log if c[0] == "ticket") == ("ticket", None, TITEL_3639, None, None)
+
 
 def test_auf_titel_treffer_ohne_flag_exit4_nichts_angelegt(w, capsys):
-    """T7: Treffer ohne `--eltern`/`--eigenstaendig` -> Exit 4, nichts angelegt, kein Ordner, kein Start."""
+    """T7, V7 W13-D4: der fruehere Exit-4-Halt ist jetzt eine Meldung mit Anlage."""
     w.offene_liste = liste()
-    assert ot.main(["auf", "--titel", TITEL_3639], naht=w) == 4
+    assert ot.main(["auf", "--titel", TITEL_3639], naht=w) == 0
     err = capsys.readouterr().err
-    assert err.startswith("ABBRUCH: Ähnliche offene Tickets gefunden, nichts angelegt (Exit 4).")
-    assert "#3236" in err and "--eltern 3236" in err and "--eigenstaendig" in err
-    assert err.rstrip().endswith("--trotz 3236")
-    assert [c for c in w.log if c[0] == "ticket"] == []
-    assert orca_calls(w, "worktree", "create") == [] and orca_calls(w, "agent", "launch") == []
+    assert "Ähnliche offene Tickets gefunden" in err and "#3236" in err
+    # V7 #5826 cr-6: nur Nachtragen, kein erneuter auf-Aufruf fuer ein zweites Ticket.
+    assert "gh issue edit <neu> --parent <nr>" in err
+    assert "Als gesehen markieren:" not in err and "--trotz 3236" not in err
+    assert [c for c in w.log if c[0] == "ticket"]
+    assert orca_calls(w, "worktree", "create") and orca_calls(w, "agent", "launch")
 
 
 def test_auf_titel_eltern_trotz_legt_unterticket_an(w, neuer_fake):
-    """T8: `--eltern 3236` allein haelt (Treffer, `--trotz` fehlt); mit `--trotz 3236` entsteht das
-    Unter-Ticket."""
+    """T8, V7 W13-D4: Eltern allein genuegen; --trotz bestaetigt nur gesehene Treffer."""
     w.offene_liste = liste()
-    assert ot.main(["auf", "--titel", TITEL_3639, "--eltern", "3236"], naht=w) == 4
-    assert [c for c in w.log if c[0] == "ticket"] == []
+    assert ot.main(["auf", "--titel", TITEL_3639, "--eltern", "3236"], naht=w) == 0
+    assert next(c for c in w.log if c[0] == "ticket")[5] == ("eltern", "3236")
     w2 = neuer_fake("w2")
     w2.offene_liste = liste()
     assert ot.main(["auf", "--titel", TITEL_3639, "--eltern", "3236", "--trotz", "3236"], naht=w2) == 0
@@ -235,18 +263,18 @@ def test_auf_titel_eltern_trotz_legt_unterticket_an(w, neuer_fake):
 
 
 def test_auf_titel_nur_eigenstaendig_bei_treffer_haelt_mit_exit4(w, capsys):
-    """T9: Treffer und nur `--eigenstaendig` -> Exit 4 mit Hinweis auf `--trotz`, kein Ticket."""
+    """T9, V7 W13-D4: --eigenstaendig braucht kein --trotz mehr zur Anlage."""
     w.offene_liste = liste()
-    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 4
+    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 0
     err = capsys.readouterr().err
-    assert "Bei Treffern braucht jede Anlage --trotz <nr>[,<nr>…] mit allen gezeigten Treffer-Tickets" in err
-    assert err.rstrip().endswith("--trotz 3236")
-    assert [c for c in w.log if c[0] == "ticket"] == []
+    # V7 #5826 cr-6: kein kopierbarer Neuanlage-Vorschlag nach erfolgreicher Anlage.
+    assert "gh issue edit <neu> --parent <nr>" in err and "Als gesehen markieren:" not in err
+    assert [c for c in w.log if c[0] == "ticket"]
 
 
 def test_auf_titel_eigenstaendig_trotz_vollstaendig_legt_an_und_nennt_treffer(neuer_fake, capsys):
     """T9b: `--eigenstaendig --trotz <alle>` legt an und nennt die Treffer. Auch bei mehr als fuenf
-    Gruppen gehoeren ALLE Treffer-Nummern in die kopierbare Liste."""
+    Gruppen gehoeren ALLE Treffer-Nummern in die Anzeige, ohne Neuanlage-Vorschlag."""
     w = neuer_fake()
     w.offene_liste = liste()
     assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig", "--trotz", "3236"], naht=w) == 0
@@ -256,9 +284,12 @@ def test_auf_titel_eigenstaendig_trotz_vollstaendig_legt_an_und_nennt_treffer(ne
     w2 = neuer_fake("w2")
     w2.offene_liste = offene
     titel = "SYS-RADPRUEF-09: " + " ".join(woerter)
-    assert ot.main(["auf", "--titel", titel, "--eigenstaendig"], naht=w2) == 4
+    # V7 W13-D4: Treffer-Anzeige bleibt vollstaendig, aber blockiert nicht mehr.
+    assert ot.main(["auf", "--titel", titel, "--eigenstaendig"], naht=w2) == 0
     err = capsys.readouterr().err
-    assert err.rstrip().endswith("--trotz " + ",".join(str(9000 + i) for i in range(7)))
+    # V7 #5826 cr-6: vollstaendige Treffer statt kopierbarem Doppel-Anlage-Aufruf.
+    assert all("#%d" % (9000 + i) in err for i in range(7))
+    assert "Als gesehen markieren:" not in err
     w3 = neuer_fake("w3")
     w3.offene_liste = offene
     trotz = ",".join(str(9000 + i) for i in range(7))
@@ -268,15 +299,15 @@ def test_auf_titel_eigenstaendig_trotz_vollstaendig_legt_an_und_nennt_treffer(ne
 
 
 def test_auf_titel_trotz_unvollstaendig_haelt_ueberzaehlig_nur_hinweis(neuer_fake, capsys):
-    """T9c: fehlt ein aktueller Treffer in `--trotz`, haelt der Lauf (`fehlt: #...`) und legt nichts an;
-    eine Nummer ohne aktuellen Treffer ist nur ein Hinweis (`veraltet`) und haelt nicht."""
+    """T9c, V7 W13-D4: unvollstaendiges und veraltetes --trotz melden nur noch."""
     offene = liste() + [ticket(3700, TITEL_3639, eltern=3236)]
     w = neuer_fake()
     w.offene_liste = offene
-    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig", "--trotz", "3236"], naht=w) == 4
+    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig", "--trotz", "3236"], naht=w) == 0
     err = capsys.readouterr().err
-    assert "fehlt: #3700" in err and err.rstrip().endswith("--trotz 3236,3700")
-    assert [c for c in w.log if c[0] == "ticket"] == []
+    # V7 #5826 cr-6: fehlende Treffer melden, keinen Neuanlage-Aufruf vorschlagen.
+    assert "fehlt: #3700" in err and "Als gesehen markieren:" not in err
+    assert [c for c in w.log if c[0] == "ticket"]
     w2 = neuer_fake("w2")
     w2.offene_liste = offene
     assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig", "--trotz", "3236,3700,9999"],
@@ -291,40 +322,38 @@ def test_auf_titel_trotz_unvollstaendig_haelt_ueberzaehlig_nur_hinweis(neuer_fak
 
 
 def test_auf_titel_geschwister_trotz_nennt_alle_treffer_und_neues_geschwister_haelt(neuer_fake, capsys):
-    """T9d: #3639 steht schon unter #3236. Die Anzeige nennt die Wurzel, das Kind und als letzte Zeile
-    beide Nummern; fehlt eine davon in `--trotz`, haelt der Lauf - auch wenn danach ein weiteres
-    Geschwister dazukommt."""
+    """T9d, V7 W13-D4: neue Geschwister werden gemeldet statt die Anlage zu sperren."""
     offene = liste() + [ticket(3639, TITEL_3639, eltern=3236)]
     titel = "SYS-AUDIT-" + KURZ + "-02: Audit nach dem Bau auf Industriestandard renovieren"
     w = neuer_fake()
     w.offene_liste = offene
-    assert ot.main(["auf", "--titel", titel, "--eltern", "3236"], naht=w) == 4
+    assert ot.main(["auf", "--titel", titel, "--eltern", "3236"], naht=w) == 0
     err = capsys.readouterr().err
     assert "#3236" in err and "Treffer darunter: #3639" in err
-    assert err.rstrip().endswith("--trotz 3236,3639")
+    # V7 #5826 cr-6: die Treffer stehen oben, kein Aufruf fuer ein zweites Ticket.
+    assert "gh issue edit <neu> --parent <nr>" in err and "Als gesehen markieren:" not in err
     w2 = neuer_fake("w2")
     w2.offene_liste = offene
-    assert ot.main(["auf", "--titel", titel, "--eltern", "3236", "--trotz", "3236"], naht=w2) == 4
+    assert ot.main(["auf", "--titel", titel, "--eltern", "3236", "--trotz", "3236"], naht=w2) == 0
     assert "fehlt: #3639" in capsys.readouterr().err
     w3 = neuer_fake("w3")
     w3.offene_liste = offene
     assert ot.main(["auf", "--titel", titel, "--eltern", "3236", "--trotz", "3236,3639"], naht=w3) == 0
     w4 = neuer_fake("w4")
     w4.offene_liste = offene + [ticket(3700, titel, eltern=3236)]
-    assert ot.main(["auf", "--titel", titel, "--eltern", "3236", "--trotz", "3236,3639"], naht=w4) == 4
+    assert ot.main(["auf", "--titel", titel, "--eltern", "3236", "--trotz", "3236,3639"], naht=w4) == 0
     assert "fehlt: #3700" in capsys.readouterr().err
-    assert [c for c in w4.log if c[0] == "ticket"] == []
+    assert [c for c in w4.log if c[0] == "ticket"]
 
 
 def test_auf_titel_ohne_treffer_ohne_angabe_haelt_mit_exit4(w, capsys):
-    """T10: kein Treffer und kein Weg angegeben -> Exit 4 mit der Wahl, nichts angelegt und kein Start."""
+    """T10, V7 W13-D4: ohne Eltern-Wahl entsteht ein eigenes Ticket mit Meldung."""
     w.offene_liste = liste()
-    assert ot.main(["auf", "--titel", TITEL_3667], naht=w) == 4
+    assert ot.main(["auf", "--titel", TITEL_3667], naht=w) == 0
     err = capsys.readouterr().err
-    assert "Keine ähnlichen offenen Tickets gefunden (gesucht in 171 offenen Tickets). Nichts angelegt." in err
-    assert "--eigenstaendig" in err and "--eltern <nr>" in err
-    assert [c for c in w.log if c[0] == "ticket"] == []
-    assert orca_calls(w, "worktree", "create") == [] and orca_calls(w, "agent", "launch") == []
+    assert "Anlage als eigenes Ticket" in err and "--eigenstaendig" in err
+    assert next(c for c in w.log if c[0] == "ticket") == ("ticket", None, TITEL_3667, None, None)
+    assert orca_calls(w, "worktree", "create") and orca_calls(w, "agent", "launch")
 
 
 def test_auf_titel_ohne_treffer_mit_eigenstaendig_legt_an(w, neuer_fake):
@@ -341,9 +370,7 @@ def test_auf_titel_ohne_treffer_mit_eigenstaendig_legt_an(w, neuer_fake):
 
 
 def test_gh_ausfall_beim_lesen_bricht_ab_auch_mit_eigenstaendig(neuer_fake, capsys):
-    """T11: gh antwortet nicht (Fehler, Zeitlimit, kein JSON) oder liefert einen Eintrag ohne Titel ->
-    Exit 1, laut, nichts angelegt - auch mit `--eigenstaendig` (kein Ersatzweg). Kommt der gh-Text schon
-    fertig formuliert an, steht `ABBRUCH:` und `Nichts angelegt` trotzdem nur einmal (Befund 7)."""
+    """T11, V7 W13-D4: ausgefallene Suche meldet laut und legt an, ohne falschen Abbruch-Text."""
     faelle = [
         (ot.Abbruch("gh issue list fehlgeschlagen: HTTP 502 Bad Gateway"), "HTTP 502"),
         (ot.Abbruch("`gh issue list` ohne Antwort nach 60 s (Netz?)"), "60 s"),
@@ -357,23 +384,22 @@ def test_gh_ausfall_beim_lesen_bricht_ab_auch_mit_eigenstaendig(neuer_fake, caps
             w.liste_fehler = antwort
         else:
             w.offene_liste = antwort
-        assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 1
+        assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 0
         err = capsys.readouterr().err
-        assert "Treffersuche nicht möglich" in err and grund in err and "Nichts angelegt" in err
-        assert err.count("ABBRUCH:") == 1 and err.count("Nichts angelegt") == 1
-        assert [c for c in w.log if c[0] == "ticket"] == []
-        assert [c for c in w.calls if c[:2] == ("gh", "issue") and c[2] != "list"] == []
+        assert "Treffersuche ausgefallen" in err and grund in err
+        assert "ABBRUCH:" not in err and "Nichts angelegt" not in err
+        assert [c for c in w.log if c[0] == "ticket"]
 
 
 def test_liste_genau_limit_bricht_ab(neuer_fake, capsys):
-    """T12: genau `LAGE_TICKET_LIMIT` Eintraege heisst moeglicherweise abgeschnitten -> Exit 1, laut."""
+    """T12, V7 W13-D4: volle Liste heisst lauter Such-Ausfall, nicht leere Lage oder Halt."""
     w = neuer_fake()
     w.offene_liste = [ticket(10000 + i, "SYS-LIMIT-01: Ticket %d" % i)
                       for i in range(ticket_sitzung.LAGE_TICKET_LIMIT)]
-    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 1
+    assert ot.main(["auf", "--titel", TITEL_3639, "--eigenstaendig"], naht=w) == 0
     err = capsys.readouterr().err
     assert str(ticket_sitzung.LAGE_TICKET_LIMIT) in err and "unvollständig" in err
-    assert [c for c in w.log if c[0] == "ticket"] == []
+    assert "Treffersuche ausgefallen" in err and [c for c in w.log if c[0] == "ticket"]
 
 
 def test_eltern_geschlossen_unbekannt_voll_bricht_vor_anlage_ab(neuer_fake, capsys):
@@ -516,11 +542,10 @@ def test_fern_anlage_ohne_start_mit_titel_sucht_nach_dem_worker_zweig(neuer_fake
     monkeypatch.delenv("ORCA_AGENT_SESSION_ID")
     monkeypatch.setattr(w, "rolle", lambda cwd: "ticket")
     argv = ["auf", "--titel", TITEL_3639, "--starter", "orca_session_id:mini-fern", "--ohne-start"]
-    assert ot.main(argv, naht=w) == 4
-    assert [c for c in w.log if c[0] == "ticket"] == []
-    assert ot.main([*argv, "--eltern", "3236", "--trotz", "3236"], naht=w) == 0
+    # V7 W13-D4: auch Worker melden nur und legen ohne Wahl ein eigenes Ticket an.
+    assert ot.main(argv, naht=w) == 0
     eintrag = next(c for c in w.log if c[0] == "ticket")
-    assert eintrag[5] == ("eltern", "3236")
+    assert eintrag == ("ticket", None, TITEL_3639, None, None)
     create = orca_calls(w, "worktree", "create")[0]
     # #5444 V-3a-2: auch mit --titel legt der Worker ohne Klon-Eltern an.
     assert "--no-parent" in create and "--parent-worktree" not in create
@@ -544,10 +569,10 @@ def test_eltern_vorschlag_nur_offene_wurzel(neuer_fake, capsys, monkeypatch):
                                                    "kette": [8201]}
     w = neuer_fake()
     w.offene_liste = offene
-    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w) == 4
+    # V7 W13-D4: kein neuer Start zur Wahl noetig; Nachtrag-Weg statt Vorschlags-Halt.
+    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w) == 0
     err = capsys.readouterr().err
-    assert "z. B. --eltern 8201" in err
-    assert "8299" not in err.split("Weiter mit")[1]
+    assert "gh issue edit <neu> --parent <nr>" in err and "#8299" in err
     # Ohne offene Ebene (im echten Lauf nicht erreichbar: jeder Treffer stammt aus der offenen Liste)
     # bietet der Text nur `--eigenstaendig` an - geprueft mit einer Gruppe aus dem Helfer selbst.
     monkeypatch.setattr(ot, "aehnliche_tickets", lambda titel, liste_: [
@@ -555,10 +580,11 @@ def test_eltern_vorschlag_nur_offene_wurzel(neuer_fake, capsys, monkeypatch):
          "gemeinsam": [], "eltern": None, "kette": {8201: [8201, 8299]}, "total": 0, "completed": 0}])
     w2 = neuer_fake("w2")
     w2.offene_liste = offene
-    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w2) == 4
+    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w2) == 0
     err = capsys.readouterr().err
-    assert "--eltern" not in err and "--eigenstaendig" in err
-    assert err.rstrip().endswith("--trotz 8201")
+    # V7 #5826 cr-6: Nachtrag-Weg statt erneuter Neuanlage mit --trotz.
+    assert "Anlage als eigenes Ticket" in err and "gh issue edit <neu> --parent <nr>" in err
+    assert "Als gesehen markieren:" not in err
 
 
 def test_treffer_kette_zeigt_zwischenebene(neuer_fake, capsys):
@@ -569,7 +595,8 @@ def test_treffer_kette_zeigt_zwischenebene(neuer_fake, capsys):
     w.offene_liste = [ticket(8001, "SYS-KETTE-02: Kettenwurzel"),
                       ticket(8002, "SYS-KETTE-03: Kettenstufe", eltern=8001),
                       ticket(8003, "SYS-KETTE-01: " + gemeinsam, eltern=8002)]
-    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w) == 4
+    # V7 W13-D4: Anzeige bleibt, Exit-4-Halt entfaellt.
+    assert ot.main(["auf", "--titel", "SYS-NEU-01: " + gemeinsam], naht=w) == 0
     err = capsys.readouterr().err
     assert "Treffer darunter: #8003 < #8002 < #8001" in err
 
@@ -584,7 +611,8 @@ def test_auf_ausgabe_utf8(neuer_fake, tmp_path):
     alt_out, alt_err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = datei, datei
     try:
-        assert ot.main(["auf", "--titel", TITEL_3639], naht=w) == 4
+        # V7 W13-D4: Meldung mit Anlage statt Exit-4-Halt; Encoding-Ziel unveraendert.
+        assert ot.main(["auf", "--titel", TITEL_3639], naht=w) == 0
     finally:
         sys.stdout, sys.stderr = alt_out, alt_err
         datei.close()

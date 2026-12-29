@@ -64,6 +64,14 @@ class _Welt(_FakeTor):
 
     def git(self, *args, **kw):
         cwd = Path(kw.get("cwd", ot.ROOT))
+        if cwd == self.target and args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout=str(cwd / ".git"), returncode=0)
+        if cwd == self.target and args[:2] == ("cat-file", "-e"):
+            assert args in [("cat-file", "-e", sha + "^{commit}")
+                            for sha, rc in self.marken_rc.items() if rc == 128], args
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="", returncode=128)
         if cwd == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
             self.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout=self.papier_head, returncode=0)
@@ -80,6 +88,12 @@ class _Welt(_FakeTor):
         rc, out = 0, ""
         if args == ("fetch", "origin", "main"):
             pass
+        elif args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
+            out = str(cwd / ".git")
+        elif args[:2] == ("cat-file", "-e"):
+            assert self.projekt_fern_rc == 128, args
+            assert args == ("cat-file", "-e", self.projekt_fern + "^{commit}"), args
+            rc = 128
         elif args[:2] == ("branch", "--list"):
             out = self.zweig if self.projekt_lokal else ""
         elif args[:2] == ("ls-remote", "--heads"):

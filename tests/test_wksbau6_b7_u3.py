@@ -783,11 +783,19 @@ class _FakeTor(_FakeEnde):
                             "createdAt": zeit})
 
     def git(self, *args, **kw):
+        if Path(kw.get("cwd", ot.ROOT)) == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
+            # #5938 prueft Papier-HEAD auch bei Code-LEER und unbekannter PR-Liste.
+            # Die vorhandene Fake-Seite ist gelandet; gezielte HEAD-Faelle setzen die Naht selbst.
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="0\n", returncode=0)
         if Path(kw.get("cwd", ot.ROOT)) == self.target:
             if args[:2] == ("ls-remote", "--heads") and (self.fern_sha or self.fern_unlesbar):
                 self.protokoll_git.append((args, dict(kw)))
                 return SimpleNamespace(stdout="muell\n" if self.fern_unlesbar
                                        else f"{self.fern_sha}\trefs/heads/{self.zweig}\n", returncode=0)
+            if self.fern_sha and args[:2] == ("cat-file", "-e") and args[2] == self.fern_sha + "^{commit}":
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=128 if self.fern_rc == 128 else 0)
             if self.fern_sha and args[0] == "merge-base" and self.fern_sha in args:
                 self.protokoll_git.append((args, dict(kw)))
                 assert self.fern_rc in kw.get("erlaubt", (0,))
@@ -811,6 +819,9 @@ class _FakeTor(_FakeEnde):
         return super().git(*args, **kw)
 
     def gh(self, *args):
+        # V7 W13-D4: Fake-GitHub speichert den Vermerk fuer die echte Gegenlesung.
+        if args[:2] == ("issue", "comment") and "--body" in args:
+            self.praxis.append({"body": args[args.index("--body") + 1], "createdAt": "2026-12-28T12:00:00Z"})
         if args[:2] == ("pr", "list"):
             self.calls.append(("gh", *args))
             if self.pr_antwort is not None:
@@ -885,9 +896,18 @@ def test_ende_ks_bau_ticket_bleibt_zu_ohne_den_beleg(tmp_path, monkeypatch, caps
     Alter Stand: gruen (die Sperre schliesst alles; Absicherung, kein RED)."""
     w = _FakeTor(tmp_path, monkeypatch)
     fall(w)
-    assert _ende(w, "--hans-wort", "ja") == 1
-    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err
-    assert w.effects == [] and w.target.exists() and w.papier.exists()
+    # V7 W13-D4: unlesbare gh-Antwort ist Ausfall; lesbare Marken-Funde bleiben harte Abbrueche.
+    rc = _ende(w, "--hans-wort", "ja")
+    ausgabe = capsys.readouterr()
+    if fall is _fall_gh_unlesbar:
+        assert rc == 0 and w.state == "CLOSED"
+        assert "Ticket zu, Räumen ausgesetzt:" in ausgabe.out
+        assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
+        assert w.entry and w.branch
+    else:
+        assert rc == 1 and "nichts geschlossen, nichts geraeumt" in ausgabe.err
+        assert w.effects == []
+    assert w.target.exists() and w.papier.exists()
 
 
 def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordner(tmp_path, monkeypatch):
@@ -2740,7 +2760,8 @@ def test_ohne_ordner_beenden_offenes_alt_ticket_liest_den_defekten_klon_nicht_fu
         raise ot.Abbruch("Weg von #9190 nicht bestimmbar: Klon nicht lesbar")
     monkeypatch.setattr(ot, "weg_erkennen", bricht)
     gefragt = []
-    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: gefragt.append(k) or (True, "frei"))
+    # V7 W13-D4: derselbe Tor-Aufruf mit benanntem Drei-Wege-Ergebnis.
+    monkeypatch.setattr(ot, "praxis_lage", lambda *a, **k: gefragt.append(k) or ot.PraxisLage(True, "frei"))
     ot.ohne_ordner_beenden(naht, "9190", None, True)
     assert gefragt == [dict(lesend=True, ohne_ordner=True, code=None)]
 
@@ -2819,7 +2840,8 @@ def test_ohne_ordner_beenden_ks_bau_prueft_origin_papier_zweige_vor_dem_schliess
     w.branch = False
     w.remote_ticket_zweige = ["ticket/2118-x"]
     monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "ks-bau")
-    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: (True, "frei"))
+    # V7 W13-D4: nur die Tor-Naht folgt dem benannten Ergebnis, Zweig-Pruefung bleibt echt.
+    monkeypatch.setattr(ot, "praxis_lage", lambda *a, **k: ot.PraxisLage(True, "frei"))
     with pytest.raises(ot.Abbruch, match="origin"):
         ot.ohne_ordner_beenden(w, "2118", "ja", False)
     assert not any(e[:3] == ("gh", "issue", "close") for e in w.effects)
@@ -2891,7 +2913,8 @@ def _ordnerlos_offen(tmp_path, monkeypatch):
     w.entry = False
     w.branch = False
     monkeypatch.setattr(ot, "weg_erkennen", lambda naht, nr, ordner=None: "ks-bau")
-    monkeypatch.setattr(ot, "praxis_freigabe", lambda *a, **k: (True, "frei"))
+    # V7 W13-D4: nur Rueckgabeform der vorhandenen Tor-Attrappe angepasst.
+    monkeypatch.setattr(ot, "praxis_lage", lambda *a, **k: ot.PraxisLage(True, "frei"))
     return w
 
 
