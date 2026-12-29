@@ -246,7 +246,10 @@ def _git(repo, *args, env=None):
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
+    # Konsumenten importieren Papier-Pruefer: auch deren Wurzel ist Wegwerf-
+    # Zustand, nicht das eventuell fehlende Ticket-Papier des Test-Aufrufers.
+    monkeypatch.setenv('KS_PAPIER_ROOT', str(tmp_path))
     _git(tmp_path, "init")
     _git(tmp_path, "config", "user.name", "Test")
     _git(tmp_path, "config", "user.email", "test@example.invalid")
@@ -298,6 +301,24 @@ def test_index_copy_cleanup(repo, raises):
         assert raises
     assert copied is not None and not copied.exists()
     assert (repo / ".git" / "index").read_bytes() == before
+
+
+def test_index_kopie_behaelt_zeitstempel(repo):
+    import git_lesen
+    datei, index = repo / 'file', repo / '.git/index'
+    sekunde = 1_700_000_000  # Deterministisch: keine Wartezeit auf die Uhr.
+    _git(repo, 'config', 'core.trustctime', 'false')
+    _git(repo, 'config', 'core.checkstat', 'minimal')
+    os.utime(datei, (sekunde, sekunde))
+    _git(repo, 'add', 'file')
+    os.utime(index, (sekunde, sekunde))
+    datei.write_bytes(b'other\n')  # Gleiche Laenge, gleiche Statdaten.
+    os.utime(datei, (sekunde, sekunde))
+    vorher = index.read_bytes(), index.stat().st_mtime_ns
+    with git_lesen.mit_index_kopie(repo) as env:
+        assert Path(env['GIT_INDEX_FILE']).stat().st_mtime_ns == vorher[1]
+        assert _git(repo, 'diff', '--name-only', 'HEAD', env=env).strip() == b'file'
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == vorher
 
 
 def _diff_consumer(name, repo):
@@ -373,10 +394,10 @@ def test_copy_failure_never_runs_diff(repo, consumer, failure, monkeypatch, caps
     before = (repo / ".git" / "index").read_bytes()
     if failure == "index":
         # Invalid index path, without deleting or modifying the real index.
-        copy = git_lesen.shutil.copyfile
+        copy = git_lesen.shutil.copy2
         def fail_index(src, dst):
             return copy(str(src) + ".missing", dst)
-        monkeypatch.setattr(git_lesen.shutil, "copyfile", fail_index)
+        monkeypatch.setattr(git_lesen.shutil, "copy2", fail_index)
     else:
         def fail_temp(*args, **kwargs):
             raise PermissionError("temp denied")
