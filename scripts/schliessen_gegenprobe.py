@@ -627,7 +627,7 @@ def _beleg_link(ticket, urteil, text=None, url=None):
     for k in reversed(ticket.get("comments", [])):
         hans = urteil[2].startswith("Hans-Entscheid") and _ENTSCHEID_KOPF.match(k["body"].lstrip()) and _bleibt_offen(k["body"])
         if (grund and grund.group(1) in grund_kennungen(k["body"])) or hans or (not grund and not urteil[2].startswith("Hans-Entscheid") and k["body"].replace("\r\n", "\n") == text):
-            url = k.get("url")
+            url = k.get("url") or url
             break
     return (urteil[0], urteil[1], urteil[2] + " " + url) if url and url not in urteil[2] else urteil
 
@@ -887,13 +887,17 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
     messung = offen if erkennbar_offen else bedingung + "ohne ‚mess…‘ und ‚ables…‘, auch in Pfaden."
     etappe = offen if erkennbar_offen else bedingung + "mit ‚<Kennung> gelandet‘ als eigenem Satz."
     datum = offen + " Ein falsches Datum berichtigen."
+    entscheid = "Nur ein neuer `## Entscheid` von Hans hebt das auf; sonst nicht FERTIG melden."
     for n, z in enumerate(text.splitlines(), 1):
         ort = "%d (neuer Stand): %s" % (n, z)
         for m in _TRAEGER_SPERRE.finditer(z):
             melden(_gesperrt("S2", "Sperrwort '%s'" % m.group()), ort, wort)
-        melden(_r2b(z), ort, etappe)
-        probe = _r3(z, heute)
-        melden(probe, ort, datum if probe and probe[2].startswith("Datum ") else messung)
+        for satz in _SATZ_ENDE.split(z):
+            melden(_r2b(satz), ort, etappe)
+            probe = _r3(satz, heute)
+            melden(probe, ort, datum if probe and probe[2].startswith("Datum ") else messung)
+        for treffer in _ISO_DATUM.finditer(z):
+            melden(_r3(treffer.group(), heute), ort, datum)
         if _bleibt_offen(z):
             melden(_gesperrt("S2", "bleibt offen"), ort, offen)
         if _GEKLAERT_ZEILE.match(z):
@@ -905,13 +909,15 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
         for name, inhalt in _abschnitte(text, muster):
             melden(_r2(name + ": " + inhalt), "neuer Stand: " + name + ": " + inhalt, offen)
     texte = [t for t, _ in paare]
-    for k, _, g in _gruende_mit_historie(ticket, texte) or []:
-        probe = _beleg_link(ticket, _gesperrt("S2", "Offener Grund [%s]: %s" % (k, g)))
-        melden(probe, probe[2], "Erledigt: %s — nur, wenn wirklich erledigt" % k if k else "neuer Hand-Stand")
+    for k, ursprung, g in _gruende_mit_historie(ticket, texte) or []:
+        if k is not None or (ursprung == ORT_ABSCHNITT and historie is not None and not _leer(g)):
+            probe = _beleg_link(ticket, _gesperrt("S2", "Offener Grund [%s]: %s" % (k, g) if k is not None
+                                               else "Offener Abschnitts-Stand: %s" % g))
+            melden(probe, probe[2], "Erledigt: %s — nur, wenn wirklich erledigt" % k if k else offen)
     if anker is not None:
         probe = _stand_urteil(ticket, texte[:anker + 1], heute, texte[anker + 1:])
         if probe[0] == URTEIL_GESPERRT and (probe[1] == "S2" or _kommentar_id(paare[anker][1]) not in ids):
-            melden(probe, paare[anker][1], "neuer Hand-Stand" if probe[1] == "S2" else
+            melden(probe, paare[anker][1], entscheid if probe[2].startswith("Hans-Entscheid") else offen if probe[1] == "S2" else
                    "Geklärt: %s · <Satz mit GitHub-Beleg-Link>" % paare[anker][1])
     for probe, url, kommentar in _luecken_befunde(ticket, paare, luecke, _eigene_nummer(ticket), ids, heute):
         melden(probe, url, "Hans hakt ab (halte_tafel.py abhaken); `Geklärt:` hilft nicht."
@@ -922,7 +928,7 @@ def stand_maengel(ticket, text, heute=None, historie=None) -> list[str]:
                           and urteil[2] == "'%s' im letzten Stand" % sperrwort.group()
                           and any("Sperrwort '%s'" % sperrwort.group() in m for m in maengel))
     if not wort_schon_gemeldet and not any(urteil[2] in m for m in maengel):
-        melden(urteil, "neuer Stand", wort)
+        melden(urteil, "neuer Stand", entscheid if urteil[2].startswith("Hans-Entscheid") else offen)
     return list(dict.fromkeys(maengel))
 
 

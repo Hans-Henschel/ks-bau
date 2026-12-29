@@ -865,19 +865,23 @@ PROBE_SEKUNDEN = 5
 
 
 def _fertig_vorabprobe(daten, cwd, text):
-    """Vor jedem FERTIG-Versand; eigener Einmal-Merker unabhaengig von Form-/Versand-Blocks."""
+    """Vor FERTIG-Versand; nur der erste Hook-Durchlauf darf blocken."""
     try:
         import schliessen_gegenprobe as sg
         import wartet_marke
         import welle_merge as wm
         ordner = _auftrag_ordner(cwd)
         stand = _abschluss_stand_text(ordner, cwd, text)
+        merk = _meldung_merk_pfad(_sitzung(daten), cwd)
+        if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == hashlib.sha256(stand.encode("utf-8")).hexdigest():
+            return False
         nr = _ticket_nr(ordner, cwd)
         gh = wm._gh_befehl()
         def lesen(*args):
             p = subprocess.run([*gh, *args], cwd=str(cwd), capture_output=True, text=True,
                                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                               timeout=_zeit(PROBE_SEKUNDEN, folge=3), env=wm.gh_umgebung(args), **verborgen_kwargs())
+                               # Beleg-Pruefung, Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand.
+                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
             if p.returncode:
                 raise ValueError("gh: " + (p.stderr or p.stdout))
             return p.stdout
@@ -890,19 +894,13 @@ def _fertig_vorabprobe(daten, cwd, text):
         if historie is None and wartet_marke.widerspruch(ticket["body"], ticket["comments"]):
             raise ValueError("Wartet-Historie nicht lesbar")
         maengel = sg.stand_maengel(ticket, stand, historie=historie)
-        if not maengel:
-            return False
-        grund = "FERTIG-Vorabprobe: Mängel vor dem Schreiben; Offenes nie umformulieren, sondern klären oder als offen melden:\n" + "\n".join(
-            "%d. %s" % (i, m) for i, m in enumerate(maengel, 1))
-        merk = _meldung_merk_pfad(_sitzung(daten), cwd) + ".vorabprobe"
-        if _merk_lesen(merk) != "block":
-            geschrieben = _merk_schreiben(os.path.dirname(merk), merk, "block")
-            if not geschrieben:
-                _protokoll_zeile("FERTIG-Vorabprobe: Merker nicht geschrieben")
-            if geschrieben or daten.get("stop_hook_active") is not True:
+        if maengel:
+            grund = "FERTIG-Vorabprobe: Mängel vor dem Schreiben; Offenes nie umformulieren, sondern klären oder als offen melden:\n" + "\n".join(
+                "%d. %s" % (i, m) for i, m in enumerate(maengel, 1))
+            if daten.get("stop_hook_active") is not True:
                 _bericht_block(daten, grund)
                 return True
-        _protokoll_zeile(_einzeilig(grund + "; einmal geblockt oder Merker unlesbar, Meldung geht hinaus"))
+            _protokoll_zeile(_einzeilig(grund + "; zweiter Durchlauf, Meldung geht hinaus"))
     except Exception as exc:  # Systemgrenze: auch Programmfehler duerfen den Versand nie verhindern.
         try:
             _protokoll_zeile(_einzeilig("FERTIG-Vorabprobe nicht abgeschlossen (Fehler %s: %s)" % (type(exc).__name__, exc)))
@@ -1101,9 +1099,6 @@ def _sperre_loesen(daten, cwd):
     sonst bliebe eine spaetere neue Meldung liegen, wenn ihr erst ein Marken-Block vorausgeht."""
     try:
         merk = _meldung_merk_pfad(_sitzung(daten), cwd)
-        probe = merk + ".vorabprobe"
-        if _merk_lesen(probe) == "block":
-            _merk_schreiben_oder_melden(probe, "frei")
         if (_merk_lesen(merk) or "").startswith(MELDUNG_SPERRE):
             _merk_schreiben_oder_melden(merk, "frei")
     except Exception as exc:                             # Systemgrenze: die Marken-Pruefung laeuft weiter

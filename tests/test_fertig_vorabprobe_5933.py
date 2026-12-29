@@ -206,23 +206,19 @@ def test_offenes_bleibt_gesperrt(offen):
     assert sg.gegenprobe(ticket)[0] == "durch"
 
 
-@pytest.mark.parametrize("merker_schreibbar", [True, False])
-def test_block_einmal_je_kette(welt, capsys, monkeypatch, merker_schreibbar):
+def test_block_einmal_je_kette(welt, capsys):
+    # Geaendertes Soll (Fund 1): Adapter verwerfen einen zweiten Block, daher nach Form-Block laut senden.
     aus, _ = welt.bericht(capsys, "ohne Marke")
     assert aus.get("decision") == "block"
-    if not merker_schreibbar:
-        echt = nachzug._merk_schreiben
-        monkeypatch.setattr(nachzug, "_merk_schreiben", lambda v, p, s: False if "vorabprobe" in str(p) else echt(v, p, s))
     text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: Blocker: fehlt")
-    aus, _ = welt.bericht(capsys, text, stop_hook_active=True)
-    assert (aus.get("decision") == "block") == merker_schreibbar
-    if merker_schreibbar:
-        assert not welt.writes
     aus, err = welt.bericht(capsys, text, stop_hook_active=True)
     assert aus.get("decision") != "block"
-    assert welt.writes and "Mängel" in err
+    assert len(welt.writes) == 2 and "Mängel" in err
     welt.writes.clear()
     aus, _ = welt.bericht(capsys, text)
+    # Fund 6: derselbe zugestellte Stand ist auch in einer neuen Kette kein neuer Versand.
+    assert aus.get("decision") != "block" and not welt.writes
+    aus, _ = welt.bericht(capsys, text.replace("fehlt", "noch offen"))
     assert aus.get("decision") == "block" and not welt.writes
 
 
@@ -239,6 +235,100 @@ def test_lesefehler_laesst_meldung_laut_durch(welt, capsys, fehler):
     assert aus.get("decision") != "block", aus
     assert welt.writes
     assert "Vorabprobe" in err and ("Fehler" in err or "nicht" in err)
+
+
+def test_zweiter_durchlauf_sendet_immer(welt, capsys):
+    # Naechster Bestand: test_block_einmal_je_kette; hier direkt der Adapter-Zweitdurchlauf.
+    text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: gebaut, sobald bereit")
+    aus, err = welt.bericht(capsys, text, stop_hook_active=True)
+    assert aus.get("decision") != "block", aus
+    assert len(welt.writes) == 2
+    assert "Mängel" in err
+
+
+def test_langsames_lesen_laesst_versandzeit(welt, capsys, monkeypatch, tmp_path):
+    # Naechster Bestand: test_lesefehler_laesst_meldung_laut_durch; dort verbraucht Lesen keine Zeit.
+    auftrag = tmp_path / "731" / "Auftrag.md"
+    auftrag.write_text(auftrag.read_text(encoding="utf-8").replace("Planer: #732", ""), encoding="utf-8")
+    uhr, aufrufe = [0.0], []
+    monkeypatch.setattr(nachzug, "_monotonic", lambda: uhr[0])
+
+    def run(args, **kw):
+        aufrufe.append(args)
+        assert kw["timeout"] >= 1
+        if args[1:3] == ["cat-file", "-t"]:
+            uhr[0] += 0.1
+            return subprocess.CompletedProcess(args, 0, "blob", "")
+        if args[-1] == "number,title,body,comments,labels,state":
+            uhr[0] += kw["timeout"]
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+        uhr[0] += 0.1
+        if args[1:3] == ["issue", "comment"]:
+            welt.writes.append(args)
+            roh = ""
+        else:
+            assert args[1:3] == ["issue", "view"], args
+            roh = json.dumps({"body": "## Erster Schritt" + chr(10) + "Planer: #732"}) if args[-1] == "body" else json.dumps({"state": "OPEN"})
+        return subprocess.CompletedProcess(args, 0, roh, "")
+
+    monkeypatch.setattr(nachzug.subprocess, "run", run)
+    aus, err = welt.bericht(capsys, FERTIG.replace(PR, "docs/x.md"), stop_hook_active=True)
+    assert aus.get("decision") != "block", aus
+    assert "Vorabprobe" in err and "nicht abgeschlossen" in err
+    assert len(welt.writes) == 2, (aufrufe, err)
+    assert [a[3] for a in welt.writes] == ["732", "731"]
+    assert any(a[-1] == "body" for a in aufrufe)
+    assert any(a[-1] == "state" for a in aufrufe)
+    assert uhr[0] < nachzug.HOOK_FRIST_SEKUNDEN
+
+
+@pytest.mark.parametrize("fall", ["abschnitt", "luecke", "mehrfach", "entscheid", "entscheid-ohne-wartet"])
+def test_liste_nennt_nur_echte_sperren(fall):
+    # Naechster Bestand: test_alle_maengel_auf_einmal; keine freien Gruende, Hans-Entscheide oder Mehrfach-Saetze.
+    ticket = {"number": 731, "body": "", "comments": [kommentar(HAND, 1)]}
+    text = AUTO
+    if fall in ("abschnitt", "luecke"):
+        ticket["body"] = chr(10).join(["## Wartet auf Hans", "Welche Variante?"])
+        ticket["comments"].append(kommentar("Übergabe: Arbeit nötig" if fall == "abschnitt" else "Wartet auf Hans: Welche Variante?", 2))
+    elif fall == "mehrfach":
+        text = chr(10).join([text, "Ergebnis: Ursache gemessen; Wert abgelesen; Termin 2027-02-01 und 2028-03-02; E2 umgesetzt; E3 umgesetzt; E4 und E5 umgesetzt; Messung abgeschlossen 2029-04-03"])
+    else:
+        entscheid = chr(10).join(["## Entscheid", "bleibt offen"] + (["Wartet auf Hans: Nichts"] if fall == "entscheid" else []))
+        ticket["comments"].insert(0, kommentar(entscheid, 9))
+        if fall == "entscheid-ohne-wartet":
+            ticket["comments"][1]["body"] = chr(10).join(["## Stand", "Fertig: gebaut"])
+    maengel = sg.stand_maengel(ticket, text, heute=datetime.date(2026, 1, 1))
+    hinweis = chr(10).join(maengel)
+    assert maengel
+    assert "[None]" not in hinweis
+    if fall in ("abschnitt", "luecke"):
+        assert len(maengel) == 1, maengel
+        assert URL + "2" in hinweis
+    elif fall == "mehrfach":
+        for treffer in ("Ursache gemessen", "Wert abgelesen", "2027-02-01", "2028-03-02", "E2", "E3"):
+            assert any(treffer in m.split("; Ersatz:")[0].split("): ", 1)[-1] for m in maengel), treffer
+        for treffer in ("Datum 2027-02-01", "Datum 2028-03-02", "E3 nicht eng", "E4, E5 nicht eng", "nicht als erledigt ausgewiesen: Wert abgelesen", "nicht als erledigt ausgewiesen: Messung abgeschlossen 2029-04-03", "Datum 2029-04-03"):
+            assert treffer in hinweis
+    else:
+        assert "Nur ein neuer `## Entscheid` von Hans hebt das auf; sonst nicht FERTIG melden." in hinweis
+        assert "Ersatz: neuer Hand-Stand" not in hinweis
+        assert "Sperrwort ‚Stopp‘" not in hinweis
+        ticket["comments"].append(kommentar(chr(10).join(["## Entscheid", "aufgehoben", "Wartet auf Hans: Nichts"]), 10))
+        assert sg.stand_maengel(ticket, text, heute=datetime.date(2026, 1, 1)) == []
+
+
+def test_schon_zugestellt_blockt_nicht(welt, capsys):
+    # Naechster Bestand: test_block_einmal_je_kette; dort war ein erneuter Block bislang Soll.
+    text = FERTIG.replace("Ergebnis: gebaut", "Ergebnis: gebaut, sobald bereit")
+    aus, _ = welt.bericht(capsys, text)
+    assert aus.get("decision") == "block"
+    welt.bericht(capsys, text, stop_hook_active=True)
+    assert len(welt.writes) == 2
+    welt.writes.clear()
+    welt.reads.clear()
+    aus, _ = welt.bericht(capsys, text)
+    assert aus.get("decision") != "block", aus
+    assert not welt.writes and not welt.reads
 
 
 @pytest.mark.parametrize("fall", ["traeger", "anker", "luecke", "grund"])
@@ -261,3 +351,7 @@ def test_sperrgrund_nennt_kommentar_link(fall, zeilenende):
     urteil, _, beleg = sg.gegenprobe(ticket)
     assert urteil == "gesperrt"
     assert beleg.endswith(URL + {"traeger": "1", "anker": "1", "luecke": "2", "grund": "9"}[fall])
+    # URL-loser Treffer darf die bereits bekannte Herkunft nicht loeschen.
+    ohne_url = {"comments": [{"body": HAND}]}
+    probe = sg._gesperrt("S2", "Wartet auf Hans: Frage")
+    assert sg._beleg_link(ohne_url, probe, HAND, URL + "1")[2].endswith(URL + "1")
