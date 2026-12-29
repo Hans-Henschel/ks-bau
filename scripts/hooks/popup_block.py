@@ -1,56 +1,60 @@
 #!/usr/bin/env python3
-"""W-NEU-POPUP-BLOCK-1 - Harness-Popup-Waechter (Claude Code PreToolUse).
+"""W-NEU-POPUP-BLOCK-1: PreToolUse-Hinweis fuer Pop-ups, Sperre fuer RemoteTrigger.
 
-Blockiert AskUserQuestion, TaskCreate, TaskUpdate und RemoteTrigger anhand des
-Tool-Namens. Klaerungen gehoeren in den Hauptchat, Funde in Text statt Pop-up.
-Matcher in .claude/settings.json und BLOCKSET enthalten dieselben vier Namen.
-Eigene Laeufe (TaskGet/TaskList/TaskOutput/TaskStop) bleiben frei.
-Wecker frei seit #5409: ScheduleWakeup und CronCreate/CronDelete/CronList,
-mit konkretem Anlass und mit Ende; sie wecken nur denselben Chat.
-Der Orca-fremde spawn_task-Name bleibt nur im Regeltext verboten (E7.11j).
-
-FAIL-OPEN: ein eigener Fehler (JSON, Feld, Exception) endet mit Exit 0 und
-leerem stdout. Nur ein positiv erkannter gesperrter Tool-Name ergibt Exit 2.
-Effektivitaets-Nachweis: tests/test_popup_block.py.
+Hans 2026-12-29 (H8/H9): AskUserQuestion/TaskCreate/TaskUpdate melden nur.
+Matcher in settings.json erreicht weiterhin alle vier Namen. Eigene Laeufe,
+Wecker (#5409) und andere Werkzeuge bleiben frei und stumm.
+HF17: eigener Eingabe-/Lauffehler laesst laut durch (ASCII-JSON, Exit 0).
+Eine echte Sperre liefert Exit 2, stderr-Grund und identisches deny-JSON als
+Beleg fuer die Huelle; Python allein kann ebenfalls mit Exit 2 ausfallen.
 """
 import json
 import sys
 
-# Kanonische Sperr-Liste. Aenderung hier -> Matcher in .claude/settings.json nachziehen
-# (test_popup_block.py::test_settings_matcher_deckt_blockset friert die Deckung ein).
-BLOCKSET = frozenset({
-    "AskUserQuestion",
-    "TaskCreate", "TaskUpdate",
-    "RemoteTrigger",
-})
-
+BLOCKSET = frozenset({"RemoteTrigger"})
+POPUPSET = frozenset({"AskUserQuestion", "TaskCreate", "TaskUpdate"})
 _MSG = (
-    "W-NEU-POPUP-BLOCK-1: Harness-Popup/-Chip `%s` -> BLOCKIERT.\n"
-    "KS-Regel (AGENTS.md, Abschnitt Claude Code: 'Keine Harness-Pop-ups' + Disziplin-Punkt 2 'kein Popup'):\n"
-    "  * Klaerung/Frage -> am Stopp als HAUPTCHAT-TEXT (Ja/Nein-Vorschlag fuer den naechsten Schritt; bei Entscheidung Optionen 2-4, Empfehlung markiert und immer auf Platz 1); ausserhalb des Stopps als Text-Zeile ohne Options-Block.\n"
-    "  * Out-of-scope-Fund -> als TEXT melden (kein Chip).\n"
-    "  * TaskCreate, TaskUpdate und RemoteTrigger sind im KS-Kern\n"
-    "    verboten. Eigene Laeufe darfst Du lesen und beenden (TaskGet/TaskList/TaskOutput/TaskStop).\n"
-    "  * Wecker frei seit #5409 (ScheduleWakeup, CronCreate/CronDelete/CronList), mit konkretem Anlass\n"
-    "    und mit Ende: einmalig oder wiederkehrend bis zur benannten Loesch-Bedingung. Nur derselbe Chat,\n"
-    "    keine neue Sitzung und kein Ticket.\n"
+    "W-NEU-POPUP-BLOCK-1: `RemoteTrigger` -> BLOCKIERT. "
+    "RemoteTrigger startet fremde Laeufe; Sessions startet nur Hans.\n"
 )
+
+
+def _hinweis(text):
+    sys.stdout.write(json.dumps({"systemMessage": text, "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True) + "\n")
 
 
 def main():
     try:
-        # Claude Code liefert UTF-8; `sys.stdin.read()` nutzt unter Windows die Konsolen-Kodierung (cp1252)
-        # und macht aus dem Trenner "·" ein "Â·" (#2124). Bytes lesen, selbst dekodieren.
-        # errors="replace": ein Dekodier-Fehler wirft nicht; eigener Fehler bleibt fail-open.
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        data = json.loads(raw) if raw.strip() else {}
-        tool = data.get("tool_name") or ""
+        # Externe Hook-Eingabe ist UTF-8, unabhaengig von Windows cp1252.
+        raw = sys.stdin.buffer.read().decode("utf-8")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise TypeError("Hook-Eingabe ist kein Objekt")
+        tool = data["tool_name"]
+        if not isinstance(tool, str):
+            raise TypeError("Werkzeugname ist kein String")
+        if not tool or tool.strip() != tool:
+            raise ValueError("Werkzeugname ist leer oder hat Randleerraum")
         if tool in BLOCKSET:
-            sys.stderr.write(_MSG % tool)
+            sys.stderr.write(_MSG)
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": _MSG}}, ensure_ascii=True) + "\n")
             return 2
+        if tool in POPUPSET:
+            _hinweis("W-NEU-POPUP-BLOCK-1: `%s` laeuft durch. Gewuenschter Weg: "
+                     "Fragen als Text im Hauptchat, Funde als Text, keine Aufgaben-Chips." % tool)
         return 0
-    except Exception:
-        return 0  # FAIL-OPEN: niemals wegen eigenem Fehler blockieren
+    except Exception as exc:  # Hook-Systemgrenze; niemals Nutzlast/Exception-Text ausgeben.
+        typ = type(exc).__name__
+        try:
+            sys.stderr.write("[popup_block.py] eigener Ausfall: %s\n" % typ)
+        except Exception:
+            pass  # Auch defektes stderr darf den lauten stdout-Weg nicht verhindern.
+        _hinweis("popup_block ausgefallen: %s. Pop-up-Hinweis und Sperre von RemoteTrigger "
+                 "blieben ungeprueft. Aufruf laeuft durch; Waechter reparieren." % typ)
+        return 0
 
 
 if __name__ == "__main__":
