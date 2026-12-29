@@ -5825,11 +5825,13 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
         return grund
     if gemergt and not leer:
         return None
+    if gemergt:
+        papier = Path(naht.papier_soll(nr))
+        if papier.is_dir() and not (papier / ".git").exists():
+            return None  # Halb geraeumter Rest: vor dem Ordner-Vertrag erkennen.
     from ticket_sitzung import WERKZEUG_PROJEKT
     ordnerlos = norm(code.cwd) == norm(naht.grundkopie_pfad(WERKZEUG_PROJEKT))     # `cwd` = der Klon selbst: kein Ticket-Ordner
     papier = naht.papier_vorhanden(nr, None if ordnerlos else code.cwd)
-    if gemergt and papier is not None and not (Path(papier) / ".git").exists():
-        return None  # Halb geraeumter Rest: kein Git im Eltern-Repo ausfuehren.
     if leer and papier is not None:
         zahl = naht.git("rev-list", "--count", "origin/main..HEAD", cwd=papier).stdout.strip()
         if re.fullmatch(r"\d+", zahl) is None:

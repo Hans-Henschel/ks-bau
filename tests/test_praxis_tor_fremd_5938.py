@@ -329,6 +329,56 @@ def test_papier_ordner_mit_abgeloestem_kopf_sperrt(tmp_path, monkeypatch, weg, f
     assert w.effects == []
 
 
+@pytest.mark.parametrize("fall", ["rest-gemergt", "rest-ohne-papier-merge", "falscher-zweig", "falsches-repo"])
+def test_papier_rest_gibt_mit_echtem_ordner_vertrag_frei(tmp_path, monkeypatch, fall):
+    """Faengt: Rest-Ausnahme vor dem Ordner-Vertrag; Vertragsfehler bleiben zu.
+
+    Faengt nicht: echtes gh, Netz, echtes Git oder Raeumen.
+    V4: Vertragstreue Attrappe an der Ordner-Naht statt zweier echter Git-Repos;
+    die Reihenfolge im echten Praxis-Tor und Abbruch-Verarbeitung bleiben echt.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    w.papier_prs = [_pr(w.zweig)]
+    git_datei = w.papier / ".git"
+    git_datei.write_text("gitdir: fake\n", encoding="utf-8")
+    vertrag_aufrufe = []
+    verletzung = None
+
+    def papier_mit_vertrag(nr, code_ordner=None):
+        assert nr == "2118" and code_ordner == w.target
+        vertrag_aufrufe.append(code_ordner)
+        if not git_datei.exists():
+            raise ot.Abbruch("Papier-Ordner ohne .git: kein Ticket-Arbeitsordner")
+        if verletzung is not None:
+            raise ot.Abbruch("Papier-Ordner: " + verletzung)
+        return w.papier
+
+    monkeypatch.setattr(w, "papier_vorhanden", papier_mit_vertrag)
+    _frei(w)
+    assert vertrag_aufrufe  # vorhandenes .git bleibt an den Vertrag gebunden
+    vertrag_aufrufe.clear()
+    if fall.startswith("rest-"):
+        git_datei.unlink()
+        # Die Attrappe bildet den echten Abbruch am halb geraeumten Rest ab.
+        with pytest.raises(ot.Abbruch):
+            papier_mit_vertrag("2118", w.target)
+        vertrag_aufrufe.clear()
+        if fall == "rest-ohne-papier-merge":
+            w.papier_prs = []  # Projekt-Merge bleibt: nur die Papier-Ausnahme ist unzulaessig.
+    else:
+        verletzung = fall
+    w.protokoll_git.clear()
+    frei, text = _tor(w)
+    assert frei is (fall == "rest-gemergt"), text
+    assert w.effects == []
+    if fall == "rest-gemergt":
+        assert vertrag_aufrufe == []
+        assert not any(Path(k["cwd"]) == w.papier for _, k in w.protokoll_git)
+    else:
+        assert vertrag_aufrufe
+        assert "praxis_lauf.py 2118" in text
+
+
 @pytest.mark.parametrize("stand", ["LEER", "OFFEN"])
 def test_neueste_zeile_mit_landestand_entscheidet(tmp_path, monkeypatch, stand):
     w = _Welt(tmp_path, monkeypatch)
