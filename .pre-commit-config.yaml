@@ -1,4 +1,5 @@
-# W13-C1a: harte Pruefungen halten an, sechs weiche Haken melden sichtbar.
+# W13-C1b: harte Pruefungen halten an, sieben weiche Haken melden sichtbar.
+# Testlisten-Ausfaelle warnen; Funde von testlisten/testliste bleiben hart.
 # Job `ks-gate` in .github/workflows/ks-bau-pruefung.yml prueft gestagte PR-Dateien
 # (nach `git reset --soft <merge-base>`); ks-vortest.yml prueft am Antrag. Kein lokaler Haken:
 # der fruehere eigene Haken `scripts/githooks/pre-commit` ist mit W-ABBAU-11 ins Archiv gewandert
@@ -242,6 +243,7 @@ repos:
         name: Testlisten-Vergleich bei entfernten Tests (scripts/ci_testliste_vergleich.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py testliste
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]

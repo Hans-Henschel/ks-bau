@@ -35,8 +35,14 @@ Regel: fehlend = Basis - Kopf (je Test-ID, JUnit-Form); davon abgezogen werden d
 gueltig abgemeldeten IDs. Bleibt etwas uebrig -> Exit 1 mit jeder ID einzeln und den
 fertigen Zeilen zum Kopieren. „Abgemeldet und noch vorhanden" ist nur ein Hinweis.
 
-Fail-closed: leere oder unlesbare Liste, Git-Fehler -> Exit 2 (rot), nie still
-gruen. Exit 0 = nichts ohne Abmeldung verschwunden.
+Ausfall: Listen-Datei nicht lesbar (OSError), Git nicht ausfuehrbar, Zeitgrenze,
+Git-Fehler oder unlesbares Verschiebungs-Merkmal -> Exit 3; der Vortest-Kleber
+warnt und laesst weiterlaufen. Bereits bekannte fehlende IDs werden einzeln
+benannt; die Warnung nennt ihre Zahl und dass die Abmeldung nicht geprueft ist.
+Ungueltige UTF-8-Bytes aus Collect werden ersetzt, nicht als Ausfall gewertet.
+Leere Liste, ungueltige Node-ID oder unerwartete git-log-Satzform
+bleiben Eingabe-Fehler (Exit 2, ::error::), ebenso argparse-Aufruf-Fehler.
+Exit 0 = nichts ohne Abmeldung verschwunden; ein Fund bleibt Exit 1.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "versch
 TRAILER_SCHLUESSEL = "Test-entfernt"
 TRENNER = " | "
 # Grenze je Git-Aufruf: Schutz gegen ein haengendes git (Lock, Netz-Laufwerk) im
-# CI-Lauf; ein normaler Aufruf braucht Sekunden. Ueberschritten -> Exit 2 (rot).
+# CI-Lauf; ein normaler Aufruf braucht Sekunden. Ueberschritten -> Ausfall, Exit 3.
 GIT_ZEITGRENZE_S = 300
 # JUnit-Form: Modulpfad aus Bezeichnern, `::`, Name(n); Parameter-Teil woertlich.
 _JUNIT_KOPF = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*"
@@ -66,7 +72,15 @@ _ZEILE_IM_TEXT = re.compile(r"^[ \t]*" + TRAILER_SCHLUESSEL + r"[ \t]*:",
 
 
 class VergleichsFehler(RuntimeError):
-    """Eingabe oder Git nicht lesbar -> Exit 2 (rot)."""
+    """Ungueltige Eingabe -> Exit 2; haelt weiter an."""
+
+
+class VergleichsAusfall(VergleichsFehler):
+    """Liste, Git oder Verschiebungs-Merkmal nicht lesbar -> Exit 3."""
+
+    def __init__(self, text: str, *, fehlend=()):
+        super().__init__(text)
+        self.fehlend = tuple(fehlend)
 
 
 @dataclass(frozen=True)
@@ -106,9 +120,9 @@ def lies_liste(pfad: Path) -> dict[str, str]:
     nur Zeilen ohne fuehrenden Leerraum, deren Teil vor dem ersten `::` auf
     `.py` endet (Zusammenfassungs- und Warnzeilen fallen so heraus)."""
     try:
-        text = pfad.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise VergleichsFehler(f"Testliste unlesbar ({pfad}): {exc}") from exc
+        text = pfad.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise VergleichsAusfall(f"Testliste unlesbar ({pfad}): {exc}") from exc
     ids: dict[str, str] = {}
     for zeile in text.splitlines():
         zeile = zeile.rstrip("\r")
@@ -128,9 +142,9 @@ def _git(repo: Path, *args: str) -> str:
                              encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                              check=False, timeout=GIT_ZEITGRENZE_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise VergleichsFehler(f"git {' '.join(args[:2])} nicht ausfuehrbar: {exc}") from exc
+        raise VergleichsAusfall(f"git {' '.join(args[:2])} nicht ausfuehrbar: {exc}") from exc
     if out.returncode != 0:
-        raise VergleichsFehler(f"git {' '.join(args[:2])} gescheitert: {out.stderr.strip()[:200]}")
+        raise VergleichsAusfall(f"git {' '.join(args[:2])} gescheitert: {out.stderr.strip()[:200]}")
     return out.stdout
 
 
@@ -257,7 +271,7 @@ def _umgezogene(repo: Path, basis: str, kopf: str, basis_ids: dict[str, str],
     Kopie mit gleichem Rumpf und der Ursprung fehlt im Kopf; (2) die gleiche ID mit gleichem Parameter-Teil wird im
     Kopf gesammelt (fehlt ein Parameter, bleibt die ID verschwunden); (3) jede gesammelte Kopf-ID deckt hoechstens
     eine fehlende Basis-ID, am Ort erhaltene IDs sind vorher reserviert. Kein Hash-Lauf, wenn keine `.py` unter
-    tests/ im Unterschied der Staende liegt. Ein Git-Fehler ist ein Vergleichsfehler (Exit 2), nie still gruen."""
+    tests/ im Unterschied der Staende liegt. Ein Git-Fehler ist ein Vergleichsfehler (Exit 3), nie still gruen."""
     if not fehlend:
         return {}
     geaendert = _git(repo, "diff-tree", "-r", "--name-only", "--no-commit-id", "-z", basis, kopf, "--", "tests/")
@@ -266,7 +280,7 @@ def _umgezogene(repo: Path, basis: str, kopf: str, basis_ids: dict[str, str],
     try:
         verschiebung = ve.verschoben_stand(repo, ve.Ref(basis), ve.Ref(kopf), unter="tests/")
     except ve.VerschiebungsFehler as exc:
-        raise VergleichsFehler(f"Verschiebungs-Merkmal nicht lesbar: {exc}") from exc
+        raise VergleichsAusfall(f"Verschiebungs-Merkmal nicht lesbar: {exc}") from exc
     reserviert = set(kopf_ids) & set(basis_ids)
     verbraucht: set[str] = set()
     erg: dict[str, str] = {}
@@ -284,8 +298,20 @@ def _umgezogene(repo: Path, basis: str, kopf: str, basis_ids: dict[str, str],
 def vergleiche(args: argparse.Namespace) -> int:
     basis_ids = lies_liste(Path(args.basis_liste))
     kopf_ids = lies_liste(Path(args.kopf_liste))
-    repo = Path(args.repo)
     fehlend = sorted(set(basis_ids) - set(kopf_ids))
+    try:
+        return _vergleiche_ids(args, basis_ids, kopf_ids, fehlend)
+    except VergleichsAusfall as exc:
+        if not fehlend:
+            raise
+        raise VergleichsAusfall(
+            f"{exc}; {len(fehlend)} fehlende Test-ID(s); Abmeldung nicht geprueft",
+            fehlend=fehlend) from exc
+
+
+def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
+    """Git-Abgleich nach dem Listenlesen; Ausfaelle behalten die bekannten Verluste."""
+    repo = Path(args.repo)
     umgezogen = _umgezogene(repo, args.basis, args.kopf, basis_ids, kopf_ids, fehlend)
     print(f"Testlisten-Vergleich: Basis {len(basis_ids)} Tests, Kopf {len(kopf_ids)} Tests, "
           f"neu {len(set(kopf_ids) - set(basis_ids))}, fehlend {len(fehlend)}"
@@ -354,7 +380,8 @@ def testliste_verdacht(lauf, basis: str, kopf: str) -> tuple[bool, str]:
     return False, ""
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, ausfall_melden=None) -> int:
+    """CLI-Codes; optionaler Melder reicht bekannte Verluste an den Haken weiter."""
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--basis-liste", required=True)
     p.add_argument("--kopf-liste", required=True)
@@ -364,8 +391,21 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return vergleiche(args)
+    except VergleichsAusfall as exc:
+        for tid in exc.fehlend:
+            _log(f"Fehlende Test-ID (Abmeldung nicht geprueft): {tid}"
+                 .encode("ascii", "backslashreplace").decode("ascii"))
+        text = f"Testlisten-Vergleich Ausfall: {exc}"
+        _log(text.encode("ascii", "backslashreplace").decode("ascii"))
+        if exc.fehlend and ausfall_melden is not None:
+            ausfall_melden(text)
+        return 3
     except VergleichsFehler as exc:
-        _log(f"::error::Testlisten-Vergleich nicht moeglich: {exc} (rot, fail-closed)")
+        text = f"Testlisten-Vergleich Eingabe-Fehler: {exc}"
+        text = text.encode("ascii", "backslashreplace").decode("ascii")
+        _log(text)
+        meldung = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{meldung}")
         return 2
 
 

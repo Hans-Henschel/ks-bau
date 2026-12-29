@@ -49,8 +49,12 @@ Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_v
   `pytest --collect-only -q --assert=plain` GLEICHZEITIG, dann `ci_testliste_vergleich.main` mit den `Test-entfernt:`-
   Trailern aus Basis..Kopf. Der Kopf-Stand ist der Arbeitsbaum (im Job: Index = Kopf nach `git reset --soft`).
   Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s
-    nur bei Verdacht (wenige PRs), laut ausgewiesen; Collect-Fehler oder Git-Fehler = Exit 1,
-    Vergleichsfehler (ci_testliste_vergleich.main: Test ohne Abmeldung, ungueltige Zeile) = Exit 1 bzw. 2 (Git-/Listenfehler dort), nie gruen.
+    nur bei Verdacht (wenige PRs), laut ausgewiesen; merge-base-, Vorfilter-, Baum- und Collect-Ausfaelle
+    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen bleiben hart: pytest Exit 5 auf einer
+    Seite endet mit ::error:: und Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
+    ohne Node-IDs trotz erfolgreichem Sammeln endet der Vergleich mit Exit 2.
+    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1;
+    fehlende Umgebung, nicht bildbare Auswahl, Import- und sonstige Laufzeitfehler bleiben hart.
 
 Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann muss das in den Vortest rein."):
   Wert | Quelle | Folge
@@ -74,7 +78,9 @@ Index: Secret-Datei-Schutz, Schrumpf-Pruefung und Fenster-Verbot lesen den Index
 `schrumpf_pruefung.py`, `fenster_pruefung.py lies_dateien`). Der Kleber prueft deshalb, dass HEAD die Abzweig-Basis
 und der Index der Kopf (TO_REF) ist, sonst Ausfall mit dem Befehl `git reset --soft <Basis>`:
 Secret und Schrumpf halten an, Fenster meldet den Ausfall als Warnung. Fenster-Funde bleiben hart.
-Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen, Kindprozess-Codes bleiben bis auf Fenster-Code 3 unveraendert.
+Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen. Nur Code 3 von fenster, testlisten, schwer und
+ testliste wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code bleibt unveraendert.
+Jede Ausfall-Warnung steht als Actions-Annotation und, wenn gesetzt, in GITHUB_STEP_SUMMARY.
 """
 from __future__ import annotations
 
@@ -99,7 +105,7 @@ except Exception as exc:
 
 # Nur Kleber-Ausfaelle dieser Pruefer melden; ihre Kindprozess-Funde bleiben hart.
 HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
-# testliste bleibt hart: ihre Ausfaelle trennt erst W13-C1b-E4.
+# testliste: nur TestlistenAusfall wird weich; Auswahl-/Import-/Laufzeitfehler und Funde bleiben hart.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
 DOCWACHT_ABSCHNITT = (
     "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
@@ -110,6 +116,38 @@ DOCWACHT_ABSCHNITT = (
 
 class HookFehler(Exception):
     """Aufruf oder Umgebung unbrauchbar: Hinweis-Pruefer warnen, harte enden mit 1; nie still."""
+
+
+class TestlistenAusfall(HookFehler):
+    """Benannter Ausfall: nur testliste darf damit warnend weiterlaufen."""
+
+
+def ausfall_warnung(text, *, annotation=True):
+    """ASCII-Annotation zurueckgeben und melden; pytest kann sie selbst ausgeben.
+
+    Mit annotation=False nur die Job-Zusammenfassung schreiben, damit die
+    Warnliste von pytest die Annotation genau einmal ins Job-Log traegt.
+    Melde-Dateifehler aendern keinen Exit.
+    """
+    text = text.encode("ascii", "backslashreplace").decode("ascii")
+    meldung = "::warning::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if annotation:
+        print(meldung)
+    ziel = os.environ.get("GITHUB_STEP_SUMMARY")
+    if ziel:
+        try:
+            with open(ziel, "a", encoding="utf-8") as f:
+                f.write("- " + text + "\n")
+        except OSError:
+            print("GITHUB_STEP_SUMMARY: Job-Zusammenfassung nicht beschreibbar", file=sys.stderr)
+    return meldung
+
+
+def _ausfall_code(name, rc):
+    if rc == 3:
+        ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name)
+        return 0
+    return rc
 
 
 def _lauf(befehl, repo=REPO):
@@ -137,9 +175,12 @@ def bereich():
     if not von or not kopf:
         raise HookFehler("PRE_COMMIT_FROM_REF/PRE_COMMIT_TO_REF fehlen: nur ueber `python -m pre_commit run "
                          "--hook-stage manual --from-ref <A> --to-ref <B>` aufrufen")
-    rc, basis, fehler = _git("merge-base", von, kopf)
+    try:
+        rc, basis, fehler = _git("merge-base", von, kopf)
+    except OSError as exc:
+        raise TestlistenAusfall("Abzweig-Basis merge-base nicht bestimmbar: %s" % exc) from exc
     if rc != 0 or not basis:
-        raise HookFehler("Abzweig-Basis merge-base(%s, %s) nicht bestimmbar: %s" % (von, kopf, fehler))
+        raise TestlistenAusfall("Abzweig-Basis merge-base(%s, %s) nicht bestimmbar: %s" % (von, kopf, fehler))
     return von, kopf, basis
 
 
@@ -227,16 +268,26 @@ def bestand(repo=REPO):
 
 
 def testliste_vergleich(basis, kopf, repo=REPO):
-    """E14: Testlisten-Vergleich `basis..kopf` wie `ks-tests-pc.yml` (Schritt Testlisten-Vergleich), nur bei Verdacht."""
+    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung (Exit 5) bleibt hart.
+
+    Andere Sammel-Fehler sind Ausfaelle. Git-Startfehler beim Aufraeumen warnen,
+    ohne das vorherige Vergleichs-Ergebnis oder dessen Ausnahme zu verdecken.
+    """
     import ci_testliste_vergleich
     import testgate_klassen
-    verdacht, fehler = ci_testliste_vergleich.testliste_verdacht(_git, basis, kopf)
+    try:
+        verdacht, fehler = ci_testliste_vergleich.testliste_verdacht(_git, basis, kopf)
+    except OSError as exc:
+        raise TestlistenAusfall("Testlisten-Vorfilter: %s" % exc) from exc
     if fehler:
-        raise HookFehler("Testlisten-Vorfilter: %s" % fehler)
+        raise TestlistenAusfall("Testlisten-Vorfilter: %s" % fehler)
     if not verdacht:
         print("uebersprungen: kein entfernter/umbenannter Test")
         return 0
-    tmp = Path(tempfile.mkdtemp(prefix="ks-testliste-"))
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="ks-testliste-"))
+    except OSError as exc:
+        raise TestlistenAusfall("Wegwerf-Baum nicht anlegbar: %s" % exc) from exc
     baum = tmp / "basis"
     angelegt = False
     prozesse = []
@@ -244,9 +295,12 @@ def testliste_vergleich(basis, kopf, repo=REPO):
     try:
         # core.longpaths nur fuer diesen Aufruf | ks-tests-pc.yml Schritt Testlisten-Vergleich (2026-10-27 gemessen:
         # `worktree add` brach unter langem Temp-Ordner mit "Filename too long" ab) | ohne: Schritt rot.
-        rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "add", "--detach", str(baum), basis)
+        try:
+            rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "add", "--detach", str(baum), basis)
+        except OSError as exc:
+            raise TestlistenAusfall("Arbeitsbaum fuer die Basis nicht anlegbar: %s" % exc) from exc
         if rc != 0:
-            raise HookFehler("Arbeitsbaum fuer die Basis nicht anlegbar: %s" % fehler)
+            raise TestlistenAusfall("Arbeitsbaum fuer die Basis nicht anlegbar: %s" % fehler)
         angelegt = True
         listen = {}
         for seite, ordner in (("basis", baum), ("kopf", Path(repo))):
@@ -255,32 +309,52 @@ def testliste_vergleich(basis, kopf, repo=REPO):
             except testgate_klassen.ListenFehler as exc:
                 raise HookFehler("Auswahl %s nicht bildbar: %s" % (seite, exc))
             auswahl_datei = tmp / ("testauswahl_%s.txt" % seite)
-            auswahl_datei.write_text("\n".join(auswahl) + "\n", encoding="utf-8")
             liste = tmp / ("testliste_%s.txt" % seite)
             fehler_datei = tmp / ("testliste_%s.err" % seite)
-            # beide Collect-Laeufe gleichzeitig, --assert=plain (wie ks-tests-pc.yml, W-TESTBAU-LAUF-1)
-            handles += [open(liste, "wb"), open(fehler_datei, "wb")]
-            p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "pytest", "--collect-only", "-q",
-                                  "--assert=plain", "-p", "no:cacheprovider", "@%s" % auswahl_datei],
-                                 cwd=str(ordner), stdin=subprocess.DEVNULL, stdout=handles[-2],
-                                 stderr=handles[-1], **verborgen_kwargs())
+            # Beide Collect-Laeufe gleichzeitig (W-TESTBAU-LAUF-1); Auswahlfehler oben bleiben hart.
+            try:
+                auswahl_datei.write_text("\n".join(auswahl) + "\n", encoding="utf-8")
+                handles.append(open(liste, "wb"))
+                handles.append(open(fehler_datei, "wb"))
+                p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "pytest", "--collect-only", "-q",
+                                      "--assert=plain", "-p", "no:cacheprovider", "@%s" % auswahl_datei],
+                                     cwd=str(ordner), stdin=subprocess.DEVNULL, stdout=handles[-2],
+                                     stderr=handles[-1], **verborgen_kwargs())
+            except OSError as exc:
+                raise TestlistenAusfall("Collect %s nicht startbar: %s" % (seite, exc)) from exc
             prozesse.append((p, seite, liste, fehler_datei))
             listen[seite] = liste
         gescheitert = []
+        leer = []
         for p, seite, liste, fehler_datei in prozesse:
-            p.wait()
-            if p.returncode != 0:
-                for h in handles:
-                    h.flush()
-                aus = (liste.read_text(encoding="utf-8", errors="replace")
-                       + fehler_datei.read_text(encoding="utf-8", errors="replace")).splitlines()
-                print("Collect %s gescheitert (pytest Exit %s):\n%s" % (seite, p.returncode, "\n".join(aus[-30:])))
-                gescheitert.append(seite)
+            try:
+                p.wait()
+                if p.returncode == 5:
+                    leer.append(seite)
+                elif p.returncode != 0:
+                    for h in handles:
+                        h.flush()
+                    aus = (liste.read_text(encoding="utf-8", errors="replace")
+                           + fehler_datei.read_text(encoding="utf-8", errors="replace")).splitlines()
+                    print("Collect %s gescheitert (pytest Exit %s):\n%s" % (seite, p.returncode, "\n".join(aus[-30:])))
+                    gescheitert.append(seite)
+            except OSError as exc:
+                raise TestlistenAusfall("Collect %s gescheitert: %s" % (seite, exc)) from exc
+        if leer:
+            text = "Testliste leer: Collect %s hat keine Tests gefunden (pytest Exit 5)" % ", ".join(leer)
+            print("::error::" + text)
+            raise HookFehler(text)
         if gescheitert:
-            raise HookFehler("Collect %s gescheitert - fail-closed" % ", ".join(gescheitert))
+            raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))
+
+        def ausfall_melden(text):
+            # Bekannte Verluste bis in Annotation und Job-Zusammenfassung mitnehmen.
+            raise TestlistenAusfall(text)
+
         return ci_testliste_vergleich.main(["--repo", str(repo), "--basis", basis, "--kopf", kopf,
                                             "--basis-liste", str(listen["basis"]),
-                                            "--kopf-liste", str(listen["kopf"])])
+                                            "--kopf-liste", str(listen["kopf"])],
+                                           ausfall_melden=ausfall_melden)
     finally:
         for p, *_ in prozesse:
             if p.poll() is None:
@@ -289,19 +363,26 @@ def testliste_vergleich(basis, kopf, repo=REPO):
         for h in handles:
             h.close()
         if angelegt:
-            rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "remove", "--force", str(baum))
-            if rc != 0:
-                print("WARNUNG: Wegwerf-Baum %s nicht entfernt: %s" % (baum, fehler), file=sys.stderr)
+            try:
+                rc, _, fehler = _git("-c", "core.longpaths=true", "worktree", "remove", "--force", str(baum))
+            except OSError as exc:
+                ausfall_warnung("Wegwerf-Baum %s nicht entfernt: %s" % (baum, exc))
+            else:
+                if rc != 0:
+                    ausfall_warnung("Wegwerf-Baum %s nicht entfernt: %s" % (baum, fehler))
         shutil.rmtree(tmp, ignore_errors=True)
         if angelegt:
             # wie ks-tests-pc.yml (Schritt Testlisten-Vergleich): verwaiste Eintraege auch im Fehlerpfad raeumen
-            _git("worktree", "prune")
+            try:
+                _git("worktree", "prune")
+            except OSError as exc:
+                ausfall_warnung("Wegwerf-Baum-Verzeichnis nicht bereinigt: %s" % exc)
 
 
 def pruefe(name):
     """Fuehrt die Pruefung `name` aus; Rueckgabe = Exit-Code des bestehenden Pruefers."""
     if name == "testlisten":
-        return _py("scripts/testgate_klassen.py", "check")
+        return _ausfall_code(name, _py("scripts/testgate_klassen.py", "check"))
     if name == "integritaet":
         return _py("integrity_check.py", "--check")
     if name == "sperren":
@@ -319,15 +400,11 @@ def pruefe(name):
     if name == "schrumpf":
         return _py("scripts/schrumpf_pruefung.py", "--bereich", text)
     if name == "fenster":
-        rc = _py("scripts/fenster_pruefung.py", "--bereich", text)
-        if rc == 3:
-            print("::warning::Fenster-Pruefung nicht pruefbar; haelt nicht an")
-            return 0
-        return rc
+        return _ausfall_code(name, _py("scripts/fenster_pruefung.py", "--bereich", text))
     if name == "schwer":
-        return _py("scripts/testgate_klassen.py", "schwer", "--gegen", von, "--repo", str(REPO))
+        return _ausfall_code(name, _py("scripts/testgate_klassen.py", "schwer", "--gegen", von, "--repo", str(REPO)))
     if name == "testliste":
-        return testliste_vergleich(basis, kopf)
+        return _ausfall_code(name, testliste_vergleich(basis, kopf))
     if name == "gitleaks":
         programm = os.environ.get("KS_GITLEAKS") or shutil.which("gitleaks")
         if not programm:
@@ -368,8 +445,8 @@ def main(argv=None):
         # Prozessgrenze: alle Import-/Laufzeitfehler des Klebers, nicht SystemExit/KeyboardInterrupt
         # und nicht die Rueckgabecodes der gestarteten Pruefer.
         text = ("vortest_hook %s: %s" % (argv[0], exc)).encode("ascii", "backslashreplace").decode("ascii")
-        if argv[0] in HINWEIS_PRUEFUNGEN:
-            print("::warning::%s; nicht gelaufen, haelt nicht an" % text)
+        if argv[0] in HINWEIS_PRUEFUNGEN or (argv[0] == "testliste" and isinstance(exc, TestlistenAusfall)):
+            ausfall_warnung("%s; nicht gelaufen, haelt nicht an" % text)
             return 0
         print(text, file=sys.stderr)
         return 1

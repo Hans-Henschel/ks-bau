@@ -83,6 +83,23 @@ def _check(root: Path, monkeypatch, capsys) -> tuple[int, str]:
     return rc, out.out + out.err
 
 
+def test_check_unlesbare_liste_hat_ausfall_code(tmp_path, monkeypatch, capsys):
+    root = _baum(tmp_path / "baum")
+    (root / tk.AUSNAHMEN_REL).write_bytes(b"\xff")
+    rc, text = _check(root, monkeypatch, capsys)
+    assert rc == 3 and "unlesbar" in text
+    # Auswahl bleibt hart, selbst fuer denselben Listen-Lesefehler.
+    with pytest.raises(SystemExit) as exc:
+        tk.main(["auswahl", "--root", str(root), "--ausgabe", str(tmp_path / "aus")])
+    assert exc.value.code == 2
+    (root / tk.AUSNAHMEN_REL).write_text("tests/test_stamm.py | Grund | spaeter\n", encoding="utf-8")
+    assert _check(root, monkeypatch, capsys)[0] == 2  # leere Auswahl ist kein Ausfall-Code
+    monkeypatch.setattr(tk, "TESTS", root / "fehlt")
+    with pytest.raises(SystemExit) as exc:
+        tk.cmd_check(None)
+    assert exc.value.code == 2
+
+
 def _collect(root: Path, *ziel: str) -> tuple[int, str]:
     """`pytest --collect-only -q` im Baum; (Zahl der gesammelten Tests, Ausgabe)."""
     proc = subprocess.run(
