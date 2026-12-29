@@ -151,6 +151,9 @@ if sys.argv[1:3] == ["repo", "view"]:
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     print(json.dumps({"message": "No parent issue found", "status": "404"}))
     sys.exit(1)
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "number,title,body,comments,labels,state":
+    print(json.dumps({"number": int(sys.argv[3]), "title": "", "body": "", "comments": [], "labels": [], "state": "OPEN"}))
+    sys.exit(0)
 # V-1: fehlende oertliche Planer-Zeile am Issue nachlesen.
 if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
     print(json.dumps({"body": ""}))

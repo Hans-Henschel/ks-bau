@@ -328,6 +328,9 @@ from _spur_datei import zeile_anhaengen
 if sys.argv[1:3] == ["repo", "view"]:
     print(json.dumps({"nameWithOwner": "test/repo"}))
     sys.exit(0)
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "number,title,body,comments,labels,state":
+    print(json.dumps({"number": int(sys.argv[3]), "title": "", "body": "", "comments": [], "labels": [], "state": "OPEN"}))
+    sys.exit(0)
 # V-1: fehlende oertliche Planer-Zeile am Issue nachlesen.
 if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
     print(json.dumps({"body": ""}))

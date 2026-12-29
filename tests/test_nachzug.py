@@ -1296,6 +1296,12 @@ from _spur_datei import zeile_anhaengen
 if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "body":
     sys.stdout.write(json.dumps({"body": ""}))
     sys.exit(0)
+# #5933: Vorabprobe liest den Abschluss-Stand vor dem Versand. Die Bestandsspur
+# zaehlt weiterhin nur Versand; ein leeres Ticket hat weder Anker noch Luecke.
+if sys.argv[1:3] == ["issue", "view"] and sys.argv[-1] == "number,title,body,comments,labels,state":
+    sys.stdout.write(json.dumps({"number": int(sys.argv[3]), "title": "Beispiel",
+                                "body": "", "comments": [], "labels": [], "state": "OPEN"}))
+    sys.exit(0)
 # Die Bestandsspur beschreibt Repo/Versand; die neue Eltern-Lesung ist kein Versand.
 if sys.argv[1] == "api" and sys.argv[2].endswith("/parent"):
     sys.stdout.write(json.dumps({"message": "No parent issue found", "status": "404"}))

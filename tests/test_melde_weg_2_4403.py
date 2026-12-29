@@ -60,6 +60,11 @@ FAKE_GH = f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)
 import json, os
 from _spur_datei import zeile_anhaengen
 a = sys.argv[1:]
+# #5933: Vorabprobe ist eine Lesung, kein Versand in der Bestandsspur.
+if a[:2] == ["issue", "view"] and a[-2:] == ["--json", "number,title,body,comments,labels,state"]:
+    sys.stdout.write(json.dumps({"number": int(a[2]), "title": "Beispiel",
+                                "body": "", "comments": [], "labels": [], "state": "OPEN"}))
+    sys.exit(0)
 zeile_anhaengen(os.environ["KS_FAKE_GH_SPUR"], json.dumps(a, ensure_ascii=False))
 if a[:2] == ["repo", "view"]:
     sys.stdout.write(json.dumps({"nameWithOwner": "Hans-Henschel/kalter-stern"}))
@@ -584,6 +589,11 @@ class Takt:
                         "gh: No parent issue found (HTTP 404)"
                 else:
                     rc, out, err = 0, json.dumps({"number": int(self.eltern[1]), "state": self.eltern[2]}), ""
+            elif rest[:2] == ["issue", "view"] and rest[-2:] == ["--json", "number,title,body,comments,labels,state"]:
+                # Die Vorab-Lesung bleibt ausserhalb der Versand-Spur und ihrer Zeit-Attrappe.
+                return subprocess.CompletedProcess(befehl, 0, json.dumps({
+                    "number": int(rest[2]), "title": "Beispiel", "body": "",
+                    "comments": [], "labels": [], "state": "OPEN"}), "")
             elif rest[:2] == ["issue", "view"] and rest[-1] == "body":
                 # V-1: neue Lesung mit derselben gemessenen gh-Dauer, keine Frist-Aenderung.
                 art = "planer"
