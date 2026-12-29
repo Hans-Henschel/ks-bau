@@ -217,6 +217,30 @@ def test_ohne_lande_kommentar_sperrt_offene_projekt_arbeit(tmp_path, monkeypatch
     assert "auf keiner Seite etwas gelandet" not in freigabe
 
 
+@pytest.mark.parametrize("seite", ["code", "papier", "projekt"])
+def test_abgeloester_kopf_sperrt_ohne_jede_landung(tmp_path, monkeypatch, seite):
+    """Faengt: ungelandeten abgeloesten HEAD ohne Landung/Antrag je Seite.
+
+    Faengt nicht: echtes gh, Netz oder echtes Git.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    w.projekt_prs = []
+    w.praxis = [p for p in w.praxis if "LANDE-TELEMETRIE" not in p["body"]]
+    (w.werk / ".git").write_text("gitdir: fake\n", encoding="utf-8")
+    (w.papier / ".git").write_text("gitdir: fake\n", encoding="utf-8")
+    assert "auf keiner Seite etwas gelandet" in _frei(w)
+    if seite == "code":
+        w.zweig_im_ordner, w.head_vor = False, "1"
+    elif seite == "papier":
+        w.p_branch, w.papier_head = False, "1"
+    else:
+        w.projekt_lokal, w.projekt_head = False, "1"
+    frei, text = _tor(w)
+    assert frei is False, text
+    assert seite in text.lower()
+    assert w.effects == []
+
+
 @pytest.mark.parametrize("art,sha", [("code", "a"), ("papier", "c")])
 @pytest.mark.parametrize("rc", [1, 128])
 def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc):
