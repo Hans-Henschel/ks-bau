@@ -91,6 +91,79 @@ else:
     sys.modules[_FS_NAME] = _fenster_schutz
     _fs_spec.loader.exec_module(_fenster_schutz)
 
+# #5982: eigener Ordner wie beim Fenster-Schutz, auch fuer Kind-conftest-Lader.
+_OS_NAME = "_orca_sperre"
+if _OS_NAME not in sys.modules:
+    _os_spec = _ilu.spec_from_file_location(_OS_NAME, Path(__file__).resolve().with_name("_orca_sperre.py"))
+    _orca_sperre = _ilu.module_from_spec(_os_spec)
+    sys.modules[_OS_NAME] = _orca_sperre
+    _os_spec.loader.exec_module(_orca_sperre)
+else:
+    _orca_sperre = sys.modules[_OS_NAME]
+
+
+def pytest_configure(config):
+    config._ks_orca_sperre, config._ks_orca_abbau = _orca_sperre.einrichten()
+    config._ks_orca_sitzungsfunde = []
+
+
+def pytest_unconfigure(config):
+    if hasattr(config, "_ks_orca_abbau"):
+        config._ks_orca_abbau()
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection_finish(session):
+    yield
+    session.config._ks_orca_sitzungsfunde.extend(session.config._ks_orca_sperre.pruefen())
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    # Innen vor xdist.workerfinished auswerten: der Controller bekommt auch
+    # Funde aus Collection und nach dem letzten Test-Abbau jedes Arbeiters.
+    yield
+    config = session.config
+    config._ks_orca_sitzungsfunde.extend(config._ks_orca_sperre.pruefen())
+    meldungen = config._ks_orca_sitzungsfunde
+    if hasattr(config, "workeroutput"):
+        config.workeroutput["ks_orca_sitzungsfunde"] = meldungen
+    if meldungen:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        if hasattr(config, "workeroutput"):
+            config.workeroutput["exitstatus"] = int(session.exitstatus)
+        terminal = config.pluginmanager.getplugin("terminalreporter")
+        if terminal is not None:
+            for meldung in meldungen:
+                terminal.write_line(meldung, red=True)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    # xdist setzt workeroutput nur bei workerfinished, nicht bei errordown.
+    # Den harten Absturz meldet anschliessend der Controller selbst.
+    if hasattr(node, "workeroutput"):
+        node.config._ks_orca_sitzungsfunde.extend(
+            node.workeroutput.get("ks_orca_sitzungsfunde", []))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    ergebnis = yield
+    if call.when == "teardown":
+        # Erst nach ALLEN Fixture-Abbauten pruefen: auch ein dort verschluckter
+        # Startversuch gehoert noch zum verursachenden Test, nicht zum naechsten.
+        meldungen = item.config._ks_orca_sperre.pruefen()
+        eigene = [m for m in meldungen if "Test=" + item.nodeid + " (" in m]
+        # Verzoegerte Kind-Eintraege tragen ihren Ursprung schon im Journal.
+        # Nicht den zufaellig naechsten Test dafuer verantwortlich machen.
+        item.config._ks_orca_sitzungsfunde.extend(m for m in meldungen if m not in eigene)
+        if eigene:
+            bericht = ergebnis.get_result()
+            bericht.outcome = "failed"
+            bericht.longrepr = str(bericht.longrepr or "") + "\n" + "\n".join(eigene)
+
+
 # Repo-Root in sys.path, damit `import model_resolver` etc. die Projekt-Module
 # treffen (gespiegelt zu den per-Datei sys.path-Inserts der Tests).
 _REPO_ROOT = Path(__file__).resolve().parent.parent

@@ -451,7 +451,8 @@ def test_bsp08_echter_hook_default_pfad_und_feste_uhr(welt, lage, exitcode):
         schreiben(w.root, LISTE, ALT)
     elif lage == "gestern":
         schreiben(w.root, LISTE, daten.replace(b"bis 2026-12-08", b"bis 2026-11-30"))
-    for rel in ("tests/conftest.py", "tests/_fenster_schutz.py", "scripts/ablage_zustand.py"):
+    for rel in ("tests/conftest.py", "tests/_fenster_schutz.py", "tests/_orca_sperre.py",
+                "scripts/ablage_zustand.py"):
         schreiben(w.root, rel, (ROOT / rel).read_bytes())
     # Nur die Registrierung wird eingegrenzt, nicht Implementierung/Listenpfad.
     schreiben(w.root, "w7a_hook.py", f'''
