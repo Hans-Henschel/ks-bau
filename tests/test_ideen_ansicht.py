@@ -453,6 +453,21 @@ def test_ort_wird_je_abruf_gelesen(welt, tmp_path):
 def test_cockpit_link():
     text = (WURZEL / "tools" / "cockpit" / "glance.yml").read_text(encoding="utf-8")
     zeilen = [z.strip() for z in text.splitlines() if "127.0.0.1:47931" in z]
-    assert zeilen == ['{{ if eq $id "vg_ideen" }}<a href="http://127.0.0.1:47931/" target="_blank" '
-                      'rel="noopener">Ideen-Eingang ↗</a>{{ end }}']
+    # W3: zweite Zeile ist die Kopfzeile, ihren Aufbau prueft test_cockpit_link_in_der_kopfzeile.
+    assert len(zeilen) == 2
+    assert [z for z in zeilen if not z.startswith('<header class="cmd">')] == [
+        '{{ if eq $id "vg_ideen" }}<a href="http://127.0.0.1:47931/" target="_blank" '
+        'rel="noopener">Ideen-Eingang ↗</a>{{ end }}']
     assert "Ideen-Sammelstelle #2618 ansehen ↗" in text and "titel: 'Ideen unter #2618'" in text
+
+
+def test_cockpit_link_in_der_kopfzeile():
+    text = (WURZEL / "tools" / "cockpit" / "glance.yml").read_text(encoding="utf-8")
+    koepfe = [z for z in text.splitlines() if '<header class="cmd">' in z]
+    assert len(koepfe) == 1
+    leisten = re.findall(r'<span class="lk">(.*?)</span>', koepfe[0])
+    assert len(leisten) == 1
+    links = re.findall(r'<a ([^>]*)>([^<]*)</a>', leisten[0])
+    assert [name for _, name in links] == ["Grafana ↗", "Langfuse ↗", "Ideen-Eingang ↗"]
+    assert links[2][0] == 'href="http://127.0.0.1:47931/" target="_blank" rel="noopener"'
+    assert koepfe[0].count("127.0.0.1:47931") == 1
