@@ -29,9 +29,33 @@ def _git_gemeinsam(cwd):
     return None
 
 
+def _system_wurzeln():
+    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf."""
+    ort = os.environ.get('KS_SYSTEM_ORT')
+    if ort:
+        basis = Path(ort) / 'Bau_System'
+    else:
+        gemeinsam = _git_gemeinsam(Path(__file__).resolve().parents[2])
+        if gemeinsam is None:
+            return ()
+        vermerk = gemeinsam / 'ks_hauptordner'
+        basis = (Path(vermerk.read_text(encoding='utf-8').strip())
+                 if vermerk.is_file() else gemeinsam.parent)
+    haupt = os.environ.get('KS_MAIN_ROOT') or os.environ.get('MAIN_ROOT') or basis
+    fremd = os.environ.get('KS_FREMD_ABLAGE') or str(basis) + '.fremd'
+    return Path(haupt), Path(fremd) / 'ks-bau' / '_haupt'
+
+
 def _bau_system(cwd):
-    eigen = _git_gemeinsam(Path(__file__).resolve().parents[2])
-    return eigen is not None and _git_gemeinsam(cwd) == eigen
+    """Dieselben Repos wie `_erlaubte_git_verzeichnisse()` im Codex-Einstieg: eigenes Repo,
+    Hauptordner und Werkzeug-Klon (nur echte Repo-Wurzeln), je mit allen Arbeitsordnern."""
+    ziel = _git_gemeinsam(cwd)
+    if ziel is None:
+        return False
+    if ziel == _git_gemeinsam(Path(__file__).resolve().parents[2]):
+        return True
+    return any(_git_gemeinsam(ort) == ziel
+               for ort in _system_wurzeln() if (ort / '.git').exists())
 
 
 def main(argv=None):

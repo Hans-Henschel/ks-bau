@@ -214,3 +214,50 @@ def test_w114_t37_adapter_zitierte_endmarke(welt, monkeypatch, werkzeug, form):
     assert list(hook.kommentare(result, str(cwd))) == [
         ('3119', original + hook.absender_vormerkung.sitzungsmarke('test-adapter'))]
     assert lauf(welt, monkeypatch, werkzeug, befehl=result, shell='bash') == b''
+
+
+# T6109 E1: Die Marke laeuft aus dem Werkzeug-Klon und gilt in denselben Repos wie der Codex-Einstieg.
+def _repo(pfad):
+    (pfad / '.git').mkdir(parents=True)
+    return pfad
+
+
+def _adapter_im_klon(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'scripts'))
+    monkeypatch.syspath_prepend(str(REPO / 'scripts/hooks'))
+    adapter = importlib.import_module('absender_marke_adapter')
+    for name in ('KS_MAIN_ROOT', 'MAIN_ROOT', 'KS_FREMD_ABLAGE'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(tmp_path))
+    klon = _repo(tmp_path / 'Bau_System.fremd' / 'ks-bau' / '_haupt')
+    monkeypatch.setattr(adapter, '__file__', str(klon / 'scripts/hooks/absender_marke_adapter.py'))
+    return adapter, klon
+
+
+def test_marke_gilt_in_code_und_papier_ordner(tmp_path, monkeypatch):
+    adapter, klon = _adapter_im_klon(tmp_path, monkeypatch)
+    papier = _repo(tmp_path / 'Bau_System')
+    arbeit = tmp_path / 'Bau_System.worktrees' / '7'
+    zuordnung = papier / '.git' / 'worktrees' / '7'
+    zuordnung.mkdir(parents=True)
+    (zuordnung / 'commondir').write_text('../..', encoding='utf-8')
+    (arbeit / 'unter').mkdir(parents=True)
+    (arbeit / '.git').write_text('gitdir: ' + str(zuordnung), encoding='utf-8')
+    for cwd in (klon, papier, arbeit / 'unter'):
+        assert adapter._bau_system(str(cwd)), cwd
+    # Aus dem Papier-Repo gestartet gilt sie ebenso im Werkzeug-Klon.
+    monkeypatch.setattr(adapter, '__file__', str(papier / 'scripts/hooks/absender_marke_adapter.py'))
+    assert adapter._bau_system(str(klon))
+
+
+def test_marke_still_in_fremdem_repo(tmp_path, monkeypatch):
+    adapter, _klon = _adapter_im_klon(tmp_path, monkeypatch)
+    fremd = _repo(tmp_path / 'anderes')
+    nebenan = _repo(tmp_path / 'Bau_System.fremd' / 'projekt' / '_haupt')
+    (tmp_path / 'ohne_git').mkdir()
+    for cwd in (fremd, nebenan, tmp_path / 'ohne_git'):
+        assert not adapter._bau_system(str(cwd)), cwd
+    # Ein Hauptordner ohne eigene Repo-Wurzel erlaubt das umgebende fremde Repo nicht.
+    (tmp_path / '.git').mkdir()
+    (tmp_path / 'Bau_System').mkdir()
+    assert not adapter._bau_system(str(tmp_path / 'Bau_System'))

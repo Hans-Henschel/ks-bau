@@ -403,13 +403,14 @@ def test_fremd_git_schicht_ohne_hooks_und_ks_projekt_json_pruefung(tmp_path, vor
     assert og.soll_ist(str(h), hooks=False) == [] and og._konfig(str(h), "core.hooksPath") is None
 
 
-def test_codex_trockenlauf_nie_schreiben_und_nennt_den_neuen_hauptordner(tmp_path, vorlagen_repo, codex_datei):
+# T6109 E1: Die Codex-Haken laufen aus dem Werkzeug-Klon, nicht mehr aus dem Hauptordner.
+def test_trockenlauf_ort_abgleich_nennt_werkzeug_klon(tmp_path, vorlagen_repo, codex_datei):
     a, _b = _orte(tmp_path)
     vorher = open(codex_datei, "rb").read()
     assert lauf(*_args("erzeugen", a, tmp_path / "z", vorlagen_repo, codex_datei, tmp_path / "alt")).returncode == 0
     j = json.loads((tmp_path / "z" / "codex" / "trockenlauf.json").read_text(encoding="utf-8"))
     assert j["exit"] == 0 and "--schreiben" not in j["befehl"]
-    assert oa.ort_slash(str(a)) + "/Bau_System/scripts/hooks/codex_user_einstieg.py" in oa.ort_slash(j["ausgabe"])
+    assert oa.ort_slash(str(a)) + "/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/codex_user_einstieg.py" in oa.ort_slash(j["ausgabe"])
     assert open(codex_datei, "rb").read() == vorher
 
 

@@ -811,6 +811,11 @@ Einlass `helfer` (GL-2e #2860): meldet sich als Rang 2 im Einlass und wartet ab 
 Text: `docs/tech/scripts/3d_einordnung_waechter.md`
 Prüft und schreibt nur `loeschen`, `kern_regel_pfad` und `ziel_karte_feld` (sichere Treffer), dazu Lücken-Meldungen, Feld-Störungen und Abstürze; der Regel-Kern (`scripts/einordnung.py`) trägt seit #2916 nur noch diese drei Regeln. Ein sicherer Treffer sperrt (Hook-Ausgabe `deny`, Exit 0; `kern_regel_pfad` nur bei Halte-Tafel `h4 = an`), berechtigte Aktionen laufen über eine Handgriff-Zeile, Fehler lassen durch.
 
+## 3e. Regel-Melder und Codex-Einrichter — `scripts/hooks/disziplin_melder.py` + `disziplin_melder.sh`, `scripts/codex_haken_einrichten.py` *(T6109 E1)*
+
+- Melder: gibt die Titel aus `regeln/disziplin_kern_titel.txt` als `additionalContext` aus (UserPromptSubmit); still bei Ereignis-Eingaben und `KS_SELBSTLAUF_STILL=1`, fail-open `{}`. Noch von keinem Haken gerufen.
+- Einrichter: `python scripts/codex_haken_einrichten.py [--schreiben] [--datei <pfad>]`; ohne `--datei` `~/.codex` und benutzte Orca-Ordner. `--schreiben` nur aus dem Werkzeug-Klon (`<Fremd-Ablage>/ks-bau/_haupt`); ohne Änderung keine Sicherung. Exit 0 ok, 2 Abbruch (schlechteste Datei zählt).
+
 ## 3f. Sperren-Abgleich — `scripts/sperren_abgleich.py` *(#5569 W11-B, #5801 W11-C)*
 
 Text: `docs/tech/scripts/3f_sperren_abgleich.md`
