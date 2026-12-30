@@ -1,0 +1,223 @@
+"""#5849 E2: `otel_collector abgleichen` (Abfrage, Prozesse, Uhr und Programmstarts nachgestellt).
+
+Gefangene Fehler: alte Einstellung laeuft weiter, Beenden ohne sicheren Grund, hartes Beenden
+oder zweiter Start, Signal an fremde Prozesse, PowerShell in jedem Takt. Naechster Bestand:
+test_otel_collector.py prueft `ensure`, das fremde Dienste nie anfasst.
+"""
+import json
+import os
+import types
+from pathlib import Path
+
+import pytest
+
+import ablage_zustand
+import herzschlag_nachzug as hn
+import otel_collector as oc
+
+PID = 4711
+NEU = 4712
+
+
+class Welt:
+    def __init__(self, tmp_path):
+        self.config = tmp_path / "kopie" / "config" / "otel_collector.yaml"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text("receivers: {}\n", encoding="utf-8")
+        os.utime(self.config, (1000, 1000))
+        self.exe = tmp_path / "otelcol-contrib.exe"
+        self.exe.write_text("", encoding="utf-8")
+        self.pid_datei = tmp_path / "zustand" / "otelcol.pid"
+        self.pfad = self.config     # Einstellung des laufenden Dienstes
+        self.gestartet = 2000.0
+        self.dienste = None         # None: aus `lebend` abgeleitet
+        self.abfrage_scheitert = False
+        self.lebend = {PID: ("otelcol-contrib", self.gestartet)}
+        self.antwortet = True
+        self.validate_rc = 0
+        self.endet = True
+        self.abfragen = 0
+        self.signale = []
+        self.starts = []
+        self.zeit = 0.0
+
+    def abfragen_(self):
+        self.abfragen += 1
+        if self.abfrage_scheitert:
+            return None
+        if self.dienste is not None:
+            return self.dienste
+        return [(pid, self.pfad, start) for pid, (_, start) in self.lebend.items()]
+
+    def run(self, befehl, **_):
+        if "validate" in befehl:
+            return types.SimpleNamespace(returncode=self.validate_rc)
+        assert "konsole-abbruch" in befehl, befehl
+        pid = int(befehl[-1])
+        self.signale.append(pid)
+        if self.endet:
+            del self.lebend[pid]
+        return types.SimpleNamespace(returncode=0)
+
+    def popen(self, befehl, **_):
+        self.starts.append(befehl)
+        self.lebend[NEU] = ("otelcol-contrib", 3000.0)
+        return types.SimpleNamespace(pid=NEU)
+
+    def schlaf(self, sekunden):
+        self.zeit += sekunden
+
+    def protokoll(self):
+        pfad = Path(ablage_zustand.ordner()) / hn.PROTOKOLL_NAME
+        if not pfad.exists():
+            return []
+        return [json.loads(z) for z in pfad.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.fixture
+def welt(tmp_path, monkeypatch):
+    w = Welt(tmp_path)
+    monkeypatch.setenv("LF_BASIC", "platzhalter")
+    for name, wert in (("CONFIG_PATH", w.config), ("PID_PATH", w.pid_datei),
+                       ("STATE_DIR", w.pid_datei.parent), ("LOG_PATH", w.pid_datei.parent / "otelcol.log"),
+                       ("_exe", lambda: str(w.exe)), ("_dienste_abfragen", w.abfragen_),
+                       ("_prozess_stand", lambda pid: w.lebend.get(pid)),
+                       ("_prozess_lebt", lambda pid: pid in w.lebend),
+                       ("erreichbar", lambda *a, **k: w.antwortet and bool(w.lebend)),
+                       ("UHR", lambda: w.zeit), ("SCHLAF", w.schlaf)):
+        monkeypatch.setattr(oc, name, wert)
+    monkeypatch.setattr(oc.subprocess, "run", w.run)
+    monkeypatch.setattr(oc.subprocess, "Popen", w.popen)
+    monkeypatch.setattr(oc.os, "kill", lambda *a: pytest.fail("hartes Beenden"))
+    return w
+
+
+def pid_schreiben(welt, text):
+    welt.pid_datei.parent.mkdir(parents=True, exist_ok=True)
+    welt.pid_datei.write_text(text, encoding="ascii")
+
+
+@pytest.mark.parametrize("fall", ["fremd", "juenger"])
+def test_fremde_einstellung_oder_juengere_datei_startet_neu(welt, tmp_path, fall):
+    if fall == "fremd":
+        welt.pfad = tmp_path / "alt" / "otel_collector.yaml"
+    else:
+        os.utime(welt.config, (2500, 2500))
+    assert oc.abgleichen()["zustand"] == "ersetzt"
+    assert welt.signale == [PID]
+    assert [b[1:] for b in welt.starts] == [["--config", os.path.abspath(welt.config)]]
+    (zeile,) = welt.protokoll()
+    assert zeile["ereignis"] == "dienst_ersetzt" and zeile["zeit"]
+    assert (zeile["grund"] == "Dienst mit fremder Einstellung ersetzt") is (fall == "fremd")
+
+
+@pytest.mark.parametrize("fall", ["ungueltig", "ohne_zugang", "nicht_feststellbar", "zwei_dienste",
+                                  "nichts_laeuft_ohne_zugang"])
+def test_ohne_sicheren_grund_wird_nichts_beendet(welt, tmp_path, monkeypatch, fall):
+    welt.pfad = tmp_path / "alt.yaml"  # ohne das Hindernis wuerde ersetzt
+    if fall == "ungueltig":
+        welt.validate_rc = 1
+    elif fall == "nicht_feststellbar":
+        welt.abfrage_scheitert = True
+    elif fall == "zwei_dienste":
+        welt.dienste = [(PID, welt.pfad, 2000.0), (NEU, welt.config, 2000.0)]
+    else:
+        monkeypatch.delenv("LF_BASIC")
+        if fall == "nichts_laeuft_ohne_zugang":
+            welt.lebend.clear()
+    oc.abgleichen()
+    assert welt.signale == [] and welt.starts == []
+    (zeile,) = welt.protokoll()
+    assert zeile["ereignis"] == "dienst_fehler" and zeile["grund"]
+
+
+def test_laeuft_nichts_start_aus_kopie(welt):
+    welt.lebend.clear()
+    pid_schreiben(welt, "%d\n" % PID)  # verwaiste Nummer
+    assert oc.abgleichen()["zustand"] == "gestartet"
+    assert welt.signale == []
+    assert [b[1:] for b in welt.starts] == [["--config", os.path.abspath(welt.config)]]
+    assert welt.pid_datei.read_text(encoding="ascii").strip() == str(NEU)
+
+
+def test_frist_abgelaufen_kein_hartes_ende_kein_zweiter_start(welt, tmp_path):
+    welt.pfad = tmp_path / "alt.yaml"
+    welt.endet = False
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.zeit >= 30 and welt.starts == [] and PID in welt.lebend
+    assert "endet nicht in 30 s" in welt.protokoll()[-1]["grund"]
+    oc.abgleichen()  # der naechste Takt versucht es wieder
+    assert welt.signale == [PID, PID] and welt.starts == []
+
+
+class Kern:
+    """kernel32-Ersatz fuer den Hilfsprozess."""
+
+    def __init__(self, an_konsole):
+        self.an_konsole, self.ereignisse = an_konsole, []
+
+    def FreeConsole(self):
+        return 1
+
+    def AttachConsole(self, pid):
+        return 1
+
+    def GetConsoleProcessList(self, liste, groesse):
+        liste[:len(self.an_konsole)] = self.an_konsole
+        return len(self.an_konsole)
+
+    def GetCurrentProcessId(self):
+        return 99
+
+    def SetConsoleCtrlHandler(self, handler, an):
+        return 1
+
+    def GenerateConsoleCtrlEvent(self, ereignis, gruppe):
+        self.ereignisse.append((ereignis, gruppe))
+        return 1
+
+
+def test_fremder_prozess_an_konsole_kein_signal(monkeypatch):
+    monkeypatch.setattr(oc, "SCHLAF", lambda s: None)
+    fremd = Kern([PID, 99, 5])
+    assert oc._sende_break(fremd, PID) == 4 and fremd.ereignisse == []
+    allein = Kern([99, PID])  # Gegenprobe: Dienst und Helfer -> CTRL_BREAK an die Gruppe
+    assert oc._sende_break(allein, PID) == 0 and allein.ereignisse == [(1, PID)]
+
+
+def test_alles_stimmt_keine_abfrage(welt):
+    pid_schreiben(welt, "%d\n" % PID)
+    assert oc.abgleichen()["zustand"] == "passt"
+    assert welt.abfragen == 0 and welt.protokoll() == []
+
+
+@pytest.mark.parametrize("fall", ["datei_fehlt", "unlesbar", "tot", "anderes_programm",
+                                  "start_vor_datei", "einstellung_geaendert", "stumm"])
+def test_abweichung_loest_abfrage_aus(welt, fall):
+    pid_schreiben(welt, "%d\n" % PID)
+    if fall == "datei_fehlt":
+        welt.pid_datei.unlink()
+    elif fall == "unlesbar":
+        pid_schreiben(welt, "kaputt")
+    elif fall == "tot":
+        pid_schreiben(welt, "1")
+    elif fall == "anderes_programm":
+        welt.lebend[5] = ("notepad", 2000.0)
+        pid_schreiben(welt, "5")
+        welt.dienste = [(PID, welt.config, 2000.0)]
+    elif fall == "start_vor_datei":
+        welt.lebend[PID] = ("otelcol-contrib", 500.0)
+        welt.dienste = [(PID, welt.config, 2000.0)]
+    elif fall == "einstellung_geaendert":
+        os.utime(welt.config, (2500, 2500))
+    else:
+        welt.antwortet = False
+    oc.abgleichen()
+    assert welt.abfragen == 1
+
+
+def test_bestaetigter_dienst_steht_danach_in_pid_datei(welt):
+    assert oc.abgleichen()["zustand"] == "bestaetigt"
+    assert welt.pid_datei.read_text(encoding="ascii").strip() == str(PID)
+    assert oc.abgleichen()["zustand"] == "passt"
+    assert welt.abfragen == 1 and welt.signale == [] and welt.starts == []

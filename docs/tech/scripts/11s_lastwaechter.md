@@ -278,6 +278,10 @@ angefasst. Bei verweigertem Neustart ist dies ein Handgriff für Hans. Unter
 150 GB folgt nach dem Neustart erwartungsgemäß sofort eine dringende Meldung,
 sofern diese Stufe noch nicht im Protokoll gemeldet ist.
 
+Nach der Umstellung mit [`aufgaben_umstellen.py`](16_2_aufgaben_umstellen.md) (#5849) lädt die Aufgabe das
+Skript aus dem `ks-bau`-Klon; der Arbeitsordner bleibt. Neuer Code wirkt auch dort erst nach einem Neustart.
+Die Anleitung unten ist die Ersteinrichtung vor der Umstellung.
+
 ## Handgriff für Hans: Aufgabe `\KS_lastwaechter`
 
 **Eingerichtet 2026-12-09 durch Hans**, Kontrolle über `python scripts/lastwaechter.py status`.

@@ -5,6 +5,8 @@ Erste Aktion der Anmelde-Aufgabe, vor `anmelden`; laeuft unter pythonw.exe (stde
 kann None sein). Endet immer mit 0, damit ein Fehler hier `anmelden` nicht aufhaelt.
 Der Klon leitet sich aus `__file__` ab. Zeilen in `herzschlag_runner.jsonl`:
 `nachzug_start`, dann `nachzug_neu`, `nachzug_unveraendert` oder `nachzug_fehler`.
+Danach (#5849) `otel_collector.abgleichen()`; nur bei Anlass folgt eine Zeile
+`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`.
 
 Oben nur Standardbibliothek: Ein kaputtes Repo-Modul muss als `nachzug_fehler` im
 Protokoll landen, nicht als Absturz beim Laden.
@@ -127,6 +129,12 @@ def nachziehen(klon):
             _protokoll("nachzug_unveraendert", stand=neu)
     except Exception as exc:  # noqa: BLE001 - Aufgaben-Grenze: Grund protokollieren, Exit 0
         _protokoll("nachzug_fehler", grund="%s: %s" % (type(exc).__name__, exc))
+    # Eigener Block: auch ohne Netz soll der Sammel-Dienst zur vorhandenen Kopie passen.
+    try:
+        from otel_collector import abgleichen
+        abgleichen()
+    except Exception as exc:  # noqa: BLE001 - Aufgaben-Grenze: Grund protokollieren, `anmelden` laeuft danach
+        _protokoll("dienst_fehler", grund="%s: %s" % (type(exc).__name__, exc))
     return 0
 
 

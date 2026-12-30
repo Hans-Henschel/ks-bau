@@ -1,0 +1,29 @@
+### 16.3 Sammel-Dienst abgleichen — `scripts/otel_collector.py abgleichen` *(SYS-WORKER-01 #5849, E2)*
+
+Der Langfuse-Sammel-Dienst soll mit der Einstellung aus der Werkzeug-Kopie laufen. `nachziehen()` in
+`scripts/herzschlag_nachzug.py` ruft `abgleichen` nach jedem Nachziehen auf (alle 5 Minuten und bei der
+Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
+
+| Lage | Handlung |
+|---|---|
+| PID-Datei nennt einen lebenden `otelcol-contrib`, jünger als die Einstellungsdatei, Empfänger antwortet | nichts, keine Prozess-Abfrage |
+| Abfrage: richtiger Dienst | Nummer in die PID-Datei |
+| Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
+| Abfrage: kein Dienst | prüfen, aus der Kopie starten |
+| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, Datei ungültig | nichts beenden, nichts starten |
+
+**Sanftes Beenden:** Ein Hilfsprozess hängt sich an die Konsole des Dienstes und sendet `CTRL_BREAK`, nur wenn
+dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung
+2026-12-30: 0,09 bis 0,39 s; Aufschlag BAUCH), wird nichts hart beendet; der nächste Takt versucht es wieder.
+
+**Protokoll** (`herzschlag_runner.jsonl`, nur bei Anlass): `dienst_gestartet`, `dienst_ersetzt` (Grund
+„Dienst mit fremder Einstellung ersetzt“ bzw. „… geaenderter Einstellung …“), `dienst_fehler` mit Grund.
+Von Hand: `python scripts/otel_collector.py abgleichen` (Exit 0 Dienst passt oder wurde gestartet, sonst 1).
+
+**Werte:** Prozess-Abfrage und `validate` je höchstens 30 s. Die Abfrage kostet rund 1,1 s (Messung
+2026-12-30), deshalb nur bei Anlass.
+
+**Grenzen:** Alter Code kann nach Absturz oder Neustart einen Dienst mit alter Einstellung starten; im
+Normalfall ersetzt ihn der nächste Takt. Ein gesetztes `KS_MAIN_ROOT` verschiebt auch hier den Bezugsort der
+Einstellung. Nicht belegt: Beenden eines Dienstes, den eine andere Sitzung oder Aufgabe gestartet hat, mit
+echter Einstellung und Rückstau; Überleben des Dienstes nach Aufgaben-Ende.

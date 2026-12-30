@@ -15,6 +15,7 @@ import pytest
 from _prozess import TOT, griffe_bis_testende, halte
 from _warten import warte_bis
 import herzschlag_nachzug as hn
+import otel_collector as oc
 import welle_merge as wm
 from start_hilfe import verborgen_kwargs
 
@@ -47,6 +48,14 @@ def umgebung(monkeypatch):
     # nachziehen() setzt diese Werte; so stellt monkeypatch den alten Stand wieder her.
     for name in hn.GIT_UMGEBUNG:
         monkeypatch.setenv(name, "vorher")
+
+
+@pytest.fixture(autouse=True)
+def abgleiche(monkeypatch):
+    # nachziehen() ruft den Sammel-Dienst-Abgleich (#5849): nie den echten Dienst anfassen.
+    aufrufe = []
+    monkeypatch.setattr(oc, "abgleichen", lambda: aufrufe.append(1))
+    return aufrufe
 
 
 @pytest.fixture
@@ -152,13 +161,30 @@ def test_kaputtes_welle_merge_protokolliert_und_endet_mit_0(tmp_path, kaputt):
     skripte.mkdir(parents=True)
     shutil.copy(hn.__file__, skripte / "herzschlag_nachzug.py")
     (skripte / "welle_merge.py").write_text(kaputt, encoding="utf-8")
-    p = subprocess.run([sys.executable, "-B", str(skripte / "herzschlag_nachzug.py")],
+    # Eigener Prozess: Attrappe statt des echten Dienst-Abgleichs (#5849).
+    (skripte / "otel_collector.py").write_text("def abgleichen():\n    pass\n", encoding="utf-8")
+    p =subprocess.run([sys.executable, "-B", str(skripte / "herzschlag_nachzug.py")],
                        capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_S,
                        **verborgen_kwargs())
     assert p.returncode == 0, p.stderr
     start, ende = zeilen(tmp_path)
     assert (start["ereignis"], ende["ereignis"]) == ("nachzug_start", "nachzug_fehler")
     assert ende["grund"].startswith(("SyntaxError", "ImportError"))
+
+
+def test_nachziehen_ruft_abgleichen_und_haelt_anmelden_nicht_auf(monkeypatch, tmp_path, abgleiche):
+    """Faengt: kein Abgleich nach (auch gescheitertem) Abruf; sein Fehler haelt `anmelden` auf."""
+    klon = str(tmp_path / "kein-repo")  # Abruf scheitert wie ohne Netz
+    assert hn.nachziehen(klon) == 0
+    assert abgleiche == [1]
+
+    def kaputt():
+        raise RuntimeError("Dienst kaputt")
+
+    monkeypatch.setattr(oc, "abgleichen", kaputt)
+    assert hn.nachziehen(klon) == 0
+    ende = zeilen(tmp_path)[-1]
+    assert (ende["ereignis"], ende["grund"]) == ("dienst_fehler", "RuntimeError: Dienst kaputt")
 
 
 def test_klon_kommt_aus_dem_skriptpfad(monkeypatch, tmp_path):

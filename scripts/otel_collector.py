@@ -6,12 +6,14 @@ annimmt, die Merkmalsnamen umbenennt und an EINEN Ausgang weiterleitet:
 Langfuse — eigene Strecke und eigene Warteschlange
 (Konfiguration: config/otel_collector.yaml).
 
-Vier Unterbefehle: start / stop / status / ensure. BEWUSST KEIN Waechter, keine
-Ausfall-Erkennung, kein Neustart-Automatismus — Hans-Entscheid 2026-08-14
-("kuemmert man sich erst darum, wenn es Probleme macht, nicht vorher").
-`ensure` (W-LANGSTACK-E1B-2) aendert daran nichts: EIN Griff je Aufruf —
+Unterbefehle: start / stop / status / ensure / abgleichen. Kein Dauer-Waechter.
+`ensure` (W-LANGSTACK-E1B-2): EIN Griff je Aufruf —
 antwortet der Dienst, passiert nichts; antwortet er nicht, genau EIN
 Start-Versuch, dann Ergebnis melden. Keine Schleife, kein Dauer-Aufsicht.
+`abgleichen` (SYS-WORKER-01 #5849) ist der Neustart bei Anlass: der Herzschlag
+ruft es nach dem Nachziehen der Werkzeug-Kopie auf; ein Dienst mit fremder oder
+alter Einstellung wird sanft (nie hart) beendet und neu gestartet. Damit ist der
+fruehere Stand "kein Neustart-Automatismus" (2026-08-14) fuer diesen Weg abgeloest.
 
 W-LANGSTACK-E1B-3: die Ensure-Logik liegt in den importierbaren Funktionen
 `starte_dienst` / `ensure_dienst` — sie liefern Ergebnis-Dicts statt zu
@@ -33,7 +35,7 @@ veroeffentlichte Fassung ist im Betrieb nicht aktiv (belegt 2026-10-22: erst
 lief der Dienst aus einem Set-Ordner, dann aus einem zweiten, beide mit altem Stand;
 ein Start aus dem Hauptordner scheiterte, weil der Empfangs-Port belegt war).
 `status` und `ensure` melden deshalb, WESSEN Konfiguration laeuft, und
-`ensure` fasst einen fremd gestarteten Dienst nicht an.
+`ensure` fasst einen fremd gestarteten Dienst nicht an (das tut nur `abgleichen`).
 
 Betriebsmechanik Stdlib; schritt_aktiv liest YAML mit PyYAML.
 Ausgaben ASCII-sicher (Windows cp1252).
@@ -320,24 +322,23 @@ def _laufende_konfiguration():
     return None
 
 
-def _laufende_einstellung():
-    """(Konfigurationspfad, Startzeit UTC) genau eines Windows-Dienstes.
+def _dienste_abfragen():
+    """Alle `otelcol-contrib`-Prozesse als [(PID, Konfigurationspfad|None, Startzeit|None)].
 
-    Keine Aussage bei mehreren Prozessen, Abfragefehler oder anderer Plattform.
-    DIENST_PRUEF_TIMEOUT_S (30 s) laesst die einmalige Abfrage beim Landen
-    auch nach Rechnerlast antworten; erst danach gilt nicht feststellbar.
-    Andere CIM-Abfragen behalten PS_TIMEOUT (2 s).
+    [] heisst: Abfrage gelungen, es laeuft keiner. None heisst: nicht feststellbar
+    (Abfrage gescheitert, unbrauchbare Ausgabe, andere Plattform).
+    DIENST_PRUEF_TIMEOUT_S (30 s) laesst die Abfrage auch nach Rechnerlast antworten.
     Es werden weder Umgebung noch weitere Kommandozeilenwerte ausgegeben.
     """
     if os.name != "nt":
         return None
     import json
     from datetime import datetime
-    befehl = ('@(Get-CimInstance Win32_Process -Filter '
+    befehl = ("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject "
+              '@(Get-CimInstance Win32_Process -Filter '
               '"Name=\'otelcol-contrib.exe\'" | ForEach-Object { '
-              '[pscustomobject]@{CommandLine=$_.CommandLine; '
-              'Start=$_.CreationDate.ToUniversalTime().ToString("o")} }) '
-              '| ConvertTo-Json -Compress')
+              '[pscustomobject]@{ProcessId=$_.ProcessId; CommandLine=$_.CommandLine; '
+              'Start=$_.CreationDate.ToUniversalTime().ToString("o")} })')
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-Command", befehl],
@@ -349,19 +350,36 @@ def _laufende_einstellung():
         daten = json.loads(res.stdout)
         if isinstance(daten, dict):  # PowerShell entfaltet ein einziges Objekt.
             daten = [daten]
-        if not isinstance(daten, list) or len(daten) != 1:
+        if not isinstance(daten, list):
             return None
-        if (not isinstance(daten[0], dict) or
-                not isinstance(daten[0].get("CommandLine"), str) or
-                not isinstance(daten[0].get("Start"), str)):
-            return None
-        pfad = _config_aus_kommandozeile(daten[0]["CommandLine"])
-        zeit = datetime.fromisoformat(daten[0]["Start"].replace("Z", "+00:00"))
-        if not pfad or zeit.tzinfo is None:
-            return None
-        return Path(pfad), zeit.timestamp()
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        dienste = []
+        for eintrag in daten:
+            if not isinstance(eintrag, dict):
+                return None
+            zeile, start = eintrag.get("CommandLine"), eintrag.get("Start")
+            pfad = _config_aus_kommandozeile(zeile) if isinstance(zeile, str) else None
+            zeit = (datetime.fromisoformat(start.replace("Z", "+00:00"))
+                    if isinstance(start, str) else None)
+            dienste.append((eintrag.get("ProcessId"), Path(pfad) if pfad else None,
+                            zeit.timestamp() if zeit and zeit.tzinfo else None))
+        return dienste
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return None
+
+
+def _laufende_einstellung():
+    """(Konfigurationspfad, Startzeit UTC) genau eines Windows-Dienstes, sonst None.
+
+    Keine Aussage bei keinem oder mehreren Prozessen, Abfragefehler oder anderer
+    Plattform (Einzelheiten: `_dienste_abfragen`).
+    """
+    dienste = _dienste_abfragen()
+    if not dienste or len(dienste) != 1:
+        return None
+    _, pfad, zeit = dienste[0]
+    if pfad is None or zeit is None:
+        return None
+    return pfad, zeit
 
 
 def schritt_aktiv(name):
@@ -786,6 +804,224 @@ def cmd_ensure(_args):
     return 1
 
 
+# --- abgleichen (SYS-WORKER-01 #5849 E2) -------------------------------------
+
+SANFT_FRIST_S = 30.0
+"""So lange darf der Dienst nach CTRL_BREAK brauchen (Sekunden).
+Wert: 30 · Quelle: gemessen 0,09 bis 0,39 s (3 Laeufe, 2026-12-30), Aufschlag fuer
+Rueckstau BAUCH · Konsequenz: laeuft er dann noch, wird nichts hart beendet, der
+Grund steht im Protokoll, der naechste Takt versucht es wieder."""
+
+ENDE_TAKT_S = 0.1
+"""Abstand der Ende-Pruefungen. Wert 0,1 s wie in `cmd_stop` · Folge: hoechstens
+100 ms Verzug, nur waehrend eines Neustarts."""
+
+FREMD_ERSETZT = "Dienst mit fremder Einstellung ersetzt"
+"""Wortlaut der Protokoll-Zeile; der Park-Ausloeser (Plan #5849) zaehlt sie."""
+
+# Naehte fuer die Frist im Test.
+UHR = time.monotonic
+SCHLAF = time.sleep
+
+
+def _prozess_stand(pid):
+    """(Programmname ohne `.exe`, Startzeit als Epoch) eines LEBENDEN Windows-Prozesses, sonst None."""
+    if os.name != "nt" or not pid or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not k.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        name = ctypes.create_unicode_buffer(32768)
+        laenge = wintypes.DWORD(len(name))
+        zeiten = [wintypes.FILETIME() for _ in range(4)]
+        if (not k.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(laenge))
+                or not k.GetProcessTimes(handle, *[ctypes.byref(z) for z in zeiten])):
+            return None
+        ticks = (zeiten[0].dwHighDateTime << 32) | zeiten[0].dwLowDateTime
+        # FILETIME zaehlt 100-ns-Schritte seit 1601-01-01.
+        return Path(name.value).stem.lower(), ticks / 1e7 - 11644473600
+    finally:
+        k.CloseHandle(handle)
+
+
+def _pid_datei_passt():
+    """Billige Pruefung ohne PowerShell: die PID-Datei nennt einen lebenden Dienst,
+    der nach der Einstellungsdatei gestartet ist und dessen Empfaenger antwortet."""
+    stand = _prozess_stand(_pid_lesen())
+    if stand is None or stand[0] != "otelcol-contrib":
+        return False
+    try:
+        geaendert = CONFIG_PATH.stat().st_mtime
+    except OSError:
+        return False
+    return stand[1] > geaendert and erreichbar()
+
+
+def _start_hindernis():
+    """Warum duerfte jetzt kein Dienst (neu) gestartet werden? None = nichts dagegen.
+
+    Vor jedem Beenden UND vor dem Erststart: ein Dienst ohne Zugang verloere Spuren
+    still, eine ungueltige Datei liesse keinen Dienst zurueck.
+    """
+    if not os.environ.get("LF_BASIC", "").strip():
+        return "LF_BASIC fehlt in der Umgebung"
+    exe = _exe()
+    if not Path(exe).is_file():
+        return "Programm nicht gefunden: %s" % exe
+    if not CONFIG_PATH.is_file():
+        return "Konfiguration fehlt: %s" % CONFIG_PATH
+    try:
+        # Grenze wie die Prozess-Abfrage (30 s): validate liest nur die Datei.
+        res = subprocess.run([exe, "validate", "--config", str(CONFIG_PATH)],
+                             stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=DIENST_PRUEF_TIMEOUT_S, **verborgen_kwargs())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "Konfiguration nicht pruefbar: %s" % type(exc).__name__
+    if res.returncode != 0:
+        # Die Ausgabe wird nicht uebernommen: sie kann eingesetzte Werte nennen.
+        return "Konfiguration ungueltig (validate Exit %d): %s" % (res.returncode, CONFIG_PATH)
+    return None
+
+
+def _sende_break(k, pid):
+    """Im Hilfsprozess: CTRL_BREAK an die Konsole des Dienstes `pid`. Rueckgabe = Exit-Code:
+    0 gesendet, 3 Konsole nicht erreichbar, 4 fremde Prozesse an der Konsole, 5 Senden scheitert."""
+    import ctypes
+    k.FreeConsole()
+    if not k.AttachConsole(pid):
+        return 3
+    try:
+        liste = (ctypes.c_uint32 * 16)()
+        anzahl = k.GetConsoleProcessList(liste, 16)
+        if anzahl != 2 or sorted(liste[:2]) != sorted([pid, k.GetCurrentProcessId()]):
+            return 4
+        k.SetConsoleCtrlHandler(None, True)  # das Ereignis soll den Helfer nicht beenden
+        if not k.GenerateConsoleCtrlEvent(1, pid):  # CTRL_BREAK_EVENT an die Prozessgruppe
+            return 5
+        SCHLAF(0.5)  # Probe 2026-12-30: erst nach der Zustellung von der Konsole loesen
+        return 0
+    finally:
+        k.FreeConsole()
+
+
+def cmd_konsole_abbruch(args):
+    import ctypes
+    return _sende_break(ctypes.windll.kernel32, args.pid)
+
+
+def _break_senden(pid):
+    """Startet den Hilfsprozess. None = gesendet, sonst der Grund."""
+    # `_base_executable`: ein venv-Starter waere ein dritter Prozess an der Konsole.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    try:
+        res = subprocess.run([python, "-B", str(Path(__file__).resolve()), "konsole-abbruch", str(pid)],
+                             stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=DIENST_PRUEF_TIMEOUT_S, **verborgen_kwargs())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "Hilfsprozess scheitert: %s" % type(exc).__name__
+    gruende = {0: None, 3: "Konsole des Dienstes nicht erreichbar",
+               4: "an der Konsole haengen weitere Prozesse; kein Signal gesendet",
+               5: "CTRL_BREAK liess sich nicht senden"}
+    return gruende.get(res.returncode, "Hilfsprozess endet mit %d" % res.returncode)
+
+
+def _sanft_beenden(pid, gestartet):
+    """CTRL_BREAK und Ende am Prozess belegen. None = beendet, sonst der Grund. Nie hart."""
+    stand = _prozess_stand(pid)
+    # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
+    if stand is None or stand[0] != "otelcol-contrib" or gestartet is None or abs(stand[1] - gestartet) > 1:
+        return "Dienst PID %s nicht sicher zuzuordnen" % pid
+    grund = _break_senden(pid)
+    if grund:
+        return grund
+    frist = UHR() + SANFT_FRIST_S
+    while True:
+        jetzt = _prozess_stand(pid)
+        if jetzt is None or jetzt[1] != stand[1]:
+            return None
+        if UHR() >= frist:
+            return ("Dienst PID %d endet nicht in %d s; nicht hart beendet, naechster Takt "
+                    "versucht es wieder" % (pid, SANFT_FRIST_S))
+        SCHLAF(ENDE_TAKT_S)
+
+
+def _merken(pid):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    PID_PATH.write_text("%d\n" % pid, encoding="ascii")
+
+
+def _abgleich_schritt():
+    """(Zustand, Grund, Protokoll-Ereignis oder None)."""
+    if _pid_datei_passt():
+        return "passt", None, None
+    dienste = _dienste_abfragen()
+    if dienste is None:
+        return "nicht_feststellbar", "Prozess-Abfrage gescheitert", "dienst_fehler"
+    if len(dienste) > 1:
+        return "nicht_feststellbar", "%d Dienste laufen" % len(dienste), "dienst_fehler"
+    ersetzt = None
+    if dienste:
+        pid, pfad, gestartet = dienste[0]
+        if not pid or pfad is None or gestartet is None:
+            return "nicht_feststellbar", "Angaben zum laufenden Dienst unlesbar", "dienst_fehler"
+        fremd = not _gleicher_pfad(pfad, CONFIG_PATH)
+        if not fremd and gestartet > CONFIG_PATH.stat().st_mtime:
+            _merken(pid)
+            if not erreichbar():
+                return "stumm", "Dienst PID %d antwortet nicht" % pid, "dienst_fehler"
+            return "bestaetigt", None, None
+        ersetzt = FREMD_ERSETZT if fremd else "Dienst mit geaenderter Einstellung ersetzt"
+    hindernis = _start_hindernis()
+    if hindernis:
+        return "nichts_getan", hindernis, "dienst_fehler"
+    if dienste:
+        grund = _sanft_beenden(pid, gestartet)
+        if grund:
+            return "nichts_getan", grund, "dienst_fehler"
+    # Kein Dienst mehr: eine alte Nummer koennte inzwischen einem fremden Programm gehoeren.
+    PID_PATH.unlink(missing_ok=True)
+    start = starte_dienst()
+    if start["zustand"] != "gestartet":
+        return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
+                "dienst_fehler")
+    if ersetzt:
+        return "ersetzt", ersetzt, "dienst_ersetzt"
+    return "gestartet", "Dienst aus der Kopie gestartet", "dienst_gestartet"
+
+
+def abgleichen():
+    """Der Dienst soll mit CONFIG_PATH laufen. Aufgerufen nach dem Nachziehen (alle 5 Minuten).
+
+    Gefragt wird nur bei Anlass (PID-Datei passt nicht). Was dabei geschieht oder
+    scheitert, steht in `herzschlag_runner.jsonl`. Rueckgabe: {"zustand", "grund"}.
+    """
+    from herzschlag_nachzug import _protokoll
+    zustand, grund, ereignis = _abgleich_schritt()
+    if ereignis:
+        _protokoll(ereignis, grund=grund)
+    return {"zustand": zustand, "grund": grund}
+
+
+def cmd_abgleichen(_args):
+    erg = abgleichen()
+    print("otelcol abgleichen: %s%s" % (erg["zustand"], " - " + erg["grund"] if erg["grund"] else ""))
+    return 0 if erg["zustand"] in ("passt", "bestaetigt", "gestartet", "ersetzt") else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Betriebsmechanik fuer den OTel-Collector-Uebersetzer "
@@ -797,9 +1033,14 @@ def main(argv=None):
                                   "+ laufende Konfiguration")
     sub.add_parser("ensure", help="antwortet der Dienst: nichts tun; sonst: "
                                   "EIN Start-Versuch, Ergebnis melden")
+    sub.add_parser("abgleichen", help="Dienst mit fremder oder alter Einstellung sanft "
+                                      "ersetzen, fehlenden starten")
+    sub.add_parser("konsole-abbruch", help="intern: Hilfsprozess von abgleichen").add_argument(
+        "pid", type=int)
     args = parser.parse_args(argv)
     return {"start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-            "ensure": cmd_ensure}[args.befehl](args)
+            "ensure": cmd_ensure, "abgleichen": cmd_abgleichen,
+            "konsole-abbruch": cmd_konsole_abbruch}[args.befehl](args)
 
 
 if __name__ == "__main__":
