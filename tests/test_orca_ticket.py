@@ -11707,7 +11707,7 @@ def test_t4_auf_rolle_neu_und_alt_gleiche_bytes(tmp_path, monkeypatch):
         assert exc.value.code == 2
         assert not (tmp_path / ("alt-" + wert) / "worktrees" / "2700").exists()
     assert "## Rolle\nPlaner: Du führst dieses Ticket als Delegator" in planer
-    assert "## Rolle\nManager: Du führst alle Wurzel-Tickets als Delegator" in manager
+    assert "## Rolle\nManager: Du führst dein Projekt als Delegator" in manager
     assert planer != manager
 
 

@@ -171,8 +171,6 @@ def test_lesepflicht_je_rolle(welt, monkeypatch, capsys):
     out = welt.lauf(capsys, "--kurz")[1]
     assert kurz in out and "Als Erstes" not in out
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
-    monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("Nichts", None))
-    monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
     for rolle in ("planer", "manager"):
         welt.rolle(rolle)
         zeilen = welt.lauf(capsys)[1].splitlines()
@@ -210,9 +208,7 @@ def test_schreibt_nichts_und_liest_den_stand_mit_einer_gh_abfrage(welt, capsys):
 def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
     welt.rolle("manager")
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
-    monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("Nichts", None))
-    monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("Park: nichts faellig", None))
-    lesung = welt.ts.halte_tafel.ticket_mit_kommentaren_lesen
+    lesung =welt.ts.halte_tafel.ticket_mit_kommentaren_lesen
     gesamtfristen = []
 
     def lesen(nr, **kwargs):
@@ -221,7 +217,7 @@ def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
 
     monkeypatch.setattr(welt.ts.halte_tafel, "ticket_mit_kommentaren_lesen", lesen)
     rc, out = welt.lauf(capsys)
-    assert rc == 0 and "Park-Wiedervorlage:\nPark: nichts faellig" in out
+    assert rc == 0 and "Lage:\nl" in out
     assert gesamtfristen == [welt.ts.GH_ZEITLIMIT]
     # #5423/V7: auch bei 60-s-Gesamtfrist gilt die neue 2,5-s-Grenze fuer den ersten Versuch.
     assert all(kw == {"zeit": 2.5} for _, kw in welt.gh_aufrufe)
@@ -257,22 +253,19 @@ def test_a2_laeuft_bei_gesperrtem_import_des_frueheren_orient_skripts(welt, monk
     assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Planer")
 
 
-def test_a2_ausfall_der_park_zeile_wird_laut_genannt_und_wieder_laeuft_weiter(welt, monkeypatch, capsys):
+def test_a2_ausfall_der_lage_wird_laut_genannt_und_wieder_laeuft_weiter(welt, monkeypatch, capsys):
     welt.rolle("manager")
-    monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("lage-zeilen", None))
-    monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: ("#7 Frage", None))
-    monkeypatch.setattr(welt.ts, "_park_lauf", lambda: (None, "park_wiedervorlage.py fehlt"))
+    monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (None, "gh issue list fehlgeschlagen"))
     rc, out = welt.lauf(capsys)
     assert rc == 0 and out.startswith("Wieder: ticket-42 · Rolle dieses Ordners: Manager")
-    assert "Park-Wiedervorlage: nicht gelesen (park_wiedervorlage.py fehlt) - wieder läuft weiter." in out
-    assert "Lage:\nlage-zeilen" in out and "#7 Frage" in out
+    assert "Lage: nicht gelesen (gh issue list fehlgeschlagen)" in out
+    assert _tafel_zeilen(out) == ["Halte-Tafel: alle an"]
 
 
 def test_vollform_mini_liest_lage_der_eigenen_nummer(welt, monkeypatch, capsys):
     welt.rolle("planer")
     nummern = []
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (nummern.append(nr), ("baum", None))[1])
-    monkeypatch.setattr(welt.ts, "_park_lauf", lambda: ("ok", None))
     assert welt.lauf(capsys)[0] == 0
     assert nummern == [NR]
 
@@ -514,21 +507,22 @@ def test_kurze_notiz_wird_nicht_gekappt(welt, capsys):
     assert "gekürzt" not in welt.lauf(capsys, "--kurz")[1]
 
 
-def test_vollform_park_und_hans_punkte_nur_fuer_chef(welt, monkeypatch, capsys):
+def test_vollform_manager_liest_nur_eigenen_baum(welt, monkeypatch, capsys):
+    """V-4: Manager wie Planer nur der eigene Baum; keine globalen Listen; eigene Halte-Tafel bleibt."""
     aufrufe = []
-    monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (aufrufe.append(("lage", nr)), ("l", None))[1])
+    monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: (aufrufe.append(("lage", nr)), ("baum", None))[1])
     monkeypatch.setattr(welt.ts, "_hans_punkte", lambda: (aufrufe.append("hans"), ("Nichts", None))[1])
     monkeypatch.setattr(welt.ts, "_park_lauf", lambda: (aufrufe.append("park"), ("p", None))[1])
-    welt.rolle("planer")
-    welt.lauf(capsys)
-    assert aufrufe == [("lage", NR)]
-    aufrufe.clear()
-    welt.rolle("ticket")
-    welt.lauf(capsys)
-    assert aufrufe == []
     welt.rolle("manager")
-    welt.lauf(capsys)
-    assert aufrufe == [("lage", None), "hans", "park"]
+    rc, out = welt.lauf(capsys)
+    assert rc == 0 and aufrufe == [("lage", NR)]
+    assert "Lage:\nbaum" in out and _tafel_zeilen(out) == ["Halte-Tafel: alle an"]
+    assert "Hans-Punkte" not in out and "Park-Wiedervorlage" not in out and "Wartet auf Hans (Marke" not in out
+    for rolle, erwartet in (("planer", [("lage", NR)]), ("ticket", [])):
+        aufrufe.clear()
+        welt.rolle(rolle)
+        welt.lauf(capsys)
+        assert aufrufe == erwartet
 
 
 def test_park_unterprozess_ohne_eigene_zeitgrenze(monkeypatch):

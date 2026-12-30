@@ -515,7 +515,7 @@ ZIEL_WEG_SATZ = (
 # `orca_ticket.py auf <nr> --rolle manager|planer|ticket`; Vorgabe
 # `ticket`. `wieder` liest ihn, raet nie. Werte und Anfang-Tabelle: scripts/sitzung_rolle.py (E1d, #4834).
 ROLLE_ANFANG = {
-    ROLLE_MANAGER: "Manager: Du führst alle Wurzel-Tickets als Delegator, delegierst nur und baust und planst nie selbst. "
+    ROLLE_MANAGER: "Manager: Du führst dein Projekt als Delegator,delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",
     ROLLE_PLANER: "Planer: Du führst dieses Ticket als Delegator, delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",
@@ -6818,20 +6818,12 @@ def _hans_punkte():
 
 
 def _wieder_vollform(rolle, nr):
-    """Zusatz ohne --kurz: Chef `lage`, Hans-Punkte und Park-Wiedervorlage; Mini nur `lage <nr>`; Ticket-Sitzung nichts.
-    Jeder Ausfall wird laut genannt, `wieder` laeuft weiter."""
+    """Zusatz ohne --kurz: Manager und Planer nur `lage <nr>` (eigener Baum); Ticket-Sitzung nichts.
+    Ein Ausfall wird laut genannt, `wieder` laeuft weiter."""
     zeilen = []
     if rolle in ROLLEN_DELEGATOR:
-        text, grund = _lage_text(None if rolle == ROLLE_MANAGER else nr)
+        text, grund = _lage_text(nr)
         zeilen.append("Lage:\n%s" % text if grund is None else "Lage: nicht gelesen (%s)" % grund)
-    if rolle == ROLLE_MANAGER:
-        text, grund = _hans_punkte()
-        zeilen.append("Wartet auf Hans (Marke %s): %s" % (LABEL_HALT, text) if grund is None
-                      else "Hans-Punkte: nicht gelesen (%s)" % grund)
-    if rolle == ROLLE_MANAGER:
-        text, grund = _park_lauf()
-        zeilen.append("Park-Wiedervorlage:\n%s" % text if grund is None
-                      else "Park-Wiedervorlage: nicht gelesen (%s) - wieder läuft weiter." % grund)
     return zeilen
 
 
@@ -7179,7 +7171,7 @@ def main(argv=None):
     sp = sub.add_parser("wieder", help="nur lesend: Rolle, Stand, Kommentare und Ordner-Stand fuer den "
                         "Wiedereinstieg; immer Exit 0")
     sp.add_argument("--kurz", action="store_true",
-                    help="eine Ticket-Lesung unter 8 s Gesamtgrenze ohne lage/Hans-Punkte/Park-Wiedervorlage (fuer Ausloeser)")
+                    help="eine Ticket-Lesung unter 8 s Gesamtgrenze ohne lage (fuer Ausloeser)")
     sp.set_defaults(fn=cmd_wieder)
     sp = sub.add_parser("pruefung", help="Pruef-Kommentar am Ticket: Fingerabdruck zeigen, schreiben, nachtragen")
     sp.add_argument("--worktrees-dir", help="Basisordner der Ticket-Ordner")
