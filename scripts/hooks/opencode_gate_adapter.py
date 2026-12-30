@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """SYS-NEUTRAL-01 W-NEU-5 - OpenCode Pre-Tool-Gate-Adapter (duenne Uebersetzungsschicht).
 
-Ruft AUSSCHLIESSLICH bestehende, IO-freie Pruef-Kerne auf - KEINE eigene Erkennungslogik hier:
+Ruft AUSSCHLIESSLICH bestehende Pruef-Kerne auf - KEINE eigene Erkennungslogik hier:
+  - checks.git_verwerfen.verwerfen_grund                     -> Verlust ungesicherter Arbeit
+    (lazy bei git+Verb; eigener Ausfall blockiert sichtbar wie ein Plugin-Ausfall)
   - checks.mainfolder.pruefe_edit / pruefe_shell               -> Hauptordner-Schreib-Sperre
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4 - die
     Pruefung liegt im Kern, dieser Adapter liefert nur Nutzlast und Failure-Policy)
@@ -56,6 +58,7 @@ Kein erfundenes V2-Feld: sollte es spaeter auftauchen, bleibt der Parser fail-cl
 """
 import json
 import os
+import shutil
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -164,9 +167,42 @@ def _check_apply_patch_mainfolder(sections, cwd):
     return None
 
 
+def _shell_name():
+    """Host-Auswahl wie shellName() in ks_orte: nur auffindbare SHELL zaehlt."""
+    def kind(path):
+        name = os.path.splitext(path.replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
+        # cmd/fish/unbekannt: Bash ist nur die beste Naeherung. Einfache Befehle
+        # ohne Ordnerwechsel funktionieren; Grammatik-Luecke im Sperren-Verzeichnis.
+        return "powershell" if name in ("pwsh", "powershell") else "bash"
+
+    def git_bash():
+        git = shutil.which("git")
+        if git:
+            bash = os.path.normpath(os.path.join(os.path.dirname(git), "..", "bin", "bash.exe"))
+            if os.path.isfile(bash):
+                return bash
+        return None
+
+    selected = os.environ.get("SHELL")
+    if selected:
+        name = os.path.splitext(selected.replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
+        resolved = git_bash() if sys.platform == "win32" and name == "bash" else None
+        if not resolved:
+            resolved = selected if os.path.isfile(selected) else shutil.which(
+                name if sys.platform == "win32" and name == "bash" else selected)
+        if resolved:
+            return kind(resolved)
+    if sys.platform == "win32":
+        fallback = shutil.which("pwsh") or shutil.which("powershell") or git_bash()
+        if fallback:
+            return kind(fallback)
+    return "bash"
+
+
 def _check_bash(args, cwd=None):
     if not isinstance(args, dict):
         return None
+    command_cwd = cwd
     # V2 shell.workdir selects a directory independently of command. The shared
     # shell scanner intentionally ignores base, so judge the directory itself
     # through the existing edit-path core before scanning the command.
@@ -184,6 +220,7 @@ def _check_bash(args, cwd=None):
                 return "shell.workdir: " + urteil.grund
             path = workdir if os.path.isabs(workdir) else os.path.join(cwd, workdir)
             resolved = os.path.realpath(path, strict=True)
+            command_cwd = resolved
             if not os.path.isdir(resolved):
                 raise ValueError("kein Arbeitsverzeichnis")
             urteil = _mainfolder.pruefe_edit(resolved, cwd)
@@ -220,6 +257,16 @@ def _check_bash(args, cwd=None):
                 return grund
         except Exception:
             pass  # fail-open wie Stash: nur positiv erkannte Treffer blockieren
+    lower = command.lower()
+    if "git" in lower and any(verb in lower for verb in (
+        "reset", "clean", "checkout", "switch", "restore", "worktree",
+    )):
+        try:
+            from checks.git_verwerfen import verwerfen_grund
+            return verwerfen_grund(command, command_cwd, _shell_name())
+        except Exception as exc:  # noqa: BLE001 - Exit 0 verwirft stderr im Plugin.
+            return (f"Verwerfen-Pruefung fehlgeschlagen ({type(exc).__name__}) "
+                    "- blockiert (fail-closed).")
     return None
 
 

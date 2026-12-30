@@ -208,6 +208,79 @@ def test_gate_prozess_vertrag(tmp_path, eingabe, urteil):
     assert bool(aus.get("reason")) is (urteil == "deny")
 
 
+# W12-D1b: V1-Abweichung: echte Prozesse belegen die Host-Uebersetzung und JSON-Ausgabe.
+def test_verwerfen_rot_und_gruen(tmp_path):
+    from test_codex_hooks_e712a import _verwerfen_git, _verwerfen_repo
+    repo = _verwerfen_repo(tmp_path)
+
+    def urteil(command, base, **args):
+        return _lauf(HOOKS / "agy_gate_adapter.py", [], {
+            "cwd": str(base), "toolCall": {"name": "run_command", "args": {
+                "CommandLine": command, **args}}}, tmp_path)[0]
+
+    assert urteil("git reset --hard", repo)["decision"] == "allow"
+    (repo / "f").write_text("zwei\n", encoding="utf-8")
+    _verwerfen_git(repo, "add", "f")  # echte Vormerkung fuer restore --staged
+    obj = urteil("git reset --hard", repo)
+    assert obj["decision"] == "deny"
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    shell = "powershell" if sys.platform == "win32" else "bash"
+    assert obj["reason"] == verwerfen_grund("git reset --hard", str(repo), shell)
+    for command in ("git restore --staged f", "git switch other"):
+        assert urteil(command, repo)["decision"] == "allow"
+    # Saubere Sitzungs-Basis / schmutziges Cwd und umgekehrt, auch relativ.
+    clean_parent = tmp_path / "clean"
+    clean_parent.mkdir()
+    clean = _verwerfen_repo(clean_parent)
+    assert urteil("git reset --hard", clean, Cwd="../../" + repo.name)["decision"] == "deny"
+    assert urteil("git reset --hard", repo, Cwd="../clean/" + clean.name)["decision"] == "allow"
+    assert urteil("git reset --hard", clean, Cwd=str(repo))["decision"] == "deny"
+    # Kleingeschriebenes Host-Feld darf die schmutzige Ziel-Arbeitskopie nicht verlieren.
+    assert urteil("git reset --hard", clean, cwd=str(repo))["decision"] == "deny"
+    assert urteil("git reset --hard", repo, cwd="../clean/" + clean.name)["decision"] == "allow"
+    cd = "Set-Location" if sys.platform == "win32" else "cd"
+    assert urteil(f'{cd} "{repo.as_posix()}"; git reset --hard', clean)["decision"] == "deny"
+    wt = tmp_path / "wt"
+    _verwerfen_git(repo, "worktree", "add", "-qb", "wt", str(wt))
+    command = f'git worktree remove -f "{wt.as_posix()}"'
+    assert urteil(command, repo)["decision"] == "allow"
+    (wt / "f").write_text("ungesichert\n", encoding="utf-8")
+    assert urteil(command, repo)["decision"] == "deny"
+    assert (repo / "f").read_text(encoding="utf-8") == "zwei\n"
+    assert _verwerfen_git(repo, "diff", "--cached", "--name-only").stdout.strip() == b"f"
+
+
+@pytest.mark.parametrize("fehler", ["laden", "lauf"])
+def test_verwerfen_ausfall_laut(tmp_path, fehler):
+    import builtins
+    from unittest.mock import patch
+
+    original = builtins.__import__
+
+    def kaputt(*a, **kw):
+        raise RuntimeError("synthetischer Ausfall")
+
+    def laden(name, *a, **kw):
+        if name == "checks.git_verwerfen":
+            if fehler == "laden":
+                raise ImportError("synthetischer Ausfall")
+            from types import SimpleNamespace
+            return SimpleNamespace(verwerfen_grund=kaputt)
+        return original(name, *a, **kw)
+
+    # Nur die Fehler-Grenze ersetzen; Urteil ueber echtes main() und genau ein JSON.
+    from contextlib import redirect_stderr, redirect_stdout
+    for command in ("git reset --hard", "git status", "git stash"):
+        out, err = io.StringIO(), io.StringIO()
+        payload = {"cwd": str(tmp_path), "toolCall": {
+            "name": "run_command", "args": {"CommandLine": command}}}
+        with patch.object(builtins, "__import__", laden), patch.object(sys, "stdin", io.TextIOWrapper(
+                io.BytesIO(json.dumps(payload).encode()))), redirect_stdout(out), redirect_stderr(err):
+            assert agy_gate_adapter.main() == 0
+        assert json.loads(out.getvalue())["decision"] == ("deny" if command == "git stash" else "allow")
+        assert ("Verwerfen-Pruefung ausgefallen" in err.getvalue()) is (command == "git reset --hard")
+
+
 # --- 3. Lifecycle-Adapter und Wieder-Melder -----------------------------------------------------------------
 
 def _titel():

@@ -78,6 +78,96 @@ def test_adapter_laesst_git_status_durch(tmp_path):
     assert _adapter("git status", tmp_path) == b""
 
 
+# W12-D1b: Fehler nur im echten Prozess sichtbar: Verwerfen fehlt bisher ganz.
+# V1: mehrere Prozessaufrufe pruefen absichtlich den JSON-/Exit-Vertrag je Zustand.
+def _verwerfen_repo(tmp_path):
+    repo = tmp_path / "repo mit platz"
+    repo.mkdir()
+    for args in (("init", "-q"), ("config", "user.name", "test"),
+                 ("config", "user.email", "test@example.invalid")):
+        _verwerfen_git(repo, *args)
+    (repo / "f").write_text("eins\n", encoding="utf-8")
+    _verwerfen_git(repo, "add", "f")
+    _verwerfen_git(repo, "commit", "-qm", "eins")
+    _verwerfen_git(repo, "branch", "other")
+    return repo
+
+
+def _verwerfen_git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+
+
+def test_verwerfen_rot_und_gruen(tmp_path):
+    repo = _verwerfen_repo(tmp_path)
+    assert _adapter("git reset --hard", repo) == b""
+    (repo / "f").write_text("zwei\n", encoding="utf-8")
+    _verwerfen_git(repo, "add", "f")  # restore --staged muss eine echte Vormerkung freigeben.
+    obj = json.loads(_adapter("git reset --hard", repo))
+    assert obj["decision"] == "block"
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    shell = "powershell" if sys.platform == "win32" else "bash"
+    assert obj["reason"] == verwerfen_grund("git reset --hard", str(repo), shell)
+    assert "git stash" not in obj["reason"]
+    for command in ("git restore --staged f", "git switch other"):
+        assert _adapter(command, repo) == b""
+    # Wörtlicher Ordner und Host-Grammatik, obwohl die Nutzlast stets Bash meldet.
+    cd = "Set-Location" if sys.platform == "win32" else "cd"
+    obj = json.loads(_adapter(f'{cd} "{repo.as_posix()}"; git reset --hard', tmp_path))
+    assert obj["decision"] == "block"
+    wt = tmp_path / "wt"
+    _verwerfen_git(repo, "worktree", "add", "-qb", "wt", str(wt))
+    command = f'git worktree remove -f "{wt.as_posix()}"'
+    assert _adapter(command, repo) == b""
+    (wt / "f").write_text("ungesichert\n", encoding="utf-8")
+    assert json.loads(_adapter(command, repo))["decision"] == "block"
+    assert (repo / "f").read_text(encoding="utf-8") == "zwei\n"
+    assert _verwerfen_git(repo, "diff", "--cached", "--name-only").stdout.strip() == b"f"
+
+
+@pytest.mark.parametrize("fehler", ["laden", "lauf"])
+@pytest.mark.parametrize("mit_ort", [False, True])
+def test_verwerfen_ausfall_laut(tmp_path, fehler, mit_ort):
+    # Import-/Lauffehler an der Kern-Grenze; kein Ersatz fuer die Verlustpruefung.
+    code = '''import builtins, importlib.util, sys, types
+original = builtins.__import__
+def kaputt(*a, **kw):
+    raise RuntimeError("synthetischer Ausfall")
+def laden(name, *a, **kw):
+    if name == "checks.git_verwerfen":
+        if sys.argv[2] == "laden":
+            raise ImportError("synthetischer Ausfall")
+        return types.SimpleNamespace(verwerfen_grund=kaputt)
+    return original(name, *a, **kw)
+builtins.__import__ = laden
+spec = importlib.util.spec_from_file_location("codex_probe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+if sys.argv[3] == "mit-ort":
+    mod._orte_hinweis = lambda *a, **kw: "Orts-Test"
+sys.exit(mod.main())
+'''
+    for command in ("git reset --hard", "git status", "git stash"):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+        p = subprocess.run([sys.executable, "-c", code, str(ADAPTER), fehler,
+                            "mit-ort" if mit_ort else "ohne-ort"], check=False,
+                           input=json.dumps(payload).encode(), capture_output=True, timeout=60)
+        assert p.returncode == 0, p.stderr
+        if command == "git reset --hard":
+            obj = json.loads(p.stdout)  # genau EIN Objekt, kein angehaengtes Hinweis-JSON
+            assert "decision" not in obj
+            text = obj["hookSpecificOutput"]["additionalContext"]
+            assert "Verwerfen-Pruefung ausgefallen" in text
+            assert ("Orts-Test" in text) is mit_ort
+        elif command == "git status":
+            if mit_ort:
+                assert json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] == "Orts-Test"
+            else:
+                assert p.stdout == b""  # kein Vorfilter-Treffer -> kein Laden, kein Hinweis
+        else:
+            assert json.loads(p.stdout)["decision"] == "block"
+
+
 # --- (d) Stop-Durchlass ohne stdout ----------------------------------------------------------------------
 #
 # SYS-OPENHANDS-01 E7.12a (Audit-Nachbesserung): ein leerer Temp-Ordner ohne `Auftrag.md` verlaesst die

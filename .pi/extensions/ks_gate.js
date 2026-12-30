@@ -19,7 +19,7 @@
 //
 // W-SPERRABRISS-E1A: Die Such-Werkzeuge `grep`, `find`, `ls` gehen NICHT mehr an den Adapter
 // (Suchen sind frei, Hans-Entscheid 2026-10-24); geprüft werden nur noch Schreiben/Editieren
-// (Hauptordner), die Shell (Hauptordner, Stash) und `read` (Schlüssel-Dateien).
+// (Hauptordner), die Shell (Hauptordner, Stash, Verwerfen) und `read` (Schlüssel-Dateien).
 //
 // Abweichung vom OpenCode-Fall-Verhalten, bewusst und laut: der OC-Plugin-JS-Wrapper ist
 // fail-OPEN auf eigene JS-/Subprozess-Ausfälle (ks_gate_hook.js:18-22), weil dort drei weitere
