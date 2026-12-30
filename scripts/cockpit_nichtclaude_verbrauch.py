@@ -36,7 +36,10 @@ NACHLESE = timedelta(hours=24)  # Messung 21.12.: spaetester Eingang 3,47 h.
 EIN_TAG = timedelta(days=1)  # UTC-Kalendertag, W13 E4b.
 LF_FRIST_S = 10  # Bestand cockpit_quellen.LF_FRIST_S; je Abfrage, kein Retry.
 SEITENGROESSE = 1000  # API-Maximum, gemessen 21.12.: 1001 liefert HTTP 400.
-RECHNUNG = 2  # W13 E8b-6: einmalige Neuberechnung, Schema bleibt unveraendert.
+RECHNUNG = 3  # E8b-6: auch Tage mit leerer Nachfrage (Marke 2) neu rechnen.
+# Langfuse-Exporter: voller Metadaten-Pfad, Praxis-Probe 30.12.2026.
+# Die Kurzform liefert dort leer; siehe Bauplan W13 E8b-6, Merkmal 1.
+CLI_METADATUM = 'attributes.langsmith.metadata.ks_verbrauch_cli'
 METADATEN_SEITENGROESSE = 250  # Messung 30.12.: laengste Seite 2,4 s statt 12,5 s.
 VERBRAUCH_NAME = 'cli_adapter.verbrauch'  # cli_adapter.VERBRAUCH_NAME.
 TOKEN_JE_MIO = 1_000_000  # Preiseinheit langfuse_modelle.preise_abrufen.
@@ -435,7 +438,7 @@ def _beobachtungen(basis, ende, uhr):
 def _nachfrage(basis, cli, metadaten, ende, uhr):
     filter_ = json.dumps([
         {'type': 'string', 'column': 'name', 'operator': '=', 'value': VERBRAUCH_NAME},
-        {'type': 'stringObject', 'column': 'metadata', 'key': 'ks_verbrauch_cli',
+        {'type': 'stringObject', 'column': 'metadata', 'key': CLI_METADATUM,
          'operator': '=', 'value': cli}])
     params = {**basis, 'filter': filter_, 'fields': 'core,metadata' if metadaten else 'core',
               'limit': METADATEN_SEITENGROESSE if metadaten else SEITENGROESSE}
@@ -788,11 +791,9 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             alte_offen = any(date.fromisoformat(t) <= bis for t in offene_tage)
             hinweis = ' · '.join(h for h in (
                 'heute nicht abrufbar' if not heute_gelesen else '',
-                'ältere Tage nicht abrufbar' if alte_offen else '') if h)
-            if neu_aufgebaut:
-                hinweis += ' · Ablage neu aufgebaut'
-            if ablage_fehler:
-                hinweis += ' · Ablage nicht schreibbar'
+                'ältere Tage nicht abrufbar' if alte_offen else '',
+                'Ablage neu aufgebaut' if neu_aufgebaut else '',
+                'Ablage nicht schreibbar' if ablage_fehler else '') if h)
             # Heute bleibt sichtbar, wenn es vor dem Backfill erfolgreich war.
             if heute_gelesen:
                 fertige[heute.isoformat()] = tage[heute.isoformat()]

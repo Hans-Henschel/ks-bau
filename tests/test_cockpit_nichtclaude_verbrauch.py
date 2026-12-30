@@ -52,10 +52,14 @@ def welt(tmp_path, monkeypatch):
         if nachfrage:
             cli = next(f['value'] for f in filters if f['column'] == 'metadata')
             assert cli in ('pi', 'opencode')
-            assert filters == [
+            # Langfuse beantwortet unbekannte Metadaten-Schluessel leer,
+            # nicht mit einem Schemafehler (Praxis-Probe 30.12.).
+            if filters != [
                 {'type': 'string', 'column': 'name', 'operator': '=', 'value': 'cli_adapter.verbrauch'},
-                {'type': 'stringObject', 'column': 'metadata', 'key': 'ks_verbrauch_cli',
-                 'operator': '=', 'value': cli}]
+                {'type': 'stringObject', 'column': 'metadata',
+                 'key': 'attributes.langsmith.metadata.ks_verbrauch_cli',
+                 'operator': '=', 'value': cli}]:
+                return {'data': [], 'meta': {}}
             assert params['fields'] in ('core', 'core,metadata')
             assert params['limit'] == (250 if params['fields'] == 'core,metadata' else 1000)
         else:
@@ -78,7 +82,7 @@ def welt(tmp_path, monkeypatch):
             if nachfrage:
                 antwort['data'] = [r for r in antwort['data'] if
                     r.get('name') == 'cli_adapter.verbrauch' and
-                    r.get('metadata', {}).get('ks_verbrauch_cli') == cli]
+                    r.get('metadata', {}).get('attributes.langsmith.metadata.ks_verbrauch_cli') == cli]
                 antwort['data'] = [{k: v for k, v in r.items() if k == 'id' or
                     (params['fields'] == 'core,metadata' and k == 'metadata')}
                     for r in antwort['data']]
@@ -880,7 +884,7 @@ def test_nichtclaude_ohne_preis_und_zuordnung(welt):
 # -> Kacheln/Detailseiten; Preiskatalog und spuren_backend nur lesen.
 # Andere Schreibstellen: leer. Alle neuen Testwerte sind erfunden.
 def adapter(kennung, cli='pi', *, name='cli_adapter.verbrauch', details=None, **usage):
-    metadata = {'ks_verbrauch_cli': cli}
+    metadata = {'attributes.langsmith.metadata.ks_verbrauch_cli': cli}
     if details is not None:
         metadata['attributes.gen_ai.usage.input_token_details'] = details
     return dict(zeile(**usage), id=kennung, name=name, metadata=metadata)
@@ -1019,7 +1023,7 @@ def test_w16_cache_kein_fehlalarm(welt, agy_preis):
 
 
 @pytest.mark.parametrize('fehler', ['budget', 'http', 'nachfrage', 'cursor',
-                                   'heute-alt', 'heute-budget', 'nur-heute'])
+                                   'heute-alt', 'heute-budget', 'nur-heute', 'zwischen-ablage'])
 def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
     # Nachbar: e5f_fertiger_tag_ueberlebt_fehler; hier fehlende Rechnungsmarke.
     tag = JETZT.date() - 3 * TAG
@@ -1049,8 +1053,17 @@ def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
         if trifft and fehler == 'cursor' and params['fields'] == 'core,metadata':
             return {'data': [{'id': 'pi', 'metadata': {}}], 'meta': {'cursor': 'wiederholt'}}
         return original(methode, pfad, params)
+    if fehler == 'zwischen-ablage':
+        def nicht_schreibbar(zustand):
+            raise OSError('Fixture Ablage')
+        monkeypatch.setattr(welt.modul, '_speichern', nicht_schreibbar)
+        welt.daten[(tag, None)] = sb.SpurenBackendFehler('Fixture Zwischentag')
     monkeypatch.setattr(sb, '_anfrage', anfrage)
-    aus = welt.lauf(ende=100, uhr=lambda: clock[0])
+    aus = welt.lauf(ende=100, uhr=lambda: clock[0], **(
+        {'bis': JETZT.date() - 4 * TAG} if fehler == 'zwischen-ablage' else {}))
+    if fehler == 'zwischen-ablage':
+        assert aus['hinweis'] == 'Ablage nicht schreibbar'
+        return
     if fehler == 'nur-heute':
         assert aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
         assert aus['hinweis'] == 'heute nicht abrufbar'
@@ -1062,10 +1075,10 @@ def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
     monkeypatch.setattr(sb, '_anfrage', original)
     aus = welt.lauf()
     assert aus['hinweis'] == '' and aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
-    assert az.lies(ABLAGE)['tage'][tag.isoformat()]['rechnung'] == 2
+    assert az.lies(ABLAGE)['tage'][tag.isoformat()]['rechnung'] == 3
 
 
-@pytest.mark.parametrize('marke', [None, 1])
+@pytest.mark.parametrize('marke', [None, 1, 2])
 def test_w16_neurechnen_einmal(welt, monkeypatch, marke):
     # Nachbar: e5d_juengste_tage_zuerst; hier persistierte Migration nach Abbruch.
     welt.lauf()
@@ -1086,7 +1099,7 @@ def test_w16_neurechnen_einmal(welt, monkeypatch, marke):
     monkeypatch.setattr(sb, '_anfrage', anfrage)
     assert welt.lauf(ende=100, uhr=lambda: clock[0])['hinweis'] == 'ältere Tage nicht abrufbar'
     stand = az.lies(ABLAGE)
-    assert sum(d.get('rechnung') == 2 for d in stand['tage'].values()) == 3
+    assert sum(d.get('rechnung') == 3 for d in stand['tage'].values()) == 3
     monkeypatch.setattr(sb, '_anfrage', original)
     welt.aufrufe.clear()
     assert welt.lauf()['hinweis'] == ''
