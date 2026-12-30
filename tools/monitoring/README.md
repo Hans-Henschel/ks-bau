@@ -384,8 +384,10 @@ warten bei Last; Hans (Rang 1) fragt nicht an.
   **0,5 s** je Lesen (Messbeleg `docs/belege/pclast/gl12_lastquellen_vergleich.md`),
   zusätzlich zum unveränderten Prometheus-HTTP-Timeout **2,0 s**.
   Einschwingzeit **75 s** (E0: Plateau nach 60 s plus 15-s-Prüfzyklus), nur nahe
-  der Grenze: gemessene CPU + **32,4 Prozentpunkte** ≥ Schwelle (E0 L4: 62,1 → 94,5 %).
-  Bei 80 % betrifft das Werte ab 47,6 %; darunter gibt es keine Einschwingpause.
+  der Grenze: gemessene CPU + frische und eigene Vorgriffe + Zuschlag für **2,2 Kerne**
+  (`100 * 2.2 / Kerne`: 9,2 Punkte bei 24 Kernen, 6,9 bei 32; #6172) ≥ Schwelle. Nach einem
+  Bau-Lauf betrifft das den nächsten bei 24 Kernen/80 % ab 62,5 % CPU, bei 32 Kernen/90 %
+  ab 76,9 %; darunter gibt es keine Einschwingpause.
   Pause nur für Rang 5/6 nach gleichem/höherem Rang; Rang 2/3/4 ohne Pause.
   Im Mischbetrieb zählt zusätzlich eine jüngere scharfe Marke ohne Rang (#1672).
   Prüfzyklus **15 s** (Prometheus-Scrape-Intervall), keine Warte-Frist.

@@ -140,15 +140,15 @@ def test_beispiel_4_keine_burst_reste_und_kein_nie_gebremst_im_quelltext():
 
 
 def test_beispiel_6_helfer_einlass_setzt_marke_bau_wartet_landen_nicht(welt):
-    """Nach einem Helfer-Einlass wartet Bau (Rang 5) 75 s bei 55 % Last, Landen (Rang 3) nicht."""
+    """Nach einem Helfer-Einlass wartet Bau (Rang 5) 75 s bei 65 % Last, Landen (Rang 3) nicht."""
     verz, _, pausen = welt
     helfer = sk.anfragen("helfer", "gl2e", messer=lambda: 10.0)
     assert helfer.grund == "frei"
 
-    landen = sk.anfragen("landen", "gl2e", messer=lambda: 55.0)
+    landen = sk.anfragen("landen", "gl2e", messer=lambda: 65.0)
     assert landen.grund == "frei" and landen.wartezeit == 0 and pausen == []
 
-    bau = sk.anfragen("build", "gl2e", messer=lambda: 55.0)
+    bau = sk.anfragen("build", "gl2e", messer=lambda: 65.0)
     assert bau.grund == "frei" and bau.wartezeit == 75
     assert _ereignisse(verz)[-1]["warte_gruende"] == {"einschwingen": 5}
     for t in (bau, landen, helfer):
