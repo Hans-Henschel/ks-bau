@@ -660,7 +660,8 @@ _ETIKETT = re.compile(
     r"""\b(?:Hans(?:['’‘]\s*|[-‑–]\s*)(?:ausdrückliche[rnms]?\s+)?"""
     r"(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?)|wörtlich(?:e[rnms]?)?)\b",
     re.IGNORECASE)
-_ANFUEHRUNG = re.compile(r"""„[^“]+“|“[^”]+”|"[^"]+"|»[^«]+«""")
+_ANFUEHRUNG = re.compile(
+    r"""„[^“]+“|“[^”]+”|"[^"]+"|»[^«]+«|(?<!\w)'[^'\r\n]+'|‚[^‘\r\n]+‘""")
 _DATUM_TEXT = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})'
 _ORT_TEXT = r'(?:\bChat\b|\bTicket\b|(?<!\w)#[1-9]\d*\b|https?://[^\s<>]+/issues/[1-9]\d*\b)'
 _FUNDSTELLE = re.compile(

@@ -8839,12 +8839,19 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             if kontext is None:
                 raise ValueError('Auftrag.md: Abschnitt Kontext fehlt')
             ziel = auftrag[ziel_kopf.end():ziel_kopf.end() + kontext.start()]
-            # Ziel ist die Kopie des Ticket-Bodys: dieselbe Quelle nicht doppelt melden.
-            if ziel.strip() != body.strip():
-                texte.append(('Auftrag.md Ziel', ziel, auftrag.count('\n', 0, ziel_kopf.end())))
+            # Nur gleiche Beanstandungen abziehen, nicht ganze Texte vergleichen.
+            # Zaehlen statt Set: weitere gleiche Stellen im Ziel bleiben sichtbar.
+            texte.append(('Auftrag.md Ziel', ziel, auftrag.count('\n', 0, ziel_kopf.end())))
+            ticket_funde = collections.Counter()
             hinweise = []
             for ort, prueftext, versatz in texte:
                 for fund in ereignis.etiketten_pruefen(prueftext, nachschlagen=nachschlag):
+                    kennung = (fund['etikett'], fund['ausschnitt'], fund['fehlend'])
+                    if ort == f'Ticket #{nr}':
+                        ticket_funde[kennung] += 1
+                    elif ticket_funde[kennung]:
+                        ticket_funde[kennung] -= 1
+                        continue
                     fund = {**fund, 'zeile': fund['zeile'] + versatz}
                     hinweise.append(ereignis.etikett_hinweis(fund, ort))
             if hinweise:

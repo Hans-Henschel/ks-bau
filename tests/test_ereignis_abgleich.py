@@ -214,3 +214,58 @@ def test_kind_start_pruefung_faellt_aus_laut_ohne_halt(kind, monkeypatch, fehler
     assert bereit and ('marke', '2700') in w.log and ('board',) in w.log
     assert any('Etikett-Prüfung nicht gelaufen: Probe-' in z for z in warnungen)
     assert 'Etiketten ohne Beleg' not in stand
+
+
+@pytest.mark.parametrize('anzahl,zusatz,erwartet', [
+    (1, '', 1), (2, '', 2),
+    (1, """Hans' Wort: Probeauslegung""", 2),
+    (1, """Hans' Wort: Andere Auslegung""", 2),
+])
+def test_kind_start_meldet_echte_auftrag_kopie_nur_einmal(tmp_path, monkeypatch, anzahl, zusatz, erwartet):
+    """RED: Echte Auftrag-Zusaetze verhindern Textgleichheit und melden Kopien doppelt.
+
+    Auch Wiederholungen und eine von Hand anders formulierte Ziel-Stelle bleiben sichtbar.
+    """
+    from types import SimpleNamespace
+    w = FakeAuf(tmp_path, monkeypatch)
+    ordner = w.basis_dir / '2700'
+    ordner.mkdir(parents=True)
+    body = '## Ziel\n' + '\n\n'.join(["""Hans' Wort: Probeauslegung"""] * anzahl)
+    issue = {**w.issue, 'body': body}
+    w.legacy._auftrag_schreiben(ordner, issue, SimpleNamespace(worktrees_dir=None, rolle='ticket'))
+    datei = ordner / 'Auftrag.md'
+    auftrag = datei.read_text(encoding='utf-8')
+    assert '## Ziel und Weg' in auftrag and '(Ticket #2700' in auftrag
+    assert '## Ziel\n## Ziel' not in auftrag
+    if zusatz:
+        datei.write_text(auftrag.replace('\n\n(Ticket #2700', '\n\n' + zusatz + '\n\n(Ticket #2700', 1), encoding='utf-8')
+    stand, warnungen, bereit = ot.sitzung_vorbereiten(
+        w, sitzung='probe', nr='2700', titel='Probe', ordner=ordner,
+        zweig=w.zweig, issue=issue, projekt=None, rolle='ticket', rolle_angegeben=False,
+        werkzeug='pi', eltern=None, angelegt=False, wiederholung='Probe', starter_behalten=True)
+    meldungen = [z for z in warnungen if 'Etikett' in z]
+    assert len(meldungen) == erwartet
+    assert sum('Ticket #2700,' in z for z in meldungen) == anzahl
+    assert sum('Auftrag.md Ziel,' in z for z in meldungen) == bool(zusatz)
+    assert f'Etiketten ohne Beleg: {erwartet}' in stand
+    assert bereit and ('marke', '2700') in w.log and ('board',) in w.log
+
+
+@pytest.mark.parametrize('zitat,beanstandet', [
+    ("""'Probe'""", False), ("""‚Probe‘""", False),
+    ("""''""", True), ("""'   '""", True), ("""‚‘""", True), ("""‚   ‘""", True),
+    ("""'Probe\nProbe'""", True), ("""‚Probe\nProbe‘""", True),
+    ("""'Probe\rProbe'""", True), ("""‚Probe\rProbe‘""", True),
+    ("""geht's ohne Zitat""", True), ("""Probe' ohne Zitat'""", True),
+])
+def test_einfache_anfuehrungszeichen_sind_ein_zitat(monkeypatch, capsys, zitat, beanstandet):
+    """RED: CLI beanstandet gueltige einfache Zitate; Apostrophe duerfen keines oeffnen."""
+    def api(args, eingabe=None):
+        assert args == ['api', f'repos/{e._repo()}/issues/7'] and eingabe is None
+        return {'body': """Hans' Wort (Chat #7, 2026-12-25): """ + zitat}
+    monkeypatch.setattr(e, '_api', api)
+    assert e.main(['etikett', '7', '--json']) == 0
+    ausgabe = capsys.readouterr()
+    funde = json.loads(ausgabe.out)
+    assert [f['fehlend'] for f in funde] == (['Zitat'] if beanstandet else [])
+    assert not ausgabe.err
