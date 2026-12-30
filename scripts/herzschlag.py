@@ -30,6 +30,7 @@ import re
 import shutil
 import socket
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -433,13 +434,18 @@ def _ticket_daecher(stempel=None):
 
 
 def _ordner_steht(pfad):
-    """Ist `pfad` ein Ordner? Fehlend ist False, nicht lesbar HerzschlagFehler (wie `wurzeln.pfad_steht`,
-    nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
+    """Ist `pfad` ein Ordner? Fehlend ist False, toter Verweis und nicht lesbar HerzschlagFehler (wie
+    `wurzeln.ordner_steht`, nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
     try:
         os.lstat(pfad)
-        return Path(pfad).is_dir()
     except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError as exc:
+        raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
+    try:
+        return stat.S_ISDIR(os.stat(pfad).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HerzschlagFehler("Pfad %s ist ein toter Verweis (Ziel fehlt)" % pfad) from None
     except OSError as exc:
         raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
 
@@ -1690,26 +1696,37 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
         if grund is not None:
             return "gefiltert", grund, False
         sitzungen, ordnerfehler = _planer_sitzungen()
-        if not sitzungen:
-            if ordnerfehler:
-                raise HerzschlagFehler("Oertliche Planer-Suche unvollstaendig: " + "; ".join(ordnerfehler.values()))
+        # Ordnerfehler zaehlen erst, wenn der zustaendige Planer gelesen ist: nur seine Nummer.
+        if not sitzungen and not ordnerfehler:
             return "planer_nicht_hier", "keine oertliche Planer-Sitzung", False
         kandidaten = {nr: sid for nr, sid in sitzungen.items() if sid != marke}
         if not kandidaten and not ordnerfehler:
             if len(sitzungen) == 1:
                 basis["planer"], basis["sitzung"] = next(iter(sitzungen.items()))
             return "eigen", "Planer-Sitzungsmarke", False
+
+        def zustaendig():
+            body, labels, kinder = _planer_issue(ticket)
+            from nachzug import planer_lesen
+            planer, fehler = planer_lesen(body)
+            basis["planer"] = planer
+            basis["sitzung"] = sitzungen.get(planer)
+            return labels, kinder, planer, fehler
+
+        gelesen_vorab = None
+        if not sitzungen:
+            # Nur Ordnerfehler: erst lesen, ein `fehler` darf keine Reservierung hinterlassen (Nachliefern).
+            gelesen_vorab = labels, kinder, planer, fehler = zustaendig()
+            if (not ("laeuft" in labels and kinder == 0) and not fehler and planer != str(ticket)
+                    and planer in ordnerfehler):
+                return "fehler", ordnerfehler[planer], True
         if not trocken and not _planer_reservieren(basis):
             return "reserviert", "bereits bearbeitet/versucht", False
         if trocken:
             eintraege = ablage_zustand.lies(PLANER_RESERVIERUNG, melder=_planer_ablage_fehler)
             if str(kommentar_id) in eintraege:
                 return "reserviert", "bereits bearbeitet/versucht", False
-        body, labels, kinder = _planer_issue(ticket)
-        from nachzug import planer_lesen
-        planer, fehler = planer_lesen(body)
-        basis["planer"] = planer
-        basis["sitzung"] = sitzungen.get(planer)
+        labels, kinder, planer, fehler = gelesen_vorab or zustaendig()
         if not trocken:
             try:
                 _planer_reservierung_ziel(basis)
