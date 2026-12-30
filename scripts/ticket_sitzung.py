@@ -2755,6 +2755,31 @@ def _git_fassung(ordner, rev, pfad):
     return p.stdout
 
 
+def _fruehere_namen(ordner, basis_sha, pfad, text):
+    """Fruehere Pfade von `pfad` aus der Umbenennungs-Kette des Zweigs, je unter der Bedingung des
+    Vorgaengers: gleicher Dateiname oder gleiche Ticket-Nummer. Fehler: ValueError."""
+    import gate_vorflug
+    p = git("-c", "core.quotePath=false", "log", "-M", "--name-status", "--diff-filter=R",
+            "--format=%x01%H", "%s..HEAD" % basis_sha, cwd=str(ordner), check=False, roh=True)
+    if p.returncode != 0:
+        raise ValueError("Verschiebungs-Verlauf nicht lesbar: %s" % (p.stderr or p.stdout).strip())
+    kette, frueher, commit = {pfad}, [], ""
+    for zeile in p.stdout.splitlines():                  # juengster Commit zuerst
+        if zeile.startswith("\x01"):
+            commit = zeile[1:]
+            continue
+        teile = zeile.split("\t")
+        if len(teile) != 3 or teile[2] not in kette or teile[1] in kette:
+            continue
+        alt = teile[1]
+        kette.add(alt)                                   # die Kette laeuft auch hinter `alt` weiter
+        if (os.path.basename(alt).casefold() == os.path.basename(pfad).casefold()
+                or set(gate_vorflug.ticket_nummern(_git_fassung(ordner, commit + "^", alt)))
+                & set(gate_vorflug.ticket_nummern(text))):
+            frueher.append(alt)
+    return frueher
+
+
 def _station_belege(station, kommentare, namen, fassung):
     """(Belege, Zahl nicht lesbarer Pruef-Kommentare): je gueltigem Kommentar der Station zu einem
     Plan-Dateinamen aus `namen` (casefold) oder genau zur gelandeten `fassung`:
@@ -2814,13 +2839,15 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
     import gate_vorflug
     maengel, hinweise, fremde = [], [], {}
     for pfad in sorted(namen):
-        if pfad not in kopf_baum:
-            continue                                    # geloescht: zaehlt nicht
+        # Geloeschtes zaehlt nicht; Testdaten und Archiv sind keine Plaene. Der Vorgaenger darunter
+        # darf von dort kommen: ein Rueckzug nach docs/ wird wie jeder Umzug verglichen.
+        if pfad not in kopf_baum or not _bauplan_papier(pfad):
+            continue
         alt = pfad if pfad in basis_baum else next(
             (a for a, (n, _e) in umzuege.items() if n == pfad and a in basis_baum and ist_plan(a)), None)
         try:
             text = _git_fassung(ordner, "HEAD", pfad)
-            teile = pruef_zeilen.bauteile_aus_text(text)
+            teile = pruef_zeilen.bauteile_aus_text(text, os.path.basename(pfad))
             alt_text = None if alt is None else _git_fassung(ordner, basis_sha, alt)
             # Gits Umbenennungs-Fund gilt nur bei gleichem Dateinamen oder gleichem Plan-Ticket.
             if (alt not in (None, pfad)
@@ -2828,7 +2855,8 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                     and not set(gate_vorflug.ticket_nummern(alt_text))
                     & set(gate_vorflug.ticket_nummern(text))):
                 alt = None
-            alte_teile = None if alt is None else pruef_zeilen.bauteile_aus_text(alt_text)
+            alte_teile = None if alt is None else pruef_zeilen.bauteile_aus_text(
+                alt_text, os.path.basename(alt))
         except (ValueError, OSError) as exc:
             maengel.append("ABBRUCH: Station %s: Plan nicht lesbar: %s" % (station, exc))
             continue
@@ -2843,7 +2871,12 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                                 % (pfad, "; ".join(tausch[0]), "; ".join(tausch[1])))
             if not ausloeser:
                 continue
-        dateinamen = {os.path.basename(p).casefold() for p in (pfad, alt) if p}
+        try:
+            frueher = _fruehere_namen(ordner, basis_sha, pfad, text)
+        except ValueError as exc:
+            maengel.append("ABBRUCH: Station %s: %s nicht pruefbar: %s" % (station, pfad, exc))
+            continue
+        dateinamen = {os.path.basename(p).casefold() for p in (pfad, alt, *frueher) if p}
         anzahl = Counter(s for s, _k in teile)
         bedarf = Counter({s: anzahl[s] for s in ausloeser})
         fassung = pruef_zeilen.inhalt_hash(text)
