@@ -71,7 +71,9 @@ def lesen(pfad):
 def freigegeben(sorte):
     """Beleg nur lesen: Variable allein, sonst zuerst ROOT, dann Hauptordner.
 
-    Fehlender oder nicht pruefbarer Papier-Beleg bleibt gesperrt, mit Grund.
+    Nur JSON-Objekte mit aktuellem Modell, Prompt und passender Listengroesse
+    zaehlen. Unpassende/unlesbare Belege werden wie fehlende weitergesucht;
+    ohne passenden Beleg bleibt die Sorte mit unterscheidbarem Grund gesperrt.
     """
     e = lesen(FREIGABE_DATEI).get(sorte)
     if not isinstance(e, dict):
@@ -92,22 +94,40 @@ def freigegeben(sorte):
             and isinstance(e.get("beleg"), str) and e["beleg"]):
         return False
     orte = []
+    unpassend = False
+
+    def passt(beleg):
+        nonlocal unpassend
+        orte.append(beleg)
+        try:
+            daten = json.loads(beleg.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            unpassend = True
+            return False
+        # Runde 3: Existenz allein bindet eine Freigabe nicht an die Stichprobe.
+        gueltig = (isinstance(daten, dict) and daten.get("modell") == MODELL
+                   and daten.get("prompt_fassung") == PROMPT_FASSUNG
+                   and isinstance(daten.get("eintraege"), list)
+                   and len(daten["eintraege"]) == e["eintraege"])
+        if not gueltig:
+            unpassend = True
+        return gueltig
+
     try:
         # Dieselbe Frage wie _env_text in wurzeln: reiner Leerraum ist leer und
         # traegt keinen Ort; sonst faellt der Zweig in papiersuchende Git-Abfragen.
         papier_variable = (os.environ.get("KS_PAPIER_ROOT") or "").strip()
         basis = Path(wurzeln.papier_basis()) if papier_variable else ROOT
-        beleg = basis / e["beleg"]
-        orte = [beleg]
-        if beleg.is_file():
+        if passt(basis / e["beleg"]):
             return True
         if not papier_variable:
-            beleg = Path(wurzeln.systemorte().hauptordner) / e["beleg"]
-            orte.append(beleg)
-            if beleg.is_file():
+            if passt(Path(wurzeln.systemorte().hauptordner) / e["beleg"]):
                 return True
         ort = "; ".join(" ".join(str(pfad).splitlines()) for pfad in orte)
-        print(f"Kurztext: Papier-Beleg fehlt: {ort}; Papier-Ort mit KS_PAPIER_ROOT setzen",
+        grund = "passt nicht zur Freigabe" if unpassend else "fehlt"
+        print(f"Kurztext: Papier-Beleg {grund}: {ort}; Papier-Ort mit KS_PAPIER_ROOT setzen",
               file=sys.stderr)
         return False
     except (wurzeln.WurzelFehler, OSError, ValueError) as exc:

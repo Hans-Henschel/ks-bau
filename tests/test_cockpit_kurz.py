@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 import cockpit_quellen as cq
-from test_cockpit_uebersetzer import ROOT, freigabe_schreiben, kurz_modul, url
+from test_cockpit_uebersetzer import ROOT, beleg_schreiben, freigabe_schreiben, kurz_modul, url
 
 
 @pytest.fixture
@@ -21,7 +21,7 @@ def test_r2_freigabe_familien_alias(kurz, familie):
     # test_freigabe_datei prueft bisher nur 'claude', nicht den Registry-Namen.
     from test_cockpit_uebersetzer import freigabe_eintrag
     beleg = kurz.FREIGABE_DATEI.parent / "beleg.json"
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg)
     kurz.FREIGABE_DATEI.write_text(json.dumps({"handgriff": freigabe_eintrag(
         beleg, pruefer_familie=familie)}), encoding="utf-8")
     assert kurz.freigegeben("handgriff") is False
@@ -334,7 +334,7 @@ def test_r3_familie_registry(kurz, monkeypatch):
     from test_cockpit_uebersetzer import freigabe_eintrag
     monkeypatch.setattr(model_registry, "CLAUDE_ALIASE", (*model_registry.CLAUDE_ALIASE, "pruefalias"))
     beleg = kurz.FREIGABE_DATEI.parent / "beleg.json"
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg)
     for familie in (*model_registry.CLAUDE_ALIASE, "Fable", "fable-5"):
         kurz.FREIGABE_DATEI.write_text(json.dumps({"handgriff": freigabe_eintrag(
             beleg, pruefer_familie=familie)}), encoding="utf-8")

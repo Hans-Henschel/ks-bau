@@ -51,9 +51,20 @@ def freigabe_eintrag(beleg_pfad, **aenderung):
     return e
 
 
+def beleg_schreiben(pfad, freigabe=None):
+    # Router-Entscheid Runde 3: Beleg-Attrappen muessen zur Freigabe passen;
+    # erwartete Ergebnisse bleiben unveraendert, keine leeren Existenz-Belege.
+    if freigabe is None:
+        freigabe = freigabe_eintrag(pfad)
+    pfad.write_text(json.dumps({"modell": freigabe["modell"],
+                                "prompt_fassung": freigabe["prompt_fassung"],
+                                "eintraege": [{} for _ in range(freigabe["eintraege"])]}),
+                    encoding="utf-8")
+
+
 def freigabe_schreiben(pfad, *sorten):
     beleg = pfad.parent / "beleg.json"
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg)
     pfad.write_text(json.dumps({s: freigabe_eintrag(beleg) if s in sorten else {"frei": False}
                                 for s in SORTEN}), encoding="utf-8")
 
@@ -373,7 +384,7 @@ def test_sorte_ohne_freigabe_nie_gesendet_idee_neben_freier_sorte(welt):
                                   "andere_fassung", "gleiche_familie", "beleg_fehlt"])
 def test_freigabe_datei(welt, sorte, fall):
     beleg = welt.freigabe.parent / "beleg.json"
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg)
     aenderung = {"frei_false": {"frei": False}, "neun_eintraege": {"eintraege": 9},
                  "ein_fehler": {"fehler": 1}, "anderes_modell": {"modell": "claude-anderes"},
                  "andere_fassung": {"prompt_fassung": "000000000000"},
@@ -394,10 +405,60 @@ def test_freigabe_fehlerquote(welt, eintraege, fehler, frei):
     # Hans-Entscheid 2026-12-30, #5209 Kommentar 8208991250: hoechstens 1/30.
     # Nachbar test_freigabe_datei prueft 10/0 und 10/1, nicht die Quotengrenzen.
     beleg = welt.freigabe.parent / "beleg.json"
-    beleg.write_text("{}", encoding="utf-8")
+    beleg_schreiben(beleg, freigabe_eintrag(beleg, eintraege=eintraege, fehler=fehler))
     welt.freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(
         beleg, eintraege=eintraege, fehler=fehler)}), encoding="utf-8")
     assert welt.kurz.freigegeben("handgriff") is frei
+
+
+@pytest.mark.parametrize("fall", [
+    "passend", "fassung", "modell", "anzahl", "keine_liste", "kein_objekt",
+    "kaputt", "unlesbar", "fehlt", "zweiter_passend", "variable_allein"])
+def test_freigabe_beleg_inhalt(welt, tmp_path, monkeypatch, capsys, fall):
+    # Auftrag Runde 3 a/b: Nachbar test_freigabe_datei prueft die Freigabe,
+    # nicht den Inhalt des gefundenen Belegs oder die Suche nach einem passenden.
+    from types import SimpleNamespace
+    code, haupt = tmp_path / "code", tmp_path / "haupt"
+    code.mkdir()
+    haupt.mkdir()
+    monkeypatch.setattr(welt.kurz, "ROOT", code)
+    monkeypatch.setattr(welt.kurz.wurzeln, "systemorte",
+                        lambda: SimpleNamespace(hauptordner=haupt))
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    if fall == "variable_allein":
+        monkeypatch.setenv("KS_PAPIER_ROOT", str(code))
+        monkeypatch.setattr(welt.kurz.wurzeln, "papier_basis", lambda: str(code))
+    daten = {"modell": welt.kurz.MODELL, "prompt_fassung": welt.kurz.PROMPT_FASSUNG,
+             "eintraege": [{} for _ in range(10)], "privat": "Nicht ausgeben"}
+    if fall in {"fassung", "zweiter_passend", "variable_allein"}:
+        daten["prompt_fassung"] = "alte-fassung"
+    elif fall == "modell":
+        daten["modell"] = "anderes-modell"
+    elif fall == "anzahl":
+        daten["eintraege"].pop()
+    elif fall == "keine_liste":
+        daten["eintraege"] = {str(i): {} for i in range(10)}
+    elif fall == "kein_objekt":
+        daten = [daten]
+    beleg = code / "beleg.json"
+    if fall != "fehlt":
+        if fall == "unlesbar":
+            beleg.write_bytes(b"\xff")
+        else:
+            beleg.write_text("{" if fall == "kaputt" else json.dumps(daten), encoding="utf-8")
+    if fall in {"zweiter_passend", "variable_allein"}:
+        daten["prompt_fassung"] = welt.kurz.PROMPT_FASSUNG
+        (haupt / "beleg.json").write_text(json.dumps(daten), encoding="utf-8")
+    welt.freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag("beleg.json")}),
+                            encoding="utf-8")
+    frei = fall in {"passend", "zweiter_passend"}
+    assert welt.kurz.freigegeben("handgriff") is frei
+    meldung = capsys.readouterr().err
+    if frei:
+        assert meldung == ""
+    else:
+        assert ("fehlt" if fall == "fehlt" else "passt nicht zur Freigabe") in meldung
+    assert "Nicht ausgeben" not in meldung and "Traceback" not in meldung
 
 
 def test_freigabe_datei_im_repo(tmp_path, monkeypatch):
@@ -413,7 +474,7 @@ def test_freigabe_datei_im_repo(tmp_path, monkeypatch):
         if daten[sorte]["frei"]:
             beleg = tmp_path / daten[sorte]["beleg"]
             beleg.parent.mkdir(parents=True, exist_ok=True)
-            beleg.write_text("{}", encoding="utf-8")
+            beleg_schreiben(beleg, daten[sorte])
     for sorte in SORTEN:
         assert kurz.freigegeben(sorte) is daten[sorte]["frei"]  # frei:true nur vollstaendig belegt
 
