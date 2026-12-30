@@ -55,6 +55,7 @@ Abweisung fehlgedeutet wird):
 """
 import argparse
 import atexit
+import base64
 import codecs
 from contextvars import ContextVar
 import hashlib
@@ -1713,7 +1714,8 @@ def _claude_fremd_stellung(workspace_root):
 def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
                  timeout=None, workspace_root=None, control_root=None,
                  bau_modus=False, werkzeuge=None, freigaben=None,
-                 profil=None, setting_sources=None, code_review=False):
+                 profil=None, setting_sources=None, code_review=False,
+                 bild=False):
     """Claude Code headless: -p/--print = nicht-interaktiv, Antwort ausgeben + Exit.
 
     `claude --help`: "use -p/--print for non-interactive output". Modell via --model
@@ -1851,6 +1853,10 @@ def _claude_argv(exe, model, effort=None, rolle=None, prompt_text=None,
             argv += ["--allowedTools", *eintrag["erlaubt"]]
         if eintrag.get("sperren"):
             argv += ["--disallowedTools", *eintrag["sperren"]]
+    if bild:
+        # #5795: die Sitzungs-Mitschrift des Programms legte die Bilddaten sonst
+        # auf die Platte (`claude --help`: Schalter wirkt nur mit --print).
+        argv.append("--no-session-persistence")
     if bau_modus:
         # W-CLAUDE-SCHREIB-1: Schreib-Erlaubnis NUR auf dem Bau-Weg.
         # W-KONT-BAUER-BEFEHLE-1: dahinter, im SELBEN --allowedTools, die
@@ -4513,8 +4519,49 @@ def _profil_name(args):
     return None
 
 
+def _bild_typ(daten):
+    """Medientyp allein aus dem Dateikopf, nie aus der Endung; sonst None."""
+    if daten.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if daten.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if daten.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if daten[:4] == b"RIFF" and daten[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _bild_lesen(pfade):
+    """(Bildbloecke, Beleg) fuer `--bild`; Beleg = nur Name, Groesse, Pruefsumme.
+
+    Keine eigene Groessen- oder Anzahl-Grenze: die setzt der Anbieter. Schluessel-
+    Orte werden VOR dem Oeffnen abgewiesen (derselbe Riegel wie beim Papierstoff).
+    """
+    from hooks.checks.secret import _is_secret
+    bloecke, beleg = [], []
+    for pfad in pfade:
+        p = Path(pfad).resolve()
+        if _is_secret(str(p)):
+            raise PapierSecretFehler("Gesperrter Bildpfad — nichts gelesen: %s" % p)
+        daten = p.read_bytes()
+        typ = _bild_typ(daten)
+        if typ is None:
+            raise ValueError("Kein JPEG, PNG, WebP oder GIF (Dateikopf): %s" % p)
+        bloecke.append({"type": "image", "source": {
+            "type": "base64", "media_type": typ,
+            "data": base64.b64encode(daten).decode("ascii")}})
+        beleg.append({"name": p.name, "bytes": len(daten),
+                      "sha256": hashlib.sha256(daten).hexdigest()})
+    return bloecke, beleg
+
+
 def _profil_pruefen(args):
     """Bedienfehler vor Rollen-Aufloesung, Programmstart und Nachricht abweisen."""
+    if getattr(args, "bild", None) and not (
+            args.cli == "claude" and getattr(args, "ohne_werkzeuge", False)):
+        return ("werkzeuge_ablehnung: %s: --bild nur mit --cli claude und "
+                "--ohne-werkzeuge; nichts gesendet." % args.cli)
     gewaehlt = [(name, schalter) for feld, name, schalter in PROFIL_SCHALTER
                 if getattr(args, feld, False)]
     if not gewaehlt:
@@ -4593,6 +4640,7 @@ class _WerkzeugProbe:
         self.weiter = threading.Event()
         self.ende = threading.Event()
         self.spur = {"an": True, "tools": None, "mcp_servers": None}
+        self.bilder = []  # #5795: Bildbloecke der echten Nachricht
 
     def abbrechen(self, grund):
         if self.fehler is None:
@@ -4657,7 +4705,8 @@ class _WerkzeugProbe:
         self.weiter.wait()
         if self.fehler is not None:
             return
-        senden(prompt_text)
+        senden(self.bilder + [{"type": "text", "text": prompt_text}]
+               if self.bilder else prompt_text)
         self.ende.wait()
 
     def strom_ende(self):
@@ -4816,6 +4865,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
     # JSONL_RESTPUFFER_MAX; dessen Verwerfen darf den Beleg nicht veraendern.
     _review_rest = {"stdout": ""}
     _pi_zeilen_schwanz = {"aktiv": False}
+    _bild_echo_schwanz = {"aktiv": False}
     _strukturierter_fehler = {"treffer": False}
     # W-KONT-ADAPTER-1 S2-L Weg (ii) + SYS-GRAPH-PFLEGE-02 E2: Zustand der
     # Duldung einer ueberlangen claude-Zeile vom Typ `user` ODER `assistant` (
@@ -5043,7 +5093,12 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             if not ende:
                 return
             _pi_zeilen_schwanz["aktiv"] = False
-        puffer_str = _jsonl_rest["stdout"] + text
+        if _bild_echo_schwanz["aktiv"]:
+            _kopf, ende, text = text.partition("\n")
+            if not ende:
+                return
+            _bild_echo_schwanz["aktiv"] = False
+        puffer_str =_jsonl_rest["stdout"] + text
         zeilen = puffer_str.split("\n")
         _jsonl_rest["stdout"] = zeilen.pop()      # unterminierter Rest
         if _ueberlang["aktiv"]:
@@ -5103,6 +5158,20 @@ def _spawn(argv, prompt_text, timeout, puls=None,
             if fakten is not None:
                 fakten.werkzeug_fakten_luecke = "zeile_zu_lang"
                 _ueberlang_kopf_fakten(rest, fakten)
+            if (getattr(stdin_stufen, "bilder", None)
+                    and stdin_stufen.phase == "echt"
+                    and _claude_anfang_ist_user(rest)):
+                # #5795: Echo der eigenen Bild-Nachricht. Bis zum Zeilenende
+                # verwerfen (nie halten); der Deckel selbst bleibt. Probe-Phase
+                # und Laeufe ohne Bild brechen weiter ab.
+                _bild_echo_schwanz["aktiv"] = True
+                _jsonl_rest["stdout"] = ""
+                if puls is not None:
+                    puls.notiere_ereignis(adapter_puls.LaufEreignis(
+                        kind=adapter_puls.KIND_ACTIVITY,
+                        source=adapter_puls.SOURCE_CLI,
+                        stream=adapter_puls.STREAM_STDOUT, text=""))
+                return
             if stdin_stufen is not None:
                 # Bestehender Parser-Deckel: ohne auswertbare Zeile kein Nachweis.
                 stdin_stufen.abbrechen("JSON-Zeile ueber bestehendem Parser-Deckel")
@@ -5836,7 +5905,8 @@ def cmd_run(args):
             externes_ziel = (ticket is not None and bauziel is not None and
                              not Path(bauziel).resolve().is_relative_to(ticket))
             if (ticket is None or not (ticket / 'config/verteiler.json').is_file() or
-                    externes_ziel or verteiler.projekt_ticket(befehl, ticket)):
+                    externes_ziel or getattr(args, "bild", None) or  # Pfade nur hier
+                    verteiler.projekt_ticket(befehl, ticket)):
                 sys.stderr.write("[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf; Adapter holt Einlass.\n")
             else:
                 ergebnis = verteiler.vertreten(
@@ -5927,6 +5997,17 @@ def cmd_run(args):
         sys.stderr.write("FEHLER: %s\n" % fehler)
         return EX_USAGE
 
+    bild_bloecke, bild_beleg = [], []
+    if getattr(args, "bild", None):
+        try:
+            bild_bloecke, bild_beleg = _bild_lesen(args.bild)
+        except PapierSecretFehler as exc:
+            sys.stderr.write("GEHEIMNIS-RIEGEL: %s\n" % exc)
+            return EX_SECRET
+        except (OSError, ValueError) as exc:
+            sys.stderr.write("FEHLER (--bild): %s\n" % exc)
+            return EX_RUN_ERROR
+
     # Öffentlicher Referenzvertrag: optional an Direct-Callern, Pflicht bei Treue.
     papier_datei = getattr(args, "papier_datei", None)
     papier_pfade = []
@@ -5984,6 +6065,8 @@ def cmd_run(args):
     profil_name = _profil_name(args)
     werkzeug_probe = (_WerkzeugProbe(PROFILE[profil_name][args.cli], profil_name)
                       if profil_name else None)
+    if bild_bloecke:
+        werkzeug_probe.bilder = bild_bloecke
     # Der Aufloeser (S0-2) beantwortet die Frage EINMAL fuer alle. Hier zaehlt
     # aber nicht nur der Wert, sondern die HERKUNFT: nur ein AUSDRUECKLICH
     # genanntes Arbeitsverzeichnis (Parameter oder Umgebung) verschiebt den
@@ -6180,6 +6263,8 @@ def cmd_run(args):
                     zusatz["code_review"] = True
                 if profil_name:
                     zusatz["profil"] = profil_name
+                if bild_bloecke:
+                    zusatz["bild"] = True
                 if getattr(args, "claude_werkzeuge", None) is not None:
                     zusatz["werkzeuge"] = _werkzeug_liste(args.claude_werkzeuge)
                 if getattr(args, "claude_freigabe", None):
@@ -6740,6 +6825,8 @@ def cmd_run(args):
         else:
             envelope["meta"]["werkzeug_profil"] = {
                 "name": werkzeug_probe.name, **werkzeug_probe.spur}
+    if bild_beleg:
+        envelope["meta"]["bilder"] = bild_beleg
     if papier_pfade:
         if lese_grenze_warnung is not None:
             envelope["meta"]["lese_grenze_warnung"] = lese_grenze_warnung
@@ -7062,6 +7149,10 @@ def main(argv=None):
                     help="Ohne Werkzeuge und Dienste: nur CLIs mit Nachweis; "
                          "sonst laute Ablehnung. claude prueft die leeren Listen "
                          "mit einer harmlosen Probe vor der echten Nachricht.")
+    pr.add_argument("--bild", action="append", default=None,
+                    help="Bild (JPEG, PNG, WebP, GIF), wiederholbar, in dieser "
+                         "Reihenfolge vor dem Text. Nur --cli claude mit "
+                         "--ohne-werkzeuge.")
     pr.add_argument("--nur-web", action="store_true", default=False,
                     help="Nur WebSearch und WebFetch, keine Dienste, keine "
                          "anderen Werkzeuge: nur claude (sonst laute "
