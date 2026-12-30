@@ -268,9 +268,12 @@ def konten_ohne_zahl(stand, kandidaten=None, *, jetzt=None):
     """Freigegebene Konten ohne Zahl/Zuordnung, nicht bloss veraltete Zahlen."""
     kandidaten = _kandidaten() if kandidaten is None else kandidaten
     out, gesehen = [], set()
+    # Dieselbe gelesene Quelle, nur die langen Fenster: weder weiterer Abruf
+    # noch Einfluss auf bewerte() fuer die Wahl oder Mutation des Standes.
+    lange = dict(stand, kurze_fenster=[])
     for k in kandidaten:
         key = model_registry.konto(k["model"], k["cli"])
-        w = bewerte(stand, k["cli"], k["model"], key, jetzt=jetzt)
+        w = bewerte(lange, k["cli"], k["model"], key, jetzt=jetzt)
         luecke = (not w["fenster"] or all(z["prozent"] is None for z in w["fenster"])
                   or key == "claude:anthropic" or
                   (key == "agy" and not k["model"].startswith("agy/gemini-")))

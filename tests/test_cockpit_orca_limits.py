@@ -139,6 +139,64 @@ def test_e5_kurzes_fenster_fehlt_ist_unbekannt(welt):
     assert lesen(fehlt=True)['kurze_fenster'] == []
 
 
+# Nachtrag E5 notwendigkeit: muss. Schreibstellen: dieser Test, Leser,
+# kontingent_stand und dessen Test; weitere Schreibstellen: leer.
+# lesen -> Cockpit/Kontingent-Wahl; _verlauf -> Kosten-Trace bleibt opt-in.
+@pytest.mark.parametrize('provider,window,cmd', [
+    ('codex', 'session', 'codex'), ('opencode-go', 'session', 'opencodeGo'),
+    ('antigravity', 'gemini-5h', 'antigravity')])
+@pytest.mark.parametrize('defekt', ['null', 'punkt', 'liste', 'reihe', 'doppelt'])
+@pytest.mark.parametrize('gute_seite', [False, True])
+def test_e5_kaputtes_kurzes_fenster_laesst_lange_lesbar(
+        welt, provider, window, cmd, defekt, gute_seite):
+    roh, antwort, lesen, aufrufe = welt
+    vorher = lesen()
+    daten, kommando = deepcopy(roh), deepcopy(antwort)
+    key = f'local|{provider}|default|{window}'
+    rate = kommando['result']['rateLimits'][cmd]
+    wert = dict(usedPercent=40, resetsAt=zeit('12-21T08:00') * 1000)
+
+    def setze(w):
+        if provider == 'antigravity':
+            rate['buckets'].append(dict(id=window, **w))
+        else:
+            rate[window] = w
+
+    if defekt in ('null', 'doppelt'):
+        if gute_seite:
+            daten['series'][key] = dict(points=[punkt('12-21T04:30', 40, '12-21T08:00')])
+        if defekt == 'doppelt' and provider == 'antigravity':
+            setze(wert)
+            setze(wert)
+        else:
+            setze(dict(wert, usedPercent=None))
+    else:
+        # Ein guter Punkt vor dem kaputten darf nicht als Teilreihe bleiben.
+        daten['series'][key] = (
+            None if defekt == 'reihe' else dict(points={} if defekt == 'liste' else [
+                punkt('12-21T04:30', 99, '12-21T08:00'), [1, None, None]]))
+        if gute_seite:
+            setze(wert)
+    aus = lesen(daten, kommando)
+    assert aus['lesbar']
+    for feld in ('anbieter', 'konten', 'tatsache', 'kachel'):
+        assert aus[feld] == vorher[feld]
+    index = ('codex', 'opencode-go', 'antigravity').index(provider)
+    assert aus['kurze_fenster'][index]['prozent'] == (40 if gute_seite else None)
+    assert all(z == vorher['kurze_fenster'][i]
+               for i, z in enumerate(aus['kurze_fenster']) if i != index)
+    assert len(aufrufe) == 2
+    # Allgemeine Anbieterfehler bleiben Fehler der langen Seite.
+    for feld, kaputt in [('status', {}), ('error', []), *(
+            [('buckets', {})] if provider == 'antigravity' else [])]:
+        schlecht = deepcopy(kommando)
+        schlecht['result']['rateLimits'][cmd][feld] = kaputt
+        assert not lesen(daten, schlecht)['lesbar']
+    lang = 'gemini-weekly' if provider == 'antigravity' else 'weekly'
+    daten['series'][f'local|{provider}|default|{lang}']['points'] = [[1, None, None]]
+    assert not lesen(daten, kommando)['lesbar']
+
+
 # E5a: Abhaengigkeiten vor Aenderung: _kommando/_antwort/_verlauf -> lesen
 # -> _zeile/Reset-Zuordnung/ausgeschoepft -> SCHEMATA.LIMIT_WOCHE.
 # Andere Konsumenten bleiben unveraendert; weitere Schreibstellen: leer.

@@ -180,6 +180,38 @@ def test_liste_ohne_zahl(monkeypatch):
     assert ks.konten_ohne_zahl(daten, kandidaten=[], jetzt=JETZT) == []
 
 
+@pytest.mark.parametrize('konto,anbieter,model', [
+    ('openai', 'ChatGPT/Codex', 'openai/test'),
+    ('opencode-go', 'opencode-go', 'opencode-go/test'),
+    ('agy', 'Agy (Gemini)', 'agy/gemini-test')])
+@pytest.mark.parametrize('reset', [3, None])
+@pytest.mark.parametrize('lang', ['keine', 'unbekannt', 'monat', 'bekannt'])
+def test_e5_liste_ohne_zahl_nur_nach_langen_fenstern(
+        monkeypatch, capsys, konto, anbieter, model, reset, lang):
+    kandidaten = [dict(cli='pi', model=model)]
+    daten = stand() if lang == 'keine' else stand(zeile(
+        20 if lang == 'bekannt' else None, 1, 48, anbieter,
+        'Monat' if lang == 'monat' else 'Woche'))
+    vorher = ks.konten_ohne_zahl(daten, kandidaten, jetzt=JETZT)
+    assert bool(vorher) is (lang != 'bekannt')
+    daten['kurze_fenster'] = [zeile(100, 1, reset, anbieter, '5 Stunden')]
+    aufrufe = []
+    def lesen(**kw):
+        aufrufe.append(kw)
+        return daten
+    monkeypatch.setattr(ks, 'lesen', lesen)
+    assert ks.main(['--json'], jetzt=JETZT, kandidaten=kandidaten) == 0
+    bericht = json.loads(capsys.readouterr().out)
+    assert bericht['konten_ohne_zahl'] == vorher
+    wert = bericht['konten'][0]
+    assert wert['status'] == ('leer' if reset else 'ungewiss')
+    assert wert['hinten'] is (reset is None)
+    assert wert['kurz'] == daten['kurze_fenster']
+    assert len(aufrufe) == 1
+    assert ks.konten_ohne_zahl(daten, kandidaten, jetzt=JETZT) == vorher
+    assert len(aufrufe) == 1
+
+
 def test_schalter_aus_ruft_leser_nie(monkeypatch, capsys):
     monkeypatch.setenv("KS_KONTINGENT_LESEN", "aus")
     daten = ks.lies(jetzt=JETZT)

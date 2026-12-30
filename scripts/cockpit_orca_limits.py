@@ -116,6 +116,20 @@ def _konto(ident):
     return KONTO_PRAEFIXE.get(ident[:KONTO_PRAEFIX_LAENGE], 'Konto ' + ident[:KONTO_KURZ_LAENGE])
 
 
+def _punkte(row):
+    punkte = _objekt(row).get('points')
+    if not isinstance(punkte, list):
+        raise FormatFehler('Punkte-Liste erwartet')
+    reihe = []
+    for p in punkte:
+        if not isinstance(p, list) or len(p) != PUNKT_FELDER:
+            raise FormatFehler('Punkt ungueltig')
+        zeit, prozent = _zeit(p[0]), _zahl(p[1])
+        reset = None if p[2] is None else _zeit(p[2])
+        reihe.append((zeit, prozent, reset))
+    return reihe
+
+
 def _verlauf(roh, *, kurze=False):
     """Kurze Reihen nur fuer lesen; lauf_kosten behaelt seinen Trace-Vertrag."""
     roh = _objekt(roh)
@@ -135,17 +149,13 @@ def _verlauf(roh, *, kurze=False):
             (provider, fenster) == (p, f) for p, f, *_ in (ANDERE + KURZE if kurze else ANDERE))
         if welt != 'local' or not benoetigt:
             continue
-        row = _objekt(row)
-        punkte = row.get('points')
-        if not isinstance(punkte, list):
-            raise FormatFehler('Punkte-Liste erwartet')
-        reihen[provider, ident, fenster] = []
-        for p in punkte:
-            if not isinstance(p, list) or len(p) != PUNKT_FELDER:
-                raise FormatFehler('Punkt ungueltig')
-            zeit, prozent = _zeit(p[0]), _zahl(p[1])
-            reset = None if p[2] is None else _zeit(p[2])
-            reihen[provider, ident, fenster].append((zeit, prozent, reset))
+        try:
+            reihen[provider, ident, fenster] = _punkte(row)
+        except FormatFehler:
+            if not any((provider, fenster) == (p, f) for p, f, *_ in KURZE):
+                raise
+            # Orca-Systemgrenze: nur diese kurze Reihe ist unbrauchbar.
+            reihen[provider, ident, fenster] = []
     if series and not form_passt:
         raise FormatFehler('Schluesselform unbekannt')
     return reihen
@@ -250,7 +260,14 @@ def _antwort(roh):
         neu = _stand(row.get('rateLimits'), 'weekly')
         konten[name] = _zusammenfuehren(konten.get(name), neu)
     andere = [_stand(rates.get(cmd), feld) for _, _, cmd, feld, _, _ in ANDERE]
-    kurze = [_stand(rates.get(cmd), feld) for _, _, cmd, feld, _, _ in KURZE]
+    kurze = []
+    for _, _, cmd, feld, _, _ in KURZE:
+        try:
+            kurze.append(_stand(rates.get(cmd), feld))
+        except FormatFehler:
+            # Die lange Seite oben prueft bereits die Anbieter-Huelle.
+            # Ein kaputter kurzer Wert darf ihren Stand nicht verdecken.
+            kurze.append((None, False))
     return konten, andere, bekannte_ids, nicht_zugeordnet, unbekanntes_messkonto, kurze
 
 
