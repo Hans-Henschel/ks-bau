@@ -911,9 +911,10 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     stand = kontingent_stand.stand_wert(kontingent)
     stand_lesbar = bool(stand and stand.get("lesbar"))
     # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
-    # laufen — nur die Pruef-Art `smoke` schliesst gesperrte Konten aus (#3839 E10b,
-    # unten); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
+    # laufen — smoke schliesst nur leere Konten aus, keine kurze Bremse
+    # (#6187); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
+    gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
     # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
     smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
                        and not kontingent_gegenrechnung)
@@ -992,7 +993,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
             # leeres Konto ist bezahlter Leerlauf. Das Ergebnis ist dann sichtbar
             # NICHT-PRUEFBAR (cmd_check/praxis_lauf) und gibt das Schliessen nie frei.
-            if kto and kto in sperren:
+            if kto and kto in sperren and kto not in gebremst:
                 bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
@@ -1046,21 +1047,22 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                % (len(unbelegt), gezeigt,
                   " (+%d weitere)" % rest if rest else ""))
 
-    # SYS-KONTINGENT-SPERRE-01: gesperrte Familien werden ans Ende sortiert,
+    # SYS-KONTINGENT-SPERRE-01: gesperrte Konten werden ans Ende sortiert,
     # NICHT ausgeschlossen — sonst koennte die Sperre die fail-closed-Paarbildung
     # aushebeln und die Pflichtpruefung ganz verhindern. Faellt der Vermerk aus,
     # ist die Menge leer und alles bleibt wie vorher (fail-soft).
     # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
-    # Urteil ueber Code) schliesst die Wahl gesperrte Konten aus (Schleife oben);
+    # Urteil ueber Code) schliesst die Wahl leere, nicht nur gebremste Konten aus;
     # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
     # es wird also keine Pflichtpruefung verhindert. plan und audit bleiben beim Sortieren.
     hinten = {k: v for k, v in sperren.items()
               if not (smoke_ausschluss and any(
                   konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
     if hinten:
-        melder("[gegencheck] HINWEIS: %d Konto/Route(n) mit Kontingent-Sperre "
-               "stehen HINTEN, nicht draussen: %s"
-               % (len(hinten), ", ".join(sorted(hinten))))
+        melder("[gegencheck] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
+               % (len(hinten), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   for k in sorted(hinten))))
     if sortier_fn:
         geordnet = sortier_fn(zulaessig)
     else:
@@ -4092,9 +4094,23 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
                 melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
 
 
+def ist_gleichzeitig_bremse(finding):
+    """Getypter Anbieter-Endfehler: kurze Bremse, kein leeres Konto (#6187)."""
+    if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
+        return False
+    if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
+        return False
+    if finding.get("strukturierter_fehler_art") != "provider":
+        return False
+    import eskalation                                        # noqa: PLC0415
+    text = finding.get("strukturierter_fehler_text")
+    return (isinstance(text, str)
+            and eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(text) is not None)
+
+
 def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                               jetzt=None):
-    """Nach dem Lauf: leere Anbieter zurueckstellen. -> Liste der Meldezeilen.
+    """Leere Konten und kurze Bremsen merken; Rueckgabe nur Kontingent-Meldungen.
 
     Es zaehlen BEIDE Quellen — die Endbefunde und die im Lauf abgeloesten
     Fehlversuche (`verworfen`). Genau dort steht der belegte Fall: der erste
@@ -4122,6 +4138,21 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
     # waere die Zusicherung "kostet nie einen Befund" nur fast wahr.
     try:
         for f in list(findings or []) + list(verworfen or []):
+            # Vor dem Kontingent-Etikett pruefen: selbst ein falsch gesetztes
+            # `kontingent_erschoepft` darf aus der Bremse kein Limit machen.
+            if ist_gleichzeitig_bremse(f):
+                kto = konto(f.get("model"), cli=f.get("cli"))
+                if kto:
+                    ok, bis = pruefer_rotation.merke_sperre(
+                        kto, grund=pruefer_rotation.GRUND_BREMSE,
+                        beleg=f["strukturierter_fehler_text"],
+                        dauer_s=pruefer_rotation.BREMSE_S, pfad=pfad,
+                        melder=melder, jetzt=jetzt)
+                    if ok:
+                        melder("[gegencheck] Konto %s gleichzeitig gebremst; "
+                               "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
+                               % (kto, _iso_kurz(bis)))
+                continue
             ja, beleg = ist_anbieter_absage(f)
             if not ja:
                 continue
@@ -4221,7 +4252,10 @@ def _nicht_pruefbar_nach_lauf(findings):
     if any(f.get("verdict") in (None, "NO-GO")
            for f in findings if f not in gescheitert):
         return None
-    if not all(ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0]
+    # #6187: ein altes Kontingent-Etikett macht die kurze Bremse weder
+    # zu einem leeren Konto noch zu einem NICHT-PRUEFBAR-Ergebnis.
+    if not all(not ist_gleichzeitig_bremse(f)
+               and (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])
                for f in gescheitert):
         return None
     bis = [str(f.get("fenster_ende")) for f in gescheitert
@@ -4295,7 +4329,10 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
     # Konto bleibt fuer alle folgenden Ersatz-Ziehungen gesperrt — erst dadurch
     # greift "bis (konto-deduplizierte) Kandidatenmenge erschoepft" real und die
     # Terminierung ist garantiert (die waehlbare Menge faellt streng monoton).
-    konto_gesperrt = set()
+    import pruefer_rotation                                  # noqa: PLC0415
+    sperren = pruefer_rotation.lies_sperren()
+    konto_gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+    konto_gesperrt = set(sperren) - konto_gebremst
     ausschluss_gruende = {}
     while True:
         # W-KONT-1: ersetzbar sind (a)/(c) Konto-Kontingent-Ausfaelle UND (b)
@@ -4342,20 +4379,28 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         # Ein rc-0-Leerlauf erreicht die eigene Achse "leerlauf" und sperrt
         # deshalb kein Konto; ein Rechte-Fall loest keinen Leerlauf-Wechsel aus.
         # W-KONT-1 (b): NUR die Konto-Achse ((a)/(c), `achse == "konto"`) FUEGT dem
-        # chain-weiten `konto_gesperrt` das Konto des ausgefallenen Slots HINZU und
+        # chain-weiten `konto_gesperrt` das Konto des leeren Slots HINZU und
         # sperrt damit das ganze Konto. Ein Modell-Zugangsfehler
         # (`achse == "modell"`) fuegt NICHTS hinzu — er sperrt also selbst NIE ein
         # Konto (harte Regel der Welle); allein das ausgefallene Modell wird ueber
         # `benutzt` nicht erneut gezogen, die uebrigen Modelle seines Kontos
         # bleiben waehlbar. Bereits von frueheren (a)/(c)-Slots gesperrte (leere)
         # Konten bleiben aber auch fuer ihn ausgeschlossen — ein leeres Konto ist
-        # fuer die GANZE Kette leer (W-KONT-3, chain-weite Persistenz oben).
+        # fuer die GANZE Kette leer (W-KONT-3). #6187: die getypte kurze Bremse
+        # ist dagegen nur weich: freie zuerst, sonst unbenutztes Modell desselben
+        # Kontos; Familien-Regel und harte Leer-Meldungen gelten unveraendert.
         if achse == "konto":
             kg = konto(alt.get("model"), cli=alt.get("cli"))
             if kg:
-                konto_gesperrt.add(kg)
+                if ist_gleichzeitig_bremse(alt):
+                    # Nur weich; eine echte Leer-Meldung desselben Kontos
+                    # gewinnt unabhaengig von der Reihenfolge.
+                    konto_gebremst.add(kg)
+                else:
+                    konto_gesperrt.add(kg)
         kandidat = None
         uebersprungen = []
+        nur_bremse = []
         while frei:
             k = frei.pop(0)
             name = "%s/%s" % (k.get("cli"), k.get("model"))
@@ -4388,10 +4433,20 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                 # — deshalb zurueck in die Reserve statt weggeworfen.
                 uebersprungen.append(k)
                 continue
+            if k.get("konto") in konto_gebremst:
+                nur_bremse.append(k)
+                continue
             kandidat = k
             ausschluss_gruende.pop(name, None)
             break
-        frei = uebersprungen + frei
+        if kandidat is None and nur_bremse:
+            kandidat = nur_bremse.pop(0)
+            name = "%s/%s" % (kandidat.get("cli"), kandidat.get("model"))
+            ausschluss_gruende.pop(name, None)
+            melder("[gegencheck] Ersatz: Konto %s gebremst; kein freier Kandidat, "
+                   "anderes unbenutztes Modell als letzter Ausweg."
+                   % kandidat.get("konto"))
+        frei = uebersprungen + nur_bremse + frei
         if kandidat is None:
             mangel(alt, list(ausschluss_gruende.values()))
             return findings, verworfen, historie

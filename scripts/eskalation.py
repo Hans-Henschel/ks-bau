@@ -1537,6 +1537,8 @@ _MUSTER_LIMIT = re.compile(_LIMIT_STATUS + "|" + _MUSTER_LIMIT_ABSAGE.pattern,
 #: Signal-Menge fuer Wechsel und Sperre. AUSNAHME belegt: commandcode (400)
 #: `insufficient credits ... while your other requests are still running` ist
 #: eine Gleichzeitigkeits-Bremse, kein leeres Konto (MEMO t4684, 2026-12-17).
+#: #6187: getypt als provider kurz mit eigenem Grund im vorhandenen Merker
+#: zurueckstellen; keine Kontingent-Meldung, als letzter Ausweg weiter waehlbar.
 _MUSTER_ABSAGE_BELEGT = re.compile(
     r"insufficient credits|limit is used up", re.IGNORECASE)
 _MUSTER_ABSAGE_GLEICHZEITIG = re.compile(
