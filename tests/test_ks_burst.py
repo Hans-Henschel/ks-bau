@@ -79,7 +79,13 @@ class FakeIO:
         if args[:2] == ["git", "fetch"]:
             return ""
         if args[:2] == ["git", "show"]:
-            return f"merge_queue:\n  max_parallel_checks: {self.n}\nqueue_rules: []\n"
+            # main ("a"*40) und die gemeinsame Basis ("c"*40) tragen den Ausgangswert, der Antrags-Kopf den Zielwert.
+            n = self.n if args[2].startswith(("a" * 40, "c" * 40)) else self.target
+            return f"merge_queue:\n  max_parallel_checks: {n}\nqueue_rules: []\n"
+        if args[:2] == ["git", "merge-base"]:
+            return "c" * 40
+        if args[:2] == ["git", "diff"]:
+            return ".mergify.yml\0"
         if args[:2] == ["gh", "api"]:
             if self.open_an:
                 return json.dumps([[{"html_url": "https://example/pr/an",

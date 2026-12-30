@@ -1332,16 +1332,26 @@ def _rebase_laeuft(ordner):
     return False
 
 
+class PrUnlesbar(RuntimeError):
+    """Der PR-Stand liess sich nicht lesen; das belegt nicht, dass es keinen PR gibt."""
+
+
 def _pr_lesen(wm, ordner, zweig):
-    """Offener PR des Zweigs: {'number', 'labels': [namen], 'kopf': commit} oder None."""
+    """Offener PR des Zweigs: {'number', 'labels': [namen], 'kopf': commit}; None = es gibt keinen offenen PR.
+    PrUnlesbar bei einem Fehler von `gh` oder einer unlesbaren Antwort."""
     out = wm._gh(["pr", "view", zweig, "--json", "number,state,labels,headRefOid"], str(ordner))
     if out.returncode != 0:
-        return None
+        grund = " ".join((out.stderr or "").split())
+        if "no pull requests found" in grund:
+            return None
+        raise PrUnlesbar("gh pr view Exit %s: %s" % (out.returncode, grund or "ohne Meldung"))
     try:
-        daten = json.loads(out.stdout or "{}")
-    except ValueError:
-        return None
-    if not isinstance(daten, dict) or daten.get("state") != "OPEN":
+        daten = json.loads(out.stdout)
+    except ValueError as exc:
+        raise PrUnlesbar("gh pr view: Antwort ist kein JSON (%s)" % exc) from exc
+    if not isinstance(daten, dict) or "state" not in daten:
+        raise PrUnlesbar("gh pr view: Antwort ohne PR-Stand")
+    if daten["state"] != "OPEN":
         return None
     namen = [l.get("name") if isinstance(l, dict) else str(l) for l in daten.get("labels") or []]
     return {"number": str(daten.get("number", "")), "labels": [n for n in namen if n],
@@ -1355,7 +1365,10 @@ def _halt_labels(wm, ordner, zweig, grund, rebase_n):
     wenn der Konflikt Ziel oder Umfang einer fremden Arbeit aendert (echter Halt 5,
     Hans 2026-11-01, Frage 6). Alte grund:-/rebase:-Labels raeumt es weg.
     Gibt es noch keinen PR, bleibt es bei der lauten Meldung."""
-    pr = _pr_lesen(wm, ordner, zweig)
+    try:
+        pr = _pr_lesen(wm, ordner, zweig)
+    except PrUnlesbar:
+        pr = None
     if pr is None:
         if grund == "konflikt":
             print("Hinweis: noch kein offener PR fuer %s - Label rebase:%s kann nicht gesetzt werden."
@@ -5567,13 +5580,19 @@ def _cmd_landen(args, lauf):
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    # Vor dem Grund-Kommentar lesen: ohne lesbaren PR-Stand wird weder geschrieben noch gepusht.
+    try:
+        pr = _pr_lesen(wm, ordner, zweig)
+    except PrUnlesbar as exc:
+        print(("ABBRUCH: PR-Stand fuer %s nicht lesbar - nicht gelandet: %s" % (zweig, exc)
+               ).encode("cp1252", "backslashreplace").decode("cp1252"), file=sys.stderr)
+        return 2
     # Nach dem Rebase, vor dem Push: Aenderungen an den Pruefungen brauchen den Schalter.
     mangel, vermerkt = _pruefweg_pruefen(wm, args, ordner, nr, commit)
     if mangel:
         print(mangel, file=sys.stderr)
         return 2
     # Auch Label-Aenderungen an bestehenden PRs erst nach gesicherter Auslagerung.
-    pr = _pr_lesen(wm, ordner, zweig)
     stale = [n for n in (pr["labels"] if pr else [])
              if n in (LABEL_HALT, wm.PRUEFWEG_LABEL) or n.lower().startswith("grund:")
              or (n.startswith("rebase:") and n not in labels)]

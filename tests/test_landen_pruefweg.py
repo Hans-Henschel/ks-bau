@@ -452,3 +452,85 @@ def test_burst_antrag_bekommt_das_label(tmp_path, monkeypatch):
     with pytest.raises(ks_burst.BurstFehler, match="Label abgelehnt"):
         ks_burst.konfig_pr(offen(), ks_burst.BURST_N)
     assert "einreihen" not in spur
+
+
+def test_burst_label_nur_fuer_die_eigene_aenderung(tmp_path, monkeypatch):
+    ruhe = "merge_queue:\n  max_parallel_checks: 1\n" + MERGIFY.replace(
+        "scripts/pruefer", r"\.mergify\.yml$|^scripts/pruefer")
+    repo = _repo(tmp_path / "code", ruhe)
+    basis = _git(repo, "rev-parse", "HEAD")
+    umgestellt = ruhe.replace("max_parallel_checks: 1", "max_parallel_checks: 2")
+
+    def antrag(name, dateien):
+        _git(repo, "checkout", "-q", "-b", name, basis)
+        for pfad, text in dateien.items():
+            _schreiben(repo, pfad, text)
+        return _commit(repo, name)
+
+    nur_zeile = antrag("nur-zeile", {".mergify.yml": umgestellt})
+    mit_datei = antrag("mit-datei", {".mergify.yml": umgestellt, ABLAUF: "neu\n"})
+    mit_zeile = antrag("mit-zeile", {".mergify.yml": umgestellt + "# mehr\n"})
+    # `main` laeuft nach der Antrags-Anlage weiter.
+    _git(repo, "checkout", "-q", "main")
+    _schreiben(repo, "scripts/normal.py", "weiter\n")
+    _git(repo, "update-ref", "refs/remotes/origin/main", _commit(repo, "main weiter"))
+    spur = []
+
+    class IO(FakeIO):
+        kopf = ""
+
+        def run(self, args, *, input=None):
+            # Die Antrags-Pruefung liest echtes Git; `main_stand` (Stand "aaa...") bleibt bei der Attrappe.
+            if args[:2] in (["git", "merge-base"], ["git", "diff"]) or (
+                    args[:2] == ["git", "show"] and not args[2].startswith("a" * 40)):
+                echt = ["origin/main" if a == "a" * 40 else a for a in args[1:]]
+                return ks_burst.IO().run(["git", "-C", str(repo), *echt])
+            if args[:3] == ["gh", "pr", "comment"]:
+                spur.append("einreihen")
+            if args[:3] == ["gh", "pr", "view"] and args[-1] == "number,headRefOid":
+                return json.dumps({"number": 1, "headRefOid": self.kopf})
+            return super().run(args, input=input)
+
+    monkeypatch.setattr(ks_burst.welle_merge, "_vortest_vorpruefung", lambda *a: spur.append("vortest") or "")
+    monkeypatch.setattr(ks_burst.welle_merge, "labels_setzen", lambda *a, **k: spur.append("label") or "")
+
+    def offen(kopf):
+        io = IO(weg="burst", root=repo)
+        io.pr, io.kopf = True, kopf
+        return io
+
+    ks_burst.konfig_pr(offen(nur_zeile), ks_burst.BURST_N)
+    assert spur == ["vortest", "label", "einreihen"]
+
+    for kopf, datei in ((mit_datei, ABLAUF), (mit_zeile, ".mergify.yml")):
+        spur.clear()
+        with pytest.raises(ks_burst.BurstFehler, match="max_parallel_checks") as fehler:
+            ks_burst.konfig_pr(offen(kopf), ks_burst.BURST_N)
+        assert datei in str(fehler.value)
+        assert spur == []
+
+
+def test_antrag_nicht_lesbar_haelt_an(tmp_path, monkeypatch, capsys):
+    lesen = ts._pr_lesen
+    welt = Welt(tmp_path, monkeypatch)
+    monkeypatch.setattr(ts, "_pr_lesen", lesen)
+    antwort = []
+    monkeypatch.setattr(wm, "_gh", lambda args, cwd: SimpleNamespace(
+        returncode=antwort[0], stdout=antwort[1], stderr=antwort[2]))
+
+    for rc, stdout, stderr, grund in ((1, "", "HTTP 502: Bad Gateway", "HTTP 502"),
+                                      (0, "<html>", "", "kein JSON")):
+        antwort[:] = [rc, stdout, stderr]
+        assert welt.landen(pruefweg=GRUND) == 2, grund
+        assert welt.spur == [], grund
+        err = capsys.readouterr().err
+        assert "nicht lesbar" in err and grund in err
+
+        # Die Halt-Marken bleiben bei der Meldung, ohne Abbruch.
+        ts._halt_labels(wm, welt.repo, ZWEIG, "test", 0)
+        assert welt.spur == []
+        assert "noch kein offener PR" in capsys.readouterr().err
+
+    antwort[:] = [1, "", 'no pull requests found for branch "%s"' % ZWEIG]
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]

@@ -38,7 +38,8 @@ Berührt ein Antrag eine Datei aus den `-files ~=`-Zeilen der `.mergify.yml` auf
 - `--nur-pruefen` prüft gegen das örtliche `origin/main` und schreibt nichts; mit Schalter kündigt es nur an.
 - Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml`, ohne die Bedingung `label = ks-pruefweg` darin oder ohne solche Zeile hat der Schritt keine Wirkung.
 - Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2). Es bleibt dran, wenn der Antrag schon auf demselben Commit steht und dieser Lauf den Grund vermerkt hat.
-- `ks_burst.py` setzt das Label an seinem Einstellungs-Antrag selbst, mit festem Grund.
+- Ist der PR-Stand nicht lesbar (Fehler von `gh`, unlesbare Antwort), hält `landen` vor dem Push an (Exit 2) und nennt den Grund. Meldet `gh`, dass es zum Zweig keinen PR gibt, ist das die erste Landung.
+- `ks_burst.py` setzt das Label an seinem Einstellungs-Antrag selbst, mit festem Grund, und nur, wenn der Antrag gegenüber der gemeinsamen Basis mit `main` allein die Zeile `max_parallel_checks` in `.mergify.yml` auf den Zielwert stellt.
 
 ## W3: Herkunft, Zustand und Ersatz (#3190)
 

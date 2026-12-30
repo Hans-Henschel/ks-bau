@@ -10,6 +10,7 @@
 # - default und notweg: -files-Zeilen oder label = ks-pruefweg | SYS-KSBAU-01 Freigabe-Schutz, Ticket #5842 |
 #   Aenderungen an den Pruefungen brauchen das Label; `landen --pruefweg "<Grund>"` setzt es. welle_merge.py liest die
 #   Dateimuster aus diesen Zeilen auf origin/main, eine zweite Liste gibt es nicht.
+# - files zaehlt bei Umbenennung beide Pfade ("A renamed file counts at both of its paths") | https://docs.mergify.com/configuration/conditions
 # - default: queue_conditions check-success = ks-vortest | SYS-FIXDIENST-01 L2, Ticket #5809 | ohne gruenen Vortest
 #   am Kopf wird nicht eingereiht; die volle Testreihe folgt erst im Pruefzweig.
 # - notweg: label = ks-notweg statt ks-vortest, alles andere wie default | derselbe Plan | bewusster Weg bei
