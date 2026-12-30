@@ -668,6 +668,21 @@ def test_mcp_ist_nur_namen(monkeypatch, capsys):
         assert set(_ist(kar.ist_lokal(soll, "x", wurzel=WURZEL)).values()) == {None}
 
 
+def test_einstellung_datei_fehlt_und_unlesbar(tmp_path, monkeypatch):
+    # Fehlen ist messbar; Verzeichnis und kaputtes JSON sind Messfehler.
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    kaputt = tmp_path / "kaputt.json"
+    kaputt.write_text('{"autoCompactWindow":', encoding="utf-8")
+    for ort, ist, lage in ((tmp_path / "fehlt.json", "fehlt", "gemessen"),
+                           (tmp_path, None, "nicht_messbar"),
+                           (kaputt, None, "nicht_messbar")):
+        frage = _fragen(einstellungen=[{"id": "einstellung:autoCompactWindow", "ort": str(ort),
+                                        "schluessel": "autoCompactWindow"}])
+        zeile = kar.sammle(frage, wurzel=WURZEL)[0]
+        assert zeile["ist"] == ist
+        assert zeile["lage"] == lage
+
+
 def test_einstellung_nur_der_wert(tmp_path, monkeypatch, capsys):
     # Faengt: Ausgabe von env-Block, Dateiinhalt oder Parser-Fehlertext (Auflage Halt 2); Attrappe, nie die echte Datei.
     monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)  # sonst gewinnt die Prozess-Umgebung vor der Attrappe
@@ -694,8 +709,9 @@ def test_einstellung_nur_der_wert(tmp_path, monkeypatch, capsys):
     ergebnis = kar.sammle(frage(datei), wurzel=WURZEL)
     assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
     _kein_geheimnis(ergebnis, capsys)
-    ergebnis = kar.sammle(frage(tmp_path / "gibtsnicht.json"), wurzel=WURZEL)  # Datei fehlt: nicht messbar
-    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": None}
+    # Plan RV-6-W5 E1: fehlende Datei ist kein Messfehler.
+    ergebnis = kar.sammle(frage(tmp_path / "gibtsnicht.json"), wurzel=WURZEL)
+    assert _ist(ergebnis) == {"einstellung:autoCompactWindow": "fehlt"}
     # Umgebungsvariable im Ort wird am Rechner aufgeloest; unaufgeloest bleibt es nicht messbar
     datei.write_text(json.dumps({"autoCompactWindow": 5}), encoding="utf-8")
     monkeypatch.setenv("KS_TEST_PROFIL", str(tmp_path))

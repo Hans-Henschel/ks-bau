@@ -2,7 +2,7 @@
 
 Laien-Ebene: Neue Rechner und deren Runner werden in den Rechner-Daten eingetragen.
 Die oeffentlichen Tupel bleiben die Schnittstelle fuer Erfassung, Lastsicht und Weg-Messung.
-Das Prometheus-YAML kann kein Python lesen: tests/test_runner_namen.py sichert den
+Das Prometheus-YAML kann kein Python lesen: tests/test_rechner_daten.py::test_prometheus_regex_gleich_quelle sichert den
 Gleichlauf seiner zweiten Schreibung mit erfassung_regex().
 """
 from __future__ import annotations

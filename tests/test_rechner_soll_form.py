@@ -114,6 +114,26 @@ def test_jede_abweichung_hat_grund_und_quelle():
     assert [f for f in fehler if f.art in (kar.ART_GRUND, kar.ART_QUELLE)] == []
 
 
+def test_claude_abweichung_mini():
+    # Form-Pruefung allein verlangt weder die beiden Eintraege noch den Installationsgrund.
+    abw = _lade(ABW)["rechner"]
+    for name in ("hans02", "hans-mini"):
+        eintrag = next(e for e in abw[name] if e["id"] == "programm:Anthropic.ClaudeCode")
+        assert eintrag["ist"] == "fehlt" and eintrag["bis"] is None
+        assert all(w in eintrag["grund"] for w in ("npm", "winget", "fremde Rechner"))
+        assert eintrag["quelle"]
+    assert "ERGEBNIS_messungen_w5.md M1" in next(
+        e["quelle"] for e in abw["hans-mini"] if e["id"] == "programm:Anthropic.ClaudeCode")
+
+
+def test_duckdb_pin():
+    # Die Paket-Formpruefung garantiert weder einen duckdb-Pin noch dessen Gleichlauf.
+    def pins(datei):
+        return [z.strip() for z in (WURZEL / datei).read_text(encoding="utf-8").splitlines()
+                if z.strip().startswith("duckdb==")]
+    assert pins("requirements-worker.txt") == pins("requirements-ci-hosted.txt") == ["duckdb==1.5.5"]
+
+
 def test_abweichung_zeigt_auf_soll_zeile():
     assert kar.pruefe(SOLL, ABW, RECHNER) == []
 
