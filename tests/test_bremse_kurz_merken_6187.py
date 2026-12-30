@@ -9,7 +9,12 @@ V5: seriell laut Brief, keine parallele Lastprobe in diesem Helfer-Lauf.
 # kontingent_stand, befunde; weitere Schreibstellen: leer.
 # Gefangene Fehler vor RED: Bremszeit als Kontingent-Rueckkehr, falsches
 # leeres Konto im Folgeauftrag/Vermerk und stummer Erstwahl-Rueckgriff.
+# Runde 4 (muss): Schreibstellen gegencheck.py, graph_prototype_w_graph2.py,
+# diese Datei; read-only: pruefer_rotation, kontingent_stand, eskalation,
+# model_registry. Weitere Schreibstellen: leer.
+# Fehler vor RED: 30-Minuten-Bremse verlaengert 10-Minuten-Leer-Stand.
 from pathlib import Path
+from datetime import datetime
 from types import SimpleNamespace
 import pytest
 import gegencheck as gc
@@ -150,6 +155,54 @@ def test_erstwahl_meldet_bremse_auch_ohne_stand_ausschluss(welt, monkeypatch, ca
     assert gp.erstwahl("bauer", {"stationen": {"bauer": {"erstwahl": True}}}) == A
     text = capsys.readouterr().err.lower()
     assert "gebremst" in text and "letzter ausweg" in text
+
+
+@pytest.mark.parametrize("weg", ["erstwahl", "smoke"])
+def test_bremse_verlaengert_keine_kontingent_rueckkehrzeit(welt, monkeypatch, weg):
+    """Stand bleibt Zeitquelle, wenn derselbe Zugang nur gebremst ist.
+
+    Naechster Test: test_smoke_rueckkehr_nimmt_spaetere_sperre prueft echte
+    Leer-Sperren, nicht den faelschlich als Leer-Sperre verrechneten Bremsgrund.
+    """
+    jetzt = 2000000000
+
+    class Uhr(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(jetzt, tz)
+
+    monkeypatch.setattr(ks, "datetime", Uhr)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt)
+    gc._merke_kontingent_sperren([finding(cli=B[0], model=B[1])],
+                                melder=lambda t: None)
+    reset = ks.merker_zeit(jetzt + 600)
+    bremse = ks.merker_zeit(jetzt + 1800)
+    stand = dict(lesbar=True, hinweis="", konten=[], kurze_fenster=[], anbieter=[
+        dict(anbieter="ChatGPT/Codex", fenster="Woche", prozent=100,
+             stand=ks.merker_zeit(jetzt).isoformat(), reset=reset.isoformat())])
+    monkeypatch.setattr(ks, "stand_wert", lambda stand_arg: stand)
+    if weg == "erstwahl":
+        def kandidaten(rolle, **kw):
+            wert = ks.bewerte(stand, *B, "openai")
+            assert wert["status"] == "leer"
+            kw["statistik"]["kontingent_leer"] = [
+                (*B, gc.familie(B[1]), ks.zeitpunkt(wert))]
+            return []
+
+        monkeypatch.setattr(es, "kandidaten", kandidaten)
+        with pytest.raises(gp.ErstwahlKontingentLeer) as exc:
+            gp.erstwahl("bauer", {"stationen": {"bauer": {"erstwahl": True}}})
+        text = str(exc.value)
+        assert ks.bis_kurz(reset) in text
+        assert ks.bis_kurz(bremse) not in text
+    else:
+        statistik = {}
+        assert gc.kandidaten_pruefer("claude", kandidaten_fn=lambda: [
+            dict(cli=B[0], model=B[1])], pruef_art="smoke",
+            statistik=statistik, melder=lambda t: None) == []
+        assert gc._nicht_pruefbar_ausschluss(statistik, 1) == ks.bis_kurz(reset)
+        assert ks.bis_kurz(reset) in statistik["ausgeschlossen"][0][2]
+        assert ks.bis_kurz(bremse) not in statistik["ausgeschlossen"][0][2]
 
 
 def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path):

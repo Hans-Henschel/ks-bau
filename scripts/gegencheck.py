@@ -977,8 +977,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if smoke_ausschluss and kto in sperren:
-                    # Frei erst nach BEIDEN Sperren; der Merker bleibt unveraendert.
+                if smoke_ausschluss and kto in sperren and kto not in gebremst:
+                    # Frei erst nach BEIDEN Leer-Sperren; eine Bremse zaehlt nicht.
                     merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                     bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
                 if kto not in kontingent_gemeldet:
