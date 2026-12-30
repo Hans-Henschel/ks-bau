@@ -53,6 +53,7 @@ for _ordner in (str(REPO), str(REPO / "scripts")):
 
 from scripts import orca_ticket as ot  # noqa: E402
 from scripts import set_schalter  # noqa: E402
+import abnahme_sicht  # noqa: E402
 from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
 from test_orca_ticket import FakeAuf  # noqa: E402
 from test_nachzug import FERTIG, Meldung  # noqa: E402
@@ -130,6 +131,12 @@ print(json.dumps({"ok": True, "result": result}))
 @pytest.fixture
 def auf_welt(tmp_path, monkeypatch):
     return FakeAuf(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def keine_sichtbare_landung(monkeypatch):
+    """W17-1: Git-Antwort der Abnahme ist 'keine sichtbare Landung', unabhaengig von einem ks-bau-Klon."""
+    monkeypatch.setattr(abnahme_sicht, "_juengste_sichtbare", lambda git, nr: None)
 
 
 @pytest.fixture
@@ -253,6 +260,7 @@ def test_gl31_beispiel_4_anlage_setzt_starter_ticket_und_meldeweg(auf_welt, monk
         assert "--starter-ticket" in str(exc.value) or "starter-ticket" in str(exc.value)
 
 
+@pytest.mark.usefixtures("keine_sichtbare_landung")
 def test_gl31_beispiel_4_fertig_meldung_kommentar_am_starter_ticket(tmp_path, monkeypatch, capsys):
     """Gegeben die Fern-Sitzung hat FERTIG zu melden, wenn das Starter-Ticket bekannt ist:
     ein Kommentar `Übergabe von ticket-<nr> ... an ticket-<Starter>` am Starter-Ticket,
@@ -332,6 +340,7 @@ def test_gl31_beispiel_6_start_ohne_sitzungs_id_laut(fern_gl31, monkeypatch, cap
 
 # --- Beispiel 7 -------------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("keine_sichtbare_landung")
 def test_gl31_beispiel_7_meldeweg_worker_altbestand_unveraendert(tmp_path, monkeypatch, capsys):
     """Gegeben ein Fern-Ticket mit `Meldeweg: worker`, wenn es FERTIG meldet: Beleg-Kommentar
     am eigenen Ticket wie bisher (Absicherung; der Zweig bleibt beim E2-Umbau unveraendert).
