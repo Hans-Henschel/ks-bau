@@ -4,6 +4,7 @@ Vor dem Bau geschrieben, nicht vom Bauer. Nur Kunstwerte, nur tmp_path; der echt
 und die echte Rechner-Ablage werden nie gelesen. `worker_werte.py` laeuft als Kopie, weil die
 Namensliste `config/worker_werte.json` "neben dem Skript" liegt und die ausgelieferte leer ist.
 V1-Abweichung: der Befehl laeuft als echter Prozess, damit keine `main`-Signatur vorausgesetzt ist.
+`rel` zaehlt relativ zu `docs/worker/`.
 """
 import importlib.util
 import json
@@ -30,6 +31,11 @@ SKRIPT = REPO / "scripts/worker_werte.py"
 VORLAGEN = REPO / "tests/fixtures/worker_vorlagen/docs/worker"
 RECHNER = "worker_werte_rechner.json"
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Der Befehl `worker_werte.py` laeuft als Prozess, der Gleichlauf braucht echte git-Repos "
+                         "und die Einrichtung ist PowerShell gegen eine Test-Wurzel.",
+    zustaendig="Ticket #6075")
+
 
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
@@ -54,10 +60,7 @@ def schreibe(pfad, inhalt):
 
 
 def vorlage(welt, name, text):
-    # Der Plan laesst offen, ob `rel` ab docs/worker/ oder ab der Wurzel zaehlt: gleicher Inhalt an beiden Stellen,
-    # die Beispiele haengen nicht daran.
     schreibe(welt.werkstatt / "docs/worker" / name, text)
-    schreibe(welt.werkstatt / name, text)
 
 
 def namen(ort, **vorgaben):
@@ -232,8 +235,6 @@ def _ortsabgleich(welt, neben, tmp_path, monkeypatch):
 
 
 # Rueckverfolgung: Plan U1, Beispiel 3 | "benutzt jedes der vier die Fassung aus der Werkstatt"
-@pytest.mark.schwer(warum_nicht_leichter="Die Einrichtung ist PowerShell und wird als echter Prozess gegen eine "
-                                         "Test-Wurzel gefahren.", zustaendig="Ticket #6075")
 def test_beispiel_3_werkstatt_fassung(welt, tmp_path, monkeypatch):
     # Code-Ort ist ein Ticket-Ordner ohne KS_AUFTRAG_ORT.
     neben = tmp_path / "Bau_System.worktrees" / "7"
