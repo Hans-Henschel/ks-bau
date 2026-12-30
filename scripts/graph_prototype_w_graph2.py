@@ -7897,6 +7897,7 @@ def beispiel_node(state: GraphState) -> dict:
         laeufe, wortlaut, nogo = [], [], []
         sauber, ausfaelle = set(), {}
         kontingent_text = None
+        gelockert = {}  # #6085: Saetze aller Versuche, gleiche einmal, in Reihenfolge
         for versuch in range(BEISPIEL_AUSFALL_WIEDERHOLUNGEN + 1):
             sys.stderr.write("[BEISPIEL] Machbarkeits-Prüfung, Versuch %d.\n" % (versuch + 1))
             result, report, werte = _plan_gc_lauf(cmd)
@@ -7908,6 +7909,8 @@ def beispiel_node(state: GraphState) -> dict:
                         **_docwacht_halt_rueckgabe("Beispiel", dw, {})}
             laeufe.append({"returncode": result.returncode, "report": report})
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
+            if report.get("familien_gelockert"):
+                gelockert[gegencheck.familien_zeile(report["familien_gelockert"])] = None
             if _kontingent_ausfall_text(report) and not report.get("findings"):
                 break  # Keine Pruefer gestartet: ohne Wiederholung benannt enden.
             for key, finding in _je_vorkommen(report.get("findings", [])):
@@ -7936,12 +7939,14 @@ def beispiel_node(state: GraphState) -> dict:
                          "_beispiel_bericht_", ".json")
         if len(sauber) < 2 and kontingent_text:
             ausfaelle[(None, None)] = kontingent_text
+        lockerung = "; ".join(gelockert)
         if not sauber:
             return block("Machbarkeits-Prüfung nicht gelaufen: geprüft von 0 von 2; "
-                         + "; ".join(ausfaelle.values()))
+                         + "; ".join([*ausfaelle.values(), *gelockert]))
         vermerk = "; ".join(v for k, v in ausfaelle.items() if k not in sauber) or None
         if len(sauber) == 1 and not vermerk:
             vermerk = "Zweiter Prüfer ohne auswertbaren Befund im Bericht."
+        vermerk = "; ".join(v for v in (vermerk, lockerung) if v) or None
         if abgenommen and len(sauber) < 2 and not nogo:
             return block("Machbarkeits-Prüfung nicht gelaufen: nicht vollständig geprüft, "
                          "geprüft von %d von 2; %s" % (len(sauber), vermerk))
@@ -7976,7 +7981,8 @@ def beispiel_node(state: GraphState) -> dict:
         if abgenommen and not nogo:
             sys.stderr.write("[BEISPIEL] ✅ Machbarkeit bestätigt (abgenommener Block).\n")
             return neu
-        sys.stderr.write("[BEISPIEL] ✅ geprüft von %d von 2 — Beispiel-Abnahme.\n" % len(sauber))
+        sys.stderr.write("[BEISPIEL] ✅ geprüft von %d von 2 — Beispiel-Abnahme.%s\n"
+                         % (len(sauber), " " + lockerung if lockerung else ""))
         return neu
     except (OSError, UnicodeError, ValueError) as exc:
         return block("Beispiel-Kette: %s" % exc)
@@ -8923,6 +8929,8 @@ def _plan_gc_lauf(cmd) -> tuple:
     report = _parse_report(result.stdout, result.returncode)
     if report.get("familien_hinweis"):
         sys.stderr.write(report["familien_hinweis"] + "\n")
+    if report.get("familien_gelockert"):
+        sys.stderr.write(gegencheck.familien_zeile(report["familien_gelockert"]) + "\n")
     werte = _plan_gc_werte(report, result.returncode)
     return result, report, werte
 

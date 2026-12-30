@@ -96,8 +96,8 @@ def lauf(monkeypatch, tmp_path):
     monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **k: None)
 
     class FalschesAudit:
-        def __init__(self, *a, **k):
-            pass
+        def __init__(self, repo, ticket, *a, **k):
+            self.daten = {"ticket": ticket}
 
         def sichern(self, finding, nummer=None):
             pass
@@ -106,7 +106,8 @@ def lauf(monkeypatch, tmp_path):
             pass
 
         def abschliessen(self):
-            return {"audit_inventar": {"quellen": {}}}
+            return {"audit_inventar": {"quellen": {}}, "code_review_funde": [],
+                    "code_review": {"status": "nicht anwendbar", "fund_ids": [], "grund": "Probe"}}
 
     monkeypatch.setattr(audit_code_review, "AuditLauf", FalschesAudit)
 
@@ -823,3 +824,66 @@ def test_fehlender_gh_ordner_ist_nicht_gh_fehlt(welt, monkeypatch, tmp_path):
     welt.alle("fehlt")  # ein fehlender Arbeitsordner meldet sich ebenso mit FileNotFoundError
     monkeypatch.setenv(welle_merge.GH_ORDNER_ENV, str(tmp_path / "weg"))
     assert ht.familien_stellung(TICKET)[:2] == ("an", "Grundstellung")
+
+
+def test_bau_modell_ohne_basismodell(welt, lauf):
+    welt.tickets[TAFEL] = ["Halte-Tafel: familien=aus"]
+    karte = {paar: {"freigabe": frozenset({"pruefung"})} for paar in EINE_FAMILIE}
+    code, bericht, aufrufe, err = lauf(EINE_FAMILIE, pruef_art="audit", bau_modell=TERRA, karte=karte)
+    assert code == gc.EX_GO, err
+    assert aufrufe == [("opencode", SOL)] * 2
+    assert _arten(bericht) == ["frischer Lauf"]
+    code, bericht, aufrufe, err = lauf((("opencode", TERRA),), pruef_art="audit", bau_modell=TERRA,
+                                       karte=karte)
+    assert code == gc.EX_GO, err
+    assert _arten(bericht) == ["Bau-Modell", "Bau-Modell"]
+
+
+def test_beispiel_station_nennt_lockerung(monkeypatch, tmp_path, capsys):
+    import test_graph_beispiel_kette as beispiele
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    beispiele._plan(tmp_path)
+
+    def gelockert(art):
+        return {"herkunft": "Tafel", "plaetze": [{"platz": 1, "modell": "claude/m2", "art": art}]}
+
+    def satz(art):
+        return "Gleiche Familie (familien=aus, Tafel): Platz 1 claude/m2: %s" % art
+
+    def besuch(*berichte):
+        """Ein Besuch von `beispiel_node`; je Bericht ein Pruef-Versuch: (findings, familien_gelockert)."""
+        stub = beispiele.Stubs(tmp_path)
+        offen = list(berichte)
+
+        def prozess(cmd, *a, **kw):
+            ergebnis = stub(cmd, *a, **kw)
+            if "--pruef-art" not in cmd:
+                return ergebnis
+            findings, lockerung = offen.pop(0)
+            daten = {"findings": findings}
+            if lockerung:
+                daten["familien_gelockert"] = lockerung
+            return beispiele._Fertig(0, json.dumps(daten))
+
+        monkeypatch.setattr(gp.subprocess, "run", prozess)
+        state = beispiele._state(tmp_path)
+        erg = gp.beispiel_node(state)
+        assert offen == [], "nicht jeder Versuch gelaufen"
+        return erg, gp._beispiel_halt_frage({**state, **erg}), capsys.readouterr().err
+
+    voll = beispiele.GO_GO["findings"]
+    erg, frage, err = besuch((voll, None))
+    assert erg["beispiel_ausfall_vermerk"] is None and "familien" not in err
+    assert "[BEISPIEL] ✅ geprüft von 2 von 2 — Beispiel-Abnahme.\n" in err
+
+    erg, frage, err = besuch((voll, gelockert("gleiche Familie")))
+    assert erg["beispiel_ausfall_vermerk"] == frage["ausfall_vermerk"] == satz("gleiche Familie")
+    assert satz("gleiche Familie") in err.splitlines()
+    assert "geprüft von 2 von 2 — Beispiel-Abnahme. " + satz("gleiche Familie") + "\n" in err
+
+    halb = beispiele.EIN_AUSFALL["findings"]
+    erg, _frage, _err = besuch((halb, gelockert("Bau-Modell")), (halb, gelockert("Bau-Modell")))
+    vermerk = erg["beispiel_ausfall_vermerk"]
+    assert vermerk.count(satz("Bau-Modell")) == 1 and "claude/m2 — " in vermerk
+    erg, _frage, _err = besuch((halb, gelockert("Bau-Modell")), (halb, None))
+    assert satz("Bau-Modell") in erg["beispiel_ausfall_vermerk"]

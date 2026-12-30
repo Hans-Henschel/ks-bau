@@ -1204,7 +1204,7 @@ def _basis(karte, cli, model):
 
 def _bau_basen(karte, bau_modell):
     bau = str(_bau_startname(bau_modell) or "").strip()
-    return {u.get("basismodell") for (_c, m), u in karte.items() if m == bau and u.get("basismodell")}
+    return {_basis(karte, c, m) for (c, m) in karte if m == bau}
 
 
 def fuelle_familien(native_key, fest, anzahl, kandidaten, karte, bau_modell=None,
@@ -1259,6 +1259,13 @@ def familien_arten(native_key, paare, karte, bau_modell=None, pruef_art=None):
         familien.add(fam)
         basen.add(basis)
     return arten
+
+
+def familien_zeile(gelockert):
+    """Klartext zum Berichtsfeld `familien_gelockert`: je Platz Modell und Art."""
+    return "Gleiche Familie (familien=aus, %s): %s" % (
+        gelockert["herkunft"],
+        "; ".join("Platz %(platz)s %(modell)s: %(art)s" % p for p in gelockert["plaetze"]))
 
 
 def familien_kandidaten(native_key, roh, zen_reserve=True, **wahl):
@@ -6176,10 +6183,7 @@ def cmd_check(args, register=None):
     if runden_buch is not None and runden_buch.eintrag["hans_go"].strip():
         _befund("[PRUEFRUNDE] Hans-Go: %s\n" % runden_buch.eintrag["hans_go"])
     if "familien_gelockert" in report:
-        _befund("Gleiche Familie (familien=aus, %s): %s\n" % (
-            report["familien_gelockert"]["herkunft"],
-            "; ".join("Platz %(platz)s %(modell)s: %(art)s" % p
-                      for p in report["familien_gelockert"]["plaetze"])))
+        _befund(familien_zeile(report["familien_gelockert"]) + "\n")
     for f in findings:
         who = "%s/%s" % (f["cli"], f["model"])
         if f["adapter_exit"] != 0:
