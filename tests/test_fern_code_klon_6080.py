@@ -139,6 +139,21 @@ def test_6080_alt_ordner_bleibt_bei_kalter_stern(fern, capsys):
     assert "kalter-stern" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("laufwerk", ["D", "E"])
+@pytest.mark.parametrize("prunable", [False, True])
+def test_6080_alt_ordner_unter_anderem_dach(fern, capsys, laufwerk, prunable):
+    # Fehler vor RED: anderes Dach/prunable startet ks-bau statt kalter-stern.
+    fern.eintraege = [dict(fern.ordner("alt", laufwerk + ":/test/anderes.worktrees/6080"),
+                           prunable=prunable)]
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern)
+    t = terminal(fern)
+    assert t[t.index("--worktree") + 1] == "path:D:/test/alt"
+    assert "Set-Location -LiteralPath 'D:/test/alt'" in t[-1]
+    assert "_ks_klon = 'D:/test/alt'" in code(fern)
+    assert "kalter-stern" in capsys.readouterr().err
+
+
 def test_6080_papier_ordner_ist_kein_alt_ordner(fern, capsys):
     fern.eintraege.append(fern.ordner("alt", "D:/ablage/kalter-stern/6080"))
     with pytest.raises(GrenzeErreicht):
@@ -164,7 +179,8 @@ def test_6080_unklare_herkunft_sperrt(fern, fehler):
     if fehler == "unbekannt":
         fern.eintraege[0]["repoId"] = "nicht-gelistet"
     else:
-        fern.eintraege.append(fern.ordner("alt", "D:/test/alt.worktrees/weiter/6080"))
+        # V7: Vertrag 3 verlangt direkten .worktrees-Elternordner; Sperr-Assert bleibt gleich.
+        fern.eintraege.append(fern.ordner("alt", "D:/test/anderes.worktrees/6080"))
     with pytest.raises(ot.Abbruch, match="Herkunft"):
         lauf(fern)
     assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
