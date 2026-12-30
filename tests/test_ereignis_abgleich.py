@@ -679,3 +679,84 @@ def test_anhaengen_prueft_etikett_erst_nach_dem_versand(welt, monkeypatch, capsy
         assert log == (['bestand', 'etikett'] if zustand == 'trocken' else
                        ['bestand', 'POST', 'nachlesen', 'etikett'])
         assert ('Probe-Pruefung' if zustand == 'pruef-fehler' else 'ungültiger Verweis') in output.err
+
+
+@pytest.mark.parametrize('text,anzahl', [
+    ("""(Hans, wörtlich): Bot darf Probe""", 1),
+    ("""Bot darf Probe (Hans, wörtlich)""", 1),
+    ("""Hans 14.12. wörtlich: Bot darf Probe""", 1),
+    ("""Hans am 23.12. wörtlich: Bot darf Probe""", 1),
+    ("""(Hans wörtlich, Chat 2026-12-23)""", 1),
+    ("""(Hans wörtlich, 2026-12-23): Probe""", 1),
+    ("""- Hans prueft den Entwurf\n- Titel wörtlich: uebernehmen""", 0),
+    ("""1. Hans prueft den Entwurf\n2. Titel wörtlich: uebernehmen""", 0),
+    ("""Hans ist hier. wörtlich: anderer Satz.""", 0),
+    ("""Hans nennt 7! wörtlich: anderer Satz.""", 0),
+    ("""Hans nennt 7? wörtlich: anderer Satz.""", 0),
+    ("""wörtlich: Probe, sagt Hans.""", 1),
+])
+def test_woertlich_mit_hans_in_klammer_oder_datum(monkeypatch, capsys, text, anzahl):
+    """RED: Hans vor Klammer-Etikett/Datum fehlt; Hans im vorigen Listenpunkt zaehlt."""
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    funde = json.loads(capsys.readouterr().out)
+    assert len(funde) == anzahl
+    # V7: Chat plus Datum ist schon eine Fundstelle, hier fehlt nur das Zitat.
+    fehlend = 'Zitat' if 'Chat 2026-12-23' in text else 'beides'
+    assert all(f['fehlend'] == fehlend for f in funde)
+
+
+def test_viele_zuschreibungen_in_einem_absatz_enden(monkeypatch, capsys):
+    """RED: Satz-/Hans-Suche durchsucht fuer jedes Etikett erneut den Absatz."""
+    text = 'Hans sagte wörtlich: x. ' * 1000
+    durchsucht = 0
+    # V4: Durchlauf-Messung am echten CLI-Pfad, kein Zeit-/Implementierungslimit.
+    # Die re-Funktionen bleiben echt; erfasst wird nur die gesamte Suchtextmenge.
+    original_finditer, original_search = e.re.finditer, e.re.search
+
+    def finditer(muster, string, *args, **kw):
+        nonlocal durchsucht
+        durchsucht += len(string)
+        return original_finditer(muster, string, *args, **kw)
+
+    def search(muster, string, *args, **kw):
+        nonlocal durchsucht
+        durchsucht += len(string)
+        return original_search(muster, string, *args, **kw)
+
+    monkeypatch.setattr(e.re, 'finditer', finditer)
+    monkeypatch.setattr(e.re, 'search', search)
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    funde = json.loads(capsys.readouterr().out)
+    assert len(funde) == 1000
+    assert all(f['fehlend'] == 'beides' for f in funde)
+    # 32 Textlaengen lassen feste Vorbereitungspasses zu, nicht 1000 Absatz-Suchen.
+    assert durchsucht <= 32 * len(text)
+
+
+@pytest.mark.parametrize('modus', ['etikett', 'kind'])
+def test_bearbeitetes_eigenes_ereignis_geht_vor_vorfahr(tmp_path, monkeypatch, capsys, modus):
+    """RED: aktuelle_nummer ohne Erstfassung wird vom gueltigen Vorfahren verdeckt."""
+    eigenes, vorfahr = event(), event()
+    eigenes.update(nummer=None, aktuelle_nummer=1, gueltig=False,
+                   massgebliche_erstfassung=None, fehler=['bearbeitet, Erstfassung nicht abrufbar'])
+    calls = []
+
+    def lesen(nr):
+        calls.append(int(nr))
+        return [eigenes] if int(nr) in (7, 2700) else [vorfahr]
+
+    monkeypatch.setattr(e, 'ereignisse_lesen', lesen)
+    monkeypatch.setattr(e, 'vorfahren_lesen', lambda nr: [3])
+    text = """Hans' Wort: Probe Ereignis E1"""
+    if modus == 'etikett':
+        monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+        assert e.main(['etikett', '7', '--json']) == 0
+        assert [f['fehlend'] for f in json.loads(capsys.readouterr().out)] == ['ungültiger Verweis']
+        assert calls == [7]
+    else:
+        stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, text)
+        assert 'Etiketten ohne Beleg: 1' in stand
+        assert any('ungültiger Verweis' in z for z in warnungen)
+        assert calls == [2700]

@@ -679,6 +679,8 @@ _NACH_ETIKETT_TEXT = (
     r'|(?:(?:im|in|aus)\s+)?(?:[^\W_]+[-‑–])*+(?:Chat|Ticket)\b|#[1-9]\d*+)[ \t]*+)*+')
 _NACH_ETIKETT = re.compile(_NACH_ETIKETT_TEXT + ':', re.IGNORECASE)
 _KLAMMER_ETIKETT = re.compile(_NACH_ETIKETT_TEXT + r'\)', re.IGNORECASE)
+_UEBERSCHRIFT = re.compile(r' {0,3}#{1,6}\s')
+_KLAMMER_ANFANG = re.compile(r'\([ \t]*(?:Hans[ \t]*[,:]?[ \t]*)?', re.IGNORECASE)
 _ABSATZ_TRENNER = re.compile(r'\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*')
 
 
@@ -726,25 +728,38 @@ def _ohne_code(text):
     return ''.join(teile)
 
 
-def _zuschreibung(text, match):
-    """Nur Wort/woertlich brauchen eine Zuschreibungsform; Wunsch/Idee immer."""
+def _zuschreibungsdaten(text):
+    """Satz-, Zeilen- und Klammerpositionen einmal je Absatz indizieren."""
+    # Ein Punkt nach einer Ziffer (Datum) trennt nicht; jeder Listenpunkt schon.
+    saetze = [0] + [m.end() for m in re.finditer(
+        r'(?:(?<!\d)\.|[!?])(?=\s|$)|(?m:^[ \t]*(?:[-+*]|\d+[.)])[ \t]+)', text)]
+    hans_saetze = {bisect_right(saetze, m.start()) - 1
+                   for m in re.finditer(r'\bHans\b', text, re.IGNORECASE)}
+    umbrueche = [m.start() for m in re.finditer('\n', text)]
+    anfaenge = [0] + [p + 1 for p in umbrueche]
+    enden = umbrueche + [len(text)]
+    return {'saetze': saetze, 'hans_saetze': hans_saetze,
+            'zeilen': anfaenge, 'enden': enden,
+            'titel': {i for i, (a, b) in enumerate(zip(anfaenge, enden))
+                      if _UEBERSCHRIFT.match(text, a, b)},
+            'klammern': [m.start() for m in re.finditer(r'\(', text)]}
+
+
+def _zuschreibung(text, match, daten):
+    """Nur nachschlagen, keine Absatz-Kopien oder erneute Satz-/Hans-Suche."""
     if re.search(r'Wunsch|Wünsch|Idee', match[0], re.IGNORECASE):
         return True
     if match[0].lower().startswith('wörtlich'):
-        grenzen = [m.end() for m in re.finditer(r'[.!?](?=\s|$)', text[:match.start()])]
-        start = grenzen[-1] if grenzen else 0
-        ende = re.search(r'[.!?](?=\s|$)', text[match.end():])
-        satz = text[start:match.end() + ende.start() if ende else len(text)]
-        if not re.search(r'\bHans\b', satz, re.IGNORECASE):
+        if bisect_right(daten['saetze'], match.start()) - 1 not in daten['hans_saetze']:
             return False
-    anfang = text.rfind('\n', 0, match.start()) + 1
-    ende = text.find('\n', match.end())
-    zeile = text[anfang:len(text) if ende < 0 else ende]
-    if re.match(r'^ {0,3}#{1,6}\s', zeile):
+    zeile = bisect_right(daten['zeilen'], match.start()) - 1
+    if zeile in daten['titel']:
         return True
-    if text[:match.start()].rstrip().endswith('(') and _KLAMMER_ETIKETT.match(text, match.end()):
+    ki = bisect_right(daten['klammern'], match.start()) - 1
+    if (ki >= 0 and _KLAMMER_ANFANG.fullmatch(text, daten['klammern'][ki], match.start())
+            and _KLAMMER_ETIKETT.match(text, match.end(), daten['enden'][zeile])):
         return True
-    return _NACH_ETIKETT.match(text[match.end():].partition(chr(10))[0]) is not None
+    return _NACH_ETIKETT.match(text, match.end(), daten['enden'][zeile]) is not None
 
 
 def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
@@ -770,7 +785,8 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
         bloecke = [m for m in re.finditer(r'(?m)^[ \t]*>[^\n]*(?:\n[ \t]*>[^\n]*)*', teil)
                    if re.sub(r'(?m)^[ \t]*>', '', m[0]).strip()]
         qstarts = [q.start() for q in quotes]
-        daten.append({'text': teil, 'quotes': quotes, 'qstarts': qstarts,
+        daten.append({'text': teil, 'zuschreibung': _zuschreibungsdaten(teil),
+                      'quotes': quotes, 'qstarts': qstarts,
                       'bloecke': bloecke, 'bstarts': [m.start() for m in bloecke],
                       # Paare mit Etikett am Anfang sind fuer kein Etikett ein Zitat.
                       'qzahl': sum(not _ETIKETT.match(q[0][1:-1].lstrip()) for q in quotes) + len(bloecke),
@@ -784,6 +800,9 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
         any(d['datum'] for d in daten) and any(d['ort'] for d in daten))
     feld_refs = [n for d in daten for n in d['refs']] if modus == 'feld' else []
     zeilen = [-1] + [m.start() for m in re.finditer('\n', text)] + [len(text)]
+    zeilentexte = [text[a + 1:b].rstrip('\r') for a, b in zip(zeilen, zeilen[1:])]
+    ausschnitte = [z.strip() for z in zeilentexte]
+    einrueckungen = [len(z) - len(z.lstrip()) for z in zeilentexte]
     funde, ref_cache = [], {}
     for i, d in enumerate(daten):
         teil = d['text']
@@ -798,7 +817,7 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
             eigene_quote = d['quotes'][qi] if qi >= 0 and d['quotes'][qi].end() >= match.end() else None
             if eigene_quote is not None and eigene_quote[0][1:-1].strip().casefold() == match[0].casefold():
                 continue
-            if not _zuschreibung(teil, match):
+            if not _zuschreibung(teil, match, d['zuschreibung']):
                 continue
             bi = bisect_right(d['bstarts'], match.start()) - 1
             eigener_block = bi >= 0 and d['bloecke'][bi].end() >= match.end()
@@ -837,11 +856,10 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
                      'beides' if not zitat and not fundstelle else 'Zitat' if not zitat else 'Fundstelle')
             pos = anfaenge[i] + match.start()
             zeile = bisect_right(zeilen, pos - 1)
-            zeilentext = text[zeilen[zeile - 1] + 1:zeilen[zeile]].rstrip('\r')
-            ausschnitt = zeilentext.strip()
+            ausschnitt = ausschnitte[zeile - 1]
             if len(ausschnitt) > ETIKETT_AUSSCHNITT_MAX:
                 # Fenster bleibt um das Etikett; beide abgeschnittenen Raender markieren.
-                etikett_pos = pos - zeilen[zeile - 1] - 1 - (len(zeilentext) - len(zeilentext.lstrip()))
+                etikett_pos = pos - zeilen[zeile - 1] - 1 - einrueckungen[zeile - 1]
                 start = max(0, etikett_pos + len(match[0]) - ETIKETT_AUSSCHNITT_MAX + 2)
                 ende = start + ETIKETT_AUSSCHNITT_MAX - int(start > 0) - 1
                 ausschnitt = ('…' if start else '') + ausschnitt[start:ende] + '…'
@@ -868,8 +886,12 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None, zeitlimit=None):
 
     def aufnehmen(events):
         for ev in events:
-            if ev['nummer'] is not None:
-                bestand.setdefault(ev['nummer'], ev)
+            nummer = ev['nummer']
+            if nummer is None:
+                # Leser-Schema: sichtbarer Kopf nur bei bearbeitetem Ereignis.
+                nummer = ev.get('aktuelle_nummer')
+            if nummer is not None:
+                bestand.setdefault(nummer, ev)
 
     def bestand_lesen(nummer):
         nonlocal geladen, eltern, naechster
