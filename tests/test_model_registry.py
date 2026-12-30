@@ -259,11 +259,12 @@ def _katalog_mit_opencode_go(tmp_path, models):
 
 
 def test_opencode_go_katalog_family_glm_wird_zai(tmp_path, monkeypatch):
+    # #5536: Katalog-Pfad mit unbekanntem Kartennamen pruefen; Karte hat Vorrang.
     pfad = _katalog_mit_opencode_go(tmp_path, {
-        "glm-5.3": {"family": "glm", "name": "GLM-5.3"},
+        "katalog-test-5536": {"family": "glm", "name": "Katalog-Test"},
     })
     monkeypatch.setattr(mr, "KATALOG_PFAD", pfad)
-    fam, quelle = mr.hersteller("opencode-go/glm-5.3")
+    fam, quelle = mr.hersteller("opencode-go/katalog-test-5536")
     assert fam == "zai"
     assert "family='glm'" in quelle
     assert "abgebildet auf zai" in quelle
@@ -298,7 +299,8 @@ def test_unbekannte_katalog_family_bleibt_ohne_familie(tmp_path, monkeypatch):
 
 def test_fehlender_katalog_bleibt_rueckfall_ohne_absturz(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "KATALOG_PFAD", str(tmp_path / "fehlt.json"))
-    fam, grund = mr.hersteller("opencode-go/glm-5.3")
+    # #5536: Ohne Katalog UND Karteneintrag bleibt der Hersteller unbelegt.
+    fam, grund = mr.hersteller("opencode-go/katalog-test-5536")
     assert fam is None
     assert "Durchreicher" in grund
 

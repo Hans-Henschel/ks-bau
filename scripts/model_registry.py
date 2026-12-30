@@ -556,10 +556,12 @@ def _kartenlisten():
     tabelle_a, tabelle_b = _kartentabellen.pruefe_tabellen(zeilen)
     basis = {s["basismodell"]: s for s in tabelle_a}
     familien = {}
+    herkunft = {}
     claude = set(CLAUDE_ALIASE)
     for satz in tabelle_b:
         urteil = basis[satz["basismodell"]]
         name = satz["model"]
+        herkunft[name] = urteil["hersteller"]
         if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
             claude.add(name)
         if name in CLAUDE_ALIASE:
@@ -574,7 +576,7 @@ def _kartenlisten():
     freigegeben = frozenset(s["model"] for s in tabelle_b
                            if s["cli"] == "claude" and s["model"] not in CLAUDE_ALIASE
                            and _kartentabellen.freigaben(basis[s["basismodell"]]["freigabe"]))
-    return familien, tuple(sorted(claude)), gemessen, freigegeben
+    return familien, tuple(sorted(claude)), gemessen, freigegeben, herkunft
 
 
 # Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
@@ -692,13 +694,15 @@ def hersteller(
          der Eintrag ist an Durchreicher UND Modell-ID gebunden.
       4. **Bewusst nicht offengelegt** (`HERSTELLER_NICHT_OFFENGELEGT`) -> `None`
          mit dem Grund, ebenfalls nur hinter dem belegten Durchreicher.
-      5. **Katalog-`family`** -> Familie, wenn das Feld ueber die belegte
+      5. **Modellkarte**: exakter Abrufname in Tabelle B, Hersteller aus A.
+         Unlesbare Karte -> `None` mit Grund, kein Raten.
+      6. **Katalog-`family`** -> Familie, wenn das Feld ueber die belegte
          Abbildungstabelle auf ein Hersteller-Haus zeigt.
-      6. **Durchreicher-Praefix ohne belegten Eintrag** -> `None`; der
+      7. **Durchreicher-Praefix ohne belegten Eintrag** -> `None`; der
          Modellname ist dort kein Beleg.
-      7. **Kein Praefix** -> Namens-Anfang (nur die Anthropic-Aliase der
+      8. **Kein Praefix** -> Namens-Anfang (nur die Anthropic-Aliase der
          Claude-CLI).
-      8. Nichts davon -> `(None, Grund)`. Der Aufrufer meldet laut
+      9. Nichts davon -> `(None, Grund)`. Der Aufrufer meldet laut
          (`recherche_meldung`), statt still auszusortieren.
 
     (Schritte 2, 4 und 5 sind in den Audit-Runden 1-3 dazugekommen; der
@@ -740,6 +744,14 @@ def hersteller(
             return fam, quelle
         if voll in HERSTELLER_NICHT_OFFENGELEGT:
             return None, HERSTELLER_NICHT_OFFENGELEGT[voll]
+        try:
+            herkunft = _kartenbestand()[4]
+        except (OSError, ValueError, _kartentabellen.ModellkarteError) as exc:
+            return None, "Modellkarte unlesbar: %s" % exc
+        if voll in herkunft:
+            return herkunft[voll], (
+                "Modellkarte %s: exakter Abrufname %r in Tabelle B, Hersteller aus Tabelle A"
+                % (_kartentabellen._REFERENZ_PFAD, voll))
         fam, quelle = _katalog_family_hersteller(
             anbieter, name, katalog_pfad, katalog_daten=katalog_daten)
         if fam:

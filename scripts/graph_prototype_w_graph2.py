@@ -4576,6 +4576,17 @@ def eskalation_node(state: GraphState) -> dict:
         updates["audit_halt_weg"] = None
     if ent.effort_override:
         updates["effort_override"] = list(ent.effort_override)
+    if ent.achse == "modell" and ent.pruefer_override:
+        # Eine Denkstufe gehoert zum bisherigen Modell, nicht zum Slot.
+        vorher = dict(enumerate(eskalation._pairing_slots(state)))
+        vorher.update({int(i): (c, m)
+                       for i, c, m in (state.get("pruefer_override") or [])})
+        gewechselt = {int(i) for i, c, m in ent.pruefer_override
+                     if vorher.get(int(i)) != (c, m)}
+        updates["effort_override"] = [
+            (i, wert) for i, wert in updates.get(
+                "effort_override", state.get("effort_override") or [])
+            if int(i) not in gewechselt]
     if ent.achse == "modell" and ent.slot == "bauer":
         # W-KONT-GRAPH-S2-BAU-1: die Wahl des Ersatz-Bauers liegt beim
         # Normalbetrieb (build.py --modellwahl bauer). Der Graph vermerkt nur

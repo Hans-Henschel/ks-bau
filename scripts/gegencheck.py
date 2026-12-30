@@ -1621,7 +1621,7 @@ def _parse_wechsel_vermerke(werte):
     return out
 
 
-def _effort_je_slot(pairing, global_effort, slot_effort):
+def _effort_je_slot(pairing, global_effort, slot_effort, *, regel_default=True):
     """Pro Slot den gueltigen Effort-Wert (A3.3).
 
     Default ist die Regel-Stufe des Slot-Modells; ausdrueckliche Werte gewinnen.
@@ -1642,7 +1642,8 @@ def _effort_je_slot(pairing, global_effort, slot_effort):
     import eskalation  # lazy: bricht den Import-Zyklus
     for i, (cli, model) in enumerate(pairing):
         if werte[i] is None:
-            werte[i] = eskalation.regel_denkstufe(cli, model)
+            if regel_default:
+                werte[i] = eskalation.regel_denkstufe(cli, model)
         else:
             eskalation.pruefe_effort(cli, werte[i])
     return werte
@@ -4285,18 +4286,19 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         import eskalation                                    # noqa: PLC0415
         explizit = _parse_slot_paar(getattr(args, "effort_slot", None), "effort-slot")
         effort = explizit.get(idx, getattr(args, "effort", None))
-        if getattr(args, "pruef_art", None) == "smoke":
-            effort = None
-        elif effort is None:
-            effort = eskalation.regel_denkstufe(*neu)
+        smoke = getattr(args, "pruef_art", None) == "smoke"
+        if effort is None:
+            if not smoke:
+                effort = eskalation.regel_denkstufe(*neu)
         else:
             try:
                 eskalation.pruefe_effort(neu[0], effort)
             except ValueError as exc:
                 melder("[gegencheck] HINWEIS: Denkstufe %r passt nicht zur Leiter "
-                       "von %r (%s) — der Ersatz laeuft mit der Regel-Stufe."
-                       % (effort, neu[0], exc))
-                effort = eskalation.regel_denkstufe(*neu)
+                       "von %r (%s) — der Ersatz laeuft %s."
+                       % (effort, neu[0], exc,
+                          "ohne gesendete Stufe (smoke)" if smoke else "mit der Regel-Stufe"))
+                effort = None if smoke else eskalation.regel_denkstufe(*neu)
         melder("[gegencheck] Denkstufe Slot %d %s/%s: %s"
                % (idx, neu[0], neu[1], effort if effort is not None else "keine gesendet"))
 
@@ -5068,8 +5070,9 @@ def cmd_check(args, register=None):
 
     # --- A3.3: Effort pro Slot (Default = globaler --effort wie heute) ------
     try:
-        efforts = ([None] * len(pairing) if getattr(args, "pruef_art", None) == "smoke"
-                   else _effort_je_slot(pairing, args.effort, slot_effort))
+        efforts = _effort_je_slot(
+            pairing, args.effort, slot_effort,
+            regel_default=getattr(args, "pruef_art", None) != "smoke")
         for i, ((cli, model), effort) in enumerate(zip(pairing, efforts)):
             sys.stderr.write("[gegencheck] Denkstufe Slot %d %s/%s: %s\n"
                              % (i, cli, model, effort if effort is not None else "keine gesendet"))

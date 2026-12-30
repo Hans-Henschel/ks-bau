@@ -347,7 +347,8 @@ def test_claude_vorflug_und_denkstufe(pm, monkeypatch, capsys, arm, name, effort
     spec = arm + ":" + name
     erwartet = "medium" if effort is None else effort
     assert pm.denkstufe(spec, effort) == erwartet
-    with pytest.raises(ValueError, match="nicht in"):
+    # #5536: gemeinsame pruefe_effort()-Validierung nennt jetzt die CLI-Leiter.
+    with pytest.raises(ValueError, match="gehoert nicht zur Leiter"):
         pm.denkstufe(spec, "low")
     argv = ["vorflug", "--modell", spec]
     if effort is not None:

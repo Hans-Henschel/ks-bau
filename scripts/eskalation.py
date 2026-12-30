@@ -475,40 +475,39 @@ EFFORT_LEITER = {
     "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
 }
 
-def regel_denkstufe(cli, model):
+def regel_denkstufe(cli, model, *, leiter=None):
     """Regel feedback_denkstufen_pruefer: medium, DeepSeek high, Sol low.
 
-    Ohne medium gilt die naechsthoehere Sprosse. Bei agy traegt der Name
-    die Stufe. gemini-4-neon-xhigh liegt ausserhalb der agy-Leiter: None
-    bedeutet dort KEINE Stufe senden, weil der Name sie bereits traegt.
-    Keine Prozesse und kein zusaetzliches Karten-/Katalog-Lesen zur Wahl.
+    Der Startname bestimmt bei agy die Stufe. Fehlt die Regel-Stufe in
+    der optionalen Policy-Leiter, gilt laut die naechsthoehere vorhandene
+    Sprosse, sonst die hoechste. Keine Prozesse; Hersteller-Auskunft normal.
     """
     if cli not in EFFORT_LEITER:
         pruefe_effort(cli, None)
     import model_registry  # noqa: PLC0415
+    model = model_registry.startname(model)
     basis = str(model or "").rsplit("/", 1)[-1].lower()
-    if cli == "agy":
-        if basis == "gemini-4-neon-xhigh":
-            return None
-        stufe = basis.rsplit("-", 1)[-1]
-        if stufe in EFFORT_LEITER[cli]:
-            return pruefe_effort(cli, stufe)
-    # Tabellen-Auskunft ohne Nachladen des Katalogs; die Regel erlaubt
-    # fuer unbekannte DeepSeek-Namen ausdruecklich die Basisnamen-Ausnahme.
-    fam, _quelle = model_registry.hersteller(model, katalog_daten=None)
-    if fam == "deepseek" or basis.startswith("deepseek-"):
+    fam, _quelle = model_registry.hersteller(model)
+    if cli == "agy" and basis.rsplit("-", 1)[-1] in EFFORT_LEITER[cli]:
+        wert = basis.rsplit("-", 1)[-1]
+    elif fam == "deepseek" or basis.startswith("deepseek-"):
         wert = "high"
     elif re.fullmatch(r"gpt-\d+(?:\.\d+)*-sol(?:-.+)?", basis):
         wert = "low"
     else:
         wert = "medium"
-    leiter = EFFORT_LEITER[cli]
-    if wert == "medium" and wert not in leiter:
+    leiter = tuple(EFFORT_LEITER[cli] if leiter is None else leiter)
+    if not leiter:
+        raise ValueError("Effort: leere Leiter fuer %s" % cli)
+    for sprosse in leiter:
+        pruefe_effort(cli, sprosse)
+    if wert not in leiter:
         rang = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
         hoeher = [s for s in leiter if rang.index(s) > rang.index(wert)]
-        if not hoeher:
-            raise ValueError("Effort: Leiter von %s hat keine Sprosse ueber %s" % (cli, wert))
-        wert = min(hoeher, key=rang.index)
+        ersatz = min(hoeher, key=rang.index) if hoeher else max(leiter, key=rang.index)
+        sys.stderr.write("[eskalation] Regel-Denkstufe %s fehlt in Leiter %s fuer %s/%s; verwende %s.\n"
+                         % (wert, "|".join(leiter), cli, model, ersatz))
+        wert = ersatz
     return pruefe_effort(cli, wert)
 
 
@@ -542,7 +541,7 @@ def effort_wert(cli, stufe, richtung, *, model=None, leiter=None, start=None):
     """
     leiter = tuple(leiter or EFFORT_LEITER[cli])
     if start is None:
-        start = regel_denkstufe(cli, model)
+        start = regel_denkstufe(cli, model, leiter=leiter)
     if start not in leiter:
         raise ValueError(
             "Effort-Startwert %r nicht in der Leiter der CLI %r (%s)"
@@ -2031,7 +2030,7 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
             )
         start = starts.get(cli)
         if start is None:
-            start = regel_denkstufe(cli, _model)
+            start = regel_denkstufe(cli, _model, leiter=leitern[cli])
         if start is None:  # agy xhigh: der Name traegt die Stufe, kein --effort
             continue
         wert = effort_wert(cli, stufe, richtung, model=_model,

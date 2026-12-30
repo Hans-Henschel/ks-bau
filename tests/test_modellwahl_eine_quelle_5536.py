@@ -43,8 +43,8 @@ def skript_quellen():
 
 def test_denkstufe_folgt_der_regel(monkeypatch):
     es, _, mr = _module(monkeypatch)
-    # Kein Katalog-/Karten-Lesen zur Stufenwahl; Hersteller-Auskunft bleibt echt.
-    monkeypatch.setattr(mr, "katalog", lambda *a, **k: pytest.fail("Katalog gelesen"))
+    # #5536 Audit: normale Hersteller-Auskunft darf den Katalog nutzen.
+    monkeypatch.setattr(mr, "katalog", lambda *a, **k: {})
     for cli, model, wert in [
         ("claude", "opus", "medium"),
         ("opencode", "zai-coding-plan/glm-5.3", "high"),
@@ -53,8 +53,9 @@ def test_denkstufe_folgt_der_regel(monkeypatch):
         ("pi", "opencode-go/deepseek-neu", "high"),
         ("pi", "openai/gpt-6.1-sol-fast", "low"),
         ("pi", "openai/solarium", "medium"),
-        ("agy", "agy/gemini-4-neon-high", "high"),
-        ("agy", "agy/gemini-4-neon-xhigh", None),
+        # #5536 Audit: alle Neon-Namen starten tatsaechlich medium.
+        ("agy", "agy/gemini-4-neon-high", "medium"),
+        ("agy", "agy/gemini-4-neon-xhigh", "medium"),
     ]:
         assert es.regel_denkstufe(cli, model) == wert
     with pytest.raises(ValueError, match="unbekannte CLI"):
@@ -172,3 +173,112 @@ def test_gesperrte_claude_cli_meldet_keinen_katalog_ausfall(monkeypatch, tmp_pat
     meldungen.clear()
     assert echt.alle_kandidaten(melder=meldungen.append) == []
     assert any("REGISTRY-AUSFALL" in m for m in meldungen)
+
+
+def test_karteneintrag_belegt_hersteller_hinter_durchreicher(monkeypatch, tmp_path):
+    # Fehler vorab / Verify RED: Kartenname ohne Katalog verliert seine Familie.
+    from test_modellkarte_quelle_5536 import KARTE, _welt
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    model = "opencode-go/kartentest-5536"
+    text = text.replace(a, a + "\n" + a.replace("Claude Sonnet 5.6", "Kartentest 5536"))
+    text = text.replace(b, b + "\n" + b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Kartentest 5536"))
+    mr, _ = _welt(monkeypatch, tmp_path, text)
+    # V4: separate Konto-Politik ausnehmen; Hersteller- und Kartenfilter bleiben echt.
+    monkeypatch.setattr(mr, "KONTO_ALLOWLIST", {})
+    gelesen = []
+    lese = mr._kartentabellen.lese_zeilen
+    def lesen():
+        gelesen.append(True)
+        return lese()
+    monkeypatch.setattr(mr._kartentabellen, "lese_zeilen", lesen)
+    kandidaten = mr.alle_kandidaten(runner=lambda: model, katalog_pfad=str(tmp_path / "fehlt.json"), melder=lambda _: None)
+    kandidat = next((k for k in kandidaten if k["model"] == model), None)
+    assert kandidat is not None, "Kartenmodell fehlt trotz antwortender Zugangsliste"
+    assert kandidat["hersteller"] == "anthropic"
+    assert "Tabelle" in kandidat["quelle"]
+    assert mr.hersteller(model, katalog_daten=None)[0] == "anthropic"
+    assert len(gelesen) == 1
+    monkeypatch.setitem(mr.HERSTELLER_NICHT_OFFENGELEGT, model, "nicht offengelegt")
+    assert mr.hersteller(model, katalog_daten=None) == (None, "nicht offengelegt")
+    monkeypatch.delitem(mr.HERSTELLER_NICHT_OFFENGELEGT, model)
+    def kaputt():
+        raise mr._kartentabellen.ModellkarteError("Karte unlesbar")
+    monkeypatch.setattr(mr, "_kartenbestand", kaputt)
+    fam, grund = mr.hersteller(model, katalog_daten={"opencode-go": {"models": {"kartentest-5536": {"family": "gpt"}}}})
+    assert fam is None and "Karte unlesbar" in grund
+
+
+def test_smoke_reicht_ausdrueckliche_stufe_weiter(monkeypatch, tmp_path):
+    # Fehler vorab: Smoke verwirft explizite Stufen (auch beim Ersatz).
+    from types import SimpleNamespace
+    _, gc, _ = _module(monkeypatch)
+    pair = [("claude", "opus"), ("pi", "openai/gpt-6.1-sol")]
+    assert gc._effort_je_slot(pair, "max", {1: "low"}, regel_default=False) == ["max", "low"]
+    assert gc._effort_je_slot(pair, None, {}, regel_default=False) == [None, None]
+    with pytest.raises(ValueError):
+        gc._effort_je_slot(pair, "quatsch", {}, regel_default=False)
+    with pytest.raises(ValueError, match="existiert nicht"):
+        gc._effort_je_slot(pair, None, {7: "low"}, regel_default=False)
+    alt = {"cli": "claude", "model": "opus", "adapter_exit": 1,
+           "raw_output": "", "returncode": 1, "error": "x", "strukturierter_fehler": True,
+           "strukturierter_fehler_art": "provider",
+           "strukturierter_fehler_text": "Your plan does not yet include access to this model"}
+    ok = {"cli": "pi", "model": "openai/gpt-6.1-sol", "adapter_exit": 0,
+          "raw_output": "VERDIKT: GO", "returncode": 0, "error": "", "verdict": "GO"}
+    gesehen = []
+    def runde(pair, stufen, nr, erste):
+        gesehen.extend(stufen)
+        return [dict(ok, cli=pair[0][0], model=pair[0][1])]
+    gc._ersatz_kette("claude", pair, ["max", "low"], [alt, ok],
+        [{"cli": "opencode", "model": "zai-coding-plan/glm-5.3", "familie": "zai", "konto": "zai-coding-plan"}],
+        runde, SimpleNamespace(pruef_art="smoke", effort="max", effort_slot=["0=low"]), melder=lambda _: None)
+    assert gesehen == ["low"]
+    argv_gesehen = []
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", lambda argv, *a, **k: (argv_gesehen.append(argv) or (0, '{"raw_output":"GO","meta":{"returncode":0}}', "")))
+    gc.run_adapter("opencode", "zai-coding-plan/glm-5.3", tmp_path / "auftrag.md", 0, effort=gesehen[0])
+    assert argv_gesehen[0][argv_gesehen[0].index("--effort") + 1] == "low"
+
+
+def test_neon_stufe_folgt_dem_startnamen(monkeypatch):
+    # Fehler vorab: gebuchte high/xhigh-Stufe widerspricht gestartetem medium.
+    es, _, mr = _module(monkeypatch)
+    for suffix in ("low", "medium", "high", "xhigh"):
+        name = "agy/gemini-4-neon-" + suffix
+        assert mr.startname(name).endswith("-medium")
+        assert es.regel_denkstufe("agy", name) == "medium"
+    # Hersteller kann nur im Katalog stehen; der Name verraet ihn nicht.
+    monkeypatch.setattr(mr, "katalog", lambda **kw: {"opencode-go": {"models": {"tarnname": {"family": "deepseek"}}}})
+    assert es.regel_denkstufe("pi", "opencode-go/tarnname") == "high"
+
+
+def test_policy_leiter_ohne_regel_stufe_bricht_nicht(monkeypatch, capsys):
+    # Fehler vorab: Regel-Start high liegt nicht in Policy minimal/low.
+    es, _, _ = _module(monkeypatch)
+    state = {"pruefen_report": {"pruef_art": "audit", "findings": [
+        {"cli": "pi", "model": "openai/gpt-6.1-sol"},
+        {"cli": "opencode", "model": "zai-coding-plan/glm-5.3"}]}}
+    leitern = dict(es.EFFORT_LEITER, opencode=("minimal", "low"))
+    policy = dict(es.DEFAULT_POLICY, effort_leiter=leitern)
+    assert es._effort_fuer_alle_slots(state, 1, "runter", policy) == [(0, "minimal"), (1, "minimal")]
+    assert "low" in capsys.readouterr().err
+    assert es.regel_denkstufe("pi", "openai/gpt-6.1-sol", leiter=("medium", "high")) == "medium"
+
+
+def test_prueferwechsel_verwirft_alte_denkstufe(monkeypatch):
+    # Fehler vorab: Slot 1 schleppt max zum neuen agy-Modell mit.
+    es, _, _ = _module(monkeypatch)
+    import graph_prototype_w_graph2 as gp
+    monkeypatch.setattr(gp, "_require_test_welle", lambda *a: None)
+    monkeypatch.setattr(gp, "_check_test_gate", lambda *a: (True, "Test"))
+    monkeypatch.setattr(es, "lade_policy", lambda: es.DEFAULT_POLICY)
+    ent = es._ent(fingerprint="test", situation=es.Situation.PRUEF_INFRA_TIMEOUT, ziel="pruefen", achse="modell", slot="pruefer", neue_stufe=2,
+        grund="Testwechsel", pruefer_override=[(1, "agy", "agy/gemini-4-neon-medium")])
+    monkeypatch.setattr(es, "entscheide", lambda *a: ent)
+    state = {"welle_id": "5536", "eskalation_aktiv": True,
+        "effort_override": [(0, "high"), (1, "max")],
+        "pruefer_override": [(0, "pi", "openai/gpt-6.1-sol"), (1, "opencode", "zai-coding-plan/glm-5.3")]}
+    updates = gp.eskalation_node(state)
+    assert updates["effort_override"] == [(0, "high")]
+    assert updates["pruefer_override"][0] == state["pruefer_override"][0]
