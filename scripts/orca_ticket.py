@@ -8829,7 +8829,7 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
             import ereignis
             from ticket_sitzung import _ziel_text, GH_ZEITLIMIT
             # Wert/Quelle: GH_ZEITLIMIT (derzeit 60 s) aus ticket_sitzung.
-            # Folge: jeder gh-Nachschlag endet spaetestens dann als Hinweis, kein Halt.
+            # Folge: nur der erste haengende Abruf wartet; Ticket und Ziel teilen den Fehler.
             nachschlag = ereignis.ereignis_nachschlag(nr, zeitlimit=GH_ZEITLIMIT)
             ticket_funde = collections.Counter()
             ticket_geprueft = False

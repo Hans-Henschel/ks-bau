@@ -570,3 +570,112 @@ def test_kind_start_zeilenabgleich_trennt_nur_lf(tmp_path, monkeypatch, trenner)
     assert len(funde) == 2 and 'Etiketten ohne Beleg: 2' in stand
     assert 'Ticket #2700,' in funde[0] and 'Bot darf A' in funde[0]
     assert 'Auftrag.md Ziel,' in funde[1] and 'Bot darf B' in funde[1]
+
+
+@pytest.mark.parametrize('zitat', ['\u201eProbe"', '\u201eProbe\u201d', '\u201cProbe\u201c',
+    '\u201eA" und \u201eB"'])
+def test_gemischte_anfuehrungszeichen_sind_ein_zitat(monkeypatch, capsys, zitat):
+    """RED: Gemischte Paare fehlen oder zwei Schlusszeichen werden als Paar gelesen."""
+    monkeypatch.setattr(e, '_api', lambda args: {'body': """Hans' Wort: """ + zitat + ' issuecomment-701'})
+    assert e.main(['etikett', '7', '--json']) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    paare = [q[0] for q in e._ANFUEHRUNG.finditer(zitat)]
+    assert paare == (['\u201eA"', '\u201eB"'] if ' und ' in zitat else [zitat])
+    monkeypatch.setattr(e, '_api', lambda args: {'body': '\u201eHans\u2019 Wunsch"'})
+    assert e.main(['etikett', '7', '--json']) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize('trenner', [' und ', '\n\n'])
+@pytest.mark.parametrize('fremd', ['\u201eHans\u2019 Wunsch: Bot darf B\u201c',
+    '\u201eHans\u2019 Idee\u201c'])
+def test_anderes_etikett_in_anfuehrung_ist_kein_zitat(monkeypatch, capsys, trenner, fremd):
+    """RED: Ein fremdes Etikett-Paar entschuldigt eine unbelegte Zuschreibung."""
+    text = '\u201eHans\u2019 Wort: Bot darf A\u201c' + trenner + fremd + ' issuecomment-701'
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    funde = json.loads(capsys.readouterr().out)
+    assert [f['fehlend'] for f in funde] == ['Zitat'] * (2 if ': Bot' in fremd else 1)
+    # Ein echtes Zitat mit Etikett im Inneren bleibt ein Beleg, auch fuer sich selbst.
+    monkeypatch.setattr(e, '_api', lambda args: {
+        'body': '\u201eProbe: Hans\u2019 Wort: Bot darf A\u201c issuecomment-701'})
+    assert e.main(['etikett', '7', '--json']) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize('ausfall', ['eigen', 'eltern', 'vorfahr'])
+def test_nachschlag_wartet_nur_einmal(tmp_path, monkeypatch, ausfall):
+    """RED: Lesefehler startet je Nummer und geaendertem Auftragsziel neue Abrufe."""
+    import ticket_sitzung as ts
+    calls = []
+
+    def gh(args, zeit=None, eingabe=None):
+        calls.append((args, zeit))
+        assert zeit == ts.GH_ZEITLIMIT
+        if ausfall == 'eltern' and '/issues/' in args[1]:
+            return (json.dumps({'comments': 0}) if '/comments?' not in args[1] else '[[]]'), None
+        if ausfall == "vorfahr" and args[1] == "graphql":
+            parent = {"number": 3, "repository": {"nameWithOwner": e._repo()}} if "nr=2700" in args else None
+            return json.dumps({"data": {"repository": {"issue": {"parent": parent}}}}), None
+        if ausfall == 'vorfahr' and '/issues/2700' in args[1]:
+            return (json.dumps({'comments': 0}) if '/comments?' not in args[1] else '[[]]'), None
+        return None, 'Probe-Lesefehler'
+
+    monkeypatch.setattr(e, '_gh', gh)
+    body = """Hans' Wort: Probe Ereignis E1, Ereignis E2, Ereignis E3"""
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, body,
+        lambda text: text.replace('Probe Ereignis E1, Ereignis E2, Ereignis E3', 'Andere Probe Ereignis E4', 1))
+    assert len(calls) == {'eigen': 1, 'eltern': 3, 'vorfahr': 5}[ausfall]
+    funde = [z for z in warnungen if 'ohne Beleg' in z]
+    assert len(funde) == 2 and 'Etiketten ohne Beleg: 2' in stand
+    assert all('Verweis nicht prüfbar: Probe-Lesefehler' in z for z in funde)
+    assert e._API_ZEIT.get() is None
+
+
+@pytest.mark.parametrize('zustand', ['versand', 'trocken', 'post-fehler', 'nachpruef-fehler', 'pruef-fehler'])
+def test_anhaengen_prueft_etikett_erst_nach_dem_versand(welt, monkeypatch, capsys, zustand):
+    """RED: Hinweis-Nachschlag liegt vor POST; Prueffehler darf Exit nie aendern."""
+    log = []
+    gh = welt.__call__
+
+    def netz(args, zeit=None, eingabe=None):
+        if '--method' in args:
+            log.append('POST')
+            if zustand == 'post-fehler':
+                return None, 'Probe-POST'
+        elif '/comments?' in args[1]:
+            log.append('nachlesen' if welt.schreibungen else 'bestand')
+            if welt.schreibungen and zustand == 'nachpruef-fehler':
+                return None, 'Probe-Nachpruefung'
+        return gh(args, zeit, eingabe)
+
+    def eltern(nr):
+        log.append('etikett')
+        output = capsys.readouterr()
+        if zustand == 'trocken':
+            assert '## Ereignis E1' in output.out
+        else:
+            assert 'E1 angehängt' in output.out
+        if zustand == 'pruef-fehler':
+            raise RuntimeError('Probe-Pruefung')
+        return []
+
+    monkeypatch.setattr(e, '_gh', netz)
+    monkeypatch.setattr(e, 'vorfahren_lesen', eltern)
+    if zustand == "pruef-fehler":
+        # V4: interne Fehler-Injektion prueft den Exit-Schutz der Zusatzpruefung.
+        monkeypatch.setattr(e, "etiketten_pruefen", lambda *args, **kw: eltern(None))
+    a = argv()
+    a[a.index('--lesart') + 1] = """Hans' Wort: Probe E9"""
+    assert e.main(a + (['--trocken'] if zustand == 'trocken' else [])) == (
+        1 if zustand in ('post-fehler', 'nachpruef-fehler') else 0)
+    output = capsys.readouterr()
+    assert welt.schreibungen == int(zustand not in ('trocken', 'post-fehler'))
+    if zustand == 'post-fehler':
+        assert log == ['bestand', 'POST'] and 'Wirkung unbekannt' in output.err
+    elif zustand == 'nachpruef-fehler':
+        assert log == ['bestand', 'POST', 'nachlesen'] and 'Nachprüfung fehlgeschlagen' in output.err
+    else:
+        assert log == (['bestand', 'etikett'] if zustand == 'trocken' else
+                       ['bestand', 'POST', 'nachlesen', 'etikett'])
+        assert ('Probe-Pruefung' if zustand == 'pruef-fehler' else 'ungültiger Verweis') in output.err

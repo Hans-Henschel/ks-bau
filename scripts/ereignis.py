@@ -668,7 +668,7 @@ _ETIKETT = re.compile(
     r"(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?)|wörtlich(?:e[rnms]?)?)(?![^\W_])",
     re.IGNORECASE)
 _ANFUEHRUNG = re.compile(
-    r"""„[^„“]+“|“[^“”]+”|"[^"]+"|»[^»«]+«|(?<!\w)'(?:[^'\r\n]|(?<=\b(?i:Hans))'(?=\s*(?i:(?:ausdrückliche[rnms]?\s+)?(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?))\b))++'|‚[^‚‘\r\n]+‘""")
+    r"""„[^„“”"]+[“”"]|“[^“”]+[“”]|"[^"]+"|»[^»«]+«|(?<!\w)'(?:[^'\r\n]|(?<=\b(?i:Hans))'(?=\s*(?i:(?:ausdrückliche[rnms]?\s+)?(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?))\b))++'|‚[^‚‘\r\n]+‘""")
 _DATUM_TEXT = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})'
 _ORT_TEXT = r'(?:\bChat\b|\bTicket\b|(?<!\w)#[1-9]\d*\b|https?://[^\s<>]+/issues/[1-9]\d*\b)'
 _FUNDSTELLE = re.compile(
@@ -772,7 +772,8 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
         qstarts = [q.start() for q in quotes]
         daten.append({'text': teil, 'quotes': quotes, 'qstarts': qstarts,
                       'bloecke': bloecke, 'bstarts': [m.start() for m in bloecke],
-                      'qzahl': len(quotes) + len(bloecke),
+                      # Paare mit Etikett am Anfang sind fuer kein Etikett ein Zitat.
+                      'qzahl': sum(not _ETIKETT.match(q[0][1:-1].lstrip()) for q in quotes) + len(bloecke),
                       'ort': bool(re.search(_ORT_TEXT, teil, re.IGNORECASE)),
                       'datum': bool(re.search(_DATUM_TEXT, teil)),
                       'fundstelle': bool(_FUNDSTELLE.search(teil)),
@@ -801,8 +802,7 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
                 continue
             bi = bisect_right(d['bstarts'], match.start()) - 1
             eigener_block = bi >= 0 and d['bloecke'][bi].end() >= match.end()
-            ausgeschlossen = int(eigene_quote is not None)
-            ausgeschlossen += int(eigener_block)
+            ausgeschlossen = int(eigener_block)
             zitat = qzahl > ausgeschlossen
             if zitat and fundstelle:
                 continue
@@ -864,6 +864,7 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None, zeitlimit=None):
     """
     bestand, geladen, eltern = {}, False, None
     naechster = 0
+    lesefehler = None
 
     def aufnehmen(events):
         for ev in events:
@@ -888,9 +889,15 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None, zeitlimit=None):
 
     def lesen(nummer):
         # Nur dieser Nachschlag: inklusive Vorfahren/Erstfassungen, kein globaler Umbau.
+        nonlocal lesefehler
+        if lesefehler is not None:
+            raise lesefehler
         token = _API_ZEIT.set(zeitlimit)
         try:
             return bestand_lesen(nummer)
+        except UmgebungFehler as exc:
+            lesefehler = exc
+            raise
         finally:
             _API_ZEIT.reset(token)
     return lesen
@@ -996,9 +1003,6 @@ def _anhaengen(a):
     # Auch eine in der Bearbeitung verschwundene Nummer bleibt durch die Erstfassung reserviert.
     bestand = ereignisse_lesen(a.nr, comments)
     _warnungen([ev for ev in bestand if ev['unbestimmt']])
-    for fund in etiketten_pruefen(a.lesart, modus='feld', nachschlagen=ereignis_nachschlag(
-            a.nr, eigene_ereignisse=bestand)):
-        print(etikett_hinweis(fund, 'Lesart'), file=sys.stderr)
     nummern.extend(ev['nummer'] for ev in bestand if ev['nummer'] is not None)
     if a.ersetzt:
         ziel = next((ev for ev in bestand if ev['nummer'] == int(a.ersetzt[1:])), None)
@@ -1025,8 +1029,22 @@ def _anhaengen(a):
         errors.append('Geheimnis-Prüfung: Versand gesperrt (Treffer nicht ausgegeben)')
     if errors:
         raise FormFehler(errors)
+    def etikett_melden():
+        # Zusatzpruefung erst nach Ausgabe/Versand samt Nachpruefung, nie im Nummernfenster.
+        try:
+            for fund in etiketten_pruefen(a.lesart, modus='feld', nachschlagen=ereignis_nachschlag(
+                    a.nr, eigene_ereignisse=bestand)):
+                print(etikett_hinweis(fund, 'Lesart'), file=sys.stderr)
+        except (Exception, SystemExit) as exc:
+            try:
+                grund = str(exc)
+            except Exception:
+                grund = type(exc).__name__
+            print('Etikett-Prüfung Lesart nicht gelaufen: ' + ' '.join(grund.splitlines()), file=sys.stderr)
+
     if a.trocken:
         print(body)
+        etikett_melden()
         return 0
     try:
         antwort = _api(['api', f'repos/{_repo()}/issues/{a.nr}/comments', '--method', 'POST', '--input', '-'],
@@ -1062,6 +1080,7 @@ def _anhaengen(a):
         raise UmgebungFehler(f'E{nummer} geschrieben, Kommentar {antwort["id"]}, '
                              'aber verändert gespeichert')
     print(f'E{nummer} angehängt, Kommentar {antwort["id"]}')
+    etikett_melden()
     return 0
 
 
