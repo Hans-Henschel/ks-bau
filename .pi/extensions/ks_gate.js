@@ -40,7 +40,7 @@ const ADAPTER_PATH = pathmod.join(__dirname, "..", "..", "scripts", "hooks", "pi
 
 // Quelle: OC-Kanal ks_gate_hook.js:98; gesunder Aufruf ca. 0,1 s (2026-12-29).
 const TIMEOUT_MS = 5000;
-// Quelle: Plan #6048 Vertrag 1; nur ohne Urteil erneut, insgesamt 5 + 20 = 25 s.
+// Quelle: Plan #6048 Vertrag 1; ohne gueltiges Urteil erneut, insgesamt 5 + 20 = 25 s.
 // Konsequenz: nach beiden Ausfaellen fail-closed, kein konfigurierbarer Durchlass.
 const RETRY_TIMEOUT_MS = 20000;
 
@@ -119,7 +119,11 @@ export default function ksGate(pi) {
 
     const payload = pickPayload(tool, args, cwd);
     const versuche = [rufeAdapter(payload, TIMEOUT_MS)];
-    if (!versuche[0].urteil) versuche.push(rufeAdapter(payload, RETRY_TIMEOUT_MS));
+    const erster = versuche[0];
+    if (!(erster.urteil && (erster.urteil.erlaubt === false ||
+          (erster.status === 0 && erster.urteil.erlaubt === true)))) {
+      versuche.push(rufeAdapter(payload, RETRY_TIMEOUT_MS));
+    }
     const { urteil, status } = versuche[versuche.length - 1];
     // Ausdrückliches Erlaubt-Urteil NUR bei Exit 0. Alles andere blockt, laut und mit Grund.
     if (status === 0 && urteil && urteil.erlaubt === true) {

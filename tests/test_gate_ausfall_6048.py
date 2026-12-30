@@ -1,6 +1,17 @@
 """#6048: Reminder gelesen/bestaetigt; CWD ist Ticket-Worktree.
 Muss-Abhaengigkeiten: ks_gate.js -> _pi_fakten/meta -> run_adapter/cmd_build
 -> build_node -> classify/entscheide. Neue Abhaengigkeiten: leer.
+Runde 4: Notwendigkeit muss. Betroffen: .pi/extensions/ks_gate.js,
+scripts/cli_adapter.py, scripts/build.py, scripts/eskalation.py und diese Tests.
+Abhaengigkeiten: Gate -> _pi_fakten/meta -> run_adapter/cmd_build ->
+build_node (sauber, unveraendert) -> classify/entscheide/nachbau_leer_lage.
+Neue externe Abhaengigkeiten: leer. Reminder gelesen und bestaetigt.
+Verify RED vor Fix: Erlaubnis ohne Exit 0 verhindert Wiederholung (Fund 5);
+Gate-Antwort mit Werkzeugfehler/Verbot laesst alten Beleg stehen (Fund 1);
+read loescht Schreibausfall bzw. verdraengt ihn (Fund 4); fehlende Meldung
+verliert Beleg und wechselt Modell (Fund 3); Ausfall verdeckt TEST_ROT und
+bricht leeren Nachbau ab (Fund 2). Neue Warteprobe: einmal 2 s Timeout,
+Attrappe druckt Erlaubnis vor 30 s Schlaf; sonst reine Zustandsproben.
 Runde 3, betroffene Dateien: scripts/cli_adapter.py, scripts/eskalation.py,
 scripts/graph_prototype_w_graph2.py, tests/test_gate_ausfall_6048.py.
 Abhaengigkeiten: _pi_fakten -> Werkzeug-Beleg; build_node -> Plan-Pruefwert;
@@ -71,6 +82,12 @@ antwort = antworten[min(n, len(antworten) - 1)]
 if antwort == 'HAENGT':
     # H2: die Wartezeit IST der gepruefte Fehler, keine Synchronisation.
     time.sleep(30)
+elif antwort == 'ERLAUBT_HAENGT':
+    print('{"erlaubt":true}', flush=True)
+    time.sleep(30)  # H2: gerade das fehlende saubere Ende wird geprueft.
+elif antwort == 'ERLAUBT_EXIT_1':
+    print('{"erlaubt":true}', flush=True)
+    raise SystemExit(1)
 else:
     print(antwort)
     if antwort.startswith('{') and json.loads(antwort).get('erlaubt') is False:
@@ -86,7 +103,7 @@ gate({on: (name, fn) => {handler = fn;}});
 console.log(JSON.stringify((await handler(
     {toolName:'read',input:{path:'normal.txt'}}, {cwd:process.cwd()})) ?? null));
 """, encoding="utf-8")
-    result = subprocess.run(["node", str(runner)], capture_output=True, text=True,
+    result = subprocess.run(["node", str(runner)], capture_output=True, encoding="utf-8",
                             stdin=subprocess.DEVNULL, timeout=15, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout), int((hooks / "anzahl").read_text())
@@ -126,9 +143,10 @@ def _ende(fakten, text=MARKE, tool="read", **kw):
                       result={"content": [{"type": "text", "text": text}]}, **kw), fakten)
 
 
-def _build(monkeypatch, tmp_path, fakten, extra_meta=None):
-    roh = build.BUILD_BEGIN + json.dumps({"files": [], "bericht": MARKE,
-        "meldung_art": "blockiert", "werkzeug_ausfall": MARKE}) + build.BUILD_END
+def _build(monkeypatch, tmp_path, fakten, extra_meta=None, roh=None):
+    if roh is None:
+        roh = build.BUILD_BEGIN + json.dumps({"files": [], "bericht": MARKE,
+            "meldung_art": "blockiert", "werkzeug_ausfall": MARKE}) + build.BUILD_END
     meta = dict(fakten.meta(), returncode=0)
     if extra_meta:
         meta.update(extra_meta)
@@ -146,7 +164,100 @@ def _build(monkeypatch, tmp_path, fakten, extra_meta=None):
         with contextlib.redirect_stdout(out):
             rc = build.cmd_build(args)
     assert rc == 3
-    return json.loads(out.getvalue())
+    return json.loads(out.getvalue()) if out.getvalue().strip() else None
+
+
+@pytest.mark.parametrize("erste,zweite", [
+    ("ERLAUBT_HAENGT", '{"erlaubt":true}'),
+    ("ERLAUBT_EXIT_1", '{"erlaubt":true}'),
+    ("ERLAUBT_EXIT_1", '{"erlaubt":false,"grund":"verboten"}'),
+])
+def test_erlaubnis_ohne_sauberes_ende_wird_wiederholt(tmp_path, erste, zweite):
+    result, anzahl = _gate(tmp_path, [erste, zweite])
+    assert anzahl == 2
+    if json.loads(zweite)["erlaubt"]:
+        assert result is None
+    else:
+        assert result["block"] is True
+        assert result["reason"].startswith("KS-Pi-Wächter:")
+        assert "verboten" in result["reason"]
+
+
+@pytest.mark.parametrize("antwort", [
+    {"isError": True, "durationMs": 1, "text": "pytest rot"},
+    {"isError": True, "text": "KS-Pi-Wächter: verboten"},
+    {"isError": False, "text": "ok"},
+])
+@pytest.mark.parametrize("tool", ["write", "edit", "bash", "powershell", "read"])
+def test_gate_antwort_loescht_beleg(tool, antwort):
+    fakten = ca._LaufFakten("pi")
+    _ende(fakten, tool=tool, isError=True)
+    assert fakten.meta()["werkzeug_ausfall"] == MARKE
+    _ende(fakten, tool=tool, **antwort)
+    assert "werkzeug_ausfall" not in fakten.meta()
+
+
+@pytest.mark.parametrize("tool", ["write", "edit", "bash", "powershell"])
+@pytest.mark.parametrize("read_ausfall_zuerst", [False, True])
+def test_read_loescht_schreib_ausfall_nicht(tool, read_ausfall_zuerst):
+    fakten = ca._LaufFakten("pi")
+    if read_ausfall_zuerst:
+        _ende(fakten, text=MARKE + " read", isError=True)
+    _ende(fakten, text=MARKE + " schreiben", tool=tool, isError=True)
+    if not read_ausfall_zuerst:
+        _ende(fakten, text=MARKE + " read", isError=True)
+    assert fakten.meta()["werkzeug_ausfall"] == MARKE + " schreiben"
+    _ende(fakten, text="ok", isError=False, durationMs=1)
+    assert fakten.meta()["werkzeug_ausfall"] == MARKE + " schreiben"
+    _ende(fakten, text="ok", tool=tool, isError=False, durationMs=1)
+    assert "werkzeug_ausfall" not in fakten.meta()
+
+
+@pytest.mark.parametrize("commits", [0, 1])
+def test_ausfall_ohne_bauer_meldung_wird_wiederholt(monkeypatch, tmp_path, commits):
+    fakten = ca._LaufFakten("pi")
+    roh = "Ich kann nicht schreiben, die Werkzeuge sind blockiert."
+    assert _build(monkeypatch, tmp_path, fakten, roh=roh) is None
+    _ende(fakten, tool="write", isError=True)
+    obj = _build(monkeypatch, tmp_path, fakten, roh=roh)
+    assert obj["werkzeug_ausfall"] == MARKE
+    assert "meldung" not in obj
+    state = _state(bau_commits=commits, build_cli="pi", test_returncode=0)
+    state.update(_build_node_mit_stdout(monkeypatch, state, 3, json.dumps(obj)))
+    assert not state.get("bau_meldung")
+    result = _eskalieren(monkeypatch, state)
+    if commits:
+        assert _situation(result) == "GRUEN"
+        assert not result.get("abbruch_grund")
+    else:
+        assert _situation(result) == "BAU_WERKZEUG_AUSFALL"
+        assert result["naechstes_ziel"] == "bauen"
+        assert result["versuche_infra"] == 1
+        assert not result.get("bau_wechsel_ausschluss")
+        assert not result.get("modell_wechsel")
+        state.update(result)
+        second = _eskalieren(monkeypatch, state)
+        assert _situation(second) == "BAU_WERKZEUG_AUSFALL"
+        assert MARKE in second["abbruch_grund"]
+
+
+@pytest.mark.parametrize("vorrunde", [
+    {"situation": "TEST_ROT"}, {"situation": "BAU_FEHLER", "quelle": "test"},
+])
+def test_leerer_nachbau_nach_ausfall(monkeypatch, vorrunde):
+    state = _state(bau_commits=0, versuche_inhalt=1, test_returncode=0,
+                   eskalation_log=[vorrunde])
+    first = _kette(monkeypatch, state)
+    assert _situation(first) == "BAU_WERKZEUG_AUSFALL"
+    state.update(first)
+    result = _kette(monkeypatch, state, belegt=False, art="leer")
+    assert es.nachbau_leer_lage(state)
+    assert _situation(result) == "NACHBAU_LEER"
+    assert not result.get("abbruch_grund")
+    # Wie test_wfix2_beispiele: ende ist kein Ruecksprung; echte Route pruefen.
+    assert result["naechstes_ziel"] == "ende"
+    state.update(result)
+    assert gp.route_nach_test(state) == "pruefen_node"
 
 
 def test_beleg_nur_aus_geblocktem_aufruf(monkeypatch, tmp_path):

@@ -1535,7 +1535,8 @@ def nachbau_leer_lage(state):
     Nur handgebaute/alte Zustaende ohne Schluessel gelten laut Korrektur 2
     als leer (unveraenderte Abnahme-Beispiele); build_node setzt ihn immer.
     """
-    log = state.get("eskalation_log") or []
+    log = [eintrag for eintrag in (state.get("eskalation_log") or [])
+           if eintrag.get("situation") != "BAU_WERKZEUG_AUSFALL"]
     return (state.get("build_returncode") == BAU_EX_ENVELOPE
             and bool(state.get("bau_meldung"))
             and state.get("bau_meldung_art", "leer") == "leer"
@@ -1584,10 +1585,10 @@ def classify(state, pruef_report=None, quelle="pruefung"):
             return Situation.BAU_KONTINGENT
         ohne_quittung = bau_ergebnis_vorhanden(state)
         if state.get("build_returncode") == BAU_EX_ENVELOPE:
+            belegt = bool(state.get("bau_werkzeug_ausfall"))
+            if belegt and not _commit_in_runde(state):
+                return Situation.BAU_WERKZEUG_AUSFALL
             if state.get("bau_meldung"):
-                belegt = bool(state.get("bau_werkzeug_ausfall"))
-                if belegt and not _commit_in_runde(state):
-                    return Situation.BAU_WERKZEUG_AUSFALL
                 ergebnis_werten = (_commit_in_runde(state)
                                    and (belegt or state.get("bau_meldung_art") == "leer"))
                 if not ergebnis_werten:
