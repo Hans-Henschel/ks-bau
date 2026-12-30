@@ -173,6 +173,92 @@ def test_auf_weg_wird_nur_im_geruhten_zustand_angenommen(tmp_path, monkeypatch, 
     assert [_g(r, "for-each-ref", "refs/heads") for r in (w.haupt, w.klon)] == zweige
 
 
+class SkriptInKsBau(WechselWelt):
+    """Das Skript laeuft aus dem ks-bau-Repo: ROOT meint den Klon, nicht das Papier-Repo. Von Hand oder per
+    `git worktree add` angelegte Code-Ordner fuehrt Orca wie im echten Betrieb."""
+
+    def git(self, *args, cwd=ot.ROOT, erlaubt=(0,), **kw):
+        cwd = self.klon if Path(cwd) == Path(ot.ROOT) else Path(cwd)
+        ergebnis = ot.Naht.git(self, *args, cwd=cwd, erlaubt=erlaubt, **kw)
+        if args[:2] == ("worktree", "add"):
+            ziel = Path(args[4] if args[2] == "-b" else args[2])
+            if cwd == self.klon:
+                self.ziele.append((ziel, self.zweig))
+            else:
+                self.kinder[ziel] = {"id": "kind::" + str(ziel), "path": str(ziel),
+                                     "branch": "refs/heads/" + self.zweig, "repoId": self.repo_id(self.haupt),
+                                     "childWorktreeIds": [], "parentWorktreeId": None}
+        return ergebnis
+
+
+def _abbruch_beim_code_zweig(w):
+    _g(w.klon, "branch", PAPIER_ZWEIG)
+
+
+def _abbruch_beim_code_ordner(w):
+    ordner = w.basis_dir / "2700"
+    _g(w.klon, "worktree", "add", "-b", PAPIER_ZWEIG, str(ordner))
+    w.ziele.append((ordner, PAPIER_ZWEIG))
+
+
+def _abbruch_beim_papier_ordner(w):
+    ordner = w.ablage / "kalter-stern" / "2700"
+    _g(w.haupt, "worktree", "add", str(ordner), PAPIER_ZWEIG)
+    w.kinder[ordner] = {"id": "kind::" + str(ordner), "path": str(ordner), "branch": "refs/heads/" + PAPIER_ZWEIG,
+                        "repoId": w.repo_id(w.haupt), "childWorktreeIds": [], "parentWorktreeId": None}
+
+
+@pytest.mark.parametrize("abbruch", [_abbruch_beim_code_zweig, _abbruch_beim_code_ordner,
+                                     _abbruch_beim_papier_ordner],
+                         ids=["code-zweig", "code-ordner", "papier-ordner"])
+def test_wechsel_nach_abbruch_wird_zu_ende_gefuehrt(tmp_path, monkeypatch, capsys, abbruch):
+    """Gefangener Fehler: nach einem Abbruch bei Code-Zweig, Code-Ordner oder Papier-Ordner fuehrt kein Befehl
+    weiter."""
+    w = SkriptInKsBau(tmp_path, monkeypatch)
+    kopf, dateien = _papier_zweig(w, "lokal-voraus")
+    abbruch(w)
+    zweige = _g(w.klon, "for-each-ref", "--format=%(refname)", "refs/heads").split()
+    if abbruch is _abbruch_beim_code_zweig:                      # ohne `--weg`: Abbruch nennt den Weg weiter
+        assert ot.main(["auf", "2700"], naht=w) != 0
+        aus = capsys.readouterr()
+        assert "auf 2700 --weg ks-bau" in aus.out + aus.err, aus
+
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+
+    code, papier = w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"
+    for ordner in (code, papier):
+        assert _g(ordner, "rev-parse", "--abbrev-ref", "HEAD").strip() == PAPIER_ZWEIG
+    assert _g(code, "remote", "get-url", "origin").strip().endswith("ks-bau.git")
+    assert _g(papier, "rev-parse", "HEAD").strip() == kopf
+    assert all((papier / d).is_file() for d in dateien)
+    danach = _g(w.klon, "for-each-ref", "--format=%(refname)", "refs/heads").split()
+    assert danach == sorted({*zweige, "refs/heads/" + PAPIER_ZWEIG})
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()        # vollstaendig: wie `auf <nr>`
+
+
+def _papier_anderswo(w):
+    _zweig_woanders_ausgecheckt(w)
+
+
+def _papier_verwaist(w):
+    _zweig_woanders_ausgecheckt(w)
+    (w.ablage.parent / "woanders").rename(w.ablage.parent / "weggeschoben")
+
+
+@pytest.mark.parametrize("vorher", [_papier_anderswo, _papier_verwaist], ids=["anderswo", "verwaist"])
+def test_wechsel_liest_beide_repos_vor_jeder_wirkung(tmp_path, monkeypatch, capsys, vorher):
+    """Gefangener Fehler: der Papier-Zweig ist anderswo registriert, der Code-Ordner entsteht trotzdem."""
+    w = SkriptInKsBau(tmp_path, monkeypatch)
+    _papier_zweig(w, "nur-lokal")
+    vorher(w)
+
+    assert ot.main(AUF, naht=w) != 0
+
+    aus = capsys.readouterr()
+    assert "nur ohne Ordner" in aus.out + aus.err, aus
+    assert not w.angelegt_worden() and not (w.basis_dir / "2700").exists()
+
+
 def _vermerk(nr, zeit, ks_bau):
     paar = "ticket/%s-x@%s" % (nr, "a" * 40)
     paare = "%s ks-bau:%s" % (paar, paar) if ks_bau else paar

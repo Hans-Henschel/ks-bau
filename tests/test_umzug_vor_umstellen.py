@@ -416,6 +416,7 @@ def test_vorschlag_nach_ausfall_nicht_erneut_neu(ort, tmp_path, monkeypatch):
     """Gefangener Fehler: faellt ein Ticket einen Lauf lang aus, erscheint sein Vorschlag danach erneut als neu."""
     from tests import test_worker_urteile as tu
     from tests import test_worker_vorschlaege as tw
+    import worker_ablage as wa
     dach = ordner(ort, "Bau_System.worktrees")
     tickets, prs = tw.welt()
     repo = tu.ort.__wrapped__(tmp_path / "starter")
@@ -431,10 +432,17 @@ def test_vorschlag_nach_ausfall_nicht_erneut_neu(ort, tmp_path, monkeypatch):
 
     _, _, erster = bericht(None)
     assert "- #101 " in erster
+
+    def fall_101():
+        return [f for f in wa.faelle_lesen("vorschlaege") if json.loads(f["schluessel"])[0].startswith("101:")]
+
+    erledigt, = fall_101()
+    wa.fall_erledigt("vorschlaege", {"kennung": json.loads(erledigt["schluessel"])[0]})
     doppelt = ordner(ort, "ks-bau", "101")
     ordner(dach, "101")
     daten, _, zweiter = bericht(erster)
     assert daten["ausgefallen"] == [101] and "- #101 " not in zweiter, zweiter
+    assert [f["offen"] for f in fall_101()] == [0]                # der Ausfall oeffnet keinen erledigten Fall
     os.rmdir(doppelt)
     os.rmdir(dach / "101")
     daten, fake, dritter = bericht(zweiter)

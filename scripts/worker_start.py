@@ -2296,7 +2296,8 @@ def starten(routine, trocken=False, *, root=None, main_root=None, aussen=None, h
             offene_faelle = [{"kennung": "%s:%s:%s" % (r["vorschlag"]["nr"], r["vorschlag"]["art"],
                                                       r["vorschlag"]["pruefsumme"]),
                               "text": "#%s %s" % (r["vorschlag"]["nr"], r["vorschlag"]["art"])}
-                             for r in zeilen if r["urteil"] in ("ja", "unklar")]
+                             # "behalten" traegt nur den Merker: als Fall gemeldet oeffnete er einen erledigten wieder
+                             for r in zeilen if r["urteil"] in ("ja", "unklar") and r["status"] != "behalten"]
             modell = name
         else:
             vorher, bekannte, merkstand = letzter_bericht(aussen, routine, mit_stand=True)
