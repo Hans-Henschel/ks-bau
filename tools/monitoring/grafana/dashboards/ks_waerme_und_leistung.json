@@ -21,7 +21,7 @@
       "id": 11, "title": "CPU-Temperatur", "type": "timeseries",
       "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8},
       "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
-      "targets": [{"expr": "ohm_cpu_celsius{job=\"sensoren\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|CPU Package\"} > 0", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "targets": [{"expr": "max by (job, instance) (ohm_cpu_celsius{job=\"sensoren\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|Core \\\\(Tctl\\\\)|Core \\\\(Tdie\\\\)|CPU Package\"}) > 0", "legendFormat": "CPU", "refId": "A"}],
       "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
     },
     {
@@ -71,7 +71,7 @@
       "id": 21, "title": "CPU-Temperatur", "type": "timeseries",
       "gridPos": {"x": 0, "y": 30, "w": 24, "h": 8},
       "datasource": {"type": "prometheus", "uid": "ks-prometheus"},
-      "targets": [{"expr": "ohm_cpu_celsius{job=\"sensoren_mini\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|CPU Package\"} > 0", "legendFormat": "{{sensor}}", "refId": "A"}],
+      "targets": [{"expr": "max by (job, instance) (ohm_cpu_celsius{job=\"sensoren_mini\", sensor=~\"Core \\\\(Tctl/Tdie\\\\)|Core \\\\(Tctl\\\\)|Core \\\\(Tdie\\\\)|CPU Package\"}) > 0", "legendFormat": "CPU", "refId": "A"}],
       "fieldConfig": {"defaults": {"unit": "celsius"}, "overrides": []}
     },
     {

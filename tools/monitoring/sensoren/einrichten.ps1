@@ -19,6 +19,8 @@ $PawnIoMindestens = [version]'2.0'
 # Selbstpruefung: 90 s = 6 Abfrage-Takte zu je 15 s; danach Abbruch mit Grund.
 $PruefSekunden = 90
 $TaktSekunden = 15
+# Windows loescht einen Dienst verzoegert: so lange warten, danach Abbruch (Setzung).
+$LoeschSekunden = 15
 
 function Get-KonfigText {
     param([string]$LauschName, [string]$SammelstellenAdresse)
@@ -59,8 +61,8 @@ function Get-FehlendeWerte {
         $merkmale = $Matches[2]
         $wert = [double]::Parse($Matches[3], [Globalization.CultureInfo]::InvariantCulture)
         if (-not ($wert -gt 0)) { continue }
-        # "Distance to TjMax" (Intel) ist der Abstand zur Grenze, keine Temperatur.
-        if ($reihe -eq 'ohm_cpu_celsius' -and $merkmale -notmatch 'Distance to TjMax') { $temperatur = $true }
+        # Dieselben Fuehler wie in der Ansicht ks_waerme_und_leistung.json.
+        if ($reihe -eq 'ohm_cpu_celsius' -and $merkmale -match 'sensor="(Core \(Tctl/Tdie\)|Core \(Tctl\)|Core \(Tdie\)|CPU Package)"') { $temperatur = $true }
         if ($reihe -eq 'ohm_cpu_watts' -and $merkmale -match 'sensor="(Package|CPU Package)"') { $leistung = $true }
     }
     if (-not $temperatur) { 'CPU-Temperatur' }
@@ -108,11 +110,15 @@ function Remove-DienstUndRegel {
             & sc.exe stop $DienstName | Out-Host
             & sc.exe delete $DienstName | Out-Host
         }
-        if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
-            Write-Warning "Der Dienst $DienstName ist noch eingetragen (services.msc pruefen)."
-        }
     }
     Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $ende = (Get-Date).AddSeconds($LoeschSekunden)
+    while (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -ge $ende) {
+            throw "Der Dienst $DienstName ist nach $LoeschSekunden s noch eingetragen: services.msc schliessen, dann einrichten.ps1 -Entfernen."
+        }
+        Start-Sleep -Seconds 1
+    }
 }
 
 function Wait-Fuehlerwerte {
@@ -189,9 +195,14 @@ function Invoke-Einrichtung {
         if ($LASTEXITCODE -ne 0) { throw "sc.exe failure: Exit-Code $LASTEXITCODE" }
         Wait-Fuehlerwerte -Adresse "http://${LauschName}:$Port/metrics"
     } catch {
-        Write-Output "Einrichtung gescheitert, Dienst und Firewall-Regel werden entfernt. Grund: $($_.Exception.Message)"
-        Remove-DienstUndRegel -Ordner $ordner
-        throw
+        $fehler = $_
+        Write-Output "Einrichtung gescheitert, Dienst und Firewall-Regel werden entfernt. Grund: $($fehler.Exception.Message)"
+        try {
+            Remove-DienstUndRegel -Ordner $ordner
+        } catch {
+            Write-Warning "Aufraeumen unvollstaendig: $($_.Exception.Message)"
+        }
+        throw $fehler
     }
     Write-Output "Fertig: http://${LauschName}:$Port/metrics liefert CPU-Temperatur und CPU-Leistung."
 }

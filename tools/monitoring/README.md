@@ -174,6 +174,7 @@ Ohne Internet: `-Paket <Datei>` mit dem Paket `OhmGraphite-0.38.0.zip`; die Prü
 **Einmalig auf der Sammelstelle: die zwei Jobs übernehmen** (PowerShell als Administrator). Nur der Block zwischen den Markern wird angehängt; die laufende Datei wird nie aus der Vorlage neu geschrieben, weil ihr Regel-Pfad abweichen kann. Voraussetzung: `scrape_configs` ist der letzte Abschnitt der laufenden Datei.
 
 ```powershell
+& {
 $ErrorActionPreference = 'Stop'
 $repo = '<Repo-Ordner>'
 $task = Get-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
@@ -186,15 +187,38 @@ $vorlage = [IO.File]::ReadAllText("$repo/tools/monitoring/prometheus/prometheus.
 $block = [regex]::Match($vorlage, '(?s)  # KS-SENSOREN-ANFANG.*?# KS-SENSOREN-ENDE').Value
 if (-not $block) { throw 'Marker-Block fehlt in der Vorlage: Abbruch' }
 $sicherung = "$konfig.vor-sensoren"
-Copy-Item -LiteralPath $konfig -Destination $sicherung
-[IO.File]::WriteAllText($konfig, $alt.TrimEnd() + "`n" + $block + "`n", (New-Object Text.UTF8Encoding $false))
-& $promtool check config $konfig
-if ($LASTEXITCODE -ne 0) { Copy-Item -LiteralPath $sicherung -Destination $konfig -Force; throw 'promtool: Fehler, Sicherung zurückgelegt' }
-function Restart-Prom { Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 10 }
+if (Test-Path -LiteralPath $sicherung) { throw "Sicherung $sicherung ist schon vorhanden: Abbruch" }
+if (-not (Test-Path -LiteralPath $promtool)) { throw "promtool fehlt: $promtool" }
+$pruefung = "$konfig.pruefung"
+try {
+    [IO.File]::WriteAllText($pruefung, $alt.TrimEnd() + "`n" + $block + "`n", (New-Object Text.UTF8Encoding $false))
+    & $promtool check config $pruefung
+    if ($LASTEXITCODE -ne 0) { throw 'promtool: Fehler, laufende Datei unverändert' }
+    Copy-Item -LiteralPath $konfig -Destination $sicherung
+    Copy-Item -LiteralPath $pruefung -Destination $konfig -Force
+} finally {
+    if (Test-Path -LiteralPath $pruefung) { Remove-Item -LiteralPath $pruefung }
+}
+function Restart-Prom { Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\' }
+function Wait-Prom {
+    $ende = (Get-Date).AddSeconds(180)
+    do {
+        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 'http://127.0.0.1:9090/-/ready' | Out-Null; return $true }
+        catch { Start-Sleep -Seconds 5 }
+    } while ((Get-Date) -lt $ende)
+    $false
+}
 Restart-Prom
-try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 'http://127.0.0.1:9090/-/ready' | Out-Null; 'Prometheus ist bereit.' }
-catch { Copy-Item -LiteralPath $sicherung -Destination $konfig -Force; Restart-Prom; throw 'Prometheus nicht bereit: Sicherung zurückgelegt und neu gestartet' }
+if (Wait-Prom) { 'Prometheus ist bereit.' }
+else {
+    Move-Item -LiteralPath $sicherung -Destination $konfig -Force
+    Restart-Prom
+    throw 'Prometheus nach 180 s nicht bereit: Sicherung zurückgelegt und neu gestartet'
+}
+}
 ```
+
+Den Block als Ganzes einfügen: jeder Abbruch beendet ihn. Eine vorhandene Sicherung `<Konfiguration>.vor-sensoren` wird nie überschrieben.
 
 Die Ansicht erscheint, sobald die veröffentlichte Fassung im Ordner liegt, den `provider.yaml` nennt.
 
@@ -205,7 +229,9 @@ Die Ansicht erscheint, sobald die veröffentlichte Fassung im Ordner liegt, den 
 - Port **4445** · README-Beispiel von OhmGraphite · ein Anschluss je Rechner. Auch mit `localhost` zeigt `netstat` `0.0.0.0:4445`; ob von außen erreichbar, ist ungemessen. Die Regel `KS-Sensoren` erlaubt nur die Sammelstelle; schon vorhandene andere Freigaben hebt sie nicht auf.
 - Abfrage alle **15 s** · `scrape_interval` der Vorlage · OhmGraphite liest die Fühler je Abfrage.
 - Selbstprüfung bis **90 s**, je Abruf höchstens **15 s** · Setzung (6 Abfrage-Takte) · danach Abbruch mit Grund.
-- Neustart des Dienstes **3×** nach je **60 s**, Zähler-Rücksetzung 1 Tag · Setzung · danach bleibt er aus, `up` = 0.
+- Neustart des Dienstes nach jedem Absturz nach **60 s** (Windows wiederholt die letzte Aktion), Zähler-Rücksetzung nach 1 Tag · Setzung · bis zum Neustart ist `up` = 0.
+- Löschen des Dienstes: bis **15 s** warten · Setzung (Windows löscht verzögert) · danach Abbruch, der Programm-Ordner bleibt.
+- Bereitschaft von Prometheus nach der Übernahme: bis **180 s**, Abfrage alle **5 s** · Setzung (beim Start werden bis zu 30 Tage Daten eingelesen) · danach wird die Sicherung zurückgelegt.
 - Protokoll täglich, **7** Dateien · `NLog.config` im Paket · Platz begrenzt.
 - **Last:** rund 0,5 s CPU-Zeit je 20 s und 146–156 MB Speicher · gemessen 2026-12-29 **ohne** Administrator-Rechte; mit Rechten ungemessen (Messweg: `process_cpu_seconds_total`, `process_working_set_bytes` der Jobs nach 10 min).
 

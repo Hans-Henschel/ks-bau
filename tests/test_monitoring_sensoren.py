@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +95,35 @@ def test_t6043_4_vorlage_sensor_jobs():
             "regex": "ohm_.*|process_cpu_seconds_total|process_working_set_bytes",
             "action": "keep",
         }]
+
+
+def test_t6043_6_selbstpruefung_und_ansicht_gleiche_fuehler(tmp_path):
+    """Faengt: Selbstpruefung meldet Erfolg, die Ansicht bleibt leer (andere Fuehler-Namen)."""
+    namen = {"Core (Tctl/Tdie)", "Core (Tctl)", "Core (Tdie)", "CPU Package"}
+
+    def fehlende(name):
+        messwerte = tmp_path / "metrics.txt"
+        messwerte.write_text(
+            f'ohm_cpu_celsius{{hardware="CPU",sensor="{name}",hw_instance="0"}} 41\n'
+            'ohm_cpu_watts{hardware="CPU",sensor="Package",hw_instance="0"} 30\n',
+            encoding="ascii",
+        )
+        lauf = powershell("-Command", f". '{SKRIPT}'; Get-FehlendeWerte -Text (Get-Content -Raw '{messwerte}')")
+        assert lauf.returncode == 0, lauf.stderr
+        return lauf.stdout.split()
+
+    if sys.platform == "win32":
+        assert fehlende("CCD1 (Tdie)") == ["CPU-Temperatur"]
+        for name in sorted(namen):
+            assert fehlende(name) == [], name
+
+    ansicht = json.loads(ANSICHT.read_text(encoding="utf-8"))
+    ausdruecke = [t["expr"] for p in ansicht["panels"] for t in p.get("targets", []) if "ohm_cpu_celsius" in t["expr"]]
+    assert len(ausdruecke) == 2
+    for ausdruck in ausdruecke:
+        assert ausdruck.startswith("max by (job, instance) ("), ausdruck
+        auswahl = re.search(r'sensor=~"([^"]*)"', ausdruck).group(1)
+        assert set(auswahl.replace("\\", "").split("|")) == namen
 
 
 def test_t6043_5_ansicht_cpu_nur_groesser_null():
