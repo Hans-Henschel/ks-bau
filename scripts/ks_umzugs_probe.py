@@ -592,7 +592,7 @@ def baue_umgebung(wurzel: str, weg: str, req_datei: str = None) -> dict:
             "pip check rc=%s" % (benutzt, p.returncode, "ja" if cfg else "nein", "ja" if im_ort else "nein", check_rc)}
 
 
-def zeile_7(abgleich_repo: str, wurzel: str, alt: list, codex: str, env: dict) -> dict:
+def zeile_7(abgleich_repo: str, wurzel: str, alt: list, codex: str, env: dict, vorlagen_repo=None) -> dict:
     """Zwei-Orte-Test (A11): `erzeugen` fuer zwei verschiedene Orte, Dateien nach Ersatz des Orts gleich."""
     baeume = []
     orte = []
@@ -600,7 +600,9 @@ def zeile_7(abgleich_repo: str, wurzel: str, alt: list, codex: str, env: dict) -
         ort = os.path.join(wurzel, n)
         os.makedirs(os.path.join(ort, wurzeln.HAUPTORDNER_NAME), exist_ok=True)
         ziel = os.path.join(wurzel, "ziel_" + n)
-        args = ["erzeugen", "--ort", ort, "--ziel", ziel, "--repo", abgleich_repo, "--codex-datei", codex, "--json"]
+        args = ["erzeugen", "--ort", ort, "--ziel", ziel, "--codex-datei", codex, "--json"]
+        if vorlagen_repo is not None:
+            args += ["--repo", vorlagen_repo]
         for a in alt:
             args += ["--alt-ort", a]
         k = _kind(os.path.join(abgleich_repo, "scripts", "ks_ort_abgleich.py"), args, env)
@@ -1173,6 +1175,8 @@ def probe(a) -> tuple:
             "arbeitsordner_original": orig_arbeit, "arbeitsordner_kopie": kopie_arbeit, "fremd_probe": fremd_quelle,
             "venv": None, "abgleich_geaendert": None}
     env = og.git_umgebung()
+    env.pop("REPO_ROOT", None)
+    env["KS_AUFTRAG_ORT"] = w_haupt  # Auch Zeile 7 liest die Vorlagen der Kopie, nicht des echten Systems.
     env["KS_SYSTEM_ORT"] = wegwerf         # NUR in der Umgebung der Kindprozesse (nie im Elternprozess)
     if sicher_ok:
         abgl = os.path.join(repo, "scripts", "ks_ort_abgleich.py")
@@ -1188,8 +1192,10 @@ def probe(a) -> tuple:
         _git(["add", "."], seed, pruefen=True)
         _git(_GIT_ID + ["commit", "-q", "-m", "Lokale Installations-Probe"], seed, pruefen=True)
         _git(["clone", "--bare", seed, quelle], probe_dir, pruefen=True)
-        basis = ["--ort", wegwerf, "--ziel", ziel, "--repo", repo, "--hauptordner", w_haupt, "--codex-datei", codex,
+        basis = ["--ort", wegwerf, "--ziel", ziel, "--hauptordner", w_haupt, "--codex-datei", codex,
                  "--ks-bau-url", quelle]
+        if a.repo is not None:
+            basis += ["--repo", repo]
         for x in alt:
             basis += ["--alt-ort", x]
         k1 = _kind(abgl, ["anwenden"] + basis + ["--ja-echt", "--json"], env)
@@ -1204,7 +1210,8 @@ def probe(a) -> tuple:
         z5, _erg = zeile_5(repo, wegwerf, alt, w_haupt, ziel, env)
         zeilen.append(z5)
         zeilen.append(_zeile("6", u["ok"], 1 if u["ok"] else 0, u["text"]))
-        zeilen.append(zeile_7(repo, os.path.join(probe_dir, "zwei"), alt, codex, env))
+        zeilen.append(zeile_7(repo, os.path.join(probe_dir, "zwei"), alt, codex, env,
+                              repo if a.repo is not None else None))
         zeilen += [zeile_8(ziel, wegwerf, alt), zeile_9(ziel, wegwerf, alt), zeile_10(ziel, wegwerf, alt),
                    zeile_10b(probe_dir, a.claude_projekte or ks_paths.claude_projects_dir(), orig_arbeit, kopie_arbeit)]
     else:
@@ -1609,7 +1616,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fremd-probe", default=None, help="Grundkopie eines Fremd-Projekts (nur gelesen); Vorgabe: das erste vorhandene")
     ap.add_argument('--ks-bau-ticket', default=None, help='ks-bau-Ticket-Ordner fuer Zeile 11; ohne Option: nein (nicht gelaufen)')
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort (mehrfach); Vorgabe: Ort des Hauptordners + Laufwerk")
-    ap.add_argument("--repo", default=None, help="Repo mit Skripten und Vorlagen; Vorgabe: Repo dieses Skripts")
+    ap.add_argument("--repo", default=None, help="Repo mit Skripten und Vorlagen; ohne Angabe: Skripte von hier, Vorlagen aus der Werkstatt")
     ap.add_argument("--claude-projekte", default=None, help="Claude-Projekte-Ordner (nur gelesen); Vorgabe: ks_paths")
     ap.add_argument("--venv-weg", choices=("auto", "uv", "venv"), default="auto", help="Umgebung (6): uv wenn vorhanden, sonst venv")
     ap.add_argument("--aufgabe-name", default=None, help="nachpruefen: Name der von Hans angelegten Probe-Aufgabe")

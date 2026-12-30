@@ -32,6 +32,29 @@ VORLAGEN = os.path.join(REPO, "tests", "fixtures", "worker_vorlagen")
 _GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
 
+# Naechster: test_ohne_vorlagen_bricht_laut_ab setzt bereits importierte Module voraus.
+# Nur dieser Test faengt die neue transitive Fremdpaket-Pflicht beim Programmstart.
+# V1: Kindprozess noetig, damit bereits geladene Module packaging nicht verdecken.
+def test_import_ohne_fremdpakete():
+    code = '''
+import importlib.abc
+import sys
+class OhnePackaging(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "packaging" or fullname.startswith("packaging."):
+            raise ModuleNotFoundError("packaging im Test nicht ladbar")
+sys.meta_path.insert(0, OhnePackaging())
+import scripts.ks_ort_abgleich
+import scripts.ks_umzugs_probe
+from scripts.worker_tafel import werkstatt_wurzel, werkstatt_pruefen
+'''
+    # 120 s wie der vorhandene Git-Helfer: ein haengender Import wird rot.
+    p = subprocess.run([sys.executable, '-S', '-c', code], cwd=REPO,
+                       capture_output=True, text=True, timeout=120,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_DIR")}
     # 120 s: bestehende Git-Testgrenze (ks_ort_git), haengender Prozess wird rot.
@@ -95,6 +118,91 @@ def _normiert(inhalt: bytes, ort) -> str:
     for form in sorted({str(ort), oa.ort_win(str(ort)), oa.ort_slash(str(ort)), json.dumps(str(ort))[1:-1]}, key=len, reverse=True):
         t = t.replace(form, "{O}")
     return t
+
+
+# Naechster: test_zwei_orte_unterscheiden_sich_nur_im_ort_0_bytes gibt --repo vor.
+# Plan U1 Beispiel 3: „benutzt jedes der vier die Fassung aus der Werkstatt“.
+def test_ohne_repo_kommen_vorlagen_vom_auftragsort(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from test_worker_werte_beispiele import _ortsabgleich
+    werkstatt = tmp_path / 'werkstatt'
+    monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
+    monkeypatch.setenv('REPO_ROOT', str(werkstatt))
+    neben = tmp_path / 'neben'
+    gesehen = {}
+    original_regeln, original_codex = oa.ueberwachung_dateien, oa.codex_trockenlauf
+    def regeln(ort, repo, laufwerke):
+        gesehen['regeln'] = os.path.realpath(repo)
+        return original_regeln(ort, repo, laufwerke)
+    def codex(repo, *args):
+        gesehen['codex'] = os.path.realpath(repo)
+        return original_codex(repo, *args)
+    monkeypatch.setattr(oa, 'ueberwachung_dateien', regeln)
+    monkeypatch.setattr(oa, 'codex_trockenlauf', codex)
+    ergebnis = _ortsabgleich(SimpleNamespace(werkstatt=werkstatt), neben, tmp_path, monkeypatch)
+    assert ergebnis and set(ergebnis.values()) == {'WERKSTATT'}
+    # Beide echten Leser laufen erfolgreich, obwohl die Werkstatt weder Regel
+    # noch Codex-Skript hat; Beispiel 3 prueft allein die Aufgaben-Dateien.
+    assert gesehen == {'regeln': os.path.realpath(neben), 'codex': os.path.realpath(neben)}
+    assert not (werkstatt / oa.PROM_REGELN_REL).exists()
+    assert not (werkstatt / 'scripts/codex_haken_einrichten.py').exists()
+    assert (tmp_path / 'abgleich/codex/trockenlauf.json').is_file()
+
+
+# Naechster: test_ohne_repo_kommen_vorlagen_vom_auftragsort hat am Soll-Ort
+# keine Vorlagen. Nur dieser Test faengt die alte Umgebung trotz Kopie am --ort.
+# R7 Punkt 1: „Hat der Hauptordner dieses Orts ein docs/worker, kommen die Vorlagen von dort“.
+@pytest.mark.parametrize('als_json', [False, True])
+def test_ort_mit_eigenen_vorlagen_geht_vor_alter_einstellung(
+        tmp_path, vorlagen_repo, codex_datei, monkeypatch, capsys, als_json):
+    ort = tmp_path / 'neu'
+    haupt = ort / 'Bau_System'
+    shutil.copytree(vorlagen_repo / 'docs', haupt / 'docs')
+    (tmp_path / 'alt').mkdir()
+    for p in (haupt / 'docs/worker').glob('*.task.xml'):
+        p.write_text(p.read_text(encoding='utf-8') + '<!-- KOPIE -->', encoding='utf-8')
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(tmp_path / 'alt'))
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(vorlagen_repo))
+    monkeypatch.setenv('REPO_ROOT', str(vorlagen_repo))
+    monkeypatch.setattr(oa, '_repo_vorgabe', lambda: str(vorlagen_repo))
+    ziel = tmp_path / 'ziel'
+    args = ['erzeugen', '--ort', str(ort), '--ziel', str(ziel),
+            '--codex-datei', codex_datei, '--alt-ort', str(tmp_path / 'alt')]
+    assert oa.main(args + (['--json'] if als_json else [])) == 0
+    ausgabe = capsys.readouterr().out
+    xml = list((ziel / 'aufgaben').glob('*.xml'))
+    assert xml and all('KOPIE' in p.read_text(encoding='utf-8') for p in xml)
+    if als_json:
+        assert os.path.samefile(json.loads(ausgabe)['vorlagen_repo'], haupt)
+    else:
+        assert str(haupt) in ausgabe
+
+
+# Naechster: Ortsvergleich oben; dort fehlen nie Vorlagen. Plan U1 Fallen:
+# „kein docs/worker, keine *.task.xml oder kein zeitplan.json“.
+@pytest.mark.parametrize('fehlt', ['worker', 'xml', 'zeitplan'])
+def test_ohne_vorlagen_bricht_laut_ab(tmp_path, fehlt):
+    worker = tmp_path / 'docs/worker'
+    if fehlt != 'worker':
+        worker.mkdir(parents=True)
+        if fehlt != 'xml':
+            (worker / 'probe.task.xml').write_text('{KS_SYSTEM_ORT}', encoding='utf-8')
+        if fehlt != 'zeitplan':
+            (worker / 'zeitplan.json').write_text('<Hauptordner>', encoding='utf-8')
+    with pytest.raises(oa.AbgleichFehler, match='Vorlage|zeitplan|docs/worker'):
+        oa.aufgaben_dateien(str(tmp_path), str(tmp_path / 'ort'))
+
+
+# Naechster: test_ohne_vorlagen_bricht_laut_ab, aber Vorlage vorhanden und Wert fehlt.
+# Plan U1 Fallen: „WorkerFehler wird zu AbgleichFehler“.
+def test_vorlage_mit_fehlendem_wert_ist_exit_2(tmp_path, vorlagen_repo, codex_datei, capsys):
+    p = vorlagen_repo / 'docs/worker/probe.task.xml'
+    p.write_text('{KS_SYSTEM_ORT} @@{UNBEKANNT}', encoding='utf-8')
+    a, b = _orte(tmp_path)
+    assert oa.main(list(map(str, _args('erzeugen', a, tmp_path / 'ziel', vorlagen_repo,
+                                     codex_datei, b)))) == 2
+    assert 'UNBEKANNT' in capsys.readouterr().err
+    assert not (tmp_path / 'ziel').exists()
 
 
 # --- A11: zwei Orte, ein Unterschied ----------------------------------------------------

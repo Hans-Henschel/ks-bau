@@ -22,8 +22,6 @@ import json
 import re
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
-from packaging.version import InvalidVersion, Version
-
 import ablage_zustand
 import worker_ablage as ablage
 from worker_ablage import WorkerFehler
@@ -191,6 +189,8 @@ def _melden(daten):
 
 def _versions_max(werte):
     """Hoechste Version nach PEP-440-Ordnung (1.2 > 1.2rc1); unlesbare Version = lauter Fehler."""
+    from packaging.version import InvalidVersion, Version
+
     def schluessel(wert):
         try:
             return Version(wert)
@@ -217,6 +217,8 @@ def _fix_ziel(eintrag):
     """
     behoben = eintrag.get("behoben_ab")
     if isinstance(behoben, list) and behoben:
+        from packaging.version import InvalidVersion, Version
+
         haupt = _haupt(eintrag.get("version"))
         if haupt is not None:
             # W13 E1: die KLEINSTE behebende Version in der Hauptversion des Pins; gibt es keine, die hoechste (Hauptsprung).
