@@ -9385,7 +9385,7 @@ KS_BAU_KENNUNG = "github.com/Hans-Henschel/ks-bau"
 
 
 def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, alt=False):
-    """#6080: Code aus ks-bau, ausser einem belegten Alt-Ticket im unveraenderten Dach.
+    """#6080: Code aus ks-bau; fuer belegte Alt-Tickets zaehlt jedes Dach.
 
     worktrees=None ist nur beim Start erlaubt: dann entscheidet der Schalter,
     und der Ziel-Code prueft selbst. Unbekannte oder gemischte Herkunft sperrt.
@@ -9402,7 +9402,11 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, alt=False):
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
         gefunden = {herkunft.get(e.get("repoId")) for e in (worktrees if worktrees is not None else [])
-                    if TicketOrdnerSuche.ist_fern_ticket(e, nr, klon)}
+                    if isinstance(e.get("branch"), str)
+                    and (ticket := TICKET_ZWEIG.fullmatch(e["branch"].removeprefix("refs/heads/")))
+                    and ticket[1] == str(nr) and e.get("hostId") == "local"
+                    and re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
+                                     e["path"].replace("\\", "/").rstrip("/"))}
         if not gefunden.issubset({KS_KENNUNG, KS_BAU_KENNUNG}) or len(gefunden) > 1:
             raise ValueError("Ticket-Herkunft unbekannt oder aus beiden Repos")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
