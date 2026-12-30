@@ -6752,7 +6752,7 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
     Nur an der Git-Grenze darf bei Ausfall lokal ohne Fetch verglichen werden.
     Jede verbleibende Leseluecke geht in den Vermerk; sie gibt niemals Raeumen frei.
     #6049: `papier_alt` belegt auch fuer Alt-Tickets aus ks-bau die Papier-Zweige auf origin;
-    `lesend` vergleicht ohne Fetch.
+    `lesend` (mit `ausfall=True`) vergleicht ohne Fetch und liefert jede Luecke als Text, nie als Fund.
     """
     fehler = []
 
@@ -6784,7 +6784,7 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
 
     for namen, cwd, zusatz in ((klon_zweige, {"cwd": klon}, " im ks-bau-Klon"), (zweige, {}, "")):
         if namen:
-            fetch = True if lesend else lesen("Zweig-fetch" + zusatz, "fetch", "origin", **cwd)
+            fetch = None if lesend else lesen("Zweig-fetch" + zusatz, "fetch", "origin", **cwd)
             if zustand == "OPEN" or zusatz:
                 for zweig in namen:
                     vergleichen(zweig, zweig + zusatz, cwd, fetch is not None)
@@ -6794,7 +6794,7 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
         if weg == "ks-bau" and klon.is_dir() and not klon_alt:
             seiten.append(("Code", klon))
         for seite, ordner in seiten:
-            fetch = True if lesend else lesen(f"{seite}-Zweig-fetch", "fetch", "origin", cwd=ordner)
+            fetch = None if lesend else lesen(f"{seite}-Zweig-fetch", "fetch", "origin", cwd=ordner)
             remote = lesen(f"{seite}-Zweige auf origin", "ls-remote", "--heads", "origin", f"ticket/{nr}-*", cwd=ordner)
             lokal_noetig = fetch is None or remote is None
 
@@ -6819,7 +6819,7 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
                 return unlesbar
 
             lokal_noetig = remote_vergleichen(remote) or lokal_noetig
-            if lokal_noetig:
+            if lokal_noetig and not lesend:
                 # Lokale Remote-Refs koennen auch nach Fetch veraltet sein (kein
                 # prune). Ihr negativer Vergleich bleibt immer eine Leseluecke.
                 lokal = lesen(f"{seite}-Zweige lokal ohne fetch", "for-each-ref", "--format=%(objectname) %(refname)",
@@ -7033,12 +7033,11 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
         if not frei and not lesend and not (praxis is not None and praxis.ausfall and not praxis.ordnerlos_ungeklaert):
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and papier_alt and zustand == "OPEN":
-        # #6049: derselbe Zweig-Befund wie im wirkenden Lauf, ohne Fetch; ein lokal unbekannter Commit sperrt ebenfalls.
-        try:
-            _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg,
-                                       ausfall=False, papier_alt=True, lesend=True)
-        except (Abbruch, OSError) as exc:
-            return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
+        # #6049: ohne Fetch ist "nicht in origin/main" nur eine Leseluecke (#5826), kein Fund.
+        luecken = _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg,
+                                             ausfall=True, papier_alt=True, lesend=True)
+        if luecken:
+            tor = "; ".join((_PRAXIS_FETCH_VORSCHAU + "; ".join(dict.fromkeys(luecken)), tor))
     if lesend and zustand == "OPEN":
         ort_text = f" am {ort}" if ort is not None else ""
         return "; ".join(filter(None, (

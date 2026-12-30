@@ -532,7 +532,9 @@ def test_6049_ungelandeter_papier_zweig_sperrt(tmp_path, monkeypatch, weg, quell
         w.p_branch = w.fern_papier = False
         w.spaeterer_zweig = ("orca", quelle)
     if lesend:
-        assert "Tor gesperrt" in _ende6049(w, True)
+        text = _ende6049(w, True)
+        # Ohne Fetch kein Fund: origin/main kann lokal veraltet sein (Audit 0cb245279862).
+        assert ot._PRAXIS_FETCH_VORSCHAU in text and w.zweig in text and "ungelandet" not in text
         assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
     else:
         with pytest.raises(ot.Abbruch, match="ungelandet|nicht belegbar|Exit 128"):
