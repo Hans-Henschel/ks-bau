@@ -24,7 +24,7 @@ Stärke und Freigabe des Nachfolgers können nach Hans-Entscheid vom Vorgänger 
 
 ### 2 · Positivliste und Karten-Freigabe sind zwei Bedingungen
 
-Die automatische Auswahl braucht beides: `scripts/model_registry.py` `alle_kandidaten` begrenzt die wählbare Menge; `scripts/gegencheck.py` `kandidaten_pruefer` verlangt darin die Karten-Freigabe `pruefung`. Beim automatischen Bauen liest `scripts/build.py` `_waehle_bau_modell` dieselbe Karte über `_bau_karte`; `_hat_bau_freigabe` akzeptiert `bau` oder `bau-aufsicht`.
+Die automatische Auswahl braucht beides: `scripts/model_registry.py` `alle_kandidaten` begrenzt die wählbare Menge; `scripts/gegencheck.py` `kandidaten_pruefer` verlangt darin die Karten-Freigabe `pruefung`. Beim automatischen Bauen liest `scripts/build.py` `_waehle_bau_modell` dieselbe Karte über `_bau_karte`; `modellkarte.hat_bau_freigabe()` akzeptiert zentral `bau` oder `bau-aufsicht`. Hersteller-Familien stammen allein aus `model_registry.hersteller()`; Ausfall bedeutet unbekannt und Ablehnung. Die Denkstufe kommt aus `eskalation.regel_denkstufe(cli, model)` nach `feedback_denkstufen_pruefer`: medium, DeepSeek high, Sol low, ohne medium die nächsthöhere Sprosse; agy-Namen tragen ihre Stufe. Ohne ausdrücklichen Effort gilt diese Regel auch für Gegencheck und Ersatz-Prüfer (smoke bleibt ohne Stufe). Die Stufenwahl startet keinen Prozess und liest keine zusätzliche Karte; ihre Auswirkung auf die Laufzeit ist ungemessen.
 
 Die Karte ist keine bloße Beschreibung: `scripts/modellkarte.py` `kategorie_quelle` verbindet Tabelle B mit Tabelle A über `basismodell` und liest Stärke sowie Freigaben. Form und Freigabe-Inhalt sind daher Teil des Maschinen-Vertrags.
 

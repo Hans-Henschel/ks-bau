@@ -79,7 +79,7 @@ ROLLEN_CLIS = ("opencode", "pi")
 # Der Schreiber liest nur Text → Prüfer-Liste. Der Ausführer muss Befehle in den
 # Kopien ausführen → Bauer-Liste: `eskalation.kandidaten("bauer")` lässt nur
 # Modelle mit Bau-Freigabe (`bau`/`bau-aufsicht`, dieselbe Definition wie
-# `build._hat_bau_freigabe`) durch (`eskalation.py:715-728`), also genau die
+# `modellkarte.hat_bau_freigabe`) durch (`eskalation.py:715-728`), also genau die
 # Runner, die mit Werkzeug-Rechten auf Code laufen dürfen.
 SCHREIBER_SLOT = "pruefer"
 AUSFUEHRER_SLOT = "bauer"

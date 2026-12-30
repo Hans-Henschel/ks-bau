@@ -5,7 +5,7 @@
 W-ADAPTER-ESK-W3 (Bauplan `W-NEU-ADAPTER-ESKALATION-1` Fassung 16, Hans-Bau-Go
 2026-08-06). Bis hierher fielen alle Modell-Entscheidungen gegen VIER von Hand
 getippte Tabellen im Code (B17): die damalige Gegencheck-Paarliste /
-`gegencheck.MODEL_FAMILIE` / die damalige Eskalations-Aufrufliste /
+die fruehere Gegencheck-Praefixliste / die damalige Eskalations-Aufrufliste /
 `model_scores.MODEL_META`. Gemessen am 2026-08-06 waren
 davon nur noch 10 von 22 kuratierten Namen im Konto vorhanden, 9 zeigten ins Leere
 und 19 erreichbare Modelle waren unbekannt — darunter alle vier Kimi-Modelle.
@@ -205,7 +205,7 @@ HERSTELLER_BELEGT = {
     "opencode/deepseek-v4-flash-free": (
         "deepseek",
         "Modellname traegt den Hersteller; deckungsgleich mit der bisherigen "
-        "Praefix-Erkennung in gegencheck.MODEL_FAMILIE",
+        "Historischer Beleg: Gegencheck-Praefix-Erkennung (heute hier zentral)",
     ),
     # Ticket #3126 E2-B/E5: Gemini 4 Neon ueber agy (Hans 2026-12-03); Gemini 3.8
     # Flash ausgetragen (Hans 2026-12-04, agy 1.5.22 fuehrt es nicht mehr).
@@ -485,7 +485,7 @@ CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
 #:
 #: AUDIT-RUNDE 3 (2026-08-06, A-Blocker, angenommen): Vorher standen hier auch
 #: `gpt`/`glm`/`kimi`/`gemini`/`deepseek` — uebernommen aus der alten
-#: `MODEL_FAMILIE`, wo sie noetig waren, weil dort das Praefix ABGESCHNITTEN
+#: Gegencheck-Praefixliste, wo sie noetig waren, weil dort das Praefix ABGESCHNITTEN
 #: wurde. Dieses Modul schneidet nichts ab; die Eintraege konnten deshalb nur
 #: noch einen praefixlosen Namen wie `gpt-unbelegt` allein ueber seinen Namen zu
 #: "OpenAI" machen. Genau die Ableitung, die dieses Modul nicht macht.
@@ -556,10 +556,12 @@ def _kartenlisten():
     tabelle_a, tabelle_b = _kartentabellen.pruefe_tabellen(zeilen)
     basis = {s["basismodell"]: s for s in tabelle_a}
     familien = {}
+    herkunft = {}
     claude = set(CLAUDE_ALIASE)
     for satz in tabelle_b:
         urteil = basis[satz["basismodell"]]
         name = satz["model"]
+        herkunft.setdefault(name.lower(), set()).add(urteil["hersteller"])
         if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
             claude.add(name)
         if name in CLAUDE_ALIASE:
@@ -574,7 +576,7 @@ def _kartenlisten():
     freigegeben = frozenset(s["model"] for s in tabelle_b
                            if s["cli"] == "claude" and s["model"] not in CLAUDE_ALIASE
                            and _kartentabellen.freigaben(basis[s["basismodell"]]["freigabe"]))
-    return familien, tuple(sorted(claude)), gemessen, freigegeben
+    return familien, tuple(sorted(claude)), gemessen, freigegeben, herkunft
 
 
 # Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),
@@ -692,16 +694,18 @@ def hersteller(
          der Eintrag ist an Durchreicher UND Modell-ID gebunden.
       4. **Bewusst nicht offengelegt** (`HERSTELLER_NICHT_OFFENGELEGT`) -> `None`
          mit dem Grund, ebenfalls nur hinter dem belegten Durchreicher.
-      5. **Katalog-`family`** -> Familie, wenn das Feld ueber die belegte
+      5. **Modellkarte**: exakter Abrufname in Tabelle B, Hersteller aus A.
+         Unlesbare Karte -> `None` mit Grund, kein Raten.
+      6. **Katalog-`family`** -> Familie, wenn das Feld ueber die belegte
          Abbildungstabelle auf ein Hersteller-Haus zeigt.
-      6. **Durchreicher-Praefix ohne belegten Eintrag** -> `None`; der
+      7. **Durchreicher-Praefix ohne belegten Eintrag** -> `None`; der
          Modellname ist dort kein Beleg.
-      7. **Kein Praefix** -> Namens-Anfang (nur die Anthropic-Aliase der
+      8. **Kein Praefix** -> Namens-Anfang (nur die Anthropic-Aliase der
          Claude-CLI).
-      8. Nichts davon -> `(None, Grund)`. Der Aufrufer meldet laut
+      9. Nichts davon -> `(None, Grund)`. Der Aufrufer meldet laut
          (`recherche_meldung`), statt still auszusortieren.
 
-    (Schritte 2, 4 und 5 sind in den Audit-Runden 1-3 dazugekommen; der
+    (Schritte 2, 4 und 6 sind in den Audit-Runden 1-3 dazugekommen; der
     Docstring fuehrt sie seit Runde 3 vollstaendig — glm-5.2 C-Befund.)
     """
     anbieter, name = _teile(model_id)
@@ -740,6 +744,21 @@ def hersteller(
             return fam, quelle
         if voll in HERSTELLER_NICHT_OFFENGELEGT:
             return None, HERSTELLER_NICHT_OFFENGELEGT[voll]
+        try:
+            herkunft = _kartenbestand()[4]
+        except (OSError, ValueError, _kartentabellen.ModellkarteError) as exc:
+            return None, "Modellkarte unlesbar: %s" % exc
+        if voll in herkunft:
+            werte = herkunft[voll]
+            if len(werte) != 1:
+                return None, "Modellkarte: widerspruechliche Hersteller fuer %r: %s" % (
+                    voll, ", ".join(sorted(werte)))
+            familie = next(iter(werte))
+            if not _kartentabellen.hersteller_belegt(familie):
+                return None, "Modellkarte: Hersteller %r fuer %r nicht belegt" % (familie, voll)
+            return familie, (
+                "Modellkarte %s: exakter Abrufname %r in Tabelle B, Hersteller aus Tabelle A"
+                % (_kartentabellen._REFERENZ_PFAD, voll))
         fam, quelle = _katalog_family_hersteller(
             anbieter, name, katalog_pfad, katalog_daten=katalog_daten)
         if fam:
@@ -1168,7 +1187,7 @@ def katalog(pfad=None, melder=None):
     except Exception as exc:                                  # noqa: BLE001
         melder(
             "KATALOG-AUSFALL: %r nicht lesbar (%s) — Hersteller-Zuordnung der "
-            "Durchreicher eingeschraenkt; Claude-Namen kommen aus der Modellkarte." % (ziel, exc)
+            "Durchreicher eingeschraenkt." % (ziel, exc)
         )
         return None
 
@@ -1454,7 +1473,8 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
         ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
     # Karten-Namen allein beweisen keine antwortende Zugangsliste. Das leere
     # Ergebnis bleibt das Ausfall-Signal fuer gegencheck und eskalation.
-    inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
+    inventar = (claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten)
+                if "claude" not in gesperrt and katalog_daten is not None else None)
     if inventar is None and not any(
             modelle for cli, modelle in namen.items() if cli != "claude"):
         melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")

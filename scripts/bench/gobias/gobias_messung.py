@@ -1216,9 +1216,9 @@ def pr2_denkstufe(cli, modell, effort):
     Wert/Quelle/Konsequenz: `PR2_DENKSTUFEN_WEG`. `--effort` fehlt -> Abbruch;
     ein Wert ausserhalb der Leiter -> ValueError (eskalation.pruefe_effort);
     bei agy muss die Stufe im Modellnamen stehen UND zum gesendeten --effort
-    passen (ohne --effort gilt sonst die Startstufe `low`, eskalation.py:396).
+    passen. Die Regel-Stufe kommt allein aus eskalation.regel_denkstufe().
     """
-    import eskalation  # noqa: PLC0415 (Leiter + Startstufe, nur hier gebraucht)
+    import eskalation  # noqa: PLC0415 (Leiter + Regel-Stufe)
 
     weg = PR2_DENKSTUFEN_WEG.get(cli)
     if weg is None:
@@ -1228,9 +1228,9 @@ def pr2_denkstufe(cli, modell, effort):
     if effort is None or not str(effort).strip():
         raise Pr2Abbruch(
             "Denkstufe fehlt: --effort ist fuer jedes Vergleichs-Paar Pflicht "
-            "(%s, Leiter %s). Weglassen sendet die Startstufe %r "
-            "(eskalation.EFFORT_START) — bei agy widerspraeche das dem "
-            "Modellnamen." % (schalter, leiter, eskalation.EFFORT_START[cli]))
+            "(%s, Leiter %s). Regel-Stufe waere %r "
+            "(eskalation.regel_denkstufe); der Vergleich verlangt eine "
+            "ausdrueckliche Stufe." % (schalter, leiter, eskalation.regel_denkstufe(cli, modell)))
     effort = str(effort).strip()
     eskalation.pruefe_effort(cli, effort)
     if cli == "agy":
@@ -4419,7 +4419,7 @@ def cmd_abdichtung(args):
                   % (modell, "|".join(AGY_DENKSTUFEN)), file=sys.stderr)
             return 2
     else:
-        effort = args.effort or eskalation.EFFORT_START[cli]
+        effort = args.effort if args.effort is not None else eskalation.regel_denkstufe(cli, modell)
     try:
         ordner = getattr(args, "pruefgut_ordner", None)
         pruefgut = pr2_lade_pruefgut(1, belege=Path(ordner)) if ordner else pr2_lade_pruefgut(1)

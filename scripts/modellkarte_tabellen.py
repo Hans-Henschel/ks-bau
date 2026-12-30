@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Reiner Markdown-Tabellen-Leser der Modellkarte, ohne Registry-Abhaengigkeit."""
 import os
+import re
 from datetime import date
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -11,6 +12,16 @@ _REFERENZ_PFAD = os.path.join(
 
 
 _FREIGABEN = frozenset({"pruefung", "bau", "bau-aufsicht", "recon", "routing", "code-review"})
+_HERSTELLER_PLATZHALTER = frozenset({
+    "unknown", "unbekannt", "unbelegt", "tbd", "offen", "none", "null",
+    "na", "n-a", "stealth", "test",
+})
+
+
+def hersteller_belegt(wert):
+    """Kanonische Herstellerkennung, kein Platzhalter; kein Sachbeweis der Herkunft."""
+    return (isinstance(wert, str) and re.fullmatch(r"[a-z][a-z0-9-]*", wert) is not None
+            and wert not in _HERSTELLER_PLATZHALTER)
 
 
 class ModellkarteError(RuntimeError):
@@ -158,6 +169,12 @@ def pruefe_tabellen(zeilen, pfad=None):
             name = satz["basismodell"]
             if name not in basis:
                 raise ModellkarteError(f"Daten-Drift: basismodell '{name}' aus Tabelle B fehlt in Tabelle A")
+            urteil = basis[name]
+            if freigaben(urteil["freigabe"]) and not hersteller_belegt(urteil["hersteller"]):
+                raise ModellkarteError(
+                    f"Basismodell '{name}': Hersteller {urteil['hersteller']!r} nicht belegt; "
+                    "bei Freigabe mit Abrufnamen verlangt: [a-z][a-z0-9-]* "
+                    "(kleingeschriebene Kennung, kein Platzhalter)")
             paar = (satz["cli"], satz["model"])
             if not all(paar) or paar in gesehen:
                 raise ModellkarteError(f"Leerer/doppelter Abrufname: {paar}")

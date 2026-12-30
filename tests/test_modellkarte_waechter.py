@@ -75,11 +75,12 @@ def _paritaetskarte(clis):
         pfad = Path(ordner) / "karte.md"
         # #5536: Pflichtspalten klein/abstellgleis im Fixture nachziehen;
         # die Paritaetspruefung bleibt unveraendert (keine Abschwaechung).
+        # #5536 verlangt bei Freigabe eine Hersteller-Kennung; `test` ist als Platzhalter gesperrt.
         pfad.write_text(
             "| basismodell | hersteller | stärke | klein | freigabe |\n"
             "|---|---|---|---|---|\n"
-            "| Freies Modell | test | stark | — | pruefung |\n"
-            "| Ohne Freigabe | test | stark | — | — |\n\n"
+            "| Freies Modell | testhaus | stark | — | pruefung |\n"
+            "| Ohne Freigabe | testhaus | stark | — | — |\n\n"
             "| cli | model | basismodell | abstellgleis |\n|---|---|---|---|\n"
             + "".join(f"| {cli} | {cli}/route | Freies Modell | — |\n" for cli in clis)
             + "| opencode | nur/opencode | Ohne Freigabe | — |\n",

@@ -259,11 +259,12 @@ def _katalog_mit_opencode_go(tmp_path, models):
 
 
 def test_opencode_go_katalog_family_glm_wird_zai(tmp_path, monkeypatch):
+    # #5536: Katalog-Pfad mit unbekanntem Kartennamen pruefen; Karte hat Vorrang.
     pfad = _katalog_mit_opencode_go(tmp_path, {
-        "glm-5.3": {"family": "glm", "name": "GLM-5.3"},
+        "katalog-test-5536": {"family": "glm", "name": "Katalog-Test"},
     })
     monkeypatch.setattr(mr, "KATALOG_PFAD", pfad)
-    fam, quelle = mr.hersteller("opencode-go/glm-5.3")
+    fam, quelle = mr.hersteller("opencode-go/katalog-test-5536")
     assert fam == "zai"
     assert "family='glm'" in quelle
     assert "abgebildet auf zai" in quelle
@@ -298,7 +299,8 @@ def test_unbekannte_katalog_family_bleibt_ohne_familie(tmp_path, monkeypatch):
 
 def test_fehlender_katalog_bleibt_rueckfall_ohne_absturz(tmp_path, monkeypatch):
     monkeypatch.setattr(mr, "KATALOG_PFAD", str(tmp_path / "fehlt.json"))
-    fam, grund = mr.hersteller("opencode-go/glm-5.3")
+    # #5536: Ohne Katalog UND Karteneintrag bleibt der Hersteller unbelegt.
+    fam, grund = mr.hersteller("opencode-go/katalog-test-5536")
     assert fam is None
     assert "Durchreicher" in grund
 
@@ -606,10 +608,10 @@ def test_rueckfall_raet_nicht_bei_ausfall(monkeypatch):
     monkeypatch.setattr(mr, "hersteller", kaputt)
     assert gc.familie("opencode/gpt-unbelegt") is None
     assert gc.familie("opencode/big-pickle") is None
-    # Und der Rueckfall traegt weiter, wo das Praefix selbst der Beleg ist:
-    assert gc.familie("openai/gpt-5.6-sol") == "openai"
-    assert gc.familie("zai-coding-plan/glm-5.2") == "zai"
-    assert gc.familie("sonnet") == "anthropic"
+    # #5536: ohne die einzige Auskunft bleibt auch ein Anbieter-Konto unbekannt.
+    assert gc.familie("openai/gpt-5.6-sol") is None
+    assert gc.familie("zai-coding-plan/glm-5.2") is None
+    assert gc.familie("sonnet") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -650,8 +652,9 @@ def test_rueckfall_raet_auch_bei_alias_aehnlichen_namen_nicht(monkeypatch):
     monkeypatch.setattr(mr, "hersteller", kaputt)
     assert gc.familie("sonnet-junk") is None
     assert gc.familie("/sonnet") is None
-    assert gc.familie("sonnet") == "anthropic"
-    assert gc.familie("claude-opus-5") == "anthropic"
+    # #5536: auch echte Aliase duerfen die ausgefallene Auskunft nicht ersetzen.
+    assert gc.familie("sonnet") is None
+    assert gc.familie("claude-opus-5") is None
 
 
 # --------------------------------------------------------------------------- #
