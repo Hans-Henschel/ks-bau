@@ -415,6 +415,7 @@ def test_r12_bestaetiger_ohne_ticket_ist_benannte_holdoutpruefung(
     prompt = gc.prompt_mit_format(gesehen["auftrag"], pruef_art="holdout")
     assert gc.PROMPT_HOLDOUT_FUNDBESTAETIGUNG in prompt
     assert gc.PROMPT_AUDIT_TESTFRAGE not in prompt
+    assert gc.PROMPT_AUDIT_EINBETTUNG not in prompt
     assert gc.FREIGABE_PRUEF_ART["holdout"] == "audit"
 
 

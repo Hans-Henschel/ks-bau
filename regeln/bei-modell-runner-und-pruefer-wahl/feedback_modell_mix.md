@@ -25,7 +25,7 @@ Das Pattern ist orthogonal zu allen Disziplin-Regeln (Anti-Pflaster, Audit-Tor `
 | KONZEPT-Bau Klasse 4 (Architektur-Vorabklärung) | Konsequenz-Räsonnement |
 | Tool/Backend-Code Klasse 3 (neue Tools, Multi-File) | Cross-Domain-Reasoning, Schema-Konsistenz |
 | Recherche-Subagent (Capabilities, API-Doku) | Erste-Hand-Lesen + Zusammenfassung; Tiefe, wenn Bewertung dazukommt |
-| **Block-Auditor (`ks-code-auditor`)** | Disziplin-Anwendung, kein tiefes Reasoning nötig; Audit bei Kern-Auslöser nach `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md` |
+| **Block-Audit (Audit-Tor `WFB-AUDIT-02`)** | Disziplin-Anwendung, kein tiefes Reasoning nötig; Audit bei Kern-Auslöser nach `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md` |
 | **Mini-Welle Klasse 0 (PERSONA_FILE-Switch)** | 1-Zeilen-Edit, Form-Disziplin reicht |
 | **Pre-Welle-Cross-Grep durch Subagent (4 Greps + Tabelle)** | mechanisch, Schema folgt |
 | **Tier-1-Pre-Live-Smoke (8 Sandbox-Checks)** | Schema-Smoke, deterministisch |
@@ -83,3 +83,4 @@ Abgelöst am 2026-12-01, Grund: Kern `AGENTS.md:82 @ ed0034cdf1` („gleichberec
 Abgelöst am 2026-12-02 (W8), Grund: „Auditor-Pflicht“ nannte den Prüfweg nicht und ließ die Ausnahme des Kerns aus (`AGENTS.md:90 @ ae4eb260e0`: kein Audit für reinen Stand-Nachzug; Pflicht-Weg ist das Audit-Tor `WFB-AUDIT-02`, `ks-code-auditor` nur Zusatz, `regel_audit_tor_landung_abschluss:17`), alter Wortlaut: „(Anti-Pflaster, Auditor-Pflicht, Brief-Build) — die bleiben absolut,“
 Zusatz am 2026-12-02 (W8), Grund: `BAUKLASSEN.md` Kopf nennt sich nachgeordnetes Hilfsmittel („Bei Widerspruch gilt der Kern“); Klammer an die Zeile „bleibt autoritativ für Mechanik“ angefügt, kein Satz ersetzt.
 Abgelöst am 2026-12-02 (W8), Grund: F6/K: der Satz stand neben „Modell immer ausdrücklich gesetzt“ in derselben Zeile und widersprach dem Kern (`AGENTS.md:81 @ ad0999756e`); Messung: `grep -in model .claude/agents/*.md` gab 0 Treffer; alter Wortlaut: „Plugin-Subagent-Defaults mit eigenem Model-Frontmatter werden von der Werkzeug-Mechanik respektiert.“
+Abgelöst am 2026-12-30 (#3639 W-AR-7), Grund: die Auditor-Rolle liegt im Archiv des Papier-Repos, Prüfweg nach dem Bau ist das Audit-Tor `WFB-AUDIT-02`; alter Wortlaut: „**Block-Auditor (`ks-code-auditor`)**“

@@ -101,12 +101,6 @@
     "papier_verweis"
    ]
   },
-  ".opencode/agent/ks-code-auditor.md": {
-   "klasse": "(iii)",
-   "arten": [
-    "werkstatt_literal"
-   ]
-  },
   ".opencode/agent/ks-recon-historie.md": {
    "klasse": "(iii)",
    "arten": [
@@ -4298,7 +4292,6 @@
    "muster": "Text neutral, Agent-Specs, Plugin-Kommentare",
    "risiko": "Halt 4",
    "dateien": [
-    ".opencode/agent/ks-code-auditor.md",
     ".opencode/agent/ks-recon-historie.md",
     ".opencode/agent/ks-steuer.md",
     ".opencode/plugins/ks_wieder/index.js",

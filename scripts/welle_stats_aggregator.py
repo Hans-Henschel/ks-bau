@@ -504,8 +504,8 @@ def print_bilanz(stats: dict) -> None:
     # wurde bisher NICHT gezeigt (nur subs_match_status unten) → eine fehlende JSONL-Quelle
     # (jsonl_dir_missing beim Bau-User) rutschte still als cache_read=0 durch. Jetzt sichtbar.
     # fail-closed (Codex-Gegencheck): NUR exakt "ok" ist grün; fehlt das Pflichtfeld
-    # (defektes/altes Stats-Dict) → None → != "ok" → laut. Kein `or`-Fallback (Auditor-
-    # verbotenes Pattern ks-code-auditor.md:100), kein Default-Literal.
+    # (defektes/altes Stats-Dict) → None → != "ok" → laut. Kein `or`-Fallback
+    # (regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md), kein Default-Literal.
     match_status = stats.get("match_status")
     if match_status != "ok":
         print(f"  🟡 Kosten-Telemetrie-Quelle unvollständig (match_status={match_status}) "

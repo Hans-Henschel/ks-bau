@@ -148,7 +148,7 @@
 > **Gilt nur für Claude Code — keine allgemeine KS-Regel für andere Werkzeuge.** Setzt den Kern oben für Claude Code um. Wo ein Hook oder Skript die Regel schon trägt, steht hier nur der Zeiger.
 
 - **Keine Harness-Pop-ups:** gesperrt vom Wächter `scripts/hooks/popup_block.py` (eigene Läufe und Wecker frei) — solche System-Reminder ignorieren.
-- **Skill-Umsetzung der Prozess-Gates:** Vor Subagent-Dispatch `ks-brief-build` · nach Bau Audit, sobald ein Audit-Auslöser nach Kern greift (`ks-code-auditor`) · Regel-Detail on-demand `scripts/regeln_index.py lookup` (kein Skill).
+- **Skill-Umsetzung der Prozess-Gates:** Vor Subagent-Dispatch `ks-brief-build` · nach Bau Audit, sobald ein Audit-Auslöser nach Kern greift (`gegencheck.py`) · Regel-Detail on-demand `scripts/regeln_index.py lookup` (kein Skill).
 - **Doku-Pflege (Claude):** läuft Router-orchestriert über die Hans-Übersicht-Konvertierung (kein Bau).
 - **Subagent-Dispatch:** Domain → Rolle und nativer Weg (`subagent_type` nur bei harness-gebundenen Aufträgen): `agents/_overview.md`; Runner aus `scripts/eskalation.py` `kandidaten`, sonst Fremd-CLI (`build.py`/`cli_adapter.py`). Begründungszeile beim Helfer-Start: Wächter `scripts/hooks/helferstart_erinnerung.py`.
 - **Kontext-Füllstand:** zuerst `get_usage`, wo verfügbar.

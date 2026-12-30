@@ -615,7 +615,8 @@ def test_judge_adapter_run_error():
     assert f["adapter_status"] == "Timeout"
 
 
-def _run_check(native, fake_results, mit_stderr=False, pruef_art=None):
+def _run_check(native, fake_results, mit_stderr=False, pruef_art=None,
+               auftrag="Bitte diesen Diff pruefen.\n", gesendet=None):
     """cmd_check mit gemocktem run_adapter; (exit, report_dict) zurueck."""
     orig = gc.run_adapter
     seq = list(fake_results)
@@ -624,6 +625,13 @@ def _run_check(native, fake_results, mit_stderr=False, pruef_art=None):
     def fake_run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                          pid_melder=None, **kwargs):
         calls.append((cli, model))
+        if gesendet is not None:
+            # Auftrag und die darin bezeichneten Papierfassungen, wie ein
+            # Pruefer sie liest; der Papier-Ordner verschwindet nach dem Lauf.
+            auftragstext = Path(prompt_file).read_text(encoding="utf-8")
+            gesendet.append((auftragstext, "".join(
+                Path(z).read_text(encoding="utf-8") for z in auftragstext.splitlines()
+                if z.endswith("_prompt.txt") and Path(z).is_file())))
         # Ergebnis nach (cli,model) zuordnen, sonst der Reihe nach
         for r in seq:
             if r["cli"] == cli and r["model"] == model:
@@ -632,7 +640,7 @@ def _run_check(native, fake_results, mit_stderr=False, pruef_art=None):
 
     gc.run_adapter = fake_run_adapter
     tf = tempfile.NamedTemporaryFile("w", suffix="_prompt.txt", delete=False, encoding="utf-8")
-    tf.write("Bitte diesen Diff pruefen.\n")
+    tf.write(auftrag)
     tf.close()
     buf = io.StringIO()
     err = io.StringIO()
@@ -3892,6 +3900,7 @@ def test_audit_einwand_block_nur_bei_audit():
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_AUDIT_EINWAND_BLOCK + gc.PROMPT_AUDIT_WEG_ZEILE
         + gc.PROMPT_AUDIT_TESTFRAGE  # #3236 E9.2: neuer Audit-Auftragsblock
+        + gc.PROMPT_AUDIT_EINBETTUNG  # #3639 W-AR-10
         + gc.PROMPT_EINWAND_KLASSEN + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK
         + gc.PROMPT_AUDIT_BIS_URTEIL)  # #5971: ganz am Schluss, nur im Audit
     for art in (None, "plan", "kontra", "treue", "smoke"):
@@ -3900,6 +3909,87 @@ def test_audit_einwand_block_nur_bei_audit():
         gc.PROMPT_ROLLEN_BLOCK + roh.rstrip()
         + gc.PROMPT_PLAN_PFLICHTFRAGEN + gc.PROMPT_EINWAND_KLASSEN
         + gc.PROMPT_EIGENE_LAEUFE + gc.PROMPT_KLASSEN_FORMAT_BLOCK)
+
+
+@pytest.mark.parametrize("mit_t5", [False, True])
+def test_war10_audit_auftrag_traegt_vier_fragen(mit_t5):
+    """#3639 W-AR-10: die Pruefpunkte der archivierten Rolle gehen verloren."""
+    audit = gc.prompt_mit_format("BAU", "audit", mit_t5)
+    titel = "## Einbettung und Verstaendlichkeit im Audit (Pruef-Auftrag, nicht Pruefstoff)"
+    assert audit.count(titel) == 1
+    assert audit.index("## Testfrage im Audit") < audit.index(titel)
+    block = audit.split(titel, 1)[1].split("\n## ", 1)[0]
+    fragen = [z for z in block.splitlines() if z[:2] in ("1.", "2.", "3.", "4.")]
+    assert len(fragen) == 4, block
+    for frage, worte in zip(fragen, (
+            ("uebrige System", "naechste Leser", "beide Fundstellen"),
+            ("Systemgrenzen", "Pflichtfelder", "sauberer Schnitt",
+             "feedback_fallback_philosophie.md"),
+            ("Querschnitt", "Aufrufer", "Schwester-Varianten", "Texte"),
+            ("erreichbar", "echten Aufrufer", "Haupt-Methode", "Dummy-/Mock-Aufruf",
+             "aeusseren Grenze", "nicht nur importiert", "Bau-Bericht",
+             "lesenden Aufruf"))):
+        for wort in worte:
+            assert wort in frage, (wort, frage)
+    regel = ("regeln/bei-skript-und-pruefer-bau/"
+             "regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md")
+    zeilen = block.splitlines()
+    testbau = [z for z in zeilen if z.startswith("Dazu bei neuen oder geaenderten Tests:")]
+    assert len(testbau) == 1, block
+    assert zeilen.index(testbau[0]) > zeilen.index(fragen[3])
+    for wort in ("H1-H8", regel,
+                 "`HINWEIS: Testbau — <Test-ID> — <H-Nummer> — <Verstoss> — "
+                 "beheben oder dem Router melden`",
+                 "nie allein Grund fuer NO-GO", "Einwand-Vertrag"):
+        assert wort in testbau[0], (wort, testbau[0])
+    assert os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), regel))
+    assert block.strip() in gc.vorlagen_text("audit", mit_rueckverfolgung=mit_t5)
+    for art in (None, "plan", "kontra", "treue", "beispiel", "holdout", "smoke"):
+        assert titel not in gc.prompt_mit_format("BAU", art, mit_t5), art
+
+
+def test_war10_design_fund_bleibt_hinweis():
+    """#3639 W-AR-10: ein Design-Fund ohne Schaden haelt den Bau auf."""
+    audit = gc.prompt_mit_format("BAU", "audit")
+    block = audit.split("## Einbettung und Verstaendlichkeit", 1)[1].split("\n## ", 1)[0]
+    assert ("`HINWEIS: Einbettung — <datei:zeile> — <Fund> — <was waere passend>`"
+            in block)
+    assert "nie EINWAND, nie allein Grund fuer NO-GO" in block
+    assert "gilt der bestehende Einwand-Vertrag" in block
+    antwort = ("HINWEIS: Einbettung — a.py:1 — zweite Einstellungs-Datei neben b.json "
+               "— b.json erweitern\nVERDIKT: GO\n")
+    assert gc.extract_verdict(antwort) == ("GO", [])
+    assert gc.extract_einwaende(antwort) == []
+    assert len(gc.extract_hinweise(antwort)) == 1
+
+
+def test_war10_probe_diffs_ergeben_hinweise():
+    """#3639 W-AR-10: Probe-Diff und Einbettungs-Block erreichen den Pruefer,
+    seine Hinweise kommen vollstaendig im Befund an und halten den Bau nicht auf."""
+    proben = (
+        (("diff --git a/einstellungen_neu.json b/einstellungen_neu.json\n"
+          "new file mode 100644\n--- /dev/null\n+++ b/einstellungen_neu.json\n"
+          "@@ -0,0 +1 @@\n+{\"takt\": 5}\n"),
+         ("HINWEIS: Einbettung \u2014 einstellungen_neu.json:1 \u2014 zweite Einstellungs-Datei "
+          "neben einstellungen.json:1, aus der dasselbe Skript liest \u2014 dort ergaenzen")),
+        (("diff --git a/lauf.py b/lauf.py\n--- a/lauf.py\n+++ b/lauf.py\n"
+          "@@ -1 +1 @@\n-ziel = daten[\"ziel\"]\n+ziel = daten.get(\"ziel\") or \"default\"\n"),
+         ("HINWEIS: Einbettung \u2014 lauf.py:1 \u2014 Ersatzwert auf Pflichtfeld ziel "
+          "\u2014 ohne Ersatzwert laut abbrechen")),
+    )
+    for diff, hinweis in proben:
+        gesendet = []
+        antwort = hinweis + "\nVERDIKT: GO\n"
+        code, report = _run_check(
+            "claude", [_ok(_GPT, antwort), _ok(_GLM, antwort)], pruef_art="audit",
+            auftrag="# Audit\n\n" + diff, gesendet=gesendet)
+        assert gesendet
+        for text, papier in gesendet:
+            assert diff.rstrip() in papier
+            assert "## Einbettung und Verstaendlichkeit im Audit" in text
+        assert [f["hinweise"] for f in report["findings"]] == [[hinweis]] * len(gesendet)
+        assert code == gc.EX_GO
 
 
 @pytest.mark.parametrize("mit_rueckverfolgung", [False, True])
