@@ -136,6 +136,9 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
     """
     anfaenge = [i for i, z in enumerate(zeilen) if z.startswith("## Tabelle E")]
     if not anfaenge:
+        if any("|" in z and _split_zeile(z)[:2] == ["basismodell", "aufgabe"]
+               for z in zeilen):
+            raise ModellkarteError("Tabelle E: Header ohne Ueberschrift '## Tabelle E'")
         return {}
     if len(anfaenge) != 1:
         raise ModellkarteError("Tabelle E: mehrfache Ueberschrift")
@@ -146,6 +149,13 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
     idx = _finde_header(abschnitt, "basismodell", "aufgabe")
     if _split_zeile(abschnitt[idx]) != ["basismodell", "aufgabe", "startet_als", "beleg"]:
         raise ModellkarteError("Tabelle E: erwartet basismodell | aufgabe | startet_als | beleg")
+    tabellenende = idx + 1
+    if tabellenende < len(abschnitt) and _ist_trennzeile(abschnitt[tabellenende]):
+        tabellenende += 1
+    while tabellenende < len(abschnitt) and abschnitt[tabellenende].strip().startswith("|"):
+        tabellenende += 1
+    if any("|" in z for z in abschnitt[tabellenende:]):
+        raise ModellkarteError("Tabelle E: weitere Tabellenzeile nach Tabellenende")
     basis = {s["basismodell"] for s in tabelle_a}
     gesehen = set()
     ergebnis = {}
@@ -157,12 +167,15 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
         if schluessel in gesehen or satz["beleg"] in {"", "—"}:
             raise ModellkarteError(f"Tabelle E: doppelter Schluessel oder fehlender Beleg: {schluessel}")
         gesehen.add(schluessel)
-        abrufnamen = [s["model"] for s in tabelle_b if s["basismodell"] == name]
-        if satz["startet_als"] not in abrufnamen:
+        abrufe = [s for s in tabelle_b if s["basismodell"] == name]
+        zielzugaenge = {(s["cli"], s["abo"]) for s in abrufe
+                       if s["model"] == satz["startet_als"]}
+        if not zielzugaenge:
             raise ModellkarteError(
                 f"Tabelle E: '{satz['startet_als']}' fehlt in Tabelle B fuer '{name}'")
-        for model in abrufnamen:
-            ergebnis[(model.casefold(), aufgabe)] = (satz["startet_als"], satz["beleg"])
+        for abruf in abrufe:
+            if (abruf["cli"], abruf["abo"]) in zielzugaenge:
+                ergebnis[(abruf["model"].casefold(), aufgabe)] = (satz["startet_als"], satz["beleg"])
     return ergebnis
 
 

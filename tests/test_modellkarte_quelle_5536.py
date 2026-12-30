@@ -175,8 +175,8 @@ def _konstanten(datei):
     baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
     return {n.targets[0].id: ast.literal_eval(n.value) for n in baum.body
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
-             and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
-                                      "ROUTERS", "SUBS"}}
+            and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
+                                     "ROUTERS", "SUBS"}}
 
 
 def _mit_tabelle_e(text, zeilen, kopf="| basismodell | aufgabe | startet_als | beleg |"):
@@ -287,6 +287,65 @@ def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
     assert "--effort" not in starts[0]
     assert bericht["model"] == felder[0]["model"] == erwartet
     assert felder[0]["effort"] == "xhigh"
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+@pytest.mark.parametrize("fehler", [
+    "leer_vor_gueltig", "leer_vor_ungueltig", "ohne_pipe",
+    "ueberschrift_stufe", "ueberschrift_vertippt",
+])
+def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, eingang):
+    # Fehler vorab / Verify RED: nach Tabellenende oder unter falschem Titel
+    # bleibt eine Aufgabenzeile ungeprueft; beide echten Eingaenge muessen abbrechen.
+    # Naechster: test_6084_ungueltiges_e_an_beiden_eingaengen hat nur lueckenlose Tabellen.
+    # Rueckverfolgung: Plan E1, Aenderungen und Abhaengigkeiten: "nie still".
+    zeile = "| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"
+    zeilen = [zeile]
+    if fehler.startswith("leer_vor_"):
+        nachtrag = zeile.replace("neon-low", "neon-ultra") if fehler == "leer_vor_ungueltig" else zeile
+        zeilen = ["", nachtrag]
+    elif fehler == "ohne_pipe":
+        zeilen = [zeile.lstrip("|")]
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen)
+    if fehler == "ueberschrift_stufe":
+        text = text.replace("## Tabelle E", "### Tabelle E")
+    elif fehler == "ueberschrift_vertippt":
+        text = text.replace("## Tabelle E", "## Tabele E")
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    with pytest.raises(mk.ModellkarteError):
+        if eingang == "registry":
+            mr.startname("gemini-4-neon", aufgabe="pruefung")
+        else:
+            mk.kategorie_quelle()
+
+
+def test_6084_zeile_gilt_nur_im_selben_zugang(monkeypatch, tmp_path):
+    # Fehler vorab / Verify RED: eine Aufgabenzeile zieht andere Konten/CLIs
+    # desselben Basismodells auf den Zielzugang um.
+    # Naechster: test_6084_optionale_aufgaben_zeile hat nur Neon mit einem Zugang.
+    # Rueckverfolgung: Plan E1: "Bestehende Platznamen und Zuletzt-Vermerk erhalten".
+    ziel = "opencode-go/deepseek-v4.1-flash"
+    gleicher_zugang = ziel + "-konto-probe-6084"
+    andere_cli = ziel + "-cli-probe-6084"
+    text = KARTE.read_text(encoding="utf-8")
+    b = next(z for z in text.splitlines() if z.startswith(f"| opencode | {ziel} |"))
+    pi = next(z for z in text.splitlines() if z.startswith(f"| pi | {ziel} |"))
+    # Karten-Kopie: positiver Alias desselben Zugangs und andere CLI mit gleichem Abo.
+    text = text.replace(b, b + "\n" + b.replace(ziel, gleicher_zugang))
+    text = text.replace(pi, pi.replace(ziel, andere_cli))
+    text = _mit_tabelle_e(
+        text, [f"| DeepSeek V4.1 Flash | pruefung | {ziel} | Test #6084 |"])
+    # Gewoehnlicher Nachtext ohne Pipe ist erlaubt.
+    text += "\nDiese Einstellung gilt nur fuer denselben Zugang.\n"
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    assert mk.kategorie_quelle()[("opencode", ziel)]["basismodell"] == "DeepSeek V4.1 Flash"
+    for model in (ziel, gleicher_zugang):
+        assert mr.startname(model, aufgabe="pruefung") == ziel
+        assert mr.startgrund(model, aufgabe="pruefung") == "Test #6084"
+    for model in ("opencode/deepseek-v4.1-flash",
+                  "commandcode/deepseek/deepseek-v4.1-flash", andere_cli):
+        assert mr.startname(model, aufgabe="pruefung") == model
+        assert mr.startgrund(model, aufgabe="pruefung") is None
 
 
 def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
