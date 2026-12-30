@@ -177,9 +177,18 @@ def vorgriffe_je_stelle(kerne_gesamt):
 
 
 VORGRIFF_JE_STELLE = vorgriffe_je_stelle(KERNE_GESAMT)
-# Wert 32.4 Prozentpunkte, Quelle: E0 L4, e0_messproben.md:38 (62.1 -> 94.5).
-# Konsequenz: Einschwingen nur bei messwert + hub >= schwelle (bei 80 ab 47.6 %).
-EINSCHWING_HUB_PROZENT = 32.4
+# Zuschlag fuer Ausreisser in der Einschwing-Pause (#6172).
+# STREUUNG_KERNE 2,2 Kerne · Quelle: p90 +3,2 Kerne bei build, cli_adapter, gegencheck und
+# graph_pytest, minus 1 schon gebuchter Kern (Kommentar an _KERNE_JE_STELLE, Messung #1671;
+# Rohausgabe nicht gefunden). Fuer ci, engine und wecker gilt derselbe Zuschlag ohne eigenen Beleg.
+# Konsequenz: 9,2 Punkte bei 24 Kernen, 6,9 bei 32, 18,3 bei 12. Pausiert wird nur bei
+# messwert + frische + eigene Buchung + Zuschlag >= schwelle; nach einem Bau-Lauf fuer den
+# naechsten: 32 Kerne/90 ab 76,9 % CPU, 24 Kerne/80 ab 62,5 %.
+# Bewusst strenger als der alte Pauschalwert (32,4 Punkte), wo Buchungen + Zuschlag darueber liegen:
+# 12 Kerne Bau nach Bau 35,0 · 24 Kerne ci nach Bau 34,2 · 24 Kerne engine nach Bau 38,3.
+# Derselbe Lauf braucht auf einem kleineren Rechner einen groesseren Teil der Leistung.
+STREUUNG_KERNE = 2.2
+EINSCHWING_HUB_PROZENT = 100 * STREUUNG_KERNE / KERNE_GESAMT
 # Pruefzyklus der Wartenden. Quelle: tools/monitoring/prometheus/prometheus.yml.vorlage:4-5
 # (scrape_interval 15s); kuerzer wuerde nur dieselbe Messung wiederholen.
 ZYKLUS_SEKUNDEN = 15.0
@@ -253,7 +262,8 @@ def entscheiden(reihe, eigene_nr, messwert, schwelle, einschwing_sekunden,
     ``reihe``: Nummern der Wartenden, nach (Rang, Nummer) sortiert. ``messwert``: host_cpu_prozent oder
     ``None`` (= unbekannt). ``schwelle=None`` = Beobachtungsmodus. ``letzter_einlass``:
     Zeitpunkt oder ``None``. Nur der Vorderste kommt regulaer in Frage;
-    eingeschwungen wird nur nahe der Grenze (messwert + hub >= schwelle).
+    eingeschwungen wird nur nahe der Grenze
+    (messwert + frische und eigene Vorgriffe + hub >= schwelle).
     ``letzter_einlass`` ist die scharfe Marke, nicht die alter Beobachtungsstaende.
     Unbekannter Messwert wartet mit grenze; Vorrang und Beobachtung bleiben frei.
     """
@@ -281,7 +291,7 @@ def entscheiden(reihe, eigene_nr, messwert, schwelle, einschwing_sekunden,
         if letzter_einlass is not None and (not marken or letzter_einlass > max(marken.values())):
             bezuege.append(letzter_einlass)
         letzter_einlass = max(bezuege) if bezuege else None
-    if (messwert + hub >= schwelle and letzter_einlass is not None
+    if (messwert + summe + vorgriff + hub >= schwelle and letzter_einlass is not None
             and jetzt - letzter_einlass < einschwing_sekunden):
         return ergebnis(False, "einschwingen")
     return ergebnis(True, "frei")
@@ -1294,7 +1304,8 @@ def _einlassen(verz, nr, eigen, z, grund, wert, *, scharf, warte_gruende, grenze
               nr=nr, rang=eigen["rang"], modus="scharf" if scharf else "beobachtung",
               eintritt=eigen["eintritt"], eingelassen=jetzt, gebucht_prozentpunkte=eigen["vorgriff"],
               vorgriff_summe_prozentpunkte=vorgriff_summe, schatten_grund=schatten_grund,
-              vorrang=eigen["vorrang"] or None, grenze_prozent=grenze_prozent, **messfelder)
+              vorrang=eigen["vorrang"] or None, grenze_prozent=grenze_prozent,
+              einschwing_hub_prozent=EINSCHWING_HUB_PROZENT, **messfelder)
     _exportieren(verz, _bereinigen(verz), z)
     return Ticket(eigen["stelle"], eigen["set"], grund, nr, wartezeit, wert,
                   eigen["rang"], jetzt, eigen["vorrang"] or None)
