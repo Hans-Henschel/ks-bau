@@ -84,7 +84,9 @@ Exit-Vertrag (eindeutig, argparse-Usage-2 frei gelassen wie im cli_adapter):
   6 = gewaehlter CLI-Zweig darf nicht schreiben (EX_UNFAEHIG)
   7 = belegtes Kontingent-Ende (EX_KONTINGENT, W-KONT-4-INTEG): der Adapter
       meldet ein leeres Konto (geurteilt von gegencheck.ist_wechsel_fall) —
-      eine Infra-Lage, kein Bau-Fehler. Denselben Code traegt eine belegte
+      eine Infra-Lage, kein Bau-Fehler. Auch eine belegte Gleichzeitigkeits-
+      Bremse traegt Exit 7, ohne ein leeres Konto zu bedeuten; sie wird kurz
+      gemerkt und bleibt letzter Ausweg. Denselben Code traegt eine belegte
       voruebergehende Anbieter-Stoerung (#5871; Meldung "ANBIETER-STOERUNG",
       keine Konto-Sperre, mit --modellwahl zieht sie ebenfalls weiter).
       Ein leerer Kandidaten-Pool bleibt
@@ -2174,16 +2176,18 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
 
     Vertrag (Bauplan SYS-KONTINGENT-ROBUST-01, "Vertrag der Schleife"):
     1. Geltung nur hier; der feste Weg laeuft unveraendert durch
-       _cmd_build_impl (ein Lauf, Exit 7 bei leerem Konto).
-    2. Ausloesser ist allein das belegte Kontingent-Ende (_ist_kontingent_ende,
-       beide Exit-7-Wege) — IMMER, auch wenn der Vorgaenger schon etwas
+       _cmd_build_impl (ein Lauf, Exit 7 bei leerem Konto oder Bremse).
+    2. Ausloesser ist das belegte Kontingent-Ende oder die Gleichzeitigkeits-
+       Bremse (_ist_kontingent_ende, beide Exit-7-Wege) — IMMER, auch wenn der Vorgaenger schon etwas
        geschrieben hat (Korrektur F4, Hans-Entscheid 2026-10-07); kein Halt
        wegen Arbeitsstand, keine Zahl-Grenze.
     3. Eigenes Gedaechnis je Aufruf: `leere_konten` (Schluessel
        `gegencheck.konto`) und `benutzt` (Paare, Sicherung fuer fehlenden
        Konto-Schluessel) — gefuellt vom weiten Signal, UNABHAENGIG davon, ob
        die Konto-Sperre geschrieben werden konnte; keine Zahl-Grenze, das Ende
-       kommt aus dem endlichen Pool.
+       kommt aus dem endlichen Pool. Eine Bremse fuellt nur `benutzt` und
+       `gebremste_konten`, nicht `leere_konten`; andere Modelle desselben
+       Kontos bleiben als letzter Ausweg waehlbar.
     4. Je Zug: Konto-Sperre und Ausfall-Zeile wie heute (in _cmd_build_inner),
        EINE Wechsel-Zeile hier, Wahl-Bericht mit dem jeweils NEU gezogenen Paar
        atomar ueberschrieben, alle Riegel/Pruefungen fuer JEDES Paar
@@ -2194,20 +2198,28 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
        leer gefundenen Konten und die Zahl der Laeufe.
     6. Laut statt still (Korrektur F4): `vorgaenger` = das per
        `--bau-ausschluss konto=CLI:MODELL` uebergebene Paar (der Aufrufer sagt
-       damit: dieser Zugang lief eben leer; Art `modell` zaehlt NICHT) und
+       damit: dieser Zugang lief eben leer oder ist laut Merker nur gebremst;
+       Art `modell` zaehlt NICHT) und
        danach die in DIESEM Aufruf leer gelaufenen Paare, in Lauf-Reihenfolge.
        Jeder Zug mit mindestens einem Vorgaenger bekommt den Hinweis-Block
        (_hinweis_vorgaenger) in den Auftrag und den Vermerk in seine
        Ausfall-Akten-Zeilen; bei JEDEM Ausgang dieser Funktion steht, wenn es
        Vorgaenger gibt, die Zeile "nach leerem Konto weitergezogen, n
-       Vorgaenger" auf stderr.
+       Vorgaenger" auf stderr; bei einer Bremse nennen Hinweis, Abschluss und
+       Akten-Vermerk stattdessen die Gleichzeitigkeits-Bremse.
     """
     leere_konten = set()
     benutzt = set()
     vorgaenger = _Vorgaenger()
     if ausschluss is not None and ausschluss[0] == AUSSCHLUSS_ART_KONTO:
+        import pruefer_rotation
+        import gegencheck
         vorgaenger.append((ausschluss[1], ausschluss[2]))
-        vorgaenger.leer = True
+        konto = gegencheck.konto(ausschluss[2], cli=ausschluss[1])
+        if konto in pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren()):
+            vorgaenger.gebremst = True
+        else:
+            vorgaenger.leer = True
     try:
         return _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten,
                                  benutzt, vorgaenger, bericht_args=args)
