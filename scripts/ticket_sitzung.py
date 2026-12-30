@@ -5279,15 +5279,15 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr).
     Endet der Lauf mit vermerktem `pruefweg_grund` blockiert, geht das Pruefweg-Label wieder ab (`antrag`: Nummer
     eines schon vorhandenen PR); bei unbekanntem Stand bleibt es. `behalten`: der Antrag wartete schon vor diesem Lauf
-    gueltig; scheitert der Lauf vor seinem eigenen Einreihen und steht der Zweig auf GitHub nicht woanders, bleibt das
-    Label."""
+    gueltig; scheitert der Lauf vor seinem eigenen Einreihen, bleibt das Label nur, wenn der Zweig auf GitHub
+    nachweislich auf `commit` steht (und `pruefweg_freigeben()` es nicht schon abgenommen hat)."""
     vorpruefung = {}
     unbekannt = {}
     einreihen = wm._pr_einreihen
     beobachtung = wm._warteschlange_abwarten
 
     def abnehmen_vor_einreihen(nummer):
-        if not behalten or wm.zweig_ueberschrieben(repo, zweig, commit):
+        if not behalten or not wm.zweig_steht_auf(repo, zweig, commit):
             _pruefweg_label_abnehmen(wm, repo, nummer)
 
     def einreihen_nach_vortest(repo_, nummer, kopf, gh=None):

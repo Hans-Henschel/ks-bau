@@ -311,3 +311,66 @@ def test_nur_plan_orte_zaehlen(tmp_path, monkeypatch):
         (repo / "docs/neu.md").unlink(missing_ok=True)
         _commit(repo, "zurueck")
     assert gerufen == []
+
+
+def _nach(repo, alt, neu):
+    (repo / neu).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", alt, neu)
+
+
+def test_link_auf_mitgezogenen_ordner(tmp_path, monkeypatch):
+    ziel = "_archive/vorhaben/915-plan/"
+    belege = {"belege/a.txt": "erster Beleg\n", "belege/unter/b.txt": "zweiter Beleg\n"}
+    basis = {PLAN: _plan("- Ziel", "[Belege](belege/)")}
+    basis.update({ORDNER + name: text for name, text in belege.items()})
+    _kommentare(monkeypatch)
+
+    def fall(name, orte, plan=ziel + "BAUPLAN_X.md", link="belege/"):
+        repo = _repo(tmp_path / name, basis)
+        for datei, ort in orte.items():
+            if ort is None:
+                (repo / ORDNER / datei).unlink()
+            else:
+                _nach(repo, ORDNER + datei, ort)
+        if plan != PLAN:
+            _nach(repo, PLAN, plan)
+        _schreiben(repo, plan, _plan("- Ziel", "[Belege](%s)" % link))
+        _commit(repo)
+        return "\n".join(ts._karten_freigabe(repo, ZWEIG))
+
+    ganz = {datei: ziel + datei for datei in belege}
+    assert fall("mitgezogen", ganz) == ""
+    neu = {datei: ORDNER + "neu/" + datei.split("/", 1)[1] for datei in belege}
+    assert fall("umbenannt", neu, plan=PLAN, link="neu/") == ""
+    for name, abweichung in (("zurueck", ORDNER + "belege/unter/b.txt"), ("woanders", ziel + "belege/b.txt"),
+                             ("geloescht", None)):
+        orte = dict(ganz, **{"belege/unter/b.txt": abweichung})
+        if name == "zurueck":
+            del orte["belege/unter/b.txt"]
+        assert "Freigabe" in fall(name, orte), name
+
+
+def test_nachgezogene_pfadnennung(tmp_path, monkeypatch):
+    b_alt, b_neu = "docs/vorhaben/sys/916-b/BAUPLAN_B.md", "_archive/vorhaben/916-b/BAUPLAN_B.md"
+    andere = "docs/vorhaben/sys/917-c/BAUPLAN_C.md"
+
+    def karte(pfad, zusatz=""):
+        return _plan("- Siehe `%s` und %s:3%s" % (pfad, pfad, zusatz))
+
+    basis = {PLAN: karte(b_alt), b_alt: "# B\n\nein Dokument\nmit drei Zeilen\n", andere: "# C\n"}
+    _kommentare(monkeypatch)
+
+    def fall(name, text, plan=PLAN):
+        repo = _repo(tmp_path / name, basis)
+        _nach(repo, b_alt, b_neu)
+        if plan != PLAN:
+            _nach(repo, PLAN, plan)
+        _schreiben(repo, plan, text)
+        _commit(repo)
+        return "\n".join(ts._karten_freigabe(repo, ZWEIG))
+
+    assert fall("nachgezogen", karte(b_neu)) == ""
+    assert fall("mit_umzug", karte(b_neu), plan=ARCHIV) == ""
+    assert "Freigabe" in fall("anderes_dokument", karte(andere))
+    assert "Freigabe" in fall("text_dazu", karte(b_neu, " und mehr"))
+    assert "Freigabe" in fall("text_dazu_mit_umzug", karte(b_neu, " und mehr"), plan=ARCHIV)

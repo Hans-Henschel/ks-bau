@@ -722,3 +722,30 @@ def test_nachhinkender_kopf_endet_bei_geschlossenem_antrag(tmp_path, monkeypatch
     grund = wm.pruefweg_freigeben(str(welt.repo), "7", kopf, GRUND, zweig=ZWEIG)
     assert "nicht mehr offen" in grund and "CLOSED" in grund
     assert len(takte) == 1 and welt.spur == []
+
+
+@pytest.mark.parametrize("fall", ["schalter_zweig_unlesbar", "kopf_anders_zweig_unlesbar", "zweig_kurz_weiter"])
+def test_label_bleibt_nur_bei_belegtem_zweig(tmp_path, monkeypatch, fall):
+    welt = Welt(tmp_path, monkeypatch)
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    fremd = "f" * 40
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: {"number": "7", "labels": [wm.PRUEFWEG_LABEL], "kopf": kopf})
+    monkeypatch.setattr(wm.time, "sleep", lambda s: None)
+
+    def unlesbar(*a):
+        return SimpleNamespace(returncode=128, stdout="", stderr="kein Netz")
+
+    if fall == "schalter_zweig_unlesbar":
+        monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *a: "Kern-Schalter gesetzt")
+        monkeypatch.setattr(wm, "_ls_remote_begrenzt", unlesbar)
+    elif fall == "kopf_anders_zweig_unlesbar":
+        welt.koepfe = [kopf] + [fremd] * wm.KS_GATE_FEHLABFRAGEN
+        monkeypatch.setattr(wm, "_ls_remote_begrenzt", unlesbar)
+    else:
+        # Die Abfrage sieht den Zweig weitergezogen, jede spaetere wieder auf dem geprueften Commit.
+        welt.koepfe = [kopf, fremd]
+        antworten = [_fern(fremd)]
+        monkeypatch.setattr(wm, "_ls_remote_begrenzt",
+                            lambda *a: (antworten.pop() if antworten else _fern(kopf))())
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert "label_weg" in welt.arten()

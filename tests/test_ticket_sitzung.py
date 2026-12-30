@@ -407,7 +407,9 @@ def test_t7_121_unlesbar_hinweis_landet_weiter(b76_landen, monkeypatch, fehler, 
         einmal = []
 
         def kaputt(*a, **kw):
-            trifft = (a[0] == "diff" and "--no-renames" in a) if fehler != "fetch" else a[0] == "fetch"
+            # Nur die Dateiliste der Werkzeug-Pruefung (`--name-only`); die Ziel-Karten-Pruefung liest `--name-status`.
+            trifft = (a[0] == "diff" and "--name-only" in a and "--no-renames" in a) if fehler != "fetch" else (
+                a[0] == "fetch")
             if trifft and (not einmal or (grund is not None and fehler != "fetch")):
                 einmal.append(True)
                 if fehler == "systemexit":

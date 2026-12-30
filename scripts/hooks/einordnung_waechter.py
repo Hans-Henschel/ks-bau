@@ -589,9 +589,23 @@ def _links_gleich(alt, neu, staende):
                 return False
         elif not (a[1] == n[1] and a[0] in staende.vorhanden(staende.basis)
                   and n[0] in staende.vorhanden("HEAD")
-                  and (a[0] == n[0] or staende.umbenannt.get(a[0]) == n[0])):
+                  and (a[0] == n[0] or staende.umbenannt.get(a[0]) == n[0]
+                       or staende.ordner_mitgezogen(a[0], n[0]))):
             return False
     return True
+
+
+def _text_gleich(alt, neu, umbenannt):
+    """Gleicher Text; abweichen duerfen nur volle Repo-Pfade, die auf das dorthin verschobene Dokument zeigen."""
+    if alt == neu:
+        return True
+    if not umbenannt:
+        return False
+    import papier_umzug  # nur beim Landen geladen; genutzt wird allein das Nennungs-Muster, ohne Schreibwirkung
+    muster = papier_umzug._nennungs_regex({*umbenannt, *umbenannt.values()})
+    a, n = muster.split(alt), muster.split(neu)   # gerade Stellen: Text, ungerade: Pfad-Nennung
+    return len(a) == len(n) and all(x == y or (i % 2 == 1 and umbenannt.get(x) == y)
+                                    for i, (x, y) in enumerate(zip(a, n)))
 
 
 class _Staende:
@@ -624,6 +638,13 @@ class _Staende:
             namen = self.lesen("ls-tree", "-r", "-t", "--name-only", "-z", rev).split("\0")
             self._baeume[rev] = set(filter(None, namen)) | {"."}
         return self._baeume[rev]
+
+    def ordner_mitgezogen(self, alt, neu):
+        """Liegt jede Datei, die in der Basis unter `alt` lag, in HEAD unter `neu` an derselben Stelle?"""
+        dateien = self.lesen("ls-tree", "-r", "--name-only", "-z", self.basis, "--", alt + "/").split("\0")
+        ziele = [(d, neu + d[len(alt):]) for d in dateien if d]
+        return bool(ziele) and all(self.umbenannt.get(d) == z or (d == z and z in self.vorhanden("HEAD"))
+                                   for d, z in ziele)
 
 
 def _plan_ticket(pfad):
@@ -686,7 +707,7 @@ def _karten_vergleich(git, zweig, zeit):
             if vorher == nachher:
                 continue
             a, n = _links_trennen("\n".join(vorher)), _links_trennen("\n".join(nachher))
-            if not (a[0] == n[0] and _links_gleich((pfad, a[1]), (pfad, n[1]), staende)):
+            if not (_text_gleich(a[0], n[0], staende.umbenannt) and _links_gleich((pfad, a[1]), (pfad, n[1]), staende)):
                 offen.append((pfad, pfad, alt, neu))
         elif vorher is not None:
             verschwunden.append((pfad, alt, vorher))
@@ -699,7 +720,7 @@ def _karten_vergleich(git, zweig, zeit):
         text_alt, links_alt = geruest(zeilen)
         for ort, (_, zeilen_neu) in neue_orte.items():
             text_neu, links_neu = geruest(zeilen_neu)
-            if text_alt == text_neu and _links_gleich((pfad, links_alt), (ort, links_neu), staende):
+            if _text_gleich(text_alt, text_neu, staende.umbenannt) and _links_gleich((pfad, links_alt), (ort, links_neu), staende):
                 del neue_orte[ort]
                 break
         else:
@@ -709,7 +730,8 @@ def _karten_vergleich(git, zweig, zeit):
     for pfad, alt, zeilen in rest:
         ort = staende.umbenannt.get(pfad)
         if ort not in neue_orte:
-            ort = next((o for o, (_, z) in neue_orte.items() if geruest(z)[0] == geruest(zeilen)[0]), None)
+            ort = next((o for o, (_, z) in neue_orte.items()
+                        if _text_gleich(geruest(zeilen)[0], geruest(z)[0], staende.umbenannt)), None)
         if ort is not None:
             offen.append((pfad, ort, alt, neue_orte.pop(ort)[0]))
             continue
