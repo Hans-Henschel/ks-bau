@@ -467,7 +467,7 @@ def fall_fix(test, commit):
     if not isinstance(test, str) or not test.strip() or not isinstance(commit, str) or not commit.strip():
         raise WorkerFehler("fall-fix: Test und Commit angeben")
     try:
-        text = ts._gh("api", "repos/{owner}/{repo}/commits/" + commit)
+        text = ts._gh("api", "repos/%s/commits/%s" % (ts.TICKET_REPO, commit))
     except SystemExit as exc:
         raise WorkerFehler("fall-fix: Commit %r unbekannt oder nicht lesbar: %s" % (commit, exc.code)) from None
     try:

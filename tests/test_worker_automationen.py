@@ -29,6 +29,12 @@ def routing():
     return [("opencode", "x/y"), HAIKU]
 
 
+@pytest.fixture(autouse=True)
+def ohne_echte_werkzeug_kopie(monkeypatch):
+    """Diese Tests pruefen die Lage ohne zweites Repo; eine Kopie auf dem Rechner darf sie nicht umlenken."""
+    monkeypatch.setattr(wau, "_klon_ort", lambda: None)
+
+
 @pytest.fixture
 def plan():
     # Zeitplan des eigenen Baums (nicht der Werkstatt am Ort-Einstellungs-Ziel): der Test prueft den Baum-Stand.

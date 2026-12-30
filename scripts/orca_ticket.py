@@ -87,6 +87,14 @@ REST_URTEIL = "rest-zustand"
 # `git worktree repair`, kein `prune`) und fuehrt dann den Rest-Weg (REST_URTEIL) aus.
 VERKNUEPFUNG_URTEIL = "verknuepfung-fehlt"
 # Scharf-Gate fuer `ende` ohne Wort bei geschlossenem Ticket (Tafel an/semi), Ticket #4340 B2.
+# Wurzel der Steuer-Aufrufe, solange `wegwerf()` aus der Werkzeug-Kopie laeuft; sonst None = ROOT.
+_STEUER_WURZEL = None
+
+
+def steuer_wurzel():
+    return ROOT if _STEUER_WURZEL is None else _STEUER_WURZEL
+
+
 KERN_PFAD = ROOT / "AGENTS.md"
 KERN_WARTET = "raeumbar, wartet auf Kern-Einbau (B1)"
 LISTE_BLOCKT = "raeumbar, Raeum-Liste fehlt/unlesbar oder O1 nicht auf raeumen"
@@ -423,8 +431,10 @@ class Naht:
             raise Abbruch(f"{' '.join(argv)}: Exit {p.returncode}: {p.stderr.strip()} {p.stdout.strip()}")
         return p
 
-    def git(self, *args, cwd=ROOT, erlaubt=(0,), zeit=None, umgebung=None):
-        """`zeit` gibt nur das Schliessen-Angebot vor (E7.12f (ii)); `ende` ruft ohne."""
+    def git(self, *args, cwd=None, erlaubt=(0,), zeit=None, umgebung=None):
+        """`zeit` gibt nur das Schliessen-Angebot vor (E7.12f (ii)); `ende` ruft ohne.
+        Ohne `cwd` gilt die Steuer-Wurzel (`steuer_wurzel()`)."""
+        cwd = steuer_wurzel() if cwd is None else cwd
         if zeit is None and umgebung is None:
             return self.prozess(["git", *args], cwd, erlaubt)
         if zeit is None:
@@ -459,7 +469,7 @@ class Naht:
         das ebenfalls `OrcaAusfall`."""
         grenze = {} if zeit is None else {"zeit": zeit}
         try:
-            daten = json.loads(self.prozess([*getattr(self, "orca_befehl", ORCA_BEFEHL), *args, "--json"], ROOT, **grenze).stdout)
+            daten = json.loads(self.prozess([*getattr(self, "orca_befehl", ORCA_BEFEHL), *args, "--json"], steuer_wurzel(), **grenze).stdout)
         except subprocess.TimeoutExpired as exc:
             raise OrcaAusfall(f"Zeitgrenze {zeit} s") from exc
         except (Abbruch, OSError, json.JSONDecodeError) as exc:
@@ -784,7 +794,7 @@ class Naht:
         --git-common-dir` liefert für den Hauptordner und jeden Worktree desselben Repos
         dasselbe Verzeichnis. Eine unlesbare Repo-Liste bricht ab; nicht vorhandene Ordner
         werden übersprungen und im Zuordnungsfehler genannt. Kein geratener Treffer."""
-        haupt_pfad = self.legacy.wurzeln.DEFAULT_MAIN_ROOT if pfad is None else pfad
+        haupt_pfad = (_STEUER_WURZEL or self.legacy.wurzeln.DEFAULT_MAIN_ROOT) if pfad is None else pfad
         haupt_verz = git_common_dir(self, haupt_pfad)
         if haupt_verz is None:
             raise Abbruch(f"Gemeinsames Git-Verzeichnis des Hauptordners {norm(haupt_pfad)} "
@@ -877,7 +887,7 @@ class Naht:
         """Legacy-`git` auf der Naht: die Bibliothek oeffnet keinen zweiten Prozess-Weg, und ein
         Test ersetzt einen Prozess statt jeder Legacy-Funktion. `check=False` fragt nur nach
         einem Bestand; Legacy deutet den Exit selbst, deshalb darf er hier jeder sein."""
-        return self.git(*args, cwd=cwd or ROOT, erlaubt=(0,) if check else (0, 1, 128))
+        return self.git(*args, cwd=cwd or steuer_wurzel(), erlaubt=(0,) if check else (0, 1, 128))
 
     def werkstueck_anlegen(self, nr, projekt, zweig):
         """Ausgang B (M21b): Legacy legt Grundkopie und Werkstueck an - der einzige Anlageweg.
@@ -2242,9 +2252,9 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
 
 
 def _skript_weg(naht):
-    """Herkunft des Skript-Repos (ROOT), nicht des Tickets oder des aktuellen Terminals."""
+    """Herkunft der Steuer-Wurzel (sonst Skript-Repo), nicht des Tickets oder des aktuellen Terminals."""
     from ticket_sitzung import _weg_herkunft
-    return _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=ROOT).stdout)
+    return _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=steuer_wurzel()).stdout)
 
 
 def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=False):
@@ -2317,7 +2327,7 @@ def weg_erkennen(naht, nr, ordner=None):
 
     def git_lesen(*args, cwd=None, check=True):
         try:
-            return naht.git(*args, cwd=Path(cwd) if cwd is not None else ROOT, erlaubt=(0, 1, 128))
+            return naht.git(*args, cwd=Path(cwd) if cwd is not None else steuer_wurzel(), erlaubt=(0, 1, 128))
         except Abbruch as exc:
             return SimpleNamespace(stdout="", stderr=str(exc), returncode=255)
 
@@ -3750,7 +3760,7 @@ class Sicherung:
 
 def _cw(cwd):
     """B'7.3b (e): `cwd` nur mitgeben, wenn ein Repo ausdruecklich gemeint ist; ohne bleibt das Aufruf-Protokoll des Alt-Wegs."""
-    return {} if cwd is None or cwd == ROOT else {"cwd": cwd}
+    return {} if cwd is None or cwd == steuer_wurzel() else {"cwd": cwd}
 
 
 def _remote_kopf(naht, zweig, cwd=None):
@@ -4441,7 +4451,7 @@ def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None):
         "verworfen, gesichert: " + ", ".join(f"{s.zweig} @ {s.sha}" for s in sicherungen), tor, teil)))
 
 
-def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=ROOT):
+def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=None):
     """Sicherung 1 erneut belegen, erst dann den lokalen Rest entfernen."""
     gegen = "origin/main"
     if remote_zweig is not None:
@@ -4453,7 +4463,7 @@ def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=ROOT):
             gegen = sha
         except (Abbruch, OSError) as exc:
             raise Abbruch(f"lokaler Zweig behalten, Remote-Sicherung fehlt: {zweig} ({exc})") from exc
-    git_cwd = {} if cwd == ROOT else {"cwd": cwd}
+    git_cwd = _cw(cwd)
     beleg = naht.git("merge-base", "--is-ancestor", zweig, gegen, erlaubt=(0, 1), **git_cwd)
     if beleg.returncode != 0:
         if remote_zweig is not None:
@@ -6955,7 +6965,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     gleiches_git = False
     if zweige and klon_zweige:
         try:
-            root_git = git_common_dir(naht, ROOT)
+            root_git = git_common_dir(naht, steuer_wurzel())
             klon_git = git_common_dir(naht, klon)
         except OSError as exc:
             grund = f"Git-Verzeichnis nicht lesbar ({exc}); nichts geschlossen oder geraeumt"
@@ -12154,8 +12164,36 @@ def wegwerf_groesse(pfad):
         return "Größe unbekannt"
 
 
+@contextmanager
+def steuer_auf_hauptordner():
+    """Lauf aus der Werkzeug-Kopie: Steuer-Aufrufe (git, Orca, `gh` ohne genanntes Repo, auch in Kind-Prozessen)
+    laufen wie beim Start aus dem Hauptordner; Liste und Freigabe bleiben die der Kopie. Sonst bleibt `ROOT`."""
+    global _STEUER_WURZEL
+    import wurzeln
+    from welle_merge import GH_ORDNER_ENV
+    try:
+        wurzeln.loesch_schutz(ROOT)      # zuerst: bricht auch bei nicht feststellbarer Herkunft ab
+        haupt = Path(wurzeln.hauptordner_ort()) if wurzeln.ist_werkzeug_klon(ROOT) else None
+    except wurzeln.WurzelFehler as exc:
+        raise Abbruch(str(exc)) from exc
+    if haupt is None:
+        yield
+        return
+    vorher, _STEUER_WURZEL = _STEUER_WURZEL, haupt
+    try:
+        with patch.dict(os.environ, {GH_ORDNER_ENV: str(haupt)}):
+            yield
+    finally:
+        _STEUER_WURZEL = vorher
+
+
 def wegwerf(naht, ausfuehren=False):
     """O1: ausschliesslich die bestehende Sammel-Pruef-/Raeum-Kette verwenden."""
+    with steuer_auf_hauptordner():
+        return _wegwerf(naht, ausfuehren)
+
+
+def _wegwerf(naht, ausfuehren):
     orte = raeum_liste_lesen()
     o1 = next((e for e in orte if e["id"] == "O1" and e["mechanik"] == "orca-worktree-rm"), None)
     if o1 is None:

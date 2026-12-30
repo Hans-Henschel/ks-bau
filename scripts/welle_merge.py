@@ -368,6 +368,16 @@ _LIMIT_MUSTER = re.compile(r"rate limit (already )?exceeded|secondary rate limit
 TICKET_REPO = "Hans-Henschel/kalter-stern"
 
 
+# Steuer-Kontext (`orca_ticket.steuer_auf_hauptordner`): Ordner, aus dem `gh` das Repo ableitet. Als
+# Umgebungswert, damit ihn auch Kind-Prozesse erben. Ohne ihn gilt der Ordner des Skripts (Landen).
+GH_ORDNER_ENV = "KS_GH_ORDNER"
+
+
+def gh_ordner(vorgabe) -> str:
+    """Arbeitsordner der `gh`-Aufrufe, deren Repo nicht ausdruecklich genannt ist."""
+    return os.environ.get(GH_ORDNER_ENV) or str(vorgabe)
+
+
 def gh_umgebung(args) -> dict[str, str]:
     """Tickets fest binden; PR, CI und repo folgen ohne geerbte GH_REPO dem cwd."""
     env = dict(os.environ)

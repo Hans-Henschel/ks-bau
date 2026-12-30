@@ -163,7 +163,7 @@ def _gh(args, zeit, eingabe=None):
     import welle_merge as wm
     try:
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=zeit, cwd=str(SKRIPTE), input=eingabe, env=wm.gh_umgebung(args),
+                           timeout=zeit, cwd=wm.gh_ordner(SKRIPTE), input=eingabe, env=wm.gh_umgebung(args),
                            **verborgen_kwargs())
     except subprocess.TimeoutExpired:
         return None, _GH_ZEITUEBERSCHREITUNG % zeit

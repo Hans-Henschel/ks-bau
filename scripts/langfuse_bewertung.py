@@ -60,6 +60,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -671,16 +672,68 @@ def _go_kennung(meta: dict, name: str = GO_NACHPRUEFUNG) -> str:
     return "%s-%d-%s" % (meta["pruefung_id"], int(meta["pruef_platz"]), name)
 
 
-def _stichprobe_git(args: list, *, input=None):
-    """Injizierbare Git-Grenze; kein Zeitlimit fuer einen aktiven Fetch."""
+def _stichprobe_git(args: list, *, input=None, ort=None):
+    """Injizierbare Git-Grenze; kein Zeitlimit fuer einen aktiven Fetch.
+
+    Vorgabe ist der Auftrags-Ort; `ort` waehlt das zweite Repo (`_werkzeug_git`)."""
+    if ort is None:
+        import worker_tafel
+        ort = worker_tafel.auftrag_ort_statt(Path(__file__).resolve().parents[1])
     try:
-        return subprocess.run(["git", *args], cwd=Path(__file__).resolve().parents[1],
+        return subprocess.run(["git", *args], cwd=ort,
                               capture_output=True, text=True, encoding="utf-8",
                               errors="replace", input=input,
                               stdin=subprocess.DEVNULL if input is None else None,
                               env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
     except OSError as exc:
         raise spuren_backend.SpurenBackendFehler("Landungs-Pruefung: Git nicht ausfuehrbar: %s" % exc) from exc
+
+
+def _zweites_repo():
+    """Repo dieses Skripts, wenn es ein anderes ist als der Auftrags-Ort (Tickets landen in beiden);
+    None bei nur einem Repo."""
+    import worker_tafel
+    skript = Path(__file__).resolve().parents[1]
+    auftrag = worker_tafel.auftrag_ort_statt(skript)
+    if os.path.normcase(os.path.realpath(auftrag)) == os.path.normcase(os.path.realpath(skript)):
+        return None
+    return skript
+
+
+def _werkzeug_git():
+    """Git-Grenze im zweiten Repo (`_zweites_repo`); None bei nur einem Repo."""
+    skript = _zweites_repo()
+    if skript is None:
+        return None
+    return lambda args, *, input=None: _stichprobe_git(args, input=input, ort=skript)
+
+
+class RepoWahl:
+    """Aufruf mit einem Commit: Repo, aus dem der Stand eines gezogenen Falls zu exportieren ist (Auftrags-Ort,
+    sonst das zweite Repo). None bei nur einem Repo und wenn der Commit in keinem liegt (der Export nimmt dann
+    den Arbeitsordner und scheitert dort laut).
+
+    Eine Instanz je Lauf: die beiden Repos werden einmal bestimmt. Ein Aussetzer dabei wirft und wird nicht
+    gemerkt - er trifft nur den fragenden Fall, der naechste fragt neu."""
+
+    def __init__(self):
+        self._orte = None
+        self._sperre = threading.Lock()     # Faelle laufen parallel
+
+    def __call__(self, commit):
+        with self._sperre:
+            if self._orte is None:
+                skript = _zweites_repo()
+                if skript is None:
+                    self._orte = ()
+                else:
+                    import worker_tafel
+                    self._orte = (worker_tafel.auftrag_ort_statt(skript), skript)
+        fragen = ["cat-file", "-e", "%s^{commit}" % commit]
+        for ort in self._orte:
+            if _stichprobe_git(fragen, ort=ort).returncode == 0:
+                return ort
+        return None
 
 
 def _landungs_pruefer(git):
@@ -772,12 +825,18 @@ def stichprobe_pool(eintraege: list, *, git=None, gruende=None) -> tuple:
     sauber = [e for e in eintraege if e["expected"].get("verdict") == "GO"
               and e["metadata"].get("stand") == "sauber"]
     landung = _landungs_pruefer(_stichprobe_git if git is None else git)
+    zweites_git = _werkzeug_git() if git is None else None
+    zweite_landung = None
     gruende = {} if gruende is None else gruende
     gruende.update({g: 0 for g in ("nicht gelandet", "Ticket nicht bestimmbar",
                                  "Commit nicht aufloesbar", "fehlender Papier-Text", "Hilfsdatei-Verweis")})
     pool = []
     for e in sauber:
         grund = landung(e["metadata"].get("commit"))
+        # Nicht aufloesbar gilt erst, wenn der Commit in beiden Repos fehlt.
+        if grund == "Commit nicht aufloesbar" and zweites_git is not None:
+            zweite_landung = zweite_landung or _landungs_pruefer(zweites_git)
+            grund = zweite_landung(e["metadata"].get("commit"))
         if grund is not None:
             gruende[grund] += 1
             continue
