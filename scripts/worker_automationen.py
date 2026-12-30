@@ -767,17 +767,21 @@ def _pfad_tauschen(text, haupt, ziel):
 
 
 def _fehlende_skripte(texte, ziel):
-    """Fundstellen `<Ziel>/scripts/…`, deren Name keine Datei der Werkzeug-Kopie ist.
+    """Fundstellen `<Ziel>/scripts/…`, die nicht aufloesbar sind: (fehlende Skripte, unzitierte Fundstellen).
 
     Gelesen wird wie in einer Shell, ohne Ersatztreffer: steht vor dem Pfad ein Anfuehrungszeichen, reicht der
     Name bis zum naechsten gleichen; sonst bis Leerraum, Anfuehrungszeichen, Backtick oder Textende, ohne
-    Satzzeichen am Ende (ausser eine Datei heisst so). Fehlendes Endzeichen oder leerer Name: nicht aufloesbar."""
+    Satzzeichen am Ende (ausser eine Datei heisst so). Fehlendes Endzeichen oder leerer Name: nicht aufloesbar.
+
+    Ohne Anfuehrungszeichen ist eine Fundstelle auch dann nicht aufloesbar, wenn `ziel` ein Zeichen ausserhalb
+    von Buchstaben, Ziffern und `_ . - / \\ : ~ + @` enthaelt (die Shell liest es nicht als Teil des Worts)."""
     muster = _pfad_muster(ziel) + r"[/\\]+scripts[/\\]+"
 
     def datei(name):    # Windows findet `x.py.` und `x.py ` als `x.py`: solche Namen zaehlen nicht.
         return bool(name) and not name.endswith((".", " ")) and Path(ziel, "scripts", name).is_file()
 
-    fehlt = set()
+    wortfest = re.fullmatch(r"[\w./\\:~+@-]+", ziel)
+    fehlt, unzitiert = set(), set()
     for text in filter(None, texte.values()):
         for t in re.finditer(muster, text, _PFAD_FLAGS):
             rest = text[t.end():].split("\n", 1)[0].rstrip("\r")
@@ -790,9 +794,12 @@ def _fehlende_skripte(texte, ziel):
                 name = re.split(r"""[\s"'`]""", rest, maxsplit=1)[0].rstrip("\\")
                 if not datei(name):
                     name = name.rstrip(".,;:!?)")
+            stelle = "scripts/" + re.sub(r"[/\\]+", "/", name)
             if (zitiert and zu < 0) or not datei(name):
-                fehlt.add("scripts/" + re.sub(r"[/\\]+", "/", name))
-    return sorted(fehlt)
+                fehlt.add(stelle)
+            if not zitiert and not wortfest:
+                unzitiert.add(stelle)
+    return sorted(fehlt), sorted(unzitiert)
 
 
 def _andere_fundstellen(texte, haupt):
@@ -987,9 +994,13 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 ausgabe("%s · nur genannt, bleibt · %s" % (name, stelle))
             if neu == alt:
                 continue
-            fehlt = _fehlende_skripte({f: neu[f] for f in ("prompt", "precheck")}, ziel)
+            fehlt, unzitiert = _fehlende_skripte({f: neu[f] for f in ("prompt", "precheck")}, ziel)
             if fehlt:
                 ausgabe("%s · ausgelassen · Skript fehlt in der Werkzeug-Kopie: %s" % (name, ", ".join(fehlt)))
+            if unzitiert:
+                ausgabe(f"{name} · ausgelassen · Zielpfad {ziel} braucht Anführungszeichen, "
+                        f"ohne stehen: {', '.join(unzitiert)}")
+            if fehlt or unzitiert:
                 offen = True
                 continue
         ausgabe("%s · %s" % (name, _zustand(w)))

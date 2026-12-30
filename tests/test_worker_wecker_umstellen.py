@@ -381,6 +381,35 @@ def test_jede_fundstelle_braucht_ihre_datei(lage, genannt, datei, fehlt):
     assert [a[2] for a in orca.edits()] == (["id-2"] if fehlt else ["id-1", "id-2"])
 
 
+# Naechster: test_jede_fundstelle_braucht_ihre_datei; dort hat der Zielpfad kein Leerzeichen.
+# Rueckverfolgung: Auftrag Audit 545881043dfd | Unzitiert bei Zielpfad mit Leerzeichen: Wecker stehen lassen
+@pytest.mark.parametrize("genannt, bleibt", [
+    ('python {h}/scripts/y.py', True),
+    ('python "{h}/scripts/y.py"', False),
+    ("python '{h}/scripts/y.py'", False),
+])
+def test_zielpfad_mit_leerzeichen_braucht_anfuehrung(lage, tmp_path, monkeypatch, genannt, bleibt):
+    haupt = lage[0]
+    ort = tmp_path / "mit leer"
+    klon = _repo(ort / "Bau_System.fremd" / "ks-bau" / "_haupt")
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    monkeypatch.setattr(wau, "_HERE", klon / "scripts")
+    eintrag = wecker(haupt, "KS-Morgen", 1)
+    eintrag["prompt"] = genannt.format(h=haupt)
+    eintrag["precheck"]["command"] = f'python "{haupt}/scripts/worker_automationen.py" precheck'
+    orca = Orca([eintrag])
+    vorher = copy.deepcopy(orca.stand)
+    for ausfuehren in (False, True):
+        text = lauf(orca, wau.EXIT_ABWEICHUNG if bleibt else wau.EXIT_OK, ausfuehren=ausfuehren)
+        meldung = f"KS-Morgen · ausgelassen · Zielpfad {klon.as_posix()} braucht Anführungszeichen"
+        assert (meldung in text) is bleibt, text
+        assert "Skript fehlt" not in text, text
+    if bleibt:
+        assert orca.stand == vorher and not orca.edits()
+    else:
+        assert orca.stand[0]["prompt"] == genannt.format(h=klon.as_posix())
+
+
 # Naechster: test_ohne_nur_bleibt_orte_raeumen; dort der loeschende Wecker, nicht der ausgeschaltete.
 # Rueckverfolgung: Audit 88d15a5c1e68 Punkt 2 | `newsfeed` wird nur mit ausdruecklichem `--nur` umgestellt
 def test_ohne_nur_bleibt_newsfeed(lage):
