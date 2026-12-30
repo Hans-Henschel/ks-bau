@@ -125,6 +125,9 @@ class Fern5329:
             import contextlib
             import io
             self.calls.append(args)
+            if args[:2] == ("repo", "list"):
+                # #6080: zusaetzliche lesende Klon-Auswahl vor dem Terminal.
+                return {"repos": []}
             if args[:2] == ("terminal", "create"):
                 command = args[args.index("--command") + 1]
                 encoded = re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", command)
@@ -232,7 +235,8 @@ def test_5329_t3_t4b_ende_fern_reihenfolge(tmp_path, monkeypatch):
     args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
     assert "nur geprueft" in ot.fern_beenden(caller, args)
     assert [a[:2] for a in fern.calls] == [
-        ("worktree", "list"), ("agent", "list"), ("terminal", "create"),
+        # #6080: Repo-Zuordnung vor Terminal-Anlage, keine Wirkung dazugekommen.
+        ("worktree", "list"), ("repo", "list"), ("agent", "list"), ("terminal", "create"),
         ("terminal", "read"), ("terminal", "close")]
     assert fern.target_git[0][:2] == ["merge-base", "--is-ancestor"]
     assert target.effects == caller.effects == []
@@ -331,6 +335,9 @@ def test_5329_t26_startfehler_gegen_unklar(tmp_path, monkeypatch, fehler):
 
     def prozess(argv, **kw):
         calls.append(argv)
+        if "repo" in argv:
+            # #6080: reine Repo-Lesung vor der getesteten Terminal-Startgrenze.
+            return SimpleNamespace(stdout=json.dumps({"ok": True, "result": {"repos": []}}), returncode=0)
         if "create" in argv:
             if fehler == "206":
                 exc = OSError("Dateiname zu lang")
@@ -968,6 +975,10 @@ elif args[:2] == ["agent", "show"]:
     result = {"places": [{"kind": "chat"}] if modus == "done-offen" else []}
 elif args[:2] == ["repo", "list"]:
     result = {"repos": [{"id": "remote-repo", "path": s["path"]}] if modus == "repo-root" else []}
+    if "--environment" in args:
+        # #6080: Ziel-Code-Klon fuer den Fern-Aufrufer, lokale Repo-Tests bleiben unveraendert.
+        result["repos"].append({"id": "remote-code", "path": "D:/test/bau",
+                               "gitRemoteIdentity": {"canonicalKey": "github.com/Hans-Henschel/ks-bau"}})
 elif args[:2] == ["worktree", "rm"]:
     assert "--delete-branch" in args
     assert args[args.index("--worktree") + 1] == "id:remote-wt"
@@ -2396,6 +2407,10 @@ class FakeAuf(Fake):
         return super().git(*args, **kwargs)
 
     def orca(self, *args):
+        if args[:2] == ("repo", "list") and "--environment" in args:
+            # #6080: neue rein lesende Code-Klon-Abfrage in den Fern-Start-Fakes.
+            return {"repos": [{"id": "test-bau", "path": "D:/test/bau", "gitRemoteIdentity":
+                               {"canonicalKey": ot.KS_BAU_KENNUNG}}]}
         self.log.append(("orca", *args))
         if args[:2] == ("worktree", "show"):
             selektor = args[args.index("--worktree") + 1]
@@ -2872,7 +2887,10 @@ elif args[:2] == ["worktree", "set"]:
 elif args[:2] == ["repo", "list"]:
     # GL25-E1: Klon-Abfrage fuer Nicht-Razer-Rechner (Form: gl25_orca_repo_list_razer.json).
     result = {"repos": [{"id": "r1", "path": "D:/ks/Bau_System", "kind": "git",
-                         "gitRemoteIdentity": {"canonicalKey": "github.com/Hans-Henschel/kalter-stern"}}]}
+                         "gitRemoteIdentity": {"canonicalKey": "github.com/Hans-Henschel/kalter-stern"}},
+                        # #6080: zusaetzliche Code-Klon-Lesung in derselben synthetischen Testwelt.
+                        {"id": "r-bau", "path": "D:/ks/Bau_System", "kind": "git",
+                         "gitRemoteIdentity": {"canonicalKey": "github.com/Hans-Henschel/ks-bau"}}]}
 elif args[:2] == ["terminal", "create"]:
     if modus == "unerreichbar":
         print(json.dumps({"ok": False, "error": {"code": "remote_runtime_unavailable",
@@ -3008,7 +3026,8 @@ def test_4029_fern_haengt_kind_unter_starter(fern_3202, capsys, rechner):
     create = next(c for c in calls if c[:2] == ["terminal", "create"])
     assert create[create.index("--worktree") + 1] == "path:" + (
         RAZER_KLON_DATEN if rechner == "razer" else "D:/ks/Bau_System")
-    assert bool([c for c in calls if c[:2] == ["repo", "list"]]) == (rechner != "razer")
+    # #6080: auch ein konfigurierter Alt-Klon braucht die Code-Repo-Zuordnung.
+    assert bool([c for c in calls if c[:2] == ["repo", "list"]])
     capture = capsys.readouterr()
     assert "WARNUNG" not in capture.out + capture.err
     assert "Sitzung: fern-1" in capture.out
@@ -3348,12 +3367,13 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     # Audit Runde 3: Ziel-Liste erkennt Bestand; bei Neuanlage entfaellt nur Eltern-show,
     # die genaue Reihenfolge und beide Kind-Belege um das Set bleiben geprueft.
     # E1 (#4029): Starter-Pruefung; GL-31: agent launch/rename/list statt worker-start.
+    # #6080: zusaetzliche Repo-Lesung vor der Anlage, alle bisherigen Wirkungen bleiben geprueft.
     assert [c[:2] for c in alle] == [["agent", "installed"], ["agent", "list"], ["worktree", "list"],
-        ["worktree", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
+        ["worktree", "list"], ["repo", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
         ["terminal", "read"], ["terminal", "close"], ["worktree", "show"], ["worktree", "set"],
         ["worktree", "show"], ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
     assert alle[3] == ["worktree", "list", "--environment", "razer", "--json"]
-    calls = alle[4:]                                    # ab der Anlage am Host
+    calls = alle[5:]                                    # #6080: ab der Anlage, nach Repo-Lesung
     create = calls[0]
     assert create[create.index("--environment") + 1] == "razer"
     assert create[create.index("--shell") + 1] == "powershell.exe"
@@ -10833,7 +10853,8 @@ def test_gl36_fern_fehler_prueft_und_nennt_teilzustand(fern_ende_3202, capsys):
     # V7: Keine Abschwaechung: Orca ist nur Registrierung; Git/Pfade jetzt separat belegen.
     assert "Teilzustand: unveraendert: Orca-Registrierung" in err
     assert "Ticket offen" in err
-    assert "Zweige am razer: ['ticket/2118-test']" in err
+    # #6080: die Nachlese nennt jetzt ausdruecklich das gelesene Code-Repo.
+    assert "Zweige am razer (Repo ks-bau): ['ticket/2118-test']" in err
     assert "'existiert': True" in err
 
 
@@ -11871,6 +11892,12 @@ def welt_5327(auf_welt, monkeypatch):
 
     def orca(*args, **kw):
         host = args[args.index("--environment") + 1] if "--environment" in args else None
+        if args[:2] == ("repo", "list") and host is not None:
+            # #6080: Alt-Testwelt belegt auch die Repo-Zugehoerigkeit im Dach.
+            return {"repos": [{"id": "repo-" + host, "path": w.remote_klon,
+                               "gitRemoteIdentity": {"canonicalKey": ot.KS_KENNUNG}},
+                              {"id": "ks-bau", "path": w.remote_klon,
+                               "gitRemoteIdentity": {"canonicalKey": ot.KS_BAU_KENNUNG}}]}
         if args[:2] == ("worktree", "list"):
             if host is None:
                 data = original(*args)
