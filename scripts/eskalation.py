@@ -1075,9 +1075,12 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     if sperren:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
-        melder("[eskalation] HINWEIS: %d Konto/Route(n) mit Kontingent-Sperre "
+        gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+        melder("[eskalation] HINWEIS: %d Konto/Route(n) "
                "stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(sorted(sperren))))
+               % (len(sperren), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   for k in sorted(sperren))))
     geordnet = pruefer_rotation.sortiere(roh, rolle=rolle, gesperrt=sperren)
     import modell_hinweise                                    # noqa: PLC0415
     # Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.

@@ -467,6 +467,13 @@ def modell_aus_rotation(native_key, ausschluss_familie=None, nur_clis=None):
     def waehle_fn(zuletzt):
         geordnet = pruefer_rotation.reihum(kandidaten, zuletzt)
         frei = [k for k in geordnet if k["rang_gesperrt"] == 0]
+        if not frei:
+            gebremst = pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren())
+            frei = [k for k in geordnet if k.get("konto") in gebremst]
+            if frei:
+                _rotation_melder("[rotation] Konto gebremst; kein freies Konto, "
+                                 "letzter Ausweg: %s"
+                                 % ", ".join(sorted({k["konto"] for k in frei})))
         frei.sort(key=lambda k: bool(k.get("kontingent_hinten")))
         if not frei:
             return None, []

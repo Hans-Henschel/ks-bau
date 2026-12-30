@@ -1074,7 +1074,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     # E3: `kontingent_hinten` (voll+alt) laeuft stabil zusammen mit den
     # Merker-Konten nach hinten; waehlbar bleibt es. Kein Ausschluss.
     geordnet = sorted(rotiert, key=lambda k: (
-        k.get("konto") in sperren or bool(k.get("kontingent_hinten"))))
+        pruefer_rotation.sperr_rang(k.get("konto"), sperren),
+        bool(k.get("kontingent_hinten"))))
     # #5420: erst NACH Sortierung und reihum den Startnamen einsetzen. Nur ein
     # umbenannter Eintrag traegt zusaetzlich `platz` (optionales Feld): unter
     # diesem Namen zaehlt ihn der Reihum-Vermerk.
@@ -4299,10 +4300,10 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
     # Konto bleibt fuer alle folgenden Ersatz-Ziehungen gesperrt — erst dadurch
     # greift "bis (konto-deduplizierte) Kandidatenmenge erschoepft" real und die
     # Terminierung ist garantiert (die waehlbare Menge faellt streng monoton).
-    import pruefer_rotation                                  # noqa: PLC0415
-    sperren = pruefer_rotation.lies_sperren()
-    konto_gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
-    konto_gesperrt = set(sperren) - konto_gebremst
+    # Gemerkte Sperren wirken nur ueber den Rang der bereits geordneten Reserve.
+    # Hart gesperrt wird ausschliesslich, was in DIESER Kette leer meldet.
+    konto_gebremst = set()
+    konto_gesperrt = set()
     ausschluss_gruende = {}
     while True:
         # W-KONT-1: ersetzbar sind (a)/(c) Konto-Kontingent-Ausfaelle UND (b)
@@ -4368,9 +4369,12 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                     konto_gebremst.add(kg)
                 else:
                     konto_gesperrt.add(kg)
+        # Lauf-lokale Bremsen gelten auch ohne schreibbaren Merker. Stabil:
+        # freie vor gebremsten, diese vor gemerkt leeren Konten (rang_sperre).
+        frei.sort(key=lambda k: max(k.get("rang_sperre", 0),
+                                   int(k.get("konto") in konto_gebremst)))
         kandidat = None
         uebersprungen = []
-        nur_bremse = []
         while frei:
             k = frei.pop(0)
             name = "%s/%s" % (k.get("cli"), k.get("model"))
@@ -4403,20 +4407,14 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                 # — deshalb zurueck in die Reserve statt weggeworfen.
                 uebersprungen.append(k)
                 continue
-            if k.get("konto") in konto_gebremst:
-                nur_bremse.append(k)
-                continue
             kandidat = k
             ausschluss_gruende.pop(name, None)
+            if k.get("konto") in konto_gebremst:
+                melder("[gegencheck] Ersatz: Konto %s gebremst; kein freier Kandidat, "
+                       "anderes unbenutztes Modell als letzter Ausweg."
+                       % k.get("konto"))
             break
-        if kandidat is None and nur_bremse:
-            kandidat = nur_bremse.pop(0)
-            name = "%s/%s" % (kandidat.get("cli"), kandidat.get("model"))
-            ausschluss_gruende.pop(name, None)
-            melder("[gegencheck] Ersatz: Konto %s gebremst; kein freier Kandidat, "
-                   "anderes unbenutztes Modell als letzter Ausweg."
-                   % kandidat.get("konto"))
-        frei = uebersprungen + nur_bremse + frei
+        frei = uebersprungen + frei
         if kandidat is None:
             mangel(alt, list(ausschluss_gruende.values()))
             return findings, verworfen, historie
