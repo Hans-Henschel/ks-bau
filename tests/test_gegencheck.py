@@ -51,6 +51,9 @@ pytestmark = pytest.mark.schwer(
 #: reicht diese Referenz explizit als `kandidaten_fn` durch — dasselbe
 #: Aufheben, das der Conftest-Kommentar dafuer vorsieht.
 _ECHTE_ALLE_KANDIDATEN = mr.alle_kandidaten
+# Vor der suite-weiten E9-Isolation sichern: #6053 prueft die echte
+# Ticket-Aufloesung am Audit-Eingang, nur das Issue-System wird ersetzt.
+_ECHTER_AUDIT_START = gc._audit_start
 
 
 @pytest.mark.parametrize('grund', ['verteiler_konflikt', 'auftragsliste_fehlt'])
@@ -103,6 +106,9 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
     """
     import audit_code_review
     import befunde
+    # Die E9-Altfall-Fixture nimmt sonst den gesamten Audit-Eingang heraus
+    # und verliert damit das aus --welle-id ermittelte Ticket (Vertrag 5).
+    monkeypatch.setattr(gc, "_audit_start", _ECHTER_AUDIT_START)
     monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
     monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
         [("opencode", _GPT), ("opencode", _GLM)], "test", []))
@@ -113,7 +119,8 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
         def sichern(self, *a, **kw):
             pass  # Issue-Systemgrenze; kein echtes gh.
         def abschliessen(self):
-            return {}
+            # Schema des echten Audit-Abschlusses, ohne Issue-Schreibzugriff.
+            return {"audit_inventar": {"quellen": {"probe": {"fund_ids": []}}}}
     monkeypatch.setattr(audit_code_review, "AuditLauf", Audit)
     akten = []
     monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))

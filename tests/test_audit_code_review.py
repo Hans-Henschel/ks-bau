@@ -474,7 +474,11 @@ def test_code_review_ausfall_nennt_anbieter_ursache(werk):
     aufrufe = []
 
     def runner(root, argv):
-        if root == repo and "add-ausfall" in argv:
+        if "add-ausfall" in argv:
+            # Vertrag 4: Akten-Prozess behaelt den Aufrufer-CWD; repo ist
+            # das Werkstueck, nicht mehr der Lauf-Ort des Akten-Schreibers.
+            assert Path(root) == Path.cwd()
+            assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
             aufrufe.append(argv)
             return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md",
                                    stderr="")
