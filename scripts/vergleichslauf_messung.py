@@ -162,10 +162,46 @@ def messe_claude_sitzung(pfad):
             "gesamt": {"tokens": _summiere([haupt["tokens"], sub_tokens])}}
 
 
+def messe_modelusage(pfad):
+    """Letzter kumulativer Claude-result-Snapshot, getrennt je Modell.
+
+    Nicht zu Transkript-Tokens addieren: Hauptmodell ist darin schon enthalten.
+    Modellnamen bleiben erhalten, die Zuordnung zum Schiedsrichter erfolgt
+    nach dem Versuchsaufbau, nicht durch eine fest eingebaute Haiku-Heuristik.
+    """
+    zeilen, hinweise = lesen(pfad)
+    snapshot = {}
+    felder = {"input": "inputTokens", "output": "outputTokens",
+              "cache_read": "cacheReadInputTokens",
+              "cache_creation": "cacheCreationInputTokens"}
+    for _, d in zeilen:
+        if d.get("type") == "result":
+            snapshot = d.get("modelUsage", {})
+    modelle = {}
+    if isinstance(snapshot, dict):
+        for name, usage in snapshot.items():
+            modelle[name] = {k: usage[q] if isinstance(usage, dict)
+                            and _zahl(usage.get(q)) else FEHLT
+                            for k, q in felder.items()}
+    messbar = bool(modelle) and not hinweise and all(
+        _zahl(v) for tokens in modelle.values() for v in tokens.values())
+    return {"modelle": modelle, "status": "gemessen" if messbar else "Messweg fehlt",
+            "hinweise": hinweise}
+
+
+def _mensch(d):
+    """User-Text ohne die im Lauf belegten Meta-/System-Ursprungsmarker."""
+    return (d.get("type") == "user"
+            and isinstance(d.get("message", {}).get("content"), str)
+            and not d.get("isMeta", False)
+            and d.get("promptSource") != "system"
+            and d.get("turnOrigin") != "task_notification"
+            and d.get("origin", {}).get("kind") != "task-notification")
+
+
 def messe_eingriffe_wartezeit(pfad):
     zeilen, hinweise = lesen(pfad)
-    hans = [(nr, d) for nr, d in zeilen if d.get("type") == "user"
-            and isinstance(d.get("message", {}).get("content"), str)]
+    hans = [(nr, d) for nr, d in zeilen if _mensch(d)]
     liste, fundstellen, frage = [], [], None
     messbar = bool(hans) and not hinweise
     warte_messbar = messbar
@@ -176,7 +212,7 @@ def messe_eingriffe_wartezeit(pfad):
             texte = [c.get("text", "") for c in inhalt if c.get("type") == "text"]
             if "\n".join(texte).rstrip().endswith("?") and frage is None:
                 frage = (nr, zeit(d.get("timestamp")))
-        if d.get("type") != "user" or not isinstance(inhalt, str):
+        if not _mensch(d):
             continue
         if nr != erste:
             grund = "Halt" if "halt" in inhalt.lower() else (
