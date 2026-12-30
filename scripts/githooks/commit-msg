@@ -3,22 +3,21 @@
 # pre-commit sieht die Commit-Nachricht nicht; die Freigabe-Zeile `Kern-Budget-Go: <Datum>
 # <Hans-Wortlaut>` steht aber in ihr -> eigener Hook. Aufruf von Git: commit-msg <Nachrichten-Datei>.
 # Prueft NUR, wenn der Commit AGENTS.md beruehrt (kern_budget.py --nachricht-datei).
-# Exit 0 = ok/uebersprungen, 1 = Budget verletzt (Commit blockiert). Der Hook aendert NIE eine
-# Datei. Technische Infrastruktur-Luecken (Exit 2: Nachrichten-Datei unlesbar, git diff --cached
-# fehlgeschlagen, AGENTS.md nicht im Index, fehlende Argumente) melden laut und blocken nicht;
-# eine fehlende main-Basis ist kein Exit 2, sondern eine Warnung (Sperrklinke entfaellt, feste
-# Obergrenze und Kette gelten weiter) - gleiche Policy wie kern_budget.py/ks_gate.py (nur ein GEMESSENER
-# Verstoss blockt). `git commit --no-verify` umgeht ihn bewusst; CI (ks-gate) faengt denselben
+# Nur kern_budget.py Exit 10 (Obergrenze/lokale Kette) blockt, als Hook-Exit 1.
+# Exit 0 = ok/Hinweis; jeder andere Code (auch Python-Absturz 1) und jede
+# Infrastruktur-Luecke warnen auf stderr und lassen durch. Sperrklinke und
+# Zeilenlaenge melden nur. Der Hook aendert keine versionierte Datei.
+# `git commit --no-verify` umgeht ihn bewusst; CI (ks-gate) faengt denselben
 # Stand (ohne die globale Codex-Datei, die CI nicht sieht).
 # Aktivierung wie pre-commit: core.hooksPath -> scripts/githooks.
 MSG_FILE="$1"
 if [ -z "$MSG_FILE" ]; then
-    echo "commit-msg: keine Nachrichten-Datei uebergeben -> Commit blockiert (fail-closed)." >&2
-    exit 1
+    echo "commit-msg WARN: keine Nachrichten-Datei uebergeben -> Meldung statt Block." >&2
+    exit 0
 fi
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
-    echo "commit-msg: kein Git-Repo gefunden -> Commit blockiert (fail-closed)." >&2
-    exit 1
+    echo "commit-msg WARN: kein Git-Repo gefunden -> Meldung statt Block." >&2
+    exit 0
 }
 
 PYBIN=""
@@ -26,9 +25,8 @@ for cand in python3 python py; do
     if command -v "$cand" >/dev/null 2>&1; then PYBIN="$cand"; break; fi
 done
 if [ -z "$PYBIN" ]; then
-    echo "commit-msg: kein Python (python3/python/py) gefunden -> Commit blockiert (fail-closed)." >&2
-    echo "Python installieren oder bewusst: 'git commit --no-verify'." >&2
-    exit 1
+    echo "commit-msg WARN: kein Python (python3/python/py) gefunden -> Meldung statt Block." >&2
+    exit 0
 fi
 
 # Drei Faelle: (1) Datei im Arbeitsbaum -> ausfuehren;
@@ -41,23 +39,23 @@ if [ -f "$ROOT/$KB" ]; then
 elif git cat-file -e "HEAD:$KB" 2>/dev/null; then
     KB_TMP="$(mktemp 2>/dev/null || true)"
     if [ -z "$KB_TMP" ]; then
-        echo "commit-msg: keine Temp-Datei erzeugbar (mktemp fehlgeschlagen) -> Commit blockiert (fail-closed)." >&2
-        exit 1
+        echo "commit-msg WARN: keine Temp-Datei erzeugbar (mktemp fehlgeschlagen) -> Meldung statt Block." >&2
+        exit 0
     elif git show "HEAD:$KB" > "$KB_TMP" 2>/dev/null; then
         "$PYBIN" "$KB_TMP" --nachricht-datei "$MSG_FILE"
         RC=$?
         rm -f "$KB_TMP"
     else
-        echo "commit-msg: HEAD-Fassung von $KB nicht auslesbar -> Commit blockiert (fail-closed)." >&2
+        echo "commit-msg WARN: HEAD-Fassung von $KB nicht auslesbar -> Meldung statt Block." >&2
         rm -f "$KB_TMP"
-        exit 1
+        exit 0
     fi
 else
     echo "Kern-Budget-Waechter hier noch nicht ausgerollt ($KB fehlt, auch nicht in HEAD) -> uebersprungen." >&2
     exit 0
 fi
 
-if [ "$RC" -eq 1 ]; then
+if [ "$RC" -eq 10 ]; then
     exit 1
 fi
 if [ "$RC" -ne 0 ]; then

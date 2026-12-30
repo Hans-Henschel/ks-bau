@@ -25,6 +25,49 @@ pytestmark = pytest.mark.schwer(
     zustaendig="ticket-4647")
 
 
+def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    (tmp_path / "probe.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(ic, "BASE_DIR", tmp_path)
+    def run(argv, **kwargs):
+        raise OSError("Startfehler")
+    monkeypatch.setattr(ic.subprocess, "run", run)
+    ausfall = ic.check_pyflakes()
+    assert ausfall.fail_count == 0 and ausfall.ok_count == 0
+    assert ic.print_report([ausfall]) == 3
+    aus = capsys.readouterr().out
+    assert "AUSFALL" in aus and "::warning::" in aus
+    assert "Startfehler" in summary.read_text(encoding="utf-8")
+    hart = ic.CategoryResult("Python", fail_count=1)
+    hart.issues.append(ic.Issue("FAIL", "python", "probe.py", "SyntaxError"))
+    assert ic.print_report([ausfall, hart]) == 1
+    assert "SyntaxError" in capsys.readouterr().out
+
+
+def test_ledger_fund_meldet_ohne_fail(tmp_path, monkeypatch, capsys):
+    live = tmp_path / "docs/vorhaben/bench_data/live"
+    live.mkdir(parents=True)
+    (live / "probe.jsonl").write_text("{}\n", encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ic, "BASE_DIR", tmp_path)
+    bruch = SimpleNamespace(file="probe.jsonl", line_no=1, kind="hash", detail="Kettenbruch")
+    for art in ("breaks", "git_anchor_breaks", "import", "replay"):
+        def replay(**kwargs):
+            if art == "replay":
+                raise RuntimeError("Replay kaputt")
+            return SimpleNamespace(ok=False, breaks=[bruch] if art == "breaks" else [],
+                                   git_anchor_breaks=[bruch] if art == "git_anchor_breaks" else [])
+        monkeypatch.setattr(ic, "_blrv", None if art == "import" else SimpleNamespace(replay=replay))
+        result = ic.check_bench_live_chain()
+        assert result.fail_count == 0 and result.ok_count == 0
+        assert ic.print_report([result]) == (3 if art in ("import", "replay") else 0)
+        assert "::warning::" in capsys.readouterr().out
+    text = summary.read_text(encoding="utf-8")
+    assert "Kettenbruch" in text and "Replay kaputt" in text and "nicht importierbar" in text
+
+
 def test_keine_app_pruefungen_mehr(monkeypatch):
     # E2 (f) W-INTEGRITY-RAUSCHEN-1: die sechs App-Pruefungen und ihr Zubehoer sind weg;
     # Bau-Pruefungen bleiben. W-INTEGRITY-WEGB-1 E3: sieben Pruefungen, kein Foto-Teil;
@@ -106,8 +149,10 @@ def test_pyflakes_nicht_gelaufen_ist_fail(tmp_path, monkeypatch, fall, grund):
 
     monkeypatch.setattr(ic.subprocess, "run", run)
     ergebnis = ic.check_pyflakes()
-    assert ergebnis.fail_count == 1, ergebnis
+    # W13-C1c E2, CF33/CF34, Hans 2026-12-29: Ausfall ist weder Fund noch OK.
+    assert ergebnis.ausfall_count == 1 and ergebnis.fail_count == 0, ergebnis
     assert ergebnis.ok_count == 0
+    assert all(i.level == "AUSFALL" for i in ergebnis.issues)
     meldung = "\n".join(i.message for i in ergebnis.issues)
     assert grund in meldung
     assert f"{sys.executable} -m pip install -r requirements-adapter.txt" in meldung
@@ -136,7 +181,8 @@ def test_pyflakes_absturz_mit_exit_eins_ist_fail(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ic.subprocess, 'run', run)
     ergebnis = ic.check_pyflakes()
-    assert ergebnis.fail_count == 1, ergebnis
+    # W13-C1c E2, CF34, Hans 2026-12-29: Absturz mit 1 bleibt Ausfall, nicht Fund.
+    assert ergebnis.ausfall_count == 1 and ergebnis.fail_count == 0, ergebnis
     assert ergebnis.ok_count == 0
     assert any('nicht gelaufen' in i.message and 'Traceback' in i.message for i in ergebnis.issues)
 

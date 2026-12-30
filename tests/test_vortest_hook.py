@@ -29,6 +29,31 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+def test_secret_ausfall_haelt_budget_ausfall_warnt(tmp_path, monkeypatch, capsys):
+    import ks_gate
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ks_gate, "staged_entries", lambda: [("M", None, "AGENTS.md")])
+    monkeypatch.setattr(ks_gate, "_SECRET_ERR", RuntimeError("Secret nicht ladbar"))
+    monkeypatch.setattr(ks_gate, "_KERN_BUDGET_ERR", RuntimeError("Budget nicht ladbar"))
+    assert ks_gate.main([]) == 1
+    aus = capsys.readouterr()
+    assert "Pruefung ausgefallen" in aus.err and "Geheimnis-Datei" not in aus.err
+    monkeypatch.setattr(ks_gate, "_SECRET_ERR", None)
+    assert ks_gate.main([]) == 3
+    aus = capsys.readouterr()
+    assert "::warning::" in aus.out + aus.err
+    assert "kern_budget_ausfall" in summary.read_text(encoding="utf-8")
+    monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
+    monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
+    for name in ("secret", "integritaet"):
+        assert name not in vortest_hook.HINWEIS_PRUEFUNGEN
+        for rc in (0, 1, 2, 3, 4, 10):
+            monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
+            assert vortest_hook.main([name]) == (0 if rc == 3 else rc)
+            assert ("::warning::" in capsys.readouterr().out) is (rc == 3)
+
+
 def _hooks():
     config = yaml.safe_load(KONFIG.read_text(encoding="utf-8"))
     return {h["id"]: h for repo in config["repos"] for h in repo["hooks"]}
@@ -129,9 +154,9 @@ def test_lauf_ohne_agents_md_startet_den_kern_test_nicht():
 # W13-C1a: Fehlergrenze ist der Kleber, Kindprozess-Funde bleiben hart.
 def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     hinweise = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
-    # W13-C1b E4: auch testliste braucht verbose fuer seine gezielten Ausfall-Warnungen.
+    # W13-C1c E1-E3, Hans 2026-12-29: gezielte Warnungen auch ohne pre-commit -v sichtbar.
     assert {name for name, hook in _hooks().items() if hook.get("verbose") is True} == {
-        "vortest-" + name for name in (*hinweise, "testliste")
+        "vortest-" + name for name in (*hinweise, "testliste", "secret", "integritaet", "kerntest")
     }
     for fehler in (vortest_hook.HookFehler, ImportError, RuntimeError, OSError):
         def kaputt(name):
@@ -156,7 +181,8 @@ def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     for rc in (0, 1, 2, 3, 7):
         monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
         assert vortest_hook.main(["fenster"]) == (0 if rc == 3 else rc)
-        assert vortest_hook.main(["secret"]) == rc
+        # W13-C1c E1: nur Budget-Ausfall-Code 3 wird uebersetzt; Secret-Block 1 bleibt.
+        assert vortest_hook.main(["secret"]) == (0 if rc == 3 else rc)
         assert vortest_hook.main(["testlisten"]) == (0 if rc == 3 else rc)
     # Auch ein Import-Fehler VOR main() folgt derselben Positivliste am Skript-Einstieg.
     import builtins
@@ -714,7 +740,9 @@ def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys
             assert ("::warning::" in aus.out) is (rc == 3)
             if rc == 3:
                 assert name in summary.read_text(encoding="utf-8")
-        assert vortest_hook.main(["secret"]) == rc
+        # W13-C1c E1: Kindprozess-Code 3 ist Budget-Ausfall, nicht Secret-Fund.
+        assert vortest_hook.main(["secret"]) == (0 if rc == 3 else rc)
+        assert ("::warning::" in capsys.readouterr().out) is (rc == 3)
     # W13-C1b E3/E5, Hans 2026-12-29: echten Kleber mit check-Ausgabe fahren.
     from types import SimpleNamespace
     befund = "    ? tests/test_gr\u00fcn__name__*.py -> <Grund> ```` Zeile nachziehen"

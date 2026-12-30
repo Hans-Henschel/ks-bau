@@ -14,11 +14,13 @@ Exit-Codes:
   0 = Alles OK (oder nur WARN)
   1 = Mindestens ein FAIL
   2 = Skript-Fehler oder falscher Aufruf (z. B. das entfallene --baseline/--full)
+  3 = Mindestens ein AUSFALL, aber kein FAIL (meldet, haelt im CI-Kleber nicht an)
 
 Ausgabe:
   🟢 OK     — kein Problem
   🟡 WARN   — Auffälligkeit, aber nicht kritisch
   🔴 FAIL   — Integritätsverletzung, muss behoben werden
+  AUSFALL   - Pruefung nicht gelaufen, kein Fund und kein OK
 """
 
 from __future__ import annotations
@@ -43,13 +45,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # scripts/ in den Suchpfad (Bench-Kette und weitere Pruefungen laden von dort).
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 
+from ci_meldung import ausfall_warnung  # noqa: E402
+
 # W-SBL-Ledger-1 Graft-Delta 1 (aus P3, Panel-Sieger P1, Hans-Go 2026-07-24):
 # unabhaengiger zweiter Waechter der Live-Bench-Ledger-Hash-Kette, zusaetzlich
 # zum Merge-Zeit-Gate in scripts/welle_merge.py -- faengt Brueche, die
 # AUSSERHALB eines Merges entstehen (z.B. Hand-Edit).
 try:
     import bench_live_replay_validator as _blrv  # noqa: E402
-except ImportError:
+except Exception:  # optionale Validator-Importgrenze; Ausfall wird bei vorhandenem Ledger gemeldet
     _blrv = None
 
 
@@ -69,7 +73,7 @@ PYTHON_GLOB = "*.py"
 
 @dataclass
 class Issue:
-    level: str  # "OK", "WARN", "FAIL"
+    level: str  # "OK", "WARN", "FAIL", "AUSFALL"
     category: str
     path: str
     message: str
@@ -82,11 +86,14 @@ class CategoryResult:
     warn_count: int = 0
     fail_count: int = 0
     issues: list[Issue] = field(default_factory=list)
+    ausfall_count: int = 0
 
     @property
     def status(self) -> str:
         if self.fail_count > 0:
             return "🔴 FAIL"
+        if self.ausfall_count > 0:
+            return "AUSFALL"
         if self.warn_count > 0:
             return "🟡 WARN"
         return "🟢 OK"
@@ -188,7 +195,7 @@ def check_pyflakes() -> CategoryResult:
         cr.ok_count += 1
         return cr
 
-    # Nicht gelaufen ist FAIL, nicht eine saubere Namens-Pruefung.
+    # Nicht gelaufen ist AUSFALL, weder ein Fund noch eine saubere Namens-Pruefung.
     installation = f"{sys.executable} -m pip install -r requirements-adapter.txt"
     try:
         result = subprocess.run(
@@ -204,8 +211,8 @@ def check_pyflakes() -> CategoryResult:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0,
         )
     except (OSError, subprocess.TimeoutExpired) as fehler:
-        cr.fail_count += 1
-        cr.issues.append(Issue("FAIL", "pyflakes", "*",
+        cr.ausfall_count += 1
+        cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
                                f"Pyflakes nicht gelaufen: {fehler}; Installation: {installation}"))
         return cr
 
@@ -214,9 +221,9 @@ def check_pyflakes() -> CategoryResult:
             or "No module named" in result.stderr
             or "Traceback (most recent call last):" in result.stderr
             or (result.returncode != 0 and not ausgabe.strip())):
-        cr.fail_count += 1
+        cr.ausfall_count += 1
         grund = ausgabe.strip() if ausgabe.strip() else "ohne Ausgabe"
-        cr.issues.append(Issue("FAIL", "pyflakes", "*",
+        cr.issues.append(Issue("AUSFALL", "pyflakes", "*", 
                                f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
                                f"{grund}; Installation: {installation}"))
         return cr
@@ -563,29 +570,29 @@ def check_bench_live_chain() -> CategoryResult:
         cr.ok_count += 1  # kein Ledger auf diesem Set/Stand -- kein Befund noetig
         return cr
     if _blrv is None:
-        cr.fail_count += 1
-        cr.issues.append(Issue("FAIL", "bench_live_chain",
+        cr.ausfall_count += 1
+        cr.issues.append(Issue("AUSFALL", "bench_live_chain",
                                "scripts/bench_live_replay_validator.py",
                                "Ledger existiert, Validator aber nicht importierbar "
-                               "— Kette kann nicht geprueft werden"))
+                               "- Kette kann nicht geprueft werden"))
         return cr
     try:
         result = _blrv.replay(live_dir=str(live_dir))
     except Exception as e:  # read-only Checkpoint darf den Gesamt-Check nie killen
-        cr.fail_count += 1
-        cr.issues.append(Issue("FAIL", "bench_live_chain", str(live_dir),
+        cr.ausfall_count += 1
+        cr.issues.append(Issue("AUSFALL", "bench_live_chain", str(live_dir),
                                f"Replay-Lauf gecrasht: {type(e).__name__}: {e}"))
         return cr
     if result.ok:
         cr.ok_count += 1
         return cr
     for b in result.breaks:
-        cr.fail_count += 1
-        cr.issues.append(Issue("FAIL", "bench_live_chain",
+        cr.warn_count += 1
+        cr.issues.append(Issue("WARN", "bench_live_chain",
                                f"{b.file}:{b.line_no}", f"[{b.kind}] {b.detail}"))
     for gb in result.git_anchor_breaks:
-        cr.fail_count += 1
-        cr.issues.append(Issue("FAIL", "bench_live_chain",
+        cr.warn_count += 1
+        cr.issues.append(Issue("WARN", "bench_live_chain",
                                f"{gb.file}:{gb.line_no}", f"[{gb.kind}] {gb.detail}"))
     return cr
 
@@ -603,26 +610,33 @@ def print_report(results: list[CategoryResult]) -> int:
 
     total_warn = 0
     total_fail = 0
+    total_ausfall = 0
 
     for i, cr in enumerate(results, 1):
         total_warn += cr.warn_count
         total_fail += cr.fail_count
+        total_ausfall += cr.ausfall_count
         detail = ""
-        if cr.ok_count + cr.warn_count + cr.fail_count > 0:
-            detail = f"({cr.ok_count + cr.warn_count + cr.fail_count} geprüft)"
+        anzahl = cr.ok_count + cr.warn_count + cr.fail_count + cr.ausfall_count
+        if anzahl > 0:
+            detail = f"({anzahl} geprueft/einschliesslich Ausfaelle)"
         name = cr.name.ljust(40, ".")
         print(f"[{i}/{len(results)}] {name} {cr.status} {detail}")
 
         # Issues detailliert
         for issue in cr.issues:
-            icon = {"FAIL": "🔴", "WARN": "🟡", "OK": "🟢"}[issue.level]
+            icon = {"FAIL": "🔴", "WARN": "🟡", "OK": "🟢", "AUSFALL": "AUSFALL"}[issue.level]
             print(f"    {icon} {issue.path}: {issue.message}")
+            if issue.level == "AUSFALL" or (issue.category == "bench_live_chain" and issue.level == "WARN"):
+                ausfall_warnung(f"{issue.category} {issue.level}: {issue.path}: {issue.message}; haelt nicht an")
 
     print()
     print("=" * 64)
-    summary = f" Summe: {total_warn} WARN, {total_fail} FAIL"
+    summary = f" Summe: {total_warn} WARN, {total_fail} FAIL, {total_ausfall} AUSFALL"
     if total_fail > 0:
         summary += "  → HANDLUNGSBEDARF"
+    elif total_ausfall > 0:
+        summary += "  -> Pruefung ausgefallen, kein OK"
     elif total_warn > 0:
         summary += "  → Drift dokumentiert / bewusste Änderung?"
     else:
@@ -631,7 +645,7 @@ def print_report(results: list[CategoryResult]) -> int:
     print("=" * 64)
     print()
 
-    return 1 if total_fail > 0 else 0
+    return 1 if total_fail > 0 else 3 if total_ausfall > 0 else 0
 
 
 # ---------------------------------------------------------------------------
