@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import datetime
 import os
 import re
@@ -74,12 +75,40 @@ from set_schalter import ist_ticket_kennung, ticket_kennung_aus_cwd
 # Subprozess-Test in die versionierte Datei. Unset (Regelfall) => der echte
 # Befund-Ordner unter der Papier-Wurzel. Wird der Ort umgelenkt, wandert REPO mit, damit die
 # `relative_to(REPO)`-Pfadausgaben gueltig bleiben (Muster wie test_befunde.Fall).
+class _UnaufgeloesterPfad:
+    """Kein Ersatz-Ort: erst der Zugriff wirft den urspruenglichen Fehler.
+
+    So kann der Import auch bei fehlendem Ticket-Papier gelingen und der
+    Aufrufer anschliessend mit akten_ort() einen ausdruecklichen Baum waehlen.
+    """
+
+    def __init__(self, fehler):
+        self.fehler = fehler
+
+    def __getattr__(self, name):
+        raise self.fehler
+
+    def __fspath__(self):
+        raise self.fehler
+
+    def __str__(self):
+        raise self.fehler
+
+    def __truediv__(self, name):
+        return self
+
+
+try:
+    _PAPIER_BASIS = Path(wurzeln.papier_basis())
+except wurzeln.WurzelFehler as _fehler:
+    _PAPIER_BASIS = _UnaufgeloesterPfad(_fehler)
+
 _BEFUNDE_DIR = os.environ.get("KS_BEFUNDE_DIR", "").strip()
 if _BEFUNDE_DIR:
     REPO = Path(_BEFUNDE_DIR)
     _AKTEN_BASIS = REPO
 else:
-    REPO = Path(wurzeln.papier_basis())
+    REPO = _PAPIER_BASIS
     _AKTEN_BASIS = REPO / wurzeln.REL_BEFUNDE
 
 AUSFALL = _AKTEN_BASIS / "MEMO_Pruefer-Ausfaelle.md"
@@ -92,7 +121,55 @@ FREMDREPO = _AKTEN_BASIS / "MEMO_Fremdrepo-Befunde.md"
 # Marker-Wächter (#2304 E2): `check` sucht hier rekursiv nach Marker-Zeilen. Bewusst der echte Ordner
 # Befund-Ordner der Papier-Wurzel und NICHT KS_BEFUNDE_DIR (die Testsuite lenkt dieses auf eingefrorene Kopien um, die noch
 # Marker tragen); Tests lenken nur diese Konstante um.
-MARKER_BASIS = Path(wurzeln.papier_basis()) / wurzeln.REL_BEFUNDE
+MARKER_BASIS = _PAPIER_BASIS / wurzeln.REL_BEFUNDE
+
+
+@contextlib.contextmanager
+def akten_ort(workspace_root=None):
+    """Akten fuer einen ausdruecklichen Aufrufer-Baum, danach den Ort zuruecksetzen.
+
+    Ohne Baum bleibt der Import-Ort unveraendert. KS_BEFUNDE_DIR geht wie
+    bisher vor. Fehlt im ausdruecklichen Baum die Ausfall-Akte, darf allein
+    der Aufrufer-Baum mit vorhandener Akte einspringen (laut auf stderr).
+    Modul-Pfade werden nur fuer den synchronen Schreib-Abschnitt umgebunden.
+    """
+    if workspace_root is None:
+        yield
+        return
+    umlenkung = os.environ.get("KS_BEFUNDE_DIR", "").strip()
+    if umlenkung:
+        # Die ausdrueckliche Sandbox braucht keine Papier-Aufloesung.
+        repo = basis = Path(umlenkung)
+        marker = MARKER_BASIS
+    else:
+        repo = Path(wurzeln.papier_basis(workspace_root=workspace_root))
+        basis = repo / wurzeln.REL_BEFUNDE
+        if not (basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
+            # Systemgrenze: der Haupt-Klon traegt selbst keine Papier-Akte.
+            # Git-Wurzel auch aus Unterordnern, ohne REPO_ROOT als Ersatz-Ort.
+            aufrufer_baum = wurzeln._git_toplevel(str(Path.cwd())) or str(Path.cwd())
+            aufrufer_repo = Path(wurzeln.papier_basis(workspace_root=aufrufer_baum))
+            aufrufer_basis = aufrufer_repo / wurzeln.REL_BEFUNDE
+            if (aufrufer_basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
+                print("HINWEIS: Ausfall-Akte fehlt am ausdruecklichen Ort %s; "
+                      "verwende Akte des Aufrufer-Ordners %s (%s)."
+                      % (workspace_root, Path.cwd(), aufrufer_basis), file=sys.stderr)
+                repo, basis = aufrufer_repo, aufrufer_basis
+        marker = basis
+    pfade = ("AUSFALL", "FEHLERBILDER", "AUSFALL_ARCHIV", "GRAPH", "TICKETWEG", "FREMDREPO")
+    dateinamen = ("MEMO_Pruefer-Ausfaelle.md", "MEMO_Bau-Fehlerbilder.md",
+                  "ARCHIV_Pruefer-Ausfaelle.md", "MEMO_Graph-Betriebsbefunde.md",
+                  "MEMO_Ticketweg-Befunde.md", "MEMO_Fremdrepo-Befunde.md")
+    neu = {name: basis / dateiname for name, dateiname in zip(pfade, dateinamen)}
+    neu.update(REPO=repo, _AKTEN_BASIS=basis, MARKER_BASIS=marker)
+    vorher = {name: globals()[name] for name in neu}
+    try:
+        globals().update(neu)
+        yield
+    finally:
+        globals().update(vorher)
+
+
 MARKER_ZEILE = re.compile(r"^<!-- /?befunde:[a-z]+ -->\s*$")
 
 AKTE_AUSFALL_REL = wurzeln.REL_BEFUNDE + "/MEMO_Pruefer-Ausfaelle.md"
@@ -1962,6 +2039,8 @@ def cmd_archiv(args: argparse.Namespace) -> int:
 
 def baue_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="befunde", description=__doc__.split("\n")[0])
+    p.add_argument("--akten-baum", type=Path, default=None,
+                   help="Akten im Papier-Ordner dieses ausdruecklichen Baums verwenden.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("check", help="Form aller Akten pruefen (Exit 0/2/3).")
@@ -2085,7 +2164,11 @@ def main(argv: list[str] | None = None) -> int:
         pass
     args = baue_parser().parse_args(argv)
     try:
-        return args.fn(args)
+        with akten_ort(args.akten_baum):
+            return args.fn(args)
+    except wurzeln.WurzelFehler as e:
+        print("[befunde] ABBRUCH: %s" % e, file=sys.stderr)
+        return 3
     except AktenFehler as e:
         print("[befunde] ABBRUCH: %s" % e, file=sys.stderr)
         return 3

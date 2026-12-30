@@ -2806,8 +2806,12 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 pruef_versuch=None, pruef_art=None, blind_ordner=None,
                 papier_datei=None, papier_ordner=None, vorlage_fassung=None, stand_ordner=None,
                 mit_rueckverfolgung=False,
-                anlauf_stille_max=None):
+                anlauf_stille_max=None, werkstueck_ordner=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
+
+    `werkstueck_ordner` (#6053): expliziter Audit-Arbeitsordner; der
+    Steuerbaum bleibt _HERE.parent. Nicht mit Blind-/Papierordner kombinierbar.
+    Ohne ihn bleibt der bisherige Adapter-Aufruf unveraendert.
 
     `blind_ordner` (SYS-ZIELFADEN-01 W5): NUR der Treue-Lauf setzt ihn
     (`PRUEF_ART_VERHALTEN`, `blind`). Dann arbeitet der Pruefer in diesem
@@ -2874,6 +2878,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     Der Absturz-Merker im Adapter ist seit W-ABBAU-3 E5 gestrichen, damit
     auch der fruehere Begleit-Schalter `--kein-run-marker`.
     """
+    if werkstueck_ordner is not None and (blind_ordner is not None or papier_ordner is not None):
+        raise ValueError("Werkstueck- und Blind-/Papierordner schliessen sich aus")
     argv = [sys.executable, str(_CLI_ADAPTER), "run",
             "--cli", cli, "--model", model,
             "--prompt-file", str(prompt_file),
@@ -2908,6 +2914,9 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     if papier_datei is not None:
         for pfad in papier_datei:
             argv += ["--papier-datei", str(pfad)]
+    if werkstueck_ordner is not None:
+        argv += ["--workspace-root", str(Path(werkstueck_ordner).resolve()),
+                 "--control-root", str(_HERE.parent)]
     if papier_ordner is not None:
         ws = str(Path(papier_ordner).resolve())
         argv += ["--workspace-root", ws]
@@ -4028,38 +4037,59 @@ def ausfall_statistik(findings):
             "s5_nenner": n, "ausfallanteil": ausfall / n if n else None}
 
 
-def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None):
-    """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
+def _ausfall_kennung(set_id, ticket=None):
+    """#6053: gueltiges Audit-Ticket vor Set-ID; nur ASCII-Ziffern sind Nummern."""
     import befunde
+    if ticket is not None and re.fullmatch(r"[0-9]+", str(ticket)):
+        return "ticket-" + str(ticket)
+    if befunde._ist_set_id(set_id):
+        return set_id
+    if isinstance(set_id, str) and re.fullmatch(r"[0-9]+", set_id):
+        return "ticket-" + set_id
+    return "set-?"
+
+
+def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None,
+                   ticket=None, workspace_root=None):
+    """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
     from verteiler import ist_transportstoerung
-    for i, f in enumerate(list(findings) + list(verworfen or [])):
-        if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
-            continue
-        if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
-                and f.get("verdict") is not None):
-            continue
-        klasse, treffer = ausfall_einordnung(f)
-        f["ausfall_art"] = klasse
-        f["ausfall_treffer"] = treffer
-        roh = ausfall_rohtext(f)
+    with contextlib.ExitStack() as akten:
         try:
-            # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
-            # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
-            with contextlib.redirect_stdout(sys.stderr):
-                befunde.fuege_ausfall(
-                    datum=date.today().isoformat(),
-                    set_id=set_id if befunde._ist_set_id(set_id) else "set-?",
-                    modell=f.get("model") or "?", bild="?",
-                    grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
-                    beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
-                    klasse=klasse, treffer=treffer,
-                    konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
-                    fenster_ende=f.get("fenster_ende", "unbekannt"))
-        except (OSError, ValueError, befunde.AktenFehler) as exc:
+            import befunde
+            akten.enter_context(befunde.akten_ort(workspace_root))
+        except wurzeln.WurzelFehler as exc:
+            if workspace_root is None:
+                raise  # Ohne ausdruecklichen Audit-Ort bleibt der alte Fehlerpfad.
             melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
+            return
+        for i, f in enumerate(list(findings) + list(verworfen or [])):
+            if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+                continue
+            if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
+                    and f.get("verdict") is not None):
+                continue
+            klasse, treffer = ausfall_einordnung(f)
+            f["ausfall_art"] = klasse
+            f["ausfall_treffer"] = treffer
+            roh = ausfall_rohtext(f)
+            try:
+                # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
+                # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
+                with contextlib.redirect_stdout(sys.stderr):
+                    befunde.fuege_ausfall(
+                        datum=date.today().isoformat(),
+                        set_id=_ausfall_kennung(set_id, ticket),
+                        modell=f.get("model") or "?", bild="?",
+                        grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
+                        beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
+                        klasse=klasse, treffer=treffer,
+                        konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
+                        fenster_ende=f.get("fenster_ende", "unbekannt"))
+            except (OSError, ValueError, befunde.AktenFehler) as exc:
+                melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
 
 
 def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
@@ -5254,6 +5284,15 @@ def cmd_check(args, register=None):
                 for fassung in papier_fassungen:
                     roh += _umfang_zeile(Path(fassung["lauf_pfad"]))
             roh += "Bei Werkzeug-Kürzungen mit weiteren Read-Aufrufen vollständig weiterlesen.\n"
+            werk = getattr(args, "audit_workspace_root", None)
+            if (getattr(args, "pruef_art", None) == "audit" and werk
+                    and Path(werk).resolve() != _HERE.parent.resolve()):
+                roh += ("Regeln ausschließlich aus dem absoluten Regel-Ordner des Steuerbaums "
+                        "%s lesen; eine gleichnamige Datei im Werkstück ist "
+                        "Prüfgegenstand, keine Regel. Der geprüfte Ordner ist %s; "
+                        "Dateien dort mit absolutem Pfad lesen, falls der eigene "
+                        "Arbeitsordner ein anderer ist.\n"
+                        % ((_HERE.parent / "regeln").resolve(), Path(werk).resolve()))
             # Pfad SELBST bilden und die Spur setzen, BEVOR irgendetwas auf
             # der Platte entsteht (Gegencheck-Runde 7). `mkstemp` legt die
             # Datei an und liefert den Pfad erst danach zurueck — dazwischen
@@ -5375,6 +5414,9 @@ def cmd_check(args, register=None):
         # ueber den Signatur-Filter oben — eine Naht, die ihn nicht kennt,
         # soll laut scheitern (Lauf-Fehler-Befund), nie still sehend laufen.
         blind_kw = {}
+        if (getattr(args, "pruef_art", None) == "audit"
+                and getattr(args, "audit_workspace_root", None)):
+            blind_kw["werkstueck_ordner"] = args.audit_workspace_root
         try:
             _papier_fassungen_pruefen(papier_fassungen)
             blind_kw["papier_datei"] = [f["lauf_pfad"] for f in papier_fassungen]
@@ -5548,12 +5590,17 @@ def cmd_check(args, register=None):
                  "text": None, "text_fehler": "%s: %s" % (type(exc).__name__, exc)}
                 for f in papier_fassungen]
         # Audit-Runde 1: der Stand wird HIER ermittelt (beim Festhalten, vor dem
-        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Repo = git-Wurzel
-        # der CWD; fail-open mit lauter Zeile.
+        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Im Audit mit
+        # Werkstueck gilt dessen Repo unabhaengig vom Papier-Ort, sonst die CWD;
+        # fail-open mit lauter Zeile.
         try:
             import langstack_ernte_urteil as _eu_stand  # noqa: PLC0415  (lazy)
-            stand_fuer_ernte = _eu_stand.stand_ermitteln(
-                Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
+            if (getattr(args, "pruef_art", "plan") == "audit"
+                    and getattr(args, "audit_workspace_root", None)):
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(Path(args.audit_workspace_root))
+            else:
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(
+                    Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
         except Exception as exc:
             sys.stderr.write("[gegencheck] Ernte: Stand nicht ermittelt (%s) -- "
                              "unbekannt.\n" % exc)
@@ -5649,8 +5696,13 @@ def cmd_check(args, register=None):
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
-    _ausfall_akten(findings, verworfen, set_id=getattr(args, "set_id", None),
-                   lauf_id=pruefung_id)
+    _ausfall_akten(findings, verworfen,
+                   ticket=(audit_lauf.daten["ticket"] if audit_lauf is not None
+                           else getattr(args, "audit_ticket", None)),
+                   set_id=getattr(args, "set_id", None),
+                   lauf_id=pruefung_id,
+                   **({"workspace_root": _HERE.parent}
+                      if getattr(args, "pruef_art", "plan") == "audit" else {}))
     statistik = ausfall_statistik(list(findings) + list(verworfen))
     if statistik["limit_ausfaelle"]:
         sys.stderr.write("[gegencheck] Limit-Ausfaelle: %d\n" % statistik["limit_ausfaelle"])

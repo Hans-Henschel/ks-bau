@@ -460,12 +460,17 @@ def funde_lesen(text):
 def _ausfall(repo, ticket, grund, roh, runner, *, modell=REVIEW_MODELL,
              quelle="code-review"):
     print("[%s] Ausfall: %s" % (quelle, grund), file=sys.stderr)
-    argv = [sys.executable, str(SKRIPTE / "befunde.py"), "add-ausfall",
+    argv = [sys.executable, str(SKRIPTE / "befunde.py"),
+            "--akten-baum", str(SKRIPTE.parent), "add-ausfall",
             "--datum", date.today().isoformat(), "--set", "ticket-" + str(ticket),
             "--modell", modell, "--bild", "?", "--grund", grund,
-            "--beleg", roh.relative_to(repo).as_posix()]
+            "--beleg", (roh.relative_to(repo).as_posix()
+                        if Path(repo).resolve() == SKRIPTE.parent.resolve()
+                        else roh.resolve().as_posix())]
     try:
-        res = runner(repo, argv)
+        # Der Schalter bindet den Steuerbaum; CWD erhaelt den Aufrufer fuer
+        # dessen Papier-Akte, falls der Haupt-Klon selbst keine Akte traegt.
+        res = runner(Path.cwd(), argv)
         if res.returncode:
             raise ValueError("Exit %s: %s" % (res.returncode, res.stderr))
         if not res.stdout.strip():

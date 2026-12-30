@@ -51,6 +51,9 @@ pytestmark = pytest.mark.schwer(
 #: reicht diese Referenz explizit als `kandidaten_fn` durch — dasselbe
 #: Aufheben, das der Conftest-Kommentar dafuer vorsieht.
 _ECHTE_ALLE_KANDIDATEN = mr.alle_kandidaten
+# Vor der suite-weiten E9-Isolation sichern: #6053 prueft die echte
+# Ticket-Aufloesung am Audit-Eingang, nur das Issue-System wird ersetzt.
+_ECHTER_AUDIT_START = gc._audit_start
 
 
 @pytest.mark.parametrize('grund', ['verteiler_konflikt', 'auftragsliste_fehlt'])
@@ -67,6 +70,373 @@ def test_verteiler_stoerung_ist_kein_pruefer_ausfall(monkeypatch, grund):
     assert statistik['s5_nenner'] == 0
     assert statistik['limit_ausfaelle'] == 0
     assert statistik['ausfallanteil'] is None
+
+
+def test_6053_ausfall_kennung(monkeypatch, tmp_path):
+    """Fehler: nackte Nummer und audit_ticket verschwinden als set-?."""
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(tmp_path))
+    import befunde
+    akten = []
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    finding = {"adapter_exit": 1, "returncode": 1, "verdict": None,
+               "model": "probe", "note": "Pruefer-Ausfall"}
+    gc._ausfall_akten([dict(finding)], set_id="6053")
+    assert akten[-1]["set_id"] == "ticket-6053"
+    for kennung, ticket, erwartet in [
+        # Vertrag 5 neu: Audit-Ticket schlaegt die vom CWD geerbte Set-ID.
+        ("ticket-73", "6053", "ticket-6053"),
+        ("ticket-73", None, "ticket-73"),
+        ("ticket-73", "ungueltig", "ticket-73"),
+        ("", "6053", "ticket-6053"),
+        ("unbrauchbar", "6053", "ticket-6053"),
+        ("\u0661\u0662", "6053", "ticket-6053"),
+        (None, None, "set-?"),
+    ]:
+        gc._ausfall_akten([dict(finding)], set_id=kennung, ticket=ticket)
+        assert akten[-1]["set_id"] == erwartet
+
+
+@pytest.mark.parametrize("explizit", [True, False])
+def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
+    """Fehler: CWD-Set gewinnt oder Ticket aus welle-id geht verloren.
+
+    Naechster Test: test_6053_ausfall_kennung faehrt nicht cmd_check und
+    beweist deshalb die Weitergabe des bereits aufgeloesten Tickets nicht.
+    Vertrag 5: Im Audit gilt fuer die Ausfall-Zeile das Ticket des Audits.
+    """
+    import audit_code_review
+    import befunde
+    # Die E9-Altfall-Fixture nimmt sonst den gesamten Audit-Eingang heraus
+    # und verliert damit das aus --welle-id ermittelte Ticket (Vertrag 5).
+    monkeypatch.setattr(gc, "_audit_start", _ECHTER_AUDIT_START)
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc, "_merke_kontingent_sperren", lambda *a, **kw: [])
+    class Audit:
+        def __init__(self, repo, ticket, *a, **kw):
+            self.daten = {"ticket": ticket}
+        def sichern(self, *a, **kw):
+            pass  # Issue-Systemgrenze; kein echtes gh.
+        def gegenpruefen(self, findings, auftrag, *, stufe=None, bau_modell=None):
+            pass  # Fremdmodell-Systemgrenze; hier nur Ticket-Weitergabe pruefen.
+        def abschliessen(self):
+            # Schema des echten Audit-Abschlusses, ohne Issue-Schreibzugriff.
+            return {"audit_inventar": {"quellen": {"probe": {"fund_ids": []}}}}
+    monkeypatch.setattr(audit_code_review, "AuditLauf", Audit)
+    akten = []
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    def warte(*a, **kw):
+        return 1, json.dumps({"raw_output": "probe failure",
+            "meta": {"returncode": 1, "run_status": "error"}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    # Absolutes Papier im Steuerbaum vermeidet eine fremde Papier-Aufloesung;
+    # der Audit-Konsument ist an der Issue-Grenze ersetzt, schreibt nichts.
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt),
+        effort=None, timeout=0, pruef_art="audit", bau_modell="sonnet",
+        audit_plan_doc=[str((_REPO / "docs" / "probe.md").resolve())],
+        audit_ticket="7100" if explizit else None,
+        welle_id="ticket-7100", set_id="ticket-7200")
+    gc.cmd_check(args)
+    assert akten and {a["set_id"] for a in akten} == {"ticket-7100"}
+    assert gc._ausfall_kennung("ticket-7200") == "ticket-7200"
+
+
+@pytest.mark.parametrize("umlenken", [False, True])
+def test_6053_ausfall_akten_aus_fremdem_cwd(tmp_path, umlenken):
+    """Fehler: Audit schreibt bei fremdem cwd in die Akte des Werkstuecks.
+
+    Naechster Test: test_6053_audit_werkstueck_erreicht_pruefer prueft nur
+    Adapter-Argumente; sein Akten-Schreiber ist ersetzt und faengt das nicht.
+    V1: eigener Prozess noetig, weil befunde seine Pfade beim Import bindet.
+    """
+    import subprocess
+    import textwrap
+
+    fremd = tmp_path / "werkstueck"
+    bau = tmp_path / "bau"
+    papier = tmp_path / "papier"
+    sandbox = tmp_path / "umgelenkt"
+    for ort in (fremd, bau / "scripts", papier, sandbox):
+        ort.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(fremd)], check=True,
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    ziel = sandbox if umlenken else papier / "docs" / "befunde"
+    ziel.mkdir(parents=True, exist_ok=True)
+    (ziel / "MEMO_Pruefer-Ausfaelle.md").write_text(
+        "# Test-Akte\n\n## Die Reihe\n\n"
+        "| Datum | Set | Modell | Bild | Ausfallgrund/Beleg |\n"
+        "|---|---|---|---|---|\n", encoding="utf-8")
+    umgebung = dict(os.environ)
+    for name in ("KS_PAPIER_ROOT", "KS_BEFUNDE_DIR", "KS_WORKSPACE_ROOT"):
+        umgebung.pop(name, None)
+    if umlenken:
+        umgebung["KS_BEFUNDE_DIR"] = str(sandbox)
+    code = textwrap.dedent(r'''
+        import contextlib, io, json, os, sys, types
+        from pathlib import Path
+        from unittest.mock import patch
+        sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "scripts")]
+        import gegencheck as gc
+        import befunde
+        bau, papier = map(Path, sys.argv[2:4])
+        namen = ("REPO", "_AKTEN_BASIS", "AUSFALL", "FEHLERBILDER",
+                 "AUSFALL_ARCHIV", "GRAPH", "TICKETWEG", "FREMDREPO", "MARKER_BASIS")
+        vorher = {n: getattr(befunde, n) for n in namen}
+        env_vorher, cwd_vorher = dict(os.environ), Path.cwd()
+        original = gc.wurzeln.papier_basis
+        aufrufe = []
+        def papier_basis(**kw):
+            # Papier-Ticket-Zuordnung ist hier die Systemgrenze; echte
+            # Aufrufer-Auswahl und echter Akten-Schreibkern bleiben erhalten.
+            if kw.get("workspace_root") is not None:
+                aufrufe.append(Path(kw["workspace_root"]))
+                assert aufrufe[-1] == bau
+                return str(papier)
+            return original(**kw)
+        def warte(argv, puls_datei=None, **kw):
+            return 1, json.dumps({"raw_output": "probe failure",
+                "meta": {"returncode": 1, "run_status": "error"}}), ""
+        prompt = bau / "auftrag.md"
+        prompt.write_text("Pruefe.\n", encoding="utf-8")
+        args = types.SimpleNamespace(native="claude", prompt_file=str(prompt),
+            effort=None, timeout=0, pruef_art="audit",
+            audit_workspace_root=str(Path.cwd()), audit_ticket="6053")
+        with patch.object(gc, "_HERE", bau / "scripts"), \
+             patch.object(gc.wurzeln, "papier_basis", papier_basis), \
+             patch.object(gc, "_audit_start", return_value=None), \
+             patch.object(gc, "waehle_pairing", return_value=(
+                 [("opencode", "openai/gpt-6.1-sol"),
+                  ("opencode", "opencode-go/deepseek-v4.1-flash")], "test", [])), \
+             patch.object(gc.adapter_puls, "warte_beobachtet", side_effect=warte), \
+             patch.object(gc, "_merke_kontingent_sperren", return_value=[]), \
+             patch.object(gc.lauf_log, "_RUNTIME_DIR", bau / "logs"), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()) as log:
+            gc.cmd_check(args)
+        print(log.getvalue())
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        assert dict(os.environ) == env_vorher
+        assert Path.cwd() == cwd_vorher
+        finding = {"adapter_exit": 1, "returncode": 1, "verdict": None,
+                   "model": "probe", "note": "probe failure"}
+        meldungen = []
+        with patch.object(gc.wurzeln, "papier_basis", papier_basis), \
+             patch.object(befunde, "fuege_ausfall", side_effect=OSError("probe write")):
+            gc._ausfall_akten([dict(finding)], workspace_root=bau,
+                             melder=meldungen.append)
+        assert any("probe write" in m for m in meldungen)
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        # Auch eine unaufloesbare Wurzel darf den Audit nicht abbrechen.
+        with patch.object(gc.wurzeln, "papier_basis",
+                          side_effect=gc.wurzeln.WurzelFehler("probe root")), \
+             patch.object(befunde, "fuege_ausfall") as schreiben:
+            gc._ausfall_akten([dict(finding)], workspace_root=bau,
+                             melder=meldungen.append)
+        if "KS_BEFUNDE_DIR" not in os.environ:
+            assert any("WARNUNG" in m and "probe root" in m for m in meldungen)
+            schreiben.assert_not_called()
+        else:
+            schreiben.assert_called_once()  # Sandbox schlaegt Wurzel-Fehler.
+        assert {n: getattr(befunde, n) for n in namen} == vorher
+        assert dict(os.environ) == env_vorher
+        assert Path.cwd() == cwd_vorher
+    ''')
+    lauf = subprocess.run([sys.executable, "-c", code, str(_REPO), str(bau), str(papier)],
+                          cwd=fremd, env=umgebung, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert lauf.returncode == 0, (lauf.stdout, lauf.stderr)
+    eintraege = list((ziel / "ausfaelle").glob("*.md"))
+    assert eintraege, ("Audit-Ausfall fehlt in der Bau-System-Akte", lauf.stdout, lauf.stderr)
+    assert all("ticket-6053" in p.read_text(encoding="utf-8") for p in eintraege)
+    assert not (fremd / "docs").exists(), "Akte im Werkstueck angelegt"
+    if umlenken:
+        assert not (papier / "docs").exists(), "KS_BEFUNDE_DIR hat keinen Vorrang"
+
+
+def test_6053_audit_werkstueck_erreicht_pruefer(monkeypatch, tmp_path):
+    """Fehler: cmd_check laesst auch Ersatz-Pruefer im eigenen cwd pruefen."""
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    werk = tmp_path / "werk"
+    werk.mkdir()
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)  # Issue-/gh-Grenze
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test",
+        [{"cli": "claude", "model": "sonnet", "familie": "anthropic"}]))
+    gesehen = []
+
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(list(argv))
+        ausfall = (_argv_wert(argv, "--pruef-platz") == "0"
+                   and _argv_wert(argv, "--pruef-versuch") == "0")
+        return (1 if ausfall else 0), json.dumps({
+            "raw_output": "usage limit has been reached" if ausfall else "VERDIKT: GO\n",
+            "meta": {"returncode": 1 if ausfall else 0,
+                     "abbruch_grund": "kontingent_erschoepft" if ausfall else None,
+                     "run_status": "error" if ausfall else "ok"}}), ""
+
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    tickets = []
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: tickets.append(kw))
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe den Patch.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art="audit", audit_workspace_root=str(werk), audit_ticket="6053")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        gc.cmd_check(args)
+    assert len(gesehen) == 3, (gesehen, out.getvalue(), err.getvalue())
+    assert any(_argv_wert(a, "--pruef-versuch") == "1" for a in gesehen)
+    assert werk.resolve() != Path.cwd().resolve()
+    for argv in gesehen:
+        assert _argv_wert(argv, "--workspace-root") == str(werk.resolve())
+        assert _argv_wert(argv, "--control-root") == str(gc._HERE.parent)
+    assert tickets[0]["ticket"] == "6053"
+    for kw in ({"blind_ordner": tmp_path}, {"papier_ordner": tmp_path}):
+        with pytest.raises(ValueError, match="schliessen sich aus"):
+            gc.run_adapter("opencode", "probe", prompt, 0,
+                           werkstueck_ordner=werk, **kw)
+
+
+@pytest.mark.parametrize("art,lage", [
+    ("audit", "fremd"), ("audit", "gleich"), ("audit", "ohne"), ("plan", "fremd")])
+def test_6053_auftrag_nennt_regel_ordner(monkeypatch, tmp_path, art, lage):
+    """Fehler: Pruefer lesen Regeln des Werkstuecks statt des Steuerbaums.
+
+    Naechster Test: test_6053_audit_werkstueck_erreicht_pruefer prueft
+    Arbeitsordner-Argumente, nicht den an Pruefer UND Ernte gesendeten Text.
+    Vertrag 3: Der Pruef-Auftrag nennt den absoluten Regel-Ordner des Steuerbaums.
+    """
+    import langstack_ernte_urteil as eu
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    gesehen, ernte = [], []
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(Path(_argv_wert(argv, "--prompt-file")).read_bytes())
+        return 0, json.dumps({"raw_output": "VERDIKT: GO\n",
+                             "meta": {"returncode": 0}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: ernte.append(kw))
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    werk = tmp_path / "werk"
+    werk.mkdir()
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=None)
+    # H3: gleiche Temp-Adresse fuer beide Laeufe; der echte Ablauf legt
+    # Fassungen an und raeumt sie wieder ab. Sonst variieren die Auftragspfade.
+    def mkdtemp(**kw):
+        ort = tmp_path / "fassungen"
+        ort.mkdir()
+        return str(ort)
+    monkeypatch.setattr(gc.tempfile, "mkdtemp", mkdtemp)
+    # Erst denselben Auftrag ohne Werkstueck als bytegenaue Referenz fahren.
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        gc.cmd_check(args)
+        referenz = gesehen[0]
+        gesehen.clear()
+        ernte.clear()
+        args.audit_workspace_root = (str(werk) if lage == "fremd" else
+            str(gc._HERE.parent) if lage == "gleich" else None)
+        gc.cmd_check(args)
+    assert len(gesehen) == 2 and len(ernte) == 1
+    # Textmodus des echten Adapter-Lesers normalisiert Windows-CRLF.
+    assert all(text.decode("utf-8").replace("\r\n", "\n") == ernte[0]["prompt_text"]
+               for text in gesehen)
+    pfad = str((gc._HERE.parent / "regeln").resolve())
+    if art == "audit" and lage == "fremd":
+        text = gesehen[0].decode("utf-8")
+        assert text.count(pfad) == 1
+        assert "Prüfgegenstand, keine Regel" in text
+        assert text.count(str(werk.resolve())) == 1
+        assert "Dateien dort mit absolutem Pfad lesen" in text
+        assert "falls der eigene Arbeitsordner ein anderer ist" in text
+        assert gesehen[0] != referenz
+    else:
+        assert all(text == referenz for text in gesehen)
+
+
+@pytest.mark.parametrize("art,explizit,papier_im_repo", [
+    ("audit", True, False), ("audit", False, False), ("plan", True, False),
+    ("audit", True, True)])
+def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit, papier_im_repo):
+    """Fehler: Ernte speichert Aufrufer-HEAD statt Werkstueck-HEAD.
+
+    Auftrag im zweiten Repo: Stand wird unbekannt statt Werkstueck-HEAD.
+
+    Naechster Test: test_ernte_haken_reicht_papier_text_und_stand_verzeichnis_durch
+    prueft den Ernte-Haken, aber keinen abweichenden Audit-Arbeitsbaum.
+    """
+    import subprocess
+    import langstack_ernte_urteil as eu
+
+    def git(root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout.strip()
+    aufrufer, werk = tmp_path / "aufrufer", tmp_path / "werk"
+    commits = {}
+    for root in (aufrufer, werk):
+        root.mkdir()
+        git(root, "init", "-q")
+        git(root, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", root.name)
+        commits[root] = git(root, "rev-parse", "HEAD")
+    assert commits[aufrufer] != commits[werk]
+    monkeypatch.chdir(aufrufer)
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", lambda *a, **kw: (
+        0, json.dumps({"raw_output": "VERDIKT: GO\n", "meta": {"returncode": 0}}), ""))
+    akten, ernte = [], []
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: akten.append(kw))
+    monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: ernte.append(kw))
+    prompt = (aufrufer if papier_im_repo else tmp_path) / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=str(werk) if explizit else None)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        gc.cmd_check(args)
+    assert len(ernte) == 1
+    erwartet = werk if art == "audit" and explizit else aufrufer
+    assert ernte[0]["stand"]["commit"] == commits[erwartet]
+    assert ernte[0]["stand"]["stand"] == "sauber"
+    if art == "audit":
+        # Auch ohne --audit-workspace-root gehoert die Akte zum Steuerbaum.
+        assert akten[0]["workspace_root"] == gc._HERE.parent
+    else:
+        assert "workspace_root" not in akten[0]
+
+
+@pytest.mark.parametrize("art,werk", [("audit", None), ("plan", "fremd"), ("kontra", "fremd")])
+def test_6053_ohne_werkstueck_argv_unveraendert(monkeypatch, tmp_path, art, werk):
+    """Absicherung: ausserhalb des expliziten Audit-Wegs keine neuen argv."""
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    gesehen = []
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(list(argv))
+        return 0, json.dumps({"raw_output": "VERDIKT: GO\n", "meta": {"returncode": 0}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe den Patch.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=werk)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        gc.cmd_check(args)
+    assert len(gesehen) == 2, (out.getvalue(), err.getvalue())
+    for argv in gesehen:
+        assert "--workspace-root" not in argv
+        assert "--control-root" not in argv
 
 
 def test_go_nachpruefung_stille_ohne_stoppuhr(monkeypatch, tmp_path):
@@ -5850,7 +6220,11 @@ def test_e6_cmd_check_rohtext_limit_akte_statistik_und_meldekanal(monkeypatch, t
     import pruefer_rotation
 
     monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
-    haupt = tmp_path / "ausfall.md"
+    # #6053 Vertrag 4: jeder Audit waehlt jetzt seinen Aktenbaum explizit.
+    # Die Sandbox muss daher ueber die oeffentliche Umlenkung mitreisen,
+    # nicht nur ueber voruebergehend ersetzte Modul-Konstanten.
+    monkeypatch.setenv("KS_BEFUNDE_DIR", str(tmp_path))
+    haupt = tmp_path / "MEMO_Pruefer-Ausfaelle.md"
     haupt.write_text("## Die Reihe\n\n| Datum | Set | Modell | Bild | Ausfallgrund |\n"
                      "|---|---|---|---|---|\n", encoding="utf-8")
     monkeypatch.setattr(befunde, "REPO", tmp_path)
