@@ -17,6 +17,8 @@ fail-open (Systemgrenze Telemetrie, P0 "Fallbacks nur an Systemgrenzen"):
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import json
 import os
 import sys
@@ -126,6 +128,20 @@ def ausgang(final_state) -> str:
     return "durchgelaufen"
 
 
+@contextmanager
+def _import_mit_einem_openblas_thread():
+    if "OPENBLAS_NUM_THREADS" in os.environ or "OMP_NUM_THREADS" in os.environ:
+        yield
+        return
+    # 1 Thread; Messung #6140: 814 auf 74 MB. numpy rechnet in diesem
+    # Prozess einfaedig; Kinder erben nach dem Import keine Einstellung.
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    try:
+        yield
+    finally:
+        del os.environ["OPENBLAS_NUM_THREADS"]
+
+
 def config_ergaenzung(welle_id: str, set_id: str, schalter=None) -> dict:
     """Ergaenzung fuer die LangGraph-`config` — oder `{}` (fail-open, laut)."""
     global _aktiv
@@ -138,8 +154,9 @@ def config_ergaenzung(welle_id: str, set_id: str, schalter=None) -> dict:
         _melden("weder LANGFUSE_BASE_URL noch LANGFUSE_HOST gesetzt")
         return {}
     try:
-        from langfuse import Langfuse
-        from langfuse.langchain import CallbackHandler
+        with _import_mit_einem_openblas_thread():
+            from langfuse import Langfuse
+            from langfuse.langchain import CallbackHandler
     except Exception as exc:  # noqa: BLE001
         _melden("Paket langfuse nicht ladbar (%s)" % type(exc).__name__)
         return {}
