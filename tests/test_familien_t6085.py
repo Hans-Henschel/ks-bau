@@ -402,7 +402,8 @@ def test_registry_ausfall_bleibt_abbruch(welt, lauf, monkeypatch):
 
 
 def test_override_startname_beim_auffuellen(welt, lauf, monkeypatch):
-    monkeypatch.setattr(mr, "startname", lambda model: SOL if model == PLATZ else model)
+    monkeypatch.setattr(mr, "startname", lambda model, aufgabe=None:  # #6084: Startname je Aufgabe
+                        SOL if (model, aufgabe) == (PLATZ, "pruefung") else model)
     welt.tickets[TAFEL] = ["Halte-Tafel: familien=aus"]
     code, _bericht, aufrufe, err = lauf(
         EINE_FAMILIE, karte=_karte(*EINE_FAMILIE, ("opencode", PLATZ)),
@@ -603,7 +604,8 @@ def test_fremder_ersatz_aus_reserve_ohne_tafel(welt, lauf, monkeypatch):
                         lambda *a, **k: [{"cli": dritte[0], "model": dritte[1]}])
     code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,),
                                        karte=_karte(*ZWEI_FAMILIEN, dritte))
-    assert code == gc.EX_GO and dritte in aufrufe, err
+    start = (dritte[0], mr.startname(dritte[1], aufgabe="pruefung"))
+    assert code == gc.EX_GO and start in aufrufe, err
     assert welt.aufrufe == [] and HINWEIS not in err
     assert "familien_gelockert" not in bericht and "familien_hinweis" not in bericht
 

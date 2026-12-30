@@ -5364,7 +5364,7 @@ def cmd_check(args, register=None):
     gesetzt = {}
     try:
         import model_registry                                 # noqa: PLC0415
-        gesetzt = {p: (c, model_registry.startname(m))
+        gesetzt = {p: (c, model_registry.startname(m, aufgabe="pruefung"))
                    for p, (c, m) in (pruefer_override or {}).items()}
         zu_pruefen = []
         if pairing_quelle != "ausfall-registry":
