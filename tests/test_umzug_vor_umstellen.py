@@ -361,3 +361,112 @@ def test_fern_code_klon_uebergeht_verwaiste_anmeldung(fern):
         with pytest.raises(GrenzeErreicht):
             lauf(naht)
         assert "path:D:/test/alt" in terminal(naht)
+
+
+def test_angebote_dauerhafter_ausfall_wiederholt_nichts(ort, tmp_path, monkeypatch, capsys):
+    """Gefangener Fehler: ein dauerhaft doppelter Ordner laesst die Angebote bei jedem Weckruf neu erscheinen."""
+    from tests.test_ticket_sitzung import LageGh, _tk
+    dach = ordner(ort, "Bau_System.worktrees")
+    for nr in ("11", "12", "13"):
+        ordner(dach, nr)
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(dach))
+    monkeypatch.setenv("KS_ANGEBOTE_GEGENPROBE_LOG", str(tmp_path / "gegenprobe.log"))
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "merk"))
+    tickets = {str(n): _tk(n, state="CLOSED") for n in (11, 12, 13)}
+    tickets["100"] = _tk(100, kinder=[(n, "CLOSED") for n in (11, 12, 13)])
+    monkeypatch.setattr(ts, "_gh", LageGh(tickets=tickets))
+
+    def angebote():
+        assert ts.main(["lage", "100", "--angebote"]) == 0
+        return capsys.readouterr().out
+
+    assert "#11" in angebote()
+    ordner(ort, "ks-bau", "11")                                   # an beiden Orten: dauerhaft
+    erste = angebote()
+    assert "#12" in erste and "#11" not in erste, erste
+    assert angebote() == ""
+    toter_verweis(ort / "ks-bau" / "13", tmp_path / "ziele")      # ein weiterer dauerhafter Ausfall ist neu
+    zweite = angebote()
+    assert "#12" in zweite and "#13" not in zweite, zweite
+    assert angebote() == ""
+
+
+def test_fern_code_klon_zwei_verwaiste_anmeldungen(fern):
+    """Gefangener Fehler: zwei verwaiste Anmeldungen (alte und neue Form) sperren den Fern-Start."""
+    alt, neu = "D:/test/alt.worktrees/6080", "D:/test/ks-bau/6080"
+
+    def welt(repo_alt, repo_neu):
+        naht = FernNaht()
+        naht.eintraege = [dict(FernNaht.ordner(repo_alt, alt), prunable=True),
+                          dict(FernNaht.ordner(repo_neu, neu), prunable=True)]
+        return naht
+
+    for repo in ("bau", "alt"):
+        naht = welt(repo, repo)
+        with pytest.raises(GrenzeErreicht):
+            lauf(naht)
+        assert "path:D:/test/" + repo in terminal(naht)
+    naht = welt("alt", "bau")                                     # die Herkunfts-Sperre entscheidet weiter
+    with pytest.raises(sot.Abbruch, match="aus beiden Repos"):
+        lauf(naht)
+    assert not any(c[:2] == ("terminal", "create") for c in naht.calls)
+
+
+def test_vorschlag_nach_ausfall_nicht_erneut_neu(ort, tmp_path, monkeypatch):
+    """Gefangener Fehler: faellt ein Ticket einen Lauf lang aus, erscheint sein Vorschlag danach erneut als neu."""
+    from tests import test_worker_urteile as tu
+    from tests import test_worker_vorschlaege as tw
+    dach = ordner(ort, "Bau_System.worktrees")
+    tickets, prs = tw.welt()
+    repo = tu.ort.__wrapped__(tmp_path / "starter")
+    monkeypatch.setattr(wv, "wurzeln_lesen", lambda: [100])
+
+    def bericht(vorher):
+        daten = tw.lauf(monkeypatch, dach, tickets, prs)
+        fake = tu.Fake(repo, daten["vorschlaege"], kommentare=[{"body": vorher}] if vorher else [])
+        fake.festes_skript = lambda *a, **k: daten
+        rc, ausgabe = tu.lauf(repo, fake)
+        assert rc == 0, ausgabe
+        return daten, fake, tu.kommentare_von(fake)[-1]
+
+    _, _, erster = bericht(None)
+    assert "- #101 " in erster
+    doppelt = ordner(ort, "ks-bau", "101")
+    ordner(dach, "101")
+    daten, _, zweiter = bericht(erster)
+    assert daten["ausgefallen"] == [101] and "- #101 " not in zweiter, zweiter
+    os.rmdir(doppelt)
+    os.rmdir(dach / "101")
+    daten, fake, dritter = bericht(zweiter)
+    assert 101 in {v["nr"] for v in daten["vorschlaege"]}
+    assert "- #101 " not in dritter and fake.fragen == [], dritter
+
+
+def test_mitschrift_ort_hinter_verweis_und_fremde_variable(ort, sender, tmp_path, capsys, monkeypatch):
+    """Gefangener Fehler: ein Ort hinter einem Verweis oder eine unbeteiligte ungueltige Orts-Variable laesst
+    den Verbrauch weg."""
+    verweis = tmp_path / "verweis"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(ort), str(verweis))
+    else:
+        verweis.symlink_to(ort, target_is_directory=True)
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(verweis))
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
+    neu = ordner(ort, "ks-bau", "8")                              # aufgeloeste Schreibweise
+    unter = projects / sv._mitschrift_name(neu)
+    spur(unter / "a.jsonl", zeile(verweis / "Bau_System.worktrees" / "8", "ueber-verweis"))
+    spur(unter / "b.jsonl", zeile(ort / "Bau_System.worktrees" / "8", "aufgeloest"))
+    spur(unter / "f.jsonl", zeile(ort / "ks-bau" / "9", "fremd"))
+
+    def ids(ergebnis):
+        return sorted(i for g in ergebnis["gruppen"] for i in g["ids"])
+
+    assert ids(sv.lesen(neu, projects=projects)) == ["aufgeloest", "ueber-verweis"]
+    monkeypatch.setenv("KS_FREMD_ABLAGE", "relativ/ablage")       # fuer den Code-Ordner ohne Bedeutung
+    assert ids(sv.lesen(neu, projects=projects)) == ["aufgeloest", "ueber-verweis"]
+    monkeypatch.delenv("KS_FREMD_ABLAGE")                          # die Ordner-Suche des Handaufrufs liest alle Orte
+    spur(projects / sv._mitschrift_name(verweis / "ks-bau" / "8") / "c.jsonl", zeile(neu, "ohne-ordner-angabe"))
+    assert sv.main(["8"]) == 0
+    assert "ohne-ordner-angabe" in ids(json.loads(capsys.readouterr().out))

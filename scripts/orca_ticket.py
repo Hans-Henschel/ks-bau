@@ -9918,8 +9918,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
     Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr> oder <Ort>/ks-bau/<nr> (nicht unter
-    einem Dach auf `.fremd`: Werkstueck); steht die Nummer in beiden Formen, Abbruch (`prunable`-Eintraege
-    zaehlen dabei nicht, wenn die andere Form lebt). Fehlender/passfremder
+    einem Dach auf `.fremd`: Werkstueck); lebt die Nummer in beiden Formen, Abbruch (`prunable`-Eintraege
+    zaehlen dabei nicht, wenn die andere Form lebt; sind alle verwaist, entscheidet die Herkunft). Fehlender/passfremder
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     ks_bau_fehlt = False
@@ -9948,7 +9948,7 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
             alte = lebt_alt
         if lebt_alt:
             neue = lebt_neu
-        if alte and neue:
+        if lebt_alt and lebt_neu:          # nur verwaiste Eintraege: es entscheiden die Herkunfts-Sperren unten
             raise ValueError(f"Ticket-Ordner in beiden Formen: {alte[0]['path']} UND {neue[0]['path']}; "
                              "von Hand klaeren")
         ordner = alte + neue
@@ -11155,9 +11155,61 @@ def _papier_gesichert_suchen(naht, nr, weiter, code_ordner=None):
     return ruhe_zweig_suchen(naht, nr, weiter, cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
 
 
+def weg_wechsel_pruefen(naht, args):
+    """`auf --weg ks-bau`: nur fuer ein bestehendes Ticket ohne Ordner (Code und Papier, beide Orte, auch kein
+    bei Git noch gefuehrter); sonst Abbruch vor jeder Wirkung. Rein lesend."""
+    if args.titel or args.rechner or args.nr is None:
+        raise Abbruch("--weg gilt nur fuer `auf <nr>` eines bestehenden Tickets, nicht mit --titel oder --rechner; "
+                      "nichts geaendert")
+    nr = str(args.nr)
+    funde = [z.pfad for z in worktrees(naht, nr=nr) if z.nr == nr]
+    orte = [*_ticket_orte(wurzeln.CODE_ORDNERNAME, nr, naht.basis()), *_ticket_orte_papier(nr),
+            Path(naht.papier_soll(nr))]
+    with _orts_fehler():
+        funde += [p for p in orte if wurzeln.pfad_steht(p)]
+    if funde:
+        raise Abbruch(f"Ticket #{nr}: --weg gilt nur ohne Ordner des Tickets; es steht oder ist bei Git noch gefuehrt: "
+                      f"{', '.join(sorted({str(p) for p in funde}))}. Denselben Befehl ohne --weg wiederholen oder "
+                      f"zuerst `python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort ...`; nichts geaendert")
+
+
+def _papier_zweig_wechsel(naht, nr, weiter):
+    """`auf --weg`: der vorhandene Papier-Zweig, lokal oder auf origin, samt ungelandeten Commits.
+
+    Rueckgabe `((Name, Kopf), lokal vorhanden)`, ohne Zweig `(None, False)`. Kopf ist der weitere der beiden
+    Staende. Mehrere Namen oder auseinandergelaufene Staende: Abbruch vor jeder Wirkung; nichts wird geloescht."""
+    from ticket_sitzung import PAPIER_PROJEKT
+    haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+    lokal = _ticket_zweige_lokal(naht, haupt, nr)
+    remote = dict(_remote_ticket_zweige(naht, nr, haupt))
+    namen = sorted({*lokal, *remote})
+    if len(namen) > 1:
+        raise Abbruch(f"Ticket #{nr}: mehrere Papier-Zweige ({', '.join(namen)}); nichts angelegt"
+                      f"{weiter('Ordner nicht')}")
+    if not lokal:
+        return ruhe_zweig_suchen(naht, nr, weiter, cwd=haupt), False
+    name = namen[0]
+    kopf = naht.git("rev-parse", "refs/heads/" + name, cwd=haupt).stdout.strip()
+    fern = remote.get(name)
+    if fern is None or fern == kopf:
+        return (name, kopf), True
+    _remote_holen(naht, name, fern, haupt)
+
+    def enthalten(alt, neu):
+        return naht.git("merge-base", "--is-ancestor", alt, neu, cwd=haupt, erlaubt=(0, 1)).returncode == 0
+
+    if enthalten(fern, kopf):
+        return (name, kopf), True
+    if enthalten(kopf, fern):
+        return (name, fern), True
+    raise Abbruch(f"Ticket #{nr}: Papier-Zweig {name} lokal ({kopf[:12]}) und auf origin ({fern[:12]}) sind "
+                  f"auseinandergelaufen; nichts angelegt{weiter('Ordner nicht')}")
+
+
 def _auf_wiederholungsbefehl(nr, args):
     """Ein Aufbau fuer Wiederholung und Ort-Ausweg, nur mit gesetzten Start-Angaben."""
     return (f"python scripts/orca_ticket.py auf {nr}"
+            + (f" --weg {args.weg}" if getattr(args, "weg", None) else "")
             + (f" --rolle {args.rolle}" if args.rolle else "")
             + (f" --agent {args.agent}" if args.agent != "claude" else "")
             + (f" --model {args.model}" if args.model is not None else "")
@@ -11244,6 +11296,9 @@ def starten(naht, args):
         if ordner_rolle == ROLLE_MANAGER and args.titel and not (
                 args.rolle == ROLLE_PLANER or (args.rolle == ROLLE_MANAGER and args.eltern_ticket is None)):
             raise Abbruch(manager_anlage_sperre(naht))
+    wechsel = getattr(args, "weg", None)         # nur `auf` kennt `--weg`; andere Aufrufer bauen `args` ohne
+    if wechsel:
+        weg_wechsel_pruefen(naht, args)          # B'8.2p: vor der Weg-Erkennung und jeder Wirkung
     # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
@@ -11280,7 +11335,9 @@ def starten(naht, args):
         quelle = bestehend[0].pfad if bestehend else ((vorhandene[0].repo or ROOT) if len(vorhandene) == 1 else None)
         weg = weg_erkennen(naht, args.nr, quelle)
     try:
-        weg = weg or ticket_weg()
+        # `--weg` hebt "alt" und "kein Weg" auf den genannten Weg (ohne die Umgebung zu lesen); ein nicht
+        # eindeutiger Weg ist oben schon abgebrochen.
+        weg = wechsel or weg or ticket_weg()
         if weg == "alt" and not args.rechner and _skript_weg(naht) == "ks-bau":
             raise Abbruch(_alt_aufruf(naht, "auf", args.nr, args.titel))
         bau_klon = ks_bau_klon() if weg == "ks-bau" else None
@@ -11474,6 +11531,7 @@ def starten(naht, args):
     ruhe_vorhanden = ruhe_weg and not worker         # E4 (d): zusaetzlich nicht bei Worker (Plan)
     gesichert = None                                 # (b): (Zweig, Kopf) des gesicherten origin-Zweigs
     papier_gesichert = None                          # gesicherter Papier-Zweig (auch ohne Ruhe-Vermerk)
+    papier_lokal = False                             # nur `--weg`: der Papier-Zweig steht schon lokal
     angelegt = False
     anlage_versucht = False
     anlage_belegt = False
@@ -11509,7 +11567,10 @@ def starten(naht, args):
             try:
                 if weg == "ks-bau":                                      # beide Suchen bleiben vor fetch/repo_id
                     gesichert = ruhe_zweig_suchen(naht, str(nr), weiter, cwd=bau_klon)
-                    papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
+                    if wechsel:
+                        papier_gesichert, papier_lokal = _papier_zweig_wechsel(naht, str(nr), weiter)
+                    else:
+                        papier_gesichert = _papier_gesichert_suchen(naht, str(nr), weiter)
                     if gesichert is not None and papier_gesichert is not None and gesichert[0] != papier_gesichert[0]:
                         raise Abbruch(f"Ticket #{nr}: die gesicherten Zweige heissen verschieden ({gesichert[0]} in ks-bau, "
                                       f"{papier_gesichert[0]} im Papier-Repo); nichts angelegt{weiter('Ordner nicht')}")
@@ -11627,8 +11688,13 @@ def starten(naht, args):
             else:
                 if norm(papier_ziel) in {norm(p) for p in _ticket_orte_papier(str(nr))}:
                     papier_ziel = Path(naht.werkstueck_pfad(PAPIER_PROJEKT, str(nr)))   # Anlage: Soll-Ort nach Schalter
-                naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
-                         cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+                haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+                if papier_lokal:                                                  # vorhandenen Zweig nehmen, nie neu setzen
+                    naht.git("worktree", "add", str(papier_ziel), papier_gesichert[0], cwd=haupt)
+                    naht.git("merge", "--ff-only", papier_gesichert[1], cwd=papier_ziel)
+                else:
+                    naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel),
+                             "origin/" + papier_gesichert[0], cwd=haupt)
             ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
             if ist != papier_gesichert[1]:
                 raise Abbruch(f"Papier-Ordner angelegt, Kopf weicht ab ({ist[:12]} statt {papier_gesichert[1][:12]}); "
@@ -13209,6 +13275,8 @@ def _befehl_ausfuehren(argv, naht):
                      help="Rolle des Ordners (Vorgabe: ticket; aus dem Manager-Ordner legt --titel nur "
                           "mit planer an, manager nur ohne --eltern)")
     auf.add_argument("--rechner", help="Orca-Umgebung fuer die Fern-Sitzung als Chat (z.B. razer)")
+    auf.add_argument("--weg", choices=("ks-bau",),
+                     help="ein geruhtes Ticket ohne Ordner auf diesen Weg heben (nicht mit --titel/--rechner)")
     auf.add_argument("--starter", help="Fern-Starter orca_session_id:<id>, nur mit --ohne-start")
     auf.add_argument("--starter-ticket", dest="starter_ticket", metavar="<nr>",
                      help="Nummer des Starter-Tickets fuer die Fern-Meldung ohne Planer per Kommentar "

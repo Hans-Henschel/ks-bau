@@ -643,6 +643,9 @@ def pruefe_ergebnis(daten, urteile=False):
         if "meldung" in f and not isinstance(f["meldung"], dict):
             raise WorkerFehler("festes Skript: meldung ist kein Objekt: %r" % (f,))
     if urteile:
+        if "ausgefallen" in daten and (not isinstance(daten["ausgefallen"], list) or any(
+                not isinstance(n, int) for n in daten["ausgefallen"])):
+            raise WorkerFehler("festes Skript: ausgefallen ist keine Liste von Ticket-Nummern")
         for v in daten["vorschlaege"]:
             if (not isinstance(v, dict) or not isinstance(v.get("nr"), int)
                     or v.get("art") not in ("schließen", "öffnen")
@@ -1695,6 +1698,13 @@ def urteile_lauf(aussen, auftrag, daten, routine, kriterien, nein_kennungen, fre
          "melden": sum(1 for r in zeilen if r["melden"])}
     for r in zeilen:
         z[r["urteil"] or "nicht_bewertet"] += 1
+    # Ausgefallene Tickets liefern diesmal keinen Vorschlag: ihr alter Eintrag bleibt im Merker (nach der Zaehlung,
+    # nie gemeldet), sonst erschiene derselbe Vorschlag nach dem Ausfall erneut als neu.
+    ausgefallen = set(daten.get("ausgefallen", ()))
+    da = {(v["nr"], v["art"]) for v in daten["vorschlaege"]}
+    zeilen += [{"vorschlag": {"nr": nr, "art": art, "pruefsumme": summe}, "status": "behalten", "urteil": urteil,
+                "grund": "", "pruefpunkt": None, "beleg": None, "sicherheit": None, "melden": False, "merken": True}
+               for nr, art, summe, urteil in merkmal if nr in ausgefallen and (nr, art) not in da]
     return name, datum, zeilen, z
 
 
