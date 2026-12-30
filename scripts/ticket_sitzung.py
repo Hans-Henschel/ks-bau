@@ -7551,7 +7551,7 @@ def cmd_einordnung(args):
         ordner = Path(git("rev-parse", "--show-toplevel", cwd=str(ordner)).stdout.strip()).resolve()
         origin = git("remote", "get-url", "origin", cwd=str(ordner)).stdout.strip()
         origin = origin.replace("\\", "/").rstrip("/").casefold().removesuffix(".git")
-        if not origin.endswith("hans-henschel/ks-bau"):
+        if re.search(r"(?:^|[/:])hans-henschel/ks-bau$", origin) is None:
             raise ValueError("origin des Ordners ist nicht Hans-Henschel/ks-bau")
         head = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
         if head != kopf:

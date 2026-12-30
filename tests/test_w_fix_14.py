@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U16: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U17: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -144,7 +144,8 @@ def test_einordnung_api_fehler_exit_2(befehl, monkeypatch, capsys, schritt):
     assert befehl.status_aufrufe() == []
 
 
-@pytest.mark.parametrize("fehler", ["geschlossen", "fork", "zweig", "origin", "schmutzig", "fehlt"])
+@pytest.mark.parametrize("fehler", ["geschlossen", "fork", "zweig", "origin", "origin_besitzer",
+                                   "schmutzig", "fehlt"])
 def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
     """U06: Vorbedingungen sperren Status; faengt nicht Kopf-Wechsel nach Lesen.
 
@@ -159,8 +160,15 @@ def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
         welt["pr"]["isCrossRepository"] = True
     elif fehler == "zweig":
         welt["pr"]["headRefName"] = "ticket/999-fremd"
-    elif fehler == "origin":
-        ex._git(befehl.ordner, "remote", "set-url", "origin", "https://example.invalid/fremd/repo.git")
+    elif fehler in ("origin", "origin_besitzer"):
+        # Erreichbare Gegenstelle mit identischem main: ohne origin-Sperre
+        # koennen Fetch UND Einordnungs-Pruefung erfolgreich durchlaufen.
+        fern = (befehl.ordner.parent / "fremd" / "anderes.git" if fehler == "origin"
+                else befehl.ordner.parent / "x-Hans-Henschel" / "ks-bau.git")
+        fern.parent.mkdir(parents=True, exist_ok=True)
+        ex._git(befehl.ordner, "clone", "--bare",
+                str(befehl.ordner.parent / "Hans-Henschel" / "ks-bau.git"), str(fern))
+        ex._git(befehl.ordner, "remote", "set-url", "origin", fern.as_posix())
     elif fehler == "schmutzig":
         (befehl.ordner / "neu.py").write_text("x = 3\n", encoding="utf-8")
     befehl.welt.write_text(json.dumps(welt), encoding="utf-8")
@@ -169,8 +177,30 @@ def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
     ausgabe = capsys.readouterr()
     assert code == 2
     assert "ABBRUCH:" in ausgabe.out + ausgabe.err
+    if fehler in ("origin", "origin_besitzer"):
+        assert "origin des Ordners ist nicht Hans-Henschel/ks-bau" in ausgabe.err
     assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
     assert befehl.status_aufrufe() == []
+
+
+@pytest.mark.parametrize("schwere", ["nicht lesbar", "zurückgehalten"])
+def test_schweregrad_gleich_fehler_marker(audit_welt, monkeypatch, capsys, schwere):
+    """U17: gueltiger Schweregrad darf keinen Fundtext verlieren.
+
+    Nachbar U12 prueft Zeilenumbrueche, nicht Kollisionen mit Fehler-Markern.
+    Faengt nicht: andere Marker-Kollisionen. Plan Teil 1, SOLL 3:
+    „Alle Funde, keine Kappung.“.
+    Betroffen: dieses Testblatt, funde_aus_bericht in audit_code_review.py und
+    cmd_einordnung in ticket_sitzung.py (origin-Grenze, U06).
+    Abhaengigkeiten: pruefen -> abschliessen -> cmd_check; weitere Aenderungen leer.
+    """
+    fund = dict(ex.FUNDE[0], severity=schwere)
+    ex._review_mit(monkeypatch, json.dumps([fund]))
+    report, err = ex._audit(audit_welt, capsys)
+    assert report["code_review_funde"] == [{
+        "kennung": report["code_review"]["fund_ids"][0], "schweregrad": schwere,
+        "fundstelle": "code.py:1", "zusammenfassung": "Erster Fund: Wert falsch"}]
+    assert f" · {schwere} · code.py:1 · Erster Fund: Wert falsch\n" in err
 
 
 def test_einordnung_ohne_ks_system_ort(befehl, monkeypatch, capsys, tmp_path):

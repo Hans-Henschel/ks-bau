@@ -685,6 +685,7 @@ def funde_aus_bericht(repo, quelle):
     funde = []
     for kennung in quelle["fund_ids"]:
         grund = lesegrund or "Kennung in Datenzeile fehlt"
+        lesbar = False
         eintrag = {"kennung": kennung, "schweregrad": "nicht lesbar",
                    "fundstelle": "ohne Fundstelle", "zusammenfassung": ""}
         if kennung in daten_funde:
@@ -729,11 +730,12 @@ def funde_aus_bericht(repo, quelle):
                     else:
                         eintrag.update(schweregrad=grad, fundstelle=stelle,
                                        zusammenfassung=zusammenfassung)
+                    lesbar = True
                 except (ValueError, KeyError, TypeError):
                     grund = "Fundtext unlesbar"
             else:
                 grund = "Schweregrad/Fundtext fehlt"
-        if eintrag["schweregrad"] == "nicht lesbar":
+        if not lesbar:
             eintrag["zusammenfassung"] = f"Fundtext nicht lesbar: {grund}, {quelle['bericht']}"
         funde.append(eintrag)
     return funde
