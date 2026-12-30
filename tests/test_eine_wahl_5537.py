@@ -242,8 +242,9 @@ def test_pruef_art_folgt_der_lauf_rolle(welt, monkeypatch, art, rolle):
 @pytest.mark.parametrize("blockade", ("benutzt", "konto"))
 @pytest.mark.parametrize("merker", (False, True))
 def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merker):
-    # Runde 5: alle Rollen beachten benutzte Paare; nur ein im Aufruf leer
-    # gemeldetes Konto mit Merker darf in der Rueckkehr-Prognose mitzaehlen.
+    # Runde 3 (4b): benutzte Paare bleiben draussen; ein im Aufruf leer
+    # gemeldetes Konto zaehlt mit leerem Stand ODER Merker zur Rueckkehr.
+    # V7: genaue Zeit nach dem neuen Auftrag pruefen, nicht die alte Merker-Pflicht.
     paare, _, pfad = welt
     jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
     reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
@@ -259,7 +260,7 @@ def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merke
     wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])], **kw)
     assert wahl.model is None
-    assert wahl.kontingent_bis == (reset if blockade == "konto" and merker else None)
+    assert wahl.kontingent_bis == (reset if blockade == "konto" else None)
 
 
 @pytest.mark.parametrize("rolle", ("bauer", "worker", "pruefer", "smoke"))
