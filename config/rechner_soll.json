@@ -99,8 +99,8 @@
     "razer": {
       "rollen": ["worker"],
       "ablage_ort": [
-        {"id": "ablage:worktrees", "soll": null, "quelle": "ungemessen: orca worktree list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3); Klon-Ordner C:\\ks\\Bau_System steht in config/rechner.json"},
-        {"id": "ablage:fremd", "soll": null, "quelle": "ungemessen: orca repo list --environment razer (Razer nicht erreichbar, B_inventur.md 2.3)"}
+        {"id": "ablage:worktrees", "soll": "C:/ks/Bau_System.worktrees", "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M7"},
+        {"id": "ablage:fremd", "soll": "C:/ks/Bau_System.fremd", "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M7"}
       ],
       "pfade": [
         {"id": "pfad:hauptklon", "art": "ordner", "soll_aus": "config/rechner.json:klon", "quelle": "config/rechner.json razer.klon (RV-3-Daten, am Razer nie gemessen)"}

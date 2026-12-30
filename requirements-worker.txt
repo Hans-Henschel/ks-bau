@@ -32,3 +32,6 @@ packaging==26.3
 # W8-E1: psutil setzt Windows-Kinder erst nach Job-Zuordnung fort.
 # Pin wie requirements-ci-hosted.txt; fehlt es: Exit 1 vor Prozessstart mit Einrichtungshinweis.
 psutil==7.2.2
+# RV-6-W5 E1: scripts/wartezeit_auswertung.py liest mit duckdb.
+# Pin wie requirements-ci-hosted.txt.
+duckdb==1.5.5

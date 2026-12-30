@@ -29,7 +29,8 @@ Exit (abgleich; bei mehreren Rechnern gilt die Rangfolge 5 vor 1 vor 4 vor 3 vor
 Nur lesend: schreibt keine Datei. `pruefen` startet kein Fremdprogramm; die Ist-Erhebung (W2-2) startet lesend
 winget, powershell, gh, die Anmelde-Befehle der sieben Programme (RV-6-W4: gh, claude, codex, opencode, pi, agy,
 tailscale) und orca und misst autoCompactWindow zuerst aus CLAUDE_CODE_AUTO_COMPACT_WINDOW (Prozess-Umgebung),
-sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Ein gefragtes Programm
+ sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Eine fehlende
+ Einstellungs-Datei gilt als "fehlt"; andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Ein gefragtes Programm
 kann beim Status-Befehl seinen Zugang selbst erneuern.
 """
 from __future__ import annotations
@@ -543,7 +544,8 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # ueber lese_schwelle() aus kontext_fuellstand gelesen; ungueltige Form ist nicht messbar); sonst der Schluessel
 # autoCompactWindow der Einstellungs-Datei unveraendert als Ist (int, Text, bool; nur andere Typen sind nicht
 # messbar; der env-Block der Datei wird nie gelesen). Der Leser wird erst im Umgebungs-Zweig importiert, damit ein
-# alter Klon ohne ihn die Datei weiter misst.
+# alter Klon ohne ihn die Datei weiter misst. Eine fehlende Einstellungs-Datei gilt als "fehlt";
+# andere Lesefehler und ungueltiges JSON bleiben nicht messbar.
 # Rueckgabe: Liste je Frage genau ein Eintrag {id, ist, lage, hinweis}: lage "gemessen" (ist ist der Wert)
 # oder "nicht_messbar" (ist None, hinweis nennt die Ursache ohne Fremdinhalt). Ein Messfehler ist nie
 # "fehlt". Auf stderr steht je Schritt eine Zeile KS_ABGLEICH_SCHRITT. Keine Zeitkappe, stdin geschlossen,
@@ -751,6 +753,9 @@ def sammle(fragen, wurzel=None):
         try:
             with open(ort, encoding="utf-8") as datei:
                 daten = json.load(datei)
+        except FileNotFoundError:
+            zeile(f["id"], "fehlt")
+            continue
         except (OSError, ValueError):  # nie den Parser-Text oder Inhalt weitergeben
             zeile(f["id"], None, "Datei nicht lesbar")
             continue
