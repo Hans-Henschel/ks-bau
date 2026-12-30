@@ -6292,8 +6292,12 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
         orte = [Path(basis_pfad) / e["nr"]] if allein else wurzeln.ticket_orte(
             WERKZEUG_PROJEKT, e["nr"], str(basis_pfad))
         # Liste statt Generator: beide Orte werden geprueft, ein unlesbarer faellt nie still weg.
-        stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
-        if len(stehen) > 1:                        # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
+        try:
+            stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
+        except wurzeln.WurzelFehler as exc:        # unlesbar: nur dieses Ticket faellt aus
+            print("Ticket #%s: %s - kein Angebot." % (e["nr"], exc), file=sys.stderr)
+            continue
+        if len(stehen) > 1:                       # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
             print("Ticket #%s steht an beiden Orten, von Hand klaeren: %s UND %s - kein Angebot."
                   % (e["nr"], stehen[0], stehen[1]), file=sys.stderr)
             continue

@@ -383,7 +383,13 @@ def _norm(pfad):
 
 def _ist_ticket_ordner(pfad):
     norm = _norm(pfad)
-    return "/" + WORKTREES_DACH + "/" in norm + "/" or norm.endswith("/" + WORKTREES_DACH)
+    if "/" + WORKTREES_DACH + "/" in norm + "/" or norm.endswith("/" + WORKTREES_DACH):
+        return True
+    # Neue Form, allein am Namen: `.../ks-bau|kalter-stern/<Ziffern>` samt Unterordnern, nicht unter `*.fremd`.
+    teile = norm.split("/")
+    return any(projekt in ("ks-bau", "kalter-stern") and nr.isascii() and nr.isdecimal()
+               and not dach.endswith(".fremd")
+               for dach, projekt, nr in zip(teile, teile[1:], teile[2:]))
 
 
 def auftragsort_pruefen(auftrag):
@@ -401,8 +407,9 @@ def startort_pruefen(root, main_root):
     """Der Werkzeug-Ort `root` ist der ks-bau-Klon oder der Hauptordner selbst (Git-Arbeitsbaum + dieses
     Skript da).
 
-    Ticket-Ordner (unter `Bau_System.worktrees`) werden laut abgelehnt: die Routine
-    raeumt CLOSED-Ticket-Ordner, ein Lauf aus so einem Ordner wuerde sich selbst raeumen.
+    Ticket-Ordner (unter `Bau_System.worktrees` oder `.../ks-bau/<nr>` bzw. `.../kalter-stern/<nr>`)
+    werden laut abgelehnt: die Routine raeumt CLOSED-Ticket-Ordner, ein Lauf aus so einem Ordner wuerde
+    sich selbst raeumen. `_haupt` ist nie ein Ticket-Ordner.
     """
     import wurzeln
     root = Path(root)

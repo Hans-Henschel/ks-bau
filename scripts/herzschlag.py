@@ -30,6 +30,7 @@ import re
 import shutil
 import socket
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -433,13 +434,18 @@ def _ticket_daecher(stempel=None):
 
 
 def _ordner_steht(pfad):
-    """Ist `pfad` ein Ordner? Fehlend ist False, nicht lesbar HerzschlagFehler (wie `wurzeln.pfad_steht`,
-    nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
+    """Ist `pfad` ein Ordner? Fehlend ist False, toter Verweis und nicht lesbar HerzschlagFehler (wie
+    `wurzeln.pfad_steht`, nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
     try:
         os.lstat(pfad)
-        return Path(pfad).is_dir()
     except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError as exc:
+        raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
+    try:
+        return stat.S_ISDIR(os.stat(pfad).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HerzschlagFehler("Pfad %s ist ein toter Verweis (Ziel fehlt)" % pfad) from None
     except OSError as exc:
         raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
 

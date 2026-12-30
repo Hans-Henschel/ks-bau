@@ -238,6 +238,10 @@ class LesungUnvollstaendig(Abbruch):
     """stderr einer Beleg-Lesung meldet eine Warnung oder einen Fehler (E3/I10): kein Beleg."""
 
 
+class PfadUnlesbar(Abbruch):
+    """Ein Ticket-Pfad ist nicht lesbar; betrifft nur dieses Ticket (Sammel-Lauf listet es)."""
+
+
 # E3 (I10): Muster der unvollstaendigen Lesung. Quelle M1/M2 (BAUPLAN_SYS-FIXDIENST-01,
 # "warning: could not open directory ...: Filename too long"); weitere Wortlaute sind Git-
 # Meldungen derselben Stelle, ungemessen. Konsequenz: jeder unbekannte Wortlaut wird ueber
@@ -363,8 +367,10 @@ def zweiter_code_ordner(naht, nr):
             return None
         dach = basis(SimpleNamespace(worktrees_dir=None))           # dieselbe Quelle wie `Naht.basis()`
     orte = _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach)
-    with _orts_fehler():
+    try:
         stehen = [p for p in orte if wurzeln.pfad_steht(p)]
+    except wurzeln.WurzelFehler as exc:
+        raise PfadUnlesbar(str(exc)) from exc
     if len(stehen) < 2:
         return None
     return (f"Ticket #{nr}: Code-Ordner steht an beiden Orten: {stehen[0]} UND {stehen[1]} - "
@@ -3195,7 +3201,12 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
-    doppelt = zweiter_code_ordner(naht, nr)
+    try:
+        doppelt = zweiter_code_ordner(naht, nr)
+    except PfadUnlesbar as exc:
+        if not sammel:
+            raise
+        doppelt = str(exc)
     if doppelt:
         if not sammel:
             raise Abbruch(doppelt)
@@ -9906,7 +9917,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
 
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
-    Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr>; fehlender/passfremder
+    Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr> oder <Ort>/ks-bau/<nr> (nicht unter
+    einem Dach auf `.fremd`: Werkstueck); steht die Nummer in beiden Formen, Abbruch. Fehlender/passfremder
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     ks_bau_fehlt = False
@@ -9921,9 +9933,18 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
         ks_bau_fehlt = KS_BAU_KENNUNG not in herkunft.values()
-        ordner = [e for e in (worktrees if worktrees is not None else [])
-                    if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
-                                    e["path"].replace("\\", "/").rstrip("/"))]
+        alte, neue = [], []
+        for e in (worktrees if worktrees is not None else []):
+            pfad = e["path"].replace("\\", "/").rstrip("/")
+            if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)), pfad):
+                alte.append(e)
+            elif (re.fullmatch(r"(?:.*/)?" + re.escape(wurzeln.CODE_ORDNERNAME) + "/" + re.escape(str(nr)), pfad)
+                  and not pfad.rsplit("/", 2)[0].endswith(wurzeln.FREMD_ENDUNG)):
+                neue.append(e)
+        if alte and neue:
+            raise ValueError(f"Ticket-Ordner in beiden Formen: {alte[0]['path']} UND {neue[0]['path']}; "
+                             "von Hand klaeren")
+        ordner = alte + neue
         if any(e.get("hostId") != "local" for e in ordner):
             raise ValueError("Ticket-Ordner ohne lokalen Host-Beleg")
         for e in ordner:

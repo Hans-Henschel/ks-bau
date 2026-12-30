@@ -175,6 +175,24 @@ def _gruppen(alle, gezaehlt):
     return [pakete[k] for k in sorted(pakete)]
 
 
+def _eigene_orte(ticket_ordner):
+    """Als eigene Herkunft geltende Orte: der gelesene Ordner; liegt er an einem der beiden Orte
+    seines Tickets (`ticket_orte`), auch der andere (kopierte Mitschrift mit altem `cwd`)."""
+    ziel = _pfad(ticket_ordner)
+    nr = Path(ticket_ordner).name
+    if not (nr.isascii() and nr.isdecimal()):
+        return {ziel}
+    import wurzeln
+    try:
+        if wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME) is None:
+            return {ziel}
+        orte = {_pfad(p) for p in wurzeln.ticket_orte(
+            wurzeln.CODE_ORDNERNAME, nr, wurzeln.systemorte().arbeitsordner_dach) if p}
+    except wurzeln.WurzelFehler as exc:
+        raise OrtNichtPruefbar(str(exc)) from exc
+    return orte if ziel in orte else {ziel}
+
+
 def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
     """Zahlen je Rolle/Modell/UTC-Tag; keine Langfuse-Abfrage.
 
@@ -187,7 +205,7 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
     erledigt. Waechst eine erledigte Nachricht doch nach, bleibt der Zuwachs
     bewusst ungezaehlt (Router-Messung: 0 von 23.618 Nachrichten betroffen).
     """
-    ziel = _pfad(ticket_ordner)
+    eigene = _eigene_orte(ticket_ordner)
     wurzel = Path(ks_paths.claude_projects_dir() if projects is None else projects)
     name = _mitschrift_name(ticket_ordner)
     kandidaten = [p for p in wurzel.iterdir() if p.is_dir() and p.name.casefold() == name.casefold()]
@@ -211,12 +229,12 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
                 adapter = adapter or eltern[1]
         # Bekannte ausgeschlossene Herkunft zaehlt auch ihre Fehler nicht.
         # Unbekannte Herkunft bleibt dagegen als Luecke sichtbar.
-        if adapter or (cwd is not None and cwd != ziel):
+        if adapter or (cwd is not None and cwd not in eigene):
             continue
         fehler += f
         dateifehler += df
         zeilen_offen += zo
-        if cwd != ziel:
+        if cwd is None:
             fehler += len(nachrichten)  # Fehlender Ort: Nachrichten-Luecke, kein OSError.
             continue
         for ident, (modell, zeit, usage) in nachrichten.items():

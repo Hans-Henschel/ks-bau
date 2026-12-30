@@ -1,0 +1,219 @@
+"""W-KSBAU-6 B'8 (P-B'8-6, Teil 1): Stellen, die die neue Ordnerform `<Ort>/ks-bau/<nr>` falsch einordnen.
+
+Testgrenze: faengt falsche Einordnung der neuen Ordnerform und zu weit reichende Abbrueche; faengt nicht
+die echte Orca-App, andere Rechner und alte Programm-Fassungen. Alles in tmp_path.
+V5-Abweichung: kein `-n auto`-Probelauf, der Bauauftrag laesst nur die benannten Dateien seriell zu.
+"""
+import json
+import os
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import code_bild as cb
+import herzschlag as hz
+import sitzungs_verbrauch as sv
+import ticket_sitzung as ts
+import uebergabe_ziel as uz
+import worker_start as ws
+from scripts import orca_ticket as sot
+from tests import test_orca_ticket_wegwerf_b3 as b3
+from tests import test_fern_code_klon_6080 as tf
+from tests import test_sitzungs_verbrauch as tsv
+from tests import test_umzug_verbraucher as um
+from tests.test_umzug_zwei_orte import sperren
+
+fern, sender, ort, ordner = tf.fern, tsv.sender, um.ort, um.ordner       # Fixtures und Helfer der Nachbarn
+FernNaht, GrenzeErreicht, lauf, terminal = tf.FernNaht, tf.GrenzeErreicht, tf.lauf, tf.terminal
+spur, zeile = tsv.spur, tsv.zeile
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Sammel-Lauf und Verbrauchs-Schreiben laufen ueber die echten Ablaeufe",
+    zustaendig="W-KSBAU-6",
+)
+
+
+def nennt(text, pfad):
+    return Path(pfad).as_posix() in re.sub(r"\\+", "/", str(text))
+
+
+def test_fern_code_klon_prueft_neuen_ort(fern):
+    neu = "D:/test/ks-bau/6080"
+
+    def welt(*eintraege):
+        naht = FernNaht()
+        naht.eintraege = list(eintraege)
+        return naht
+
+    def sperrt(naht, *teile):
+        try:
+            with pytest.raises(sot.Abbruch) as fehler:
+                lauf(naht)
+        except GrenzeErreicht:
+            pytest.fail("Sperre fehlt: %r" % [e["path"] for e in naht.eintraege])
+        for teil in ("Herkunft", *teile):
+            assert teil in str(fehler.value)
+        assert not any(c[:2] == ("terminal", "create") for c in naht.calls)
+
+    sperrt(welt(dict(FernNaht.ordner("bau", neu), branch="refs/heads/main")), "Zweig", neu)
+    sperrt(welt(dict(FernNaht.ordner("bau", neu), hostId="fremd")), "Host-Beleg")
+    sperrt(welt(FernNaht.ordner("bau", neu), FernNaht.ordner("alt", "E:/test/ks-bau/6080")), "beiden Repos")
+    sperrt(welt(FernNaht.ordner("bau", "D:/test/alt.worktrees/6080"), FernNaht.ordner("bau", neu)),
+           "D:/test/alt.worktrees/6080", neu)
+
+    for pfad, erwartet in ((neu, "bau"), (neu, "alt")):          # Herkunft des neuen Ordners entscheidet
+        naht = welt(FernNaht.ordner(erwartet, pfad))
+        with pytest.raises(GrenzeErreicht):
+            lauf(naht)
+        assert "path:D:/test/" + erwartet in terminal(naht)
+    # Werkstueck (Dach auf `.fremd`) und Papier zaehlen nie, auch nicht mit fremdem Zweig.
+    for pfad in ("D:/test/Bau_System.fremd/ks-bau/6080", "D:/test/kalter-stern/6080"):
+        naht = welt(dict(FernNaht.ordner("alt", pfad), branch="refs/heads/main"))
+        with pytest.raises(GrenzeErreicht):
+            lauf(naht)
+        assert "path:D:/test/bau" in terminal(naht)
+
+
+def toter_verweis(pfad, ziele):
+    ziel = ordner(ziele, "weg-" + str(len(list(ziele.glob("*"))) if ziele.exists() else 0))
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(ziel), str(pfad))
+    else:
+        pfad.symlink_to(ziel, target_is_directory=True)
+    ziel.rmdir()
+    assert os.path.lexists(pfad) and not pfad.exists()
+    return pfad
+
+
+def test_toter_verweis_ist_kein_fehlender_ordner(ort, monkeypatch, tmp_path):
+    tot = toter_verweis(ort / "ks-bau" / "7", tmp_path / "ziele")
+    monkeypatch.setattr(hz, "_bin_naht", lambda *a: ["gh"])
+    monkeypatch.setattr(hz, "_orca_weg", lambda: ["orca"])
+    monkeypatch.setattr(uz, "_offen", lambda *a: True)
+
+    with pytest.raises(hz.HerzschlagFehler) as fehler:
+        hz._sitzung_fuer("7")
+    assert nennt(fehler.value, tot), fehler.value
+
+    zustand, grund = uz.pruefe("7", aufruf_s=30, gesamt_s=30)
+    assert zustand == "unbekannt" and nennt(grund, tot), (zustand, grund)
+
+    args = SimpleNamespace(datei=None, sitzung="s1", ticket=7)
+    with pytest.raises(cb.UsageFehler) as fehler:
+        cb.transkript_datei(args)
+    assert nennt(fehler.value, tot), fehler.value
+
+    # Sammel-Suche der Planer: nur die Nummer des toten Verweises faellt aus, auch mit lesbarem Zweitordner.
+    for pfad in (ort / "Bau_System.worktrees" / "7", ort / "ks-bau" / "8"):
+        (ordner(pfad) / "Auftrag.md").write_text("## Rolle\nPlaner: Probe\n", encoding="utf-8")
+    agenten = [{"hostId": "local", "worktreeId": "r::" + str(ort / "ks-bau" / "8")}]
+    monkeypatch.setattr(hz, "_lauf", lambda *a, **k: SimpleNamespace(stdout="[]"))
+    monkeypatch.setattr(hz, "_agenten_aus_json", lambda daten: agenten)
+    monkeypatch.setattr(hz, "_sitzung_waehlen", lambda a, alt_chats=(): "sid" if a else None)
+    lokal, fehlerliste = hz._planer_sitzungen()
+    assert list(lokal) == ["8"] and list(fehlerliste) == ["7"] and nennt(fehlerliste["7"], tot)
+
+    # Eine gewoehnliche Datei bleibt kein Ordner.
+    datei = ort / "ks-bau" / "9"
+    datei.write_text("x", encoding="utf-8")
+    ordner(ort, "Bau_System.worktrees", "9")
+    assert hz._ordner_steht(datei) is False
+    assert cb.transkript_datei(SimpleNamespace(datei=None, sitzung="s1", ticket=9)).name == "s1.jsonl"
+
+
+def test_unlesbarer_ticket_pfad_betrifft_nur_dieses_ticket(ort, tmp_path, monkeypatch, capsys):
+    from tests.test_ticket_sitzung import LageGh, _tk
+    welt = b3.Welt(tmp_path, monkeypatch)
+    b3._liste(monkeypatch, welt, tmp_path)
+    b3._gate(monkeypatch, True)
+    kaputt, frei = welt.ticket(611), welt.ticket(612)
+    gesperrt = ort / "ks-bau" / "611"
+
+    with monkeypatch.context() as mp:
+        sperren(mp, [gesperrt])
+        assert sot.main(["ende", "--alle-pruefen"], naht=welt) == 0
+        aus = capsys.readouterr().out
+        assert "--tickets 612" in aus and nennt(aus, gesperrt), aus
+        rc, teil, _ = b3.lauf_json(welt, capsys)
+        assert rc == 0 and nennt(b3.eintraege(teil, "uebersprungen")["611"]["detail"], gesperrt), teil
+        assert sot.main(["ende", "--ticket", "611", "--pruefen"], naht=welt) == 1     # Einzel-Lauf bricht ab
+        assert nennt(capsys.readouterr().err, gesperrt)
+        rc, teil, _ = b3.lauf_json(welt, capsys, "--ausfuehren")
+        assert rc == 0 and kaputt.is_dir() and not frei.exists(), teil
+        assert set(b3.eintraege(teil, "geraeumt")) == {"612"}
+
+    with monkeypatch.context() as mp:                        # ungueltige Orts-Einstellung: ganzer Lauf endet
+        mp.setenv("KS_SYSTEM_ORT", "relativ/ort")
+        assert sot.main(["ende", "--alle-pruefen"], naht=welt) != 0
+        capsys.readouterr()
+
+    dach = ordner(ort, "Bau_System.worktrees")
+    for nr in ("11", "12"):
+        ordner(dach, nr)
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(dach))
+    monkeypatch.setenv("KS_ANGEBOTE_GEGENPROBE_LOG", str(tmp_path / "gegenprobe.log"))
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "merk"))
+    monkeypatch.setattr(ts, "_gh", LageGh(tickets={
+        "100": _tk(100, kinder=[(11, "CLOSED"), (12, "CLOSED")]),
+        "11": _tk(11, state="CLOSED"), "12": _tk(12, state="CLOSED")}))
+    with monkeypatch.context() as mp:
+        sperren(mp, [ort / "ks-bau" / "11"])
+        assert ts.main(["lage", "100", "--angebote"]) == 0
+        r = capsys.readouterr()
+    assert "#12" in r.out and "#11" not in r.out, r.out
+    assert nennt(r.err, ort / "ks-bau" / "11"), r.err
+
+
+def test_routine_startet_nicht_aus_neuem_ticket_ordner(ort, monkeypatch):
+    monkeypatch.delenv("KS_SYSTEM_ORT")                      # am Namen erkannt, unabhaengig von der Umgebung
+
+    def anlegen(*teile):
+        pfad = ordner(ort, *teile)
+        ordner(pfad, ".git")
+        ordner(pfad, "docs", "worker")
+        return pfad
+
+    for teile in (("ks-bau", "8"), ("kalter-stern", "8"), ("ks-bau", "8", "scripts"),
+                  ("kalter-stern", "12", "docs")):
+        pfad = anlegen(*teile)
+        for pruefung in (ws.auftragsort_pruefen, lambda p: ws.startort_pruefen(p, ort / "haupt")):
+            with pytest.raises(ws.WorkerFehler, match="Ticket-Ordner"):
+                pruefung(pfad)
+    for teile in (("ks-bau", "_haupt"), ("kalter-stern", "_haupt", "x"), ("Bau_System.fremd", "ks-bau", "8"),
+                  ("Bau_System.fremd", "kalter-stern", "8"), ("ks-bau", "8a"), ("ks-bau-installiert", "8")):
+        ws.auftragsort_pruefen(anlegen(*teile))
+
+
+def test_kopierte_mitschrift_zaehlt_unter_neuem_namen(ort, sender, tmp_path, capsys, monkeypatch):
+    alt, neu = ort / "Bau_System.worktrees" / "8", ort / "ks-bau" / "8"
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("KS_CLAUDE_PROJECTS_DIR", str(projects))
+
+    def mitschrift(unter):
+        return projects / sv._mitschrift_name(unter)
+
+    # Unter dem neuen Namen kopiert, `cwd` noch alt; dazu eine fremde Herkunft.
+    spur(mitschrift(neu) / "s.jsonl", zeile(alt))
+    spur(mitschrift(neu) / "s" / "subagents" / "agent-x.jsonl", zeile(alt, "kind"))
+    spur(mitschrift(neu) / "f.jsonl", zeile(ort / "ks-bau" / "9", "fremd"))
+
+    def ids(ergebnis):
+        return sorted(i for g in ergebnis["gruppen"] for i in g["ids"])
+
+    assert ids(sv.lesen(neu, projects=projects)) == ["kind", "m1"]
+    for argv in (["8"], ["8", "--steuer-ordner", str(neu)]):
+        assert sv.main(argv) == 0
+        assert ids(json.loads(capsys.readouterr().out)) == ["kind", "m1"], argv
+    assert sv.schreiben(8, neu, projects=projects)["geschrieben"] == 2
+    spur(mitschrift(alt) / "s.jsonl", zeile(neu), zeile(neu, "m2"))          # Gegenrichtung, gleiches Zaehlbuch
+    assert ids(sv.lesen(alt, projects=projects)) == ["m1", "m2"]
+    assert sv.schreiben(8, alt, projects=projects)["geschrieben"] == 1
+
+    # Eigene Basis ohne zweiten Ort: nur der eigene Ordner.
+    probe = tmp_path / "probe" / "8"
+    spur(mitschrift(probe) / "s.jsonl", zeile(neu))
+    assert ids(sv.lesen(probe, projects=projects)) == []
