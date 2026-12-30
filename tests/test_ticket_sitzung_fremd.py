@@ -1340,60 +1340,6 @@ def messwelt(tmp_path, messgrenzen):
     return werk
 
 
-def test_e4_fix9_liste_ohne_projektmarke(messwelt, messgrenzen, monkeypatch, capsys):
-    # E4 Liste/Beispiel 9; Nachbar e4_liste_fremdes_projekt_ohne_feld:
-    # nur neu: fehlende Marke statt fehlendem Feld; kein None.rstrip-Traceback.
-    monkeypatch.setattr(ts, "_landeordner_suchen", lambda *_: messwelt)
-    monkeypatch.setattr(ts, "_ticket_projekt", lambda *_: None)
-    assert ts.main(["landen", "42", "--messdaten-liste"]) == 2
-    err = capsys.readouterr().err
-    assert "ABBRUCH" in err and "Projekt-Marke" in err
-
-
-@pytest.mark.parametrize("pfade", [[], ["messprotokoll"]])
-def test_e4_liste_fehlendes_werkstueck_abbruch(tmp_path, messgrenzen, monkeypatch, capsys, pfade):
-    # Fehler vorab (E4 Liste/Beispiel 9): fehlendes Werkstueck wird als leere
-    # Erfolgsliste ausgegeben. Nachbar e4_liste_fremdes_projekt_ohne_feld:
-    # dort fehlt nur die Projekt-Datei in einem vorhandenen Werkstueck.
-    werk = tmp_path / "fehlendes-werkstueck"
-    _messcli(monkeypatch, werk, tmp_path / "steuer")
-    assert ts.main(["landen", "42", "--messdaten-liste", *pfade]) == 2
-    ausgabe = capsys.readouterr()
-    assert "ABBRUCH" in ausgabe.err and str(werk) in ausgabe.err
-    assert "entfernbar" not in ausgabe.out
-    assert not werk.exists() and not messgrenzen.exists()
-
-
-def test_e4_nachlauf_fehlendes_werkstueck_still(tmp_path, messgrenzen, monkeypatch, capsys):
-    # E4-1/Entschieden 7, Beispiel 7: Nachlauf kippt nie die Landung.
-    # Nachbar e4_nachlauf_ohne_objekt_still: nur neu fehlt auch das Werkstueck.
-    werk = tmp_path / "fehlendes-werkstueck"
-    monkeypatch.setattr(mr, "messdaten_liste", lambda *a, **k: pytest.fail("Kein Objekt"))
-    ts._nach_landen_raeumen(werk, tmp_path / "steuer", "42",
-                           types.SimpleNamespace(status="LANDED"), projekt="RTS-BR")
-    ausgabe = capsys.readouterr()
-    assert not ausgabe.out and not ausgabe.err
-    assert not werk.exists() and not messgrenzen.exists()
-
-
-@pytest.mark.parametrize("nachlauf", [False, True])
-def test_e4_fix9_eingebetteter_steuerordner_einmal(messwelt, messgrenzen, monkeypatch, capsys, nachlauf):
-    # E4 Liste/Nachlauf, Beispiel 9; Nachbar n3_liste_und_landungszaehlung_ganze_tagesauswahl:
-    # nur neu: Steuer/_runtime im Werkstueck (ks-bau), keine Doppelzaehlung.
-    _messlaeufe(messwelt / "_runtime")
-    with (messwelt / ".gitignore").open("a") as f:
-        f.write("_runtime/\n")
-    _messcli(monkeypatch, messwelt, messwelt)
-    monkeypatch.setattr(ts, "_ticket_projekt", lambda *_: "ks-bau")
-    if nachlauf:
-        ts._nach_landen_raeumen(messwelt, messwelt, "42", types.SimpleNamespace(status="LANDED"), projekt="ks-bau")
-    else:
-        assert ts.main(["landen", "42", "--messdaten-liste"]) == 0
-    out = capsys.readouterr()
-    assert "entfernbar 2" in out.out and not out.err
-    assert ts._messdaten_kontext(messwelt, messwelt)[0] == [messwelt]
-
-
 def _messbestand(werk):
     return {p.relative_to(werk).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
             for p in werk.rglob("*") if p.is_file()}
@@ -1526,13 +1472,9 @@ def messkind(messwelt, messgrenzen, tmp_path, monkeypatch):
     skript.parent.mkdir(parents=True, exist_ok=True)
     skript.touch()
     aufrufe = []
-    # E4: umgebung liefert die Projektidentitaet auch fuer reine Steuerwurzeln.
-    tickets = mr.TicketOrte()
-    tickets.update({"42": [messwelt], "43": [andere]})
-    tickets.ziele = dict(tickets)
-    tickets.projekte = {"42": "RTS-BR", "43": "RTS-BR"}
     monkeypatch.setattr(mr, "umgebung", lambda *a, **k: (
-        tickets, [], messgrenzen, _mess_m1(), True))
+        {"42": [messwelt], "43": [andere]}, [], messgrenzen,
+        _mess_m1(), True))
     def starten(argv, **kw):
         aufrufe.append((argv, kw))
         assert argv[2:] == ["--nr", "42", "--ausfuehren", "--json"]
@@ -1624,79 +1566,15 @@ def test_n2_landung_kind_sieht_fremden_link(messwelt, messgrenzen, messkind, tmp
     assert str(logs[0]) in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("zustand", ["datei_fehlt", "feld_fehlt", "false"])
-def test_e4_nachlauf_ohne_objekt_still(messwelt, messgrenzen, tmp_path, monkeypatch, capsys, zustand):
-    # P6/E4-1/Entschieden 7. Nachbar andere_projekte_nie_raeumen:
-    # fehlende Datei und false bei RTS-BR duerfen auch keine Warnung erzeugen.
-    projektdatei = messwelt / "ks-projekt.json"
-    if zustand == "datei_fehlt":
-        projektdatei.rename(messwelt / "projekt.geparkt")
-    else:
-        projektdatei.write_text('{}' if zustand == "feld_fehlt" else
-                               '{"nach_landen_raeumen":false}', encoding="utf-8")
-    monkeypatch.setattr(mr, "messdaten_liste", lambda *a, **k: pytest.fail("Kein Objekt"))
-    ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42",
-                           types.SimpleNamespace(status="LANDED"), projekt="RTS-BR")
-    ausgabe = capsys.readouterr()
-    assert not ausgabe.out and not ausgabe.err and not messgrenzen.exists()
-
-
-@pytest.mark.parametrize("zustand", ["datei_fehlt", "feld_fehlt", "false"])
-def test_e4_liste_fremdes_projekt_ohne_feld(messwelt, messgrenzen, monkeypatch, capsys, zustand):
-    # P6/E4-1/Beispiel 9; Nachbar b10_e2_9_cli_gleiche_liste_schreibfrei:
-    # dort RTS-BR mit Objekt, neu anderes Projekt auch ohne Datei/Feld.
-    projektdatei = messwelt / "ks-projekt.json"
-    if zustand == "datei_fehlt":
-        projektdatei.rename(messwelt / "projekt.geparkt")
-    else:
-        projektdatei.write_text('{}' if zustand == "feld_fehlt" else
-                               '{"nach_landen_raeumen":false}', encoding="utf-8")
-    _messcli(monkeypatch, messwelt, messwelt)
-    monkeypatch.setattr(ts, "_ticket_projekt", lambda *_: "Neu-Spiel")
-    vor = _messbestand(messwelt)
-    assert ts.main(["landen", "42", "--messdaten-liste"]) == 0
-    assert "entfernbar 1" in capsys.readouterr().out
-    assert _messbestand(messwelt) == vor and not messgrenzen.exists()
-
-
-def test_e4_nachlauf_fremdes_objekt_startet(messwelt, messgrenzen, monkeypatch, tmp_path):
-    # P6/Entschieden 7; Nachbar b10_n3_hintergrund_aus_installierter_kopie:
-    # dessen Objekt aktiviert nur RTS-BR; jetzt beliebiges freigegebenes Projekt.
-    from pathlib import Path
-
-    import orca_ticket as ot
-    orte = ts.wurzeln.systemorte()
-    skript = Path(orte.installierte_kopie) / "scripts/messdaten_raeumen.py"
-    skript.parent.mkdir(parents=True)
-    skript.touch()
-    Path(orte.hauptordner).mkdir()
-    m1 = _mess_m1()
-    m1[0]["wurzel"] = str(orte.fremd_ordner)
-    monkeypatch.setattr(ot, "raeum_liste_lesen", lambda: m1)
-    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
-    aufrufe = []
-    monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(**{**vars(subprocess),
-        "Popen": lambda argv, **kw: aufrufe.append((argv, kw))}))
-    ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42",
-                           types.SimpleNamespace(status="LANDED"), projekt="Neu-Spiel")
-    assert len(aufrufe) == 1
-    assert "--ausfuehren" in aufrufe[0][0]
-    assert aufrufe[0][1].get("creationflags", 0) == ((subprocess.CREATE_NO_WINDOW
-        | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0)
-
-
 def test_b10_e3_andere_projekte_nie_raeumen(messwelt, messgrenzen, tmp_path, monkeypatch):
-    # V7: E4 ersetzt den festen Projektausschluss durch M1-Umfang.
-    # Die Zusicherung bleibt: ausserhalb M1 kein Loeschen/Kindstart/Schreiben;
-    # neu erlaubt ist die streng lesende Liste bei einem Objekt-Feld.
-    import orca_ticket as ot
-    monkeypatch.setattr(ot, "raeum_liste_lesen", _mess_m1)
-    monkeypatch.setattr(ot, "kern_raeum_orte_eingebaut", lambda: True)
-    monkeypatch.setattr(ts, "subprocess", types.SimpleNamespace(**{**vars(subprocess),
-        "Popen": lambda *a, **k: pytest.fail("Fremdes Projekt startet Raeum-Kind")}))
-    vor = _messbestand(messwelt)
+    # Plan nur RTS-BR: Nachbar nur_landed_erzeugt_liste prueft den Status,
+    # nicht den Projektausschluss vor Freigabe und Modul-Aufruf.
+    def verboten(*a, **k):
+        pytest.fail("Fremdes Projekt erreicht Messdaten-Modul")
+    monkeypatch.setattr(mr, "messdaten_liste", verboten)
+    monkeypatch.setattr(mr, "lauf", verboten)
     ts._nach_landen_raeumen(messwelt, tmp_path / "steuer", "42", types.SimpleNamespace(status="LANDED"), projekt=PROJEKT)
-    assert not messgrenzen.exists() and _messbestand(messwelt) == vor
+    assert not messgrenzen.exists()
 
 
 # R7 notwendigkeit: muss. Betroffen: beide Kernskripte und ihre Testdateien.

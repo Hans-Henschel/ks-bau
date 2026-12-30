@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -661,12 +662,164 @@ def test_rv10_dienst_stop_nur_eigener_pfad(welt, schau, capsys):
     assert welt.serve_aenderungen() == [["tailscale", "serve", "--set-path", "/ks-links", "off"]]
 
 
-def test_rv10_dienst_einrichten_ohne_ja_fuehrt_nichts_aus(welt, schau, capsys):
+def test_rv10_dienst_einrichten_ohne_ja_fuehrt_nichts_aus(welt, schau, capsys, monkeypatch):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
     rc = lfh.main(["--schaufenster", str(schau), "dienst", "einrichten"])
     got = capsys.readouterr()
     assert rc == 0
     assert welt.aufrufe == []
     assert "schtasks" in got.err
+    assert "testkonto" not in got.out + got.err
+    assert "TESTRECHNER" not in got.out + got.err
+
+
+def test_rv10_dienst_einrichten_ausloeser_nur_eigener_benutzer(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
+    aufrufe = []
+    def fake(args, cwd=None):
+        aufrufe.append((list(args), Path(args[5]).read_text(encoding="utf-16") if "/XML" in args else ""))
+        return 0, "", ""
+    monkeypatch.setattr(lfh, "aufruf", fake)
+    rc = lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"])
+    capsys.readouterr()
+    assert len(aufrufe) == 1
+    args, xml = aufrufe[0]
+    assert args[:5] == ["schtasks", "/Create", "/TN", "KS-Links-Dienst", "/XML"]
+    assert args[6:] == ["/F"]
+    assert rc == 0
+    assert not Path(args[5]).exists()
+    root = ET.fromstring(xml)
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    def wert(pfad):
+        return root.find("t:" + pfad.replace("/", "/t:"), ns).text
+    assert wert("Triggers/LogonTrigger/UserId") == r"TESTRECHNER\testkonto"
+    assert wert("Principals/Principal/UserId") == r"TESTRECHNER\testkonto"
+    assert wert("Principals/Principal/LogonType") == "InteractiveToken"
+    assert wert("Principals/Principal/RunLevel") == "LeastPrivilege"
+    assert wert("Triggers/LogonTrigger/Enabled") == "true"
+    assert wert("Settings/Enabled") == "true"
+    assert wert("Settings/MultipleInstancesPolicy") == "IgnoreNew"
+    assert wert("Settings/DisallowStartIfOnBatteries") == "false"
+    assert wert("Settings/StopIfGoingOnBatteries") == "false"
+    assert wert("Settings/StartWhenAvailable") == "true"
+    assert wert("Settings/ExecutionTimeLimit") == "PT10M"
+    assert wert("Actions/Exec/Command") == sys.executable
+    assert wert("Actions/Exec/Arguments") == '"%s" dienst start' % os.path.abspath(lfh.__file__)
+
+
+def test_rv10_dienst_einrichten_ersetzt_und_nennt_kein_konto(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(sys, "executable", r"C:\Users\testkonto\Python\python.exe")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
+    aufrufe = []
+    def fake(args, cwd=None):
+        aufrufe.append((list(args), Path(args[5]).read_text(encoding="utf-16")))
+        return 1, "", r"Fehler TESTRECHNER\testkonto C:\Users\testkonto"
+    monkeypatch.setattr(lfh, "aufruf", fake)
+    basis = ["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten"]
+    assert lfh.main(basis) == 0
+    ausgabe = capsys.readouterr()
+    assert "%USERPROFILE%" in ausgabe.err
+    assert "testkonto" not in ausgabe.out + ausgabe.err
+    assert "TESTRECHNER" not in ausgabe.out + ausgabe.err
+    assert aufrufe == [] and list(tmp_path.iterdir()) == []
+    assert lfh.main(basis + ["--ja"]) == 1
+    ausgabe = capsys.readouterr()
+    assert "testkonto" not in ausgabe.out + ausgabe.err
+    assert "TESTRECHNER" not in ausgabe.out + ausgabe.err
+    assert len(aufrufe) == 1 and aufrufe[0][0][-1] == "/F"
+    assert not Path(aufrufe[0][0][5]).exists()
+    root = ET.fromstring(aufrufe[0][1])
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert root.find("t:Actions/t:Exec/t:Command", ns).text == sys.executable
+
+
+def test_rv10_dienst_einrichten_fehlergrund_ohne_konto(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
+    pfade = []
+    def fake(args, cwd=None):
+        pfade.append(args[5])
+        return 1, "", r"FEHLER: Zugriff verweigert TESTRECHNER\testkonto " + args[5]
+    monkeypatch.setattr(lfh, "aufruf", fake)
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == 1
+    ausgabe = capsys.readouterr().err
+    assert "Zugriff verweigert" in ausgabe
+    assert "Exit 1" in ausgabe
+    assert "testkonto" not in ausgabe and "TESTRECHNER" not in ausgabe
+    assert pfade[0] not in ausgabe
+    monkeypatch.setenv("USERNAME", "user")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\user")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(sys, "executable", r"C:\Users\user\python.exe")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten"]) == 0
+    assert "%USERPROFILE%" in capsys.readouterr().err
+
+
+def test_rv10_dienst_einrichten_dateifehler_ohne_konto(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    aufrufe = []
+    def fehler(*args, **kwargs):
+        raise PermissionError(r"Zugriff C:\Users\testkonto\datei.xml TESTRECHNER")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(lfh.tempfile, "NamedTemporaryFile", fehler)
+    monkeypatch.setattr(lfh, "aufruf", lambda *a, **k: aufrufe.append(a))
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == 1
+    ausgabe = capsys.readouterr().err
+    assert "PermissionError" in ausgabe
+    assert "testkonto" not in ausgabe and "TESTRECHNER" not in ausgabe
+    assert not aufrufe
+
+
+def test_rv10_dienst_einrichten_loeschfehler_aendert_ergebnis_nicht(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    class Datei:
+        name = str(tmp_path / "datei.xml")
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def write(self, text):
+            pass
+    monkeypatch.setattr(lfh.tempfile, "NamedTemporaryFile", lambda **kwargs: Datei())
+    versuche, pausen = [], []
+    def loeschen(pfad):
+        versuche.append(pfad)
+        raise PermissionError("testkonto")
+    monkeypatch.setattr(lfh.os, "remove", loeschen)
+    monkeypatch.setattr(lfh.time, "sleep", pausen.append)
+    for code in (0, 1):
+        monkeypatch.setattr(lfh, "aufruf", lambda *args, **kwargs: (code, "", "Zugriff verweigert"))
+        assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == code
+        ausgabe = capsys.readouterr()
+        text = ausgabe.out + ausgabe.err
+        assert "Warnung" in text and "datei.xml" in text
+        assert "testkonto" not in text and "TESTRECHNER" not in text
+        assert str(tmp_path) not in text
+        if code:
+            assert "Zugriff verweigert" in text
+    assert len(versuche) == 6 and pausen == [0.2] * 4
+
+
+def test_rv10_dienst_einrichten_ohne_benutzername_legt_nichts_an(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.delenv("USERNAME")
+    monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
+    aufrufe = []
+    monkeypatch.setattr(lfh, "aufruf", lambda *a, **k: aufrufe.append(a))
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == 1
+    assert "USERNAME" in capsys.readouterr().err
+    assert not aufrufe and list(tmp_path.iterdir()) == []
 
 
 # ---------------------------------------------------------------- Nachbesserung Runde 1 (Pruefbefunde)

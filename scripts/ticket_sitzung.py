@@ -3580,14 +3580,9 @@ def _messdaten_einstellung(ordner, pfade=None):
     """Fehlendes Feld ist beim Landen aus; CLI-Pfade erlauben den Abruf vor E2-Projekt.
 
     E3a hat eine feste 10-MB-Regel; abweichende Projekt-Werte sind kein Loeschauftrag.
-    E4: fehlende Datei/Feld und false aktivieren keinen Landungs-Nachlauf;
-    explizite Listenpfade funktionieren dennoch fuer jedes Projekt.
     """
-    try:
-        with (Path(ordner) / PROJEKT_DATEI).open(encoding="utf-8") as f:
-            daten = json.load(f)
-    except FileNotFoundError:
-        return (_messdaten_pfade(pfade), 10) if pfade else None
+    with (Path(ordner) / PROJEKT_DATEI).open(encoding="utf-8") as f:
+        daten = json.load(f)
     if not isinstance(daten, dict):
         raise ValueError("nach_landen_raeumen: Projekt-Datei ist kein Objekt")
     if "nach_landen_raeumen" not in daten:
@@ -3595,8 +3590,6 @@ def _messdaten_einstellung(ordner, pfade=None):
             return _messdaten_pfade(pfade), 10
         return None
     feld = daten["nach_landen_raeumen"]
-    if feld is False:
-        return (_messdaten_pfade(pfade), 10) if pfade else None
     if not isinstance(feld, dict) or "pfade" not in feld or "ab_mb" not in feld:
         raise ValueError("nach_landen_raeumen braucht pfade und ab_mb")
     projekt_pfade = _messdaten_pfade(feld["pfade"])
@@ -3614,8 +3607,7 @@ def _messdaten_kontext(ordner, steuer):
     runtime = Path(orte.hauptordner) / "_runtime/messdaten_raeumen"
     wurzeln_ticket = [Path(ordner)]
     steuer_runtime = Path(steuer) / "_runtime"
-    if (os.path.lexists(steuer_runtime)
-            and not steuer_runtime.absolute().is_relative_to(Path(ordner).absolute())):
+    if os.path.lexists(steuer_runtime):
         wurzeln_ticket.append(steuer_runtime)
     return wurzeln_ticket, runtime
 
@@ -3648,8 +3640,8 @@ def _messdaten_ausgeben(liste, *, dateien=False):
 
 
 def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
-    """Nur Objekt/LANDED. Ohne M1 strikt lesend; Nachlauf kippt nie die Landung."""
-    if res.status != "LANDED" or projekt == "kalter-stern":
+    """Nur RTS-BR/LANDED. Ohne M1 strikt lesend; Nachlauf kippt nie die Landung."""
+    if res.status != "LANDED" or projekt != "RTS-BR":
         return
     try:
         einstellung = _messdaten_einstellung(ordner)
@@ -3658,7 +3650,8 @@ def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
         ws, runtime = _messdaten_kontext(ordner, steuer)
         from orca_ticket import kern_raeum_orte_eingebaut, raeum_liste_lesen
         orte = raeum_liste_lesen()
-        erlaubt = messdaten_raeumen.projekt_freigegeben(orte, kern_raeum_orte_eingebaut(), projekt)
+        erlaubt = (messdaten_raeumen.freigegeben(orte, True)
+                   and kern_raeum_orte_eingebaut())
         if not erlaubt:
             _messdaten_ausgeben(messdaten_raeumen.messdaten_liste(nr, ws, runtime))
             return
@@ -3697,19 +3690,19 @@ def _nach_landen_raeumen(ordner, steuer, nr, res, *, projekt):
 
 
 def _messdaten_liste(args):
-    """Jedes Projekt, auch ohne Feld: vor Lande-Pruefungen ausschliesslich lesen."""
+    """Vor jeder Lande-Pruefung: Werkstueck wie beim Landen finden, nur lesen."""
     nr = nr_pruefen(args.nr)
     try:
         if args.papier:
             raise ValueError("--messdaten-liste gilt nur dem Fremd-Werkstueck, nicht --papier")
         ordner = _landeordner_suchen(args, nr)
         projekt = _ticket_projekt(nr)
-        if projekt is None:
-            raise ValueError("--messdaten-liste braucht eine Projekt-Marke projekt:<name> am Ticket")
+        if projekt != "RTS-BR":
+            raise ValueError("--messdaten-liste gilt nur fuer RTS-BR")
         werk, steuer = _fremd_orte(args, nr, projekt, ordner)
-        if not Path(werk).is_dir():
-            raise ValueError(f"Werkstueck-Ordner fehlt oder ist kein Ordner: {werk}")
         einstellung = _messdaten_einstellung(werk, args.messdaten_liste)
+        if einstellung is None:
+            raise ValueError("nach_landen_raeumen fehlt; PFAD angeben, z.B. --messdaten-liste messprotokoll")
         ws, runtime = _messdaten_kontext(werk, steuer)
         pfade = einstellung[0] if args.messdaten_liste else None
         if pfade is not None:
