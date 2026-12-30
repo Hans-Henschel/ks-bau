@@ -9407,7 +9407,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
 
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
-    Unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
+    Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr>; fehlender/passfremder
+    Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     klon = klon or klon_pfad(naht, rechner)
     try:
@@ -9421,13 +9422,16 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
         ordner = [e for e in (worktrees if worktrees is not None else [])
-                    if isinstance(e.get("branch"), str)
-                    and (ticket := TICKET_ZWEIG.fullmatch(e["branch"].removeprefix("refs/heads/")))
-                    and ticket[1] == str(nr)
-                    and re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
-                                     e["path"].replace("\\", "/").rstrip("/"))]
+                    if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
+                                    e["path"].replace("\\", "/").rstrip("/"))]
         if any(e.get("hostId") != "local" for e in ordner):
             raise ValueError("Ticket-Ordner ohne lokalen Host-Beleg")
+        for e in ordner:
+            zweig = e.get("branch")
+            if not isinstance(zweig, str) or not re.fullmatch(
+                    r"(?:refs/heads/)?ticket/" + re.escape(str(nr)) + r"-.+", zweig):
+                raise ValueError(f"Ticket-Ordner {e['path']}: Zweig fehlt, ist unlesbar oder passt nicht zu #{nr}; "
+                                 "Ordner am Ziel ansehen (laufender Rebase, falscher Zweig)")
         gefunden = {herkunft.get(e.get("repoId")) for e in ordner}
         if not gefunden.issubset({KS_KENNUNG, KS_BAU_KENNUNG}) or len(gefunden) > 1:
             raise ValueError("Ticket-Herkunft unbekannt oder aus beiden Repos")
