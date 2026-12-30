@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U20: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U21: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -18,6 +18,49 @@ pytestmark = pytest.mark.schwer(
 )
 audit_welt = ex.audit_welt
 befehl = ex.befehl
+
+
+@pytest.mark.parametrize("form", ["liste", "nummeriert"])
+@pytest.mark.parametrize("zeichen,erwartet", [
+    ("\ud83d", r"\ud83d"), ("\ude00", r"\ude00"),
+    ("\ud83d\ude00", "\U0001f600"), ("\U0001f600", "\U0001f600"),
+])
+def test_einzelnes_surrogat_bricht_audit_nicht_ab(
+        audit_welt, monkeypatch, capsys, form, zeichen, erwartet):
+    """U21: Listen-Bericht und nummerierte Ausgabe bleiben UTF-8-schreibbar.
+
+    Nachbar U02 prueft vollstaendigen Text, aber keine einzelnen Surrogate;
+    U12 nur Weissraum. Faengt nicht andere nicht druckbare Zeichen.
+    Plan Teil 1, Fall-Tabelle: „ganzer Text als Zusammenfassung“.
+    Betroffen: pruefen()/funde_aus_bericht(), dieses Blatt; Abhaengigkeiten:
+    Writer -> abschliessen -> cmd_check echt, Review-Prozess Attrappe.
+    Weitere Code-Aenderungen leer, keine neue Zeitgrenze.
+    """
+    fund = {"summary": "Text " + zeichen, "file": "datei" + zeichen,
+            "severity": "Grad " + zeichen}
+    antwort = json.dumps([fund]) if form == "liste" else "1. " + json.dumps(fund)
+    stream = [json.dumps({"type": "system", "subtype": "task_started", "description": "/code-review",
+                         "prompt": "Rezept " + (zeichen if form == "liste" else "normal")}),
+              json.dumps({"type": "assistant", "parent_tool_use_id": "forked-command-code-review",
+                          "session_id": "s", "agent_id": "a",
+                          "message": {"content": [{"type": "text", "text": antwort}]}})]
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    monkeypatch.setattr(cr, "pruefen", lambda root, daten: ex.ECHT_PRUEFEN(
+        root, daten, runner=lambda *a: res))
+    report, err = ex._audit(audit_welt, capsys)
+    assert report["code_review"]["status"] == "erfolgreich"
+    assert report["code_review_funde"] == [{
+        "kennung": report["code_review"]["fund_ids"][0],
+        "schweregrad": "Grad " + erwartet if form == "liste" else "nicht geliefert",
+        "fundstelle": "datei" + erwartet, "zusammenfassung": "Text " + erwartet}]
+    assert "Text " + erwartet in err
+    err.encode("utf-8", "strict")  # die echte Ausgabe darf keinen Surrogat weiterreichen
+    bericht = (audit_welt / report["code_review"]["bericht"]).read_text(encoding="utf-8")
+    assert "Rezept " + (erwartet if form == "liste" else "normal") in bericht
+    wieder, err = ex._audit(audit_welt, capsys, lauf=report["audit_inventar"]["lauf"])
+    assert wieder["code_review_funde"] == report["code_review_funde"]
+    err.encode("utf-8", "strict")
 
 
 def test_kein_fehlalarm_ueber_fundgrenzen(audit_welt, monkeypatch, capsys):

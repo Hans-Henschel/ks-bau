@@ -720,6 +720,9 @@ def abgleichen(wurzel):
     for j in verz['job_bedingungen']:
         if j['art'] == 'status':
             datei_pruefen(j['job'], j['datei'], j['symbol'])
+            if j['job'] in workflows:
+                fund('R1', j['job'], 'Workflow-Job ist kein Skript-Status; gefunden: ' +
+                     ', '.join(sorted(workflows[j['job']])))
             continue
         job, workflow = j['job'], j['workflow']
         datei_pruefen(job, workflow)

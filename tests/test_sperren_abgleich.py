@@ -187,6 +187,34 @@ def status_welt(welt):
     return root
 
 
+def test_status_sorte_lehnt_workflow_job_ab(welt, capsys):
+    """S06: Workflow-Job im or/Status bleibt R1, nicht fremde Repo-Jobs.
+
+    Nachbar S01 prueft echte Skript-Status, job_nur_in_or keinen als status
+    getarnten Workflow-Job. Plan E3: eigene Sorte „Status von Skript“
+    (Setzer: Datei + Symbol).
+    Betroffen: abgleichen(), dieses Testblatt, 3f-Doku; Abhaengigkeiten:
+    workflow_jobs/Symbole echt, nur Git-Dateiliste ersetzt. go_aenderungen()
+    und mergify_lesen() unveraendert; sonstige Aenderungen leer.
+    """
+    root, _ = welt
+    daten = _lesen(root)
+    job = next(j for j in daten['job_bedingungen'] if j['job'] == 'ks-vortest')
+    job.pop('workflow')
+    job.update(art='status', datei='scripts/ticket_sitzung.py', symbol='cmd_einordnung()')
+    _schreiben(root, daten)
+    p = root / '.mergify.yml'
+    p.write_text(p.read_text(encoding='utf-8').replace(
+        '      - check-success = ks-vortest\n',
+        '      - or:\n          - check-success = ks-vortest\n'
+        '          - label = ohne-vortest\n', 1), encoding='utf-8')
+    assert abgleich.main(['--wurzel', str(root)]) == 1
+    ausgabe = capsys.readouterr().out
+    assert 'R1 ks-vortest:' in ausgabe
+    assert 'Workflow-Job' in ausgabe and 'kein Skript-Status' in ausgabe
+    assert '.github/workflows/ks-vortest.yml' in ausgabe
+
+
 def test_status_sorte_gruen(status_welt, capsys):
     """S01: zwei or/status-Paare lesbar; nicht die Mergify-Auswertung.
 

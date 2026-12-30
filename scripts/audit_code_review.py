@@ -419,6 +419,13 @@ def letzte_fundantwort(stream):
     return antwort, rezept
 
 
+def _surrogate_sichtbar(text):
+    """Gueltige UTF-16-Paare erhalten, einzelne Surrogate als Escape zeigen."""
+    return (text.encode("utf-16-le", "surrogatepass")
+            .decode("utf-16-le", "surrogatepass")
+            .encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
 def funde_lesen(text):
     """Externe Grenze: gemessenes JSON, explizit (none), nummerierte Liste."""
     if not text.strip():
@@ -592,6 +599,8 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
                 "Adapter-/Prozessausfall: %s/%s/%s"
                 % (res.returncode, meta["returncode"], meta["run_status"]), meta))
         text, rezept = letzte_fundantwort(meta["code_review_stream"])
+        text = _surrogate_sichtbar(text)
+        rezept = [_surrogate_sichtbar(r) for r in rezept]
         # Vor dem Parser pruefen: auch ein unlesbares Fundformat oder Rezept
         # darf keinen dekodierten Schluessel im Rohbeleg hinterlassen.
         if secret_scan.scan_text(text + "\n" + "\n".join(rezept), immer_fenster=True):
@@ -600,6 +609,9 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
         # W-AR-8: Kennungs-Zeilen vor funde_lesen() herausnehmen; sie bleiben
         # in der Rohantwort des Berichts fuer den Resume erhalten.
         funde = funde_lesen(_gc_zeilen(text))
+        for fund in funde:
+            for feld in ("schweregrad", "text"):
+                fund[feld] = _surrogate_sichtbar(fund[feld])
         ids = ["cr-%s-%s-%s" % (daten["lauf"], daten["kopf"][:7], i)
                for i in range(1, len(funde) + 1)]
         detail = "\n\n".join("## %s\nSchweregrad: %s\n%s" % (
@@ -631,7 +643,7 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             except ValueError:
                 objekt = None
             if isinstance(objekt, dict):
-                dekodiert.extend(str(wert) for wert in objekt.values())
+                dekodiert.extend(_surrogate_sichtbar(str(wert)) for wert in objekt.values())
             scantext = "\n".join(dekodiert)
             if (secret_scan.scan_text(scantext, immer_fenster=True)
                     or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
@@ -741,9 +753,12 @@ def funde_aus_bericht(repo, quelle):
                         raise ValueError("Fundtext leer")
                     # JSON-Escapes sind erst jetzt sichtbar. Vor UND nach der
                     # Weissraum-Normalisierung pruefen, bevor Werte ausgegeben werden.
+                    grad, stelle, zusammenfassung = (
+                        _surrogate_sichtbar(wert) for wert in (grad, stelle, zusammenfassung))
                     dekodiert = f"{grad}\n{stelle}\n{zusammenfassung}"
                     if isinstance(fund, dict):
-                        dekodiert += "\n" + "\n".join(str(wert) for wert in fund.values())
+                        dekodiert += "\n" + "\n".join(
+                            _surrogate_sichtbar(str(wert)) for wert in fund.values())
                     grad, stelle, zusammenfassung = (
                         " ".join(wert.split()) for wert in (grad, stelle, zusammenfassung))
                     zeile = f"{grad} · {stelle} · {zusammenfassung}"
