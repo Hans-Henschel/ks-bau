@@ -1025,6 +1025,9 @@ _KOPF = "| Welle | Was | notwendigkeit | Status |\n|---|---|---|---|\n"
     # Schreibweisen der Zelle `notwendigkeit`
     (_KOPF + "| E1 | t | notwendigkeit: muss | x |\n| E2 | t | ✅ muss | x |\n"
      "| E3 | t | _muss_ | x |\n| E8 | t | soll (in Welle 2: muss) | x |\n", ["E1", "E2", "E3"]),
+    # Durchgestrichenes in `notwendigkeit` faellt samt Inhalt weg, die Namens-Zelle bleibt
+    (_KOPF + "| E1 | t | ~~soll~~ **muss** | x |\n| E8 | t | ~~muss~~ soll | x |\n"
+     "| E9 | t | ~~muss~~ | x |\n| ~~E2~~ alt | t | muss | x |\n", ["E1", "E2"]),
 ])
 def test_bauteile_tabellenformen(text, schluessel):
     assert [s for s, _k in pz.bauteile_aus_text(text, "BAUPLAN_K.md")] == schluessel
@@ -1049,6 +1052,18 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     _commit(r, neu, _plan(E1, E2, satz=satz))
     zahl, err, _out = reihe(r, am_vorgaenger)
     assert zahl == 1 and "offen: E2." in err and "neuer Plan" not in err, err
+
+    # Inhaltsgleich unter fremdem Namen: mit gemeinsamem Ticket frei, ohne Ticket-Zeile neuer Plan.
+    mit = _plan(E1, satz=satz)
+    for ordner, text, erwartet in (("exakt_gleich", mit, 0),
+                                   ("exakt_fremd", mit.replace("**Ticket:** #42\n", ""), 1)):
+        (tmp_path / ordner).mkdir()
+        r = _repo(tmp_path / ordner, {alt: text})
+        _b4._git(r, "mv", alt, neu)
+        _b4._git(r, "commit", "-m", "Umzug")
+        zahl, err, _out = reihe(r, [])
+        assert zahl == erwartet, (ordner, err)
+    assert neu in err and "neuer Plan" in err, err
 
     (tmp_path / "name").mkdir()
     r = _repo(tmp_path / "name", {})

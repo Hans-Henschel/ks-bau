@@ -545,8 +545,10 @@ def bauteile_aus_text(text, eigener_name="") -> list:
         while i < len(zeilen) and zeilen[i] and not zeilen[i].startswith("#"):
             zellen = _tabellen_zellen(zeilen[i])
             i += 1
-            if (len(zellen) <= max(notw, 1)
-                    or not _MUSS_RE.match(_ohne_markup(zellen[notw]).lower())):
+            if len(zellen) <= max(notw, 1):
+                continue
+            # Durchgestrichen ist abgeloest: faellt samt Inhalt weg.
+            if not _MUSS_RE.match(_ohne_markup(re.sub(r"~~.*?~~", "", zellen[notw])).lower()):
                 continue
             gefuellt = [c for j, c in enumerate(zellen) if j != notw and _ohne_markup(c)]
             roh = next((c for c in gefuellt if not _NUMMER_RE.fullmatch(_ohne_markup(c))),
