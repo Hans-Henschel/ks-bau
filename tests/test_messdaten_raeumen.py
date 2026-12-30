@@ -25,6 +25,130 @@ NOW = 2_000_000_000  # injizierte Uhr: auch Anlagezeit der Testdateien ist alt
 # Mindeststueck 7 statt 12: STEMPEL mindestens 13, HEX mindestens 12,
 # aber Belege.lesen erkennt schon den Schluessel-Anfang 'runtime' (7).
 
+# E4a Randfaelle: betroffen mr, diese Tests und 11p; Abhaengigkeiten:
+# _text_bloecke -> Belege.lesen, _linkziel -> Inventar/linkziele_lesen.
+# Cacheformat -> 11c/11p und Format-Dokutest: alte falsche Blobbelege neu lesen.
+# ticket_sitzung.py: leer. Neue Fremdabhaengigkeiten: leer.
+# Verify RED vor Fix: druckbarer ID3-Text/BOM verliert umbrochenen Pfad;
+# LX-Kette endet faelschlich am Zwischenlink; //mnt und /mnt/./ bleiben Linux.
+
+@pytest.mark.parametrize("kopf", [
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff\xe0", b"\x1a\x45\xdf\xa3",
+    b"ID3\x02\x00\x00\x00\x00\x00\x00", b"ID3\x03\x00\x00\x00\x00\x00\x00",
+    b"ID3\x04\x00\x00\x00\x00\x00\x00", b"\xff\xfb\x90\x00",
+    b"\x00\x00\x00\x18ftypisom", b"OggS\x00", b"fLaC\x00", b"fLaC\x80",
+])
+def test_e4s_echte_medienkoepfe(kopf):
+    # E4-5; Nachbar e4r_medien_stuecke_blockrand prueft keine Klassifikation.
+    assert mr._medien_signatur(kopf)
+
+
+@pytest.mark.parametrize("kopf", [
+    b"PNG", b"JPEG", b"WEBM", b"ID3,pfad", b"int ftyp = 0;", b"OggS text", b"fLaC text",
+    b"GIF87a text", b"GIF89a text", b"RIFFxxxxWEBP text", b"RIFFxxxxWAVE text",
+    b"ID3\x01\x00\x00\x00\x00\x00\x00", b"ID3\x05\x00\x00\x00\x00\x00\x00",
+    b"ID3\x04\xff\x00\x00\x00\x00\x00", b"ID3\x04\x00\x01\x00\x00\x00\x00",
+    *[b"ID3\x04\x00\x00" + bytes(0x80 if i == j else 0 for i in range(4)) for j in range(4)],
+    b"\x00\x00\x00\x07ftyp", b"\xff\xff\x90\x00", b"\xff\xfe#\x00",
+])
+def test_e4s_text_kein_medium(kopf):
+    # E4-5 / E3-9; Nachbar e4r_ohne_medien_signatur_unveraendert hat
+    # keinen falschen Positivtreffer. Nur Textpraefixe sind druckbarer Text;
+    # PNG/JPEG/EBML haben bereits nicht druckbare Signaturbytes.
+    assert not mr._medien_signatur(kopf)
+    b = mr.Belege()
+    for text in mr._text_bloecke([kopf + b"\n_runtime/projekt/\nprobe"]):
+        b.lesen(text)
+    assert b.projekt_genannt(Path("_runtime/projekt/probe"))
+
+
+def test_e4s_utf16_bom_umbruch_schuetzt():
+    # E4-5 / E3-9; Nachbar n5_ascii_quellen hat keinen BOM+Umbruch+MP3-Fall.
+    roh = b"\xff\xfe" + "# _runtime/projekt/\nprobe".encode("utf-16-le")
+    b = mr.Belege()
+    for text in mr._text_bloecke([roh]):
+        b.lesen(text)
+    assert b.projekt_genannt(Path("_runtime/projekt/probe"))
+
+
+def test_e4s_alter_blobcache_neu_lesen(repos, tmp_path):
+    # E4-5 / E3-9; Nachbar e3b_pfade_alle_quellen_und_cache verwendet
+    # keinen vor der Signaturkorrektur falsch gelesenen Blobcache.
+    repo = repos[0][0]
+    roh = b"ID3,pfad\n_runtime/projekt/\nprobe"
+    datei(repo / "beleg.txt", roh)
+    g(repo, "add", ".")
+    g(repo, "commit", "-m", "Textbeleg")
+    oid = g(repo, "rev-parse", "HEAD:beleg.txt").decode().strip()
+    alt = {"format": 10, "blobs": {oid: mr.Belege().daten()}}
+    pfad = tmp_path / "cache.json"
+    pfad.write_text(json.dumps(alt), encoding="utf-8")
+    cache = mr._cache_lesen(pfad)
+    b = mr.belege_bauen(repos[:1], [], cache, gh=github_leer, jetzt=NOW)
+    assert b.projekt_genannt(Path("_runtime/projekt/probe"))
+
+
+def _e4s_lx(monkeypatch, ziele):
+    # Nur die Windows-Reparse-Systemgrenze emulieren, echte Wegwerf-Pfade.
+    import struct
+    from types import SimpleNamespace
+    original = Path.lstat
+    def lstat(p, *a, **kw):
+        if p in ziele:
+            return SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=mr.LX_SYMLINK)
+        return original(p, *a, **kw)
+    def puffer(p):
+        payload = (2).to_bytes(4, "little") + ziele[p].encode("utf-8")
+        return struct.pack("<IHH", mr.LX_SYMLINK, len(payload), 0) + payload
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(mr, "_reparse_puffer_lesen", puffer)
+
+
+@pytest.mark.parametrize("ende", ["linux", "windows", "schleife", "limit", "grenze", "ordner"])
+def test_e4s_lx_kette(tmp_path, monkeypatch, ende):
+    # E3-8 / Stoerung Ablage unlesbar; Nachbar e4r_wsl_linkziel hat nur einen Link.
+    a, b = tmp_path / "python3", tmp_path / "python"
+    ziel = tmp_path / "ziel"
+    ziel.mkdir()
+    a.touch()
+    b.touch()
+    ziele = {a: "python", b: "/usr/bin/python3" if ende == "linux" else "ziel"}
+    if ende == "schleife":
+        ziele[b] = "python3"
+    elif ende in ("limit", "grenze"):
+        anzahl = 39 if ende == "limit" else 38  # plus a/b: 41 bzw. genau 40 Links
+        for i in range(anzahl):
+            p = tmp_path / f"k{i}"
+            p.touch()
+            ziele[p] = f"k{i+1}" if i < anzahl - 1 else "ziel"
+        ziele[b] = "k0"
+    elif ende == "ordner":
+        # LX als Pfadkomponente darf weder still verschwinden noch durchrutschen.
+        ziele[a] = "python/datei"
+    _e4s_lx(monkeypatch, ziele)
+    gesehen, fehler = set(), []
+    mr.linkziele_lesen([tmp_path], ziele=gesehen, fehler=fehler)
+    if ende in ("schleife", "limit", "ordner"):
+        assert any(str(a) in f for f in fehler)
+        if ende == "ordner":
+            assert any(str(a) in f and str(b) in f for f in fehler)
+    else:
+        assert not fehler
+        assert b in gesehen  # Auch Zwischenziele schuetzen.
+        assert mr._linkziel(a) == (None if ende == "linux" else ziel.resolve())
+        assert (ziel in gesehen) == (ende != "linux")
+
+
+@pytest.mark.parametrize("schreibweise", ["//mnt/{}/ziel", "/mnt/./{}/ziel"])
+def test_e4s_lx_mnt_normalisiert(tmp_path, monkeypatch, schreibweise):
+    # E3-8 / E4-5; Nachbar e4r_wsl_linkziel prueft nur kanonisches /mnt/d.
+    link = tmp_path / "link"
+    link.touch()
+    laufwerk = tmp_path.drive[:1] or "D"
+    _e4s_lx(monkeypatch, {link: schreibweise.format(laufwerk.lower())})
+    assert mr._rohes_linkziel(link) == Path(os.path.abspath(laufwerk + ":/ziel"))
+
+
 @pytest.mark.parametrize("kopf", [b"\x89PNG\r\n\x1a\n", b"\x00\x00\x00\x18ftypisom"])
 def test_e4r_medien_lesarten_last(kopf, monkeypatch):
     # E4-5 / E3-2/3: Nachbar test_rest3_git_blob_blockweise prueft nur
@@ -51,7 +175,8 @@ def test_e4r_medien_lesarten_last(kopf, monkeypatch):
     b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff\xe0", b"GIF87a", b"GIF89a",
     b"RIFF\x00\x00\x00\x00WEBP", b"RIFF\x00\x00\x00\x00WAVE",
     b"\x00\x00\x00\x18ftypisom", b"\x00\x00\x00\x14ftypqt  ",
-    b"\x1a\x45\xdf\xa3", b"ID3", b"\xff\xfb\x90\x00", b"OggS", b"fLaC",
+    b"\x1a\x45\xdf\xa3", b"ID3\x04\x00\x00\x00\x00\x00\x00",
+    b"\xff\xfb\x90\x00", b"OggS\x00", b"fLaC\x00",
 ])
 @pytest.mark.parametrize("encoding", ["ascii", "utf-16-le", "utf-16-be"])
 def test_e4r_medien_stuecke_blockrand(kopf, encoding):
@@ -61,9 +186,18 @@ def test_e4r_medien_stuecke_blockrand(kopf, encoding):
     daten = kopf + b"\x01" * 20 + text.encode(encoding) + b"\x01" * 9
     daten += "runtime".encode(encoding) + b"\x01" * 9
     daten += b"abc123\x01def456\x01"  # Nicht zu einer Pruefsumme verbinden.
+    rohformat = kopf.startswith((b"GIF", b"RIFF"))
+    if rohformat:
+        # Auftragsgemaess kein Medienfilter fuer GIF/RIFF: kein zwingendes
+        # Binaerbyte im kurzen Kopf. Rohkontext pruefen; die bisherigen
+        # Stueck-Assertions bleiben zusaetzlich direkt am Extraktor erhalten.
+        assert not mr._medien_signatur(kopf)
+        assert list(mr._text_bloecke([daten])) == [daten.decode("latin-1")]
     for breite in (1, 17, 64):  # auch Signatur/UTF-16-Code-Unit getrennt
         b = mr.Belege()
-        for stueck in mr._text_bloecke(daten[i:i+breite] for i in range(0, len(daten), breite)):
+        bloecke = (daten[i:i+breite] for i in range(0, len(daten), breite))
+        stuecke = mr._medien_text(bloecke) if rohformat else mr._text_bloecke(bloecke)
+        for stueck in stuecke:
             b.lesen(stueck)
         assert b.genannt({"20200101T120000"}) and b.hash_genannt("ab" * 32)
         assert "runtime" in b.schluessel
@@ -100,6 +234,10 @@ def test_e4r_wsl_linkziel(auswahl_welt, tmp_path, monkeypatch, zielart):
     def lstat(p, *a, **kw):
         if p == link:
             return SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=tag)
+        if windows_ziel is not None and (p == windows_ziel or p in windows_ziel.parents):
+            # POSIX: auch die Existenz-Naht fuer das emulierte Laufwerk
+            # samt Elternkette; alle sind normale Ordner, keine Links.
+            return original(runs[0], *a, **kw)
         return original(p, *a, **kw)
     monkeypatch.setattr(Path, "lstat", lstat)
     original_resolve = Path.resolve
@@ -3240,8 +3378,8 @@ def test_n2_umgebung_unbrauchbares_ticket_sperrt_global(auswahl_welt, repos, tmp
 def test_n2_doku_nennt_review_luecke_und_format(blatt):
     text = (Path(__file__).parents[1] / "docs/tech/scripts" / blatt).read_text(encoding="utf-8")
     # V7: Planpunkte 1/6 verlangen alle Lesarten auch fuer Kennungen/Hashes.
-    # Format 10 muss die bisher lueckenhaften Quellen neu lesen.
-    assert mr.CACHE_FORMAT == 10
+    # Format 11 muss auch bisher als Medien verkannte Textbelege neu lesen.
+    assert mr.CACHE_FORMAT == 11
     assert f"Cache-Format {mr.CACHE_FORMAT}" in text
     assert "Review-Haupttexte" in text and "nicht gelesen" in text
     assert "saemtliche Issue" not in text and "sämtliche Issue" not in text
@@ -4619,18 +4757,19 @@ def test_audit_linkziel_datei_fehler_und_nicht_vorhanden(auswahl_welt, repos, tm
     datei(quell / ".gitignore", b"link\n")
     link = quell / "link"
     link_anlegen(link, runs[0])
-    original = Path.resolve
-    def resolve(p, *a, **kw):
-        if p == link:
+    original = os.readlink
+    def readlink(p, *a, **kw):
+        if Path(p) == link:
             if zustand == "datei":
                 # OS-Naht: Windows braucht fuer Datei-Symlinks Sonderrechte;
-                # aufgeloeste Ziel-Datei und echte Auswahl bleiben unersetzt.
-                return runs[0] / "roh.bin"
+                # Ziel-Datei und echte Auswahl bleiben unersetzt. Seit der
+                # Kettenlesung readlink statt Path.resolve am Link emulieren.
+                return str(runs[0] / "roh.bin")
             if zustand == "unaufloesbar":
                 raise PermissionError("Zielrechte fehlen")
             raise FileNotFoundError("Ziel existiert nicht mehr")
         return original(p, *a, **kw)
-    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(os, "readlink", readlink)
     neutral = tmp_path / "44"
     neutral.mkdir()
     g(neutral, "init", "-b", "main")

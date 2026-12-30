@@ -6,6 +6,7 @@ import html
 import json
 import ntpath
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -43,7 +44,7 @@ BLOCK = 1 << 20
 # beliebig viele Satzzeichen duerfen zwischen den Zeichen eines Pfades stehen.
 SCHLUESSEL_LAENGE = 160
 TEXT_UEBERLAPPUNG = 512  # > 2*160 Zeichen samt je einem kompakten Trenner.
-CACHE_FORMAT = 10  # Alle Text-Lesarten fuer Kennungen, Hashes und Schluessel.
+CACHE_FORMAT = 11  # Signaturkorrektur: zuvor als Medium verkannter Text neu lesen.
 UNITY_CACHE = frozenset({"Library", "Temp", "obj"})
 UNREAL_CACHE = frozenset({"Intermediate", "DerivedDataCache"})
 BUILD_SCHUTZ = SCHUTZ | {".json", ".jsonl", ".txt", ".md", ".log"}
@@ -203,6 +204,9 @@ def _rohes_linkziel(pfad):
         roh = puffer[12:].decode("utf-8")
         if not roh or "\x00" in roh:
             raise ValueError("LX-Linkziel leer oder mit NUL")
+        roh = posixpath.normpath(roh)
+        if roh.startswith("/"):
+            roh = "/" + roh.lstrip("/")
         if m := re.match(r"^/mnt/([a-zA-Z])(?:/|$)", roh):
             roh = m[1].upper() + ":/" + roh[m.end():]
         elif roh.startswith("/"):
@@ -215,17 +219,37 @@ def _rohes_linkziel(pfad):
     return Path(os.path.abspath(ziel if ziel.is_absolute() else pfad.parent / ziel))
 
 
-def _linkziel(pfad):
+def _linkziel(pfad, *, ziele=None):
     tag, lx_ziel_gelesen = None, False
+    start = pfad
+    gesehen = set()
+    schritte = 0
     try:
-        tag = getattr(pfad.lstat(), "st_reparse_tag", 0)
-        if tag == LX_SYMLINK:
+        while True:
+            # resolve() kann LX-Punkte auch mitten im Pfad nicht lesen.
+            # Solche Eltern explizit sperren, niemals als totes Ziel abtun.
+            for eltern in reversed(pfad.parents):
+                if verknuepfung(eltern.lstat()):
+                    raise ValueError(f"Verknuepfung im Elternpfad: {eltern}")
+            info = pfad.lstat()
+            tag = getattr(info, "st_reparse_tag", 0)
+            if pfad != start and ziele is not None:
+                ziele.add(pfad)
+            if not verknuepfung(info):
+                return pfad.resolve(strict=True)
+            if tag not in (0, LX_SYMLINK, 0xA0000003, 0xA000000C):
+                raise ValueError("Unbekannte Reparse-Kennung")
+            # 40 Link-Schritte laut Auftrag; Schleifen sperren schon vorher.
+            if pfad in gesehen or schritte >= 40:
+                raise ValueError(f"Link-Schleife oder mehr als 40 Schritte: {pfad}")
+            gesehen.add(pfad)
+            schritte += 1
+            lx_ziel_gelesen = False
             ziel = _rohes_linkziel(pfad)
             lx_ziel_gelesen = True
-            return None if ziel is None else ziel.resolve(strict=True)
-        if tag not in (0, 0xA0000003, 0xA000000C):
-            raise ValueError("Unbekannte Reparse-Kennung")
-        return pfad.resolve(strict=True)
+            if ziel is None:
+                return None
+            pfad = ziel
     except FileNotFoundError as exc:
         if tag == LX_SYMLINK and not lx_ziel_gelesen:
             raise LinkzielNichtPruefbar(pfad, f"Reparse-Kennung 0x{tag:08X}: {exc}") from exc
@@ -639,12 +663,18 @@ def _text_datei(pfad):
 
 def _medien_signatur(kopf):
     """Nur Inhalt, niemals Endung; nicht erkannte Daten bleiben Rohtext."""
-    return (kopf.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
-                            b"\x1a\x45\xdf\xa3", b"ID3", b"OggS", b"fLaC"))
-            or (kopf[:4] == b"RIFF" and kopf[8:12] in (b"WEBP", b"WAVE"))
-            or kopf[4:8] == b"ftyp"
+    # GIF/RIFF haben im kurzen Kopf kein zwingendes nicht druckbares Byte:
+    # lieber Rohtext lesen, als umbrochene Text-Belege auseinanderzureissen.
+    return (kopf.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\x1a\x45\xdf\xa3"))
+            or (len(kopf) >= 10 and kopf[:3] == b"ID3" and 2 <= kopf[3] <= 4
+                and kopf[4] < 0xFF and kopf[5] & 0x0F == 0
+                and all(b < 0x80 for b in kopf[6:10]))
+            or (len(kopf) >= 8 and kopf[4:8] == b"ftyp" and kopf[0] == 0
+                and int.from_bytes(kopf[:4], "big") >= 8)
+            or (len(kopf) >= 5 and kopf[:4] == b"OggS" and kopf[4] == 0)
+            or (len(kopf) >= 5 and kopf[:4] == b"fLaC" and kopf[4] & 0x7F == 0)
             or (len(kopf) >= 4 and kopf[0] == 0xFF and kopf[1] & 0xE0 == 0xE0
-                and kopf[1] & 0x18 != 0x08 and kopf[1] & 0x06 != 0
+                and kopf[1] & 0x18 != 0x08 and kopf[1] & 0x06 == 0x02
                 and kopf[2] & 0xF0 not in (0, 0xF0) and kopf[2] & 0x0C != 0x0C))
 
 
@@ -1026,7 +1056,7 @@ def linkziele_lesen(wurzeln, *, ziele=None, fehler=None):
         try:
             info = p.lstat()
             if verknuepfung(info):
-                ziel = _linkziel(p)
+                ziel = _linkziel(p, ziele=ziele)
                 if ziel is not None:
                     ziele.add(ziel)
             elif stat.S_ISDIR(info.st_mode) and p.name != ".git":
@@ -1441,6 +1471,8 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
                 ignoriert = ignorierte_dateien(wurzel)
                 ds, ls, schutz = inventar(wurzel)
             except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
+                # Auch ValueError/TypeError nur bei bestaetigtem Fehlen
+                # uebergehen; vorhandene, unlesbare Ordner sperren weiterhin.
                 if not _quelle_vorhanden(wurzel):
                     continue
                 raise NichtPruefbar(f"Ticket-/Steuer-Ordner {wurzel}: {exc}") from exc
