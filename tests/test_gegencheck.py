@@ -6153,7 +6153,10 @@ def test_3126_treue_wahl_schliesst_nicht_treue_cli_aus(monkeypatch, tmp_path):
     for art in ("plan", "audit"):
         kand = gc.kandidaten_pruefer(
             "claude", kandidaten_fn=lambda: roh, rotation_pfad=rot, pruef_art=art)
-        assert any((k["cli"], k["model"]) == neon for k in kand), (art, kand)
+        # Hans 2026-12-30: Pruef-Start aus Karte; Treue-Ausschluss bleibt unveraendert.
+        import model_registry
+        start = (neon[0], model_registry.startname(neon[1], aufgabe="pruefung"))
+        assert any((k["cli"], k["model"]) == start for k in kand), (art, kand)
     for kw in ({"pruef_art": "treue"},
                {"pruef_art": "treue", "cli_filter": gc.treue_faehig}):
         kand = gc.kandidaten_pruefer(
@@ -6499,7 +6502,7 @@ def test_w5_blind_nur_fuer_gemessene_clis(tmp_path):
         raise AssertionError("blinder Lauf fuer agy wurde gestartet")
 
 
-# --- Pflicht: Adapter-Aufruf der Arten plan/audit/kontra/smoke byte-gleich --- #
+# --- Pflicht: Adapter-Aufruf byte-gleich bis auf dokumentierte Erweiterungen --- #
 #: Erwartete argv-Schwaenze (ab `run`) — FESTE Liste aus dem Stand vor W5
 #: (`run_adapter` bis `8a4b22535`), NICHT aus dem neuen Code abgeleitet. Nur die
 #: lauf-lokale Puls-Datei wird auf einen Platzhalter genormt.
@@ -6510,6 +6513,9 @@ _W5_KENNUNG = {"pruefung_id": "abc123", "pruef_runde": "1", "pruef_platz": "0",
 def _w5_erwartet(cli, art, prompt):
     argv = ["run", "--cli", cli, "--model", "m", "--prompt-file", str(prompt),
             "--timeout", "0", "--anlass", "pruefung",
+            # Hans 2026-12-30 (#6084): Jeder Gegencheck setzt die explizite Aufgabe;
+            # die vollstaendige argv-Pruefung bleibt bestehen, kein Feld wird ausgeblendet.
+            "--aufgabe", "pruefung",
             # W1c-E1 (#1502): Rollen-Etikett je Pruef-Art (nur Mitschrift).
             "--lauf-rolle", gc.LAUF_ROLLE_JE_PRUEF_ART[art], "--pruef-art", art,
             "--prompt-fassung", gc.prompt_fassung(gc.vorlagen_text(art)),
@@ -6525,7 +6531,7 @@ def _w5_erwartet(cli, art, prompt):
 
 def test_w5_adapter_aufruf_plan_audit_kontra_smoke_byte_gleich(monkeypatch, tmp_path):
     """Pflicht-Test (Plan :1153): je Pruef-Art und je CLI ist der vollstaendige
-    Adapter-Befehl identisch zum Stand vor W5 — kein --workspace-root, kein
+    Adapter-Befehl identisch bis auf dokumentierte Erweiterungen — kein --workspace-root, kein
     --control-root, kein --claude-werkzeuge, gleiche Rolle, gleiche Reihenfolge."""
     prompt = tmp_path / "p.md"
     prompt.write_text("x", encoding="utf-8")

@@ -179,6 +179,276 @@ def _konstanten(datei):
                                      "ROUTERS", "SUBS"}}
 
 
+def _mit_tabelle_e(text, zeilen, kopf="| basismodell | aufgabe | startet_als | beleg |"):
+    """Nur die optionale Aufgaben-Tabelle einer Karten-Kopie austauschen."""
+    basis = []
+    in_e = False
+    for z in text.splitlines():
+        if z.startswith("## "):
+            in_e = z.startswith("## Tabelle E")
+        if not in_e:
+            basis.append(z)
+    if zeilen is not None:
+        basis += ["", "## Tabelle E — Start je Aufgabe", "", kopf,
+                  "|---|---|---|---|", *zeilen, ""]
+    return "\n".join(basis) + "\n"
+
+
+@pytest.mark.parametrize("zeilen, erwartet", [
+    (None, "agy/gemini-4-neon-medium"),
+    ([], "agy/gemini-4-neon-medium"),
+    (["| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"],
+     "agy/gemini-4-neon-low"),
+])
+def test_6084_optionale_aufgaben_zeile(monkeypatch, tmp_path, zeilen, erwartet):
+    # Naechster: test_karten_zeile_bestimmt_stufe prueft Adapter/Registry, nicht das Kartentor.
+    # Fehler: fehlendes E wird abgelehnt oder eine gueltige Zeile wirkt nur im Kartentor.
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen)
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    assert mk.kategorie_quelle()[("agy", "agy/gemini-4-neon-medium")]["basismodell"] == "Gemini 4 Neon"
+    assert mr.startname("gemini-4-neon", aufgabe="pruefung") == erwartet
+    assert mr.startname("gemini-4-neon") == "agy/gemini-4-neon-medium"
+
+
+@pytest.mark.parametrize("fehler", [
+    "aufgabe", "basis", "beleg", "dublette", "abrufname", "fremde_basis", "kopf",
+])
+def test_6084_ungueltiges_e_an_beiden_eingaengen(monkeypatch, tmp_path, fehler):
+    # Naechster: test_karten_zeile_bestimmt_stufe prueft Fehler nur direkt in der Registry.
+    # Fehler: Kartentor und direkte Registry sehen verschiedene Validierung von E.
+    kopf = "| basismodell | aufgabe | startet_als | beleg |"
+    zeile = "| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"
+    zeilen = [zeile]
+    if fehler == "aufgabe":
+        zeilen = [zeile.replace("pruefung", "bau")]
+    elif fehler == "basis":
+        zeilen = [zeile.replace("Gemini 4 Neon", "Unbekannt")]
+    elif fehler == "beleg":
+        zeilen = [zeile.replace("Test #6084", "—")]
+    elif fehler == "dublette":
+        zeilen += [zeile.replace("neon-low", "neon-medium")]
+    elif fehler == "abrufname":
+        zeilen = [zeile.replace("neon-low", "neon-ultra")]
+    elif fehler == "fremde_basis":
+        zeilen = [zeile.replace("gemini-4-neon-low", "gemini-3.7-flash-high")]
+    elif fehler == "kopf":
+        kopf = kopf.replace("startet_als", "start")
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen, kopf)
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    # Absichtlich zuerst Registry: kein vorheriges Kartentor darf erforderlich sein.
+    with pytest.raises(mr._kartentabellen.ModellkarteError):
+        mr.startname("gemini-4-neon", aufgabe="pruefung")
+    with pytest.raises(mk.ModellkarteError):
+        mk.kategorie_quelle()
+
+
+def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
+    # Naechster: test_karten_zeile_bestimmt_stufe wechselt zwischen low/high, nicht xhigh.
+    # Fehler: Adapter lehnt xhigh aus der Karte ab oder schreibt alte effort-Metadaten.
+    import cli_adapter as ca
+    import verteiler
+
+    erwartet = "agy/gemini-4-neon-xhigh"
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"),
+                         ["| Gemini 4 Neon | pruefung | %s | Test #6084 |" % erwartet])
+    mr, _ = _welt(monkeypatch, tmp_path, text)
+    monkeypatch.setattr(ca, "model_registry", mr)
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    monkeypatch.delenv("KS_SPUREN_AN", raising=False)
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    monkeypatch.setattr(verteiler, "aktiv", lambda: False)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-agy")
+    monkeypatch.setattr(ca, "_agy_haken_aktiv", lambda *a, **k: (False, "Test"))
+    starts, felder = [], []
+
+    def spawn(argv, text, timeout, **kw):
+        starts.append(list(argv))
+        return "", "", 0
+
+    original = ca._mit_trace
+
+    def mitschrift(fn, args):
+        felder.append(ca._trace_felder(args))
+        return original(fn, args)
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_mit_trace", mitschrift)
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Test #6084\n", encoding="utf-8")
+    ca.main(["run", "--cli", "agy", "--model", "gemini-4-neon-low",
+             "--effort", "medium", "--aufgabe", "pruefung",
+             "--prompt-file", str(prompt), "--set-id", "ticket-9001",
+             "--welle-id", "TEST-neon"])
+    bericht = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert len(starts) == len(felder) == 1
+    assert starts[0][starts[0].index("--model") + 1] == "gemini-4-neon-xhigh"
+    assert "--effort" not in starts[0]
+    assert bericht["model"] == felder[0]["model"] == erwartet
+    assert felder[0]["effort"] == "xhigh"
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+@pytest.mark.parametrize("fehler", [
+    "leer_vor_gueltig", "leer_vor_ungueltig", "ohne_pipe",
+    "ueberschrift_stufe", "ueberschrift_vertippt", "ueberschrift_ersatz",
+    "ueberschrift_bindestrich", "ueberschrift_schraegstrich", "ueberschrift_punkt",
+    "zweite_tabelle", "zeile_vor_kopf", "zeile_vor_leerem_kopf",
+])
+def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, eingang):
+    # Fehler vorab / Verify RED: vor dem Kopf, nach Tabellenende oder in einer
+    # zweiten Aufgaben-Tabelle bleibt eine Zeile ungeprueft; beide Eingaenge
+    # muessen auch bei gleichzeitig gueltiger Tabelle E abbrechen.
+    # Naechster: test_6084_ungueltiges_e_an_beiden_eingaengen hat nur lueckenlose Tabellen.
+    # Rueckverfolgung: Plan E1, Aenderungen und Abhaengigkeiten: "nie still".
+    zeile = "| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"
+    zeilen = [zeile]
+    if fehler.startswith("leer_vor_"):
+        nachtrag = zeile.replace("neon-low", "neon-ultra") if fehler == "leer_vor_ungueltig" else zeile
+        zeilen = ["", nachtrag]
+    elif fehler == "ohne_pipe":
+        zeilen = [zeile.lstrip("|")]
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen)
+    if fehler == "ueberschrift_stufe":
+        text = text.replace("## Tabelle E", "### Tabelle E")
+    elif fehler == "ueberschrift_vertippt":
+        text = text.replace("## Tabelle E", "## Tabele E")
+    elif fehler == "ueberschrift_ersatz":
+        # N9: ein gemeinsamer Wortanfang macht Ersatz nicht zu Tabelle E.
+        text = text.replace("## Tabelle E", "## Tabelle Ersatz")
+    elif fehler in {"ueberschrift_bindestrich", "ueberschrift_schraegstrich", "ueberschrift_punkt"}:
+        # N12/N13: auch ein Wortende ersetzt nicht den vereinbarten Trenner.
+        zusatz = {"ueberschrift_bindestrich": "-anderes",
+                  "ueberschrift_schraegstrich": "/F", "ueberschrift_punkt": ".1"}[fehler]
+        text = text.replace("## Tabelle E", "## Tabelle E" + zusatz)
+    elif fehler == "zweite_tabelle":
+        text += ("\n## Andere Aufgaben\n\n"
+                 "| basismodell | aufgabe | startet_als | beleg |\n"
+                 "|---|---|---|---|\n" + zeile + "\n")
+    elif fehler in {"zeile_vor_kopf", "zeile_vor_leerem_kopf"}:
+        if fehler == "zeile_vor_leerem_kopf":
+            text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), [])
+        text = text.replace("| basismodell | aufgabe |", zeile + "\n\n| basismodell | aufgabe |")
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    with pytest.raises(mk.ModellkarteError):
+        if eingang == "registry":
+            mr.startname("gemini-4-neon", aufgabe="pruefung")
+        else:
+            mk.kategorie_quelle()
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+def test_6084_mehrdeutiger_zugang_ist_fehler(monkeypatch, tmp_path, eingang):
+    # Fehler vorab / Verify RED: ein gemeinsamer Name wird auch fuer eine CLI
+    # umgeschrieben, die den Zielnamen gar nicht fuehrt.
+    # Naechster: test_6084_zeile_gilt_nur_im_selben_zugang hat verschiedene
+    # Namen je Zugang; nur dieser Test faengt denselben Namen bei zwei CLIs.
+    # Rueckverfolgung: Plan E1, Aenderungen und Abhaengigkeiten: "nie still";
+    # N7 verlangt den lauten Fehler mit beiden Namen und betroffenem Zugang.
+    quelle, ziel = "openai/gpt-5.4", "openai/gpt-5.4-fast"
+    text = _mit_tabelle_e(
+        KARTE.read_text(encoding="utf-8"),
+        [f"| GPT-5.4 | pruefung | {ziel} | Test #6084 |"])
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    with pytest.raises(mk.ModellkarteError) as exc:
+        if eingang == "registry":
+            mr.startname(quelle, aufgabe="pruefung")
+        else:
+            mk.kategorie_quelle()
+    meldung = str(exc.value)
+    assert quelle in meldung and ziel in meldung
+    assert "pi" in meldung and "openai (Direkt)" in meldung
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+def test_6084_unabhaengige_tabelle_ersatz_ist_erlaubt(monkeypatch, tmp_path, eingang):
+    # Fehler vorab: blosse Praefix-Suche wertet den unabhaengigen Abschnitt als zweites E.
+    # Naechster: test_6084_uebergangene_zeile_ist_fehler prueft einen Aufgaben-Kopf
+    # unter falscher Ueberschrift, nicht einen fremden Abschnitt ohne diesen Kopf.
+    # Rueckverfolgung: N9/N13: Tabelle Ersatz und E-Archiv ohne Aufgaben-Kopf sind kein Fehler.
+    ziel = "agy/gemini-4-neon-low"
+    text = _mit_tabelle_e(
+        KARTE.read_text(encoding="utf-8"),
+        [f"| Gemini 4 Neon | pruefung | {ziel} | Test #6084 |"])
+    text += "\n## Tabelle Ersatz\n\n| zweck | hinweis |\n|---|---|\n| Test | unabhaengig |\n"
+    text += "\n## Tabelle E-Archiv\n\n| zweck | hinweis |\n|---|---|\n| Test | unabhaengig |\n"
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    if eingang == "registry":
+        assert mr.startname("gemini-4-neon", aufgabe="pruefung") == ziel
+    else:
+        assert mk.kategorie_quelle()[("agy", ziel)]["basismodell"] == "Gemini 4 Neon"
+
+
+@pytest.mark.parametrize("cli", ["opencode", "claude", "agy", "pi"])
+@pytest.mark.parametrize("gemeldet", ["anders", "gleich", "fehlt", "leer", "leerraum", "kein_text"])
+@pytest.mark.parametrize("urteil", ["GO", "NO-GO"])
+def test_6084_bericht_nennt_gemeldeten_namen(monkeypatch, tmp_path, cli, gemeldet, urteil):
+    # Fehler vorab / Verify RED: run_adapter ignoriert den gemeldeten Modellnamen;
+    # selbst ein Urteil vom falschen Modell wird als angefragtes Modell gezaehlt.
+    # Naechster: test_6084_xhigh_start_bericht_und_mitschrift prueft die Adapter-
+    # Ausgabe, nicht deren Uebernahme und Urteilswertung durch den Gegencheck.
+    # Rueckverfolgung: Plan Beispiel 1: "Start, Bericht und Mitschrift nennen high";
+    # N10/N11: abweichender nichtleerer Name ist Lauf-Fehler, nie ein Urteil.
+    gc = _laden("gegencheck", monkeypatch)
+    angefragt, anderer = "modell-angefragt-6084", "modell-gestartet-6084"
+    envelope = {"cli": cli, "raw_output": f"VERDIKT: {urteil}\n",
+                "meta": {"returncode": 0, "run_status": "ok"}}
+    if gemeldet != "fehlt":
+        envelope["model"] = {"anders": anderer, "gleich": angefragt,
+                             "leer": "", "leerraum": "  ", "kein_text": 6084}[gemeldet]
+
+    def warte(argv, puls_datei, **kwargs):
+        assert argv[argv.index("--model") + 1] == angefragt
+        return 0, json.dumps(envelope), ""
+
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    res = gc.run_adapter(cli, angefragt, tmp_path / "prompt.txt", None)
+    finding = gc._judge(res)
+    if gemeldet == "anders":
+        assert res["adapter_exit"] != 0
+        assert angefragt in res["error"] and anderer in res["error"]
+        assert finding["verdict"] is None
+        assert angefragt in finding["note"] and anderer in finding["note"]
+        assert gc.urteil_art(finding) is None
+        assert gc.exit_verdict([finding]) == gc.EX_RUN_ERROR
+    else:
+        assert res["model"] == angefragt
+        assert res["adapter_exit"] == 0 and res["error"] == ""
+        assert res["returncode"] == 0 and res["run_status"] == "ok"
+        assert finding["verdict"] == urteil
+        assert gc.exit_verdict([finding]) == (gc.EX_GO if urteil == "GO" else gc.EX_NO_GO)
+
+
+def test_6084_zeile_gilt_nur_im_selben_zugang(monkeypatch, tmp_path):
+    # Fehler vorab / Verify RED: eine Aufgabenzeile zieht andere Konten/CLIs
+    # desselben Basismodells auf den Zielzugang um.
+    # Naechster: test_6084_optionale_aufgaben_zeile hat nur Neon mit einem Zugang.
+    # Rueckverfolgung: Plan E1: "Bestehende Platznamen und Zuletzt-Vermerk erhalten".
+    ziel = "opencode-go/deepseek-v4.1-flash"
+    gleicher_zugang = ziel + "-konto-probe-6084"
+    andere_cli = ziel + "-cli-probe-6084"
+    text = KARTE.read_text(encoding="utf-8")
+    b = next(z for z in text.splitlines() if z.startswith(f"| opencode | {ziel} |"))
+    pi = next(z for z in text.splitlines() if z.startswith(f"| pi | {ziel} |"))
+    # Karten-Kopie: positiver Alias desselben Zugangs und andere CLI mit gleichem Abo.
+    text = text.replace(b, b + "\n" + b.replace(ziel, gleicher_zugang))
+    text = text.replace(pi, pi.replace(ziel, andere_cli))
+    text = _mit_tabelle_e(
+        text, [f"| DeepSeek V4.1 Flash | pruefung | {ziel} | Test #6084 |"])
+    # Gewoehnlicher Nachtext ohne Pipe ist erlaubt.
+    text += "\nDiese Einstellung gilt nur fuer denselben Zugang.\n"
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    assert mk.kategorie_quelle()[("opencode", ziel)]["basismodell"] == "DeepSeek V4.1 Flash"
+    for model in (ziel, gleicher_zugang):
+        assert mr.startname(model, aufgabe="pruefung") == ziel
+        assert mr.startgrund(model, aufgabe="pruefung") == "Test #6084"
+    for model in ("opencode/deepseek-v4.1-flash",
+                  "commandcode/deepseek/deepseek-v4.1-flash", andere_cli):
+        assert mr.startname(model, aufgabe="pruefung") == model
+        assert mr.startgrund(model, aufgabe="pruefung") is None
+
+
 def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):
     _, mk = _welt(monkeypatch, tmp_path, KARTE.read_text(encoding="utf-8"))
     erwartet = []

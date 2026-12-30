@@ -1079,7 +1079,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     import model_registry                                    # noqa: PLC0415
     ausgang = []
     for k in geordnet:
-        start = model_registry.startname(k["model"])
+        start = model_registry.startname(k["model"], aufgabe="pruefung")
         ausgang.append(k if start == k["model"]
                        else dict(k, model=start, platz=k["model"]))
     return ausgang
@@ -1236,7 +1236,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     gesetzte_plaetze = {}
     umgeschrieben = {}
     for platz, (o_cli, o_model) in (pruefer_override or {}).items():
-        start = model_registry.startname(o_model)
+        start = model_registry.startname(o_model, aufgabe="pruefung")
         umgeschrieben[platz] = (o_cli, start)
         gesetzte_plaetze[(o_cli, start)] = (o_cli, o_model)
         if start != o_model:
@@ -2895,6 +2895,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
             # feinere Aufteilung war Hans-Entscheid 2026-08-07 ausdruecklich
             # NICHT gewollt (Bauplan S1c, offene Frage 1).
             "--anlass", "pruefung",
+            "--aufgabe", "pruefung",
             # W1c-E1 (#1502): in welcher Rolle der Pruefer arbeitet — reines
             # Mitschrift-Etikett, je Pruef-Art getrennt (#1140: Review und
             # Audit muessen trennbar sein).
@@ -3184,6 +3185,17 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
         res["error"] = "Adapter-Ausgabe nicht als JSON lesbar."
     elif rc != 0:
         res["error"] = _adapter_fehler_grund(stderr)
+    if envelope is not None:
+        # #6084: der Adapter meldet args.model auf Envelope-Ebene (nicht
+        # in meta). Eine zwischen Wahl und Start geaenderte Karte darf nie
+        # ein Urteil unter dem angefragten, aber ungestarteten Namen liefern.
+        gemeldet = envelope.get("model")
+        if isinstance(gemeldet, str) and gemeldet.strip() and gemeldet != model:
+            res["adapter_exit"] = rc if rc != 0 else 1
+            abweichung = ("Adapter-Modell weicht ab: angefragt '%s', gemeldet '%s'."
+                          % (model, gemeldet))
+            res["error"] = (res["error"] + " " + abweichung
+                            if res["error"] else abweichung)
     # SYS-FIXDIENST-01 E2 (Nachbesserung Audit): Waechter-Zeilen (Befund-Marke, WARNUNG/HINWEIS Kern-Waechter)
     # gehen auch bei Adapter-Exit 0 ins Ergebnis. Der Exit bleibt unberuehrt: Befund macht der Adapter selbst
     # rot, eine Warnung ist nur sichtbar.
