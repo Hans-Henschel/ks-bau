@@ -6860,16 +6860,25 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             raise
         else:
             if frueher[0] != "ks-bau":
-                from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT, _weg_herkunft
+                from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
+                from welle_merge import TICKET_REPO
                 haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
                 try:
-                    if _weg_herkunft(naht.git("remote", "get-url", "origin", cwd=haupt).stdout) != "alt":
-                        raise Abbruch(f"Papier-Hauptordner {haupt}: Herkunft nicht kalter-stern; nichts geaendert")
+                    # Host und Eigentuemer zaehlen mit: dorthin wird gesichert, und die Antrags-Frage geht an TICKET_REPO.
+                    herkunft = naht.git("remote", "get-url", "origin", cwd=haupt).stdout.strip()
+                    if re.fullmatch(rf"(?:https://(?:[^/@]+@)?|ssh://git@|git@)github\.com[/:]{re.escape(TICKET_REPO)}(?:\.git)?/?",
+                                    herkunft, re.IGNORECASE) is None:
+                        raise Abbruch(f"Papier-Hauptordner {haupt}: Herkunft nicht {TICKET_REPO}; nichts geaendert")
                     roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt).stdout
-                    if any(re.fullmatch(rf"branch refs/heads/ticket/{re.escape(nr)}-.+", z)
-                           or (z.startswith("worktree ") and Path(z.removeprefix("worktree ")).name == nr)
-                           for z in roh.split("\0")):
+                    zeilen = roh.split("\0")
+                    if any(re.fullmatch(rf"branch refs/heads/ticket/{re.escape(nr)}-.+", z) for z in zeilen):
                         raise Abbruch(_alt_aufruf(naht, "ende", nr, verworfen=verworfen, lesend=lesend))
+                    # Kein Verweis: der Lauf aus kalter-stern erkennt Worktrees nur am Zweig und wuerde diesen uebersehen.
+                    lose = [z.removeprefix("worktree ") for z in zeilen
+                            if z.startswith("worktree ") and Path(z.removeprefix("worktree ")).name == nr]
+                    if lose:
+                        raise Abbruch(f"Papier-Worktree ohne Ticket-Zweig: {lose[0]}; Arbeit dort von Hand "
+                                      "sichern und den Worktree austragen, dann denselben Befehl wiederholen; nichts geaendert")
                     klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
                     if klon.is_dir() and (naht.git("branch", "--list", f"ticket/{nr}-*", cwd=klon).stdout.strip()
                                           or _remote_ticket_zweige(naht, nr, klon)):
