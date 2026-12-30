@@ -40,6 +40,10 @@ ANMELDUNG = re.compile(
     r"auth_failed|token has expired|not logged in|please (?:log|sign) in|"
     r"authentication (?:failed|error)|unauthori[sz]ed|\b401\b", re.IGNORECASE)
 HARTES_LIMIT = "rate_limit_event status=rejected (hartes Limit erreicht)"
+# claude ist ein Node-Programm und nennt Verbindungsfehler anders als yt-dlp (ie.KEIN_NETZ)
+KEIN_NETZ_PROGRAMM = re.compile(
+    r"unable to connect to api|connection error|\b(?:ENOTFOUND|ECONNREFUSED|ETIMEDOUT)\b",
+    re.IGNORECASE)
 
 
 def kuerze(text: str, grenze: int) -> str:
@@ -136,14 +140,17 @@ Wofuer die Auswertung gebraucht wird: {wofuer}
 
 Antworte mit genau einem JSON-Objekt, ohne Text davor oder danach, mit genau diesen Feldern:
 - "titel": hoechstens {TITEL_BITTE} Zeichen
-- "kern": worum es geht
-- "haken": was daran fraglich oder einschraenkend ist
-- "fuer_dich": was es fuer den genannten Zweck bedeutet
+- "kern": worum es geht, 1 bis 3 kurze Saetze
+- "haken": was daran fraglich oder einschraenkend ist, hoechstens ein Satz oder "", ohne
+  Widerspruch zum "kern"
+- "fuer_dich": was es fuer den genannten Zweck bedeutet, genau ein Satz mit hoechstens
+  160 Zeichen in Du-Form
 - "thema": genau einer dieser Werte: {json.dumps(themen, ensure_ascii=False)}
 - "vorschlag": genau einer dieser Werte: {json.dumps(VORSCHLAEGE)}
 - "namen": Liste genannter Werkzeuge und Produkte, hoechstens {NAMEN_MAX}
 - "bild": der Name des aussagekraeftigsten Bildes aus der Liste unten ("" ohne Bilder)
-- "unsicher": was Du am Beitrag nicht sicher erkennen konntest, sonst ""
+- "unsicher": was Du am Beitrag nicht sicher erkennen konntest, hoechstens zwei Saetze, sonst ""
+Die Texte stehen auf einer kleinen Karte.
 Jeder Text ausser "titel" hat hoechstens {TEXT_MAX} Zeichen. Schreibe deutsch und erfinde nichts.
 
 Du hast keine Werkzeuge und liest keine Dateien, das ist so gewollt. Ein Hinweis auf fehlende
@@ -178,7 +185,8 @@ def rufe_modell(prompt: str, bilder: list, einst: dict, arbeit: Path) -> dict:
         encoding="utf-8", errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     try:
-        return json.loads(lauf_.stdout.strip().splitlines()[-1])
+        # nur an "\n" trennen: U+2028/2029/0085 stehen roh in der einen JSON-Zeile
+        return json.loads(lauf_.stdout.strip().split("\n")[-1])
     except (IndexError, ValueError):
         raise RuntimeError(f"Adapter ohne Ergebnis (Exit {lauf_.returncode}): "
                            f"{' '.join(lauf_.stderr.split())[-300:]}") from None
@@ -192,7 +200,7 @@ def allgemeiner_ausfall(meta: dict):
         return "Kontingent erschoepft"
     if art in ("local", "provider") and ANMELDUNG.search(text):
         return "nicht angemeldet"
-    if ie.KEIN_NETZ.search(text):
+    if ie.KEIN_NETZ.search(text) or KEIN_NETZ_PROGRAMM.search(text):
         return "kein Netz"
     return None
 
@@ -215,12 +223,15 @@ def werte_aus(ordner: Path, einst: dict, wofuer: str, themen: list):
     felder = pruefe_antwort(huelle["raw_output"], themen, namen)
     if isinstance(felder, str):
         return felder, None
-    hinweise = [felder["unsicher"]]
+    hinweise = []
     if vorhanden > len(bilder):
         hinweise.append(f"Nur {len(bilder)} von {vorhanden} Bildern angesehen.")
     if len(inhalt) > INHALT_MAX:
         hinweise.append(f"Text nach {INHALT_MAX} Zeichen gekuerzt.")
-    felder["unsicher"] = " ".join(h for h in hinweise if h)
+    if hinweise:
+        zusatz = " ".join(hinweise)  # die Hinweise bleiben ganz, der Modell-Text macht Platz
+        eigen = kuerze(felder["unsicher"], TEXT_MAX - len(zusatz) - 1)
+        felder["unsicher"] = f"{eigen} {zusatz}".strip()
     return felder, None
 
 

@@ -134,7 +134,8 @@ const wahl = {thema: "", stand: ""};
 let ansicht = "karten", sortNach = "", richtung = 1;
 
 function passtText(k) {
-  return suche.value.toLowerCase().split(/\\s+/).every(w => k.dataset.suche.includes(w));
+  // dieselbe Umformung wie suchform() auf der Server-Seite
+  return suche.value.toLowerCase().replaceAll("ß", "ss").split(/\\s+/).every(w => k.dataset.suche.includes(w));
 }
 
 // gefiltert, gezaehlt und sortiert wird nach dem gespeicherten Stand (dataset), nicht nach der offenen Auswahl
@@ -373,6 +374,11 @@ def titel_von(beitrag: dict) -> str:
     return beitrag["kopf"].get("Kurztext") or beitrag["kopf"].get("Konto") or beitrag["ordner"]
 
 
+def suchform(text: str) -> str:
+    """Wie passtText() im Skript die Eingabe umformt: klein, "ß" als "ss"."""
+    return text.lower().replace("ß", "ss")
+
+
 def auswahl(feld: str, werte: list, gewaehlt: str, leer: str, gesperrt: bool) -> str:
     if gewaehlt not in werte:
         werte = [gewaehlt, *werte]
@@ -443,9 +449,9 @@ def karte(nr: int, beitrag: dict, themen: list, paare: list, alle: list) -> str:
         einzel.append('<span class="muted">Kein Original-Link</span>')
 
     # ohne Thema: dafuer gibt es den Filter, und der Suchtext wird beim Speichern nicht neu gebaut
-    suche = " ".join([titel, datum, konto, kopf.get("Kurztext", ""),
-                      *(ki.get(n, "") for n in ("kern", "haken", "fuer_dich", "unsicher")),
-                      *ki.get("namen", ())]).casefold()
+    suche = suchform(" ".join([titel, datum, konto, kopf.get("Kurztext", ""),
+                               *(ki.get(n, "") for n in ("kern", "haken", "fuer_dich", "unsicher")),
+                               *ki.get("namen", ())]))
     daten = {"ordner": ordner, "datum": datum, "titel": titel, "thema": thema, "stand": wahl, "suche": suche}
     attribute = "".join(f' data-{n}="{escape(w)}"' for n, w in daten.items())
     themen_wahl = auswahl("thema", themen if thema else ["", *themen], thema, "– offen –", gesperrt)
@@ -592,6 +598,10 @@ class Dienst(ThreadingHTTPServer):
         self.protokoll_sperre = threading.Lock()
         super().__init__(("127.0.0.1", port), Anfrage)
 
+    def aktuelle_einst(self) -> dict:
+        """Je Abruf: ein neuer Drive-Ordner aus ort.json gilt ohne Neustart."""
+        return {**self.einst, **ie.oertlicher_drive(self.einst)}
+
     def handle_error(self, request, client_address) -> None:
         fehler = sys.exc_info()[1]
         protokolliere(self.einst, self.protokoll_sperre, f"Fehler: {type(fehler).__name__}: {fehler}")
@@ -626,7 +636,7 @@ class Anfrage(BaseHTTPRequestHandler):
         pfad = urlsplit(self.path).path
         if pfad == "/":
             try:
-                seite = baue_seite(self.server.einst, self.server.sperre)
+                seite = baue_seite(self.server.aktuelle_einst(), self.server.sperre)
             except Exception as fehler:  # noqa: BLE001 -- sichtbar antworten statt Verbindung kappen
                 self.log_message("Seite nicht baubar: %s: %s", type(fehler).__name__, fehler)
                 return self.send_error(500)
@@ -641,7 +651,7 @@ class Anfrage(BaseHTTPRequestHandler):
         return self.send_error(404)
 
     def sende_datei(self, ordner_name: str, datei_name: str):
-        ordner = finde_beitrag(Path(self.server.einst.get("drive", "")) / "Ideen-Eingang", ordner_name)
+        ordner = finde_beitrag(Path(self.server.aktuelle_einst().get("drive", "")) / "Ideen-Eingang", ordner_name)
         erlaubt = [d for m, einzel in medien_und_bilder(ordner) for d in (m, *einzel)] if ordner else []
         datei = next((d for d in erlaubt if d.name == datei_name), None)
         if datei is None:
@@ -688,7 +698,7 @@ class Anfrage(BaseHTTPRequestHandler):
             status, meldung = 413, "Anfrage zu groß."
         else:
             try:
-                status, meldung = speichere_wahl(self.server.einst, self.server.sperre, roh)
+                status, meldung = speichere_wahl(self.server.aktuelle_einst(), self.server.sperre, roh)
             except Exception as fehler:  # noqa: BLE001 -- die Seite braucht eine Antwort
                 self.log_message("Speichern gescheitert: %s: %s", type(fehler).__name__, fehler)
                 status, meldung = 500, "Speichern gelang nicht."

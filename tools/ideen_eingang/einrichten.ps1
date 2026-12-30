@@ -46,6 +46,7 @@ if ($NurZeigen) {
     Write-Output "   Befehl: pythonw.exe des System-Python 3.12 (braucht psutil) `"$auswerter`""
     Write-Output "6. Aufgabe '$aufgabeAnsicht': bei Anmeldung und im gleichen Takt, keine zweite Instanz"
     Write-Output "   Befehl: pythonw.exe des System-Python 3.12 `"$ansicht`""
+    Write-Output "   Eine laufende Seite wird vorher beendet und danach neu gestartet."
     exit 0
 }
 
@@ -87,5 +88,10 @@ Write-Output "Aufgabe '$aufgabeAuswertung' eingetragen."
 # Die Seite laeuft dauerhaft; der Takt startet sie nur neu, wenn sie weg ist (IgnoreNew).
 $anmeldung = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $aktion = New-ScheduledTaskAction -Execute $systemw -Argument "`"$ansicht`"" -WorkingDirectory $lokal
+# Eine laufende Seite behielte den alten Code: nur diese eigene Aufgabe beenden und neu starten.
+if (Get-ScheduledTask -TaskName $aufgabeAnsicht -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $aufgabeAnsicht
+}
 Register-ScheduledTask -TaskName $aufgabeAnsicht -Action $aktion -Trigger @($anmeldung, $takt) -Principal $wer -Settings $wie -Force | Out-Null
-Write-Output "Aufgabe '$aufgabeAnsicht' eingetragen."
+Start-ScheduledTask -TaskName $aufgabeAnsicht
+Write-Output "Aufgabe '$aufgabeAnsicht' eingetragen und gestartet."

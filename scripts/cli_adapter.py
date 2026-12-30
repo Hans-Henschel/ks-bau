@@ -4641,6 +4641,9 @@ class _WerkzeugProbe:
         self.ende = threading.Event()
         self.spur = {"an": True, "tools": None, "mcp_servers": None}
         self.bilder = []  # #5795: Bildbloecke der echten Nachricht
+        # #5795: getypter Anbieter-/Lokalfehler der Probe-Phase. Nur Beleg fuer
+        # `meta` eines gescheiterten Laufs, gibt nichts frei.
+        self.probe_fehler = None
 
     def abbrechen(self, grund):
         if self.fehler is None:
@@ -4672,10 +4675,16 @@ class _WerkzeugProbe:
             grund = _werkzeug_probe_pruefen(
                 obj, self.profil["soll_werkzeuge"], self.profil["soll_dienste"])
             if grund is not None:
+                self.probe_fehler = None  # offene Liste: die Abweichung ist der Befund
                 self.abbrechen(grund)
                 return False
             self.init_ok = True
         if self.phase == "probe":
+            ereignis = _claude_ereignis_aus_zeile(zeile)
+            # die Kontingent-Absage bleibt; das folgende result ueberschreibt sie nicht
+            if (_ist_fehler_ereignis(ereignis)
+                    and not isinstance(self.probe_fehler, _ClaudeKontingentAbsage)):
+                self.probe_fehler = ereignis
             if obj.get("type") == "result":
                 if not self.init_ok:
                     self.abbrechen("kein system/init vor dem ersten result")
@@ -6681,6 +6690,17 @@ def cmd_run(args):
                           if werkzeug_probe is not None else None)
     if werkzeug_abweichung is not None:
         abbruch_grund, abbruch_beleg = werkzeug_abweichung, ""
+        # #5795: scheiterte schon die Probe am Anbieter, reist dessen Fehler mit.
+        # Der Lauf bleibt run_error mit leerer Antwort.
+        probe_fehler = werkzeug_probe.probe_fehler
+        if probe_fehler is not None:
+            strukturierter_fehler = True
+            strukturierter_fehler_text = probe_fehler.text or probe_fehler.status or ""
+            strukturierter_fehler_art = (
+                "provider" if probe_fehler.kind == adapter_puls.KIND_PROVIDER_ERROR
+                else "local")
+            if isinstance(probe_fehler, _ClaudeKontingentAbsage):
+                abbruch_grund = "kontingent_erschoepft"
         stdout = ""
         sys.stderr.write("FEHLER: %s\n" % werkzeug_abweichung)
     elif notbremse and treffer is not None:

@@ -398,6 +398,38 @@ def test_meldungen_ohne_konsole(welt, monkeypatch):
     assert '"GET / HTTP/1.1" 200' in protokoll and '"GET /fehlt HTTP/1.1" 404' in protokoll
 
 
+def test_suche_mit_scharfem_s(welt):
+    welt.beitrag("a1", felder={"titel": "Große Straße in Unreal", "kern": "STRAẞE"})
+    welt.starte()
+    daten = re.search(r'data-suche="([^"]*)"', welt.karte("a1"))[1]
+    skript = welt.anfrage("/seite.js")[2].decode("utf-8")
+    # das Skript wird nicht ausgefuehrt: seine Umformung der Eingabe wird abgelesen und nachgestellt
+    kette = re.search(r"suche\.value((?:\.\w+\([^()]*\))*?)\.split\(", skript)[1]
+    assert re.fullmatch(r'\.toLowerCase\(\)(\.replaceAll\("[^"]+", "[^"]*"\))*', kette), kette
+    for eingabe in ("Straße", "groß", "STRAẞE", "strasse", "GROSS"):
+        wert = eingabe.lower()
+        for alt, neu in re.findall(r'\.replaceAll\("([^"]+)", "([^"]*)"\)', kette):
+            wert = wert.replace(alt, neu)
+        assert wert in daten, (eingabe, wert, daten)
+
+
+def test_ort_wird_je_abruf_gelesen(welt, tmp_path):
+    welt.beitrag("alt1", felder={})
+    neu = tmp_path / "drive_neu"
+    ordner = neu / "Ideen-Eingang" / "fertig" / "neu1"
+    ordner.mkdir(parents=True)
+    (ordner / "inhalt.md").write_text("# n\n\nKennung: neu1\n", encoding="utf-8")
+    (ordner / "medium_01.jpg").write_bytes(b"\xff\xd8\xffNeu")
+    welt.starte()
+    assert 'data-ordner="alt1"' in welt.seite()
+    (welt.lokal / "ort.json").write_text(json.dumps({"drive": str(neu)}), encoding="utf-8-sig")
+    seite = welt.seite()
+    assert 'data-ordner="neu1"' in seite and 'data-ordner="alt1"' not in seite
+    assert welt.anfrage("/m/neu1/medium_01.jpg")[0] == 200
+    assert welt.speichere("neu1", "stand", "merken")[0] == 200
+    assert (ordner / "stand.json").is_file()
+
+
 def test_cockpit_link():
     text = (WURZEL / "tools" / "cockpit" / "glance.yml").read_text(encoding="utf-8")
     zeilen = [z.strip() for z in text.splitlines() if "127.0.0.1:47931" in z]

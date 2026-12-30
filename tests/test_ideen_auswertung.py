@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -56,6 +57,7 @@ class Welt:
         self.jetzt = datetime(2026, 1, 10, 12, 0, 0)
         self.aufrufe: list = []  # (Kennung, Prompt, Bildnamen)
         self.antworten: dict = {}  # Kennung -> Huelle oder Ausnahme
+        self.echter_aufruf = aw.rufe_modell
         monkeypatch.setattr(aw, "rufe_modell", self._modell)
         monkeypatch.setattr(aw, "verkleinere", self._verkleinere)
 
@@ -295,3 +297,97 @@ def test_unvollstaendig_wird_uebergangen(welt):
     welt.lauf()
     assert welt.gerufen() == [B]
     assert not (halb / "auswertung.json").exists()
+
+
+# Nachgestelltes claude: abgemeldet, der Fehler kommt schon auf die Probe.
+_ABGEMELDET = r'''
+import json, sys
+def aus(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+sys.stdin.readline()
+aus({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})
+aus({"type": "result", "subtype": "success", "is_error": True, "api_error_status": None,
+     "result": "Not logged in - Please run /login"})
+'''
+
+
+@pytest.mark.schwer(warum_nicht_leichter="Der Ausfall muss durch den echten Adapter-Prozess "
+                    "und dessen Huelle laufen.", zustaendig="ticket-5795 / IDEEN-EINGANG-01")
+def test_ausfall_der_probe_beendet_lauf(welt, tmp_path, monkeypatch):
+    programm = tmp_path / "abgemeldet.py"
+    programm.write_text(_ABGEMELDET, encoding="utf-8")
+    monkeypatch.setenv("KS_FAKE_CLI", str(programm))
+    monkeypatch.delenv("KS_FAKE_CLI_ARGS", raising=False)
+    welt.beitrag(A, fotos=1)
+    welt.beitrag(B, fotos=1)
+    huellen = []
+
+    def echt(prompt, bilder, einst, arbeit):
+        huellen.append(welt.echter_aufruf(prompt, bilder, einst, arbeit))
+        return huellen[-1]
+
+    monkeypatch.setattr(welt.aw, "rufe_modell", echt)
+    monkeypatch.setattr(welt.aw, "verkleinere",
+                        lambda quelle, ziel, einst: ziel.write_bytes(b"\xff\xd8\xff\xe0 Bild"))
+    assert welt.lauf() == 0
+    assert len(huellen) == 1, huellen
+    assert welt.versuche(A) == 0
+    assert "nicht angemeldet" in (welt.lokal / "auswertung_zustand.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("wortlaut", [
+    "API Error: Unable to connect to API (ENOTFOUND)",
+    "getaddrinfo ENOTFOUND api.anthropic.com",
+    "connect ECONNREFUSED 127.0.0.1:443",
+    "connect ETIMEDOUT 160.79.104.10:443",
+    "Unable to connect to API",
+    "API Error: Connection error.",
+])
+def test_netzfehler_des_programms_erkannt(aw, wortlaut):
+    meta = {"strukturierter_fehler_art": "local", "strukturierter_fehler_text": wortlaut}
+    assert aw.allgemeiner_ausfall(meta) == "kein Netz"
+
+
+def test_zeilentrenner_in_der_antwort(welt, monkeypatch):
+    kern = "eins\u2028zwei\u2029drei\x85vier"
+    ordner = welt.beitrag(A)
+    roh = json.dumps(json.loads(antwort(kern=kern)), ensure_ascii=False)
+    zeile = json.dumps(huelle(roh), ensure_ascii=False)
+    assert "\u2028" in zeile  # roh in der einen Zeile, wie der Adapter sie schreibt
+    monkeypatch.setattr(welt.aw, "rufe_modell", welt.echter_aufruf)
+    monkeypatch.setattr(welt.aw.subprocess, "run", lambda befehl, **_: subprocess.CompletedProcess(
+        befehl, 0, stdout=zeile + "\n", stderr=""))
+    assert welt.lauf() == 0
+    assert lies(ordner)["kern"] == kern
+
+
+@pytest.mark.parametrize("sperren", [2, 99])
+def test_ersetzen_wartet_auf_leser(tmp_path, monkeypatch, sperren):
+    echt, aufrufe = ie.os.replace, []
+
+    def ersetze(quelle, ziel):
+        aufrufe.append(ziel)
+        if len(aufrufe) <= sperren:
+            raise PermissionError("Leser haelt die Datei")
+        echt(quelle, ziel)
+
+    ziel = tmp_path / "auswertung.json"
+    ziel.write_text("alt", encoding="utf-8")
+    monkeypatch.setattr(ie.os, "replace", ersetze)
+    monkeypatch.setattr(ie.time, "sleep", lambda sekunden: None)
+    if sperren == 2:
+        ie.schreibe_atomar(ziel, "neu")
+        assert (ziel.read_text(encoding="utf-8"), len(aufrufe)) == ("neu", 3)
+    else:
+        with pytest.raises(PermissionError, match="Leser haelt"):
+            ie.schreibe_atomar(ziel, "neu")
+        assert (ziel.read_text(encoding="utf-8"), len(aufrufe)) == ("alt", 4)
+
+
+def test_hinweis_bleibt_in_der_grenze(welt):
+    ordner = welt.beitrag(A, fotos=25)
+    welt.antworten[A] = huelle(antwort(bild="medium_01.jpg", unsicher="Wort " * 200))
+    welt.lauf()
+    unsicher = lies(ordner)["unsicher"]
+    assert len(unsicher) <= welt.aw.TEXT_MAX
+    assert unsicher.endswith("… Nur 20 von 25 Bildern angesehen.")

@@ -42,12 +42,12 @@ def _b64(daten):
     return base64.b64encode(daten).decode("ascii")
 
 
-def _adapter(tmp_path, extra, cli="claude"):
+def _adapter(tmp_path, extra, cli="claude", fake=_FAKE):
     prompt = tmp_path / "prompt.txt"
     prompt.write_text(_FRAGE, encoding="utf-8")
     protokoll = tmp_path / "protokoll.jsonl"
     env = dict(os.environ)
-    env["KS_FAKE_CLI"] = str(_FAKE)
+    env["KS_FAKE_CLI"] = str(fake)
     env["KS_FAKE_CLI_ARGS"] = "--modus leer --protokoll %s" % protokoll.as_posix()
     cmd = [sys.executable, str(_SCRIPTS / "cli_adapter.py"), "run", "--cli", cli,
            "--model", "attrappe-modell", "--prompt-file", str(prompt),
@@ -219,3 +219,46 @@ def test_bilddaten_nicht_in_protokollen(tmp_path):
             assert anfang not in out + err
         else:
             assert "Parser-Deckel" in (probe.fehler or "")
+
+
+# Nachgestelltes Programm, das schon in der Probe-Phase beim Anbieter scheitert.
+_PROBE_AUSFALL = r'''
+import json, sys
+def aus(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+sys.stdin.readline()
+aus({"type": "system", "subtype": "init", "tools": %(tools)s, "mcp_servers": []})
+for ereignis in %(vorher)r:
+    aus(ereignis)
+aus({"type": "result", "subtype": "success", "is_error": True,
+     "api_error_status": %(status)r, "result": %(text)r})
+'''
+_ABSAGE = {"type": "rate_limit_event",
+           "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}}
+
+
+@pytest.mark.parametrize("vorher,status,text,art,grund,tools", [
+    ([], None, "Not logged in - Please run /login", "local", None, "[]"),
+    ([], None, "API Error: Unable to connect to API (ENOTFOUND)", "local", None, "[]"),
+    ([], 500, "API Error: 500", "provider", None, "[]"),
+    ([_ABSAGE], 429, "You've hit your limit", "provider", "kontingent_erschoepft", "[]"),
+    # offene Werkzeugliste: die Abweichung bleibt der Grund, nichts wird durchgereicht
+    ([_ABSAGE], 429, "You've hit your limit", "", None, '["Read"]'),
+])
+def test_fehler_in_der_probe_bleibt_sichtbar(tmp_path, vorher, status, text, art, grund, tools):
+    programm = tmp_path / "ausfall.py"
+    programm.write_text(_PROBE_AUSFALL % {"vorher": vorher, "status": status, "text": text,
+                                          "tools": tools}, encoding="utf-8")
+    proc, _ = _adapter(tmp_path, ["--ohne-werkzeuge"], fake=programm)
+    huelle = _huelle(proc)
+    meta = huelle["meta"]
+    assert (meta["run_status"], huelle["raw_output"]) == ("run_error", "")
+    assert meta["strukturierter_fehler_art"] == art
+    assert meta["strukturierter_fehler"] is bool(art)
+    # das harte Limit behaelt seinen eigenen Wortlaut, nicht den des result
+    erwartet = "rate_limit_event status=rejected (hartes Limit erreicht)" if grund else text
+    assert meta["strukturierter_fehler_text"] == (erwartet if art else "")
+    if grund:
+        assert meta["abbruch_grund"] == grund
+    else:
+        assert meta["abbruch_grund"].startswith("werkzeuge_abweichung: ")
