@@ -367,7 +367,7 @@ fälschlich als *fremder* Pflicht-Prüfer eingesetzt werden? **Gemessen 2026-08-
 nein.** Die Familienbestimmung `gegencheck.familie()` (`scripts/gegencheck.py:235-295`) fragt
 **zuerst** `model_registry.hersteller()`, wo `agy/claude-sonnet-4-6` in `HERSTELLER_BELEGT`
 (`scripts/model_registry.py:176-183`) als `anthropic` an der **vollen** ID steht — keine
-Teilstring-Regel, die lokale Präfix-Tabelle `MODEL_FAMILIE` ist nur Ausfall-Rückfall.
+Teilstring-Regel. Einzige Hersteller-Auskunft ist `model_registry.hersteller()`; bei Ausfall gilt die Familie laut gemeldet als unbekannt (Ablehnung).
 Abgewiesen wird an zwei Stellen unabhängig: Vorfilter `kandidaten_pruefer`
 (`scripts/gegencheck.py:487`, `fam == native` → raus) und Schloss `assert_pairing_fremd`
 (`:341-345`); selbst bei Registry-Ausfall greift der `None`-Riegel (`:336-339`) fail-closed.

@@ -475,11 +475,41 @@ EFFORT_LEITER = {
     "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
 }
 
-#: Ausgangs-Sprosse je CLI. Beleg fuer die Wahl: Betriebs-Lehre
-#: REFERENZ_SYS-BENCH-01_CLI-Betrieb.md:95 "medium/default ist der Default;
-#: xhigh nur bei belegt schwerer Aufgabe bewusst zuschalten".
-# Pi low: E0 M4 + Windows probe; quality choice is BAUCH, deliberate cheap start.
-EFFORT_START = {"opencode": "low", "claude": "medium", "agy": "low", "pi": "low"}
+def regel_denkstufe(cli, model):
+    """Regel feedback_denkstufen_pruefer: medium, DeepSeek high, Sol low.
+
+    Ohne medium gilt die naechsthoehere Sprosse. Bei agy traegt der Name
+    die Stufe. gemini-4-neon-xhigh liegt ausserhalb der agy-Leiter: None
+    bedeutet dort KEINE Stufe senden, weil der Name sie bereits traegt.
+    Keine Prozesse und kein zusaetzliches Karten-/Katalog-Lesen zur Wahl.
+    """
+    if cli not in EFFORT_LEITER:
+        pruefe_effort(cli, None)
+    import model_registry  # noqa: PLC0415
+    basis = str(model or "").rsplit("/", 1)[-1].lower()
+    if cli == "agy":
+        if basis == "gemini-4-neon-xhigh":
+            return None
+        stufe = basis.rsplit("-", 1)[-1]
+        if stufe in EFFORT_LEITER[cli]:
+            return pruefe_effort(cli, stufe)
+    # Tabellen-Auskunft ohne Nachladen des Katalogs; die Regel erlaubt
+    # fuer unbekannte DeepSeek-Namen ausdruecklich die Basisnamen-Ausnahme.
+    fam, _quelle = model_registry.hersteller(model, katalog_daten=None)
+    if fam == "deepseek" or basis.startswith("deepseek-"):
+        wert = "high"
+    elif re.fullmatch(r"gpt-\d+(?:\.\d+)*-sol(?:-.+)?", basis):
+        wert = "low"
+    else:
+        wert = "medium"
+    leiter = EFFORT_LEITER[cli]
+    if wert == "medium" and wert not in leiter:
+        rang = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+        hoeher = [s for s in leiter if rang.index(s) > rang.index(wert)]
+        if not hoeher:
+            raise ValueError("Effort: Leiter von %s hat keine Sprosse ueber %s" % (cli, wert))
+        wert = min(hoeher, key=rang.index)
+    return pruefe_effort(cli, wert)
 
 
 def pruefe_effort(cli, wert):
@@ -503,7 +533,7 @@ def pruefe_effort(cli, wert):
     return wert
 
 
-def effort_wert(cli, stufe, richtung, *, leiter=None, start=None):
+def effort_wert(cli, stufe, richtung, *, model=None, leiter=None, start=None):
     """Sprosse der Denkstufen-Leiter fuer `cli` auf `stufe` in `richtung`.
 
     stufe 1/2 = 1/2 Sprossen weg vom Startwert. "runter" senkt (Timeout-Fall),
@@ -511,7 +541,8 @@ def effort_wert(cli, stufe, richtung, *, leiter=None, start=None):
     `grund` sichtbar, also kein stilles Limit.
     """
     leiter = tuple(leiter or EFFORT_LEITER[cli])
-    start = start or EFFORT_START[cli]
+    if start is None:
+        start = regel_denkstufe(cli, model)
     if start not in leiter:
         raise ValueError(
             "Effort-Startwert %r nicht in der Leiter der CLI %r (%s)"
@@ -626,13 +657,8 @@ def _zen_reserve_default():
     return model_registry.zen_reserve_kandidaten()
 
 
-#: W-MODELLEINSATZ-BAUENTZUG-1 (Audit-NO-GO gpt-6.1-sol, 2026-10-04): die Freigabe-
-#: Tokens der Handliste, die ein Modell zum BAU-ZIEL machen. Dieselbe Definition
-#: wie `build._hat_bau_freigabe` (scripts/build.py:1189-1191) — die Karte selbst
-#: kommt aus der EINEN Quelle `modellkarte.kategorie_quelle()`. Den Gleichlauf
-#: der beiden Praedikate nagelt `tests/test_eskalation.py`
-#: (`test_bau_freigabe_praedikat_deckt_sich_mit_build`) fest.
-BAU_FREIGABEN = frozenset({"bau", "bau-aufsicht"})
+#: Tokens und Praedikat ausschliesslich aus der gemeinsamen Modellkarte.
+from modellkarte import BAU_FREIGABEN, hat_bau_freigabe
 PRUEF_FREIGABEN = frozenset({gegencheck.STANDARD_FREIGABE})
 ROLLEN_FREIGABEN = {"bauer": BAU_FREIGABEN, "pruefer": PRUEF_FREIGABEN}
 PRUEF_FREIGABE_MARKE = "[eskalation] PRUEF-FREIGABE"
@@ -810,11 +836,6 @@ def pruef_urteile_text(bilanz):
     return ". ".join(teile)
 
 
-def _hat_bau_freigabe(freigabe):
-    """Nur ausdrueckliche Bau-Freigaben zaehlen (fehlender Eintrag = keine)."""
-    return bool(BAU_FREIGABEN & set(freigabe or ()))
-
-
 def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                melder=None, rotation_pfad=None,
                zen_reserve=False, reserve_fn=None, pruef_art=None, freigabe_fn=None,
@@ -952,7 +973,8 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         if fam in aus:
             continue  # Fremdheits-Sperre
         if bau_karte is not None and not (
-                ROLLEN_FREIGABEN[rolle] & set(bau_karte.get((cli, model), ()))):
+                hat_bau_freigabe(bau_karte.get((cli, model))) if rolle == "bauer"
+                else ROLLEN_FREIGABEN[rolle] & set(bau_karte.get((cli, model), ()))):
             # Erlaubnis-Frage beider Rollen: LAUT genannt, nicht still.
             ohne_bau.append("%s/%s" % (cli, model))
             continue
@@ -1752,7 +1774,7 @@ DEFAULT_POLICY = {
     "max_modell_wechsel": 2,
     "reaktionen": DEFAULT_REAKTIONEN,
     "effort_leiter": {k: list(v) for k, v in EFFORT_LEITER.items()},
-    "effort_start": dict(EFFORT_START),
+    "effort_start": {},  # ohne ausdrueckliche Policy gilt die Modell-Regel
 }
 
 _POLICY_SCHLUESSEL = frozenset(DEFAULT_POLICY)
@@ -1992,7 +2014,7 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
     ein fuer die eine CLI gueltiger Wert kann fuer die andere ungueltig sein.
     """
     leitern = policy.get("effort_leiter") or EFFORT_LEITER
-    starts = policy.get("effort_start") or EFFORT_START
+    starts = policy.get("effort_start", {})
     slots = _pairing_slots(state, pruef_report=pruef_report)
     if len(slots) not in _erlaubte_pruefer_slots(state, pruef_report):
         raise ValueError(
@@ -2007,8 +2029,13 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
                 "Effort: Slot %d laeuft auf unbekannter CLI %r (bekannt: %s)"
                 % (i, cli, ", ".join(sorted(leitern)))
             )
-        wert = effort_wert(cli, stufe, richtung,
-                           leiter=leitern[cli], start=starts.get(cli))
+        start = starts.get(cli)
+        if start is None:
+            start = regel_denkstufe(cli, _model)
+        if start is None:  # agy xhigh: der Name traegt die Stufe, kein --effort
+            continue
+        wert = effort_wert(cli, stufe, richtung, model=_model,
+                           leiter=leitern[cli], start=start)
         out.append((i, wert))
     return out
 

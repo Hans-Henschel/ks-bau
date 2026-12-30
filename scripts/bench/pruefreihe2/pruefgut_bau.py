@@ -986,16 +986,6 @@ _BETRIEB_MUSTER = re.compile(
 # `effort`). Die Leiter je CLI wird aus `eskalation.EFFORT_LEITER` gelesen (nicht kopiert); die
 # bekannten Familien aus `model_registry.FAMILIEN_ALLOWLIST`. Eine CLI ohne Leiter, eine fehlende
 # oder unbekannte Familie oder eine Stufe außerhalb der Leiter bricht laut ab (kein stiller Rückfall).
-STUFE_STANDARD = "medium"
-STUFE_DEEPSEEK = "high"
-STUFE_SOL = "low"
-FAMILIE_DEEPSEEK = "deepseek"
-SOL_MODELLNAME = "gpt-6.1-sol"
-#: Rangfolge der Stufen-Namen, nur zum Finden der „nächsthöheren“ Sprosse (die Leiter selbst
-#: kommt aus `eskalation`; ein Leiter-Name außerhalb dieser Folge bricht laut ab).
-STUFEN_RANG = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-
-
 def denkstufe(modell):
     """Denkstufe nach der Regel für ein gezogenes Modell (dict mit cli, model, familie)."""
     import eskalation  # noqa: PLC0415
@@ -1009,19 +999,7 @@ def denkstufe(modell):
     if not fam or fam not in model_registry.FAMILIEN_ALLOWLIST:
         raise RuntimeError("Denkstufe: unbekannte Familie %r für %s/%s (bekannt: %s)"
                            % (fam, cli, name, ", ".join(sorted(model_registry.FAMILIEN_ALLOWLIST))))
-    if fam == FAMILIE_DEEPSEEK:
-        soll = STUFE_DEEPSEEK
-    elif name.rsplit("/", 1)[-1] == SOL_MODELLNAME:
-        soll = STUFE_SOL
-    else:
-        soll = STUFE_STANDARD
-        if soll not in leiter:
-            hoeher = [s for s in leiter if STUFEN_RANG.index(s) > STUFEN_RANG.index(soll)]
-            if not hoeher:
-                raise RuntimeError("Denkstufe: Leiter von cli=%s (%s) hat keine Sprosse über %s"
-                                   % (cli, "|".join(leiter), soll))
-            soll = min(hoeher, key=STUFEN_RANG.index)
-    return eskalation.pruefe_effort(cli, soll)
+    return eskalation.regel_denkstufe(cli, name)
 
 
 def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
@@ -1043,9 +1021,11 @@ def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
             "--cli", modell["cli"], "--model", modell["model"],
             "--prompt-file", str(prompt_datei), "--timeout", "0",
             "--workspace-root", str(workspace),
-            "--anlass", "pruefung", "--effort", stufe,
+            "--anlass", "pruefung",
             # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
             "--lauf-rolle", "messung"]
+    if stufe is not None:
+        argv += ["--effort", stufe]
     if modell["cli"] == "claude":
         argv += ["--claude-werkzeuge", "Read,Grep,Glob"]
     elif modell["cli"] in ("opencode", "pi"):

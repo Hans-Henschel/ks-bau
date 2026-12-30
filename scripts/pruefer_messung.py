@@ -166,25 +166,14 @@ def vorbereiten(args):
 
 
 def denkstufe(modell, effort=None):
-    from eskalation import EFFORT_LEITER
+    from eskalation import regel_denkstufe, pruefe_effort
     cli, name = gm.pr2_zerlege_modell(modell)
-    if cli not in EFFORT_LEITER:
-        raise ValueError("Messweg %s hat keine belegte Denkstufen-Leiter" % cli)
-    leiter = EFFORT_LEITER[cli]
-    if cli == "agy":
-        # agy models fuehrt die Stufe als Teil der Modell-Identitaet (PR2-Vertrag).
-        stufe = gm._agy_stufe_aus_modell(name) if effort is None else effort
-        return gm.pr2_denkstufe(cli, name, stufe)
-    if effort is not None:
-        if effort not in leiter:
-            raise ValueError("Denkstufe %s nicht in %s" % (effort, leiter))
-        return effort
-    basis = name.rsplit("/", 1)[-1].lower()
-    wert = "high" if "deepseek" in basis else "low" if "sol" in basis else "medium"
-    if wert == "medium" and wert not in leiter:
-        wert = "high"  # Regel: ohne medium eine Stufe hoeher, nicht Startstufe.
-    if wert not in leiter:
-        raise ValueError("Regel-Denkstufe %s auf %s nicht verfuegbar (%s)" % (wert, cli, EFFORT_QUELLE))
+    if effort is None:
+        wert = regel_denkstufe(cli, name)
+    else:
+        wert = pruefe_effort(cli, effort)
+    if cli == "agy" and wert is not None:
+        return gm.pr2_denkstufe(cli, name, wert)
     return wert
 
 

@@ -5,7 +5,7 @@
 W-ADAPTER-ESK-W3 (Bauplan `W-NEU-ADAPTER-ESKALATION-1` Fassung 16, Hans-Bau-Go
 2026-08-06). Bis hierher fielen alle Modell-Entscheidungen gegen VIER von Hand
 getippte Tabellen im Code (B17): die damalige Gegencheck-Paarliste /
-`gegencheck.MODEL_FAMILIE` / die damalige Eskalations-Aufrufliste /
+die fruehere Gegencheck-Praefixliste / die damalige Eskalations-Aufrufliste /
 `model_scores.MODEL_META`. Gemessen am 2026-08-06 waren
 davon nur noch 10 von 22 kuratierten Namen im Konto vorhanden, 9 zeigten ins Leere
 und 19 erreichbare Modelle waren unbekannt — darunter alle vier Kimi-Modelle.
@@ -205,7 +205,7 @@ HERSTELLER_BELEGT = {
     "opencode/deepseek-v4-flash-free": (
         "deepseek",
         "Modellname traegt den Hersteller; deckungsgleich mit der bisherigen "
-        "Praefix-Erkennung in gegencheck.MODEL_FAMILIE",
+        "Historischer Beleg: Gegencheck-Praefix-Erkennung (heute hier zentral)",
     ),
     # Ticket #3126 E2-B/E5: Gemini 4 Neon ueber agy (Hans 2026-12-03); Gemini 3.8
     # Flash ausgetragen (Hans 2026-12-04, agy 1.5.22 fuehrt es nicht mehr).
@@ -485,7 +485,7 @@ CLAUDE_ALIASE = ("fable", "opus", "sonnet", "haiku")
 #:
 #: AUDIT-RUNDE 3 (2026-08-06, A-Blocker, angenommen): Vorher standen hier auch
 #: `gpt`/`glm`/`kimi`/`gemini`/`deepseek` — uebernommen aus der alten
-#: `MODEL_FAMILIE`, wo sie noetig waren, weil dort das Praefix ABGESCHNITTEN
+#: Gegencheck-Praefixliste, wo sie noetig waren, weil dort das Praefix ABGESCHNITTEN
 #: wurde. Dieses Modul schneidet nichts ab; die Eintraege konnten deshalb nur
 #: noch einen praefixlosen Namen wie `gpt-unbelegt` allein ueber seinen Namen zu
 #: "OpenAI" machen. Genau die Ableitung, die dieses Modul nicht macht.
@@ -1168,7 +1168,7 @@ def katalog(pfad=None, melder=None):
     except Exception as exc:                                  # noqa: BLE001
         melder(
             "KATALOG-AUSFALL: %r nicht lesbar (%s) — Hersteller-Zuordnung der "
-            "Durchreicher eingeschraenkt; Claude-Namen kommen aus der Modellkarte." % (ziel, exc)
+            "Durchreicher eingeschraenkt." % (ziel, exc)
         )
         return None
 
@@ -1454,7 +1454,8 @@ def alle_kandidaten(runner=None, katalog_pfad=None, melder=None):
         ohne_clis=tuple(PILOT_CLIS) + tuple(gesperrt))
     # Karten-Namen allein beweisen keine antwortende Zugangsliste. Das leere
     # Ergebnis bleibt das Ausfall-Signal fuer gegencheck und eskalation.
-    inventar = claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten) if katalog_daten is not None else None
+    inventar = (claude_katalog_modelle(melder=melder, katalog_daten=katalog_daten)
+                if "claude" not in gesperrt and katalog_daten is not None else None)
     if inventar is None and not any(
             modelle for cli, modelle in namen.items() if cli != "claude"):
         melder("REGISTRY-AUSFALL: weder Zugangsliste noch Katalog antwortet; keine Kandidaten.")

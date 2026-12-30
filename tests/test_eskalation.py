@@ -69,11 +69,12 @@ def test_pflege01_terminal_grund_mit_stderr(zeilen):
 
 def test_pi_thinking_ladder_and_start():
     assert es.EFFORT_LEITER["pi"] == ("off", "minimal", "low", "medium", "high", "xhigh", "max")
-    assert es.EFFORT_START["pi"] == "low"
+    # #5536: Regel medium statt programmweitem Billig-Start low.
+    assert es.regel_denkstufe("pi", "openai/gpt-6-luna") == "medium"
     for level in es.EFFORT_LEITER["pi"]:
         assert es.pruefe_effort("pi", level) == level
-    assert es.effort_wert("pi", 1, "hoch") == "medium"
-    assert es.effort_wert("pi", 1, "runter") == "minimal"
+    assert es.effort_wert("pi", 1, "hoch") == "high"
+    assert es.effort_wert("pi", 1, "runter") == "low"
 
 
 def _freigegebene_testkandidaten():
@@ -734,9 +735,8 @@ def test_beide_achsen_sind_in_der_tabelle_vertreten():
 def test_unparsbar_geht_zur_pruefung_no_go_zum_bauen():
     e_unp = _ent(_state(), _report_paar(4))
     assert e_unp.ziel == "pruefen" and e_unp.achse == "effort"
-    # Fertig-Kriterium 1: die Denkstufe geht wirklich HOCH (Start "low" ->
-    # eine Sprosse hoeher = "high" auf der OpenCode-Leiter).
-    assert dict(e_unp.effort_override) == {0: "high", 1: "high"}
+    # #5536: wirklich HOCH ab Modell-Regel: Sol low -> high, GLM high -> max.
+    assert dict(e_unp.effort_override) == {0: "high", 1: "max"}
 
     e_nogo = _ent(_state(), _report(2, [_finding(verdict="NO-GO", blockers=["- x"])]))
     assert e_nogo.ziel == "bauen"
@@ -762,9 +762,8 @@ def test_timeout_senkt_denkstufe_und_zaehlt_infra():
     assert e.achse == "effort" and e.slot == "pruefer"
     assert e.zaehler == "infra"
     assert e.abbruch is False           # ein Infra-Fehler allein reisst nichts
-    # Native "claude" -> beide Slots laufen auf opencode (Leiter minimal|low|high|max),
-    # Start "low" -> eine Sprosse ABWAERTS = "minimal", nicht hoeher.
-    assert dict(e.effort_override) == {0: "minimal", 1: "minimal"}
+    # #5536: ABWAERTS ab Modell-Regel: Sol low -> minimal, GLM high -> low.
+    assert dict(e.effort_override) == {0: "minimal", 1: "low"}
 
 
 def test_infra_verbraucht_nicht_den_inhalt_topf():
@@ -1328,8 +1327,9 @@ def test_effort_leiter_lehnt_fremden_wert_ab():
 
 
 def test_effort_wert_je_cli_und_richtung():
-    assert es.effort_wert("opencode", 1, "hoch") == "high"
-    assert es.effort_wert("opencode", 1, "runter") == "minimal"
+    # #5536: ohne medium ist die Regel-Startstufe high, nicht low.
+    assert es.effort_wert("opencode", 1, "hoch") == "max"
+    assert es.effort_wert("opencode", 1, "runter") == "low"
     assert es.effort_wert("claude", 1, "hoch") == "xhigh"
     # An den Enden wird geklemmt (sichtbar, kein stiller Sprung ins Nichts).
     assert es.effort_wert("opencode", 9, "hoch") == "max"
@@ -1370,7 +1370,8 @@ def test_effort_pinnt_beide_report_slots_fuer_den_naechsten_lauf():
         (0, "opencode", "openai/gpt-5.6-sol"),
         (1, "opencode", "zai-coding-plan/glm-5.2"),
     ]
-    assert dict(e.effort_override) == {0: "high", 1: "high"}
+    # #5536: Sol startet low, GLM ohne medium high; jeweils eine Sprosse hoch.
+    assert dict(e.effort_override) == {0: "high", 1: "max"}
 
 
 def test_effort_ohne_zwei_report_slots_faellt_laut_statt_noop():
@@ -2369,19 +2370,17 @@ def test_bau_freigabe_filter_laesst_reihenfolge_der_freigegebenen_unveraendert(m
 
 
 def test_bau_freigabe_praedikat_deckt_sich_mit_build():
-    """Drift-Wache: `build.py` bleibt unveraendert und haelt sein eigenes
-    Praedikat (`build._hat_bau_freigabe`, build.py:1189-1191). Die Eskalation
-    darf davon nie abweichen — geprueft ueber JEDES Token der Handliste
-    (`modellkarte._FREIGABEN`), einzeln und alle zusammen, plus leer/fehlend."""
+    """#5536: ein Praedikat statt Gleichlauf zweier Definitionen.
+    Alle Tokens einzeln/zusammen und leer/fehlend bleiben geprueft."""
     import build
     import modellkarte
     faelle = [frozenset()] + [frozenset({t}) for t in modellkarte._FREIGABEN]
     faelle.append(frozenset(modellkarte._FREIGABEN))
     for freigabe in faelle:
-        assert es._hat_bau_freigabe(freigabe) == build._hat_bau_freigabe(
-            {"freigabe": freigabe}), freigabe
-    assert es._hat_bau_freigabe(None) is False
-    assert build._hat_bau_freigabe({}) is False
+        assert es.hat_bau_freigabe(freigabe) == build.hat_bau_freigabe(freigabe), freigabe
+    assert es.hat_bau_freigabe is build.hat_bau_freigabe is modellkarte.hat_bau_freigabe
+    assert es.hat_bau_freigabe(None) is False
+    assert build.hat_bau_freigabe([]) is False
     assert es.BAU_FREIGABEN <= modellkarte._FREIGABEN
 
 

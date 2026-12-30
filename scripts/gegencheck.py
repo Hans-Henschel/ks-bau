@@ -525,35 +525,24 @@ def _blind_ordner_fuer(basis, platz, versuch, cli, model, projekt_json=None):
 # Regelbruch produziert: ein umbenanntes native-eigenes Modell waere als
 # "vermutlich fremd" durchgerutscht.
 # --------------------------------------------------------------------------- #
-MODEL_FAMILIE = (
-    ("gpt", "openai"),
-    ("glm", "zai"),
-    ("sonnet", "anthropic"),
-    ("opus", "anthropic"),
-    ("haiku", "anthropic"),
-    ("kimi", "moonshot"),
-    ("k3", "moonshot"),
-    ("gemini", "google"),
-    ("deepseek", "deepseek"),
-)
+from model_registry import ANBIETER_IST_HERSTELLER, KATALOG_FAMILY_HERSTELLER
 
 #: Native-Schluessel -> bekannte Familie (Eingabe-Validierung, kein Ausschluss).
 #: `opencode:kimi` entfernt (Hans 2026-10-01, KADER H2 — Kimi-Abo beendet):
 #: ein Router-Native auf Kimi wird jetzt schon an der Eingangs-Validierung
 #: abgelehnt (unbekannt), statt erst am toten Konto zu scheitern. Die
-#: Hersteller-Zeilen in `MODEL_FAMILIE` (`kimi`/`k3`) und `familie()` bleiben
-#: als Herkunfts-Daten ohne Wahl-Effekt.
+#: Hersteller-Tabellen in `model_registry.py` bleiben Herkunfts-Daten.
 NATIVE_FAMILIE = {
-    "claude": "anthropic",
-    "opencode:glm": "zai",
-    "opencode:gpt": "openai",
-    "opencode:deepseek": "deepseek",
-    "agy:gemini": "google",
+    "claude": ANBIETER_IST_HERSTELLER["anthropic"],
+    "opencode:glm": ANBIETER_IST_HERSTELLER["zai-coding-plan"],
+    "opencode:gpt": ANBIETER_IST_HERSTELLER["openai"],
+    "opencode:deepseek": ANBIETER_IST_HERSTELLER["deepseek"],
+    "agy:gemini": dict(KATALOG_FAMILY_HERSTELLER)["gemini"],
     #: Router-Native Codex (W-CODEX-NATIVE-FIX-1, Befund 2026-10-18): der
     #: Direkt-CLI-Lauf ueber `codex` ist ein OpenAI-Familien-Weg. Der Schluessel
     #: benennt die IDENTITAETS-Familie fuer die Paarpruefung, KEINE Modell-
     #: Freigabe — die bleibt cards-basiert unveraendert.
-    "codex": "openai",
+    "codex": ANBIETER_IST_HERSTELLER["openai"],
 }
 
 
@@ -563,66 +552,15 @@ def _strip_provider(model):
 
 
 def familie(model):
-    """Modellname -> Anbieter-Familie, oder None (= unbekannt = ABGELEHNT).
-
-    W3/S3.3 (2026-08-06): Gefragt wird ZUERST die belegte Hersteller-Auskunft aus
-    `model_registry` — sie kennt die Anbieter-Konten, die recherchierten
-    Durchreicher-Modelle (je mit Quelle) und dieselben Namens-Anfaenge wie
-    `MODEL_FAMILIE`. Das oeffnet sechs Modelle, die vorher nur deshalb draussen
-    blieben, weil das Praefix `opencode/` den DURCHREICHER benennt und nicht den
-    Hersteller (B16) — `nemotron` · `ling` · `mimo` · `laguna` · `longcat` ·
-    `north`.
-
-    `MODEL_FAMILIE` bleibt als Rueckfall stehen und wird NICHT entfernt: faellt
-    das Modul aus, arbeitet die Fremdheits-Sperre unveraendert weiter. Fuer alle
-    heute verdrahteten Modelle liefern beide Wege dasselbe Ergebnis.
-
-    Unveraendert bleibt die Haerte: ein Name ohne belegten Hersteller ergibt
-    None und wird abgelehnt, NICHT "vermutlich fremd".
-    """
-    ANTWORTETE = False
+    """Nur model_registry.hersteller(): ohne Auskunft unbekannt und abgelehnt."""
     try:
         import model_registry                                 # noqa: PLC0415
-        fam, _quelle = model_registry.hersteller(model)
-        ANTWORTETE = True
-        if fam:
-            return fam
+        return model_registry.hersteller(model)[0]
     except Exception as exc:                                  # noqa: BLE001
-        # Laut, nicht still (Audit-Befund 2026-08-06, B-Punkt): ein
-        # verschluckter Import-Fehler waere genau die stille Ruecknahme, die
-        # dieser Bauschritt abschaffen soll. Nie fatal fuer den laufenden Check.
         sys.stderr.write(
-            "WARNUNG: Hersteller-Auskunft nicht verfuegbar (%s) — Rueckfall auf "
-            "die Praefix-Liste MODEL_FAMILIE.\n" % exc)
-    if ANTWORTETE:
-        # Die Auskunft war da und sagt "nicht belegt". Das ist eine ANTWORT,
-        # kein Ausfall — der Praefix-Rueckfall darf sie nicht ueberstimmen.
-        # Sonst haette ein Stealth-Modell oder ein Durchreicher-Name doch wieder
-        # ueber den Namen eine Familie bekommen (Audit-Befund, C1).
+            "WARNUNG: Hersteller-Auskunft nicht verfuegbar (%s) — "
+            "Familie unbekannt; abgelehnt statt geraten.\n" % exc)
         return None
-    # AUCH IM RUECKFALL WIRD NICHT GERATEN (Audit-Runde 3, A-Blocker, angenommen):
-    # `_strip_provider` schneidet das Praefix ab und liesse `opencode/gpt-x` als
-    # OpenAI durch — beim Ausfall der Hersteller-Auskunft waere die geschlossene
-    # Luecke also wieder offen. Ein Name MIT Praefix wird hier deshalb nur dann
-    # beantwortet, wenn das Praefix selbst der Beleg ist (Anbieter-Konto).
-    # Das traegt auch fuer `agy/`: `agy` ist Durchreicher, nicht Hersteller;
-    # ohne model_registry-Beleg bleibt ein qualifizierter agy-Name unbekannt.
-    roh = str(model or "").strip().lower()
-    if "/" in roh:
-        anbieter = roh.split("/", 1)[0].strip()
-        return {"openai": "openai", "zai-coding-plan": "zai",
-                "kimi-for-coding": "moonshot", "anthropic": "anthropic"}.get(anbieter)
-    # Praefixlose Namen: exakter Alias oder herstellergebundenes `claude-`.
-    # Der ANFANGS-Vergleich aus MODEL_FAMILIE wird hier NICHT mehr benutzt — er
-    # machte `sonnet-junk` zu Anthropic (Audit-Bestaetigungsrunde 2026-08-07).
-    # Die Tabelle bleibt als Beleg-Datenlage stehen, ist aber nicht mehr die
-    # Entscheidungsregel.
-    name = _strip_provider(model)
-    if name in ("sonnet", "opus", "haiku", "fable"):
-        return "anthropic"
-    if name.startswith("claude-") and len(name) > len("claude-"):
-        return "anthropic"
-    return None
 
 
 def konto(model, cli=None):
@@ -782,7 +720,7 @@ def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
         f = familie(model)
         if f is None:
             return False, ("Modell %r (%s) gehoert zu KEINER bekannten Familie "
-                           "(MODEL_FAMILIE) — abgelehnt, nicht als 'fremd' "
+                           "(model_registry.hersteller) — abgelehnt, nicht als 'fremd' "
                            "gewertet" % (model, cli))
         familien.append(f)
     for cli, model in pairing:
@@ -907,7 +845,7 @@ def bau_familie(bau_modell):
     fam = familie(bau_modell)
     if fam is None:
         return None, ("Bau-Modell %r gehoert zu KEINER bekannten Familie "
-                      "(MODEL_FAMILIE) — abgelehnt, nicht als 'kein Bauer' "
+                      "(model_registry.hersteller) — abgelehnt, nicht als 'kein Bauer' "
                       "gewertet" % bau_modell)
     return fam, None
 
@@ -1686,7 +1624,8 @@ def _parse_wechsel_vermerke(werte):
 def _effort_je_slot(pairing, global_effort, slot_effort):
     """Pro Slot den gueltigen Effort-Wert (A3.3).
 
-    Default ist der globale --effort wie heute. Ein Wert, der nicht zur Leiter
+    Default ist die Regel-Stufe des Slot-Modells; ausdrueckliche Werte gewinnen.
+    Ein Wert, der nicht zur Leiter
     der Ziel-CLI passt (eskalation.EFFORT_LEITER), wird ABGELEHNT — nie still
     weggelassen (P0 "keine stillen Limits").
 
@@ -1698,13 +1637,13 @@ def _effort_je_slot(pairing, global_effort, slot_effort):
         if slot >= len(pairing):
             raise ValueError("--effort-slot: Slot %d existiert nicht" % slot)
         werte[slot] = wert
-    if not any(werte):
-        return werte
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     import eskalation  # lazy: bricht den Import-Zyklus
-    for i, (cli, _model) in enumerate(pairing):
-        if werte[i]:
+    for i, (cli, model) in enumerate(pairing):
+        if werte[i] is None:
+            werte[i] = eskalation.regel_denkstufe(cli, model)
+        else:
             eskalation.pruefe_effort(cli, werte[i])
     return werte
 
@@ -4342,22 +4281,24 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         neu = (kandidat.get("cli"), kandidat.get("model"))
         benutzt.add(neu)
         runde_nr += 1
-        # Die Denkstufe des ersetzten Slots wird UEBERNOMMEN, aber gegen die
-        # Leiter der NEUEN CLI geprueft: Claude und OpenCode haben verschiedene
-        # Leitern (eskalation.EFFORT_LEITER). Passt sie nicht, laeuft der Ersatz
-        # mit dem Default — laut gemeldet, nie still weggelassen.
-        effort = efforts[idx] if idx < len(efforts) else None
-        if effort:
+        # Nur ausdrueckliche Werte erben; sonst gilt die eigene Modell-Regel.
+        import eskalation                                    # noqa: PLC0415
+        explizit = _parse_slot_paar(getattr(args, "effort_slot", None), "effort-slot")
+        effort = explizit.get(idx, getattr(args, "effort", None))
+        if getattr(args, "pruef_art", None) == "smoke":
+            effort = None
+        elif effort is None:
+            effort = eskalation.regel_denkstufe(*neu)
+        else:
             try:
-                if str(_HERE) not in sys.path:
-                    sys.path.insert(0, str(_HERE))
-                import eskalation                            # noqa: PLC0415
                 eskalation.pruefe_effort(neu[0], effort)
-            except Exception as exc:                         # noqa: BLE001
+            except ValueError as exc:
                 melder("[gegencheck] HINWEIS: Denkstufe %r passt nicht zur Leiter "
-                       "von %r (%s) — der Ersatz laeuft mit dem Default."
+                       "von %r (%s) — der Ersatz laeuft mit der Regel-Stufe."
                        % (effort, neu[0], exc))
-                effort = None
+                effort = eskalation.regel_denkstufe(*neu)
+        melder("[gegencheck] Denkstufe Slot %d %s/%s: %s"
+               % (idx, neu[0], neu[1], effort if effort is not None else "keine gesendet"))
 
         melder("[gegencheck] WECHSEL: %s/%s faellt aus (%s) -> %s/%s rueckt nach "
                "(Wechsel %d, bis nutzbar oder Kandidatenmenge erschoepft)."
@@ -5127,7 +5068,11 @@ def cmd_check(args, register=None):
 
     # --- A3.3: Effort pro Slot (Default = globaler --effort wie heute) ------
     try:
-        efforts = _effort_je_slot(pairing, args.effort, slot_effort)
+        efforts = ([None] * len(pairing) if getattr(args, "pruef_art", None) == "smoke"
+                   else _effort_je_slot(pairing, args.effort, slot_effort))
+        for i, ((cli, model), effort) in enumerate(zip(pairing, efforts)):
+            sys.stderr.write("[gegencheck] Denkstufe Slot %d %s/%s: %s\n"
+                             % (i, cli, model, effort if effort is not None else "keine gesendet"))
     except ValueError as exc:
         sys.stderr.write("FEHLER (Denkstufe): %s\n" % exc)
         return EX_RUN_ERROR

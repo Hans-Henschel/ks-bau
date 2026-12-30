@@ -606,10 +606,10 @@ def test_rueckfall_raet_nicht_bei_ausfall(monkeypatch):
     monkeypatch.setattr(mr, "hersteller", kaputt)
     assert gc.familie("opencode/gpt-unbelegt") is None
     assert gc.familie("opencode/big-pickle") is None
-    # Und der Rueckfall traegt weiter, wo das Praefix selbst der Beleg ist:
-    assert gc.familie("openai/gpt-5.6-sol") == "openai"
-    assert gc.familie("zai-coding-plan/glm-5.2") == "zai"
-    assert gc.familie("sonnet") == "anthropic"
+    # #5536: ohne die einzige Auskunft bleibt auch ein Anbieter-Konto unbekannt.
+    assert gc.familie("openai/gpt-5.6-sol") is None
+    assert gc.familie("zai-coding-plan/glm-5.2") is None
+    assert gc.familie("sonnet") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -650,8 +650,9 @@ def test_rueckfall_raet_auch_bei_alias_aehnlichen_namen_nicht(monkeypatch):
     monkeypatch.setattr(mr, "hersteller", kaputt)
     assert gc.familie("sonnet-junk") is None
     assert gc.familie("/sonnet") is None
-    assert gc.familie("sonnet") == "anthropic"
-    assert gc.familie("claude-opus-5") == "anthropic"
+    # #5536: auch echte Aliase duerfen die ausgefallene Auskunft nicht ersetzen.
+    assert gc.familie("sonnet") is None
+    assert gc.familie("claude-opus-5") is None
 
 
 # --------------------------------------------------------------------------- #

@@ -155,9 +155,13 @@ def einzweck_modelle() -> list[dict]:
 # Bau-Freigabe (SYS-HELFER-FREIGABE-01 B.1/B.2) — Leser, keine neue Freigabe
 # --------------------------------------------------------------------------- #
 
-#: Tokens, die ein Modell zum Bauen freigeben. Dieselbe Menge wie
-#: eskalation.BAU_FREIGABEN und build._hat_bau_freigabe.
-_BAU_FREIGABEN = frozenset({"bau", "bau-aufsicht"})
+#: Einzige Definition der Tokens, die ein Modell zum Bauen freigeben.
+BAU_FREIGABEN = frozenset({"bau", "bau-aufsicht"})
+
+
+def hat_bau_freigabe(freigabe):
+    """Menge, Liste oder None aus der Karte: nur ausdrueckliche Bau-Tokens."""
+    return bool(BAU_FREIGABEN.intersection(freigabe if freigabe is not None else ()))
 
 #: Messfakt, keine Freigabe: Alias-Ziele stehen ausschliesslich in Tabelle B.
 #: Gemessen auf zwei Wegen: Helfer-Laufprotokoll und CLI-`modelUsage` (#5536).
@@ -173,14 +177,14 @@ def bau_freigegeben(cli, model) -> bool:
     urteil = kategorie_quelle().get((cli, model))
     if urteil is None:
         return False
-    return bool(urteil["freigabe"] & _BAU_FREIGABEN)
+    return hat_bau_freigabe(urteil["freigabe"])
 
 
 def bau_freigegebene() -> list:
     """Alle Bauer als [(cli, model)] in der Reihenfolge der Karte."""
     return [(cli, model)
             for (cli, model), urteil in kategorie_quelle().items()
-            if urteil["freigabe"] & _BAU_FREIGABEN]
+            if hat_bau_freigabe(urteil["freigabe"])]
 
 
 def routing_freigegebene() -> list:

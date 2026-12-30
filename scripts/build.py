@@ -1620,9 +1620,7 @@ def mainfolder_error(path, label):
     return ""
 
 
-def _hat_bau_freigabe(eintrag):
-    """Nur ausdrueckliche Bau-Freigaben der gemeinsamen Modellkarte zaehlen."""
-    return bool({"bau", "bau-aufsicht"} & set(eintrag.get("freigabe", ())))
+from modellkarte import hat_bau_freigabe
 
 
 def _bau_karte(melder=None):
@@ -1734,7 +1732,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         pool = [k for k in kand if k.get("cli") in SCHREIBFAEHIGE_CLIS]  # Bau-Filter, KEIN cli-Vorzug
         # Freigabe-Filter: ohne Karten-Eintrag keine Bau-Erlaubnis.
         geeignet = [k for k in pool
-                    if _hat_bau_freigabe(karte.get((k.get("cli"), k.get("model")), {}))]
+                    if hat_bau_freigabe(karte.get((k.get("cli"), k.get("model")), {}).get("freigabe"))]
         if ausschluss is not None and (not rueckkehr or ausschluss[0] == AUSSCHLUSS_ART_MODELL):
             art, a_cli, a_modell = ausschluss
             # #5420: beide Seiten ueber den Startnamen, sonst kaeme Neon unter einem
@@ -2080,7 +2078,7 @@ def _bau_vorlauf(args):
             eintrag = _bau_karte().get((args.cli, args.model), {})
             freigabe = eintrag.get("freigabe", frozenset())
             args.bau_freigabe = ",".join(sorted(freigabe)) if freigabe else "—"
-            erlaubt = _hat_bau_freigabe(eintrag)
+            erlaubt = hat_bau_freigabe(eintrag.get("freigabe"))
         except Exception as exc:  # noqa: BLE001 — defekte Karte nie als erlaubt deuten
             sys.stderr.write("FEHLER: Bau-Freigabe nicht lesbar (%s: %s) -> kein Modell-Lauf.\n"
                              % (type(exc).__name__, exc))

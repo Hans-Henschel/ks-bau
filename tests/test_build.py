@@ -1476,7 +1476,8 @@ def test_x14_bau_karte_liest_echte_handliste_nicht_claude_only():
     nicht."""
     karte = build._bau_karte()
     geeignet = [(cli, model, v["basismodell"])
-                for (cli, model), v in karte.items() if build._hat_bau_freigabe(v)]
+                # #5536: das gemeinsame Praedikat nimmt nur Freigabe-Tokens.
+                for (cli, model), v in karte.items() if build.hat_bau_freigabe(v["freigabe"])]
     assert geeignet, "keine Bau-Modelle in der Handliste"
     basismodelle = {b for _c, _m, b in geeignet}
     # Mind. ein Nicht-Claude-Basismodell (Fremd) UND mind. ein Claude.
