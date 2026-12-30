@@ -194,7 +194,9 @@ def _gh(args, zeit, eingabe=None):
     except subprocess.TimeoutExpired:
         return None, _GH_ZEITUEBERSCHREITUNG % zeit
     except FileNotFoundError as exc:
-        return None, GhGrund("gh nicht startbar: %s" % exc, "gh fehlt")
+        grund = "gh nicht startbar: %s" % exc
+        # Ein fehlender Arbeitsordner wirft dieselbe Ausnahme, gh ist dann nicht "weg".
+        return None, GhGrund(grund, "gh fehlt") if os.path.isdir(wm.gh_ordner(SKRIPTE)) else grund
     except (OSError, ValueError) as exc:
         return None, "gh nicht startbar: %s" % exc
     if p.returncode != 0:

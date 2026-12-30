@@ -768,3 +768,50 @@ def test_konto_im_lauf_leer_zieht_keine_reserve(welt, lauf, monkeypatch):
     code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, karte=karte, kontingent=leer)
     assert code == gc.EX_GO and FREMD_NUR_RESERVE not in aufrufe, err
     assert _arten(bericht) == ["frischer Lauf"]
+
+
+# --- Audit-Nachbesserung: Wechsel loesen, leeres Konto, fehlender gh-Ordner ----
+def test_eingesprungener_pruefer_wird_neu_gezogen(monkeypatch):
+    # `platz`-Name im Pin, Startname im Vermerk (#5420).
+    pin = "agy/gemini-4-neon-medium"
+    start = mr.startname(pin, aufgabe="pruefung")
+    findings = [dict(cli=c, model=m, adapter_exit=0, returncode=0, verdict="NO-GO")
+                for c, m in (("claude", OPUS), ("agy", start))]
+    report = {"findings": findings, "familien_gelockert": {"herkunft": "Tafel", "plaetze": [
+        {"platz": 0, "modell": "claude/" + OPUS, "art": "gleiche Familie"},
+        {"platz": 1, "modell": "agy/" + start, "art": "gleiche Familie"}]}}
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **kw: types.SimpleNamespace(
+        returncode=2, stdout=json.dumps(report), stderr=""))
+    state = {"welle_id": "TEST-familien", "set_id": "ticket-6085", "native": "claude",
+             "build_model": "some-model", "prompt_file": str(_REPO / "AGENTS.md"),
+             # Platz 0 hat der Aufrufer festgelegt, Platz 1 die Eskalation.
+             "pruefer_override": [(0, "claude", OPUS), (1, "agy", pin)],
+             "wechsel_vermerk": [{"slot": 1, "ersetzt": {"cli": "opencode", "model": DSF},
+                                  "ersatz": {"cli": "agy", "model": start}, "grund": "x"}]}
+    assert gp.pruefen_node(state)["pruefer_override"] == [(0, "claude", OPUS)]
+
+
+def test_eskalation_achtet_leeres_konto(welt, monkeypatch):
+    # Platz 0: Modell nicht im Abo; der andere Lauf: Konto `openai` leer. Terra haengt daran.
+    karte = _karte(("opencode", TERRA), ("opencode", SOL), ("claude", SONNET))
+    monkeypatch.setattr(gc, "_pruefkarte", lambda karte_fn=None: karte)
+    monkeypatch.setattr(gc, "kandidaten_pruefer", lambda native, **kw: [
+        {"cli": "opencode", "model": TERRA, "familie": "openai"}])
+    welt.tickets[TICKET] = ["Halte-Tafel: familien=aus"]
+    state, report = _wechsel_lage((SONNET, "claude", 1), (SOL, "opencode", 0))
+    report["verworfene_befunde"] = [{
+        "cli": "opencode", "model": SOL, "adapter_exit": 1, "returncode": 1, "verdict": None,
+        "abbruch_grund": "kontingent_erschoepft", "strukturierter_fehler": True,
+        "strukturierter_fehler_art": "provider",
+        "strukturierter_fehler_text": "You've hit your usage limit"}]
+    assert gc._ist_ersetzbar(report["verworfene_befunde"][0])[1] == "konto"
+    entscheidung = es.entscheide(state, report, "pruefung", jetzt=1001.0)
+    assert TERRA not in [m for _i, _c, m in entscheidung.pruefer_override or []], entscheidung.grund
+
+
+def test_fehlender_gh_ordner_ist_nicht_gh_fehlt(welt, monkeypatch, tmp_path):
+    import welle_merge
+
+    welt.alle("fehlt")  # ein fehlender Arbeitsordner meldet sich ebenso mit FileNotFoundError
+    monkeypatch.setenv(welle_merge.GH_ORDNER_ENV, str(tmp_path / "weg"))
+    assert ht.familien_stellung(TICKET)[:2] == ("an", "Grundstellung")

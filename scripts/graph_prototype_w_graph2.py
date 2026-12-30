@@ -2682,9 +2682,18 @@ def pruefen_node(state: GraphState) -> dict:
     if (result.returncode in (0, 1, 2, 4) and not report.get("parse_fehler")
             and report.get("findings")):
         # #6085: Plaetze mit gleicher Familie nicht festhalten, die naechste Runde
-        # zieht sie neu.
+        # zieht sie neu; auch einen dort von der Eskalation eingewechselten Pruefer.
         gelockert = {p["platz"] for p in
                      (report.get("familien_gelockert") or {}).get("plaetze", [])}
+        # Der Vermerk nennt den Startnamen, der Pin ggf. den Platz-Namen (#5420).
+        eingewechselt = [(v["slot"], v["ersatz"]["cli"], v["ersatz"]["model"])
+                         for v in state.get("wechsel_vermerk") or []
+                         if v["slot"] in gelockert and v.get("herkunft") != "vorrunde"]
+        bleibt = [(i, c, m) for i, c, m in overrides if not {
+            (int(i), c, m), (int(i), c, model_registry.startname(m, aufgabe="pruefung"))
+        } & set(eingewechselt)]
+        if len(bleibt) != len(overrides):
+            updates["pruefer_override"] = bleibt
         updates["pruefer_paar_fest"] = [
             # #5420: der Pin traegt den Rotations-Platz, wenn der Befund ihn nennt.
             (slot, f["cli"], f.get("platz") or f["model"])

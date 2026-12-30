@@ -2839,7 +2839,10 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                             if isinstance(f, dict) and f.get("cli") and f.get("model")]
 
             def _auffuellen():
-                pool = [k for k in geholt if not _ist_ausgefallen(k, *alt)]
+                leer = {gegencheck.konto(f["model"], cli=f["cli"]) for f in befunde_alle
+                        if gegencheck._ist_ersetzbar(f)[:2] == (True, "konto")} - {""}
+                pool = [k for k in geholt if not _ist_ausgefallen(k, *alt)
+                        and gegencheck.konto(k["model"], cli=k["cli"]) not in leer]
                 return pool, gegencheck.fuelle_familien(
                     native_key, {i: s for i, s in enumerate(slots) if i != ziel_slot},
                     len(slots), pool, karte, bau_modell=bau_modell,
