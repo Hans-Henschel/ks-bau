@@ -84,7 +84,7 @@ class FakeIO:
             return f"merge_queue:\n  max_parallel_checks: {n}\nqueue_rules: []\n"
         if args[:2] == ["git", "merge-base"]:
             return "c" * 40
-        if args[:2] == ["git", "diff"]:
+        if args[:3] == ["git", "--no-optional-locks", "diff"]:
             return ".mergify.yml\0"
         if args[:2] == ["gh", "api"]:
             if self.open_an:

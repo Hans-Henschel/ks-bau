@@ -104,7 +104,8 @@ def nur_umstellung_pruefen(io, main, kopf, ziel):
     """Das Pruefweg-Label bekommt nur ein Antrag, der gegenueber der gemeinsamen Basis mit `main` allein die Zeile
     max_parallel_checks in .mergify.yml auf `ziel` stellt; sonst BurstFehler mit Dateiliste."""
     basis = io.run(["git", "merge-base", main, kopf]).strip()
-    namen = io.run(["git", "diff", "--name-only", "--no-renames", "-z", basis, kopf]).split("\0")
+    namen = io.run(["git", "--no-optional-locks", "diff", "--name-only", "--no-renames", "-z",
+                    basis, kopf]).split("\0")
     dateien = [n for n in namen if n]
     if dateien == [".mergify.yml"]:
         soll = re.sub(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$",

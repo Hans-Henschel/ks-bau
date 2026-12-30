@@ -5150,7 +5150,16 @@ def _abschluss_option(nr, res, stand, ticket_repo, projekt_repo, stellung="an"):
     print("  gh issue close %s --repo %s --comment %s" % (nr, bau_repo, link))
 
 
-def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_grund=None, **kw):
+def _pruefweg_label_abnehmen(wm, repo, nummer):
+    """Nach einer gescheiterten Landung geht das Pruefweg-Label wieder ab; scheitert das, laut melden."""
+    fehler = wm.labels_setzen(repo, nummer, (), (wm.PRUEFWEG_LABEL,))
+    if fehler:
+        print(("WARNUNG Label %s an PR #%s nicht abgenommen, bitte von Hand abnehmen: %s"
+               % (wm.PRUEFWEG_LABEL, nummer, fehler)).encode("cp1252", "backslashreplace").decode("cp1252"),
+              file=sys.stderr, flush=True)
+
+
+def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_grund=None, antrag=None, **kw):
     """GL-5: Vortest-Vorpruefung und Ausreihen im Landen-Weg; `welle_merge.pr_landen` bleibt
     unveraendert (W-ABBAU-3, Beispiel 2). Die Vorpruefung braucht den PR (er entsteht erst in
     `pr_landen`), darum haengt sie als Vorstufe am Einreihen: `wm._pr_einreihen` wird nur fuer
@@ -5163,7 +5172,9 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     nur fuer diesen Aufruf umhuellt — `unbekannt` wird hier gemerkt und `pr_landen`
     als `tot` durchgereicht (alter Pfad); nach `pr_landen` wird der unbekannte
     Stand als eigene `PrLandung` mit `stand_unbekannt=True` zurueckgegeben, ohne
-    Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr)."""
+    Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr).
+    Endet der Lauf mit vermerktem `pruefweg_grund` blockiert, geht das Pruefweg-Label wieder ab (`antrag`: Nummer
+    eines schon vorhandenen PR); bei unbekanntem Stand bleibt es."""
     vorpruefung = {}
     unbekannt = {}
     einreihen = wm._pr_einreihen
@@ -5196,6 +5207,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     # kein Fetch, kein Push bei gesetztem/unbestimmbarem Schalter.
     schalter = wm._haupt_kern_schalter(hauptordner)
     if schalter:
+        if pruefweg_grund is not None and antrag:
+            _pruefweg_label_abnehmen(wm, repo, antrag)
         return wm.PrLandung("BLOCKED", schalter)
     wm._pr_einreihen = einreihen_nach_vortest
     wm._warteschlange_abwarten = beobachtung_merken
@@ -5205,6 +5218,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
         wm._pr_einreihen = einreihen
         wm._warteschlange_abwarten = beobachtung
     if vorpruefung:
+        if pruefweg_grund is not None:
+            _pruefweg_label_abnehmen(wm, repo, vorpruefung["nummer"])
         return wm.PrLandung("BLOCKED", "%s — PR #%s bleibt offen, main unberuehrt"
                             % (vorpruefung["grund"], vorpruefung["nummer"]), vorpruefung["nummer"],
                             kopf=commit)
@@ -5221,6 +5236,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
                             stand_unbekannt=True)
     if res.status == "BLOCKED" and res.merge_gestartet:
         wm._vortest_ausreihen(repo, res.pr)
+    if res.status == "BLOCKED" and pruefweg_grund is not None and (res.pr or antrag):
+        _pruefweg_label_abnehmen(wm, repo, res.pr or antrag)
     return res
 
 
@@ -5620,7 +5637,7 @@ def _cmd_landen(args, lauf):
         dateien = [p for p in diff.stdout.split("\0") if p]
         praxis_art = "papier" if dateien and all(p.endswith(".md") for p in dateien) else "code"
     res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit, pruefweg_grund=vermerkt,
-                                 titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
+                                 antrag=pr["number"] if pr else None, titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
     print("[landen] %s: %s" % (res.status, res.message))
     if "seiten" in lauf and res.status == "INDETERMINATE":
         lauf["seiten"][ziel.rolle] = "UNBESTIMMT"

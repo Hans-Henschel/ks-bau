@@ -130,12 +130,21 @@ def test_pruefweg_dateien(tmp_path):
         wm.pruefweg_dateien(str(repo), "HEAD")
 
 
+def _kopf_antwort(kopf):
+    if kopf is None:
+        return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502: Bad Gateway")
+    return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": kopf}), stderr="")
+
+
 class Welt:
     """Echter `_cmd_landen` und echtes `_pr_landen_mit_vortest`; `spur` haelt die Wirkungen nach aussen."""
 
     def __init__(self, tmp_path, monkeypatch, *, pruefdatei=True):
         self.spur = []
-        self.vortest_grund = self.label_grund = ""
+        self.vortest_grund = self.label_grund = self.einreihen_grund = self.label_weg_grund = ""
+        self.ausgang = ("merged", "ok")
+        # Antworten auf die Kopf-Abfrage des Antrags, der Reihe nach; None = Fehler; leer = HEAD.
+        self.koepfe = []
         self.kommentar_ok = True
         self.beim_vortest = lambda: None
         self.repo = _repo(tmp_path / "code")
@@ -173,9 +182,16 @@ class Welt:
         mp(wm, "_vortest_vorpruefung", self._vortest)
         mp(wm, "_pr_einreihen", self._einreihen)
         mp(wm, "labels_setzen", self._labels)
-        mp(wm, "_vortest_ausreihen", lambda *a: None)
+        mp(wm, "_vortest_ausreihen", lambda *a: self.spur.append(("ausreihen",)))
+        mp(wm, "_warteschlange_abwarten", lambda *a, **k: self.ausgang)
         mp(wm, "pr_landen", self._pr_landen)
-        mp(wm, "_gh", lambda args, cwd: pytest.fail("unerwarteter gh-Aufruf: %r" % (args,)))
+        mp(wm, "_gh", self._gh)
+
+    def _gh(self, args, cwd):
+        if args[:2] != ["pr", "view"] or args[-1] != "headRefOid":
+            pytest.fail("unerwarteter gh-Aufruf: %r" % (args,))
+        kopf = self.koepfe.pop(0) if self.koepfe else _git(self.repo, "rev-parse", "HEAD")
+        return _kopf_antwort(kopf)
 
     def _kommentar(self, nr, text, **kw):
         if text != "Landung":
@@ -189,17 +205,20 @@ class Welt:
 
     def _labels(self, repo, nummer, add=(), entfernen=(), *, gh=None):
         self.spur.append(("label", tuple(add)) if add else ("label_weg", tuple(entfernen)))
-        return self.label_grund
+        return self.label_weg_grund if entfernen and self.label_weg_grund else self.label_grund
 
     def _einreihen(self, repo, nummer, kopf, gh=None):
         self.spur.append(("einreihen",))
-        return ""
+        return self.einreihen_grund
 
     def _pr_landen(self, repo, hauptordner, zweig, commit, **kw):
         self.spur.append(("push",))
         grund = wm._pr_einreihen(repo, "7", commit)
         if grund:
             return wm.PrLandung("BLOCKED", grund, "7")
+        ende, ende_grund = wm._warteschlange_abwarten(repo, "7", commit)
+        if ende != "merged":
+            return wm.PrLandung("BLOCKED", ende_grund, "7", merge_gestartet=True)
         return wm.PrLandung("LANDED", "ok", "7")
 
     def landen(self, pruefweg=None, probe=False):
@@ -244,8 +263,8 @@ def test_mit_schalter_kommentar_vor_label(tmp_path, monkeypatch):
 
     for name, wert, erwartet in (
             ("kommentar_ok", False, ["kommentar"]),
-            ("vortest_grund", "gescheitert", ["kommentar", "push", "vortest"]),
-            ("label_grund", "gescheitert", ["kommentar", "push", "vortest", "label"])):
+            ("vortest_grund", "gescheitert", ["kommentar", "push", "vortest", "label_weg"]),
+            ("label_grund", "gescheitert", ["kommentar", "push", "vortest", "label", "label_weg"])):
         welt.spur.clear()
         welt.kommentar_ok, welt.vortest_grund, welt.label_grund = True, "", ""
         setattr(welt, name, wert)
@@ -344,6 +363,13 @@ def test_label_nur_mit_grund(tmp_path, monkeypatch):
     assert wm.pruefweg_freigeben(repo, "7", "HEAD", GRUND) == ""
     assert welt.spur == [("label", (wm.PRUEFWEG_LABEL,))]
 
+    # Ein Repo ohne die Regel bleibt unberuehrt: auch ein nicht erreichbares `origin` haelt nicht an.
+    for name, mergify, leer in (("ohne_datei", None, True), ("ohne_regel", "queue_rules: []\n", True),
+                                ("mit_regel", MERGIFY, False)):
+        anderes = _repo(tmp_path / name, mergify)
+        _git(anderes, "remote", "set-url", "origin", str(tmp_path / "fehlt"))
+        assert (wm.pruefweg_freigeben(str(anderes), "7", "HEAD", None) == "") is leer, name
+
 
 def _main_aendern(repo, ordner, muster):
     """Waehrend des Wartens bekommt `main` am Fern-Ort eine weitere `-files`-Zeile."""
@@ -436,6 +462,7 @@ def test_burst_antrag_bekommt_das_label(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ks_burst.welle_merge, "_vortest_vorpruefung", lambda *a: "")
     monkeypatch.setattr(ks_burst.welle_merge, "labels_setzen", labels)
+    monkeypatch.setattr(ks_burst.welle_merge, "_gh", lambda args, cwd: _kopf_antwort(kopf))
 
     def offen():
         # Vorhandener Antrag: sein Kopf liegt nicht sicher oertlich vor.
@@ -481,7 +508,7 @@ def test_burst_label_nur_fuer_die_eigene_aenderung(tmp_path, monkeypatch):
 
         def run(self, args, *, input=None):
             # Die Antrags-Pruefung liest echtes Git; `main_stand` (Stand "aaa...") bleibt bei der Attrappe.
-            if args[:2] in (["git", "merge-base"], ["git", "diff"]) or (
+            if args[:2] == ["git", "merge-base"] or args[:3] == ["git", "--no-optional-locks", "diff"] or (
                     args[:2] == ["git", "show"] and not args[2].startswith("a" * 40)):
                 echt = ["origin/main" if a == "a" * 40 else a for a in args[1:]]
                 return ks_burst.IO().run(["git", "-C", str(repo), *echt])
@@ -493,6 +520,8 @@ def test_burst_label_nur_fuer_die_eigene_aenderung(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ks_burst.welle_merge, "_vortest_vorpruefung", lambda *a: spur.append("vortest") or "")
     monkeypatch.setattr(ks_burst.welle_merge, "labels_setzen", lambda *a, **k: spur.append("label") or "")
+
+    monkeypatch.setattr(ks_burst.welle_merge, "_gh", lambda args, cwd: _kopf_antwort(nur_zeile))
 
     def offen(kopf):
         io = IO(weg="burst", root=repo)
@@ -515,8 +544,8 @@ def test_antrag_nicht_lesbar_haelt_an(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
     monkeypatch.setattr(ts, "_pr_lesen", lesen)
     antwort = []
-    monkeypatch.setattr(wm, "_gh", lambda args, cwd: SimpleNamespace(
-        returncode=antwort[0], stdout=antwort[1], stderr=antwort[2]))
+    monkeypatch.setattr(wm, "_gh", lambda args, cwd: welt._gh(args, cwd) if args[-1] == "headRefOid"
+                        else SimpleNamespace(returncode=antwort[0], stdout=antwort[1], stderr=antwort[2]))
 
     for rc, stdout, stderr, grund in ((1, "", "HTTP 502: Bad Gateway", "HTTP 502"),
                                       (0, "<html>", "", "kein JSON")):
@@ -534,3 +563,72 @@ def test_antrag_nicht_lesbar_haelt_an(tmp_path, monkeypatch, capsys):
     antwort[:] = [1, "", 'no pull requests found for branch "%s"' % ZWEIG]
     assert welt.landen(pruefweg=GRUND) == 0
     assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]
+
+
+def test_label_nur_am_geprueften_kopf(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    repo = str(welt.repo)
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    fremd = "f" * 40
+    setzen, ab = ("label", (wm.PRUEFWEG_LABEL,)), ("label_weg", (wm.PRUEFWEG_LABEL,))
+
+    for name, koepfe, spur, grund in (
+            ("vorher_anders", [fremd], [], fremd[:12]),
+            ("vorher_unlesbar", [None], [], "HTTP 502"),
+            ("nachher_anders", [kopf, fremd], [setzen, ab], fremd[:12]),
+            ("nachher_unlesbar", [kopf, None], [setzen, ab], "HTTP 502")):
+        welt.spur.clear()
+        welt.koepfe = list(koepfe)
+        assert grund in wm.pruefweg_freigeben(repo, "7", kopf, GRUND), name
+        assert welt.spur == spur, name
+
+    welt.spur.clear()
+    assert wm.pruefweg_freigeben(repo, "7", kopf, GRUND) == ""
+    assert welt.spur == [setzen]
+
+    # Im Lande-Lauf: nicht einreihen.
+    welt.spur.clear()
+    welt.koepfe = [fremd]
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert welt.arten() == ["kommentar", "push", "vortest", "label_weg"]
+    assert fremd[:12] in capsys.readouterr().out
+
+
+def test_label_faellt_nach_gescheiterter_landung(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    bis_einreihen = ["kommentar", "push", "vortest", "label", "einreihen"]
+    ab = ("label_weg", (wm.PRUEFWEG_LABEL,))
+
+    welt.einreihen_grund = "Einreihen gescheitert"
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert welt.arten() == bis_einreihen + ["label_weg"] and welt.spur[-1] == ab
+
+    # Aus der Schlange genommen: erst ausreihen, dann das Label abnehmen.
+    welt.spur.clear()
+    welt.einreihen_grund, welt.ausgang = "", ("raus", "Pruefung rot")
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert welt.arten() == bis_einreihen + ["ausreihen", "label_weg"] and welt.spur[-1] == ab
+
+    # Stand unbekannt: der Antrag bleibt in der Schlange, das Label auch.
+    welt.spur.clear()
+    welt.ausgang = ("unbekannt", "Abfrage gescheitert")
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert welt.arten() == bis_einreihen
+
+    # Scheitert das Abnehmen, steht das auf stderr.
+    welt.spur.clear()
+    welt.ausgang, welt.label_weg_grund = ("raus", "Pruefung rot"), "abgelehnt"
+    capsys.readouterr()
+    assert welt.landen(pruefweg=GRUND) == 2
+    err = capsys.readouterr().err
+    assert wm.PRUEFWEG_LABEL in err and "abgelehnt" in err
+
+    # Behaltenes Label und Abbruch, bevor der Lauf die Antrags-Nummer kennt.
+    welt.spur.clear()
+    welt.label_weg_grund = ""
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: {"number": "7", "labels": [wm.PRUEFWEG_LABEL], "kopf": kopf})
+    monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: wm.PrLandung("BLOCKED", "Zweig-Push gescheitert"))
+    assert welt.landen(pruefweg=GRUND) == 2
+    # Danach folgen nur noch die Halt-Marken.
+    assert welt.arten()[:2] == ["kommentar", "label_weg"] and welt.spur[1] == ab

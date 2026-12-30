@@ -1181,20 +1181,20 @@ def pruefweg_grund_fehler(grund: str) -> str:
     return ""
 
 
-def pruefweg_dateien(repo: str, commit: str) -> list[str]:
-    """Dateien von `commit` gegenueber origin/main, die eine `-files ~=`-Zeile der `.mergify.yml` auf origin/main
-    treffen (dort gilt die Regel). Keine Regel-Datei, keine Bedingung `label = ks-pruefweg` oder kein Muster: leer.
-    Alte Pfade von Umbenennungen und Loeschungen zaehlen mit."""
-    def lesen(*args):
-        lauf = _git(list(args), cwd=repo)
-        if lauf.returncode != 0:
-            raise PruefwegUnlesbar(f"git {' '.join(args)} gescheitert: {gekappt(lauf.stderr.strip(), 300)}")
-        return lauf.stdout
+def _pruefweg_lesen(repo: str, *args: str) -> str:
+    lauf = _git(list(args), cwd=repo)
+    if lauf.returncode != 0:
+        raise PruefwegUnlesbar(f"git {' '.join(args)} gescheitert: {gekappt(lauf.stderr.strip(), 300)}")
+    return lauf.stdout
 
-    lesen("rev-parse", "--verify", "origin/main^{commit}")
-    if not lesen("ls-tree", "--name-only", "origin/main", "--", ".mergify.yml").strip():
+
+def _pruefweg_muster(repo: str) -> list[re.Pattern]:
+    """Die `-files ~=`-Muster der `.mergify.yml` auf dem oertlichen origin/main. Keine Regel-Datei, keine Bedingung
+    `label = ks-pruefweg` oder kein Muster: leer."""
+    _pruefweg_lesen(repo, "rev-parse", "--verify", "origin/main^{commit}")
+    if not _pruefweg_lesen(repo, "ls-tree", "--name-only", "origin/main", "--", ".mergify.yml").strip():
         return []
-    zeilen = [zeile.strip() for zeile in lesen("show", "origin/main:.mergify.yml").splitlines()]
+    zeilen = [zeile.strip() for zeile in _pruefweg_lesen(repo, "show", "origin/main:.mergify.yml").splitlines()]
     # Ohne die Label-Bedingung sind `-files`-Zeilen eigene Regeln des Repos.
     bedingung = r"""-\s+(['"]?)label\s*=\s*%s\1(?:\s+#.*)?""" % re.escape(PRUEFWEG_LABEL)
     if not any(re.fullmatch(bedingung, inhalt) for inhalt in zeilen):
@@ -1210,20 +1210,47 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
             muster.append(re.compile(treffer.group(2)))
         except re.error as exc:
             raise PruefwegUnlesbar(f"Muster in .mergify.yml nicht lesbar: {inhalt} ({exc})") from exc
+    return muster
+
+
+def pruefweg_dateien(repo: str, commit: str) -> list[str]:
+    """Dateien von `commit` gegenueber origin/main, die eine `-files ~=`-Zeile der `.mergify.yml` auf origin/main
+    treffen (dort gilt die Regel). Ohne Muster: leer. Alte Pfade von Umbenennungen und Loeschungen zaehlen mit."""
+    muster = _pruefweg_muster(repo)
     if not muster:
         return []
-    namen = lesen("diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}").split("\0")
+    namen = _pruefweg_lesen(repo, "diff", "--name-only", "--no-renames", "-z", f"origin/main...{commit}").split("\0")
     return sorted(n for n in namen if n and any(m.search(n) for m in muster))
+
+
+def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh) -> str:
+    """Leer = der Antrag steht auf `commit`, sonst der Grund."""
+    soll = _oid(repo, f"{commit}^{{commit}}")
+    if not soll:
+        return f"Commit {commit} nicht lesbar"
+    out = _gh_ueber(_gh if gh is None else gh, ["pr", "view", nummer, "--json", "headRefOid"], repo)
+    if out.returncode != 0:
+        return f"Kopf von PR #{nummer} nicht lesbar: {gekappt(out.stderr.strip(), 200)}"
+    try:
+        kopf = json.loads(out.stdout)["headRefOid"]
+    except (ValueError, KeyError, TypeError):
+        return f"Kopf von PR #{nummer} nicht lesbar: Antwort ohne headRefOid"
+    if kopf != soll:
+        return f"PR #{nummer} steht auf {str(kopf)[:12]}, geprueft ist {soll[:12]}"
+    return ""
 
 
 def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *, gh=None) -> str:
     """Urteil unmittelbar vor dem Einreihen, gegen das hier geholte origin/main; einzige Stelle, die PRUEFWEG_LABEL
-    setzt. `grund` ist der bereits vermerkte Grund (`landen`: Kommentar am Ticket), None = keiner vermerkt.
+    setzt, und nur, wenn der Antrag vor und nach dem Setzen auf `commit` steht. `grund` ist der bereits vermerkte
+    Grund (`landen`: Kommentar am Ticket), None = keiner vermerkt. Repos ohne die Regel bleiben unberuehrt.
     Leer = nichts zu melden, sonst der Grund, nicht einzureihen."""
-    holen = _git(["fetch", "origin", "main"], cwd=repo)
-    if holen.returncode != 0:
-        return f"fetch origin main gescheitert: {gekappt(holen.stderr.strip(), 300)}"
     try:
+        if not _pruefweg_muster(repo):
+            return ""
+        holen = _git(["fetch", "origin", "main"], cwd=repo)
+        if holen.returncode != 0:
+            return f"fetch origin main gescheitert: {gekappt(holen.stderr.strip(), 300)}"
         dateien = pruefweg_dateien(repo, commit)
     except PruefwegUnlesbar as exc:
         return str(exc)
@@ -1233,7 +1260,18 @@ def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *
         return (f"Aenderungen an den Pruefungen brauchen das Label {PRUEFWEG_LABEL} und einen vermerkten Grund "
                 f"({', '.join(dateien)}); erneut mit `landen --pruefweg \"{PRUEFWEG_PLATZHALTER}\"`"
                 ).encode("cp1252", "backslashreplace").decode("cp1252")
-    return labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
+    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh)
+    if fehler:
+        return fehler
+    fehler = labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
+    if fehler:
+        return fehler
+    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh)
+    if fehler:
+        ab = labels_setzen(repo, nummer, (), (PRUEFWEG_LABEL,), gh=gh)
+        if ab:
+            fehler += f"; Label {PRUEFWEG_LABEL} nicht abgenommen: {ab}"
+    return fehler
 
 
 def labels_setzen(repo: str, nummer: str, add: Sequence[str] = (),
