@@ -843,3 +843,63 @@ def test_lage_nennt_gescheiterte_kinder(welt, capsys):
     welt.weiter(hz.KEINE_SITZUNG_FENSTER_S + 1)
     assert hz.main(["lage"]) == 0
     assert "#201" not in capsys.readouterr().out.split("Kind-Weg", 1)[1]
+
+
+# ---------------------------------------------------------------- Runde 9
+
+
+def test_kind_menge_liest_beide_orte_und_meldet_doppelten_ordner(welt, monkeypatch, tmp_path, capsys):
+    ort = tmp_path / "ort"
+    alt, neu = ort / hz.DACH_IM_ORT, ort / hz.CODE_ORDNER
+    monkeypatch.delenv("KS_WORKTREES_ROOT")
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(ort))
+    for nr, ordner in ((201, neu / "201"), (202, alt / "202"), (202, neu / "202")):
+        welt.offen[nr] = 100
+        ordner.mkdir(parents=True)
+        welt.agents.append(dict(orcaSessionId="s%d" % nr, hostId="local",
+                                worktreeId="repo::" + str(ordner), state="working", updatedAt=1))
+    welt.run()
+    assert welt.an() == ["s201"]
+    assert "#202 steht an beiden Orten" in capsys.readouterr().err
+    assert eintrag()["zustand"] == "offen"
+
+
+def test_haengendes_erstes_kind_haelt_die_uebrigen_nicht_auf(welt, monkeypatch):
+    welt.kind(201)
+    welt.kind(202)
+    uhr = [0.0]
+    monkeypatch.setattr(hz, "_uhr", lambda: uhr[0])
+    echt = welt.lauf
+
+    def lauf(befehl, sekunden, was):
+        if "--worktree" in befehl and befehl[befehl.index("--worktree") + 1].endswith("201"):
+            uhr[0] += hz.ORCA_SEKUNDEN
+            raise hz.HerzschlagFehler("orca agent list: Zeitgrenze")
+        return echt(befehl, sekunden, was)
+
+    monkeypatch.setattr(hz, "_lauf", lauf)
+    welt.run()
+    assert welt.an() == []
+    welt.weiter(hz.KIND_FRIST_PAUSE_S)
+    hz.kind_nachholen(gesperrt=lambda: False)
+    assert welt.an() == ["s202"] and eintrag()["zustand"] == "offen"
+
+
+def test_kein_aufgeben_solange_die_frist_bei_fortschritt_endet(welt, monkeypatch):
+    for nr in (201, 202, 203):
+        welt.kind(nr)
+    monkeypatch.setattr(hz, "KIND_FRIST_S", 0)         # je Versuch genau ein Kind
+    welt.liste_roh = "kein json"
+    welt.run()
+    welt.weiter(hz.KIND_AUFGEBEN_S + 1)
+    for _ in range(hz.KIND_AUFGEBEN_VERSUCHE - 2):
+        hz.kind_nachholen(gesperrt=lambda: False)
+        welt.weiter(hz.KIND_WIEDERHOLEN_S)
+    welt.liste_roh = None
+    hz.kind_nachholen(gesperrt=lambda: False)          # 10. Versuch: ein Kind, dann Frist
+    assert eintrag()["versuche"] == hz.KIND_AUFGEBEN_VERSUCHE
+    assert welt.an() == ["s201"] and eintrag()["zustand"] == "offen"
+    for _ in range(2):
+        welt.weiter(hz.KIND_FRIST_PAUSE_S)
+        hz.kind_nachholen(gesperrt=lambda: False)
+    assert welt.an() == ["s201", "s202", "s203"] and eintrag()["zustand"] == "fertig"

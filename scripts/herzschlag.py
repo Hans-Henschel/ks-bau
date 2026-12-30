@@ -444,6 +444,28 @@ def _ordner_steht(pfad):
         raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
 
 
+def _zahlen_ordner(stempel=None):
+    """({Nummer: [Ordner]} an beiden Orten, [(Ordner, Fehler)] der nicht lesbaren)."""
+    je_nummer, unlesbar = {}, []
+    for dach in _ticket_daecher(stempel):
+        try:
+            pfade = list(Path(dach).iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise HerzschlagFehler("Ticket-Dach %s nicht lesbar (%s: %s)"
+                                   % (dach, type(exc).__name__, exc)) from None
+        for pfad in pfade:
+            if not (pfad.name.isascii() and pfad.name.isdecimal()):
+                continue
+            try:
+                if _ordner_steht(pfad):
+                    je_nummer.setdefault(pfad.name, []).append(pfad)
+            except HerzschlagFehler as exc:
+                unlesbar.append((pfad, exc))
+    return je_nummer, unlesbar
+
+
 def _sitzung_fuer(nr, stempel=None):
     """(sitzung_id, grund) fuer Ticket-Ordner <Dach>/<nr> (alt oder neu); grund ist nur belegt, wenn None."""
     vorhanden = [p for p in (Path(d) / str(nr) for d in _ticket_daecher(stempel)) if _ordner_steht(p)]
@@ -866,7 +888,8 @@ KIND_FRIST_PAUSE_S = 30
 # gescheiterter Kind-Weg wird fruehestens dann erneut versucht, auch wenn der Direktweg oefter laeuft.
 KIND_WIEDERHOLEN_S = 300
 # Werte 24 h und 10 Versuche - Quelle: Auftrag #5615, BAUCH - Folge: erst wenn beides ueberschritten
-# ist und auch der laufende Versuch nicht fertig wird, eine laute Zeile `aufgegeben`, danach Ruhe;
+# ist und auch der laufende Versuch nicht fertig wird (und nicht bloss die Frist ihn bei neu
+# entschiedenen Kindern beendet hat), eine laute Zeile `aufgegeben`, danach Ruhe;
 # nach langer Pause (Rechner aus) bleiben so noch rund 50 min Versuche. `wieder` zeigt das Ereignis
 # weiterhin.
 KIND_AUFGEBEN_S = 24 * 3600
@@ -996,11 +1019,12 @@ def _kind_menge(vorhaben, ziele, gelesen=None, versuch=1, stempel=None):
     frisch = dict(_eltern_eintrag(z) for z in liste)
     offen = set(frisch)
     eltern = dict(gelesen or {}, **frisch)
-    try:
-        ordner = {p.name: p for p in Path(_arbeitsordner_dach(stempel)).iterdir()
-                  if p.name.isascii() and p.name.isdecimal() and p.is_dir()}
-    except (FileNotFoundError, NotADirectoryError):
-        ordner = {}
+    ordner, unlesbar = _zahlen_ordner(stempel)
+    for pfad, exc in unlesbar:
+        # Bleibt in der Menge: _sitzung_fuer() meldet ihn je Kind, die uebrigen laufen weiter.
+        ordner.setdefault(pfad.name, []).append(pfad)
+        if ziele is None or pfad.name in ziele:
+            sys.stderr.write("FEHLER: Kind-Weg #%s: %s\n" % (pfad.name, exc))
     mit, ohne, fehler = [], [], {}
     ende = _uhr() + KIND_NACHLESE_FRIST_S
     kandidaten = [nr for nr in sorted(offen | set(ordner), key=int)
@@ -1015,12 +1039,14 @@ def _kind_menge(vorhaben, ziele, gelesen=None, versuch=1, stempel=None):
                       + nachzulesen[start:] + nachzulesen[:start])
     for nr in kandidaten:
         planer = None
-        if nr in ordner:
+        for pfad in ordner.get(nr, ()):
             try:
-                planer, grund = planer_lesen(
-                    _steuertext((ordner[nr] / "Auftrag.md").read_text(encoding="utf-8")))
+                genannt, grund = planer_lesen(
+                    _steuertext((pfad / "Auftrag.md").read_text(encoding="utf-8")))
                 if grund:
                     sys.stderr.write("FEHLER: Kind-Weg #%s: %s\n" % (nr, grund))
+                if planer != vorhaben:
+                    planer = genannt
             except FileNotFoundError:
                 pass
             except (OSError, UnicodeError) as exc:
@@ -1149,12 +1175,17 @@ def _kind_versuchen(kommentar_id, autor=None, stempel=None):
                          faellig_ab=_kind_spaeter(KIND_WIEDERHOLEN_S))
     entschieden, gelesen = set(eintrag["entschieden"]), dict(eintrag["eltern"])
     fertig = frist = False
+    vorher = len(entschieden)
     try:
         fertig, frist = _kind_weg(vorhaben, kommentar_id, url, erstellt, autor, nummer,
                                   entschieden, False, gelesen, versuche, stempel)
     finally:
         # Erst versuchen, dann urteilen: auch nach einer Ausnahme des Versuchs.
-        aufgeben = not fertig and alter > KIND_AUFGEBEN_S and versuche >= KIND_AUFGEBEN_VERSUCHE
+        # Nur die Frist beendet und dabei neu entschieden: es geht voran, nie aufgeben. Endlich,
+        # weil `entschieden` nur waechst.
+        voran = frist and len(entschieden) > vorher
+        aufgeben = (not fertig and not voran and alter > KIND_AUFGEBEN_S
+                    and versuche >= KIND_AUFGEBEN_VERSUCHE)
         werte = {"entschieden": sorted(entschieden), "eltern": gelesen,
                  "zustand": "fertig" if fertig else "aufgegeben" if aufgeben else "offen"}
         if frist:
@@ -1342,9 +1373,11 @@ def _kind_weg(vorhaben, kommentar_id, url, erstellt, autor, nummer, entschieden,
     betreff = "Ereignis E%s%s an Vorhaben #%s: %s" % (
         nummer, "" if ersetzt is None else " (ersetzt durch E%d)" % ersetzt, vorhaben, kurz)
     ende, bearbeitet = _uhr() + KIND_FRIST_S, False
-    for nr in mit:
-        if nr in entschieden:
-            continue
+    wartend = [nr for nr in mit if nr not in entschieden]
+    # Je Versuch eine Stelle weiter, wie beim Nachlesen: ein haengendes Kind verbraucht sonst jedes
+    # Mal dieselbe Frist, und wer dahinter steht, wird nie beliefert.
+    start = (versuch - 1) % len(wartend) if wartend else 0
+    for nr in wartend[start:] + wartend[:start]:
         if bearbeitet and _uhr() >= ende:
             sys.stderr.write("HINWEIS: Kind-Weg E%s an #%s: Frist %d s erreicht, uebrige Kinder im "
                              "naechsten Takt\n" % (nummer, vorhaben, KIND_FRIST_S))
@@ -1421,24 +1454,7 @@ def _planer_sitzungen():
         fehler[pfad.name] = grund
         print("FEHLER: Planer-Ordner " + grund, file=sys.stderr)
 
-    je_nummer = {}
-    unlesbar = []
-    for dach in _ticket_daecher():
-        try:
-            pfade = list(Path(dach).iterdir())
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as exc:
-            raise HerzschlagFehler("Ticket-Dach %s nicht lesbar (%s: %s)"
-                                   % (dach, type(exc).__name__, exc)) from None
-        for pfad in pfade:
-            if not (pfad.name.isascii() and pfad.name.isdecimal()):
-                continue
-            try:
-                if _ordner_steht(pfad):
-                    je_nummer.setdefault(pfad.name, []).append(pfad)
-            except HerzschlagFehler as exc:
-                unlesbar.append((pfad, exc))
+    je_nummer, unlesbar = _zahlen_ordner()
     for orte in je_nummer.values():
         for pfad in orte:
             try:
