@@ -5586,7 +5586,10 @@ def cmd_check(args, register=None):
         try:
             import langstack_ernte_urteil as _eu_stand  # noqa: PLC0415  (lazy)
             stand_fuer_ernte = _eu_stand.stand_ermitteln(
-                Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
+                (Path(args.audit_workspace_root)
+                 if (getattr(args, "pruef_art", "plan") == "audit"
+                     and getattr(args, "audit_workspace_root", None)) else Path.cwd()),
+                papier_pfade=[f["original_pfad"] for f in papier_fassungen])
         except Exception as exc:
             sys.stderr.write("[gegencheck] Ernte: Stand nicht ermittelt (%s) -- "
                              "unbekannt.\n" % exc)
@@ -5686,8 +5689,7 @@ def cmd_check(args, register=None):
                    set_id=getattr(args, "set_id", None),
                    lauf_id=pruefung_id,
                    **({"workspace_root": _HERE.parent}
-                      if (getattr(args, "pruef_art", "plan") == "audit"
-                          and getattr(args, "audit_workspace_root", None)) else {}))
+                      if getattr(args, "pruef_art", "plan") == "audit" else {}))
     statistik = ausfall_statistik(list(findings) + list(verworfen))
     if statistik["limit_ausfaelle"]:
         sys.stderr.write("[gegencheck] Limit-Ausfaelle: %d\n" % statistik["limit_ausfaelle"])

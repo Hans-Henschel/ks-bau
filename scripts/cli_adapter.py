@@ -2665,6 +2665,9 @@ def _audit_opencode_rolle(control_root, rolle):
         raise ValueError("Audit-Rolle braucht Kopf und Rollentext: %s" % rolle)
     kopf = {m.group(1): m.group(2).strip().strip("\"'")
             for m in (_PI_KOPF_TOP.match(z) for z in teile[1].splitlines()) if m}
+    unbekannt = set(kopf) - {"description", "mode", "temperature", "tools", "permission"}
+    if unbekannt:
+        raise ValueError("Audit-Rolle mit unbekannten Kopf-Feldern: %s" % ", ".join(sorted(unbekannt)))
     bloecke = _pi_kopf_rechte(teile[1], rolle)
     rechte = dict(bloecke["permission"])
     tools = bloecke["tools"]
@@ -2679,8 +2682,15 @@ def _audit_opencode_rolle(control_root, rolle):
     # darf deshalb nicht durch ein breites permission:edit:allow geoeffnet werden.
     if any(tools.get(t) is False for t in ("write", "edit", "patch", "apply_patch")):
         rechte["edit"] = "deny"
-    return permission, {"description": kopf["description"], "mode": kopf["mode"],
-                        "prompt": teile[2].strip(), "permission": rechte}
+    agent = {"description": kopf["description"], "mode": kopf["mode"],
+             "prompt": teile[2].strip(), "permission": rechte}
+    if "temperature" in kopf:
+        temperatur = json.loads(kopf["temperature"])
+        if type(temperatur) not in (int, float):
+            raise ValueError("Audit-Rolle mit ungueltiger temperature")
+        json.dumps(temperatur, allow_nan=False)  # Nur JSON-Zahlen, kein NaN/Infinity.
+        agent["temperature"] = temperatur
+    return permission, agent
 
 
 def _which_nativ(name):
@@ -4478,6 +4488,34 @@ def papier_stoff(pfad):
     return daten
 
 
+def _claude_hooks_verankern(hooks, control_root):
+    """Hook-Kommandos bleiben am Steuerbaum, nicht am geprueften Ordner."""
+    for gruppen in hooks.values():
+        for gruppe in gruppen:
+            for hook in gruppe["hooks"]:
+                if hook["type"] == "command":
+                    hook["command"] = hook["command"].replace(
+                        "$CLAUDE_PROJECT_DIR", Path(control_root).as_posix())
+    return hooks
+
+
+def _audit_claude_profil(control_root):
+    """Nur Sperren und Schutz-Haken, keine Melde-Haken des Steuerbaums."""
+    try:
+        config = json.loads((Path(control_root) / ".claude" / "settings.json").read_text(
+            encoding="utf-8"))
+        deny = config["permissions"]["deny"]
+        pre_tool = config["hooks"]["PreToolUse"]
+        if not isinstance(deny, list) or not all(isinstance(s, str) for s in deny):
+            raise ValueError("permissions.deny muss eine Liste von Regeln sein")
+        if not isinstance(pre_tool, list):
+            raise ValueError("PreToolUse muss eine Hook-Liste sein")
+        hooks = _claude_hooks_verankern({"PreToolUse": pre_tool}, control_root)
+        return ["--settings", json.dumps({"permissions": {"deny": deny}, "hooks": hooks})]
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError("Audit-Claude-Einstellungen im Steuerbaum unlesbar: %s" % exc) from exc
+
+
 def treue_claude_profil(pfade, workspace):
     """Vorbereitetes Profil, noch KEIN Wirkungsbeleg für Claude 2.1.289.
 
@@ -4491,14 +4529,7 @@ def treue_claude_profil(pfade, workspace):
         raise ValueError("Claude-Papierprofil braucht zwei Fachpapiere direkt im Jobordner")
     quelle = _REPO_ROOT / ".claude" / "settings.json"
     config = json.loads(quelle.read_text(encoding="utf-8"))
-    hooks = config["hooks"]
-    # Bestehende Hooks verankern, statt $CLAUDE_PROJECT_DIR auf den Job zu richten.
-    for gruppen in hooks.values():
-        for gruppe in gruppen:
-            for hook in gruppe["hooks"]:
-                if hook["type"] == "command":
-                    hook["command"] = hook["command"].replace(
-                        "$CLAUDE_PROJECT_DIR", _REPO_ROOT.as_posix())
+    hooks = _claude_hooks_verankern(config["hooks"], _REPO_ROOT)
     deny = ["Read(**)"]
     for p in pfade:
         name = Path(p).name
@@ -6132,6 +6163,9 @@ def cmd_run(args):
                                                     wurzeln.QUELLE_UMGEBUNG)
     lauf_workspace = w.workspace_root if ausdruecklich else None
     lauf_control = w.control_root if ausdruecklich else None
+    audit_fremd = (getattr(args, "pruef_art", None) == "audit"
+                   and lauf_workspace is not None and lauf_control is not None
+                   and Path(lauf_workspace).resolve() != Path(lauf_control).resolve())
     if ausdruecklich:
         sys.stderr.write(
             "[S1-1] Lauf arbeitet in %s (%s) · Steuerbaum %s\n"
@@ -6192,9 +6226,9 @@ def cmd_run(args):
             # neuen Weg wieder aufgemacht. Jetzt wird dort geprueft, wo der Lauf
             # wirklich steht.
             rollen_name = rolle
-            rolle, hinweis = _resolve_rolle(rolle, cwd=lauf_workspace)
-            if (rolle is None and getattr(args, "pruef_art", None) == "audit"
-                    and lauf_control is not None):
+            if not audit_fremd:
+                rolle, hinweis = _resolve_rolle(rolle, cwd=lauf_workspace)
+            if audit_fremd:
                 rolle, hinweis = _resolve_rolle(rollen_name, cwd=lauf_control)
                 if rolle is not None:
                     audit_rollen_workspace = lauf_control
@@ -6317,7 +6351,9 @@ def cmd_run(args):
             if args.cli == "agy":
                 zusatz["angelegte_dateien"] = angelegte_dateien
             if args.cli == "claude":
-                if getattr(args, "claude_setting_sources", None) is not None:
+                if audit_fremd and not getattr(args, "claude_code_review", False):
+                    zusatz["setting_sources"] = "user"
+                elif getattr(args, "claude_setting_sources", None) is not None:
                     zusatz["setting_sources"] = args.claude_setting_sources
                 if getattr(args, "claude_code_review", False):
                     zusatz["code_review"] = True
@@ -6342,6 +6378,12 @@ def cmd_run(args):
                 prompt_text=prompt_text, timeout=args.timeout,
                 workspace_root=lauf_workspace, control_root=lauf_control,
                 bau_modus=bau_modus, **zusatz)
+            if (args.cli == "claude" and audit_fremd
+                    and not getattr(args, "claude_code_review", False)):
+                argv += _audit_claude_profil(lauf_control)
+                argv = _settings_fuer_cmd_shim(exe, argv)
+                sys.stderr.write("HINWEIS: Audit-Claude-Schutz aus Steuerbaum %s, "
+                                 "nicht aus dem Werkstueck.\n" % lauf_control)
             if args.cli == "pi":
                 # D1: der pi.cmd-Rueckfall laeuft durch cmd.exe (8191 Zeichen).
                 # Laute Sperre VOR dem Senden statt stillem Abschneiden.

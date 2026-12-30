@@ -246,6 +246,55 @@ def test_6053_audit_werkstueck_erreicht_pruefer(monkeypatch, tmp_path):
                            werkstueck_ordner=werk, **kw)
 
 
+@pytest.mark.parametrize("art,explizit", [("audit", True), ("audit", False), ("plan", True)])
+def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit):
+    """Fehler: Ernte speichert Aufrufer-HEAD statt Werkstueck-HEAD.
+
+    Naechster Test: test_ernte_haken_reicht_papier_text_und_stand_verzeichnis_durch
+    prueft den Ernte-Haken, aber keinen abweichenden Audit-Arbeitsbaum.
+    """
+    import subprocess
+    import langstack_ernte_urteil as eu
+
+    def git(root, *args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True,
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30).stdout.strip()
+    aufrufer, werk = tmp_path / "aufrufer", tmp_path / "werk"
+    commits = {}
+    for root in (aufrufer, werk):
+        root.mkdir()
+        git(root, "init", "-q")
+        git(root, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", root.name)
+        commits[root] = git(root, "rev-parse", "HEAD")
+    assert commits[aufrufer] != commits[werk]
+    monkeypatch.chdir(aufrufer)
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", lambda *a, **kw: (
+        0, json.dumps({"raw_output": "VERDIKT: GO\n", "meta": {"returncode": 0}}), ""))
+    akten, ernte = [], []
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: akten.append(kw))
+    monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: ernte.append(kw))
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=str(werk) if explizit else None)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        gc.cmd_check(args)
+    assert len(ernte) == 1
+    erwartet = werk if art == "audit" and explizit else aufrufer
+    assert ernte[0]["stand"]["commit"] == commits[erwartet]
+    assert ernte[0]["stand"]["stand"] == "sauber"
+    if art == "audit":
+        # Auch ohne --audit-workspace-root gehoert die Akte zum Steuerbaum.
+        assert akten[0]["workspace_root"] == gc._HERE.parent
+    else:
+        assert "workspace_root" not in akten[0]
+
+
 @pytest.mark.parametrize("art,werk", [("audit", None), ("plan", "fremd"), ("kontra", "fremd")])
 def test_6053_ohne_werkstueck_argv_unveraendert(monkeypatch, tmp_path, art, werk):
     """Absicherung: ausserhalb des expliziten Audit-Wegs keine neuen argv."""
@@ -6052,7 +6101,11 @@ def test_e6_cmd_check_rohtext_limit_akte_statistik_und_meldekanal(monkeypatch, t
     import pruefer_rotation
 
     monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
-    haupt = tmp_path / "ausfall.md"
+    # #6053 Vertrag 4: jeder Audit waehlt jetzt seinen Aktenbaum explizit.
+    # Die Sandbox muss daher ueber die oeffentliche Umlenkung mitreisen,
+    # nicht nur ueber voruebergehend ersetzte Modul-Konstanten.
+    monkeypatch.setenv("KS_BEFUNDE_DIR", str(tmp_path))
+    haupt = tmp_path / "MEMO_Pruefer-Ausfaelle.md"
     haupt.write_text("## Die Reihe\n\n| Datum | Set | Modell | Bild | Ausfallgrund |\n"
                      "|---|---|---|---|---|\n", encoding="utf-8")
     monkeypatch.setattr(befunde, "REPO", tmp_path)

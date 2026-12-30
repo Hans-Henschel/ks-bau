@@ -420,6 +420,46 @@ def test_6053_ausfall_akte_im_bau_system(werk, monkeypatch, tmp_path):
     assert gesehen[0][gesehen[0].index("--beleg") + 1] == "_runtime/audit/6053/roh.txt"
 
 
+def test_6053_ausfall_akte_trotz_repo_root(tmp_path, monkeypatch):
+    """Fehler: REPO_ROOT schlaegt cwd=Steuerbaum beim echten Akten-Befehl.
+
+    Naechster Test: test_6053_ausfall_akte_im_bau_system setzt KS_PAPIER_ROOT
+    ausdruecklich; diese Variable verdeckt den REPO_ROOT-Fehler.
+    """
+    import contextlib
+    import io
+    import befunde
+
+    steuer, werk = tmp_path / "steuer", tmp_path / "werk"
+    (steuer / "scripts").mkdir(parents=True)
+    werk.mkdir()
+    akten = steuer / "docs" / "befunde"
+    akten.mkdir(parents=True)
+    (akten / "MEMO_Pruefer-Ausfaelle.md").write_text(
+        "# Probe\n\n## Die bekannten Fehlerbilder\n\n**A · Probe.** Beispiel.\n\n"
+        "## Die Reihe\n\n| Datum | Set | Modell | Bild | Ausfallgrund |\n"
+        "|---|---|---|---|---|\n", encoding="utf-8")
+    monkeypatch.setattr(cr, "SKRIPTE", steuer / "scripts")
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
+    monkeypatch.setenv("REPO_ROOT", str(werk))
+    roh = werk / "roh.txt"
+    roh.write_text("Ausfall", encoding="utf-8")
+    def runner(root, argv):
+        assert Path(root) == steuer
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = befunde.main(argv[2:])
+        return SimpleNamespace(returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+    status = cr._ausfall(werk, "6053", "REPO_ROOT-Probe", roh, runner, modell="probe")
+    assert "fehlgeschlagen" not in status, status
+    eintraege = list((akten / "ausfaelle").glob("*.md"))
+    assert eintraege
+    text = "\n".join(p.read_text(encoding="utf-8") for p in eintraege)
+    assert "ticket-6053" in text and "REPO_ROOT-Probe" in text and roh.as_posix() in text
+    assert not (werk / "docs").exists()
+
+
 def test_code_review_ausfall_nennt_anbieter_ursache(werk):
     """#5345 Runde 2: Nachbar test_ausfall_mit_akte_nie_nullfund prueft nur Status
     und ID-Leere. Fehler: Akte und Inventar nennen nur 1/1/run_error, obwohl der

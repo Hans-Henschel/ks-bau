@@ -285,10 +285,22 @@ die Kommentar-ID nutzt er nicht. Der Hand-Weg verwendet denselben Abschluss.
 Hand-Aufruf: `--bau-modell <bauer> --audit-ticket <nr>
 --audit-workspace-root <werkstueck> --audit-plan-doc <plan>`.
 Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
-Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück; fehlt dort
-ihre Rolle, wird sie nur beim Audit aus dem Steuerbaum geladen, ohne sie ins Werkstück zu schreiben.
-Ausfall-Akten bleiben im Bau-System (bestehende Akten-Umlenkung gilt weiter);
-Belege aus fremden Werkstücken tragen absolute Pfade.
+Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück.
+Liegt es außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz immer
+vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen des Werkstücks:
+opencode erhält die Lauf-Einstellung samt `temperature`, pi den Rollentext;
+claude (außer `/code-review`) lädt nur Nutzer-Einstellungen sowie ausdrücklich
+die Sperren und `PreToolUse`-Schutz-Haken des Steuerbaums, ohne dessen Melde-Haken.
+Fehlende oder unlesbare Steuer-Dateien brechen vor dem Start mit Exit 2 ab;
+unbekannte Kopf-Felder der opencode-Audit-Rolle werden laut abgewiesen.
+Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird keine Rolle geschrieben.
+Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
+`befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
+Auch ohne auflösbare Papier-Wurzel des Aufrufers bleibt der Import möglich;
+ein Zugriff ohne ausdrücklichen Ort meldet den ursprünglichen Wurzelfehler laut.
+`KS_BEFUNDE_DIR` gilt weiterhin, der Marker-Wächter `check` bleibt an der echten Papier-Wurzel.
+Belege aus fremden Werkstücken tragen absolute Pfade;
+der mit dem Urteil gespeicherte Code-Stand stammt aus dem geprüften Werkstück.
 Ohne Planangabe (`--audit-plan-doc` oder `--ketten-papier`) bricht der Audit
 laut ab; eine temporäre Auftragsdatei ist kein Plan.
 Das Bau-Modell muss bekannt und mindestens ein Pflichtprüfer eines anderen

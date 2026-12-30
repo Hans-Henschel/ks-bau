@@ -1449,3 +1449,92 @@ def test_ort_akten_kommen_aus_papier_root(tmp_path, monkeypatch, capsys):
     assert (modul.REPO, modul.MARKER_BASIS) == (tmp_path, akten)
     assert modul.main(["zeigen", "--akte", "ausfall"]) == 0
     assert "ORT-MARKE-3544" in capsys.readouterr().out
+
+
+def test_6053_befunde_import_ohne_papierwurzel(tmp_path):
+    """Fehler: Import verhindert explizite Akte; Sandbox umgeht Marker-Wache.
+
+    Naechster Test: test_ort_akten_kommen_aus_papier_root hat eine gueltige
+    Papierwurzel. V1: frischer Prozess fuer den allerersten Modul-Import.
+    """
+    import subprocess
+    import textwrap
+
+    klon = tmp_path / "ks-bau" / "_haupt"
+    klon.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(klon)], check=True,
+                   capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    kaputt = tmp_path / "6053"
+    kaputt.mkdir()
+    # Ein Git-Verweis reicht fuer die echte Ticket-Erkennung; kein Worktree
+    # und keine Session werden angelegt, die Papier-Zuordnung bleibt fehlend.
+    (kaputt / ".git").write_text("gitdir: " + (klon / ".git").as_posix() + "\n", encoding="utf-8")
+    steuer, sandbox = tmp_path / "steuer", tmp_path / "sandbox"
+    for ziel in (steuer / "docs" / "befunde", sandbox):
+        ziel.mkdir(parents=True)
+        (ziel / "MEMO_Pruefer-Ausfaelle.md").write_text(AUSFALL_VORLAGE, encoding="utf-8")
+    env = dict(os.environ)
+    for name in ("KS_PAPIER_ROOT", "KS_BEFUNDE_DIR", "REPO_ROOT", "KS_WORKSPACE_ROOT"):
+        env.pop(name, None)
+    # Die Ablage selbst existiert; erst das zugeordnete Ticket-Papier fehlt.
+    # Sonst wuerde nur ein fehlerhafter Umgebungswert statt der Ticket-Lage getestet.
+    (tmp_path / "fehlende-ablage").mkdir()
+    env["KS_FREMD_ABLAGE"] = str(tmp_path / "fehlende-ablage")
+    code = textwrap.dedent(r'''
+        import os, sys
+        from pathlib import Path
+        sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]) / "scripts")]
+        import wurzeln
+        try:
+            wurzeln.papier_basis()
+        except wurzeln.WurzelFehler as exc:
+            fehler = str(exc)
+        else:
+            raise AssertionError("Aufbau muss eine echte WurzelFehler-Lage sein")
+        assert "befunde" not in sys.modules
+        import befunde
+        steuer, sandbox = map(Path, sys.argv[2:4])
+        args = ["add-ausfall", "--datum", "2026-12-30", "--set", "ticket-6053",
+                "--modell", "probe", "--bild", "?", "--grund", "Import-Probe"]
+        assert befunde.main(["--akten-baum", str(steuer)] + args) == 0
+        assert any("Import-Probe" in p.read_text(encoding="utf-8")
+                   for p in (steuer / "docs/befunde/ausfaelle").glob("*.md"))
+        try:
+            befunde.fuege_ausfall(datum="2026-12-30", set_id="ticket-6053",
+                modell="probe", bild="?", grund="ohne Ort")
+        except wurzeln.WurzelFehler as exc:
+            assert str(exc) == fehler
+        else:
+            raise AssertionError("fehlende Wurzel wurde verschluckt")
+        assert befunde.main(["zeigen", "--akte", "ausfall"]) != 0
+        # Auch vor dem ersten Import gesetzte Sandbox darf den Import nicht
+        # brechen, wohl aber muss check die echte Papierwurzel weiter fordern.
+        import importlib.util
+        os.environ["KS_BEFUNDE_DIR"] = str(sandbox)
+        spec = importlib.util.spec_from_file_location("sandbox_befunde", befunde.__file__)
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+        assert modul.main(args) == 0
+        assert any("Import-Probe" in p.read_text(encoding="utf-8")
+                   for p in (sandbox / "ausfaelle").glob("*.md"))
+        try:
+            list(modul.marker_fehler(modul.MARKER_BASIS))
+        except wurzeln.WurzelFehler as exc:
+            assert str(exc) == fehler
+        else:
+            raise AssertionError("Marker-Waechter hat Ersatz-Ort benutzt")
+        assert modul.main(["check"]) != 0
+        assert not (Path.cwd() / "docs").exists()
+        print("IMPORT-AKTE-OK")
+    ''')
+    lauf = subprocess.run([sys.executable, "-c", code, _REPO, str(steuer), str(sandbox)],
+        cwd=kaputt, env=env, capture_output=True, text=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, timeout=60)
+    assert lauf.returncode == 0, (lauf.stdout, lauf.stderr)
+    assert "IMPORT-AKTE-OK" in lauf.stdout
+    assert "Ticket-Papier" in lauf.stderr and "unbrauchbar" in lauf.stderr
+    # Echter CLI-Weg ohne expliziten Ort bleibt ebenfalls laut und ungleich 0.
+    lauf = subprocess.run([sys.executable, str(Path(_REPO) / "scripts/befunde.py"),
+                           "zeigen", "--akte", "ausfall"], cwd=kaputt, env=env,
+        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
+    assert lauf.returncode != 0 and "Ticket-Papier" in lauf.stderr
