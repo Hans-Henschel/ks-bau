@@ -390,7 +390,8 @@ def test_5448_unlesbarer_ordner_sperrt_andere_planer_nicht(welt, monkeypatch, ca
     else:
         assert zeile["ergebnis"] == "fehler" and zeile["nachliefern"] == "ja"
         assert "Nachlieferbedarf" in err and not welt.sends
-    assert welt.anzahl()[1] == (0 if ziel == "allein" else 1)
+    # Auch "allein": Ordnerfehler zaehlen nur fuer den zustaendigen Planer, der wird dafuer einmal gelesen.
+    assert welt.anzahl()[1] == 1
     assert welt.anzahl()[0] <= 1
     # Je gueltigem Sitzungs-Eintrag plus je Planer-Ordner, nicht je Vergleichspaar.
     if defekt == "sitzungswahl" and ziel == "gesund":
