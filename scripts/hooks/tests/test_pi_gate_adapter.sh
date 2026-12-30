@@ -197,7 +197,8 @@ shell_cases += [
 for label, expected, command in shell_cases:
     run(label, expected, "bash", {"command":command})
 run("85b Tiefe >3",False,"bash",{"command":"echo x"},
-    fault="m._original_shell=m._shell_find_aktion; m._shell_find_aktion=lambda c,w,_depth=0:m._original_shell(c,w,_depth=4)", reason="tiefer als 3")
+    # W12-D1b: neue Shell-Angabe durchreichen; Tiefenfehler und Erwartung unveraendert.
+    fault="m._original_shell=m._shell_find_aktion; m._shell_find_aktion=lambda c,w,_depth=0,shell='bash':m._original_shell(c,w,_depth=4,shell=shell)", reason="tiefer als 3")
 
 # Nachbesserung R1 (Bau-Audit Haiku): find-Aktionen (exec/delete/fprint) reichen potenziell in den
 # Hauptordner (Hauptordner-Schutz, bleibt nach E1A). Die Aufzaehl-Pipeline-Proben (R1-30..41) sind

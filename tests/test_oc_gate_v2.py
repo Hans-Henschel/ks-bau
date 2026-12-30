@@ -7,9 +7,9 @@ Subprocess deadline 30 s is a test hang guard, not a model-run limit.
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
-
 from oc_v2_live_hilfen import ROOT, clean_gate_copy
 from start_hilfe import verborgen_kwargs
 
@@ -72,6 +72,92 @@ catch(e) { console.log(JSON.stringify({denied:true, reason:e.message})); }
     assert actual["denied"] is denied, actual
     if denied:
         assert "KS_GATE_DENY:" in actual["reason"], actual
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "pwsh.exe"])
+def test_verwerfen_rot_und_gruen(tmp_path, monkeypatch, shell):
+    # V1: echte Python-Prozesse pruefen workdir und die durchgereichte Host-Umgebung.
+    from test_codex_hooks_e712a import _verwerfen_git, _verwerfen_repo
+    repo = _verwerfen_repo(tmp_path)
+    clean_parent = tmp_path / "clean"
+    clean_parent.mkdir()
+    clean = _verwerfen_repo(clean_parent)
+    monkeypatch.setenv("SHELL", shell)
+    script = ROOT / "scripts/hooks/opencode_gate_adapter.py"
+
+    def urteil(command, cwd=repo, **args):
+        p = subprocess.run([sys.executable, str(script)], check=False, input=json.dumps({
+            "tool": "shell", "args": {"command": command, **args}, "cwd": str(cwd)}).encode(),
+            capture_output=True, timeout=60)
+        assert p.returncode in (0, 2), p.stderr
+        return p.returncode, json.loads(p.stdout) if p.stdout else None
+
+    assert urteil("git reset --hard")[0] == 0
+    (repo / "f").write_text("zwei\n", encoding="utf-8")
+    _verwerfen_git(repo, "add", "f")  # echte Vormerkung fuer restore --staged
+    rc, obj = urteil("git reset --hard")
+    assert rc == 2
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    grammar = "powershell" if shell == "pwsh.exe" else "bash"
+    assert obj["reason"] == verwerfen_grund("git reset --hard", str(repo), grammar)
+    for command in ("git restore --staged f", "git switch other"):
+        assert urteil(command)[0] == 0
+    assert urteil("git reset --hard", clean, workdir="../../" + repo.name)[0] == 2
+    assert urteil("git reset --hard", repo, workdir="../clean/" + clean.name)[0] == 0
+    assert urteil("git reset --hard", clean, workdir=str(repo))[0] == 2
+    cd = "Set-Location" if grammar == "powershell" else "cd"
+    assert urteil(f'{cd} "{repo.as_posix()}"; git reset --hard', clean)[0] == 2
+    assert (urteil("echo `git reset --hard`")[0] == 0) is (grammar == "powershell")
+    wt = tmp_path / "wt"
+    _verwerfen_git(repo, "worktree", "add", "-qb", "wt", str(wt))
+    command = f'git worktree remove -f "{wt.as_posix()}"'
+    assert urteil(command)[0] == 0
+    (wt / "f").write_text("ungesichert\n", encoding="utf-8")
+    assert urteil(command)[0] == 2
+    assert (repo / "f").read_text(encoding="utf-8") == "zwei\n"
+    assert _verwerfen_git(repo, "diff", "--cached", "--name-only").stdout.strip() == b"f"
+
+
+@pytest.mark.parametrize("fehler", ["laden", "lauf"])
+def test_verwerfen_ausfall_laut(tmp_path, monkeypatch, capsys, fehler):
+    import builtins
+    import importlib.util
+    import io
+    from types import SimpleNamespace
+
+    vorher = set(sys.modules)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    spec = importlib.util.spec_from_file_location("oc_verwerfen_test", ROOT / "scripts/hooks/opencode_gate_adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    original = builtins.__import__
+
+    def kaputt(*a, **kw):
+        raise RuntimeError("synthetischer Ausfall")
+
+    def laden(name, *a, **kw):
+        if name == "checks.git_verwerfen":
+            if fehler == "laden":
+                raise ImportError("synthetischer Ausfall")
+            return SimpleNamespace(verwerfen_grund=kaputt)
+        return original(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", laden)
+    try:
+        for command in ("git reset --hard", "git status", "git stash"):
+            payload = {"tool": "shell", "args": {"command": command}, "cwd": str(tmp_path)}
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+            assert mod.main() == (2 if command == "git stash" else 0)
+            out = capsys.readouterr()
+            if command == "git stash":
+                assert json.loads(out.out)["decision"] == "block"
+            else:
+                assert out.out == ""
+                assert ("Verwerfen-Pruefung ausgefallen" in out.err) is (command == "git reset --hard")
+    finally:
+        for name in set(sys.modules) - vorher:
+            if name == "checks" or name.startswith("checks."):
+                sys.modules.pop(name, None)
 
 
 @pytest.mark.skipif(NODE is None, reason="node required for real loader check")

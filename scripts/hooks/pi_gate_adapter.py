@@ -47,6 +47,8 @@ nicht kopiert und nicht neu formuliert (Klebecode-Ausnahme WFB-FVE-01):
   checks/mainfolder.pruefe_edit/pruefe_shell               -> Hauptordner-Schreib-Sperre
                                                               (beide Stufen, SYS-SPERRABRISS-01 E4)
   checks/git_stash.uses_git_stash                        -> Stash-Sperre
+  checks/git_verwerfen.verwerfen_grund                   -> Verlust ungesicherter Arbeit
+    (lazy nur bei git+Verb; eigener Ausfall blockiert nur diesen Pruefaufruf)
   checks/secret._is_secret/_basename/_split + Tabellen   -> Schluessel-Dateien (read/Shell) und
                                                               Shell-Tokenisierung (find-Aktion)
 KEINE Ziel-Regex in DIESER Datei. Der Persona-Schutz (checks/persona) ist entfernt
@@ -70,7 +72,8 @@ prueft dieser Adapter nicht mehr - die Pipeline-Regel war Inhaltslese-Schutz und
 Geheimnis-Teil gefallen; direkte Schreibziele im Hauptordner faengt checks/mainfolder.
 
 FAILURE-POLICY (dieser Datei, fail-CLOSED, abweichend von OC und laut benannt):
-  * irgendein Pruef-Kern nicht ladbar   -> JEDE relevante Aktion blockt mit Grund.
+  * beim Start geladener Kern nicht ladbar -> JEDE relevante Aktion blockt mit Grund.
+  * Verwerfen-Kern nicht ladbar -> nur git+Verb-Treffer blockt (lazy Import).
   * irgendeine Pruefung wirft           -> Block mit benanntem Grund (kein `None`-Fallback).
   * Shell-Befehl nicht tokenisierbar    -> Block (nicht geprueft != erlaubt).
 EXIT-KONVENTION: 0 = Urteil "erlaubt:true", 2 = Urteil "erlaubt:false"/nicht pruefbar.
@@ -514,7 +517,7 @@ def _find_startpfade(toks):
     return pfade
 
 
-def _find_aktion_grund(toks, pfade, cwd, depth):
+def _find_aktion_grund(toks, pfade, cwd, depth, shell="bash"):
     """find mit Aktion -> wie Inhaltssuche im Baum (inkl. Schreib-Reichweite); Befehl hinter
     -exec/-ok voll pruefen; Ausgabedatei von -fprint*/-fls gegen den Hauptordner."""
     aktion = next((t for t in toks if t in _FIND_AKTIONEN), None)
@@ -530,7 +533,7 @@ def _find_aktion_grund(toks, pfade, cwd, depth):
             if not innen:
                 return ("Shell-find '%s' ohne Befehl -> nicht bestimmbar, blockiert "
                         "(fail-closed)." % t)
-            grund = _shell_urteil(_zusammen(innen), cwd, depth + 1)
+            grund = _shell_urteil(_zusammen(innen), cwd, depth + 1, shell=shell)
             if grund:
                 return "Shell-find '%s' fuehrt aus: %s" % (t, grund)
         if t in _FIND_DATEI_AUSGABE:
@@ -547,7 +550,7 @@ def _find_aktion_grund(toks, pfade, cwd, depth):
     return None
 
 
-def _shell_find_aktion(command, cwd, _depth=0):
+def _shell_find_aktion(command, cwd, _depth=0, shell="bash"):
     """Shell-`find` mit Aktion (-exec/-delete/-fprint ...) wird auf Hauptordner-Reichweite geprueft.
     Der Programmname wird normalisiert (`find.exe`, Pfad davor), Huellen (env, sudo, xargs, nice,
     time ...) und Nested-Shells (bash/sh -c, cmd /c, powershell/pwsh -c|-Command) werden
@@ -569,7 +572,7 @@ def _shell_find_aktion(command, cwd, _depth=0):
         if prog is None:
             continue
         if prog == "<env-split>":
-            grund = _shell_find_aktion(rest[0], cwd, _depth + 1)
+            grund = _shell_find_aktion(rest[0], cwd, _depth + 1, shell=shell)
             if grund:
                 return grund
             continue
@@ -583,13 +586,13 @@ def _shell_find_aktion(command, cwd, _depth=0):
                             "nicht pruefbar, blockiert (fail-closed)." % (prog, arg))
                 if secret._is_cmd_flag(arg, prog) and j + 1 < len(rest):
                     gefunden = True
-                    grund = _shell_find_aktion(" ".join(rest[j + 1:]), cwd, _depth + 1)
+                    grund = _shell_find_aktion(" ".join(rest[j + 1:]), cwd, _depth + 1, shell=shell)
                     if grund:
                         return grund
             if familie_ps and not gefunden:
                 rest2 = [t for t in rest if not t.startswith("-")]
                 if rest2:
-                    grund = _shell_find_aktion(" ".join(rest2), cwd, _depth + 1)
+                    grund = _shell_find_aktion(" ".join(rest2), cwd, _depth + 1, shell=shell)
                     if grund:
                         return grund
             continue
@@ -598,14 +601,14 @@ def _shell_find_aktion(command, cwd, _depth=0):
             ausdruck, ende = _find_ausdruck(segmente, idx)
             find_bis = max(find_bis, ende)
             pfade = _find_startpfade(ausdruck) or ["."]  # find ohne Pfad = Arbeitsordner
-            grund = _find_aktion_grund(ausdruck, pfade, cwd, _depth)
+            grund = _find_aktion_grund(ausdruck, pfade, cwd, _depth, shell=shell)
             if grund:
                 return grund
     return None
 
 
-def _shell_urteil(command, cwd, _depth=0):
-    """Voller Shell-Pruefsatz (Hauptordner, Stash, Namens-Ende, find-Aktion), fail-closed.
+def _shell_urteil(command, cwd, _depth=0, shell="bash"):
+    """Voller Shell-Pruefsatz (Hauptordner, Stash, Namens-Ende, find, Verwerfen), fail-closed.
     Returns Grund|None. Auch fuer den Befehl hinter `find -exec` (R1)."""
     try:
         # Hauptordner am Shell-Kanal: derselbe Pruef-Kern wie der Claude-Hook (SYS-SPERRABRISS-01 E4).
@@ -631,10 +634,23 @@ def _shell_urteil(command, cwd, _depth=0):
         return ("Prozess-Ende-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
                 % type(exc).__name__)
     try:
-        return _shell_find_aktion(command, cwd, _depth=_depth)
+        grund = _shell_find_aktion(command, cwd, _depth=_depth, shell=shell)
+        if grund:
+            return grund
     except Exception as exc:  # noqa: BLE001
         return ("Shell-find-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
                 % type(exc).__name__)
+    lower = command.lower()
+    if "git" in lower and any(verb in lower for verb in (
+        "reset", "clean", "checkout", "switch", "restore", "worktree",
+    )):
+        try:
+            from checks.git_verwerfen import verwerfen_grund
+            return verwerfen_grund(command, cwd, shell)
+        except Exception as exc:  # noqa: BLE001 - Pi hat keinen zweiten Kanal.
+            return (f"Verwerfen-Pruefung fehlgeschlagen ({type(exc).__name__}) "
+                    "- blockiert (fail-closed).")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -726,7 +742,7 @@ def pruefe(tool, args, cwd):
                            "(fail-closed, P0)." % type(exc).__name__)
         if grund:
             return False, grund
-        grund = _shell_urteil(command, cwd)
+        grund = _shell_urteil(command, cwd, shell=tool)
         if grund:
             return False, grund
         return True, None

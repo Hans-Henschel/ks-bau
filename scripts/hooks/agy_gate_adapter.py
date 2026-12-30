@@ -3,6 +3,7 @@
 
 Ruft AUSSCHLIESSLICH die bestehenden Pruef-Kerne unter checks/ auf (kein eigenes Ziel-Muster hier):
   - run_command  -> checks.mainfolder.pruefe_shell + checks.git_stash.evaluate
+    + checks.git_verwerfen.verwerfen_grund (lazy bei git+Verb; Ausfall laeuft laut durch)
   - EDIT_WERKZEUGE (write_file, edit_file, write_to_file, replace_file_content,
     multi_replace_file_content, sed_file, notebook_edit) -> checks.mainfolder.pruefe_edit
   - LESE_WERKZEUGE (read_file, view_file) -> checks.secret._is_secret (wie pi_gate_adapter.py)
@@ -89,6 +90,14 @@ def _basis(payload):
     return os.getcwd()
 
 
+def _shell_cwd(args, base):
+    """Installiertes run_command-Schema: optionales Cwd relativ zur Nutzlast-Basis."""
+    cwd = args.get("Cwd")
+    if isinstance(cwd, str) and cwd:
+        return os.path.normpath(os.path.join(base, cwd))
+    return base
+
+
 def _pruefe_shell(args, base):
     befehl = args.get("CommandLine") or args.get("command") or ""
     if not isinstance(befehl, str) or not befehl:
@@ -109,6 +118,17 @@ def _pruefe_shell(args, base):
             return "Git-Stash (git stash) blockiert: %s" % grund
     except Exception as exc:  # noqa: BLE001 - Shell-Kanal fail-open, laut
         _log("Stash-Pruefung ausgefallen (%s: %s) - Durchlass" % (type(exc).__name__, exc))
+    lower = befehl.lower()
+    if "git" in lower and any(verb in lower for verb in (
+        "reset", "clean", "checkout", "switch", "restore", "worktree",
+    )):
+        try:
+            from checks.git_verwerfen import verwerfen_grund
+            return verwerfen_grund(befehl, _shell_cwd(args, base),
+                                   "powershell" if sys.platform == "win32" else "bash")
+        except Exception as exc:  # noqa: BLE001 - Zusatzkern: fail-open, laut.
+            _log(f"Verwerfen-Pruefung ausgefallen ({type(exc).__name__}: {exc}) - "
+                 "Verlust ungesicherter Arbeit ungeprueft, Aktion laeuft durch. Waechter reparieren.")
     return None
 
 
@@ -329,10 +349,8 @@ def _orte_vormerken(payload):
             if tool == SHELL_WERKZEUG:
                 # Installiertes agy.EXE, Schema Byte 263963497: json:"Cwd",
                 # "The current working directory for the command" (S2 #5431).
-                # Nur Orts-Teil; die Basis der Sperr-Pruefung bleibt unveraendert.
-                cwd = args.get("Cwd")
-                if isinstance(cwd, str) and cwd:
-                    basis = os.path.normpath(os.path.join(basis, cwd))
+                # Auch Verwerfen nutzt diesen Ordner; Hauptordner behaelt seine Basis.
+                basis = _shell_cwd(args, basis)
                 # Gemessene Host-Shell, nicht der Werkzeugname (Abnahme #5431).
                 name = "PowerShell" if sys.platform == "win32" else "Bash"
                 aufrufe = [(name, {"command": args.get("CommandLine") or args.get("command")})]

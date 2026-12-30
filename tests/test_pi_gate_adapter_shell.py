@@ -1,10 +1,12 @@
 """Shell-Lesegrenze am echten pi-Einstieg; nur Befehlstext, keine Shell-Ausfuehrung."""
 
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-
 from _ort_hilfe import PROBE_HAUPT
 
 # Fester Schutzpfad (Wurzel-Vertrag 7.3, K4), einmal woertlich (Restzeile 7.2).
@@ -17,6 +19,7 @@ def adapter(monkeypatch):
     import sys
 
     vorher = set(sys.modules)
+    monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts" / "hooks"))
     spec = importlib.util.spec_from_file_location(
         "pi_gate_shell_test", Path(__file__).resolve().parents[1]
@@ -86,6 +89,77 @@ def test_shell_policy_ladefehler_blockt(adapter, tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, "_KERN_FEHLER", "Policy nicht ladbar")
     erlaubt, grund = adapter.pruefe("bash", {"command": "git log -1"}, str(tmp_path))
     assert erlaubt is False and "Policy nicht ladbar" in grund
+
+
+@pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Zustaende und Pi-Prozesse pruefen den JSON-/Exit-Vertrag.",
+    zustaendig="Ticket #6036",
+)
+@pytest.mark.parametrize("tool", ["bash", "powershell"])
+def test_verwerfen_rot_und_gruen(tmp_path, tool):
+    # V1: Prozessaufrufe je Zustand belegen den echten Pi-JSON-/Exit-Vertrag.
+    from test_codex_hooks_e712a import _verwerfen_git, _verwerfen_repo
+    repo = _verwerfen_repo(tmp_path)
+    script = Path(__file__).resolve().parents[1] / "scripts/hooks/pi_gate_adapter.py"
+
+    def urteil(command, cwd=repo):
+        p = subprocess.run([sys.executable, str(script)], check=False, input=json.dumps({
+            "tool": tool, "args": {"command": command}, "cwd": str(cwd)}).encode(),
+            capture_output=True, timeout=60)
+        obj = json.loads(p.stdout)
+        assert p.returncode == (0 if obj["erlaubt"] else 2), p.stderr
+        return obj
+
+    assert urteil("git reset --hard")["erlaubt"] is True
+    (repo / "f").write_text("zwei\n", encoding="utf-8")
+    _verwerfen_git(repo, "add", "f")  # echte Vormerkung fuer restore --staged
+    obj = urteil("git reset --hard")
+    assert obj["erlaubt"] is False
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    assert obj["grund"] == verwerfen_grund("git reset --hard", str(repo), tool)
+    for command in ("git restore --staged f", "git switch other"):
+        assert urteil(command)["erlaubt"] is True
+    cd = "Set-Location" if tool == "powershell" else "cd"
+    assert urteil(f'{cd} "{repo.as_posix()}"; git reset --hard', tmp_path)["erlaubt"] is False
+    # Unterschiedliche Shell-Grammatik: Bash-Backtick fuehrt aus, PS maskiert nur.
+    assert urteil("echo `git reset --hard`")["erlaubt"] is (tool == "powershell")
+    wt = tmp_path / "wt"
+    _verwerfen_git(repo, "worktree", "add", "-qb", "wt", str(wt))
+    command = f'git worktree remove -f "{wt.as_posix()}"'
+    assert urteil(command)["erlaubt"] is True
+    (wt / "f").write_text("ungesichert\n", encoding="utf-8")
+    assert urteil(command)["erlaubt"] is False
+    assert (repo / "f").read_text(encoding="utf-8") == "zwei\n"
+    assert _verwerfen_git(repo, "diff", "--cached", "--name-only").stdout.strip() == b"f"
+
+
+@pytest.mark.parametrize("fehler", ["laden", "lauf"])
+def test_verwerfen_ausfall_blockt(adapter, tmp_path, monkeypatch, fehler):
+    import builtins
+    from types import SimpleNamespace
+    original = builtins.__import__
+    versuche = []
+
+    def kaputt(*a, **kw):
+        raise RuntimeError("synthetischer Ausfall")
+
+    def laden(name, *a, **kw):
+        if name == "checks.git_verwerfen":
+            versuche.append(name)
+            if fehler == "laden":
+                raise ImportError("synthetischer Ausfall")
+            return SimpleNamespace(verwerfen_grund=kaputt)
+        return original(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", laden)
+    for tool in ("bash", "powershell"):
+        assert adapter.pruefe(tool, {"command": "git status"}, str(tmp_path)) == (True, None)
+        assert versuche == []
+    for tool in ("bash", "powershell"):
+        erlaubt, grund = adapter.pruefe(tool, {"command": "git reset --hard"}, str(tmp_path))
+        assert erlaubt is False and "Verwerfen-Pruefung fehlgeschlagen" in grund
+        assert "fail-closed" in grund
+    assert len(versuche) == 2
 
 
 def test_shell_unbalancierte_quotes_blocken(adapter, tmp_path):
