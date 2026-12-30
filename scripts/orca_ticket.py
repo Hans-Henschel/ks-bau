@@ -8823,6 +8823,79 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if beendet:
             alten = ", ".join(f"{a.get('orcaSessionId')} ({a.get('state')})" for a in beendet)
             stand += f", alte Sitzung {alten} beendet und geschlossen"
+        # KO-4a: Ticket zuerst; ein kaputtes Auftragsziel verliert keine Ticket-Funde.
+        hinweise = []
+        try:
+            import ereignis
+            from ticket_sitzung import _ziel_text, GH_ZEITLIMIT
+            # Wert/Quelle: GH_ZEITLIMIT (derzeit 60 s) aus ticket_sitzung.
+            # Folge: nur der erste haengende Abruf wartet; Ticket und Ziel teilen den Fehler.
+            nachschlag = ereignis.ereignis_nachschlag(nr, zeitlimit=GH_ZEITLIMIT)
+            ticket_funde = collections.Counter()
+            ticket_geprueft = False
+            try:
+                body = issue['body']
+                if body is None:  # GitHub erlaubt nullable body.
+                    body = ''
+                funde = ereignis.etiketten_pruefen(body, nachschlagen=nachschlag)
+                ticket_zeilen = [z.rstrip('\r') for z in body.split('\n')]
+                ticket_funde = collections.Counter(
+                    (f['etikett'], ticket_zeilen[f['zeile'] - 1], f['fehlend']) for f in funde)
+                for fund in funde:
+                    hinweis = ereignis.etikett_hinweis(fund, f'Ticket #{nr}')
+                    hinweise.append(hinweis)
+                    warnungen.append(hinweis)
+                ticket_geprueft = True
+            except (Exception, SystemExit) as exc:
+                # Ticket-Grenze: Ziel bleibt unabhaengig pruefbar, auch ohne body.
+                try:
+                    grund = str(exc)
+                except Exception:
+                    grund = type(exc).__name__
+                warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
+            try:
+                auftrag = datei.read_text(encoding='utf-8')
+                ziel_kopf = re.search(r'(?m)^## Ziel[ \t]*$', auftrag)
+                if ziel_kopf is None:
+                    raise ValueError('Auftrag.md: Abschnitt Ziel fehlt')
+                # Nur die erzeugte Verweis-Zeile begrenzt das Ziel; "Kontext" darf
+                # eine Ueberschrift im Ticket-Text sein. Der Rahmen ist kein Beleg.
+                verweis = re.search(
+                    r'(?m)^\(Ticket #' + re.escape(str(nr)) + r' · ' +
+                    re.escape(issue['url']) + r'\)[ \t]*$', auftrag[ziel_kopf.end():])
+                if verweis is None:
+                    raise ValueError('Auftrag.md: Ziel-Verweis-Zeile fehlt')
+                ziel = auftrag[ziel_kopf.end():ziel_kopf.end() + verweis.start()]
+                # Exakte erzeugte Kopie ist schon geprueft. Bei Aenderung werden
+                # volle Zeilen verglichen, nie die gekuerzten Anzeige-Ausschnitte.
+                if not ticket_geprueft or ziel.strip() != _ziel_text(body):
+                    ziel_zeilen = [z.rstrip('\r') for z in ziel.split('\n')]
+                    versatz = auftrag.count('\n', 0, ziel_kopf.end())
+                    for fund in ereignis.etiketten_pruefen(ziel, nachschlagen=nachschlag):
+                        kennung = (fund['etikett'], ziel_zeilen[fund['zeile'] - 1], fund['fehlend'])
+                        if ticket_funde[kennung]:
+                            ticket_funde[kennung] -= 1
+                            continue
+                        fund = {**fund, 'zeile': fund['zeile'] + versatz}
+                        hinweis = ereignis.etikett_hinweis(fund, 'Auftrag.md Ziel')
+                        hinweise.append(hinweis)
+                        warnungen.append(hinweis)
+            except (Exception, SystemExit) as exc:
+                # Dateigrenze: nur der Ziel-Teil ist ausgefallen, Ticket bleibt stehen.
+                try:
+                    grund = str(exc)
+                except Exception:
+                    grund = type(exc).__name__
+                warnungen.append('Etikett-Prüfung Auftrag.md Ziel nicht gelaufen: ' + ' '.join(grund.splitlines()))
+        except (Exception, SystemExit) as exc:
+            # Jeder Prueffehler ist laut, aber niemals eine Start-Sperre.
+            try:
+                grund = str(exc)
+            except Exception:
+                grund = type(exc).__name__
+            warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
+        if hinweise:
+            stand += f', Etiketten ohne Beleg: {len(hinweise)}'
         meldung = naht.marke_setzen(nr)                                                    # (5) Einwand 1
         if meldung:
             raise Abbruch(f"Marke laeuft nicht gesetzt: {meldung}")
