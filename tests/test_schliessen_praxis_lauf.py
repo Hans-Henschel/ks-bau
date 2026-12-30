@@ -1285,13 +1285,11 @@ def test_unbekannter_marken_commit_ist_fund(welt, monkeypatch, capsys, ohne_pr, 
         else:
             assert run(welt, "--pruefen") == 0
         text = capsys.readouterr().out
-        # V7: #5826 E1, Hans 2026-12-29: nur fehlende Merge-Objekte brauchen Fetch;
-        # ein unbekannter Marken-Commit ist ein nicht sperrender Hinweis.
-        if unbekannt == COMMIT:
-            assert "Hinweis" in text and "praxis_lauf.py" in text
-            assert "Ohne Fetch nicht belegbar; der wirkende Lauf" not in text
-        else:
-            assert "Ohne Fetch nicht belegbar" in text and "wirkende Lauf holt zuerst" in text
+        # V7/G3 R4: Diese Marken-/Merge-Vergleiche las schon ebc4a0cb.
+        # Ohne lokale Objekte bleibt die Vorschau ungeprueft (Ausfall), nicht frei;
+        # erst nach Fetch ist ein unbekannter Marken-Commit ein blosser Hinweis.
+        assert "Ohne Fetch nicht belegbar" in text and "wirkende Lauf holt zuerst" in text
+        assert "Praxis-Lauf nicht belegbar" in text and "praxis_lauf.py" in text
         assert "Räumen ausgesetzt" not in text
         if lesend == "sammel":
             assert "--tickets 2118" in text, text
@@ -1945,7 +1943,10 @@ def test_praxis_nach_landung_fehler_meldung(tmp_path, monkeypatch, capsys, rc):
     ausgabe = capsys.readouterr().out
     if rc == 1:
         assert "Praxis-Lauf ROT (Exit 1)" in ausgabe
-        assert "`ende` verweigert ohne gruene Marke" in ausgabe
+        # V7: E1 hebt nur den Marken-Halt auf; landen schliesst weiterhin nicht.
+        assert "Ticket bleibt offen" in ausgabe
+        assert "`ende` meldet die rote Marke nur noch und haelt deshalb nicht an" in ausgabe
+        assert "Lauf nachholen" in ausgabe
         assert "Befund-Akte durch praxis_lauf.py" not in ausgabe
         assert "ob Marke und Befund-Akte geschrieben wurden" in ausgabe
         assert "python scripts/praxis_lauf.py 42 --art papier" in ausgabe
@@ -2233,7 +2234,15 @@ def test_e1_markenhinweis_vor_wirkung_und_zweig_bleibt_hart(welt, monkeypatch, c
         if entfaellt:
             assert "keine Marke" not in vorschau and "keine Marke" not in schliessen[-1]
         else:
-            assert "Hinweis" in vorschau and "praxis_lauf.py" in vorschau
+            # V7/G3 R4: Pflichtlesungen bleiben ohne lokale Objekte Ausfall,
+            # Zusatzlesungen und nach Fetch belegte Marken-Maengel nur Hinweis.
+            pflicht_luecke = ((markenlage == "unbekannt" and weg != "ks-bau")
+                              or (markenlage == "nicht-main" and weg in ("papier", "fremd")))
+            if pflicht_luecke:
+                assert "Ohne Fetch nicht belegbar" in vorschau and "Praxis-Lauf nicht belegbar" in vorschau
+            else:
+                assert "Hinweis" in vorschau
+            assert "praxis_lauf.py" in vorschau
             assert "Hinweis" in schliessen[-1] and "praxis_lauf.py" in schliessen[-1]
         assert "gruen" not in schliessen[-1].lower()
         rest = capsys.readouterr()
@@ -2459,13 +2468,10 @@ def test_e1_r2_markenfehler_ist_ausfall(welt, monkeypatch, fehler, lesend):
 
     monkeypatch.setattr(welt, "git", kaputt)
     lage = ot.praxis_lage(welt, "2118", lesend=lesend)
-    nur_hinweis = lesend and fehler is ot.PraxisFetchNoetig
-    assert lage.ausfall is not nur_hinweis, lage.grund
-    assert lage.frei is nur_hinweis, lage.grund
-    if nur_hinweis:
-        assert "Marke lokal nicht pruefbar" in lage.grund
-    else:
-        assert "Markenvergleich ausgefallen" in lage.grund
+    # V7/G3 R4: MERGE -> Marke war bereits vor E1 Pflichtlesung. Auch ein
+    # PraxisFetchNoetig bleibt hier Ausfall; nur neue Meldelesungen sind weich.
+    assert lage.ausfall and not lage.frei, lage.grund
+    assert "Markenvergleich ausgefallen" in lage.grund
     if not lesend:
         assert run(welt, "--hans-wort", "ja") == 0
         assert welt.state == "CLOSED" and welt.target.exists() and welt.branch and welt.entry
@@ -2591,6 +2597,240 @@ def test_e1_gemischter_ausfall_ist_keine_fetch_vorschau(tmp_path, monkeypatch, c
     assert w.effects == [] and w.target.exists() and w.papier.exists()
 
 
+# R4, notwendigkeit: muss. Vor Verify RED: unbeteiligte Marken aktivieren die
+# Pflichtliste; nie begonnene und verworfene Tickets lesen neue Git-Quellen;
+# eine reine E1-Meldelesung sperrt bei Ausfall. Wurzel: explizite Belegpflicht
+# im Sammler statt Ableitung aus beliebigem Hinweis. Abhaengigkeiten:
+# _PraxisTeile -> _praxis_pruefung -> ende; neue Abhaengigkeiten/Grenzen: leer.
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR", "GRUEN"])
+@pytest.mark.parametrize("beteiligt", [False, True])
+def test_e1_r4_unbeteiligte_papiermarke(tmp_path, monkeypatch, status, beteiligt):
+    # Faengt unbeteiligte Papier-Marke und false Pflichtliste; nicht echte gh/git.
+    # Naechster: test_e1_r3_pflichtseiten_vor_schliessen hat keine gueltige Code-Marke.
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    fremd = "c" * 40
+    w.praxis = [dict(kommentar(status, "2026-12-01T00:00:00Z", "papier"),
+                     body=kommentar(status, art="papier")["body"].replace(COMMIT, fremd)), kommentar()]
+    w.papier_prs = [_pr(w.zweig)] if beteiligt else []
+    git = w.git
+
+    def objekte(*args, **kw):
+        if args[:2] == ("branch", "--list") and Path(kw.get("cwd", ot.ROOT)) == w.target:
+            return SimpleNamespace(stdout="ticket/2118-b", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] in (fremd, "ticket/2118-b"):
+            return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", objekte)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert lage.frei is not beteiligt, lage.grund
+    if not beteiligt:
+        assert not lage.hinweise and fremd[:12] not in lage.grund
+    else:
+        assert "Code-Zweig ticket/2118-b" in lage.grund
+
+
+@pytest.mark.parametrize("quelle", ["fetch", "vergleich"])
+@pytest.mark.parametrize("weg", ["merge", "ohne-pr"])
+def test_e1_r4_zusatzlesung_meldet_nur(welt, monkeypatch, quelle, weg):
+    # Faengt G3: neue Marken-main-Lesung sperrt den alten Merge-Weg; nicht Netz.
+    # Naechster: test_e1_r2_markenfehler_ist_ausfall prueft MERGE -> Marke (alte Pflicht).
+    if weg == "ohne-pr":
+        welt.prs = []
+    git = welt.git
+
+    def kaputt(*args, **kw):
+        if ((quelle == "vergleich" and args == ("merge-base", "--is-ancestor", COMMIT, "origin/main"))
+                or (quelle == "fetch" and args == ("fetch", "origin", "main"))):
+            raise ot.Abbruch("gezielter Quellen-Ausfall")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", kaputt)
+    lage = ot.praxis_lage(welt, "2118")
+    # Fetch las auch der alte Merge-Weg: bleibt Ausfall, nicht Zusatzlesung.
+    pflicht = weg == "ohne-pr" or quelle == "fetch"
+    assert lage.ausfall is pflicht and lage.frei is not pflicht, lage.grund
+    if not pflicht:
+        assert "Marken-Stand nicht lesbar" in lage.grund
+
+
+@pytest.mark.parametrize("status", ["GRUEN", "ROT", "NICHT-PRUEFBAR"])
+def test_e1_r4_verworfen_vor_markenstand(welt, monkeypatch, status):
+    # Faengt neue Git-Abhaengigkeit vor Alt-Verwerfen-Ausnahme; nicht gh/Orca.
+    # Naechster: test_e1_r2_vorhandene_marke_bleibt prueft ks-bau, nicht Alt-Ausnahme.
+    welt.prs = []
+    welt.kommentare = [kommentar(status)]
+    gelesen = []
+    git = welt.git
+
+    def sperre(*args, **kw):
+        gelesen.append(args)
+        if args[0] in ("fetch", "merge-base"):
+            raise ot.Abbruch("hier darf kein Git laufen")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", sperre)
+    lage = ot.praxis_lage(welt, "2118", verworfen=True)
+    assert lage.frei and lage.tor_entfallen and not gelesen, lage.grund
+    assert bool(lage.hinweise) is (status != "GRUEN")
+
+
+@pytest.mark.parametrize("status", ["GRUEN", "ROT"])
+def test_e1_r4_nie_begonnen_vor_git(tmp_path, monkeypatch, status):
+    # Faengt neue Git-/Projekt-/Papier-Lesungen hinter #4324; nicht echte Dienste.
+    # Naechster: test_e1_r3_nie_begonnen_mit_marke_ignoriert_klonstatus prueft nur Status.
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = w.papier_prs = []
+    w.praxis = [kommentar(status)]
+    gelesen = []
+    git = w.git
+
+    def sperre(*args, **kw):
+        gelesen.append(args)
+        if args[0] == "fetch":
+            raise ot.Abbruch("neue Seitenquelle ausgefallen")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", sperre)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target), ohne_ordner=True, ohne_zweig=True)
+    if status == "GRUEN":
+        assert lage.frei and lage.tor_entfallen and not gelesen, lage.grund
+    else:
+        assert gelesen and lage.ausfall and lage.hinweise
+
+
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR", "GRUEN"])
+def test_e1_r4_unbeteiligte_codemarke_auf_papier(tmp_path, monkeypatch, status):
+    # Vor Verify RED: die zentrale Schleife liest eine unbeteiligte Code-Marke
+    # trotz belegtem LEER und gruener Papier-Marke. Faengt nicht echte Git-Objekte.
+    # Naechster: test_e1_r3_leer_landestand_meldet_markenstand prueft benoetigte Marken.
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.praxis += [kommentar(status), dict(kommentar(art="papier"),
+                 body=kommentar(art="papier")["body"].replace(COMMIT, "c" * 40))]
+    git = w.git
+    gelesen = []
+
+    def objekte(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor") and COMMIT in args:
+            gelesen.append(args)
+            return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", objekte)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert lage.frei and not lage.hinweise and not gelesen, lage.grund
+
+
+def test_e1_r4_zusatzhinweis_aktiviert_keine_pflichtliste(welt, monkeypatch):
+    # Vor Verify RED: ein neuer main-Hinweis aktiviert Zweig-/Projekt-Pruefungen,
+    # obwohl der alte Merge-Beleg frei gab. Faengt nicht den wirkenden Git-Fetch.
+    # Naechster: test_e1_r4_zusatzlesung_meldet_nur prueft Ausfall statt lesbaren Hinweis.
+    git = welt.git
+
+    def zweiter(*args, **kw):
+        if args[:2] == ("branch", "--list"):
+            return SimpleNamespace(stdout="ticket/2118-b", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] in (COMMIT, "ticket/2118-b"):
+            return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", zweiter)
+    lage = ot.praxis_lage(welt, "2118")
+    assert lage.frei and not lage.ausfall and lage.hinweise, lage.grund
+    assert "nicht auf origin/main belegt" in lage.grund
+    assert "Code-Zweig ticket/2118-b" not in lage.grund
+
+
+def test_e1_r4_schliesstor_dokumentiert_g1_g3():
+    # Vor Verify RED: Schliess-Tor behauptet gar keinen Hinweis beim Entfallen,
+    # obwohl der Verwerfen-Abschnitt Rot meldet. Faengt nicht Laufzeitverhalten.
+    # Naechster: test_e1_r4_verworfen_vor_markenstand prueft Verhalten, nicht Anleitung.
+    doc = (Path(__file__).resolve().parents[1] / "docs/tech/scripts/11c_8_orca_ticket.md").read_text(encoding="utf-8")
+    absatz = next(z for z in doc.splitlines() if z.startswith("- **Schließ-Tor"))
+    assert "entfällt nur der Hinweis auf eine fehlende Marke" in absatz
+    assert all(f"(G{nr}" in absatz for nr in (1, 2, 3))
+    assert "entsteht kein Marken-Hinweis" not in absatz
+
+
+# R4 Rest d/c, notwendigkeit: muss. Gefangene Fehler vor Verify RED:
+# Neueste unbeteiligte Marke verlor ihren alten Halt-Ersatz; LEER ohne Stand
+# verlor die alte Code-Marken-Lesung. Gegenkontrollen sichern G1/G3 am HEAD.
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR"])
+@pytest.mark.parametrize("neueste", [False, True])
+@pytest.mark.parametrize("zweig_offen", [False, True])
+def test_e1_r4_neueste_marke_ersetzt_alten_halt(tmp_path, monkeypatch, status, neueste, zweig_offen):
+    # Faengt verlorene Pflichtliste bei neuester Papier-Marke und falsche bei
+    # aelterer unbeteiligter Marke; nicht echte Git-/GitHub-Antworten.
+    # Naechster: test_e1_r4_unbeteiligte_papiermarke prueft nur aeltere Marken.
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(tmp_path, monkeypatch)
+    fremd = "c" * 40
+    p = kommentar(status,
+                  "2026-12-03T12:00:00Z" if neueste else "2026-12-01T00:00:00Z", "papier")
+    p["body"] = p["body"].replace(COMMIT, fremd)
+    w.praxis = [p, kommentar(zeit="2026-12-02T12:00:00Z" if neueste else "2026-12-04T12:00:00Z")]
+    git = w.git
+
+    def objekte(*args, **kw):
+        if args[:2] == ("branch", "--list") and Path(kw.get("cwd", ot.ROOT)) == w.target:
+            return SimpleNamespace(stdout="ticket/2118-b" if zweig_offen else "", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] in (fremd, "ticket/2118-b"):
+            return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", objekte)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert lage.frei is not (neueste and zweig_offen), lage.grund
+    assert bool(lage.hinweise) is neueste, lage.grund
+    if neueste and zweig_offen:
+        assert "Code-Zweig ticket/2118-b" in lage.grund
+    if neueste:
+        assert ("Marke rot" if status == "ROT" else "nicht pruefbar") in lage.grund
+
+
+@pytest.mark.parametrize("landestand", [False, True])
+@pytest.mark.parametrize("quelle", ["nicht-main", "unbekannt", "ausfall"])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_e1_r4_leer_code_markenlesung_bleibt_pflicht(tmp_path, monkeypatch, landestand, quelle, lesend):
+    # Faengt verlorene alte LEER-Lesung samt Ausfall; mit Landestand faengt
+    # die Gegenprobe eine neu erfundene Pflicht. Nicht echte Git-Objekte/Netz.
+    # Naechster: test_e1_r4_unbeteiligte_codemarke_auf_papier hat immer Landestand.
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = [_pr(w.zweig)]
+    if landestand:
+        w.landung("Landestand: code=LEER papier=GELANDET")
+    w.praxis += [kommentar(), dict(kommentar(art="papier"),
+                 body=kommentar(art="papier")["body"].replace(COMMIT, "c" * 40))]
+    git = w.git
+    gelesen = []
+
+    def objekte(*args, **kw):
+        if args == ("merge-base", "--is-ancestor", COMMIT, "origin/main"):
+            gelesen.append(args)
+            if quelle == "ausfall":
+                raise ot.Abbruch("Code-Marken-Lesung ausgefallen")
+            return SimpleNamespace(stdout="", returncode=1 if quelle == "nicht-main" else 128)
+        if args[:2] == ("cat-file", "-e") and args[2].startswith(COMMIT):
+            return SimpleNamespace(stdout="", returncode=128 if quelle == "unbekannt" else 0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", objekte)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target), lesend=lesend)
+    ausfall = not landestand and (lesend or quelle == "ausfall")
+    assert lage.ausfall is ausfall and lage.frei is not ausfall, lage.grund
+    assert bool(gelesen) is not landestand
+    if not landestand:
+        assert "code-Marken-Stand" in lage.grund or "code-Marken-Commit" in lage.grund
+
+
 # R3 Wurzel-Fix, notwendigkeit: muss. Vor Aenderung betroffene Dateien:
 # scripts/orca_ticket.py, diese Datei, docs/tech/scripts/11c_8_orca_ticket.md,
 # _runtime/5826/vergleich288.py. Abhaengigkeiten: _PraxisTeile -> Seiten-/Marken-
@@ -2689,7 +2929,15 @@ def test_e1_r3_pflichtseiten_vor_schliessen(tmp_path, monkeypatch, capsys, weg, 
     assert w.state == "OPEN" and w.effects == [] and w.branch
     assert (weg == "ordnerlos" or (w.entry and w.target.exists()))
     assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.calls)
-    assert seite.split("-")[0] in capsys.readouterr().err.lower()
+    # Papier im Handgriff ist kein Fund-Beleg; pruefe Seite UND Zweignamen.
+    err = capsys.readouterr().err
+    fund_seite = {"code": "Code", "papier": "Papier", "projekt": "Projekt Hans-Henschel/spiel"}[seite.split("-")[0]]
+    if fund_seite == "Code" and "Code-Seite: Zweig" in err:
+        assert f"Code-Seite: Zweig {w.zweig}" in err
+    elif fund_seite == "Code" and "Landestand meldet code=LEER" in err:
+        assert f"der Zweig {w.zweig} auf origin" in err
+    else:
+        assert f"{fund_seite}-Zweig {w.zweig}" in err
     assert len(quellen) == len(set(quellen)), quellen
 
 

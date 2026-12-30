@@ -5793,7 +5793,7 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
     frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
     if verworfen:
         return True, "Praxis-Lauf: Restzweige verworfen; keine Zweig-Landung geprueft"
-    if marke_commit is None or teile.hinweise:
+    if marke_commit is None or teile.ersetzt_halt:
         # Den direkten Landungsbeleg vervollstaendigt die zentrale Pflichtliste.
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if not verworfen:
@@ -5801,7 +5801,7 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
             "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.split())
         if zweige is not fehlt:
             for zweig in zweige:
-                ziel = marke_commit if marke_commit is not None and not teile.hinweise else "origin/main"
+                ziel = marke_commit if marke_commit is not None and not teile.ersetzt_halt else "origin/main"
                 beleg = teile.lesen(f"Code-Zweig {zweig}", lambda: _praxis_vorfahre(
                     naht, zweig, ziel, lesend=lesend or frisch is fehlt))
                 if beleg == 128:
@@ -5811,7 +5811,7 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
                         naht, zweig, "origin/main", lesend=lesend or frisch is fehlt))
                     if landung == 0:
                         teile.hinweis(f"Praxis-Lauf: Zweig {zweig} nicht im Marken-Stand "
-                                      f"{marke_commit[:12]}, aber auf origin/main; {handgriff}")
+                                      f"{marke_commit[:12]}, aber auf origin/main; {handgriff}", ersetzt_halt=True)
                     elif landung in (1, 128):
                         teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
                                    f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
@@ -5950,8 +5950,8 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     if code_prs == [] and landung is not fehlt and (
             landung is not None or (papier_prs is not fehlt and papier_prs) or projekt_gemergt is True):
         if marke is None or marke.get("art") != "papier":
-            teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}")
-        teile.hinweis(papier_grund)
+            teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}", ersetzt_halt=True)
+        teile.hinweis(papier_grund, ersetzt_halt=True)
     if code_prs == [] and papier_prs == [] and projekt_gemergt is False:
         repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
         if repo is not fehlt:
@@ -5980,7 +5980,7 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None, *, 
         zeit = teile.lesen(f"{seite}-Merge-Zeit in {repo}", lambda: _merge_zeit(p))
         if marke is not None and zeit is not _PRAXIS_UNLESBAR and marke_zeit < zeit:
             teile.hinweis(f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
-                       f"{seite}-Antrags in {repo} ({zeit.isoformat()}); {handgriff}")
+                       f"{seite}-Antrags in {repo} ({zeit.isoformat()}); {handgriff}", ersetzt_halt=True)
     if eigen:
         if teile.funde:
             return teile.funde[0] + ("; zusaetzlicher Ausfall: " + "; ".join(teile.fehler) if teile.fehler else "")
@@ -6190,6 +6190,7 @@ class _PraxisTeile:
     def __init__(self):
         self.funde = []
         self.hinweise = []
+        self.ersetzt_halt = False
         self.keine_marke = None
         self.tor_entfallen = False
         self.fehler = []
@@ -6217,19 +6218,18 @@ class _PraxisTeile:
         if grund is not None and grund is not _PRAXIS_UNLESBAR:
             self.funde.append(grund)
 
-    def marke_lesen(self, name, fn, handgriff, *, lesend=False):
-        def pruefen():
-            try:
-                return fn()
-            except PraxisFetchNoetig:
-                if not lesend:
-                    raise
-                self.hinweis(f"Praxis-Lauf: {name}: Marke lokal nicht pruefbar; {handgriff}")
-                return _PRAXIS_UNLESBAR
-        return self.lesen(name, pruefen)
+    def hinweis_lesen(self, name, fn, handgriff):
+        """Nur fuer E1-Meldungen hinzugefuegte Quellen duerfen nicht sperren."""
+        try:
+            return fn()
+        except _PRAXIS_FEHLER as exc:
+            lokal = " Marke lokal nicht pruefbar;" if isinstance(exc, PraxisFetchNoetig) else ""
+            self.hinweis(f"Praxis-Lauf: Marken-Stand nicht lesbar ({name}: {exc});{lokal} {handgriff}")
+            return _PRAXIS_UNLESBAR
 
-    def hinweis(self, grund):
+    def hinweis(self, grund, *, ersetzt_halt=False):
         if grund is not None and grund is not _PRAXIS_UNLESBAR:
+            self.ersetzt_halt |= ersetzt_halt
             zeile = "Hinweis: " + " ".join(grund.splitlines())
             if zeile not in self.hinweise:
                 self.hinweise.append(zeile)
@@ -6326,11 +6326,56 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if ohne_ordner and code is not None:
         handgriff = f"Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf {nr}, dann " + handgriff
 
+    markenstand_geprueft = False
+
+    def markenstand_pruefen():
+        nonlocal markenstand_geprueft
+        if markenstand_geprueft:
+            return
+        markenstand_geprueft = True
+        # Nur benoetigte Marken. E1-Zusatzlesungen melden Ausfaelle, waehrend
+        # bereits vor E1 benoetigte Quellen im harten Ausfall-Vertrag bleiben.
+        if not teile.tor_entfallen:
+            git_kw = {"cwd": code.cwd} if code is not None else {}
+            stand_ohne_pr = code is None and code_prs == []
+            stand_leer = (leer is not None and not (nie and teile.seiten.get("Projekt") is False) and not any(
+                re.search(r"^Landestand:", k["body"], re.MULTILINE) for k in kommentare))
+            pflicht = stand_ohne_pr or stand_leer
+            # Ohne Landestand las LEER schon vor E1 die neueste Marke beider
+            # Arten. Diese Pflichtlesung (auch Code) darf nicht weich werden.
+            stand_marken = ([max(eigene, key=lambda m: m[:2])
+                             for art in ("code", "papier")
+                             if (eigene := [m for m in marken if m[2]["art"] == art])]
+                            if stand_leer else relevante_marken)
+            frisch = True
+            if stand_marken and not lesend:
+                if "Code-fetch" in teile.quellen:
+                    frisch = teile.quellen["Code-fetch"]
+                elif pflicht or teile.ersetzt_halt or teile.fehler:
+                    frisch = teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+                else:
+                    frisch = teile.hinweis_lesen("Code-fetch", lambda: naht.git(
+                        "fetch", "origin", "main", **git_kw), handgriff)
+                    teile.quellen["Code-fetch"] = frisch
+            if frisch is not fehlt:
+                for eintrag in stand_marken:
+                    art, commit = eintrag[2]["art"], eintrag[2]["commit"]
+                    def lesen():
+                        return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, **git_kw)
+                    beleg = (teile.lesen(f"{art}-Marken-Stand", lesen)
+                             if pflicht else teile.hinweis_lesen(f"{art}-Marken-Stand", lesen, handgriff))
+                    if beleg in (1, 128):
+                        stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
+                        unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                        teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}",
+                                      ersetzt_halt=pflicht)
+
     def urteil(grund):
+        markenstand_pruefen()
         # Eine Pflichtliste fuer jeden Rueckweg, nicht weitere Weg-Sonderfaelle.
         # Alt: Code und Papier liegen im selben Repo und teilen ihren Zweigbeleg.
         if not verworfen and not teile.tor_entfallen and (
-                teile.keine_marke or teile.hinweise or teile.fehler or not marken):
+                teile.ersetzt_halt or teile.fehler):
             _seiten_zweige_pruefen(
                 naht, nr, code.cwd if code is not None else None, handgriff, lesend,
                 gemergt=code_prs is not fehlt and bool(code_prs),
@@ -6343,7 +6388,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
             m = papier if papier is not None else neueste
             _projekt_seiten_pruefen(naht, nr, handgriff, lesend,
                                    m[2] if m else None, m[0] if m else None, teile=teile)
-        return teile.urteil(grund)
+        return teile.urteil(handgriff if teile.fehler else grund)
 
     def kommentare_lesen():
         k = json.loads(naht.gh("issue", "view", nr, "--json", "comments"))["comments"]
@@ -6434,42 +6479,48 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         return None
 
     neueste = max(marken, key=lambda m: m[:2]) if marken else None
+    papier_marken = [m for m in marken if m[2]["art"] == "papier"]
+    papier = max(papier_marken, key=lambda m: m[:2]) if papier_marken else None
+    code_marken = [m for m in marken if m[2]["art"] == "code"]
+    code_landung = _letzte_landung(
+        [k for k in kommentare if not _LANDESTAND_LEER.search(k["body"])], nr, "code")
+    papier_noetig = code is not None and (
+        _letzte_landung(kommentare, nr, "papier") is not None
+        or (papier_prs is not fehlt and bool(papier_prs)) or code_prs == [])
+    code_noetig = code is not None and (
+        (code_prs is not fehlt and bool(code_prs)) or code_landung is not None)
+    relevante_marken = ([neueste] if code is None and neueste is not None else
+                        ([max(code_marken, key=lambda m: m[:2])] if code_noetig and code_marken else [])
+                        + ([papier] if papier_noetig and papier is not None else []))
+    # Vor der Ausnahme #4324 zaehlt die vorhandene Marke, aber keine Git-Lesung.
+    if code is not None and landung is None and code_prs == [] and papier_prs == []:
+        relevante_marken = [neueste] if neueste is not None else []
+    if code is not None and code_prs is fehlt and not relevante_marken and neueste is not None:
+        relevante_marken = [neueste]
+    # Der alte Status-/Altersvergleich wertete immer die insgesamt neueste
+    # Marke, auch ohne Landung ihrer Art. Ihr alter Halt bleibt als Hinweis
+    # mit Pflichtliste erhalten; daraus folgt keine neue Git-Stand-Lesung.
     if neueste is not None:
-        teile.hinweis(marke_tor(neueste))
-    # Der Marken-Stand ist unabhaengig von PR-/LEER-/Alt-Wegen. Fetch mit
-    # den folgenden Code-Pruefungen teilen; jede Art nur an dieser Stelle.
-    if marken:
-        git_kw = {"cwd": code.cwd} if code is not None else {}
-        frisch = True if lesend else teile.einmal(
-            "Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
-        if frisch is not fehlt:
-            for art in ("code", "papier"):
-                eigene = [m for m in marken if m[2]["art"] == art]
-                if eigene:
-                    commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
-                    beleg = teile.marke_lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
-                        naht, commit, "origin/main", lesend=lesend, **git_kw), handgriff, lesend=lesend)
-                    if beleg in (1, 128):
-                        stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
-                        unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
-                        teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}")
+        teile.hinweis(marke_tor(neueste, alle_seiten=True), ersetzt_halt=True)
+    for eintrag in relevante_marken:
+        teile.hinweis(marke_tor(eintrag), ersetzt_halt=True)
+    if not marken and vollstaendig:
+        teile.ersetzt_halt = True
     if code is None and verworfen and code_prs == [] and landung is None:
         return teile.entfaellt("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
                            + ("weder Marke noch gemergter PR" if not marken
                               else "kein gemergter PR; Marke ohne Ticket-Landung"))
-    papier_marken = [m for m in marken if m[2]["art"] == "papier"]
-    papier = max(papier_marken, key=lambda m: m[:2]) if papier_marken else None
     if code is not None:
         if _letzte_landung(kommentare, nr, "papier") is not None or (papier_prs is not fehlt and papier_prs):
             if papier is None and vollstaendig:
-                teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}")
+                teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}", ersetzt_halt=True)
             elif papier is not None:
-                teile.hinweis(marke_tor(papier))
+                teile.hinweis(marke_tor(papier), ersetzt_halt=True)
                 if papier_prs is not fehlt:
                     _papier_merge_marke(papier_prs, papier[2], papier[0], handgriff, teile=teile)
 
     nie = code is not None and landung is None and code_prs == [] and papier_prs == []
-    if nie and ohne_ordner and ohne_zweig and not marken and not teile.fehler:
+    if nie and ohne_ordner and ohne_zweig and not teile.ersetzt_halt and not teile.fehler:
         return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
                            "auf keiner Seite etwas gelandet oder begonnen (#4324)")
     # Unbekannte Listen sind keine leeren Seiten; fehlende Marken verhindern
@@ -6494,9 +6545,9 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if code is not None and code_prs is fehlt and code_landung is not None:
         code_marken = [m for m in marken if m[2]["art"] == "code"]
         if code_marken:
-            teile.hinweis(marke_tor(max(code_marken, key=lambda m: m[:2])))
+            teile.hinweis(marke_tor(max(code_marken, key=lambda m: m[:2])), ersetzt_halt=True)
         elif vollstaendig:
-            teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}")
+            teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}", ersetzt_halt=True)
     ordnerlos_offen = (code is not None and ohne_ordner and landung is None
                        and code_prs == [] and papier_prs is fehlt)
     if leer is not None or (leer_moeglich and code_prs is fehlt) or ordnerlos_offen:
@@ -6509,12 +6560,14 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         code_marken = [m for m in marken if m[2]["art"] == "code"]
         if not code_marken:
             if vollstaendig and not (landung is None and code_prs is fehlt):
-                teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}")
+                teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}", ersetzt_halt=True)
             neueste = None
         else:
             neueste = max(code_marken, key=lambda m: m[:2])
-            teile.hinweis(marke_tor(neueste))
+            teile.hinweis(marke_tor(neueste), ersetzt_halt=True)
     ergebnis = None
+    if code is None and code_prs == []:
+        markenstand_pruefen()
     if code_prs is not fehlt and (code is None or code_prs):
         if not code_prs:
             ergebnis = teile.lesen("Marken-Stand ohne PR", lambda: _ohne_pr_freigabe(
@@ -6551,13 +6604,13 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
     if merge is _PRAXIS_UNLESBAR:
         return True, handgriff
     if marke is not None:
-        beleg = teile.marke_lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
-            naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw), handgriff, lesend=lesend)
+        beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
+            naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
         if beleg == 128:
-            teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}")
+            teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}", ersetzt_halt=True)
         elif beleg == 1:
             teile.hinweis(f"Praxis-Lauf: Marke aelter als Merge oder anderer Verlauf "
-                          f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}")
+                          f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}", ersetzt_halt=True)
         if beleg == 0 and not teile.hinweise and not teile.keine_marke and not teile.fehler:
             return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
     landung = teile.lesen("Code-Merge auf main", lambda: _praxis_vorfahre(
