@@ -765,32 +765,32 @@ def _pfad_tauschen(text, haupt, ziel):
     return re.sub(_pfad_muster(haupt) + r"([/\\]+)scripts[/\\]+", neu, text, flags=_PFAD_FLAGS)
 
 
-# Wo ein Dateiname enden darf: Textende, Leerraum, Anfuehrungszeichen, Rohr; Satzzeichen nur davor.
-# `x.py.bak` oder `x.pyw` enden also nicht schon bei `x.py`.
-_SKRIPT_ENDE = re.compile(r"""$|[\s"'`|<>]|\\["']|[.,;:!?)\]}]+(?=$|[\s"'`])""")
-
-
 def _fehlende_skripte(texte, ziel):
-    """Fundstellen `<Ziel>/scripts/…`, die sich auf keine Datei der Werkzeug-Kopie aufloesen lassen.
+    """Fundstellen `<Ziel>/scripts/…`, deren Name keine Datei der Werkzeug-Kopie ist.
 
-    Jede Fundstelle zaehlt, gleich welcher Name und welche Endung folgt: gesucht wird der laengste Name ab
-    dort, der als Datei existiert. Steht der Pfad in Anfuehrungszeichen, ist der ganze Inhalt der Name."""
+    Gelesen wird wie in einer Shell, ohne Ersatztreffer: steht vor dem Pfad ein Anfuehrungszeichen, reicht der
+    Name bis zum naechsten gleichen; sonst bis Leerraum, Anfuehrungszeichen, Backtick oder Textende, ohne
+    Satzzeichen am Ende (ausser eine Datei heisst so). Fehlendes Endzeichen oder leerer Name: nicht aufloesbar."""
     muster = _pfad_muster(ziel) + r"[/\\]+scripts[/\\]+"
+
+    def datei(name):    # Windows findet `x.py.` und `x.py ` als `x.py`: solche Namen zaehlen nicht.
+        return bool(name) and not name.endswith((".", " ")) and Path(ziel, "scripts", name).is_file()
+
     fehlt = set()
     for text in filter(None, texte.values()):
         for t in re.finditer(muster, text, _PFAD_FLAGS):
             rest = text[t.end():].split("\n", 1)[0].rstrip("\r")
             davor = text[max(t.start() - 1, 0):t.start()]
-            zu = rest.find(davor) if davor in ('"', "'") else -1
+            zitiert = davor in ('"', "'")
+            zu = rest.find(davor) if zitiert else -1
             if zu >= 0:
-                namen = [rest[:zu].rstrip("\\")]
+                name = rest[:zu].rstrip("\\")           # `\"…\"`
             else:
-                namen = (rest[:n] for n in range(len(rest), 0, -1) if _SKRIPT_ENDE.match(rest, n))
-            # Windows findet `x.py.` und `x.py ` als `x.py`: solche Namen zaehlen nicht.
-            if any(not n.endswith((".", " ")) and Path(ziel, "scripts", n).is_file() for n in namen):
-                continue
-            genannt = rest[:zu] if zu >= 0 else re.split(r"""[\s"'`|<>]""", rest, maxsplit=1)[0]
-            fehlt.add("scripts/" + re.sub(r"[/\\]+", "/", genannt.rstrip(".,;:!?)]}\\")))
+                name = re.split(r"""[\s"'`]""", rest, maxsplit=1)[0].rstrip("\\")
+                if not datei(name):
+                    name = name.rstrip(".,;:!?)")
+            if (zitiert and zu < 0) or not datei(name):
+                fehlt.add("scripts/" + re.sub(r"[/\\]+", "/", name))
     return sorted(fehlt)
 
 
