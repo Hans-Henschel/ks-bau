@@ -12,6 +12,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="startet selbst keine Kindprozesse; nutzt nur Lade-Helfer aus test_modellkarte_quelle_5536.py, deren Datei welche startet",
+    zustaendig="#5536",
+)
+
 
 def _module(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
