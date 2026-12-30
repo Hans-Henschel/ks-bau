@@ -503,7 +503,7 @@ def vorwarnzeit_bewachen(naehte, start, frueh, meldungen):
     spaet = _uhr(naehte) + VORWARNUNG
     keine_zeit = 'Keine Zeit mehr zum Prüfen (shutdown-Aufruf zu langsam); kein Aus'
     # Der Schlaf reicht bis spaet - LETZTE_PRUEFUNG; das muss noch vor frueh - ABBRUCH_RESERVE liegen.
-    if spaet - frueh > LETZTE_PRUEFUNG - ABBRUCH_RESERVE:
+    if spaet - frueh >= LETZTE_PRUEFUNG - ABBRUCH_RESERVE:
         meldungen.append(keine_zeit)
         return 'job'
     while (rest := spaet - _uhr(naehte)) > LETZTE_PRUEFUNG:

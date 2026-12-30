@@ -1325,14 +1325,6 @@ def test_vorwarnzeit_prueft_bis_spaetes_aus_mit_limit_gegen_fruehes_aus():
     assert abfragen[-1] == (pc.VORWARNUNG + 10 - 20, 5)
 
 
-def test_sehr_langsamer_shutdown_nimmt_aus_zurueck_und_prueft_neu():
-    f = Fakes()
-    abfragen = shutdown_dauert(f, 30)
-    assert f.run() == 0
-    assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']
-    assert all(limit > 0 for _, limit in abfragen)
-
-
 def test_abfrage_der_vorwarnzeit_dauert_hoechstens_15_sekunden():
     f = Fakes()
     abfragen = shutdown_dauert(f, 0)
@@ -1340,18 +1332,22 @@ def test_abfrage_der_vorwarnzeit_dauert_hoechstens_15_sekunden():
     assert max(limit for _, limit in abfragen) == pc.ABFRAGE_HOECHSTENS == 15
 
 
-@pytest.mark.parametrize('dauer', [15, 16, 30, 110])
+@pytest.mark.parametrize('dauer', [14, 15, 16, 30, 110])
 def test_langsamer_shutdown_ruecknahme_vor_dem_fruehesten_aus(dauer):
-    # 15 s ist die Gegenprobe: dort geht die letzte Pruefung gerade noch rechtzeitig auf.
+    # Bis 14 s geht die letzte Pruefung noch auf (Gegenprobe); ab 15 s bliebe ihr keine Zeit: sofort zuruecknehmen.
     f = Fakes()
-    shutdown_dauert(f, dauer)
+    abfragen = shutdown_dauert(f, dauer)
     echt_shutdown, echt_abbruch = f.seam.shutdown, f.seam.shutdown_abbrechen
     aufruf, abbruch = [], []
     f.seam.shutdown = lambda: (aufruf.append(f.now), echt_shutdown())[1]
     f.seam.shutdown_abbrechen = lambda: (abbruch.append((f.now - aufruf[0]).total_seconds()), echt_abbruch())[1]
     assert f.run() == 0
-    assert abbruch and abbruch[0] <= pc.VORWARNUNG - pc.ABBRUCH_RESERVE
-    assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']  # zurueckgenommen, neu geprueft
+    if dauer == 14:
+        assert f.calls == ['fake shutdown']
+        assert abfragen[-1] == (pc.VORWARNUNG + 14 - 20, 1)
+    else:
+        assert abbruch == [dauer] and dauer <= pc.VORWARNUNG - pc.ABBRUCH_RESERVE  # ohne Schlaf zurueckgenommen
+        assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']  # zurueckgenommen, neu geprueft
 
 
 def test_pruefjob_vor_dem_aus_setzt_auch_schwelle_zurueck():
