@@ -3486,6 +3486,10 @@ def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
         "<pre>\nURTEIL: GO\n</pre>",
     ]:
         assert gc.extract_verdict(text)[0] is None, text
+    # ein uneindeutiges GO entwertet jede Zustimmung, davor wie dahinter
+    for zusatz in ["URTEIL: GO, aber ich lehne ab", "URTEIL: GO/NO-GO"]:
+        for text in ["URTEIL: GO\n" + zusatz, zusatz + "\nURTEIL: GO"]:
+            assert gc.extract_verdict(text)[0] is None, text
 
 
 def test_6047_urteil_no_go_vetot():
@@ -3521,7 +3525,10 @@ def test_6047_urteil_go_kippt_bei_blocker_und_auflage():
     for wort in ["Auflage", "Bedingung", "Vorbehalt", "condition"]:
         text = "URTEIL: GO mit " + wort
         assert gc.extract_verdict(text)[0] == "NO-GO", text
-    # Blocker VOR der letzten Zustimmung zaehlen nicht
+    # eine wiederholte Zustimmung loescht den Blocker nicht
+    assert gc.extract_verdict("URTEIL: GO\n1. Test rot\nURTEIL: GO") == (
+        "NO-GO", ["1. Test rot"])
+    # Blocker VOR der ersten Zustimmung zaehlen nicht
     assert gc.extract_verdict("1. Punkt\nURTEIL: GO") == ("GO", [])
 
 
