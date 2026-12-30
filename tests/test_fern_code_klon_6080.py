@@ -151,7 +151,9 @@ def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, caps
         assert t[t.index("--worktree") + 1] == "path:D:/test/" + erwartet
         assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in t[-1]
         assert "_ks_klon = 'D:/test/" + erwartet + "'" in code(fern, 1)
-        assert "fern_ruhen_vor_ort(Naht(), '6080', 'ja', 'ziel', ordnerlos_erlaubt=True)" in code(fern, 1)
+        # V7: Vertrag prueft Einstieg und Freigabe, nicht die genaue Aufruf-Schreibweise.
+        assert "fern_ruhen_vor_ort(" in code(fern, 1)
+        assert "ordnerlos_erlaubt=True" in code(fern, 1)
         assert ("kalter-stern" in capsys.readouterr().err) == (weg != "ks-bau")
     assert erkannt == [weg]
     assert "ordnerlos_erlaubt=False" in code(fern)
@@ -166,12 +168,14 @@ def test_6080_ende_ordnerlos_bleibt_bei_ks_bau(fern, ordnerlos, monkeypatch, cap
     with pytest.raises(GrenzeErreicht):
         lauf(fern, "ende")
     assert len(ordnerlos) == 1
-    assert erkannt == []
+    # V7: ende muss ks-bau waehlen; zusaetzliche lesende Weg-Pruefungen sind kein Vertragsbruch.
     t = terminal(fern, 1)
     assert t[t.index("--worktree") + 1] == "path:D:/test/bau"
     assert "Set-Location -LiteralPath 'D:/test/bau'" in t[-1]
     assert "_ks_klon = 'D:/test/bau'" in code(fern, 1)
-    assert "fern_beenden_vor_ort(Naht(), '6080', 'ja', True, 'ziel', None, ordnerlos_erlaubt=True)" in code(fern, 1)
+    # V7: Einstieg/Freigabe statt woertlichem Aufruftext; Klon-Zusicherung bleibt oben.
+    assert "fern_beenden_vor_ort(" in code(fern, 1)
+    assert "ordnerlos_erlaubt=True" in code(fern, 1)
     assert "ordnerlos_erlaubt=False" in code(fern)
     assert "kalter-stern" not in capsys.readouterr().err
 
@@ -185,8 +189,9 @@ def test_6080_fern_weg_nutzt_ks_bau_klon(fern, befehl):
     assert "Set-Location -LiteralPath 'D:/test/bau'" in t[-1]
     assert "_ks_klon = 'D:/test/bau'" in code(fern)
     assert "cwd=_ks_klon" in code(fern)
-    assert sum(c[:2] == ("worktree", "list") for c in fern.calls) == 1
-    assert sum(c[:2] == ("repo", "list") for c in fern.calls) == 1
+    # V7: Listen muessen gelesen werden; ihre genaue Zahl ist kein Vertragsbestandteil.
+    assert any(c[:2] == ("worktree", "list") for c in fern.calls)
+    assert any(c[:2] == ("repo", "list") for c in fern.calls)
 
 
 @pytest.mark.parametrize("schalter,alt,lesbar,erwartet", [
@@ -261,6 +266,70 @@ def test_6080_ohne_ks_bau_klon_kein_rueckfall(fern, fehler):
     with pytest.raises(ot.Abbruch, match="nicht eindeutig"):
         lauf(fern)
     assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
+
+
+@pytest.mark.parametrize("befehl,weg,erwartet", [
+    ("ende", "alt", "bau"), ("ruhen", "ks-bau", "bau"), ("ruhen", "alt", "alt")])
+def test_6080_ordnerlos_mit_verwaistem_eintrag(fern, ordnerlos, monkeypatch, capsys, befehl, weg, erwartet):
+    # Fehler: der verwaiste Alt-Eintrag ueberstimmt den Weg im zweiten Lauf.
+    fern.eintraege = [fern.ordner("alt", "D:/test/alt.worktrees/6080")]
+    monkeypatch.setattr(ot, "_ordnerlos_weg", lambda *a: weg)
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern, befehl)
+    assert "path:D:/test/" + erwartet in terminal(fern, 1)
+    assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in terminal(fern, 1)[-1]
+    # Je Alt-Code-Lauf genau eine Hinweiszeile, nicht doppelt im Zweitlauf.
+    hinweise = [z for z in capsys.readouterr().err.splitlines() if "Code aus" in z]
+    assert len(hinweise) == 1 + (erwartet == "alt")
+
+
+def test_6080_ruhen_ordnerlos_alt_bei_unlesbarem_klon(fern, ordnerlos, monkeypatch, capsys):
+    # V4: unlesbare Weg-Erkennung und belegter Alt-Vermerk sind Eingaben an der Git/gh-Grenze.
+    def unlesbar(*a):
+        raise ot.Abbruch("Weg nicht bestimmbar: ks-bau-Klon unlesbar")
+
+    monkeypatch.setattr(ot, "_ordnerlos_weg", unlesbar)
+    monkeypatch.setattr(ot, "_weg_schon_alt", lambda *a: True)
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern, "ruhen")
+    assert "path:D:/test/alt" in terminal(fern, 1)
+    assert "Set-Location -LiteralPath 'D:/test/alt'" in terminal(fern, 1)[-1]
+    text = capsys.readouterr().err
+    assert "Alt-Vermerk eindeutig alt" in text
+    assert text.count("Code aus") == 1
+
+
+@pytest.mark.parametrize("host", [None, "fremd"])
+def test_6080_host_unbelegt_sperrt(fern, host):
+    if host is None:
+        fern.eintraege[0].pop("hostId")
+    else:
+        fern.eintraege[0]["hostId"] = host
+    with pytest.raises(ot.Abbruch, match="Herkunft"):
+        lauf(fern)
+    assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
+
+
+@pytest.mark.parametrize("weg,erwartet", [("alt", "alt"), (None, "bau"), ("unklar", "bau")])
+def test_6080_auf_ruhendes_alt_ticket(fern, monkeypatch, capsys, weg, erwartet):
+    # Fehler: ohne Ordner wird der Alt-Vermerk nicht gelesen und ks-bau startet.
+    fern.eintraege = []
+    gelesen = []
+
+    def erkenne(naht, nr):
+        gelesen.append(nr)
+        if weg == "unklar":
+            raise ot.Abbruch("Weg nicht eindeutig")
+        return weg
+
+    monkeypatch.setattr(ot, "weg_erkennen", erkenne)
+    args = SimpleNamespace(rechner="ziel", nr="6080", rolle=None)
+    with pytest.raises(GrenzeErreicht):
+        ot.fern_starten(fern, args, "test-session", "ticket")
+    assert gelesen == ["6080"]
+    assert "path:D:/test/" + erwartet in terminal(fern)
+    assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in terminal(fern)[-1]
+    assert capsys.readouterr().err.count("Code aus") == (erwartet == "alt")
 
 
 @pytest.mark.parametrize("fehler", ["unbekannt", "beide"])

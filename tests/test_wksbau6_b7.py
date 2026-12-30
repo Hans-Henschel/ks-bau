@@ -173,9 +173,13 @@ class _FernNaht:
         raise AssertionError(f"unerwarteter GitHub-Aufruf: {args}")
 
     def grundkopie_pfad(self, projekt):
-        # #6080: Vergleichs-Commit aus dem Code-Repo in dieser Alt-Aufrufer-Welt.
-        assert projekt == "ks-bau"
+        # V7 #6080: Start darf ordnerlos den Weg lesen; beide Repo-Orte sind Naht-Eingaben.
+        assert projekt in ("ks-bau", "kalter-stern")
         return "C:/fern/klon"
+
+    def papier_soll(self, nr):
+        # V4 #6080: dieser reine Fern-Fake hat keinen lokalen Weg-Beleg; Ziel prueft selbst.
+        raise ot.Abbruch("Weg am Aufrufer nicht bestimmbar")
 
     def repo_id(self, pfad=None, **kwargs):
         assert not kwargs.get("anlegen")
