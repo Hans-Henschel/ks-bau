@@ -1,10 +1,66 @@
-# 11zd. Ereignisse — `scripts/ereignis.py` (SYS-KOMMUNIKATION-01 KO-2 / KO-4a, #5614 / #5616)
+# 11zd. Ereignisse — `scripts/ereignis.py` (SYS-KOMMUNIKATION-01 KO-2 / KO-4a / KO-6, #5614 / #5616 / #5619)
 
 ## Zweck und Zusammenhang
 
 Hans' Wortlaut, seine Fundstelle und die davon getrennte Lesart einer Rolle bleiben als Ereignis am Ticket nachlesbar. Das Werkzeug prüft die Form vor jedem Versand; eine Bearbeitung wird laut ungültig, eine belegte Erstfassung bleibt maßgeblich. Es nimmt keine inhaltliche Abnahme vor und wartet nicht auf Entscheidungen; nur nach dem Schreiben liest es bei verzögerter Anzeige kurz erneut.
 
-`notwendigkeit: muss`. Betroffen: `ereignis.py`, dessen zwei Testdateien, `orca_ticket.sitzungs_prompt()` und `worker_automationen.soll_wecker()/vergleichen()/zeigen()`, diese Dokumentation und der Katalog. Bestehende Erwartungen an den neuen Prompt-Text in `test_e712l_chat_name.py` und `test_worker_automationen_werkstatt.py` sind angepasst. Abhängigkeiten: das projektimportfreie `absender_marke.py` (Marke und drei unverändert verschobene Funktionen; in `ereignis.py` weiter erreichbar, von Start/Wecker direkt importiert), `halte_tafel._gh()`, `absender_vormerkung.mit_sitzungsmarke()/marke_abtrennen()`, `secret_scan.scan_text()`, der vorhandene Orca-Prozessadapter aus `worker_automationen`. Änderungsbedarf **leer**: Regeln, Skills, Hooks, AGENTS.md, `halte_tafel.py`, `absender_vormerkung.py`, `herzschlag.py` und Plan. Der ursprüngliche KO-2-Bau umfasst KO-3 bis KO-6 nicht; die unten beschriebene Erweiterung KO-4a ergänzt ausschließlich die modellfreie Etikett-Prüfung.
+`notwendigkeit: muss`. Betroffen: `ereignis.py`, dessen zwei Testdateien, `orca_ticket.sitzungs_prompt()` und `worker_automationen.soll_wecker()/vergleichen()/zeigen()`, diese Dokumentation und der Katalog. Bestehende Erwartungen an den neuen Prompt-Text in `test_e712l_chat_name.py` und `test_worker_automationen_werkstatt.py` sind angepasst. Abhängigkeiten: das projektimportfreie `absender_marke.py` (Marke und drei unverändert verschobene Funktionen; in `ereignis.py` weiter erreichbar, von Start/Wecker direkt importiert), `halte_tafel._gh()`, `absender_vormerkung.mit_sitzungsmarke()/marke_abtrennen()`, `secret_scan.scan_text()`, der vorhandene Orca-Prozessadapter aus `worker_automationen`. Änderungsbedarf **leer**: Regeln, Skills, Hooks, AGENTS.md, `halte_tafel.py`, `absender_vormerkung.py`, `herzschlag.py` und Plan. KO-4a ergänzt die modellfreie Etikett-Prüfung, KO-6 den nur lesenden Stand. Zustellung (KO-3), Modell-Abgleich (KO-4b) und Chat-Abgleich (KO-5) sind nicht Teil von KO-6.
+
+## KO-6: Nur lesender Stand (#5619)
+
+`notwendigkeit: muss`. Der Stand trennt geltenden Wortlaut, nicht abgenommene Lesarten, fehlende Prüfungen und nicht erreichte Kinder. Schweigen bedeutet nie „treu“ oder „angekommen“. Er schreibt weder GitHub noch Dateien und ruft kein Modell auf; kein `treue-abgleich` und kein Chat-Abgleich.
+
+```text
+python scripts/ereignis.py stand 5136
+python scripts/ereignis.py stand 5136 --json
+```
+
+Abhängigkeiten: `main()` → `_stand()` → einmal `kommentare_lesen()`, `ereignisse_lesen(nr, kommentare)` mit weitergereichten Kommentaren, `_stand_kinder_lesen()` über `_api()`/`_repo()`, dann `stand_ableiten(nr, kommentare, ereignisse, kinder)` und getrennte Darstellung. Die Ableitung ist rein: kein Netz, keine Ausgabe, kein `sys.exit`, keine Mutation der Eingaben. Ereignisform und Erstfassungen kommen aus dem unveränderten Bestandsleser; KO-6 prüft zusätzlich strikt, statt fehlerhafte Kommentare zu übergehen. Geändert werden nur `scripts/ereignis.py`, `tests/test_ereignis_stand.py`, dieser Detailtext und die Katalogzeile. Änderungsbedarf leer: Regeln, Skills, Hooks, AGENTS.md, bestehende Tests, Start-/Sitzungs-/Herzschlag-Skripte, #3811-Seite.
+
+### Ausgabe, Fehler und Gültigkeit
+
+Exit **0** auch mit offenen, ungeprüften oder ungültigen Einträgen; ungültige Einträge zusätzlich laut auf stderr. Exit **1** bei Lese-/Schemafehlern (einschließlich Kind-Liste), kein Teilstand. Exit **2** bei Nummer ≤ 0 oder Formfehlern. Bei Formfehlern erscheinen alle betroffenen Kommentar-Nummern samt Mängeln auf stderr, kein Textstand auf stdout. Mit `--json` steht stattdessen das Fehlerobjekt auf stdout: `vorhaben` und gefüllte `formfehler`, **alle anderen Listen `null`**, nicht `[]`. Die Nummernprüfung geschieht vor jedem Abruf.
+
+JSON-Felder:
+- `vorhaben`: Ticket-Nummer; `ereignisse`: auch ersetzte Ereignisse mit `id` (`E5`), `kommentar` (REST-ID), `rolle`, `gewicht`, `gilt_fuer` (Zahlenliste, `"Vorhaben"` oder `null`), `ersetzt_durch` (`E7` oder `null`), `wortlaut`, `lesart`, `abgleich` (Urteil, `ungeprüft`, `entfällt`), `abnahme` (Ereignis-ID oder `null`).
+- `offen`: abweichende Urteile ohne passende Abnahme, mit Ereignis-ID/Kommentar, `abgleich_kommentar`, `gegenstand`, `urteil`, `beleg`, bei Kind-Urteilen zusätzlich `kind`.
+- `ungeprueft`: Ereignis-ID/Kommentar und `grund` (letzter nicht gelaufener Abgleich oder `null`); Kleinigkeit hat `entfällt`, alle übrigen Gewichte und Altformen sind abgleichpflichtig.
+- `nicht_beruehrt`: zählende Kind-Urteile „nicht berührt“, auch für nicht direkte Kinder; gleiche Belegfelder wie `offen`.
+- `kinder_ungeprueft`: je offenem direkten Kind die für es geltenden, abgleichpflichtigen Ereignisse ohne echtes Kind-Urteil, mit `id`, `kommentar`, `kind`, optionalem Grund als `grund` oder `null`. Geltung: `Vorhaben` oder Nummer in `Gilt für`; Altformen haben keine erfundene Geltung.
+- `nicht_pruefbar`: nicht ersetzte Ereignisse ohne Fundstellen-Präfix `orca:<sitzung>#`, mit `id`, `kommentar`, `fundstelle`, `status`; `orca:<sitzung>~` ist „eingeschränkt prüfbar“, alles andere „nicht prüfbar“.
+- `ungueltig`: `kommentar`, `maengel`, `massgeblich` (bool: mit gültiger Erstfassung weitergerechnet); bearbeitete Abgleiche haben `false`.
+- `formfehler`: `kommentar`, `maengel`; ohne Fehler `[]`.
+
+Ein vorhandener falscher Fingerabdruck oder eine Bearbeitung bei sonst korrekter Form bleibt ein lauter Integritätsbefund in `ungueltig`. Mit gültiger maßgeblicher Erstfassung wird ausschließlich diese gerechnet, ohne sie kein Ereignis; unbekannte Erstfassung bleibt sichtbar. Fehlende Pflichtfelder (auch ganz fehlender Fingerabdruck), falscher Kopf, doppelte Nummer, ungültige Erstfassung und `Ersetzt` ohne zeitlich und numerisch früheres vorhandenes Ziel sind Formfehler. Auch ein zusätzlicher falscher Fingerabdruck entschuldigt keinen Formfehler. Gewöhnliche Entscheid-Kommentare ohne Ereignisnummer sind keine Ereignisse. Ersetzte Ereignisse bleiben im JSON nachvollziehbar, erzeugen aber keine aktuellen Befundgruppen.
+
+Textabschnitte immer in dieser Reihenfolge, mit Anzahl und bei Leere „keine“: **Gilt, Offen, Ungeprüft, Nicht berührt, Kinder ohne Abgleich, Ungültig, Nicht prüfbar**, danach Anzahl **Ersetzt**. Unter Gilt steht zuerst Hans' ungekürzter Wortlaut, danach die ungekürzte Lesart mit „nicht abgenommen“, solange keine passende Abnahme vorliegt (bei `keine Deutung` entfällt dieser Zusatz). Chats ganz ohne Ereignis sieht dieser Befehl nicht; das steht auch in jeder Textausgabe.
+
+### Verbindliche Leseform für KO-4b
+
+Erste nichtleere Zeile, Datum als gültiges Kalenderdatum; danach je eine Feldzeile, keine doppelten/unbekannten oder leeren Felder. Eine vorhandene Sitzungs-Endmarke wird wie bei Ereignissen abgetrennt:
+
+```text
+## Abgleich zu E1 · 2026-12-30
+Modell: Probemodell
+Gegenstand: Lesart
+Urteil: umgedeutet
+Beleg: Erfundenes Gegenbeispiel
+Zustand: offen
+```
+
+`Gegenstand` ist `Lesart` oder `Kind #<nr>`. `Urteil` ist `treu`, `erweitert`, `verkleinert`, `umgedeutet` oder (nur Kind) `nicht berührt`. Statt **beider** Zeilen Urteil und Beleg darf genau `Abgleich nicht gelaufen: <Grund>` stehen. Ein Kommentar, der mit `## Abgleich zu E` beginnt und die Form verletzt oder auf kein Ereignis zeigt, ist ein Formfehler. Ein bearbeiteter Abgleich zählt nicht und erscheint in `ungueltig`; keine Übernahme eines bearbeiteten Urteils. Je Ereignis/Gegenstand gilt das zeitlich letzte echte Urteil (Kommentar-Anlagezeit, bei Gleichstand REST-ID). Ein nicht gelaufener Abgleich ist kein Urteil und verdrängt ein vorhandenes echtes Urteil nicht; ohne echtes Urteil bleibt `ungeprüft`, der Grund wird mitgegeben.
+
+Eine Abnahme ist ein späteres maßgebliches, nicht ersetztes Ereignis mit **derselben Rolle wie das Zielereignis** und der exakten Lesart `Lesart <Rolle> gilt (E<n>)`, angehängt nach dem zählenden Lesart-Abgleich. Falsche Rolle, fehlende Zielnummer, ersetzte oder zu frühe Abnahme schließt nichts. Sie schließt nur Lesart, niemals ein Kind-Urteil; dort zählt erst ein neuerer Abgleich. Bei `erweitert`, `verkleinert`, `umgedeutet` bleibt der Befund bis dahin offen und der Wortlaut zuerst sichtbar. Diese Leseform setzt KO-4b voraus, baut dessen Schreiben oder Modellprüfung aber nicht.
+
+### Abrufe, Messwerte und Grenzen
+
+Ein vollständiges Lesen der Kommentare je Aufruf (mit Zählbeweis des Bestandslesers), dazu die Kind-Abfrage `repos/<repo>/issues/<nr>/sub_issues?per_page=100` mit `--paginate --slurp` und die vorhandenen Verlaufs-Abrufe je bearbeitetem Kommentar. Fehlender/falscher Fingerabdruck kann ebenfalls den vorhandenen Erstfassungs-Abruf auslösen. Seitengröße **100**, Quelle GitHub-REST-Maximum und Vorgabe #5619; **alle** Seiten, keine Mengenobergrenze und keine eigene Stoppuhr. Kind-Antwort muss eine nichtleere Seitenliste sein (`[[]]` ohne Kinder), mit `number`, `state`, `title`, `repository_url`. Fremde Repository-Kinder werden auf stderr genannt und ausgelassen, weil die lokale `#<nr>` sie nicht meint.
+
+Vormessung laut Bau-Auftrag, 2026-12-30: #5136, 89 Kommentare, **2,0 s**; #5477, 35 Kommentare samt Verlaufs-Abrufen, **6,2 s**. Neue echte Nur-Lese-Proben im KO-6-Bau: `stand 5136` **2,371 s**, `stand 5136 --json` **2,622 s**, beide Exit **0**, kein stderr. Ausgabe: **Gilt 2** (E4/E5), **Ungeprüft 2** (E4/E5), **Nicht prüfbar 2**, alle übrigen Gruppen 0, Ersetzt 0. Die Altform-Felder Rolle/Gewicht/Geltung sind im JSON `null`. Messweg: Bash `time`, gesamte Prozesslaufzeit; kein Zeitlimit. Handaufruf und späterer #3811-Konsument sind damit tragbar, kein Einbau in einen Hook mit 9-s-Frist.
+
+Die erste echte Probe endete mit Exit 2, weil ein gewöhnlicher Entscheid-Kommentar ohne E-Nummer als Ereigniskandidat erkannt wurde (2,281/2,280 s). Der Kandidaten-Scan wurde auf Ereignisnummern eingegrenzt; eine erfundene Regression im Ersetzt-Test hält normale Entscheid-Überschriften frei. Keine echten Texte in Tests übernommen.
+
+Testgrenzen: fängt Form- und Ableitungsfehler an erfundenen Ereignissen, still ausgelassene/als treu ausgegebene ungeprüfte Ereignisse, unpassende Abnahmen, fehlende Kind-Urteile und nicht prüfbare Fundstellen. Fängt nicht die Vollständigkeit der Ereignisse gegenüber der Wirklichkeit (KO-5/KO-7), echte GitHub-Antwortvarianten (Tests nur Attrappen) oder die spätere Einhaltung dieser Form durch KO-4b. Die echte Probe zeigt nur den heutigen Bestand von #5136. #3811 bekommt hier nur die JSON-Schnittstelle, keine Integration.
 
 ## KO-4a: Etiketten ohne Beleg — Hinweis, kein Halt
 
