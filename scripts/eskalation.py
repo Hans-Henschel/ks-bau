@@ -541,9 +541,10 @@ def effort_wert(cli, stufe, richtung, *, model=None, leiter=None, start=None):
     "hoch" hebt. An den Enden wird geklemmt — die geklemmte Sprosse ist im
     `grund` sichtbar, also kein stilles Limit.
     """
-    leiter = tuple(leiter or EFFORT_LEITER[cli])
+    policy_leiter = leiter
+    leiter = tuple(leiter if leiter is not None else EFFORT_LEITER[cli])
     if start is None:
-        start = regel_denkstufe(cli, model, leiter=leiter)
+        start = regel_denkstufe(cli, model, leiter=policy_leiter)
     if start not in leiter:
         raise ValueError(
             "Effort-Startwert %r nicht in der Leiter der CLI %r (%s)"
@@ -2015,7 +2016,7 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
     ein fuer die eine CLI gueltiger Wert kann fuer die andere ungueltig sein.
     """
     leitern = policy.get("effort_leiter") or EFFORT_LEITER
-    starts = policy.get("effort_start", {})
+    starts = policy.get("effort_start") or {}
     slots = _pairing_slots(state, pruef_report=pruef_report)
     if len(slots) not in _erlaubte_pruefer_slots(state, pruef_report):
         raise ValueError(

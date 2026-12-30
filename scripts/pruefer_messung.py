@@ -169,6 +169,8 @@ def denkstufe(modell, effort=None):
     from eskalation import regel_denkstufe, pruefe_effort
     cli, name = gm.pr2_zerlege_modell(modell)
     if effort is None:
+        from model_registry import startname
+        name = startname(name)
         wert = regel_denkstufe(cli, name)
     else:
         wert = pruefe_effort(cli, effort)

@@ -235,6 +235,76 @@ def test_karten_hersteller_unabhaengig_von_gross_und_klein(monkeypatch, tmp_path
     assert model in (tmp_path / "karte.md").read_text(encoding="utf-8")
 
 
+def test_unbelegter_karten_hersteller_ist_keine_familie(monkeypatch, tmp_path):
+    # Fehler vorab / Verify RED: '?' wird als fremde Familie zugelassen.
+    # Naechster Test test_karten_hersteller_unabhaengig_von_gross_und_klein
+    # prueft den Abrufnamen, nicht Platzhalter oder die Hersteller-Zelle.
+    from test_modellkarte_quelle_5536 import KARTE, _welt, _laden
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    model = "opencode-go/unbelegt-5536"
+    for wert in ("?", "—", "", "Unknown Vendor", "UnknownVendor", "Anthropic", "neues-haus"):
+        karte = text.replace(a, a + "\n" + a.replace("Claude Sonnet 5.6", "Unbelegt 5536").replace("| anthropic |", "| " + wert + " |"))
+        karte = karte.replace(b, b + "\n" + b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Unbelegt 5536"))
+        with monkeypatch.context() as mp:
+            mr, _ = _welt(mp, tmp_path, karte)
+            gc = _laden("gegencheck", mp)
+            mp.setattr(mr, "katalog", lambda **kw: {})
+            fam, grund = mr.hersteller(model, katalog_daten={})
+            if wert in ("Anthropic", "neues-haus"):
+                assert fam == wert.lower(), grund
+            else:
+                assert fam is None and grund
+                ok, grund = gc.assert_pairing_fremd("claude", [("opencode", model), ("pi", "openai/gpt-6.1-sol")], karte_fn=lambda: {})
+                assert not ok and "KEINER bekannten Familie" in grund
+
+
+def test_widerspruechlicher_karten_hersteller_ist_unbelegt(monkeypatch, tmp_path):
+    # Fehler vorab: letzter Hersteller gewinnt bei gleichem Namen zweier CLIs.
+    # Naechster Test test_karteneintrag_belegt_hersteller_hinter_durchreicher
+    # hat nur eine Zuordnung und kann den Widerspruch nicht erkennen.
+    from test_modellkarte_quelle_5536 import KARTE, _welt
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    model = "opencode-go/widerspruch-5536"
+    aa = a.replace("Claude Sonnet 5.6", "Widerspruch A")
+    ab = a.replace("Claude Sonnet 5.6", "Widerspruch B").replace("| anthropic |", "| deepseek |")
+    ba = b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Widerspruch A")
+    bb = b.replace("| claude | claude-sonnet-5-6 |", "| pi | " + model + " |").replace("Claude Sonnet 5.6", "Widerspruch B")
+    for zeilen in ((ba, bb), (bb, ba)):
+        with monkeypatch.context() as mp:
+            mr, _ = _welt(mp, tmp_path, text.replace(a, a + "\n" + aa + "\n" + ab).replace(b, b + "\n" + "\n".join(zeilen)))
+            fam, grund = mr.hersteller(model, katalog_daten={})
+            assert fam is None
+            assert "anthropic" in grund and "deepseek" in grund
+            assert mr.hersteller("claude-sonnet-5-6", katalog_daten={})[0] == "anthropic"
+
+
+def test_direkte_stufen_aufrufe_folgen_der_regel(monkeypatch, capsys):
+    # Fehler vorab: direkte Aufrufe behandeln Standard-Leitern als Policy;
+    # Neon-high kollidiert mit medium, effort_start null wirft AttributeError.
+    # Naechste Tests test_fehlende_deepseek_stufe_bricht_ohne_policy_ab und
+    # test_neon_stufe_folgt_dem_startnamen fahren diese direkten Wege nicht.
+    es, _, mr = _module(monkeypatch)
+    import pruefer_messung as pm
+    monkeypatch.setattr(mr, "katalog", lambda **kw: {})
+    assert es.effort_wert("opencode", 0, "hoch", model="zai-coding-plan/glm-5.3") == "high"
+    assert capsys.readouterr().err == ""
+    original = es.EFFORT_LEITER["pi"]
+    for model, fehlt in (("deepseek/deepseek-v4-pro", "high"), ("openai/gpt-6.1-sol", "low")):
+        monkeypatch.setitem(es.EFFORT_LEITER, "pi", tuple(s for s in original if s != fehlt))
+        with pytest.raises(ValueError, match="Leiter"):
+            es.effort_wert("pi", 0, "hoch", model=model)
+    monkeypatch.setitem(es.EFFORT_LEITER, "pi", original)
+    state = {"pruefen_report": {"pruef_art": "audit", "findings": [{"cli": "pi", "model": "openai/gpt-6-luna"}]}}
+    assert es._effort_fuer_alle_slots(state, 1, "hoch", dict(es.DEFAULT_POLICY, effort_start=None)) == [(0, "high")]
+    assert pm.denkstufe("agy:agy/gemini-4-neon-high") == "medium"
+    with pytest.raises(pm.gm.Pr2Abbruch, match="[Ww]iderspruch|[Ss]tufe|[Ee]ffort"):
+        pm.denkstufe("agy:agy/gemini-4-neon-high", "medium")
+
+
 def test_smoke_reicht_ausdrueckliche_stufe_weiter(monkeypatch, tmp_path):
     # Fehler vorab: Smoke verwirft explizite Stufen (auch beim Ersatz).
     from types import SimpleNamespace

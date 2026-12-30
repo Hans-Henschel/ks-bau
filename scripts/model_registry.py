@@ -561,7 +561,7 @@ def _kartenlisten():
     for satz in tabelle_b:
         urteil = basis[satz["basismodell"]]
         name = satz["model"]
-        herkunft[name.lower()] = urteil["hersteller"]
+        herkunft.setdefault(name.lower(), set()).add(urteil["hersteller"])
         if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
             claude.add(name)
         if name in CLAUDE_ALIASE:
@@ -749,7 +749,20 @@ def hersteller(
         except (OSError, ValueError, _kartentabellen.ModellkarteError) as exc:
             return None, "Modellkarte unlesbar: %s" % exc
         if voll in herkunft:
-            return herkunft[voll], (
+            werte = {wert.lower() for wert in herkunft[voll]}
+            if len(werte) != 1:
+                return None, "Modellkarte: widerspruechliche Hersteller fuer %r: %s" % (
+                    voll, ", ".join(sorted(werte)))
+            familie = next(iter(werte))
+            bekannte = set(ANBIETER_IST_HERSTELLER.values())
+            bekannte.update(fam for fam, _quelle in HERSTELLER_BELEGT.values())
+            bekannte.update(fam for _praefix, fam in KATALOG_FAMILY_HERSTELLER)
+            bekannte.update(wert for werte_je_name in herkunft.values()
+                            for wert in werte_je_name
+                            if re.fullmatch(r"[a-z][a-z0-9-]*", wert))
+            if familie not in bekannte:
+                return None, "Modellkarte: Hersteller %r fuer %r nicht belegt" % (familie, voll)
+            return familie, (
                 "Modellkarte %s: exakter Abrufname %r in Tabelle B, Hersteller aus Tabelle A"
                 % (_kartentabellen._REFERENZ_PFAD, voll))
         fam, quelle = _katalog_family_hersteller(
