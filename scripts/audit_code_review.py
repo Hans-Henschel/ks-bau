@@ -403,6 +403,8 @@ def letzte_fundantwort(stream):
         # Rezept wortgetreu aus dem vom Produkt gesendeten Auftrag erhalten.
         if (event.get("type") == "system" and event.get("subtype") == "task_started"
                 and event.get("description") == "/code-review"):
+            if not isinstance(event["prompt"], str):
+                raise ValueError("Review-Rezept: prompt ist kein Text")
             rezept.append(event["prompt"])
         if (event.get("type") != "assistant"
                 or event.get("parent_tool_use_id") != "forked-command-code-review"):
@@ -664,9 +666,33 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
     # Genau eine Rohablage, erst nach allen Scans. Ueberschreiben wuerde den
     # ungesperrten Erstinhalt als .prev erhalten. Vor _ausfall() muss der Beleg
     # bereits existieren; andere Ausfaelle behalten die ganze Rohausgabe.
+    rohtext = quelle["grund"] if ausgabe_gesperrt or rohausgabe is None else rohausgabe
+    if rohausgabe is not None and not ausgabe_gesperrt:
+        # Die JSON-Umschlaege koennen Schluessel durch Escapes verdecken.
+        # Nur den Rohbeleg sperren: fruehe Ereignisse sind keine Fundantwort.
+        try:
+            rohwerte = [json.loads(res.stdout)]
+        except ValueError:
+            rohwerte = []  # Unlesbares JSON bleibt beim bisherigen Rohtext-Weg.
+        while rohwerte:
+            wert = rohwerte.pop()
+            if isinstance(wert, dict):
+                rohwerte.extend(wert.values())
+                stream = wert.get("code_review_stream")
+                if isinstance(stream, list):
+                    for zeile in stream:
+                        if isinstance(zeile, str):
+                            try:
+                                rohwerte.append(json.loads(zeile))
+                            except ValueError:
+                                pass  # Unlesbare Stream-Zeile bleibt Rohtext.
+            elif isinstance(wert, list):
+                rohwerte.extend(wert)
+            elif isinstance(wert, str) and secret_scan.scan_text(wert, immer_fenster=True):
+                rohtext = "gesperrte Ausgabe: Secret-Muster; Rohtext zurueckgehalten"
+                break
     try:
-        atomic_write_text(roh, quelle["grund"] if ausgabe_gesperrt or rohausgabe is None
-                          else rohausgabe, caller_hint="audit-code-review-roh")
+        atomic_write_text(roh, rohtext, caller_hint="audit-code-review-roh")
     except OSError as exc:
         grund = f"Code-Review-Ausfall: Rohbeleg nicht schreibbar: {exc}"
         if secret_scan.scan_text(grund, immer_fenster=True):

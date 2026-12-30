@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U21: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U23: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -18,6 +18,110 @@ pytestmark = pytest.mark.schwer(
 )
 audit_welt = ex.audit_welt
 befehl = ex.befehl
+
+
+@pytest.mark.parametrize("prompt", [None, 42])
+def test_rezept_ohne_text_ist_ausfall(audit_welt, prompt):
+    """U22: falscher Rezepttyp wird Ausfall mit Akte, nicht andere Ereignisse.
+
+    Nachbar test_fehlende_kaputte_fremde_mitschrift_ist_ausfall prueft die
+    Mitschrift, nicht prompt null/Zahl im echten pruefen()-Weg.
+    Plan Teil 1, Fall-Tabelle: „plus Aktenstatus, Liste leer“.
+    Betroffen: letzte_fundantwort(), dieser Test; Parser/Writer/_ausfall echt.
+    Sonstige Aenderungen leer, keine neue Zeitgrenze.
+    """
+    stream = [json.dumps({"type": "system", "subtype": "task_started",
+                         "description": "/code-review", "prompt": prompt}),
+              json.dumps({"type": "assistant", "parent_tool_use_id": "forked-command-code-review",
+                          "session_id": "s", "agent_id": "a",
+                          "message": {"content": [{"type": "text", "text": "(none)"}]}})]
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    akten = []
+
+    def runner(repo, argv):
+        if "add-ausfall" in argv:
+            akten.append(argv)
+            return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+        return res
+
+    daten = cr.kontext(audit_welt, ex.NR, "rezept-typ", ["plan.md"])
+    quelle = ex.ECHT_PRUEFEN(audit_welt, daten, runner=runner)
+    assert quelle["status"] == "ausfall"
+    assert "prompt" in quelle["grund"] and "Text" in quelle["grund"]
+    assert quelle["akte"] == "Akte: Test" and len(akten) == 1
+    assert cr.funde_aus_bericht(audit_welt, quelle) == []
+    assert "Status: Ausfall" in (audit_welt / quelle["bericht"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("adapter_ausfall", [False, True])
+@pytest.mark.parametrize("ort", ["stdout", "stream"])
+def test_rohbeleg_ohne_verdecktes_geheimnis(audit_welt, adapter_ausfall, ort):
+    """U23: dekodierte Rohwerte sperren nur Rohdatei; nicht unbekannte Muster.
+
+    Nachbar U09 sperrt die Durchsicht bei Geheimnissen in der Endantwort;
+    hier bleibt eine harmlose Endantwort erfolgreich, auch wenn ein fruehes
+    Ereignis oder ein Metadatum ein JSON-escaptes Muster enthaelt.
+    Plan Teil 1, Geheimnisse: „über jeden Fund erneut“.
+    Betroffen: pruefen(), dieses Blatt; Writer/Scan echt, nur Adapter ersetzt.
+    Keine neue Zeitgrenze und keine Aenderung an Status-/Fundvertraegen.
+    """
+    muster = "ghp_" + "Z" * 36
+    stream = [json.dumps({"type": "assistant", "parent_tool_use_id": "forked-command-code-review",
+                          "session_id": "s", "agent_id": "a",
+                          "message": {"content": [{"type": "text", "text": json.dumps(ex.FUNDE)}]}})]
+    meta = {"returncode": int(adapter_ausfall),
+            "run_status": "error" if adapter_ausfall else "ok", "code_review_stream": stream}
+    if ort == "stdout":
+        meta["diagnose"] = {"werte": [7, None, {"frueh": "\n" + muster}]}
+    else:
+        stream.insert(0, json.dumps({"type": "system", "diagnose": {
+            "werte": [7, None, {"frueh": "\n" + muster}]}}))
+    res = SimpleNamespace(returncode=0, stderr="Diagnose ohne Muster", stdout=json.dumps({"meta": meta}))
+    assert not cr.secret_scan.scan_text(res.stdout, immer_fenster=True)
+    akten = []
+
+    def runner(repo, argv):
+        if "add-ausfall" in argv:
+            akten.append(argv)
+            assert muster not in " ".join(argv)
+            return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+        return res
+
+    daten = cr.kontext(audit_welt, ex.NR, "roh-dekodiert", ["plan.md"])
+    quelle = ex.ECHT_PRUEFEN(audit_welt, daten, runner=runner)
+    assert quelle["status"] == ("ausfall" if adapter_ausfall else "erfolgreich")
+    assert len(akten) == int(adapter_ausfall)
+    bericht = (audit_welt / quelle["bericht"]).read_text(encoding="utf-8")
+    funde = cr.funde_aus_bericht(audit_welt, quelle)
+    if adapter_ausfall:
+        assert "Adapter-/Prozessausfall" in quelle["grund"]
+        assert "gesperrte Ausgabe" not in quelle["grund"]
+        assert funde == []
+    else:
+        assert [f["zusammenfassung"] for f in funde] == [z for _, _, z in ex.ERWARTET]
+        assert "Status: erfolgreich" in bericht
+    roh = audit_welt / "_runtime" / "audit" / ex.NR / daten["lauf"] / "code_review_roh.txt"
+    assert "gesperrte Ausgabe" in roh.read_text(encoding="utf-8")
+    for datei in roh.parent.rglob("*"):
+        if datei.is_file():
+            inhalt = datei.read_text(encoding="utf-8")
+            assert muster not in inhalt
+            assert res.stdout not in inhalt
+    assert list(roh.parent.glob("code_review_roh*")) == [roh]
+
+    # Harmloser Umschlag: ganze Rohausgabe erhalten; Nachbarwerte nie verbinden.
+    meta.pop("diagnose", None)
+    if ort == "stream":
+        stream.pop(0)
+    meta["nachbarn"] = ['token = "', "Ab7Cd9" * 6 + '"']
+    res.stdout = json.dumps({"meta": meta})
+    assert not cr.secret_scan.scan_text(res.stdout, immer_fenster=True)
+    daten = cr.kontext(audit_welt, ex.NR, "roh-harmlos", ["plan.md"])
+    kontrolle = ex.ECHT_PRUEFEN(audit_welt, daten, runner=runner)
+    assert kontrolle["status"] == quelle["status"]
+    roh = roh.parent.parent / daten["lauf"] / roh.name
+    assert roh.read_text(encoding="utf-8") == res.stdout + "\nSTDERR:\n" + res.stderr
 
 
 @pytest.mark.parametrize("form", ["liste", "nummeriert"])

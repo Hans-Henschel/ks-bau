@@ -308,6 +308,46 @@ def test_status_sorte_form(status_welt, capsys, fehler):
     assert 'Eingabefehler' in capsys.readouterr().out
 
 
+def test_status_sorte_verschachteltes_or(status_welt, capsys):
+    """S07: inneres or ist verschachtelt, nicht Mergifys Auswertung.
+
+    Nachbar S03 prueft not/and, aber kein inneres or.
+    Plan E3: eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol).
+    Betroffen: mergify_lesen(), dieses Blatt; main/Abgleich echt, nur Git-Liste
+    ersetzt. go_aenderungen(), Symbole und alle anderen Dateien unveraendert.
+    """
+    p = status_welt / '.mergify.yml'
+    p.write_text(p.read_text(encoding='utf-8').replace(
+        '      - or:\n          - check-success = ks-einordnung\n',
+        '      - or:\n          - or:\n              - check-success = ks-einordnung\n',
+        1), encoding='utf-8')
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 1
+    ausgabe = capsys.readouterr().out
+    assert 'R1 ks-einordnung:' in ausgabe
+    assert 'verschachtelt' in ausgabe
+
+
+@pytest.mark.parametrize('form', ['sh', 'konstante'])
+def test_status_sorte_setzer_form(status_welt, capsys, form):
+    """S08: nur pruefbare Setzer; nicht ob die Funktion den Status setzt.
+
+    Nachbar S05 prueft fehlende Felder, nicht Endung/Funktionsform.
+    Plan E3: eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol).
+    Betroffen: pruefe_form(), dieses Blatt, 3f-Doku; Symbole unveraendert.
+    """
+    daten = _lesen(status_welt)
+    j = next(j for j in daten['job_bedingungen'] if j['art'] == 'status')
+    if form == 'sh':
+        j.update(datei='scripts/hooks/einordnung_waechter.sh', symbol='erfundener_setzer')
+    else:
+        j['symbol'] = 'SKRIPTE'  # vorhandene Konstante, keine Setzer-Funktion
+    _schreiben(status_welt, daten)
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 2
+    ausgabe = capsys.readouterr().out
+    assert 'Eingabefehler' in ausgabe
+    assert 'job_bedingungen.' in ausgabe
+
+
 def test_echtes_repo_ist_gruen(grund, monkeypatch, capsys):
     """Fehler: selbst das unveränderte Verzeichnis passt nicht zum heutigen Code."""
     _, dateien = grund

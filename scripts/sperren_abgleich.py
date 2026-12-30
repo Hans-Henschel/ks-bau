@@ -199,8 +199,12 @@ def pruefe_form(verz):
         if j['art'] == 'status':
             if j['abschnitt'] != 'queue_conditions' or 'workflow' in j:
                 raise Eingabefehler('job_bedingungen.status: nur queue_conditions, kein workflow')
-            pfad(j.get('datei'), 'job_bedingungen.datei')
-            text(j.get('symbol'), 'job_bedingungen.symbol')
+            datei = pfad(j.get('datei'), 'job_bedingungen.datei')
+            symbol = text(j.get('symbol'), 'job_bedingungen.symbol')
+            if not datei.endswith(('.py', '.ps1')):
+                raise Eingabefehler('job_bedingungen.datei: status-Setzer braucht .py oder .ps1')
+            if datei.endswith('.py') and not symbol.endswith('()'):
+                raise Eingabefehler('job_bedingungen.symbol: Python-status-Setzer braucht Funktion mit ()')
         else:
             workflow = pfad(j.get('workflow'), 'job_bedingungen.workflow')
             if not re.fullmatch(r'\.github/workflows/[^/]+\.ya?ml', workflow):
@@ -587,7 +591,7 @@ def mergify_lesen(wurzel):
                 raise Eingabefehler('.mergify.yml: check-Bedingung nicht lesbar: ' + z.strip())
             elif gruppen and re.fullmatch(r' {10}- label\s*=\s*[\w:.-]+', z):
                 gruppen[-1][1].append(('label', '', False))
-            elif gruppen and z.strip() != '- or:':
+            elif gruppen and z != '      - or:':
                 # Andere Verschachtelungen sind weder Pflicht noch Status.
                 gruppen[-1][1].append(('andere', '', False))
         for abschnitt, gruppe in gruppen:
