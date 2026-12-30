@@ -960,7 +960,7 @@ def schritte_fuer(art: str, nr: int, klon: Path, basis: Path, *,
         schritte.extend([
             # Pannenhilfe #1839: Pruefer-Slot 0 fest ueber pi, nicht ueber das
             # gesperrte OpenCode (#575; vorher `--native opencode:glm-5.2` ->
-            # Praxis-Lauf rot, `orca_ticket.py ende` blockiert, #2807/#2974).
+            # Praxis-Lauf rot, `orca_ticket.py ende` blockierte (bis #5826), #2807/#2974).
             # Wert: pi:opencode-go/glm-5.3-flash · Quelle: Hans 2026-12-10
             # ("Pruefläufe können einfach mit pi gemacht werden"); Modell in
             # model_registry.KONTO_ALLOWLIST["opencode-go"] und `pi --list-models`
@@ -1296,8 +1296,8 @@ class _Tee:
 
 def _abgebrochen_melden(basis, aufraeumzeile, raeum_fehler, befund_gestartet=False):
     """Exit 3: Protokoll nur lokal, ohne gueltige Marke (marke_lesen -> None), kein
-    Kommentar, kein Befund: kein Werkzeug versagte, eine ROT-Marke wuerde
-    `praxis_freigabe` blockieren."""
+    Kommentar, kein Befund: kein Werkzeug versagte; eine ROT-Marke wuerde
+    beim Schliessen nur noch gemeldet."""
     text = (f"{MARKE} ABGEBROCHEN: Auftraggeber {_ag_text()} beendet; "
             + (f"Befund-Kanal war schon gestartet: Befund-Akte evtl. angelegt "
                f"({basis / 'befund.md' if basis else 'kein Laufordner'}); kein Kommentar."

@@ -456,25 +456,55 @@ def test_praxis_main_nicht_pruefbar_kein_befund_und_versandfehler_wird_rot(
     assert "PRAXIS-LAUF NICHT-PRUEFBAR" not in out
 
 
-# --- T8: Schliessen bleibt bei NICHT-PRUEFBAR verweigert -------------------------- #
+# --- T8: Schliessen meldet NICHT-PRUEFBAR, Zweig-Belege bleiben hart -------------- #
 
-def test_schliessen_verweigert_bei_nicht_pruefbar():
-    """Gefangener Fehler: `praxis_freigabe` kannte nur GRUEN/ROT. Hier: eigener
-    Verweigert-Text, nur GRUEN gibt frei (Ziel aus E11 unveraendert). Gegenprobe:
-    dieselbe Lage mit GRUEN-Marke geht nicht in diesen Zweig."""
-    def naht(status):
-        return SimpleNamespace(
-            gh=lambda *a: json.dumps({"comments": [{
-                "body": f"PRAXIS-LAUF {status} commit={_SHA} datum=2026-12-10 art=code",
-                "createdAt": "2026-12-10T12:00:00Z"}]}),
-            git=lambda *a, **k: pytest.fail("git darf bei nicht pruefbar nicht gebraucht werden"))
+def _schliess_naht(status, *, ungelandet=False):
+    # V7: #5826 E1, Hans 2026-12-29: Git belegt Zweige auch bei nicht pruefbarer/roter Marke.
+    def gh(*args):
+        if args[:2] == ("pr", "list"):
+            return "[]"
+        assert args[:3] == ("issue", "view", 3839), args
+        if args[-1] == "labels":
+            return '{"labels": []}'
+        assert args[-1] == "comments", args
+        return json.dumps({"comments": [{
+            "body": f"PRAXIS-LAUF {status} commit={_SHA} datum=2026-12-10 art=code",
+            "createdAt": "2026-12-10T12:00:00Z"}]})
 
-    ok, text = ot.praxis_freigabe(naht("NICHT-PRUEFBAR"), 3839)
-    assert ok is False
+    def git(*args, **kw):
+        # W17-1 wie main: log liefert keine sichtbare Abnahme-Landung.
+        if args[0] == "log" or args == ("fetch", "origin", "main") or args == ("ls-remote", "--heads", "origin", "ticket/3839-*"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args == ("branch", "--list", "ticket/3839-*", "--format=%(refname:short)"):
+            return SimpleNamespace(stdout="ticket/3839-rest" if ungelandet else "", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            assert args[2] in (_SHA, "ticket/3839-rest") and args[3] == "origin/main", args
+            return SimpleNamespace(stdout="", returncode=int(args[2] == "ticket/3839-rest"))
+        pytest.fail(f"Unerwarteter Git-Aufruf: {args}")
+
+    return SimpleNamespace(gh=gh, git=git, werkstuecke=lambda nr: [],
+                           grundkopie_pfad=lambda projekt: "nicht-vorhandener-test-klon")
+
+
+def test_schliessen_meldet_nicht_pruefbar_und_rot():
+    """Status und Wiederholungs-Rat bleiben sichtbar, sperren ohne Landungs-Fund nicht."""
+    # V7: #5826 E1, Hans 2026-12-29: NICHT-PRUEFBAR und ROT geben mit Hinweis frei.
+    ok, text = ot.praxis_freigabe(_schliess_naht("NICHT-PRUEFBAR"), 3839)
+    assert ok is True and "Hinweis" in text, text
     assert "Praxis-Lauf nicht pruefbar (Kontingent)" in text, text
     assert "Lauf wiederholen" in text and "praxis_lauf.py 3839" in text
-    ok_rot, text_rot = ot.praxis_freigabe(naht("ROT"), 3839)
-    assert ok_rot is False and "Marke rot" in text_rot
+    ok_rot, text_rot = ot.praxis_freigabe(_schliess_naht("ROT"), 3839)
+    assert ok_rot is True and "Hinweis" in text_rot and "Marke rot" in text_rot
+
+
+@pytest.mark.parametrize("status", ["NICHT-PRUEFBAR", "ROT"])
+def test_marken_hinweis_verdeckt_ungelandeten_zweig_nicht(status):
+    # V7: #5826 E1, Hans 2026-12-29: gleicher Marken-Zustand, harter Zweig-Fund sperrt weiter.
+    ok, text = ot.praxis_freigabe(_schliess_naht(status, ungelandet=True), 3839)
+    assert ok is False, text
+    assert "ticket/3839-rest" in text and "traegt einen ungelandeten Commit" in text, text
+    meldung = "Praxis-Lauf nicht pruefbar (Kontingent)" if status == "NICHT-PRUEFBAR" else "Marke rot"
+    assert meldung in text, text
 
 
 # --- Audit-Nachbesserung (Welle 3839-B2-fix) N1-N5 --------------------------------- #
