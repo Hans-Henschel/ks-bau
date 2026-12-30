@@ -371,7 +371,7 @@ def test_weiterziehen_in_build_traegt_eigenes_merkmal(monkeypatch, tmp_path):
     args = Namespace(modellwahl="bauer", cli=None, model=None, timeout=0, effort=None,
                      bau_versuch=2, bau_stufe=1, bau_wechsel="modell")
     vorher = vars(args).copy()
-    assert build._weiterzieh_zuege(args, None, None, set(), set(), []) == 0
+    assert build._weiterzieh_zuege(args, None, None, set(), set(), build._Vorgaenger()) == 0
     assert "bau_weiterzug" not in merkmale[0]
     assert "--bau-weiterzug" not in argv_liste[0]
     assert merkmale[0]["bau_wechsel"] == "modell"
