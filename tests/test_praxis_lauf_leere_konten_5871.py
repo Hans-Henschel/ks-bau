@@ -308,18 +308,37 @@ def test_echo_kette_endet_richtig(tmp_path):
 
 # --- E4: Leser der neuen Zeilen --------------------------------------------------- #
 
-def _freigabe(text):
-    naht = SimpleNamespace(
-        gh=lambda *a: json.dumps({"comments": [
-            {"body": text, "createdAt": "2026-12-29T12:00:00Z"}]}),
-        git=lambda *a, **k: pytest.fail("git darf bei nicht pruefbar nicht gebraucht werden"))
+def _freigabe(text, *, ungelandet=False):
+    # V7: #5826 E1, Hans 2026-12-29: Git liefert Zweig-Belege, keine Marke ersetzt deren Pruefung.
+    def gh(*args):
+        if args[:2] == ("pr", "list"):
+            return "[]"
+        assert args[:3] == ("issue", "view", 5871), args
+        if args[-1] == "labels":
+            return '{"labels": []}'
+        assert args[-1] == "comments", args
+        return json.dumps({"comments": [
+            {"body": text, "createdAt": "2026-12-29T12:00:00Z"}]})
+
+    def git(*args, **kw):
+        if args == ("fetch", "origin", "main") or args == ("ls-remote", "--heads", "origin", "ticket/5871-*"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args == ("branch", "--list", "ticket/5871-*", "--format=%(refname:short)"):
+            return SimpleNamespace(stdout="ticket/5871-rest" if ungelandet else "", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            assert args[2] in (_SHA, "ticket/5871-rest") and args[3] == "origin/main", args
+            return SimpleNamespace(stdout="", returncode=int(args[2] == "ticket/5871-rest"))
+        pytest.fail(f"Unerwarteter Git-Aufruf: {args}")
+
+    naht = SimpleNamespace(gh=gh, git=git, werkstuecke=lambda nr: [])
     return ot.praxis_freigabe(naht, 5871)
 
 
 def test_freigabe_und_gegenprobe_lesen_neue_zeilen():
+    # V7: #5826 E1, Hans 2026-12-29: nicht pruefbar meldet mit gleichem Rat und gibt frei.
     ergebnis, schritt, _ = _gegencheck(_befund(text=_T402), _claude_5209())
     frei, grund = _freigabe(ergebnis.protokoll)
-    assert frei is False
+    assert frei is True and "Hinweis" in grund, grund
     assert "Praxis-Lauf nicht pruefbar (Kontingent)" in grund and "Lauf wiederholen" in grund
     assert schritt.grund.removeprefix("nicht pruefbar: Kontingent") in grund
     kopf = ergebnis.protokoll.splitlines()[0]
@@ -332,7 +351,8 @@ def test_freigabe_und_gegenprobe_lesen_neue_zeilen():
             "https://example.invalid"):
         frei, grund = _freigabe(
             f"{kopf}\n- cli_pong · exit 1 · 1.000 s · nicht pruefbar: Kontingent · {fremd}")
-        assert frei is False and "example" not in grund and "openai" not in grund, fremd
+        # V7: #5826 E1, Hans 2026-12-29: Hinweis statt Halt, fremde Konto-Texte bleiben ausgeschlossen.
+        assert frei is True and "Hinweis" in grund and "example" not in grund and "openai" not in grund, fremd
 
     for gruen in (_gegencheck(_claude_5209(), _gut()),
                   _gegencheck(_befund(text=_STOERUNG), _claude_hart(), _gut())):
@@ -346,6 +366,18 @@ def test_freigabe_und_gegenprobe_lesen_neue_zeilen():
         f"PRAXIS-LAUF GRUEN commit={_SHA} datum=2026-12-29 art=code\n"
         "- gegencheck · exit 1 · 1.000 s · gruen · Konto leer: openai (frei wenn Hans will)\n"
         "Gesamtdauer: 1.000 s")
+
+
+@pytest.mark.parametrize("status", ["NICHT-PRUEFBAR", "ROT"])
+def test_freigabe_mit_marken_hinweis_und_ungelandetem_zweig_sperrt(status):
+    # V7: #5826 E1, Hans 2026-12-29: derselbe Konto-/Marken-Zustand verdeckt keinen Landungs-Fund.
+    ergebnis, _, _ = _gegencheck(_befund(text=_T402), _claude_5209())
+    text = ergebnis.protokoll.replace("PRAXIS-LAUF NICHT-PRUEFBAR", f"PRAXIS-LAUF {status}", 1)
+    frei, grund = _freigabe(text, ungelandet=True)
+    assert frei is False, grund
+    assert "ticket/5871-rest" in grund and "traegt einen ungelandeten Commit" in grund, grund
+    meldung = "Praxis-Lauf nicht pruefbar (Kontingent)" if status == "NICHT-PRUEFBAR" else "Marke rot"
+    assert meldung in grund, grund
 
 
 # --- Nachbesserung nach Audit: drei Wege zu falschem Gruen ------------------------- #

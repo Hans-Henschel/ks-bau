@@ -80,7 +80,8 @@ ROUTED = {
     ("orca_ticket.py", "verknuepfung_herstellen"): "prozess",
     ("orca_ticket.py", "ordner_sauber_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("orca_ticket.py", "_leer_fall"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
-    ("orca_ticket.py", "_projekt_seiten_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
+    # V7: #5826 E1, Hans 2026-12-29: Status-Leser verschoben, Schutz weiter ueber naht.git -> prozess.
+    ("orca_ticket.py", "_projekt_seiten_lesen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("orca_ticket.py", "_papier_seite_pruefen"): "prozess",  # naht.git -> prozess, GIT_OPTIONAL_LOCKS=0
     ("worker_regeln.py", "paar_buendel_abarbeiten"): "git",
     ("worker_regeln.py", "buendel_abarbeiten"): "git",
@@ -199,6 +200,20 @@ def scan(source, filename):
                 continue
         errors.append(f"{filename}:{node.lineno}:{function}: {tokens}")
     return errors
+
+
+def test_projekt_status_route_nennt_den_lesenden_helfer():
+    """Faengt einen veralteten ROUTED-Eintrag nach dem Verschieben des Status-Lesers."""
+    # V7: #5826 E1, Hans 2026-12-29: Status-Leser verschoben, Index-Schutz bleibt Pflicht.
+    tree = ast.parse((SCRIPTS / "orca_ticket.py").read_text(encoding="utf-8"))
+    routen = [funktion for (datei, funktion), helfer in ROUTED.items()
+              if datei == "orca_ticket.py" and funktion.startswith("_projekt_seiten_")
+              and helfer == "prozess"]
+    assert len(routen) == 1, routen
+    funktion = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == routen[0])
+    assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "naht.git"
+               and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "status"
+               for n in ast.walk(funktion)), routen
 
 
 @pytest.mark.bestand
