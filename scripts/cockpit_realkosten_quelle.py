@@ -743,7 +743,7 @@ def lesen(*, jetzt=None, ende=None):
     konten = limits.konten_zahl()
     konten_hinweis = ('Konten-Vergleich nicht möglich: Orca-Kontenliste nicht lesbar'
                      if konten is None else '')
-    neuer_preis = False
+    neuer_preis = None
     if liste is not None and konten is not None:
         preise_bis = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
         preise_heute = len(rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
@@ -753,11 +753,14 @@ def lesen(*, jetzt=None, ende=None):
             preise['kosten']['gruende'].append(grund)
             preise['kosten'].update(belastbar=False, status_text='noch nicht belastbar')
         if konten > preise_bis:
-            neuer_preis = (konten <= preise_heute and any(
-                a['ab'] == heute.isoformat() for a, _, _ in
-                rk._aktive_eintraege(liste, 'Claude', (heute, heute))))
+            if konten <= preise_heute:
+                # Der letzte volle Scan-Tag kann auch vor gestern liegen.
+                neuer_preis = min((date.fromisoformat(a['ab']) for a, _, _ in
+                    rk._aktive_eintraege(liste, 'Claude', (heute, heute))
+                    if a['ab'] is not None and bis.isoformat() < a['ab'] <= heute.isoformat()),
+                    default=None)
             if neuer_preis:
-                grund = 'neuer Preis gilt erst seit heute'
+                grund = 'neuer Preis gilt erst seit ' + neuer_preis.strftime('%d.%m.%Y')
                 w = verhaeltnisse['Claude']
                 w.update(wert=None, status='nicht_belastbar',
                          text='noch nicht belastbar, ' + grund)
@@ -774,7 +777,8 @@ def lesen(*, jetzt=None, ende=None):
                if liste is not None else None)
     if neuer_preis:
         annahme = dict(gegenwert_eur=None, preis_eur=None,
-                       text='Keine Annahmerechnung: neuer Preis gilt erst seit heute')
+                       text='Keine Annahmerechnung: neuer Preis gilt erst seit ' +
+                       neuer_preis.strftime('%d.%m.%Y'))
     if nulltage:
         if annahme is None:
             annahme = dict(gegenwert_eur=None, preis_eur=None, text='Keine Annahmerechnung: ' + nullgrund)

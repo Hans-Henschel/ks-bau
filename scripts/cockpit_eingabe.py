@@ -338,7 +338,7 @@ def fenster_starten(liste):
                default_size=(760, 720), program_name='Abo-Preise und Aufladungen', sidebar_title='Aktionen',
                requires_shell=False, show_success_modal=False, show_failure_modal=False,
                show_restart_button=False, disable_stop_button=True,
-               poll_external_updates=True)
+               clear_before_run=True, poll_external_updates=True)
         def formular():
             parser_bauen(liste, parser_klasse=GooeyParser).parse_args()
             return 0

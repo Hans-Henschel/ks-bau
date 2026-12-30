@@ -448,6 +448,7 @@ def test_w16_formular_sprache(monkeypatch):
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: None)
     assert f.fenster_starten(rk._leer()) == 0
     assert konfiguration['default_size'] == (760, 720)
+    assert konfiguration['clear_before_run'] is True
     pfad = Path(konfiguration['language_dir']) / 'german.json'
     assert pfad == Path(f.__file__).resolve().parents[1] / 'tools/cockpit/eingabe_sprache/german.json'
     sprache = json.loads(pfad.read_text(encoding='utf-8'))
@@ -458,6 +459,23 @@ def test_w16_formular_sprache(monkeypatch):
     assert sprache['finished_msg'] == sprache['execution_finished'] == 'Das Ergebnis steht unten.'
     assert sprache['finished_error'] == 'Nicht gespeichert, der Grund steht unten.'
     assert 'Rückfrage' in sprache['running_msg']
+
+
+def test_w16_formular_ausgabe_vor_lauf_leer(monkeypatch):
+    # Auftrag Punkt 3; Nachbar: formular_sprache pruefte bisher keine Ausgabe-Loeschung.
+    import argparse
+    import sys
+    konfiguration = {}
+
+    def gooey(**kw):
+        konfiguration.update(kw)
+        return lambda fn: fn
+
+    monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(
+        Gooey=gooey, GooeyParser=argparse.ArgumentParser))
+    monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: None)
+    assert f.fenster_starten(rk._leer()) == 0
+    assert konfiguration.get('clear_before_run', False) is True
 
 
 def test_w16_ende_verworfener_preis(capsys):

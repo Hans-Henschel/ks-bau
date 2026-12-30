@@ -751,15 +751,53 @@ def test_w16_preis_heute_nicht_fehlend(daten, monkeypatch, scan_alter):
     aus = lauf()
     assert aus['preisliste']['kosten']['belastbar']
     assert '2 Claude-Konten in Orca, 1 Preis' not in aus['kacheln']['rk_zahlt']['fehlt']
-    assert 'neuer Preis gilt erst seit heute' in aus['verhaeltnisse']['Claude']['text']
+    grund = 'neuer Preis gilt erst seit ' + JETZT.date().strftime('%d.%m.%Y')
+    assert grund in aus['verhaeltnisse']['Claude']['text']
     assert aus['verhaeltnisse']['Claude']['wert'] is None
     assert aus['annahme']['preis_eur'] is None
-    assert 'neuer Preis gilt erst seit heute' in aus['annahme']['text']
+    assert grund in aus['annahme']['text']
     assert 'Preis fehlt' not in str(aus['verhaeltnisse']['Claude'])
     assert aus['verhaeltnisse']['Claude']['bis'] == c['letzter_voller_tag'].isoformat()
     # Heute bereits beendetes Abo darf nicht als heutiger Preis mitzaehlen.
     liste['abos'][-1].update(ab=None, bis=(JETZT.date() - TAG).isoformat())
     assert not lauf()['preisliste']['kosten']['belastbar']
+
+
+@pytest.mark.parametrize('preis_alter', [0, 1, 2, 3],
+                         ids=['heute', 'gestern', 'am-scanende', 'vor-scanende'])
+def test_w16_preisbeginn_nach_scanende(daten, monkeypatch, preis_alter):
+    # Auftrag Punkt 2; Nachbar: preis_heute_nicht_fehlend deckt nur ab == heute.
+    lauf, c, u, rows = daten
+    c['letzter_voller_tag'] = JETZT.date() - 2 * TAG
+    # Das verschobene 30-Tage-Fenster braucht auch seinen aelteren Anfangstag.
+    aeltester_tag = JETZT.date() - 31 * TAG
+    c['tage'][aeltester_tag] = deepcopy(c['tage'][JETZT.date() - 30 * TAG])
+    u['tage'][aeltester_tag] = deepcopy(u['tage'][JETZT.date() - 30 * TAG])
+    rows.append(dict(time_dimension=aeltester_tag.isoformat() + 'T00:00:00Z',
+                     providedModelName=OPUS, sum_totalTokens=100))
+    ab = JETZT.date() - preis_alter * TAG
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites Abo', betrag=20,
+                              ab=ab.isoformat(), bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
+    aus = lauf()
+    verhaeltnis = aus['verhaeltnisse']['Claude']
+    assert aus['preisliste']['kosten']['belastbar']
+    assert verhaeltnis['bis'] == c['letzter_voller_tag'].isoformat()
+    if ab > c['letzter_voller_tag']:
+        grund = 'neuer Preis gilt erst seit ' + ab.strftime('%d.%m.%Y')
+        assert verhaeltnis['wert'] is None
+        assert grund in verhaeltnis['text']
+        assert grund in verhaeltnis['gruende']
+        assert aus['annahme']['preis_eur'] is None
+        assert grund in aus['annahme']['text']
+        assert not any('2 Claude-Konten in Orca, 1 Preis' in p
+                       for p in verhaeltnis['pillen'])
+    else:
+        assert verhaeltnis['wert'] is not None
+        assert 'neuer Preis gilt erst seit' not in verhaeltnis['text']
+        assert 'neuer Preis gilt erst seit' not in aus['annahme']['text']
 
 
 def test_w16_bereichskopf_liest_kurze_pille():
