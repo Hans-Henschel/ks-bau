@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -357,6 +358,23 @@ def test_ausfall_ist_laut(hook, welt, tmp_path, monkeypatch, capsys):
         raise ot.Abbruch("gh defekt")
 
     assert "Abnahme nicht lesbar, erneut versuchen" in ab.pruefen(NR, lambda *a: git(r, *a), nicht_lesbar)
+    # Fetch scheitert: ein lokal belegter Fund sperrt trotzdem, ohne Fund bleibt es beim lauten Ausfall.
+    lokal = [r]
+
+    def ohne_fetch(*args, **kw):
+        if args[0] == "fetch" and kw.get("cwd") == Path(welt.grundkopie_pfad(ticket_sitzung.WERKZEUG_PROJEKT)):
+            raise ot.Abbruch("fetch kaputt")
+        if args[0] == "log":
+            return SimpleNamespace(stdout=git(lokal[0], *args), returncode=0)
+        return alt(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", ohne_fetch)
+    assert run(welt, "--hans-wort", "ja") != 0
+    assert "Abnahme fehlt" in capsys.readouterr().err
+    _unberuehrt(welt)
+    lokal[0] = neues_repo(tmp_path / "leer")
+    lage = ot.praxis_lage(welt, NR)
+    assert lage.ausfall and not lage.frei and "Abnahme: fetch kaputt" in lage.grund, lage.grund
     hook.bauen()
     # Merker ohne Vorzeile: derselbe Bericht geht nach behobenem Ausfall nicht ein zweites Mal hinaus.
     hook.kommentare.append(kom(zeile(nr="731")))
@@ -368,6 +386,7 @@ def test_ausfall_ist_laut(hook, welt, tmp_path, monkeypatch, capsys):
     hook.writes.clear()
     aus, _ = hook.bericht(capsys, stop_hook_active=False)
     assert aus.get("decision") == "block" and "Abnahme nicht lesbar" in aus["reason"], aus
+    assert "FERTIG erneut melden" in aus["reason"] and "ENTSCHEIDUNG" not in aus["reason"], aus
     assert not hook.writes
     # Git laeuft in die Zeitgrenze: die Beleg-Pruefung eines Repo-Pfads passt noch in die Frist.
     takt = [100.0]

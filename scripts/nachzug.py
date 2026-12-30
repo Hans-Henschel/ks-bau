@@ -838,7 +838,8 @@ def _bericht(daten, *, start=None):
         fund, ticket = _abnahme_pruefen(cwd)
         if fund:
             if daten.get("stop_hook_active") is not True:
-                _bericht_block(daten, fund + ". Melde `ENTSCHEIDUNG:` Abnahme offen.")
+                _bericht_block(daten, fund + (". Melde `ENTSCHEIDUNG:` Abnahme offen."
+                                              if fund.startswith("Abnahme fehlt") else ". FERTIG erneut melden."))
             else:
                 _bericht_hinweis(fund + "; FERTIG nicht zugestellt, kein Abschluss-Stand")
             return

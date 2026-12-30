@@ -6166,11 +6166,18 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     def abnahme_fund():
         from ticket_sitzung import WERKZEUG_PROJEKT
         modul, cwd = _praxis_import("abnahme_sicht"), Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+        fetch_fehler = None
         if not lesend:
-            naht.git("fetch", "origin", "main", cwd=cwd)
+            try:
+                naht.git("fetch", "origin", "main", cwd=cwd)
+            except _PRAXIS_FEHLER as exc:  # erst lokal pruefen: ein belegter Fund sperrt auch so.
+                fetch_fehler = exc
         # Unlesbare Kommentare: kommentare_lesen wirft erneut bzw. liefert die frische Antwort.
-        return modul.pruefen(nr, lambda *a: naht.git(*a, cwd=cwd).stdout,
+        fund = modul.pruefen(nr, lambda *a: naht.git(*a, cwd=cwd).stdout,
                              kommentare_lesen if roh is fehlt else lambda: roh)
+        if fund is None and fetch_fehler:
+            raise fetch_fehler
+        return fund
 
     if abnahme:
         teile.fund(teile.lesen("Abnahme", abnahme_fund))
