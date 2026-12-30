@@ -135,9 +135,10 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
     wird. Eine fehlende Tabelle oder Zeile bedeutet keine Umschreibung.
     """
     anfaenge = [i for i, z in enumerate(zeilen) if z.startswith("## Tabelle E")]
+    koepfe = [i for i, z in enumerate(zeilen)
+              if "|" in z and _split_zeile(z)[:2] == ["basismodell", "aufgabe"]]
     if not anfaenge:
-        if any("|" in z and _split_zeile(z)[:2] == ["basismodell", "aufgabe"]
-               for z in zeilen):
+        if koepfe:
             raise ModellkarteError("Tabelle E: Header ohne Ueberschrift '## Tabelle E'")
         return {}
     if len(anfaenge) != 1:
@@ -145,6 +146,8 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
     start = anfaenge[0] + 1
     ende = next((i for i in range(start, len(zeilen))
                  if zeilen[i].startswith("## ")), len(zeilen))
+    if len(koepfe) != 1 or not start <= koepfe[0] < ende:
+        raise ModellkarteError("Tabelle E: genau ein Aufgaben-Header im Abschnitt E erforderlich")
     abschnitt = zeilen[start:ende]
     idx = _finde_header(abschnitt, "basismodell", "aufgabe")
     if _split_zeile(abschnitt[idx]) != ["basismodell", "aufgabe", "startet_als", "beleg"]:
@@ -154,8 +157,8 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
         tabellenende += 1
     while tabellenende < len(abschnitt) and abschnitt[tabellenende].strip().startswith("|"):
         tabellenende += 1
-    if any("|" in z for z in abschnitt[tabellenende:]):
-        raise ModellkarteError("Tabelle E: weitere Tabellenzeile nach Tabellenende")
+    if any("|" in z for z in abschnitt[:idx] + abschnitt[tabellenende:]):
+        raise ModellkarteError("Tabelle E: Tabellenzeile ausserhalb der einen Tabelle")
     basis = {s["basismodell"] for s in tabelle_a}
     gesehen = set()
     ergebnis = {}
@@ -173,6 +176,17 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
         if not zielzugaenge:
             raise ModellkarteError(
                 f"Tabelle E: '{satz['startet_als']}' fehlt in Tabelle B fuer '{name}'")
+        # startname() bekommt keinen Zugang: jeder gleich geschriebene Name
+        # muss deshalb in allen seinen Zugaengen sicher umschreibbar sein.
+        umzuschreiben = {s["model"].casefold() for s in abrufe
+                        if (s["cli"], s["abo"]) in zielzugaenge}
+        for abruf in tabelle_b:
+            zugang = (abruf["cli"], abruf["abo"])
+            if abruf["model"].casefold() in umzuschreiben and zugang not in zielzugaenge:
+                raise ModellkarteError(
+                    f"Tabelle E: '{abruf['model']}' kann nicht auf "
+                    f"'{satz['startet_als']}' umgeschrieben werden: "
+                    f"Ziel fehlt im Zugang {zugang}")
         for abruf in abrufe:
             if (abruf["cli"], abruf["abo"]) in zielzugaenge:
                 ergebnis[(abruf["model"].casefold(), aufgabe)] = (satz["startet_als"], satz["beleg"])

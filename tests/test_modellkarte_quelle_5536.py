@@ -293,10 +293,12 @@ def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("fehler", [
     "leer_vor_gueltig", "leer_vor_ungueltig", "ohne_pipe",
     "ueberschrift_stufe", "ueberschrift_vertippt",
+    "zweite_tabelle", "zeile_vor_kopf", "zeile_vor_leerem_kopf",
 ])
 def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, eingang):
-    # Fehler vorab / Verify RED: nach Tabellenende oder unter falschem Titel
-    # bleibt eine Aufgabenzeile ungeprueft; beide echten Eingaenge muessen abbrechen.
+    # Fehler vorab / Verify RED: vor dem Kopf, nach Tabellenende oder in einer
+    # zweiten Aufgaben-Tabelle bleibt eine Zeile ungeprueft; beide Eingaenge
+    # muessen auch bei gleichzeitig gueltiger Tabelle E abbrechen.
     # Naechster: test_6084_ungueltiges_e_an_beiden_eingaengen hat nur lueckenlose Tabellen.
     # Rueckverfolgung: Plan E1, Aenderungen und Abhaengigkeiten: "nie still".
     zeile = "| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"
@@ -311,12 +313,43 @@ def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, einga
         text = text.replace("## Tabelle E", "### Tabelle E")
     elif fehler == "ueberschrift_vertippt":
         text = text.replace("## Tabelle E", "## Tabele E")
+    elif fehler == "zweite_tabelle":
+        text += ("\n## Andere Aufgaben\n\n"
+                 "| basismodell | aufgabe | startet_als | beleg |\n"
+                 "|---|---|---|---|\n" + zeile + "\n")
+    elif fehler in {"zeile_vor_kopf", "zeile_vor_leerem_kopf"}:
+        if fehler == "zeile_vor_leerem_kopf":
+            text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), [])
+        text = text.replace("| basismodell | aufgabe |", zeile + "\n\n| basismodell | aufgabe |")
     mr, mk = _welt(monkeypatch, tmp_path, text)
     with pytest.raises(mk.ModellkarteError):
         if eingang == "registry":
             mr.startname("gemini-4-neon", aufgabe="pruefung")
         else:
             mk.kategorie_quelle()
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+def test_6084_mehrdeutiger_zugang_ist_fehler(monkeypatch, tmp_path, eingang):
+    # Fehler vorab / Verify RED: ein gemeinsamer Name wird auch fuer eine CLI
+    # umgeschrieben, die den Zielnamen gar nicht fuehrt.
+    # Naechster: test_6084_zeile_gilt_nur_im_selben_zugang hat verschiedene
+    # Namen je Zugang; nur dieser Test faengt denselben Namen bei zwei CLIs.
+    # Rueckverfolgung: Plan E1, Aenderungen und Abhaengigkeiten: "nie still";
+    # N7 verlangt den lauten Fehler mit beiden Namen und betroffenem Zugang.
+    quelle, ziel = "openai/gpt-5.4", "openai/gpt-5.4-fast"
+    text = _mit_tabelle_e(
+        KARTE.read_text(encoding="utf-8"),
+        [f"| GPT-5.4 | pruefung | {ziel} | Test #6084 |"])
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    with pytest.raises(mk.ModellkarteError) as exc:
+        if eingang == "registry":
+            mr.startname(quelle, aufgabe="pruefung")
+        else:
+            mk.kategorie_quelle()
+    meldung = str(exc.value)
+    assert quelle in meldung and ziel in meldung
+    assert "pi" in meldung and "openai (Direkt)" in meldung
 
 
 def test_6084_zeile_gilt_nur_im_selben_zugang(monkeypatch, tmp_path):
