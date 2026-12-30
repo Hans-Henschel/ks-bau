@@ -94,19 +94,16 @@ def main_stand(io):
     io.run(["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"])
     main = io.run(["git", "rev-parse", "origin/main"]).strip()
     text = io.run(["git", "show", f"{main}:.mergify.yml"])
+    if re.search(r"""(?m)^(["']?)scopes\1[ \t]*:""", text):
+        raise BurstFehler(
+            "Papierspur aktiv (scopes: in main:.mergify.yml, #6072): Der Code-Platz ist ueber die "
+            "Kapazitaet begrenzt, Burst wirkt nicht. Falls ein Burst offen ist, von Hand: "
+            "offene ks-burst/an-...-Antraege schliessen; KS_TEST_WEG auf den Wert aus "
+            "KS_TEST_WEG_VORHER setzen (sonst lokal); KS_BURST_ORT auf auto setzen.")
     match = re.search(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$", text)
     if match is None or len(re.findall(r"(?m)^  max_parallel_checks:", text)) != 1:
         raise BurstFehler(f"main: genau ein max_parallel_checks {RUHE_N} oder {BURST_N} erwartet")
     return main, text, int(match[1])
-
-
-def papierspur_sperren(io):
-    """#6072: Mit `scopes:` in main:.mergify.yml gilt Ruhewert/Burst nicht; nichts schalten."""
-    io.run(["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"])
-    if re.search(r"(?m)^scopes[ \t]*:", io.run(["git", "show", "origin/main:.mergify.yml"])):
-        raise BurstFehler("Papierspur aktiv (scopes: in main:.mergify.yml, #6072): Der Code-Platz ist "
-                          "ueber die Kapazitaet begrenzt, Burst wirkt nicht. Nichts geschaltet; "
-                          "steht KS_TEST_WEG noch auf burst, von Hand zuruecksetzen.")
 
 
 def nur_umstellung_pruefen(io, main, kopf, ziel):
@@ -236,7 +233,7 @@ def zweige_abwarten(io):
 def schalten(richtung, io, ort="auto"):
     zwischenstand = "Vorbereitung, keine bestaetigte Schaltung"
     try:
-        papierspur_sperren(io)
+        main_stand(io)  # bricht bei Papierspur vor der ersten Schreibaktion ab
         if richtung == "an":
             vorher = variable(io, "KS_TEST_WEG")
             # Ort ZUERST setzen und zuruecklesen: ein Lauf zwischen den Schritten

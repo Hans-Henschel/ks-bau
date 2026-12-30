@@ -469,6 +469,30 @@ def auf_landen_warten(naehte, start, *, mit_mindestzeit=False):
         _schlafen_bis(naehte, start, min(ende, naehte.jetzt() + timedelta(seconds=TAKT)))
 
 
+def pruefjob_da(naehte):
+    """#6072: Nachpruefung auf Runner.Worker; unlesbare Prozessliste zaehlt als Job (fail-closed)."""
+    try:
+        da = any(p['Name'].lower() == RUNNER_JOB for p in naehte.prozesse())
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as fehler:
+        naehte.ausgabe(f'Prozessliste nicht lesbar: {fehler}; kein Aus')
+        return True
+    if da:
+        naehte.ausgabe('Prüfjob läuft: kein Aus, weiter prüfen')
+    return da
+
+
+def vorwarnzeit_bewachen(naehte, start):
+    """Waehrend der Vorwarnzeit: 'stopp' (Knopf), 'job' (Pruefjob) oder None."""
+    ende = naehte.jetzt() + timedelta(seconds=VORWARNUNG)
+    while (ende - naehte.jetzt()).total_seconds() > TAKT:
+        naehte.schlafen(TAKT)
+        if abbruch_pruefen(naehte, start):
+            return 'stopp'
+        if pruefjob_da(naehte):
+            return 'job'
+    return None
+
+
 def berechne_frist(lokal_start, uhr):
     """Fester Spätestens-Zeitpunkt: nächstes Vorkommen von HH:MM nach dem Start.
 
@@ -750,28 +774,41 @@ def main(argv=None, *, naehte=None, plattform=None, umgebung=None):
                     _weiter(naehte, start)
                 auf_landen_warten(naehte, start, mit_mindestzeit=erzwungen)
                 _weiter(naehte, start)
+                if not erzwungen and pruefjob_da(naehte):
+                    zaehler = 0
+                    continue
+                _weiter(naehte, start)
                 try:
                     rueckgabe = naehte.shutdown()
                 except (OSError, subprocess.SubprocessError) as fehler:
                     naehte.ausgabe(f'shutdown fehlgeschlagen: {fehler}')
                     return 1
                 gestoppt = abbruch_pruefen(naehte, start)
-                if gestoppt:
-                    try:
-                        abbruch = naehte.shutdown_abbrechen()
-                    except (OSError, subprocess.SubprocessError) as fehler:
-                        naehte.ausgabe(f'Rücknahme gescheitert: {fehler} — PC kann ausgehen')
+                if not gestoppt:
+                    naehte.ausgabe(f'shutdown Rückgabe {rueckgabe.returncode}: '
+                                   f'{rueckgabe.stdout.strip()} {rueckgabe.stderr.strip()}')
+                    if rueckgabe.returncode != 0:
                         return 1
-                    if abbruch.returncode == 0:
-                        naehte.ausgabe(f'Aus zurückgenommen: shutdown /a Rückgabe {abbruch.returncode}: '
-                                       f'{abbruch.stdout.strip()} {abbruch.stderr.strip()}')
-                    else:
-                        naehte.ausgabe(f'Rücknahme gescheitert: shutdown /a Rückgabe {abbruch.returncode} '
-                                       f'— PC kann ausgehen: {abbruch.stdout.strip()} {abbruch.stderr.strip()}')
-                    return 0 if abbruch.returncode == 0 else 1
-                naehte.ausgabe(f'shutdown Rückgabe {rueckgabe.returncode}: '
-                               f'{rueckgabe.stdout.strip()} {rueckgabe.stderr.strip()}')
-                return 0 if rueckgabe.returncode == 0 else 1
+                    grund = None if erzwungen else vorwarnzeit_bewachen(naehte, start)
+                    if grund is None:
+                        return 0
+                    gestoppt = grund == 'stopp'
+                try:
+                    abbruch = naehte.shutdown_abbrechen()
+                except (OSError, subprocess.SubprocessError) as fehler:
+                    naehte.ausgabe(f'Rücknahme gescheitert: {fehler} — PC kann ausgehen')
+                    return 1
+                # 1116 = kein Herunterfahren geplant (schon abgebrochen, z. B. durch den Fenster-Knopf).
+                if abbruch.returncode not in (0, 1116):
+                    naehte.ausgabe(f'Rücknahme gescheitert: shutdown /a Rückgabe {abbruch.returncode} '
+                                   f'— PC kann ausgehen: {abbruch.stdout.strip()} {abbruch.stderr.strip()}')
+                    return 1
+                naehte.ausgabe(f'Aus zurückgenommen: shutdown /a Rückgabe {abbruch.returncode}: '
+                               f'{abbruch.stdout.strip()} {abbruch.stderr.strip()}')
+                if gestoppt or abbruch.returncode == 1116:
+                    return 0
+                zaehler = schwelle = 0
+                continue
             if args.einmal:
                 naehte.ausgabe('Einmal-Prüfung beendet; kein Aus (zwei ruhige Prüfungen erforderlich).')
                 return 0

@@ -17,6 +17,8 @@ from scripts.hooks import ruhig_marke as hook
 
 
 JETZT = datetime(2026, 10, 23, 12, tzinfo=timezone.utc)
+# Schlaf waehrend der Vorwarnzeit im Ruhe-Weg (#6072): alle TAKT bis kurz vor dem Aus.
+BEWACHT = pc.VORWARNUNG - pc.TAKT
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +92,7 @@ def test_beispiel_2_zwei_pruefungen_genau_ein_aus():
     f = Fakes()
     assert f.run() == 0
     assert f.calls == ['fake shutdown']
-    assert sum(f.sleeps) == pc.INTERVALL
+    assert sum(f.sleeps) == pc.INTERVALL + BEWACHT
     assert sum('/2)' in line for line in f.lines) == 2
 
 
@@ -296,7 +298,7 @@ def test_zaehler_setzt_zurueck():
         f.marks = [marke(tasks=1)] if sum(f.sleeps) <= pc.INTERVALL else [marke()]
     f.seam.schlafen = sleep
     assert f.run() == 0
-    assert sum(f.sleeps) == 3 * pc.INTERVALL
+    assert sum(f.sleeps) == 3 * pc.INTERVALL + BEWACHT
     assert sum('/2)' in line for line in f.lines) == 4
     assert len(f.calls) == 1
     assert '(0/2)' in f.lines[1]
@@ -644,7 +646,7 @@ def test_4_sitzung_alt_dann_aktiv_dann_fertig(tmp_path):
     assert pc.main(['--marken-ordner', 'fake', '--projekte-ordner', str(tmp_path)],
                    naehte=g.seam, plattform='win32', umgebung={}) == 0
     # Prüfung 1 ruhig (1/2); Prüfung 2 ruhig, aber Aktivität → 0; Prüfung 3 und 4 → ein Aus.
-    assert len(g.calls) == 1 and sum(g.sleeps) == 3 * pc.INTERVALL
+    assert len(g.calls) == 1 and sum(g.sleeps) == 3 * pc.INTERVALL + BEWACHT
     assert '(1/2)' in g.lines[0] and '(0/2)' in g.lines[1]
     assert 'Aktivität seit vorheriger Prüfung' in g.lines[1]
 
@@ -1197,3 +1199,57 @@ def test_orca_dateiausgabe_timeout_trotz_geerbter_leitung(monkeypatch):
     with pytest.raises(subprocess.TimeoutExpired):
         pc.orca_liste_holen()
     assert aufrufe == [['orca', 'agent', 'list', '--json']]
+
+
+def job_ab(f, ab_abfrage, anzahl=1):
+    """Ab der genannten Prozess-Abfrage laeuft `anzahl` Abfragen lang ein Pruefjob."""
+    n = []
+    def prozesse():
+        n.append(None)
+        if ab_abfrage <= len(n) < ab_abfrage + anzahl:
+            return [runner_prozess('Runner.Worker.exe', 1)]
+        return []
+    f.seam.prozesse = prozesse
+    f.seam.shutdown_abbrechen = lambda: (f.calls.append('fake abbruch'),
+                                         SimpleNamespace(returncode=0, stdout='', stderr=''))[1]
+
+
+# Ruhe-Weg: Abfrage 1+2 Pruefung, 3 Landen, 4 Nachpruefung vor dem Aus, ab 5 Vorwarnzeit.
+def test_pruefjob_vor_dem_aus_verhindert_shutdown():
+    f = Fakes()
+    job_ab(f, 4)
+    assert f.run() == 0
+    assert f.calls == ['fake shutdown']
+    assert sum(f.sleeps) > 2 * pc.INTERVALL
+
+
+def test_pruefjob_in_der_vorwarnzeit_nimmt_aus_zurueck():
+    f = Fakes()
+    job_ab(f, 6)
+    assert f.run() == 0
+    assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']
+
+
+@pytest.mark.parametrize('abfrage,erwartet', [(4, ['fake shutdown']),
+                                              (5, ['fake shutdown', 'fake abbruch', 'fake shutdown'])])
+def test_prozessliste_unlesbar_bei_nachpruefung_kein_aus(abfrage, erwartet):
+    f = Fakes()
+    job_ab(f, 99)
+    echt, n = f.seam.prozesse, []
+    def prozesse():
+        n.append(None)
+        if len(n) == abfrage:
+            raise OSError('CIM nicht lesbar')
+        return echt()
+    f.seam.prozesse = prozesse
+    assert f.run() == 0
+    assert f.calls == erwartet
+    assert sum(f.sleeps) > 2 * pc.INTERVALL
+
+
+def test_ausdrueckliche_frist_bewacht_vorwarnzeit_nicht():
+    f = Fakes(processes=[runner_prozess('Runner.Worker.exe', 1)])
+    f.leeres_orca()
+    assert f.run('--nach-minuten', '1', '--ohne-rundruf') == 0
+    assert f.calls == ['fake shutdown']
+    assert sum(f.sleeps) == 60 + pc.MIN_WARTEZEIT

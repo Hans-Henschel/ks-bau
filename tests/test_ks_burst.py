@@ -651,3 +651,30 @@ def test_burst_bricht_bei_scopes_vor_jeder_schreibaktion_ab(richtung):
     assert not any(c[:3] == ["gh", "variable", "set"] or c[:2] in (["gh", "pr"], ["git", "push"])
                    for c in io.calls)
     assert any("Papierspur" in m and "#6072" in m for m in io.messages)
+
+
+@pytest.mark.parametrize("schluessel", ["scopes", '"scopes"', "'scopes'"])
+def test_scopes_waehrend_des_laufs_bricht_ab(schluessel):
+    class SpaetIO(FakeIO):
+        def run(self, args, *, input=None):
+            out = super().run(args, input=input)
+            if args[:2] == ["git", "show"] and any(c[:3] == ["gh", "pr", "comment"] for c in self.calls):
+                return f"{schluessel}:\n  source: {{}}\n" + out
+            return out
+
+    io = SpaetIO()
+    assert burst.schalten("an", io) == 1
+    assert any("Papierspur" in m for m in io.messages)
+
+
+def test_scopes_meldung_nennt_alle_handschritte():
+    class ScopesIO(FakeIO):
+        def run(self, args, *, input=None):
+            out = super().run(args, input=input)
+            return "scopes:\n" + out if args[:2] == ["git", "show"] else out
+
+    io = ScopesIO("burst")
+    assert burst.schalten("aus", io) == 1
+    fehler = next(m for m in io.messages if m.startswith("FEHLER"))
+    for teil in ("ks-burst/an-", "schliessen", "KS_TEST_WEG_VORHER", "lokal", "KS_BURST_ORT", "auto"):
+        assert teil in fehler
