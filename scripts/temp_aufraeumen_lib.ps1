@@ -6,7 +6,8 @@
 # Mengen-Schwelle, keine Stoppuhr; Lebenszeichen alle 100.000 Dateien. Sitzungsschutz wird unmittelbar vor jeder
 # Sitzungseinheit neu geprueft: jede bekannte Verlaufs-Fundstelle direkt neu gelesen. Der C#-Verzeichnisindex wird nach
 # max(0,25 s; 1,5 x kleinste der letzten 5 Aufbaudauern) ab Aufbaubeginn erneuert (VerlaufMaxAlterSek, 0 = immer).
-# Restfenster neuer Verlaufsdateien: hoechstens ein Abstand, meist sofort durch den Meldedienst.
+# Restfenster neuer Verlaufsdateien ist durch den Abstand begrenzt, meist sofort durch den Meldedienst.
+# Auch nach langsamem Aufbau: zu alte Auskunft schuetzt; hoechstens 3 Aufbauten je Einheit.
 # Je physischer Wurzel zwei Beobachter (Namen/Rechte, je 64 KB); Aufbau mit hoechstens 8 Faeden, nie mehr als Kerne.
 # Wurzeln werden physisch dedupliziert; rohe Verweise und verschwundene Projektordner bleiben Schutz-Belege.
 # Aufbaufehler schuetzen bis zum fehlerfreien Aufbau; Fehler beim Loeschstart und verlorene/umgebogene Verweise
@@ -307,6 +308,8 @@ function Initialize-TempAufraeumen {
   $script:verlaufNeuaufbauten = 0
   $script:verlaufLaengsteDauer = 0.0
   $script:verlaufGroesstesAlter = 0.0
+  $script:verlaufGroessterAbstand = 0.0
+  $script:verlaufZuAlt = 0
   $script:guidExact = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
   $script:guidFind = [regex]'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 
@@ -342,6 +345,9 @@ function Initialize-TempAufraeumen {
 }
 
 # ---- Sitzungsschutz: Verlauf <uuid>.jsonl und laufende Prozesse -------------------------------------------------------
+function Get-VerlaufAlter {
+  return ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
+}
 function Get-VerlaufAbstand {
   param([double]$Wert, [double[]]$Dauern)
   if ($Wert -eq 0) { return 0.0 }
@@ -438,11 +444,23 @@ function Get-Schutzgrund([string]$name) {
 function Get-SchutzgrundFrisch([string]$name) {
   if ($name -notmatch $script:guidExact) { return '' }
   if (([DateTime]::UtcNow - $script:prozZeit).TotalSeconds -gt $script:ProzessMaxAlterSek) { Update-Prozesse }
-  $alter = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
-  $abstand = Get-VerlaufAbstand -Wert $script:VerlaufMaxAlterSek -Dauern $script:verlaufDauern.ToArray()
-  if (($null -ne $script:verlaufMeldedienst -and $script:verlaufMeldedienst.Dirty) -or
-      $script:VerlaufMaxAlterSek -eq 0 -or $alter -gt $abstand) { Update-Verlauf }
-  $alter = ([Diagnostics.Stopwatch]::GetTimestamp() - $script:verlaufBeginn) / [double][Diagnostics.Stopwatch]::Frequency
+  $aufbauten = 0
+  # Wert 0 erzwingt den ersten Aufbau, nicht eine unerfuellbare Altersgrenze von 0 s.
+  $grenzWert = if ($script:VerlaufMaxAlterSek -eq 0) { 0.25 } else { $script:VerlaufMaxAlterSek }
+  while ($true) {
+    $abstand = Get-VerlaufAbstand -Wert $grenzWert -Dauern $script:verlaufDauern.ToArray()
+    $script:verlaufGroessterAbstand = [Math]::Max($script:verlaufGroessterAbstand, $abstand)
+    $alter = Get-VerlaufAlter
+    $geaendert = $null -ne $script:verlaufMeldedienst -and $script:verlaufMeldedienst.Dirty
+    if (-not $geaendert -and $alter -le $abstand -and
+        -not ($script:VerlaufMaxAlterSek -eq 0 -and $aufbauten -eq 0)) { break }
+    if ($aufbauten -ge 3) {
+      $script:verlaufZuAlt++
+      return 'zu-alt'
+    }
+    Update-Verlauf
+    $aufbauten++
+  }
   $script:verlaufGroesstesAlter = [Math]::Max($script:verlaufGroesstesAlter, $alter)
   if ($script:prozFehler -or $script:verlaufFehler -or $script:verlaufVerlust -or $script:verlaufStartFehler) { return 'fehler' }
   if ($script:prozIds.Contains($name)) { return 'prozess' }
@@ -654,6 +672,8 @@ function Start-Loeschphase {
   $script:verlaufNeuaufbauten = 0
   $script:verlaufLaengsteDauer = 0.0
   $script:verlaufGroesstesAlter = 0.0
+  $script:verlaufGroessterAbstand = 0.0
+  $script:verlaufZuAlt = 0
   Stop-VerlaufMeldedienst
   try { $script:verlaufMeldedienst = Start-VerlaufMeldedienst }
   catch { Log-FehlerEinmal "Verlauf-Meldedienst nicht startbar: $($_.Exception.Message); weiter nur mit Abstand" }
@@ -743,7 +763,7 @@ function Invoke-Loeschphase {
     $sumDel += $acc.B; $sumFail += $acc.Fail
     Log ("ECHT {0}: Einheiten={1} Dateien geloescht={2} GB={3:N2} fehlgeschlagen={4}" -f $name, $nUnit, $acc.F, ($acc.B/1GB), $acc.Fail)
     if ($name -eq 'E1a-Temp-claude') {
-      Log ("Verlauf E1a: Neuaufbauten={0} LaengsteAufbaudauerSek={1:F6} GroesstesAlterSek={2:F6}" -f $script:verlaufNeuaufbauten, $script:verlaufLaengsteDauer, $script:verlaufGroesstesAlter)
+      Log ("Verlauf E1a: Neuaufbauten={0} LaengsteAufbaudauerSek={1:F6} GroesstesAlterSek={2:F6} GroessterAbstandSek={3:F6} ZuAlt={4}" -f $script:verlaufNeuaufbauten, $script:verlaufLaengsteDauer, $script:verlaufGroesstesAlter, $script:verlaufGroessterAbstand, $script:verlaufZuAlt)
     }
   }
   $z = $script:frischZaehler

@@ -592,6 +592,30 @@ def test_neuaufbau_folgt_dem_abstand(tmp_path):
         assert f"Verlauf E1a: Neuaufbauten={erwartet} " in log, log
 
 
+def test_zu_alte_auskunft_nach_langsamem_aufbau_loescht_nicht(tmp_path):
+    """Bauplan B14, Tests zuerst, T23 | „immer zu altes Alter: alle Einheiten bleiben, ZuAlt zählt sie, höchstens 3 Aufbauten je Einheit.“
+
+    Faengt: Entscheide mit zu alter Auskunft; nicht die Dauer auf dem echten Rechner.
+    Naechster: test_neuaufbau_folgt_dem_abstand; nur hier bleibt die Auskunft
+    auch nach dem Neuaufbau zu alt. V3/V4: nur die Altersmessung ersetzen,
+    echter Aufbau, Schutzentscheid und Loeschpfad laufen im Wegwerf-Baum.
+    """
+    for wert in (0, 0.25):
+        tmp = tmp_path / str(wert)
+        s = _schutz_baum(tmp)
+        log = _schutz_lauf(tmp, abstand=wert, nach="function Get-VerlaufAlter { return [double]::PositiveInfinity }")
+        _alle_bleiben(s)
+        m = re.search(
+            r"Verlauf E1a: Neuaufbauten=(\d+) LaengsteAufbaudauerSek=[\d.,]+ "
+            r"GroesstesAlterSek=([\d.,]+) GroessterAbstandSek=([\d.,]+) ZuAlt=(\d+)", log)
+        assert m, log
+        # Ein Start-Aufbau, danach maximal drei je Einheit; alle drei sind zu alt.
+        assert int(m[1]) == 1 + 3 * 3, log
+        assert int(m[4]) == 3, log
+        assert float(m[2].replace(',', '.')) == 0, log
+        assert float(m[3].replace(',', '.')) >= 0.25, log
+
+
 def test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt(tmp_path):
     """Bauplan B14, Tests zuerst, T4 | „neue `<uuid>.jsonl` in bekanntem Ordner (Wert 0)“
 
