@@ -554,17 +554,18 @@ def erstfassung_lesen(kommentar):
         return None
 
 
-def ereignisse_lesen(nr, kommentare=None):
+def ereignisse_lesen(nr, kommentare=None, erstfassung=None):
     """Importierbarer Leser, keine Ausgabe/exit. Liste mit Fehlern und Erstfassung.
 
     Auch ungueltige Ereignisse werden geliefert. Duplikat: der fruehere Kommentar gewinnt.
     Ersetzt gilt nur aus gueltigem Text oder gueltiger, belegter Erstfassung.
     """
     comments = kommentare_lesen(nr) if kommentare is None else kommentare
+    erstfassung = erstfassung_lesen if erstfassung is None else erstfassung
     events, vergeben = [], set()
     for c in comments:
         geaendert = c['updated_at'] != c['created_at']
-        original = erstfassung_lesen(c) if geaendert else None
+        original = erstfassung(c) if geaendert else None
         def ist_ereignis(body):
             return NUMMER.match(body) is not None
         # Auch eine weg-editierte Kopfzeile darf ein belegtes Ereignis nicht verschwinden lassen.
@@ -586,7 +587,7 @@ def ereignisse_lesen(nr, kommentare=None):
             ev['fehler'].append('bearbeitet: aktueller Kommentar ungültig')
             ev['aktuelle_nummer'] = ev['nummer']
             if not geaendert:
-                original = erstfassung_lesen(c)
+                original = erstfassung(c)
             else:
                 # Nur die belegte Erstfassung darf anderen Ereignissen eine Nummer nehmen.
                 ev['nummer'] = None
@@ -997,14 +998,28 @@ def _stand_abgleich_parsen(text):
     return nummer, fields, errors
 
 
-def stand_ableiten(nr, kommentare, ereignisse, kinder):
+def _stand_ereigniskandidat(text):
+    """Nummernkopf oder beschaedigter Kopf mit Ereignis-Signatur, nie Codebeispiele."""
+    from absender_vormerkung import marke_abtrennen
+    body, _ = marke_abtrennen(text.rstrip('\r\n'))
+    if NUMMER.match(body):
+        return True
+    if not body.lstrip().startswith('## '):
+        return False
+    sichtbar = _ohne_code(body)
+    return (re.search(r'(?:^|\n| · )Hans \(wörtlich\): .+', sichtbar) is not None
+            and re.search(r'(?:\n| · )Fingerabdruck: sha:[^\s]+\s*\Z', sichtbar) is not None)
+
+
+def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
     """Reine Ableitung: kein Netz, keine Ausgabe, kein exit; Formfehler atomar melden.
 
     Eingabe: vollstaendige Kommentare und Ergebnis des bestehenden Ereignis-Lesers,
     dazu validierte direkte Kinder aus demselben Repository. Keine Eingabe mutieren.
     """
-    listen = ('ereignisse', 'offen', 'ungeprueft', 'nicht_beruehrt', 'kinder_ungeprueft',
+    listen = ('ereignisse', 'offen', 'abgenommen', 'ungeprueft', 'nicht_beruehrt', 'kinder_ungeprueft',
               'nicht_pruefbar', 'ungueltig', 'formfehler')
+    erstfassungen = {} if erstfassungen is None else erstfassungen
     stand = {'vorhaben': nr, **{key: [] for key in listen}}
     comments = sorted(kommentare, key=lambda c: (c['created_at'], c['id']))
     positionen = {c['id']: i for i, c in enumerate(comments)}
@@ -1015,65 +1030,60 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder):
         eintrag = fehler.setdefault(cid, [])
         eintrag.extend(m for m in maengel if m not in eintrag)
 
+    def ungueltig(cid, nummer, maengel, massgeblich=False):
+        stand['ungueltig'].append({'kommentar': cid,
+            'id': None if nummer is None else f'E{nummer}',
+            'maengel': list(maengel), 'massgeblich': massgeblich})
+
     for c in comments:
-        cid, body = c['id'], c['body'].lstrip()
-        if body.startswith('## Abgleich zu E'):
-            if c['updated_at'] != c['created_at']:
-                stand['ungueltig'].append({'kommentar': cid, 'maengel': ['bearbeiteter Abgleich zählt nicht'],
-                                          'massgeblich': False})
-                continue
-            nummer, fields, errors = _stand_abgleich_parsen(c['body'])
+        cid = c['id']
+        geaendert = c['updated_at'] != c['created_at']
+        text = erstfassungen.get(cid) if geaendert else c['body']
+        if text is None:
+            # Aktueller Text ist kein Beweis, kann aber aeltere Urteile entwerten.
+            kopf = re.match(r'## Abgleich zu E([1-9]\d*)\b', c['body'].lstrip())
+            if kopf:
+                nummer, fields, _ = _stand_abgleich_parsen(c['body'])
+                nummer = int(kopf[1])
+                gegenstand = fields.get('Gegenstand')
+                if gegenstand != 'Lesart' and not re.fullmatch(r'Kind #[1-9]\d*', gegenstand or ''):
+                    gegenstand = None
+                abgleiche.append((cid, nummer, {'Gegenstand': gegenstand}, False))
+                ungueltig(cid, nummer, ['bearbeiteter Abgleich ohne belegte Erstfassung'])
+            else:
+                ev = events.get(cid)
+                nummer = None if ev is None else ev.get('aktuelle_nummer', ev['nummer'])
+                ungueltig(cid, nummer, ['bearbeitet, Erstfassung nicht abrufbar'])
+            continue
+        if re.match(r'## Abgleich zu E\d', text.lstrip()):
+            nummer, fields, errors = _stand_abgleich_parsen(text)
             if errors:
                 formfehler(cid, errors)
             else:
-                abgleiche.append((cid, nummer, fields))
+                abgleiche.append((cid, nummer, fields, True))
+            if geaendert:
+                ungueltig(cid, nummer, ['bearbeiteter Abgleich; belegte Erstfassung maßgeblich'], not errors)
             continue
-        # Auch falsche Koepfe/Nummern duerfen vom permissiven Bestandsleser nicht
-        # still verschwinden. Zitierte Koepfe weiter unten sind keine Ereignisse.
-        kandidat = re.match(r'## (?:Ereignis\b|Entscheidung E|[^ \n]+ E\d+\b)', body) is not None
-        if cid not in events:
-            if kandidat:
-                parsed = ereignis_parsen(c['body'])
-                formfehler(cid, parsed['fehler'])
+        if not _stand_ereigniskandidat(text):
             continue
-        ev = events[cid]
-        if kandidat:
-            parsed = ereignis_parsen(c['body'])
-            # Ein vorhandener, aber falscher Fingerabdruck ist Integritaetsbefund;
-            # ganz fehlend/leer bleibt er ein Pflichtfeld-Formfehler.
-            errors = [m for m in parsed['fehler'] if m != 'Fingerabdruck falsch oder fehlt']
-            if 'Fingerabdruck falsch oder fehlt' in parsed['fehler'] and 'Fingerabdruck' not in parsed['felder']:
-                errors.append('Fingerabdruck fehlt')
-            if errors:
-                formfehler(cid, errors)
-        strukturell = [m for m in ev['fehler'] if not (
-            m.startswith('bearbeitet') or m == 'Fingerabdruck falsch oder fehlt')]
-        if strukturell:
-            formfehler(cid, strukturell)
-        quelle = ev if ev['gueltig'] else ev['massgebliche_erstfassung']
-        if not ev['gueltig']:
-            stand['ungueltig'].append({'kommentar': cid, 'maengel': list(ev['fehler']),
-                                      'massgeblich': quelle is not None})
+        parsed = ereignis_parsen(text)
+        errors = [m for m in parsed['fehler'] if m != 'Fingerabdruck falsch oder fehlt']
+        ev = events.get(cid)
+        if ev is not None:
+            # Nur die Bestandsregeln fuer Nummern und Ersetzen hinzunehmen,
+            # niemals die strukturellen Maengel des bearbeiteten Textes.
+            errors.extend(m for m in ev['fehler'] if 'doppelt vergeben' in m or m.startswith('Ersetzt ohne'))
+        if errors:
+            formfehler(cid, errors)
+        quelle = None if ev is None else (ev if ev['gueltig'] else ev['massgebliche_erstfassung'])
+        if ev is not None and not ev['gueltig']:
+            ungueltig(cid, ev['nummer'], ev['fehler'], quelle is not None)
+        elif parsed['fehler']:
+            ungueltig(cid, parsed['nummer'], parsed['fehler'])
         if quelle is not None:
             quellen.append((cid, quelle))
 
-    bekannte = {}
-    for cid, quelle in quellen:
-        nummer = quelle['nummer']
-        if nummer in bekannte:
-            formfehler(cid, [f'E{nummer} doppelt vergeben'])
-        else:
-            bekannte[nummer] = cid
-        if 'Ersetzt' in quelle['felder']:
-            ziel = int(quelle['felder']['Ersetzt'][1:])
-            if ziel not in bekannte or ziel >= nummer or positionen[bekannte[ziel]] >= positionen[cid]:
-                formfehler(cid, ['Ersetzt ohne vorhandenes früheres Ziel'])
-    # Auch ein vorhandenes ungueltiges Ereignis ist ein existierendes Abgleichziel;
-    # es wird nicht gerechnet, ist aber kein erfundener Verweis.
-    existierende = {ev['nummer'] for ev in ereignisse if ev['nummer'] is not None}
-    for cid, nummer, _ in abgleiche:
-        if nummer not in existierende:
-            formfehler(cid, [f'Abgleich zu unbekanntem E{nummer}'])
+    bekannte = {q['nummer']: cid for cid, q in quellen}
     if fehler:
         return {'vorhaben': nr, **{key: None for key in listen if key != 'formfehler'},
                 'formfehler': [{'kommentar': cid, 'maengel': ms} for cid, ms in fehler.items()]}
@@ -1082,10 +1092,30 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder):
     for cid, quelle in quellen:
         if 'Ersetzt' in quelle['felder']:
             ersetzt.setdefault(int(quelle['felder']['Ersetzt'][1:]), 'E' + str(quelle['nummer']))
-    for cid, nummer, fields in abgleiche:
+    ersetzte_ids = {f'E{n}' for n in ersetzt}
+    stand['ungueltig'] = [f for f in stand['ungueltig'] if f['id'] not in ersetzte_ids]
+    for cid, nummer, fields, belegt in abgleiche:
+        if nummer in ersetzt:
+            continue
+        ziel = bekannte.get(nummer)
+        if ziel is None or positionen[cid] <= positionen[ziel]:
+            sichtbar = any(ev['nummer'] == nummer or ev.get('aktuelle_nummer') == nummer for ev in ereignisse)
+            grund = ('Abgleich älter als maßgebliches Ereignis' if ziel is not None else
+                     'Ereignis ohne maßgebliche Fassung' if sichtbar else 'Ereignis nicht vorhanden (gelöscht)')
+            ungueltig(cid, nummer, [grund])
+            continue
         key = (nummer, fields['Gegenstand'])
-        if 'Urteil' in fields:
+        if not belegt:
+            gegenstaende = {g for n, g in letzte if n == nummer} if key[1] is None else {key[1]}
+            if key[1] is None:
+                gegenstaende |= {'Lesart'} | {f'Kind #{k["number"]}' for k in kinder}
+            for gegenstand in gegenstaende:
+                key = (nummer, gegenstand)
+                letzte.pop(key, None)
+                gruende[key] = 'bearbeiteter Abgleich ohne belegte Erstfassung'
+        elif 'Urteil' in fields:
             letzte[key] = (cid, fields)
+            gruende.pop(key, None)
         else:
             gruende[key] = fields['Abgleich nicht gelaufen']
     for cid, quelle in quellen:
@@ -1104,12 +1134,16 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder):
         if pflicht and lauf is not None:
             urteil = lauf[1]['Urteil']
             if rolle is not None:
-                abnahme = next(('E' + str(q['nummer']) for ac, q in quellen
+                abnahme = next((q for ac, q in quellen
                     if q['nummer'] not in ersetzt and positionen[ac] > positionen[lauf[0]]
-                    and not q['altform'] and q['felder'].get('Lesart ' + rolle) == f'Lesart {rolle} gilt (E{nummer})'), None)
+                    and not q['altform'] and q['felder'].get('Lesart ' + rolle) == f'Lesart {rolle} gilt (E{nummer})'
+                    and (letzte.get((q['nummer'], 'Lesart')) is None or
+                         letzte[(q['nummer'], 'Lesart')][1]['Urteil'] not in (
+                             'erweitert', 'verkleinert', 'umgedeutet'))), None)
         ev = {'id': f'E{nummer}', 'kommentar': cid, 'rolle': rolle, 'gewicht': quelle['gewicht'],
               'gilt_fuer': gilt, 'ersetzt_durch': ersetzt.get(nummer), 'wortlaut': fields['Hans (wörtlich)'],
-              'lesart': lesart, 'abgleich': urteil, 'abnahme': abnahme}
+              'lesart': lesart, 'abgleich': urteil,
+              'abnahme': None if abnahme is None else f'E{abnahme["nummer"]}'}
         stand['ereignisse'].append(ev)
         if nummer in ersetzt:
             continue
@@ -1125,8 +1159,16 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder):
                 fund['kind'] = int(gegenstand[6:])
             if daten['Urteil'] == 'nicht berührt':
                 stand['nicht_beruehrt'].append(fund)
-            elif daten['Urteil'] in ('erweitert', 'verkleinert', 'umgedeutet') and (gegenstand != 'Lesart' or abnahme is None):
-                stand['offen'].append(fund)
+            elif daten['Urteil'] in ('erweitert', 'verkleinert', 'umgedeutet'):
+                if gegenstand != 'Lesart' or abnahme is None:
+                    stand['offen'].append(fund)
+                else:
+                    eigener_lauf = letzte.get((abnahme['nummer'], 'Lesart'))
+                    stand['abgenommen'].append({**fund, 'abnahme': ev['abnahme'],
+                        'abnahme_wortlaut': abnahme['felder']['Hans (wörtlich)'],
+                        'abnahme_fundstelle': abnahme['felder']['Fundstelle'],
+                        'abnahme_abgleich': eigener_lauf[1]['Urteil'] if eigener_lauf else
+                            ('entfällt' if abnahme['gewicht'] == 'Kleinigkeit' else 'ungeprüft')})
         if pflicht and gilt is not None:
             for kind in kinder:
                 if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
@@ -1151,7 +1193,7 @@ def _stand_text(stand):
         zusatz = '' if ev['abnahme'] is not None or ev['lesart'] == 'keine Deutung' else ' (nicht abgenommen)'
         print('Lesart' + zusatz + ': ' + ev['lesart'])
         print('Abgleich: ' + ev['abgleich'])
-    for titel, key in (('Offen', 'offen'), ('Ungeprüft', 'ungeprueft'), ('Nicht berührt', 'nicht_beruehrt'),
+    for titel, key in (('Offen', 'offen'), ('Abgenommen', 'abgenommen'), ('Ungeprüft', 'ungeprueft'), ('Nicht berührt', 'nicht_beruehrt'),
                        ('Kinder ohne Abgleich', 'kinder_ungeprueft'), ('Ungültig', 'ungueltig'), ('Nicht prüfbar', 'nicht_pruefbar')):
         print(f'{titel} ({len(stand[key])}):')
         if not stand[key]:
@@ -1164,8 +1206,16 @@ def _stand_text(stand):
 
 def _stand(a):
     kommentare = kommentare_lesen(a.nr)
-    events = ereignisse_lesen(a.nr, kommentare)
-    stand = stand_ableiten(a.nr, kommentare, events, _stand_kinder_lesen(a.nr))
+    erstfassungen = {}
+    def erstfassung(c):
+        if c['id'] not in erstfassungen:
+            erstfassungen[c['id']] = erstfassung_lesen(c)
+        return erstfassungen[c['id']]
+    events = ereignisse_lesen(a.nr, kommentare, erstfassung)
+    stand = stand_ableiten(a.nr, kommentare, events, _stand_kinder_lesen(a.nr), erstfassungen)
+    for ev in events:
+        for warnung in ev['warnungen']:
+            print(f'Kommentar {ev["kommentar"]} Warnung: {warnung}', file=sys.stderr)
     for art, bezeichnung in (('formfehler', 'Formfehler'), ('ungueltig', 'ungültig')):
         if stand[art] is not None:
             for fund in stand[art]:

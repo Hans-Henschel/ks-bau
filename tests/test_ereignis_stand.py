@@ -67,6 +67,7 @@ def test_formfehler_bricht_ab_mit_kommentar_nummern(gh, capsys, json_ausgabe, ar
     elif art == 'doppelt':
         bad = body
     elif art == 'ersetzt':
+        # Nachbesserung: ein geloeschtes frueheres Ziel warnt nur; hoeheres Ziel bleibt Formfehler.
         bad = ereignis(2, ersetzt='E99')
     gh.kommentare = [kommentar(body), kommentar(bad, 2), kommentar(bad, 3)]
     if art == 'erstfassung':
@@ -196,8 +197,11 @@ def test_fehlerhafter_abgleich_ist_formfehler(gh, capsys, art):
         c['updated_at'] = '2026-12-30T12:00:00Z'
     gh.kommentare = [kommentar(ereignis()), c]
     code, stand, err = lauf(capsys)
-    assert code == (0 if art == 'bearbeitet' else 2) and 'Kommentar 2' in err
-    if art == 'bearbeitet':
+    # Nachbesserung Punkt 4: unbekanntes Ziel ist ungueltig, kein sperrender Formfehler.
+    assert code == (0 if art in ('bearbeitet', 'unbekannt') else 2) and 'Kommentar 2' in err
+    if art == 'unbekannt':
+        assert not stand['formfehler'] and stand['ungueltig']
+    elif art == 'bearbeitet':
         assert stand['ereignisse'][0]['abgleich'] == 'ungeprüft' and stand['ungueltig']
     else:
         assert stand['formfehler'][0]['kommentar'] == 2
@@ -225,3 +229,132 @@ def test_lesefehler_exit_1_und_kein_schreiben(gh, capsys, art):
     out = capsys.readouterr()
     assert code == (2 if art == 'nummer' else 1)
     assert out.err and not out.out and gh.schreibungen == 0
+
+
+@pytest.mark.parametrize('art', ['kopf', 'feld', 'fingerabdruck', 'abgleich'])
+def test_bearbeitung_aendert_den_stand_nicht(gh, capsys, art):
+    """RED: Aktuelle Formmaengel/Abgleich-Kopf verdraengen die gueltige Erstfassung."""
+    original = ereignis()
+    bodies = {'kopf': original.split('\n', 1)[1],
+              'feld': original.replace('Fundstelle:', 'Entfernt:'),
+              'fingerabdruck': original.rsplit('\nFingerabdruck:', 1)[0],
+              'abgleich': abgleich()}
+    c = kommentar(bodies[art])
+    c['updated_at'] = '2026-12-30T12:00:00Z'
+    gh.fassungen[c['node_id']] = [{'editedAt': c['created_at'], 'diff': original}]
+    gh.kommentare = [c]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and 'Kommentar 1' in err
+    assert stand['ereignisse'][0]['lesart'] == 'Probelesart'
+    assert stand['ungueltig'][0]['massgeblich'] is True
+    assert [x['id'] for x in stand['ungeprueft']] == ['E1']
+
+
+@pytest.mark.parametrize('body', ['## Entscheidung Eigenbau', '## Rückfrage E5',
+    '## Ereignis-Bericht KW 52', '## Abgleich zu Eigenbau',
+    '## Formbeispiel\n```text\n' + ereignis() + '\n```'])
+def test_gewoehnliche_ueberschrift_ist_kein_ereignis(gh, capsys, body):
+    """RED: Gewoehnliche E-Woerter/E-Nummern wurden als Ereignis-Formfehler gesperrt."""
+    gh.kommentare = [kommentar(ereignis()), kommentar(body, 2)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    assert [x['id'] for x in stand['ereignisse']] == ['E1']
+    assert not stand['formfehler'] and not stand['ungueltig']
+
+
+@pytest.mark.parametrize('art', ['kopf', 'beleg', 'ohne', 'gegenstand_unlesbar', 'neuer'])
+def test_bearbeiteter_abgleich_bleibt_sichtbar(gh, capsys, art, monkeypatch):
+    """RED: Bearbeiteter Abgleich verschwand oder liess ein aelteres treu wieder gelten."""
+    original = abgleich()
+    body = original.split('\n', 1)[1] if art == 'kopf' else original.replace('Gegenbeispiel', 'Neuer Beleg')
+    if art == 'gegenstand_unlesbar':
+        body = body.replace('Gegenstand: Lesart', 'Gegenstand: unlesbar')
+    c = kommentar(body, 3)
+    c['updated_at'] = '2026-12-30T12:00:00Z'
+    if art in ('kopf', 'beleg'):
+        gh.fassungen[c['node_id']] = [{'editedAt': c['created_at'], 'diff': original}]
+    gh.kommentare = [kommentar(ereignis()), kommentar(abgleich(urteil='treu'), 2), c]
+    if art == 'neuer':
+        gh.kommentare.append(kommentar(abgleich(urteil='treu'), 4))
+    verlauf = []
+    gh_call = gh.__class__.__call__
+    def zaehlen(args, zeit=None, eingabe=None):
+        if 'graphql' in args and any('userContentEdits' in arg for arg in args):
+            verlauf.append(next(arg for arg in args if arg.startswith('node=')))
+        return gh_call(gh, args, zeit, eingabe)
+    # Nur die Netzgrenze wird instrumentiert; Leser und Cache bleiben echt.
+    monkeypatch.setattr(e, '_gh', zaehlen)
+    code, stand, err = lauf(capsys)
+    assert code == 0 and 'Kommentar 3' in err
+    assert verlauf == ['node=' + c['node_id']]
+    assert stand['ungueltig'][0]['id'] == 'E1'
+    assert stand['ungueltig'][0]['massgeblich'] == (art in ('kopf', 'beleg'))
+    erwartet = 'umgedeutet' if art in ('kopf', 'beleg') else ('treu' if art == 'neuer' else 'ungeprüft')
+    assert stand['ereignisse'][0]['abgleich'] == erwartet
+    assert bool(stand['offen']) == (erwartet == 'umgedeutet')
+    if erwartet == 'ungeprüft':
+        assert 'bearbeitet' in stand['ungeprueft'][0]['grund']
+
+
+@pytest.mark.parametrize('art', ['aelter', 'geloescht', 'ohne_erstfassung'])
+def test_abgleich_zaehlt_nur_fuer_sein_ereignis(gh, capsys, art):
+    """RED: Altes treu galt fuer neu vergebenes E2, fehlendes Ziel sperrte als Formfehler."""
+    c = kommentar(ereignis(2), 3)
+    gh.kommentare = [kommentar(ereignis()), kommentar(abgleich(2, urteil='treu'), 2)]
+    if art != 'geloescht':
+        gh.kommentare.append(c)
+    if art == 'ohne_erstfassung':
+        c['updated_at'] = '2026-12-30T12:00:00Z'
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and 'Kommentar 2' in err
+    fund = next(x for x in stand['ungueltig'] if x['kommentar'] == 2)
+    assert fund['id'] == 'E2' and fund['maengel']
+    assert not any(x['abgleich'] == 'treu' for x in stand['ereignisse'])
+    if art == 'aelter':
+        assert 'E2' in [x['id'] for x in stand['ungeprueft']]
+
+
+@pytest.mark.parametrize('art', ['sichtbar', 'eigener_abgleich'])
+def test_abnahme_zeigt_hans_wortlaut(gh, capsys, art):
+    """RED: Geschlossene Abweichung verlor Hans-Zitat; umgedeutete Abnahme schloss dennoch."""
+    annahme = ereignis(2, lesart='Lesart Planer gilt (E1)')
+    gh.kommentare = [kommentar(ereignis()), kommentar(abgleich(), 2), kommentar(annahme, 3)]
+    if art == 'eigener_abgleich':
+        gh.kommentare.append(kommentar(abgleich(2), 4))
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    if art == 'sichtbar':
+        fund = stand['abgenommen'][0]
+        assert fund['id'] == 'E1' and fund['abnahme'] == 'E2'
+        assert fund['abnahme_wortlaut'] == 'Erfundener Wortlaut'
+        assert fund['abnahme_fundstelle'] == 'orca:probe#i1'
+        assert fund['abnahme_abgleich'] == 'ungeprüft'
+        assert not stand['offen']
+    else:
+        assert not stand['abgenommen']
+        assert stand['ereignisse'][0]['abnahme'] is None
+        assert 'E1' in [x['id'] for x in stand['offen']]
+    code, text, _ = lauf(capsys, False)
+    assert code == 0 and text.index('Offen (') < text.index('Abgenommen (') < text.index('Ungeprüft (')
+    if art == 'sichtbar':
+        assert 'Erfundener Wortlaut' in text.split('Abgenommen (1):', 1)[1].split('Ungeprüft (', 1)[0]
+
+
+@pytest.mark.parametrize('art', ['fingerabdruck', 'erstfassung', 'geloescht'])
+def test_ersetzen_heilt_ungueltiges_ereignis(gh, capsys, art):
+    """RED: Ungueltiges/geloeschtes Ziel sperrte Nachfolger; ersetzte Befunde blieben laut."""
+    original = ereignis()
+    c = kommentar(original[:-1] + ('0' if original[-1] != '0' else '1'))
+    if art == 'erstfassung':
+        c['updated_at'] = '2026-12-30T12:00:00Z'
+        c['body'] = 'Kopf entfernt'
+        gh.fassungen[c['node_id']] = [{'editedAt': c['created_at'], 'diff': original}]
+    gh.kommentare = ([] if art == 'geloescht' else [c]) + [
+        kommentar(abgleich(), 2), kommentar(ereignis(2, ersetzt='E1'), 3)]
+    # Nachbesserung Punkt 5: fehlendes frueheres Ziel bleibt gueltig mit Leser-Warnung.
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and not stand['ungueltig']
+    assert not stand['offen'] and [x['id'] for x in stand['ungeprueft']] == ['E2']
+    assert ('Warnung:' in err) == (art == 'geloescht')
+    assert 'ungültig' not in err
+    assert gh.schreibungen == 0
