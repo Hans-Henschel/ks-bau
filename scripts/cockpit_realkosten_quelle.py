@@ -238,6 +238,34 @@ def _detail_zahlt(p, zahlt):
         sortierungen=[sortierung('wert', 'Betrag, größter zuerst'), NAMENSFOLGE])
 
 
+def _rechnungshinweise(uebrige, von, bis, *, zusaetzlich=None):
+    """Optionale Tagesfelder: alte Sammler-Ausgaben liefern leere Hinweise."""
+    von = date.fromisoformat(von) if isinstance(von, str) else von
+    bis = date.fromisoformat(bis) if isinstance(bis, str) else bis
+    zusaetzlich = date.fromisoformat(zusaetzlich) if isinstance(zusaetzlich, str) else zusaetzlich
+    cache, aufschlaege = [], []
+    for tag, n in sorted(uebrige.get('cache_fehlt', {}).items()):
+        t = date.fromisoformat(tag)
+        if (von <= t <= bis or t == zusaetzlich) and n:
+            cache.append(f'Cache-Angabe fehlt bei {n} Aufrufen ({t:%d.%m.}), Betrag ungenau')
+    for tag, usd in uebrige.get('aufschlag_offen_usd', {}).items():
+        if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich:
+            aufschlaege.append(usd)
+    aufschlag = math.fsum(aufschlaege)
+    unbekannt = any(n for tag, n in uebrige.get('aufschlag_unbekannt', {}).items()
+                    if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich)
+    if aufschlag or unbekannt:
+        text = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, '
+        if unbekannt:
+            text += ('mindestens teilweise unbekannt, bezifferbar ' if aufschlag else 'Höhe unbekannt')
+        if aufschlag:
+            # Bezifferbare Anteile aufrunden: nie "0 $ mehr" oder eine
+            # Gesamt-Obergrenze behaupten, wenn andere Anteile unbekannt sind.
+            text += 'höchstens ' + deutsch(math.ceil(aufschlag)) + ' $ mehr'
+        cache.append(text)
+    return cache
+
+
 def kacheln(daten, *, jetzt=None):
     """Alle Texte und Balken im Sammler, nie eine Rechnung im Template."""
     def leer(grund, alter):
@@ -348,14 +376,32 @@ def kacheln(daten, *, jetzt=None):
         hinweise.append('Token-Art nicht eingerechnet: ' + ', '.join(arten))
     for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
         k = karten[ident]
+        w = daten['woche']
+        von = w['von']
+        bis = w['bis']
         if ident == 'rk_bringt':
-            k['pillen'].extend(hinweise)
+            von = (date.fromisoformat(w['bis']) if isinstance(w['bis'], str) else w['bis']) - (rk.FENSTER_TAGE - 1) * TAG
+        fensterhinweise = _rechnungshinweise(u, von, bis,
+            zusaetzlich=w['heute']['tag'] if ident == 'lf0' else None)
+        alle_hinweise = [*hinweise, *fensterhinweise]
+        if ident == 'rk_bringt':
+            k['pillen'].extend(alle_hinweise)
         else:
-            k['pille'] = ' · '.join(h for h in [k['pille'], *hinweise] if h)
+            k['pille'] = ' · '.join(h for h in [k['pille'], *alle_hinweise] if h)
         if 'detail' in k:
-            k['detail']['hinweise'].extend(hinweise)
+            k['detail']['hinweise'].extend(alle_hinweise)
+            # Nur die Kosten-Summen betreffen die uebrigen Anbieter;
+            # rk_bringt zeigt hier Claude, dessen Zahl davon unberuehrt ist.
+            if ident != 'rk_bringt':
+                k['detail']['zahlen'][0]['pillen'].extend(fensterhinweise)
             if len(wege) > 1:
                 k['detail']['hinweise'].append('Nicht eingerechnete Claude-Wege: ' + ', '.join(wege))
+    # Die Tagesliste umfasst auch aeltere Verlaufstage und heute; jeder Tag
+    # traegt seine eigene Cache-Pille, unabhaengig vom Wochenkopf.
+    for e in karten['ke_woche']['detail']['eintraege']:
+        tag = e['schluessel']
+        e['pillen'].extend(h for h in _rechnungshinweise(u, tag, tag)
+                           if h.startswith('Cache-Angabe fehlt'))
     return karten
 
 
@@ -675,6 +721,10 @@ def lesen(*, jetzt=None, ende=None):
     ct = {t: w for t, w in c['tage'].items() if t not in nulltage}
     ut = u['tage']
     fehlend = [t for t in _tage(von, bis) if t not in ct or t in c.get('fehlende_tage', [])]
+    # E8b-6c: empfangene Nutzung widerlegt nur die Claude-Null; der Empfaenger
+    # war dabei nachweislich an. Echte Orca-Luecken/andere Indizien bleiben.
+    u_auffaellig = [t for t in auffaellig if t not in nulltage]
+    u_fehlend = [t for t in fehlend if t not in nulltage]
     unbekannt = not indiz['lesbar']
     heute_gezaehlt = (c['lesbar'] and
                       datetime.fromisoformat(c['stand']).astimezone(cv.ZONE).date() >= heute)
@@ -698,6 +748,17 @@ def lesen(*, jetzt=None, ende=None):
                    for w in modelle.values() for art in w.get('unbekannte_token_arten', {})
                }) if u['lesbar'] else [],
                'pillen': ['Tage in UTC', 'Vollständigkeit nicht geprüft'] if u['lesbar'] else []}
+    # E8b-6b: additive, optionale Felder je Modell summieren; keine Schaetzung.
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
+        tagewerte = {}
+        if u['lesbar']:
+            for t, modelle in {**ut, **u['zusaetzliche_tage'],
+                              **({u['heute']['tag']: u['heute']['modelle']} if u['heute'] else {})}.items():
+                werte = [w.get(feld, 0) for w in modelle.values()]
+                wert = math.fsum(werte) if feld == 'aufschlag_offen_usd' else sum(werte)
+                if wert:
+                    tagewerte[t.isoformat()] = wert
+        uebrige[feld] = tagewerte
     verhaeltnisse = {}
     anbieter = (dict.fromkeys([*rk.BEKANNTE_ANBIETER, *(a['anbieter'] for a in liste['abos'])])
                 if liste is not None else ())
@@ -720,8 +781,9 @@ def lesen(*, jetzt=None, ende=None):
         gegenwert = (None if nur_ohne_preis and not hat_tagesluecke else
                      {t: usd for t, usd in tageswerte.items() if usd is not None or t not in tage})
         wert = rk.verhaeltnis(liste, a, gegenwert,
-                              (von, bis), fehlende_orca_tage=fehlend,
-                              auffaellige_tage=auffaellig, modelle_ohne_preis=ohne,
+                              (von, bis), fehlende_orca_tage=fehlend if a == 'Claude' else u_fehlend,
+                              auffaellige_tage=auffaellig if a == 'Claude' else u_auffaellig,
+                              modelle_ohne_preis=ohne,
                               indiz_unbekannt=unbekannt)
         ohne_menge = sum(w.get('ohne_menge', 0) for w in werte)
         aufrufe = sum(w.get('beobachtungen', 0) for w in werte)
@@ -798,7 +860,7 @@ def lesen(*, jetzt=None, ende=None):
         if not c['lesbar']:
             luecken = _tage(start, stop)
         summe = rk.summe_kacheln(cm, vorwoche, um,
-                               auffaellige_tage=[t for t in auffaellig if start <= t <= stop],
+                               auffaellige_tage=[t for t in u_auffaellig if start <= t <= stop],
                                modelle_ohne_preis=co + uo, fehlende_orca_tage=luecken,
                                indiz_unbekannt=unbekannt, uebrige_unlesbar=not u['lesbar'],
                                fehlende_uebrige_tage=[t for t in _tage(start, stop) if t not in utage],

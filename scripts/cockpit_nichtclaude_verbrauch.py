@@ -2,14 +2,19 @@
 
 Beruehrt: dieses Modul und tests/test_cockpit_nichtclaude_verbrauch.py.
 Abhaengigkeiten (nur lesen): spuren_backend._anfrage, langfuse_modelle;
-Schreibziel: ablage_zustand / nichtclaude_verbrauch.json. Konsumenten: leer
-(Teil c). notwendigkeit: muss. Keine Rohdaten, Zugangsdaten oder URLs im Ergebnis.
+Schreibziel: ablage_zustand / nichtclaude_verbrauch.json.
+Konsument: cockpit_realkosten_quelle. notwendigkeit: muss. Keine Rohdaten, Zugangsdaten oder URLs im Ergebnis.
 
 Vertrag: tage[UTC-date][Modell] = usd, tokens, beobachtungen, ohne_preis,
-anbieter. heute enthaelt tag, modelle, modelle_ohne_preis, text. preis_stand
+anbieter, cache_fehlt, aufschlag_offen_usd, aufschlag_unbekannt. Tage tragen rechnung=RECHNUNG;
+die neuen Ablagefelder sind optional fuer vorhandene Tage.
+Hauptabfrage: core,basic,model,usage. Nur bei Bedarf pi-Kennungen (core),
+bei fehlendem Cache pi/opencode-Metadaten (core,metadata), Zuordnung per id.
+heute enthaelt tag, modelle, modelle_ohne_preis, text. preis_stand
 nennt Quellbezeichnung (keine URL), Abrufdatum und art=liste. Unbepreiste
 Beobachtungen werden nicht als Nullwert zur bepreisten Teilsumme addiert.
 """
+import ast
 from contextlib import redirect_stdout
 from datetime import date, datetime, time, timedelta, timezone
 import io
@@ -31,12 +36,17 @@ NACHLESE = timedelta(hours=24)  # Messung 21.12.: spaetester Eingang 3,47 h.
 EIN_TAG = timedelta(days=1)  # UTC-Kalendertag, W13 E4b.
 LF_FRIST_S = 10  # Bestand cockpit_quellen.LF_FRIST_S; je Abfrage, kein Retry.
 SEITENGROESSE = 1000  # API-Maximum, gemessen 21.12.: 1001 liefert HTTP 400.
+RECHNUNG = 2  # W13 E8b-6: einmalige Neuberechnung, Schema bleibt unveraendert.
+METADATEN_SEITENGROESSE = 250  # Messung 30.12.: laengste Seite 2,4 s statt 12,5 s.
+VERBRAUCH_NAME = 'cli_adapter.verbrauch'  # cli_adapter.VERBRAUCH_NAME.
 TOKEN_JE_MIO = 1_000_000  # Preiseinheit langfuse_modelle.preise_abrufen.
 ANBIETER = {"commandcode/": "Command Code", "opencode-go/": "opencode-go",
             "openai/": "ChatGPT/Codex", "agy/": "Agy"}  # BEKANNTE_ANBIETER.
 PREIS_PRAEFIXE = (*ANBIETER, "deepseek/", "z-ai/", "opencode/")
 # Entscheid 14 / Messung 21.12.: auch Zen-Aliase, ohne Anbieter-Zuordnung.
 ARTEN = ("eingabe", "ausgabe", "cache_lesen", "cache_schreiben_5m", "cache_schreiben_1h")
+CACHE_SCHLUESSEL = {k for art in ARTEN[2:] for k in lm.PREIS_SCHLUESSEL[art]}
+CACHE_DETAILS = 'attributes.gen_ai.usage.input_token_details'  # Exporter, W13 Messbeleg.
 PREIS_WIEDERHOLUNG = timedelta(hours=1)  # E4c: BAUCH; bei Ausfall fruehestens nach 1 h.
 UNBEKANNT = "unbekanntes Modell"  # E4c: niemals fremden Freitext ausgeben.
 PREIS_FELDER = ("eingabe", "ausgabe", "cache_lesen")
@@ -196,6 +206,8 @@ def _ablage_pruefen(roh):
             raise FormatFehler('Tagesablage ungueltig')
         if not isinstance(daten.get('modelle'), dict) or not isinstance(daten.get('preis_stand'), dict):
             raise FormatFehler('Tagesablage ungueltig')
+        if 'rechnung' in daten and (type(daten['rechnung']) is not int or daten['rechnung'] < 0):
+            raise FormatFehler('Rechnungsmarke ungueltig')
         for feld in ('fertig_gelesen_am', 'gelesen_am', 'gesamtlauf'):
             if feld in daten:
                 _stempel(daten[feld])
@@ -211,6 +223,11 @@ def _ablage_pruefen(roh):
                 _zahl(wert.get(feld))
             if 'ohne_menge' in wert:
                 _zahl(wert['ohne_menge'])
+            if any(feld in wert and (type(wert[feld]) is not int or wert[feld] < 0)
+                   for feld in ('cache_fehlt', 'aufschlag_unbekannt')):
+                raise FormatFehler('Hinweiszaehler ungueltig')
+            if 'aufschlag_offen_usd' in wert:
+                _zahl(wert['aufschlag_offen_usd'])
             if 'unbekannte_token_arten' in wert:
                 arten = wert['unbekannte_token_arten']
                 if not isinstance(arten, dict):
@@ -337,14 +354,14 @@ def _preise(zustand, jetzt, ende, uhr, holen):
     return preise
 
 
-def _kosten(mengen, info):
+def _kosten(mengen, info, *, nur_grundtarif=False):
     if not any(mengen):
         return 0.0  # E4c: kein Verbrauch ist kein fehlender Preis.
     if info is None:
         return None
     kontext = math.fsum((mengen[0], mengen[2], mengen[3], mengen[4]))
     passend = [s for s in info["stufen"] if s["bedingung"] is None
-               or kontext > s["bedingung"]["value"]]
+               or (not nur_grundtarif and kontext > s["bedingung"]["value"])]
     stufe = max(passend, key=lambda s: -1 if s["bedingung"] is None else s["bedingung"]["value"])
     p = stufe["preise"]
     schreiben = p.get("cache_schreiben_5m",
@@ -372,53 +389,143 @@ def claude_erfasst(name):
             ('/' in name and 'anthropic/' not in name and 'claude/' not in name))
 
 
+def _seiten(basis, ende, uhr):
+    """Hauptabfrage und Nachfrage teilen Transportfrist und Cursor-Schutz."""
+    cursor, gesehen = None, set()
+    while True:
+        params = dict(basis)
+        if cursor:
+            params['cursor'] = cursor
+        antwort = _abfrage(lambda: sb._anfrage('GET', '/api/public/v2/observations', params), ende, uhr)
+        if (not isinstance(antwort, dict) or not isinstance(antwort.get('data'), list)
+                or not isinstance(antwort.get('meta'), dict)):
+            raise FormatFehler('Seite ungueltig')
+        for row in antwort['data']:
+            if not isinstance(row, dict):
+                raise FormatFehler('Beobachtung ungueltig')
+            yield row
+        _frist(ende, uhr)
+        cursor = antwort['meta'].get('cursor')
+        if cursor is None or cursor == '':
+            break
+        if not isinstance(cursor, str) or cursor in gesehen:
+            raise FormatFehler('Cursor ungueltig oder wiederholt')
+        gesehen.add(cursor)
+
+
 def _beobachtungen(basis, ende, uhr):
     # Basis, vier Anbieter und unbekannte Wege. Leeres Praefix = Restmenge.
     # Client-Pruefung haelt die Mengen auch bei ungenauer API-Antwort disjunkt.
     for filter_, prefix in [(FILTER, None), *zip(ZUSATZ_FILTER, (*ANBIETER, ''))]:
-        cursor, gesehen = None, set()
-        while True:
-            params = {**basis, 'filter': filter_}
-            if cursor:
-                params['cursor'] = cursor
-            antwort = _abfrage(lambda: sb._anfrage('GET', '/api/public/v2/observations', params), ende, uhr)
-            if (not isinstance(antwort, dict) or not isinstance(antwort.get('data'), list)
-                    or not isinstance(antwort.get('meta'), dict)):
-                raise FormatFehler('Seite ungueltig')
-            for row in antwort['data']:
-                if not isinstance(row, dict):
-                    raise FormatFehler('Beobachtung ungueltig')
-                name = _modellname(row)
-                # W13 E5j: native Claude-Namen verlassen keinen Abfrage-Zweig.
-                if isinstance(name, str) and name.lower().startswith(ORCA_CLAUDE):
-                    continue
-                claude = isinstance(name, str) and 'claude' in name.lower()
-                unbekannter_weg = (claude and claude_erfasst(name)
-                                    and not name.startswith(tuple(ANBIETER)))
-                # Basisfilter ist case-sensitiv; andere Schreibweisen koennen
-                # dort auftauchen. Auch bei case-insensitivem Server bleibt
-                # die Client-Partition disjunkt (kein ID-/Mengen-Deduplizieren).
-                basis_name = not isinstance(name, str) or 'claude' not in name
-                if ((prefix is None and basis_name) or
-                        (not basis_name and prefix and claude and name.startswith(prefix)) or
-                        (not basis_name and prefix == '' and unbekannter_weg)):
-                    yield row
-            _frist(ende, uhr)
-            cursor = antwort['meta'].get('cursor')
-            if cursor is None or cursor == '':
-                break
-            if not isinstance(cursor, str) or cursor in gesehen:
-                raise FormatFehler('Cursor ungueltig oder wiederholt')
-            gesehen.add(cursor)
+        for row in _seiten({**basis, 'filter': filter_}, ende, uhr):
+            name = _modellname(row)
+            if isinstance(name, str) and name.lower().startswith(ORCA_CLAUDE):
+                continue
+            claude = isinstance(name, str) and 'claude' in name.lower()
+            unbekannter_weg = (claude and claude_erfasst(name)
+                                and not name.startswith(tuple(ANBIETER)))
+            # Basisfilter ist case-sensitiv; Client-Partition bleibt disjunkt.
+            basis_name = not isinstance(name, str) or 'claude' not in name
+            if ((prefix is None and basis_name) or
+                    (not basis_name and prefix and claude and name.startswith(prefix)) or
+                    (not basis_name and prefix == '' and unbekannter_weg)):
+                yield row
+
+
+def _nachfrage(basis, cli, metadaten, ende, uhr):
+    filter_ = json.dumps([
+        {'type': 'string', 'column': 'name', 'operator': '=', 'value': VERBRAUCH_NAME},
+        {'type': 'stringObject', 'column': 'metadata', 'key': 'ks_verbrauch_cli',
+         'operator': '=', 'value': cli}])
+    params = {**basis, 'filter': filter_, 'fields': 'core,metadata' if metadaten else 'core',
+              'limit': METADATEN_SEITENGROESSE if metadaten else SEITENGROESSE}
+    result = {}
+    for row in _seiten(params, ende, uhr):
+        kennung = row.get('id')
+        if not isinstance(kennung, str) or not kennung or kennung in result:
+            raise FormatFehler('Nachfragekennung ungueltig')
+        result[kennung] = row
+    return result
+
+
+def _cache_aufteilung(row, usage):
+    metadata = row.get('metadata')
+    text = metadata.get(CACHE_DETAILS) if isinstance(metadata, dict) else None
+    if not isinstance(text, str):
+        return None
+    try:
+        details = ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, RecursionError):
+        return None
+    if not isinstance(details, dict):
+        return None
+    gelesen, geschrieben = details.get('cache_read'), details.get('cache_creation')
+    if any(type(n) is not int or n < 0 for n in (gelesen, geschrieben)):
+        return None
+    try:
+        eingabe = max((_zahl(usage[k]) for k in lm.PREIS_SCHLUESSEL['eingabe'] if k in usage), default=0)
+    except FormatFehler:
+        return None
+    if gelesen + geschrieben > eingabe:
+        return None
+    return eingabe - gelesen - geschrieben, gelesen, geschrieben
+
+
+def _nachlesen(rows, preise, basis, ende, uhr):
+    """Nur passende Adapter-Eintraege; neue CLI-Quellen bleiben Einzelaufrufe."""
+    cache, schwelle = {}, False
+    for row in rows:
+        if row.get('name') != VERBRAUCH_NAME:
+            continue
+        try:
+            name = _modell(_modellname(row))
+        except FormatFehler:
+            continue  # Ungueltige Namen behandelt der Tagesleser wie bisher.
+        info = preise.get(name)
+        if info is None:
+            continue
+        usage = row.get('usageDetails')
+        if not isinstance(usage, dict) or not usage:
+            continue
+        fehlt = not name.startswith('agy/') and not CACHE_SCHLUESSEL.intersection(usage)
+        try:
+            kontext = math.fsum(max((_zahl(usage[k]) for k in lm.PREIS_SCHLUESSEL[art]
+                                    if k in usage), default=0) for art in (ARTEN[0], *ARTEN[2:]))
+        except FormatFehler:
+            continue  # Der bestehende Mengenschutz behandelt diesen Eintrag.
+        hoch = any(s['bedingung'] is not None and kontext > s['bedingung']['value']
+                   for s in info['stufen'])
+        if fehlt or hoch:
+            kennung = row.get('id')
+            if not isinstance(kennung, str) or not kennung:
+                raise FormatFehler('Adapterkennung fehlt')
+            if fehlt:
+                cache[kennung] = usage
+            schwelle |= hoch
+    if not cache and not schwelle:
+        return set(), {}, set()
+    pi = _nachfrage(basis, 'pi', bool(cache), ende, uhr)
+    aufgeteilt = {kennung: wert for kennung, usage in cache.items() if kennung in pi
+                 and (wert := _cache_aufteilung(pi[kennung], usage)) is not None}
+    if set(cache) - set(pi):
+        opencode = _nachfrage(basis, 'opencode', True, ende, uhr)
+        for kennung, usage in cache.items():
+            if kennung not in aufgeteilt and kennung in opencode:
+                wert = _cache_aufteilung(opencode[kennung], usage)
+                if wert is not None:
+                    aufgeteilt[kennung] = wert
+    return set(pi), aufgeteilt, set(cache) - set(aufgeteilt)
 
 
 def _tag_lesen(tag, preise, ende, uhr):
     """Vollstaendigen Tag in lokalem Speicher sammeln; keine halben Tageswerte."""
     start = datetime.combine(tag, time.min, timezone.utc)
     basis = {"fromStartTime": start.isoformat(), "toStartTime": (start + EIN_TAG).isoformat(),
-             "fields": "core,model,usage", "limit": SEITENGROESSE, "filter": FILTER}
+             "fields": "core,basic,model,usage", "limit": SEITENGROESSE, "filter": FILTER}
+    rows = list(_beobachtungen(basis, ende, uhr))
+    pi, aufgeteilt, cache_fehlt = _nachlesen(rows, preise, basis, ende, uhr)
     gruppen, preis_stand = {}, {}
-    for row in _beobachtungen(basis, ende, uhr):
+    for row in rows:
         try:
             name = _modell(_modellname(row))
         except FormatFehler:
@@ -434,6 +541,8 @@ def _tag_lesen(tag, preise, ende, uhr):
         try:
             mengen = [max((_zahl(usage[k]) for k in lm.PREIS_SCHLUESSEL[art] if k in usage), default=0)
                       for art in ARTEN]
+            if row.get('id') in aufgeteilt:
+                mengen[0], mengen[2], mengen[3] = aufgeteilt[row['id']]
             token = _zahl(math.fsum(mengen))
             unbekannte_art = False
         except FormatFehler:
@@ -471,10 +580,22 @@ def _tag_lesen(tag, preise, ende, uhr):
         if unbekannte_art:
             token = total
         info = preise.get(name)
-        usd = None if ohne_angabe or unbekannte_art or (name == UNBEKANNT and token > 0) else _kosten(mengen, info)
+        summe = row.get('name') == VERBRAUCH_NAME and row.get('id') in pi
+        usd = (None if ohne_angabe or unbekannte_art or (name == UNBEKANNT and token > 0)
+               else _kosten(mengen, info, nur_grundtarif=summe))
         w = gruppen.setdefault(name, {"usd": [], "tokens": [], "beobachtungen": 0,
                                       "ohne_preis": 0, "ohne_menge": 0,
+                                      "cache_fehlt": 0, "aufschlag_offen_usd": [],
+                                      "aufschlag_unbekannt": 0,
                                       "unbekannte_token_arten": {}})
+        w['cache_fehlt'] += int(row.get('id') in cache_fehlt)
+        if summe and usd is not None:
+            hoch = _kosten(mengen, info)
+            if hoch is None:
+                w['aufschlag_unbekannt'] += 1
+            else:
+                # Eine billigere obere Stufe erzeugt keinen Aufschlag.
+                w['aufschlag_offen_usd'].append(_zahl(max(0, hoch - usd)))
         for art in arten:
             w['unbekannte_token_arten'][art] = w['unbekannte_token_arten'].get(art, 0) + 1
         w["tokens"].append(token)
@@ -490,10 +611,13 @@ def _tag_lesen(tag, preise, ende, uhr):
     modelle = {m: {"usd": (_zahl(math.fsum(w["usd"])) if w["usd"] and (any(w["usd"]) or not (w["ohne_preis"] or w["ohne_menge"])) else None),
                    "tokens": _zahl(math.fsum(w["tokens"])), "beobachtungen": w["beobachtungen"],
                    "ohne_preis": w["ohne_preis"], "ohne_menge": w['ohne_menge'],
+                   "cache_fehlt": w['cache_fehlt'],
+                   "aufschlag_unbekannt": w['aufschlag_unbekannt'],
+                   "aufschlag_offen_usd": _zahl(math.fsum(w['aufschlag_offen_usd'])),
                    "unbekannte_token_arten": w['unbekannte_token_arten'], "anbieter": next(
                        (a for p, a in ANBIETER.items() if m.startswith(p)), "ohne Zuordnung")}
                for m, w in sorted(gruppen.items())}
-    return {"modelle": modelle, "preis_stand": preis_stand,
+    return {"modelle": modelle, "preis_stand": preis_stand, "rechnung": RECHNUNG,
             "preise_bekannt": sorted(set(modelle) & set(preise))}
 
 
@@ -541,6 +665,7 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
     heute_gelesen, heute_fehler = False, False
     tag_fehler = False
     ablage_fehler = False
+    offene_tage = None
     # W13 E5f: drei Fehler in Folge statt 9 * 10 s Abfragefrist im
     # 90-s-Sammlerbudget zu verbrauchen (LF_FRIST_S / LF_BUDGET_S).
     FEHLER_IN_FOLGE = 3
@@ -581,18 +706,26 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
         # W13 E5i: neue/faellige Tage vor bereits gescheiterten Tagen lesen.
         # Alle bleiben faellig; Gesamtfrist und Fehlerabbruch gelten weiter.
         reihenfolge = sorted(reversed(fenster), key=lambda t: t in fehlversuche)
-        for text in reihenfolge:
+
+        def faellig(text):
             alt = tage.get(text, {})
             if not isinstance(alt, dict):
                 raise FormatFehler("Tagesablage ungueltig")
             preis_neu = any(w.get("ohne_preis", 0) > 0 and m in preise
                             and m not in alt.get("preise_bekannt", alt.get("preis_stand", {}))
                             for m, w in alt.get("modelle", {}).items())
-            # W13 E5h: alte Mengen-/Preis-Vermischung einmal neu lesen.
-            alte_zaehler = any('ohne_menge' not in w for w in alt.get('modelle', {}).values())
+            # W13 E5h/E8b-6: alte Mengen und Rechnung einmal neu lesen.
+            alte_zaehler = (alt.get('rechnung') != RECHNUNG or
+                           any('ohne_menge' not in w for w in alt.get('modelle', {}).values()))
             if (text not in fehlversuche and text != heute.isoformat() and alt.get("fertig_gelesen_am")
                     and not preis_neu and not alte_zaehler
                     and (not zyklus or alt.get("gesamtlauf") == zyklus)):
+                return False
+            return True
+
+        offene_tage = {t for t in fenster if faellig(t)}
+        for text in reihenfolge:
+            if text not in offene_tage:
                 continue
             tag = date.fromisoformat(text)
             try:
@@ -624,6 +757,7 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             if zyklus:
                 daten["gesamtlauf"] = zyklus
             tage[text] = daten
+            offene_tage.discard(text)
             fehlversuche.discard(text)
             zustand['fehlversuche'] = sorted(fehlversuche)
             speichern()
@@ -645,7 +779,16 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             d.get('gelesen_am') and _stempel(d['gelesen_am']) >= datetime.combine(
                 date.fromisoformat(t) + EIN_TAG, time.min, timezone.utc))}
         if any(date.fromisoformat(t) <= bis for t in fertige):
-            hinweis = 'ältere Tage nicht abrufbar' if heute_gelesen else 'heute nicht abrufbar'
+            # Auch ein ausgefallenes Heute darf alte Rechnungen nicht verdecken.
+            # Vor der Faelligkeitspruefung (z.B. Preisabruf gescheitert) sind
+            # fehlende/alte Rechnungen und ungelesene Tage weiterhin erkennbar.
+            if offene_tage is None:
+                offene_tage = {t for t in fenster if tage.get(t, {}).get('rechnung') != RECHNUNG
+                               or not tage.get(t, {}).get('fertig_gelesen_am')}
+            alte_offen = any(date.fromisoformat(t) <= bis for t in offene_tage)
+            hinweis = ' · '.join(h for h in (
+                'heute nicht abrufbar' if not heute_gelesen else '',
+                'ältere Tage nicht abrufbar' if alte_offen else '') if h)
             if neu_aufgebaut:
                 hinweis += ' · Ablage neu aufgebaut'
             if ablage_fehler:
