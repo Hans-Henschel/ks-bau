@@ -18,7 +18,9 @@ WARNUNG auf stderr und Exit 3 (nie 0, damit niemand die Liste als vollstaendig l
 `ruhen` (#4649): Ticket bleibt offen; nach belegtem Stand (Stand-Notiz am Ticket, Zweig auf origin)
 nimmt es die Marke `laeuft` ab und raeumt Ordner, lokalen Zweig und Orca-Eintrag; `auf` holt danach den
 gesicherten Zweig `origin/ticket/<nr>-*` in einen neuen Ordner zurueck. Nur auf Hans' Wort (`--hans-wort`).
-`ruhen` und `ende --verworfen` schliessen in der gemeinsamen Vorpruefung eine nach L0-L3
+`ende --verworfen` (#6092) sichert alle Seiten (Papier, Projekt, Code), schliesst erst
+nach deren Beleg und raeumt Code zuletzt; derselbe Kern gilt ohne Ordner und mit --rechner.
+`ruhen` und `ende --verworfen` schliessen nach der lesenden Vorpruefung eine nach L0-L3
 belegt unbenutzte Start-PowerShell selbst (nur nach der Sitzungs-Pruefung). Fehlende Belege
 halten sie offen. W3 schliesst nie; ein dort neu lebendes Terminal verhindert das Raeumen.
 
@@ -2221,10 +2223,12 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     return b
 
 
-def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
+def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None):
     """Ausgang B: das Werkstueck ist ein Legacy-Git-Worktree, geraeumt wird wie beim
     Steuer-Ordner ueber Git in seiner Grundkopie (Halt-2-Muster; Sicherung beim Aufrufer).
 
+    `gesichert` ersetzt beim Verwerfen alle drei origin/main-Vorfahr-Belege durch
+    den zuvor auf origin belegten Stand; None behaelt den Normalweg unveraendert.
     `beleg` ist der vor jeder Wirkung begruendete lokale Beleg des Werkstueck-Ordners
     (`lokal_belegt`, Nachzug 2026-11-29); nach dem Raeumen (Ordner dann weg) traegt die
     Nachpruefung denselben Beleg weiter.
@@ -2237,6 +2241,8 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
     fehlt ein Nachweis-Teil, bleibt der Eintrag stehen (Abbruch ohne rm).
     """
     p, zweig, haupt = w.ziel.pfad, w.ziel.zweig, w.grundkopie
+    # Beim Verwerfen ist der belegte Sicherungsstand das Ziel; Vorgabe bleibt origin/main.
+    gegen = "origin/main" if gesichert is None else gesichert
     nr = w.ziel.nr
     if steuer_id is None:
         steuer_id = getattr(w, "steuer_id", None)
@@ -2270,7 +2276,7 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
                 raise Abbruch(f"Werkstueck {p}: ignorierte Dateien vor Loeschung geaendert; nichts geloescht")
             # I1/I6 (Nachbesserung Runde 2): der Vorfahr-Beleg gegen origin/main wird FRISCH vor
             # `git worktree remove` gelesen; vorher stand er erst bei der Zweig-Loeschung danach.
-            beleg_vorher = naht.git("merge-base", "--is-ancestor", zweig, "origin/main",
+            beleg_vorher = naht.git("merge-base", "--is-ancestor", zweig, gegen,
                                     cwd=haupt, erlaubt=(0, 1))
             warn = lesung_vollstaendig(beleg_vorher, f"merge-base --is-ancestor {zweig} origin/main {haupt}")
             if warn:
@@ -2294,7 +2300,7 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
             # OHNE `cwd`-Argument - sie ist frisch und atomar am Werkstueck, und am alten Weg
             # entsteht kein neues cwd-Argument (`test_b5_alt_weg_aufrufe_unveraendert`, F1).
             kopf_beleg = naht.git("-C", str(p), "merge-base", "--is-ancestor", "HEAD",
-                                  "origin/main", erlaubt=(0, 1))
+                                  gegen, erlaubt=(0, 1))
             warn = lesung_vollstaendig(kopf_beleg, f"merge-base --is-ancestor HEAD origin/main {p}")
             if warn:
                 raise Abbruch(f"Werkstueck {p}: Werkstueck ungesichert (Lesung unvollständig: {warn}); "
@@ -2319,7 +2325,7 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None):
         if zweig_ergebnis.stdout.strip():
             if w.nur_orca:
                 raise Abbruch(f"Zweig {zweig} steht entgegen dem Orca-Nachweis; nichts geloescht")
-            beleg_zweig = naht.git("merge-base", "--is-ancestor", zweig, "origin/main", cwd=haupt, erlaubt=(0, 1))
+            beleg_zweig = naht.git("merge-base", "--is-ancestor", zweig, gegen, cwd=haupt, erlaubt=(0, 1))
             warn = lesung_vollstaendig(beleg_zweig, f"merge-base --is-ancestor {zweig} origin/main {haupt}")
             if warn:
                 raise Abbruch(f"Werkstueck {p}: Zweig-Lesung unvollständig: {warn}; nichts geloescht")
@@ -2462,13 +2468,28 @@ def _ks_bau_ticket_belegt(naht, nr):
 def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
     """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
 
+    Ein Verworfen-Vermerk mit ks-bau:-Paar ergaenzt None und einen Erkennungs-Abbruch.
     Liefert `(weg, ohne_zweig)`: `None` aus `weg_erkennen()` belegt Zweigfreiheit nur bei vorhandenem
     Code-Klon oder lesbar leerem Code-origin. `sperren` nimmt fuer `ende` den Fern-Befund auf, damit
     Treffer/unlesbare Antworten auch mit vorhandener Praxis-Marke sperren, ohne doppelte Fern-Abfrage.
     """
-    weg = weg_erkennen(naht, nr)
+    # Der Verworfen-Vermerk haelt auch nach Teil-/Vollraeumung den Weg lesbar.
+    def verworfen_belegt():
+        try:
+            return any(p.startswith("ks-bau:") for m in _verworfen_marken(
+                _verworfen_kommentare(naht, nr), nr) for p in m)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError):
+            return False
+    try:
+        weg = weg_erkennen(naht, nr)
+    except Abbruch:
+        if verworfen_belegt():
+            return "ks-bau", False
+        raise
     if weg is not None:
         return weg, False
+    if verworfen_belegt():
+        return "ks-bau", False
     if not _ks_bau_ticket_belegt(naht, nr):
         return None, True
     from ticket_sitzung import WERKZEUG_PROJEKT
@@ -3872,6 +3893,8 @@ def abschluss_nachziehen(naht, nr):
 class Sicherung:
     sha: str
     zweig: str
+    praefix: str = ""
+    cwd: Path | None = None
 
 
 def _cw(cwd):
@@ -4039,7 +4062,16 @@ def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgri
         sicherungen = [sicherung_belegen(naht, z) for z, ungelandet in zweige if ungelandet]
     if not sicherungen:
         return [], False
-    paare = {f"{s.zweig}@{s.sha}" for s in sicherungen}
+    return _verworfen_abschliessen(naht, nr, sicherungen, wort, tor, handgriff_plan=handgriff_plan,
+                                   stellung=stellung, herkunft=herkunft)
+
+
+def _verworfen_abschliessen(naht, nr, sicherungen, wort, tor, *, handgriff_plan=None,
+                            stellung="an", herkunft="", kein_code=False):
+    """Gemeinsamer Abschluss nach vollstaendig belegter Sicherung; Alt-Text unveraendert."""
+    paare = {f"{s.praefix}{s.zweig}@{s.sha}" for s in sicherungen}
+    if kein_code:
+        paare.add("ks-bau:kein-zweig")
     try:
         zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
         if zustand not in ("OPEN", "CLOSED"):
@@ -4054,8 +4086,8 @@ def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgri
             text = f"<!-- ks-verworfen #{nr} {' '.join(sorted(paare))} -->\n"
             text += f"Verworfen auf Hans' Wort: {wort}\n{tor}\n"
             for s in sicherungen:
-                anzahl = naht.git("rev-list", "--count", f"origin/main..{s.sha}").stdout.strip()
-                text += (f"\nGesichert: {s.zweig}@{s.sha}; {anzahl} Commits vor origin/main.\n"
+                anzahl = naht.git("rev-list", "--count", f"origin/main..{s.sha}", **_cw(s.cwd)).stdout.strip()
+                text += (f"\nGesichert: {s.praefix}{s.zweig}@{s.sha}; {anzahl} Commits vor origin/main.\n"
                          f"Wiederherstellung: git fetch origin {s.zweig}\n"
                          f"git worktree add <ordner> -b {s.zweig} origin/{s.zweig}\n")
             naht.gh("issue", "comment", nr, "--body", text)
@@ -4346,6 +4378,8 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False
     """Gemeinsame Vorpruefung von `ende --verworfen`, `ruhen` und Orca-Resten bei `ende`.
     `praxis=False` laesst hier das Praxis-Tor weg: ruhen schliesst kein Ticket (#4649 R5),
     normales ende prueft das Tor selbst (#5329). Vorgabe True = bisheriges Verhalten.
+    Mehrseiten-Verwerfen prueft seine Seiten im eigenen Kern; diese Vorpruefung bleibt
+    fuer Alt-Verwerfen, ruhen und normales Ende unveraendert.
     `belege` traegt im ordnerlosen Ende den frischen Host-/Repo-/Fehlpfad-Nachweis
     aus `orca_eintrag_ohne_ordner`, nicht bloss die Fern-Freigabe des Aufrufers."""
     if daten is None:
@@ -4434,7 +4468,208 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
                       f"unvollstaendig; Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}")
 
 
-_VERWERFEN_KS_BAU = "Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt; nichts verworfen oder geraeumt"
+def _herkunft_pruefen(naht, haupt, repo):
+    """GitHub-Host UND erwarteter Eigentuemer/Repo vor jedem Mehrseiten-Push."""
+    herkunft = naht.git("remote", "get-url", "origin", cwd=haupt).stdout.strip()
+    if re.fullmatch(rf"(?:https://(?:[^/@]+@)?|ssh://git@|git@)github\.com[/:]{re.escape(repo)}(?:\.git)?/?",
+                    herkunft, re.IGNORECASE) is None:
+        raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
+
+
+def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_erlaubt=False):
+    """B'5.5: alle Seiten lesen, sichern, schliessen, Papier/Projekt/Code raeumen.
+
+    Kein Warten, kein Praxis-Ausfall-Bypass. Vor erster Raeumwirkung wird nur ein
+    hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
+    """
+    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT, _projekt_repo
+    from welle_merge import TICKET_REPO
+    if not wort or not wort.strip():
+        raise Abbruch("--hans-wort Pflicht")
+    papier, code = _ruhe_seiten(naht, nr, ziel)
+    seiten = [papier, code]
+    daten = orca_liste(naht)
+    repo_wurzeln = orca_repo_wurzeln(naht)
+    projekt = naht.projekt(json.loads(naht.gh("issue", "view", nr, "--json", "number,labels")))
+    werk = []
+    if code.ordner is not None:
+        werk = werkstuecke_finden(naht, ziel, daten["worktrees"], "werkstueck", rest_erlaubt=False)
+    else:
+        fremd = [p for p in naht.werkstuecke(nr) if norm(p) != norm(papier.soll)]
+        if fremd:
+            raise Abbruch(f"Handgriff: auf {nr}, dann wiederholen; Projekt-Ordner ohne Code-Ordner; nichts geaendert")
+    if werk:
+        w = werk[0]
+        if projekt in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
+            raise Abbruch("Projekt-Werkstueck ohne Projekt-Marke; nichts geaendert")
+        if norm(w.grundkopie) != norm(naht.grundkopie_pfad(projekt)):
+            raise Abbruch("Projekt-Werkstueck gehoert nicht zur Grundkopie; nichts geaendert")
+        seiten.insert(1, _RuheSeite("projekt", projekt + ":", w.grundkopie, w.ziel.pfad, w.ziel.pfad))
+    elif projekt not in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
+        haupt = Path(naht.grundkopie_pfad(projekt))
+        seiten.insert(1, _RuheSeite("projekt", projekt + ":", haupt, None))
+    vorhanden = [s for s in seiten if s.ordner is not None]
+    if not vorhanden and not ordnerlos_erlaubt:
+        ordnerlos_pruefen(naht, nr, "ende")
+    struktur, belege = {}, {}
+    for s in seiten:
+        if not (s.haupt / ".git").exists():
+            raise Abbruch(f"{s.art}: Repo {s.haupt} ist kein Git-Ordner; nichts geaendert")
+        _herkunft_pruefen(naht, s.haupt, TICKET_REPO if s.art == "papier" else
+                          _projekt_repo(WERKZEUG_PROJEKT if s.art == "code" else projekt))
+        if s.ordner is not None:
+            b = _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln)
+            struktur[s.art] = b
+            belege[norm(s.ordner)] = b[2]
+            if s.art != "code" and b[1]["childWorktreeIds"]:
+                raise Abbruch(f"{s.art}: Orca-Kinder vorhanden; nichts geaendert")
+    # Jeder fehlende Orca-Pfad wird einer geprueften Seite zugeordnet, nie blind dem Code.
+    reste = []
+    for e in daten["worktrees"]:
+        if e["branch"] is None or re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"]) is None:
+            continue
+        if not isinstance(e["path"], str) or not e["path"]:
+            raise Abbruch("Orca-Rest ohne lesbaren Pfad")
+        if os.path.lexists(e["path"]):
+            continue
+        passend = [s for s in seiten if e["repoId"] == naht.repo_id(s.haupt)]
+        if e["hostId"] != "local" or len(passend) != 1 or e["childWorktreeIds"]:
+            raise Abbruch("Orca-Rest: Host, Repo oder Kinder nicht belegt; nichts geaendert")
+        if passend[0].art == "projekt":
+            raise Abbruch("Handgriff: Projekt-Eintrag ohne Ordner in Orca entfernen, dann wiederholen")
+        reste.append((passend[0], e))
+        belege[norm(e["path"])] = True
+    pfade = [s.ordner for s in vorhanden] + [e["path"] for _, e in reste]
+
+    def ruhe_pruefen():
+        agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
+        sitzung, grund = _stand_im_ordner(naht, pfade, rang=True, belege=belege)
+        if grund is not None:
+            raise Abbruch(f"Orca-Zustand nicht bestimmbar: {grund}; nichts geraeumt")
+        if sitzung is not None:
+            raise KindArbeitet("Kind arbeitet wieder; nichts geraeumt", sitzung=sitzung)
+        for p in pfade:
+            _leere_terminals_schliessen(naht, p, nur_pruefen=True)
+
+    def frisch(s, koepfe):
+        if s.ordner is None:
+            if s.soll is not None and os.path.lexists(s.soll):
+                raise Abbruch("Pfad inzwischen vorhanden; nichts geraeumt")
+            return
+        zweig, _, _, z = struktur[s.art]
+        ordner_sauber_pruefen(naht, z, koepfe[s.art])
+        if s.art == "projekt" and naht.git("status", "--porcelain", "--untracked-files=all", cwd=s.ordner).stdout.strip():
+            raise Abbruch("Projekt-Werkstueck unsauber; nichts geraeumt")
+        if naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip() != zweig:
+            raise Abbruch("Zweigname seit Sicherung bewegt; nichts geraeumt")
+        if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != koepfe[s.art]:
+            raise Abbruch("HEAD seit der Sicherung bewegt; nichts geraeumt")
+
+    ruhe_pruefen()
+    koepfe = {s.art: naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() for s in vorhanden}
+    for s in vorhanden:
+        frisch(s, koepfe)
+    frei, tor = praxis_freigabe(naht, nr, verworfen=True, code=code_seite(naht, code.ordner))
+    if not frei:
+        raise Abbruch(tor + "; nichts geschlossen, nichts geraeumt")
+    for s in seiten:
+        naht.git("fetch", "origin", cwd=s.haupt)
+    zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
+    plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], None, s.haupt, ks_bau=True) for s in seiten}
+    zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
+    if zustand not in ("OPEN", "CLOSED"):
+        raise Abbruch("Ticket-Zustand unlesbar")
+    marken = _verworfen_marken(_verworfen_kommentare(naht, nr), nr)
+    fortsetzung = zustand == "CLOSED" and bool(marken)
+    if fortsetzung:
+        for paar in set().union(*marken):
+            if paar == "ks-bau:kein-zweig":
+                continue
+            name, sha = paar.rsplit("@", 1)
+            passend = [s for s in seiten if (name.startswith(s.praefix) if s.praefix else ":" not in name)]
+            if len(passend) != 1:
+                raise Abbruch("Vermerk: Seite nicht bestimmbar; nichts geraeumt")
+            s = passend[0]
+            name = name.removeprefix(s.praefix)
+            remote = _remote_kopf(naht, name, s.haupt)
+            if not remote:
+                raise Abbruch(f"Vermerk: Stand nicht auf origin: {paar}; nichts geraeumt")
+            _remote_holen(naht, name, remote, s.haupt)
+            if naht.git("merge-base", "--is-ancestor", sha, remote, erlaubt=(0, 1), cwd=s.haupt).returncode:
+                raise Abbruch(f"Vermerk: Stand nicht auf origin enthalten: {paar}; nichts geraeumt")
+    if not any(a or b for a, b in plaene.values()) and not fortsetzung:
+        raise Abbruch("kein ungelandeter Zweig; normales ende benutzen")
+    if fortsetzung and not vorhanden and not reste and not any(zweige.values()):
+        return ergebnis(nr, "zu", "weg", "weg", "weg", 0, "bereits verworfen und geraeumt")
+    st, herkunft = naht.stellung(nr)
+    handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
+    ruhe_pruefen()
+    for s in vorhanden:
+        _leere_terminals_schliessen(naht, s.ordner)
+    sicherungen, sich = [], {}
+    try:
+        for s in seiten:
+            sich[s.art] = _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt)
+            sicherungen.extend(Sicherung(sha, n, s.praefix, s.haupt) for _, n, sha in sich[s.art])
+    except (Abbruch, OSError) as exc:
+        schon = [f"{s.praefix}{n}@{sha}" for s in seiten for _, n, sha in sich.get(s.art, [])]
+        raise Abbruch(f"{exc}; schon gesichert: {', '.join(schon)}; nichts geschlossen oder geraeumt") from exc
+    geraeumt = []
+    geschlossen = False
+    try:
+        # Auch eine gescheiterte Gegenlesung nach close muss vor erster Raeumung
+        # das nur in diesem Lauf geschlossene Ticket zuruecknehmen.
+        geschlossen = zustand == "OPEN"
+        _verworfen_abschliessen(
+            naht, nr, sicherungen, wort, tor, handgriff_plan=handgriff_plan, stellung=st,
+            herkunft=herkunft, kein_code=not sich["code"])
+        ruhe_pruefen()
+        for s in seiten:
+            ruhe_pruefen()
+            frisch(s, koepfe)
+            if s.ordner is not None:
+                _, eintrag, beleg, _ = struktur[s.art]
+                if s.art == "projekt":
+                    # Der Orca-Rest-Nachweis verlangt ALLE Ticket-Zweige weg. Weitere
+                    # Zweige daher mit frischem Remote-Beleg vor dem Werkstueck austragen;
+                    # den ausgecheckten Zweig raeumt werkstueck_raeumen selbst.
+                    namen = {l: n for l, n, _ in sich[s.art] if l}
+                    for z, ungelandet in zweige[s.art]:
+                        if z != werk[0].ziel.zweig:
+                            restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None, cwd=s.haupt)
+                    # Die drei Vorfahr-Belege laufen gegen den zuvor belegten Stand, nicht main.
+                    werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
+                                       gesichert=koepfe[s.art])
+                else:
+                    _einordnung_protokoll_sichern(s.ordner, nr, s.art)
+                    naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
+                    if os.path.lexists(s.ordner):
+                        raise Abbruch("rm Exit 0, Ordner noch da")
+                    if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
+                        raise Abbruch("Orca-Eintrag nach rm noch da")
+            else:
+                for rs, e in reste:
+                    if rs.art == s.art:
+                        _orca_rest_raeumen(naht, nr, e)
+                _ruhe_registrierung_austragen(naht, s)
+            _ruhe_zweige_raeumen(naht, nr, zweige[s.art], {l: n for l, n, _ in sich[s.art] if l}, s.haupt)
+            geraeumt.append(s.art)
+            # Entfernte Pfade nicht erneut als aktive Arbeitsorte befragen.
+            pfade[:] = [p for p in pfade if not (s.ordner is not None and norm(p) == norm(s.ordner))
+                        and not any(rs.art == s.art and norm(p) == norm(e["path"]) for rs, e in reste)]
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        wirkung = bool(geraeumt) or any(not os.path.lexists(s.ordner) for s in vorhanden)
+        text = str(exc)
+        if not wirkung and geschlossen:
+            jetzt = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
+            if jetzt == "CLOSED":
+                text += _wieder_oeffnen(naht, nr, "ende --verworfen abgebrochen: " + text)
+        if wirkung:
+            text += "; Ticket zu; bereits geraeumt: " + ", ".join(geraeumt) + "; derselbe Befehl setzt fort"
+        raise Abbruch(text) from exc
+    beleg = ", ".join(f"{s.praefix}{s.zweig} @ {s.sha}" for s in sicherungen)
+    return ergebnis(nr, "zu", "weg", "weg", "weg", 0,
+                    "; ".join(filter(None, ("verworfen, gesichert: " + beleg, tor, abschluss_nachziehen(naht, nr)))))
 
 
 def _code_origin_ohne_klon(naht, nr):
@@ -4464,12 +4699,13 @@ def _verworfen_alt_belegt(naht, nr):
         return False
 
 
-def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None):
+def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None, ordnerlos_erlaubt=False):
     with ende_kommentare(naht, nr):
-        return _verworfen_ohne_ordner_markiert(naht, nr, wort, ziel=ziel, handgriffe=handgriffe)
+        return _verworfen_ohne_ordner_markiert(naht, nr, wort, ziel=ziel, handgriffe=handgriffe,
+                                              ordnerlos_erlaubt=ordnerlos_erlaubt)
 
 
-def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=None):
+def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=None, ordnerlos_erlaubt=False):
     try:
         weg = _ordnerlos_weg(naht, nr)
     except Abbruch as exc:
@@ -4486,7 +4722,8 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
         else:
             raise
     if weg == "ks-bau":
-        raise Abbruch(_VERWERFEN_KS_BAU)
+        return verwerfen_ks_bau(naht, nr, wort, ziel, handgriffe=handgriffe,
+                                ordnerlos_erlaubt=ordnerlos_erlaubt)
     naht.git("fetch", "origin")
     daten = naht.orca("worktree", "list")
     if (daten["truncated"] is not False
@@ -4540,14 +4777,16 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
                                             abschluss_nachziehen(naht, nr)))))
 
 
-def verwerfen(naht, ziel, wort, repo_wurzeln, handgriffe=None):
+def verwerfen(naht, ziel, wort, repo_wurzeln, handgriffe=None, *, ordnerlos_erlaubt=False):
     with ende_kommentare(naht, ziel.nr):
-        return _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe)
+        return _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe,
+                                   ordnerlos_erlaubt=ordnerlos_erlaubt)
 
 
-def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None):
+def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None, *, ordnerlos_erlaubt=False):
     if ziel.repo is not None:
-        raise Abbruch(_VERWERFEN_KS_BAU)
+        return verwerfen_ks_bau(naht, ziel.nr, wort, ziel, handgriffe=handgriffe,
+                                ordnerlos_erlaubt=ordnerlos_erlaubt)
     if not wort or not wort.strip():
         raise Abbruch("--hans-wort Pflicht")
     if norm(ziel.pfad) in repo_wurzeln:
@@ -4685,7 +4924,8 @@ def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
     Kein lokaler Zweig, aber origin-Zweige: Form "Remote-Zweig existiert" (kein Push). `cwd`: das Repo der Zweige
     (B'7.3b (e), je Repo). `ks_bau` (Runde 2): (gc-s1-v0-1) jeder noch zu pushende Zweig wird vorab gegen `origin`
     abgeglichen und mit `git push --dry-run` geprueft; so scheitert eine Seite, bevor die andere etwas veroeffentlicht;
-    (cr-3) ein origin-Zweig, der schon in `origin/main` liegt, ist nichts zu Sicherndes und kommt nie in den Vermerk."""
+    (cr-3) ein origin-Zweig, der schon in `origin/main` liegt, ist nichts zu Sicherndes und kommt nie in den Vermerk.
+    `epoche=None` beim Verwerfen deaktiviert nur die Notiz-Frische, nie Abgleich oder Trockenlauf."""
     kw = _cw(cwd)
     try:
         remote = _remote_ticket_zweige(naht, nr, cwd)
@@ -4718,7 +4958,7 @@ def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
     except (Abbruch, OSError) as exc:
         raise Abbruch(f"Sicherung nicht belegt; nichts geschlossen, nichts geräumt: {exc}") from exc
     pruefkoepfe = [sha for _, _, sha in gesichert] + [kopf for _, kopf in offen]
-    if pruefkoepfe:
+    if pruefkoepfe and epoche is not None:
         spaeter = max(_commits_nach_notiz(naht, kopf, epoche, cwd) for kopf in pruefkoepfe)
         if spaeter:
             raise Abbruch(f"Stand-Notiz älter als {spaeter} Commits; neue Stand-Notiz nötig; nichts geändert")
@@ -6535,7 +6775,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                                f"kein gemergter Antrag in {code.repo} und {TICKET_REPO}; "
                                "auf keiner Seite etwas gelandet oder begonnen (#4324)")
 
-    def marke_tor(eintrag, alle_seiten=False):
+    def marke_tor(eintrag, alle_seiten=False, nur_seite=False):
         m = eintrag[2]
         if m.get("nicht_pruefbar"):
             muster = fehlt if praxis_modul is fehlt else praxis_modul.MELDUNG_NICHT_PRUEFBAR
@@ -6549,11 +6789,49 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
             return f"Praxis-Lauf: Marke rot ({m['commit'][:12]}); {handgriff}"
         gegen = landung
         if code is not None and not alle_seiten:
-            gegen = _letzte_landung(kommentare, nr, m["art"])
+            quelle = kommentare
+            if nur_seite:
+                quelle = [k for k in kommentare if len(k["body"].splitlines()) > 1
+                          and k["body"].splitlines()[1].strip() == "Seite " + m["art"]]
+            gegen = _letzte_landung(quelle, nr, m["art"])
         if gegen is not fehlt and gegen is not None and eintrag[:2] <= gegen[:2]:
             return (f"Praxis-Lauf: Marke ({eintrag[3]}) aelter als letzte "
                     f"Landung ({gegen[2]}); {handgriff}")
         return None
+
+    if verworfen and code is not None:
+        # Verwerfen sichert ungelandete Seiten, statt sie als Praxis-Fund zu behandeln.
+        for art, prs in (("papier", papier_prs), ("code", code_prs)):
+            eigene = [k for k in kommentare if len(k["body"].splitlines()) > 1
+                      and k["body"].splitlines()[1].strip() == "Seite " + art]
+            gelandet = _letzte_landung(eigene, nr)
+            if gelandet is None and (prs is fehlt or not prs):
+                continue
+            kandidaten = [m for m in marken if m[2]["art"] == art]
+            if not kandidaten:
+                if vollstaendig:
+                    teile.fund(f"Praxis-Lauf: keine Marke art={art}; {handgriff}")
+                continue
+            m = max(kandidaten, key=lambda m: m[:2])
+            teile.fund(marke_tor(m, nur_seite=True))
+            if gelandet is not None and m[0] <= gelandet[0]:
+                teile.fund(f"Praxis-Lauf: Marke aelter als {art}-Landung; {handgriff}")
+            if prs is not fehlt and prs:
+                if art == "papier":
+                    _papier_merge_marke(prs, m[2], m[0], handgriff, teile=teile)
+                else:
+                    urteil = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
+                        naht, prs, m[2], handgriff, lesend, code, teile=teile))
+                    if urteil is not fehlt and not urteil[0]:
+                        teile.fund(urteil[1])
+        projekt_landungen = [k for k in kommentare if k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
+                             and not any(z.strip() in ("Seite papier", "Seite code") for z in k["body"].splitlines())]
+        if projekt_landungen:
+            if marken:
+                teile.fund(marke_tor(max(marken, key=lambda m: m[:2]), alle_seiten=True))
+            elif vollstaendig:
+                teile.fund(f"Praxis-Lauf: keine Marke fuer Projekt-Landung; {handgriff}")
+        return teile.urteil("Praxis-Tor: verworfen; gelandete Seiten geprueft, offene Seiten werden gesichert")
 
     neueste = max(marken, key=lambda m: m[:2]) if marken else None
     papier_marken = [m for m in marken if m[2]["art"] == "papier"]
@@ -7332,9 +7610,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                     if not klon.is_dir() and _code_origin_ohne_klon(naht, nr).strip():
                         raise Abbruch("Alt-Ticket traegt Zweige auf Code-origin; nichts geaendert")
                     if _gemergte_ticket_prs(naht, nr, code_seite(naht).repo):
-                        if verworfen:
-                            hinweis = _VERWERFEN_KS_BAU
-                        elif frueher[0] == "alt":
+                        if frueher[0] == "alt":
                             hinweis = "Ruhe-Vermerk und gemergter Code-Antrag widersprechen sich; Ticket von Hand klaeren"
                         else:
                             hinweis = "Marke setzen, danach nimmt derselbe Befehl den Code-Weg"
@@ -7345,6 +7621,11 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                         return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
                     raise Abbruch(str(exc)) from exc
                 papier_alt, naht = True, _AltEndeNaht(naht)
+    if verworfen and (frueher[0] if frueher is not None else _ordnerlos_weg(naht, nr)) == "ks-bau":
+        if lesend or not wort or not wort.strip():
+            raise Abbruch("--verworfen braucht --hans-wort und einen wirkenden Lauf")
+        return verwerfen_ks_bau(naht, nr, wort, handgriffe=handgriffe,
+                                ordnerlos_erlaubt=ordnerlos_erlaubt)
     if not ordnerlos_erlaubt:
         ordnerlos_pruefen(naht, nr, "ende")
     if verworfen:
@@ -9442,7 +9723,8 @@ def sitzung_starten(naht, *, modell=None, vor_launch=None, **parameter):
         raise
 
 
-def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, ordnerlos_erlaubt=False):
+def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, ordnerlos_erlaubt=False,
+                         verworfen=False):
     """Laeuft im Ziel-Klon: dieselben Git-/Datei-/Werkstueck-Sicherungen wie lokal.
 
     Am Ziel lokal, deshalb ohne --environment. Die Funktion wird als Quelltext
@@ -9483,6 +9765,9 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
         if (not ziele or not os.path.lexists(ziele[0].pfad)) and not ordnerlos_erlaubt:
             raise Abbruch(f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert")
         if not ziele:
+            if verworfen:
+                return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort, handgriffe=handgriffe,
+                                          ordnerlos_erlaubt=True, verworfen=True)
             return ohne_ordner_beenden(naht, nr, wort, lesend, ort=ort, handgriffe=handgriffe,
                                       ordnerlos_erlaubt=True)
         orca_eintraege(naht, lokaler_pfad=ziele[0].pfad)
@@ -9492,6 +9777,9 @@ def fern_beenden_vor_ort(naht, nr, wort, lesend, ort=None, handgriffe=None, *, o
         ziel = ziele[0]
         if norm(ziel.pfad) == norm(Path.cwd()) or norm(Path.cwd()).startswith(norm(ziel.pfad) + os.sep):
             raise Abbruch("eigener Ordner als Ziel; nichts geaendert")
+        if verworfen:
+            return verwerfen(naht, ziel, wort, orca_repo_wurzeln(naht), handgriffe,
+                              ordnerlos_erlaubt=ordnerlos_erlaubt)
         b = pruefen(naht, ziel, wort, lesend, repo_wurzeln=orca_repo_wurzeln(naht))
         # Sitzungs-Schutz wie lokal: liegt in beenden() (arbeitende Sitzungen sperren, done nicht;
         # ein offener Chat nach worker_done ist am Razer der Normalfall). Fuer --pruefen dieselbe
@@ -9552,7 +9840,8 @@ def fern_beenden(naht, args, handgriffe=None):
 
     def lauf(erlaubt):
         aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
-                  f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r})")
+                  f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r}"
+                  + (", verworfen=True" if args.verworfen else "") + ")")
         return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen,
                          repo="ks-bau" if erlaubt else None)
     try:
@@ -13756,8 +14045,8 @@ def _befehl_ausfuehren(argv, naht):
         if args.ticket is None or not args.hans_wort or not args.hans_wort.strip():
             parser.error("--verworfen: --ticket und --hans-wort Pflicht")
         if (args.alle_pruefen or args.sammel_wort is not None or args.tickets is not None
-                or args.rechner is not None or args.pruefen):
-            parser.error("--verworfen nicht mit --alle-pruefen, --sammel-wort, --tickets, --rechner oder --pruefen")
+                or args.pruefen):
+            parser.error("--verworfen nicht mit --alle-pruefen, --sammel-wort, --tickets oder --pruefen")
     if args.rechner is not None:
         if not args.rechner.strip():
             parser.error("--rechner braucht eine nicht-leere Orca-Umgebung")
@@ -13830,7 +14119,7 @@ def _befehl_ausfuehren(argv, naht):
                 return 0
             if len(ziele) != 1:
                 raise Abbruch(f"Ticket #{args.ticket}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
-            if not os.path.lexists(ziele[0].pfad):
+            if not os.path.lexists(ziele[0].pfad) and not (args.verworfen and ziele[0].repo is not None):
                 ordnerlos_pruefen(n, str(args.ticket), "ende")
         # Befund Chef #867 (2026-11-26): der Zielordner kann der Pfad sein, an dem Orca das Repo
         # angemeldet hat - die Repo-Wurzeln werden einmal je Lauf gelesen und je Ziel geprueft.

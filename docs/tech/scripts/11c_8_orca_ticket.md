@@ -222,8 +222,9 @@ durch diese Tests belegt.
 Chef und Mini koennen damit auch ein nicht gelandetes Ticket schliessen und
 raeumen. Das Wort ist immer Pflicht, auch bei `abschluss=aus`. Es erscheint
 oeffentlich am Ticket; keine Geheimnisse hineinschreiben. Der Schalter gilt
-nur einzeln und lokal, nicht mit `--alle-pruefen`, `--sammel-wort`, `--tickets`,
-`--rechner` oder `--pruefen`.
+nur einzeln, nicht mit `--alle-pruefen`, `--sammel-wort`, `--tickets` oder
+`--pruefen`. Mit `--rechner <name>` wirkt derselbe Verwerfen-Kern am Ziel; normales
+Fern-Ende behält seinen bisherigen Aufruftext.
 
 Der Lauf prueft zuerst Ordner, Werkstuecke und Sitzungen. Neue, geaenderte oder
 unbekannte ignorierte Dateien lassen alles stehen: erst selbst einchecken und
@@ -267,12 +268,12 @@ Die Sperren nach Vertrag 3, 5, 8 und 10 gelten weiter: unbelegte Papier-Herkunft
 oder nicht belegbare Papier-Zweige, Code-Zweige (ohne Klon frisch auf Code-origin geprüft),
 gemergte Code-Anträge und unlesbare Antworten; lesend „Tor gesperrt“, wirkend Abbruch vor jeder Wirkung
 (Papier-Zweige lesend: „Ohne Fetch nicht belegbar“, denn das lokale `origin/main` kann veraltet sein).
-Ein gemergter Code-Antrag verlangt nur ohne Weg und ohne `--verworfen` die fehlende Marke `projekt:ks-bau`, danach nimmt derselbe Befehl den Code-Weg; bei Weg `alt` widerspricht er dem Ruhe-Vermerk (von Hand klären), bei `--verworfen` bleibt Verwerfen für `ks-bau` geparkt.
+Ein gemergter Code-Antrag verlangt ohne Weg die fehlende Marke `projekt:ks-bau`, danach nimmt derselbe Befehl den Code-Weg (auch mit `--verworfen`); bei Weg `alt` widerspricht er dem Ruhe-Vermerk (von Hand klären).
 Ein Papier-Worktree ohne Ticket-Zweig, dessen Ordnername genau die Ticket-Nummer ist, sperrt mit seinem Pfad; er ist von Hand zu klären.
 Ein Orca-Rest wird gegen die Papier-Repo-Kennung geprüft. `auf` und `ruhen` behalten ihre Alt-Verweise unverändert.
 `_verworfen_ohne_ordner()` ruft
-zuerst die Weg-Erkennung mit ordnerlosen Ticket-Belegen (`_ordnerlos_weg()`) und bricht bei `ks-bau` vor `fetch`, Sicherung und Schliessen mit derselben Sperre wie
-`verwerfen()` ab (`Verwerfen von Ticket-Ordnern aus ks-bau ist bis B′5.5 geparkt`); bei unklarem Weg laeuft der
+zuerst die Weg-Erkennung mit ordnerlosen Ticket-Belegen (`_ordnerlos_weg()`) auf und
+übergibt `ks-bau` an `verwerfen_ks_bau()`; bei unklarem Weg laeuft der
 Alt-Weg nur aus `kalter-stern` (aus einem `ks-bau`-Baum sperrt ein unklarer Weg immer) und nur dann weiter, wenn Code vollstaendig ausgeschlossen ist
 (`_verworfen_alt_belegt()` über `_ks_bau_ticket_belegt()`: Marke `projekt:ks-bau` nicht gesetzt, kein `ks-bau:`-Paar im Ruhe-Vermerk, keine eigene `Landestand: code=`-Telemetrie, kein
 Papier-Ordner, kein lokaler oder origin-Code-Zweig im Klon; fehlt der Klon, muss `git ls-remote --heads https://github.com/<code.repo>.git ticket/<nr>-*` frisch lesbar und leer sein, sonst kein Alt-Beleg — Audit cr-5/cr-2) oder wenn bei einem „nicht bestimmbar“-Abbruch (z. B. unlesbarer `ks-bau`-Klon) der Alt-Vermerk das Ticket eindeutig als alt belegt (`_weg_schon_alt()`, mit `HINWEIS:` auf stderr wie bei `ruhen` — Audit 4690378f6faf cr-2). Ein verbleibender Orca-Eintrag
@@ -284,6 +285,32 @@ eine Handgriff-Zeile und Exit 1. Ohne Zweig und Ordner wird nichts blind
 geschlossen; bereits geschlossen mit Verweis-Marke bedeutet „bereits verworfen“.
 Nach Teilraeumung denselben Befehl wiederholen. Bereits gelandete Zweige
 ohne solche Fortsetzung gehoeren zum normalen `ende`.
+
+**Mehrere Seiten aus `ks-bau` (B′5.5, #6092).** `verwerfen_ks_bau()` prüft Papier,
+Code und höchstens ein Projekt-Werkstück vollständig vor dem ersten Push: Herkunft auf
+GitHub (Host, Eigentümer, Repo), Ticket-Zweig, Sitzungen, Terminals und Sauberkeit.
+Alle Trockenlauf-Pushes kommen vor dem ersten echten Push. Ohne ungelandete Arbeit und
+ohne Fortsetzungsvermerk lautet der Weg weiterhin normales `ende`. Kein Warten auf
+`working`, `blocked` oder `waiting`, keine Stand-Notiz nötig. Unlesbare Quellen sperren.
+
+Das eigene Praxis-Tor prüft nur gelandete Seiten: Papier braucht eine grüne Papier-Marke
+nach Landung und Papier-Merges; Code eine grüne Code-Marke nach Landung und mit enthaltenem
+Code-Merge (bei lesbar leerer Antrags-Liste ohne Merge-Beleg). Eine Projekt-Landungszeile
+verlangt eine neuere grüne Marke beliebiger Art. Offene Seiten werden gesichert und
+sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
+`<projekt>:`; ohne Code-Sicherung steht `ks-bau:kein-zweig`. Dieser Beleg hält den Weg
+auch bei vollständig geräumtem Ticket erkennbar. Jede Wiederholung prüft die Stände
+aller Vermerke gegen origin; neue Stände erhalten vor dem Räumen einen weiteren Vermerk.
+
+Erst alles sichern, dann schließen, dann Papier, Projekt und zuletzt Code räumen.
+Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft. Vor der ersten Räumwirkung
+wird ein nur in diesem Lauf geschlossenes Ticket bei Fehler wieder geöffnet; danach
+bleibt es zu und derselbe Befehl setzt fort. Projekt-Reste ohne Git und Orca-Kinder ohne
+Ordner sperren. Ein Projekt-Ordner ohne Code-Ordner verlangt den Handgriff `auf <nr>`,
+danach Wiederholung. Ausschließlich ein registrierter, physisch fehlender Pfad darf mit
+`git worktree remove --force` ausgetragen werden; kein `prune` oder Orca-Zweig-Loeschschalter.
+Orte kommen aus der Naht, nicht aus selbst zusammengesetzten Pfaden. Kosten: je Seite
+rund acht Netz-Aufrufe laut Bauplan V1; echte Dauer ungemessen, keine neue Zeitgrenze.
 
 Offen bis zum ersten echten Einsatz: Orcas Antwort beim Raeumen ungelandeter
 Zweige (E0). Die Tests ersetzen Orca und GitHub; Git-Sicherung wird gegen
