@@ -6,7 +6,7 @@ Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
 
 | Lage | Handlung |
 |---|---|
-| PID-Datei nennt einen lebenden `otelcol-contrib`, jünger als die Einstellungsdatei, Empfänger antwortet | nichts, keine Prozess-Abfrage |
+| PID-Datei nennt einen lebenden `otelcol-contrib`, jünger als die Einstellungsdatei und nicht jünger als die PID-Datei (Spielraum 1 s, sonst wiederverwendete Nummer), Empfänger antwortet | nichts, keine Prozess-Abfrage |
 | Abfrage: richtiger Dienst | Nummer in die PID-Datei |
 | Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
 | Abfrage: kein Dienst | prüfen, aus der Kopie starten |
@@ -15,6 +15,10 @@ Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
 **Sanftes Beenden:** Ein Hilfsprozess hängt sich an die Konsole des Dienstes und sendet `CTRL_BREAK`, nur wenn
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung
 2026-12-30: 0,09 bis 0,39 s; Aufschlag BAUCH), wird nichts hart beendet; der nächste Takt versucht es wieder.
+
+**Nach dem Start** wartet `abgleichen` höchstens 30 s, bis der neue Prozess lebt und der Empfänger antwortet
+(Messung 2026-12-30 am echten Dienst: 2,3 s einschließlich Beenden; Aufschlag BAUCH). Endet der Prozess vorher,
+wird sofort gemeldet. In beiden Fällen `dienst_fehler` mit Grund; der nächste Takt fragt neu ab.
 
 **Protokoll** (`herzschlag_runner.jsonl`, nur bei Anlass): `dienst_gestartet`, `dienst_ersetzt` (Grund
 „Dienst mit fremder Einstellung ersetzt“ bzw. „… geaenderter Einstellung …“), `dienst_fehler` mit Grund.

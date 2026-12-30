@@ -15,7 +15,8 @@ python "$env:KS_SYSTEM_ORT\Bau_System.fremd\ks-bau\_haupt\scripts\aufgaben_umste
 | `--ausfuehren` | sichert alle betroffenen Aufgaben als XML, ersetzt je Aufgabe den Skript-Pfad | `--zurueck` |
 | `--zurueck` | spielt die gesicherten Aufgaben ein | Befehl erneut eingeben |
 
-**Exit:** 0 fertig bzw. bereit · 1 abgebrochen oder Hindernis.
+**Exit:** 0 fertig bzw. bereit · 1 abgebrochen, Hindernis, übersprungene Aufgabe (`--zurueck`) oder ein Dauerläufer,
+der mehrfach läuft bzw. sich nicht starten ließ.
 
 **Geändert wird nur der Skript-Pfad** in den Argumenten (absolut in die Kopie). Auslöser, Konto und
 Arbeitsordner bleiben: `set_phase_prom.py` fragt `gh` ohne Repo-Angabe und läse aus der Kopie als
@@ -30,8 +31,25 @@ lesen).
 einen Prozess aus der Kopie zählen. Gezählt wird nur ein Prozess mit dem Skript und den Argumenten der
 Aufgabe (ein `lastwaechter.py status` von Hand also nicht). Endet der alte nicht: Abbruch ohne zweiten Start.
 
+**Unlesbare Python-Prozesse** (Befehlszeile nicht lesbar) werden nie als „läuft nicht“ gezählt: Gibt es vorher
+welche und ist ein Dauerläufer betroffen, ist das ein Hindernis mit den PIDs. Taucht einer erst während des
+Wechsels auf, wird wie bei „endet nicht“ abgebrochen, ohne zweiten Start. Als unlesbar zählt nur eine PID, die
+es in zwei Abfragen im Abstand eines Takts (5 s) ist: Ein startender oder endender Prozess hat kurz keine
+Befehlszeile (gemessen 2026-12-30).
+
+**Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
+laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und
+`--zurueck` starten den fehlenden und melden den mehrfachen (nichts wird beendet, Exit 1).
+
+**`--zurueck`:** Fehlt eine Aufgabe oder ihr altes Skript, wird nur diese übersprungen (`UEBERSPRUNGEN: …`), die
+übrigen werden zurückgestellt, Exit 1. Fehlende Rechte brechen weiter vor der ersten Änderung ab.
+
 **Fehler:** Die betroffene Aufgabe bekommt ihr vorheriges XML zurück, ein beendeter Dauerläufer startet
 wieder. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie.
+
+**Scheitert schon das Beenden:** Die Aufgabe ist noch unverändert. Läuft der Dauerläufer noch genau einmal,
+bleibt es dabei; läuft er nachweislich nicht und lief er vorher, wird er mit der alten Aufgabe gestartet; ist
+beides nicht feststellbar, kommt `ACHTUNG` mit dem Befehl `schtasks /run /tn <Aufgabe>`.
 
 **Ablage:** `%LOCALAPPDATA%\ks-bau\aufgaben_umstellung\<Aufgabe>.xml` (enthält das Konto, nie ins Repo).
 

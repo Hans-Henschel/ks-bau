@@ -858,17 +858,28 @@ def _prozess_stand(pid):
         k.CloseHandle(handle)
 
 
+PID_SPIELRAUM_S = 1.0
+"""Spielraum zwischen Prozess-Startzeit und Aenderungszeit der PID-Datei (Sekunden).
+Wert: 1 · Quelle: Windows fuehrt beide Zeiten aus der Systemuhr, aber in verschieden feinen
+Schritten (rund 16 ms); 1 s wie beim Zuordnen in `_sanft_beenden` · Konsequenz zu knapp: eine
+Prozess-Abfrage mehr, `_merken` schreibt die Datei dann neu."""
+
+
 def _pid_datei_passt():
     """Billige Pruefung ohne PowerShell: die PID-Datei nennt einen lebenden Dienst,
-    der nach der Einstellungsdatei gestartet ist und dessen Empfaenger antwortet."""
+    der nach der Einstellungsdatei gestartet ist und dessen Empfaenger antwortet.
+
+    Die Datei wird stets NACH dem Prozess-Start geschrieben (`starte_dienst`, `_merken`):
+    ein Prozess, der juenger ist als sie, traegt eine wiederverwendete Nummer."""
     stand = _prozess_stand(_pid_lesen())
     if stand is None or stand[0] != "otelcol-contrib":
         return False
     try:
         geaendert = CONFIG_PATH.stat().st_mtime
+        geschrieben = PID_PATH.stat().st_mtime
     except OSError:
         return False
-    return stand[1] > geaendert and erreichbar()
+    return geaendert < stand[1] <= geschrieben + PID_SPIELRAUM_S and erreichbar()
 
 
 def _start_hindernis():
@@ -964,6 +975,25 @@ def _merken(pid):
     PID_PATH.write_text("%d\n" % pid, encoding="ascii")
 
 
+START_FRIST_S = 30.0
+"""So lange darf der neu gestartete Dienst bis zur ersten Antwort brauchen (Sekunden).
+Wert: 30 · Quelle: gemessen 2,3 s am echten Dienst (2026-12-30, einschliesslich Beenden),
+Aufschlag bei Last BAUCH · Konsequenz: `dienst_fehler`, der naechste Takt fragt neu ab."""
+
+
+def _start_bestaetigen(pid):
+    """Lebt der neue Dienst und antwortet der Empfaenger? None = ja, sonst der Grund."""
+    frist = UHR() + START_FRIST_S
+    while True:
+        if _prozess_stand(pid) is None:
+            return "Dienst PID %d hat sich nach dem Start beendet; Log: %s" % (pid, LOG_PATH)
+        if erreichbar():
+            return None
+        if UHR() >= frist:
+            return "Dienst PID %d antwortet %d s nach dem Start nicht" % (pid, START_FRIST_S)
+        SCHLAF(ENDE_TAKT_S)
+
+
 def _abgleich_schritt():
     """(Zustand, Grund, Protokoll-Ereignis oder None)."""
     if _pid_datei_passt():
@@ -998,6 +1028,9 @@ def _abgleich_schritt():
     if start["zustand"] != "gestartet":
         return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
                 "dienst_fehler")
+    grund = _start_bestaetigen(start["pid"])
+    if grund:
+        return "fehlschlag", grund, "dienst_fehler"
     if ersetzt:
         return "ersetzt", ersetzt, "dienst_ersetzt"
     return "gestartet", "Dienst aus der Kopie gestartet", "dienst_gestartet"

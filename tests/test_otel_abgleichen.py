@@ -192,7 +192,8 @@ def test_alles_stimmt_keine_abfrage(welt):
 
 
 @pytest.mark.parametrize("fall", ["datei_fehlt", "unlesbar", "tot", "anderes_programm",
-                                  "start_vor_datei", "einstellung_geaendert", "stumm"])
+                                  "start_vor_datei", "einstellung_geaendert", "stumm",
+                                  "nummer_wiederverwendet"])
 def test_abweichung_loest_abfrage_aus(welt, fall):
     pid_schreiben(welt, "%d\n" % PID)
     if fall == "datei_fehlt":
@@ -210,6 +211,11 @@ def test_abweichung_loest_abfrage_aus(welt, fall):
         welt.dienste = [(PID, welt.config, 2000.0)]
     elif fall == "einstellung_geaendert":
         os.utime(welt.config, (2500, 2500))
+    elif fall == "nummer_wiederverwendet":
+        # Audit 51974d0c193a, Einwand zu `_pid_datei_passt`: Prozess juenger als die PID-Datei.
+        os.utime(welt.pid_datei, (1500, 1500))
+        welt.pfad = welt.config.with_name("fremd.yaml")
+        welt.dienste = [(PID, welt.config, 2000.0)]
     else:
         welt.antwortet = False
     oc.abgleichen()
@@ -221,3 +227,17 @@ def test_bestaetigter_dienst_steht_danach_in_pid_datei(welt):
     assert welt.pid_datei.read_text(encoding="ascii").strip() == str(PID)
     assert oc.abgleichen()["zustand"] == "passt"
     assert welt.abfragen == 1 and welt.signale == [] and welt.starts == []
+
+
+# Audit 51974d0c193a, cr-1 (Erfolg direkt nach Popen). Nachbar: test_laeuft_nichts_start_aus_kopie.
+@pytest.mark.parametrize("fall", ["beendet_sich", "stumm"])
+def test_neuer_dienst_ohne_antwort_ist_kein_erfolg(welt, monkeypatch, fall):
+    welt.lebend.clear()
+    if fall == "beendet_sich":
+        monkeypatch.setattr(oc.subprocess, "Popen", lambda *a, **k: types.SimpleNamespace(pid=NEU))
+    else:
+        welt.antwortet = False
+    assert oc.abgleichen()["zustand"] == "fehlschlag"
+    (zeile,) = welt.protokoll()
+    assert zeile["ereignis"] == "dienst_fehler" and str(NEU) in zeile["grund"]
+    assert (welt.zeit >= 30) is (fall == "stumm")  # ein toter Prozess wird sofort gemeldet

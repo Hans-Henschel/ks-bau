@@ -715,6 +715,9 @@ gh api repos/Hans-Henschel/kalter-stern/actions/runners --jq '.runners[]|.name+"
 
 **Ebene A – für Hans.** Sehr kurze Programme (git, bash, gh …) starten und enden zwischen zwei 15-s-Proben; der Exporter sieht sie fast nie (nur wenn ein Scrape zufällig in ihre Lebenszeit fällt), ihre Last fehlt in der Prozess-Zuordnung. Ein kleiner Dauer-Beobachter (`docs/befunde/w8_ruhe/startmessung.py`, Dauer-Modus) schaut alle 2 Sekunden nach (gewählter Takt, siehe Takt-Wahl unten), zählt die CPU-Zeit solcher Programme (Lebensdauer unter 15 s) und schreibt sie in eine Messdatei, die Prometheus mitliest. Es ist eine **Untergrenze** (zwischen zwei Blicken Gestartetes fehlt). Die Aufgabe legst nur Du an (unten), sie ist erst nach Deinem Handgriff aktiv.
 
+Nachfolger in der Werkzeug-Kopie ist `scripts/kurzlebig_messen.py` (gleiche Schalter und Reihen-Namen; die
+Aufgabe stellt `scripts/aufgaben_umstellen.py` um, `docs/tech/scripts/16_2_aufgaben_umstellen.md`).
+
 **Ebene B – Technik.** Metriken (Textfile `C:\prometheus\textfile\ks_kurzlebig.prom`, alle 15 s atomar neu geschrieben, Zähler seit Skriptstart):
 
 - `ks_kurzlebig_cpu_seconds_total{name}` — CPU-Sekunden (user+system, letzter gesehener Stand) beendeter Prozesse mit Lebensdauer unter 15 s; höchstens 20 Namen, Rest unter `name="andere"`.

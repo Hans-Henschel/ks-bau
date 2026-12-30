@@ -52,6 +52,10 @@ class Welt(au.Aussen):
         self.gesperrt = set()     # Aufgaben ohne Schreibrecht
         self.haengt = set()       # Aufgaben, deren Prozess nicht endet
         self.create_fehler = []   # Aufgaben, deren naechstes /create scheitert
+        self.unlesbar = []        # PIDs der Python-Prozesse ohne lesbare Befehlszeile
+        self.unlesbar_nach_ende = set()  # Aufgaben, deren Prozess bei /end unlesbar weiterlebt
+        self.abfrage_bricht = None  # "einmal" | "dauerhaft": Abfragen scheitern nach /end
+        self.beendet = False
         for name in au.DAUERLAEUFER:
             self._starten(name)
 
@@ -77,17 +81,27 @@ class Welt(au.Aussen):
         elif befehl == "/run":
             self._starten(name)
         elif befehl == "/end" and name not in self.haengt:
+            self.beendet = True
+            if name in self.unlesbar_nach_ende:
+                self.unlesbar += [p for p, w in self.prozessliste.items() if w[0] == name]
             self.prozessliste = {p: w for p, w in self.prozessliste.items() if w[0] != name}
         return 0, b"", ""
 
     def prozesse(self):
-        return [(pid, pid, befehl) for pid, (_, befehl) in self.prozessliste.items()], []
+        if self.beendet and self.abfrage_bricht == "dauerhaft":
+            raise hu.UmstellFehler("Prozessliste unvollstaendig")
+        return ([(pid, pid, befehl) for pid, (_, befehl) in self.prozessliste.items()],
+                list(self.unlesbar))
 
     def beenden(self, pid, start):
         if self.prozessliste[pid][0] not in self.haengt:
             del self.prozessliste[pid]
 
     def aufgabe_laeuft(self, name):
+        if self.beendet and self.abfrage_bricht:
+            if self.abfrage_bricht == "einmal":
+                self.abfrage_bricht = None
+            raise hu.UmstellFehler("Zustand der Aufgabe %s nicht lesbar" % name)
         return any(n == name for n, _ in self.prozessliste.values())
 
     def darf_aendern(self, name):
@@ -232,3 +246,87 @@ def test_ziel_kein_klon_aendert_nichts(welt, klon, tmp_path, capsys):
     fremd = tmp_path / "anderer_ordner"
     assert lauf(welt, fremd, "--ausfuehren") == 1
     assert welt.aufrufe == [] and "kein Werkzeug-Klon" in capsys.readouterr().out
+
+
+# Audit 51974d0c193a, cr-2 (unlesbare PIDs verworfen). Nachbar: test_alter_dauerlaeufer_endet_nicht_kein_start.
+@pytest.mark.parametrize("wann", ["vorher", "waehrend"])
+def test_unlesbarer_python_prozess_verhindert_zweiten_lauf(welt, klon, capsys, wann):
+    if wann == "vorher":
+        welt.unlesbar = [999]
+    else:
+        welt.unlesbar_nach_ende = {"KS_lastwaechter"}
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert not [a for a in welt.aufrufe if a[0] in ("/create", "/run") and a[1] == "KS_lastwaechter"]
+    aus = capsys.readouterr().out
+    assert "nicht lesbar" in aus and str(welt.unlesbar[0]) in aus
+    if wann == "vorher":
+        assert welt.aufrufe == []
+
+
+# Messung 2026-12-30 (Nachbesserung zu cr-2): startende/endende Prozesse sind kurz unlesbar.
+# Nachbar: test_unlesbarer_python_prozess_verhindert_zweiten_lauf.
+@pytest.mark.parametrize("dauer", ["kurz", "dauerhaft"])
+def test_nur_dauerhaft_unlesbar_ist_ein_hindernis(welt, klon, dauer):
+    abfragen = []
+    echt = welt.prozesse
+
+    def prozesse():
+        abfragen.append(1)
+        liste, _ = echt()
+        return liste, [999] if dauer == "dauerhaft" or len(abfragen) == 1 else []
+
+    welt.prozesse = prozesse
+    assert lauf(welt, klon, "--ausfuehren") == (1 if dauer == "dauerhaft" else 0)
+    assert bool(welt.aufrufe) is (dauer == "kurz")
+
+
+# Audit 51974d0c193a, cr-4 (Beenden scheitert mittendrin). Nachbar: test_alter_dauerlaeufer_endet_nicht_kein_start.
+@pytest.mark.parametrize("abfrage", ["einmal", "dauerhaft"])
+def test_beenden_scheitert_mittendrin(welt, klon, capsys, abfrage):
+    vorher = welt.aufgaben["KS_lastwaechter"]
+    welt.abfrage_bricht = abfrage
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.aufgaben["KS_lastwaechter"] == vorher
+    aus = capsys.readouterr().out
+    if abfrage == "einmal":  # nachweislich aus: genau einmal wieder an
+        assert welt.skripte("KS_lastwaechter") == [r"C:\haupt\scripts\lastwaechter.py"]
+    else:  # nicht feststellbar: kein Start, laute Meldung mit Befehl
+        assert ("/run", "KS_lastwaechter") not in welt.aufrufe
+        assert "ACHTUNG" in aus and "schtasks /run /tn KS_lastwaechter" in aus
+
+
+# Audit 51974d0c193a, cr-5 ("schon umgestellt" ohne Lauf-Kontrolle). Nachbar: test_kein_zweiter_dauerlaeufer.
+@pytest.mark.parametrize("schalter", ["--ausfuehren", "--zurueck"])
+def test_schon_richtig_heisst_genau_ein_lauf(welt, klon, capsys, schalter):
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    if schalter == "--zurueck":
+        assert lauf(welt, klon, "--zurueck") == 0
+    welt.prozessliste = {p: w for p, w in welt.prozessliste.items() if w[0] != "KS_lastwaechter"}
+    capsys.readouterr()
+    if schalter == "--ausfuehren":  # der Probelauf gilt nur dem Umstellen
+        assert lauf(welt, klon, "--pruefen") == 0
+        assert "KS_lastwaechter laeuft nicht" in capsys.readouterr().out
+    assert lauf(welt, klon, schalter) == 0
+    assert len(welt.skripte("KS_lastwaechter")) == 1
+    welt._starten("KS_lastwaechter")
+    welt.aufrufe.clear()
+    capsys.readouterr()
+    assert lauf(welt, klon, schalter) == 1
+    assert "KS_lastwaechter laeuft 2-mal" in capsys.readouterr().out and welt.aufrufe == []
+
+
+# Audit 51974d0c193a, cr-6 (--zurueck alles oder nichts). Nachbar: test_zurueck_stellt_vorzustand_her.
+@pytest.mark.parametrize("fall", ["aufgabe_fehlt", "skript_fehlt"])
+def test_zurueck_ueberspringt_nur_die_betroffene(welt, klon, capsys, fall):
+    vorher = {n: hu._definition(hu._baum(x)) for n, x in welt.aufgaben.items()}
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    if fall == "aufgabe_fehlt":
+        del welt.aufgaben["KS_kurzlebig"]
+    else:
+        welt.datei_da = lambda pfad: "startmessung" not in pfad
+    capsys.readouterr()
+    assert lauf(welt, klon, "--zurueck") == 1
+    for name, xml in welt.aufgaben.items():
+        if name != "KS_kurzlebig":
+            assert hu._definition(hu._baum(xml)) == vorher[name], name
+    assert "UEBERSPRUNGEN: KS_kurzlebig" in capsys.readouterr().out

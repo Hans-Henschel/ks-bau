@@ -172,32 +172,71 @@ class Umstellung:
 
     # --- Dauerlaeufer ---
 
+    def _liste(self):
+        """Prozessliste; unlesbar ist nur, wer es in zwei Abfragen im Abstand eines Takts ist.
+
+        Ein startender oder endender Prozess hat kurz keine Befehlszeile (gemessen 2026-12-30).
+        """
+        liste, unlesbar = self.a.prozesse()
+        if unlesbar:
+            self.a.schlaf(TAKT_S)
+            liste, erneut = self.a.prozesse()
+            unlesbar = [p for p in erneut if p in unlesbar]
+        return liste, unlesbar
+
     def _prozesse(self, namen, rest):
-        """[(PID, Startzeit, Skript)] dieses Dauerlaeufers."""
-        liste, _ = self.a.prozesse()
+        """([(PID, Startzeit, Skript)] dieses Dauerlaeufers, [unlesbare Python-PIDs]).
+
+        Hinter einer unlesbaren PID kann der Dauerlaeufer stecken: solange eine da ist,
+        sind weder Ende noch Anzahl belegt.
+        """
+        liste, unlesbar = self._liste()
         treffer = []
         for pid, start, befehl in liste:
             skript = _skript_im_prozess(befehl, namen, rest)
             if skript:
                 treffer.append((pid, start, skript))
-        return treffer
+        return treffer, unlesbar
+
+    def _unlesbar(self, namen):
+        """Hindernis vor der ersten Aenderung, wenn ein Dauerlaeufer betroffen ist."""
+        betroffen = [n for n in namen if n in DAUERLAEUFER]
+        unlesbar = self._liste()[1] if betroffen else []
+        if not unlesbar:
+            return []
+        return ["%d Python-Prozess(e) nicht lesbar (PID %s); ob %s laeuft, ist nicht feststellbar"
+                % (len(unlesbar), ", ".join(map(str, unlesbar)), " bzw. ".join(betroffen))]
+
+    def _laeufe(self, name, xml, fehlt, mehrfach):
+        """Fuer eine Aufgabe, die nicht gewechselt wird: ein aktivierter Dauerlaeufer muss
+        genau einmal laufen. Traegt Abweichungen in `fehlt` bzw. `mehrfach` ein."""
+        if name not in DAUERLAEUFER or not hu._aktiv(hu._baum(xml)):
+            return
+        treffer, unlesbar = self._prozesse(set(DAUERLAEUFER[name]), _start_von(xml)[1])
+        if unlesbar:
+            return  # nicht zaehlbar; `_unlesbar` meldet das Hindernis
+        if not treffer:
+            fehlt.append((name, xml))
+        elif len(treffer) > 1:
+            mehrfach.append("%s laeuft %d-mal (PID %s)"
+                            % (name, len(treffer), ", ".join(str(z[0]) for z in treffer)))
 
     def beenden(self, name, namen, rest):
         """Beendet den Dauerlaeufer und belegt das Ende; sonst UmstellFehler."""
         rc, _, fehl = self.a.schtasks("/end", "/tn", name)
         if rc != 0:
             print("Hinweis: schtasks /end %s: %s" % (name, fehl[:300] or "Exit %d" % rc))
-        for pid, start, _ in self._prozesse(namen, rest):
+        for pid, start, _ in self._prozesse(namen, rest)[0]:
             self.a.beenden(pid, start)
         frist = self.a.uhr() + PROZESS_ENDE_S
         while True:
-            offen = self._prozesse(namen, rest)
-            if not offen and not self.a.aufgabe_laeuft(name):
+            offen, unlesbar = self._prozesse(namen, rest)
+            if not offen and not unlesbar and not self.a.aufgabe_laeuft(name):
                 return
             if self.a.uhr() >= frist:
+                pids = [str(z[0]) for z in offen] + ["%d nicht lesbar" % p for p in unlesbar]
                 raise UmstellFehler("%s endet nach %d s nicht (PID %s); kein zweiter Start"
-                                    % (name, PROZESS_ENDE_S,
-                                       ", ".join(str(z[0]) for z in offen) or "unbekannt"))
+                                    % (name, PROZESS_ENDE_S, ", ".join(pids) or "unbekannt"))
             self.a.schlaf(TAKT_S)
 
     def starten(self, name, namen, rest, soll, ordner):
@@ -206,18 +245,40 @@ class Umstellung:
         frist = self.a.uhr() + START_S
         gesehen = False
         while True:
-            treffer = self._prozesse(namen, rest)
+            treffer, unlesbar = self._prozesse(namen, rest)
             if len(treffer) > 1:
                 raise UmstellFehler("%s laeuft %d-mal" % (name, len(treffer)))
-            richtig = bool(treffer) and hu._gleich(
+            richtig = not unlesbar and bool(treffer) and hu._gleich(
                 self.a.aufgeloest(_absolut(treffer[0][2], ordner)), self.a.aufgeloest(soll))
             if richtig and gesehen:
                 return
             gesehen = richtig
             if not richtig and self.a.uhr() >= frist:
+                if unlesbar:
+                    raise UmstellFehler("%s: Python-Prozess(e) nicht lesbar (PID %s); Anzahl der "
+                                        "Laeufe nicht feststellbar"
+                                        % (name, ", ".join(map(str, unlesbar))))
                 raise UmstellFehler("%s: nach %d s laeuft nicht genau ein Prozess aus %s"
                                     % (name, START_S, soll))
             self.a.schlaf(TAKT_S)
+
+    def _nach_beende_fehler(self, name, namen, rest, skript, ordner, lief):
+        """Das Beenden ist mittendrin gescheitert, geschrieben ist noch nichts: den alten
+        Dauerlaeufer genau einmal laufen lassen oder ACHTUNG mit Befehl melden."""
+        try:
+            treffer, unlesbar = self._prozesse(namen, rest)
+            if unlesbar or len(treffer) > 1:
+                raise UmstellFehler("%d Prozess(e) gefunden, nicht lesbar: %s"
+                                    % (len(treffer), ", ".join(map(str, unlesbar)) or "keine"))
+            if treffer:
+                return "Die Aufgabe ist unveraendert und laeuft noch."
+            if not lief:
+                return "Die Aufgabe ist unveraendert und lief auch vorher nicht."
+            self.starten(name, namen, rest, skript, ordner)
+            return "Die Aufgabe ist unveraendert; der Dauerlaeufer wurde wieder gestartet."
+        except ABBRUECHE as fehler:
+            return ("ACHTUNG: %s laeuft nicht sicher genau einmal (%s). Als Administrator pruefen; "
+                    "laeuft er nicht: schtasks /run /tn %s" % (name, hu._grund(fehler), name))
 
     # --- Wechsel einer Aufgabe ---
 
@@ -230,13 +291,14 @@ class Umstellung:
             neu_skript, neu_rest = _start_von(neu)
             namen = {ntpath.basename(p).lower() for p in (alt_skript, neu_skript)}
             ordner = hu._aktionen(hu._baum(neu))[0][2]
-            lief = self.a.aufgabe_laeuft(name) or bool(self._prozesse(namen, alt_rest))
-            # Scheitert das Beenden, ist noch nichts geschrieben: Abbruch ohne Rueckweg-Schritte.
+            alt_ordner = hu._aktionen(hu._baum(vorher))[0][2]
+            lief = self.a.aufgabe_laeuft(name) or bool(self._prozesse(namen, alt_rest)[0])
+            # Scheitert das Beenden, ist noch nichts geschrieben: kein XML zurueckzuspielen.
             try:
                 self.beenden(name, namen, alt_rest)
             except ABBRUECHE as exc:
-                raise UmstellFehler("%s: %s\nDie Aufgabe ist unveraendert. Laeuft sie nicht mehr: "
-                                    "schtasks /run /tn %s" % (name, hu._grund(exc), name)) from exc
+                stand = self._nach_beende_fehler(name, namen, alt_rest, alt_skript, alt_ordner, lief)
+                raise UmstellFehler("%s: %s\n%s" % (name, hu._grund(exc), stand)) from exc
         try:
             angelegt = True
             self._anlegen(name, neu)
@@ -250,8 +312,7 @@ class Umstellung:
                         self.beenden(name, namen, neu_rest)
                     self._anlegen(name, vorher)
                     if dauer and lief:
-                        self.starten(name, namen, alt_rest, alt_skript,
-                                     hu._aktionen(hu._baum(vorher))[0][2])
+                        self.starten(name, namen, alt_rest, alt_skript, alt_ordner)
                     rest = "%s ist wieder wie vorher." % name
                 except ABBRUECHE as fehler:
                     rest = ("ACHTUNG: %s ist nicht sicher wie vorher (%s). Von Hand als "
@@ -266,8 +327,9 @@ class Umstellung:
                 for n in namen if not self.a.darf_aendern(n)]
 
     def plan(self):
-        """([(Name, vorher, neu)], [Gruende gegen die Umstellung]) - aendert nichts."""
-        gruende, plan = [], []
+        """([(Name, vorher, neu)], [Gruende dagegen], [(Name, XML) ohne Lauf], [Mehrfach-Laeufe])
+        - aendert nichts."""
+        gruende, plan, fehlt, mehrfach, betroffen = [], [], [], [], []
         try:
             if not wurzeln.ist_werkzeug_klon(self.klon, self.a.git):
                 gruende.append("%s ist kein Werkzeug-Klon (%s)"
@@ -285,6 +347,8 @@ class Umstellung:
                 neu, skript = _umgestellt(name, vorhanden[name], self.klon)
                 if neu is None:
                     print("%s: schon umgestellt" % name)
+                    betroffen.append(name)
+                    self._laeufe(name, vorhanden[name], fehlt, mehrfach)
                     continue
                 print("%s: %s -> %s" % (name, _start_von(vorhanden[name])[0], skript))
                 if not self.a.datei_da(skript):
@@ -292,19 +356,43 @@ class Umstellung:
                 plan.append((name, vorhanden[name], neu))
             except ABBRUECHE as exc:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
-        gruende += self._rechte([p[0] for p in plan])
-        return plan, gruende
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan])
+        gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
+        return plan, gruende, fehlt, mehrfach
 
     def pruefen(self):
         print("Werkzeug-Kopie: %s" % self.klon)
-        _, gruende = self.plan()
-        for grund in gruende:
+        _, gruende, fehlt, mehrfach = self.plan()
+        for name, _ in fehlt:
+            print("Hinweis: %s laeuft nicht; --ausfuehren startet ihn." % name)
+        for grund in gruende + mehrfach:
             print("Hindernis: %s" % grund)
-        print("Ergebnis: nichts geaendert; %s." % ("so wuerde der Befehl abbrechen" if gruende
-                                                   else "bereit zum Umstellen"))
+        ergebnis = "bereit zum Umstellen"
+        if gruende:
+            ergebnis = "so wuerde der Befehl abbrechen"
+        elif mehrfach:
+            ergebnis = "so wuerde der Befehl mit Exit 1 enden"
+        print("Ergebnis: nichts geaendert; %s." % ergebnis)
         print("Im Administrator-Fenster (PowerShell) eingeben:")
         print('python "%s" --ausfuehren' % (self.klon / "scripts" / "aufgaben_umstellen.py"))
-        return 1 if gruende else 0
+        return 1 if gruende or mehrfach else 0
+
+    def _je_einmal(self, fehlt, mehrfach):
+        """Startet fehlende Dauerlaeufer. True, wenn danach keiner fehlt oder mehrfach laeuft."""
+        gut = not mehrfach
+        for grund in mehrfach:
+            print("ACHTUNG: %s; nichts beendet, von Hand pruefen." % grund)
+        for name, xml in fehlt:
+            try:
+                skript, rest = _start_von(xml)
+                self.starten(name, set(DAUERLAEUFER[name]), rest, skript,
+                             hu._aktionen(hu._baum(xml))[0][2])
+                print("%s: lief nicht, gestartet" % name)
+            except hu.FEHLER as exc:
+                gut = False
+                print("ACHTUNG: %s lief nicht und ist nicht sicher gestartet (%s)."
+                      % (name, hu._grund(exc)))
+        return gut
 
     def _ausfuehren(self, plan):
         fertig = []
@@ -316,19 +404,20 @@ class Umstellung:
             fertig.append(name)
             print("%s: fertig" % name)
         print("Ergebnis: %d Aufgabe(n) gewechselt." % len(fertig))
-        return 0
 
     def umstellen(self):
-        plan, gruende = self.plan()
+        plan, gruende, fehlt, mehrfach = self.plan()
         if gruende:
             raise UmstellFehler("; ".join(gruende))
         for name, vorher, _ in plan:
             self.sichern(name, vorher)
-        return self._ausfuehren(plan)
+        self._ausfuehren(plan)
+        return 0 if self._je_einmal(fehlt, mehrfach) else 1
 
     def zurueck(self):
         vorhanden = self.vorhandene()
         plan, gruende, gesichert = [], [], 0
+        fehlt, mehrfach, betroffen, uebersprungen = [], [], [], []
         for name in AUFGABEN:
             if not self._sicherung(name).exists():
                 continue
@@ -336,20 +425,30 @@ class Umstellung:
             alt = self._sicherung(name).read_bytes().decode("utf-16")
             jetzt = vorhanden.get(name)
             if jetzt is None:
-                gruende.append("%s fehlt; Sicherung: %s" % (name, self._sicherung(name)))
+                uebersprungen.append("%s fehlt; Sicherung: %s" % (name, self._sicherung(name)))
             elif hu._definition(hu._baum(jetzt)) == hu._definition(hu._baum(alt)):
                 print("%s: schon wie gesichert" % name)
+                betroffen.append(name)
+                self._laeufe(name, jetzt, fehlt, mehrfach)
             else:
                 skript = _start_von(alt)[0]
                 if not self.a.datei_da(self.a.aufgeloest(skript)):
-                    gruende.append("%s: das alte Skript fehlt: %s" % (name, skript))
-                plan.append((name, jetzt, alt))
+                    uebersprungen.append("%s: das alte Skript fehlt: %s" % (name, skript))
+                else:
+                    plan.append((name, jetzt, alt))
         if not gesichert:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
-        gruende += self._rechte([p[0] for p in plan])
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan])
+        gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         if gruende:
             raise UmstellFehler("; ".join(gruende))
-        return self._ausfuehren(plan)
+        for grund in uebersprungen:
+            print("UEBERSPRUNGEN: %s" % grund)
+        self._ausfuehren(plan)
+        gut = self._je_einmal(fehlt, mehrfach)
+        if uebersprungen:
+            print("ACHTUNG: %d Aufgabe(n) nicht zurueckgestellt (siehe oben)." % len(uebersprungen))
+        return 0 if gut and not uebersprungen else 1
 
 
 def main(argv=None, *, aussen=None, klon=None):
