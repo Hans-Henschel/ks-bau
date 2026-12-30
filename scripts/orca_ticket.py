@@ -4962,15 +4962,15 @@ def fern_ruhen_vor_ort(naht, nr, wort, ort, *, ordnerlos_erlaubt=False):
 def fern_ruhen(naht, args):
     nr, ort = str(args.ticket), ort_name(args.rechner)
 
-    def lauf(erlaubt):
+    def lauf(erlaubt, *, alt=False):
         aufruf = (f"fern_ruhen_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, {ort!r}, "
                   f"ordnerlos_erlaubt={erlaubt!r})")
-        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen")
+        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen", alt=alt)
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
         ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
-        return lauf(True)
+        return lauf(True, alt=_ordnerlos_weg(naht, nr) != "ks-bau")
 
 
 def ruhen(naht, args):
@@ -9045,8 +9045,8 @@ def fern_beenden(naht, args, handgriffe=None):
 
 
 def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur_lesen=False,
-              mitgeschickt=(), vorfahr_pruefen=True):
-    """Fern-Code aus ks-bau (belegter Alt-Ordner: kalter-stern), inklusive Git-Nachlese.
+              mitgeschickt=(), vorfahr_pruefen=True, alt=False):
+    """Fern-Code aus ks-bau (Alt-Ordner/ordnerloser Alt-Weg: kalter-stern), inklusive Git-Nachlese.
 
     Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
@@ -9063,7 +9063,9 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur
                 or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
                 or not isinstance(daten.get("worktrees"), list)):
             raise Abbruch(f"{ort}-Worktree-Liste unvollstaendig; nichts geschlossen oder geraeumt")
-        klon, repo = fern_code_klon(naht, umgebung, nr, daten["worktrees"])
+        klon, repo = fern_code_klon(naht, umgebung, nr, daten["worktrees"], alt=alt)
+        if alt:
+            print(f"HINWEIS: Ticket #{nr} am Rechner {umgebung}: ordnerloser Alt-Weg; Code aus kalter-stern ({klon})", file=sys.stderr)
     except Abbruch as exc:
         raise Abbruch(f"{exc}\nErsatz: am {ort} Orca-Verbindung und Repo-Anmeldung pruefen; "
                       "keinen Code-Klon raten; vor Terminal-Anlage, nichts geaendert") from exc
