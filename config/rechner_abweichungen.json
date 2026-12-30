@@ -137,7 +137,7 @@
       "stand": "stimmt"
     },
     {
-      "fundstelle": ".github/workflows/ks-tests-pc.yml:292,904",
+      "fundstelle": ".github/workflows/ks-tests-pc.yml:312,1024",
       "art": "außerhalb Umfang",
       "grund": "Letztes Glied der Kette `KS_RUNNER_SPERRPFAD > KS_SYSTEM_ORT > fest`; Workflow nicht Teil von RV-3. `tests/test_herzschlag.py:702` hält den Wortlaut fest.",
       "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 21",
