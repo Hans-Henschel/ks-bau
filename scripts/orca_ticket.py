@@ -5790,23 +5790,14 @@ def _praxis_vorfahre(naht, von, bis, *, lesend=False, **kw):
 def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=False, teile):
     """#5826 E1: gueltige Marke wie bisher, sonst lokaler Zweig direkt auf main."""
     fehlt = _PRAXIS_UNLESBAR
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
-    if frisch is not fehlt and marke_commit is not None:
-        auf_main = teile.marke_lesen("Marken-Stand", lambda: _praxis_vorfahre(
-            naht, marke_commit, "origin/main", lesend=lesend), handgriff, lesend=lesend)
-        if auf_main == 128:
-            teile.hinweis(f"Praxis-Lauf: Marken-Commit {marke_commit[:12]} unbekannt; {handgriff}")
-        elif auf_main == 1:
-            teile.hinweis(f"Praxis-Lauf: kein gemergter Ticket-PR und Marken-Stand "
-                          f"{marke_commit[:12]} nicht auf origin/main; {handgriff}")
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
     if verworfen:
         return True, "Praxis-Lauf: Restzweige verworfen; keine Zweig-Landung geprueft"
     if marke_commit is None or teile.hinweise:
-        _seiten_zweige_pruefen(naht, nr, None, handgriff, lesend,
-                              gemergt=False, repo="origin", seite="Code", teile=teile, frisch=frisch)
+        # Den direkten Landungsbeleg vervollstaendigt die zentrale Pflichtliste.
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if not verworfen:
-        zweige = teile.lesen("Code-Zweige", lambda: naht.git(
+        zweige = teile.einmal("Code-Zweige", lambda: naht.git(
             "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.split())
         if zweige is not fehlt:
             for zweig in zweige:
@@ -5825,8 +5816,6 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
                         teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
                                    f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
     if teile.hinweise or teile.fehler:
-        _seiten_zweige_pruefen(naht, nr, None, handgriff, lesend,
-                              gemergt=False, repo="origin", seite="Code", teile=teile, frisch=frisch, namen=zweige)
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if zweige == []:
         return True, "Praxis-Lauf: gruene Marke auf origin/main, nichts gelandet, kein Ticket-Zweig"
@@ -5894,7 +5883,7 @@ _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #
 
 
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
-               *, code_prs, papier_prs, marken, papier_grund, teile):
+               *, code_prs, papier_prs, papier_grund, teile, nie_ordnerlos=False):
     """Code-Leerbeleg, wenn LEER moeglich ist; Quellen je einmal, Zweige einzeln.
 
     Der Aufrufer prueft Papier-Marke und Papier-Seite an ihrer einzigen Stelle.
@@ -5911,8 +5900,8 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     ts = teile.lesen("Import ticket_sitzung", lambda: _praxis_import("ticket_sitzung"))
     ordnerlos = (not code.ticket_ordner or (ts is not fehlt and norm(code.cwd) == norm(
         naht.grundkopie_pfad(ts.WERKZEUG_PROJEKT))))
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main", cwd=code.cwd))
-    zweige = teile.lesen("Code-Zweige", lambda: naht.git(
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", cwd=code.cwd))
+    zweige = teile.einmal("Code-Zweige", lambda: naht.git(
         "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=code.cwd).stdout.split())
     if frisch is not fehlt:
         for zweig in ([] if ordnerlos else ["HEAD"]) + ([] if zweige is fehlt else zweige):
@@ -5946,22 +5935,12 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                                 f"auf origin ist nicht in origin/main belegt; {handgriff}")
                 return None
             teile.fund(teile.lesen("Code-origin-Zweig", remote_pruefen))
-    if code.ticket_ordner:
+    teile.seiten["Code"] = frisch
+    if code.ticket_ordner and not nie_ordnerlos:
         status = teile.lesen("Code-Status", lambda: naht.git(
             "status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip())
         if status is not fehlt and status:
             teile.fund(f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}")
-    # Vor dem LEER-Rueckweg auch vorhandene Marken-Staende melden; eine
-    # leere Landung macht eine unbekannte/fremde Marke nicht unsichtbar.
-    if stand is None and frisch is not fehlt:
-        for art in ("code", "papier"):
-            eigene = [m for m in marken if m[2].get("art") == art]
-            if eigene:
-                commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
-                beleg = teile.marke_lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
-                    naht, commit, "origin/main", lesend=lesend, cwd=code.cwd), handgriff, lesend=lesend)
-                if beleg in (1, 128):
-                    teile.hinweis(f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) nicht auf origin/main belegt; {handgriff}")
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
         if not teile.funde and not teile.fehler and (teile.keine_marke or teile.hinweise or ordnerlos):
@@ -6011,6 +5990,14 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None, *, 
 
 
 def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, *, teile):
+    """Projekt-Seiten je Lauf genau einmal, auch beim zentralen Nachholen."""
+    if "Projekt" not in teile.seiten:
+        teile.seiten["Projekt"] = _projekt_seiten_lesen(
+            naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
+    return teile.seiten["Projekt"]
+
+
+def _projekt_seiten_lesen(naht, nr, handgriff, lesend, marke, marke_zeit, *, teile):
     """Projekt-Marken, Werkstuecke, Antraege und Git bleiben unabhaengige Teile."""
     fehlt = _PRAXIS_UNLESBAR
     ts = teile.lesen("Import ticket_sitzung", lambda: _praxis_import("ticket_sitzung"))
@@ -6083,12 +6070,14 @@ def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, *, t
 def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier", teile,
                           frisch=None, namen=None):
     """Lokale und origin-Zweige jeder Seite; einen vorhandenen Fetch wiederverwenden."""
+    if seite in teile.seiten:
+        return teile.seiten[seite]
     fehlt = _PRAXIS_UNLESBAR
     git_kw = {"cwd": haupt} if haupt is not None else {}
     if frisch is None:
-        frisch = True if lesend else teile.lesen(f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+        frisch = True if lesend else teile.einmal(f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
     if namen is None:
-        namen = teile.lesen(f"{seite}-Zweige", lambda: naht.git(
+        namen = teile.einmal(f"{seite}-Zweige", lambda: naht.git(
             "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **git_kw).stdout.split())
     remote = teile.lesen(f"{seite}-origin-Zweige", lambda: naht.git(
         "ls-remote", "--heads", "origin", f"ticket/{nr}-*", **git_kw).stdout.splitlines())
@@ -6115,6 +6104,7 @@ def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo,
                             f"der {seite}-Zweig {name} traegt einen ungelandeten Commit; {handgriff}")
                 return None
             teile.fund(teile.lesen(f"{seite}-Zweig {name}", zweig_pruefen))
+    teile.seiten[seite] = frisch
     return frisch
 
 
@@ -6127,6 +6117,9 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
     eigen = teile is None
     if eigen:
         teile = _PraxisTeile()
+    elif "Papier-Seite" in teile.seiten:
+        return None
+    teile.seiten["Papier-Seite"] = True
     fehlt = _PRAXIS_UNLESBAR
     repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
     projekte = teile.lesen("Import ticket_sitzung", lambda: (
@@ -6202,6 +6195,14 @@ class _PraxisTeile:
         self.fehler = []
         self.fetch_noetig = False
         self.nur_fetch_ausfaelle = True
+        self.seiten = {}
+        self.quellen = {}
+
+    def einmal(self, name, fn):
+        """Auch ein ausgefallener Quellen-Versuch wird nicht wiederholt."""
+        if name not in self.quellen:
+            self.quellen[name] = self.lesen(name, fn)
+        return self.quellen[name]
 
     def lesen(self, name, fn):
         try:
@@ -6325,6 +6326,25 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if ohne_ordner and code is not None:
         handgriff = f"Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf {nr}, dann " + handgriff
 
+    def urteil(grund):
+        # Eine Pflichtliste fuer jeden Rueckweg, nicht weitere Weg-Sonderfaelle.
+        # Alt: Code und Papier liegen im selben Repo und teilen ihren Zweigbeleg.
+        if not verworfen and not teile.tor_entfallen and (
+                teile.keine_marke or teile.hinweise or teile.fehler or not marken):
+            _seiten_zweige_pruefen(
+                naht, nr, code.cwd if code is not None else None, handgriff, lesend,
+                gemergt=code_prs is not fehlt and bool(code_prs),
+                repo=code.repo if code is not None else "origin", seite="Code", teile=teile)
+            if code is None:
+                teile.seiten["Papier-Seite"] = teile.seiten["Code"]
+            else:
+                _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
+                                     papier_prs=papier_prs, leer=code_prs == [], teile=teile)
+            m = papier if papier is not None else neueste
+            _projekt_seiten_pruefen(naht, nr, handgriff, lesend,
+                                   m[2] if m else None, m[0] if m else None, teile=teile)
+        return teile.urteil(grund)
+
     def kommentare_lesen():
         k = json.loads(naht.gh("issue", "view", nr, "--json", "comments"))["comments"]
         if not isinstance(k, list):
@@ -6416,6 +6436,23 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     neueste = max(marken, key=lambda m: m[:2]) if marken else None
     if neueste is not None:
         teile.hinweis(marke_tor(neueste))
+    # Der Marken-Stand ist unabhaengig von PR-/LEER-/Alt-Wegen. Fetch mit
+    # den folgenden Code-Pruefungen teilen; jede Art nur an dieser Stelle.
+    if marken:
+        git_kw = {"cwd": code.cwd} if code is not None else {}
+        frisch = True if lesend else teile.einmal(
+            "Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+        if frisch is not fehlt:
+            for art in ("code", "papier"):
+                eigene = [m for m in marken if m[2]["art"] == art]
+                if eigene:
+                    commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
+                    beleg = teile.marke_lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
+                        naht, commit, "origin/main", lesend=lesend, **git_kw), handgriff, lesend=lesend)
+                    if beleg in (1, 128):
+                        stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
+                        unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                        teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}")
     if code is None and verworfen and code_prs == [] and landung is None:
         return teile.entfaellt("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
                            + ("weder Marke noch gemergter PR" if not marken
@@ -6445,15 +6482,8 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         m = papier if papier is not None else neueste
         leer = _leer_fall(naht, nr, code, kommentare, landung, m[2] if m else None, handgriff,
                           lesend, m[0] if m else None, code_prs=code_prs, papier_prs=papier_prs,
-                          marken=marken, papier_grund=marke_tor(m, alle_seiten=True) if m else None, teile=teile)
-    # Eine fehlende PR-Liste oder ein frueher LEER-Ruecksprung darf die
-    # unabhaengigen Code-Zweige nicht verdecken. Ein echter LEER-Lauf hat
-    # dieselben Quellen bereits genau einmal gelesen.
-    if code_prs is fehlt and leer is None:
-        _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
-                              handgriff, lesend, gemergt=False,
-                              repo=code.repo if code is not None else "origin",
-                              seite="Code", teile=teile)
+                          papier_grund=marke_tor(m, alle_seiten=True) if m else None, teile=teile,
+                          nie_ordnerlos=nie and ohne_ordner and ohne_zweig)
     if code is not None:
         _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
@@ -6470,7 +6500,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     ordnerlos_offen = (code is not None and ohne_ordner and landung is None
                        and code_prs == [] and papier_prs is fehlt)
     if leer is not None or (leer_moeglich and code_prs is fehlt) or ordnerlos_offen:
-        return teile.urteil(leer[1] if leer is not None and not teile.fehler else handgriff)
+        return urteil(leer[1] if leer is not None and not teile.fehler else handgriff)
 
     if vollstaendig and code_prs is not fehlt and not code_prs and code is not None:
         teile.fund(f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
@@ -6496,7 +6526,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 verworfen=verworfen, teile=teile))
         if ergebnis is not fehlt and not ergebnis[0]:
             teile.fund(ergebnis[1])
-    return teile.urteil(ergebnis[1] if ergebnis is not None and ergebnis is not fehlt and not teile.fehler else handgriff)
+    return urteil(ergebnis[1] if ergebnis is not None and ergebnis is not fehlt and not teile.fehler else handgriff)
 
 
 def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *, verworfen=False, teile):
@@ -6517,13 +6547,8 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
 
     merge = teile.lesen("Code-Merge in Marke", merge_lesen) if lesbare else _PRAXIS_UNLESBAR
     git_kw = {"cwd": code.cwd} if code is not None else {}
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
     if merge is _PRAXIS_UNLESBAR:
-        if not verworfen:
-            _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
-                                  handgriff, lesend, gemergt=True,
-                                  repo=code.repo if code is not None else "origin",
-                                  seite="Code", teile=teile, frisch=frisch)
         return True, handgriff
     if marke is not None:
         beleg = teile.marke_lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
@@ -6533,18 +6558,8 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
         elif beleg == 1:
             teile.hinweis(f"Praxis-Lauf: Marke aelter als Merge oder anderer Verlauf "
                           f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}")
-        if beleg == 0 and frisch is not _PRAXIS_UNLESBAR and not lesend:
-            auf_main = teile.marke_lesen("Code-Marken-Stand", lambda: _praxis_vorfahre(
-                naht, marke["commit"], "origin/main", lesend=lesend, **git_kw), handgriff, lesend=lesend)
-            if auf_main in (1, 128):
-                teile.hinweis(f"Praxis-Lauf: Marken-Commit {marke['commit'][:12]} nicht auf origin/main belegt; {handgriff}")
         if beleg == 0 and not teile.hinweise and not teile.keine_marke and not teile.fehler:
             return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
-    if not verworfen:
-        _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
-                              handgriff, lesend, gemergt=True,
-                              repo=code.repo if code is not None else "origin",
-                              seite="Code", teile=teile, frisch=frisch)
     landung = teile.lesen("Code-Merge auf main", lambda: _praxis_vorfahre(
         naht, merge, "origin/main", lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
     if frisch is not _PRAXIS_UNLESBAR:

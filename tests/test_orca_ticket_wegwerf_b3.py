@@ -214,6 +214,11 @@ def test_e1_r2_wegwerf_hinweis_im_detail(welt, monkeypatch, capsys, status, ausf
     ]
 
     def praxis_gh(*args):
+        # R3: die zentrale Projekt-Seite liest auch im Alt-Weg die Labels.
+        # Fake liefert das echte leere Labels-Schema, keinen state-Platzhalter;
+        # Erwartungen an Raeumen/Ausfall bleiben unveraendert.
+        if args[:2] == ("issue", "view") and args[2] == "2118" and "labels" in args:
+            return json.dumps({"labels": []})
         if args[:2] == ("issue", "view") and args[2] == "2118" and "comments" in args:
             return json.dumps({"comments": kommentare})
         if ausfall and args[:2] == ("pr", "list"):

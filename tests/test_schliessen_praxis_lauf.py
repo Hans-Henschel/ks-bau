@@ -2432,8 +2432,11 @@ def test_e1_nachtrag_hinweis_und_vorschau(welt, monkeypatch, capsys, fall):
     assert run(welt, "--pruefen" if fall == "vorschau" else "--hans-wort", *([] if fall == "vorschau" else ["ja"])) == 0
     text = capsys.readouterr().out
     if fall == "vorschau":
-        assert f"Praxis-Lauf: gruen {COMMIT[:12]}, Merge {MERGE[:12]} enthalten" in text
-        assert "Fetch" not in text and "Hinweis" not in text and welt.effects == []
+        # V7 R3 Punkt 2: auch die Vorschau meldet den unbelegten Marken-Stand;
+        # Merge ist weiter enthalten, kein Fetch und keine Wirkung.
+        assert "Marke lokal nicht pruefbar" in text and "Hinweis" in text
+        assert "gruen" not in text and welt.effects == []
+        assert not any(c[:2] == ("git", "fetch") for c in welt.calls)
     else:
         assert "keine Marke" not in text
         assert all("keine Marke" not in c[-1] for c in welt.effects if c[:3] == ("gh", "issue", "close"))
@@ -2586,3 +2589,169 @@ def test_e1_gemischter_ausfall_ist_keine_fetch_vorschau(tmp_path, monkeypatch, c
     text = capsys.readouterr().out
     assert "papier_prs ausgefallen" in text and "--tickets 2118" not in text
     assert w.effects == [] and w.target.exists() and w.papier.exists()
+
+
+# R3 Wurzel-Fix, notwendigkeit: muss. Vor Aenderung betroffene Dateien:
+# scripts/orca_ticket.py, diese Datei, docs/tech/scripts/11c_8_orca_ticket.md,
+# _runtime/5826/vergleich288.py. Abhaengigkeiten: _PraxisTeile -> Seiten-/Marken-
+# Pruefung -> praxis_lage -> ende/Vorschau/Raeumwege; neue Abhaengigkeiten: leer.
+# Verify RED: Merge-/Alt-Weg uebersehen Projekt-Zweige; LEER mit Landestand
+# verschweigt Marken-Commit; nie begonnener ordnerloser Weg prueft fremden Klon.
+# Wurzel statt Pflaster: ein Register vervollstaendigt unabhaengige Seiten,
+# statt neue Sonderaufrufe je Rueckweg zu verteilen. Keine neuen Grenzen.
+_R3_WEGE = ["alt-pr", "alt-ohne-pr", "ks-bau-pr", "leer-stand",
+            "leer-ohne-stand", "ordnerlos", "liste-ausfall"]
+_R3_SEITEN = ["code-lokal", "code-origin", "papier-lokal", "papier-origin",
+              "projekt-lokal", "projekt-origin"]
+
+
+# Alt-Code ist bereits die Papier-Seite (kalter-stern); ein zweites Papier-
+# Repo daneben gehoert zum ks-bau-Weg, kein moegliches Alt-Paar. Deshalb
+# diese vier Weg/Seiten-Paare explizit ausnehmen, nicht skip/xfail.
+_R3_PAARE = [(weg, seite) for weg in _R3_WEGE for seite in _R3_SEITEN
+             if not (weg.startswith("alt") and seite.startswith("papier"))]
+
+
+@pytest.mark.parametrize("weg,seite", _R3_PAARE)
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot"])
+def test_e1_r3_pflichtseiten_vor_schliessen(tmp_path, monkeypatch, capsys, weg, seite, markenlage):
+    # Faengt: fehlende Seite hinter einem anderen Rueckweg, auch nur auf origin.
+    # Faengt nicht: echte GitHub-Antworten. Ordnerlos kann ein Zweig ohne
+    # Ordner im gemeinsamen Klon bzw. auf origin stehen (Alt-Ausnahmen oben).
+    # Naechster: test_e1_nachtrag_alle_code_zweige prueft nur Code, nicht die
+    # unabhaengige Papier-/Projekt-Seite auf jedem Rueckweg.
+    from test_praxis_tor_fremd_5938 import _Welt
+    from test_wksbau6_b7_u3 import _pr
+    w = _Welt(tmp_path, monkeypatch)
+    (w.werk / ".git").unlink()
+    w.werk.rmdir()
+    w.praxis = [] if markenlage == "fehlt" else [kommentar("ROT")]
+    w.code_prs = [_pr(w.zweig)] if weg in ("alt-pr", "ks-bau-pr") else []
+    w.papier_prs = [_pr(w.zweig)] if weg == "leer-stand" else []
+    if weg == "leer-stand":
+        w.landung("Landestand: code=LEER papier=GELANDET")
+    if weg.startswith("alt"):
+        w.herkunft[ot.norm(w.target)] = "https://github.com/owner/kalter-stern.git"
+        w.ziel = ot.Ziel(w.target, w.zweig)
+        w.papier.rename(tmp_path / "unbeteiligtes-papier")
+        w.p_reg = w.p_branch = False
+    if weg == "ordnerlos":
+        _ordnerlos(w, monkeypatch)
+        w.target.rename(tmp_path / "unbeteiligter-code")
+        w.papier.rename(tmp_path / "unbeteiligtes-papier")
+        w.p_reg = w.klon_wt = w.p_branch = False
+        w.papier_prs = [_pr(w.zweig)]
+        w.landung("Landestand: code=LEER papier=GELANDET")
+    gh, git = w.gh, w.git
+    aktiv = {"an": False}
+    quellen = []
+    sha = "e" * 40
+
+    def gh_seiten(*args):
+        if args[:2] == ("pr", "list"):
+            quellen.append(("gh", args))
+            aktiv["an"] = True
+            if "--repo" not in args:  # Alt-Weg: gh loest im eigenen Repo auf.
+                w.calls.append(("gh", *args))
+                return json.dumps(w.code_prs)
+            if weg == "liste-ausfall" and args[args.index("--repo") + 1].endswith("/ks-bau"):
+                raise ot.Abbruch("Code-Antragsliste ausgefallen")
+        if aktiv["an"] and args[:2] == ("issue", "view") and "labels" in args:
+            quellen.append(("gh", args))
+        return gh(*args)
+
+    def git_seiten(*args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        art = ("projekt" if cwd == w.haupt else "papier" if cwd in (w.papier_haupt, w.papier)
+               else "code")
+        # Vorpruefung bleibt gelandet; der unabhaengige Praxis-Lauf sieht
+        # danach den zusaetzlichen Zweig, wie von einem anderen Rechner.
+        if aktiv["an"] and args[:2] in (("branch", "--list"), ("ls-remote", "--heads"), ("fetch", "origin")):
+            quellen.append((cwd, args))
+        if cwd == w.klon and args == ("status", "--porcelain", "--untracked-files=all"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if aktiv["an"] and art == seite.split("-")[0]:
+            if args[:2] == ("branch", "--list"):
+                return SimpleNamespace(stdout=w.zweig if seite.endswith("lokal") else "", returncode=0)
+            if args[:2] == ("ls-remote", "--heads"):
+                return SimpleNamespace(stdout=f"{sha} refs/heads/{w.zweig}\n" if seite.endswith("origin") else "", returncode=0)
+            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in (w.zweig, sha):
+                return SimpleNamespace(stdout="", returncode=1)
+            if args[:2] == ("rev-list", "--count") and args[2].endswith(w.zweig):
+                return SimpleNamespace(stdout="1\n", returncode=0)
+        if cwd == w.klon and args[:2] == ("rev-list", "--count"):
+            return SimpleNamespace(stdout="0\n", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", gh_seiten)
+    monkeypatch.setattr(w, "git", git_seiten)
+    assert run(w, "--hans-wort", "ja") == 1
+    assert w.state == "OPEN" and w.effects == [] and w.branch
+    assert (weg == "ordnerlos" or (w.entry and w.target.exists()))
+    assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.calls)
+    assert seite.split("-")[0] in capsys.readouterr().err.lower()
+    assert len(quellen) == len(set(quellen)), quellen
+
+
+@pytest.mark.parametrize("art", ["code", "papier"])
+@pytest.mark.parametrize("rc", [1, 128])
+def test_e1_r3_leer_landestand_meldet_markenstand(tmp_path, monkeypatch, capsys, art, rc):
+    # Faengt: LEER mit lesbarem Landestand umgeht Marken-Stand auf origin/main.
+    # Faengt nicht: echte Git-Objekte/GitHub. Naechster:
+    # test_e1_r2_vorhandene_marke_bleibt prueft Status, nicht fremden Commit.
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = [_pr(w.zweig)]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.praxis.append(kommentar(art=art))
+    git, gh = w.git, w.gh
+    gesehen = []
+
+    def git_marke(*args, **kw):
+        if args == ("merge-base", "--is-ancestor", COMMIT, "origin/main"):
+            return SimpleNamespace(stdout="", returncode=rc)
+        if args[:2] == ("cat-file", "-e"):
+            return SimpleNamespace(stdout="", returncode=rc if args[2] == COMMIT + "^{commit}" else 0)
+        return git(*args, **kw)
+
+    def gh_marke(*args):
+        if args[:2] in (("issue", "comment"), ("issue", "close")):
+            gesehen.append(capsys.readouterr().out)
+            assert "nicht auf origin/main belegt" in "".join(gesehen)
+        return gh(*args)
+
+    monkeypatch.setattr(w, "git", git_marke)
+    monkeypatch.setattr(w, "gh", gh_marke)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED"
+    assert "nicht auf origin/main belegt" in next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
+
+
+@pytest.mark.parametrize("status", ["GRUEN", "ROT", None])
+def test_e1_r3_nie_begonnen_mit_marke_ignoriert_klonstatus(tmp_path, monkeypatch, status):
+    # Faengt cr-2: fremde unversionierte Datei im gemeinsamen Klon sperrt nie
+    # begonnene Tickets mit Marke. Faengt nicht: echten Klon/Orca. Naechster:
+    # test_ordnerlos_ohne_belegte_zweigfreiheit_haelt prueft gerade Landestand,
+    # hier fehlen Landung und jeder Antrag/Zweig ausdruecklich.
+    from test_orca_ticket import _ohne_landung_welt
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    _ordnerlos(w, monkeypatch)
+    w.target.rename(tmp_path / "unbeteiligter-code")
+    w.papier.rename(tmp_path / "unbeteiligtes-papier")
+    w.p_reg = w.p_branch = w.klon_wt = w.branch = False
+    w.zweig_im_ordner = False
+    w.marken = ["projekt:ks-bau"]
+    w.praxis = [kommentar(status)] if status else []
+    git = w.git
+    status_aufrufe = []
+
+    def klon_status(*args, **kw):
+        if args == ("status", "--porcelain", "--untracked-files=all") and Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            status_aufrufe.append(args)
+            return SimpleNamespace(stdout="?? fremde-arbeit.txt\n", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", klon_status)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED" and status_aufrufe == []
