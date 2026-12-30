@@ -5590,15 +5590,17 @@ def cmd_check(args, register=None):
                  "text": None, "text_fehler": "%s: %s" % (type(exc).__name__, exc)}
                 for f in papier_fassungen]
         # Audit-Runde 1: der Stand wird HIER ermittelt (beim Festhalten, vor dem
-        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Repo = git-Wurzel
-        # der CWD; fail-open mit lauter Zeile.
+        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Im Audit mit
+        # Werkstueck gilt dessen Repo unabhaengig vom Papier-Ort, sonst die CWD;
+        # fail-open mit lauter Zeile.
         try:
             import langstack_ernte_urteil as _eu_stand  # noqa: PLC0415  (lazy)
-            stand_fuer_ernte = _eu_stand.stand_ermitteln(
-                (Path(args.audit_workspace_root)
-                 if (getattr(args, "pruef_art", "plan") == "audit"
-                     and getattr(args, "audit_workspace_root", None)) else Path.cwd()),
-                papier_pfade=[f["original_pfad"] for f in papier_fassungen])
+            if (getattr(args, "pruef_art", "plan") == "audit"
+                    and getattr(args, "audit_workspace_root", None)):
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(Path(args.audit_workspace_root))
+            else:
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(
+                    Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
         except Exception as exc:
             sys.stderr.write("[gegencheck] Ernte: Stand nicht ermittelt (%s) -- "
                              "unbekannt.\n" % exc)

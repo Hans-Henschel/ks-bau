@@ -361,9 +361,13 @@ def test_6053_auftrag_nennt_regel_ordner(monkeypatch, tmp_path, art, lage):
         assert all(text == referenz for text in gesehen)
 
 
-@pytest.mark.parametrize("art,explizit", [("audit", True), ("audit", False), ("plan", True)])
-def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit):
+@pytest.mark.parametrize("art,explizit,papier_im_repo", [
+    ("audit", True, False), ("audit", False, False), ("plan", True, False),
+    ("audit", True, True)])
+def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit, papier_im_repo):
     """Fehler: Ernte speichert Aufrufer-HEAD statt Werkstueck-HEAD.
+
+    Auftrag im zweiten Repo: Stand wird unbekannt statt Werkstueck-HEAD.
 
     Naechster Test: test_ernte_haken_reicht_papier_text_und_stand_verzeichnis_durch
     prueft den Ernte-Haken, aber keinen abweichenden Audit-Arbeitsbaum.
@@ -393,7 +397,7 @@ def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit):
     akten, ernte = [], []
     monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: akten.append(kw))
     monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: ernte.append(kw))
-    prompt = tmp_path / "auftrag.md"
+    prompt = (aufrufer if papier_im_repo else tmp_path) / "auftrag.md"
     prompt.write_text("Pruefe.\n", encoding="utf-8")
     args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
         timeout=0, pruef_art=art, audit_workspace_root=str(werk) if explizit else None)

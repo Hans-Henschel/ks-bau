@@ -316,8 +316,11 @@ Jeder Haken-Befehl setzt auch `CLAUDE_PROJECT_DIR` auf den Steuerbaum, damit
 Hüllen ihre Skripte nicht im Werkstück suchen; der Treue-Weg bleibt unverändert.
 Fehlende oder unlesbare Steuer-Dateien brechen vor dem Start mit Exit 2 ab;
 unbekannte Kopf-Felder der opencode-Audit-Rolle werden laut abgewiesen.
-Fehlende Kern-Regeldateien nennen ihren Pfad; fehlende `permission`-/`tools`-Blöcke
-nennen Rolle und Block, ebenfalls Exit 2 vor dem Start.
+Fehlende Kern-Regeldateien nennen ihren Pfad und führen zu Exit 2 vor dem Start.
+Bei einer ausdrücklich genannten opencode-Audit-Rolle führen fehlende
+`permission`-/`tools`-Blöcke ebenfalls zu Exit 2 vor dem Start, mit Rolle und Block
+in der Meldung. Die implizite Standard-Rolle ohne diese Blöcke läuft allein mit
+den Rechten aus der `opencode.json` des Steuerbaums.
 Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird keine Rolle geschrieben.
 Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
 `befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
