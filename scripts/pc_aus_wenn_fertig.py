@@ -64,6 +64,9 @@ WEGWERF_ANFANG = ('d--temp-',)
 # starten Wegwerf-Läufe ohne eigenen gegencheck.py-Prozess; sie blockieren, solange sie laufen.
 TOLERANZ = 5  # 5 s · T, M1 0 s + BAUCH-Puffer · spätere Aktivität blockiert.
 PYTEST_ALTER = 90 * 60  # 90 min · P, Lauf K 54–71 min · ältere pytest ignoriert.
+# #6072: P gilt nur für lokale Läufe. Läuft ein GitHub-Runner-Job (Runner.Worker), ist nie ruhig,
+# gleich wie alt; Runner.Listener und RunnerService laufen dauerhaft und zählen nicht.
+RUNNER_JOB = 'runner.worker.exe'
 # Wert · Quelle · Konsequenz: ⚠ BAUCH — die Prozessliste dauert normal Sekunden; 60 s Puffer.
 # Folge bei Überschreitung: Prüfung „nicht ruhig — Prozessliste nicht lesbar (Zeitlimit)“, nie ruhig.
 PROZESS_TIMEOUT = 60  # 60 s · BAUCH · hängende PowerShell-Auswertung bricht ab, statt stumm zu blocken.
@@ -585,6 +588,9 @@ def pruefen(marken_ordner, projekte_ordner, jetzt, naehte, seit=None):
             if not isinstance(name, str) or not name:
                 raise ValueError("Prozessname fehlt")
             pid = prozess.get('ProcessId', '?')
+            if name.lower() == RUNNER_JOB:
+                gruende.append(f"Prüfjob läuft: Runner.Worker PID {pid}")
+                continue
             # Audit R2: Windows-Launcher-Exes starten pytest auch ohne Python-Prozessnamen.
             if name.lower() in ('pytest.exe', 'py.test.exe'):
                 treffer = ['pytest']

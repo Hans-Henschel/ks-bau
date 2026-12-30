@@ -100,6 +100,15 @@ def main_stand(io):
     return main, text, int(match[1])
 
 
+def papierspur_sperren(io):
+    """#6072: Mit `scopes:` in main:.mergify.yml gilt Ruhewert/Burst nicht; nichts schalten."""
+    io.run(["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"])
+    if re.search(r"(?m)^scopes[ \t]*:", io.run(["git", "show", "origin/main:.mergify.yml"])):
+        raise BurstFehler("Papierspur aktiv (scopes: in main:.mergify.yml, #6072): Der Code-Platz ist "
+                          "ueber die Kapazitaet begrenzt, Burst wirkt nicht. Nichts geschaltet; "
+                          "steht KS_TEST_WEG noch auf burst, von Hand zuruecksetzen.")
+
+
 def nur_umstellung_pruefen(io, main, kopf, ziel):
     """Das Pruefweg-Label bekommt nur ein Antrag, der gegenueber der gemeinsamen Basis mit `main` allein die Zeile
     max_parallel_checks in .mergify.yml auf `ziel` stellt; sonst BurstFehler mit Dateiliste."""
@@ -227,6 +236,7 @@ def zweige_abwarten(io):
 def schalten(richtung, io, ort="auto"):
     zwischenstand = "Vorbereitung, keine bestaetigte Schaltung"
     try:
+        papierspur_sperren(io)
         if richtung == "an":
             vorher = variable(io, "KS_TEST_WEG")
             # Ort ZUERST setzen und zuruecklesen: ein Lauf zwischen den Schritten

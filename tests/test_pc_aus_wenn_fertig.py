@@ -103,6 +103,25 @@ def test_beispiel_3_alter_pytest_sichtbar_ignoriert():
     assert '5401 s' in result.hinweise[-1]
 
 
+def runner_prozess(name, age):
+    # Dienst-Prozesse fremder Konten liefern keine Kommandozeile, nur den Namen.
+    p = process(age=age)
+    p.update(Name=name, CommandLine=None, ProcessId=77)
+    return p
+
+
+@pytest.mark.parametrize('age', [60, 3 * pc.PYTEST_ALTER])
+def test_runner_worker_blockiert_unabhaengig_vom_alter(age):
+    result = Fakes(processes=[runner_prozess('Runner.Worker.exe', age)]).check()
+    assert not result.ruhig
+    assert result.gruende == ['Prüfjob läuft: Runner.Worker PID 77']
+
+
+def test_runner_listener_allein_ist_ruhig():
+    processes = [runner_prozess(name, 60) for name in ('Runner.Listener.exe', 'RunnerService.exe')]
+    assert Fakes(processes=processes).check().ruhig
+
+
 @pytest.mark.parametrize('name', ['pytest.exe', 'py.test.exe'])
 @pytest.mark.parametrize('cmd', [None, '', 'unrelated build.py'])
 @pytest.mark.parametrize('age', [60, pc.PYTEST_ALTER])
