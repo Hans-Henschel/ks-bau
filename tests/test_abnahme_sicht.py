@@ -120,7 +120,7 @@ def test_gueltige_abnahme_gibt_frei(repo):
                       f"Ja: „ja“ · 2026-02-02 · Chat ticket-{NR}", "Grund: reine Reparatur"])
     assert pruefen(repo, [kom(ohne)]) is None
     assert pruefen(repo, [kom(zeile(ja="ja, kein Einwand"))]) is None
-    # Verbotene Wendungen zaehlen nur in der Ja-Zeile: Kachel-Namen und Saetze duerfen sie tragen.
+    # Kachel-, Sagt-, Tue- und Laie-Zeilen duerfen die verbotenen Wendungen tragen.
     assert pruefen(repo, [kom(zeile(rest=("Kachel: Halte-Tafel", "Sagt: vorläufig", "Tue: durch die Sitzung",
                                           "Laie: c")))]) is None
     import schliessen_gegenprobe
@@ -141,10 +141,10 @@ def test_mehrere_kacheln_ein_ja(repo):
     kom(zeile(ja="passt so")),
     kom(zeile(ja="Nein, ich sage nicht ja")),
     kom(zeile(ja="jawohl")),
-    # V7: die Wendungen zaehlen nur in der Ja-Zeile (Auftrag Runde 3), darum stehen die Faelle dort.
     kom(zeile(ja="ja, abgenommen durch die Sitzung")),
     kom(zeile(ja="ja, vorläufig")),
     kom(zeile(ja="ja, Halte-Tafel abnahme=aus")),
+    kom(zeile(rest=("abgenommen durch die Sitzung",))),
     kom(zeile(nr="999")),
     kom(zeile(kachel=("Sagt: a",))),
     kom(zeile(nicht="Uhr")),
@@ -155,7 +155,7 @@ def test_mehrere_kacheln_ein_ja(repo):
     kom(zeile(rest=("```",))),
     kom(zeile(rest=("Beispiel ~~~ Form",))),
 ], ids=["alter-stand", "vor-merge", "kein-ja", "verneint", "jawohl", "sitzung", "vorlaeufig", "tafel",
-        "fremde-nummer", "kachel-halb", "nicht-gezeigt", "ohne-foto", "ohne-datum",
+        "sitzung-eigene-zeile", "fremde-nummer","kachel-halb", "nicht-gezeigt", "ohne-foto", "ohne-datum",
         "kachel-leer", "kachel-leer-saetze", "codezaun", "tildenzaun"])
 def test_ungueltige_abnahme_sperrt(repo, kommentar):
     assert "ABNAHME COCKPIT #2118 stand=ks-bau#56" in pruefen(repo, [kommentar])
@@ -226,7 +226,21 @@ def test_ende_sperrt_in_allen_varianten(welt, repo, monkeypatch, capsys, variant
         welt.state = "CLOSED"
         with pytest.raises(Durch):
             ot._verworfen_ohne_ordner_markiert(welt, NR, "ja")
+        # Der Zustand entscheidet, nicht die Marke: geschlossen ohne Marke raeumt ebenso.
+        marke = welt.kommentare.pop()
+        with pytest.raises(Durch):
+            ot._verworfen_ohne_ordner_markiert(welt, NR, "ja")
+        # Ordner noch da: derselbe Zustand entscheidet.
+        monkeypatch.setattr(ot, "pruefen",
+                            lambda *a, **kw: SimpleNamespace(urteil="ungelandet", zustand=welt.state))
+        monkeypatch.setattr(ot, "ordner_sauber_pruefen", durch)
+        ziel = ot.Ziel(welt.target, welt.zweig)
+        with pytest.raises(Durch):
+            ot._verwerfen_markiert(welt, ziel, "ja", [])
         welt.state = "OPEN"
+        with pytest.raises(ot.Abbruch, match="ABNAHME COCKPIT"):
+            ot._verwerfen_markiert(welt, ziel, "ja", [])
+        welt.kommentare.append(marke)
     elif variante == "verworfen":
         frei, grund = ot.praxis_freigabe(welt, NR, ohne_ordner=True, verworfen=True)
         assert frei is False and erwartet in grund
@@ -355,3 +369,21 @@ def test_ausfall_ist_laut(hook, welt, tmp_path, monkeypatch, capsys):
     aus, _ = hook.bericht(capsys, stop_hook_active=False)
     assert aus.get("decision") == "block" and "Abnahme nicht lesbar" in aus["reason"], aus
     assert not hook.writes
+    # Git laeuft in die Zeitgrenze: die Beleg-Pruefung eines Repo-Pfads passt noch in die Frist.
+    takt = [100.0]
+    echt = nachzug.subprocess.run
+
+    def haengt(args, **kw):
+        if args[:2] == ["git", "log"]:
+            takt[0] += kw["timeout"] + 0.1  # 0,1 s Abbruch des Kindprozesses
+            raise subprocess.TimeoutExpired(args, kw["timeout"])
+        if args[:2] == ["git", "cat-file"]:
+            return subprocess.CompletedProcess(args, 0, "blob\n", "")
+        return echt(args, **kw)
+
+    monkeypatch.setattr(nachzug, "_monotonic", lambda: takt[0])
+    monkeypatch.setattr(nachzug.subprocess, "run", haengt)
+    hook.gh_kaputt = False
+    aus, fehler = hook.bericht(capsys, text="FERTIG: Frist\nErgebnis: gebaut\nBefunde: keine\nBelege: docs/a.md")
+    assert aus.get("decision") != "block", aus
+    assert any("Abnahme ungeprüft: TimeoutExpired" in chr(10).join(w) for w in hook.writes), (aus, fehler)

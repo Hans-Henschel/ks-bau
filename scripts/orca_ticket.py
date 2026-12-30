@@ -4256,7 +4256,7 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False
     agenten_aus(naht.orca("agent", "list"), "nichts geschlossen oder geraeumt", lokal=True)
     if not praxis:
         return "Praxis-Tor entfaellt: ruhen schliesst das Ticket nicht"
-    # W17-1: nur die Fortsetzung eines geschlossenen Tickets schaltet die Abnahme ab.
+    # W17-1: nur bei einem geschlossenen Ticket schaltet der Verworfen-Weg die Abnahme ab.
     frei, tor = praxis_freigabe(naht, nr, ohne_ordner=True, verworfen=True,
                                 **({} if abnahme else {"abnahme": False}))
     if not frei:
@@ -4388,8 +4388,8 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
     if pruefziel is None:
         pruefziel = Ziel(Path(eintrag["path"]) if eintrag else None,
                          zweige[0][0] if zweige else f"ticket/{nr}-ordnerlos")
-    # W17-1: geschlossen und als verworfen markiert = nur noch raeumen, wie bei jedem CLOSED-Ticket.
-    tor = verworfen_vorpruefung(naht, pruefziel, nr, daten=daten, abnahme=not fortsetzung)
+    # W17-1: nur ein offenes Ticket braucht die Abnahme; geschlossen = nur noch raeumen.
+    tor = verworfen_vorpruefung(naht, pruefziel, nr, daten=daten, abnahme=zustand == "OPEN")
     st, herkunft = naht.stellung(nr)
     handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
     sicherungen, geschlossen = verworfen_ablegen(naht, nr, zweige, wort, tor,
@@ -4437,7 +4437,7 @@ def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None):
     b = pruefen(naht, ziel, wort, lesend=False, repo_wurzeln=repo_wurzeln)
     if b.urteil != "ungelandet":
         raise Abbruch(f"kein ungelandeter Zweig (Urteil {b.urteil}); --verworfen nicht anwendbar")
-    tor = verworfen_vorpruefung(naht, ziel, ziel.nr)
+    tor = verworfen_vorpruefung(naht, ziel, ziel.nr, abnahme=b.zustand == "OPEN")
     ign, teil = ordner_sauber_pruefen(naht, ziel)
     zweige = _ticket_zweige(naht, ziel.nr)
     handgriff_plan = handgriffe_vorab(naht, ziel.nr, handgriffe, b.stellung) if b.zustand == "OPEN" else None

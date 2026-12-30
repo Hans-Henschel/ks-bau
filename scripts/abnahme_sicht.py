@@ -76,8 +76,9 @@ def _gueltig(kommentar, nr, pr, zeit):
         return False
     if datetime.fromisoformat(kommentar["createdAt"].replace("Z", "+00:00")) <= zeit:
         return False
-    # Nur die Ja-Zeile: Kachel-Namen und Saetze duerfen die Wendungen tragen.
-    if any(wort in _feld(zeilen, "Ja").lower() for wort in _NIE_GUELTIG) or not _ja(zeilen):
+    # Kachel-Namen und Saetze duerfen die Wendungen tragen, alle anderen Zeilen nicht.
+    rest = "\n".join(z for z in zeilen if not z.startswith(("Kachel:", "Sagt:", "Tue:", "Laie:"))).lower()
+    if any(wort in rest for wort in _NIE_GUELTIG) or not _ja(zeilen):
         return False
     if zeilen[0].endswith(" ohne-sicht"):
         return bool(_feld(zeilen, "Grund"))
