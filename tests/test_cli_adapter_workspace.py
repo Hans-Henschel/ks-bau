@@ -169,9 +169,12 @@ def test_6053_opencode_laedt_kernregeln(tmp_path, prompt, monkeypatch, capsys, f
     assert list(werk.iterdir()) == []
 
 
+@pytest.mark.parametrize("standard", [False, True])
 @pytest.mark.parametrize("block", ["permission", "tools"])
-def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, capsys, block):
+def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, capsys, block, standard):
     """Fehler: fehlende Rechte erzeugen nackte KeyError-Meldung ohne Rollenname.
+
+    Das Maschinen-Schild ohne Rechte muss die Steuer-Rechte erben statt Exit 2.
 
     Nachbar test_6053_pruefer_schutz_aus_steuerbaum prueft kaputte/unbekannte
     Koepfe, aber nicht einen lesbaren Kopf ohne einen der Rechte-Bloecke.
@@ -182,18 +185,36 @@ def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, cap
     rollen.mkdir(parents=True)
     rechte = {"tools": "  read: true\n", "permission": "  edit: deny\n"}
     kopf = "".join(k + ":\n" + v for k, v in rechte.items() if k != block)
-    (rollen / "ks-pruefer.md").write_text(
+    name = ca.OC_MASCHINEN_ROLLE if standard else "ks-pruefer"
+    (rollen / (name + ".md")).write_text(
         "---\ndescription: Probe\nmode: all\n" + kopf + "---\nNur lesen.\n", encoding="utf-8")
     (steuer / "opencode.json").write_text(json.dumps({"permission": {"edit": "deny"}}), encoding="utf-8")
     (steuer / "AGENTS.md").write_text("Kern.", encoding="utf-8")
     monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
-    monkeypatch.setattr(ca, "_spawn", lambda *a, **kw: pytest.fail("Kein Modell-Start erlaubt"))
-    rc = ca.cmd_run(_args(prompt, rolle="ks-pruefer", pruef_art="audit",
+    gesehen = []
+    def spawn(argv, stdin_text, timeout, **kw):
+        if not standard:
+            pytest.fail("Kein Modell-Start erlaubt")
+        gesehen.append((argv, kw))
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    rc = ca.cmd_run(_args(prompt, rolle=None if standard else name, pruef_art="audit",
         workspace_root=str(werk), control_root=str(steuer)))
     err = capsys.readouterr().err
-    fehler = next(z for z in err.splitlines() if z.startswith("FEHLER:"))
-    assert rc == ca.EX_USAGE
-    assert "ks-pruefer" in fehler and block in fehler and "fehlt" in fehler
+    if standard:
+        assert rc == ca.EX_OK and len(gesehen) == 1
+        _, kw = gesehen[0]
+        overlay = json.loads(kw["extra_env"][ca.DIENST_SPERRE_ENV])
+        assert overlay["permission"] == {"edit": "deny"}
+        assert "permission" not in overlay["agent"][name]
+        # KS_FAKE_CLI ersetzt argv vollstaendig; Rollenwahl am echten Overlay belegen.
+        assert "Audit-Rolle %s aus Steuerbaum" % name in err
+        assert overlay["agent"][name]["prompt"] == "Nur lesen."
+    else:
+        fehler = next(z for z in err.splitlines() if z.startswith("FEHLER:"))
+        assert rc == ca.EX_USAGE and not gesehen
+        assert name in fehler and block in fehler and "fehlt" in fehler
+    assert list(werk.iterdir()) == []
 
 
 @pytest.mark.parametrize("cli", ["opencode", "pi"])

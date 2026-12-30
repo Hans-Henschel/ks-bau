@@ -1556,7 +1556,7 @@ def test_6053_akte_aus_unterordner(tmp_path, monkeypatch, capsys):
         "--datum", "2026-12-30", "--set", "ticket-7100", "--modell", "probe",
         "--bild", "?", "--grund", "Unterordner-Probe"]) == 0
     assert befunde.AUSFALL == vorher
-    eintraege = list((aufrufer / "docs/befunde/ausfaelle").glob("*.md"))
+    eintraege = list((aufrufer / _ort_wurzeln.REL_BEFUNDE / "ausfaelle").glob("*.md"))
     assert eintraege and all("Unterordner-Probe" in p.read_text(encoding="utf-8")
                              for p in eintraege)
     assert not list((werk / "docs").rglob("ausfaelle/*.md"))
@@ -1611,7 +1611,7 @@ def test_6053_befunde_import_ohne_papierwurzel(tmp_path):
                 "--modell", "probe", "--bild", "?", "--grund", "Import-Probe"]
         assert befunde.main(["--akten-baum", str(steuer)] + args) == 0
         assert any("Import-Probe" in p.read_text(encoding="utf-8")
-                   for p in (steuer / "docs/befunde/ausfaelle").glob("*.md"))
+                   for p in (steuer / wurzeln.REL_BEFUNDE / "ausfaelle").glob("*.md"))
         try:
             befunde.fuege_ausfall(datum="2026-12-30", set_id="ticket-6053",
                 modell="probe", bild="?", grund="ohne Ort")

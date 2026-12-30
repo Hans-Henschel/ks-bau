@@ -2652,7 +2652,7 @@ def _resolve_rolle(name, cwd=None, repo_root=None):
     return name, None
 
 
-def _audit_opencode_rolle(control_root, rolle):
+def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
     """#6053: gemessene Lauf-Konfig, keine Rollenkopie ins Werkstueck."""
     root = Path(control_root)
     config = json.loads((root / "opencode.json").read_text(encoding="utf-8"))
@@ -2669,11 +2669,12 @@ def _audit_opencode_rolle(control_root, rolle):
     if unbekannt:
         raise ValueError("Audit-Rolle mit unbekannten Kopf-Feldern: %s" % ", ".join(sorted(unbekannt)))
     bloecke = _pi_kopf_rechte(teile[1], rolle)
-    for block in ("permission", "tools"):
-        if block not in bloecke:
-            raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, block))
-    rechte = dict(bloecke["permission"])
-    tools = bloecke["tools"]
+    fehlende = [block for block in ("permission", "tools") if block not in bloecke]
+    if fehlende and not maschinen_default:
+        raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, fehlende[0]))
+    # Das Maschinen-Schild ohne eigene Rechte erbt allein die Steuer-Konfig.
+    rechte = {} if fehlende else dict(bloecke["permission"])
+    tools = {} if fehlende else bloecke["tools"]
     if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
         raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
     if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
@@ -2686,7 +2687,9 @@ def _audit_opencode_rolle(control_root, rolle):
     if any(tools.get(t) is False for t in ("write", "edit", "patch", "apply_patch")):
         rechte["edit"] = "deny"
     agent = {"description": kopf["description"], "mode": kopf["mode"],
-             "prompt": teile[2].strip(), "permission": rechte}
+             "prompt": teile[2].strip()}
+    if not fehlende:
+        agent["permission"] = rechte
     if "temperature" in kopf:
         temperatur = json.loads(kopf["temperature"])
         if type(temperatur) not in (int, float):
@@ -6273,7 +6276,8 @@ def cmd_run(args):
                                      "nicht aus dem Werkstueck.\n" % (rolle, lauf_control))
                     if args.cli == "opencode":
                         try:
-                            audit_rollen_overlay = _audit_opencode_rolle(lauf_control, rolle)
+                            audit_rollen_overlay = _audit_opencode_rolle(
+                                lauf_control, rolle, maschinen_default=maschinen_default)
                         except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
                             sys.stderr.write("FEHLER: Audit-Rolle/Steuer-Konfig unlesbar: %s\n" % exc)
                             return EX_USAGE
@@ -6504,10 +6508,13 @@ def cmd_run(args):
     if args.cli == "opencode":
         eltern_gesetzt = DIENST_SPERRE_ENV in os.environ
         try:
-            sperre_env, dienst_sperre = _opencode_dienst_sperre(
-                lauf_control if audit_fremd else ziel,
-                _opencode_global_dir(), eltern_gesetzt,
-                projekt_config_abgeschaltet=audit_fremd)
+            if audit_fremd:
+                sperre_env, dienst_sperre = _opencode_dienst_sperre(
+                    lauf_control, _opencode_global_dir(), eltern_gesetzt,
+                    projekt_config_abgeschaltet=True)
+            else:
+                sperre_env, dienst_sperre = _opencode_dienst_sperre(
+                    ziel, _opencode_global_dir(), eltern_gesetzt)
         except DienstSperreFehler as exc:
             grund = "dienst_sperre: %s" % exc
             sys.stderr.write("FEHLER: %s — opencode wird NICHT gestartet.\n" % grund)
