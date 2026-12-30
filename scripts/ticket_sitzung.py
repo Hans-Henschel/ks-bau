@@ -2759,8 +2759,10 @@ def _fruehere_namen(ordner, basis_sha, pfad, text):
     """Fruehere Pfade von `pfad` aus der Umbenennungs-Kette des Zweigs, je unter der Bedingung des
     Vorgaengers: gleicher Dateiname oder gleiche Ticket-Nummer. Fehler: ValueError."""
     import gate_vorflug
-    p = git("-c", "core.quotePath=false", "log", "-M", "--name-status", "--diff-filter=R",
-            "--format=%x01%H", "%s..HEAD" % basis_sha, cwd=str(ordner), check=False, roh=True)
+    # -l 20000 wie in `_beispiele_verschiebungen` (Quelle dort).
+    p = git("-c", "core.quotePath=false", "log", "-M", "-l", "20000", "--name-status",
+            "--diff-filter=R", "--format=%x01%H", "%s..HEAD" % basis_sha,
+            cwd=str(ordner), check=False, roh=True)
     if p.returncode != 0:
         raise ValueError("Verschiebungs-Verlauf nicht lesbar: %s" % (p.stderr or p.stdout).strip())
     kette, frueher, commit = {pfad}, [], ""
@@ -2834,8 +2836,9 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
     def ist_plan(pfad):
         return os.path.basename(pfad).startswith("BAUPLAN_") and pfad.endswith(".md")
 
-    # Ein inhaltsgleicher Umzug von einem Nicht-Plan auf BAUPLAN_* fehlt im Manifest, ist aber neu.
-    namen = set(plan_namen) | {neu for alt, (neu, _exakt) in umzuege.items() if not ist_plan(alt)}
+    # Inhaltsgleiche Umzuege fehlen im Manifest, koennen hier aber neu sein (Vorgaenger kein Plan oder
+    # fremd): jedes Umzugsziel laeuft durch den Vergleich unten.
+    namen = set(plan_namen) | {neu for neu, _exakt in umzuege.values()}
     import gate_vorflug
     maengel, hinweise, fremde = [], [], {}
     for pfad in sorted(namen):
