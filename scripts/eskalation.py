@@ -1114,8 +1114,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
     Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
-    Nur Bau-Rollen ignorieren wie der alte Bau-Weg benutzte Paare und harte
-    Konto-Ausschluesse bei der Rueckkehrprognose; alle anderen beachten sie.
+    Rueckkehr fuer alle Rollen gleich: je sonst zulaessigem Modell die spaetere
+    Stand-/ausschliessende Merker-Zeit, davon die frueheste. Aufruf-Gedaechtnis
+    bleibt ausgeschlossen; ein leer gemeldetes Konto mit Merker zaehlt mit.
     """
     import modellkarte as mk
     import model_registry as mr
@@ -1134,6 +1135,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     statistik = {}
     pruef_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == PRUEF_FREIGABEN
     bau_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == BAU_FREIGABEN
+    if bau_rolle and ((gesperrte_konten and not konten_hart) or bevorzugte_cli_nicht is not None):
+        raise ValueError("waehle: Bau-Rolle erlaubt weder weiche Konto-Sperren noch bevorzugt andere CLI")
     # Die bestehende Zuordnung ist autoritativ; audit steht vor holdout.
     rollen_arten = [art for art, rolle in gegencheck.LAUF_ROLLE_JE_PRUEF_ART.items()
                    if rolle == lauf_rolle]
@@ -1187,7 +1190,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
 
-    def grund_dagegen(k, *, gedaechtnis=True):
+    def grund_dagegen(k, *, rueckkehr=False):
         c, m = k["cli"], k["model"]
         paar = (c, m)
         start = aufloesen(paar)
@@ -1201,13 +1204,13 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                  freigabe_ausnahme=ausnahme)
         if not urteil.erlaubt:
             return urteil.meldung
-        if zusaetzliche_freigabe is not None and zusaetzliche_freigabe not in karte.get(paar, {}).get("freigabe", ()):
-            return "zusaetzliche Freigabe fehlt: " + zusaetzliche_freigabe
+        if zusaetzliche_freigabe is not None and not zusaetzliche_freigabe.intersection(karte.get(paar, {}).get("freigabe", ())):
+            return "zusaetzliche Freigabe fehlt: " + "/".join(sorted(zusaetzliche_freigabe))
         if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
             return "Modell ausgeschlossen"
-        if gedaechtnis and start in versucht:
+        if start in versucht:
             return "Paar bereits benutzt"
-        if gedaechtnis and konten_hart and k["konto"] in gesperrte_konten:
+        if konten_hart and k["konto"] in gesperrte_konten and not (rueckkehr and k["konto"] in sperren):
             return "Konto im Aufruf ausgeschlossen"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"
@@ -1245,7 +1248,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                     gesehen.add(basis)
                 dedup.append(k)
         geeignet = dedup
-    if bau_rolle or pruef_rolle:
+    if bau_rolle or pruef_rolle or pruef_art == "smoke":
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = []
     for k in geeignet:
@@ -1261,25 +1264,17 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         k["konto"] in sperren or bool(k.get("kontingent_hinten"))))
     bis = None
     if not frei and not dauerhaft:
+        wartend = [(k, None) for k in liste]
+        wartend.extend((dict(cli=c, model=m, familie=fam, konto=gegencheck.konto(m, cli=c)), zeit)
+                       for c, m, fam, zeit in statistik.get("kontingent_leer", ()))
         rueckkehr = []
-        for c, m, fam, zeit in statistik.get("kontingent_leer", ()):
-            k = dict(cli=c, model=m, familie=fam, konto=gegencheck.konto(m, cli=c))
-            if grund_dagegen(k, gedaechtnis=not bau_rolle) is None:
-                merker = (ks.merker_zeit(sperren.get(k["konto"], {}).get("bis"))
-                          if bau_rolle or pruef_art == "smoke" else None)
+        for k, zeit in wartend:
+            if grund_dagegen(k, rueckkehr=True) is None:
+                merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
+                          if k["konto"] in sperren and (bau_rolle or pruef_art == "smoke"
+                              or (konten_hart and k["konto"] in gesperrte_konten)) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
-        if bau_rolle or pruef_art == "smoke":
-            for k in liste:
-                if grund_dagegen(k, gedaechtnis=not bau_rolle) is None and k["konto"] in sperren:
-                    rueckkehr.append(ks.merker_zeit(sperren[k["konto"]]["bis"]))
-        # Kein Kontingent-Vorwand fuer ein nur durch Aufruf-Gedaechtnis
-        # verhindertes Modell auf einem sonst freien Konto.
-        andere_blockade = any(grund_dagegen(k, gedaechtnis=False) is None
-                             and grund_dagegen(k) is not None
-                             and k["konto"] not in sperren
-                             and k["konto"] not in gesperrte_konten for k in liste)
-        if not andere_blockade:
-            bis = ks.zeit_wahl(rueckkehr)
+        bis = ks.zeit_wahl(rueckkehr)
     if frei:
         k = frei[0]
         stufe = regel_denkstufe(k["cli"], k["model"]) if pruef_rolle else None
@@ -1296,7 +1291,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                     stufe, text, tuple(aus), None)
     text = "kein Modell freigegeben oder frei"
     if wunsch is not None:
-        text += "; Wunsch %s/%s wird nicht ersetzt" % wunsch
+        text += "; Wunsch %s/%s wird nicht ersetzt" % tuple(wunsch)
     text = mk.wahl_grund(lauf_rolle, "—", "—", "—", None, freigabe=text,
                          platz=0, gesamt=0, ausgeschlossen=aus)
     return Wahl(None, None, None, None, None, text, tuple(aus), bis)

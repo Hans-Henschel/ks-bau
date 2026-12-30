@@ -25,10 +25,10 @@ PAARE = (("pi", "openai/test-a"), ("opencode", "deepseek/test-b"),
          ("claude", "claude-haiku-999"))
 FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
           "merker", "zuletzt", "karte-unlesbar", "registry-leer",
-          "alle-leer-merker", "hart-konto")
+          "alle-leer-merker", "hart-konto", "alle-nur-merker", "eines-benutzt-eines-leer")
 
 
-@pytest.mark.parametrize("weg", ("bau", "pruefung", "worker", "nachpruefer", "bot-wecker"))
+@pytest.mark.parametrize("weg", ("bau", "pruefung", "smoke", "worker", "nachpruefer", "bot-wecker"))
 @pytest.mark.parametrize("fall", FAELLE)
 def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     karte = {p: dict(freigabe={"bau", "pruefung", "routing", "recon"},
@@ -41,7 +41,7 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
     sperren = {"konto-pi": dict(bis=4102444800, grund="Test", beleg="Test")} if fall == "merker" else {}
-    if fall == "alle-leer-merker":
+    if fall in ("alle-leer-merker", "alle-nur-merker"):
         sperren = {"konto-" + c: dict(bis=jetzt.timestamp() + 3 * 3600) for c, _ in PAARE}
     elif fall == "hart-konto":
         sperren = {"konto-opencode": dict(bis=jetzt.timestamp() + 3600)}
@@ -56,12 +56,14 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return karte
 
     def registry():
-        return [] if fall == "registry-leer" else [dict(cli=c, model=m) for c, m in PAARE]
+        pool = PAARE[:2] if fall == "eines-benutzt-eines-leer" and weg != "bot-wecker" else PAARE
+        return [] if fall == "registry-leer" else [dict(cli=c, model=m) for c, m in pool]
 
     bis = datetime(2030, 1, 1, 3 if fall == "hart-konto" else 1, tzinfo=timezone.utc)
     def bewerten(s, c, m, kto):
         leer = (fall in ("alle-leer", "alle-leer-merker") or fall == "leer-" + c
-                or (fall == "hart-konto" and c != "opencode"))
+                or (fall == "hart-konto" and c != "opencode")
+                or (fall == "eines-benutzt-eines-leer" and c == "opencode"))
         return dict(status="leer" if leer else "ungewiss", bis=bis.isoformat(),
                     konto=kto, quelle="Test", stand=bis.isoformat(), hinten=False)
 
@@ -91,24 +93,29 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return liste
     aussen = SimpleNamespace(routing_freigegebene=mk.routing_freigegebene,
                              kandidaten=worker_kandidaten)
-    rolle = {"bau": "bauer", "pruefung": "pruefer", "worker": "worker",
+    rolle = {"bau": "bauer", "pruefung": "pruefer", "smoke": "smoke", "worker": "worker",
              "nachpruefer": "go_nachpruefung", "bot-wecker": "worker"}[weg]
     kw = dict(kontingent=stand, rotation_pfad=pfad)
     wahl_info = {}
+    benutzt = (PAARE[0],) if fall == "eines-benutzt-eines-leer" else ()
+    pruef_statistik = {}
     if weg == "bau":
         leere_konten = {"konto-opencode"} if fall == "hart-konto" else set()
         alt_fn = lambda: build._waehle_bau_modell(wahl_info=wahl_info,
-                                                  leere_konten=leere_konten)
+                                                  leere_konten=leere_konten, benutzt=benutzt)
         kw.update(erlaubte_programme=build.SCHREIBFAEHIGE_CLIS, zuletzt=zuletzt,
-                  gesperrte_konten=leere_konten, konten_hart=True)
-    elif weg == "pruefung":
+                  gesperrte_konten=leere_konten, konten_hart=True, benutzt=benutzt)
+    elif weg in ("pruefung", "smoke"):
         alt_fn = lambda: gc.kandidaten_pruefer("claude", zuletzt=zuletzt,
-            rotation_pfad=pfad, kontingent=stand, pruef_art="audit")
-        kw.update(pruef_art="audit", zuletzt=zuletzt)
+            rotation_pfad=pfad, kontingent=stand,
+            pruef_art="smoke" if weg == "smoke" else "audit", statistik=pruef_statistik)
+        kw.update(pruef_art="smoke" if weg == "smoke" else "audit", zuletzt=zuletzt)
     elif weg == "worker":
-        alt_fn = lambda: ws.modell_waehlen(aussen)
+        alt_fn = lambda: ws.modell_waehlen(aussen, ausgeschlossen=benutzt)
+        kw.update(benutzt=benutzt)
     elif weg == "nachpruefer":
-        alt_fn = lambda: gn.modell_waehlen("original-fremd")
+        alt_fn = lambda: gn.modell_waehlen("original-fremd", ausgeschlossen={m for _, m in benutzt})
+        kw.update(benutzt=benutzt)
         familie["original-fremd"] = "google"
         kw.update(ausschluss_familien=("google",), pruef_art="go_nachpruefung")
     else:
@@ -119,13 +126,18 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     start = perf_counter()
     try:
         alt = alt_fn()
-        if weg == "pruefung":
+        if weg in ("pruefung", "smoke"):
+            if not alt:
+                zeit = ks.frueheste_rueckkehr(
+                    pruef_statistik.get("kontingent_leer", []) +
+                    pruef_statistik.get("kontingent_ausgeschlossen", []), lambda e: True)
+                alt_bis = ks.bis_kurz(zeit) if zeit is not None else None
             alt = (alt[0]["cli"], alt[0]["model"]) if alt else None
         elif isinstance(alt, dict):
             alt = (alt["cli"], alt["model"])
     except (ValueError, mk.ModellkarteError, ws.WorkerFehler, wa.WorkerFehler) as exc:
         alt = None
-        if weg == "worker" and "frueheste Rueckkehr " in str(exc):
+        if weg in ("worker", "nachpruefer") and "frueheste Rueckkehr " in str(exc):
             alt_bis = str(exc).split("frueheste Rueckkehr ", 1)[1]
     if weg == "bau":
         alt_bis = wahl_info.get("kontingent_bis")
@@ -139,7 +151,16 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
                     alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
     print("VERGLEICH " + json.dumps(dict(weg=weg, fall=fall, alt=alt, neu=paar,
                     alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer)))
-    if alt_bis is not None:
+    if weg == "bau" and fall in ("alle-nur-merker", "eines-benutzt-eines-leer"):
+        # Plan 4a, erklaerter Unterschied (3), ausdruecklich beide Lagen:
+        # alt schweigt, neu nennt die frueheste tatsaechliche Rueckkehr.
+        assert alt_bis is None
+        erwartet = datetime(2030, 1, 1, 3 if fall == "alle-nur-merker" else 1,
+                             tzinfo=timezone.utc)
+        assert neu.kontingent_bis == erwartet
+        assert neu_bis == ks.bis_kurz(erwartet)
+    else:
+        # Auch eine neu hinzugekommene Zeit ohne alte Zeit ist eine Abweichung.
         assert neu_bis == alt_bis, (weg, fall, alt_bis, neu_bis)
     assert pfad.read_bytes() == vorher
     assert set(tmp_path.iterdir()) == dateien

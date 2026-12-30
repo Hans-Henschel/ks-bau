@@ -139,7 +139,10 @@ def test_rueckkehr_mit_hart_gesperrtem_konto(welt, monkeypatch, mit_stand_leerem
     wahl = es.waehle("bauer", rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in pool], **kw)
     assert wahl.model is None
-    assert wahl.kontingent_bis == frueh
+    # Runde 5, eine Regel: benutzt bleibt draussen; ein leer gemeldetes
+    # Konto mit Merker ist die ausdrueckliche Ausnahme zum Aufruf-Gedaechtnis.
+    erwartet = frueh if gedaechtnis == "konto" else spaet if mit_stand_leerem_konto else None
+    assert wahl.kontingent_bis == erwartet
 
 
 @pytest.mark.parametrize("als_paar", (True, False))
@@ -227,7 +230,8 @@ def test_pruef_art_folgt_der_lauf_rolle(welt, monkeypatch, art, rolle):
 @pytest.mark.parametrize("blockade", ("benutzt", "konto"))
 @pytest.mark.parametrize("merker", (False, True))
 def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merker):
-    # Fund 4: nur der alte Bau-Weg ignoriert Aufruf-Gedaechtnis bei Prognosen.
+    # Runde 5: alle Rollen beachten benutzte Paare; nur ein im Aufruf leer
+    # gemeldetes Konto mit Merker darf in der Rueckkehr-Prognose mitzaehlen.
     paare, _, pfad = welt
     jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
     reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
@@ -243,7 +247,80 @@ def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merke
     wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])], **kw)
     assert wahl.model is None
-    assert wahl.kontingent_bis == (reset if rolle == "bauer" else None)
+    assert wahl.kontingent_bis == (reset if blockade == "konto" and merker else None)
+
+
+@pytest.mark.parametrize("rolle", ("bauer", "worker", "pruefer", "smoke"))
+@pytest.mark.parametrize("lage", ("benutzt-und-leer", "alle-nur-merker", "spaetere-merker"))
+def test_rueckkehr_eine_regel(welt, monkeypatch, rolle, lage):
+    # Fund 1: ein benutztes freies Modell darf die Rueckkehr des anderen
+    # nicht verschlucken; ein benutztes Modell selbst zaehlt nie mit.
+    paare, _, pfad = welt
+    jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
+    spaet = datetime(2030, 1, 1, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
+    sperren = {} if lage == "benutzt-und-leer" else {
+        "konto-" + c: dict(bis=spaet.timestamp()) for c, _ in paare[:2]}
+    pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
+        gesperrt=sperren)), encoding="utf-8")
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+        status="leer" if lage == "spaetere-merker" or (
+            lage == "benutzt-und-leer" and c == "opencode") else "ungewiss",
+        bis=reset.isoformat(), konto=k, quelle="Test",
+        stand=jetzt.isoformat(), hinten=False))
+    wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
+        benutzt=(paare[0],) if lage == "benutzt-und-leer" else (),
+        kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in paare[:2]])
+    if lage == "alle-nur-merker" and rolle in ("worker", "pruefer"):
+        assert wahl.model is not None
+        assert wahl.kontingent_bis is None
+    else:
+        assert wahl.model is None
+        assert wahl.kontingent_bis == (reset if lage == "benutzt-und-leer"
+            or rolle in ("worker", "pruefer") else spaet)
+
+
+def test_smoke_dreht_mit(welt):
+    # Fund 2: smoke muss den zuletzt verwendeten Kopf ebenfalls zurueckstellen.
+    paare, _, _ = welt
+    kopf = es.waehle("smoke")
+    wahl = es.waehle("smoke", zuletzt=[pr.schluessel(kopf.cli, kopf.model)])
+    assert (kopf.cli, kopf.model) == paare[0]
+    assert (wahl.cli, wahl.model) == paare[1]
+
+
+def test_wunsch_als_liste_wird_sauber_abgelehnt(welt):
+    # Fund 3: JSON-Listen duerfen beim Ablehnungstext keinen TypeError werfen.
+    paare, _, _ = welt
+    wahl = es.waehle("bauer", wunsch=list(paare[-1]))
+    assert wahl == es.waehle("bauer", wunsch=paare[-1])
+    assert wahl.model is None and "wird nicht ersetzt" in wahl.grund
+
+
+@pytest.mark.parametrize("tokens", ({"bau"}, {"bau-aufsicht"}, {"recon"}))
+def test_zusaetzliche_freigabe_als_menge(welt, tokens):
+    # Fund 4: Holdout braucht recon UND (bau ODER bau-aufsicht).
+    paare, karte, _ = welt
+    karte[paare[0]]["freigabe"] = tokens | {"recon"}
+    wahl = es.waehle("spaeher", wunsch=paare[0],
+        zusaetzliche_freigabe=mk.BAU_FREIGABEN)
+    assert (wahl.model is not None) == bool(tokens & mk.BAU_FREIGABEN)
+    if wahl.model is None:
+        assert "zusaetzliche Freigabe fehlt" in str(wahl.ausgeschlossen)
+
+
+@pytest.mark.parametrize("rolle", ("bauer", "planer", "test-schreiber"))
+@pytest.mark.parametrize("eingabe", ("weiches-konto", "andere-cli"))
+def test_weiche_konten_nur_ausserhalb_bau(welt, rolle, eingabe):
+    # Fund 5: diese Nachpruefer-Eingaben sind beim Bau Aufruf-Fehler,
+    # keine neue Konto-Priorisierung vor der Basismodell-Entdopplung.
+    kw = dict(gesperrte_konten={"konto-pi"}) if eingabe == "weiches-konto" else dict(
+        bevorzugte_cli_nicht="pi")
+    with pytest.raises(ValueError, match="Bau-Rolle"):
+        es.waehle(rolle, **kw)
+    assert es.waehle("go_nachpruefung", **kw).cli == "opencode"
+    assert es.waehle(rolle, gesperrte_konten={"konto-pi"}, konten_hart=True).model
 
 
 def test_rollen_tabelle_vollstaendig():
@@ -387,7 +464,7 @@ def test_filter_familie_basis_konto_und_benutzt(welt):
     assert es.waehle("worker", gesperrte_konten=("konto-pi",)).cli == "opencode"
     assert es.waehle("worker", bevorzugte_cli_nicht="pi").cli == "opencode"
     assert es.waehle("worker", erlaubte_programme=("claude",),
-                      zusaetzliche_freigabe="code-review").model is None
+                      zusaetzliche_freigabe={"code-review"}).model is None
 
 
 def test_kontingent_bis_nur_fuer_zulaessige(welt, monkeypatch):
