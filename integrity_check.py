@@ -226,7 +226,7 @@ def check_pyflakes() -> CategoryResult:
         cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
                                f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
                                f"{grund}; Installation: {installation}"))
-        return cr
+        # Bereits gemeldete harte Funde bleiben auch neben einem Absturz wirksam.
 
     # Parse Ausgabe
     undefined_count = 0
@@ -273,7 +273,7 @@ def check_pyflakes() -> CategoryResult:
                                        line[len(match.group(0)):].strip()))
 
     # Wenn keine undefined-name Fehler und keine anderen Warnungen → OK
-    if undefined_count == 0 and other_count == 0:
+    if undefined_count == 0 and other_count == 0 and cr.ausfall_count == 0:
         cr.ok_count += 1
 
     return cr

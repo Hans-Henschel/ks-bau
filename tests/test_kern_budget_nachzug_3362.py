@@ -103,6 +103,7 @@ def test_a_merge_von_main_in_zweig_ohne_eigene_agents_aenderung_blockt_nicht(tmp
     _git(repo, "checkout", "-q", "ticket/x")
     r = _git(repo, "merge", "--no-edit", "origin/main", check=False)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert "Sperrklinke" not in r.stderr
     assert "Kern-Budget verletzt" not in r.stderr
     # der Merge hat AGENTS.md wirklich von main uebernommen (Blob-Gleichheit, nicht Checkout-Bytes)
     assert _git(repo, "rev-parse", "HEAD:AGENTS.md").stdout ==         _git(repo, "rev-parse", "origin/main:AGENTS.md").stdout
@@ -121,6 +122,7 @@ def test_a2_nachzug_blockt_auch_nicht_wegen_der_lokalen_codex_datei(tmp_path, mo
     _git(repo, "checkout", "-q", "ticket/x")
     r = _git(repo, "merge", "--no-edit", "origin/main", check=False)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert "Sperrklinke" not in r.stderr
 
 
 def test_b_zweig_vergroessert_agents_md_ohne_go_blockt_mit_go_nicht(tmp_path):
@@ -135,6 +137,7 @@ def test_b_zweig_vergroessert_agents_md_ohne_go_blockt_mit_go_nicht(tmp_path):
     r = _git(repo, "commit", "-q", "-m",
              "waechst\n\nKern-Budget-Go: 2026-12-01 Hans: freigegeben", check=False)
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
 
 
 def test_b2_merge_ergebnis_das_von_main_abweicht_und_waechst_blockt_weiter(tmp_path):
@@ -176,7 +179,8 @@ def test_c_zwischenstand_eines_gemergten_zweigs_setzt_keinen_tiefststand(tmp_pat
     _schreibe(repo, 29500, "q")
     r = _git(repo, "commit", "-q", "-m", "gleich gross, anderer Inhalt", check=False)
     assert r.returncode == 0, r.stderr
-    # und echtes Wachstum ueber den gelandeten Stand blockt weiter
+    assert "Sperrklinke" not in r.stderr
+    # und echtes Wachstum ueber den gelandeten Stand meldet weiter
     _schreibe(repo, 29524, "q")
     r = _git(repo, "commit", "-q", "-m", "+24 B", check=False)
     # W13-C1c E3, C3, Hans 2026-12-29: Landungsstand bleibt Messbasis, kein Block.
@@ -201,6 +205,7 @@ def test_d_freigabe_im_zweig_setzt_sperrklinke_auf_landungsstand_nicht_go_blob(t
     _schreibe(repo, 29500, "q")  # inhaltsaendernd, gleiche Groesse
     r = _git(repo, "commit", "-q", "-m", "gleich gross", check=False)
     assert r.returncode == 0, r.stderr
+    assert "Sperrklinke" not in r.stderr
     _schreibe(repo, 29524, "q")  # Gegenprobe: groesser als der Landungsstand, ohne Go
     r = _git(repo, "commit", "-q", "-m", "+24 B", check=False)
     # W13-C1c E3, C3, Hans 2026-12-29: gleicher Fund, nur Hinweis.
@@ -240,6 +245,7 @@ def test_e_ci_weg_reiner_nachzug_pr_blockt_nicht(tmp_path):
     r = _ci_weg(repo, "origin/main", kopf)
     assert r.returncode == 0, r.stderr
     assert "reiner Nachzug" in r.stderr
+    assert "Sperrklinke" not in r.stderr
 
 
 def test_e_ci_weg_pr_mit_mehr_bytes_ohne_go_blockt_mit_go_nicht(tmp_path):
@@ -255,3 +261,4 @@ def test_e_ci_weg_pr_mit_mehr_bytes_ohne_go_blockt_mit_go_nicht(tmp_path):
     kopf = _git(repo, "rev-parse", "HEAD").stdout.strip()
     r = _ci_weg(repo, "origin/main", kopf)
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)

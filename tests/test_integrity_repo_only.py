@@ -44,6 +44,20 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
     assert ic.print_report([ausfall, hart]) == 1
     assert "SyntaxError" in capsys.readouterr().out
 
+    # W13-C1c E2: Ein Absturz darf bereits ausgegebene harte Funde nicht verschlucken.
+    def crash(argv, **kwargs):
+        return subprocess.CompletedProcess(
+            argv, 1, "probe.py:1:1: undefined name 'fehlt'\n",
+            "Traceback (most recent call last):\nRuntimeError: kaputt\n")
+    monkeypatch.setattr(ic.subprocess, "run", crash)
+    gemischt = ic.check_pyflakes()
+    assert gemischt.fail_count == 1 and gemischt.ausfall_count == 1
+    assert gemischt.ok_count == 0
+    assert ic.print_report([gemischt]) == 1
+    aus = capsys.readouterr().out
+    assert "undefined name 'fehlt'" in aus and "AUSFALL" in aus
+    assert "::warning::" in aus
+
 
 def test_ledger_fund_meldet_ohne_fail(tmp_path, monkeypatch, capsys):
     live = tmp_path / "docs/vorhaben/bench_data/live"

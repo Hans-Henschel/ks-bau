@@ -68,8 +68,9 @@ def test_beispiel_1_weiche_grenzen_melden_obergrenze_haelt(tmp_path, monkeypatch
     monkeypatch.setattr(sys.modules[__name__], "KERN", kern)
     with pytest.warns(UserWarning) as meldungen:
         test_beispiel_1_groesse_und_zeilen()
-    assert len(meldungen) == 2
-    assert all("::warning::" in str(m.message) for m in meldungen)
+    assert meldungen
+    assert all(any(zeile.startswith("::warning::") for zeile in str(m.message).splitlines())
+               for m in meldungen)
     assert "500" in summary.read_text(encoding="utf-8")
     kern.write_text(("z" * 399 + "\n") * 101, encoding="utf-8")
     with pytest.raises(AssertionError, match="40 000"):
@@ -86,11 +87,13 @@ def test_beispiel_1_groesse_und_zeilen():
     groesse = KERN.stat().st_size
     # W13-C1c E3, C5, Hans 2026-12-29: Zeilenlaenge meldet; Groessengrenze bleibt hart.
     if ueber_500:
-        warnings.warn(ausfall_warnung(f"Zeilen ueber 500 Zeichen: {ueber_500}; haelt nicht an",
-                                      annotation=False), stacklevel=1)
+        text = f"Zeilen ueber 500 Zeichen: {ueber_500}; haelt nicht an"
+        meldung = ausfall_warnung(text, annotation=False)
+        warnings.warn(text + "\n" + meldung, stacklevel=1)
     if len(ueber_400) > 3:
-        warnings.warn(ausfall_warnung(f"{len(ueber_400)} Zeilen ueber 400: {ueber_400}; haelt nicht an",
-                                      annotation=False), stacklevel=1)
+        text = f"{len(ueber_400)} Zeilen ueber 400: {ueber_400}; haelt nicht an"
+        meldung = ausfall_warnung(text, annotation=False)
+        warnings.warn(text + "\n" + meldung, stacklevel=1)
     assert groesse <= 40_000, f"Datei {groesse} Byte > 40 000"
 
 

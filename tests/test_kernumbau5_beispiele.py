@@ -110,6 +110,11 @@ def _blocks(findings):
     return [f for f in findings if f[0] == "block"]
 
 
+def _keine_funde(findings):
+    # W13-C1c E3: Freigabe und unveraenderter Bestand bleiben frei von Hinweisen.
+    return not [f for f in findings if f[0] in ("block", "hinweis")]
+
+
 def _hinweise(findings):
     # W13-C1c E3, C3/C5, Hans 2026-12-29: gleicher Fundtext, Hinweis statt Block.
     assert not _blocks(findings), findings
@@ -150,20 +155,20 @@ def test_beispiel_2_nach_kuerzung_300_byte_ohne_ausgleich_lehnt_ab(tmp_path):
     assert _hinweise(_lokal(repo))
     # Gegenprobe: gleicher Stand wie der Tiefststand (Ausgleich) geht durch.
     _stage(repo, 30500)
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def test_beispiel_3_ueber_grenze_nur_mit_go_dann_zaehlt_tiefststand_neu(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30500)  # > Grenze 30000, aber <= 32768 - 0
     assert _hinweise(_lokal(repo)), "ohne Go muss Wachstum sichtbar melden"
-    assert not _blocks(_lokal(repo, nachricht="x\n\n" + GO + "\n")), "mit Go muss er durchgehen"
+    assert _keine_funde(_lokal(repo, nachricht="x\n\n" + GO + "\n")), "mit Go muss er durchgehen"
     # ab dort zaehlt der Tiefststand neu: der Go-Commit ist gelandet (Stand 30500)
     _commit_main(repo, 30500, "anheben\n\n" + GO)
     _stage(repo, 30600)
     assert _hinweise(_lokal(repo)), "nach dem Go gilt 30500 als neuer Tiefststand"
     _stage(repo, 30500)
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def test_beispiel_4_ueber_32768_lehnt_auch_mit_go_ab_lokal_und_ci(tmp_path):
@@ -199,13 +204,14 @@ def test_beispiel_5_mit_go_aber_globale_datei_1000_byte_lehnt_lokal_ab(tmp_path,
     _git(repo, "reset", "-q", "--soft", basis)
     r = _ci(repo, "%s..%s" % (basis, kopf))
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
 
 
 def test_beispiel_6_globale_datei_fehlt_zaehlt_null_und_laeuft_ohne_fehler(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30000)
     findings, _ = kern_budget.pruefe(repo)
-    assert not _blocks(findings)
+    assert _keine_funde(findings)
     assert not [f for f in findings if "Fehler" in f[3] or "Traceback" in f[3]]
     assert kern_budget.global_groesse()[0] == 0
 
@@ -229,9 +235,10 @@ def test_hook_commit_msg_direktaufruf_mit_und_ohne_go(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30500)
     r = _hook(repo, "ohne Freigabe\n")
-    assert r.returncode == 0 and "haelt nicht an" in r.stderr
+    assert r.returncode == 0 and "haelt nicht an" in r.stderr and "Sperrklinke" in r.stderr
     r = _hook(repo, "mit Freigabe\n\n# Kommentarzeile\n" + GO + "\n")
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
     # fehlerhafte Zeile (ohne Datum) hebt nichts an
     r = _hook(repo, "Kern-Budget-Go: bitte\n")
     assert r.returncode == 0 and "Sperrklinke" in r.stderr
@@ -256,8 +263,10 @@ def test_audit_a_kaputte_freigabe_zeile_in_der_historie_setzt_nichts_zurueck(tmp
     assert _hinweise(_lokal(repo)), "kaputte Zeile darf die Sperrklinke nicht neu ansetzen (29000)"
     # Gegenprobe: dieselbe Historie mit formgueltiger Zeile setzt neu an (30500)
     _commit_main(repo, 30600, "ok\n\n" + GO)
-    _stage(repo, 30600)
-    assert not _blocks(_lokal(repo))
+    # Nicht byte-gleich mit main: die Gegenprobe muss die historische Freigabe lesen,
+    # statt schon durch den reinen Nachzug entlastet zu werden (W13-C1c E3).
+    _stage(repo, 30599)
+    assert _keine_funde(_lokal(repo))
 
 
 def test_audit_b_vorhandene_ueberlange_zeile_ein_zweites_mal_wird_gezaehlt(tmp_path):
@@ -280,7 +289,7 @@ def test_audit_b_vorhandene_ueberlange_zeile_ein_zweites_mal_wird_gezaehlt(tmp_p
     # Gegenprobe: unveraenderter Bestand bleibt erlaubt
     (repo / "AGENTS.md").write_text(inhalt(lang_a, lang_b), encoding="utf-8", newline="")
     _git(repo, "add", "AGENTS.md")
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def _historie_beschaedigen(repo):
@@ -339,7 +348,7 @@ def test_audit_3b_500_zeichen_regel_bleibt_bei_historienfehler(tmp_path):
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _stage_text(repo, lang)
     findings, _ = kern_budget.pruefe(repo)
-    assert not _ueberlang_block(findings)
+    assert _keine_funde(findings)
 
 
 def test_audit_3b_500_zeichen_regel_ohne_marker_basis_und_mit_freigabe(tmp_path):
