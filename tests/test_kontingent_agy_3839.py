@@ -31,7 +31,9 @@ _AGY_ERROR_ZEILE = ('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): '
                     + _QUOTA_TEXT + '","status":"RESOURCE_EXHAUSTED",'
                     '"error_code":429,"code_kind":"http","retryable":true,'
                     '"error_id":"e21768e8-a381-4a86-a869-6bc4343c6ed3-1"}')
-_AGY = ("agy", "agy/gemini-4-neon-medium")
+# Hans 2026-12-30 (#6084): Pruef-Fixture folgt Tabelle E, nicht einer festen Stufe;
+# sonst scheitert die Hersteller-/Karten-Attrappe vor der Kontingent-Pruefung.
+_AGY = ("agy", mr.startname("agy/gemini-4-neon-medium", aufgabe="pruefung"))
 _SONNET = ("claude", "claude-sonnet-5-5")
 _SHA = "a" * 40
 

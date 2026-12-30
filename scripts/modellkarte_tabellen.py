@@ -128,6 +128,72 @@ def gemessene_claude_namen(zeilen, tabelle_b):
     return frozenset(namen)
 
 
+def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
+    """Optionale Tabelle E: Startname und Beleg je Abrufname und Aufgabe.
+
+    Die ganze Tabelle wird geprueft, auch wenn gerade keine Ausnahme gebraucht
+    wird. Eine fehlende Tabelle oder Zeile bedeutet keine Umschreibung.
+    """
+    anfaenge = [i for i, z in enumerate(zeilen)
+                if re.fullmatch(r"## Tabelle E(?: — .+)?", z)]
+    koepfe = [i for i, z in enumerate(zeilen)
+              if "|" in z and _split_zeile(z)[:2] == ["basismodell", "aufgabe"]]
+    if not anfaenge:
+        if koepfe:
+            raise ModellkarteError("Tabelle E: Header ohne Ueberschrift '## Tabelle E'")
+        return {}
+    if len(anfaenge) != 1:
+        raise ModellkarteError("Tabelle E: mehrfache Ueberschrift")
+    start = anfaenge[0] + 1
+    ende = next((i for i in range(start, len(zeilen))
+                 if zeilen[i].startswith("## ")), len(zeilen))
+    if len(koepfe) != 1 or not start <= koepfe[0] < ende:
+        raise ModellkarteError("Tabelle E: genau ein Aufgaben-Header im Abschnitt E erforderlich")
+    abschnitt = zeilen[start:ende]
+    idx = _finde_header(abschnitt, "basismodell", "aufgabe")
+    if _split_zeile(abschnitt[idx]) != ["basismodell", "aufgabe", "startet_als", "beleg"]:
+        raise ModellkarteError("Tabelle E: erwartet basismodell | aufgabe | startet_als | beleg")
+    tabellenende = idx + 1
+    if tabellenende < len(abschnitt) and _ist_trennzeile(abschnitt[tabellenende]):
+        tabellenende += 1
+    while tabellenende < len(abschnitt) and abschnitt[tabellenende].strip().startswith("|"):
+        tabellenende += 1
+    if any("|" in z for z in abschnitt[:idx] + abschnitt[tabellenende:]):
+        raise ModellkarteError("Tabelle E: Tabellenzeile ausserhalb der einen Tabelle")
+    basis = {s["basismodell"] for s in tabelle_a}
+    gesehen = set()
+    ergebnis = {}
+    for satz in _parse_tabelle(abschnitt, idx):
+        name, aufgabe = satz["basismodell"], satz["aufgabe"]
+        schluessel = (name, aufgabe)
+        if name not in basis or aufgabe != "pruefung":
+            raise ModellkarteError(f"Tabelle E: unbekanntes Basismodell oder Aufgabe: {schluessel}")
+        if schluessel in gesehen or satz["beleg"] in {"", "—"}:
+            raise ModellkarteError(f"Tabelle E: doppelter Schluessel oder fehlender Beleg: {schluessel}")
+        gesehen.add(schluessel)
+        abrufe = [s for s in tabelle_b if s["basismodell"] == name]
+        zielzugaenge = {(s["cli"], s["abo"]) for s in abrufe
+                       if s["model"] == satz["startet_als"]}
+        if not zielzugaenge:
+            raise ModellkarteError(
+                f"Tabelle E: '{satz['startet_als']}' fehlt in Tabelle B fuer '{name}'")
+        # startname() bekommt keinen Zugang: jeder gleich geschriebene Name
+        # muss deshalb in allen seinen Zugaengen sicher umschreibbar sein.
+        umzuschreiben = {s["model"].casefold() for s in abrufe
+                        if (s["cli"], s["abo"]) in zielzugaenge}
+        for abruf in tabelle_b:
+            zugang = (abruf["cli"], abruf["abo"])
+            if abruf["model"].casefold() in umzuschreiben and zugang not in zielzugaenge:
+                raise ModellkarteError(
+                    f"Tabelle E: '{abruf['model']}' kann nicht auf "
+                    f"'{satz['startet_als']}' umgeschrieben werden: "
+                    f"Ziel fehlt im Zugang {zugang}")
+        for abruf in abrufe:
+            if (abruf["cli"], abruf["abo"]) in zielzugaenge:
+                ergebnis[(abruf["model"].casefold(), aufgabe)] = (satz["startet_als"], satz["beleg"])
+    return ergebnis
+
+
 def pruefe_tabellen(zeilen, pfad=None):
     """Gemeinsamer Datenvertrag A/B; ungueltig ist nie eine leere Freigabeliste.
 
@@ -182,6 +248,7 @@ def pruefe_tabellen(zeilen, pfad=None):
         if not any(freigaben(basis[s["basismodell"]]["freigabe"]) for s in b):
             raise ModellkarteError("Abgeleitete Freigabeliste ist leer; kein Abschalten des Filters")
         gemessene_claude_namen(zeilen, b)
+        aufgaben_startnamen(zeilen, a, b)
         return a, b
     except ModellkarteError as exc:
         raise ModellkarteError(f"{ziel}: {exc}") from exc

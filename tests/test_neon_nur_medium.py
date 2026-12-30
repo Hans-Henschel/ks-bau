@@ -1,10 +1,10 @@
-"""#5420: Neon prueft nur noch auf Denkstufe medium, sein Anteil bleibt gleich.
+"""#5420/#6084: Neon nutzt beim Pruefen die Kartenstufe, sein Anteil bleibt gleich.
 
 Naechster vorhandener Test: tests/test_w_agy_neon_reihenfolge.py (Stufen-Namen
 und Karten-Freigaben). Nur diese Datei faengt die Pruefer-WAHL: gestarteter
 Name, Reihum-Vermerk, Override und Ersatz.
 
-Teil 2 (Hans 2026-12-24, "neon soll ueberall auf medium"): Adapter-Eingang,
+Teil 2 (Hans 2026-12-24; Pruef-Ausnahme Hans 2026-12-30): Adapter-Eingang ohne Aufgabe,
 Bauer-Wahl, fester Bau-Weg, Erstwahl im Graph und Fall-Probe. Naechste
 vorhandene Tests dazu: tests/test_w_agy_bau_wie_pi.py (Adapter mit ersetztem
 Prozessstart), tests/test_build_bauschleife.py (Bauer-Wahl und cmd_build).
@@ -78,26 +78,54 @@ def _laeufe(ordner, gesperrt, anzahl=24):
     return paare, vermerke
 
 
+def _pruefkarte_high(tmp_path, monkeypatch):
+    """Feste Test-Kopie statt Abhaengigkeit von der spaeteren Karten-Einstellung."""
+    zeilen = []
+    in_e = False
+    for z in mr._kartentabellen.lese_zeilen():
+        if z.startswith("## "):
+            in_e = z.startswith("## Tabelle E")
+        if not in_e:
+            zeilen.append(z)
+    ohne_e = tmp_path / "karte-ohne-e.md"
+    ohne_e.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+    pruefname = "agy/gemini-4-neon-high"
+    zeilen += ["", "## Tabelle E — Start je Aufgabe", "",
+               "| basismodell | aufgabe | startet_als | beleg |", "|---|---|---|---|",
+               "| Gemini 4 Neon | pruefung | %s | Test #6084 |" % pruefname]
+    kopie = tmp_path / "karte-high.md"
+    kopie.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+    monkeypatch.setattr(mr._kartentabellen, "_REFERENZ_PFAD", str(kopie))
+    monkeypatch.setattr(mr, "_KARTENLISTEN", None)
+    return pruefname, ohne_e
+
+
 def test_auswahl_nur_medium_gleicher_anteil(tmp_path, monkeypatch):
+    # Hans 2026-12-30: Pruef-Start nach Tabelle E, Rotations-Anteil unveraendert.
+    pruefname, ohne_e = _pruefkarte_high(tmp_path, monkeypatch)
     for gesperrt in ("opencode-go", "openai"):
         vor, nach = tmp_path / (gesperrt + "-vor"), tmp_path / (gesperrt + "-nach")
         vor.mkdir()
         nach.mkdir()
         with monkeypatch.context() as m:
             m.setattr(mr, "STARTNAMEN", {}, raising=False)
+            m.setattr(mr._kartentabellen, "_REFERENZ_PFAD", str(ohne_e))
+            m.setattr(mr, "_KARTENLISTEN", None)
             paare_vor, vermerke_vor = _laeufe(vor, gesperrt)
         paare_nach, vermerke_nach = _laeufe(nach, gesperrt)
 
         neon_nach = [m for paar in paare_nach for _c, m in paar if _ist_neon(m)]
         assert neon_nach, "Neon kam nie dran (%s)" % gesperrt
-        assert set(neon_nach) == {_MEDIUM}, gesperrt
+        assert set(neon_nach) == {pruefname}, gesperrt
         assert vermerke_nach == vermerke_vor, gesperrt
-        assert paare_nach == [[(c, _MEDIUM if _ist_neon(m) else m) for c, m in paar]
+        assert paare_nach == [[(c, pruefname if _ist_neon(m) else m) for c, m in paar]
                               for paar in paare_vor], gesperrt
 
 
 def test_nachtrag_haelt_platz(tmp_path, monkeypatch):
-    """Ohne Rueckuebersetzung am Laufende kaeme je Neon-Lauf ein Medium-Eintrag dazu."""
+    """Ohne Rueckuebersetzung am Laufende kaeme ein Pruef-Startname als Platz dazu."""
+    # Hans 2026-12-30: Start nach Tabelle E; low bleibt davon unterscheidbarer Platz.
+    pruefname, _ = _pruefkarte_high(tmp_path, monkeypatch)
     monkeypatch.setattr(gc, "familien_drift_melder", lambda *a, **k: None)
     monkeypatch.setattr(mr, "pruefe_modellname", lambda *a, **k: (True, ""))
 
@@ -111,7 +139,7 @@ def test_nachtrag_haelt_platz(tmp_path, monkeypatch):
     pfad = str(tmp_path / "rotation.json")
     args = types.SimpleNamespace(
         native="claude", prompt_file=str(prompt), effort=None, timeout=5,
-        pruef_art=None, _kandidaten_fn=lambda: _pool(_DEEPSEEK),
+        pruef_art=None, _kandidaten_fn=lambda: [_NEONS[0], _pool(_DEEPSEEK)[-1]],
         _rotation_pfad=pfad)
     ausgabe = io.StringIO()
     with contextlib.redirect_stdout(ausgabe), contextlib.redirect_stderr(io.StringIO()):
@@ -120,15 +148,15 @@ def test_nachtrag_haelt_platz(tmp_path, monkeypatch):
     assert len(json.loads(ausgabe.getvalue())["findings"]) == 2
     vermerk = pr.lies(pfad)["claude"]
     assert len(vermerk) == 2, vermerk
-    assert pr.schluessel("agy", _MEDIUM) not in vermerk, vermerk
+    assert pr.schluessel("agy", pruefname) not in vermerk, vermerk
 
 
-    # Eskalations-Ersatz: Wahl -> Pin -> Lauf. Gezogen ist der Platz neon-high;
-    # genau er (nicht medium) muss am Laufende im Vermerk stehen.
+    # Eskalations-Ersatz: Wahl -> Pin -> Lauf. Gezogen ist der Platz neon-low;
+    # genau er (nicht der Pruef-Startname) muss im Vermerk stehen.
     pfad = str(tmp_path / "rotation-eskalation.json")
     args._rotation_pfad = pfad
     monkeypatch.setattr(pr, "speicher_pfad", lambda: pfad)
-    monkeypatch.setattr(mr, "alle_kandidaten", lambda *a, **k: [dict(_NEONS[2])])
+    monkeypatch.setattr(mr, "alle_kandidaten", lambda *a, **k: [dict(_NEONS[0])])
     monkeypatch.setattr(es, "_zen_reserve_default", lambda: [])
     ((slot, cli, model),) = _eskaliere(_GPT).pruefer_override
     args.pruefer_override = ["%d=%s:%s" % (slot, cli, model),
@@ -137,10 +165,10 @@ def test_nachtrag_haelt_platz(tmp_path, monkeypatch):
     with contextlib.redirect_stdout(ausgabe), contextlib.redirect_stderr(io.StringIO()):
         gc.cmd_check(args)
 
-    assert json.loads(ausgabe.getvalue())["findings"][slot]["model"] == _MEDIUM
+    assert json.loads(ausgabe.getvalue())["findings"][slot]["model"] == pruefname
     vermerk = pr.lies(pfad)["claude"]
-    assert pr.schluessel("agy", _STUFEN[2]) in vermerk, vermerk
-    assert pr.schluessel("agy", _MEDIUM) not in vermerk, vermerk
+    assert pr.schluessel("agy", _STUFEN[0]) in vermerk, vermerk
+    assert pr.schluessel("agy", pruefname) not in vermerk, vermerk
 
 
 def _eskaliere(ausgefallen):
@@ -162,15 +190,17 @@ def _eskaliere(ausgefallen):
     return es.entscheide(stand, bericht, jetzt=1001.0)
 
 
-def test_override_wird_medium(tmp_path):
+def test_override_wird_medium(tmp_path, monkeypatch):
+    # Hans 2026-12-30: Auch ein Override nutzt die Pruef-Zeile aus Tabelle E.
+    pruefname, _ = _pruefkarte_high(tmp_path, monkeypatch)
     meldungen = []
     paar, _quelle, _reserve = gc.waehle_pairing(
         "claude", {0: ("agy", "agy/gemini-4-neon-low")},
         kandidaten_fn=lambda: _pool(_DEEPSEEK), reserve_fn=lambda: [],
         rotation_pfad=str(tmp_path / "rotation.json"), melder=meldungen.append)
 
-    assert paar[0] == ("agy", _MEDIUM)
-    assert any("HINWEIS" in t and "neon-low" in t and _MEDIUM in t
+    assert paar[0] == ("agy", pruefname)
+    assert any("HINWEIS" in t and "neon-low" in t and pruefname in t
                for t in meldungen), meldungen
 
 
@@ -251,7 +281,9 @@ def _pins_festes_paar(bericht, monkeypatch):
 
 @pytest.mark.parametrize("pins_fn", [_pins_denkstufe, _pins_festes_paar])
 def test_wiederholung_haelt_platz(tmp_path, monkeypatch, pins_fn):
-    """Ohne Platz im Befund vermerkt die Wiederholung zusaetzlich neon-medium."""
+    """Ohne Platz im Befund vermerkt die Wiederholung zusaetzlich den Startnamen."""
+    # Hans 2026-12-30: high in Test-Kopie; low als davon verschiedener Platz.
+    pruefname, _ = _pruefkarte_high(tmp_path, monkeypatch)
     monkeypatch.setattr(gc, "familien_drift_melder", lambda *a, **k: None)
     monkeypatch.setattr(mr, "pruefe_modellname", lambda *a, **k: (True, ""))
     monkeypatch.setattr(gc, "run_adapter", lambda cli, model, *a, **k: {
@@ -262,7 +294,7 @@ def test_wiederholung_haelt_platz(tmp_path, monkeypatch, pins_fn):
     pfad = str(tmp_path / "rotation.json")
     args = types.SimpleNamespace(
         native="claude", prompt_file=str(prompt), effort=None, timeout=5,
-        pruef_art=None, _kandidaten_fn=lambda: [_NEONS[2], _pool(_DEEPSEEK)[-1]],
+        pruef_art=None, _kandidaten_fn=lambda: [_NEONS[0], _pool(_DEEPSEEK)[-1]],
         _rotation_pfad=pfad)
 
     def pruefe():
@@ -273,17 +305,17 @@ def test_wiederholung_haelt_platz(tmp_path, monkeypatch, pins_fn):
 
     erst = pruefe()
     vorher = pr.lies(pfad)["claude"]
-    assert pr.schluessel("agy", _STUFEN[2]) in vorher, vorher
+    assert pr.schluessel("agy", _STUFEN[0]) in vorher, vorher
 
     args.pruefer_override = pins_fn(erst, monkeypatch)
     zweit = pruefe()
 
     assert [f["model"] for f in zweit["findings"]] == [f["model"] for f in erst["findings"]]
-    assert _MEDIUM in [f["model"] for f in zweit["findings"]]
+    assert pruefname in [f["model"] for f in zweit["findings"]]
     assert pr.lies(pfad)["claude"] == vorher
 
 
-# --- Teil 2: Neon laeuft ueberall auf medium (Hans 2026-12-24) ------------------
+# --- Teil 2: Ohne Pruef-Aufgabe weiter medium (Hans 2026-12-24/2026-12-30) ------
 
 _NEON_HIGH = "agy/gemini-4-neon-high"
 

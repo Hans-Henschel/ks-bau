@@ -68,7 +68,7 @@ Die weiteren datierten Entscheide stehen in den jeweiligen Basiszeilen.
 
 | basismodell | hersteller | stärke | klein | einsatz_primär | einsatz_zweit | quelle | beleg/ableitung | freigabe |
 |-------------|-----------|--------|-------|----------------|---------------|--------|-----------------|----------|
-| Gemini 4 Neon | google | stark | — | pruefung | recherche | docs/belege/3126_pruefer_messung/agy_ergebnis.md (E4-Tabelle, agy 1.5.22, 2026-12-04); Freigabe Hans 2026-12-03 („neon/agy als Prüfer und für alles andere zulassen“), Ticket #3126 | Set-Entscheid (rückholbar): Stärke stark, nicht frontier — agy-Messung Review Recall/Precision 1.00/1.00, Fang-Quote GO-Neigung 9 von 12 (S4 verfehlt: Wilson-Untergrenze 0,47 gegen geforderte ≥ 0,60; Punkt-Quote 0,75 gegen 0,80), Urteil unklar (S6 nicht messbar); nur über agy, Command-Code-Zugang nicht erlaubt; `pruefung` (plan, audit) nach Hans' Wort 2026-12-04 zur E4-Tabelle trotz Urteil unklar; Treue offen; `bau` nach Bau-Probe 2 (docs/belege/3126_pruefer_messung/bauprobe_neon2_2026-12-07/, agy baut wie pi mit Inline-Satz), Hans-Wort 2026-12-07; Probe lief auf high; Hans 2026-12-24: Neon überall medium, Bau-Probe auf medium = #5420; Freigabe-Verweis: plan,audit: Hans-Wort 2026-12-04 | bau,pruefung,recon,routing |
+| Gemini 4 Neon | google | stark | — | pruefung | recherche | docs/belege/3126_pruefer_messung/agy_ergebnis.md (E4-Tabelle, agy 1.5.22, 2026-12-04); Freigabe Hans 2026-12-03 („neon/agy als Prüfer und für alles andere zulassen“), Ticket #3126 | Set-Entscheid (rückholbar): Stärke stark, nicht frontier — agy-Messung Review Recall/Precision 1.00/1.00, Fang-Quote GO-Neigung 9 von 12 (S4 verfehlt: Wilson-Untergrenze 0,47 gegen geforderte ≥ 0,60; Punkt-Quote 0,75 gegen 0,80), Urteil unklar (S6 nicht messbar); nur über agy, Command-Code-Zugang nicht erlaubt; `pruefung` (plan, audit) nach Hans' Wort 2026-12-04 zur E4-Tabelle trotz Urteil unklar; Treue offen; `bau` nach Bau-Probe 2 (docs/belege/3126_pruefer_messung/bauprobe_neon2_2026-12-07/, agy baut wie pi mit Inline-Satz), Hans-Wort 2026-12-07; Probe lief auf high; Hans 2026-12-24: Neon überall medium, außer beim Prüfen, dort nach Tabelle E (Hans 2026-12-30), Bau-Probe auf medium = #5420; Freigabe-Verweis: plan,audit: Hans-Wort 2026-12-04 | bau,pruefung,recon,routing |
 | Gemini 3.7 Flash | google | stark | — | bau | recherche | https://www.datacamp.com/blog/gemini-3-7-flash (2026-08-18) | 13.08.2026; DeepSWE v1.1 65.3% (von 49.0), FrontierCode 43.6%; ~3x Durchsatz, TTFT 9.83s, günstiger; unabh. Reviews empfehlen es als Default — matcht das frühere Pro-Flaggschiff beim Coding (hochgestuft von leicht-schnell, s. Google-Einordnung) | — |
 | Gemini 3.6 Flash | google | leicht-schnell | — | bau | recherche | https://9to5google.com/2026/08/13/gemini-3-7-flash-launch/ (2026-08-18) | Vorgänger von 3.7 Flash (~Juli 2026), schwächere Coding-Werte (DeepSWE v1.1 49.0%) | — |
 | Gemini 3.5 Flash | google | leicht-schnell | — | recherche | bau | https://en.wikipedia.org/wiki/Google_Gemini (2026-08-18) | ältere Flash-Generation | — |
@@ -137,8 +137,9 @@ Die weiteren datierten Entscheide stehen in den jeweiligen Basiszeilen.
 Spalte `abo` = über welches Abo/Konto der Zugang läuft (abgeleitet aus `cli` + Präfix nach der Logik in
 `scripts/model_registry.py`: `DURCHREICHER = ("opencode","opencode-go","agy","commandcode")` vs. Direkt-Konten
 `openai/`). Abgeschaltete Direkt-Konten sind in `CLI_KONTO_AUSSCHLUSS` eingetragen (Hans 2026-12-01, #3360); ihre Zugänge stehen nicht mehr in Tabelle B. `denkstufe`/`speed_variante` = Modus-Suffixe desselben
-Basismodells (`—` = keiner). Die vier Neon-Stufen sind Rotations-Plätze: überall startet jeder auf
-`agy/gemini-4-neon-medium` (`STARTNAMEN` in `scripts/model_registry.py`, #5420).
+Basismodells (`—` = keiner). Die vier Neon-Stufen sind Rotations-Plätze: ohne Prüf-Aufgabe startet jeder auf
+`agy/gemini-4-neon-medium` (`STARTNAMEN` in `scripts/model_registry.py`, #5420);
+beim Prüfen gilt stattdessen die optionale Aufgaben-Zeile aus Tabelle E.
 
 | cli | model | basismodell | abo | denkstufe | speed_variante | abstellgleis |
 |-----|-------|-------------|-----|-----------|----------------|--------------|
@@ -299,6 +300,16 @@ Die Zeile entfällt, sobald der Katalog den Namen führt. Tabelle D dokumentiert
 |---|---|---|
 | claude-opus-5-6 | 2026-12-21 | #5277 |
 | claude-sonnet-5-6 | 2026-12-21 | #5277 |
+
+## Tabelle E — Start je Aufgabe
+
+Optionale Einstellung, keine Freigabe und keine neue Messung. Ohne passende
+Zeile gilt der bisherige Startname; die Freigabe-Messung für Neon lief auf medium.
+Eine andere gültige Stufe wird nur hier eingetragen, nicht im Code oder als Regel.
+
+| basismodell | aufgabe | startet_als | beleg |
+|---|---|---|---|
+| Gemini 4 Neon | pruefung | agy/gemini-4-neon-high | Hans 2026-12-30; Übergang bis #5540 |
 
 ## Google-Einordnung 2026-08-18 (Hans' Hypothese belegt geprüft)
 
