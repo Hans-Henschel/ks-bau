@@ -6,9 +6,12 @@ Abweichungen: nur D1-Verben; unbestimmbare Ordner laufen durch; keine
 Zeitbudgets oder Laengen-Deckel; vorherige Schreibbefehle aendern das Urteil
 nicht; X/Y-Verlust statt pauschal dirty; einzelne checkout-Datei bleibt frei;
 PowerShell/cmd/Windows-Pfade; deutsche Meldung ohne Stash-Rat; keine CLI/Haken-Huelle.
-Runde 3: Ueberschreiben nur bei echten Dateien/Pfadkonflikten, keine leeren
-oder bloss gleichnamigen Ordner; Git selbst waehlt Glob-/Magic-Pfade aus.
-restore vergleicht Arbeitsdateien auch mit der Quelle; -SW nutzt ohne Quelle HEAD.
+Runde 4: Alle bestimmbaren Ziele vergleichen Arbeitsstand und, nur wenn ersetzt,
+Vormerkung mit dem Ziel; quellgleiche unversionierte Dateien sind kein Verlust.
+Ohne Quelle gelten HEAD bzw. bei Pfaden die Vormerkung; Submodul-Inhalt zaehlt
+nur mit --recurse-submodules oder bei worktree remove. Git waehlt Glob-/Magic-Pfade.
+Quoting/~/, PS-Kurznamen/Kontrollbloecke/CRLF, Bash-Bloecke und echo|bash;
+Pfadvergleich folgt core.ignorecase, diff erzwingt --no-relative.
 Einsetzungen bleiben Argumente, innere Befehle werden getrennt geprueft.
 Ordner, cd-Fehlerzweig und GIT-Merker gelten je Verschachtelung; unset hebt sie auf.
 Heredocs gehoeren zur eigenen Pipeline. PS-Kontrollbloecke, cmd-& und implizites
@@ -158,12 +161,11 @@ def prepare(command: str) -> str:
             i = end + 1
             continue
         if c == '"':
-            nested = '"' in stack[:-1] or (top != '"' and '"' in stack)
             if top == '"':
                 stack.pop()
             else:
                 stack.append('"')
-            out.append('\\"' if nested else '"')
+            out.append('"')
             i += 1
             continue
         elif top == '"':
@@ -172,9 +174,9 @@ def prepare(command: str) -> str:
                 i += 1
                 continue
             if command.startswith("$(", i):
-                stack.append(")")
-                out.append("$(")
-                i += 2
+                end = substitution_end(command, i + 1)
+                out.append(command[i:end])
+                i = end
                 continue
         elif command.startswith("$'", i):
             end = i + 2
@@ -555,6 +557,7 @@ def shell_command_string(argv: list[str]) -> str | None:
 
 def powershell_tokens(command: str) -> list[str]:
     """PS: backslash is literal, backtick escapes, here-strings are data."""
+    command = command.replace("`\r\n", "").replace("`\n", "")
     tokens: list[str] = []
     word: list[str] = []
     i = 0
@@ -566,6 +569,8 @@ def powershell_tokens(command: str) -> list[str]:
 
     while i < len(command):
         c = command[i]
+        if c == "(" and "".join(word).lower() in ("if", "elseif", "while", "for", "foreach", "switch"):
+            flush()
         if command.startswith("$(", i) or (c == "(" and word):
             start = i + 1 if c == "$" else i
             end = substitution_end(command, start)
@@ -668,12 +673,15 @@ def dynamic(word: str) -> bool:
 
 
 def windows_path(path: str) -> str:
+    # Expand only an unquoted leading tilde, then restore all quote markers
+    # before the OS sees the word, including /c and /tmp early returns.
+    path = as_shell_text(os.path.expanduser(path))
     if os.name == "nt" and (path == "/tmp" or path.startswith("/tmp/")):
         return os.path.join(tempfile.gettempdir(), path[5:]).replace("\\", "/")
     match = re.match(r"^/([a-zA-Z])(/.*)$", path)
     if match:
         return match[1].upper() + ":" + match[2]
-    return path.replace("\\", "/").replace(TILDE_MARK, "~")
+    return path.replace("\\", "/")
 
 
 def resolve_dir(base: str | None, target: str | None) -> str | None:
@@ -696,6 +704,7 @@ class Risk:
     force: bool = False
     dry_run: tuple[str, ...] = ()
     error: Exception | None = None
+    recurse: bool = False
 
 
 # Long options are expanded only if unambiguous in this subcommand.
@@ -840,7 +849,8 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
     if inv.has("--help", "-h", "--patch", "-p"):
         return None
     sub = inv.sub
-    target = inv.operands[0] if inv.operands else None
+    target = as_shell_text(inv.operands[0]) if inv.operands else None
+    recurse = inv.has("--recurse-submodules")
     if sub == "worktree":
         operands = inv.operands + inv.after
         if operands[:1] == ["remove"] and len(operands) == 2:
@@ -860,7 +870,7 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
         excludes = ["--exclude=" + value for key, vals in inv.values.items() if key in ("-e", "--exclude") for value in vals]
         return Risk(sub, here, dry_run=("clean", "-n", *flags, *excludes, "--", *paths))
     if sub == "reset":
-        return Risk(sub, here, target=target if target is not None else "HEAD") if inv.has("--hard") else None
+        return Risk(sub, here, target=target if target is not None else "HEAD", recurse=recurse) if inv.has("--hard") else None
     if sub == "restore":
         staged = inv.has("-S", "--staged")
         if staged and not inv.has("-W", "--worktree"):
@@ -871,22 +881,24 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
         source = inv.value("-s", "--source")
         if source is None and staged:
             source = "HEAD"
-        return Risk(sub, here, paths, source, index=staged)
+        return Risk(sub, here, paths, as_shell_text(source) if source is not None else None, index=staged, recurse=recurse)
     forced = inv.has("-f", "--force", "--discard-changes")
     if sub == "switch":
-        return Risk(sub, here, target=target if target is not None else "HEAD") if forced else None
+        return Risk(sub, here, target=target if target is not None else "HEAD", recurse=recurse) if forced else None
     paths = inv.after
     if not paths and inv.operands and not inv.has("-b", "-B", "--orphan"):
         if len(inv.operands) > 1:
             # Deleted tracked paths need not exist on disk. A leading valid ref is
             # the source; otherwise every operand is a path, as in git checkout a b.
-            source = inv.operands[0]
+            source = as_shell_text(inv.operands[0])
             is_ref = dynamic(source) or run_git(here, "rev-parse", "--verify", "--quiet", f"{source}^{{tree}}") is not None
             paths = inv.operands[1:] if is_ref else inv.operands
         else:
-            paths = [p for p in inv.operands if p.startswith(":") or GLOB.search(p) or (dynamic(p) and not forced) or os.path.exists(os.path.join(here, windows_path(p)))]
+            # Without -- a single operand names a ref before it names a path.
+            if run_git(here, "rev-parse", "--verify", "--quiet", f"{target}^{{tree}}") is None:
+                paths = [p for p in inv.operands if p.startswith(":") or GLOB.search(p) or (dynamic(p) and not forced) or os.path.exists(os.path.join(here, windows_path(p)))]
     if paths or inv.has("--pathspec-from-file"):
-        target = next((p for p in inv.operands if p not in paths), None)
+        target = next((as_shell_text(p) for p in inv.operands if p not in paths), None)
         paths = [expanded for path in paths for expanded in brace_paths(path)]
         # Single file intentionally remains free, even a variable standing for it.
         if len(paths) == 1 and not inv.has("--pathspec-from-file"):
@@ -896,8 +908,8 @@ def classify_git(args: list[str], cwd: str | None, raw: list[str], fed: bool = F
         specs = pathspecs(inv, paths)
         if not specs:
             return None
-        return Risk(sub, here, specs, target, index=forced or target is not None)
-    return Risk(sub, here, target=target if target is not None else "HEAD") if forced else None
+        return Risk(sub, here, specs, target, index=target is not None, recurse=recurse)
+    return Risk(sub, here, target=target if target is not None else "HEAD", recurse=recurse) if forced else None
 
 def update_git_env(active: set[str], argv: list[str], shell: str) -> None:
     """Track each persistent repository variable, so unsetting one leaves the others."""
@@ -905,13 +917,17 @@ def update_git_env(active: set[str], argv: list[str], shell: str) -> None:
         return
     if shell == "powershell":
         if argv[0].lower().startswith("$env:"):
-            name = argv[0][5:].partition("=")[0].upper()
+            assignment = "".join(argv).partition("=")
+            name = assignment[0][5:].upper()
             if REPO_VARIABLE.match(name + "="):
-                active.add(name)
+                if assignment[2].lower() in ("", "$null"):
+                    active.discard(name)
+                else:
+                    active.add(name)
         elif command_name(argv[0]) in ("remove-item", "ri"):
             for word in argv[1:]:
                 if word.lower().startswith("env:"):
-                    active.discard(word[4:].upper())
+                    active.discard(word[4:].lstrip("\\/").upper())
         return
     if argv[0] == "unset":
         active.difference_update(argv[1:])
@@ -937,10 +953,13 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
     resume: tuple[str | None, int] | None = None
     ps_control = False
     git_env: set[str] = set()
+    echoed: str | None = None
     for kind, segment in parse(tokenize(as_shell_text(command), shell)):
         if shell == "cmd" and kind == "bg":
             kind = "sep"  # cmd's & is sequencing, never a background cd.
         was_cd, last_cd = last_cd, False
+        if kind not in ("pipe", "cmd"):
+            echoed = None
         if kind == "open":
             stack.append((here, resume, before_cd, git_env.copy(), prev, blocks, ps_control, list(groups)))
             resume, prev = None, None
@@ -966,6 +985,8 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                     here = None
             prev = kind
         elif kind in ("and", "sep", "bg"):
+            if kind == "sep":
+                ps_control = False  # Includes the trailing while (...) of do/while.
             if kind == "bg" and was_cd:
                 here = None
             if resume is not None and len(groups) == resume[1]:
@@ -976,6 +997,7 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
             if shell == "powershell":
                 ps_control = ps_control or first in ("if", "for", "while", "foreach", "switch", "else", "elseif", "try", "catch", "finally", "do")
             else:
+                first = next((w for w in segment.argv if w not in ("do", "then", "else", "!")), "")
                 blocks += first in ("if", "while", "until", "for", "case", "select")
                 blocks = max(0, blocks - (first in ("fi", "done", "esac")))
             raw = segment.argv
@@ -992,6 +1014,9 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                 prev = None
                 continue
             name = command_name(argv[0])
+            incoming, echoed = echoed, printed(name, argv[1:])
+            if name in ("cat", "tee") and segment.piped_in:
+                echoed = incoming
             local_env = any(REPO_VARIABLE.match(word) for word in raw[:len(raw) - len(argv)])
             if name in ("cd", "pushd", "chdir", "set-location", "sl", "push-location"):
                 operands = [p for p in argv[1:] if p.lower() not in ("-l", "-p", "-path", "-literalpath", "--", "/d")]
@@ -1012,7 +1037,9 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                         risks.append(risk)
                 elif name in SHELLS:
                     inner = shell_command_string(argv)
-                    sources = [inner] if inner is not None else segment.herestrings
+                    sources = [inner] if inner is not None else list(segment.herestrings)
+                    if inner is None and segment.piped_in and incoming is not None:
+                        sources.append(incoming)
                     for source in sources:
                         risks += classify(source, where, "bash", depth + 1)
                 elif name in ("pwsh", "powershell", "cmd"):
@@ -1028,6 +1055,15 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                     risks += classify(" ".join(argv[1:]), where, shell, depth + 1)
             prev = None
     return risks
+
+
+def printed(name: str, args: list[str]) -> str | None:
+    """craft's literal echo/printf pipe input; never execute the producer."""
+    if name not in ("echo", "printf"):
+        return None
+    while name == "echo" and args and re.fullmatch(r"-[neE]+", args[0]):
+        args = args[1:]
+    return " ".join(args).replace("\\n", "\n").replace("\\t", "\t")
 
 
 def interpreter_command(argv: list[str]) -> list[str]:
@@ -1047,7 +1083,7 @@ def interpreter_command(argv: list[str]) -> list[str]:
                 return []
             if not lower.startswith("-"):
                 return argv[i:] if name == "powershell" else []
-            if len(lower) > 2 and any(option.startswith(lower) for option in value_options):
+            if lower in ("-ep", "-ex", "-w", "-v", "-wd", "-config") or (len(lower) > 2 and any(option.startswith(lower) for option in value_options)):
                 i += 1
         i += 1
     return []
@@ -1068,8 +1104,9 @@ def run_git(cwd: str, *args: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_files: bool = False, source: str | None = None) -> dict[str, int]:
-    args = ["status", "--porcelain=v1", "-z", "--untracked-files=all" if all_files else "--untracked-files=no"]
+def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_files: bool = False, source: str | None = None, recurse: bool = False) -> dict[str, int]:
+    submodules = "--ignore-submodules=" + ("none" if recurse or all_files else "all")
+    args = ["status", "--porcelain=v1", "-z", submodules, "--untracked-files=all" if all_files else "--untracked-files=no"]
     if all_files:
         args.append("--ignored")
     if paths:
@@ -1079,7 +1116,8 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
         raise RuntimeError("git status fehlgeschlagen")
     counts = {"tracked": 0, "untracked": 0, "ignored": 0, "dirty": 0}
     entries = iter(status.split("\0"))
-    changed: set[str] = set()
+    working: set[str] = set()
+    staged: set[str] = set()
     for entry in entries:
         if not entry:
             continue
@@ -1092,17 +1130,24 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
             counts["dirty"] += 1
             # D alone has no unsaved content; AD/MD still lose the staged content.
             x, y = code
-            if (index and x not in " D") or y not in " D":
-                counts["tracked"] += 1
-                changed.add(entry[3:])
-    if source and not dynamic(source) and changed:
-        # Only a worktree edit that differs from the requested source is lost.
-        difference = run_git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", source, "--", *paths)
-        if difference is not None:
-            counts["tracked"] = len(changed.intersection(difference.split("\0")))
-        elif run_git(cwd, "rev-parse", "--verify", "--quiet", f"{source}^{{tree}}") is not None:
-            raise RuntimeError("git konnte Arbeitsstand nicht mit Quelle vergleichen")
-        # An unresolved source keeps the prior, proven working/index loss check.
+            if index and x not in " D":
+                staged.add(entry[3:])
+            if y not in " D" or (index and x not in " D"):
+                working.add(entry[3:])
+    changed = working | staged
+    if source and not dynamic(source) and changed and run_git(cwd, "rev-parse", "--verify", "--quiet", f"{source}^{{tree}}") is not None:
+        # The same rule for every verb: only unsaved content differing from the
+        # destination is at stake. Deleted copies have no content to lose.
+        flags = ("--no-ext-diff", "--no-textconv", "--no-relative", submodules, "--diff-filter=d", "--name-only", "-z")
+        def differences(cached: bool) -> set[str]:
+            result = run_git(cwd, "diff", *flags, *(["--cached"] if cached else []), source, "--", *paths)
+            if result is None:
+                raise RuntimeError("git konnte Arbeitsstand/Vormerkung nicht mit Quelle vergleichen")
+            return set(result.split("\0"))
+        changed = working.intersection(differences(False))
+        if staged:
+            changed |= staged.intersection(differences(True))
+    counts["tracked"] = len(changed)
     return counts
 
 
@@ -1124,6 +1169,12 @@ def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
     if root is None:
         raise RuntimeError("git Wurzel nicht bestimmbar")
     root = root.strip()
+    setting = git_result(root, "config", "--type=bool", "--get", "core.ignorecase")
+    if setting.returncode not in (0, 1):
+        raise RuntimeError("git konnte core.ignorecase nicht bestimmen")
+    ignorecase = setting.stdout.strip() == "true"
+    def key(path: str) -> str:
+        return path.casefold() if ignorecase else path
     # Summarize irrelevant ignored trees (node_modules etc.), never treat a summary
     # as a lost file. The target paths below decide which disk entries to inspect.
     others = run_git(root, "ls-files", "--others", "--directory", "--no-empty-directory", "--full-name", "-z")
@@ -1131,12 +1182,19 @@ def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
         raise RuntimeError("git konnte unversionierte Dateien nicht bestimmen")
     if not others:
         return 0
-    tree = run_git(cwd, "ls-tree", "-r", "-z", "--name-only", "--full-tree", target)
+    tree = run_git(cwd, "ls-tree", "-r", "-z", "--full-tree", target)
     if tree is None:
         if run_git(cwd, "rev-parse", "--verify", "--quiet", f"{target}^{{tree}}") is None:
             return 0  # Unknown source may be established by an earlier fetch.
         raise RuntimeError("git konnte ueberschriebene Dateien nicht bestimmen")
-    targets = {p for p in tree.split("\0") if p}
+    blobs = {}
+    for entry in tree.split("\0"):
+        if entry:
+            header, path = entry.split("\t", 1)
+            mode, kind, oid = header.split()
+            if kind == "blob":  # A gitlink is not a directory of parent-repo files.
+                blobs[path] = (mode, oid)
+    targets = set(blobs)
     if paths:
         # ls-tree cannot interpret Git's glob/exclude magic. ls-files can select
         # the source tree's paths without modifying the index (--with-tree).
@@ -1145,7 +1203,7 @@ def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
             raise RuntimeError("git konnte Zielpfade nicht auswaehlen")
         targets.intersection_update(selected.split("\0"))
     entries = {p for p in others.split("\0") if p}
-    directories = {p[:-1] for p in entries if p.endswith("/")}
+    directories = {key(p[:-1]) for p in entries if p.endswith("/")}
     files = {p for p in entries if not p.endswith("/") and os.path.lexists(os.path.join(root, p))}
     checked: set[str] = set()
     for target_path in targets:
@@ -1153,7 +1211,7 @@ def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
         parts = target_path.split("/")
         for i in range(1, len(parts) + 1):
             path = "/".join(parts[:i])
-            under_directory = under_directory or path in directories
+            under_directory = under_directory or key(path) in directories
             if not under_directory or path in checked:
                 continue
             checked.add(path)
@@ -1171,7 +1229,24 @@ def overwritten(cwd: str, target: str, paths: Sequence[str] = ()) -> int:
                                 pending.append(child.path)
                             else:
                                 files.add(os.path.relpath(child.path, root).replace("\\", "/"))
-    return overlap_count(files, targets)
+    target_blobs = {key(path): blobs[path] for path in targets}
+    differing = set()
+    for path in files:
+        blob = target_blobs.get(key(path))
+        if blob is not None:
+            mode, oid = blob
+            disk = os.path.join(root, path)
+            if os.path.islink(disk):
+                same = mode == "120000" and run_git(root, "cat-file", "blob", oid) == os.readlink(disk)
+            else:
+                hashed = run_git(root, "hash-object", "--no-filters", "--", path)
+                if hashed is None:
+                    raise RuntimeError("git konnte unversionierten Inhalt nicht vergleichen")
+                same = mode != "120000" and hashed.strip() == oid
+            if same:
+                continue
+        differing.add(key(path))
+    return overlap_count(differing, {key(path) for path in targets})
 
 
 def describe(counts: dict[str, int]) -> str:
@@ -1219,8 +1294,7 @@ def at_stake(risk: Risk) -> tuple[str, str] | None:
             return None
         folders = sum(line.endswith("/") for line in removed)
         return cwd, f"{len(removed) - folders} unversionierte/ignorierte Dateien, {folders} Ordner"
-    source = risk.target if risk.sub == "restore" and not risk.index else None
-    counts = status_counts(cwd, () if risk.sub == "worktree" else risk.paths, risk.index, risk.sub == "worktree", source)
+    counts = status_counts(cwd, () if risk.sub == "worktree" else risk.paths, risk.index, risk.sub == "worktree", risk.target, risk.recurse)
     if risk.sub == "worktree" and not risk.force and (counts["dirty"] or counts["untracked"]):
         return None
     text = describe(counts)

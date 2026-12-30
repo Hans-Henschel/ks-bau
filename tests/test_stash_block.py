@@ -953,6 +953,148 @@ def test_verwerfen_audit2_kein_falscher_alarm(verwerfen_repos, audit2_repos):
     assert failures == [], failures
 
 
+@pytest.fixture(scope="module")
+def audit3_repos(tmp_path_factory, audit2_repos):
+    root = tmp_path_factory.mktemp("audit3~1")
+    base = root / "vorlage"
+    shutil.copytree(audit2_repos["sauber"], base)
+    _schreib(base, "u", "alt\n")
+    _schreib(base, "sub/s", "eins\n")
+    _git(base, "add", "u", "sub/s")
+    _git(base, "commit", "-qm", "vorher")
+    _git(base, "rm", "--cached", "u")
+    _git(base, "commit", "-qm", "ohne u")
+    _git(base, "branch", "docs")
+    (base / "docs").mkdir()
+    _git(base, "checkout", "-qb", "ziel")
+    for name in ("f", "g", "sub/s"):
+        _schreib(base, name, "ziel\n")
+    _git(base, "add", "f", "g", "sub/s")
+    _git(base, "commit", "-qm", "zielinhalt")
+    _git(base, "checkout", "-q", "main")
+    repos = {}
+    for state in ("sauber", "gleich", "indexverlust", "arbeitsverlust", "untrackedgleich", "untrackedverlust", "grossklein", "grosskleindir", "relativ"):
+        repo = root / state
+        shutil.copytree(base, repo)
+        repos[state] = repo
+    for state in ("gleich", "indexverlust", "arbeitsverlust"):
+        for name in ("f", "g", "sub/s"):
+            _schreib(repos[state], name, "eigen\n" if state == "indexverlust" else "ziel\n")
+        _git(repos[state], "add", "f", "g", "sub/s")
+        if state != "gleich":
+            for name in ("f", "g", "sub/s"):
+                _schreib(repos[state], name, "ziel\n" if state == "indexverlust" else "eigen\n")
+    _schreib(repos["untrackedverlust"], "u", "eigen\n")
+    _schreib(repos["grossklein"], "U.PY", "eigen\n")
+    _git(repos["grossklein"], "config", "core.ignorecase", "true")
+    _schreib(repos["grosskleindir"], "IGN/TARGET", "eigen\n")
+    _git(repos["grosskleindir"], "config", "core.ignorecase", "true")
+    _schreib(repos["relativ"], "sub/s", "eigen\n")
+    _git(repos["relativ"], "config", "diff.relative", "true")
+    parent = root / "submodul"
+    shutil.copytree(base, parent)
+    _git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(base), "mod")
+    _git(parent, "commit", "-qam", "submodul")
+    _schreib(parent / "mod", "f", "eigen\n")
+    wt = root / "submodul-wt"
+    _git(parent, "worktree", "add", "-qb", "wt3", str(wt))
+    _git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
+    _schreib(wt / "mod", "f", "eigen\n")
+    repos.update(submodul=parent, wt=wt)
+    before = _abdruck(repos.values())
+    yield repos
+    assert _abdruck(repos.values()) == before, "Audit3-Pruefung hat Repos veraendert"
+
+
+def test_verwerfen_gleicher_zielstand_kein_alarm(verwerfen_repos, audit3_repos):
+    # Verify RED: forced path checkout leaves staged content unchanged.
+    # Nearest: audit2_kein_falscher_alarm only compares restore worktree to HEAD.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    commands = ("git reset --hard ziel", "git checkout -f ziel", "git switch -f ziel",
+                "git checkout ziel -- .", "git restore --source=ziel .", "git restore -SW --source=ziel .")
+    cases = []
+    for state in ("gleich", "indexverlust", "arbeitsverlust"):
+        for command in commands:
+            expected = state != "gleich" and not (state == "indexverlust" and command == "git restore --source=ziel .")
+            cases.append((command, audit3_repos[state], expected))
+    for command in ('git reset --hard "HEAD~1"', 'git checkout -f "HEAD~1"', 'git switch -f "HEAD~1"', 'git checkout "HEAD~1" -- .', 'git restore --source="HEAD~1" .'):
+        cases.append((command, audit3_repos["untrackedgleich"], False))
+    for command in ("git checkout -f .", "git checkout -f -- sub/", "git checkout -f -- ."):
+        cases.append((command, verwerfen_repos["vorgemerkt"][0], False))
+    for command in ("git reset --hard", "git restore .", "git checkout -f", "git switch -f main"):
+        cases.append((command, audit3_repos["submodul"], False))
+    for command in ("git reset --hard --recurse-submodules", "git restore --recurse-submodules ."):
+        cases.append((command, audit3_repos["submodul"], True))
+    parent = audit3_repos["submodul"]
+    cases.append((f'git worktree remove -f "{audit3_repos["wt"].as_posix()}"', parent, True))
+    cases.append(("git checkout docs", audit3_repos["arbeitsverlust"], False))
+    failures = []
+    for command, repo, expected in cases:
+        actual = bool(verwerfen_grund(command, str(repo)))
+        if actual != expected:
+            failures.append((command, repo.name, expected, actual))
+    assert failures == [], failures
+
+
+def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch):
+    # Verify RED: quoted HEAD~1 misses untracked loss; PS -ep hides reset.
+    # Nearest: audit2_durchlaesse covers K1-K9, not L2-L6 spellings/config.
+    from scripts.hooks.checks.git_verwerfen import classify, verwerfen_grund
+    dirty = verwerfen_repos["geaendert"][0]
+    clean = verwerfen_repos["sauber"][0]
+    cases = []
+    for flag, value in (("-ep", "Bypass"), ("-ex", "Bypass"), ("-w", "Hidden"), ("-v", "5.1"), ("-wd", "."), ("-config", "Default")):
+        for host in ("powershell", "pwsh"):
+            cases.append((f'{host} {flag} {value} -Command "git reset --hard"', dirty, "bash"))
+    cases += [
+        (f'out="$(cd "{dirty.as_posix()}" && git reset --hard)"', clean, "bash"),
+        (f'out="$(git -C "{dirty.as_posix()}" reset --hard)"', clean, "bash"),
+        ('git reset --hard "HEAD~1"', audit3_repos["untrackedverlust"], "bash"),
+        ('git restore --source="HEAD~1" .', audit3_repos["untrackedverlust"], "bash"),
+        ('git checkout "HEAD~1" -- .', audit3_repos["untrackedverlust"], "bash"),
+        ('git checkout -f docs', audit3_repos["arbeitsverlust"], "bash"),
+        ('git reset `\r\n --hard', dirty, "powershell"),
+        ('echo "git reset --hard" | bash', dirty, "bash"),
+        ("printf 'git reset --hard\\n' | sh", dirty, "bash"),
+        ('git restore --source=HEAD .', audit3_repos["relativ"] / "sub", "bash"),
+        ('git reset --hard other', audit3_repos["grossklein"], "bash"),
+        ('git reset --hard other', audit3_repos["grosskleindir"], "bash"),
+    ]
+    for unset in (r'Remove-Item Env:\GIT_DIR', '$env:GIT_DIR = $null', '$env:GIT_DIR = ""', "$env:GIT_DIR='' "):
+        cases.append(("$env:GIT_DIR='x'; " + unset + "; git reset --hard", dirty, "powershell"))
+    for keyword in ("if", "foreach", "while", "switch"):
+        cases.append((f'{keyword}($x){{ echo ok }}; cd "{dirty.as_posix()}"; git reset --hard', clean, "powershell"))
+    cases.append((f'do {{ $i++ }} while ($i -lt 3); cd "{dirty.as_posix()}"; git reset --hard', clean, "powershell"))
+    monkeypatch.setenv("HOME", str(dirty.parent))
+    monkeypatch.setenv("USERPROFILE", str(dirty.parent))
+    for command in ("git restore ~/repo/f", "git checkout -- ~/repo/sub"):
+        cases.append((command, dirty, "bash"))
+    tilde_repo = audit3_repos["arbeitsverlust"]
+    short_path = tilde_repo.as_posix()
+    if tilde_repo.drive:
+        short_path = "/" + tilde_repo.drive[0].lower() + short_path[2:]
+    cases.append((f'git -C "{short_path}" reset --hard', clean, "bash"))
+    failures = []
+    for command, folder, shell in cases:
+        if not verwerfen_grund(command, str(folder), shell):
+            failures.append((command, shell))
+    # Existing contract: a conditional cd makes cwd indeterminate, never clean.
+    for block in ("for x in $L; do if a; then b; fi; {cd}; done",
+                  "if a; then if b; then c; fi; {cd}; fi",
+                  "if a; then b; else if c; then d; fi; {cd}; fi"):
+        prefix = block.format(cd=f'cd "{clean.as_posix()}"')
+        command = prefix + '; git reset --hard'
+        if classify(command, str(dirty)):
+            failures.append((command, "conditional cwd falsely known"))
+        if not verwerfen_grund(prefix + f'; cd "{dirty.as_posix()}"; git reset --hard', str(clean)):
+            failures.append((prefix, "known cwd after Bash block missed"))
+    for keyword in ("if", "foreach", "while", "switch"):
+        command = f'{keyword}($x){{ cd "{clean.as_posix()}" }}; git reset --hard'
+        if classify(command, str(dirty), "powershell"):
+            failures.append((command, "PS conditional cwd falsely known"))
+    assert failures == [], failures
+
+
 def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):
     root = Path(__file__).resolve().parents[1]
     monkeypatch.setattr(sys, "path", list(sys.path))
