@@ -246,7 +246,7 @@ def test_runde3_punkt1_jeder_werkzeug_ausfall_ist_5():
     ausfall = ["PRUEF_INFRA_TIMEOUT", "PRUEF_INFRA_FEHLT", "PRUEF_INFRA_LIMIT",
                "PRUEF_INFRA_SERVER", "PRUEF_LEERLAUF", "PRUEF_INFRA_TRANSIENT",
                "PRUEF_INFRA_SONST", "PRUEF_INFRA_ROT_TOR", "PRUEF_ANTWORT_ZU_LANG",
-               "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL"]
+               "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL", "BAU_WERKZEUG_AUSFALL"]
     for name in ausfall:
         anlass = gp._abbruch_anlass(getattr(sit, name).value, "Grenze max_infra_versuche=3 gerissen")
         assert gp.halt_stopp_grund(anlass)[0] == "5", name

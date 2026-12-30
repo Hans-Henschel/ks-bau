@@ -661,7 +661,8 @@ def test_alle_situationen_haben_eine_reaktion():
     assert set(es.REAKTIONEN) == set(S)
     # #4822: 24 = zusaetzlich Modell-Antwort zu lang, ohne Infra-Anrechnung.
     # #4779: Schema erweitert, nicht abgeschwaecht: NACHBAU_LEER kommt hinzu (24 -> 25).
-    assert len(es.REAKTIONEN) == 25
+    # #6048: neue Art explizit mitzaehlen (25 -> 26), keine alte Art entfernt.
+    assert len(es.REAKTIONEN) == 26
 
 
 # =========================================================================== #
@@ -708,6 +709,7 @@ ERWARTETE_REAKTIONEN = {
     S.BAU_KONTINGENT: [("bauen", "modell", "bauer", "kontingent", False)],
     S.BAU_SECRET: [("ende", "keine", "", "", True)],
     S.BAU_MELDUNG: [("ende", "keine", "", "", True)],
+    S.BAU_WERKZEUG_AUSFALL: [("bauen", "keine", "", "infra", False)],
     # #4779: neue Art explizit pruefen; bestehende Reaktionen unveraendert.
     S.NACHBAU_LEER: [("ende", "keine", "", "", False)],
     S.BAU_KEIN_MODELL: [("ende", "keine", "", "", True)],
