@@ -45,7 +45,7 @@ def test_w16_felder_zu_befehl(ab):
     liste = rk.lade_preisliste()
     assert [(a['betrag'], a['ab'], a['bis']) for a in liste['abos']] == [
         (100, None, '2026-12-31'), (120, '2027-01-01', None)]
-    e = args('ende', json.dumps(['Claude', 'A']), '31.01.2027')
+    e = args('ende', 'Claude · A', '31.01.2027')
     assert f.felder_zu_befehl(e) == ['ende', 'Claude', 'A', '2027-01-31']
     n = args('abo', f.NEUER_ANBIETER, 'B', '15', '--neuer-anbieter', 'Beispiel', '--aufladbar')
     assert f.felder_zu_befehl(n) == ['abo', 'Beispiel', 'B', '15', 'neu', 'aufladbar']
@@ -96,7 +96,7 @@ def test_w16_rueckfragen_nein(aktion, capsys):
     elif aktion == 'zukunft':
         argv, wort = ['aufladung', 'Command Code', '25', '--zahltag', '06.01.2027'], 'Zukunft'
     else:
-        argv, wort = ['zurueck', f.letzte_eingabe(vorher)], f.letzte_eingabe(vorher)
+        argv, wort = ['zurueck'], f.letzte_eingabe(vorher)
     texte = []
     assert f.aktion_ausfuehren(args(*argv), vorher, lambda t: (texte.append(t), False)[1]) == 0
     assert wort in texte[0]
@@ -105,19 +105,27 @@ def test_w16_rueckfragen_nein(aktion, capsys):
 
 
 def test_w16_zuruecknehmen(monkeypatch, capsys):
-    # Nachbar: Beispiel12; neu: Formular reicht den gesehenen Zeitstempel durch.
+    # Nachbar: Beispiel12; neu: dasselbe offene Formular, frische Frage und Schloss-Rennen.
     grundlage()
     vorher = rk.lade_preisliste()
-    assert rk.ausfuehren(['aufladung', 'Command Code', HEUTE.isoformat(), '25'])[0] == 0
-    liste = rk.lade_preisliste()
-    a = args('zurueck', f.letzte_eingabe(liste))
-    assert f.aktion_ausfuehren(a, liste, lambda t: True) == 0
+    parser = f.parser_bauen(vorher)
+    a = parser.parse_args(['zurueck'])
+    assert f.aktion_ausfuehren(parser.parse_args(['aufladung', 'Command Code', '25']),
+                             vorher, lambda t: True) == 0
+    fragen = []
+    assert f.aktion_ausfuehren(a, vorher, lambda t: (fragen.append(t), True)[1]) == 0
+    assert '25,00 €' in fragen[0]
     assert rk.lade_preisliste() == vorher
     monkeypatch.setattr(rk, '_jetzt', lambda: '2027-01-05T12:00:00+00:00')
     assert rk.ausfuehren(['aufladung', 'Command Code', HEUTE.isoformat(), '30'])[0] == 0
-    monkeypatch.setattr(f, 'dialog', lambda *a, **k: pytest.fail('Veraltete Ruecknahme darf nicht bestaetigt werden'))
-    assert f.main(['--ignore-gooey', 'zurueck', a.letzte]) == 2
-    assert rk.lade_preisliste()['aufladungen'][0]['betrag'] == 30
+    def fremde_eingabe(text):
+        assert '30,00 €' in text
+        monkeypatch.setattr(rk, '_jetzt', lambda: '2027-01-05T12:01:00+00:00')
+        assert rk.ausfuehren(['aufladung', 'Command Code', HEUTE.isoformat(), '40'])[0] == 0
+        return True
+    monkeypatch.setattr(f, 'dialog', lambda text, **kw: fremde_eingabe(text))
+    assert f.main(['--ignore-gooey', 'zurueck']) == 2
+    assert [z['betrag'] for z in rk.lade_preisliste()['aufladungen']] == [30, 40]
     assert 'Neue letzte Eingabe' in capsys.readouterr().err
 
 
@@ -225,6 +233,97 @@ def test_w16_dialog_versteckte_wurzel(monkeypatch):
     # Fixture sperrt f.dialog; hier gezielt die echte Funktion wieder binden.
     assert DIALOG('Speichern?', frage=True) is False
     assert aufrufe[-1] == 'destroy'
+
+
+def test_w16_formular_frisch(monkeypatch, capsys):
+    # Nachbar: felder_zu_befehl; neu: Seed-Start nach Schreiben, ohne Fenster/Import.
+    import builtins
+    original = builtins.__import__
+    def importieren(name, *a, **k):
+        assert name != 'gooey', 'Seed-Start darf Gooey nicht importieren'
+        return original(name, *a, **k)
+    monkeypatch.setattr(builtins, '__import__', importieren)
+    grundlage()
+    assert f.main(['gooey-seed-ui', '--ignore-gooey']) == 0
+    vorher = json.loads(capsys.readouterr().out)
+    assert f.aktion_ausfuehren(args('abo', f.NEUER_ANBIETER, 'A · B', '15',
+                                  '--neuer-anbieter', 'Beispiel', '--aufladbar'),
+                             rk.lade_preisliste(), lambda t: True) == 0
+    capsys.readouterr()
+    assert f.main(['gooey-seed-ui', '--ignore-gooey']) == 0
+    nachher = json.loads(capsys.readouterr().out)
+    assert 'Beispiel' not in vorher['anbieter']
+    assert 'Beispiel' in nachher['anbieter']
+    assert 'Beispiel' in nachher['aufladbarer_anbieter']
+    assert any('A · B' in wert for wert in nachher['abo'])
+    assert 'Command Code' in nachher['aufladbarer_anbieter']
+    assert f.NEUER_ANBIETER not in nachher['aufladbarer_anbieter']
+    for wert in nachher['abo']:
+        if 'Beispiel' in wert:
+            assert f.felder_zu_befehl(args('ende', wert, '31.01.2027')) == [
+                'ende', 'Beispiel', 'A · B', '2027-01-31']
+
+
+def test_w16_leere_auswahl_bleibt_dynamisch(monkeypatch):
+    # Nachbar: formular_frisch; neu: Gooey macht leere choices sonst zum Textfeld.
+    # Nur die Bibliotheksgrenze ist ersetzt; der echte Fenster-Parser wird gebaut.
+    import argparse
+    import sys
+    class GooeyParser(argparse.ArgumentParser):
+        def add_argument(self, *a, **kw):
+            widget = kw.pop('widget', None)
+            feld = super().add_argument(*a, **kw)
+            feld.widget = widget
+            return feld
+    gebaut = []
+    monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: gebaut.append(p))
+    monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(
+        Gooey=lambda **kw: lambda fn: fn, GooeyParser=GooeyParser))
+    assert f.fenster_starten(rk._leer()) == 0
+    sub = next(a for a in gebaut[0]._actions if a.dest == 'aktion').choices
+    for aktion, feld in [('ende', 'abo'), ('aufladung', 'aufladbarer_anbieter')]:
+        auswahl = next(a for a in sub[aktion]._actions if a.dest == feld)
+        assert auswahl.choices == []
+        assert getattr(auswahl, 'widget', None) == 'Dropdown'
+
+
+def test_w16_lesbare_texte(monkeypatch, capsys):
+    # Nachbar: aufladung_heute; neu: lesbare Fragen, Auswahl, Journal und Ergebnisliste.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-01-05T10:15:00+00:00')
+    grundlage()
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '100'])[0] == 0
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '120', 'ab', '2027-02-01'])[0] == 0
+    # Diese beiden Paare kollidieren bei blindem Verbinden/Splitten mit dem Trenner.
+    for anbieter, name in [('Beispiel · X', 'Y'), ('Beispiel', 'X · Y')]:
+        assert rk.ausfuehren(['abo', anbieter, name, '15', 'neu'])[0] == 0
+    parser = f.parser_bauen(rk.lade_preisliste())
+    ende = next(a for a in parser._actions if a.dest == 'aktion').choices['ende']
+    auswahl = next(a.choices for a in ende._actions if a.dest == 'abo')
+    assert 'Claude · A' in auswahl
+    paare = [f.felder_zu_befehl(args('ende', w, '31.01.2027'))[1:3]
+             for w in auswahl if 'Beispiel' in w]
+    assert sorted(paare) == sorted([['Beispiel · X', 'Y'], ['Beispiel', 'X · Y']])
+    texte = []
+    def ja(text):
+        texte.append(text)
+        return True
+    assert f.aktion_ausfuehren(args('aufladung', 'Command Code', '25'),
+                             rk.lade_preisliste(), ja) == 0
+    letzte = f.letzte_eingabe(rk.lade_preisliste())
+    assert letzte == ('Aufladung Command Code, 25,00 €, Zahltag 05.01.2027, '
+                      'eingetragen am 05.01.2027 um 10:15')
+    aus = capsys.readouterr().out
+    assert 'Claude · A' in aus and '120,00 €' in aus and '01.02.2027' in aus
+    assert '25,00 €' in aus and '05.01.2027' in aus
+    assert f.aktion_ausfuehren(args('abo', 'Claude', 'A', '125', '--ab', '01.03.2027'),
+                             rk.lade_preisliste(), ja) == 0
+    assert '125,00 €' in texte[-1] and '01.03.2027' in texte[-1]
+    assert f.aktion_ausfuehren(args('ende', 'Claude · A', '31.01.2027'),
+                             rk.lade_preisliste(), ja) == 0
+    assert '31.01.2027' in texte[-1]
+    for text in [*texte, *auswahl, letzte, aus, capsys.readouterr().out]:
+        assert not any(zeichen in text for zeichen in ('[', ']', '{', '}'))
+        assert '2027-01-05' not in text
 
 
 DIALOG = f.dialog

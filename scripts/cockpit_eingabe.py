@@ -33,41 +33,110 @@ def datum(wert):
         raise rk.EingabeAbgewiesen('Datum braucht TT.MM.JJJJ oder JJJJ-MM-TT') from exc
 
 
+def deutsches_datum(wert):
+    return date.fromisoformat(wert).strftime('%d.%m.%Y')
+
+
+def euro(wert):
+    return f'{wert:.2f}'.replace('.', ',') + ' €'
+
+
+def abo_anzeige(anbieter, name):
+    # Komponenten mit Trenner/Anfuehrung werden zitiert; keine mehrdeutigen Paare.
+    def teil(wert):
+        if ' · ' in wert or '„' in wert or '“' in wert:
+            return '„' + wert.replace('„', '„„').replace('“', '““') + '“'
+        return wert
+    return teil(anbieter) + ' · ' + teil(name)
+
+
+def befehl_anzeige(befehl):
+    if befehl[0] == 'aufladung':
+        return (f'Aufladung {befehl[1]}, {euro(rk._eingabe_betrag(befehl[3]))}, '
+                f'Zahltag {deutsches_datum(befehl[2])}')
+    if befehl[0] == 'abo':
+        text = f'Abo-Preis {abo_anzeige(befehl[1], befehl[2])}, {euro(rk._eingabe_betrag(befehl[3]))} je Monat'
+        if 'ab' in befehl[4:]:
+            text += ', gilt ab ' + deutsches_datum(befehl[befehl.index('ab', 4) + 1])
+        else:
+            text += ', laufender Preis'
+        if 'aufladbar' in befehl[4:]:
+            text += ', aufladbar'
+        return text
+    if befehl[0] == 'ende':
+        return f'Abo beenden {abo_anzeige(befehl[1], befehl[2])}, letzter Tag {deutsches_datum(befehl[3])}'
+    if befehl[0] == 'kurs':
+        einheit = {'usd-je-eur': 'USD je EUR', 'eur-je-usd': 'EUR je USD'}[befehl[2]]
+        return f'Wechselkurs {befehl[1].replace(".", ",")} {einheit}, vom {deutsches_datum(befehl[3])}'
+    raise rk.EingabeAbgewiesen('Unbekannte Eingabe im Journal')
+
+
 def letzte_eingabe(liste):
     if not liste['journal']:
         return 'Journal ist leer'
     letzte = liste['journal'][-1]
-    return letzte['zeit'] + ' | ' + json.dumps(letzte['eingabe'], ensure_ascii=False)
+    zeit = datetime.fromisoformat(letzte['zeit'])
+    return befehl_anzeige(letzte['eingabe']) + zeit.strftime(', eingetragen am %d.%m.%Y um %H:%M')
 
 
-def parser_bauen(liste, *, kind=False):
-    parser = argparse.ArgumentParser(description='Abo-Preise und Aufladungen pflegen')
-    aktionen = parser.add_subparsers(dest='aktion', required=True)
-    namen = list(dict.fromkeys([*rk.BEKANNTE_ANBIETER,
-                              *(a['anbieter'] for a in liste['abos'])]))
-    abo = aktionen.add_parser('abo', help='Abo-Preis')
-    abo.add_argument('anbieter', choices=[*namen, NEUER_ANBIETER], help='Anbieter')
-    abo.add_argument('name', help='Name des Abos')
-    abo.add_argument('betrag', help='Euro je Monat, ohne Tausenderpunkt')
-    abo.add_argument('--neuer-anbieter', default='', help='Name des neuen Anbieters')
-    abo.add_argument('--ab', default='', help='Gilt ab (TT.MM.JJJJ), leer: laufenden Preis ändern')
-    abo.add_argument('--aufladbar', action='store_true', help='Aufladbar')
-    ende = aktionen.add_parser('ende', help='Abo beenden')
+def auswahlwerte(liste):
     heute = rk._heute().isoformat()
-    laufend = list(dict.fromkeys(json.dumps([a['anbieter'], a['bezeichnung']], ensure_ascii=False)
-                               for a in liste['abos']
-                               if (a['ab'] is None or a['ab'] <= heute)
-                               and (a['bis'] is None or a['bis'] >= heute)))
-    ende.add_argument('abo', choices=laufend, help='Laufendes Abo (Anbieter, Name)')
-    ende.add_argument('bis', help='Letzter Tag (TT.MM.JJJJ)')
-    ladung = aktionen.add_parser('aufladung', help='Aufladung')
-    ladung.add_argument('anbieter', choices=liste['aufladbar'], help='Aufladbarer Anbieter')
-    ladung.add_argument('betrag', help='Gezahlter Betrag, nicht das Guthaben')
-    ladung.add_argument('--zahltag', default=heute, help='Zahltag (TT.MM.JJJJ)')
-    zurueck = aktionen.add_parser('zurueck', help='Zurücknehmen')
-    # Pflicht-Auswahl reist ins Kind: kein Default aus einer neueren Liste.
-    auswahl = {} if kind else {'choices': [letzte_eingabe(liste)]}
-    zurueck.add_argument('letzte', **auswahl, help='Letzte Eingabe zurücknehmen')
+    return {
+        'anbieter': list(dict.fromkeys([*rk.BEKANNTE_ANBIETER,
+                                      *(a['anbieter'] for a in liste['abos']), NEUER_ANBIETER])),
+        'abo': dict.fromkeys(abo_anzeige(a['anbieter'], a['bezeichnung']) for a in liste['abos']
+                            if (a['ab'] is None or a['ab'] <= heute)
+                            and (a['bis'] is None or a['bis'] >= heute)),
+        'aufladbarer_anbieter': liste['aufladbar'],
+    }
+
+
+def lesbare_liste(liste):
+    zeilen = ['Abos:']
+    for abo in liste['abos']:
+        preis = 'Preis fehlt' if abo['betrag'] is None else euro(abo['betrag']) + ' je Monat'
+        ab = 'Beginn' if abo['ab'] is None else deutsches_datum(abo['ab'])
+        bis = 'offen' if abo['bis'] is None else deutsches_datum(abo['bis'])
+        zeilen.append(f"{abo_anzeige(abo['anbieter'], abo['bezeichnung'])}: {preis}, ab {ab}, bis {bis}")
+    if not liste['abos']:
+        zeilen.append('Keine Abos eingetragen.')
+    zeilen.append('Aufladungen:')
+    for zahlung in liste['aufladungen']:
+        zeilen.append(f"{zahlung['anbieter']}: {euro(zahlung['betrag'])}, Zahltag {deutsches_datum(zahlung['datum'])}")
+    if not liste['aufladungen']:
+        zeilen.append('Keine Aufladungen eingetragen.')
+    zeilen.append('Letzte Eingabe: ' + letzte_eingabe(liste))
+    return zeilen
+
+
+def parser_bauen(liste, *, kind=False, parser_klasse=argparse.ArgumentParser):
+    parser = parser_klasse(description='Abo-Preise und Aufladungen pflegen')
+    # Gooey waehlt bei leeren choices sonst TextField, das Seeds ignoriert.
+    dropdown = {} if parser_klasse is argparse.ArgumentParser else {'widget': 'Dropdown'}
+    aktionen = parser.add_subparsers(dest='aktion', required=True)
+    werte = auswahlwerte(liste)
+    abo = aktionen.add_parser('abo', prog='Abo-Preis', help='Abo-Preis')
+    abo.add_argument('anbieter', choices=werte['anbieter'], metavar='Anbieter', help='Anbieter')
+    abo.add_argument('name', metavar='Abo-Name', help='Name des Abos')
+    abo.add_argument('betrag', metavar='Monatspreis', help='Euro je Monat, ohne Tausenderpunkt')
+    abo.add_argument('--neuer-anbieter', metavar='Neuer Anbieter', default='', help='Name des neuen Anbieters')
+    abo.add_argument('--ab', metavar='Gilt ab', default='', help='Gilt ab (TT.MM.JJJJ), leer: laufenden Preis ändern')
+    abo.add_argument('--aufladbar', action='store_true', help='Aufladbar')
+    ende = aktionen.add_parser('ende', prog='Abo beenden', help='Abo beenden')
+    heute = rk._heute().isoformat()
+    zuordnung = {abo_anzeige(a['anbieter'], a['bezeichnung']): (a['anbieter'], a['bezeichnung'])
+                 for a in liste['abos']}
+    ende.set_defaults(abo_zuordnung=zuordnung)
+    ende.add_argument('abo', choices=list(werte['abo']), metavar='Laufendes Abo', help='Anbieter · Name', **dropdown)
+    ende.add_argument('bis', metavar='Letzter Tag', help='Letzter Tag (TT.MM.JJJJ)')
+    ladung = aktionen.add_parser('aufladung', prog='Aufladung', help='Aufladung')
+    # Eindeutige Gooey-ID: darf beim Seed nicht mit Abo-Anbietern kollidieren.
+    ladung.add_argument('aufladbarer_anbieter', choices=werte['aufladbarer_anbieter'],
+                        metavar='Aufladbarer Anbieter', help='Aufladbarer Anbieter', **dropdown)
+    ladung.add_argument('betrag', metavar='Gezahlter Betrag', help='Gezahlter Betrag, nicht das Guthaben')
+    ladung.add_argument('--zahltag', metavar='Zahltag', default=deutsches_datum(heute), help='Zahltag (TT.MM.JJJJ)')
+    aktionen.add_parser('zurueck', prog='Zurücknehmen', help='Zurücknehmen', description=(
+        'Die jetzt letzte Eingabe wird vor dem Zurücknehmen frisch gelesen und zur Bestätigung gezeigt.'))
     return parser
 
 
@@ -83,10 +152,10 @@ def felder_zu_befehl(args):
             befehl.append('aufladbar')
         return befehl
     if args.aktion == 'ende':
-        anbieter, name = json.loads(args.abo)
+        anbieter, name = args.abo_zuordnung[args.abo]
         return ['ende', anbieter, name, datum(args.bis.strip())]
     if args.aktion == 'aufladung':
-        return ['aufladung', args.anbieter, datum(args.zahltag.strip()), args.betrag.strip()]
+        return ['aufladung', args.aufladbarer_anbieter, datum(args.zahltag.strip()), args.betrag.strip()]
     if args.aktion == 'zurueck':
         return ['zurueck']
     raise rk.EingabeAbgewiesen('Unbekannte Aktion')
@@ -139,36 +208,37 @@ def aktion_ausfuehren(args, liste, bestaetigen=None):
         befehl = felder_zu_befehl(args)
         erwartete_zeit = None
         if args.aktion == 'zurueck':
+            liste = rk.lade_preisliste()
             if not liste['journal']:
                 raise rk.EingabeAbgewiesen('Journal ist leer')
-            erwartete_zeit = args.letzte.split(' | ', 1)[0]
-            if erwartete_zeit != liste['journal'][-1]['zeit']:
-                raise rk.EingabeAbgewiesen('Die letzte Eingabe hat sich geändert. Neue letzte Eingabe: ' + letzte_eingabe(liste))
-            text = 'Zurücknehmen: ' + args.letzte + '?'
+            erwartete_zeit = liste['journal'][-1]['zeit']
+            text = 'Zurücknehmen: ' + letzte_eingabe(liste) + '?'
         else:
             # Vor der Rueckfrage dieselbe Pruefung; beim Schreiben nochmals im Schloss.
             rk._anwenden(deepcopy(liste), befehl)
             if args.aktion == 'aufladung':
                 zahlung = {'anbieter': befehl[1], 'datum': befehl[2],
                            'betrag': rk._eingabe_betrag(befehl[3])}
-                text = f"{befehl[1]}: {befehl[3]} Euro, Zahltag {befehl[2]}. "
+                text = befehl_anzeige(befehl) + '. '
                 text += wirkung_zahltag(date.fromisoformat(befehl[2]), rk._heute())
                 if zahlung in liste['aufladungen']:
                     text += ' Dieselbe Zahlung ist schon eingetragen. Wirklich eine zweite Zahlung?'
                 if befehl[2] > rk._heute().isoformat():
                     text += ' Der Zahltag liegt in der Zukunft. Trotzdem eintragen?'
             elif args.aktion == 'abo':
-                text = 'Abo-Preis speichern: ' + ' '.join(befehl[1:]) + '?'
+                text = 'Speichern: ' + befehl_anzeige(befehl) + '?'
                 if not any((a['anbieter'], a['bezeichnung']) == (befehl[1], befehl[2]) for a in liste['abos']):
                     text += ' Neuer Abo-Name: ' + befehl[2] + '. Wirklich neu anlegen?'
             else:
-                text = 'Abo beenden: ' + ' '.join(befehl[1:]) + '?'
+                text = befehl_anzeige(befehl) + '?'
         if not bestaetigen(text):
             _ausgeben('Nichts gespeichert.')
             return 0
-        code, ausgabe, fehler = rk.ausfuehren(befehl, erwartete_zeit=erwartete_zeit)
-        for zeile in ausgabe:
-            _ausgeben(zeile)
+        meldungen = []
+        code, _, fehler = rk.ausfuehren(befehl, erwartete_zeit=erwartete_zeit,
+                                     ablage_meldungen=meldungen)
+        for zeile in meldungen:
+            _ausgeben(zeile, fehler=True)
         for zeile in fehler:
             _ausgeben(zeile, fehler=True)
         if code:
@@ -177,8 +247,7 @@ def aktion_ausfuehren(args, liste, bestaetigen=None):
                 _ausgeben('Neue letzte Eingabe: ' + letzte_eingabe(rk.lade_preisliste()), fehler=True)
         else:
             _ausgeben('Gespeichert. ' + TAKT_TEXT)
-            _, zeilen, _ = rk.ausfuehren(['zeigen'])
-            for zeile in zeilen:
+            for zeile in lesbare_liste(rk.lade_preisliste()):
                 _ausgeben(zeile)
         return code
     except (rk.EingabeAbgewiesen, rk.QuelleNichtLesbar) as exc:
@@ -189,16 +258,17 @@ def aktion_ausfuehren(args, liste, bestaetigen=None):
 def fenster_starten(liste):
     # Nicht am Modulkopf: --help und Kind-Lauf brauchen kein Gooey/wxPython.
     try:
-        from gooey import Gooey
+        from gooey import Gooey, GooeyParser
     except ImportError as exc:
         dialog('Gooey fehlt. Bitte requirements-eingabe.txt in der Eingabe-Umgebung installieren. ' + str(exc))
         return 2
 
-    @Gooey(language='german', program_name='Abo-Preise und Aufladungen',
+    @Gooey(language='german', program_name='Abo-Preise und Aufladungen', sidebar_title='Aktionen',
            requires_shell=False, show_success_modal=False, show_failure_modal=False,
-           show_restart_button=False, disable_stop_button=True)
+           show_restart_button=False, disable_stop_button=True,
+           poll_external_updates=True)
     def formular():
-        parser_bauen(liste).parse_args()
+        parser_bauen(liste, parser_klasse=GooeyParser).parse_args()
         return 0
 
     return formular()
@@ -262,6 +332,18 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv == ['symbol']:
         return symbol_anlegen()
+    if argv in (['gooey-seed-ui'], ['gooey-seed-ui', '--ignore-gooey']):
+        # Maschinenprotokoll ausschliesslich fuer Gooey, nie ein Formularstart.
+        try:
+            werte = auswahlwerte(rk.lade_preisliste())
+        except rk.QuelleNichtLesbar as exc:
+            # Gooey erwartet immer JSON. Leere Listen sperren die Auswahl;
+            # der Kind-Lauf verweigert unabhaengig davon jedes Schreiben.
+            _ausgeben(str(exc), fehler=True)
+            werte = {'anbieter': [], 'abo': [], 'aufladbarer_anbieter': []}
+        werte['abo'] = list(werte['abo'])
+        _ausgeben(json.dumps(werte, ensure_ascii=True))
+        return 0
     if not argv:
         try:
             liste = rk.lade_preisliste()

@@ -739,8 +739,11 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None):
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
+
+    Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
+    das Fenster sie zeigt, ohne die bestehende CLI-Ausgabe zu veraendern.
 
     erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
     erfolgt im Aenderungs-Callback, also unter dem Ablage-Schloss.
@@ -787,11 +790,13 @@ def ausfuehren(argv: list[str], erwartete_zeit=None):
             return None
 
     geschrieben = ablage_zustand.aendere(ABLAGE_NAME, aenderung, meldungen.append)
+    if ablage_meldungen is not None:
+        ablage_meldungen.extend(meldungen)
     if abweisung:
-        return ABWEISUNG, [], [abweisung.pop(), *meldungen]
+        return ABWEISUNG, [], [abweisung.pop()]
     if not geschrieben:
         return NICHT_GESCHRIEBEN, [], ['Nicht geschrieben: ' + '; '.join(meldungen)]
-    return ERFOLG, aenderungszeilen, meldungen
+    return ERFOLG, aenderungszeilen, []
 
 
 def main(argv: list[str] | None = None) -> int:

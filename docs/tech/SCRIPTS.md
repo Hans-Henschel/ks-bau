@@ -1,5 +1,51 @@
 # Standard-Scripts / Checks — Katalog
 
+## Abo-Preise und Aufladungen — `scripts/cockpit_eingabe.py` (W13 E8b-2 bis E8b-4, #6114)
+
+Nur bei geöffnetem Fenster tätig, kein Dienst und keine zusätzliche Takt-Last.
+Eigene Python-3.12-Umgebung, das Python des Cockpit-Takts bleibt unverändert.
+Einrichtung in PowerShell aus dem Hauptklon:
+
+```powershell
+py -3.12 -m venv "$env:LOCALAPPDATA\ks-bau\venv_eingabe"
+& "$env:LOCALAPPDATA\ks-bau\venv_eingabe\Scripts\python.exe" -m pip install -r requirements-eingabe.txt
+& "$env:LOCALAPPDATA\ks-bau\venv_eingabe\Scripts\python.exe" scripts/cockpit_eingabe.py symbol
+```
+
+`symbol` prüft Skript, `pythonw.exe`, `python.exe` und den Gooey-Import. Erst
+bei Erfolg entsteht „Abo-Preise und Aufladungen.lnk“ auf dem über Windows
+ermittelten Desktop (auch bei Umleitung). Ziel ist der Hauptklon aus
+`systemorte().fremd_ordner` + `KLON_PAAR`, **nicht der aktuelle Arbeitsordner**.
+Fehlt ein Ziel: Meldung und Code 2, kein neues Symbol. Ohne Argumente öffnet
+`pythonw.exe <Hauptklon>/scripts/cockpit_eingabe.py` das Gooey-Formular.
+Fehlt Gooey oder ist die Preisliste unlesbar: Meldungsfenster, kein Formular.
+
+Abo-Preis, Abo beenden, Aufladung und Zurücknehmen schreiben ausschließlich
+über `cockpit_realkosten.ausfuehren()`. Rückfragen zeigen deutschen Betrag und
+Datum; Nein bedeutet Code 0 ohne Schreiben. Nach Erfolg folgen eine lesbare
+Liste und der Hinweis auf den nächsten Takt (etwa 15 Minuten, W13 E8b-3).
+Die Monats-Kachel berücksichtigt Zahlungen im laufenden Monat; im Verhältnis
+zählt heute Gezahltes erst ab morgen (30 abgeschlossene Tage).
+
+Beim Öffnen und bei „Bearbeiten“ fordert Gooey über `poll_external_updates`
+mit `gooey-seed-ui --ignore-gooey` frische Auswahlwerte an. Dieser technische
+Start liefert nur JSON, öffnet kein Fenster und schreibt keine Preise.
+Auch anfangs leere Auswahllisten bleiben Dropdowns. Zurücknehmen hat kein
+Auswahlfeld: der Kind-Lauf liest frisch, zeigt die letzte Eingabe als Satz und
+übergibt genau deren Zeit an den Vergleich unter dem Schreibschloss.
+Eine Änderung nach der Frage verhindert die Rücknahme (Code 2).
+Das ersetzt auf ausdrücklichen Nachbesserungsauftrag die im Plan E8b-3 noch
+beschriebene Auffrischung erst nach erneutem Öffnen.
+
+`--help` und der Kind-Start `--ignore-gooey` importieren Gooey nicht.
+`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None)` liefert
+weiter Code, Ausgabe- und Fehlerzeilen; die optionale Liste erhält
+Ablage-Hinweise separat fürs Fenster. Die CLI-Ausgabe von
+`cockpit_realkosten.main()` bleibt bei Code 0/2/3 unverändert.
+Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
+Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
+keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
+
 ## Runden je Welle — `scripts/pruef_runden.py` (W13 E8a)
 
 `runden_je_plan()` liest das Prüf-Buch über einen abgeleiteten Zwischenspeicher

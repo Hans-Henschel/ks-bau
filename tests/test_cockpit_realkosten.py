@@ -45,6 +45,36 @@ def test_w16_ausfuehren_liefert_meldungen(ablage, monkeypatch, capsys):
     assert rk.ausfuehren(['zurueck']) == (3, [], ['Nicht geschrieben: Schloss belegt'])
 
 
+def test_w16_main_ablage_meldungen_getrennt(ablage, monkeypatch, capsys):
+    # Nachbar: ausfuehren_liefert_meldungen; neu: CLI bleibt bei Code 0/2 unveraendert.
+    ablage.parent.mkdir(parents=True, exist_ok=True)
+    ablage.write_text('{kaputt', encoding='utf-8')
+    assert rk.main(['abo', 'Claude', 'A', '100']) == 2
+    assert capsys.readouterr() == ('', 'Quelle nicht lesbar\n')
+    meldungen = []
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '100'], ablage_meldungen=meldungen) == (
+        2, [], ['Quelle nicht lesbar'])
+    assert len(meldungen) == 1 and 'nicht lesbar' in meldungen[0]
+    assert capsys.readouterr() == ('', '')
+    original = az.aendere
+    # Systemgrenze: auch eine Meldung nach erfolgreichem Schreiben bleibt CLI-intern.
+    def mit_meldung(name, fn, melder):
+        ergebnis = original(name, fn, melder)
+        melder('Ablage-Hinweis')
+        return ergebnis
+    monkeypatch.setattr(az, 'aendere', mit_meldung)
+    # Eigene tmp-Datei, kein versioniertes Loeschen.
+    ablage.unlink()
+    assert rk.main(['abo', 'Claude', 'A', '100']) == 0
+    aus = capsys.readouterr()
+    assert aus.err == ''
+    assert aus.out == 'Geaendert: Claude A | 100.00 EUR | ab Beginn | bis offen\n'
+    meldungen = []
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '110'], ablage_meldungen=meldungen)[0] == 0
+    assert meldungen == ['Ablage-Hinweis']
+    assert capsys.readouterr() == ('', '')
+
+
 def test_w16_zurueck_nur_erwartete_eingabe(ablage, monkeypatch):
     # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: Pruefung im Schloss.
     monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
