@@ -15,7 +15,8 @@ RAEUMEN = "KS-Worker-orte-raeumen"
 
 def _repo(pfad):
     (pfad / "scripts").mkdir(parents=True)
-    (pfad / "scripts/worker_automationen.py").write_text("# x", encoding="utf-8")
+    for name in ("worker_automationen.py", "worker_start.py"):     # die Skripte, die `wecker` nennt
+        (pfad / "scripts" / name).write_text("# x", encoding="utf-8")
     return pfad
 
 
@@ -335,3 +336,19 @@ def test_angehalten_nennt_was_der_rueckweg_ueberschreibt(lage):
         lauf(orca, ausfuehren=True)
     text = str(fehler.value)
     assert "--nur" in text and "Sicherung ist älter" in text and "enabled" in text, text
+
+
+# Naechster: test_nur_der_pfad_aendert_sich; dort gibt es jedes genannte Skript in der Kopie.
+# Rueckverfolgung: Auftrag Audit a062369 Punkt 2 | Fehlt eines, diesen Wecker auslassen, laut nennen
+def test_fehlendes_skript_laesst_wecker_stehen(lage):
+    haupt, klon, _ = lage
+    fremd = wecker(haupt, "KS-Morgen", 1)
+    fremd["prompt"] += " `python %s/scripts/nur_hier.py`" % haupt
+    orca = Orca([fremd, wecker(haupt, "KS-Worker-a", 2)])
+    vorher = copy.deepcopy(orca.stand)
+    for ausfuehren in (False, True):
+        text = lauf(orca, wau.EXIT_ABWEICHUNG, ausfuehren=ausfuehren)
+        assert "KS-Morgen · ausgelassen · Skript fehlt in der Werkzeug-Kopie: scripts/nur_hier.py" in text, text
+        assert "1 Wecker" in text, text
+    assert orca.stand[0] == vorher[0] and klon in orca.stand[1]["prompt"]
+    assert [a[2] for a in orca.edits()] == ["id-2"]

@@ -765,6 +765,14 @@ def _pfad_tauschen(text, haupt, ziel):
     return re.sub(_pfad_muster(haupt) + r"([/\\]+)scripts[/\\]+", neu, text, flags=_PFAD_FLAGS)
 
 
+def _fehlende_skripte(texte, ziel):
+    """In den Texten genannte `<Ziel>/scripts/…`-Skripte, die es in der Werkzeug-Kopie nicht gibt."""
+    muster = _pfad_muster(ziel) + r"[/\\]+(scripts[/\\]+[\w.\-/\\]*\w\.(?:py|ps1|sh|cmd|bat|js|mjs))(?!\w)"
+    namen = {re.sub(r"[/\\]+", "/", t[1]) for text in texte.values() if text
+             for t in re.finditer(muster, text, _PFAD_FLAGS)}
+    return sorted(n for n in namen if not Path(ziel, n).is_file())
+
+
 def _andere_fundstellen(texte, haupt):
     muster = _pfad_muster(haupt) + r"(?![\w\-]|\.\w)[^\s\"'`]*"
     return [t[0] for text in texte.values() if text for t in re.finditer(muster, text, _PFAD_FLAGS)]
@@ -957,6 +965,11 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 ausgabe("%s · nur genannt, bleibt · %s" % (name, stelle))
             if neu == alt:
                 continue
+            fehlt = _fehlende_skripte({f: neu[f] for f in ("prompt", "precheck")}, ziel)
+            if fehlt:
+                ausgabe("%s · ausgelassen · Skript fehlt in der Werkzeug-Kopie: %s" % (name, ", ".join(fehlt)))
+                offen = True
+                continue
         ausgabe("%s · %s" % (name, _zustand(w)))
         _unterschied_ausgeben(name, alt, neu, ausgabe)
         if nur is None and name == NUR_EINZELN:
@@ -1028,18 +1041,24 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
 
 
 def _git(wurzel, *args, timeout=None):
-    """Fragt git ab; `timeout` (Sekunden) bricht einen haengenden Aufruf laut ab (WorkerFehler mit Grund)."""
+    """Fragt git ab; `timeout` (Sekunden) bricht einen haengenden Aufruf laut ab (WorkerFehler mit Grund).
+
+    Die Ausgabe geht in Dateien, nicht in Rohre: nach der Zeitgrenze endet unter Windows nur `git` selbst,
+    ein Helfer (`git-remote-https`) hielte ein Rohr offen und damit auch diesen Aufruf."""
     try:
-        p = subprocess.run(["git", "-C", str(wurzel), *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                           timeout=timeout, **verborgen_kwargs())
+        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehler:
+            p = subprocess.run(["git", "-C", str(wurzel), *args], stdout=aus, stderr=fehler,
+                               stdin=subprocess.DEVNULL, timeout=timeout, **verborgen_kwargs())
+            aus.seek(0)
+            fehler.seek(0)
+            stdout, stderr = (d.read().decode("utf-8", "replace") for d in (aus, fehler))
     except subprocess.TimeoutExpired as exc:
         raise WorkerFehler("git %s ueberschritt Zeitgrenze %g s" % (args[0], timeout if timeout is not None else 0.0)) from exc
     except OSError as exc:
         raise WorkerFehler("git nicht startbar: %s" % exc) from exc
     if p.returncode != 0:
-        raise WorkerFehler("git %s fehlgeschlagen: %s" % (args[0], (p.stderr or p.stdout).strip()))
-    return p.stdout.strip()
+        raise WorkerFehler("git %s fehlgeschlagen: %s" % (args[0], (stderr or stdout).strip()))
+    return stdout.strip()
 
 
 _ECHTES_GIT = _git  # Bindung an die echte Funktion; Monkeypatching von wau._git aendert daran nichts
@@ -1056,7 +1075,7 @@ def _letzte_zeile(pfad):
 
 
 def _mit_zeitgrenze(git, grenze):
-    """Huelle fuer den Neuvergleich: nur der echte `_git` erhaelt die Zeitgrenze (Subprocess-Level);
+    """Huelle fuer fetch und Neuvergleich: nur der echte `_git` erhaelt die Zeitgrenze (Subprocess-Level);
     eine eingespeiste git-Attrappe bleibt unveraendert (keine neue Aufruf-Form)."""
     if git is _ECHTES_GIT:
         return lambda *args: _git(*args, timeout=grenze)
@@ -1120,9 +1139,14 @@ def precheck(main_root=None, *, git=_git, ausgabe=print, kind=None, uhr=None):
 
     with messen("Wurzel aufloesen"):
         orte = [main_root] if main_root else _precheck_orte()  # nie der feste Vorgabe-Ort
-    for wurzel in orte:
+    for nr, wurzel in enumerate(orte):
         if len(orte) > 1:
             ausgabe("precheck · Ort %s" % wurzel)
+        if nr:
+            rest = PRECHECK_BUDGET_S - (uhr() - start)
+            if rest < PRECHECK_REST_MIN_S:
+                ausgabe("precheck · Abbruch: Ort %s nicht geprueft · Restbudget %g s" % (wurzel, rest))
+                return EXIT_ABWEICHUNG
         try:
             rc = _precheck_ort(wurzel, git=git, ausgabe=ausgabe, kind=kind, uhr=uhr, start=start, messen=messen)
         except WorkerFehler as exc:
@@ -1139,7 +1163,14 @@ def precheck(main_root=None, *, git=_git, ausgabe=print, kind=None, uhr=None):
 def _precheck_ort(wurzel, *, git, ausgabe, kind, uhr, start, messen):
     """Ein Ort: fetch, vergleichen, bei Abweichung nachziehen. `start` ist der Beginn des Gesamtbudgets."""
     with messen("git fetch"):
-        git(wurzel, "fetch", "origin")
+        grenze = max(0.0, PRECHECK_BUDGET_S - (uhr() - start)) if git is _ECHTES_GIT else None
+        try:
+            _mit_zeitgrenze(git, grenze)(wurzel, "fetch", "origin")
+        except WorkerFehler as exc:
+            if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                raise
+            ausgabe("precheck · git fetch am Ort %s ueberschritt das Restbudget %g s" % (wurzel, grenze))
+            return EXIT_ABWEICHUNG
     with messen("Vergleich"):
         head = git(wurzel, "rev-parse", "HEAD")
         ursprung = git(wurzel, "rev-parse", "origin/main")
