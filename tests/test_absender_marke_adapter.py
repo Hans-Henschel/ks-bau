@@ -261,3 +261,25 @@ def test_marke_still_in_fremdem_repo(tmp_path, monkeypatch):
     (tmp_path / '.git').mkdir()
     (tmp_path / 'Bau_System').mkdir()
     assert not adapter._bau_system(str(tmp_path / 'Bau_System'))
+
+
+def test_marke_im_papier_ordner_ohne_ortsvariable(tmp_path, monkeypatch):
+    adapter, klon = _adapter_im_klon(tmp_path, monkeypatch)
+    monkeypatch.delenv('KS_SYSTEM_ORT')
+    papier = _repo(tmp_path / 'Bau_System')
+    assert adapter._bau_system(str(papier))
+    assert adapter._bau_system(str(klon))
+    # Ein anderes Repo daneben bleibt abgelehnt.
+    assert not adapter._bau_system(str(_repo(tmp_path / 'anderes')))
+
+
+@pytest.mark.parametrize('wert', ['', 'rel'])
+def test_leere_oder_relative_ortsangabe_bleibt_still(tmp_path, monkeypatch, wert):
+    adapter, klon = _adapter_im_klon(tmp_path, monkeypatch)
+    (klon / '.git' / 'ks_hauptordner').write_text(wert, encoding='utf-8')
+    for name in ('KS_SYSTEM_ORT', 'KS_MAIN_ROOT', 'MAIN_ROOT', 'KS_FREMD_ABLAGE'):
+        monkeypatch.setenv(name, wert)
+    fremd = _repo(tmp_path / 'arbeit' / 'rel' / 'Bau_System')
+    monkeypatch.chdir(tmp_path / 'arbeit' if wert else fremd)
+    assert all(ort.is_absolute() for ort in adapter._system_wurzeln())
+    assert not adapter._bau_system(str(fremd))

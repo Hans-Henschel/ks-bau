@@ -467,7 +467,9 @@ def codex_trockenlauf(repo: str, klon: str, datei) -> str:
     skript = os.path.join(repo, "scripts", "codex_haken_einrichten.py")
     if not os.path.isfile(skript):
         return json.dumps({"exit": None, "ausgabe": "Einrichter fehlt: %s" % skript}, indent=1)
-    args = ["--ohne-diff"] + (["--datei", datei] if datei else [])   # Ablage ohne fremde Zeilen der Benutzer-Datei
+    # Ohne Angabe nur die Benutzer-Datei: `pruefen` darf nicht am Live-Inhalt der Orca-Ordner haengen.
+    datei = "~/.codex/hooks.json" if datei is None else datei
+    args = ["--ohne-diff", "--datei", datei]   # Ablage ohne fremde Zeilen der Benutzer-Datei
     argv = [sys.executable, "-B", skript] + args   # -B: kein Bytecode neben das Repo
     env = dict(os.environ, KS_CODEX_HAUPTORDNER=klon)   # Naht des Einrichters: Befehle nennen den Soll-Werkzeug-Klon
     try:

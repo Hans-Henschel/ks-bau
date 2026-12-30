@@ -146,6 +146,7 @@ def test_cli_ungueltiges_git_endet_mit_exit_2_nicht_1(tmp_path, monkeypatch):
     monkeypatch.setattr(ab, "PROMETHEUS_KONFIG", str(tmp_path / "keine_prometheus.yml"))
     monkeypatch.setattr(ab, "_VENV_FEST", ())                                          # kein echtes C:/ks-runner-py
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lokal"))                        # kein echtes %LOCALAPPDATA%
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))                           # keine echten Orca-Ordner
 
     class Hkcu:                                  # Attrappe fuer winreg: Benutzer-PATH nicht lesbar
         HKEY_CURRENT_USER = 0
@@ -439,6 +440,7 @@ def test_cli_echt_ohne_hauptordner_nimmt_den_echten_hauptordner_nicht_soll_ort(t
     monkeypatch.setattr(ab, "art_benutzer_path", lambda k: ab._art("benutzer_path", "K1,K3"))
     monkeypatch.setattr(ab, "art_ueberwachung", lambda k: ab._art("ueberwachung_konfig", "K1,K3"))
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     vertrag = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ab.__file__))), *ab.VERTRAG_REL)
     code = ab.main(["--modus", "echt", "--ort", str(tmp_path / "neu"), "--alt-ort", (tmp_path / "alt").as_posix(),
                     "--vertrag", vertrag, "--json"])
@@ -784,3 +786,27 @@ def test_relativer_hookspath_wird_gegen_die_wurzel_aufgeloest_und_als_k3_gezaehl
     erg = ab.messen(k)
     h = art(erg, "git_hooks_path")
     assert h["k3"] == 1 and h["geprueft"] == 1
+
+
+def test_codex_dateien_in_orca_ordnern_werden_gezaehlt(tmp_path, monkeypatch, capsys):
+    heim, appdata = tmp_path / "heim", tmp_path / "appdata"
+    konto = appdata / "orca" / "codex-accounts" / "kennung-4711" / "home"
+    for ordner in (heim / ".codex", konto):
+        ordner.mkdir(parents=True)
+        (ordner / "hooks.json").write_text('{"c": "%s/Bau_System/h.py"}' % ALT, encoding="utf-8")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(heim))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lokal"))
+    monkeypatch.setattr(ab, "_schtasks_echt", lambda: "")
+    monkeypatch.setattr(ab, "art_benutzer_path", lambda k: ab._art("benutzer_path", "K1,K3"))
+    monkeypatch.setattr(ab, "art_ueberwachung", lambda k: ab._art("ueberwachung_konfig", "K1,K3"))
+    assert os.path.expanduser("~") == str(heim)        # Riegel: nie das echte Konto
+    vertrag = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ab.__file__))), *ab.VERTRAG_REL)
+    ab.main(["--modus", "echt", "--ort", str(tmp_path / "neu"), "--alt-ort", ALT,
+             "--hauptordner", str(tmp_path / "keins"), "--repo", str(tmp_path / "keins"),
+             "--vertrag", vertrag, "--json"])
+    aus = capsys.readouterr().out
+    a = art(json.loads(aus), "benutzer_hooks")
+    assert (a["geprueft"], a["k3"]) == (2, 2)
+    assert "Orca-Profil 1" in a["hinweis"] and "kennung-4711" not in aus

@@ -975,3 +975,20 @@ def test_t61_6_git_pruefung_nicht_ausfuehrbar_bleibt_unberuehrt(install_welt, in
     assert oa.main(["anwenden", *basis]) == 1
     assert "Git-Pruefung nicht ausfuehrbar: Git-Testausfall" in capsys.readouterr().out
     assert (_baum(ort), _baum(ziel)) == vorher
+
+
+def test_pruefen_haengt_nicht_an_orca_dateien(tmp_path, vorlagen_repo, monkeypatch):
+    """Ohne `--codex-datei` wird nur `~/.codex/hooks.json` geprueft; Orca-Inhalte aendern nichts."""
+    heim, appdata = tmp_path / "heim", tmp_path / "appdata"
+    (heim / ".codex").mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(heim))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    klon = str(tmp_path / "fremd" / "ks-bau" / "_haupt")
+    vorher = oa.codex_trockenlauf(str(vorlagen_repo), klon, None)
+    orca = appdata / "orca" / "codex-runtime-home" / "home"
+    orca.mkdir(parents=True)
+    (orca / "hooks.json").write_text("{kaputt", encoding="utf-8")
+    nachher = oa.codex_trockenlauf(str(vorlagen_repo), klon, None)
+    assert json.loads(nachher)["exit"] == 0, nachher
+    assert nachher == vorher

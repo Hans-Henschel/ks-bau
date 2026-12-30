@@ -505,3 +505,101 @@ def test_fremde_form_in_gruppe_ueberspringt_nur_diese_datei(tmp_path, monkeypatc
     aus = capsys.readouterr()
     assert aus.err.count("unerwartete Form") == len(formen)
     assert "GEHEIM" not in aus.out + aus.err
+
+
+# --- T6109 E1 Runde 3: Funde der Code-Durchsicht -----------------------------------------------------------
+
+@pytest.mark.parametrize("leer", ["", "  "])
+def test_leere_datei_angabe_bricht_ab(tmp_path, monkeypatch, capsys, leer):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    assert modul.main(["--datei", leer, "--schreiben"]) == 2
+    assert not (codex / "hooks.json").exists() and not (konto / "hooks.json").exists()
+    assert capsys.readouterr().out == ""
+
+
+def _sperre(monkeypatch, ziel):
+    """`os.stat`/`os.listdir`/`os.scandir` scheitern fuer `ziel` und alles darunter."""
+    sperre = os.path.normcase(str(ziel))
+    for name in ("stat", "listdir", "scandir"):
+        def huelle(pfad=".", *a, _echt=getattr(os, name), **kw):
+            text = os.path.normcase(str(pfad))
+            if text == sperre or text.startswith(sperre + os.sep):
+                raise PermissionError(13, "gesperrt", str(pfad))
+            return _echt(pfad, *a, **kw)
+        monkeypatch.setattr(os, name, huelle)
+
+
+@pytest.mark.parametrize("gesperrt", ["codex-accounts", "codex-accounts/kennung-4711/home"])
+def test_gesperrter_orca_ordner_haelt_pflicht_datei_nicht_auf(tmp_path, monkeypatch, capsys, gesperrt):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    lauf = _ordner(orca / "codex-runtime-home" / "home", config_toml="")
+    _ordner(orca / "codex-accounts" / "kennung-4711" / "home", config_toml="")
+    with monkeypatch.context() as m:
+        _sperre(m, orca.joinpath(*gesperrt.split("/")))
+        code = modul.main(["--schreiben"])
+    assert code == 2
+    assert (codex / "hooks.json").is_file() and (lauf / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert "Orca-Profil (PermissionError)" in aus.err
+    assert "kennung-4711" not in aus.out + aus.err
+
+
+def test_sonderzeichen_halten_andere_dateien_nicht_auf(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    inhalt = '{"fremd": "\\ud83d", "hooks": {}}'
+    datei = _ordner(codex, hooks_json=inhalt) / "hooks.json"
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    assert modul.main([]) == 0                                  # Diff trotz Surrogat
+    assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == inhalt
+    assert not list(codex.glob("*sicherung*"))
+    assert (konto / "hooks.json").is_file()
+    assert "UnicodeEncodeError" in capsys.readouterr().err
+    # Zeichen ausserhalb der Konsolen-Kodierung: der Diff erscheint mit Ersatzzeichen.
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    datei.write_text('{"fremd": "\u4e2d", "hooks": {}}', encoding="utf-8")
+    p = _lauf(datei)
+    assert p.returncode == 0, p.stderr
+    assert b'"fremd": "?"' in p.stdout
+
+
+@pytest.mark.parametrize("orca_ort", [False, True])
+def test_fehlgeschlagenes_schreiben_nennt_sicherung_und_stellt_zurueck(tmp_path, monkeypatch, capsys, orca_ort):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    heim = orca / "codex-accounts" / "kennung-4711" / "home" if orca_ort else codex
+    datei = _ordner(heim, hooks_json='{"hooks": {}}') / "hooks.json"
+    echt = modul.atomic_write_text
+
+    def kaputt(pfad, text, **kw):
+        if pfad != datei:
+            return echt(pfad, text, **kw)
+        pfad.rename(pfad.with_name("hooks.broken_20000101_000000.json"))
+        raise IOError("korrupt")
+
+    monkeypatch.setattr(modul, "atomic_write_text", kaputt)
+    assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == '{"hooks": {}}'
+    err = capsys.readouterr().err
+    sicherung = next(heim.glob("hooks.json.ks-sicherung-*"))
+    assert sicherung.name in err and "hooks.broken_20000101_000000.json" in err
+    assert "zurueckgelegt" in err
+    if orca_ort:
+        assert "kennung-4711" not in err
+
+
+def test_werkzeug_klon_auch_ohne_ortsvariable(tmp_path, monkeypatch):
+    haupt = tmp_path / "X"
+    (haupt / ".git").mkdir(parents=True)
+    klon = tmp_path / "X.fremd" / "ks-bau" / "_haupt"
+    (klon / "scripts" / "hooks").mkdir(parents=True)
+    (klon / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
+    for name in ("KS_SYSTEM_ORT", "KS_FREMD_ABLAGE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
+    datei = _datei(tmp_path)
+    modul = _modul()
+    assert modul.main(["--datei", str(datei), "--schreiben"]) == 0
+    # Ein gesetzter Ort geht vor dem Nachbarn.
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "anderer_ort"))
+    assert modul.main(["--datei", str(datei), "--schreiben"]) == 2

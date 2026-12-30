@@ -13,9 +13,11 @@ REGELN DIESES SKRIPTS:
     `--ohne-diff` (nur Trockenlauf): statt des Diffs nur Dateiname, Positionen und Pfad des
     KS-Einstiegs, keine Zeile aus der Benutzer-Datei (Ausgabe fuer Belege).
   - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
-  - `--datei <pfad>`: genau diese Zieldatei. Ohne `--datei` alle Dateien aus `codex_dateien()`:
+  - `--datei <pfad>`: genau diese Zieldatei (leer oder nur Leerraum: Exit 2, nichts gelesen).
+    Ohne `--datei` alle Dateien aus `codex_dateien()`:
     `~/.codex` (Pflicht) und jeder benutzte Orca-Ordner (mit `config.toml` oder `hooks.json`);
     Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung.
+    Ein gesperrter Orca-Ordner wird mit Gattung und Typname gemeldet; die anderen laufen weiter, Exit 2.
   - Baut die KS-Eintraege aus der kanonischen Liste (unten) und entfernt vorhandene KS-Eintraege
     (Marke: der Befehl zeigt auf `scripts/hooks/codex_user_einstieg.py`); alle fremden Eintraege -
     auch leere Gruppen - bleiben unveraendert (idempotent).
@@ -25,9 +27,12 @@ REGELN DIESES SKRIPTS:
     Orca-Neuschreiben ihren Gruppen-Index und ihre Freigabe verfiele.
   - Fehlt die Zieldatei, legt `--schreiben` sie an. Unlesbar, kein JSON oder fremde Form: diese Datei
     bleibt unberuehrt, die anderen laufen weiter, Exit 2 (Meldung nur mit Typnamen).
+  - Scheitert das Schreiben, nennt die Meldung Sicherung und `.broken_`-Datei; fehlt die Zieldatei
+    danach, kommt der alte Inhalt aus der Sicherung zurueck.
   - Steht schon alles richtig: nichts schreiben, keine Sicherung.
   - `--schreiben` nur, wenn der Hauptordner der Werkzeug-Klon ist (`KLON_PAAR`), sonst Exit 2 mit
-    dem richtigen Aufruf; der Trockenlauf laeuft ueberall.
+    dem richtigen Aufruf; der Trockenlauf laeuft ueberall. Ohne `KS_SYSTEM_ORT` gilt `<X>` neben
+    `<X>.fremd/ks-bau/_haupt` als Hauptordner.
   - `--schreiben` bricht ebenfalls mit Exit 2 ab, wenn `<Hauptordner>/scripts/hooks/codex_user_einstieg.py`
     fehlt: die Eintraege wuerden sonst in jeder Codex-Sitzung mit `python`-Exit 2 enden. Der
     Trockenlauf nennt das als Warnung.
@@ -37,7 +42,8 @@ Hauptordner = Elternordner von `git rev-parse --git-common-dir` am Skript-Ort (W
 `statusMessage` steht nur an den beiden PreToolUse-Haken und zwar wortgleich wie in der bisherigen
 `.codex/hooks.json`; alle anderen bleiben meldungslos (keine neue sichtbare Meldung).
 
-Ausgabe ist ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention).
+Eigene Texte sind ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention); Zeichen aus der
+Benutzer-Datei, die die Konsole nicht kennt, werden in der Ausgabe ersetzt.
 """
 from __future__ import annotations
 
@@ -216,9 +222,21 @@ def _sicherung(pfad):
     return ziel
 
 
-def codex_dateien(env=None):
+def _vorhanden(pfad):
+    """Wie `exists()`, aber eine Sperre wirft (`exists()` kann sie als "fehlt" verschlucken)."""
+    try:
+        os.stat(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def codex_dateien(env=None, gesperrt=None):
     """[(pfad, gattung)] aller zu versorgenden Dateien; `gattung` ist None fuer `~/.codex` (Pflicht),
-    sonst der Name in der Meldung. Orca-Ordner zaehlen nur, wenn Codex sie benutzt."""
+    sonst der Name in der Meldung. Orca-Ordner zaehlen nur, wenn Codex sie benutzt.
+
+    Ein gesperrter Orca-Ordner wird nur mit Gattung und Typname gemeldet (der Pfad traegt die
+    Konto-Kennung) und, falls `gesperrt` eine Liste ist, dort als (gattung, typname) vermerkt."""
     env = os.environ if env is None else env
     dateien = [(Path(VORGABE_DATEI).expanduser(), None)]
     appdata = env.get("APPDATA")
@@ -227,19 +245,56 @@ def codex_dateien(env=None):
     orca = Path(appdata) / "orca"
     kandidaten = [(orca / "codex-runtime-home" / "home", "Orca-Laufordner")]
     konten = orca / "codex-accounts"
-    if konten.is_dir():
-        kandidaten += [(konto / "home", "Orca-Profil") for konto in sorted(konten.iterdir())]
+
+    def melde(gattung, fehler):
+        sys.stderr.write("Abbruch: Ordner nicht lesbar: %s (%s)\n" % (gattung, type(fehler).__name__))
+        if gesperrt is not None:
+            gesperrt.append((gattung, type(fehler).__name__))
+
+    try:
+        namen = sorted(os.listdir(konten))
+    except (FileNotFoundError, NotADirectoryError):
+        namen = []
+    except OSError as fehler:
+        namen = []
+        melde("Orca-Profil", fehler)
+    kandidaten += [(konten / name / "home", "Orca-Profil") for name in namen]
     for heim, gattung in kandidaten:
-        if (heim / "config.toml").exists() or (heim / "hooks.json").exists():
+        try:
+            benutzt = _vorhanden(heim / "config.toml") or _vorhanden(heim / "hooks.json")
+        except OSError as fehler:
+            melde(gattung, fehler)
+            continue
+        if benutzt:
             dateien.append((heim / "hooks.json", gattung))
     return dateien
 
 
-def _werkzeug_klon():
-    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist."""
+def _haupt_neben_klon(repo):
+    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None."""
+    from scripts.hooks.codex_user_einstieg import KLON_PAAR
+    repo = Path(repo).resolve()
+    if len(repo.parents) < 2 or tuple(t.casefold() for t in repo.parts[-2:]) != KLON_PAAR:
+        return None
+    ablage = repo.parents[1]
+    if not ablage.name.casefold().endswith(".fremd") or len(ablage.name) == len(".fremd"):
+        return None
+    haupt = ablage.with_name(ablage.name[:-len(".fremd")])
+    return haupt if haupt.is_dir() and (haupt / ".git").exists() else None
+
+
+def _werkzeug_klon(repo):
+    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist.
+
+    `repo` ist der eigene Hauptordner: ohne gesetzten Ort leitet `wurzeln` aus dem Werkzeug-Klon
+    selbst falsch ab, dann gilt der Nachbar `<X>` seiner Fremd-Ablage."""
     try:
         from scripts import wurzeln
         from scripts.hooks.codex_user_einstieg import KLON_PAAR
+        if not (os.environ.get("KS_SYSTEM_ORT") or os.environ.get("KS_FREMD_ABLAGE")):
+            haupt = _haupt_neben_klon(repo)
+            if haupt is not None:
+                return Path(str(haupt) + ".fremd").joinpath(*KLON_PAAR)
         return Path(wurzeln.systemorte().fremd_ordner).joinpath(*KLON_PAAR)
     except Exception:  # jede Ursache heisst: Ort unbekannt, --schreiben bricht ab
         return None
@@ -309,21 +364,54 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
         if not ohne_diff:  # der Diff zeigt auch fremde Zeilen der Benutzer-Datei
             print(_diff(alt, neu, name), end="")
     else:
+        sicherung, vorher_kaputt = None, set()
         try:
+            neu.encode("utf-8")  # einzelnes Surrogat: scheitern, bevor eine Sicherung entsteht
+            vorher_kaputt = _kaputt_dateien(pfad)
             if not fehlt:
-                sicherung = _sicherung(pfad)
-                sicherung.write_bytes(pfad.read_bytes())
+                ziel = _sicherung(pfad)
+                ziel.write_bytes(pfad.read_bytes())
+                sicherung = ziel
             # Das Schreib-Protokoll nennt im Fehlerfall den ganzen Pfad (Konto-Kennung).
             with contextlib.redirect_stdout(io.StringIO()):
                 atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
-        except OSError as fehler:
+        except (OSError, ValueError) as fehler:
             sys.stderr.write("Abbruch: Schreiben fehlgeschlagen: %s (%s)\n"
                              % (name, type(fehler).__name__))
+            _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt)
             return 2
         if not fehlt:
             print("Sicherung: %s" % (sicherung.name if gattung else sicherung))
         print("Geschrieben: %s" % name)
     return 0
+
+
+def _kaputt_dateien(pfad):
+    """`.broken_*`-Geschwister, die `atomic_write_text()` neben der Zieldatei ablegt."""
+    try:
+        return set(pfad.parent.glob(pfad.stem + ".broken_*" + pfad.suffix))
+    except OSError:
+        return set()
+
+
+def _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt):
+    """Nennt Sicherung und `.broken_`-Datei (Orca: nur Dateinamen) und legt eine fehlende Zieldatei
+    aus der Sicherung zurueck."""
+    def zeige(p):
+        return p.name if gattung else str(p)
+
+    if sicherung is not None:
+        sys.stderr.write("Sicherung: %s\n" % zeige(sicherung))
+    for kaputt in sorted(_kaputt_dateien(pfad) - vorher_kaputt):
+        sys.stderr.write("Beschaedigte Datei abgelegt als: %s\n" % zeige(kaputt))
+    if sicherung is None or os.path.lexists(pfad):
+        return
+    try:
+        pfad.write_bytes(sicherung.read_bytes())
+    except OSError as fehler:
+        sys.stderr.write("Zieldatei fehlt, Zuruecklegen fehlgeschlagen (%s)\n" % type(fehler).__name__)
+        return
+    sys.stderr.write("Zieldatei fehlte: alter Inhalt aus der Sicherung zurueckgelegt\n")
 
 
 def main(argv=None):
@@ -338,13 +426,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.schreiben and args.ohne_diff:
         parser.error("--ohne-diff gilt nur fuer den Trockenlauf")
+    if args.datei is not None and not args.datei.strip():
+        sys.stderr.write("Abbruch: --datei ist leer (nichts gelesen, nichts geschrieben)\n")
+        return 2
+    # Zeichen ausserhalb der Konsolen-Kodierung (Diff, Pfade) ersetzen statt abbrechen.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
 
     ordner = hauptordner()
     if ordner is None:
         sys.stderr.write("Abbruch: Hauptordner nicht bestimmbar (git rev-parse --git-common-dir)\n")
         return 2
     if args.schreiben:
-        klon = _werkzeug_klon()
+        klon = _werkzeug_klon(ordner)
         if klon is None or not _gleicher_ordner(ordner, klon):
             grund = ("Ort des Werkzeug-Klons nicht bestimmbar" if klon is None
                      else "%s ist nicht der Werkzeug-Klon" % ordner)
@@ -361,9 +455,11 @@ def main(argv=None):
             return 2
         print("WARNUNG: Einstiegs-Skript fehlt: %s - --schreiben wuerde abbrechen." % einstieg)
 
-    dateien = [(Path(args.datei).expanduser(), None)] if args.datei else codex_dateien()
+    gesperrt = []
+    dateien = ([(Path(args.datei).expanduser(), None)] if args.datei is not None
+               else codex_dateien(gesperrt=gesperrt))
     schlechtester = max([_richte_ein(pfad, gattung, einstieg_text, args.schreiben, args.ohne_diff)
-                         for pfad, gattung in dateien])
+                         for pfad, gattung in dateien] + ([2] if gesperrt else []))
     if not args.schreiben:
         print("Trockenlauf: nichts geschrieben. Mit --schreiben anwenden.")
     print("Hans gibt diese Haken in Codex einmal ueber /hooks frei (Hash an den Eintrag gebunden).")

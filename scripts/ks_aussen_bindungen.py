@@ -334,6 +334,8 @@ class Kontext:
     schtasks_ausgabe: object = None     # str | None (None = echt abfragen, nur echt)
     prometheus_datei: str = PROMETHEUS_KONFIG
     benutzer_dateien: list = field(default_factory=list)
+    orca_gattungen: list = field(default_factory=list)   # je Orca-Datei nur die Gattung, nie der Pfad
+    orca_gesperrt: list = field(default_factory=list)    # [(gattung, typname)]
     user_path: object = None            # str | None
     venv_ordner: list = field(default_factory=list)
     erzeugt: list = field(default_factory=list)   # [(name, pfad)]
@@ -437,8 +439,15 @@ def art_benutzer_hooks(k: Kontext) -> dict:
         if text is not None:
             n += 1
             z.add(zaehle_text(text, k.soll, k.alt))
-    return _art("benutzer_hooks", "K1,K3", z, geprueft=n,
-                hinweis="nur Muster-Suche, Ausgabe nur Zahl")
+    hinweis = "nur Muster-Suche, Ausgabe nur Zahl"
+    if k.orca_gattungen:
+        hinweis += "; Orca-Dateien: " + ", ".join(
+            "%s %d" % (g, k.orca_gattungen.count(g)) for g in sorted(set(k.orca_gattungen)))
+    erg = _art("benutzer_hooks", "K1,K3", z, geprueft=n, hinweis=hinweis)
+    if k.orca_gesperrt:
+        erg["status"] = "nicht messbar (%d Orca-Ordner gesperrt: %s)" % (
+            len(k.orca_gesperrt), ", ".join(sorted({"%s %s" % e for e in k.orca_gesperrt})))
+    return erg
 
 
 def art_pyvenv(k: Kontext) -> dict:
@@ -698,9 +707,13 @@ def main(argv=None) -> int:
                     repo=a.repo or haupt, env=dict(os.environ), home=home,
                     klassen=lese_klassenliste(vertrag) if a.modus == "echt" else {},
                     prometheus_datei=PROMETHEUS_KONFIG,    # zur Laufzeit gelesen: Tests speisen ihn ein
-                    benutzer_dateien=[os.path.join(home, ".claude", "settings.json"),
-                                      os.path.join(home, ".codex", "hooks.json")])
+                    benutzer_dateien=[os.path.join(home, ".claude", "settings.json")])
         if a.modus == "echt":
+            from scripts.codex_haken_einrichten import codex_dateien   # erst hier: nur `echt` liest das Konto
+            for pfad, gattung in codex_dateien(gesperrt=k.orca_gesperrt):
+                k.benutzer_dateien.append(str(pfad))
+                if gattung and os.path.isfile(pfad):
+                    k.orca_gattungen.append(gattung)
             lokal = os.environ.get("LOCALAPPDATA")
             # Fremd-Umgebung (Bauplan 8.6): neben dem Hauptordner der echten Lage
             fremd_venv = os.path.join(os.path.dirname(os.path.abspath(haupt)),
