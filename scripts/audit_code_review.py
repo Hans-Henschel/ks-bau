@@ -641,15 +641,21 @@ def funde_aus_bericht(repo, quelle):
     except (OSError, UnicodeError) as exc:
         text = ""
         lesegrund = f"Datei nicht lesbar ({type(exc).__name__})"
-    erwartete = set(quelle["fund_ids"])
-    grenzen = [m for m in re.finditer(r"(?m)^## ([^\r\n]+)\r?$", text)
-               if m.group(1).rstrip("\r") in erwartete | {"Zugeordnete Rohantwort"}]
+    roh = re.search(r"(?m)^## Zugeordnete Rohantwort\r?$", text)
+    bericht_ende = roh.start() if roh else len(text)
+    grenzen = []
+    position = 0
+    for kennung in quelle["fund_ids"]:
+        treffer = re.compile(
+            r"(?m)^## " + re.escape(kennung) + r"\r?\n(?=Schweregrad: )"
+        ).search(text, position, bericht_ende)
+        if treffer:
+            grenzen.append((kennung, treffer))
+            position = treffer.end()
     bloecke = {}
-    for i, treffer in enumerate(grenzen):
-        kennung = treffer.group(1).rstrip("\r")
-        if kennung in erwartete:
-            ende = grenzen[i + 1].start() if i + 1 < len(grenzen) else len(text)
-            bloecke[kennung] = text[treffer.end():ende].strip()
+    for i, (kennung, treffer) in enumerate(grenzen):
+        ende = grenzen[i + 1][1].start() if i + 1 < len(grenzen) else bericht_ende
+        bloecke[kennung] = text[treffer.end():ende].strip()
     funde = []
     for kennung in quelle["fund_ids"]:
         grund = lesegrund or "Kennungs-Block fehlt"
@@ -667,22 +673,36 @@ def funde_aus_bericht(repo, quelle):
             if schwere:
                 fundtext = block[schwere.end():].strip()
                 try:
-                    if fundtext.startswith("{"):
+                    try:
                         fund = json.loads(fundtext)
+                    except ValueError:
+                        fund = None
+                    grad = schwere.group(1)
+                    if isinstance(fund, dict) and isinstance(fund.get("summary"), str):
                         zusammenfassung = fund["summary"]
-                        if not isinstance(zusammenfassung, str):
-                            raise ValueError("summary ist kein Text")
                         datei, zeile = fund.get("file"), fund.get("line")
                         stelle = str(datei) if datei else "ohne Fundstelle"
                         if datei and zeile is not None:
                             stelle += ":" + str(zeile)
+                        if isinstance(fund.get("severity"), str) and fund["severity"].strip():
+                            grad = fund["severity"]
                     else:
                         zusammenfassung, stelle = fundtext, "ohne Fundstelle"
                     if not zusammenfassung.strip():
                         raise ValueError("Fundtext leer")
-                    eintrag.update(schweregrad=schwere.group(1).strip(),
-                                   fundstelle=" ".join(stelle.split()),
-                                   zusammenfassung=" ".join(zusammenfassung.split()))
+                    # JSON-Escapes sind erst jetzt sichtbar. Vor UND nach der
+                    # Weissraum-Normalisierung pruefen, bevor Werte ausgegeben werden.
+                    dekodiert = f"{grad}\n{stelle}\n{zusammenfassung}"
+                    grad, stelle, zusammenfassung = (
+                        " ".join(wert.split()) for wert in (grad, stelle, zusammenfassung))
+                    zeile = f"{grad} · {stelle} · {zusammenfassung}"
+                    if (secret_scan.scan_text(dekodiert, immer_fenster=True)
+                            or secret_scan.scan_text(zeile, immer_fenster=True)):
+                        eintrag.update(schweregrad="zurückgehalten",
+                                       zusammenfassung="Text zurückgehalten (Secret-Muster)")
+                    else:
+                        eintrag.update(schweregrad=grad, fundstelle=stelle,
+                                       zusammenfassung=zusammenfassung)
                 except (ValueError, KeyError, TypeError):
                     grund = "Fundtext unlesbar"
             else:

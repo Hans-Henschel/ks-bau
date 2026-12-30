@@ -1,9 +1,10 @@
-"""W-FIX-14 U01-U08: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U13: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
 """
 import json
+import subprocess
 from types import SimpleNamespace
 
 import audit_code_review as cr
@@ -96,7 +97,11 @@ def test_geheimnis_muster_wird_zurueckgehalten(audit_welt, monkeypatch, capsys, 
     text = pfad.read_text(encoding="utf-8")
     muster = "ghp_" + "Z" * 36  # synthetisches Scanner-Muster, kein Zugangswert
     alt = "Erster Fund:" if ort == "text" else "Schweregrad: important"
-    pfad.write_text(text.replace(alt, muster, 1), encoding="utf-8")
+    # Runde 2 verlangt syntaktisch gueltige Blockanfaenge. Den Schluessel
+    # weiterhin im Schweregrad testen, ohne dessen Feldnamen zu entfernen;
+    # Assertions und Secret-Pruefung bleiben unveraendert (keine V7-Abschwaechung).
+    ersatz = muster if ort == "text" else "Schweregrad: " + muster
+    pfad.write_text(text.replace(alt, ersatz, 1), encoding="utf-8")
     report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
     assert report.get("code_review_funde"), "Wiederaufnahme muss Fundtexte liefern"
     assert report["code_review_funde"][0] == {
@@ -218,3 +223,122 @@ def test_einordnung_papier_antrag_entfaellt_zeile(befehl, capsys):
             assert befehl.status_aufrufe() == []
             assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
     befehl.assert_genau_ein_status()
+
+
+@pytest.mark.parametrize("feld", ["summary", "file", "severity", "zuweisung", "zeile"])
+def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, capsys, feld):
+    """U09: dekodierte und fertige Werte scannen; unbekannte Muster bleiben Grenze.
+
+    Nachbar U04 prueft nur bereits im Rohblock sichtbare Muster.
+    Plan Teil 1, Geheimnisse: „über jeden Fund erneut“.
+    """
+    ex._review_mit(monkeypatch, json.dumps(ex.FUNDE))
+    erst, _ = ex._audit(audit_welt, capsys)
+    quelle = erst["code_review"]
+    fund = dict(ex.FUNDE[0])
+    muster = "ghp_" + "Z" * 36
+    if feld == "zuweisung":
+        muster = 'token = "' + "Ab7Cd9" * 6 + '"'
+        fund["summary"] = muster
+    elif feld == "zeile":
+        # Erst das Zusammenziehen ueberbrueckt drei Leerzeilen; das
+        # Zwei-Zeilen-Fenster des Scanners allein reicht hier nicht.
+        muster = 'token = "' + "Ab7Cd9" * 6 + '"'
+        fund["summary"] = 'token = "' + "Ab7Cd9" * 3 + "\n\n\n" + "Ab7Cd9" * 3 + '"'
+    else:
+        fund[feld] = "\n" + muster
+    block = "Schweregrad: important\n" + json.dumps(fund)
+    assert not cr.secret_scan.scan_text(block, immer_fenster=True)
+    (audit_welt / quelle["bericht"]).write_text(
+        "## " + quelle["fund_ids"][0] + "\n" + block + "\n", encoding="utf-8")
+    report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
+    assert report["code_review_funde"][0] == {
+        "kennung": quelle["fund_ids"][0], "schweregrad": "zurückgehalten",
+        "fundstelle": "ohne Fundstelle", "zusammenfassung": "Text zurückgehalten (Secret-Muster)"}
+    assert muster not in json.dumps(report, ensure_ascii=False) + err
+    assert "Text zurückgehalten (Secret-Muster)" in err
+
+
+@pytest.mark.parametrize("text", ['{kein JSON}\nvolle Aussage', '{"summary": 42}',
+                                       '{"anderes": "Feld"}', '["Text"]'])
+def test_textfund_mit_geschweifter_klammer(tmp_path, text):
+    """U10: Text statt unlesbar; faengt nicht andere Fundformate.
+
+    Nachbar U02 beginnt nicht mit einer Klammer. Plan Fall-Tabelle:
+    „ganzer Text als Zusammenfassung“.
+    """
+    (tmp_path / "bericht.md").write_text(
+        "## cr-1\nSchweregrad: important\n" + text + "\n", encoding="utf-8")
+    assert cr.funde_aus_bericht(tmp_path, {"bericht": "bericht.md", "fund_ids": ["cr-1"]}) == [{
+        "kennung": "cr-1", "schweregrad": "important", "fundstelle": "ohne Fundstelle",
+        "zusammenfassung": " ".join(text.split())}]
+
+
+def test_kennungs_ueberschrift_im_fundtext(tmp_path):
+    """U11: kein Abschneiden/Ersetzen; nachgebaute Folgekennung samt Schweregrad bleibt Grenze.
+
+    Nachbar U02 hat keine Kennungs-Ueberschriften. Plan SOLL 3:
+    „Alle Funde, keine Kappung.“.
+    """
+    text = ("Anfang\n## cr-1\nSchweregrad: nit\ngleiche Kennung bleibt Text\n"
+            "## cr-2\nkeine Schweregrad-Zeile\nENDE")
+    (tmp_path / "bericht.md").write_text(
+        "## cr-1\nSchweregrad: important\n" + text
+        + "\n## cr-2\nSchweregrad: nit\nZweiter Fund\n"
+        + "## Zugeordnete Rohantwort\nRohtext\n", encoding="utf-8")
+    funde = cr.funde_aus_bericht(tmp_path, {"bericht": "bericht.md", "fund_ids": ["cr-1", "cr-2"]})
+    assert funde == [
+        {"kennung": "cr-1", "schweregrad": "important", "fundstelle": "ohne Fundstelle",
+         "zusammenfassung": " ".join(text.split())},
+        {"kennung": "cr-2", "schweregrad": "nit", "fundstelle": "ohne Fundstelle",
+         "zusammenfassung": "Zweiter Fund"}]
+
+
+@pytest.mark.parametrize("schwere", ["important\nmit Zusatz", "", None, 42])
+def test_mehrzeiliger_schweregrad(audit_welt, monkeypatch, capsys, schwere):
+    """U12: einzeilig, vollstaendig; faengt nicht neue Feldnamen.
+
+    Nachbar Beispiel 1 hat nur einzeilige severity. Plan SOLL 3:
+    „Zeilenumbrüche zu Leerzeichen“.
+    """
+    ex._review_mit(monkeypatch, json.dumps(ex.FUNDE))
+    erst, _ = ex._audit(audit_welt, capsys)
+    quelle = erst["code_review"]
+    fund = dict(ex.FUNDE[0], severity=schwere)
+    (audit_welt / quelle["bericht"]).write_text(
+        "## " + quelle["fund_ids"][0] + "\nSchweregrad: fallback\n"
+        + json.dumps(fund) + "\n", encoding="utf-8")
+    report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
+    erwartet = "important mit Zusatz" if isinstance(schwere, str) and schwere else "fallback"
+    assert report["code_review_funde"][0]["schweregrad"] == erwartet
+    assert f" · {erwartet} · code.py:1 · Erster Fund: Wert falsch\n" in err
+
+
+def test_einordnung_git_zeitueberschreitung_exit_2(befehl, monkeypatch, capsys):
+    """U13: Timeout ohne Status mit Exit 2; faengt nicht echte Langsamkeit.
+
+    Nachbar U05 ersetzt gh, nicht den Git-Prozess bei der Papier-Pruefung.
+    Plan E2 Schritt 4: „Sonst wird nichts gesetzt; Exit 2 mit allen Mängeln.“
+    """
+    (befehl.ordner / "AGENTS.md").write_text("# Regel-Test\n", encoding="utf-8")
+    ex._git(befehl.ordner, "add", "AGENTS.md")
+    ex._git(befehl.ordner, "commit", "-m", "Regelpapier")
+    befehl.kopf = ex._git(befehl.ordner, "rev-parse", "HEAD")
+    befehl.antrag(eingeordnet=befehl.IDS)
+    echt = ts.subprocess.run
+    getroffen = []
+
+    def run(argv, *args, **kwargs):
+        if "cat-file" in argv and "--batch-check" in argv:
+            getroffen.append(argv)
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return echt(argv, *args, **kwargs)
+
+    monkeypatch.setattr(ts.subprocess, "run", run)
+    code = ts.main(["einordnung", ex.NR, "--pr", "7", "--ordner", str(befehl.ordner)])
+    ausgabe = capsys.readouterr()
+    assert getroffen
+    assert code == 2
+    assert "ABBRUCH:" in ausgabe.err
+    assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
+    assert befehl.status_aufrufe() == []

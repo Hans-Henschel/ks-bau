@@ -7568,7 +7568,7 @@ def cmd_einordnung(args):
         _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
             "-f", "state=success", "-f", "context=ks-einordnung",
             "-f", f"description=Ticket #{nr}: Pruef-Funde eingeordnet")
-    except (SystemExit, OSError, ValueError, KeyError, TypeError,
+    except (SystemExit, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
             pruef_zeilen.PruefZeilenFehler, wurzeln.WurzelFehler) as exc:
         text = str(exc)
         print(text if text.startswith("ABBRUCH:") else "ABBRUCH: " + text, file=sys.stderr)
