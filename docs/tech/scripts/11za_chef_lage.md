@@ -12,5 +12,5 @@ SCHEMA unverändert. Werte und Quellen stehen am Modulkopf. Keine Live-Umstellun
 **Zwei Orte und Ticket-Repo (#5849):** Rückstand und Nachzug gelten für dieselben Orte wie die
 Vorprüfung der übrigen Wecker (`worker_automationen._precheck_orte()`): Werkzeug-Ort (Schlüssel
 `werkzeugort`), dann Auftrags-Ort (`hauptordner`); beim ersten nicht nachziehbaren Ort ist Schluss.
-Bei nur einem Ort bleibt alles wie bisher. Die Ticket-Abfragen nennen `--repo` mit
+Bei nur einem Ort bleibt alles wie bisher. Der Hintergrund-Nachzug wird je Ort nach 600 s (`NACHZUG_FRIST_S`, ⚠ BAUCH) beendet, bei zwei Orten also erst nach insgesamt 1200 s. Die Ticket-Abfragen nennen `--repo` mit
 `welle_merge.TICKET_REPO`; alle Leser-Kinder erben `GH_REPO` mit demselben Wert.

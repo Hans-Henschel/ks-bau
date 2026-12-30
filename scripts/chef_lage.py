@@ -41,7 +41,10 @@ LESE_FRIST_S = 150  # ⚠ BAUCH, B4; gemeinsam für lokale und parallele Leser, 
 ABGLEICH_H = 3  # ⚠ BAUCH, drei verpasste Stundenläufe; Abgleich-Ausfall melden.
 TOR_ENDE_S = 240  # ⚠ BAUCH, 180 s + 60 s Puffer; danach mit Vermerk starten.
 POLL_S = 1  # B4; Torende einmal pro Sekunde prüfen.
-NACHZUG_FRIST_S = 600  # ⚠ BAUCH, >3x Sperrenwartezeit; Hänger samt Kindern beenden.
+# Je Ort 600 s (⚠ BAUCH, >3x Sperrenwartezeit; #5849: Gesamtfrist = Wert x Zahl der verschiedenen Orte, weil
+# das Kind sie nacheinander vorspult). Folge: Hänger samt Kindern beenden; bei zwei Orten erst nach 1200 s. Mit
+# TOR_ENDE_S sind das 24 min: unter NACHZUG_TOT_MIN (30 min) und dem Takt der chef-wache (60 min).
+NACHZUG_FRIST_S = 600
 NACHZUG_TOT_MIN = 30  # ⚠ BAUCH, B4; tote Marke mit neuer Kennung übernehmen.
 SPERRE_S = 180.0  # MainTxnLock-Bestandswert/B6; nur Erwerbs-Wartezeit.
 GH_ZEITLIMIT = 60  # ticket_sitzung.GH_ZEITLIMIT/B4; lokaler git-Leser begrenzt.
@@ -439,16 +442,22 @@ def nachziehen(lauf_id, tor_pid):
         return 0
     proc = None
     try:
+        from worker_automationen import _precheck_orte
+        frist = NACHZUG_FRIST_S * len(_precheck_orte())
+    except Exception as exc:  # Systemgrenze Hintergrund-Nachzug: Ergebnis statt verlorener Marke.
+        ablage.chef_nachzug_ende(lauf_id, "abgelehnt", vermerk + str(exc), zeit=jetzt())
+        return 0
+    try:
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "nachziehen-kern", lauf_id, "--vermerk", vermerk],
                                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, creationflags=flags_verborgen(PROZESS_GRUPPE),
                                 start_new_session=os.name != "nt")
-        proc.wait(timeout=NACHZUG_FRIST_S)
+        proc.wait(timeout=frist)
         # Das Kind schließt selbst per CAS ab. Ohne Ergebnis ist seine Marke noch gesetzt.
         ablage.chef_nachzug_ende(lauf_id, "abgelehnt", vermerk + "Kindprozess ohne Ergebnis, Exit %s" % proc.returncode, zeit=jetzt())
     except subprocess.TimeoutExpired:
         kill = adapter_puls.kill_baum(proc)
-        grund = vermerk + "Nachzug nach %s s beendet" % NACHZUG_FRIST_S
+        grund = vermerk + "Nachzug nach %s s beendet" % frist
         if not kill.bestaetigt or not kill.baum:
             grund += "; Baum-Abbruch nicht bestätigt: " + kill.grund
         ablage.chef_nachzug_ende(lauf_id, "haengt", grund, zeit=jetzt())

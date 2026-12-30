@@ -1159,3 +1159,30 @@ def test_sperre_nach_abbruch_frei(c, tmp_path):
         if proc.poll() is None:
             adapter_puls.kill_baum(proc)
         proc.wait(timeout=10)
+
+
+# Naechster: test_haengender_nachzug_wird_beendet_und_gemeldet; dort ist die Frist verkleinert und die Ortszahl egal.
+# Rueckverfolgung: Audit 8cf5b710f1f3 | Frist je Ort, Gesamtfrist = Frist mal Zahl der verschiedenen Orte
+@pytest.mark.parametrize("orte, frist", [(["a"], 600), (["a", "b"], 1200)])
+def test_nachzug_frist_gilt_je_ort(c, monkeypatch, orte, frist):
+    import cockpit_quellen
+    import worker_automationen
+    fristen = []
+
+    class Kind:
+        def wait(self, timeout):
+            fristen.append(timeout)
+            raise subprocess.TimeoutExpired("kind", timeout)
+
+        def poll(self):
+            return 1
+
+    monkeypatch.setattr(cockpit_quellen, "_pid_lebt", lambda pid: False)
+    monkeypatch.setattr(worker_automationen, "_precheck_orte", lambda: orte)
+    monkeypatch.setattr(c.subprocess, "Popen", lambda *a, **kw: Kind())
+    monkeypatch.setattr(c.adapter_puls, "kill_baum",
+                        lambda p: SimpleNamespace(bestaetigt=True, baum=True, grund=""))
+    assert a.chef_nachzug_reservieren("A", zeit=c.jetzt(), vor=c.jetzt())
+    assert c.nachziehen("A", 123) == 0
+    assert fristen == [frist]
+    assert a.chef_nachzug_lesen()["grund"] == "Nachzug nach %d s beendet" % frist
