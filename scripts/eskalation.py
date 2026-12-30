@@ -2031,8 +2031,6 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
         start = starts.get(cli)
         if start is None:
             start = regel_denkstufe(cli, _model, leiter=leitern[cli])
-        if start is None:  # agy xhigh: der Name traegt die Stufe, kein --effort
-            continue
         wert = effort_wert(cli, stufe, richtung, model=_model,
                            leiter=leitern[cli], start=start)
         out.append((i, wert))

@@ -561,7 +561,7 @@ def _kartenlisten():
     for satz in tabelle_b:
         urteil = basis[satz["basismodell"]]
         name = satz["model"]
-        herkunft[name] = urteil["hersteller"]
+        herkunft[name.lower()] = urteil["hersteller"]
         if satz["cli"] == "claude" and name not in CLAUDE_ALIASE:
             claude.add(name)
         if name in CLAUDE_ALIASE:

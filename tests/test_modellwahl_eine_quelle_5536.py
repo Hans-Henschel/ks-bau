@@ -210,6 +210,26 @@ def test_karteneintrag_belegt_hersteller_hinter_durchreicher(monkeypatch, tmp_pa
     assert fam is None and "Karte unlesbar" in grund
 
 
+def test_karten_hersteller_unabhaengig_von_gross_und_klein(monkeypatch, tmp_path):
+    # Fehler vorab / Verify RED: _teile() normalisiert den Abrufnamen, aber
+    # _kartenlisten() legt Grossbuchstaben ab; ohne Katalog fehlt die Familie.
+    # Naechster Test: test_karteneintrag_belegt_hersteller_hinter_durchreicher
+    # verwendet nur Kleinbuchstaben und faengt diesen Schluessel-Fehler nicht.
+    from test_modellkarte_quelle_5536 import KARTE, _welt
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    model = "opencode-go/Test/Neu-5536"
+    text = text.replace(a, a + "\n" + a.replace("Claude Sonnet 5.6", "Kartentest 5536"))
+    text = text.replace(b, b + "\n" + b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Kartentest 5536"))
+    mr, _ = _welt(monkeypatch, tmp_path, text)
+    for name in (model, model.lower(), model.upper()):
+        familie, quelle = mr.hersteller(name, katalog_daten=None)
+        assert familie == "anthropic", quelle
+        assert "Tabelle B" in quelle and "Tabelle A" in quelle
+    assert model in (tmp_path / "karte.md").read_text(encoding="utf-8")
+
+
 def test_smoke_reicht_ausdrueckliche_stufe_weiter(monkeypatch, tmp_path):
     # Fehler vorab: Smoke verwirft explizite Stufen (auch beim Ersatz).
     from types import SimpleNamespace
