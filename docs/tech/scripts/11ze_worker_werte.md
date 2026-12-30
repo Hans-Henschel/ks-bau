@@ -61,8 +61,9 @@ bestimmt durch `ablage_zustand.pfad()`, oder für den Gleichlauf in `--werte`:
 {"version": 1, "werte": {"EIGENTUEMER_NAME": "Erika Beispiel", "TICKET_REPO": "team/tickets"}}
 ```
 
-Rechner-Wert geht vor Vorgabe. Ein fehlender oder leerer Wert (auch nur Leerraum), unbekannter Name,
-kaputte Datei oder mehrzeiliger Wert führt zum Abbruch. Namen bestehen nur aus
+Rechner-Wert geht vor Vorgabe. Ein fehlender oder leerer Wert (auch nur Leerraum)
+führt beim Einsetzen einer genutzten Lücke zum Abbruch. Ein unbekannter Name,
+eine kaputte Datei oder ein mehrzeiliger Wert führt beim Laden zum Abbruch. Namen bestehen nur aus
 Großbuchstaben, Ziffern und `_`; ein anderes `@@{...}` ist ein Fehler, sonstiges
 `@@` bleibt stehen. Werte mit `@@{` werden schon beim Laden abgelehnt,
 auch in neutralen Vorgaben; es darf keine offene Lücke durch einen Wert entstehen.

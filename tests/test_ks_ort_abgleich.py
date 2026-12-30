@@ -32,6 +32,29 @@ VORLAGEN = os.path.join(REPO, "tests", "fixtures", "worker_vorlagen")
 _GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
 
+# Naechster: test_ohne_vorlagen_bricht_laut_ab setzt bereits importierte Module voraus.
+# Nur dieser Test faengt die neue transitive Fremdpaket-Pflicht beim Programmstart.
+# V1: Kindprozess noetig, damit bereits geladene Module packaging nicht verdecken.
+def test_import_ohne_fremdpakete():
+    code = '''
+import importlib.abc
+import sys
+class OhnePackaging(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "packaging" or fullname.startswith("packaging."):
+            raise ModuleNotFoundError("packaging im Test nicht ladbar")
+sys.meta_path.insert(0, OhnePackaging())
+import scripts.ks_ort_abgleich
+import scripts.ks_umzugs_probe
+from scripts.worker_tafel import werkstatt_wurzel, werkstatt_pruefen
+'''
+    # 120 s wie der vorhandene Git-Helfer: ein haengender Import wird rot.
+    p = subprocess.run([sys.executable, '-S', '-c', code], cwd=REPO,
+                       capture_output=True, text=True, timeout=120,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_DIR")}
     # 120 s: bestehende Git-Testgrenze (ks_ort_git), haengender Prozess wird rot.

@@ -96,6 +96,9 @@ def test_relative_quelle_und_python_gelten_ab_startordner(tmp_path, quelle, monk
     for quelle_arg, python_arg in (('quelle', sys.executable), (str(quelle), python_rel), ('quelle', python_rel)):
         r = installieren(tmp_path, quelle_arg, True, True, '-Python', python_arg)
         assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+        plan = r.stdout.decode(errors='replace')
+        bot = next(zeile for zeile in plan.splitlines() if 'KS-Review-Bot alle 15 Minuten' in zeile)
+        assert str(Path(sys.executable).resolve()) in bot, bot
         assert not (tmp_path / 'ziel').exists()
 
 

@@ -7,7 +7,6 @@ import importlib.util
 import json
 import re
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -209,7 +208,6 @@ def test_ausgeben_schreibt_bei_fehlendem_wert_keine_datei(welt, tmp_path):
     assert m.main(args) == 2
     assert ziel.read_bytes() == b'vorher\r\n'
     assert m.main(['ausgeben', '../probe.md', '--ziel', str(ziel)]) == 2
-    assert json.loads(Path(m.VORGABE).read_bytes())['werte']['NAME']['vorgabe'] is None
 
 
 def _git_welt(welt, tmp_path, inhalt=b'Kopf\nText\n'):

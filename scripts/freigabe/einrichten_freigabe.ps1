@@ -156,7 +156,12 @@ try {
     # PS 5.1 does not reliably bind PSScriptRoot in parameter default expressions.
     $RollenWurzel = $Quelle
     if (-not $Quelle) { $Quelle = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
-    if (-not $Python) { $Python = (Get-Command python -ErrorAction Stop).Source }
+    if (-not $Python) { $Python = 'python' }
+    if ($Python -notmatch '[/\\:]') {
+        $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+    } else {
+        $Python = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Python)
+    }
     if (-not $Trockenlauf -and -not (Test-IstAdministrator)) { throw 'Administrator erforderlich; nichts eingerichtet' }
     $copies = [ordered]@{
         'scripts/freigabe/ks_freigabe_wrapper.ps1'='ks_freigabe_wrapper.ps1'
