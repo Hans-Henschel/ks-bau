@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """SYS-NEUTRAL-01 W-NEU-5 - Codex PreToolUse-Gate-Adapter (duenne Uebersetzungsschicht).
 
-Ruft AUSSCHLIESSLICH bestehende, IO-freie Pruef-Kerne auf (kein eigenes Ziel-Muster hier):
+Ruft AUSSCHLIESSLICH bestehende Pruef-Kerne auf (kein eigenes Ziel-Muster hier):
+  - checks.git_verwerfen.verwerfen_grund                     -> Verlust ungesicherter Arbeit
+    (lazy bei git+Verb; eigener Ausfall laeuft laut per additionalContext durch)
   - checks.mainfolder.pruefe_edit / pruefe_shell              -> Hauptordner-Schreib-Sperre
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4)
   - checks.git_stash.uses_git_stash                           -> Stash-Riegel am Shell-Kanal
@@ -44,7 +46,7 @@ APPLY_PATCH-ZIELE: Codex' apply_patch nutzt das V4A-Patch-Format (`*** Begin Pat
   Patch-Text nicht extrahierbar oder Parser nicht ladbar -> fail-closed BLOCK (Ziel unbestimmbar).
 
 EXIT-KONVENTION (gemessen, Codex 0.144.1 Windows; die fruehere Doku-Lesart "exit 2 = Deny" ist
-fuer diese Version WIDERLEGT): Allow = exit 0, stdout ohne Orts-Hinweis leer. W-F (#5431,
+fuer diese Version WIDERLEGT): Allow = exit 0, stdout ohne Orts-/Ausfall-Hinweis leer. W-F (#5431,
 Messung 2026-12-27 mit 0.179.0): erlaubendes PreToolUse kann hookSpecificOutput mit
 hookEventName und additionalContext liefern, ohne permissionDecision. Deny = exit 0 + stdout genau
 `{"decision":"block","reason":...}`. Exit 2, stderr-Text und die Mischform mit `hookSpecificOutput`
@@ -138,7 +140,7 @@ def _check_apply_patch_mainfolder(paths, cwd):
     return None
 
 
-def _check_bash(tool_input, cwd=None):
+def _check_bash(tool_input, cwd=None, hinweise=None):
     if not isinstance(tool_input, dict):
         return None
     command = tool_input.get("command")
@@ -170,6 +172,21 @@ def _check_bash(tool_input, cwd=None):
                 return grund
         except Exception:
             pass  # fail-open wie Stash: nur positiv erkannte Treffer blockieren
+    lower = command.lower()
+    if "git" in lower and any(verb in lower for verb in (
+        "reset", "clean", "checkout", "switch", "restore", "worktree",
+    )):
+        try:
+            from checks.git_verwerfen import verwerfen_grund
+            return verwerfen_grund(command, cwd,
+                                   "powershell" if sys.platform == "win32" else "bash")
+        except Exception:  # noqa: BLE001 - Zusatzkern: fail-open, aber nie still.
+            text = ("Verwerfen-Pruefung ausgefallen: Verlust ungesicherter Arbeit blieb "
+                    "ungeprueft, Aktion laeuft durch. Waechter reparieren.")
+            if hinweise is not None:
+                hinweise.append(text)
+            else:
+                sys.stderr.write(text + "\n")
     return None
 
 
@@ -253,9 +270,10 @@ def _orte_hinweis(payload, shell=None, sekunden=None):
         return None
 
 
-def _emit_orte(payload):
+def _emit_orte(payload, hinweise=()):
     try:
-        text = _orte_hinweis(payload)
+        ort = _orte_hinweis(payload)
+        text = "\n".join([*hinweise, *([ort] if ort else [])])
         if text:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True))
@@ -293,13 +311,14 @@ def main():
         return _emit_orte(payload)
 
     if tool_name == "Bash":
+        hinweise = []
         try:
-            reason = _check_bash(tool_input, cwd)
+            reason = _check_bash(tool_input, cwd, hinweise)
         except Exception:
             reason = None
         if reason:
             return _emit_block(reason)
-        return _emit_orte(payload)
+        return _emit_orte(payload, hinweise)
 
     return 0  # MCP/andere Tools -> ausserhalb des Pflichtumfangs, durchlassen
 
