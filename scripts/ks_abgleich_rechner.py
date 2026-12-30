@@ -32,6 +32,8 @@ tailscale) und orca und misst autoCompactWindow zuerst aus CLAUDE_CODE_AUTO_COMP
 sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Eine fehlende
 Einstellungs-Datei gilt als "fehlt"; andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Ein gefragtes Programm
 kann beim Status-Befehl seinen Zugang selbst erneuern.
+Soll-Art `haken` (T6109): liest nur die Haken-Dateien und meldet je Haken "fehlt" oder "anders (Grund)"; ausgegeben
+werden nur Haken-Namen, nie ein Befehl oder Datei-Inhalt. Der Fern-Befehl traegt den Quelltext zlib-gepackt.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ import os
 import re
 import sys
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +53,10 @@ WURZEL = Path(__file__).resolve().parents[1]
 if str(WURZEL / "scripts") not in sys.path:  # plain-Import wie worker_systemzustand und ticket_sitzung
     sys.path.insert(0, str(WURZEL / "scripts"))
 from start_hilfe import verborgen_kwargs  # noqa: E402  (einzige Bindung; der Fenster-Pruefer verlangt sie auf Modul-Ebene)
+# T6109: Haken-Liste, Marken und Benutzer-Dateien kommen aus dem Einrichter (keine zweite Liste).
+from codex_haken_einrichten import (KS_MARKE, MARKEN_ADAPTER, VORGABE_DATEI, _vorhanden,  # noqa: E402
+                                    codex_dateien, ks_gruppen)
+from scripts.hooks.codex_user_einstieg import KLON_PAAR  # noqa: E402  (codex_haken_einrichten setzt WURZEL in sys.path)
 SOLL_DATEI = WURZEL / "config" / "rechner_soll.json"
 ABW_DATEI = WURZEL / "config" / "rechner_abweichungen.json"
 RECHNER_DATEI = WURZEL / "config" / "rechner.json"
@@ -63,7 +70,14 @@ SCHICHTEN = ("grund", "verbund", "server")
 ROLLEN = ("server", "worker")
 # Bekannte Bloecke in Schichten und Rechner-Eintraegen; jeder andere Name ist ein Fehler.
 # Keine Notiz-Schluessel mit fuehrendem _ (die echten Dateien haben in Schichten/Bloecken keine).
-BLOECKE = ("programme", "pfade", "mcp", "routinen", "einstellungen", "anmeldungen", "ablage_ort", "zusaetze")
+BLOECKE = ("programme", "pfade", "mcp", "routinen", "einstellungen", "anmeldungen", "ablage_ort", "zusaetze", "haken")
+HAKEN_AUS_EINRICHTER = "scripts/codex_haken_einrichten.py:ks_gruppen"
+HAKEN_AUS_PROJEKT = ".claude/settings.json:"
+HAKEN_BENUTZER = "codex_dateien"
+# Claude-Ort -> Ordner, gegen den er aufgeloest wird (papier = Hauptordner, klon = <Fremd-Ablage>/ks-bau/_haupt)
+HAKEN_CLAUDE_ORTE = {".claude/settings.json": "papier", "werkzeug:.claude/settings.json": "klon"}
+HAKEN_GRUENDE = ("Filter", "doppelt", "Zeitgrenze", "Ort", "Skript fehlt")
+HAKEN_GATTUNGEN = ("Orca-Laufordner", "Orca-Profil")
 FESTE_STELLEN_FELDER = ("fundstelle", "art", "grund", "quelle", "stand")
 
 EXIT_OK = 0
@@ -101,6 +115,7 @@ ART_BIS = "bis"
 ART_RECHNER_FEHLT = "rechner_fehlt"
 ART_RECHNER_OHNE_ZEILE = "rechner_ohne_zeile"
 ART_ROLLEN = "rollen"
+ART_HAKEN = "haken"
 
 
 @dataclass(frozen=True)
@@ -250,6 +265,87 @@ def _pfad_zeile(z: dict, name: str, rechner, rd: _RechnerDaten, fehler: list) ->
         melde("soll muss ein Pfad mit Laufwerksbuchstabe sein")
 
 
+def _haken_teile(befehl, marken):
+    """(Name, Skript-Pfad, Argumente) eines Haken-Befehls: das erste Wort (auch in Anfuehrungszeichen), das eine der
+    `marken` traegt, ist das Skript, dahinter die Argumente; was davor steht (Programm, Optionen) zaehlt nicht.
+    None, wenn sich der Befehl nicht so zerlegen laesst.
+    Name: Marken-Adapter = "marke", Einstieg (.py) = erstes Argument (Ziel), sonst Skript-Name ohne Endung.
+    Der Quelltext wird mitgesendet (sammler_quelltext()): nur Standardbibliothek."""
+    import re
+    text = str(befehl).replace("\\", "/")
+    if text.count('"') % 2:
+        return None
+    for wort in re.finditer(r'(?:"[^"]*"|[^\s"])+', text):
+        pfad = wort.group().replace('"', "")
+        if any(m in pfad for m in marken):
+            break
+    else:
+        return None
+    argumente = text[wort.end():].strip()
+    datei = pfad.rsplit("/", 1)[-1]
+    if datei == "absender_marke_adapter.py":
+        name = "marke"
+    elif datei.endswith(".py"):
+        name = argumente.split()[0] if argumente else ""
+    else:
+        name = datei.rsplit(".", 1)[0]
+    return name, pfad, argumente
+
+
+def _haken_erwartet(gruppen, marken):
+    """Erwartete Haken aus Ereignis -> Gruppen; nur Eintraege, deren Befehl eine der `marken` traegt."""
+    erwartet = []
+    for ereignis, liste in gruppen.items():
+        for gruppe in liste:
+            for h in gruppe.get("hooks", []):
+                befehl = str(h.get("command", "")).replace("\\", "/")
+                teile = _haken_teile(befehl, marken) if any(m in befehl for m in marken) else None
+                if teile is None:
+                    continue
+                name, pfad, argumente = teile
+                erwartet.append({"name": name, "ereignis": ereignis, "filter": gruppe.get("matcher"), "pfad": pfad,
+                                 "argumente": argumente, "zeitgrenze": h.get("timeout")})
+    return erwartet
+
+
+def _haken_frage(z):
+    """Frage fuer sammle() aus einer Haken-Zeile. Rueckgabe (Frage, None) oder (None, Fehlertext ohne Datei-Inhalt).
+    Die Erwartung kommt beim Aufruf aus `erwartet_aus`: Codex aus ks_gruppen(), Claude aus der eigenen
+    Projekt-Datei (nur die Eintraege mit diesem Skript)."""
+    quelle, ort = z.get("erwartet_aus"), z.get("ort")
+    if not (_text(quelle) and _text(ort)):
+        return None, "ort und erwartet_aus muessen Text sein"
+    if z.get("soll") != "vorhanden":
+        return None, "soll muss 'vorhanden' sein"
+    if quelle == HAKEN_AUS_EINRICHTER:
+        if z.get("auch_suchen_in") != HAKEN_BENUTZER:
+            return None, "auch_suchen_in muss '%s' sein" % HAKEN_BENUTZER
+        marken = [KS_MARKE, MARKEN_ADAPTER]
+        erwartet = _haken_erwartet(ks_gruppen("x/" + KS_MARKE), marken)
+        for e in erwartet:  # der Pfad entsteht erst am Zielgeraet: nur der Skript-Name geht mit
+            e["skript"], e["pfad"] = e["pfad"].rsplit("/", 1)[-1], None
+        basis = "klon"
+    elif quelle.startswith(HAKEN_AUS_PROJEKT):
+        skript = quelle[len(HAKEN_AUS_PROJEKT):]
+        if ort not in HAKEN_CLAUDE_ORTE or "auch_suchen_in" in z or not skript:
+            return None, "Claude-Haken: unbekannter ort, auch_suchen_in oder leeres Skript"
+        marken = ["scripts/hooks/" + skript]
+        try:
+            daten = json.loads((WURZEL / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            erwartet = _haken_erwartet(daten["hooks"], marken)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:  # Lesegrenze
+            return None, "Projekt-Datei nicht lesbar (%s)" % type(exc).__name__
+        for e in erwartet:
+            e["skript"] = skript
+        basis, ort = HAKEN_CLAUDE_ORTE[ort], None
+    else:
+        return None, "erwartet_aus unbekannt"
+    if not erwartet:
+        return None, "kein erwarteter Haken in %s" % quelle
+    return {"id": z["id"], "ort": ort, "basis": basis, "benutzer": quelle == HAKEN_AUS_EINRICHTER,
+            "klon": list(KLON_PAAR), "marken": marken, "erwartet": erwartet}, None
+
+
 def _soll_zeile(z, block: str, name: str, rechner, rd: _RechnerDaten, fehler: list) -> None:
     if not isinstance(z, dict):
         fehler.append(Fehler(ART_ZEILE, name, rechner, None, "Zeile in %s ist kein Objekt" % block))
@@ -265,6 +361,12 @@ def _soll_zeile(z, block: str, name: str, rechner, rd: _RechnerDaten, fehler: li
         return
     if zid.startswith("pfad:"):
         fehler.append(Fehler(ART_PFAD, name, rechner, zid, "id 'pfad:' nur im Block pfade"))
+    if zid.startswith("haken:") != (block == "haken"):
+        fehler.append(Fehler(ART_HAKEN, name, rechner, zid, "id 'haken:' und Block haken gehoeren zusammen"))
+    elif block == "haken":
+        hinweis = _haken_frage(z)[1]
+        if hinweis is not None:
+            fehler.append(Fehler(ART_HAKEN, name, rechner, zid, hinweis))
     if "soll_aus" in z:
         fehler.append(Fehler(ART_SOLL, name, rechner, zid, "soll_aus nur in Pfad-Zeilen"))
     if "soll" not in z:
@@ -516,15 +618,15 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
     return p.returncode, roh[0].decode("utf-8", "replace")
 
 
-# Ist-Sammler fuer neun Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer
-# sieben Programme, Pakete, Runner-Dienste).
+# Ist-Sammler fuer zehn Soll-Arten (Programme, Befehle, Aufgaben, Einstellung, Ablage-Ort, Pfade, Anmeldungen fuer
+# sieben Programme, Pakete, Runner-Dienste, Haken).
 #
 # Laien-Ebene: Fragt den Rechner, auf dem er laeuft, was dort wirklich da ist, und schreibt nur auf, was er
 # sieht; er urteilt nicht.
 # Technik: Der Quelltext dieser Funktion wird im Fern-Weg (ist_fern(), W2-3) mitgesendet, davor der von _kind();
 # sie darf deshalb nur Namen aus dem Klon (`wurzel`, Vorgabe: Arbeitsverzeichnis) und der Standardbibliothek benutzen,
-# nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind` und den HINWEIS-Konstanten, die sammler_quelltext() vor die
-# Funktion setzt.
+# nie Namen dieser Datei ausser `verborgen_kwargs`, `_kind`, `_haken_teile`, `_vorhanden`, `codex_dateien` (samt
+# `VORGABE_DATEI` und `Path`) und den HINWEIS-Konstanten, die sammler_quelltext() vor die Funktion setzt.
 # `fragen` kommt vom Aufrufer (`fragen_aus_soll()`): programme [ID], befehle [Name], aufgaben [Name],
 # pfade [{id, art, pfad}], einstellungen [{id, ort, schluessel}], ablage (bool), anmeldung [Programm-Name],
 # pakete [{id, pakete: [{name, pin}]}] (RV-6-W2 E4), runner [{id, namen}] (RV-6-W2 E5; fehlt der Schluessel, wird
@@ -557,6 +659,13 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # ausserhalb der Frage werden nicht gemeldet; kein Laufzustand, kein Programmausgabe-Text im Hinweis.
 # Eine leere Namensliste (RV-6-W2 E5b: Rechner mit bewusst keinen Runnern) ist ohne Aufruf "vorhanden" mit Lage
 # gemessen, lokal wie fern.
+# Haken (T6109; `haken` [{id, ort, basis, benutzer, klon, marken, erwartet}], fehlt der Schluessel: keine Zeile):
+# liest die Soll-Datei (Codex: System-Datei aus `ort`; Claude: `.claude/settings.json` im Hauptordner oder im
+# Werkzeug-Klon) und bei `benutzer` die Dateien aus codex_dateien(), in denen kein KS-Haken stehen darf. Ist
+# "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]", "anders: a (Grund)" und "anders: unbekannter KS-Haken"
+# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor.
+# Lesefehler, fremde Form (auch `command` ohne Text oder nicht zerlegbarer KS-Befehl), gesperrter Ordner und
+# unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -911,6 +1020,123 @@ def sammle(fragen, wurzel=None):
                 elif daten.get("BackendState") == "NeedsLogin":
                     ist, hinweis = "Anmeldung offen", HINWEIS_GH_OFFEN
         zeile(zid, ist, hinweis)
+
+    def haken_lesen(pfad, marken):
+        """KS-Haken einer Datei; None, wenn sie fehlt. Fremde Form wirft ValueError (nie "fehlt")."""
+        try:
+            with open(pfad, encoding="utf-8") as datei:
+                daten = json.load(datei)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        hooks = daten.get("hooks", {}) if isinstance(daten, dict) else None
+        if not isinstance(hooks, dict):
+            raise ValueError("Form")
+        gefunden = []
+        for ereignis, gruppen in hooks.items():
+            if not isinstance(gruppen, list):
+                raise ValueError("Form")
+            for gruppe in gruppen:
+                eintraege = gruppe.get("hooks", []) if isinstance(gruppe, dict) else None
+                if not isinstance(eintraege, list) or not all(isinstance(h, dict) for h in eintraege):
+                    raise ValueError("Form")
+                for h in eintraege:
+                    befehl = h.get("command", "")
+                    if not isinstance(befehl, str):
+                        raise ValueError("Form")
+                    befehl = befehl.replace("\\", "/")
+                    if not any(m in befehl for m in marken):
+                        continue
+                    teile = _haken_teile(befehl, marken)
+                    if teile is None:
+                        raise ValueError("Form")
+                    gefunden.append({"name": teile[0], "ereignis": ereignis, "filter": gruppe.get("matcher"),
+                                     "pfad": teile[1], "argumente": teile[2], "zeitgrenze": h.get("timeout")})
+        return gefunden
+
+    for f in fragen.get("haken", []):
+        zid = f["id"]
+        schritt("Haken " + zid)
+        try:
+            import wurzeln
+            if f["basis"] == "papier":  # ausdruecklich der Hauptordner, nicht `wurzel` (lokal ist das der Code-Klon)
+                haupt = basis = str(wurzeln.systemorte().hauptordner)
+            else:
+                import ticket_sitzung
+                basis = ticket_sitzung._ablage().joinpath(*f["klon"]).as_posix()
+                haupt = None  # mit KS_FREMD_ABLAGE wird nichts aus dem Hauptordner abgeleitet
+                if not os.environ.get("KS_FREMD_ABLAGE"):
+                    env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
+                    haupt = wurzeln.systemorte(env=env).hauptordner
+        except (Exception, SystemExit) as exc:  # Import-/Aufloese-Grenze: nur der Typname
+            zeile(zid, None, "Haken-Ort nicht bestimmbar (%s)" % type(exc).__name__)
+            continue
+        # Ohne KS_SYSTEM_ORT gilt aus dem Werkzeug-Klon (und seinen Ticket-Ordnern) der Klon selbst als Hauptordner.
+        ende = str(haupt).replace("\\", "/").rstrip("/").casefold().split("/")[-len(f["klon"]):]
+        if ende == [teil.casefold() for teil in f["klon"]]:
+            zeile(zid, None, "Haken-Ort nicht bestimmbar")
+            continue
+        if f["ort"] is None:
+            ort = os.path.join(basis, ".claude", "settings.json")
+        else:
+            ort = os.path.expandvars(f["ort"])
+            if "%" in ort:
+                zeile(zid, None, "Ort der Haken-Datei nicht aufloesbar")
+                continue
+        try:
+            system = haken_lesen(ort, f["marken"])
+            benutzer, gesperrt = [], []
+            if f["benutzer"]:
+                for pfad, gattung in codex_dateien(gesperrt=gesperrt):
+                    benutzer.append((gattung, haken_lesen(pfad, f["marken"]) or []))
+        except (OSError, ValueError, RuntimeError):  # RecursionError ist RuntimeError; nie Parser-Text oder Inhalt
+            zeile(zid, None, "Haken-Datei nicht lesbar")
+            continue
+        if gesperrt:
+            zeile(zid, None, "Benutzer-Ordner gesperrt")
+            continue
+        fehlt, anders = [], {}
+        for e in f["erwartet"]:
+            name = e["name"]
+            gleiche = [x for x in f["erwartet"] if x["name"] == name and x["ereignis"] == e["ereignis"]]
+            ereignisse = {x["ereignis"] for x in f["erwartet"] if x["name"] == name}
+            da = [g for g in system or [] if g["name"] == name and g["ereignis"] == e["ereignis"]]
+            auch = [gattung for gattung, funde in benutzer if any(g["name"] == name for g in funde)]
+            if not da:
+                if not auch:
+                    fehlt.append(name)
+                for gattung in auch:
+                    anders.setdefault(gattung, []).append((name, "Ort"))
+                continue
+            for gattung in auch:
+                anders.setdefault(gattung, []).append((name, "doppelt"))
+            gruende = []
+            if len(da) > len(gleiche) or any(g["name"] == name and g["ereignis"] not in ereignisse for g in system):
+                gruende.append("doppelt")
+            for g in da:
+                soll = next((x for x in gleiche if x["argumente"] == g["argumente"]), e)
+                pfad = soll["pfad"] or basis + "/scripts/hooks/" + soll["skript"]
+                if g["filter"] != soll["filter"]:
+                    gruende.append("Filter")
+                grenze, ist_grenze = soll["zeitgrenze"], g["zeitgrenze"]
+                if grenze is not None and (type(ist_grenze) not in (int, float) or ist_grenze < grenze):
+                    gruende.append("Zeitgrenze")
+                if g["pfad"].casefold() != pfad.casefold() or g["argumente"] != soll["argumente"]:
+                    gruende.append("Ort")
+                elif not os.path.isfile(os.path.join(basis, "scripts", "hooks", soll["skript"])):
+                    gruende.append("Skript fehlt")
+            anders.setdefault(None, []).extend((name, grund) for grund in gruende)
+        teile = []
+        if fehlt:
+            teile.append("fehlt: " + ", ".join(dict.fromkeys(fehlt)) + (" (Datei fehlt)" if system is None else ""))
+        for gattung in sorted(anders, key=lambda g: g or ""):
+            if anders[gattung]:
+                teile.append(("" if gattung is None else gattung + ": ") + "anders: "
+                             + ", ".join(dict.fromkeys("%s (%s)" % paar for paar in anders[gattung])))
+        bekannt = {e["name"] for e in f["erwartet"]}  # der fremde Name selbst wird nie ausgegeben
+        fremd = {g for g, funde in [(None, system or [])] + benutzer if any(x["name"] not in bekannt for x in funde)}
+        for gattung in sorted(fremd, key=lambda g: g or ""):
+            teile.append(("" if gattung is None else gattung + ": ") + "anders: unbekannter KS-Haken")
+        zeile(zid,"; ".join(teile) or "vorhanden")
     return ergebnis
 
 
@@ -918,13 +1144,14 @@ def sammler_quelltext(fragen):
     """Fertiger Text fuer `python -c` im Klon: Quelltext von sammle() plus Aufruf; schreibt genau eine Zeile
     `KS_ABGLEICH_IST {json}` auf stdout. Verpacken (base64) und Senden macht ist_fern() (W2-3).
     sammle() laeuft fern allein aus diesem Text: die HINWEIS-Konstanten, die es braucht, stehen hier vorweg."""
-    kopf = ("import os, sys\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
+    kopf = ("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, os.path.join(os.getcwd(), 'scripts'))\n"
             "from start_hilfe import verborgen_kwargs\n")
     for name in ("HINWEIS_GH_OFFEN", "HINWEIS_PROGRAMM_FEHLT", "HINWEIS_NICHT_STARTBAR",
                  "HINWEIS_ANTWORT_UNPASSEND", "HINWEIS_PROGRAMM_UNBEKANNT"):
         kopf += "%s = %r\n" % (name, globals()[name])
-    kopf += "\n"
-    return (kopf + inspect.getsource(_kind) + "\n\n" + inspect.getsource(sammle) + "\nimport json as _json\nprint(" + repr(IST_MARKE + " ")
+    kopf += "VORGABE_DATEI = %r\n\n" % VORGABE_DATEI
+    helfer = "\n\n".join(inspect.getsource(f) for f in (_kind, _haken_teile, _vorhanden, codex_dateien, sammle))
+    return (kopf + helfer + "\nimport json as _json\nprint(" + repr(IST_MARKE + " ")
             + " + _json.dumps(sammle(" + repr(fragen) + "), ensure_ascii=True))\n")
 
 
@@ -955,7 +1182,7 @@ def _pakete_aus_datei(ordner: Path, dateiname: str):
 
 
 def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=None):
-    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (neun Arten; MCP fragt der Aufrufer zentral).
+    """Fragen fuer sammle() aus den Soll-Zeilen eines Rechners (zehn Arten; MCP fragt der Aufrufer zentral).
 
     Rueckgabe (fragen, vorab): vorab = {id: Hinweis} fuer Zeilen, zu denen keine Frage formulierbar ist
     (kein Soll-Pfad, kein Ort, unbekannte Art); sie werden in ist_lokal() zu "nicht messbar".
@@ -972,7 +1199,7 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
     ergibt das vorab[zid] mit festem Text. Sind alle Listen leer (ein fehlendes `runner_org` zaehlt als leer), entsteht
     eine Frage mit leerer Namen-Liste; der Sammler meldet sie ohne Aufruf als "vorhanden"."""
     fragen = {"programme": [], "befehle": [], "aufgaben": [], "pfade": [], "einstellungen": [], "ablage": False,
-              "anmeldung": [], "pakete": [], "runner": []}
+              "anmeldung": [], "pakete": [], "runner": [], "haken": []}
     vorab: dict = {}
     rd = _RechnerDaten(rechner_pfad, []) if rechner_daten is None else rechner_daten
     for z in soll_zeilen(soll, rechner):
@@ -1037,6 +1264,12 @@ def fragen_aus_soll(soll, rechner, rechner_pfad=RECHNER_DATEI, rechner_daten=Non
                 if isinstance(werte, list):
                     namen += [w for w in werte if _text(w)]
             fragen["runner"].append({"id": zid, "namen": namen})
+        elif art == "haken":
+            frage, hinweis = _haken_frage(z)
+            if frage is None:
+                vorab[zid] = hinweis
+            else:
+                fragen["haken"].append(frage)
         elif art != "mcp":
             vorab[zid] = "Soll-Art unbekannt"
     return fragen, vorab
@@ -1163,7 +1396,7 @@ def _ist_zeilen(zeilen, vorab, namen, mcp_hinweis, roh, ohne_roh, nicht_erreichb
 
 
 def ist_lokal(soll, rechner, rechner_pfad=RECHNER_DATEI, orca_befehl=None, wurzel=None, rechner_daten=None):
-    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (zehn Soll-Arten), nur lesend.
+    """Ist-Stand dieses Rechners zu jeder Soll-Zeile von `rechner` (elf Soll-Arten), nur lesend.
 
     Laien-Ebene: Schaut nach, was auf diesem Rechner wirklich da ist, ohne zu bewerten.
     Technik, Ergebnisform (W2-3 und W2-4 setzen darauf auf): Liste in der Reihenfolge von soll_zeilen(), je Soll-Zeile
@@ -1208,7 +1441,7 @@ ANMELDE_PROGRAMME = ("gh", "claude", "codex", "opencode", "pi", "agy", "tailscal
 REQUIREMENTS_MUSTER = re.compile(r"^requirements-[A-Za-z0-9._-]+\.txt$")
 REQUIREMENTS_ZEILE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:==([A-Za-z0-9.+!-]+))?$")
 SATZ_VORHANDEN = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
-ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen"
+ZEILE_NICHT_GEMESSEN = "Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen, Claude-Start im Unterordner: Projekt-Haken laufen dort nicht"
 ERHOBEN, NICHT_ERREICHBAR, NICHT_MESSBAR = "erhoben", "nicht_erreichbar", "nicht_messbar"
 
 
@@ -1252,10 +1485,10 @@ def _ps(text):
 
 
 def _fern_befehl(klon, fragen):
-    """Huelle nach dem Vorbild fern_beenden(): Sammler-Quelltext als base64 mit python -c; die Endmarke schreibt die
-    Huelle im finally, nicht der Sammler."""
-    kodiert = base64.b64encode(sammler_quelltext(fragen).encode("utf-8")).decode("ascii")
-    python = "import base64;exec(base64.b64decode('" + kodiert + "'))"
+    """Huelle nach dem Vorbild fern_beenden(): Sammler-Quelltext zlib-gepackt als base64 mit python -c (Windows-Grenze
+    32766 Zeichen je Befehl); die Endmarke schreibt die Huelle im finally, nicht der Sammler."""
+    kodiert = base64.b64encode(zlib.compress(sammler_quelltext(fragen).encode("utf-8"), 9)).decode("ascii")
+    python = "import base64,zlib;exec(zlib.decompress(base64.b64decode('" + kodiert + "')))"
     return (HUELLEN_ANFANG
             + "Set-Location -LiteralPath " + _ps(klon) + " -ErrorAction Stop; "
             + "python -c " + _ps(python) + "; $ksExit = $LASTEXITCODE "
@@ -1263,7 +1496,30 @@ def _fern_befehl(klon, fragen):
             + 'finally { Write-Output ("' + ENDE_MARKE + ' " + $ksExit) } }')
 
 
-def _fern_ist_form(daten):
+def _haken_ist_ok(ist, namen) -> bool:
+    """Nur die Formen, die sammle() erzeugt, mit Namen aus der Frage: sonst kaeme Fremdtext in die Ausgabe."""
+    if ist == "vorhanden":
+        return True
+    if not isinstance(ist, str):
+        return False
+    for teil in ist.split("; "):
+        gattung = next((g for g in HAKEN_GATTUNGEN if teil.startswith(g + ": ")), None)
+        if gattung is not None:
+            teil = teil[len(gattung) + 2:]
+        if teil == "anders: unbekannter KS-Haken":
+            continue
+        if teil.startswith("fehlt: ") and gattung is None:
+            erlaubt, teil = set(namen), teil[7:].removesuffix(" (Datei fehlt)")
+        elif teil.startswith("anders: "):
+            erlaubt, teil = {"%s (%s)" % (n, g) for n in namen for g in HAKEN_GRUENDE}, teil[8:]
+        else:
+            return False
+        if not all(stueck in erlaubt for stueck in teil.split(", ")):
+            return False
+    return True
+
+
+def _fern_ist_form(daten, haken_namen=None):
     """Antwort des Zielrechners ist Systemgrenze: Liste von Objekten mit id, ist, lage, hinweis; nur diese Felder
     werden uebernommen. Rueckgabe Dict id -> {"id","ist","hinweis"} oder None bei falscher Form."""
     if not isinstance(daten, list):
@@ -1280,6 +1536,8 @@ def _fern_ist_form(daten):
         if lage not in ("gemessen", "nicht_messbar") or (ist is None) != (lage == "nicht_messbar"):
             return None
         if hinweis is not None and not isinstance(hinweis, str):
+            return None
+        if zid.startswith("haken:") and ist is not None and not _haken_ist_ok(ist, (haken_namen or {}).get(zid, ())):
             return None
         # Fremdtext-Verbot: der Hinweis des Zielrechners wird nur auf seine Form geprueft und dann verworfen; der Text
         # entsteht neu aus dem bekannten Zustand. "Programm nicht gefunden" bleibt nur bei wortgleicher Meldung.
@@ -1398,7 +1656,7 @@ def _fern_terminal(orca_befehl, rechner, klon, fragen, huelle):
         daten = json.loads(ist_zeilen[0])
     except ValueError:
         return NICHT_MESSBAR, "Ist-Zeile unlesbar", None
-    roh = _fern_ist_form(daten)
+    roh = _fern_ist_form(daten, {f["id"]: [e["name"] for e in f["erwartet"]] for f in fragen.get("haken", [])})
     if roh is None:
         return NICHT_MESSBAR, "Ist-Zeile hat falsche Form", None
     return ERHOBEN, None, roh

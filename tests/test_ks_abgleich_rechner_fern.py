@@ -8,6 +8,7 @@ ersetzt, der Ersatz bricht nach MAX_LESUNGEN laut ab).
 """
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -391,7 +392,8 @@ def test_fern_befehl_traegt_quelltext(monkeypatch, tmp_path):
     assert "python -c '" in befehl and "ks_abgleich_rechner" not in befehl and ".py" not in befehl
     assert befehl.endswith('finally { Write-Output ("KS_ABGLEICH_EXIT " + $ksExit) } }') and "$ksExit = $LASTEXITCODE" in befehl
     kodiert = re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", befehl)
-    quelltext = __import__("base64").b64decode(kodiert.group(1)).decode("utf-8")
+    # T6109 E2: der Quelltext geht zlib-gepackt mit; darum vor dem Vergleich entpacken (Aussage unveraendert).
+    quelltext = __import__("zlib").decompress(__import__("base64").b64decode(kodiert.group(1))).decode("utf-8")
     assert quelltext == kar.sammler_quelltext(fragen)
     assert "def sammle(" in quelltext and "Git.Git" in quelltext and "KS_ABGLEICH_EXIT" not in quelltext
     # der gesendete python-Text laeuft wirklich (nur Pfad-Frage, damit kein Fremdprogramm startet)
@@ -770,6 +772,47 @@ def test_fern_befehl_unter_windows_grenze():
     assert soll["rechner"], "kein Rechner in der Soll-Datei"
     for rechner in soll["rechner"]:
         fragen, _ = kar.fragen_aus_soll(soll, rechner)
+        befehl = kar._fern_befehl(r"C:\ks\Bau_System", fragen)
+        assert len(befehl) < 32766, (rechner, len(befehl))
+
+
+def test_fern_befehl_gepackt_laeuft(tmp_path):
+    # Faengt: kaputte Huelle (Packen und Entpacken passen nicht) oder ein mitgesendeter Text, dem am Ziel ein Name
+    # der Haken-Pruefung fehlt (codex_dateien, _haken_teile). Alle gelesenen Dateien liegen unter tmp_path.
+    system = tmp_path / "system" / "hooks.json"
+    soll = {"schichten": {"grund": {}, "verbund": {"haken": [
+        {"id": "haken:codex", "soll": "vorhanden", "ort": system.as_posix(), "auch_suchen_in": "codex_dateien",
+         "erwartet_aus": "scripts/codex_haken_einrichten.py:ks_gruppen", "quelle": "q"}]}}, "rechner": {"x": {}}}
+    befehl = kar._fern_befehl(str(WURZEL), kar.fragen_aus_soll(soll, "x")[0])
+    python = re.search(r"python -c '(.*)'; \$ksExit", befehl).group(1).replace("''", "'")
+    assert "zlib.decompress(" in python
+    benutzer = tmp_path / "heim" / ".codex" / "hooks.json"
+    benutzer.parent.mkdir(parents=True)
+    benutzer.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"command": 'python "x/scripts/hooks/codex_user_einstieg.py" gate'}]}]}}), encoding="utf-8")
+    umgebung = dict(os.environ, USERPROFILE=str(tmp_path / "heim"), HOME=str(tmp_path / "heim"),
+                    APPDATA=str(tmp_path / "appdata"), KS_FREMD_ABLAGE=str(tmp_path / "fremd"))
+    lauf_ = subprocess.run([sys.executable, "-c", python], cwd=WURZEL, env=umgebung, capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=120, **verborgen_kwargs())  # H6
+    zeilen = lauf_.stdout.decode("utf-8").splitlines()
+    assert lauf_.returncode == 0 and len(zeilen) == 1, lauf_.stderr
+    ist = json.loads(zeilen[0][len(kar.IST_MARKE) + 1:])[0]["ist"]
+    assert ist.startswith("fehlt: helferstart, ") and ist.endswith("(Datei fehlt); anders: gate (Ort)")
+
+
+def test_fern_befehl_unter_grenze_je_rechner():
+    # Faengt, ueber test_fern_befehl_unter_windows_grenze hinaus: der Befehl reisst die Windows-Grenze, sobald die
+    # zwei Claude-Haken-Zeilen dazukommen (E4), also vor deren Eintrag in die echte Soll-Datei.
+    soll, fehler = kar.lade_soll()
+    assert fehler == []
+    for zid, ort in (("haken:claude-papier", ".claude/settings.json"),
+                     ("haken:claude-code", "werkzeug:.claude/settings.json")):
+        soll["schichten"]["verbund"]["haken"].append(
+            {"id": zid, "soll": "vorhanden", "ort": ort, "erwartet_aus": ".claude/settings.json:nachzug_melder.sh",
+             "quelle": "q"})
+    for rechner in soll["rechner"]:
+        fragen, _ = kar.fragen_aus_soll(soll, rechner)
+        assert [f["id"] for f in fragen["haken"]] == ["haken:codex", "haken:claude-papier", "haken:claude-code"]
         befehl = kar._fern_befehl(r"C:\ks\Bau_System", fragen)
         assert len(befehl) < 32766, (rechner, len(befehl))
 

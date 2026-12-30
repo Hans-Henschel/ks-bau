@@ -58,6 +58,9 @@
       ],
       "zusaetze": [
         {"id": "runner:namen", "soll": "vorhanden", "quelle": "config/rechner.json (runner_test, runner_vortest, runner_gate, runner_org)"}
+      ],
+      "haken": [
+        {"id": "haken:codex", "soll": "vorhanden", "ort": "%ProgramData%/OpenAI/Codex/hooks.json", "auch_suchen_in": "codex_dateien", "erwartet_aus": "scripts/codex_haken_einrichten.py:ks_gruppen", "quelle": "docs/belege/rechnerverbund/t6109_bestand/ERGEBNIS.md S2, S3"}
       ]
     },
     "server": {
