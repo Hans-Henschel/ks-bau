@@ -1091,9 +1091,10 @@ def interpreter_command(argv: list[str], cwd: str | None) -> tuple[list[str], st
 
 def git_result(cwd: str, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
     # No extra clock: the existing hook's 60s timeout is the only time boundary.
+    # Optional locks alone do not stop diff from refreshing the on-disk index.
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     return subprocess.run(
-        ["git", "-C", cwd, *args], capture_output=True, text=True,
+        ["git", "-c", "diff.autoRefreshIndex=false", "-C", cwd, *args], capture_output=True, text=True,
         encoding="utf-8", errors="surrogateescape", stdin=subprocess.DEVNULL if input_text is None else None, input=input_text,
         env=env, check=False,
     )
@@ -1138,12 +1139,25 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
     if source and not dynamic(source) and changed and run_git(cwd, "rev-parse", "--verify", "--quiet", f"{source}^{{tree}}") is not None:
         # The same rule for every verb: only unsaved content differing from the
         # destination is at stake. Deleted copies have no content to lose.
-        flags = ("--no-ext-diff", "--no-textconv", "--no-relative", submodules, "--diff-filter=d", "--name-only", "-z")
+        flags = ("--no-ext-diff", "--no-textconv", "--no-relative", submodules, "--diff-filter=d", "--numstat", "-z")
         def differences(cached: bool) -> set[str]:
+            # --name-only can report stale stat entries without comparing content
+            # when auto-refresh is off. --numstat computes real differences, still
+            # without refreshing the index or running external diff/textconv.
             result = run_git(cwd, "diff", *flags, *(["--cached"] if cached else []), source, "--", *paths)
             if result is None:
                 raise RuntimeError("git konnte Arbeitsstand/Vormerkung nicht mit Quelle vergleichen")
-            return set(result.split("\0"))
+            names: set[str] = set()
+            records = iter(result.split("\0"))
+            for record in records:
+                if not record:
+                    continue
+                path = record.split("\t", 2)[2]
+                if not path:  # -z rename: counts, empty path, old name, new name.
+                    next(records)
+                    path = next(records)
+                names.add(path)
+            return names
         changed = working.intersection(differences(False))
         if staged:
             changed |= staged.intersection(differences(True))

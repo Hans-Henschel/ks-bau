@@ -11,6 +11,7 @@ import builtins
 import hashlib
 import io
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -378,17 +379,34 @@ def _schreib(repo, name, text="zwei\n"):
 
 
 def _abdruck(repos):
+    # Read bytes directly: also cover refs, HEAD, config, index and submodule metadata.
+    # Linked worktrees point outside their directory; include their common Git dir.
     result = {}
     for repo in repos:
-        data = [_git(repo, "for-each-ref"), _git(repo, "ls-files", "-s"), _git(repo, "rev-parse", "HEAD")]
-        index_path = Path(_git(repo, "rev-parse", "--git-path", "index").strip())
-        if not index_path.is_absolute():
-            index_path = repo / index_path
-        data.append(hashlib.sha256(index_path.read_bytes()).hexdigest())
-        for path in sorted(repo.rglob("*")):
-            if ".git" not in path.relative_to(repo).parts and path.is_file():
-                data.append(path.relative_to(repo).as_posix() + hashlib.sha256(path.read_bytes()).hexdigest())
-        result[str(repo)] = hashlib.sha256("\n".join(data).encode()).hexdigest()
+        data = {}
+        pending = [repo]
+        visited = set()
+        while pending:
+            root = pending.pop().resolve()
+            if root in visited:
+                continue
+            visited.add(root)
+            # DirEntry reuses directory metadata instead of stat-ing every file.
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.is_symlink():
+                        data[str(path)] = ("link", os.readlink(path))
+                    elif entry.is_dir():
+                        pending.append(path)
+                    elif entry.is_file():
+                        content = path.read_bytes()
+                        data[str(path)] = ("file", hashlib.sha256(content).hexdigest())
+                        if entry.name == ".git" and content.startswith(b"gitdir: "):
+                            pending.append(path.parent / os.fsdecode(content[8:].strip()))
+                        elif entry.name == "commondir":
+                            pending.append(path.parent / os.fsdecode(content.strip()))
+        result[str(repo)] = data
     return result
 
 
@@ -397,25 +415,27 @@ def verwerfen_repos(tmp_path_factory):
     # V2: alle Vergleichs-Repos nur einmal; kein Verwerf-Befehl wird ausgefuehrt.
     root = tmp_path_factory.mktemp("verwerfen mit platz")
     states = ("sauber", "geaendert", "vorgemerkt", "unversioniert", "ignoriert", "geloescht", "AD", "MD")
+    base = root / "vorlage"
+    base.mkdir()
+    _git(base, "init", "-q", "-b", "main")
+    _git(base, "config", "core.autocrlf", "false")
+    _git(base, "config", "user.name", "test")
+    _git(base, "config", "user.email", "test@example.invalid")
+    for name, text in ((".gitignore", "ign/\n"), ("f", "eins\n"), ("g", "eins\n"), ("sub/s", "eins\n")):
+        _schreib(base, name, text)
+    _git(base, "add", "-A")
+    _git(base, "commit", "-qm", "eins")
+    _git(base, "checkout", "-qb", "other")
+    _schreib(base, "u", "aus other\n")
+    _schreib(base, "ign/target", "aus other\n")
+    _git(base, "add", "-f", "u", "ign/target")
+    _git(base, "commit", "-qm", "other")
+    # Gewoehnlicher Zweig-Wechsel, kein verwerfender Git-Aufruf.
+    _git(base, "checkout", "-q", "main")
     repos = {}
     for state in states:
         repo = root / state / "repo"
-        repo.mkdir(parents=True)
-        _git(repo, "init", "-q", "-b", "main")
-        _git(repo, "config", "core.autocrlf", "false")
-        _git(repo, "config", "user.name", "test")
-        _git(repo, "config", "user.email", "test@example.invalid")
-        for name, text in ((".gitignore", "ign/\n"), ("f", "eins\n"), ("g", "eins\n"), ("sub/s", "eins\n")):
-            _schreib(repo, name, text)
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-qm", "eins")
-        _git(repo, "checkout", "-qb", "other")
-        _schreib(repo, "u", "aus other\n")
-        _schreib(repo, "ign/target", "aus other\n")
-        _git(repo, "add", "-f", "u", "ign/target")
-        _git(repo, "commit", "-qm", "other")
-        # Gewoehnlicher Zweig-Wechsel, kein verwerfender Git-Aufruf.
-        _git(repo, "checkout", "-q", "main")
+        shutil.copytree(base, repo)
         wt = root / state / "wt"
         _git(repo, "worktree", "add", "-q", "-b", "wtz", str(wt))
         for folder in (repo, wt):
@@ -443,6 +463,41 @@ def verwerfen_repos(tmp_path_factory):
     before = _abdruck(all_repos)
     yield repos
     assert _abdruck(all_repos) == before, "Pruefung hat Repos veraendert"
+
+
+@pytest.fixture(scope="module")
+def git_abfrage_cache():
+    return {}
+
+
+@pytest.fixture
+def git_abfragen_einmal(request, monkeypatch, git_abfrage_cache):
+    # V2/V4: share REAL read results only for the immutable module repos, not
+    # verdicts or parsing. Every distinct query runs real Git at least once.
+    # Their byte snapshots still detect writes; mutable local repos, hook,
+    # failure, performance and stale-index regression tests stay uncached.
+    from scripts.hooks.checks import git_verwerfen as core
+    roots = set()
+    for name in ("verwerfen_repos", "audit2_repos", "audit3_repos"):
+        if name in request.fixturenames:
+            for value in request.getfixturevalue(name).values():
+                for repo in value if isinstance(value, tuple) else (value,):
+                    roots.add(repo.resolve())
+    original = core.git_result
+
+    def read_once(cwd, *args, input_text=None):
+        folder = Path(cwd).resolve()
+        if folder in roots or any(root in folder.parents for root in roots):
+            # Include the environment: tests deliberately vary HOME/USERPROFILE.
+            key = (folder, args, input_text, tuple(sorted(
+                (name, value) for name, value in os.environ.items() if name != "PYTEST_CURRENT_TEST"
+            )))
+            if key not in git_abfrage_cache:
+                git_abfrage_cache[key] = original(cwd, *args, input_text=input_text)
+            return git_abfrage_cache[key]
+        return original(cwd, *args, input_text=input_text)
+
+    monkeypatch.setattr(core, "git_result", read_once)
 
 
 def _vergleich_55():
@@ -499,13 +554,13 @@ def _urteile(repos, cases, shell="bash"):
     assert failures == []
 
 
-def test_verwerfen_vergleich_55(verwerfen_repos):
+def test_verwerfen_vergleich_55(verwerfen_repos, git_abfragen_einmal):
     cases = _vergleich_55()
     assert len(cases) == 55
     _urteile(verwerfen_repos, cases)
 
 
-def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path):
+def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path, git_abfragen_einmal):
     # D1-Liste: die 16 urspruenglichen Befehle in echten passenden Zustaenden.
     cases = [
         ("git checkout -f other", "unversioniert", "repo", True),
@@ -574,7 +629,7 @@ def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path):
     _urteile(verwerfen_repos, cases)
 
 
-def test_verwerfen_ordner_und_shell(verwerfen_repos, tmp_path):
+def test_verwerfen_ordner_und_shell(verwerfen_repos, tmp_path, git_abfragen_einmal):
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
     dirty, wt = verwerfen_repos["geaendert"]
     clean = verwerfen_repos["sauber"][0]
@@ -668,7 +723,7 @@ def test_verwerfen_ausfall_laut_und_andere_sperren_bleiben(tmp_path, verwerfen_r
         core.verwerfen_grund("git reset --hard", repo)
 
 
-def test_verwerfen_audit_durchlaesse(verwerfen_repos, tmp_path, monkeypatch):
+def test_verwerfen_audit_durchlaesse(verwerfen_repos, tmp_path, monkeypatch, git_abfragen_einmal):
     # Verify RED: angeklebte PS-Umleitung macht aus dem Ziel einen unbekannten Pfad.
     # Naechster Test: ordner_und_shell; dort fehlen Umleitungen und die Audit-Schreibweisen.
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
@@ -825,14 +880,16 @@ def audit2_repos(tmp_path_factory):
     (repos["rename"] / "f").rename(repos["rename"] / "umbenannt")
     _git(repos["rename"], "add", "-N", "umbenannt")
     # Viele echte Dateien statt eines vorgeschriebenen inneren Algorithmus.
+    ignored = repos["gross"] / "ign"
+    ignored.mkdir()
     for i in range(5000):
-        _schreib(repos["gross"], f"ign/{i}")
+        (ignored / str(i)).write_text("zwei\n", encoding="utf-8")
     before = _abdruck(repos.values())
     yield repos
     assert _abdruck(repos.values()) == before, "Audit2-Pruefung hat Repos veraendert"
 
 
-def test_verwerfen_audit2_durchlaesse(verwerfen_repos, audit2_repos, tmp_path, monkeypatch):
+def test_verwerfen_audit2_durchlaesse(verwerfen_repos, audit2_repos, tmp_path, monkeypatch, git_abfragen_einmal):
     # Verify RED: unquotierte Einsetzung zerreisst checkout; Glob-Ueberschreiben fehlt.
     # Nachbar: audit_durchlaesse prueft N1-N14, nicht K1-K9 aus Audit 2.
     from scripts.hooks.checks import git_verwerfen as core
@@ -924,7 +981,7 @@ def test_verwerfen_audit2_durchlaesse(verwerfen_repos, audit2_repos, tmp_path, m
     assert failures == [], failures
 
 
-def test_verwerfen_audit2_kein_falscher_alarm(verwerfen_repos, audit2_repos):
+def test_verwerfen_audit2_kein_falscher_alarm(verwerfen_repos, audit2_repos, git_abfragen_einmal):
     # Nachbar: weitere_faelle hat keinen ignorierten Geschwisterpfad/Quellgleichheit.
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
     failures = []
@@ -1010,7 +1067,7 @@ def audit3_repos(tmp_path_factory, audit2_repos):
     assert _abdruck(repos.values()) == before, "Audit3-Pruefung hat Repos veraendert"
 
 
-def test_verwerfen_gleicher_zielstand_kein_alarm(verwerfen_repos, audit3_repos):
+def test_verwerfen_gleicher_zielstand_kein_alarm(verwerfen_repos, audit3_repos, git_abfragen_einmal):
     # Verify RED: forced path checkout leaves staged content unchanged.
     # Nearest: audit2_kein_falscher_alarm only compares restore worktree to HEAD.
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
@@ -1040,7 +1097,7 @@ def test_verwerfen_gleicher_zielstand_kein_alarm(verwerfen_repos, audit3_repos):
     assert failures == [], failures
 
 
-def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch):
+def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch, git_abfragen_einmal):
     # Verify RED: quoted HEAD~1 misses untracked loss; PS -ep hides reset.
     # Nearest: audit2_durchlaesse covers K1-K9, not L2-L6 spellings/config.
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
@@ -1099,7 +1156,7 @@ def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch
     assert failures == [], failures
 
 
-def test_verwerfen_text_ist_kein_befehl(verwerfen_repos):
+def test_verwerfen_text_ist_kein_befehl(verwerfen_repos, git_abfragen_einmal):
     # Verify RED M1: heredoc punctuation ends $(...) early, escaped text becomes live.
     # Nearest: audit3_durchlaesse covers nested quotes, not heredoc bodies/escaped expansions.
     from scripts.hooks.checks.git_verwerfen import verwerfen_grund
@@ -1149,7 +1206,7 @@ def test_verwerfen_text_ist_kein_befehl(verwerfen_repos):
     assert failures == [], failures
 
 
-def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, monkeypatch):
+def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, monkeypatch, git_abfragen_einmal):
     # Verify RED M2-M4: overlay, CRLF equality, staged gitlinks and literal cwd.
     # Nearest: gleicher_zielstand_kein_alarm lacks source-absent files and CRLF.
     from scripts.hooks.checks import git_verwerfen as core
@@ -1213,8 +1270,10 @@ def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, m
     # M3: 2000 overlaps, one hash-object process, no per-file child process.
     bulk = tmp_path / "bulk"
     shutil.copytree(audit3_repos["sauber"], bulk)
+    many = bulk / "many"
+    many.mkdir()
     for i in range(2000):
-        _schreib(bulk, f"many/{i}", "gleich\n")
+        (many / str(i)).write_text("gleich\n", encoding="utf-8")
     _git(bulk, "add", "many")
     _git(bulk, "commit", "-qm", "viele")
     _git(bulk, "rm", "-r", "--cached", "many")
@@ -1234,6 +1293,37 @@ def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, m
     assert len(calls) == 1, len(calls)
     assert _abdruck([bulk]) == before
     assert failures == [], failures
+
+
+def test_verwerfen_pruefung_laesst_index_unberuehrt(verwerfen_repos, audit2_repos, tmp_path):
+    # Verify RED P1: diff refreshes unchanged entries despite GIT_OPTIONAL_LOCKS=0.
+    # Nearest: audit4_durchlaesse hashes index bytes but does not force stale stat data.
+    # Dependency scope: git_result() -> status_counts() -> verwerfen_grund(); no adapter change.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    repo = tmp_path / "stale-index"
+    shutil.copytree(verwerfen_repos["geaendert"][0], repo)
+    unchanged = repo / "g"
+    index = repo / ".git/index"
+    failures = []
+    for number, command in enumerate(("git reset --hard", "git reset --hard other"), 1):
+        stamp = unchanged.stat()
+        os.utime(unchanged, ns=(stamp.st_atime_ns, stamp.st_mtime_ns - number * 10_000_000_000))
+        before = _abdruck([repo])
+        index_before = index.read_bytes()
+        assert verwerfen_grund(command, str(repo)), command
+        if index.read_bytes() != index_before:
+            failures.append(command)
+        assert _abdruck([repo]) == before, f"Pruefung schreibt Repo: {command}"
+    assert failures == [], f"Pruefung schreibt Index: {failures}"
+    # Stale stat data must not turn source-equal content into an alleged loss.
+    equal = tmp_path / "stale-equal"
+    shutil.copytree(audit2_repos["quellegleich"], equal)
+    unchanged = equal / "f"
+    stamp = unchanged.stat()
+    os.utime(unchanged, ns=(stamp.st_atime_ns, stamp.st_mtime_ns - 10_000_000_000))
+    before = _abdruck([equal])
+    assert verwerfen_grund("git restore --source=HEAD f", str(equal)) is None
+    assert _abdruck([equal]) == before
 
 
 def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):
