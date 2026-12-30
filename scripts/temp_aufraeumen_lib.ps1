@@ -124,6 +124,42 @@ public class KsVerlaufIndex {
       ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':'
       ? path + @"\" : path;
   }
+  // Nur Platzhalter-Stufen auflisten: feste Zwischenordner duerfen das
+  // Auflisten verweigern, solange der Zielordner direkt erreichbar ist.
+  public static List<string> FindRoots(string pattern, List<string> errors) {
+    List<string> candidates = new List<string>();
+    try {
+      string root = Path.GetPathRoot(pattern);
+      candidates.Add(String.IsNullOrEmpty(root) ? Directory.GetCurrentDirectory() : root);
+      string[] parts = pattern.Substring(root.Length).Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+      foreach (string part in parts) {
+        List<string> next = new List<string>();
+        foreach (string path in candidates) {
+          if (part.IndexOfAny(new char[] { '*', '?' }) < 0) {
+            next.Add(Path.Combine(path, part));
+            continue;
+          }
+          try {
+            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0)
+              foreach (string dir in Directory.EnumerateDirectories(path, part)) next.Add(dir);
+          } catch (FileNotFoundException) {
+          } catch (DirectoryNotFoundException) {
+          } catch (Exception e) { errors.Add("Verlauf-Abfrage fehlgeschlagen (" + path + "): " + e.Message); }
+        }
+        candidates = next;
+      }
+      List<string> found = new List<string>();
+      foreach (string path in candidates) {
+        try {
+          if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) found.Add(path);
+        } catch (FileNotFoundException) {
+        } catch (DirectoryNotFoundException) {
+        } catch (Exception e) { errors.Add("Verlauf-Abfrage fehlgeschlagen (" + path + "): " + e.Message); }
+      }
+      return found;
+    } catch (Exception e) { errors.Add("Verlauf-Abfrage fehlgeschlagen (" + pattern + "): " + e.Message); }
+    return new List<string>();
+  }
   public void AddRoot(string raw) {
     string final = RootPath(KsTmpWalk.FinalPath(raw));
     RawRoots[raw] = final;
@@ -380,12 +416,12 @@ function Update-Verlauf {
   if ($null -ne $script:verlaufMeldedienst) { $script:verlaufMeldedienst.BeginBuild() }
   $neu = New-Object KsVerlaufIndex
   foreach ($pat in $script:VerlaufWurzeln) {
-    # Nur die Wurzeln in PowerShell aufloesen, nie ihre Projektordner umkopieren.
+    # Wurzel-Suche in C#: nur Platzhalter-Stufen auflisten.
     $wurzelMuster = [KsVerlaufIndex]::RootPath(($pat -replace '[\\/][*]$', ''))
     try {
-      foreach ($r in @(Get-Item -Path $wurzelMuster -Force -ErrorAction Stop)) {
+      foreach ($r in [KsVerlaufIndex]::FindRoots($wurzelMuster, $neu.Errors)) {
         if ($null -ne $script:verlaufMeldedienst) {
-          $ziel = [KsVerlaufIndex]::RootPath([KsTmpWalk]::FinalPath($r.FullName))
+          $ziel = [KsVerlaufIndex]::RootPath([KsTmpWalk]::FinalPath($r))
           if ($ziel) {
             try { $script:verlaufMeldedienst.AddRoot($ziel) }
             catch {
@@ -394,10 +430,9 @@ function Update-Verlauf {
             }
           }
         }
-        $neu.AddRoot($r.FullName)
+        $neu.AddRoot($r)
       }
     }
-    catch [System.Management.Automation.ItemNotFoundException] { continue }
     catch { $neu.Errors.Add("Verlauf-Abfrage fehlgeschlagen ($pat): $($_.Exception.Message)") }
   }
   $verlust = $neu.Lost($script:verlauf)

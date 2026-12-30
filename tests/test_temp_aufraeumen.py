@@ -723,6 +723,49 @@ def test_gleiche_uuid_in_zwei_ordnern_schuetzt(tmp_path, frisch):
     assert not (s / U3).exists(), log
 
 
+@pytest.mark.nur_lokal("ACL-Sperre greift nur ohne Admin-Recht des Kontos")
+def test_profil_mit_gesperrtem_home_wird_nicht_uebersehen(tmp_path):
+    """Rueckverfolgung: Audit 3a9b60d81c0b, Fund cr-3a9b60d81c0b-8b7305f-1 | „findet ein Profil nicht, wenn das Auflisten von <Profil>\\home gesperrt ist; es entsteht kein Eintrag in Errors“
+
+    Naechster: test_unlesbare_wurzel_schuetzt_alles; nur hier ist der feste
+    Zwischenordner home gesperrt, waehrend home/projects lesbar bleibt.
+    Faengt still uebersehene Profile, nicht Netzlaufwerke.
+    """
+    s = _schutz_baum(tmp_path)
+    profiles = tmp_path / "profile"
+    home = profiles / "eins" / "home"
+    _datei(home / "projects" / "p" / (U1 + ".jsonl"), tage_w=0)
+    _datei(profiles / "zwei" / "home" / "projects" / "p" / (U2 + ".jsonl"), tage_w=0)
+    try:
+        log = _schutz_lauf(tmp_path, wurzeln=[profiles / "*" / "home" / "projects" / "*"],
+                           setup=_acl(home, True))
+        with pytest.raises(PermissionError):
+            os.listdir(home)
+        assert (s / U1 / "alt.txt").exists(), log
+        assert (s / U2 / "alt.txt").exists(), log
+        assert not (s / U3).exists(), log
+    finally:
+        _acl_zurueck(home)
+
+
+def test_muster_mit_stern_in_der_mitte_findet_alle_profile(tmp_path):
+    """Rueckverfolgung: Audit 3a9b60d81c0b, Fund cr-3a9b60d81c0b-8b7305f-1 | „die Platzhalter-Stufe selbst aufzählen, home\\projects je Profil direkt prüfen, Zugriffsfehler nach Errors schreiben“
+
+    Naechster: test_fehlende_wurzel_wird_uebergangen; nur hier mehrere Profile
+    unter einem mittleren Stern, eines ohne home/projects.
+    Faengt falsche Muster-Aufloesung, nicht Netzlaufwerke.
+    """
+    s = _schutz_baum(tmp_path)
+    profiles = tmp_path / "profile"
+    for name, uid in (("eins", U1), ("zwei", U2)):
+        _datei(profiles / name / "home" / "projects" / "p" / (uid + ".jsonl"), tage_w=0)
+    (profiles / "ohne").mkdir()
+    log = _schutz_lauf(tmp_path, wurzeln=[profiles / "*" / "home" / "projects" / "*"])
+    assert (s / U1 / "alt.txt").exists(), log
+    assert (s / U2 / "alt.txt").exists(), log
+    assert not (s / U3).exists(), log
+
+
 def _acl(pfad, sperren):
     user = os.environ["USERNAME"]
     args = ["/deny", f"{user}:(RD)"] if sperren else ["/remove:d", user]
@@ -840,6 +883,7 @@ def test_neue_verlaufsdatei_loest_sofort_neuaufbau_aus(tmp_path):
     assert 'Verlauf E1a: Neuaufbauten=2 ' in log, log
 
 
+@pytest.mark.nur_lokal("ACL-Sperre greift nur ohne Admin-Recht des Kontos")
 def test_kurzer_wurzelfehler_schuetzt_nur_bis_zum_naechsten_aufbau(tmp_path):
     """Rueckverfolgung: Bauplan B14 T17 | kurzer Lesefehler schützt nur bis zum nächsten fehlerfreien Aufbau.
 
@@ -847,11 +891,12 @@ def test_kurzer_wurzelfehler_schuetzt_nur_bis_zum_naechsten_aufbau(tmp_path):
     nur hier Fehler nach Start und Erholung ohne dauerhaften Wurzelverlust.
     """
     s = _schutz_baum(tmp_path)
-    nach = r'''
-function Get-Item {
-  [CmdletBinding()]param([string]$Path, [switch]$Force)
-  throw 'kurzer Wurzelfehler'
-}
+    root = tmp_path / "verlauf"
+    nach = _acl(root, True) + r'''
+try {
+  [void][IO.Directory]::GetDirectories(ROOT)
+  throw 'ACL-Sperre ist nicht wirksam'
+} catch [UnauthorizedAccessException] { }
 Update-Verlauf
 if ((Get-Schutzgrund 'UUID') -ne 'fehler') { throw 'Lesefehler schuetzt nicht' }
 # Auch den echten Loeschpfad unter der temporaeren Stoerung fahren.
@@ -861,12 +906,14 @@ foreach ($id in @('UUID1', 'UUID', 'UUID3')) {
     throw 'Waehrend des Wurzelfehlers wurde geloescht'
   }
 }
-Remove-Item Function:\Get-Item
-'''.replace('UUID1', U1).replace('UUID3', U3).replace('UUID', U2)
-    log = _schutz_lauf(tmp_path, abstand=0, nach=nach)
+'''.replace('ROOT', _ps(root)).replace('UUID1', U1).replace('UUID3', U3).replace('UUID', U2) + _acl(root, False)
+    try:
+        log = _schutz_lauf(tmp_path, abstand=0, nach=nach)
+    finally:
+        _acl_zurueck(root)
     assert not (s / U2).exists(), log
     assert 'Wurzel fehlt' not in log and 'Endpfad geaendert' not in log, log
-    assert log.count('kurzer Wurzelfehler') == 1, log
+    assert 'Verlauf-Abfrage fehlgeschlagen' in log, log
 
 
 def test_verlauf_muster_ohne_stern_bricht_ab(tmp_path):
