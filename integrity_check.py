@@ -214,19 +214,37 @@ def check_pyflakes() -> CategoryResult:
         cr.ausfall_count += 1
         cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
                                f"Pyflakes nicht gelaufen: {fehler}; Installation: {installation}"))
-        return cr
+        stdout = fehler.stdout if isinstance(fehler, subprocess.TimeoutExpired) else None
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors="replace")
+        ausgabe = stdout if stdout is not None else ""
+    else:
+        ausgabe = result.stdout + result.stderr
+        if (result.returncode not in (0, 1)
+                or "No module named" in result.stderr
+                or "Traceback (most recent call last):" in result.stderr
+                or (result.returncode != 0 and not ausgabe.strip())):
+            cr.ausfall_count += 1
+            grund = ausgabe.strip() if ausgabe.strip() else "ohne Ausgabe"
+            cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
+                                   f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
+                                   f"{grund}; Installation: {installation}"))
+            ausgabe = result.stdout
 
-    ausgabe = result.stdout + result.stderr
-    if (result.returncode not in (0, 1)
-            or "No module named" in result.stderr
-            or "Traceback (most recent call last):" in result.stderr
-            or (result.returncode != 0 and not ausgabe.strip())):
-        cr.ausfall_count += 1
-        grund = ausgabe.strip() if ausgabe.strip() else "ohne Ausgabe"
-        cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
-                               f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
-                               f"{grund}; Installation: {installation}"))
-        # Bereits gemeldete harte Funde bleiben auch neben einem Absturz wirksam.
+    if cr.ausfall_count:
+        # Nach Ausfall nur echte stdout-Funde, niemals Traceback oder stderr werten.
+        for line in ausgabe.splitlines():
+            match = re.fullmatch(r"(.+):(\d+):(\d+): undefined name '([^']+)'", line)
+            if match:
+                fname, lineno, _spalte, name = match.groups()
+                try:
+                    rel_path = Path(fname).relative_to(BASE_DIR).as_posix()
+                except ValueError:
+                    rel_path = fname
+                cr.fail_count += 1
+                cr.issues.append(Issue("FAIL", "pyflakes", f"{rel_path}:{lineno}",
+                                       f"undefined name '{name}'"))
+        return cr
 
     # Parse Ausgabe
     undefined_count = 0

@@ -25,7 +25,11 @@ pytestmark = pytest.mark.schwer(
     zustaendig="ticket-4647")
 
 
-def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("fall", [
+    "timeout_bytes", "timeout_str", "timeout_leer", "traceback", "modul_pfad",
+    "absturz_stdout", "absturz_kein_fund",
+])
+def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsys, fall):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     (tmp_path / "probe.py").write_text("x = 1\n", encoding="utf-8")
@@ -57,6 +61,38 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
     aus = capsys.readouterr().out
     assert "undefined name 'fehlt'" in aus and "AUSFALL" in aus
     assert "::warning::" in aus
+
+    # W13-C1c Runde 4: Nur echte stdout-Fundzeilen bleiben neben Ausfall hart.
+    fund = "probe.py:1:1: undefined name 'fehlt'\n"
+    def ausgefallen(argv, **kwargs):
+        if fall.startswith("timeout"):
+            output = {"timeout_bytes": fund.encode("utf-8"),
+                      "timeout_str": fund, "timeout_leer": None}[fall]
+            raise subprocess.TimeoutExpired(
+                argv, 30, output=output,
+                stderr=b"RuntimeError: undefined name 'kein_fund'\n")
+        stdout, stderr = {
+            "traceback": ("", "Traceback (most recent call last):\n"
+                          "RuntimeError: undefined name 'kein_fund'\n"),
+            "modul_pfad": ("", r"C:\Python\python.exe: No module named pyflakes"),
+            "absturz_stdout": (fund, "Traceback (most recent call last):\n"
+                               "RuntimeError: undefined name 'kein_fund'\n"),
+            "absturz_kein_fund": (
+                "undefined name 'kein_fund'\nprobe.py:1: undefined name 'kein_fund'\n",
+                "Traceback (most recent call last):\nRuntimeError: kaputt\n"),
+        }[fall]
+        return subprocess.CompletedProcess(argv, 1, stdout, stderr)
+    monkeypatch.setattr(ic.subprocess, "run", ausgefallen)
+    ergebnis = ic.check_pyflakes()
+    hat_fund = fall in ("timeout_bytes", "timeout_str", "absturz_stdout")
+    assert ergebnis.ausfall_count == 1
+    assert ergebnis.fail_count == int(hat_fund)
+    assert ergebnis.warn_count == 0 and ergebnis.ok_count == 0
+    assert [i.level for i in ergebnis.issues].count("AUSFALL") == 1
+    assert all(i.message == "undefined name 'fehlt'"
+               for i in ergebnis.issues if i.level == "FAIL")
+    assert ic.print_report([ergebnis]) == (1 if hat_fund else 3)
+    assert "AUSFALL" in capsys.readouterr().out
 
 
 def test_ledger_fund_meldet_ohne_fail(tmp_path, monkeypatch, capsys):
