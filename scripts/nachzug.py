@@ -733,7 +733,7 @@ def _werkzeug(daten):
 
 # Pro Hook eine Frist und ein Repo-Name, niemals ein Eltern-Cache.
 from contextvars import ContextVar
-from functools import cache, wraps
+from functools import cache, partial, wraps
 
 _HOOK = ContextVar("nachzug_hook", default=None)
 MIN_AUFRUF_SEKUNDEN = 1.0  # gh 0,66 s / Orca 0,46–0,65 s gemessen, rund 50 % Spielraum
@@ -833,6 +833,15 @@ def _bericht(daten, *, start=None):
         _bericht_formfehler(daten, cwd, m, text,
                             "Der Bericht beginnt nicht mit FERTIG:, BLOCKER:, ENTSCHEIDUNG: oder ZWISCHENSTAND:.")
         return
+    ticket = None
+    if m == "FERTIG":                                          # W17-1: vor allen weiteren FERTIG-Ausstiegen
+        fund, ticket = _abnahme_pruefen(cwd)
+        if fund:
+            if daten.get("stop_hook_active") is not True:
+                _bericht_block(daten, fund + ". Melde `ENTSCHEIDUNG:` Abnahme offen.")
+            else:
+                _bericht_hinweis(fund + "; FERTIG nicht zugestellt, kein Abschluss-Stand")
+            return
     fehlend = [z + ":" for z in ("Ergebnis", "Befunde", "Belege")
                if not re.search(r"^%s:" % z, text, re.M)]
     if m == "FERTIG" and fehlend and not re.match(
@@ -889,7 +898,7 @@ def _bericht(daten, *, start=None):
             _bericht_fehler_ausgeben(daten, versand + "; " + grund)
         return
     if m == "FERTIG":
-        if _fertig_vorabprobe(daten, cwd, text):
+        if _fertig_vorabprobe(daten, cwd, text, ticket):
             return
         for hinweis in _geklaert_hinweise(text):      # Resthinweise nach Vorabprobe/Lesefehler bleiben laut
             _protokoll_zeile(_einzeilig("Hinweis Geklärt-Zeile im FERTIG-Bericht: %s; Gegenprobe wuerde sperren" % hinweis))
@@ -904,29 +913,71 @@ def _bericht(daten, *, start=None):
 PROBE_SEKUNDEN = 5
 
 
-def _fertig_vorabprobe(daten, cwd, text):
+def _gh_lesen(cwd, *args):
+    import welle_merge as wm
+    p = subprocess.run([*wm._gh_befehl(), *args], cwd=str(cwd), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                       # Vier Folge-Aufrufe: Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand; einer Spielraum.
+                       timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
+    if p.returncode:
+        raise ValueError("gh: " + (p.stderr or p.stdout))
+    return p.stdout
+
+
+def _ticket_lesen(cwd, nr):
+    import welle_merge as wm
+    return json.loads(_gh_lesen(cwd, "issue", "view", nr, "--repo", wm.TICKET_REPO,
+                                "--json", "number,title,body,comments,labels,state"))
+
+
+def _abnahme_pruefen(cwd):
+    """W17-1: (Fund oder None, gelesenes Ticket oder None). Nicht lesbare Historie ist ein lauter Ausfall:
+    die Meldung geht mit der Vorzeile `Abnahme ungeprüft:` hinaus."""
+    gelesen = []
+    try:
+        import abnahme_sicht
+        from ticket_sitzung import WERKZEUG_PROJEKT, grundkopie_von
+        nr = _ticket_nr(_auftrag_ordner(cwd), cwd)
+        if not nr:
+            raise ValueError("keine Ticket-Nummer erkennbar")
+        klon = str(grundkopie_von(WERKZEUG_PROJEKT))
+
+        def git(*args):
+            p = subprocess.run(["git", *args], cwd=klon, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", stdin=subprocess.DEVNULL, env=git_lesen.lese_umgebung(),
+                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), **verborgen_kwargs())
+            if p.returncode:
+                raise ValueError("git: " + p.stderr)
+            return p.stdout
+
+        def kommentare():
+            gelesen.append(_ticket_lesen(cwd, nr))
+            return gelesen[0]["comments"]
+
+        return abnahme_sicht.pruefen(nr, git, kommentare), (gelesen[0] if gelesen else None)
+    except (Exception, SystemExit) as exc:  # Systemgrenze: nie still, nie ein Absturz des Hooks.
+        vorzeile = _einzeilig("Abnahme ungeprüft: %s: %s" % (type(exc).__name__, exc))
+        kontext = _HOOK.get()
+        if kontext is not None:
+            kontext["vorzeile"] = vorzeile
+        _protokoll_zeile(vorzeile)
+        return None, None
+
+
+def _fertig_vorabprobe(daten, cwd, text, ticket=None):
     """Vor FERTIG-Versand; nur der erste Hook-Durchlauf darf blocken."""
     try:
         import schliessen_gegenprobe as sg
         import wartet_marke
-        import welle_merge as wm
         ordner = _auftrag_ordner(cwd)
         stand = _abschluss_stand_text(ordner, cwd, text)
         merk = _meldung_merk_pfad(_sitzung(daten), cwd)
         if _merk_lesen(merk[:-len(".meldung.json")] + ".autostand.json") == hashlib.sha256(stand.encode("utf-8")).hexdigest():
             return False
         nr = _ticket_nr(ordner, cwd)
-        gh = wm._gh_befehl()
-        def lesen(*args):
-            p = subprocess.run([*gh, *args], cwd=str(cwd), capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                               # Vier Folge-Aufrufe: Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand; einer Spielraum.
-                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
-            if p.returncode:
-                raise ValueError("gh: " + (p.stderr or p.stdout))
-            return p.stdout
-        ticket = json.loads(lesen("issue", "view", nr, "--repo", wm.TICKET_REPO,
-                                  "--json", "number,title,body,comments,labels,state"))
+        lesen = partial(_gh_lesen, cwd)
+        if ticket is None:
+            ticket = _ticket_lesen(cwd, nr)
         if sg._eigene_nummer(ticket) != int(nr):
             raise ValueError("falsche Ticket-Nummer")
         sg._lesen(ticket)
@@ -1194,6 +1245,7 @@ def _meldung_teile(ordner, cwd, marke, text, voll=False):
     nr = _ticket_nr(ordner, cwd)
     koerper = text.strip() if voll else text.strip()[:MELDUNG_ZEICHEN]
     if marke == "FERTIG":
+        vorzeile = (_HOOK.get() or {}).get("vorzeile")          # W17-1: Ausfall steht vorn in der Meldung
         ergebnis = _bericht_feld(text, "Ergebnis")
         befunde = _bericht_feld(text, "Befunde")
         belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
@@ -1203,6 +1255,8 @@ def _meldung_teile(ordner, cwd, marke, text, voll=False):
 
         def bauen(mit_befunden=False):
             aus = "Ergebnis: %s\nBelege: %s" % (ergebnis, ", ".join(belege))
+            if vorzeile:
+                aus = vorzeile + "\n" + aus
             return aus + ("\nBefunde: " + befunde if mit_befunden else "")
 
         koerper = bauen(True)

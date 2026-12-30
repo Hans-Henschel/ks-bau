@@ -76,7 +76,7 @@ class FakeKsBauEnde(FakeFremdEnde):
                 out = str(self.klon / ".git")
             elif args[0] == "config":
                 out = "false"
-            else:
+            elif args[0] != "log":                     # W17-1: keine sichtbare Landung
                 assert args[:2] == ("fetch", "origin"), args
         elif cwd in (self.papier, self.papier_haupt):
             if args[0] == "rev-parse":
