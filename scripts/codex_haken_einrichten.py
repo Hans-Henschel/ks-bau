@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""SYS-OPENHANDS-01 E7.12a-2 - KS-Haken in Codex' Benutzer-Datei `~/.codex/hooks.json` einrichten.
+"""SYS-OPENHANDS-01 E7.12a-2, T6109 E5 - KS-Haken in Codex' System-Datei
+`%ProgramData%/OpenAI/Codex/hooks.json` einrichten.
 
 WARUM: Codex 0.172 fuehrt Projekt-Haken nur nach Freigabe aus, und die Freigabe haengt am absoluten
 Pfad der hooks.json; Ticket-Ordner unter `Bau_System.worktrees/<nr>` sind nie freigegeben. Ein Eintrag
-in der Benutzer-Datei deckt alle Ordner ab; das Einstiegs-Skript
+ausserhalb der Projekte deckt alle Ordner ab (seit E5 in der System-Datei); das Einstiegs-Skript
 `scripts/hooks/codex_user_einstieg.py` laesst sich ausserhalb des Bau-Systems still durchfallen.
 Die Projekt-Datei `.codex/hooks.json` ist leer (Doppellauf vermeiden, Codex-Doku 2026-11-29:
 "Matching hooks from multiple files all run").
@@ -11,11 +12,15 @@ Die Projekt-Datei `.codex/hooks.json` ist leer (Doppellauf vermeiden, Codex-Doku
 REGELN DIESES SKRIPTS:
   - Vorgabe Trockenlauf: zeigt die Zieldatei als Diff gegen den Ist-Stand, schreibt nichts.
     `--ohne-diff` (nur Trockenlauf): statt des Diffs nur Dateiname, Positionen und Pfad des
-    KS-Einstiegs, keine Zeile aus der Benutzer-Datei (Ausgabe fuer Belege).
+    KS-Einstiegs, keine Zeile aus der Zieldatei (Ausgabe fuer Belege). Je Datei steht "Aenderung
+    noetig" oder "Keine Aenderung".
   - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
   - `--datei <pfad>`: genau diese Zieldatei (leer oder nur Leerraum: Exit 2, nichts gelesen).
-    Ohne `--datei` alle Dateien aus `codex_dateien()`:
-    `~/.codex` (Pflicht) und jeder benutzte Orca-Ordner (mit `config.toml` oder `hooks.json`);
+    Ohne `--datei` zwei Schritte in einem Lauf: (1) die System-Datei setzen und nachlesen; scheitert
+    das (auch: `ProgramData` leer, kein Schreibrecht), Exit 2 und keine Benutzer-Datei angefasst.
+    (2) aus jeder Datei von `codex_dateien()` nur die KS-Eintraege nehmen; fehlende Dateien werden
+    nicht angelegt. `codex_dateien()` = `~/.codex` und jeder benutzte Orca-Ordner (mit
+    `config.toml` oder `hooks.json`);
     Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung;
     fuer Orca-Dateien zeigt der Trockenlauf deshalb keinen Diff (wie `--ohne-diff`).
     Ein gesperrter Orca-Ordner wird mit Gattung und Typname gemeldet; die anderen laufen weiter, Exit 2.
@@ -26,7 +31,8 @@ REGELN DIESES SKRIPTS:
     `orca\\agent-hooks` im Befehl, sonst ans Ende. Grund (Messung M26b): Orcas Installer entfernt nur
     eigene Eintraege und haengt sie ans Ende; stuenden die KS-Eintraege dahinter, verschob jedes
     Orca-Neuschreiben ihren Gruppen-Index und ihre Freigabe verfiele.
-  - Fehlt die Zieldatei, legt `--schreiben` sie an. Unlesbar, kein JSON oder fremde Form: diese Datei
+  - Die Freigabe ueber `/hooks` nennt die Schlusszeile nur fuer andere Ziele als die System-Datei.
+  - Fehlt die Zieldatei (Schritt 1 oder `--datei`), legt `--schreiben` sie an. Unlesbar, kein JSON oder fremde Form: diese Datei
     bleibt unberuehrt, die anderen laufen weiter, Exit 2 (Meldung nur mit Typnamen).
   - Scheitert das Schreiben, nennt die Meldung Sicherung und `.broken_`-Datei; fehlt die Zieldatei
     danach, kommt der alte Inhalt aus der Sicherung zurueck.
@@ -45,7 +51,7 @@ Hauptordner = Elternordner von `git rev-parse --git-common-dir` am Skript-Ort (W
 `.codex/hooks.json`; alle anderen bleiben meldungslos (keine neue sichtbare Meldung).
 
 Eigene Texte sind ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention); Zeichen aus der
-Benutzer-Datei, die die Konsole nicht kennt, werden in der Ausgabe ersetzt.
+Zieldatei, die die Konsole nicht kennt, werden in der Ausgabe ersetzt.
 """
 from __future__ import annotations
 
@@ -68,7 +74,18 @@ from utils import atomic_write_text  # noqa: E402
 KS_MARKE = "scripts/hooks/codex_user_einstieg.py"
 MARKEN_ADAPTER = "scripts/hooks/absender_marke_adapter.py"
 ORCA_MUSTER = ("orca/agent-hooks", "orca\\agent-hooks")
-VORGABE_DATEI = "~/.codex/hooks.json"
+VORGABE_DATEI = "~/.codex/hooks.json"   # Benutzer-Datei von `codex_dateien()`
+SYSTEM_DATEI = "%ProgramData%/OpenAI/Codex/hooks.json"   # Vorgabe-Ziel; = `haken:codex.ort` im Soll
+
+
+def system_datei(env=None):
+    """`SYSTEM_DATEI` mit `%ProgramData%` aus der Umgebung (auf jedem Betriebssystem gleich); None, wenn
+    die Variable fehlt oder leer ist."""
+    env = os.environ if env is None else env
+    basis = env.get("ProgramData", "")
+    if not basis.strip():
+        return None
+    return Path(SYSTEM_DATEI.replace("%ProgramData%", basis))
 
 
 def hauptordner():
@@ -309,8 +326,11 @@ def _form_ok(hooks):
     return True
 
 
-def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
-    """Eine Zieldatei; Exit-Code 0 oder 2. Bei gesetzter `gattung` nennt keine Zeile den Pfad."""
+def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False, setzen=True, system=False):
+    """Eine Zieldatei; Exit-Code 0 oder 2. Bei gesetzter `gattung` nennt keine Zeile den Pfad.
+
+    `setzen=False`: nur die KS-Eintraege herausnehmen; eine fehlende Datei wird nicht angelegt.
+    `system=True` (Vorgabe-Ziel): nach dem Schreiben nachlesen und bei fehlendem Recht den Weg nennen."""
     name = "%s (%s)" % (gattung, pfad.name) if gattung else str(pfad)
     # Nicht `lexists()`: das meldet bei jedem Zugriffsfehler "fehlt".
     try:
@@ -321,6 +341,10 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
     except OSError as fehler:
         sys.stderr.write("Abbruch: Datei nicht lesbar: %s (%s)\n" % (name, type(fehler).__name__))
         return 2
+    if fehlt and not setzen:
+        print("Zieldatei: %s (fehlt)" % name)
+        print("Keine Aenderung: die Datei wird nicht angelegt.")
+        return 0
     alt, daten = "", {}
     try:
         if not fehlt:
@@ -336,9 +360,13 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
         return 2
 
     vorher = None if fehlt else json.loads(alt)
-    daten.setdefault("hooks", {})
-    entferne_ks(daten)
-    positionen = setze_ks(daten, ks_gruppen(einstieg_text))
+    positionen = {}
+    if setzen:
+        daten.setdefault("hooks", {})
+        entferne_ks(daten)
+        positionen = setze_ks(daten, ks_gruppen(einstieg_text))
+    elif "hooks" in daten:
+        entferne_ks(daten)
     neu = _neuer_text(daten)
 
     print("Zieldatei: %s%s" % (name, " (fehlt)" if fehlt else ""))
@@ -346,12 +374,15 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
         print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
     # Der Diff zeigt auch fremde Zeilen; in Orca-Dateien koennen sie die Konto-Kennung tragen.
     ohne_diff = ohne_diff or bool(gattung)
-    if ohne_diff:
+    if ohne_diff and setzen:
         print("KS-Einstieg: %s" % einstieg_text)
 
     if daten == vorher:
-        print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
+        print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei." if setzen
+              else "Keine Aenderung: keine KS-Eintraege in der Datei.")
     elif not schreiben:
+        print("Aenderung noetig: KS-Gruppen werden gesetzt." if setzen
+              else "Aenderung noetig: KS-Eintraege werden entfernt.")
         if not ohne_diff:
             print(_diff(alt, neu, name), end="")
     else:
@@ -366,9 +397,14 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
             # Das Schreib-Protokoll nennt im Fehlerfall den ganzen Pfad (Konto-Kennung).
             with contextlib.redirect_stdout(io.StringIO()):
                 atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
+            if system and pfad.read_text(encoding="utf-8") != neu:
+                raise ValueError("Nachlesen weicht vom Soll ab")
         except (OSError, ValueError) as fehler:
             sys.stderr.write("Abbruch: Schreiben fehlgeschlagen: %s (%s)\n"
                              % (name, type(fehler).__name__))
+            if system and isinstance(fehler, PermissionError):
+                sys.stderr.write("Kein Schreibrecht fuer die System-Datei. Diesen Aufruf in einer Konsole "
+                                 "als Administrator wiederholen:\n%s\n" % _klon_aufruf(_werkzeug_klon()))
             _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt)
             return 2
         if not fehlt:
@@ -405,15 +441,36 @@ def _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt):
     sys.stderr.write("Zieldatei fehlte: alter Inhalt aus der Sicherung zurueckgelegt\n")
 
 
+def _system_und_benutzer(einstieg_text, schreiben, ohne_diff):
+    """Vorgabe ohne `--datei`: erst die System-Datei setzen, dann die KS-Eintraege aus den
+    Benutzer-Dateien nehmen. Scheitert Schritt 1, bleiben die Benutzer-Dateien unberuehrt."""
+    ziel = system_datei()
+    if ziel is None:
+        sys.stderr.write("Abbruch: System-Ort nicht bestimmbar, die Variable ProgramData ist leer "
+                         "(nichts geschrieben)\n")
+        return 2
+    print("Schritt 1: KS-Haken in die System-Datei setzen")
+    code = _richte_ein(ziel, None, einstieg_text, schreiben, ohne_diff, system=True)
+    if code:
+        sys.stderr.write("Abbruch: Benutzer-Dateien nicht angefasst.\n")
+        return code
+    print("Schritt 2: KS-Eintraege aus den Benutzer-Dateien nehmen")
+    gesperrt = []
+    codes = [_richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff, setzen=False)
+             for pfad, gattung in codex_dateien(gesperrt=gesperrt)]
+    return max(codes + ([2] if gesperrt else []))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="KS-Codex-Haken in die Benutzer-Datei einrichten (Vorgabe: Trockenlauf).")
+        description="KS-Codex-Haken in die System-Datei einrichten (Vorgabe: Trockenlauf).")
     parser.add_argument("--schreiben", action="store_true",
                         help="wirklich schreiben (vorher Sicherungskopie daneben)")
     parser.add_argument("--datei", default=None,
-                        help="nur diese Zieldatei (Vorgabe: %s und benutzte Orca-Ordner)" % VORGABE_DATEI)
+                        help="nur in diese Zieldatei setzen (Vorgabe: System-Datei unter ProgramData, danach "
+                             "KS-Eintraege aus den Benutzer-Dateien nehmen)")
     parser.add_argument("--ohne-diff", action="store_true",
-                        help="nur Trockenlauf: keine Zeile der Benutzer-Datei ausgeben")
+                        help="nur Trockenlauf: keine Zeile der Zieldateien ausgeben")
     args = parser.parse_args(argv)
     if args.schreiben and args.ohne_diff:
         parser.error("--ohne-diff gilt nur fuer den Trockenlauf")
@@ -450,15 +507,19 @@ def main(argv=None):
             return 2
         print("WARNUNG: Einstiegs-Skript fehlt: %s - --schreiben wuerde abbrechen." % einstieg)
 
-    gesperrt = []
-    dateien = ([(Path(args.datei).expanduser(), None)] if args.datei is not None
-               else codex_dateien(gesperrt=gesperrt))
-    schlechtester = max([_richte_ein(pfad, gattung, einstieg_text, args.schreiben, args.ohne_diff)
-                         for pfad, gattung in dateien] + ([2] if gesperrt else []))
+    if args.datei is None:
+        system_ziel = True
+        code = _system_und_benutzer(einstieg_text, args.schreiben, args.ohne_diff)
+    else:
+        pfad = Path(args.datei).expanduser()
+        system = system_datei()
+        system_ziel = system is not None and _gleicher_ordner(pfad, system)
+        code = _richte_ein(pfad, None, einstieg_text, args.schreiben, args.ohne_diff)
     if not args.schreiben:
         print("Trockenlauf: nichts geschrieben. Mit --schreiben anwenden.")
-    print("Hans gibt diese Haken in Codex einmal ueber /hooks frei (Hash an den Eintrag gebunden).")
-    return schlechtester
+    if not system_ziel:   # nur Benutzer-Dateien brauchen die Freigabe in Codex
+        print("Hans gibt diese Haken in Codex einmal ueber /hooks frei (Hash an den Eintrag gebunden).")
+    return code
 
 
 if __name__ == "__main__":
