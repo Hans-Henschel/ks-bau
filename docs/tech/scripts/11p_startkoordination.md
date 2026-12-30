@@ -207,9 +207,14 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   Das Direktfenster kostet zusätzlich 0,5 s je Lesung; der Prometheus-Timeout
   bleibt 2,0 s. Quelle: `docs/belege/pclast/gl12_lastquellen_vergleich.md`.
 - `EINSCHWING_SEKUNDEN = 75.0`: E0, Plateau nach 60 s plus 15-s-Zyklus.
-  Pause nur nahe der Grenze: CPU + `EINSCHWING_HUB_PROZENT = 32.4` ≥ Schwelle
-  (E0 L4, 62,1 → 94,5 %); bei 80 % ab 47,6 % CPU, bei 90 % ab 57,6 %. Rang 2/3/4: Pause 0 s,
+  Pause nur nahe der Grenze: CPU + frische Vorgriffe + eigener Vorgriff +
+  `EINSCHWING_HUB_PROZENT` ≥ Schwelle. Der Zuschlag ist `100 * STREUUNG_KERNE / KERNE_GESAMT`
+  mit `STREUUNG_KERNE = 2.2` (#6172; p90 +3,2 Kerne minus 1 gebuchter Kern, Messung #1671,
+  Rohausgabe nicht gefunden; für `ci`, `engine`, `wecker` ohne eigenen Beleg): 9,2 Punkte bei
+  24 Kernen, 6,9 bei 32, 18,3 bei 12. Nach einem Bau-Lauf pausiert der nächste bei
+  32 Kernen/90 % ab 76,9 % CPU, bei 24 Kernen/80 % ab 62,5 %. Rang 2/3/4: Pause 0 s,
   Rang 5/6: 75 s nach gleichem oder höherem Rang (GL-2e, bisherige Pausen je Stelle).
+  Das Einlass-Ereignis trägt den Zuschlag als `einschwing_hub_prozent`.
 - Grenze je Rechner (#5324): `config/rechner.json`, Feld `start_grenze_prozent` des
   Rechners (Zahl, nicht bool, endlich, > 0 und ≤ 100) mit Pflicht-Begleitfeld
   `start_grenze_grund` (nichtleerer Text). Rechnername: `socket.gethostname()`, Vergleich
