@@ -244,7 +244,7 @@ class Welt:
 
     def gh_bin(self, *args):
         assert args[:1] == ("api",) and len(args) == 2, args
-        m = re.fullmatch(r"repos/\{owner\}/\{repo\}/actions/artifacts/(\d+)/zip", args[1])
+        m = re.fullmatch(r"repos/Hans-Henschel/kalter-stern/actions/artifacts/(\d+)/zip", args[1])
         assert m, args
         self.aufrufe.append(args)
         treffer = [r for r in self.laeufe if r["lauf_id"] == int(m[1])]
@@ -574,7 +574,7 @@ def test_beispiel_11_lauf_ohne_fix_im_stand(monkeypatch, tmp_path):
     text = ww.klartext(daten)
     assert "104" in text and "nicht zugeordnet" in text.lower()
     for r in welt.laeufe:
-        assert ("api", f"repos/{{owner}}/{{repo}}/compare/{F}...{r['head_sha']}",
+        assert ("api", f"repos/Hans-Henschel/kalter-stern/compare/{F}...{r['head_sha']}",
                 "--jq", ".status") in welt.aufrufe
     welt.laeufe.append(lauf(105, rot=(T,), zeit="2026-11-20T18:00:00Z"))
     welt.vergleiche[f"{F}...sha105"] = "identical"

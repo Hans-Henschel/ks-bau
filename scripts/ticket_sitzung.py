@@ -571,7 +571,7 @@ def _gh(*args, zeit=None):
     try:
         # Tickets fest an TICKET_REPO; PR/CI/repo folgen weiter dem Skript-Ordner.
         p = subprocess.run([*wm._gh_befehl(), *args], capture_output=True, text=True, encoding="utf-8",
-                           timeout=zeit, cwd=str(SKRIPTE), env=wm.gh_umgebung(args), **verborgen_kwargs())
+                           timeout=zeit, cwd=wm.gh_ordner(SKRIPTE), env=wm.gh_umgebung(args), **verborgen_kwargs())
     except FileNotFoundError:
         sys.exit("ABBRUCH: `gh` nicht gefunden - Ticket-Verwaltung nicht erreichbar. %s"
                  % (folge if edit else "Nichts angelegt."))

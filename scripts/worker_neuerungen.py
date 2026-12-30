@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 from packaging.version import Version, InvalidVersion
 import wurzeln  # (Papier-Namen)
-from programm_liste import Register, saubere_zeilen, unsicher
+from programm_liste import Register, _orte, saubere_zeilen, unsicher
 
 from worker_start import Aussen, WorkerFehler
 
@@ -943,25 +943,37 @@ def _bestandsdateien(root, dateien=None):
 
 
 def nicht_utf8_dateien(root, dateien=None):
-    """Dieselben Dateien wie _bestand_e4; optional nur die genannten repo-relativen Dateien."""
+    """Dieselben Dateien wie _bestand_e4 an `root`; optional nur die genannten repo-relativen Dateien."""
     root = Path(root).resolve()
     return [p.relative_to(root).as_posix() for p in _bestandsdateien(root, dateien) if _lese_utf8(p) is None]
 
 
+# Kennzeichnet Pfade vom Auftrags-Ort, wenn er vom Werkzeug-Ort abweicht; Pfad-Regeln sehen `_ohne_ort`.
+ZWEITER_ORT = "auftrag:"
+
+
+def _ohne_ort(pfad):
+    return pfad.removeprefix(ZWEITER_ORT)
+
+
 def _bestand_e4(root):
+    """Beleg-Bestand beider Orte wie beim Inventar: Werkzeug-Ort (`root`), dazu der Auftrags-Ort."""
+    import worker_tafel
     root = Path(root).resolve()
+    auftrag = Path(worker_tafel.auftrag_ort_statt(root)).resolve()
     rows = _Bestand()
-    for p in _bestandsdateien(root):
-        rel = p.relative_to(root).as_posix()
-        inhalt = _lese_utf8(p)
-        if inhalt is None:
-            rows.nicht_utf8.append(rel)
-            continue
-        if p.suffix.lower() == ".py":
-            rows.python[rel] = inhalt
-        # No suspect text is passed to a model, including repo excerpts.
-        for nr, line in saubere_zeilen(inhalt, []):
-            rows.append((rel, nr, line))
+    for ort in _orte(root, [auftrag])[::-1]:
+        for p in _bestandsdateien(ort):
+            rel = ("" if ort == root else ZWEITER_ORT) + p.relative_to(ort).as_posix()
+            inhalt = _lese_utf8(p)
+            if inhalt is None:
+                rows.nicht_utf8.append(rel)
+                continue
+            if p.suffix.lower() == ".py":
+                rows.python[rel] = inhalt
+            # No suspect text is passed to a model, including repo excerpts.
+            for nr, line in saubere_zeilen(inhalt, []):
+                rows.append((rel, nr, line))
     return rows
 
 
@@ -1652,7 +1664,7 @@ class _Gebrauch:
         if self._schritte is None:
             self._schritte = []
             for pfad, zeilen in self.bestand.dateien.items():
-                if pfad.startswith((".github/workflows/", ".github/actions/")):
+                if _ohne_ort(pfad).startswith((".github/workflows/", ".github/actions/")):
                     self._schritte.extend((pfad, a, k) for a, k in _workflow_schritte(zeilen))
         return self._schritte
 
@@ -1893,9 +1905,9 @@ class _BasisKonfig:
                 if Path(pfad).suffix.lower() not in CONFIG_SUFFIXE:
                     continue
                 if festes or self.art == "werkzeug-cli":   # Werkzeug-CLIs: nur feste Orte, nie die Namens-Regel
-                    if any(pfad == f or (f.endswith("/") and pfad.startswith(f)) for f in festes):
+                    if any(_ohne_ort(pfad) == f or (f.endswith("/") and _ohne_ort(pfad).startswith(f)) for f in festes):
                         self._konfig.append(pfad)
-                elif (not pfad.startswith(KEIN_KONFIG_ORT) and klein in self.bestand.datei_klein[pfad]
+                elif (not _ohne_ort(pfad).startswith(KEIN_KONFIG_ORT) and klein in self.bestand.datei_klein[pfad]
                         and wort.search(self.bestand.datei_text[pfad])):
                     self._konfig.append(pfad)
         return self._konfig
@@ -1955,6 +1967,7 @@ _PROSA_ARTEN = {"mcp-server", "plugin", "skill", "agent"}
 def _basis(programm, bestand, gebrauch=None):
     """Nachweis-Objekt je Programm (`.suche(ids)` -> Fundstellen); Regeln je Art: Plan T2586 E6/E6b."""
     def regeln(path):
+        path = _ohne_ort(path)
         return (path.startswith((".claude/skills/", ".claude/agents/", "regeln/"))
                 or path in {"AGENTS.md", "opencode.json"})
 
@@ -2578,7 +2591,7 @@ def main(argv=None, quellen=None, root=None, inventar=None):
                          stand, root, inventar=inventar)
         print(json.dumps(res, ensure_ascii=False, indent=None if args.json else 2))
         return 0
-    except (QuelleFehler, ValueError, OSError, TypeError) as exc:
+    except (QuelleFehler, WorkerFehler, ValueError, OSError, TypeError) as exc:
         print("FEHLER: %s" % exc, file=sys.stderr)
         return 1
 

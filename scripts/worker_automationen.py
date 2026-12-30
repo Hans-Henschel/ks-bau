@@ -8,9 +8,11 @@ Aufrufe (der Bot-Name ist immer ein Parameter, kein Name steht im Code):
   zeigen        --bot <name>                                 Orca gegen Zeitplan (nur lesend)
   soul-angleichen --bot <name> [--schreiben]                 Repo-Rolle -> Bot-Ordner
   precheck                       Orca ruft ihn vor jedem Termin (E2): `git fetch origin`, HEAD == origin/main
+  umstellen     [--ausfuehren] [--nur <name>] [--zurueck]   Skript-Pfad der Wecker auf die Werkzeug-Kopie
 
 Exit: 0 ok · 1 Abweichung (`zeigen`, `soul-angleichen` ohne `--schreiben`, `precheck`) · 2 Fehler.
-Das Skript legt nie einen Bot an, aendert und loescht nie einen Wecker (`angleichen`: geparkt, T2-H).
+Das Skript legt nie einen Bot an und loescht nie einen Wecker (`angleichen`: geparkt, T2-H). Aendern kann nur
+`umstellen --ausfuehren`: Auftragstext und Vorpruefung; mit `--zurueck` zusaetzlich Zeitgrenze und Ein/Aus.
 
 Abschnitt `wachen` im Zeitplan: je Eintrag ein Wecker `KS-Worker-<wache>` mit eigenem Auftrag als Prompt
 und dem Modell aus dem Eintrag.
@@ -33,6 +35,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -111,9 +114,22 @@ ORCA_BIN_ENV = "KS_ORCA_BIN"  # wie herzschlag.ORCA_BIN_ENV
 CMD_SONDERZEICHEN = '"%&|<>^\r\n'
 
 
+def werkzeug_ort_text(main_root=None):
+    """Werkzeug-Ort fuer Wecker-Befehl und Vorpruefung in `/`-Schreibweise; `main_root` ist die Vorgabe/Naht."""
+    if main_root:
+        return Path(main_root).as_posix()
+    # Liegt die Werkzeug-Kopie am zentralen Ort, ist sie das Ziel - gleich, aus welchem Ordner der Befehl laeuft.
+    hier = _HERE.parent
+    try:
+        kopie = None if wurzeln.ist_werkzeug_klon(hier) else _klon_ort()
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    return (kopie or worker_tafel.werkzeug_ort(hier, wecker_hauptordner())).as_posix()
+
+
 def precheck_befehl(main_root=None):
-    """Pflicht-Precheck des Weckers: am selben Ort wie der Wecker-Text (`wecker_hauptordner`), zitiert."""
-    wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
+    """Pflicht-Precheck des Weckers: am selben Ort wie der Wecker-Text (`werkzeug_ort_text`), zitiert."""
+    wurzel = werkzeug_ort_text(main_root)
     return "python %s precheck" % shlex.quote("%s/scripts/worker_automationen.py" % wurzel)
 
 
@@ -353,13 +369,16 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
     Ein Chat-Fehler bricht ab; nur mit Liste `chat_fehler` (`zeigen`) wird er dort gesammelt und
     das Soll ohne `chat_id` gebaut, damit die uebrigen Pruefungen laufen."""
     from absender_marke import mit_absender_marke
+    bestand = ()
     if "wache" in r:
         modell = r["modell"]
         modell_pruefen(agent, modell)
-        prompt = r["auftrag"]
+        # Derselbe Pfadtausch wie `umstellen`; der unveraenderte Auftrag bleibt fuer `vergleichen` gueltig.
+        prompt = _pfad_tauschen(r["auftrag"], wecker_hauptordner(), werkzeug_ort_text(main_root))
+        bestand = (r["auftrag"], mit_absender_marke(r["auftrag"]))
     else:
-        # Zeitplan traegt den Platzhalter; der Wecker-Text bekommt den Hauptordner der Werkstatt-Wurzel-Regel.
-        befehl = r["befehl"].replace(HAUPTORDNER_PLATZHALTER, wecker_hauptordner())
+        # Zeitplan traegt den Platzhalter; in Wecker-Befehlen steht er fuer den Werkzeug-Ort.
+        befehl = r["befehl"].replace(HAUPTORDNER_PLATZHALTER, werkzeug_ort_text())
         prompt = PROMPT_VORLAGE % befehl
         if "--abgekoppelt" in befehl.split():
             # Gleicher Starter-Pfad wie im Zeitplan, ohne Start-Schalter; keine neue Shell/kein Fenster.
@@ -368,8 +387,8 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
             prompt = PROMPT_ABGEKOPPELT % (befehl, befehl[:ende] + " warten " + r["routine"])
     precheck = precheck_befehl(main_root)
     if "wache" in r and r.get("precheck") == "chef-tor":
-        wurzel = Path(main_root).as_posix() if main_root else wecker_hauptordner()
-        precheck = "python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
+        wurzel = werkzeug_ort_text(main_root)
+        precheck ="python %s precheck" % shlex.quote("%s/scripts/chef_lage.py" % wurzel)
     runs_in = r.get("runs_in", RUNS_IN)
     chat_name = chat_id = None
     if runs_in == "fest":
@@ -385,6 +404,7 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
         agent = modell = None
     return {"chat_name": chat_name, "chat_id": chat_id, "name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": mit_absender_marke(prompt),
+            "prompt_bestand": bestand,
             "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
             "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
@@ -472,6 +492,16 @@ def _alte_absender_marke(soll, wecker):
             and not hat_absender_marke(ist) and ist == ohne_absender_marke(soll["prompt"]))
 
 
+NICHT_UMGESTELLT = "noch nicht umgestellt"
+
+
+def _zeigt_auf_hauptordner(ist, soll):
+    """Unterscheidet sich `ist` vom Soll nur darin, dass der Skript-Pfad noch im Hauptordner liegt?"""
+    if not isinstance(ist, str) or not isinstance(soll, str):
+        return False
+    return _pfad_tauschen(ist, wecker_hauptordner(), werkzeug_ort_text()) == soll
+
+
 def vergleichen(soll, wecker, soll_bot_id, chats=None):
     """Liste der Unterschiede eines vorhandenen Weckers gegen sein Soll.
     Bei `fest` wird der Chat ueber seinen Namen verglichen (`chats` ist dann Pflicht).
@@ -499,7 +529,10 @@ def vergleichen(soll, wecker, soll_bot_id, chats=None):
         if not da:
             unterschiede.append("%s: nicht messbar, Feld `%s` fehlt in der Orca-Ausgabe" % (titel, ".".join(pfad)))
         elif ist != erwartet:
-            if titel == "Prompt" and _alte_absender_marke(soll, wecker):
+            if titel == "Prompt" and (_alte_absender_marke(soll, wecker) or ist in soll["prompt_bestand"]):
+                continue     # Wache vor dem Umstellen: der Auftrag wie im Zeitplan ist kein Unterschied
+            if titel in ("Prompt", "Precheck") and _zeigt_auf_hauptordner(ist, erwartet):
+                unterschiede.append("%s: %s (zeigt noch auf den Hauptordner)" % (titel, NICHT_UMGESTELLT))
                 continue
             unterschiede.append("%s: Orca %r · soll %r" % (titel, ist, erwartet))
     # Ohne aufgeloeste `chat_id` ist der Chat-Fehler schon gemeldet; kein zweiter Befund dazu.
@@ -575,7 +608,8 @@ def zeigen(plan, bot, *, orca=orca_lauf, routing=None, ausgabe=print):
             unterschiede = vergleichen(soll, w, kennung, chats)
             abweichungen += len(unterschiede)
             for u in unterschiede:
-                ausgabe("%s · ABWEICHUNG · %s" % (name, u))
+                art = "NICHT UMGESTELLT" if NICHT_UMGESTELLT in u else "ABWEICHUNG"
+                ausgabe("%s · %s · %s" % (name, art, u))
             if not unterschiede:
                 ausgabe("%s · %s" % (name, "übrige Prüfungen stimmen überein" if chat_fehler
                                      else "stimmt überein"))
@@ -679,19 +713,393 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
     return EXIT_OK
 
 
-def _git(wurzel, *args, timeout=None):
-    """Fragt git ab; `timeout` (Sekunden) bricht einen haengenden Aufruf laut ab (WorkerFehler mit Grund)."""
+# --------------------------------------------------------------------------- #
+# Wecker umstellen: Skript-Pfad des Hauptordners -> Werkzeug-Kopie (#5849 E3)
+# --------------------------------------------------------------------------- #
+# Quelle: Plan #5849 E3 Reihenfolge und Abschnitt SCOPE-AENDERUNG. Folge: diese Wecker wechseln nur mit --nur.
+NUR_EINZELN = {NAMENS_VORSATZ + "orte-raeumen": "der loeschende Wecker wechselt einzeln",
+               NAMENS_VORSATZ + "newsfeed": "vom Bauherrn ausgeschaltet, Umstellen verworfen"}
+# Unterordner der lokalen Ablage (`ablage_zustand`, Test-Naht KS_ABLAGE_ORDNER). Folge: je Wecker-ID eine Datei
+# mit dem Stand vor der ersten Aenderung; sie wird nie ueberschrieben und nie vom Skript geloescht. Nach einem
+# erfolgreichen `--zurueck` ist sie verbraucht und wird zu `<id>.verbraucht-<Zeitstempel>.json` umbenannt.
+SICHERUNG_ORDNER = "wecker-umstellen"
+# Muessen nach dem Aendern gleich sein (Plan #5849 E3: Zeit, Modell, Ein/Aus, Zeitgrenze).
+GLEICH_FELDER = (("name",), ("rrule",), ("timezone",), ("enabled",), ("missedRunGraceMinutes",), ("agentId",),
+                 ("bot", "botId"), ("bot", "runsIn"), ("bot", "agentSetup"), ("precheck", "timeoutSeconds"))
+
+
+def _klon_ziel():
+    """(Werkzeug-Kopie, laeuft dieses Skript aus ihr). Von anderswo liegt sie im Fremd-Ordner (`KLON_PAAR`)."""
+    hier = _HERE.parent
+    if wurzeln.ist_werkzeug_klon(hier):
+        wurzeln.loesch_schutz(hier)     # ohne KS_SYSTEM_ORT gaelte die Kopie als Hauptordner: nichts gefunden
+        return hier, True
+    ziel = _klon_ort()
+    if ziel is None:
+        raise WorkerFehler("Werkzeug-Kopie nicht gefunden: %s" % _klon_pfad().as_posix())
+    return ziel, False
+
+
+def _klon_pfad():
+    return Path(worker_tafel.systemorte_gemeldet().fremd_ordner, *wurzeln.KLON_PAAR)
+
+
+def _klon_ort():
+    """Die Werkzeug-Kopie am zentral bestimmten Ort oder None."""
+    ziel = _klon_pfad()
+    if (ziel / "scripts" / "worker_automationen.py").is_file() and wurzeln.ist_werkzeug_klon(ziel):
+        return ziel
+    return None
+
+
+def _pfad_muster(ordner):
+    """Regex fuer `ordner` mit beiden Trennern; davor darf kein Pfadzeichen stehen."""
+    teile = [re.escape(t) for t in re.split(r"[/\\]+", ordner.rstrip("/\\"))]
+    return r"(?<![\w.\-/\\])" + r"[/\\]+".join(teile)
+
+
+_PFAD_FLAGS = re.IGNORECASE if os.name == "nt" else 0
+
+
+def _pfad_tauschen(text, haupt, ziel):
+    """`<Hauptordner>/scripts/` -> `<Ziel>/scripts/`, in der Trenner-Schreibweise der Fundstelle."""
+    def neu(treffer):
+        trenner = treffer[1][0]
+        return ziel.replace("/", trenner) + trenner + "scripts" + trenner
+
+    return re.sub(_pfad_muster(haupt) + r"([/\\]+)scripts[/\\]+", neu, text, flags=_PFAD_FLAGS)
+
+
+def _fehlende_skripte(texte, ziel):
+    """Fundstellen `<Ziel>/scripts/…`, die nicht aufloesbar sind: (fehlende Skripte, unzitierte Fundstellen).
+
+    Gelesen wird wie in einer Shell, ohne Ersatztreffer: steht vor dem Pfad ein Anfuehrungszeichen, reicht der
+    Name bis zum naechsten gleichen; sonst bis Leerraum, Anfuehrungszeichen, Backtick oder Textende, ohne
+    Satzzeichen am Ende (ausser eine Datei heisst so). Fehlendes Endzeichen oder leerer Name: nicht aufloesbar.
+
+    Ohne Anfuehrungszeichen ist eine Fundstelle auch dann nicht aufloesbar, wenn `ziel` ein Zeichen ausserhalb
+    von Buchstaben, Ziffern und `_ . - / \\ : ~ + @` enthaelt (die Shell liest es nicht als Teil des Worts)."""
+    muster = _pfad_muster(ziel) + r"[/\\]+scripts[/\\]+"
+
+    def datei(name):    # Windows findet `x.py.` und `x.py ` als `x.py`: solche Namen zaehlen nicht.
+        return bool(name) and not name.endswith((".", " ")) and Path(ziel, "scripts", name).is_file()
+
+    wortfest = re.fullmatch(r"[\w./\\:~+@-]+", ziel)
+    fehlt, unzitiert = set(), set()
+    for text in filter(None, texte.values()):
+        for t in re.finditer(muster, text, _PFAD_FLAGS):
+            rest = text[t.end():].split("\n", 1)[0].rstrip("\r")
+            davor = text[max(t.start() - 1, 0):t.start()]
+            zitiert = davor in ('"', "'")
+            zu = rest.find(davor) if zitiert else -1
+            if zu >= 0:
+                name = rest[:zu].rstrip("\\")           # `\"…\"`
+            else:
+                name = re.split(r"""[\s"'`]""", rest, maxsplit=1)[0].rstrip("\\")
+                if not datei(name):
+                    name = name.rstrip(".,;:!?)")
+            stelle = "scripts/" + re.sub(r"[/\\]+", "/", name)
+            if (zitiert and zu < 0) or not datei(name):
+                fehlt.add(stelle)
+            if not zitiert and not wortfest:
+                unzitiert.add(stelle)
+    return sorted(fehlt), sorted(unzitiert)
+
+
+def _andere_fundstellen(texte, haupt):
+    muster = _pfad_muster(haupt) + r"(?![\w\-]|\.\w)[^\s\"'`]*"
+    return [t[0] for text in texte.values() if text for t in re.finditer(muster, text, _PFAD_FLAGS)]
+
+
+def _wecker_texte(wecker):
+    """Auftragstext und Vorpruefung (None = der Wecker hat keine)."""
+    da, prompt = _feld(wecker, "prompt")
+    if not da or not isinstance(prompt, str):
+        raise WorkerFehler("Wecker %r: nicht messbar, Feld `prompt` fehlt in der Orca-Ausgabe" % wecker.get("name"))
+    da, precheck = _feld(wecker, "precheck", "command")
+    return {"prompt": prompt, "precheck": precheck if da else None}
+
+
+def _kennung_pruefen(wecker):
+    kennung = wecker.get("id")
+    if not isinstance(kennung, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", kennung):
+        raise WorkerFehler("Wecker %r ohne brauchbare id: %r" % (wecker.get("name"), kennung))
+    return kennung
+
+
+def _stand(wecker):
+    """Alles, was gesichert und verglichen wird: Texte plus GLEICH_FELDER als [vorhanden, Wert]."""
+    return dict(_wecker_texte(wecker), felder={".".join(p): list(_feld(wecker, *p)) for p in GLEICH_FELDER})
+
+
+def _abweichungen(ist, soll):
+    """[(Feld, Ist, Soll)] zweier Staende aus `_stand`."""
+    aus = [(k, ist[k], soll[k]) for k in ("prompt", "precheck") if ist[k] != soll[k]]
+    return aus + [(k, ist["felder"][k][1], w[1]) for k, w in soll["felder"].items() if ist["felder"][k] != w]
+
+
+def _rueck_ziel(ist, gesichert):
+    """(erreichbarer Zielstand, [nicht zuruecksetzbare Felder]). Zuruecksetzen kann das Skript Auftragstext,
+    Vorpruefung, Zeitgrenze und Ein/Aus; einen frueher fehlenden Wert kann es nicht wieder entfernen."""
+    ziel = {"prompt": gesichert["prompt"], "precheck": gesichert["precheck"], "felder": dict(ist["felder"]),
+            "zurueck": True}
+    if ziel["precheck"] is None:
+        ziel["precheck"] = ist["precheck"]
+    for feld, typ in (("precheck.timeoutSeconds", int), ("enabled", bool)):
+        da, wert = gesichert["felder"][feld]
+        if da and type(wert) is typ:
+            ziel["felder"][feld] = [da, wert]
+    return ziel, _abweichungen(ziel, gesichert)
+
+
+def _sicherung_pfad(kennung, zusatz=""):
+    import ablage_zustand
+    return Path(ablage_zustand.pfad(SICHERUNG_ORDNER)) / ("%s%s.json" % (kennung, zusatz))
+
+
+def _sicherung_lesen(kennung):
+    """Gesicherter Stand des Ursprungs (Form wie `_stand`) oder None; unlesbar ist ein lauter Fehler."""
+    pfad = _sicherung_pfad(kennung)
+    if not pfad.is_file():
+        return None
     try:
-        p = subprocess.run(["git", "-C", str(wurzel), *args], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-                           timeout=timeout, **verborgen_kwargs())
+        daten = json.loads(pfad.read_text(encoding="utf-8"))
+        stand = {k: daten[k] for k in ("prompt", "precheck", "felder")}
+        if not isinstance(stand["prompt"], str):
+            raise ValueError("prompt ist kein Text")
+        if set(stand["felder"]) != {".".join(p) for p in GLEICH_FELDER}:
+            raise ValueError("felder unvollstaendig")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise WorkerFehler("Sicherung unlesbar: %s · %r" % (pfad, exc)) from exc
+    return stand
+
+
+def _sichern(wecker, zusatz="", ausgabe=print):
+    """Stand des Weckers (`_stand`) exklusiv ablegen. False = die Datei gab es schon; sie bleibt unberuehrt."""
+    pfad = _sicherung_pfad(wecker["id"], zusatz)
+    daten = dict(_stand(wecker), id=wecker["id"], name=wecker.get("name"))
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    # Erst vollstaendig in eine eigene Datei schreiben, dann unter dem gueltigen Namen verlinken: `os.link`
+    # scheitert, wenn es den Namen gibt - das Betriebssystem ueberschreibt nie, und nie steht dort eine halbe Datei.
+    griff, halb = tempfile.mkstemp(prefix=pfad.name + ".", suffix=".halb", dir=pfad.parent)
+    try:
+        with os.fdopen(griff, "w", encoding="utf-8") as datei:
+            json.dump(daten, datei, ensure_ascii=False, indent=1)
+            datei.flush()
+            os.fsync(datei.fileno())
+        try:
+            os.link(halb, pfad)
+        except FileExistsError:
+            return False
+    finally:
+        os.unlink(halb)     # eigene Zwischendatei, nie die Sicherung
+    ausgabe("Sicherung · %s" % pfad)
+    return True
+
+
+def _verbrauchen(kennung, stempel, ausgabe):
+    """Ursprungs-Sicherung nach erfolgreichem Zuruecksetzen beiseitelegen (umbenennen ohne Ueberschreiben)."""
+    alt, neu = _sicherung_pfad(kennung), _sicherung_pfad(kennung, ".verbraucht-%s" % stempel)
+    try:
+        os.link(alt, neu)
+        os.unlink(alt)
+    except OSError as exc:
+        raise WorkerFehler("Wecker steht auf der Sicherung, sie ließ sich nicht beiseitelegen: %s · %s"
+                           % (alt, exc)) from exc
+    ausgabe("Sicherung verbraucht, beiseitegelegt · %s" % neu)
+
+
+def _unterschied_ausgeben(name, alt, neu, ausgabe):
+    for feld, titel in (("prompt", "Auftragstext"), ("precheck", "Vorprüfung")):
+        if alt[feld] == neu[feld]:
+            continue
+        a, n = (alt[feld] or "").split("\n"), (neu[feld] or "").split("\n")
+        paare = [(x, y) for x, y in zip(a, n) if x != y] if len(a) == len(n) else [(alt[feld], neu[feld])]
+        for x, y in paare:
+            ausgabe("%s · %s · alt · %s" % (name, titel, x))
+            ausgabe("%s · %s · neu · %s" % (name, titel, y))
+
+
+def _edit_argv(kennung, alt, neu):
+    """`orca automations edit`-Argumente fuer den Weg von `alt` nach `neu` (Staende aus `_stand`)."""
+    argv = ["automations", "edit", kennung]
+    for feld, flag in (("prompt", "--prompt"), ("precheck", "--precheck")):
+        if alt[feld] != neu[feld]:
+            argv += [flag, neu[feld]]
+    zeit, an = neu["felder"]["precheck.timeoutSeconds"], neu["felder"]["enabled"]
+    # Die Zeitgrenze geht in beiden Richtungen mit jeder Vorpruefung mit: Orca koennte sie dabei neu setzen.
+    mitgeben = "--precheck" in argv and type(zeit[1]) is int
+    if mitgeben or alt["felder"]["precheck.timeoutSeconds"] != zeit:
+        argv += ["--precheck-timeout", str(zeit[1])]
+    if alt["felder"]["enabled"] != an:
+        argv.append("--enabled" if an[1] else "--disabled")
+    return argv
+
+
+def _aendern_und_pruefen(wecker, neu, orca):
+    """Ein `edit`, ein Ruecklesen; jede Abweichung vom Zielstand ist ein Fehler. Rueckgabe: gelesener Stand."""
+    _orca_ok(_edit_argv(wecker["id"], _stand(wecker), neu), orca)
+    treffer = [w for w in wecker_lesen(orca) if w.get("id") == wecker["id"]]
+    if len(treffer) != 1:
+        raise WorkerFehler("Rücklesen: %d Wecker mit der id %s" % (len(treffer), wecker["id"]))
+    ist = _stand(treffer[0])
+    abweichend = ["%s: Orca %r · soll %r" % a for a in _abweichungen(ist, neu)]
+    if abweichend:
+        raise WorkerFehler("Rücklesen weicht ab · %s" % " · ".join(abweichend))
+    return ist
+
+
+def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausgabe=print):
+    """Bestehende Wecker vom Skript-Pfad des Hauptordners auf die Werkzeug-Kopie umstellen bzw. aus der
+    Sicherung zuruecksetzen. Ohne `ausfuehren` nur Anzeige. Umstellen aendert nur Auftragstext und
+    Vorpruefung; `zurueck` stellt zusaetzlich Zeitgrenze und Ein/Aus her. Ein nach der Umstellung geaenderter
+    Wecker wird nur mit `nur` zurueckgesetzt; Ausgelassenes oder nicht Zuruecksetzbares ergibt Exit 1.
+    Ein erfolgreich zurueckgesetzter Wecker verbraucht seine Sicherung; die naechste Umstellung legt eine neue an."""
+    try:
+        ziel_ordner, aus_kopie = _klon_ziel()
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+    if ausfuehren and not aus_kopie:
+        raise WorkerFehler("--ausfuehren läuft nur aus der Werkzeug-Kopie: python %s/scripts/worker_automationen.py "
+                           "umstellen (nichts geändert)" % ziel_ordner.as_posix())
+    haupt, ziel = wecker_hauptordner(), ziel_ordner.as_posix()
+    if os.path.normcase(os.path.realpath(haupt)) == os.path.normcase(os.path.realpath(ziel)):
+        raise WorkerFehler("Hauptordner und Werkzeug-Kopie sind derselbe Ort: %s" % ziel)
+    ausgabe("Hauptordner %s · Ziel %s%s" % (haupt, ziel, " · zurück" if zurueck else ""))
+    wecker = wecker_lesen(orca)
+    if nur is not None:
+        namen = {w.get("name") for w in wecker}
+        name = nur if nur in namen else NAMENS_VORSATZ + nur
+        wecker = [w for w in wecker if w.get("name") == name]
+        if not wecker:
+            raise WorkerFehler("kein Wecker namens %r" % nur)
+
+    def umgestellt(stand):
+        """Derselbe Stand mit getauschtem Skript-Pfad in Auftragstext und Vorpruefung."""
+        return dict(stand, **{f: stand[f] if stand[f] is None else _pfad_tauschen(stand[f], haupt, ziel)
+                              for f in ("prompt", "precheck")})
+
+    plan, am_ziel, ausgelassen, offen = [], [], [], False
+    nicht_ruecksetzbar = {}     # id -> Felder, die schon als `fest` gemeldet sind
+    for w in wecker:
+        name, alt = w.get("name"), _stand(w)
+        if zurueck:
+            gesichert = _sicherung_lesen(_kennung_pruefen(w))
+            if gesichert is None:
+                if nur is not None:
+                    ausgabe("%s · keine Sicherung, nichts zurückzusetzen" % name)
+                continue
+            if not _abweichungen(alt, gesichert):
+                am_ziel.append(w)
+                continue
+            neu, fest = _rueck_ziel(alt, gesichert)
+        else:
+            neu = umgestellt(alt)
+            for stelle in _andere_fundstellen({f: neu[f] for f in ("prompt", "precheck")}, haupt):
+                ausgabe("%s · nur genannt, bleibt · %s" % (name, stelle))
+            if neu == alt:
+                continue
+            fehlt, unzitiert = _fehlende_skripte({f: neu[f] for f in ("prompt", "precheck")}, ziel)
+            if fehlt:
+                ausgabe("%s · ausgelassen · Skript fehlt in der Werkzeug-Kopie: %s" % (name, ", ".join(fehlt)))
+            if unzitiert:
+                ausgabe(f"{name} · ausgelassen · Zielpfad {ziel} braucht Anführungszeichen, "
+                        f"ohne stehen: {', '.join(unzitiert)}")
+            if fehlt or unzitiert:
+                offen = True
+                continue
+        ausgabe("%s · %s" % (name, _zustand(w)))
+        _unterschied_ausgeben(name, alt, neu, ausgabe)
+        if nur is None and name in NUR_EINZELN:
+            ausgelassen.append(name)
+            continue
+        if zurueck:
+            # Stand direkt nach der Umstellung: der Ursprung mit getauschtem Pfad, alles andere gleich.
+            spaeter = _abweichungen(alt, umgestellt(gesichert))
+            for feld, ist, soll in spaeter:
+                ausgabe("%s · WARNUNG · seit der Umstellung geändert · %s: Orca %r · nach der Umstellung %r"
+                        % (name, feld, ist, soll))
+            if spaeter and nur is None:
+                ausgabe("%s · nicht zurückgesetzt; bewusst zurücksetzen mit --nur %s" % (name, name))
+                offen = True
+                continue
+            for feld, ist, soll in fest:
+                ausgabe("%s · WARNUNG · lässt sich nicht zurücksetzen · %s: Orca %r · gesichert %r"
+                        % (name, feld, ist, soll))
+            offen = offen or bool(fest)
+            nicht_ruecksetzbar[w.get("id")] = {a[0] for a in fest}
+            if not _abweichungen(alt, neu):
+                am_ziel.append(w)     # alles Ruecksetzbare stimmt: Sicherung ist verbraucht
+                continue
+        plan.append((w, neu))
+
+    for name in ausgelassen:
+        ausgabe("ausgelassen: %s · nur einzeln mit --nur %s · %s" % (name, name, NUR_EINZELN[name]))
+    ende = EXIT_ABWEICHUNG if offen else EXIT_OK
+    if not ausfuehren:
+        ausgabe("Trockenlauf: nichts geändert; %d Wecker zu ändern; ausführen mit --ausfuehren." % len(plan))
+        return ende
+    for w, _ in plan:      # alles sichern und pruefen VOR der ersten Aenderung
+        _kennung_pruefen(w)
+        fehlt = [f for f in ("enabled", "rrule") if f not in w]
+        if fehlt:
+            raise WorkerFehler("Wecker %r: nicht messbar, Feld %s fehlt (nichts geändert)"
+                               % (w.get("name"), ", ".join(fehlt)))
+    stempel = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    for w in am_ziel:
+        _verbrauchen(w["id"], stempel, ausgabe)
+    aelter = {}     # id -> Hinweis: die Ursprungs-Sicherung weicht vom Stand vor diesem Lauf ab
+    for w, _ in plan:
+        if _sichern(w, ausgabe=ausgabe):
+            continue
+        abstand = _abweichungen(_stand(w), _sicherung_lesen(w["id"]))
+        if abstand:
+            _sichern(w, ".%s" % stempel, ausgabe)
+            aelter[w["id"]] = (" · Sicherung ist älter als der Stand vor diesem Lauf, abweichend: %s · dieser Stand: %s"
+                               % (", ".join(a[0] for a in abstand), _sicherung_pfad(w["id"], ".%s" % stempel)))
+    geaendert = []
+    for w, neu in plan:
+        try:
+            gelesen = _aendern_und_pruefen(w, neu, orca)
+            rest = [a for a in _abweichungen(gelesen, _sicherung_lesen(w["id"]))
+                    if a[0] not in nicht_ruecksetzbar[w["id"]]] if zurueck else []
+            if rest:
+                raise WorkerFehler("weicht weiter von der Sicherung ab · %s"
+                                   % " · ".join("%s: Orca %r · gesichert %r" % a for a in rest))
+        except WorkerFehler as exc:
+            raise WorkerFehler(
+                "ANGEHALTEN bei %s · %s · Rückweg: python %s/scripts/worker_automationen.py umstellen --zurueck "
+                "--nur %s --ausfuehren (Achtung: --nur übergeht den Schutz und setzt auch seit der Umstellung "
+                "geänderte Felder auf die Sicherung zurück)%s · Sicherung: %s · vorher geändert: %s"
+                % (w.get("name"), exc, ziel, w.get("name"), aelter.get(w["id"], ""), _sicherung_pfad(w["id"]),
+                   ", ".join(geaendert) or "keiner")) from exc
+        geaendert.append(w.get("name"))
+        ausgabe("geändert und zurückgelesen · %s" % w.get("name"))
+        if zurueck:
+            _verbrauchen(w["id"], stempel, ausgabe)
+    ausgabe("%d Wecker geändert." % len(geaendert))
+    return ende
+
+
+def _git(wurzel, *args, timeout=None):
+    """Fragt git ab; `timeout` (Sekunden) bricht einen haengenden Aufruf laut ab (WorkerFehler mit Grund).
+
+    Die Ausgabe geht in Dateien, nicht in Rohre: nach der Zeitgrenze endet unter Windows nur `git` selbst,
+    ein Helfer (`git-remote-https`) hielte ein Rohr offen und damit auch diesen Aufruf."""
+    try:
+        with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehler:
+            p = subprocess.run(["git", "-C", str(wurzel), *args], stdout=aus, stderr=fehler,
+                               stdin=subprocess.DEVNULL, timeout=timeout, check=False, **verborgen_kwargs())
+            aus.seek(0)
+            fehler.seek(0)
+            stdout, stderr = (d.read().decode("utf-8", "replace") for d in (aus, fehler))
     except subprocess.TimeoutExpired as exc:
         raise WorkerFehler("git %s ueberschritt Zeitgrenze %g s" % (args[0], timeout if timeout is not None else 0.0)) from exc
     except OSError as exc:
         raise WorkerFehler("git nicht startbar: %s" % exc) from exc
     if p.returncode != 0:
-        raise WorkerFehler("git %s fehlgeschlagen: %s" % (args[0], (p.stderr or p.stdout).strip()))
-    return p.stdout.strip()
+        raise WorkerFehler("git %s fehlgeschlagen: %s" % (args[0], (stderr or stdout).strip()))
+    return stdout.strip()
 
 
 _ECHTES_GIT = _git  # Bindung an die echte Funktion; Monkeypatching von wau._git aendert daran nichts
@@ -708,7 +1116,7 @@ def _letzte_zeile(pfad):
 
 
 def _mit_zeitgrenze(git, grenze):
-    """Huelle fuer den Neuvergleich: nur der echte `_git` erhaelt die Zeitgrenze (Subprocess-Level);
+    """Huelle fuer fetch und Neuvergleich: nur der echte `_git` erhaelt die Zeitgrenze (Subprocess-Level);
     eine eingespeiste git-Attrappe bleibt unveraendert (keine neue Aufruf-Form)."""
     if git is _ECHTES_GIT:
         return lambda *args: _git(*args, timeout=grenze)
@@ -733,10 +1141,25 @@ def _kind_lauf(wurzel, rest):
     return proc.returncode, _letzte_zeile(log_pfad)
 
 
+def _precheck_orte():
+    """Orte in Nachzieh-Reihenfolge: Werkzeug-Ort, dann Auftrags-Ort; sind beide derselbe, nur einer."""
+    haupt = wecker_hauptordner()
+    werkzeug = worker_tafel.werkzeug_ort(_HERE.parent, haupt).as_posix()
+
+    def gleich(a, b):
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+    if worker_tafel.ENV_AUFTRAG_ORT not in os.environ and gleich(werkzeug, haupt):
+        return [werkzeug]
+    auftrag = werkstatt_wurzel().as_posix()
+    return [werkzeug] if gleich(werkzeug, auftrag) else [werkzeug, auftrag]
+
+
 def precheck(main_root=None, *, git=_git, ausgabe=print, kind=None, uhr=None):
-    """E2: der Wecker laeuft nur, wenn der Hauptordner nach `fetch` auf `origin/main` steht.
+    """E2: der Wecker laeuft nur, wenn Werkzeug- und Auftrags-Ort nach `fetch` auf `origin/main` stehen.
     Bei Abweichung zieht ein Kindprozess unter Sperre G per ff nach; der Precheck wartet hoechstens
-    bis zum Gesamtbudget und vergleicht immer erneut (SYS-FIXDIENST-01 W1)."""
+    bis zum Gesamtbudget (fuer beide Orte zusammen) und vergleicht immer erneut (SYS-FIXDIENST-01 W1).
+    Beim ersten Ort, der sich nicht nachziehen laesst, ist Schluss; der naechste bleibt unberuehrt."""
     uhr = uhr or time.monotonic
     start = uhr()
 
@@ -756,9 +1179,39 @@ def precheck(main_root=None, *, git=_git, ausgabe=print, kind=None, uhr=None):
             melden(f"precheck · {schritt} · Dauer {(time.perf_counter() - beginn) * 1000:.3f} ms")
 
     with messen("Wurzel aufloesen"):
-        wurzel = main_root or wecker_hauptordner()  # gleicher Ort wie der Wecker-Text, nie der feste Vorgabe-Ort
+        orte = [main_root] if main_root else _precheck_orte()  # nie der feste Vorgabe-Ort
+    for nr, wurzel in enumerate(orte):
+        if len(orte) > 1:
+            ausgabe("precheck · Ort %s" % wurzel)
+        if nr:
+            rest = PRECHECK_BUDGET_S - (uhr() - start)
+            if rest < PRECHECK_REST_MIN_S:
+                ausgabe("precheck · Abbruch: Ort %s nicht geprueft · Restbudget %g s" % (wurzel, rest))
+                return EXIT_ABWEICHUNG
+        try:
+            rc = _precheck_ort(wurzel, git=git, ausgabe=ausgabe, kind=kind, uhr=uhr, start=start, messen=messen)
+        except WorkerFehler as exc:
+            if len(orte) == 1:
+                raise
+            raise WorkerFehler("Ort %s: %s" % (wurzel, exc)) from exc
+        if rc != EXIT_OK:
+            if len(orte) > 1:
+                ausgabe("precheck · Abbruch: Ort %s nicht nachgezogen (Grund in der Zeile davor)" % wurzel)
+            return rc
+    return EXIT_OK
+
+
+def _precheck_ort(wurzel, *, git, ausgabe, kind, uhr, start, messen):
+    """Ein Ort: fetch, vergleichen, bei Abweichung nachziehen. `start` ist der Beginn des Gesamtbudgets."""
     with messen("git fetch"):
-        git(wurzel, "fetch", "origin")
+        grenze = max(0.0, PRECHECK_BUDGET_S - (uhr() - start)) if git is _ECHTES_GIT else None
+        try:
+            _mit_zeitgrenze(git, grenze)(wurzel, "fetch", "origin")
+        except WorkerFehler as exc:
+            if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                raise
+            ausgabe("precheck · git fetch am Ort %s ueberschritt das Restbudget %g s" % (wurzel, grenze))
+            return EXIT_ABWEICHUNG
     with messen("Vergleich"):
         head = git(wurzel, "rev-parse", "HEAD")
         ursprung = git(wurzel, "rev-parse", "origin/main")
@@ -856,6 +1309,10 @@ def main(argv=None, *, zeitplan=None, orca=orca_lauf):
         if name == "soul-angleichen":
             p.add_argument("--schreiben", action="store_true")
     unter.add_parser("precheck")
+    um = unter.add_parser("umstellen")
+    um.add_argument("--ausfuehren", action="store_true", help="ohne diesen Schalter nur Trockenlauf")
+    um.add_argument("--nur", help="nur dieser Wecker (Name oder Routine)")
+    um.add_argument("--zurueck", action="store_true", help="Stand aus der Sicherung wiederherstellen")
     nachziehen_parser = unter.add_parser("nachziehen-kind")
     nachziehen_parser.add_argument("--wurzel", required=True)
     args = parser.parse_args(argv)
@@ -864,6 +1321,8 @@ def main(argv=None, *, zeitplan=None, orca=orca_lauf):
             return precheck()
         if args.befehl == "nachziehen-kind":
             return nachziehen_kind(args.wurzel)
+        if args.befehl == "umstellen":
+            return umstellen(ausfuehren=args.ausfuehren, nur=args.nur, zurueck=args.zurueck, orca=orca)
         if args.befehl == "soul-angleichen":
             return soul_angleichen(args.bot, schreiben=args.schreiben)
         plan = plan_lesen(zeitplan)

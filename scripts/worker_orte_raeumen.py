@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from start_hilfe import verborgen_kwargs
+import wurzeln
 
 if __package__:
     from .orca_ticket import Abbruch, kern_raeum_orte_eingebaut, raeum_liste_lesen
@@ -117,8 +118,10 @@ def main(argv=None):
               "geraeumt": [], "uebersprungen": [], "melden": [], "warnungen": []}
     rc = 0  # 0/1 · Worker-Vertrag B3 · Befund ist Erfolg, Lauf-Fehler ist Exit 1.
     try:
+        # Vor dem ersten Kind: aus der Werkzeug-Kopie ohne brauchbaren Hauptordner wird nichts gestartet.
+        wurzeln.loesch_schutz(ROOT)
         orte = raeum_liste_lesen()
-    except Abbruch as exc:
+    except (Abbruch, wurzeln.WurzelFehler) as exc:
         print(f"FEHLER: {exc}", file=sys.stderr)
         gesamt["warnungen"].append({"text": str(exc)})
         rc = 1

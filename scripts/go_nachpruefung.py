@@ -24,6 +24,7 @@ import eskalation  # noqa: E402
 import gegencheck as gc  # noqa: E402
 import langfuse_bewertung as lb  # noqa: E402
 from utils import atomic_write_text  # noqa: E402
+from worker_ablage import WorkerFehler  # noqa: E402
 
 # Wert 6 | Quelle Bauplan W8b-E3, Probe zu sechst ohne Ausfall |
 # Konsequenz: niemals mehr als sechs Modell-Laeufe gleichzeitig.
@@ -301,7 +302,7 @@ def ausfall_grund(res, exc, kandidat):
     return grund.replace("\r", r"\r").replace("\n", r"\n")
 
 
-def fall_pruefen(fall, register, pool_hole=None, konten=None):
+def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
     # Merker je Lauf: `nachpruefen()` reicht einen gemeinsamen herein; ein
     # Einzelaufruf ohne Argument bekommt einen eigenen (nie Modul-Zustand).
     konten = KontoMerker() if konten is None else konten
@@ -315,6 +316,11 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
         raise ValueError("Original-Antwort fehlt: " + pid)
     if any(not isinstance(p["text"], str) for p in fall["input"]["papier"]):
         raise ValueError("Papier-Text fehlt: " + pid)
+    try:
+        repo = (repos or lb.RepoWahl())(m["commit"])     # None = ein Repo: Arbeitsordner wie bisher
+    except (WorkerFehler, lb.spuren_backend.SpurenBackendFehler) as exc:
+        melden("OHNE WERT Fall %s: Repo des Stands nicht bestimmbar: %s" % (pid, exc))
+        return False
     k = modell_waehlen(m["model"], gesperrte_konten=konten.konten())
     # Modellnamen (nicht CLI+Modell) der bisherigen Versuche: dasselbe Modell ueber
     # die andere CLI gilt nicht als Wechsel (SYS-WORKER-01 P-DAEMON, #1846).
@@ -371,7 +377,7 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None):
         basis = gc._blind_basis_anlegen(lauf_id)
         slot = "%s:%d" % (lauf_id, nr)
         try:
-            stand = gc._stand_exportieren(m["commit"], basis)
+            stand = gc._stand_exportieren(m["commit"], basis, **({"repo": repo} if repo else {}))
             # SYS-WORKER-01 P-DAEMON (#1846): gehoert der bereitgestellte Stand
             # offensichtlich zu einem Fremd-Repo, ist der Fall ohne Modell-Lauf
             # unentscheidbar (Vermerk nimmt ihn aus der Ziehung). Nur der erste
@@ -487,11 +493,13 @@ def nachpruefen(faelle):
         pool_hole = _PoolEinmal()
         # Ein Konto-Merker je Lauf fuer alle Faelle (kein Modul-Zustand, keine Datei).
         konten = KontoMerker()
-        futures = [ex.submit(fall_pruefen, f, register, pool_hole, konten) for f in faelle]
+        repos = lb.RepoWahl()
+        futures = [ex.submit(fall_pruefen, f, register, pool_hole, konten, repos) for f in faelle]
         for future in as_completed(futures):
             try:
                 ok = future.result() and ok
-            except (ValueError, KeyError, TypeError, OSError, lb.spuren_backend.SpurenBackendFehler) as exc:
+            except (ValueError, KeyError, TypeError, OSError, WorkerFehler,
+                    lb.spuren_backend.SpurenBackendFehler) as exc:
                 melden("FEHLER ohne Wert: %s: %s" % (type(exc).__name__, exc))
                 ok = False
     except BaseException:

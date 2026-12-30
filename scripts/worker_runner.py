@@ -24,7 +24,8 @@ import worker_tafel as wt
 from worker_ablage import WorkerFehler
 from worker_automationen import _orca_liste, orca_lauf
 
-REPO = "repos/{owner}/{repo}/"
+REPO = "repos/%s/" % ts.TICKET_REPO  # ausdruecklich, nie aus dem Arbeitsordner
+ORG = ts.TICKET_REPO.split("/")[0]
 # 600 s strikt überschreiten: d1 Hans' Wort „≈10 min“, d3 BAUCH daran angelehnt.
 # Folge: genau 10 min meldet nicht, Übergänge unter 10 min bleiben ohne Fall.
 SCHWELLE_S = 600
@@ -58,7 +59,7 @@ def gh_standard(*args):
     if programm is None:
         raise WorkerFehler("runner-lesefehler: gh fehlt")
     try:
-        p = subprocess.run([programm, *args], cwd=Path(__file__).resolve().parents[1],
+        p = subprocess.run([programm, *args], cwd=wt.auftrag_ort_statt(Path(__file__).resolve().parents[1]),
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=ts.GH_ZEITLIMIT,
                            **start_hilfe.verborgen_kwargs())
@@ -167,7 +168,7 @@ def beobachte(leser):
             if alter <= SCHWELLE_S or any(r["status"] == "online" and not r["busy"] for r in passend):
                 continue
             if not org_gelesen:
-                org = leser.liste("orgs/{owner}/actions/runners", "runners")
+                org = leser.liste("orgs/%s/actions/runners" % ORG, "runners")
                 for r in org:
                     labels(r)
                     if not isinstance(r.get("status"), str) or type(r.get("busy")) is not bool:

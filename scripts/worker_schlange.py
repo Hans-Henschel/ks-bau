@@ -34,13 +34,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import start_hilfe
 import worker_ablage as ablage
+import worker_tafel
 import worker_wackler as ww
 
 UTC = datetime.timezone.utc
 ROUTINE = "schlange"
 REPO_VOLL = "Hans-Henschel/kalter-stern"
 REPO_URL = "https://github.com/%s" % REPO_VOLL
-GH_REPO = "repos/{owner}/{repo}/"
+GH_REPO = ww.REPO  # Ticket-Repo ausdruecklich (worker_wackler.REPO)
 MERGIFY_BASIS = "https://api.mergify.com/v1/repos/%s/" % REPO_VOLL
 ENTER = "action.queue.enter"
 LEAVE = "action.queue.leave"
@@ -510,7 +511,7 @@ class Lauf:
 def git_standard(*args):
     try:
         p = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=ww.ts.GH_ZEITLIMIT, cwd=str(Path(__file__).resolve().parents[1]),
+                           timeout=ww.ts.GH_ZEITLIMIT, cwd=str(worker_tafel.auftrag_ort_statt(Path(__file__).resolve().parents[1])),
                            **start_hilfe.verborgen_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:
         raise SchlangeFehler("git-fehler", str(exc)[:200]) from None

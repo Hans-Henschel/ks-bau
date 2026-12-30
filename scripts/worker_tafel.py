@@ -32,12 +32,26 @@ def systemorte_gemeldet(env=None):
     return orte
 
 
+ENV_AUFTRAG_ORT = "KS_AUFTRAG_ORT"
+
+
 def werkstatt_wurzel(env=None):
-    """Werkstatt-Wurzel der Worker (docs/worker/*) - EINE Regel fuer alle Worker-Skripte:
-    ausdruecklicher Ort (`REPO_ROOT`) > Hauptordner aus `wurzeln.systemorte()` (Einstellung
-    `KS_SYSTEM_ORT`, sonst Lage des Hauptordners). Kein Umschalten nach "liegt dort docs/worker?";
-    ob die Werkstatt am gewaehlten Ort liegt, prueft `werkstatt_pruefen` laut."""
+    """Auftrags-Ort der Worker (docs/worker/*) - EINE Regel fuer alle Worker-Skripte:
+    `KS_AUFTRAG_ORT` > `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()` (Einstellung
+    `KS_SYSTEM_ORT`, sonst Lage des Hauptordners). Kein Umschalten nach "liegt dort docs/worker?".
+    Ist `KS_AUFTRAG_ORT` gesetzt, aber leer, relativ oder ohne docs/worker: Abbruch, kein Ausweichen;
+    fuer die uebrigen Wege prueft `werkstatt_pruefen` laut."""
     env = os.environ if env is None else env
+    if ENV_AUFTRAG_ORT in env:
+        wert = env[ENV_AUFTRAG_ORT].strip()
+        if not wert or not Path(wert).is_absolute() or not (Path(wert) / "docs" / "worker").is_dir():
+            raise WorkerFehler("Werkstatt fehlt: %s=%r ist kein absoluter Ort mit docs/worker; es wird auf keinen "
+                               "anderen ausgewichen" % (ENV_AUFTRAG_ORT, env[ENV_AUFTRAG_ORT]))
+        return Path(wert)
+    return _hauptordner_wahl(env)
+
+
+def _hauptordner_wahl(env):
     ausdruecklich = (env.get("REPO_ROOT") or "").strip()
     if ausdruecklich:
         return Path(ausdruecklich)
@@ -45,17 +59,50 @@ def werkstatt_wurzel(env=None):
 
 
 def wecker_hauptordner(env=None):
-    """Hauptordner fuer Wecker-Texte (Platzhalter `<Hauptordner>` im Zeitplan, Tafel-Pfad): gleiche Regel wie
-    `werkstatt_wurzel`, in `/`-Schreibweise; `worker_automationen.wecker_hauptordner` und der Waechter
-    `popup_block._wecker_hauptordner` bilden denselben Wert."""
-    return werkstatt_wurzel(env).as_posix()
+    """Hauptordner (`REPO_ROOT` > `wurzeln.systemorte()`), in `/`-Schreibweise; `KS_AUFTRAG_ORT` verschiebt
+    ihn nicht. `worker_automationen.wecker_hauptordner` bildet denselben Wert."""
+    return _hauptordner_wahl(os.environ if env is None else env).as_posix()
+
+
+def _ist_klon(code_ort):
+    try:
+        return wurzeln.ist_werkzeug_klon(code_ort)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
+
+
+def werkzeug_ort(code_ort, sonst, env=None, *, streng=True):
+    """Werkzeug-Ort: das Repo des laufenden Skripts (`code_ort`), wenn es der ks-bau-Klon ist oder der
+    Auftrags-Ort eigens eingestellt ist; sonst `sonst` (ein Repo fuer beides, Verhalten wie bisher).
+    `streng` (der Pfad geht in Wecker-Texte bzw. wird nachgezogen): bei eingestelltem Auftrags-Ort zaehlt
+    ausser der Kopie nur der Hauptordner; ein Ticket-Ordner oder anderer Ort bricht laut ab."""
+    env = os.environ if env is None else env
+    if _ist_klon(code_ort):
+        return Path(code_ort)
+    if ENV_AUFTRAG_ORT not in env:
+        return Path(sonst)
+    if streng:
+        haupt = _hauptordner_wahl(env)
+        if os.path.normcase(os.path.realpath(code_ort)) != os.path.normcase(os.path.realpath(haupt)):
+            raise WorkerFehler("Werkzeug-Ort %s ist weder die Werkzeug-Kopie noch der Hauptordner %s; kein "
+                               "Wecker-Text und kein Nachzug dorthin" % (code_ort, haupt))
+    return Path(code_ort)
+
+
+def auftrag_ort_statt(code_ort, env=None):
+    """Arbeitsort eines Skripts, das bisher in seinem eigenen Repo (`code_ort`) arbeitete, dort aber den
+    Auftrags-Ort meint (`gh`, Papiere, Ticket-Landungen)."""
+    env = os.environ if env is None else env
+    if ENV_AUFTRAG_ORT in env or _ist_klon(code_ort):
+        return werkstatt_wurzel(env)
+    return Path(code_ort)
 
 
 def werkstatt_pruefen(root):
     """Laut abbrechen (Fehler mit Ort), wenn am gewaehlten Ort keine Werkstatt `docs/worker` liegt."""
     if not (Path(root) / "docs" / "worker").is_dir():
-        raise WorkerFehler("Werkstatt fehlt: %s hat kein docs/worker (Ort: REPO_ROOT, sonst Hauptordner "
-                           "aus KS_SYSTEM_ORT bzw. Lage des Hauptordners)" % Path(root).as_posix())
+        raise WorkerFehler("Werkstatt fehlt: %s hat kein docs/worker (Ort: KS_AUFTRAG_ORT, REPO_ROOT, sonst "
+                           "Hauptordner aus KS_SYSTEM_ORT bzw. Lage des Hauptordners)" % Path(root).as_posix())
     return Path(root)
 
 
@@ -403,7 +450,7 @@ def lage(plan, *, gruppe=None, jetzt=None, kurz=False, fenster_h=FENSTER_H):
 
 
 def anleitung(plan, gruppe, *, erneuern=False):
-    haupt = wecker_hauptordner()
+    haupt = werkzeug_ort(_SKRIPTE.parent, wecker_hauptordner()).as_posix()
     tafel = 'python "%s/scripts/worker_tafel.py"' % haupt
     aus = offene_chats(plan, gruppe)
     aus.append("Erst CronList, nur Fehlendes anlegen; ausschließlich eigene KS-Worker:-Wecker dieses Chats verwalten.")

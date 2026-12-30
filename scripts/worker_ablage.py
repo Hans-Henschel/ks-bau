@@ -461,14 +461,19 @@ def gedaechtnis_export():
 def fall_fix(test, commit):
     """W13 E5: setzt den Fix-Zeitpunkt eines Tests (`wackler_fix`) von Hand; ohne Tafel, ohne Bericht.
 
-    Der Commit wird ueber `ticket_sitzung._gh` aufgeloest (Zeitpunkt = Commit-Datum, UTC); ein unbekannter
-    Commit ist ein lauter Fehler und schreibt nichts."""
+    Der Commit wird ueber `ticket_sitzung._gh` im Ticket-Repo aufgeloest (Zeitpunkt = Commit-Datum, UTC): nur
+    dort werden Wackler-Laeufe gemessen. Ein dort fehlender Commit und jeder andere Fehler sind laut und
+    schreiben nichts."""
     import ticket_sitzung as ts
     if not isinstance(test, str) or not test.strip() or not isinstance(commit, str) or not commit.strip():
         raise WorkerFehler("fall-fix: Test und Commit angeben")
     try:
-        text = ts._gh("api", "repos/{owner}/{repo}/commits/" + commit)
+        text = ts._gh("api", "repos/%s/commits/%s" % (ts.TICKET_REPO, commit))
     except SystemExit as exc:
+        # Wortlaut von `gh` bei HTTP 422 (gemessen am echten Ticket-Repo).
+        if "No commit found for SHA" in str(exc.code):
+            raise WorkerFehler("fall-fix: Commit %r liegt nicht im Ticket-Repo; Wackler-Laeufe werden nur dort "
+                               "gemessen, deshalb wird er nicht eingetragen" % commit) from None
         raise WorkerFehler("fall-fix: Commit %r unbekannt oder nicht lesbar: %s" % (commit, exc.code)) from None
     try:
         daten = json.loads(text)

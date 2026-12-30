@@ -27,7 +27,7 @@ EIGEN_LABEL = "self-hosted"
 REPO = Path(_HIER).parent
 _ORTS_VARIABLEN = (
     "KS_SYSTEM_ORT", "KS_PAPIER_ROOT", "KS_MAIN_ROOT", "MAIN_ROOT", "REPO_ROOT",
-    "KS_WORKTREES_ROOT", "KS_TICKET_WORKTREES", "KS_FREMD_ABLAGE",
+    "KS_WORKTREES_ROOT", "KS_TICKET_WORKTREES", "KS_FREMD_ABLAGE", "KS_AUFTRAG_ORT",
 )
 
 
@@ -59,6 +59,7 @@ def eigener_baum(monkeypatch):
     `REPO_ROOT` (Naht) und die beim Import gebundenen Konstanten schon geladener Module. Ein Test prueft
     so den eigenen Baum, nie den Stand des Hauptordners. Gibt den Baum-Ort zurueck."""
     monkeypatch.setenv("REPO_ROOT", str(REPO))
+    monkeypatch.delenv("KS_AUFTRAG_ORT", raising=False)     # schluege REPO_ROOT
     for modul, konstante in _WERKSTATT_KONSTANTEN:
         if modul in sys.modules:
             monkeypatch.setattr(sys.modules[modul], konstante, REPO)

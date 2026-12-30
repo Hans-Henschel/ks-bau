@@ -41,13 +41,18 @@ LESE_FRIST_S = 150  # ⚠ BAUCH, B4; gemeinsam für lokale und parallele Leser, 
 ABGLEICH_H = 3  # ⚠ BAUCH, drei verpasste Stundenläufe; Abgleich-Ausfall melden.
 TOR_ENDE_S = 240  # ⚠ BAUCH, 180 s + 60 s Puffer; danach mit Vermerk starten.
 POLL_S = 1  # B4; Torende einmal pro Sekunde prüfen.
-NACHZUG_FRIST_S = 600  # ⚠ BAUCH, >3x Sperrenwartezeit; Hänger samt Kindern beenden.
+# Je Ort 600 s (⚠ BAUCH, >3x Sperrenwartezeit; #5849: Gesamtfrist = Wert x Zahl der verschiedenen Orte, weil
+# das Kind sie nacheinander vorspult). Folge: Hänger samt Kindern beenden; bei zwei Orten erst nach 1200 s. Mit
+# TOR_ENDE_S sind das 24 min: unter NACHZUG_TOT_MIN (30 min) und dem Takt der chef-wache (60 min).
+NACHZUG_FRIST_S = 600
 NACHZUG_TOT_MIN = 30  # ⚠ BAUCH, B4; tote Marke mit neuer Kennung übernehmen.
 SPERRE_S = 180.0  # MainTxnLock-Bestandswert/B6; nur Erwerbs-Wartezeit.
 GH_ZEITLIMIT = 60  # ticket_sitzung.GH_ZEITLIMIT/B4; lokaler git-Leser begrenzt.
 # Vorhandene Begrenzung der GH-Ticket-Quelle, keine neue stillschweigende Kappe.
 from cockpit_quellen import TICKET_LIMIT
 from worker_tafel import KURZ_FALL_ROUTINEN
+# Ticket-Repo ausdruecklich (Wert und Folge: welle_merge.TICKET_REPO); nie aus dem Arbeitsordner.
+from welle_merge import TICKET_REPO
 
 # Prüfwert-Länge in Hex-Zeichen; Quelle #5003 (WinError 206 bei langem --stand);
 # Folge: 16 Zeichen = 64 Bit, genug gegen Verwechslung je Schlüssel, kurz auf der Befehlszeile.
@@ -222,53 +227,80 @@ def _git(haupt, *args, check=True, frist=None):
     return p
 
 
+def _grund_am_ort(grund, ort, orte):
+    """Nachzug-Grund fuer den Ort `ort`. Bei zwei Orten traegt `grund` "Ort <x>: " je versuchtem Ort; der
+    letzte genannte ist der, an dem der Nachzug hielt, ein nicht genannter wurde nicht versucht."""
+    if len(orte) == 1:
+        return grund
+    marke = "Ort %s: " % ort
+    stellen = {o: grund.find("Ort %s: " % o) for o in orte}
+    halt = max(stellen, key=stellen.get)
+    if stellen[halt] < 0:      # Grund ohne Ortsangabe (Fehler vor oder neben dem Nachzug)
+        return marke + grund
+    if stellen[ort] < 0:
+        return marke + "nicht versucht"
+    if ort == halt:
+        vermerk = grund[:min(s for s in stellen.values() if s >= 0)]
+        return marke + vermerk + grund[stellen[ort] + len(marke):]
+    return marke + grund[stellen[ort] + len(marke):stellen[halt]].rstrip("; ")
+
+
 def rueckstand_lesen(*, frist=None):
-    from worker_automationen import wecker_hauptordner
+    # Dieselben Orte wie die Vorpruefung der uebrigen Wecker: Werkzeug-Ort, dann Auftrags-Ort (oder nur einer).
+    from worker_automationen import _precheck_orte
     if frist is None:
         frist = time.monotonic() + LESE_FRIST_S
-    haupt = Path(wecker_hauptordner())
-    def git(*args, **kw):
-        return _git(haupt, *args, frist=frist, **kw)
-    head = git("rev-parse", "HEAD").stdout.strip()
-    origin = git("rev-parse", "origin/main").stdout.strip()
+    orte = _precheck_orte()
     n = ablage.chef_nachzug_lesen()
-    zeiten = []
-    fetch = Path(git("rev-parse", "--git-path", "FETCH_HEAD").stdout.strip())
-    if not fetch.is_absolute():
-        fetch = haupt / fetch
-    if fetch.exists():
-        zeiten.append(datetime.fromtimestamp(fetch.stat().st_mtime, timezone.utc))
-    if n is not None and n["ok_utc"] is not None:
-        zeiten.append(datum(n["ok_utc"]))
-    p = []
-    if not zeiten or jetzt() - max(zeiten) > timedelta(hours=ABGLEICH_H):
-        p.append(lesefehler("Abgleich mit GitHub", "abgleich-alt", "Letzter erfolgreicher Abgleich älter als drei Stunden"))
+    p, veraltet = [], False
+    for i, ort in enumerate(orte):
+        haupt = Path(ort)
+        # Der Werkzeug-Ort bekommt nur bei zwei Orten einen eigenen Schluessel; "hauptordner" bleibt der alte.
+        schluessel = "werkzeugort" if len(orte) > 1 and i == 0 else "hauptordner"
+        ortsangabe = "Ort %s: " % ort if len(orte) > 1 else ""
+        def git(*args, haupt=haupt, **kw):
+            return _git(haupt, *args, frist=frist, **kw)
+        head = git("rev-parse", "HEAD").stdout.strip()
+        origin = git("rev-parse", "origin/main").stdout.strip()
+        zeiten = []
+        fetch = Path(git("rev-parse", "--git-path", "FETCH_HEAD").stdout.strip())
+        if not fetch.is_absolute():
+            fetch = haupt / fetch
+        if fetch.exists():
+            zeiten.append(datetime.fromtimestamp(fetch.stat().st_mtime, timezone.utc))
+        if n is not None and n["ok_utc"] is not None:
+            zeiten.append(datum(n["ok_utc"]))
+        veraltet = veraltet or not zeiten or jetzt() - max(zeiten) > timedelta(hours=ABGLEICH_H)
+        if head == origin:
+            continue
+        vorfahr = git("merge-base", "--is-ancestor", "HEAD", "origin/main", check=False)
+        if vorfahr.returncode not in (0, 1):
+            vorfahr.check_returncode()
+        anzahl = int(git("rev-list", "--count", "HEAD..origin/main").stdout)
+        stand = json.dumps([anzahl, origin], separators=(",", ":"))
+        if vorfahr.returncode == 1:
+            p.append(kandidat(schluessel, "Hauptordner weicht ab", stand, "rueckstand", detail=ortsangabe))
+        else:
+            zeiten = git("log", "--reverse", "--format=%cI", "HEAD..origin/main").stdout.splitlines()
+            if not zeiten:
+                raise ValueError("Fehlende Änderungsstände ohne Datum")
+            if jetzt() - datum(zeiten[0]) > timedelta(minutes=RUECKSTAND_MIN) and n is not None and n["art"] == "abgelehnt":
+                p.append(kandidat(schluessel, "Hauptordner-Rückstand", stand, "rueckstand", seit=zeiten[0],
+                                  detail=_grund_am_ort(n["grund"], ort, orte)))
+    kopf = []
+    if veraltet:
+        kopf.append(lesefehler("Abgleich mit GitHub", "abgleich-alt", "Letzter erfolgreicher Abgleich älter als drei Stunden"))
     if n is not None and n["art"] == "haengt":
-        p.append(lesefehler("Hintergrund-Nachzug", "haengt", n["grund"]))
-    if head == origin:
-        return p
-    vorfahr = git("merge-base", "--is-ancestor", "HEAD", "origin/main", check=False)
-    if vorfahr.returncode not in (0, 1):
-        vorfahr.check_returncode()
-    anzahl = int(git("rev-list", "--count", "HEAD..origin/main").stdout)
-    stand = json.dumps([anzahl, origin], separators=(",", ":"))
-    if vorfahr.returncode == 1:
-        p.append(kandidat("hauptordner", "Hauptordner weicht ab", stand, "rueckstand"))
-    else:
-        zeiten = git("log", "--reverse", "--format=%cI", "HEAD..origin/main").stdout.splitlines()
-        if not zeiten:
-            raise ValueError("Fehlende Änderungsstände ohne Datum")
-        if jetzt() - datum(zeiten[0]) > timedelta(minutes=RUECKSTAND_MIN) and n is not None and n["art"] == "abgelehnt":
-            p.append(kandidat("hauptordner", "Hauptordner-Rückstand", stand, "rueckstand", seit=zeiten[0], detail=n["grund"]))
-    return p
+        kopf.append(lesefehler("Hintergrund-Nachzug", "haengt", n["grund"]))
+    return kopf + p
 
 
 def quellen_befehle():
     befehle = {name: [sys.executable, str(ROOT / "scripts/cockpit_quellen.py"), name] for name in LESER}
     befehle["tafel"] = [sys.executable, str(ROOT / "scripts/worker_tafel.py"), "lage", "--kurz", "--json", "--fenster-h", str(FENSTER_H)]
-    befehle["haengt"] = ["gh", "issue", "list", "--state", "open", "--label", "laeuft", "--limit", str(TICKET_LIMIT), "--json", "number,title,updatedAt"]
+    befehle["haengt"] = ["gh", "issue", "list", "--repo", TICKET_REPO, "--state", "open", "--label", "laeuft", "--limit", str(TICKET_LIMIT), "--json", "number,title,updatedAt"]
     for nr in LASTWAECHTER_ZIELE:
-        befehle["lastwaechter"] = ["gh", "issue", "view", str(nr), "--json", "comments"]
+        befehle["lastwaechter"] = ["gh", "issue", "view", str(nr), "--repo", TICKET_REPO, "--json", "comments"]
     return befehle
 
 
@@ -288,7 +320,9 @@ def quellen_laufen(befehle=None, frist_s=None):
                 err = open(Path(temp) / (str(i) + ".err"), "w+b")
                 prozesse[name] = (None, aus, err)
                 try:
+                    # GH_REPO bindet auch die gh-Aufrufe der Leser-Skripte (`{owner}/{repo}`, issue) ans Ticket-Repo.
                     proc = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=aus, stderr=err,
+                                            env=dict(os.environ, GH_REPO=TICKET_REPO),
                                             creationflags=flags_verborgen(PROZESS_GRUPPE), start_new_session=os.name != "nt")
                     prozesse[name] = (proc, aus, err)
                 except OSError as exc:
@@ -426,16 +460,22 @@ def nachziehen(lauf_id, tor_pid):
         return 0
     proc = None
     try:
+        from worker_automationen import _precheck_orte
+        frist = NACHZUG_FRIST_S * len(_precheck_orte())
+    except Exception as exc:  # Systemgrenze Hintergrund-Nachzug: Ergebnis statt verlorener Marke.
+        ablage.chef_nachzug_ende(lauf_id, "abgelehnt", vermerk + str(exc), zeit=jetzt())
+        return 0
+    try:
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "nachziehen-kern", lauf_id, "--vermerk", vermerk],
                                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, creationflags=flags_verborgen(PROZESS_GRUPPE),
                                 start_new_session=os.name != "nt")
-        proc.wait(timeout=NACHZUG_FRIST_S)
+        proc.wait(timeout=frist)
         # Das Kind schließt selbst per CAS ab. Ohne Ergebnis ist seine Marke noch gesetzt.
         ablage.chef_nachzug_ende(lauf_id, "abgelehnt", vermerk + "Kindprozess ohne Ergebnis, Exit %s" % proc.returncode, zeit=jetzt())
     except subprocess.TimeoutExpired:
         kill = adapter_puls.kill_baum(proc)
-        grund = vermerk + "Nachzug nach %s s beendet" % NACHZUG_FRIST_S
+        grund = vermerk + "Nachzug nach %s s beendet" % frist
         if not kill.bestaetigt or not kill.baum:
             grund += "; Baum-Abbruch nicht bestätigt: " + kill.grund
         ablage.chef_nachzug_ende(lauf_id, "haengt", grund, zeit=jetzt())
@@ -448,7 +488,7 @@ def nachziehen(lauf_id, tor_pid):
 
 
 def nachziehen_kern(lauf_id, vermerk=""):
-    from worker_automationen import wecker_hauptordner
+    from worker_automationen import _precheck_orte
     from welle_merge import MainTxnLock, _pr_nachzug_unter_g
     belegt = False
     def sperre():
@@ -458,15 +498,21 @@ def nachziehen_kern(lauf_id, vermerk=""):
         except TimeoutError:
             belegt = True
             raise
+    orte, gruende, haupt = [], [], None
     try:
-        haupt = wecker_hauptordner()
-        head = _git(haupt, "rev-parse", "HEAD").stdout.strip()
-        r = _pr_nachzug_unter_g(str(ROOT), haupt, "", head, lock_timeout=SPERRE_S,
-                               sperre=sperre, beleg="chef_lage nachziehen")
-        art = {"LANDED": "ok", "NACHZUG_OFFEN": "sperre" if belegt else "abgelehnt", "INDETERMINATE": "abweichend"}[r.status]
-        grund = r.message
+        orte = _precheck_orte()
+        for haupt in orte:      # beim ersten Ort, der nicht nachzieht, ist Schluss
+            head = _git(haupt, "rev-parse", "HEAD").stdout.strip()
+            r = _pr_nachzug_unter_g(str(ROOT), haupt, "", head, lock_timeout=SPERRE_S,
+                                   sperre=sperre, beleg="chef_lage nachziehen")
+            art = {"LANDED": "ok", "NACHZUG_OFFEN": "sperre" if belegt else "abgelehnt", "INDETERMINATE": "abweichend"}[r.status]
+            gruende.append("Ort %s: %s" % (haupt, r.message) if len(orte) > 1 else r.message)
+            if art != "ok":
+                break
+        grund = "; ".join(gruende)
     except Exception as exc:  # Systemgrenze Hintergrund-Nachzug: Ergebnis statt verlorener Marke.
-        art, grund = "abgelehnt", str(exc)
+        art = "abgelehnt"
+        grund = "; ".join(gruende + ["Ort %s: %s" % (haupt, exc)]) if len(orte) > 1 else str(exc)
     ablage.chef_nachzug_ende(lauf_id, art, vermerk + grund, zeit=jetzt())
     return 0
 

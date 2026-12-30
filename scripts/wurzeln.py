@@ -923,6 +923,62 @@ def worktree_prefix_re():
     return re.compile(r"^(?:%s)/" % aeste, re.IGNORECASE)
 
 
+# --- Werkzeug-Klon erkennen und Loesch-Schutz (#5849) -------------------------
+def _klon_endung(pfad) -> bool:
+    return tuple(t.casefold() for t in Path(pfad).parts[-2:]) == KLON_PAAR
+
+
+def _origin_adresse(pfad, *args):
+    """(Exit, Ausgabe) eines lesenden git-Aufrufs in `pfad`; Form wie die git-Naht von herzschlag_umstellen."""
+    try:
+        p = subprocess.run(["git", "-C", str(pfad), *args], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                           timeout=GIT_FINDE_TIMEOUT, env=_git_umgebung(), **_GIT_FENSTERLOS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return p.returncode, (p.stdout or "").strip()
+
+
+def _origin_name(adresse: str) -> str:
+    return re.split(r"[/:\\]", adresse.rstrip("/"))[-1].removesuffix(".git").casefold()
+
+
+def ist_werkzeug_klon(pfad, git=None) -> bool:
+    """Ist `pfad` der ks-bau-Klon? Ordner-Endung und `origin`-Name zaehlen, nie ein fester Pfad.
+
+    git wird nur gefragt, wenn die Endung passt. Passt sie und ist die Herkunft nicht feststellbar:
+    WurzelFehler - das ist kein "kein Klon"."""
+    if not _klon_endung(pfad):
+        return False
+    return _herkunft_name(pfad, git) == KLON_PAAR[0]
+
+
+def _herkunft_name(pfad, git=None) -> str:
+    rc, adresse = (git or _origin_adresse)(pfad, "remote", "get-url", "origin")
+    if rc != 0 or not adresse.strip():
+        raise WurzelFehler("Herkunft (origin) von %s nicht feststellbar (git Exit %s); weder als Werkzeug-Kopie "
+                           "noch als fremd behandelt. Nichts gestartet." % (pfad, rc))
+    return _origin_name(adresse)
+
+
+def loesch_schutz(werkzeug_ort, *, env=None, git=None) -> None:
+    """Vor jedem Skript bzw. Kind, das aus dem Klon heraus raeumen kann: ohne `KS_SYSTEM_ORT`, oder wenn
+    der Hauptordner die Kopie ist, fehlten Belege aus dem Hauptordner -> WurzelFehler.
+
+    Passt die Endung und ist `origin` nicht lesbar: WurzelFehler, auch mit gesetztem Hauptordner."""
+    if not ist_werkzeug_klon(werkzeug_ort, git):
+        return
+    env = os.environ if env is None else env
+    if not any((env.get(name) or "").strip() for name in ENV_SYSTEM_ORT):
+        raise WurzelFehler("Loesch-Schutz: Start aus der Werkzeug-Kopie %s ohne KS_SYSTEM_ORT; die Kopie "
+                           "gaelte als Hauptordner. Nichts gestartet." % werkzeug_ort)
+    orte = systemorte(env=env)
+    _warne(list(orte.meldungen))
+    if os.path.normcase(os.path.realpath(orte.hauptordner)) == os.path.normcase(os.path.realpath(str(werkzeug_ort))):
+        raise WurzelFehler("Loesch-Schutz: der Hauptordner %s ist die Werkzeug-Kopie selbst (KS_SYSTEM_ORT, "
+                           "KS_MAIN_ROOT, MAIN_ROOT pruefen). Nichts gestartet." % orte.hauptordner)
+
+
 # --- Produktions-main-Erkenner (SYS-BAUSYSTEM-01 PE6, Workspace-Achse) -------
 # Die Frage "ist dieser main_root der ECHTE Produktions-main oder eine
 # Test-Fixture?" stand bisher als roher Ausdruck `main_root == DEFAULT_MAIN_ROOT`
