@@ -7550,8 +7550,17 @@ def cmd_einordnung(args):
             raise ValueError(f"Ordner fehlt: {ordner}")
         ordner = Path(git("rev-parse", "--show-toplevel", cwd=str(ordner)).stdout.strip()).resolve()
         origin = git("remote", "get-url", "origin", cwd=str(ordner)).stdout.strip()
-        origin = origin.replace("\\", "/").rstrip("/").casefold().removesuffix(".git")
-        if re.search(r"(?:^|[/:])hans-henschel/ks-bau$", origin) is None:
+        origin = origin.replace("\\", "/").rstrip("/")
+        origin_pfad = Path(origin)
+        if not origin_pfad.is_absolute():
+            origin_pfad = ordner / origin_pfad
+        origin_norm = origin.casefold().removesuffix(".git")
+        github = re.fullmatch(
+            r"(?:https://(?:[^/@:]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
+            r"hans-henschel/ks-bau", origin_norm)
+        lokal = (re.search(r"(?:^|/)hans-henschel/ks-bau$", origin_norm) is not None
+                 and origin_pfad.is_dir())
+        if not github and not lokal:
             raise ValueError("origin des Ordners ist nicht Hans-Henschel/ks-bau")
         head = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
         if head != kopf:

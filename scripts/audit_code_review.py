@@ -575,12 +575,14 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             "--lauf-rolle", "pruefer-audit", "--model", REVIEW_MODELL,
             "--prompt-file", str(prompt), "--claude-setting-sources", "user",
             "--workspace-root", str(repo), "--claude-code-review"]
+    ausgabe_gesperrt = False
     try:
         res = runner(repo, argv)
         # Auch lokale Rohbelege sind Ablagen: den gesamten Umschlag inklusive
         # stderr/Metadaten VOR dem ersten Writer pruefen, nicht erst die Funde.
         rohausgabe = res.stdout + "\nSTDERR:\n" + res.stderr
         if secret_scan.scan_text(rohausgabe, immer_fenster=True):
+            ausgabe_gesperrt = True
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         atomic_write_text(roh, rohausgabe, caller_hint="audit-code-review-roh")
         envelope = json.loads(res.stdout)
@@ -595,6 +597,7 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
         funde = funde_lesen(_gc_zeilen(text))
         # Zusaetzlich die dekodierte Ausgabe pruefen, inkl. Rezept.
         if secret_scan.scan_text(text + "\n" + "\n".join(rezept), immer_fenster=True):
+            ausgabe_gesperrt = True
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         ids = ["cr-%s-%s-%s" % (daten["lauf"], daten["kopf"][:7], i)
                for i in range(1, len(funde) + 1)]
@@ -628,6 +631,7 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
         if (secret_scan.scan_text(fertig, immer_fenster=True)
                 or secret_scan.scan_text(scantext, immer_fenster=True)
                 or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
+            ausgabe_gesperrt = True
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         quelle.update(status="erfolgreich", fund_ids=ids)
         text = fertig
@@ -636,7 +640,9 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
         # Auch Parserfehler koennen fremden Text tragen: nie ungeprueft ausgeben.
         if secret_scan.scan_text(grund, immer_fenster=True):
             grund = "Code-Review-Ausfall: gesperrte Ausgabe (Secret-Muster)"
-        if not roh.exists():
+        if ausgabe_gesperrt or not roh.exists():
+            # Ein spaeter Scan kann erst dekodierte Muster erkennen. Dann darf
+            # auch der bereits geschriebene Rohbeleg keinen Fundtext behalten.
             atomic_write_text(roh, grund, caller_hint="audit-code-review-startfehler")
         akte = _ausfall(repo, daten["ticket"], grund, roh, runner)
         if secret_scan.scan_text(akte, immer_fenster=True):

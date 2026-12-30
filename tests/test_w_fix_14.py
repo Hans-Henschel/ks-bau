@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U17: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U18: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -145,8 +145,8 @@ def test_einordnung_api_fehler_exit_2(befehl, monkeypatch, capsys, schritt):
 
 
 @pytest.mark.parametrize("fehler", ["geschlossen", "fork", "zweig", "origin", "origin_besitzer",
-                                   "schmutzig", "fehlt"])
-def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
+                                   "origin_https_server", "origin_scp_server", "schmutzig", "fehlt"])
+def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, monkeypatch, capsys, fehler):
     """U06: Vorbedingungen sperren Status; faengt nicht Kopf-Wechsel nach Lesen.
 
     Nachbar Beispiel 4 prueft nur HEAD-Rueckstand, keine dieser Bedingungen.
@@ -169,6 +169,21 @@ def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
         ex._git(befehl.ordner, "clone", "--bare",
                 str(befehl.ordner.parent / "Hans-Henschel" / "ks-bau.git"), str(fern))
         ex._git(befehl.ordner, "remote", "set-url", "origin", fern.as_posix())
+    elif fehler in ("origin_https_server", "origin_scp_server"):
+        origin = ("https://fremd.example/Hans-Henschel/ks-bau.git"
+                  if fehler == "origin_https_server"
+                  else "git@fremd.example:Hans-Henschel/ks-bau.git")
+        ex._git(befehl.ordner, "remote", "set-url", "origin", origin)
+        echt = ts.git
+
+        def git(*args, **kwargs):
+            # Netzgrenze: erreicht der fehlerhafte Code fetch, gelingt er.
+            # Damit belegt nur die Herkunftssperre den Abbruch, kein Netzfehler.
+            if args == ("fetch", "origin", "main"):
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return echt(*args, **kwargs)
+
+        monkeypatch.setattr(ts, "git", git)
     elif fehler == "schmutzig":
         (befehl.ordner / "neu.py").write_text("x = 3\n", encoding="utf-8")
     befehl.welt.write_text(json.dumps(welt), encoding="utf-8")
@@ -177,7 +192,7 @@ def test_einordnung_lehnt_antrag_und_ordner_ab(befehl, capsys, fehler):
     ausgabe = capsys.readouterr()
     assert code == 2
     assert "ABBRUCH:" in ausgabe.out + ausgabe.err
-    if fehler in ("origin", "origin_besitzer"):
+    if fehler.startswith("origin"):
         assert "origin des Ordners ist nicht Hans-Henschel/ks-bau" in ausgabe.err
     assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
     assert befehl.status_aufrufe() == []
@@ -201,6 +216,43 @@ def test_schweregrad_gleich_fehler_marker(audit_welt, monkeypatch, capsys, schwe
         "kennung": report["code_review"]["fund_ids"][0], "schweregrad": schwere,
         "fundstelle": "code.py:1", "zusammenfassung": "Erster Fund: Wert falsch"}]
     assert f" · {schwere} · code.py:1 · Erster Fund: Wert falsch\n" in err
+
+
+@pytest.mark.parametrize("origin", [
+    "https://github.com/Hans-Henschel/ks-bau.git",
+    "https://konto@github.com/Hans-Henschel/ks-bau.git",
+    "ssh://git@github.com/Hans-Henschel/ks-bau.git",
+    "git@github.com:Hans-Henschel/ks-bau.git",
+])
+def test_origin_formen_von_github(befehl, monkeypatch, capsys, origin):
+    """U18: erlaubte GitHub-Formen bleiben erreichbar, nur fetch ist Attrappe.
+
+    Faengt nicht: andere Schreibweisen, echtes Netz. Nachbar U07 prueft nur
+    einen lokalen origin, nicht die vier GitHub-Formen.
+    Plan E2 Schritt 2: „`origin` ist `ks-bau`“.
+    Runde 5: betroffen dieses Testblatt, cmd_einordnung in ticket_sitzung.py,
+    pruefen in audit_code_review.py (Rohbeleg-Sperre, U09).
+    Abhaengigkeiten: main -> cmd_einordnung -> _audit_funde_maengel (unveraendert),
+    pruefen -> abschliessen -> cmd_check; weitere Aenderungen leer.
+    """
+    befehl.antrag(eingeordnet=befehl.IDS)
+    ex._git(befehl.ordner, "remote", "set-url", "origin", origin)
+    echt = ts.git
+    geholt = []
+
+    def git(*args, **kwargs):
+        if args == ("fetch", "origin", "main"):
+            geholt.append(args)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return echt(*args, **kwargs)
+
+    monkeypatch.setattr(ts, "git", git)
+    code = ts.main(["einordnung", ex.NR, "--pr", "7", "--ordner", str(befehl.ordner)])
+    ausgabe = capsys.readouterr()
+    assert code == 0, ausgabe.out + ausgabe.err
+    assert geholt == [("fetch", "origin", "main")]
+    assert "ks-einordnung gesetzt" in ausgabe.out
+    befehl.assert_genau_ein_status()
 
 
 def test_einordnung_ohne_ks_system_ort(befehl, monkeypatch, capsys, tmp_path):
@@ -293,6 +345,8 @@ def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, ca
     assert q["status"] == "ausfall"
     assert "gesperrte Ausgabe" in q["grund"]
     assert muster not in (audit_welt / q["bericht"]).read_text(encoding="utf-8")
+    roh = audit_welt / q["bericht"].replace("code_review.md", "code_review_roh.txt")
+    assert roh.read_text(encoding="utf-8") == q["grund"]
     # Wiederaufnahme: denselben Schutz nach Manipulation eines echt geschriebenen Berichts.
     pfad = audit_welt / quelle["bericht"]
     text = pfad.read_text(encoding="utf-8")
