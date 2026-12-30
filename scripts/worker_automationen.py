@@ -712,8 +712,9 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
 # --------------------------------------------------------------------------- #
 # Wecker umstellen: Skript-Pfad des Hauptordners -> Werkzeug-Kopie (#5849 E3)
 # --------------------------------------------------------------------------- #
-# Quelle: Plan #5849 E3 Reihenfolge. Folge: der loeschende Wecker wechselt nur einzeln (--nur).
-NUR_EINZELN = NAMENS_VORSATZ + "orte-raeumen"
+# Quelle: Plan #5849 E3 Reihenfolge und Abschnitt SCOPE-AENDERUNG. Folge: diese Wecker wechseln nur mit --nur.
+NUR_EINZELN = {NAMENS_VORSATZ + "orte-raeumen": "der loeschende Wecker wechselt einzeln",
+               NAMENS_VORSATZ + "newsfeed": "vom Bauherrn ausgeschaltet, Umstellen verworfen"}
 # Unterordner der lokalen Ablage (`ablage_zustand`, Test-Naht KS_ABLAGE_ORDNER). Folge: je Wecker-ID eine Datei
 # mit dem Stand vor der ersten Aenderung; sie wird nie ueberschrieben und nie vom Skript geloescht. Nach einem
 # erfolgreichen `--zurueck` ist sie verbraucht und wird zu `<id>.verbraucht-<Zeitstempel>.json` umbenannt.
@@ -967,7 +968,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
         return dict(stand, **{f: stand[f] if stand[f] is None else _pfad_tauschen(stand[f], haupt, ziel)
                               for f in ("prompt", "precheck")})
 
-    plan, am_ziel, ausgelassen, offen = [], [], False, False
+    plan, am_ziel, ausgelassen, offen = [], [], [], False
     for w in wecker:
         name, alt = w.get("name"), _stand(w)
         if zurueck:
@@ -993,8 +994,8 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 continue
         ausgabe("%s · %s" % (name, _zustand(w)))
         _unterschied_ausgeben(name, alt, neu, ausgabe)
-        if nur is None and name == NUR_EINZELN:
-            ausgelassen = True
+        if nur is None and name in NUR_EINZELN:
+            ausgelassen.append(name)
             continue
         if zurueck:
             # Stand direkt nach der Umstellung: der Ursprung mit getauschtem Pfad, alles andere gleich.
@@ -1014,8 +1015,8 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 continue
         plan.append((w, neu))
 
-    if ausgelassen:
-        ausgabe("ausgelassen: %s · nur einzeln mit --nur %s" % (NUR_EINZELN, NUR_EINZELN))
+    for name in ausgelassen:
+        ausgabe("ausgelassen: %s · nur einzeln mit --nur %s · %s" % (name, name, NUR_EINZELN[name]))
     ende = EXIT_ABWEICHUNG if offen else EXIT_OK
     if not ausfuehren:
         ausgabe("Trockenlauf: nichts geändert; %d Wecker zu ändern; ausführen mit --ausfuehren." % len(plan))
