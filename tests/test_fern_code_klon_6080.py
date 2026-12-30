@@ -70,8 +70,8 @@ def fern(monkeypatch):
     return FernNaht()
 
 
-def lauf(fern, befehl="ende"):
-    args = SimpleNamespace(rechner="ziel", ticket="6080", nr="6080", hans_wort="ja", pruefen=True,
+def lauf(fern, befehl="ende", *, pruefen=True):
+    args = SimpleNamespace(rechner="ziel", ticket="6080", nr="6080", hans_wort="ja", pruefen=pruefen,
                            rolle=None, agent=None, model=None, selbst=False, abbrechen=False,
                            geprueft=False, trotzdem=False, selbst_lauf=None, zeichen=None)
     if befehl == "neustart":
@@ -385,6 +385,77 @@ def test_6080_falscher_ort_am_ziel_sperrt(fern, monkeypatch, capsys, befehl):
     assert "KS_SYSTEM_ORT" in text
     assert "D:/test/falsch/_haupt" in text
     assert "D:/test/bau" in text
+
+
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+@pytest.mark.parametrize("ort_falsch", [True, False])
+def test_6080_falscher_ort_ohne_ersatz_befehl(fern, monkeypatch, befehl, ort_falsch):
+    # Fehler vor RED: Aufrufer empfiehlt nach Orts-Sperre denselben Klon von Hand;
+    # ausserdem behauptet das Ziel nach belegtem Vorspulen noch "nichts geaendert".
+    # Naechster Test: test_6080_falscher_ort_am_ziel_sperrt prueft nur den Ziel-Abbruch.
+    import io
+    import sys
+    import subprocess
+    import types
+    from contextlib import redirect_stdout
+
+    modul = types.ModuleType("orca_ticket")
+    modul.__dict__.update(vars(ot))
+    modul.Naht = lambda: SimpleNamespace(grundkopie_pfad=lambda projekt:
+                                        "D:/test/falsch/_haupt" if ort_falsch else "D:/test/bau")
+
+    def einstieg(*args, **kwargs):
+        raise RuntimeError("Testfehler")
+
+    for name in ("fern_beenden_vor_ort", "fern_ruhen_vor_ort", "fern_neustart_vor_ort"):
+        monkeypatch.setattr(modul, name, einstieg)
+    monkeypatch.setitem(sys.modules, "orca_ticket", modul)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(ot, "lade_rechner", lambda: {"ziel": {"vorspulen": True}})
+    monkeypatch.setattr(fern, "rolle", lambda pfad: "manager", raising=False)
+    monkeypatch.setattr(fern, "gh", lambda *a: json.dumps({"state": "OPEN"}), raising=False)
+    git_calls = []
+
+    def git(argv, **kwargs):
+        git_calls.append(argv)
+        if argv[1:3] == ["merge-base", "--is-ancestor"] and len(git_calls) == 1:
+            raise subprocess.CalledProcessError(1, argv)
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", git)
+    orca = fern.orca
+
+    def antwort(*args, **kwargs):
+        if args[:2] == ("terminal", "create"):
+            fern.calls.append(args)
+            return {"terminal": {"handle": "test-terminal"}}
+        if args[:2] == ("terminal", "read"):
+            ausgabe = io.StringIO()
+            with redirect_stdout(ausgabe), pytest.raises(SystemExit) as exc:
+                exec(code(fern), {})
+            assert exc.value.code == 1
+            return {"terminal": {"tail": ausgabe.getvalue().splitlines() + ["KS_ENDE_EXIT 1"],
+                                 "nextCursor": 1, "status": "exited"}}
+        if args[:2] == ("terminal", "close"):
+            fern.calls.append(args)
+            return {}
+        return orca(*args, **kwargs)
+
+    monkeypatch.setattr(fern, "orca", antwort)
+    with pytest.raises(ot.Abbruch) as exc:
+        lauf(fern, befehl, pruefen=False)
+    text = str(exc.value)
+    assert "Klon vorgespult" in text
+    assert ("Ersatz:" in text) is (not ort_falsch)
+    if ort_falsch:
+        assert "Ticket, Ordner und Zweige unveraendert" in text
+        assert "KS_SYSTEM_ORT am Ziel berichtigen, dann denselben Befehl wiederholen" in text
+        assert "D:/test/falsch/_haupt" in text and "D:/test/bau" in text
+        assert "nichts geaendert" not in text
+        assert "python scripts/orca_ticket.py" not in text
+    else:
+        assert "Testfehler" in text
+        assert f"python scripts/orca_ticket.py {befehl}" in text
 
 
 @pytest.mark.parametrize("fehler", ["unbekannt", "beide"])

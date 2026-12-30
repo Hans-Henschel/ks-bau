@@ -9107,6 +9107,7 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur
               'ausfuehren; zuvor Orca dort starten bzw. Verbindung pruefen')
     handle, ausgabe, ergebnis_text, fehler, fehlergrund, vorher = None, [], None, None, None, None
     fernzustand = None
+    ort_falsch = False
     start_gescheitert = False
     fehlt_text = f"am Rechner {ort} kein Ordner zu #{nr}; nichts geaendert"
     try:
@@ -9187,7 +9188,8 @@ try:
                 + "    globals().update(vars(_ks_modul))\n"
                 + ("    _ks_grundkopie = Naht().grundkopie_pfad('ks-bau')\n"
                    "    if norm(_ks_grundkopie) != norm(_ks_klon):\n"
-                   "        raise RuntimeError(f'ks-bau-Grundkopie {_ks_grundkopie} weicht vom gewaehlten Klon {_ks_klon} ab; KS_SYSTEM_ORT am Ziel pruefen; nichts geaendert')\n"
+                   "        print('KS_ENDE_ORT_FALSCH')\n"
+                   "        raise RuntimeError(f'ks-bau-Grundkopie {_ks_grundkopie} weicht vom gewaehlten Klon {_ks_klon} ab; Ticket, Ordner und Zweige unveraendert; KS_SYSTEM_ORT am Ziel berichtigen, dann denselben Befehl wiederholen')\n"
                    if repo == "ks-bau" else "")
                 + "    exec(" + repr(lesecode) + ", globals())\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
@@ -9260,6 +9262,8 @@ finally:
                 if zeile.startswith("PS ") or "& { $ksExit = 1; try { " in zeile:
                     continue
                 ausgabe.append(zeile)
+                if zeile == "KS_ENDE_ORT_FALSCH":
+                    ort_falsch = True
                 if zeile.startswith("KS_ENDE_FEHLER "):
                     # Grund der Gegenseite (Ticket-Kommentar 7661277935): JSON-Text, sonst die
                     # rohe Zeile (eine unlesbare FEHLER-Zeile wird laut benannt, nicht geworfen).
@@ -9315,7 +9319,7 @@ finally:
         lage = ("vor Terminal-Anlage; nichts geaendert" if start_gescheitert else
                 "nach Terminal-Anlage Zustand ggf. teilweise geaendert")
         text = (f"Fern-Abschluss fehlgeschlagen; {lage}: {fehler}\n{teil}{ort}-Ausgabe:\n"
-                + "\n".join(ausgabe) + "\n" + ersatz)
+                + "\n".join(ausgabe) + ("" if ort_falsch else "\n" + ersatz))
         if fehlergrund == "Abbruch: " + fehlt_text:
             if (not isinstance(fernzustand, dict) or "fehler" in fernzustand
                     or not isinstance(fernzustand.get("ordnerlos"), list)
