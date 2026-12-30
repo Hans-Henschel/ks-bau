@@ -118,8 +118,8 @@ def lauf(monkeypatch, tmp_path):
             aufrufe.append((cli, model))
             if (cli, model) in kontingent:
                 return {"cli": cli, "model": model, "adapter_exit": 1, "raw_output": "", "returncode": 1,
-                        "error": "x", "abbruch_grund": "kontingent", "strukturierter_fehler": True,
-                        "strukturierter_fehler_art": "limit",
+                        "error": "x", "abbruch_grund": "kontingent_erschoepft", "strukturierter_fehler": True,
+                        "strukturierter_fehler_art": "provider",
                         "strukturierter_fehler_text": "You've hit your usage limit"}
             if model in ausfall:
                 return {"cli": cli, "model": model, "adapter_exit": 1, "raw_output": "", "returncode": 1,
@@ -702,3 +702,67 @@ def test_eskalation_leeres_konto_aus_vor_kontingent_ende(welt, monkeypatch, tmp_
     assert not mit_aus.abbruch, mit_aus.grund
     assert mit_aus.pruefer_override == [(0, "claude", SONNET)], mit_aus.grund
     assert len(gelesen) == 1
+
+
+# --- Audit-Nachbesserung: zweimal dasselbe Modell, Konto im Lauf leer ----------
+def test_gegenpruefung_trennt_zwei_laeufe_desselben_modells(monkeypatch, tmp_path):
+    import ticket_sitzung
+    import test_audit_code_review as audit_welt
+
+    git = audit_welt._git
+    git(tmp_path, "init")
+    git(tmp_path, "config", "user.email", "test@example.invalid")
+    git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "plan.md").write_text("# Testplan\n", encoding="utf-8")
+    (tmp_path / "code.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("_runtime/\n", encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-m", "basis")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (tmp_path / "code.py").write_text("x = 2\n", encoding="utf-8")
+    git(tmp_path, "commit", "-am", "bau")
+    monkeypatch.setattr(audit_code_review, "SKRIPTE", tmp_path / "scripts")
+    monkeypatch.setattr(ticket_sitzung, "_audit_kommentare_lesen", lambda ticket: [])
+    monkeypatch.setattr(ticket_sitzung, "audit_inventar_sichern", lambda *a: "1")
+    monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _karte(
+        ("opencode", TERRA), ("claude", SONNET), ("claude", audit_code_review.REVIEW_MODELL)))
+
+    roh = "VERDIKT: NO-GO\nEINWAND: code.py:1 - x ist falsch\n"
+    befunde = [{"cli": "opencode", "model": TERRA, "adapter_exit": 0, "returncode": 0, "verdict": "NO-GO",
+                "raw_output": roh, "einwaende": gc.extract_einwaende(roh),
+                "hinweise": gc.extract_hinweise(roh)} for _ in range(2)]
+    assert befunde[0]["einwaende"]
+    audit = audit_code_review.AuditLauf(tmp_path, "3392", "zwei", ["plan.md"])
+    for platz, befund in enumerate(befunde):
+        audit.sichern(befund, nummer="r0-s%d-v0" % platz)
+        gc.schwelle_anwenden(befund, "leicht")
+    # Die Antwort entbindet nur den zweiten Lauf.
+    antwort = ("gc-zwei-r0-s1-v0-1 | widerlegt_am_code | code.py:1 | kein Fehler\n"
+               "gc-zwei-r0-s1-v0-rest | keine_weiteren | einwaende.md:2 | nichts weiter\n\n(none)")
+    echt = audit_code_review.pruefen
+    monkeypatch.setattr(audit_code_review, "pruefen", lambda repo, daten, **kw: echt(
+        repo, daten, runner=audit_welt._war8_runner(antwort), **kw))
+    audit.gegenpruefen(befunde, "# Auftrag\n", stufe="leicht", bau_modell=SONNET)
+
+    assert befunde[0]["bindend"] is True and befunde[1]["bindend"] is False
+    liste, wortlaut = (tmp_path / "_runtime" / "audit" / "3392" / "zwei" / "einwaende.md").read_text(
+        encoding="utf-8").split("\n\n## Wortlaut der Pr\u00fcfer")
+    for platz in (0, 1):
+        assert "gc-zwei-r0-s%d-v0-1 | " % platz in liste
+        assert "gc-zwei-r0-s%d-v0-rest | " % platz in liste
+        assert "### opencode/%s (Slot %d)" % (TERRA, platz) in wortlaut
+        assert "Nennt opencode/%s (Slot %d) im Wortlaut" % (TERRA, platz) in liste
+
+
+def test_konto_im_lauf_leer_zieht_keine_reserve(welt, lauf, monkeypatch):
+    karte = _reserve_mit_fremder_familie(monkeypatch)
+    leer = (("opencode", DSF),)
+    code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, karte=karte, kontingent=leer)
+    assert code == gc.EX_RUN_ERROR and FREMD_NUR_RESERVE not in aufrufe, err
+    assert bericht["nicht_pruefbar"] == "kontingent" and bericht["kontingent_bis"], bericht
+    assert err.count(HINWEIS) == 1, err
+
+    welt.tickets[TICKET] = ["Halte-Tafel: familien=aus"]
+    code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, karte=karte, kontingent=leer)
+    assert code == gc.EX_GO and FREMD_NUR_RESERVE not in aufrufe, err
+    assert _arten(bericht) == ["frischer Lauf"]

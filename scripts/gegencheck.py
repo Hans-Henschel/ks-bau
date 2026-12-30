@@ -5340,9 +5340,9 @@ def cmd_check(args, register=None):
     stand = statistik.get("kontingent_stand")
     zen_ziehen = not statistik.get("zen_uebersprungen")
 
-    def _kandidaten_ohne_bau():
+    def _kandidaten_ohne_bau(zen=zen_ziehen):
         return familien_kandidaten(
-            key, zugaenge, zen_reserve=zen_ziehen, kontingent=stand,
+            key, zugaenge, zen_reserve=zen, kontingent=stand,
             rotation_pfad=getattr(args, "_rotation_pfad", None),
             karte_fn=karte_quelle, freigabe=freigabe, cli_filter=cli_filter,
             pruef_art=getattr(args, "pruef_art", None),
@@ -5447,7 +5447,9 @@ def cmd_check(args, register=None):
     def _familien_ersatz(idx, findings, verworfen, konto_gesperrt):
         gesperrt = {_basis(karte, f["cli"], f["model"])
                     for f in verworfen + findings if _ausgefallen(f)}
-        kand = [k for k in _kandidaten_ohne_bau() if k.get("konto") not in konto_gesperrt]
+        # #5534: ein im Lauf leer gewordenes Konto zieht die Zen-Reserve nicht.
+        kand = [k for k in _kandidaten_ohne_bau(zen_ziehen and not konto_gesperrt)
+                if k.get("konto") not in konto_gesperrt]
         neu = fuelle_familien(
             key, {j: (f["cli"], f["model"]) for j, f in enumerate(findings) if j != idx},
             len(findings), kand, karte, bau_modell=getattr(args, "bau_modell", None),

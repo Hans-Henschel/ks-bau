@@ -8,6 +8,7 @@ noch Wiederholung.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 from contextlib import redirect_stdout
 import json
@@ -144,6 +145,25 @@ def _kennungen(daten, finding, nummer):
     """Kennung je Text: `gc-<lauf>-<nummer>-<i>`; auch der Resume liest sie so."""
     return ["gc-%s-%s-%s" % (daten["lauf"], nummer, i)
             for i in range(1, len(_kennung_texte(finding)) + 1)]
+
+
+def _platz(kennung):
+    """Slot aus `gc-<lauf>-r<runde>-s<slot>-v<versuch>-<i>`, sonst None."""
+    treffer = re.search(r"-s([0-9]+)-v[0-9]+-[0-9]+$", kennung)
+    return int(treffer.group(1)) if treffer else None
+
+
+def _je_befund(findings):
+    """(Befund, Quelle, Slot, Name) je Befund; Slot = Stelle in `findings`.
+
+    Prueft die Quelle nur einmal, ist Slot None und der Name die Quelle. Sonst
+    (#6085, familien=aus) trennt der Slot Kennungen und Name.
+    """
+    befunde = [(i, f, "%s/%s" % (f.get("cli"), f.get("model")))
+               for i, f in enumerate(findings or []) if isinstance(f, dict)]
+    anzahl = Counter(quelle for _i, _f, quelle in befunde)
+    return [(f, q, None, q) if anzahl[q] == 1 else (f, q, i, "%s (Slot %d)" % (q, i))
+            for i, f, q in befunde]
 
 
 def _gc_zeilen(text):
@@ -866,6 +886,8 @@ class AuditLauf:
         # W-AR-8: je (Quelle, Einwand-Text) die vergebene Kennung; der Resume
         # laedt sie aus den gesicherten Rohbelegen nach.
         self.kennungen = {}
+        # #6085: je (Quelle, Slot, Text), falls dasselbe Modell zweimal prueft.
+        self.platz_kennungen = {}
         import ticket_sitzung as ts
         for kommentar in ts._audit_kommentare_lesen(ticket):
             alt = pruef_zeilen.audit_inventar_lesen(kommentar["body"], ticket)
@@ -897,6 +919,7 @@ class AuditLauf:
         quelle, q = fremde_quelle(self.repo, self.daten, finding, nummer)
         for text, kennung in zip(_kennung_texte(finding), q["fund_ids"]):
             self.kennungen[(quelle, text)] = kennung
+            self.platz_kennungen[(quelle, _platz(kennung), text)] = kennung
         urteil = (quelle + " [Versuch %s]" % nummer,
                   finding["verdict"] if finding["verdict"] is not None else "Ausfall")
         if urteil in self.urteile and quelle in self.daten["quellen"]:
@@ -931,12 +954,21 @@ class AuditLauf:
                 for block in text.split("\n\n"):
                     kopf, trenner, rest = block.partition("\n")
                     if trenner and re.fullmatch(r"gc-[A-Za-z0-9_-]+", kopf.strip()):
-                        self.kennungen.setdefault((quelle, rest.strip()), kopf.strip())
+                        kennung = kopf.strip()
+                        self.kennungen.setdefault((quelle, rest.strip()), kennung)
+                        self.platz_kennungen.setdefault(
+                            (quelle, _platz(kennung), rest.strip()), kennung)
 
-    def _rest_kennung(self, quelle, einwaende):
+    def _kennung(self, quelle, platz, text):
+        """Kennung zum Text; `platz` ist None, wenn die Quelle nur einmal prueft."""
+        if platz is None:
+            return self.kennungen.get((quelle, text))
+        return self.platz_kennungen.get((quelle, platz, text))
+
+    def _rest_kennung(self, quelle, platz, einwaende):
         """`gc-<lauf>-<nummer>-rest` zum Befund; keine Fund-Kennung im Inventar."""
         for text in einwaende:
-            kennung = self.kennungen.get((quelle, text))
+            kennung = self._kennung(quelle, platz, text)
             if kennung is not None:
                 return kennung.rsplit("-", 1)[0] + "-rest"
         return None
@@ -954,25 +986,22 @@ class AuditLauf:
         """
         self._kennungen_nachladen()
         paare, gesehen, wortlaut, ohne_rohtext = [], set(), [], []
-        for finding in findings or []:
-            if not isinstance(finding, dict):
-                continue
+        for finding, quelle, platz, name in _je_befund(findings):
             if finding.get("adapter_exit") != 0 or finding.get("returncode") != 0:
                 continue
-            quelle = "%s/%s" % (finding.get("cli"), finding.get("model"))
             einwaende = finding.get("einwaende") or []
             roh = _voller_rohtext(finding)
             if roh is None:
                 if einwaende:
-                    ohne_rohtext.append(quelle)
-                wortlaut.append((quelle, GEGENPRUEF_KEIN_WORTLAUT))
+                    ohne_rohtext.append(name)
+                wortlaut.append((name, GEGENPRUEF_KEIN_WORTLAUT))
                 continue
-            wortlaut.append((quelle, roh))
-            eigene = [(self.kennungen[(quelle, text)], text) for text in einwaende
-                      if (quelle, text) in self.kennungen]
+            wortlaut.append((name, roh))
+            eigene = [(self._kennung(quelle, platz, text), text) for text in einwaende
+                      if self._kennung(quelle, platz, text) is not None]
             if eigene and finding.get("verdict") == "NO-GO":
-                eigene.append((self._rest_kennung(quelle, einwaende),
-                               GEGENPRUEF_RESTLOS_FRAGE % quelle))
+                eigene.append((self._rest_kennung(quelle, platz, einwaende),
+                               GEGENPRUEF_RESTLOS_FRAGE % name))
             for paar in eigene:
                 if paar not in gesehen:
                     gesehen.add(paar)
@@ -1027,28 +1056,25 @@ class AuditLauf:
         Restlos-Zeile das NO-GO, steht der Grund in `note`.
         """
         from pruef_stufe import bindet
-        for finding in findings or []:
-            if not isinstance(finding, dict):
-                continue
+        for finding, quelle, platz, name in _je_befund(findings):
             if finding.get("adapter_exit") != 0 or finding.get("returncode") != 0:
                 continue
             einwaende = finding.get("einwaende") or []
-            quelle = "%s/%s" % (finding.get("cli"), finding.get("model"))
             unerfasst = (finding.get("verdict") == "NO-GO"
                          and (_hat_unerfasste_einwaende(finding)
                               or _hat_unerfasste_blocker(finding)))
             roh = _voller_rohtext(finding)
             if roh is None:
                 continue
-            veraendert = bool(urteile) and not self._wortlaut_unveraendert(quelle, roh)
+            veraendert = bool(urteile) and not self._wortlaut_unveraendert(name, roh)
             # Nur an ein begruendetes NO-GO: eskalation wertet jede note als Beleg.
             if veraendert and finding.get("verdict") == "NO-GO" and einwaende:
-                _notieren(finding, quelle,
+                _notieren(finding, name,
                           "Gegenprüfung: nichts gestrichen, der Wortlaut weicht von "
                           "einwaende.md dieses Laufs ab oder fehlt dort.")
             gestrichen = {}
             for text in [] if veraendert else einwaende:
-                kennung = self.kennungen.get((quelle, text))
+                kennung = self._kennung(quelle, platz, text)
                 if kennung is None:
                     continue
                 grund = _streichungs_grund(urteile.get(kennung), self.repo,
@@ -1076,7 +1102,7 @@ class AuditLauf:
                 for i, text in enumerate(einwaende))
             if not bindend and einwaende and finding.get("verdict") == "NO-GO":
                 haelt = _restlos_haelt(
-                    urteile.get(self._rest_kennung(quelle, einwaende)),
+                    urteile.get(self._rest_kennung(quelle, platz, einwaende)),
                     self._laufordner() / "einwaende.md", self.repo)
                 if haelt is not None:
                     lage, grund = haelt
@@ -1085,7 +1111,7 @@ class AuditLauf:
                         finding["bindend"] = True
                     elif not (gestrichen and finding.get("bindend", True)):
                         continue
-                    _notieren(finding, quelle,
+                    _notieren(finding, name,
                               "Gegenprüfung: NO-GO bindet weiter, Restlos-Zeile %s: %s"
                               % (lage, grund))
                     continue
@@ -1093,23 +1119,24 @@ class AuditLauf:
                 continue
             if unerfasst and not bindend:
                 if finding.get("bindend", True):
-                    _notieren(finding, quelle,
+                    _notieren(finding, name,
                               "Gegenprüfung: NO-GO bindet weiter, EINWAND-Zeile oder "
                               "Blocker ohne Gegenprüfung.")
                 continue
             finding["bindend"] = bindend
 
-    def _wortlaut_unveraendert(self, quelle, roh):
-        """True, wenn `einwaende.md` genau diesen Wortlaut unter `quelle` traegt."""
+    def _wortlaut_unveraendert(self, name, roh):
+        """True, wenn `einwaende.md` genau diesen Wortlaut unter `name` traegt."""
         try:
             text = (self._laufordner() / "einwaende.md").read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return False
         block = "\n\n### %s\n\n%s" % (
-            quelle, roh.replace("\r\n", "\n").replace("\r", "\n"))
+            name, roh.replace("\r\n", "\n").replace("\r", "\n"))
         # Hinter dem Wortlaut folgt nur das Dateiende oder der naechste Pruefer;
         # sonst zaehlte ein gekuerzter Wortlaut als gleich.
-        folgt = tuple("\n\n### %s\n\n" % name for name in self.daten["quellen"])
+        folgt = tuple("\n\n### %s%s" % (quelle, ende) for quelle in self.daten["quellen"]
+                      for ende in ("\n\n", " (Slot "))  # #6085: Name mit Slot, s. `_je_befund()`
         stelle = text.find(block)
         while stelle >= 0:
             rest = text[stelle + len(block):]
