@@ -15,7 +15,7 @@ RAEUMEN = "KS-Worker-orte-raeumen"
 
 def _repo(pfad):
     (pfad / "scripts").mkdir(parents=True)
-    for name in ("worker_automationen.py", "worker_start.py"):     # die Skripte, die `wecker` nennt
+    for name in ("worker_automationen.py", "worker_start.py", "y.py"):     # die Skripte, die die Wecker nennen
         (pfad / "scripts" / name).write_text("# x", encoding="utf-8")
     return pfad
 

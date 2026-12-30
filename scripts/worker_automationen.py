@@ -1048,7 +1048,7 @@ def _git(wurzel, *args, timeout=None):
     try:
         with tempfile.TemporaryFile() as aus, tempfile.TemporaryFile() as fehler:
             p = subprocess.run(["git", "-C", str(wurzel), *args], stdout=aus, stderr=fehler,
-                               stdin=subprocess.DEVNULL, timeout=timeout, **verborgen_kwargs())
+                               stdin=subprocess.DEVNULL, timeout=timeout, check=False, **verborgen_kwargs())
             aus.seek(0)
             fehler.seek(0)
             stdout, stderr = (d.read().decode("utf-8", "replace") for d in (aus, fehler))
