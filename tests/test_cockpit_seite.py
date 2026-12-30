@@ -126,6 +126,22 @@ E16_CI_ALT = 'https://github.com/Hans-Henschel/kalter-stern/actions/workflows/ks
 E16_CI_NEU = 'https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml'
 
 
+# #5795 / V7: genau dieser neue Link in der Kachel vg_ideen fehlt den historischen Staenden.
+IDEEN_LINK = 'http://127.0.0.1:47931/'
+IDEEN_ZEILE = ('{{ if eq $id "vg_ideen" }}<a href="' + IDEEN_LINK + '" target="_blank" '
+               'rel="noopener">Ideen-Eingang ↗</a>{{ end }}')
+
+
+def ideen_zeile_in_referenz(vorlage):
+    # Die neue Vorlagenzeile hinterlaesst in jeder Kachel eine Leerzeile (der Link selbst nur in
+    # vg_ideen): allein diese Zeile in die alte Vorlage nachziehen, der Vergleich bleibt streng.
+    treffer = list(re.finditer(
+        r'\n([ \t]*)\{\{ if eq \$id "vg_ideen" \}\}<a href="[^"\n]*issues/2618">[^\r\n]*', vorlage))
+    assert len(treffer) == 1, 'Historische #2618-Zeile fehlt'
+    t = treffer[0]
+    return vorlage[:t.end()] + '\n' + t[1] + IDEEN_ZEILE + vorlage[t.end():]
+
+
 def _e13_alte_linkziele(html):
     for alt, neu in E13_ZIELE.items():
         html = html.replace(f'href="/{alt}-detail"', f'href="/{neu}-detail"')
@@ -213,6 +229,8 @@ def test_w12_e5_dashboard_links_und_alte_href(w12_glance, tmp_path, slug):
                 # mit unveraenderter Vielfachheit; kein Freibrief fuer andere Links.
                 if ident in ('te_ci', 'sy_dienste') and E16_CI_ALT in alte_links:
                     alte_links[E16_CI_NEU] += alte_links.pop(E16_CI_ALT)
+                if ident == 'vg_ideen':
+                    alte_links[IDEEN_LINK] += 1  # #5795 / V7: genau einmal, nur in dieser Kachel.
                 links = Counter(neu[ident]['links'])
                 # W13 E6: „Details ▸“ der Bereich-7-Kacheln und die lf0-Ziele fuehren auf Seiten.
                 seiten = KE_IDS if ident in KE_IDS else ('ke_nein', 'ke_merge', 'ke_modelle') if ident == 'lf0' else ()
@@ -2033,7 +2051,7 @@ def test_w12_bereich1_und_alle_details_gleich_auf_fixture(w12_glance, tmp_path, 
         capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=BUDGET)
     alt = tmp_path / 'alt-vorlage'
     shutil.copytree(VORLAGE, alt)
-    ce.atomar(alt / 'glance.yml', cp.stdout.decode('utf-8'))
+    ce.atomar(alt / 'glance.yml', ideen_zeile_in_referenz(cp.stdout.decode('utf-8')))
     with monkeypatch.context() as m:
         # Echte Generator-Naht, nicht die contextlib-Decorator-Huelle.
         m.setitem(glance_starten.__wrapped__.__globals__, 'VORLAGE', alt)

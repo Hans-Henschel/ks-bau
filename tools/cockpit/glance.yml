@@ -1338,6 +1338,7 @@ define:
               {{ if gt (.JSON.Int "daten.empfang.ohne_sitzung_3h") 0 }}<p>ohne Sitzung: {{ .JSON.Int "daten.empfang.ohne_sitzung_3h" }} (3 h)</p>{{ end }}</div>{{ end }}
             </div>{{ end }}
           {{ if eq $id "vg_ideen" }}<a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen-Sammelstelle #2618 ansehen ↗</a>{{ end }}
+          {{ if eq $id "vg_ideen" }}<a href="http://127.0.0.1:47931/" target="_blank" rel="noopener">Ideen-Eingang ↗</a>{{ end }}
           {{ if eq $id "sy_dienste" }}<nav aria-label="Dienste und Dashboards"><a href="http://localhost:3000">Grafana ↗</a> · <a href="http://localhost:3100">Langfuse ↗</a> · <a href="http://localhost:3000/d/ks-last-tor">KS - Last &amp; Tor ↗</a> · <a href="http://localhost:3000/d/ks-langfuse-laeufe">Langfuse - Läufe und Kosten ↗</a> · <a href="https://github.com/Hans-Henschel/ks-bau/actions/workflows/ks-bau-pruefung.yml">CI-Läufe ↗</a> · <a href="https://github.com/Hans-Henschel/kalter-stern/issues/2618">Ideen-Sammelstelle #2618 ↗</a></nav>{{ end }}
           {{/* K8: Ideen-Details bleiben auch ohne Rest erreichbar; Grenze unverändert aus W8 §2. */}}
           {{ if and (not $detail) (or (gt $gesamt $sichtbar) (eq $id "vg_ideen")) }}<a class="mehr" href="/{{ $id }}-detail">{{ if gt $gesamt $sichtbar }}weitere {{ sub $gesamt $sichtbar }} · {{ end }}mehr → Detail-Seite</a>{{ end }}
