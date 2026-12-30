@@ -36,6 +36,9 @@ PROZESS_ENDE_S = hu.PROZESS_ENDE_S
 START_S = 60
 # 5 s | wie herzschlag_umstellen.TAKT_S | hoechstens 5 s Verzug je Warteschritt.
 TAKT_S = hu.TAKT_S
+# 5 Abfragen | ⚠ BAUCH: hoechstens 20 s Warten | danach gelten die zuletzt unlesbaren als
+# unlesbar; der Befehl bricht dann eher ab, als einen lebenden Dauerlaeufer zu uebersehen.
+ABFRAGEN_HOECHSTENS = 5
 
 _SKRIPT = re.compile(r'"[^"]*\.py"|(?<![^\s])[^\s"]+\.py(?![^\s])', re.IGNORECASE)
 _SCHALTER = ("-B", "-u", "-O", "-OO", "-I", "-E", "-s", "-S")
@@ -173,15 +176,17 @@ class Umstellung:
     # --- Dauerlaeufer ---
 
     def _liste(self):
-        """Prozessliste; unlesbar ist nur, wer es in zwei Abfragen im Abstand eines Takts ist.
-
-        Ein startender oder endender Prozess hat kurz keine Befehlszeile (gemessen 2026-12-30).
-        """
+        """(Prozessliste, unlesbare PIDs). Gefragt wird erneut, bis jede unlesbare PID es zweimal
+        hintereinander ist (ein startender oder endender Prozess hat kurz keine Befehlszeile,
+        gemessen 2026-12-30). Keine wird verworfen: hoechstens ABFRAGEN_HOECHSTENS Abfragen,
+        danach zaehlen alle zuletzt unlesbaren."""
         liste, unlesbar = self.a.prozesse()
-        if unlesbar:
+        vorher, abfragen = set(), 1
+        while set(unlesbar) - vorher and abfragen < ABFRAGEN_HOECHSTENS:
+            vorher = set(unlesbar)
             self.a.schlaf(TAKT_S)
-            liste, erneut = self.a.prozesse()
-            unlesbar = [p for p in erneut if p in unlesbar]
+            liste, unlesbar = self.a.prozesse()
+            abfragen += 1
         return liste, unlesbar
 
     def _prozesse(self, namen, rest):
@@ -344,6 +349,8 @@ class Umstellung:
                     rest = ("ACHTUNG: %s ist nicht sicher wie vorher (%s). Von Hand als "
                             "Administrator pruefen; Sicherung: %s"
                             % (name, hu._grund(fehler), self._sicherung(name)))
+                    if dauer:
+                        rest += "; laeuft er nicht: schtasks /run /tn %s" % name
             raise UmstellFehler("%s: %s\n%s" % (name, hu._grund(exc), rest)) from exc
 
     # --- Befehle ---
@@ -410,29 +417,29 @@ class Umstellung:
 
     def _je_einmal(self, fehlt, mehrfach):
         """Startet fehlende und ersetzt falsch liegende Dauerlaeufer. True, wenn danach jeder
-        genau einmal aus seinem Ordner laeuft."""
-        gut = not mehrfach
+        genau einmal aus seinem Ordner laeuft. Auch nach Strg+C wird der betroffene wieder in
+        Ordnung gebracht, die uebrigen werden behandelt und der Abbruch laut gemeldet."""
+        gut, abgebrochen = not mehrfach, False
         for grund in mehrfach:
             print("ACHTUNG: %s; nichts beendet, von Hand pruefen." % grund)
         for name, xml, falsch in fehlt:
             namen = set(DAUERLAEUFER[name])
+            skript, rest = _start_von(xml)
+            ordner = hu._aktionen(hu._baum(xml))[0][2]
             try:
-                skript, rest = _start_von(xml)
-                ordner = hu._aktionen(hu._baum(xml))[0][2]
                 if falsch:  # erst das Ende belegen, dann starten: nie zwei zugleich
-                    try:
-                        self.beenden(name, namen, rest)
-                    except hu.FEHLER as exc:
-                        gut = False
-                        print("ACHTUNG: %s: %s\n%s" % (name, hu._grund(exc), self._nach_beende_fehler(
-                            name, namen, rest, skript, ordner, True)))
-                        continue
+                    self.beenden(name, namen, rest)
                 self.starten(name, namen, rest, skript, ordner)
                 print("%s: %s" % (name, "aus dem richtigen Ordner neu gestartet" if falsch
                                   else "lief nicht, gestartet"))
-            except hu.FEHLER as exc:
+            except ABBRUECHE as exc:
                 gut = False
-                print("ACHTUNG: %s ist nicht sicher gestartet (%s)." % (name, hu._grund(exc)))
+                abgebrochen = abgebrochen or isinstance(exc, KeyboardInterrupt)
+                print("ACHTUNG: %s: %s" % (name, hu._grund(exc)))
+                print(self._nach_beende_fehler(name, namen, rest, skript, ordner, True))
+                print("Laeuft er nicht richtig: schtasks /run /tn %s" % name)
+        if abgebrochen:
+            print("ABBRUCH: mit Strg+C abgebrochen; Stand je Dauerlaeufer siehe oben.")
         return gut
 
     def _ausfuehren(self, plan):
@@ -440,8 +447,10 @@ class Umstellung:
         for name, vorher, neu in plan:
             try:
                 self.wechseln(name, vorher, neu)
-            except UmstellFehler as exc:
-                raise UmstellFehler("%s\nSchon gewechselt: %s" % (exc, ", ".join(fertig) or "keine")) from exc
+            except ABBRUECHE as exc:  # auch Abfragen, die vor den try-Bloecken scheitern
+                grund = str(exc) if isinstance(exc, UmstellFehler) else "%s: %s" % (name, hu._grund(exc))
+                raise UmstellFehler("%s\nSchon gewechselt: %s"
+                                    % (grund, ", ".join(fertig) or "keine")) from exc
             fertig.append(name)
             print("%s: fertig" % name)
         print("Ergebnis: %d Aufgabe(n) gewechselt." % len(fertig))
@@ -471,7 +480,15 @@ class Umstellung:
             jetzt = vorhanden.get(name)
             if jetzt is None:
                 uebersprungen.append("%s fehlt; Sicherung: %s" % (name, self._sicherung(name)))
-            elif hu._definition(hu._baum(jetzt)) == hu._definition(hu._baum(alt)):
+                continue
+            # Ein- oder ausgeschaltet bleibt, was jetzt gilt.
+            ziel, ist = hu._baum(alt), hu._aktiv(hu._baum(jetzt))
+            if hu._aktiv(ziel) != ist:
+                print("Hinweis: %s ist jetzt %s, gesichert anders; der jetzige Zustand bleibt."
+                      % (name, "eingeschaltet" if ist else "ausgeschaltet"))
+                hu._setze_aktiv(ziel, ist)
+                alt = hu._als_text(ziel)
+            if hu._definition(hu._baum(jetzt)) == hu._definition(hu._baum(alt)):
                 print("%s: schon wie gesichert" % name)
                 betroffen.append(name)
                 self._laeufe(name, jetzt, fehlt, mehrfach)

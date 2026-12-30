@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import subprocess
+
 import pytest
 
 import aufgaben_umstellen as au
@@ -400,3 +402,104 @@ def test_endender_dauerlaeufer_gilt_nicht_als_laufend(welt, klon):
     assert lauf(welt, klon, "--ausfuehren") == 1
     assert ("/run", "KS_lastwaechter") in welt.aufrufe
     assert welt.skripte("KS_lastwaechter") == [r"C:\haupt\scripts\lastwaechter.py"]
+
+
+# Audit 9cc07df19401, cr-1. Nachbar: test_nur_dauerhaft_unlesbar_ist_ein_hindernis.
+@pytest.mark.parametrize("folge,erwartet,abfragen", [
+    ([[999], [555], [555]], [555], 3),                 # erst beim zweiten Mal unlesbar
+    ([[1], [2], [3], [4], [5], [6]], [5], 5),          # Deckel: die letzten zaehlen
+])
+def test_neu_unlesbare_pid_wird_nicht_verworfen(welt, klon, folge, erwartet, abfragen):
+    gefragt = []
+
+    def prozesse():
+        gefragt.append(1)
+        return [], folge[len(gefragt) - 1]
+
+    welt.prozesse = prozesse
+    assert au.Umstellung(welt, klon)._liste()[1] == erwartet
+    assert len(gefragt) == abfragen
+
+
+# Audit 9cc07df19401, cr-3 (Strg+C beim Ersetzen). Nachbar: test_lauf_aus_falschem_ordner_wird_ersetzt.
+@pytest.mark.parametrize("wann", ["beenden", "starten"])
+def test_strg_c_laesst_keinen_dauerlaeufer_aus(welt, klon, capsys, wann):
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    ohne_lauf(welt, "KS_lastwaechter")
+    ohne_lauf(welt, "KS_kurzlebig")
+    welt.prozessliste[900] = ("KS_lastwaechter",
+                              '"%s" "C:\\haupt\\scripts\\lastwaechter.py" schleife' % PYTHON)
+    offen = [wann]
+    beenden, schtasks = welt.beenden, welt.schtasks
+
+    def stoerung_beenden(pid, start):
+        beenden(pid, start)
+        if offen == ["beenden"]:
+            offen.clear()
+            raise KeyboardInterrupt
+
+    def stoerung_start(*argumente):
+        if argumente[0] == "/run" and offen == ["starten"]:
+            offen.clear()
+            raise KeyboardInterrupt
+        return schtasks(*argumente)
+
+    def ende(*argumente):  # /end laesst den falschen Lauf stehen: beendet wird er ueber die PID
+        return (0, b"", "") if argumente[0] == "/end" else stoerung_start(*argumente)
+
+    welt.beenden, welt.schtasks = stoerung_beenden, ende
+    capsys.readouterr()
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.skripte("KS_lastwaechter") == [im_klon(klon, "lastwaechter.py")]
+    assert welt.skripte("KS_kurzlebig") == [im_klon(klon, "kurzlebig_messen.py")]
+    assert "ABBRUCH: mit Strg+C" in capsys.readouterr().out
+
+
+# Audit 9cc07df19401, cr-4 (Fehler zu Beginn eines Wechsels). Nachbar: test_befund_trotz_abbruch.
+@pytest.mark.parametrize("fehler", [subprocess.TimeoutExpired("powershell", 60), KeyboardInterrupt()])
+def test_fehler_zu_beginn_eines_wechsels(welt, klon, capsys, fehler):
+    original = dict(welt.aufgaben)
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    for name in ("KS-Modell-Hinweise", "KS_set_phase", "KS_lastwaechter"):
+        welt.aufgaben[name] = original[name]
+    ohne_lauf(welt, "KS_kurzlebig")
+    echt, offen = welt.aufgabe_laeuft, [fehler]
+
+    def aufgabe_laeuft(name):
+        if name == "KS_lastwaechter" and offen:
+            raise offen.pop()
+        return echt(name)
+
+    welt.aufgabe_laeuft = aufgabe_laeuft
+    capsys.readouterr()
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert "Schon gewechselt: KS-Modell-Hinweise, KS_set_phase" in capsys.readouterr().out
+    assert welt.skripte("KS_kurzlebig") == [im_klon(klon, "kurzlebig_messen.py")]
+
+
+# Audit 9cc07df19401, cr-5 (--zurueck und Ein/Aus). Nachbar: test_zurueck_stellt_vorzustand_her.
+@pytest.mark.parametrize("jetzt", ["false", "true"])
+def test_zurueck_behaelt_ein_aus_zustand(welt, klon, capsys, jetzt):
+    gesichert = {"false": "true", "true": "false"}[jetzt]
+
+    def schalten(name, von, nach):
+        welt.aufgaben[name] = welt.aufgaben[name].replace(
+            "<Settings><Enabled>%s" % von, "<Settings><Enabled>%s" % nach)
+        assert hu._aktiv(hu._baum(welt.aufgaben[name])) is (nach == "true")
+
+    schalten("KS_set_phase", "true", gesichert)
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    welt.aufgaben["KS_set_phase"] = welt.aufgaben["KS_set_phase"].replace(
+        ">%s</" % gesichert, ">%s</" % jetzt)
+    assert hu._aktiv(hu._baum(welt.aufgaben["KS_set_phase"])) is (jetzt == "true")
+    capsys.readouterr()
+    assert lauf(welt, klon, "--zurueck") == 0
+    assert hu._aktiv(hu._baum(welt.aufgaben["KS_set_phase"])) is (jetzt == "true")
+    assert "der jetzige Zustand bleibt" in capsys.readouterr().out
+
+
+# Audit 9cc07df19401, Durchsicht "Schritt scheitert nach dem Beenden". Nachbar: test_fehler_beim_anlegen_spielt_xml_zurueck.
+def test_gescheiterter_rueckweg_nennt_den_startbefehl(welt, klon, capsys):
+    welt.create_fehler = ["KS_lastwaechter", "KS_lastwaechter"]
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert "schtasks /run /tn KS_lastwaechter" in capsys.readouterr().out

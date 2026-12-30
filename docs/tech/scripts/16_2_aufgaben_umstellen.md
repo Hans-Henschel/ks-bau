@@ -33,16 +33,22 @@ Aufgabe (ein `lastwaechter.py status` von Hand also nicht). Endet der alte nicht
 
 **Unlesbare Python-Prozesse** (Befehlszeile nicht lesbar) werden nie als „läuft nicht“ gezählt: Gibt es vorher
 welche und ist ein Dauerläufer betroffen, ist das ein Hindernis mit den PIDs. Taucht einer erst während des
-Wechsels auf, wird wie bei „endet nicht“ abgebrochen, ohne zweiten Start. Als unlesbar zählt nur eine PID, die
-es in zwei Abfragen im Abstand eines Takts (5 s) ist: Ein startender oder endender Prozess hat kurz keine
-Befehlszeile (gemessen 2026-12-30).
+Wechsels auf, wird wie bei „endet nicht“ abgebrochen, ohne zweiten Start. Gefragt wird erneut (Abstand ein Takt, 5 s), bis
+jede unlesbare PID lesbar, verschwunden oder zweimal hintereinander unlesbar ist, höchstens fünfmal (BAUCH);
+danach zählen alle zuletzt unlesbaren. Grund: Ein startender oder endender Prozess hat kurz keine Befehlszeile
+(gemessen 2026-12-30).
 
 **Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
 laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und
 `--zurueck` starten den fehlenden und melden den mehrfachen (nichts wird beendet, Exit 1). Läuft genau einer,
 aber aus einem anderen Ordner als dem der Aufgabe, wird er belegt beendet und der richtige gestartet. Diese
 Befunde (`Befund: …`) erscheinen auch bei einem Abbruch; scheitert der Wechsel einer Aufgabe, werden die übrigen
-Befunde trotzdem behandelt.
+Befunde trotzdem behandelt, auch wenn er schon an einer Abfrage zu Beginn scheitert. Strg+C beim Behandeln:
+der betroffene Dauerläufer wird wieder gestartet bzw. mit `schtasks /run`-Befehl gemeldet, die übrigen werden
+behandelt, dann steht `ABBRUCH` in der Ausgabe (Exit 1).
+
+**Ein/Aus bei `--zurueck`:** Ob eine Aufgabe jetzt ein- oder ausgeschaltet ist, bleibt; weicht das von der
+Sicherung ab, nennt es ein Hinweis.
 
 **Deaktivierte Aufgabe, Dauerläufer läuft:** Hindernis vor der ersten Änderung; er wird nicht beendet.
 

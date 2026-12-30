@@ -824,8 +824,34 @@ UHR = time.monotonic
 SCHLAF = time.sleep
 
 
+def _befehlszeile(handle):
+    """Befehlszeile eines offenen Prozesses, None wenn nicht lesbar. NtQueryInformationProcess,
+    Klasse 60 (ProcessCommandLineInformation): PROCESS_QUERY_LIMITED_INFORMATION genuegt;
+    gemessen 0,12 ms am echten Dienst (2026-12-30)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Zeichenkette(ctypes.Structure):  # UNICODE_STRING
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
+                    ("Buffer", ctypes.c_void_p)]
+
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG)]
+    # Kopf plus die laengste UNICODE_STRING (65535 Bytes).
+    puffer = ctypes.create_string_buffer(65536 + ctypes.sizeof(Zeichenkette))
+    laenge = wintypes.ULONG()
+    if ntdll.NtQueryInformationProcess(handle, 60, puffer, len(puffer), ctypes.byref(laenge)) != 0:
+        return None
+    text = Zeichenkette.from_buffer(puffer)
+    return ctypes.wstring_at(text.Buffer, text.Length // 2) if text.Buffer else None
+
+
 def _prozess_stand(pid):
-    """(Programmname ohne `.exe`, Startzeit als Epoch) eines LEBENDEN Windows-Prozesses, sonst None."""
+    """(Programmname ohne `.exe`, Startzeit als Epoch, Befehlszeile|None) eines LEBENDEN
+    Windows-Prozesses, sonst None."""
     if os.name != "nt" or not pid or pid <= 0:
         return None
     import ctypes
@@ -853,33 +879,26 @@ def _prozess_stand(pid):
             return None
         ticks = (zeiten[0].dwHighDateTime << 32) | zeiten[0].dwLowDateTime
         # FILETIME zaehlt 100-ns-Schritte seit 1601-01-01.
-        return Path(name.value).stem.lower(), ticks / 1e7 - 11644473600
+        return Path(name.value).stem.lower(), ticks / 1e7 - 11644473600, _befehlszeile(handle)
     finally:
         k.CloseHandle(handle)
 
 
-PID_SPIELRAUM_S = 1.0
-"""Spielraum zwischen Prozess-Startzeit und Aenderungszeit der PID-Datei (Sekunden).
-Wert: 1 · Quelle: Windows fuehrt beide Zeiten aus der Systemuhr, aber in verschieden feinen
-Schritten (rund 16 ms); 1 s wie beim Zuordnen in `_sanft_beenden` · Konsequenz zu knapp: eine
-Prozess-Abfrage mehr, `_merken` schreibt die Datei dann neu."""
-
-
 def _pid_datei_passt():
-    """Billige Pruefung ohne PowerShell: die PID-Datei nennt einen lebenden Dienst,
-    der nach der Einstellungsdatei gestartet ist und dessen Empfaenger antwortet.
-
-    Die Datei wird stets NACH dem Prozess-Start geschrieben (`starte_dienst`, `_merken`):
-    ein Prozess, der juenger ist als sie, traegt eine wiederverwendete Nummer."""
+    """Billige Pruefung ohne PowerShell: die PID-Datei nennt einen lebenden Dienst mit
+    CONFIG_PATH als Einstellung, gestartet nach deren letzter Aenderung, und der Empfaenger
+    antwortet. Ist die Befehlszeile nicht lesbar, passt nichts (dann die Abfrage)."""
     stand = _prozess_stand(_pid_lesen())
-    if stand is None or stand[0] != "otelcol-contrib":
+    if stand is None or stand[0] != "otelcol-contrib" or not stand[2]:
+        return False
+    pfad = _config_aus_kommandozeile(stand[2])
+    if not pfad or not _gleicher_pfad(pfad, CONFIG_PATH):
         return False
     try:
         geaendert = CONFIG_PATH.stat().st_mtime
-        geschrieben = PID_PATH.stat().st_mtime
     except OSError:
         return False
-    return geaendert < stand[1] <= geschrieben + PID_SPIELRAUM_S and erreichbar()
+    return stand[1] > geaendert and erreichbar()
 
 
 def _start_hindernis():
@@ -906,16 +925,10 @@ def _start_hindernis():
         # Die Ausgabe wird nicht uebernommen: sie kann eingesetzte Werte nennen.
         return "Konfiguration ungueltig (validate Exit %d): %s" % (res.returncode, CONFIG_PATH)
     try:
-        # Was `starte_dienst` braucht. Anhaengen ohne Schreiben laesst die Aenderungszeit
-        # der PID-Datei stehen (`_pid_datei_passt` haengt daran).
+        # Was `starte_dienst` braucht; die PID-Datei prueft ihr Entfernen in `_abgleich_schritt`.
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "ab"):
             pass
-        neu = not PID_PATH.exists()
-        with open(PID_PATH, "ab"):
-            pass
-        if neu:
-            PID_PATH.unlink()
     except OSError as exc:
         return "Zustandsablage nicht beschreibbar: %s" % exc
     return None
@@ -1031,12 +1044,20 @@ def _abgleich_schritt():
     hindernis = _start_hindernis()
     if hindernis:
         return "nichts_getan", hindernis, "dienst_fehler"
+    # Vor dem Beenden: eine alte Nummer koennte spaeter einem fremden Programm gehoeren, und
+    # ein Entfernen, das scheitert, darf keinen beendeten Dienst ohne Ersatz zuruecklassen.
+    try:
+        PID_PATH.unlink(missing_ok=True)
+    except OSError as exc:
+        return "nichts_getan", "PID-Datei nicht entfernbar: %s" % exc, "dienst_fehler"
     if dienste:
         grund = _sanft_beenden(pid, gestartet)
         if grund:
+            try:
+                _merken(pid)  # er laeuft weiter: `stop` und `ensure` brauchen die Nummer
+            except OSError as exc:
+                grund += "; PID-Datei nicht zurueckgeschrieben: %s" % exc
             return "nichts_getan", grund, "dienst_fehler"
-    # Kein Dienst mehr: eine alte Nummer koennte inzwischen einem fremden Programm gehoeren.
-    PID_PATH.unlink(missing_ok=True)
     start = starte_dienst()
     if start["zustand"] != "gestartet":
         return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
@@ -1056,7 +1077,11 @@ def abgleichen():
     scheitert, steht in `herzschlag_runner.jsonl`. Rueckgabe: {"zustand", "grund"}.
     """
     from herzschlag_nachzug import _protokoll
-    zustand, grund, ereignis = _abgleich_schritt()
+    try:
+        zustand, grund, ereignis = _abgleich_schritt()
+    except Exception as exc:  # noqa: BLE001 - jede Ausnahme gehoert ins Protokoll
+        zustand, ereignis = "fehlschlag", "dienst_fehler"
+        grund = "%s: %s" % (type(exc).__name__, exc)
     if ereignis:
         _protokoll(ereignis, grund=grund)
     return {"zustand": zustand, "grund": grund}

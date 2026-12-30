@@ -33,6 +33,7 @@ class Welt:
         self.dienste = None         # None: aus `lebend` abgeleitet
         self.abfrage_scheitert = False
         self.lebend = {PID: ("otelcol-contrib", self.gestartet)}
+        self.zeile_unlesbar = False
         self.antwortet = True
         self.validate_rc = 0
         self.endet = True
@@ -40,6 +41,12 @@ class Welt:
         self.signale = []
         self.starts = []
         self.zeit = 0.0
+
+    def stand(self, pid):
+        if pid not in self.lebend:
+            return None
+        zeile = None if self.zeile_unlesbar else 'otelcol-contrib.exe --config "%s"' % self.pfad
+        return (*self.lebend[pid], zeile)
 
     def abfragen_(self):
         self.abfragen += 1
@@ -81,7 +88,7 @@ def welt(tmp_path, monkeypatch):
     for name, wert in (("CONFIG_PATH", w.config), ("PID_PATH", w.pid_datei),
                        ("STATE_DIR", w.pid_datei.parent), ("LOG_PATH", w.pid_datei.parent / "otelcol.log"),
                        ("_exe", lambda: str(w.exe)), ("_dienste_abfragen", w.abfragen_),
-                       ("_prozess_stand", lambda pid: w.lebend.get(pid)),
+                       ("_prozess_stand", w.stand),
                        ("_prozess_lebt", lambda pid: pid in w.lebend),
                        ("erreichbar", lambda *a, **k: w.antwortet and bool(w.lebend)),
                        ("UHR", lambda: w.zeit), ("SCHLAF", w.schlaf)):
@@ -146,6 +153,7 @@ def test_frist_abgelaufen_kein_hartes_ende_kein_zweiter_start(welt, tmp_path):
     assert oc.abgleichen()["zustand"] == "nichts_getan"
     assert welt.zeit >= 30 and welt.starts == [] and PID in welt.lebend
     assert "endet nicht in 30 s" in welt.protokoll()[-1]["grund"]
+    assert welt.pid_datei.read_text(encoding="ascii").strip() == str(PID)  # er laeuft weiter
     oc.abgleichen()  # der naechste Takt versucht es wieder
     assert welt.signale == [PID, PID] and welt.starts == []
 
@@ -193,7 +201,7 @@ def test_alles_stimmt_keine_abfrage(welt):
 
 @pytest.mark.parametrize("fall", ["datei_fehlt", "unlesbar", "tot", "anderes_programm",
                                   "start_vor_datei", "einstellung_geaendert", "stumm",
-                                  "nummer_wiederverwendet"])
+                                  "fremde_einstellung", "zeile_unlesbar"])
 def test_abweichung_loest_abfrage_aus(welt, fall):
     pid_schreiben(welt, "%d\n" % PID)
     if fall == "datei_fehlt":
@@ -211,11 +219,11 @@ def test_abweichung_loest_abfrage_aus(welt, fall):
         welt.dienste = [(PID, welt.config, 2000.0)]
     elif fall == "einstellung_geaendert":
         os.utime(welt.config, (2500, 2500))
-    elif fall == "nummer_wiederverwendet":
-        # Audit 51974d0c193a, Einwand zu `_pid_datei_passt`: Prozess juenger als die PID-Datei.
-        os.utime(welt.pid_datei, (1500, 1500))
+    elif fall == "fremde_einstellung":
+        # Audit 9cc07df19401, Einwand Schnellpruefung: gleiche Nummer, frischer Start, fremde Datei.
         welt.pfad = welt.config.with_name("fremd.yaml")
-        welt.dienste = [(PID, welt.config, 2000.0)]
+    elif fall == "zeile_unlesbar":
+        welt.zeile_unlesbar = True
     else:
         welt.antwortet = False
     oc.abgleichen()
@@ -251,9 +259,46 @@ def test_nicht_beschreibbare_ablage_beendet_nichts(welt, tmp_path, gesperrt):
     ordner.mkdir(parents=True)  # ein Ordner laesst sich nicht zum Schreiben oeffnen
     assert oc.abgleichen()["zustand"] == "nichts_getan"
     assert welt.signale == [] and welt.starts == []
-    assert "nicht beschreibbar" in welt.protokoll()[-1]["grund"]
+    erwartet = "nicht beschreibbar" if gesperrt == "log" else "nicht entfernbar"
+    assert erwartet in welt.protokoll()[-1]["grund"]
     ordner.rmdir()
     assert oc._start_hindernis() is None and not welt.pid_datei.exists()  # keine leere Datei
     pid_schreiben(welt, "%d\n" % PID)
     os.utime(welt.pid_datei, (1500, 1500))
     assert oc._start_hindernis() is None and welt.pid_datei.stat().st_mtime == 1500
+
+
+# Audit 9cc07df19401, cr-2. Nachbar: test_nicht_beschreibbare_ablage_beendet_nichts.
+def test_pid_datei_nicht_entfernbar_dienst_laeuft_weiter(welt, tmp_path, monkeypatch):
+    welt.pfad = tmp_path / "alt.yaml"
+    pid_schreiben(welt, "%d\n" % PID)
+    echt = Path.unlink
+
+    def unlink(pfad, *a, **k):
+        if pfad == oc.PID_PATH:
+            raise PermissionError(13, "belegt")
+        return echt(pfad, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [] and welt.starts == [] and PID in welt.lebend
+    assert "nicht entfernbar" in welt.protokoll()[-1]["grund"]
+
+
+# Audit 9cc07df19401, Durchsicht "Ausnahme verschweigt Befund". Nachbar: test_bestaetigter_dienst_steht_danach_in_pid_datei.
+def test_ausnahme_im_abgleich_steht_im_protokoll(welt, monkeypatch):
+    def merken(pid):
+        raise PermissionError(13, "belegt")
+
+    monkeypatch.setattr(oc, "_merken", merken)
+    assert oc.abgleichen()["zustand"] == "fehlschlag"
+    assert "PermissionError" in welt.protokoll()[-1]["grund"]
+
+
+# Audit 9cc07df19401, Einwand Schnellpruefung: echtes, nur lesendes Lesen des eigenen Prozesses.
+def test_prozess_stand_liest_die_befehlszeile():
+    stand = oc._prozess_stand(os.getpid())
+    if os.name == "nt":
+        assert "python" in stand[0] and "pytest" in stand[2]
+    else:
+        assert stand is None
