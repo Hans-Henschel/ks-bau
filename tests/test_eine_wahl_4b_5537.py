@@ -289,6 +289,67 @@ def test_klassifikator_traegt_den_grund(monkeypatch, welt):
     assert "--wahl-grund" not in argv_liste[-1]
 
 
+def test_meldung_behauptet_nicht_alle_konten_leer(monkeypatch, welt, capsys):
+    """Verify RED: freies, nur versuchtes Konto ist nicht kontingentleer."""
+    import graph_prototype_w_graph2 as gp
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    welt.karte[welt.paare[2]]["freigabe"] = set()
+    monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+    def bewerte(stand, cli, model, konto):
+        return dict(status="frei" if model == "test-a" else "leer",
+                    bis=bis.isoformat(), konto=konto, quelle="Test",
+                    stand=bis.isoformat(), hinten=False)
+    monkeypatch.setattr(ks, "bewerte", bewerte)
+    info = {}
+    assert build._waehle_bau_modell(benutzt={welt.paare[0]}, wahl_info=info) is None
+    assert info["kontingent_bis"] == ks.bis_kurz(bis)
+    state = dict(welle_id="TEST-5537", build_returncode=1,
+                 bau_wahl_lage="kein_modell_frei", bau_kontingent_bis=info["kontingent_bis"])
+    ent = es._entscheide_kern(state, None, "bau", jetzt=1001.0)
+    state.update(abbruch_grund=ent.grund,
+                 eskalation_log=[dict(situation=ent.situation.value)])
+    monkeypatch.setattr(gp, "_uebergabe_schreiben", lambda *a: None)
+    gp.abbruch_node(state)
+    text = capsys.readouterr().err
+    assert "Alle passenden Bau-Konten sind leer" not in text
+    for meldung in (text, ent.grund):
+        assert "Kein Bau-Modell frei" in meldung
+        assert "fruehestens" in meldung and info["kontingent_bis"] in meldung
+        assert "in diesem Aufruf schon versucht" in meldung
+        assert "kein Kontingent" not in meldung
+
+
+@pytest.mark.parametrize("zweites_konto", [False, True])
+@pytest.mark.parametrize("ausschluss", ["konto", "leere_konten", "modell"])
+@pytest.mark.parametrize("quelle", ["stand", "merker", "beide", "keine"])
+def test_rueckkehr_mit_ausgeschlossenem_leerem_konto(monkeypatch, welt, ausschluss, quelle, zweites_konto):
+    """Verify RED: Aufrufer-Ausschluss darf leere Konten nicht aus Prognose tilgen."""
+    from datetime import timedelta
+    frueh = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    spaet = frueh + timedelta(hours=4)
+    merker = frueh + timedelta(hours=1)
+    welt.karte[welt.paare[2]]["freigabe"] = set()
+    if not zweites_konto:
+        monkeypatch.setattr(mr, "alle_kandidaten", lambda: [dict(cli="pi", model="test-a")])
+    monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+    def bewerte(stand, cli, model, konto):
+        leer = model != "test-a" or quelle in ("stand", "beide")
+        return dict(status="leer" if leer else "frei", bis=(frueh if model == "test-a" else spaet).isoformat(),
+                    konto=konto, quelle="Test", stand=frueh.isoformat(), hinten=False)
+    monkeypatch.setattr(ks, "bewerte", bewerte)
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw:
+        {"konto-pi": dict(bis=merker.timestamp())} if quelle in ("merker", "beide") else {})
+    # Kein Merker bei 'stand': bildet einen fehlgeschlagenen Schreibversuch ab.
+    kwargs = (dict(leere_konten={"konto-pi"}, benutzt={welt.paare[0]})
+              if ausschluss == "leere_konten" else dict(ausschluss=(ausschluss, *welt.paare[0])))
+    info = {}
+    assert build._waehle_bau_modell(wahl_info=info, **kwargs) is None
+    erwartet = (spaet if ausschluss == "modell" or quelle == "keine" else
+                merker if quelle in ("merker", "beide") else frueh)
+    assert info == ({"kontingent_bis": ks.bis_kurz(erwartet)}
+                    if zweites_konto or (ausschluss != "modell" and quelle != "keine") else {})
+
+
 def test_wahl_grund_bleibt_kurz():
     aus = [("pi", "privater-name-%d" % i, "Modell ausgeschlossen") for i in range(500)]
     text = mk.wahl_grund("bauer", "pi", "test", "konto-test", None,

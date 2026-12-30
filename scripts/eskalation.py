@@ -1119,7 +1119,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
     Rueckkehr fuer alle Rollen gleich: je sonst zulaessigem Modell die spaetere
     Stand-/ausschliessende Merker-Zeit, davon die frueheste. Aufruf-Gedaechtnis
-    bleibt ausgeschlossen; ein leer gemeldetes Konto mit Merker zaehlt mit.
+    bleibt ausgeschlossen; ein leer gemeldetes oder vom Aufrufer ausgeschlossenes
+    Konto zaehlt bei leerem Stand oder Sperr-Merker mit.
     Unlesbare Karte wirft ModellkarteError fuer alle Aufrufer; sie ist keine
     leere Wahl und darf keinen Bericht kein_modell_frei erzeugen.
     """
@@ -1208,6 +1209,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
 
+    leere_paare = {(c, m) for c, m, _fam, _zeit in statistik.get("kontingent_leer", ())}
+
     def grund_dagegen(k, *, rueckkehr=False):
         c, m = k["cli"], k["model"]
         paar = (c, m)
@@ -1229,12 +1232,18 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         if (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
                 or start in basis_ausschluesse or start[1] in basis_ausschluesse):
             return "Basismodell ausgeschlossen"
-        if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
+        start_ausgeschlossen = (start[1] in ausgeschlossene_startnamen
+                                or start in ausgeschlossene_startnamen)
+        leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in sperren)
+        # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
+        # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
+        konto_ausschluss = bau_rolle and start_ausgeschlossen
+        if start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
             return "Modell ausgeschlossen"
-        if konten_hart and k["konto"] in gesperrte_konten and not (rueckkehr and k["konto"] in sperren):
+        if konten_hart and k["konto"] in gesperrte_konten and not leeres_konto:
             return "Konto im Aufruf ausgeschlossen"
-        if start in versucht and not (rueckkehr and k["konto"] in gesperrte_konten
-                                      and k["konto"] in sperren):
+        if start in versucht and not (leeres_konto and (
+                k["konto"] in gesperrte_konten or konto_ausschluss)):
             return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"
@@ -2440,7 +2449,11 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
     if reihe[0].terminal:
         deutung = _TERMINAL_GRUND[sit]
         if sit == Situation.BAU_KEIN_MODELL and state.get("bau_kontingent_bis"):
-            deutung = deutung.replace("kein Kontingent, ", "")
+            deutung = (
+                "Kein Bau-Modell frei; fruehestens %s ist wieder eines frei "
+                "(Kontingent). Ein Modell kann fehlen, weil es in diesem Aufruf "
+                "schon versucht wurde; kein inhaltlicher Baufehler; ein Mensch entscheidet"
+                % state["bau_kontingent_bis"])
         if sit == Situation.PRUEF_INFRA_LIMIT:
             bilanz = pruef_urteile(pruef_report, state.get("eskalation_log"))
             if bilanz["hat_urteil"]:

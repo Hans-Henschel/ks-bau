@@ -905,9 +905,11 @@ def test_rueckkehr_beim_bauen_nur_von_bau_konten(monkeypatch, welt, filter_art):
         # Vertrag: bereits benutztes einziges geeignetes Paar zaehlt nicht.
         assert rueckkehr == []
     else:
-        # Vertrag 4a/4b: Aufruf-Gedaechtnis bleibt ohne Merker draussen.
+        # Runde 3: leere Konten zaehlen trotz Konto-Ausschluss mit Stand-Zeit;
+        # nur ein bereits benutztes Paar ohne Leermeldung bleibt draussen.
         assert len(rueckkehr) == 1
-        erwartet, nicht = spaet, frueh
+        erwartet, nicht = ((frueh, spaet) if filter_art in {"ausschluss", "leere_konten"}
+                           else (spaet, frueh))
         assert ks.bis_kurz(erwartet["reset"]) in rueckkehr[0]
         assert ks.bis_kurz(nicht["reset"]) not in rueckkehr[0]
 
@@ -2232,8 +2234,10 @@ def test_rueckkehr_nennt_im_aufruf_geleertes_konto(monkeypatch, welt, gedaechtni
     if gedaechtnis == "ohne_schreibrecht":
         assert info == {}
     else:
-        # Vertrag: nur das leer gemeldete Konto mit Merker ist die Ausnahme.
-        zeit = frueh.isoformat() if gedaechtnis == "leere_konten" else zeile["reset"]
+        # Runde 3: auch expliziter Konto-Ausschluss behaelt die Merker-Zeit;
+        # Modell-Ausschluss und blosses Paar-Gedaechtnis bleiben draussen.
+        zeit = (frueh.isoformat() if gedaechtnis in {"leere_konten", "konto_ausschluss"}
+                else zeile["reset"])
         assert info == {"kontingent_bis": ks.bis_kurz(zeit)}
 
 

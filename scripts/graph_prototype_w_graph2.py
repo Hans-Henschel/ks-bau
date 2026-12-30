@@ -4754,8 +4754,9 @@ def abbruch_node(state: GraphState) -> dict:
             "ein Mensch, nicht der laufende Ablauf.")
         if state.get("bau_kontingent_bis"):
             deutung = (
-                "Was das heisst: Alle passenden Bau-Konten sind leer "
-                "(Kontingent); frueheste Rueckkehr %s. Kein Modell gestartet, "
+                "Was das heisst: Kein Bau-Modell frei; fruehestens %s ist wieder "
+                "eines frei (Kontingent). Ein Modell kann fehlen, weil es in diesem "
+                "Aufruf schon versucht wurde. Kein Modell gestartet, "
                 "kein inhaltlicher Baufehler — hier entscheidet ein Mensch, "
                 "nicht der laufende Ablauf." % state["bau_kontingent_bis"])
     elif letzter.get("situation") == eskalation.Situation.PRUEF_INFRA_LIMIT.value:
