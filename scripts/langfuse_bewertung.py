@@ -711,7 +711,8 @@ def _werkzeug_git():
 class RepoWahl:
     """Aufruf mit einem Commit: Repo, aus dem der Stand eines gezogenen Falls zu exportieren ist (Auftrags-Ort,
     sonst das zweite Repo). None bei nur einem Repo und wenn der Commit in keinem liegt (der Export nimmt dann
-    den Arbeitsordner und scheitert dort laut).
+    den Arbeitsordner und scheitert dort laut). Nur "missing" fuehrt zum naechsten Repo; jeder andere git-Fehler
+    wirft mit Ort und git-Meldung.
 
     Eine Instanz je Lauf: die beiden Repos werden einmal bestimmt. Ein Aussetzer dabei wirft und wird nicht
     gemerkt - er trifft nur den fragenden Fall, der naechste fragt neu."""
@@ -729,10 +730,19 @@ class RepoWahl:
                 else:
                     import worker_tafel
                     self._orte = (worker_tafel.auftrag_ort_statt(skript), skript)
-        fragen = ["cat-file", "-e", "%s^{commit}" % commit]
+        frage = "%s^{commit}" % commit
         for ort in self._orte:
-            if _stichprobe_git(fragen, ort=ort).returncode == 0:
-                return ort
+            # Wie in `_landungs_pruefer`: Exit 0 mit "missing" ist "liegt nicht hier", alles andere ein Fehler.
+            p = _stichprobe_git(["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                                input=frage + "\n", ort=ort)
+            objekt = p.stdout.strip()
+            if p.returncode == 0 and objekt == frage + " missing":
+                continue
+            if p.returncode != 0 or not re.fullmatch(r"[0-9a-f]+ commit", objekt):
+                raise spuren_backend.SpurenBackendFehler(
+                    "Repo-Wahl: git cat-file in %s fehlgeschlagen (Exit %s): %s"
+                    % (ort, p.returncode, p.stderr.strip() or objekt))
+            return ort
         return None
 
 

@@ -709,13 +709,23 @@ def _ziel_m(p):
 
 def _enthaelt(ctx, fix_commit, sha):
     """True = der Stand `sha` enthaelt den Fix (ahead/identical), False = nicht (behind/diverged), None = nicht bestimmbar
-    (gh-Fehler wie 404 oder unbekannter Status); nie still als gruen oder rot gezaehlt."""
+    (gh-Fehler wie 404 oder unbekannter Status); nie still als gruen oder rot gezaehlt.
+
+    `fall-fix` nimmt auch Commits aus dem Repo des Skripts an: bei 404 ("Not Found", gemessen) derselbe Vergleich
+    dort (`{owner}/{repo}`), ausser das Ticket-Repo hat den Fix schon verglichen und kennt ihn damit."""
     schluessel = (fix_commit, sha)
     if schluessel not in ctx.vergleiche:
+        pfad = "compare/%s...%s" % (fix_commit, sha)
         try:
-            status = ctx.api("compare/%s...%s" % (fix_commit, sha), "--jq", ".status").strip()
-        except GhFehler:
+            status = ctx.api(pfad, "--jq", ".status").strip()
+        except GhFehler as exc:
             status = None
+            bekannt = any(f == fix_commit and wert is not None for (f, _), wert in ctx.vergleiche.items())
+            if exc.status == 404 and not bekannt:
+                try:
+                    status = ctx.lesen(ctx.gh, "api", "repos/{owner}/{repo}/" + pfad, "--jq", ".status").strip()
+                except GhFehler:
+                    status = None
         ctx.vergleiche[schluessel] = (True if status in ("ahead", "identical")
                                       else False if status in ("behind", "diverged") else None)
     return ctx.vergleiche[schluessel]

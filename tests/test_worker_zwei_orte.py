@@ -263,8 +263,9 @@ def test_go_nachpruefung_und_sichtung_exportieren_aus_dem_fund_repo(orte, monkey
     liegt = {"beef": klon.resolve(), "cafe": auftrag}
 
     def git(args, *, input=None, ort=None):
-        sha = args[-1].split("^")[0]
-        return SimpleNamespace(returncode=0 if liegt[sha] == (ort or auftrag) else 1, stdout="", stderr="")
+        sha = input.split("^")[0]
+        aus = "%s commit" % sha if liegt[sha] == (ort or auftrag) else input.strip() + " missing"
+        return SimpleNamespace(returncode=0, stdout=aus, stderr="")
 
     exporte = []
 
@@ -333,8 +334,8 @@ def test_go_repo_aussetzer_kostet_nur_den_fall(orte, monkeypatch):
         raise ValueError("Ende der Probe")
 
     monkeypatch.setattr(wurzeln, "_origin_adresse", origin)
-    monkeypatch.setattr(lb, "_stichprobe_git",
-                        lambda args, *, input=None, ort=None: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(lb, "_stichprobe_git", lambda args, *, input=None, ort=None:
+                        SimpleNamespace(returncode=0, stdout="0a commit", stderr=""))
     monkeypatch.setattr(gn.gc, "_stand_exportieren", export)
     monkeypatch.setattr(gn.gc, "_blind_basis_anlegen", lambda lauf: auftrag.parent / "basis" / lauf)
     monkeypatch.setattr(gn.gc, "_blind_basis_entfernen", lambda basis: None)
@@ -587,3 +588,84 @@ def test_ort_hilfen_nehmen_auftragsort_weg(tmp_path, monkeypatch, hilfe):
     monkeypatch.setenv("KS_AUFTRAG_ORT", str(repo(tmp_path / "echt")))
     getattr(_ort_hilfe, hilfe)(monkeypatch)
     assert "KS_AUFTRAG_ORT" not in os.environ
+
+
+# Naechster: test_go_repo_aussetzer_kostet_nur_den_fall; dort faellt die Herkunfts-Frage, git selbst antwortet immer.
+# Rueckverfolgung: Code-Durchsicht ee59e0a3860c, RepoWahl | nur ein nachweislich fehlender Commit fuehrt weiter
+def test_repo_wahl_meldet_git_fehler_statt_weiterzugehen(orte, monkeypatch):
+    import go_nachpruefung as gn
+    import langfuse_bewertung as lb
+    auftrag, klon = orte
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(auftrag))
+    monkeypatch.setattr(lb, "__file__", str(klon / "scripts" / "langfuse_bewertung.py"))
+
+    def git(ort, *args):     # 60 s: grosszuegig, ein Haenger endet rot (H6)
+        return subprocess.run(["git", "-C", str(ort), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               *args], check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=60).stdout.strip()
+
+    for ort in (auftrag, klon):
+        (ort / ".git").rmdir()
+    git(klon, "init", "-q")
+    git(klon, "commit", "-q", "--allow-empty", "-m", "stand")
+    sha = git(klon, "rev-parse", "HEAD")
+    (auftrag / ".git").write_text("kaputt", encoding="utf-8")     # defektes Repo am ersten Ort
+    repos = lb.RepoWahl()
+    with pytest.raises(lb.spuren_backend.SpurenBackendFehler) as fehler:
+        repos(sha)
+    assert str(auftrag) in str(fehler.value) and "gitfile" in str(fehler.value), fehler.value
+    meldungen = []
+    monkeypatch.setattr(gn, "melden", meldungen.append)
+    fall = {"metadata": {"pruefung_id": "p1", "pruef_platz": 1, "pruef_versuch": 1, "model": "m",
+                         "stand": "sauber", "commit": sha},
+            "expected": {"verdict": "GO", "begruendung": "b", "begruendung_gekuerzt": False},
+            "input": {"prompt": "p", "papier": []}}
+    assert gn.fall_pruefen(fall, SimpleNamespace(), repos=repos) is False
+    assert any("Repo des Stands nicht bestimmbar" in z and "gitfile" in z for z in meldungen), meldungen
+    (auftrag / ".git").unlink()
+    git(auftrag, "init", "-q")
+    assert repos(sha) == klon.resolve() and repos("0" * 40) is None
+
+
+# Naechster: test_fall_fix_sucht_auch_im_repo_des_skripts; dort das Setzen des Fix, nicht die Nachmessung.
+# Rueckverfolgung: Code-Durchsicht ee59e0a3860c, _enthaelt | fall-fix nimmt Commits aus beiden Repos an
+@pytest.mark.parametrize("ticket, skript, soll, abfragen", [
+    ("gh: Not Found (HTTP 404)", "ahead", True, 2),
+    ("gh: Not Found (HTTP 404)", "gh: Not Found (HTTP 404)", None, 2),     # Fix hier, Lauf-Kopf dort
+    ("gh: Forbidden (HTTP 403)", "ahead", None, 1),
+])
+def test_nachmessung_vergleicht_fix_aus_dem_repo_des_skripts(monkeypatch, ticket, skript, soll, abfragen):
+    import ticket_sitzung as ts
+    import worker_wackler as wk
+    rufe = []
+
+    def gh(*args):
+        rufe.append(args[1])
+        antwort = ticket if ts.TICKET_REPO in args[1] else skript
+        if antwort.startswith("gh:"):
+            raise SystemExit(antwort)
+        return antwort + "\n"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    assert wk._enthaelt(wk._Lauf(wk.gh_standard, None), "fix", "kopf") is soll
+    assert len(rufe) == abfragen and ts.TICKET_REPO in rufe[0]
+    assert rufe[1:] == ["repos/{owner}/{repo}/compare/fix...kopf"][:abfragen - 1]
+
+
+# Naechster: test_nachmessung_vergleicht_fix_aus_dem_repo_des_skripts; dort nur ein Vergleich je Lauf.
+# Rueckverfolgung: Auftrag Punkt 2 | Abfragen fuer Fixes im Ticket-Repo duerfen nicht steigen
+def test_nachmessung_bekannter_ticket_fix_fragt_nur_das_ticket_repo(monkeypatch):
+    import ticket_sitzung as ts
+    import worker_wackler as wk
+    rufe = []
+
+    def gh(*args):
+        rufe.append(args[1])
+        if args[1].endswith("...fremd"):
+            raise SystemExit("gh: Not Found (HTTP 404)")
+        return "behind\n"
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    ctx = wk._Lauf(wk.gh_standard, None)
+    assert [wk._enthaelt(ctx, "fix", sha) for sha in ("kopf", "fremd")] == [False, None]
+    assert len(rufe) == 2 and all(ts.TICKET_REPO in r for r in rufe), rufe
