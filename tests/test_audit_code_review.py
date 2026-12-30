@@ -374,6 +374,96 @@ def test_ausfall_mit_akte_nie_nullfund(werk, monkeypatch, fehler):
     assert ("fehlgeschlagen" in q["akte"]) == (fehler == "akte")
 
 
+def test_6053_ausfall_akte_im_bau_system(werk, monkeypatch, tmp_path):
+    """Fehler: befunde.py startet im fremden Git-Ordner; Beleg ist falsch relativ."""
+    repo, daten = werk
+    # Die werk-Fixture versetzt den Steuerbaum fuer andere Handweg-Tests;
+    # hier muss gerade das echte laufende Skript (befunde.py) erreicht werden.
+    monkeypatch.setattr(cr, "SKRIPTE", Path(cr.__file__).resolve().parent)
+    papier = tmp_path / "papier"
+    akten = papier / "docs" / "befunde"
+    akten.mkdir(parents=True)
+    akte = akten / "MEMO_Pruefer-Ausfaelle.md"
+    akte.write_text("# Probe\n\n## Die bekannten Fehlerbilder\n\n"
+        "**A · Probe.** Beispiel.\n\n## Die Reihe\n\n"
+        "| Datum | Set | Modell | Bild | Ausfallgrund |\n|---|---|---|---|---|\n\n"
+        "## Was die Reihe bisher zeigt\n", encoding="utf-8")
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
+    aufrufe = []
+    def runner(root, argv):
+        # Vertrag 4 neu: Aktenbaum explizit, Kind-CWD bleibt der Aufrufer.
+        assert Path(root).resolve() == Path.cwd().resolve()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
+        assert repo.resolve() != Path(root).resolve()
+        beleg = Path(argv[argv.index("--beleg") + 1])
+        assert beleg.is_absolute() and beleg.is_file()
+        assert argv[argv.index("--beleg") + 1] == beleg.as_posix()
+        aufrufe.append(argv)
+        # Echter Akten-Konsument, nur Papier-Wurzel und Werkstueck sind temporaer.
+        return subprocess.run(argv, cwd=root, capture_output=True, text=True,
+                              encoding="utf-8", stdin=subprocess.DEVNULL, timeout=30)
+    roh = repo / "_runtime" / "audit" / "6053" / "probe" / "roh.txt"
+    roh.parent.mkdir(parents=True)
+    roh.write_text("Probeausfall", encoding="utf-8")
+    status = cr._ausfall(repo, "6053", "Probeausfall", roh, runner, modell="probe")
+    assert len(aufrufe) == 1
+    assert "fehlgeschlagen" not in status, status
+    # Befunde schreibt neue Einzeldateien, nicht in die Stammdatei (#2019).
+    text = "\n".join(p.read_text(encoding="utf-8") for p in akten.rglob("*.md"))
+    assert "ticket-6053" in text and "Probeausfall" in text
+    assert roh.as_posix() in text
+    assert not (repo / "docs" / "befunde").exists()
+    # Im eigenen Baum bleibt der Beleg wie bisher relativ.
+    eigene = cr.SKRIPTE.parent / "_runtime" / "audit" / "6053" / "roh.txt"
+    gesehen = []
+    cr._ausfall(cr.SKRIPTE.parent, "6053", "Probe", eigene,
+        lambda root, argv: gesehen.append(argv) or SimpleNamespace(returncode=0, stdout="ok", stderr=""))
+    assert gesehen[0][gesehen[0].index("--beleg") + 1] == "_runtime/audit/6053/roh.txt"
+
+
+def test_6053_ausfall_akte_trotz_repo_root(tmp_path, monkeypatch):
+    """Fehler: REPO_ROOT schlaegt cwd=Steuerbaum beim echten Akten-Befehl.
+
+    Naechster Test: test_6053_ausfall_akte_im_bau_system setzt KS_PAPIER_ROOT
+    ausdruecklich; diese Variable verdeckt den REPO_ROOT-Fehler.
+    """
+    import contextlib
+    import io
+    import befunde
+
+    steuer, werk = tmp_path / "steuer", tmp_path / "werk"
+    (steuer / "scripts").mkdir(parents=True)
+    werk.mkdir()
+    akten = steuer / "docs" / "befunde"
+    akten.mkdir(parents=True)
+    (akten / "MEMO_Pruefer-Ausfaelle.md").write_text(
+        "# Probe\n\n## Die bekannten Fehlerbilder\n\n**A · Probe.** Beispiel.\n\n"
+        "## Die Reihe\n\n| Datum | Set | Modell | Bild | Ausfallgrund |\n"
+        "|---|---|---|---|---|\n", encoding="utf-8")
+    monkeypatch.setattr(cr, "SKRIPTE", steuer / "scripts")
+    monkeypatch.delenv("KS_PAPIER_ROOT", raising=False)
+    monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
+    monkeypatch.setenv("REPO_ROOT", str(werk))
+    roh = werk / "roh.txt"
+    roh.write_text("Ausfall", encoding="utf-8")
+    def runner(root, argv):
+        # Vertrag 4 neu: REPO_ROOT darf trotz Aufrufer-CWD nicht gewinnen.
+        assert Path(root) == Path.cwd()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == steuer
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = befunde.main(argv[2:])
+        return SimpleNamespace(returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+    status = cr._ausfall(werk, "6053", "REPO_ROOT-Probe", roh, runner, modell="probe")
+    assert "fehlgeschlagen" not in status, status
+    eintraege = list((akten / "ausfaelle").glob("*.md"))
+    assert eintraege
+    text = "\n".join(p.read_text(encoding="utf-8") for p in eintraege)
+    assert "ticket-6053" in text and "REPO_ROOT-Probe" in text and roh.as_posix() in text
+    assert not (werk / "docs").exists()
+
+
 def test_code_review_ausfall_nennt_anbieter_ursache(werk):
     """#5345 Runde 2: Nachbar test_ausfall_mit_akte_nie_nullfund prueft nur Status
     und ID-Leere. Fehler: Akte und Inventar nennen nur 1/1/run_error, obwohl der
@@ -384,7 +474,11 @@ def test_code_review_ausfall_nennt_anbieter_ursache(werk):
     aufrufe = []
 
     def runner(root, argv):
-        if root == repo and "add-ausfall" in argv:
+        if "add-ausfall" in argv:
+            # Vertrag 4: Akten-Prozess behaelt den Aufrufer-CWD; repo ist
+            # das Werkstueck, nicht mehr der Lauf-Ort des Akten-Schreibers.
+            assert Path(root) == Path.cwd()
+            assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
             aufrufe.append(argv)
             return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md",
                                    stderr="")
@@ -654,7 +748,9 @@ def test_fremder_pflichtpruefer_ausfall_hat_wahren_bericht_und_aktenstatus(
     aufrufe = []
 
     def runner(root, argv):
-        assert root == repo
+        # #6053 Vertrag 4 neu: Schalter bindet Steuerbaum, CWD den Aufrufer.
+        assert root == Path.cwd()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
         assert "add-ausfall" in argv
         assert argv[argv.index("--modell") + 1] == finding["model"]
         beleg = repo / argv[argv.index("--beleg") + 1]

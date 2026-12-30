@@ -47,20 +47,45 @@ def welt(tmp_path, monkeypatch):
 
     def anfrage(methode, pfad, params):
         assert methode == "GET" and pfad == "/api/public/v2/observations"
-        assert params["fields"] == "core,model,usage" and params["limit"] == 1000
-        # W13 E5a: disjunkte Zusatzabfragen fuer Claude bei fremden Anbietern.
-        assert params['filter'] in (nc.FILTER, *nc.ZUSATZ_FILTER)
+        filters = json.loads(params['filter'])
+        nachfrage = any(f['column'] == 'metadata' for f in filters)
+        if nachfrage:
+            cli = next(f['value'] for f in filters if f['column'] == 'metadata')
+            assert cli in ('pi', 'opencode')
+            assert filters == [
+                {'type': 'string', 'column': 'name', 'operator': '=', 'value': 'cli_adapter.verbrauch'},
+                {'type': 'stringObject', 'column': 'metadata', 'key': 'ks_verbrauch_cli',
+                 'operator': '=', 'value': cli}]
+            assert params['fields'] in ('core', 'core,metadata')
+            assert params['limit'] == (250 if params['fields'] == 'core,metadata' else 1000)
+        else:
+            assert params['fields'] == 'core,basic,model,usage' and params['limit'] == 1000
+            # W13 E5a: disjunkte Zusatzabfragen fuer Claude bei fremden Anbietern.
+            assert params['filter'] in (nc.FILTER, *nc.ZUSATZ_FILTER)
         start = datetime.fromisoformat(params["fromStartTime"])
         stop = datetime.fromisoformat(params["toStartTime"])
         assert start.utcoffset() == timedelta(0) and stop - start == TAG
         aufrufe.append(deepcopy(params))
-        antwort = daten.get((start.date(), params.get("cursor")), {"data": [], "meta": {}})
+        schluessel = ((start.date(), cli, params.get('cursor')) if nachfrage else
+                      (start.date(), params.get('cursor')))
+        antwort = daten.get(schluessel, daten.get((start.date(), params.get('cursor')),
+                                                {'data': [], 'meta': {}}))
         if isinstance(antwort, Exception):
             raise antwort
         antwort = deepcopy(antwort)
         if isinstance(antwort, dict) and isinstance(antwort.get('data'), list):
             # W13 E5a2: API filtert providedModelName, nicht den abweichenden model-Wert.
-            for f in json.loads(params['filter']):
+            if nachfrage:
+                antwort['data'] = [r for r in antwort['data'] if
+                    r.get('name') == 'cli_adapter.verbrauch' and
+                    r.get('metadata', {}).get('ks_verbrauch_cli') == cli]
+                antwort['data'] = [{k: v for k, v in r.items() if k == 'id' or
+                    (params['fields'] == 'core,metadata' and k == 'metadata')}
+                    for r in antwort['data']]
+            else:
+                antwort['data'] = [{k: v for k, v in r.items() if k != 'metadata'}
+                                   if isinstance(r, dict) else r for r in antwort['data']]
+            for f in filters:
                 if f['column'] != 'providedModelName':
                     continue
                 op, value = f['operator'], f['value']
@@ -850,6 +875,256 @@ def test_nichtclaude_ohne_preis_und_zuordnung(welt):
 
 # Naechster: test_taeglich_echter_ablauf_alle_namen_und_zweite_runde;
 # nur neu: genau ein UTC-Tagesversuch, persistierter Rueckfall ohne Datumserfindung.
+# E8b-6: Aenderungen in den sieben Brief-Dateien. Abhaengigkeiten:
+# Tagesablage -> Nicht-Claude-Leser -> Realkosten-Quelle -> optionales Schema
+# -> Kacheln/Detailseiten; Preiskatalog und spuren_backend nur lesen.
+# Andere Schreibstellen: leer. Alle neuen Testwerte sind erfunden.
+def adapter(kennung, cli='pi', *, name='cli_adapter.verbrauch', details=None, **usage):
+    metadata = {'ks_verbrauch_cli': cli}
+    if details is not None:
+        metadata['attributes.gen_ai.usage.input_token_details'] = details
+    return dict(zeile(**usage), id=kennung, name=name, metadata=metadata)
+
+
+def stufenpreis(welt):
+    p = preis()
+    p['stufen'].append({'bedingung': {'value': 272_000}, 'preise': {
+        'eingabe': 4, 'ausgabe': 20, 'cache_lesen': .2, 'cache_schreiben_5m': 5}})
+    welt.katalog[MODELL] = p
+
+
+def nachfragen(welt):
+    return [p for p in welt.aufrufe if p['fields'] in ('core', 'core,metadata')]
+
+
+@pytest.mark.parametrize('obere_stufe', ['vollstaendig', 'unbekannt', 'billiger'])
+def test_w16_lauf_summe_grundtarif(welt, obere_stufe):
+    # Nachbar: token_arten_und_kontextstufe; dort kein Adapter-/CLI-Merkmal.
+    stufenpreis(welt)
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [adapter('summe', input=5 * MIO, input_cached_tokens=0)])
+    aus = welt.lauf()
+    w = aus['tage'][tag][MODELL]
+    assert w['usd'] == 10
+    assert w['aufschlag_offen_usd'] == 10
+    assert w['cache_fehlt'] == 0
+    assert len(nachfragen(welt)) == 1 and nachfragen(welt)[0]['fields'] == 'core'
+    welt.leer()
+    welt.setze(tag, [adapter('klein', input=272_000, input_cached_tokens=0)])
+    w = welt.lauf()['tage'][tag][MODELL]
+    assert w['usd'] == pytest.approx(.544) and w['aufschlag_offen_usd'] == 0
+    assert not nachfragen(welt)
+    if obere_stufe != 'vollstaendig':
+        welt.leer()
+        stufenpreis(welt)
+        oben = welt.katalog[MODELL]['stufen'][1]['preise']
+        if obere_stufe == 'unbekannt':
+            del oben['cache_schreiben_5m']
+        else:
+            oben.update(eingabe=1, cache_schreiben_5m=1)
+        welt.setze(tag, [adapter('rand', input=300_000, input_cached_tokens=0,
+                                input_cache_creation=100_000)])
+        aus = welt.lauf()
+        assert aus['lesbar'] and aus['hinweis'] == ''
+        w = aus['tage'][tag][MODELL]
+        assert w['usd'] == pytest.approx(.85)
+        assert w['aufschlag_offen_usd'] == 0
+        assert w['aufschlag_unbekannt'] == int(obere_stufe == 'unbekannt')
+        gespeichert = az.lies(ABLAGE)['tage'][tag.isoformat()]['modelle'][MODELL]
+        assert gespeichert == w
+        # Wiederlesen der Ablage darf den neuen Zaehler nicht verwerfen.
+        assert welt.lauf()['tage'][tag][MODELL] == w
+
+
+@pytest.mark.parametrize('name,cli', [('cli_adapter.verbrauch', 'opencode'),
+                                    ('opencode.llm', 'opencode'),
+                                    ('cli_adapter.verbrauch', 'neue-quelle')])
+def test_w16_einzelaufruf_behaelt_stufe(welt, name, cli):
+    # Nachbar: lauf_summe_grundtarif; nur hier gleicher Name, andere Quelle/Plugin.
+    stufenpreis(welt)
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [adapter('einzeln', cli, name=name, input=300_000, input_cached_tokens=0)])
+    w = welt.lauf()['tage'][tag][MODELL]
+    assert w['usd'] == pytest.approx(1.2)
+    assert w['aufschlag_offen_usd'] == 0 and w['cache_fehlt'] == 0
+    assert len(nachfragen(welt)) == (1 if name == 'cli_adapter.verbrauch' else 0)
+
+
+def test_w16_cache_aus_metadaten(welt):
+    # Nachbar: e4c_token_alias; hier Nachlese, IDs und mehrere Metadaten-Seiten.
+    tag = JETZT.date() - TAG
+    details = "{'cache_read': 600000, 'cache_creation': 100000}"
+    pi = adapter('pi', input=MIO, details=details)
+    oc = adapter('oc', 'opencode', input=MIO,
+                 details="{'cache_read': 400000, 'cache_creation': 200000}")
+    oc2 = adapter('oc2', 'opencode', input=MIO,
+                  details="{'cache_read': 200000, 'cache_creation': 300000}")
+    welt.setze(tag, [pi, oc], folge='weiter')
+    welt.setze(tag, [oc2], cursor='weiter')
+    # Andere Reihenfolge/Seitengrenze beim Nachlesen: nur id ordnet richtig zu.
+    welt.daten[(tag, 'opencode', None)] = {'data': [oc2], 'meta': {'cursor': 'metadata-weiter'}}
+    welt.daten[(tag, 'opencode', 'metadata-weiter')] = {
+        'data': [adapter('nicht-in-hauptabfrage', 'opencode', details=details), oc], 'meta': {}}
+    aus = welt.lauf()
+    w = aus['tage'][tag][MODELL]
+    assert w['tokens'] == 3 * MIO and w['beobachtungen'] == 3
+    assert w['usd'] == pytest.approx(.91 + 1.34 + 1.77)
+    assert w['cache_fehlt'] == 0
+    assert nachfragen(welt) and all(p['fields'] == 'core,metadata' and p['limit'] == 250
+                                  for p in nachfragen(welt))
+    assert {p.get('cursor') for p in nachfragen(welt)} == {None, 'weiter', 'metadata-weiter'}
+    welt.leer()
+    welt.setze(tag, [adapter('pi', input=300_000, input_cached_tokens=600_000,
+                            input_cache_creation=100_000)])
+    welt.daten.pop((tag, 'weiter'))
+    assert welt.lauf()['tage'][tag][MODELL]['usd'] == pytest.approx(.91)
+    assert not nachfragen(welt)
+    # Nur pi mit fehlendem Cache: keine opencode-Nachfrage.
+    welt.leer()
+    welt.setze(tag, [pi])
+    assert welt.lauf()['tage'][tag][MODELL]['cache_fehlt'] == 0
+    assert len(nachfragen(welt)) == 1
+    assert json.loads(nachfragen(welt)[0]['filter'])[-1]['value'] == 'pi'
+
+
+@pytest.mark.parametrize('details', [None, 'kaputt', '{}',
+    "{'cache_read': True, 'cache_creation': 0}",
+    "{'cache_read': -1, 'cache_creation': 0}",
+    "{'cache_read': 1.5, 'cache_creation': 0}",
+    "{'cache_read': 1000001, 'cache_creation': 0}"])
+def test_w16_cache_angabe_fehlt(welt, details):
+    # Nachbar: e4e_token_angabe_fehlt; hier bekannte Menge ohne Cache-Aufteilung.
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [adapter('fehlt', input=MIO, details=details)])
+    w = welt.lauf()['tage'][tag][MODELL]
+    assert w['usd'] == 2 and w['tokens'] == MIO and w['cache_fehlt'] == 1
+    assert len(nachfragen(welt)) == 1
+    assert json.loads(nachfragen(welt)[0]['filter'])[-1]['value'] == 'pi'
+
+
+@pytest.mark.parametrize('agy_preis', [False, True])
+def test_w16_cache_kein_fehlalarm(welt, agy_preis):
+    # Nachbar: nichtclaude_ohne_preis_und_zuordnung; hier Nachfrage-Vermeidung.
+    tag = JETZT.date() - TAG
+    agy = 'agy/test'
+    if agy_preis:
+        welt.katalog[agy] = preis()
+    welt.setze(tag, [dict(adapter('agy'), model=agy),
+                    adapter('null', input_cached_tokens=0),
+                    dict(adapter('ohne-menge'), usageDetails={})])
+    aus = welt.lauf()
+    assert all(w['cache_fehlt'] == 0 for w in aus['tage'][tag].values())
+    assert not nachfragen(welt)
+    assert aus['tage'][tag][MODELL]['ohne_menge'] == 1
+
+
+@pytest.mark.parametrize('fehler', ['budget', 'http', 'nachfrage', 'cursor',
+                                   'heute-alt', 'heute-budget', 'nur-heute'])
+def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
+    # Nachbar: e5f_fertiger_tag_ueberlebt_fehler; hier fehlende Rechnungsmarke.
+    tag = JETZT.date() - 3 * TAG
+    welt.setze(tag, [zeile()])
+    welt.lauf()
+    def alt(z):
+        z['tage'][tag.isoformat()].pop('rechnung', None)
+        return z
+    az.aendere(ABLAGE, alt)
+    vorher = deepcopy(az.lies(ABLAGE)['tage'][tag.isoformat()])
+    original = sb._anfrage
+    clock = [0]
+    welt.setze(tag, [adapter('pi', details="{'cache_read': 500000, 'cache_creation': 0}")])
+    def anfrage(methode, pfad, params):
+        trifft = params['fromStartTime'].startswith(tag.isoformat())
+        if fehler in ('heute-alt', 'heute-budget', 'nur-heute'):
+            if params['fromStartTime'].startswith(JETZT.date().isoformat()):
+                raise sb.SpurenBackendFehler('Fixture heute')
+            if trifft and fehler == 'heute-alt':
+                raise sb.SpurenBackendFehler('Fixture alter Tag')
+            if trifft and fehler == 'heute-budget':
+                clock[0] = 100
+        if trifft and fehler == 'budget':
+            clock[0] = 100
+        if trifft and (fehler == 'http' or (fehler == 'nachfrage' and params['fields'] == 'core,metadata')):
+            raise sb.SpurenBackendFehler('Fixture')
+        if trifft and fehler == 'cursor' and params['fields'] == 'core,metadata':
+            return {'data': [{'id': 'pi', 'metadata': {}}], 'meta': {'cursor': 'wiederholt'}}
+        return original(methode, pfad, params)
+    monkeypatch.setattr(sb, '_anfrage', anfrage)
+    aus = welt.lauf(ende=100, uhr=lambda: clock[0])
+    if fehler == 'nur-heute':
+        assert aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
+        assert aus['hinweis'] == 'heute nicht abrufbar'
+    else:
+        assert aus['tage'][tag][MODELL]['usd'] == 2
+        assert aus['hinweis'] == ('heute nicht abrufbar · ältere Tage nicht abrufbar'
+                                 if fehler.startswith('heute-') else 'ältere Tage nicht abrufbar')
+        assert az.lies(ABLAGE)['tage'][tag.isoformat()] == vorher
+    monkeypatch.setattr(sb, '_anfrage', original)
+    aus = welt.lauf()
+    assert aus['hinweis'] == '' and aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
+    assert az.lies(ABLAGE)['tage'][tag.isoformat()]['rechnung'] == 2
+
+
+@pytest.mark.parametrize('marke', [None, 1])
+def test_w16_neurechnen_einmal(welt, monkeypatch, marke):
+    # Nachbar: e5d_juengste_tage_zuerst; hier persistierte Migration nach Abbruch.
+    welt.lauf()
+    def alt(z):
+        for d in z['tage'].values():
+            if marke is None:
+                d.pop('rechnung', None)
+            else:
+                d['rechnung'] = marke
+        return z
+    az.aendere(ABLAGE, alt)
+    original = sb._anfrage
+    clock = [0]
+    def anfrage(methode, pfad, params):
+        if params['fromStartTime'].startswith((JETZT.date() - 3 * TAG).isoformat()):
+            clock[0] = 100
+        return original(methode, pfad, params)
+    monkeypatch.setattr(sb, '_anfrage', anfrage)
+    assert welt.lauf(ende=100, uhr=lambda: clock[0])['hinweis'] == 'ältere Tage nicht abrufbar'
+    stand = az.lies(ABLAGE)
+    assert sum(d.get('rechnung') == 2 for d in stand['tage'].values()) == 3
+    monkeypatch.setattr(sb, '_anfrage', original)
+    welt.aufrufe.clear()
+    assert welt.lauf()['hinweis'] == ''
+    gelesen = {datetime.fromisoformat(p['fromStartTime']).date() for p in welt.aufrufe}
+    assert JETZT.date() - 2 * TAG not in gelesen
+    assert JETZT.date() - 3 * TAG in gelesen
+    welt.aufrufe.clear()
+    welt.lauf()
+    assert {datetime.fromisoformat(p['fromStartTime']).date() for p in welt.aufrufe} == {
+        JETZT.date(), JETZT.date() - TAG}
+
+
+def test_w16_ablage_neue_felder(welt):
+    # Nachbar: e5a_kaputte_ablage_neu_aufbauen; hier additive Typpruefung.
+    welt.lauf()
+    nc = welt.modul
+    alt = deepcopy(az.lies(ABLAGE))
+    tag = (JETZT.date() - 3 * TAG).isoformat()
+    alt['tage'][tag].pop('rechnung', None)
+    for w in alt['tage'][tag]['modelle'].values():
+        w.pop('cache_fehlt', None)
+        w.pop('aufschlag_offen_usd', None)
+        w.pop('aufschlag_unbekannt', None)
+    assert nc._ablage_pruefen({'schema': az.SCHEMA, 'eintraege': alt}) == alt
+    for feld, werte in [('rechnung', [True, -1, '2', None]),
+                        ('cache_fehlt', [True, -1, 1.2, '1']),
+                        ('aufschlag_unbekannt', [True, -1, 1.2, '1']),
+                        ('aufschlag_offen_usd', [True, -1, float('nan'), '1'])]:
+        for wert in werte:
+            kaputt = deepcopy(alt)
+            ziel = (kaputt['tage'][tag] if feld == 'rechnung' else
+                    kaputt['tage'][tag]['modelle'].setdefault(MODELL, dict(
+                        usd=2, tokens=MIO, beobachtungen=1, ohne_preis=0, anbieter='ChatGPT/Codex')))
+            ziel[feld] = wert
+            with pytest.raises(nc.FormatFehler):
+                nc._ablage_pruefen({'schema': az.SCHEMA, 'eintraege': kaputt})
+
+
 def test_nichtclaude_preise_einmal_am_tag(welt):
     tag = JETZT.date() - TAG
     welt.setze(tag, [zeile()])

@@ -84,7 +84,9 @@ Exit-Vertrag (eindeutig, argparse-Usage-2 frei gelassen wie im cli_adapter):
   6 = gewaehlter CLI-Zweig darf nicht schreiben (EX_UNFAEHIG)
   7 = belegtes Kontingent-Ende (EX_KONTINGENT, W-KONT-4-INTEG): der Adapter
       meldet ein leeres Konto (geurteilt von gegencheck.ist_wechsel_fall) —
-      eine Infra-Lage, kein Bau-Fehler. Denselben Code traegt eine belegte
+      eine Infra-Lage, kein Bau-Fehler. Auch eine belegte Gleichzeitigkeits-
+      Bremse traegt Exit 7, ohne ein leeres Konto zu bedeuten; sie wird kurz
+      gemerkt und bleibt letzter Ausweg. Denselben Code traegt eine belegte
       voruebergehende Anbieter-Stoerung (#5871; Meldung "ANBIETER-STOERUNG",
       keine Konto-Sperre, mit --modellwahl zieht sie ebenfalls weiter).
       Ein leerer Kandidaten-Pool bleibt
@@ -1082,10 +1084,14 @@ HINWEIS_VORGAENGER_UEBERSCHRIFT = "## HINWEIS — Vorgaenger am leeren Konto abg
 
 
 class _Vorgaenger(list):
-    """Vorgaenger-Paare eines Aufrufs; `stoerung` = mindestens einer endete an
-    einer Anbieter-Stoerung (#5871), nur fuer den Wortlaut der Meldungen."""
+    """Vorgaenger-Paare; Ursachen-Merkmale nur fuer den Meldungs-Wortlaut.
+
+    `gebremst`, `stoerung` und `leer` kennzeichnen auch gemischte Folgen.
+    """
 
     stoerung = False
+    gebremst = False
+    leer = False
 
 
 def _bau_konto(cli, model):
@@ -1134,8 +1140,8 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     Korrektur F4 Punkt 2) — "\\n\\n" + Block, ohne Schluss-Umbruch; er steht
     zwischen Auftrag und Format-Anweisung.
 
-    `vorgaenger`: die (cli, model)-Paare, die fuer diesen Auftrag am leeren
-    Konto endeten, in Lauf-Reihenfolge (vorne ggf. das per `--bau-ausschluss
+    `vorgaenger`: die (cli, model)-Paare, die fuer diesen Auftrag an Bremse,
+    Stoerung oder leerem Konto endeten, in Lauf-Reihenfolge (vorne ggf. das per `--bau-ausschluss
     konto=...` uebergebene Paar). Die Pfadliste wird je Zug frisch bestimmt
     (`_git_pfade`), ungekuerzt; nicht bestimmbar -> Zeile "(Pfadliste nicht
     bestimmbar)", leer -> "(git meldet keine veraenderten Pfade)".
@@ -1147,7 +1153,10 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     Hilfe ohne Gewaehr (sie kann unvollstaendig sein oder fehlen, z. B. fuer
     ignorierte Orte oder ausserhalb eines Repos)."""
     pfade = _git_pfade(out_dir)
-    if getattr(vorgaenger, "stoerung", False):
+    if getattr(vorgaenger, "gebremst", False):
+        ueberschrift = "## HINWEIS — Vorgaenger abgebrochen (Gleichzeitigkeits-Bremse)"
+        anlass = "an " + _anlass_weitergezogen(vorgaenger)
+    elif getattr(vorgaenger, "stoerung", False):
         ueberschrift = "## HINWEIS — Vorgaenger abgebrochen (Anbieter-Stoerung)"
         anlass = "an Anbieter-Stoerung oder leerem Konto"
     else:
@@ -1171,11 +1180,23 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     return "\n\n" + "\n".join(zeilen)
 
 
+def _anlass_weitergezogen(vorgaenger):
+    """Nur belegte Ursachen nennen; alte Listen bleiben Leer-Vorgaenger."""
+    if getattr(vorgaenger, "gebremst", False):
+        anlaesse = ["Gleichzeitigkeits-Bremse"]
+        if vorgaenger.stoerung:
+            anlaesse.append("Anbieter-Stoerung")
+        if vorgaenger.leer:
+            anlaesse.append("leerem Konto")
+        return " oder ".join(anlaesse)
+    return ("Anbieter-Stoerung" if getattr(vorgaenger, "stoerung", False)
+            else "leerem Konto")
+
+
 def _vermerk_weitergezogen(vorgaenger):
     """Der eine Vermerk-Wortlaut fuer Abschluss-Zeile und Ausfall-Akte."""
-    anlass = ("Anbieter-Stoerung" if getattr(vorgaenger, "stoerung", False)
-              else "leerem Konto")
-    return "nach %s weitergezogen, %d Vorgaenger" % (anlass, len(vorgaenger))
+    return "nach %s weitergezogen, %d Vorgaenger" % (
+        _anlass_weitergezogen(vorgaenger), len(vorgaenger))
 
 
 def _mit_vermerk(grund, vorgaenger):
@@ -1649,7 +1670,7 @@ def _bau_karte(melder=None):
 
 
 def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
-                       benutzt=None, wahl_info=None):
+                       benutzt=None, wahl_info=None, gebremste_konten=None):
     """Ein Stand vor zieh(), eine Wahl darunter; kein eigener Modell-Filter.
 
     Ausschluss (art, cli, model): `modell` sperrt alle Zugaenge der Basis,
@@ -1982,16 +2003,18 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
 
     Vertrag (Bauplan SYS-KONTINGENT-ROBUST-01, "Vertrag der Schleife"):
     1. Geltung nur hier; der feste Weg laeuft unveraendert durch
-       _cmd_build_impl (ein Lauf, Exit 7 bei leerem Konto).
-    2. Ausloesser ist allein das belegte Kontingent-Ende (_ist_kontingent_ende,
-       beide Exit-7-Wege) — IMMER, auch wenn der Vorgaenger schon etwas
+       _cmd_build_impl (ein Lauf, Exit 7 bei leerem Konto oder Bremse).
+    2. Ausloesser ist das belegte Kontingent-Ende oder die Gleichzeitigkeits-
+       Bremse (_ist_kontingent_ende, beide Exit-7-Wege) — IMMER, auch wenn der Vorgaenger schon etwas
        geschrieben hat (Korrektur F4, Hans-Entscheid 2026-10-07); kein Halt
        wegen Arbeitsstand, keine Zahl-Grenze.
     3. Eigenes Gedaechnis je Aufruf: `leere_konten` (Schluessel
        `gegencheck.konto`) und `benutzt` (Paare, Sicherung fuer fehlenden
        Konto-Schluessel) — gefuellt vom weiten Signal, UNABHAENGIG davon, ob
        die Konto-Sperre geschrieben werden konnte; keine Zahl-Grenze, das Ende
-       kommt aus dem endlichen Pool.
+       kommt aus dem endlichen Pool. Eine Bremse fuellt nur `benutzt` und
+       `gebremste_konten`, nicht `leere_konten`; andere Modelle desselben
+       Kontos bleiben als letzter Ausweg waehlbar.
     4. Je Zug: Konto-Sperre und Ausfall-Zeile wie heute (in _cmd_build_inner),
        EINE Wechsel-Zeile hier, Wahl-Bericht mit dem jeweils NEU gezogenen Paar
        atomar ueberschrieben, alle Riegel/Pruefungen fuer JEDES Paar
@@ -2002,19 +2025,28 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
        leer gefundenen Konten und die Zahl der Laeufe.
     6. Laut statt still (Korrektur F4): `vorgaenger` = das per
        `--bau-ausschluss konto=CLI:MODELL` uebergebene Paar (der Aufrufer sagt
-       damit: dieser Zugang lief eben leer; Art `modell` zaehlt NICHT) und
+       damit: dieser Zugang lief eben leer oder ist laut Merker nur gebremst;
+       Art `modell` zaehlt NICHT) und
        danach die in DIESEM Aufruf leer gelaufenen Paare, in Lauf-Reihenfolge.
        Jeder Zug mit mindestens einem Vorgaenger bekommt den Hinweis-Block
        (_hinweis_vorgaenger) in den Auftrag und den Vermerk in seine
        Ausfall-Akten-Zeilen; bei JEDEM Ausgang dieser Funktion steht, wenn es
        Vorgaenger gibt, die Zeile "nach leerem Konto weitergezogen, n
-       Vorgaenger" auf stderr.
+       Vorgaenger" auf stderr; bei einer Bremse nennen Hinweis, Abschluss und
+       Akten-Vermerk stattdessen die Gleichzeitigkeits-Bremse.
     """
     leere_konten = set()
     benutzt = set()
     vorgaenger = _Vorgaenger()
     if ausschluss is not None and ausschluss[0] == AUSSCHLUSS_ART_KONTO:
+        import pruefer_rotation
+        import gegencheck
         vorgaenger.append((ausschluss[1], ausschluss[2]))
+        konto = gegencheck.konto(ausschluss[2], cli=ausschluss[1])
+        if konto in pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren()):
+            vorgaenger.gebremst = True
+        else:
+            vorgaenger.leer = True
     try:
         return _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten,
                                  benutzt, vorgaenger, bericht_args=args)
@@ -2036,6 +2068,7 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
     laeufe = 0
     leer_gemeldet = False
     gestoert = []
+    gebremste_konten = set()
     stoerung_zuletzt = False
     while True:
         wahl_info = {}
@@ -2043,7 +2076,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             gewaehlt = _waehle_bau_modell(
                 ausschluss=ausschluss,
                 leere_konten=leere_konten or None,
-                benutzt=benutzt or None, wahl_info=wahl_info)
+                benutzt=benutzt or None, wahl_info=wahl_info,
+                gebremste_konten=gebremste_konten or None)
         except Exception as exc:  # noqa: BLE001 — fail-closed statt roher Traceback
             # Daten-Drift Handliste<->Registry (modellkarte.ModellkarteError) oder
             # ein anderer Ausfall beim Aufloesen des Bau-Modells schlug bisher als
@@ -2065,8 +2099,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                     sys.stderr.write(fehler)
             sys.stderr.write(
                 "FEHLER: --modellwahl %s — kein bau-faehiges Modell frei (Pool "
-                "leer, nichts mit Bau-Freigabe oder alle geeigneten Konten "
-                "kontingent-gesperrt) -> nichts gebaut, kein Modell-Lauf "
+                "leer, alle Paare bereits benutzt, nichts mit Bau-Freigabe oder "
+                "alle geeigneten Konten kontingent-gesperrt) -> nichts gebaut, kein Modell-Lauf "
                 "(fail-closed).\n" % args.modellwahl)
             if leer_gemeldet:
                 sys.stderr.write(
@@ -2118,10 +2152,9 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                         setattr(bericht_args, name, getattr(args, name))
         if ergebnis != EX_KONTINGENT:
             return ergebnis
-        # Belegtes Kontingent-Ende -> IMMER weiterziehen (F4): Konto des
-        # gelaufenen Paars in die Liste — UNABHAENGIG davon, ob die Sperre
-        # geschrieben werden konnte (die steht in _cmd_build_inner) —, Paar in
-        # benutzt und als Vorgaenger vermerkt, EINE Zeile je Wechsel, neu ziehen.
+        # Belegtes Kontingent-Ende/Bremse -> IMMER weiterziehen (F4): Paar in
+        # benutzt und als Vorgaenger vermerkt. Nur echte Leer-Meldungen sperren
+        # das Konto hart; Bremsen bleiben weich, auch ohne schreibbaren Merker.
         paar = (args.cli, args.model)
         benutzt.add(paar)
         vorgaenger.append(paar)
@@ -2135,8 +2168,18 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                 "-> im selben Aufruf neu ziehen.\n" % paar)
             continue
         kg = kontext["konto"]
+        if kontext.get("gebremst"):
+            vorgaenger.gebremst = True
+            if kg:
+                gebremste_konten.add(kg)
+            sys.stderr.write(
+                "[build:modellwahl] WECHSEL: %s/%s faellt aus (Konto %s gleichzeitig "
+                "gebremst) -> im selben Aufruf neu ziehen.\n"
+                % (paar[0], paar[1], kg or "?"))
+            continue
         if kg:
             leere_konten.add(kg)
+        vorgaenger.leer = True
         leer_gemeldet = True
         sys.stderr.write(
             "[build:modellwahl] WECHSEL: %s/%s faellt aus (Konto %s leer: %s) "
@@ -2453,11 +2496,17 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         ja, kgrund = _ist_kontingent_ende(res)
         if ja:
             _merke_bau_kontingent(res)
+            import gegencheck                                # noqa: PLC0415
+            gebremst = gegencheck.ist_gleichzeitig_bremse(res)
+            ende = "Bremse-Ende" if gebremst else "Kontingent-Ende"
+            konto_text = ("das Konto ist gleichzeitig gebremst"
+                          if gebremst else "das Konto ist leer")
             sys.stderr.write(
-                "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
-                "geschrieben; das Konto ist leer, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto"))
-            _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
+                "%s (Exit %d): %s -> build.py hat nichts "
+                "geschrieben; %s, kein Bau-Fehler.\n"
+                % (ende.upper(), EX_KONTINGENT,
+                   kgrund or "Adapter meldet leeres Konto", konto_text))
+            _melde_sicherung(res.get("raw_output"), ende, args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(
                 res, args, set_id,
@@ -2466,6 +2515,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             if kontext is not None:
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
+                kontext["gebremst"] = gegencheck.ist_gleichzeitig_bremse(res)
             return EX_KONTINGENT
         ja, sgrund = _ist_stoerungs_ende(res, args.cli)
         if ja:
@@ -2513,11 +2563,17 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         ja, kgrund = _ist_kontingent_ende(res)
         if ja:
             _merke_bau_kontingent(res)
+            import gegencheck                                # noqa: PLC0415
+            gebremst = gegencheck.ist_gleichzeitig_bremse(res)
+            ende = "Bremse-Ende" if gebremst else "Kontingent-Ende"
+            konto_text = ("das Konto ist gleichzeitig gebremst"
+                          if gebremst else "das Konto ist leer")
             sys.stderr.write(
-                "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
-                "geschrieben; das Konto ist leer, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto"))
-            _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
+                "%s (Exit %d): %s -> build.py hat nichts "
+                "geschrieben; %s, kein Bau-Fehler.\n"
+                % (ende.upper(), EX_KONTINGENT,
+                   kgrund or "Adapter meldet leeres Konto", konto_text))
+            _melde_sicherung(res.get("raw_output"), ende, args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(
                 res, args, set_id,
@@ -2527,6 +2583,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             if kontext is not None:
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
+                kontext["gebremst"] = gegencheck.ist_gleichzeitig_bremse(res)
             return EX_KONTINGENT
         ja, sgrund = _ist_stoerungs_ende(res, args.cli)
         if ja:

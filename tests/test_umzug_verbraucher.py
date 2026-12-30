@@ -395,11 +395,13 @@ def test_abgleich_nach_umbenennen_und_fremd_grenze(ort, tmp_path):
     fremd = repo(ort / "Bau_System.fremd" / "spiel" / "_haupt")
     baum(fremd, ort / "woanders" / "9102")
     vorlagen = ordner(tmp_path, "vorlagen", "docs", "worker")
+    shutil.copytree(REPO / 'tests/fixtures/worker_vorlagen/docs/worker', vorlagen, dirs_exist_ok=True)
     (vorlagen / "zeitplan.json").write_text('{"ordner": "<Hauptordner>"}', encoding="utf-8")
     assert oa.aufgaben_dateien(str(tmp_path / "vorlagen"), str(ort))["aufgaben/zeitplan.json"] == (
         '{"ordner": "%s/kalter-stern/_haupt"}' % ort.as_posix())
 
-    p = oa.plane(str(ort), str(REPO), alt=[], codex_datei=str(tmp_path / "hooks.json"))
+    p = oa.plane(str(ort), str(REPO), alt=[], codex_datei=str(tmp_path / "hooks.json"),
+                 vorlagen_repo=REPO / 'tests/fixtures/worker_vorlagen')
     ziele = [os.path.normcase(os.path.realpath(o)) for o, _h in p.git_ziele]
     assert os.path.normcase(os.path.realpath(klon)) in ziele
     abw = oa.abweichungen(p, str(tmp_path / "ziel"), str(ort), [])[0]
@@ -545,7 +547,8 @@ def test_abgleich_nennt_neue_ticket_ordner(ort, tmp_path):
     klon = repo(ort / "Bau_System.fremd" / "ks-bau" / "_haupt")     # Grundkopie noch am alten Ort
     neu = baum(klon, ort / "ks-bau" / "9102")
     ordner(ort, "ks-bau", "notiz", ".git")
-    p = oa.plane(str(ort), str(REPO), alt=[], codex_datei=str(tmp_path / "hooks.json"))
+    p = oa.plane(str(ort), str(REPO), alt=[], codex_datei=str(tmp_path / "hooks.json"),
+                 vorlagen_repo=REPO / 'tests/fixtures/worker_vorlagen')
     text = p.dateien["orca/orca_befehle.ps1"]
     assert 'setup-existing-folder --project $FremdProjektId --host local --path "%s"' % oa.ort_win(str(neu)) in text
     assert "notiz" not in text
@@ -647,9 +650,12 @@ def test_abgleich_befehl_nennt_ort_fuer_umbenannte_papier_grundkopie(ort, monkey
     ordner(haupt, "scripts", "githooks")                     # wie im echten Hauptordner
     monkeypatch.delenv("KS_SYSTEM_ORT")
     codex = str(tmp_path / "hooks.json")
-    plan = oa.plane(str(ort), str(REPO), alt=[], codex_datei=codex)
+    vorlagen = REPO / 'tests/fixtures/worker_vorlagen'
+    plan = oa.plane(str(ort), str(REPO), alt=[], codex_datei=codex, vorlagen_repo=vorlagen)
+    # Nur die Vorlagen kommen aus der Kunst-Werkstatt, der Code-Ort bleibt REPO.
+    monkeypatch.setattr(oa.worker_werte, 'werkstatt_wurzel', lambda: vorlagen)
     capsys.readouterr()
-    oa.main(["pruefen", "--ort", str(ort), "--repo", str(REPO), "--alt-ort", str(tmp_path / "frueher"),
+    oa.main(["pruefen", "--ort", str(ort), "--alt-ort", str(tmp_path / "frueher"),
              "--ziel", str(tmp_path / "ziel"), "--codex-datei", codex, "--json"])
     ausgabe = json.loads(capsys.readouterr().out)
     for handgriffe in (plan.handgriffe, ausgabe["handgriffe"]):
@@ -781,7 +787,10 @@ def test_unlesbarer_zweiter_ort_gilt_nirgends_als_fehlend(ort, monkeypatch, caps
         scheitert(papier, w.WurzelFehler, lambda: ts._werkstuecke("7"))
     else:
         eintraege = [{"nr": "7", "marken": [], "ebene": 2, "vorschlag": "-", "blocker": "-", "zustand": "CLOSED"}]
-        scheitert(neu, w.WurzelFehler, lambda: ts._angebote_sammeln(eintraege, dach))
+        with monkeypatch.context() as mp:                    # nur dieses Ticket faellt aus, mit Pfad auf stderr
+            sperren(mp, [neu])
+            assert ts._angebote_sammeln(eintraege, dach) == {}
+        assert nennt(capsys.readouterr().err, neu)
 
 
 def test_git_grenze_weitet_nur_die_zwei_ks_grundkopien(ort, monkeypatch):

@@ -1,4 +1,4 @@
-"""KO-2: Ereignisse anhaengen/pruefen/lesen; reine Parser und Journal-Lesung fuer KO-3..6.
+"""KO-2/KO-4a/KO-6: Ereignisse schreiben, pruefen, lesen, Etiketten und lesender Stand.
 
 Abhaengigkeiten: absender_marke (auch direkt von Start-Auftrag und Wecker importiert).
 GitHub: halte_tafel._gh, absender_vormerkung; Sicherheitsgrenze: secret_scan.
@@ -554,17 +554,56 @@ def erstfassung_lesen(kommentar):
         return None
 
 
-def ereignisse_lesen(nr, kommentare=None):
+# Gemeinsamer GraphQL-Leser fuer `ticket_sitzung.py wieder` und den Herzschlag-Kind-Weg (KO-3).
+# comments(last:100): GraphQL-Hoechstwert je Seite, aeltere folgen per Cursor - keine Obergrenze.
+# userContentEdits(last:1): aelteste Fassung (gemessen 2026-12-30 an #5136 und #5477: 7 von 7
+# bearbeiteten Kommentaren mit editedAt = createdAt). graphql_erstfassung() nimmt sie trotzdem nur,
+# wenn sie zeitgleich mit der Anlage ist, sonst lautes "ungueltig oder unbestimmbar".
+GRAPHQL_KOMMENTARE = ("comments(last:100%s){pageInfo{hasPreviousPage startCursor} nodes{databaseId id createdAt "
+                      "updatedAt url body userContentEdits(last:1){nodes{editedAt diff}}}}")
+
+
+def graphql_seiten_abfrage(mit_cursor):
+    """Abfrage fuer genau eine Kommentar-Seite eines Tickets (mit_cursor: die naechst aeltere)."""
+    return ("query($owner:String!,$name:String!,$nr:Int!%s){repository(owner:$owner,name:$name)"
+            "{issue(number:$nr){number %s}}}"
+            % (",$cursor:String!" if mit_cursor else "",
+               GRAPHQL_KOMMENTARE % (",before:$cursor" if mit_cursor else "")))
+
+
+def graphql_seite(issue):
+    """(Kommentare in REST-Form, Cursor fuer aeltere oder None) aus einem GraphQL-Issue."""
+    seite = issue["comments"]
+    komm = [{"id": k["databaseId"], "node_id": k["id"], "body": k["body"] or "", "url": k["url"],
+             "created_at": k["createdAt"], "updated_at": k["updatedAt"],
+             "fassungen": k["userContentEdits"]["nodes"] if k["userContentEdits"] else []}
+            for k in seite["nodes"]]
+    info = seite["pageInfo"]
+    return komm, info["startCursor"] if info["hasPreviousPage"] else None
+
+
+def graphql_erstfassung(k):
+    """Erstfassung aus den geladenen Daten; ohne Beleg (nicht zeitgleich mit der Anlage) None."""
+    for fassung in k["fassungen"]:
+        if isinstance(fassung.get("diff"), str) and fassung.get("editedAt") == k["created_at"]:
+            return fassung["diff"]
+    return None
+
+
+def ereignisse_lesen(nr, kommentare=None, erstfassung=None):
     """Importierbarer Leser, keine Ausgabe/exit. Liste mit Fehlern und Erstfassung.
 
     Auch ungueltige Ereignisse werden geliefert. Duplikat: der fruehere Kommentar gewinnt.
     Ersetzt gilt nur aus gueltigem Text oder gueltiger, belegter Erstfassung.
+    erstfassung: optionaler Leser (Kommentar -> Erstfassung oder None), z. B. aus schon
+    geladenen GraphQL-Daten (KO-3); ohne ihn wie bisher je Kommentar erstfassung_lesen().
     """
     comments = kommentare_lesen(nr) if kommentare is None else kommentare
+    erstfassung = erstfassung_lesen if erstfassung is None else erstfassung
     events, vergeben = [], set()
     for c in comments:
         geaendert = c['updated_at'] != c['created_at']
-        original = erstfassung_lesen(c) if geaendert else None
+        original = erstfassung(c) if geaendert else None
         def ist_ereignis(body):
             return NUMMER.match(body) is not None
         # Auch eine weg-editierte Kopfzeile darf ein belegtes Ereignis nicht verschwinden lassen.
@@ -586,7 +625,7 @@ def ereignisse_lesen(nr, kommentare=None):
             ev['fehler'].append('bearbeitet: aktueller Kommentar ungültig')
             ev['aktuelle_nummer'] = ev['nummer']
             if not geaendert:
-                original = erstfassung_lesen(c)
+                original = erstfassung(c)
             else:
                 # Nur die belegte Erstfassung darf anderen Ereignissen eine Nummer nehmen.
                 ev['nummer'] = None
@@ -925,6 +964,323 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None, zeitlimit=None):
     return lesen
 
 
+# KO-6: Daten holen / reine Ableitung / Darstellung bleiben getrennt.
+def _stand_kinder_lesen(nr):
+    repo = _repo()
+    seiten = _api(['api', f'repos/{repo}/issues/{nr}/sub_issues?per_page={PRO_SEITE}',
+                   '--paginate', '--slurp'])
+    kinder = []
+    try:
+        if not isinstance(seiten, list) or not seiten:
+            raise ValueError('Seiten fehlen')
+        for seite in seiten:
+            if not isinstance(seite, list):
+                raise ValueError('Seite unlesbar')
+            for kind in seite:
+                if (not isinstance(kind, dict) or type(kind['number']) is not int
+                        or kind['number'] <= 0 or kind['state'] not in ('open', 'closed')
+                        or not isinstance(kind['title'], str)
+                        or not isinstance(kind['repository_url'], str)
+                        or not re.fullmatch(r'https://api\.github\.com/repos/[^/]+/[^/]+', kind['repository_url'])):
+                    raise ValueError('Kind unlesbar')
+                if kind['repository_url'].casefold() != ('https://api.github.com/repos/' + repo).casefold():
+                    print(f'Fremdes Kind #{kind["number"]}: {kind["repository_url"]}; ausgelassen', file=sys.stderr)
+                else:
+                    kinder.append(kind)
+    except (KeyError, TypeError, ValueError):
+        raise UmgebungFehler('Kind-Tickets nicht vollständig lesbar') from None
+    return kinder
+
+
+def _stand_abgleich_parsen(text):
+    """Strikte KO-4b-Lesevorgabe; keine Modelle und kein I/O."""
+    from absender_vormerkung import marke_abtrennen
+    body, _ = marke_abtrennen(text.rstrip('\r\n'))
+    lines = body.replace('\r\n', '\n').strip().split('\n')
+    kopf = re.fullmatch(r'## Abgleich zu E([1-9]\d*) · (\d{4}-\d{2}-\d{2})', lines[0])
+    errors, fields = [], {}
+    nummer = None
+    if kopf is None:
+        errors.append('Abgleich-Kopf ungültig')
+    else:
+        nummer = int(kopf[1])
+        try:
+            datetime.strptime(kopf[2], '%Y-%m-%d')
+        except ValueError:
+            errors.append('Abgleich-Datum ungültig')
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        key, sep, value = line.partition(': ')
+        if not sep or key not in ('Modell', 'Gegenstand', 'Urteil', 'Beleg', 'Zustand', 'Abgleich nicht gelaufen'):
+            errors.append('unbekanntes oder fehlerhaftes Abgleich-Feld')
+            continue
+        if key in fields:
+            errors.append('Abgleich-Feld doppelt: ' + key)
+        if not value.strip():
+            errors.append('Abgleich-Feld leer: ' + key)
+        fields[key] = value
+    erwartet = {'Modell', 'Gegenstand', 'Zustand'}
+    erwartet |= {'Abgleich nicht gelaufen'} if 'Abgleich nicht gelaufen' in fields else {'Urteil', 'Beleg'}
+    if set(fields) != erwartet:
+        errors.append('Abgleich-Pflichtfelder fehlen oder widersprechen sich')
+    gegenstand = fields.get('Gegenstand')  # Externe, erst hier validierte Kommentarform.
+    if gegenstand != 'Lesart' and not (isinstance(gegenstand, str) and re.fullmatch(r'Kind #[1-9]\d*', gegenstand)):
+        errors.append('Abgleich-Gegenstand ungültig')
+    urteil = fields.get('Urteil')  # Ohne Lauf gibt es laut Schema kein Urteil.
+    if urteil is not None and (urteil not in ('treu', 'erweitert', 'verkleinert', 'umgedeutet', 'nicht berührt')
+                               or (urteil == 'nicht berührt' and gegenstand == 'Lesart')):
+        errors.append('Abgleich-Urteil ungültig')
+    if fields.get('Zustand') != 'offen':
+        errors.append('Abgleich-Zustand ungültig')
+    return nummer, fields, errors
+
+
+def _stand_ereigniskandidat(text):
+    """Nummernkopf oder beschaedigter Kopf mit Ereignis-Signatur, nie Codebeispiele."""
+    from absender_vormerkung import marke_abtrennen
+    body, _ = marke_abtrennen(text.rstrip('\r\n'))
+    if NUMMER.match(body):
+        return True
+    if not body.lstrip().startswith('## '):
+        return False
+    sichtbar = _ohne_code(body)
+    return (re.search(r'(?:^|\n| · )Hans \(wörtlich\): .+', sichtbar) is not None
+            and re.search(r'(?:\n| · )Fingerabdruck: sha:[^\s]+\s*\Z', sichtbar) is not None)
+
+
+def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
+    """Reine Ableitung: kein Netz, keine Ausgabe, kein exit; Formfehler atomar melden.
+
+    Eingabe: vollstaendige Kommentare und Ergebnis des bestehenden Ereignis-Lesers,
+    dazu validierte direkte Kinder aus demselben Repository. Keine Eingabe mutieren.
+    """
+    listen = ('ereignisse', 'offen', 'abgenommen', 'ungeprueft', 'nicht_beruehrt', 'kinder_ungeprueft',
+              'nicht_pruefbar', 'ungueltig', 'formfehler')
+    erstfassungen = {} if erstfassungen is None else erstfassungen
+    stand = {'vorhaben': nr, **{key: [] for key in listen}}
+    comments = sorted(kommentare, key=lambda c: (c['created_at'], c['id']))
+    positionen = {c['id']: i for i, c in enumerate(comments)}
+    events = {ev['kommentar']: ev for ev in ereignisse}
+    quellen, abgleiche, fehler = [], [], {}
+
+    def formfehler(cid, maengel):
+        eintrag = fehler.setdefault(cid, [])
+        eintrag.extend(m for m in maengel if m not in eintrag)
+
+    def ungueltig(cid, nummer, maengel, massgeblich=False):
+        stand['ungueltig'].append({'kommentar': cid,
+            'id': None if nummer is None else f'E{nummer}',
+            'maengel': list(maengel), 'massgeblich': massgeblich})
+
+    ungeklaert = None
+    for c in comments:
+        cid = c['id']
+        ev = events.get(cid)
+        erste = None if ev is None else ev['massgebliche_erstfassung']
+        geaendert = c['updated_at'] != c['created_at'] or erste is not None
+        text = erstfassungen.get(cid) if geaendert else c['body']
+        if text is None and erste is None:
+            # Ohne Erstfassung beweist auch ein heutiger Kopf weder Nummer noch Gegenstand.
+            ungeklaert = cid
+            ungueltig(cid, None, ['bearbeitet, Erstfassung nicht abrufbar; aktueller Text nicht maßgeblich'])
+            continue
+        if erste is None and re.match(r'## Abgleich zu E\d', text.lstrip()):
+            nummer, fields, errors = _stand_abgleich_parsen(text)
+            if errors:
+                formfehler(cid, errors)
+            else:
+                abgleiche.append((cid, nummer, fields))
+            if geaendert:
+                ungueltig(cid, nummer, ['bearbeiteter Abgleich; belegte Erstfassung maßgeblich'], not errors)
+            continue
+        if erste is None and not _stand_ereigniskandidat(text):
+            if geaendert and (_stand_ereigniskandidat(c['body']) or
+                             re.match(r'## Abgleich zu E\d', c['body'].lstrip())):
+                ungueltig(cid, None, ['bearbeitet: Erstfassung weder Ereignis noch Abgleich; '
+                                     'aktueller Text nicht maßgeblich'])
+            continue
+        # Die vom Leser belegte Erstfassung gilt auch bei sekundengleichen Zeitstempeln.
+        parsed = erste if erste is not None else ereignis_parsen(text)
+        errors = [m for m in parsed['fehler'] if m != 'Fingerabdruck falsch oder fehlt']
+        if ev is not None:
+            # Nur die Bestandsregeln fuer Nummern und Ersetzen hinzunehmen,
+            # niemals die strukturellen Maengel des bearbeiteten Textes.
+            errors.extend(m for m in ev['fehler'] if m.startswith('Ersetzt ohne'))
+            # Der Bestandsleser prueft Ersetzt bei Duplikaten nicht; der Formmangel bleibt trotzdem.
+            if any('doppelt vergeben' in m for m in ev['fehler']):
+                ziel = parsed['felder'].get('Ersetzt')
+                if (ziel is not None and re.fullmatch(r'E[1-9]\d*', ziel)
+                        and parsed['nummer'] is not None and int(ziel[1:]) >= parsed['nummer']):
+                    errors.append('Ersetzt ohne vorhandenes früheres Ziel')
+        if errors:
+            formfehler(cid, errors)
+        quelle = None if ev is None else (ev if ev['gueltig'] else ev['massgebliche_erstfassung'])
+        if ev is not None and not ev['gueltig']:
+            doppelt = any('doppelt vergeben' in m for m in ev['fehler'])
+            ungueltig(cid, None if doppelt else ev['nummer'], ev['fehler'], quelle is not None and not doppelt)
+        elif parsed['fehler']:
+            ungueltig(cid, parsed['nummer'], parsed['fehler'])
+        if quelle is not None:
+            quellen.append((cid, quelle))
+
+    bekannte = {q['nummer']: cid for cid, q in quellen}
+    if fehler:
+        return {'vorhaben': nr, **{key: None for key in listen if key != 'formfehler'},
+                'formfehler': [{'kommentar': cid, 'maengel': ms} for cid, ms in fehler.items()]}
+
+    ersetzt, letzte, gruende = {}, {}, {}
+    for cid, quelle in quellen:
+        if 'Ersetzt' in quelle['felder']:
+            ersetzt.setdefault(int(quelle['felder']['Ersetzt'][1:]), 'E' + str(quelle['nummer']))
+    ersetzte_ids = {f'E{n}' for n in ersetzt}
+    stand['ungueltig'] = [f for f in stand['ungueltig'] if f['id'] not in ersetzte_ids]
+    grenze = -1 if ungeklaert is None else positionen[ungeklaert]
+    grund_ungeklaert = (None if ungeklaert is None else
+        f'bearbeiteter Kommentar {ungeklaert} ohne belegte Erstfassung; ältere Entlastung zählt nicht')
+    for cid, nummer, fields in abgleiche:
+        if nummer in ersetzt:
+            continue
+        ziel = bekannte.get(nummer)
+        if ziel is None or positionen[cid] <= positionen[ziel]:
+            sichtbar = any(ev['nummer'] == nummer or ev.get('aktuelle_nummer') == nummer for ev in ereignisse)
+            grund = ('Abgleich älter als maßgebliches Ereignis' if ziel is not None else
+                     'Ereignis ohne maßgebliche Fassung' if sichtbar else 'Ereignis nicht vorhanden (gelöscht)')
+            ungueltig(cid, nummer, [grund])
+            continue
+        key = (nummer, fields['Gegenstand'])
+        if 'Urteil' in fields:
+            # Vor der Grenze darf treu auch eine aeltere Abweichung nicht verdraengen.
+            if fields['Urteil'] == 'treu' and positionen[cid] < grenze:
+                gruende[key] = grund_ungeklaert
+                continue
+            letzte[key] = (cid, fields)
+            gruende.pop(key, None)
+        else:
+            gruende[key] = fields['Abgleich nicht gelaufen']
+    for cid, quelle in quellen:
+        fields, nummer = quelle['felder'], quelle['nummer']
+        rolle, gilt, offene_lesart = None, None, None
+        if quelle['altform']:
+            lesart = fields['Entschieden']
+            offene_lesart = fields.get('Offen (Lesart Planer)')  # Optionales Altform-Feld.
+        else:
+            key = next(k for k in fields if k.startswith('Lesart '))
+            rolle, lesart = key.removeprefix('Lesart '), fields[key]
+        geltung = fields.get('Gilt für')  # Altform: optional und vom Parser nicht validiert.
+        if geltung is not None and re.fullmatch(r'(?:#[1-9]\d*(?:, #[1-9]\d*)*|Vorhaben)', geltung):
+            gilt = 'Vorhaben' if geltung == 'Vorhaben' else [int(n[1:]) for n in geltung.split(', ')]
+        pflicht = quelle['gewicht'] != 'Kleinigkeit'
+        lauf = letzte.get((nummer, 'Lesart'))
+        urteil = 'ungeprüft' if pflicht else 'entfällt'
+        abnahme = None
+        if lauf is not None:
+            urteil = lauf[1]['Urteil']
+            for ac, q in quellen:
+                if (q['nummer'] in ersetzt or q['altform'] or positionen[ac] <= grenze
+                        or positionen[ac] <= positionen[lauf[0]]):
+                    continue
+                qrolle = next(k.removeprefix('Lesart ') for k in q['felder'] if k.startswith('Lesart '))
+                if rolle is not None and qrolle != rolle:
+                    continue
+                if q['felder']['Lesart ' + qrolle] != f'Lesart {qrolle} gilt (E{nummer})':
+                    continue
+                eigener_lauf = letzte.get((q['nummer'], 'Lesart'))
+                if eigener_lauf is not None and eigener_lauf[1]['Urteil'] in (
+                        'erweitert', 'verkleinert', 'umgedeutet'):
+                    continue
+                abnahme = q
+                break
+        ev = {'id': f'E{nummer}', 'kommentar': cid, 'rolle': rolle, 'gewicht': quelle['gewicht'],
+              'gilt_fuer': gilt, 'ersetzt_durch': ersetzt.get(nummer), 'wortlaut': fields['Hans (wörtlich)'],
+              'lesart': lesart, 'offene_lesart': offene_lesart, 'abgleich': urteil,
+              'abnahme': None if abnahme is None else f'E{abnahme["nummer"]}'}
+        stand['ereignisse'].append(ev)
+        if nummer in ersetzt:
+            continue
+        ref = {'id': ev['id'], 'kommentar': cid}
+        if pflicht and lauf is None:
+            stand['ungeprueft'].append({**ref,
+                'grund': gruende.get((nummer, 'Lesart'))})
+        for (en, gegenstand), (ac, daten) in letzte.items():
+            if en != nummer:
+                continue
+            fund = {**ref, 'abgleich_kommentar': ac, 'gegenstand': gegenstand,
+                    'urteil': daten['Urteil'], 'beleg': daten['Beleg']}
+            if gegenstand.startswith('Kind #'):
+                fund['kind'] = int(gegenstand[6:])
+            if daten['Urteil'] == 'nicht berührt':
+                stand['nicht_beruehrt'].append(fund)
+            elif daten['Urteil'] in ('erweitert', 'verkleinert', 'umgedeutet'):
+                if gegenstand != 'Lesart' or abnahme is None:
+                    stand['offen'].append(fund)
+                else:
+                    eigener_lauf = letzte.get((abnahme['nummer'], 'Lesart'))
+                    stand['abgenommen'].append({**fund, 'abnahme': ev['abnahme'],
+                        'abnahme_wortlaut': abnahme['felder']['Hans (wörtlich)'],
+                        'abnahme_fundstelle': abnahme['felder']['Fundstelle'],
+                        'abnahme_abgleich': eigener_lauf[1]['Urteil'] if eigener_lauf else
+                            ('entfällt' if abnahme['gewicht'] == 'Kleinigkeit' else 'ungeprüft')})
+        if pflicht and gilt is not None:
+            for kind in kinder:
+                if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
+                        and (nummer, f'Kind #{kind["number"]}') not in letzte):
+                    stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'],
+                        'grund': gruende.get((nummer, f'Kind #{kind["number"]}'))})
+        fundstelle = fields['Fundstelle']
+        if not re.match(r'^orca:[^#~\s]+#', fundstelle):
+            status = 'eingeschränkt prüfbar' if re.match(r'^orca:[^#~\s]+~', fundstelle) else 'nicht prüfbar'
+            stand['nicht_pruefbar'].append({**ref, 'fundstelle': fundstelle, 'status': status})
+    return stand
+
+
+def _stand_text(stand):
+    gilt = [ev for ev in stand['ereignisse'] if ev['ersetzt_durch'] is None]
+    print(f'Gilt ({len(gilt)}):')
+    if not gilt:
+        print('keine')
+    for ev in gilt:
+        print(f'{ev["id"]} · Rolle: {ev["rolle"]} · Gewicht: {ev["gewicht"]}')
+        print('Hans (wörtlich): ' + ev['wortlaut'])
+        zusatz = '' if ev['abnahme'] is not None or ev['lesart'] == 'keine Deutung' else ' (nicht abgenommen)'
+        print('Lesart' + zusatz + ': ' + ev['lesart'])
+        if ev['offene_lesart'] is not None:
+            print('Offen (Lesart Planer): ' + ev['offene_lesart'])
+        print('Abgleich: ' + ev['abgleich'])
+    for titel, key in (('Offen', 'offen'), ('Abgenommen', 'abgenommen'), ('Ungeprüft', 'ungeprueft'), ('Nicht berührt', 'nicht_beruehrt'),
+                       ('Kinder ohne Abgleich', 'kinder_ungeprueft'), ('Ungültig', 'ungueltig'), ('Nicht prüfbar', 'nicht_pruefbar')):
+        print(f'{titel} ({len(stand[key])}):')
+        if not stand[key]:
+            print('keine')
+        for eintrag in stand[key]:
+            print(json.dumps(eintrag, ensure_ascii=False))
+    print(f'Ersetzt: {len(stand["ereignisse"]) - len(gilt)}')
+    print('Chats ganz ohne Ereignis sieht dieser Befehl nicht (KO-5/KO-7).')
+
+
+def _stand(a):
+    kommentare = kommentare_lesen(a.nr)
+    erstfassungen = {}
+    def erstfassung(c):
+        if c['id'] not in erstfassungen:
+            erstfassungen[c['id']] = erstfassung_lesen(c)
+        return erstfassungen[c['id']]
+    events = ereignisse_lesen(a.nr, kommentare, erstfassung)
+    stand = stand_ableiten(a.nr, kommentare, events, _stand_kinder_lesen(a.nr), erstfassungen)
+    for ev in events:
+        for warnung in ev['warnungen']:
+            print(f'Kommentar {ev["kommentar"]} Warnung: {warnung}', file=sys.stderr)
+    for art, bezeichnung in (('formfehler', 'Formfehler'), ('ungueltig', 'ungültig')):
+        if stand[art] is not None:
+            for fund in stand[art]:
+                print(f'Kommentar {fund["kommentar"]} {bezeichnung}: ' + '; '.join(fund['maengel']), file=sys.stderr)
+    if a.json:
+        print(json.dumps(stand, ensure_ascii=False))
+    elif not stand['formfehler']:
+        _stand_text(stand)
+    return 2 if stand['formfehler'] else 0
+
+
 def _warnungen(events):
     for ev in events:
         for mangel in ev['fehler']:
@@ -1128,6 +1484,9 @@ def main(argv=None):
     et = sub.add_parser('etikett')
     et.add_argument('nr', type=int)
     et.add_argument('--json', action='store_true')
+    st = sub.add_parser('stand')
+    st.add_argument('nr', type=int)
+    st.add_argument('--json', action='store_true')
     a = parser.parse_args(argv)
     try:
         nummern = [a.nr]
@@ -1135,6 +1494,8 @@ def main(argv=None):
             nummern.append(a.vorfahren)
         if any(n is not None and n <= 0 for n in nummern):
             raise FormFehler(['Ticket-Nummer muss positiv sein'])
+        if a.befehl == 'stand':
+            return _stand(a)
         if a.befehl == 'etikett':
             issue = _api(['api', f'repos/{_repo()}/issues/{a.nr}'])
             if not isinstance(issue, dict) or not isinstance(issue.get('body'), (str, type(None))):

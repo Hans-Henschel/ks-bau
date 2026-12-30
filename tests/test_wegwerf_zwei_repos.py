@@ -267,20 +267,37 @@ def gh_aufrufe(log):
 
 
 # Naechster: test_ordner_beider_repos_erkannt; dort ersetzt die Naht `gh`, das Repo wird nie abgeleitet.
-# Rueckverfolgung: Audit 88d15a5c1e68 Punkt 1 | Alt-Ticket mit veralteter Praxis-Marke bleibt aus der Kopie gesperrt
+# Rueckverfolgung: Plan W13-NACHTRAG, Ticket-Werkzeug (W13-D4), Beispiel 5 | alte Marke in der Meldung vor dem Raeumen
 @pytest.mark.parametrize("von", ["haupt", "klon"])
-def test_veraltete_praxis_marke_sperrt_aus_beiden_orten(tmp_path, monkeypatch, von):
+def test_veraltete_praxis_marke_meldet_und_raeumt_aus_beiden_orten(tmp_path, monkeypatch, von):
+    # V7: #5826 E1, Hans 2026-12-29: veraltete Marke ist Hinweis, kein Raeum-Halt.
     haupt, klon, ordner, log = lage_mit_merge(tmp_path, monkeypatch, marke_vor_merge=True)
     start_aus({"haupt": haupt, "klon": klon}[von], monkeypatch)
-    teil = ot.wegwerf(EchtesGh(haupt, klon), ausfuehren=True)      # das Praxis-Tor sitzt vor dem Raeumen
-    assert teil["kandidaten"] == 1 and teil["geraeumt"] == []
-    detail = teil["uebersprungen"][0]["detail"]
-    assert "Räumen ausgesetzt" in detail and "aelter als Merge" in detail, detail
-    assert ordner.is_dir()
+    teil = ot.wegwerf(EchtesGh(haupt, klon), ausfuehren=True)
+    assert teil["kandidaten"] == 1 and [e["nr"] for e in teil["geraeumt"]] == [101], teil
+    detail = teil["geraeumt"][0]["detail"]
+    assert "Hinweis" in detail and "aelter als Merge" in detail, detail
+    assert not ordner.exists()
     assert {a["repo"] for a in gh_aufrufe(log) if a["args"][:2] == ["pr", "list"]} == {"kalter-stern"}
 
 
-# Naechster: test_veraltete_praxis_marke_sperrt_aus_beiden_orten; dort sperrt das Praxis-Tor vor dem Raeum-Schritt.
+@pytest.mark.parametrize("von", ["haupt", "klon"])
+def test_veraltete_marke_und_ungelandeter_zweitzweig_sperren_beide_orte(tmp_path, monkeypatch, von):
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Hinweis verdeckt keinen harten Zweig-Fund.
+    haupt, klon, ordner, log = lage_mit_merge(tmp_path, monkeypatch, marke_vor_merge=True)
+    git(haupt, "checkout", "-q", "-b", "ticket/101-zweiter")
+    git(haupt, "commit", "-q", "--allow-empty", "-m", "ungelandet")
+    git(haupt, "checkout", "-q", "main")
+    start_aus({"haupt": haupt, "klon": klon}[von], monkeypatch)
+    teil = ot.wegwerf(EchtesGh(haupt, klon), ausfuehren=True)
+    assert teil["kandidaten"] == 1 and teil["geraeumt"] == [], teil
+    detail = teil["uebersprungen"][0]["detail"]
+    assert "ticket/101-zweiter" in detail and "traegt einen ungelandeten Commit" in detail, detail
+    assert "aelter als Merge" in detail and ordner.is_dir(), detail
+    assert {a["repo"] for a in gh_aufrufe(log) if a["args"][:2] == ["pr", "list"]} == {"kalter-stern"}
+
+
+# Naechster: test_veraltete_praxis_marke_meldet_und_raeumt_aus_beiden_orten; dort meldet die alte Marke ohne Raeum-Halt.
 # Rueckverfolgung: Audit 88d15a5c1e68 Punkt 1 | jeder `gh`- und `git`-Aufruf antwortet wie beim Start aus dem Hauptordner
 @pytest.mark.parametrize("rm_geht", [True, False])
 def test_alle_aufrufe_aus_der_kopie_wie_aus_dem_hauptordner(tmp_path, monkeypatch, rm_geht):

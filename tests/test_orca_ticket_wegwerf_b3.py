@@ -105,8 +105,8 @@ class Welt(alt.Fake):
             out += "".join(f"worktree {t.pfad}\0HEAD t\0branch refs/heads/{t.zweig}\0\0" for t in self.t.values())
         elif args[0] == "rev-parse":
             out = str(self.caller.parent / "bau" / ".git")
-        elif args[:2] == ("fetch", "origin"):
-            pass
+        elif args[:2] == ("fetch", "origin") or args[0] == "log":
+            pass  # W17-1 wie main: Abnahme-Historie ist lesbar, keine sichtbare Landung.
         elif args[0] == "merge-base":
             code = next(t.ancestor for t in self.t.values() if t.zweig == args[2])
         elif args[0] == "status":
@@ -198,6 +198,149 @@ def _liste(monkeypatch, w, tmp_path, stellung="raeumen"):
     p.write_text(json.dumps({"version": 1, "orte": [o1]}), encoding="utf-8")
     w._echt_lesen = echt                             # echte Lese-Funktion vor dem Ersetzen merken
     monkeypatch.setattr(ot, "raeum_liste_lesen", lambda *a, **k: echt(p), raising=False)
+
+
+# #5826 E1 R2, notwendigkeit muss: Hinweis auf stdout zerstoert den JSON-Vertrag.
+# Abhaengigkeiten: wegwerf -> beenden -> praxis_raeum_vorpruefung; neue: leer.
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR"])
+@pytest.mark.parametrize("ausfall", [False, True])
+def test_e1_r2_wegwerf_hinweis_im_detail(welt, monkeypatch, capsys, status, ausfall):
+    pfad = welt.ticket(2118)
+    gh, git = welt.gh, welt.git
+    kommentare = [
+        {"body": "<!-- ks-praxis-ausfall #2118 " + "d" * 32 + " -->", "createdAt": "2026-12-28T00:00:00Z"},
+        {"body": f"PRAXIS-LAUF {status} commit=" + "a" * 40 + " datum=2026-12-28 art=code",
+         "createdAt": "2026-12-28T12:00:00Z"},
+    ]
+
+    def praxis_gh(*args):
+        # R3: die zentrale Projekt-Seite liest auch im Alt-Weg die Labels.
+        # Fake liefert das echte leere Labels-Schema, keinen state-Platzhalter;
+        # Erwartungen an Raeumen/Ausfall bleiben unveraendert.
+        if args[:2] == ("issue", "view") and args[2] == "2118" and "labels" in args:
+            return json.dumps({"labels": []})
+        if args[:2] == ("issue", "view") and args[2] == "2118" and "comments" in args:
+            return json.dumps({"comments": kommentare})
+        if ausfall and args[:2] == ("pr", "list"):
+            raise ot.Abbruch("Antraege ausgefallen")
+        return gh(*args)
+
+    def praxis_git(*args, **kw):
+        if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+            return SimpleNamespace(stdout="ticket/2118-t", returncode=0)
+        if args[:2] == ("ls-remote", "--heads"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "a" * 40:
+            return SimpleNamespace(stdout="", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "gh", praxis_gh)
+    monkeypatch.setattr(welt, "git", praxis_git)
+    assert lauf(welt, "--json", "--ausfuehren") == 0
+    ausgabe = capsys.readouterr()
+    teil = json.loads(ausgabe.out)  # echter CLI-Vertrag, kein Abtrennen von Hinweiszeilen
+    eintrag = (teil["uebersprungen"] if ausfall else teil["geraeumt"])[0]
+    assert "Hinweis:" in eintrag["detail"]
+    assert "Hinweis:" in teil["kommentar_entwurf"]
+    assert "Hinweis:" in welt.kommentare[-1]
+    assert pfad.exists() is ausfall
+
+
+# #5826 E1 R10, notwendigkeit muss: Rueckweg uebernimmt Marken-Hinweis mit
+# Zeilenumbruch; der einzeilige Leser verliert damit den Hinweis im Rueckweg.
+# Betroffen: _wegwerf.vorschlag -> Sammel-Kommentar -> vorhandene Dedup-Lesung.
+# Neue Abhaengigkeiten: leer. Wurzel-Fix an der Kommentar-Serialisierung.
+def test_e1_r10_wegwerf_rueckweg_mit_markenhinweis_einzeilig(welt, monkeypatch, capsys):
+    pfad = welt.ticket(2118)
+    gh, git = welt.gh, welt.git
+
+    def praxis_gh(*args):
+        if args[:2] == ("issue", "view") and args[2] == "2118":
+            if "labels" in args:
+                return json.dumps({"labels": []})
+            if "comments" in args:
+                return json.dumps({"comments": [
+                    {"body": "<!-- ks-praxis-ausfall #2118 " + "d" * 32 + " -->",
+                     "createdAt": "2026-12-28T00:00:00Z"},
+                    {"body": "PRAXIS-LAUF ROT commit=" + "a" * 40 + " datum=2026-12-28 art=code",
+                     "createdAt": "2026-12-28T12:00:00Z"},
+                ]})
+        if args[:2] == ("pr", "list"):
+            raise ot.Abbruch("Antraege ausgefallen")
+        return gh(*args)
+
+    def praxis_git(*args, **kw):
+        if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+            return SimpleNamespace(stdout="ticket/2118-t", returncode=0)
+        if args[:2] == ("ls-remote", "--heads"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "a" * 40:
+            return SimpleNamespace(stdout="", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "gh", praxis_gh)
+    monkeypatch.setattr(welt, "git", praxis_git)
+    rc, teil, _ = lauf_json(welt, capsys, "--ausfuehren")
+    assert rc == 0 and pfad.is_dir() and welt.rm_calls() == []
+    detail = teil["uebersprungen"][0]["detail"]
+    assert "Räumen ausgesetzt: " in detail and "\nHinweis:" in detail
+    text = welt.kommentare[-1]
+    assert text == teil["kommentar_entwurf"]
+    assert len(text.splitlines()) == 1
+    # Derselbe einzeilige Leser wie test_zweiter_lauf_raeumt_nach_ausfall_nicht.
+    rueckweg = text.splitlines()[0].split("Rueckweg: ", 1)[1]
+    assert rueckweg == " / ".join(detail.split("Räumen ausgesetzt: ", 1)[1].splitlines())
+    assert "Hinweis:" in rueckweg and "Praxis" in rueckweg
+    # Der echte vorhandene Kommentar-Leser erkennt die Kennung im zweiten Lauf.
+    rc, teil, _ = lauf_json(welt, capsys, "--ausfuehren")
+    assert rc == 0 and teil["kommentar_entwurf"] is None
+    assert len(welt.sammel_kommentare()) == 1 and pfad.is_dir() and welt.rm_calls() == []
+
+
+# #5826 E1 R11, notwendigkeit muss: geraeumtes Ticket zerreisst bei einem
+# Marken-Hinweis die KS-RAEUMEN-Zeile und trennt den Rueckweg ab (Verify RED).
+# Naechster: test_e1_r2_wegwerf_hinweis_im_detail prueft Inhalt, nicht Zeilenform;
+# test_e1_r10_wegwerf_rueckweg_mit_markenhinweis_einzeilig prueft nur Uebersprungene.
+# Faengt: Mehrzeilen-Kommentar trotz erfolgreichem Raeumen; nicht: echte gh-Antworten.
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR"])
+def test_e1_r11_wegwerf_geraeumt_mit_markenhinweis_einzeilig(welt, monkeypatch, capsys, status):
+    pfad = welt.ticket(2118)
+    gh, git = welt.gh, welt.git
+
+    def praxis_gh(*args):
+        if args[:2] == ("issue", "view") and args[2] == "2118":
+            if "labels" in args:
+                return json.dumps({"labels": []})
+            if "comments" in args:
+                return json.dumps({"comments": [
+                    {"body": "<!-- ks-praxis-ausfall #2118 " + "d" * 32 + " -->",
+                     "createdAt": "2026-12-28T00:00:00Z"},
+                    {"body": f"PRAXIS-LAUF {status} commit=" + "a" * 40 + " datum=2026-12-28 art=code",
+                     "createdAt": "2026-12-28T12:00:00Z"},
+                ]})
+        return gh(*args)
+
+    def praxis_git(*args, **kw):
+        if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+            return SimpleNamespace(stdout="ticket/2118-t", returncode=0)
+        if args[:2] == ("ls-remote", "--heads"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "a" * 40:
+            return SimpleNamespace(stdout="", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "gh", praxis_gh)
+    monkeypatch.setattr(welt, "git", praxis_git)
+    rc, teil, _ = lauf_json(welt, capsys, "--ausfuehren")
+    assert rc == 0 and not pfad.exists() and len(welt.rm_calls()) == 1
+    detail = teil["geraeumt"][0]["detail"]
+    assert "\nHinweis:" in detail  # JSON behaelt das mehrzeilige Original.
+    text = teil["kommentar_entwurf"]
+    assert text == welt.kommentare[-1]
+    assert len(text.splitlines()) == 1
+    assert text.startswith("KS-RAEUMEN 2118 geraeumt | ")
+    assert " / ".join(detail.splitlines()) in text
+    assert text.endswith(" | Rueckweg: Ticket-Zweig aus origin/main")
 
 
 def lauf(w, *args):

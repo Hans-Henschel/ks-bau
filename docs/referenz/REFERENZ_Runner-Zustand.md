@@ -21,7 +21,7 @@ färbt aber nie rot: der Beobachter darf die Warteschlange nicht sperren.
    Ein neuer `bewusst:`-Skip nach einer PC-Änderung ist ein Befund, kein Entwarnungszeichen.
    Danach diese Zustandsdatei nachziehen. Bei Fehlern erst Ursache beheben und erneut prüfen.
 4. Erst danach neue Pull-Requests in die Warteschlange geben. Bereits eingereihte
-   laufen unverändert weiter (`max_parallel_checks: 1`, `batch_size: 1`).
+   laufen unverändert weiter (Werte: `.mergify.yml`).
 
 `kontroll=true` erzwingt die Teststufe `voll`, unabhängig von `KS_TESTSTUFE`
 (auch bei `leicht` oder `aus` bleiben alle Testjobs eingeschaltet).

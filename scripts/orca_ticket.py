@@ -238,6 +238,10 @@ class LesungUnvollstaendig(Abbruch):
     """stderr einer Beleg-Lesung meldet eine Warnung oder einen Fehler (E3/I10): kein Beleg."""
 
 
+class PfadUnlesbar(Abbruch):
+    """Ein Ticket-Pfad ist nicht lesbar; betrifft nur dieses Ticket (Sammel-Lauf listet es)."""
+
+
 # E3 (I10): Muster der unvollstaendigen Lesung. Quelle M1/M2 (BAUPLAN_SYS-FIXDIENST-01,
 # "warning: could not open directory ...: Filename too long"); weitere Wortlaute sind Git-
 # Meldungen derselben Stelle, ungemessen. Konsequenz: jeder unbekannte Wortlaut wird ueber
@@ -363,8 +367,10 @@ def zweiter_code_ordner(naht, nr):
             return None
         dach = basis(SimpleNamespace(worktrees_dir=None))           # dieselbe Quelle wie `Naht.basis()`
     orte = _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach)
-    with _orts_fehler():
+    try:
         stehen = [p for p in orte if wurzeln.pfad_steht(p)]
+    except wurzeln.WurzelFehler as exc:
+        raise PfadUnlesbar(str(exc)) from exc
     if len(stehen) < 2:
         return None
     return (f"Ticket #{nr}: Code-Ordner steht an beiden Orten: {stehen[0]} UND {stehen[1]} - "
@@ -3195,7 +3201,12 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
-    doppelt = zweiter_code_ordner(naht, nr)
+    try:
+        doppelt = zweiter_code_ordner(naht, nr)
+    except PfadUnlesbar as exc:
+        if not sammel:
+            raise
+        doppelt = str(exc)
     if doppelt:
         if not sammel:
             raise Abbruch(doppelt)
@@ -4007,6 +4018,9 @@ def handgriffe_wirken(naht, nr, plan, erzwingen=False):
 def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgriff_plan=None,
                       stellung="an", herkunft=""):
     """Alle Sicherungen vor genau einem Verweis/Schliessen, beide wiederholbar."""
+    hinweise = [z for z in tor.splitlines() if z.startswith("Hinweis:")]
+    if hinweise:
+        print("\n".join(hinweise), flush=True)
     if remote_only:
         sicherungen = []
         zeilen = naht.git("ls-remote", "--heads", "origin", f"ticket/{nr}-*").stdout.splitlines()
@@ -4045,7 +4059,8 @@ def verworfen_ablegen(naht, nr, zweige, wort, tor, *, remote_only=False, handgri
                          f"git worktree add <ordner> -b {s.zweig} origin/{s.zweig}\n")
             naht.gh("issue", "comment", nr, "--body", text)
         if geschlossen:
-            naht.gh("issue", "close", nr, "--reason", "not planned")
+            naht.gh("issue", "close", nr, "--reason", "not planned",
+                    *(("--comment", "\n".join(hinweise)) if hinweise else ()))
         nach = json.loads(naht.gh("issue", "view", nr, "--json", "state,stateReason"))
         if nach["state"] != "CLOSED":
             raise Abbruch("Ticket nicht CLOSED")
@@ -4520,7 +4535,7 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
     beleg = ", ".join(f"{s.zweig} @ {s.sha}" for s in sicherungen)
     return ergebnis(nr, "zu", "weg", "weg", "weg", 0,
                     "; ".join(filter(None, ("Fortsetzung" if fortsetzung else "",
-                                            "verworfen, gesichert: " + beleg, tor,
+                                            "verworfen, gesichert: " + beleg, tor.split("\nHinweis:", 1)[0],
                                             abschluss_nachziehen(naht, nr)))))
 
 
@@ -4555,7 +4570,8 @@ def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None):
                sicherung=ziel.zweig, sicherung_sha=kopf, geschlossen_hier=geschlossen, zweige=zweige)
     text = beenden(naht, b, wort)
     return text + "; " + "; ".join(filter(None, (
-        "verworfen, gesichert: " + ", ".join(f"{s.zweig} @ {s.sha}" for s in sicherungen), tor, teil)))
+        "verworfen, gesichert: " + ", ".join(f"{s.zweig} @ {s.sha}" for s in sicherungen),
+        tor.split("\nHinweis:", 1)[0], teil)))
 
 
 def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=None):
@@ -5783,33 +5799,36 @@ def _praxis_vorfahre(naht, von, bis, *, lesend=False, **kw):
 
 
 def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=False, teile):
-    """#3236: Marken-Stand auf main und jeden lokalen Zweig einzeln belegen.
-
-    Fetch-Ausfall sperrt origin/main-Belege, nicht lokale Vergleiche fester Objekte.
-    Die gemeinsame Sammlung bestimmt das Urteil; hier entsteht keine zweite Pruefung.
-    """
+    """#5826 E1: gueltige Marke wie bisher, sonst lokaler Zweig direkt auf main."""
     fehlt = _PRAXIS_UNLESBAR
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
-    if frisch is not fehlt:
-        auf_main = teile.lesen("Marken-Stand", lambda: _praxis_vorfahre(naht, marke_commit, "origin/main", lesend=lesend))
-        if auf_main == 128:
-            teile.fund(f"Praxis-Lauf: Marken-Commit {marke_commit[:12]} unbekannt; {handgriff}")
-        elif auf_main == 1:
-            teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Marken-Stand "
-                       f"{marke_commit[:12]} nicht auf origin/main; {handgriff}")
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
     if verworfen:
-        return True, f"Praxis-Lauf: gruen {marke_commit[:12]}, Landungsbeleg; Restzweig verworfen"
-    zweige = teile.lesen("Code-Zweige", lambda: naht.git(
+        if marke_commit is not None and not teile.hinweise and not teile.fehler:
+            return True, f"Praxis-Lauf: gruen {marke_commit[:12]}, Landungsbeleg; Restzweig verworfen"
+        return True, "Praxis-Lauf: Restzweige verworfen; keine Zweig-Landung geprueft"
+    if marke_commit is None or teile.ersetzt_halt:
+        # Den direkten Landungsbeleg vervollstaendigt die zentrale Pflichtliste.
+        return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
+    zweige = teile.einmal("Code-Zweige", lambda: naht.git(
         "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.split())
     if zweige is not fehlt:
         for zweig in zweige:
+            ziel = marke_commit if marke_commit is not None and not teile.ersetzt_halt else "origin/main"
             beleg = teile.lesen(f"Code-Zweig {zweig}", lambda: _praxis_vorfahre(
-                naht, zweig, marke_commit, lesend=lesend or frisch is fehlt))
+                naht, zweig, ziel, lesend=lesend or frisch is fehlt))
             if beleg == 128:
                 teile.fund(f"Praxis-Lauf: Zweig- oder Marken-Commit unbekannt ({zweig}); {handgriff}")
             elif beleg == 1:
-                teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
-                           f"Marken-Stand {marke_commit[:12]}; {handgriff}")
+                landung = teile.lesen(f"Code-Zweig {zweig} auf main", lambda: _praxis_vorfahre(
+                    naht, zweig, "origin/main", lesend=lesend or frisch is fehlt))
+                if landung == 0:
+                    teile.hinweis(f"Praxis-Lauf: Zweig {zweig} nicht im Marken-Stand "
+                                  f"{marke_commit[:12]}, aber auf origin/main; {handgriff}", ersetzt_halt=True)
+                elif landung in (1, 128):
+                    teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
+                               f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
+    if teile.hinweise or teile.fehler:
+        return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if zweige == []:
         return True, "Praxis-Lauf: gruene Marke auf origin/main, nichts gelandet, kein Ticket-Zweig"
     return True, (f"Praxis-Lauf: gruen {marke_commit[:12]}, kein gemergter Ticket-PR, "
@@ -5875,8 +5894,15 @@ def code_seite(naht, ordner=None):
 _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
 
 
+def _letzter_landestand(kommentare, nr):
+    """Nur Landestand im eigenen Telemetrie-Kommentar ist ein Beleg, nie ein Zitat."""
+    zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
+    stand = _letzte_landung(zeilen, nr)
+    return zeilen[stand[1]] if stand is not None else None
+
+
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
-               *, code_prs, papier_prs, marken, papier_grund, teile):
+               *, code_prs, papier_prs, papier_grund, teile, kommentare_vollstaendig, nie_ordnerlos=False):
     """Code-Leerbeleg, wenn LEER moeglich ist; Quellen je einmal, Zweige einzeln.
 
     Der Aufrufer prueft Papier-Marke und Papier-Seite an ihrer einzigen Stelle.
@@ -5884,17 +5910,16 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     """
     fehlt = _PRAXIS_UNLESBAR
     nie_gelandet = landung is None and papier_prs == []
-    stand_zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
-    stand = _letzte_landung(stand_zeilen, nr)
-    if not nie_gelandet and stand is not None and not _LANDESTAND_LEER.search(stand_zeilen[stand[1]]["body"]):
+    stand = _letzter_landestand(kommentare, nr)
+    if not nie_gelandet and stand is not None and not _LANDESTAND_LEER.search(stand["body"]):
         return None
     if code_prs is not fehlt and code_prs:
         return None
     ts = teile.lesen("Import ticket_sitzung", lambda: _praxis_import("ticket_sitzung"))
     ordnerlos = (not code.ticket_ordner or (ts is not fehlt and norm(code.cwd) == norm(
         naht.grundkopie_pfad(ts.WERKZEUG_PROJEKT))))
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main", cwd=code.cwd))
-    zweige = teile.lesen("Code-Zweige", lambda: naht.git(
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", cwd=code.cwd))
+    zweige = teile.einmal("Code-Zweige", lambda: naht.git(
         "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=code.cwd).stdout.split())
     if frisch is not fehlt:
         for zweig in ([] if ordnerlos else ["HEAD"]) + ([] if zweige is fehlt else zweige):
@@ -5928,34 +5953,35 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                                 f"auf origin ist nicht in origin/main belegt; {handgriff}")
                 return None
             teile.fund(teile.lesen("Code-origin-Zweig", remote_pruefen))
-    if code.ticket_ordner:
+    teile.seiten["Code"] = frisch
+    # Am eigenen Ordner bleibt der alte Lese-Anlass (Marke) hart. Ohne
+    # Marke ersetzt der Status nur bei vollstaendigen Kommentaren einen
+    # Marken-Halt. Fremder Klon-Status belegt bei unbekannter Landung nichts,
+    # auch wenn eine einzelne Marke noch gelesen werden konnte.
+    if (code.ticket_ordner and not nie_ordnerlos
+            and (not ordnerlos or landung is not fehlt)
+            and (marke is not None or kommentare_vollstaendig)):
         status = teile.lesen("Code-Status", lambda: naht.git(
             "status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip())
         if status is not fehlt and status:
             teile.fund(f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}")
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
+        if not teile.funde and not teile.fehler and (teile.hinweise or nie_ordnerlos):
+            teile.tor_entfallen = True
+            return True, "Praxis-Tor entfaellt: auf keiner Seite etwas gelandet oder begonnen"
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
     if code_prs == [] and landung is not fehlt and (
             landung is not None or (papier_prs is not fehlt and papier_prs) or projekt_gemergt is True):
-        if marke.get("art") != "papier":
-            teile.fund(f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}")
-        teile.fund(papier_grund)
-    if stand is None and frisch is not fehlt:
-        for art in ("code", "papier"):
-            eigene = [m for m in marken if m[2].get("art") == art]
-            if eigene:
-                commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
-                beleg = teile.lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
-                    naht, commit, "origin/main", lesend=lesend, cwd=code.cwd))
-                if beleg in (1, 128):
-                    teile.fund(f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) nicht auf origin/main belegt; {handgriff}")
-    if code_prs == [] and papier_prs == [] and projekt_gemergt is False:
+        if marke is None or marke.get("art") != "papier":
+            teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}", ersetzt_halt=True)
+        teile.hinweis(papier_grund, ersetzt_halt=True)
+    if landung is not fehlt and code_prs == [] and papier_prs == [] and projekt_gemergt is False:
         repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
         if repo is not fehlt:
             teile.fund(f"Praxis-Lauf: kein gemergter Papier-/Projekt-Antrag (Papier: {repo}); {handgriff}")
-    return True, (f"Praxis-Lauf: gruen {marke['commit'][:12]}, Code-Seite nachweislich leer, "
-                  f"Papier-/Projekt-Antrag gemergt")
+    return True, ("Praxis-Lauf: Code-Seite nachweislich leer, "
+                  "Papier-/Projekt-Antrag gemergt")
 
 
 def _merge_zeit(pr):
@@ -5976,9 +6002,9 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None, *, 
     seite = "Papier" if repo is _PRAXIS_UNLESBAR or repo.endswith("/kalter-stern") else "Projekt"
     for p in papier_prs:
         zeit = teile.lesen(f"{seite}-Merge-Zeit in {repo}", lambda: _merge_zeit(p))
-        if zeit is not _PRAXIS_UNLESBAR and marke_zeit < zeit:
-            teile.fund(f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
-                       f"{seite}-Antrags in {repo} ({zeit.isoformat()}); {handgriff}")
+        if marke is not None and zeit is not _PRAXIS_UNLESBAR and marke_zeit < zeit:
+            teile.hinweis(f"Praxis-Lauf: die Marke ({marke['commit'][:12]}) ist aelter als der Merge des "
+                       f"{seite}-Antrags in {repo} ({zeit.isoformat()}); {handgriff}", ersetzt_halt=True)
     if eigen:
         if teile.funde:
             return teile.funde[0] + ("; zusaetzlicher Ausfall: " + "; ".join(teile.fehler) if teile.fehler else "")
@@ -5988,6 +6014,14 @@ def _papier_merge_marke(papier_prs, marke, marke_zeit, handgriff, repo=None, *, 
 
 
 def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, *, teile):
+    """Projekt-Seiten je Lauf genau einmal, auch beim zentralen Nachholen."""
+    if "Projekt" not in teile.seiten:
+        teile.seiten["Projekt"] = _projekt_seiten_lesen(
+            naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
+    return teile.seiten["Projekt"]
+
+
+def _projekt_seiten_lesen(naht, nr, handgriff, lesend, marke, marke_zeit, *, teile):
     """Projekt-Marken, Werkstuecke, Antraege und Git bleiben unabhaengige Teile."""
     fehlt = _PRAXIS_UNLESBAR
     ts = teile.lesen("Import ticket_sitzung", lambda: _praxis_import("ticket_sitzung"))
@@ -6057,14 +6091,20 @@ def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, *, t
     return True if gemergt else False if vollstaendig else fehlt
 
 
-def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier", teile):
-    """Lokale und origin-Zweige jeder Seite; jede Quelle genau einmal."""
+def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier", teile,
+                          frisch=None, namen=None):
+    """Lokale und origin-Zweige jeder Seite; einen vorhandenen Fetch wiederverwenden."""
+    if seite in teile.seiten:
+        return teile.seiten[seite]
     fehlt = _PRAXIS_UNLESBAR
-    frisch = True if lesend else teile.lesen(f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", cwd=haupt))
-    namen = teile.lesen(f"{seite}-Zweige", lambda: naht.git(
-        "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", cwd=haupt).stdout.split())
+    git_kw = {"cwd": haupt} if haupt is not None else {}
+    if frisch is None:
+        frisch = True if lesend else teile.einmal(f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+    if namen is None:
+        namen = teile.einmal(f"{seite}-Zweige", lambda: naht.git(
+            "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **git_kw).stdout.split())
     remote = teile.lesen(f"{seite}-origin-Zweige", lambda: naht.git(
-        "ls-remote", "--heads", "origin", f"ticket/{nr}-*", cwd=haupt).stdout.splitlines())
+        "ls-remote", "--heads", "origin", f"ticket/{nr}-*", **git_kw).stdout.splitlines())
     bezuege = [(z, z) for z in sorted(set(namen))] if namen is not fehlt else []
     if remote is not fehlt:
         for zeile in remote:
@@ -6080,7 +6120,7 @@ def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo,
     if frisch is not fehlt:
         for bezug, name in bezuege:
             def zweig_pruefen():
-                beleg = _praxis_vorfahre(naht, bezug, "origin/main", lesend=lesend, cwd=haupt)
+                beleg = _praxis_vorfahre(naht, bezug, "origin/main", lesend=lesend, **git_kw)
                 if beleg == 128:
                     return f"Praxis-Lauf: {seite}-Zweig {name} hat einen unbekannten Commit; {handgriff}"
                 if beleg == 1:
@@ -6088,6 +6128,7 @@ def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo,
                             f"der {seite}-Zweig {name} traegt einen ungelandeten Commit; {handgriff}")
                 return None
             teile.fund(teile.lesen(f"{seite}-Zweig {name}", zweig_pruefen))
+    teile.seiten[seite] = frisch
     return frisch
 
 
@@ -6100,6 +6141,9 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
     eigen = teile is None
     if eigen:
         teile = _PraxisTeile()
+    elif "Papier-Seite" in teile.seiten:
+        return None
+    teile.seiten["Papier-Seite"] = True
     fehlt = _PRAXIS_UNLESBAR
     repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
     projekte = teile.lesen("Import ticket_sitzung", lambda: (
@@ -6115,7 +6159,7 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
         papier_prs = teile.lesen("Papier-Antraege", lambda: _gemergte_ticket_prs(naht, nr, TICKET_REPO))
     gemergt = papier_prs is not fehlt and bool(papier_prs)
     frisch = fehlt
-    haupt = teile.lesen("Papier-Grundkopie", lambda: Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+    haupt = teile.einmal("Papier-Grundkopie", lambda: Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
     if haupt is not fehlt:
         frisch = _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend,
                     gemergt=gemergt, repo=TICKET_REPO, teile=teile)
@@ -6169,30 +6213,82 @@ class _PraxisTeile:
 
     def __init__(self):
         self.funde = []
+        self.hinweise = []
+        self.ersetzt_halt = False
+        self.keine_marke = None
+        self.tor_entfallen = False
         self.fehler = []
         self.fetch_noetig = False
-        self.ordnerlos_ungeklaert = False
+        self.nur_fetch_ausfaelle = True
+        self.seiten = {}
+        self.quellen = {}
+
+    def einmal(self, name, fn):
+        """Auch ein ausgefallener Quellen-Versuch wird nicht wiederholt."""
+        if name not in self.quellen:
+            self.quellen[name] = self.lesen(name, fn)
+        if self.quellen[name] is _PRAXIS_UNLESBAR and not any(
+                fehler.startswith(name + ":") for fehler in self.fehler):
+            # Ein weicher Erstverbrauch nimmt dem spaeteren harten Verbraucher
+            # nicht den Ausfall. Den Quellenversuch trotzdem nie wiederholen.
+            self.fehler.append(f"{name}: bereits bei Hinweis-Lesung nicht lesbar")
+            self.nur_fetch_ausfaelle = self.fetch_noetig = False
+        return self.quellen[name]
 
     def lesen(self, name, fn):
         try:
             return fn()
         except _PRAXIS_FEHLER as exc:
             self.fehler.append(f"{name}: {exc}")
-            self.fetch_noetig |= isinstance(exc, PraxisFetchNoetig)
+            self.nur_fetch_ausfaelle &= isinstance(exc, PraxisFetchNoetig)
+            self.fetch_noetig = self.nur_fetch_ausfaelle and isinstance(exc, PraxisFetchNoetig)
             return _PRAXIS_UNLESBAR
 
     def fund(self, grund):
         if grund is not None and grund is not _PRAXIS_UNLESBAR:
             self.funde.append(grund)
 
+    def hinweis_lesen(self, name, fn, handgriff):
+        """Nur fuer E1-Meldungen hinzugefuegte Quellen duerfen nicht sperren."""
+        try:
+            return fn()
+        except _PRAXIS_FEHLER as exc:
+            lokal = " Marke lokal nicht pruefbar;" if isinstance(exc, PraxisFetchNoetig) else ""
+            self.hinweis(f"Praxis-Lauf: Marken-Stand nicht lesbar ({name}: {exc});{lokal} {handgriff}")
+            return _PRAXIS_UNLESBAR
+
+    def hinweis(self, grund, *, ersetzt_halt=False):
+        if grund is not None and grund is not _PRAXIS_UNLESBAR:
+            self.ersetzt_halt |= ersetzt_halt
+            zeile = "Hinweis: " + " ".join(grund.splitlines())
+            if zeile not in self.hinweise:
+                self.hinweise.append(zeile)
+
+    def entfaellt(self, grund):
+        self.tor_entfallen = True
+        return self.urteil(grund)
+
     def urteil(self, grund):
+        if not self.tor_entfallen or self.funde or self.fehler:
+            self.hinweis(self.keine_marke)
+            if self.tor_entfallen:
+                grund = "Praxis-Lauf: Landungsbelege nicht vollstaendig"
         ausfall = "; ".join(self.fehler)
         if self.funde:
-            return PraxisLage(False, self.funde[0] + (f"; zusaetzlicher Ausfall: {ausfall}" if ausfall else ""))
-        if ausfall:
-            return PraxisLage(False, f"Praxis-Lauf nicht belegbar: {ausfall}; {grund}", True,
-                              self.fetch_noetig, self.ordnerlos_ungeklaert)
-        return PraxisLage(True, grund)
+            text = self.funde[0] + (f"; zusaetzlicher Ausfall: {ausfall}" if ausfall else "")
+        elif ausfall:
+            text = f"Praxis-Lauf nicht belegbar: {ausfall}; {grund}"
+        else:
+            text = grund
+            if self.hinweise:
+                text = text.replace("gruen, ", "").replace("gruen ", "")
+        if self.hinweise:
+            text += "\n" + "\n".join(self.hinweise)
+        return PraxisLage(not self.funde and not ausfall, text,
+                          bool(ausfall) and not self.funde,
+                          self.fetch_noetig and not self.funde,
+                          list(self.hinweise),
+                          self.tor_entfallen and not self.funde and not ausfall)
 
 
 def _praxis_markenzeile(text):
@@ -6221,7 +6317,13 @@ class PraxisLage:
     grund: str
     ausfall: bool = False
     fetch_noetig: bool = False
-    ordnerlos_ungeklaert: bool = False  # #4324 ohne Marke: Ausnahme erst mit lesbarer Antrags-Frage
+    hinweise: list[str] = field(default_factory=list)
+    tor_entfallen: bool = False
+
+    @property
+    def ohne_hinweise(self):
+        """Nach vorgezogener Ausgabe die Hinweise nicht erneut ausgeben."""
+        return "\n".join(z for z in self.grund.splitlines() if z not in self.hinweise)
 
 
 def praxis_lage(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False,
@@ -6253,6 +6355,112 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                  f" (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py {nr} --art papier)")
     if ohne_ordner and code is not None:
         handgriff = f"Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf {nr}, dann " + handgriff
+
+    markenstand_geprueft = False
+
+    def markenstand_pruefen():
+        nonlocal markenstand_geprueft
+        if markenstand_geprueft:
+            return
+        markenstand_geprueft = True
+        # Nur benoetigte Marken. E1-Zusatzlesungen melden Ausfaelle, waehrend
+        # bereits vor E1 benoetigte Quellen im harten Ausfall-Vertrag bleiben.
+        if not teile.tor_entfallen:
+            git_kw = {"cwd": code.cwd} if code is not None else {}
+            stand_ohne_pr = code is None and code_prs == []
+            stand_leer = (leer is not None and not (nie and teile.seiten.get("Projekt") is False)
+                          and _letzter_landestand(kommentare, nr) is None)
+            pflicht = stand_ohne_pr or stand_leer
+            # Ohne Landestand las LEER schon vor E1 die neueste Marke beider
+            # Arten. Diese Pflichtlesung (auch Code) darf nicht weich werden.
+            stand_marken = ([max(eigene, key=lambda m: m[:2])
+                             for art in ("code", "papier")
+                             if (eigene := [m for m in marken if m[2]["art"] == art])]
+                            if stand_leer else relevante_marken)
+            # Die Papier-Marke kann aus einem der beiden Steuer-Repos stammen.
+            # Zusatzlese-Hinweise erst ausgeben, wenn auch dort kein Beleg liegt.
+            zusatz = _PraxisTeile()
+            frisch = True
+            if stand_marken and not lesend:
+                if "Code-fetch" in teile.quellen:
+                    frisch = teile.quellen["Code-fetch"]
+                elif pflicht or teile.ersetzt_halt or teile.fehler:
+                    frisch = teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+                else:
+                    frisch = zusatz.hinweis_lesen("Code-fetch", lambda: naht.git(
+                        "fetch", "origin", "main", **git_kw), handgriff)
+                    teile.quellen["Code-fetch"] = frisch
+            for eintrag in stand_marken:
+                art, commit = eintrag[2]["art"], eintrag[2]["commit"]
+                meldungen = _PraxisTeile()
+                def lesen():
+                    return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, **git_kw)
+                beleg = (fehlt if frisch is fehlt else
+                         teile.lesen(f"{art}-Marken-Stand", lesen) if pflicht else
+                         meldungen.hinweis_lesen(f"{art}-Marken-Stand", lesen, handgriff))
+                # Die alte Pflicht bleibt unabhaengig vom zweiten Beleg-Ort:
+                # ein dort gueltiger Commit beseitigt nur den Marken-Hinweis.
+                if pflicht and beleg in (1, 128):
+                    teile.ersetzt_halt = True
+                if art == "papier" and code is not None and beleg != 0:
+                    def papier_beleg():
+                        if "Papier-Grundkopie" not in teile.quellen:
+                            ts = _praxis_import("ticket_sitzung")
+                            teile.quellen["Papier-Grundkopie"] = Path(naht.grundkopie_pfad(ts.PAPIER_PROJEKT))
+                        haupt = teile.quellen["Papier-Grundkopie"]
+                        if haupt is fehlt:
+                            raise ValueError("Papier-Grundkopie nicht lesbar")
+                        if not lesend:
+                            if "Papier-fetch" not in teile.quellen:
+                                teile.quellen["Papier-fetch"] = meldungen.hinweis_lesen(
+                                    "Papier-fetch", lambda: naht.git("fetch", "origin", "main", cwd=haupt), handgriff)
+                            if teile.quellen["Papier-fetch"] is fehlt:
+                                raise ValueError("Papier-fetch nicht lesbar")
+                        return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, cwd=haupt)
+                    papier_belegt = meldungen.hinweis_lesen("Papier-Marken-Suche", papier_beleg, handgriff)
+                    if papier_belegt == 0:
+                        if pflicht and beleg in (1, 128):
+                            # G4: Der Papier-Ort ersetzt den alten Marken-Halt,
+                            # nicht dessen Meldung ueber den fehlenden Code-Beleg.
+                            unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                            teile.hinweis(f"Praxis-Lauf: papier-Marken-Commit {commit[:12]} im Code-Repo "
+                                          f"nicht auf origin/main belegt{unbekannt}; im Papier-Repo belegt; "
+                                          f"{handgriff}", ersetzt_halt=True)
+                        continue
+                if frisch is fehlt:
+                    teile.hinweise.extend(h for h in zusatz.hinweise if h not in teile.hinweise)
+                teile.hinweise.extend(h for h in meldungen.hinweise if h not in teile.hinweise)
+                if beleg in (1, 128):
+                    stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
+                    unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                    teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}",
+                                  ersetzt_halt=pflicht)
+
+    def urteil(grund):
+        markenstand_pruefen()
+        # Eine Pflichtliste fuer jeden Rueckweg, nicht weitere Weg-Sonderfaelle.
+        # Alt: Code und Papier liegen im selben Repo und teilen ihren Zweigbeleg.
+        if not verworfen and not teile.tor_entfallen and (
+                teile.ersetzt_halt or teile.fehler):
+            _seiten_zweige_pruefen(
+                naht, nr, code.cwd if code is not None else None, handgriff, lesend,
+                gemergt=code_prs is not fehlt and bool(code_prs),
+                repo=code.repo if code is not None else "origin", seite="Code", teile=teile)
+            if code is None:
+                teile.seiten["Papier-Seite"] = teile.seiten["Code"]
+            else:
+                _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
+                                     papier_prs=papier_prs, leer=code_prs == [], teile=teile)
+            m = papier if papier is not None else neueste
+            _projekt_seiten_pruefen(naht, nr, handgriff, lesend,
+                                   m[2] if m else None, m[0] if m else None, teile=teile)
+        # G1/f: Die alte LEER-Gruenmeldung nur mit vollstaendigem Marken-Beleg
+        # erhalten. Bei Hinweisen bleibt der neutrale Landungsgrund unveraendert.
+        if (leer is not None and grund == leer[1] and papier is not None
+                and papier[2]["gruen"] and not teile.hinweise and not teile.fehler
+                and grund.startswith("Praxis-Lauf: Code-Seite nachweislich leer")):
+            grund = grund.replace("Praxis-Lauf: ", f"Praxis-Lauf: gruen {papier[2]['commit'][:12]}, ", 1)
+        return teile.urteil(handgriff if teile.fehler else grund)
 
     def kommentare_lesen():
         k = json.loads(naht.gh("issue", "view", nr, "--json", "comments"))["comments"]
@@ -6300,7 +6508,11 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
 
     if abnahme:
         teile.fund(teile.lesen("Abnahme", abnahme_fund))
-    landung = _letzte_landung(kommentare, nr) if roh is not fehlt else fehlt
+    landung = _letzte_landung(kommentare, nr)
+    if landung is None and not vollstaendig:
+        # Eine gelesene Landung ist ein positiver Beleg. Ihr Fehlen ist nur
+        # bei vollstaendigen Kommentaren belegt, sonst koennte sie im Ausfall liegen.
+        landung = fehlt
     code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
     papier_prs = fehlt
     if code is not None:
@@ -6308,27 +6520,19 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         if TICKET_REPO is not fehlt:
             papier_prs = teile.lesen("Papier-Antraege", lambda: _gemergte_ticket_prs(naht, nr, TICKET_REPO))
 
-    if code is None and verworfen and code_prs == [] and landung is None:
-        return teile.urteil("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
-                           + ("weder Marke noch gemergter PR" if not marken
-                              else "kein gemergter PR; Marke ohne Ticket-Landung"))
+    if (code is not None and code_prs == [] and (not ohne_ordner or landung is not None
+            or (papier_prs is not fehlt and papier_prs))):
+        handgriff = f"kein gemergter Code-Antrag in {code.repo}; {handgriff}"
+
     if not marken and vollstaendig:
-        if code is None and ohne_ordner and code_prs == []:
-            return teile.urteil("Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)")
-        ausnahme = code is not None and ohne_ordner and ohne_zweig and landung is None
-        if ausnahme and code_prs == [] and papier_prs == []:
-            return teile.urteil(f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
+        teile.keine_marke = f"Praxis-Lauf: keine Marke; {handgriff}"
+        if code is None and ohne_ordner and code_prs == [] and not (verworfen and landung is None):
+            return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)")
+        if (code is not None and ohne_ordner and ohne_zweig and landung is None
+                and code_prs == [] and papier_prs == []):
+            return teile.entfaellt(f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
                                f"kein gemergter Antrag in {code.repo} und {TICKET_REPO}; "
                                "auf keiner Seite etwas gelandet oder begonnen (#4324)")
-        offen = ohne_ordner and ((code is None and code_prs is fehlt)
-                                 or (ausnahme and (code_prs is fehlt or papier_prs is fehlt)
-                                     and not (code_prs is not fehlt and code_prs)
-                                     and not (papier_prs is not fehlt and papier_prs)))
-        if offen:
-            teile.ordnerlos_ungeklaert = True
-            handgriff = "keine Marke; ordnerlose Ausnahme #4324 nicht belegbar; " + handgriff
-        else:
-            teile.fund(f"Praxis-Lauf: keine Marke; {handgriff}")
 
     def marke_tor(eintrag, alle_seiten=False):
         m = eintrag[2]
@@ -6351,56 +6555,77 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         return None
 
     neueste = max(marken, key=lambda m: m[:2]) if marken else None
-    if neueste is not None:
-        teile.fund(marke_tor(neueste))
     papier_marken = [m for m in marken if m[2]["art"] == "papier"]
     papier = max(papier_marken, key=lambda m: m[:2]) if papier_marken else None
+    code_marken = [m for m in marken if m[2]["art"] == "code"]
+    code_landung = _letzte_landung(
+        [k for k in kommentare if not _LANDESTAND_LEER.search(k["body"])], nr, "code")
+    papier_noetig = code is not None and (
+        _letzte_landung(kommentare, nr, "papier") is not None
+        or (papier_prs is not fehlt and bool(papier_prs)) or code_prs == [])
+    code_noetig = code is not None and (
+        (code_prs is not fehlt and bool(code_prs)) or code_landung is not None)
+    relevante_marken = ([neueste] if code is None and neueste is not None else
+                        ([max(code_marken, key=lambda m: m[:2])] if code_noetig and code_marken else [])
+                        + ([papier] if papier_noetig and papier is not None else []))
+    # Vor der Ausnahme #4324 zaehlt die vorhandene Marke, aber keine Git-Lesung.
+    if code is not None and landung is None and code_prs == [] and papier_prs == []:
+        relevante_marken = [neueste] if neueste is not None else []
+    if code is not None and code_prs is fehlt and not relevante_marken and neueste is not None:
+        relevante_marken = [neueste]
+    # Status und Alter der insgesamt neuesten Marke gegen die letzte Landung
+    # aller Seiten pruefen. Der fruehere Marken-Halt bleibt als Hinweis mit
+    # Pflichtliste erhalten; daraus folgt keine neue Git-Stand-Lesung.
+    if neueste is not None:
+        teile.hinweis(marke_tor(neueste, alle_seiten=True), ersetzt_halt=True)
+    for eintrag in relevante_marken:
+        teile.hinweis(marke_tor(eintrag), ersetzt_halt=True)
+    if not marken and vollstaendig:
+        teile.ersetzt_halt = True
+    if code is None and verworfen and code_prs == [] and landung is None:
+        return teile.entfaellt("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
+                           + ("weder Marke noch gemergter PR" if not marken
+                              else "kein gemergter PR; Marke ohne Ticket-Landung"))
     if code is not None:
         if _letzte_landung(kommentare, nr, "papier") is not None or (papier_prs is not fehlt and papier_prs):
             if papier is None and vollstaendig:
-                teile.fund(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}")
+                teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}", ersetzt_halt=True)
             elif papier is not None:
-                teile.fund(marke_tor(papier))
+                teile.hinweis(marke_tor(papier), ersetzt_halt=True)
                 if papier_prs is not fehlt:
                     _papier_merge_marke(papier_prs, papier[2], papier[0], handgriff, teile=teile)
 
     nie = code is not None and landung is None and code_prs == [] and papier_prs == []
-    if nie and ohne_ordner and ohne_zweig:
-        return teile.urteil("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
+    if nie and ohne_ordner and ohne_zweig and not teile.ersetzt_halt and not teile.fehler:
+        return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
                            "auf keiner Seite etwas gelandet oder begonnen (#4324)")
-    # Unbekannte Listen sind keine leeren Seiten; abhaengige Teile bleiben offen.
+    # Unbekannte Listen sind keine leeren Seiten; fehlende Marken verhindern
+    # weder den LEER-Beweis noch die Projekt-Pruefung.
     leer_moeglich = (code is not None and (code_prs is fehlt or not code_prs)
-                     and (not ohne_ordner or landung is not None
+                     and ((nie and marken and ohne_zweig) or not ohne_ordner or landung is not None
                           or (papier_prs is not fehlt and papier_prs)))
     leer = None
-    if leer_moeglich and code_prs == []:
-        handgriff = f"kein gemergter Code-Antrag in {code.repo}; {handgriff}"
     if leer_moeglich:
-        if papier is None and vollstaendig and code_prs == [] and (
-                (landung is not fehlt and landung is not None) or (papier_prs is not fehlt and papier_prs)):
-            teile.fund(f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und keine Marke art=papier fuer die Papier-Seite; {handgriff}")
-        if neueste is not None:
-            m = papier if papier is not None else neueste
-            leer = _leer_fall(naht, nr, code, kommentare, landung, m[2], handgriff,
-                              lesend, m[0], code_prs=code_prs, papier_prs=papier_prs,
-                              marken=marken, papier_grund=marke_tor(m, alle_seiten=True), teile=teile)
+        m = papier if papier is not None else neueste
+        leer = _leer_fall(naht, nr, code, kommentare, landung, m[2] if m else None, handgriff,
+                          lesend, m[0] if m else None, code_prs=code_prs, papier_prs=papier_prs,
+                          papier_grund=marke_tor(m, alle_seiten=True) if m else None, teile=teile,
+                          kommentare_vollstaendig=vollstaendig, nie_ordnerlos=nie and ohne_ordner and ohne_zweig)
     if code is not None:
         _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
     # Eine gelesene Code-Landung verlangt ihre eigene Marke auch dann, wenn
     # die Antrags-Liste ausfaellt. LEER-Telemetrie allein belegt keine Code-Landung.
-    code_landung = _letzte_landung(
-        [k for k in kommentare if not _LANDESTAND_LEER.search(k["body"])], nr, "code")
     if code is not None and code_prs is fehlt and code_landung is not None:
         code_marken = [m for m in marken if m[2]["art"] == "code"]
         if code_marken:
-            teile.fund(marke_tor(max(code_marken, key=lambda m: m[:2])))
+            teile.hinweis(marke_tor(max(code_marken, key=lambda m: m[:2])), ersetzt_halt=True)
         elif vollstaendig:
-            teile.fund(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}")
+            teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}", ersetzt_halt=True)
     ordnerlos_offen = (code is not None and ohne_ordner and landung is None
                        and code_prs == [] and papier_prs is fehlt)
     if leer is not None or (leer_moeglich and code_prs is fehlt) or ordnerlos_offen:
-        return teile.urteil(leer[1] if leer is not None and not teile.fehler else handgriff)
+        return urteil(leer[1] if leer is not None and not teile.fehler else handgriff)
 
     if vollstaendig and code_prs is not fehlt and not code_prs and code is not None:
         teile.fund(f"Praxis-Lauf: kein gemergter Code-Antrag in {code.repo} und die Code-Seite ist "
@@ -6409,51 +6634,74 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         code_marken = [m for m in marken if m[2]["art"] == "code"]
         if not code_marken:
             if vollstaendig and not (landung is None and code_prs is fehlt):
-                teile.fund(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}")
+                teile.hinweis(f"Praxis-Lauf: keine Marke art=code fuer die Code-Seite; {handgriff}", ersetzt_halt=True)
             neueste = None
         else:
             neueste = max(code_marken, key=lambda m: m[:2])
-            teile.fund(marke_tor(neueste))
+            teile.hinweis(marke_tor(neueste), ersetzt_halt=True)
     ergebnis = None
-    if neueste is not None and code_prs is not fehlt and (code is None or code_prs):
+    if code is None and code_prs == []:
+        markenstand_pruefen()
+    if code_prs is not fehlt and (code is None or code_prs):
         if not code_prs:
             ergebnis = teile.lesen("Marken-Stand ohne PR", lambda: _ohne_pr_freigabe(
-                naht, nr, neueste[2]["commit"], handgriff, lesend=lesend, verworfen=verworfen, teile=teile))
+                naht, nr, neueste[2]["commit"] if neueste else None, handgriff,
+                lesend=lesend, verworfen=verworfen, teile=teile))
         else:
             ergebnis = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
-                naht, code_prs, neueste[2], handgriff, lesend, code, teile=teile))
+                naht, nr, code_prs, neueste[2] if neueste else None, handgriff, lesend, code,
+                verworfen=verworfen, teile=teile))
         if ergebnis is not fehlt and not ergebnis[0]:
             teile.fund(ergebnis[1])
-    return teile.urteil(ergebnis[1] if ergebnis is not None and ergebnis is not fehlt and not teile.fehler else handgriff)
+    return urteil(ergebnis[1] if ergebnis is not None and ergebnis is not fehlt and not teile.fehler else handgriff)
 
 
-def _praxis_merge_freigabe(naht, passend, marke, handgriff, lesend, code, *, teile):
-    """Code-Merge-Pruefung im selben Sammler wie alle anderen Seiten."""
+def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *, verworfen=False, teile):
+    """Code-Merge und Landung unabhaengig von einer brauchbaren Marke."""
     lesbare = []
     for pr in passend:
         zeit = teile.lesen("Code-Merge-Zeit", lambda: _merge_zeit(pr))
         if zeit is not _PRAXIS_UNLESBAR:
             lesbare.append((zeit, pr))
-    if not lesbare:
-        return True, handgriff  # Der Sammler traegt die unlesbaren Merge-Zeiten.
-    pr = max(lesbare, key=lambda eintrag: eintrag[0])[1]
-    if pr.get("mergeCommit") is None:
-        raise ValueError("Merge-Commit fehlt")
-    merge = pr["mergeCommit"]["oid"]
-    if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
-        raise ValueError("Merge-Commit ist ungueltig")
+    def merge_lesen():
+        pr = max(lesbare, key=lambda eintrag: eintrag[0])[1]
+        if pr.get("mergeCommit") is None:
+            raise ValueError("Merge-Commit fehlt")
+        merge = pr["mergeCommit"]["oid"]
+        if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
+            raise ValueError("Merge-Commit ist ungueltig")
+        return merge
+
+    merge = teile.lesen("Code-Merge in Marke", merge_lesen) if lesbare else _PRAXIS_UNLESBAR
     git_kw = {"cwd": code.cwd} if code is not None else {}
-    frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
-    beleg = _praxis_vorfahre(naht, merge, marke["commit"],
-                            lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw)
-    if beleg == 128:
-        return False, f"Praxis-Lauf: Marken- oder Merge-Commit unbekannt ({marke['commit'][:12]} / {merge[:12]}); {handgriff}"
-    if beleg == 0:
-        return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
-    if beleg == 1:
-        return False, (f"Praxis-Lauf: Marke aelter als Merge oder anderer Verlauf "
-                       f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}")
-    raise ValueError(f"Commit-Pruefung nicht lesbar (git Exit {beleg})")
+    frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+    if merge is _PRAXIS_UNLESBAR:
+        return True, handgriff
+    if marke is not None:
+        beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
+            naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
+        if beleg == 128:
+            # Die Vorfahrenfrage kann allein am Merge-Objekt scheitern.
+            # Nur der eigene Objektbeleg rechtfertigt den Marken-Hinweis;
+            # diese Zusatzlesung bleibt bei Ausfall weich (G3).
+            objekt = teile.hinweis_lesen("Code-Marken-Objekt", lambda: naht.git(
+                "cat-file", "-e", f"{marke['commit']}^{{commit}}", erlaubt=(0, 1, 128),
+                **git_kw).returncode, handgriff)
+            if objekt in (1, 128):
+                teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}", ersetzt_halt=True)
+        elif beleg == 1:
+            teile.hinweis(f"Praxis-Lauf: Marke aelter als Merge oder anderer Verlauf "
+                          f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}", ersetzt_halt=True)
+        if beleg == 0 and not teile.hinweise and not teile.keine_marke and not teile.fehler:
+            return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
+    landung = teile.lesen("Code-Merge auf main", lambda: _praxis_vorfahre(
+        naht, merge, "origin/main", lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
+    if frisch is not _PRAXIS_UNLESBAR:
+        if landung == 128:
+            teile.fund(f"Praxis-Lauf: Merge-Commit unbekannt ({merge[:12]}); {handgriff}")
+        elif landung == 1:
+            teile.fund(f"Praxis-Lauf: Merge {merge[:12]} nicht auf origin/main; {handgriff}")
+    return True, "Praxis-Lauf: Landungsbelege geprueft"
 
 
 def _praxis_ausfall_marken(kommentare, nr):
@@ -6470,7 +6718,8 @@ def _praxis_ausfall_marken(kommentare, nr):
 
 
 def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=False, verworfen=False,
-                            frueher=None, klon_alt=False):
+                            frueher=None, klon_alt=False, hinweise_ausgegeben=None,
+                            hinweise_sammeln=False):
     """Vor jeder Raeumwirkung am geschlossenen Ticket; kein Vermerk = Bestandsweg.
 
     Kosten: ein frisches gh issue view je Ticket ohne Vermerk (W13-D4).
@@ -6496,11 +6745,18 @@ def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=F
             return f"Räumen ausgesetzt: Ticket-Weg nicht belegbar ({exc})"
     lage = praxis_lage(naht, nr, lesend=lesend, code=code,
                        verworfen=verworfen, ohne_ordner=ohne_ordner or verworfen, ohne_zweig=ohne_zweig)
+    neue_hinweise = [z for z in lage.hinweise
+                     if hinweise_ausgegeben is None or z not in hinweise_ausgegeben]
+    if neue_hinweise:
+        if not hinweise_sammeln:
+            print("\n".join(neue_hinweise), flush=True)
+        if hinweise_ausgegeben is not None:
+            hinweise_ausgegeben.update(neue_hinweise)
     if lage.frei:
         return None
     if lesend and lage.fetch_noetig:
-        return _PRAXIS_FETCH_VORSCHAU + lage.grund
-    return f"Räumen ausgesetzt: {_praxis_rueckweg(nr, ohne_ordner)} {lage.grund}"
+        return _PRAXIS_FETCH_VORSCHAU + lage.ohne_hinweise
+    return f"Räumen ausgesetzt: {_praxis_rueckweg(nr, ohne_ordner)} {lage.ohne_hinweise}"
 
 
 def _praxis_rueckweg(nr, ohne_ordner):
@@ -6584,12 +6840,28 @@ def ende_kommentare(naht, nr):
         yield
 
 
-def beenden(naht, b, wort, *, sammel=False, handgriffe=None):
+def beenden(naht, b, wort, *, sammel=False, handgriffe=None, hinweise_ausgegeben=None):
+    """Ein Abschluss, auch bei erneutem Eintritt nach der Rest-Wiederherstellung."""
+    if hinweise_ausgegeben is None:
+        hinweise_ausgegeben = set()
+    vorher = set(hinweise_ausgegeben)
     with ende_kommentare(naht, b.ziel.nr):
-        return _beenden_mit_ruecknahme(naht, b, wort, sammel=sammel, handgriffe=handgriffe)
+        try:
+            ergebnis = _beenden_mit_ruecknahme(naht, b, wort, sammel=sammel, handgriffe=handgriffe,
+                                             hinweise_ausgegeben=hinweise_ausgegeben)
+        except Abbruch as exc:
+            if sammel and hinweise_ausgegeben - vorher:
+                zusatz = "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))
+                exc.args = (str(exc) + zusatz, *exc.args[1:])
+                if isinstance(exc, KindArbeitet):
+                    exc.kern += zusatz
+            raise
+    if sammel and hinweise_ausgegeben - vorher:
+        ergebnis += "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))
+    return ergebnis
 
 
-def _beenden_mit_ruecknahme(naht, b, wort, *, sammel=False, handgriffe=None):
+def _beenden_mit_ruecknahme(naht, b, wort, *, hinweise_ausgegeben, sammel=False, handgriffe=None):
     """Der V6-Abschluss gehoert auch bei fruehen Fehlern zum selben Lauf.
 
     Nur vor der ersten Raeumanforderung darf ein V6-Abschluss zurueckgenommen
@@ -6598,7 +6870,7 @@ def _beenden_mit_ruecknahme(naht, b, wort, *, sammel=False, handgriffe=None):
     raeumwirkungen = []
     try:
         return _beenden(naht, b, wort, raeumwirkungen=raeumwirkungen, sammel=sammel,
-                        handgriffe=handgriffe)
+                        handgriffe=handgriffe, hinweise_ausgegeben=hinweise_ausgegeben)
     except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
         if raeumwirkungen or (not b.sicherung and not b.geschlossen_hier):
             raise
@@ -6615,7 +6887,7 @@ def _beenden_mit_ruecknahme(naht, b, wort, *, sammel=False, handgriffe=None):
         raise Abbruch(text) from exc
 
 
-def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
+def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False, handgriffe=None):
     """Ab Schritt 4: jeder Fehler nennt den zuletzt belegten Zwischenstand.
 
     E7.12f: Lesen 1 vor jeder Wirkung, Lesen 2 vor der ersten Raeum-Wirkung, Lesen 3 unmittelbar
@@ -6646,14 +6918,20 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
     praxis = None
     sperre = None
     if b.zustand == "CLOSED":
-        sperre = praxis_raeum_vorpruefung(naht, nr, code=code, verworfen=bool(b.sicherung))
+        sperre = praxis_raeum_vorpruefung(naht, nr, code=code, verworfen=bool(b.sicherung),
+                                         hinweise_ausgegeben=hinweise_ausgegeben,
+                                         hinweise_sammeln=sammel)
         if sperre and b.geschlossen_hier:
             # Verwerfen muss vor jeder Raeumwirkung ueber beenden() zurueckrollen.
             raise Abbruch(f"#{nr}: Ticket zu, {sperre}")
     elif b.zustand != "CLOSED":
         praxis = praxis_lage(naht, nr, code=code)
+        neue_hinweise = [z for z in praxis.hinweise if z not in hinweise_ausgegeben]
+        if neue_hinweise:
+            print("\n".join(neue_hinweise), flush=True)
+            hinweise_ausgegeben.update(neue_hinweise)
         if not praxis.frei and not praxis.ausfall:
-            raise Abbruch(f"{praxis.grund}; nichts geschlossen, nichts geraeumt")
+            raise Abbruch(f"{praxis.ohne_hinweise}; nichts geschlossen, nichts geraeumt")
     unbekannt = any(not bekannt for _, _, bekannt in b.ignoriert)
     loeschen = (not sperre and not (praxis is not None and praxis.ausfall)
                 and loeschfreigabe(b.stellung, b.ignoriert, wort, sammel, b.zustand)
@@ -6733,7 +7011,8 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if nach.urteil not in ("raeumbar", UNBEKANNT_BLEIBT, REST_URTEIL):
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert),
                                    f"Verknüpfung hergestellt, danach: {urteil_text(nach)}; nichts geloescht"))
-        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe)
+        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe,
+                          hinweise_ausgegeben=hinweise_ausgegeben)
         if b.rest_zusatz and isinstance(fertig, str):
             fertig += f" · {b.rest_zusatz}"
         return fertig
@@ -6761,7 +7040,8 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if nach.urteil not in ("raeumbar", UNBEKANNT_BLEIBT):
             raise Abbruch(ergebnis(nr, "zu", "noch da", "noch da", "noch da", len(b.ignoriert),
                                    f"Rest-Zustand nach Wiederherstellung: {urteil_text(nach)}; nichts geloescht"))
-        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe)
+        fertig = beenden(naht, nach, wort, sammel=sammel, handgriffe=handgriffe,
+                          hinweise_ausgegeben=hinweise_ausgegeben)
         if b.rest_zusatz and isinstance(fertig, str):
             fertig += f" · {b.rest_zusatz}"
         return fertig
@@ -6814,11 +7094,13 @@ def _beenden(naht, b, wort, *, raeumwirkungen, sammel=False, handgriffe=None):
         if zustand != "zu":
             beleg = wort if wort else f"Halte-Tafel abschluss={b.stellung} ({b.herkunft})"
             zustand = "unklar (Schliessen angefordert)"
+            if praxis is not None and praxis.hinweise:
+                beleg += "\n" + "\n".join(praxis.hinweise)
             naht.gh("issue", "close", nr, "--comment", beleg)
             zustand = "zu"
             geschlossen_hier = True
         if praxis is not None and praxis.ausfall:
-            return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.grund}",
+            return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.ohne_hinweise}",
                                            abschluss_nachziehen(naht, nr))))
         grund = ""
         if loeschen:
@@ -7198,11 +7480,14 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             praxis = praxis_lage(naht, nr, lesend=lesend, ohne_ordner=True,
                                  code=code_seite(naht) if weg == "ks-bau" else None, **extra)
             frei, tor = praxis.frei, praxis.grund
+            if not lesend and praxis.hinweise and (praxis.frei or praxis.ausfall):
+                print("\n".join(praxis.hinweise), flush=True)
+                tor = praxis.ohne_hinweise
             if lesend and praxis.fetch_noetig:
                 tor = _PRAXIS_FETCH_VORSCHAU + tor
-            elif praxis.ausfall and lesend and not praxis.ordnerlos_ungeklaert:
+            elif praxis.ausfall and lesend:
                 tor = f"Schließen ginge mit Vermerk, Räumen wäre ausgesetzt: {tor}"
-        if not frei and not lesend and not (praxis is not None and praxis.ausfall and not praxis.ordnerlos_ungeklaert):
+        if not frei and not lesend and not (praxis is not None and praxis.ausfall):
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     if lesend and papier_alt and zustand == "OPEN":
         # #6049: ohne Fetch ist "nicht in origin/main" nur eine Leseluecke (#5826), kein Fund.
@@ -7222,7 +7507,10 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg, ausfall=not raeumen,
             papier_alt=papier_alt)
         if zweig_ausfaelle:
-            praxis = PraxisLage(False, praxis.grund + "; " + "; ".join(zweig_ausfaelle), ausfall=True)
+            grund = praxis.ohne_hinweise + "; " + "; ".join(zweig_ausfaelle)
+            if praxis.hinweise:
+                grund += "\n" + "\n".join(praxis.hinweise)
+            praxis = PraxisLage(False, grund, ausfall=True, hinweise=praxis.hinweise)
         if zustand == "OPEN":
             if praxis is not None and praxis.ausfall:
                 _praxis_ausfall_ablegen(naht, nr, praxis.grund, ohne_ordner=True)
@@ -7230,9 +7518,11 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                 naht.protokoll(nr, st, herkunft)
             beleg = wort if wort else f"Halte-Tafel abschluss={st} ({herkunft})"
             handgriffe_wirken(naht, nr, handgriff_plan, erzwingen=st in ("semi", "aus"))
+            if praxis is not None and praxis.hinweise:
+                beleg += "\n" + "\n".join(praxis.hinweise)
             naht.gh("issue", "close", nr, "--comment", beleg)
             if praxis is not None and praxis.ausfall:
-                return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.grund}",
+                return "; ".join(filter(None, (f"#{nr}: Ticket zu, Räumen ausgesetzt: {praxis.ohne_hinweise}",
                                                abschluss_nachziehen(naht, nr))))
         if eintrag is not None:
             # Nach dem Schliessen frisch lesen: ein inzwischen angelegter Pfad
@@ -7258,7 +7548,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                 restzweig_entfernen(naht, zweig, cwd=klon)
         warnung = abschluss_nachziehen(naht, nr)
     nachzug = "Nur Abschluss-Nachzug; alter physischer Pfad nicht mehr feststellbar" if zustand == "CLOSED" else ""
-    tor_hinweis = tor if "entfaellt" in tor else ""  # #4324: entfallenes Tor offen ausweisen
+    tor_hinweis = tor if praxis is not None and praxis.tor_entfallen else ""  # #4324: eigener Zustand
     return ergebnis(nr, "zu", "nicht registriert", "noch da" if lesend and (zweige or klon_zweige) else "weg",
                     "noch da" if lesend and eintrag is not None else "weg", "unbekannt",
                     "; ".join(filter(None, (nachzug, tor_hinweis, warnung, hinweis))))
@@ -9627,7 +9917,9 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
 
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
-    Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr>; fehlender/passfremder
+    Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr> oder <Ort>/ks-bau/<nr> (nicht unter
+    einem Dach auf `.fremd`: Werkstueck); steht die Nummer in beiden Formen, Abbruch (`prunable`-Eintraege
+    zaehlen dabei nicht, wenn die andere Form lebt). Fehlender/passfremder
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     ks_bau_fehlt = False
@@ -9642,9 +9934,24 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
         ks_bau_fehlt = KS_BAU_KENNUNG not in herkunft.values()
-        ordner = [e for e in (worktrees if worktrees is not None else [])
-                    if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
-                                    e["path"].replace("\\", "/").rstrip("/"))]
+        alte, neue = [], []
+        for e in (worktrees if worktrees is not None else []):
+            pfad = e["path"].replace("\\", "/").rstrip("/")
+            if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)), pfad):
+                alte.append(e)
+            elif (re.fullmatch(r"(?:.*/)?" + re.escape(wurzeln.CODE_ORDNERNAME) + "/" + re.escape(str(nr)), pfad)
+                  and not pfad.rsplit("/", 2)[0].endswith(wurzeln.FREMD_ENDUNG)):
+                neue.append(e)
+        # Verwaiste Anmeldung (`prunable`) zaehlt nicht neben einem lebenden Eintrag der anderen Form.
+        lebt_alt, lebt_neu = ([e for e in form if e.get("prunable") is not True] for form in (alte, neue))
+        if lebt_neu:
+            alte = lebt_alt
+        if lebt_alt:
+            neue = lebt_neu
+        if alte and neue:
+            raise ValueError(f"Ticket-Ordner in beiden Formen: {alte[0]['path']} UND {neue[0]['path']}; "
+                             "von Hand klaeren")
+        ordner = alte + neue
         if any(e.get("hostId") != "local" for e in ordner):
             raise ValueError("Ticket-Ordner ohne lokalen Host-Beleg")
         for e in ordner:
@@ -12582,6 +12889,11 @@ def wegwerf(naht, ausfuehren=False):
         return _wegwerf(naht, ausfuehren)
 
 
+def _raeum_einzeilig(text):
+    """Kommentar-Felder einzeilig serialisieren; JSON behaelt den Originaltext."""
+    return " / ".join(text.splitlines())
+
+
 def _wegwerf(naht, ausfuehren):
     orte = raeum_liste_lesen()
     o1 = next((e for e in orte if e["id"] == "O1" and e["mechanik"] == "orca-worktree-rm"), None)
@@ -12616,13 +12928,13 @@ def _wegwerf(naht, ausfuehren):
         teil["uebersprungen"].append(e)
         kennung = f"KS-RAEUMEN rest {nr}" if rest else f"KS-RAEUMEN {nr} {grund}"
         if not rest and "Räumen ausgesetzt: " in detail:
-            rueckweg = detail.split("Räumen ausgesetzt: ", 1)[1]
+            rueckweg = _raeum_einzeilig(detail.split("Räumen ausgesetzt: ", 1)[1])
         else:
             rueckweg = "Einzelpruefung mit Hans-Wort" if rest else f"ende --ticket {nr} mit Hans-Wort"
         # JSON vollstaendig; Kommentar: Urteil + 20 Detailzeilen (Router-Wahl, BAUCH),
         # damit lange Dateilisten den Sammel-Kommentar nicht sprengen.
         zeilen = detail.splitlines()
-        kommentar_detail = " / ".join(zeilen[:21])
+        kommentar_detail = _raeum_einzeilig("\n".join(zeilen[:21]))
         if len(zeilen) > 21:
             kommentar_detail += f" / … (+{len(zeilen) - 21} weitere Zeilen)"
         vorschlaege.append((kennung, f"{kennung} | {groesse} | {kommentar_detail} | Rueckweg: {rueckweg}"))
@@ -12644,7 +12956,7 @@ def _wegwerf(naht, ausfuehren):
                 detail = beenden(naht, b, None, sammel=True)
                 if "Ordner weg" in detail:
                     teil["geraeumt"].append({"nr": int(ziel.nr), "grund": "geraeumt", "detail": detail})
-                    geraeumte.append(f"KS-RAEUMEN {ziel.nr} geraeumt | {groesse} | {detail} | Rueckweg: Ticket-Zweig aus origin/main")
+                    geraeumte.append(f"KS-RAEUMEN {ziel.nr} geraeumt | {groesse} | {_raeum_einzeilig(detail)} | Rueckweg: Ticket-Zweig aus origin/main")
                     continue
             grund = wegwerf_grund(
                 KERN_WARTET if KERN_WARTET in detail else LISTE_BLOCKT if LISTE_BLOCKT in detail else b.urteil)

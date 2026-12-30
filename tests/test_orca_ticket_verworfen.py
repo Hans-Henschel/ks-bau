@@ -476,7 +476,8 @@ def test_t30c_marke_ohne_landung(w, capsys, farbe):
     assert "Praxis-Tor entfaellt" in w.marken_kommentare()[0]["body"]
 
 
-@pytest.mark.parametrize("farbe,erfolg", [("GRUEN", True), ("ROT", False)])
+# V7: #5826 E1, Hans 2026-12-29: rote Marke meldet auch beim Verwerfen statt zu halten.
+@pytest.mark.parametrize("farbe,erfolg", [("GRUEN", True), ("ROT", True)])
 def test_t30d_marke_mit_landung(w, capsys, farbe, erfolg):
     w.kommentare.append({"body": f"LANDE-TELEMETRIE Ticket #{NR}: stand",
                          "createdAt": "2026-12-15T09:00:00Z"})
@@ -489,6 +490,7 @@ def test_t30d_marke_mit_landung(w, capsys, farbe, erfolg):
 
 def test_t30e_altes_tor(w):
     marke(w, "ROT")
+    # #5826 E1: Rot ist nur Hinweis; der reale ungelandete Zweig bleibt hart.
     assert ot.praxis_freigabe(w, NR)[0] is False
 
 

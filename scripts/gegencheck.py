@@ -911,9 +911,10 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     stand = kontingent_stand.stand_wert(kontingent)
     stand_lesbar = bool(stand and stand.get("lesbar"))
     # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
-    # laufen — nur die Pruef-Art `smoke` schliesst gesperrte Konten aus (#3839 E10b,
-    # unten); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
+    # laufen — smoke schliesst nur leere Konten aus, keine kurze Bremse
+    # (#6187); fuer alle anderen Arten sortieren sie nur (nach dem Loop).
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
+    gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
     # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
     smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
                        and not kontingent_gegenrechnung)
@@ -976,8 +977,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
                 bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if smoke_ausschluss and kto in sperren:
-                    # Frei erst nach BEIDEN Sperren; der Merker bleibt unveraendert.
+                if smoke_ausschluss and kto in sperren and kto not in gebremst:
+                    # Frei erst nach BEIDEN Leer-Sperren; eine Bremse zaehlt nicht.
                     merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                     bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
                 if kto not in kontingent_gemeldet:
@@ -992,7 +993,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
             # leeres Konto ist bezahlter Leerlauf. Das Ergebnis ist dann sichtbar
             # NICHT-PRUEFBAR (cmd_check/praxis_lauf) und gibt das Schliessen nie frei.
-            if kto and kto in sperren:
+            if kto and kto in sperren and kto not in gebremst:
                 bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
                 if kto not in kontingent_gemeldet:
                     kontingent_gemeldet.add(kto)
@@ -1046,21 +1047,22 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                % (len(unbelegt), gezeigt,
                   " (+%d weitere)" % rest if rest else ""))
 
-    # SYS-KONTINGENT-SPERRE-01: gesperrte Familien werden ans Ende sortiert,
+    # SYS-KONTINGENT-SPERRE-01: gesperrte Konten werden ans Ende sortiert,
     # NICHT ausgeschlossen — sonst koennte die Sperre die fail-closed-Paarbildung
     # aushebeln und die Pflichtpruefung ganz verhindern. Faellt der Vermerk aus,
     # ist die Menge leer und alles bleibt wie vorher (fail-soft).
     # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
-    # Urteil ueber Code) schliesst die Wahl gesperrte Konten aus (Schleife oben);
+    # Urteil ueber Code) schliesst die Wahl leere, nicht nur gebremste Konten aus;
     # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
     # es wird also keine Pflichtpruefung verhindert. plan und audit bleiben beim Sortieren.
     hinten = {k: v for k, v in sperren.items()
               if not (smoke_ausschluss and any(
                   konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
     if hinten:
-        melder("[gegencheck] HINWEIS: %d Konto/Route(n) mit Kontingent-Sperre "
-               "stehen HINTEN, nicht draussen: %s"
-               % (len(hinten), ", ".join(sorted(hinten))))
+        melder("[gegencheck] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
+               % (len(hinten), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   for k in sorted(hinten))))
     if sortier_fn:
         geordnet = sortier_fn(zulaessig)
     else:
@@ -1072,7 +1074,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     # E3: `kontingent_hinten` (voll+alt) laeuft stabil zusammen mit den
     # Merker-Konten nach hinten; waehlbar bleibt es. Kein Ausschluss.
     geordnet = sorted(rotiert, key=lambda k: (
-        k.get("konto") in sperren or bool(k.get("kontingent_hinten"))))
+        pruefer_rotation.sperr_rang(k.get("konto"), sperren),
+        bool(k.get("kontingent_hinten"))))
     # #5420: erst NACH Sortierung und reihum den Startnamen einsetzen. Nur ein
     # umbenannter Eintrag traegt zusaetzlich `platz` (optionales Feld): unter
     # diesem Namen zaehlt ihn der Reihum-Vermerk.
@@ -2806,8 +2809,12 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 pruef_versuch=None, pruef_art=None, blind_ordner=None,
                 papier_datei=None, papier_ordner=None, vorlage_fassung=None, stand_ordner=None,
                 mit_rueckverfolgung=False,
-                anlauf_stille_max=None, wahl_grund=None):
+                anlauf_stille_max=None, wahl_grund=None, werkstueck_ordner=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
+
+    `werkstueck_ordner` (#6053): expliziter Audit-Arbeitsordner; der
+    Steuerbaum bleibt _HERE.parent. Nicht mit Blind-/Papierordner kombinierbar.
+    Ohne ihn bleibt der bisherige Adapter-Aufruf unveraendert.
 
     `blind_ordner` (SYS-ZIELFADEN-01 W5): NUR der Treue-Lauf setzt ihn
     (`PRUEF_ART_VERHALTEN`, `blind`). Dann arbeitet der Pruefer in diesem
@@ -2874,6 +2881,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     Der Absturz-Merker im Adapter ist seit W-ABBAU-3 E5 gestrichen, damit
     auch der fruehere Begleit-Schalter `--kein-run-marker`.
     """
+    if werkstueck_ordner is not None and (blind_ordner is not None or papier_ordner is not None):
+        raise ValueError("Werkstueck- und Blind-/Papierordner schliessen sich aus")
     argv = [sys.executable, str(_CLI_ADAPTER), "run",
             "--cli", cli, "--model", model,
             "--prompt-file", str(prompt_file),
@@ -2910,6 +2919,9 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
     if papier_datei is not None:
         for pfad in papier_datei:
             argv += ["--papier-datei", str(pfad)]
+    if werkstueck_ordner is not None:
+        argv += ["--workspace-root", str(Path(werkstueck_ordner).resolve()),
+                 "--control-root", str(_HERE.parent)]
     if papier_ordner is not None:
         ws = str(Path(papier_ordner).resolve())
         argv += ["--workspace-root", ws]
@@ -3712,6 +3724,8 @@ def ist_wechsel_fall(finding):
     text = finding.get("strukturierter_fehler_text") or ""
     art = finding.get("strukturierter_fehler_art") or ""
     if art == "provider" and isinstance(text, str) and muster.search(text):
+        if ist_gleichzeitig_bremse(finding):
+            return True, "Gleichzeitig-Bremse erkannt (Anbieter-Fehler-Text)"
         return True, "Kontingent/Anmeldung erkannt (Anbieter-Fehler-Text)"
     # #3839 B2-fix: agy-Kontingent ohne ein `_MUSTER_LIMIT`-Wort (nur `RESOURCE_
     # EXHAUSTED`/429) — dieselbe Signal-Menge wie die Adapter-Typisierung.
@@ -4030,43 +4044,78 @@ def ausfall_statistik(findings):
             "s5_nenner": n, "ausfallanteil": ausfall / n if n else None}
 
 
-def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None):
-    """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
+def _ausfall_kennung(set_id, ticket=None):
+    """#6053: gueltiges Audit-Ticket vor Set-ID; nur ASCII-Ziffern sind Nummern."""
     import befunde
+    if ticket is not None and re.fullmatch(r"[0-9]+", str(ticket)):
+        return "ticket-" + str(ticket)
+    if befunde._ist_set_id(set_id):
+        return set_id
+    if isinstance(set_id, str) and re.fullmatch(r"[0-9]+", set_id):
+        return "ticket-" + set_id
+    return "set-?"
+
+
+def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=None,
+                   ticket=None, workspace_root=None):
+    """E6: vorhandener Akten-Schreibkern, keine Nachricht nach aussen."""
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
     from verteiler import ist_transportstoerung
-    for i, f in enumerate(list(findings) + list(verworfen or [])):
-        if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
-            continue
-        if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
-                and f.get("verdict") is not None):
-            continue
-        klasse, treffer = ausfall_einordnung(f)
-        f["ausfall_art"] = klasse
-        f["ausfall_treffer"] = treffer
-        roh = ausfall_rohtext(f)
+    with contextlib.ExitStack() as akten:
         try:
-            # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
-            # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
-            with contextlib.redirect_stdout(sys.stderr):
-                befunde.fuege_ausfall(
-                    datum=date.today().isoformat(),
-                    set_id=set_id if befunde._ist_set_id(set_id) else "set-?",
-                    modell=f.get("model") or "?", bild="?",
-                    grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
-                    beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
-                    klasse=klasse, treffer=treffer,
-                    konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
-                    fenster_ende=f.get("fenster_ende", "unbekannt"))
-        except (OSError, ValueError, befunde.AktenFehler) as exc:
+            import befunde
+            akten.enter_context(befunde.akten_ort(workspace_root))
+        except wurzeln.WurzelFehler as exc:
+            if workspace_root is None:
+                raise  # Ohne ausdruecklichen Audit-Ort bleibt der alte Fehlerpfad.
             melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
+            return
+        for i, f in enumerate(list(findings) + list(verworfen or [])):
+            if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+                continue
+            if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
+                    and f.get("verdict") is not None):
+                continue
+            klasse, treffer = ausfall_einordnung(f)
+            f["ausfall_art"] = klasse
+            f["ausfall_treffer"] = treffer
+            roh = ausfall_rohtext(f)
+            try:
+                # befunde druckt ASCII-Pfade/Status auf stdout; Gegencheck-stdout
+                # bleibt reines Bericht-JSON. Meldungen gehoeren in den Lauf-Log.
+                with contextlib.redirect_stdout(sys.stderr):
+                    befunde.fuege_ausfall(
+                        datum=date.today().isoformat(),
+                        set_id=_ausfall_kennung(set_id, ticket),
+                        modell=f.get("model") or "?", bild="?",
+                        grund=f.get("note") or "Pruefer-Ausfall", rohtext=roh,
+                        beleg="auto:%s-e6-%s" % (lauf_id or uuid.uuid4().hex, i),
+                        klasse=klasse, treffer=treffer,
+                        konto=f.get("limit_konto") or konto(f.get("model"), cli=f.get("cli")),
+                        fenster_ende=f.get("fenster_ende", "unbekannt"))
+            except (OSError, ValueError, befunde.AktenFehler) as exc:
+                melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
+
+
+def ist_gleichzeitig_bremse(finding):
+    """Getypter Anbieter-Endfehler: kurze Bremse, kein leeres Konto (#6187)."""
+    if finding.get("adapter_exit") == _ADAPTER_EXIT_SECRET:
+        return False
+    if finding.get("adapter_exit") == 0 and finding.get("returncode") == 0:
+        return False
+    if finding.get("strukturierter_fehler_art") != "provider":
+        return False
+    import eskalation                                        # noqa: PLC0415
+    text = finding.get("strukturierter_fehler_text")
+    return (isinstance(text, str)
+            and eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(text) is not None)
 
 
 def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
                               jetzt=None):
-    """Nach dem Lauf: leere Anbieter zurueckstellen. -> Liste der Meldezeilen.
+    """Leere Konten und kurze Bremsen merken; Rueckgabe nur Kontingent-Meldungen.
 
     Es zaehlen BEIDE Quellen — die Endbefunde und die im Lauf abgeloesten
     Fehlversuche (`verworfen`). Genau dort steht der belegte Fall: der erste
@@ -4094,6 +4143,21 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
     # waere die Zusicherung "kostet nie einen Befund" nur fast wahr.
     try:
         for f in list(findings or []) + list(verworfen or []):
+            # Vor dem Kontingent-Etikett pruefen: selbst ein falsch gesetztes
+            # `kontingent_erschoepft` darf aus der Bremse kein Limit machen.
+            if ist_gleichzeitig_bremse(f):
+                kto = konto(f.get("model"), cli=f.get("cli"))
+                if kto:
+                    ok, bis = pruefer_rotation.merke_sperre(
+                        kto, grund=pruefer_rotation.GRUND_BREMSE,
+                        beleg=f["strukturierter_fehler_text"],
+                        dauer_s=pruefer_rotation.BREMSE_S, pfad=pfad,
+                        melder=melder, jetzt=jetzt)
+                    if ok:
+                        melder("[gegencheck] Konto %s gleichzeitig gebremst; "
+                               "hinten bis %s (laengere Sperre geht vor, kein Ausschluss)."
+                               % (kto, _iso_kurz(bis)))
+                continue
             ja, beleg = ist_anbieter_absage(f)
             if not ja:
                 continue
@@ -4193,7 +4257,10 @@ def _nicht_pruefbar_nach_lauf(findings):
     if any(f.get("verdict") in (None, "NO-GO")
            for f in findings if f not in gescheitert):
         return None
-    if not all(ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0]
+    # #6187: ein altes Kontingent-Etikett macht die kurze Bremse weder
+    # zu einem leeren Konto noch zu einem NICHT-PRUEFBAR-Ergebnis.
+    if not all(not ist_gleichzeitig_bremse(f)
+               and (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])
                for f in gescheitert):
         return None
     bis = [str(f.get("fenster_ende")) for f in gescheitert
@@ -4236,7 +4303,10 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         for f in verworfen + findings:
             ja, achse, grund = _ist_ersetzbar(f)
             if ja:
-                art = "Kontingent" if achse == "konto" else grund
+                if ist_gleichzeitig_bremse(f):
+                    art = "Gleichzeitigkeits-Bremse"
+                else:
+                    art = "Kontingent" if achse == "konto" else grund
                 eintraege.append({"modell": "%s/%s" % (f["cli"], f["model"]),
                                   "grund": "ausgefallen (%s)" % art})
         eintraege.extend(gruende)
@@ -4267,6 +4337,9 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
     # Konto bleibt fuer alle folgenden Ersatz-Ziehungen gesperrt — erst dadurch
     # greift "bis (konto-deduplizierte) Kandidatenmenge erschoepft" real und die
     # Terminierung ist garantiert (die waehlbare Menge faellt streng monoton).
+    # Gemerkte Sperren wirken nur ueber den Rang der bereits geordneten Reserve.
+    # Hart gesperrt wird ausschliesslich, was in DIESER Kette leer meldet.
+    konto_gebremst = set()
     konto_gesperrt = set()
     ausschluss_gruende = {}
     while True:
@@ -4314,18 +4387,34 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         # Ein rc-0-Leerlauf erreicht die eigene Achse "leerlauf" und sperrt
         # deshalb kein Konto; ein Rechte-Fall loest keinen Leerlauf-Wechsel aus.
         # W-KONT-1 (b): NUR die Konto-Achse ((a)/(c), `achse == "konto"`) FUEGT dem
-        # chain-weiten `konto_gesperrt` das Konto des ausgefallenen Slots HINZU und
+        # chain-weiten `konto_gesperrt` das Konto des leeren Slots HINZU und
         # sperrt damit das ganze Konto. Ein Modell-Zugangsfehler
         # (`achse == "modell"`) fuegt NICHTS hinzu — er sperrt also selbst NIE ein
         # Konto (harte Regel der Welle); allein das ausgefallene Modell wird ueber
         # `benutzt` nicht erneut gezogen, die uebrigen Modelle seines Kontos
         # bleiben waehlbar. Bereits von frueheren (a)/(c)-Slots gesperrte (leere)
         # Konten bleiben aber auch fuer ihn ausgeschlossen — ein leeres Konto ist
-        # fuer die GANZE Kette leer (W-KONT-3, chain-weite Persistenz oben).
-        if achse == "konto":
-            kg = konto(alt.get("model"), cli=alt.get("cli"))
+        # fuer die GANZE Kette leer (W-KONT-3). #6187: die getypte kurze Bremse
+        # ist dagegen nur weich: freie zuerst, sonst unbenutztes Modell desselben
+        # Kontos; Familien-Regel und harte Leer-Meldungen gelten unveraendert.
+        # Alle bereits vorliegenden Ausfaelle einordnen, bevor der erste Platz
+        # Ersatz zieht: auch das Konto des anderen Platzes ist schon bekannt.
+        for _, ausfall in offen:
+            _, ausfall_achse, _ = _ist_ersetzbar(ausfall)
+            if ausfall_achse != "konto":
+                continue
+            kg = konto(ausfall.get("model"), cli=ausfall.get("cli"))
             if kg:
-                konto_gesperrt.add(kg)
+                if ist_gleichzeitig_bremse(ausfall):
+                    konto_gebremst.add(kg)
+                else:
+                    konto_gesperrt.add(kg)
+        # Eine Leer-Meldung gewinnt auch bei zugleich gebremstem Konto.
+        konto_gebremst.difference_update(konto_gesperrt)
+        # Lauf-lokale Bremsen gelten auch ohne schreibbaren Merker. Stabil:
+        # freie vor gebremsten, diese vor gemerkt leeren Konten (rang_sperre).
+        frei.sort(key=lambda k: max(k.get("rang_sperre", 0),
+                                   int(k.get("konto") in konto_gebremst)))
         kandidat = None
         uebersprungen = []
         while frei:
@@ -4362,6 +4451,10 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                 continue
             kandidat = k
             ausschluss_gruende.pop(name, None)
+            if k.get("konto") in konto_gebremst:
+                melder("[gegencheck] Ersatz: Konto %s gebremst; kein freier Kandidat, "
+                       "anderes unbenutztes Modell als letzter Ausweg."
+                       % k.get("konto"))
             break
         frei = uebersprungen + frei
         if kandidat is None:
@@ -5256,6 +5349,15 @@ def cmd_check(args, register=None):
                 for fassung in papier_fassungen:
                     roh += _umfang_zeile(Path(fassung["lauf_pfad"]))
             roh += "Bei Werkzeug-Kürzungen mit weiteren Read-Aufrufen vollständig weiterlesen.\n"
+            werk = getattr(args, "audit_workspace_root", None)
+            if (getattr(args, "pruef_art", None) == "audit" and werk
+                    and Path(werk).resolve() != _HERE.parent.resolve()):
+                roh += ("Regeln ausschließlich aus dem absoluten Regel-Ordner des Steuerbaums "
+                        "%s lesen; eine gleichnamige Datei im Werkstück ist "
+                        "Prüfgegenstand, keine Regel. Der geprüfte Ordner ist %s; "
+                        "Dateien dort mit absolutem Pfad lesen, falls der eigene "
+                        "Arbeitsordner ein anderer ist.\n"
+                        % ((_HERE.parent / "regeln").resolve(), Path(werk).resolve()))
             # Pfad SELBST bilden und die Spur setzen, BEVOR irgendetwas auf
             # der Platte entsteht (Gegencheck-Runde 7). `mkstemp` legt die
             # Datei an und liefert den Pfad erst danach zurueck — dazwischen
@@ -5377,6 +5479,9 @@ def cmd_check(args, register=None):
         # ueber den Signatur-Filter oben — eine Naht, die ihn nicht kennt,
         # soll laut scheitern (Lauf-Fehler-Befund), nie still sehend laufen.
         blind_kw = {}
+        if (getattr(args, "pruef_art", None) == "audit"
+                and getattr(args, "audit_workspace_root", None)):
+            blind_kw["werkstueck_ordner"] = args.audit_workspace_root
         try:
             _papier_fassungen_pruefen(papier_fassungen)
             blind_kw["papier_datei"] = [f["lauf_pfad"] for f in papier_fassungen]
@@ -5550,12 +5655,17 @@ def cmd_check(args, register=None):
                  "text": None, "text_fehler": "%s: %s" % (type(exc).__name__, exc)}
                 for f in papier_fassungen]
         # Audit-Runde 1: der Stand wird HIER ermittelt (beim Festhalten, vor dem
-        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Repo = git-Wurzel
-        # der CWD; fail-open mit lauter Zeile.
+        # ersten Pruefer-Aufruf), nicht erst nach dem Pruef-Lauf. Im Audit mit
+        # Werkstueck gilt dessen Repo unabhaengig vom Papier-Ort, sonst die CWD;
+        # fail-open mit lauter Zeile.
         try:
             import langstack_ernte_urteil as _eu_stand  # noqa: PLC0415  (lazy)
-            stand_fuer_ernte = _eu_stand.stand_ermitteln(
-                Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
+            if (getattr(args, "pruef_art", "plan") == "audit"
+                    and getattr(args, "audit_workspace_root", None)):
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(Path(args.audit_workspace_root))
+            else:
+                stand_fuer_ernte = _eu_stand.stand_ermitteln(
+                    Path.cwd(), papier_pfade=[f["original_pfad"] for f in papier_fassungen])
         except Exception as exc:
             sys.stderr.write("[gegencheck] Ernte: Stand nicht ermittelt (%s) -- "
                              "unbekannt.\n" % exc)
@@ -5651,8 +5761,13 @@ def cmd_check(args, register=None):
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
-    _ausfall_akten(findings, verworfen, set_id=getattr(args, "set_id", None),
-                   lauf_id=pruefung_id)
+    _ausfall_akten(findings, verworfen,
+                   ticket=(audit_lauf.daten["ticket"] if audit_lauf is not None
+                           else getattr(args, "audit_ticket", None)),
+                   set_id=getattr(args, "set_id", None),
+                   lauf_id=pruefung_id,
+                   **({"workspace_root": _HERE.parent}
+                      if getattr(args, "pruef_art", "plan") == "audit" else {}))
     statistik = ausfall_statistik(list(findings) + list(verworfen))
     if statistik["limit_ausfaelle"]:
         sys.stderr.write("[gegencheck] Limit-Ausfaelle: %d\n" % statistik["limit_ausfaelle"])
@@ -5894,6 +6009,19 @@ def cmd_check(args, register=None):
                 % (w.get("herkunft") or "unbekannt",
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
+    if audit_lauf is not None:
+        quelle = report["code_review"]
+        if quelle["status"] == "ausfall":
+            _befund(f"  [code-review] AUSFALL: {quelle['grund']} · {quelle['akte']}\n")
+        elif quelle["status"] == "nicht anwendbar":
+            _befund(f"  [code-review] nicht angewendet: {quelle['grund']}\n")
+        elif report["code_review_funde"]:
+            _befund(f"  [code-review] {len(report['code_review_funde'])} Funde\n")
+            for fund in report["code_review_funde"]:
+                _befund("      - {kennung} · {schweregrad} · {fundstelle} · "
+                        "{zusammenfassung}\n".format(**fund))
+        else:
+            _befund("  [code-review] keine Funde\n")
     if report["router_lektuere_noetig"]:
         _befund("  >> ROUTER-LEKTUERE NOETIG: ungesichtete Hinweise/Funde, "
                 "Bindung noch ungeprüft — vor dem Landen in `## Prüf-Funde` einordnen "

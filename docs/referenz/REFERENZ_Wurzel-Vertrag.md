@@ -329,7 +329,7 @@ Der neue Ort eines Ticket-Ordners oder der `ks-bau`-Grundkopie zählt nur, wenn 
 | `KS_WORKTREES_ROOT` | abgeleitet (Arbeitsordner-Dach) | `scripts/herzschlag.py` `WORKTREES_ENV` |
 | `KS_TICKET_WORKTREES` | abgeleitet (Arbeitsordner-Dach) | `scripts/ticket_sitzung.py`, `scripts/orca_ticket.py`, `scripts/worker_vorschlaege.py`, `scripts/code_bild.py`, `scripts/set_schalter.py` |
 | `KS_FREMD_ABLAGE` | abgeleitet (Fremd-Ordner) | `scripts/ticket_sitzung.py:171-172` |
-| `KS_RUNNER_SPERRPFAD` | abgeleitet (Vorgabe: `KS_SYSTEM_ORT`; ohne beide gilt der feste Sperrpfad des Haupt-PC, Klasse K4, mit lauter Quellen-Zeile) | `.github/workflows/ks-tests-pc.yml:290-293,900-905` |
+| `KS_RUNNER_SPERRPFAD` | abgeleitet (Vorgabe: `KS_SYSTEM_ORT`; ohne beide gilt der feste Sperrpfad des Haupt-PC, Klasse K4, mit lauter Quellen-Zeile) | `.github/workflows/ks-tests-pc.yml:310-313,1020-1025` |
 | `KS_TEST_ROOT` | Naht (Test/Sandbox) | `scripts/wurzeln.py` `ENV_TEST_ROOT` |
 | `KS_BEFUNDE_DIR` | Naht (Test/Sandbox) | `scripts/befunde.py:71-77` |
 | `KS_RUHIG_DIR` | Naht (Test); Vorgabe `%LOCALAPPDATA%` = Rechner-Ort | `scripts/hooks/ruhig_marke.py:31` |
@@ -337,7 +337,7 @@ Der neue Ort eines Ticket-Ordners oder der `ks-bau`-Grundkopie zählt nur, wenn 
 | `KS_ORCA_BIN`, `KS_GH_BIN` | Naht (Programm-Ort) | `scripts/herzschlag.py`, `scripts/nachzug.py`, `scripts/welle_merge.py:253` |
 | `KS_TEST_PYTHON` | Naht (Programm-Ort, Interpreter für den Dienst-Benutzer, Rechner-Ort) | `.github/actions/ks-runner-python/action.yml:33,72-73` |
 | `KS_CLAUDE_PROJECTS_DIR` | Naht (Rechner-Override, Vorgabe im Home) | `scripts/ks_paths.py:40-45` |
-| `KS_TOR_TEXTFILE_DIR` | Betriebs-Pfad der Überwachung; hängt an deren Ort, wird nicht abgeleitet | `scripts/lastsicht.py:137`, `scripts/tor_metrik.py:115`, `.github/workflows/ks-tests-pc.yml:958`, `ks-vortest.yml:298` |
+| `KS_TOR_TEXTFILE_DIR` | Betriebs-Pfad der Überwachung; hängt an deren Ort, wird nicht abgeleitet | `scripts/lastsicht.py:137`, `scripts/tor_metrik.py:115`, `.github/workflows/ks-tests-pc.yml:1084`, `ks-vortest.yml:298` |
 | Basis-Interpreter `home` | Rechner-Pfad | `pyvenv.cfg` |
 | `%LOCALAPPDATA%/ks-bau` | Rechner-Pfad | `scripts/ablage_zustand.py:13,45` |
 | `~/.orca/bots` | Rechner-Pfad | `scripts/worker_automationen.py:406` |

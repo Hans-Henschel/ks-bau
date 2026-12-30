@@ -1963,7 +1963,7 @@ def test_graph_nennt_kontingent_beim_bauen(monkeypatch, welt, lage):
         if lage in ("leer", "ohne", "ungeeignet"):
             args = SimpleNamespace(modellwahl="bauer")
             code = build._weiterzieh_zuege(
-                args, None, str(pfad), set(), {A} if lage == "ohne" else set(), [])
+                args, None, str(pfad), set(), {A} if lage == "ohne" else set(), build._Vorgaenger())
             bericht.update(json.loads(pfad.read_text(encoding="utf-8")))
         else:
             code = 1

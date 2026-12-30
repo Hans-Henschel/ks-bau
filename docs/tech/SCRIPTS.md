@@ -285,6 +285,60 @@ die Kommentar-ID nutzt er nicht. Der Hand-Weg verwendet denselben Abschluss.
 Hand-Aufruf: `--bau-modell <bauer> --audit-ticket <nr>
 --audit-workspace-root <werkstueck> --audit-plan-doc <plan>`.
 Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
+Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück.
+Ausnahme agy bei fremdem Werkstück: Es startet im Steuerbaum, prüft dessen
+Schutz-Haken und liest das Werkstück nur über absolute Pfade. Das Werkstück
+wird weder Arbeits- noch Zusatz-Ordner (`--add-dir`), weil agy aus beiden
+Haken ausführt (Messung 2026-12-30). Diff und Dateipfade müssen im Auftrag stehen;
+der Schutz-Haken erlaubt kein Auflisten und kein git im fremden Werkstück.
+Liegt das Werkstück außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz
+für opencode, pi und claude vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen
+des Werkstücks (agy ohne Rollen-Schalter, mit obiger Arbeitsordner-Ausnahme):
+opencode erhält die Lauf-Einstellung samt `temperature`, dessen `AGENTS.md`
+und sämtliche `instructions` aus dessen `opencode.json` als absolute Dateipfade
+sowie `OPENCODE_DISABLE_PROJECT_CONFIG=1` am Kindprozess; seine Dienst-Sperre wird
+aus dem Steuerbaum abgeleitet, nicht aus dem Werkstück. Jeder global bekannte
+Dienst ohne eingeschalteten Steuerbaum-Eintrag erhält dabei eine `mcp.use`-Sperre,
+auch bei `enabled: false`. Der An-Bericht nennt nur global bekannte, im Steuerbaum
+eingeschaltete Dienste; nur im Steuerbaum bekannte eingeschaltete Dienste werden
+als „im Fremd-Audit nicht verfügbar“ gemeldet, nicht als an.
+Der gesendete Lauf-Auftrag nennt einmal den absoluten Regel-Ordner des Steuerbaums
+und den absoluten Werkstück-Ordner, mit dem Hinweis, dessen Dateien bei abweichendem
+Arbeitsordner über absolute Pfade zu lesen;
+gleichnamige Dateien im Werkstück sind Prüfgegenstand, keine Regel. Prüfer und
+Urteil-Ernte erhalten denselben Text; im selben Baum und außerhalb von Audit
+bleibt der Auftrag unverändert. pi erhält den Rollentext
+und zusätzlich `--no-approve --no-skills`, damit Projekt-Freigaben und Skills ausbleiben.
+claude (außer `/code-review`) lädt nur Nutzer-Einstellungen sowie ausdrücklich
+die Sperren und alle `PreToolUse`-Haken des Steuerbaums, einschließlich dortiger
+Melde-Haken. Weggelassen sind nur die Haken außerhalb von `PreToolUse`.
+Jeder Haken-Befehl setzt auch `CLAUDE_PROJECT_DIR` auf den Steuerbaum, damit
+Hüllen ihre Skripte nicht im Werkstück suchen; der Treue-Weg bleibt unverändert.
+Fehlende oder unlesbare Steuer-Dateien brechen vor dem Start mit Exit 2 ab;
+unbekannte Kopf-Felder der opencode-Audit-Rolle werden laut abgewiesen.
+Fehlende Kern-Regeldateien nennen ihren Pfad und führen zu Exit 2 vor dem Start.
+Bei einer ausdrücklich genannten opencode-Audit-Rolle führen fehlende
+`permission`-/`tools`-Blöcke ebenfalls zu Exit 2 vor dem Start, mit Rolle und Block
+in der Meldung. Die implizite Standard-Rolle ohne diese Blöcke läuft allein mit
+den Rechten aus der `opencode.json` des Steuerbaums.
+Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird keine Rolle geschrieben.
+Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
+`befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
+Fehlt dort die Ausfall-Akte (etwa im Haupt-Klon), gilt die vorhandene Akte des
+Aufrufer-Ordners, mit Hinweis auf stderr. Dafür wird auch aus Unterordnern zuerst
+dessen Git-Wurzel aufgelöst, weiterhin ohne `REPO_ROOT` als Ersatz-Ort.
+Auch der Review startet den Akten-Befehl
+mit dem Aufrufer-Ordner als CWD; der Steuerbaum bleibt im Schalter gebunden.
+Das Werkstück wird nie eigenständig zum Ersatz-Ort; es kommt nur infrage, wenn
+der Aufrufer selbst darin steht und es die Akte trägt. Fehlt auch die Aufrufer-Akte,
+bleibt der Fehler laut. Für die Ausfall-Zeile geht das bereits ermittelte Audit-Ticket
+(einschließlich `--welle-id ticket-<nr>`) vor `--set-id`; ohne Audit-Ticket gilt
+weiter `--set-id`, eine nackte Nummer wird zu `ticket-<nr>`, zuletzt gilt `set-?`.
+Auch ohne auflösbare Papier-Wurzel des Aufrufers bleibt der Import möglich;
+ein Zugriff ohne ausdrücklichen Ort meldet den ursprünglichen Wurzelfehler laut.
+`KS_BEFUNDE_DIR` gilt weiterhin, der Marker-Wächter `check` bleibt an der echten Papier-Wurzel.
+Belege aus fremden Werkstücken tragen absolute Pfade;
+der mit dem Urteil gespeicherte Code-Stand stammt aus dem geprüften Werkstück.
 Ohne Planangabe (`--audit-plan-doc` oder `--ketten-papier`) bricht der Audit
 laut ab; eine temporäre Auftragsdatei ist kein Plan.
 Das Bau-Modell muss bekannt und mindestens ein Pflichtprüfer eines anderen
@@ -343,7 +397,7 @@ Planer-Einzel-`ende` erinnert nach dem letzten geschlossenen Unter-Ticket an Zie
 
 `auf` legt bei fehlenden/unlesbaren/mehrdeutigen GitHub-Eltern ohne Eltern-Eintrag an (auch Worker/Fernstart); nur belegtes `parent:null` behält den Starter. Genau ein frischer zweiter Auflösungsversuch bei unklarer Lesung, sonst laute Zeile mit `einhaengen <kind>`. Vor `--rolle planer` prüft `auf`/`neustart` Planer ober-/unterhalb vor jeder Wirkung. Ein ferner Klon mit altem Code legt weiter den Klon-Eintrag an; `einhaengen <kind>` von einem anderen Rechner aus ersetzt ihn. Vertrag, Last und Grenzen: [Bedienblatt, V-3a-2 bei `auf`, Rollenprüfung und Fern-Start](scripts/11c_8_orca_ticket.md#bestehender-start--und-abschluss-vertrag) (#5444).
 
-Text: `docs/tech/scripts/11c_8_orca_ticket.md` (Abschnitt „Praxis-Lauf“) — `praxis_lauf.py <nr> [--art code|papier]` prüft nach dem Merge die echte Ticket-Kette (Exit 0 grün · 1 rot oder nicht prüfbar · 2 Aufruf · 3 abgebrochen) und schreibt die Marke `PRAXIS-LAUF GRUEN|ROT|NICHT-PRUEFBAR`; `landen` startet ihn nach `LANDED`, `ende` schließt ein offenes Ticket mit gemergtem PR mit grüner Marke (`praxis_freigabe()`) oder bei ausgefallener Prüfung mit geschriebenem und gegengelesenem Vermerk, dann ohne Räumen, bis die Prüfung frei gibt; ohne Ticket-Ordner und ohne gemergten PR, und bei verworfenen Tickets ohne Landungsbeleg und ohne gemergten PR, entfällt das Tor (Blatt `11c_8_orca_ticket.md`).
+Text: `docs/tech/scripts/11c_8_orca_ticket.md` (Abschnitt „Praxis-Lauf“) — `praxis_lauf.py <nr> [--art code|papier]` prüft nach dem Merge die echte Ticket-Kette (Exit 0 grün · 1 rot oder nicht prüfbar · 2 Aufruf · 3 abgebrochen) und schreibt die Marke `PRAXIS-LAUF GRUEN|ROT|NICHT-PRUEFBAR`; `landen` startet ihn nach `LANDED`, `ende` meldet eine fehlende, rote, nicht prüfbare oder zu alte Marke (`praxis_freigabe()`) statt Marken-Halt: in der Ausgabe vor Protokoll, Schließen und Räumen sowie zusätzlich im Schließ-Kommentar. Hart bleiben Hans' Wort bzw. Tafel-Stellung `abschluss`, ungelandete Zweige, unsaubere Ordner, eine nicht als leer belegte Code-Seite und eine arbeitende Sitzung. Ohne brauchbare Marke werden die Landungsbelege direkt gegen `origin/main` geführt; mit gültiger grüner Marke bleibt deren Merge-Abdeckung maßgeblich. Bei ausgefallener Prüfung schließt `ende` mit geschriebenem und frisch gegengelesenem Vermerk, ohne Räumen; eine danach lesbare Prüfung ohne harten Fund gibt das Räumen frei, auch mit gemeldeter Marke. `ende --verworfen` hält bei Ausfall weiter ganz an. Der Praxis-Lauf nach der Landung bleibt unverändert; ein Fehler wird weiter zur Befund-Akte; im Alt-Weg ohne Ticket-Ordner, ohne gemergten PR und ohne Marke bei vollständig gelesenen Kommentaren, und bei verworfenen Alt-Tickets ohne Landungsbeleg und ohne gemergten PR, entfällt das Tor (Blatt `11c_8_orca_ticket.md`).
 
 ## Abnahme-Sperre — `scripts/abnahme_sicht.py` *(SYS-COCKPIT-01 W17-1, #6117)*
 
@@ -891,13 +945,17 @@ Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11z
 
 Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ablage_reparatur.md) — Trockenlauf · `--ausfuehren` · `--zurueck` für die vom Test-Leck verfälschte `worker.sqlite`
 
-## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2 / KO-4a, #5614 / #5616)*
+## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2 / KO-4a / KO-6, #5614 / #5616 / #5619)*
 
-Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`, `etikett <nr> [--json]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung. Etiketten ohne Zitat und Fundstelle: modellfreier Hinweis beim Anhängen/Kind-Start, kein Halt; `etikett` Exit 0 auch mit Befunden, 1 bei Lesefehler, 2 bei ungültiger Nummer. Etikettenliste, Belege und Grenzen im Detailtext.
+Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`, `etikett <nr> [--json]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung. Etiketten ohne Zitat und Fundstelle: modellfreier Hinweis beim Anhängen/Kind-Start, kein Halt; `etikett` Exit 0 auch mit Befunden, 1 bei Lesefehler, 2 bei ungültiger Nummer. Etikettenliste, Belege und Grenzen im Detailtext. `stand <nr> [--json]` (KO-6) liest nur: geltende/ersetzte Ereignisse aus maßgeblicher Fassung, offene/abgenommene Abweichungen (mit Hans' Abnahme-Wortlaut), ungeprüfte Abgleiche, nicht berührte oder ungeprüfte Kinder, ungültige Fassungen und nicht prüfbare Quellen; Exit 0 auch mit Befunden oder nicht mehr zuordenbaren Abgleichen, 1 bei Lesefehler, 2 bei Formfehler (alle Kommentar-IDs, übrige JSON-Listen einschließlich `abgenommen` dann null). Geteilte Erstfassungen: höchstens ein Verlaufs-Abruf je bearbeitetem Kommentar, gültige Erstfassung auch bei sekundengleichen Zeitstempeln maßgeblich; Ersetzt-Warnungen wie bei `lesen` auf stderr. Vor dem letzten bearbeiteten Kommentar ohne belegte Erstfassung zählt keine Entlastung (`treu` oder Abnahme); Abweichungen und `nicht berührt` bleiben, neuere Urteile/Abnahmen zählen wieder. Unbelegte Nummer immer `id: null`, daher nie durch Ersetzen ausgeblendet; umgeschriebene Notizen laut ungültig. Auch Altform und Kleinigkeit mit Lesart-Urteil sind abnehmbar. Doppelnummer: früherer Kommentar gilt, späterer laut `ungueltig` mit `id: null`, `massgeblich: false` und Nummer im Grund, Exit 0; weitere Formmängel sperren weiterhin. Bei echtem Formfehler hilft heute nur Löschen des Kommentars durch Hans. Der jüngste gespeicherte Ausfallgrund geht vor; Ungeklärt-Grund nur bei tatsächlich verworfenem Urteil (auch für Kinder). Altform: `offene_lesart` als eigenes JSON-Feld (sonst null) und Textzeile, gültiges `Gilt für` wird verwendet, unlesbares bleibt null. Kind-Repository wie Vorfahren mit `casefold()` vergleichen. Nur Rechnen im Speicher, keine zusätzlichen Abrufe. Ob Hans' zitierter Satz die Lesart inhaltlich abnimmt, urteilt nicht dieser Befehl, deshalb zeigt er den Wortlaut. Kein Modell, keine Dateien, kein GitHub-Schreiben; Abgleich-/Abnahme-Form, Grenzen und Messwerte im Detailtext.
 
 ## Spielwissen-Abgleich — `scripts/worker_spielwissen.py` *(SPIELE-BASIS-01 W8-E1, #5820)*
 
 Text: [docs/tech/scripts/11zd_worker_spielwissen.md](scripts/11zd_worker_spielwissen.md) — lesender Quellenvergleich mit `nvchecker` · `--json` · `--nur-pruefen` · `--stand` · Monats-Sammelfall nach 180 Tagen
+
+## Worker-Werte — `scripts/worker_werte.py`
+
+Text (Zweck, Aufrufe, Exit-Codes, Dateiformen, Risiken und Grenzen): [docs/tech/scripts/11ze_worker_werte.md](scripts/11ze_worker_werte.md) — `ausgeben <rel> [--wurzel <Ordner>] [--ziel <Datei>]`, `gleichlauf --werkstatt <Repo> [--muster <Repo>] [--werte <Datei>] [--stand origin/main]`; fehlende Werte führen zum Abbruch, keine Zugangsdaten.
 
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
@@ -1245,6 +1303,8 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 **Sichern und Nachholen:** Geladene Medien, Beschreibung und Mitschrift stehen in `daten.json` und im Beitrags-Ordner und werden von späteren Versuchen nur ergänzt; ein Ordner in `fertig/` wird nicht mehr angefasst. Fehler bei Einzelbildern (ffmpeg) oder Mitschrift (Modell) sind ein Mangel und werden beim nächsten Versuch nachgeholt. Liefert ffmpeg ohne Fehler weniger als 10 Einzelbilder, steht die Zahl in `inhalt.md`; bei 0 ist der Beitrag unvollständig. Ein nicht lesbares Video und ein unvollständiges Bild (Dateiende, strenges Dekodieren) gelten als fehlendes Medium (eine schon gesicherte solche Datei wird zu `defekt_…`). `fertig` nur, wenn die Zahl der Medien bekannt und erreicht ist. Lässt sich ein Ordner nicht verschieben, holt der nächste Lauf das nach. Link-Dateien werden nur verschoben (in den Beitrags-Ordner bzw. `doppelt/`); eine Datei mit mehreren Links erst, wenn alle Beiträge fertig sind, und keine, die sich seit Laufbeginn geändert hat.
 
 **Tests:** `python -m pytest tests/test_ideen_eingang.py -q` (ohne Netz, Modell, ffmpeg). Nicht abgedeckt: Änderungen bei Instagram, Güte des Transkripts, Drive-Synchronisation.
+
+Zusatz am 2026-12-30 (#5826 E1, W13-D4), Grund: Hans' Ja zu g macht Praxis-Marken-Mängel zu Hinweisen, harte Landungs- und Räum-Belege bleiben. Alter Wortlaut im Abschnitt „Orca-Ticket und Praxis-Lauf“: „`ende` schließt ein offenes Ticket mit gemergtem PR mit grüner Marke (`praxis_freigabe()`) oder bei ausgefallener Prüfung mit geschriebenem und gegengelesenem Vermerk, dann ohne Räumen, bis die Prüfung frei gibt“.
 
 ## Ideen-Auswertung — `tools/ideen_eingang/auswerten.py` *(IDEEN-EINGANG-01 W3b, #5795)*
 
