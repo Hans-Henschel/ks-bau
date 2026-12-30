@@ -5944,6 +5944,19 @@ def cmd_check(args, register=None):
                 % (w.get("herkunft") or "unbekannt",
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
+    if audit_lauf is not None:
+        quelle = report["code_review"]
+        if quelle["status"] == "ausfall":
+            _befund(f"  [code-review] AUSFALL: {quelle['grund']} · {quelle['akte']}\n")
+        elif quelle["status"] == "nicht anwendbar":
+            _befund(f"  [code-review] nicht angewendet: {quelle['grund']}\n")
+        elif report["code_review_funde"]:
+            _befund(f"  [code-review] {len(report['code_review_funde'])} Funde\n")
+            for fund in report["code_review_funde"]:
+                _befund("      - {kennung} · {schweregrad} · {fundstelle} · "
+                        "{zusammenfassung}\n".format(**fund))
+        else:
+            _befund("  [code-review] keine Funde\n")
     if report["router_lektuere_noetig"]:
         _befund("  >> ROUTER-LEKTUERE NOETIG: ungesichtete Hinweise/Funde, "
                 "Bindung noch ungeprüft — vor dem Landen in `## Prüf-Funde` einordnen "

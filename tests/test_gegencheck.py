@@ -122,7 +122,12 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
             pass  # Fremdmodell-Systemgrenze; hier nur Ticket-Weitergabe pruefen.
         def abschliessen(self):
             # Schema des echten Audit-Abschlusses, ohne Issue-Schreibzugriff.
-            return {"audit_inventar": {"quellen": {"probe": {"fund_ids": []}}}}
+            return {
+                "audit_inventar": {"quellen": {"probe": {"fund_ids": []}}},
+                "code_review": {"status": "nicht anwendbar", "fund_ids": [],
+                                "grund": "Probe"},
+                "code_review_funde": [],
+            }
     monkeypatch.setattr(audit_code_review, "AuditLauf", Audit)
     akten = []
     monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
