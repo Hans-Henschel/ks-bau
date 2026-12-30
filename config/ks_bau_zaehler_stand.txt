@@ -86,7 +86,7 @@ C5	config/mutation/welle_merge_schmal.toml	1
 C5	config/mutation/welle_merge_voll.toml	1
 C5	config/otel_collector.yaml	3
 C5	config/rechner_abweichungen.json	23
-C5	config/rechner_soll.json	47
+C5	config/rechner_soll.json	48
 C5	config/uebersetzer_freigabe.json	1
 C5	config/verteiler.json	1
 C5	docs/decisions/README.md	2

@@ -14,6 +14,7 @@ import shutil
 import threading
 import subprocess
 import sys
+import types
 from pathlib import Path
 from subprocess import Popen as EchtesPopen  # das echte Popen; subprocess.Popen wird in den Tests ersetzt
 
@@ -1968,3 +1969,293 @@ def test_runner_leere_listen_vorhanden_ohne_aufruf(tmp_path, monkeypatch, capsys
     fern = json.loads(zeilen[0][len("KS_ABGLEICH_IST "):])
     assert _ist(fern) == {"runner:namen": "vorhanden"}
     assert fern[0]["lage"] == "gemessen" and aufrufe == []
+
+
+# --------------------------------------------------------------------------- #
+# T6109 E3: Soll-Art haken. Alle Dateien sind Attrappen unter tmp_path (System-Datei, ~/.codex, Orca-Ordner,
+# Werkzeug-Klon, Hauptordner); keine echte Benutzer-Datei wird gelesen.
+# --------------------------------------------------------------------------- #
+HAKEN_NAMEN = ["gate", "helferstart", "marke", "wieder", "nachzug-start", "nachzug", "nachzug-abruf",
+               "nachzug-stop", "nachzug-bericht", "selbstanklage"]
+ALLE_FEHLEN = "fehlt: " + ", ".join(HAKEN_NAMEN)
+ORCA_GRUPPE = {"hooks": [{"type": "command", "command": "C:/x/orca/agent-hooks/codex-hook.cmd"}]}
+
+
+def _haken_soll(*zeilen):
+    return {"schichten": {"grund": {}, "verbund": {"haken": list(zeilen)}}, "rechner": {"x": {}}}
+
+
+def _schreibe_json(pfad, daten):
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+
+
+class _HakenWelt:
+    def __init__(self, tmp_path, monkeypatch):
+        basis = tmp_path.resolve()
+        self.system = basis / "system" / "hooks.json"
+        self.benutzer = basis / "heim" / ".codex" / "hooks.json"
+        self.orca = basis / "appdata" / "orca"
+        self.klon = basis / "fremd" / "ks-bau" / "_haupt"
+        for name in ("USERPROFILE", "HOME"):
+            monkeypatch.setenv(name, str(basis / "heim"))
+        monkeypatch.setenv("APPDATA", str(basis / "appdata"))
+        monkeypatch.setenv("KS_FREMD_ABLAGE", str(basis / "fremd"))
+        for name in ("codex_user_einstieg.py", "absender_marke_adapter.py"):
+            _schreibe_json(self.klon / "scripts" / "hooks" / name, "Attrappe")
+        self.zeile = {"id": "haken:codex", "soll": "vorhanden", "ort": self.system.as_posix(),
+                      "auch_suchen_in": "codex_dateien", "erwartet_aus": "scripts/codex_haken_einrichten.py:ks_gruppen", "quelle": "q"}
+
+    def richtig(self):
+        return {"hooks": kar.ks_gruppen((self.klon / "scripts" / "hooks" / "codex_user_einstieg.py").as_posix())}
+
+    def fragen(self):
+        fragen, vorab = kar.fragen_aus_soll(_haken_soll(self.zeile), "x")
+        assert vorab == {}
+        return fragen
+
+    def messen(self):
+        ergebnis = kar.sammle(self.fragen(), wurzel=WURZEL)
+        assert [e["id"] for e in ergebnis] == ["haken:codex"]
+        return ergebnis[0]
+
+
+def _gruppe(daten, ziel):
+    """(Ereignis, Gruppe, Haken) des Eintrags mit diesem Ziel."""
+    return next((ereignis, g, h) for ereignis, gruppen in daten["hooks"].items() for g in gruppen
+                for h in g["hooks"] if h["command"].endswith(" " + ziel))
+
+
+def _nur(daten, ziel):
+    ereignis, gruppe, haken = _gruppe(daten, ziel)
+    return {"hooks": {ereignis: [dict(gruppe, hooks=[haken])]}}
+
+
+def _ohne(daten, ziel):
+    _, gruppe, haken = _gruppe(daten, ziel)
+    gruppe["hooks"].remove(haken)
+    return daten
+
+
+def test_haken_datei_fehlt(tmp_path, monkeypatch):
+    # Faengt: fehlende System-Datei gilt als gleich oder nicht messbar, Namen fehlen, Lauf endet ohne Fehler.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    zeile = welt.messen()
+    assert (zeile["ist"], zeile["lage"]) == (ALLE_FEHLEN + " (Datei fehlt)", "gemessen")
+    rows, _, _ = kar._vergleiche([welt.zeile], [zeile], {}, {})
+    assert rows[0]["status"] == "unbegruendet"
+    assert kar._gesamt_exit([kar._rechner_urteil(kar.ERHOBEN, rows)], False) == 1
+
+
+def test_haken_nur_orca_eintraege(tmp_path, monkeypatch):
+    # Faengt: "Datei da" gilt als gleich, obwohl nur Orca-Eintraege darin stehen (Bestandsaufnahme beider Rechner).
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    nur_orca = {"hooks": {"Stop": [ORCA_GRUPPE], "PreToolUse": [ORCA_GRUPPE]}}
+    _schreibe_json(welt.system, nur_orca)
+    _schreibe_json(welt.benutzer, nur_orca)
+    assert welt.messen()["ist"] == ALLE_FEHLEN
+
+
+def test_haken_falscher_filter_doppelt_skript_fehlt(tmp_path, monkeypatch):
+    # Faengt: falscher Filter, doppelter Eintrag (auch unter fremdem Ereignis) oder fehlendes Skript gilt als gleich.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    assert welt.messen()["ist"] == "vorhanden"
+    daten = welt.richtig()
+    _gruppe(daten, "gate")[1]["matcher"] = "^(Bash)$"
+    ereignis, gruppe, _ = _gruppe(daten, "helferstart")
+    daten["hooks"][ereignis].append(gruppe)
+    daten["hooks"]["Stop"] += _nur(daten, "wieder")["hooks"]["SessionStart"]
+    _schreibe_json(welt.system, daten)
+    (welt.klon / "scripts" / "hooks" / "absender_marke_adapter.py").unlink()
+    assert welt.messen()["ist"] == ("anders: gate (Filter), helferstart (doppelt), marke (Skript fehlt), "
+                                    "wieder (doppelt)")
+
+
+def test_haken_zeitgrenze_kleiner_oder_fehlend_ist_anders(tmp_path, monkeypatch):
+    # Faengt: eine zu kurze oder fehlende Zeitgrenze (Schutz bricht ab) gilt als gleich.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = welt.richtig()
+    _gruppe(daten, "gate")[2]["timeout"] = 9
+    del _gruppe(daten, "wieder")[2]["timeout"]
+    _schreibe_json(welt.system, daten)
+    assert welt.messen()["ist"] == "anders: gate (Zeitgrenze), wieder (Zeitgrenze)"
+
+
+def test_haken_zeitgrenze_groesser_ist_gleich(tmp_path, monkeypatch):
+    # Faengt: Fehlalarm bei groesserer Grenze oder bei einer Grenze, wo keine erwartet wird.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = welt.richtig()
+    _gruppe(daten, "gate")[2]["timeout"] = 11
+    _gruppe(daten, "nachzug")[2]["timeout"] = 1
+    _schreibe_json(welt.system, daten)
+    assert welt.messen()["ist"] == "vorhanden"
+
+
+def test_haken_anderer_ort_ist_anders(tmp_path, monkeypatch):
+    # Faengt: ein Eintrag, der eine alte Fassung des Skripts an anderem Ort startet, gilt als gleich.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = welt.richtig()
+    haken = _gruppe(daten, "gate")[2]
+    haken["command"] = haken["command"].replace("/ks-bau/_haupt/", "/alt/")
+    _schreibe_json(welt.system, daten)
+    assert welt.messen()["ist"] == "anders: gate (Ort)"
+
+
+def test_haken_nur_in_benutzer_datei_ist_ort(tmp_path, monkeypatch):
+    # Faengt: ein laufender Schutz aus der Benutzer-Datei wird als fehlend gemeldet oder gilt als gleich.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, _ohne(welt.richtig(), "gate"))
+    _schreibe_json(welt.benutzer, _nur(welt.richtig(), "gate"))
+    assert welt.messen()["ist"] == "anders: gate (Ort)"
+
+
+def test_haken_system_und_benutzer_ist_doppelt(tmp_path, monkeypatch):
+    # Faengt: der Doppellauf aus System- und Benutzer-Datei gilt als gleich.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    _schreibe_json(welt.benutzer, _nur(welt.richtig(), "gate"))
+    assert welt.messen()["ist"] == "anders: gate (doppelt)"
+
+
+def test_haken_mehrere_codex_ordner_mit_gattung(tmp_path, monkeypatch):
+    # Faengt: ein KS-Haken in einem Orca-Ordner bleibt unbemerkt oder ist nicht als Orca erkennbar.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    _schreibe_json(welt.orca / "codex-runtime-home" / "home" / "hooks.json", _nur(welt.richtig(), "wieder"))
+    for konto in ("konto-a", "konto-b"):
+        _schreibe_json(welt.orca / "codex-accounts" / konto / "home" / "hooks.json", _nur(welt.richtig(), "gate"))
+    assert welt.messen()["ist"] == ("Orca-Laufordner: anders: wieder (doppelt); "
+                                    "Orca-Profil: anders: gate (doppelt)")
+
+
+def test_haken_meldung_ohne_konto_kennung(tmp_path, monkeypatch, capsys):
+    # Faengt: die Konto-Kennung aus dem Orca-Pfad steht in Ergebnis oder Ausgabe; gesperrter Ordner gilt als leer.
+    import codex_haken_einrichten
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    kennung = "kennung-7f3a9"
+    _schreibe_json(welt.orca / "codex-accounts" / kennung / "home" / "hooks.json", _nur(welt.richtig(), "gate"))
+    zeile = welt.messen()
+    assert zeile["ist"].endswith("Orca-Profil: anders: gate (Ort)")
+    assert kennung not in json.dumps(zeile)
+
+    def gesperrt(pfad):
+        raise PermissionError(str(pfad))
+
+    monkeypatch.setattr(codex_haken_einrichten, "_vorhanden", gesperrt)
+    zeile = welt.messen()
+    assert (zeile["ist"], zeile["lage"]) == (None, "nicht_messbar")
+    aus = capsys.readouterr()
+    assert kennung not in json.dumps(zeile) + aus.out + aus.err
+
+
+@pytest.mark.parametrize("inhalt", [
+    "{kaputt GEHEIM-HAKEN", '["GEHEIM-HAKEN"]', '{"hooks": []}', '{"hooks": {"Stop": {}}}',
+    '{"hooks": {"Stop": ["GEHEIM-HAKEN"]}}', '{"hooks": {"Stop": [{"hooks": ["GEHEIM-HAKEN"]}]}}',
+])
+@pytest.mark.parametrize("ziel", ["system", "benutzer"])
+def test_haken_unlesbar_ist_nicht_messbar(tmp_path, monkeypatch, capsys, inhalt, ziel):
+    # Faengt: Lesefehler oder fremde Form wird zu "fehlt" oder "vorhanden"; Datei-Inhalt kommt in die Ausgabe.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    pfad = getattr(welt, ziel)
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(inhalt, encoding="utf-8")
+    zeile = welt.messen()
+    assert (zeile["ist"], zeile["lage"]) == (None, "nicht_messbar")
+    assert "GEHEIM" not in json.dumps(zeile) + capsys.readouterr().err
+
+
+def test_haken_ausgabe_ohne_befehlstext(tmp_path, monkeypatch, capsys):
+    # Faengt: Befehl oder Argument aus der Datei steht im Ist-Wert; fern kommt Fremdtext als Ist-Wert durch.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = welt.richtig()
+    haken = _gruppe(daten, "gate")[2]
+    haken["command"] += " --token GEHEIM-HAKEN"
+    _schreibe_json(welt.system, daten)
+    _schreibe_json(welt.benutzer, _nur(welt.richtig(), "wieder"))
+    zeile = welt.messen()
+    assert zeile["ist"] == "anders: gate (Ort), wieder (doppelt)"
+    assert "GEHEIM" not in json.dumps(zeile) + capsys.readouterr().err
+
+    def fern(ist):
+        return kar._fern_ist_form([{"id": "haken:codex", "ist": ist, "lage": "gemessen", "hinweis": None}],
+                                  {"haken:codex": HAKEN_NAMEN})
+
+    for gut in ("vorhanden", zeile["ist"], ALLE_FEHLEN + " (Datei fehlt)",
+                "fehlt: gate; anders: wieder (Skript fehlt); Orca-Profil: anders: gate (doppelt)"):
+        assert fern(gut)["haken:codex"]["ist"] == gut
+    for schlecht in ("fehlt", "fehlt: GEHEIM-HAKEN", "anders: gate (GEHEIM-HAKEN)", "vorhanden; GEHEIM-HAKEN",
+                     "GEHEIM-HAKEN: anders: gate (Ort)", "fehlt: gate, python x.py", True):
+        assert fern(schlecht) is None, schlecht
+
+
+def test_haken_erwartung_kommt_aus_einrichter(tmp_path, monkeypatch):
+    # Faengt: eine zweite, hier nachgeschriebene Haken-Liste, die dem Einrichter nicht folgt.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    assert [e["name"] for e in welt.fragen()["haken"][0]["erwartet"]] == HAKEN_NAMEN
+    befehl = 'python "x/scripts/hooks/codex_user_einstieg.py" neuziel'
+    monkeypatch.setattr(kar, "ks_gruppen", lambda pfad: {"Stop": [{"hooks": [{"command": befehl, "timeout": 7}]}]})
+    assert [(e["name"], e["ereignis"], e["zeitgrenze"]) for e in welt.fragen()["haken"][0]["erwartet"]] == [
+        ("neuziel", "Stop", 7)]
+    assert welt.messen()["ist"] == "fehlt: neuziel (Datei fehlt)"
+
+
+def _claude_settings(*skripte):
+    return {"hooks": {"UserPromptSubmit": [{"hooks": [
+        {"type": "command", "command": 'bash "$CLAUDE_PROJECT_DIR/scripts/hooks/%s"' % skript}
+        for skript in skripte]}]}}
+
+
+def _claude_zeile(zid, ort):
+    return {"id": zid, "soll": "vorhanden", "ort": ort, "erwartet_aus": ".claude/settings.json:disziplin_melder.sh",
+            "quelle": "q"}
+
+
+def _claude_ordner(ordner, *skripte):
+    _schreibe_json(ordner / ".claude" / "settings.json", _claude_settings(*skripte))
+    _schreibe_json(ordner / "scripts" / "hooks" / "disziplin_melder.sh", "Attrappe")
+
+
+def test_haken_claude_erwartung_aus_eigener_projekt_datei(tmp_path, monkeypatch):
+    # Faengt: die Claude-Erwartung steht fest im Code oder nimmt fremde Skripte mit; fehlt der Eintrag in der
+    # eigenen Projekt-Datei, laeuft der Abgleich weiter statt mit Datenfehler.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    projekt = tmp_path / "projekt"
+    _claude_ordner(projekt, "anderes.sh", "disziplin_melder.sh")
+    monkeypatch.setattr(kar, "WURZEL", projekt)
+    soll = _haken_soll(_claude_zeile("haken:claude-code", "werkzeug:.claude/settings.json"))
+    fragen, vorab = kar.fragen_aus_soll(soll, "x")
+    assert vorab == {} and [e["name"] for e in fragen["haken"][0]["erwartet"]] == ["disziplin_melder"]
+    _claude_ordner(welt.klon, "disziplin_melder.sh")
+    assert kar.sammle(fragen, wurzel=WURZEL)[0]["ist"] == "vorhanden"
+    _claude_ordner(welt.klon, "anderes.sh")
+    assert kar.sammle(fragen, wurzel=WURZEL)[0]["ist"] == "fehlt: disziplin_melder"
+    pfad = tmp_path / "soll.json"
+    _schreibe_json(pfad, dict(soll, _zweck="z", _schema=1))
+    assert [f.art for f in kar.lade_soll(pfad, RECHNER)[1]] == []
+    _claude_ordner(projekt, "anderes.sh")
+    assert [(f.art, f.id) for f in kar.lade_soll(pfad, RECHNER)[1]] == [("haken", "haken:claude-code")]
+
+
+def test_haken_code_und_papier_klon_getrennt(tmp_path, monkeypatch):
+    # Faengt: beide Claude-Zeilen pruefen denselben Ordner (lokal ist `wurzel` der Code-Klon).
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    papier = tmp_path / "papier"
+    monkeypatch.setattr(wurzeln, "systemorte", lambda: types.SimpleNamespace(hauptordner=str(papier)))
+    _claude_ordner(tmp_path / "projekt", "disziplin_melder.sh")
+    monkeypatch.setattr(kar, "WURZEL", tmp_path / "projekt")
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(
+        _claude_zeile("haken:claude-papier", ".claude/settings.json"),
+        _claude_zeile("haken:claude-code", "werkzeug:.claude/settings.json")), "x")
+    assert vorab == {}
+
+    def ist():
+        return _ist(kar.sammle(fragen, wurzel=welt.klon))
+
+    _claude_ordner(welt.klon, "disziplin_melder.sh")
+    assert ist() == {"haken:claude-papier": "fehlt: disziplin_melder (Datei fehlt)", "haken:claude-code": "vorhanden"}
+    _claude_ordner(papier, "disziplin_melder.sh")
+    _claude_ordner(welt.klon, "anderes.sh")
+    assert ist() == {"haken:claude-papier": "vorhanden", "haken:claude-code": "fehlt: disziplin_melder"}
