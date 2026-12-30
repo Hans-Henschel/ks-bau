@@ -802,7 +802,8 @@ def _hat_bau_freigabe(freigabe):
 
 def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                melder=None, rotation_pfad=None,
-               zen_reserve=False, reserve_fn=None, pruef_art=None, freigabe_fn=None):
+               zen_reserve=False, reserve_fn=None, pruef_art=None, freigabe_fn=None,
+               kontingent=None, statistik=None):
     """Eskalations-Ziele fuer `rolle` ("pruefer"|"bauer"|"prozess"), bester zuerst.
 
     SYS-BAUMODELLWAHL-01 Welle B (E1): `rolle="prozess"` ist der Auswahl-Slot fuer
@@ -836,6 +837,12 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     Fremdheits- und keine Wertungs-Fragen: ein Modell **ohne belegten Hersteller**
     (`familie() is None` — nie "vermutlich fremd") und ein Modell aus einer
     Familie in `ausschluss_familien`.
+
+    E3 (SYS-MODELLWAHL-NEU-01 W-MW-2): dazu tritt der Kontingent-Ausschluss —
+    ein Konto mit Status `leer` (`kontingent_stand.bewerte`) wird uebersprungen
+    und in `statistik["kontingent_leer"]` gemeldet. `kontingent=None` liest den
+    Stand selbst, `False` liest nicht, sonst wird der hineingereichte Stand
+    benutzt. `ungewiss`+`hinten` bleibt waehlbar und bekommt `kontingent_hinten`.
 
     FUER `bauer` UND `pruefer` KOMMT EIN DRITTER DAZU (W-MODELLEINSATZ-BAUENTZUG-1,
     Hans-Entscheid 2026-10-04, Audit-NO-GO gpt-6.1-sol): ein Modell **ohne
@@ -893,6 +900,11 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                    "kein Rueckfall auf ein Modell ohne Freigabe."
                    % (BAU_FREIGABE_MARKE, type(exc).__name__, exc))
             return []
+    import kontingent_stand                                  # noqa: PLC0415
+    stand = kontingent_stand.stand_wert(kontingent)
+    stand_lesbar = bool(stand and stand.get("lesbar"))
+    kontingent_leer = []
+    kontingent_gemeldet = set()
     roh, unbelegt, ohne_bau = [], [], []
     if rolle == "pruefer":
         from pruef_freigabe import freigabe_gueltig
@@ -936,7 +948,18 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                 melder("%s: %s (%s/%s): %s" % (PRUEF_FREIGABE_MARKE, basis, cli, model, grund))
             if not ok:
                 continue
-        roh.append({
+        kto = gegencheck.konto(model, cli=cli)
+        kontingent_wert = None
+        if stand_lesbar:
+            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
+            if kontingent_wert["status"] == "leer":
+                bis = kontingent_stand.zeitpunkt(kontingent_wert)
+                if kto not in kontingent_gemeldet:
+                    kontingent_gemeldet.add(kto)
+                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
+                kontingent_leer.append((cli, model, fam, bis))
+                continue
+        eintrag = {
             "cli": cli,
             "model": model,
             "familie": fam,
@@ -949,8 +972,13 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
             # die intern `model_registry.konto` (kanonische Quelle) ruft und den
             # praefixlosen claude-Namen ueber das `cli`-Label auf ein nicht-leeres
             # Konto hebt. `familie` bleibt daneben fuer die Fremdheits-Pruefung.
-            "konto": gegencheck.konto(model, cli=cli),
-        })
+            "konto": kto,
+        }
+        if kontingent_wert is not None and kontingent_wert.get("hinten"):
+            eintrag["kontingent_hinten"] = True
+        roh.append(eintrag)
+    if statistik is not None:
+        statistik["kontingent_leer"] = list(kontingent_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -990,7 +1018,8 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     # nie nach hinten rutschte. Analog zum direkten Pruef-Weg (gegencheck.py:
     # 571/:579): die Sperre lesen und als `gesperrt=` durchreichen. Fail-soft —
     # faellt der Vermerk aus, ist die Menge leer und alles bleibt wie vorher
-    # (NIE Ausschluss, nur ein Rang-Merkmal, das die Route hinten anstellt).
+    # (der MERKER ist kein Ausschluss, nur ein Rang-Merkmal; die Stand-Bewertung
+    # `kontingent_stand` dagegen ueberspringt leere Konten schon oben).
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     if sperren:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
@@ -1561,6 +1590,9 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         return Situation.GRUEN
 
     # --- quelle == "pruefung" ------------------------------------------------
+    # Ein nicht pruefbarer Pflichtlauf ist auch bei widerspruechlichem Exit nie GO.
+    if report.get("nicht_pruefbar") == "kontingent":
+        return Situation.PRUEF_INFRA_LIMIT
     if code == gegencheck.EX_GO:
         # Exit 0 ist per Vertrag (gegencheck.py:24-42) GO. Das Test-Gate muss
         # zusaetzlich gruen sein, sonst ist der Lauf nicht GRUEN.
@@ -1796,6 +1828,10 @@ class Entscheidung(NamedTuple):
     # im Graph-Zustand haengen bleibt. None, wo kein Pruefer ersetzt wird.
     wechsel_vermerk: Optional[dict]
     bau_ausschluss_art: Optional[str] = None
+    # E3 (SYS-MODELLWAHL-NEU-01 W-MW-2): Grund/Zeit, wenn eine Wahl nur am
+    # leeren Kontingent scheiterte (wie im gegencheck-Bericht benannt).
+    nicht_pruefbar: Optional[str] = None
+    kontingent_bis: Optional[str] = None
 
 
 def _ent(**kw):
@@ -2082,6 +2118,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
     # --- Terminal-Arten sofort ----------------------------------------------
     if reihe[0].terminal:
         deutung = _TERMINAL_GRUND[sit]
+        if sit == Situation.BAU_KEIN_MODELL and state.get("bau_kontingent_bis"):
+            deutung = deutung.replace("kein Kontingent, ", "")
         if sit == Situation.PRUEF_INFRA_LIMIT:
             bilanz = pruef_urteile(pruef_report, state.get("eskalation_log"))
             if bilanz["hat_urteil"]:
@@ -2097,10 +2135,18 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         familie_bilanz = (pruef_report or {}).get("keine_zweite_familie")
         if familie_bilanz:
             terminal_grund += " " + gegencheck.zweite_familie_text(familie_bilanz)
+        kontingent = (pruef_report or {}).get("nicht_pruefbar") == "kontingent"
+        bis = (pruef_report or {}).get("kontingent_bis") if kontingent else None
+        if sit == Situation.BAU_KEIN_MODELL:
+            bis = state.get("bau_kontingent_bis")
+        if bis:
+            terminal_grund += " Kontingent: frueheste Rueckkehr %s." % bis
         return _ent(
             ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,
             situation=sit, zaehler=zaehler, abbruch=True,
             grund=terminal_grund,
+            nicht_pruefbar="kontingent" if kontingent else None,
+            kontingent_bis=bis,
         )
 
     # --- A1.7 Budgets (jede gerissene Grenze nennt sich im Grund) -----------
@@ -2327,22 +2373,86 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                       if isinstance(bau_roh, str) and str(bau_roh).strip()
                       else None)
 
-        def _pruef_kandidaten(zen_reserve=False):
-            # Bekannte Art durchreichen; sonst Audit (Router-Entscheid #3299 R3).
-            art = state.get("pruef_art") or "audit"
+        import kontingent_stand                           # noqa: PLC0415
+        # E3: EIN Leser-Aufruf fuer BEIDE Stufen (Normal-Topf und Reserve),
+        # Abbruch-Text nennt Grund und frueheste Rueckkehr.
+        stand = kontingent_stand.lies()
+        kontingent_gemeldet = set()
+
+        def _melder(text):
+            if text.startswith("[kontingent] HINWEIS:"):
+                if text in kontingent_gemeldet:
+                    return
+                kontingent_gemeldet.add(text)
+            sys.stderr.write(text + "\n")
+
+        # Bekannte Art durchreichen; sonst Audit (Router-Entscheid #3299 R3).
+        art = state.get("pruef_art") or "audit"
+        # Altstaende ohne Pruef-Stufe belegen die Slotzahl nur im Vorlauf.
+        # Eine ausdrueckliche Stufe gewinnt immer; smoke bleibt zweistellig.
+        pruef_stufe = state.get("pruef_stufe") or (
+            "leicht" if len(slots) == 1 and art in ("plan", "audit") else None)
+
+        def _erlaubter_ersatz(k):
+            if k.get("familie") in gegencheck._einzelpruefer_familiensperren(
+                    native_key, art, pruef_stufe, bau_modell):
+                return False
+            if gegencheck.pruefer_zahl(art, pruef_stufe) == 1:
+                # Die aktuelle Stufe zaehlt, nicht die Slotzahl des Vorlaufs.
+                paar = [(k["cli"], k["model"])]
+            elif len(slots) != 2:
+                # Ohne vollstaendiges Vorpaar ist nur die bisherige
+                # Gegenslot-Familie belegt; keinen Vorgaenger erfinden.
+                return k.get("familie") not in aus
+            else:
+                paar = list(slots)
+                paar[ziel_slot] = (k["cli"], k["model"])
+            return gegencheck.assert_pairing_fremd(
+                native_key, paar, bau_modell=bau_modell,
+                pruef_art=art, pruef_stufe=pruef_stufe)[0]
+
+        reserve_pool = None  # nur dieser Wahlzug; kein erneuter Reserve-/Leser-Abruf
+
+        def _pruef_kandidaten(zen_reserve=False, kontingent_wert=stand, stat=None,
+                              melder_wert=None, gegenrechnung=False):
+            melder_nutzen = melder_wert or _melder
             if zen_reserve:
+                def _reserve_kandidaten():
+                    nonlocal reserve_pool
+                    if reserve_pool is None:
+                        # Erst bei Bedarf holen; Normalwahl und Gegenrechnung
+                        # verwenden denselben Topf vor dem Leer-Filter.
+                        reserve_pool = kandidaten(
+                            "pruefer", (), zen_reserve=True, pruef_art=art,
+                            melder=melder_nutzen, kontingent=False)
+                    return reserve_pool
+
                 pool = gegencheck.kandidaten_pruefer(
-                    native_key,
-                    kandidaten_fn=lambda: kandidaten("pruefer", (),
-                                                     zen_reserve=True, pruef_art=art),
-                    bau_modell=bau_modell, pruef_art=art)
+                    native_key, kandidaten_fn=_reserve_kandidaten,
+                    bau_modell=bau_modell, pruef_art=art,
+                    kontingent=kontingent_wert, statistik=stat,
+                    kontingent_gegenrechnung=gegenrechnung,
+                    melder=melder_nutzen)
             else:
                 pool = gegencheck.kandidaten_pruefer(native_key,
-                                                     bau_modell=bau_modell, pruef_art=art)
-            return [k for k in pool if k["familie"] not in aus]
+                                                     bau_modell=bau_modell,
+                                                     pruef_art=art,
+                                                     kontingent=kontingent_wert,
+                                                     statistik=stat,
+                                                     kontingent_gegenrechnung=gegenrechnung,
+                                                     melder=melder_nutzen)
+            # Die normale Ein-Pruefer-Wahl braucht bei ausdruecklich leichter
+            # Stufe dieselbe Plan-/Audit-Sperre wie die Paar-Wahl. Altstaende
+            # ohne Stufe behalten ihren Wahlweg; bei zweien sperrt `aus`
+            # die Gegenslot-Familie.
+            return [k for k in pool if k["familie"] not in aus
+                    and (gegenrechnung or not state.get("pruef_stufe")
+                         or gegencheck.pruefer_zahl(art, pruef_stufe) != 1
+                         or _erlaubter_ersatz(k))]
 
         try:
-            kand = _pruef_kandidaten()
+            stat_norm = {}
+            kand = _pruef_kandidaten(stat=stat_norm)
         except ValueError as exc:
             return _ent(
                 ziel="ende", achse="keine", slot="pruefer",
@@ -2366,7 +2476,50 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             return (k["cli"] == alt_c and model_registry.startname(k["model"])
                     == model_registry.startname(alt_m))
 
+        def _fruehste_kontingent_rueckkehr(stat, erlaubt):
+            # Nur Kandidaten, die am Ziel-Platz wirklich laufen duerften.
+            import model_registry                             # noqa: PLC0415
+            paare = {(k["cli"], model_registry.startname(k["model"])) for k in erlaubt}
+            eintraege = (list(stat.get("kontingent_leer") or [])
+                         + list(stat.get("kontingent_ausgeschlossen") or []))
+            bis = kontingent_stand.frueheste_rueckkehr(
+                eintraege, lambda e: (e[0], model_registry.startname(e[1])) in paare)
+            return kontingent_stand.bis_kurz(bis)
+
+        def _kontingent_ende(bis, hinweis):
+            return _ent(
+                ziel="ende", achse="keine", slot="pruefer",
+                neue_stufe=neue_stufe, fingerprint=fp, situation=sit,
+                zaehler=zaehler, abbruch=True,
+                nicht_pruefbar="kontingent", kontingent_bis=bis,
+                grund=(basis_grund + " Pruefer-Ersatz: alle passenden Konten "
+                       "leer (Kontingent), frei ab %s; %s, Abbruch-Weg." % (bis, hinweis)),
+            )
+
         if not _brauchbar(kand):
+            # E3: Reicht die Wahl nicht, mit denselben Regeln ohne Leer-Filter
+            # gegengerechnet (kein neuer Abruf, keine Reservierung). Ergaebe sie
+            # dann einen brauchbaren Ersatz, ist Kontingent der Grund: kein Zen-Griff.
+            gegen = []
+            if stand["lesbar"] and (stat_norm.get("kontingent_leer")
+                                      or stat_norm.get("kontingent_ausgeschlossen")):
+                stat_gegen = {}
+                gegen = [k for k in _brauchbar(_pruef_kandidaten(
+                    kontingent_wert=False, stat=stat_gegen,
+                    melder_wert=lambda text: None, gegenrechnung=True))
+                    if _erlaubter_ersatz(k)]
+            if gegen:
+                bis = _fruehste_kontingent_rueckkehr(stat_norm, gegen)
+                # Ein Smoke-Merker allein darf die bisherige Reserve nicht
+                # umgehen (auch nicht bei abgeschaltetem Stand-Leser).
+                import model_registry                         # noqa: PLC0415
+                erlaubte_paare = {
+                    (k["cli"], model_registry.startname(k["model"])) for k in gegen}
+                passend_leer = any(
+                    (cli, model_registry.startname(model)) in erlaubte_paare
+                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or [])
+                if passend_leer and bis is not None:
+                    return _kontingent_ende(bis, "kein Zen-Griff")
             # E3 (SYS-MODELLWAHL-01): der Normal-Topf lieferte nach Familien-
             # Ausschluss keinen brauchbaren Pruefer-Ersatz. Zen-Notfall-Reserve
             # zuziehen und erneut waehlen — nur bei antwortender Registry (bei totem
@@ -2374,7 +2527,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             # bisher). Die Fremdheits-Sperre bleibt scharf (die Reserve steckt in
             # derselben Auswahl).
             try:
-                kand_r = _pruef_kandidaten(zen_reserve=True)
+                stat_reserve = {}
+                kand_r = _pruef_kandidaten(zen_reserve=True, stat=stat_reserve)
             except ValueError as exc:
                 return _ent(
                     ziel="ende", achse="keine", slot="pruefer",
@@ -2390,6 +2544,25 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     "Zen, live) wurde zugezogen. (SYS-MODELLWAHL-01 E3)\n"
                     % (", ".join(sorted(aus)) or "keine"))
                 kand = kand_r
+            elif stand["lesbar"]:
+                # Ohne lesbaren Stand gilt der bisherige Merker-Weg, auch
+                # fuer Grund und Entscheidungsfelder: keine Gegenrechnung.
+                gegen_r = []
+                if (stat_reserve.get("kontingent_leer")
+                        or stat_reserve.get("kontingent_ausgeschlossen")):
+                    gegen_r = [k for k in _brauchbar(_pruef_kandidaten(
+                        zen_reserve=True, kontingent_wert=False, stat={},
+                        melder_wert=lambda text: None, gegenrechnung=True))
+                        if _erlaubter_ersatz(k)]
+                # Erst nach erfolgloser Reserve zaehlen beide Toepfe fuer
+                # Grund und frueheste Rueckkehr, einschliesslich Smoke-Merker.
+                stat_gesamt = {
+                    feld: list(stat_norm.get(feld) or [])
+                    + list(stat_reserve.get(feld) or [])
+                    for feld in ("kontingent_leer", "kontingent_ausgeschlossen")}
+                bis = _fruehste_kontingent_rueckkehr(stat_gesamt, gegen + gegen_r)
+                if bis is not None:
+                    return _kontingent_ende(bis, "auch nach Zen-Reserve")
         # W5/S5.6b — AUDIT-BLOCKER 2 (gpt-5.6-terra, 2026-08-09, angenommen):
         # Ausgeschlossen werden nur FAMILIEN (Gegenslot), nicht
         # das konkrete Modell, das gerade ausgefallen ist. Steht es in seiner
