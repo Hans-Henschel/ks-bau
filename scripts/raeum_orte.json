@@ -76,7 +76,7 @@
     {
       "id": "M1",
       "laufwerk": "D:",
-      "wurzel": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd/RTS-BR",
+      "wurzel": "D:/00_AI_Projekte/01_Bau_System/Bau_System.fremd",
       "einheit": "datei",
       "mechanik": "messdaten",
       "alter_tage": 1,
@@ -87,10 +87,10 @@
         "laufender Lauf oder Engine im Ticket",
         "jede nicht ausfuehrbare Pruefung: nicht loeschen"
       ],
-      "nie": ["_haupt", "Bau_System", "_gesichert"],
+      "nie": ["_haupt", "kalter-stern", "Bau_System", "_gesichert"],
       "quelle": "Regel aus #1358 (Kommentar 8070162854) · Steuer-Ordner je Ticket: Bau_System.worktrees/<nr>/_runtime · Mechanik scripts/messdaten_raeumen.py",
       "stellung": "raeumen",
-      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882"
+      "go": "https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8200766901"
     }
   ]
 }

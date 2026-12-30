@@ -67,7 +67,10 @@
                            gitleaks (fehlt es, ist das ein Mangel), Rebase, Testbefehl aus ks-projekt.json
                            (pruefung: gehostet ersetzt den lokalen Lauf durch die GitHub-Pruefung am PR). PR-Text
                             immer `Refs <owner>/kalter-stern#<nr>`; auch im Fremd-Weg kein Schliessen.
-                           B10-E3a: nur RTS-BR; ohne M1 streng lesende Obergrenze, mit M1 Raeumen;
+                           B10-E4b: M1 gilt fuer alle Projekte unter Bau_System.fremd ausser kalter-stern;
+                           Raeumen, Umbenennen und Wiederanlauf nur im M1-Umfang; ohne M1 lesende Obergrenze.
+                           Nachlauf nur mit gueltigem Objekt-Feld nach_landen_raeumen; false schaltet ab.
+                           Freigabe vom 2026-12-29: https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8200766901;
                            landen <nr> --messdaten-liste [PFAD ...] liest dieselbe Auswahl ohne Landung,
                            ohne Dateiablage, fetch oder Pruefreihe; MB/GB sind dezimal.
                            Optionales Feld `nach_landen` (Liste): laeuft nur bei LANDED im Hauptordner des

@@ -1,6 +1,6 @@
 ---
 name: Räum-Orte — geschlossene Liste und Löschfreigabe
-description: "[P0] Nur die Räum-Liste erlaubt Räumen ohne Einzel-Ja: O1 unter fünf Bedingungen, C1 (C:-Temp) und C2 (D:/Temp) nach 7 Tagen mit Sitzungsschutz, M1 alte RTS-BR-Messdaten auch bei offenen Tickets, D:-Reste nur zählen."
+description: "[P0] Nur die Räum-Liste erlaubt Räumen ohne Einzel-Ja: O1 unter fünf Bedingungen, C1 (C:-Temp) und C2 (D:/Temp) nach 7 Tagen mit Sitzungsschutz, M1 alte Projekt-Messdaten auch bei offenen Tickets, D:-Reste nur zählen."
 lagen:
   - Bei Regel-, Kern- und Memory-Pflege
 bindung: P0
@@ -37,15 +37,15 @@ Für C2 gilt Hans' Freigabe vom 2026-12-16: https://github.com/Hans-Henschel/kal
 
 Die Ortsbeschreibung und Schutzlogik bleiben in `scripts/temp_aufraeumen.ps1` und `scripts/temp_aufraeumen_lib.ps1` maßgeblich; die C:- und D:-Listen-Einträge verweisen darauf, ein Spiegel-Test hält Liste und Mechanik gleich. Stellung vor Bau und Trockenlauf: `zaehlen`; erst danach `raeumen` mit dem Go-Link im Feld `go`. Die einmalige ClickHouse-Löschung, Größen-/Verkleinerungsaktionen und weitere C:-Orte sind nicht gedeckt und bleiben Einzel-Go.
 
-## M1 — RTS-BR-Ticketordner: alte Messdaten, auch bei offenen Tickets
+## M1 — Projekt-Ticketordner: alte Messdaten, auch bei offenen Tickets
 
-Gilt nur für `Bau_System.fremd/RTS-BR/<nr>` und `Bau_System.worktrees/<nr>/_runtime` eines RTS-BR-Tickets. Abweichend von O1 darf hier bei einem offenen Ticket geräumt werden, täglich und nach dem Landen, einzig durch `scripts/messdaten_raeumen.py`.
+Gilt für jedes Projekt unter `Bau_System.fremd` außer `kalter-stern`, auch künftige: `Bau_System.fremd/<projekt>/<nr>` und `Bau_System.worktrees/<nr>/_runtime` eines Tickets mit Marke `projekt:<projekt>`. Nie `_haupt`. Ein Projekt schaltet sich mit `"nach_landen_raeumen": false` in `ks-projekt.json` auf main ab. Abweichend von O1 darf hier bei einem offenen Ticket geräumt werden, täglich und zusätzlich nach dem Landen bei Projekten, die das Feld als Objekt tragen, einzig durch `scripts/messdaten_raeumen.py`.
 
 Weg dürfen: (a) Rohdateien ab 10 MB aus abgeschlossenen Läufen, (b) Spielkopien nach dem Lauf, (c) wieder erzeugbare Zwischenspeicher und Builds abgeschlossener Probe-Projekte.
 
-Nie: alles mit Beleg-Verweis (Pfad, Lauf-Kennung, Prüfsumme; auf main, in offenen Zweigen, in Ticket-Kommentaren; ein Verweis auf ein Probe-Projekt behält alle seine Zwischenspeicher und Builds; reine Zwischenspeicher werden nicht gegen Prüfsummen geprüft), die zwei jüngsten Läufe je Art, alles unter 24 Stunden, Ergebnisse, Bilder, Quellen, Ordner mit `BEHALTEN`, Ordner mit laufendem Lauf. Lässt sich eine Prüfung nicht ausführen, wird nicht gelöscht.
+Nie: alles mit Beleg-Verweis (Pfad, Lauf-Kennung, Prüfsumme; auf main, in offenen Zweigen, in Ticket-Kommentaren, in jedem Projekt-Repo; ein Verweis auf ein Probe-Projekt behält alle seine Zwischenspeicher und Builds; reine Zwischenspeicher werden nicht gegen Prüfsummen geprüft), die zwei jüngsten Läufe je Art, alles unter 24 Stunden, Ergebnisse, Bilder, Quellen, Ordner mit `BEHALTEN`, Ordner mit laufendem Lauf. Lässt sich eine Prüfung nicht ausführen, wird nicht gelöscht. Fehlt einem Projekt-Ordner die lesbare Grundkopie, ist ein vorhandenes Projekt-Repo nicht lesbar, fehlt eine laut Lösch-Protokollen schon gelesene Quelle oder ist ein Protokoll nicht lesbar, wird nirgends gelöscht. Aufgegeben ist ein Projekt nur, wenn sein Ordner die Datei `AUFGEGEBEN` und kein `_haupt` enthält; das legt nur eine Person an.
 
-Ablauf: erst Liste, dann löschen, dann Platz messen; jede Datei steht im Protokoll. Freigabe: Feld `go` des Eintrags M1 (Hans' Ja vom 2026-12-28: https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8166629882).
+Ablauf: erst Liste, dann löschen, dann Platz messen; jede Datei steht im Protokoll. Freigabe: Feld `go` des Eintrags M1 ([Hans' Ja vom 2026-12-29](https://github.com/Hans-Henschel/kalter-stern/issues/5401#issuecomment-8200766901); Regel-Grundlage: Ja vom 2026-12-28).
 
 ## D:-Wurzel-Reste und Listen-Pflege
 
