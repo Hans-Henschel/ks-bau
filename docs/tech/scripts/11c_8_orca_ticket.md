@@ -259,6 +259,15 @@ bleibt der Ordner stehen und nur das in diesem Lauf geschlossene Ticket wird
 wieder geoeffnet. Verschwindet die Remote-Sicherung zwischenzeitlich, bleibt
 der lokale Zweig erhalten; der Lauf endet mit Fehler und nennt den Rest.
 
+**Mehrere Seiten (Tickets aus `ks-bau`, `verwerfen_ks_bau()`):**
+- Unmittelbar vor der ersten Wirkung einer Seite (auch vor weiteren Projekt-Zweigen und Orca-Resten) werden ihre Sitzungen und Terminals nochmals gelesen.
+- Ist ein Ticket-Zweig einer Seite in einem anderen Worktree ausgecheckt, bricht der Lauf vor dem ersten Push mit dessen Pfad ab.
+- Zurueckgenommen wird nur ein `gh issue close`, das dieser Lauf selbst abgesetzt hat; ein fremdes Schliessen bleibt.
+- Jeder Zweigname steht genau einmal im Vermerk, mit dem Stand nach dem Push.
+- Ein erfolgreiches `rm` bzw. `git worktree remove` zaehlt als Wirkung, auch wenn der Ordner noch steht: Das Ticket bleibt zu, die Meldung nennt den Pfad. Steht ein Ordner ohne Orca-Eintrag da, endet die Wiederholung mit einem Handgriff, der den Pfad nennt.
+- Die Abnahme-Sperre gilt nur bei offenem Ticket.
+- Ein normales `ende` nach einem Verworfen-Vermerk prueft Code-Klon und Code-Zweige wie sonst; der Vermerk ersetzt nur den Ticket-Beleg fuer den Weg.
+
 Ohne Ordner gilt derselbe Schalter: lokale Zweige sichern oder ausschliesslich
 auf origin vorhandene Zweige frisch belegen. **Sperren und Papier-Weg aus `ks-bau`-Baum (U6 F2/F3, #6049):**
 `ohne_ordner_beenden()` führt ordnerlose Alt- oder weglose Tickets auch aus einem `ks-bau`-Baum
