@@ -227,14 +227,14 @@ def test_taeglich_echter_ablauf_alle_namen_und_zweite_runde(tmp_path, monkeypatc
     monkeypatch.setattr(m, "_oeffentlich_holen", quellen)
     monkeypatch.setattr(sb, "_anfrage", lambda *a: {"data": beob, "meta": {}})
     namen, bericht = tmp_path / "namen.json", tmp_path / "bericht.json"
-    assert m.taeglich(namen, bericht) == 1  # preis_fehlt ist sichtbar, kein Schreibfehler.
+    assert m.taeglich(namen, bericht) == 0  # #3583: preis_fehlt ohne Verlust ist kein Fehler.
     r = json.loads(bericht.read_text(encoding="utf-8"))
     assert len(posts) == 4
     assert r["preis_fehlt"][0]["modell"] == "agy/unbekannt"
     assert r["zaehlung"]["agy/unbekannt"]["huellen"] == 1
     assert r["zaehlung"]["claude/claude-sonnet-5-5"]["huellen"] == 1
     assert all("startDate" in p for p in posts)
-    assert m.taeglich(namen, bericht) == 1
+    assert m.taeglich(namen, bericht) == 0
     assert len(posts) == 4
     assert json.loads(namen.read_text(encoding="utf-8"))["namen"]["agy/unbekannt"]["huellen"] == 1
 
@@ -478,3 +478,103 @@ def test_fremde_stufe_ohne_preis_alias_stoppt_vor_post(monkeypatch):
     with pytest.raises(m.PreisAbgleichFehler, match="Preis-Schluessel"):
         m.preise_abgleichen({}, {"m": info}, [alt], JETZT.isoformat())
     assert posts == []
+
+
+def lauf(tmp_path, monkeypatch, capsys, modelle, holen=quellen):
+    """taeglich mit Attrappen fuer Netz und Langfuse; (Exit, Bericht, Ausgabezeilen)."""
+    monkeypatch.setattr(m, "_umgebung", lambda: {})
+    monkeypatch.setattr(m, "beobachtungen_holen", lambda *a: iter(
+        [{"id": n, "name": "cli_adapter.run", "model": n} for n in modelle]))
+    monkeypatch.setattr(m, "_oeffentlich_holen", holen)
+    monkeypatch.setattr(m, "_alle_definitionen", lambda *a: [])
+    monkeypatch.setattr(m, "_anfrage", lambda *a: (201, {"id": "neu"}))
+    capsys.readouterr()
+    bericht = tmp_path / "bericht.json"
+    rc = m.taeglich(tmp_path / "namen.json", bericht)
+    return rc, json.loads(bericht.read_text(encoding="utf-8")), capsys.readouterr().out.splitlines()
+
+
+def test_unbekannter_name_ohne_vorbericht_exit_0(tmp_path, monkeypatch, capsys):
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, ["agy/unbekannt"])
+    assert rc == 0
+    assert [z["modell"] for z in r["preis_fehlt"]] == ["agy/unbekannt"]
+    assert r["preis_verloren"] == [] and r["preis_fehlt_neu"] == []
+    assert zeilen[-1] == (
+        "Preise: %d vorhanden, 1 ohne Listenpreis, neu ohne Preis: 0 (keine), verloren: 0 (keine)"
+        " - kein Vergleich moeglich: letzter Bericht fehlt" % len(r["preise"]))
+
+
+def test_zweiter_lauf_gleicher_name_nicht_neu(tmp_path, monkeypatch, capsys):
+    lauf(tmp_path, monkeypatch, capsys, ["agy/unbekannt"])
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, ["agy/unbekannt"])
+    assert rc == 0
+    assert r["preis_fehlt_neu"] == [] and r["preis_verloren"] == []
+    assert zeilen[-1].endswith("neu ohne Preis: 0 (keine), verloren: 0 (keine)")
+
+
+def test_neue_namen_hoechstens_zehn_in_schlusszeile(tmp_path, monkeypatch, capsys):
+    lauf(tmp_path, monkeypatch, capsys, [])
+    modelle = ["agy/neu-%02d" % i for i in range(12)]
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, modelle)
+    assert rc == 0
+    assert r["preis_fehlt_neu"] == modelle
+    assert zeilen[-1].endswith(
+        "neu ohne Preis: 12 (%s, und 2 weitere), verloren: 0 (keine)" % ", ".join(modelle[:10]))
+
+
+def test_preis_im_vorbericht_jetzt_ohne_exit_1(tmp_path, monkeypatch, capsys):
+    name = "openai/gpt-6.1-terra"
+
+    def ohne_openai(url):
+        daten = quellen(url)
+        if url == m.MODELSDEV_URL:
+            del daten["openai"]
+        return daten
+
+    rc, r, _ = lauf(tmp_path, monkeypatch, capsys, [name])
+    assert rc == 0 and name in r["preise"]
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, [name], ohne_openai)
+    assert rc == 1
+    assert r["preis_verloren"] == [name]
+    assert r["preis_fehlt_neu"] == []
+    assert zeilen[-1].endswith("verloren: 1 (%s)" % name)
+
+
+def test_beispielname_ohne_preis_exit_1(tmp_path, monkeypatch, capsys):
+    def ohne_zen(url):
+        if url == m.OPENCODE_URL:
+            raise OSError("offline")
+        return quellen(url)
+
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, [], ohne_zen)
+    assert rc == 1
+    assert "opencode/gpt-6.1-sol" in r["preis_verloren"]
+    assert zeilen[-1].startswith("Preise: ")
+    assert "opencode/gpt-6.1-sol" in zeilen[-1].split("verloren: ")[1]
+
+
+@pytest.mark.parametrize("inhalt", [b"{kaputt", b"\xff\xfe", b"[]", b'{"preise": {}}',
+                                    b'{"preise": {}, "preis_fehlt": [1]}'])
+def test_unlesbarer_vorbericht_kein_absturz(tmp_path, monkeypatch, capsys, inhalt):
+    (tmp_path / "bericht.json").write_bytes(inhalt)
+    rc, r, zeilen = lauf(tmp_path, monkeypatch, capsys, ["agy/unbekannt"])
+    assert rc == 0
+    assert r["preis_fehlt_neu"] == []
+    assert zeilen[-1].startswith("Preise: ")
+    assert zeilen[-1].endswith("kein Vergleich moeglich: letzter Bericht unlesbar")
+
+
+def test_moat_ausfall_steht_in_schlusszeile(tmp_path, monkeypatch, capsys):
+    """Der Rueckfall auf den Listenpreis verliert keinen Namen, der Ausfall muss trotzdem sichtbar sein.
+
+    Naechster: test_netzfehler_kein_nullpreis prueft nur den Abruf, nicht die Schlusszeile.
+    """
+    lauf(tmp_path, monkeypatch, capsys, [])
+
+    def ohne_moat(url):
+        if url == m.MOAT_URL:
+            raise OSError("offline")
+        return quellen(url)
+    rc, _r, zeilen = lauf(tmp_path, monkeypatch, capsys, [], holen=ohne_moat)
+    assert rc == 0
+    assert zeilen[-1].endswith("Preisquelle nicht lesbar: " + m.MOAT_URL)

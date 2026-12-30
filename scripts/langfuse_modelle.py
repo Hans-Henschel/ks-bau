@@ -51,6 +51,9 @@ EXIT-VERTRAG
      freigegebenes Modell ohne Preiszeile (zeigen meldet es, Exit unveraendert)
   2  Aufruffehler: unbekannter Unterbefehl oder Pflicht-Variable fehlt
   3  Langfuse nicht erreichbar, Antwort unbrauchbar oder leeres Register
+  Bei `taeglich` heisst 1 nur: echter Preis-Verlust (`preis_verloren`): ein Name
+  aus `BEISPIELNAMEN` ist ohne Preis, oder ein Name mit Preis im letzten Bericht
+  steht jetzt unter `preis_fehlt`. Sonstige Namen ohne Listenpreis: Exit 0.
 
 BEFEHLE
   zeigen    nur lesen: was steht in Langfuse zu diesen Modellen
@@ -881,7 +884,7 @@ def _preis_eintrag(preise, datum, quelle, art="liste", kontext=None):
     return {"abruf_datum": datum, "quelle": quelle, "preis_quelle": art, "stufen": stufen}
 
 
-def preise_abrufen(*, holen=None, jetzt=None):
+def preise_abrufen(*, holen=None, jetzt=None, ausfaelle=None):
     """USD/Mio aus echten Quellformen; service_tier/multipliers bleiben unbenutzt.
 
     Systemgrenzen-Ausfaelle sind laut. Kein Modell-Lauf wird dadurch abgebrochen.
@@ -955,6 +958,8 @@ def preise_abrufen(*, holen=None, jetzt=None):
                     else:
                         print("Moat Zeile nicht gefunden: %s; Rueckfall Listenpreis (liste)" % name, flush=True)
         except (OSError, ValueError, TypeError, KeyError) as exc:
+            if ausfaelle is not None:
+                ausfaelle.append(url)
             print("Preisquelle nicht lesbar: %s (%s); %s" %
                   (url, type(exc).__name__, "Rueckfall Listenpreis (liste)" if url == MOAT_URL else "preis_fehlt pruefen"), flush=True)
     # Belegte Plugin-Namen (e0_vorab_kostenherkunft.md), nicht Command-Code:
@@ -1189,6 +1194,28 @@ def preise_abgleichen(umg, preise, definitionen, start_date):
     return anzahl
 
 
+def _vorbericht_lesen(pfad):
+    """(mit Preis, bekannt, Hinweis) aus dem letzten Bericht; Hinweis = kein Vergleich."""
+    try:
+        alt = json.loads(Path(pfad).read_text(encoding="utf-8"))
+        preise, fehlt = alt["preise"], alt["preis_fehlt"]
+        if not isinstance(preise, dict) or not isinstance(fehlt, list):
+            raise ValueError("Berichtsform")
+        mit_preis = set(preise)
+        return mit_preis, mit_preis | {z["modell"] for z in fehlt}, None
+    except FileNotFoundError:
+        return set(), set(), "letzter Bericht fehlt"
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return set(), set(), "letzter Bericht unlesbar"
+
+
+def _namen_kurz(namen, hoechstens=None):
+    zeigen = list(namen[:hoechstens])
+    if len(namen) > len(zeigen):
+        zeigen.append("und %d weitere" % (len(namen) - len(zeigen)))
+    return ", ".join(zeigen) or "keine"
+
+
 def taeglich(namensliste=NAMEN_DATEI, bericht=PREIS_BERICHT):
     jetzt = datetime.now(timezone.utc)
     try:
@@ -1196,7 +1223,8 @@ def taeglich(namensliste=NAMEN_DATEI, bericht=PREIS_BERICHT):
         if umg is None:
             return 2
         zustand = namensliste_aktualisieren(namensliste, jetzt.isoformat())
-        katalog = preise_abrufen(jetzt=jetzt)
+        ausfaelle = []
+        katalog = preise_abrufen(jetzt=jetzt, ausfaelle=ausfaelle)
         definitionen = _alle_definitionen(umg)
         if definitionen is None:
             return 3
@@ -1222,9 +1250,21 @@ def taeglich(namensliste=NAMEN_DATEI, bericht=PREIS_BERICHT):
                   "inkrementell_grenze": "fromStartTime; spaeter Import alter neuer Namen braucht Gesamtlauf mit neuer --namensliste",
                   "zaehlung": {n: {k: v for k, v in z.items() if k != "ids"}
                                for n, z in zustand["namen"].items()}})
+        # Vergleich mit dem letzten Bericht, bevor er ueberschrieben wird.
+        mit_preis, bekannt, hinweis = _vorbericht_lesen(bericht)
+        ohne = [z["modell"] for z in r["preis_fehlt"]]
+        r["preis_verloren"] = sorted(n for n in ohne if n in BEISPIELNAMEN or n in mit_preis)
+        r["preis_fehlt_neu"] = [] if hinweis else sorted(n for n in ohne if n not in bekannt)
         r["angelegt"] = preise_abgleichen(umg, r["preise"], definitionen, jetzt.isoformat())
         _speichern(bericht, r)
-        return 1 if r["preis_fehlt"] else 0
+        # Muss die letzte Ausgabezeile bleiben: die Routine zeigt das Ende im Tagesbericht.
+        print("Preise: %d vorhanden, %d ohne Listenpreis, neu ohne Preis: %d (%s), verloren: %d (%s)%s%s"
+              % (len(r["preise"]), len(ohne),
+                 len(r["preis_fehlt_neu"]), _namen_kurz(r["preis_fehlt_neu"], 10),
+                 len(r["preis_verloren"]), _namen_kurz(r["preis_verloren"], 10),
+                 " - kein Vergleich moeglich: " + hinweis if hinweis else "",
+                 " - Preisquelle nicht lesbar: " + ", ".join(ausfaelle) if ausfaelle else ""), flush=True)
+        return 1 if r["preis_verloren"] else 0
     except (PreisAbgleichFehler, OSError, ValueError) as exc:
         # Nur eigene Fehlermeldungen ausgeben; fremde Exception kann URLs tragen.
         print("E1 BLOCKER: %s" % (str(exc) if isinstance(exc, PreisAbgleichFehler)
