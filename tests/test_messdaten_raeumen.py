@@ -30,7 +30,45 @@ def m1_testort(tmp_path, monkeypatch):
     orte = SimpleNamespace(fremd_ordner=fremd,
         arbeitsordner_dach=tmp_path / "Bau_System.worktrees", hauptordner=tmp_path / "haupt")
     monkeypatch.setattr(wurzeln, "systemorte", lambda: orte)
+    # E4: alte Low-Level-Welten haben absichtlich keine Projekt-Ablage.
+    # Identitaets-Naht fuer diese synthetischen RTS-BR-Wurzeln; Discovery und
+    # M1-Guard bleiben echt (E4-Welten liegen unter fremd und nutzen Original).
+    original_name = mr._projektname if hasattr(mr, "_projektname") else None
+    if original_name is not None:
+        def projektname(ws):
+            # Attrappen ohne fremd_ordner-Projekt: auch Ticket 43 und die
+            # absichtlich gitlose Zusatzwurzel gehoeren zur synthetischen Welt.
+            if ws and all((Path(w).parent == tmp_path and Path(w).name in {"42", "43", "repo"})
+                          or Path(w) == tmp_path / "ohne_git/_runtime" for w in ws):
+                return "RTS-BR"
+            return original_name(ws)
+        monkeypatch.setattr(mr, "_projektname", projektname)
     return orte
+
+
+@pytest.fixture
+def grundkopie_alt(repos, monkeypatch):
+    # E4 verlangt auch in bisherigen Discovery-Tests eine echte Grundkopie.
+    # Nur die Remote-Metadaten werden als GitHub-Adresse dargestellt;
+    # fetch/Refs/Blobs laufen ausschliesslich gegen lokale Wegwerf-Repos.
+    namen = {}
+    original = mr.git
+    def git(repo, *args):
+        if Path(repo) in namen and args == ("remote", "get-url", "origin"):
+            return f"https://github.com/owner/{namen[Path(repo)]}.git\n".encode()
+        return original(repo, *args)
+    monkeypatch.setattr(mr, "git", git)
+    def bauen(projekt):
+        basis = projekt / "_haupt"
+        projekt.mkdir(parents=True, exist_ok=True)
+        if basis.is_dir() and not any(basis.iterdir()):
+            basis.rmdir()  # Nur der leere Platzhalter im eigenen tmp_path.
+        if not basis.exists():
+            g(projekt, "clone", "--local", str(repos[0][0]), "_haupt")
+            g(basis, "remote", "set-url", "origin", str(basis))
+        namen[basis] = projekt.name
+        return basis
+    return bauen
 
 
 @pytest.mark.parametrize("abweichung", ["wurzel", "dach", "fehlt", "unpruefbar", "gleich"])
@@ -96,7 +134,7 @@ def test_m1_gh_echte_fehlertexte(monkeypatch, kein_echtes_gh, fehler):
     assert len(aufrufe) == 2 and pausen == [5]
 
 
-def test_m1_umgebung_falscher_ort_keine_reste(tmp_path, monkeypatch, m1_testort):
+def test_m1_umgebung_falscher_ort_keine_reste(tmp_path, monkeypatch, m1_testort, grundkopie_alt):
     # Auftrag 1 / E3-1. Naechster: test_e3b_audit_wiederanlauf_vor_ticketliste;
     # nur neu: fehlende Ortsfreigabe blockiert Wiederanlauf schon in umgebung().
     import orca_ticket
@@ -106,6 +144,7 @@ def test_m1_umgebung_falscher_ort_keine_reste(tmp_path, monkeypatch, m1_testort)
     monkeypatch.setitem(M1[0], "wurzel", str(tmp_path / "anders/RTS-BR"))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
+    grundkopie_alt(fremd)
     mr.umgebung(gh=lambda _: [], wiederherstellen=True, schnappschuss=list, jetzt=NOW)
     assert (rest / "roh.bin").exists()
     assert not rest.with_suffix("").exists()
@@ -572,7 +611,7 @@ def test_n8_backslash_u_beide_lesarten(probe, ref):
         assert b.projekt_genannt(root / "messprotokoll/projekt")
 
 
-def test_n8_lokale_ticketnummer_als_quelle(probe, tmp_path, monkeypatch):
+def test_n8_lokale_ticketnummer_als_quelle(probe, tmp_path, monkeypatch, grundkopie_alt):
     # E3-9/Plan --nr begrenzt nie Belege; naechster plan_cli_orte_nur_rts_br_nummern
     # hat keinen vorhandenen unmarkierten RTS-BR-Ordner mit fremdem Projekt-Verweis.
     from types import SimpleNamespace
@@ -592,9 +631,10 @@ def test_n8_lokale_ticketnummer_als_quelle(probe, tmp_path, monkeypatch):
         fremd_ordner=fremd, arbeitsordner_dach=tmp_path / "steuer", hauptordner=tmp_path / "haupt"))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
-    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": 42}])
+    grundkopie_alt(fremd / "RTS-BR")
+    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": 42, "labels": [{"name": "projekt:RTS-BR"}]}])
     assert set(tickets) == {"42", "43"}
-    r = mr.lauf(tickets, [], tmp_path / "rt", schnappschuss=list, jetzt=NOW)
+    r = mr.lauf(tickets, [], tmp_path / "rt", gh=github_leer, schnappschuss=list, jetzt=NOW)
     assert r["geprueft"] and set(r["eintraege"]) == {"42"}
     assert r["eintraege"]["42"]["anzahl"] == 0
     # Eine unbelegte Quelle ohne Zugriff bleibt global gesperrt, nie wegfiltern.
@@ -603,7 +643,7 @@ def test_n8_lokale_ticketnummer_als_quelle(probe, tmp_path, monkeypatch):
             raise PermissionError("Quelle gesperrt")
         return mr.Belege()
     monkeypatch.setattr(mr, "arbeitsbelege_lesen", unlesbar)
-    r = mr.lauf(tickets, [], tmp_path / "rt2", schnappschuss=list, jetzt=NOW)
+    r = mr.lauf(tickets, [], tmp_path / "rt2", gh=github_leer, schnappschuss=list, jetzt=NOW)
     assert not r["eintraege"]["42"]["entfernbar"] and r["warnungen"]
 
 
@@ -1445,7 +1485,7 @@ def test_e3b_audit_unterrepo_fehlende_versionierte_datei(tmp_path):
 
 # Auditrest: Nachbar test_audit_wiederanlauf_vor_github startet erst lauf(),
 # neu: umgebung holt die Ticketliste, die ebenfalls schon offline sein kann.
-def test_e3b_audit_wiederanlauf_vor_ticketliste(tmp_path, monkeypatch):
+def test_e3b_audit_wiederanlauf_vor_ticketliste(tmp_path, monkeypatch, grundkopie_alt):
     from types import SimpleNamespace
 
     import orca_ticket
@@ -1468,6 +1508,7 @@ def test_e3b_audit_wiederanlauf_vor_ticketliste(tmp_path, monkeypatch):
     def offline(_):
         assert alt.exists() and not neu.exists(), "Ticketliste kam vor Wiederanlauf"
         raise mr.NichtPruefbar("offline nach Wiederanlauf")
+    grundkopie_alt(fremd)
     umgebung = mr.umgebung
     monkeypatch.setattr(mr, "umgebung", lambda *a, **kw: umgebung(*a, gh=offline, **kw))
     monkeypatch.setattr(mr, "prozess_schnappschuss", list)
@@ -1488,7 +1529,7 @@ def test_e3b_audit_summen_nicht_melden(auswahl_welt, repos, tmp_path):
 
 # Auditrest: Nachbar test_n3_arbeitsfehler_sperrt_alle_tickets hat _runtime;
 # neu: Steuer-Belegquelle bleibt erhalten, wenn dieser Unterordner fehlt.
-def test_e3b_audit_steuerquelle_ohne_runtime(auswahl_welt, repos, tmp_path, monkeypatch):
+def test_e3b_audit_steuerquelle_ohne_runtime(auswahl_welt, repos, tmp_path, monkeypatch, grundkopie_alt):
     from types import SimpleNamespace
 
     import orca_ticket
@@ -1506,7 +1547,8 @@ def test_e3b_audit_steuerquelle_ohne_runtime(auswahl_welt, repos, tmp_path, monk
         fremd_ordner=fremd.parent, hauptordner=repos[0][0], arbeitsordner_dach=steuer.parent))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
-    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": 42}])
+    grundkopie_alt(fremd)
+    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": 42, "labels": [{"name": "projekt:RTS-BR"}]}])
     r = mr.lauf(tickets, repos, tmp_path / "rt", gh=github_leer, schnappschuss=list, jetzt=NOW)
     s = r["eintraege"]["42"]
     assert s["schutz"]["Lauf-Kennung genannt"]["anzahl"] >= 1
@@ -1699,6 +1741,792 @@ def test_e3b_audit_status_geloescht(tmp_path, monkeypatch, code):
     mr.arbeitsbelege_lesen(root, b)
     assert b.genannt({"20200101T120000"}) == (code in ("UD", "DU"))
 
+
+
+# E4a: nur die sechs Auftragsdateien; Abhaengigkeiten wurzeln/orca_ticket,
+# Git-/GH-Grenzen, M1 und Nachlauf; neue Abhaengigkeiten: leer.
+# Vorab gefangene Fehler P1..6: feste RTS-BR-Suche; Dachwurzel abgewiesen;
+# verschwundene Quelle vergessen; main-false ignoriert; Spielname ignoriert;
+# fehlende Projektdatei warnt (P6 in test_ticket_sitzung_fremd).
+@pytest.fixture
+def e4welt(tmp_path, monkeypatch, m1_testort, repos):
+    from collections import namedtuple
+
+    import orca_ticket
+    fremd = m1_testort.fremd_ordner
+    for name, nr in (("RTS-BR", "42"), ("Neu-Spiel", "43")):
+        basis = fremd / name / "_haupt"
+        basis.parent.mkdir(parents=True)
+        g(tmp_path, "clone", "--local", str(repos[1][0]), str(basis))
+        g(basis, "remote", "set-url", "origin", str(basis))
+        root = fremd / name / nr
+        root.mkdir()
+        g(root, "init", "-b", "main")
+        datei(root / ".gitignore", b"messprotokoll/\n")
+        for i in (1, 2, 3):
+            datei(root / "messprotokoll" / f"2020010{i}T120000Z" / "roh.bin", gross=True)
+    original = mr.git
+    def git(repo, *args):
+        if args == ("remote", "get-url", "origin"):
+            return f"https://github.com/Test/{Path(repo).parent.name}.git\n".encode()
+        return original(repo, *args)
+    monkeypatch.setattr(mr, "git", git)
+    monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
+    monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
+    # Das Hauptrepo ist ebenfalls ein echter Wegwerf-Klon, kein Bestand.
+    m1_testort.hauptordner = repos[0][0]
+    def gh(url):
+        if "labels=" in url:
+            if "projekt%3ANeu-Spiel" in url:
+                return [{"number": 43, "labels": [{"name": "projekt:Neu-Spiel"}]}]
+            if "projekt%3ARTS-BR" in url:
+                return [{"number": 42, "labels": [{"name": "projekt:RTS-BR"}]}]
+            return []
+        return github_leer(url)
+    return namedtuple("E4Welt", "orte gh")(m1_testort, gh)
+
+
+# Nachbesserung E4a: nur dieses Blatt und scripts/messdaten_raeumen.py;
+# Abhaengigkeiten Dateisystem/Git/GH unveraendert, neue: leer.
+# Verify RED 1: ein nicht erreichbarer Projekt-Eintrag wird still verworfen.
+# Verify RED 2: neue Quellen waehrend der Sperrwartezeit werden nicht gelesen.
+@pytest.mark.parametrize("weg", ["umgebung", "zusatzquellen"])
+@pytest.mark.parametrize("fehler", ["link", "rechte", "auflisten"])
+def test_e4_n4_projekt_unerreichbar(e4welt, monkeypatch, fehler, weg):
+    # E4-4, Stoerungszeile Grundkopie; Nachbar e4_4_quellenfehler_sperrt_alles:
+    # neu: Ausfall schon bei der Entdeckung, vor der Repo-Pruefung.
+    orte, gh = e4welt
+    tickets, repos, *_ = mr.umgebung(gh=gh)
+    p = orte.fremd_ordner / "Unlesbar"
+    p.mkdir()
+    lstat, is_dir, iterdir = Path.lstat, Path.is_dir, Path.iterdir
+    def kaputt(self, *args, **kwargs):
+        if self == p:
+            if fehler == "rechte":
+                raise PermissionError("Testrechte")
+            info = lstat(self, *args, **kwargs)
+            from types import SimpleNamespace
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+        return lstat(self, *args, **kwargs)
+    def liste(self):
+        if self == orte.fremd_ordner and fehler == "auflisten":
+            raise PermissionError("Testliste")
+        return iterdir(self)
+    monkeypatch.setattr(Path, "lstat", kaputt)
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if self == p else is_dir(self))
+    monkeypatch.setattr(Path, "iterdir", liste)
+    with pytest.raises(mr.NichtPruefbar, match="pruefen"):
+        if weg == "umgebung":
+            mr.umgebung(gh=gh)
+        else:
+            mr.zusatzquellen(tickets, repos)
+
+
+@pytest.mark.parametrize("quelle", ["projekt", "ticket", "papier", "steuer", "weg"])
+def test_e4_n4_quelle_waehrend_warten(e4welt, monkeypatch, quelle):
+    # E4-4/E4-5, Nachbar e4_5_alle_oertlichen_quellen: neu Sperrwartefenster.
+    from contextlib import contextmanager
+    orte, gh = e4welt
+    tickets, repos, runtime, m1, kern = mr.umgebung(gh=gh)
+    alt = orte.fremd_ordner / "RTS-BR" / "99"
+    alt.mkdir()
+    # Vorheriger Bestand muss in der Ausgangsmenge stehen.
+    tickets, repos, runtime, m1, kern = mr.umgebung(gh=gh)
+    neu = {"projekt": orte.fremd_ordner / "Neues-Projekt",
+           "ticket": orte.fremd_ordner / "RTS-BR" / "98",
+           "papier": orte.fremd_ordner / "kalter-stern" / "98",
+           "steuer": orte.arbeitsordner_dach / "98"}
+    @contextmanager
+    def sperre(*args, **kwargs):
+        if quelle == "weg":
+            alt.rmdir()
+        else:
+            neu[quelle].mkdir(parents=True)
+        yield
+    monkeypatch.setattr(mr, "lauf_sperre", sperre)
+    r = mr.lauf(tickets, repos, runtime, ausfuehren=True, orte=m1, kern=kern,
+                gh=gh, schnappschuss=list, jetzt=NOW)
+    if quelle == "weg":
+        assert r.get("geprueft") is True, r["warnungen"]
+        assert r["geraeumt"]
+    else:
+        assert not r["geraeumt"]
+        assert any(gruppe["grund"] == "belegt" and "Quelle während des Wartens dazugekommen, nächster Lauf räumt" in gruppe["detail"]
+                   for gruppe in r["uebersprungen"])
+        assert not list(runtime.glob("*.jsonl"))
+
+
+# Nachbesserung: betroffen scripts/messdaten_raeumen.py, diese Tests und
+# docs/tech/scripts/11p_worker_orte_raeumen.md; Abhaengigkeiten unveraendert:
+# Git/GH, wurzeln/orca_ticket, Dateisystem. Neue Abhaengigkeiten: leer.
+# Verify RED: Eigentumerwechsel sperrt global; lesende Doppelnummer verliert
+# einen Ordner; ausschliesslich gestoerte freigegebene Projekte melden Erfolg.
+@pytest.mark.parametrize("alt", ["AlterOwner/rTs-bR", "Test/Alter-Name"])
+def test_e4_review1_historie_repo_name(e4welt, alt):
+    # E4-4/verschwundene Quelle; Nachbar e4_4_historie_ohne_cache:
+    # neu Eigentumerwechsel und konkreter Handgriff bei Umbenennung.
+    orte, _ = e4welt
+    runtime = orte.hauptordner / "_runtime/messdaten_raeumen"
+    runtime.mkdir(parents=True)
+    datei(runtime / "alt.jsonl", (json.dumps({"phase": "quellen",
+        "quellen": [{"repo": alt}]}) + "\n").encode())
+    r = _e4_lauf(e4welt)
+    if alt.endswith("Alter-Name"):
+        assert not r["geprueft"] and not r["geraeumt"]
+        meldung = "; ".join(r["warnungen"])
+        assert "Ordner" in meldung and "Alter-Name" in meldung and "AUFGEGEBEN" in meldung
+        datei(orte.fremd_ordner / "Alter-Name/AUFGEGEBEN", b"")
+        r = _e4_lauf(e4welt)
+    assert r["geprueft"] and {e["nr"] for e in r["geraeumt"]} == {"42"}, r["warnungen"]
+
+
+def test_e4_review2_lesend_doppelnummer(e4welt):
+    # E4-5/E4-9; Nachbar e4_5_alle_oertlichen_quellen[doppelnummer]:
+    # neu lesende Ziel-Liste statt nur Belegschutz, gemeinsame Wurzel nur einmal.
+    orte, _ = e4welt
+    zweiter = orte.fremd_ordner / "Neu-Spiel/42"
+    zweiter.mkdir()
+    steuer_runtime = orte.arbeitsordner_dach / "42/_runtime"
+    steuer_runtime.mkdir(parents=True)
+    tickets, *_ = mr.umgebung(42, lesend=True)
+    assert set(tickets) == {"42"}
+    assert set(tickets["42"]) == {zweiter, orte.fremd_ordner / "RTS-BR/42", steuer_runtime}
+    assert len(tickets["42"]) == 3
+
+
+@pytest.mark.parametrize("scharf", [False, True])
+@pytest.mark.parametrize("breit", [False, True])
+@pytest.mark.parametrize("stoerung", ["ticketliste", "name", "einstellung", "false"])
+def test_e4_review3_stillstand_ist_rot(e4welt, monkeypatch, capsys, scharf, breit, stoerung):
+    # E4-2/E4-3, Tabelle Zeilen 1-2; Nachbar e4_3_nur_ein_projekt_gesperrt:
+    # neu alle freigegebenen Projekte gestoert, Trockenlauf und CLI-Exit.
+    orte = e4welt.orte
+    if breit:
+        monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner))
+    if stoerung in {"einstellung", "false"}:
+        _e4_einstellung(e4welt, "RTS-BR", b'{"nach_landen_raeumen":true}'
+                        if stoerung == "einstellung" else b'{"nach_landen_raeumen":false}')
+    elif stoerung == "name":
+        original = mr.git
+        def git(repo, *args):
+            if Path(repo).parent.name == "RTS-BR" and args == ("remote", "get-url", "origin"):
+                return b"git@github.com:Test/Anderer-Name.git\n"
+            return original(repo, *args)
+        monkeypatch.setattr(mr, "git", git)
+    def lesen(url):
+        if stoerung == "ticketliste" and "labels=projekt%3ARTS-BR" in url:
+            raise mr.NichtPruefbar("Ticketliste offline")
+        return e4welt.gh(url)
+    umwelt = mr.umgebung(gh=lesen)
+    tickets, repos, runtime, freigaben, kern = umwelt
+    r = mr.lauf(tickets, repos, runtime, ausfuehren=scharf, orte=freigaben,
+                kern=kern, gh=lesen, schnappschuss=list, jetzt=NOW)
+    gesund = breit or stoerung == "false"
+    assert r["geprueft"] is gesund, r["warnungen"]
+    if stoerung != "false":
+        assert any("RTS-BR" in w for w in r["warnungen"])
+    assert (orte.fremd_ordner / "RTS-BR/42/messprotokoll/20200101T120000Z/roh.bin").exists()
+    # Nur die CLI-Systemgrenze ersetzt: der echte Lauf oben liefert das Ergebnis.
+    monkeypatch.setattr(mr, "umgebung", lambda *a, **kw: umwelt)
+    monkeypatch.setattr(mr, "lauf", lambda *a, **kw: r)
+    assert mr.main(["--json"]) == (0 if gesund else 1)
+    capsys.readouterr()
+
+
+def test_e4_1_projekte_selbst_finden(e4welt):
+    # P1/E4-1; Nachbar cli_orte_nur_rts_br_nummern: kein zweites gesundes Repo.
+    orte, gh = e4welt
+    tickets, repos, *_ = mr.umgebung(gh=gh)
+    assert "43" in tickets and orte.fremd_ordner / "Neu-Spiel/43" in tickets["43"]
+    assert any(repo == "Test/Neu-Spiel" for _, repo in repos)
+
+
+def test_e4_7_dachwurzel_erlaubt(e4welt, monkeypatch):
+    # P2/E4-7; Nachbar m1_ort_bindet_alle_wirkungswege: nur Einzelwurzel.
+    orte, _ = e4welt
+    monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner))
+    assert mr.freigegeben(M1, True)
+
+
+def test_e4_4_verschwundene_quelle(auswahl_welt, repos, tmp_path):
+    # P3/Tabellenzeile verschwundene Quelle; Nachbar cache_defekt: keine Historie.
+    root, runs = auswahl_welt
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    datei(runtime / "alt.jsonl", b'{"phase":"quellen","quellen":[{"repo":"Test/Verschwunden"}]}\n')
+    r = mr.lauf({"42": [root]}, repos, runtime, ausfuehren=True,
+                orte=M1, kern=True, gh=github_leer, schnappschuss=list, jetzt=NOW)
+    assert not r["geraeumt"] and (runs[0] / "roh.bin").exists()
+    assert any("Verschwunden" in w and "AUFGEGEBEN" in w for w in r["warnungen"])
+
+
+def test_e4_2_main_false_schaltet_ab(e4welt):
+    # P4/E4-2; Nachbar gh_fehler_verhindert_jede_wirkung: keine Einstellung.
+    orte, gh = e4welt
+    basis = orte.fremd_ordner / "RTS-BR/_haupt"
+    g(basis, "config", "user.name", "Test")
+    g(basis, "config", "user.email", "test@example.invalid")
+    datei(basis / "ks-projekt.json", b'{"nach_landen_raeumen":false}')
+    g(basis, "add", ".")
+    g(basis, "commit", "-m", "Einstellung")
+    tickets, repos, runtime, orte_m1, kern = mr.umgebung(gh=gh)
+    r = mr.lauf(tickets, repos, runtime, ausfuehren=True, orte=orte_m1, kern=kern,
+                gh=gh, schnappschuss=list, jetzt=NOW)
+    assert r["geprueft"], r["warnungen"]
+    assert not r["geraeumt"]
+    assert any("RTS-BR" in str(w) and "abgeschaltet" in str(w)
+               for w in [*r["warnungen"], *r["uebersprungen"]])
+
+
+def test_e4_engine_name_als_text(e4welt):
+    # P5/E3-5 auf E4; Nachbar engine_ticket_sperre: nur feste Engine-Namen.
+    orte, _ = e4welt
+    root = orte.fremd_ordner / "Neu-Spiel/43"
+    assert mr.engine_haelt([{"name": "NeuSpiel.exe", "pfade": [str(root)]}], [root])
+    root = orte.fremd_ordner / "A.+-Spiel/44"
+    assert mr.engine_haelt([{"name": "A.+Spiel.exe", "pfade": [str(root)]}], [root])
+    assert not mr.engine_haelt([{"name": "AbcSpiel.exe", "pfade": [str(root)]}], [root])
+
+
+def _e4_lauf(e4welt, *, scharf=True, gh=None):
+    _, standard_gh = e4welt
+    gh = standard_gh if gh is None else gh
+    tickets, repos, runtime, orte, kern = mr.umgebung(gh=gh)
+    return mr.lauf(tickets, repos, runtime, ausfuehren=scharf, orte=orte, kern=kern,
+                   gh=gh, schnappschuss=list, jetzt=NOW)
+
+
+def _e4_einstellung(e4welt, name, inhalt, zweig=None):
+    basis = e4welt[0].fremd_ordner / name / "_haupt"
+    g(basis, "config", "user.name", "Test")
+    g(basis, "config", "user.email", "test@example.invalid")
+    if zweig is not None:
+        g(basis, "checkout", "-b", zweig)
+    datei(basis / "ks-projekt.json", inhalt)
+    g(basis, "add", ".")
+    g(basis, "commit", "-m", "Test-Einstellung")
+    return basis
+
+
+def test_e4_1_neues_projekt_tageslauf_ohne_feld(e4welt, monkeypatch):
+    # E4-1/P1; Nachbar e4_1_projekte_selbst_finden: findet nur, loescht nicht.
+    orte, _ = e4welt
+    monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner))
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"], r["warnungen"]
+    assert {e["nr"] for e in r["geraeumt"]} == {"42", "43"}
+    for name, nr in (("RTS-BR", "42"), ("Neu-Spiel", "43")):
+        root = orte.fremd_ordner / name / nr / "messprotokoll"
+        assert not (root / "20200101T120000Z/roh.bin").exists()
+        assert (root / "20200102T120000Z/roh.bin").exists()
+
+
+def test_e4_9_m1_zaehlt_alle_loescht_nur_rts(e4welt):
+    # E4-9/P2; Nachbar m1_ort_bindet_alle_wirkungswege: kein fremdes Ziel.
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"], r["warnungen"]
+    assert {e["nr"] for e in r["geraeumt"]} == {"42"}
+    assert r["eintraege"]["43"]["anzahl"] == 1
+    assert r["eintraege"]["43"]["projekt"] == "Neu-Spiel"
+    assert not r["eintraege"]["43"]["loeschen_erlaubt"]
+    assert r["eintraege"]["42"]["loeschen_erlaubt"]
+    assert (e4welt[0].fremd_ordner / "Neu-Spiel/43/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+@pytest.mark.parametrize("stoerung", ["ticketliste", "name", "einstellung"])
+def test_e4_3_nur_ein_projekt_gesperrt(e4welt, monkeypatch, stoerung):
+    # E4-3/Tabellenzeilen 1-2; Nachbar e4_2_main_false: kein defektes Projekt.
+    orte = e4welt.orte
+    monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner))
+    if stoerung == "einstellung":
+        _e4_einstellung(e4welt, "Neu-Spiel", b'{"nach_landen_raeumen":true}')
+    elif stoerung == "name":
+        original = mr.git
+        def git(repo, *args):
+            if Path(repo).parent.name == "Neu-Spiel" and args == ("remote", "get-url", "origin"):
+                return b"git@github.com:Test/Anderer-Name.git\n"
+            return original(repo, *args)
+        monkeypatch.setattr(mr, "git", git)
+    def lesen(url):
+        if stoerung == "ticketliste" and "labels=projekt%3ANeu-Spiel" in url:
+            raise mr.NichtPruefbar("Ticketliste offline")
+        return e4welt.gh(url)
+    # Selbst ein gesperrtes Projekt liefert weiterhin schuetzende Belege.
+    datei(orte.fremd_ordner / "Neu-Spiel/43/beleg.txt", b"20200102T120000")
+    r = _e4_lauf(e4welt, gh=lesen)
+    assert r["geprueft"], r["warnungen"]
+    assert {e["nr"] for e in r["geraeumt"]} == {"42"}
+    assert any("Neu-Spiel" in w for w in r["warnungen"])
+    assert (orte.fremd_ordner / "Neu-Spiel/43/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+@pytest.mark.parametrize("fehler", ["grundkopie", "adresse", "commit", "fetch", "gh", "rechte"])
+def test_e4_4_quellenfehler_sperrt_alles(e4welt, monkeypatch, fehler):
+    # E4-4/Tabellenzeilen 3+6; Nachbar e3_4_gh_seite_und_ref_unlesbar:
+    # neu Projekt ohne Tickets, Discovery-Fehler und Projekt/Handgriff in Meldung.
+    orte = e4welt.orte
+    basis = orte.fremd_ordner / "Neu-Spiel/_haupt"
+    if fehler in {"grundkopie", "commit"}:
+        basis.rename(orte.hauptordner.parent / "geparkte-grundkopie")
+        if fehler == "grundkopie":
+            (basis.parent / "43").rename(orte.hauptordner.parent / "geparktes-ticket")
+        if fehler == "commit":
+            basis.mkdir()
+            g(basis, "init", "-b", "main")
+    original = mr.git
+    def git(repo, *args):
+        if Path(repo) == basis:
+            if fehler == "adresse" and args == ("remote", "get-url", "origin"):
+                return b"https://example.invalid/kein-github.git"
+            if (fehler == "fetch" and args[:1] == ("fetch",)) or fehler == "rechte":
+                raise mr.NichtPruefbar("Zugriff verweigert")
+        return original(repo, *args)
+    monkeypatch.setattr(mr, "git", git)
+    def lesen(url):
+        if fehler == "gh" and "Test/Neu-Spiel/" in url:
+            raise mr.NichtPruefbar("HTTP 404: Repo nicht sichtbar")
+        return e4welt.gh(url)
+    try:
+        r = _e4_lauf(e4welt, gh=lesen)
+    except mr.NichtPruefbar as exc:
+        meldung = str(exc)
+    else:
+        assert not r["geraeumt"] and not r["geprueft"]
+        meldung = "; ".join(r["warnungen"])
+    assert "Neu-Spiel" in meldung and "pruefen" in meldung
+    assert (orte.fremd_ordner / "RTS-BR/42/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+@pytest.mark.parametrize("modus", ["fehlt", "cache_defekt", "protokoll_defekt", "verzeichnis_unlesbar", "ohne_quellen", "case", "aufgegeben", "aufgegeben_mit_haupt"])
+def test_e4_4_historie_ohne_cache(e4welt, monkeypatch, modus):
+    # E4-4/Tabellenzeilen 4-5, Verschwundene Quelle; Nachbar
+    # e4_4_verschwundene_quelle prueft nur einen gueltigen Alt-Eintrag.
+    orte, _ = e4welt
+    runtime = orte.hauptordner / "_runtime/messdaten_raeumen"
+    runtime.mkdir(parents=True)
+    repo = "tEsT/rTs-bR" if modus == "case" else "Test/Alt-Spiel"
+    inhalt = json.dumps({"phase": "quellen", "quellen": [{"repo": repo}]}).encode()
+    if modus == "protokoll_defekt":
+        inhalt = b"kaputt"
+    elif modus == "ohne_quellen":
+        inhalt = b'{"phase":"start"}'
+    datei(runtime / "alt.jsonl", inhalt + b"\n")
+    if modus == "cache_defekt":
+        datei(runtime / "cache.json", b"kaputt")
+    if modus == "verzeichnis_unlesbar":
+        original_iterdir = Path.iterdir
+        def iterdir(p):
+            if p == runtime:
+                raise PermissionError("Protokollverzeichnis unlesbar")
+            return original_iterdir(p)
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+    if modus.startswith("aufgegeben"):
+        datei(orte.fremd_ordner / "Alt-Spiel/AUFGEGEBEN", b"")
+        if modus == "aufgegeben_mit_haupt":
+            g(orte.fremd_ordner / "Alt-Spiel", "clone", "--local",
+              str(orte.fremd_ordner / "RTS-BR/_haupt"), "_haupt")
+    sperrt = modus in {"fehlt", "cache_defekt", "protokoll_defekt", "verzeichnis_unlesbar"}
+    try:
+        r = _e4_lauf(e4welt)
+    except mr.NichtPruefbar as exc:
+        assert sperrt and ("Alt-Spiel" in str(exc) or "alt.jsonl" in str(exc)
+                           or "Protokollverzeichnis unlesbar" in str(exc))
+    else:
+        assert bool(r["geraeumt"]) is not sperrt, r["warnungen"]
+        if modus == "aufgegeben_mit_haupt":
+            assert any(q.get("repo") == "Test/Alt-Spiel" for q in
+                       mr._cache_lesen(runtime / "cache.json")["belege"]["quellen"])
+    if sperrt:
+        assert (orte.fremd_ordner / "RTS-BR/42/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+@pytest.mark.parametrize("stoerung", ["false", "ticketliste"])
+def test_e4_5_fremde_belege_schuetzen_weiter(e4welt, stoerung):
+    # E4-2/E4-5; Nachbar n8_lokale_ticketnummer_als_quelle: nur RTS-BR.
+    orte = e4welt.orte
+    if stoerung == "false":
+        _e4_einstellung(e4welt, "Neu-Spiel", b'{"nach_landen_raeumen":false}')
+    datei(orte.fremd_ordner / "Neu-Spiel/43/beleg.txt", b"20200101T120000")
+    def lesen(url):
+        if stoerung == "ticketliste" and "labels=projekt%3ANeu-Spiel" in url:
+            raise mr.NichtPruefbar("Ticketliste offline")
+        return e4welt.gh(url)
+    r = _e4_lauf(e4welt, gh=lesen)
+    assert r["geprueft"] and not r["geraeumt"], r["warnungen"]
+    assert r["eintraege"]["42"]["anzahl"] == 0
+
+
+@pytest.mark.parametrize("quelle", ["papier", "steuer", "doppelnummer"])
+def test_e4_5_alle_oertlichen_quellen(e4welt, quelle):
+    # E4-5/Entschieden 1+3; Nachbar n2_nr_laesst_alle_quellen:
+    # neu unmarkierte Papier-/Steuerordner und gleiche Nummer in fremdem Projekt.
+    orte, _ = e4welt
+    if quelle == "papier":
+        ort = orte.fremd_ordner / "kalter-stern/99"
+    elif quelle == "steuer":
+        ort = orte.arbeitsordner_dach / "99"
+    else:
+        ort = orte.fremd_ordner / "Neu-Spiel/42"
+    ort.mkdir(parents=True)
+    g(ort, "init", "-b", "main")
+    datei(ort / "beleg.txt", b"20200101T120000")
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and not r["geraeumt"], r["warnungen"]
+    assert r["eintraege"]["42"]["anzahl"] == 0
+    assert ort not in map(Path, r["eintraege"]["42"]["wurzeln"])
+
+
+@pytest.mark.parametrize("inhalt", [b"kaputt", b"[]", b'{"nach_landen_raeumen":null}', b'{"nach_landen_raeumen":0}', b'{"nach_landen_raeumen":[]}'])
+def test_e4_einstellung_ungueltig_nur_ein_projekt(e4welt, inhalt):
+    # Tabellenzeile 2; Nachbar e4_3_nur_ein_projekt_gesperrt: nur true.
+    _e4_einstellung(e4welt, "RTS-BR", inhalt)
+    r = _e4_lauf(e4welt)
+    # Review 3: Das einzige freigegebene Projekt ist gestoert, daher Exit 1.
+    assert not r["geprueft"] and not r["geraeumt"]
+    assert any("RTS-BR" in w and "ungueltig" in w for w in r["warnungen"])
+    assert r["eintraege"]["43"]["anzahl"] == 1
+
+
+@pytest.mark.parametrize("inhalt", [b'{"nach_landen_raeumen":false}', b'kaputt'])
+def test_e4_einstellung_nach_zweitem_fetch(e4welt, monkeypatch, inhalt):
+    # Entschieden 2 / Nachlesen; Nachbar e4_2_main_false liest einen festen main.
+    # Nur neu: waehrend der Auswahl gelandetes Abschalten/defektes JSON gilt sofort.
+    basis = e4welt[0].fremd_ordner / "RTS-BR/_haupt"
+    original, anzahl = mr._fetch, 0
+    def fetch(repo):
+        nonlocal anzahl
+        if Path(repo) == basis:
+            anzahl += 1
+            if anzahl == 2:
+                _e4_einstellung(e4welt, "RTS-BR", inhalt)
+        return original(repo)
+    monkeypatch.setattr(mr, "_fetch", fetch)
+    r = _e4_lauf(e4welt)
+    # Review 3: Abschalten bleibt gesund, defektes JSON sperrt ganz RTS-BR.
+    assert anzahl == 2 and r["geprueft"] is (inhalt != b'kaputt') and not r["geraeumt"], r["warnungen"]
+    assert any("abgeschaltet" in str(w) or "ungueltig" in str(w)
+               for w in [*r["warnungen"], *r["uebersprungen"]])
+
+
+def test_e4_ticketzweig_einstellung_ignoriert(e4welt):
+    # Entschieden 2/P4; Nachbar e4_2_main_false: main statt Ticketzweig.
+    _e4_einstellung(e4welt, "RTS-BR", b'{"nach_landen_raeumen":false}', zweig="ticket")
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and {e["nr"] for e in r["geraeumt"]} == {"42"}
+
+
+def test_e4_9_wiederanlauf_ausserhalb_m1_bleibt(e4welt):
+    # E4-9/P2; Nachbar audit_wiederanlauf_vor_github: nur freigegebene Wurzel.
+    root = e4welt[0].fremd_ordner / "Neu-Spiel/43"
+    alt = root / "messprotokoll/20200101T120000Z"
+    rest = alt.with_name(alt.name + ".raeumen")
+    alt.rename(rest)
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and r["geraeumt"], r["warnungen"]
+    assert rest.exists() and not alt.exists() and (rest / "roh.bin").exists()
+    s = mr.auswahl("43", [root], mr.Belege(), {}, jetzt=NOW, prozesse=[])
+    assert not mr.raeumen([s], root.parent / "test-runtime", M1, True,
+                          ausfuehren=True, schnappschuss=list, jetzt=NOW)
+    assert not mr._lokaler_wiederanlauf({"43": [root]}, root.parent / "test-runtime",
+        M1, True, schnappschuss=list, jetzt=NOW)
+    assert rest.exists() and (rest / "roh.bin").exists()
+
+
+@pytest.mark.parametrize("inhalt", [b'{}', b'{"nach_landen_raeumen":{}}',
+                                    b'{"nach_landen_raeumen":{"pfade":["unbekannt"],"ab_mb":1}}'])
+def test_e4_objektinhalt_aendert_tagesauswahl_nicht(e4welt, inhalt):
+    # Entschieden 2; Nachbar e4_ticketzweig_einstellung_ignoriert: Zweig statt Objektinhalt.
+    _e4_einstellung(e4welt, "RTS-BR", inhalt)
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and {e["nr"] for e in r["geraeumt"]} == {"42"}
+
+
+def test_e4_7_falsche_m1_wurzel_sperrt_alles(e4welt, monkeypatch):
+    # E4-7; Nachbar m1_ort_bindet_alle_wirkungswege: keine Mehrprojekt-Discovery.
+    monkeypatch.setitem(M1[0], "wurzel", str(e4welt[0].fremd_ordner / "Neu-Spiel"))
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and not r["geraeumt"]
+    assert set(r["eintraege"]) == {"42", "43"}
+    assert any(e["grund"] == "anderer Ort als freigegeben" for e in r["uebersprungen"])
+
+
+def test_e4_6_unbekannte_ablage_bleibt(e4welt):
+    # E4-6; Nachbar e3_1_7_8_auswahl_schutz_und_summen: nur manuelle Auswahl.
+    p = datei(e4welt[0].fremd_ordner / "RTS-BR/42/messprotokoll/fest/roh.bin", gross=True)
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and r["geraeumt"]
+    assert p.exists() and all(d["pfad"] != str(p) for d in r["eintraege"]["42"]["entfernbar"])
+
+
+def test_e4_8_rts_alt_neu_gleiche_liste(e4welt):
+    # E4-8; Nachbar e3_1_7_8_auswahl_schutz_und_summen: keine Discovery.
+    # Alter Weg: feste RTS-BR-Zuordnung, identische Belege/Bestand, reine Zaehlliste.
+    root = e4welt[0].fremd_ordner / "RTS-BR/42"
+    alt = mr.auswahl("42", [root], mr.Belege(stand=NOW), {}, jetzt=NOW, prozesse=[])
+    neu = _e4_lauf(e4welt, scharf=False)["eintraege"]["42"]
+    vergleich = lambda s: {(d["pfad"], d["bytes"]) for d in s["entfernbar"]}
+    assert vergleich(alt) == vergleich(neu) and vergleich(alt)
+
+
+@pytest.mark.parametrize("nachlesung", [False, True])
+def test_e4_n1_quellenfehler_nennt_nur_verursacher(e4welt, nachlesung):
+    # E4-4/Tabellenzeile Repo unlesbar. Nachbar e4_4_quellenfehler_sperrt_alles
+    # prueft nicht, dass andere gesunde Repos NICHT im Fehler genannt werden.
+    lesungen = 0
+    def lesen(url):
+        nonlocal lesungen
+        if "Test/RTS-BR/issues/comments?" in url and "sort=" in url:
+            lesungen += 1
+            if lesungen == (2 if nachlesung else 1):
+                raise mr.NichtPruefbar("Ursprung offline")
+        return e4welt.gh(url)
+    r = _e4_lauf(e4welt, gh=lesen)
+    assert not r["geraeumt"] and not r["geprueft"]
+    assert len(r["warnungen"]) == 1
+    meldung = r["warnungen"][0]
+    assert "Test/RTS-BR" in meldung and "pruefen" in meldung
+    assert "Test/Neu-Spiel" not in meldung and "kalter-stern" not in meldung
+    assert meldung.endswith("Ursprung offline")
+
+
+@pytest.mark.parametrize("alle_ordner", [True, False])
+def test_e4_n2_drei_marken_nur_ticket_sperren(e4welt, monkeypatch, alle_ordner):
+    # E4-3/Zielmarken. Nachbar e4_3_nur_ein_projekt_gesperrt sperrt
+    # ein ganzes Projekt, nicht ein doppelt markiertes Ticket in drei Projekten.
+    orte = e4welt.orte
+    dritt = orte.fremd_ordner / "ZZ-Spiel"
+    dritt.mkdir()
+    g(dritt, "clone", "--local", str(orte.fremd_ordner / "RTS-BR/_haupt"), "_haupt")
+    g(dritt / "_haupt", "remote", "set-url", "origin", str(dritt / "_haupt"))
+    namen = ("Neu-Spiel", "RTS-BR", "ZZ-Spiel") if alle_ordner else ("Neu-Spiel",)
+    for name in namen:
+        ort = orte.fremd_ordner / name / "44"
+        ort.mkdir()
+        g(ort, "init", "-b", "main")
+        datei(ort / "beleg.txt", b"20200102T120000")
+    def lesen(url):
+        if "labels=" in url:
+            return [*e4welt.gh(url), {"number": 44, "labels": []}]
+        return e4welt.gh(url)
+    monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner))
+    tickets, repos, runtime, orte_m1, kern = mr.umgebung(gh=lesen)
+    assert "44" not in tickets.ziele and "44" not in tickets.projekte
+    assert "44" not in tickets.raeum_nummern
+    assert {orte.fremd_ordner / name / "44" for name in namen} <= set(tickets["44"])
+    assert any("44" in w and "Projekt-Marken" in w for w in tickets.wiederanlauf_warnungen)
+    r = mr.lauf(tickets, repos, runtime, ausfuehren=True, orte=orte_m1, kern=kern,
+                gh=lesen, schnappschuss=list, jetzt=NOW)
+    assert r["geprueft"] and {s["nr"] for s in r["geraeumt"]} == {"42", "43"}
+    assert "44" not in r["eintraege"]
+    assert all((orte.fremd_ordner / name / "44/beleg.txt").exists() for name in namen)
+
+
+@pytest.mark.parametrize("zustand", ["wurzelfehler", "attribut_fehlt", "osfehler"])
+def test_e4_n3_unbestimmbarer_ort_zaehlt_nur(auswahl_welt, tmp_path, monkeypatch, zustand):
+    # E4-7. Nachbar m1_ort_bindet_alle_wirkungswege trifft nicht direkt
+    # Projektname/Projektfreigabe und feste Engine-Namen bei unlesbaren Orten.
+    from types import SimpleNamespace
+    root, runs = auswahl_welt
+    if zustand == "attribut_fehlt":
+        monkeypatch.setattr(mr.wurzeln, "systemorte", lambda: SimpleNamespace())
+    else:
+        fehler = mr.wurzeln.WurzelFehler("Ort fehlt") if zustand == "wurzelfehler" else OSError("Ort unlesbar")
+        def unlesbar():
+            raise fehler
+        monkeypatch.setattr(mr.wurzeln, "systemorte", unlesbar)
+    # Nicht die alte synthetische RTS-BR-Naht treffen.
+    ws = [root, tmp_path / "anderer-ort"]
+    assert mr._projektname(ws) is None
+    assert not mr.projekt_freigegeben(M1, True, "RTS-BR")
+    assert mr.engine_haelt([{"name": "Unity.exe", "pfade": [str(root)]}], ws)
+    s = mr.auswahl("42", ws, mr.Belege(), {}, jetzt=NOW, prozesse=[])
+    assert s["anzahl"] == 1
+    assert not mr.raeumen([s], tmp_path / "rt", M1, True, ausfuehren=True,
+                          schnappschuss=list, jetzt=NOW)
+    assert (runs[0] / "roh.bin").exists()
+
+
+# Nachbesserung 1-8: nur Auftragsdateien; Abhaengigkeiten Git/GH,
+# wurzeln/orca_ticket, Dateisystem und Sperre. Neue Abhaengigkeiten: leer.
+# Verify RED: Jeder Test nennt vorab den bisher ungefangenen Fehler.
+@pytest.mark.parametrize("zweite", ["fehlt", "gestoert", "aufgegeben"])
+def test_e4_fix1_eigene_marken_sperren(e4welt, zweite):
+    # E4-3/Zielmarken; Nachbar e4_n2_drei_marken_nur_ticket_sperren:
+    # nur neu: zweite Marke ohne erfolgreich gelesene zweite Ticketliste.
+    orte = e4welt.orte
+    name = "Neu-Spiel" if zweite == "gestoert" else "Nicht-Lokal"
+    if zweite == "aufgegeben":
+        datei(orte.fremd_ordner / name / "AUFGEGEBEN", b"")
+    def lesen(url):
+        if "labels=projekt%3ARTS-BR" in url:
+            return [{"number": 42, "labels": [{"name": "projekt:RTS-BR"},
+                                                   {"name": "projekt:" + name}]}]
+        if zweite == "gestoert" and "labels=projekt%3ANeu-Spiel" in url:
+            raise mr.NichtPruefbar("offline")
+        return e4welt.gh(url)
+    r = _e4_lauf(e4welt, gh=lesen)
+    assert r["geprueft"] and not r["geraeumt"], r["warnungen"]
+    assert "42" not in r["eintraege"]
+    assert (orte.fremd_ordner / "RTS-BR/42/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+@pytest.mark.parametrize("labels", [None, "kaputt", [None], [{}], [{"name": 42}]])
+def test_e4_fix1_unlesbare_marken_sperren_projekt(e4welt, labels):
+    # Tabellenzeile Ticketliste; Nachbar e4_3_nur_ein_projekt_gesperrt:
+    # nur neu: erfolgreiche Antwort mit unlesbarem labels statt Abruffehler.
+    def lesen(url):
+        if "labels=projekt%3ARTS-BR" in url:
+            d = {"number": 42}
+            if labels is not None:
+                d["labels"] = labels
+            return [d]
+        return e4welt.gh(url)
+    tickets, *_ = mr.umgebung(gh=lesen)
+    assert "RTS-BR" in tickets.projekt_fehler
+    assert "42" not in tickets.ziele and "43" in tickets.ziele
+
+
+@pytest.mark.parametrize("freigabe", ["alle", "rts", "keine"])
+def test_e4_fix2_ein_wiederanlauf_protokoll(e4welt, monkeypatch, freigabe):
+    # E4-9; Nachbar e4_9_wiederanlauf_ausserhalb_m1_bleibt:
+    # nur neu: fester Uhrtakt, mehrere Projekte, hoechstens ein Protokoll.
+    orte, gh = e4welt
+    monkeypatch.setitem(M1[0], "wurzel", str(orte.fremd_ordner if freigabe == "alle"
+        else orte.fremd_ordner / ("RTS-BR" if freigabe == "rts" else "Nicht-Frei")))
+    _, _, runtime, *_ = mr.umgebung(gh=gh, wiederherstellen=True,
+                                    schnappschuss=list, jetzt=NOW)
+    assert len(list(runtime.glob("*.jsonl"))) == (0 if freigabe == "keine" else 1)
+
+
+def test_e4_fix2_protokoll_kollision(tmp_path):
+    # E3-10; Nachbar e4_fix2_ein_wiederanlauf_protokoll:
+    # nur neu: verschiedene Aufrufe im selben Uhrtakt bleiben exklusiv/eindeutig.
+    a = mr.Protokoll(tmp_path, NOW)
+    try:
+        a.zeile(phase="start")
+        vorher = a.pfad.read_bytes()
+        b = mr.Protokoll(tmp_path, NOW)
+        b.close()
+        assert a.pfad != b.pfad and a.pfad.read_bytes() == vorher
+    finally:
+        a.close()
+
+
+@pytest.mark.parametrize("stoerung", ["repo", "historie", "historie_direkt", "github", "eigener_name"])
+def test_e4_fix3_wiederanlauf_vor_globaler_sperre(e4welt, monkeypatch, stoerung):
+    # E4-4/E4-9; Nachbar audit_wiederanlauf_vor_github:
+    # nur neu: Discovery-/Historienfehler; oertlicher falscher Name bleibt liegen.
+    orte, gh = e4welt
+    alt = orte.fremd_ordner / "RTS-BR/42/messprotokoll/20200101T120000Z"
+    rest = alt.with_name(alt.name + ".raeumen")
+    alt.rename(rest)
+    if stoerung == "repo":
+        (orte.fremd_ordner / "Neu-Spiel/_haupt").rename(orte.hauptordner.parent / "geparkt")
+    if stoerung in {"historie", "historie_direkt"}:
+        datei(orte.hauptordner / "_runtime/messdaten_raeumen/alt.jsonl", b"kaputt\n")
+    original = mr.git
+    def git(repo, *args):
+        if stoerung == "eigener_name" and Path(repo).parent.name == "RTS-BR" and args == ("remote", "get-url", "origin"):
+            return b"https://github.com/Test/Falsch.git\n"
+        return original(repo, *args)
+    monkeypatch.setattr(mr, "git", git)
+    def lesen(url):
+        assert alt.exists() and not rest.exists()
+        raise mr.NichtPruefbar("GitHub offline")
+    try:
+        tickets, repos, runtime, m1, kern = mr.umgebung(gh=lesen if stoerung == "github" else gh,
+            wiederherstellen=stoerung != "historie_direkt", schnappschuss=list, jetzt=NOW)
+        if stoerung in {"historie", "historie_direkt"}:
+            r = mr.lauf(tickets, repos, runtime, ausfuehren=True, orte=m1, kern=kern,
+                        gh=gh, schnappschuss=list, jetzt=NOW)
+            assert not r["geprueft"] and not r["geraeumt"]
+    except mr.NichtPruefbar:
+        assert stoerung == "repo"
+    assert alt.exists() is (stoerung != "eigener_name")
+    assert rest.exists() is (stoerung == "eigener_name")
+
+
+def test_e4_fix4_historie_nur_unter_sperre(e4welt, monkeypatch):
+    # Tabellenzeile Protokoll; Nachbar e4_4_historie_ohne_cache:
+    # nur neu: jede Historienlesung verlangt die echte umgebende OS-Sperre.
+    from contextlib import contextmanager
+    original, lesen = mr.lauf_sperre, mr._quellen_historie
+    gehalten, aufrufe = [], []
+    @contextmanager
+    def sperre(*a, **kw):
+        with original(*a, **kw):
+            gehalten.append(True)
+            try:
+                yield
+            finally:
+                gehalten.pop()
+    def historie(*a, **kw):
+        assert gehalten, "Historie ohne raeumen.lock"
+        aufrufe.append(True)
+        return lesen(*a, **kw)
+    monkeypatch.setattr(mr, "lauf_sperre", sperre)
+    monkeypatch.setattr(mr, "_quellen_historie", historie)
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] and r["geraeumt"] and len(aufrufe) == 2
+
+
+@pytest.mark.parametrize("rest,sperrt", [(b'{"phase":', False), (b'\xff', False),
+    (b'kaputt\n', True), (b'kaputt\n{"phase":', True)])
+def test_e4_fix5_halbe_letzte_zeile(e4welt, rest, sperrt):
+    # Tabellenzeile Protokoll; Nachbar e4_4_historie_ohne_cache:
+    # nur neu: abgebrochene letzte Zeile ist ungeschrieben, mittlere bleibt fatal.
+    rt = e4welt[0].hauptordner / "_runtime/messdaten_raeumen"
+    datei(rt / "alt.jsonl", b'{"phase":"quellen","quellen":[{"repo":"Test/RTS-BR"}]}\n' + rest)
+    r = _e4_lauf(e4welt)
+    assert r["geprueft"] is not sperrt, r["warnungen"]
+    assert bool(r["geraeumt"]) is not sperrt
+
+
+def test_e4_fix6_reparierte_einstellung_bleibt_gesperrt(e4welt, monkeypatch):
+    # Tabellenzeile Einstellung; Nachbar e4_einstellung_nach_zweitem_fetch:
+    # nur neu: ungueltig -> gueltig darf weder KeyError noch Freigabe ergeben.
+    monkeypatch.setitem(M1[0], "wurzel", str(e4welt[0].fremd_ordner))
+    basis = _e4_einstellung(e4welt, "Neu-Spiel", b'{"nach_landen_raeumen":true}')
+    original, anzahl = mr._fetch, 0
+    def fetch(repo):
+        nonlocal anzahl
+        if Path(repo) == basis:
+            anzahl += 1
+            if anzahl == 2:
+                _e4_einstellung(e4welt, "Neu-Spiel", b'{}')
+        return original(repo)
+    monkeypatch.setattr(mr, "_fetch", fetch)
+    r = _e4_lauf(e4welt)
+    assert anzahl == 2 and r["geprueft"], r["warnungen"]
+    assert {s["nr"] for s in r["geraeumt"]} == {"42"}
+    assert (e4welt[0].fremd_ordner / "Neu-Spiel/43/messprotokoll/20200101T120000Z/roh.bin").exists()
+
+
+def test_e4_fix7_gh_json_nennt_repo(e4welt):
+    # Tabellenzeile Repo; Nachbar e4_n1_quellenfehler_nennt_nur_verursacher:
+    # nur neu: JSONDecodeError an der GH-Grenze statt NichtPruefbar.
+    def lesen(url):
+        if "Test/RTS-BR/issues/comments?" in url:
+            return json.loads("kaputt")
+        return e4welt.gh(url)
+    r = _e4_lauf(e4welt, gh=lesen)
+    assert not r["geprueft"] and not r["geraeumt"]
+    assert any("Test/RTS-BR" in w and "pruefen" in w for w in r["warnungen"])
+
+
+def test_e4_fix8_steuerquelle_einmal(e4welt, monkeypatch):
+    # E4-5; Nachbar e4_5_alle_oertlichen_quellen: nur neu zweimaliger
+    # Steuerpfad aus Discovery/Ergaenzung und normalisiertes Duplikat.
+    orte, gh = e4welt
+    steuer = orte.arbeitsordner_dach / "42"
+    steuer.mkdir(parents=True)
+    tickets, *_ = mr.umgebung(gh=gh)
+    assert tickets.quellen["42"] == [steuer]
+    gesehen = []
+    monkeypatch.setattr(mr, "linkziele_lesen", lambda ws, **kw: gesehen.extend(ws))
+    b = mr.Belege()
+    mr._quellschutz({}, {"42": [steuer, steuer / ".." / "42"]}, b)
+    assert gesehen == [steuer]
 
 
 def datei(p, inhalt=b"roh", gross=False):
@@ -1996,6 +2824,10 @@ def test_n2_nr_laesst_alle_quellen_lesen(auswahl_welt, repos, tmp_path, monkeypa
     monkeypatch.setattr(mr, "gh_lesen", github_leer)
     original = mr.lauf
     def starten(*a, **kw):
+        # Die alte synthetische Ablage liegt nicht in systemorte().fremd_ordner;
+        # Papier als explizite Systemgrenze einspeisen statt Bestand zu suchen.
+        if quelle == "papier":
+            kw["papierordner"] = {"43": [papier]}
         return original(*a, **kw, gh=github_leer, schnappschuss=list, jetzt=NOW)
     monkeypatch.setattr(mr, "lauf", starten)
     assert mr.main(["--nr", "42", "--ausfuehren", "--json"]) == 0
@@ -2096,7 +2928,7 @@ def test_n2_cache_auch_abbruch_direkter_quelle(repos):
 # Nachbesserung 7 / E3-4/8: Nachbar cli_orte_nur_rts_br hat nur gesunde
 # Wurzeln; neu darf eine unbrauchbare Wurzel nicht alle Zaehlungen abbrechen.
 @pytest.mark.parametrize("kaputt", ["link", "unlesbar"])
-def test_n2_umgebung_unbrauchbares_ticket_sperrt_global(auswahl_welt, repos, tmp_path, monkeypatch, kaputt):
+def test_n2_umgebung_unbrauchbares_ticket_sperrt_global(auswahl_welt, repos, tmp_path, monkeypatch, kaputt, grundkopie_alt):
     from types import SimpleNamespace
 
     import orca_ticket
@@ -2123,9 +2955,10 @@ def test_n2_umgebung_unbrauchbares_ticket_sperrt_global(auswahl_welt, repos, tmp
         fremd_ordner=fremd, arbeitsordner_dach=steuer, hauptordner=tmp_path / "haupt"))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
-    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": 41}, {"number": 42}])
+    grundkopie_alt(fremd / "RTS-BR")
+    tickets, _, _, _, _ = mr.umgebung(gh=lambda _: [{"number": n, "labels": []} for n in (41, 42)])
     assert set(tickets) == {"41", "42"}
-    assert set(mr.umgebung("42", gh=lambda _: [{"number": 41}, {"number": 42}])[0]) == set(tickets)
+    assert set(mr.umgebung("42", gh=lambda _: [{"number": n, "labels": []} for n in (41, 42)])[0]) == set(tickets)
     # Auch --nr darf die unbrauchbare Quelle nicht abschneiden.
     r = mr.lauf(tickets, repos, tmp_path / "rt", gh=github_leer,
                 schnappschuss=list, jetzt=NOW)
@@ -2648,7 +3481,9 @@ def test_e3_4_gh_fehler_verhindert_jede_wirkung(auswahl_welt, repos, tmp_path):
         raise mr.NichtPruefbar("gh nicht erreichbar")
     result = mr.lauf({"42": [root]}, repos, tmp_path / "rt", ausfuehren=True,
                      orte=M1, kern=True, gh=offline, schnappschuss=list, jetzt=NOW)
-    assert not result["geraeumt"] and "gh nicht erreichbar" in result["warnungen"]
+    # E4-4 verlangt Repo + Handgriff, Ursprungstext bleibt am Ende.
+    assert not result["geraeumt"] and result["warnungen"] == [
+        "Projekt/Repo owner/repo1: Repo/Zugriff/Grundkopie pruefen: gh nicht erreichbar"]
     assert all((r / "roh.bin").exists() for r in runs)
     assert not list(root.rglob("*.raeumen"))
 
@@ -2942,7 +3777,9 @@ def test_e3_4_cache_bei_abbruch_je_repo_und_abschnitt(repos, tmp_path, monkeypat
             raise mr.NichtPruefbar("Abschnitt offline")
         return [{"body": "20200108T1200", "updated_at": "2020-01-01T00:00:00Z"}] * 100
     r = mr.lauf({}, repos, rt, gh=gh, schnappschuss=list, jetzt=NOW)
-    assert "Abschnitt offline" in r["warnungen"]
+    # E4-4 verlangt Repo + Handgriff statt nacktem Ursprungstext.
+    assert r["warnungen"] == [
+        "Projekt/Repo owner/repo1: Repo/Zugriff/Grundkopie pruefen: Abschnitt offline"]
     assert checkpoints and checkpoints[0]["blobs"]
     cache = mr._cache_lesen(rt / "cache.json")
     assert "belege" not in cache
@@ -3052,7 +3889,7 @@ def test_e3_3_normaler_name_erlaubt_geteilten_schluessel_blob(repos, monkeypatch
     assert "20200109T1200" in b.kennungen and "20200107T1200" not in b.kennungen
 
 
-def test_plan_cli_orte_nur_rts_br_nummern(tmp_path, monkeypatch):
+def test_plan_cli_orte_nur_rts_br_nummern(tmp_path, monkeypatch, grundkopie_alt):
     from types import SimpleNamespace
 
     import orca_ticket
@@ -3066,15 +3903,23 @@ def test_plan_cli_orte_nur_rts_br_nummern(tmp_path, monkeypatch):
         fremd_ordner=str(fremd), arbeitsordner_dach=str(steuer), hauptordner=str(haupt)))
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: M1)
     monkeypatch.setattr(orca_ticket, "kern_raeum_orte_eingebaut", lambda: True)
+    grundkopie_alt(fremd / "RTS-BR")
+    grundkopie_alt(fremd / "anders")
     def gh(url):
+        if "labels=projekt%3Aanders" in url:
+            return []
         assert "labels=projekt%3ARTS-BR" in url
-        return [{"number": 42}, {"number": 44}, {"number": 99, "pull_request": {}}]
+        return [{"number": 42, "labels": []}, {"number": 44, "labels": []}, {"number": 99, "pull_request": {}}]
     tickets, repos, runtime, orte, kern = mr.umgebung(gh=gh)
-    assert set(tickets) == {"42", "44"}
+    # V7: E4 liest auch andere lokale Quellen; nur Marken waehlen Ziele.
+    assert set(tickets) == {"42", "44", "45"} and set(tickets.ziele) == {"42", "44"}
     assert tickets["42"] == [fremd / "RTS-BR/42", steuer / "42/_runtime"]
     assert tickets["44"] == [steuer / "44/_runtime"]
     assert runtime == haupt / "_runtime/messdaten_raeumen" and not runtime.exists()
-    assert repos[1][0] == fremd / "RTS-BR/_haupt" and orte == M1 and kern
+    assert {p for p, _ in repos} == {haupt, fremd / "RTS-BR/_haupt", fremd / "anders/_haupt"}
+    # Ersetzt die fruehere Index-1-Pruefung gleich stark, ohne Sortierannahme:
+    assert dict(repos)[fremd / "RTS-BR/_haupt"] == "owner/RTS-BR"
+    assert orte == M1 and kern
     # Nur-Lese-Abruf braucht nicht einmal die Raeum-Liste/Kern-Pruefung.
     monkeypatch.setattr(orca_ticket, "raeum_liste_lesen", lambda: pytest.fail("Liste liest Raeum-Freigabe"))
     assert set(mr.umgebung("42", lesend=True)[0]) == {"42"}
@@ -3129,7 +3974,9 @@ def test_e3_4_teilseite_entwertet_alten_belegstand(auswahl_welt, repos, tmp_path
         return [{"body": "", "updated_at": "2020-01-01T00:00:00Z"}] * 100
     r = mr.lauf({"42": [root]}, repos, rt, ausfuehren=True, orte=M1,
                 kern=True, gh=gh, schnappschuss=list, jetzt=NOW)
-    assert r["warnungen"] == ["Teilseite offline"]
+    # E4-4 verlangt Repo + Handgriff, auch bei einer Teilseite.
+    assert r["warnungen"] == [
+        "Projekt/Repo owner/repo1: Repo/Zugriff/Grundkopie pruefen: Teilseite offline"]
     assert not r["eintraege"] and not r["geraeumt"]
     cache = mr._cache_lesen(rt / "cache.json")
     assert "belege" not in cache
@@ -3376,7 +4223,9 @@ def test_audit_wiederanlauf_vor_github(auswahl_welt, repos, tmp_path):
         raise mr.NichtPruefbar("offline")
     r = mr.lauf({"42": [root]}, repos[:1], tmp_path / "rt", ausfuehren=True,
                 orte=M1, kern=True, gh=offline, schnappschuss=list, jetzt=NOW)
-    assert r["warnungen"] == ["offline"] and runs[0].exists()
+    # E4-4 verlangt Repo + Handgriff; Wiederanlauf-Assert vor gh bleibt.
+    assert r["warnungen"] == [
+        "Projekt/Repo owner/repo1: Repo/Zugriff/Grundkopie pruefen: offline"] and runs[0].exists()
 
 
 # Audit 11 / Plan beide Ordner: naechster pfad-Test hat nur Werkstueck.
@@ -3405,9 +4254,12 @@ def test_audit_engine_datei_ist_keine_spielkopie(auswahl_welt):
 
 # Audit 6 / E3-2/3: naechster git_refs-Test hat weder Papierablage noch ks-bau.
 @pytest.mark.parametrize("quelle", ["papier", "zweig", "kommentar"])
-def test_audit_papierablage_und_drittes_repo(auswahl_welt, repos, tmp_path, quelle):
+def test_audit_papierablage_und_drittes_repo(auswahl_welt, repos, tmp_path, quelle,
+                                           monkeypatch, m1_testort, grundkopie_alt):
     root, _ = auswahl_welt
     fremd = tmp_path / "fremd"
+    monkeypatch.setattr(m1_testort, "fremd_ordner", fremd)
+    monkeypatch.setitem(M1[0], "wurzel", str(fremd / "RTS-BR"))
     werk = fremd / "RTS-BR/42"
     werk.parent.mkdir(parents=True)
     root.rename(werk)
@@ -3422,6 +4274,8 @@ def test_audit_papierablage_und_drittes_repo(auswahl_welt, repos, tmp_path, quel
     g(klon, "remote", "set-url", "origin", str(klon))
     g(klon, "config", "user.name", "Test")
     g(klon, "config", "user.email", "test@example.invalid")
+    grundkopie_alt(fremd / "RTS-BR")
+    grundkopie_alt(klon.parent)
     if quelle == "zweig":
         g(klon, "checkout", "-b", "beleg")
         datei(klon / "beleg.md", b"20200101T1200")
@@ -3447,15 +4301,18 @@ def test_audit_papierablage_und_drittes_repo(auswahl_welt, repos, tmp_path, quel
 
 # Audit 12 / E3-4: naechster cli_orte-Test hat nur korrekte API-Objekte.
 @pytest.mark.parametrize("eintrag", [None, "kaputt", 3, []])
-def test_audit_ticketliste_keine_objekte(tmp_path, monkeypatch, capsys, eintrag):
+def test_audit_ticketliste_keine_objekte(tmp_path, monkeypatch, capsys, eintrag, grundkopie_alt):
     from types import SimpleNamespace
 
     import wurzeln
     monkeypatch.setattr(wurzeln, "systemorte", lambda: SimpleNamespace(
         fremd_ordner=tmp_path / "fremd", arbeitsordner_dach=tmp_path / "steuer",
         hauptordner=tmp_path / "haupt"))
-    with pytest.raises(mr.NichtPruefbar, match="Ticketliste unlesbar"):
-        mr.umgebung(gh=lambda _: [eintrag])
+    grundkopie_alt(tmp_path / "fremd/RTS-BR")
+    # V7: E4 macht eine unlesbare Ticketliste zum lokalen Projektfehler;
+    # das ungueltige Objekt darf weiter nie ein Raeumziel erzeugen.
+    tickets, *_ = mr.umgebung(gh=lambda _: [eintrag])
+    assert not tickets.ziele and "Ticketliste unlesbar" in tickets.projekt_fehler["RTS-BR"]
     monkeypatch.setattr(mr, "umgebung", lambda *a, **k: (_ for _ in ()).throw(
         mr.NichtPruefbar("RTS-BR-Ticketliste unlesbar")))
     assert mr.main(["--json"]) == 1
