@@ -359,7 +359,10 @@ def test_fehlendes_skript_laesst_wecker_stehen(lage):
 @pytest.mark.parametrize("genannt, datei, fehlt", [
     ('python "{h}/scripts/mein skript.py"', None, "scripts/mein skript.py"),
     ('python "{h}/scripts/mein skript.py"', "mein skript.py", None),
-    ('Lies {h}/scripts/Prüf Liste.md.', "Prüf Liste.md", None),
+    ('Lies {h}/scripts/Prüfliste.md.', "Prüfliste.md", None),
+    ('python {h}/scripts/x.py neu.py', "x.py neu.py", "scripts/x.py"),      # aufgerufen wird `x.py`
+    ('python {h}/scripts/y.py neu.py', None, None),                         # `neu.py` ist ein Argument
+    ('python "{h}/scripts/y.py', None, "scripts/y.py"),                     # schliessendes Zeichen fehlt
     ('ruby {h}/scripts/tool.rb', None, "scripts/tool.rb"),
     ('python {h}/scripts/y.py.bak', None, "scripts/y.py.bak"),
     ('pythonw {h}/scripts/y.pyw', None, "scripts/y.pyw"),
