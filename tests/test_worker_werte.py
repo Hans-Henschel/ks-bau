@@ -37,11 +37,11 @@ def test_muster_ergibt_ausgangsdatei_byte_gleich(welt, ende):
 # Naechster: Beispiel 2; hier direkt einsetzen() statt nur lesen/CLI.
 # Plan U1 Beispiel 2 | „nennt beide Namen und die Datei zum Eintragen“.
 def test_fehlende_und_leere_werte_nennt_alle_namen(welt):
-    m = modul(welt, DA=None, FEHLT=None, LEER=None)
-    ex.werte(welt.rechner, DA='Probe', LEER='')
+    m = modul(welt, DA=None, FEHLT=None, LEER=None, LEERRAUM=None)
+    ex.werte(welt.rechner, DA='Probe', LEER='', LEERRAUM=' \t ')
     with pytest.raises(m.WorkerFehler) as e:
-        m.einsetzen('@@{DA} @@{FEHLT} @@{LEER}', 'quelle.md')
-    assert all(n in str(e.value) for n in ('FEHLT', 'LEER', 'quelle.md', str(welt.rechner)))
+        m.einsetzen('@@{DA} @@{FEHLT} @@{LEER} @@{LEERRAUM}', 'quelle.md')
+    assert all(n in str(e.value) for n in ('FEHLT', 'LEER', 'LEERRAUM', 'quelle.md', str(welt.rechner)))
 
 
 # Naechster: Beispiel 2 prueft fehlende gueltige Namen, keine Syntaxfehler.
@@ -129,6 +129,46 @@ def test_gleichlauf_gleich_abweichung_und_ohne_muster(welt, tmp_path, capsys):
     assert 'nichts verglichen' in capsys.readouterr().out
     ex.git(muster, 'rm', '--cached', 'config/worker_werte.json')
     assert lauf() == 2
+
+
+# Naechster: test_gleichlauf_gleich_abweichung_und_ohne_muster hat nur Platzhalter.
+# Plan U1 Bauteil | „Vergleich mit git show <stand>:<pfad> der Werkstatt“.
+def test_gleichlauf_vergleicht_auch_dateien_ohne_platzhalter(welt, tmp_path, capsys):
+    m = modul(welt)
+    muster = tmp_path / 'muster'
+    for repo in (muster, welt.werkstatt):
+        repo.mkdir(exist_ok=True)
+        ex.git(repo, 'init', '-q')
+    ex.namen(muster)
+    ex.werte(welt.rechner)
+    rel = 'docs/worker/probe.md'
+    for repo in (muster, welt.werkstatt):
+        ex.schreibe(repo / rel, 'Kopf\nText\n')
+        ex.git(repo, 'add', '.')
+    ex.git(welt.werkstatt, 'commit', '-qm', 'probe')
+
+    def lauf():
+        return m.main(['gleichlauf', '--werkstatt', str(welt.werkstatt), '--muster', str(muster),
+                       '--werte', str(welt.rechner), '--stand', 'HEAD'])
+
+    assert lauf() == 0
+    assert '1 verglichen; 0 noch nicht umgezogen' in capsys.readouterr().out
+    ex.schreibe(muster / rel, 'Kopf\nTexX\n')
+    ex.git(muster, 'add', rel)
+    assert lauf() == 1
+    assert 'probe.md: Zeile 2' in capsys.readouterr().out
+    ex.schreibe(muster / rel, 'Kopf\nText\n')
+    ex.git(muster, 'add', rel)
+    ex.schreibe(muster / 'docs/worker/neu.md', 'ohne Platzhalter')
+    assert lauf() == 1
+    assert 'neu.md: nicht im Index' in capsys.readouterr().out
+    ex.git(muster, 'add', 'docs/worker/neu.md')
+    assert lauf() == 1
+    assert 'neu.md: nur im Muster' in capsys.readouterr().out
+    ex.git(muster, 'rm', '--cached', '-r', 'docs/worker')
+    assert lauf() == 2
+    meldung = capsys.readouterr().out
+    assert 'nichts verglichen' in meldung and 'neu.md: nicht im Index' in meldung
 
 
 # Naechster: Beispiel 2 CLI; hier auch bestehendes Ziel unveraendert und verbotene rel.

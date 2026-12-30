@@ -2397,6 +2397,17 @@ def test_routine_namen_liest_am_auftragsort(pruefer, tmp_path, monkeypatch):
     assert pruefer.routine_namen() == {'werkstatt'}
 
 
+# Naechster: test_routine_namen_liest_am_auftragsort hat eine lesbare Werkstatt.
+# Plan U1 Leser | „WorkerFehler wird im Bestand zu „Vollstaendigkeit nicht messbar““.
+def test_routine_namen_meldet_fehlende_werkstatt_als_nicht_messbar(pruefer, tmp_path, monkeypatch):
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(tmp_path / 'fehlt'))
+    with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
+        pruefer.routine_namen()
+    # Auch ein echter Aufrufer darf keinen WorkerFehler nach aussen lassen.
+    with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
+        pruefer.ampel_text('HANDLUNGSBEDARF\n')
+
+
 def test_wertung_offene_harte_routinenfaelle_nie_bestanden(pruefer):
     assert pruefer.wertung(True, ['Offen: P-Routinen (d1-d5/d7)'])['status'] != 'bestanden'
 

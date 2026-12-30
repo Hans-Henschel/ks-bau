@@ -47,6 +47,32 @@ def test_ohne_quelle_kommt_die_rolle_vom_auftragsort(tmp_path, monkeypatch):
     monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
     monkeypatch.setenv('REPO_ROOT', str(werkstatt))
     assert _einrichtung(SimpleNamespace(werkstatt=werkstatt), tmp_path) == 'WERKSTATT'
+    from _ks_freigabe_hilfe import powershell
+    # Wie im Beispiel: die isolierte Programm-Kopie importiert gemeinsame
+    # Python-Abhaengigkeiten aus dem Test-Code-Repo, nie aus der Werkstatt.
+    import os
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join((str(REPO / 'scripts'), str(REPO))))
+    neben = tmp_path / 'quelle'
+    ziel = tmp_path / 'test-wurzel'
+    # Beispiel 3 prueft nur die Rolle. Skripte muessen neben dem Programm
+    # bleiben, obwohl es in der Werkstatt gar keine Skripte gibt.
+    for rel, target in (('scripts/review_lage.py', 'bot/review_lage.py'),
+                        ('scripts/review_antrag.py', 'bot/review_antrag.py'),
+                        ('scripts/freigabe/ks_freigabe_wrapper.ps1', 'ks_freigabe_wrapper.ps1')):
+        assert (ziel / target).read_bytes() == (neben / rel).read_bytes()
+        assert not (werkstatt / rel).exists()
+    args = ['-File', str(neben / 'scripts/freigabe/einrichten_freigabe.ps1'),
+            '-Wurzel', str(tmp_path / 'trocken'), '-PruefElement', str(tmp_path / 'pruefung.ps1'),
+            '-Python', sys.executable, '-Trockenlauf']
+    rolle = 'docs/worker/bots/ks-review.SOUL.md'
+    for extra, rollenort in (([], werkstatt), (['-Quelle', str(neben)], neben)):
+        r = powershell([*args, *extra])
+        assert r.returncode == 0, r.stderr
+        assert str(rollenort / rolle) in r.stdout.decode(errors='replace')
+        assert not (tmp_path / 'trocken').exists()
+    r = powershell([*args[:-1], '-Quelle', str(neben)])
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / 'trocken/bot/ks-review.SOUL.md').read_bytes() == (neben / rolle).read_bytes()
 
 
 # Naechster: test_trockenlauf_aendert_nichts_und_nennt_alle_schritte: kein Wert fehlt.

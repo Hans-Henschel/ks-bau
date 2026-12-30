@@ -991,8 +991,11 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
 
 
 def routine_namen():
-    from worker_werte import lesen
-    return {r['routine'] for r in json.loads(lesen('zeitplan.json'))['routinen']}
+    from worker_werte import WorkerFehler, lesen
+    try:
+        return {r['routine'] for r in json.loads(lesen('zeitplan.json'))['routinen']}
+    except WorkerFehler as exc:
+        raise ValueError('Vollstaendigkeit nicht messbar: ' + str(exc)) from exc
 
 
 def routine_kopf(zeile, namen):

@@ -115,15 +115,14 @@ def aufgaben_dateien(repo: str, ort: str) -> dict:
     zp = os.path.join(repo, *VORLAGEN_REL, "zeitplan.json")
     if not os.path.isfile(zp):
         raise AbgleichFehler('Vorlage fehlt: %s' % zp)
-    if os.path.isfile(zp):
-        t = _vorlage(zp)
-        if PLATZHALTER_HAUPT not in t:
-            raise AbgleichFehler("zeitplan.json ohne Platzhalter %s" % PLATZHALTER_HAUPT)
-        o = ort_slash(ort).rstrip("/")
-        # Abgeleiteter Hauptordner wie in wurzeln: auch nach dem Umbenennen der Grundkopie.
-        haupt = wurzeln.grundkopie_ort(o + "/" + wurzeln.HAUPTORDNER_NAME,
-                                       "%s/%s/%s" % (o, wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE))
-        erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, haupt)
+    t = _vorlage(zp)
+    if PLATZHALTER_HAUPT not in t:
+        raise AbgleichFehler("zeitplan.json ohne Platzhalter %s" % PLATZHALTER_HAUPT)
+    o = ort_slash(ort).rstrip("/")
+    # Abgeleiteter Hauptordner wie in wurzeln: auch nach dem Umbenennen der Grundkopie.
+    haupt = wurzeln.grundkopie_ort(o + "/" + wurzeln.HAUPTORDNER_NAME,
+                                   "%s/%s/%s" % (o, wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE))
+    erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, haupt)
     return erg
 
 

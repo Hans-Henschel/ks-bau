@@ -30,7 +30,9 @@ Ein Schreibfehler am Ziel ist ebenfalls Exit 2; ein Dateisystemfehler während d
 Schreibens ist keine Zusicherung eines atomaren Austauschs.
 
 `gleichlauf` liest Muster und Namensliste aus dem **Git-Index** des Muster-Repos,
-nicht aus dessen Arbeitsbaum. Ohne `--muster` gilt das Repo dieses Skripts.
+nicht aus dessen Arbeitsbaum. Jede Datei unter `docs/worker/` ist ein Muster,
+auch ohne Platzhalter. Nicht vorgemerkte Dateien werden ebenfalls gemeldet;
+ist der Index dort leer, bleibt das Ergebnis Exit 2 („nichts verglichen“). Ohne `--muster` gilt das Repo dieses Skripts.
 Verglichen wird mit `git show <stand>:<pfad>` der Werkstatt, ohne Zeilenenden
 umzuwandeln; der Git-Inhalt hat gewöhnlich LF. `--werte` ersetzt nur die Rechner-Datei.
 Exit **0**: alle Muster gleich; **1**: Abweichung (Datei und erste Zeile), Datei nur
@@ -54,7 +56,7 @@ bestimmt durch `ablage_zustand.pfad()`, oder für den Gleichlauf in `--werte`:
 {"version": 1, "werte": {"EIGENTUEMER_NAME": "Erika Beispiel", "TICKET_REPO": "team/tickets"}}
 ```
 
-Rechner-Wert geht vor Vorgabe. Ein fehlender oder leerer Wert, unbekannter Name,
+Rechner-Wert geht vor Vorgabe. Ein fehlender oder leerer Wert (auch nur Leerraum), unbekannter Name,
 kaputte Datei oder mehrzeiliger Wert führt zum Abbruch. Namen bestehen nur aus
 Großbuchstaben, Ziffern und `_`; ein anderes `@@{...}` ist ein Fehler, sonstiges
 `@@` bleibt stehen. Werte werden nicht erneut als Platzhalter interpretiert.

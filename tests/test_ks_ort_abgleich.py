@@ -105,8 +105,25 @@ def test_ohne_repo_kommen_vorlagen_vom_auftragsort(tmp_path, monkeypatch):
     werkstatt = tmp_path / 'werkstatt'
     monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
     monkeypatch.setenv('REPO_ROOT', str(werkstatt))
-    ergebnis = _ortsabgleich(SimpleNamespace(werkstatt=werkstatt), tmp_path / 'neben', tmp_path, monkeypatch)
+    neben = tmp_path / 'neben'
+    gesehen = {}
+    original_regeln, original_codex = oa.ueberwachung_dateien, oa.codex_trockenlauf
+    def regeln(ort, repo, laufwerke):
+        gesehen['regeln'] = os.path.realpath(repo)
+        return original_regeln(ort, repo, laufwerke)
+    def codex(repo, *args):
+        gesehen['codex'] = os.path.realpath(repo)
+        return original_codex(repo, *args)
+    monkeypatch.setattr(oa, 'ueberwachung_dateien', regeln)
+    monkeypatch.setattr(oa, 'codex_trockenlauf', codex)
+    ergebnis = _ortsabgleich(SimpleNamespace(werkstatt=werkstatt), neben, tmp_path, monkeypatch)
     assert ergebnis and set(ergebnis.values()) == {'WERKSTATT'}
+    # Beide echten Leser laufen erfolgreich, obwohl die Werkstatt weder Regel
+    # noch Codex-Skript hat; Beispiel 3 prueft allein die Aufgaben-Dateien.
+    assert gesehen == {'regeln': os.path.realpath(neben), 'codex': os.path.realpath(neben)}
+    assert not (werkstatt / oa.PROM_REGELN_REL).exists()
+    assert not (werkstatt / 'scripts/codex_haken_einrichten.py').exists()
+    assert (tmp_path / 'abgleich/codex/trockenlauf.json').is_file()
 
 
 # Naechster: Ortsvergleich oben; dort fehlen nie Vorlagen. Plan U1 Fallen:

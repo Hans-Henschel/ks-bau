@@ -25,8 +25,34 @@ def test_nur_pruefen_ohne_root_liest_die_quelle_am_auftragsort(tmp_path, monkeyp
     werkstatt = tmp_path / 'werkstatt'
     monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
     monkeypatch.setenv('REPO_ROOT', str(werkstatt))
-    assert _neuerungen(SimpleNamespace(werkstatt=werkstatt),
-                       tmp_path / 'Bau_System.worktrees/7', monkeypatch) == 'WERKSTATT'
+    ticket = tmp_path / 'Bau_System.worktrees/7'
+    assert _neuerungen(SimpleNamespace(werkstatt=werkstatt), ticket, monkeypatch) == 'WERKSTATT'
+    # Beispiel 3 ersetzt inventar vollstaendig; hier echte Pins lesen,
+    # nur Programm-Aufzaehlung und Installations-/Netz-Grenzen ersetzen.
+    gesehen = {}
+    original_inventar = pl.inventar
+    def inventar(root, befehle, weitere):
+        gesehen['inventar'] = (root, weitere)
+        return original_inventar(root, befehle, weitere)
+    monkeypatch.setattr(pl, 'inventar', inventar)
+    monkeypatch.setattr(pl, 'installiert_lesen',
+                        lambda inv, bef, zu, reg, root, weitere: gesehen.update(installiert=(root, weitere)))
+    monkeypatch.setattr(pl, 'werkzeugnamen_zuordnen',
+                        lambda root, inv, weitere: gesehen.update(namen=(root, weitere)))
+    monkeypatch.setattr(pl, 'quellen_aufloesen',
+                        lambda inv, reg, zuordnung: gesehen.update(quelle=zuordnung))
+    # Ein zweites Ticket-Repo (Auftragsort fuer Inventar, nicht Quellen).
+    auftrag = tmp_path / 'auftrag'
+    (auftrag / 'docs/worker').mkdir(parents=True)
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(auftrag))
+    for ort, paket in ((ticket, 'ticket-probe'), (auftrag, 'auftrag-probe'), (werkstatt, 'werkstatt-probe')):
+        (ort / 'requirements.txt').write_text(paket + '==1.0\n', encoding='utf-8')
+    inv = pl.sammeln(ticket, befehle=SimpleNamespace(lauf=lambda *a, **k: ''),
+                     register=object(), werkstatt=werkstatt)
+    assert {p['name'] for p in inv['programme']} == {'ticket-probe', 'auftrag-probe'}
+    assert gesehen['quelle']['probe']['grund'] == 'WERKSTATT'
+    for name in ('inventar', 'installiert', 'namen'):
+        assert gesehen[name] == (ticket.resolve(), [auftrag.resolve()])
 
 
 KLON_URL = "https://example.invalid/team/ks-bau.git"

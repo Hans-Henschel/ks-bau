@@ -58,9 +58,14 @@ def laden(vorgabe=None, werte=None):
     """Namensliste und Rechner-Datei laden, Rechner vor neutraler Vorgabe."""
     vorgabe = VORGABE if vorgabe is None else vorgabe
     namen = _json(_bytes(vorgabe), vorgabe)
+    return _mit_rechnerwerten(namen, werte)[0]
+
+
+def _mit_rechnerwerten(namen, werte):
+    """Ein Lade- und Pruefweg fuer Datei- und Index-Namenslisten."""
     datei = Path(ablage_zustand.pfad(RECHNER_DATEI) if werte is None else werte)
     eigene = _json(_bytes(datei), datei) if datei.exists() or werte is not None else {}
-    return _werte_validieren(namen, eigene, datei)
+    return _werte_validieren(namen, eigene, datei), datei
 
 
 def _einsetzen(text, herkunft, werte, datei):
@@ -68,7 +73,7 @@ def _einsetzen(text, herkunft, werte, datei):
     if not tpl.is_valid():
         raise WorkerFehler('Ungueltiger Platzhalter in %s (erwartet @@{NAME})' % herkunft)
     namen = tpl.get_identifiers()
-    fehlt = sorted(n for n in namen if not werte.get(n))
+    fehlt = sorted(n for n in namen if not (werte.get(n) or '').strip())
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %
                            (herkunft, ', '.join(fehlt), datei))
@@ -126,20 +131,19 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
     muster = Path(__file__).resolve().parents[1] if muster is None else muster
     index = _git(muster, 'ls-files', '-z', '--', 'docs/worker').decode('utf-8').split('\0')
     index = [p for p in index if p]
-    texte = {p: _git(muster, 'show', ':' + p) for p in index}
-    musterdateien = {p: b for p, b in texte.items() if b'@@{' in b}
+    musterdateien = {p: _git(muster, 'show', ':' + p) for p in index}
+    nicht_index = [p for p in _git(muster, 'ls-files', '--others', '--exclude-standard', '-z',
+                                  '--', 'docs/worker').decode('utf-8').split('\0') if p]
+    for p in nicht_index:
+        print('%s: nicht im Index' % p)
     if not musterdateien:
         print('nichts verglichen: kein Muster im Git-Index')
         return 2
     liste = _git(muster, 'show', ':config/worker_werte.json')
-    # laden() bleibt dieselbe Validierung, ohne eine Liste auf Platte abzulegen.
     namen = _json(liste, 'Git-Index config/worker_werte.json')
-    # Die Index-Liste wird direkt validiert, nicht die ausgelieferte leere Liste.
-    datei = Path(ablage_zustand.pfad(RECHNER_DATEI) if werte is None else werte)
-    eigene = _json(_bytes(datei), datei) if datei.exists() or werte is not None else {}
-    geladen = _werte_validieren(namen, eigene, datei)
+    geladen, datei = _mit_rechnerwerten(namen, werte)
     bestand = set(_git(werkstatt, 'ls-tree', '-r', '--name-only', stand, '--', 'docs/worker').decode('utf-8').splitlines())
-    abweichung = False
+    abweichung = bool(nicht_index)
     verglichen = 0
     for p, roh in sorted(musterdateien.items()):
         fertig = _einsetzen(roh.decode('utf-8'), p, geladen, datei).encode('utf-8')
@@ -153,11 +157,6 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
             a, b = fertig.split(b'\n'), alt.split(b'\n')
             zeile = next((i for i, (x, y) in enumerate(zip(a, b), 1) if x != y), min(len(a), len(b)) + 1)
             print('%s: Zeile %d abweichend' % (p, zeile))
-            abweichung = True
-    # Ein Muster ausserhalb des Index ist kein geprueftes Muster.
-    for p in _git(muster, 'ls-files', '--others', '--exclude-standard', '-z', '--', 'docs/worker').decode('utf-8').split('\0'):
-        if p and b'@@{' in _bytes(Path(muster) / p):
-            print('%s: nicht im Index' % p)
             abweichung = True
     print('%d verglichen; %d noch nicht umgezogen' % (verglichen, len(bestand - set(musterdateien))))
     return 1 if abweichung else 0
