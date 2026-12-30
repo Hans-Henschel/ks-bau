@@ -101,7 +101,7 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
 
 
 def test_ledger_fund_meldet_ohne_fail(tmp_path, monkeypatch, capsys):
-    live = tmp_path / "docs/vorhaben/bench_data/live"
+    live = tmp_path / "docs" / "vorhaben" / "bench_data" / "live"
     live.mkdir(parents=True)
     (live / "probe.jsonl").write_text("{}\n", encoding="utf-8")
     summary = tmp_path / "summary.md"
