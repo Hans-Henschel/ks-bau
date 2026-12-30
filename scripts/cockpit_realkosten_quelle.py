@@ -244,10 +244,20 @@ def _rechnungshinweise(uebrige, von, bis, *, zusaetzlich=None):
     bis = date.fromisoformat(bis) if isinstance(bis, str) else bis
     zusaetzlich = date.fromisoformat(zusaetzlich) if isinstance(zusaetzlich, str) else zusaetzlich
     cache, aufschlaege = [], []
-    for tag, n in sorted(uebrige.get('cache_fehlt', {}).items()):
-        t = date.fromisoformat(tag)
-        if (von <= t <= bis or t == zusaetzlich) and n:
-            cache.append(f'Cache-Angabe fehlt bei {n} Aufrufen ({t:%d.%m.}), Betrag ungenau')
+    cachetage = {date.fromisoformat(tag): n
+                 for tag, n in uebrige.get('cache_fehlt', {}).items()
+                 if n and (von <= date.fromisoformat(tag) <= bis or
+                           date.fromisoformat(tag) == zusaetzlich)}
+    anzahl = sum(cachetage.values())
+    if anzahl:
+        cache.append(f'Cache-Angabe fehlt bei {anzahl} ' +
+                     ('Aufruf' if anzahl == 1 else 'Aufrufen') +
+                     ' (' + rk._tagesbereiche(cachetage) + '), Betrag ungenau')
+    arten = sorted({art for tag, werte in uebrige.get('token_arten_tage', {}).items()
+                    if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich
+                    for art in werte})
+    if arten:
+        cache.append('Token-Art nicht eingerechnet: ' + ', '.join(arten))
     for tag, usd in uebrige.get('aufschlag_offen_usd', {}).items():
         if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich:
             aufschlaege.append(usd)
@@ -370,10 +380,7 @@ def kacheln(daten, *, jetzt=None):
                         (wege[0] if len(wege) == 1 else str(len(wege)) + ' Modelle'))
     elif not indiz['lesbar']:
         hinweise.append('Claude-Wege nicht geprüft: ' + indiz['hinweis'])
-    # Neue Arten zaehlen nicht zusaetzlich; nur den Verlust sichtbar machen.
-    arten = u['unbekannte_token_arten']
-    if arten:
-        hinweise.append('Token-Art nicht eingerechnet: ' + ', '.join(arten))
+    # Token-Arten wie Rechnungshinweise nur im eingerechneten Fenster melden.
     for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
         k = karten[ident]
         w = daten['woche']
@@ -741,13 +748,22 @@ def lesen(*, jetzt=None, ende=None):
                'verbrauch_stand': u.get('stand') if u['lesbar'] else None,
                'stand': u.get('preis_stand', {}) if u['lesbar'] else None,
                'modelle_ohne_preis': u.get('modelle_ohne_preis', []),
-               # Hinweise decken alle gelesenen Tage ab, nicht nur die Modell-Woche.
+               # Gesamtinventar bleibt erhalten; Kacheln nutzen token_arten_tage.
                'unbekannte_token_arten': sorted({
                    art for modelle in (*ut.values(), *u['zusaetzliche_tage'].values(),
                                         u['heute']['modelle'] if u['heute'] else {})
                    for w in modelle.values() for art in w.get('unbekannte_token_arten', {})
                }) if u['lesbar'] else [],
                'pillen': ['Tage in UTC', 'Vollständigkeit nicht geprüft'] if u['lesbar'] else []}
+    # Additive Tageszuordnung fuer fenstertreue Token-Art-Hinweise.
+    uebrige['token_arten_tage'] = {}
+    if u['lesbar']:
+        for t, modelle in {**ut, **u['zusaetzliche_tage'],
+                          **({u['heute']['tag']: u['heute']['modelle']} if u['heute'] else {})}.items():
+            arten = sorted({art for w in modelle.values()
+                            for art in w.get('unbekannte_token_arten', {})})
+            if arten:
+                uebrige['token_arten_tage'][t.isoformat()] = arten
     # E8b-6b: additive, optionale Felder je Modell summieren; keine Schaetzung.
     for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
         tagewerte = {}
