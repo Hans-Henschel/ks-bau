@@ -600,15 +600,34 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
                for i in range(1, len(funde) + 1)]
         detail = "\n\n".join("## %s\nSchweregrad: %s\n%s" % (
             fid, fund["schweregrad"], fund["text"]) for fid, fund in zip(ids, funde))
-        # #3392 S58: JSON-Escapes werden erst beim Dekodieren zu Klartext. Den
-        # fertigen Berichtstext (inkl. dekodierter Fundtexte) vor dem Schreiben
-        # scannen, nicht nur die Rohantwort.
+        # Freies Markdown ist nur Anzeige. Die letzte Datenzeile ist die
+        # verlustfreie Quelle fuer Erstlauf und Wiederaufnahme (#6052 R3).
+        daten_funde = [{"kennung": fid, "schweregrad": fund["schweregrad"],
+                        "text": fund["text"]} for fid, fund in zip(ids, funde)]
+        datenzeile = json.dumps(daten_funde, ensure_ascii=False)
+        for trenner in ("\u2028", "\u2029", "\u0085"):
+            datenzeile = datenzeile.replace(trenner, "\\u%04x" % ord(trenner))
         fertig = (kopftext + "Status: erfolgreich\n\nProdukt-Auftrag (wortgetreu):\n\n"
                   + ("\n\n".join(rezept) if rezept else "nicht geliefert")
                   + "\n\n" + detail
-                  + "\n\n## Zugeordnete Rohantwort\n\n" + text)
-        if secret_scan.scan_text("\n".join(f["text"] for f in funde) + "\n" + fertig,
-                                 immer_fenster=True):
+                  + "\n\n## Zugeordnete Rohantwort\n\n" + text
+                  + "\n\nRohbeleg: " + roh.relative_to(repo).as_posix()
+                  + "\n\nKS-REVIEW-FUNDE v1: " + datenzeile + "\n")
+        # JSON-Escapes koennen erst nach dem zweiten Dekodieren als Muster
+        # sichtbar sein. Auch die spaeter normalisierte Ausgabe vorab scannen.
+        dekodiert = []
+        for fund in funde:
+            dekodiert.extend([fund["schweregrad"], fund["text"]])
+            try:
+                objekt = json.loads(fund["text"])
+            except ValueError:
+                objekt = None
+            if isinstance(objekt, dict):
+                dekodiert.extend(str(wert) for wert in objekt.values())
+        scantext = "\n".join(dekodiert)
+        if (secret_scan.scan_text(fertig, immer_fenster=True)
+                or secret_scan.scan_text(scantext, immer_fenster=True)
+                or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         quelle.update(status="erfolgreich", fund_ids=ids)
         text = fertig
@@ -624,16 +643,17 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             akte = "Ausfall-Akte: Ausgabe gesperrt (Secret-Muster)"
         quelle.update(status="ausfall", grund=grund, akte=akte)
         text = kopftext + "Status: Ausfall\n" + grund + "\nAktenstatus: " + akte
-    atomic_write_text(bericht, text + "\n\nRohbeleg: " + roh.relative_to(repo).as_posix()
-                      + "\n", caller_hint="audit-code-review")
+    if quelle["status"] != "erfolgreich":
+        text += "\n\nRohbeleg: " + roh.relative_to(repo).as_posix() + "\n"
+    atomic_write_text(bericht, text, caller_hint="audit-code-review")
     return quelle
 
 
 def funde_aus_bericht(repo, quelle):
     """Je Inventar-Kennung Klartext aus derselben Datei, auch beim Resume.
 
-    Die Berichtsdatei ist eine Systemgrenze: fehlende/unlesbare Bloecke
-    bleiben als ausdruecklicher Fund sichtbar, nie als Null-Fund-Ergebnis.
+    Nur die letzte versionierte Datenzeile zaehlt, kein Markdown-Rueckfall.
+    Fehlende/unlesbare Daten bleiben als ausdruecklicher Fund sichtbar.
     """
     try:
         text = (Path(repo) / quelle["bericht"]).read_text(encoding="utf-8")
@@ -641,51 +661,55 @@ def funde_aus_bericht(repo, quelle):
     except (OSError, UnicodeError) as exc:
         text = ""
         lesegrund = f"Datei nicht lesbar ({type(exc).__name__})"
-    roh = re.search(r"(?m)^## Zugeordnete Rohantwort\r?$", text)
-    bericht_ende = roh.start() if roh else len(text)
-    grenzen = []
-    position = 0
-    for kennung in quelle["fund_ids"]:
-        treffer = re.compile(
-            r"(?m)^## " + re.escape(kennung) + r"\r?\n(?=Schweregrad: )"
-        ).search(text, position, bericht_ende)
-        if treffer:
-            grenzen.append((kennung, treffer))
-            position = treffer.end()
-    bloecke = {}
-    for i, (kennung, treffer) in enumerate(grenzen):
-        ende = grenzen[i + 1][1].start() if i + 1 < len(grenzen) else bericht_ende
-        bloecke[kennung] = text[treffer.end():ende].strip()
+    prefix = "KS-REVIEW-FUNDE v1: "
+    zeilen = [z[len(prefix):] for z in text.splitlines() if z.startswith(prefix)]
+    daten_funde = {}
+    if lesegrund is None:
+        try:
+            if not zeilen:
+                raise ValueError("Datenzeile fehlt")
+            liste = json.loads(zeilen[-1])
+            if not isinstance(liste, list):
+                raise ValueError("Datenzeile ist keine Liste")
+            for fund in liste:
+                if (not isinstance(fund, dict)
+                        or set(fund) != {"kennung", "schweregrad", "text"}
+                        or not all(isinstance(wert, str) for wert in fund.values())):
+                    raise ValueError("Funddaten unlesbar")
+                if fund["kennung"] in daten_funde:
+                    raise ValueError("Kennung doppelt")
+                daten_funde[fund["kennung"]] = fund
+        except ValueError as exc:
+            lesegrund = str(exc)
+            daten_funde = {}
     funde = []
     for kennung in quelle["fund_ids"]:
-        grund = lesegrund or "Kennungs-Block fehlt"
+        grund = lesegrund or "Kennung in Datenzeile fehlt"
         eintrag = {"kennung": kennung, "schweregrad": "nicht lesbar",
                    "fundstelle": "ohne Fundstelle", "zusammenfassung": ""}
-        if kennung in bloecke:
-            block = bloecke[kennung]
+        if kennung in daten_funde:
+            daten = daten_funde[kennung]
+            block = daten["schweregrad"] + "\n" + daten["text"]
             # Vor jeder Ausgabe erneut pruefen, auch Schweregrad/Fundstelle.
             if secret_scan.scan_text(block, immer_fenster=True):
                 eintrag.update(schweregrad="zurückgehalten",
                                zusammenfassung="Text zurückgehalten (Secret-Muster)")
                 funde.append(eintrag)
                 continue
-            schwere = re.match(r"Schweregrad: ([^\r\n]+)\r?\n", block)
-            if schwere:
-                fundtext = block[schwere.end():].strip()
+            if daten["schweregrad"].strip():
+                fundtext = daten["text"].strip()
                 try:
                     try:
                         fund = json.loads(fundtext)
                     except ValueError:
                         fund = None
-                    grad = schwere.group(1)
+                    grad = daten["schweregrad"]
                     if isinstance(fund, dict) and isinstance(fund.get("summary"), str):
                         zusammenfassung = fund["summary"]
                         datei, zeile = fund.get("file"), fund.get("line")
                         stelle = str(datei) if datei else "ohne Fundstelle"
                         if datei and zeile is not None:
                             stelle += ":" + str(zeile)
-                        if isinstance(fund.get("severity"), str) and fund["severity"].strip():
-                            grad = fund["severity"]
                     else:
                         zusammenfassung, stelle = fundtext, "ohne Fundstelle"
                     if not zusammenfassung.strip():
@@ -693,6 +717,8 @@ def funde_aus_bericht(repo, quelle):
                     # JSON-Escapes sind erst jetzt sichtbar. Vor UND nach der
                     # Weissraum-Normalisierung pruefen, bevor Werte ausgegeben werden.
                     dekodiert = f"{grad}\n{stelle}\n{zusammenfassung}"
+                    if isinstance(fund, dict):
+                        dekodiert += "\n" + "\n".join(str(wert) for wert in fund.values())
                     grad, stelle, zusammenfassung = (
                         " ".join(wert.split()) for wert in (grad, stelle, zusammenfassung))
                     zeile = f"{grad} · {stelle} · {zusammenfassung}"

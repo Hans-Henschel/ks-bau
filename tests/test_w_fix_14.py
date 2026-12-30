@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U13: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U15: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -96,12 +96,12 @@ def test_geheimnis_muster_wird_zurueckgehalten(audit_welt, monkeypatch, capsys, 
     pfad = audit_welt / erst["code_review"]["bericht"]
     text = pfad.read_text(encoding="utf-8")
     muster = "ghp_" + "Z" * 36  # synthetisches Scanner-Muster, kein Zugangswert
-    alt = "Erster Fund:" if ort == "text" else "Schweregrad: important"
-    # Runde 2 verlangt syntaktisch gueltige Blockanfaenge. Den Schluessel
-    # weiterhin im Schweregrad testen, ohne dessen Feldnamen zu entfernen;
-    # Assertions und Secret-Pruefung bleiben unveraendert (keine V7-Abschwaechung).
-    ersatz = muster if ort == "text" else "Schweregrad: " + muster
-    pfad.write_text(text.replace(alt, ersatz, 1), encoding="utf-8")
+    # Echter Schreiber oben; danach nur die autoritative Datenzeile verfaelschen.
+    prefix = "KS-REVIEW-FUNDE v1: "
+    daten = json.loads(text.rsplit(prefix, 1)[1])
+    daten[0]["text" if ort == "text" else "schweregrad"] = muster
+    text = text[:text.rindex(prefix)] + prefix + json.dumps(daten, ensure_ascii=False) + "\n"
+    pfad.write_text(text, encoding="utf-8")
     report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
     assert report.get("code_review_funde"), "Wiederaufnahme muss Fundtexte liefern"
     assert report["code_review_funde"][0] == {
@@ -247,10 +247,30 @@ def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, ca
         fund["summary"] = 'token = "' + "Ab7Cd9" * 3 + "\n\n\n" + "Ab7Cd9" * 3 + '"'
     else:
         fund[feld] = "\n" + muster
-    block = "Schweregrad: important\n" + json.dumps(fund)
-    assert not cr.secret_scan.scan_text(block, immer_fenster=True)
-    (audit_welt / quelle["bericht"]).write_text(
-        "## " + quelle["fund_ids"][0] + "\n" + block + "\n", encoding="utf-8")
+    # Der echte Schreibweg muss schon vor der ersten Berichtsablage sperren.
+    # JSON-Escapes verstecken die Muster im Rohtext, nicht in den Ausgabewerten.
+    antwort = json.dumps([fund])
+    assert not cr.secret_scan.scan_text(antwort, immer_fenster=True)
+    stream = [json.dumps(dict(
+        type="assistant", parent_tool_use_id="forked-command-code-review", session_id="s",
+        agent_id="a", message={"content": [{"type": "text", "text": antwort}]}))]
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    daten = cr.kontext(audit_welt, ex.NR, "secret-probe", ["plan.md"])
+    q = ex.ECHT_PRUEFEN(audit_welt, daten, runner=lambda *a: (
+        SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+        if "add-ausfall" in a[1] else res))
+    assert q["status"] == "ausfall"
+    assert "gesperrte Ausgabe" in q["grund"]
+    assert muster not in (audit_welt / q["bericht"]).read_text(encoding="utf-8")
+    # Wiederaufnahme: denselben Schutz nach Manipulation eines echt geschriebenen Berichts.
+    pfad = audit_welt / quelle["bericht"]
+    text = pfad.read_text(encoding="utf-8")
+    prefix = "KS-REVIEW-FUNDE v1: "
+    liste = json.loads(text.rsplit(prefix, 1)[1])
+    liste[0]["text"] = json.dumps(fund)
+    pfad.write_text(text[:text.rindex(prefix)] + prefix + json.dumps(liste) + "\n",
+                    encoding="utf-8")
     report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
     assert report["code_review_funde"][0] == {
         "kennung": quelle["fund_ids"][0], "schweregrad": "zurückgehalten",
@@ -261,37 +281,38 @@ def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, ca
 
 @pytest.mark.parametrize("text", ['{kein JSON}\nvolle Aussage', '{"summary": 42}',
                                        '{"anderes": "Feld"}', '["Text"]'])
-def test_textfund_mit_geschweifter_klammer(tmp_path, text):
+def test_textfund_mit_geschweifter_klammer(audit_welt, monkeypatch, capsys, text):
     """U10: Text statt unlesbar; faengt nicht andere Fundformate.
 
     Nachbar U02 beginnt nicht mit einer Klammer. Plan Fall-Tabelle:
     „ganzer Text als Zusammenfassung“.
     """
-    (tmp_path / "bericht.md").write_text(
-        "## cr-1\nSchweregrad: important\n" + text + "\n", encoding="utf-8")
-    assert cr.funde_aus_bericht(tmp_path, {"bericht": "bericht.md", "fund_ids": ["cr-1"]}) == [{
-        "kennung": "cr-1", "schweregrad": "important", "fundstelle": "ohne Fundstelle",
-        "zusammenfassung": " ".join(text.split())}]
+    ex._review_mit(monkeypatch, "1. " + text)
+    report, err = ex._audit(audit_welt, capsys)
+    assert report["code_review_funde"] == [{
+        "kennung": report["code_review"]["fund_ids"][0], "schweregrad": "nicht geliefert",
+        "fundstelle": "ohne Fundstelle", "zusammenfassung": " ".join(text.split())}]
+    assert " · ohne Fundstelle · " + " ".join(text.split()) + "\n" in err
 
 
-def test_kennungs_ueberschrift_im_fundtext(tmp_path):
-    """U11: kein Abschneiden/Ersetzen; nachgebaute Folgekennung samt Schweregrad bleibt Grenze.
+def test_kennungs_ueberschrift_im_fundtext(audit_welt, monkeypatch, capsys):
+    """U11: kein Abschneiden/Ersetzen; faengt nicht andere Review-Formate.
 
     Nachbar U02 hat keine Kennungs-Ueberschriften. Plan SOLL 3:
     „Alle Funde, keine Kappung.“.
     """
-    text = ("Anfang\n## cr-1\nSchweregrad: nit\ngleiche Kennung bleibt Text\n"
-            "## cr-2\nkeine Schweregrad-Zeile\nENDE")
-    (tmp_path / "bericht.md").write_text(
-        "## cr-1\nSchweregrad: important\n" + text
-        + "\n## cr-2\nSchweregrad: nit\nZweiter Fund\n"
-        + "## Zugeordnete Rohantwort\nRohtext\n", encoding="utf-8")
-    funde = cr.funde_aus_bericht(tmp_path, {"bericht": "bericht.md", "fund_ids": ["cr-1", "cr-2"]})
-    assert funde == [
-        {"kennung": "cr-1", "schweregrad": "important", "fundstelle": "ohne Fundstelle",
+    kopf = ex._git(audit_welt, "rev-parse", "HEAD")
+    ids = [f"cr-probe-{kopf[:7]}-{i}" for i in (1, 2)]
+    text = (f"Anfang\n## {ids[0]}\nSchweregrad: nit\ngleiche Kennung bleibt Text\n"
+            f"## {ids[1]}\nkeine Schweregrad-Zeile\nENDE")
+    ex._review_mit(monkeypatch, "1. " + text + "\n2. Zweiter Fund")
+    report, err = ex._audit(audit_welt, capsys, lauf="probe")
+    assert report["code_review_funde"] == [
+        {"kennung": ids[0], "schweregrad": "nicht geliefert", "fundstelle": "ohne Fundstelle",
          "zusammenfassung": " ".join(text.split())},
-        {"kennung": "cr-2", "schweregrad": "nit", "fundstelle": "ohne Fundstelle",
+        {"kennung": ids[1], "schweregrad": "nicht geliefert", "fundstelle": "ohne Fundstelle",
          "zusammenfassung": "Zweiter Fund"}]
+    assert " ".join(text.split()) in err
 
 
 @pytest.mark.parametrize("schwere", ["important\nmit Zusatz", "", None, 42])
@@ -301,15 +322,14 @@ def test_mehrzeiliger_schweregrad(audit_welt, monkeypatch, capsys, schwere):
     Nachbar Beispiel 1 hat nur einzeilige severity. Plan SOLL 3:
     „Zeilenumbrüche zu Leerzeichen“.
     """
-    ex._review_mit(monkeypatch, json.dumps(ex.FUNDE))
-    erst, _ = ex._audit(audit_welt, capsys)
-    quelle = erst["code_review"]
     fund = dict(ex.FUNDE[0], severity=schwere)
-    (audit_welt / quelle["bericht"]).write_text(
-        "## " + quelle["fund_ids"][0] + "\nSchweregrad: fallback\n"
-        + json.dumps(fund) + "\n", encoding="utf-8")
-    report, err = ex._audit(audit_welt, capsys, lauf=erst["audit_inventar"]["lauf"])
-    erwartet = "important mit Zusatz" if isinstance(schwere, str) and schwere else "fallback"
+    gueltig = isinstance(schwere, str) and bool(schwere)
+    # Ungueltiges severity wird als nummerierter Textfund geliefert: der
+    # externe Listenparser lehnt solche JSON-Listen absichtlich ab.
+    antwort = json.dumps([fund]) if gueltig else "1. " + json.dumps(fund)
+    ex._review_mit(monkeypatch, antwort)
+    report, err = ex._audit(audit_welt, capsys)
+    erwartet = "important mit Zusatz" if gueltig else "nicht geliefert"
     assert report["code_review_funde"][0]["schweregrad"] == erwartet
     assert f" · {erwartet} · code.py:1 · Erster Fund: Wert falsch\n" in err
 
@@ -342,3 +362,91 @@ def test_einordnung_git_zeitueberschreitung_exit_2(befehl, monkeypatch, capsys):
     assert "ABBRUCH:" in ausgabe.err
     assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
     assert befehl.status_aufrufe() == []
+
+
+@pytest.mark.parametrize("datenfehler", [None, "fehlt", "json", "kennung"])
+def test_berichts_ueberschriften_im_fund_und_auftrag(
+        audit_welt, monkeypatch, capsys, datenfehler):
+    """U14: Markdown/gefälschte Datenzeilen ersetzen keinen Fund.
+
+    Nachbar U11 enthaelt keine Rohantwort-Ueberschrift oder Datenzeile im Auftrag.
+    Faengt nicht: nachtraeglich angehaengte gueltige Datenzeile.
+    Plan Teil 1, SOLL 3: „Alle Funde, keine Kappung.“.
+    Betroffen: audit_code_review.py (pruefen -> funde_aus_bericht),
+    ticket_sitzung.py (cmd_einordnung), dieses Testblatt und 8_gegencheck.md.
+    Aufrufer abschliessen: nur gegencheck.cmd_check (rg scripts bestaetigt).
+    Sonstige Produktions-Abhaengigkeits-Aenderungen: leer.
+    """
+    kopf = ex._git(audit_welt, "rev-parse", "HEAD")
+    ids = [f"cr-probe-{kopf[:7]}-{i}" for i in (1, 2)]
+    prefix = "KS-REVIEW-FUNDE v1: "
+    text = (f"Anfang\n## Zugeordnete Rohantwort\n## {ids[1]}\nSchweregrad: nit\n"
+            + prefix + '[]\nEnde\u2028weiter\u2029voll\u0085erhalten')
+    antwort = "1. " + text + "\n2. Zweiter Fund"
+    stream = [json.dumps(dict(type="system", subtype="task_started", description="/code-review",
+                              prompt="Auftrag\n" + text)),
+              json.dumps(dict(type="assistant", parent_tool_use_id="forked-command-code-review",
+                              session_id="s", agent_id="a",
+                              message={"content": [{"type": "text", "text": antwort}]}))]
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    monkeypatch.setattr(cr, "pruefen", lambda root, daten: ex.ECHT_PRUEFEN(
+        root, daten, runner=lambda *a: res))
+    report, err = ex._audit(audit_welt, capsys, lauf="probe")
+    quelle = report["code_review"]
+    assert quelle["status"] == "erfolgreich"
+    assert report["code_review_funde"] == [
+        {"kennung": ids[0], "schweregrad": "nicht geliefert", "fundstelle": "ohne Fundstelle",
+         "zusammenfassung": " ".join(text.split())},
+        {"kennung": ids[1], "schweregrad": "nicht geliefert", "fundstelle": "ohne Fundstelle",
+         "zusammenfassung": "Zweiter Fund"}]
+    assert " ".join(text.split()) in err
+    pfad = audit_welt / quelle["bericht"]
+    bericht = pfad.read_text(encoding="utf-8")
+    zeile = bericht.splitlines()[-1]
+    assert zeile.startswith(prefix)
+    liste = json.loads(zeile[len(prefix):])
+    assert liste == [{"kennung": k, "schweregrad": "nicht geliefert", "text": t}
+                     for k, t in zip(ids, [text, "Zweiter Fund"])]
+    assert bericht.count("\n" + prefix) >= 2  # gefaelschte und echte Zeile
+    if datenfehler is not None:
+        davor = bericht[:bericht.rindex(prefix)]
+        if datenfehler == "fehlt":
+            # Auch ein lesbarer Markdown-Teil ist kein Rueckfallweg.
+            davor = "\n".join(z for z in davor.splitlines() if not z.startswith(prefix)) + "\n"
+            geaendert = davor
+        elif datenfehler == "json":
+            geaendert = davor + prefix + "kein JSON\n"
+        else:
+            geaendert = davor + prefix + json.dumps(liste[1:]) + "\n"
+        pfad.write_text(geaendert, encoding="utf-8")
+        funde = cr.funde_aus_bericht(audit_welt, quelle)
+        betroffen = funde if datenfehler != "kennung" else funde[:1]
+        for fund in betroffen:
+            assert fund["schweregrad"] == "nicht lesbar"
+            assert fund["zusammenfassung"].startswith("Fundtext nicht lesbar: ")
+            assert fund["zusammenfassung"].endswith(", " + quelle["bericht"])
+        assert len(funde) == len(ids)
+
+
+def test_einordnung_unterordner_sieht_ganzen_antrag(befehl, capsys):
+    """U15: Unterordner darf den Code ausserhalb nicht verstecken.
+
+    Nachbar test_5261_regel_papier_ordner_unter_repo_wurzel_gesperrt prueft nur
+    die Papier-Hilfsfunktion, nicht den Status-Befehlsweg ohne Audit.
+    Faengt nicht: andere Wege, den Ordner zu verfaelschen.
+    Plan E2 Schritt 4: „Sonst wird nichts gesetzt; Exit 2 mit allen Mängeln.“
+    """
+    befehl.antrag(eingeordnet=[])
+    welt = json.loads(befehl.welt.read_text(encoding="utf-8"))
+    welt["kommentare"] = []
+    welt["pr"]["body"] = "## Prüf-Funde\nentfällt, weil nur Papier\n"
+    befehl.welt.write_text(json.dumps(welt), encoding="utf-8")
+    unterordner = befehl.ordner / "papier"
+    unterordner.mkdir()
+    for ordner in (unterordner, befehl.ordner):
+        code = ts.main(["einordnung", ex.NR, "--pr", "7", "--ordner", str(ordner)])
+        ausgabe = capsys.readouterr()
+        assert code == 2, ausgabe.out + ausgabe.err
+        assert "ks-einordnung gesetzt" not in ausgabe.out + ausgabe.err
+        assert befehl.status_aufrufe() == []

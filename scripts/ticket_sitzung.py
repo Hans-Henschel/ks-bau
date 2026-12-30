@@ -7548,6 +7548,7 @@ def cmd_einordnung(args):
         ordner = Path(args.ordner).resolve() if args.ordner else basis(args) / nr
         if not ordner.is_dir():
             raise ValueError(f"Ordner fehlt: {ordner}")
+        ordner = Path(git("rev-parse", "--show-toplevel", cwd=str(ordner)).stdout.strip()).resolve()
         origin = git("remote", "get-url", "origin", cwd=str(ordner)).stdout.strip()
         origin = origin.replace("\\", "/").rstrip("/").casefold().removesuffix(".git")
         if not origin.endswith("hans-henschel/ks-bau"):
