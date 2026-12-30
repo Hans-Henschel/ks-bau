@@ -259,7 +259,7 @@ Hat ein Ticket eine **sichtbare** Cockpit-Änderung gelandet, gehen `FERTIG` (`n
 
 ```
 ABNAHME COCKPIT #<nr> stand=ks-bau#<pr der jüngsten sichtbaren Landung>
-Ja: „<Wortlaut mit ja, ohne nein/nicht/kein>“ · <JJJJ-MM-TT> · <Link zum Kommentar oder „Chat ticket-<nr>“>
+Ja: „<Wortlaut mit ja>“ · <JJJJ-MM-TT> · <Link zum Kommentar oder „Chat ticket-<nr>“>
 Foto: <Link oder Pfad>, Stand mit Live-Daten nach der Landung
 Kachel: <Name>
 Sagt: <Satz>
@@ -268,6 +268,8 @@ Laie: <Satz>
 Kachel: <Name> · Sätze: <Fundstelle>
 Nicht gezeigt: keine
 ```
+
+`Ja:` gilt, wenn der Wortlaut mit „ja“ als eigenem Wort beginnt („ja, kein Einwand“), sonst wenn er „ja“ als eigenes Wort ohne nein/nicht/kein enthält. **Jede** genannte Kachel braucht einen Namen und dazu `Sagt:`, `Tue:`, `Laie:` oder `· Sätze: <Fundstelle>`. Ein Codezaun (drei Backticks oder drei Tilden) irgendwo im Kommentar macht ihn ungültig.
 
 Reine Reparatur ohne sichtbare Wirkung: erste Zeile mit Zusatz ` ohne-sicht`, dann `Ja:` und `Grund: <Satz>`. Nie gültig mit „durch die Sitzung“, „Halte-Tafel“ oder „vorläufig“. **Ausfall:** ohne sichtbare Landung wird das Ticket nicht gelesen; sichtbare Landung und unlesbare Kommentare sperren („Abnahme nicht lesbar, erneut versuchen“); unlesbare Historie (Git, Fetch, kein Klon) ist laut: `FERTIG` geht mit „Abnahme ungeprüft: …“ hinaus, `ende` schließt mit Ausfall-Vermerk und räumt nichts, `--verworfen` bleibt gesperrt. Die Echtheit des „ja“ und von „Nicht gezeigt“ prüft das Skript nicht.
 
