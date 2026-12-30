@@ -442,6 +442,8 @@ def test_6080_auf_ohne_orca_behaelt_ersatz(fern, monkeypatch, zweig, schalter, s
                 "im Klon <Ablage>/ks-bau/_haupt") in text
     if zweig == "werkzeugfehler":
         assert "Werkzeug nicht verfuegbar" in text
+        # #6080: Auch bei gescheiterter Ersatz-Klon-Wahl darf die Starter-Warnung nicht verschwinden.
+        assert "Starter-Ticket nicht eingetragen" in text
     assert not any(c[:2] in (("terminal", "create"), ("repo", "add"),
                             ("agent", "launch")) for c in fern.calls)
 
@@ -549,6 +551,55 @@ def test_6080_falscher_ort_ohne_ersatz_befehl(fern, monkeypatch, befehl, ort_fal
     else:
         assert "Testfehler" in text
         assert f"python scripts/orca_ticket.py {befehl}" in text
+
+
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+@pytest.mark.parametrize("alt", ["fehlt", "mehrdeutig"])
+def test_6080_ks_bau_ticket_ohne_alt_klon(fern, monkeypatch, befehl, alt):
+    # Fehler vor RED: unnoetige Alt-Klon-Aufloesung sperrt reine ks-bau-Tickets.
+    monkeypatch.setattr(ot, "lade_rechner", lambda: {"ziel": {}})
+    if alt == "fehlt":
+        fern.repos.pop(0)
+    else:
+        fern.repos.append(dict(fern.repos[0], path="D:/test/alt2"))
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern, befehl)
+    assert "path:D:/test/bau" in terminal(fern)
+    assert "_ks_klon = 'D:/test/bau'" in code(fern)
+
+
+@pytest.mark.parametrize("einstieg", ["starten", "fern_starten"])
+@pytest.mark.parametrize("schalter", ["alt", "ks-bau"])
+def test_6080_auf_ohne_orca_ohne_klon_daten(fern, monkeypatch, einstieg, schalter):
+    # Fehler vor RED: fruehe Dach-Abfrage verliert Ersatz und Starter-Warnung.
+    import ticket_sitzung as ts
+    monkeypatch.setattr(ot, "lade_rechner", lambda: {"ziel": {}})
+    monkeypatch.setenv("KS_TICKET_WEG", schalter)
+
+    def ausfall(*a, **k):
+        raise ot.OrcaAusfall("Ziel antwortet nicht")
+
+    monkeypatch.setattr(fern, "orca", ausfall)
+    args = SimpleNamespace(rechner="ziel", nr="6080", rolle=None)
+    if einstieg == "starten":
+        monkeypatch.setenv(ot.SESSION_VAR, "test-session")
+        monkeypatch.setattr(fern, "rolle", lambda *a: "planer", raising=False)
+        monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [])
+        monkeypatch.setattr(ts, "ks_bau_klon", lambda: Path("D:/caller/ks-bau"))
+        monkeypatch.setattr(ts, "ticket_projekt_pruefen", lambda *a: None)
+        args.ohne_start, args.titel, args.projekt, args.agent = False, None, None, "claude"
+    with pytest.raises(ot.Abbruch) as exc:
+        if einstieg == "starten":
+            ot.starten(fern, args)
+        else:
+            ot.fern_starten(fern, args, "test-session", "ticket")
+    text = str(exc.value)
+    assert "Ziel antwortet nicht" in text
+    assert "Starter-Ticket nicht eingetragen" in text
+    assert "Ersatz:" in text and "python scripts/orca_ticket.py auf 6080" in text
+    assert "--ohne-start" in text
+    assert ("<kalter-stern-Hauptordner>" if schalter == "alt" else "<Ablage>/ks-bau/_haupt") in text
+    assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
 
 
 @pytest.mark.parametrize("fehler", ["unbekannt", "beide"])

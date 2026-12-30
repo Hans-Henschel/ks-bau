@@ -79,6 +79,13 @@ with spur.open("a", encoding="utf-8") as f:
 modus = os.environ["GL31_MODUS"]
 if args[:2] == ["agent", "installed"]:
     result = {"agents": [{"id": "claude", "name": "Claude", "default": True}]}
+elif args[:2] == ["repo", "list"]:
+    # #6080: Ziel-Code-Wahl liest beide Repo-Herkuenfte; Beispiel-Aussagen bleiben unveraendert.
+    result = {"repos": [
+        {"id": "alt", "path": "D:/test/alt", "gitRemoteIdentity":
+         {"canonicalKey": "github.com/Hans-Henschel/kalter-stern"}},
+        {"id": "bau", "path": "D:/test/bau", "gitRemoteIdentity":
+         {"canonicalKey": "github.com/Hans-Henschel/ks-bau"}}]}
 elif args[:2] == ["worktree", "list"]:
     eintrag = {"id": os.environ["GL31_STARTER_WT"], "path": "X:/anderswo",
                "branch": "refs/heads/ticket/872-mini"}
