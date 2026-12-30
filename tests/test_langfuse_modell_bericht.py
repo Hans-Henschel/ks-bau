@@ -417,7 +417,8 @@ class Fake:
         zeilen = []
         for (name, wert, obs, tag) in self.scores:
             kat = isinstance(wert, str)
-            if name in namen and kat == (feld == "stringValue") and von <= _zeitpunkt(tag) < bis:
+            # Wie der Server (Messung 2026-12-30): beide Grenzen einschliesslich.
+            if name in namen and kat == (feld == "stringValue") and von <= _zeitpunkt(tag) <= bis:
                 zeilen.append({"name": name, feld: wert, "observationId": obs, "timestampDay": tag[:10],
                                "count_count": 1})
         return {"data": zeilen}
@@ -886,9 +887,25 @@ def test_zeile_auf_teilungsgrenze_zaehlt_einmal(fake, monkeypatch):
     f = fake(Fake([], scores))
     assert sorted(z["obs"] for z in _tag_holen()) == ["o1", "o2", "o3"]
     abfragen = [json.loads(p["query"]) for _, p in f.aufrufe]
-    assert [(q["fromTimestamp"], q["toTimestamp"]) for q in abfragen[1:]] == [   # halboffen, lueckenlos
-        ("2026-11-02T00:00:00+00:00", "2026-11-02T12:00:00+00:00"),
-        ("2026-11-02T12:00:00+00:00", "2026-11-03T00:00:00+00:00")]
+    assert [(q["fromTimestamp"], q["toTimestamp"]) for q in abfragen[1:]] == [   # gesendet: bis minus 1 ms
+        ("2026-11-02T00:00:00+00:00", "2026-11-02T11:59:59.999000+00:00"),
+        ("2026-11-02T12:00:00+00:00", "2026-11-02T23:59:59.999000+00:00")]
+
+
+def test_letzte_millisekunde_vor_teilungsgrenze_geht_nicht_verloren(fake, monkeypatch):
+    monkeypatch.setattr(mb, "ZEILEN_LIMIT", 3)
+    scores = [("pruef_urteil", "GO", "o%d" % i, "2026-11-02T" + u)
+              for i, u in enumerate(("06:00:00", "11:59:59.999", "18:00:00"), 1)]
+    f = fake(Fake([], scores))
+    assert sorted(z["obs"] for z in _tag_holen()) == ["o1", "o2", "o3"]
+    assert len(f.aufrufe) == 3                                                    # wurde geteilt
+
+
+def test_zeile_um_mitternacht_nach_fensterende_zaehlt_nicht(fake):
+    fake(Fake([huelle(1)], [("pruef_urteil", "GO", "o1", "2026-11-04T23:59:59.999"),
+                            ("pruef_urteil", "GO", "o1", "2026-11-05T00:00:00")]))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
+    assert b["pruef_urteil_gesamt"] == 1
 
 
 def test_tag_unter_limit_eine_einzige_abfrage(fake, monkeypatch):
@@ -1012,7 +1029,8 @@ def test_bis_ist_inklusive_tagesende_und_standardfenster(fake):
     f = fake(Fake([huelle(1)]))
     mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
     q = json.loads([a for a in f.aufrufe if a[0].endswith("/metrics")][0][1]["query"])
-    assert q["fromTimestamp"].startswith("2026-11-01T00:00") and q["toTimestamp"].startswith("2026-11-05T00:00")
+    # Server zaehlt `toTimestamp` mit: gesendet wird die letzte Millisekunde des --bis-Tages.
+    assert q["fromTimestamp"].startswith("2026-11-01T00:00") and q["toTimestamp"].startswith("2026-11-04T23:59:59.999")
     with pytest.raises(mb.BerichtFehler):
         mb.bericht(date(2026, 11, 5), date(2026, 11, 4), HEUTE)
     assert mb.STANDARD_FENSTER_TAGE == 28

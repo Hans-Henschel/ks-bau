@@ -58,6 +58,11 @@ KLEINSTER_BLOCK = timedelta(minutes=1)
 """Wert 1 Minute · Quelle: Entscheid dieses Baus ⚠ BAUCH (Messung: ein Tag mit 1234 Zeilen geht in
 Stundenbloecke) · Konsequenz: `ZEILEN_LIMIT` Zeilen in einer Minute = lauter Abbruch."""
 
+METRICS_BIS_ABZUG = timedelta(milliseconds=1)
+"""Wert 1 ms · Quelle: Messung 2026-12-30 an v2/metrics (12 von 12 Eintraegen): `toTimestamp` zaehlt
+MIT, Zeitstempel haben Millisekunden-Aufloesung · Konsequenz: gesendet wird `bis` minus 1 ms, damit
+[von, bis) halboffen bleibt und eine Zeile auf einer Grenze nur einmal zaehlt."""
+
 HUELLEN_MAX_SEITEN = 50
 """Wert 50 Seiten x `sb.SEITE_LIMIT` (50 000 Huellen) · Quelle: Entscheid dieses Baus ⚠ BAUCH
 (heute ~10 000 Huellen, 8-10 Seiten) · Konsequenz: erreicht = lauter Abbruch, kein Abschneiden."""
@@ -129,7 +134,8 @@ def _block_zeilen(bauer, von: datetime, bis: datetime) -> list:
     """Zeilen fuer [von, bis); erreicht der Block das Limit, wird halbiert.
 
     Ueber einem Tag an Tagesgrenzen, darunter auf ganze Minuten (Minimum `KLEINSTER_BLOCK`);
-    die Haelften sind halboffen und schliessen lueckenlos aneinander an.
+    die Haelften sind halboffen und schliessen lueckenlos aneinander an (`bauer` uebersetzt das
+    ausschliessende `bis` in die einschliessende Server-Grenze).
     """
     zeilen = _metrics(bauer(von, bis))
     if len(zeilen) < ZEILEN_LIMIT:
@@ -147,13 +153,14 @@ def _block_zeilen(bauer, von: datetime, bis: datetime) -> list:
 
 def _score_abfrage(view: str, wert_feld: str, namen: tuple):
     def bauer(von: datetime, bis: datetime) -> dict:
+        """Abfrage fuer [von, bis); `toTimestamp` zaehlt am Server mit (`METRICS_BIS_ABZUG`)."""
         return {"view": view,
                 "dimensions": [{"field": f} for f in
                                ("name", wert_feld, "observationId", "timestampDay")],
                 "metrics": [{"measure": "count", "aggregation": "count"}],
                 "filters": [{"column": "name", "operator": "any of", "type": "stringOptions",
                              "value": list(namen)}],
-                "fromTimestamp": _iso(von), "toTimestamp": _iso(bis),
+                "fromTimestamp": _iso(von), "toTimestamp": _iso(bis - METRICS_BIS_ABZUG),
                 "orderBy": [{"field": "count_count", "direction": "desc"}],
                 "config": {"row_limit": ZEILEN_LIMIT}}
     return bauer
