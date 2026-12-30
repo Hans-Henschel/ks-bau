@@ -45,7 +45,11 @@ def test_agy_effort_leiter_und_startwert():
         pass
     else:
         raise AssertionError("agy/max muss abgelehnt werden")
-    assert eskalation.EFFORT_START["agy"] == "low"
+    # #5536: startname() startet Neon auch bei -low als medium; daher medium.
+    assert eskalation.regel_denkstufe("agy", "agy/gemini-4-neon-low") == "medium"
+    assert eskalation.regel_denkstufe("agy", "agy/gemini-4-neon-medium") == "medium"
+    # Ohne Startnamen-Zeile bleibt die im Namen angegebene Stufe erhalten.
+    assert eskalation.regel_denkstufe("agy", "agy/claude-sonnet-4-6-low") == "low"
 
 
 def test_jedes_fixture_pairing_hat_zwei_verschiedene_herstellerfamilien(tmp_path):

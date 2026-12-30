@@ -2616,7 +2616,7 @@ def _vorflug_pruefer_override(args, teil):
                         f"{meldung}. {ausweg} Abbruch vor dem Graph-Start.")
         if gc.familie(model) is None:
             return (f"--pruefer-override Slot {slot}: Modell {model!r} ({cli}) "
-                    f"gehoert zu KEINER bekannten Familie (MODEL_FAMILIE). "
+                    f"gehoert zu KEINER bekannten Familie (model_registry.hersteller). "
                     f"{ausweg} Abbruch vor dem Graph-Start.")
         if not arten:
             continue

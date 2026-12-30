@@ -1684,7 +1684,8 @@ def test_denkstufe_deepseek_ohne_high_in_der_leiter_bricht_ab(monkeypatch):
     import eskalation
     monkeypatch.setitem(eskalation.EFFORT_LEITER, "claude", ("medium", "xhigh", "max"))
     with pytest.raises(ValueError, match="Leiter"):
-        P.denkstufe({"cli": "claude", "model": "m", "familie": "deepseek"})
+        # #5536: Herkunft kommt aus der Registry, nicht aus einem erfundenen Familienfeld.
+        P.denkstufe({"cli": "claude", "model": "deepseek/deepseek-v4-pro", "familie": "deepseek"})
 
 
 def test_denkstufe_naechsthoehere_sprosse_kommt_aus_der_leiter(monkeypatch):

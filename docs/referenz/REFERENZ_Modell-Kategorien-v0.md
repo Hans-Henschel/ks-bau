@@ -41,6 +41,7 @@ Urteil auf Tabelle A. So bleibt jeder Name auffindbar, aber die Wertung steht nu
 DeepSeek/GLM/Qwen Flash), unabhaengig von Staerke und Freigabe (#5536).
 Die Registry leitet erlaubte Basisnamen aus jeder nichtleeren Freigabe in A
 und den normalisierten Abrufnamen in B ab; Claude-Kurznamen bleiben ausgenommen.
+Bei Freigabe mit mindestens einem Abrufnamen in Tabelle B muss `hersteller` eine kleingeschriebene Kennung der Form `[a-z][a-z0-9-]*` sein, kein Platzhalter (`unknown`, `unbekannt`, `unbelegt`, `tbd`, `offen`, `none`, `null`, `na`, `n-a`, `stealth`, `test`).
 Die Karte ist dafuer die einzige Eintragsstelle. Ungueltige oder leere Tabellen,
 unbekannte Freigabe-Zeichen und eine leere abgeleitete Liste brechen beim ersten
 Zugriff auf die Kartenliste laut mit Dateipfad und Grund ab, nicht beim Import;
@@ -367,7 +368,7 @@ fälschlich als *fremder* Pflicht-Prüfer eingesetzt werden? **Gemessen 2026-08-
 nein.** Die Familienbestimmung `gegencheck.familie()` (`scripts/gegencheck.py:235-295`) fragt
 **zuerst** `model_registry.hersteller()`, wo `agy/claude-sonnet-4-6` in `HERSTELLER_BELEGT`
 (`scripts/model_registry.py:176-183`) als `anthropic` an der **vollen** ID steht — keine
-Teilstring-Regel, die lokale Präfix-Tabelle `MODEL_FAMILIE` ist nur Ausfall-Rückfall.
+Teilstring-Regel. Einzige Hersteller-Auskunft ist `model_registry.hersteller()`; bei Ausfall gilt die Familie laut gemeldet als unbekannt (Ablehnung).
 Abgewiesen wird an zwei Stellen unabhängig: Vorfilter `kandidaten_pruefer`
 (`scripts/gegencheck.py:487`, `fam == native` → raus) und Schloss `assert_pairing_fremd`
 (`:341-345`); selbst bei Registry-Ausfall greift der `None`-Riegel (`:336-339`) fail-closed.
