@@ -105,8 +105,8 @@ class Welt(alt.Fake):
             out += "".join(f"worktree {t.pfad}\0HEAD t\0branch refs/heads/{t.zweig}\0\0" for t in self.t.values())
         elif args[0] == "rev-parse":
             out = str(self.caller.parent / "bau" / ".git")
-        elif args[:2] == ("fetch", "origin"):
-            pass
+        elif args[:2] == ("fetch", "origin") or args[0] == "log":
+            pass  # W17-1 wie main: Abnahme-Historie ist lesbar, keine sichtbare Landung.
         elif args[0] == "merge-base":
             code = next(t.ancestor for t in self.t.values() if t.zweig == args[2])
         elif args[0] == "status":

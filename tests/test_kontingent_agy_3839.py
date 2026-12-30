@@ -472,7 +472,8 @@ def _schliess_naht(status, *, ungelandet=False):
             "createdAt": "2026-12-10T12:00:00Z"}]})
 
     def git(*args, **kw):
-        if args == ("fetch", "origin", "main") or args == ("ls-remote", "--heads", "origin", "ticket/3839-*"):
+        # W17-1 wie main: log liefert keine sichtbare Abnahme-Landung.
+        if args[0] == "log" or args == ("fetch", "origin", "main") or args == ("ls-remote", "--heads", "origin", "ticket/3839-*"):
             return SimpleNamespace(stdout="", returncode=0)
         if args == ("branch", "--list", "ticket/3839-*", "--format=%(refname:short)"):
             return SimpleNamespace(stdout="ticket/3839-rest" if ungelandet else "", returncode=0)
@@ -481,7 +482,8 @@ def _schliess_naht(status, *, ungelandet=False):
             return SimpleNamespace(stdout="", returncode=int(args[2] == "ticket/3839-rest"))
         pytest.fail(f"Unerwarteter Git-Aufruf: {args}")
 
-    return SimpleNamespace(gh=gh, git=git, werkstuecke=lambda nr: [])
+    return SimpleNamespace(gh=gh, git=git, werkstuecke=lambda nr: [],
+                           grundkopie_pfad=lambda projekt: "nicht-vorhandener-test-klon")
 
 
 def test_schliessen_meldet_nicht_pruefbar_und_rot():

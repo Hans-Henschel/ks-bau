@@ -44,6 +44,38 @@ def kommentar(status="GRUEN", zeit="2026-12-04T12:00:00Z", art="code"):
             "createdAt": zeit}
 
 
+@pytest.fixture(autouse=True)
+def abnahme_git(monkeypatch):
+    """W17-1 wie main: leere, lesbare Abnahme-Historie an der Git-Grenze.
+
+    Beide Pruefungen koennen denselben Klon lesen. Deshalb die Abnahme-Aufrufe
+    VOR den Praxis-Zaehlern/Fehler-Attrappen abzweigen, nicht deren Zahl lockern.
+    Auch lokal erzeugte Fake-Unterklassen nutzen diese eine Naht. Die echten
+    Abnahme-/Praxis-Urteile bleiben unveraendert; nur fetch/log sind Attrappen.
+    """
+    antwort = {"log": "", "fehler": None, "calls": []}
+    original = Fake.__getattribute__
+
+    def git(*args, **kw):
+        assert args == ("fetch", "origin", "main") or args[:2] == ("log", "origin/main"), args
+        antwort["calls"].append((args, Path(kw["cwd"])))
+        if args[0] == antwort["fehler"]:
+            raise ot.Abbruch("Abnahme-" + args[0] + " ausgefallen")
+        return SimpleNamespace(stdout=antwort["log"] if args[0] == "log" else "", returncode=0)
+
+    def getrennte_git_naht(self, name):
+        if name == "git":
+            caller = sys._getframe(1)
+            if (caller.f_code.co_name == "abnahme_fund"
+                    or (caller.f_code.co_name == "<lambda>"
+                        and caller.f_back.f_code.co_name == "_juengste_sichtbare")):
+                return git
+        return original(self, name)
+
+    monkeypatch.setattr(Fake, "__getattribute__", getrennte_git_naht)
+    return antwort
+
+
 @pytest.fixture
 def welt(tmp_path, monkeypatch):
     w = Fake(tmp_path, monkeypatch)
@@ -464,6 +496,61 @@ def test_e1_r5_sammel_ausnahme_bleibt_erhalten(welt, monkeypatch, art):
         assert exc.value.kern == kern + "\n" + hinweis
         assert "Vorspann" not in exc.value.kern
     assert welt.effects == []
+
+
+# E1n: muss; nur die vier beauftragten Testdateien werden angepasst.
+# Abhaengigkeiten: Fake-Git -> Abnahme-/Praxis-Lesung -> praxis_lage/ende;
+# neue Abhaengigkeiten, Grenzen und gh-Aufrufe: leer. Wurzel ist die
+# gemeinsame Test-Naht, nicht das Urteil oder eine gelockerte Aufrufzahl.
+# Fehler vor Verify RED: der Abnahme-fetch zaehlt als zweiter Praxis-fetch
+# und kann einen Praxis-Quellenausfall erfinden. Der Abschlussweg bleibt echt.
+def test_e1n_abnahme_und_praxis_quellen_getrennt(welt, monkeypatch, abnahme_git):
+    quellen = _teil_ausfall(welt, monkeypatch, "")
+    lage = ot.praxis_lage(welt, "2118")
+    assert lage.frei and not lage.ausfall, lage.grund
+    assert quellen["code_fetch"] == 1, quellen
+    assert all(zahl <= 1 for zahl in quellen.values()), quellen
+    assert welt.state == "OPEN" and welt.effects == []
+    assert [args[0] for args, _ in abnahme_git["calls"]] == ["fetch", "log"]
+    assert all(cwd == Path(welt.grundkopie_pfad("ks-bau")) for _, cwd in abnahme_git["calls"])
+
+
+# Naechster vorhandener Test: test_abnahme_sicht::test_ende_sperrt_in_allen_varianten
+# prueft die Abnahme-Sperre, aber nicht ihre Kreuzung mit Marken-Hinweisen;
+# test_ausfall_ist_laut prueft das Ausfall-Urteil, nicht Vermerk+Schliessen ohne Raeumen.
+# Gefangener Fehler: ein weicher Marken-Hinweis verdeckt Abnahme-Fund/Ausfall.
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot", "nicht-pruefbar"])
+@pytest.mark.parametrize("abnahme", ["fund", "log", "fetch"])
+def test_e1n_abnahme_bleibt_hart_oder_ausfall_ohne_raeumen(
+        welt, monkeypatch, capsys, abnahme_git, markenlage, abnahme):
+    welt.kommentare = ([] if markenlage == "fehlt" else
+                       [kommentar("ROT" if markenlage == "rot" else "NICHT-PRUEFBAR")])
+    if abnahme == "fund":
+        # Git-Huelle wie git log von main; Parser und Abnahme-Urteil bleiben echt.
+        abnahme_git["log"] = (f"@{MERGE} 2026-12-03T00:00:00+00:00 "
+                              "Merge pull request #56 from test/ticket/2118-cockpit\n"
+                              "tools/cockpit/a.py\n")
+    else:
+        abnahme_git["fehler"] = abnahme
+    assert run(welt, "--hans-wort", "ja") == (1 if abnahme == "fund" else 0)
+    text = capsys.readouterr()
+    if abnahme == "fund":
+        assert "Abnahme fehlt" in text.err and "ABNAHME COCKPIT #2118 stand=ks-bau#56" in text.err
+        assert welt.state == "OPEN" and welt.effects == []
+        assert not _ausfall_vermerke(welt)
+    else:
+        assert "Räumen ausgesetzt" in text.out and welt.state == "CLOSED"
+        vermerke = _ausfall_vermerke(welt)
+        assert len(vermerke) == 1 and "Abnahme-" + abnahme + " ausgefallen" in vermerke[0]["body"]
+        schreiben = next(i for i, c in enumerate(welt.calls) if c[:3] == ("gh", "issue", "comment"))
+        gegenlesen = next(i for i, c in enumerate(welt.calls) if i > schreiben
+                         and c[:3] == ("gh", "issue", "view") and "comments" in c)
+        schliessen = next(i for i, c in enumerate(welt.calls) if c[:3] == ("gh", "issue", "close"))
+        assert schreiben < gegenlesen < schliessen
+    assert welt.target.exists() and welt.entry and welt.branch
+    assert not any(c[:3] in (("orca", "worktree", "rm"), ("git", "branch", "-D"))
+                   or c[:2] == ("git", "restore") for c in welt.calls)
+    assert [args[0] for args, _ in abnahme_git["calls"]] == ["fetch", "log"]
 
 
 def _ausfall_vermerke(welt):
