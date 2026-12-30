@@ -270,7 +270,7 @@ def test_jeder_fund_gewinnt_gegen_jeden_ausfall(welt, monkeypatch, capsys, weg, 
                 "papier_alt": "aelter als der Merge", "papier_zweig": "Papier-Zweig",
                 "leer_code_zweig": "traegt", "code_fehlt": "keine Marke art=code",
                 "merge": "aelter als Merge", "unbekannt": "unbekannt",
-                "ohne_pr_zweig": "nicht im Marken-Stand", "projekt_zweig": "Projekt"}[fund]
+                "ohne_pr_zweig": "Code-Zweig", "projekt_zweig": "Projekt"}[fund]
     if fund == "ohne_pr_zweig":
         w.prs = []
     if fund == "keine_marke":
@@ -314,7 +314,9 @@ def test_jeder_fund_gewinnt_gegen_jeden_ausfall(welt, monkeypatch, capsys, weg, 
     # V7: #5826 E1, Hans 2026-12-29: reine Marken-Funde sind Hinweise;
     # der unabhaengige Ausfall schliesst mit Vermerk, aber ohne Raeumen.
     markenfund = fund in {"keine_marke", "rot", "kontingent", "alt", "papier_fehlt",
-                         "papier_alt", "code_fehlt"} or (fund == "merge" and fehler == "code_fetch")
+                         "papier_alt", "code_fehlt"} or (fund in {"merge", "ohne_pr_zweig"} and fehler == "code_fetch")
+    # V7 E1-Nachtrag Punkt 2: nicht in der Marke ist kein Landungs-Fund;
+    # ohne frischen Fetch ist der zusaetzliche main-Vergleich nur Ausfall.
     assert not lage.frei and lage.ausfall is markenfund, lage.grund
     assert erwartet in lage.grund
     assert all(zahl <= 1 for zahl in anfragen.values()), anfragen
@@ -322,8 +324,11 @@ def test_jeder_fund_gewinnt_gegen_jeden_ausfall(welt, monkeypatch, capsys, weg, 
         assert ("nicht belegbar" if markenfund else "zusaetzlicher Ausfall") in lage.grund and fehler in lage.grund
     # Der Fund kann die ausgefallene Quelle unnoetig machen; wird sie gelesen,
     # muss der zusaetzliche Ausfall in der Meldung stehen, nicht das Urteil ersetzen.
-    assert run(w, "--hans-wort", "ja") == (0 if markenfund else 1)
-    if markenfund:
+    # Die unabhaengige Ordner-Vorpruefung hat selbst frisch gefetcht und
+    # sperrt den Ohne-PR-Zweig bereits vor dem hier ausgefallenen Praxis-fetch.
+    abschluss_hart = fund == "ohne_pr_zweig"
+    assert run(w, "--hans-wort", "ja") == (0 if markenfund and not abschluss_hart else 1)
+    if markenfund and not abschluss_hart:
         assert w.state == "CLOSED" and w.target.exists() and w.entry and w.branch
         assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
     else:
@@ -1694,17 +1699,24 @@ def test_juengster_passender_merge_und_ungueltige_marke(welt):
     assert ("git", "merge-base", "--is-ancestor", MERGE, COMMIT) in welt.calls
 
 
-@pytest.mark.parametrize("zweig,enthalten,frei", [
-    (False, None, True), (True, 0, True), (True, 1, False),
+@pytest.mark.parametrize("zweig,enthalten,main_rc,frei", [
+    (False, None, 0, True), (True, 0, 0, True), (True, 1, 0, True),
+    (True, 1, 1, False),
 ])
-def test_ohne_pr_nur_mit_belegtem_zweig(welt, capsys, zweig, enthalten, frei):
+def test_ohne_pr_nur_mit_belegtem_zweig(welt, capsys, zweig, enthalten, main_rc, frei):
+    # V7 E1-Nachtrag Punkt 2: Zweig ausserhalb der Marke, aber auf main,
+    # wird Hinweis; der zusaetzliche Fall ohne main-Beleg bleibt hart.
     # Audit-Einwand: leere PR-Liste darf nicht blind freigeben.
     welt.prs = []
     welt.branch = zweig
     original = welt.git
 
     def git(*args, **kwargs):
-        # Nur die Pruefung gegen den Marken-Commit steuern, nicht die Landepruefung.
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2:] == (welt.zweig, "origin/main"):
+            # Die Ordner-Vorpruefung ist hier sauber; erst die Praxis-Quelle
+            # sieht den zusaetzlichen Fund, damit dieser Test das Tor erreicht.
+            im_tor = any(c[:3] == ("gh", "pr", "list") for c in welt.calls)
+            return SimpleNamespace(returncode=main_rc if im_tor else 0, stdout="")
         if enthalten is not None and args[:2] == ("merge-base", "--is-ancestor") \
                 and args[3] == COMMIT:
             welt.calls.append(("git", *args))
@@ -2052,9 +2064,9 @@ def test_4324_ordnerlos_ohne_pr_ohne_marke_schliesst(welt, monkeypatch):
     assert "Praxis-Tor entfaellt" in text
     assert welt.state == "CLOSED"
     # #5586: ende ergaenzt auch ordnerlos exakt die Endmarke; das Hans-Wort davor bleibt unveraendert.
-    # V7: #5826 E1, Hans 2026-12-29: Endmarke bleibt, fehlende Praxis-Marke wird mitbelegt.
+    # V7: E1-Nachtrag Punkt 4: entfallenes Tor erzeugt keinen Marken-Hinweis.
     schliessen = next(c for c in welt.effects if c[:3] == ("gh", "issue", "close"))
-    assert schliessen[-1].startswith("ja\nHinweis: Praxis-Lauf: keine Marke;")
+    assert schliessen[-1] == "ja\n\n<!-- ks-sitzung ende-2118 -->"
     assert schliessen[-1].endswith("\n\n<!-- ks-sitzung ende-2118 -->")
 
 
@@ -2177,10 +2189,15 @@ def test_e1_markenhinweis_vor_wirkung_und_zweig_bleibt_hart(welt, monkeypatch, c
 
     ausgabe = []
 
+    entfaellt = weg == "ordnerlos" and markenlage == "fehlt" and not harter_fund
+    # V7 E1-Nachtrag Punkt 4: #4324 ohne PR/Marke hat gar kein Praxis-Tor.
     def vor_wirkung():
         text = capsys.readouterr()
         ausgabe.append(text.out + text.err)
-        assert "Hinweis" in "".join(ausgabe) and "praxis_lauf.py" in "".join(ausgabe)
+        if entfaellt:
+            assert "keine Marke" not in "".join(ausgabe)
+        else:
+            assert "Hinweis" in "".join(ausgabe) and "praxis_lauf.py" in "".join(ausgabe)
 
     def gh_beleg(*args):
         if args[:2] in (("issue", "close"), ("issue", "comment")):
@@ -2204,14 +2221,17 @@ def test_e1_markenhinweis_vor_wirkung_und_zweig_bleibt_hart(welt, monkeypatch, c
         assert welt.effects == [] and welt.state == "OPEN"
         assert run(welt, "--hans-wort", "ja") == 0
         assert welt.state == "CLOSED"
-        assert "Hinweis" in vorschau and "praxis_lauf.py" in vorschau
         schliessen = next(e for e in welt.effects if e[:3] == ("gh", "issue", "close"))
-        assert "Hinweis" in schliessen[-1] and "praxis_lauf.py" in schliessen[-1]
+        if entfaellt:
+            assert "keine Marke" not in vorschau and "keine Marke" not in schliessen[-1]
+        else:
+            assert "Hinweis" in vorschau and "praxis_lauf.py" in vorschau
+            assert "Hinweis" in schliessen[-1] and "praxis_lauf.py" in schliessen[-1]
         assert "gruen" not in schliessen[-1].lower()
         rest = capsys.readouterr()
         voll = "".join(ausgabe) + rest.out + rest.err
         hinweise = [z for z in voll.splitlines() if z.startswith("Hinweis:")]
-        assert hinweise and len(hinweise) == len(set(hinweise)), voll
+        assert bool(hinweise) is not entfaellt and len(hinweise) == len(set(hinweise)), voll
         assert all("praxis_lauf.py" in z and "gruen" not in z.lower() for z in hinweise)
 
 
@@ -2282,6 +2302,133 @@ def test_e1_ordnerlos_zweig_ausfall_dupliziert_hinweis_nicht(welt, monkeypatch, 
     assert len(_ausfall_vermerke(welt)) == 1
     assert not any(c[:3] == ("git", "branch", "-D") for c in welt.effects)
     assert "Marke rot" in _ausfall_vermerke(welt)[0]["body"]
+
+
+# Nachbesserung E1: muss; betroffen sind orca_ticket.py, diese Datei, 11c_8,
+# test_praxis_tor_fremd_5938.py und vergleich288.py. Abhaengigkeiten:
+# _praxis_pruefung -> Merge-/Ohne-PR-/Seiten-Pruefung -> Urteil -> ende.
+# Neue Abhaengigkeiten, gh-Aufrufe und Grenzen: leer. Wurzel-Fix: fehlender
+# Markenbeleg verlangt vollstaendige Zweigbelege, keine zweite Pruef-Kopie.
+# Verify RED: gemergtes a verdeckt origin-b; gruene alte Marke sperrt gelandeten
+# Zweig; Hinweis erfindet Landung; entfallenes Tor meldet; Vorschau fordert Fetch.
+@pytest.mark.parametrize("weg,mit_pr", [("alt", True), ("alt", False), ("ks-bau", True)])
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot", "nicht-pruefbar", "landung",
+                                        "merge", "unbekannt", "nicht-main"])
+@pytest.mark.parametrize("rest", ["origin", "lokal", "unlesbar", "gelandet", "gruen"])
+def test_e1_nachtrag_alle_code_zweige(welt, monkeypatch, weg, mit_pr, markenlage, rest):
+    if weg == "ks-bau":
+        from test_wksbau6_b7_u3 import _FakeTor
+        w = _FakeTor(welt.target.parent / "ks-bau", monkeypatch)
+        kommentare = w.praxis
+        code_cwd = w.target
+    else:
+        w, kommentare, code_cwd = welt, welt.kommentare, None
+        if not mit_pr:
+            w.prs = []
+    kommentare[:] = [] if markenlage == "fehlt" else [kommentar(
+        "ROT" if markenlage == "rot" else "NICHT-PRUEFBAR" if markenlage == "nicht-pruefbar" else "GRUEN")]
+    if markenlage == "landung":
+        kommentare.append(landung(zeit="2026-12-05T00:00:00Z"))
+    if rest == "gruen":
+        kommentare[:] = [kommentar()]
+    git = w.git
+    sha, zweig_b = "e" * 40, "ticket/2118-b"
+
+    def zweige(*args, **kw):
+        if code_cwd is None or Path(kw.get("cwd", ot.ROOT)) == code_cwd:
+            if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+                return SimpleNamespace(stdout=w.zweig + ("\n" + zweig_b if rest == "lokal" else ""), returncode=0)
+            if args[:2] == ("ls-remote", "--heads"):
+                if rest == "unlesbar":
+                    raise ot.Abbruch("origin-b unlesbar")
+                return SimpleNamespace(stdout=f"{sha} refs/heads/{zweig_b}\n", returncode=0)
+            if args[:2] == ("merge-base", "--is-ancestor"):
+                if args[2] in (sha, zweig_b):
+                    return SimpleNamespace(stdout="", returncode=0 if rest == "gelandet" else 1)
+                if rest != "gruen":
+                    if COMMIT in args and markenlage in ("unbekannt", "nicht-main"):
+                        return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" else 1)
+                    if markenlage == "merge" and args[2:] in ((MERGE, COMMIT), (w.zweig, COMMIT)):
+                        return SimpleNamespace(stdout="", returncode=1)
+            if args[:2] == ("cat-file", "-e"):
+                return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" and args[2] == COMMIT + "^{commit}" else 0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", zweige)
+    rc = run(w, "--hans-wort", "ja")
+    if rest in ("origin", "lokal"):
+        assert rc == 1 and w.state == "OPEN" and w.effects == []
+        assert w.target.exists() and w.branch and w.entry
+    elif rest == "unlesbar":
+        assert rc == 0 and w.state == "CLOSED" and w.target.exists()
+        assert w.branch and w.entry
+        assert len(ot._praxis_ausfall_marken(kommentare, "2118")) == 1
+    else:
+        assert rc == 0 and w.state == "CLOSED"
+        assert not w.target.exists()
+
+
+@pytest.mark.parametrize("fall", ["zweig-main", "zweig-offen", "grund", "leer",
+                                   "4324", "verworfen", "verworfen-landung", "vorschau"])
+def test_e1_nachtrag_hinweis_und_vorschau(welt, monkeypatch, capsys, fall):
+    git = welt.git
+    if fall in ("zweig-main", "zweig-offen", "grund", "verworfen", "verworfen-landung", "4324"):
+        welt.prs = []
+    if fall in ("grund", "4324", "verworfen", "verworfen-landung"):
+        welt.kommentare = [landung()] if fall == "verworfen-landung" else []
+    if fall == "4324":
+        _ordnerlos(welt, monkeypatch)
+        welt.branch = False
+    if fall == "leer":
+        from test_praxis_tor_fremd_5938 import _Welt
+        w = _Welt(welt.target.parent / "leer", monkeypatch, projekt=False)
+        w.papier_prs = []
+        w.praxis = []
+        lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+        assert lage.frei and "auf keiner Seite etwas gelandet oder begonnen" in lage.grund
+        assert not lage.hinweise and "belegt" not in lage.grund and "gruen" not in lage.grund
+        return
+
+    def beleg(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            if fall in ("zweig-main", "zweig-offen") and args[2] == welt.zweig:
+                return SimpleNamespace(stdout="", returncode=int(args[3] == COMMIT or fall == "zweig-offen"))
+            if fall == "vorschau" and args[2:] == (COMMIT, "origin/main"):
+                return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", beleg)
+    if fall in ("verworfen", "verworfen-landung"):
+        lage = ot.praxis_lage(welt, "2118", verworfen=True, ohne_ordner=True)
+        if fall == "verworfen":
+            assert lage.frei and "entfaellt" in lage.grund and not lage.hinweise
+        else:
+            assert lage.frei and "Restzweige verworfen" in lage.grund and lage.hinweise
+            assert "belegt" not in lage.grund and "gruen" not in lage.grund
+        return
+    if fall == "grund":
+        lage = ot.praxis_lage(welt, "2118")
+        assert lage.frei and "Ticket-Zweige auf origin/main" in lage.grund
+        assert "Praxis-Landung belegt" not in lage.grund
+        return
+    if fall in ("zweig-main", "zweig-offen"):
+        assert run(welt, "--hans-wort", "ja") == (1 if fall == "zweig-offen" else 0)
+        assert welt.state == ("OPEN" if fall == "zweig-offen" else "CLOSED")
+        if fall == "zweig-main":
+            text = capsys.readouterr().out
+            assert "Hinweis" in text and "Marken-Stand" in text
+            assert "gruen" not in text
+        else:
+            assert welt.effects == [] and welt.target.exists()
+        return
+    assert run(welt, "--pruefen" if fall == "vorschau" else "--hans-wort", *([] if fall == "vorschau" else ["ja"])) == 0
+    text = capsys.readouterr().out
+    if fall == "vorschau":
+        assert f"Praxis-Lauf: gruen {COMMIT[:12]}, Merge {MERGE[:12]} enthalten" in text
+        assert "Fetch" not in text and "Hinweis" not in text and welt.effects == []
+    else:
+        assert "keine Marke" not in text
+        assert all("keine Marke" not in c[-1] for c in welt.effects if c[:3] == ("gh", "issue", "close"))
 
 
 def test_e1_gemischter_ausfall_ist_keine_fetch_vorschau(tmp_path, monkeypatch, capsys):
