@@ -5798,25 +5798,24 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
     if marke_commit is None or teile.ersetzt_halt:
         # Den direkten Landungsbeleg vervollstaendigt die zentrale Pflichtliste.
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
-    if not verworfen:
-        zweige = teile.einmal("Code-Zweige", lambda: naht.git(
-            "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.split())
-        if zweige is not fehlt:
-            for zweig in zweige:
-                ziel = marke_commit if marke_commit is not None and not teile.ersetzt_halt else "origin/main"
-                beleg = teile.lesen(f"Code-Zweig {zweig}", lambda: _praxis_vorfahre(
-                    naht, zweig, ziel, lesend=lesend or frisch is fehlt))
-                if beleg == 128:
-                    teile.fund(f"Praxis-Lauf: Zweig- oder Marken-Commit unbekannt ({zweig}); {handgriff}")
-                elif beleg == 1:
-                    landung = teile.lesen(f"Code-Zweig {zweig} auf main", lambda: _praxis_vorfahre(
-                        naht, zweig, "origin/main", lesend=lesend or frisch is fehlt))
-                    if landung == 0:
-                        teile.hinweis(f"Praxis-Lauf: Zweig {zweig} nicht im Marken-Stand "
-                                      f"{marke_commit[:12]}, aber auf origin/main; {handgriff}", ersetzt_halt=True)
-                    elif landung in (1, 128):
-                        teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
-                                   f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
+    zweige = teile.einmal("Code-Zweige", lambda: naht.git(
+        "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)").stdout.split())
+    if zweige is not fehlt:
+        for zweig in zweige:
+            ziel = marke_commit if marke_commit is not None and not teile.ersetzt_halt else "origin/main"
+            beleg = teile.lesen(f"Code-Zweig {zweig}", lambda: _praxis_vorfahre(
+                naht, zweig, ziel, lesend=lesend or frisch is fehlt))
+            if beleg == 128:
+                teile.fund(f"Praxis-Lauf: Zweig- oder Marken-Commit unbekannt ({zweig}); {handgriff}")
+            elif beleg == 1:
+                landung = teile.lesen(f"Code-Zweig {zweig} auf main", lambda: _praxis_vorfahre(
+                    naht, zweig, "origin/main", lesend=lesend or frisch is fehlt))
+                if landung == 0:
+                    teile.hinweis(f"Praxis-Lauf: Zweig {zweig} nicht im Marken-Stand "
+                                  f"{marke_commit[:12]}, aber auf origin/main; {handgriff}", ersetzt_halt=True)
+                elif landung in (1, 128):
+                    teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
+                               f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
     if teile.hinweise or teile.fehler:
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if zweige == []:
@@ -5944,14 +5943,17 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                 return None
             teile.fund(teile.lesen("Code-origin-Zweig", remote_pruefen))
     teile.seiten["Code"] = frisch
-    if code.ticket_ordner and not nie_ordnerlos:
+    # Vor E1 wurde LEER nur mit gelesener Marke betreten. Fehlt bei
+    # unlesbaren Kommentaren dieser Anlass, ist der neue Status kein Fund-
+    # Beleg; der Kommentar-Ausfall bleibt bestehen (auch im gemeinsamen Klon).
+    if code.ticket_ordner and not nie_ordnerlos and (marke is not None or landung is not fehlt):
         status = teile.lesen("Code-Status", lambda: naht.git(
             "status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip())
         if status is not fehlt and status:
             teile.fund(f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}")
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
-        if not teile.funde and not teile.fehler and (teile.keine_marke or teile.hinweise or ordnerlos):
+        if not teile.funde and not teile.fehler and (teile.hinweise or ordnerlos):
             teile.tor_entfallen = True
             return True, "Praxis-Tor entfaellt: auf keiner Seite etwas gelandet oder begonnen"
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
@@ -6403,6 +6405,13 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                         return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, cwd=haupt)
                     papier_belegt = meldungen.hinweis_lesen("Papier-Marken-Suche", papier_beleg, handgriff)
                     if papier_belegt == 0:
+                        if pflicht and beleg in (1, 128):
+                            # G4: Der Papier-Ort ersetzt den alten Marken-Halt,
+                            # nicht dessen Meldung ueber den fehlenden Code-Beleg.
+                            unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                            teile.hinweis(f"Praxis-Lauf: papier-Marken-Commit {commit[:12]} im Code-Repo "
+                                          f"nicht auf origin/main belegt{unbekannt}; im Papier-Repo belegt; "
+                                          f"{handgriff}", ersetzt_halt=True)
                         continue
                 if frisch is fehlt:
                     teile.hinweise.extend(h for h in zusatz.hinweise if h not in teile.hinweise)
@@ -6593,8 +6602,6 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
     # Eine gelesene Code-Landung verlangt ihre eigene Marke auch dann, wenn
     # die Antrags-Liste ausfaellt. LEER-Telemetrie allein belegt keine Code-Landung.
-    code_landung = _letzte_landung(
-        [k for k in kommentare if not _LANDESTAND_LEER.search(k["body"])], nr, "code")
     if code is not None and code_prs is fehlt and code_landung is not None:
         code_marken = [m for m in marken if m[2]["art"] == "code"]
         if code_marken:

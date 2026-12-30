@@ -298,7 +298,7 @@ def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc
 
 @pytest.mark.parametrize("rc", [1, 128])
 def test_papier_marken_commit_nur_in_papier_haupt_gibt_frei(tmp_path, monkeypatch, rc):
-    """Faengt: fehlende Repo-Trennung; gueltiger Papier-Beleg loescht den Hinweis.
+    """Faengt: fehlende Repo-Trennung; gueltiger Papier-Beleg erlaubt Schliessen.
 
     Faengt nicht: echtes Git, gh oder Raeumen.
     """
@@ -308,7 +308,12 @@ def test_papier_marken_commit_nur_in_papier_haupt_gibt_frei(tmp_path, monkeypatc
     assert "Hinweis" in _frei(w)
     w.marken_rc_papier["c" * 40] = 0
     w.protokoll_git.clear()
-    assert "Hinweis" not in _frei(w)
+    # V7/G4 E1m: vor E1 hielt LEER ohne Landestand am Code-Ort an;
+    # der Papier-Beleg ersetzt den Halt, nicht die Meldung des Code-Mangels.
+    text = _frei(w)
+    assert "Hinweis" in text and "im Code-Repo nicht auf origin/main belegt" in text
+    assert "im Papier-Repo belegt" in text
+    assert ("Commit unbekannt" in text) == (rc == 128)
     assert [k["cwd"] for a, k in w.protokoll_git
             if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 
@@ -363,7 +368,12 @@ def test_projekt_merge_mit_marken_beleg_nur_in_papier_haupt(tmp_path, monkeypatc
     assert "Hinweis" in _frei(w)
     w.marken_rc_papier["c" * 40] = 0
     w.protokoll_git.clear()
-    assert "Hinweis" not in _frei(w)
+    # V7/G4 E1m: Der alte Halt am Code-Ort bleibt mit seinem Mangel sichtbar,
+    # auch bei Projekt-Landung ohne ausdruecklichen LEER-Landestand.
+    text = _frei(w)
+    assert "Hinweis" in text and "im Code-Repo nicht auf origin/main belegt" in text
+    assert "im Papier-Repo belegt" in text
+    assert ("Commit unbekannt" in text) == (rc == 128)
     assert [k["cwd"] for a, k in w.protokoll_git
             if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 

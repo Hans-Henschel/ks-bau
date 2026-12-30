@@ -2472,8 +2472,11 @@ def test_e1_nachtrag_hinweis_und_vorschau(welt, monkeypatch, capsys, fall):
         w.papier_prs = []
         w.praxis = []
         lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+        # V7/G4 E1m: mit Ticket-Ordner war fehlende Marke vor E1 ein Halt;
+        # deshalb jetzt Hinweis statt der bisherigen stillen Tor-Ausnahme.
         assert lage.frei and "auf keiner Seite etwas gelandet oder begonnen" in lage.grund
-        assert not lage.hinweise and "belegt" not in lage.grund and "gruen" not in lage.grund
+        assert lage.hinweise and "keine Marke" in "\n".join(lage.hinweise)
+        assert "belegt" not in lage.grund and "gruen" not in lage.grund
         return
 
     def beleg(*args, **kw):
@@ -2826,8 +2829,12 @@ def test_e1_r4_schliesstor_dokumentiert_g1_g3():
     # Naechster: test_e1_r4_verworfen_vor_markenstand prueft Verhalten, nicht Anleitung.
     doc = (Path(__file__).resolve().parents[1] / "docs/tech/scripts/11c_8_orca_ticket.md").read_text(encoding="utf-8")
     absatz = next(z for z in doc.splitlines() if z.startswith("- **Schließ-Tor"))
-    assert "entfällt nur der Hinweis auf eine fehlende Marke" in absatz
-    assert all(f"(G{nr}" in absatz for nr in (1, 2, 3))
+    # V7/G4 E1m: Nur zuvor freie Wege schweigen; der stehende Ticket-Ordner
+    # muss die fehlende Marke melden. Die Doku darf nicht pauschal ausnehmen.
+    assert "Ohne Hinweis bleibt nur, was schon vor E1 frei war (Ausnahme #4324)." in absatz
+    assert "fehlende Marke beim nie begonnenen ks-bau-Ticket mit Ticket-Ordner" in absatz
+    assert "Hinweis in Ausgabe und Schließ-Kommentar" in absatz
+    assert all(f"(G{nr}" in absatz for nr in (1, 2, 3, 4))
     assert "entsteht kein Marken-Hinweis" not in absatz
 
 
@@ -2927,19 +2934,34 @@ def test_e1i_papier_nur_im_papier_repo_ohne_hinweis(tmp_path, monkeypatch, capsy
     if weg == "leer-ohne-stand" and (lesend or code_lage == "ausfall"):
         assert not lage.frei and lage.ausfall, lage.grund
         return
-    assert lage.frei and not lage.ausfall and lage.hinweise == [], lage.grund
-    erwartet = (f"Praxis-Lauf: gruen {COMMIT[:12]}, Merge {MERGE[:12]} enthalten" if weg == "merge" else
-                "Praxis-Lauf: gruen cccccccccccc, Code-Seite nachweislich leer, Papier-/Projekt-Antrag gemergt")
-    assert lage.grund == erwartet
+    assert lage.frei and not lage.ausfall, lage.grund
+    # V7/G4 E1m: Nur LEER ohne Landestand hielt vor E1 am Code-Ort an.
+    # Der zusaetzliche Papier-Beleg gibt frei, darf den alten Mangel aber nicht
+    # mehr verschweigen. Alle zuvor freien Wege behalten Hinweisfreiheit.
+    g4 = weg == "leer-ohne-stand"
+    if g4:
+        assert len(lage.hinweise) == 1
+        assert "im Code-Repo nicht auf origin/main belegt" in lage.hinweise[0]
+        assert "im Papier-Repo belegt" in lage.hinweise[0]
+        assert ("Commit unbekannt" in lage.hinweise[0]) == (code_lage == 128)
+        assert "gruen" not in lage.grund
+    else:
+        assert lage.hinweise == []
+        erwartet = (f"Praxis-Lauf: gruen {COMMIT[:12]}, Merge {MERGE[:12]} enthalten" if weg == "merge" else
+                    "Praxis-Lauf: gruen cccccccccccc, Code-Seite nachweislich leer, Papier-/Projekt-Antrag gemergt")
+        assert lage.grund == erwartet
     fetches = [c for c in gelesen if c[1] == ("fetch", "origin", "main")]
     assert len(fetches) == (0 if lesend else 2) and len(fetches) == len(set(fetches))
     assert any(c[0] == w.papier_haupt and c[1][0] == "merge-base" for c in gelesen)
     if not lesend:
         assert run(w, "--hans-wort", "ja") == 0
         text = capsys.readouterr().out
-        assert "Hinweis:" not in text and "#2118: Ticket zu" in text
+        assert ("Hinweis:" in text) == g4 and "#2118: Ticket zu" in text
         schluss = next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
-        assert schluss == "ja\n\n<!-- ks-sitzung ende-2118 -->"
+        if g4:
+            assert lage.hinweise[0] in text and lage.hinweise[0] in schluss
+        else:
+            assert schluss == "ja\n\n<!-- ks-sitzung ende-2118 -->"
 
 
 def test_e1i_papier_im_code_repo_keine_zweite_suche(tmp_path, monkeypatch):
@@ -3303,3 +3325,93 @@ def test_e1k_weicher_quellenausfall_wird_hart_ohne_neulesung(quelle):
     assert not lage.frei and lage.ausfall and not lage.fetch_noetig
     assert len(teile.fehler) == 1 and quelle in teile.fehler[0]
     assert lage.hinweise
+
+
+# E1m R8, notwendigkeit: muss. Vor Verify RED: fehlende Marke am stehenden
+# Ticket-Ordner verschwindet; neu gelesener Status macht Kommentar-Ausfall hart.
+# Dateien: orca_ticket.py, diese Datei, vergleich288.py und 11c_8-Doku.
+# Abhaengigkeiten: _leer_fall/Marken-Stand -> PraxisLage -> ende/Schliess-Kommentar.
+# Neue Abhaengigkeiten, gh-Aufrufe und Grenzen: leer. Wurzel: alter Lese-Anlass
+# statt Klon-Dateien als Ticket-Beleg; kein Rueckfall und kein Umgehungsschalter.
+def test_e1m_fehlende_marke_mit_ordner_vor_erster_wirkung(tmp_path, monkeypatch, capsys):
+    # Faengt: G4-Schweigen bei nie begonnenem Ticket MIT Ordner in Ausgabe und
+    # Kommentar; faengt nicht: echtes GitHub/Orca. Naechster: Nachtrag-Fall leer
+    # prueft nur PraxisLage, nicht den ersten wirkenden Konsumenten.
+    from test_praxis_tor_fremd_5938 import _Welt
+    w = _Welt(tmp_path, monkeypatch, projekt=False)
+    w.papier_prs = []
+    w.praxis = []
+    w.st = "aus"
+    gh, protokoll = w.gh, w.protokoll
+    gesehen = []
+
+    def vor_wirkung():
+        text = capsys.readouterr()
+        gesehen.append(text.out + text.err)
+        assert "Hinweis: Praxis-Lauf: keine Marke" in "".join(gesehen)
+
+    def gh_beleg(*args):
+        if args[:2] in (("issue", "comment"), ("issue", "close")):
+            vor_wirkung()
+        return gh(*args)
+
+    def protokoll_beleg(*args):
+        vor_wirkung()
+        return protokoll(*args)
+
+    monkeypatch.setattr(w, "gh", gh_beleg)
+    monkeypatch.setattr(w, "protokoll", protokoll_beleg)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED" and not w.target.exists()
+    assert gesehen and any(e[0] == "protokoll" for e in w.effects)
+    kommentar_text = next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
+    assert "Hinweis: Praxis-Lauf: keine Marke" in kommentar_text
+
+
+@pytest.mark.parametrize("quelle", ["ganz", "einzeln"])
+@pytest.mark.parametrize("ordnerlos", [False, True])
+def test_e1m_unlesbare_kommentare_status_bleibt_ausfall(tmp_path, monkeypatch, capsys,
+                                                     quelle, ordnerlos):
+    # Faengt: nur fuer LEER neu gelesener Status verdeckt alten Kommentar-Ausfall,
+    # auch im gemeinsamen Klon. Faengt nicht: echte GitHub-Antworten oder andere
+    # harte Funde. Naechster: R5 unlesbare_kommentare hat einen sauberen Ordner.
+    from test_orca_ticket import _ohne_landung_welt
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    w.praxis = []
+    if ordnerlos:
+        _ordnerlos(w, monkeypatch)
+        w.target.rename(tmp_path / "unbeteiligter-code")
+        w.papier.rename(tmp_path / "unbeteiligtes-papier")
+        w.p_reg = w.p_branch = w.klon_wt = w.branch = False
+        w.zweig_im_ordner = False
+        w.marken = ["projekt:ks-bau"]
+    code = ot.code_seite(w) if ordnerlos else ot.code_seite(w, w.target)
+    gh, git = w.gh, w.git
+
+    def kommentare(*args):
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "markiert":
+            caller = caller.f_back
+        if (args[:2] == ("issue", "view") and "comments" in args
+                and caller.f_code.co_name == "kommentare_lesen"):
+            if quelle == "ganz":
+                raise ot.Abbruch("Kommentare ausgefallen")
+            return json.dumps({"comments": [{"body": None}]})
+        return gh(*args)
+
+    def status(*args, **kw):
+        if args == ("status", "--porcelain", "--untracked-files=all") and Path(kw.get("cwd", ot.ROOT)) == code.cwd:
+            return SimpleNamespace(stdout="?? fremde-arbeit.txt\n", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", kommentare)
+    monkeypatch.setattr(w, "git", status)
+    lage = ot.praxis_lage(w, "2118", code=code, ohne_ordner=ordnerlos, ohne_zweig=ordnerlos)
+    assert not lage.frei and lage.ausfall and "nicht sauber" not in lage.grund, lage.grund
+    assert ("Kommentare ausgefallen" if quelle == "ganz" else "Issue-Kommentar ohne lesbaren Text") in lage.grund
+    if ordnerlos:
+        assert run(w, "--hans-wort", "ja") == 0
+        assert w.state == "CLOSED"
+        assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+        assert "Räumen ausgesetzt" in capsys.readouterr().out
+        assert not any(e[:3] == ("orca", "worktree", "rm") for e in w.effects)
