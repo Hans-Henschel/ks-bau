@@ -23,7 +23,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import stat
 import subprocess
 import sys
 import tokenize
@@ -1432,14 +1431,10 @@ def transkript_datei(args):
     vorhanden = []
     for p in orte:
         try:
-            if wz.pfad_steht(p) and stat.S_ISDIR(os.stat(p).st_mode):
+            if wz.ordner_steht(p.as_posix()):
                 vorhanden.append(p)
         except wz.WurzelFehler as exc:
             raise UsageFehler(str(exc)) from exc
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            raise UsageFehler("Pfad %s ist ein toter Verweis (Ziel fehlt)" % p.as_posix()) from exc
-        except OSError as exc:
-            raise UsageFehler("Pfad %s nicht lesbar (%s: %s)" % (p.as_posix(), type(exc).__name__, exc)) from exc
     if len(vorhanden) > 1:
         raise UsageFehler("Ticket-Ordner steht an beiden Orten: " + " UND ".join(p.as_posix() for p in vorhanden))
     # Ist der Ordner weggeräumt, werden beide Transkript-Orte geprüft.

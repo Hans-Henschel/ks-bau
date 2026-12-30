@@ -1696,9 +1696,8 @@ def _planer_zusatz(*, ticket, kommentar_id, url, erstellt, autor, text, trocken=
         if grund is not None:
             return "gefiltert", grund, False
         sitzungen, ordnerfehler = _planer_sitzungen()
-        if not sitzungen:
-            if ordnerfehler:
-                raise HerzschlagFehler("Oertliche Planer-Suche unvollstaendig: " + "; ".join(ordnerfehler.values()))
+        # Ordnerfehler zaehlen erst, wenn der zustaendige Planer gelesen ist: nur seine Nummer.
+        if not sitzungen and not ordnerfehler:
             return "planer_nicht_hier", "keine oertliche Planer-Sitzung", False
         kandidaten = {nr: sid for nr, sid in sitzungen.items() if sid != marke}
         if not kandidaten and not ordnerfehler:

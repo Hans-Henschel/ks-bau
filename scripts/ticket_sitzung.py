@@ -6274,15 +6274,22 @@ def _orca_sitzungen(naht, ordner):
     return (True, arbeitend[0].get("state"), None) if arbeitend else (False, None, None)
 
 
-def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
+def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=None):
     """Faellige Angebote je Art als {art: [nr, ...]} (nur nicht-leere Arten). Reine Auswertung der Lage-Eintraege.
     schliessen: Vorschlag "schließen". oeffnen: Vorschlag "öffnen" nur bei "Blockiert von: -" und nur, wenn
     `<basis_pfad>/<nr>` (oder der Ordner am neuen Ort; mit `allein` nur unter `basis_pfad`) NICHT steht (steht der Ordner, ist das Ticket schon offen) und die Marke `laeuft` nicht
     gesetzt ist (die Sitzung kann in einem anderen Ordner laufen). abraeumen: Ticket zu und
     `<basis_pfad>/<nr>` steht noch. Tickets mit der Marke `dauer` (dauerhaft offenes Berichts-Ticket) bekommen
     nie ein Angebot. Das Wurzel-Ticket selbst bekommt nie "öffnen" und nie "abräumen" (es ist der eigene,
-    laufende Ordner des Aufrufers)."""
+    laufende Ordner des Aufrufers). Ein Ticket mit unbrauchbarem Ordner-Pfad (unlesbar, toter Verweis, an beiden
+    Orten) faellt allein aus: Zeile auf stderr und, mit `ausfaelle` (Liste), dort (nr, grund)."""
     angebote = {art: [] for art in ANGEBOT_ARTEN}
+
+    def ausfall(nr, grund, zeile):
+        print(zeile, file=sys.stderr)
+        if ausfaelle is not None:
+            ausfaelle.append((nr, grund))
+
     for e in eintraege:
         if "dauer" in e["marken"]:
             continue
@@ -6294,14 +6301,14 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
         # Liste statt Generator: beide Orte werden geprueft, ein unlesbarer faellt nie still weg.
         try:
             stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
-        except wurzeln.WurzelFehler as exc:        # unlesbar: nur dieses Ticket faellt aus
-            print("Ticket #%s: %s - kein Angebot." % (e["nr"], exc), file=sys.stderr)
+            if len(stehen) > 1:                   # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
+                grund = "steht an beiden Orten, von Hand klaeren: %s UND %s" % (stehen[0], stehen[1])
+                ausfall(e["nr"], grund, "Ticket #%s %s - kein Angebot." % (e["nr"], grund))
+                continue
+            steht = any([wurzeln.ordner_steht(p) for p in stehen])
+        except wurzeln.WurzelFehler as exc:        # unlesbar/toter Verweis: nur dieses Ticket faellt aus
+            ausfall(e["nr"], str(exc), "Ticket #%s: %s - kein Angebot." % (e["nr"], exc))
             continue
-        if len(stehen) > 1:                       # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
-            print("Ticket #%s steht an beiden Orten, von Hand klaeren: %s UND %s - kein Angebot."
-                  % (e["nr"], stehen[0], stehen[1]), file=sys.stderr)
-            continue
-        steht = any(Path(p).is_dir() for p in stehen)
         if e["vorschlag"] == ANGEBOT_SCHLIESSEN:
             angebote[ANGEBOT_SCHLIESSEN].append(e["nr"])
         elif (e["vorschlag"] == ANGEBOT_OEFFNEN and not wurzel and e["blocker"] == "-" and not steht

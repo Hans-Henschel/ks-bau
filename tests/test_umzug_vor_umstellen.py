@@ -18,6 +18,7 @@ import sitzungs_verbrauch as sv
 import ticket_sitzung as ts
 import uebergabe_ziel as uz
 import worker_start as ws
+import worker_vorschlaege as wv
 from scripts import orca_ticket as sot
 from tests import test_orca_ticket_wegwerf_b3 as b3
 from tests import test_fern_code_klon_6080 as tf
@@ -217,3 +218,73 @@ def test_kopierte_mitschrift_zaehlt_unter_neuem_namen(ort, sender, tmp_path, cap
     probe = tmp_path / "probe" / "8"
     spur(mitschrift(probe) / "s.jsonl", zeile(neu))
     assert ids(sv.lesen(probe, projects=projects)) == []
+
+
+def test_angebote_unlesbares_ziel_und_toter_verweis_nur_dieses_ticket(ort, tmp_path, monkeypatch, capsys):
+    from tests.test_ticket_sitzung import LageGh, _tk
+    dach = ordner(ort, "Bau_System.worktrees")
+    tot = toter_verweis(ort / "ks-bau" / "11", tmp_path / "ziele")
+    zu = ordner(ort, "ks-bau", "12")                   # Eintrag lesbar, nur das Ziel (`stat`) nicht
+    ordner(dach, "13")
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(dach))
+    monkeypatch.setenv("KS_ANGEBOTE_GEGENPROBE_LOG", str(tmp_path / "gegenprobe.log"))
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "merk"))
+    nummern = (11, 12, 13)
+    tickets = {str(n): _tk(n, state="CLOSED") for n in nummern}
+    tickets["100"] = _tk(100, kinder=[(n, "CLOSED") for n in nummern])
+    monkeypatch.setattr(ts, "_gh", LageGh(tickets=tickets))
+
+    def stat_scheitert(pfad, *a, echt=os.stat, **k):
+        if os.path.normcase(os.path.normpath(str(pfad))) == os.path.normcase(str(zu)):
+            raise PermissionError(13, "verweigert", str(pfad))
+        return echt(pfad, *a, **k)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "stat", stat_scheitert)
+        assert ts.main(["lage", "100", "--angebote"]) == 0
+        r = capsys.readouterr()
+    assert "#13" in r.out and "#11" not in r.out and "#12" not in r.out, r.out
+    assert nennt(r.err, tot) and nennt(r.err, zu), r.err
+
+
+def test_vorschlags_bericht_nennt_ausgefallene_tickets(ort, monkeypatch):
+    from tests import test_worker_vorschlaege as tw
+    dach = ordner(ort, "Bau_System.worktrees")
+    doppelt = [ordner(dach, "102"), ordner(ort, "ks-bau", "102")]
+    gesperrt = ort / "ks-bau" / "101"
+    tickets, prs = tw.welt()
+    echt = ts._lage_baum_gesammelt
+
+    def gleicher_baum(nr, eintraege, **kw):              # dieselben Tickets unter beiden Wurzeln
+        echt("100", eintraege, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(wv, "wurzeln_lesen", lambda: [100, 200])
+        mp.setattr(ts, "_lage_baum_gesammelt", gleicher_baum)
+        sperren(mp, [gesperrt])
+        b = tw.lauf(mp, dach, tickets, prs)
+    assert not {101, 102} & {v["nr"] for v in b["vorschlaege"]}, b["vorschlaege"]
+    assert [w["nr"] for w in b["warnungen"]] == [101, 102], b["warnungen"]
+    assert [e["quelle"] for e in b["eingeschraenkt"]] == ["Ticket #101", "Ticket #102"]
+    for eintrag, pfade in zip(b["eingeschraenkt"], ([gesperrt], doppelt)):
+        assert eintrag["auswirkung"] and all(nennt(eintrag["grund"], p) for p in pfade), eintrag
+    assert "WARNUNG: #101" in wv.klartext(b)
+
+
+def test_planer_zusatz_fremder_ordnerfehler_trifft_nur_seine_nummer(ort, tmp_path, monkeypatch):
+    ordner(ort, "Bau_System.worktrees")
+    toter_verweis(ort / "ks-bau" / "7", tmp_path / "ziele")
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
+    zeilen = []
+    monkeypatch.setattr(hz, "_planer_ergebnis",
+                        lambda basis, ergebnis, grund, nachliefern=False, trocken=False:
+                        zeilen.append((ergebnis, nachliefern)))
+
+    def zusatz(planer, kommentar_id):
+        monkeypatch.setattr(hz, "_planer_issue", lambda t: ("Planer: #%s" % planer, [], 0))
+        hz._planer_zusatz(ticket="200", kommentar_id=kommentar_id, url="u", erstellt="2026-12-28T11:55:00Z",
+                          autor="hans", text="Sachtext")
+        return zeilen[-1]
+
+    assert zusatz("100", "1") == ("planer_nicht_hier", False)
+    assert zusatz("7", "2") == ("fehler", True)
