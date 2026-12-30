@@ -403,6 +403,8 @@ def letzte_fundantwort(stream):
         # Rezept wortgetreu aus dem vom Produkt gesendeten Auftrag erhalten.
         if (event.get("type") == "system" and event.get("subtype") == "task_started"
                 and event.get("description") == "/code-review"):
+            if not isinstance(event["prompt"], str):
+                raise ValueError("Review-Rezept: prompt ist kein Text")
             rezept.append(event["prompt"])
         if (event.get("type") != "assistant"
                 or event.get("parent_tool_use_id") != "forked-command-code-review"):
@@ -417,6 +419,13 @@ def letzte_fundantwort(stream):
     if antwort is None or not antwort.strip():
         raise ValueError("letzte zugehoerige Fundantwort fehlt/leer")
     return antwort, rezept
+
+
+def _surrogate_sichtbar(text):
+    """Gueltige UTF-16-Paare erhalten, einzelne Surrogate als Escape zeigen."""
+    return (text.encode("utf-16-le", "surrogatepass")
+            .decode("utf-16-le", "surrogatepass")
+            .encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def funde_lesen(text):
@@ -575,14 +584,16 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
             "--lauf-rolle", "pruefer-audit", "--model", REVIEW_MODELL,
             "--prompt-file", str(prompt), "--claude-setting-sources", "user",
             "--workspace-root", str(repo), "--claude-code-review"]
+    ausgabe_gesperrt = False
+    rohausgabe = None
     try:
         res = runner(repo, argv)
         # Auch lokale Rohbelege sind Ablagen: den gesamten Umschlag inklusive
         # stderr/Metadaten VOR dem ersten Writer pruefen, nicht erst die Funde.
         rohausgabe = res.stdout + "\nSTDERR:\n" + res.stderr
         if secret_scan.scan_text(rohausgabe, immer_fenster=True):
+            ausgabe_gesperrt = True
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
-        atomic_write_text(roh, rohausgabe, caller_hint="audit-code-review-roh")
         envelope = json.loads(res.stdout)
         meta = envelope["meta"]
         if res.returncode != 0 or meta["returncode"] != 0 or meta["run_status"] != "ok":
@@ -590,43 +601,209 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
                 "Adapter-/Prozessausfall: %s/%s/%s"
                 % (res.returncode, meta["returncode"], meta["run_status"]), meta))
         text, rezept = letzte_fundantwort(meta["code_review_stream"])
+        text = _surrogate_sichtbar(text)
+        rezept = [_surrogate_sichtbar(r) for r in rezept]
+        # Vor dem Parser pruefen: auch ein unlesbares Fundformat oder Rezept
+        # darf keinen dekodierten Schluessel im Rohbeleg hinterlassen.
+        if secret_scan.scan_text(text + "\n" + "\n".join(rezept), immer_fenster=True):
+            ausgabe_gesperrt = True
+            raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         # W-AR-8: Kennungs-Zeilen vor funde_lesen() herausnehmen; sie bleiben
         # in der Rohantwort des Berichts fuer den Resume erhalten.
         funde = funde_lesen(_gc_zeilen(text))
-        # Zusaetzlich die dekodierte Ausgabe pruefen, inkl. Rezept.
-        if secret_scan.scan_text(text + "\n" + "\n".join(rezept), immer_fenster=True):
-            raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
+        for fund in funde:
+            for feld in ("schweregrad", "text"):
+                fund[feld] = _surrogate_sichtbar(fund[feld])
         ids = ["cr-%s-%s-%s" % (daten["lauf"], daten["kopf"][:7], i)
                for i in range(1, len(funde) + 1)]
         detail = "\n\n".join("## %s\nSchweregrad: %s\n%s" % (
             fid, fund["schweregrad"], fund["text"]) for fid, fund in zip(ids, funde))
-        # #3392 S58: JSON-Escapes werden erst beim Dekodieren zu Klartext. Den
-        # fertigen Berichtstext (inkl. dekodierter Fundtexte) vor dem Schreiben
-        # scannen, nicht nur die Rohantwort.
+        # Freies Markdown ist nur Anzeige. Die letzte Datenzeile ist die
+        # verlustfreie Quelle fuer Erstlauf und Wiederaufnahme (#6052 R3).
+        daten_funde = [{"kennung": fid, "schweregrad": fund["schweregrad"],
+                        "text": fund["text"]} for fid, fund in zip(ids, funde)]
+        datenzeile = json.dumps(daten_funde, ensure_ascii=False)
+        for trenner in ("\u2028", "\u2029", "\u0085"):
+            datenzeile = datenzeile.replace(trenner, "\\u%04x" % ord(trenner))
         fertig = (kopftext + "Status: erfolgreich\n\nProdukt-Auftrag (wortgetreu):\n\n"
                   + ("\n\n".join(rezept) if rezept else "nicht geliefert")
                   + "\n\n" + detail
-                  + "\n\n## Zugeordnete Rohantwort\n\n" + text)
-        if secret_scan.scan_text("\n".join(f["text"] for f in funde) + "\n" + fertig,
-                                 immer_fenster=True):
+                  + "\n\n## Zugeordnete Rohantwort\n\n" + text
+                  + "\n\nRohbeleg: " + roh.relative_to(repo).as_posix()
+                  + "\n\nKS-REVIEW-FUNDE v1: " + datenzeile + "\n")
+        # JSON-Escapes koennen erst nach dem zweiten Dekodieren als Muster
+        # sichtbar sein. Auch die spaeter normalisierte Ausgabe vorab scannen.
+        if secret_scan.scan_text(fertig, immer_fenster=True):
+            ausgabe_gesperrt = True
             raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
+        for fund in funde:
+            # Kein Scan-Fenster ueber Fundgrenzen: harmlose Nachbarn duerfen
+            # nicht erst zusammen ein Muster bilden (#6052 R7).
+            dekodiert = [fund["schweregrad"], fund["text"]]
+            try:
+                objekt = json.loads(fund["text"])
+            except ValueError:
+                objekt = None
+            if isinstance(objekt, dict):
+                dekodiert.extend(_surrogate_sichtbar(str(wert)) for wert in objekt.values())
+            scantext = "\n".join(dekodiert)
+            if (secret_scan.scan_text(scantext, immer_fenster=True)
+                    or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
+                ausgabe_gesperrt = True
+                raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         quelle.update(status="erfolgreich", fund_ids=ids)
         text = fertig
     except (OSError, ValueError, KeyError, TypeError) as exc:
         grund = "Code-Review-Ausfall: %s" % exc
         # Auch Parserfehler koennen fremden Text tragen: nie ungeprueft ausgeben.
         if secret_scan.scan_text(grund, immer_fenster=True):
+            ausgabe_gesperrt = True
             grund = "Code-Review-Ausfall: gesperrte Ausgabe (Secret-Muster)"
-        if not roh.exists():
-            atomic_write_text(roh, grund, caller_hint="audit-code-review-startfehler")
+        if "gesperrte Ausgabe (Secret-Muster)" in grund:
+            # _mit_ursache() hat einen dekodierten Anbieter-Fehler gesperrt.
+            ausgabe_gesperrt = True
+        quelle.update(status="ausfall", grund=grund)
+    # Genau eine Rohablage, erst nach allen Scans. Ueberschreiben wuerde den
+    # ungesperrten Erstinhalt als .prev erhalten. Vor _ausfall() muss der Beleg
+    # bereits existieren; andere Ausfaelle behalten die ganze Rohausgabe.
+    rohtext = quelle["grund"] if ausgabe_gesperrt or rohausgabe is None else rohausgabe
+    if rohausgabe is not None and not ausgabe_gesperrt:
+        # Die JSON-Umschlaege koennen Schluessel durch Escapes verdecken.
+        # Nur den Rohbeleg sperren: fruehe Ereignisse sind keine Fundantwort.
+        try:
+            rohwerte = [json.loads(res.stdout)]
+        except ValueError:
+            rohwerte = []  # Unlesbares JSON bleibt beim bisherigen Rohtext-Weg.
+        while rohwerte:
+            wert = rohwerte.pop()
+            if isinstance(wert, dict):
+                rohwerte.extend(wert.values())
+                stream = wert.get("code_review_stream")
+                if isinstance(stream, list):
+                    for zeile in stream:
+                        if isinstance(zeile, str):
+                            try:
+                                rohwerte.append(json.loads(zeile))
+                            except ValueError:
+                                pass  # Unlesbare Stream-Zeile bleibt Rohtext.
+            elif isinstance(wert, list):
+                rohwerte.extend(wert)
+            elif isinstance(wert, str) and secret_scan.scan_text(wert, immer_fenster=True):
+                rohtext = "gesperrte Ausgabe: Secret-Muster; Rohtext zurueckgehalten"
+                break
+    try:
+        atomic_write_text(roh, rohtext, caller_hint="audit-code-review-roh")
+    except OSError as exc:
+        grund = f"Code-Review-Ausfall: Rohbeleg nicht schreibbar: {exc}"
+        if secret_scan.scan_text(grund, immer_fenster=True):
+            grund = "Code-Review-Ausfall: Rohbeleg nicht schreibbar (Secret-Muster; Text zurueckgehalten)"
+        quelle.update(status="ausfall", fund_ids=[], grund=grund)
+    if quelle["status"] == "ausfall":
+        grund = quelle["grund"]
         akte = _ausfall(repo, daten["ticket"], grund, roh, runner)
         if secret_scan.scan_text(akte, immer_fenster=True):
             akte = "Ausfall-Akte: Ausgabe gesperrt (Secret-Muster)"
         quelle.update(status="ausfall", grund=grund, akte=akte)
         text = kopftext + "Status: Ausfall\n" + grund + "\nAktenstatus: " + akte
-    atomic_write_text(bericht, text + "\n\nRohbeleg: " + roh.relative_to(repo).as_posix()
-                      + "\n", caller_hint="audit-code-review")
+    if quelle["status"] != "erfolgreich":
+        text += "\n\nRohbeleg: " + roh.relative_to(repo).as_posix() + "\n"
+    atomic_write_text(bericht, text, caller_hint="audit-code-review")
     return quelle
+
+
+def funde_aus_bericht(repo, quelle):
+    """Je Inventar-Kennung Klartext aus derselben Datei, auch beim Resume.
+
+    Nur die letzte versionierte Datenzeile zaehlt, kein Markdown-Rueckfall.
+    Fehlende/unlesbare Daten bleiben als ausdruecklicher Fund sichtbar.
+    """
+    try:
+        text = (Path(repo) / quelle["bericht"]).read_text(encoding="utf-8")
+        lesegrund = None
+    except (OSError, UnicodeError) as exc:
+        text = ""
+        lesegrund = f"Datei nicht lesbar ({type(exc).__name__})"
+    prefix = "KS-REVIEW-FUNDE v1: "
+    zeilen = [z[len(prefix):] for z in text.splitlines() if z.startswith(prefix)]
+    daten_funde = {}
+    if lesegrund is None:
+        try:
+            if not zeilen:
+                raise ValueError("Datenzeile fehlt")
+            liste = json.loads(zeilen[-1])
+            if not isinstance(liste, list):
+                raise ValueError("Datenzeile ist keine Liste")
+            for fund in liste:
+                if (not isinstance(fund, dict)
+                        or set(fund) != {"kennung", "schweregrad", "text"}
+                        or not all(isinstance(wert, str) for wert in fund.values())):
+                    raise ValueError("Funddaten unlesbar")
+                if fund["kennung"] in daten_funde:
+                    raise ValueError("Kennung doppelt")
+                daten_funde[fund["kennung"]] = fund
+        except ValueError as exc:
+            lesegrund = str(exc)
+            daten_funde = {}
+    funde = []
+    for kennung in quelle["fund_ids"]:
+        grund = lesegrund or "Kennung in Datenzeile fehlt"
+        lesbar = False
+        eintrag = {"kennung": kennung, "schweregrad": "nicht lesbar",
+                   "fundstelle": "ohne Fundstelle", "zusammenfassung": ""}
+        if kennung in daten_funde:
+            daten = daten_funde[kennung]
+            block = daten["schweregrad"] + "\n" + daten["text"]
+            # Vor jeder Ausgabe erneut pruefen, auch Schweregrad/Fundstelle.
+            if secret_scan.scan_text(block, immer_fenster=True):
+                eintrag.update(schweregrad="zurückgehalten",
+                               zusammenfassung="Text zurückgehalten (Secret-Muster)")
+                funde.append(eintrag)
+                continue
+            if daten["schweregrad"].strip():
+                fundtext = daten["text"].strip()
+                try:
+                    try:
+                        fund = json.loads(fundtext)
+                    except ValueError:
+                        fund = None
+                    grad = daten["schweregrad"]
+                    if isinstance(fund, dict) and isinstance(fund.get("summary"), str):
+                        zusammenfassung = fund["summary"]
+                        datei, zeile = fund.get("file"), fund.get("line")
+                        stelle = str(datei) if datei else "ohne Fundstelle"
+                        if datei and zeile is not None:
+                            stelle += ":" + str(zeile)
+                    else:
+                        zusammenfassung, stelle = fundtext, "ohne Fundstelle"
+                    if not zusammenfassung.strip():
+                        raise ValueError("Fundtext leer")
+                    # JSON-Escapes sind erst jetzt sichtbar. Vor UND nach der
+                    # Weissraum-Normalisierung pruefen, bevor Werte ausgegeben werden.
+                    grad, stelle, zusammenfassung = (
+                        _surrogate_sichtbar(wert) for wert in (grad, stelle, zusammenfassung))
+                    dekodiert = f"{grad}\n{stelle}\n{zusammenfassung}"
+                    if isinstance(fund, dict):
+                        dekodiert += "\n" + "\n".join(
+                            _surrogate_sichtbar(str(wert)) for wert in fund.values())
+                    grad, stelle, zusammenfassung = (
+                        " ".join(wert.split()) for wert in (grad, stelle, zusammenfassung))
+                    zeile = f"{grad} · {stelle} · {zusammenfassung}"
+                    if (secret_scan.scan_text(dekodiert, immer_fenster=True)
+                            or secret_scan.scan_text(zeile, immer_fenster=True)):
+                        eintrag.update(schweregrad="zurückgehalten",
+                                       zusammenfassung="Text zurückgehalten (Secret-Muster)")
+                    else:
+                        eintrag.update(schweregrad=grad, fundstelle=stelle,
+                                       zusammenfassung=zusammenfassung)
+                    lesbar = True
+                except (ValueError, KeyError, TypeError):
+                    grund = "Fundtext unlesbar"
+            else:
+                grund = "Schweregrad/Fundtext fehlt"
+        if not lesbar:
+            eintrag["zusammenfassung"] = f"Fundtext nicht lesbar: {grund}, {quelle['bericht']}"
+        funde.append(eintrag)
+    return funde
 
 
 def fremde_quelle(repo, daten, finding, nummer):
@@ -973,5 +1150,8 @@ class AuditLauf:
         if not self.daten["abgeschlossen"]:
             self.daten["abgeschlossen"] = True
             self._sichern()
+        quelle = self.daten["quellen"]["code-review"]
         return {"audit_inventar": self.daten, "audit_kommentar_id": self.kommentar_id,
-                "code_review": self.daten["quellen"]["code-review"]}
+                "code_review": quelle,
+                "code_review_funde": (funde_aus_bericht(self.repo, quelle)
+                                      if quelle["status"] == "erfolgreich" else [])}

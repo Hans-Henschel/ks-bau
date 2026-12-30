@@ -1,5 +1,23 @@
 
-E7.11d (#2678, 2026-11-28): Die Unterbefehle `auf` (alter Weg), `weg` und `--oeffnen` sind aus `main()` abgehaengt; ihre Funktionen und ihre Tests liegen als Auszug im Archiv (`_archive/scripts/ticket_sitzung_auf_weg_auszug.py`, `_archive/tests/test_ticket_sitzung_auf_weg_auszug.py`). Start und Raeumen laufen ueber `scripts/orca_ticket.py` (`auf`, `ende`). Aktiv bleiben `start`, `wieder`, `landen`, `werkstueck`, `lage`.
+E7.11d (#2678, 2026-11-28): Die Unterbefehle `auf` (alter Weg), `weg` und `--oeffnen` sind aus `main()` abgehaengt; ihre Funktionen und ihre Tests liegen als Auszug im Archiv (`_archive/scripts/ticket_sitzung_auf_weg_auszug.py`, `_archive/tests/test_ticket_sitzung_auf_weg_auszug.py`). Start und Raeumen laufen ueber `scripts/orca_ticket.py` (`auf`, `ende`). Aktiv bleiben `start`, `wieder`, `landen`, `werkstueck`, `lage`; hinzu kommt `einordnung` (W-FIX-14).
+
+## Einordnung für ks-bau-Anträge (W-FIX-14, #6052)
+
+`python scripts/ticket_sitzung.py einordnung <nr> --pr <n> [--ordner <pfad>] [--worktrees-dir <pfad>]` prüft die Funde im Abschnitt `## Prüf-Funde` des Antragstextes gegen alle Audit-Kommentare des Tickets. Nur bei bestandener Prüfung setzt der Befehl den Commit-Status `ks-einordnung` (`state=success`, Beschreibung `Ticket #<nr>: Pruef-Funde eingeordnet`) am vollen Antrags-Kopf. Er ruft kein weiteres Skript auf. `landen` bleibt unverändert und setzt den Status nicht; **die Warteschlangen-Sperre ist noch nicht eingeschaltet** (E3 gehört nicht zu diesem Bau).
+
+Reihenfolge: Antrag ausdrücklich aus `Hans-Henschel/ks-bau` lesen (`headRefOid,headRefName,body,state,isCrossRepository`); offen, kein Fork, Zweig beginnt mit `ticket/<nr>-`; Ordner vorhanden; mit `git rev-parse --show-toplevel` auf die Git-Wurzel auflösen und alle folgenden Prüfungen dort durchführen (auch bei `--ordner` auf einen Unterordner); `origin` ist nach Normalisierung von Backslashes, Schluss-`/`, `.git` und Groß-/Kleinschreibung entweder eine GitHub-Adresse von `Hans-Henschel/ks-bau` (`https://github.com/`, auch mit `<konto>@`, `ssh://git@github.com/` oder `git@github.com:`) oder ein vorhandener lokaler Ordner mit dem Pfad-Ende `/Hans-Henschel/ks-bau`; `HEAD` gleich Antrags-Kopf; `_uncommittet()` leer; `git fetch origin main`; alle Kommentar-Seiten über `_audit_kommentare_lesen(nr)`; unveränderte Prüfung `_audit_funde_maengel(ordner, nr, body, kommentare)`; nur ohne Mängel ein Status-Schreibaufruf. Ohne `--ordner` gilt `basis(args)/<nr>` (Basis: `--worktrees-dir` vor `KS_TICKET_WORKTREES` vor Standard). Die Ordner-Prüfung braucht kein `KS_SYSTEM_ORT` und verwendet nicht `_ist_ks_bau_ordner()`.
+
+**Exit:** `0` nur nach gesetztem Status, Ausgabe `einordnung: ks-einordnung gesetzt an <12> (Antrag #<n>)`; sonst `2`, mit `ABBRUCH: …` oder allen Mängeln, jeder in eigener Zeile. Abweichender Kopf: `ABBRUCH: HEAD des Ordners <12> ist nicht der Antrags-Kopf <12>`. GitHub- und Git-Fehler, einschließlich `subprocess.TimeoutExpired` aus der Regel-Papier-Prüfung, enden mit `ABBRUCH:` und Exit `2`, ohne Erfolgsmeldung oder anschließenden Status-Aufruf; bei ungewisser Antwort eines Schreibaufrufs kann der serverseitige Status trotzdem schon angekommen sein. Alle GitHub-Aufrufe gehen über `_gh()` (mit `KS_GH_BIN` und vorhandener Netzgrenze); keine neue Zeitgrenze oder Wartefrist. Kommentare werden vollständig gelesen, Git-Patch-ID nach vorhandenem Vertrag geprüft. Papier-Anträge ohne Audit (nur `*.md`) brauchen im Abschnitt `entfällt, weil <Grund>`; eine leere Begründung genügt nicht. Bei Code-Bau ist das keine Audit-Ausnahme.
+
+**Grenze des Status:** Er belegt Form und Vollständigkeit der Einordnung für diesen Commit zum Prüfzeitpunkt, nicht ihre inhaltliche Richtigkeit. Ein neuer Commit entwertet ihn; spätere Änderungen allein am Antragstext oder neue Audit-Inventare am Ticket entfernen den Status nicht. Personen mit Schreibrecht können ihn auch von Hand setzen. Ein Kopf-Wechsel nach der Lesung wird nicht erneut geprüft. Rücknahme des Befehls per Code-Revert; vorhandene Status bleiben ohne eingeschaltete Sperre folgenlos.
+
+**Aus einem `kalter-stern`-Ordner:** Das Skript aus dem ks-bau-Klon aufrufen und den ks-bau-Arbeitsordner mit dem Antrags-Zweig ausdrücklich übergeben:
+
+```text
+python C:/ks/Bau_System.fremd/ks-bau/_haupt/scripts/ticket_sitzung.py einordnung <nr> --pr <n> --ordner <ks-bau-Ordner>
+```
+
+Das `kalter-stern`-Skript kennt diesen Befehl nicht; der `kalter-stern`-Ticket-Ordner wäre als `--ordner` falsch und wird über `origin` abgelehnt. Eine Übernahme braucht ein Audit mit zum ks-bau-Stand passendem Patch und die Einordnung aller Funde aller Inventare des Tickets. Tests verwenden echte Git-Repos, aber nur GitHub-Attrappen: `tests/test_w_fix_14.py`, `tests/test_w_fix_14_beispiele.py`; echtes Schreibrecht ist damit nicht belegt.
 
 ## Sitzungs-Verbrauch beim Landen (W-MW-1a, #5533)
 

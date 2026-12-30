@@ -15,6 +15,10 @@
                            --lauf/--antwort-datei/--fuellstand; Nachtrag `--kommentar <id>` mit --fuellstand oder
                            --antwort-datei (aendert nur diese Teile). Doppel-Schutz: Station, Fingerabdruck,
                            Pruef-Kennung. Exit 2 bei Mangel.
+  einordnung <nr> --pr <n> [--ordner <pfad>] [--worktrees-dir <pfad>]
+                           Pruef-Funde im ks-bau-Antrag gegen alle Audit-Kommentare pruefen;
+                           nur bei sauberem Ordner am Antrags-Kopf Status ks-einordnung setzen.
+                           Exit 0 gesetzt, sonst 2; schaltet keine Warteschlangen-Sperre ein.
   werkstueck <nr>          Fremd-Weg (W-FREMDKOPIE-1): Grundkopie <Ablage>/<projekt>/_haupt (gh repo clone), einmal
                            fetch + merge --ff-only origin/main, dann `start` dort mit --worktrees-dir <Ablage>/<projekt>.
                            Wiederholbar: Vorhandenes wird uebersprungen, ein unbrauchbarer Rest endet laut mit Pfad.
@@ -7522,6 +7526,67 @@ def _landen_mit_hinweis(args):
     return rc
 
 
+def cmd_einordnung(args):
+    """Einordnung am expliziten ks-bau-Antrags-Kopf; landen bleibt unveraendert."""
+    try:
+        nr, pr = str(args.nr), str(args.pr)
+        antrag = json.loads(_gh(
+            "pr", "view", pr, "--repo", "Hans-Henschel/ks-bau", "--json",
+            "headRefOid,headRefName,body,state,isCrossRepository"))
+        if antrag["state"] != "OPEN":
+            raise ValueError("Antrag ist nicht offen")
+        if antrag["isCrossRepository"] is not False:
+            raise ValueError("Antrag stammt aus einem Fork")
+        if (not isinstance(antrag["headRefName"], str)
+                or not antrag["headRefName"].startswith(f"ticket/{nr}-")):
+            raise ValueError(f"Antrags-Zweig beginnt nicht mit ticket/{nr}-")
+        kopf = antrag["headRefOid"]
+        if not isinstance(kopf, str) or re.fullmatch(r"[0-9a-fA-F]{40}", kopf) is None:
+            raise ValueError("Antrags-Kopf nicht lesbar")
+        if not isinstance(antrag["body"], str):
+            raise TypeError("Antragstext nicht lesbar")
+        ordner = Path(args.ordner).resolve() if args.ordner else basis(args) / nr
+        if not ordner.is_dir():
+            raise ValueError(f"Ordner fehlt: {ordner}")
+        ordner = Path(git("rev-parse", "--show-toplevel", cwd=str(ordner)).stdout.strip()).resolve()
+        origin = git("remote", "get-url", "origin", cwd=str(ordner)).stdout.strip()
+        origin = origin.replace("\\", "/").rstrip("/")
+        origin_pfad = Path(origin)
+        if not origin_pfad.is_absolute():
+            origin_pfad = ordner / origin_pfad
+        origin_norm = origin.casefold().removesuffix(".git")
+        github = re.fullmatch(
+            r"(?:https://(?:[^/@:]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)"
+            r"hans-henschel/ks-bau", origin_norm)
+        lokal = (re.search(r"(?:^|/)hans-henschel/ks-bau$", origin_norm) is not None
+                 and origin_pfad.is_dir())
+        if not github and not lokal:
+            raise ValueError("origin des Ordners ist nicht Hans-Henschel/ks-bau")
+        head = git("rev-parse", "HEAD", cwd=str(ordner)).stdout.strip()
+        if head != kopf:
+            raise ValueError(f"HEAD des Ordners {head[:12]} ist nicht der Antrags-Kopf {kopf[:12]}")
+        uncommittet = _uncommittet(ordner)
+        if uncommittet:
+            raise ValueError("Ordner hat uncommittete Dateien:\n" + "\n".join(uncommittet))
+        git("fetch", "origin", "main", cwd=str(ordner))
+        kommentare = _audit_kommentare_lesen(nr)
+        maengel = _audit_funde_maengel(ordner, nr, antrag["body"], kommentare)
+        if maengel:
+            for mangel in maengel:
+                print(mangel, file=sys.stderr)
+            return 2
+        _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
+            "-f", "state=success", "-f", "context=ks-einordnung",
+            "-f", f"description=Ticket #{nr}: Pruef-Funde eingeordnet")
+    except (SystemExit, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
+            pruef_zeilen.PruefZeilenFehler, wurzeln.WurzelFehler) as exc:
+        text = str(exc)
+        print(text if text.startswith("ABBRUCH:") else "ABBRUCH: " + text, file=sys.stderr)
+        return 2
+    print(f"einordnung: ks-einordnung gesetzt an {kopf[:12]} (Antrag #{pr})")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -7542,6 +7607,12 @@ def main(argv=None):
     sp.add_argument("--kurz", action="store_true",
                     help="eine Ticket-Lesung unter 8 s Gesamtgrenze ohne lage (fuer Ausloeser)")
     sp.set_defaults(fn=cmd_wieder)
+    sp = sub.add_parser("einordnung", help="Pruef-Funde im ks-bau-Antrag pruefen und ks-einordnung setzen")
+    sp.add_argument("nr", help="Issue-Nummer")
+    sp.add_argument("--pr", required=True, help="ks-bau-Antragsnummer")
+    sp.add_argument("--ordner", help="ks-bau-Ordner am Antrags-Kopf; sonst <Basis>/<nr>")
+    sp.add_argument("--worktrees-dir", help="Basisordner der Ticket-Ordner")
+    sp.set_defaults(fn=cmd_einordnung)
     sp = sub.add_parser("pruefung", help="Pruef-Kommentar am Ticket: Fingerabdruck zeigen, schreiben, nachtragen")
     sp.add_argument("--worktrees-dir", help="Basisordner der Ticket-Ordner")
     sp.add_argument("nr", help="Issue-Nummer")
