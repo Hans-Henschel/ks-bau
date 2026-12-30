@@ -88,23 +88,6 @@ def main():
             )
             return _sperren(reason)
         hinweise = []
-        lower = command.lower()
-        if "git" in lower and any(verb in lower for verb in (
-            "reset", "clean", "checkout", "switch", "restore", "worktree",
-        )):
-            try:
-                from checks.git_verwerfen import verwerfen_grund
-                reason = verwerfen_grund(
-                    command, data.get("cwd"),
-                    "powershell" if data["tool_name"] == "PowerShell" else "bash",
-                )
-                if reason:
-                    return _sperren(reason)
-            except Exception:  # noqa: BLE001 - Systemgrenze: jeder Zusatzkern-Ausfall muss laut durchlaufen.
-                hinweise.append(
-                    "Verwerfen-Pruefung ausgefallen: Verlust ungesicherter Arbeit blieb "
-                    "ungeprueft, Aktion laeuft durch. Waechter reparieren."
-                )
         try:
             if _beendet_nach_namen is None:
                 raise ImportError("Prozess-Ende-Kern nicht ladbar")
@@ -116,9 +99,26 @@ def main():
             )
             reason = None
         if reason:
-            if hinweise:
-                reason += "\n" + "\n".join(hinweise)
             return _sperren(reason)
+        lower = command.lower()
+        if "git" in lower and any(verb in lower for verb in (
+            "reset", "clean", "checkout", "switch", "restore", "worktree",
+        )):
+            try:
+                from checks.git_verwerfen import verwerfen_grund
+                reason = verwerfen_grund(
+                    command, data.get("cwd"),
+                    "powershell" if data["tool_name"] == "PowerShell" else "bash",
+                )
+                if reason:
+                    if hinweise:
+                        reason += "\n" + "\n".join(hinweise)
+                    return _sperren(reason)
+            except Exception:  # noqa: BLE001 - Systemgrenze: jeder Zusatzkern-Ausfall muss laut durchlaufen.
+                hinweise.append(
+                    "Verwerfen-Pruefung ausgefallen: Verlust ungesicherter Arbeit blieb "
+                    "ungeprueft, Aktion laeuft durch. Waechter reparieren."
+                )
         if hinweise:
             text = "\n".join(hinweise)
             sys.stdout.write(json.dumps({"systemMessage": text, "hookSpecificOutput": {

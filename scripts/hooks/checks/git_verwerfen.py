@@ -35,6 +35,9 @@ Leere clean-Ordner sind kein Verlust; Ausschluss-Muster bleiben unveraendert.
 PS-Blockkommentare und Komma-Listen; Config-Umgebung sperrt die Pruefung nur
 bei core.worktree/core.excludesfile. Ohne explizites Ziel gilt weiter HEAD.
 Aufwand linear in Dateipfaden/Komponenten, kein Datei-Kreuzprodukt.
+Runde 8: Fehlende restore-Quelle wie fehlendes reset-Ziel; woertliches $ bleibt
+Pfadzeichen. cd gilt innerhalb eines Kontrollblocks, nach dessen Ende nicht mehr.
+PowerShell-Funktionen mit optionaler Parameterliste bleiben Definitionen.
 Nur lesende Git-Aufrufe, GIT_OPTIONAL_LOCKS=0. Shell-Text wird nie ausgefuehrt.
 Grenzen: keine Variablen-Aufloesung, Aliase, Skripte oder rm; Tiefe wie craft (4).
 cd in noch nicht vorhandene Ordner bleibt unbestimmbar (z.B. nach git clone).
@@ -136,7 +139,7 @@ TREE_CONFIG = frozenset({"core.worktree", "core.excludesfile"})
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")  # {a,b} and {1..3}, not stash@{0}.
 # Stand-ins for a backtick and `$(` that quoting makes plain text, so they aren't taken for commands. They are put back
 # when that text is itself run by a shell (`bash -c '...'`), which does run them.
-TICK_MARK, PAREN_MARK, TILDE_MARK = "", "", ""
+TICK_MARK, PAREN_MARK, TILDE_MARK, DOLLAR_MARK = "", "", "", "\ue006"
 QUOTED_GLOBS = str.maketrans("*?[", "\ue003\ue004\ue005")
 PLAIN_GLOBS = str.maketrans("\ue003\ue004\ue005", "*?[")
 @dataclass
@@ -185,8 +188,10 @@ def shell_region(command: str, i: int = 0, closing: str = "", shell: str = "bash
             elif following in "*?[":
                 out.append(following.translate(QUOTED_GLOBS))
             elif command.startswith("$(", i + 1):
-                out.append("$" + PAREN_MARK)
+                out.append(DOLLAR_MARK + PAREN_MARK)
                 i += 1
+            elif following == "$":
+                out.append(DOLLAR_MARK)
             else:
                 out.append(command[i:i + 2])
             i += 2
@@ -343,12 +348,12 @@ def word_start(text: str, i: int) -> bool:
 
 def as_text(text: str) -> str:
     """Marks the backticks and `$(` in quoted text, so they aren't taken for commands."""
-    return text.replace("`", TICK_MARK).replace("$(", "$" + PAREN_MARK).replace("~", TILDE_MARK).translate(QUOTED_GLOBS)
+    return text.replace("`", TICK_MARK).replace("$(", "$" + PAREN_MARK).replace("$", DOLLAR_MARK).replace("~", TILDE_MARK).translate(QUOTED_GLOBS)
 
 
 def as_shell_text(text: str) -> str:
     """Text a shell is about to run: what quoting marked as text in it is live again."""
-    return text.replace(TICK_MARK, "`").replace("$" + PAREN_MARK, "$(").replace(PAREN_MARK, "(").replace(TILDE_MARK, "~").translate(PLAIN_GLOBS)
+    return text.replace(DOLLAR_MARK, "$").replace(TICK_MARK, "`").replace("$" + PAREN_MARK, "$(").replace(PAREN_MARK, "(").replace(TILDE_MARK, "~").translate(PLAIN_GLOBS)
 
 
 def tokenize(command: str, shell: str = "bash") -> list[str]:
@@ -450,6 +455,8 @@ def parse(tokens: Sequence[str]) -> Iterator[tuple[str, Segment | None]]:
         # Definitions are data, not immediately executed groups. Calls remain
         # outside the literal-command contract, like aliases/scripts.
         start = i + 2 if tokens[i].lower() == "function" else i + 1
+        if tokens[i].lower() == "function" and start < len(tokens) and tokens[start].startswith("$("):
+            start += 1  # PowerShell's optional parameter word: function Go ($p) { ... }
         if tokens[start:start + 2] == ["(", ")"]:
             start += 2
         is_function = tokens[i].lower() == "function" or start == i + 3
@@ -1024,7 +1031,9 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
     stack = []
     prev: str | None = None
     blocks = 0
+    changed_blocks: set[int] = set()
     groups: list[bool] = []
+    changed_groups: set[int] = set()
     last_cd = False
     before_cd = cwd
     # Right side of cd || runs at the old location; the following list uses X.
@@ -1043,17 +1052,21 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
             echoed = None
         if kind == "open":
             stack.append((here, resume, before_cd, git_env.copy(), prev, blocks, ps_control, list(groups),
-                          directory_stack.copy(), previous_dir))
+                          directory_stack.copy(), previous_dir, changed_blocks.copy(), changed_groups.copy()))
             resume, prev = None, None
             before_cd = here
         elif kind == "close":
             if stack:
                 (here, resume, before_cd, git_env, prev, blocks, ps_control, groups,
-                 directory_stack, previous_dir) = stack.pop()
+                 directory_stack, previous_dir, changed_blocks, changed_groups) = stack.pop()
         elif kind == "open-group":
             groups.append(prev in ("and", "or", "pipe") or blocks > 0 or ps_control)
             ps_control = False
         elif kind == "close-group":
+            if len(groups) in changed_groups:
+                here, previous_dir = None, None
+                directory_stack.clear()
+                changed_groups.discard(len(groups))
             if groups:
                 groups.pop()
             if resume is not None and len(groups) == resume[1]:
@@ -1082,7 +1095,12 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
             else:
                 first = next((w for w in segment.argv if w not in ("do", "then", "else", "!")), "")
                 blocks += first in ("if", "while", "until", "for", "case", "select")
-                blocks = max(0, blocks - (first in ("fi", "done", "esac")))
+                if first in ("fi", "done", "esac"):
+                    if blocks in changed_blocks:
+                        here, previous_dir = None, None
+                        directory_stack.clear()
+                        changed_blocks.discard(blocks)
+                    blocks = max(0, blocks - 1)
             raw = segment.argv
             if shell == "powershell" and len(raw) >= 3 and re.fullmatch(r"\$\w+", raw[0]) and raw[1] == "=":
                 raw = raw[2:]
@@ -1110,7 +1128,11 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                 if name in ("pushd", "push-location"):
                     directory_stack.append(before_cd)
                 previous_dir = before_cd
-                if prev in ("or", "pipe") or segment.piped_in or blocks or ps_control or any(groups):
+                # A literal cd determines subsequent commands IN this block;
+                # only leaving a conditional/loop makes the location unknown.
+                changed_blocks.update(range(1, blocks + 1))
+                changed_groups.update(i + 1 for i, conditional in enumerate(groups) if conditional)
+                if prev in ("or", "pipe") or segment.piped_in or ps_control or first in ("if", "while", "until", "for", "case", "select"):
                     here = None
                     previous_dir = None
                     directory_stack.clear()
@@ -1119,7 +1141,9 @@ def classify(command: str, cwd: str | None, shell: str = "bash", depth: int = 0)
                 before_cd = here
                 here = directory_stack.pop() if directory_stack else None
                 previous_dir = before_cd
-                if prev in ("or", "pipe") or segment.piped_in or blocks or ps_control or any(groups):
+                changed_blocks.update(range(1, blocks + 1))
+                changed_groups.update(i + 1 for i, conditional in enumerate(groups) if conditional)
+                if prev in ("or", "pipe") or segment.piped_in or ps_control or first in ("if", "while", "until", "for", "case", "select"):
                     here = None
                     directory_stack.clear()
                 last_cd = True
@@ -1218,7 +1242,7 @@ def run_git(cwd: str, *args: str) -> str | None:
 
 def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_files: bool = False, source: str | None = None, recurse: bool = False, overlay: bool = False) -> dict[str, int]:
     submodules = "--ignore-submodules=" + ("none" if recurse or all_files else "dirty" if index else "all")
-    args = ["status", "--porcelain=v1", "-z", submodules, "--untracked-files=all" if all_files else "--untracked-files=no"]
+    args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", submodules, "--untracked-files=all" if all_files else "--untracked-files=no"]
     if all_files:
         args.append("--ignored")
     if paths:
@@ -1255,7 +1279,7 @@ def status_counts(cwd: str, paths: Sequence[str] = (), index: bool = True, all_f
             # --name-only can report stale stat entries without comparing content
             # when auto-refresh is off. --numstat computes real differences, still
             # without refreshing the index or running external diff/textconv.
-            result = run_git(cwd, "diff", *flags, *(["--cached"] if cached else []), source, "--", *paths)
+            result = run_git(cwd, "--no-optional-locks", "diff", *flags, *(["--cached"] if cached else []), source, "--", *paths)
             if result is None:
                 raise RuntimeError("git konnte Arbeitsstand/Vormerkung nicht mit Quelle vergleichen")
             names: set[str] = set()
@@ -1436,7 +1460,7 @@ def at_stake(risk: Risk) -> tuple[str, str] | None:
                     risk.target = matches[0]
                 elif not risk.target_may_appear:
                     return None
-            elif risk.sub in ("reset", "switch", "checkout") and not risk.paths and not risk.target_may_appear:
+            elif (risk.sub == "restore" or risk.sub in ("reset", "switch", "checkout") and not risk.paths) and not risk.target_may_appear:
                 return None
     if risk.sub == "clean":
         listing = run_git(cwd, *risk.dry_run)

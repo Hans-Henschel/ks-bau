@@ -607,7 +607,9 @@ def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path, git_abfragen_einmal
         ("git checkout f sub/s", "geaendert", "repo", True),
         # V7/Q2: ein alleinstehender Reset auf ein fehlendes Ziel bricht ohne Verlust ab.
         ("git reset --hard absent-ref", "geaendert", "repo", False),
-        ("git restore --source=absent-ref .", "geaendert", "repo", True),
+        # S2/V7: Git bricht ohne gueltige Quelle verlustfrei ab; ein Fern-Zweig
+        # wird von restore nicht wie von checkout/switch erraten.
+        ("git restore --source=absent-ref .", "geaendert", "repo", False),
         ("git checkout -f absent-ref", "geaendert", "repo", True),
         ("git restore --sta f", "vorgemerkt", "repo", False),
         ("git restore --sou=HEAD f", "vorgemerkt", "repo", False),
@@ -720,7 +722,8 @@ def test_verwerfen_ausfall_laut_und_andere_sperren_bleiben(tmp_path, verwerfen_r
     repo = str(verwerfen_repos["geaendert"][0])
     original = core.git_result
     def status_failure(cwd, *args):
-        if args[0] == "status":
+        # S1: sichtbare Nur-Lese-Option steht jetzt vor dem Verb.
+        if args[:2] == ("--no-optional-locks", "status"):
             return subprocess.CompletedProcess(args, 1, "", "test")
         return original(cwd, *args)
     monkeypatch.setattr(core, "git_result", status_failure)
@@ -1494,3 +1497,114 @@ def test_verwerfen_audit5_genau(verwerfen_repos, tmp_path, git_abfragen_einmal):
             failures.append((command, folder.name, shell, expected, reason))
     assert _abdruck([repo, ambiguous]) == before
     assert failures == [], failures
+
+
+def test_verwerfen_audit6_reste(verwerfen_repos, tmp_path, git_abfragen_einmal):
+    # Verify RED S2/S4/S5: fehlende Quelle, cd im Block, woertliches $, PS-Definition.
+    # Naechste: audit5_genau/ordner testen weder restore-Quelle noch diese Block-/Pfadformen.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    dirty = verwerfen_repos["geaendert"][0]
+    clean = verwerfen_repos["sauber"][0]
+    cases = []
+    for shell in ("bash", "powershell"):
+        for prefix, expected in (("", False), ("echo ok; ", False), ("git fetch; ", True), ("helper; ", True)):
+            cases.append((prefix + "git restore --source=no-remote-ref .", dirty, shell, expected))
+        cases.append(("git restore --source=$H .", dirty, shell, True))
+    for outer, inner, expected in ((clean, dirty, True), (dirty, clean, False)):
+        path = inner.as_posix()
+        for template in (
+            "if true; then cd '{p}' && git reset --hard; fi",
+            "for x in one; do cd '{p}'; git reset --hard; done",
+            "while true; do cd '{p}'; git reset --hard; done",
+            "if true; then if true; then cd '{p}'; git reset --hard; fi; fi",
+        ):
+            cases.append((template.format(p=path), outer, "bash", expected))
+        for template in (
+            "if ($true) {{ cd '{p}'; git reset --hard }}",
+            "try {{ Set-Location '{p}'; git reset --hard }} catch {{ }}",
+            "foreach ($x in 1) {{ cd '{p}'; git reset --hard }}",
+        ):
+            cases.append((template.format(p=path), outer, "powershell", expected))
+        for template, shell in (
+            ("if true; then cd '{p}'; fi; git reset --hard", "bash"),
+            ("for x in one; do cd '{p}'; done; git reset --hard", "bash"),
+            ("while true; do cd '{p}'; done; git reset --hard", "bash"),
+            ("if ($true) {{ cd '{p}' }}; git reset --hard", "powershell"),
+            ("try {{ cd '{p}' }} catch {{ }}; git reset --hard", "powershell"),
+        ):
+            cases.append((template.format(p=path), outer, shell, False))
+    for outer, expected in ((dirty, True), (clean, False)):
+        cases += [
+            ("function Go ($p) { Set-Location $p }; git reset --hard", outer, "powershell", expected),
+            ("function Weg ($p) { git reset --hard }", outer, "powershell", False),
+        ]
+    literal = tmp_path / "literal-dollar"
+    shutil.copytree(clean, literal)
+    for name in ("src/$id.tsx", "a.py"):
+        _schreib(literal, name, "eins\n")
+    _git(literal, "add", ".")
+    _git(literal, "commit", "-qm", "literal paths")
+    for name in ("src/$id.tsx", "a.py"):
+        _schreib(literal, name, "ungesichert\n")
+    dollar_dir = tmp_path / "$repo"
+    shutil.copytree(dirty, dollar_dir)
+    for shell in ("bash", "powershell"):
+        cases += [("git restore 'src/$id.tsx' a.py", literal, shell, True),
+                  (f"cd '{dollar_dir.as_posix()}'; git reset --hard", clean, shell, True),
+                  ("git restore $paths a.py", literal, shell, False)]
+    cases += [(r"git restore src/\$id.tsx a.py", literal, "bash", True),
+              ('git restore "src/\\$id.tsx" a.py', literal, "bash", True),
+              ("git restore src/`$id.tsx a.py", literal, "powershell", True)]
+    before = _abdruck([literal, dollar_dir])
+    git_abfragen_einmal(literal)
+    git_abfragen_einmal(dollar_dir)
+    failures = []
+    for command, folder, shell, expected in cases:
+        reason = verwerfen_grund(command, str(folder), shell)
+        if bool(reason) != expected:
+            failures.append((command, folder.name, shell, expected, reason))
+    assert _abdruck([literal, dollar_dir]) == before
+    assert failures == [], failures
+
+
+def test_namens_beendigung_vor_git_pruefung(monkeypatch, capsys, tmp_path, verwerfen_repos):
+    # Verify RED S3: Git darf eine reine Text-Sperre nicht verzoegern/abschalten.
+    # Naechster: kern_laedt_nur_bei_verb prueft keinen Text-Sperrtreffer vor Git.
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    with patch.dict(sys.modules):
+        mod = runpy.run_path(str(root / "scripts/hooks/stash_block.py"))
+        original = builtins.__import__
+        calls = []
+        def importing(name, *args, **kwargs):
+            if name == "checks.git_verwerfen":
+                calls.append(name)
+                raise ImportError("test git failure")
+            return original(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, "__import__", importing)
+        def run(command, exitcode=2):
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+            assert mod["main"]() == exitcode
+            lines = capsys.readouterr().out.splitlines()
+            assert len(lines) == 1, lines
+            return json.loads(lines[0])
+        output = run("git clean -fdx; taskkill /IM python.exe /F")
+        assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert calls == [], "Git lief vor der reinen Text-Sperre"
+        monkeypatch.setitem(mod["main"].__globals__, "_beendet_nach_namen", None)
+        output = run("git clean -fdx", exitcode=0)
+        assert calls == ["checks.git_verwerfen"]
+        assert "Prozess-Ende-Pruefung ausgefallen" in output["systemMessage"]
+        assert "Verwerfen-Pruefung ausgefallen" in output["systemMessage"]
+        calls.clear()
+        output = run("git stash; taskkill /IM python.exe /F")
+        assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "StashGuard" in output["hookSpecificOutput"]["permissionDecisionReason"]
+        assert calls == []
+        monkeypatch.setattr(builtins, "__import__", original)
+        dirty = verwerfen_repos["geaendert"][0]
+        output = run(f"git -C '{dirty.as_posix()}' reset --hard")
+        reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "Verwerfen ungesicherter Arbeit" in reason
+        assert "Prozess-Ende-Pruefung ausgefallen" in reason
