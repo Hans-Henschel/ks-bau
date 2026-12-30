@@ -293,6 +293,7 @@ def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("fehler", [
     "leer_vor_gueltig", "leer_vor_ungueltig", "ohne_pipe",
     "ueberschrift_stufe", "ueberschrift_vertippt", "ueberschrift_ersatz",
+    "ueberschrift_bindestrich", "ueberschrift_schraegstrich", "ueberschrift_punkt",
     "zweite_tabelle", "zeile_vor_kopf", "zeile_vor_leerem_kopf",
 ])
 def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, eingang):
@@ -316,6 +317,11 @@ def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, einga
     elif fehler == "ueberschrift_ersatz":
         # N9: ein gemeinsamer Wortanfang macht Ersatz nicht zu Tabelle E.
         text = text.replace("## Tabelle E", "## Tabelle Ersatz")
+    elif fehler in {"ueberschrift_bindestrich", "ueberschrift_schraegstrich", "ueberschrift_punkt"}:
+        # N12/N13: auch ein Wortende ersetzt nicht den vereinbarten Trenner.
+        zusatz = {"ueberschrift_bindestrich": "-anderes",
+                  "ueberschrift_schraegstrich": "/F", "ueberschrift_punkt": ".1"}[fehler]
+        text = text.replace("## Tabelle E", "## Tabelle E" + zusatz)
     elif fehler == "zweite_tabelle":
         text += ("\n## Andere Aufgaben\n\n"
                  "| basismodell | aufgabe | startet_als | beleg |\n"
@@ -360,12 +366,13 @@ def test_6084_unabhaengige_tabelle_ersatz_ist_erlaubt(monkeypatch, tmp_path, ein
     # Fehler vorab: blosse Praefix-Suche wertet den unabhaengigen Abschnitt als zweites E.
     # Naechster: test_6084_uebergangene_zeile_ist_fehler prueft einen Aufgaben-Kopf
     # unter falscher Ueberschrift, nicht einen fremden Abschnitt ohne diesen Kopf.
-    # Rueckverfolgung: N9: unabhaengiger Abschnitt Tabelle Ersatz ohne Aufgaben-Kopf ist kein Fehler.
+    # Rueckverfolgung: N9/N13: Tabelle Ersatz und E-Archiv ohne Aufgaben-Kopf sind kein Fehler.
     ziel = "agy/gemini-4-neon-low"
     text = _mit_tabelle_e(
         KARTE.read_text(encoding="utf-8"),
         [f"| Gemini 4 Neon | pruefung | {ziel} | Test #6084 |"])
     text += "\n## Tabelle Ersatz\n\n| zweck | hinweis |\n|---|---|\n| Test | unabhaengig |\n"
+    text += "\n## Tabelle E-Archiv\n\n| zweck | hinweis |\n|---|---|\n| Test | unabhaengig |\n"
     mr, mk = _welt(monkeypatch, tmp_path, text)
     if eingang == "registry":
         assert mr.startname("gemini-4-neon", aufgabe="pruefung") == ziel
