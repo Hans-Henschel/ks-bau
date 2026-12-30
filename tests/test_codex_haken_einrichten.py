@@ -80,6 +80,7 @@ def _lauf(datei, *argumente, hauptordner=None, fremd=None):
     env["KS_CODEX_HAUPTORDNER"] = str(ordner)
     # Fremd-Ablage der Attrappe: --schreiben vergleicht den Hauptordner mit `<Ablage>/ks-bau/_haupt`.
     env["KS_FREMD_ABLAGE"] = str(fremd or ordner.parents[1])
+    env["KS_SYSTEM_ORT"] = str(ordner)   # --schreiben verlangt die Variable (vorhandener Ordner)
     return subprocess.run([sys.executable, str(SKRIPT), "--datei", str(datei), *argumente],
                           capture_output=True, timeout=60, creationflags=FLAGS, env=env)
 
@@ -354,6 +355,7 @@ def _welt(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(_hauptordner(tmp_path)))
     monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
     modul = _modul()
     assert modul.codex_dateien()[0][0] == heim / ".codex" / "hooks.json"   # Riegel vor jedem Schreiben
     return modul, heim / ".codex", appdata / "orca"
@@ -588,18 +590,48 @@ def test_fehlgeschlagenes_schreiben_nennt_sicherung_und_stellt_zurueck(tmp_path,
         assert "kennung-4711" not in err
 
 
-def test_werkzeug_klon_auch_ohne_ortsvariable(tmp_path, monkeypatch):
+# Ersetzt `test_werkzeug_klon_auch_ohne_ortsvariable` (T6109 E1 Runde 4): ohne `KS_SYSTEM_ORT` findet
+# `codex_user_einstieg.py` den Hauptordner nicht, die eingetragenen Haken taeten dort nichts.
+def test_schreiben_ohne_ortsvariable_bricht_ab(tmp_path, monkeypatch, capsys):
     haupt = tmp_path / "X"
     (haupt / ".git").mkdir(parents=True)
     klon = tmp_path / "X.fremd" / "ks-bau" / "_haupt"
     (klon / "scripts" / "hooks").mkdir(parents=True)
     (klon / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
-    for name in ("KS_SYSTEM_ORT", "KS_FREMD_ABLAGE"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    # Der Klon selbst ist bestimmbar: abbrechen darf allein die fehlende Variable.
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "X.fremd"))
     monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
     datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
     modul = _modul()
-    assert modul.main(["--datei", str(datei), "--schreiben"]) == 0
-    # Ein gesetzter Ort geht vor dem Nachbarn.
-    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "anderer_ort"))
+    assert modul.main(["--datei", str(datei)]) == 0                  # Trockenlauf bleibt erlaubt
     assert modul.main(["--datei", str(datei), "--schreiben"]) == 2
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+    assert "KS_SYSTEM_ORT" in capsys.readouterr().err
+
+
+def test_gesperrte_zieldatei_ist_nicht_fehlt(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    datei = _ordner(codex, hooks_json='{"hooks": {}}') / "hooks.json"
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    sperre = os.path.normcase(str(datei))
+    with monkeypatch.context() as m:
+        for name in ("stat", "lstat"):
+            def huelle(pfad, *a, _echt=getattr(os, name), **kw):
+                if os.path.normcase(str(pfad)) == sperre:
+                    raise PermissionError(13, "gesperrt", str(pfad))
+                return _echt(pfad, *a, **kw)
+            m.setattr(os, name, huelle)
+        # `lexists()` verschluckt jede Sperre (unter Windows zum Teil nativ, an `os.lstat` vorbei).
+        echt_lexists = os.path.lexists
+        m.setattr(os.path, "lexists",
+                  lambda p: os.path.normcase(str(p)) != sperre and echt_lexists(p))
+        assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == '{"hooks": {}}'
+    assert not list(codex.glob("*sicherung*"))
+    assert (konto / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert "nicht lesbar" in aus.err and "PermissionError" in aus.err
+    assert "(fehlt)" not in aus.out.split("Orca-Profil")[0]

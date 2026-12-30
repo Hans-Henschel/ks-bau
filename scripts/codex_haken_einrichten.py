@@ -31,8 +31,9 @@ REGELN DIESES SKRIPTS:
     danach, kommt der alte Inhalt aus der Sicherung zurueck.
   - Steht schon alles richtig: nichts schreiben, keine Sicherung.
   - `--schreiben` nur, wenn der Hauptordner der Werkzeug-Klon ist (`KLON_PAAR`), sonst Exit 2 mit
-    dem richtigen Aufruf; der Trockenlauf laeuft ueberall. Ohne `KS_SYSTEM_ORT` gilt `<X>` neben
-    `<X>.fremd/ks-bau/_haupt` als Hauptordner.
+    dem richtigen Aufruf; der Trockenlauf laeuft ueberall.
+  - `--schreiben` bricht mit Exit 2 ab, wenn `KS_SYSTEM_ORT` nicht gesetzt ist: ohne die Variable
+    findet der Einstieg den Hauptordner nicht, die Haken taeten dort nichts.
   - `--schreiben` bricht ebenfalls mit Exit 2 ab, wenn `<Hauptordner>/scripts/hooks/codex_user_einstieg.py`
     fehlt: die Eintraege wuerden sonst in jeder Codex-Sitzung mit `python`-Exit 2 enden. Der
     Trockenlauf nennt das als Warnung.
@@ -270,31 +271,11 @@ def codex_dateien(env=None, gesperrt=None):
     return dateien
 
 
-def _haupt_neben_klon(repo):
-    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None."""
-    from scripts.hooks.codex_user_einstieg import KLON_PAAR
-    repo = Path(repo).resolve()
-    if len(repo.parents) < 2 or tuple(t.casefold() for t in repo.parts[-2:]) != KLON_PAAR:
-        return None
-    ablage = repo.parents[1]
-    if not ablage.name.casefold().endswith(".fremd") or len(ablage.name) == len(".fremd"):
-        return None
-    haupt = ablage.with_name(ablage.name[:-len(".fremd")])
-    return haupt if haupt.is_dir() and (haupt / ".git").exists() else None
-
-
-def _werkzeug_klon(repo):
-    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist.
-
-    `repo` ist der eigene Hauptordner: ohne gesetzten Ort leitet `wurzeln` aus dem Werkzeug-Klon
-    selbst falsch ab, dann gilt der Nachbar `<X>` seiner Fremd-Ablage."""
+def _werkzeug_klon():
+    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist."""
     try:
         from scripts import wurzeln
         from scripts.hooks.codex_user_einstieg import KLON_PAAR
-        if not (os.environ.get("KS_SYSTEM_ORT") or os.environ.get("KS_FREMD_ABLAGE")):
-            haupt = _haupt_neben_klon(repo)
-            if haupt is not None:
-                return Path(str(haupt) + ".fremd").joinpath(*KLON_PAAR)
         return Path(wurzeln.systemorte().fremd_ordner).joinpath(*KLON_PAAR)
     except Exception:  # jede Ursache heisst: Ort unbekannt, --schreiben bricht ab
         return None
@@ -331,7 +312,15 @@ def _form_ok(hooks):
 def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
     """Eine Zieldatei; Exit-Code 0 oder 2. Bei gesetzter `gattung` nennt keine Zeile den Pfad."""
     name = "%s (%s)" % (gattung, pfad.name) if gattung else str(pfad)
-    fehlt = not os.path.lexists(pfad)
+    # Nicht `lexists()`: das meldet bei jedem Zugriffsfehler "fehlt".
+    try:
+        os.lstat(pfad)
+        fehlt = False
+    except (FileNotFoundError, NotADirectoryError):
+        fehlt = True
+    except OSError as fehler:
+        sys.stderr.write("Abbruch: Datei nicht lesbar: %s (%s)\n" % (name, type(fehler).__name__))
+        return 2
     alt, daten = "", {}
     try:
         if not fehlt:
@@ -438,7 +427,11 @@ def main(argv=None):
         sys.stderr.write("Abbruch: Hauptordner nicht bestimmbar (git rev-parse --git-common-dir)\n")
         return 2
     if args.schreiben:
-        klon = _werkzeug_klon(ordner)
+        if not os.environ.get("KS_SYSTEM_ORT", "").strip():
+            sys.stderr.write("Abbruch: KS_SYSTEM_ORT ist nicht gesetzt (nichts geschrieben)\n"
+                             "Ohne diese Variable finden die Haken den Hauptordner nicht.\n")
+            return 2
+        klon = _werkzeug_klon()
         if klon is None or not _gleicher_ordner(ordner, klon):
             grund = ("Ort des Werkzeug-Klons nicht bestimmbar" if klon is None
                      else "%s ist nicht der Werkzeug-Klon" % ordner)
