@@ -865,7 +865,7 @@ def sammeln(root, befehle=None, register=None, werkstatt=None):
     root = Path(root).resolve()
     befehle = befehle if befehle is not None else Befehle(root)
     register = register if register is not None else Register()
-    # Werkzeug-Ort (`root`) und Auftrags-Ort; die Quellen-Zuordnung liegt nur am Auftrags-Ort.
+    # Werkzeug-Ort (`root`) und Auftrags-Ort; Quellen-Zuordnung aus Werkstatt bzw. Auftrags-Ort.
     import worker_tafel
     auftrag = Path(worker_tafel.auftrag_ort_statt(root)).resolve()
     weitere = [o for o in _orte(root, [auftrag]) if o != root]
@@ -873,7 +873,7 @@ def sammeln(root, befehle=None, register=None, werkstatt=None):
     quellenort = Path(werkstatt).resolve() if werkstatt is not None else auftrag
     p = quellenort / "docs/worker/programm_quellen.json"
     if quellenort != root and not p.is_file():
-        raise FileNotFoundError("Quellen-Zuordnung fehlt am Auftrags-Ort: %s" % p)
+        raise FileNotFoundError("Quellen-Zuordnung fehlt in Werkstatt bzw. Auftrags-Ort: %s" % p)
     raw = repo_text(quellenort, p, inv["warnungen"])
     zuordnung = json.loads(raw) if raw else {}
     quellen_aufloesen(inv, register, zuordnung)

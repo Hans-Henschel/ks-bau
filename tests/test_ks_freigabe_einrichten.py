@@ -102,6 +102,72 @@ def test_relative_quelle_und_python_gelten_ab_startordner(tmp_path, quelle, monk
         assert not (tmp_path / 'ziel').exists()
 
 
+# Naechster: test_relative_quelle_und_python_gelten_ab_startordner;
+# der nutzt einen einzelnen Interpreter, nicht mehrere echte PATH-Treffer.
+def test_mehrere_python_im_pfad_nehmen_das_erste(tmp_path, quelle):
+    import os
+    import venv
+    from _ks_freigabe_hilfe import powershell, umgebung
+    venv.EnvBuilder(with_pip=False).create(tmp_path / 'python-erster')
+    erster = tmp_path / 'python-erster/Scripts/python.exe'
+    env = umgebung()
+    env['PATH'] = os.pathsep.join((str(erster.parent), str(Path(sys.executable).parent), env['PATH']))
+    r = powershell(['-File', str(REPO / 'scripts/freigabe/einrichten_freigabe.ps1'),
+                    '-Wurzel', str(tmp_path / 'ziel'), '-Quelle', str(quelle),
+                    '-PruefElement', str(element(tmp_path)), '-Trockenlauf', '-Python', 'python'], env=env)
+    assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+    bot = next(z for z in r.stdout.decode(errors='replace').splitlines() if 'KS-Review-Bot alle 15 Minuten' in z)
+    assert str(erster) in bot
+    assert str(Path(sys.executable)) not in bot
+    assert not (tmp_path / 'ziel').exists()
+
+
+# Naechster: test_ohne_quelle_kommt_die_rolle_vom_auftragsort;
+# dessen Startordner enthaelt keinen fremden Standardbibliotheks-Namen.
+# V1: Echter PowerShell-/Python-Start ist hier die gepruefte Systemgrenze.
+def test_startordner_liefert_keinen_fremden_python_code(tmp_path, monkeypatch):
+    from _ks_freigabe_hilfe import powershell, umgebung
+    monkeypatch.chdir(tmp_path)
+    marker = tmp_path / 'fremd-gelaufen.txt'
+    (tmp_path / 'json.py').write_text(
+        'from pathlib import Path\nPath(' + repr(str(marker)) + ').write_text("fremd")\n'
+        'raise RuntimeError("FREMDER-STARTORDNER")\n', encoding='utf-8')
+    # Vollstaendige Skript-Abhaengigkeiten explizit wie in Beispiel 3, aber
+    # eigener Werte-Index: nur so wird KS_ABLAGE_ORDNER wirklich gelesen.
+    import os
+    neben = quell_doppel(tmp_path)
+    for datei in (REPO / 'scripts/freigabe').iterdir():
+        if datei.is_file():
+            shutil.copyfile(datei, neben / 'scripts/freigabe' / datei.name)
+    shutil.copyfile(REPO / 'scripts/worker_werte.py', neben / 'scripts/worker_werte.py')
+    shutil.copyfile(REPO / 'scripts/absender_vormerkung.py', neben / 'scripts/absender_vormerkung.py')
+    (neben / 'config').mkdir(exist_ok=True)
+    (neben / 'config/worker_werte.json').write_text(json.dumps({
+        'version': 1, 'werte': {'PROBE_NAME': {'zweck': 'Kunstwert', 'vorgabe': None}}}), encoding='utf-8')
+    ablage = tmp_path / 'ablage'
+    ablage.mkdir()
+    (ablage / 'worker_werte_rechner.json').write_text(json.dumps({
+        'version': 1, 'werte': {'PROBE_NAME': 'Erika Beispiel'}}), encoding='utf-8')
+    rolle = 'docs/worker/bots/ks-review.SOUL.md'
+    for variable in ('REPO_ROOT', 'KS_AUFTRAG_ORT'):
+        werkstatt = tmp_path / variable
+        (werkstatt / rolle).parent.mkdir(parents=True)
+        (werkstatt / rolle).write_text('Rolle @@{PROBE_NAME}', encoding='utf-8')
+        env = umgebung()
+        for name in ('REPO_ROOT', 'KS_AUFTRAG_ORT', 'KS_SYSTEM_ORT'):
+            env.pop(name, None)
+        env[variable] = str(werkstatt)
+        env['KS_ABLAGE_ORDNER'] = str(ablage)
+        env['PYTHONPATH'] = os.pathsep.join((str(REPO / 'scripts'), str(REPO)))
+        r = powershell(['-File', str(neben / 'scripts/freigabe/einrichten_freigabe.ps1'),
+                        '-Wurzel', str(tmp_path / 'ziel'), '-PruefElement', str(element(tmp_path)),
+                        '-Trockenlauf', '-Python', sys.executable], env=env)
+        assert not marker.exists(), (r.stdout + r.stderr).decode(errors='replace')
+        assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+        assert str(werkstatt / rolle) in r.stdout.decode(errors='replace')
+        assert not (tmp_path / 'ziel').exists()
+
+
 def acl(tmp_path, zusatz='', besitzer='S-1-5-18', bereich='freigaben'):
     writers = ['S-1-5-18', 'S-1-5-21-999'] if bereich != 'bot' else ['S-1-5-18', 'S-1-5-32-544']
     entries = ','.join("@{sid=%s;rechte='Modify';typ='Allow'}" % ps(x) for x in writers)

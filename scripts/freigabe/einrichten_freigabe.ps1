@@ -154,11 +154,12 @@ try {
     if ($PruefElement -and $echt) { throw 'Testparameter an echter Wurzel abgelehnt' }
     if ($PruefElement) { . $PruefElement }
     # PS 5.1 does not reliably bind PSScriptRoot in parameter default expressions.
+    if ($Quelle) { $Quelle = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Quelle) }
     $RollenWurzel = $Quelle
     if (-not $Quelle) { $Quelle = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
     if (-not $Python) { $Python = 'python' }
     if ($Python -notmatch '[/\\:]') {
-        $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+        $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     } else {
         $Python = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Python)
     }
@@ -175,8 +176,11 @@ try {
     }
     # Resolve ONLY the role via the common workshop selector, never via $Quelle by default.
     # Relative -Quelle and -Python keep their meaning from the caller's start directory.
+    # -P excludes Python's implicit start/script directory (Python >= 3.11).
+    # Unlike -I it preserves explicit PYTHONPATH dependencies of partial code copies.
+    # The required scripts directory is inserted explicitly by both entry points.
     if (-not $RollenWurzel) {
-        $rootJson = & $Python -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
+        $rootJson = & $Python -P -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
         if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
         $RollenWurzel = $rootJson | ConvertFrom-Json
     }
@@ -184,7 +188,7 @@ try {
     if (-not [IO.File]::Exists($RollenQuelle)) { throw ('Quelle fehlt: ' + $RollenQuelle + ' - B3 (#4980) noch nicht gelandet?') }
     $rollenTemp = Join-Path ([IO.Path]::GetTempPath()) ('ks-rolle-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        & $Python (Join-Path (Split-Path $PSScriptRoot -Parent) 'worker_werte.py') ausgeben bots/ks-review.SOUL.md --wurzel $RollenWurzel --ziel $rollenTemp
+        & $Python -P (Join-Path (Split-Path $PSScriptRoot -Parent) 'worker_werte.py') ausgeben bots/ks-review.SOUL.md --wurzel $RollenWurzel --ziel $rollenTemp
         if ($LASTEXITCODE -ne 0) { throw 'Rollen-Text nicht fertig; nichts eingerichtet' }
         $RollenBytes = [IO.File]::ReadAllBytes($rollenTemp)
     } finally { if ([IO.File]::Exists($rollenTemp)) { [IO.File]::Delete($rollenTemp) } }
