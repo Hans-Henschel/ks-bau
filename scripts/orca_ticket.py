@@ -4962,15 +4962,18 @@ def fern_ruhen_vor_ort(naht, nr, wort, ort, *, ordnerlos_erlaubt=False):
 def fern_ruhen(naht, args):
     nr, ort = str(args.ticket), ort_name(args.rechner)
 
-    def lauf(erlaubt, *, alt=False):
+    def lauf(erlaubt, *, repo=None):
         aufruf = (f"fern_ruhen_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, {ort!r}, "
                   f"ordnerlos_erlaubt={erlaubt!r})")
-        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen", alt=alt)
+        return fern_lauf(naht, args.rechner, nr, (fern_ruhen_vor_ort,), aufruf, ort, befehl="ruhen", repo=repo)
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
         ordnerlos_pruefen(naht, nr, "ruhen", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
-        return lauf(True, alt=_ordnerlos_weg(naht, nr) != "ks-bau")
+        weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)
+        if hinweis is not None:
+            print(hinweis, file=sys.stderr)
+        return lauf(True, repo="ks-bau" if weg == "ks-bau" else "kalter-stern")
 
 
 def ruhen(naht, args):
@@ -5270,6 +5273,16 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
     `ls-remote` scheitert, Vermerk widerspricht dem Fundort, nur ein Papier-Zweig ohne Vermerk und Marke) endet hier vor jeder Wirkung
     mit dem Handgriff-Text der Weg-Erkennung (Router-Entscheid A, wie `auf` und `ende`). Einzige Ausnahme ist der eindeutige Alt-Befund
     (`_weg_schon_alt`: Alt-Vermerk ohne `ks-bau:`-Paar bei unlesbarem Klon)."""
+    weg, hinweis = _ruhe_ordnerlos_weg(naht, nr)
+    if weg != "ks-bau" and _skript_weg(naht) == "ks-bau":
+        raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
+    if hinweis is not None:
+        print(hinweis, file=sys.stderr)
+    return weg == "ks-bau"
+
+
+def _ruhe_ordnerlos_weg(naht, nr):
+    """Gemeinsame lokale/ferne Weg-Wahl samt eindeutigem Alt-Vermerk bei unlesbarem Klon."""
     hinweis = None
     try:
         weg = _ordnerlos_weg(naht, nr)
@@ -5282,11 +5295,7 @@ def _ruhe_ks_bau_ordnerlos(naht, nr):
             weg = "alt"
         else:
             raise
-    if weg != "ks-bau" and _skript_weg(naht) == "ks-bau":
-        raise Abbruch(_alt_aufruf(naht, "ruhen", nr))
-    if hinweis is not None:
-        print(hinweis, file=sys.stderr)
-    return weg == "ks-bau"
+    return weg, hinweis
 
 
 def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
@@ -9036,7 +9045,8 @@ def fern_beenden(naht, args, handgriffe=None):
     def lauf(erlaubt):
         aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
                   f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r})")
-        return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen)
+        return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen,
+                         repo="ks-bau" if erlaubt else None)
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
@@ -9045,8 +9055,8 @@ def fern_beenden(naht, args, handgriffe=None):
 
 
 def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur_lesen=False,
-              mitgeschickt=(), vorfahr_pruefen=True, alt=False):
-    """Fern-Code aus ks-bau (Alt-Ordner/ordnerloser Alt-Weg: kalter-stern), inklusive Git-Nachlese.
+              mitgeschickt=(), vorfahr_pruefen=True, repo=None):
+    """Fern-Code nach Ordnerliste; eine Repo-Vorgabe zaehlt allein, auch bei verwaisten Eintraegen.
 
     Terminal-Schema und Lebenszeichen wie bei fern_starten.
 
@@ -9063,9 +9073,7 @@ def fern_lauf(naht, umgebung, nr, funktionen, aufruf, ort, *, befehl="ende", nur
                 or not isinstance(daten["hostScope"].get("omittedHostIds"), list)
                 or not isinstance(daten.get("worktrees"), list)):
             raise Abbruch(f"{ort}-Worktree-Liste unvollstaendig; nichts geschlossen oder geraeumt")
-        klon, repo = fern_code_klon(naht, umgebung, nr, daten["worktrees"], alt=alt)
-        if alt:
-            print(f"HINWEIS: Ticket #{nr} am Rechner {umgebung}: ordnerloser Alt-Weg; Code aus kalter-stern ({klon})", file=sys.stderr)
+        klon, repo = fern_code_klon(naht, umgebung, nr, daten["worktrees"], repo=repo)
     except Abbruch as exc:
         raise Abbruch(f"{exc}\nErsatz: am {ort} Orca-Verbindung und Repo-Anmeldung pruefen; "
                       "keinen Code-Klon raten; vor Terminal-Anlage, nichts geaendert") from exc
@@ -9386,11 +9394,12 @@ KS_KENNUNG = "github.com/Hans-Henschel/kalter-stern"
 KS_BAU_KENNUNG = "github.com/Hans-Henschel/ks-bau"
 
 
-def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, alt=False):
+def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=False):
     """#6080: Code aus ks-bau; fuer belegte Alt-Tickets zaehlt jedes Dach.
 
-    worktrees=None ist nur beim Start erlaubt: dann entscheidet der Schalter,
-    und der Ziel-Code prueft selbst. Unbekannte oder gemischte Herkunft sperrt.
+    Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
+    Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
+    Unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     klon = klon or klon_pfad(naht, rechner)
     try:
@@ -9403,19 +9412,28 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, alt=False):
             if r["id"] in herkunft and herkunft[r["id"]] != kennung:
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
-        gefunden = {herkunft.get(e.get("repoId")) for e in (worktrees if worktrees is not None else [])
+        ordner = [e for e in (worktrees if worktrees is not None else [])
                     if isinstance(e.get("branch"), str)
                     and (ticket := TICKET_ZWEIG.fullmatch(e["branch"].removeprefix("refs/heads/")))
-                    and ticket[1] == str(nr) and e.get("hostId") == "local"
+                    and ticket[1] == str(nr)
                     and re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
-                                     e["path"].replace("\\", "/").rstrip("/"))}
+                                     e["path"].replace("\\", "/").rstrip("/"))]
+        if any(e.get("hostId") != "local" for e in ordner):
+            raise ValueError("Ticket-Ordner ohne lokalen Host-Beleg")
+        gefunden = {herkunft.get(e.get("repoId")) for e in ordner}
         if not gefunden.issubset({KS_KENNUNG, KS_BAU_KENNUNG}) or len(gefunden) > 1:
             raise ValueError("Ticket-Herkunft unbekannt oder aus beiden Repos")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Abbruch(f"Code-Klon: Herkunft am Rechner {rechner} nicht belegbar: {exc}; nichts geaendert") from exc
-    if KS_KENNUNG in gefunden:
-        print(f"HINWEIS: Ticket #{nr} am Rechner {rechner} liegt in kalter-stern; Code aus {klon}", file=sys.stderr)
-    if alt or KS_KENNUNG in gefunden:
+    if start:
+        repo = "kalter-stern" if fern_weg_wert() == "alt" else None
+        if not ordner and worktrees is not None and repo is None and nr is not None:
+            try:
+                repo = "kalter-stern" if weg_erkennen(naht, nr) == "alt" else None
+            except Abbruch:
+                pass  # Nur Start: der Ziel-Code prueft den am Aufrufer unbestimmbaren Weg selbst.
+    if repo == "kalter-stern" or (repo is None and KS_KENNUNG in gefunden):
+        print(f"HINWEIS: Ticket #{nr} am Rechner {rechner}: Code aus kalter-stern ({klon})", file=sys.stderr)
         return klon, "kalter-stern"
     return klon_pfad(naht, rechner, KS_BAU_KENNUNG, repos), "ks-bau"
 
@@ -10136,7 +10154,7 @@ def fern_rolle_lesen(naht, nr, umgebung):
 
 
 def fern_starten(naht, args, sitzung, rolle, klon=None):
-    """Koordinator: Code aus ks-bau, bei Schalter alt oder Alt-Ordner aus kalter-stern.
+    """Koordinator: Code aus ks-bau, bei Schalter/Ordner/erkanntem Weg alt aus kalter-stern.
 
     Das Ordner-Dach und Einhaengen behalten den kalter-stern-Klon. Am Ziel werden
     erst Dateien angelegt, dann die Sitzung als Chat gestartet (`agent launch`).
@@ -10169,7 +10187,7 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     ziel_liste = suche.liste(umgebung)
     code_klon, _ = fern_code_klon(naht, umgebung, args.nr,
                                   ziel_liste["worktrees"] if ziel_liste is not None else None,
-                                  klon=klon, alt=fern_weg_wert() == "alt")
+                                  klon=klon, start=True)
     bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
                                          for e in ziel_liste["worktrees"])
     planer_warnungen = planer_zuordnen(
@@ -10632,9 +10650,12 @@ def starten(naht, args):
                 grund = str(starter_fehler)
             suche = TicketOrdnerSuche(naht)
             ziel_liste = suche.liste(args.rechner)
-            code_klon, _ = fern_code_klon(naht, args.rechner, args.nr,
-                                          ziel_liste["worktrees"] if ziel_liste is not None else None,
-                                          klon=klon, alt=fern_weg_wert() == "alt")
+            try:
+                code_klon, _ = fern_code_klon(naht, args.rechner, args.nr,
+                                              ziel_liste["worktrees"] if ziel_liste is not None else None,
+                                              klon=klon, start=True)
+            except Abbruch as klon_fehler:
+                raise Abbruch(f"{exc}; nichts geaendert\nErsatz-Code-Klon nicht bestimmbar: {klon_fehler}") from exc
             ersatz = fern_ersatz(args.nr, sitzung, args.rolle, args.rechner, code_klon, starter_ticket)
             if starter_ticket is None:
                 ersatz = ("WARNUNG: Starter-Ticket nicht eingetragen "

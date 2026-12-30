@@ -3367,13 +3367,15 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     # Audit Runde 3: Ziel-Liste erkennt Bestand; bei Neuanlage entfaellt nur Eltern-show,
     # die genaue Reihenfolge und beide Kind-Belege um das Set bleiben geprueft.
     # E1 (#4029): Starter-Pruefung; GL-31: agent launch/rename/list statt worker-start.
-    # #6080: zusaetzliche Repo-Lesung vor der Anlage, alle bisherigen Wirkungen bleiben geprueft.
-    assert [c[:2] for c in alle] == [["agent", "installed"], ["agent", "list"], ["worktree", "list"],
-        ["worktree", "list"], ["repo", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
+    # V7 #6080: genaue Zahl der Repo-/Worktree-Listen ist kein Vertrag; Wirkungsfolge bleibt geprueft.
+    listen = (["worktree", "list"], ["repo", "list"])
+    assert [c[:2] for c in alle if c[:2] not in listen] == [["agent", "installed"], ["agent", "list"],
+        ["terminal", "create"], ["terminal", "read"], ["terminal", "read"], ["terminal", "read"],
         ["terminal", "read"], ["terminal", "close"], ["worktree", "show"], ["worktree", "set"],
         ["worktree", "show"], ["agent", "launch"], ["chat", "rename"], ["agent", "list"]]
-    assert alle[3] == ["worktree", "list", "--environment", "razer", "--json"]
-    calls = alle[5:]                                    # #6080: ab der Anlage, nach Repo-Lesung
+    anlage = next(i for i, c in enumerate(alle) if c[:2] == ["terminal", "create"])
+    assert ["worktree", "list", "--environment", "razer", "--json"] in alle[:anlage]
+    calls = alle[anlage:]
     create = calls[0]
     assert create[create.index("--environment") + 1] == "razer"
     assert create[create.index("--shell") + 1] == "powershell.exe"
@@ -3401,7 +3403,10 @@ def test_fern_start_agent_launch(fern_3202, monkeypatch, capsys, modus, state):
     assert liste[liste.index("--environment") + 1] == "razer"
     assert liste[liste.index("--worktree") + 1] == r"path:C:\ticket ordner\2700"
     out = capsys.readouterr()
-    assert "Sitzung: fern-1 · Host: razer" in out.out and "Ticket-Ordner:" in out.out and not out.err
+    assert "Sitzung: fern-1 · Host: razer" in out.out and "Ticket-Ordner:" in out.out
+    # V7 #6080: Alt-Code hat jetzt einen Pflicht-Hinweis; keine sonstigen stderr-Meldungen erlauben.
+    assert len(out.err.splitlines()) == 1
+    assert out.err.startswith("HINWEIS: ") and "Code aus kalter-stern" in out.err
     assert "Dispatch" not in out.out
     assert out.out.splitlines()[-1] == ('Folgeauftrag: orca agent send --environment razer '
                                         'orca_session_id:fern-1 "<Text>"')
