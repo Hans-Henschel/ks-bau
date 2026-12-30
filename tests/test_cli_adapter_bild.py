@@ -27,6 +27,8 @@ _FRAGE = "ECHTE-FRAGE-4711"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+from start_hilfe import verborgen_kwargs  # noqa: E402
+
 # Nur die Dateikoepfe zaehlen; der Rest ist Fuellung.
 _PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
 _JPEG = b"\xff\xd8\xff\xe0" + bytes(range(255, -1, -1))
@@ -54,7 +56,8 @@ def _adapter(tmp_path, extra, cli="claude", fake=_FAKE):
            "--lauf-rolle", "worker"] + list(extra)
     proc = subprocess.run(cmd, capture_output=True, env=env, cwd=str(_REPO),
                           stdin=subprocess.DEVNULL, timeout=120,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace",
+                          **verborgen_kwargs())
     eintraege = []
     if protokoll.exists():
         eintraege = [json.loads(z) for z in
