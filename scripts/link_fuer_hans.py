@@ -1056,14 +1056,15 @@ def dienst(args, befehl):
             os.remove(sperre)
     if befehl == "einrichten":
         skript = os.path.abspath(__file__)
-        profil = os.environ.get("USERPROFILE", "")
         def anzeigen(pfad):
-            if profil:
-                pfad = re.sub(re.escape(profil.rstrip("\\/")), lambda _: "%USERPROFILE%", pfad, flags=re.IGNORECASE)
-            for name in (os.environ.get("USERNAME", ""), os.environ.get("USERDOMAIN", "")):
-                if name:
-                    pfad = re.sub(re.escape(name), lambda _: "<Konto>", pfad, flags=re.IGNORECASE)
-            return pfad
+            profil = os.environ.get("USERPROFILE", "").rstrip("\\/")
+            namen = [n for n in (os.environ.get("USERNAME", ""), os.environ.get("USERDOMAIN", "")) if n]
+            muster = ([profil] if profil else []) + namen
+            if not muster:
+                return pfad
+            return re.sub("|".join(re.escape(n) for n in muster),
+                          lambda m: "%USERPROFILE%" if profil and m.group().lower() == profil.lower() else "<Konto>",
+                          pfad, flags=re.IGNORECASE)
         kommando = ["schtasks", "/Create", "/TN", AUTOSTART_NAME, "/XML", "<Datei>", "/F"]
         if not args.ja:
             info("Vorbereitet, NICHT ausgefuehrt (Anmeldung des eigenen Benutzers, ohne erhoehte Rechte): "
@@ -1094,12 +1095,27 @@ def dienst(args, befehl):
                 pfad = datei.name
                 datei.write(xml)
             kommando[5] = pfad
-            rc, _, _ = aufruf(kommando)
+            rc, stdout, stderr = aufruf(kommando)
+        except OSError as e:
+            text = str(e)
+            if pfad:
+                text = text.replace(pfad, "<Datei>")
+            raise Abbruch(1, "Zwischendatei: %s: %s" % (type(e).__name__, anzeigen(text))) from e
         finally:
             if pfad is not None:
-                os.remove(pfad)
+                for versuch in range(3):
+                    try:
+                        os.remove(pfad)
+                        break
+                    except OSError:
+                        if versuch < 2:
+                            time.sleep(0.2)
+                        else:
+                            info("Warnung: Zwischendatei im Temp-Ordner verblieben: %s" %
+                                 anzeigen(os.path.basename(pfad)))
         if rc != 0:
-            raise Abbruch(1, "schtasks scheitert (Exit %s); Aufgabe nicht eingerichtet." % rc)
+            grund = anzeigen((stderr + "\n" + stdout).replace(pfad, "<Datei>").strip())
+            raise Abbruch(1, "schtasks scheitert (Exit %s); Aufgabe nicht eingerichtet. %s" % (rc, grund))
         return "Autostart eingerichtet: %s" % AUTOSTART_NAME
     raise Abbruch(1, "dienst: start | status | stop | einrichten")
 

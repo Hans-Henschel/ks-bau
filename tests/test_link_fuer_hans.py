@@ -739,6 +739,77 @@ def test_rv10_dienst_einrichten_ersetzt_und_nennt_kein_konto(tmp_path, monkeypat
     assert root.find("t:Actions/t:Exec/t:Command", ns).text == sys.executable
 
 
+def test_rv10_dienst_einrichten_fehlergrund_ohne_konto(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
+    pfade = []
+    def fake(args, cwd=None):
+        pfade.append(args[5])
+        return 1, "", r"FEHLER: Zugriff verweigert TESTRECHNER\testkonto " + args[5]
+    monkeypatch.setattr(lfh, "aufruf", fake)
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == 1
+    ausgabe = capsys.readouterr().err
+    assert "Zugriff verweigert" in ausgabe
+    assert "Exit 1" in ausgabe
+    assert "testkonto" not in ausgabe and "TESTRECHNER" not in ausgabe
+    assert pfade[0] not in ausgabe
+    monkeypatch.setenv("USERNAME", "user")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\user")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(sys, "executable", r"C:\Users\user\python.exe")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten"]) == 0
+    assert "%USERPROFILE%" in capsys.readouterr().err
+
+
+def test_rv10_dienst_einrichten_dateifehler_ohne_konto(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    aufrufe = []
+    def fehler(*args, **kwargs):
+        raise PermissionError(r"Zugriff C:\Users\testkonto\datei.xml TESTRECHNER")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(lfh.tempfile, "NamedTemporaryFile", fehler)
+    monkeypatch.setattr(lfh, "aufruf", lambda *a, **k: aufrufe.append(a))
+    assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == 1
+    ausgabe = capsys.readouterr().err
+    assert "PermissionError" in ausgabe
+    assert "testkonto" not in ausgabe and "TESTRECHNER" not in ausgabe
+    assert not aufrufe
+
+
+def test_rv10_dienst_einrichten_loeschfehler_aendert_ergebnis_nicht(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USERNAME", "testkonto")
+    monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    class Datei:
+        name = str(tmp_path / "datei.xml")
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def write(self, text):
+            pass
+    monkeypatch.setattr(lfh.tempfile, "NamedTemporaryFile", lambda **kwargs: Datei())
+    versuche, pausen = [], []
+    def loeschen(pfad):
+        versuche.append(pfad)
+        raise PermissionError("testkonto")
+    monkeypatch.setattr(lfh.os, "remove", loeschen)
+    monkeypatch.setattr(lfh.time, "sleep", pausen.append)
+    for code in (0, 1):
+        monkeypatch.setattr(lfh, "aufruf", lambda *args, **kwargs: (code, "", "Zugriff verweigert"))
+        assert lfh.main(["--schaufenster", str(tmp_path / "schau"), "dienst", "einrichten", "--ja"]) == code
+        ausgabe = capsys.readouterr()
+        text = ausgabe.out + ausgabe.err
+        assert "Warnung" in text and "datei.xml" in text
+        assert "testkonto" not in text and "TESTRECHNER" not in text
+        assert str(tmp_path) not in text
+        if code:
+            assert "Zugriff verweigert" in text
+    assert len(versuche) == 6 and pausen == [0.2] * 4
+
+
 def test_rv10_dienst_einrichten_ohne_benutzername_legt_nichts_an(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("USERNAME", "testkonto")
     monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
