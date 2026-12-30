@@ -2399,7 +2399,7 @@ PI_COMMANDCODE_ERWEITERUNG = "npm:pi-commandcode-provider"
 
 def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
              timeout=None, workspace_root=None, control_root=None, bau_modus=False,
-             treue=False, ohne_startsatz=False, orte_laden=True):
+             treue=False, ohne_startsatz=False, orte_laden=True, rollen_workspace=None):
     """Pi 1.4.0, E0 M1/M3/M4 + F3a: stdin only; no session, contexts, MCP or
     auto-discovered extensions — the existing ks_gate guard extension
     (.pi/extensions/ks_gate.js at control_root or repo) is loaded explicitly,
@@ -2462,7 +2462,8 @@ def _pi_argv(exe, model, effort, rolle=None, prompt_text=None,
             argv += ["--append-system-prompt", _pi_rollendatei(body)]
         argv += ["--tools", "read"]
     elif rolle is not None:
-        body, werkzeuge = _pi_rollenprofil(rolle, workspace_root, bau_modus=bau_modus)
+        body, werkzeuge = _pi_rollenprofil(
+            rolle, rollen_workspace or workspace_root, bau_modus=bau_modus)
         argv += ["--append-system-prompt", _pi_rollendatei(body), "--tools", werkzeuge]
     else:
         if not ohne_startsatz:  # #2585 E5: Worker-Lauf (--lauf-rolle worker) ohne Lese-Startsatz
@@ -2649,6 +2650,61 @@ def _resolve_rolle(name, cwd=None, repo_root=None):
                       "abgewiesen: eine Rolle muss in %s liegen."
                       % (name, datei, echt, ordner))
     return name, None
+
+
+def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
+    """#6053: gemessene Lauf-Konfig, keine Rollenkopie ins Werkstueck."""
+    root = Path(control_root)
+    config = json.loads((root / "opencode.json").read_text(encoding="utf-8"))
+    permission = config["permission"]
+    if not isinstance(permission, dict) or not permission:
+        raise ValueError("Audit-Steuerbaum ohne permission-Block")
+    text = (root / ".opencode" / ROLLEN_DIR / (rolle + ".md")).read_text(encoding="utf-8")
+    teile = re.split(r"(?m)^---\s*$", text, maxsplit=2)
+    if len(teile) != 3 or teile[0].strip() or not teile[2].strip():
+        raise ValueError("Audit-Rolle braucht Kopf und Rollentext: %s" % rolle)
+    kopf = {m.group(1): m.group(2).strip().strip("\"'")
+            for m in (_PI_KOPF_TOP.match(z) for z in teile[1].splitlines()) if m}
+    unbekannt = set(kopf) - {"description", "mode", "temperature", "tools", "permission"}
+    if unbekannt:
+        raise ValueError("Audit-Rolle mit unbekannten Kopf-Feldern: %s" % ", ".join(sorted(unbekannt)))
+    bloecke = _pi_kopf_rechte(teile[1], rolle)
+    fehlende = [block for block in ("permission", "tools") if block not in bloecke]
+    if fehlende and not maschinen_default:
+        raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, fehlende[0]))
+    # Das Maschinen-Schild ohne eigene Rechte erbt allein die Steuer-Konfig.
+    rechte = {} if fehlende else dict(bloecke["permission"])
+    tools = {} if fehlende else bloecke["tools"]
+    if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
+        raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
+    if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
+        raise ValueError("Audit-Rolle mit unbekanntem permission-Wert")
+    for tool, erlaubt in tools.items():
+        if not erlaubt:
+            rechte[tool] = "deny"
+    # OpenCode fasst auch write/patch unter edit zusammen. Ein tools:false
+    # darf deshalb nicht durch ein breites permission:edit:allow geoeffnet werden.
+    if any(tools.get(t) is False for t in ("write", "edit", "patch", "apply_patch")):
+        rechte["edit"] = "deny"
+    agent = {"description": kopf["description"], "mode": kopf["mode"],
+             "prompt": teile[2].strip()}
+    if not fehlende:
+        agent["permission"] = rechte
+    if "temperature" in kopf:
+        temperatur = json.loads(kopf["temperature"])
+        if type(temperatur) not in (int, float):
+            raise ValueError("Audit-Rolle mit ungueltiger temperature")
+        json.dumps(temperatur, allow_nan=False)  # Nur JSON-Zahlen, kein NaN/Infinity.
+        agent["temperature"] = temperatur
+    # Projekt-Konfig ist im Fremd-Audit aus: die stehenden Regeln daher
+    # ausdruecklich aus dem Steuerbaum laden, nie relativ zum Werkstueck.
+    instructions = []
+    for eintrag in ["AGENTS.md", *config.get("instructions", [])]:
+        pfad = (root / eintrag).resolve()
+        if not pfad.is_file():
+            raise ValueError("Audit-Regeldatei fehlt: %s" % pfad)
+        instructions.append(str(pfad))
+    return permission, agent, instructions
 
 
 def _which_nativ(name):
@@ -4446,6 +4502,41 @@ def papier_stoff(pfad):
     return daten
 
 
+def _claude_hooks_verankern(hooks, control_root, *, projekt_env=False):
+    """Hook-Kommandos bleiben am Steuerbaum, nicht am geprueften Ordner."""
+    for gruppen in hooks.values():
+        for gruppe in gruppen:
+            for hook in gruppe["hooks"]:
+                if hook["type"] == "command":
+                    hook["command"] = hook["command"].replace(
+                        "$CLAUDE_PROJECT_DIR", Path(control_root).as_posix())
+                    if projekt_env:
+                        # Auch Haken-Huellen loesen ihre Skripte ueber diese
+                        # Variable auf. Nur Audit; Treue bleibt byte-gleich.
+                        hook["command"] = ("CLAUDE_PROJECT_DIR="
+                            + shlex.quote(Path(control_root).as_posix())
+                            + " " + hook["command"])
+    return hooks
+
+
+def _audit_claude_profil(control_root):
+    """Sperren und alle PreToolUse-Haken, keine anderen Hook-Ereignisse."""
+    try:
+        config = json.loads((Path(control_root) / ".claude" / "settings.json").read_text(
+            encoding="utf-8"))
+        deny = config["permissions"]["deny"]
+        pre_tool = config["hooks"]["PreToolUse"]
+        if not isinstance(deny, list) or not all(isinstance(s, str) for s in deny):
+            raise ValueError("permissions.deny muss eine Liste von Regeln sein")
+        if not isinstance(pre_tool, list):
+            raise ValueError("PreToolUse muss eine Hook-Liste sein")
+        hooks = _claude_hooks_verankern(
+            {"PreToolUse": pre_tool}, control_root, projekt_env=True)
+        return ["--settings", json.dumps({"permissions": {"deny": deny}, "hooks": hooks})]
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError("Audit-Claude-Einstellungen im Steuerbaum unlesbar: %s" % exc) from exc
+
+
 def treue_claude_profil(pfade, workspace):
     """Vorbereitetes Profil, noch KEIN Wirkungsbeleg für Claude 2.1.289.
 
@@ -4459,14 +4550,7 @@ def treue_claude_profil(pfade, workspace):
         raise ValueError("Claude-Papierprofil braucht zwei Fachpapiere direkt im Jobordner")
     quelle = _REPO_ROOT / ".claude" / "settings.json"
     config = json.loads(quelle.read_text(encoding="utf-8"))
-    hooks = config["hooks"]
-    # Bestehende Hooks verankern, statt $CLAUDE_PROJECT_DIR auf den Job zu richten.
-    for gruppen in hooks.values():
-        for gruppe in gruppen:
-            for hook in gruppe["hooks"]:
-                if hook["type"] == "command":
-                    hook["command"] = hook["command"].replace(
-                        "$CLAUDE_PROJECT_DIR", _REPO_ROOT.as_posix())
+    hooks = _claude_hooks_verankern(config["hooks"], _REPO_ROOT)
     deny = ["Read(**)"]
     for p in pfade:
         name = Path(p).name
@@ -5761,10 +5845,15 @@ def _projekt_konfig_dateien(lauf_ort):
     return dateien
 
 
-def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt):
+def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt, *,
+                            projekt_config_abgeschaltet=False):
     """Reine Ableitung der Dienst-Sperre fuer EINEN opencode-Lauf.
 
-    lauf_ort: wo das Kind steht (`--dir` bzw. unser Arbeitsverzeichnis).
+    lauf_ort: Quelle der Projekt-Schalter; normalerweise der Arbeitsort des
+      Kindes, im Fremd-Audit der Steuerbaum.
+    projekt_config_abgeschaltet: Die Projekt-Datei erreicht das Kind nicht;
+      global bekannte Dienste ohne ausdrueckliche Steuer-Freigabe sperren.
+      Nur global bekannte, dort freigegebene Dienste als an melden.
     global_dir: Ordner der globalen opencode-Einstellung.
     eltern_gesetzt: traegt UNSERE Umgebung schon `OPENCODE_CONFIG_CONTENT`?
       Er wird NICHT durchgereicht (Q2, Hans-Entscheid; `clean_child_env` filtert
@@ -5815,14 +5904,20 @@ def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt):
     fremd = sorted(global_namen - projekt_namen)
     bericht["an"] = sorted(projekt_namen - set(projekt_aus))
     bericht["aus"] = sorted(set(fremd) | set(projekt_aus))
+    if projekt_config_abgeschaltet:
+        projekt_an = projekt_namen - set(projekt_aus)
+        fremd = sorted(global_namen - projekt_an)
+        bericht["an"] = sorted(global_namen & projekt_an)
+        for name in sorted(projekt_an - global_namen):
+            bericht["hinweise"].append("%s: im Fremd-Audit nicht verfügbar" % name)
     if not global_dateien:
         # Auch ohne globale Datei gehoeren Projekt-Schalter in Bericht und Zeile;
         # ein Kind-Sperrwert ist nur fuer fremde globale Dienste noetig.
         bericht["grund"] = "keine globale Einstellung"
         return {}, bericht
     if not fremd:
-        # Projekt-Aus ist bereits durch die Projekt-Datei gesperrt — kein
-        # `OPENCODE_CONFIG_CONTENT` noetig, aber der Bericht nennt sie als aus.
+        # Ohne abgeschaltete Projekt-Konfig wirkt Projekt-Aus nativ; mit
+        # Abschalter sind hier keine globalen Dienste mehr zu sperren.
         if projekt_aus:
             bericht["grund"] = "Projekt-Einstellung schaltet Dienste aus"
         elif global_namen:
@@ -6100,10 +6195,21 @@ def cmd_run(args):
                                                     wurzeln.QUELLE_UMGEBUNG)
     lauf_workspace = w.workspace_root if ausdruecklich else None
     lauf_control = w.control_root if ausdruecklich else None
+    audit_fremd = (getattr(args, "pruef_art", None) == "audit"
+                   and lauf_workspace is not None and lauf_control is not None
+                   and Path(lauf_workspace).resolve() != Path(lauf_control).resolve())
+    # agy fuehrt Haken aus jedem geoeffneten Ordner aus, auch --add-dir.
+    # Fremde Werkstuecke deshalb nur ueber absolute Dateipfade lesen lassen.
+    lauf_arbeitsordner = (lauf_control if args.cli == "agy" and audit_fremd
+                         else lauf_workspace)
     if ausdruecklich:
         sys.stderr.write(
             "[S1-1] Lauf arbeitet in %s (%s) · Steuerbaum %s\n"
-            % (lauf_workspace, w.herkunft["workspace_root"], lauf_control))
+            % (lauf_arbeitsordner, w.herkunft["workspace_root"], lauf_control))
+    if args.cli == "agy" and audit_fremd:
+        sys.stderr.write("HINWEIS: Audit-agy startet im Steuerbaum und liest das "
+                         "Werkstueck %s ueber absolute Pfade, nicht als "
+                         "Arbeits- oder Zusatz-Ordner.\n" % lauf_workspace)
 
     # --- Rollen-Auflösung (SYS-NEUTRAL-REST A4), fail-closed vor allem Weiteren --
     # `is not None` statt Wahrheitswert (Gegencheck-Fund 2, openai/gpt-5.6-sol):
@@ -6111,6 +6217,8 @@ def cmd_run(args):
     # durch die Pruefung und der Lauf startete still in der Standard-Rolle —
     # obwohl der Aufrufer ausdruecklich eine Rolle wollte. Jetzt: Exit 2.
     rolle = getattr(args, "rolle", None)
+    audit_rollen_workspace = None
+    audit_rollen_overlay = None
     # W-NEUTRAL-M6-2: rollenloser OpenCode-Dispatch bekommt das Maschinen-Schild
     # (OC_MASCHINEN_ROLLE) — VOR der KS_FAKE_CLI-Abzweigung und vor allen
     # weiteren Pruefungen, damit kein Test- und kein Produktiv-Lauf dem Schild
@@ -6157,7 +6265,22 @@ def cmd_run(args):
             # Docstring von `_resolve_rolle` warnt — S1-1 hat ihn ueber einen
             # neuen Weg wieder aufgemacht. Jetzt wird dort geprueft, wo der Lauf
             # wirklich steht.
-            rolle, hinweis = _resolve_rolle(rolle, cwd=lauf_workspace)
+            rollen_name = rolle
+            if not audit_fremd:
+                rolle, hinweis = _resolve_rolle(rolle, cwd=lauf_workspace)
+            if audit_fremd:
+                rolle, hinweis = _resolve_rolle(rollen_name, cwd=lauf_control)
+                if rolle is not None:
+                    audit_rollen_workspace = lauf_control
+                    sys.stderr.write("HINWEIS: Audit-Rolle %s aus Steuerbaum %s, "
+                                     "nicht aus dem Werkstueck.\n" % (rolle, lauf_control))
+                    if args.cli == "opencode":
+                        try:
+                            audit_rollen_overlay = _audit_opencode_rolle(
+                                lauf_control, rolle, maschinen_default=maschinen_default)
+                        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                            sys.stderr.write("FEHLER: Audit-Rolle/Steuer-Konfig unlesbar: %s\n" % exc)
+                            return EX_USAGE
             if rolle is None:
                 # Beim Maschinen-Default (W-NEUTRAL-M6-2) heisst der Fehlertext
                 # auch WARUM der Lauf ohne Angabe einer Rolle abbricht — sonst
@@ -6269,7 +6392,9 @@ def cmd_run(args):
             if args.cli == "agy":
                 zusatz["angelegte_dateien"] = angelegte_dateien
             if args.cli == "claude":
-                if getattr(args, "claude_setting_sources", None) is not None:
+                if audit_fremd and not getattr(args, "claude_code_review", False):
+                    zusatz["setting_sources"] = "user"
+                elif getattr(args, "claude_setting_sources", None) is not None:
                     zusatz["setting_sources"] = args.claude_setting_sources
                 if getattr(args, "claude_code_review", False):
                     zusatz["code_review"] = True
@@ -6282,6 +6407,8 @@ def cmd_run(args):
                 if getattr(args, "claude_freigabe", None):
                     zusatz["freigaben"] = list(args.claude_freigabe)
             if args.cli == "pi":
+                if audit_rollen_workspace is not None:
+                    zusatz["rollen_workspace"] = audit_rollen_workspace
                 zusatz["orte_laden"] = not (getattr(args, "pruef_art", None) or profil_name)
                 if begrenztes_lesen:
                     zusatz["treue"] = True
@@ -6290,9 +6417,20 @@ def cmd_run(args):
             argv = CLIS[args.cli]["argv"](
                 exe, args.model, args.effort, rolle,
                 prompt_text=prompt_text, timeout=args.timeout,
-                workspace_root=lauf_workspace, control_root=lauf_control,
+                workspace_root=lauf_arbeitsordner, control_root=lauf_control,
                 bau_modus=bau_modus, **zusatz)
+            if (args.cli == "claude" and audit_fremd
+                    and not getattr(args, "claude_code_review", False)):
+                argv += _audit_claude_profil(lauf_control)
+                argv = _settings_fuer_cmd_shim(exe, argv)
+                sys.stderr.write("HINWEIS: Audit-Claude-Schutz aus Steuerbaum %s, "
+                                 "nicht aus dem Werkstueck.\n" % lauf_control)
             if args.cli == "pi":
+                if audit_fremd:
+                    # Pi 1.4.0 --help: keine lokalen Freigaben/Skills laden.
+                    argv += ["--no-approve", "--no-skills"]
+                    sys.stderr.write("HINWEIS: Audit-Pi ohne Projekt-Freigaben und "
+                                     "Skills des Werkstuecks.\n")
                 # D1: der pi.cmd-Rueckfall laeuft durch cmd.exe (8191 Zeichen).
                 # Laute Sperre VOR dem Senden statt stillem Abschneiden.
                 grenze = _pi_cmd_grenze(exe, argv)
@@ -6356,10 +6494,9 @@ def cmd_run(args):
     puls_datei = getattr(args, "puls_datei", None)
     puls_intervall = getattr(args, "puls_intervall", adapter_puls.PULS_INTERVALL)
 
-    # Dienst-Sperre und Kindprozess muessen dieselbe Arbeitskopie sehen;
-    # zwei getrennte Wurzel-Berechnungen hatten Steuerbaum und Werkstueck
-    # bereits verwechselt — deshalb EINE Stelle fuer den Lauf-Ort.
-    ziel = lauf_workspace or os.getcwd()
+    # agy steht im Fremd-Audit im Steuerbaum, alle anderen im Werkstueck.
+    # Die Dienst-Sperre stammt dort immer aus dem Steuerbaum.
+    ziel = lauf_arbeitsordner or os.getcwd()
 
     # --- Dienst-Sperre (W-LADELAST-1), NUR cli=opencode, fail-closed VOR dem Start --
     # Kann die Sperre nicht sicher abgeleitet werden, startet opencode NICHT: ein
@@ -6371,8 +6508,13 @@ def cmd_run(args):
     if args.cli == "opencode":
         eltern_gesetzt = DIENST_SPERRE_ENV in os.environ
         try:
-            sperre_env, dienst_sperre = _opencode_dienst_sperre(
-                ziel, _opencode_global_dir(), eltern_gesetzt)
+            if audit_fremd:
+                sperre_env, dienst_sperre = _opencode_dienst_sperre(
+                    lauf_control, _opencode_global_dir(), eltern_gesetzt,
+                    projekt_config_abgeschaltet=True)
+            else:
+                sperre_env, dienst_sperre = _opencode_dienst_sperre(
+                    ziel, _opencode_global_dir(), eltern_gesetzt)
         except DienstSperreFehler as exc:
             grund = "dienst_sperre: %s" % exc
             sys.stderr.write("FEHLER: %s — opencode wird NICHT gestartet.\n" % grund)
@@ -6418,8 +6560,7 @@ def cmd_run(args):
     # S1-1: `cwd` NUR als Keyword mitgeben, wenn er wirklich gesetzt ist —
     # sonst brechen bestehende _spawn-Attrappen in Tests und Fixtures, die
     # dieses optionale Keyword nicht kennen.
-    # `ziel` (Lauf-Ort) ist oben EINMAL berechnet — Dienst-Sperre und
-    # Kindprozess sehen dieselbe Arbeitskopie.
+    # `ziel` bleibt der Lauf-Ort, auch wenn Audit-Schutz aus dem Steuerbaum kommt.
     if lauf_workspace:
         spawn_kwargs["cwd"] = ziel
     # W-KONT-4-INTEG (B2): der agy-Auto-Update-Riegel ist Prozess-ENV (kein
@@ -6444,6 +6585,13 @@ def cmd_run(args):
     # zentral NACH allen Overlays.
     if sperre_env:
         spawn_kwargs["extra_env"] = sperre_env
+    if args.cli == "opencode" and audit_fremd:
+        # Gemessen mit OpenCode 2.6.7: Projekt-Plugins und lokale Dienste
+        # bleiben aus; die ausdrueckliche Rollen-Lauf-Einstellung gilt weiter.
+        spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
+                                    "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+        sys.stderr.write("HINWEIS: Audit-OpenCode ohne Projekt-Einstellungen des "
+                         "Werkstuecks; Dienst-Sperre aus Steuerbaum %s.\n" % lauf_control)
     if werkzeug_probe is not None:
         spawn_kwargs["stdin_stufen"] = werkzeug_probe
         spawn_kwargs["extra_env"] = {
@@ -6479,6 +6627,13 @@ def cmd_run(args):
         extra_env = spawn_kwargs.get("extra_env", {})
         overlay = (json.loads(extra_env[DIENST_SPERRE_ENV])
                    if DIENST_SPERRE_ENV in extra_env else {})
+        if audit_rollen_overlay is not None:
+            permission, agent, instructions = audit_rollen_overlay
+            overlay["permission"] = permission
+            overlay["instructions"] = instructions
+            overlay.setdefault("agent", {}).setdefault(rolle, {}).update(agent)
+            sys.stderr.write("HINWEIS: Audit-OpenCode laedt AGENTS.md und instructions "
+                             "aus dem Steuerbaum: %s\n" % ", ".join(instructions))
         if not fake_cli:
             try:
                 gate = _opencode_v2_gate()
