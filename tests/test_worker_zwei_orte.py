@@ -536,29 +536,24 @@ def test_mcp_eintrag_kommt_geschlossen_vom_werkzeug_ort(orte, werkzeug, auftrags
     assert [(p["paket"], p["paket_art"], p["dienst"]) for p in inv["programme"] if p["art"] == "mcp-server"] == [soll]
 
 
-# Naechster: tests/test_worker_ablage.py::test_w13_fall_fix_unbekannter_commit_ist_laut; dort nur ein Repo.
-# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 1 | query the ticket repo first and then the script's own repo
-@pytest.mark.parametrize("fehler, abfragen", [("gh: No commit found for SHA: abc (HTTP 422)", 2),
-                                              ("gh: Not Found (HTTP 404)", 1)])
-def test_fall_fix_sucht_auch_im_repo_des_skripts(monkeypatch, fehler, abfragen):
+# Naechster: tests/test_worker_ablage.py::test_w13_fall_fix_unbekannter_commit_ist_laut; dort ein 404 ohne Begruendung.
+# Rueckverfolgung: Code-Durchsicht dc25dab88ca6 | Laeufe und Koepfe kommen nur aus dem Ticket-Repo
+def test_fall_fix_lehnt_commit_ausserhalb_des_ticket_repos_ab(monkeypatch):
     import ticket_sitzung as ts
     import worker_ablage as wa
     rufe = []
 
-    def gh(*args):
+    def gh(*args):     # im Repo des Skripts gaebe es den Commit; gefragt werden darf es nicht
         rufe.append(args[1])
         if ts.TICKET_REPO in args[1]:
-            raise SystemExit(fehler)
+            raise SystemExit("gh: No commit found for SHA: abc (HTTP 422)")
         return json.dumps({"sha": "f" * 40, "commit": {"committer": {"date": "2026-12-01T10:00:00Z"}}})
 
     monkeypatch.setattr(ts, "_gh", gh)
-    if abfragen == 2:
-        assert wa.fall_fix("t::a", "abc")[0] == "f" * 40
-        assert rufe[1] == "repos/{owner}/{repo}/commits/abc"
-    else:
-        with pytest.raises(WorkerFehler, match="404"):
-            wa.fall_fix("t::a", "abc")
-    assert len(rufe) == abfragen and ts.TICKET_REPO in rufe[0]
+    with pytest.raises(WorkerFehler, match="nicht im Ticket-Repo.*nur dort gemessen.*nicht eingetragen"):
+        wa.fall_fix("t::a", "abc")
+    assert rufe == ["repos/%s/commits/abc" % ts.TICKET_REPO]
+    assert wa.gedaechtnis_export()["fixes"] == []
 
 
 # Naechster: test_herkunft_nicht_lesbar_endet_mit_ergebnis_statt_traceback; dort laeuft der Starter, nicht main().
@@ -625,47 +620,3 @@ def test_repo_wahl_meldet_git_fehler_statt_weiterzugehen(orte, monkeypatch):
     (auftrag / ".git").unlink()
     git(auftrag, "init", "-q")
     assert repos(sha) == klon.resolve() and repos("0" * 40) is None
-
-
-# Naechster: test_fall_fix_sucht_auch_im_repo_des_skripts; dort das Setzen des Fix, nicht die Nachmessung.
-# Rueckverfolgung: Code-Durchsicht ee59e0a3860c, _enthaelt | fall-fix nimmt Commits aus beiden Repos an
-@pytest.mark.parametrize("ticket, skript, soll, abfragen", [
-    ("gh: Not Found (HTTP 404)", "ahead", True, 2),
-    ("gh: Not Found (HTTP 404)", "gh: Not Found (HTTP 404)", None, 2),     # Fix hier, Lauf-Kopf dort
-    ("gh: Forbidden (HTTP 403)", "ahead", None, 1),
-])
-def test_nachmessung_vergleicht_fix_aus_dem_repo_des_skripts(monkeypatch, ticket, skript, soll, abfragen):
-    import ticket_sitzung as ts
-    import worker_wackler as wk
-    rufe = []
-
-    def gh(*args):
-        rufe.append(args[1])
-        antwort = ticket if ts.TICKET_REPO in args[1] else skript
-        if antwort.startswith("gh:"):
-            raise SystemExit(antwort)
-        return antwort + "\n"
-
-    monkeypatch.setattr(ts, "_gh", gh)
-    assert wk._enthaelt(wk._Lauf(wk.gh_standard, None), "fix", "kopf") is soll
-    assert len(rufe) == abfragen and ts.TICKET_REPO in rufe[0]
-    assert rufe[1:] == ["repos/{owner}/{repo}/compare/fix...kopf"][:abfragen - 1]
-
-
-# Naechster: test_nachmessung_vergleicht_fix_aus_dem_repo_des_skripts; dort nur ein Vergleich je Lauf.
-# Rueckverfolgung: Auftrag Punkt 2 | Abfragen fuer Fixes im Ticket-Repo duerfen nicht steigen
-def test_nachmessung_bekannter_ticket_fix_fragt_nur_das_ticket_repo(monkeypatch):
-    import ticket_sitzung as ts
-    import worker_wackler as wk
-    rufe = []
-
-    def gh(*args):
-        rufe.append(args[1])
-        if args[1].endswith("...fremd"):
-            raise SystemExit("gh: Not Found (HTTP 404)")
-        return "behind\n"
-
-    monkeypatch.setattr(ts, "_gh", gh)
-    ctx = wk._Lauf(wk.gh_standard, None)
-    assert [wk._enthaelt(ctx, "fix", sha) for sha in ("kopf", "fremd")] == [False, None]
-    assert len(rufe) == 2 and all(ts.TICKET_REPO in r for r in rufe), rufe
