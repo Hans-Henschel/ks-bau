@@ -468,7 +468,9 @@ def _ausfall(repo, ticket, grund, roh, runner, *, modell=REVIEW_MODELL,
                         if Path(repo).resolve() == SKRIPTE.parent.resolve()
                         else roh.resolve().as_posix())]
     try:
-        res = runner(SKRIPTE.parent, argv)
+        # Der Schalter bindet den Steuerbaum; CWD erhaelt den Aufrufer fuer
+        # dessen Papier-Akte, falls der Haupt-Klon selbst keine Akte traegt.
+        res = runner(Path.cwd(), argv)
         if res.returncode:
             raise ValueError("Exit %s: %s" % (res.returncode, res.stderr))
         if not res.stdout.strip():

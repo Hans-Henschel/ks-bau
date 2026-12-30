@@ -4038,14 +4038,14 @@ def ausfall_statistik(findings):
 
 
 def _ausfall_kennung(set_id, ticket=None):
-    """#6053: externe Kennung vor Audit-Ticket; nur ASCII-Ziffern sind Nummern."""
+    """#6053: gueltiges Audit-Ticket vor Set-ID; nur ASCII-Ziffern sind Nummern."""
     import befunde
+    if ticket is not None and re.fullmatch(r"[0-9]+", str(ticket)):
+        return "ticket-" + str(ticket)
     if befunde._ist_set_id(set_id):
         return set_id
     if isinstance(set_id, str) and re.fullmatch(r"[0-9]+", set_id):
         return "ticket-" + set_id
-    if ticket is not None and re.fullmatch(r"[0-9]+", str(ticket)):
-        return "ticket-" + str(ticket)
     return "set-?"
 
 
@@ -5685,7 +5685,9 @@ def cmd_check(args, register=None):
                                pfad=getattr(args, "_rotation_pfad", None))
     limit_meldungen = _merke_kontingent_sperren(
         findings, verworfen, pfad=getattr(args, "_rotation_pfad", None))
-    _ausfall_akten(findings, verworfen, ticket=getattr(args, "audit_ticket", None),
+    _ausfall_akten(findings, verworfen,
+                   ticket=(audit_lauf.daten["ticket"] if audit_lauf is not None
+                           else getattr(args, "audit_ticket", None)),
                    set_id=getattr(args, "set_id", None),
                    lauf_id=pruefung_id,
                    **({"workspace_root": _HERE.parent}

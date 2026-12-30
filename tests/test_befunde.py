@@ -29,6 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _REPO)
 sys.path.insert(0, os.path.join(_REPO, "scripts"))
@@ -1449,6 +1451,81 @@ def test_ort_akten_kommen_aus_papier_root(tmp_path, monkeypatch, capsys):
     assert (modul.REPO, modul.MARKER_BASIS) == (tmp_path, akten)
     assert modul.main(["zeigen", "--akte", "ausfall"]) == 0
     assert "ORT-MARKE-3544" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("weg", ["cli", "gegencheck", "review"])
+@pytest.mark.parametrize("lage", ["aufrufer", "steuer", "keine", "nur-werk", "sandbox"])
+def test_6053_akte_aus_haupt_klon(tmp_path, monkeypatch, capsys, weg, lage):
+    """Fehler: Haupt-Klon hat keine Akte, Aufrufer-Akte geht verloren.
+
+    Naechster Test: test_6053_befunde_import_ohne_papierwurzel hat immer
+    eine Akte im Steuerbaum; kein Fallback und kein Review-cwd werden geprueft.
+    Vertrag 4: Hat der Steuerbaum keine Akte, gilt laut die des Aufrufer-Ordners.
+    """
+    import contextlib
+    import io
+    from types import SimpleNamespace
+    from _ort_hilfe import ohne_orte
+    import gegencheck as gc
+    import audit_code_review as cr
+    ohne_orte(monkeypatch)
+    monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
+    monkeypatch.delenv("KS_WORKSPACE_ROOT", raising=False)
+    steuer, aufrufer, werk, sandbox = (tmp_path / n for n in (
+        "haupt-klon", "aufrufer", "werkstueck", "sandbox"))
+    for ort in (steuer / "scripts", aufrufer, werk, sandbox):
+        ort.mkdir(parents=True)
+    monkeypatch.chdir(aufrufer)
+    # Das Werkstueck darf auch ueber REPO_ROOT nicht zum Ersatz-Ort werden.
+    monkeypatch.setenv("REPO_ROOT", str(werk))
+    for ort in (steuer, aufrufer, werk):
+        basis = ort / "docs" / "befunde"
+        basis.mkdir(parents=True)
+        if ort == werk or (lage == "steuer" and ort == steuer) or (
+                lage in ("aufrufer", "steuer") and ort == aufrufer):
+            (basis / "MEMO_Pruefer-Ausfaelle.md").write_text(
+                AUSFALL_VORLAGE, encoding="utf-8")
+    if lage == "sandbox":
+        monkeypatch.setenv("KS_BEFUNDE_DIR", str(sandbox))
+        (sandbox / "MEMO_Pruefer-Ausfaelle.md").write_text(AUSFALL_VORLAGE, encoding="utf-8")
+    monkeypatch.setattr(gc, "_HERE", steuer / "scripts")
+    monkeypatch.setattr(cr, "SKRIPTE", steuer / "scripts")
+    args = ["--akten-baum", str(steuer), "add-ausfall", "--datum", "2026-12-30",
+            "--set", "ticket-7100", "--modell", "probe", "--bild", "?",
+            "--grund", "Hauptklon-Probe"]
+    vorher = befunde.AUSFALL
+    if weg == "cli":
+        befunde.main(args)
+    elif weg == "gegencheck":
+        gc._ausfall_akten([{"adapter_exit": 1, "returncode": 1, "verdict": None,
+            "model": "probe", "note": "Hauptklon-Probe"}], ticket="7100",
+            workspace_root=steuer)
+    else:
+        roh = werk / "roh.txt"
+        roh.write_text("Hauptklon-Probe", encoding="utf-8")
+        def runner(root, argv):
+            assert Path(root) == aufrufer  # Kind erhaelt den Aufrufer, nicht Steuer/Werk.
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = befunde.main(argv[2:])
+            print(err.getvalue(), file=sys.stderr)
+            return SimpleNamespace(returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+        cr._ausfall(werk, "7100", "Hauptklon-Probe", roh, runner, modell="probe")
+    assert befunde.AUSFALL == vorher, "Akten-Kontext wurde nicht zurueckgesetzt"
+    err = capsys.readouterr().err
+    eintraege = list(tmp_path.rglob("ausfaelle/*.md"))
+    if lage in ("keine", "nur-werk"):
+        assert not eintraege and "Akte nicht gefunden" in err
+    else:
+        ziel = sandbox if lage == "sandbox" else (
+            (steuer if lage == "steuer" else aufrufer) / "docs" / "befunde")
+        assert eintraege and all(p.parent == ziel / "ausfaelle" for p in eintraege)
+        assert all("ticket-7100" in p.read_text(encoding="utf-8") for p in eintraege)
+        if lage == "aufrufer":
+            assert "Aufrufer" in err and str(aufrufer) in err
+        else:
+            assert "Aufrufer" not in err
+    assert not list((werk / "docs").rglob("ausfaelle/*.md"))
 
 
 def test_6053_befunde_import_ohne_papierwurzel(tmp_path):

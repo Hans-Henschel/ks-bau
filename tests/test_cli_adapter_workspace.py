@@ -260,6 +260,103 @@ def test_6053_pruefer_schutz_aus_steuerbaum(
     assert sorted(p.relative_to(werk).as_posix() for p in werk.rglob("*")) == vorher
 
 
+@pytest.mark.parametrize("cli", ["opencode", "pi"])
+@pytest.mark.parametrize("art,gleich", [("audit", False), ("audit", True), ("kontra", False)])
+def test_6053_werkstueck_einstellungen_abgeschaltet(
+        tmp_path, prompt, monkeypatch, capsys, cli, art, gleich):
+    """Fehler: Werkstueck befreit globale Dienste; Projekt-Abschalter fehlen.
+
+    Naechster Test: test_6053_pruefer_schutz_aus_steuerbaum prueft den
+    Rollen-Overlay, nicht die Dienst-Quelle oder die Projekt-Abschalter.
+    Vertrag 3: opencode mit abgeschalteter Projekt-Einstellung des Werkstuecks.
+    """
+    steuer, werk, global_dir = (tmp_path / n for n in ("steuer", "werk", "global"))
+    for root in (steuer, werk):
+        rollen = root / ".opencode" / "agent"
+        rollen.mkdir(parents=True)
+        (rollen / "ks-pruefer.md").write_text(
+            "---\ndescription: Probe\nmode: all\ntools:\n  read: true\n"
+            "  write: false\npermission:\n  edit: deny\n---\nNur lesen.\n", encoding="utf-8")
+        (root / "opencode.json").write_text(json.dumps({
+            "permission": {"edit": "deny"},
+            "mcp": {"probendienst": {"enabled": True}} if root == werk else {}}),
+            encoding="utf-8")
+    global_dir.mkdir()
+    (global_dir / "opencode.json").write_text(json.dumps({
+        "mcp": {"probendienst": {"type": "local", "command": ["nicht-starten"]}}}),
+        encoding="utf-8")
+    gate = steuer / ".pi" / "extensions"
+    gate.mkdir(parents=True)
+    (gate / "ks_gate.js").write_text("// Probe", encoding="utf-8")
+    (steuer / "AGENTS.md").write_text("Nur lesen.", encoding="utf-8")
+    if gleich:
+        werk = steuer
+    monkeypatch.setattr(ca, "_opencode_global_dir", lambda: global_dir)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    gesehen = []
+    def spawn(argv, stdin_text, timeout, **kw):
+        if cli == "pi":
+            kw["puls"].pi_settled = True
+            kw["puls"].pi_stop_reason = "stop"
+        gesehen.append((argv, kw))
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    args = _args(prompt, cli=cli, rolle="ks-pruefer", pruef_art=art,
+        workspace_root=str(werk.resolve()), control_root=str(steuer.resolve()))
+    args.model = "probe/modell"
+    assert ca.cmd_run(args) == ca.EX_OK, capsys.readouterr().err
+    argv, kw = gesehen[0]
+    assert Path(kw["cwd"]) == werk.resolve()
+    fremd = art == "audit" and not gleich
+    if cli == "opencode":
+        env = kw["extra_env"]
+        assert (env.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1") == fremd
+        overlay = json.loads(env[ca.DIENST_SPERRE_ENV])
+        if fremd:
+            # OpenCode 2 nutzt policies (kein enabled-only V1-MCP-Eintrag).
+            assert {"action": "mcp.use", "resource": "probendienst",
+                    "effect": "deny"} in overlay["policies"]
+            assert overlay["agent"]["ks-pruefer"]["prompt"] == "Nur lesen."
+    else:
+        assert ("--no-approve" in argv) == fremd
+        assert ("--no-skills" in argv) == fremd
+
+
+def test_6053_claude_haken_suchen_im_steuerbaum(tmp_path):
+    """Fehler: verankerte Huelle liest CLAUDE_PROJECT_DIR aus dem Werkstueck.
+
+    Naechster Test: test_6053_pruefer_schutz_aus_steuerbaum sieht nur den
+    Kommandotext, fuehrt keine Huelle aus. V1: bash ist die echte Hook-Grenze;
+    Zeitgrenze 30 s nach den bestehenden Subprozess-Proben, Hänger wird rot.
+    Vertrag 3: PreToolUse-Haken, die auch ihre Skripte nur dort suchen.
+    """
+    import subprocess
+    import shutil
+    steuer, werk = tmp_path / "steuer mit platz", tmp_path / "werk mit platz"
+    for root, text in ((steuer, "STEUER"), (werk, "KOEDER")):
+        hooks = root / "scripts" / "hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "probe.sh").write_text(
+            'printf "%s\\n" ' + text + '\n', encoding="utf-8")
+        (hooks / "huelle.sh").write_text(
+            'bash "$CLAUDE_PROJECT_DIR/scripts/hooks/probe.sh"\n', encoding="utf-8")
+    settings = steuer / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"deny": []}, "hooks": {
+        "PreToolUse": [{"hooks": [{"type": "command", "command":
+            'bash "$CLAUDE_PROJECT_DIR/scripts/hooks/huelle.sh" || exit 0'}]}]}}),
+        encoding="utf-8")
+    profil = json.loads(ca._audit_claude_profil(steuer)[1])
+    cmd = profil["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert cmd.endswith(" || exit 0")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=werk.as_posix())
+    lauf = subprocess.run([shutil.which("bash"), "-c", cmd], cwd=werk, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert lauf.returncode == 0, lauf.stderr
+    assert lauf.stdout.strip() == "STEUER", (cmd, lauf.stdout, lauf.stderr)
+
+
 # --- die drei argv-Bauer: nur der gemessene Schalter, nichts erfunden -------
 
 # OpenCode 2 (#575): test_opencode_bekommt_dir und der Fall [opencode-...---dir] von test_schalter_landen_wirklich_im_argv entfallen; --dir gibt es in 2.4.4 nicht mehr, Arbeitsordner ueber Prozess-CWD (E3 Messpunkt 1).

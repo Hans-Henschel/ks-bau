@@ -4488,7 +4488,7 @@ def papier_stoff(pfad):
     return daten
 
 
-def _claude_hooks_verankern(hooks, control_root):
+def _claude_hooks_verankern(hooks, control_root, *, projekt_env=False):
     """Hook-Kommandos bleiben am Steuerbaum, nicht am geprueften Ordner."""
     for gruppen in hooks.values():
         for gruppe in gruppen:
@@ -4496,11 +4496,17 @@ def _claude_hooks_verankern(hooks, control_root):
                 if hook["type"] == "command":
                     hook["command"] = hook["command"].replace(
                         "$CLAUDE_PROJECT_DIR", Path(control_root).as_posix())
+                    if projekt_env:
+                        # Auch Haken-Huellen loesen ihre Skripte ueber diese
+                        # Variable auf. Nur Audit; Treue bleibt byte-gleich.
+                        hook["command"] = ("CLAUDE_PROJECT_DIR="
+                            + shlex.quote(Path(control_root).as_posix())
+                            + " " + hook["command"])
     return hooks
 
 
 def _audit_claude_profil(control_root):
-    """Nur Sperren und Schutz-Haken, keine Melde-Haken des Steuerbaums."""
+    """Sperren und alle PreToolUse-Haken, keine anderen Hook-Ereignisse."""
     try:
         config = json.loads((Path(control_root) / ".claude" / "settings.json").read_text(
             encoding="utf-8"))
@@ -4510,7 +4516,8 @@ def _audit_claude_profil(control_root):
             raise ValueError("permissions.deny muss eine Liste von Regeln sein")
         if not isinstance(pre_tool, list):
             raise ValueError("PreToolUse muss eine Hook-Liste sein")
-        hooks = _claude_hooks_verankern({"PreToolUse": pre_tool}, control_root)
+        hooks = _claude_hooks_verankern(
+            {"PreToolUse": pre_tool}, control_root, projekt_env=True)
         return ["--settings", json.dumps({"permissions": {"deny": deny}, "hooks": hooks})]
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         raise ValueError("Audit-Claude-Einstellungen im Steuerbaum unlesbar: %s" % exc) from exc
@@ -6385,6 +6392,11 @@ def cmd_run(args):
                 sys.stderr.write("HINWEIS: Audit-Claude-Schutz aus Steuerbaum %s, "
                                  "nicht aus dem Werkstueck.\n" % lauf_control)
             if args.cli == "pi":
+                if audit_fremd:
+                    # Pi 1.4.0 --help: keine lokalen Freigaben/Skills laden.
+                    argv += ["--no-approve", "--no-skills"]
+                    sys.stderr.write("HINWEIS: Audit-Pi ohne Projekt-Freigaben und "
+                                     "Skills des Werkstuecks.\n")
                 # D1: der pi.cmd-Rueckfall laeuft durch cmd.exe (8191 Zeichen).
                 # Laute Sperre VOR dem Senden statt stillem Abschneiden.
                 grenze = _pi_cmd_grenze(exe, argv)
@@ -6448,9 +6460,8 @@ def cmd_run(args):
     puls_datei = getattr(args, "puls_datei", None)
     puls_intervall = getattr(args, "puls_intervall", adapter_puls.PULS_INTERVALL)
 
-    # Dienst-Sperre und Kindprozess muessen dieselbe Arbeitskopie sehen;
-    # zwei getrennte Wurzel-Berechnungen hatten Steuerbaum und Werkstueck
-    # bereits verwechselt — deshalb EINE Stelle fuer den Lauf-Ort.
+    # Der Kindprozess steht im Werkstueck. Nur im fremden Audit stammt
+    # die Dienst-Sperre aus dem Steuerbaum, nie aus dem geprueften Projekt.
     ziel = lauf_workspace or os.getcwd()
 
     # --- Dienst-Sperre (W-LADELAST-1), NUR cli=opencode, fail-closed VOR dem Start --
@@ -6464,7 +6475,8 @@ def cmd_run(args):
         eltern_gesetzt = DIENST_SPERRE_ENV in os.environ
         try:
             sperre_env, dienst_sperre = _opencode_dienst_sperre(
-                ziel, _opencode_global_dir(), eltern_gesetzt)
+                lauf_control if audit_fremd else ziel,
+                _opencode_global_dir(), eltern_gesetzt)
         except DienstSperreFehler as exc:
             grund = "dienst_sperre: %s" % exc
             sys.stderr.write("FEHLER: %s — opencode wird NICHT gestartet.\n" % grund)
@@ -6510,8 +6522,7 @@ def cmd_run(args):
     # S1-1: `cwd` NUR als Keyword mitgeben, wenn er wirklich gesetzt ist —
     # sonst brechen bestehende _spawn-Attrappen in Tests und Fixtures, die
     # dieses optionale Keyword nicht kennen.
-    # `ziel` (Lauf-Ort) ist oben EINMAL berechnet — Dienst-Sperre und
-    # Kindprozess sehen dieselbe Arbeitskopie.
+    # `ziel` bleibt der Lauf-Ort, auch wenn Audit-Schutz aus dem Steuerbaum kommt.
     if lauf_workspace:
         spawn_kwargs["cwd"] = ziel
     # W-KONT-4-INTEG (B2): der agy-Auto-Update-Riegel ist Prozess-ENV (kein
@@ -6536,6 +6547,13 @@ def cmd_run(args):
     # zentral NACH allen Overlays.
     if sperre_env:
         spawn_kwargs["extra_env"] = sperre_env
+    if args.cli == "opencode" and audit_fremd:
+        # Gemessen mit OpenCode 2.6.7: Projekt-Plugins und lokale Dienste
+        # bleiben aus; die ausdrueckliche Rollen-Lauf-Einstellung gilt weiter.
+        spawn_kwargs["extra_env"] = {**spawn_kwargs.get("extra_env", {}),
+                                    "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+        sys.stderr.write("HINWEIS: Audit-OpenCode ohne Projekt-Einstellungen des "
+                         "Werkstuecks; Dienst-Sperre aus Steuerbaum %s.\n" % lauf_control)
     if werkzeug_probe is not None:
         spawn_kwargs["stdin_stufen"] = werkzeug_probe
         spawn_kwargs["extra_env"] = {

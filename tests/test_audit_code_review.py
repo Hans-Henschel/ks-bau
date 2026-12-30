@@ -392,7 +392,9 @@ def test_6053_ausfall_akte_im_bau_system(werk, monkeypatch, tmp_path):
     monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
     aufrufe = []
     def runner(root, argv):
-        assert Path(root).resolve() == cr.SKRIPTE.parent.resolve()
+        # Vertrag 4 neu: Aktenbaum explizit, Kind-CWD bleibt der Aufrufer.
+        assert Path(root).resolve() == Path.cwd().resolve()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
         assert repo.resolve() != Path(root).resolve()
         beleg = Path(argv[argv.index("--beleg") + 1])
         assert beleg.is_absolute() and beleg.is_file()
@@ -446,7 +448,9 @@ def test_6053_ausfall_akte_trotz_repo_root(tmp_path, monkeypatch):
     roh = werk / "roh.txt"
     roh.write_text("Ausfall", encoding="utf-8")
     def runner(root, argv):
-        assert Path(root) == steuer
+        # Vertrag 4 neu: REPO_ROOT darf trotz Aufrufer-CWD nicht gewinnen.
+        assert Path(root) == Path.cwd()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == steuer
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = befunde.main(argv[2:])
@@ -740,8 +744,9 @@ def test_fremder_pflichtpruefer_ausfall_hat_wahren_bericht_und_aktenstatus(
     aufrufe = []
 
     def runner(root, argv):
-        # #6053: Akten gehoeren zum Steuerbaum, nicht zum fremden Werkstueck.
-        assert root == cr.SKRIPTE.parent
+        # #6053 Vertrag 4 neu: Schalter bindet Steuerbaum, CWD den Aufrufer.
+        assert root == Path.cwd()
+        assert Path(argv[argv.index("--akten-baum") + 1]) == cr.SKRIPTE.parent
         assert "add-ausfall" in argv
         assert argv[argv.index("--modell") + 1] == finding["model"]
         beleg = repo / argv[argv.index("--beleg") + 1]

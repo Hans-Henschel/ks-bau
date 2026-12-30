@@ -80,7 +80,10 @@ def test_6053_ausfall_kennung(monkeypatch, tmp_path):
     gc._ausfall_akten([dict(finding)], set_id="6053")
     assert akten[-1]["set_id"] == "ticket-6053"
     for kennung, ticket, erwartet in [
-        ("ticket-73", "6053", "ticket-73"),
+        # Vertrag 5 neu: Audit-Ticket schlaegt die vom CWD geerbte Set-ID.
+        ("ticket-73", "6053", "ticket-6053"),
+        ("ticket-73", None, "ticket-73"),
+        ("ticket-73", "ungueltig", "ticket-73"),
         ("", "6053", "ticket-6053"),
         ("unbrauchbar", "6053", "ticket-6053"),
         ("\u0661\u0662", "6053", "ticket-6053"),
@@ -88,6 +91,48 @@ def test_6053_ausfall_kennung(monkeypatch, tmp_path):
     ]:
         gc._ausfall_akten([dict(finding)], set_id=kennung, ticket=ticket)
         assert akten[-1]["set_id"] == erwartet
+
+
+@pytest.mark.parametrize("explizit", [True, False])
+def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
+    """Fehler: CWD-Set gewinnt oder Ticket aus welle-id geht verloren.
+
+    Naechster Test: test_6053_ausfall_kennung faehrt nicht cmd_check und
+    beweist deshalb die Weitergabe des bereits aufgeloesten Tickets nicht.
+    Vertrag 5: Im Audit gilt fuer die Ausfall-Zeile das Ticket des Audits.
+    """
+    import audit_code_review
+    import befunde
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc, "_merke_kontingent_sperren", lambda *a, **kw: [])
+    class Audit:
+        def __init__(self, repo, ticket, *a, **kw):
+            self.daten = {"ticket": ticket}
+        def sichern(self, *a, **kw):
+            pass  # Issue-Systemgrenze; kein echtes gh.
+        def abschliessen(self):
+            return {}
+    monkeypatch.setattr(audit_code_review, "AuditLauf", Audit)
+    akten = []
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    def warte(*a, **kw):
+        return 1, json.dumps({"raw_output": "probe failure",
+            "meta": {"returncode": 1, "run_status": "error"}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    # Absolutes Papier im Steuerbaum vermeidet eine fremde Papier-Aufloesung;
+    # der Audit-Konsument ist an der Issue-Grenze ersetzt, schreibt nichts.
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt),
+        effort=None, timeout=0, pruef_art="audit", bau_modell="sonnet",
+        audit_plan_doc=[str((_REPO / "docs" / "probe.md").resolve())],
+        audit_ticket="7100" if explizit else None,
+        welle_id="ticket-7100", set_id="ticket-7200")
+    gc.cmd_check(args)
+    assert akten and {a["set_id"] for a in akten} == {"ticket-7100"}
+    assert gc._ausfall_kennung("ticket-7200") == "ticket-7200"
 
 
 @pytest.mark.parametrize("umlenken", [False, True])

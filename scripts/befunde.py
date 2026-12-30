@@ -129,7 +129,8 @@ def akten_ort(workspace_root=None):
     """Akten fuer einen ausdruecklichen Aufrufer-Baum, danach den Ort zuruecksetzen.
 
     Ohne Baum bleibt der Import-Ort unveraendert. KS_BEFUNDE_DIR geht wie
-    bisher vor; der Marker-Waechter folgt unabhaengig davon der Papier-Wurzel.
+    bisher vor. Fehlt im ausdruecklichen Baum die Ausfall-Akte, darf allein
+    der Aufrufer-Baum mit vorhandener Akte einspringen (laut auf stderr).
     Modul-Pfade werden nur fuer den synchronen Schreib-Abschnitt umgebunden.
     """
     if workspace_root is None:
@@ -143,6 +144,16 @@ def akten_ort(workspace_root=None):
     else:
         repo = Path(wurzeln.papier_basis(workspace_root=workspace_root))
         basis = repo / wurzeln.REL_BEFUNDE
+        if not (basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
+            # Systemgrenze: der Haupt-Klon traegt selbst keine Papier-Akte.
+            # Explizites CWD verhindert REPO_ROOT als fremden Ersatz-Ort.
+            aufrufer_repo = Path(wurzeln.papier_basis(workspace_root=Path.cwd()))
+            aufrufer_basis = aufrufer_repo / wurzeln.REL_BEFUNDE
+            if (aufrufer_basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
+                print("HINWEIS: Ausfall-Akte fehlt am ausdruecklichen Ort %s; "
+                      "verwende Akte des Aufrufer-Ordners %s (%s)."
+                      % (workspace_root, Path.cwd(), aufrufer_basis), file=sys.stderr)
+                repo, basis = aufrufer_repo, aufrufer_basis
         marker = basis
     pfade = ("AUSFALL", "FEHLERBILDER", "AUSFALL_ARCHIV", "GRAPH", "TICKETWEG", "FREMDREPO")
     dateinamen = ("MEMO_Pruefer-Ausfaelle.md", "MEMO_Bau-Fehlerbilder.md",

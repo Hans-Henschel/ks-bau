@@ -288,14 +288,28 @@ Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
 Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück.
 Liegt es außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz immer
 vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen des Werkstücks:
-opencode erhält die Lauf-Einstellung samt `temperature`, pi den Rollentext;
+opencode erhält die Lauf-Einstellung samt `temperature` und
+`OPENCODE_DISABLE_PROJECT_CONFIG=1` am Kindprozess; seine Dienst-Sperre wird
+aus dem Steuerbaum abgeleitet, nicht aus dem Werkstück. pi erhält den Rollentext
+und zusätzlich `--no-approve --no-skills`, damit Projekt-Freigaben und Skills ausbleiben.
 claude (außer `/code-review`) lädt nur Nutzer-Einstellungen sowie ausdrücklich
-die Sperren und `PreToolUse`-Schutz-Haken des Steuerbaums, ohne dessen Melde-Haken.
+die Sperren und alle `PreToolUse`-Haken des Steuerbaums, einschließlich dortiger
+Melde-Haken. Weggelassen sind nur die Haken außerhalb von `PreToolUse`.
+Jeder Haken-Befehl setzt auch `CLAUDE_PROJECT_DIR` auf den Steuerbaum, damit
+Hüllen ihre Skripte nicht im Werkstück suchen; der Treue-Weg bleibt unverändert.
 Fehlende oder unlesbare Steuer-Dateien brechen vor dem Start mit Exit 2 ab;
 unbekannte Kopf-Felder der opencode-Audit-Rolle werden laut abgewiesen.
 Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird keine Rolle geschrieben.
 Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
 `befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
+Fehlt dort die Ausfall-Akte (etwa im Haupt-Klon), gilt die vorhandene Akte des
+Aufrufer-Ordners, mit Hinweis auf stderr. Auch der Review startet den Akten-Befehl
+mit dem Aufrufer-Ordner als CWD; der Steuerbaum bleibt im Schalter gebunden.
+Das Werkstück wird nie eigenständig zum Ersatz-Ort; es kommt nur infrage, wenn
+der Aufrufer selbst darin steht und es die Akte trägt. Fehlt auch die Aufrufer-Akte,
+bleibt der Fehler laut. Für die Ausfall-Zeile geht das bereits ermittelte Audit-Ticket
+(einschließlich `--welle-id ticket-<nr>`) vor `--set-id`; ohne Audit-Ticket gilt
+weiter `--set-id`, eine nackte Nummer wird zu `ticket-<nr>`, zuletzt gilt `set-?`.
 Auch ohne auflösbare Papier-Wurzel des Aufrufers bleibt der Import möglich;
 ein Zugriff ohne ausdrücklichen Ort meldet den ursprünglichen Wurzelfehler laut.
 `KS_BEFUNDE_DIR` gilt weiterhin, der Marker-Wächter `check` bleibt an der echten Papier-Wurzel.
