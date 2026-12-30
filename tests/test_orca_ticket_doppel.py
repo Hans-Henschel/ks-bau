@@ -618,3 +618,52 @@ def test_auf_ausgabe_utf8(neuer_fake, tmp_path):
         datei.close()
     text = ziel.read_bytes().decode("utf-8")     # cp1252-Bytes waeren hier nicht dekodierbar
     assert "Ähnliche offene Tickets" in text and " · " in text
+
+
+# --- #6042: der Manager legt keine Arbeits-Tickets an --------------------------------------------------------
+
+def manager_fake(neuer_fake, monkeypatch):
+    w = neuer_fake()
+    monkeypatch.setattr(w, "rolle", lambda cwd: "manager")
+    return w
+
+
+@pytest.mark.parametrize("rolle_argv", [[], ["--rolle", "ticket"]])
+def test_6042_manager_titel_ohne_planer_rolle_bricht_ab(neuer_fake, monkeypatch, capsys, rolle_argv):
+    w = manager_fake(neuer_fake, monkeypatch)
+    w.offene_liste = [ticket(5136, "Planer: Verzweigung")]
+    assert ot.main(["auf", "--titel", TITEL_3667, "--eigenstaendig", *rolle_argv], naht=w) == 1
+    err = capsys.readouterr().err
+    assert "keine Arbeits-Tickets" in err and "#5136 Planer: Verzweigung" in err
+    assert w.log == []
+
+
+def test_6042_manager_rolle_mit_eltern_bricht_ab(neuer_fake, monkeypatch, capsys):
+    w = manager_fake(neuer_fake, monkeypatch)
+    assert ot.main(["auf", "--titel", TITEL_3667, "--eltern", "3236", "--rolle", "manager"], naht=w) == 1
+    assert "keine Arbeits-Tickets" in capsys.readouterr().err
+    assert w.log == []
+
+
+@pytest.mark.parametrize("rolle", ["planer", "manager"])
+def test_6042_manager_titel_mit_erlaubter_rolle_legt_an(neuer_fake, monkeypatch, rolle):
+    w = manager_fake(neuer_fake, monkeypatch)
+    assert ot.main(["auf", "--titel", TITEL_3667, "--eigenstaendig", "--rolle", rolle], naht=w) == 0
+    assert [c for c in w.log if c[0] == "ticket"]
+
+
+@pytest.mark.parametrize("antwort, grund", [(ot.Abbruch("gh: Netz weg"), "gh: Netz weg"),
+                                            ("kein json", "nicht lesbar"),
+                                            ("{}", "nicht lesbar"),
+                                            ('""', "nicht lesbar"),
+                                            ([], "keinen offenen Planer")])
+def test_6042_planer_liste_unlesbar_bricht_trotzdem_ab(neuer_fake, monkeypatch, capsys, antwort, grund):
+    w = manager_fake(neuer_fake, monkeypatch)
+    if isinstance(antwort, Exception):
+        w.liste_fehler = antwort
+    else:
+        w.offene_liste = antwort
+    assert ot.main(["auf", "--titel", TITEL_3667, "--eigenstaendig"], naht=w) == 1
+    err = capsys.readouterr().err
+    assert "keine Arbeits-Tickets" in err and grund in err
+    assert w.log == []
