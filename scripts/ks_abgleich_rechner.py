@@ -29,8 +29,8 @@ Exit (abgleich; bei mehreren Rechnern gilt die Rangfolge 5 vor 1 vor 4 vor 3 vor
 Nur lesend: schreibt keine Datei. `pruefen` startet kein Fremdprogramm; die Ist-Erhebung (W2-2) startet lesend
 winget, powershell, gh, die Anmelde-Befehle der sieben Programme (RV-6-W4: gh, claude, codex, opencode, pi, agy,
 tailscale) und orca und misst autoCompactWindow zuerst aus CLAUDE_CODE_AUTO_COMPACT_WINDOW (Prozess-Umgebung),
- sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Eine fehlende
- Einstellungs-Datei gilt als "fehlt"; andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Ein gefragtes Programm
+sonst aus dem Schluessel der Einstellungs-Datei; den env-Block der Datei liest sie nicht. Eine fehlende
+Einstellungs-Datei gilt als "fehlt"; andere Lesefehler und ungueltiges JSON bleiben nicht messbar. Ein gefragtes Programm
 kann beim Status-Befehl seinen Zugang selbst erneuern.
 """
 from __future__ import annotations

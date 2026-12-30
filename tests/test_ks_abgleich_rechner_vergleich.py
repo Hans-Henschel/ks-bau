@@ -668,7 +668,8 @@ def test_vergleich_absichtliche_abweichung_exit_eins(tmp_path, monkeypatch, caps
     del w.soll["schichten"]["grund"]["programme"][-1]
     w.werte = {}
     code, obj = w.json()
-    assert code == 4  # razer-Ablage ist ungemessen (Exit 4); ohne die jq-Zeile kein Fehler-Code 1
+    # Plan RV-6-W5 E1: razer-Ablage ist gemessen; ohne die jq-Zeile endet die Gegenprobe mit 0.
+    assert code == 0
 
 
 def test_vergleich_echte_daten_mini_begruendet(tmp_path, monkeypatch, capsys):
@@ -681,11 +682,14 @@ def test_vergleich_echte_daten_mini_begruendet(tmp_path, monkeypatch, capsys):
     w.abw = json.loads((echt / "rechner_abweichungen.json").read_text(encoding="utf-8"))
     w.rechner_daten = json.loads((echt / "rechner.json").read_text(encoding="utf-8"))
     monkeypatch.setenv("COMPUTERNAME", "HANS02")
-    w.werte = {"hans-mini": {"mcp:blender": "fehlt", "mcp:comfy-mcp": "fehlt", "mcp:higgsfield": "fehlt",
+    # Plan RV-6-W5 E1: Claude Code laeuft auf dem Mini aus npm und fehlt als winget-Paket begruendet.
+    w.werte = {"hans-mini": {"programm:Anthropic.ClaudeCode": "fehlt",
+                             "mcp:blender": "fehlt", "mcp:comfy-mcp": "fehlt", "mcp:higgsfield": "fehlt",
                              "einstellung:autoCompactWindow": 1000000}}
     code, obj = w.json("--rechner", "hans-mini")
     assert code == 0 and rechner(obj, "hans-mini")["urteil"] == "begruendet"
     zeilen = {z["id"]: z for z in rechner(obj, "hans-mini")["zeilen"]}
+    assert zeilen["programm:Anthropic.ClaudeCode"]["status"] == "begruendet"
     for zid in ("mcp:blender", "mcp:comfy-mcp", "mcp:higgsfield"):
         assert zeilen[zid]["status"] == "begruendet" and zeilen[zid]["grund"] == "Orca ohne Anlege-Befehl, Hans-Entscheid 2026-12-18"
     assert zeilen["einstellung:autoCompactWindow"]["status"] == "gleich"
@@ -1180,7 +1184,10 @@ def test_vergleich_echte_daten_razer_begruendet(tmp_path, monkeypatch, capsys):
     assert zeilen["programm:OpenJS.NodeJS.LTS"]["status"] == "begruendet"
     assert zeilen["programm:OpenJS.NodeJS.LTS"]["grund"] == "Node laeuft am razer ueber fnm (Schniz.fnm), nicht als winget-Paket."
     assert zeilen["mcp:fal"]["status"] == "gleich" and zeilen["mcp:notion"]["status"] == "gleich"
-    assert code == 4  # razer-Ablage ist ungemessen (Exit 4); die vier Dienste und Node sind kein Fehler
+    # Plan RV-6-W5 E1: beide razer-Ablageorte sind gemessen; begruendete Abweichungen ergeben Exit 0.
+    assert code == 0
+    assert zeilen["ablage:worktrees"]["status"] == "gleich"
+    assert zeilen["ablage:fremd"]["status"] == "gleich"
     w.werte["razer"]["mcp:notion"] = "fehlt"
     code, obj = w.json("--rechner", "razer")
     zeilen = {z["id"]: z for z in rechner(obj, "razer")["zeilen"]}
