@@ -202,7 +202,7 @@ def agent_alias(name: str) -> str:
     Nur `model_registry.CLAUDE_ALIASE` werden aufgeloest. Andere Namen und
     Kurznamen ohne vollen Claude-Zugang bleiben unveraendert. Auch das
     ungemessene `fable` folgt seinem vorhandenen Tabellen-B-Eintrag.
-    Eine unlesbare Karte wirft ModellkarteError, damit der Waechter sperrt.
+    Eine unlesbare Karte wirft ModellkarteError, damit der Waechter den Ausfall meldet.
     """
     if name not in model_registry.CLAUDE_ALIASE:
         return name

@@ -1,9 +1,9 @@
 """Effektivitaets-Test — W-NEU-POPUP-BLOCK-1 (Harness-Popup-Waechter).
 
-Beweist die Sperr-LOGIK (nicht die Harness-Verdrahtung, die kann nur Claude Code
-selbst ausloesen): der Waechter weist jeden Popup-/Chip-Tool-Namen mit exit 2 ab,
-laesst alles andere durch (exit 0) und faellt bei kaputtem Input fail-open (exit 0).
-Zusaetzlich: die settings.json-Matcher-Liste deckt das BLOCKSET wirklich ab — sonst
+Beweist die Hinweis-/Sperr-LOGIK (nicht die Harness-Verdrahtung): H8 meldet
+Pop-ups laut mit Exit 0, H9 sperrt RemoteTrigger mit Exit 2; kaputter Input
+laeuft seit HF17 laut durch. Wecker und eigene Laeufe bleiben frei und stumm.
+Zusaetzlich: die settings.json-Matcher-Liste deckt alle vier Namen ab — sonst
 feuert der Hook fuer ein Tool gar nicht erst (stille Luecke = auch falsch-gruen).
 """
 import io
@@ -33,20 +33,81 @@ def _run(payload, monkeypatch):
     return pb.main()
 
 
-def test_jedes_popup_tool_blockt(monkeypatch):
+def test_fremdstart_werkzeuge_im_blockset_bleiben_gesperrt(monkeypatch):
     for tool in sorted(pb.BLOCKSET):
         code = _run(json.dumps({"tool_name": tool, "tool_input": {}}), monkeypatch)
-        assert code == 2, f"Popup-Tool {tool} wurde NICHT blockiert (exit {code})"
+        assert code == 2, f"Fremdstart-Werkzeug {tool} wurde NICHT blockiert (exit {code})"
 
 
-def test_askuserquestion_blockt_konkret(monkeypatch):
-    # Die von Hans benannte Kern-Nervquelle explizit eingefroren.
-    assert "AskUserQuestion" in pb.BLOCKSET
-    assert _run(json.dumps({"tool_name": "AskUserQuestion"}), monkeypatch) == 2
+def test_askuserquestion_meldet_konkret(monkeypatch, capsys):
+    # V7: Hans 2026-12-29 H8: Meldung statt Sperre, Verbot bleibt Regeltext.
+    assert "AskUserQuestion" not in pb.BLOCKSET
+    assert _run(json.dumps({"tool_name": "AskUserQuestion"}), monkeypatch) == 0
+    assert "AskUserQuestion" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tool", ["AskUserQuestion", "TaskCreate", "TaskUpdate"])
+def test_popup_namen_melden_und_laufen_durch(tool, monkeypatch, capsys):
+    # Verify RED: bisher Exit 2 statt lauter Durchlass (Hans 2026-12-29 H8).
+    assert _run(json.dumps({"tool_name": tool}), monkeypatch) == 0
+    out = capsys.readouterr()
+    assert out.err == "" and len(out.out.splitlines()) == 1 and out.out.isascii()
+    obj = json.loads(out.out)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    for wort in (tool, "laeuft durch", "Hauptchat", "Funde", "keine Aufgaben-Chips"):
+        assert wort in obj["systemMessage"]
+
+
+@pytest.mark.parametrize("payload", ["", "{GEHEIM", "[]", "null", "{}",
+                                    '{"tool_name":null}', '{"tool_name":[]}',
+                                    '{"tool_name":42}', '{"tool_name":""}',
+                                    '{"tool_name":"   "}'])
+def test_eigener_ausfall_ist_laut_und_laesst_durch(payload, monkeypatch, capsys):
+    # Verify RED HF17: leere/ungueltige Eingabe wurde bisher still durchgelassen.
+    assert _run(payload, monkeypatch) == 0
+    out = capsys.readouterr()
+    assert len(out.out.splitlines()) == 1 and out.out.isascii()
+    obj = json.loads(out.out)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    assert " ausgefallen: " in obj["systemMessage"] and "laeuft durch" in obj["systemMessage"]
+    assert "GEHEIM" not in out.out and "tool_name" not in out.out
+    assert out.err
+
+
+@pytest.mark.parametrize("fall", ["lesen", "dekodieren", "ausnahme"])
+def test_eigener_ausfall_systemgrenze(fall, monkeypatch, capsys):
+    # Verify RED HF17: auch echte Lesefehler/Exceptions waren still; kein Nutzlast-Log.
+    if fall == "lesen":
+        class Defekt:
+            def read(self):
+                raise OSError("GEHEIM")
+        monkeypatch.setattr(sys, "stdin", type("Eingabe", (), {"buffer": Defekt()})())
+    else:
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(
+            b'\xff' if fall == "dekodieren" else b'{"tool_name":"Read"}')))
+        if fall == "ausnahme":
+            def defekt(*args):
+                raise RuntimeError("GEHEIM")
+            monkeypatch.setattr(pb.json, "loads", defekt)
+    assert pb.main() == 0
+    out = capsys.readouterr()
+    assert out.out.isascii() and len(out.out.splitlines()) == 1
+    # json.loads ist im Ausnahme-Fall absichtlich gestoert: Patch vor Auswertung loesen.
+    monkeypatch.undo()
+    obj = json.loads(out.out)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    assert " ausgefallen: " in out.out and "laeuft durch" in out.out and out.err
+    assert "GEHEIM" not in out.out + out.err
 
 
 @pytest.mark.parametrize("tool", ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList"])
-def test_wecker_sind_frei(tool, monkeypatch):
+def test_wecker_sind_frei(tool, monkeypatch, capsys):
     """#5409: kein Ordner-/Zeitplan-Beleg noetig, auch kein Matcher fuer Wecker."""
     settings_path = os.path.join(os.path.dirname(_HERE), ".claude", "settings.json")
     with open(settings_path, encoding="utf-8") as fh:
@@ -56,6 +117,7 @@ def test_wecker_sind_frei(tool, monkeypatch):
     assert len(matcher) == 1
     assert _run(json.dumps({"tool_name": tool}), monkeypatch) == 0
     assert re.fullmatch(matcher[0], tool) is None
+    assert capsys.readouterr() == ("", "")
 
 
 def test_spawn_task_durchgelassen(monkeypatch):
@@ -81,6 +143,20 @@ def test_fail_open_bei_kaputtem_input(monkeypatch):
     assert _run(json.dumps({"tool_name": None}), monkeypatch) == 0
 
 
+def test_ungueltiges_byte_hebt_sperre_nicht_auf(monkeypatch, capsys):
+    # Verify RED: striktes UTF-8-Dekodieren liess RemoteTrigger bei kaputtem
+    # Byte im Auftrag als eigenen Ausfall durch; der Werkzeugname ist lesbar.
+    raw = b'{"tool_name":"RemoteTrigger","tool_input":{"prompt":"GEHEIM\xff"}}'
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert pb.main() == 2
+    out = capsys.readouterr()
+    assert len(out.out.splitlines()) == 1 and out.out.isascii()
+    h = json.loads(out.out)["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and h["permissionDecision"] == "deny"
+    assert h["permissionDecisionReason"] == out.err
+    assert "RemoteTrigger" in out.err and "GEHEIM" not in out.out + out.err
+
+
 def test_settings_matcher_deckt_blockset():
     """Kein Drift: der Matcher in .claude/settings.json muss JEDEN BLOCKSET-Namen
     treffen — sonst erreicht der Tool-Call den Waechter gar nicht (stille Luecke)."""
@@ -95,7 +171,8 @@ def test_settings_matcher_deckt_blockset():
             break
     assert matcher, "Popup-Block-Hook nicht in .claude/settings.json registriert"
     pattern = re.compile(matcher)
-    for tool in pb.BLOCKSET:
+    # V7: H8 wird Hinweis; Matcher muss weiterhin alle vier Namen erreichen.
+    for tool in ("AskUserQuestion", "TaskCreate", "TaskUpdate", "RemoteTrigger"):
         assert pattern.fullmatch(tool), \
             f"settings-Matcher deckt {tool} nicht ab (Hook feuert nicht) -> Drift"
 
@@ -107,14 +184,18 @@ def _popup(tool, monkeypatch):
 
 
 @pytest.mark.parametrize("tool", ["TaskStop", "TaskOutput", "TaskList", "TaskGet"])
-def test_eigene_laeufe_aufraeumen_ist_frei(tool, monkeypatch):
+def test_eigene_laeufe_aufraeumen_ist_frei(tool, monkeypatch, capsys):
     assert _popup(tool, monkeypatch) == 0
+    assert capsys.readouterr() == ("", "")
 
 
 @pytest.mark.parametrize("tool", ["TaskCreate", "TaskUpdate", "AskUserQuestion",
                                   "RemoteTrigger"])
-def test_popup_und_fremd_task_bleiben_gesperrt(tool, monkeypatch):
-    assert _popup(tool, monkeypatch) == 2
+def test_popups_melden_nur_remote_trigger_bleibt_gesperrt(tool, monkeypatch, capsys):
+    # V7: Hans 2026-12-29: nur H9 bleibt Sperre, H8 muss laut durchlaufen.
+    assert _popup(tool, monkeypatch) == (2 if tool == "RemoteTrigger" else 0)
+    out = capsys.readouterr()
+    assert tool in (out.err if tool == "RemoteTrigger" else out.out)
 
 
 def _anleitung_wecker_paare(plan, gruppe, erneuern=False):
@@ -141,12 +222,20 @@ def test_kindprozess_utf8_eingabe_ohne_pythonutf8():
     """#5409: kleiner echter Prozess, UTF-8 mit Mittelpunkt, ohne Werkstatt-Zeitplan."""
     import subprocess
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    # HF17/H8: Ausgabe muss auch unter cp1252 ASCII-sicher sein.
+    env["PYTHONIOENCODING"] = "cp1252"
     hook = os.path.join(_HOOKS, "popup_block.py")
-    for tool, erwartet in (("AskUserQuestion", 2), ("CronCreate", 0)):
+    # V7: H8 meldet seit Hans' Entscheid; UTF-8-Grenze bleibt geprueft.
+    for tool, erwartet in (("AskUserQuestion", 0), ("CronCreate", 0)):
         eingabe = json.dumps({"tool_name": tool, "tool_input": {"prompt": "Wecker · Test"}},
                              ensure_ascii=False).encode("utf-8")
         # 30 s wie Stop-Hook-Tests: nur Haengerschutz des direkten Testprozesses (H6).
         p = subprocess.run([sys.executable, hook], input=eingabe, env=env,
                            capture_output=True, timeout=30, **verborgen_kwargs())
         assert p.returncode == erwartet, p.stderr
-        assert p.stdout == b""
+        if tool == "CronCreate":
+            assert p.stdout == b""
+        else:
+            assert p.stdout.isascii()
+            obj = json.loads(p.stdout)
+            assert obj["systemMessage"] == obj["hookSpecificOutput"]["additionalContext"]

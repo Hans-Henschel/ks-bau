@@ -2250,7 +2250,7 @@ def _helferstart():
 
 def test_agent_eingabe_besteht_die_helferstart_pruefung():
     """T7-33: die Eingabe des Eintrags mit Matcher `Agent` besteht `pruefe("claude", ...)` mit (None, None); die Eingabe
-    wie vor U3 wird abgewiesen. Gefangener Fehler: ein Hook, der nur zum Schein gelaufen ist (`deny`, Modell fehlt)."""
+    wie vor U3 bekommt einen Hinweis. Gefangener Fehler: unvollstaendige Mess-Eingabe (Modell fehlt)."""
     aufrufe = [a for a in _a2().hook_aufrufe(_ROOT / ".claude" / "settings.json", klon=str(_ROOT))
                if a["ereignis"] == "PreToolUse" and "Agent" in (a["matcher"] or "").split("|")]
     assert aufrufe
@@ -2259,7 +2259,9 @@ def test_agent_eingabe_besteht_die_helferstart_pruefung():
         assert kern.pruefe("claude", json.loads(aufruf["eingabe"])) == (None, None), aufruf["eingabe"]
     alt = json.loads(aufrufe[0]["eingabe"])
     alt["tool_input"] = {"description": "Messlauf", "prompt": "Beispiel", "subagent_type": "general-purpose"}
-    assert kern.pruefe("claude", alt)[0] == "deny"
+    # Hans 2026-12-29, m: fehlendes Modell meldet der Waechter, er weist nicht mehr ab.
+    art, text = kern.pruefe("claude", alt)
+    assert art == "hinweis" and "Parameter 'model' fehlt" in text
 
 
 def test_absturz_bewertung_kennt_interner_fehler_und_einlass_ausnahme_nicht_das_warten():

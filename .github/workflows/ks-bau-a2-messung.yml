@@ -54,12 +54,12 @@
 #   semgrep-bin; je genau dieser Ordner, nie $RUNNER_TEMP) | Pakete in ihnen tragen Teilwoerter der Muster im Dateinamen
 #   (z. B. `langsmith` -> `_runtime`), die der Auswerter als Treffer zaehlt; die Muster und der Auswerter bleiben
 #   unveraendert (das Nullkriterium wird nicht abgeschwaecht) | der Koeder steht nie in --erlaubt.
-# - Hook-Exit: jeder Hook-Aufruf hat einen erwarteten Exit (Vorgabe 0; popup_block.sh 2, es lehnt AskUserQuestion ab),
+# - Hook-Exit: jeder Hook-Aufruf hat einen erwarteten Exit (Vorgabe 0; popup_block.sh 2, es lehnt RemoteTrigger ab),
 #   verglichen wird exakt | ein Traceback oder eine Durchlass-Meldung der Huellen gilt als „nicht gelaufen“ (Exit 2).
 #   einordnung_waechter.sh und ruhig_marke.sh verwerfen stderr ihres Python-Kerns selbst; fuer solche Huellen (aus
 #   dem Huellen-Text ermittelt) startet die feste Menge den Python-Kern zusaetzlich direkt mit derselben Eingabe
-#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. Huellen mit stummem Durchlass (fehlendes Skript/Python)
-#   melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
+#   (Probe `kern-NN-...`), sein Exit und Traceback zaehlen. popup_block.sh meldet seit W13-B3 Ausfall laut;
+#   Huellen mit stummem Durchlass (fehlendes Skript/Python) melden nichts; dafuer der Schritt „Nachweis“ (`ks_bau_a2_lauf.py nachweis`, nach dem Messlauf, `!cancelled()`): je
 #   konfiguriertem Hook-Aufruf ein gelungener `execve` seines Python-Kerns im strace-Protokoll, sonst Exit 2. GRENZE: der
 #   Nachweis belegt den Start des Kerns, nicht sein Ende (scripts/ks_bau_a2_lauf.py, Kopf).
 # - Koeder-Job mit kleinem eigenem venv ($RUNNER_TEMP/ks-venv, nur `psutil` nach Pin aus requirements-ci-hosted.txt, sonst ohne Pakete; `python`/`python3` auf PATH) | die Huelle

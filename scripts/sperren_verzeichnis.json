@@ -1318,7 +1318,7 @@
     },
     {
       "kennung": "popup-und-fremdstart-werkzeuge",
-      "sperre": "`spawn_task`, `TaskCreate`, `TaskUpdate`, `RemoteTrigger` und `AskUserQuestion` werden nicht benutzt; geplante App-Aufgaben legt nur Hans an.",
+      "sperre": "`spawn_task` und `RemoteTrigger` werden nicht benutzt; geplante App-Aufgaben legt nur Hans an.",
       "deckung": "teil",
       "wirkung": "blockt",
       "durchsetzer": [
@@ -1326,11 +1326,11 @@
           "marke": "Haken Claude",
           "datei": "scripts/hooks/popup_block.py",
           "symbol": "BLOCKSET",
-          "zusatz": "vier Namen"
+          "zusatz": "nur `RemoteTrigger`; Pop-ups meldet der Haken nur"
         }
       ],
       "melder": [],
-      "luecke": "`spawn_task` und geplante App-Aufgaben fehlen; bei eigenem Fehler läuft der Aufruf durch; Klasse strittig, siehe Abweichung 1",
+      "luecke": "`spawn_task` und geplante App-Aufgaben fehlen; bei eigenem Fehler läuft der Aufruf mit lauter Meldung durch",
       "tests": [
         "tests/test_popup_block.py"
       ],
@@ -1345,7 +1345,7 @@
   "blockt_ohne_sperre": [
     {
       "werkzeug": "`popup_block.py` [Haken]",
-      "haelt_an_bei": "vier Werkzeugnamen (Pop-ups, Aufgaben-Chips, `RemoteTrigger`)",
+      "haelt_an_bei": "Werkzeugname `RemoteTrigger`",
       "dateien": [
         "scripts/hooks/popup_block.py",
         "scripts/hooks/popup_block.sh"
@@ -1356,37 +1356,7 @@
       "haken": [
         "popup_block"
       ],
-      "saetze": [
-        "74e15ff604b8",
-        "2fdfb7a12b60",
-        "df85467df343",
-        "60478103800c",
-        "4560ee954b10",
-        "eda3888539a3"
-      ]
-    },
-    {
-      "werkzeug": "`helferstart_erinnerung.py` [Haken]",
-      "haelt_an_bei": "Helfer-Start ohne gesetztes Modell, ohne Weg-Zeile, großes Modell ohne Grund, Bau-Auftrag ohne Bau-Freigabe",
-      "dateien": [
-        "scripts/hooks/helferstart_erinnerung.py",
-        "scripts/hooks/helferstart_erinnerung.sh"
-      ],
-      "symbole": [],
-      "deny": [],
-      "jobs": [],
-      "haken": [
-        "helferstart_erinnerung"
-      ],
-      "saetze": [
-        "eb4565a220a4",
-        "77f650727bc9",
-        "26833b0882a1",
-        "2b075656d47e",
-        "96f8153ef131",
-        "3462fffc8cf7",
-        "c9be98bbd5fa"
-      ]
+      "saetze": []
     },
     {
       "werkzeug": "`stash_block.py` [Haken]",
@@ -2110,6 +2080,11 @@
       "haken": "selbstanklage_waechter",
       "starter": "scripts/hooks/selbstanklage_waechter.sh",
       "grund": "_melden() in scripts/hooks/selbstanklage_waechter.py:108 schreibt nur systemMessage und stderr, kein decision; main():222 gibt immer 0 zurück. scripts/hooks/selbstanklage_waechter.sh endet auch bei Fehlern mit exit 0."
+    },
+    {
+      "haken": "helferstart_erinnerung",
+      "starter": "scripts/hooks/helferstart_erinnerung.sh",
+      "grund": "main() in scripts/hooks/helferstart_erinnerung.py:500 gibt immer 0 zurück; fund_hinweis():481 liefert nur systemMessage und additionalContext (antigravity: stderr und allow), keine Sperr-Entscheidung. scripts/hooks/helferstart_erinnerung.sh endet auch bei Fehlern mit exit 0."
     }
   ],
   "sperren_go": [
@@ -2117,6 +2092,7 @@
     "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
     "Sperren-Go: 2026-12-29 sha:f196d06f5158 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
     "Sperren-Go: 2026-12-29 sha:298d21511069 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
-    "Sperren-Go: 2026-12-29 sha:59507b9081c3 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5826#issuecomment-8197342865"
+    "Sperren-Go: 2026-12-29 sha:59507b9081c3 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5826#issuecomment-8197342865",
+    "Sperren-Go: 2026-12-29 sha:d8c45bfaa0ad „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5843#issuecomment-8201228827"
   ]
 }
