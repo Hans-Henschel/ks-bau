@@ -1241,25 +1241,29 @@ def zweig_ueberschrieben(repo: str, zweig: str, commit: str) -> bool:
 
 def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = "") -> str:
     """Leer = der Antrag steht auf `commit`, sonst der Grund. Hinkt nur der PR-Kopf nach (`origin/<zweig>` steht
-    schon auf `commit`), wird er im Takt erneut gelesen, mit Lebenszeichen wie beim Warten auf die Warteschlange."""
+    schon auf `commit`), wird er im Takt erneut gelesen, mit Lebenszeichen wie beim Warten auf die Warteschlange.
+    Das Warten endet mit Grund, sobald der Antrag nicht mehr offen ist."""
     soll = _oid(repo, f"{commit}^{{commit}}")
     if not soll:
         return f"Commit {commit} nicht lesbar"
     fehlschlaege, gemeldet = 0, None
     while True:
-        out = _gh_ueber(_gh if gh is None else gh, ["pr", "view", nummer, "--json", "headRefOid"], repo)
+        out = _gh_ueber(_gh if gh is None else gh, ["pr", "view", nummer, "--json", "headRefOid,state"], repo)
         if out.returncode != 0:
             return f"Kopf von PR #{nummer} nicht lesbar: {gekappt(out.stderr.strip(), 200)}"
         try:
-            kopf = json.loads(out.stdout)["headRefOid"]
+            antwort = json.loads(out.stdout)
+            kopf, zustand = antwort["headRefOid"], antwort["state"]
         except (ValueError, KeyError, TypeError):
-            return f"Kopf von PR #{nummer} nicht lesbar: Antwort ohne headRefOid"
+            return f"Kopf von PR #{nummer} nicht lesbar: Antwort ohne headRefOid und state"
         if kopf == soll:
             return ""
         abweichung = f"PR #{nummer} steht auf {str(kopf)[:12]}, geprueft ist {soll[:12]}"
         if not zweig:
             return abweichung
-        ls = _ls_remote_begrenzt(repo, zweig)
+        if zustand != "OPEN":
+            return f"{abweichung}; der Antrag ist nicht mehr offen ({zustand})"
+        ls =_ls_remote_begrenzt(repo, zweig)
         if ls.returncode != 0:
             fehlschlaege += 1
             if fehlschlaege >= KS_GATE_FEHLABFRAGEN:

@@ -95,6 +95,9 @@ KOMMENTAR_UNLESBAR = "Kommentar nicht lesbar"
 # Antwort = nicht belegt, spaeter erneut landen.
 LANDEN_GO_ZEIT = 30
 PLAN_TICKET = re.compile(r"(?:^|/)docs/vorhaben/[^/]+/(\d+)-")
+# Beim Landen gelten nur Karten in Plaenen; Ziel-Karten-Bloecke anderswo sind Beispiele und Testdaten.
+# Eigene Konstante: papier_pfade fuehrt den Archiv-Ort nicht als Papier-Ort.
+KARTEN_ORTE = ("docs/vorhaben/", "_archive/")
 # Link-Ziele eines Markdown-Textes: inline `](ziel)` und Referenz-Definition (keine Fussnote); Inline-Code geht vor.
 LINK_ZIEL = re.compile(r"(?P<code>(`+)(?:(?!\2).)+?\2)"
                        r"|(?P<auf>\]\(\s*)(?P<ziel><[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)"
@@ -675,6 +678,10 @@ def _karten_vergleich(git, zweig, zeit):
         neu = None if status == "D" else staende.lesen("show", "HEAD:%s" % pfad)
         vorher = None if alt is None else _karten_zeilen(alt)
         nachher = None if neu is None else _karten_zeilen(neu)
+        if vorher is not None and not pfad.startswith(KARTEN_ORTE):
+            if vorher == nachher:
+                continue
+            vorher = None   # ausserhalb der Plan-Orte: nur moeglicher neuer Ort einer Karte
         if vorher is not None and nachher is not None:
             if vorher == nachher:
                 continue

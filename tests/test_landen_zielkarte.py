@@ -281,3 +281,33 @@ def test_probelauf_nennt_mangel_und_schreibt_nichts(tmp_path, monkeypatch):
     assert PLAN in mangel and WORT not in mangel and "neuen Kommentar" not in mangel
     assert not {"add", "commit", "fetch", "rebase", "push", "reset", "checkout", "merge"} & set(gesehen)
     assert (_git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")) == vorher
+
+
+def test_nur_plan_orte_zaehlen(tmp_path, monkeypatch):
+    andere = ["regeln/a/regel.md", "tests/fixtures/PLAN_X.md", "docs/tech/scripts/x.md"]
+    basis = {pfad: _plan("- Beispiel alt") for pfad in andere}
+    basis.update({PLAN: _plan("- Ziel alt"), ARCHIV: _plan("- Archiv alt")})
+    repo = _repo(tmp_path / "r", basis)
+    for pfad in andere[:2]:
+        _schreiben(repo, pfad, _plan("- Beispiel neu"))
+    (repo / andere[2]).unlink()
+    _commit(repo)
+    gerufen = _kommentare(monkeypatch)
+    assert _reihe(monkeypatch, repo) == ""
+
+    _schreiben(repo, ARCHIV, _plan("- Archiv neu"))
+    _commit(repo)
+    assert ARCHIV in _reihe(monkeypatch, repo)
+
+    # Als neuer Ort einer umgezogenen Karte zaehlt jede `.md`, neu angelegt oder schon vorhanden.
+    _schreiben(repo, ARCHIV, basis[ARCHIV])
+    (repo / PLAN).unlink()
+    for ort in ("docs/neu.md", andere[0]):
+        _schreiben(repo, ort, _plan("- Ziel neu"))
+        _commit(repo)
+        mangel = _reihe(monkeypatch, repo)
+        assert ort in mangel and "sha:" in mangel, mangel
+        _git(repo, "checkout", "-q", "refs/remotes/origin/main", "--", andere[0])
+        (repo / "docs/neu.md").unlink(missing_ok=True)
+        _commit(repo, "zurueck")
+    assert gerufen == []

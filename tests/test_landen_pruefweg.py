@@ -133,7 +133,7 @@ def test_pruefweg_dateien(tmp_path):
 def _kopf_antwort(kopf):
     if kopf is None:
         return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502: Bad Gateway")
-    return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": kopf}), stderr="")
+    return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": kopf, "state": "OPEN"}), stderr="")
 
 
 class Welt:
@@ -188,7 +188,7 @@ class Welt:
         mp(wm, "_gh", self._gh)
 
     def _gh(self, args, cwd):
-        if args[:2] != ["pr", "view"] or args[-1] != "headRefOid":
+        if args[:2] != ["pr", "view"] or args[-1] != "headRefOid,state":
             pytest.fail("unerwarteter gh-Aufruf: %r" % (args,))
         kopf = self.koepfe.pop(0) if self.koepfe else _git(self.repo, "rev-parse", "HEAD")
         return _kopf_antwort(kopf)
@@ -544,7 +544,7 @@ def test_antrag_nicht_lesbar_haelt_an(tmp_path, monkeypatch, capsys):
     welt = Welt(tmp_path, monkeypatch)
     monkeypatch.setattr(ts, "_pr_lesen", lesen)
     antwort = []
-    monkeypatch.setattr(wm, "_gh", lambda args, cwd: welt._gh(args, cwd) if args[-1] == "headRefOid"
+    monkeypatch.setattr(wm, "_gh", lambda args, cwd: welt._gh(args, cwd) if args[-1] == "headRefOid,state"
                         else SimpleNamespace(returncode=antwort[0], stdout=antwort[1], stderr=antwort[2]))
 
     for rc, stdout, stderr, grund in ((1, "", "HTTP 502: Bad Gateway", "HTTP 502"),
@@ -702,3 +702,23 @@ def test_wartender_antrag_behaelt_label_bei_oertlichem_fehler(tmp_path, monkeypa
     monkeypatch.setattr(wm, "_ls_remote_begrenzt", _fern("f" * 40))
     assert welt.landen(pruefweg=GRUND) == 2
     assert "label_weg" in welt.arten()
+
+
+def test_nachhinkender_kopf_endet_bei_geschlossenem_antrag(tmp_path, monkeypatch):
+    welt = Welt(tmp_path, monkeypatch)
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    takte, abfragen = [], []
+    monkeypatch.setattr(wm.time, "sleep", takte.append)
+    monkeypatch.setattr(wm, "_ls_remote_begrenzt", _fern(kopf))
+
+    def gh(args, cwd):
+        abfragen.append(args)
+        assert len(abfragen) < 5, "Warten endet nicht"
+        felder = {"headRefOid": "f" * 40, "state": "OPEN" if len(abfragen) == 1 else "CLOSED"}
+        return SimpleNamespace(returncode=0, stdout=json.dumps({k: felder[k] for k in args[-1].split(",")}),
+                               stderr="")
+
+    monkeypatch.setattr(wm, "_gh", gh)
+    grund = wm.pruefweg_freigeben(str(welt.repo), "7", kopf, GRUND, zweig=ZWEIG)
+    assert "nicht mehr offen" in grund and "CLOSED" in grund
+    assert len(takte) == 1 and welt.spur == []
