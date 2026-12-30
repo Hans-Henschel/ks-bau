@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""W-Disz-StashGuard-1 - Stash-/Namens-Beendigungs-Waechter (Claude Code PreToolUse).
+"""Stash-/Verwerfen-/Namens-Beendigungs-Waechter (Claude Code PreToolUse).
 
 Matcher: Bash|PowerShell. Reine Stdlib, kein Fremd-SDK. 1:1-Adapter-Vorbild
 (Claude-Hook: stdin/JSON rein, exit-2/stderr + deny-JSON raus) - die Stash-Erkennungs-Logik `uses_git_stash` + ihre
 Helfer liegen in checks/git_stash.py (Ein-Werkzeug-Prinzip, EIN Ort fuer Claude-Hook
 UND den neutralen Kern ks_gate). Diese Datei ist nur der Claude-Adapter: stdin/JSON
 rein, gesund exit-2/stderr + deny-JSON raus; eigener Stash-Ausfall Exit 3 an die Huelle.
-Zweite Pruefung: checks/prozess_ende.beendet_nach_namen sperrt direkte Namens-Beendigung.
+Zustands-Pruefung: checks/git_verwerfen.verwerfen_grund haelt die sieben D1-Befehle
+nur bei tatsaechlichem Verlust an, geladen erst bei git+Verb im Befehlstext.
+Weitere Pruefung: checks/prozess_ende.beendet_nach_namen sperrt direkte Namens-Beendigung.
 Ihr Lade-/Lauffehler laesst laut mit Hinweis-JSON und Exit 0 durch, nie Exit 3:
 sonst wuerde die Huelle auch lesendes `git stash list` faelschlich sperren.
 
@@ -26,8 +28,9 @@ checks/git_stash.py (Modul-Docstring).
 #5640: Stash-Import-/Stash-Laufzeitfehler und kaputtes JSON -> Exit 3; die Huelle sperrt
 bei eigenem Ausfall git+stash (auch lesend), alles andere laeuft laut durch.
 Leere Eingabe, fremdes Werkzeug und fehlende Felder bleiben Exit 0.
-Gesund sperrt nur ein positiv erkannter Stash-SCHREIB-Aufruf oder eine direkte
-Namens-Beendigung (Exit 2).
+Gesund sperrt ein positiv erkannter Stash-SCHREIB-Aufruf, der Verlust ungesicherter
+Arbeit oder eine direkte Namens-Beendigung (Exit 2). Verwerfen-/Prozess-Ende-Ausfall
+laufen laut durch; auch bei zwei Ausfaellen entsteht genau ein Hinweis-JSON.
 Unbalancierte Quotes bleiben das unveraenderte Kern-Verhalten.
 Tests: tests/test_stash_block.py, tests/test_waechter_ausfall.py,
 tests/test_prozess_ende_sperre.py.
@@ -84,17 +87,43 @@ def main():
                 "Lesend bleibt erlaubt: `git stash list`, `git stash show`.\n"
             )
             return _sperren(reason)
+        hinweise = []
         try:
             if _beendet_nach_namen is None:
                 raise ImportError("Prozess-Ende-Kern nicht ladbar")
             reason = _beendet_nach_namen(command)
         except Exception:  # Zusatzgurt: eigener Ausfall darf nie den Stash-Notfilter ausloesen.
-            text = ("Prozess-Ende-Pruefung ausgefallen: Beenden nach Programmnamen blieb "
-                    "ungeprueft, Aktion laeuft durch. Waechter reparieren.")
+            hinweise.append(
+                "Prozess-Ende-Pruefung ausgefallen: Beenden nach Programmnamen blieb "
+                "ungeprueft, Aktion laeuft durch. Waechter reparieren."
+            )
+            reason = None
+        if reason:
+            return _sperren(reason)
+        lower = command.lower()
+        if "git" in lower and any(verb in lower for verb in (
+            "reset", "clean", "checkout", "switch", "restore", "worktree",
+        )):
+            try:
+                from checks.git_verwerfen import verwerfen_grund
+                reason = verwerfen_grund(
+                    command, data.get("cwd"),
+                    "powershell" if data["tool_name"] == "PowerShell" else "bash",
+                )
+                if reason:
+                    if hinweise:
+                        reason += "\n" + "\n".join(hinweise)
+                    return _sperren(reason)
+            except Exception:  # noqa: BLE001 - Systemgrenze: jeder Zusatzkern-Ausfall muss laut durchlaufen.
+                hinweise.append(
+                    "Verwerfen-Pruefung ausgefallen: Verlust ungesicherter Arbeit blieb "
+                    "ungeprueft, Aktion laeuft durch. Waechter reparieren."
+                )
+        if hinweise:
+            text = "\n".join(hinweise)
             sys.stdout.write(json.dumps({"systemMessage": text, "hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=True) + "\n")
-            return 0
-        return _sperren(reason) if reason else 0
+        return 0
     except Exception:
         return 3  # #5640: kaputte Eingabe/Laufzeitfehler an die Ausfall-Huelle.
 
