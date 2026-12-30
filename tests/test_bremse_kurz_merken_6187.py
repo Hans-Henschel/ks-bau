@@ -64,6 +64,54 @@ def welt(monkeypatch, tmp_path):
     return tmp_path
 
 
+# Runde 6 (muss): Schreibstellen scripts/pruefer_rotation.py und diese Datei.
+# Read-only-Abhaengigkeiten: ausfall_beleg, utils; weitere Schreibstellen: leer.
+# Vor RED: leer -> Ablauf -> Bremse -> leer verliert Melde-/Aktenfelder,
+# meldet innerhalb von 24 Stunden doppelt und vergisst Akten-Zaehler.
+def test_bremse_zwischen_zwei_leer_meldungen_behaelt_melde_und_aktenfelder(tmp_path):
+    pfad = str(tmp_path / "rotation.json")
+    start = 1000
+    erste_info = {}
+    assert pr.merke_sperre("commandcode", grund="kontingent_erschoepft",
+        beleg="erstes Limit", jetzt=start, pfad=pfad, limit_info=erste_info)[0]
+    assert erste_info["neu"] is True
+    geschrieben = []
+    for zeit in (start, start + 60):
+        pr.akte_schreibe("commandcode", "unbekannt", geschrieben.append,
+                         pfad=pfad, jetzt=zeit)
+    assert len(geschrieben) == 1
+    vorher = pr.lies_sperren(pfad, jetzt=start + 60)["commandcode"]
+    felder = {k: v for k, v in vorher.items()
+              if k in ("gemeldet", "fenster_ende") or k.startswith("akte_")}
+    assert set(felder) == {"gemeldet", "fenster_ende", "akte_gemeldet",
+                          "akte_unterdrueckt", "akte_zaehler", "akte_zeit"}
+    assert vorher["akte_unterdrueckt"] == 1
+
+    nach_ablauf = start + pr.SPERRE_STD_S + 300
+    assert pr.lies_sperren(pfad, jetzt=nach_ablauf) == {}
+    assert pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE,
+        beleg="kurze Bremse", dauer_s=pr.BREMSE_S, jetzt=nach_ablauf, pfad=pfad)[0]
+    bremse = pr.lies_sperren(pfad, jetzt=nach_ablauf)["commandcode"]
+    assert all(bremse[k] == v for k, v in felder.items())
+
+    erneut = nach_ablauf + 600
+    info = {}
+    ok, bis = pr.merke_sperre("commandcode", grund="kontingent_erschoepft",
+        beleg="erneutes Limit", jetzt=erneut, pfad=pfad, limit_info=info)
+    assert ok
+    eintrag = pr.lies_sperren(pfad, jetzt=erneut)["commandcode"]
+    assert eintrag["grund"] == "kontingent_erschoepft"
+    assert bis == eintrag["bis"] == erneut + pr.SPERRE_STD_S
+    assert eintrag["beleg"] == "erneutes Limit"
+    assert info["neu"] is False
+    assert {k: eintrag[k] for k in felder} == felder
+    erlaubt, _, unterdrueckt, _ = pr.akte_schreibe(
+        "commandcode", "unbekannt", geschrieben.append, pfad=pfad, jetzt=erneut)
+    assert erlaubt is False
+    assert unterdrueckt == 2
+    assert len(geschrieben) == 1
+
+
 @pytest.mark.parametrize("mit_limit_info", [False, True])
 @pytest.mark.parametrize("dauer", [600, 10800])
 def test_leere_meldung_loest_bestehende_bremse_mit_eigener_zeit_ab(
