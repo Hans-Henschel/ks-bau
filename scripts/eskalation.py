@@ -1353,11 +1353,11 @@ def _text(wert):
 
 def ist_nogo_verdikt_zeile(zeile: str) -> bool:
     """Rein: besteht die Zeile (ohne Markdown-Zeichen `*#>_` + Backtick und
-    ohne Leerraum) nur aus VERDIKT/VERDICT/GATE, optional `:`, und NO-GO
+    ohne Leerraum) nur aus VERDIKT/VERDICT/GATE/URTEIL, optional `:`, und NO-GO
     (auch `NO GO`, `NO_GO`; Gross/Klein egal)? Einzige Stelle dieser Regel."""
     kern = "".join(z for z in zeile
                    if not z.isspace() and z not in "*#>_`").upper()
-    for kopf in ("VERDIKT", "VERDICT", "GATE"):
+    for kopf in ("VERDIKT", "VERDICT", "GATE", "URTEIL"):
         if kern.startswith(kopf):
             rest = kern[len(kopf):]
             if rest.startswith(":"):

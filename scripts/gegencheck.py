@@ -1752,13 +1752,24 @@ _GATE_INLINE_RE = re.compile(r"(?i)Gate:\s*(NO[-_ ]?GO|GO)\b")
 _STANDALONE_RE = re.compile(
     r"(?im)^ {0,3}[*_`]*(NO[ _-]?GO|GO)[*_`.:!\s   ]*$")
 
-# `URTEIL:`-Zeilen (#6047). Am Zeilenanfang nur Einrueckung und Hervorhebung,
-# wie bei _VERDICT_ANFANG_RE; `_ERWAEHNT` sucht eine Ablehnung mitten in der Zeile.
-_URTEIL_ANFANG_RE = re.compile(
-    r"(?i)^[ \t]*[*_`]*URTEIL[*_` \t]*:[*_` \t]*(NO[\s_-]?GO|GO)\b")
-_URTEIL_ERWAEHNT_NEIN_RE = re.compile(
-    r"(?i)URTEIL[*_` \t]*:[*_` \t]*NO[\s_-]?GO\b")
-_URTEIL_REST_RE = re.compile(r"^[*_`.:!\s]*$")
+# `URTEIL:`-Zeilen (#6047). `(?![^\W_])` statt `\b`: `_` ist Hervorhebung.
+_URTEIL_KOPF = r"URTEIL[*_` \t]*:[*_` \t]*"
+_URTEIL_NEIN_RE = re.compile(
+    r"(?i)^[ \t]*[*_`]*" + _URTEIL_KOPF + r"NO[\s_-]?GO(?![^\W_])")
+# reine Zustimmung: nur diese Form zaehlt ...
+_URTEIL_JA_RE = re.compile(
+    r"(?i)^[ \t]*[*_`]*" + _URTEIL_KOPF + r"GO[*_`.:!\s]*$")
+# ... auch zitiert oder als Listenpunkt ist sie aber kein Widerspruch.
+_URTEIL_JA_DEKO_RE = re.compile(
+    r"(?i)^(?:[ \t>*_`+-]|\d+[.)])*" + _URTEIL_KOPF + r"GO[*_`.:!\s]*$")
+_URTEIL_MARKE = r"(?:URTEIL|VERDIKT|VERDICT|GATE)(?![^\W_])"
+_URTEIL_BEGINN_RE = re.compile(
+    r"(?i)^(?:[\s>#*_`+|~-]|\d+[.)])*" + _URTEIL_MARKE)
+# `URTEIL` ohne linke Wortgrenze: auch `Gesamturteil: NO-GO` widerspricht.
+_URTEIL_NENNUNG_RE = re.compile(
+    r"(?i)(?:URTEIL(?![^\W_])|(?<![^\W_])" + _URTEIL_MARKE + r")")
+_URTEIL_NOGO_RE = re.compile(r"(?i)(?<![^\W_])NO[\s_-]?GO(?![^\W_])")
+_URTEIL_LEER_RE = re.compile(r"^[*_`#.:!\s]*$")
 
 # Zaun-Zeilen eines eingefassten Code-Blocks (``` oder ~~~, beliebig eingerueckt,
 # optional mit Sprach-Angabe). Alles zwischen zwei Zaeunen ist Beispiel-Text und
@@ -1955,37 +1966,37 @@ def _blocker_nach(lines, stufen, start):
     return blockers
 
 
+def _urteil_widerspricht(ln):
+    """Deutet die Zeile ein Urteil an, das keine reine Zustimmung ist?"""
+    if _URTEIL_NENNUNG_RE.search(ln) and _URTEIL_NOGO_RE.search(ln):
+        return True
+    m = _URTEIL_BEGINN_RE.match(ln)
+    return bool(m and not _URTEIL_JA_DEKO_RE.match(ln)
+                and not _URTEIL_LEER_RE.match(ln[m.end():]))
+
+
 def _urteil_zeilen(lines, stufen, verdict, blockers):
     """Eigener Schritt fuer `URTEIL:`-Zeilen nach der heutigen Auswertung (#6047)."""
-    nein_idx = erstes_ja = None
-    uneindeutig = False
-    erwaehnt = []
+    erstes = erstes_ja = None
+    nein = widerspruch = False
     for i, roh_ln in enumerate(lines):
         if stufen[i] == ZITAT_ZU:
             continue
         ln = normalisiere_zeile(roh_ln)
-        m = _URTEIL_ANFANG_RE.match(ln)
-        if _URTEIL_ERWAEHNT_NEIN_RE.search(ln):
-            erwaehnt.append(i)
-        if m and (m.group(1).upper().startswith("NO") or re.search(
-                r"(?i)auflage|bedingung|vorbehalt|condition", ln)):
-            nein_idx = i
-        elif m and not _URTEIL_REST_RE.match(ln[m.end():]):
-            uneindeutig = True      # GO mit weiterem Text: kein GO zaehlt
-        elif m and stufen[i] == SICHTBAR and erstes_ja is None:
-            erstes_ja = i
-    if nein_idx is None and verdict is None and erstes_ja is not None:
-        # ab der ERSTEN Zustimmung: eine wiederholte loescht den Widerspruch nicht
-        spaeter = [i for i in erwaehnt if i > erstes_ja]
-        if spaeter:
-            nein_idx = spaeter[-1]
-        # Ablehnung schon vor der Zustimmung erwaehnt: uneindeutig, bleibt None
-        elif not uneindeutig and not any(i < erstes_ja for i in erwaehnt):
-            blockers = _blocker_nach(lines, stufen, erstes_ja)
-            verdict = "NO-GO" if blockers else "GO"
-    if nein_idx is not None:
-        verdict = "NO-GO"
-        blockers = blockers or _blocker_nach(lines, stufen, nein_idx)
+        if _URTEIL_NEIN_RE.match(ln):
+            nein = True
+        elif stufen[i] == SICHTBAR and _URTEIL_JA_RE.match(ln):
+            erstes_ja = i if erstes_ja is None else erstes_ja
+        else:
+            if not _HINWEIS_RE.match(ln):
+                widerspruch = widerspruch or _urteil_widerspricht(ln)
+            continue
+        erstes = i if erstes is None else erstes
+    if nein:
+        return "NO-GO", blockers or _blocker_nach(lines, stufen, erstes)
+    if verdict is None and erstes_ja is not None and not widerspruch:
+        blockers = _blocker_nach(lines, stufen, erstes_ja)
+        verdict = "NO-GO" if blockers else "GO"
     return verdict, blockers
 
 
@@ -2015,12 +2026,9 @@ def extract_verdict(output):
     bleiben, sonst ist der Waechter genauso kaputt wie mit falschem Gruen.
 
     `URTEIL:`-Zeilen (#6047) wertet danach `_urteil_zeilen` aus: eine Ablehnung
-    am Zeilenanfang (auch GO mit Auflage) vetot. Eine Zustimmung zaehlt nur als
-    reine, sichtbare Zeile und fuellt nur die Luecke (Ergebnis sonst None),
-    damit die neue Schreibweise kein heutiges Urteil zu GO drehen kann. Blocker
-    zaehlen ab der ersten Zustimmung; ein GO mit weiterem Text ist uneindeutig
-    und entwertet jede Zustimmung, ebenso eine vor der ersten Zustimmung nur
-    erwaehnte Ablehnung.
+    am Zeilenanfang vetot. Eine reine, sichtbare Zustimmung fuellt nur die
+    Luecke und zaehlt nur, wenn nichts anderes ein Urteil andeutet (sonst None).
+    Getragene Grenze: eine Ablehnung nur in freiem Text erkennt der Parser nicht.
     """
     verdict = None
     verdict_line = ""
