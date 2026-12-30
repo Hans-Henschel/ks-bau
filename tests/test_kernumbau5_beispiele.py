@@ -15,6 +15,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
 from checks import kern_budget  # noqa: E402
+from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Repos und die echte Haken-Huelle als Kindprozess",
+    zustaendig="ticket-6064")
 
 KS_GATE = ROOT / "scripts" / "ks_gate.py"
 GO = "Kern-Budget-Go: 2026-10-26 Hans: Anhebung freigegeben"
@@ -58,20 +63,21 @@ def test_commit_msg_ausfall_warnt_verstoss_haelt(tmp_path):
                     ziel.unlink()  # Eigene, nur im Wegwerf-Repo angelegte Testdatei.
                 r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg"), "MSG"],
                                    cwd=repo, capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=30)
+                                   stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
                 block = code == 10 or (alt and code == 1)
                 assert r.returncode == int(block), (alt, aus_head, code, r.stderr)
                 assert ("Meldung statt Block" in r.stderr) is (code != 0 and not block)
     r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg")],
                        cwd=repo, capture_output=True, text=True,
-                       stdin=subprocess.DEVNULL, timeout=30)
+                       stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
     assert r.returncode == 0 and "keine Nachrichten-Datei" in r.stderr
 
 
 def _git(repo, *args, check=True):
     r = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        **verborgen_kwargs())
     if check and r.returncode != 0:
         raise AssertionError("git %s: %s" % (args, r.stderr))
     return r.stdout.strip()
@@ -142,7 +148,7 @@ def _ci(repo, nachricht_bereich=None):
     if nachricht_bereich:
         args += ["--msg-bereich", nachricht_bereich]
     return subprocess.run(args, cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env)
+                          encoding="utf-8", errors="replace", env=env, **verborgen_kwargs())
 
 
 def test_beispiel_1_auf_der_grenze_eine_zeile_mehr_lehnt_ab_lokal_und_ci(tmp_path):
@@ -237,7 +243,7 @@ def _hook(repo, nachricht, monkeypatch_env=None):
     msg.write_text(nachricht, encoding="utf-8")
     return subprocess.run([sh, str(ROOT / "scripts/githooks/commit-msg"), str(msg)],
                           cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", **verborgen_kwargs())
 
 
 def test_hook_commit_msg_direktaufruf_mit_und_ohne_go(tmp_path):
@@ -308,7 +314,7 @@ def _historie_beschaedigen(repo):
     os.chmod(obj, 0o600)
     obj.unlink()
     assert subprocess.run(["git", "-C", str(repo), "rev-list", "origin/main", "--", "AGENTS.md"],
-                          capture_output=True).returncode != 0
+                          capture_output=True, **verborgen_kwargs()).returncode != 0
 
 
 def test_audit_runde2_gemessener_verstoss_bleibt_bei_historienfehler(tmp_path):

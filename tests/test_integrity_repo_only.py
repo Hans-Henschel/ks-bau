@@ -64,6 +64,9 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
 
     # W13-C1c Runde 4: Nur echte stdout-Fundzeilen bleiben neben Ausfall hart.
     fund = "probe.py:1:1: undefined name 'fehlt'\n"
+    python_vorspann = sys.executable
+    if ":" not in python_vorspann:
+        python_vorspann = "Interpreter: " + python_vorspann
     def ausgefallen(argv, **kwargs):
         if fall.startswith("timeout"):
             output = {"timeout_bytes": fund.encode("utf-8"),
@@ -74,7 +77,7 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
         stdout, stderr = {
             "traceback": ("", "Traceback (most recent call last):\n"
                           "RuntimeError: undefined name 'kein_fund'\n"),
-            "modul_pfad": ("", r"C:\Python\python.exe: No module named pyflakes"),
+            "modul_pfad": ("", python_vorspann + ": No module named pyflakes"),
             "absturz_stdout": (fund, "Traceback (most recent call last):\n"
                                "RuntimeError: undefined name 'kein_fund'\n"),
             "absturz_all": (fund.rstrip("\n") + " in __all__\n",
