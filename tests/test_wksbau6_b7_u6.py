@@ -75,7 +75,7 @@ class _Ordnerlos(_FakeEnde):
             return SimpleNamespace(stdout=f"https://github.com/o/{self.skript_herkunft}.git", returncode=0)
         if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == self.papier_haupt:
             self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout="https://github.com/o/kalter-stern.git", returncode=0)
+            return SimpleNamespace(stdout=f"https://github.com/{PAPIER_REPO}.git", returncode=0)
         return super().git(*args, **kw)
 
     def gh(self, *args):
@@ -421,7 +421,7 @@ class _Alt6049(_Ordnerlos):
         super().__init__(tmp_path, monkeypatch, **kw)
         # FakeKsBauEnde ersetzt worktrees; hier muss dessen echter Quellen-Aufruf geprueft werden.
         monkeypatch.setattr(ot, "worktrees", _WORKTREES_6049)
-        self.papier_origin = "https://github.com/o/kalter-stern.git"
+        self.papier_origin = f"https://github.com/{PAPIER_REPO}.git"
         self.fern_papier = False
         self.praxis_kommentare = []
         self.prs = []
@@ -564,6 +564,7 @@ def test_6049_papier_worktree_verweist_weiter(tmp_path, monkeypatch, weg, lesend
 @pytest.mark.parametrize("weg", ["alt", None])
 @pytest.mark.parametrize("lesend", [False, True])
 def test_6049_papier_worktree_ohne_zweig_verweist_weiter(tmp_path, monkeypatch, weg, lesend):
+    """Sperrt mit dem Pfad statt mit dem Alt-Aufruf: der Lauf aus kalter-stern uebersaehe diesen Worktree (Audit 3a8c8ffbf144)."""
     w = _Alt6049(tmp_path, monkeypatch, weg=weg)
     original_git = w.git
 
@@ -582,14 +583,16 @@ def test_6049_papier_worktree_ohne_zweig_verweist_weiter(tmp_path, monkeypatch, 
         with pytest.raises(ot.Abbruch) as exc:
             _ende6049(w)
         text = str(exc.value)
-    assert "ende --ticket 2118" in text and str(w.papier_haupt / "scripts" / "orca_ticket.py") in text
+    assert str(w.papier_haupt.parent / "2118") in text and "ohne Ticket-Zweig" in text
+    assert str(w.papier_haupt / "scripts" / "orca_ticket.py") not in text
     assert w.effects == [] and w.state == "OPEN"
     assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
 
 
 @pytest.mark.parametrize("weg", ["alt", None])
 @pytest.mark.parametrize("lesend", [False, True])
-@pytest.mark.parametrize("origin", ["https://github.com/o/anderes.git", ""])
+@pytest.mark.parametrize("origin", ["https://github.com/o/anderes.git", "https://github.com/o/kalter-stern.git",
+                                    f"https://example.org/{PAPIER_REPO}.git", ""])
 def test_6049_fremde_herkunft_sperrt(tmp_path, monkeypatch, weg, lesend, origin):
     w = _Alt6049(tmp_path, monkeypatch, weg=weg)
     w.papier_origin = origin
