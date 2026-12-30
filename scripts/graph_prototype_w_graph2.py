@@ -2216,7 +2216,8 @@ def build_node(state: GraphState) -> dict:
                 # waere Raten.
                 raise RuntimeError(
                     "Vertragsbruch: build.py --modellwahl endete mit Exit %d "
-                    "(Konto leer). build.py zieht bei --modellwahl selbst "
+                    "(Konto leer, Gleichzeitigkeits-Bremse oder Anbieter-Stoerung). "
+                    "build.py zieht bei --modellwahl selbst "
                     "weiter und kehrt nur mit Erfolg, 'kein_modell_frei' oder "
                     "einem anderen Fehler-Exit zurueck. Stilles Weiterkreisen "
                     "waere Raten — Abbruch statt Raten." % result.returncode)
@@ -6195,21 +6196,22 @@ def erstwahl(rolle, profil):
         sys.stderr.write("[ERSTWAHL] %s: Modellliste nicht abrufbar (%s) -> durchgereichtes Modell\n"
                          % (rolle, exc))
         return None
-    if statistik.get("kontingent_leer"):
-        # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
-        # zuerst ein Kandidat ohne Merker-Sperre als frei. #6187: kurze Bremsen
-        # bleiben als letzter Ausweg waehlbar. Ohne Stand-Ausschluss bleibt
-        # die bisherige Erstwahl (Merker nur als Rang) unveraendert.
-        frei = [k for k in kand if k.get("rang_gesperrt", 0) == 0]
+    # Die Meldung haengt am Rueckgriff, nicht an einem Stand-Ausschluss.
+    # Ohne Stand-Ausschluss bleibt die Wahl selbst unveraendert (kand[0]).
+    frei = [k for k in kand if k.get("rang_gesperrt", 0) == 0]
+    if not frei:
         import pruefer_rotation
         sperren = pruefer_rotation.lies_sperren()
-        if not frei:
-            gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
-            frei = [k for k in kand if k.get("konto") in gebremst]
-            if frei:
-                sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
-                                 "letzter Ausweg: %s\n"
-                                 % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
+        gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+        frei = [k for k in kand if k.get("konto") in gebremst]
+        if frei and (statistik.get("kontingent_leer") or kand[0] in frei):
+            sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
+                             "letzter Ausweg: %s\n"
+                             % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
+    if statistik.get("kontingent_leer"):
+        # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
+        # zuerst ein Kandidat ohne Merker-Sperre als frei. Kurze Bremsen
+        # bleiben als letzter Ausweg waehlbar.
         if not frei:
             import kontingent_stand
             # Der Stand gilt je Modell (Agy: nur Gemini), der Merker
