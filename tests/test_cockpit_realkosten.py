@@ -32,6 +32,87 @@ LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
 VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
 
 
+def test_w16_ausfuehren_liefert_meldungen(ablage, monkeypatch, capsys):
+    # Nachbar: test_fund_f76e_4_betrag_eindeutig; neu: Rueckgabe ohne stdout/stderr.
+    code, aus, fehler = rk.ausfuehren(['abo', 'Claude', 'A', '1.800'])
+    assert code == 2 and aus == []
+    assert '1800' in '\n'.join(fehler)
+    assert not ablage.exists()
+    assert capsys.readouterr() == ('', '')
+    assert rk.main(['abo', 'Claude', 'A', '1.800']) == code
+    assert capsys.readouterr().err == '\n'.join(fehler) + '\n'
+    monkeypatch.setattr(az, 'aendere', lambda name, fn, melder: (melder('Schloss belegt'), False)[1])
+    assert rk.ausfuehren(['zurueck']) == (3, [], ['Nicht geschrieben: Schloss belegt'])
+
+
+def test_w16_main_ablage_meldungen_getrennt(ablage, monkeypatch, capsys):
+    # Nachbar: ausfuehren_liefert_meldungen; neu: CLI bleibt bei Code 0/2 unveraendert.
+    ablage.parent.mkdir(parents=True, exist_ok=True)
+    ablage.write_text('{kaputt', encoding='utf-8')
+    assert rk.main(['abo', 'Claude', 'A', '100']) == 2
+    assert capsys.readouterr() == ('', 'Quelle nicht lesbar\n')
+    meldungen = []
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '100'], ablage_meldungen=meldungen) == (
+        2, [], ['Quelle nicht lesbar'])
+    assert len(meldungen) == 1 and 'nicht lesbar' in meldungen[0]
+    assert capsys.readouterr() == ('', '')
+    original = az.aendere
+    # Systemgrenze: auch eine Meldung nach erfolgreichem Schreiben bleibt CLI-intern.
+    def mit_meldung(name, fn, melder):
+        ergebnis = original(name, fn, melder)
+        melder('Ablage-Hinweis')
+        return ergebnis
+    monkeypatch.setattr(az, 'aendere', mit_meldung)
+    # Eigene tmp-Datei, kein versioniertes Loeschen.
+    ablage.unlink()
+    assert rk.main(['abo', 'Claude', 'A', '100']) == 0
+    aus = capsys.readouterr()
+    assert aus.err == ''
+    assert aus.out == 'Geaendert: Claude A | 100.00 EUR | ab Beginn | bis offen\n'
+    meldungen = []
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '110'], ablage_meldungen=meldungen)[0] == 0
+    assert meldungen == ['Ablage-Hinweis']
+    assert capsys.readouterr() == ('', '')
+
+
+def test_w16_zurueck_nur_erwartete_eingabe(ablage, monkeypatch):
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: Pruefung im Schloss.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
+    befehl('abo', 'Claude', 'A', '100')
+    gesehen = rk.lade_preisliste()['journal'][-1]['zeit']
+    original = az.aendere
+    def mit_fremder_eingabe(name, fn, melder):
+        monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:01:00+00:00')
+        assert original(name, lambda d: (rk._anwenden(d, ['abo', 'Claude', 'B', '100']), d)[1], melder)
+        return original(name, fn, melder)
+    monkeypatch.setattr(az, 'aendere', mit_fremder_eingabe)
+    code, _, fehler = rk.ausfuehren(['zurueck'], erwartete_zeit=gesehen)
+    assert code == 2 and 'letzte Eingabe' in '\n'.join(fehler)
+    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A', 'B']
+    monkeypatch.setattr(az, 'aendere', original)
+    zeit = rk.lade_preisliste()['journal'][-1]['zeit']
+    assert rk.ausfuehren(['zurueck'], erwartete_zeit=zeit)[0] == 0
+    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A']
+
+
+@pytest.mark.parametrize('folgetag, erwartet', [(100, []), (101, []), (99, [date(2026, 12, 1)]),
+                                                   (None, [date(2026, 12, 1)])])
+def test_w16_indiz_utc_folgetag(folgetag, erwartet):
+    # Beispiel 25; Nachbar: test_w16_indiz_null_orca (kein UTC/Ortszeit-Wechsel).
+    tag = date(2026, 12, 1)
+    orca = {tag: 0}
+    if folgetag is not None:
+        orca[tag + timedelta(days=1)] = folgetag
+    assert rk.indiz({tag: 100}, orca, (tag, tag)) == (erwartet, [])
+
+
+def test_w16_indiz_null_orca():
+    # Nachbar: test_beispiel06_indiz; neu: Null gegen Null/positive Token.
+    tag = date(2026, 12, 1)
+    assert rk.indiz({tag: 0}, {tag: 0}, (tag, tag)) == ([], [])
+    assert rk.indiz({tag: 1}, {tag: 0}, (tag, tag)) == ([tag], [])
+
+
 @pytest.fixture(autouse=True)
 def ablage(tmp_path, monkeypatch):
     # Gleicher Unterordner wie der bestehende conftest-Waechter; Schutz bleibt aktiv.
@@ -327,7 +408,8 @@ def test_beispiel03_claude_verhaeltnis_und_annahmerechnung(preise):
     assert wert["gegenwert_eur"] == pytest.approx(27134.41, abs=CENT_TOLERANZ)
     assert wert["text"] == "1 € echt = 50,9 € Gegenwert"
     assert wert["gruende"] == []
-    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER)
+    # W16: Ordnungszahl nur bei bestaetigter Orca-Kontenzahl; Rechenwerte unveraendert.
+    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER, konten_zahl=3)
     assert annahme["gegenwert_eur"] == pytest.approx(9044.80, abs=CENT_TOLERANZ)
     assert annahme["preis_eur"] == pytest.approx(177.53, abs=CENT_TOLERANZ)
     assert annahme["text"] == "Nutzt Du ein viertes Konto so voll wie ein Durchschnitts-Konto, sind es rund 9.045 € Gegenwert je 30 Tage"

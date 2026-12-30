@@ -92,7 +92,7 @@ DETAIL = {'zahlen': [{'titel': str, 'wert': str, 'info': [str], 'pillen': [str]}
           'balken_titel': str, 'balken': [{'name': str, 'wert': str, 'breite': ZAHL}],
           'liste_titel': str, 'zaehler': str, 'hinweise': [str],
           'sortierungen': [{'wert': str, 'name': str, 'art': str, 'richtung': str}],
-          'eintraege': [{'name': str, 'neben': str, 'wert': str, 'token': str, 'anbieter': str, 'info': [str],
+          'eintraege': [{'name': str, 'schluessel': str, 'neben': str, 'wert': str, 'token': str, 'anbieter': str, 'info': [str],
                          'pillen': [str], 'balken': [{'wort': str, 'breite': ZAHL}],
                          'sort_wert': str, 'sort_zweit': str, 'sort_name': str}]}
 RK_KACHEL = {'text': str, 'grund': str, 'zeilen': [RK_ZEILE], 'pillen': [str],
@@ -127,11 +127,11 @@ SCHEMATA = {
             "pillen": [str]},
         "uebrige": {"lesbar": bool, "hinweis": str, "verbrauch_stand": nullable(ISO), "stand": nullable({str: {
             "quelle": str, "abruf_datum": TAG, "art": str}}),
-            "modelle_ohne_preis": [str], "pillen": [str]},
+            "modelle_ohne_preis": [str], "pillen": [str], "unbekannte_token_arten": [str]},
         "indiz": {"lesbar": bool, "hinweis": str, "stand": nullable(ISO),
-            "auffaellige_tage": [TAG], "fehlende_orca_tage": [TAG]},
+            "auffaellige_tage": [TAG], "fehlende_orca_tage": [TAG], 'unbekannte_wege': [str]},
         "verhaeltnisse": {str: REAL_VERHAELTNIS},
-        "annahme": nullable({"gegenwert_eur": ZAHL, "preis_eur": ZAHL, "text": str}),
+        "annahme": nullable({"gegenwert_eur": nullable(ZAHL), "preis_eur": nullable(ZAHL), "text": str}),
         "woche": {**REAL_SUMME, "von": TAG, "bis": TAG, "claude_vorwoche_usd": nullable(ZAHL),
             "reihe": [{"tag": TAG, "claude_usd": nullable(ZAHL),
                 "uebrige_usd": nullable(ZAHL), "ohne_preis": bool, 'claude_grund': str, 'uebrige_grund': str}],

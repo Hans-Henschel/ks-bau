@@ -2,15 +2,16 @@
 # -*- coding: utf-8 -*-
 """Worker-Routine `pakete` (SYS-WORKER-01 W5-E1, #1900): Sicherheitsluecken und Veraltetes in den Paketlisten.
 
-Liest die fuenf Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack.txt`,
-`requirements-stack.lock.txt`, `requirements-adapter.txt`, `requirements-worker.txt`) und die npm-Sperrdatei `package-lock.json`.
+Liest die sechs Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack.txt`,
+`requirements-stack.lock.txt`, `requirements-adapter.txt`, `requirements-worker.txt`,
+`requirements-eingabe.txt`) und die npm-Sperrdatei `package-lock.json`.
 Die Listen kommen aus `origin/main` (`git show`), nicht aus dem Arbeitsbaum, und werden in einen Temp-Ordner
 ausserhalb des Arbeitsbaums kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
 des Starters) kommen Listen und Auftrag aus dem Arbeitsbaum. Das Skript liest nur: keine Liste wird geaendert,
 nichts installiert, nichts auf GitHub geschrieben.
 
 Aufruf: python scripts/worker_pakete.py [--json] [--nur-pruefen] [--listen <Datei> ...]
-`--listen` ersetzt die fuenf Python-Listen (nur fuer Tests; Dateien aus dem Arbeitsbaum, npm-Teil bleibt).
+`--listen` ersetzt die sechs Python-Listen (nur fuer Tests; Dateien aus dem Arbeitsbaum, npm-Teil bleibt).
 
 Pruefumgebung fuer `pip-audit`: `%LOCALAPPDATA%\\ks-worker-venv` (Ueberschreibung: Umgebungsvariable
 `KS_PIPAUDIT_PYTHON` = Pfad zum Python dieser Umgebung); Einrichtung siehe `EINRICHTUNG` und docs/tech/SCRIPTS.md.
@@ -69,7 +70,8 @@ _REPO = worker_start.werkstatt_wurzel()  # Werkstatt: docs/worker/*
 
 ROUTINE = "pakete"
 LISTEN = ("requirements-ci-hosted.txt", "requirements-stack.txt",
-          "requirements-stack.lock.txt", "requirements-adapter.txt", "requirements-worker.txt")
+          "requirements-stack.lock.txt", "requirements-adapter.txt", "requirements-worker.txt",
+          "requirements-eingabe.txt")
 NPM_SPERRE = "package-lock.json"
 NPM_PAKET = "package.json"
 AUFTRAG_REL = "docs/worker/pakete.md"
@@ -83,7 +85,8 @@ EINRICHTUNG = ('python -m venv "%LOCALAPPDATA%\\ks-worker-venv"\n'
                '"%LOCALAPPDATA%\\ks-worker-venv\\Scripts\\python.exe" -m pip install pip-audit==' + PIP_AUDIT_VERSION)
 # Stufen-Sortierung (#2590): handgepflegte Listen = Direkt-Pin. Freeze-/Sperr-Dateien (requirements-ci-hosted.txt,
 # requirements-stack.lock.txt, package-lock.json) zaehlen nicht.
-DIREKT_LISTEN = ("requirements-stack.txt", "requirements-adapter.txt", "requirements-worker.txt")
+DIREKT_LISTEN = ("requirements-stack.txt", "requirements-adapter.txt", "requirements-worker.txt",
+                 "requirements-eingabe.txt")
 STUFEN = ("1", "2", "ungeklaert", "3")
 HANDLUNG_STUFEN = ("1", "2", "ungeklaert")
 BELEG_KAPPE = 5                       # Belege je Art im Eintrag (Rest nur gezaehlt); Grund: Berichtslaenge
@@ -831,7 +834,7 @@ def main(argv=None, aussen=None, heute=None, out=None, err=None):
     ap.add_argument("--json", action="store_true", help="genau ein JSON-Objekt auf stdout")
     ap.add_argument("--nur-pruefen", action="store_true",
                     help="Probelauf des Starters: Listen und Auftrag aus dem Arbeitsbaum (das Skript liest ohnehin nur)")
-    ap.add_argument("--listen", nargs="+", metavar="DATEI", help="statt der fuenf Python-Listen (nur Tests)")
+    ap.add_argument("--listen", nargs="+", metavar="DATEI", help="statt der sechs Python-Listen (nur Tests)")
     args = ap.parse_args(argv)
     try:
         if PACKAGING_FEHLT:

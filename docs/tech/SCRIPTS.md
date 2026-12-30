@@ -1,5 +1,97 @@
 # Standard-Scripts / Checks — Katalog
 
+## Abo-Preise und Aufladungen — `scripts/cockpit_eingabe.py` (W13 E8b-2 bis E8b-4, #6114)
+
+Nur bei geöffnetem Fenster tätig, kein Dienst und keine zusätzliche Takt-Last.
+Eigene Python-3.12-Umgebung, das Python des Cockpit-Takts bleibt unverändert.
+Einrichtung in PowerShell aus dem Hauptklon:
+Vor `symbol` muss `KS_SYSTEM_ORT` auf den Ordner gesetzt sein, der das
+Bau-System trägt (nicht auf den ks-bau-Klon). Nur wenn die Ort-Auflösung
+bereits über die Lage des Bau-System-Hauptordners oder eine Vermerk-Datei
+feststeht, ist keine zusätzliche Einstellung nötig. `systemorte()` leitet
+daraus den Fremd-Ordner ab; der ks-bau-Klon allein legt diesen Ort nicht fest.
+
+```powershell
+py -3.12 -m venv "$env:LOCALAPPDATA\ks-bau\venv_eingabe"
+& "$env:LOCALAPPDATA\ks-bau\venv_eingabe\Scripts\python.exe" -m pip install -r requirements-eingabe.txt
+& "$env:LOCALAPPDATA\ks-bau\venv_eingabe\Scripts\python.exe" scripts/cockpit_eingabe.py symbol
+```
+
+`symbol` prüft Skript, `pythonw.exe`, `python.exe` und den Gooey-Import. Erst
+bei Erfolg entsteht „Abo-Preise und Aufladungen.lnk“ auf dem über Windows
+ermittelten Desktop (auch bei Umleitung). Ziel ist der Hauptklon aus
+`systemorte().fremd_ordner` + `KLON_PAAR`, **nicht der aktuelle Arbeitsordner**.
+Fehlt ein Ziel: Meldung und Code 2, kein neues Symbol. Ohne Argumente öffnet
+`pythonw.exe <Hauptklon>/scripts/cockpit_eingabe.py` das Gooey-Formular.
+Fehlt Gooey oder ist die Preisliste unlesbar: Meldungsfenster, kein Formular.
+Auch Fehler bei der wx-/Gooey-Initialisierung nach dem Import werden als
+Meldungsfenster gezeigt. Das Formular verwendet „Pflichtfelder“ und „Zusätzlich“,
+„Weiter“ und „Schließen“ sowie neutrale Ergebnistexte (auch für „Nein“).
+Die eigene Sprache liegt skriptrelativ unter
+`tools/cockpit/eingabe_sprache/german.json`. Fenstergröße: 760 × 720 statt
+Gooeys 610 × 530; mehr Höhe für die sechs Abo-Felder und Aktionsknöpfe.
+Quelle: Gooey 1.0.8.2, `gooey_decorator.py` (`default_size`, `language_dir`),
+`gui/containers/application.py` (`SetSize`). Ob alle Felder ohne Rollen sichtbar
+sind, bestätigt erst die echte Bedienprobe E8b-5, nicht der fensterlose Test.
+Beim Beenden werden verworfene spätere Preise vorher und nachher genannt.
+Ein neuer Abo-Name ohne „Gilt ab“ gilt von Anfang an, auch rückwirkend.
+Befehlshinweise werden nur im Formular in Feldnamen übersetzt.
+
+Abo-Preis, Abo beenden, Aufladung und Zurücknehmen schreiben ausschließlich
+über `cockpit_realkosten.ausfuehren()`. Rückfragen zeigen deutschen Betrag und
+Datum; Nein bedeutet Code 0 ohne Schreiben. Nach Erfolg folgen eine lesbare
+Liste und der Hinweis auf den nächsten Takt (etwa 15 Minuten, W13 E8b-3).
+Die Monats-Kachel berücksichtigt Zahlungen im laufenden Monat; im Verhältnis
+zählt heute Gezahltes erst ab morgen (30 abgeschlossene Tage).
+
+Beim Öffnen und bei „Bearbeiten“ fordert Gooey über `poll_external_updates`
+mit `gooey-seed-ui --ignore-gooey` frische Auswahlwerte an. Dieser technische
+Start liefert nur JSON, öffnet kein Fenster und schreibt keine Preise.
+Auch anfangs leere Auswahllisten bleiben Dropdowns. Zurücknehmen hat kein
+Auswahlfeld: der Kind-Lauf liest frisch, zeigt die letzte Eingabe als Satz und
+übergibt genau deren Zeit an den Vergleich unter dem Schreibschloss.
+Eine Änderung nach der Frage verhindert die Rücknahme (Code 2).
+Das ersetzt auf ausdrücklichen Nachbesserungsauftrag die im Plan E8b-3 noch
+beschriebene Auffrischung erst nach erneutem Öffnen.
+
+`--help` und der Kind-Start `--ignore-gooey` importieren Gooey nicht.
+`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None)`
+liefert weiter Code, Ausgabe- und Fehlerzeilen; `ablage_meldungen` erhält
+Ablage-Hinweise separat fürs Fenster. `verworfene_abos` erhält nur bei Erfolg
+die unter dem Schloss entfernten Preis-Einträge für die lesbare Ergebnismeldung. Die CLI-Ausgabe von
+`cockpit_realkosten.main()` bleibt bei Code 0/2/3 unverändert.
+Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
+Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
+keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
+
+### Fremdtext-Lizenz der Eingabe-Sprache
+
+`tools/cockpit/eingabe_sprache/german.json` ist eine angepasste vollständige
+Kopie von Gooey 1.0.8.2, `gooey/languages/german.json`
+(https://github.com/chriskiehl/Gooey). Lizenz aus dem installierten Paket,
+`gooey-1.0.8.2.dist-info/licenses/LICENSE.txt`:
+
+> The MIT License (MIT)
+>
+> Copyright (c) 2013-2017 Chris
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of
+> this software and associated documentation files (the "Software"), to deal in
+> the Software without restriction, including without limitation the rights to
+> use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+> the Software, and to permit persons to whom the Software is furnished to do so,
+> subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+> FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+> IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+> CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Runden je Welle — `scripts/pruef_runden.py` (W13 E8a)
 
 `runden_je_plan()` liest das Prüf-Buch über einen abgeleiteten Zwischenspeicher

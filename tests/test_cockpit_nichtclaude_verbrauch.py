@@ -744,6 +744,53 @@ def test_beispiel14_rabattpreis_nicht_als_listenpreis(welt, monkeypatch, capsys)
 
 # Naechster: test_beispiel03_claude_tageswerte_cache_dauer;
 # nur neu: Kontext je Beobachtung (nicht Tag), Cache-Anteile und fehlende Art.
+def test_w16_unbekannte_token_art(welt):
+    # Nachbar: token_arten_und_kontextstufe; neu: Verlust-Hinweis und Altbestand.
+    # Drei Tage alt: jenseits der regulaeren 24-h-Nachlese, daher fertig gespeichert.
+    tag = JETZT.date() - 3 * TAG
+    for total, erwartet in ((140, True), (100, False), ('fehlt', True), (None, True)):
+        welt.leer()
+        usage = {'input': 100, 'neue_art': 40, 'fremder Text': 20}
+        if total != 'fehlt':
+            usage['total'] = total
+        welt.setze(tag, [dict(model=MODELL, usageDetails=usage)])
+        aus = welt.lauf()
+        m = aus['tage'][tag][MODELL]
+        assert m['tokens'] == 100
+        assert m['usd'] is not None and m['usd'] > 0
+        assert m['ohne_menge'] == 0
+        assert bool(m.get('unbekannte_token_arten')) == erwartet
+        if erwartet:
+            assert m['unbekannte_token_arten'] == {'neue_art': 1, 'unbekannt': 1}
+        # Ein gespeicherter Tag ohne neues Feld bleibt gueltig, kein Neulesen.
+        def ohne_neues_feld(z):
+            for d in z['tage'].values():
+                for w in d['modelle'].values():
+                    w.pop('unbekannte_token_arten', None)
+            return z
+        az.aendere(ABLAGE, ohne_neues_feld)
+        welt.aufrufe.clear()
+        alt = welt.lauf()
+        assert not alt['tage'][tag][MODELL].get('unbekannte_token_arten')
+        assert all(datetime.fromisoformat(p['fromStartTime']).date() != tag for p in welt.aufrufe)
+
+
+@pytest.mark.parametrize('total', [None, -5, 'x', True])
+@pytest.mark.parametrize('token', [0, 100])
+def test_w16_ungueltiges_total_nur_ohne_bekannte_menge(welt, total, token):
+    # Beispiel 27; Nachbar: test_w16_unbekannte_token_art (hat bekannte Token).
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [zeile(input=token, total=total)])
+    w = welt.lauf()['tage'][tag][MODELL]
+    assert w['tokens'] == token
+    assert w['ohne_menge'] == (1 if token == 0 else 0)
+    assert w['ohne_preis'] == 0
+    if token:
+        assert w['usd'] == pytest.approx(token * 2 / MIO)
+    else:
+        assert w['usd'] is None
+
+
 def test_nichtclaude_token_arten_und_kontextstufe(welt):
     p = welt.katalog[MODELL]
     p["stufen"] += [

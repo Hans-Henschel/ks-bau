@@ -140,6 +140,13 @@ def _projektion(roh, jetzt):
                            "tokens": math.fsum(w["tokens"])}
                   for modell, w in sorted(modelle.items())}
             for tag, modelle in sorted(gruppen.items())}
+    # W16 / Hans 29.12.: Orca schreibt fuer nutzungsfreie Tage keine Zeile.
+    # Nur innerhalb der belegten Claude-Reihe und nach fehlerfreiem Scan nullen.
+    if tage and not fehler:
+        tag = min(tage)
+        while tag <= bis:
+            tage.setdefault(tag, {})
+            tag += EIN_TAG
     fehlend = []
     tag = von
     while tag <= bis:

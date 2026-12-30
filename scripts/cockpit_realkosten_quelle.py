@@ -70,7 +70,7 @@ def _mengengruende(tage, von, bis):
 
 def _indiz_unlesbar(hinweis):
     return {'lesbar': False, 'hinweis': hinweis, 'stand': None,
-            'auffaellige_tage': [], 'fehlende_orca_tage': []}
+            'auffaellige_tage': [], 'fehlende_orca_tage': [], 'unbekannte_wege': []}
 
 
 def _indiz(jetzt, ende, von, bis, claude):
@@ -93,12 +93,22 @@ def _indiz(jetzt, ende, von, bis, claude):
     rows = result['daten']
     if len(rows) >= INDIZ_ZEILEN:
         return _indiz_unlesbar('Abfrage abgeschnitten')
-    token = {}
+    token, unbekannte_wege = {}, set()
     try:
         for row in rows:
             name = row['providedModelName']
             if not isinstance(name, str):
                 continue
+            wert = row['sum_totalTokens']
+            if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
+                raise ValueError('Token')
+            if (von <= datetime.fromisoformat(row['time_dimension']).date() <= jetzt.date()
+                    and wert > 0 and not name.lower().startswith(nv.ORCA_CLAUDE)
+                    and not nv.claude_erfasst(name)):
+                try:
+                    unbekannte_wege.add(nv._modell(name))
+                except nv.FormatFehler:
+                    unbekannte_wege.add('unbekannt')
             for alias in ('claude/', 'anthropic/'):
                 if name.startswith(alias):
                     name = name.removeprefix(alias)
@@ -106,17 +116,21 @@ def _indiz(jetzt, ende, von, bis, claude):
             if not name.startswith(rk.ORCA_CLAUDE_PRAEFIX):
                 continue
             t = datetime.fromisoformat(row['time_dimension']).date()
-            wert = row['sum_totalTokens']
-            if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
-                raise ValueError('Token')
             token.setdefault(t, []).append(wert)
     except (ValueError, KeyError, TypeError):
         return _indiz_unlesbar('Indiz nicht abrufbar')
     orca = {t: math.fsum(w['tokens'] for w in modelle.values())
             for t, modelle in claude.get('tage', {}).items()}
+    # Der erklaerende Folgetag kann heute sein. Dessen bereits gezaehlte
+    # Ortszeit-Menge dient nur dem UTC-Abgleich, nicht der Fensterrechnung.
+    if (claude['heute'] and datetime.fromisoformat(claude['stand']).astimezone(cv.ZONE).date()
+            >= claude['heute']['tag']):
+        orca[claude['heute']['tag']] = math.fsum(
+            w['tokens'] for w in claude['heute']['modelle'].values())
     auffaellig, fehlend = rk.indiz({t: math.fsum(w) for t, w in token.items()}, orca, (von, bis))
     return {'lesbar': True, 'hinweis': '', 'auffaellige_tage': auffaellig,
-            'fehlende_orca_tage': fehlend, 'stand': jetzt.isoformat()}
+            'fehlende_orca_tage': fehlend, 'stand': jetzt.isoformat(),
+            'unbekannte_wege': sorted(unbekannte_wege)}
 
 
 def _json_daten(wert):
@@ -172,10 +186,11 @@ def balken(wort, breite):
 
 
 def eintrag(name, wert, *, neben='', token='', info=(), pillen=(), balken=(), sort_wert=None,
-            sort_zweit=None, sort_name=None, anbieter=''):
+            sort_zweit=None, sort_name=None, anbieter='', schluessel=None):
     def zahl(w):
         return '' if w is None else repr(float(w))
-    return dict(name=name, neben=neben, wert=wert, token=token, anbieter=anbieter, info=[i for i in info if i],
+    return dict(name=name, schluessel=name if schluessel is None else schluessel,
+                neben=neben, wert=wert, token=token, anbieter=anbieter, info=[i for i in info if i],
                 pillen=list(pillen), balken=list(balken), sort_wert=zahl(sort_wert),
                 sort_zweit=zahl(sort_zweit), sort_name=name if sort_name is None else sort_name)
 
@@ -200,7 +215,11 @@ def _detail_zahlt(p, zahlt):
             eintraege.append(eintrag(a, w['text'], neben='Anbieter', info=w['hinweise'],
                 pillen=w['pillen'], balken=[balken('Anteil', z['breite'])],
                 sort_wert=w.get('bekannt_eur') or None))
+        gleiche = {}
         for x in p.get('posten', []):
+            basis = json.dumps([x['art'], x['anbieter'], x['name'], x['ab']], ensure_ascii=False)
+            gleiche[basis] = gleiche.get(basis, 0) + 1
+            schluessel = basis + '#' + str(gleiche[basis])
             betrag = 'Preis fehlt' if x['betrag'] is None else rk._geld(x['betrag']) + ' €'
             if x['art'] == 'Abo':
                 zeitraum = (('ab ' + (datum(x['ab']) if x['ab'] else 'Beginn')) +
@@ -210,7 +229,7 @@ def _detail_zahlt(p, zahlt):
                 zeitraum = 'am ' + datum(x['ab'])
                 name = x['anbieter'] + ' · Aufladung'
             eintraege.append(eintrag(name, betrag, neben=x['art'] + ' · ' + zeitraum,
-                                     sort_wert=x['betrag']))
+                                     sort_wert=x['betrag'], schluessel=schluessel))
     else:
         karten.append(kennzahl('Summe', 'noch nicht belastbar', [p['hinweis']]))
     return seitendetail(karten, eintraege, liste_titel='Anbieter, Abos und Aufladungen',
@@ -303,7 +322,8 @@ def kacheln(daten, *, jetzt=None):
         bringt['text'] = veraltet
     if daten['annahme'] is not None and c['lesbar'] and not veraltet:
         annahme = daten['annahme']
-        bringt['annahme'] = ('Annahmerechnung: ' + annahme['text'] +
+        bringt['annahme'] = (annahme['text'] if annahme['preis_eur'] is None else
+            'Annahmerechnung: ' + annahme['text'] +
             ' bei gleicher Auslastung, für ' + deutsch(annahme['preis_eur'], EURO_STELLEN) +
             ' €. Keine Grenze, kein Versprechen: der Bedarf ist nicht gemessen.')
     bringt['pillen'] = list(c['pillen'])
@@ -313,7 +333,30 @@ def kacheln(daten, *, jetzt=None):
     bringt['detail'] = seitendetail([kennzahl('Claude', bringt['text'], [bringt['fenster']])],
         abozeilen, liste_titel='Was das Abo je Anbieter bringt', zaehler='Anbietern',
         sortierungen=[sortierung('wert', 'Verhältnis, größtes zuerst'), NAMENSFOLGE])
-    return {'rk_zahlt': zahlt, 'rk_bringt': bringt, **verbrauchskacheln(daten, jetzt=jetzt)}
+    karten = {'rk_zahlt': zahlt, 'rk_bringt': bringt, **verbrauchskacheln(daten, jetzt=jetzt)}
+    indiz = daten['indiz']
+    wege = indiz['unbekannte_wege']
+    hinweise = [u['hinweis']] if u['hinweis'] else []
+    if wege:
+        hinweise.append('Claude über unbekannten Weg, nicht eingerechnet: ' +
+                        (wege[0] if len(wege) == 1 else str(len(wege)) + ' Modelle'))
+    elif not indiz['lesbar']:
+        hinweise.append('Claude-Wege nicht geprüft: ' + indiz['hinweis'])
+    # Neue Arten zaehlen nicht zusaetzlich; nur den Verlust sichtbar machen.
+    arten = u['unbekannte_token_arten']
+    if arten:
+        hinweise.append('Token-Art nicht eingerechnet: ' + ', '.join(arten))
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = karten[ident]
+        if ident == 'rk_bringt':
+            k['pillen'].extend(hinweise)
+        else:
+            k['pille'] = ' · '.join(h for h in [k['pille'], *hinweise] if h)
+        if 'detail' in k:
+            k['detail']['hinweise'].extend(hinweise)
+            if len(wege) > 1:
+                k['detail']['hinweise'].append('Nicht eingerechnete Claude-Wege: ' + ', '.join(wege))
+    return karten
 
 
 MODELL_ZEILEN = 3  # W13 Entwurf NEU: Top-Modelle, Rest im vollstaendigen Fenster.
@@ -472,7 +515,7 @@ def verbrauchskacheln(daten, *, jetzt=None):
         kennzahl('Nur Claude zur Vorwoche', vorher, ['Vergleich zur Vorwoche gesamt: nicht belastbar']),
         kennzahl('Heute bisher', heute_text)],
         [eintrag(f['name'], f['wert'], sort_wert=t['claude_usd'], sort_zweit=t['uebrige_usd'],
-                 sort_name=str(t['tag']),
+                 sort_name=str(t['tag']), schluessel=str(t['tag']),
                  balken=[balken('Claude', _anteil(t['claude_usd'], hoechst)),
                          balken('übrige', _anteil(t['uebrige_usd'], hoechst))])
          for f, t in zip(wo['fenster_tage'], tage)],
@@ -504,12 +547,15 @@ def verbrauchskacheln(daten, *, jetzt=None):
 
     # W13 E8a-2: nur fehlende Betraege, nicht eine bekannte Teilsumme.
     ohne_uebrige = ' ohne übrige Anbieter' if w['uebrige_grund'] else ''
+    if ohne_uebrige:
+        mk['kopf_zusatz'] += ' · ohne übrige Anbieter'
     mk['detail'] = seitendetail([
         kennzahl('Kosten der Woche', wo['text'], ['erfasst · ' + zeitraum, 'davon Claude ' + claude_text],
                  [w['pille']]),
         kennzahl('Größter Posten' + ohne_claude + ohne_uebrige, bezahlte[0][0] if bezahlte else 'unbekannt',
                  [usd(groesster) + ' in der Woche' if bezahlte else grund, claude_sperrgrund if claude_fehlt else ''])],
         [eintrag(m, f['wert'], token=token(z), anbieter=z['anbieter'],
+                 schluessel=json.dumps([z['anbieter'], m], ensure_ascii=False),
                  neben=('' if m.endswith(' · ' + z['anbieter']) else z['anbieter'] + ' · ') +
                        ('lokal gezählt' if z['anbieter'] == 'Claude' else 'Langfuse'),
                  balken=[] if z['usd'] is None else [balken('Anteil', _anteil(z['usd'], groesster))],
@@ -570,7 +616,7 @@ def langfuse_details(daten):
                 hinweise = [*texte[1:], 'Verlauf nicht abgerufen: ' + verlauf['fehler']]
             for p in verlauf['punkte']:
                 eintraege.append(eintrag(datum(p['tag']), deutsch(p['wert']) + ' %', sort_wert=p['wert'],
-                    sort_name=p['tag'], balken=[balken('grün', p['wert'])]))
+                    sort_name=p['tag'], schluessel=str(p['tag']), balken=[balken('grün', p['wert'])]))
             sortierungen = [sortierung('name', 'Neuester Tag zuerst', 'zeit'),
                             sortierung('wert', 'Höchster Anteil zuerst')]
         else:
@@ -619,8 +665,15 @@ def lesen(*, jetzt=None, ende=None):
              'modelle_ohne_preis': [], 'preis_stand': {}}
         indiz = _indiz_unlesbar('nicht angeschlossen' if c['lesbar'] else
                                 'Indiz nicht abrufbar: Orca fehlt')
-    ct, ut = c['tage'], u['tage']
     auffaellig = indiz.get('auffaellige_tage', [])
+    # Ein durch Langfuse widerlegter Nulltag ist keine belegte Claude-Null.
+    # Nur die Projektion sperren, niemals die gespeicherten Orca-Daten aendern.
+    nulltage = {t for t in auffaellig if t in c['tage']
+                and math.fsum(w['tokens'] for w in c['tage'][t].values()) == 0}
+    nullgruende = {t: datum(t) + ': Orca zählt 0, Langfuse zeigt Nutzung' for t in sorted(nulltage)}
+    nullgrund = '; '.join(nullgruende.values())
+    ct = {t: w for t, w in c['tage'].items() if t not in nulltage}
+    ut = u['tage']
     fehlend = [t for t in _tage(von, bis) if t not in ct or t in c.get('fehlende_tage', [])]
     unbekannt = not indiz['lesbar']
     heute_gezaehlt = (c['lesbar'] and
@@ -632,11 +685,18 @@ def lesen(*, jetzt=None, ende=None):
               'heute_usd': (_preissumme(w['usd'] for w in c['heute']['modelle'].values())
                             if heute_gezaehlt else None),
               'text': (c['heute']['text'] if c['lesbar'] else None), 'fehlende_tage': fehlend if c['lesbar'] else [],
-              'modelle_ohne_preis': c.get('modelle_ohne_preis', []), 'pillen': c.get('pillen', [])}
+              'modelle_ohne_preis': c.get('modelle_ohne_preis', []),
+              'pillen': [*c.get('pillen', []), *nullgruende.values()]}
     uebrige = {'lesbar': u['lesbar'], 'hinweis': u['hinweis'],
                'verbrauch_stand': u.get('stand') if u['lesbar'] else None,
                'stand': u.get('preis_stand', {}) if u['lesbar'] else None,
                'modelle_ohne_preis': u.get('modelle_ohne_preis', []),
+               # Hinweise decken alle gelesenen Tage ab, nicht nur die Modell-Woche.
+               'unbekannte_token_arten': sorted({
+                   art for modelle in (*ut.values(), *u['zusaetzliche_tage'].values(),
+                                        u['heute']['modelle'] if u['heute'] else {})
+                   for w in modelle.values() for art in w.get('unbekannte_token_arten', {})
+               }) if u['lesbar'] else [],
                'pillen': ['Tage in UTC', 'Vollständigkeit nicht geprüft'] if u['lesbar'] else []}
     verhaeltnisse = {}
     anbieter = (dict.fromkeys([*rk.BEKANNTE_ANBIETER, *(a['anbieter'] for a in liste['abos'])])
@@ -675,9 +735,55 @@ def lesen(*, jetzt=None, ende=None):
                 wert['gruende'].append(hinweis)
             else:
                 wert['pillen'].append(hinweis)
+        if a == 'Claude' and nulltage:
+            wert['gruende'].append(nullgrund)
+            wert['text'] += ' · ' + nullgrund
         verhaeltnisse[a] = {**wert, 'von': von, 'bis': bis}
-    annahme = (rk.annahme_weiteres_konto(liste, verhaeltnisse['Claude'], (von, bis))
+    import cockpit_orca_limits as limits
+    konten = limits.konten_zahl()
+    konten_hinweis = ('Konten-Vergleich nicht möglich: Orca-Kontenliste nicht lesbar'
+                     if konten is None else '')
+    neuer_preis = None
+    if liste is not None and konten is not None:
+        preise_bis = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
+        preise_heute = len(rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
+        # Monats-Kachel = heute laufende Preise; Verhaeltnis/Annahme = bis.
+        if konten > preise_heute:
+            grund = rk.konten_preise_text(konten, preise_heute)
+            preise['kosten']['gruende'].append(grund)
+            preise['kosten'].update(belastbar=False, status_text='noch nicht belastbar')
+        if konten > preise_bis:
+            if konten <= preise_heute:
+                # Der letzte volle Scan-Tag kann auch vor gestern liegen.
+                neuer_preis = min((date.fromisoformat(a['ab']) for a, _, _ in
+                    rk._aktive_eintraege(liste, 'Claude', (heute, heute))
+                    if a['ab'] is not None and bis.isoformat() < a['ab'] <= heute.isoformat()),
+                    default=None)
+            if neuer_preis:
+                grund = 'neuer Preis gilt erst seit ' + neuer_preis.strftime('%d.%m.%Y')
+                w = verhaeltnisse['Claude']
+                w.update(wert=None, status='nicht_belastbar',
+                         text='noch nicht belastbar, ' + grund)
+                w['gruende'] = [grund, *([nullgrund] if nulltage else [])]
+                if nulltage:
+                    w['text'] += ' · ' + nullgrund
+            else:
+                grund = rk.konten_preise_text(konten, preise_bis)
+                verhaeltnisse['Claude']['pillen'].append(
+                    grund + ' · Verhältnis zu hoch, falls das Konto bezahlt ist')
+    if konten_hinweis and 'Claude' in verhaeltnisse:
+        verhaeltnisse['Claude']['pillen'].append(konten_hinweis)
+    annahme = (rk.annahme_weiteres_konto(liste, verhaeltnisse['Claude'], (von, bis), konten)
                if liste is not None else None)
+    if neuer_preis:
+        annahme = dict(gegenwert_eur=None, preis_eur=None,
+                       text='Keine Annahmerechnung: neuer Preis gilt erst seit ' +
+                       neuer_preis.strftime('%d.%m.%Y'))
+    if liste is not None and nulltage:
+        if annahme is None:
+            annahme = dict(gegenwert_eur=None, preis_eur=None, text='Keine Annahmerechnung: ' + nullgrund)
+        else:
+            annahme['text'] += ' · ' + nullgrund
 
     def zusammen(start, stop, ctage, utage, vorwoche=None):
         # Null-Token-Zeilen sind kein bepreister Verbrauch. Nicht als Preisbeleg
@@ -707,6 +813,10 @@ def lesen(*, jetzt=None, ende=None):
         summe['claude_grund'] = (c['hinweis'] if not c['lesbar'] else
             'noch nicht belastbar, Orca-Tag fehlt (' + rk._tagesbereiche(luecken) + ')' if luecken else
             _mengengruende(ctage, start, stop))
+        nullhinweis = '; '.join(g for t, g in nullgruende.items() if start <= t <= stop)
+        if nullhinweis:
+            summe['claude_grund'] += ' · ' + nullhinweis
+            summe['summe_text'] += ' · ' + nullhinweis
         summe['uebrige_usd'] = None if not u['lesbar'] or ufehlend else _preissumme(um.values())
         summe['uebrige_grund'] = (u['hinweis'] if not u['lesbar'] else
             'noch nicht belastbar, Tage der übrigen Anbieter fehlen (' + rk._tagesbereiche(ufehlend) + ')'
@@ -764,6 +874,10 @@ def lesen(*, jetzt=None, ende=None):
     daten = {'preisliste': preise, 'claude': claude, 'uebrige': uebrige, 'indiz': indiz,
              'verhaeltnisse': verhaeltnisse, 'annahme': annahme, 'woche': woche, 'modelle': modelle}
     daten['kacheln'] = kacheln(daten, jetzt=jetzt)
+    if konten_hinweis:
+        for ident in ('rk_zahlt', 'rk_bringt'):
+            daten['kacheln'][ident]['pillen'].append(konten_hinweis)
+            daten['kacheln'][ident]['detail']['hinweise'].append(konten_hinweis)
     return _json_daten(daten)
 
 

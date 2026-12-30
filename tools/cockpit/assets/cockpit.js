@@ -436,7 +436,7 @@
         let pille = kopf.querySelector('.rk-wochenpille');
         if (!pille) { pille = element('span', 'pill mute rk-wochenpille'); }
         kopf.querySelector('.kz').appendChild(pille);
-        pille.textContent = woche.querySelector('.rk-quellpille')?.textContent || 'Quelle nicht lesbar';
+        pille.textContent = woche.querySelector('.rk-quellpille')?.dataset.kopfPille || 'Quelle nicht lesbar';
       }
       kopf.querySelector('.kz span').textContent = label || '';
       // D2(4): aus den sieben echten Stellungszeilen, keine neue Quelle und
