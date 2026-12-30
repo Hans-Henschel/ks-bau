@@ -6,7 +6,8 @@ gegen eine Temp-Kopie: Trockenlauf schreibt nichts; `--schreiben` legt eine Sich
 KS-Gruppen VOR die Orca-Gruppe (sonst ans Ende), laesst fremde Eintraege unveraendert und ist beim
 zweiten Lauf idempotent; kaputtes JSON endet mit Exit 2 ohne Schreiben.
 
-Kein Netz, kein echter Orca, `~/.codex` wird nie beruehrt (immer `--datei` auf `tmp_path`).
+Kein Netz, kein echter Orca, `~/.codex` wird nie beruehrt (`--datei` auf `tmp_path`, sonst Home und
+APPDATA auf `tmp_path` umgebogen).
 """
 import json
 import os
@@ -65,16 +66,21 @@ def _hauptordner(tmp_path, mit_einstieg=True):
     Grund: dieser Test laeuft in einem Ticket-Worktree; der echte Hauptordner traegt den Einstieg erst
     nach der Landung. Die Naht ersetzt genau den Ordner, nicht die Pfad-Logik.
     """
-    ordner = tmp_path / "hauptordner"
+    # T6109 E1: --schreiben gilt nur aus dem Werkzeug-Klon, deshalb dessen Ordner-Form.
+    ordner = tmp_path / "fremd" / "ks-bau" / "_haupt"
     (ordner / "scripts" / "hooks").mkdir(parents=True, exist_ok=True)
     if mit_einstieg:
         (ordner / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
     return ordner
 
 
-def _lauf(datei, *argumente, hauptordner=None):
+def _lauf(datei, *argumente, hauptordner=None, fremd=None):
     env = dict(os.environ)
-    env["KS_CODEX_HAUPTORDNER"] = str(hauptordner or _hauptordner(datei.parent))
+    ordner = Path(hauptordner or _hauptordner(datei.parent))
+    env["KS_CODEX_HAUPTORDNER"] = str(ordner)
+    # Fremd-Ablage der Attrappe: --schreiben vergleicht den Hauptordner mit `<Ablage>/ks-bau/_haupt`.
+    env["KS_FREMD_ABLAGE"] = str(fremd or ordner.parents[1])
+    env["KS_SYSTEM_ORT"] = str(ordner)   # --schreiben verlangt die Variable (vorhandener Ordner)
     return subprocess.run([sys.executable, str(SKRIPT), "--datei", str(datei), *argumente],
                           capture_output=True, timeout=60, creationflags=FLAGS, env=env)
 
@@ -335,3 +341,311 @@ def test_kaputtes_json_exit_2_ohne_schreiben(tmp_path):
     assert p.returncode == 2
     assert datei.read_bytes() == vorher
     assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+
+
+# --- T6109 E1: fehlende Datei, benutzte Ordner, Werkzeug-Klon ---------------------------------------------
+
+def _welt(tmp_path, monkeypatch):
+    """Attrappen-Konto: Home und APPDATA unter tmp_path, Hauptordner = Werkzeug-Klon-Attrappe."""
+    heim, appdata = tmp_path / "heim", tmp_path / "appdata"
+    heim.mkdir()
+    appdata.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(heim))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(_hauptordner(tmp_path)))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path))
+    modul = _modul()
+    assert modul.codex_dateien()[0][0] == heim / ".codex" / "hooks.json"   # Riegel vor jedem Schreiben
+    return modul, heim / ".codex", appdata / "orca"
+
+
+def _ordner(pfad, **dateien):
+    pfad.mkdir(parents=True)
+    for name, inhalt in dateien.items():
+        (pfad / name.replace("_", ".")).write_text(inhalt, encoding="utf-8")
+    return pfad
+
+
+def test_einrichter_legt_fehlende_datei_an(tmp_path):
+    datei = tmp_path / "neu" / "hooks.json"
+    ordner = _hauptordner(tmp_path)
+    p = _lauf(datei, hauptordner=ordner)
+    assert p.returncode == 0 and not datei.exists(), p.stderr
+    p = _lauf(datei, "--schreiben", hauptordner=ordner)
+    assert p.returncode == 0, p.stderr
+    assert _ziele(_gelesen(datei), "PreToolUse") == ["gate", "helferstart", "marke"]
+    assert not list(datei.parent.glob("*sicherung*"))
+
+
+@pytest.mark.parametrize("inhalt", ['{"GEHEIM": kaputt', '["GEHEIM"]', '{"hooks": {"Stop": "GEHEIM"}}'])
+def test_einrichter_unlesbar_bleibt_abbruch_ohne_inhalt(tmp_path, inhalt):
+    datei = tmp_path / "hooks.json"
+    datei.write_text(inhalt, encoding="utf-8")
+    p = _lauf(datei, "--schreiben")
+    assert p.returncode == 2
+    assert datei.read_text(encoding="utf-8") == inhalt
+    ausgabe = p.stdout + p.stderr
+    assert b"GEHEIM" not in ausgabe and b"line 1" not in ausgabe and b"Traceback" not in ausgabe
+
+
+def test_sicherung_nur_neben_der_datei(tmp_path):
+    datei = _datei(_ordner(tmp_path / "konto"))
+    ordner = _hauptordner(tmp_path)
+    assert _lauf(datei, "--schreiben", hauptordner=ordner).returncode == 0
+    kopien = [p for p in tmp_path.rglob("*") if "ks-sicherung" in p.name]
+    assert len(kopien) == 1 and kopien[0].parent == datei.parent
+
+
+def test_zehn_befehle_unveraendert():
+    """Die Freigabe in Codex haengt an Befehl, Filter, Zeitgrenze und Reihenfolge."""
+    e = "X:/k/scripts/hooks/codex_user_einstieg.py"
+
+    def h(ziel, **extra):
+        return {"type": "command", "command": 'python "%s" %s' % (e, ziel), **extra}
+
+    marke = {"type": "command", "timeout": 10,
+             "command": 'python "X:/k/scripts/hooks/absender_marke_adapter.py" --werkzeug codex --bau-system'}
+    assert _modul().ks_gruppen(e) == {
+        "PreToolUse": [
+            {"matcher": "^(Bash|apply_patch)$",
+             "hooks": [h("gate", timeout=10, statusMessage="KS-Gate: Hauptordner-Schutz pruefen")]},
+            {"matcher": "spawn_agent|Agent",
+             "hooks": [h("helferstart", timeout=600, statusMessage="Helfer wartet auf Einlass (Last ab 80 %)")]},
+            {"matcher": "^(Bash)$", "hooks": [marke]}],
+        "SessionStart": [
+            {"matcher": "startup|resume|clear|compact", "hooks": [h("wieder", timeout=15)]},
+            {"matcher": "startup|resume|clear|fork", "hooks": [h("nachzug-start", timeout=10)]}],
+        "UserPromptSubmit": [{"hooks": [h("nachzug"), h("nachzug-abruf", **{"async": True})]}],
+        "Stop": [{"hooks": [h("nachzug-stop")]}, {"hooks": [h("nachzug-bericht", timeout=10)]},
+                 {"hooks": [h("selbstanklage", timeout=10)]}]}
+
+
+def test_ohne_aenderung_keine_sicherung(tmp_path):
+    datei = _datei(tmp_path)
+    ordner = _hauptordner(tmp_path)
+    assert _lauf(datei, "--schreiben", hauptordner=ordner).returncode == 0
+    for alt in list(tmp_path.glob("hooks.json.ks-sicherung-*")):
+        alt.rename(tmp_path / "erster-lauf")
+    vorher = (datei.read_bytes(), datei.stat().st_mtime_ns)
+    p = _lauf(datei, "--schreiben", hauptordner=ordner)
+    assert p.returncode == 0, p.stderr
+    assert (datei.read_bytes(), datei.stat().st_mtime_ns) == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+
+
+def test_codex_dateien_pflicht_und_benutzte_ordner(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    lauf = _ordner(orca / "codex-runtime-home" / "home", config_toml="")
+    konto = _ordner(orca / "codex-accounts" / "kennung-4711" / "home", hooks_json='{"hooks": {}}')
+    assert modul.codex_dateien() == [(codex / "hooks.json", None), (lauf / "hooks.json", "Orca-Laufordner"),
+                                     (konto / "hooks.json", "Orca-Profil")]
+    for argumente in ([], ["--schreiben"], ["--schreiben"]):
+        assert modul.main(argumente) == 0
+    aus = capsys.readouterr()
+    assert "Orca-Profil" in aus.out and "Orca-Laufordner" in aus.out
+    assert "kennung-4711" not in aus.out + aus.err
+    for ziel in (codex, lauf, konto):
+        assert _ziele(_gelesen(ziel / "hooks.json"), "PreToolUse") == ["gate", "helferstart", "marke"]
+
+
+def test_leerer_orca_ordner_bleibt_unberuehrt(tmp_path, monkeypatch):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    leer = [_ordner(orca / "codex-runtime-home" / "home"),
+            _ordner(orca / "codex-accounts" / "k" / "home", auth_json="{}")]
+    assert modul.main(["--schreiben"]) == 0
+    assert (codex / "hooks.json").is_file()
+    assert [sorted(p.name for p in o.iterdir()) for o in leer] == [[], ["auth.json"]]
+
+
+def test_unlesbare_datei_haelt_andere_nicht_auf(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    _ordner(codex, hooks_json="{kaputt")
+    konto = _ordner(orca / "codex-accounts" / "kennung-4711" / "home", config_toml="")
+    assert modul.main(["--schreiben"]) == 2
+    assert (codex / "hooks.json").read_text(encoding="utf-8") == "{kaputt"
+    assert (konto / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert "kennung-4711" not in aus.out + aus.err
+
+
+def test_schreiben_nur_aus_werkzeug_klon(tmp_path):
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    fremd = tmp_path / "papier"
+    (fremd / "scripts" / "hooks").mkdir(parents=True)
+    (fremd / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
+    assert _lauf(datei, hauptordner=fremd).returncode == 0       # Trockenlauf bleibt ueberall erlaubt
+    p = _lauf(datei, "--schreiben", hauptordner=fremd)
+    assert p.returncode == 2 and datei.read_bytes() == vorher
+    assert b'ks-bau/_haupt/scripts/codex_haken_einrichten.py" --schreiben' in p.stderr
+
+
+def test_zweite_kopie_gleicher_ordnerform_ist_nicht_der_werkzeug_klon(tmp_path):
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    kopie = _hauptordner(tmp_path / "anderswo")
+    p = _lauf(datei, "--schreiben", hauptordner=kopie, fremd=tmp_path / "fremd")
+    assert p.returncode == 2, p.stdout
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+
+
+def test_fremde_form_in_gruppe_ueberspringt_nur_diese_datei(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    formen = ['{"hooks": {"Stop": [{"hooks": null}]}}', '{"hooks": {"Stop": [{"hooks": 1}]}}',
+              '{"hooks": {"Stop": [{"hooks": ["GEHEIM"]}]}}', '{"hooks": {"Stop": ["GEHEIM"]}}']
+    kaputt = [_ordner(codex, hooks_json=formen[0]) / "hooks.json"]
+    for nummer, form in enumerate(formen[1:]):
+        heim = orca / "codex-accounts" / ("a%d" % nummer) / "home"
+        kaputt.append(_ordner(heim, hooks_json=form) / "hooks.json")
+    gut = _ordner(orca / "codex-accounts" / "z" / "home", config_toml="")
+    assert modul.main(["--schreiben"]) == 2
+    assert [p.read_text(encoding="utf-8") for p in kaputt] == formen
+    assert (gut / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert aus.err.count("unerwartete Form") == len(formen)
+    assert "GEHEIM" not in aus.out + aus.err
+
+
+# --- T6109 E1 Runde 3: Funde der Code-Durchsicht -----------------------------------------------------------
+
+@pytest.mark.parametrize("leer", ["", "  "])
+def test_leere_datei_angabe_bricht_ab(tmp_path, monkeypatch, capsys, leer):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    assert modul.main(["--datei", leer, "--schreiben"]) == 2
+    assert not (codex / "hooks.json").exists() and not (konto / "hooks.json").exists()
+    assert capsys.readouterr().out == ""
+
+
+def _sperre(monkeypatch, ziel):
+    """`os.stat`/`os.listdir`/`os.scandir` scheitern fuer `ziel` und alles darunter."""
+    sperre = os.path.normcase(str(ziel))
+    for name in ("stat", "listdir", "scandir"):
+        def huelle(pfad=".", *a, _echt=getattr(os, name), **kw):
+            text = os.path.normcase(str(pfad))
+            if text == sperre or text.startswith(sperre + os.sep):
+                raise PermissionError(13, "gesperrt", str(pfad))
+            return _echt(pfad, *a, **kw)
+        monkeypatch.setattr(os, name, huelle)
+
+
+@pytest.mark.parametrize("gesperrt", ["codex-accounts", "codex-accounts/kennung-4711/home"])
+def test_gesperrter_orca_ordner_haelt_pflicht_datei_nicht_auf(tmp_path, monkeypatch, capsys, gesperrt):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    lauf = _ordner(orca / "codex-runtime-home" / "home", config_toml="")
+    _ordner(orca / "codex-accounts" / "kennung-4711" / "home", config_toml="")
+    with monkeypatch.context() as m:
+        _sperre(m, orca.joinpath(*gesperrt.split("/")))
+        code = modul.main(["--schreiben"])
+    assert code == 2
+    assert (codex / "hooks.json").is_file() and (lauf / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert "Orca-Profil (PermissionError)" in aus.err
+    assert "kennung-4711" not in aus.out + aus.err
+
+
+def test_sonderzeichen_halten_andere_dateien_nicht_auf(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    inhalt = '{"fremd": "\\ud83d", "hooks": {}}'
+    datei = _ordner(codex, hooks_json=inhalt) / "hooks.json"
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    assert modul.main([]) == 0                                  # Diff trotz Surrogat
+    assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == inhalt
+    assert not list(codex.glob("*sicherung*"))
+    assert (konto / "hooks.json").is_file()
+    assert "UnicodeEncodeError" in capsys.readouterr().err
+    # Zeichen ausserhalb der Konsolen-Kodierung: der Diff erscheint mit Ersatzzeichen.
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    datei.write_text('{"fremd": "\u4e2d", "hooks": {}}', encoding="utf-8")
+    p = _lauf(datei)
+    assert p.returncode == 0, p.stderr
+    assert b'"fremd": "?"' in p.stdout
+
+
+@pytest.mark.parametrize("orca_ort", [False, True])
+def test_fehlgeschlagenes_schreiben_nennt_sicherung_und_stellt_zurueck(tmp_path, monkeypatch, capsys, orca_ort):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    heim = orca / "codex-accounts" / "kennung-4711" / "home" if orca_ort else codex
+    datei = _ordner(heim, hooks_json='{"hooks": {}}') / "hooks.json"
+    echt = modul.atomic_write_text
+
+    def kaputt(pfad, text, **kw):
+        if pfad != datei:
+            return echt(pfad, text, **kw)
+        pfad.rename(pfad.with_name("hooks.broken_20000101_000000.json"))
+        raise IOError("korrupt")
+
+    monkeypatch.setattr(modul, "atomic_write_text", kaputt)
+    assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == '{"hooks": {}}'
+    err = capsys.readouterr().err
+    sicherung = next(heim.glob("hooks.json.ks-sicherung-*"))
+    assert sicherung.name in err and "hooks.broken_20000101_000000.json" in err
+    assert "zurueckgelegt" in err
+    if orca_ort:
+        assert "kennung-4711" not in err
+
+
+# Ersetzt `test_werkzeug_klon_auch_ohne_ortsvariable` (T6109 E1 Runde 4): ohne `KS_SYSTEM_ORT` findet
+# `codex_user_einstieg.py` den Hauptordner nicht, die eingetragenen Haken taeten dort nichts.
+def test_schreiben_ohne_ortsvariable_bricht_ab(tmp_path, monkeypatch, capsys):
+    haupt = tmp_path / "X"
+    (haupt / ".git").mkdir(parents=True)
+    klon = tmp_path / "X.fremd" / "ks-bau" / "_haupt"
+    (klon / "scripts" / "hooks").mkdir(parents=True)
+    (klon / "scripts" / "hooks" / "codex_user_einstieg.py").write_text("", encoding="utf-8")
+    monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    # Der Klon selbst ist bestimmbar: abbrechen darf allein die fehlende Variable.
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "X.fremd"))
+    monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    modul = _modul()
+    assert modul.main(["--datei", str(datei)]) == 0                  # Trockenlauf bleibt erlaubt
+    assert modul.main(["--datei", str(datei), "--schreiben"]) == 2
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+    assert "KS_SYSTEM_ORT" in capsys.readouterr().err
+
+
+def test_trockenlauf_zeigt_keine_zeilen_aus_orca_dateien(tmp_path, monkeypatch, capsys):
+    """Fremde Befehle in Orca-Dateien koennen Profilpfade mit Konto-Kennung tragen."""
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    fremd = json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "python X:/codex-accounts/kennung-4711/fremd.py"}]}]}}, indent=2)
+    _ordner(codex, hooks_json='{"hooks": {}}')
+    _ordner(orca / "codex-runtime-home" / "home", hooks_json=fremd)
+    _ordner(orca / "codex-accounts" / "kennung-4711" / "home", hooks_json=fremd)
+    assert modul.main([]) == 0
+    aus = capsys.readouterr()
+    assert "kennung-4711" not in aus.out + aus.err
+    assert aus.out.count("+++ ") == 1      # nur die Pflicht-Datei zeigt ihren Diff
+
+
+def test_gesperrte_zieldatei_ist_nicht_fehlt(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    datei = _ordner(codex, hooks_json='{"hooks": {}}') / "hooks.json"
+    konto = _ordner(orca / "codex-accounts" / "k" / "home", config_toml="")
+    sperre = os.path.normcase(str(datei))
+    with monkeypatch.context() as m:
+        for name in ("stat", "lstat"):
+            def huelle(pfad, *a, _echt=getattr(os, name), **kw):
+                if os.path.normcase(str(pfad)) == sperre:
+                    raise PermissionError(13, "gesperrt", str(pfad))
+                return _echt(pfad, *a, **kw)
+            m.setattr(os, name, huelle)
+        # `lexists()` verschluckt jede Sperre (unter Windows zum Teil nativ, an `os.lstat` vorbei).
+        echt_lexists = os.path.lexists
+        m.setattr(os.path, "lexists",
+                  lambda p: os.path.normcase(str(p)) != sperre and echt_lexists(p))
+        assert modul.main(["--schreiben"]) == 2
+    assert datei.read_text(encoding="utf-8") == '{"hooks": {}}'
+    assert not list(codex.glob("*sicherung*"))
+    assert (konto / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert "nicht lesbar" in aus.err and "PermissionError" in aus.err
+    assert "(fehlt)" not in aus.out.split("Orca-Profil")[0]

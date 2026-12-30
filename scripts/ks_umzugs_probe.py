@@ -656,7 +656,7 @@ def zeile_9(ziel: str, soll: str, alt: list) -> dict:
                   "setzt KS_SYSTEM_ORT auf den neuen Ort: %s" % (z.treffer, "ja" if nennt else "nein"))
 
 
-def zeile_10(ziel: str, soll: str, alt: list, w_haupt: str) -> dict:
+def zeile_10(ziel: str, soll: str, alt: list) -> dict:
     pfad = os.path.join(ziel, "codex", "trockenlauf.json")
     try:
         with open(pfad, encoding="utf-8") as f:
@@ -665,7 +665,8 @@ def zeile_10(ziel: str, soll: str, alt: list, w_haupt: str) -> dict:
         return _zeile("10", False, None, "Codex-Trockenlauf-Datei fehlt oder ist kein JSON: %s" % pfad)
     ausgabe = daten.get("ausgabe") or ""
     z = ab.zaehle_text(ausgabe, soll, alt)
-    einstieg = oa.ort_slash(w_haupt) + "/scripts/hooks/codex_user_einstieg.py"
+    klon = oa.werkzeug_klon(wurzeln.systemorte(system_ort=soll, env={}))
+    einstieg = oa.ort_slash(klon) + "/scripts/hooks/codex_user_einstieg.py"
     nennt = einstieg.lower() in ausgabe.replace("\\", "/").lower()
     return _zeile("10", daten.get("exit") == 0 and z.treffer == 0 and nennt, z.treffer,
                   "Codex-Trockenlauf: exit=%s, Treffer alter Ort: %d, Hook-Befehle nennen den Probe-Ort: %s"
@@ -1204,7 +1205,7 @@ def probe(a) -> tuple:
         zeilen.append(z5)
         zeilen.append(_zeile("6", u["ok"], 1 if u["ok"] else 0, u["text"]))
         zeilen.append(zeile_7(repo, os.path.join(probe_dir, "zwei"), alt, codex, env))
-        zeilen += [zeile_8(ziel, wegwerf, alt), zeile_9(ziel, wegwerf, alt), zeile_10(ziel, wegwerf, alt, w_haupt),
+        zeilen += [zeile_8(ziel, wegwerf, alt), zeile_9(ziel, wegwerf, alt), zeile_10(ziel, wegwerf, alt),
                    zeile_10b(probe_dir, a.claude_projekte or ks_paths.claude_projects_dir(), orig_arbeit, kopie_arbeit)]
     else:
         for nr, was in (("1", "Git/Worktrees"), ("2", "Hook"), ("3", "Aufgaben-Dateien"), ("4", "Ueberwachung"), ("5", "Aussen-Zaehler"),

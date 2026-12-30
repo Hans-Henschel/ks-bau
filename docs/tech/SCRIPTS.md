@@ -816,6 +816,11 @@ Prüft und schreibt nur `loeschen`, `kern_regel_pfad` und `ziel_karte_feld` (sic
 Text: `docs/tech/scripts/3f_sperren_abgleich.md`
 Aufruf: `python scripts/sperren_abgleich.py [--wurzel <Repo>] [--link-pruefen]`; vergleicht Sperren-Verzeichnis, Quelltext und Einstellungen, in `ks-gate` mit der Skript-Kopie aus `refs/remotes/origin/main` (fehlt sie: rot). Go-Regel: Gegenüber der Merge-Basis braucht jede neue/geänderte oder gestrichene Sperren-Zeile, zugeordnete Haken-/Verbots-/Job-Zeile und Zeile unbekannter Listen genau eine passende neue `Sperren-Go`-Zeile, reines Inventar nicht; alte Freigaben bleiben erhalten. Exit 0 sauber, 1 Abweichung (R1/R2 oder R3 für Go), 2 Eingabe unlesbar/ungültig; ohne Link-Prüfung laute Warnung, voller Vertrag im Detail-Text.
 
+## 3g. Regel-Melder und Codex-Einrichter — `scripts/hooks/disziplin_melder.py` + `disziplin_melder.sh`, `scripts/codex_haken_einrichten.py` *(T6109 E1)*
+
+Text: `docs/tech/scripts/3g_regel_melder_codex_einrichter.md`
+Melder gibt die Titel aus `regeln/disziplin_kern_titel.txt` als Hinweis aus (UserPromptSubmit, noch von keinem Haken gerufen); der Einrichter richtet die Codex-Haken ein (Trockenlauf standardmäßig, `--schreiben` nur aus dem Werkzeug-Klon).
+
 ## 4. Git-/Merge-/Lock-Orchestrierung *(SYS-03b = SYS-05b-3, gebaut 2026-06-10)*
 
 Text: `docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md`
