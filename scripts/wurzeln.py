@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -855,6 +856,19 @@ def pfad_steht(pfad) -> bool:
     except OSError as exc:
         raise WurzelFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from exc
     return True
+
+
+def ordner_steht(pfad) -> bool:
+    """Steht dort ein Ordner? Fehlend und gewoehnliche Datei sind False; toter Verweis, unlesbarer
+    Eintrag und unlesbares Ziel sind WurzelFehler mit Pfad, nie "fehlt"."""
+    if not pfad_steht(pfad):
+        return False
+    try:
+        return stat.S_ISDIR(os.stat(pfad).st_mode)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise WurzelFehler("Pfad %s ist ein toter Verweis (Ziel fehlt)" % pfad) from exc
+    except OSError as exc:
+        raise WurzelFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from exc
 
 
 def grundkopie_ort(alt: str, neu) -> str:

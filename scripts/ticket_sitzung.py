@@ -6274,15 +6274,22 @@ def _orca_sitzungen(naht, ordner):
     return (True, arbeitend[0].get("state"), None) if arbeitend else (False, None, None)
 
 
-def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
+def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False, ausfaelle=None):
     """Faellige Angebote je Art als {art: [nr, ...]} (nur nicht-leere Arten). Reine Auswertung der Lage-Eintraege.
     schliessen: Vorschlag "schließen". oeffnen: Vorschlag "öffnen" nur bei "Blockiert von: -" und nur, wenn
     `<basis_pfad>/<nr>` (oder der Ordner am neuen Ort; mit `allein` nur unter `basis_pfad`) NICHT steht (steht der Ordner, ist das Ticket schon offen) und die Marke `laeuft` nicht
     gesetzt ist (die Sitzung kann in einem anderen Ordner laufen). abraeumen: Ticket zu und
     `<basis_pfad>/<nr>` steht noch. Tickets mit der Marke `dauer` (dauerhaft offenes Berichts-Ticket) bekommen
     nie ein Angebot. Das Wurzel-Ticket selbst bekommt nie "öffnen" und nie "abräumen" (es ist der eigene,
-    laufende Ordner des Aufrufers)."""
+    laufende Ordner des Aufrufers). Ein Ticket mit unbrauchbarem Ordner-Pfad (unlesbar, toter Verweis, an beiden
+    Orten) faellt allein aus: Zeile auf stderr und, mit `ausfaelle` (Liste), dort (nr, grund)."""
     angebote = {art: [] for art in ANGEBOT_ARTEN}
+
+    def ausfall(nr, grund, zeile):
+        print(zeile, file=sys.stderr)
+        if ausfaelle is not None:
+            ausfaelle.append((nr, grund))
+
     for e in eintraege:
         if "dauer" in e["marken"]:
             continue
@@ -6292,12 +6299,16 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
         orte = [Path(basis_pfad) / e["nr"]] if allein else wurzeln.ticket_orte(
             WERKZEUG_PROJEKT, e["nr"], str(basis_pfad))
         # Liste statt Generator: beide Orte werden geprueft, ein unlesbarer faellt nie still weg.
-        stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
-        if len(stehen) > 1:                        # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
-            print("Ticket #%s steht an beiden Orten, von Hand klaeren: %s UND %s - kein Angebot."
-                  % (e["nr"], stehen[0], stehen[1]), file=sys.stderr)
+        try:
+            stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
+            if len(stehen) > 1:                   # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
+                grund = "steht an beiden Orten, von Hand klaeren: %s UND %s" % (stehen[0], stehen[1])
+                ausfall(e["nr"], grund, "Ticket #%s %s - kein Angebot." % (e["nr"], grund))
+                continue
+            steht = any([wurzeln.ordner_steht(p) for p in stehen])
+        except wurzeln.WurzelFehler as exc:        # unlesbar/toter Verweis: nur dieses Ticket faellt aus
+            ausfall(e["nr"], str(exc), "Ticket #%s: %s - kein Angebot." % (e["nr"], exc))
             continue
-        steht = any(Path(p).is_dir() for p in stehen)
         if e["vorschlag"] == ANGEBOT_SCHLIESSEN:
             angebote[ANGEBOT_SCHLIESSEN].append(e["nr"])
         elif (e["vorschlag"] == ANGEBOT_OEFFNEN and not wurzel and e["blocker"] == "-" and not steht
@@ -6529,8 +6540,9 @@ def cmd_lage(args):
                 spur("Worktree-Basis aufloesen")
             basis_pfad = Path(getattr(args, "worktrees_dir", None) or os.environ.get("KS_TICKET_WORKTREES")
                               or _standard_ort("STANDARD_BASIS")).resolve()
+            ausfaelle = []
             angebote = _angebote_sammeln(eintraege, basis_pfad, spur=spur,
-                                         allein=bool(getattr(args, "worktrees_dir", None)))
+                                         allein=bool(getattr(args, "worktrees_dir", None)), ausfaelle=ausfaelle)
             angebote, gp_fehler = _angebote_gegenprobe(nr, angebote, spur=spur)
             angebote, orca_fehler = _angebote_orca_zustand(nr, angebote, spur=spur)
             gp_fehler = gp_fehler + orca_fehler
@@ -6540,11 +6552,13 @@ def cmd_lage(args):
             finger = _angebote_fingerabdruck(nr, angebote)
             if spur:
                 spur("Merk-Datei lesen")
-            if gp_fehler:                                  # nichts merken: der naechste Weckruf versucht es neu
+            if gp_fehler or ausfaelle:                     # nichts merken: der naechste Weckruf versucht es neu
                 neu = _angebote_gemerkt(merk) != finger
                 if spur:
                     spur("Angebote und Gegenprobe-Fehler ausgeben")
-                print("\n".join(gp_fehler + ([_angebote_text(angebote)] if angebote and neu else [])))
+                zeilen = gp_fehler + ([_angebote_text(angebote)] if angebote and neu else [])
+                if zeilen:                                 # Ausfaelle stehen schon auf stderr
+                    print("\n".join(zeilen))
                 return 0
             if _angebote_gemerkt(merk) == finger:
                 return 0                                   # derselbe Stand: keine Ausgabe

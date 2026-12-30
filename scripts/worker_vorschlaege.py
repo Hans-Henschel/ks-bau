@@ -333,21 +333,28 @@ def lauf(nur_pruefen=False, heute=None, basis_pfad=None):
     alle = alle_tickets_lesen()
     zustand_von = {nr: z for nr, (_t, z) in alle.items()}
     gesammelt = []
+    ausgefallen = {}                       # nr -> Grund; unter mehreren Wurzeln nur einmal
     for wurzel in wurzeln:
         eintraege = []
+        ausfaelle = []
         try:
             ts._lage_baum_gesammelt(str(wurzel), eintraege)
-            angebote = ts._angebote_sammeln(eintraege, basis_pfad)
+            angebote = ts._angebote_sammeln(eintraege, basis_pfad, ausfaelle=ausfaelle)
         except SystemExit as exc:          # abgeschnittene Liste, Zyklus, Form: laut, naechste Wurzel
             bericht["eingeschraenkt"].append({"quelle": "Wurzel #%s" % wurzel, "grund": _exit_text(exc),
                                             "auswirkung": "Wurzel nicht gesammelt"})
             bericht["warnungen"].append({"nr": wurzel, "text": "Wurzel #%s nicht gesammelt: %s"
                                                                % (wurzel, _exit_text(exc))})
             continue
+        ausgefallen.update(ausfaelle)
         baum = baum_zeilen(eintraege, alle)
         for art in ARTEN:                  # `abräumen` gehoert zu W1 und wird verworfen
             for nr in sorted(angebote.get(art, []), key=int):
                 gesammelt.append((nr, art, wurzel, baum))
+    for nr, grund in sorted(ausgefallen.items(), key=lambda x: int(x[0])):
+        bericht["eingeschraenkt"].append({"quelle": "Ticket #%s" % nr, "grund": grund,
+                                        "auswirkung": "kein Vorschlag"})
+        bericht["warnungen"].append({"nr": int(nr), "text": grund})
     prs = ts._lage_prs_der_tickets([nr for nr, _, _, _ in gesammelt])
     for nr, art, wurzel, baum in gesammelt:
         ticket, fehler = ticket_lesen(nr)

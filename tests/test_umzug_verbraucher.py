@@ -781,7 +781,10 @@ def test_unlesbarer_zweiter_ort_gilt_nirgends_als_fehlend(ort, monkeypatch, caps
         scheitert(papier, w.WurzelFehler, lambda: ts._werkstuecke("7"))
     else:
         eintraege = [{"nr": "7", "marken": [], "ebene": 2, "vorschlag": "-", "blocker": "-", "zustand": "CLOSED"}]
-        scheitert(neu, w.WurzelFehler, lambda: ts._angebote_sammeln(eintraege, dach))
+        with monkeypatch.context() as mp:                    # nur dieses Ticket faellt aus, mit Pfad auf stderr
+            sperren(mp, [neu])
+            assert ts._angebote_sammeln(eintraege, dach) == {}
+        assert nennt(capsys.readouterr().err, neu)
 
 
 def test_git_grenze_weitet_nur_die_zwei_ks_grundkopien(ort, monkeypatch):
