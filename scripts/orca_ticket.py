@@ -362,6 +362,20 @@ def _ticket_orte_papier(nr):
         return _papier_orte(nr)
 
 
+def _pfad_steht(pfad):
+    """`wurzeln.pfad_steht()`: ein nicht lesbarer Pfad ist ein `Abbruch`, nie "fehlt"."""
+    with _orts_fehler():
+        return wurzeln.pfad_steht(pfad)
+
+
+def _pfad_belegt_weg(pfad):
+    """Nur fuer die Fehlerbehandlung nach dem Schliessen: unlesbar ist kein Beleg fuer eine Raeum-Wirkung."""
+    try:
+        return not wurzeln.pfad_steht(pfad)
+    except wurzeln.WurzelFehler:
+        return False
+
+
 def zweiter_code_ordner(naht, nr):
     """Abbruch-Text, wenn an beiden Code-Orten ein Ordner der Nummer steht (Git-gefuehrt oder lose), sonst None."""
     from ticket_sitzung import basis
@@ -2316,7 +2330,7 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None):
                 raise Abbruch("Lebendes Terminal im Werkstueck; nichts entfernt")
             _einordnung_protokoll_sichern(p, w.ziel.nr, w.rolle)
             naht.git("worktree", "remove", str(p), cwd=haupt)
-        if os.path.exists(p):
+        if (os.path.exists(p) if gesichert is None else _pfad_steht(p)):
             raise Abbruch("Pfad nach Raeumung noch da")
         zweig_ergebnis = naht.git("branch", "--list", zweig, cwd=haupt)
         warn = lesung_vollstaendig(zweig_ergebnis, f"branch --list {zweig} {haupt}")
@@ -4559,10 +4573,9 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
         else:
             _einordnung_protokoll_sichern(s.ordner, nr, s.art)
             naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
-            if not os.path.lexists(s.ordner):
-                wirkt()
-            if os.path.lexists(s.ordner):
+            if _pfad_steht(s.ordner):
                 raise Abbruch("rm Exit 0, Ordner noch da")
+            wirkt()
             if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
                 raise Abbruch("Orca-Eintrag nach rm noch da")
     else:
@@ -4602,6 +4615,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     from welle_merge import TICKET_REPO
     if not wort or not wort.strip():
         raise Abbruch("--hans-wort Pflicht")
+    doppelt = zweiter_code_ordner(naht, nr)
+    if doppelt:
+        raise Abbruch(doppelt)
     seiten, code, projekt, werk, daten = _verwerfen_seiten(naht, nr, ziel)
     repo_wurzeln = orca_repo_wurzeln(naht)
     vorhanden = [s for s in seiten if s.ordner is not None]
@@ -4626,7 +4642,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
             continue
         if not isinstance(e["path"], str) or not e["path"]:
             raise Abbruch("Orca-Rest ohne lesbaren Pfad")
-        if os.path.lexists(e["path"]):
+        if _pfad_steht(e["path"]):
             continue
         passend = [s for s in seiten if e["repoId"] == naht.repo_id(s.haupt)]
         if e["hostId"] != "local" or len(passend) != 1 or e["childWorktreeIds"]:
@@ -4645,7 +4661,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if sitzung is not None:
             raise KindArbeitet("Kind arbeitet wieder; nichts geraeumt", sitzung=sitzung)
         for p in pfade:
-            if nach_schliessen or not os.path.lexists(p):
+            if nach_schliessen or not _pfad_steht(p):
                 if naht.terminale_im(p, lokaler_beleg=belege[norm(p)]):
                     raise Abbruch("Lebendes Terminal im Ordner; nichts geraeumt")
             else:
@@ -4654,11 +4670,13 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
 
     def frisch(s, koepfe):
         if s.ordner is None:
-            if s.soll is not None and os.path.lexists(s.soll):
+            if s.soll is not None and _pfad_steht(s.soll):
                 raise Abbruch("Pfad inzwischen vorhanden; nichts geraeumt")
             return
         zweig, _, _, z = struktur[s.art]
-        ordner_sauber_pruefen(naht, z, koepfe[s.art])
+        ign, _ = ordner_sauber_pruefen(naht, z, koepfe[s.art])
+        if s.art == "projekt":
+            werk[0].ignoriert = ign      # `werkstueck_raeumen()` vergleicht gegen diesen Stand
         if s.art == "projekt" and naht.git("status", "--porcelain", "--untracked-files=all", cwd=s.ordner).stdout.strip():
             raise Abbruch("Projekt-Werkstueck unsauber; nichts geraeumt")
         if naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip() != zweig:
@@ -4676,7 +4694,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     for s in seiten:
         naht.git("fetch", "origin", cwd=s.haupt)
     zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
-    plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], None, s.haupt, ks_bau=True) for s in seiten}
+    plaene = {s.art: _ruhe_sichern_planen(naht, nr, zweige[s.art], None, s.haupt, ks_bau=True,
+                                          alle_origin=True) for s in seiten}
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch("Ticket-Zustand unlesbar")
@@ -4723,7 +4742,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
             pfade[:] = [p for p in pfade if not (s.ordner is not None and norm(p) == norm(s.ordner))
                         and not any(rs.art == s.art and norm(p) == norm(e["path"]) for rs, e in reste)]
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
-        entfernte = [s.art for s in vorhanden if not os.path.lexists(s.ordner)]
+        entfernte = [s.art for s in vorhanden if _pfad_belegt_weg(s.ordner)]
         wirkung = bool(wirkungen or entfernte)
         text = str(exc)
         if not wirkung and geschlossen:
@@ -4988,7 +5007,7 @@ def _commits_nach_notiz(naht, kopf, epoche, cwd=None):
     return sum(1 for z in roh if int(z) > epoche)
 
 
-def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
+def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False, *, alle_origin=False):
     """P8 + P9 (mit P9a), nur lesend. Rueckgabe: (gesichert, offen) mit offen = [(lokaler Zweig, Kopf)].
 
     P9a (lesend): ist ein ungelandeter lokaler Kopf gleich einem origin-Kopf `ticket/<nr>-*` oder dessen
@@ -4997,7 +5016,8 @@ def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
     (B'7.3b (e), je Repo). `ks_bau` (Runde 2): (gc-s1-v0-1) jeder noch zu pushende Zweig wird vorab gegen `origin`
     abgeglichen und mit `git push --dry-run` geprueft; so scheitert eine Seite, bevor die andere etwas veroeffentlicht;
     (cr-3) ein origin-Zweig, der schon in `origin/main` liegt, ist nichts zu Sicherndes und kommt nie in den Vermerk.
-    `epoche=None` beim Verwerfen deaktiviert nur die Notiz-Frische, nie Abgleich oder Trockenlauf."""
+    `epoche=None` beim Verwerfen deaktiviert nur die Notiz-Frische, nie Abgleich oder Trockenlauf.
+    `alle_origin` (nur Verwerfen): jeder ungelandete origin-Zweig steht in der Sicherung, auch neben lokalen Zweigen."""
     kw = _cw(cwd)
     try:
         remote = _remote_ticket_zweige(naht, nr, cwd)
@@ -5017,8 +5037,10 @@ def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False):
                 gesichert.append((zweig, treffer[0], treffer[1]))
             else:
                 offen.append((zweig, kopf))
-        if not zweige:
+        if alle_origin or not zweige:
             for name, sha in remote:
+                if any(name == n for _, n, _ in gesichert):
+                    continue
                 _remote_holen(naht, name, sha, cwd)
                 if ks_bau and naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1), **kw).returncode == 0:
                     continue
@@ -6657,6 +6679,12 @@ def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fals
     return lage.frei, lage.grund
 
 
+def _nur_seite(kommentare, art):
+    """Fremde Seiten leeren statt ausfiltern: die Stelle bleibt die der ganzen Kommentarliste."""
+    return [k if len(z := k["body"].splitlines()) > 1 and z[1].strip() == "Seite " + art else {"body": ""}
+            for k in kommentare]
+
+
 def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False,
                      abnahme=True):
     """#3236/#5826: eine Pruefung; Quellen und Teilpruefungen fallen einzeln aus.
@@ -6866,8 +6894,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         if code is not None and not alle_seiten:
             quelle = kommentare
             if nur_seite:
-                quelle = [k for k in kommentare if len(k["body"].splitlines()) > 1
-                          and k["body"].splitlines()[1].strip() == "Seite " + m["art"]]
+                quelle = _nur_seite(kommentare, m["art"])
             gegen = _letzte_landung(quelle, nr, m["art"])
         if gegen is not fehlt and gegen is not None and eintrag[:2] <= gegen[:2]:
             return (f"Praxis-Lauf: Marke ({eintrag[3]}) aelter als letzte "
@@ -6877,9 +6904,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if verworfen and code is not None:
         # Verwerfen sichert ungelandete Seiten, statt sie als Praxis-Fund zu behandeln.
         for art, prs in (("papier", papier_prs), ("code", code_prs)):
-            eigene = [k for k in kommentare if len(k["body"].splitlines()) > 1
-                      and k["body"].splitlines()[1].strip() == "Seite " + art]
-            gelandet = _letzte_landung(eigene, nr)
+            gelandet = _letzte_landung(_nur_seite(kommentare, art), nr)
             if gelandet is None and (prs is fehlt or not prs):
                 continue
             kandidaten = [m for m in marken if m[2]["art"] == art]
@@ -6889,7 +6914,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 continue
             m = max(kandidaten, key=lambda m: m[:2])
             teile.fund(marke_tor(m, nur_seite=True))
-            if gelandet is not None and m[0] <= gelandet[0]:
+            if gelandet is not None and m[:2] <= gelandet[:2]:
                 teile.fund(f"Praxis-Lauf: Marke aelter als {art}-Landung; {handgriff}")
             if prs is not fehlt and prs:
                 if art == "papier":
@@ -9924,7 +9949,7 @@ def fern_beenden(naht, args, handgriffe=None):
     def lauf(erlaubt):
         aufruf = (f"fern_beenden_vor_ort(Naht(), {nr!r}, {args.hans_wort!r}, "
                   f"{args.pruefen!r}, {ort!r}, {handgriffe!r}, ordnerlos_erlaubt={erlaubt!r}"
-                  + (", verworfen=True" if args.verworfen else "") + ")")
+                  + (", verworfen=True" if getattr(args, "verworfen", False) else "") + ")")
         return fern_lauf(naht, args.rechner, nr, funktionen, aufruf, ort, nur_lesen=args.pruefen,
                          repo="ks-bau" if erlaubt else None)
     try:

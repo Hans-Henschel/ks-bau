@@ -611,6 +611,116 @@ def test_einzelne_raeumwirkung_verhindert_ruecknahme(bauen, capsys, monkeypatch,
         assert not w.code_entry and _git(w.klon, "branch", "--list", ZWEIG)
 
 
+def test_projekt_mit_bekannten_ignorierten_dateien_wird_geraeumt(bauen, capsys):
+    """Fehler: Projekt-Ordner bleibt nach dem Schliessen dauerhaft stehen.
+
+    Naechster: test_drei_seiten_mit_projekt_werkstueck; neu: ignorierte Cache-Dateien.
+    """
+    w = bauen(True)
+    for _, haupt, pfad, _, _ in w.seiten().values():
+        with (haupt / ".git" / "info" / "exclude").open("a", encoding="utf-8") as fh:
+            fh.write("__pycache__/\n.pytest_cache/\n")
+        for datei in ("__pycache__/m.cpython-312.pyc", ".pytest_cache/v/cache/lastfailed"):
+            (pfad / datei).parent.mkdir(parents=True, exist_ok=True)
+            (pfad / datei).write_text("x", encoding="utf-8")
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+
+
+def test_ungelandeter_origin_zweig_neben_gelandetem_lokalem(bauen, capsys):
+    """Fehler: ungelandeter Zweig fehlt im Vermerk, dort steht `kein-zweig`.
+
+    Naechster: test_ohne_ordner; neu: gelandeter lokaler Zweig neben fremdem origin-Zweig.
+    """
+    w = bauen()
+    zweiter = f"ticket/{NR}-zweiter"
+    _git(w.code, "push", "origin", f"HEAD:refs/heads/{zweiter}")
+    _git(w.code, "reset", "--hard", "origin/main")  # nur eigener Wegwerf-Worktree
+    rc, out = lauf(w, capsys)
+    assert rc == 0, out
+    assert f"ks-bau:{zweiter}@{w.code_kopf}" in marken(w)[0], out
+    assert "ks-bau:kein-zweig" not in marken(w)[0], out
+    assert _git(w.code_remote, "rev-parse", zweiter) == w.code_kopf
+    assert not w.code.exists() and not _git(w.klon, "branch", "--list", ZWEIG), out
+
+
+def test_marke_in_derselben_sekunde_nach_der_landung(bauen, capsys):
+    """Fehler: gueltige Marke gilt als zu alt. Vor der Landung stehende Marke bleibt zu alt.
+
+    Naechster: test_gelandete_seite; neu: gleiche Sekunde, nur die Stelle entscheidet.
+    """
+    w = bauen()
+    zeit = "2026-12-21T10:00:00Z"
+    marke = {"body": f"PRAXIS-LAUF GRUEN commit={w.code_kopf} datum=2026-12-21 art=code", "createdAt": zeit}
+    w.kommentare.extend([
+        {"body": "Notiz", "createdAt": zeit}, dict(marke),
+        {"body": f"LANDE-TELEMETRIE Ticket #{NR}: Test\nSeite code", "createdAt": zeit}])
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "aelter" in out, out
+    steht(w, out)
+    w.kommentare.append(dict(marke))
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+
+
+def test_code_ordner_an_beiden_orten_bricht_ab(bauen, capsys, monkeypatch):
+    """Fehler: ein Ordner wird geraeumt, der andere bleibt unbemerkt.
+
+    Naechster: test_ordner_am_neuen_ort; neu: zwei Code-Ordner derselben Nummer.
+    """
+    w = bauen()
+    zweiter = w.code.parent.parent / "neues-dach" / NR
+    zweiter.mkdir(parents=True)
+    original = ot.wurzeln.ticket_orte
+    monkeypatch.setattr(ot.wurzeln, "neues_dach", lambda *a, **k: str(zweiter.parent))
+    monkeypatch.setattr(ot.wurzeln, "ticket_orte", lambda projekt, *a, **k: (
+        (str(w.code), str(zweiter)) if projekt == ot.wurzeln.CODE_ORDNERNAME else original(projekt, *a, **k)))
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "an beiden Orten" in out, out
+    assert zweiter.is_dir() and not w.effects, out
+    assert all(v is None for v in w.auf_github().values())
+    steht(w, out)
+
+
+def test_unlesbarer_pfad_gilt_nicht_als_geraeumt(bauen, capsys, monkeypatch):
+    """Fehler: Lesefehler zaehlt als geraeumt.
+
+    Naechster: test_teilraeumung_setzt_fort; neu: nach rm ist der Pfad nicht lesbar.
+    """
+    w = bauen()
+    ziel, unlesbar = ot.norm(w.target), []
+
+    def trifft(p):
+        return bool(unlesbar) and ot.norm(p) == ziel
+
+    lstat, lexists, exists = ot.os.lstat, ot.os.path.lexists, ot.os.path.exists
+
+    def lstat_kaputt(p, *a, **kw):
+        if trifft(p):
+            raise PermissionError("Test: Pfad nicht lesbar")
+        return lstat(p, *a, **kw)
+
+    # lexists/exists schlucken Lesefehler und melden "fehlt"; beides hier ausdruecklich nachgestellt.
+    monkeypatch.setattr(ot.os, "lstat", lstat_kaputt)
+    monkeypatch.setattr(ot.os.path, "lexists", lambda p: False if trifft(p) else lexists(p))
+    monkeypatch.setattr(ot.os.path, "exists", lambda p: False if trifft(p) else exists(p))
+    original = w.orca
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.target)):
+            w.entry = False
+            unlesbar.append(True)
+            return {}
+        return original(*a)
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    unlesbar.clear()
+    assert rc == 1 and "nicht lesbar" in out, out
+    assert "bereits geraeumt" not in out, out
+    assert w.state == "OPEN" and w.target.is_dir() and w.code.is_dir(), out
+
+
 def test_ende_rechner_ohne_verworfen_gleicher_aufruf(bauen, monkeypatch):
     w = bauen()
     texte = []

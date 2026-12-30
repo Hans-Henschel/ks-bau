@@ -292,6 +292,9 @@ GitHub (Host, Eigentümer, Repo), Ticket-Zweig, Sitzungen, Terminals und Sauberk
 Alle Trockenlauf-Pushes kommen vor dem ersten echten Push. Ohne ungelandete Arbeit und
 ohne Fortsetzungsvermerk lautet der Weg weiterhin normales `ende`. Kein Warten auf
 `working`, `blocked` oder `waiting`, keine Stand-Notiz nötig. Unlesbare Quellen sperren.
+Steht der Code-Ordner an beiden Orten, endet der Lauf vor jeder Wirkung (`zweiter_code_ordner()`).
+Gesichert und vermerkt werden auch ungelandete origin-Ticket-Zweige neben lokalen Zweigen.
+Ein nicht lesbarer Pfad gilt nie als „geräumt“ und nach dem Schließen nicht als Räum-Wirkung.
 
 Das eigene Praxis-Tor prüft nur gelandete Seiten: Papier braucht eine grüne Papier-Marke
 nach Landung und Papier-Merges; Code eine grüne Code-Marke nach Landung und mit enthaltenem
