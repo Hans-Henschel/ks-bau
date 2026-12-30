@@ -765,12 +765,33 @@ def _pfad_tauschen(text, haupt, ziel):
     return re.sub(_pfad_muster(haupt) + r"([/\\]+)scripts[/\\]+", neu, text, flags=_PFAD_FLAGS)
 
 
+# Wo ein Dateiname enden darf: Textende, Leerraum, Anfuehrungszeichen, Rohr; Satzzeichen nur davor.
+# `x.py.bak` oder `x.pyw` enden also nicht schon bei `x.py`.
+_SKRIPT_ENDE = re.compile(r"""$|[\s"'`|<>]|\\["']|[.,;:!?)\]}]+(?=$|[\s"'`])""")
+
+
 def _fehlende_skripte(texte, ziel):
-    """In den Texten genannte `<Ziel>/scripts/…`-Skripte, die es in der Werkzeug-Kopie nicht gibt."""
-    muster = _pfad_muster(ziel) + r"[/\\]+(scripts[/\\]+[\w.\-/\\]*\w\.(?:py|ps1|sh|cmd|bat|js|mjs))(?!\w)"
-    namen = {re.sub(r"[/\\]+", "/", t[1]) for text in texte.values() if text
-             for t in re.finditer(muster, text, _PFAD_FLAGS)}
-    return sorted(n for n in namen if not Path(ziel, n).is_file())
+    """Fundstellen `<Ziel>/scripts/…`, die sich auf keine Datei der Werkzeug-Kopie aufloesen lassen.
+
+    Jede Fundstelle zaehlt, gleich welcher Name und welche Endung folgt: gesucht wird der laengste Name ab
+    dort, der als Datei existiert. Steht der Pfad in Anfuehrungszeichen, ist der ganze Inhalt der Name."""
+    muster = _pfad_muster(ziel) + r"[/\\]+scripts[/\\]+"
+    fehlt = set()
+    for text in filter(None, texte.values()):
+        for t in re.finditer(muster, text, _PFAD_FLAGS):
+            rest = text[t.end():].split("\n", 1)[0].rstrip("\r")
+            davor = text[max(t.start() - 1, 0):t.start()]
+            zu = rest.find(davor) if davor in ('"', "'") else -1
+            if zu >= 0:
+                namen = [rest[:zu].rstrip("\\")]
+            else:
+                namen = (rest[:n] for n in range(len(rest), 0, -1) if _SKRIPT_ENDE.match(rest, n))
+            # Windows findet `x.py.` und `x.py ` als `x.py`: solche Namen zaehlen nicht.
+            if any(not n.endswith((".", " ")) and Path(ziel, "scripts", n).is_file() for n in namen):
+                continue
+            genannt = rest[:zu] if zu >= 0 else re.split(r"""[\s"'`|<>]""", rest, maxsplit=1)[0]
+            fehlt.add("scripts/" + re.sub(r"[/\\]+", "/", genannt.rstrip(".,;:!?)]}\\")))
+    return sorted(fehlt)
 
 
 def _andere_fundstellen(texte, haupt):

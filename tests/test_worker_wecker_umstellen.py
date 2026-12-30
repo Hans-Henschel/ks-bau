@@ -352,3 +352,27 @@ def test_fehlendes_skript_laesst_wecker_stehen(lage):
         assert "1 Wecker" in text, text
     assert orca.stand[0] == vorher[0] and klon in orca.stand[1]["prompt"]
     assert [a[2] for a in orca.edits()] == ["id-2"]
+
+
+# Naechster: test_fehlendes_skript_laesst_wecker_stehen; dort nur ein `.py`-Name ohne Leerzeichen.
+# Rueckverfolgung: Auftrag Audit 7c3c034b13d7 | Jede Fundstelle muss sich auf eine vorhandene Datei aufloesen
+@pytest.mark.parametrize("genannt, datei, fehlt", [
+    ('python "{h}/scripts/mein skript.py"', None, "scripts/mein skript.py"),
+    ('python "{h}/scripts/mein skript.py"', "mein skript.py", None),
+    ('Lies {h}/scripts/Prüf Liste.md.', "Prüf Liste.md", None),
+    ('ruby {h}/scripts/tool.rb', None, "scripts/tool.rb"),
+    ('python {h}/scripts/y.py.bak', None, "scripts/y.py.bak"),
+    ('pythonw {h}/scripts/y.pyw', None, "scripts/y.pyw"),
+    ('python "{h}/scripts/y.py alt.py"', None, "scripts/y.py alt.py"),
+])
+def test_jede_fundstelle_braucht_ihre_datei(lage, genannt, datei, fehlt):
+    haupt, klon, _ = lage
+    if datei:
+        (Path(klon) / "scripts" / datei).write_text("# x", encoding="utf-8")
+    eigen = wecker(haupt, "KS-Morgen", 1)
+    eigen["prompt"] += " " + genannt.format(h=haupt)
+    orca = Orca([eigen, wecker(haupt, "KS-Worker-a", 2)])
+    text = lauf(orca, wau.EXIT_ABWEICHUNG if fehlt else wau.EXIT_OK, ausfuehren=True)
+    if fehlt:
+        assert "KS-Morgen · ausgelassen · Skript fehlt in der Werkzeug-Kopie: %s\n" % fehlt in text, text
+    assert [a[2] for a in orca.edits()] == (["id-2"] if fehlt else ["id-1", "id-2"])
