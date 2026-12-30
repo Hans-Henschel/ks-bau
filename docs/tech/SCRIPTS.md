@@ -1136,3 +1136,15 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 **Ausfall:** Versuche sofort, nach 1 h, nach 24 h, danach höchstens einer je Tag. Kontingent, Anmeldung und kein Netz zählen nicht und beenden den Lauf. Ein stiller Aufruf wird von der Lebenszeichen-Erkennung des Adapters beendet; der Auswerter hat dafür keine Stoppuhr.
 
 **Tests:** `python -m pytest -q tests/test_ideen_auswertung.py` (Adapter und ffmpeg ersetzt).
+
+## Ideen-Ansicht — `tools/ideen_eingang/ansicht.py` *(IDEEN-EINGANG-01 W3c bis W3e, #5795)*
+
+**Zweck:** Seite `http://127.0.0.1:47931/` mit allen fertigen Beiträgen als Karten oder Liste (Suche, Filter, Sortieren, Video mit Vorspringen, „Ähnliche“), baut sich je Aufruf aus den Ordnern. Geschrieben wird allein `stand.json` (Thema, Stand, Zeit) im Beitrags-Ordner. Verlinkt aus dem Cockpit (Karte „Ideen unter #2618“).
+
+**Aufruf:** `python tools/ideen_eingang/ansicht.py [--einstellung DATEI] [--port N]` — läuft, bis der Prozess endet; im Betrieb als Windows-Aufgabe `Ideen-Ansicht` (`einrichten.ps1`). Auf einem anderen Rechner als `rechner` tut er nichts (Exit 0). Exit 1: Port belegt oder `ort.json` nicht lesbar. Nur Standardbibliothek.
+
+**Schutz:** nur Loopback, `Host` genau `127.0.0.1:<port>` oder `localhost:<port>`, Speichern nur per `POST` mit eigener `Origin` und JSON, keine CORS-Freigabe. Programme auf demselben Rechner sind nicht Ziel des Schutzes.
+
+**Meldungen:** `%LOCALAPPDATA%\ideen-eingang\ansicht.log` (je Abruf eine Zeile; wird nicht gekürzt). „Ähnliche“: ein gemeinsamer Name in höchstens `aehnlich_hoechstens` Beiträgen (`einstellung.json`). Unlesbare `stand.json` oder eine weitere Datei `stand*.json` wird auf der Karte gemeldet und nicht überschrieben.
+
+**Tests:** `python -m pytest -q tests/test_ideen_ansicht.py` (echter Dienst auf freiem Port). Nicht abgedeckt: Aussehen und Wiedergabe im Browser, das Seiten-Skript.

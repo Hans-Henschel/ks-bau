@@ -9,5 +9,6 @@
   "versuch_pausen_stunden": [0, 1, 24],
   "bremse_sperrzeit_stunden": 6,
   "einzelbilder": 10,
-  "auswertung_modell": "claude-haiku-5-5"
+  "auswertung_modell": "claude-haiku-5-5",
+  "aehnlich_hoechstens": 4
 }

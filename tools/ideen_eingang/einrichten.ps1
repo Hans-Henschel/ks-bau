@@ -16,6 +16,8 @@ $modelle = Join-Path $lokal 'modelle'
 $aufgabe = 'Ideen-Eingang'
 $auswerter = Join-Path $PSScriptRoot 'auswerten.py'
 $aufgabeAuswertung = 'Ideen-Auswertung'
+$ansicht = Join-Path $PSScriptRoot 'ansicht.py'
+$aufgabeAnsicht = 'Ideen-Ansicht'
 
 if ($env:COMPUTERNAME -ne $einst.rechner) {
     Write-Output "Dieser Rechner ($env:COMPUTERNAME) ist nicht $($einst.rechner): nichts zu tun."
@@ -42,6 +44,8 @@ if ($NurZeigen) {
     Write-Output "   Befehl: `"$pythonw`" `"$skript`" lauf"
     Write-Output "5. Aufgabe '$aufgabeAuswertung': gleicher Takt und gleiche Regeln"
     Write-Output "   Befehl: pythonw.exe des System-Python 3.12 (braucht psutil) `"$auswerter`""
+    Write-Output "6. Aufgabe '$aufgabeAnsicht': bei Anmeldung und im gleichen Takt, keine zweite Instanz"
+    Write-Output "   Befehl: pythonw.exe des System-Python 3.12 `"$ansicht`""
     exit 0
 }
 
@@ -79,3 +83,9 @@ Write-Output "Aufgabe '$aufgabe' eingetragen."
 $aktion = New-ScheduledTaskAction -Execute $systemw -Argument "`"$auswerter`"" -WorkingDirectory $lokal
 Register-ScheduledTask -TaskName $aufgabeAuswertung -Action $aktion -Trigger $takt -Principal $wer -Settings $wie -Force | Out-Null
 Write-Output "Aufgabe '$aufgabeAuswertung' eingetragen."
+
+# Die Seite laeuft dauerhaft; der Takt startet sie nur neu, wenn sie weg ist (IgnoreNew).
+$anmeldung = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$aktion = New-ScheduledTaskAction -Execute $systemw -Argument "`"$ansicht`"" -WorkingDirectory $lokal
+Register-ScheduledTask -TaskName $aufgabeAnsicht -Action $aktion -Trigger @($anmeldung, $takt) -Principal $wer -Settings $wie -Force | Out-Null
+Write-Output "Aufgabe '$aufgabeAnsicht' eingetragen."
