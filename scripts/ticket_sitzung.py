@@ -7055,6 +7055,267 @@ def _wieder_starter_zeile(wurzel):
     return f"Starter: #{nummer} (orca_session_id:{kennung})"
 
 
+# ---- #5615 (KO-3): Ereignisse der Vorfahren in `wieder` -------------------------------------------------
+# Wert 4 s: Quelle Auftrag #5615 (Messung der Abfrage 1,4-1,7 s). Grenze je Seite; bei `--kurz` 4 s
+# insgesamt, weil der SessionStart-Hook nach 15 s hart abbricht und dann der ganze Text fehlt.
+# Folge: "Eltern-Ereignisse nicht lesbar (Zeit)" mit Nachlese-Befehl, gelesene Seiten bleiben sichtbar.
+WIEDER_EREIGNIS_ZEIT = 4
+# Wert 100 Zeichen: Quelle herzschlag.VORSCHAU_ZEICHEN. Folge: Zitat sichtbar mit "…" gekuerzt.
+WIEDER_EREIGNIS_ZITAT = 100
+def _wieder_eltern_abfrage(mit_planer):
+    """Eine Abfrage: Eltern-Kette bis VORFAHREN_MAX (8) samt Kommentaren, Planer-Ticket als zweiter Zweig."""
+    import ereignis
+    felder = ereignis.GRAPHQL_KOMMENTARE % ""
+    kette = "parent{number}"                       # eine Ebene mehr nur zum Erkennen von "zu tief"
+    for _ in range(ereignis.VORFAHREN_MAX):
+        kette = "parent{number repository{nameWithOwner} %s %s}" % (felder, kette)
+    planer = " planer: issue(number:$planer){number %s}" % felder if mit_planer else ""
+    return ("query($owner:String!,$name:String!,$nr:Int!%s){repository(owner:$owner,name:$name)"
+            "{eigen: issue(number:$nr){%s}%s}}" % (",$planer:Int!" if mit_planer else "", kette, planer))
+
+
+def _wieder_ordner_start(wurzel):
+    """Anlagezeit des Ticket-Ordners, sonst None: der fruehere Wert aus aeltestem HEAD-Reflog-Eintrag
+    und Aenderungszeit der `.git`-Datei des Worktrees (git schreibt sie beim Anlegen).
+
+    Allein reicht der Reflog nicht: `git gc` loescht Eintraege nach 90 Tagen (git-Vorgabe
+    gc.reflogExpire). Ist `.git` ein Ordner, zaehlt nur der Reflog."""
+    reflog = _wieder_git(wurzel, "reflog", "show", "--date=unix", "--format=%gd", "HEAD")
+    stempel = re.findall(r"@\{([0-9]+)\}", reflog or "")
+    zeiten = [int(stempel[-1])] if stempel else []      # letzte Zeile = aeltester Eintrag
+    marke = Path(wurzel) / ".git"
+    if marke.is_file():
+        zeiten.append(int(marke.stat().st_mtime))
+    return min(zeiten, default=None)
+
+
+def _wieder_eltern_holen(erg, nr, planer, wurzel, kurz, ende):
+    """Fuellt `erg` Seite um Seite, damit bei Abbruch das Gelesene erhalten bleibt."""
+    owner, name = TICKET_REPO.split("/")
+    kopf = ["api", "graphql", "-f", "owner=" + owner, "-f", "name=" + name]
+
+    def frage(args):
+        zeit = ende - time.monotonic() if kurz else WIEDER_EREIGNIS_ZEIT
+        if zeit <= 0:
+            raise RuntimeError("Zeit")
+        roh, grund = halte_tafel._gh([*kopf, *args], zeit)
+        if roh is None:
+            raise RuntimeError("Zeit" if grund == halte_tafel._GH_ZEITUEBERSCHREITUNG % zeit else grund)
+        antwort = json.loads(roh)
+        if antwort.get("errors"):
+            raise RuntimeError("GraphQL-Fehler")
+        return antwort["data"]["repository"]
+
+    import ereignis
+
+    def ablegen(issue):
+        komm, cursor = ereignis.graphql_seite(issue)
+        erg["ebenen"][str(issue["number"])] = {"komm": komm, "cursor": cursor}
+
+    args = ["-F", "nr=%s" % nr]
+    repo, grund = None, None
+    if planer:
+        try:
+            repo = frage([*args, "-F", "planer=%s" % planer, "-f", "query=" + _wieder_eltern_abfrage(True)])
+            if repo.get("planer") is None:
+                erg["planer_fehler"] = "nicht vorhanden"
+        except RuntimeError as exc:
+            # Ein unlesbares Planer-Ticket darf die Vorfahren nicht mitreissen: zweite Abfrage ohne
+            # diesen Zweig (bei `--kurz` im selben Zeitrest `ende`).
+            grund = " ".join(str(exc).split())
+    if repo is None:
+        repo = frage([*args, "-f", "query=" + _wieder_eltern_abfrage(False)])
+        erg["planer_fehler"] = grund      # nur wenn es ohne den Planer-Zweig ging
+    eltern, gesehen = repo["eigen"]["parent"], {str(nr)}
+    # Ordner-Start und Planer-Zweig VOR der Kette sichern: ein Kettenfehler darf weder alte
+    # Ereignisse als neu zeigen noch den Planer-Zweig verlieren.
+    planer_issue = repo.get("planer") if planer else None
+    if eltern is not None or planer_issue is not None:
+        erg["start"] = _wieder_ordner_start(wurzel)          # ohne Ereignis-Quelle kein Git-Aufruf
+    if planer_issue is not None:
+        ablegen(planer_issue)
+        erg["planer"] = planer
+    while eltern is not None:
+        nummer = str(eltern["number"])
+        if nummer in gesehen or len(erg["kette"]) >= ereignis.VORFAHREN_MAX:
+            raise RuntimeError("Eltern-Kette: Kreis oder tiefer als %d" % ereignis.VORFAHREN_MAX)
+        if eltern["repository"]["nameWithOwner"].casefold() != TICKET_REPO.casefold():
+            raise RuntimeError("Vorfahre in fremdem Repository")
+        gesehen.add(nummer)
+        erg["kette"].append(nummer)
+        ablegen(eltern)
+        eltern = eltern["parent"]
+    start = erg["start"]
+    for nummer, ebene in erg["ebenen"].items():
+        while ebene["cursor"] is not None:
+            aelteste = min((_epoche(k["created_at"]) for k in ebene["komm"]), default=None)
+            if start is not None and aelteste is not None and aelteste < start:
+                break
+            seite = frage(["-F", "nr=%s" % nummer, "-f", "cursor=" + ebene["cursor"], "-f",
+                           "query=" + ereignis.graphql_seiten_abfrage(True)])
+            komm, cursor = ereignis.graphql_seite(seite["issue"])
+            ebene["komm"], ebene["cursor"] = komm + ebene["komm"], cursor
+
+
+def _wieder_ereignisse_beginnen(nr, wurzel, kurz):
+    """Liest `Planer:`/`Starter-Ticket:` und den Ordner-Start, holt die Vorfahren in einem Thread.
+    Gibt eine Funktion zurueck, die (Zeilen, Ereignis-Stellen) liefert; nie ein Wurf."""
+    import threading
+    hinweise, planer, starter = [], None, None
+    try:
+        import nachzug
+        auftrag = (Path(wurzel) / AUFTRAG).read_text(encoding="utf-8")
+        planer, grund = nachzug.planer_lesen(nachzug._steuertext(auftrag))
+        if grund:
+            hinweise.append("Planer-Zeile nicht nutzbar: %s" % grund)
+        zeilen = [z for z in auftrag.splitlines() if z.startswith(STARTER_TICKET_PRAEFIX)]
+        treffer = re.fullmatch(re.escape(STARTER_TICKET_PRAEFIX) + r" #([0-9]+)\s*", zeilen[-1]) if zeilen else None
+        starter = treffer.group(1) if treffer else None
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError) as exc:       # Systemgrenze Platte
+        hinweise.append("Planer-Zeile nicht lesbar (%s)" % type(exc).__name__)
+    if planer == str(nr):
+        planer = None
+    erg = {"kette": [], "ebenen": {}, "planer": None, "planer_fehler": None, "fehler": None,
+           "start": None, "planer_ticket": planer}
+    ende = time.monotonic() + WIEDER_EREIGNIS_ZEIT
+
+    def lauf():
+        try:
+            _wieder_eltern_holen(erg, nr, planer, wurzel, kurz, ende)
+        except RuntimeError as exc:
+            erg["fehler"] = " ".join(str(exc).split())
+        except Exception as exc:                        # Systemgrenze: nie ein Traceback aus `wieder`
+            erg["fehler"] = "%s: %s" % (type(exc).__name__, exc)
+
+    faden = threading.Thread(target=lauf, daemon=True)
+    faden.start()
+
+    def hole():
+        faden.join(max(0.0, ende - time.monotonic()) if kurz else None)
+        if faden.is_alive():
+            erg["fehler"] = "Zeit"
+        try:
+            zeilen, stellen = _wieder_ereignis_zeilen(str(nr), erg, erg["start"])
+        except Exception as exc:                        # Systemgrenze: nur dieser Block faellt aus
+            zeilen, stellen = ["Eltern-Ereignisse nicht lesbar (%s: %s): %s"
+                               % (type(exc).__name__, exc, _wieder_nachlesen(nr, erg))], []
+        eltern = erg["kette"][0] if erg["kette"] else None
+        if starter and eltern and starter != eltern:
+            hinweise.append("Starter-Ticket #%s weicht vom GitHub-Eltern #%s ab" % (starter, eltern))
+        return zeilen + hinweise, stellen
+    return hole
+
+
+def _wieder_nachlesen(nr, erg):
+    """Befehle zum Nachlesen; das Planer-Ticket eigens, wenn es kein gelesener Vorfahr ist."""
+    befehle = "python scripts/ereignis.py lesen --vorfahren %s" % nr
+    planer = erg["planer_ticket"]
+    if planer and planer not in erg["kette"]:
+        befehle += "; python scripts/ereignis.py lesen %s" % planer
+    return befehle
+
+
+def _wieder_ereignis_zeilen(nr, erg, start):
+    """(Zeilen, [(Index, Anlagezeit, Vorfahr, Zahl der Warnungen)] der kappbaren Ereignis-Zeilen)."""
+    import ereignis
+    zeilen, stellen = [], []
+    vorfahren = list(erg["kette"])
+    if erg["planer"] and erg["planer"] not in vorfahren:
+        vorfahren.append(erg["planer"])
+    for vorfahr in vorfahren:
+        ebene = erg["ebenen"].get(vorfahr)
+        if ebene is None:
+            continue
+        komm = sorted(ebene["komm"], key=lambda k: (k["created_at"], k["id"]))
+        je_id = {k["id"]: k for k in komm}
+        abgleich = {int(m[1]) for k in komm if (m := re.match(r"\s*## Abgleich zu E([1-9]\d*)\b", k["body"]))}
+        befehl = "python scripts/ereignis.py lesen %s" % vorfahr
+        neu, alt, kaputt, altform, warnungen = [], 0, 0, 0, 0
+        for ev in ereignis.ereignisse_lesen(vorfahr, komm, erstfassung=ereignis.graphql_erstfassung):
+            kaputt += not ev["gueltig"]
+            # Warnungen zaehlen zuerst als verdeckt; eine gezeigte Zeile traegt ihre eigenen selbst.
+            warnungen += len(ev["warnungen"])
+            quelle = ev if ev["gueltig"] else ev["massgebliche_erstfassung"]
+            if quelle is None:
+                continue
+            if quelle["altform"]:                       # ohne `Gilt für`: zaehlen statt raten
+                altform += 1
+                continue
+            gilt = quelle["felder"]["Gilt für"]
+            if gilt != "Vorhaben" and "#%s" % nr not in re.findall(r"#[0-9]+", gilt):
+                continue
+            k = je_id[ev["kommentar"]]
+            if start is not None and _epoche(k["created_at"]) < start:
+                alt += 1
+                continue
+            zitat = " ".join(quelle["felder"]["Hans (wörtlich)"].split())
+            if len(zitat) > WIEDER_EREIGNIS_ZITAT:
+                zitat = zitat[:WIEDER_EREIGNIS_ZITAT] + "…"
+            teile = ["- E%d" % ev["nummer"], k["created_at"][:10], quelle["gewicht"], "„%s“" % zitat, k["url"]]
+            if not ev["gueltig"]:
+                teile.append("bearbeitet, gezeigt ist die Erstfassung")
+            if ev["ersetzt_durch"]:
+                teile.append("ersetzt durch E%d" % ev["ersetzt_durch"])
+            teile.append("Abgleich: " + ("vorhanden" if ev["nummer"] in abgleich else "keiner"))
+            for warnung in ev["warnungen"]:
+                # Bei ungelesenen Seiten ist "nicht auffindbar" kein Beleg fuer eine Loeschung.
+                if ebene["cursor"] is not None:
+                    warnung = warnung.replace("nicht auffindbar (gelöscht oder bearbeitet)",
+                                              "nicht unter den gelesenen Kommentaren (ältere nicht gelesen)")
+                teile.append("⚠ " + warnung)
+            warnungen -= len(ev["warnungen"])
+            neu.append((" · ".join(teile), k["created_at"], len(ev["warnungen"])))
+        ungelesen = ebene["cursor"] is not None              # aeltere Seiten nie still
+        if not (neu or alt or kaputt or altform or ungelesen or warnungen):
+            continue
+        zeilen.append("Entscheidungen am Vorhaben #%s:" % vorfahr)
+        for text, angelegt, zahl in neu:
+            stellen.append((len(zeilen), angelegt, vorfahr, zahl))
+            zeilen.append(text)
+        if alt:
+            zeilen.append("%s%d ältere Ereignisse: %s"
+                          % ("mindestens " if ebene["cursor"] is not None else "", alt, befehl))
+        if ungelesen:
+            # Die Doppel-Pruefung des Lesers braucht den frueheren Kommentar.
+            zeilen.append("ältere Kommentare nicht durchsucht, doppelte Nummern nicht geprüft: %s" % befehl)
+        if kaputt:
+            zeilen.append("%d ungültige oder unbestimmbare Ereignisse: %s" % (kaputt, befehl))
+        if altform:
+            zeilen.append("%d Altform-Entscheidungen ohne Gilt für: %s" % (altform, befehl))
+        if warnungen:
+            zeilen.append("%d Warnungen an nicht gezeigten Ereignissen: %s" % (warnungen, befehl))
+    if zeilen and start is None:
+        zeilen.append("Start dieses Ordners nicht bestimmbar: alle gelesenen Ereignisse gelten als neu.")
+    if erg["planer_fehler"]:
+        zeilen.append("Planer-Ticket #%s nicht lesbar (%s): python scripts/ereignis.py lesen %s"
+                      % (erg["planer_ticket"], erg["planer_fehler"], erg["planer_ticket"]))
+    if erg["fehler"]:
+        zeilen.append("Eltern-Ereignisse nicht lesbar (%s): %s%s"
+                      % (erg["fehler"], _wieder_nachlesen(nr, erg),
+                         " - Rest ungelesen" if erg["ebenen"] else ""))
+    return zeilen, stellen
+
+
+def _wieder_ereignisse_kappen(zeilen, stellen):
+    """Laesst Ereignis-Zeilen vom aeltesten her fallen, bis WIEDER_TEXT_MAX haelt; Restzahl sichtbar."""
+    weg, betroffen, warnungen = set(), [], 0
+    offen = sorted(stellen, key=lambda s: s[1])
+    ende = max(s[0] for s in stellen) + 1
+    text = "\n".join(zeilen)
+    while len(text) > WIEDER_TEXT_MAX and offen:
+        index, _, vorfahr, zahl = offen.pop(0)
+        weg.add(index)
+        warnungen += zahl
+        if vorfahr not in betroffen:
+            betroffen.append(vorfahr)
+        rest = "… %d Ereignisse nicht gezeigt (Textgrenze)%s: %s" % (
+            len(weg), ", darunter %d Warnungen" % warnungen if warnungen else "", "; ".join("python scripts/ereignis.py lesen %s" % v for v in betroffen))
+        text = "\n".join([z for i, z in enumerate(zeilen[:ende]) if i not in weg] + [rest] + zeilen[ende:])
+    return text
+
+
 def _wieder_text(args, cwd):
     nr = _ticket_nr_aus_ordner(cwd)
     if nr is None:
@@ -7071,6 +7332,7 @@ def _wieder_text(args, cwd):
                       "(aus einer Manager- oder Planer-Sitzung in Orca; "
                       "startet eine Sitzung, wenn im Ordner keine laeuft)" % nr)
     tafel = _tafel_lesen_parallel(args.kurz)          # laeuft neben dem Ticket-Abruf: Netzzeit bleibt bei einem Limit
+    eltern_ereignisse = _wieder_ereignisse_beginnen(nr, wurzel, args.kurz)    # #5615, ebenfalls im Thread
     daten, grund = _wieder_ticket_lesen(nr, args.kurz)
     notiz = None
     stand = None                                      # (Index, Kopf, Rohtext): das Einzige, was gekappt wird
@@ -7102,6 +7364,9 @@ def _wieder_text(args, cwd):
                           % (len(seit), "seit der Notiz" if notiz is not None else "am Ticket", nr))
         else:
             zeilen += ["%s: %s" % (marke, _kommentar_zeile(k)) for k in seit]
+    block, stellen = eltern_ereignisse()
+    stellen = [(len(zeilen) + i, *rest) for i, *rest in stellen]
+    zeilen.extend(block)
     zeilen.append(_wieder_tafel_zeile(tafel(), daten, grund))
     if daten is not None and notiz is None:
         zeilen.append("keine Stand-Notiz am Ticket")
@@ -7131,6 +7396,8 @@ def _wieder_text(args, cwd):
         behalten = max(0, len(roh) - (len(text) - WIEDER_TEXT_MAX) - len(hinweis))
         zeilen[index] = kopf + roh[:behalten].rstrip() + hinweis
         text = "\n".join(zeilen)
+    if len(text) > WIEDER_TEXT_MAX and stellen:       # #5615: erst Stand, dann aelteste Ereignisse
+        text = _wieder_ereignisse_kappen(zeilen, stellen)
     return text
 
 
