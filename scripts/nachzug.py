@@ -930,8 +930,8 @@ def _ticket_lesen(cwd, nr, folge=5):
                                 "--json", "number,title,body,comments,labels,state", folge=folge))
 
 
-# W17-1: ein Folge-Aufruf weniger als in der Vorabprobe, weil das hier gelesene Ticket deren Lesung ersetzt.
-# Die Gesamtfrist HOOK_FRIST_SEKUNDEN bleibt.
+# W17-1: die Ticket-Lesung reserviert einen Folge-Aufruf weniger als die Vorabprobe, weil sie deren Lesung
+# ersetzt. Die Git-Abfrage reserviert fuenf, damit nach ihrem Ausfall die Beleg-Pruefung noch in die Frist passt.
 ABNAHME_FOLGE = 4
 
 
@@ -950,7 +950,7 @@ def _abnahme_pruefen(cwd):
         def git(*args):
             p = subprocess.run(["git", *args], cwd=klon, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=git_lesen.lese_umgebung(),
-                               timeout=_zeit(PROBE_SEKUNDEN, folge=ABNAHME_FOLGE), **verborgen_kwargs())
+                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), **verborgen_kwargs())
             if p.returncode:
                 raise ValueError("git: " + p.stderr)
             return p.stdout
