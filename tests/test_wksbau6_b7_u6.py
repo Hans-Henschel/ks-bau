@@ -478,10 +478,12 @@ def _ende6049(w, lesend=False, verworfen=False):
 @pytest.mark.parametrize("lesend", [False, True])
 def test_6049_ende_alt_aus_ks_bau_schliesst(tmp_path, monkeypatch, weg, zustand, lesend):
     w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = weg == "alt"  # Weg `alt` braucht neben dem Ruhe-Vermerk einen (gelandeten) Papier-Zweig, sonst ist er `None`.
     w.state = zustand
     antwort = _ende6049(w, lesend)
     assert "Tor gesperrt" not in antwort and "Alt-Ticket aus" not in antwort
     assert w.state == (zustand if lesend else "CLOSED")
+    assert w.p_branch is (weg == "alt" and lesend)  # wirkend wird der gelandete Papier-Zweig geraeumt
     if lesend:
         assert w.effects == []
         assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
@@ -719,6 +721,7 @@ def test_6049_code_origin_ohne_klon_sperrt(tmp_path, monkeypatch, weg, lesend, b
 @pytest.mark.parametrize("verworfen", [False, True])
 def test_6049_gemergter_code_antrag_sperrt(tmp_path, monkeypatch, weg, lesend, befund, verworfen):
     w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = weg == "alt"  # Weg `alt` braucht neben dem Ruhe-Vermerk einen (gelandeten) Papier-Zweig, sonst ist er `None`.
     original_gh = w.gh
 
     def gh(*args):
