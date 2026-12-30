@@ -4327,15 +4327,18 @@ def _start_anfang_festhalten(naht, ordner):
     return warnungen
 
 
-def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
+def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False, *, lokaler_beleg=None):
     """E13: alles oder nichts einordnen, je Fenster frisch pruefen, genau ein close.
 
     Nur die gemeinsame Vorpruefung darf das aufrufen. Mit nur_pruefen=True:
     L0-L3 fuer alle Eintraege, dann ohne close zurueck. Sonst mit frischer
     Zweitpruefung schliessen. Rueckgabe: danach noch lebende Eintraege.
     Kein Warten/Timeout und kein Schliessen im spaeteren W3.
+    `lokaler_beleg`: bereits fuer denselben Pfad gepruefter Host-/Repo-Beleg,
+    insbesondere bei Orca-Resten ohne Ordner. Ohne Angabe bleiben die Aufrufe gleich.
     """
-    terminale = naht.terminale_im(ordner)
+    lokal = {} if lokaler_beleg is None else {"lokaler_beleg": lokaler_beleg}
+    terminale = naht.terminale_im(ordner, **lokal)
     if not terminale:
         return []
 
@@ -4355,7 +4358,7 @@ def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
         return []  # alle Eintraege als leere Start-Shell belegt; keine Wirkung
     for vorher, pid, start in eingeordnet:
         try:
-            frisch = naht.terminale_im(ordner)
+            frisch = naht.terminale_im(ordner, **lokal)
         except (Abbruch, OSError) as exc:
             _terminal_sperrt(vorher, f"L0: frische Terminal-Liste nicht lesbar: {exc}")
         passend = [t for t in frisch if t.get("handle") == vorher["handle"]]
@@ -4370,7 +4373,7 @@ def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
         except (Abbruch, OSError) as exc:
             raise Abbruch(f"Leeres Terminal nicht geschlossen ({exc}); nichts geraeumt") from exc
         print(f"Leeres Start-Terminal geschlossen: {terminal['handle']}", file=sys.stderr, flush=True)
-    return naht.terminale_im(ordner)
+    return naht.terminale_im(ordner, **lokal)
 
 
 def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False,
@@ -4419,13 +4422,15 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False
 
 
 def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesichert",
-                       arbeitet=None, *, tafel_nach_rm=False):
+                       arbeitet=None, *, tafel_nach_rm=False, nach_rm=None):
     """Orca-Rest-Eintrag nach geprueftem Nachweis austragen (`orca worktree rm` ohne `--force`)
     und gegenlesen. Die Tafel-Handgriff-Zeile fuer „Orca verweigert rm“ bleibt in allen Wegen
     (Stand origin/main); die fuer „Eintrag nach rm noch da oder Gegenlesung unvollstaendig“
     ist nur im Werkstück-Weg (`tafel_nach_rm=True`, Code-Review 2 #4614) - die anderen
     Aufrufer (`_verworfen_ohne_ordner`, `ruhen`) brechen ohne Zeile ab („derselbe Befehl
     setzt fort“, Stand origin/main).
+    `nach_rm`: optionaler Wirkungs-Merker unmittelbar nach erfolgreichem rm,
+    noch vor der fehleranfaelligen Gegenlesung (Mehrseiten-Verwerfen).
     `arbeitet`: optional, liefert bei verweigertem `rm` die Kennung einer wieder arbeitenden Sitzung;
     dann `_ErneutWarten` statt Handgriff (nur `ruhen`, #4649 E12 W5)."""
     if eintrag is None:
@@ -4451,6 +4456,8 @@ def _orca_rest_raeumen(naht, nr, eintrag, vorbereitet="Ticket zu, Zweig gesicher
             **verborgen_kwargs())
         raise Abbruch(f"Handgriff: {handgriff}; Orca verweigert rm: {exc}; "
                       f"Handgriff-Zeile Exit {p.returncode}: {p.stderr.strip()}") from exc
+    if nach_rm is not None:
+        nach_rm()
     nach = naht.orca("worktree", "list")
     if nach["truncated"] is not False or any(e["id"] == eintrag["id"] for e in nach["worktrees"]):
         if not tafel_nach_rm:
@@ -4476,20 +4483,19 @@ def _herkunft_pruefen(naht, haupt, repo):
         raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
 
 
-def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_erlaubt=False):
-    """B'5.5: alle Seiten lesen, sichern, schliessen, Papier/Projekt/Code raeumen.
+def _verwerfen_seiten(naht, nr, ziel):
+    """Papier, hoechstens ein Projekt, Code; lokale Belege folgen je Ordner/Rest.
 
-    Kein Warten, kein Praxis-Ausfall-Bypass. Vor erster Raeumwirkung wird nur ein
-    hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
+    Wie ruhen_ks_bau ist eine gekuerzte Liste hart gesperrt. Ausgelassene
+    Fremdhosts sind kein globaler Fehler: jede benutzte Zuordnung wird danach
+    einzeln lokal belegt, ohne Ordner gegen Host, Repo und fehlenden Pfad.
     """
-    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT, _projekt_repo
-    from welle_merge import TICKET_REPO
-    if not wort or not wort.strip():
-        raise Abbruch("--hans-wort Pflicht")
+    from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
     papier, code = _ruhe_seiten(naht, nr, ziel)
     seiten = [papier, code]
-    daten = orca_liste(naht)
-    repo_wurzeln = orca_repo_wurzeln(naht)
+    daten = naht.orca("worktree", "list")
+    if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
+        raise Abbruch("Orca-Liste unvollstaendig; nichts geaendert")
     projekt = naht.projekt(json.loads(naht.gh("issue", "view", nr, "--json", "number,labels")))
     werk = []
     if code.ordner is not None:
@@ -4508,6 +4514,96 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     elif projekt not in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
         haupt = Path(naht.grundkopie_pfad(projekt))
         seiten.insert(1, _RuheSeite("projekt", projekt + ":", haupt, None))
+    return seiten, code, projekt, werk, daten
+
+
+def _verwerfen_vermerk_pruefen(naht, seiten, marken):
+    """Alle Staende aller bisherigen Vermerke muessen frisch auf origin belegt sein."""
+    for paar in set().union(*marken):
+        if paar == "ks-bau:kein-zweig":
+            continue
+        name, sha = paar.rsplit("@", 1)
+        passend = [s for s in seiten if (name.startswith(s.praefix) if s.praefix else ":" not in name)]
+        if len(passend) != 1:
+            raise Abbruch("Vermerk: Seite nicht bestimmbar; nichts geraeumt")
+        s = passend[0]
+        name = name.removeprefix(s.praefix)
+        remote = _remote_kopf(naht, name, s.haupt)
+        if not remote:
+            raise Abbruch(f"Vermerk: Stand nicht auf origin: {paar}; nichts geraeumt")
+        _remote_holen(naht, name, remote, s.haupt)
+        if naht.git("merge-base", "--is-ancestor", sha, remote, erlaubt=(0, 1), cwd=s.haupt).returncode:
+            raise Abbruch(f"Vermerk: Stand nicht auf origin enthalten: {paar}; nichts geraeumt")
+
+
+def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherungen, reste, wirkungen):
+    """Eine frisch gepruefte Seite raeumen und jede einzelne Wirkung festhalten.
+
+    Merker werden nach erfolgreichem Eingriff VOR dessen Gegenlesung gesetzt.
+    Entfernte Ordner erkennt der Aufrufer auch bei fehlgeschlagener rm-Antwort.
+    """
+    def wirkt():
+        wirkungen.append(s.art)
+
+    namen = {l: n for l, n, _ in sicherungen if l}
+    if s.ordner is not None:
+        _, eintrag, beleg, _ = struktur[s.art]
+        if s.art == "projekt":
+            # Orca-Rest-Nachweis verlangt ALLE Projekt-Zweige weg.
+            for z, ungelandet in zweige:
+                if z != werk[0].ziel.zweig:
+                    restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None,
+                                        cwd=s.haupt, nach_loeschen=wirkt)
+            werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
+                               gesichert=kopf)
+        else:
+            _einordnung_protokoll_sichern(s.ordner, nr, s.art)
+            naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
+            if not os.path.lexists(s.ordner):
+                wirkt()
+            if os.path.lexists(s.ordner):
+                raise Abbruch("rm Exit 0, Ordner noch da")
+            if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
+                raise Abbruch("Orca-Eintrag nach rm noch da")
+    else:
+        for rs, e in reste:
+            if rs.art == s.art:
+                _orca_rest_raeumen(naht, nr, e, nach_rm=wirkt)
+        _ruhe_registrierung_austragen(naht, s, nach_rm=wirkt)
+    _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, nach_loeschen=wirkt)
+
+
+def _verwerfen_ruecknahme(naht, nr, text):
+    """Lesefehler verdecken weder Ursache noch den Versuch des Wiederoeffnens."""
+    try:
+        jetzt = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
+        if jetzt not in ("OPEN", "CLOSED"):
+            raise Abbruch(f"Ticket-Zustand unlesbar: {jetzt}")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        text += f"; Ticket-Zustand nach Abbruch nicht lesbar: {exc}"
+        jetzt = None  # Externe Lesung ausgefallen: reopen trotzdem versuchen.
+    if jetzt == "OPEN":
+        return text + "; Ticket in diesem Lauf geschlossen und wieder geoeffnet"
+    hinweis = _wieder_oeffnen(naht, nr, "ende --verworfen abgebrochen: " + text)
+    if hinweis:
+        return text + "; in diesem Lauf geschlossen; Wiederoeffnen gescheitert" + hinweis
+    return text + "; Ticket in diesem Lauf geschlossen und wieder geoeffnet"
+
+
+def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_erlaubt=False):
+    """B'5.5: alle Seiten lesen, sichern, schliessen, Papier/Projekt/Code raeumen.
+
+    Kein Warten, kein Praxis-Ausfall-Bypass. Nach Schliessen sperrt jedes lebende
+    Terminal, auch eine leere Start-Shell. Vor erster Raeumwirkung wird nur ein
+    hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
+    Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen.
+    """
+    from ticket_sitzung import WERKZEUG_PROJEKT, _projekt_repo
+    from welle_merge import TICKET_REPO
+    if not wort or not wort.strip():
+        raise Abbruch("--hans-wort Pflicht")
+    seiten, code, projekt, werk, daten = _verwerfen_seiten(naht, nr, ziel)
+    repo_wurzeln = orca_repo_wurzeln(naht)
     vorhanden = [s for s in seiten if s.ordner is not None]
     if not vorhanden and not ordnerlos_erlaubt:
         ordnerlos_pruefen(naht, nr, "ende")
@@ -4541,7 +4637,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         belege[norm(e["path"])] = True
     pfade = [s.ordner for s in vorhanden] + [e["path"] for _, e in reste]
 
-    def ruhe_pruefen():
+    def ruhe_pruefen(*, nach_schliessen=False):
         agenten_aus(naht.orca("agent", "list"), "nichts geraeumt", lokal=True)
         sitzung, grund = _stand_im_ordner(naht, pfade, rang=True, belege=belege)
         if grund is not None:
@@ -4549,7 +4645,12 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if sitzung is not None:
             raise KindArbeitet("Kind arbeitet wieder; nichts geraeumt", sitzung=sitzung)
         for p in pfade:
-            _leere_terminals_schliessen(naht, p, nur_pruefen=True)
+            if nach_schliessen or not os.path.lexists(p):
+                if naht.terminale_im(p, lokaler_beleg=belege[norm(p)]):
+                    raise Abbruch("Lebendes Terminal im Ordner; nichts geraeumt")
+            else:
+                _leere_terminals_schliessen(naht, p, nur_pruefen=True,
+                                           lokaler_beleg=belege[norm(p)])
 
     def frisch(s, koepfe):
         if s.ordner is None:
@@ -4582,21 +4683,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     marken = _verworfen_marken(_verworfen_kommentare(naht, nr), nr)
     fortsetzung = zustand == "CLOSED" and bool(marken)
     if fortsetzung:
-        for paar in set().union(*marken):
-            if paar == "ks-bau:kein-zweig":
-                continue
-            name, sha = paar.rsplit("@", 1)
-            passend = [s for s in seiten if (name.startswith(s.praefix) if s.praefix else ":" not in name)]
-            if len(passend) != 1:
-                raise Abbruch("Vermerk: Seite nicht bestimmbar; nichts geraeumt")
-            s = passend[0]
-            name = name.removeprefix(s.praefix)
-            remote = _remote_kopf(naht, name, s.haupt)
-            if not remote:
-                raise Abbruch(f"Vermerk: Stand nicht auf origin: {paar}; nichts geraeumt")
-            _remote_holen(naht, name, remote, s.haupt)
-            if naht.git("merge-base", "--is-ancestor", sha, remote, erlaubt=(0, 1), cwd=s.haupt).returncode:
-                raise Abbruch(f"Vermerk: Stand nicht auf origin enthalten: {paar}; nichts geraeumt")
+        _verwerfen_vermerk_pruefen(naht, seiten, marken)
     if not any(a or b for a, b in plaene.values()) and not fortsetzung:
         raise Abbruch("kein ungelandeter Zweig; normales ende benutzen")
     if fortsetzung and not vorhanden and not reste and not any(zweige.values()):
@@ -4605,7 +4692,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
     ruhe_pruefen()
     for s in vorhanden:
-        _leere_terminals_schliessen(naht, s.ordner)
+        rest = _leere_terminals_schliessen(naht, s.ordner, lokaler_beleg=belege[norm(s.ordner)])
+        if rest:
+            _terminal_sperrt(rest[0], "nach close noch lebend")
     sicherungen, sich = [], {}
     try:
         for s in seiten:
@@ -4614,7 +4703,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     except (Abbruch, OSError) as exc:
         schon = [f"{s.praefix}{n}@{sha}" for s in seiten for _, n, sha in sich.get(s.art, [])]
         raise Abbruch(f"{exc}; schon gesichert: {', '.join(schon)}; nichts geschlossen oder geraeumt") from exc
-    geraeumt = []
+    geraeumt, wirkungen = [], []
     geschlossen = False
     try:
         # Auch eine gescheiterte Gegenlesung nach close muss vor erster Raeumung
@@ -4623,49 +4712,27 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         _verworfen_abschliessen(
             naht, nr, sicherungen, wort, tor, handgriff_plan=handgriff_plan, stellung=st,
             herkunft=herkunft, kein_code=not sich["code"])
-        ruhe_pruefen()
+        ruhe_pruefen(nach_schliessen=True)
         for s in seiten:
-            ruhe_pruefen()
+            ruhe_pruefen(nach_schliessen=True)
             frisch(s, koepfe)
-            if s.ordner is not None:
-                _, eintrag, beleg, _ = struktur[s.art]
-                if s.art == "projekt":
-                    # Der Orca-Rest-Nachweis verlangt ALLE Ticket-Zweige weg. Weitere
-                    # Zweige daher mit frischem Remote-Beleg vor dem Werkstueck austragen;
-                    # den ausgecheckten Zweig raeumt werkstueck_raeumen selbst.
-                    namen = {l: n for l, n, _ in sich[s.art] if l}
-                    for z, ungelandet in zweige[s.art]:
-                        if z != werk[0].ziel.zweig:
-                            restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None, cwd=s.haupt)
-                    # Die drei Vorfahr-Belege laufen gegen den zuvor belegten Stand, nicht main.
-                    werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
-                                       gesichert=koepfe[s.art])
-                else:
-                    _einordnung_protokoll_sichern(s.ordner, nr, s.art)
-                    naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
-                    if os.path.lexists(s.ordner):
-                        raise Abbruch("rm Exit 0, Ordner noch da")
-                    if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
-                        raise Abbruch("Orca-Eintrag nach rm noch da")
-            else:
-                for rs, e in reste:
-                    if rs.art == s.art:
-                        _orca_rest_raeumen(naht, nr, e)
-                _ruhe_registrierung_austragen(naht, s)
-            _ruhe_zweige_raeumen(naht, nr, zweige[s.art], {l: n for l, n, _ in sich[s.art] if l}, s.haupt)
+            _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, koepfe.get(s.art),
+                                     zweige[s.art], sich[s.art], reste, wirkungen)
             geraeumt.append(s.art)
             # Entfernte Pfade nicht erneut als aktive Arbeitsorte befragen.
             pfade[:] = [p for p in pfade if not (s.ordner is not None and norm(p) == norm(s.ordner))
                         and not any(rs.art == s.art and norm(p) == norm(e["path"]) for rs, e in reste)]
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
-        wirkung = bool(geraeumt) or any(not os.path.lexists(s.ordner) for s in vorhanden)
+        entfernte = [s.art for s in vorhanden if not os.path.lexists(s.ordner)]
+        wirkung = bool(wirkungen or entfernte)
         text = str(exc)
         if not wirkung and geschlossen:
-            jetzt = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
-            if jetzt == "CLOSED":
-                text += _wieder_oeffnen(naht, nr, "ende --verworfen abgebrochen: " + text)
+            text = _verwerfen_ruecknahme(naht, nr, text)
         if wirkung:
-            text += "; Ticket zu; bereits geraeumt: " + ", ".join(geraeumt) + "; derselbe Befehl setzt fort"
+            stand = list(dict.fromkeys(wirkungen + entfernte))
+            text += "; Ticket zu; bereits geraeumt: " + ", ".join(stand) + "; derselbe Befehl setzt fort"
+        if isinstance(exc, KindArbeitet):
+            raise KindArbeitet(text, sitzung=exc.sitzung) from exc
         raise Abbruch(text) from exc
     beleg = ", ".join(f"{s.praefix}{s.zweig} @ {s.sha}" for s in sicherungen)
     return ergebnis(nr, "zu", "weg", "weg", "weg", 0,
@@ -4814,8 +4881,11 @@ def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None, *, ordn
         tor.split("\nHinweis:", 1)[0], teil)))
 
 
-def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=None):
-    """Sicherung 1 erneut belegen, erst dann den lokalen Rest entfernen."""
+def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=None, nach_loeschen=None):
+    """Sicherung 1 erneut belegen, erst dann den lokalen Rest entfernen.
+
+    `nach_loeschen` merkt beim Mehrseiten-Verwerfen die Wirkung vor der Gegenlesung.
+    """
     gegen = "origin/main"
     if remote_zweig is not None:
         try:
@@ -4836,6 +4906,8 @@ def restzweig_entfernen(naht, zweig, remote_zweig=None, *, cwd=None):
                       f"Handgriff: git merge-base --is-ancestor {zweig} origin/main; "
                       f"nur nach Exit 0: git branch -D {zweig}")
     naht.git("branch", "-D", zweig, **git_cwd)
+    if nach_loeschen is not None:
+        nach_loeschen()
     if naht.git("branch", "--list", zweig, **git_cwd).stdout.strip():
         raise Abbruch(f"Zweig {zweig} nach git branch -D noch da; "
                       f"Handgriff: git branch --list {zweig}; git branch -D {zweig}")
@@ -5200,7 +5272,7 @@ def _ruhe_arbeit_pruefen(naht, nr, pfade, marke_ab, ordner=None, vorab=None, mer
                     KindArbeitet if sitzung is not None else _ZustandAbbruch)
 
 
-def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None):
+def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None, *, nach_loeschen=None):
     """W6: wie `zweige_raeumen()`, aber ein ungelandeter Zweig darf unter einem anderen Remote-Namen
     gesichert sein (P9a); der Beleg laeuft immer ueber `restzweig_entfernen()` (frisch gelesen).
     `cwd`: das Repo der Zweige (B'7.3b (e), je Repo)."""
@@ -5209,7 +5281,8 @@ def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None):
         if naht.git("branch", "--list", zweig, **kw).stdout.strip():
             restzweig_entfernen(naht, zweig,
                                 remote_zweig=remote_namen.get(zweig, zweig) if ungelandet else None,
-                                **({"cwd": cwd} if kw else {}))
+                                **({"cwd": cwd} if kw else {}),
+                                **({"nach_loeschen": nach_loeschen} if nach_loeschen is not None else {}))
     rest = naht.git("branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **kw).stdout.split()
     if rest:
         raise Abbruch("Zweige noch da: " + ", ".join(rest))
@@ -5698,7 +5771,7 @@ def _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln):
     return zweig, eintrag, beleg, ziel
 
 
-def _ruhe_registrierung_austragen(naht, s):
+def _ruhe_registrierung_austragen(naht, s, *, nach_rm=None):
     """Runde 2, cr-2: Git fuehrt den erwarteten Ordner der Seite noch, er fehlt auf der Platte (von Hand geloescht): genau dieser
     Eintrag wird mit `git worktree remove --force <pfad>` im Repo der Seite ausgetragen (wie `ruhen_ohne_ordner`, nie `prune`);
     sonst scheitert das Loeschen des Zweigs, weil er noch ausgecheckt gilt. Nur Eintraege, deren Ordner fehlt."""
@@ -5711,6 +5784,8 @@ def _ruhe_registrierung_austragen(naht, s):
                 steht = wurzeln.pfad_steht(zeile[9:])
             if not steht:
                 naht.git("worktree", "remove", "--force", zeile[9:], cwd=s.haupt)
+                if nach_rm is not None:
+                    nach_rm()
 
 
 def _ruhe_paare_ungelandet(naht, s, remote_paare):
@@ -7621,7 +7696,15 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                         return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
                     raise Abbruch(str(exc)) from exc
                 papier_alt, naht = True, _AltEndeNaht(naht)
-    if verworfen and (frueher[0] if frueher is not None else _ordnerlos_weg(naht, nr)) == "ks-bau":
+    weg_verwerfen = frueher[0] if frueher is not None else None
+    if verworfen and frueher is None:
+        try:
+            weg_verwerfen = _ordnerlos_weg(naht, nr)
+        except Abbruch:
+            # Nur der neue Kern braucht den fruehen Beleg. Alt prueft nach
+            # ordnerlos_pruefen seine bisherigen Belege und Meldungen selbst.
+            pass
+    if verworfen and weg_verwerfen == "ks-bau":
         if lesend or not wort or not wort.strip():
             raise Abbruch("--verworfen braucht --hans-wort und einen wirkenden Lauf")
         return verwerfen_ks_bau(naht, nr, wort, handgriffe=handgriffe,

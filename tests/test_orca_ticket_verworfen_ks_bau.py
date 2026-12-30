@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from scripts import orca_ticket as ot
 from test_orca_ticket_4467_beispiele import NR, ZWEIG, Welt as AltWelt, _git
-from test_orca_ticket_ruhen import handgriffe_abfangen, sitzung
+from test_orca_ticket_ruhen import StartTerminals, handgriffe_abfangen, sitzung
 from test_orca_ticket_verworfen_ks_bau_beispiele import VWelt, lauf
 
 pytestmark = pytest.mark.schwer(
@@ -429,6 +429,186 @@ def test_verworfen_rechner_reicht_durch(tmp_path, bauen, capsys, monkeypatch, oh
     rc, out = lauf(w, capsys, "--rechner", "zielrechner")
     assert rc == 0 and w.state == "CLOSED", out
     assert not (w.target.exists() or (hasattr(w, "code") and w.code.exists()))
+
+
+@pytest.mark.parametrize("lage", ["drei-ordner", "ohne-ordner", "orca-rest"])
+def test_ausgelassene_fremdrechner_sperren_nicht(bauen, capsys, monkeypatch, lage):
+    """Fehler: vollstaendige lokale Sicht sperrt wegen ausgelassener Fremdhosts.
+
+    Naechster: test_drei_seiten_mit_projekt_werkstueck; neu: echte Naht-Lesungen
+    mit omittedHostIds, auch nach rm und ohne is_dir-Beleg beim Orca-Rest.
+    """
+    w = bauen(lage == "drei-ordner")
+    if lage != "drei-ordner":
+        for _, haupt, pfad, _, flag in w.seiten().values():
+            _git(haupt, "worktree", "remove", str(pfad))
+            setattr(w, flag, lage == "orca-rest")
+    original = w.orca
+    def orca(*a):
+        if a[:2] == ("terminal", "list"):
+            return {"terminals": []}
+        if a[:2] == ("worktree", "list") and "--environment" in a:
+            # Ordnerlos muss die volle Fernsicht weiterhin belegen: beide
+            # gekoppelten Rechner sind lesbar und haben keinen Ticket-Ordner.
+            return {"worktrees": [], "truncated": False,
+                    "hostScope": {"hostIds": ["local"], "omittedHostIds": []}}
+        daten = original(*a)
+        if a[:2] in (("worktree", "list"), ("agent", "list")):
+            daten["hostScope"]["omittedHostIds"] = ["fremd-a", "fremd-b"]
+            daten["hostScope"]["omittedHostSelectors"] = [
+                {"hostId": h, "selector": "--environment " + h} for h in ("fremd-a", "fremd-b")]
+        return daten
+    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "sitzungen_im", lambda *a, **k: ot.Naht.sitzungen_im(w, *a, **k))
+    monkeypatch.setattr(w, "terminale_im", lambda *a, **k: ot.Naht.terminale_im(w, *a, **k))
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+
+
+@pytest.mark.parametrize("beleg", ["ohne-vermerk", "alt-vermerk"])
+def test_alt_ticket_mit_unklarem_weg_laeuft_weiter(tmp_path, monkeypatch, capsys, beleg):
+    """Fehler: vorgezogene Weg-Erkennung verhindert die vorhandenen Alt-Belege.
+
+    Naechster: U6 test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab;
+    neu: oeffentlicher Ende-Einstieg statt direkter Alt-Kern-Aufruf.
+    """
+    w = AltWelt(tmp_path / "alt", monkeypatch, gepusht=False)
+    _git(w.haupt, "worktree", "remove", str(w.target))
+    w.entry = False
+    if beleg == "alt-vermerk":
+        w.kommentare.append({"body": f"<!-- ks-ruht #{NR} {ZWEIG}@{w.kopf} -->",
+                             "createdAt": "2026-12-15T10:00:00Z"})
+    # Externe Code-Klon-Lesung ausfallen lassen; Papier-Git und Alt-Belege bleiben echt.
+    original = w.git
+    def git(*a, **kw):
+        if beleg == "alt-vermerk" and kw.get("cwd") == w.grundkopie_pfad("ks-bau"):
+            raise ot.Abbruch("Klon nicht lesbar")
+        return original(*a, **kw)
+    monkeypatch.setattr(w, "git", git)
+    rc, out = lauf(w, capsys)
+    assert rc == 0 and w.state == "CLOSED", out
+    assert w.remote_kopf() == w.kopf and not w.lokale_zweige(), out
+
+
+@pytest.mark.parametrize("seite", ["papier", "code", "projekt"])
+def test_terminal_nach_dem_schliessen_oeffnet_wieder(bauen, capsys, monkeypatch, seite):
+    """Fehler: nur_pruefen ordnet ein neues leeres Fenster als Ruhe ein.
+
+    Naechster: test_sitzung_nach_dem_schliessen_oeffnet_wieder;
+    neu: lebendes, vollstaendig als leer belegbares Fenster statt Sitzung.
+    """
+    w = bauen(True)
+    terminals = StartTerminals(w, monkeypatch)
+    start = dict(terminals.eintraege[0])
+    terminals.eintraege.clear()
+    pfad = w.seiten()[seite][2]
+    original = w.terminale_im
+    monkeypatch.setattr(w, "terminale_im", lambda p, **kw: original(p, **kw) if ot.norm(p) == ot.norm(pfad) else [])
+    # Prompt und Bildschirm gehoeren zur gewaehlten Seite, nicht immer Papier.
+    prompt = f"PS {pfad}>"
+    start["preview"] = prompt
+    terminals.bild["terminal"]["tail"] = [prompt]
+    w.nach_close = lambda welt: terminals.eintraege.append(start)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Lebendes Terminal" in out, out
+    assert "in diesem Lauf geschlossen und wieder geoeffnet" in out, out
+    steht(w, out, vermerk=True)
+    assert terminals.geschlossen() == []
+
+
+@pytest.mark.parametrize("fehler", ["zustand", "reopen", "beides", "erfolg", "kind"])
+def test_fehler_beim_wiederoeffnen_verdeckt_die_ursache_nicht(bauen, capsys, monkeypatch, fehler):
+    """Fehler: Zustand-Lesefehler verdeckt Ursache und verhindert reopen.
+
+    Naechster: test_neuer_commit_nach_sicherung_haelt_an;
+    neu: Fehler an Zustand/reopen und Erhalt von KindArbeitet.sitzung.
+    """
+    w = bauen()
+    w.nach_close = lambda welt: welt.sitzungen.update({ot.norm(w.code): sitzung("blocked")})
+    original = w.gh
+    def gh(*a):
+        if w.hat("gh", "issue", "close"):
+            if fehler in ("zustand", "beides") and a[:2] == ("issue", "view") and "state" in a:
+                raise ot.Abbruch("Zustand nicht lesbar")
+            if fehler in ("reopen", "beides") and a[:2] == ("issue", "reopen"):
+                raise ot.Abbruch("Wiederoeffnen verweigert")
+        return original(*a)
+    monkeypatch.setattr(w, "gh", gh)
+    if fehler == "kind":
+        with pytest.raises(ot.KindArbeitet) as exc:
+            ot.verwerfen(w, ot.Ziel(w.code, ZWEIG, repo=w.klon), "ja", {})
+        assert exc.value.sitzung["state"] == "blocked"
+        out = str(exc.value)
+    else:
+        rc, out = lauf(w, capsys)
+        assert rc == 1, out
+    assert "arbeitet" in out, out
+    assert not w.rm_pfade() and w.target.exists() and w.code.exists(), out
+    if fehler in ("zustand", "beides"):
+        assert "Zustand nicht lesbar" in out, out
+    if fehler in ("reopen", "beides"):
+        assert "Handgriff:" in out and "gh issue reopen" in out and "Wiederoeffnen verweigert" in out, out
+        assert w.state == "CLOSED"
+    else:
+        assert w.state == "OPEN" and "in diesem Lauf geschlossen und wieder geoeffnet" in out, out
+
+
+@pytest.mark.parametrize("quelle", ["worktree", "agent"])
+def test_gekuerzte_lokale_liste_sperrt_weiter(bauen, capsys, monkeypatch, quelle):
+    """Fehler: lokaler Beleg darf truncated nie freigeben.
+
+    Naechster: test_seite_unlesbar_nichts_geloescht; neu: lesbare, aber gekuerzte Liste.
+    """
+    w = bauen()
+    original = w.orca
+    def orca(*a):
+        daten = original(*a)
+        if a[:2] == (quelle, "list"):
+            daten["truncated"] = True
+            daten["hostScope"]["omittedHostIds"] = ["fremd"]
+        return daten
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "unvollst" in out, out
+    steht(w, out)
+    assert all(v is None for v in w.auf_github().values())
+
+
+@pytest.mark.parametrize("wirkung", ["projekt-zweig", "orca-rest"])
+def test_einzelne_raeumwirkung_verhindert_ruecknahme(bauen, capsys, monkeypatch, wirkung):
+    """Fehler: Austrag/Zweig-Loeschung vor fertiger Seite gilt faelschlich als keine Wirkung.
+
+    Naechster: test_teilraeumung_setzt_fort; neu: Fehler nach erster Einzelwirkung,
+    aber vor einer vollstaendig geraeumten Seite und ohne zuvor entfernten Ordner.
+    """
+    w = bauen(wirkung == "projekt-zweig")
+    _git(w.haupt, "worktree", "remove", str(w.target))
+    _git(w.haupt, "branch", "-D", ZWEIG)
+    w.entry = False
+    if wirkung == "projekt-zweig":
+        zweiter = f"ticket/{NR}-zweiter"
+        _git(w.projekt_haupt, "branch", zweiter, w.projekt_kopf)
+        def fehler(a, kw):
+            if a[:2] == ("worktree", "remove") and str(w.projekt_dir) in a:
+                raise ot.Abbruch("nach Zweig-Loeschung verweigert")
+        inj_git(w, monkeypatch, fehler)
+    else:
+        _git(w.klon, "worktree", "remove", str(w.code))
+        # Fehlender Ordner, aber frischer lokaler Orca-Rest vorhanden.
+        original = w.orca
+        def orca(*a):
+            if a[:2] == ("worktree", "list") and not w.code_entry:
+                raise ot.Abbruch("Gegenlesung nach Austrag ausgefallen")
+            return original(*a)
+        monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "derselbe Befehl setzt fort" in out, out
+    assert w.state == "CLOSED" and not w.hat("gh", "issue", "reopen"), out
+    if wirkung == "projekt-zweig":
+        assert not _git(w.projekt_haupt, "branch", "--list", zweiter)
+        assert w.projekt_dir.exists() and w.code.exists()
+    else:
+        assert not w.code_entry and _git(w.klon, "branch", "--list", ZWEIG)
 
 
 def test_ende_rechner_ohne_verworfen_gleicher_aufruf(bauen, monkeypatch):
