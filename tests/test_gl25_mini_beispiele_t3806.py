@@ -31,7 +31,12 @@ def fern(tmp_path, monkeypatch):
     welt = alt.FakeAuf(tmp_path, monkeypatch)
     spur = tmp_path / "spur.jsonl"
     antwort = tmp_path / "repos.json"
-    antwort.write_text(json.dumps({"repos": []}), encoding="utf-8")
+    # #6080: Auch bei bekanntem Dach liest die Code-Wahl beide Ziel-Repos.
+    antwort.write_text(json.dumps({"repos": [
+        {"id": "alt", "path": "D:/listen-klon",
+         "gitRemoteIdentity": {"canonicalKey": ot.KS_KENNUNG}},
+        {"id": "bau", "path": "D:/test-klon",
+         "gitRemoteIdentity": {"canonicalKey": ot.KS_BAU_KENNUNG}}]}), encoding="utf-8")
     programm = tmp_path / "orca.py"
     # Die bestehenden Fern-Antworten bleiben unveraendert; nur repo list und
     # der simulierte Vorpruefungsfehler werden an der Orca-Prozessgrenze ergaenzt.
@@ -69,19 +74,35 @@ def fern(tmp_path, monkeypatch):
     return ot, welt, repos, calls
 
 
-def test_beispiel_1_razer_unveraendert(fern, capsys, monkeypatch):
+def test_beispiel_1_razer_unveraendert(fern, capsys, monkeypatch, tmp_path):
+    import ticket_sitzung as ts
+
     ot, welt, _, calls = fern
+    # #6080: Lokale Klon-Aufloesung ersetzen; die echte Fern-Code-Wahl bleibt geprueft.
+    monkeypatch.setattr(ts, "ks_bau_klon", lambda: Path("D:/caller/ks-bau"))
+    monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=welt) == 0
     create = next(c for c in calls() if c[:2] == ["terminal", "create"])
-    assert create[create.index("--worktree") + 1] == r"path:C:\ks\Bau_System"
-    assert r"Set-Location -LiteralPath 'C:\ks\Bau_System'" in create[create.index("--command") + 1]
+    assert create[create.index("--worktree") + 1] == "path:D:/test-klon"
+    assert "Set-Location -LiteralPath 'D:/test-klon'" in create[create.index("--command") + 1]
     monkeypatch.setenv("ENDE_TEST", "1")
     assert ot.main(["ende", "--ticket", "2700", "--rechner", "razer"], naht=welt) == 0
     creates = [c for c in calls() if c[:2] == ["terminal", "create"]]
     assert len(creates) == 2
+    assert creates[-1][creates[-1].index("--worktree") + 1] == "path:D:/test-klon"
+    assert "Set-Location -LiteralPath 'D:/test-klon'" in creates[-1][creates[-1].index("--command") + 1]
+    # #6080: repo list ist zur Code-Wahl noetig; Alt-Start behaelt den konfigurierten klon.
+    monkeypatch.setenv("KS_TICKET_WEG", "alt")
+    monkeypatch.delenv("ENDE_TEST")
+    # Die zweite Terminal-Anlage beginnt mit eigenem Cursor bei null.
+    monkeypatch.setenv("FERN_ZAEHLER", str(tmp_path / "alt-zaehler"))
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=welt) == 0
+    creates = [c for c in calls() if c[:2] == ["terminal", "create"]]
+    assert len(creates) == 3
     assert creates[-1][creates[-1].index("--worktree") + 1] == r"path:C:\ks\Bau_System"
-    assert r"Set-Location -LiteralPath 'C:\ks\Bau_System'" in creates[-1][creates[-1].index("--command") + 1]
-    assert not any(c[:2] == ["repo", "list"] for c in calls())
+    command = creates[-1][creates[-1].index("--command") + 1]
+    assert r"Set-Location -LiteralPath 'C:\ks\Bau_System'" in command
+    assert "D:/listen-klon" not in command
     capsys.readouterr()
 
 

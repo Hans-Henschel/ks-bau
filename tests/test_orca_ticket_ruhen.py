@@ -994,7 +994,8 @@ def test_5329_t5_t6_fern_kindarbeitet(tmp_path, monkeypatch, capsys):
     rc = ot.main(["ruhen", "--ticket", "2118", "--hans-wort", "ja", "--rechner", "Hans02"], naht=caller)
     text = capsys.readouterr().err
     assert rc == 1 and "KindArbeitet" in text and "Kind arbeitet" in text, text
-    assert all(a[:2] in [("worktree", "list"), ("agent", "list"),
+    # #6080: Repo-Lesung zur Code-Wahl ist rein lesend; keine weitere Wirkung ist erlaubt.
+    assert all(a[:2] in [("worktree", "list"), ("repo", "list"), ("agent", "list"),
                         ("terminal", "create"), ("terminal", "read"), ("terminal", "close")]
                for a in fern.calls)
     assert caller.effects == target.effects == []
