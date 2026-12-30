@@ -9,19 +9,9 @@
     },
     "razer": {
       "runner_praefix": "ks-razer-",
-      "runner_test": [
-        "ks-razer-test-1",
-        "ks-razer-test-2"
-      ],
-      "runner_vortest": [
-        "ks-razer-vortest-1",
-        "ks-razer-vortest-2"
-      ],
-      "runner_gate": [
-        "ks-razer-gate-1",
-        "ks-razer-gate-2",
-        "ks-razer-gate-3"
-      ],
+      "runner_test": [],
+      "runner_vortest": [],
+      "runner_gate": [],
       "klon": "C:\\ks\\Bau_System",
       "fern_zugang": "hansh@razer"
     },
