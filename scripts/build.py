@@ -1661,9 +1661,9 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     `kandidaten['konto']`), und die schon benutzten (cli, model)-Paare (Sicherung
     fuer fehlenden/leeren Konto-Schluessel). Beides wirkt an derselben Stelle wie
     `--bau-ausschluss` (danach, vor dem Basismodell-Dedupe), weiter unter dem
-    `zieh`-Schloss. Ohne die Angaben bleibt die Funktion byte-gleich im Verhalten
-    (kein neuer Melder-Text). Kein Zaehler: das Ende kommt aus dem endlichen
-    Kandidaten-Pool.
+    `zieh`-Schloss. Ohne die Angaben gilt nur der persistierte Kontostand;
+    #6187: kurze Bremsen bleiben mit Hinweis als letzter Ausweg waehlbar.
+    Kein Zaehler: das Ende kommt aus dem endlichen Kandidaten-Pool.
 
     SYS-BAUMODELLWAHL-01 Welle A: build.py wird der erste Bau-Knoten AUF der
     Auswahl-Engine. Dieselbe Kette wie der Pruefer (gegencheck.py:576-580 + zieh
@@ -1682,7 +1682,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
                                         nicht dreifach belegt
       reihum(pool, zuletzt)          -> wer zuletzt baute, ans ENDE
                                         (Modellflexibilitaet: nicht immer dasselbe)
-      erstes rang_gesperrt == 0      -> gesperrte Konten UEBERSPRINGEN
+      erstes rang_gesperrt == 0      -> freie zuerst; kurze Bremse als letzter Ausweg
       kontingent_hinten              -> voll+alt bleibt waehlbar, stabil hinten
       alles unter EINEM Schloss ueber zieh("bauer", waehle_fn) (Wahl + Vermerk).
 
@@ -1702,9 +1702,10 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     kein geeignetes Konto ausschliesslich durch das Aufruf-Gedaechtnis fehlt.
 
     Rueckgabe: (cli, model) — oder None, wenn NICHTS geeignet+frei ist (Pool leer,
-    nichts fuer Bau freigegeben oder alle geeigneten Konten gesperrt). None fuehrt in
+    nichts fuer Bau freigegeben oder alle geeigneten Konten hart gesperrt).
+    Nur kurz gebremste Konten bleiben als letzter Ausweg waehlbar. None fuehrt in
     cmd_build zum fail-closed-Abbruch (EX_RUN_ERROR); KEIN Griff auf ein
-    gesperrtes, ungeeignetes oder festes Modell.
+    hart gesperrtes, ungeeignetes oder festes Modell.
 
     LAZY-Import der Engine (nur hier, nicht auf Modulebene): der Alt-Weg
     (fester --model) zieht die Import-Kette build->eskalation->gegencheck/
@@ -1793,7 +1794,13 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
             gesehen.add(basis)
             dedup.append(k)
         geordnet = pruefer_rotation.reihum(dedup, zuletzt)             # zuletzt-gebautes ans Ende
-        frei = [k for k in geordnet if k.get("rang_gesperrt", 0) == 0]  # gesperrte ueberspringen
+        frei = [k for k in geordnet if k.get("rang_gesperrt", 0) == 0]
+        if not frei:
+            gebremst = pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren())
+            frei = [k for k in geordnet if k.get("konto") in gebremst]
+            if frei:
+                melder("[build:modellwahl] Konto gebremst; kein freies Konto, "
+                       "letzter Ausweg: %s" % ", ".join(sorted({k["konto"] for k in frei})))
         if not frei:
             # E3: kein freies Modell, mindestens eines wegen leer -> bestehende
             # Meldung kein_modell_frei, ergaenzt um die frueheste Rueckkehr.
@@ -2602,10 +2609,13 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         ja, kgrund = _ist_kontingent_ende(res)
         if ja:
             _merke_bau_kontingent(res)
+            import gegencheck                                # noqa: PLC0415
+            konto_text = ("das Konto ist gleichzeitig gebremst"
+                          if gegencheck.ist_gleichzeitig_bremse(res) else "das Konto ist leer")
             sys.stderr.write(
                 "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
-                "geschrieben; das Konto ist leer, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto"))
+                "geschrieben; %s, kein Bau-Fehler.\n"
+                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto", konto_text))
             _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(
@@ -2662,10 +2672,13 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         ja, kgrund = _ist_kontingent_ende(res)
         if ja:
             _merke_bau_kontingent(res)
+            import gegencheck                                # noqa: PLC0415
+            konto_text = ("das Konto ist gleichzeitig gebremst"
+                          if gegencheck.ist_gleichzeitig_bremse(res) else "das Konto ist leer")
             sys.stderr.write(
                 "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
-                "geschrieben; das Konto ist leer, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto"))
+                "geschrieben; %s, kein Bau-Fehler.\n"
+                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto", konto_text))
             _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(

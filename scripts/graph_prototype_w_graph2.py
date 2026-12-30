@@ -6197,13 +6197,21 @@ def erstwahl(rolle, profil):
         return None
     if statistik.get("kontingent_leer"):
         # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
-        # nur ein Kandidat ohne Merker-Sperre als frei. Ohne Stand-Ausschluss
-        # bleibt die bisherige Erstwahl (Merker nur als Rang) unveraendert.
+        # zuerst ein Kandidat ohne Merker-Sperre als frei. #6187: kurze Bremsen
+        # bleiben als letzter Ausweg waehlbar. Ohne Stand-Ausschluss bleibt
+        # die bisherige Erstwahl (Merker nur als Rang) unveraendert.
         frei = [k for k in kand if k.get("rang_gesperrt", 0) == 0]
+        import pruefer_rotation
+        sperren = pruefer_rotation.lies_sperren()
+        if not frei:
+            gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+            frei = [k for k in kand if k.get("konto") in gebremst]
+            if frei:
+                sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
+                                 "letzter Ausweg: %s\n"
+                                 % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
         if not frei:
             import kontingent_stand
-            import pruefer_rotation
-            sperren = pruefer_rotation.lies_sperren()
             # Der Stand gilt je Modell (Agy: nur Gemini), der Merker
             # weiterhin fuer das ganze Konto. Erst je Paar kombinieren.
             rueckkehr = {}

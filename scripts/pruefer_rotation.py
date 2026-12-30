@@ -100,6 +100,11 @@ ACHSE_KONTO = "konto"
 #: Weil die Sperre nur SORTIERT und nicht ausschliesst, kostet ein zu langer
 #: Wert Reihenfolge, nie eine Pruefung.
 SPERRE_STD_S = 3 * 3600.0
+#: Wert 30 min · Quelle: groesster Abstand zwischen zwei Absagen 29 min,
+#: Akten vom 17.12. und 29.12., #6187 · Konsequenz: kurz hinten anstellen,
+#: als letzter Ausweg weiter waehlbar; kein Kontingent-Fenster.
+BREMSE_S = 30 * 60.0
+GRUND_BREMSE = "gleichzeitig_gebremst"
 #: Harte Obergrenze JEDER Sperre. WERT: 24 h Â· QUELLE: Hans-Entscheid 2026-08-13
 #: (*"da zb Codex oft schon frueher wieder freigibt, gegen die eigene Ansage"*) Â·
 #: KONSEQUENZ: eine vom Anbieter genannte laengere Frist wird gekappt â€” lieber
@@ -454,6 +459,12 @@ def sperren_auswerten(roh, jetzt=None, auch_abgelaufene=False):
             if feld in wert:
                 out[str(key)][feld] = wert[feld]
     return out
+
+
+def nur_gebremste_konten(sperren):
+    """Konten aus `lies_sperren`, die nur kurz gebremst, nicht leer sind."""
+    return {konto for konto, eintrag in sperren.items()
+            if eintrag.get("grund") == GRUND_BREMSE}
 
 
 def _ordner_bereit(pfad, melder):
