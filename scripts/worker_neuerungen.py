@@ -2580,12 +2580,14 @@ def main(argv=None, quellen=None, root=None, inventar=None):
     ap.add_argument("--nur-pruefen", action="store_true", help="nur lesend (gilt immer)")
     ap.add_argument("--stand", help="JSON-Objekt aus dem letzten Bericht; fehlt = Erstlauf")
     args = ap.parse_args(argv)
-    root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    root_vorgegeben = root is not None
+    root = Path(root) if root_vorgegeben else Path(__file__).resolve().parents[1]
     try:
         # Injected E1 sources keep their historical contract; the real entry path always inventories.
         if inventar is None and quellen is None:
             from programm_liste import sammeln
-            inventar = sammeln(root)
+            from worker_tafel import werkstatt_wurzel
+            inventar = sammeln(root) if root_vorgegeben else sammeln(root, werkstatt=werkstatt_wurzel())
         stand = stand_pruefen(json.loads(args.stand), inventar) if args.stand is not None else None
         res = verarbeite(quellen if quellen is not None else Quellen(root, inventar=inventar),
                          stand, root, inventar=inventar)

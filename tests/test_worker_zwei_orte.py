@@ -17,6 +17,18 @@ import wurzeln
 from test_worker_start import AUFTRAG, Fake, HEUTE
 from worker_ablage import WorkerFehler
 
+# Naechster: test_neuerungen_liest_quellen_am_auftragsort: dort root explizit,
+# hier Ticket-Kopie ohne KS_AUFTRAG_ORT. Plan U1 Beispiel 3:
+# „benutzt jedes der vier die Fassung aus der Werkstatt“.
+def test_nur_pruefen_ohne_root_liest_die_quelle_am_auftragsort(tmp_path, monkeypatch):
+    from test_worker_werte_beispiele import _neuerungen
+    werkstatt = tmp_path / 'werkstatt'
+    monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
+    monkeypatch.setenv('REPO_ROOT', str(werkstatt))
+    assert _neuerungen(SimpleNamespace(werkstatt=werkstatt),
+                       tmp_path / 'Bau_System.worktrees/7', monkeypatch) == 'WERKSTATT'
+
+
 KLON_URL = "https://example.invalid/team/ks-bau.git"
 
 

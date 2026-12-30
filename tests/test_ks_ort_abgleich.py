@@ -97,6 +97,45 @@ def _normiert(inhalt: bytes, ort) -> str:
     return t
 
 
+# Naechster: test_zwei_orte_unterscheiden_sich_nur_im_ort_0_bytes gibt --repo vor.
+# Plan U1 Beispiel 3: „benutzt jedes der vier die Fassung aus der Werkstatt“.
+def test_ohne_repo_kommen_vorlagen_vom_auftragsort(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from test_worker_werte_beispiele import _ortsabgleich
+    werkstatt = tmp_path / 'werkstatt'
+    monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
+    monkeypatch.setenv('REPO_ROOT', str(werkstatt))
+    ergebnis = _ortsabgleich(SimpleNamespace(werkstatt=werkstatt), tmp_path / 'neben', tmp_path, monkeypatch)
+    assert ergebnis and set(ergebnis.values()) == {'WERKSTATT'}
+
+
+# Naechster: Ortsvergleich oben; dort fehlen nie Vorlagen. Plan U1 Fallen:
+# „kein docs/worker, keine *.task.xml oder kein zeitplan.json“.
+@pytest.mark.parametrize('fehlt', ['worker', 'xml', 'zeitplan'])
+def test_ohne_vorlagen_bricht_laut_ab(tmp_path, fehlt):
+    worker = tmp_path / 'docs/worker'
+    if fehlt != 'worker':
+        worker.mkdir(parents=True)
+        if fehlt != 'xml':
+            (worker / 'probe.task.xml').write_text('{KS_SYSTEM_ORT}', encoding='utf-8')
+        if fehlt != 'zeitplan':
+            (worker / 'zeitplan.json').write_text('<Hauptordner>', encoding='utf-8')
+    with pytest.raises(oa.AbgleichFehler, match='Vorlage|zeitplan|docs/worker'):
+        oa.aufgaben_dateien(str(tmp_path), str(tmp_path / 'ort'))
+
+
+# Naechster: test_ohne_vorlagen_bricht_laut_ab, aber Vorlage vorhanden und Wert fehlt.
+# Plan U1 Fallen: „WorkerFehler wird zu AbgleichFehler“.
+def test_vorlage_mit_fehlendem_wert_ist_exit_2(tmp_path, vorlagen_repo, codex_datei, capsys):
+    p = vorlagen_repo / 'docs/worker/probe.task.xml'
+    p.write_text('{KS_SYSTEM_ORT} @@{UNBEKANNT}', encoding='utf-8')
+    a, b = _orte(tmp_path)
+    assert oa.main(list(map(str, _args('erzeugen', a, tmp_path / 'ziel', vorlagen_repo,
+                                     codex_datei, b)))) == 2
+    assert 'UNBEKANNT' in capsys.readouterr().err
+    assert not (tmp_path / 'ziel').exists()
+
+
 # --- A11: zwei Orte, ein Unterschied ----------------------------------------------------
 
 def test_zwei_orte_unterscheiden_sich_nur_im_ort_0_bytes(tmp_path, vorlagen_repo, codex_datei):

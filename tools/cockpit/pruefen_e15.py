@@ -991,7 +991,8 @@ def w8_g1_zeilen_soll(widget, huellen, *, budget=5):
 
 
 def routine_namen():
-    return {r['routine'] for r in json.loads((ROOT / 'docs/worker/zeitplan.json').read_text(encoding='utf-8'))['routinen']}
+    from worker_werte import lesen
+    return {r['routine'] for r in json.loads(lesen('zeitplan.json'))['routinen']}
 
 
 def routine_kopf(zeile, namen):
@@ -3962,11 +3963,12 @@ raise SystemExit(cq.main([sys.argv[1], *sys.argv[3:]]))
         """P-Routinen (c): echte lesende Orca-Liste + versioniertes Inventar."""
         from worker_automationen import orca_lauf, wecker_lesen
         from worker_ablage import WorkerFehler
+        from worker_werte import lesen
         try:
             wecker = wecker_lesen(orca_lauf)
-        except WorkerFehler as exc:
+            inventar = json.loads(lesen('routinen_ausserhalb.json'))
+        except (WorkerFehler, ValueError) as exc:
             raise ValueError('Vollstaendigkeit nicht messbar: ' + str(exc)) from exc
-        inventar = json.loads((ROOT / 'docs/worker/routinen_ausserhalb.json').read_text(encoding='utf-8'))
         if not isinstance(inventar, list) or not all(isinstance(r, dict) and isinstance(r.get('id'), str) for r in inventar):
             raise ValueError('Vollstaendigkeit nicht messbar: Außerhalb-Inventar unlesbar')
         return dict(orca=len(wecker), ausserhalb=[r['id'] for r in inventar])

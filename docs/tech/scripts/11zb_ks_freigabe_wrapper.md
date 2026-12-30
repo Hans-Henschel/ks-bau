@@ -7,6 +7,8 @@ Textmuster und ausdrücklich ungebundene ausführbare Quellen laufen nicht.
 Testordner gebaut; Einrichtung, Probe und Systemwiederherstellung sind als
 Skripte mit Testdoppeln vorhanden, die echte Inbetriebnahme folgt erst in B5.
 
+Die Einrichtung liest nur die Rolle über [worker_werte.py ausgeben](11ze_worker_werte.md) aus der Werkstatt (mit `-Quelle` aus dieser Quelle), prüft den fertigen Text auch im Trockenlauf vor jeder Zieländerung und nennt dann den Rollen-Ort; eine temporäre Datei transportiert die Bytes ohne PowerShell-Textumwandlung, die Skripte bleiben bei `-Quelle`.
+
 ## Aufruf und Verbraucher
 
 Windows PowerShell 5.1, ASCII-Skript, ohne 7-only-Syntax oder Get-Acl per Pfad.

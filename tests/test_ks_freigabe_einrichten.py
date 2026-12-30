@@ -37,6 +37,29 @@ def installieren(tmp_path, quelle, trocken=False, admin=True, *extra):
                       '-PruefElement', element(tmp_path, admin), *(['-Trockenlauf'] if trocken else []), *extra)
 
 
+# Naechster: test_installiert_wrapper_sperrliste_schreibskript_probe_skript_und_antrag_mit_gleichen_bytes
+# gibt -Quelle vor und prueft keine abweichende Rollen-Kopie. Plan U1 Beispiel 3:
+# „benutzt jedes der vier die Fassung aus der Werkstatt“.
+def test_ohne_quelle_kommt_die_rolle_vom_auftragsort(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from test_worker_werte_beispiele import _einrichtung
+    werkstatt = tmp_path / 'werkstatt'
+    monkeypatch.delenv('KS_AUFTRAG_ORT', raising=False)
+    monkeypatch.setenv('REPO_ROOT', str(werkstatt))
+    assert _einrichtung(SimpleNamespace(werkstatt=werkstatt), tmp_path) == 'WERKSTATT'
+
+
+# Naechster: test_trockenlauf_aendert_nichts_und_nennt_alle_schritte: kein Wert fehlt.
+# Plan U1 Leser: „Fertiger Text liegt vor der ersten Änderung vor“.
+def test_fehlender_wert_bricht_vor_der_ersten_aenderung_ab(tmp_path, quelle):
+    (quelle / 'docs/worker/bots/ks-review.SOUL.md').write_bytes(b'@@{UNBEKANNT}')
+    for trocken in (False, True):
+        r = installieren(tmp_path, quelle, trocken, True, '-Python', sys.executable)
+        assert r.returncode != 0, r.stdout
+        assert b'UNBEKANNT' in r.stderr
+        assert not (tmp_path / 'ziel').exists()
+
+
 def acl(tmp_path, zusatz='', besitzer='S-1-5-18', bereich='freigaben'):
     writers = ['S-1-5-18', 'S-1-5-21-999'] if bereich != 'bot' else ['S-1-5-18', 'S-1-5-32-544']
     entries = ','.join("@{sid=%s;rechte='Modify';typ='Allow'}" % ps(x) for x in writers)
