@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ablage_zustand
+from ks_ort_git import git_umgebung
 from worker_ablage import WorkerFehler
 from worker_tafel import werkstatt_pruefen, werkstatt_wurzel
 
@@ -51,7 +52,8 @@ def _bytes(datei):
 
 
 def _einzeilig(wert):
-    return isinstance(wert, str) and not any(c in wert for c in '\r\n\v\f\x85\u2028\u2029')
+    return (isinstance(wert, str) and '@@{' not in wert
+            and not any(c in wert for c in '\r\n\v\f\x85\u2028\u2029'))
 
 
 def laden(vorgabe=None, werte=None):
@@ -116,7 +118,7 @@ def _git(repo, *args, optional=False):
     from start_hilfe import verborgen_kwargs
     try:
         p = subprocess.run(['git', '-C', str(repo), *args], capture_output=True,
-                           stdin=subprocess.DEVNULL, **verborgen_kwargs())
+                           stdin=subprocess.DEVNULL, env=git_umgebung(), **verborgen_kwargs())
     except OSError as exc:
         raise WorkerFehler('Git nicht lesbar: %s' % exc) from exc
     if p.returncode:
@@ -146,7 +148,13 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
     abweichung = bool(nicht_index)
     verglichen = 0
     for p, roh in sorted(musterdateien.items()):
-        fertig = _einsetzen(roh.decode('utf-8'), p, geladen, datei).encode('utf-8')
+        fertig = roh
+        if b'@@{' in roh:
+            try:
+                text = roh.decode('utf-8')
+            except UnicodeError as exc:
+                raise WorkerFehler('Kein UTF-8: %s' % p) from exc
+            fertig = _einsetzen(text, p, geladen, datei).encode('utf-8')
         alt = _git(werkstatt, 'show', stand + ':' + p, optional=True)
         if alt is None:
             print('%s: nur im Muster' % p)
@@ -173,7 +181,7 @@ def _werte_validieren(namen, eigene, datei):
         raise WorkerFehler('Unbekannte Namen in %s: %s' % (datei, ', '.join(unbekannt)))
     for n, w in eigene.items():
         if not _einzeilig(w):
-            raise WorkerFehler('Wert %s in %s muss einzeiliger Text sein' % (n, datei))
+            raise WorkerFehler('Wert %s in %s muss einzeiliger Text ohne @@{ sein' % (n, datei))
     return {n: eigene.get(n, e['vorgabe']) for n, e in namen.items()}
 
 

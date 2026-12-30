@@ -86,6 +86,19 @@ def test_fehlender_wert_bricht_vor_der_ersten_aenderung_ab(tmp_path, quelle):
         assert not (tmp_path / 'ziel').exists()
 
 
+# Naechster: test_ohne_quelle_kommt_die_rolle_vom_auftragsort nutzt absolute Wege.
+# Plan Leser U1 | „mit -Quelle von dort“.
+def test_relative_quelle_und_python_gelten_ab_startordner(tmp_path, quelle, monkeypatch):
+    import os
+    monkeypatch.chdir(tmp_path)
+    # Interpreter relativ zum bewusst gesetzten Startordner, nicht zum Skript.
+    python_rel = os.path.relpath(sys.executable, tmp_path)
+    for quelle_arg, python_arg in (('quelle', sys.executable), (str(quelle), python_rel), ('quelle', python_rel)):
+        r = installieren(tmp_path, quelle_arg, True, True, '-Python', python_arg)
+        assert r.returncode == 0, (r.stdout + r.stderr).decode(errors='replace')
+        assert not (tmp_path / 'ziel').exists()
+
+
 def acl(tmp_path, zusatz='', besitzer='S-1-5-18', bereich='freigaben'):
     writers = ['S-1-5-18', 'S-1-5-21-999'] if bereich != 'bot' else ['S-1-5-18', 'S-1-5-32-544']
     entries = ','.join("@{sid=%s;rechte='Modify';typ='Allow'}" % ps(x) for x in writers)

@@ -48,7 +48,10 @@ def werkstatt_wurzel(env=None):
             raise WorkerFehler("Werkstatt fehlt: %s=%r ist kein absoluter Ort mit docs/worker; es wird auf keinen "
                                "anderen ausgewichen" % (ENV_AUFTRAG_ORT, env[ENV_AUFTRAG_ORT]))
         return Path(wert)
-    return _hauptordner_wahl(env)
+    try:
+        return _hauptordner_wahl(env)
+    except wurzeln.WurzelFehler as exc:
+        raise WorkerFehler(str(exc)) from exc
 
 
 def _hauptordner_wahl(env):

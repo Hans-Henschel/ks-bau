@@ -169,22 +169,20 @@ try {
         'scripts/absender_vormerkung.py'='bot\absender_vormerkung.py'
     }
     # Resolve ONLY the role via the common workshop selector, never via $Quelle by default.
-    Push-Location $PSScriptRoot
+    # Relative -Quelle and -Python keep their meaning from the caller's start directory.
+    if (-not $RollenWurzel) {
+        $rootJson = & $Python -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
+        if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
+        $RollenWurzel = $rootJson | ConvertFrom-Json
+    }
+    $RollenQuelle = Join-Path $RollenWurzel 'docs/worker/bots/ks-review.SOUL.md'
+    if (-not [IO.File]::Exists($RollenQuelle)) { throw ('Quelle fehlt: ' + $RollenQuelle + ' - B3 (#4980) noch nicht gelandet?') }
+    $rollenTemp = Join-Path ([IO.Path]::GetTempPath()) ('ks-rolle-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        if (-not $RollenWurzel) {
-            $rootJson = & $Python -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
-            if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
-            $RollenWurzel = $rootJson | ConvertFrom-Json
-        }
-        $RollenQuelle = Join-Path $RollenWurzel 'docs/worker/bots/ks-review.SOUL.md'
-        if (-not [IO.File]::Exists($RollenQuelle)) { throw ('Quelle fehlt: ' + $RollenQuelle + ' - B3 (#4980) noch nicht gelandet?') }
-        $rollenTemp = Join-Path ([IO.Path]::GetTempPath()) ('ks-rolle-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-        try {
-            & $Python (Join-Path (Split-Path $PSScriptRoot -Parent) 'worker_werte.py') ausgeben bots/ks-review.SOUL.md --wurzel $RollenWurzel --ziel $rollenTemp
-            if ($LASTEXITCODE -ne 0) { throw 'Rollen-Text nicht fertig; nichts eingerichtet' }
-            $RollenBytes = [IO.File]::ReadAllBytes($rollenTemp)
-        } finally { if ([IO.File]::Exists($rollenTemp)) { [IO.File]::Delete($rollenTemp) } }
-    } finally { Pop-Location }
+        & $Python (Join-Path (Split-Path $PSScriptRoot -Parent) 'worker_werte.py') ausgeben bots/ks-review.SOUL.md --wurzel $RollenWurzel --ziel $rollenTemp
+        if ($LASTEXITCODE -ne 0) { throw 'Rollen-Text nicht fertig; nichts eingerichtet' }
+        $RollenBytes = [IO.File]::ReadAllBytes($rollenTemp)
+    } finally { if ([IO.File]::Exists($rollenTemp)) { [IO.File]::Delete($rollenTemp) } }
     # Check EVERY source before the first change, also during dry runs.
     foreach ($source in $copies.Keys) {
         $path = Join-Path $Quelle $source

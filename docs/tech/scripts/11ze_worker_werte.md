@@ -31,7 +31,12 @@ Schreibens ist keine Zusicherung eines atomaren Austauschs.
 
 `gleichlauf` liest Muster und Namensliste aus dem **Git-Index** des Muster-Repos,
 nicht aus dessen Arbeitsbaum. Jede Datei unter `docs/worker/` ist ein Muster,
-auch ohne Platzhalter. Nicht vorgemerkte Dateien werden ebenfalls gemeldet;
+auch ohne Platzhalter. Ohne `@@{` werden die Bytes direkt verglichen, auch bei
+Nicht-UTF-8-Dateien; mit Platzhalter erfordert der Text UTF-8, sonst nennt der
+`WorkerFehler` die Datei. Geerbte Git-Ortsvariablen wie `GIT_DIR` oder
+`GIT_INDEX_FILE` werden über `ks_ort_git.git_umgebung()` entfernt, damit jeder
+Git-Aufruf wirklich das angegebene Repo liest.
+Nicht vorgemerkte Dateien werden ebenfalls gemeldet;
 ist der Index dort leer, bleibt das Ergebnis Exit 2 („nichts verglichen“). Ohne `--muster` gilt das Repo dieses Skripts.
 Verglichen wird mit `git show <stand>:<pfad>` der Werkstatt, ohne Zeilenenden
 umzuwandeln; der Git-Inhalt hat gewöhnlich LF. `--werte` ersetzt nur die Rechner-Datei.
@@ -59,7 +64,8 @@ bestimmt durch `ablage_zustand.pfad()`, oder für den Gleichlauf in `--werte`:
 Rechner-Wert geht vor Vorgabe. Ein fehlender oder leerer Wert (auch nur Leerraum), unbekannter Name,
 kaputte Datei oder mehrzeiliger Wert führt zum Abbruch. Namen bestehen nur aus
 Großbuchstaben, Ziffern und `_`; ein anderes `@@{...}` ist ein Fehler, sonstiges
-`@@` bleibt stehen. Werte werden nicht erneut als Platzhalter interpretiert.
+`@@` bleibt stehen. Werte mit `@@{` werden schon beim Laden abgelehnt,
+auch in neutralen Vorgaben; es darf keine offene Lücke durch einen Wert entstehen.
 In XML werden `&`, `<`, `>` maskiert, in JSON die Zeichen eines JSON-Strings
 (Platzhalter stehen dort innerhalb der Anführungszeichen).
 
