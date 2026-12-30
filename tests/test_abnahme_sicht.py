@@ -6,6 +6,7 @@ Faengt nicht: die Echtheit des "ja" und von "Nicht gezeigt".
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -46,11 +47,14 @@ def neues_repo(pfad):
     return pfad
 
 
-def landen(repo, nr, pr, datei, datum):
+def landen(repo, nr, pr, datei, datum, quelle=None):
     git(repo, "checkout", "-q", "-b", f"ticket/{nr}-x{pr}")
     ziel = repo / datei
     ziel.parent.mkdir(parents=True, exist_ok=True)
-    ziel.write_text(str(pr), encoding="utf-8")
+    if quelle:
+        git(repo, "mv", quelle, datei)
+    else:
+        ziel.write_text(str(pr), encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "Bau", datum=datum)
     git(repo, "checkout", "-q", "main")
@@ -116,6 +120,9 @@ def test_gueltige_abnahme_gibt_frei(repo):
                       f"Ja: „ja“ · 2026-02-02 · Chat ticket-{NR}", "Grund: reine Reparatur"])
     assert pruefen(repo, [kom(ohne)]) is None
     assert pruefen(repo, [kom(zeile(ja="ja, kein Einwand"))]) is None
+    # Verbotene Wendungen zaehlen nur in der Ja-Zeile: Kachel-Namen und Saetze duerfen sie tragen.
+    assert pruefen(repo, [kom(zeile(rest=("Kachel: Halte-Tafel", "Sagt: vorläufig", "Tue: durch die Sitzung",
+                                          "Laie: c")))]) is None
     import schliessen_gegenprobe
     assert zeile().startswith(schliessen_gegenprobe.MASCHINEN_ANFAENGE)
 
@@ -134,9 +141,10 @@ def test_mehrere_kacheln_ein_ja(repo):
     kom(zeile(ja="passt so")),
     kom(zeile(ja="Nein, ich sage nicht ja")),
     kom(zeile(ja="jawohl")),
-    kom(zeile(rest=("abgenommen durch die Sitzung",))),
-    kom(zeile(rest=("vorläufig",))),
-    kom(zeile(rest=("Halte-Tafel abnahme=aus",))),
+    # V7: die Wendungen zaehlen nur in der Ja-Zeile (Auftrag Runde 3), darum stehen die Faelle dort.
+    kom(zeile(ja="ja, abgenommen durch die Sitzung")),
+    kom(zeile(ja="ja, vorläufig")),
+    kom(zeile(ja="ja, Halte-Tafel abnahme=aus")),
     kom(zeile(nr="999")),
     kom(zeile(kachel=("Sagt: a",))),
     kom(zeile(nicht="Uhr")),
@@ -165,6 +173,9 @@ def test_neue_landung_entwertet_alte_abnahme(repo):
     # Eine spaetere unsichtbare Landung entwertet nichts.
     landen(repo, NR, 78, "scripts/x.py", "2026-02-07T00:00:00Z")
     assert pruefen(repo, [kom(zeile(pr=77), "2026-02-06T00:00:00Z")]) is None
+    # Aus dem Cockpit hinausverschoben ist auch eine sichtbare Aenderung.
+    landen(repo, NR, 79, "scripts/verschoben.py", "2026-02-08T00:00:00Z", quelle="tools/cockpit/kachel.py")
+    assert "stand=ks-bau#79" in pruefen(repo, [kom(zeile(pr=77), "2026-02-06T00:00:00Z")])
 
 
 def _bau_git(welt, monkeypatch, repo):
@@ -185,7 +196,7 @@ def _unberuehrt(welt):
     assert not [c for c in welt.calls if c[:3] in (("gh", "issue", "close"), ("gh", "issue", "comment"))]
 
 
-@pytest.mark.parametrize("variante", ["ordner", "ordnerlos", "verworfen", "pruefen"])
+@pytest.mark.parametrize("variante", ["ordner", "ordnerlos", "verworfen", "pruefen", "verworfen-zu"])
 def test_ende_sperrt_in_allen_varianten(welt, repo, monkeypatch, capsys, variante):
     _bau_git(welt, monkeypatch, repo)
     erwartet = "ABNAHME COCKPIT #2118 stand=ks-bau#56"
@@ -197,6 +208,25 @@ def test_ende_sperrt_in_allen_varianten(welt, repo, monkeypatch, capsys, variant
         welt.target.rmdir()
         with pytest.raises(ot.Abbruch, match="ABNAHME COCKPIT"):
             ot.ohne_ordner_beenden(welt, NR, "ja", False)
+    elif variante == "verworfen-zu":
+        # Fortsetzung eines geschlossenen, verworfenen Tickets raeumt wie heute; nur offene sperren.
+        class Durch(Exception):
+            pass
+
+        def durch(*args, **kw):
+            raise Durch
+
+        for name, wert in (("_ordnerlos_weg", "alt"), ("worktrees", []), ("orca_eintrag_ohne_ordner", None),
+                           ("_ticket_zweige", [])):
+            monkeypatch.setattr(ot, name, lambda *a, _w=wert, **kw: _w)
+        monkeypatch.setattr(ot, "verworfen_ablegen", durch)
+        welt.kommentare.append(kom(f"<!-- ks-verworfen #{NR} x@y -->", "2026-12-04T00:00:00Z"))
+        with pytest.raises(ot.Abbruch, match="ABNAHME COCKPIT"):
+            ot._verworfen_ohne_ordner_markiert(welt, NR, "ja")
+        welt.state = "CLOSED"
+        with pytest.raises(Durch):
+            ot._verworfen_ohne_ordner_markiert(welt, NR, "ja")
+        welt.state = "OPEN"
     elif variante == "verworfen":
         frei, grund = ot.praxis_freigabe(welt, NR, ohne_ordner=True, verworfen=True)
         assert frei is False and erwartet in grund
@@ -244,9 +274,9 @@ def hook(tmp_path, monkeypatch):
         landen(r, "731", 56, "tools/cockpit/kachel.py", "2025-12-01T00:00:00Z")
         return r
 
-    def bericht(capsys, **extra):
-        text = ("FERTIG: gebaut\nErgebnis: gebaut\nBefunde: keine\n"
-                "Belege: https://github.com/example/project/pull/42")
+    def bericht(capsys, text=None, **extra):
+        text = text or ("FERTIG: gebaut\nErgebnis: gebaut\nBefunde: keine\n"
+                        "Belege: https://github.com/example/project/pull/42")
         daten = dict(cwd=str(ordner), session_id="probe-731", last_assistant_message=text, **extra)
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(
             io.BytesIO(json.dumps(daten).encode("utf-8")), encoding="utf-8"))
@@ -279,7 +309,22 @@ def test_ausfall_ist_laut(hook, welt, tmp_path, monkeypatch, capsys):
     # (c) kein ks-bau-Klon: FERTIG geht mit Vorzeile hinaus, `ende` meldet Ausfall.
     aus, _ = hook.bericht(capsys)
     assert aus.get("decision") != "block", aus
-    assert any("Abnahme ungeprüft:" in " ".join(w) for w in hook.writes), hook.writes
+    # Kurz (nur Ausnahmeart, keine wechselnden Zahlen) in der Meldung, voll nur im Protokoll.
+    kurz = re.compile(r"^Abnahme ungeprüft: \w+$", re.M)
+    assert any(kurz.search(chr(10).join(w)) for w in hook.writes), hook.writes
+    assert re.search(r"Abnahme ungeprüft: \w+: .+", _)
+    # Formfehler-Meldung traegt die Vorzeile: voll (Ticket-Kommentar) und kurz (Orca).
+    orca = []
+    with monkeypatch.context() as m:
+        m.setattr(nachzug, "_starter", lambda ordner: ("x", None))
+        m.setattr(nachzug, "_meldeweg", lambda ordner: None)
+        m.setattr(nachzug, "_starter_ticket", lambda ordner: None)
+        m.setattr(nachzug, "_melde_ziel", lambda ordner, cwd: (None, "kein GitHub-Eltern", None))
+        m.setattr(nachzug, "_orca_senden", lambda starter, betreff, koerper: orca.append(koerper))
+        vorher = len(hook.writes)
+        hook.bericht(capsys, text="FERTIG: gebaut")
+    assert orca and kurz.search(orca[0]) and "WARNUNG Formfehler" in orca[0], orca
+    assert len(hook.writes) > vorher and kurz.search(chr(10).join(hook.writes[-1])), hook.writes
 
     def kaputt(*args, **kw):
         if args[0] == "log":
@@ -299,6 +344,12 @@ def test_ausfall_ist_laut(hook, welt, tmp_path, monkeypatch, capsys):
 
     assert "Abnahme nicht lesbar, erneut versuchen" in ab.pruefen(NR, lambda *a: git(r, *a), nicht_lesbar)
     hook.bauen()
+    # Merker ohne Vorzeile: derselbe Bericht geht nach behobenem Ausfall nicht ein zweites Mal hinaus.
+    hook.kommentare.append(kom(zeile(nr="731")))
+    vorher = len(hook.writes)
+    aus, _ = hook.bericht(capsys)
+    assert aus.get("decision") != "block" and len(hook.writes) == vorher, hook.writes[vorher:]
+    hook.kommentare.pop()
     hook.gh_kaputt = True
     hook.writes.clear()
     aus, _ = hook.bericht(capsys, stop_hook_active=False)

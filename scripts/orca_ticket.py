@@ -4222,7 +4222,7 @@ def _leere_terminals_schliessen(naht, ordner, nur_pruefen=False):
 
 
 def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False,
-                          werkstueck_erlaubt=False, belege=None):
+                          werkstueck_erlaubt=False, belege=None, abnahme=True):
     """Gemeinsame Vorpruefung von `ende --verworfen`, `ruhen` und Orca-Resten bei `ende`.
     `praxis=False` laesst hier das Praxis-Tor weg: ruhen schliesst kein Ticket (#4649 R5),
     normales ende prueft das Tor selbst (#5329). Vorgabe True = bisheriges Verhalten.
@@ -4256,7 +4256,9 @@ def verworfen_vorpruefung(naht, ziel, nr, *, daten=None, praxis=True, rang=False
     agenten_aus(naht.orca("agent", "list"), "nichts geschlossen oder geraeumt", lokal=True)
     if not praxis:
         return "Praxis-Tor entfaellt: ruhen schliesst das Ticket nicht"
-    frei, tor = praxis_freigabe(naht, nr, ohne_ordner=True, verworfen=True)
+    # W17-1: nur die Fortsetzung eines geschlossenen Tickets schaltet die Abnahme ab.
+    frei, tor = praxis_freigabe(naht, nr, ohne_ordner=True, verworfen=True,
+                                **({} if abnahme else {"abnahme": False}))
     if not frei:
         raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
     return tor
@@ -4386,7 +4388,8 @@ def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=Non
     if pruefziel is None:
         pruefziel = Ziel(Path(eintrag["path"]) if eintrag else None,
                          zweige[0][0] if zweige else f"ticket/{nr}-ordnerlos")
-    tor = verworfen_vorpruefung(naht, pruefziel, nr, daten=daten)
+    # W17-1: geschlossen und als verworfen markiert = nur noch raeumen, wie bei jedem CLOSED-Ticket.
+    tor = verworfen_vorpruefung(naht, pruefziel, nr, daten=daten, abnahme=not fortsetzung)
     st, herkunft = naht.stellung(nr)
     handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
     sicherungen, geschlossen = verworfen_ablegen(naht, nr, zweige, wort, tor,
@@ -6102,20 +6105,23 @@ class PraxisLage:
     ordnerlos_ungeklaert: bool = False  # #4324 ohne Marke: Ausnahme erst mit lesbarer Antrags-Frage
 
 
-def praxis_lage(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False):
+def praxis_lage(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False,
+                abnahme=True):
     """E3: ein Urteil aus unabhaengigen Teilen; Fund vor Ausfall vor Freigabe."""
     return _praxis_pruefung(naht, nr, lesend=lesend, ohne_ordner=ohne_ordner,
-                           verworfen=verworfen, code=code, ohne_zweig=ohne_zweig)
+                           verworfen=verworfen, code=code, ohne_zweig=ohne_zweig, abnahme=abnahme)
 
 
-def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False):
+def praxis_freigabe(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False,
+                    abnahme=True):
     """Bestehender Zwei-Werte-Vertrag: Fund UND Ausfall geben nicht frei."""
     lage = praxis_lage(naht, nr, lesend=lesend, ohne_ordner=ohne_ordner,
-                       verworfen=verworfen, code=code, ohne_zweig=ohne_zweig)
+                       verworfen=verworfen, code=code, ohne_zweig=ohne_zweig, abnahme=abnahme)
     return lage.frei, lage.grund
 
 
-def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False):
+def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=False, code=None, ohne_zweig=False,
+                     abnahme=True):
     """#3236/#5826: eine Pruefung; Quellen und Teilpruefungen fallen einzeln aus.
 
     Reihenfolge und Meldungen des Normalwegs bleiben erhalten. Nur die genau
@@ -6157,7 +6163,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 marken.append((_kommentar_zeit(k), index, m, k["createdAt"]))
     vollstaendig = roh is not fehlt and len(kommentare) == len(roh)
 
-    def abnahme():
+    def abnahme_fund():
         from ticket_sitzung import WERKZEUG_PROJEKT
         modul, cwd = _praxis_import("abnahme_sicht"), Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
         if not lesend:
@@ -6166,7 +6172,8 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         return modul.pruefen(nr, lambda *a: naht.git(*a, cwd=cwd).stdout,
                              kommentare_lesen if roh is fehlt else lambda: roh)
 
-    teile.fund(teile.lesen("Abnahme", abnahme))
+    if abnahme:
+        teile.fund(teile.lesen("Abnahme", abnahme_fund))
     landung = _letzte_landung(kommentare, nr) if roh is not fehlt else fehlt
     code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
     papier_prs = fehlt
