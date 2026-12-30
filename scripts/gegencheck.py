@@ -3185,6 +3185,17 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
         res["error"] = "Adapter-Ausgabe nicht als JSON lesbar."
     elif rc != 0:
         res["error"] = _adapter_fehler_grund(stderr)
+    if envelope is not None:
+        # #6084: der Adapter meldet args.model auf Envelope-Ebene (nicht
+        # in meta). Eine zwischen Wahl und Start geaenderte Karte darf nie
+        # ein Urteil unter dem angefragten, aber ungestarteten Namen liefern.
+        gemeldet = envelope.get("model")
+        if isinstance(gemeldet, str) and gemeldet.strip() and gemeldet != model:
+            res["adapter_exit"] = rc if rc != 0 else 1
+            abweichung = ("Adapter-Modell weicht ab: angefragt '%s', gemeldet '%s'."
+                          % (model, gemeldet))
+            res["error"] = (res["error"] + " " + abweichung
+                            if res["error"] else abweichung)
     # SYS-FIXDIENST-01 E2 (Nachbesserung Audit): Waechter-Zeilen (Befund-Marke, WARNUNG/HINWEIS Kern-Waechter)
     # gehen auch bei Adapter-Exit 0 ins Ergebnis. Der Exit bleibt unberuehrt: Befund macht der Adapter selbst
     # rot, eine Warnung ist nur sichtbar.

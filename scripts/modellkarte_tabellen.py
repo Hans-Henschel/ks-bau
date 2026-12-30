@@ -134,7 +134,7 @@ def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
     Die ganze Tabelle wird geprueft, auch wenn gerade keine Ausnahme gebraucht
     wird. Eine fehlende Tabelle oder Zeile bedeutet keine Umschreibung.
     """
-    anfaenge = [i for i, z in enumerate(zeilen) if z.startswith("## Tabelle E")]
+    anfaenge = [i for i, z in enumerate(zeilen) if re.match(r"## Tabelle E\b", z)]
     koepfe = [i for i, z in enumerate(zeilen)
               if "|" in z and _split_zeile(z)[:2] == ["basismodell", "aufgabe"]]
     if not anfaenge:

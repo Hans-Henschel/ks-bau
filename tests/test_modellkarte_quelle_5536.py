@@ -292,7 +292,7 @@ def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("eingang", ["registry", "kartentor"])
 @pytest.mark.parametrize("fehler", [
     "leer_vor_gueltig", "leer_vor_ungueltig", "ohne_pipe",
-    "ueberschrift_stufe", "ueberschrift_vertippt",
+    "ueberschrift_stufe", "ueberschrift_vertippt", "ueberschrift_ersatz",
     "zweite_tabelle", "zeile_vor_kopf", "zeile_vor_leerem_kopf",
 ])
 def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, eingang):
@@ -313,6 +313,9 @@ def test_6084_uebergangene_zeile_ist_fehler(monkeypatch, tmp_path, fehler, einga
         text = text.replace("## Tabelle E", "### Tabelle E")
     elif fehler == "ueberschrift_vertippt":
         text = text.replace("## Tabelle E", "## Tabele E")
+    elif fehler == "ueberschrift_ersatz":
+        # N9: ein gemeinsamer Wortanfang macht Ersatz nicht zu Tabelle E.
+        text = text.replace("## Tabelle E", "## Tabelle Ersatz")
     elif fehler == "zweite_tabelle":
         text += ("\n## Andere Aufgaben\n\n"
                  "| basismodell | aufgabe | startet_als | beleg |\n"
@@ -350,6 +353,64 @@ def test_6084_mehrdeutiger_zugang_ist_fehler(monkeypatch, tmp_path, eingang):
     meldung = str(exc.value)
     assert quelle in meldung and ziel in meldung
     assert "pi" in meldung and "openai (Direkt)" in meldung
+
+
+@pytest.mark.parametrize("eingang", ["registry", "kartentor"])
+def test_6084_unabhaengige_tabelle_ersatz_ist_erlaubt(monkeypatch, tmp_path, eingang):
+    # Fehler vorab: blosse Praefix-Suche wertet den unabhaengigen Abschnitt als zweites E.
+    # Naechster: test_6084_uebergangene_zeile_ist_fehler prueft einen Aufgaben-Kopf
+    # unter falscher Ueberschrift, nicht einen fremden Abschnitt ohne diesen Kopf.
+    # Rueckverfolgung: N9: unabhaengiger Abschnitt Tabelle Ersatz ohne Aufgaben-Kopf ist kein Fehler.
+    ziel = "agy/gemini-4-neon-low"
+    text = _mit_tabelle_e(
+        KARTE.read_text(encoding="utf-8"),
+        [f"| Gemini 4 Neon | pruefung | {ziel} | Test #6084 |"])
+    text += "\n## Tabelle Ersatz\n\n| zweck | hinweis |\n|---|---|\n| Test | unabhaengig |\n"
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    if eingang == "registry":
+        assert mr.startname("gemini-4-neon", aufgabe="pruefung") == ziel
+    else:
+        assert mk.kategorie_quelle()[("agy", ziel)]["basismodell"] == "Gemini 4 Neon"
+
+
+@pytest.mark.parametrize("cli", ["opencode", "claude", "agy", "pi"])
+@pytest.mark.parametrize("gemeldet", ["anders", "gleich", "fehlt", "leer", "leerraum", "kein_text"])
+@pytest.mark.parametrize("urteil", ["GO", "NO-GO"])
+def test_6084_bericht_nennt_gemeldeten_namen(monkeypatch, tmp_path, cli, gemeldet, urteil):
+    # Fehler vorab / Verify RED: run_adapter ignoriert den gemeldeten Modellnamen;
+    # selbst ein Urteil vom falschen Modell wird als angefragtes Modell gezaehlt.
+    # Naechster: test_6084_xhigh_start_bericht_und_mitschrift prueft die Adapter-
+    # Ausgabe, nicht deren Uebernahme und Urteilswertung durch den Gegencheck.
+    # Rueckverfolgung: Plan Beispiel 1: "Start, Bericht und Mitschrift nennen high";
+    # N10/N11: abweichender nichtleerer Name ist Lauf-Fehler, nie ein Urteil.
+    gc = _laden("gegencheck", monkeypatch)
+    angefragt, anderer = "modell-angefragt-6084", "modell-gestartet-6084"
+    envelope = {"cli": cli, "raw_output": f"VERDIKT: {urteil}\n",
+                "meta": {"returncode": 0, "run_status": "ok"}}
+    if gemeldet != "fehlt":
+        envelope["model"] = {"anders": anderer, "gleich": angefragt,
+                             "leer": "", "leerraum": "  ", "kein_text": 6084}[gemeldet]
+
+    def warte(argv, puls_datei, **kwargs):
+        assert argv[argv.index("--model") + 1] == angefragt
+        return 0, json.dumps(envelope), ""
+
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    res = gc.run_adapter(cli, angefragt, tmp_path / "prompt.txt", None)
+    finding = gc._judge(res)
+    if gemeldet == "anders":
+        assert res["adapter_exit"] != 0
+        assert angefragt in res["error"] and anderer in res["error"]
+        assert finding["verdict"] is None
+        assert angefragt in finding["note"] and anderer in finding["note"]
+        assert gc.urteil_art(finding) is None
+        assert gc.exit_verdict([finding]) == gc.EX_RUN_ERROR
+    else:
+        assert res["model"] == angefragt
+        assert res["adapter_exit"] == 0 and res["error"] == ""
+        assert res["returncode"] == 0 and res["run_status"] == "ok"
+        assert finding["verdict"] == urteil
+        assert gc.exit_verdict([finding]) == (gc.EX_GO if urteil == "GO" else gc.EX_NO_GO)
 
 
 def test_6084_zeile_gilt_nur_im_selben_zugang(monkeypatch, tmp_path):
