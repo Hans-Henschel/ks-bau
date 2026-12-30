@@ -126,6 +126,8 @@ Die Stellung je Zeile steht auf der Tafel (`python scripts/halte_tafel.py zeigen
 
 `semi`/`aus` bei Abschluss, Sitzungsstart, Beispiel-Abnahme und Halt 7: Die Wirkung regeln W-HT-5 bis W-HT-7; `abschluss` wird beim Delegator gelesen (`ende`, Regel `regel_abschluss_halt_nachzug_main`, „Abschluss-Halt“; Start-Stellung `an`, Hans' Wort an den Delegator), nicht mehr beim Landen; `start` und `beispiele` sind schaltbar (W-HT-6), `h7` regelt der Abschnitt „Halt 7 über Clear“ (Orca; der Desktop-Weg steht unter „Legacy (Claude Desktop)“ am Ende). Auf einer offenen `semi`-Wahl baut die Sitzung ohne Frist weiter, die Zeile trägt in der Abhak-Ansicht ihr Alter; holt Hans sie zurück, führt die Sitzung den Rückholweg aus, prüft, was darauf aufbaut, und nennt es in der Antwort-Zeile.
 
+**`familien`** (`an`/`aus`, kein `semi`, kein Halt): `an` verlangt Familien-Vielfalt wie bisher und nennt bei Mangel den Befehl; `aus` lässt bei Mangel dieselbe Familie zu (`regel_pruef_stufe`). Die Ticket-Zeile geht vor. Ohne Zeile `an`; ohne eigene Tafel (404, `gh` nicht angemeldet oder nicht vorhanden) `aus`; anderer Lesefehler, auch nur am Ticket, `an`. Gelesen wird sie in jedem Sitzungsweg. Umstellen nur Hans.
+
 ## Antrag an den Review-Bot (Vertretung)
 
 Nur bei Schalter `vertretung=an` und nur für die Abnahme einer Ziel-Karte oder einen Administrator-Handgriff darf die Sitzung den Review-Bot um die Entscheidung bitten; bei `aus` (oder unlesbarem Schalter) wartet sie wie bisher auf Hans. Der Bot entscheidet nie selbst über einen Halt; die Sperrliste (Z2) und die Fälle, die er nicht vertritt (X2, etwa echte Mehrdeutigkeit in Hans' Absicht), stehen im Bauplan `docs/vorhaben/bau-system/4928-sys-reviewbot-01/BAUPLAN_SYS-REVIEWBOT-01.md` und bleiben bei Hans.

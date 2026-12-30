@@ -31,7 +31,8 @@ Kommentare zaehlen, deren ERSTE Zeile ab dem ersten Zeichen so beginnt (Leerraum
 Fundort bei `setzen`: `Chat`, `Task` oder ein Kommentar-Link `https://github.com/<owner>/<repo>/issues|pull/<nr>#issuecomment-<nr>`. Vorrang: juengste Zeile am Ticket > juengste Zeile am
 Tafel-Ticket > `an`. Der Ticket-Text des Tafel-Tickets ist nur die Anzeige-Tabelle.
 
-Schluessel: h4 h5 h7 start beispiele abschluss sonstig. Halt 2, echte Mehrdeutigkeit (`mehrdeutig`) und Ziel-Karten-Abnahme
+Schluessel: h4 h5 h7 start beispiele abschluss sonstig; dazu `familien` (#6085, kein Halt, nur `an`/`aus`:
+Pruefer-Vielfalt bei Mangel). Halt 2, echte Mehrdeutigkeit (`mehrdeutig`) und Ziel-Karten-Abnahme
 (`zielkarte`) sind fest an und haben keinen Schalter (Kern, Halte-Tafel).
 
 Exit-Codes: 0 gelesen/geschrieben (auch bei nicht lesbarer Tafel - dann alle `an`, mit Meldung) ·
@@ -40,7 +41,10 @@ jedes Schreiben · 1 Schreib-Fehler von gh (Kommentar oder Tabelle nicht geschri
 
 Systemgrenze S2 (einziger Fallback, Netz): Ist die Tafel ODER das Ticket nicht lesbar (gh-Fehler,
 Zeitueberschreitung, unlesbare Antwort, ungueltige Kommentar-Anzahl oder unvollstaendige Seiten), gilt fuer jede Zeile `an`
-(Herkunft Grundstellung), mit Meldung `Tafel|Ticket nicht lesbar, alle an (<Grund>)`. Ein `aus` oder `semi` entsteht nie aus einem Fehler;
+(Herkunft Grundstellung), mit Meldung `Tafel|Ticket nicht lesbar, alle an (<Grund>)`. Ein `aus` oder `semi` entsteht nie aus einem Fehler.
+Einzige Ausnahme (#6085), nur fuer `familien`: Sagt die Tafel-Lesung "keine eigene Tafel" (HTTP 404, gh Exit 4 =
+nicht angemeldet, gh nicht gefunden) und ist das Ticket ohne Zeile gelesen (oder seine Lesung sagt dasselbe), gilt
+`aus`; ein anderer Lesefehler am Ticket ergibt `an`. Eine lesbare Ticket-Zeile geht vor;
 ungueltige Werte oder Schluessel in einer Journal-Zeile werden ignoriert und gemeldet.
 
 Tafel-Nummer: Konstante TAFEL_TICKET, ueberschreibbar per Umgebungsvariable KS_HALTE_TAFEL_TICKET (Tests).
@@ -62,13 +66,16 @@ if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
 # SCHLUESSEL bleibt ein Literal: cockpit_quellen liest den Vertrag per AST.
-SCHLUESSEL = ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig", "vertretung")
-HALTE_SCHLUESSEL = SCHLUESSEL[:-1]
+SCHLUESSEL = ("h4", "h5", "h7", "start", "beispiele", "abschluss", "sonstig", "familien", "vertretung")
+# #6085: `familien` ist kein Halt, wird aber wie die Halte aus Ticket und Tafel gelesen.
+WIRKSAME_SCHLUESSEL = SCHLUESSEL[:-1]
+HALTE_SCHLUESSEL = tuple(s for s in WIRKSAME_SCHLUESSEL if s != "familien")
 # Bauplan E1/S1: reine globale Anzeige, bewusst Grundstellung aus statt Start an.
 VERTRETUNG_GRUND = "aus"
 # K1 (#1981, Kern-Entwurf Halte-Tafel): fest an wie Halt 2, kein Schalter; gelten vor jeder Zeile, auch vor `sonstig`.
 FESTE_SCHLUESSEL = ("mehrdeutig", "zielkarte")
 STELLUNGEN = ("an", "semi", "aus")
+STELLUNGEN_JE_SCHLUESSEL = {"familien": ("an", "aus")}
 GRUND_STELLUNG = "an"
 TAFEL_TICKET = "1894"
 TAFEL_ENV = "KS_HALTE_TAFEL_TICKET"
@@ -154,6 +161,25 @@ def tafel_gilt(env=None, *, wurzel=None):
     return True
 
 
+def erlaubte_stellungen(schluessel):
+    return STELLUNGEN_JE_SCHLUESSEL.get(schluessel, STELLUNGEN)
+
+
+class GhGrund(str):
+    """gh-Fehlergrund, der "keine eigene Tafel" bedeutet; `art`: `404` | `nicht angemeldet` | `gh fehlt`."""
+
+    def __new__(cls, text, art):
+        grund = str.__new__(cls, text)
+        grund.art = art
+        return grund
+
+
+def grund_mit_zusatz(grund, zusatz):
+    """Haengt einen Hinweis an einen Lesegrund an, ohne die Art eines `GhGrund` zu verlieren."""
+    text = "%s; %s" % (grund, zusatz)
+    return GhGrund(text, grund.art) if isinstance(grund, GhGrund) else text
+
+
 def tafel_nr():
     return (os.environ.get(TAFEL_ENV) or "").strip() or TAFEL_TICKET
 
@@ -167,10 +193,17 @@ def _gh(args, zeit, eingabe=None):
                            **verborgen_kwargs())
     except subprocess.TimeoutExpired:
         return None, _GH_ZEITUEBERSCHREITUNG % zeit
+    except FileNotFoundError as exc:
+        return None, GhGrund("gh nicht startbar: %s" % exc, "gh fehlt")
     except (OSError, ValueError) as exc:
         return None, "gh nicht startbar: %s" % exc
     if p.returncode != 0:
-        return None, "gh endete mit Exit %d: %s" % (p.returncode, (p.stderr or p.stdout).strip()[:200])
+        grund = "gh endete mit Exit %d: %s" % (p.returncode, (p.stderr or p.stdout).strip()[:200])
+        if p.returncode == 4:
+            return None, GhGrund(grund, "nicht angemeldet")
+        if "HTTP 404" in (p.stderr or ""):
+            return None, GhGrund(grund, "404")
+        return None, grund
     return p.stdout, None
 
 
@@ -324,7 +357,7 @@ def ticket_mit_kommentaren_lesen(nr, zeit=LESE_ZEIT, repo="", *, mit_text=True):
             for c in kommentare:
                 del c["_rest_id"]
     except GhLesefehler as exc:
-        return None, str(exc)
+        return None, exc.args[0]  # unveraendert: `str(exc)` verloere die Art eines GhGrund
     except ValueError as exc:
         return None, "Antwort von gh nicht lesbar: %s" % exc
     daten["comments"] = kommentare
@@ -354,7 +387,7 @@ def journal_lesen(kommentare):
                 continue
             paar = _PAAR.match(wort)
             schluessel, stellung = (paar.group(1).lower(), paar.group(2).lower()) if paar else (None, None)
-            if schluessel in SCHLUESSEL and stellung in STELLUNGEN:
+            if schluessel in SCHLUESSEL and stellung in erlaubte_stellungen(schluessel):
                 stand[schluessel] = stellung
             else:
                 meldungen.append("Halte-Tafel-Zeile (%s): '%s' ungueltig, ignoriert"
@@ -362,12 +395,30 @@ def journal_lesen(kommentare):
     return stand, meldungen
 
 
+def _familien_wirksam(ticket_daten, tafel_daten, tafel_grund, ticket_grund):
+    """(stellung, herkunft) fuer `familien`; die erste passende Zeile gilt."""
+    if ticket_daten is not None:
+        ticket, _ = journal_lesen(ticket_daten["comments"])
+        if "familien" in ticket:
+            return ticket["familien"], "Ticket"
+    if tafel_daten is None:
+        # Ein Wackler beim Ticket koennte eine Ticket-Zeile `an` verdecken.
+        if isinstance(tafel_grund, GhGrund) and (ticket_daten is not None or isinstance(ticket_grund, GhGrund)):
+            return "aus", "keine eigene Tafel (%s)" % tafel_grund.art
+    elif ticket_daten is not None:
+        tafel, _ = journal_lesen(tafel_daten["comments"])
+        if "familien" in tafel:
+            return tafel["familien"], "Tafel"
+    return GRUND_STELLUNG, "Grundstellung"
+
+
 def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
     """Wirksame Stellung je Schluessel: ({schluessel: (stellung, herkunft)}, [meldungen]).
 
     Tafel oder Ticket nicht lesbar (daten None): alle `an` (S2), mit Meldung; ein `aus`/`semi` entsteht nie aus einem Fehler."""
     meldungen = []
-    alle_an = {s: (GRUND_STELLUNG, "Grundstellung") for s in HALTE_SCHLUESSEL}
+    alle_an = {s: (GRUND_STELLUNG, "Grundstellung") for s in WIRKSAME_SCHLUESSEL}
+    alle_an["familien"] = _familien_wirksam(ticket_daten, tafel_daten, tafel_grund, ticket_grund)
     if tafel_daten is None:
         meldungen.append("Tafel nicht lesbar, alle an (%s)" % tafel_grund)
         return alle_an, meldungen
@@ -379,7 +430,7 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
     ticket, m = journal_lesen(ticket_daten["comments"])
     meldungen += ["Ticket: " + x for x in m]
     erg = {}
-    for s in HALTE_SCHLUESSEL:
+    for s in WIRKSAME_SCHLUESSEL:
         if s in ticket:
             erg[s] = (ticket[s], "Ticket")
         elif s in tafel:
@@ -392,10 +443,14 @@ def wirksam(ticket_daten, tafel_daten, ticket_grund=None, tafel_grund=None):
 def tafel_zeile(erg, meldungen, tafel_daten, tafel_grund):
     """Eine Zeile fuer `ticket_sitzung.py wieder` (Pflicht in der Kurzform)."""
     if tafel_daten is None:
-        return "Halte-Tafel: nicht lesbar, alle an (%s)" % tafel_grund
+        stellung, herkunft = erg["familien"]
+        if stellung == "an":
+            return "Halte-Tafel: nicht lesbar, alle an (%s)" % tafel_grund
+        return "Halte-Tafel: nicht lesbar, alle Halte an (%s), familien: %s (%s)" % (
+            tafel_grund, stellung, "Ticket" if herkunft == "Ticket" else "keine eigene Tafel")
     gruppen = []
     for st in STELLUNGEN:
-        namen = [s + (" (Ticket)" if erg[s][1] == "Ticket" else "") for s in HALTE_SCHLUESSEL if erg[s][0] == st]
+        namen = [s + (" (Ticket)" if erg[s][1] == "Ticket" else "") for s in WIRKSAME_SCHLUESSEL if erg[s][0] == st]
         if namen:
             gruppen.append("%s: %s" % (st, ", ".join(namen)))
     if all(v[0] == "an" for v in erg.values()):
@@ -447,6 +502,15 @@ def stellung(nr, schluessel, zeit=None):
             ticket, ticket_grund = ticket_lesen(nr, rest)
     erg, meldungen = wirksam(ticket, tafel, ticket_grund, tafel_grund)
     return erg[schluessel][0], erg[schluessel][1], meldungen
+
+
+def familien_stellung(nr=None):
+    """(stellung, herkunft, meldungen) fuer `familien`; ohne Ticket-Nummer mit leerem Ticket-Journal."""
+    if nr is not None:
+        return stellung(nr, "familien")
+    tafel, tafel_grund = tafel_lesen()
+    erg, meldungen = wirksam({"comments": []}, tafel, None, tafel_grund)
+    return erg["familien"][0], erg["familien"][1], meldungen
 
 
 def rand_stellungen(nr, schluessel, gilt, herkunft=None):
@@ -548,8 +612,9 @@ def cmd_setzen(args):
         if f:
             fehler.append(f)
         stellung = paar.group(2).strip().lower()
-        if stellung not in STELLUNGEN:
-            fehler.append("Stellung '%s' ungueltig (gueltig: an, semi, aus)" % paar.group(2))
+        if stellung not in erlaubte_stellungen(schluessel):
+            fehler.append("Stellung '%s' ungueltig (gueltig: %s)"
+                          % (paar.group(2), ", ".join(erlaubte_stellungen(schluessel))))
     wortlaut = " ".join((args.wortlaut or "").split())
     if not wortlaut:
         fehler.append("--wortlaut fehlt oder ist leer (Hans' Wortlaut ist Pflicht)")
@@ -838,6 +903,8 @@ def protokoll_schreiben(ticket, schluessel, stellung, frage, wahl, grund, rueckh
     schluessel, f = _schluessel_pruefen(schluessel or "")
     if f:
         fehler.append("--schluessel: " + f)
+    elif schluessel == "familien":
+        fehler.append("--schluessel: familien ist kein Halt, es gibt keine Protokoll-Zeile")
     stellung = (stellung or "").strip().lower()
     if stellung not in ("semi", "aus"):
         fehler.append("--stellung muss semi oder aus sein (bei an wird keine Zeile geschrieben)")
@@ -1629,8 +1696,8 @@ def _juengster_stand(kommentare, zeit):
                 continue
             paar = _PAAR.match(wort)
             schl, stl = (paar.group(1).lower(), paar.group(2).lower()) if paar else (None, None)
-            if schl == "vertretung":
-                continue  # S1: auch historische Halt-Pruefungen lesen keine Anzeige.
+            if schl in ("vertretung", "familien"):
+                continue  # S1/#6085: Anzeige und `familien` sind kein Halt und treffen keinen anderen Schluessel.
             if schl in HALTE_SCHLUESSEL and stl in STELLUNGEN:
                 stand[schl] = ("ok", stl)
             elif schl in FESTE_SCHLUESSEL:

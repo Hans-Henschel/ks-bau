@@ -2637,7 +2637,10 @@ def _vorflug_pruefer_override(args, teil):
                         f"Abbruch vor dem Graph-Start.")
     if 0 in override and 1 in override:
         f0, f1 = gc.familie(override[0][1]), gc.familie(override[1][1])
-        if f0 == f1:
+        # #6085: nur bei `familien=an`; die Tafel wird erst jetzt (Mangel) gelesen.
+        if f0 == f1 and not gc.familien_frei(argparse.Namespace(
+                welle_id=getattr(args, "welle_id", None),
+                set_id=getattr(args, "set_id", None))):
             return (f"--pruefer-override: Slot 0 ({override[0][1]}) und Slot 1 "
                     f"({override[1][1]}) gehoeren beide zur Familie {f0!r} — es "
                     f"braucht ZWEI verschiedene Familien. {ausweg} "

@@ -119,15 +119,26 @@ def _alle_nogos(state) -> list:
     return nogos_fortschreiben(stand, state.get("pruefen_report"))
 
 
+MARKE_GLEICHE_FAMILIE = " — gleiche Familie (familien=aus)"
+
+
+def _gelockert(report) -> bool:
+    return isinstance(report, dict) and bool(report.get("familien_gelockert"))
+
+
 def modelle_fortschreiben(alt, report) -> list:
     """Haengt die Pruefer-Modelle einer Audit-Runde additiv an `alt` (Runde 6: `pruefen_report`
     wird je Runde ersetzt, die Modelle frueherer GO-Runden gehen sonst verloren). Je Finding mit
-    `cli` und `model` ein Eintrag {"cli": ..., "model": ...}; Reihenfolge = Auftreten."""
+    `cli` und `model` ein Eintrag {"cli": ..., "model": ...}; Reihenfolge = Auftreten.
+    Hat die Runde mit derselben Familie geprueft (#6085), traegt jeder Eintrag die Marke."""
     neu = [m for m in (alt or []) if isinstance(m, dict)]
     findings = report.get("findings") if isinstance(report, dict) else None
     for f in (findings if isinstance(findings, list) else []):
         if isinstance(f, dict) and f.get("cli") and f.get("model"):
-            neu.append({"cli": f["cli"], "model": f["model"]})
+            eintrag = {"cli": f["cli"], "model": f["model"]}
+            if _gelockert(report):
+                eintrag["gleiche_familie"] = True
+            neu.append(eintrag)
     return neu
 
 
@@ -230,17 +241,22 @@ def _rollen(state) -> dict:
                 namen.append(n)
     if namen:
         rollen["Audit"] = TRENNER.join(namen)
+        if (_gelockert(state.get("pruefen_report"))
+                or any(isinstance(m, dict) and m.get("gleiche_familie")
+                       for m in (state.get("audit_modelle") or []))):
+            rollen["Audit"] += MARKE_GLEICHE_FAMILIE
     kontra = state.get("kontra_report")
     if isinstance(kontra, dict):
         n = _namen(_findings(kontra.get("gegencheck")))
         if n:
-            rollen["Kontra"] = n
+            rollen["Kontra"] = n + (MARKE_GLEICHE_FAMILIE
+                                    if _gelockert(kontra.get("gegencheck")) else "")
     treue = state.get("treue_report")
     if isinstance(treue, dict):
         n = _namen([p for p in (treue.get("pruefer") or [])])
         if n:
-            rollen["Treue"] = n
-    fs = []
+            rollen["Treue"] = n + (MARKE_GLEICHE_FAMILIE if _gelockert(treue) else "")
+    fs, gelockert = [], False
     for lauf in state.get("plan_gc_report", {}).get("laeufe", []) \
             if isinstance(state.get("plan_gc_report"), dict) else []:
         if not isinstance(lauf, dict):
@@ -248,9 +264,10 @@ def _rollen(state) -> dict:
         for v in (lauf, lauf.get("wiederholung")):
             if isinstance(v, dict):
                 fs += _findings(v.get("report"))
+                gelockert = gelockert or _gelockert(v.get("report"))
     n = _namen(fs)
     if n:
-        rollen["Plan-Gegencheck"] = n
+        rollen["Plan-Gegencheck"] = n + (MARKE_GLEICHE_FAMILIE if gelockert else "")
     return rollen
 
 

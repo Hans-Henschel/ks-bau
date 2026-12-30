@@ -39,6 +39,7 @@ Konsequenz im Kommentar. Wo eine Mechanik BEWUSST nicht verdrahtet ist
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -2447,6 +2448,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         familie_bilanz = (pruef_report or {}).get("keine_zweite_familie")
         if familie_bilanz:
             terminal_grund += " " + gegencheck.zweite_familie_text(familie_bilanz)
+        if (pruef_report or {}).get("familien_hinweis"):
+            terminal_grund += " " + pruef_report["familien_hinweis"]
         kontingent = (pruef_report or {}).get("nicht_pruefbar") == "kontingent"
         bis = (pruef_report or {}).get("kontingent_bis") if kontingent else None
         if sit == Situation.BAU_KEIN_MODELL:
@@ -2726,10 +2729,13 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                 native_key, paar, bau_modell=bau_modell,
                 pruef_art=art, pruef_stufe=pruef_stufe)[0]
 
+        geholt = []  # #6085: Listen VOR dem Familien-Filter, fuer die Auffuellung
         reserve_pool = None  # nur dieser Wahlzug; kein erneuter Reserve-/Leser-Abruf
 
         def _pruef_kandidaten(zen_reserve=False, kontingent_wert=stand, stat=None,
-                              melder_wert=None, gegenrechnung=False):
+                              melder_wert=None, gegenrechnung=False, frei=False):
+            # `frei` (#6085): ohne Familien- und Bau-Filter, gleiche Reihenfolge.
+            bau = None if frei else bau_modell
             melder_nutzen = melder_wert or _melder
             if zen_reserve:
                 def _reserve_kandidaten():
@@ -2744,18 +2750,22 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
 
                 pool = gegencheck.kandidaten_pruefer(
                     native_key, kandidaten_fn=_reserve_kandidaten,
-                    bau_modell=bau_modell, pruef_art=art,
+                    bau_modell=bau, pruef_art=art,
                     kontingent=kontingent_wert, statistik=stat,
                     kontingent_gegenrechnung=gegenrechnung,
                     melder=melder_nutzen)
             else:
                 pool = gegencheck.kandidaten_pruefer(native_key,
-                                                     bau_modell=bau_modell,
+                                                     bau_modell=bau,
                                                      pruef_art=art,
                                                      kontingent=kontingent_wert,
                                                      statistik=stat,
                                                      kontingent_gegenrechnung=gegenrechnung,
                                                      melder=melder_nutzen)
+            if not gegenrechnung:  # die Gegenrechnung traegt leere Konten
+                geholt.extend(k for k in pool if k not in geholt)
+            if frei:
+                return pool
             # Die normale Ein-Pruefer-Wahl braucht bei ausdruecklich leichter
             # Stufe dieselbe Plan-/Audit-Sperre wie die Paar-Wahl. Altstaende
             # ohne Stufe behalten ihren Wahlweg; bei zweien sperrt `aus`
@@ -2811,6 +2821,60 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                        "leer (Kontingent), frei ab %s; %s, Abbruch-Weg." % (bis, hinweis)),
             )
 
+        familien_zusatz = ""
+
+        def _familien_ersatz(mit_zen):
+            """#6085: (abbruch, ersatz, hinweis). Mit Halte-Tafel `familien=aus`
+            darf dieselbe Familie einspringen, sonst Hinweis. Ohne `mit_zen` wird
+            die Reserve nicht geholt (leere Konten sind der Grund)."""
+            nonlocal familien_zusatz
+            if len(slots) not in (1, 2):
+                return None, None, ""
+            alt = slots[ziel_slot]
+            report = (pruef_report if pruef_report is not None
+                      else state.get("pruefen_report"))
+            # Auch die im Lauf schon ersetzten Pruefer (`verworfene_befunde`).
+            befunde_alle = [f for feld in ("findings", "verworfene_befunde")
+                            for f in (report or {}).get(feld) or []
+                            if isinstance(f, dict) and f.get("cli") and f.get("model")]
+
+            def _auffuellen():
+                pool = [k for k in geholt if not _ist_ausgefallen(k, *alt)]
+                return pool, gegencheck.fuelle_familien(
+                    native_key, {i: s for i, s in enumerate(slots) if i != ziel_slot},
+                    len(slots), pool, karte, bau_modell=bau_modell,
+                    pruef_art=art,
+                    gesperrt={gegencheck._basis(karte, *alt)} | {
+                        gegencheck._basis(karte, f["cli"], f["model"])
+                        for f in befunde_alle if gegencheck._ausgefallen(f)})[ziel_slot]
+
+            try:
+                karte = gegencheck._pruefkarte()
+                pool, neu = _auffuellen()
+                if neu is None and bau_modell:
+                    # Letzte Stufe: auch das Bau-Modell darf einspringen.
+                    _pruef_kandidaten(frei=True)
+                    if mit_zen:
+                        _pruef_kandidaten(zen_reserve=True, frei=True)
+                    pool, neu = _auffuellen()
+            except ValueError as exc:
+                return _ent(
+                    ziel="ende", achse="keine", slot="pruefer",
+                    neue_stufe=neue_stufe, fingerprint=fp, situation=sit,
+                    zaehler=zaehler, abbruch=True,
+                    grund=basis_grund + " Pruefer-Wahl (Familien) abgebrochen: %s" % exc,
+                ), None, ""
+            if not neu:
+                return None, None, ""
+            lauf = argparse.Namespace(welle_id=state.get("welle_id"),
+                                      set_id=state.get("set_id"))
+            if not gegencheck.familien_frei(lauf):
+                return None, None, " " + lauf._familien_hinweis
+            familien_zusatz = " (familien=aus: Familien-Filter aufgehoben)"
+            return None, next((k for k in pool if (k["cli"], k["model"]) == neu),
+                              {"cli": neu[0], "model": neu[1],
+                               "familie": gegencheck.familie(neu[1])}), ""
+
         if not _brauchbar(kand):
             # E3: Reicht die Wahl nicht, mit denselben Regeln ohne Leer-Filter
             # gegengerechnet (kein neuer Abruf, keine Reservierung). Ergaebe sie
@@ -2834,50 +2898,65 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     (cli, model_registry.startname(model)) in erlaubte_paare
                     for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or [])
                 if passend_leer and bis is not None:
-                    return _kontingent_ende(bis, "kein Zen-Griff")
-            # E3 (SYS-MODELLWAHL-01): der Normal-Topf lieferte nach Familien-
-            # Ausschluss keinen brauchbaren Pruefer-Ersatz. Zen-Notfall-Reserve
-            # zuziehen und erneut waehlen — nur bei antwortender Registry (bei totem
-            # Read bleibt `kandidaten` auch mit Reserve leer -> fail-closed wie
-            # bisher). Die Fremdheits-Sperre bleibt scharf (die Reserve steckt in
-            # derselben Auswahl).
-            try:
-                stat_reserve = {}
-                kand_r = _pruef_kandidaten(zen_reserve=True, stat=stat_reserve)
-            except ValueError as exc:
-                return _ent(
-                    ziel="ende", achse="keine", slot="pruefer",
-                    neue_stufe=neue_stufe, fingerprint=fp, situation=sit,
-                    zaehler=zaehler, abbruch=True,
-                    grund=basis_grund + " Pruefer-Reserve abgebrochen: %s" % exc,
-                )
-            if _brauchbar(kand_r):
-                sys.stderr.write(
-                    "[eskalation] HINWEIS: Auswahl NUR durch Zen-Notfall-Reserve "
-                    "erreicht — der Normal-Topf lieferte nach Familien-Ausschluss "
-                    "(%s) keinen brauchbaren Pruefer-Ersatz; die Reserve (opencode/ "
-                    "Zen, live) wurde zugezogen. (SYS-MODELLWAHL-01 E3)\n"
-                    % (", ".join(sorted(aus)) or "keine"))
-                kand = kand_r
-            elif stand["lesbar"]:
-                # Ohne lesbaren Stand gilt der bisherige Merker-Weg, auch
-                # fuer Grund und Entscheidungsfelder: keine Gegenrechnung.
-                gegen_r = []
-                if (stat_reserve.get("kontingent_leer")
-                        or stat_reserve.get("kontingent_ausgeschlossen")):
-                    gegen_r = [k for k in _brauchbar(_pruef_kandidaten(
-                        zen_reserve=True, kontingent_wert=False, stat={},
-                        melder_wert=lambda text: None, gegenrechnung=True))
-                        if _erlaubter_ersatz(k)]
-                # Erst nach erfolgloser Reserve zaehlen beide Toepfe fuer
-                # Grund und frueheste Rueckkehr, einschliesslich Smoke-Merker.
-                stat_gesamt = {
-                    feld: list(stat_norm.get(feld) or [])
-                    + list(stat_reserve.get(feld) or [])
-                    for feld in ("kontingent_leer", "kontingent_ausgeschlossen")}
-                bis = _fruehste_kontingent_rueckkehr(stat_gesamt, gegen + gegen_r)
-                if bis is not None:
-                    return _kontingent_ende(bis, "auch nach Zen-Reserve")
+                    # #6085: erst auffuellen (ohne Zen), dann erst das Ende.
+                    abbruch, ersatz, hinweis = _familien_ersatz(mit_zen=False)
+                    if abbruch:
+                        return abbruch
+                    basis_grund += hinweis
+                    if not ersatz:
+                        return _kontingent_ende(bis, "kein Zen-Griff")
+                    kand = [ersatz]
+            if not _brauchbar(kand):
+                # E3 (SYS-MODELLWAHL-01): der Normal-Topf lieferte nach Familien-
+                # Ausschluss keinen brauchbaren Pruefer-Ersatz. Zen-Notfall-Reserve
+                # zuziehen und erneut waehlen — nur bei antwortender Registry (bei totem
+                # Read bleibt `kandidaten` auch mit Reserve leer -> fail-closed wie
+                # bisher). Die Fremdheits-Sperre bleibt scharf (die Reserve steckt in
+                # derselben Auswahl).
+                try:
+                    stat_reserve = {}
+                    kand_r = _pruef_kandidaten(zen_reserve=True, stat=stat_reserve)
+                except ValueError as exc:
+                    return _ent(
+                        ziel="ende", achse="keine", slot="pruefer",
+                        neue_stufe=neue_stufe, fingerprint=fp, situation=sit,
+                        zaehler=zaehler, abbruch=True,
+                        grund=basis_grund + " Pruefer-Reserve abgebrochen: %s" % exc,
+                    )
+                if _brauchbar(kand_r):
+                    sys.stderr.write(
+                        "[eskalation] HINWEIS: Auswahl NUR durch Zen-Notfall-Reserve "
+                        "erreicht — der Normal-Topf lieferte nach Familien-Ausschluss "
+                        "(%s) keinen brauchbaren Pruefer-Ersatz; die Reserve (opencode/ "
+                        "Zen, live) wurde zugezogen. (SYS-MODELLWAHL-01 E3)\n"
+                        % (", ".join(sorted(aus)) or "keine"))
+                    kand = kand_r
+                else:
+                    abbruch, ersatz, hinweis = _familien_ersatz(mit_zen=True)
+                    if abbruch:
+                        return abbruch
+                    basis_grund += hinweis
+                    if ersatz:
+                        kand = [ersatz]
+                    elif stand["lesbar"]:
+                        # Ohne lesbaren Stand gilt der bisherige Merker-Weg, auch
+                        # fuer Grund und Entscheidungsfelder: keine Gegenrechnung.
+                        gegen_r = []
+                        if (stat_reserve.get("kontingent_leer")
+                                or stat_reserve.get("kontingent_ausgeschlossen")):
+                            gegen_r = [k for k in _brauchbar(_pruef_kandidaten(
+                                zen_reserve=True, kontingent_wert=False, stat={},
+                                melder_wert=lambda text: None, gegenrechnung=True))
+                                if _erlaubter_ersatz(k)]
+                        # Erst nach erfolgloser Reserve zaehlen beide Toepfe fuer
+                        # Grund und frueheste Rueckkehr, einschliesslich Smoke-Merker.
+                        stat_gesamt = {
+                            feld: list(stat_norm.get(feld) or [])
+                            + list(stat_reserve.get(feld) or [])
+                            for feld in ("kontingent_leer", "kontingent_ausgeschlossen")}
+                        bis = _fruehste_kontingent_rueckkehr(stat_gesamt, gegen + gegen_r)
+                        if bis is not None:
+                            return _kontingent_ende(bis, "auch nach Zen-Reserve")
         # W5/S5.6b — AUDIT-BLOCKER 2 (gpt-5.6-terra, 2026-08-09, angenommen):
         # Ausgeschlossen werden nur FAMILIEN (Gegenslot), nicht
         # das konkrete Modell, das gerade ausgefallen ist. Steht es in seiner
@@ -2958,10 +3037,10 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                                wahl.get("platz", wahl["model"]))],
             wechsel_vermerk=vermerk,
             grund=(basis_grund + " Pruefer-Slot %d -> %s/%s (Familie %s, %s; "
-                   "ausgeschlossene Familien: %s)."
+                   "ausgeschlossene Familien: %s)%s."
                    % (ziel_slot, wahl["cli"], wahl["model"], wahl["familie"],
                       _kategorie_text(wahl["cli"], wahl["model"]),
-                      ", ".join(sorted(aus)) or "keine")),
+                      ", ".join(sorted(aus)) or "keine", familien_zusatz)),
         )
 
     # slot == "bauer"

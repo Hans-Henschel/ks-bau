@@ -2681,6 +2681,10 @@ def pruefen_node(state: GraphState) -> dict:
     # 77-t1308: auch bei Teil-Ausfall nur die auswertbaren Slots ersetzen.
     if (result.returncode in (0, 1, 2, 4) and not report.get("parse_fehler")
             and report.get("findings")):
+        # #6085: Plaetze mit gleicher Familie nicht festhalten, die naechste Runde
+        # zieht sie neu.
+        gelockert = {p["platz"] for p in
+                     (report.get("familien_gelockert") or {}).get("plaetze", [])}
         updates["pruefer_paar_fest"] = [
             # #5420: der Pin traegt den Rotations-Platz, wenn der Befund ihn nennt.
             (slot, f["cli"], f.get("platz") or f["model"])
@@ -2688,6 +2692,7 @@ def pruefen_node(state: GraphState) -> dict:
             if isinstance(f, dict) and f.get("adapter_exit") == 0
             and f.get("returncode") == 0 and f.get("verdict") in ("GO", "NO-GO")
             and not f.get("pruefblockade") and f.get("cli") and f.get("model")
+            and slot not in gelockert
         ]
         updates["pruefer_paar_bauer"] = bau_modell
     return {
@@ -6728,6 +6733,18 @@ def _docwacht_notausgang_argv(state) -> list:
     return argv
 
 
+def _ticket_kennung_argv(state, cmd) -> list:
+    """#6085: gegencheck liest die Ticket-Zeile `familien` nur mit Kennung; aus
+    dem Arbeitsordner laesst sie sich nicht immer ableiten. `--welle-id` geht wie
+    beim Notausgang nicht mit."""
+    if "--set-id" in cmd:
+        return []
+    for name in ("set_id", "welle_id"):
+        if re.fullmatch(r"ticket-[0-9]+", str(state.get(name))):
+            return ["--set-id", state[name]]
+    return []
+
+
 # Wert: 1 Wiederholung; Quelle: Treue-Vorbild + WFB-PLAN-01 Regel 6.
 # Konsequenz: zweiter Exit 1 endet benannt; kein Wechsel von Text oder Pruefern.
 KONTRA_AUSFALL_WIEDERHOLUNGEN = 1
@@ -6994,6 +7011,7 @@ def kontra_node(state: GraphState) -> dict:
     for idx, cli, model in state.get("pruefer_override") or []:
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     cmd += _docwacht_notausgang_argv(state)
+    cmd += _ticket_kennung_argv(state, cmd)
     cmd += _hans_go_argv(state)
     cmd += _plan_autor_argv(state)
     # #3187 W5: Fassung VOR dem Pruef-Lauf — der Kommentar gilt der gelesenen Fassung.
@@ -7259,6 +7277,7 @@ def treue_node(state: GraphState) -> dict:
         idx, cli, model = eintrag
         cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     cmd += _docwacht_notausgang_argv(state)
+    cmd += _ticket_kennung_argv(state, cmd)
     cmd += _hans_go_argv(state)
     # #3187 W5: Fassung VOR dem Pruef-Lauf — der Kommentar gilt der gelesenen Fassung.
     pk_fp = _kontra_plan_pruefwert(state)[0] if _pruef_kommentar_pflicht(state) else None
@@ -7871,6 +7890,7 @@ def beispiel_node(state: GraphState) -> dict:
         prompt = datei(prueftext, "_beispiel_pruef_")
         cmd = [sys.executable, str(GEGENCHECK_SCRIPT), "--native", state["native"],
                "--prompt-file", prompt, "--pruef-art", "beispiel"]
+        cmd += _ticket_kennung_argv(state, cmd)
         for idx, cli, model in state.get("pruefer_override") or []:
             cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
         laeufe, wortlaut, nogo = [], [], []
@@ -7889,9 +7909,8 @@ def beispiel_node(state: GraphState) -> dict:
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
             if _kontingent_ausfall_text(report) and not report.get("findings"):
                 break  # Keine Pruefer gestartet: ohne Wiederholung benannt enden.
-            for finding in report.get("findings", []):
-                key = (finding.get("cli"), finding.get("model"))
-                raw = "%s/%s — %s" % (*key, finding.get("raw_output") or "")
+            for key, finding in _je_vorkommen(report.get("findings", [])):
+                raw = "%s/%s — %s" % (*key[:2], finding.get("raw_output") or "")
                 if finding.get("raw_output_truncated"):
                     raw += "\n[Rohtext von gegencheck.py bei %d Zeichen gekürzt]" % BEISPIEL_ROHTEXT_MAX
                 wortlaut.append(raw)
@@ -7901,7 +7920,7 @@ def beispiel_node(state: GraphState) -> dict:
                     if finding["verdict"] == "NO-GO":
                         nogo.append(raw)
                 else:
-                    ausfaelle[key] = "%s/%s — %s" % (*key, finding.get("error")
+                    ausfaelle[key] = "%s/%s — %s" % (*key[:2], finding.get("error")
                         or finding.get("adapter_status") or finding.get("raw_output") or "Lauf-Fehler")
             # Nur ein NO-GO MIT Text (bzw. `bindend`) beendet den Versuch;
             # ein reines Parser-NO-GO haelt die Wiederholung zur Gewinnung
@@ -8885,11 +8904,24 @@ def _plan_gc_werte(report: dict, returncode: int) -> dict:
     return werte
 
 
+def _je_vorkommen(findings):
+    """(Schluessel, Finding) je Befund EINES Berichts; der Schluessel zaehlt das
+    wievielte Vorkommen von (cli, model) mit (#6085: familien=aus laesst dasselbe
+    Modell zweimal laufen, beide Urteile zaehlen)."""
+    zahl = {}
+    for finding in findings:
+        paar = (finding.get("cli"), finding.get("model"))
+        zahl[paar] = zahl.get(paar, 0) + 1
+        yield paar + (zahl[paar],), finding
+
+
 def _plan_gc_lauf(cmd) -> tuple:
     """EIN gegencheck-Lauf (Subprocess + Parse + Einzel-Wertung)."""
     result = subprocess.run(cmd, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
     report = _parse_report(result.stdout, result.returncode)
+    if report.get("familien_hinweis"):
+        sys.stderr.write(report["familien_hinweis"] + "\n")
     werte = _plan_gc_werte(report, result.returncode)
     return result, report, werte
 
@@ -9037,6 +9069,7 @@ def gegencheck_node(state: GraphState) -> dict:
             cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
         cmd += _docwacht_notausgang_argv(state)
         cmd += _hans_go_argv(state)
+        cmd += _ticket_kennung_argv(state, cmd)
         # E8: Plan-Schreibmodell bzw. ausdruecklich genannter Autor faellt aus
         # der Prueferwahl. Ohne beide Angaben bleibt argv byte-gleich.
         cmd += _plan_autor_argv(state)
@@ -9116,11 +9149,11 @@ def gegencheck_node(state: GraphState) -> dict:
         for prueflauf in (lauf_eintrag, wiederholung):
             if prueflauf is None:
                 continue
-            for finding in prueflauf["report"].get("findings", []):
+            for schluessel, finding in _je_vorkommen(prueflauf["report"].get("findings", [])):
                 if (finding.get("adapter_exit") == 0
                         and finding.get("returncode") == 0
                         and finding.get("verdict") in ("GO", "NO-GO")):
-                    urteile.add((finding.get("cli"), finding.get("model")))
+                    urteile.add(schluessel)
         lauf_eintrag["pruefer_anzahl"] = len(urteile)
         laeufe.append(lauf_eintrag)
 
@@ -9858,7 +9891,13 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                 import gegencheck
                 m0, m1 = je_slot[0][2], je_slot[1][2]
                 f0, f1 = gegencheck.familie(m0), gegencheck.familie(m1)
-                if f0 is not None and f0 == f1:
+                # #6085: nur bei `familien=an`; Tafel erst bei Mangel gelesen.
+                if f0 is not None and f0 == f1 and not gegencheck.familien_frei(
+                        argparse.Namespace(
+                            welle_id=(state_in.get("welle_id")
+                                      or (faden_werte or {}).get("welle_id")),
+                            set_id=(state_in.get("set_id")
+                                    or (faden_werte or {}).get("set_id")))):
                     state_in["bau_go_block_grund"] = (
                         "--pruefer-override beim Fortsetzen: Slot 0 (%s) und "
                         "Slot 1 (%s) gehoeren beide zur Familie %r — es braucht "

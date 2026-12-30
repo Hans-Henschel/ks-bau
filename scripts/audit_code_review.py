@@ -909,6 +909,10 @@ class AuditLauf:
             alt = self.daten["quellen"][quelle]
             q["fund_ids"] = alt["fund_ids"] + q["fund_ids"]
             q["bericht"] = alt["bericht"] + "; " + q["bericht"]
+            # #6085: zweimal dasselbe Modell (familien=aus) teilt sich eine Quelle;
+            # das spaetere Urteil darf den Ausfall des ersten nicht verdecken.
+            if alt["status"] == "ausfall" and q["status"] != "ausfall":
+                q.update(status="ausfall", grund=alt["grund"], akte=alt["akte"])
         self.daten["quellen"][quelle] = q
         self.urteile.append(urteil)
         self._sichern()

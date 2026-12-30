@@ -684,8 +684,12 @@ def _bau_modell_umschreiben(args):
 
 def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
                          freigabe=STANDARD_FREIGABE, pruef_art=None, pruef_stufe=None,
-                         freigabe_fn=None):
+                         freigabe_fn=None, familien_frei=False):
     """(ok, grund) — genau zwei freigegebene Pruefer aus verschiedenen Familien.
+
+    `familien_frei` (#6085, Halte-Tafel `familien=aus` bei Mangel): nur die drei
+    Vielfalts-Regeln entfallen (Plan-Pruefer aus der Native-Familie, zweimal
+    dieselbe Familie, Bau-Modell); Anzahl, Freigabe, Lese-Grenzen, Belege bleiben.
 
     Das Schloss gilt auch fuer gesetzte Slots und das Paar aus der Zen-Reserve.
     `freigabe` ist das Karten-Wort der Pruef-Art (`PRUEF_ART_VERHALTEN`).
@@ -739,6 +743,8 @@ def assert_pairing_fremd(native_key, pairing, bau_modell=None, karte_fn=None,
             return False, "Pruefer %s/%s: %s" % (cli, model, grund)
         if grund:
             sys.stderr.write("[gegencheck] HINWEIS: %s: %s\n" % (basis, grund))
+    if familien_frei:
+        return True, ""
     if len(familien) == 1 and pruef_art == "plan" and familien[0] == NATIVE_FAMILIE[native_key]:
         return False, "Plan-Pruefer muss aus anderer Familie als --native kommen"
     if len(familien) == 2 and familien[0] == familien[1]:
@@ -1187,6 +1193,142 @@ def _einzelpruefer_familiensperren(native_key, pruef_art, pruef_stufe, bau_model
     return {}
 
 
+# --------------------------------------------------------------------------- #
+# #6085: Halte-Tafel-Schalter `familien` — bei Mangel darf dieselbe Familie
+# pruefen. Laeuft erst, wenn die heutige Wahl samt Reserve gescheitert ist.
+# --------------------------------------------------------------------------- #
+def _basis(karte, cli, model):
+    # `basismodell` ist in der Karte optional; ohne Angabe zaehlt der Abrufname.
+    return karte.get((cli, model), {}).get("basismodell") or model
+
+
+def _bau_basen(karte, bau_modell):
+    bau = str(_bau_startname(bau_modell) or "").strip()
+    return {u.get("basismodell") for (_c, m), u in karte.items() if m == bau and u.get("basismodell")}
+
+
+def fuelle_familien(native_key, fest, anzahl, kandidaten, karte, bau_modell=None,
+                    pruef_art=None, gesperrt=()):
+    """Besetzt die freien Plaetze neben `fest` ({platz: (cli, modell)}).
+
+    `kandidaten`: geordnet, OHNE Bau-Ausschluss. `gesperrt`: Basismodelle, die
+    ausgefallen sind und nicht erneut gefragt werden. Reihenfolge je Platz:
+    fremde Familie, gleiche Familie mit anderem Modell, ein schon gewaehltes
+    Modell als frischer Lauf, das Bau- bzw. Plan-Modell. Unbesetzbar: None.
+    Besetzt wird nur aus den Kandidaten: ein schon gewaehlter Zugang laeuft nur
+    erneut, wenn er selbst noch darunter ist (Konto-Sperre, Ausfall). Bleibt kein
+    Kandidat (Zugangsliste ausgefallen), traegt auch `fest` keine Lockerung.
+    """
+    paare = [(fest or {}).get(i) for i in range(anzahl)]
+    bau = _bau_basen(karte, bau_modell)
+    sperre = set(_einzelpruefer_familiensperren(
+        native_key, pruef_art, "leicht" if anzahl == 1 else "schwer", bau_modell))
+    frei = [(k["cli"], k["model"]) for k in kandidaten]
+    frei = [p for p in frei if _basis(karte, *p) not in gesperrt]
+    if not frei:
+        return [None] * anzahl
+    for platz in range(anzahl):
+        if paare[platz] is not None:
+            continue
+        gewaehlt = [p for p in paare if p is not None]
+        familien = {familie(m) for _c, m in gewaehlt} | sperre
+        basen = {_basis(karte, *p) for p in gewaehlt}
+        stufen = (
+            [p for p in frei if familie(p[1]) not in familien and _basis(karte, *p) not in basen | bau],
+            [p for p in frei if _basis(karte, *p) not in basen | bau],
+            [p for p in gewaehlt if p in frei and _basis(karte, *p) not in bau]
+            + [p for p in frei if _basis(karte, *p) in basen - bau],
+            [p for p in frei if _basis(karte, *p) in bau],
+        )
+        paare[platz] = next((p for stufe in stufen for p in stufe), None)
+    return paare
+
+
+def familien_arten(native_key, paare, karte, bau_modell=None, pruef_art=None):
+    """Je Platz, der eine Vielfalts-Regel verletzt: {platz, modell, art}."""
+    bau = _bau_basen(karte, bau_modell)
+    familien = set(_einzelpruefer_familiensperren(
+        native_key, pruef_art, "leicht" if len(paare) == 1 else "schwer", bau_modell))
+    basen, arten = set(), []
+    for platz, (cli, model) in enumerate(paare):
+        basis, fam = _basis(karte, cli, model), familie(model)
+        art = ("Bau-Modell" if basis in bau else "frischer Lauf" if basis in basen
+               else "gleiche Familie" if fam in familien else None)
+        if art:
+            arten.append({"platz": platz, "modell": "%s/%s" % (cli, model), "art": art})
+        familien.add(fam)
+        basen.add(basis)
+    return arten
+
+
+def familien_kandidaten(native_key, roh, zen_reserve=True, **wahl):
+    """Kandidaten ohne Bau-Ausschluss: normale Zugaenge, dahinter die Zen-Reserve.
+
+    `zen_reserve=False`: die erste Wahl hat die Reserve nicht gezogen, weil leere
+    Konten der Grund sind (#5534); dann zieht sie auch die Auffuellung nicht.
+    """
+    if not roh:  # Registry-Ausfall: wie heute keine Reserve
+        return []
+    stumm = lambda _text: None  # die Hinweise hat die erste Wahl schon gemeldet
+    normal = kandidaten_pruefer(native_key, kandidaten_fn=lambda: roh, melder=stumm, **wahl)
+    da = {(k["cli"], k["model"]) for k in normal}
+    zen = _zen_reserve_default() if zen_reserve else []
+    reserve = kandidaten_pruefer(native_key, kandidaten_fn=lambda: zen, melder=stumm, **wahl) if zen else []
+    return normal + [k for k in reserve if (k["cli"], k["model"]) not in da]
+
+
+def _familien_ticket(args):
+    nr = getattr(args, "audit_ticket", None)
+    if nr is not None:
+        return str(nr)
+    # Ausdruecklich genannte Kennungen vor den aus dem Ordner abgeleiteten.
+    for wert in (*getattr(args, "_kennung_genannt", ()),
+                 getattr(args, "welle_id", None), getattr(args, "set_id", None)):
+        treffer = re.fullmatch(r"ticket-([0-9]+)", str(wert))
+        if treffer:
+            return treffer.group(1)
+    return None
+
+
+def _familien_hinweis_text(nr):
+    ende = 'familien=aus --wortlaut "<Hans\' Wortlaut>" --fundort Chat'
+    return ("[gegencheck] Prüfermangel: Mit Halte-Tafel familien=aus dürfte dieselbe Familie "
+            "prüfen. Umstellen kann nur Hans.\n"
+            "  nur dieses Ticket: python scripts/halte_tafel.py setzen --ticket %s %s\n"
+            "  für alle:          python scripts/halte_tafel.py setzen %s" % (nr or "<nr>", ende, ende))
+
+
+def familien_frei(args):
+    """True bei `familien=aus`, sonst einmal je Lauf der Hinweis. Nur bei Mangel
+    rufen: die Tafel wird hoechstens einmal je Lauf gelesen (Cache an `args`)."""
+    nr = _familien_ticket(args)
+    if getattr(args, "_familien_stellung", None) is None:
+        import halte_tafel                                    # noqa: PLC0415
+        stellung, herkunft, meldungen = halte_tafel.familien_stellung(nr)
+        for meldung in meldungen:
+            sys.stderr.write("[gegencheck] Halte-Tafel: %s\n" % meldung)
+        args._familien_stellung = (stellung, herkunft)
+    if args._familien_stellung[0] == "aus":
+        return True
+    if getattr(args, "_familien_hinweis", None) is None:
+        args._familien_hinweis = _familien_hinweis_text(nr)
+        sys.stderr.write(args._familien_hinweis + "\n")
+    return False
+
+
+def _audit_ohne_fremde(args, pairing):
+    """Der Audit-Vertrag verlangt einen anderen Hersteller als den Bauer."""
+    if getattr(args, "pruef_art", None) != "audit":
+        return False
+    bau = bau_familie(getattr(args, "bau_modell", None))[0]
+    return bau is not None and not any(familie(m) not in (None, bau) for _c, m in pairing)
+
+
+def _ausgefallen(finding):
+    return (_ist_ersetzbar(finding)[0] or finding.get("adapter_exit") != 0
+            or finding.get("returncode") != 0)
+
+
 def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                    rotation_pfad=None, melder=None, sortier_fn=None,
                    bau_modell=None, reserve_fn=None, karte_fn=None,
@@ -1277,6 +1419,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
                    % fehler)
     if not roh:
         return [], "ausfall-registry", []
+    if statistik is not None:
+        statistik["roh"] = roh  # #6085: Zugangsliste fuer die Auffuellung bei Mangel
 
     # --- Schritt 2: Auswahl UND Vermerk unter EINEM Schloss (S5.3b) ---------
     # E3: EIN Leser-Aufruf je Auswahl, VOR dem ersten zieh() — nie unter dem
@@ -1291,6 +1435,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     quelle_container = [roh]
     if statistik is None:
         statistik = {}
+    statistik["kontingent_stand"] = stand  # #6085: die Auffuellung liest nicht neu
     faehigkeit_meldungen = set()
 
     def auswahl_melder(text):
@@ -1428,6 +1573,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
             melder("[gegencheck] HINWEIS: Kontingent ist der Grund — leere "
                    "Konten uebersprungen, frei ab %s; die Zen-Notfall-Reserve "
                    "wird nicht gezogen." % kontingent_bis)
+            statistik["zen_uebersprungen"] = True
             return pairing, quelle, reserve
         # E3 (SYS-MODELLWAHL-01): der Normal-Topf hat GEANTWORTET (`roh` ist nicht
         # leer — ein toter Registry-Read ist oben bereits fail-closed abgefangen und
@@ -4276,7 +4422,7 @@ def _iso_kurz(stempel):
 
 def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, args,
                   melder=None, rohtext_ungekuerzt=False, ausgeschlossen=None,
-                  bilanz_out=None):
+                  bilanz_out=None, familien_fn=None):
     """(findings, verworfen, historie) — Ausgefallene Pruefer ersetzen.
 
     `findings` kommt AKTUALISIERT zurueck: an der Stelle eines ersetzten Pruefers
@@ -4289,6 +4435,9 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
 
     `ausgeschlossen` sind die statischen Ausschluesse der Auswahl. `bilanz_out`
     wird nur bei erschoepfter Ersatz-Kette gefuellt, nie bei erfolgreichem Ersatz.
+
+    `familien_fn(platz, findings, verworfen, konto_gesperrt)` (#6085) wird erst
+    gefragt, wenn die Reserve keinen Kandidaten mehr hat; Kandidat oder None.
     """
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
     findings = list(findings)
@@ -4319,13 +4468,13 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         melder("[gegencheck] HINWEIS: %s — der Ausfall (%s/%s) bleibt stehen."
                % (zweite_familie_text(eintraege), alt["cli"], alt["model"]))
 
-    if not reserve:
+    if not reserve and familien_fn is None:
         offen = [f for f in findings if _ist_ersetzbar(f)[0]]
         if offen:
             mangel(offen[0], [])
         return findings, verworfen, historie
 
-    frei = list(reserve)
+    frei = list(reserve or [])
     benutzt = {(c, m) for c, m in pairing}
     versuche = {idx: 0 for idx in range(len(findings))}
     runde_nr = 0
@@ -4455,6 +4604,8 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
                        % k.get("konto"))
             break
         frei = uebersprungen + frei
+        if kandidat is None and familien_fn is not None:
+            kandidat = familien_fn(idx, findings, verworfen, konto_gesperrt)
         if kandidat is None:
             mangel(alt, list(ausschluss_gruende.values()))
             return findings, verworfen, historie
@@ -4958,7 +5109,8 @@ def _audit_start(args, pruefung_id, pairing):
     bau, ticket, docs, grund = _audit_pflichtangaben(args)
     if grund is not None:
         raise pruef_zeilen.PruefZeilenFehler(grund)
-    if not any(familie(m) is not None and familie(m) != bau for _, m in pairing):
+    if (not getattr(args, "_familien_frei", False)
+            and not any(familie(m) is not None and familie(m) != bau for _, m in pairing)):
         raise pruef_zeilen.PruefZeilenFehler(
             "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen")
     repo = Path(getattr(args, "audit_workspace_root", None) or Path.cwd()).resolve()
@@ -5183,6 +5335,18 @@ def cmd_check(args, register=None):
     # #5420: sofort sichern, `statistik` wird spaeter neu belegt. Leer, wenn
     # keine Wahl stattfand (Registry-Ausfall).
     plaetze = statistik.get("plaetze", {})
+    zugaenge = statistik.get("roh", [])
+    # Gesetzt, sobald `zugaenge` nicht leer ist: derselbe Stand wie bei der Wahl.
+    stand = statistik.get("kontingent_stand")
+    zen_ziehen = not statistik.get("zen_uebersprungen")
+
+    def _kandidaten_ohne_bau():
+        return familien_kandidaten(
+            key, zugaenge, zen_reserve=zen_ziehen, kontingent=stand,
+            rotation_pfad=getattr(args, "_rotation_pfad", None),
+            karte_fn=karte_quelle, freigabe=freigabe, cli_filter=cli_filter,
+            pruef_art=getattr(args, "pruef_art", None),
+            freigabe_fn=getattr(args, "_freigabe_fn", None))
 
     # --- W3/S3.2: Eingangspruefung gegen die echte Zugangsliste -------------
     #
@@ -5195,14 +5359,22 @@ def cmd_check(args, register=None):
     # Vom Aufrufer GESETZTE Namen (--pruefer-override) werden hart geprueft. Die
     # dynamisch gezogenen Namen werden ebenfalls gemeldet, aber ein Ausfall der
     # Namenspruefung ersetzt nicht die darunterliegende Registry-Policy.
-    _gesetzt = set((pruefer_override or {}).keys())
+    # #6085: gesetzte Pruefer je Platz unter dem Startnamen. `pairing` rueckt bei
+    # unbesetzten Plaetzen zusammen, sein Index ist dann nicht der Platz.
+    gesetzt = {}
     try:
         import model_registry                                 # noqa: PLC0415
-        for _idx, (_cli, _model) in enumerate(pairing):
+        gesetzt = {p: (c, model_registry.startname(m))
+                   for p, (c, m) in (pruefer_override or {}).items()}
+        zu_pruefen = []
+        if pairing_quelle != "ausfall-registry":
+            zu_pruefen = [(True, p) for p in gesetzt.values()]
+        zu_pruefen += [(False, p) for p in pairing if p not in gesetzt.values()]
+        for _hart, (_cli, _model) in zu_pruefen:
             _ok, _meldung = model_registry.pruefe_modellname(_cli, _model)
             if _ok:
                 continue
-            if _idx in _gesetzt:
+            if _hart:
                 # EX_RUN_ERROR, kein neuer Exit-Code: der Vertrag
                 # 0=GO/1=Lauf-Fehler/2=NO-GO/3=Secret/4=unparsbar
                 # (WFB-AUDIT-02) bleibt unberuehrt — genau wie bei der
@@ -5223,6 +5395,28 @@ def cmd_check(args, register=None):
                                      pruef_art=getattr(args, "pruef_art", None),
                                      pruef_stufe=getattr(args, "pruef_stufe", None),
                                      freigabe_fn=getattr(args, "_freigabe_fn", None))
+    # #6085: Mangel an Vielfalt? Nur wenn die Auffuellung ein volles Paar ergibt,
+    # wird die Halte-Tafel gelesen (`aus` -> benutzen, `an` -> Hinweis).
+    if not ok or _audit_ohne_fremde(args, pairing):
+        kand = _kandidaten_ohne_bau()
+        neu = fuelle_familien(
+            key, gesetzt,
+            pruefer_zahl(getattr(args, "pruef_art", None), getattr(args, "pruef_stufe", None)),
+            kand, karte, bau_modell=getattr(args, "bau_modell", None),
+            pruef_art=getattr(args, "pruef_art", None))
+        if (all(neu) and assert_pairing_fremd(
+                key, neu, karte_fn=karte_quelle, freigabe=freigabe,
+                pruef_art=getattr(args, "pruef_art", None),
+                pruef_stufe=getattr(args, "pruef_stufe", None),
+                freigabe_fn=getattr(args, "_freigabe_fn", None), familien_frei=True)[0]
+                and familien_frei(args)):
+            pairing, ok, args._familien_frei = neu, True, True
+            for k in kand:
+                plaetze.setdefault((k["cli"], k["model"]), (k["cli"], k.get("platz", k["model"])))
+    # #6085: `an` und nur Bau-Familie im Audit: derselbe Bericht wie die Paar-Sperre,
+    # damit der Hinweis maschinenlesbar ankommt (sonst braeche `_audit_start` ohne ab).
+    if ok and getattr(args, "_familien_hinweis", None) and _audit_ohne_fremde(args, pairing):
+        ok, grund = False, "Audit: kein anderer Hersteller als der Bauer; Pruefer-Override setzen"
     if not ok:
         keine_zweite_familie = _ausschluss_eintraege(statistik.get("ausgeschlossen", []))
         grund += "; " + zweite_familie_text(keine_zweite_familie)
@@ -5237,6 +5431,8 @@ def cmd_check(args, register=None):
             sperr_bericht["nicht_pruefbar"] = "kontingent"
             sperr_bericht["kontingent_bis"] = kontingent_bis
             grund += "; nicht pruefbar: Kontingent (frei ab %s)" % kontingent_bis
+        if getattr(args, "_familien_hinweis", None):
+            sperr_bericht["familien_hinweis"] = args._familien_hinweis
         print(json.dumps(sperr_bericht, ensure_ascii=True))
         sys.stderr.write("FEHLER (Paar-/Freigabe-Sperre): %s\n" % grund)
         return EX_RUN_ERROR
@@ -5247,6 +5443,26 @@ def cmd_check(args, register=None):
     except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError) as exc:
         sys.stderr.write("FEHLER (Audit-Vertrag): %s\n" % exc)
         return EX_RUN_ERROR
+
+    def _familien_ersatz(idx, findings, verworfen, konto_gesperrt):
+        gesperrt = {_basis(karte, f["cli"], f["model"])
+                    for f in verworfen + findings if _ausgefallen(f)}
+        kand = [k for k in _kandidaten_ohne_bau() if k.get("konto") not in konto_gesperrt]
+        neu = fuelle_familien(
+            key, {j: (f["cli"], f["model"]) for j, f in enumerate(findings) if j != idx},
+            len(findings), kand, karte, bau_modell=getattr(args, "bau_modell", None),
+            pruef_art=getattr(args, "pruef_art", None), gesperrt=gesperrt)[idx]
+        if neu is None:
+            return None
+        paare = [(f["cli"], f["model"]) for f in findings]
+        paare[idx] = neu
+        # Eine echte fremde Familie braucht weder Tafel noch Hinweis.
+        if familien_arten(key, paare, karte, bau_modell=getattr(args, "bau_modell", None),
+                          pruef_art=getattr(args, "pruef_art", None)):
+            if not familien_frei(args):
+                return None
+            args._familien_frei = True
+        return {"cli": neu[0], "model": neu[1], "familie": familie(neu[1])}
 
     # --- A3.3: Effort pro Slot (Default = globaler --effort wie heute) ------
     try:
@@ -5694,7 +5910,7 @@ def cmd_check(args, register=None):
             key, pairing, efforts, findings, reserve, _runde, args,
             rohtext_ungekuerzt=_roh_voll,
             ausgeschlossen=statistik.get("ausgeschlossen", []),
-            bilanz_out=keine_zweite_familie)
+            bilanz_out=keine_zweite_familie, familien_fn=_familien_ersatz)
     except pruef_zeilen.PruefZeilenFehler as exc:
         sys.stderr.write("FEHLER (Audit-Inventar): %s\n" % exc)
         return EX_RUN_ERROR
@@ -5883,6 +6099,15 @@ def cmd_check(args, register=None):
                 q["fund_ids"] for q in report["audit_inventar"]["quellen"].values()))
     if keine_zweite_familie:
         report["keine_zweite_familie"] = keine_zweite_familie
+    if getattr(args, "_familien_frei", False):
+        arten = familien_arten(key, [(f["cli"], f["model"]) for f in findings], karte,
+                               bau_modell=getattr(args, "bau_modell", None),
+                               pruef_art=getattr(args, "pruef_art", None))
+        if arten:
+            report["familien_gelockert"] = {"plaetze": arten,
+                                            "herkunft": args._familien_stellung[1]}
+    if getattr(args, "_familien_hinweis", None):
+        report["familien_hinweis"] = args._familien_hinweis
     # #3839 E10b: Kontingent-Mangel maschinenlesbar vom echten Fehler trennen —
     # nur wenn JEDER gescheiterte Pruefer ein Konto-Kontingent-Ausfall ist und die
     # Ersatz-Kette ihn nicht heilen konnte. Exit-Code bleibt unveraendert.
@@ -5953,6 +6178,11 @@ def cmd_check(args, register=None):
                 % "; ".join(report["konstruktionsfehler"]["gruende"]))
     if runden_buch is not None and runden_buch.eintrag["hans_go"].strip():
         _befund("[PRUEFRUNDE] Hans-Go: %s\n" % runden_buch.eintrag["hans_go"])
+    if "familien_gelockert" in report:
+        _befund("Gleiche Familie (familien=aus, %s): %s\n" % (
+            report["familien_gelockert"]["herkunft"],
+            "; ".join("Platz %(platz)s %(modell)s: %(art)s" % p
+                      for p in report["familien_gelockert"]["plaetze"])))
     for f in findings:
         who = "%s/%s" % (f["cli"], f["model"])
         if f["adapter_exit"] != 0:
@@ -6287,6 +6517,7 @@ def main(argv=None):
                              "wird repariert.")
     args = parser.parse_args(argv)
     _bau_modell_umschreiben(args)  # #5420: vor den Audit-Pflichtangaben
+    args._kennung_genannt = (args.welle_id, args.set_id)  # #6085: vor dem Ableiten
     # F2a (W-LANGSTACK-SETID-AUTO): fehlt --set-id, aus dem Worktree-Pfad ableiten;
     # explizit gesetzter Wert gewinnt. Fail-open (bei None bleibt der sichtbare
     # Platzhalter `unbekannt`). Setzt KEINEN Absturz-Merker (gegencheck hat keinen).

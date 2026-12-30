@@ -1,6 +1,6 @@
 ---
 name: Prüfer-Familie — Router-Familie ist egal, Selbstprüfung vermeiden
-description: "Prüfer nach Prüf-Stufe: mittel/schwer zwei Familien, leicht einer (im Plan-Gegencheck andere Familie als der Autor); Selbstprüfung nie, Router-Familie egal."
+description: "Prüfer nach Prüf-Stufe: mittel/schwer zwei Familien, leicht einer (im Plan-Gegencheck andere Familie als der Autor); Selbstprüfung nur bei `familien=aus` und Mangel, Router-Familie egal."
 lagen:
   - Bei Modell-, Runner- und Prüfer-Wahl
 bindung: P2
@@ -9,7 +9,7 @@ maschinell geprüft: ""
 
 # Prüfer-Familie — Router-Familie ist egal
 
-**Regel:** Zwei freigegebene Prüfer-Modelle aus zwei verschiedenen Familien (bei Prüf-Stufe leicht ein Prüfer, `regel_pruef_stufe`). Die Familie des Routers ist egal; ausgeschlossen ist nur das Modell, das die Arbeit gebaut oder geplant hat (Selbstprüfung). Ausnahme: Im Plan-Gegencheck bei Prüf-Stufe leicht gilt ein Prüfer aus einer anderen Familie als der Autor (Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“, `regel_pruef_stufe` Tabelle „Tor“).
+**Regel:** Zwei freigegebene Prüfer-Modelle aus zwei verschiedenen Familien (bei Prüf-Stufe leicht ein Prüfer, `regel_pruef_stufe`). Die Familie des Routers ist egal; ausgeschlossen ist nur das Modell, das die Arbeit gebaut oder geplant hat (Selbstprüfung). Ausnahme: Im Plan-Gegencheck bei Prüf-Stufe leicht gilt ein Prüfer aus einer anderen Familie als der Autor (Kern `AGENTS.md` §„Plan-Gegencheck statt Solo-Plan“, `regel_pruef_stufe` Tabelle „Tor“). Ausnahme: Halte-Tafel `familien=aus` bei Mangel (`regel_pruef_stufe`).
 
 **Why:** Der Kern (`AGENTS.md` P0 Plan-Gegencheck) verlangt Prüfer nach Prüf-Stufe: bei mittel und schwer zwei aus zwei Hersteller-Familien, im Plan-Gegencheck bei leicht einen aus anderer Familie als der Autor — nicht fremd zum Router. `scripts/gegencheck.py:628` (`assert_pairing_fremd`) prüft Paargröße, Freigabe und verschiedene Familien; die Router-Familie ist keine Ausschlussbedingung.
 

@@ -35,9 +35,9 @@
 - Fehler und Blocker nie verschweigen.
 ### Plan-Gegencheck statt Solo-Plan
 - **Plan-Gegencheck statt Solo-Plan bei substanzieller Plan-Arbeit** (auch wenn eine „Analyse“ faktisch zur Architektur-Entscheidung wird): **Kontra-Prüfung** (`kontra.py`: muss das gebaut werden?) → **Treue-Prüfung** (`kontra.py treue`)
-  → **Plan-Gegencheck** (`gegencheck.py --pruef-art plan`: ab W3 leicht ein Prüfer (andere Familie als der Autor), mittel/schwer zwei Familien; vor Sichtbarmachung, Vorlage oder Anwendung);
+  → **Plan-Gegencheck** (`gegencheck.py --pruef-art plan`: leicht ein Prüfer (fremde Familie), sonst zwei Familien; `familien=aus`: notfalls gleiche; vor Sichtbarmachung, Vorlage oder Anwendung);
   aktive Wege-Suche, bei konkurrierenden Wegen Praxistest.
-- Kontra und Treue sind Beweislast, kein Tor; gelesen werden die Einzel-Urteile, nicht der Exit-Code. Prüferzahl und Einwand-Schwelle folgen ab W3 der Prüf-Stufe (`regel_pruef_stufe`); feste Halte lesen sie nie. Ein geprüfter Arbeitsplan wird nur sichtbar gemacht, bei Regel-Drafts gilt die Stellung von h4.
+- Kontra und Treue sind Beweislast, kein Tor; gelesen werden die Einzel-Urteile, nicht der Exit-Code. Prüferzahl und Einwand-Schwelle folgen der Prüf-Stufe (`regel_pruef_stufe`); feste Halte lesen sie nie. Ein geprüfter Arbeitsplan wird nur sichtbar gemacht, bei Regel-Drafts gilt die Stellung von h4.
 - **Vor Anwendung das Detail-Doc öffnen — diese Kurzfassung ist nicht vollständig:** `regel_plan_gegencheck_ablauf` → Phase PLAN-GEGENCHECK; Prüfspur: `regel_plan_doc_ablage_namen_schichten`, `## Prüfspur am Ticket`.
 ### Fremdlösung vor Eigenbau
 - **Fremdlösung vor Eigenbau.** Neue *Fähigkeit*: Plan: Suchbegriffe, je Kandidat eine Zeile (Quelle, Vergleichslauf mit Fundort); kein Bau, kein Ausschluss ohne Lauf, harten Fakt mit Quelle oder Hans' Wort (vier Wege); Aufwand nie ein Grund. Eigenbau-Urteil: Router, sichtbar; Hans' Einspruch gilt sofort. Detail: `regel_fremdloesung_vor_eigenbau` → `WFB-FVE-01`.
