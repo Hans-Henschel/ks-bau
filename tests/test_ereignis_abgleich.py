@@ -92,7 +92,12 @@ def test_ereignis_verweis_nur_wenn_gueltig(modus, zustand):
     """Hans ist hier. wörtlich: anderer Satz.""", """Hans' Wort sollte gelten: keine Zuschreibung."""])
 def test_blosse_erwaehnung_bleibt_frei(text):
     """Absicherung: Jede Nennung statt Zuschreibung erzeugt Fehlalarme."""
-    assert not e.etiketten_pruefen(text)
+    # V7: Auftrag Nachbesserung 2: Einrueckung allein ist kein Code.
+    # Fall bleibt erhalten und prueft nun den ausdruecklich geforderten Hinweis.
+    if text.startswith('    '):
+        assert e.etiketten_pruefen(text)[0]['fehlend'] == 'beides'
+    else:
+        assert not e.etiketten_pruefen(text)
 
 
 @pytest.mark.parametrize('etikett', ["""Hans' Wort:""", """## Hans’ Worte""", """Probe (Hans-Wort)""",
@@ -164,7 +169,7 @@ def kind(tmp_path, monkeypatch):
         datei = ordner / 'Auftrag.md'
         text = datei.read_text(encoding='utf-8')
         start = text.index('## Ziel') + len('## Ziel')
-        ende = text.index('## Kontext', start)
+        ende = text.index('(Ticket #2700', start)
         datei.write_text(text[:start] + '\n' + ziel + '\n\n' + text[ende:], encoding='utf-8')
         return ot.sitzung_vorbereiten(w, sitzung='probe', nr='2700', titel='Probe', ordner=ordner,
             zweig=w.zweig, issue={**w.issue, 'body': body}, projekt=None, rolle='ticket', rolle_angegeben=False,
@@ -212,8 +217,13 @@ def test_kind_start_pruefung_faellt_aus_laut_ohne_halt(kind, monkeypatch, fehler
     monkeypatch.setattr(e, 'ereignisse_lesen' if fehler == 'netz' else 'etiketten_pruefen', kaputt, raising=False)
     stand, warnungen, bereit = starten("""Hans' Wort: Probe Ereignis E1""")
     assert bereit and ('marke', '2700') in w.log and ('board',) in w.log
-    assert any('Etikett-Prüfung nicht gelaufen: Probe-' in z for z in warnungen)
-    assert 'Etiketten ohne Beleg' not in stand
+    # V7: Nachschlagfehler ist laut Auftrag lokaler Fund, kein Totalausfall.
+    if fehler == 'netz':
+        assert any('Verweis nicht prüfbar: Probe-Netz' in z for z in warnungen)
+        assert 'Etiketten ohne Beleg: 1' in stand
+    else:
+        assert any('Etikett-Prüfung nicht gelaufen: Probe-' in z for z in warnungen)
+        assert 'Etiketten ohne Beleg' not in stand
 
 
 @pytest.mark.parametrize('anzahl,zusatz,erwartet', [
@@ -269,3 +279,167 @@ def test_einfache_anfuehrungszeichen_sind_ein_zitat(monkeypatch, capsys, zitat, 
     funde = json.loads(ausgabe.out)
     assert [f['fehlend'] for f in funde] == (['Zitat'] if beanstandet else [])
     assert not ausgabe.err
+
+
+@pytest.mark.parametrize('modus', ['feld', 'fliesstext'])
+def test_verweis_am_satzende_zaehlt(monkeypatch, capsys, welt, modus):
+    """RED: E1. wird vor dem Nachschlag verworfen, auch bei anhaengen."""
+    ev = event()
+    if modus == 'feld':
+        welt.kommentare.append(kommentar(e.ereignis_bauen(1, '2026-12-25',
+            'Auftrag mit Deutung', {k: v for k, v in ev['felder'].items() if k != 'Fingerabdruck'})))
+        a = argv()
+        a[a.index('--lesart') + 1] = """Hans' Wort: Probe E1."""
+        assert e.main(a + ['--trocken']) == 0
+        assert 'ohne Beleg' not in capsys.readouterr().err
+    else:
+        monkeypatch.setattr(e, '_api', lambda args: {'body': """Hans' Wort: Probe Ereignis E1."""})
+        monkeypatch.setattr(e, 'ereignisse_lesen', lambda nr: [ev])
+        monkeypatch.setattr(e, 'vorfahren_lesen', lambda nr: [])
+        assert e.main(['etikett', '7', '--json']) == 0
+        assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize('text,fehlend', [
+    ("""Monitor 27" breit.\n\nHans' Wort: Probe "Zitat" issuecomment-701""", []),
+    ("""Taste ` druecken.\n\nHans' Wunsch: Probe\n\nnoch ` hier""", ['beides']),
+    ("""- Punkt\n    - Hans' Wunsch: Probe""", ['beides']),
+    ("""> Hans' Wunsch: Probe\n> weiter issuecomment-701""", ['Zitat']),
+])
+def test_zeichen_wirken_nicht_ueber_absatzgrenzen(monkeypatch, capsys, text, fehlend):
+    """RED: fremde Quotes/Ticks, Einrueckung und eigener Zitatblock verfaelschen Funde."""
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    assert [f['fehlend'] for f in json.loads(capsys.readouterr().out)] == fehlend
+
+
+def test_viele_ticket_verweise_nach_etikett_enden():
+    """RED: 40 Ticket-Verweise ohne Doppelpunkt lassen den CLI-Aufruf haengen."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    # H6: 5 s nur als Haenger-Schutz des isolierten Regressionsfalls (Auftrag:
+    # gemessen exponentiell); keine Produkt-Zeitgrenze, kein Enkelprozess.
+    code = """import sys; sys.path.insert(0, 'scripts'); import ereignis as e
+import json
+e._api = lambda args: {'body': "Hans' Wort " + 'Ticket #5 ' * 40}
+assert e.main(['etikett', '7', '--json']) == 0
+"""
+    result = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == []
+
+
+def _echter_kind_start(tmp_path, monkeypatch, body, aendern=None):
+    from types import SimpleNamespace
+    w = FakeAuf(tmp_path, monkeypatch)
+    ordner = w.basis_dir / '2700'
+    ordner.mkdir(parents=True)
+    issue = {**w.issue, 'body': body}
+    w.legacy._auftrag_schreiben(ordner, issue, SimpleNamespace(worktrees_dir=None, rolle='ticket'))
+    if aendern is not None:
+        datei = ordner / 'Auftrag.md'
+        datei.write_text(aendern(datei.read_text(encoding='utf-8')), encoding='utf-8')
+    stand, warnungen, bereit = ot.sitzung_vorbereiten(
+        w, sitzung='probe', nr='2700', titel='Probe', ordner=ordner,
+        zweig=w.zweig, issue=issue, projekt=None, rolle='ticket', rolle_angegeben=False,
+        werkzeug='pi', eltern=None, angelegt=False, wiederholung='Probe', starter_behalten=True)
+    assert bereit and ('marke', '2700') in w.log and ('board',) in w.log
+    return stand, warnungen
+
+
+@pytest.mark.parametrize('body,anzahl', [
+    ("""Hans' Wort, 2026-12-25: Probe""", 1),
+    ("""Hans' Wort 2026-12-25: Probe""", 1),
+    ("""Hans' Wort: Probe\n\n## Kontext\n„Zitat“ issuecomment-701""", 0),
+])
+def test_kind_start_prueft_ziel_ohne_erzeugten_rahmen(tmp_path, monkeypatch, body, anzahl):
+    """RED: Fusszeile erzeugt Doppelmeldung, eigener Kontext schneidet Zitat ab."""
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, body)
+    funde = [z for z in warnungen if 'Etikett' in z]
+    assert len(funde) == anzahl
+    assert all('Ticket #2700,' in z and '(beides)' in z for z in funde)
+    assert ('Etiketten ohne Beleg: 1' in stand) == bool(anzahl)
+
+
+@pytest.mark.parametrize('lang', [False, True])
+def test_kind_start_meldet_von_hand_geaendertes_ziel(tmp_path, monkeypatch, lang):
+    """RED: gleiches gekuerztes Suffix verschluckt anders formulierte Ziel-Zeile."""
+    body = """Bot darf A """ + ('x' * 220 if lang else '') + """ (Hans' Wort)"""
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, body,
+        lambda text: text.replace('Bot darf A', 'Bot darf B', 1))
+    funde = [z for z in warnungen if 'Etikett' in z]
+    assert len(funde) == 2 and 'Etiketten ohne Beleg: 2' in stand
+    if lang:
+        assert funde[0].split('(beides): ', 1)[1] == funde[1].split('(beides): ', 1)[1]
+    else:
+        assert 'Bot darf A' in funde[0] and 'Bot darf B' in funde[1]
+    assert all("""Hans' Wort""" in z for z in funde)
+
+
+@pytest.mark.parametrize('defekt', ['ziel', 'verweis'])
+def test_kind_start_behaelt_ticket_funde_bei_kaputter_auftrag(tmp_path, monkeypatch, defekt):
+    """RED: defektes Auftragsziel wirft bereits lesbare Ticket-Hinweise weg."""
+    def kaputt(text):
+        return text.replace('## Ziel\n', '## Kaputt\n', 1) if defekt == 'ziel' else text.replace('(Ticket #2700', '(Kaputt #2700')
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, """Hans' Wort: Probe""", kaputt)
+    assert any('Ticket #2700,' in z and '(beides)' in z for z in warnungen)
+    assert any('Auftrag.md Ziel' in z and 'nicht gelaufen:' in z for z in warnungen)
+    assert 'Etiketten ohne Beleg: 1' in stand
+
+
+@pytest.mark.parametrize('weg', ['etikett', 'anhaengen'])
+@pytest.mark.parametrize('treffer', ['eigen', 'eltern', 'fehler', 'ungueltig'])
+def test_nachschlag_eigenes_ticket_zuerst_dann_vorfahren(monkeypatch, capsys, welt, weg, treffer):
+    """RED: eigener Treffer liest Vorfahren, anhaengen kennt Eltern nicht; Teilfehler verliert Funde."""
+    ev = event()
+    if treffer == 'ungueltig':
+        ev['gueltig'] = False
+    calls = []
+    original_lesen = e.ereignisse_lesen
+    if weg == 'anhaengen' and treffer in ('eigen', 'ungueltig'):
+        welt.kommentare.append(kommentar(e.ereignis_bauen(1, '2026-12-25',
+            'Auftrag mit Deutung', {k: v for k, v in event()['felder'].items() if k != 'Fingerabdruck'})))
+
+    def lesen(nr, kommentare=None):
+        calls.append(('lesen', int(nr)))
+        if kommentare is not None:
+            bestand = original_lesen(nr, kommentare)
+            if treffer == 'ungueltig':
+                bestand[0]['gueltig'] = False
+            return bestand
+        return [ev] if (int(nr) == 7 and treffer in ('eigen', 'ungueltig')) or int(nr) == 3 else []
+
+    def eltern(nr):
+        calls.append(('eltern', int(nr)))
+        if treffer == 'fehler':
+            raise e.UmgebungFehler('Probe-Vorfahren')
+        assert treffer not in ('eigen', 'ungueltig'), 'Eigener Treffer muss reichen'
+        return [3, 2]
+
+    monkeypatch.setattr(e, 'ereignisse_lesen', lesen)
+    monkeypatch.setattr(e, 'vorfahren_lesen', eltern)
+    text = """Hans' Wunsch: Ohne Beleg\n\nZwischenabsatz.\n\nHans' Wort: Probe """ + ('Ereignis E1' if weg == 'etikett' else 'E1')
+    if weg == 'etikett':
+        monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+        assert e.main(['etikett', '7', '--json']) == int(treffer == 'fehler')
+        funde = json.loads(capsys.readouterr().out)
+        assert len(funde) == (2 if treffer in ('fehler', 'ungueltig') else 1)
+        assert funde[0]['fehlend'] == 'beides'
+        if treffer == 'fehler':
+            assert funde[1]['fehlend'] == 'Verweis nicht prüfbar: Probe-Vorfahren'
+    else:
+        a = argv()
+        a[a.index('--lesart') + 1] = text.splitlines()[-1]
+        assert e.main(a) == 0
+        output = capsys.readouterr()
+        assert welt.schreibungen == 1
+        assert ('Verweis nicht prüfbar: Probe-Vorfahren' in output.err) == (treffer == 'fehler')
+        assert ('ungültiger Verweis' in output.err) == (treffer == 'ungueltig')
+        if treffer in ('eigen', 'eltern'):
+            assert 'ohne Beleg' not in output.err
+    assert calls[:1] == [('lesen', 7)]
+    assert calls.count(('lesen', 7)) == (2 if weg == 'anhaengen' else 1)
+    assert ('lesen', 2) not in calls
+    assert (('lesen', 3) in calls) == (treffer == 'eltern')

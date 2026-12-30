@@ -8,6 +8,7 @@ Kein Modell, Dienst oder eigener Chat-Speicher. Lesen hat niemals externe Schrei
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -661,22 +662,46 @@ _ETIKETT = re.compile(
     r"(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?)|wörtlich(?:e[rnms]?)?)\b",
     re.IGNORECASE)
 _ANFUEHRUNG = re.compile(
-    r"""„[^“]+“|“[^”]+”|"[^"]+"|»[^«]+«|(?<!\w)'[^'\r\n]+'|‚[^‘\r\n]+‘""")
+    r"""„[^„“]+“|“[^“”]+”|"[^"]+"|»[^»«]+«|(?<!\w)'[^'\r\n]+'|‚[^‚‘\r\n]+‘""")
 _DATUM_TEXT = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})'
 _ORT_TEXT = r'(?:\bChat\b|\bTicket\b|(?<!\w)#[1-9]\d*\b|https?://[^\s<>]+/issues/[1-9]\d*\b)'
 _FUNDSTELLE = re.compile(
     r'\bissuecomment-[1-9]\d*\b|\b(?:orca:[^\s#~]+[#~]|claude:[^\s#]+#)[^\s<>]+', re.IGNORECASE)
+# Eindeutige Tokens, possessive Wiederholung: Ticket und #n sind getrennt.
 _NACH_ETIKETT = re.compile(
-    r'\s*(?:(?:\([^\n)]*\)|\[[^\n\]]*\]|(?:vom\s+|am\s+)?' + _DATUM_TEXT +
-    r'|(?:(?:im|in|aus)\s+)?(?:Chat|Ticket)(?:\s+#[1-9]\d*)?|#[1-9]\d*)\s*)*:', re.IGNORECASE)
+    r'[ \t]*+(?:(?:,[ \t]*+)?(?:\([^\n)]*+\)|\[[^\n\]]*+\]|(?:vom\s+|am\s+)?' + _DATUM_TEXT +
+    r'|(?:(?:im|in|aus)\s+)?(?:Chat|Ticket)\b|#[1-9]\d*+)[ \t]*+)*+:', re.IGNORECASE)
+_ABSATZ_TRENNER = re.compile(r'\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*')
+
+
+def _inline_code_maskieren(text):
+    """Paare gleicher Tick-Laenge einmal indizieren; nie ueber den Absatz."""
+    ticks = list(re.finditer(r'`+', text))
+    naechste, zuletzt = {}, {}
+    for i in range(len(ticks) - 1, -1, -1):
+        laenge = len(ticks[i][0])
+        if laenge in zuletzt:
+            naechste[i] = zuletzt[laenge]
+        zuletzt[laenge] = i
+    teile, pos, i = [], 0, 0
+    while i < len(ticks):
+        if i not in naechste:
+            i += 1
+            continue
+        j = naechste[i]
+        a, b = ticks[i].start(), ticks[j].end()
+        teile.extend((text[pos:a], re.sub(r'[^\r\n]', ' ', text[a:b])))
+        pos, i = b, j + 1
+    teile.append(text[pos:])
+    return ''.join(teile)
 
 
 def _ohne_code(text):
-    """Code maskieren, Positionen/Leerzeilen erhalten; auch offene Fences bleiben Code."""
+    """Nur Fences absatzuebergreifend; Einrueckung allein ist kein Code."""
     teile, fence = [], None
     for line in text.splitlines(keepends=True):
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)', line)
-        verdeckt = fence is not None or marker is not None or line.startswith(('    ', '\t'))
+        verdeckt = fence is not None or marker is not None
         if fence is not None:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1] and not marker[2].strip():
                 fence = None
@@ -684,8 +709,12 @@ def _ohne_code(text):
             fence = (marker[1][0], len(marker[1]))
         teile.append(re.sub(r'[^\r\n]', ' ', line) if verdeckt else line)
     text = ''.join(teile)
-    return re.sub(r'(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)',
-                  lambda m: re.sub(r'[^\r\n]', ' ', m[0]), text)
+    teile, pos = [], 0
+    for trennung in _ABSATZ_TRENNER.finditer(text):
+        teile.extend((_inline_code_maskieren(text[pos:trennung.start()]), trennung[0]))
+        pos = trennung.end()
+    teile.append(_inline_code_maskieren(text[pos:]))
+    return ''.join(teile)
 
 
 def _zuschreibung(text, match):
@@ -710,67 +739,110 @@ def _zuschreibung(text, match):
 
 
 def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
-    """Reiner KO-4a-Pruefer, ohne Ausgabe/exit; kein I/O ausser ueber nachschlagen(int).
+    """Formhinweise ohne Ausgabe/exit. Quotes/Code gelten nur innerhalb eines Absatzes.
 
-    Modi: feld = ganzer Text; fliesstext = Absatz plus genau naechster Absatz.
-    Rueckgabe je Hinweis: zeile/spalte (1-basiert), etikett, ausschnitt, fehlend.
-    Nachschlag: Ereignis-Leser-Dict oder None; nur bei sonst fehlendem Beleg gerufen.
-    Dies ist eine Formpruefung, kein Beweis, dass Hans das Zitat gesagt hat.
+    feld: Belege im ganzen Feld; fliesstext: Absatz plus genau naechster Absatz.
+    Nachschlagfehler betreffen nur das Etikett, nie die uebrigen Funde.
     """
     if modus not in ('feld', 'fliesstext'):
         raise ValueError('Etikett-Modus unbekannt: ' + modus)
     sichtbar = _ohne_code(text)
-    absatz_grenzen = [m.span() for m in re.finditer(r'\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*', text)]
-    anfaenge = [0] + [ende for _, ende in absatz_grenzen]
-    enden = [start for start, _ in absatz_grenzen] + [len(text)]
-    quotes = list(_ANFUEHRUNG.finditer(sichtbar))
-    funde = []
-    for match in _ETIKETT.finditer(sichtbar):
-        eigene_quotes = [q for q in quotes if q.start() <= match.start() and q.end() >= match.end()]
-        if any(q[0][1:-1].strip().casefold() == match[0].casefold() for q in eigene_quotes):
-            continue  # Nur der Begriff in Anfuehrung, keine Zuschreibung.
-        if not _zuschreibung(sichtbar, match):
-            continue
-        start, ende = 0, len(text)
-        if modus == 'fliesstext':
-            absatz = next(i for i, (a, b) in enumerate(zip(anfaenge, enden)) if a <= match.start() <= b)
-            start, ende = anfaenge[absatz], enden[min(absatz + 1, len(enden) - 1)]
-        einheit = sichtbar[start:ende]
-        zitat = any(start <= q.start() and q.end() <= ende and q[0][1:-1].strip()
-                    and q not in eigene_quotes for q in quotes)
-        if not zitat:
-            zitat = any(m[0].lstrip(' >\t').strip() and not (start + m.start() <= match.start() < start + m.end())
-                        for m in re.finditer(r'(?m)^[ \t]*>[^\n]*', einheit))
-        fundstelle = bool(_FUNDSTELLE.search(einheit) or
-                          (re.search(_DATUM_TEXT, einheit) and re.search(_ORT_TEXT, einheit, re.IGNORECASE)))
-        if zitat and fundstelle:
-            continue
-        muster = r'(?<![\w.])E([1-9]\d*)(?![\w.]|[/-]\w)'
-        if modus == 'fliesstext':
-            muster = r'\bEreignis\s+' + muster
-        refs = list(re.finditer(muster, einheit))
-        gueltiger_verweis = False
-        if nachschlagen is not None:
-            for ref in refs:
-                ev = nachschlagen(int(ref[1]))
-                if ev is None:
-                    continue
-                quelle = ev if ev['gueltig'] else ev['massgebliche_erstfassung']
-                if quelle is not None and not quelle['fehler'] and all(
-                        quelle['felder'][k].strip() for k in ('Hans (wörtlich)', 'Fundstelle')):
-                    gueltiger_verweis = True
-                    break
-        if gueltiger_verweis:
-            continue
-        fehlt = 'ungültiger Verweis' if refs else ('beides' if not zitat and not fundstelle else
-                                                  'Zitat' if not zitat else 'Fundstelle')
-        zeilenende = text.find('\n', match.end())
-        ausschnitt = text[match.start():len(text) if zeilenende < 0 else zeilenende].strip()
-        if len(ausschnitt) > ETIKETT_AUSSCHNITT_MAX:
-            ausschnitt = ausschnitt[:ETIKETT_AUSSCHNITT_MAX - 1] + '…'
-        funde.append({'zeile': text.count('\n', 0, match.start()) + 1,
-                      'spalte': match.start() - text.rfind('\n', 0, match.start()),
-                      'etikett': match[0], 'ausschnitt': ausschnitt, 'fehlend': fehlt})
+    grenzen = [m.span() for m in _ABSATZ_TRENNER.finditer(text)]
+    anfaenge = [0] + [b for _, b in grenzen]
+    enden = [a for a, _ in grenzen] + [len(text)]
+    muster = r'(?<![\w.])E([1-9]\d*)(?!\w|[./-]\w)'
+    if modus == 'fliesstext':
+        muster = r'\bEreignis\s+' + muster
+    daten = []
+    for a, b in zip(anfaenge, enden):
+        teil = sichtbar[a:b]
+        quotes = [q for q in _ANFUEHRUNG.finditer(teil) if q[0][1:-1].strip()]
+        # Ein ganzer zusammenhaengender >-Block ist eine Quelle, nicht jede Zeile.
+        bloecke = [m for m in re.finditer(r'(?m)^[ \t]*>[^\n]*(?:\n[ \t]*>[^\n]*)*', teil)
+                   if re.sub(r'(?m)^[ \t]*>', '', m[0]).strip()]
+        qstarts = [q.start() for q in quotes]
+        block_quotes = [bisect_right(qstarts, m.end() - 1) - bisect_right(qstarts, m.start() - 1)
+                        for m in bloecke]
+        daten.append({'text': teil, 'quotes': quotes, 'qstarts': qstarts,
+                      'bloecke': bloecke, 'bstarts': [m.start() for m in bloecke], 'block_quotes': block_quotes,
+                      'qzahl': len(quotes) + len(bloecke),
+                      'ort': bool(re.search(_ORT_TEXT, teil, re.IGNORECASE)),
+                      'datum': bool(re.search(_DATUM_TEXT, teil)),
+                      'fundstelle': bool(_FUNDSTELLE.search(teil)),
+                      'refs': [int(m[1]) for m in re.finditer(muster, teil)]})
+    # Feld-Summen nur einmal, nicht fuer jedes Etikett den Rest erneut durchsuchen.
+    feld_qzahl = sum(d['qzahl'] for d in daten)
+    feld_fundstelle = any(d['fundstelle'] for d in daten) or (
+        any(d['datum'] for d in daten) and any(d['ort'] for d in daten))
+    feld_refs = [n for d in daten for n in d['refs']] if modus == 'feld' else []
+    zeilen = [-1] + [m.start() for m in re.finditer('\n', text)] + [len(text)]
+    funde, ref_cache = [], {}
+    for i, d in enumerate(daten):
+        teil = d['text']
+        folge = daten[i:min(i + 2, len(daten))]
+        qzahl = feld_qzahl if modus == 'feld' else sum(f['qzahl'] for f in folge)
+        fundstelle = feld_fundstelle if modus == 'feld' else (
+            any(f['fundstelle'] for f in folge) or
+            (any(f['datum'] for f in folge) and any(f['ort'] for f in folge)))
+        refs = feld_refs if modus == 'feld' else [n for f in folge for n in f['refs']]
+        for match in _ETIKETT.finditer(teil):
+            qi = bisect_right(d['qstarts'], match.start()) - 1
+            eigene_quote = d['quotes'][qi] if qi >= 0 and d['quotes'][qi].end() >= match.end() else None
+            if eigene_quote is not None and eigene_quote[0][1:-1].strip().casefold() == match[0].casefold():
+                continue
+            if not _zuschreibung(teil, match):
+                continue
+            bi = bisect_right(d['bstarts'], match.start()) - 1
+            eigener_block = bi >= 0 and d['bloecke'][bi].end() >= match.end()
+            ausgeschlossen = int(eigene_quote is not None)
+            if eigener_block:
+                ausgeschlossen = 1 + d['block_quotes'][bi]
+                if eigene_quote is not None and eigene_quote.start() < d['bloecke'][bi].start():
+                    ausgeschlossen += 1
+            zitat = qzahl > ausgeschlossen
+            if zitat and fundstelle:
+                continue
+            gueltiger_verweis, fehler = False, []
+            if nachschlagen is not None:
+                for nummer in refs:
+                    if nummer not in ref_cache:
+                        try:
+                            ref_cache[nummer] = (nachschlagen(nummer), None)
+                        except (Exception, SystemExit) as exc:
+                            # Externe Zusatzpruefung: Teilbefunde behalten, Start nie sperren.
+                            try:
+                                grund = str(exc)
+                            except Exception:
+                                grund = type(exc).__name__
+                            ref_cache[nummer] = (None, ' '.join(grund.splitlines()))
+                    ev, grund = ref_cache[nummer]
+                    if grund is not None:
+                        fehler.append(grund)
+                        continue
+                    if ev is None:
+                        continue
+                    quelle = ev if ev['gueltig'] else ev['massgebliche_erstfassung']
+                    if quelle is not None and not quelle['fehler'] and all(
+                            quelle['felder'][k].strip() for k in ('Hans (wörtlich)', 'Fundstelle')):
+                        gueltiger_verweis = True
+                        break
+            if gueltiger_verweis:
+                continue
+            fehlt = ('Verweis nicht prüfbar: ' + '; '.join(dict.fromkeys(fehler)) if fehler else
+                     'ungültiger Verweis' if refs else
+                     'beides' if not zitat and not fundstelle else 'Zitat' if not zitat else 'Fundstelle')
+            pos = anfaenge[i] + match.start()
+            zeile = bisect_right(zeilen, pos - 1)
+            zeilentext = text[zeilen[zeile - 1] + 1:zeilen[zeile]].rstrip('\r')
+            ausschnitt = zeilentext.strip()
+            if len(ausschnitt) > ETIKETT_AUSSCHNITT_MAX:
+                # Fenster bleibt um das Etikett; beide abgeschnittenen Raender markieren.
+                etikett_pos = pos - zeilen[zeile - 1] - 1 - (len(zeilentext) - len(zeilentext.lstrip()))
+                start = max(0, etikett_pos + len(match[0]) - ETIKETT_AUSSCHNITT_MAX + 2)
+                ende = start + ETIKETT_AUSSCHNITT_MAX - int(start > 0) - 1
+                ausschnitt = ('…' if start else '') + ausschnitt[start:ende] + '…'
+            funde.append({'zeile': zeile, 'spalte': pos - zeilen[zeile - 1],
+                          'etikett': match[0], 'ausschnitt': ausschnitt, 'fehlend': fehlt})
     return funde
 
 
@@ -780,23 +852,35 @@ def etikett_hinweis(fund, ort):
             f'({fund["fehlend"]}): {fund["ausschnitt"]}')
 
 
-def ereignis_nachschlag(nr):
-    """Lazy/cache: ohne beduerftiges Etikett+Verweis KEIN GitHub-Abruf.
+def ereignis_nachschlag(nr, *, eigene_ereignisse=None):
+    """Eigenes Ticket zuerst, nur ohne Treffer die Vorfahren der Reihe nach.
 
-    Naechstes Ticket gewinnt bei gleichen Nummern; je Ticket alle Kommentare wie KO-2.
-    Fehler bleiben sichtbar beim Aufrufer, niemals als fehlendes Ereignis umdeuten.
+    eigene_ereignisse ist der schon gelesene Bestand, auch eine leere Liste.
+    Der erste Treffer gewinnt unabhaengig von seiner Gueltigkeit.
     """
-    bestand = None
+    bestand, geladen, eltern = {}, False, None
+    naechster = 0
+
+    def aufnehmen(events):
+        for ev in events:
+            if ev['nummer'] is not None:
+                bestand.setdefault(ev['nummer'], ev)
 
     def lesen(nummer):
-        nonlocal bestand
-        if bestand is None:
-            events = [ev for ticket in [nr, *vorfahren_lesen(int(nr))] for ev in ereignisse_lesen(ticket)]
-            bestand = {}
-            for ev in events:
-                if ev['nummer'] is not None:
-                    bestand.setdefault(ev['nummer'], ev)
-        return bestand.get(nummer)
+        nonlocal geladen, eltern, naechster
+        if not geladen:
+            aufnehmen(ereignisse_lesen(nr) if eigene_ereignisse is None else eigene_ereignisse)
+            geladen = True
+        if nummer in bestand:
+            return bestand[nummer]
+        if eltern is None:
+            eltern = vorfahren_lesen(int(nr))
+        while naechster < len(eltern):
+            aufnehmen(ereignisse_lesen(eltern[naechster]))
+            naechster += 1
+            if nummer in bestand:
+                return bestand[nummer]
+        return None
     return lesen
 
 
@@ -900,8 +984,8 @@ def _anhaengen(a):
     # Auch eine in der Bearbeitung verschwundene Nummer bleibt durch die Erstfassung reserviert.
     bestand = ereignisse_lesen(a.nr, comments)
     _warnungen([ev for ev in bestand if ev['unbestimmt']])
-    for fund in etiketten_pruefen(a.lesart, modus='feld', nachschlagen=lambda n: next(
-            (ev for ev in bestand if ev['nummer'] == n), None)):
+    for fund in etiketten_pruefen(a.lesart, modus='feld', nachschlagen=ereignis_nachschlag(
+            a.nr, eigene_ereignisse=bestand)):
         print(etikett_hinweis(fund, 'Lesart'), file=sys.stderr)
     nummern.extend(ev['nummer'] for ev in bestand if ev['nummer'] is not None)
     if a.ersetzt:
@@ -1013,7 +1097,7 @@ def main(argv=None):
                     print(etikett_hinweis(fund, f'Ticket #{a.nr}'))
             else:
                 print('keine Beanstandung')
-            return 0
+            return int(any(f['fehlend'].startswith('Verweis nicht prüfbar:') for f in funde))
         if a.befehl == 'anhaengen':
             return _anhaengen(a)
         if a.befehl == 'lesen':

@@ -8823,48 +8823,66 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         if beendet:
             alten = ", ".join(f"{a.get('orcaSessionId')} ({a.get('state')})" for a in beendet)
             stand += f", alte Sitzung {alten} beendet und geschlossen"
-        # KO-4a: Zusatzhinweis ist keine Start-Sperre, auch nicht bei Pruefer-Ausfall.
+        # KO-4a: Ticket zuerst; ein kaputtes Auftragsziel verliert keine Ticket-Funde.
+        hinweise = []
         try:
             import ereignis
+            from ticket_sitzung import _ziel_text
             body = issue['body']
             if body is None:  # GitHub erlaubt nullable body.
                 body = ''
             nachschlag = ereignis.ereignis_nachschlag(nr)
-            texte = [(f'Ticket #{nr}', body, 0)]
-            auftrag = datei.read_text(encoding='utf-8')
-            ziel_kopf = re.search(r'(?m)^## Ziel[ \t]*$', auftrag)
-            if ziel_kopf is None:
-                raise ValueError('Auftrag.md: Abschnitt Ziel fehlt')
-            kontext = re.search(r'(?m)^## Kontext[ \t]*$', auftrag[ziel_kopf.end():])
-            if kontext is None:
-                raise ValueError('Auftrag.md: Abschnitt Kontext fehlt')
-            ziel = auftrag[ziel_kopf.end():ziel_kopf.end() + kontext.start()]
-            # Nur gleiche Beanstandungen abziehen, nicht ganze Texte vergleichen.
-            # Zaehlen statt Set: weitere gleiche Stellen im Ziel bleiben sichtbar.
-            texte.append(('Auftrag.md Ziel', ziel, auftrag.count('\n', 0, ziel_kopf.end())))
-            ticket_funde = collections.Counter()
-            hinweise = []
-            for ort, prueftext, versatz in texte:
-                for fund in ereignis.etiketten_pruefen(prueftext, nachschlagen=nachschlag):
-                    kennung = (fund['etikett'], fund['ausschnitt'], fund['fehlend'])
-                    if ort == f'Ticket #{nr}':
-                        ticket_funde[kennung] += 1
-                    elif ticket_funde[kennung]:
-                        ticket_funde[kennung] -= 1
-                        continue
-                    fund = {**fund, 'zeile': fund['zeile'] + versatz}
-                    hinweise.append(ereignis.etikett_hinweis(fund, ort))
-            if hinweise:
-                warnungen.extend(hinweise)
-                stand += f', Etiketten ohne Beleg: {len(hinweise)}'
+            funde = ereignis.etiketten_pruefen(body, nachschlagen=nachschlag)
+            ticket_zeilen = body.splitlines()
+            ticket_funde = collections.Counter(
+                (f['etikett'], ticket_zeilen[f['zeile'] - 1], f['fehlend']) for f in funde)
+            for fund in funde:
+                hinweis = ereignis.etikett_hinweis(fund, f'Ticket #{nr}')
+                hinweise.append(hinweis)
+                warnungen.append(hinweis)
+            try:
+                auftrag = datei.read_text(encoding='utf-8')
+                ziel_kopf = re.search(r'(?m)^## Ziel[ \t]*$', auftrag)
+                if ziel_kopf is None:
+                    raise ValueError('Auftrag.md: Abschnitt Ziel fehlt')
+                # Nur die erzeugte Verweis-Zeile begrenzt das Ziel; "Kontext" darf
+                # eine Ueberschrift im Ticket-Text sein. Der Rahmen ist kein Beleg.
+                verweis = re.search(
+                    r'(?m)^\(Ticket #' + re.escape(str(nr)) + r' · ' +
+                    re.escape(issue['url']) + r'\)[ \t]*$', auftrag[ziel_kopf.end():])
+                if verweis is None:
+                    raise ValueError('Auftrag.md: Ziel-Verweis-Zeile fehlt')
+                ziel = auftrag[ziel_kopf.end():ziel_kopf.end() + verweis.start()]
+                # Exakte erzeugte Kopie ist schon geprueft. Bei Aenderung werden
+                # volle Zeilen verglichen, nie die gekuerzten Anzeige-Ausschnitte.
+                if ziel.strip() != _ziel_text(body):
+                    ziel_zeilen = ziel.splitlines()
+                    versatz = auftrag.count('\n', 0, ziel_kopf.end())
+                    for fund in ereignis.etiketten_pruefen(ziel, nachschlagen=nachschlag):
+                        kennung = (fund['etikett'], ziel_zeilen[fund['zeile'] - 1], fund['fehlend'])
+                        if ticket_funde[kennung]:
+                            ticket_funde[kennung] -= 1
+                            continue
+                        fund = {**fund, 'zeile': fund['zeile'] + versatz}
+                        hinweis = ereignis.etikett_hinweis(fund, 'Auftrag.md Ziel')
+                        hinweise.append(hinweis)
+                        warnungen.append(hinweis)
+            except (Exception, SystemExit) as exc:
+                # Dateigrenze: nur der Ziel-Teil ist ausgefallen, Ticket bleibt stehen.
+                try:
+                    grund = str(exc)
+                except Exception:
+                    grund = type(exc).__name__
+                warnungen.append('Etikett-Prüfung Auftrag.md Ziel nicht gelaufen: ' + ' '.join(grund.splitlines()))
         except (Exception, SystemExit) as exc:
-            # Auftrag verlangt fail-open fuer JEDEN Prueffehler (auch Import/Bug).
-            # Fehlertext selbst darf den zugesicherten Start ebenfalls nicht aufhalten.
+            # Jeder Prueffehler ist laut, aber niemals eine Start-Sperre.
             try:
                 grund = str(exc)
             except Exception:
                 grund = type(exc).__name__
             warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
+        if hinweise:
+            stand += f', Etiketten ohne Beleg: {len(hinweise)}'
         meldung = naht.marke_setzen(nr)                                                    # (5) Einwand 1
         if meldung:
             raise Abbruch(f"Marke laeuft nicht gesetzt: {meldung}")
