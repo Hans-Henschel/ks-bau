@@ -81,6 +81,7 @@ def lies(*, jetzt=None):
             if stand["lesbar"]:
                 _pruefe_zeilen(stand["konten"], ("konto",))
                 _pruefe_zeilen(stand["anbieter"], ("anbieter", "fenster"))
+                _pruefe_zeilen(stand["kurze_fenster"], ("anbieter", "fenster"))
                 return stand
         except subprocess.TimeoutExpired:
             grund = "Orca antwortet nicht innerhalb der Leser-Zeitgrenze"
@@ -93,7 +94,7 @@ def lies(*, jetzt=None):
             # lassen den Merker gelten; Rohtexte koennen Kontodaten enthalten.
             grund = "Orca-Stand nicht lesbar"
     _hinweis(grund)
-    return dict(lesbar=False, hinweis=grund, konten=[], anbieter=[])
+    return dict(lesbar=False, hinweis=grund, konten=[], anbieter=[], kurze_fenster=[])
 
 
 def stand_wert(kontingent):
@@ -220,7 +221,7 @@ def bewerte(stand, cli, model, konto, *, jetzt=None):
     jetzt = datetime.now(ZONE) if jetzt is None else jetzt.astimezone(ZONE)
     basis = dict(konto=konto, cli=cli, model=model, status="ungewiss", hinten=False,
                  bis=None, prozent=None, stand=None, reset=None, quelle=QUELLE,
-                 grund="Keine Leser-Zeile", fenster=[])
+                 grund="Keine Leser-Zeile", fenster=[], kurz=[], hinweis=FENSTER_HINWEIS)
     if not stand["lesbar"]:
         basis.update(status="fehler", grund=stand["hinweis"])
         return basis
@@ -232,11 +233,21 @@ def bewerte(stand, cli, model, konto, *, jetzt=None):
     else:
         name = namen.get(konto)
         zeilen = [z for z in stand["anbieter"] if name is not None and z["anbieter"] == name]
+        basis["kurz"] = [z for z in stand["kurze_fenster"]
+                         if name is not None and z["anbieter"] == name]
         zuordnung = ("Agy: Zahl gilt nur fuer Gemini" if konto == "agy" and
                      not model.startswith("agy/gemini-") else None)
     basis["fenster"] = zeilen
     if zeilen:
         basis.update(max((_fenster(z, jetzt) for z in zeilen), key=_rang))
+    # Kurzer Rest ist kein Beleg fuer langen Rest. Nur ein voller kurzer
+    # Stand (leer oder hinten) kann die Bewertung des langen verschlechtern.
+    kurze_werte = [_fenster(z, jetzt) for z in basis["kurz"]]
+    wirksam = [w for w in kurze_werte if w["status"] == "leer" or w["hinten"]]
+    if wirksam:
+        basis.update(max([basis, *wirksam], key=_rang))
+    if any(z["prozent"] is not None for z in basis["kurz"]):
+        basis["hinweis"] = ""
     if zuordnung is not None:
         basis.update(status="ungewiss", hinten=False, bis=None, grund=zuordnung)
     elif konto == "commandcode":
@@ -257,9 +268,12 @@ def konten_ohne_zahl(stand, kandidaten=None, *, jetzt=None):
     """Freigegebene Konten ohne Zahl/Zuordnung, nicht bloss veraltete Zahlen."""
     kandidaten = _kandidaten() if kandidaten is None else kandidaten
     out, gesehen = [], set()
+    # Dieselbe gelesene Quelle, nur die langen Fenster: weder weiterer Abruf
+    # noch Einfluss auf bewerte() fuer die Wahl oder Mutation des Standes.
+    lange = dict(stand, kurze_fenster=[])
     for k in kandidaten:
         key = model_registry.konto(k["model"], k["cli"])
-        w = bewerte(stand, k["cli"], k["model"], key, jetzt=jetzt)
+        w = bewerte(lange, k["cli"], k["model"], key, jetzt=jetzt)
         luecke = (not w["fenster"] or all(z["prozent"] is None for z in w["fenster"])
                   or key == "claude:anthropic" or
                   (key == "agy" and not k["model"].startswith("agy/gemini-")))
@@ -291,16 +305,16 @@ def main(argv=None, *, jetzt=None, kandidaten=None):
             gesehen.add(ident)
             konten.append(w)
     ohne = konten_ohne_zahl(stand, kandidaten, jetzt=jetzt)
-    bericht = dict(konten=konten, konten_ohne_zahl=ohne, hinweis=FENSTER_HINWEIS)
+    bericht = dict(konten=konten, konten_ohne_zahl=ohne)
     if args.json:
         print(json.dumps(bericht, ensure_ascii=False))
     else:
-        print("[kontingent] HINWEIS: " + FENSTER_HINWEIS)
         for w in konten:
             print(f'[kontingent] HINWEIS: {w["konto"]}: {w["status"]}; Prozent {w["prozent"]}; '
                   f'Stand {_anzeige_zeit(w["stand"])}; zurueck {_anzeige_zeit(w["bis"])}; '
-                  f'Quelle {w["quelle"]}; {w["grund"]}')
-            for z in w["fenster"]:
+                  f'Quelle {w["quelle"]}; {w["grund"]}'
+                  + ('; ' + w['hinweis'] if w['hinweis'] else ''))
+            for z in w["fenster"] + w["kurz"]:
                 label = z["konto"] if w["konto"] == "claude:anthropic" else z["fenster"]
                 if not label:
                     continue  # Command Code hat keine Fensterzeile (leere Quelle)

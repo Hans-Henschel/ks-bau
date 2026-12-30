@@ -56,7 +56,7 @@ def _zeile(anbieter="ChatGPT/Codex", fenster="Woche", prozent=100,
 
 def _stand(*zeilen, konten=None):
     return dict(lesbar=True, hinweis="", konten=list(konten or []),
-                anbieter=list(zeilen))
+                anbieter=list(zeilen), kurze_fenster=[])
 
 
 def _leser(monkeypatch, daten=None, fehler=None, aufrufe=None):
@@ -729,6 +729,28 @@ def test_leeres_konto_wird_uebersprungen_mit_uhrzeit(monkeypatch, welt):
     assert {(k["cli"], k["model"]) for k in bauer} == {B}
     assert len([m for m in gemeldet if "übersprungen" in m]) == 1
     assert stat2["kontingent_leer"]
+
+
+@pytest.mark.parametrize('anbieter,paar', [
+    ('ChatGPT/Codex', A), ('opencode-go', B), ('Agy (Gemini)', C)])
+def test_e5_wahl_ueberspringt_volles_kurzes_fenster(monkeypatch, welt, anbieter, paar):
+    daten = _stand(_zeile(anbieter, prozent=20))
+    kurz = _zeile(anbieter, '5 Stunden', prozent=100, reset_in_h=3)
+    daten['kurze_fenster'] = [kurz]
+    aufrufe = []
+    _leser(monkeypatch, daten, aufrufe=aufrufe)
+    meldungen, statistik = [], {}
+    kand = gc.kandidaten_pruefer(
+        'claude', kandidaten_fn=lambda: _paare([paar]), karte_fn=lambda: KARTE,
+        rotation_pfad=str(welt / 'rot-e5.json'), melder=meldungen.append,
+        statistik=statistik)
+    assert kand == []
+    assert len(aufrufe) == 1 and statistik['kontingent_leer']
+    assert any('übersprungen' in m and 'Quelle' in m and 'Stand' in m
+               and ks._kurze_zeit(kurz['reset']) in m for m in meldungen)
+    bauer = es.kandidaten('bauer', kandidaten_fn=lambda: _paare([paar]),
+                          kontingent=daten, melder=lambda text: None)
+    assert bauer == []
 
 
 # --- 3 — Beispiel 3: Leser-Ausfall -> Merker wie heute ------------------------
