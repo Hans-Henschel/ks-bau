@@ -505,7 +505,7 @@ def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler, rc):
     assert env["meta"]["geaenderte_dateien"] == _expected(rows, cli)[1]
 
 
-def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""):
+def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b"", haengt=False):
     """Existing lastsicht.starte seam (3d7abff): only OS bytes/status replaced, not parser."""
     fertig = threading.Event()
     stderr_fertig = threading.Event()
@@ -542,7 +542,7 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""
             assert stderr_fertig.wait(10), "stderr reader did not reach EOF"
             if fehler is not None:
                 raise fehler
-            return self.returncode
+            return None if haengt else self.returncode
 
     monkeypatch.setattr(cli_adapter.lastsicht, "starte", lambda *a, **k: Prozess())
 
@@ -979,7 +979,10 @@ def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
     source = FIX.parent / "cli_struct_20260901_agy_stream_stdout.jsonl"
     code, env, err = lauf("agy", source.read_text(encoding="utf-8"))
     assert code == 0 and env["meta"]["run_status"] == "ok", err
-    assert all(field not in env["meta"] for field in FELDER)
+    # Native stdout now supplies receipts; a text-only stream proves no tools.
+    assert env["meta"]["werkzeug_aufrufe"] == []
+    assert env["meta"]["geaenderte_dateien"] == []
+    assert env["meta"]["ende"] == {"programm": "agy", "grund": "SUCCESS"}
 
 
 @pytest.mark.parametrize("fall", ("unterhelfer", "unterhelfer_result", "neue_antwort", "letzte_antwort", "neuer_schritt"))
