@@ -57,15 +57,16 @@ def lauf(capsys, json_ausgabe=True):
 
 
 @pytest.mark.parametrize('json_ausgabe', [False, True])
-@pytest.mark.parametrize('art', ['pflicht', 'kopf', 'doppelt', 'ersetzt', 'erstfassung'])
+# Nachbesserung 3: reine Doppelnummer wird unten als ungueltig geprueft; weitere Maengel bleiben Formfehler.
+@pytest.mark.parametrize('art', ['pflicht', 'kopf', 'doppelt_mit_mangel', 'ersetzt', 'erstfassung'])
 def test_formfehler_bricht_ab_mit_kommentar_nummern(gh, capsys, json_ausgabe, art):
     """RED: Formfehler zweier Kommentare duerfen keinen Teilstand liefern."""
     body = ereignis()
     bad = body.replace('Fundstelle:', 'Unbekannt:').rsplit('Fingerabdruck:', 1)[0].rstrip()
     if art == 'kopf':
         bad = body.replace('## Ereignis', '## Kaputt')
-    elif art == 'doppelt':
-        bad = body
+    elif art == 'doppelt_mit_mangel':
+        pass  # Fehlendes Pflichtfeld trotz doppelter E1 weiterhin pruefen.
     elif art == 'ersetzt':
         # Nachbesserung: ein geloeschtes frueheres Ziel warnt nur; hoeheres Ziel bleibt Formfehler.
         bad = ereignis(2, ersetzt='E99')
@@ -451,4 +452,78 @@ def test_jedes_urteil_ist_abnehmbar(gh, capsys, art, annahme):
     assert bool(stand['offen']) == (annahme != 'passend')
     assert bool(stand['abgenommen']) == (annahme == 'passend')
     assert not any(x['id'] == 'E1' for x in stand['ungeprueft'])
+    assert gh.schreibungen == 0
+
+
+@pytest.mark.parametrize('neu_angehaengt', [False, True])
+def test_doppelte_nummer_sperrt_den_stand_nicht(gh, capsys, neu_angehaengt):
+    """RED: Gleichzeitige E1 sperrten stand auch nach erneutem Anhaengen als E2."""
+    erstes = kommentar(ereignis(lesart='Fruehere Probe'))
+    zweites = kommentar(ereignis(lesart='Spaetere Probe'), 2)
+    zweites['created_at'] = zweites['updated_at'] = erstes['created_at']
+    # Absichtlich umgekehrte API-Reihenfolge: bei Zeitgleichstand entscheidet die REST-ID.
+    gh.kommentare = [zweites, erstes]
+    if neu_angehaengt:
+        gh.kommentare.append(kommentar(ereignis(2, lesart='Spaetere Probe'), 3))
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and 'Kommentar 2' in err
+    assert [x['id'] for x in stand['ereignisse']] == (['E1', 'E2'] if neu_angehaengt else ['E1'])
+    assert stand['ereignisse'][0]['lesart'] == 'Fruehere Probe'
+    assert len(stand['ungueltig']) == 1
+    fund = stand['ungueltig'][0]
+    assert fund['kommentar'] == 2 and fund['id'] is None and fund['massgeblich'] is False
+    assert any('E1' in m and 'doppelt' in m for m in fund['maengel'])
+    code, text, err = lauf(capsys, False)
+    assert code == 0 and 'Fruehere Probe' in text and 'Kommentar 2' in err
+    assert gh.lesungen == 2 and gh.schreibungen == 0
+
+
+@pytest.mark.parametrize('art', ['grund_neuer', 'grund_ohne_urteil', 'grund_nur_unklar',
+    'alt', 'alt_unlesbar', 'alt_ohne', 'kind_schreibweise'])
+def test_grund_und_altform_felder_bleiben_sichtbar(gh, capsys, art):
+    """RED: Grenzgrund verdeckte Ausfall/fehlendes Urteil, Altformfelder und Kinder verschwanden."""
+    gh.kinder = [[{'number': 8, 'state': 'open', 'title': 'Probekind',
+                  'repository_url': 'https://api.github.com/repos/' + (
+                      e._repo().swapcase() if art == 'kind_schreibweise' else e._repo())}]]
+    bodies = [ereignis(gilt='#8')]
+    if art.startswith('grund_'):
+        if art == 'grund_neuer':
+            bodies.extend([abgleich(urteil='treu'), abgleich(gegenstand='Kind #8', urteil='treu')])
+        bodies.append('Erfundene ungeklaerte Notiz')
+        unklar = len(bodies)
+        if art != 'grund_nur_unklar':
+            bodies.extend([abgleich(grund='Probeausfall neuer'),
+                           abgleich(gegenstand='Kind #8', grund='Probeausfall Kind neuer')])
+    elif art.startswith('alt'):
+        bodies = ['## Entscheidung E1\nHans (wörtlich): \u201eErfundener Wortlaut\u201c\n'
+                  'Fundstelle: Probechat\nEntschieden: Probebeschluss']
+        if art != 'alt_ohne':
+            bodies[0] += '\nOffen (Lesart Planer): Offene Probe\nGilt für: ' + (
+                'unlesbare Geltung' if art == 'alt_unlesbar' else '#8')
+    gh.kommentare = [kommentar(b, i) for i, b in enumerate(bodies, 1)]
+    if art.startswith('grund_'):
+        gh.kommentare[unklar - 1]['updated_at'] = '2026-12-30T12:00:00Z'
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler']
+    ev = stand['ereignisse'][0]
+    if art.startswith('grund_'):
+        assert ev['abgleich'] == 'ungeprüft'
+        assert stand['ungeprueft'][0]['grund'] == (None if art == 'grund_nur_unklar' else 'Probeausfall neuer')
+        assert stand['kinder_ungeprueft'][0]['grund'] == (None if art == 'grund_nur_unklar' else 'Probeausfall Kind neuer')
+        assert 'Kommentar ' + str(unklar) in err
+    else:
+        assert not err
+        assert ev['offene_lesart'] == ('Offene Probe' if art in ('alt', 'alt_unlesbar') else None)
+        if art.startswith('alt'):
+            assert ev['rolle'] is None and ev['gewicht'] is None and ev['lesart'] == 'Probebeschluss'
+        gilt = art in ('alt', 'kind_schreibweise')
+        assert ev['gilt_fuer'] == ([8] if gilt else None)
+        assert [x['kind'] for x in stand['kinder_ungeprueft']] == ([8] if gilt else [])
+        code, text, err = lauf(capsys, False)
+        assert code == 0 and not err
+        if art in ('alt', 'alt_unlesbar'):
+            assert 'Offen (Lesart Planer): Offene Probe' in text
+            assert text.index('Erfundener Wortlaut') < text.index('Offene Probe')
+        else:
+            assert 'Offen (Lesart Planer):' not in text
     assert gh.schreibungen == 0

@@ -945,7 +945,7 @@ def _stand_kinder_lesen(nr):
                         or not isinstance(kind['repository_url'], str)
                         or not re.fullmatch(r'https://api\.github\.com/repos/[^/]+/[^/]+', kind['repository_url'])):
                     raise ValueError('Kind unlesbar')
-                if kind['repository_url'] != 'https://api.github.com/repos/' + repo:
+                if kind['repository_url'].casefold() != ('https://api.github.com/repos/' + repo).casefold():
                     print(f'Fremdes Kind #{kind["number"]}: {kind["repository_url"]}; ausgelassen', file=sys.stderr)
                 else:
                     kinder.append(kind)
@@ -1068,12 +1068,19 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
         if ev is not None:
             # Nur die Bestandsregeln fuer Nummern und Ersetzen hinzunehmen,
             # niemals die strukturellen Maengel des bearbeiteten Textes.
-            errors.extend(m for m in ev['fehler'] if 'doppelt vergeben' in m or m.startswith('Ersetzt ohne'))
+            errors.extend(m for m in ev['fehler'] if m.startswith('Ersetzt ohne'))
+            # Der Bestandsleser prueft Ersetzt bei Duplikaten nicht; der Formmangel bleibt trotzdem.
+            if any('doppelt vergeben' in m for m in ev['fehler']):
+                ziel = parsed['felder'].get('Ersetzt')
+                if (ziel is not None and re.fullmatch(r'E[1-9]\d*', ziel)
+                        and parsed['nummer'] is not None and int(ziel[1:]) >= parsed['nummer']):
+                    errors.append('Ersetzt ohne vorhandenes früheres Ziel')
         if errors:
             formfehler(cid, errors)
         quelle = None if ev is None else (ev if ev['gueltig'] else ev['massgebliche_erstfassung'])
         if ev is not None and not ev['gueltig']:
-            ungueltig(cid, ev['nummer'], ev['fehler'], quelle is not None)
+            doppelt = any('doppelt vergeben' in m for m in ev['fehler'])
+            ungueltig(cid, None if doppelt else ev['nummer'], ev['fehler'], quelle is not None and not doppelt)
         elif parsed['fehler']:
             ungueltig(cid, parsed['nummer'], parsed['fehler'])
         if quelle is not None:
@@ -1115,13 +1122,16 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
             gruende[key] = fields['Abgleich nicht gelaufen']
     for cid, quelle in quellen:
         fields, nummer = quelle['felder'], quelle['nummer']
-        rolle, gilt = None, None
+        rolle, gilt, offene_lesart = None, None, None
         if quelle['altform']:
             lesart = fields['Entschieden']
+            offene_lesart = fields.get('Offen (Lesart Planer)')  # Optionales Altform-Feld.
         else:
             key = next(k for k in fields if k.startswith('Lesart '))
             rolle, lesart = key.removeprefix('Lesart '), fields[key]
-            gilt = 'Vorhaben' if fields['Gilt für'] == 'Vorhaben' else [int(n[1:]) for n in fields['Gilt für'].split(', ')]
+        geltung = fields.get('Gilt für')  # Altform: optional und vom Parser nicht validiert.
+        if geltung is not None and re.fullmatch(r'(?:#[1-9]\d*(?:, #[1-9]\d*)*|Vorhaben)', geltung):
+            gilt = 'Vorhaben' if geltung == 'Vorhaben' else [int(n[1:]) for n in geltung.split(', ')]
         pflicht = quelle['gewicht'] != 'Kleinigkeit'
         lauf = letzte.get((nummer, 'Lesart'))
         urteil = 'ungeprüft' if pflicht else 'entfällt'
@@ -1145,7 +1155,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
                 break
         ev = {'id': f'E{nummer}', 'kommentar': cid, 'rolle': rolle, 'gewicht': quelle['gewicht'],
               'gilt_fuer': gilt, 'ersetzt_durch': ersetzt.get(nummer), 'wortlaut': fields['Hans (wörtlich)'],
-              'lesart': lesart, 'abgleich': urteil,
+              'lesart': lesart, 'offene_lesart': offene_lesart, 'abgleich': urteil,
               'abnahme': None if abnahme is None else f'E{abnahme["nummer"]}'}
         stand['ereignisse'].append(ev)
         if nummer in ersetzt:
@@ -1153,7 +1163,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
         ref = {'id': ev['id'], 'kommentar': cid}
         if pflicht and lauf is None:
             stand['ungeprueft'].append({**ref,
-                'grund': grund_ungeklaert if positionen[cid] < grenze else gruende.get((nummer, 'Lesart'))})
+                'grund': gruende.get((nummer, 'Lesart'))})
         for (en, gegenstand), (ac, daten) in letzte.items():
             if en != nummer:
                 continue
@@ -1178,7 +1188,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
                 if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
                         and (nummer, f'Kind #{kind["number"]}') not in letzte):
                     stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'],
-                        'grund': grund_ungeklaert if positionen[cid] < grenze else gruende.get((nummer, f'Kind #{kind["number"]}'))})
+                        'grund': gruende.get((nummer, f'Kind #{kind["number"]}'))})
         fundstelle = fields['Fundstelle']
         if not re.match(r'^orca:[^#~\s]+#', fundstelle):
             status = 'eingeschränkt prüfbar' if re.match(r'^orca:[^#~\s]+~', fundstelle) else 'nicht prüfbar'
@@ -1196,6 +1206,8 @@ def _stand_text(stand):
         print('Hans (wörtlich): ' + ev['wortlaut'])
         zusatz = '' if ev['abnahme'] is not None or ev['lesart'] == 'keine Deutung' else ' (nicht abgenommen)'
         print('Lesart' + zusatz + ': ' + ev['lesart'])
+        if ev['offene_lesart'] is not None:
+            print('Offen (Lesart Planer): ' + ev['offene_lesart'])
         print('Abgleich: ' + ev['abgleich'])
     for titel, key in (('Offen', 'offen'), ('Abgenommen', 'abgenommen'), ('Ungeprüft', 'ungeprueft'), ('Nicht berührt', 'nicht_beruehrt'),
                        ('Kinder ohne Abgleich', 'kinder_ungeprueft'), ('Ungültig', 'ungueltig'), ('Nicht prüfbar', 'nicht_pruefbar')):
