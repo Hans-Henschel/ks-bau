@@ -16,7 +16,8 @@ REGELN DIESES SKRIPTS:
   - `--datei <pfad>`: genau diese Zieldatei (leer oder nur Leerraum: Exit 2, nichts gelesen).
     Ohne `--datei` alle Dateien aus `codex_dateien()`:
     `~/.codex` (Pflicht) und jeder benutzte Orca-Ordner (mit `config.toml` oder `hooks.json`);
-    Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung.
+    Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung;
+    fuer Orca-Dateien zeigt der Trockenlauf deshalb keinen Diff (wie `--ohne-diff`).
     Ein gesperrter Orca-Ordner wird mit Gattung und Typname gemeldet; die anderen laufen weiter, Exit 2.
   - Baut die KS-Eintraege aus der kanonischen Liste (unten) und entfernt vorhandene KS-Eintraege
     (Marke: der Befehl zeigt auf `scripts/hooks/codex_user_einstieg.py`); alle fremden Eintraege -
@@ -344,13 +345,15 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
     print("Zieldatei: %s%s" % (name, " (fehlt)" if fehlt else ""))
     for ereignis, stellen in positionen.items():
         print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
+    # Der Diff zeigt auch fremde Zeilen; in Orca-Dateien koennen sie die Konto-Kennung tragen.
+    ohne_diff = ohne_diff or bool(gattung)
     if ohne_diff:
         print("KS-Einstieg: %s" % einstieg_text)
 
     if daten == vorher:
         print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
     elif not schreiben:
-        if not ohne_diff:  # der Diff zeigt auch fremde Zeilen der Benutzer-Datei
+        if not ohne_diff:
             print(_diff(alt, neu, name), end="")
     else:
         sicherung, vorher_kaputt = None, set()

@@ -612,6 +612,20 @@ def test_schreiben_ohne_ortsvariable_bricht_ab(tmp_path, monkeypatch, capsys):
     assert "KS_SYSTEM_ORT" in capsys.readouterr().err
 
 
+def test_trockenlauf_zeigt_keine_zeilen_aus_orca_dateien(tmp_path, monkeypatch, capsys):
+    """Fremde Befehle in Orca-Dateien koennen Profilpfade mit Konto-Kennung tragen."""
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    fremd = json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "python X:/codex-accounts/kennung-4711/fremd.py"}]}]}}, indent=2)
+    _ordner(codex, hooks_json='{"hooks": {}}')
+    _ordner(orca / "codex-runtime-home" / "home", hooks_json=fremd)
+    _ordner(orca / "codex-accounts" / "kennung-4711" / "home", hooks_json=fremd)
+    assert modul.main([]) == 0
+    aus = capsys.readouterr()
+    assert "kennung-4711" not in aus.out + aus.err
+    assert aus.out.count("+++ ") == 1      # nur die Pflicht-Datei zeigt ihren Diff
+
+
 def test_gesperrte_zieldatei_ist_nicht_fehlt(tmp_path, monkeypatch, capsys):
     modul, codex, orca = _welt(tmp_path, monkeypatch)
     datei = _ordner(codex, hooks_json='{"hooks": {}}') / "hooks.json"
