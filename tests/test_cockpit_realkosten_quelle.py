@@ -656,6 +656,46 @@ def test_w16_claude_unbekannter_weg(daten):
     assert 'Claude-Wege nicht geprüft' in aus['kacheln']['ke_woche']['pille']
 
 
+@pytest.mark.parametrize('fall', ['heute', 'zehn_tage', 'zusaetzlich', 'keine',
+                                  'unlesbar', 'claude_heute'])
+def test_w16_hinweis_ganzes_fenster(daten, fall):
+    # Nachbarn: Hinweis/Claude-Weg pruefen bisher nur abgeschlossene Wochentage.
+    # RED: Verlust heute, ausserhalb der Woche und an Zusatztagen bleibt still.
+    lauf, c, u, rows = daten
+    arten = {'z_art': 1, 'a_art': 1}
+    if fall == 'heute':
+        u['heute']['modelle'][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'zehn_tage':
+        u['tage'][JETZT.date() - 10 * TAG][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'zusaetzlich':
+        tag = JETZT.date() - TAG
+        c['letzter_voller_tag'] = tag - TAG
+        u['zusaetzliche_tage'][tag] = u['tage'].pop(tag)
+        u['zusaetzliche_tage'][tag][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'unlesbar':
+        u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
+    elif fall == 'claude_heute':
+        rows.append(dict(time_dimension=JETZT.date().isoformat() + 'T00:00:00Z',
+                         providedModelName='openrouter/anthropic/claude-x', sum_totalTokens=100))
+    aus = lauf()
+    token_hinweis = 'Token-Art nicht eingerechnet: a_art, z_art'
+    wege_hinweis = 'Claude über unbekannten Weg, nicht eingerechnet: openrouter/anthropic/claude-x'
+    hat_arten = fall in ('heute', 'zehn_tage', 'zusaetzlich')
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        pillen = k['pillen'] if ident == 'rk_bringt' else [k['pille']]
+        assert (token_hinweis in ' · '.join(pillen)) == hat_arten
+        assert (wege_hinweis in ' · '.join(pillen)) == (fall == 'claude_heute')
+        if 'detail' in k:
+            assert (token_hinweis in k['detail']['hinweise']) == hat_arten
+            assert (wege_hinweis in k['detail']['hinweise']) == (fall == 'claude_heute')
+    assert aus['uebrige']['unbekannte_token_arten'] == (['a_art', 'z_art'] if hat_arten else [])
+    assert aus['indiz']['unbekannte_wege'] == (
+        ['openrouter/anthropic/claude-x'] if fall == 'claude_heute' else [])
+    assert JETZT.date().isoformat() not in aus['indiz']['auffaellige_tage']
+    assert JETZT.date().isoformat() not in aus['indiz']['fehlende_orca_tage']
+
+
 def test_w16_konten_ohne_preis(daten, monkeypatch):
     import cockpit_orca_limits as limits
     lauf, _, _, _ = daten

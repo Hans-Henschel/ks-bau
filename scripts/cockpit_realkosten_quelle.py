@@ -102,7 +102,7 @@ def _indiz(jetzt, ende, von, bis, claude):
             wert = row['sum_totalTokens']
             if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
                 raise ValueError('Token')
-            if (von <= datetime.fromisoformat(row['time_dimension']).date() <= bis
+            if (von <= datetime.fromisoformat(row['time_dimension']).date() <= jetzt.date()
                     and wert > 0 and not name.lower().startswith(nv.ORCA_CLAUDE)
                     and not nv.claude_erfasst(name)):
                 try:
@@ -340,8 +340,7 @@ def kacheln(daten, *, jetzt=None):
     elif not indiz['lesbar']:
         hinweise.append('Claude-Wege nicht geprüft: ' + indiz['hinweis'])
     # Neue Arten zaehlen nicht zusaetzlich; nur den Verlust sichtbar machen.
-    arten = sorted({art for w in daten['modelle'].values()
-                    for art in w.get('unbekannte_token_arten', {})})
+    arten = u['unbekannte_token_arten']
     if arten:
         hinweise.append('Token-Art nicht eingerechnet: ' + ', '.join(arten))
     for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
@@ -681,6 +680,12 @@ def lesen(*, jetzt=None, ende=None):
                'verbrauch_stand': u.get('stand') if u['lesbar'] else None,
                'stand': u.get('preis_stand', {}) if u['lesbar'] else None,
                'modelle_ohne_preis': u.get('modelle_ohne_preis', []),
+               # Hinweise decken alle gelesenen Tage ab, nicht nur die Modell-Woche.
+               'unbekannte_token_arten': sorted({
+                   art for modelle in (*ut.values(), *u['zusaetzliche_tage'].values(),
+                                        u['heute']['modelle'] if u['heute'] else {})
+                   for w in modelle.values() for art in w.get('unbekannte_token_arten', {})
+               }) if u['lesbar'] else [],
                'pillen': ['Tage in UTC', 'Vollständigkeit nicht geprüft'] if u['lesbar'] else []}
     verhaeltnisse = {}
     anbieter = (dict.fromkeys([*rk.BEKANNTE_ANBIETER, *(a['anbieter'] for a in liste['abos'])])
@@ -814,12 +819,7 @@ def lesen(*, jetzt=None, ende=None):
             token_summe = math.fsum(tage[t][m]['tokens'] for t in _tage(wvon, bis) if m in tage.get(t, {}))
             menge_fehlt = any(tage[t][m].get('ohne_menge', 0)
                               for t in _tage(wvon, bis) if m in tage.get(t, {}))
-            arten = {}
-            for t in _tage(wvon, bis):
-                for art, n in tage.get(t, {}).get(m, {}).get('unbekannte_token_arten', {}).items():
-                    arten[art] = arten.get(art, 0) + n
             modelle[kennung] = {'usd': None if gesperrt else usd, 'anbieter': a,
-                          'unbekannte_token_arten': arten,
                           'grund': sperrgrund if gesperrt else _mengengruende(
                               {t: {m: werte[m]} for t, werte in tage.items() if m in werte}, wvon, bis),
                           'tokens': None if gesperrt or (token_summe == 0 and menge_fehlt) else token_summe,

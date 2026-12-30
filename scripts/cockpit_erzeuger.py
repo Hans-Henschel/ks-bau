@@ -127,7 +127,7 @@ SCHEMATA = {
             "pillen": [str]},
         "uebrige": {"lesbar": bool, "hinweis": str, "verbrauch_stand": nullable(ISO), "stand": nullable({str: {
             "quelle": str, "abruf_datum": TAG, "art": str}}),
-            "modelle_ohne_preis": [str], "pillen": [str]},
+            "modelle_ohne_preis": [str], "pillen": [str], "unbekannte_token_arten": [str]},
         "indiz": {"lesbar": bool, "hinweis": str, "stand": nullable(ISO),
             "auffaellige_tage": [TAG], "fehlende_orca_tage": [TAG], 'unbekannte_wege': [str]},
         "verhaeltnisse": {str: REAL_VERHAELTNIS},
@@ -137,7 +137,7 @@ SCHEMATA = {
                 "uebrige_usd": nullable(ZAHL), "ohne_preis": bool, 'claude_grund': str, 'uebrige_grund': str}],
             "heute": {**REAL_SUMME, "tag": TAG, "text": str}},
         "modelle": {str: {"usd": nullable(ZAHL), "anbieter": str, "grund": str, "anteil": nullable(ZAHL),
-                          "tokens": nullable(ZAHL), 'unbekannte_token_arten': {str: int}}}},
+                          "tokens": nullable(ZAHL)}}},
     "limits": {'kachel': {**RK_KACHEL, 'konten': [{**RK_ZEILE, 'alt': bool, 'letzte': str, 'letzte_breite': ZAHL}], 'schwelle': ZAHL,
         'tatsache': {'text': str, 'zeilen': [RK_ZEILE], 'detail_zeilen': [RK_ZEILE], 'pillen': [str]}},
         "lesbar": bool, "hinweis": str, "nicht_zugeordnet": nullable(int),

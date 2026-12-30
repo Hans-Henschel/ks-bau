@@ -55,7 +55,6 @@ WOCHE = timedelta(days=7)  # W13 Kennzahl 2: Fenster 10.080 Minuten.
 RESET_TOLERANZ = timedelta(hours=1)  # Router cr-ab1f-2/3/4: Nachbarabstand strikt darunter.
 KURS_FORMAT = ".4f"  # Auftrag cr-ab1f-6: gespeicherter Kurs mit vier Nachkommastellen.
 KEHRWERT_ZAEHLER = 1  # Einheitenumrechnung EUR je USD -> USD je EUR.
-DREI_KONTEN = 3  # Kennzahl 4: dann heisst das weitere Konto viertes Konto.
 GELD_FORMAT = ",.2f"  # Textvertrag: deutsch, sonst zwei Nachkommastellen.
 GANZ_FORMAT = ",.0f"  # Textvertrag: ganze Betraege/gerundete Summen ohne Cent.
 VERHAELTNIS_FORMAT = ".1f"  # Textvertrag: eine Nachkommastelle.
