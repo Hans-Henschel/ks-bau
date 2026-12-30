@@ -1340,6 +1340,36 @@ def test_abfrage_der_vorwarnzeit_dauert_hoechstens_15_sekunden():
     assert max(limit for _, limit in abfragen) == pc.ABFRAGE_HOECHSTENS == 15
 
 
+@pytest.mark.parametrize('dauer', [15, 16, 30, 110])
+def test_langsamer_shutdown_ruecknahme_vor_dem_fruehesten_aus(dauer):
+    # 15 s ist die Gegenprobe: dort geht die letzte Pruefung gerade noch rechtzeitig auf.
+    f = Fakes()
+    shutdown_dauert(f, dauer)
+    echt_shutdown, echt_abbruch = f.seam.shutdown, f.seam.shutdown_abbrechen
+    aufruf, abbruch = [], []
+    f.seam.shutdown = lambda: (aufruf.append(f.now), echt_shutdown())[1]
+    f.seam.shutdown_abbrechen = lambda: (abbruch.append((f.now - aufruf[0]).total_seconds()), echt_abbruch())[1]
+    assert f.run() == 0
+    assert abbruch and abbruch[0] <= pc.VORWARNUNG - pc.ABBRUCH_RESERVE
+    assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']  # zurueckgenommen, neu geprueft
+
+
+def test_pruefjob_vor_dem_aus_setzt_auch_schwelle_zurueck():
+    # Ruhe und Schwelle werden in derselben Runde erreicht; der Job erscheint erst in pruefjob_da().
+    f = Fakes()
+    job_ab(f, 4, anzahl=99)
+    f.leeres_orca()
+    def schlafen(sekunden):
+        f.sleep(sekunden)
+        if sum(f.sleeps) > pc.INTERVALL + pc.MIN_WARTEZEIT:  # erst hinter dem Warteweg eines erzwungenen Aus
+            raise KeyboardInterrupt
+    f.seam.schlafen = schlafen
+    assert f.run('--unter', '1', '--ohne-rundruf') == 0
+    assert f.calls == []
+    assert any('Prüfjob läuft' in line for line in f.lines)
+    assert sum('Orca-Schwelle' in line and '(1/2)' in line for line in f.lines) == 2  # die Folgerunde lief
+
+
 @pytest.mark.parametrize('unterbrechungen,code', [(3, 0), (99, 1)])
 def test_strg_c_waehrend_ruecknahme_wird_wiederholt(unterbrechungen, code):
     f = Fakes()

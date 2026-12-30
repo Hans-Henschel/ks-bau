@@ -501,13 +501,18 @@ def vorwarnzeit_bewachen(naehte, start, frueh, meldungen):
     Das Aus liegt zwischen `frueh` (Uhr vor shutdown + Vorwarnung) und `spaet` (nach Rueckkehr).
     """
     spaet = _uhr(naehte) + VORWARNUNG
+    keine_zeit = 'Keine Zeit mehr zum Prüfen (shutdown-Aufruf zu langsam); kein Aus'
+    # Der Schlaf reicht bis spaet - LETZTE_PRUEFUNG; das muss noch vor frueh - ABBRUCH_RESERVE liegen.
+    if spaet - frueh > LETZTE_PRUEFUNG - ABBRUCH_RESERVE:
+        meldungen.append(keine_zeit)
+        return 'job'
     while (rest := spaet - _uhr(naehte)) > LETZTE_PRUEFUNG:
         naehte.schlafen(min(TAKT, rest - LETZTE_PRUEFUNG))
         if abbruch_pruefen(naehte, start, meldungen.append):
             return 'stopp'
         zeit = frueh - _uhr(naehte) - ABBRUCH_RESERVE
         if zeit <= 0:
-            meldungen.append('Keine Zeit mehr zum Prüfen (shutdown-Aufruf zu langsam); kein Aus')
+            meldungen.append(keine_zeit)
             return 'job'
         _rundruf_kontext.prozess_timeout = min(ABFRAGE_HOECHSTENS, zeit)
         try:
@@ -870,7 +875,7 @@ def main(argv=None, *, naehte=None, plattform=None, umgebung=None):
                 _weiter(naehte, start)
                 if not erzwungen and (job := pruefjob_da(naehte)):
                     naehte.ausgabe(job)
-                    zaehler = 0
+                    zaehler = schwelle = 0
                     continue
                 _weiter(naehte, start)
                 code = aus_ausfuehren(naehte, start, erzwungen)
