@@ -30,6 +30,7 @@ import tempfile
 import time
 import urllib.parse
 from html.parser import HTMLParser
+from xml.sax.saxutils import escape
 
 _SKRIPTE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SKRIPTE_DIR not in sys.path:
@@ -1055,15 +1056,50 @@ def dienst(args, befehl):
             os.remove(sperre)
     if befehl == "einrichten":
         skript = os.path.abspath(__file__)
-        tr = '"%s" "%s" dienst start' % (sys.executable, skript)
-        kommando = ["schtasks", "/Create", "/TN", AUTOSTART_NAME, "/SC", "ONLOGON", "/TR", tr, "/F"]
+        profil = os.environ.get("USERPROFILE", "")
+        def anzeigen(pfad):
+            if profil:
+                pfad = re.sub(re.escape(profil.rstrip("\\/")), lambda _: "%USERPROFILE%", pfad, flags=re.IGNORECASE)
+            for name in (os.environ.get("USERNAME", ""), os.environ.get("USERDOMAIN", "")):
+                if name:
+                    pfad = re.sub(re.escape(name), lambda _: "<Konto>", pfad, flags=re.IGNORECASE)
+            return pfad
+        kommando = ["schtasks", "/Create", "/TN", AUTOSTART_NAME, "/XML", "<Datei>", "/F"]
         if not args.ja:
-            info("Vorbereitet, NICHT ausgefuehrt (Aufgabenplanung, Anmeldung als Ausloeser): " + " ".join(kommando))
+            info("Vorbereitet, NICHT ausgefuehrt (Anmeldung des eigenen Benutzers, ohne erhoehte Rechte): "
+                 + " ".join(kommando))
+            info('Start: "%s" "%s" dienst start' % (anzeigen(sys.executable), anzeigen(skript)))
             info("Ausfuehren mit: dienst einrichten --ja")
             return "Autostart vorbereitet, nicht eingerichtet"
-        rc, _, err = aufruf(kommando)
+        benutzer = os.environ.get("USERNAME", "")
+        if not benutzer:
+            raise Abbruch(1, "USERNAME fehlt; keine Aufgabe angelegt.")
+        domaene = os.environ.get("USERDOMAIN", "")
+        konto = escape((domaene + "\\" if domaene else "") + benutzer)
+        xml = (
+            '<?xml version="1.0" encoding="UTF-16"?>'
+            '<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+            "<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%s</UserId></LogonTrigger></Triggers>"
+            '<Principals><Principal id="Author"><UserId>%s</UserId>'
+            "<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>"
+            "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable>"
+            "<ExecutionTimeLimit>PT10M</ExecutionTimeLimit><Enabled>true</Enabled></Settings>"
+            '<Actions Context="Author"><Exec><Command>%s</Command><Arguments>%s</Arguments></Exec></Actions></Task>'
+        ) % (konto, konto, escape(sys.executable), escape('"%s" dienst start' % skript))
+        pfad = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-16", suffix=".xml", delete=False) as datei:
+                pfad = datei.name
+                datei.write(xml)
+            kommando[5] = pfad
+            rc, _, _ = aufruf(kommando)
+        finally:
+            if pfad is not None:
+                os.remove(pfad)
         if rc != 0:
-            raise Abbruch(1, "schtasks scheitert (%s): %s" % (rc, err.strip()))
+            raise Abbruch(1, "schtasks scheitert (Exit %s); Aufgabe nicht eingerichtet." % rc)
         return "Autostart eingerichtet: %s" % AUTOSTART_NAME
     raise Abbruch(1, "dienst: start | status | stop | einrichten")
 
