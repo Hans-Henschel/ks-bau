@@ -142,6 +142,44 @@ def test_ohne_beleg_keine_aenderung(lauf, art):
                 assert edit["pfade"] == []
 
 
+@pytest.mark.parametrize("name", (
+    "edit_file", "write_file", "write_to_file", "replace_file_content",
+    "multi_replace_file_content", "notebook_edit", "sed_file"))
+@pytest.mark.parametrize("state,mit_path", (
+    ("DONE", True), ("DONE", False), ("ERROR", True), ("ERROR", False)))
+def test_belegte_schreibnamen_zaehlen(lauf, name, state, mit_path):
+    # SYNTHETIC native-derived: mutate the captured edit_file step, not a
+    # native capture proving that every listed tool actually supplies Path.
+    # Nearest: test_ohne_beleg_keine_aenderung only varies edit_file evidence;
+    # this test catches dropped receipts for the other evidenced write names.
+    rows = _rows()
+    edits = [r["step_update"] for r in rows
+             if r.get("step_update", {}).get("tool_name") == "edit_file"]
+    path = edits[-1]["tool_info"]["parameters"]["Path"]
+    for step in edits:
+        step["tool_name"] = name
+        step["tool_info"]["name"] = name
+        if not mit_path:
+            # Lowercase path is deliberately NOT the native Path field.
+            step["tool_info"]["parameters"] = {"path": path}
+        if step["state"] == "DONE":
+            step["state"] = state
+    code, env, err = lauf("agy", rows)
+    meta = env["meta"]
+    assert code == 0 and meta["run_status"] == "ok", err
+    call = next(c for c in meta["werkzeug_aufrufe"] if c["id"] == "schritt-9")
+    assert call == {"id": "schritt-9", "name": name,
+                    "status": "ok" if state == "DONE" else "fehler",
+                    "pfade": [path] if mit_path else []}
+    expected = [{"pfad": path, "quelle": "schritt-9",
+                 "beleg": "werkzeug_abschluss"}] if state == "DONE" and mit_path else []
+    assert meta["geaenderte_dateien"] == expected
+    if state == "DONE" and not mit_path:
+        assert meta.get("werkzeug_fakten_luecke") == "schreibwerkzeug_ohne_pfad"
+    else:
+        assert "werkzeug_fakten_luecke" not in meta
+
+
 def _variant(art):
     rows = _rows()
     rc = 0

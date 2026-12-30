@@ -87,6 +87,16 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
 from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)
 
+# agy write names: edit_file in tests/fixtures/mw9_e1/agy_A/B.jsonl;
+# write_file in tests/fixtures/vergleichslauf/agy_hook_post.json (toolCall.name).
+# Remaining names: native init.tools in
+# _runtime/2657/e1_mitschnitt_agy/vorlagen/agy_{A,B}/stdout.jsonl:1.
+# Names evidence writing, not the Path schema of every tool.
+AGY_SCHREIB_TOOLS = frozenset({
+    "edit_file", "write_file", "write_to_file", "replace_file_content",
+    "multi_replace_file_content", "notebook_edit", "sed_file",
+})
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -2866,8 +2876,8 @@ class _LaufFakten:
             return
         aufruf = self.aufrufe[ident]
         aufruf["status"] = status
-        # agy: only edit_file is evidenced as writing (mw9_e1/agy_A/B.jsonl).
-        schreib_tools = {"edit_file"} if self.programm == "agy" else SCHREIB_TOOLS | {"multiedit", "notebookedit"}
+        # agy: evidenced native write names; paths still come only from Path.
+        schreib_tools = AGY_SCHREIB_TOOLS if self.programm == "agy" else SCHREIB_TOOLS | {"multiedit", "notebookedit"}
         if status == "ok" and aufruf["name"].lower() in schreib_tools:
             if not aufruf["pfade"] and self.werkzeug_fakten_luecke != "zeile_zu_lang":
                 self.werkzeug_fakten_luecke = "schreibwerkzeug_ohne_pfad"
