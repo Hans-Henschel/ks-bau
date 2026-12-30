@@ -29,6 +29,10 @@ using System.Threading.Tasks;
 public sealed class KsVerlaufMeldedienst : IDisposable {
   private readonly Dictionary<string, FileSystemWatcher[]> watchers =
     new Dictionary<string, FileSystemWatcher[]>(StringComparer.OrdinalIgnoreCase);
+  // Wurzeldateien sind keine Projekte. Namen vor dem Verschwinden merken,
+  // denn File.Exists liefert fuer geloeschte/umbenannte Dateien stets false.
+  private readonly HashSet<string> rootFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  private readonly object namesSync = new object();
   private int dirty, restart;
   public bool Dirty { get { return Interlocked.CompareExchange(ref dirty, 0, 0) != 0; } }
   private void Mark() { Interlocked.Exchange(ref dirty, 1); }
@@ -36,12 +40,31 @@ public sealed class KsVerlaufMeldedienst : IDisposable {
     string prefix = root.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
     return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? path.Substring(prefix.Length) : "";
   }
-  private void NameEvent(string root, string path) {
+  private void NameEvent(string root, string path, bool removed) {
     string rel = Relative(root, path);
     string[] parts = rel.Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-    // Direkt enthaltene Projektordner oder direkt darin liegende jsonl-Dateien.
-    if ((parts.Length == 1 && !File.Exists(path)) ||
-        (parts.Length == 2 && String.Equals(Path.GetExtension(path), ".jsonl", StringComparison.OrdinalIgnoreCase))) Mark();
+    if (parts.Length == 1) {
+      lock (namesSync) {
+        if (removed && rootFiles.Remove(path)) return;
+        if (!removed && File.Exists(path)) { rootFiles.Add(path); return; }
+        rootFiles.Remove(path);
+      }
+      // Unbestimmbare Namen konservativ als Projekt behandeln.
+      Mark();
+    } else if (parts.Length == 2 && !Directory.Exists(path) &&
+               String.Equals(Path.GetExtension(path), ".jsonl", StringComparison.OrdinalIgnoreCase)) Mark();
+  }
+  private void RenameEvent(string root, RenamedEventArgs e) {
+    lock (namesSync) {
+      if (rootFiles.Remove(e.OldFullPath)) {
+        string rel = Relative(root, e.FullPath);
+        if (rel.Length > 0 && rel.IndexOfAny(new char[] { '\\', '/' }) < 0) rootFiles.Add(e.FullPath);
+        else NameEvent(root, e.FullPath, false);
+        return;
+      }
+    }
+    NameEvent(root, e.OldFullPath, true);
+    NameEvent(root, e.FullPath, false);
   }
   private void RightsEvent(string root, string path) {
     string rel = Relative(root, path);
@@ -58,12 +81,15 @@ public sealed class KsVerlaufMeldedienst : IDisposable {
         w.Error += delegate { Mark(); Interlocked.Exchange(ref restart, 1); };
       }
       names.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName;
-      names.Created += delegate(object s, FileSystemEventArgs e) { NameEvent(root, e.FullPath); };
-      names.Deleted += delegate(object s, FileSystemEventArgs e) { NameEvent(root, e.FullPath); };
-      names.Renamed += delegate(object s, RenamedEventArgs e) { NameEvent(root, e.OldFullPath); NameEvent(root, e.FullPath); };
+      names.Created += delegate(object s, FileSystemEventArgs e) { NameEvent(root, e.FullPath, false); };
+      names.Deleted += delegate(object s, FileSystemEventArgs e) { NameEvent(root, e.FullPath, true); };
+      names.Renamed += delegate(object s, RenamedEventArgs e) { RenameEvent(root, e); };
       rights.NotifyFilter = NotifyFilters.Security;
       rights.Changed += delegate(object s, FileSystemEventArgs e) { RightsEvent(root, e.FullPath); };
-      names.EnableRaisingEvents = true; rights.EnableRaisingEvents = true;
+      lock (namesSync) {
+        names.EnableRaisingEvents = true; rights.EnableRaisingEvents = true;
+        foreach (string file in Directory.EnumerateFiles(root)) rootFiles.Add(file);
+      }
       watchers.Add(root, new FileSystemWatcher[] { names, rights });
     } catch { if (names != null) names.Dispose(); if (rights != null) rights.Dispose(); throw; }
   }
@@ -77,6 +103,7 @@ public sealed class KsVerlaufMeldedienst : IDisposable {
     foreach (FileSystemWatcher[] pair in watchers.Values)
       foreach (FileSystemWatcher w in pair) w.Dispose();
     watchers.Clear();
+    lock (namesSync) { rootFiles.Clear(); }
   }
 }
 public class KsFInfo { public string Path; public long Len; public long Ticks; public long ATicks; }
@@ -99,8 +126,8 @@ public class KsVerlaufIndex {
     try {
       Parallel.ForEach(Directory.EnumerateDirectories(root),
         new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) }, delegate(string d) {
-        lock (sync) { Dirs.Add(d); Queries++; }
         try {
+          lock (sync) { Dirs.Add(d); Queries++; }
           List<KsFInfo> found = new List<KsFInfo>();
           foreach (FileInfo fi in new DirectoryInfo(d).EnumerateFiles("*.jsonl")) {
             if (!fi.Exists) throw new IOException("Verlaufsdatei verschwunden: " + fi.FullName);
@@ -117,6 +144,9 @@ public class KsVerlaufIndex {
           }
         } catch (Exception e) { lock (sync) { Errors.Add("Verlauf-Ordner nicht lesbar (" + d + "): " + e.Message); } }
       });
+    } catch (AggregateException e) {
+      foreach (Exception inner in e.Flatten().InnerExceptions)
+        Errors.Add("Verlauf-Abfrage fehlgeschlagen (" + raw + "): " + inner.Message);
     } catch (Exception e) { Errors.Add("Verlauf-Abfrage fehlgeschlagen (" + raw + "): " + e.Message); }
   }
   public string Lost(KsVerlaufIndex old) {

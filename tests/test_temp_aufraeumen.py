@@ -540,7 +540,8 @@ def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.25, wurzeln=None, setup=""):
         + "; Protokoll = " + _ps(log) + "; VerlaufWurzeln = @(" + ",".join(map(_ps, roots)) + ") }",
         ("$cfg.VerlaufMaxAlterSek = " + str(abstand)) if abstand is not None else "",
         "Initialize-TempAufraeumen @cfg", "Invoke-Sammeln", vor,
-        "Start-Loeschphase", nach, "Invoke-Loeschphase",
+        "Start-Loeschphase", "try {", nach, "Invoke-Loeschphase", "} finally {",
+        "if (Get-Command Stop-VerlaufMeldedienst -ErrorAction SilentlyContinue) { Stop-VerlaufMeldedienst }", "}",
     ]), encoding="utf-8-sig")
     r = subprocess.run(_pwsh_argv() + ["-File", str(skript)], capture_output=True,
                        stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=300,
@@ -774,11 +775,19 @@ function Get-Item {
 }
 Update-Verlauf
 if ((Get-Schutzgrund 'UUID') -ne 'fehler') { throw 'Lesefehler schuetzt nicht' }
+# Auch den echten Loeschpfad unter der temporaeren Stoerung fahren.
+Invoke-Loeschphase
+foreach ($id in @('UUID1', 'UUID', 'UUID3')) {
+  if (-not [IO.File]::Exists((Join-Path $script:tempRoot "claude/p/$id/alt.txt"))) {
+    throw 'Waehrend des Wurzelfehlers wurde geloescht'
+  }
+}
 Remove-Item Function:\Get-Item
-'''.replace('UUID', U2)
+'''.replace('UUID1', U1).replace('UUID3', U3).replace('UUID', U2)
     log = _schutz_lauf(tmp_path, abstand=0, nach=nach)
     assert not (s / U2).exists(), log
     assert 'Wurzel fehlt' not in log and 'Endpfad geaendert' not in log, log
+    assert log.count('kurzer Wurzelfehler') == 1, log
 
 
 def test_verlauf_muster_ohne_stern_bricht_ab(tmp_path):
@@ -803,6 +812,23 @@ def test_neuaufbau_zeile_wird_nicht_wiederholt(tmp_path):
     log = _schutz_lauf(tmp_path, abstand=0)
     assert log.count('Verlauf-Neuaufbau:') == 1, log
     assert 'Verlauf E1a: Neuaufbauten=4 ' in log, log
+
+
+def test_meldedienst_ignoriert_dateien_in_der_wurzel(tmp_path):
+    """Bauplan B14 T16 (Filter) | Eine Datei direkt in der Wurzel ist kein Projekt.
+
+    Naechster: test_anhaengen_an_bekannte_datei_schuetzt_ohne_neuaufbau;
+    nur hier Loeschen/Umbenennen einer Wurzeldatei statt Schreiben einer Verlaufsdatei.
+    """
+    _schutz_baum(tmp_path)
+    datei = tmp_path / 'verlauf' / 'notiz.txt'
+    ziel = datei.with_name('umbenannt.txt')
+    _datei(datei)
+    # Die Sekunde prueft das vereinbarte Ereignis-Fenster (H2), keine Bereitschaft.
+    log = _schutz_lauf(tmp_path, abstand=10000, nach=(
+        f"[IO.File]::Move({_ps(datei)}, {_ps(ziel)}); "
+        f"[IO.File]::Delete({_ps(ziel)}); Start-Sleep -Seconds 1"))
+    assert 'Verlauf E1a: Neuaufbauten=1 ' in log, log
 
 
 def _acl_zurueck(root):
