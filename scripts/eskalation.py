@@ -1075,9 +1075,12 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     if sperren:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
-        melder("[eskalation] HINWEIS: %d Konto/Route(n) mit Kontingent-Sperre "
+        gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+        melder("[eskalation] HINWEIS: %d Konto/Route(n) "
                "stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(sorted(sperren))))
+               % (len(sperren), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   for k in sorted(sperren))))
     geordnet = pruefer_rotation.sortiere(roh, rolle=rolle, gesperrt=sperren)
     import modell_hinweise                                    # noqa: PLC0415
     # Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.
@@ -1537,6 +1540,8 @@ _MUSTER_LIMIT = re.compile(_LIMIT_STATUS + "|" + _MUSTER_LIMIT_ABSAGE.pattern,
 #: Signal-Menge fuer Wechsel und Sperre. AUSNAHME belegt: commandcode (400)
 #: `insufficient credits ... while your other requests are still running` ist
 #: eine Gleichzeitigkeits-Bremse, kein leeres Konto (MEMO t4684, 2026-12-17).
+#: #6187: getypt als provider kurz mit eigenem Grund im vorhandenen Merker
+#: zurueckstellen; keine Kontingent-Meldung, als letzter Ausweg weiter waehlbar.
 _MUSTER_ABSAGE_BELEGT = re.compile(
     r"insufficient credits|limit is used up", re.IGNORECASE)
 _MUSTER_ABSAGE_GLEICHZEITIG = re.compile(
