@@ -1344,6 +1344,21 @@
   ],
   "blockt_ohne_sperre": [
     {
+      "werkzeug": "`popup_block.py` [Haken]",
+      "haelt_an_bei": "Werkzeugname `RemoteTrigger`",
+      "dateien": [
+        "scripts/hooks/popup_block.py",
+        "scripts/hooks/popup_block.sh"
+      ],
+      "symbole": [],
+      "deny": [],
+      "jobs": [],
+      "haken": [
+        "popup_block"
+      ],
+      "saetze": []
+    },
+    {
       "werkzeug": "`stash_block.py` [Haken]",
       "haelt_an_bei": "schreibendes `git stash`; siehe Abweichung 15",
       "dateien": [
