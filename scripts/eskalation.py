@@ -1114,6 +1114,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
     Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
+    Nur Bau-Rollen ignorieren wie der alte Bau-Weg benutzte Paare und harte
+    Konto-Ausschluesse bei der Rueckkehrprognose; alle anderen beachten sie.
     """
     import modellkarte as mk
     import model_registry as mr
@@ -1132,6 +1134,15 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     statistik = {}
     pruef_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == PRUEF_FREIGABEN
     bau_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == BAU_FREIGABEN
+    # Die bestehende Zuordnung ist autoritativ; audit steht vor holdout.
+    rollen_arten = [art for art, rolle in gegencheck.LAUF_ROLLE_JE_PRUEF_ART.items()
+                   if rolle == lauf_rolle]
+    if rollen_arten:
+        if pruef_art is None:
+            pruef_art = rollen_arten[0]
+        elif pruef_art not in rollen_arten:
+            raise ValueError("waehle: Pruef-Art %s widerspricht Lauf-Rolle %s"
+                             % (pruef_art, lauf_rolle))
     slot = "pruefer" if pruef_rolle else "bauer" if bau_rolle else "prozess"
     # Code-Review und ausdrueckliche Ausnahme haben andere Erlaubnis-Tokens;
     # die Rollen-Erlaubnis prueft unten stets darf_starten, kein Bypass.
@@ -1161,27 +1172,30 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                        statistik=statistik)
     aus.extend(statistik.get("ausgeschlossen", ()))
     liste = pr.sortiere(liste, rolle=slot, gesperrt=sperren, kategorie=karte)
-    bau_name = mr.startname(bau_modell)
+    def aufloesen(eingabe):
+        """Namen und CLI/Name-Paare immer Alias -> Startname, auch Ausnahmen."""
+        if isinstance(eingabe, (tuple, list)):
+            c, m = eingabe
+            return (c, mr.startname(mk.agent_alias(m) if c == "claude" else m))
+        return mr.startname(mk.agent_alias(eingabe))
+
+    bau_name = aufloesen(bau_modell)
     bau_basis = {u["basismodell"] for (c, m), u in karte.items()
-                 if mr.startname(m) == bau_name and bau_name is not None}
-    versucht = {(c, mr.startname(m)) for c, m in benutzt}
-    ausgeschlossene_startnamen = {
-        (e[0], mr.startname(e[1])) if isinstance(e, (tuple, list)) else mr.startname(e)
-        for e in ausgeschlossene_modelle}
-    wunsch_paar = None
-    if wunsch is not None:
-        c, m = wunsch
-        wunsch_paar = (c, mk.agent_alias(m) if c == "claude" else m)
+                 if bau_name is not None and (aufloesen((c, m)) == bau_name
+                                              or aufloesen(m) == bau_name)}
+    versucht = {aufloesen(paar) for paar in benutzt}
+    ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
+    wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
 
     def grund_dagegen(k, *, gedaechtnis=True):
         c, m = k["cli"], k["model"]
         paar = (c, m)
-        start = (c, mr.startname(m))
+        start = aufloesen(paar)
         if erlaubte_programme is not None and c not in erlaubte_programme:
             return "Programm nicht erlaubt"
         if k["familie"] is None or k["familie"] in ausschluss_familien:
             return "Hersteller unbekannt oder Familie ausgeschlossen"
-        ausnahme = freigabe_ausnahme if wunsch_paar in (paar, start) else None
+        ausnahme = freigabe_ausnahme if wunsch_paar == start else None
         urteil = mk.darf_starten(lauf_rolle, c, m, karte=karte,
                                  claude_code_review=claude_code_review,
                                  freigabe_ausnahme=ausnahme)
@@ -1208,7 +1222,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             clis = gegencheck._erlaubte_lese_clis(pruef_art, wahl=True)
             if clis is not None and c not in clis:
                 return gegencheck._lese_cli_grund(c, pruef_art, wahl=True)
-        if wunsch_paar is not None and paar != wunsch_paar and start != wunsch_paar:
+        if wunsch_paar is not None and start != wunsch_paar:
             return "nicht das Wunschmodell"
         return None
 
@@ -1250,13 +1264,13 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         rueckkehr = []
         for c, m, fam, zeit in statistik.get("kontingent_leer", ()):
             k = dict(cli=c, model=m, familie=fam, konto=gegencheck.konto(m, cli=c))
-            if grund_dagegen(k, gedaechtnis=False) is None:
+            if grund_dagegen(k, gedaechtnis=not bau_rolle) is None:
                 merker = (ks.merker_zeit(sperren.get(k["konto"], {}).get("bis"))
                           if bau_rolle or pruef_art == "smoke" else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         if bau_rolle or pruef_art == "smoke":
             for k in liste:
-                if grund_dagegen(k, gedaechtnis=False) is None and k["konto"] in sperren:
+                if grund_dagegen(k, gedaechtnis=not bau_rolle) is None and k["konto"] in sperren:
                     rueckkehr.append(ks.merker_zeit(sperren[k["konto"]]["bis"]))
         # Kein Kontingent-Vorwand fuer ein nur durch Aufruf-Gedaechtnis
         # verhindertes Modell auf einem sonst freien Konto.
@@ -1278,7 +1292,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                   freigabe_ausnahme=freigabe_ausnahme).meldung)
         text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
                              freigabe=freigabe, platz=1, gesamt=len(frei), ausgeschlossen=aus)
-        return Wahl(k["cli"], k["model"], mr.startname(k["model"]), k["konto"],
+        return Wahl(k["cli"], k["model"], aufloesen((k["cli"], k["model"]))[1], k["konto"],
                     stufe, text, tuple(aus), None)
     text = "kein Modell freigegeben oder frei"
     if wunsch is not None:

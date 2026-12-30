@@ -155,6 +155,97 @@ def test_ausgeschlossenes_modell_unter_anderem_platz(welt, monkeypatch, als_paar
     assert (*paare[0], "Modell ausgeschlossen") in wahl.ausgeschlossen
 
 
+@pytest.mark.parametrize("eingabe", ("wunsch", "benutzt", "modell", "paar", "bau-name", "bau-paar", "ausnahme"))
+def test_namen_aller_eingaben_einheitlich_aufgeloest(welt, monkeypatch, eingabe):
+    # Fund 1: dieselbe Alias->Startname-Kette fuer jede Aufrufer-Eingabe.
+    paare, karte, _ = welt
+    paar = paare[2]
+    karte[("claude", "haiku")] = dict(karte[paar], freigabe=frozenset())
+    original = mr.startname
+    monkeypatch.setattr(mr, "startname", lambda m: "claude/start"
+                        if m == paar[1] else original(m))
+    kw = dict(erlaubte_programme=("claude",),
+              kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in paare])
+    if eingabe in ("wunsch", "ausnahme"):
+        kw["wunsch"] = ("claude", "haiku")
+        if eingabe == "ausnahme":
+            karte[paar]["freigabe"] = frozenset()
+            kw["freigabe_ausnahme"] = "Testzweck"
+    elif eingabe == "benutzt":
+        kw["benutzt"] = (("claude", "haiku"),)
+    elif eingabe in ("modell", "paar"):
+        kw["ausgeschlossene_modelle"] = ("haiku" if eingabe == "modell" else ("claude", "haiku"),)
+    else:
+        kw["bau_modell"] = "haiku" if eingabe == "bau-name" else ("claude", "haiku")
+    wahl = es.waehle("worker", **kw)
+    if eingabe in ("wunsch", "ausnahme"):
+        assert (wahl.cli, wahl.model) == paar
+    else:
+        assert wahl.model is None
+
+
+@pytest.mark.parametrize("name", tuple(n for n, s in mr.STARTNAMEN.items()
+    if s[0] == mr.startname("agy/gemini-4-neon")))
+@pytest.mark.parametrize("ausnahme", (False, True))
+def test_neon_wunsch_unter_jedem_namen(welt, monkeypatch, name, ausnahme):
+    # Fund 2: alle echten Neon-Schreibweisen meinen denselben Start.
+    _, karte, _ = welt
+    paar = ("agy", "agy/gemini-4-neon-low")
+    karte[paar] = dict(freigabe=frozenset() if ausnahme else {"routing"},
+                       basismodell="neon", rang=1, einsatz=None, abgestellt=False)
+    monkeypatch.setattr(gc, "familie", lambda m: "google")
+    wahl = es.waehle("worker", wunsch=("agy", name),
+        kandidaten_fn=lambda: [dict(cli=paar[0], model=paar[1])],
+        freigabe_ausnahme="Testzweck" if ausnahme else None)
+    assert (wahl.cli, wahl.model) == paar
+    assert wahl.startname == mr.startname(name)
+
+
+@pytest.mark.parametrize("art,rolle", tuple(gc.LAUF_ROLLE_JE_PRUEF_ART.items()))
+def test_pruef_art_folgt_der_lauf_rolle(welt, monkeypatch, art, rolle):
+    # Fund 3: Beleg und Lese-Grenze folgen der Rolle, Widerspruch ist laut.
+    original = es.kandidaten
+    arten = []
+    def kandidaten(*a, **kw):
+        arten.append(kw["pruef_art"])
+        return original(*a, **kw)
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    paare, _, _ = welt
+    quelle = lambda: [dict(cli=c, model=m) for c, m in paare]
+    es.waehle(rolle, pruef_art=art, kandidaten_fn=quelle)
+    assert arten.pop() == art
+    es.waehle(rolle, kandidaten_fn=quelle)
+    assert arten.pop() in {a for a, r in gc.LAUF_ROLLE_JE_PRUEF_ART.items() if r == rolle}
+    andere = next(a for a, r in gc.LAUF_ROLLE_JE_PRUEF_ART.items() if r != rolle)
+    with pytest.raises(ValueError, match="Pruef-Art|pruef_art"):
+        es.waehle(rolle, pruef_art=andere, kandidaten_fn=quelle)
+    es.waehle("pruefer", kandidaten_fn=quelle)
+    assert arten.pop() is None
+
+
+@pytest.mark.parametrize("rolle", ("worker", "pruefer", "smoke", "bauer"))
+@pytest.mark.parametrize("blockade", ("benutzt", "konto"))
+@pytest.mark.parametrize("merker", (False, True))
+def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merker):
+    # Fund 4: nur der alte Bau-Weg ignoriert Aufruf-Gedaechtnis bei Prognosen.
+    paare, _, pfad = welt
+    jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
+    if merker:
+        pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
+            gesperrt={"konto-pi": dict(bis=reset.timestamp())})), encoding="utf-8")
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+        status="ungewiss" if merker else "leer", bis=reset.isoformat(),
+        konto=k, quelle="Test", stand=jetzt.isoformat(), hinten=False))
+    kw = dict(benutzt=(paare[0],)) if blockade == "benutzt" else dict(
+        gesperrte_konten=("konto-pi",), konten_hart=True)
+    wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
+        kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])], **kw)
+    assert wahl.model is None
+    assert wahl.kontingent_bis == (reset if rolle == "bauer" else None)
+
+
 def test_rollen_tabelle_vollstaendig():
     # getattr macht die fehlende Regel zum fachlichen Assert, nicht Importfehler.
     regeln = getattr(mk, "LAUF_ROLLEN_FREIGABEN", {})
