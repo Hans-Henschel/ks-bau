@@ -381,6 +381,10 @@ def _abdruck(repos):
     result = {}
     for repo in repos:
         data = [_git(repo, "for-each-ref"), _git(repo, "ls-files", "-s"), _git(repo, "rev-parse", "HEAD")]
+        index_path = Path(_git(repo, "rev-parse", "--git-path", "index").strip())
+        if not index_path.is_absolute():
+            index_path = repo / index_path
+        data.append(hashlib.sha256(index_path.read_bytes()).hexdigest())
         for path in sorted(repo.rglob("*")):
             if ".git" not in path.relative_to(repo).parts and path.is_file():
                 data.append(path.relative_to(repo).as_posix() + hashlib.sha256(path.read_bytes()).hexdigest())
@@ -1039,7 +1043,7 @@ def test_verwerfen_gleicher_zielstand_kein_alarm(verwerfen_repos, audit3_repos):
 def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch):
     # Verify RED: quoted HEAD~1 misses untracked loss; PS -ep hides reset.
     # Nearest: audit2_durchlaesse covers K1-K9, not L2-L6 spellings/config.
-    from scripts.hooks.checks.git_verwerfen import classify, verwerfen_grund
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
     dirty = verwerfen_repos["geaendert"][0]
     clean = verwerfen_repos["sauber"][0]
     cases = []
@@ -1084,14 +1088,151 @@ def test_verwerfen_audit3_durchlaesse(verwerfen_repos, audit3_repos, monkeypatch
                   "if a; then b; else if c; then d; fi; {cd}; fi"):
         prefix = block.format(cd=f'cd "{clean.as_posix()}"')
         command = prefix + '; git reset --hard'
-        if classify(command, str(dirty)):
+        if verwerfen_grund(command, str(dirty)):
             failures.append((command, "conditional cwd falsely known"))
         if not verwerfen_grund(prefix + f'; cd "{dirty.as_posix()}"; git reset --hard', str(clean)):
             failures.append((prefix, "known cwd after Bash block missed"))
     for keyword in ("if", "foreach", "while", "switch"):
         command = f'{keyword}($x){{ cd "{clean.as_posix()}" }}; git reset --hard'
-        if classify(command, str(dirty), "powershell"):
+        if verwerfen_grund(command, str(dirty), "powershell"):
             failures.append((command, "PS conditional cwd falsely known"))
+    assert failures == [], failures
+
+
+def test_verwerfen_text_ist_kein_befehl(verwerfen_repos):
+    # Verify RED M1: heredoc punctuation ends $(...) early, escaped text becomes live.
+    # Nearest: audit3_durchlaesse covers nested quotes, not heredoc bodies/escaped expansions.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    dirty = verwerfen_repos["geaendert"][0]
+    body = '1) Waechter haelt `git reset --hard` an\ndon\'t break "x; git clean -fd; y"\ngit restore .'
+    cases = []
+    for prefix in ('git commit -m ', 'gh pr create --body ', 'out='):
+        text = prefix + '"$(cat <<\'EOF\'\n' + body + '\nEOF\n)"'
+        cases += [(text, "bash", False), (text + ' && git restore .', "bash", True),
+                  (text + ' && git restore --source=HEAD .', "bash", True)]
+    cases.append(("python - <<'E'\n" + body + '\nE', "bash", False))
+    for text in (
+        r'out=$(gh pr create --body "Sperrt \`git reset --hard\` jetzt")',
+        r'out=$(echo "\$(git reset --hard)")',
+        r'out=$(echo "$(echo "\`git reset --hard\`")")',
+        "cat <<EOF\nout=\\$(git reset --hard)\n\\`git reset --hard\\`\nEOF",
+        "out=$(cat <<EOF\n1) don't open quotes\n\\$(git reset --hard)\nEOF\n)",
+        'echo "git reset --hard" | bash scripts/filter.sh',
+        "bash build.sh <<< 'git reset --hard'",
+        "bash build.sh <<'EOF'\ngit reset --hard\nEOF",
+    ):
+        cases.append((text, "bash", False))
+    for text in (
+        "cat <<EOF\n$(git reset --hard)\nEOF",
+        "out=$(cat <<EOF\n1) don't open quotes\n$(git reset --hard)\nEOF\n)",
+        "cat <<EOF\n`git reset --hard`\nEOF",
+        "bash -s build.sh <<< 'git reset --hard'",
+        "echo 'git reset --hard' | bash -s build.sh",
+        "bash -s build.sh <<'EOF'\ngit reset --hard\nEOF",
+        "bash -c 'echo `git reset --hard`'",
+        "eval 'echo $(git reset --hard)'",
+    ):
+        cases.append((text, "bash", True))
+    cases += [
+        ('git commit -m "Doku: ``git reset --hard`` ist gesperrt"', "powershell", False),
+        ('git commit -m "Doku: `git reset --hard` ist Text"', "powershell", False),
+        ('Write-Output (Join-Path "folder\\" x); git restore --source=HEAD .', "powershell", True),
+        ('Write-Output "$(Join-Path "folder\\" x)"; git restore --source=HEAD .', "powershell", True),
+    ]
+    failures = []
+    before = _abdruck([dirty])
+    for command, shell, expected in cases:
+        actual = bool(verwerfen_grund(command, str(dirty), shell))
+        if actual != expected:
+            failures.append((command, shell, expected, actual))
+    assert _abdruck([dirty]) == before
+    assert failures == [], failures
+
+
+def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, monkeypatch):
+    # Verify RED M2-M4: overlay, CRLF equality, staged gitlinks and literal cwd.
+    # Nearest: gleicher_zielstand_kein_alarm lacks source-absent files and CRLF.
+    from scripts.hooks.checks import git_verwerfen as core
+    dirty = verwerfen_repos["geaendert"][0]
+    clean = verwerfen_repos["sauber"][0]
+    cases = []
+    for host in ("pwsh", "powershell"):
+        for flag in ("-wd", "-WorkingDirectory"):
+            cases += [(f'{host} {flag} "{dirty.as_posix()}" -Command "git reset --hard"', clean, "bash", True),
+                      (f'{host} {flag} "{clean.as_posix()}" -Command "git reset --hard"', dirty, "bash", False)]
+    for name in ("iex", "Invoke-Expression"):
+        for flag in ("-Command", "-Comm", "-c"):
+            cases.append((f'{name} {flag} "git reset --hard"', dirty, "powershell", True))
+    for name in ("[id]", "$literal", "{a,b}"):
+        repo = tmp_path / name
+        shutil.copytree(audit3_repos["arbeitsverlust"], repo)
+        for shell in ("bash", "powershell"):
+            for command in (f'cd \'{repo.as_posix()}\'; git reset --hard',
+                            f'git -C \'{repo.as_posix()}\' reset --hard'):
+                cases.append((command, clean, shell, True))
+    overlay = tmp_path / "overlay"
+    shutil.copytree(audit3_repos["sauber"], overlay)
+    _schreib(overlay, "neu", "ungesichert\n")
+    _git(overlay, "add", "neu")
+    _schreib(overlay, "neu", "nur im Arbeitsstand\n")
+    for command, expected in (("git checkout ziel -- .", False), ("git checkout --no-overlay ziel -- .", True),
+                              ("git restore --source=ziel --overlay .", False),
+                              ("git restore --source=ziel .", True),
+                              ("git restore -SW --source=ziel .", True)):
+        cases.append((command, overlay, "bash", expected))
+    crlf = tmp_path / "crlf"
+    shutil.copytree(audit3_repos["untrackedgleich"], crlf)
+    _git(crlf, "config", "core.autocrlf", "true")
+    (crlf / "u").write_bytes(b"alt\r\n")
+    # The source blob must really be normalized LF, not the CRLF blob from
+    # the autocrlf=false template on Windows. Otherwise RED tests the setup.
+    _git(crlf, "add", "u")
+    _git(crlf, "commit", "-qm", "normalisiert")
+    _git(crlf, "rm", "--cached", "u")
+    _git(crlf, "commit", "-qm", "ohne u")
+    _git(crlf, "branch", "1234567", "HEAD~1")
+    (crlf / "u").write_bytes(b"anders\r\n")
+    cases.append(('git reset --hard 1234567 > log', crlf, "bash", True))
+    # Keep CRLF equality and changed-content cases in distinct repos.
+    equal = tmp_path / "crlf-gleich"
+    shutil.copytree(crlf, equal)
+    (equal / "u").write_bytes(b"alt\r\n")
+    cases.append(('git reset --hard "HEAD~1"', equal, "bash", False))
+    sub = tmp_path / "gitlink"
+    shutil.copytree(audit3_repos["sauber"], sub)
+    oid = _git(sub, "rev-parse", "HEAD").strip()
+    _git(sub, "update-index", "--add", "--cacheinfo", "160000," + oid + ",mod")
+    cases.append(("git reset --hard", sub, "bash", True))
+    before = _abdruck([overlay, crlf, equal, sub])
+    failures = []
+    for command, repo, shell, expected in cases:
+        reason = core.verwerfen_grund(command, str(repo), shell)
+        if bool(reason) != expected:
+            failures.append((command, repo.name, expected, reason))
+    assert _abdruck([overlay, crlf, equal, sub]) == before
+    # M3: 2000 overlaps, one hash-object process, no per-file child process.
+    bulk = tmp_path / "bulk"
+    shutil.copytree(audit3_repos["sauber"], bulk)
+    for i in range(2000):
+        _schreib(bulk, f"many/{i}", "gleich\n")
+    _git(bulk, "add", "many")
+    _git(bulk, "commit", "-qm", "viele")
+    _git(bulk, "rm", "-r", "--cached", "many")
+    _schreib(bulk, "many/1999", "ungesichert\n")
+    calls = []
+    original = core.subprocess.run
+    def counted(args, **kwargs):
+        if "hash-object" in args:
+            calls.append(args)
+        return original(args, **kwargs)
+    monkeypatch.setattr(core.subprocess, "run", counted)
+    before = _abdruck([bulk])
+    start = time.perf_counter()
+    reason = core.verwerfen_grund("git reset --hard", str(bulk))
+    print(f"M3: 2000 Ueberlappungen: {time.perf_counter() - start:.3f}s; hash-object Prozesse: {len(calls)}")
+    assert reason and "1 ueberschriebene" in reason
+    assert len(calls) == 1, len(calls)
+    assert _abdruck([bulk]) == before
     assert failures == [], failures
 
 
