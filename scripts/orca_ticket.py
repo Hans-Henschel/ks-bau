@@ -4512,6 +4512,12 @@ def _herkunft_pruefen(naht, haupt, repo):
         raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
 
 
+def _ohne_reservierte_marken(daten, ts):
+    """Die Ticket-Daten ohne `projekt:<Werkzeug>` und `projekt:<Papier>`: beide nennen kein Fremd-Projekt."""
+    reserviert = (f"projekt:{ts.WERKZEUG_PROJEKT}", f"projekt:{ts.PAPIER_PROJEKT}")
+    return dict(daten, labels=[m for m in daten["labels"] if m["name"] not in reserviert])
+
+
 def _verwerfen_seiten(naht, nr, ziel):
     """Papier, hoechstens ein Projekt, Code; lokale Belege folgen je Ordner/Rest.
 
@@ -4525,7 +4531,9 @@ def _verwerfen_seiten(naht, nr, ziel):
     daten = naht.orca("worktree", "list")
     if daten["truncated"] is not False or not isinstance(daten["hostScope"]["omittedHostIds"], list):
         raise Abbruch("Orca-Liste unvollstaendig; nichts geaendert")
-    projekt = naht.projekt(json.loads(naht.gh("issue", "view", nr, "--json", "number,labels")))
+    import ticket_sitzung
+    projekt = naht.projekt(_ohne_reservierte_marken(
+        json.loads(naht.gh("issue", "view", nr, "--json", "number,labels")), ticket_sitzung))
     werk = []
     if code.ordner is not None:
         werk = werkstuecke_finden(naht, ziel, daten["worktrees"], "werkstueck", rest_erlaubt=False)
@@ -4624,6 +4632,12 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
         ruhe_pruefen([e["path"]])
         if _pfad_steht(e["path"]):
             raise Abbruch(f"Pfad inzwischen vorhanden: {e['path']}; nichts geraeumt")
+        # Kinder frisch unmittelbar vor dem Austrag: die erlaubten sind jetzt weg, jedes uebrige sperrt.
+        daten = naht.orca("worktree", "list")
+        if daten["truncated"] is not False or any(
+                x.get("parentWorktreeId") == e["id"] or (x["id"] == e["id"] and x["childWorktreeIds"])
+                for x in daten["worktrees"]):
+            raise Abbruch(f"Orca-Kinder am Eintrag {e['id']} oder Orca-Liste unvollstaendig; nichts geraeumt")
         _orca_rest_raeumen(naht, nr, e, nach_rm=wirkt)
         _ruhe_registrierung_austragen(naht, replace(s, soll=Path(e["path"])), nach_rm=wirkt)
     if s.ordner is not None:
@@ -4733,12 +4747,19 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if _pfad_steht(e["path"]):
             continue
         passend = [s for s in seiten if e["repoId"] == naht.repo_id(s.haupt)]
-        if e["hostId"] != "local" or len(passend) != 1 or e["childWorktreeIds"]:
-            raise Abbruch("Orca-Rest: Host, Repo oder Kinder nicht belegt; nichts geaendert")
+        if e["hostId"] != "local" or len(passend) != 1:
+            raise Abbruch("Orca-Rest: Host oder Repo nicht belegt; nichts geaendert")
         if passend[0].art == "projekt":
             raise Abbruch("Handgriff: Projekt-Eintrag ohne Ordner in Orca entfernen, dann wiederholen")
         reste.append((passend[0], e))
         belege[norm(e["path"])] = True
+    # Nur der Code-Eintrag darf Kinder haben, und nur solche, die vor ihm geraeumt werden (Papier, Projekt).
+    davor = {b[1]["id"] for art, b in struktur.items() if art != "code"}
+    davor.update(e["id"] for s, e in reste if s.art != "code")
+    for s, e in reste:
+        kinder = e["childWorktreeIds"]
+        if not isinstance(kinder, list) or any(k not in (davor if s.art == "code" else ()) for k in kinder):
+            raise Abbruch("Orca-Rest: Kinder nicht belegt; nichts geaendert")
     pfade = [s.ordner for s in vorhanden] + [e["path"] for _, e in reste]
 
     def ruhe_pruefen(nur=None, *, nach_schliessen=False):
@@ -4827,14 +4848,19 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if rest:
             _terminal_sperrt(rest[0], "nach close noch lebend")
     # Je Zweigname genau ein Stand: die Push-Ergebnisse stehen hinten und loesen den Stand davor ab.
-    je_name, sich = {}, {}
+    je_name, sich, schon = {}, {}, []
     try:
         for s in seiten:
-            sich[s.art] = _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt)
+            def melden(e, praefix=s.praefix):
+                schon.append(f"{praefix}{e[1]}@{e[2]}")
+            sich[s.art] = _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt, melden=melden)
             je_name.update({s.praefix + n: Sicherung(sha, n, s.praefix, s.haupt) for _, n, sha in sich[s.art]})
-    except (Abbruch, OSError) as exc:
-        schon = [f"{s.praefix}{n}@{sha}" for s in seiten for _, n, sha in sich.get(s.art, [])]
-        raise Abbruch(f"{exc}; schon gesichert: {', '.join(schon)}; nichts geschlossen oder geraeumt") from exc
+    except (Abbruch, OSError, KeyboardInterrupt, SystemExit) as exc:
+        text = str(exc)
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            text = f"abgebrochen ({type(exc).__name__}) {text}".rstrip()
+        stand = ", ".join(dict.fromkeys(schon)) or "nichts"
+        raise Abbruch(f"{text}; schon gesichert: {stand}; nichts geschlossen oder geraeumt") from exc
     sicherungen = list(je_name.values())
     wirkungen, ausgetragen, abgesetzt = [], [], []
     try:
@@ -5184,12 +5210,19 @@ def _ruhe_sichern_planen(naht, nr, zweige, epoche, cwd=None, ks_bau=False, *, al
     return gesichert, offen
 
 
-def _ruhe_sichern_ausfuehren(naht, plan, cwd=None):
-    """Die erste Wirkung: noch nicht gesicherte Koepfe pushen (nur fast-forward, `sicherung_belegen()`)."""
+def _ruhe_sichern_ausfuehren(naht, plan, cwd=None, *, melden=None):
+    """Die erste Wirkung: noch nicht gesicherte Koepfe pushen (nur fast-forward, `sicherung_belegen()`).
+
+    `melden` erhaelt jede belegte Sicherung sofort, damit ein Abbruch dazwischen sie nennen kann."""
     gesichert, offen = list(plan[0]), plan[1]
+    if melden is not None:
+        for eintrag in gesichert:
+            melden(eintrag)
     for zweig, _ in offen:
         sicherung = sicherung_belegen(naht, zweig, cwd)
         gesichert.append((zweig, sicherung.zweig, sicherung.sha))
+        if melden is not None:
+            melden(gesichert[-1])
     return gesichert
 
 
@@ -5486,7 +5519,7 @@ def _ruhe_ergebnis(naht, nr, lage, sicherungen, fortsetzung, gewartet=None):
                                     "Fortsetzung" if fortsetzung else "", marken_warnung, _ruhe_board_warnung(naht))))
 
 
-def ordnerlos_pruefen(naht, nr, befehl, *, rest_rechner=None, abwesend=frozenset()):
+def ordnerlos_pruefen(naht, nr, befehl, *, rest_rechner=None, abwesend=frozenset(), verworfen=False):
     """Ordnerlos nur nach vollstaendiger Fernsicht, nie aufgrund eines Zweig-Rests.
 
     #5325: Herkunft je Eintrag trennt gleiche Pfade auf verschiedenen Rechnern.
@@ -5521,6 +5554,10 @@ def ordnerlos_pruefen(naht, nr, befehl, *, rest_rechner=None, abwesend=frozenset
             rechner = sel[1]
             if rechner == rest_rechner and norm(eintrag["path"]) in abwesend:
                 continue  # Frischer Dateisystem-Beleg vom Rest-Rechner, nicht vom Zweig geraten.
+            if verworfen and rechner == rest_rechner:
+                # Der Fern-Weg war schon dort: ein zweites `--rechner` fuehrt nur im Kreis.
+                raise Abbruch(f"Ordner liegt am Rechner {rechner}; `{befehl} {ticket_arg} --verworfen --hans-wort "
+                              f"<WORT>` ohne `--rechner` auf dem Rechner {rechner} selbst ausführen; nichts geaendert")
             raise Abbruch(f"Ordner liegt am Rechner {rechner}; "
                           f"`{befehl} {ticket_arg} --rechner {rechner}`; nichts geaendert")
         host = eintrag.get("hostId")
@@ -6495,8 +6532,7 @@ def _projekt_seiten_lesen(naht, nr, handgriff, lesend, marke, marke_zeit, *, tei
         daten = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))
         if not isinstance(daten["labels"], list) or not all(isinstance(m["name"], str) for m in daten["labels"]):
             raise ValueError("Ticket-Marken nicht lesbar: labels ist keine Marken-Liste")
-        daten["labels"] = [m for m in daten["labels"] if m["name"] not in
-                           (f"projekt:{ts.WERKZEUG_PROJEKT}", f"projekt:{ts.PAPIER_PROJEKT}")]
+        daten = _ohne_reservierte_marken(daten, ts)
         return naht.projekt(dict(daten, number=nr)) if any(
             m["name"].startswith("projekt:") for m in daten["labels"]) else None
 
@@ -7033,6 +7069,10 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
             # Marken gelten gegen den Stand auf origin: nicht abrufbar = unlesbare Quelle (der Kern braeche ebenso ab).
             teile.einmal("Papier-fetch", lambda: naht.git("fetch", "origin", "main", cwd=Path(
                 naht.grundkopie_pfad(_praxis_import("ticket_sitzung").PAPIER_PROJEKT))))
+        # Jede gelandete Seite meldet ihre fehlende Marke unten selbst, ohne Landung fehlt nichts.
+        teile.keine_marke = None
+        if vollstaendig and not marken and landung is None and code_prs == [] and papier_prs == []:
+            return teile.entfaellt("Praxis-Tor entfaellt: verworfen, auf keiner Seite etwas gelandet, keine Marke")
         for art, prs in (("papier", papier_prs), ("code", code_prs)):
             gelandet = _letzte_landung(_nur_seite(kommentare, art), nr)
             kandidaten = [m for m in marken if m[2]["art"] == art]
@@ -10093,7 +10133,8 @@ def fern_beenden(naht, args, handgriffe=None):
     try:
         return lauf(False)
     except _FernOrdnerFehlt as exc:
-        ordnerlos_pruefen(naht, nr, "ende", rest_rechner=exc.umgebung, abwesend=exc.abwesend)
+        ordnerlos_pruefen(naht, nr, "ende", rest_rechner=exc.umgebung, abwesend=exc.abwesend,
+                          verworfen=getattr(args, "verworfen", False))
         return lauf(True)
 
 

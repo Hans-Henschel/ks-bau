@@ -14,7 +14,7 @@ import pytest
 from scripts import orca_ticket as ot
 from test_orca_ticket_4467_beispiele import NR, ZWEIG, Welt as AltWelt, _git
 from test_orca_ticket_ruhen import StartTerminals, handgriffe_abfangen, sitzung
-from test_orca_ticket_verworfen_ks_bau_beispiele import VWelt, lauf
+from test_orca_ticket_verworfen_ks_bau_beispiele import RECHNER, Aufrufer, VWelt, lauf
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Echte Git-Vorfahrbelege, Pushes und Worktree-Registrierungen statt behaupteter Sicherung",
@@ -22,10 +22,24 @@ pytestmark = pytest.mark.schwer(
 )
 
 
+class KindWelt(VWelt):
+    """Wie das echte Orca: der Papier-Eintrag ist ein Kind des Code-Eintrags, in beiden Richtungen."""
+
+    def orca(self, *args):
+        daten = super().orca(*args)
+        if args[:2] == ("worktree", "list"):
+            offen = {e["repoId"]: e for e in daten["worktrees"] if not e["isMainWorktree"]}
+            papier, code = offen.get("repo-id"), offen.get("repo-code")
+            if papier and code:
+                papier["parentWorktreeId"] = code["id"]
+                code["childWorktreeIds"] = [papier["id"], *code["childWorktreeIds"]]
+        return daten
+
+
 @pytest.fixture
 def bauen(tmp_path, monkeypatch):
     handgriffe_abfangen(monkeypatch)
-    return lambda projekt=False: VWelt(tmp_path / "w", monkeypatch, projekt=projekt)
+    return lambda projekt=False: KindWelt(tmp_path / "w", monkeypatch, projekt=projekt)
 
 
 def marken(w):
@@ -1312,3 +1326,136 @@ def test_ordnerlos_erlaubt_kommt_im_kern_an(bauen, monkeypatch, weg):
         monkeypatch.setattr(ot, "_ordnerlos_weg", erst_unlesbar)
         ot.ohne_ordner_beenden(w, NR, "ja", False, verworfen=True, ordnerlos_erlaubt=True)
     assert werte == [True]
+
+
+@pytest.mark.parametrize("lage", ["papier-ordner", "papier-eintrag", "fremdes-kind", "kind-kommt-spaeter"])
+def test_code_ordner_fehlt_papier_ist_orca_kind(bauen, capsys, monkeypatch, lage):
+    """Fehler: Verwerfen bricht dauerhaft ab, weil Orca Papier als Kind des Code-Eintrags fuehrt,
+    oder ein fremdes Kind wird uebergangen.
+
+    Naechster: test_code_ordner_fehlt_papier_steht; neu: Kind-Verweise am Code-Rest, auch fremde und spaete.
+    """
+    w = bauen()
+    shutil.rmtree(w.code)  # eigener tmp_path-Worktree; Registrierung absichtlich behalten
+    if lage == "papier-eintrag":
+        shutil.rmtree(w.target)
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ot.Ziel(w.code, ZWEIG, repo=w.klon)])
+    nebenan = w.code.parent / "fremdes-kind"
+    nebenan.mkdir()
+    original = w.orca
+
+    def orca(*a):
+        daten = original(*a)
+        fremd = lage == "fremdes-kind" or (lage == "kind-kommt-spaeter" and not w.entry)
+        if fremd and a[:2] == ("worktree", "list"):
+            for code in [e for e in daten["worktrees"] if e["repoId"] == "repo-code" and not e["isMainWorktree"]]:
+                kind = dict(code, id="repo-code::fremd", path=str(nebenan), childWorktreeIds=[],
+                            branch="refs/heads/ticket/1-fremd", parentWorktreeId=code["id"])
+                code["childWorktreeIds"] = [*code["childWorktreeIds"], kind["id"]]
+                daten["worktrees"].append(kind)
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    if lage.startswith("papier"):
+        fertig(w, rc, out)
+        assert str(w.code) not in _git(w.klon, "worktree", "list", "--porcelain")
+        return
+    assert rc == 1 and "Kinder" in out, out
+    assert w.code_entry and _git(w.klon, "branch", "--list", ZWEIG), out
+    assert str(w.code) not in w.rm_pfade(), out
+    if lage == "fremdes-kind":
+        assert w.state == "OPEN" and w.target.is_dir() and not marken(w) and not w.rm_pfade(), out
+    else:
+        assert w.state == "CLOSED" and not w.target.exists() and "derselbe Befehl setzt fort" in out, out
+
+
+@pytest.mark.parametrize("lage", ["nichts-gelandet", "code-gelandet"])
+def test_nichts_gelandet_ohne_marken_hinweis(bauen, capsys, monkeypatch, lage):
+    """Fehler: ein falscher Praxis-Mangel steht in Ausgabe, Vermerk und oeffentlichem Schliess-Kommentar.
+
+    Naechster: test_marken_maengel_melden_statt_halten; neu: ohne Landung keiner, mit Landung genau einer.
+    """
+    w = bauen()
+    if lage == "code-gelandet":
+        merge = landen(w, "code")[0]
+        w.kommentare.append({"body": f"LANDE-TELEMETRIE Ticket #{NR}: Test\nSeite code",
+                             "createdAt": "2026-12-20T10:00:00Z"})
+        antraege(w, monkeypatch, "code", merge)
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+    erwartet = 1 if lage == "code-gelandet" else 0
+    assert out.count("Praxis-Lauf: keine Marke") == erwartet, out
+    vermerke = [k["body"] for k in w.kommentare if "ks-verworfen" in k["body"]]
+    assert len(vermerke) == 1 and vermerke[0].count("Praxis-Lauf: keine Marke") == erwartet, vermerke
+    schluss = [k["body"] for k in w.kommentare if k["body"].startswith("Hinweis:")]
+    assert sum(t.count("Praxis-Lauf: keine Marke") for t in schluss) == erwartet, w.kommentare
+
+
+@pytest.mark.parametrize("lage", ["abbruch", "strg-c", "erster"])
+def test_zweiter_zweig_scheitert_erster_wird_genannt(bauen, capsys, monkeypatch, lage):
+    """Fehler: ein schon gepushter Zweig derselben Seite fehlt in der Abbruch-Meldung.
+
+    Naechster: test_eine_seite_nicht_gesichert_nichts_geloescht; neu: zwei Zweige in einer Seite.
+    """
+    w = bauen()
+    _git(w.haupt, "branch", f"ticket/{NR}-zweiter", w.kopf)
+    gepusht = []
+
+    def fehler(a, kw):
+        if a[0] == "push" and "--dry-run" not in a:
+            if len(gepusht) == (0 if lage == "erster" else 1):
+                if lage == "strg-c":
+                    raise KeyboardInterrupt
+                raise ot.Abbruch("echter Push abgelehnt")
+            gepusht.append(a[-1].split(":")[0])
+
+    inj_git(w, monkeypatch, fehler)
+    try:
+        rc, out = lauf(w, capsys)
+    except KeyboardInterrupt:
+        pytest.fail("Abbruch entkommt ohne Meldung")
+    assert rc == 1, out
+    erwartet = "nichts" if lage == "erster" else f"{gepusht[0]}@{w.kopf}"
+    assert f"schon gesichert: {erwartet};" in out, out
+    assert w.state == "OPEN" and w.target.is_dir() and w.code.is_dir() and not w.rm_pfade(), out
+
+
+@pytest.mark.parametrize("marke", ["ks-bau", "kalter-stern", "zweites-projekt"])
+def test_projekt_marke_neben_ks_bau_marke(bauen, capsys, marke):
+    """Fehler: die verlangte Marke `projekt:ks-bau` neben der Projekt-Marke macht das Verwerfen unmoeglich.
+
+    Naechster: test_drei_seiten_mit_projekt_werkstueck; neu: reservierte und zweite echte Projekt-Marke.
+    """
+    w = bauen(True)
+    w.labels.add("projekt:" + marke)
+    rc, out = lauf(w, capsys)
+    if marke == "zweites-projekt":
+        assert "mehrere projekt:-Marken" in f"{rc} {out}", (rc, out)
+        steht(w, out)
+        return
+    fertig(w, rc, out)
+
+
+def test_rechner_nur_papier_ordner_nennt_handgriff(bauen, tmp_path, monkeypatch, capsys):
+    """Fehler: die Meldung schickt im Kreis auf denselben Rechner und laesst `--verworfen` weg.
+
+    Naechster: test_verworfen_rechner_reicht_durch; neu: am Ziel steht nur noch der Papier-Ordner.
+    """
+    w = bauen()
+    _git(w.klon, "worktree", "remove", str(w.code))
+    w.code_entry = False
+
+    class Sicht(Aufrufer):
+        def orca(self, *args, **kwargs):
+            daten = super().orca(*args, **kwargs)
+            if args[:2] == ("worktree", "list") and "--environment" not in args:
+                daten["hostScope"] = {"hostIds": ["local"], "omittedHostIds": ["fremd-a"],
+                                      "omittedHostSelectors": [{"hostId": "fremd-a",
+                                                                "selector": f"--environment {RECHNER}"}]}
+            return daten
+
+    rc, out = lauf(Sicht(tmp_path / "aufrufer", monkeypatch, w), capsys, "--rechner", RECHNER)
+    assert rc not in (0, None), out
+    assert f"--verworfen --hans-wort <WORT>` ohne `--rechner` auf dem Rechner {RECHNER} selbst" in out, out
+    assert w.state == "OPEN" and w.target.is_dir() and not w.effects, out
