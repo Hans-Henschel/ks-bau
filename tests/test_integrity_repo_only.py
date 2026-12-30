@@ -27,7 +27,7 @@ pytestmark = pytest.mark.schwer(
 
 @pytest.mark.parametrize("fall", [
     "timeout_bytes", "timeout_str", "timeout_leer", "traceback", "modul_pfad",
-    "absturz_stdout", "absturz_kein_fund",
+    "absturz_stdout", "absturz_all", "absturz_kein_fund",
 ])
 def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsys, fall):
     summary = tmp_path / "summary.md"
@@ -77,6 +77,8 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
             "modul_pfad": ("", r"C:\Python\python.exe: No module named pyflakes"),
             "absturz_stdout": (fund, "Traceback (most recent call last):\n"
                                "RuntimeError: undefined name 'kein_fund'\n"),
+            "absturz_all": (fund.rstrip("\n") + " in __all__\n",
+                            "Traceback (most recent call last):\nRuntimeError: kaputt\n"),
             "absturz_kein_fund": (
                 "undefined name 'kein_fund'\nprobe.py:1: undefined name 'kein_fund'\n",
                 "Traceback (most recent call last):\nRuntimeError: kaputt\n"),
@@ -84,7 +86,7 @@ def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsy
         return subprocess.CompletedProcess(argv, 1, stdout, stderr)
     monkeypatch.setattr(ic.subprocess, "run", ausgefallen)
     ergebnis = ic.check_pyflakes()
-    hat_fund = fall in ("timeout_bytes", "timeout_str", "absturz_stdout")
+    hat_fund = fall in ("timeout_bytes", "timeout_str", "absturz_stdout", "absturz_all")
     assert ergebnis.ausfall_count == 1
     assert ergebnis.fail_count == int(hat_fund)
     assert ergebnis.warn_count == 0 and ergebnis.ok_count == 0

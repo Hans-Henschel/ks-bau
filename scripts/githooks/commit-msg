@@ -3,8 +3,10 @@
 # pre-commit sieht die Commit-Nachricht nicht; die Freigabe-Zeile `Kern-Budget-Go: <Datum>
 # <Hans-Wortlaut>` steht aber in ihr -> eigener Hook. Aufruf von Git: commit-msg <Nachrichten-Datei>.
 # Prueft NUR, wenn der Commit AGENTS.md beruehrt (kern_budget.py --nachricht-datei).
-# Nur kern_budget.py Exit 10 (Obergrenze/lokale Kette) blockt, als Hook-Exit 1.
-# Exit 0 = ok/Hinweis; jeder andere Code (auch Python-Absturz 1) und jede
+# kern_budget.py Exit 10 (Obergrenze/lokale Kette) blockt, als Hook-Exit 1.
+# Alte ausgefuehrte Fassung ohne kern_budget_ausfall: auch Exit 1 bleibt ein Block.
+# Das gilt fuer Arbeitsbaum und HEAD; Hook und Kern koennen verschiedene Staende haben.
+# Exit 0 = ok/Hinweis; jeder andere Code (auch Python-Absturz 1 der neuen Fassung) und jede
 # Infrastruktur-Luecke warnen auf stderr und lassen durch. Sperrklinke und
 # Zeilenlaenge melden nur. Der Hook aendert keine versionierte Datei.
 # `git commit --no-verify` umgeht ihn bewusst; CI (ks-gate) faengt denselben
@@ -33,7 +35,9 @@ fi
 # (2) fehlt dort, ist aber in HEAD (wird gerade entfernt) -> HEAD-Fassung ausfuehren, damit das
 # Entfernen kein Bypass ist; (3) fehlt ueberall (noch nicht ausgerollt) -> uebersprungen.
 KB="scripts/hooks/checks/kern_budget.py"
+KB_ALT=0
 if [ -f "$ROOT/$KB" ]; then
+    if ! grep -q 'kern_budget_ausfall' "$ROOT/$KB"; then KB_ALT=1; fi
     "$PYBIN" "$ROOT/$KB" --nachricht-datei "$MSG_FILE"
     RC=$?
 elif git cat-file -e "HEAD:$KB" 2>/dev/null; then
@@ -42,6 +46,7 @@ elif git cat-file -e "HEAD:$KB" 2>/dev/null; then
         echo "commit-msg WARN: keine Temp-Datei erzeugbar (mktemp fehlgeschlagen) -> Meldung statt Block." >&2
         exit 0
     elif git show "HEAD:$KB" > "$KB_TMP" 2>/dev/null; then
+        if ! grep -q 'kern_budget_ausfall' "$KB_TMP"; then KB_ALT=1; fi
         "$PYBIN" "$KB_TMP" --nachricht-datei "$MSG_FILE"
         RC=$?
         rm -f "$KB_TMP"
@@ -55,7 +60,7 @@ else
     exit 0
 fi
 
-if [ "$RC" -eq 10 ]; then
+if [ "$RC" -eq 10 ] || { [ "$RC" -eq 1 ] && [ "$KB_ALT" -eq 1 ]; }; then
     exit 1
 fi
 if [ "$RC" -ne 0 ]; then

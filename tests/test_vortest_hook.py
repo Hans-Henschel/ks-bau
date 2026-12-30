@@ -51,7 +51,14 @@ def test_secret_ausfall_haelt_budget_ausfall_warnt(tmp_path, monkeypatch, capsys
         for rc in (0, 1, 2, 3, 4, 10):
             monkeypatch.setattr(vortest_hook, "_py", lambda *a: rc)
             assert vortest_hook.main([name]) == (0 if rc == 3 else rc)
-            assert ("::warning::" in capsys.readouterr().out) is (rc == 3)
+            meldung = capsys.readouterr().out
+            assert ("::warning::" in meldung) is (rc == 3)
+            if rc == 3 and name == "secret":
+                assert "nur Kern-Budget-Pruefung ausgefallen" in meldung
+                assert "Pruefung auf Zugangsdaten-Dateien gelaufen" in meldung
+                assert "nur Kern-Budget-Pruefung ausgefallen" in summary.read_text(encoding="utf-8")
+            elif rc == 3:
+                assert "integritaet: Pruefung nicht pruefbar; haelt nicht an" in meldung
 
 
 def _hooks():

@@ -144,7 +144,11 @@ def detail_ausgabe(text, *, file=None, end="\n"):
 
 def _ausfall_code(name, rc):
     if rc == 3:
-        ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name)
+        if name == "secret":
+            ausfall_warnung("secret: nur Kern-Budget-Pruefung ausgefallen; "
+                            "Pruefung auf Zugangsdaten-Dateien gelaufen; haelt nicht an")
+        else:
+            ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name)
         return 0
     return rc
 

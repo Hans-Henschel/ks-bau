@@ -46,13 +46,22 @@ def test_commit_msg_ausfall_warnt_verstoss_haelt(tmp_path):
     assert _hook(repo, "ohne Go\n").returncode == 1
     ziel = repo / "scripts/hooks/checks/kern_budget.py"
     # V1: Huelle ohne main(); Fremdprozess nur an der Interpreter-Grenze ersetzt.
-    for code in (0, 1, 2, 3, 10, 17):
-        ziel.write_text("import sys\nsys.exit(%d)\n" % code, encoding="utf-8")
-        r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg"), "MSG"],
-                           cwd=repo, capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL, timeout=30)
-        assert r.returncode == (1 if code == 10 else 0), (code, r.stderr)
-        assert ("Meldung statt Block" in r.stderr) is (code not in (0, 10))
+    # W13-C1c Runde 5: Hook und ausgefuehrter Kern duerfen verschiedene Staende haben.
+    for alt in (False, True):
+        for aus_head in (False, True):
+            for code in (0, 1, 2, 3, 10, 17):
+                marker = "" if alt else "# kern_budget_ausfall\n"
+                ziel.write_text(marker + "import sys\nsys.exit(%d)\n" % code, encoding="utf-8")
+                if aus_head:
+                    _git(repo, "add", "scripts/hooks/checks/kern_budget.py")
+                    _git(repo, "-c", "core.hooksPath=", "commit", "-q", "-m", "Budget-Fassung")
+                    ziel.unlink()  # Eigene, nur im Wegwerf-Repo angelegte Testdatei.
+                r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg"), "MSG"],
+                                   cwd=repo, capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, timeout=30)
+                block = code == 10 or (alt and code == 1)
+                assert r.returncode == int(block), (alt, aus_head, code, r.stderr)
+                assert ("Meldung statt Block" in r.stderr) is (code != 0 and not block)
     r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg")],
                        cwd=repo, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=30)

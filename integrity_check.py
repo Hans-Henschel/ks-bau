@@ -234,7 +234,7 @@ def check_pyflakes() -> CategoryResult:
     if cr.ausfall_count:
         # Nach Ausfall nur echte stdout-Funde, niemals Traceback oder stderr werten.
         for line in ausgabe.splitlines():
-            match = re.fullmatch(r"(.+):(\d+):(\d+): undefined name '([^']+)'", line)
+            match = re.fullmatch(r"(.+):(\d+):(\d+): undefined name '([^']+)'(?: in __all__)?", line)
             if match:
                 fname, lineno, _spalte, name = match.groups()
                 try:
