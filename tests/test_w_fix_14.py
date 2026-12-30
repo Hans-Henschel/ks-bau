@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U15: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U16: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -427,6 +427,51 @@ def test_berichts_ueberschriften_im_fund_und_auftrag(
             assert fund["zusammenfassung"].startswith("Fundtext nicht lesbar: ")
             assert fund["zusammenfassung"].endswith(", " + quelle["bericht"])
         assert len(funde) == len(ids)
+
+
+@pytest.mark.parametrize("fundtext", [
+    "Fund mit Rohbeleg: mitten im Text\n\nRohbeleg: im Fund",
+    "Fund nennt gc-probe-r0-s0-v0-1 und gc-probe-r0-s0-v0-rest",
+    "Fund mit Rohbeleg: und gc-probe-r0-s0-v0-1",
+])
+def test_datenzeile_stoert_gegenpruefung_nicht(audit_welt, fundtext):
+    """U16: Datenzeile darf Streichungs-Urteile nicht veraendern.
+
+    Nachbar test_war8_ein_lauf_und_resume prueft gleiche Streichungen beim
+    Resume, nicht den Vergleich mit/ohne Datenzeile bei Kennungen im Fund.
+    Faengt nicht: neue Urteils-Form. Plan Teil 1, SOLL 2: „Additiv“.
+    Betroffene Datei: dieses Testblatt; Produktions-Aenderungen/Abhaengigkeiten:
+    leer (pruefen -> Bericht -> AuditLauf._gc_urteile_aus_bericht bleibt echt).
+    """
+    kennung = "gc-probe-r0-s0-v0-1"
+    rest = "gc-probe-r0-s0-v0-rest"
+    antwort = (kennung + " | widerlegt_am_code | code.py:1 | kein Fehler\n"
+               + rest + " | keine_weiteren | einwaende.md:2 | alles geprueft\n\n"
+               + "```json\n" + json.dumps([dict(ex.FUNDE[0], summary=fundtext)]) + "\n```")
+    stream = [json.dumps({
+        "type": "assistant", "parent_tool_use_id": "forked-command-code-review", "session_id": "s",
+        "agent_id": "a", "message": {"content": [{"type": "text", "text": antwort}]}})]
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    lauf = cr.AuditLauf(audit_welt, ex.NR, "probe", ["plan.md"])
+    quelle = ex.ECHT_PRUEFEN(audit_welt, lauf.daten, runner=lambda *a: res)
+    assert quelle["status"] == "erfolgreich"
+    pfad = audit_welt / quelle["bericht"]
+    bericht = pfad.read_text(encoding="utf-8")
+    prefix = "KS-REVIEW-FUNDE v1: "
+    assert bericht.splitlines()[-1].startswith(prefix)
+    mit_daten = lauf._gc_urteile_aus_bericht(quelle)
+    pfad.write_text(bericht[:bericht.rindex("\n" + prefix)] + "\n", encoding="utf-8")
+    ohne_daten = lauf._gc_urteile_aus_bericht(quelle)
+    erwartet = {
+        kennung: ("widerlegt_am_code", "code.py:1", "kein Fehler"),
+        rest: ("keine_weiteren", "einwaende.md:2", "alles geprueft"),
+    }
+    assert mit_daten == ohne_daten == erwartet
+    assert cr.funde_aus_bericht(audit_welt, quelle)[0]["schweregrad"] == "nicht lesbar"
+    pfad.write_text(bericht, encoding="utf-8")
+    assert cr.funde_aus_bericht(audit_welt, quelle)[0]["zusammenfassung"] == " ".join(
+        fundtext.split())
 
 
 def test_einordnung_unterordner_sieht_ganzen_antrag(befehl, capsys):
