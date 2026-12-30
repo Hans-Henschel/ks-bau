@@ -287,7 +287,8 @@ def test_bearbeiteter_abgleich_bleibt_sichtbar(gh, capsys, art, monkeypatch):
     code, stand, err = lauf(capsys)
     assert code == 0 and 'Kommentar 3' in err
     assert verlauf == ['node=' + c['node_id']]
-    assert stand['ungueltig'][0]['id'] == 'E1'
+    # Nachbesserung 2 Punkte 1/3: heutiger Kopf belegt ohne Erstfassung keine Nummer.
+    assert stand['ungueltig'][0]['id'] == ('E1' if art in ('kopf', 'beleg') else None)
     assert stand['ungueltig'][0]['massgeblich'] == (art in ('kopf', 'beleg'))
     erwartet = 'umgedeutet' if art in ('kopf', 'beleg') else ('treu' if art == 'neuer' else 'ungeprüft')
     assert stand['ereignisse'][0]['abgleich'] == erwartet
@@ -357,4 +358,97 @@ def test_ersetzen_heilt_ungueltiges_ereignis(gh, capsys, art):
     assert not stand['offen'] and [x['id'] for x in stand['ungeprueft']] == ['E2']
     assert ('Warnung:' in err) == (art == 'geloescht')
     assert 'ungültig' not in err
+    assert gh.schreibungen == 0
+
+
+@pytest.mark.parametrize('aenderung', ['kopf', 'nummer', 'gegenstand', 'abnahme'])
+@pytest.mark.parametrize('fall', ['treu', 'abweichung', 'abnahme_davor', 'abnahme_danach', 'gesperrt', 'neuer', 'abweichung_vor_treu'])
+def test_ungeklaerter_kommentar_entlastet_nichts(gh, capsys, aenderung, fall):
+    """RED: Unbelegter neuerer Text entlastete treu/Abnahmen oder loeschte Abweichungen."""
+    abweichend = fall in ('abweichung', 'abnahme_davor', 'abnahme_danach', 'gesperrt', 'abweichung_vor_treu')
+    bodies = [ereignis(), abgleich(urteil='umgedeutet' if abweichend else 'treu'),
+              abgleich(gegenstand='Kind #8', urteil='nicht berührt' if abweichend else 'treu')]
+    annahme = ereignis(2, lesart='Lesart Planer gilt (E1)')
+    if fall in ('abnahme_davor', 'gesperrt'):
+        bodies.append(annahme)
+    if fall == 'gesperrt':
+        bodies.append(abgleich(2))
+    if fall == 'abweichung_vor_treu':
+        bodies.extend([abgleich(urteil='treu'), abgleich(gegenstand='Kind #8', urteil='treu')])
+    bodies.append({'kopf': 'Erfundene kopflose Notiz', 'nummer': abgleich(99),
+                   'gegenstand': abgleich(gegenstand='Kind #99'), 'abnahme': abgleich(2)}[aenderung])
+    unklar = len(bodies)
+    if fall == 'abnahme_danach':
+        bodies.append(annahme)
+    if fall == 'neuer':
+        bodies.extend([abgleich(urteil='treu'), abgleich(gegenstand='Kind #8', urteil='treu')])
+    gh.kommentare = [kommentar(b, i) for i, b in enumerate(bodies, 1)]
+    gh.kommentare[unklar - 1]['updated_at'] = '2026-12-30T12:00:00Z'
+    gh.kinder = [[{'number': 8, 'state': 'open', 'title': 'Probekind',
+                  'repository_url': 'https://api.github.com/repos/' + e._repo()}]]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and f'Kommentar {unklar}' in err
+    assert all(x['id'] is None and not x['massgeblich'] for x in stand['ungueltig'])
+    ev = stand['ereignisse'][0]
+    assert ev['abgleich'] == ('umgedeutet' if abweichend else 'treu' if fall == 'neuer' else 'ungeprüft')
+    assert ev['abnahme'] == ('E2' if fall == 'abnahme_danach' else None)
+    assert bool([x for x in stand['offen'] if x['id'] == 'E1']) == (abweichend and fall != 'abnahme_danach')
+    assert bool(stand['abgenommen']) == (fall == 'abnahme_danach')
+    if abweichend:
+        assert [(x['id'], x['kind']) for x in stand['nicht_beruehrt']] == [('E1', 8)]
+    if fall == 'gesperrt':
+        assert stand['ereignisse'][1]['abgleich'] == 'umgedeutet'
+        assert any(x['id'] == 'E2' for x in stand['offen'])
+    for gruppe in ('ungeprueft', 'kinder_ungeprueft'):
+        fund = [x for x in stand[gruppe] if x['id'] == 'E1']
+        assert bool(fund) == (not abweichend and fall != 'neuer')
+        if fund:
+            assert str(unklar) in fund[0]['grund'] and 'Erstfassung' in fund[0]['grund']
+    assert gh.schreibungen == 0 and gh.lesungen == 1
+
+
+@pytest.mark.parametrize('art', ['notiz_ereignis', 'notiz_abgleich', 'unbelegt_ereignis',
+                                 'unbelegt_abgleich', 'gleiche_sekunde'])
+def test_umgeschriebener_kommentar_wird_gemeldet(gh, capsys, art):
+    """RED: Notiz/unbelegte ersetzte Nummer verschwand; Sekundengleichstand sperrte."""
+    original = ereignis(3) if art == 'gleiche_sekunde' else 'Erfundene gewoehnliche Notiz'
+    aktuell = abgleich() if art.endswith('abgleich') else ereignis()
+    if art == 'gleiche_sekunde':
+        aktuell = original.replace('Fundstelle:', 'Weg:')
+    c = kommentar(aktuell, 3)
+    if art != 'gleiche_sekunde':
+        c['updated_at'] = '2026-12-30T12:00:00Z'
+    if not art.startswith('unbelegt'):
+        gh.fassungen[c['node_id']] = [{'editedAt': c['created_at'], 'diff': original}]
+    gh.kommentare = [kommentar(ereignis()), kommentar(ereignis(2, ersetzt='E1'), 2), c]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not stand['formfehler'] and 'Kommentar 3' in err
+    fund = next(x for x in stand['ungueltig'] if x['kommentar'] == 3)
+    assert fund['id'] == ('E3' if art == 'gleiche_sekunde' else None)
+    assert fund['massgeblich'] == (art == 'gleiche_sekunde') and fund['maengel']
+    assert [x['id'] for x in stand['ereignisse']] == (['E1', 'E2', 'E3'] if art == 'gleiche_sekunde' else ['E1', 'E2'])
+    assert gh.schreibungen == 0
+
+
+@pytest.mark.parametrize('art', ['alt', 'kleinigkeit'])
+@pytest.mark.parametrize('annahme', ['ohne', 'passend', 'falsche_eigenrolle'])
+def test_jedes_urteil_ist_abnehmbar(gh, capsys, art, annahme):
+    """RED: Altform/Kleinigkeit ignorierten Abnahme oder zeigten trotz Urteil entfaellt."""
+    original = chr(10).join(['## Entscheidung E1', 'Hans (wörtlich): ' + chr(0x201e) + 'Erfundener Wortlaut' + chr(0x201c),
+        'Fundstelle: Probechat', 'Entschieden: Probebeschluss']) if art == 'alt' else ereignis(
+            gewicht='Kleinigkeit', lesart='keine Deutung')
+    bodies = [original, abgleich()]
+    if annahme != 'ohne':
+        rolle = 'Bauleiter' if art == 'alt' else 'Planer'
+        bodies.append(ereignis(2, rolle=rolle,
+            lesart=f'Lesart {rolle if annahme == "passend" else "Andere"} gilt (E1)'))
+    gh.kommentare = [kommentar(b, i) for i, b in enumerate(bodies, 1)]
+    code, stand, err = lauf(capsys)
+    assert code == 0 and not err
+    ev = stand['ereignisse'][0]
+    assert ev['abgleich'] == 'umgedeutet'
+    assert ev['abnahme'] == ('E2' if annahme == 'passend' else None)
+    assert bool(stand['offen']) == (annahme != 'passend')
+    assert bool(stand['abgenommen']) == (annahme == 'passend')
+    assert not any(x['id'] == 'E1' for x in stand['ungeprueft'])
     assert gh.schreibungen == 0

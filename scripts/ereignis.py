@@ -1035,40 +1035,36 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
             'id': None if nummer is None else f'E{nummer}',
             'maengel': list(maengel), 'massgeblich': massgeblich})
 
+    ungeklaert = None
     for c in comments:
         cid = c['id']
-        geaendert = c['updated_at'] != c['created_at']
+        ev = events.get(cid)
+        erste = None if ev is None else ev['massgebliche_erstfassung']
+        geaendert = c['updated_at'] != c['created_at'] or erste is not None
         text = erstfassungen.get(cid) if geaendert else c['body']
-        if text is None:
-            # Aktueller Text ist kein Beweis, kann aber aeltere Urteile entwerten.
-            kopf = re.match(r'## Abgleich zu E([1-9]\d*)\b', c['body'].lstrip())
-            if kopf:
-                nummer, fields, _ = _stand_abgleich_parsen(c['body'])
-                nummer = int(kopf[1])
-                gegenstand = fields.get('Gegenstand')
-                if gegenstand != 'Lesart' and not re.fullmatch(r'Kind #[1-9]\d*', gegenstand or ''):
-                    gegenstand = None
-                abgleiche.append((cid, nummer, {'Gegenstand': gegenstand}, False))
-                ungueltig(cid, nummer, ['bearbeiteter Abgleich ohne belegte Erstfassung'])
-            else:
-                ev = events.get(cid)
-                nummer = None if ev is None else ev.get('aktuelle_nummer', ev['nummer'])
-                ungueltig(cid, nummer, ['bearbeitet, Erstfassung nicht abrufbar'])
+        if text is None and erste is None:
+            # Ohne Erstfassung beweist auch ein heutiger Kopf weder Nummer noch Gegenstand.
+            ungeklaert = cid
+            ungueltig(cid, None, ['bearbeitet, Erstfassung nicht abrufbar; aktueller Text nicht maßgeblich'])
             continue
-        if re.match(r'## Abgleich zu E\d', text.lstrip()):
+        if erste is None and re.match(r'## Abgleich zu E\d', text.lstrip()):
             nummer, fields, errors = _stand_abgleich_parsen(text)
             if errors:
                 formfehler(cid, errors)
             else:
-                abgleiche.append((cid, nummer, fields, True))
+                abgleiche.append((cid, nummer, fields))
             if geaendert:
                 ungueltig(cid, nummer, ['bearbeiteter Abgleich; belegte Erstfassung maßgeblich'], not errors)
             continue
-        if not _stand_ereigniskandidat(text):
+        if erste is None and not _stand_ereigniskandidat(text):
+            if geaendert and (_stand_ereigniskandidat(c['body']) or
+                             re.match(r'## Abgleich zu E\d', c['body'].lstrip())):
+                ungueltig(cid, None, ['bearbeitet: Erstfassung weder Ereignis noch Abgleich; '
+                                     'aktueller Text nicht maßgeblich'])
             continue
-        parsed = ereignis_parsen(text)
+        # Die vom Leser belegte Erstfassung gilt auch bei sekundengleichen Zeitstempeln.
+        parsed = erste if erste is not None else ereignis_parsen(text)
         errors = [m for m in parsed['fehler'] if m != 'Fingerabdruck falsch oder fehlt']
-        ev = events.get(cid)
         if ev is not None:
             # Nur die Bestandsregeln fuer Nummern und Ersetzen hinzunehmen,
             # niemals die strukturellen Maengel des bearbeiteten Textes.
@@ -1094,7 +1090,10 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
             ersetzt.setdefault(int(quelle['felder']['Ersetzt'][1:]), 'E' + str(quelle['nummer']))
     ersetzte_ids = {f'E{n}' for n in ersetzt}
     stand['ungueltig'] = [f for f in stand['ungueltig'] if f['id'] not in ersetzte_ids]
-    for cid, nummer, fields, belegt in abgleiche:
+    grenze = -1 if ungeklaert is None else positionen[ungeklaert]
+    grund_ungeklaert = (None if ungeklaert is None else
+        f'bearbeiteter Kommentar {ungeklaert} ohne belegte Erstfassung; ältere Entlastung zählt nicht')
+    for cid, nummer, fields in abgleiche:
         if nummer in ersetzt:
             continue
         ziel = bekannte.get(nummer)
@@ -1105,15 +1104,11 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
             ungueltig(cid, nummer, [grund])
             continue
         key = (nummer, fields['Gegenstand'])
-        if not belegt:
-            gegenstaende = {g for n, g in letzte if n == nummer} if key[1] is None else {key[1]}
-            if key[1] is None:
-                gegenstaende |= {'Lesart'} | {f'Kind #{k["number"]}' for k in kinder}
-            for gegenstand in gegenstaende:
-                key = (nummer, gegenstand)
-                letzte.pop(key, None)
-                gruende[key] = 'bearbeiteter Abgleich ohne belegte Erstfassung'
-        elif 'Urteil' in fields:
+        if 'Urteil' in fields:
+            # Vor der Grenze darf treu auch eine aeltere Abweichung nicht verdraengen.
+            if fields['Urteil'] == 'treu' and positionen[cid] < grenze:
+                gruende[key] = grund_ungeklaert
+                continue
             letzte[key] = (cid, fields)
             gruende.pop(key, None)
         else:
@@ -1131,15 +1126,23 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
         lauf = letzte.get((nummer, 'Lesart'))
         urteil = 'ungeprüft' if pflicht else 'entfällt'
         abnahme = None
-        if pflicht and lauf is not None:
+        if lauf is not None:
             urteil = lauf[1]['Urteil']
-            if rolle is not None:
-                abnahme = next((q for ac, q in quellen
-                    if q['nummer'] not in ersetzt and positionen[ac] > positionen[lauf[0]]
-                    and not q['altform'] and q['felder'].get('Lesart ' + rolle) == f'Lesart {rolle} gilt (E{nummer})'
-                    and (letzte.get((q['nummer'], 'Lesart')) is None or
-                         letzte[(q['nummer'], 'Lesart')][1]['Urteil'] not in (
-                             'erweitert', 'verkleinert', 'umgedeutet'))), None)
+            for ac, q in quellen:
+                if (q['nummer'] in ersetzt or q['altform'] or positionen[ac] <= grenze
+                        or positionen[ac] <= positionen[lauf[0]]):
+                    continue
+                qrolle = next(k.removeprefix('Lesart ') for k in q['felder'] if k.startswith('Lesart '))
+                if rolle is not None and qrolle != rolle:
+                    continue
+                if q['felder']['Lesart ' + qrolle] != f'Lesart {qrolle} gilt (E{nummer})':
+                    continue
+                eigener_lauf = letzte.get((q['nummer'], 'Lesart'))
+                if eigener_lauf is not None and eigener_lauf[1]['Urteil'] in (
+                        'erweitert', 'verkleinert', 'umgedeutet'):
+                    continue
+                abnahme = q
+                break
         ev = {'id': f'E{nummer}', 'kommentar': cid, 'rolle': rolle, 'gewicht': quelle['gewicht'],
               'gilt_fuer': gilt, 'ersetzt_durch': ersetzt.get(nummer), 'wortlaut': fields['Hans (wörtlich)'],
               'lesart': lesart, 'abgleich': urteil,
@@ -1149,7 +1152,8 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
             continue
         ref = {'id': ev['id'], 'kommentar': cid}
         if pflicht and lauf is None:
-            stand['ungeprueft'].append({**ref, 'grund': gruende.get((nummer, 'Lesart'))})
+            stand['ungeprueft'].append({**ref,
+                'grund': grund_ungeklaert if positionen[cid] < grenze else gruende.get((nummer, 'Lesart'))})
         for (en, gegenstand), (ac, daten) in letzte.items():
             if en != nummer:
                 continue
@@ -1174,7 +1178,7 @@ def stand_ableiten(nr, kommentare, ereignisse, kinder, erstfassungen=None):
                 if (kind['state'] == 'open' and (gilt == 'Vorhaben' or kind['number'] in gilt)
                         and (nummer, f'Kind #{kind["number"]}') not in letzte):
                     stand['kinder_ungeprueft'].append({**ref, 'kind': kind['number'],
-                        'grund': gruende.get((nummer, f'Kind #{kind["number"]}'))})
+                        'grund': grund_ungeklaert if positionen[cid] < grenze else gruende.get((nummer, f'Kind #{kind["number"]}'))})
         fundstelle = fields['Fundstelle']
         if not re.match(r'^orca:[^#~\s]+#', fundstelle):
             status = 'eingeschränkt prüfbar' if re.match(r'^orca:[^#~\s]+~', fundstelle) else 'nicht prüfbar'
