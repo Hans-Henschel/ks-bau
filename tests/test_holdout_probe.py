@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -652,12 +653,21 @@ class _FakeEskalation:
     def __init__(self):
         self.slots = []
 
-    def kandidaten(self, slot, ausschluss_familien=(), statistik=None):
-        self.slots.append((slot, tuple(ausschluss_familien)))
-        return [{"cli": "opencode", "model": "zai/%s-kandidat" % slot}]
+    def waehle(self, slot, *, ausschluss_familien=(),
+               zusaetzliche_freigabe=None, kontingent):
+        self.slots.append((slot, tuple(ausschluss_familien),
+                           zusaetzliche_freigabe, kontingent))
+        return SimpleNamespace(cli="opencode", model="zai/%s-kandidat" % slot,
+                               startname="zai/%s-kandidat" % slot,
+                               konto="test-konto", denkstufe=None,
+                               grund="Test-Wahl " + slot, kontingent_bis=None)
 
 
 def test_ausfuehrer_nimmt_bauer_slot_schreiber_pruefer(monkeypatch, tmp_path):
+    # 4b: Die Naht ist waehle(), nicht der entfernte kandidaten()-Filter.
+    import kontingent_stand
+    stand = {"test": "Stand vor der Wahl"}
+    monkeypatch.setattr(kontingent_stand, "lies", lambda: stand)
     fake = _FakeEskalation()
     monkeypatch.setitem(sys.modules, "eskalation", fake)
     gesehen = []
@@ -666,19 +676,32 @@ def test_ausfuehrer_nimmt_bauer_slot_schreiber_pruefer(monkeypatch, tmp_path):
     hp._echter_ausfuehrer(tmp_path / "ausfuehrer", ["openai"])(
         [{"nr": 1}], kopie_vorher="v", kopie_nachher="n", fixture_root="f")
     hp._echter_schreiber(tmp_path)("auftrag", ausschluss_familien=["openai"])
-    assert fake.slots == [("bauer", ("openai",)), ("pruefer", ("openai",))]
+    assert fake.slots == [("bauer", ("openai",), {"recon"}, stand),
+                          ("pruefer", ("openai",), None, stand)]
     assert gesehen[0]["ausfuehren"] is True
     assert gesehen[0]["rolle"] == "ks-recon-empirie"
     assert gesehen[0]["kandidat"]["model"] == "zai/bauer-kandidat"
+    assert gesehen[0]["kandidat"]["wahl_grund"] == "Test-Wahl bauer"
     assert gesehen[1].get("ausfuehren", False) is False
 
 
 def test_ausfuehrer_ohne_bauer_kandidat_laut(monkeypatch, tmp_path):
+    import kontingent_stand
+    monkeypatch.setattr(kontingent_stand, "lies", lambda: False)
+
     class Leer:
         @staticmethod
-        def kandidaten(slot, ausschluss_familien=(), statistik=None):
-            return []
+        def waehle(slot, *, ausschluss_familien=(),
+                   zusaetzliche_freigabe=None, kontingent):
+            assert slot == "bauer"
+            assert ausschluss_familien == ("openai",)
+            assert zusaetzliche_freigabe == {"recon"}
+            assert kontingent is False
+            return SimpleNamespace(model=None, kontingent_bis=None)
+
     monkeypatch.setitem(sys.modules, "eskalation", Leer)
+    monkeypatch.setattr(hp, "_adapter_lauf",
+                        lambda *a, **kw: pytest.fail("Start ohne Bau-Kandidat"))
     with pytest.raises(RuntimeError, match="kein bauer-Kandidat"):
         hp._echter_ausfuehrer(tmp_path, ["openai"])(
             [], kopie_vorher="v", kopie_nachher="n", fixture_root="f")
