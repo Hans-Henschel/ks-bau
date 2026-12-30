@@ -29,6 +29,7 @@ from start_hilfe import verborgen_kwargs
 from _cockpit_probe import schema_probe as _schema_probe, probedaten
 from test_cockpit_realkosten_quelle import daten as _e5b_quellen
 from test_cockpit_orca_limits import welt as _e5b_limits
+from cockpit_orca_limits import _kommando as _e5b_limits_kommando
 
 # Wiederverwendung echter Quellen-Fixtures, keine zweite Datenform.
 e5b_quellen, e5b_limits = _e5b_quellen, _e5b_limits
@@ -2957,10 +2958,9 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
     import cockpit_realkosten as rk
     import cockpit_realkosten_quelle as rq
     lauf, c, u, _ = e5b_quellen
-    # Drei erfundene Konten passend zu den drei Claude-Abos; echte Zaehllogik.
-    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
-        'result': {'rateLimits': {}, 'claude': {'accounts': [
-            {'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]}}}))
+    # Auch e5b_quellen ersetzt _kommando. Limits braucht den echten Helfer;
+    # seine eigene Fixture ersetzt die Prozessgrenze vor jedem Lesen.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', _e5b_limits_kommando)
     liste = {'abos': [dict(anbieter='Claude', bezeichnung=k, betrag=180, ab=None, bis=None)
                      for k in ('A', 'B', 'C')] + [dict(anbieter=a, bezeichnung=a, betrag=b,
                      ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
@@ -2986,7 +2986,13 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
                 monkeypatch.setattr(rk, 'lade_preisliste', kaputt)
             else:
                 monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
-            r = lauf()
+            # Drei erfundene Konten passend zu den drei Claude-Abos gelten
+            # nur fuer diese Quelle, nie fuer die nachfolgende Limit-Antwort.
+            with monkeypatch.context() as konten_patch:
+                konten_patch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+                    'result': {'rateLimits': {}, 'claude': {'accounts': [
+                        {'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]}}}))
+                r = lauf()
             if maengel:
                 w = r['verhaeltnisse']['opencode-go']
                 gruende = ['Indiz auffällig 18.–20.12.', 'ohne Preis: opencode-go/x, opencode-go/y']
@@ -3553,10 +3559,9 @@ def test_e5b_bringt_verhaeltnis_und_gruende(e5b_seite):
     assert r['verhaeltnisse']['Claude']['wert'] == pytest.approx(50.947, abs=.01)
 
 
-def test_w16_seitenfixture_kontenliste(e5b_quellen, monkeypatch, tmp_path):
-    # Nachbar: test_e5b_bringt_tatsache_und_annahme; faehrt ohne Browser
-    # den echten Kontenzaehler mit der gemeinsamen, ersetzten CLI-Antwort.
-    from contextlib import closing, nullcontext
+def test_w16_seitenfixture_kontenliste(e5b_quellen, e5b_limits, monkeypatch, request):
+    # Nachbar: test_e5b_bringt_tatsache_und_annahme; hier muessen Realkosten
+    # UND Limits in wiederholten Render-Laeufen ihre eigene CLI-Antwort behalten.
     import cockpit_orca_limits as limits
     antwort = limits._antwort
     listen = []
@@ -3568,16 +3573,22 @@ def test_w16_seitenfixture_kontenliste(e5b_quellen, monkeypatch, tmp_path):
     lauf()
     lauf()  # Auch wiederholte Quelllaeufe bleiben an der Fixture-Grenze.
     assert listen == [[{'id': 'fixture-konto'}]] * 2
-    # Nur die Glance-Startgrenze ersetzen: den Aufbau der echten Seitenfixture
-    # samt drei Abos und drei Konten vor dem ersten HTTP-Aufruf pruefen.
-    monkeypatch.setattr(__name__ + '.glance_starten',
-                        lambda *a: nullcontext(('http://fixture', tmp_path)))
-    with closing(e5b_seite.__wrapped__(tmp_path, monkeypatch, e5b_quellen, None)) as aufbau:
-        next(aufbau)
-        aus = lauf()
-        assert listen[-1] == [{'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]
+    render = request.getfixturevalue('e5b_seite')
+    _, limit_antwort, _, _ = e5b_limits
+    def kein_echtes_orca():
+        pytest.fail('Realkosten-Quelle darf das echte Orca nicht erreichen')
+    for _ in range(2):
+        # Die Limit-Fixture ersetzt diese Grenze selbst, bevor sie liest.
+        monkeypatch.setattr(limits, '_orca_weg', kein_echtes_orca)
+        listen.clear()
+        _, aus, limit_aus = render()
+        assert listen == [
+            [{'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}],
+            limit_antwort['result']['claude']['accounts']]
         assert aus['annahme']['preis_eur'] is not None
         assert 'ein viertes Konto' in aus['annahme']['text']
+        assert any(k['prozent'] == 21 for k in limit_aus['konten'])
+        assert any('Anmeldung abgelaufen' in k['text'] for k in limit_aus['konten'])
 
 
 def test_e5b_bringt_tatsache_und_annahme(e5b_seite):
