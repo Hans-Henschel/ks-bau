@@ -158,7 +158,12 @@ def _fernwelt(tmp_path, monkeypatch, zustand, *, vorab_fetch_fehler=False,
     (seed / "config").mkdir()
     shutil.copy2(ROOT / "config" / "rechner.json", seed / "config" / "rechner.json")
     # Nur die externe Ende-Wirkung ist ersetzt; Nachzug und Git bleiben echt.
-    (seed / "scripts" / "orca_ticket.py").write_text("def ziel(): return 'alt'\n", encoding="utf-8")
+    # #6080: der minimale Ziel-Klon muss seine eigene Grundkopie ueber die Naht belegen.
+    ziel_orte = ("import os\nfrom pathlib import Path\n"
+                 "def norm(pfad): return os.path.normcase(os.path.realpath(pfad))\n"
+                 "class Naht:\n"
+                 "    def grundkopie_pfad(self, projekt): return Path(__file__).resolve().parent.parent\n")
+    (seed / "scripts" / "orca_ticket.py").write_text(ziel_orte + "def ziel(): return 'alt'\n", encoding="utf-8")
     (seed / "stand.txt").write_text("basis\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-qm", "basis")
@@ -167,7 +172,7 @@ def _fernwelt(tmp_path, monkeypatch, zustand, *, vorab_fetch_fehler=False,
     _git(seed, "clone", "-q", str(remote), str(klon))
     # #5586: keine lokale advice-Konfiguration; der Fernprozess muss sie vererben.
     alt = _git(klon, "rev-parse", "HEAD")
-    (seed / "scripts" / "orca_ticket.py").write_text("def ziel(): return 'frisch'\n", encoding="utf-8")
+    (seed / "scripts" / "orca_ticket.py").write_text(ziel_orte + "def ziel(): return 'frisch'\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-qm", "neu")
     _git(seed, "push", "-q", "origin", "main")

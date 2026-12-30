@@ -9185,6 +9185,10 @@ try:
                 + "        for _ks_name in " + repr(namen) + ": getattr(_ks_modul, _ks_name)\n"
                 + "    except (ImportError, AttributeError) as _ks_import: raise RuntimeError(" + repr(veraltet) + " + ': ' + str(_ks_import)) from None\n"
                 + "    globals().update(vars(_ks_modul))\n"
+                + ("    _ks_grundkopie = Naht().grundkopie_pfad('ks-bau')\n"
+                   "    if norm(_ks_grundkopie) != norm(_ks_klon):\n"
+                   "        raise RuntimeError(f'ks-bau-Grundkopie {_ks_grundkopie} weicht vom gewaehlten Klon {_ks_klon} ab; KS_SYSTEM_ORT am Ziel pruefen; nichts geaendert')\n"
+                   if repo == "ks-bau" else "")
                 + "    exec(" + repr(lesecode) + ", globals())\n"
                 + "    _ks_pfade.update(_ks_ticket_pfade())\n"
                 + "    ergebnis = " + aufruf + "\n"
@@ -9529,6 +9533,10 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
                       f"Kandidaten: {', '.join(kandidaten) if kandidaten else 'keiner'}\n{hinweis}") from exc
     if not kandidaten and leer_erlaubt:
         return None  # Lesbare Repo-Liste ohne KS-Klon: kein Suchtreffer, kein Ausfall.
+    if not treffer and kennung == KS_BAU_KENNUNG:
+        raise Abbruch(f"ks-bau-Klon fehlt oder ist in Orca nicht angemeldet (Rechner {rechner}); nichts geaendert.\n"
+                      'Am Ziel klonen: gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"\n'
+                      'Vorhandenen Klon in Orca anmelden: orca repo add --path "<Ablage>/ks-bau/_haupt"')
     if len(treffer) != 1:
         raise Abbruch(f"Klon am Rechner {rechner} nicht eindeutig ({len(treffer)} Treffer fuer {kennung}); "
                       f"Kandidaten: {', '.join(kandidaten) if kandidaten else 'keiner'}\n{hinweis}")

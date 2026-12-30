@@ -112,6 +112,10 @@ class Fern5329:
         modul = types.ModuleType("orca_ticket")
         modul.__dict__.update(vars(ot))
         modul.Naht = lambda: target
+        # #6080: Ziel-Ort muss zum von dieser Fern-Welt gewaehlten Code-Klon passen.
+        grundkopie = target.grundkopie_pfad
+        monkeypatch.setattr(target, "grundkopie_pfad",
+                            lambda projekt: Path("D:/test-klon") if projekt == "ks-bau" else grundkopie(projekt))
         if fehlt is not None:
             del modul.__dict__[fehlt]
         monkeypatch.setitem(sys.modules, "orca_ticket", modul)
@@ -890,6 +894,9 @@ class FernNaht:
 
     def grundkopie_pfad(self, projekt):
         assert projekt in ("ks-bau", "kalter-stern")    # V7 (#5280, cr-4): die Weg-Erkennung fragt auch das Papier-Repo ueber die Naht
+        # #6080: am virtuellen Ziel denselben Code-Klon wie in dessen Repo-Liste belegen.
+        if projekt == "ks-bau" and os.environ.get("KS_TEST_FERN_ORT") == str(STAND):
+            return Path("D:/test/bau")
         return Path(lesen()["path"]).parent / (projekt + "-nicht-vorhanden")
 
     def werkstueck_pfad(self, projekt, nr):             # V7 (#5280, cr-4): Papier-Ordner ueber die Naht
