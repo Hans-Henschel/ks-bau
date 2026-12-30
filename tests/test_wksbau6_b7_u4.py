@@ -299,14 +299,15 @@ def test_fern_lauf_vergleicht_den_commit_des_repos_am_ziel(tmp_path, monkeypatch
     from test_orca_ticket import Fake, Fern5329, ot
     caller = Fake(tmp_path / "caller", monkeypatch)
     target = Fake(tmp_path / "target", monkeypatch)
-    papier = caller.grundkopie_pfad("kalter-stern")
-    papier.mkdir()
+    # #6080: Ziel-Code kommt nun aus ks-bau, nicht fest aus kalter-stern.
+    code_repo = caller.grundkopie_pfad("ks-bau")
+    code_repo.mkdir()
     caller.herkunft[ot.ROOT] = f"https://github.com/Hans-Henschel/{herkunft}.git"
     original, gelesen = caller.git, []
     def git(*args, **kw):
         if args == ("merge-base", "HEAD", "origin/main"):
             gelesen.append(kw.get("cwd", ot.ROOT))
-            return SimpleNamespace(stdout=("b" if Path(gelesen[-1]) == papier else "a") * 40,
+            return SimpleNamespace(stdout=("b" if Path(gelesen[-1]) == code_repo else "a") * 40,
                                    returncode=0)
         return original(*args, **kw)
     monkeypatch.setattr(caller, "git", git)
@@ -314,8 +315,8 @@ def test_fern_lauf_vergleicht_den_commit_des_repos_am_ziel(tmp_path, monkeypatch
     args = SimpleNamespace(rechner="Hans02", ticket=2118, hans_wort="ja", pruefen=True)
     assert "nur geprueft" in ot.fern_beenden(caller, args)
     assert fern.target_git[0] == ["merge-base", "--is-ancestor",
-                                 ("b" if herkunft == "ks-bau" else "a") * 40, "HEAD"]
-    assert gelesen == [papier if herkunft == "ks-bau" else ot.ROOT]
+                                 ("a" if herkunft == "ks-bau" else "b") * 40, "HEAD"]
+    assert gelesen == [ot.ROOT if herkunft == "ks-bau" else code_repo]
     assert target.effects == caller.effects == []
 
 

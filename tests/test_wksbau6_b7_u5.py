@@ -60,7 +60,8 @@ def test_fern_weg_laeuft_bei_ks_bau_an_den_ziel_rechner(tmp_path, monkeypatch):
     # `auf`: der ganze Start-Weg bricht nicht ab und reached `fern_starten` mit dem ks-bau-Klon am Start-Rechner.
     w = FakeB2Auf(tmp_path, monkeypatch)
     monkeypatch.delenv("KS_TICKET_WEG", raising=False)          # nach dem Fake: Vorgabe `ks-bau` gilt
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)   # Fern-Ablauf: Sitzungsliste der Fakes unvollstaendig
     echt_starten = ot.fern_starten
     aufgerufen = {}
@@ -84,7 +85,8 @@ def test_fern_weg_laeuft_bei_ks_bau_an_den_ziel_rechner(tmp_path, monkeypatch):
     assert starten.befehle[0].index(zuweisung) < starten.befehle[0].index("python scripts/orca_ticket.py")
 
     # `ende`: Fern-Befehl ohne Schalter (der Zielrechner erkennt den Weg am Ticket-Ordner).
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     beenden = _FernNaht()
     args = ot.argparse.Namespace(rechner="razer", ticket="2700", hans_wort="schliessen", pruefen=False)
     with pytest.raises(_Ende):
@@ -103,7 +105,8 @@ def test_fern_ende_ruhen_neustart_reichen_keinen_schalter(monkeypatch, schalter,
     Fern-Befehl noch Ersatz-Text nennen `KS_TICKET_WEG`, und es kommt kein Sperr-Abbruch (Park P-B′3b) mehr.
     Gefangen: Schalter des startenden Rechners am Ziel, verbliebene Sperre. Alter Stand: rot. Mutante
     „Zuweisung in `fern_lauf()` bleibt“: rot."""
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)
     if schalter is None:
         monkeypatch.delenv("KS_TICKET_WEG", raising=False)
@@ -131,7 +134,8 @@ def test_fern_auf_bricht_ab_wenn_lokaler_weg_vom_schalter_abweicht(tmp_path, mon
     Start und der Befehl traegt diesen Wert. Gefangen: zweites Ticket im falschen Repo am Ziel. Alter Stand: rot.
     Mutante „nur bei `ks-bau` abbrechen“: rot."""
     w = FakeB2Auf(tmp_path, monkeypatch)
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     monkeypatch.setattr(ot, "eltern_selektor",
                         lambda *a, **k: (_ for _ in ()).throw(ot.Abbruch("kein Eltern-Beleg")))
     monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)

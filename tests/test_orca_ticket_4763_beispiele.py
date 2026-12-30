@@ -687,10 +687,21 @@ class FernWelt(Ende4763):
 
     befehl = None
 
+    def grundkopie_pfad(self, projekt):
+        # #6080: Ziel-Code-Klon und Grundkopie muessen dieselbe synthetische Herkunft belegen.
+        return self.caller.parent
+
     def orca(self, *args):
         if "--environment" not in args:
             return super().orca(*args)
         art = args[:2]
+        if art == ("repo", "list"):
+            # #6080: Beide Klone an der Orca-Grenze; kein Beispiel-Assert wird geaendert.
+            return {"repos": [
+                {"id": "remote-repo", "path": str(self.caller.parent),
+                 "gitRemoteIdentity": {"canonicalKey": ot.KS_BAU_KENNUNG}},
+                {"id": "alt-repo", "path": "D:/test/alt",
+                 "gitRemoteIdentity": {"canonicalKey": ot.KS_KENNUNG}}]}
         if art == ("worktree", "list"):
             return {
                 "worktrees": [
@@ -699,6 +710,7 @@ class FernWelt(Ende4763):
                         "path": str(self.target),
                         "branch": "refs/heads/" + self.zweig,
                         "repoId": "remote-repo",
+                        "hostId": "local",  # #6080: Herkunft am abgefragten Ziel belegen.
                         "childWorktreeIds": [],
                         "parentWorktreeId": None,
                     }
