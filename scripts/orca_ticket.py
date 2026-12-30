@@ -12895,7 +12895,7 @@ def _wegwerf(naht, ausfuehren):
         teil["uebersprungen"].append(e)
         kennung = f"KS-RAEUMEN rest {nr}" if rest else f"KS-RAEUMEN {nr} {grund}"
         if not rest and "Räumen ausgesetzt: " in detail:
-            rueckweg = detail.split("Räumen ausgesetzt: ", 1)[1]
+            rueckweg = " / ".join(detail.split("Räumen ausgesetzt: ", 1)[1].splitlines())
         else:
             rueckweg = "Einzelpruefung mit Hans-Wort" if rest else f"ende --ticket {nr} mit Hans-Wort"
         # JSON vollstaendig; Kommentar: Urteil + 20 Detailzeilen (Router-Wahl, BAUCH),
