@@ -26,6 +26,7 @@ _SKRIPTE = Path(__file__).resolve().parent
 if str(_SKRIPTE) not in sys.path:
     sys.path.insert(0, str(_SKRIPTE))
 import ablage_zustand  # noqa: E402
+from absender_vormerkung import SITZUNGSMARKE_RE  # noqa: E402
 
 MODELL_PROGRAMM = "claude"
 MODELL = "haiku"
@@ -70,7 +71,6 @@ AUFTRAG_RE = re.compile(
     r"gescheitert|blockiert)(?!\w)", re.IGNORECASE)
 # Wuerde die Daten-Huelle des Modell-Aufrufs aufbrechen.
 TRENNZEICHEN_RE = re.compile(r"<\s*/?\s*kommentar\b[^<>]*>", re.IGNORECASE)
-MARKE_ZEILE_RE = re.compile(r"\A\s*<!-- ks-sitzung [^\s<>]+ -->\s*\Z")
 CODE_INLINE_RE = re.compile(r"(`+)(?:[^\n]|\n(?![ \t\r]*\n))+?\1")
 LINKZIEL_RE = re.compile(r"\]\([^\s)]*\)")
 URL_RE = re.compile(r"https?://[^\s<>)\]]+")
@@ -124,7 +124,7 @@ def _inhaltliche_zeilen(text):
     zeilen = [z for z in text.replace("\r\n", "\n").split("\n") if z.strip()]
     if zeilen and zeilen[0].lstrip().startswith(UEBERGABE_ANFAENGE):
         del zeilen[0]
-    return [z for z in zeilen if not MARKE_ZEILE_RE.match(z)]
+    return [z for z in zeilen if not SITZUNGSMARKE_RE.match(z.lstrip())]
 
 
 def _bereinigt(text):
@@ -147,7 +147,7 @@ def _bereinigt(text):
 
 def _prueftext(text):
     """Text fuer Fragezeichen und Auftrags-Woerter: mit Code und Zitaten, ohne Links."""
-    text = "\n".join(z for z in text.split("\n") if not MARKE_ZEILE_RE.match(z))
+    text = "\n".join(z for z in text.split("\n") if not SITZUNGSMARKE_RE.match(z.lstrip()))
     text = LINKZIEL_RE.sub("]", text.replace(_anhang(), ""))
     # Ein Satzzeichen hinter der Adresse gehoert zum Satz und bleibt stehen.
     return URL_RE.sub(lambda m: m.group(0)[len(m.group(0).rstrip("?!.,;:")):], text)
