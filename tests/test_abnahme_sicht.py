@@ -115,6 +115,7 @@ def test_gueltige_abnahme_gibt_frei(repo):
     ohne = "\n".join([f"ABNAHME COCKPIT #{NR} stand=ks-bau#56 ohne-sicht",
                       f"Ja: „ja“ · 2026-02-02 · Chat ticket-{NR}", "Grund: reine Reparatur"])
     assert pruefen(repo, [kom(ohne)]) is None
+    assert pruefen(repo, [kom(zeile(ja="ja, kein Einwand"))]) is None
     import schliessen_gegenprobe
     assert zeile().startswith(schliessen_gegenprobe.MASCHINEN_ANFAENGE)
 
@@ -123,6 +124,8 @@ def test_mehrere_kacheln_ein_ja(repo):
     text = zeile(rest=("Kachel: Baum", "Sagt: a", "Tue: b", "Laie: c",
                        "Kachel: Uhr · Sätze: Chat ticket-2118"))
     assert pruefen(repo, [kom(text)]) is None
+    # Jede Kachel zaehlt: eine halbe nach vollstaendigen sperrt.
+    assert pruefen(repo, [kom(text + "\nKachel: Netz\nSagt: a")]) is not None
 
 
 @pytest.mark.parametrize("kommentar", [
@@ -139,8 +142,13 @@ def test_mehrere_kacheln_ein_ja(repo):
     kom(zeile(nicht="Uhr")),
     kom(zeile().replace("Foto: foto.png, Stand mit Live-Daten nach der Landung\n", "")),
     kom(zeile().replace(" · 2026-02-02 · Chat ticket-2118", "")),
+    kom(zeile().replace("Kachel: Lage", "Kachel:")),
+    kom(zeile(rest=("Kachel:  · Sätze: Chat ticket-2118",))),
+    kom(zeile(rest=("```",))),
+    kom(zeile(rest=("Beispiel ~~~ Form",))),
 ], ids=["alter-stand", "vor-merge", "kein-ja", "verneint", "jawohl", "sitzung", "vorlaeufig", "tafel",
-        "fremde-nummer", "kachel-halb", "nicht-gezeigt", "ohne-foto", "ohne-datum"])
+        "fremde-nummer", "kachel-halb", "nicht-gezeigt", "ohne-foto", "ohne-datum",
+        "kachel-leer", "kachel-leer-saetze", "codezaun", "tildenzaun"])
 def test_ungueltige_abnahme_sperrt(repo, kommentar):
     assert "ABNAHME COCKPIT #2118 stand=ks-bau#56" in pruefen(repo, [kommentar])
     # Der juengste ABNAHME-Kommentar zaehlt: ein aelterer gueltiger rettet nicht.

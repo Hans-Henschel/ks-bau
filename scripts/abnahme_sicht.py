@@ -44,24 +44,24 @@ def _ja(zeilen):
     m = re.fullmatch(r"[„\"“](.*)[“\"”]\s*·\s*\d{4}-\d{2}-\d{2}\s*·\s*\S.*", _feld(zeilen, "Ja"))
     if m is None:
         return False
-    wort = m.group(1).lower()
+    wort = m.group(1).strip().lower()
+    if re.match(r"ja\b", wort):
+        return True
     return bool(re.search(r"\bja\b", wort)) and not re.search(r"\b(nein|nicht|kein\w*)\b", wort)
 
 
-def _kachel_vollstaendig(zeilen):
-    for i, zeile in enumerate(zeilen):
-        if not zeile.startswith("Kachel:"):
+def _kacheln_vollstaendig(zeilen):
+    """Mindestens eine Kachel, und jede mit Name und drei Saetzen oder Fundstelle."""
+    starts = [i for i, zeile in enumerate(zeilen) if zeile.startswith("Kachel:")]
+    for i, ende in zip(starts, starts[1:] + [len(zeilen)]):
+        name, *fundstelle = re.split(r"·\s*Sätze:", zeilen[i][len("Kachel:"):], maxsplit=1)
+        if not name.strip():
+            return False
+        if fundstelle and fundstelle[0].strip():
             continue
-        if re.fullmatch(r"Kachel:\s*\S.*·\s*Sätze:\s*\S.*", zeile):
-            return True
-        block = []
-        for folge in zeilen[i + 1:]:
-            if folge.startswith("Kachel:"):
-                break
-            block.append(folge)
-        if all(_feld(block, name) for name in ("Sagt", "Tue", "Laie")):
-            return True
-    return False
+        if not all(_feld(zeilen[i + 1:ende], feld) for feld in ("Sagt", "Tue", "Laie")):
+            return False
+    return bool(starts)
 
 
 def _gueltig(kommentar, nr, pr, zeit):
@@ -70,13 +70,16 @@ def _gueltig(kommentar, nr, pr, zeit):
     erste = f"{KOPF}#{nr} stand=ks-bau#{pr}"
     if zeilen[0] not in (erste, erste + " ohne-sicht"):
         return False
+    # Ein Codezaun heisst: eingefuegtes Formbeispiel, keine Abnahme.
+    if "```" in text or "~~~" in text:
+        return False
     if datetime.fromisoformat(kommentar["createdAt"].replace("Z", "+00:00")) <= zeit:
         return False
     if any(wort in text.lower() for wort in _NIE_GUELTIG) or not _ja(zeilen):
         return False
     if zeilen[0].endswith(" ohne-sicht"):
         return bool(_feld(zeilen, "Grund"))
-    return (bool(_feld(zeilen, "Foto")) and _kachel_vollstaendig(zeilen)
+    return (bool(_feld(zeilen, "Foto")) and _kacheln_vollstaendig(zeilen)
             and [z for z in zeilen if z.startswith("Nicht gezeigt")] == ["Nicht gezeigt: keine"])
 
 
