@@ -87,6 +87,15 @@ from start_hilfe import verborgen_kwargs  # noqa: E402
 import startkoordination  # noqa: E402  (SYS-PCLAST-01 W7 E3: Einlass vor dem Modell-Start)
 from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing write-tool names)
 
+# agy write names: edit_file in tests/fixtures/mw9_e1/agy_A/B.jsonl;
+# write_file in tests/fixtures/vergleichslauf/agy_hook_post.json (toolCall.name).
+# Remaining names: native init.tools in tests/fixtures/mw9_e1/agy_A.jsonl:1.
+# Names evidence writing, not the Path schema of every tool.
+AGY_SCHREIB_TOOLS = frozenset({
+    "edit_file", "write_file", "write_to_file", "replace_file_content",
+    "multi_replace_file_content", "notebook_edit", "sed_file",
+})
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -2866,7 +2875,9 @@ class _LaufFakten:
             return
         aufruf = self.aufrufe[ident]
         aufruf["status"] = status
-        if status == "ok" and aufruf["name"].lower() in SCHREIB_TOOLS | {"multiedit", "notebookedit"}:
+        # agy: evidenced native write names; paths still come only from Path.
+        schreib_tools = AGY_SCHREIB_TOOLS if self.programm == "agy" else SCHREIB_TOOLS | {"multiedit", "notebookedit"}
+        if status == "ok" and aufruf["name"].lower() in schreib_tools:
             if not aufruf["pfade"] and self.werkzeug_fakten_luecke != "zeile_zu_lang":
                 self.werkzeug_fakten_luecke = "schreibwerkzeug_ohne_pfad"
             for pfad in aufruf["pfade"]:
@@ -2941,6 +2952,8 @@ class _LaufFakten:
                         self.zusatz_sitzungen.add(sid)
 
     def fehlergrund(self, returncode, text):
+        if self.programm == "agy":
+            return None  # Native facts only; preserve every existing agy verdict.
         # Runde 4: established unknown-event failures precede new end checks.
         offen = any(a["status"] == "offen" for a in self.aufruf_folge)
         if self.zusaetze and (
@@ -3414,7 +3427,43 @@ def _agy_ist_kontingent_text(text):
     return adapter_puls.agy_ist_kontingent(text)
 
 
-def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
+def _agy_fakten(obj, fakten):
+    """Native stdout receipts; no second decode or interpretation of tool contents."""
+    typ = obj.get("event")
+    nutz = obj.get(typ) if isinstance(typ, str) else None
+    if not isinstance(nutz, dict):
+        nutz = {}
+    sid = nutz.get("conversation_id") or obj.get("conversation_id")
+    fakten.zeile(sid, typ)
+    if fakten.sitzung is None and isinstance(sid, str) and sid:
+        fakten.sitzung = sid
+    if typ == "result":
+        status = nutz.get("status")
+        fakten.ende(status, True)
+        # Unlike model stop reasons, result.status is copied verbatim.
+        fakten.grund = status if isinstance(status, str) and status else None
+    elif typ == "step_update" and nutz.get("step_type") == "tool":
+        index = nutz.get("step_index")
+        state = nutz.get("state")
+        if type(index) is not int or state not in ("ACTIVE", "DONE", "ERROR"):
+            return
+        info = nutz.get("tool_info")
+        parameters = info.get("parameters") if isinstance(info, dict) else None
+        pfad = parameters.get("Path") if isinstance(parameters, dict) else None
+        eingabe = {"path": pfad} if isinstance(pfad, str) and pfad else {}
+        ident = "schritt-%s" % index  # Native index is local to each conversation.
+        if isinstance(sid, str) and sid and sid != fakten.sitzung:
+            ident += "@" + sid
+        name = nutz.get("tool_name")
+        if not isinstance(name, str) or not name:
+            return
+        # Native agy completion can be the first observation of this step.
+        fakten.beginn(ident, name, eingabe, quittung=state != "ACTIVE")
+        if state != "ACTIVE":
+            fakten.quittung(ident, "ok" if state == "DONE" else "fehler")
+
+
+def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=None):
     """Eine JSONL-Zeile aus `agy --output-format stream-json` in ein `LaufEreignis`
     typen (SYS-HERKUNFT-01 E3 Teil 2). Rein, seiteneffektfrei, je Zeile
     eigenstaendig — genau wie opencode/claude, nur fuer agys Vokabular. KEIN zweiter
@@ -3461,9 +3510,16 @@ def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT):
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        _agy_fakten(obj, fakten)
+        # Diagnostic evidence keeps the same top-level fields as before facts.
+        fakten.typ = obj.get("type")
+        fakten.subtyp = obj.get("subtype")
     ereignis = obj.get("event")
     if ereignis == "init":
         nutz = obj.get("init")
@@ -3664,7 +3720,7 @@ def _ereignis_aus_zeile(cli, zeile, stream=adapter_puls.STREAM_STDOUT, fakten=No
     if cli == "claude":
         return _claude_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
     if cli == "agy":
-        return _agy_ereignis_aus_zeile(zeile, stream=stream)
+        return _agy_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
     if cli == "pi":
         return _pi_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
     return _opencode_ereignis_aus_zeile(zeile, stream=stream, fakten=fakten)
@@ -4737,7 +4793,7 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         puls.setze_fremd_pid(proc.pid)
 
     fakten = getattr(puls, "lauf_fakten", None)
-    if fakten is None and cli in ("opencode", "claude", "pi"):
+    if fakten is None and cli in ("opencode", "claude", "pi", "agy"):
         fakten = _LaufFakten(cli)
         if puls is not None:
             puls.lauf_fakten = fakten
@@ -6186,7 +6242,7 @@ def cmd_run(args):
     # aus den (optionalen) CLI-Argumenten; fehlen sie (Alt-Aufrufer/Tests), gelten
     # die Modul-Standardwerte.
     puls = adapter_puls.puls_aus_args(args)
-    if args.cli in ("opencode", "claude", "pi"):
+    if args.cli in ("opencode", "claude", "pi", "agy"):
         puls.lauf_fakten = _LaufFakten(args.cli)
     if args.cli == "claude" and getattr(args, "claude_code_review", False):
         puls.code_review_stream = []
@@ -6504,7 +6560,7 @@ def cmd_run(args):
     if fakten is not None and fakten.gestartet:
         if aufruf_fehler:
             fakten_fehler = args.cli + "_strom_io_fehler"
-        elif not unauswertbar:
+        elif not unauswertbar and args.cli != "agy":
             fakten_fehler = fakten.fehlergrund(returncode, stdout)
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
