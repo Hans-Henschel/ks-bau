@@ -301,6 +301,30 @@ def test_6080_ruhen_ordnerlos_alt_bei_unlesbarem_klon(fern, ordnerlos, monkeypat
     assert text.count("Code aus") == 1
 
 
+@pytest.mark.parametrize("befehl", ["ende", "auf"])
+@pytest.mark.parametrize("branch", [None, "", "refs/heads/main", "refs/heads/ticket/6081-test", 42],
+                         ids=["fehlt", "leer", "main", "andere-nummer", "unlesbar"])
+def test_6080_ordner_ohne_passenden_zweig_sperrt(fern, monkeypatch, befehl, branch):
+    # Fehler vor RED: Pfad vorhanden, aber fehlender/fremder Zweig wird still uebergangen.
+    # Naechster Test test_6080_host_unbelegt_sperrt hat immer einen passenden Zweig.
+    # V4: lokaler Weg ohne Beleg ist Eingabe; die Ziel-Liste wird echt ausgewertet.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a: None)
+    if branch is None:
+        fern.eintraege[0].pop("branch")
+    else:
+        fern.eintraege[0]["branch"] = branch
+    with pytest.raises(ot.Abbruch) as exc:
+        if befehl == "auf":
+            args = SimpleNamespace(rechner="ziel", nr="6080", rolle=None)
+            ot.fern_starten(fern, args, "test-session", "ticket")
+        else:
+            lauf(fern, befehl)
+    text = str(exc.value)
+    assert fern.eintraege[0]["path"] in text
+    assert "Zweig" in text and "Rebase" in text and "am Ziel" in text
+    assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
+
+
 @pytest.mark.parametrize("host", [None, "fremd"])
 def test_6080_host_unbelegt_sperrt(fern, host):
     if host is None:
