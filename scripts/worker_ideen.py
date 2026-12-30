@@ -512,8 +512,9 @@ def _marker_index(gh):
     umgewidmete Tickets, deren Bindung geloest ist). Faellt eine Quelle aus oder
     trifft die Suche das Limit, bricht der Befehl laut ab.
     """
-    kinder = _gh_json(gh, "api", "repos/{owner}/{repo}/issues/%d/sub_issues?per_page=100"
-                      % SAMMEL_TICKET)
+    from welle_merge import TICKET_REPO     # ausdruecklich, nie aus dem Arbeitsordner
+    kinder = _gh_json(gh, "api", "repos/%s/issues/%d/sub_issues?per_page=100"
+                      % (TICKET_REPO, SAMMEL_TICKET))
     suche = _gh_json(gh, "issue", "list", "--state", "all", "--search", '"worker-idee" in:body',
                      "--limit", str(SUCHE_LIMIT), "--json", "number,body,state")
     if len(suche) >= SUCHE_LIMIT:

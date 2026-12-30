@@ -962,8 +962,10 @@ def pruefe_runner(aussen, e):
     except NichtMessbar as exc:
         e.nicht_messbar("Windows-Dienste: nicht messbar (%s)" % exc)
     github = {}
-    for gruppe, titel, pfad in (("repo", "Repo-Runner", "repos/{owner}/{repo}/actions/runners?per_page=100"),
-                                ("org", "Organisations-Runner", "orgs/{owner}/actions/runners?per_page=100")):
+    from welle_merge import TICKET_REPO     # ausdruecklich, nie aus dem Arbeitsordner
+    for gruppe, titel, pfad in (("repo", "Repo-Runner", "repos/%s/actions/runners?per_page=100" % TICKET_REPO),
+                                ("org", "Organisations-Runner",
+                                 "orgs/%s/actions/runners?per_page=100" % TICKET_REPO.split("/")[0])):
         try:
             github[gruppe] = runner_von_github(aussen, pfad)
         except NichtMessbar as exc:

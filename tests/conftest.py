@@ -81,6 +81,8 @@ os.environ["KS_RECHNER_NAME"] = "test-neutral"
 # lenkt die Test-Welten nicht um. Tests mit eigenem Papier-Ort setzen ihn selbst.
 # Alle weiteren Orts-Variablen bleiben unveraendert.
 os.environ.pop("KS_PAPIER_ROOT", None)
+# Wie oben: Worker-Module binden die Werkstatt schon beim Import, eine gesetzte Variable schluege REPO_ROOT.
+os.environ.pop("KS_AUFTRAG_ORT", None)
 
 # SYS-FENSTER-01 E3: Fenster-Schutz-Logik in `_fenster_schutz.py`; Import GANZ OBEN, damit die Signatur des
 # ORIGINAL-`Popen.__init__` (`ORIG_POPEN_SIG`) vor jedem Patch erfasst ist.
@@ -282,6 +284,7 @@ def _5115_wegwerf_werkstatt(request, tmp_path, monkeypatch):
     # clean_child_env. Nur diese Testwelt gibt ihm die harmlose Orts-Naht mit.
     import clean_child_env
     monkeypatch.setenv("REPO_ROOT", str(werkstatt))
+    monkeypatch.delenv("KS_AUFTRAG_ORT", raising=False)     # schluege REPO_ROOT
     monkeypatch.setattr(clean_child_env, "_ALLOW_UPPER",
                         clean_child_env._ALLOW_UPPER | {"REPO_ROOT"})
     for modul, konstante in _WERKSTATT_KONSTANTEN:

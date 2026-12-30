@@ -14,6 +14,7 @@ import uuid
 import go_nachpruefung as gn
 import langfuse_bewertung as lb
 from utils import atomic_write_text
+from worker_ablage import WorkerFehler
 
 gc = gn.gc
 # Wert 5 | Quelle Plan E4/E4b, Hans 2026-11-14, BAUCH ungemessen |
@@ -102,7 +103,7 @@ def schlusszeilen(text, kennungen):
     return ergebnis
 
 
-def gruppe_sichten(nr, faelle, modell, zaehler):
+def gruppe_sichten(nr, faelle, modell, zaehler, repos=None):
     # Gemeinsame E3-Wahl: Ausschluss bezieht sich nur auf den Nachpruefer,
     # nicht zusaetzlich auf den Original-Pruefer (Hans' Wahl 14a).
     try:
@@ -114,7 +115,21 @@ def gruppe_sichten(nr, faelle, modell, zaehler):
         return
     register = gc._ProzessRegister()
     lauf_id = uuid.uuid4().hex[:12]
-    offen = faelle
+    repos = repos or lb.RepoWahl()
+    offen, wahl = [], {}
+    for eintrag in faelle:      # ein git-Aussetzer kostet nur diesen Fall, nicht die Gruppe oder den Lauf
+        commit = eintrag[3]["metadata"]["commit"]
+        try:
+            wahl[commit] = repos(commit)     # None = ein Repo: Arbeitsordner wie bisher
+        except (WorkerFehler, lb.spuren_backend.SpurenBackendFehler) as exc:
+            grund = "%s-%d bleibt offen: Repo des Stands nicht bestimmbar: %s" % (eintrag[0], eintrag[1], exc)
+            melden(grund)
+            ausfall_ablegen(nr, k["model"], lauf_id, grund)
+            zaehler["ausfall"] += 1
+            continue
+        offen.append(eintrag)
+    if not offen:
+        return
     for versuch in range(gn.VERSUCHE):
         basis = gc._blind_basis_anlegen(lauf_id)
         slot = "%s:%d" % (lauf_id, versuch)
@@ -125,7 +140,9 @@ def gruppe_sichten(nr, faelle, modell, zaehler):
             for i, (_, _, _, fall) in enumerate(offen):
                 fallordner = basis / "faelle" / str(i)
                 fallordner.mkdir(parents=True)
-                staende.append(gc._stand_exportieren(fall["metadata"]["commit"], fallordner))
+                commit = fall["metadata"]["commit"]
+                repo = wahl[commit]
+                staende.append(gc._stand_exportieren(commit, fallordner, **({"repo": repo} if repo else {})))
             prompt = basis / "auftrag.txt"
             atomic_write_text(str(prompt), auftrag_bauen(offen, staende), caller_hint="go_sichtung")
             papiere = [str(prompt.resolve())]
@@ -206,9 +223,10 @@ def sichten(nr):
             if familie not in gruppen:
                 gruppen[familie] = (modell, [])
             gruppen[familie][1].append((pid, platz, kommentar, fall))
+        repos = lb.RepoWahl()
         for familie, (modell, faelle) in gruppen.items():
             melden("Gruppe %s: %d Hinweise" % (familie, len(faelle)))
-            gruppe_sichten(nr, faelle, modell, zaehler)
+            gruppe_sichten(nr, faelle, modell, zaehler, repos)
     finally:
         # Eingangsmenge minus erfolgreich bestaetigt/verworfen; kein zweiter
         # Backend-Zugriff im Fehlerpfad, der den urspruenglichen Fehler verdeckt.

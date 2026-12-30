@@ -35,7 +35,9 @@ def papier_wurzel():
     if ROOT is not None:
         return Path(ROOT)
     import wurzeln
-    return Path(wurzeln.papier_basis(workspace_root=str(Path(__file__).resolve().parents[1])))
+    import worker_tafel
+    auftrag = worker_tafel.auftrag_ort_statt(Path(__file__).resolve().parents[1])
+    return Path(wurzeln.papier_basis(workspace_root=str(auftrag)))
 
 
 def plan_dateien_lesen():

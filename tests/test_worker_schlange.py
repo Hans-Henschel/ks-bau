@@ -130,7 +130,7 @@ class Welt:
     # --- GitHub ----------------------------------------------------------------------------------------------
     def gh(self, *args):
         assert args[0] == "api"
-        pfad = args[1].split("repos/{owner}/{repo}/", 1)[1]
+        pfad = args[1].split("repos/Hans-Henschel/kalter-stern/", 1)[1]
         self.gh_log.append(pfad)
         for muster, (status, text) in self.gh_fehler.items():
             if muster in pfad:

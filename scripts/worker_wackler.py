@@ -74,7 +74,8 @@ M_MINDEST = 20
 NR_TEST = 0
 
 WORKFLOW = "ks-tests-pc.yml"
-REPO = "repos/{owner}/{repo}/"
+# Ticket-Repo ausdruecklich, nie aus dem Arbeitsordner (`{owner}/{repo}` traefe aus der Werkzeug-Kopie das falsche).
+REPO = "repos/%s/" % ts.TICKET_REPO
 JQ_LAEUFE = ".workflow_runs[] | {id, run_attempt, head_sha, conclusion, event, created_at, html_url}"
 ABGELAUFEN = (404, 410)
 # W17/F13: zwei Gesamtversuche, einmal 5 s wie zu_hans.gh; Dauer fuer Erholung ist BAUCH,

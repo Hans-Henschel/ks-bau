@@ -370,7 +370,7 @@ DIREKT_LEICHT = [
 DIREKT_SCHWER = [
     ('halte_tafel_abhaken', ('scripts/halte_tafel.py', 'cmd_abhaken')),
     ('orca_ticket', ('scripts/orca_ticket.py', '_beenden')),
-    ('orca_ticket_wegwerf', ('scripts/orca_ticket.py', 'wegwerf')),
+    ('orca_ticket_wegwerf', ('scripts/orca_ticket.py', '_wegwerf')),
 ]
 
 
