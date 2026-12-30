@@ -31,6 +31,7 @@ class _Welt(_FakeTor):
         self.head_vor = "0"
         self.papier_head = "0"
         self.marken_rc = {}
+        self.marken_rc_papier = {}
         self.projekt_lokal = True
         self.projekt_lokal_rc = 0
         self.projekt_fern = None
@@ -64,14 +65,20 @@ class _Welt(_FakeTor):
 
     def git(self, *args, **kw):
         cwd = Path(kw.get("cwd", ot.ROOT))
-        if cwd == self.target and args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
-            self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout=str(cwd / ".git"), returncode=0)
-        if cwd == self.target and args[:2] == ("cat-file", "-e"):
-            assert args in [("cat-file", "-e", sha + "^{commit}")
-                            for sha, rc in self.marken_rc.items() if rc == 128], args
-            self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout="", returncode=128)
+        if cwd in (self.target, self.papier_haupt):
+            marken_rc = self.marken_rc if cwd == self.target else self.marken_rc_papier
+            if args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout=str(cwd / ".git"), returncode=0)
+            if args[:2] == ("cat-file", "-e"):
+                assert args in [("cat-file", "-e", sha + "^{commit}")
+                                for sha, rc in marken_rc.items() if rc == 128], args
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=128)
+            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in ("a" * 40, "c" * 40):
+                assert args[3] == "origin/main", args
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=marken_rc.get(args[2], 0))
         if cwd == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
             self.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout=self.papier_head, returncode=0)
@@ -79,9 +86,6 @@ class _Welt(_FakeTor):
             if args == ("rev-list", "--count", "origin/main..HEAD"):
                 self.protokoll_git.append((args, dict(kw)))
                 return SimpleNamespace(stdout=self.head_vor, returncode=0)
-            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in ("a" * 40, "c" * 40):
-                self.protokoll_git.append((args, dict(kw)))
-                return SimpleNamespace(stdout="", returncode=self.marken_rc.get(args[2], 0))
         if cwd not in (self.haupt, self.werk):
             return super().git(*args, **kw)
         self.protokoll_git.append((args, dict(kw)))
@@ -175,6 +179,7 @@ def test_ungelandete_arbeit_sperrt(tmp_path, monkeypatch, fall, markenlage):
         w.projekt_prs[0]["mergedAt"] = "2026-12-05T00:00:00Z"
     elif markenlage in ("unbekannt", "nicht-main"):
         w.marken_rc["c" * 40] = 128 if markenlage == "unbekannt" else 1
+        w.marken_rc_papier["c" * 40] = w.marken_rc["c" * 40]
     _frei(w)
     if fall == "code-lokal":
         w.vor_main = "1"
@@ -283,11 +288,29 @@ def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc
     w = _Welt(tmp_path, monkeypatch)
     _frei(w)
     w.marken_rc[sha * 40] = rc
+    w.marken_rc_papier[sha * 40] = rc
     frei, text = _tor(w)
     # V7: #5826 E1, Hans 2026-12-29: unbekannte/fremde Marke meldet statt zu halten.
     assert frei is True and "Hinweis" in text, text
     assert sha * 12 in text and "origin/main" in text and "praxis_lauf.py 2118" in text
     assert art in text
+
+
+@pytest.mark.parametrize("rc", [1, 128])
+def test_papier_marken_commit_nur_in_papier_haupt_gibt_frei(tmp_path, monkeypatch, rc):
+    """Faengt: fehlende Repo-Trennung; gueltiger Papier-Beleg loescht den Hinweis.
+
+    Faengt nicht: echtes Git, gh oder Raeumen.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    w.marken_rc["c" * 40] = rc
+    w.marken_rc_papier = {"c" * 40: rc}
+    assert "Hinweis" in _frei(w)
+    w.marken_rc_papier["c" * 40] = 0
+    w.protokoll_git.clear()
+    assert "Hinweis" not in _frei(w)
+    assert [k["cwd"] for a, k in w.protokoll_git
+            if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 
 
 def test_marke_aelter_als_fremd_merge_sperrt(tmp_path, monkeypatch):
@@ -311,6 +334,7 @@ def test_projekt_merge_ohne_lande_kommentar_verlangt_marken_beleg(tmp_path, monk
         w.praxis = [p for p in w.praxis if "art=papier" not in p["body"]]
     elif fall.startswith("commit-"):
         w.marken_rc["c" * 40] = int(fall.split("-")[1])
+        w.marken_rc_papier["c" * 40] = w.marken_rc["c" * 40]
     else:
         # Eine spaetere gruene Code-Marke darf die rote Papier-Marke nicht verdecken.
         w.praxis = [dict(p, body=p["body"].replace("GRUEN", "ROT"))
@@ -322,6 +346,26 @@ def test_projekt_merge_ohne_lande_kommentar_verlangt_marken_beleg(tmp_path, monk
     assert frei is True and "Hinweis" in text, text
     assert "papier" in text.lower() and "praxis_lauf.py 2118" in text
     assert w.effects == []
+
+
+@pytest.mark.parametrize("rc", [1, 128])
+@pytest.mark.parametrize("mit_landung", [False, True])
+def test_projekt_merge_mit_marken_beleg_nur_in_papier_haupt(tmp_path, monkeypatch, rc, mit_landung):
+    """Faengt: ignorierten Papier-Beleg mit/ohne Lande-Kommentar.
+
+    Faengt nicht: echtes Git, gh oder Raeumen.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    if not mit_landung:
+        w.praxis = [p for p in w.praxis if "LANDE-TELEMETRIE" not in p["body"]]
+    w.marken_rc["c" * 40] = rc
+    w.marken_rc_papier = {"c" * 40: rc}
+    assert "Hinweis" in _frei(w)
+    w.marken_rc_papier["c" * 40] = 0
+    w.protokoll_git.clear()
+    assert "Hinweis" not in _frei(w)
+    assert [k["cwd"] for a, k in w.protokoll_git
+            if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 
 
 def test_projekt_rest_ohne_git_verknuepfung_gibt_frei(tmp_path, monkeypatch):

@@ -6135,7 +6135,7 @@ def _papier_seite_pruefen(naht, nr, code, handgriff, lesend, *, papier_prs=None,
         papier_prs = teile.lesen("Papier-Antraege", lambda: _gemergte_ticket_prs(naht, nr, TICKET_REPO))
     gemergt = papier_prs is not fehlt and bool(papier_prs)
     frisch = fehlt
-    haupt = teile.lesen("Papier-Grundkopie", lambda: Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
+    haupt = teile.einmal("Papier-Grundkopie", lambda: Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
     if haupt is not fehlt:
         frisch = _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend,
                     gemergt=gemergt, repo=TICKET_REPO, teile=teile)
@@ -6347,6 +6347,9 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                              for art in ("code", "papier")
                              if (eigene := [m for m in marken if m[2]["art"] == art])]
                             if stand_leer else relevante_marken)
+            # Die Papier-Marke kann aus einem der beiden Steuer-Repos stammen.
+            # Zusatzlese-Hinweise erst ausgeben, wenn auch dort kein Beleg liegt.
+            zusatz = _PraxisTeile()
             frisch = True
             if stand_marken and not lesend:
                 if "Code-fetch" in teile.quellen:
@@ -6354,21 +6357,47 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 elif pflicht or teile.ersetzt_halt or teile.fehler:
                     frisch = teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
                 else:
-                    frisch = teile.hinweis_lesen("Code-fetch", lambda: naht.git(
+                    frisch = zusatz.hinweis_lesen("Code-fetch", lambda: naht.git(
                         "fetch", "origin", "main", **git_kw), handgriff)
                     teile.quellen["Code-fetch"] = frisch
-            if frisch is not fehlt:
-                for eintrag in stand_marken:
-                    art, commit = eintrag[2]["art"], eintrag[2]["commit"]
-                    def lesen():
-                        return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, **git_kw)
-                    beleg = (teile.lesen(f"{art}-Marken-Stand", lesen)
-                             if pflicht else teile.hinweis_lesen(f"{art}-Marken-Stand", lesen, handgriff))
-                    if beleg in (1, 128):
-                        stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
-                        unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
-                        teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}",
-                                      ersetzt_halt=pflicht)
+            for eintrag in stand_marken:
+                art, commit = eintrag[2]["art"], eintrag[2]["commit"]
+                meldungen = _PraxisTeile()
+                def lesen():
+                    return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, **git_kw)
+                beleg = (fehlt if frisch is fehlt else
+                         teile.lesen(f"{art}-Marken-Stand", lesen) if pflicht else
+                         meldungen.hinweis_lesen(f"{art}-Marken-Stand", lesen, handgriff))
+                # Die alte Pflicht bleibt unabhaengig vom zweiten Beleg-Ort:
+                # ein dort gueltiger Commit beseitigt nur den Marken-Hinweis.
+                if pflicht and beleg in (1, 128):
+                    teile.ersetzt_halt = True
+                if art == "papier" and code is not None and beleg != 0:
+                    def papier_beleg():
+                        if "Papier-Grundkopie" not in teile.quellen:
+                            ts = _praxis_import("ticket_sitzung")
+                            teile.quellen["Papier-Grundkopie"] = Path(naht.grundkopie_pfad(ts.PAPIER_PROJEKT))
+                        haupt = teile.quellen["Papier-Grundkopie"]
+                        if haupt is fehlt:
+                            raise ValueError("Papier-Grundkopie nicht lesbar")
+                        if not lesend:
+                            if "Papier-fetch" not in teile.quellen:
+                                teile.quellen["Papier-fetch"] = meldungen.hinweis_lesen(
+                                    "Papier-fetch", lambda: naht.git("fetch", "origin", "main", cwd=haupt), handgriff)
+                            if teile.quellen["Papier-fetch"] is fehlt:
+                                raise ValueError("Papier-fetch nicht lesbar")
+                        return _praxis_vorfahre(naht, commit, "origin/main", lesend=lesend, cwd=haupt)
+                    papier_belegt = meldungen.hinweis_lesen("Papier-Marken-Suche", papier_beleg, handgriff)
+                    if papier_belegt == 0:
+                        continue
+                if frisch is fehlt:
+                    teile.hinweise.extend(h for h in zusatz.hinweise if h not in teile.hinweise)
+                teile.hinweise.extend(h for h in meldungen.hinweise if h not in teile.hinweise)
+                if beleg in (1, 128):
+                    stand = f"{art}-Marken-Stand" if beleg == 1 else f"{art}-Marken-Commit"
+                    unbekannt = " (Commit unbekannt)" if beleg == 128 else ""
+                    teile.hinweis(f"Praxis-Lauf: {stand} {commit[:12]} nicht auf origin/main belegt{unbekannt}; {handgriff}",
+                                  ersetzt_halt=pflicht)
 
     def urteil(grund):
         markenstand_pruefen()
@@ -6388,6 +6417,12 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
             m = papier if papier is not None else neueste
             _projekt_seiten_pruefen(naht, nr, handgriff, lesend,
                                    m[2] if m else None, m[0] if m else None, teile=teile)
+        # G1/f: Die alte LEER-Gruenmeldung nur mit vollstaendigem Marken-Beleg
+        # erhalten. Bei Hinweisen bleibt der neutrale Landungsgrund unveraendert.
+        if (leer is not None and grund == leer[1] and papier is not None
+                and papier[2]["gruen"] and not teile.hinweise and not teile.fehler
+                and grund.startswith("Praxis-Lauf: Code-Seite nachweislich leer")):
+            grund = grund.replace("Praxis-Lauf: ", f"Praxis-Lauf: gruen {papier[2]['commit'][:12]}, ", 1)
         return teile.urteil(handgriff if teile.fehler else grund)
 
     def kommentare_lesen():

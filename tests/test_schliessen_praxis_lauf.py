@@ -2864,6 +2864,141 @@ def test_e1_r4_neueste_marke_ersetzt_alten_halt(tmp_path, monkeypatch, status, n
         assert ("Marke rot" if status == "ROT" else "nicht pruefbar") in lage.grund
 
 
+# R6 E1i, notwendigkeit: muss. Betroffen: scripts/orca_ticket.py, diese Datei,
+# docs/tech/scripts/11c_8_orca_ticket.md, _runtime/5826/vergleich288.py.
+# Abhaengigkeiten: Marken-Stand -> Praxis-Urteil -> ende/Schliess-Kommentar;
+# gemeinsame Papier-Grundkopie/Fetch-Quelle; neue Abhaengigkeiten: leer.
+# Verify RED: gueltige Papier-Marke nur in kalter-stern erzeugt falschen Hinweis
+# und aendert Gruen-Meldung sowie Schliess-Kommentar. Wurzel: Repo des Belegs.
+# Kosten: hoechstens ein Papier-fetch je Lauf (bestehende Quelle), lesend keiner;
+# kein neuer gh-Aufruf/Timeout. Vergleich: acht Prozesse laut Auftrag.
+def _e1i_papier_welt(tmp_path, monkeypatch, code_lage, papier_lage, *, leer=False, offen=False):
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.papier_prs = [_pr(w.zweig)]
+    if leer:
+        w.code_prs = []  # Absichtlich kein Landestand: alte Pflichtlesung.
+    p = kommentar(art="papier")
+    p["body"] = p["body"].replace(COMMIT, "c" * 40)
+    w.praxis += [p]
+    git = w.git
+    gelesen = []
+
+    def objekte(*args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        papier = cwd == w.papier_haupt
+        if args == ("fetch", "origin", "main"):
+            gelesen.append((cwd, args))
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "c" * 40:
+            gelesen.append((cwd, args))
+            lage = papier_lage if papier else code_lage
+            if lage == "ausfall":
+                raise ot.Abbruch("Papier-Marken-Suche nicht lesbar")
+            return SimpleNamespace(stdout="", returncode=lage)
+        if args[:2] == ("cat-file", "-e") and args[2].startswith("c" * 40):
+            return SimpleNamespace(stdout="", returncode=128 if (papier_lage if papier else code_lage) == 128 else 0)
+        if offen and cwd == w.target and args[:2] == ("branch", "--list"):
+            return SimpleNamespace(stdout="ticket/2118-zusatz", returncode=0)
+        if offen and cwd == w.target and args == ("rev-list", "--count", "origin/main..ticket/2118-zusatz"):
+            return SimpleNamespace(stdout="1\n", returncode=0)
+        if offen and args == ("merge-base", "--is-ancestor", "ticket/2118-zusatz", "origin/main"):
+            return SimpleNamespace(stdout="", returncode=1)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", objekte)
+    return w, gelesen
+
+
+@pytest.mark.parametrize("code_lage", [1, 128, "ausfall"])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("weg", ["merge", "leer-stand", "leer-ohne-stand"])
+def test_e1i_papier_nur_im_papier_repo_ohne_hinweis(tmp_path, monkeypatch, capsys, code_lage, lesend, weg):
+    # Faengt falschen Hinweis samt veraenderter Meldung/Schliess-Kommentar.
+    # Faengt nicht echte GitHub-Antworten. Naechster: test_e1_r3_leer_landestand_meldet_markenstand
+    # hat in beiden Repos denselben fehlenden Beleg, keine gueltige Papier-Marke.
+    w, gelesen = _e1i_papier_welt(tmp_path, monkeypatch, code_lage, 0, leer=weg != "merge")
+    if weg == "leer-stand":
+        w.landung("Landestand: code=LEER papier=GELANDET")
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target), lesend=lesend)
+    # Ohne Landestand bleibt die alte Code-Lesung bei Ausfall hart (G3).
+    if weg == "leer-ohne-stand" and (lesend or code_lage == "ausfall"):
+        assert not lage.frei and lage.ausfall, lage.grund
+        return
+    assert lage.frei and not lage.ausfall and lage.hinweise == [], lage.grund
+    erwartet = (f"Praxis-Lauf: gruen {COMMIT[:12]}, Merge {MERGE[:12]} enthalten" if weg == "merge" else
+                "Praxis-Lauf: gruen cccccccccccc, Code-Seite nachweislich leer, Papier-/Projekt-Antrag gemergt")
+    assert lage.grund == erwartet
+    fetches = [c for c in gelesen if c[1] == ("fetch", "origin", "main")]
+    assert len(fetches) == (0 if lesend else 2) and len(fetches) == len(set(fetches))
+    assert any(c[0] == w.papier_haupt and c[1][0] == "merge-base" for c in gelesen)
+    if not lesend:
+        assert run(w, "--hans-wort", "ja") == 0
+        text = capsys.readouterr().out
+        assert "Hinweis:" not in text and "#2118: Ticket zu" in text
+        schluss = next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
+        assert schluss == "ja\n\n<!-- ks-sitzung ende-2118 -->"
+
+
+def test_e1i_papier_im_code_repo_keine_zweite_suche(tmp_path, monkeypatch):
+    # Faengt unnoetige Suche/Fehlhinweise trotz Beleg im heutigen Steuer-Repo;
+    # faengt nicht Netz. Naechster: test_e1i_papier_nur_im_papier_repo_ohne_hinweis
+    # hat gerade keinen Code-Beleg und muss die zweite Quelle lesen.
+    w, gelesen = _e1i_papier_welt(tmp_path, monkeypatch, 0, "ausfall")
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert lage.frei and not lage.ausfall and lage.hinweise == [], lage.grund
+    assert not any(cwd == w.papier_haupt and args[0] == "merge-base" for cwd, args in gelesen)
+
+
+@pytest.mark.parametrize("papier_lage", [1, 128, "ausfall"])
+def test_e1i_papier_nirgends_belegt_meldet_vor_wirkung(tmp_path, monkeypatch, capsys, papier_lage):
+    # Faengt verlorenen Hinweis bzw. neuen Ausfall aus der Zusatzquelle;
+    # faengt nicht Netz/GitHub. Naechster: test_e1_r4_zusatzlesung_meldet_nur
+    # prueft nur die Code-Quelle, nicht den zweiten Papier-Suchort.
+    w, _ = _e1i_papier_welt(tmp_path, monkeypatch, 128, papier_lage)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert lage.frei and not lage.ausfall and lage.hinweise, lage.grund
+    erwartet = "nicht lesbar" if papier_lage == "ausfall" else "nicht auf origin/main belegt"
+    assert erwartet in lage.grund
+    gh = w.gh
+    gesehen = []
+
+    def vor_wirkung(*args):
+        if args[:2] in (("issue", "comment"), ("issue", "close")):
+            gesehen.append(capsys.readouterr().out)
+            assert erwartet in "".join(gesehen)
+        return gh(*args)
+
+    monkeypatch.setattr(w, "gh", vor_wirkung)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED"
+    assert erwartet in next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
+
+
+@pytest.mark.parametrize("code_lage", [1, 128, "ausfall"])
+def test_e1i_papier_belegt_alte_pflicht_bleibt(tmp_path, monkeypatch, capsys, code_lage):
+    # Faengt verschwundene Pflichtliste bei nun gueltigem Papier-Beleg sowie
+    # weich gewordene Pflichtlesung. Faengt nicht Netz. Naechster:
+    # test_e1_r4_leer_code_markenlesung_bleibt_pflicht prueft keine Papier-Marke.
+    w, _ = _e1i_papier_welt(tmp_path, monkeypatch, code_lage, 0, leer=True, offen=True)
+    urteil = ot._PraxisTeile.urteil
+    pflicht = []
+
+    def protokoll(teile, grund):
+        pflicht.append((teile.ersetzt_halt, bool(teile.fehler)))
+        return urteil(teile, grund)
+
+    monkeypatch.setattr(ot._PraxisTeile, "urteil", protokoll)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert pflicht == [(code_lage != "ausfall", code_lage == "ausfall")]
+    assert not lage.frei and "Code-Seite: Zweig ticket/2118-zusatz" in lage.grund
+    assert lage.ausfall is False  # Der harte Fund hat Vorrang.
+    if code_lage == "ausfall":
+        assert "zusaetzlicher Ausfall" in lage.grund
+    assert run(w, "--hans-wort", "ja") == 1
+    assert w.state == "OPEN" and w.effects == []
+    assert "Code-Seite: Zweig ticket/2118-zusatz" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("landestand", [False, True])
 @pytest.mark.parametrize("quelle", ["nicht-main", "unbekannt", "ausfall"])
 @pytest.mark.parametrize("lesend", [False, True])
