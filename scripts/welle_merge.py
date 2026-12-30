@@ -1263,7 +1263,7 @@ def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = 
             return abweichung
         if zustand != "OPEN":
             return f"{abweichung}; der Antrag ist nicht mehr offen ({zustand})"
-        ls =_ls_remote_begrenzt(repo, zweig)
+        ls = _ls_remote_begrenzt(repo, zweig)
         if ls.returncode != 0:
             fehlschlaege += 1
             if fehlschlaege >= KS_GATE_FEHLABFRAGEN:
