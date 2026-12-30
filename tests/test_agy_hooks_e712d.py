@@ -32,6 +32,7 @@ from _ort_hilfe import PROBE_DACH, PROBE_HAUPT  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 from test_orca_ticket import FakeAuf, orca_calls  # noqa: E402
 from test_orca_ticket import ot as start_ot  # noqa: E402  (Modulobjekt, zu dem FakeAuf passt)
+from test_opencode_e712b_bericht import _leerer_ks_bau  # noqa: E402
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter=(
@@ -428,7 +429,8 @@ def test_stop_selbstanklage_mit_marke_meldet_erst_im_folgelauf(stop):
     assert len(stop.auto_staende()) == 1                           # genau ein Auto-Stand (E1)
 
 
-def test_stop_fertig_sendet_genau_einmal(stop):
+def test_stop_fertig_sendet_genau_einmal(stop, tmp_path):
+    stop.env["KS_FREMD_ABLAGE"] = str(_leerer_ks_bau(tmp_path / "ablage"))     # W17-1: keine sichtbare Landung
     assert stop.zug(FERTIG) == {"decision": ""}
     assert stop.zug(FERTIG, continuationActive=True) == {"decision": ""}
     assert len(stop.sendungen()) == 1
