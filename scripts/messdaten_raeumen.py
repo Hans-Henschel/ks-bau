@@ -16,7 +16,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 if __package__:
     from . import wurzeln
@@ -612,7 +612,7 @@ def _belege_bauen(repos, arbeitsordner, cache, *, gh, jetzt, speichern):
     cache["format"] = CACHE_FORMAT
     blobcache = cache.setdefault("blobs", {})
     pfadnamen = {}
-    def repo_lesen(repo, github):
+    for repo, github in repos:
         gesehen = pfadnamen.setdefault(Path(repo).absolute(), set())
         _fetch(repo)
         main = git(repo, "rev-parse", "--verify", "origin/main^{commit}").decode().strip()
@@ -763,11 +763,6 @@ def _belege_bauen(repos, arbeitsordner, cache, *, gh, jetzt, speichern):
                     break
             belege.ergaenzen(b)
             belege.quellen.append({"quelle": key, "seiten": seiten, "stand": jetzt})
-    for repo, github in repos:
-        try:
-            repo_lesen(repo, github)
-        except (OSError, ValueError, NichtPruefbar) as exc:
-            raise NichtPruefbar(f"Projekt/Repo {github}: Repo/Zugriff/Grundkopie pruefen: {exc}") from exc
     for repo in arbeitsordner:
         try:
             arbeitsbelege_lesen(repo, belege, pfadnamen=pfadnamen)
@@ -1010,23 +1005,8 @@ def _nennt(prozess, pfad):
     return False
 
 
-def _projektname(ws):
-    try:
-        fremd = Path(wurzeln.systemorte().fremd_ordner).absolute()
-        namen = {Path(w).parent.name for w in ws
-                 if Path(w).absolute().parent.parent == fremd}
-    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
-        return None
-    if len(namen) == 1:
-        return namen.pop()
-    return None
-
-
-def engine_haelt(prozesse, wurzeln, projekt=None):
-    projekt = _projektname(wurzeln) if projekt is None else projekt
-    namen = () if projekt is None else (projekt.casefold(), projekt.replace("-", "").casefold())
-    return any((p["name"].casefold().startswith(namen)
-                or re.match(r"(?i)^(unity\.exe$|unrealeditor|unrealbuildtool|rts-br|rtsbr)", p["name"])
+def engine_haelt(prozesse, wurzeln):
+    return any((re.match(r"(?i)^(unity\.exe$|unrealeditor|unrealbuildtool|rts-br|rtsbr)", p["name"])
                 or (re.fullmatch(r"(?i)dotnet(?:\.exe)?", p["name"])
                     and (p.get("nicht_lesbar", False) or any(
                         re.search(r"(?i)(?:unrealbuildtool|automationtool)\.dll", str(a))
@@ -1273,15 +1253,13 @@ def _mengen(result):
                      "bytes": sum(d["bytes"] for d in result["entfernbar"] if not d["grund"].startswith("c "))}
 
 
-def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=False, pfade=None,
-            projekt=None):
-    """Eine feste Liste je Projekt-Ticket; nur_cache hasht und schreibt niemals."""
+def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=False, pfade=None):
+    """Eine feste Liste je RTS-BR-Ticket; nur_cache hasht und schreibt niemals."""
     if not str(nr).isdigit():
         raise ValueError("Ticket braucht Nummer, nie _haupt")
     jetzt = time.time() if jetzt is None else jetzt
     wurzeln = [Path(w).absolute() for w in wurzeln]
-    projekt = _projektname(wurzeln) if projekt is None else projekt
-    result = {"projekt": projekt, "nr": str(nr), "entfernbar": [], "schutz": {}, "fehler": [], "einheiten": {},
+    result = {"nr": str(nr), "entfernbar": [], "schutz": {}, "fehler": [], "einheiten": {},
               "uebersprungen": [], "obergrenze": nur_cache, "beleg_stand": belege.stand,
               "wurzeln": [str(w) for w in wurzeln], "anzahl": 0, "bytes": 0,
               "prozess_nicht_lesbar": 0, "e3b": [], "e3a": {"anzahl": 0, "bytes": 0}}
@@ -1297,7 +1275,7 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
         if fehler:
             result["fehler"].extend(fehler)
             return result
-        if engine_haelt(prozesse, wurzeln, projekt):
+        if engine_haelt(prozesse, wurzeln):
             result["uebersprungen"].append("Engine im Ticket")
             return result
         inventare = []
@@ -1439,7 +1417,7 @@ def freigabe_ort_fehler(orte):
         ziel = ntpath.join(fremd, "RTS-BR")
         dach = os.fspath(orte_system.arbeitsordner_dach)
         solldach = ntpath.join(ntpath.dirname(fremd), "Bau_System.worktrees")
-        if normal(freigegeben) in (normal(ziel), normal(fremd)) and normal(dach) == normal(solldach):
+        if normal(freigegeben) == normal(ziel) and normal(dach) == normal(solldach):
             return None
         ursache = "Abweichung"
     except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler) as exc:
@@ -1455,22 +1433,6 @@ def freigegeben(orte, kern):
             and freigabe_ort_fehler(orte) is None)
 
 
-def projekt_freigegeben(orte, kern, projekt):
-    """Ein Umfangsentscheid fuer jeden Loesch-/Rename-/Startweg."""
-    if not freigegeben(orte, kern) or projekt is None or projekt.casefold() == "kalter-stern":
-        return False
-    try:
-        m1 = next(o for o in orte if o["id"] == "M1")
-        fremd = os.fspath(wurzeln.systemorte().fremd_ordner)
-        def normal(p):
-            return ntpath.normpath(os.fspath(p)).casefold()
-        return (normal(m1["wurzel"]) == normal(fremd)
-                or (projekt.casefold() == "rts-br"
-                    and normal(m1["wurzel"]) == normal(ntpath.join(fremd, "RTS-BR"))))
-    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
-        return False
-
-
 class ProtokollFehler(RuntimeError):
     """Pflichtprotokoll ausgefallen: ganze Loeschphase sofort beenden."""
 
@@ -1479,15 +1441,8 @@ class Protokoll:
     def __init__(self, runtime, jetzt, warnungen=None):
         self.warnungen = [] if warnungen is None else warnungen
         name = datetime.fromtimestamp(jetzt, UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-        nummer = 0
-        while True:
-            zusatz = f"_{nummer}" if nummer else ""
-            self.pfad = Path(runtime) / (name + zusatz + ".jsonl")
-            try:
-                self.f = self.pfad.open("x", encoding="utf-8", newline="\n")
-                break
-            except FileExistsError:
-                nummer += 1
+        self.pfad = Path(runtime) / (name + ".jsonl")
+        self.f = self.pfad.open("x", encoding="utf-8", newline="\n")
 
     def zeile(self, **daten):
         if ("ergebnis" in daten and daten["ergebnis"] not in ("geloescht", "zurueckbenannt")):
@@ -1646,7 +1601,7 @@ def _raeumen_unter_sperre(auswahlen, protokoll, *, schnappschuss, jetzt, ergebni
             halterort = alt if projekt is None else projekt
             try:
                 ps = schnappschuss()
-                if engine_haelt(ps, liste["wurzeln"], liste["projekt"]) or any(_nennt(p, halterort) for p in ps):
+                if engine_haelt(ps, liste["wurzeln"]) or any(_nennt(p, halterort) for p in ps):
                     raise NichtPruefbar("Halter/Engine vor Umbenennen")
                 if _snapshot(alt) != daten["snapshot"]:
                     raise NichtPruefbar("Stand seit Liste geaendert")
@@ -1673,7 +1628,7 @@ def _raeumen_unter_sperre(auswahlen, protokoll, *, schnappschuss, jetzt, ergebni
                 continue
             try:
                 ps = schnappschuss()
-                if engine_haelt(ps, liste["wurzeln"], liste["projekt"]) or any(_nennt(p, halterort) or _nennt(p, neu) for p in ps):
+                if engine_haelt(ps, liste["wurzeln"]) or any(_nennt(p, halterort) or _nennt(p, neu) for p in ps):
                     raise NichtPruefbar("Halter/Engine nach Umbenennen")
                 if projekt is not None:
                     _unity_lock_pruefen(projekt, alt=alt, neu=neu)
@@ -1783,9 +1738,6 @@ def raeumen(auswahlen, runtime, orte, kern, *, ausfuehren=False, warten=True,
     if (not ausfuehren or not freigegeben(orte, kern)
             or any(s["obergrenze"] for s in auswahlen)):
         return []
-    auswahlen = [s for s in auswahlen if projekt_freigegeben(orte, kern, s["projekt"])]
-    if not auswahlen:
-        return []
     jetzt = time.time() if jetzt is None else jetzt
     Path(runtime).mkdir(parents=True, exist_ok=True)
     with lauf_sperre(runtime, "raeumen.lock", warten=warten):
@@ -1834,90 +1786,34 @@ def _listen_auswahl(s):
     s["entfernbar"] = [d for d in s["entfernbar"] if not d["grund"].startswith("c ")] + s.get("e3b", [])
 
 
-def _ablage_eintraege(ablage, *, nummern=False):
-    """Fehlen belegen; Projekte pruefen, Nummern ungefiltert weiterreichen."""
-    ablage = Path(ablage)
-    try:
-        if not _quelle_vorhanden(ablage):
-            return []
-        info = ablage.lstat()
-        if verknuepfung(info) or not stat.S_ISDIR(info.st_mode):
-            raise NichtPruefbar("Ablage ist kein gewoehnlicher Ordner")
-        eintraege = sorted(ablage.iterdir())
-        if nummern:
-            return [p for p in eintraege if p.name.isdigit()]
-        projekte = []
-        for p in eintraege:
-            try:
-                info = p.lstat()
-                if verknuepfung(info):
-                    raise NichtPruefbar("Projekt ist verknuepft")
-                if stat.S_ISREG(info.st_mode):
-                    continue
-                if not stat.S_ISDIR(info.st_mode):
-                    raise NichtPruefbar("Projekt ist kein gewoehnlicher Ordner")
-            except (OSError, NichtPruefbar) as exc:
-                raise NichtPruefbar(f"Projekt {p}: Zugriff/Verknuepfung pruefen und reparieren: {exc}") from exc
-            projekte.append(p)
-        return projekte
-    except (OSError, NichtPruefbar) as exc:
-        raise NichtPruefbar(f"Ablage {ablage}: Zugriff pruefen und reparieren: {exc}") from exc
-
-
-def _quellen_namen(fremd, dach):
-    """Nur Namen, kein Git/GitHub; gleicher Entdeckungsweg vor/nach Warten."""
-    projekte = _ablage_eintraege(fremd)
-    namen = set(projekte)
-    for projekt in projekte:
-        namen.update(_ablage_eintraege(projekt, nummern=True))
-    namen.update(_ablage_eintraege(Path(fremd) / "kalter-stern", nummern=True))
-    namen.update(_ablage_eintraege(dach, nummern=True))
-    return namen
-
-
 def zusatzquellen(tickets, repos):
     """Orte aus den hineingereichten Werkstuecken, kein ticket_sitzung-Import.
 
-    Papiere sind nur Quellen, niemals Raeumwurzeln. Alle Projekt-Grundkopien
-    werden unabhaengig von Zielmarken und Projekteinstellungen gelesen.
+    Papiere sind nur Quellen, niemals Raeumwurzeln. Ein vorhandener ks-bau-Klon
+    wird ueber dieselbe Ablageform wie grundkopie_von erreicht.
     """
     papiere, result = {}, list(repos)
-    # Nur die vom Aufrufer eingespeisten Projekt-Ablagen erweitern: umgebung()
-    # liefert alle Grundkopien. Synthetische/lokale Listen greifen nie nebenbei
-    # auf den echten Bestand zu, wenn sie keine Projekt-Ablage enthalten.
-    ablagen = {Path(p).parent.parent for p, _ in repos if Path(p).name == "_haupt"}
-    try:
-        fremd = Path(wurzeln.systemorte().fremd_ordner).absolute()
-    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
-        fremd = None
-    if fremd is not None and any(Path(w).absolute().parent.parent == fremd
-                                for ws in tickets.values() for w in ws):
-        ablagen.add(fremd)
+    ablagen = {Path(p).parent.parent for p, github in repos
+               if github.endswith("/RTS-BR") and Path(p).parent.name == "RTS-BR"}
+    ablagen.update(Path(w).parent.parent for ws in tickets.values() for w in ws
+                   if Path(w).parent.name == "RTS-BR")
     for fremd in ablagen:
-        papierwurzel = fremd / "kalter-stern"
-        for papier in _ablage_eintraege(papierwurzel, nummern=True):
-            papiere.setdefault(papier.name, []).append(papier)
-        for projekt in _ablage_eintraege(fremd):
-            if projekt.name == "kalter-stern":
-                continue
-            klon = projekt / "_haupt"
-            if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
-                continue
-            if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
-                result.append((klon, _repo_name(klon)))
+        for nr in tickets:
+            papier = fremd / "kalter-stern" / str(nr)
+            if os.path.lexists(papier):
+                papiere.setdefault(str(nr), []).append(papier)
+        klon = fremd / "ks-bau" / "_haupt"
+        if os.path.lexists(klon) and not any(github.endswith("/ks-bau") for _, github in result):
+            owner = repos[0][1].split("/")[0]
+            result.append((klon, owner + "/ks-bau"))
     return papiere, result
 
 
 def _quellschutz(tickets, papiere, b):
     """Unvollstaendige Link-Lesung sperrt alle Ziele, auch fremde Tickets."""
     fehler = []
-    for nr in tickets.keys() | papiere.keys():
-        gesehen = set()
-        for w in [*tickets.get(nr, []), *papiere.get(str(nr), [])]:
-            key = os.path.normcase(os.path.abspath(w))
-            if key in gesehen:
-                continue
-            gesehen.add(key)
+    for nr, ws in tickets.items():
+        for w in [*ws, *papiere.get(str(nr), [])]:
             lokal = []
             linkziele_lesen([w], ziele=b.linkziele, fehler=lokal)
             if lokal:
@@ -1931,23 +1827,17 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
          papierordner=None, raeum_nr=None):
     """Produktionsweg: Quellen komplett, alle Auswahlen fertig, dann Wirkung.
 
-    tickets={Nummer: [Werkstueck, Steuer/_runtime]}; TicketOrte aus umgebung.
+    tickets={Nummer: [Werkstueck, Steuer/_runtime]}; nur RTS-BR einspeisen.
     Runtime muss vom Aufrufer im Hauptordner oder im Wegwerf-Ort liegen.
     """
     jetzt = time.time() if jetzt is None else jetzt
     runtime = Path(runtime)
-    quellenstand = getattr(tickets, "quellenstand", None)
     steuerquellen = {str(nr): list(ws) for nr, ws in getattr(tickets, "quellen", {}).items()}
-    projekte = getattr(tickets, "projekte", {})
-    ziele = getattr(tickets, "ziele", tickets)
-    projekt_repos = getattr(tickets, "projekt_repos", {})
-    projekt_fehler = dict(getattr(tickets, "projekt_fehler", {}))
-    aufgegeben = getattr(tickets, "aufgegeben", set())
     startwarnungen = getattr(tickets, "wiederanlauf_warnungen", [])
     raeum_nummern = getattr(tickets, "raeum_nummern", None)
     tickets = {str(nr): ws for nr, ws in tickets.items()}
     schnappschuss = prozess_schnappschuss if schnappschuss is None else schnappschuss
-    raeumtickets = {str(nr): ws for nr, ws in ziele.items()
+    raeumtickets = {nr: ws for nr, ws in tickets.items()
                    if (raeum_nr is None or nr == str(raeum_nr))
                    and (raeum_nummern is None or nr in raeum_nummern)}
     result = {"routine": "orte-raeumen", "ausfuehren": ausfuehren, "eintraege": {},
@@ -1966,15 +1856,11 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
         papiere.setdefault(nr, []).extend(ws)
     result["warnungen"].extend(startwarnungen)
     result["summen"] = []
-    arbeitsordner = list(dict.fromkeys(p for nr in tickets.keys() | papiere.keys()
-        for p in [*tickets.get(nr, []), *papiere.get(nr, [])]))
+    arbeitsordner = list(dict.fromkeys(p for nr, ws in tickets.items()
+        for p in [*ws, *papiere.get(str(nr), [])]))
     try:
         runtime.mkdir(parents=True, exist_ok=True)
         with lauf_sperre(runtime, "raeumen.lock", warten=warten):
-            if quellenstand is not None:
-                fremd, dach, namen = quellenstand
-                if _quellen_namen(fremd, dach) - namen:
-                    raise BlockingIOError("Quelle während des Wartens dazugekommen, nächster Lauf räumt")
             cache = _cache_lesen(runtime / "cache.json")
             erlaubt = ausfuehren and freigegeben(orte, kern)
             if erlaubt:
@@ -1984,13 +1870,10 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                 # funktionieren, unter Freigabe/Sperre und ohne laufende Engine.
                 for nr, ws in raeumtickets.items():
                     try:
-                        name = projekte[nr] if nr in projekte else _projektname(ws)
-                        if (projekt_freigegeben(orte, kern, name)
-                                and not engine_haelt(schnappschuss(), ws, name)):
+                        if not engine_haelt(schnappschuss(), ws):
                             wiederanlauf(ws, protokoll)
                     except (OSError, NichtPruefbar) as exc:
                         result["warnungen"].append(f"Wiederanlauf {nr}: {exc}")
-            _quellen_historie(runtime, repos, aufgegeben)
             def speichern():
                 try:
                     _cache_schreiben(runtime / "cache.json", cache)
@@ -1998,7 +1881,7 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     result["warnungen"].append(f"Zwischenspeicher nicht schreibbar: {exc}")
             try:
                 b = belege_bauen(repos, arbeitsordner, cache,
-                                 gh=gh, jetzt=jetzt, speichern=speichern)
+                                  gh=gh, jetzt=jetzt, speichern=speichern)
             finally:
                 # Auch ein spaeterer Quellenfehler darf Fortschritt behalten,
                 # aber niemals den alten Vollstaendigkeits-Nachweis.
@@ -2007,28 +1890,11 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
             result["warnungen"].extend(linkfehler)
             if erlaubt:
                 protokoll.zeile(phase="quellen", quellen=b.quellen)
-            einstellungen = {}
-            for name, repo in projekt_repos.items():
-                try:
-                    einstellungen[name] = _tageseinstellung(repo)
-                except ValueError as exc:
-                    projekt_fehler[name] = f"Projekt {name}: {exc}; ks-projekt.json auf main korrigieren"
-            for name, grund in projekt_fehler.items():
-                result["warnungen"].append(grund)
-                result["uebersprungen"].append({"nr": name, "grund": "Projekt gesperrt", "detail": grund})
-            for name, aktiv in einstellungen.items():
-                if not aktiv:
-                    result["uebersprungen"].append({"nr": name, "grund": "abgeschaltet", "detail": f"Projekt {name}: origin/main"})
             auswahlen = []
             for nr, ws in raeumtickets.items():
-                name = projekte[nr] if nr in projekte else _projektname(ws)
-                if name in projekt_fehler:
-                    continue
                 try:
                     ps = schnappschuss()
-                    s = auswahl(nr, ws, b, cache, jetzt=jetzt, prozesse=ps, pfade=pfade, projekt=name)
-                    s["loeschen_erlaubt"] = projekt_freigegeben(orte, kern, name)
-                    s["abgeschaltet"] = name in einstellungen and not einstellungen[name]
+                    s = auswahl(nr, ws, b, cache, jetzt=jetzt, prozesse=ps, pfade=pfade)
                 except (OSError, NichtPruefbar) as exc:
                     result["warnungen"].append(str(exc))
                     continue
@@ -2058,19 +1924,6 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                 # frische Refs/Kommentare/Arbeitsdateien, keine neue Auswahl.
                 frisch = belege_bauen(repos, arbeitsordner, cache, gh=gh,
                                       jetzt=time.time(), speichern=speichern)
-                # Auch ein gerade gelandetes Abschalten gilt nach dem zweiten fetch.
-                for name, repo in projekt_repos.items():
-                    if name in projekt_fehler:
-                        continue  # Erste Stoerung bleibt fuer diesen Lauf bindend.
-                    try:
-                        aktiv = _tageseinstellung(repo)
-                        if einstellungen[name] and not aktiv:
-                            result["uebersprungen"].append({"nr": name, "grund": "abgeschaltet",
-                                "detail": f"Projekt {name}: origin/main nach Nachlesung"})
-                        einstellungen[name] = aktiv
-                    except ValueError as exc:
-                        projekt_fehler[name] = f"Projekt {name}: {exc}; ks-projekt.json auf main korrigieren"
-                        result["warnungen"].append(projekt_fehler[name])
                 linkfehler = _quellschutz(tickets, papiere, frisch)
                 if linkfehler or frisch.arbeitsfehler:
                     raise NichtPruefbar("Keine Loeschung: " + "; ".join(
@@ -2114,22 +1967,10 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     _mengen(s)
                 cache["belege"] = frisch.daten()
                 speichern()
-                _quellen_historie(runtime, repos, aufgegeben)
-                loeschlisten = []
-                for s in auswahlen:
-                    if not s["loeschen_erlaubt"] or s["projekt"] in projekt_fehler:
-                        continue
-                    s["abgeschaltet"] = s["projekt"] in einstellungen and not einstellungen[s["projekt"]]
-                    if s["abgeschaltet"]:
-                        # Begonnene reine Caches (.weg) bleiben ein erteilter Auftrag.
-                        s = dict(s, entfernbar=[d for d in s["entfernbar"]
-                            if d["einheit"].endswith(".weg")], einheiten={k: v for k, v in s["einheiten"].items()
-                            if k.endswith(".weg")})
-                    loeschlisten.append(s)
-                ticket_von_datei = {id(d): s["nr"] for s in loeschlisten for d in s["entfernbar"]}
+                ticket_von_datei = {id(d): s["nr"] for s in auswahlen for d in s["entfernbar"]}
                 ds = []
                 try:
-                    _raeumen_unter_sperre(loeschlisten, protokoll, schnappschuss=schnappschuss,
+                    _raeumen_unter_sperre(auswahlen, protokoll, schnappschuss=schnappschuss,
                                           jetzt=jetzt, ergebnisse=ds)
                 finally:
                     gruppen = {}
@@ -2149,10 +1990,7 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     "detail": ortfehler if ortfehler else "M1/go/Kern nicht freigegeben"})
             cache["belege"] = b.daten() if not erlaubt else frisch.daten()
             speichern()
-            freigegebene = {name for name in projekt_repos
-                             if projekt_freigegeben(orte, kern, name)}
-            result["geprueft"] = (not freigegebene
-                                  or any(name not in projekt_fehler for name in freigegebene))
+            result["geprueft"] = True
     except BlockingIOError as exc:
         result["uebersprungen"].append({"nr": "M1", "grund": "belegt", "detail": str(exc)})
     except (OSError, ValueError, KeyError, TypeError, NichtPruefbar, ProtokollFehler) as exc:
@@ -2181,93 +2019,11 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
     return result
 
 
-def _repo_name(klon):
-    projekt = Path(klon).parent.name
-    handgriff = f"Projekt {projekt}: Grundkopie/Repo pruefen (gh repo clone nach {klon}) oder bewusst AUFGEGEBEN setzen"
-    try:
-        if not Path(klon).is_dir() or _messdaten_ort(Path(klon).parent, "_haupt", nachweis=True) is None:
-            raise NichtPruefbar("Grundkopie fehlt oder ist verknuepft")
-        remote = git(klon, "remote", "get-url", "origin").decode("utf-8").strip()
-        m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s:]+)/([^/\s]+?)(?:\.git)?/?", remote)
-        if m is None:
-            raise NichtPruefbar("keine GitHub-Adresse")
-        git(klon, "rev-parse", "--verify", "HEAD^{commit}")
-        return m[1] + "/" + m[2]
-    except (OSError, UnicodeError, NichtPruefbar) as exc:
-        raise NichtPruefbar(f"{handgriff}: {exc}") from exc
-
-
-def _quellen_historie(runtime, repos, aufgegeben=()):
-    """Nie vom wegwerfbaren Cache abhaengig; auch kaputte Protokolle sperren."""
-    heute = {repo.split("/")[1].casefold() for _, repo in repos}
-    try:
-        if not _quelle_vorhanden(runtime):
-            return
-        # glob kann Zugriffsfehler beim Auflisten verschlucken.
-        protokolle = sorted(p for p in Path(runtime).iterdir() if p.suffix == ".jsonl")
-    except (OSError, NichtPruefbar) as exc:
-        raise NichtPruefbar(f"Loesch-Protokolle {runtime} unlesbar: pruefen und reparieren, nicht loeschen: {exc}") from exc
-    for pfad in protokolle:
-        try:
-            with pfad.open("rb") as f:
-                for zeile in f:
-                    if not zeile.endswith(b"\n"):
-                        continue  # Letzte Zeile ohne Abschluss ist nicht geschrieben.
-                    d = json.loads(zeile.decode("utf-8"))
-                    if not isinstance(d, dict):
-                        raise ValueError("Zeile ist kein Objekt")
-                    if d.get("phase") == "quellen":
-                        if not isinstance(d["quellen"], list):
-                            raise ValueError("Quellen sind keine Liste")
-                        for q in d["quellen"]:
-                            if not isinstance(q, dict):
-                                raise ValueError("Quelle ist kein Objekt")  # noqa: TRY004 -- externes Protokollschema
-                            # Belege.quellen enthaelt auch GH-Cursor und lokale
-                            # Arbeitsstaende; nur Repo-Zeilen tragen die Identitaet.
-                            if "repo" not in q:
-                                if "quelle" in q or "arbeitsordner" in q:
-                                    continue
-                                raise ValueError("unbekannte Quellen-Zeile")
-                            repo = q["repo"]
-                            if not isinstance(repo, str) or len(repo.split("/")) != 2:
-                                raise ValueError("ungueltige Repo-Quelle")
-                            name = repo.split("/")[1]
-                            if name.casefold() not in heute and name.casefold() not in aufgegeben:
-                                raise NichtPruefbar(f"Projekt/Repo {repo} fehlt: zuruecklegen oder Ordner mit dem alten Namen {name} und der Datei AUFGEGEBEN ohne _haupt anlegen")
-        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
-            raise NichtPruefbar(f"Loesch-Protokoll {pfad} unlesbar: pruefen und reparieren, nicht loeschen: {exc}") from exc
-
-
-def _tageseinstellung(repo):
-    # Erst nach belege_bauen/fetch: nur gelandeter Stand, nie Arbeitsdatei.
-    if not git(repo, "ls-tree", "--name-only", "origin/main", "--", "ks-projekt.json").strip():
-        return True
-    try:
-        daten = json.loads(git(repo, "show", "origin/main:ks-projekt.json"))
-        if not isinstance(daten, dict):
-            raise ValueError("Projekt-Datei ist kein Objekt")
-        if "nach_landen_raeumen" not in daten:
-            return True
-        feld = daten["nach_landen_raeumen"]
-        if feld is False:
-            return False
-        if isinstance(feld, dict):
-            return True
-        raise ValueError("nach_landen_raeumen muss false oder Objekt sein")
-    except (ValueError, UnicodeError) as exc:
-        raise ValueError(f"Einstellung ungueltig: {exc}") from exc
-
-
 class TicketOrte(dict):
     """Raeumwurzeln plus getrennte, niemals geraeumte Steuer-Belegquellen."""
     def __init__(self):
         super().__init__()
         self.quellen = {}
-        self.ziele = {}
-        self.projekte = {}
-        self.projekt_repos = {}
-        self.projekt_fehler = {}
-        self.aufgegeben = set()
         self.raeum_nummern = None  # Nur umgebung setzt die frische Marken-Auswahl.
         self.wiederanlauf_warnungen = []
 
@@ -2295,19 +2051,9 @@ def _tickets_orte(nummern, fremd, dach):
     return tickets
 
 
-def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschuss, jetzt,
-                          projekt=None, projekt_tickets=None):
-    """Vor JEDEM GitHub-Zugriff, nur oertlich belegte und freigegebene Projekte."""
+def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschuss, jetzt):
+    """Vor JEDEM GitHub-Zugriff, nur oertlich belegte RTS-BR-Nummern."""
     if not freigegeben(orte, kern):
-        return []
-    gruppen = [(projekt, tickets)] if projekt_tickets is None else projekt_tickets.items()
-    freigegebene = []
-    for name, lokale in gruppen:
-        for n, ws in lokale.items():
-            projektname = _projektname(ws) if name is None else name
-            if (nr is None or n == str(nr)) and projekt_freigegeben(orte, kern, projektname):
-                freigegebene.append((projektname, ws))
-    if not freigegebene:
         return []
     warnungen = []
     Path(runtime).mkdir(parents=True, exist_ok=True)
@@ -2315,8 +2061,8 @@ def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschus
         p = Protokoll(runtime, jetzt, warnungen)
         try:
             p.zeile(phase="start", frei_vorher=shutil.disk_usage(runtime).free)
-            for name, ws in freigegebene:
-                if not engine_haelt(schnappschuss(), ws, name):
+            for n, ws in tickets.items():
+                if (nr is None or n == str(nr)) and not engine_haelt(schnappschuss(), ws):
                     wiederanlauf(ws, p)
             p.zeile(phase="ende", frei_nachher=shutil.disk_usage(runtime).free)
         finally:
@@ -2326,9 +2072,8 @@ def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschus
 
 def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
              schnappschuss=None, jetzt=None):
-    """Produktionsorte nur ueber wurzeln; alle Projekte unter Bau_System.fremd
-    ausser kalter-stern, Ticketzuordnung aus frischen vollstaendigen
-    projekt:<name>-Issue-Listen (auch geschlossene).
+    """Produktionsorte nur ueber wurzeln; Projektzuordnung aus RTS-BR-Ablage
+    bzw. frischer vollstaendiger projekt:RTS-BR-Issue-Liste (auch geschlossene).
     """
     if __package__:
         from . import wurzeln
@@ -2340,132 +2085,49 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
         orte = wurzeln.systemorte()
     except wurzeln.WurzelFehler as exc:
         raise NichtPruefbar(f"Systemorte unlesbar: {exc}") from exc
-    fremd = Path(orte.fremd_ordner)
+    fremd = Path(orte.fremd_ordner) / "RTS-BR"
     runtime = Path(orte.hauptordner) / "_runtime/messdaten_raeumen"
     try:
         raeumorte = [] if lesend else raeum_liste_lesen()
         kern = False if lesend else kern_raeum_orte_eingebaut()
     except Abbruch as exc:
         raise NichtPruefbar(f"Raeum-Liste unlesbar: {exc}") from exc
-    tickets = TicketOrte()
-    tickets.raeum_nummern = set()
-    repos = [(Path(orte.hauptordner), "Hans-Henschel/kalter-stern")]
-    tickets.quellenstand = (fremd, Path(orte.arbeitsordner_dach),
-                           _quellen_namen(fremd, orte.arbeitsordner_dach))
-    projektordner = _ablage_eintraege(fremd)
-    if not lesend and wiederherstellen:
-        # Erst oertlich zurueckbenennen, auch wenn spaeter ein fremdes Repo
-        # oder die Historie sperrt. Feststellbare eigene Fehlzuordnung auslassen.
-        projekt_tickets = {}
-        for projekt in projektordner:
-            if projekt.name == "kalter-stern" or not projekt_freigegeben(raeumorte, kern, projekt.name):
-                continue
-            klon = projekt / "_haupt"
-            if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
-                continue
-            try:
-                remote = git(klon, "remote", "get-url", "origin").decode("utf-8").strip()
-                name = re.search(r"[:/]([^/:]+?)(?:\.git)?/?$", remote)
-                if name is not None and name[1] != projekt.name:
-                    continue
-            except (OSError, UnicodeError, NichtPruefbar):
-                pass  # Spaetere Repo-Pruefung sperrt neue Loeschungen weiterhin.
-            lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
-            projekt_tickets[projekt.name] = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
-        tickets.wiederanlauf_warnungen.extend(_lokaler_wiederanlauf(
-            {}, runtime, raeumorte, kern, nr, projekt_tickets=projekt_tickets,
+    nummern = set()
+    warnungen = []
+    if wiederherstellen and not lesend:
+        lokal = {p.name for p in fremd.iterdir() if p.name.isdigit()} if fremd.exists() else set()
+        lokale_tickets = _tickets_orte(lokal, fremd, orte.arbeitsordner_dach)
+        warnungen = _lokaler_wiederanlauf(lokale_tickets, runtime, raeumorte, kern, nr,
             schnappschuss=prozess_schnappschuss if schnappschuss is None else schnappschuss,
-            jetzt=time.time() if jetzt is None else jetzt))
-    for projekt in projektordner:
-        if projekt.name == "kalter-stern":
-            continue
-        klon = projekt / "_haupt"
-        if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
-            tickets.aufgegeben.add(projekt.name.casefold())
-            continue
-        # Die reine Obergrenzen-Liste braucht weder fetch noch Metadaten.
-        if not lesend:
-            repo = _repo_name(klon)
-            repos.append((klon, repo))
-            tickets.projekt_repos[projekt.name] = klon
-            if repo.split("/")[1] != projekt.name:
-                tickets.projekt_fehler[projekt.name] = f"Projekt {projekt.name}: Name passt nicht zum Repo {repo}; Ordner/Repo-Zuordnung pruefen"
-        lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
-        lokale_tickets = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
-        for n, ws in lokale_tickets.items():
-            tickets.setdefault(n, []).extend(w for w in ws if w not in tickets.get(n, []))
-            tickets.quellen.setdefault(n, []).extend(lokale_tickets.quellen.get(n, []))
-        if lesend:
-            for n, ws in lokale_tickets.items():
-                if nr is None or n == str(nr):
-                    tickets.ziele.setdefault(n, []).extend(w for w in ws if w not in tickets.ziele[n])
-                    tickets.projekte[n] = projekt.name
-                    tickets.raeum_nummern.add(n)
-    if not lesend:
-        mehrdeutig, marken = set(), {}
-        for name in tickets.projekt_repos:
-            if name in tickets.projekt_fehler:
-                continue
-            markiert = set()
-            try:
-                seite = 1
-                while True:
-                    daten = gh("repos/Hans-Henschel/kalter-stern/issues?state=all&"
-                               f"labels=projekt%3A{quote(name, safe='')}&per_page=100&page={seite}")
-                    if not isinstance(daten, list) or any(not isinstance(d, dict) for d in daten):
-                        raise NichtPruefbar("Ticketliste unlesbar")
-                    for d in daten:
-                        if "pull_request" not in d:
-                            n = str(d["number"])
-                            if not n.isdigit():
-                                raise NichtPruefbar("Ticketliste enthaelt Nicht-Nummer")
-                            labels = d["labels"]
-                            if not isinstance(labels, list) or any(
-                                    not isinstance(label, dict) or not isinstance(label.get("name"), str)
-                                    for label in labels):
-                                raise NichtPruefbar("Ticket-Marken unlesbar")
-                            if sum(label["name"].startswith("projekt:") for label in labels) > 1:
-                                mehrdeutig.add(n)
-                                tickets.ziele.pop(n, None)
-                                tickets.projekte.pop(n, None)
-                                tickets.raeum_nummern.discard(n)
-                                tickets.wiederanlauf_warnungen.append(
-                                    f"Ticket {n}: mehrdeutige Projekt-Marken; Zuordnung pruefen; Ticket bleibt liegen")
-                            markiert.add(n)
-                    if len(daten) < 100:
-                        break
-                    seite += 1
-            except (OSError, ValueError, KeyError, TypeError, NichtPruefbar) as exc:
-                tickets.projekt_fehler[name] = f"Projekt {name}: Ticketliste unlesbar; Zugriff pruefen: {exc}"
-                continue
-            ziele = _tickets_orte(markiert, fremd / name, orte.arbeitsordner_dach)
-            for n in sorted(markiert):
-                if n in ziele:
-                    tickets.setdefault(n, []).extend(w for w in ziele[n] if w not in tickets.get(n, []))
-                if n in mehrdeutig:
-                    continue
-                if n in marken and marken[n] != name:
-                    mehrdeutig.add(n)
-                    tickets.ziele.pop(n, None)
-                    tickets.projekte.pop(n, None)
-                    tickets.raeum_nummern.discard(n)
-                    tickets.wiederanlauf_warnungen.append(
-                        f"Ticket {n}: mehrdeutige Projekt-Marken; Zuordnung pruefen; Ticket bleibt liegen")
-                    continue
-                marken[n] = name
-                if n not in ziele:
-                    continue
-                tickets.ziele[n] = ziele[n]
-                tickets.projekte[n] = name
-                tickets.raeum_nummern.add(n)
-    # Auch Steuer-/Papierordner ohne Marke enthalten projektuebergreifende Belege.
-    dach = Path(orte.arbeitsordner_dach)
-    for steuer in _ablage_eintraege(dach, nummern=True):
-        tickets.quellen.setdefault(steuer.name, []).append(steuer)
-    for n, quellen in tickets.quellen.items():
-        tickets.quellen[n] = list({os.path.normcase(os.path.abspath(p)): p for p in quellen}.values())
+            jetzt=time.time() if jetzt is None else jetzt)
     if lesend:
-        tickets = {n: ws for n, ws in tickets.ziele.items()}
+        # Kein Netzwerk und keine neue Datei, auch nicht fuer Projekt-Metadaten.
+        if fremd.exists():
+            nummern.update(p.name for p in fremd.iterdir() if p.name.isdigit())
+    else:
+        seite = 1
+        while True:
+            daten = gh("repos/Hans-Henschel/kalter-stern/issues?state=all&"
+                       f"labels=projekt%3ARTS-BR&per_page=100&page={seite}")
+            if not isinstance(daten, list) or any(not isinstance(d, dict) for d in daten):
+                raise NichtPruefbar("RTS-BR-Ticketliste unlesbar")
+            for d in daten:
+                if "pull_request" not in d:
+                    nummern.add(str(d["number"]))
+            if len(daten) < 100:
+                break
+            seite += 1
+    if nr is not None and lesend:
+        nummern &= {str(nr)}
+    markiert = set(nummern)
+    if not lesend and _quelle_vorhanden(fremd):
+        nummern.update(p.name for p in fremd.iterdir() if p.name.isdigit())
+    tickets = _tickets_orte(nummern, fremd, orte.arbeitsordner_dach)
+    tickets.raeum_nummern = None if lesend else markiert
+    tickets.wiederanlauf_warnungen = warnungen
+    repos = [(Path(orte.hauptordner), "Hans-Henschel/kalter-stern"),
+             (fremd / "_haupt", "Hans-Henschel/RTS-BR")]
+    _, repos = zusatzquellen(tickets, repos)
     return tickets, repos, runtime, raeumorte, kern
 
 
