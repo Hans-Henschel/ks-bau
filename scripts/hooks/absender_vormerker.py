@@ -28,6 +28,8 @@ PROTOKOLL_NAME = 'absender_hook.jsonl'
 # Kommentar laeuft unveraendert weiter. Kein neuer Poll-Takt.
 PROTOKOLL_TIMEOUT_S = 0.0
 _GRUENDE = ContextVar('absender_hook_gruende', default=None)
+# Zusatz-Pruefung des Aufrufers: Ordner einer Body-Datei -> erlaubtes Repo?
+_REPO_ERLAUBT = ContextVar('absender_hook_repo_erlaubt', default=None)
 
 # Wert: 1 MiB. Quelle: lokale W4-Bauentscheidung (Bauplan verlangt begrenztes
 # Dateilesen, nennt keinen Zahlenwert). Konsequenz: groessere Dateien wecken.
@@ -39,10 +41,12 @@ DENY_POLICY = Path(__file__).with_name('deny_policy.json')
 
 
 def _datei_sperrgrund(ziel):
-    """Nur Repo/Benutzer-Temp; Policy gilt auch innerhalb dieser Orte."""
+    """Nur Repo/Benutzer-Temp/vom Aufrufer erlaubte Repos; Policy gilt auch dort."""
     if not any(ziel.is_relative_to(basis.resolve())
                for basis in (REPO_ORDNER, Path(tempfile.gettempdir()))):
-        return 'datei_ausserhalb_repo_temp'
+        erlaubt = _REPO_ERLAUBT.get()
+        if erlaubt is None or not erlaubt(ziel.parent):
+            return 'datei_ausserhalb_repo_temp'
     pfad = ziel.as_posix().casefold()
     policy = json.loads(DENY_POLICY.read_text(encoding='utf-8'))
     for resource in policy['resources']:
@@ -840,9 +844,15 @@ def _markierter_befehl(befehl, cwd, sitzung, *, powershell=False, werkzeug='clau
     return re.sub(muster, ersetzen, befehl)
 
 
-def marke_befehl(befehl, cwd, sitzung, *, powershell=False, werkzeug='claude'):
+def marke_befehl(befehl, cwd, sitzung, *, powershell=False, werkzeug='claude',
+                 repo_erlaubt=None):
     """Oeffentlicher Zugang zum gemeinsamen Parser fuer Sitzungsmarken."""
-    return _markierter_befehl(befehl, cwd, sitzung, powershell=powershell, werkzeug=werkzeug)
+    kontext = _REPO_ERLAUBT.set(repo_erlaubt)
+    try:
+        return _markierter_befehl(befehl, cwd, sitzung, powershell=powershell,
+                                  werkzeug=werkzeug)
+    finally:
+        _REPO_ERLAUBT.reset(kontext)
 
 
 def _protokoll(ticket, marke, gruende, *, werkzeug='claude'):

@@ -273,6 +273,61 @@ def test_marke_im_papier_ordner_ohne_ortsvariable(tmp_path, monkeypatch):
     assert not adapter._bau_system(str(_repo(tmp_path / 'anderes')))
 
 
+# T6109 E1b: Kommentar-Dateien aus den Repos des Bau-Systems, Haken aus dem Werkzeug-Klon.
+def _welt_mit_datei(tmp_path, monkeypatch):
+    adapter, klon = _adapter_im_klon(tmp_path, monkeypatch)
+    hook = adapter.kern
+    temp = tmp_path / 'temp'  # Unterordner: sonst zaehlt alles unter tmp_path als Temp.
+    temp.mkdir()
+    monkeypatch.setattr(hook.tempfile, 'tempdir', str(temp))
+    monkeypatch.setattr(hook, 'REPO_ORDNER', klon)
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    monkeypatch.delenv('GH_REPO', raising=False)
+    return adapter, hook
+
+
+def _lauf_mit_datei(adapter, monkeypatch, cwd, ordner):
+    datei = ordner / 'body.md'
+    datei.write_text('ä x', encoding='utf-8')
+    befehl = 'gh issue comment 3119 --body-file ' + shlex.quote(datei.as_posix())
+    daten = dict(tool_name='Bash', tool_input={'command': befehl}, cwd=str(cwd),
+                 sitzung='test-adapter', shell='bash')
+    aus = io.BytesIO()
+    with monkeypatch.context() as m:
+        m.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(daten).encode()),
+                                                 encoding='utf-8'))
+        m.setattr(sys, 'stdout', io.TextIOWrapper(aus, encoding='utf-8'))
+        assert adapter.main(['--werkzeug', 'codex', '--bau-system']) == 0
+        return aus.getvalue()
+
+
+def test_marke_bei_kommentar_datei_aus_papier_repo(tmp_path, monkeypatch):
+    adapter, hook = _welt_mit_datei(tmp_path, monkeypatch)
+    papier = _repo(tmp_path / 'Bau_System')
+    arbeit = tmp_path / 'Bau_System.worktrees' / '7'
+    zuordnung = papier / '.git' / 'worktrees' / '7'
+    zuordnung.mkdir(parents=True)
+    (zuordnung / 'commondir').write_text('../..', encoding='utf-8')
+    arbeit.mkdir(parents=True)
+    (arbeit / '.git').write_text('gitdir: ' + str(zuordnung), encoding='utf-8')
+    erwartet = [('3119', 'ä x' + hook.absender_vormerkung.sitzungsmarke('test-adapter'))]
+    for ordner in (papier, arbeit):
+        roh = _lauf_mit_datei(adapter, monkeypatch, papier, ordner)
+        assert roh, ordner
+        assert list(hook.kommentare(neu(roh, 'codex'), str(papier))) == erwartet
+
+
+def test_kommentar_datei_aus_fremdem_repo_bleibt_abgelehnt(tmp_path, monkeypatch, capsys):
+    adapter, _hook = _welt_mit_datei(tmp_path, monkeypatch)
+    papier = _repo(tmp_path / 'Bau_System')
+    fremd = _repo(tmp_path / 'anderes')
+    ohne_git = tmp_path / 'ohne_git'
+    ohne_git.mkdir()
+    for ordner in (fremd, ohne_git):
+        assert _lauf_mit_datei(adapter, monkeypatch, papier, ordner) == b'', ordner
+        assert 'datei_ausserhalb_repo_temp' in capsys.readouterr().err, ordner
+
+
 @pytest.mark.parametrize('wert', ['', 'rel'])
 def test_leere_oder_relative_ortsangabe_bleibt_still(tmp_path, monkeypatch, wert):
     adapter, klon = _adapter_im_klon(tmp_path, monkeypatch)

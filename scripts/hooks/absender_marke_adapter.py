@@ -108,7 +108,8 @@ def main(argv=None):
         if sitzung is not None and not kern.absender_vormerkung.sitzungsmarke(sitzung):
             kern._fehler('sitzungskennung_unlesbar')
             return 0
-        neu = kern.marke_befehl(befehl, cwd, sitzung, powershell=powershell, werkzeug=werkzeug)
+        neu = kern.marke_befehl(befehl, cwd, sitzung, powershell=powershell, werkzeug=werkzeug,
+                                repo_erlaubt=_bau_system if bau_system else None)
         if neu != befehl:
             ausgabe = ({'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
