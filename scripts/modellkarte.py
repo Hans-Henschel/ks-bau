@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Optional
+from typing import NamedTuple, Optional
 
 _HIER = os.path.dirname(os.path.abspath(__file__))
 if _HIER not in sys.path:
@@ -224,6 +224,83 @@ def agent_alias(name: str) -> str:
                 and urteil["basismodell"] == alias["basismodell"]):
             return model
     return name
+
+
+# W-MW-4a: die einzige Zuordnung von Lauf-Rollen zu erlaubenden Tokens.
+# Eine Menge bedeutet ODER; weitere Anforderungen der Wahl bedeuten UND.
+LAUF_ROLLEN_FREIGABEN = {
+    **dict.fromkeys(("bauer", "planer", "test-schreiber"), BAU_FREIGABEN),
+    **dict.fromkeys(("pruefer", "pruefer-audit", "pruefer-plan", "pruefer-beispiel",
+                     "kontra", "treue", "go_nachpruefung", "go_sichtung"),
+                    frozenset({"pruefung"})),
+    "spaeher": frozenset({"recon"}),
+    **dict.fromkeys(("klassifikator", "worker", "abnahme", "hauptsitzung"),
+                    frozenset({"routing"})),
+    "helfer": BAU_FREIGABEN | {"recon", "routing"},
+    **dict.fromkeys(("messung", "smoke"), frozenset(_FREIGABEN)),
+}
+
+
+class StartFreigabe(NamedTuple):
+    """Urteil samt aufgeloestem Namen und Liste fuer einen spaeteren Riegel."""
+
+    erlaubt: bool
+    meldung: str
+    model: str
+    freigegebene: tuple[tuple[str, str], ...]
+
+
+def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
+                 freigabe_ausnahme=None, karte=None):
+    """Nur Erlaubnis, kein Start. Unlesbare Karte wirft laut statt zu erlauben.
+
+    `karte` ist eine optional hineingereichte, bereits gelesene Kategorie-Quelle.
+    Die Ausnahme ist ein ausdruecklicher Zweck, nie eine Pruef-Erlaubnis.
+    """
+    if karte is None:
+        karte = kategorie_quelle()
+    if cli == "claude":
+        model = agent_alias(model)
+    if lauf_rolle not in LAUF_ROLLEN_FREIGABEN:
+        return StartFreigabe(False, f"Rolle {lauf_rolle}: {cli}/{model} abgelehnt; "
+                             "unbekannte Rolle; freigegebene Modelle: keine", model, ())
+    noetig = LAUF_ROLLEN_FREIGABEN[lauf_rolle]
+    pruef_rolle = noetig == frozenset({"pruefung"})
+    if claude_code_review:
+        noetig = frozenset({"code-review"})
+    frei = tuple((c, m) for (c, m), u in karte.items()
+                 if noetig.intersection(u["freigabe"])
+                 and (not claude_code_review or lauf_rolle == "pruefer-audit"))
+    erlaubt = (cli, model) in frei
+    grund = "Freigabe " + "/".join(sorted(noetig))
+    if claude_code_review and lauf_rolle != "pruefer-audit":
+        erlaubt, grund = False, "Code-Review nur als pruefer-audit"
+    if freigabe_ausnahme is not None:
+        if not isinstance(freigabe_ausnahme, str) or not freigabe_ausnahme.strip():
+            erlaubt, grund = False, "Pflicht-Grund leer"
+        elif pruef_rolle:
+            erlaubt, grund = False, "keine Freigabe-Ausnahme in Pruef-Rolle"
+        elif claude_code_review:
+            erlaubt, grund = False, "Code-Review braucht sein Merkmal, keine Ausnahme"
+        else:
+            erlaubt, grund = True, "FREIGABE-AUSNAHME: " + freigabe_ausnahme.strip()
+    liste = ", ".join(f"{c}/{m}" for c, m in frei) if frei else "keine"
+    meldung = (f"Rolle {lauf_rolle}: {cli}/{model} "
+               f"{'erlaubt' if erlaubt else 'abgelehnt'} ({grund}); "
+               f"freigegebene Modelle: {liste}")
+    return StartFreigabe(erlaubt, meldung, model, frei)
+
+
+def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,
+               platz, gesamt, ausgeschlossen):
+    """Ein Textvertrag auch fuer feste Wahlen ohne eigene Auswahl (4e)."""
+    gruende = "; ".join(f"{c}/{m}: {g}" for c, m, g in ausgeschlossen)
+    if not gruende:
+        gruende = "keine"
+    return (f"Wahl {lauf_rolle}: {cli}/{model} · Konto {konto} · "
+            f"Denkstufe {denkstufe if denkstufe is not None else 'Vorgabe'} · "
+            f"weil {freigabe}, Platz {platz} von {gesamt}, "
+            f"{len(ausgeschlossen)} übersprungen ({gruende})")
 
 
 if __name__ == "__main__":
