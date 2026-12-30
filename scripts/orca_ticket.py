@@ -54,7 +54,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sitzung_rolle import ROLLEN, ROLLEN_DELEGATOR, rolle_normalisieren
+from sitzung_rolle import ROLLE_MANAGER, ROLLE_PLANER, ROLLEN, ROLLEN_DELEGATOR, rolle_normalisieren
 from start_hilfe import verborgen_kwargs
 from runner_namen import lade_rechner
 
@@ -10368,6 +10368,34 @@ def _ort_ausweg(nr, befehl, rechner=None):
             f"`{befehl}`")
 
 
+def manager_anlage_sperre(naht):
+    """Abbruch-Meldung, wenn der Manager per `--titel` ein Arbeits-Ticket anlegen will (#6042). Die offenen
+    Planer werden nur hier gelesen; ist die Liste nicht lesbar, leer oder an der Grenze LAGE_TICKET_LIMIT,
+    steht das in der Meldung."""
+    from ticket_sitzung import LAGE_TICKET_LIMIT
+    try:
+        liste = json.loads(naht.gh("issue", "list", "--state", "open", "--label", "rolle:planer",
+                                   "--limit", str(LAGE_TICKET_LIMIT), "--json", "number,title"))
+        if not isinstance(liste, list):
+            raise ValueError(f"Antwort ist keine Liste, sondern {type(liste).__name__}")
+        zeilen = [f"  #{p['number']} {p['title']}" for p in liste]
+        if not zeilen:
+            zeilen = ["  gh nennt keinen offenen Planer (Marke rolle:planer)."]
+        elif len(liste) >= LAGE_TICKET_LIMIT:
+            zeilen.append(f"  Liste an der Grenze LAGE_TICKET_LIMIT ({LAGE_TICKET_LIMIT}), evtl. unvollstaendig.")
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        zeilen = [f"  Planer-Liste nicht lesbar: {exc}"]
+    return "\n".join([
+        "Der Manager legt keine Arbeits-Tickets an; nichts angelegt. Den Auftrag woertlich als Kommentar an den "
+        "zustaendigen Planer geben, er legt das Ticket an. Offene Planer:",
+        *zeilen,
+        f"Laeuft der passende Planer nicht: auf Hans' Ja zuerst `auf <nr> --rolle {ROLLE_PLANER}`, danach den "
+        "Auftrag weitergeben.",
+        f"Passt keiner: auf Hans' Ja einen neuen Planer anlegen (`--rolle {ROLLE_PLANER} --ziel "
+        f"\"<Auftrag woertlich>\"`). Oberstes Ticket eines neuen Projekts: `--rolle {ROLLE_MANAGER}` "
+        "ohne `--eltern`."])
+
+
 def starten(naht, args):
     """`auf`: Reihenfolge fest (1) Ticket (2) Orca-Ordner ohne Sitzung, ausdruecklich unter dem
     belegten GitHub-Eltern-Ordner, ohne solchen ohne Eltern-Eintrag; nur parent:null nimmt den Starter (3) Auftrag.md samt
@@ -10378,7 +10406,8 @@ def starten(naht, args):
     (Einwand 1: Fehler nur WARNUNG), dann Launch. Vor (2) aendert ein Abbruch
     nichts (ausser einem per --titel neu angelegten Ticket); nach einem Launch-Aufruf bleibt die
     Starter-Zeile stehen und die Meldung heisst `Start-Zustand unklar` - die Wiederholung prueft
-    selbst auf laufende Sitzung, statt die Zeile als Raten zurueckzunehmen.
+    selbst auf laufende Sitzung, statt die Zeile als Raten zurueckzunehmen. Aus einem Manager-Ordner
+    legt `--titel` nur mit `--rolle planer` an, `manager` nur ohne `--eltern` (#6042).
 
     SYS-TICKET-DOPPEL-01: bei `--titel` sucht der Lauf unmittelbar vor (1) nach offenen Tickets mit
     aehnlichem Titel und meldet Treffer oder Such-Ausfall. Ohne Eltern-Wahl entsteht ein eigenes Ticket;
@@ -10401,9 +10430,13 @@ def starten(naht, args):
     if not worker:
         if not sitzung:
             raise Abbruch(f"{SESSION_VAR} fehlt: der Start laeuft nur aus einer Orca-Planer-Sitzung; nichts geaendert")
-        if naht.rolle(Path.cwd()) not in ROLLEN_DELEGATOR:
+        ordner_rolle = naht.rolle(Path.cwd())
+        if ordner_rolle not in ROLLEN_DELEGATOR:
             hinweis = naht.rolle_veraltet(Path.cwd())
             raise Abbruch("nur Manager oder Planer" + ("\n" + hinweis if hinweis else ""))
+        if ordner_rolle == ROLLE_MANAGER and args.titel and not (
+                args.rolle == ROLLE_PLANER or (args.rolle == ROLLE_MANAGER and args.eltern_ticket is None)):
+            raise Abbruch(manager_anlage_sperre(naht))
     # B'7.3b (V4): ein bestehendes Ticket traegt seinen Weg (Ordner-Herkunft, Zweig, Ruhe-Vermerk); nur ein neues
     # (`--titel`) oder wegloses Ticket nimmt den Schalter. Ein unklarer Fall endet laut vor jeder Wirkung.
     weg = None
@@ -12277,7 +12310,8 @@ def main(argv=None, *, naht=None):
                      help="bereits gesehene Treffer-Tickets nennen (nur mit "
                           "--eltern/--eigenstaendig)")
     auf.add_argument("--rolle", choices=ROLLEN,
-                     help="Rolle des Ordners (Vorgabe: ticket; Manager startet Planer mit --rolle planer)")
+                     help="Rolle des Ordners (Vorgabe: ticket; aus dem Manager-Ordner legt --titel nur "
+                          "mit planer an, manager nur ohne --eltern)")
     auf.add_argument("--rechner", help="Orca-Umgebung fuer die Fern-Sitzung als Chat (z.B. razer)")
     auf.add_argument("--starter", help="Fern-Starter orca_session_id:<id>, nur mit --ohne-start")
     auf.add_argument("--starter-ticket", dest="starter_ticket", metavar="<nr>",
