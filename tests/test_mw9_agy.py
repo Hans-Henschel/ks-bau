@@ -239,27 +239,14 @@ def test_lesefehler_nach_start_bleibt_fehler(lauf, monkeypatch, art):
     error = OSError("fixture: agy process I/O failed after receipts")
     _prozessgrenze(monkeypatch, rows,
                    fehler=error if art == "warten" else None,
-                   stderr=b"agy detail already read\n")
+                   stderr=b"agy detail already read\n",
+                   haengt=art == "zeitgrenze_beenden")
     kills = []
     if art == "zeitgrenze_beenden":
-        start = cli_adapter.lastsicht.starte
-
-        def starte(*args, **kwargs):
-            proc = start(*args, **kwargs)
-            poll = proc.poll
-
-            def noch_am_laufen():
-                poll()  # Wait for both readers' EOF, never sleep to synchronize.
-                return None
-
-            proc.poll = noch_am_laufen
-            return proc
-
         def kill(proc):
             kills.append(proc)
             raise error
 
-        monkeypatch.setattr(cli_adapter.lastsicht, "starte", starte)
         monkeypatch.setattr(cli_adapter, "_kill_tree", kill)
         # Fixture timeout=10s, virtual elapsed=11s: reach the real timeout
         # branch immediately. Only adapter's clock changes, not Puls/threads.

@@ -505,7 +505,7 @@ def test_max_tokens_und_refusal_sind_kein_erfolg(lauf, cli, grund, fehler, rc):
     assert env["meta"]["geaenderte_dateien"] == _expected(rows, cli)[1]
 
 
-def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""):
+def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b"", haengt=False):
     """Existing lastsicht.starte seam (3d7abff): only OS bytes/status replaced, not parser."""
     fertig = threading.Event()
     stderr_fertig = threading.Event()
@@ -542,7 +542,7 @@ def _prozessgrenze(monkeypatch, rows, *, fehler=None, vor_lesen=None, stderr=b""
             assert stderr_fertig.wait(10), "stderr reader did not reach EOF"
             if fehler is not None:
                 raise fehler
-            return self.returncode
+            return None if haengt else self.returncode
 
     monkeypatch.setattr(cli_adapter.lastsicht, "starte", lambda *a, **k: Prozess())
 
