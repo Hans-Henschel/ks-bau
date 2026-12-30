@@ -550,6 +550,7 @@ def test_bsp11_echter_cmd_landen_blockiert_ohne_quarantaene(welt, monkeypatch):
     for name in ("_folge_uebersehen_schreiben", "_merge_nachlese", "_board_abgleich", "_halt_labels"):
         monkeypatch.setattr(ts, name, lambda *a, **kw: None)
     monkeypatch.setattr(ts, "_pr_landen_mit_vortest", landen)
+    monkeypatch.setattr(w.m.wm, "pruefweg_dateien", lambda *a: [])   # Ordner ohne origin/main
     monkeypatch.setattr(ts, "_gh", verboten("GitHub/Lauf-Liste"))
     monkeypatch.setattr(ts, "_issue_kommentar", verboten("Kommentar"))
     # Alte Wege, falls noch vorhanden, an der Außennaht laut sperren.

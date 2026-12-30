@@ -6,6 +6,7 @@ faengt der Test nicht.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -834,8 +835,22 @@ def test_gegenproben_vortest():
 
 # L2 (#5809): eingereiht wird nur mit gruenem Vortest; der Notweg ist sonst so streng wie die Regel default.
 SPERRE = "check-success = ks-vortest"
-DEFAULT_EINREIHEN = ["base = main", "-from-fork", SPERRE]
-NOTWEG_EINREIHEN = ["base = main", "-from-fork", "label = ks-notweg"]
+# Aenderungen an den Pruefungen brauchen das Label `ks-pruefweg`, in beiden Regeln gleich.
+PRUEFWEG_DATEIEN = [
+    r"-files ~= ^(\.github/(workflows|actions)/|\.mergify\.yml$|scripts/welle_merge\.py$)",
+    r"-files ~= ^(\.pre-commit-config\.yaml|(.*/)?(\.?ruff|pyproject)\.toml|scripts/(ks_gate|schrumpf_pruefung|"
+    r"verschiebung_erkennen|sperren_abgleich)\.py|scripts/hooks/(checks/(__init__|secret|kern_budget)\.py|deny_policy\.json))$",
+    r"-files ~= ^\.gitleaks(ignore|\.toml)$",
+    r"-files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|"
+    r"requirements-ci-hosted\.txt|"
+    r"scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$",
+    r"-files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_testliste_vergleich|papier_check|"
+    r"docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|"
+    r"generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$",
+]
+PRUEFWEG = {"or": ["label = ks-pruefweg", {"and": PRUEFWEG_DATEIEN}]}
+DEFAULT_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, SPERRE]
+NOTWEG_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, "label = ks-notweg"]
 
 
 def _verstoesse_einreih(text: str) -> list[str]:
@@ -881,17 +896,28 @@ def test_gegenproben_einreih_sperre():
             mit({**default, "queue_conditions": [b for b in default["queue_conditions"] if b != SPERRE]}, notweg),
             "default ohne check-success = ks-vortest"),
         "ohne base = main": (
-            mit({**default, "queue_conditions": ["-from-fork", SPERRE]}, notweg), "default queue_conditions sind nicht"),
+            mit({**default, "queue_conditions": DEFAULT_EINREIHEN[1:]}, notweg), "default queue_conditions sind nicht"),
         "ohne notweg": (mit(default), "statt default vor notweg"),
         "vertauschte Reihenfolge": (mit(notweg, default), "statt default vor notweg"),
         "notweg ohne Label": (
-            mit(default, {**notweg, "queue_conditions": NOTWEG_EINREIHEN[:2]}), "notweg queue_conditions"),
+            mit(default, {**notweg, "queue_conditions": NOTWEG_EINREIHEN[:-1]}), "notweg queue_conditions"),
         "notweg ohne -from-fork": (
-            mit(default, {**notweg, "queue_conditions": ["base = main", "label = ks-notweg"]}),
+            mit(default, {**notweg, "queue_conditions": [b for b in NOTWEG_EINREIHEN if b != "-from-fork"]}),
             "notweg queue_conditions"),
         "Vortest auch im notweg": (
             mit(default, {**notweg, "queue_conditions": [*NOTWEG_EINREIHEN, SPERRE]}), "notweg queue_conditions"),
     }
+    # Je Regel: Block ganz weg, ohne Label-Zweig und je eine Datei-Zeile weg.
+    bloecke = {"ohne Block": [], "ohne Label-Zweig": [{"or": [{"and": PRUEFWEG_DATEIEN}]}]}
+    for i in range(len(PRUEFWEG_DATEIEN)):
+        rest = PRUEFWEG_DATEIEN[:i] + PRUEFWEG_DATEIEN[i + 1:]
+        bloecke[f"ohne Datei-Zeile {i}"] = [{"or": ["label = ks-pruefweg", {"and": rest}]}]
+    for titel, ersatz in bloecke.items():
+        for name, soll in (("default", DEFAULT_EINREIHEN), ("notweg", NOTWEG_EINREIHEN)):
+            bedingungen = soll[:2] + ersatz + soll[3:]
+            paar = ({**default, "queue_conditions": bedingungen}, notweg) if name == "default" else (
+                default, {**notweg, "queue_conditions": bedingungen})
+            proben[f"{name} {titel}"] = (mit(*paar), f"{name} queue_conditions")
     abweichungen = {
         "merge_conditions": default["merge_conditions"][:-1],
         "batch_size": 2,
@@ -985,3 +1011,142 @@ def test_gegenproben_zwischenspeicher():
     for titel, (probe, erwartet) in proben.items():
         fehler = _verstoesse_zwischenspeicher(probe)
         assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+
+
+# Jedes Skript, das ein Pflicht-Urteil faellt, steht in den Mustern oder hier mit Grund.
+PRUEFWEG_AUSNAHMEN = {
+    # Weiche Pruefung: Funde halten nicht an.
+    "scripts/fenster_pruefung.py", "scripts/schwer_messung.py",
+    # Melden, verteilen, vorbereiten: kein Urteil ueber den Antrag.
+    "scripts/vortest_zeiten.py", "scripts/regeln_index.py", "scripts/startkoordination.py",
+    # Allgemeine Hilfsmodule (Pfade, Git-Lesen, Prozess-Start, Schalter): liefern Eingaben an viele Werkzeuge.
+    "bauplan_lookup.py", "utils.py", "scripts/git_lesen.py", "scripts/ks_paths.py", "scripts/lastsicht.py",
+    "scripts/main_read.py", "scripts/papier_pfade.py", "scripts/pfadliste.py", "scripts/runner_namen.py",
+    "scripts/set_schalter.py", "scripts/start_hilfe.py", "scripts/wurzeln.py",
+    # Arbeitswerkzeuge, aus denen ein Pruefskript nur eine Hilfe holt.
+    "scripts/absender_vormerkung.py", "scripts/ausfall_beleg.py", "scripts/bench_live_schema.py",
+    "scripts/papier_umzug.py", "scripts/park_wiedervorlage.py", "scripts/programm_liste.py",
+    "scripts/projekt_einrichten.py", "scripts/pruef_freigabe.py", "scripts/pruefer_rotation.py",
+    "scripts/session_label.py", "scripts/tempo_ableitung.py", "scripts/ticket_sitzung.py",
+    "scripts/worker_start.py",
+}
+_SKRIPT = re.compile(r"(?<![\w./\\-])(?:scripts[/\\][\w/\\.-]*?\.py|integrity_check\.py)\b")
+_STARTER = ("scripts/vortest_hook.py", "integrity_check.py")
+
+
+def _lesen(pfad: str, anders: dict[str, str]) -> str:
+    return anders[pfad] if pfad in anders else (ROOT / pfad).read_text(encoding="utf-8")
+
+
+def _pruefweg_muster(anders: dict[str, str]) -> list[re.Pattern]:
+    bedingungen = yaml.safe_load(_lesen(MERGIFY, anders))["queue_rules"][0]["queue_conditions"]
+    block, = [b for b in bedingungen if isinstance(b, dict) and "or" in b]
+    return [re.compile(z.split("~=", 1)[1].strip()) for z in block["or"][1]["and"]]
+
+
+def _direkte_importe(pfad: str, baum: ast.AST) -> set[str]:
+    """Repo-Dateien hinter allen Importen, auch in Funktionen."""
+    namen = []
+    for knoten in ast.walk(baum):
+        if isinstance(knoten, ast.Import):
+            namen += [a.name for a in knoten.names]
+        elif isinstance(knoten, ast.ImportFrom):
+            modul = knoten.module or ""
+            namen += [modul] if modul else []
+            namen += [f"{modul}.{a.name}".lstrip(".") for a in knoten.names]
+    orte = (Path(pfad).parent.as_posix(), "scripts", "scripts/hooks", ".")
+    funde = set()
+    for name in namen:
+        teile = name.split(".")
+        for ort in orte:
+            # Mit dem Modul laufen die `__init__.py` der Pakete davor.
+            pakete = [Path(ort, *teile[:i], "__init__.py") for i in range(1, len(teile) + 1)]
+            funde |= {p.as_posix() for p in pakete if (ROOT / p).is_file()}
+            datei = Path(ort, *teile).with_suffix(".py")
+            if (ROOT / datei).is_file():
+                funde.add(datei.as_posix())
+                break
+    return funde
+
+
+def _gestartete(pfad: str, baum: ast.AST) -> set[str]:
+    """Skripte aus Text-Konstanten (ohne Docstrings), auch Importe in eingebettetem Code."""
+    docstrings = {id(k.body[0].value) for k in ast.walk(baum)
+                  if isinstance(k, (ast.Module, ast.FunctionDef, ast.ClassDef)) and k.body
+                  and isinstance(k.body[0], ast.Expr) and isinstance(k.body[0].value, ast.Constant)}
+    funde = set()
+    for knoten in ast.walk(baum):
+        if not isinstance(knoten, ast.Constant) or not isinstance(knoten.value, str) or id(knoten) in docstrings:
+            continue
+        text = knoten.value
+        funde |= {t.replace("\\", "/") for t in _SKRIPT.findall(text)}
+        if re.fullmatch(r"\w+\.py", text):
+            funde |= {o + text for o in ("scripts/", "") if (ROOT / (o + text)).is_file()}
+        if re.search(r"\bimport \w", text):
+            try:
+                funde |= _direkte_importe(pfad, ast.parse(text))
+            except SyntaxError:
+                pass  # Meldungstext, kein Code
+    return funde
+
+
+def _pruefskripte(anders: dict[str, str]) -> set[str]:
+    funde: set[str] = set()
+    hart: set[str] = set()
+    for datei in (PRUEFUNG, VORTEST):
+        for name, job in yaml.safe_load(_lesen(datei, anders))["jobs"].items():
+            if name in ("ks-gate", "gitleaks", "ks-vortest") or name.startswith("ks-tests"):
+                funde |= {t.replace("\\", "/") for z in _befehle(job) for t in _SKRIPT.findall(z)}
+                hart |= set(str(job.get("env", {}).get("KS_HART", "")).split(","))
+    for repo in yaml.safe_load(_lesen(".pre-commit-config.yaml", anders))["repos"]:
+        for haken in repo["hooks"]:
+            if haken.get("alias", haken["id"]) in hart:
+                funde |= set(_SKRIPT.findall(str(haken.get("entry", ""))))
+    muster = _pruefweg_muster(anders)
+    offen, fertig = set(funde), set()
+    while offen:
+        pfad = offen.pop()
+        fertig.add(pfad)
+        if not (pfad.endswith(".py") and any(m.search(pfad) for m in muster) and (ROOT / pfad).is_file()):
+            continue
+        baum = ast.parse(_lesen(pfad, anders))
+        neu = _direkte_importe(pfad, baum) | (_gestartete(pfad, baum) if pfad in _STARTER else set())
+        funde |= neu
+        offen |= neu - fertig
+    return funde
+
+
+def _verstoesse_deckung(anders: dict[str, str], ausnahmen: set[str]) -> list[str]:
+    muster = _pruefweg_muster(anders)
+    offen = {f for f in _pruefskripte(anders) if not any(m.search(f) for m in muster)
+             and not (f.startswith("tests/") and not f.endswith("/conftest.py"))}
+    return ([f"{f}: weder im Muster noch ausgenommen" for f in sorted(offen - ausnahmen)]
+            + [f"{f}: veralteter Ausnahme-Eintrag" for f in sorted(ausnahmen - offen)])
+
+
+def test_pruefskripte_sind_im_pruefweg():
+    assert _verstoesse_deckung({}, PRUEFWEG_AUSNAHMEN) == []
+    haken, gate = _lesen("scripts/vortest_hook.py", {}), _lesen("scripts/ks_gate.py", {})
+    vortest = _lesen(VORTEST, {})
+    proben = {
+        "neues Skript in pruefe()": (
+            {"scripts/vortest_hook.py": haken + '\n\ndef _neu():\n    return _py("scripts/neuer_pruefer.py")\n'},
+            "scripts/neuer_pruefer.py: weder"),
+        "neuer Import im Pruefskript": (
+            {"scripts/ks_gate.py": gate + "\n\ndef _neu():\n    import kontra\n"}, "scripts/kontra.py: weder"),
+        "Haken von weich nach hart": (
+            {VORTEST: vortest.replace("KS_HART: ruff-basis,", "KS_HART: typ-tor,ruff-basis,", 1)},
+            "scripts/typ_tor.py: weder"),
+    }
+    for titel, (anders, erwartet) in proben.items():
+        fehler = _verstoesse_deckung(anders, PRUEFWEG_AUSNAHMEN)
+        assert any(erwartet in f for f in fehler), f"Gegenprobe '{titel}' ohne Befund '{erwartet}': {fehler}"
+    fehler = _verstoesse_deckung({}, PRUEFWEG_AUSNAHMEN | {"scripts/gibt_es_nicht.py"})
+    assert fehler == ["scripts/gibt_es_nicht.py: veralteter Ausnahme-Eintrag"]
+    # Ein importiertes Paket zaehlt mit seiner `__init__.py`.
+    assert "scripts/hooks/checks/__init__.py" in _pruefskripte({})
+    # Von pytest gelesene Einstellungs-Dateien zaehlen in jedem Ordner.
+    muster = _pruefweg_muster({})
+    for ordner in ("", "tests/", "tests/unter/"):
+        for name in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"):
+            assert any(m.search(ordner + name) for m in muster), ordner + name

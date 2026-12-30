@@ -37,6 +37,7 @@ POLL_SEKUNDEN = 10
 # Nur diese zwei Werte sind in .mergify.yml gueltig; jeder andere bricht (kein stilles Raten).
 RUHE_N = 1
 BURST_N = 2
+PRUEFWEG_GRUND = "Burst-Schaltung: ks_burst.py stellt max_parallel_checks in .mergify.yml um"
 NORMALWERTE = {"auto", "lokal", "kombi", "github"}
 ORTE = ("github", "auto")
 
@@ -99,6 +100,22 @@ def main_stand(io):
     return main, text, int(match[1])
 
 
+def nur_umstellung_pruefen(io, main, kopf, ziel):
+    """Das Pruefweg-Label bekommt nur ein Antrag, der gegenueber der gemeinsamen Basis mit `main` allein die Zeile
+    max_parallel_checks in .mergify.yml auf `ziel` stellt; sonst BurstFehler mit Dateiliste."""
+    basis = io.run(["git", "merge-base", main, kopf]).strip()
+    namen = io.run(["git", "--no-optional-locks", "diff", "--name-only", "--no-renames", "-z",
+                    basis, kopf]).split("\0")
+    dateien = [n for n in namen if n]
+    if dateien == [".mergify.yml"]:
+        soll = re.sub(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$",
+                      f"  max_parallel_checks: {ziel}", io.run(["git", "show", f"{basis}:.mergify.yml"]))
+        if io.run(["git", "show", f"{kopf}:.mergify.yml"]) == soll:
+            return
+    raise BurstFehler(f"Konfig-PR darf nur die Zeile max_parallel_checks in .mergify.yml auf {ziel} stellen; "
+                      f"geaenderte Dateien: {', '.join(dateien) or 'keine'}")
+
+
 def konfig_pr(io, ziel):
     main, text, n = main_stand(io)
     if n == ziel:
@@ -148,10 +165,17 @@ def konfig_pr(io, ziel):
     io.run(["gh", "pr", "edit", pr, "--add-label", "ks-burst"])
     repo = io.run(["git", "rev-parse", "--show-toplevel"]).strip()
     pr_daten = json.loads(io.run(["gh", "pr", "view", pr, "--json", "number,headRefOid"]))
+    # Der Antrag aendert .mergify.yml und braucht vor dem Einreihen das Pruefweg-Label. Ein vorhandener Antrag
+    # liegt nicht sicher oertlich vor, darum den Kopf holen und zuerst seinen Inhalt pruefen.
+    io.run(["git", "fetch", "--no-tags", "origin", f"refs/pull/{pr_daten['number']}/head"])
+    nur_umstellung_pruefen(io, main, pr_daten["headRefOid"], ziel)
     # gh liefert number als JSON-int; welle_merge reicht es unveraendert in die
     # subprocess-Argumentliste (`gh pr edit <nummer>`) -> an der Quelle zu str.
     grund = welle_merge._vortest_vorpruefung(repo, str(pr_daten["number"]),
                                              pr_daten["headRefOid"])
+    if grund:
+        raise BurstFehler(grund)
+    grund = welle_merge.pruefweg_freigeben(repo, str(pr_daten["number"]), pr_daten["headRefOid"], PRUEFWEG_GRUND)
     if grund:
         raise BurstFehler(grund)
     io.run(["gh", "pr", "comment", pr, "--body", "@mergifyio queue"])

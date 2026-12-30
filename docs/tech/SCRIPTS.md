@@ -822,6 +822,8 @@ Text: `docs/tech/scripts/4_git_merge_lock_orchestrierung_sys_03b_sy.md`
 
 `welle_merge.py` prüft den Vortest vor dem Einreihen; bei `KS_VORTEST=aus` setzt es `ks-notweg` für die Mergify-Regel `notweg`. Das ist der Notweg für `landen`: bei `an` nimmt es ein von Hand gesetztes Label wieder ab; von Hand wirkt das Label nur beim Einreihen von Hand (`@mergifyio queue`). Auch Burst nutzt die Vorprüfung.
 
+Änderungen an den Prüfungen (die `-files ~=`-Muster in `.mergify.yml`) brauchen das Label `ks-pruefweg`; `landen --pruefweg "<Grund>"` setzt es (Einzelheiten: `docs/tech/scripts/11c_ticket_sitzung.md`).
+
 ## 5. Hygiene-Checks 2–26 (ohne 4, 7, 9, 14, 15, 16, 23) — `scripts/hygiene_checks.py` *(SYS-05b-1, neu; Checks 7, 9 und 15 entfallen (W-ABBAU-9, W-ABBAU-6); Checks 1 und 16 entfallen (W-ABBAU-5b); Checks 17–19 = SYS-DOCGUARD-01; Check 20 = SYS-NEUTRAL-CHOREO; Check 21 = SYS-NEUTRAL-SKILLS; Check 23 = SYS-DOCFLUSS-VERTRAG-01; Check 24 = SYS-BETRIEBSBELEG-01; Check 25 = SYS-GRAPH-PLANPHASE-01 E5a; Check 26 = SYS-DOCWACHT-01 BW5-5)*
 
 Text: `docs/tech/scripts/5_hygiene_checks.md`

@@ -7,6 +7,10 @@
 # Werte (Wert | Quelle | Folge):
 # - queue_conditions base = main, -from-fork | BAUPLAN W-KSBAU-6 (L1), Mergify-Doku "Two-step" | ein Fork-Antrag
 #   kommt nicht in die Schlange (kein fremder Code im Pruefzweig, auch nicht auf eigenen Rechnern).
+# - default und notweg: -files-Zeilen oder label = ks-pruefweg | SYS-KSBAU-01 Freigabe-Schutz, Ticket #5842 |
+#   Aenderungen an den Pruefungen brauchen das Label; `landen --pruefweg "<Grund>"` setzt es. welle_merge.py liest die
+#   Dateimuster aus diesen Zeilen auf origin/main, eine zweite Liste gibt es nicht.
+# - files zaehlt bei Umbenennung beide Pfade ("A renamed file counts at both of its paths") | https://docs.mergify.com/configuration/conditions
 # - default: queue_conditions check-success = ks-vortest | SYS-FIXDIENST-01 L2, Ticket #5809 | ohne gruenen Vortest
 #   am Kopf wird nicht eingereiht; die volle Testreihe folgt erst im Pruefzweig.
 # - notweg: label = ks-notweg statt ks-vortest, alles andere wie default | derselbe Plan | bewusster Weg bei
@@ -31,6 +35,14 @@ queue_rules:
     queue_conditions:
       - base = main
       - -from-fork
+      - or:
+          - label = ks-pruefweg
+          - and:
+              - -files ~= ^(\.github/(workflows|actions)/|\.mergify\.yml$|scripts/welle_merge\.py$)
+              - -files ~= ^(\.pre-commit-config\.yaml|(.*/)?(\.?ruff|pyproject)\.toml|scripts/(ks_gate|schrumpf_pruefung|verschiebung_erkennen|sperren_abgleich)\.py|scripts/hooks/(checks/(__init__|secret|kern_budget)\.py|deny_policy\.json))$
+              - -files ~= ^\.gitleaks(ignore|\.toml)$
+              - -files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|requirements-ci-hosted\.txt|scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$
+              - -files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_testliste_vergleich|papier_check|docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$
       - check-success = ks-vortest
     merge_conditions:
       - check-success = ks-gate
@@ -44,6 +56,14 @@ queue_rules:
     queue_conditions:
       - base = main
       - -from-fork
+      - or:
+          - label = ks-pruefweg
+          - and:
+              - -files ~= ^(\.github/(workflows|actions)/|\.mergify\.yml$|scripts/welle_merge\.py$)
+              - -files ~= ^(\.pre-commit-config\.yaml|(.*/)?(\.?ruff|pyproject)\.toml|scripts/(ks_gate|schrumpf_pruefung|verschiebung_erkennen|sperren_abgleich)\.py|scripts/hooks/(checks/(__init__|secret|kern_budget)\.py|deny_policy\.json))$
+              - -files ~= ^\.gitleaks(ignore|\.toml)$
+              - -files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|requirements-ci-hosted\.txt|scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$
+              - -files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_testliste_vergleich|papier_check|docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$
       - label = ks-notweg
     merge_conditions:
       - check-success = ks-gate

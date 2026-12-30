@@ -1332,19 +1332,30 @@ def _rebase_laeuft(ordner):
     return False
 
 
+class PrUnlesbar(RuntimeError):
+    """Der PR-Stand liess sich nicht lesen; das belegt nicht, dass es keinen PR gibt."""
+
+
 def _pr_lesen(wm, ordner, zweig):
-    """Offener PR des Zweigs: {'number', 'labels': [namen]} oder None."""
-    out = wm._gh(["pr", "view", zweig, "--json", "number,state,labels"], str(ordner))
+    """Offener PR des Zweigs: {'number', 'labels': [namen], 'kopf': commit}; None = es gibt keinen offenen PR.
+    PrUnlesbar bei einem Fehler von `gh` oder einer unlesbaren Antwort."""
+    out = wm._gh(["pr", "view", zweig, "--json", "number,state,labels,headRefOid"], str(ordner))
     if out.returncode != 0:
-        return None
+        grund = " ".join((out.stderr or "").split())
+        if "no pull requests found" in grund:
+            return None
+        raise PrUnlesbar("gh pr view Exit %s: %s" % (out.returncode, grund or "ohne Meldung"))
     try:
-        daten = json.loads(out.stdout or "{}")
-    except ValueError:
-        return None
-    if not isinstance(daten, dict) or daten.get("state") != "OPEN":
+        daten = json.loads(out.stdout)
+    except ValueError as exc:
+        raise PrUnlesbar("gh pr view: Antwort ist kein JSON (%s)" % exc) from exc
+    if not isinstance(daten, dict) or "state" not in daten:
+        raise PrUnlesbar("gh pr view: Antwort ohne PR-Stand")
+    if daten["state"] != "OPEN":
         return None
     namen = [l.get("name") if isinstance(l, dict) else str(l) for l in daten.get("labels") or []]
-    return {"number": str(daten.get("number", "")), "labels": [n for n in namen if n]}
+    return {"number": str(daten.get("number", "")), "labels": [n for n in namen if n],
+            "kopf": str(daten.get("headRefOid") or "")}
 
 
 def _halt_labels(wm, ordner, zweig, grund, rebase_n):
@@ -1354,7 +1365,10 @@ def _halt_labels(wm, ordner, zweig, grund, rebase_n):
     wenn der Konflikt Ziel oder Umfang einer fremden Arbeit aendert (echter Halt 5,
     Hans 2026-11-01, Frage 6). Alte grund:-/rebase:-Labels raeumt es weg.
     Gibt es noch keinen PR, bleibt es bei der lauten Meldung."""
-    pr = _pr_lesen(wm, ordner, zweig)
+    try:
+        pr = _pr_lesen(wm, ordner, zweig)
+    except PrUnlesbar:
+        pr = None
     if pr is None:
         if grund == "konflikt":
             print("Hinweis: noch kein offener PR fuer %s - Label rebase:%s kann nicht gesetzt werden."
@@ -5136,7 +5150,16 @@ def _abschluss_option(nr, res, stand, ticket_repo, projekt_repo, stellung="an"):
     print("  gh issue close %s --repo %s --comment %s" % (nr, bau_repo, link))
 
 
-def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
+def _pruefweg_label_abnehmen(wm, repo, nummer):
+    """Nach einer gescheiterten Landung geht das Pruefweg-Label wieder ab; scheitert das, laut melden."""
+    fehler = wm.labels_setzen(repo, nummer, (), (wm.PRUEFWEG_LABEL,))
+    if fehler:
+        print(("WARNUNG Label %s an PR #%s nicht abgenommen, bitte von Hand abnehmen: %s"
+               % (wm.PRUEFWEG_LABEL, nummer, fehler)).encode("cp1252", "backslashreplace").decode("cp1252"),
+              file=sys.stderr, flush=True)
+
+
+def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_grund=None, antrag=None, **kw):
     """GL-5: Vortest-Vorpruefung und Ausreihen im Landen-Weg; `welle_merge.pr_landen` bleibt
     unveraendert (W-ABBAU-3, Beispiel 2). Die Vorpruefung braucht den PR (er entsteht erst in
     `pr_landen`), darum haengt sie als Vorstufe am Einreihen: `wm._pr_einreihen` wird nur fuer
@@ -5149,7 +5172,9 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
     nur fuer diesen Aufruf umhuellt — `unbekannt` wird hier gemerkt und `pr_landen`
     als `tot` durchgereicht (alter Pfad); nach `pr_landen` wird der unbekannte
     Stand als eigene `PrLandung` mit `stand_unbekannt=True` zurueckgegeben, ohne
-    Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr)."""
+    Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr).
+    Endet der Lauf mit vermerktem `pruefweg_grund` blockiert, geht das Pruefweg-Label wieder ab (`antrag`: Nummer
+    eines schon vorhandenen PR); bei unbekanntem Stand bleibt es."""
     vorpruefung = {}
     unbekannt = {}
     einreihen = wm._pr_einreihen
@@ -5157,6 +5182,10 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
 
     def einreihen_nach_vortest(repo_, nummer, kopf, gh=None):
         grund = wm._vortest_vorpruefung(repo_, nummer, kopf)
+        # Nach bestandener Vorpruefung, unmittelbar vor dem Einreihen neu urteilen, auch ohne Schalter: `main` kann
+        # sich waehrend des Wartens geaendert haben. Scheitert es, wird nicht eingereiht.
+        if not grund:
+            grund = wm.pruefweg_freigeben(repo_, nummer, kopf, pruefweg_grund, gh=gh)
         if grund:
             vorpruefung["grund"], vorpruefung["nummer"] = grund, nummer
             return grund
@@ -5178,6 +5207,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
     # kein Fetch, kein Push bei gesetztem/unbestimmbarem Schalter.
     schalter = wm._haupt_kern_schalter(hauptordner)
     if schalter:
+        if pruefweg_grund is not None and antrag:
+            _pruefweg_label_abnehmen(wm, repo, antrag)
         return wm.PrLandung("BLOCKED", schalter)
     wm._pr_einreihen = einreihen_nach_vortest
     wm._warteschlange_abwarten = beobachtung_merken
@@ -5187,6 +5218,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
         wm._pr_einreihen = einreihen
         wm._warteschlange_abwarten = beobachtung
     if vorpruefung:
+        if pruefweg_grund is not None:
+            _pruefweg_label_abnehmen(wm, repo, vorpruefung["nummer"])
         return wm.PrLandung("BLOCKED", "%s — PR #%s bleibt offen, main unberuehrt"
                             % (vorpruefung["grund"], vorpruefung["nummer"]), vorpruefung["nummer"],
                             kopf=commit)
@@ -5203,6 +5236,8 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, **kw):
                             stand_unbekannt=True)
     if res.status == "BLOCKED" and res.merge_gestartet:
         wm._vortest_ausreihen(repo, res.pr)
+    if res.status == "BLOCKED" and pruefweg_grund is not None and (res.pr or antrag):
+        _pruefweg_label_abnehmen(wm, repo, res.pr or antrag)
     return res
 
 
@@ -5249,6 +5284,35 @@ def _ist_ks_bau_ordner(ordner):
             return False
         verzeichnisse.append(_norm_ort(p.stdout.strip()))
     return verzeichnisse[0] == verzeichnisse[1]
+
+
+def _pruefweg_pruefen(wm, args, ordner, nr, commit, *, nur_pruefen=False):
+    """(Mangel oder leer, am Ticket vermerkter Grund oder None). Mit Schalter und Treffer geht der Grund als
+    Kommentar ans Ticket, nicht in den oeffentlichen Antrag; der Probelauf kuendigt das nur an."""
+    grund = getattr(args, "pruefweg", None)
+    try:
+        dateien = wm.pruefweg_dateien(str(ordner), commit)
+    except wm.PruefwegUnlesbar as exc:
+        return ("ABBRUCH: Aenderungen an den Pruefungen nicht feststellbar - nicht gelandet: %s" % exc
+                ).encode("cp1252", "backslashreplace").decode("cp1252"), None
+    if not dateien:
+        if grund is not None:
+            print("Hinweis: --pruefweg ohne Aenderung an den Pruefungen - kein Label.")
+        return "", None
+    liste = "\n".join("- %s" % d for d in dateien)
+    if grund is None:
+        return ("ABBRUCH: Aenderungen an den Pruefungen brauchen das Label %s:\n%s\n"
+                "Mit Schalter und eigenem Grund landen: `%s --pruefweg \"%s\"`"
+                % (wm.PRUEFWEG_LABEL, liste, _befehl(args, "landen", nr), wm.PRUEFWEG_PLATZHALTER)
+                ).encode("cp1252", "backslashreplace").decode("cp1252"), None
+    if nur_pruefen:
+        print("würde Grund an #%s schreiben und `%s` setzen" % (nr, wm.PRUEFWEG_LABEL))
+        return "", None
+    # Fester Anfang: steht in `schliessen_gegenprobe.MASCHINEN_ANFAENGE`.
+    text = "KS-PRUEFWEG Änderung an den Prüfungen, Grund: %s\nDateien:\n%s" % (grund.strip(), liste)
+    if not _issue_kommentar(nr, text, kopf="", name="landen"):
+        return "ABBRUCH: Grund nicht am Ticket #%s vermerkt - nicht gelandet." % nr, None
+    return "", grund
 
 
 def cmd_landen(args):
@@ -5326,6 +5390,13 @@ def _cmd_landen(args, lauf):
 
     sys.path.insert(0, str(SKRIPTE))
     import welle_merge as wm                 # EINE Landungs-Funktion (E2.1), keine Ersatzlogik
+
+    pruefweg_grund = getattr(args, "pruefweg", None)
+    if pruefweg_grund is not None:
+        fehler = wm.pruefweg_grund_fehler(pruefweg_grund)
+        if fehler:
+            print("ABBRUCH: %s" % fehler, file=sys.stderr)
+            return 2
 
     # Eigene Startwerte des Lande-Laufs (kein Rückfall für fehlende Produzenten).
     stand = {"projekt": None, "papiere": {}, "plaene": {}}
@@ -5462,6 +5533,9 @@ def _cmd_landen(args, lauf):
                 maengel.append(str(exc).encode("cp1252", errors="backslashreplace").decode("cp1252"))
         if ziel.rolle != "code":
             _ersatz_landen(ordner, nr, stand, nur_pruefen=True)
+        mangel = _pruefweg_pruefen(wm, args, ordner, nr, "HEAD", nur_pruefen=True)[0]
+        if mangel:
+            maengel.append(mangel)
         for text in maengel:
             if text:
                 print(text)
@@ -5523,10 +5597,33 @@ def _cmd_landen(args, lauf):
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    # Vor dem Grund-Kommentar lesen: ohne lesbaren PR-Stand wird weder geschrieben noch gepusht.
+    try:
+        pr = _pr_lesen(wm, ordner, zweig)
+    except PrUnlesbar as exc:
+        print(("ABBRUCH: PR-Stand fuer %s nicht lesbar - nicht gelandet: %s" % (zweig, exc)
+               ).encode("cp1252", "backslashreplace").decode("cp1252"), file=sys.stderr)
+        return 2
+    # Nach dem Rebase, vor dem Push: Aenderungen an den Pruefungen brauchen den Schalter.
+    mangel, vermerkt = _pruefweg_pruefen(wm, args, ordner, nr, commit)
+    if mangel:
+        print(mangel, file=sys.stderr)
+        return 2
     # Auch Label-Aenderungen an bestehenden PRs erst nach gesicherter Auslagerung.
-    pr = _pr_lesen(wm, ordner, zweig)
     stale = [n for n in (pr["labels"] if pr else [])
-             if n == LABEL_HALT or n.lower().startswith("grund:") or (n.startswith("rebase:") and n not in labels)]
+             if n in (LABEL_HALT, wm.PRUEFWEG_LABEL) or n.lower().startswith("grund:")
+             or (n.startswith("rebase:") and n not in labels)]
+    # Das alte Pruefweg-Label muss weg sein, bevor gepusht wird: jeder Lauf urteilt neu. Ausnahme: der Antrag steht
+    # schon auf `commit` und dieser Lauf hat den Grund vermerkt - dann bleibt es, ein wartender Antrag bleibt drin.
+    if wm.PRUEFWEG_LABEL in stale and vermerkt is not None and pr.get("kopf") == commit:
+        stale.remove(wm.PRUEFWEG_LABEL)
+    if wm.PRUEFWEG_LABEL in stale:
+        stale.remove(wm.PRUEFWEG_LABEL)
+        fehler = wm.labels_setzen(str(ordner), pr["number"], (), (wm.PRUEFWEG_LABEL,))
+        if fehler:
+            print("ABBRUCH: altes Label %s nicht abgenommen - nicht gelandet: %s" % (wm.PRUEFWEG_LABEL, fehler),
+                  file=sys.stderr)
+            return 2
     if pr and stale:
         fehler = wm.labels_setzen(str(ordner), pr["number"], (), stale)
         if fehler:
@@ -5539,8 +5636,8 @@ def _cmd_landen(args, lauf):
         diff = git("diff", "--name-only", "-z", f"origin/main...{zweig}", cwd=str(ordner))
         dateien = [p for p in diff.stdout.split("\0") if p]
         praxis_art = "papier" if dateien and all(p.endswith(".md") for p in dateien) else "code"
-    res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit,
-                                 titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
+    res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit, pruefweg_grund=vermerkt,
+                                 antrag=pr["number"] if pr else None, titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
     print("[landen] %s: %s" % (res.status, res.message))
     if "seiten" in lauf and res.status == "INDETERMINATE":
         lauf["seiten"][ziel.rolle] = "UNBESTIMMT"
@@ -7113,6 +7210,9 @@ def main(argv=None):
             sp.add_argument("--werkzeug-in-kalter-stern", metavar="GRUND", default=None,
                             help="Werkzeug ausnahmsweise in kalter-stern landen; nichtleerer Grund "
                                  "wird sichtbar im Antragstext vermerkt (nicht im Fremd-Weg)")
+            sp.add_argument("--pruefweg", metavar="GRUND", default=None,
+                            help="Aenderungen an den Pruefungen (Muster in .mergify.yml) landen: eigener Grund, "
+                                 "er steht als Kommentar am Ticket; der Antrag bekommt das Label ks-pruefweg")
             sp.add_argument("--zustand", action="append", default=[], metavar="PLAN=gebaut|offen",
                             help="Zustand je eigenem Plan ausdrücklich setzen (mehrfach)")
             sp.add_argument("--nur-pruefen", action="store_true",
