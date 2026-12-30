@@ -32,6 +32,11 @@ function Get-KonfigText {
     if ($LauschName -eq 'localhost' -and -not [string]::IsNullOrWhiteSpace($SammelstellenAdresse)) {
         throw 'LauschName fehlt: mit SammelstellenAdresse darf er nicht localhost sein.'
     }
+    # Die Firewall nimmt auch Woerter wie Any an: nur eine einzelne IP-Adresse grenzt den Absender ein.
+    $ip = $null
+    if ($LauschName -ne 'localhost' -and -not [ipaddress]::TryParse($SammelstellenAdresse, [ref]$ip)) {
+        throw "SammelstellenAdresse muss eine einzelne IP-Adresse sein: $SammelstellenAdresse"
+    }
     $name = [System.Security.SecurityElement]::Escape($LauschName)
     @"
 <?xml version="1.0" encoding="utf-8" ?>
@@ -75,13 +80,18 @@ function Get-FehlendeWerte {
 }
 
 function Get-PawnIoVersion {
+    # Beide Ansichten lesen: ein alter Eintrag in der einen darf den neueren nicht verdecken.
+    $hoechste = $null
     foreach ($ansicht in 'Registry32', 'Registry64') {
         $basis = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $ansicht)
         $schluessel = $basis.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO')
         if ($null -eq $schluessel) { continue }
         $version = $null
-        if ([version]::TryParse([string]$schluessel.GetValue('DisplayVersion'), [ref]$version)) { return $version }
+        if ([version]::TryParse([string]$schluessel.GetValue('DisplayVersion'), [ref]$version)) {
+            if ($null -eq $hoechste -or $version -gt $hoechste) { $hoechste = $version }
+        }
     }
+    $hoechste
 }
 
 function Install-PawnIoBeiBedarf {
@@ -119,13 +129,14 @@ function Remove-EigeneRegel {
 
 function Remove-DienstUndRegel {
     param([string]$Ordner)
+    $fremd = $false
     if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
         $pfad = Get-DienstPfad
-        if ($pfad -ne (Join-Path $Ordner 'OhmGraphite.exe')) {
-            throw "Der Dienst $DienstName gehoert nicht zu dieser Einrichtung (Programm: $pfad). Nichts geaendert."
-        }
         $programm = Join-Path $Ordner 'OhmGraphite.exe'
-        if (Test-Path -LiteralPath $programm) {
+        if ($pfad -ne $programm) {
+            $fremd = $true
+            Write-Output "Der Dienst $DienstName gehoert nicht zu dieser Einrichtung (Programm: $pfad) und bleibt unberuehrt."
+        } elseif (Test-Path -LiteralPath $programm) {
             & $programm stop | Out-Host
             & $programm uninstall | Out-Host
         } else {
@@ -135,11 +146,27 @@ function Remove-DienstUndRegel {
     }
     Remove-EigeneRegel
     $ende = (Get-Date).AddSeconds($LoeschSekunden)
-    while (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+    while (-not $fremd -and (Get-Service -Name $DienstName -ErrorAction SilentlyContinue)) {
         if ((Get-Date) -ge $ende) {
             throw "Der Dienst $DienstName ist nach $LoeschSekunden s noch eingetragen: services.msc schliessen, dann einrichten.ps1 -Entfernen."
         }
         Start-Sleep -Seconds 1
+    }
+}
+
+# Der beendete Dienst-Prozess gibt seine Dateien verzoegert frei: bis zum Ablauf erneut versuchen.
+function Remove-Ordner {
+    param([string]$Ordner)
+    $ende = (Get-Date).AddSeconds($LoeschSekunden)
+    while (Test-Path -LiteralPath $Ordner) {
+        try {
+            Remove-Item -LiteralPath $Ordner -Recurse -Force -ErrorAction Stop
+        } catch {
+            if ((Get-Date) -ge $ende) {
+                throw "Ordner $Ordner nach $LoeschSekunden s nicht geloescht: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds 1
+        }
     }
 }
 
@@ -177,8 +204,8 @@ function Invoke-Einrichtung {
 
     if ($Entfernen) {
         Remove-DienstUndRegel -Ordner $ordner
-        if (Test-Path -LiteralPath $ordner) { Remove-Item -LiteralPath $ordner -Recurse -Force }
-        Write-Output 'Dienst, Firewall-Regel und Ordner entfernt. PawnIO bleibt installiert.'
+        Remove-Ordner -Ordner $ordner
+        Write-Output 'Eigenes (Dienst, Firewall-Regel, Ordner) entfernt. PawnIO bleibt installiert.'
         return
     }
 

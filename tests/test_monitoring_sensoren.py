@@ -73,6 +73,11 @@ def test_t6043_2_lauschname_braucht_sammelstelle():
     assert "LauschName" in umgekehrt.stderr
     assert "prometheus_port" not in umgekehrt.stdout
 
+    # "Any" wuerde die Firewall-Regel fuer jeden Absender oeffnen.
+    jeder = konfig_text("rechner-zwei", "Any")
+    assert jeder.returncode != 0
+    assert "SammelstellenAdresse" in jeder.stderr
+    assert "prometheus_port" not in jeder.stdout
 
     for lausch_name, adresse in (("rechner-zwei", "192.0.2.10"), ("localhost", "")):
         lauf = konfig_text(lausch_name, adresse)
@@ -108,8 +113,9 @@ def test_t6043_7_fremder_dienst_bleibt(tmp_path):
     """Faengt: -Entfernen loescht einen Dienst, den das Skript nie angelegt hat."""
     ordner = tmp_path / "KS-Sensoren"
     fremd = entfernen_mit_attrappen(ordner, tmp_path / "fremd" / "OhmGraphite.exe")
-    assert "ABBRUCH" in fremd
-    assert "LOESCH" not in fremd
+    assert "bleibt unberuehrt" in fremd
+    assert "LOESCH sc.exe" not in fremd
+    assert "LOESCH firewall" in fremd
 
     eigen = entfernen_mit_attrappen(ordner, ordner / "OhmGraphite.exe")
     assert "ABBRUCH" not in eigen
