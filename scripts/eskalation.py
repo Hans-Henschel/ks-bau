@@ -1124,6 +1124,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         raise ValueError("Unbekannte Lauf-Rolle: %s" % lauf_rolle)
     if kontingent is None and not dauerhaft:
         raise ValueError("waehle: Kontingent-Stand vorher lesen und hineinreichen")
+    if freigabe_ausnahme is not None and wunsch is None:
+        raise ValueError("waehle: Freigabe-Ausnahme braucht ein Wunschmodell (wunsch)")
     if melder is None:
         melder = lambda text: sys.stderr.write(text + "\n")
     aus = []
@@ -1145,15 +1147,12 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                   freigabe=text, platz=0, gesamt=0, ausgeschlossen=()),
                     (), None)
 
-    # lies_sperren migriert alte Familien-Dateien schreibend. Nur die bereits
-    # konto-achsige Fassung darf den bestehenden Leser erreichen. kandidaten
-    # bekommt /dev/null (Windows: nul); so ist auch dessen Leser rein und liest
-    # dauerhaft weder echten Merker noch Kontingent. Danach dieselbe Sortierung.
+    # Ein Snapshot, rein ausgewertet: auch ein paralleler Alt-Schreiber kann
+    # keine Migration ausloesen. kandidaten bekommt /dev/null (Windows: nul),
+    # liest also keinen echten Merker. Danach dieselbe Sortierung.
     sperren = {}
     if not dauerhaft:
-        roh = pr._lies_roh(rotation_pfad)
-        if roh.get("achse") == pr.ACHSE_KONTO:
-            sperren = pr.lies_sperren(rotation_pfad)
+        sperren = pr.sperren_auswerten(pr._lies_roh(rotation_pfad))
     liste = kandidaten(slot, ausschluss_familien,
                        kandidaten_fn=kandidaten_fn, melder=melder,
                        rotation_pfad=os.devnull, pruef_art=pruef_art,
@@ -1166,6 +1165,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     bau_basis = {u["basismodell"] for (c, m), u in karte.items()
                  if mr.startname(m) == bau_name and bau_name is not None}
     versucht = {(c, mr.startname(m)) for c, m in benutzt}
+    ausgeschlossene_startnamen = {
+        (e[0], mr.startname(e[1])) if isinstance(e, (tuple, list)) else mr.startname(e)
+        for e in ausgeschlossene_modelle}
     wunsch_paar = None
     if wunsch is not None:
         c, m = wunsch
@@ -1179,14 +1181,15 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return "Programm nicht erlaubt"
         if k["familie"] is None or k["familie"] in ausschluss_familien:
             return "Hersteller unbekannt oder Familie ausgeschlossen"
+        ausnahme = freigabe_ausnahme if wunsch_paar in (paar, start) else None
         urteil = mk.darf_starten(lauf_rolle, c, m, karte=karte,
                                  claude_code_review=claude_code_review,
-                                 freigabe_ausnahme=freigabe_ausnahme)
+                                 freigabe_ausnahme=ausnahme)
         if not urteil.erlaubt:
             return urteil.meldung
         if zusaetzliche_freigabe is not None and zusaetzliche_freigabe not in karte.get(paar, {}).get("freigabe", ()):
             return "zusaetzliche Freigabe fehlt: " + zusaetzliche_freigabe
-        if m in ausgeschlossene_modelle or paar in ausgeschlossene_modelle or start in ausgeschlossene_modelle:
+        if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
             return "Modell ausgeschlossen"
         if gedaechtnis and start in versucht:
             return "Paar bereits benutzt"
@@ -1220,11 +1223,12 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         gesehen = set()
         dedup = []
         for k in geeignet:
-            basis = karte[(k["cli"], k["model"])]["basismodell"]
-            if basis in gesehen:
+            basis = karte.get((k["cli"], k["model"]), {}).get("basismodell")
+            if basis is not None and basis in gesehen:
                 aus.append((k["cli"], k["model"], "Basismodell schon vertreten"))
             else:
-                gesehen.add(basis)
+                if basis is not None:
+                    gesehen.add(basis)
                 dedup.append(k)
         geeignet = dedup
     if bau_rolle or pruef_rolle:
@@ -1247,11 +1251,13 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         for c, m, fam, zeit in statistik.get("kontingent_leer", ()):
             k = dict(cli=c, model=m, familie=fam, konto=gegencheck.konto(m, cli=c))
             if grund_dagegen(k, gedaechtnis=False) is None:
-                merker = ks.merker_zeit(sperren.get(k["konto"], {}).get("bis"))
+                merker = (ks.merker_zeit(sperren.get(k["konto"], {}).get("bis"))
+                          if bau_rolle or pruef_art == "smoke" else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
-        for k in geeignet:
-            if k["konto"] in sperren:
-                rueckkehr.append(ks.merker_zeit(sperren[k["konto"]]["bis"]))
+        if bau_rolle or pruef_art == "smoke":
+            for k in liste:
+                if grund_dagegen(k, gedaechtnis=False) is None and k["konto"] in sperren:
+                    rueckkehr.append(ks.merker_zeit(sperren[k["konto"]]["bis"]))
         # Kein Kontingent-Vorwand fuer ein nur durch Aufruf-Gedaechtnis
         # verhindertes Modell auf einem sonst freien Konto.
         andere_blockade = any(grund_dagegen(k, gedaechtnis=False) is None

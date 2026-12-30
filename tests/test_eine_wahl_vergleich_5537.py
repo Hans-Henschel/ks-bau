@@ -24,7 +24,8 @@ import worker_automationen as wa
 PAARE = (("pi", "openai/test-a"), ("opencode", "deepseek/test-b"),
          ("claude", "claude-haiku-999"))
 FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
-          "merker", "zuletzt", "karte-unlesbar", "registry-leer")
+          "merker", "zuletzt", "karte-unlesbar", "registry-leer",
+          "alle-leer-merker", "hart-konto")
 
 
 @pytest.mark.parametrize("weg", ("bau", "pruefung", "worker", "nachpruefer", "bot-wecker"))
@@ -37,7 +38,13 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     stand = {"lesbar": True}
     pfad = tmp_path / "rotation.json"
     zuletzt = [pr.schluessel(*PAARE[0])] if fall == "zuletzt" else []
+    jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
     sperren = {"konto-pi": dict(bis=4102444800, grund="Test", beleg="Test")} if fall == "merker" else {}
+    if fall == "alle-leer-merker":
+        sperren = {"konto-" + c: dict(bis=jetzt.timestamp() + 3 * 3600) for c, _ in PAARE}
+    elif fall == "hart-konto":
+        sperren = {"konto-opencode": dict(bis=jetzt.timestamp() + 3600)}
     pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
         gesperrt=sperren, zuletzt={"bauer": zuletzt, "claude": zuletzt})), encoding="utf-8")
     vorher = pfad.read_bytes()
@@ -51,9 +58,10 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     def registry():
         return [] if fall == "registry-leer" else [dict(cli=c, model=m) for c, m in PAARE]
 
-    bis = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    bis = datetime(2030, 1, 1, 3 if fall == "hart-konto" else 1, tzinfo=timezone.utc)
     def bewerten(s, c, m, kto):
-        leer = fall == "alle-leer" or fall == "leer-" + c
+        leer = (fall in ("alle-leer", "alle-leer-merker") or fall == "leer-" + c
+                or (fall == "hart-konto" and c != "opencode"))
         return dict(status="leer" if leer else "ungewiss", bis=bis.isoformat(),
                     konto=kto, quelle="Test", stand=bis.isoformat(), hinten=False)
 
@@ -76,14 +84,23 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return waehle_fn(zuletzt)
     monkeypatch.setattr(pr, "zieh", nicht_fortschreiben)
 
+    def worker_kandidaten():
+        statistik = {}
+        liste = es.kandidaten("prozess", kontingent=stand, statistik=statistik)
+        aussen.kontingent_leer = statistik.get("kontingent_leer", ())
+        return liste
     aussen = SimpleNamespace(routing_freigegebene=mk.routing_freigegebene,
-        kandidaten=lambda: es.kandidaten("prozess", kontingent=stand))
+                             kandidaten=worker_kandidaten)
     rolle = {"bau": "bauer", "pruefung": "pruefer", "worker": "worker",
              "nachpruefer": "go_nachpruefung", "bot-wecker": "worker"}[weg]
     kw = dict(kontingent=stand, rotation_pfad=pfad)
+    wahl_info = {}
     if weg == "bau":
-        alt_fn = build._waehle_bau_modell
-        kw.update(erlaubte_programme=build.SCHREIBFAEHIGE_CLIS, zuletzt=zuletzt)
+        leere_konten = {"konto-opencode"} if fall == "hart-konto" else set()
+        alt_fn = lambda: build._waehle_bau_modell(wahl_info=wahl_info,
+                                                  leere_konten=leere_konten)
+        kw.update(erlaubte_programme=build.SCHREIBFAEHIGE_CLIS, zuletzt=zuletzt,
+                  gesperrte_konten=leere_konten, konten_hart=True)
     elif weg == "pruefung":
         alt_fn = lambda: gc.kandidaten_pruefer("claude", zuletzt=zuletzt,
             rotation_pfad=pfad, kontingent=stand, pruef_art="audit")
@@ -98,6 +115,7 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         alt_fn = wa.modell_waehlen
         kw.update(dauerhaft=True, erlaubte_programme=tuple(wa.GEMESSENE_AGENTEN))
 
+    alt_bis = None
     start = perf_counter()
     try:
         alt = alt_fn()
@@ -105,17 +123,24 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
             alt = (alt[0]["cli"], alt[0]["model"]) if alt else None
         elif isinstance(alt, dict):
             alt = (alt["cli"], alt["model"])
-    except (ValueError, mk.ModellkarteError, ws.WorkerFehler, wa.WorkerFehler):
+    except (ValueError, mk.ModellkarteError, ws.WorkerFehler, wa.WorkerFehler) as exc:
         alt = None
+        if weg == "worker" and "frueheste Rueckkehr " in str(exc):
+            alt_bis = str(exc).split("frueheste Rueckkehr ", 1)[1]
+    if weg == "bau":
+        alt_bis = wahl_info.get("kontingent_bis")
     alt_dauer = perf_counter() - start
     start = perf_counter()
     neu = es.waehle(rolle, **kw)
     neu_dauer = perf_counter() - start
     paar = (neu.cli, neu.startname) if neu.model is not None else None
+    neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     record_property("vergleich", dict(weg=weg, fall=fall, alt=alt, neu=paar,
-                    alt_s=alt_dauer, neu_s=neu_dauer))
+                    alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
     print("VERGLEICH " + json.dumps(dict(weg=weg, fall=fall, alt=alt, neu=paar,
-                                        alt_s=alt_dauer, neu_s=neu_dauer)))
+                    alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer)))
+    if alt_bis is not None:
+        assert neu_bis == alt_bis, (weg, fall, alt_bis, neu_bis)
     assert pfad.read_bytes() == vorher
     assert set(tmp_path.iterdir()) == dateien
     if (fall, weg) == ("registry-leer", "bot-wecker"):

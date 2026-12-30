@@ -47,6 +47,114 @@ def welt(monkeypatch, tmp_path):
     return paare, karte, pfad
 
 
+@pytest.mark.parametrize("achse", (pr.ACHSE_KONTO, "alte-familie"))
+def test_sperren_lesen_schreibt_nie(welt, monkeypatch, achse):
+    _, _, pfad = welt
+    pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=achse,
+        gesperrt={"konto-pi": dict(bis=4102444800)})), encoding="utf-8")
+    vorher = pfad.read_bytes()
+    dateien = set(pfad.parent.iterdir())
+    original = pr._lies_roh
+    gelesen = []
+    def lesen(p=None):
+        roh = original(p)
+        if p == pfad:
+            gelesen.append(p)
+            if len(gelesen) > 1:
+                # Deterministisch derselbe Austausch wie durch einen Alt-Prozess.
+                return dict(roh, achse="alte-familie")
+        return roh
+    monkeypatch.setattr(pr, "_lies_roh", lesen)
+    monkeypatch.setattr(pr, "_migriere_achse",
+                        lambda *a: pytest.fail("waehle darf keine Migration schreiben"))
+    assert es.waehle("bauer", rotation_pfad=pfad).model is not None
+    assert len(gelesen) == 1
+    assert pfad.read_bytes() == vorher
+    assert set(pfad.parent.iterdir()) == dateien
+
+
+def test_ausnahme_nur_fuer_wunschmodell(welt):
+    paare, _, _ = welt
+    with pytest.raises(ValueError, match="wunsch|Wunsch"):
+        es.waehle("bauer", freigabe_ausnahme="Messzweck")
+    wahl = es.waehle("bauer", wunsch=paare[-1], freigabe_ausnahme="Messzweck")
+    assert (wahl.cli, wahl.model) == paare[-1]
+    assert "FREIGABE-AUSNAHME: Messzweck" in wahl.grund
+
+
+@pytest.mark.parametrize("lage", ("ohne-kartenzeile", "ohne-basismodell"))
+def test_ausnahme_ohne_kartenzeile_stuerzt_nicht(welt, lage):
+    paare, karte, _ = welt
+    if lage == "ohne-kartenzeile":
+        del karte[paare[0]]
+        wahl = es.waehle("bauer", wunsch=paare[0], freigabe_ausnahme="Messzweck")
+        assert (wahl.cli, wahl.model) == paare[0]
+        assert wahl.grund.strip()
+    else:
+        for p in paare[:2]:
+            karte[p]["basismodell"] = None
+        wahl = es.waehle("bauer")
+        assert wahl.model is not None
+        assert not any((c, m) in paare[:2] and "Basismodell schon" in g
+                       for c, m, g in wahl.ausgeschlossen)
+
+
+@pytest.mark.parametrize("rolle,art,merker_sperrt", (
+    ("worker", None, False), ("pruefer", "audit", False),
+    ("go_nachpruefung", "go_nachpruefung", False),
+    ("bauer", None, True), ("smoke", "smoke", True)))
+def test_rueckkehr_merker_nur_wo_er_ausschliesst(welt, monkeypatch, rolle, art, merker_sperrt):
+    paare, _, pfad = welt
+    jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
+    merker = datetime(2030, 1, 1, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
+    pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
+        gesperrt={"konto-pi": dict(bis=merker.timestamp())})), encoding="utf-8")
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+        status="leer", bis=reset.isoformat(), konto=k, quelle="Test",
+        stand=jetzt.isoformat(), hinten=False))
+    wahl = es.waehle(rolle, pruef_art=art, rotation_pfad=pfad,
+        kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])],
+        kontingent={"lesbar": True})
+    assert wahl.model is None
+    assert wahl.kontingent_bis == (merker if merker_sperrt else reset)
+
+
+@pytest.mark.parametrize("mit_stand_leerem_konto", (True, False))
+@pytest.mark.parametrize("gedaechtnis", ("konto", "benutzt"))
+def test_rueckkehr_mit_hart_gesperrtem_konto(welt, monkeypatch, mit_stand_leerem_konto, gedaechtnis):
+    paare, _, pfad = welt
+    jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    frueh = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
+    spaet = datetime(2030, 1, 1, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt.timestamp())
+    pfad.write_text(json.dumps(dict(schema=pr.SCHEMA, achse=pr.ACHSE_KONTO,
+        gesperrt={"konto-opencode": dict(bis=frueh.timestamp())})), encoding="utf-8")
+    monkeypatch.setattr(ks, "bewerte", lambda s, c, m, k: dict(
+        status="leer" if c == "pi" else "ungewiss", bis=spaet.isoformat(),
+        konto=k, quelle="Test", stand=jetzt.isoformat(), hinten=False))
+    pool = paare[:2] if mit_stand_leerem_konto else paare[1:2]
+    kw = dict(gesperrte_konten=("konto-opencode",), konten_hart=True) if gedaechtnis == "konto" else dict(benutzt=(paare[1],))
+    wahl = es.waehle("bauer", rotation_pfad=pfad, kontingent={"lesbar": True},
+        kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in pool], **kw)
+    assert wahl.model is None
+    assert wahl.kontingent_bis == frueh
+
+
+@pytest.mark.parametrize("als_paar", (True, False))
+@pytest.mark.parametrize("name", ("openai/anderer-platz", "openai/start"))
+def test_ausgeschlossenes_modell_unter_anderem_platz(welt, monkeypatch, als_paar, name):
+    paare, _, _ = welt
+    original = mr.startname
+    monkeypatch.setattr(mr, "startname", lambda m: "openai/start"
+        if m in (paare[0][1], "openai/anderer-platz", "openai/start") else original(m))
+    ausgeschlossen = (paare[0][0], name) if als_paar else name
+    wahl = es.waehle("bauer", ausgeschlossene_modelle=(ausgeschlossen,))
+    assert (wahl.cli, wahl.model) != paare[0]
+    assert (*paare[0], "Modell ausgeschlossen") in wahl.ausgeschlossen
+
+
 def test_rollen_tabelle_vollstaendig():
     # getattr macht die fehlende Regel zum fachlichen Assert, nicht Importfehler.
     regeln = getattr(mk, "LAUF_ROLLEN_FREIGABEN", {})
