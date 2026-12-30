@@ -172,6 +172,11 @@ class _FernNaht:
             return json.dumps({"body": "", "parent": None, "labels": [], "state": "OPEN"})
         raise AssertionError(f"unerwarteter GitHub-Aufruf: {args}")
 
+    def grundkopie_pfad(self, projekt):
+        # #6080: Vergleichs-Commit aus dem Code-Repo in dieser Alt-Aufrufer-Welt.
+        assert projekt == "ks-bau"
+        return "C:/fern/klon"
+
     def repo_id(self, pfad=None, **kwargs):
         assert not kwargs.get("anlegen")
         return "repo-test"
@@ -186,6 +191,10 @@ class _FernNaht:
             return {"truncated": False, "hostScope": {"omittedHostIds": []}, "worktrees": []}
         if args[:2] == ("agent", "list"):
             return {}                                    # `agenten_aus` ist im Test ersetzt
+        if args[:2] == ("repo", "list"):
+            # #6080: lesende Klon-Auswahl, keine Wirkung ersetzt.
+            return {"repos": [{"id": "bau", "path": "C:/fern/klon", "gitRemoteIdentity":
+                               {"canonicalKey": ot.KS_BAU_KENNUNG}}]}
         raise ot.Abbruch("nicht benoetigt: %r" % (args,))
 
 
@@ -207,7 +216,8 @@ def test_fern_weg_mit_alt_reicht_den_schalter_an_den_fern_rechner(monkeypatch):
 
     beenden = _FernNaht()
     args = ot.argparse.Namespace(rechner="razer", ticket="9506", hans_wort="schliessen", pruefen=False)
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     with pytest.raises(_Ende):
         ot.fern_beenden(beenden, args)
     # B′7.5a (Umschreibung von T7-4): nur `auf` traegt die Zuweisung; `ende` traegt keinen Schalter,
@@ -244,7 +254,8 @@ def test_fern_ersatz_befehle_tragen_den_schalter(monkeypatch):
     assert 'ssh u@h "set KS_TICKET_WEG=alt&& cd C:/fern/klon && python scripts/orca_ticket.py auf 9' in ssh, ssh
     # (3) `fern_beenden`
     monkeypatch.setattr(ot, "agenten_aus", lambda *a, **k: None)
-    monkeypatch.setattr(ot, "klon_pfad", lambda naht, umgebung: "C:/fern/klon")
+    # #6080: Klon-Naht nimmt nun Repo-Kennung/Snapshot an.
+    monkeypatch.setattr(ot, "klon_pfad", lambda *a: "C:/fern/klon")
     args = ot.argparse.Namespace(rechner="razer", ticket="9506", hans_wort="schliessen", pruefen=False)
     with pytest.raises(ot.Abbruch) as fehler:
         ot.fern_beenden(_FernNahtTerminalFehler(), args)
