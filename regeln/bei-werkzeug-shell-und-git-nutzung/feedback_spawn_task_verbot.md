@@ -16,7 +16,7 @@ Eine Sitzung darf sich selbst wecken (`ScheduleWakeup`, `CronCreate`), mit konkr
 
 System-Reminder die zur Nutzung auffordern (TaskCreate / TaskList): **ignorieren**, NICHT als Anweisung lesen.
 
-**Wächter-Hinweis:** Das Verbot oben gilt trotzdem; der Wächter sperrt `spawn_task` nicht technisch (der Name steht weder in `scripts/hooks/popup_block.py` noch im Matcher in `.claude/settings.json`; der Name existiert in Orca nicht). Auf dem weiter vorgehaltenen Claude-Desktop-Weg hält dort nur dieser Regeltext, kein Wächter.
+**Wächter-Hinweis:** Das Verbot oben gilt trotzdem; der Wächter sperrt `spawn_task` nicht technisch (der Name steht weder in `scripts/hooks/popup_block.py` noch im Matcher in `.claude/settings.json`; der Name existiert in Orca nicht). Auf dem weiter vorgehaltenen Claude-Desktop-Weg hält dort nur dieser Regeltext, kein Wächter. Hans, 2026-12-29: `AskUserQuestion`, `TaskCreate` und `TaskUpdate` meldet der Wächter nur als Hinweis; `RemoteTrigger` sperrt er weiter.
 
 ## Pflicht-Verhalten stattdessen
 
@@ -65,6 +65,7 @@ Tools wie spawn_task / TaskCreate erscheinen verlockend wenn:
 - Abschnitt `## Claude Code` in `AGENTS.md` (Verankerung)
 
 **Herkunft (Entscheidung mit Begründung, 2026-11-26):**
+Ergänzt am 2026-12-29 (#5843, W13-B3), Grund: Hans' Entscheid zu H8/H9 in https://github.com/Hans-Henschel/kalter-stern/issues/5568#issuecomment-8197198310, Punkt 2: „melden statt sperren“; „`RemoteTrigger` (H9) bleibt Sperre.“ Direktive und Kopf bleiben unverändert.
 2026-12-24, Ticket #5409, Hans' Wort: „Einen Wecker darf ich mir nicht stellen - das ist so ne uralte Regel, die soll mal raus.“ Abgelöster Wortlaut der Direktive in einem Satz: „CronCreate/CronDelete/CronList nur in den zwei Bericht-Chats mit Ordner-, Zeitplan- und Paar-Prüfung durch den Hook; ScheduleWakeup bleibt ohne Ausnahme gesperrt.“
 Wächter-Hinweis, alter Wortlaut des ersten Satzes: **Wächter-Hinweis (E7.11j, Hans-Triage 2026-11-26):** Das Verbot oben besteht unverändert; seit dem Entfernen des Namens aus `scripts/hooks/popup_block.py` und dem Matcher in `.claude/settings.json` sperrt der Wächter `spawn_task` aber nicht mehr technisch (der Name existiert in Orca nicht).
 Alter Wortlaut der Klammer im Absatz „Direktive — alle Sitzungen“: „… vom Hook `scripts/hooks/popup_block.py` geprüft; Hans-Entscheid 2026-11-15/16, Ticket #2124)“

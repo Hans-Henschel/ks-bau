@@ -33,11 +33,12 @@ Weglassen“; Plan B′7.4: „`messen` ohne roten Befund“ gehoert zu „A2 gr
   trotzdem zu Ende; das Ergebnis-JSON wird nach den Proben immer geschrieben. Rangfolge: 2 vor 1 vor 0.
 
 Erwarteter Exit (`erwartet` je Probe): Vorgabe 0; verglichen wird exakt (`ERWARTETER_EXIT_AUSNAHMEN`). Einzige Ausnahme:
-`popup_block.sh` lehnt `AskUserQuestion` absichtlich mit Exit 2 ab (am Pruefkern gemessen 2026-12-21); ein
-durchgewinktes Popup (Exit 0) ist ein Befund, ebenso jeder andere Exit.
+`popup_block.sh` lehnt `RemoteTrigger` absichtlich mit Exit 2 ab (Hans 2026-12-29, H9); ein
+durchgewinkter RemoteTrigger (Exit 0) ist ein Befund, ebenso jeder andere Exit. H8 meldet Pop-ups nur.
 
 Abstuerze hinter den Huellen: viele Shell-Huellen enden bei Python-Fehlern mit 0. Seit #5640 melden
 `einordnung_waechter.sh`, `stash_block.sh` und `mainfolder_protect_block.sh` ihren Ausfall laut auf stdout-JSON,
+seit W13-B3 auch `popup_block.sh` (HF18),
 auch bei einer Ausfall-Sperre (` ausgefallen: `). Der Messlauf nimmt Standardausgabe und Fehlerausgabe jedes Hooks
 auf, reicht sie weiter und wertet `ABSTURZ_MARKEN` als „nicht gelaufen“ (Exit 2).
 Huellen mit verworfenem stderr (R4-Fund, Plan E7-6): `einordnung_waechter.sh` und `ruhig_marke.sh` verwerfen stderr
@@ -51,8 +52,8 @@ Beide Kerne fangen eigene Fehler ab: `ruhig_marke.py` endet mit 0 und schreibt `
 weiter 3). Exit 4 der direkten Einordnungs-Kern-Probe ergibt auch ohne Protokollzeile „nicht gelaufen“.
 Das Protokoll ist im Messlauf eine eigene Datei unter `lauf-tmp/hook-ablage` (schon erlaubter Praefix, vor dem Lauf
 geleert); eine neue Zeile `absturz` nach einer Hook-Probe ergibt ebenfalls „nicht gelaufen“.
-Huellen mit stummem Durchlass (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`,
-`popup_block.sh`; sie enden bei fehlendem Skript oder Python still mit 0) meldet der
+Huellen mit stummem Durchlass (`nachzug_melder.sh`, `wieder_melder.sh`, `selbstanklage_waechter.sh`;
+sie enden bei fehlendem Skript oder Python still mit 0; `popup_block.sh` meldet seit W13-B3 laut) meldet der
 Messlauf selbst nicht. Dafuer gibt es den positiven Nachweis (Plan E7-6: „jeden in `.claude/settings.json` konfigurierten
 Hook-Aufruf“): `nachweis --protokoll <strace> --klon <Klon>` bildet aus den Einstellungen und dem Huellen-Text je
 Hook-Aufruf den Python-Kern (auch ausserhalb von `scripts/hooks/`, z. B. `scripts/nachzug.py`) und verlangt je Aufruf einen
@@ -106,11 +107,10 @@ NICHT_GELAUFEN_EXIT = (126, 127)
 # (Gesamt-Exit 2); Exit 1 bleibt ein Befund (Gesamt-Exit 1).
 MESSLATTE_NICHT_MESSBAR_EXIT = (2, 3)
 # Wert: je Hook-Skript ein erwarteter Exit != 0 | Quelle: `popup_block.sh` reicht Exit 2 des Pruefkerns durch, wenn der
-# Werkzeug-Name ein Popup ist (Kopf der Huelle); gemessen 2026-12-21 mit der Eingabe dieses Skripts: AskUserQuestion
-# -> 2, Bash -> 0. Die uebrigen PreToolUse-Gruppen (Hauptordner-Sperre, Stash-Sperre, Uebergabe-Waechter, Einordnung,
+# Werkzeug-Name RemoteTrigger ist (Hans 2026-12-29 H9; H8-Pop-ups melden nur). RemoteTrigger -> 2, Bash -> 0. Die uebrigen PreToolUse-Gruppen (Hauptordner-Sperre, Stash-Sperre, Uebergabe-Waechter, Einordnung,
 # Absender-Vormerker, Helfer-Erinnerung, Melder) lassen die Beispiel-Eingabe durch: Exit 0 | Folge: nur dieser Hook
-# bekommt `erwartet` 2; jede Abweichung (auch ein durchgewinktes Popup mit 0) ist ein Befund.
-ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt AskUserQuestion absichtlich ab")}
+# bekommt `erwartet` 2; jede Abweichung (auch ein durchgewinkter RemoteTrigger mit 0) ist ein Befund.
+ERWARTETER_EXIT_AUSNAHMEN = {"popup_block.sh": (2, "lehnt RemoteTrigger absichtlich ab")}
 # Ausgabe-Stuecke, an denen ein Hook-Absturz hinter der Huelle erkannt wird (Huelle endet mit 0): Python-Traceback und
 # die Durchlass-Meldungen der Huellen (helferstart_erinnerung.sh: Pruefkern/Python fehlt; uebergabe_waechter.sh und
 # absender_vormerker.sh: Pruefung nicht gestartet).
@@ -235,6 +235,9 @@ def erlaubt_praefixe(job, klon, beispiel=None):
 
 def _pre_tool_eingabe(matcher):
     """Werkzeug-Name und -Eingabe einer PreToolUse-Gruppe: das erste benannte Werkzeug des Matchers, sonst Bash."""
+    # H9 im Popup-Matcher gezielt treiben, statt den nun nur gemeldeten H8-Namen.
+    if matcher and "RemoteTrigger" in matcher.split("|"):
+        return "RemoteTrigger", {}
     for wort in (matcher or "").split("|"):
         if wort in _WERKZEUG_EINGABE:
             return wort, _WERKZEUG_EINGABE[wort]

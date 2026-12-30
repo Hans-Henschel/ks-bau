@@ -140,6 +140,76 @@ def _lauf(tmp_path, name, command="ls", *, tool="Bash", fehler=None, kandidat=No
     return p
 
 
+# W13-B3 Popup V1/V4: echte kopierte Huelle; nur Prozess-/Dateigrenzen stoeren.
+# Verify RED HF18: bisher still, Teil-stdout oder unbelegter Exit 2.
+@pytest.mark.parametrize("fehler", ["skript", "python", "absturz", "import", "exit2",
+                                    "python_exit2", "puffer", "cat_teil", "melder_fehlt",
+                                    "melder_syntax", "eingabe"])
+@pytest.mark.parametrize("tool", ["", "RemoteTrigger"])
+def test_popup_huelle_ausfall_ist_laut_und_sperrt_nie(tmp_path, fehler, tool):
+    p = _lauf(tmp_path, "popup_block", "rm GEHEIM; git stash", tool=tool,
+              fehler=fehler, kandidat=3 if fehler.startswith("melder_") else None)
+    assert p.returncode == 0
+    assert len(p.stdout.splitlines()) == 1 and p.stdout.isascii()
+    obj = json.loads(p.stdout)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse" and "permissionDecision" not in h
+    assert obj["systemMessage"] == h["additionalContext"]
+    text = obj["systemMessage"]
+    for wort in ("popup_block ausgefallen", "Pop-up", "RemoteTrigger", "ungeprueft",
+                 "laeuft durch", "reparieren"):
+        assert wort in text
+    assert "GEHEIM" not in p.stdout and "UNVOLLSTAENDIG" not in p.stdout
+    assert "PYTHON_UNERLAUBT" not in p.stderr and p.stderr
+    if fehler != "eingabe":
+        assert len([z for z in p.stderr.splitlines() if z.startswith("[popup_block.sh]")]) == 1
+
+
+# Verify RED H8/H9: H8 war gesperrt; H9 braucht ein belegtes Sperr-JSON.
+@pytest.mark.parametrize("tool", ["AskUserQuestion", "TaskCreate", "TaskUpdate", "RemoteTrigger",
+                                  "TaskGet", "CronCreate"])
+@pytest.mark.parametrize("kandidat", [None, 49, 126, 127])
+def test_popup_huelle_reicht_sperre_und_hinweis_durch(tmp_path, tool, kandidat):
+    p = _lauf(tmp_path, "popup_block", tool=tool, kandidat=kandidat)
+    if tool in ("TaskGet", "CronCreate"):
+        assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+        return
+    assert p.returncode == (2 if tool == "RemoteTrigger" else 0)
+    assert p.stdout.isascii() and len(p.stdout.splitlines()) == 1
+    obj = json.loads(p.stdout)
+    h = obj["hookSpecificOutput"]
+    assert h["hookEventName"] == "PreToolUse"
+    if tool == "RemoteTrigger":
+        assert h["permissionDecision"] == "deny"
+        assert h["permissionDecisionReason"] == p.stderr
+        assert "RemoteTrigger" in p.stderr and "AskUserQuestion" not in p.stderr
+    else:
+        assert "permissionDecision" not in h and p.stderr == ""
+        assert obj["systemMessage"] == h["additionalContext"] and tool in obj["systemMessage"]
+
+
+def test_popup_huelle_findet_melder_bei_windows_pfad(tmp_path):
+    # V1/V4: echter nativer bash-Aufruf, Windows str(Path) traegt Backslashes.
+    # Verify RED HF18: alte Huelle bleibt ohne Pruefkern still.
+    hooks = tmp_path / "scripts/hooks"
+    hooks.mkdir(parents=True)
+    for name in ("popup_block.sh", "ausfall_melden.sh"):
+        shutil.copy2(HOOKS / name, hooks / name)
+    bash = shutil.which("bash", path=str(Path(SH).parent))
+    assert bash is not None
+    p = subprocess.run([bash, str(hooks / "popup_block.sh")], input='{"tool_name":null}',
+                       text=True, encoding="utf-8", capture_output=True, cwd=tmp_path,
+                       env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path), PATH="", MSYS_NO_PATHCONV="1"),
+                       timeout=20, **verborgen_kwargs())
+    assert p.returncode == 0 and len(p.stdout.splitlines()) == 1 and p.stdout.isascii()
+    obj = json.loads(p.stdout)
+    h = obj["hookSpecificOutput"]
+    assert obj["systemMessage"] == h["additionalContext"] and "permissionDecision" not in h
+    assert "Pop-up-Hinweis" in obj["systemMessage"]
+    assert "RemoteTrigger" in p.stdout and "Ausfall-Melder fehlt" not in p.stdout
+    assert "Pruefkern nicht gefunden" in p.stderr
+
+
 # W13-B3 V1/V4: echte kopierte Huelle, Fehler nur an Prozess-/Dateigrenzen.
 # Verify RED: alte Huelle bleibt still, gibt Teil-stdout aus oder endet mit 2/1.
 @pytest.mark.parametrize("fehler", ["skript", "python", "absturz", "import", "exit2",
@@ -217,7 +287,8 @@ def test_helferstart_huelle_nennt_die_ursache_auf_stderr(tmp_path, fehler, ursac
         assert Path(zeilen[0].split(": ", 1)[1]) == tmp_path / "scripts/hooks/helferstart_erinnerung.py"
 
 
-# Verify RED: leere stdin wurde bisher still durchgereicht; echte Abweisung bleibt daneben Pflicht.
+# Verify RED: leere stdin wurde bisher still durchgereicht.
+# Hans 2026-12-29, m: gesunde Form-Funde sind jetzt Hinweise statt Abweisungen.
 @pytest.mark.parametrize("fall", ["gesund", "durchlass", "leer", "kandidat49", "kandidat126", "kandidat127"])
 @pytest.mark.parametrize("helfer_args", ["--werkzeug claude", "claude --weiteres-argument", "codex --weiteres-argument"])
 def test_helferstart_huelle_gesund_reicht_durch(tmp_path, fall, helfer_args):
@@ -230,21 +301,16 @@ def test_helferstart_huelle_gesund_reicht_durch(tmp_path, fall, helfer_args):
         assert p.stdout == "" and p.stderr == ""
         return
     obj = json.loads(p.stdout)
-    assert "[helferstart_erinnerung]" in p.stderr
-    if fall != "leer":
-        assert "Abweisung" in p.stderr  # gesunder stderr-Grund wird wirklich durchgereicht
-    if helfer_args.startswith("codex") and fall != "leer":
-        assert obj["decision"] == "block" and "Begr" in obj["reason"]
-        assert "GEHEIM" not in p.stdout
-        return
+    if fall == "leer":
+        assert "[helferstart_erinnerung]" in p.stderr
     h = obj["hookSpecificOutput"]
     assert h["hookEventName"] == "PreToolUse"
-    if fall == "leer":
-        assert "permissionDecision" not in h and obj["systemMessage"] == h["additionalContext"]
-    else:
-        assert h["permissionDecision"] == "deny"
-        assert "Begr" in h["permissionDecisionReason"]
-        assert "GEHEIM" not in p.stdout
+    assert "permissionDecision" not in h and "decision" not in obj
+    assert obj["systemMessage"] == h["additionalContext"]
+    if fall != "leer":
+        assert "Begr" in h["additionalContext"]
+        assert "startet trotzdem" in h["additionalContext"]
+    assert "GEHEIM" not in p.stdout
 
 
 def _ausfall(p, name, deny):

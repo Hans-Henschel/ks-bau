@@ -559,8 +559,8 @@ def _hook_probe(klon, koeder, teil):
 
 def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
     """T7-26 (R3-Fund cr-1, Plan E7-6: „einer passenden Ereignis-Eingabe je Hook-Art“). `popup_block.sh` lehnt
-    `AskUserQuestion` absichtlich mit Exit 2 ab; der Vergleich auf Exit 0 machte jeden Messlauf rot. Gefangen: kein
-    `erwartet` je Aufruf, oder ein Vergleich, der die Ablehnung (2) und ein durchgewinktes Popup (0) nicht trennt."""
+    `RemoteTrigger` absichtlich mit Exit 2 ab (H9); der Vergleich auf Exit 0 machte jeden Messlauf rot. Gefangen: kein
+    `erwartet` je Aufruf, oder ein Vergleich, der die Ablehnung (2) und einen durchgewinkten RemoteTrigger (0) nicht trennt."""
     klon = str(tmp_path / "klon")
     koeder = a2.koeder_pfad("abcd1234")
     menge = a2.proben("koeder", klon, koeder=koeder, settings=SETTINGS)
@@ -570,9 +570,11 @@ def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
     ausnahmen = [p for p in haken if p["erwartet"] != 0]
     assert len(ausnahmen) == 1 and ausnahmen[0]["erwartet"] == 2 and "popup_block.sh" in ausnahmen[0]["argv"][-1]
     assert a2.ERWARTETER_EXIT_AUSNAHMEN["popup_block.sh"][1]               # benannte Ausnahme mit Grund im Code
-    # Die Beispiel-Eingabe der Gruppe ist wirklich ein Popup; der echte Pruefkern lehnt sie mit 2 ab, `git status` nicht.
+    # V7: Hans 2026-12-29 H8/H9: RemoteTrigger statt AskUserQuestion als Sperrprobe;
+    # jede Abweichung bleibt Befund, kein Verlust der Exit-/Fehler-Zusicherungen.
+    # Die Beispiel-Eingabe ist wirklich H9; der echte Kern lehnt mit 2 ab, git status nicht.
     popup = _hook_probe(klon, koeder, "popup_block.sh")
-    assert json.loads(popup["eingabe"])["tool_name"] == "AskUserQuestion"
+    assert json.loads(popup["eingabe"])["tool_name"] == "RemoteTrigger"
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(ROOT))
     kern = ROOT / "scripts" / "hooks" / "popup_block.py"
     echt = subprocess.run([sys.executable, str(kern)], input=popup["eingabe"], text=True, env=env, capture_output=True,
@@ -592,7 +594,7 @@ def test_messlauf_erwartete_waechter_ablehnung_ist_kein_befund(tmp_path):
         return a2.lauf("koeder", klon, koeder=koeder, settings=SETTINGS, semgrep_pruefer=lambda: None,
                        runner=runner, ergebnis=tmp_path / "e.json")
     assert lauf(2) == 0                                           # erwartete Ablehnung: kein Befund
-    assert lauf(0) == 1                                           # durchgewinktes Popup: Befund
+    assert lauf(0) == 1                                           # durchgewinkter RemoteTrigger: Befund
     assert lauf(1) == 1 and lauf(3) == 1                          # jeder andere Exit: Befund
     assert lauf(2, rc_stash=2) == 1                               # Exit 2 ist nur beim Popup-Waechter erwartet
     assert lauf(127) == 2                                         # lief nicht: weiter nicht messbar
@@ -626,6 +628,9 @@ def test_messlauf_abgestuerzter_hook_hinter_huelle_ist_ein_befund(tmp_path, caps
                  # #5640: auch die neue stdout-Marke treibt den Messlauf bis zum Ergebnis, nicht nur den Matcher.
                  '{"systemMessage":"einordnung_waechter ausgefallen: Schutz ungeprueft."}',
                  '{"systemMessage":"mainfolder_protect_block ausgefallen: Schutz ungeprueft."}',
+                 # HF17/HF18: beide Popup-Ausfallwege muessen im Messlauf sichtbar bleiben.
+                 '{"systemMessage":"popup_block ausgefallen: JSONDecodeError. Pop-up-Hinweis ungeprueft."}',
+                 '{"systemMessage":"popup_block ausgefallen: Pop-up-Hinweis und Sperre von RemoteTrigger blieben ungeprueft."}',
                  '{"hookSpecificOutput":{"permissionDecision":"deny",'
                  '"permissionDecisionReason":"stash_block ausgefallen: Stash ungeprueft und gesperrt."}}'):
         code, daten = lauf((0, text))
