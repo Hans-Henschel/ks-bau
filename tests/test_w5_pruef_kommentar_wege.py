@@ -905,6 +905,13 @@ def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monke
     zahl, err, _out = reihe(r, [])
     assert zahl == 0, err
     assert abrufe == [("issue", "view", "77", "--json", "comments")]      # einmal je Ticket
+    kaputt = {"url": am_plan_ticket[0]["url"], "body": "KS-PRUEFUNG kaputt"}
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: json.dumps({"comments": am_plan_ticket + [kaputt]}))
+    zahl, err, out = reihe(r, [])                       # gedeckt: lauter Hinweis, kein Mangel
+    assert zahl == 0 and "HINWEIS" in out and "1 Pruef-Kommentar(e) an Ticket #77" in out, (err, out)
+    monkeypatch.setattr(ts, "_gh", lambda *a, **k: json.dumps({"comments": [kaputt]}))
+    zahl, err, _out = reihe(r, [])                      # ohne Deckung: Mangel
+    assert zahl == 2 and "nicht lesbar" in err, err
     monkeypatch.setattr(ts, "_gh", lambda *a, **k: sys.exit("gh aus"))
     zahl, err, _out = reihe(r, [])
     assert zahl == 2 and "Ticket #77 nicht lesbar: gh aus" in err, err
@@ -999,6 +1006,17 @@ _KOPF = "| Welle | Was | notwendigkeit | Status |\n|---|---|---|---|\n"
     ("Marke `<!--` im Satz.\n<!-- a --> <!-- b\n-->\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),
     # leere erste Zelle
     (_KOPF + "|  | Liste | muss | x |\n|  |  | muss |  |\n", ["Liste", "(Zeile ohne Namen)"]),
+    # Nummernspalte ist nie der Name; bleibt nur die Zahl, gilt sie
+    ("| Nr | Etappe | notwendigkeit |\n|--|--|--|\n| 1 | Farbe (E2) | muss |\n| 2. |  | muss |\n"
+     "| # | Liste | muss |\n| 4 | [Welle](BAUPLAN_X_W2.md) | muss |\n", ["E2", "2.", "Liste"]),
+    # Tabelle im Zitat-Block
+    ("> | Bauteil | notwendigkeit |\n> |---|---|\n> | E1 | muss |\n", ["E1"]),
+    # Zaun hinter Listen- und Zitat-Zeichen
+    ("- ```bash\n  x\n  ```\n\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),
+    ("> ```\n> | B | notwendigkeit |\n> |--|--|\n> | E8 | muss |\n> ```\n\n" + _KOPF
+     + "| E1 | tut | muss | x |\n", ["E1"]),
+    ("> ```\n> x\n\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),   # Zitat-Ende schliesst
+    ("```\n> ```\n" + _KOPF + "| E8 | tut | muss | x |\n```\n", []),     # Zitat schliesst nicht
 ])
 def test_bauteile_tabellenformen(text, schluessel):
     assert [s for s, _k in pz.bauteile_aus_text(text)] == schluessel
@@ -1034,12 +1052,27 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
 
 
 def test_kontra_station_gleiche_namen_zaehlen(tmp_path, reihe):
-    eins = ("1", "muss", "offen")
+    eins = ("Gleich", "muss", "offen")
     r = _repo(tmp_path, {PLAN: _plan(eins, E1)})
-    text = _plan(eins, eins, E1, E1, satz="Neu.")
+    text = _plan(eins, eins, E1, satz="Neu.")
     _commit(r, PLAN, text)
-    assert pz.plan_stand_mit_bauteilen(r, [PLAN])[2] == {PLAN: ["1", "1", "E1"]}
-    alt = _kontra(_plan(eins, E1), ["1", "E1"])
+    assert pz.plan_stand_mit_bauteilen(r, [PLAN])[2] == {PLAN: ["Gleich", "Gleich", "E1"]}
+    alt = _kontra(_plan(eins, E1), ["Gleich", "E1"])
     zahl, err, _out = reihe(r, [alt, alt])                 # hoechste Anzahl je Kommentar, keine Summe
-    assert zahl == 1 and "offen: 1." in err, err
-    assert reihe(r, [alt, _kontra(_plan(eins), ["1", "1"])])[0] == 0
+    assert zahl == 1 and "offen: Gleich." in err, err
+    assert reihe(r, [alt, _kontra(_plan(eins), ["Gleich", "Gleich"])])[0] == 0
+
+
+def test_kontra_station_gleiche_kennung_in_einer_tabelle(tmp_path, reihe):
+    eins, zwei = ("MT7 E1 Lesen", "muss", "offen"), ("MT7 E2 Schreiben", "muss", "offen")
+    r = _repo(tmp_path, {PLAN: _plan(eins)})
+    detail = "\n## Detail\n\n" + _KOPF + "| MT7 im Detail | tut | muss | x |\n"
+    _commit(r, PLAN, _plan(("MT7 anders gesagt", "muss", "offen")) + detail)   # Uebersicht + Detail
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
+    _commit(r, PLAN, _plan(eins, zwei) + detail)
+    assert pz.plan_stand_mit_bauteilen(r, [PLAN])[2] == {PLAN: ["MT7", "MT7"]}
+    einmal = _kontra(_plan(eins), ["MT7"])
+    zahl, err, _out = reihe(r, [einmal, einmal])
+    assert zahl == 1 and "MT7 (Anzahl alt 1, neu 2)" in err, err
+    assert reihe(r, [_kontra(_plan(zwei), ["MT7", "MT7"])])[0] == 0

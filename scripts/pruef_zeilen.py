@@ -433,7 +433,7 @@ def plan_stand_mit_bauteilen(wurzel, docs) -> tuple:
     paare, grund = _paare_aus_texten(wurzel, docs, texte)
     if paare is None:
         raise PruefZeilenFehler("Fingerabdruck nicht berechenbar: %s" % grund)
-    bauteile = {_rel(str(d), wurzel): _listen_schluessel(bauteile_aus_text(text))
+    bauteile = {_rel(str(d), wurzel): [s for s, _k in bauteile_aus_text(text)]
                 for d, text in zip(docs, texte)}
     return (_wert_aus_paaren(paare), [(anzeige, wert) for _k, wert, anzeige in paare],
             bauteile)
@@ -461,28 +461,38 @@ _ZAUN_AUF_RE = re.compile(r"(`{3,})[^`]*$|(~{3,})")
 _KOMMENTAR_RE = re.compile(r"(`+)(?:(?!\1).)*\1|<!--.*?-->")
 _NOTWENDIGKEIT_RE = re.compile(r"notwendigkeit(?![\wäöüß])")
 _OHNE_NAMEN = "(Zeile ohne Namen)"
+_NUMMER_RE = re.compile(r"[\d.#]+")                  # Nummernspalte, nie der Name
+_ZITAT_ZEICHEN_RE = re.compile(r"(?:>\s*)*")
+_LISTEN_ZEICHEN_RE = re.compile(r"(?:(?:[-*+]|\d{1,9}[.)])\s+)*")
 
 
 def _sichtbare_zeilen(text) -> list:
-    """Die Zeilen ohne Code-Zaeune (je eine Leerzeile) und ohne HTML-Kommentare. Eine reine
+    """Die Zeilen ohne Code-Zaeune (je eine Leerzeile), ohne HTML-Kommentare und ohne
+    Zitat-Zeichen `>`. Ein Zaun im Zitat endet spaetestens mit dem Zitat. Eine reine
     Kommentarzeile faellt weg und beendet so keine Tabelle. Ueber mehrere Zeilen geht ein
     Kommentar nur, wenn `<!--` am Zeilenanfang steht (so zeigt es auch GitHub)."""
-    sichtbar, zaun, kommentar = [], None, False
+    sichtbar, zaun, tiefe, kommentar = [], None, 0, False
     for roh in str(text).lstrip("\ufeff").splitlines():
-        zeile = roh = roh.strip()
+        roh = roh.strip()
+        zitat = _ZITAT_ZEICHEN_RE.match(roh).group(0)
+        if zaun and zitat.count(">") < tiefe:
+            zaun = None
         if zaun:
-            if re.fullmatch("%s{%d,}" % (zaun[0], len(zaun)), zeile):
+            # Nur die Zitat-Zeichen des Anfangs zaehlen: `> ```` schliesst keinen Zaun ohne Zitat.
+            rest = re.sub(r"^(?:>\s*){%d}" % tiefe, "", roh)
+            if re.fullmatch("%s{%d,}" % (zaun[0], len(zaun)), rest):
                 zaun = None
             sichtbar.append("")
             continue
+        zeile = roh = roh[len(zitat):]
         if kommentar:
             _davor, ende, zeile = zeile.partition("-->")
             if not ende:
                 continue
             kommentar, zeile = False, zeile.strip()
-        auf = _ZAUN_AUF_RE.match(zeile)
+        auf = _ZAUN_AUF_RE.match(zeile, _LISTEN_ZEICHEN_RE.match(zeile).end())
         if auf:
-            zaun = auf.group(1) or auf.group(2)
+            zaun, tiefe = auf.group(1) or auf.group(2), zitat.count(">")
             sichtbar.append("")
             continue
         zeile = _KOMMENTAR_RE.sub(lambda t: t.group(0) if t.group(1) else "", zeile).strip()
@@ -510,11 +520,13 @@ def _ohne_markup(zelle) -> str:
 
 def bauteile_aus_text(text) -> list:
     """[(Schluessel, hat_Kennung)] je `muss`-Zeile aller Tabellen mit Spalte
-    `notwendigkeit`, ausserhalb von Code-Zaeunen und HTML-Kommentaren. Zeilen, deren
-    Namens-Zelle (die erste nicht leere) auf einen Wellen-Bauplan verlinkt, zaehlen
-    nicht (jener Plan wird selbst geprueft)."""
+    `notwendigkeit`, ausserhalb von Code-Zaeunen und HTML-Kommentaren. Eine Kennung steht
+    so oft in der Liste wie in der Tabelle mit den meisten Zeilen dazu (Uebersicht plus
+    Detail zaehlt einmal). Namens-Zelle ist die erste nicht leere, die keine blosse Nummer
+    ist; verlinkt sie auf einen Wellen-Bauplan, zaehlt die Zeile nicht (jener Plan wird
+    selbst geprueft)."""
     zeilen = _sichtbare_zeilen(text)
-    teile, i = [], 0
+    teile, gezaehlt, i = [], Counter(), 0
     while i < len(zeilen):
         kopf = _tabellen_zellen(zeilen[i]) if "|" in zeilen[i] else []
         notw = next((j for j, c in enumerate(kopf)
@@ -525,13 +537,16 @@ def bauteile_aus_text(text) -> list:
             i += 1
             continue
         i += 2
+        in_tabelle = Counter()
         while i < len(zeilen) and zeilen[i] and not zeilen[i].startswith("#"):
             zellen = _tabellen_zellen(zeilen[i])
             i += 1
             if (len(zellen) <= max(notw, 1)
                     or not re.match(r"muss(?![\w-])", _ohne_markup(zellen[notw]).lower())):
                 continue
-            roh = next((c for j, c in enumerate(zellen) if j != notw and _ohne_markup(c)), "")
+            gefuellt = [c for j, c in enumerate(zellen) if j != notw and _ohne_markup(c)]
+            roh = next((c for c in gefuellt if not _NUMMER_RE.fullmatch(_ohne_markup(c))),
+                       gefuellt[0] if gefuellt else "")
             if any(_WELLEN_PLAN_RE.match(ziel.replace("\\", "/").rsplit("/", 1)[-1])
                    for ziel in _LINK_ZIEL_RE.findall(roh)):
                 continue
@@ -539,26 +554,24 @@ def bauteile_aus_text(text) -> list:
             klammern = _KENNUNG_KLAMMER_RE.findall(name)
             anfang = _KENNUNG_ANFANG_RE.match(name)
             kennung = klammern[-1] if klammern else (anfang.group(1) if anfang else None)
-            teile.append((kennung.rstrip(".-"), True) if kennung else (name, False))
+            if not kennung:
+                teile.append((name, False))
+                continue
+            kennung = kennung.rstrip(".-")
+            in_tabelle[kennung] += 1
+            if in_tabelle[kennung] > gezaehlt[kennung]:
+                gezaehlt[kennung] += 1
+                teile.append((kennung, True))
     return teile
-
-
-def _listen_schluessel(teile) -> list:
-    """Die Bauteil-Liste: Kennungen je einmal, Namen ohne Kennung in ihrer Anzahl."""
-    liste, gesehen = [], set()
-    for schluessel, kennung in teile:
-        if not (kennung and schluessel in gesehen):
-            liste.append(schluessel)
-            gesehen.add(schluessel)
-    return liste
 
 
 def bauteil_zuwachs(alt, neu) -> tuple:
     """(ausloesende Schluessel, Namenstausch) zwischen zwei `bauteile_aus_text`-Listen.
-    Kennungen zaehlen, wenn sie neu sind; Namen ohne Kennung nur bei steigender Anzahl.
+    Kennungen zaehlen, wenn ihre Anzahl steigt (auch von 0); Namen ohne Kennung nur bei
+    steigender Gesamtzahl.
     Namenstausch = (alte, neue Namen) bei anderem Namen ohne Netto-Zuwachs, sonst None."""
-    alte_kennungen = {s for s, kennung in alt if kennung}
-    zuwachs = list(dict.fromkeys(s for s, kennung in neu if kennung and s not in alte_kennungen))
+    zuwachs = list(Counter(s for s, kennung in neu if kennung)
+                   - Counter(s for s, kennung in alt if kennung))
     alte_namen = Counter(s for s, kennung in alt if not kennung)
     neue_namen = Counter(s for s, kennung in neu if not kennung)
     dazu = list(neue_namen - alte_namen)

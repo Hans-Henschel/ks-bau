@@ -2844,18 +2844,21 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
             if not ausloeser:
                 continue
         dateinamen = {os.path.basename(p).casefold() for p in (pfad, alt) if p}
-        anzahl = Counter(s for s, kennung in teile if not kennung)
-        bedarf = Counter({s: anzahl[s] or 1 for s in ausloeser})     # Kennung: einmal
+        anzahl = Counter(s for s, _k in teile)
+        bedarf = Counter({s: anzahl[s] for s in ausloeser})
         fassung = pruef_zeilen.inhalt_hash(text)
         was = "%s (%s)" % (pfad, "neuer Plan" if neu else "neues muss-Bauteil")
-        offen = "; ".join(ausloeser) or "keine muss-Zeile, der Plan selbst"
+        alte_kennungen = Counter(s for s, kennung in alte_teile or () if kennung)
+        offen = "; ".join(
+            "%s (Anzahl alt %d, neu %d)" % (s, alte_kennungen[s], anzahl[s]) if alte_kennungen[s] else s
+            for s in ausloeser) or "keine muss-Zeile, der Plan selbst"
         if not _kommentare_lesbar(kommentare):
             maengel.append("ABBRUCH: Station %s: Kommentar-Liste von Ticket #%s nicht lesbar - %s, "
                            "offen: %s." % (station, nr, was, offen))
             continue
         belege, unlesbar = _station_belege(station, kommentare, dateinamen, fassung)
         gedeckt, ohne_liste = _station_deckt(belege, fassung, bedarf, neu)
-        gruende = []
+        gruende, kaputt_fremd = [], []
         if not gedeckt:
             for ticket in gate_vorflug.ticket_nummern(text):
                 if ticket == int(nr):
@@ -2875,11 +2878,17 @@ def _station_maengel(station, ordner, basis_sha, plan_namen, kommentare, nr, bef
                 dazu, kaputt = _station_belege(station, liste, dateinamen, fassung)
                 belege += dazu
                 unlesbar += kaputt
+                if kaputt:
+                    kaputt_fremd.append((ticket, kaputt))
             gedeckt, ohne_liste = _station_deckt(belege, fassung, bedarf, neu)
         if ohne_liste:
             hinweise.append("HINWEIS: %s: Bauteile nicht vergleichbar - der Kommentar Station %s traegt "
                             "keine Bauteil-Liste und zaehlt nur, weil der Plan neu ist." % (pfad, station))
         if gedeckt:
+            # Der Beleg liegt vor: nichts geht ungeprueft durch, der kaputte Kommentar bleibt laut.
+            hinweise += ["HINWEIS: %s: %d Pruef-Kommentar(e) an Ticket #%s nicht lesbar (Station %s "
+                         "ist anderweitig gedeckt)." % (pfad, zahl, ticket, station)
+                         for ticket, zahl in kaputt_fremd]
             continue
         if unlesbar:
             gruende.append("%d Pruef-Kommentar(e) nicht lesbar" % unlesbar)
