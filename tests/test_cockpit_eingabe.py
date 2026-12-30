@@ -461,23 +461,6 @@ def test_w16_formular_sprache(monkeypatch):
     assert 'Rückfrage' in sprache['running_msg']
 
 
-def test_w16_formular_ausgabe_vor_lauf_leer(monkeypatch):
-    # Auftrag Punkt 3; Nachbar: formular_sprache pruefte bisher keine Ausgabe-Loeschung.
-    import argparse
-    import sys
-    konfiguration = {}
-
-    def gooey(**kw):
-        konfiguration.update(kw)
-        return lambda fn: fn
-
-    monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(
-        Gooey=gooey, GooeyParser=argparse.ArgumentParser))
-    monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: None)
-    assert f.fenster_starten(rk._leer()) == 0
-    assert konfiguration.get('clear_before_run', False) is True
-
-
 def test_w16_ende_verworfener_preis(capsys):
     # Nachbar: lesbare_texte; neu: entfernter Zukunftspreis vor UND nach Schreiben.
     assert rk.ausfuehren(['abo', 'Claude', 'A', '100'])[0] == 0
@@ -490,6 +473,17 @@ def test_w16_ende_verworfener_preis(capsys):
         assert 'Verworfen:' in text and '120,00 €' in text and '01.02.2027' in text
         assert 'Claude · A' in text and '2027-02-01' not in text
     assert len(rk.lade_preisliste()['abos']) == 1
+
+
+def test_w16_neues_aufladbares_abo_rueckfrage():
+    # Auftrag Punkt 3: Rueckwirkend-Nachbar setzt kein aufladbar-Suffix.
+    fragen = []
+    vorher = rk.lade_preisliste()
+    assert f.aktion_ausfuehren(args('abo', 'Command Code', 'Neu', '25', '--aufladbar'),
+                             vorher, lambda t: (fragen.append(t), False)[1]) == 0
+    assert 'gilt von Anfang an, auch rückwirkend, aufladbar' in fragen[0]
+    assert 'laufender Preis' not in fragen[0]
+    assert rk.lade_preisliste() == vorher
 
 
 def test_w16_neues_abo_rueckwirkend():

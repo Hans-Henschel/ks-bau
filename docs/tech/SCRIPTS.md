@@ -5,6 +5,11 @@
 Nur bei geöffnetem Fenster tätig, kein Dienst und keine zusätzliche Takt-Last.
 Eigene Python-3.12-Umgebung, das Python des Cockpit-Takts bleibt unverändert.
 Einrichtung in PowerShell aus dem Hauptklon:
+Vor `symbol` muss `KS_SYSTEM_ORT` auf den Ordner gesetzt sein, der das
+Bau-System trägt (nicht auf den ks-bau-Klon). Nur wenn die Ort-Auflösung
+bereits über die Lage des Bau-System-Hauptordners oder eine Vermerk-Datei
+feststeht, ist keine zusätzliche Einstellung nötig. `systemorte()` leitet
+daraus den Fremd-Ordner ab; der ks-bau-Klon allein legt diesen Ort nicht fest.
 
 ```powershell
 py -3.12 -m venv "$env:LOCALAPPDATA\ks-bau\venv_eingabe"

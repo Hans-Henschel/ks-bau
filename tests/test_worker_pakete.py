@@ -389,6 +389,15 @@ def test_b12_listenzeile_ohne_pin_ist_ein_fehler(zeile):
     assert rc == 1 and out == "" and CI in err and zeile in err and "Zeile 2" in err
 
 
+def test_w16_pins_lesen_echte_listen():
+    # Auftrag Punkt 1: synthetische Kommentarprobe erkennt kaputte Repo-Pins nicht.
+    for name in wp.LISTEN:
+        text = (_REPO / name).read_text(encoding='utf-8')
+        pins = wp.pins_lesen(name, text)
+        echte_zeilen = [z for z in text.splitlines() if z.strip() and not z.lstrip().startswith('#')]
+        assert len(pins) == len(echte_zeilen) > 0, name
+
+
 def test_pins_lesen_ignoriert_kommentare_und_leerzeilen():
     assert wp.pins_lesen("l", "# k\n\nanyio==4.14.1\nPyJWT==2.13.0a3\n") == [("anyio", "4.14.1"), ("PyJWT", "2.13.0a3")]
 

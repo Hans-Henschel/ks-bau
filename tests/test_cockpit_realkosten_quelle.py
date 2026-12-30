@@ -713,6 +713,27 @@ def test_w16_indiz_utc_vortag_durch_heute_erklaert(daten):
     assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
 
 
+def test_w16_unlesbare_preisliste_mit_widerlegtem_nulltag(daten, monkeypatch):
+    # Auftrag Punkt 2: Nulltag-Nachbar hat eine lesbare Liste und prueft kein Schema.
+    import cockpit_erzeuger as ce
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - 3 * TAG
+    c['tage'][tag] = {}
+    c['tage'][tag + TAG][OPUS]['tokens'] = 99
+
+    def unlesbar():
+        raise rk.QuelleNichtLesbar('Preisliste nicht lesbar')
+
+    monkeypatch.setattr(rk, 'lade_preisliste', unlesbar)
+    aus = lauf()
+    assert not aus['preisliste']['lesbar']
+    assert tag.isoformat() in aus['indiz']['auffaellige_tage']
+    assert 'Orca zählt 0, Langfuse zeigt Nutzung' in str(aus['claude']['pillen'])
+    ce.schema_pruefen('realkosten', aus)
+    assert aus['annahme'] is None
+    assert aus['verhaeltnisse'] == {}
+
+
 def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
     # Beispiel 25; Nachbar: test_beispiel06_realkosten_indiz sperrt nur andere Anbieter.
     lauf, c, _, _ = daten

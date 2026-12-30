@@ -51,7 +51,7 @@ def abo_anzeige(anbieter, name):
     return teil(anbieter) + ' · ' + teil(name)
 
 
-def befehl_anzeige(befehl):
+def befehl_anzeige(befehl, *, gueltigkeit_ohne_ab='laufender Preis'):
     if befehl[0] == 'aufladung':
         return (f'Aufladung {befehl[1]}, {euro(rk._eingabe_betrag(befehl[3]))}, '
                 f'Zahltag {deutsches_datum(befehl[2])}')
@@ -60,7 +60,7 @@ def befehl_anzeige(befehl):
         if 'ab' in befehl[4:]:
             text += ', gilt ab ' + deutsches_datum(befehl[befehl.index('ab', 4) + 1])
         else:
-            text += ', laufender Preis'
+            text += ', ' + gueltigkeit_ohne_ab
         if 'aufladbar' in befehl[4:]:
             text += ', aufladbar'
         return text
@@ -278,11 +278,10 @@ def aktion_ausfuehren(args, liste, bestaetigen=None):
                 if befehl[2] > rk._heute().isoformat():
                     text += ' Der Zahltag liegt in der Zukunft. Trotzdem eintragen?'
             elif args.aktion == 'abo':
-                anzeige = befehl_anzeige(befehl)
                 neu = not any((a['anbieter'], a['bezeichnung']) == (befehl[1], befehl[2])
                               for a in liste['abos'])
-                if neu and 'ab' not in befehl[4:]:
-                    anzeige = anzeige.removesuffix(', laufender Preis') + ', gilt von Anfang an, auch rückwirkend'
+                anzeige = befehl_anzeige(befehl, gueltigkeit_ohne_ab=(
+                    'gilt von Anfang an, auch rückwirkend' if neu else 'laufender Preis'))
                 text = 'Speichern: ' + anzeige + '?'
                 if neu:
                     text += ' Neuer Abo-Name: ' + befehl[2] + '. Wirklich neu anlegen?'

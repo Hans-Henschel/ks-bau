@@ -779,7 +779,7 @@ def lesen(*, jetzt=None, ende=None):
         annahme = dict(gegenwert_eur=None, preis_eur=None,
                        text='Keine Annahmerechnung: neuer Preis gilt erst seit ' +
                        neuer_preis.strftime('%d.%m.%Y'))
-    if nulltage:
+    if liste is not None and nulltage:
         if annahme is None:
             annahme = dict(gegenwert_eur=None, preis_eur=None, text='Keine Annahmerechnung: ' + nullgrund)
         else:
