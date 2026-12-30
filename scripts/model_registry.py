@@ -705,7 +705,7 @@ def hersteller(
       9. Nichts davon -> `(None, Grund)`. Der Aufrufer meldet laut
          (`recherche_meldung`), statt still auszusortieren.
 
-    (Schritte 2, 4 und 5 sind in den Audit-Runden 1-3 dazugekommen; der
+    (Schritte 2, 4 und 6 sind in den Audit-Runden 1-3 dazugekommen; der
     Docstring fuehrt sie seit Runde 3 vollstaendig — glm-5.2 C-Befund.)
     """
     anbieter, name = _teile(model_id)
@@ -749,18 +749,12 @@ def hersteller(
         except (OSError, ValueError, _kartentabellen.ModellkarteError) as exc:
             return None, "Modellkarte unlesbar: %s" % exc
         if voll in herkunft:
-            werte = {wert.lower() for wert in herkunft[voll]}
+            werte = herkunft[voll]
             if len(werte) != 1:
                 return None, "Modellkarte: widerspruechliche Hersteller fuer %r: %s" % (
                     voll, ", ".join(sorted(werte)))
             familie = next(iter(werte))
-            bekannte = set(ANBIETER_IST_HERSTELLER.values())
-            bekannte.update(fam for fam, _quelle in HERSTELLER_BELEGT.values())
-            bekannte.update(fam for _praefix, fam in KATALOG_FAMILY_HERSTELLER)
-            bekannte.update(wert for werte_je_name in herkunft.values()
-                            for wert in werte_je_name
-                            if re.fullmatch(r"[a-z][a-z0-9-]*", wert))
-            if familie not in bekannte:
+            if not _kartentabellen.hersteller_belegt(familie):
                 return None, "Modellkarte: Hersteller %r fuer %r nicht belegt" % (familie, voll)
             return familie, (
                 "Modellkarte %s: exakter Abrufname %r in Tabelle B, Hersteller aus Tabelle A"

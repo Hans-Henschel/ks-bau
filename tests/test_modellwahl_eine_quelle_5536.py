@@ -216,6 +216,7 @@ def test_karteneintrag_belegt_hersteller_hinter_durchreicher(monkeypatch, tmp_pa
 
 
 def test_karten_hersteller_unabhaengig_von_gross_und_klein(monkeypatch, tmp_path):
+    # Runde 6: Gross/Klein gilt nur fuer Abrufnamen; Hersteller bleiben kanonisch klein.
     # Fehler vorab / Verify RED: _teile() normalisiert den Abrufnamen, aber
     # _kartenlisten() legt Grossbuchstaben ab; ohne Katalog fehlt die Familie.
     # Naechster Test: test_karteneintrag_belegt_hersteller_hinter_durchreicher
@@ -244,6 +245,8 @@ def test_unbelegter_karten_hersteller_ist_keine_familie(monkeypatch, tmp_path):
     a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
     b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
     model = "opencode-go/unbelegt-5536"
+    # Runde 6: Freigaben mit ungueltigem Hersteller scheitern jetzt am Kartenvertrag
+    # (test_karte_verlangt_echten_hersteller_bei_freigabe), nicht erst an hersteller().
     for wert in ("?", "—", "", "Unknown Vendor", "UnknownVendor", "Anthropic", "neues-haus"):
         karte = text.replace(a, a + "\n" + a.replace("Claude Sonnet 5.6", "Unbelegt 5536").replace("| anthropic |", "| " + wert + " |"))
         karte = karte.replace(b, b + "\n" + b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Unbelegt 5536"))
@@ -251,13 +254,78 @@ def test_unbelegter_karten_hersteller_ist_keine_familie(monkeypatch, tmp_path):
             mr, _ = _welt(mp, tmp_path, karte)
             gc = _laden("gegencheck", mp)
             mp.setattr(mr, "katalog", lambda **kw: {})
-            fam, grund = mr.hersteller(model, katalog_daten={})
-            if wert in ("Anthropic", "neues-haus"):
-                assert fam == wert.lower(), grund
-            else:
+            if wert != "neues-haus":
+                with pytest.raises(mr._kartentabellen.ModellkarteError):
+                    mr.alle_kandidaten(runner=lambda: model, katalog_pfad=str(tmp_path / "fehlt.json"), melder=lambda _: None)
+                fam, grund = mr.hersteller(model, katalog_daten={})
                 assert fam is None and grund
                 ok, grund = gc.assert_pairing_fremd("claude", [("opencode", model), ("pi", "openai/gpt-6.1-sol")], karte_fn=lambda: {})
                 assert not ok and "KEINER bekannten Familie" in grund
+            else:
+                # Ein echtes neues Haus braucht keine zweite Hersteller-Liste.
+                fam, grund = mr.hersteller(model, katalog_daten={})
+                assert fam == wert, grund
+
+
+def test_karte_verlangt_echten_hersteller_bei_freigabe(monkeypatch, tmp_path):
+    # Verify RED: bisher akzeptiert der Kartenleser unknown, Anthropic und ?
+    # trotz Freigabe und Abrufname; die Wahl bricht nicht am Datenvertrag ab.
+    # Naechster Test test_unbelegter_karten_hersteller_ist_keine_familie
+    # pruefte die spaetere Hersteller-Auskunft, nicht die Pflicht im Kartenleser.
+    from test_modellkarte_quelle_5536 import KARTE, _welt
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    for wert in ("unknown", "Anthropic", "?"):
+        karte = text.replace(a, a.replace("| anthropic |", "| " + wert + " |"))
+        with monkeypatch.context() as mp:
+            mr, mk = _welt(mp, tmp_path, karte)
+            with pytest.raises(mr._kartentabellen.ModellkarteError) as fehler:
+                mr.alle_kandidaten(runner=lambda: "openai/gpt-6.1-sol", katalog_pfad=str(tmp_path / "fehlt.json"), melder=lambda _: None)
+            assert "Claude Sonnet 5.6" in str(fehler.value)
+            assert repr(wert) in str(fehler.value)
+            assert "[a-z][a-z0-9-]*" in str(fehler.value)
+            with pytest.raises(mr._kartentabellen.ModellkarteError):
+                mk.kategorie_quelle()
+    # Wie Jev: routing ohne B-Zeile bleibt lesbar, auch mit TypeSafe AI.
+    jev = next(z for z in text.splitlines() if z.startswith("| Jev |"))
+    assert "TypeSafe AI" in jev and "routing" in jev
+    with monkeypatch.context() as mp:
+        mr, mk = _welt(mp, tmp_path, text)
+        assert mk.kategorie_quelle()
+        zeilen = mr._kartentabellen.lese_zeilen()
+        a, b = mr._kartentabellen.pruefe_tabellen(zeilen)
+        assert not any(s["basismodell"] == "Jev" for s in b)
+        b_zeile = next(z for z in zeilen if z.startswith("| claude | claude-sonnet-5-6 |"))
+    jev_b = "| pi | opencode-go/jev-test-5536 | Jev | Test | — | — | — |"
+    with monkeypatch.context() as mp:
+        mr, mk = _welt(mp, tmp_path, text.replace(b_zeile, b_zeile + "\n" + jev_b))
+        with pytest.raises(mr._kartentabellen.ModellkarteError, match="Jev.*TypeSafe AI"):
+            mk.kategorie_quelle()
+
+
+def test_platzhalter_ist_nie_zweite_familie(monkeypatch, tmp_path):
+    # Verify RED: unknown bestaetigt sich bisher selbst als zweite Familie.
+    # Naechster Test test_unbelegter_karten_hersteller_ist_keine_familie
+    # hatte keine kleingeschriebenen Platzhalter ohne Freigabe.
+    from test_modellkarte_quelle_5536 import KARTE, _welt, _laden
+    text = KARTE.read_text(encoding="utf-8")
+    a = next(z for z in text.splitlines() if z.startswith("| Claude Sonnet 5.6 |"))
+    b = next(z for z in text.splitlines() if z.startswith("| claude | claude-sonnet-5-6 |"))
+    model = "opencode-go/platzhalter-5536"
+    for wert in ("unknown", "unbekannt", "unbelegt", "tbd", "offen", "none", "null", "na", "n-a", "stealth", "test", "?", "—", "Anthropic", "UnknownVendor"):
+        zellen = a.split("|")
+        zellen[1], zellen[2], zellen[-2] = " Platzhalter 5536 ", " " + wert + " ", " — "
+        neu_a = "|".join(zellen)
+        neu_b = b.replace("| claude | claude-sonnet-5-6 |", "| opencode | " + model + " |").replace("Claude Sonnet 5.6", "Platzhalter 5536")
+        with monkeypatch.context() as mp:
+            mr, mk = _welt(mp, tmp_path, text.replace(a, a + "\n" + neu_a).replace(b, b + "\n" + neu_b))
+            gc = _laden("gegencheck", mp)
+            karte = mk.kategorie_quelle()
+            assert not karte[("opencode", model)]["freigabe"]
+            fam, grund = mr.hersteller(model, katalog_daten={})
+            assert fam is None and "nicht belegt" in grund, (wert, fam, grund)
+            ok, grund = gc.assert_pairing_fremd("claude", [("opencode", model), ("pi", "openai/gpt-6.1-sol")], karte_fn=mk.kategorie_quelle)
+            assert not ok and "KEINER bekannten Familie" in grund
 
 
 def test_widerspruechlicher_karten_hersteller_ist_unbelegt(monkeypatch, tmp_path):

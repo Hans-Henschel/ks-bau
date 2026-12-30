@@ -41,6 +41,7 @@ Urteil auf Tabelle A. So bleibt jeder Name auffindbar, aber die Wertung steht nu
 DeepSeek/GLM/Qwen Flash), unabhaengig von Staerke und Freigabe (#5536).
 Die Registry leitet erlaubte Basisnamen aus jeder nichtleeren Freigabe in A
 und den normalisierten Abrufnamen in B ab; Claude-Kurznamen bleiben ausgenommen.
+Bei Freigabe mit mindestens einem Abrufnamen in Tabelle B muss `hersteller` eine kleingeschriebene Kennung der Form `[a-z][a-z0-9-]*` sein, kein Platzhalter (`unknown`, `unbekannt`, `unbelegt`, `tbd`, `offen`, `none`, `null`, `na`, `n-a`, `stealth`, `test`).
 Die Karte ist dafuer die einzige Eintragsstelle. Ungueltige oder leere Tabellen,
 unbekannte Freigabe-Zeichen und eine leere abgeleitete Liste brechen beim ersten
 Zugriff auf die Kartenliste laut mit Dateipfad und Grund ab, nicht beim Import;

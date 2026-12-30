@@ -1024,8 +1024,7 @@ def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
             "--anlass", "pruefung",
             # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
             "--lauf-rolle", "messung"]
-    if stufe is not None:
-        argv += ["--effort", stufe]
+    argv += ["--effort", stufe]
     if modell["cli"] == "claude":
         argv += ["--claude-werkzeuge", "Read,Grep,Glob"]
     elif modell["cli"] in ("opencode", "pi"):
