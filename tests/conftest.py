@@ -54,6 +54,13 @@ from pathlib import Path
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _keine_echte_job_zusammenfassung(monkeypatch):
+    # W13-C1b E3/E5, Hans 2026-12-29: Tests schreiben nur in eigene Summary-Dateien.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
 # GL11-E2 Einlass-Bremse: die Tests der Bremse rechnen mit festen 24 Kernen (Haupt-PC-Werte,
 # Vorgriffe 70/24 usw.), unabhaengig vom Rechner (CI-Runner 4 vCPU, Razer 12). Das ist ein
 # benanntes Festsetzen der Kernzahl, KEIN Hochluegen der Bremse im Betrieb: nur der Test-Prozess

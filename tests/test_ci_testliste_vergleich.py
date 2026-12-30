@@ -7,6 +7,9 @@ eines `git init` in tmp_path (regeln/bei-skript-und-pruefer-bau/regel_testbau_ha
 """
 from __future__ import annotations
 
+import io
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -110,6 +113,8 @@ def _nachricht(*zeilen: str) -> str:
 
 
 def test_t9_fehlender_test_ohne_abmeldung_ist_rot(welt, capsys, tmp_path, monkeypatch):
+    # W13-C1b E3/E5, Hans 2026-12-29: Tests erben kein echtes Actions-Summary.
+    assert "GITHUB_STEP_SUMMARY" not in os.environ
     welt["commit"]("Bau ohne Zeile\n", "tests/test_x.py")
     code, out, _err = _lauf(welt, capsys, OHNE_A)
     assert code == 1
@@ -119,15 +124,30 @@ def test_t9_fehlender_test_ohne_abmeldung_ist_rot(welt, capsys, tmp_path, monkey
     # W13-C1b E3/E5, Hans 2026-12-29: eine Annotation, alle 12 Verluste im Summary.
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    weg = [f"tests/test_x.py::test_weg_{i}" for i in range(12)]
+    weg = [f"tests/test_x.py::test_weg_{i}[gr\u00fcn__name__*````]" for i in range(12)]
     code, out, _err = _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)
     assert code == 1
     assert out.count("::warning::") == 1 and "::error::" not in out
     warnung = next(z for z in out.splitlines() if z.startswith("::warning::"))
     assert "12" in warnung and "tests.test_x::test_weg_0" in warnung
+    assert warnung.isascii()
+    # W13-C1b E3/E5, Hans 2026-12-29: IDs/Kopierzeilen bleiben UTF-8 und woertlich.
+    assert weg[0] in out and "gr\u00fcn" in out
     text = summary.read_text(encoding="utf-8")
     for tid in weg:
         assert ctv.junit_id(tid) in text and f"Test-entfernt: {tid} | <Grund>" in text
+    zaeune = re.findall(r"^`{3,}$", text, re.MULTILINE)
+    assert len(zaeune) == 2 and zaeune[0] == zaeune[1] and len(zaeune[0]) > 4
+    assert f"\n{zaeune[0]}\n" in text
+    assert text.index(zaeune[0]) < text.index(f"Test-entfernt: {weg[0]} | <Grund>") < text.rindex(zaeune[0])
+    # Nicht-UTF-8-Konsole: echter Vergleich darf weder escapen noch abstuerzen.
+    puffer = io.BytesIO()
+    konsole = io.TextIOWrapper(puffer, encoding="ascii")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stdout", konsole)
+        assert _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)[0] == 1
+        konsole.flush()
+        assert f"Test-entfernt: {weg[0]} | <Grund>" in puffer.getvalue().decode("utf-8")
     # Optionales Actions-Ziel und Schreibfehler beeinflussen den Fund-Code nicht.
     monkeypatch.delenv("GITHUB_STEP_SUMMARY")
     assert _lauf(welt, capsys, BASIS_IDS, basis_ids=BASIS_IDS + weg)[0] == 1

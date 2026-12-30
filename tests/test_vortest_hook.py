@@ -3,6 +3,9 @@
 
 Die Git- und Pruefer-Aufrufe der Kleber sind ersetzt; der Bestands-Pfadfehler-Test faehrt einen echten
 pytest-Kindprozess. Geprueft wird, WAS aufgerufen wird und dass nichts still gruen wird."""
+import io
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -714,7 +717,7 @@ def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys
         assert vortest_hook.main(["secret"]) == rc
     # W13-C1b E3/E5, Hans 2026-12-29: echten Kleber mit check-Ausgabe fahren.
     from types import SimpleNamespace
-    befund = "    ? tests/test_verwaist.py -> Datei umbenannt/geloescht? Zeile nachziehen"
+    befund = "    ? tests/test_gr\u00fcn__name__*.py -> <Grund> ```` Zeile nachziehen"
     def check_lauf(befehl, **kwargs):
         assert befehl[-2:] == ["scripts/testgate_klassen.py", "check"]
         return SimpleNamespace(returncode=2, stdout=befund + "\nSumme Befunde: 1\n", stderr="")
@@ -725,6 +728,18 @@ def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys
     aus = capsys.readouterr().out
     assert aus.count("::warning::") == 1 and "::warning::testlisten: 1 Befund(e)" in aus
     assert befund in aus and befund in summary.read_text(encoding="utf-8")
+    # W13-C1b E3/E5, Hans 2026-12-29: Details woertlich und sicher eingezaeunt.
+    text = summary.read_text(encoding="utf-8")
+    zaeune = re.findall(r"^`{3,}$", text, re.MULTILINE)
+    assert len(zaeune) == 2 and zaeune[0] == zaeune[1] and len(zaeune[0]) > 4
+    assert text.index(zaeune[0]) < text.index(befund) < text.rindex(zaeune[0])
+    puffer = io.BytesIO()
+    konsole = io.TextIOWrapper(puffer, encoding="ascii")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stdout", konsole)
+        assert vortest_hook.main(["testlisten"]) == 2
+        konsole.flush()
+        assert befund in puffer.getvalue().decode("utf-8")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY")
     assert vortest_hook.main(["testlisten"]) == 2
     capsys.readouterr()

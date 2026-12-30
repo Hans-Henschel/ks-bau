@@ -61,7 +61,7 @@ _SKRIPTE_DIR = str(Path(__file__).resolve().parent)
 if _SKRIPTE_DIR not in sys.path:
     sys.path.insert(0, _SKRIPTE_DIR)
 import verschiebung_erkennen as ve  # noqa: E402  (Ticket #4260: Merkmal "verschoben, unveraendert")
-from vortest_hook import ausfall_warnung  # noqa: E402
+from vortest_hook import ausfall_warnung, detail_ausgabe  # noqa: E402
 
 TRAILER_SCHLUESSEL = "Test-entfernt"
 TRENNER = " | "
@@ -97,7 +97,7 @@ class Abmeldung:
 
 
 def _log(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+    detail_ausgabe(text, file=sys.stderr)
 
 
 def junit_id(node_id: str) -> str:
@@ -352,7 +352,7 @@ def _vergleiche_ids(args, basis_ids, kopf_ids, fehlend) -> int:
                          f"`{TRAILER_SCHLUESSEL}: tests/test_x.py | <Grund>`.")
     if ungedeckt or befunde:
         for meldung in meldungen:
-            print(meldung.encode("ascii", "backslashreplace").decode("ascii"))
+            detail_ausgabe(meldung)
         # Eine Annotation statt GitHubs hoechstens 10 je Schritt; Details unbeschraenkt.
         # Drei erste Namen als Kurzvorschau, keine Begrenzung fuer Log oder Summary.
         namen = ", ".join(ungedeckt[:3]) if ungedeckt else befunde[0]
@@ -411,7 +411,6 @@ def main(argv: list[str] | None = None, *, ausfall_melden=None) -> int:
         return 3
     except VergleichsFehler as exc:
         text = f"Testlisten-Vergleich Eingabe-Fehler: {exc}"
-        text = text.encode("ascii", "backslashreplace").decode("ascii")
         _log(text)
         ausfall_warnung(f"Testlisten-Vergleich: 1 Eingabe-Fehler; {text}")
         return 2
