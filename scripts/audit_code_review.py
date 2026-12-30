@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 # #3236: ticket_sitzung importiert auch aus einem fremden Werkstueck heraus.
 # utils liegt im Steuer-Root, nicht im scripts-Verzeichnis des Direktaufrufs.
@@ -197,10 +198,25 @@ def _voller_rohtext(finding):
     return roh if isinstance(roh, str) else None
 
 
+# Gemeinsame Wortmenge (Wortanfang -> Wort der Verneinung) fuer die Erkennung
+# unerfasster Zeilen und ihre ausdrueckliche Verneinung.
+_EINWAND_WOERTER = {"einwand": "einwand", "einwänd": "einwände",
+                    "einwaend": "einwaende", "blocker": "blocker"}
+
+
+def _ist_verneinung(zeile):
+    """True nur fuer die ausdrueckliche Verneinung („Blocker: keine")."""
+    nackt = re.sub(r"[*_`]", "", ohne_listenzeichen(zeile)).strip()
+    nackt = unicodedata.normalize("NFC", nackt)  # zerlegter Umlaut
+    woerter = "|".join(_EINWAND_WOERTER.values())
+    return re.fullmatch(r"(?i)(?:%s)\s*:\s*keine\.?" % woerter, nackt) is not None
+
+
 def _hat_unerfasste_blocker(finding):
     """True, wenn ein Blocker nicht schon als Einwand erfasst ist."""
     bekannt = {ohne_listenzeichen(e) for e in finding.get("einwaende") or []}
     return any(str(b).strip() and ohne_listenzeichen(b) not in bekannt
+               and not _ist_verneinung(b)
                for b in finding.get("blockers") or [])
 
 
@@ -211,8 +227,8 @@ def _hat_unerfasste_einwaende(finding):
     `blockers` sammelt erst ab der Verdikt-Zeile. Hier zaehlt jede Zeile im
     ganzen Text, deren erster Buchstabe das Wort Einwand oder Blocker beginnt,
     gleich welche Zeichen davor stehen und wie es geschrieben ist; das Wort
-    mitten im Satz nicht. Ohne vollstaendigen Rohtext ist das nicht pruefbar
-    (fail-closed: True).
+    mitten im Satz nicht, die ausdrueckliche Verneinung auch nicht. Ohne
+    vollstaendigen Rohtext ist das nicht pruefbar (fail-closed: True).
     """
     import gegencheck
     roh = _voller_rohtext(finding)
@@ -224,7 +240,8 @@ def _hat_unerfasste_einwaende(finding):
         if sichtbarkeit == gegencheck.ZITAT_ZU or zeile.strip() in bekannt:
             continue
         kopf = re.sub(r"^[\W\d_]+", "", gegencheck.normalisiere_zeile(zeile))
-        if kopf.casefold().startswith(("einwand", "blocker")):
+        if (kopf.casefold().startswith(tuple(_EINWAND_WOERTER))
+                and not _ist_verneinung(zeile)):
             return True
     return False
 
@@ -365,6 +382,13 @@ def _gleiches_basismodell(bau_modell):
     if not bau_basis:
         return True
     return review in bau_basis
+
+
+def _notieren(finding, quelle, satz):
+    """Grund der Gegenpruefung an `note` haengen und auf stderr nennen."""
+    sys.stderr.write("[code-review] %s: %s\n" % (quelle, satz))
+    alt = str(finding.get("note") or "")
+    finding["note"] = "%s %s" % (alt, satz) if alt else satz
 
 
 def letzte_fundantwort(stream):
@@ -802,9 +826,12 @@ class AuditLauf:
         """Streichungen in `unter_schwelle`, `bindend` und `note` nachtragen (kein neues Feld).
 
         Ein NO-GO mit sichtbarer, nicht erfasster EINWAND-Zeile oder mit einem
-        Blocker, der kein erfasster Einwand ist, bindet immer: nie geprueft, also
-        nie widerlegt (auch wenn nichts gestrichen wurde). Ohne ungekuerzte
-        Antwort wurde nichts gesendet und wird nichts gestrichen.
+        Blocker, der kein erfasster Einwand ist, wird nicht entbunden: nie
+        geprueft, also nie widerlegt. Ein von der Schwelle gesetztes
+        `bindend=False` hebt das nicht an. Ohne ungekuerzte Antwort wurde nichts
+        gesendet und wird nichts gestrichen. Passt der Wortlaut eines Pruefers
+        nicht zur `einwaende.md` dieses Laufs (Resume), wird fuer ihn nichts
+        gestrichen; die `note` dazu bekommt nur ein NO-GO mit erfasstem Einwand.
 
         Die Restlos-Zeile wird je NO-GO ausgewertet, auch ohne Streichung:
         `weitere_gruende` setzt `bindend` immer auf True. Auf False kann es nur
@@ -824,14 +851,17 @@ class AuditLauf:
             unerfasst = (finding.get("verdict") == "NO-GO"
                          and (_hat_unerfasste_einwaende(finding)
                               or _hat_unerfasste_blocker(finding)))
-            if unerfasst:
-                sys.stderr.write("[code-review] %s: EINWAND-Zeile oder Blocker ohne "
-                                 "Gegenpruefung; NO-GO bindet.\n" % quelle)
-                finding["bindend"] = True
-            if _voller_rohtext(finding) is None:
+            roh = _voller_rohtext(finding)
+            if roh is None:
                 continue
+            veraendert = bool(urteile) and not self._wortlaut_unveraendert(quelle, roh)
+            # Nur an ein begruendetes NO-GO: eskalation wertet jede note als Beleg.
+            if veraendert and finding.get("verdict") == "NO-GO" and einwaende:
+                _notieren(finding, quelle,
+                          "Gegenprüfung: nichts gestrichen, der Wortlaut weicht von "
+                          "einwaende.md dieses Laufs ab oder fehlt dort.")
             gestrichen = {}
-            for text in einwaende:
+            for text in [] if veraendert else einwaende:
                 kennung = self.kennungen.get((quelle, text))
                 if kennung is None:
                     continue
@@ -854,7 +884,7 @@ class AuditLauf:
                 else:
                     unter.append({"einwand": text, "klasse": klasse, "stufe": stufe,
                                   "grund": gestrichen[text]})
-            bindend = unerfasst or any(
+            bindend = any(
                 bindet((klassen[i] if i < len(klassen) else {}).get("klasse"), stufe)
                 and text not in gestrichen
                 for i, text in enumerate(einwaende))
@@ -869,14 +899,38 @@ class AuditLauf:
                         finding["bindend"] = True
                     elif not (gestrichen and finding.get("bindend", True)):
                         continue
-                    satz = ("Gegenprüfung: NO-GO bindet weiter, Restlos-Zeile %s: %s"
-                            % (lage, grund))
-                    sys.stderr.write("[code-review] %s: %s\n" % (quelle, satz))
-                    alt = str(finding.get("note") or "")
-                    finding["note"] = "%s %s" % (alt, satz) if alt else satz
+                    _notieren(finding, quelle,
+                              "Gegenprüfung: NO-GO bindet weiter, Restlos-Zeile %s: %s"
+                              % (lage, grund))
                     continue
-            if gestrichen:
-                finding["bindend"] = bindend
+            if not gestrichen:
+                continue
+            if unerfasst and not bindend:
+                if finding.get("bindend", True):
+                    _notieren(finding, quelle,
+                              "Gegenprüfung: NO-GO bindet weiter, EINWAND-Zeile oder "
+                              "Blocker ohne Gegenprüfung.")
+                continue
+            finding["bindend"] = bindend
+
+    def _wortlaut_unveraendert(self, quelle, roh):
+        """True, wenn `einwaende.md` genau diesen Wortlaut unter `quelle` traegt."""
+        try:
+            text = (self._laufordner() / "einwaende.md").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+        block = "\n\n### %s\n\n%s" % (
+            quelle, roh.replace("\r\n", "\n").replace("\r", "\n"))
+        # Hinter dem Wortlaut folgt nur das Dateiende oder der naechste Pruefer;
+        # sonst zaehlte ein gekuerzter Wortlaut als gleich.
+        folgt = tuple("\n\n### %s\n\n" % name for name in self.daten["quellen"])
+        stelle = text.find(block)
+        while stelle >= 0:
+            rest = text[stelle + len(block):]
+            if rest == "\n" or rest.startswith(folgt):
+                return True
+            stelle = text.find(block, stelle + 1)
+        return False
 
     def gegenpruefen(self, findings, auftrag, *, stufe=None, bau_modell=None):
         """Gegenpruefung jedes fremden Einwands vor dem Exit-Code (W-AR-8).

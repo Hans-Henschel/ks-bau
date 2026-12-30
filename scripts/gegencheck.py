@@ -2590,6 +2590,18 @@ benennt Basis, Kopf, Bericht-Fundort und Plan-Abgrenzung; der Graph hängt
 den Bau-Bericht und Diff an. Lies die Nachbartests im Werkstück.
 """
 
+PROMPT_AUDIT_EINBETTUNG = """
+
+## Einbettung und Verstaendlichkeit im Audit (Pruef-Auftrag, nicht Pruefstoff)
+Vier Fragen am Werkstueck:
+1. Fuegt sich der Bau ins uebrige System, und versteht ihn der naechste Leser (Aufbau, Namen, Kommentare)? Bei Doppel-Ablage nenne beide Fundstellen.
+2. Stehen Ersatzwerte nur an echten Systemgrenzen und nie fuer Pflichtfelder, und ist ein Umbau ein sauberer Schnitt statt einer Uebergangs-Bruecke (`regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md`)?
+3. Querschnitt: Sind alle betroffenen Stellen mitgezogen (Aufrufer, Schwester-Varianten, Texte)?
+4. Laeuft neuer Code wirklich: Ist er erreichbar, gibt es einen echten Aufrufer, und wurde bei einer neuen Klasse die Haupt-Methode, bei einer neuen Funktion ein Dummy-/Mock-Aufruf bis zur aeusseren Grenze ausgefuehrt, nicht nur importiert? Der Beleg steht im Bau-Bericht, oder du fuehrst selbst einen lesenden Aufruf aus.
+Je Fund eine Zeile `HINWEIS: Einbettung — <datei:zeile> — <Fund> — <was waere passend>`; diese Beobachtung ist nie EINWAND, nie allein Grund fuer NO-GO. Nennt der Fund eine konkret falsche Aussage oder einen Fehler am Code, gilt der bestehende Einwand-Vertrag. Ist nichts aufgefallen, schreibe keine Zeile.
+Dazu bei neuen oder geaenderten Tests: Halten sie die Regeln H1-H8 ein (`regeln/bei-skript-und-pruefer-bau/regel_testbau_harte_regeln_h1_h7_2026-11-15_ticket-1978.md`)? Je Verstoss eine Zeile `HINWEIS: Testbau — <Test-ID> — <H-Nummer> — <Verstoss> — beheben oder dem Router melden`; diese Beobachtung ist nie allein Grund fuer NO-GO, fuer einen Fehler am Code gilt der bestehende Einwand-Vertrag.
+"""
+
 PROMPT_HOLDOUT_FUNDBESTAETIGUNG = """
 
 ## Holdout-Fundbestätigung (Pruef-Auftrag, nicht Pruefstoff)
@@ -2618,7 +2630,7 @@ def _vorlagen_bloecke(pruef_art, mit_rueckverfolgung=False):
     pflicht = PROMPT_PLAN_PFLICHTFRAGEN if pruef_art == "plan" else ""
     if pruef_art == "audit":
         pflicht = (PROMPT_AUDIT_EINWAND_BLOCK + PROMPT_AUDIT_WEG_ZEILE
-                   + PROMPT_AUDIT_TESTFRAGE)
+                   + PROMPT_AUDIT_TESTFRAGE + PROMPT_AUDIT_EINBETTUNG)
         if mit_rueckverfolgung:
             pflicht += PROMPT_AUDIT_UEBERSPEZ_ZEILE
     elif pruef_art == "beispiel":
