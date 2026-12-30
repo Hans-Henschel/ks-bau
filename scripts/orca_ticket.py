@@ -8827,19 +8827,32 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
         hinweise = []
         try:
             import ereignis
-            from ticket_sitzung import _ziel_text
-            body = issue['body']
-            if body is None:  # GitHub erlaubt nullable body.
-                body = ''
-            nachschlag = ereignis.ereignis_nachschlag(nr)
-            funde = ereignis.etiketten_pruefen(body, nachschlagen=nachschlag)
-            ticket_zeilen = body.splitlines()
-            ticket_funde = collections.Counter(
-                (f['etikett'], ticket_zeilen[f['zeile'] - 1], f['fehlend']) for f in funde)
-            for fund in funde:
-                hinweis = ereignis.etikett_hinweis(fund, f'Ticket #{nr}')
-                hinweise.append(hinweis)
-                warnungen.append(hinweis)
+            from ticket_sitzung import _ziel_text, GH_ZEITLIMIT
+            # Wert/Quelle: GH_ZEITLIMIT (derzeit 60 s) aus ticket_sitzung.
+            # Folge: jeder gh-Nachschlag endet spaetestens dann als Hinweis, kein Halt.
+            nachschlag = ereignis.ereignis_nachschlag(nr, zeitlimit=GH_ZEITLIMIT)
+            ticket_funde = collections.Counter()
+            ticket_geprueft = False
+            try:
+                body = issue['body']
+                if body is None:  # GitHub erlaubt nullable body.
+                    body = ''
+                funde = ereignis.etiketten_pruefen(body, nachschlagen=nachschlag)
+                ticket_zeilen = [z.rstrip('\r') for z in body.split('\n')]
+                ticket_funde = collections.Counter(
+                    (f['etikett'], ticket_zeilen[f['zeile'] - 1], f['fehlend']) for f in funde)
+                for fund in funde:
+                    hinweis = ereignis.etikett_hinweis(fund, f'Ticket #{nr}')
+                    hinweise.append(hinweis)
+                    warnungen.append(hinweis)
+                ticket_geprueft = True
+            except (Exception, SystemExit) as exc:
+                # Ticket-Grenze: Ziel bleibt unabhaengig pruefbar, auch ohne body.
+                try:
+                    grund = str(exc)
+                except Exception:
+                    grund = type(exc).__name__
+                warnungen.append('Etikett-Prüfung nicht gelaufen: ' + ' '.join(grund.splitlines()))
             try:
                 auftrag = datei.read_text(encoding='utf-8')
                 ziel_kopf = re.search(r'(?m)^## Ziel[ \t]*$', auftrag)
@@ -8855,8 +8868,8 @@ def sitzung_vorbereiten(naht, *, sitzung, nr, titel, ordner, zweig, issue, proje
                 ziel = auftrag[ziel_kopf.end():ziel_kopf.end() + verweis.start()]
                 # Exakte erzeugte Kopie ist schon geprueft. Bei Aenderung werden
                 # volle Zeilen verglichen, nie die gekuerzten Anzeige-Ausschnitte.
-                if ziel.strip() != _ziel_text(body):
-                    ziel_zeilen = ziel.splitlines()
+                if not ticket_geprueft or ziel.strip() != _ziel_text(body):
+                    ziel_zeilen = [z.rstrip('\r') for z in ziel.split('\n')]
                     versatz = auftrag.count('\n', 0, ziel_kopf.end())
                     for fund in ereignis.etiketten_pruefen(ziel, nachschlagen=nachschlag):
                         kennung = (fund['etikett'], ziel_zeilen[fund['zeile'] - 1], fund['fehlend'])

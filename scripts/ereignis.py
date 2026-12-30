@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -441,9 +442,14 @@ def _gh(args, zeit=None, eingabe=None):
     return lauf(args, zeit, eingabe)
 
 
+_API_ZEIT = ContextVar("ereignis_api_zeit", default=None)
+
+
 def _api(args, eingabe=None):
-    roh, grund = _gh(args, None, eingabe)
+    roh, grund = _gh(args, _API_ZEIT.get(), eingabe)
     if roh is None:
+        if _API_ZEIT.get() is not None:
+            raise UmgebungFehler(grund)
         raise UmgebungFehler('gh nicht lesbar/erfolgreich (keine Chat-Inhalte ausgegeben)')
     try:
         d = json.loads(roh)
@@ -658,19 +664,21 @@ def vorfahren_lesen(nr):
 # Folge: nur der Hinweis-Ausschnitt wird mit … gekuerzt, nie Pruefeinheit oder Belege.
 ETIKETT_AUSSCHNITT_MAX = 180
 _ETIKETT = re.compile(
-    r"""\b(?:Hans(?:['’‘]\s*|[-‑–]\s*)(?:ausdrückliche[rnms]?\s+)?"""
-    r"(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?)|wörtlich(?:e[rnms]?)?)\b",
+    r"""(?<![^\W_])(?:Hans(?:['’‘]\s*|[-‑–]\s*)(?:ausdrückliche[rnms]?\s+)?"""
+    r"(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?)|wörtlich(?:e[rnms]?)?)(?![^\W_])",
     re.IGNORECASE)
 _ANFUEHRUNG = re.compile(
-    r"""„[^„“]+“|“[^“”]+”|"[^"]+"|»[^»«]+«|(?<!\w)'[^'\r\n]+'|‚[^‚‘\r\n]+‘""")
+    r"""„[^„“]+“|“[^“”]+”|"[^"]+"|»[^»«]+«|(?<!\w)'(?:[^'\r\n]|(?<=\b(?i:Hans))'(?=\s*(?i:(?:ausdrückliche[rnms]?\s+)?(?:Wort(?:e[ns]?|s)?|Wunsch(?:es|s)?|Wünsche(?:n)?|Idee(?:n)?))\b))++'|‚[^‚‘\r\n]+‘""")
 _DATUM_TEXT = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})'
 _ORT_TEXT = r'(?:\bChat\b|\bTicket\b|(?<!\w)#[1-9]\d*\b|https?://[^\s<>]+/issues/[1-9]\d*\b)'
 _FUNDSTELLE = re.compile(
     r'\bissuecomment-[1-9]\d*\b|\b(?:orca:[^\s#~]+[#~]|claude:[^\s#]+#)[^\s<>]+', re.IGNORECASE)
 # Eindeutige Tokens, possessive Wiederholung: Ticket und #n sind getrennt.
-_NACH_ETIKETT = re.compile(
-    r'[ \t]*+(?:(?:,[ \t]*+)?(?:\([^\n)]*+\)|\[[^\n\]]*+\]|(?:vom\s+|am\s+)?' + _DATUM_TEXT +
-    r'|(?:(?:im|in|aus)\s+)?(?:Chat|Ticket)\b|#[1-9]\d*+)[ \t]*+)*+:', re.IGNORECASE)
+_NACH_ETIKETT_TEXT = (
+    r'[*_]*+[ \t]*+(?:(?:,[ \t]*+)?(?:\([^\n)]*+\)|\[[^\n\]]*+\]|(?:vom\s+|am\s+)?' + _DATUM_TEXT +
+    r'|(?:(?:im|in|aus)\s+)?(?:[^\W_]+[-‑–])*+(?:Chat|Ticket)\b|#[1-9]\d*+)[ \t]*+)*+')
+_NACH_ETIKETT = re.compile(_NACH_ETIKETT_TEXT + ':', re.IGNORECASE)
+_KLAMMER_ETIKETT = re.compile(_NACH_ETIKETT_TEXT + r'\)', re.IGNORECASE)
 _ABSATZ_TRENNER = re.compile(r'\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*')
 
 
@@ -701,11 +709,12 @@ def _ohne_code(text):
     teile, fence = [], None
     for line in text.splitlines(keepends=True):
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)', line)
-        verdeckt = fence is not None or marker is not None
+        oeffnet = marker is not None and not (marker[1][0] == '`' and '`' in marker[2])
+        verdeckt = fence is not None or oeffnet
         if fence is not None:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1] and not marker[2].strip():
                 fence = None
-        elif marker:
+        elif marker and not (marker[1][0] == '`' and '`' in marker[2]):
             fence = (marker[1][0], len(marker[1]))
         teile.append(re.sub(r'[^\r\n]', ' ', line) if verdeckt else line)
     text = ''.join(teile)
@@ -733,7 +742,7 @@ def _zuschreibung(text, match):
     zeile = text[anfang:len(text) if ende < 0 else ende]
     if re.match(r'^ {0,3}#{1,6}\s', zeile):
         return True
-    if text[:match.start()].rstrip().endswith('(') and text[match.end():].lstrip().startswith(')'):
+    if text[:match.start()].rstrip().endswith('(') and _KLAMMER_ETIKETT.match(text, match.end()):
         return True
     return _NACH_ETIKETT.match(text[match.end():].partition(chr(10))[0]) is not None
 
@@ -761,10 +770,8 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
         bloecke = [m for m in re.finditer(r'(?m)^[ \t]*>[^\n]*(?:\n[ \t]*>[^\n]*)*', teil)
                    if re.sub(r'(?m)^[ \t]*>', '', m[0]).strip()]
         qstarts = [q.start() for q in quotes]
-        block_quotes = [bisect_right(qstarts, m.end() - 1) - bisect_right(qstarts, m.start() - 1)
-                        for m in bloecke]
         daten.append({'text': teil, 'quotes': quotes, 'qstarts': qstarts,
-                      'bloecke': bloecke, 'bstarts': [m.start() for m in bloecke], 'block_quotes': block_quotes,
+                      'bloecke': bloecke, 'bstarts': [m.start() for m in bloecke],
                       'qzahl': len(quotes) + len(bloecke),
                       'ort': bool(re.search(_ORT_TEXT, teil, re.IGNORECASE)),
                       'datum': bool(re.search(_DATUM_TEXT, teil)),
@@ -795,10 +802,7 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
             bi = bisect_right(d['bstarts'], match.start()) - 1
             eigener_block = bi >= 0 and d['bloecke'][bi].end() >= match.end()
             ausgeschlossen = int(eigene_quote is not None)
-            if eigener_block:
-                ausgeschlossen = 1 + d['block_quotes'][bi]
-                if eigene_quote is not None and eigene_quote.start() < d['bloecke'][bi].start():
-                    ausgeschlossen += 1
+            ausgeschlossen += int(eigener_block)
             zitat = qzahl > ausgeschlossen
             if zitat and fundstelle:
                 continue
@@ -842,7 +846,7 @@ def etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None):
                 ende = start + ETIKETT_AUSSCHNITT_MAX - int(start > 0) - 1
                 ausschnitt = ('…' if start else '') + ausschnitt[start:ende] + '…'
             funde.append({'zeile': zeile, 'spalte': pos - zeilen[zeile - 1],
-                          'etikett': match[0], 'ausschnitt': ausschnitt, 'fehlend': fehlt})
+                          'etikett': ' '.join(match[0].split()), 'ausschnitt': ausschnitt, 'fehlend': fehlt})
     return funde
 
 
@@ -852,7 +856,7 @@ def etikett_hinweis(fund, ort):
             f'({fund["fehlend"]}): {fund["ausschnitt"]}')
 
 
-def ereignis_nachschlag(nr, *, eigene_ereignisse=None):
+def ereignis_nachschlag(nr, *, eigene_ereignisse=None, zeitlimit=None):
     """Eigenes Ticket zuerst, nur ohne Treffer die Vorfahren der Reihe nach.
 
     eigene_ereignisse ist der schon gelesene Bestand, auch eine leere Liste.
@@ -866,7 +870,7 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None):
             if ev['nummer'] is not None:
                 bestand.setdefault(ev['nummer'], ev)
 
-    def lesen(nummer):
+    def bestand_lesen(nummer):
         nonlocal geladen, eltern, naechster
         if not geladen:
             aufnehmen(ereignisse_lesen(nr) if eigene_ereignisse is None else eigene_ereignisse)
@@ -881,6 +885,14 @@ def ereignis_nachschlag(nr, *, eigene_ereignisse=None):
             if nummer in bestand:
                 return bestand[nummer]
         return None
+
+    def lesen(nummer):
+        # Nur dieser Nachschlag: inklusive Vorfahren/Erstfassungen, kein globaler Umbau.
+        token = _API_ZEIT.set(zeitlimit)
+        try:
+            return bestand_lesen(nummer)
+        finally:
+            _API_ZEIT.reset(token)
     return lesen
 
 

@@ -443,3 +443,130 @@ def test_nachschlag_eigenes_ticket_zuerst_dann_vorfahren(monkeypatch, capsys, we
     assert calls.count(('lesen', 7)) == (2 if weg == 'anhaengen' else 1)
     assert ('lesen', 2) not in calls
     assert (('lesen', 3) in calls) == (treffer == 'eltern')
+
+
+@pytest.mark.parametrize('modus', ['feld', 'fliesstext'])
+def test_zitat_im_zitatblock_zaehlt(monkeypatch, capsys, welt, modus):
+    """RED: Eigener >-Block zieht auch das innere belegte Anfuehrungszitat ab."""
+    text = """> Hans' Wort: „Probeauftrag“ issuecomment-701"""
+    if modus == 'feld':
+        a = argv()
+        a[a.index('--lesart') + 1] = text
+        assert e.main(a + ['--trocken']) == 0
+        assert 'ohne Beleg' not in capsys.readouterr().err
+    else:
+        monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+        assert e.main(['etikett', '7', '--json']) == 0
+        assert json.loads(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize('text', [
+    """**Hans' Wort**: Probe""", """__Hans' Wort__: Probe""",
+    """Hans' Wort im Planer-Chat: Probe""", """Hans' Wort im Manager-Chat: Probe""",
+    """Probe (Hans' Wort, 2026-12-23)""", """Probe (Hans' Wort, Chat, 2026-12-23)""",
+])
+def test_uebliche_schreibweisen_der_zuschreibung(monkeypatch, capsys, text):
+    """RED: Fettdruck, zusammengesetzter Chat und datierte Klammer bleiben still."""
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    funde = json.loads(capsys.readouterr().out)
+    assert len(funde) == 1
+    assert funde[0]['fehlend'] == ('Zitat' if 'Chat,' in text else 'beides')
+
+
+@pytest.mark.parametrize('text,fehlend', [
+    ("""```foo``` ausfuehren\nHans' Wunsch: Probe""", 'beides'),
+    ("""'Hans' Wort: Probe' issuecomment-701""", 'Zitat'),
+    ("""Das ist Hans'\nWunsch, Probe""", 'beides'),
+    ("""Hans' Wunsch: 'Hans' issuecomment-701""", None),
+])
+def test_zeichen_am_rand_verdecken_nichts(monkeypatch, capsys, text, fehlend):
+    """RED: Inline-Fence verdeckt Text, Hans-Apostroph gilt als Zitat, Hinweis bricht um."""
+    monkeypatch.setattr(e, '_api', lambda args: {'body': text})
+    assert e.main(['etikett', '7', '--json']) == 0
+    funde = json.loads(capsys.readouterr().out)
+    if fehlend is None:  # Absicherung: Name in Anfuehrung ist kein Hans-Apostroph.
+        assert funde == []
+        return
+    assert len(funde) == 1 and funde[0]['fehlend'] == fehlend
+    assert e.main(['etikett', '7']) == 0
+    zeilen = capsys.readouterr().out.splitlines()
+    assert len(zeilen) == 1 and 'ohne Beleg' in zeilen[0] and fehlend in zeilen[0]
+
+
+@pytest.mark.parametrize('defekt', ['body-fehlt', 'ticket-pruefung'])
+def test_kind_start_ohne_body_prueft_ziel_trotzdem(tmp_path, monkeypatch, defekt):
+    """RED: fehlendes body oder Ticket-Prueffehler verhindert unabhaengige Zielpruefung."""
+    from types import SimpleNamespace
+    w = FakeAuf(tmp_path, monkeypatch)
+    ordner = w.basis_dir / '2700'
+    ordner.mkdir(parents=True)
+    body = """Hans' Wort: Probe"""
+    issue = {**w.issue, 'body': body}
+    w.legacy._auftrag_schreiben(ordner, issue, SimpleNamespace(worktrees_dir=None, rolle='ticket'))
+    if defekt == 'body-fehlt':
+        del issue['body']
+    else:
+        original = e.etiketten_pruefen
+
+        def pruefen(text, **kw):
+            if text == body:
+                raise RuntimeError('Probe-Ticketfehler')
+            return original(text, **kw)
+        # V4: gezielte interne Fehler-Injektion prueft die geforderte Teilfehler-Isolation.
+        monkeypatch.setattr(e, 'etiketten_pruefen', pruefen)
+    stand, warnungen, bereit = ot.sitzung_vorbereiten(
+        w, sitzung='probe', nr='2700', titel='Probe', ordner=ordner,
+        zweig=w.zweig, issue=issue, projekt=None, rolle='ticket', rolle_angegeben=False,
+        werkzeug='pi', eltern=None, angelegt=False, wiederholung='Probe', starter_behalten=True)
+    assert bereit and ('marke', '2700') in w.log and ('board',) in w.log
+    assert any('Etikett-Prüfung nicht gelaufen:' in z for z in warnungen)
+    assert any('Auftrag.md Ziel,' in z and '(beides)' in z for z in warnungen)
+    assert 'Etiketten ohne Beleg: 1' in stand
+
+
+@pytest.mark.parametrize('antwort', ['ablauf', 'ausnahme', 'erfolg'])
+def test_kind_start_nachschlag_hat_zeitgrenze(tmp_path, monkeypatch, antwort):
+    """RED: Nachschlag uebergibt None statt GH_ZEITLIMIT; Ablauf muss Start freigeben."""
+    import subprocess
+    import ticket_sitzung as ts
+    calls = []
+
+    def gh(args, zeit=None, eingabe=None):
+        calls.append((args, zeit))
+        assert zeit == ts.GH_ZEITLIMIT
+        if antwort == 'ausnahme':
+            raise subprocess.TimeoutExpired('gh', zeit)
+        if antwort == 'ablauf':
+            return None, 'Probe-Zeitgrenze abgelaufen'
+        if args == ['api', f'repos/{e._repo()}/issues/2700']:
+            return json.dumps({'comments': 0}), None
+        if '/comments?' in args[1]:
+            return json.dumps([[]]), None
+        return json.dumps({'data': {'repository': {'issue': {'parent': None}}}}), None
+
+    monkeypatch.setattr(e, '_gh', gh)
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, """Hans' Wort: Probe Ereignis E1""")
+    assert calls and all(zeit == ts.GH_ZEITLIMIT for _, zeit in calls)
+    assert 'Etiketten ohne Beleg: 1' in stand
+    if antwort == 'erfolg':
+        assert any('ungültiger Verweis' in z for z in warnungen)
+    else:
+        assert any('Verweis nicht prüfbar:' in z for z in warnungen)
+        assert any(('Probe-Zeitgrenze' if antwort == 'ablauf' else 'timed out') in z for z in warnungen)
+    # Auch nach Fehlern keine bleibende Begrenzung fuer andere _api-Aufrufer.
+    monkeypatch.setattr(e, '_gh', lambda args, zeit=None, eingabe=None: calls.append((args, zeit)) or ('{}', None))
+    assert e._api(['api', 'probe']) == {}
+    assert calls[-1][1] is None
+
+
+@pytest.mark.parametrize('trenner', ['\u2028', '\u0085', '\f'])
+def test_kind_start_zeilenabgleich_trennt_nur_lf(tmp_path, monkeypatch, trenner):
+    """RED: splitlines verschiebt Fundzeilen und verschluckt geaenderte Ziel-Aussage."""
+    body = 'Start' + trenner + """Zusatz\nNachbar\nBot darf A (Hans' Wort)"""
+    stand, warnungen = _echter_kind_start(tmp_path, monkeypatch, body,
+        lambda text: text.replace('Bot darf A', 'Bot darf B', 1))
+    funde = [z for z in warnungen if 'ohne Beleg' in z]
+    assert len(funde) == 2 and 'Etiketten ohne Beleg: 2' in stand
+    assert 'Ticket #2700,' in funde[0] and 'Bot darf A' in funde[0]
+    assert 'Auftrag.md Ziel,' in funde[1] and 'Bot darf B' in funde[1]
