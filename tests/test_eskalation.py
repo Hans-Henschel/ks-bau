@@ -24,7 +24,9 @@ import model_registry as mr  # noqa: E402
 
 def test_6047_nacktes_urteil_no_go_ist_unbelegt():
     """#6047: die `URTEIL:`-Zeile allein ist wie `VERDIKT:` kein Einwand."""
-    for zeile in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__"]:
+    for zeile in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__",
+                  "URTEIL: NO-GO.", "URTEIL: NO\u2011GO", "VERDIKT: NO-GO.",
+                  "Gate: NO\u2011GO"]:
         assert es.einwand_belegt({"raw_output": zeile}) is False, zeile
     assert es.einwand_belegt(
         {"raw_output": "Der Test ist rot.\nURTEIL: NO-GO"}) is True

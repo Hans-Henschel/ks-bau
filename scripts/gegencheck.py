@@ -1770,6 +1770,12 @@ _URTEIL_NENNUNG_RE = re.compile(
     r"(?i)(?:URTEIL(?![^\W_])|(?<![^\W_])" + _URTEIL_MARKE + r")")
 _URTEIL_NOGO_RE = re.compile(r"(?i)(?<![^\W_])NO[\s_-]?GO(?![^\W_])")
 _URTEIL_LEER_RE = re.compile(r"^[*_`#.:!\s]*$")
+# Marke (auch als Wortende) mit Doppelpunkt, irgendwo in der Zeile.
+_URTEIL_FELD_RE = re.compile(r"(?i)" + _URTEIL_MARKE + r"[*_` \t]*:[*_` \t]*")
+_URTEIL_GO_REST_RE = re.compile(r"(?i)^GO[*_`.:!\s]*$")
+# Zustimmung als Antwort unter einer nackten Marke: `GO` oder `URTEIL: GO`.
+_URTEIL_ANTWORT_RE = re.compile(
+    r"(?i)^[ \t]*[*_`]*(?:" + _URTEIL_KOPF + r")?GO[*_`.:!\s]*$")
 
 # Zaun-Zeilen eines eingefassten Code-Blocks (``` oder ~~~, beliebig eingerueckt,
 # optional mit Sprach-Angabe). Alles zwischen zwei Zaeunen ist Beispiel-Text und
@@ -1970,19 +1976,32 @@ def _urteil_widerspricht(ln):
     """Deutet die Zeile ein Urteil an, das keine reine Zustimmung ist?"""
     if _URTEIL_NENNUNG_RE.search(ln) and _URTEIL_NOGO_RE.search(ln):
         return True
+    f = _URTEIL_FELD_RE.search(ln)
+    if f and not (_URTEIL_LEER_RE.match(ln[f.end():])
+                  or _URTEIL_GO_REST_RE.match(ln[f.end():])):
+        return True
     m = _URTEIL_BEGINN_RE.match(ln)
     return bool(m and not _URTEIL_JA_DEKO_RE.match(ln)
                 and not _URTEIL_LEER_RE.match(ln[m.end():]))
 
 
+def _urteil_nackt(ln):
+    """Marke ohne Antwort: die steht dann in der naechsten Zeile."""
+    return any(m and _URTEIL_LEER_RE.match(ln[m.end():])
+               for m in (_URTEIL_BEGINN_RE.match(ln), _URTEIL_FELD_RE.search(ln)))
+
+
 def _urteil_zeilen(lines, stufen, verdict, blockers):
     """Eigener Schritt fuer `URTEIL:`-Zeilen nach der heutigen Auswertung (#6047)."""
     erstes = erstes_ja = None
-    nein = widerspruch = False
+    nein = widerspruch = offen = False
     for i, roh_ln in enumerate(lines):
+        ln = normalisiere_zeile(roh_ln)
+        if offen and ln.strip():
+            widerspruch = widerspruch or not _URTEIL_ANTWORT_RE.match(ln)
+            offen = False
         if stufen[i] == ZITAT_ZU:
             continue
-        ln = normalisiere_zeile(roh_ln)
         if _URTEIL_NEIN_RE.match(ln):
             nein = True
         elif stufen[i] == SICHTBAR and _URTEIL_JA_RE.match(ln):
@@ -1990,10 +2009,13 @@ def _urteil_zeilen(lines, stufen, verdict, blockers):
         else:
             if not _HINWEIS_RE.match(ln):
                 widerspruch = widerspruch or _urteil_widerspricht(ln)
+                offen = offen or _urteil_nackt(ln)
             continue
         erstes = i if erstes is None else erstes
     if nein:
-        return "NO-GO", blockers or _blocker_nach(lines, stufen, erstes)
+        # Die Liste ab der frueheren Fundstelle enthaelt die spaetere.
+        return "NO-GO", max(blockers, _blocker_nach(lines, stufen, erstes),
+                            key=len)
     if verdict is None and erstes_ja is not None and not widerspruch:
         blockers = _blocker_nach(lines, stufen, erstes_ja)
         verdict = "NO-GO" if blockers else "GO"

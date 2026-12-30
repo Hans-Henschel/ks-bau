@@ -3471,7 +3471,9 @@ def test_6047_urteil_zeile_wird_gelesen():
                  "**URTEIL: GO**", "  urteil : `GO`", "URTEIL: GO\nHINWEIS: x",
                  "URTEIL: GO\n- HINWEIS: x", "__URTEIL: GO__",
                  "## Urteil\nURTEIL: GO", "URTEIL: GO\nURTEIL: GO",
-                 "URTEIL: GO\nHINWEIS: Vorrunde hatte URTEIL: NO-GO, behoben."]:
+                 "URTEIL: GO\nHINWEIS: Vorrunde hatte URTEIL: NO-GO, behoben.",
+                 "URTEIL: GO\nGesamturteil: GO",
+                 "## Urteil:\n\nURTEIL: GO"]:
         assert gc.extract_verdict(text) == ("GO", []), text
     for text in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__"]:
         assert gc.extract_verdict(text) == ("NO-GO", []), text
@@ -3503,9 +3505,14 @@ def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
         "URTEIL: GO mit Auflage", "VERDIKT: ABGELEHNT", "## URTEIL: NO-GO",
         "Ich lehne ab: URTEIL: NO-GO", "> URTEIL: NO-GO",
         "Gesamturteil: NO-GO", "- Gate: offen",
+        "Gesamturteil: ABGELEHNT", "Mein Urteil: KEIN GO, Test rot.",
     ]:
         for text in ["URTEIL: GO\n" + zusatz, zusatz + "\nURTEIL: GO"]:
             assert gc.extract_verdict(text) == (None, []), text
+    # die Antwort steht unter der nackten Marke
+    for kopf in ["## Urteil:", "VERDIKT:", "Gesamturteil:"]:
+        text = kopf + "\n\n**ABGELEHNT**\nDas Format waere:\nURTEIL: GO"
+        assert gc.extract_verdict(text) == (None, []), text
     # der Widerspruch geht dem Blocker vor
     assert gc.extract_verdict(
         "URTEIL: GO\n1. Test rot\nURTEIL: ABGELEHNT")[0] is None
@@ -3534,6 +3541,10 @@ def test_6047_urteil_no_go_vetot():
     for text in ["URTEIL: NO-GO\n1. Test rot",
                  "URTEIL: NO-GO\n1. Test rot\nURTEIL: NO-GO"]:
         assert gc.extract_verdict(text) == ("NO-GO", ["1. Test rot"]), text
+    # die laengere Liste ab der frueheren Fundstelle enthaelt die spaetere
+    assert gc.extract_verdict(
+        "URTEIL: NO-GO\n1. Erster Fehler\nVERDIKT: GO\n2. Zweiter Fehler"
+    ) == ("NO-GO", ["1. Erster Fehler", "2. Zweiter Fehler"])
     # geschlossenes Zitat zaehlt nie
     assert gc.extract_verdict(
         "```\nURTEIL: NO-GO\n```\nURTEIL: GO")[0] == "GO"
