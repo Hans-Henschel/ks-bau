@@ -747,7 +747,7 @@ def _rel_von(pfad, root=None):
     return str(pfad)
 
 
-def _paare_auf_hauptplan(haupt_pfad, haupt_text, root):
+def _paare_auf_hauptplan(haupt_pfad, haupt_text, root, melde_ausfall):
     """Wellenpläne der Plan-Menge, deren Kopf-Feld `Hauptplan:` auf
     `haupt_pfad` auflöst (Paar-Suche in beide Richtungen, B2 = A)."""
     weg = os.path.realpath(haupt_pfad)
@@ -755,12 +755,15 @@ def _paare_auf_hauptplan(haupt_pfad, haupt_text, root):
     for kandidat in _plan_menge(root if root else _ROOT):
         if os.path.realpath(kandidat) == weg:
             continue
-        k_text = _lies(kandidat)
-        if _hauptplan_marker_zeile(k_text) is None:
-            continue
-        haupt = gv.wellen_hauptplan(k_text, kandidat)
-        if haupt is not None and haupt[0] == weg:
-            out.append((kandidat, k_text))
+        try:
+            k_text = _lies(kandidat)
+            if _hauptplan_marker_zeile(k_text) is None:
+                continue
+            haupt = gv.wellen_hauptplan(k_text, kandidat)
+            if haupt is not None and haupt[0] == weg:
+                out.append((kandidat, k_text))
+        except (KernFehler, OSError, UnicodeError, ImportError) as exc:
+            melde_ausfall(kandidat, exc)
     return out
 
 
@@ -828,34 +831,41 @@ def park_datum_hinweise(pfade, heute=None, root=None):
 
 def _weitergabe_kern(pfade, moment, freigabe, root=None):
     """Prüft die Papiere einmal und entscheidet JE Papier (E1/E3). Rückgabe:
-    {"haelt_an", "befunde", "gruende", "haltende_papiere"}. KernFehler /
-    Lese-Fehler fliegen nach oben (fängt `docwacht_tor`, E6)."""
+    {"haelt_an", "befunde", "gruende", "haltende_papiere", "ausfaelle"}.
+    Lese- und Kernfehler werden je Papier gesammelt; Funde bleiben erhalten."""
     # W-ABBAU-5: Papiere unter einem Archiv-Segment sind Altpapier, kein aktiver Plan.
     aufgeloest = [_aufloesen(p, root) for p in (pfade or [])
                    if "_archive" not in str(p).replace("\\", "/").split("/")]
     aufgeloest = [p for p in aufgeloest if not nur_ersatz_hinweis(p, root=root)]
     pfade_norm = {os.path.realpath(p) for p in aufgeloest}
-    befunde = []
+    befunde, ausfaelle = [], []
+
+    def melde_ausfall(pfad, exc):
+        # Einzelpapier-Vertrag bleibt wortgleich; mehrere Ausfaelle sind zuordenbar.
+        ort = " [%s]" % os.path.realpath(pfad) if len(aufgeloest) > 1 else ""
+        ausfaelle.append("%s ⚠ Wächter nicht geprüft (%s: %s%s) — kein Halt"
+                         % (ANZEIGE_PRAEFIX, type(exc).__name__, exc, ort))
+
     for pfad in aufgeloest:
-        text = _lies(pfad)
-        typ = _doc_typ(pfad)
-        if typ == "konzept":
-            befunde += pruefe_plan(text, pfad)   # nur Anzeige, nie Entscheid
-            continue
-        if typ != "bauplan":
-            raise KernFehler("kein Bauplan/Konzept: %s" % pfad)
-        befunde += pruefe_plan(text, pfad)
-        haupt = gv.wellen_hauptplan(text, pfad)
-        if haupt is not None:
-            # Wellenplan mit gültigem Hauptplan: Paar-Abgleich diese Richtung.
-            befunde += pruefe_paar(_lies(haupt[0]), haupt[0], text, pfad)
-        elif _hauptplan_marker_zeile(text) is None:
-            # Kein `Hauptplan:`-Kopf-Feld → behandelt als Hauptplan: für jeden
-            # Wellenplan der Plan-Menge, der auf ihn zeigt (B2 = A). Die
-            # R7-Befunde hängen am Hauptplan — übergeben → angefasst → hält
-            # (E1); ohne Übergabe wird er hier nie geprüft.
-            for wellen_pfad, wellen_text in _paare_auf_hauptplan(pfad, text, root):
-                befunde += pruefe_paar(text, pfad, wellen_text, wellen_pfad)
+        try:
+            text = _lies(pfad)
+            typ = _doc_typ(pfad)
+            if typ == "konzept":
+                befunde += pruefe_plan(text, pfad)   # nur Anzeige, nie Entscheid
+                continue
+            if typ != "bauplan":
+                raise KernFehler("kein Bauplan/Konzept: %s" % pfad)
+            befunde += pruefe_plan(text, pfad)
+            haupt = gv.wellen_hauptplan(text, pfad)
+            if haupt is not None:
+                # Wellenplan mit gültigem Hauptplan: Paar-Abgleich diese Richtung.
+                befunde += pruefe_paar(_lies(haupt[0]), haupt[0], text, pfad)
+            elif _hauptplan_marker_zeile(text) is None:
+                # R7-Befunde am Hauptplan, Paar-Suche in beide Richtungen (B2 = A).
+                for wellen_pfad, wellen_text in _paare_auf_hauptplan(pfad, text, root, melde_ausfall):
+                    befunde += pruefe_paar(text, pfad, wellen_text, wellen_pfad)
+        except (KernFehler, OSError, UnicodeError, ImportError) as exc:
+            melde_ausfall(pfad, exc)
     # Dedup: dieselbe Übergeben-Menge kann über beide Suchrichtungen denselben
     # Befund liefern (Welle übergibt Haupt- UND Wellenpapier).
     gesehen, eindeutig = set(), []
@@ -876,14 +886,17 @@ def _weitergabe_kern(pfade, moment, freigabe, root=None):
             if halt_papier not in haltende_papiere:
                 haltende_papiere.append(halt_papier)
     return {"haelt_an": bool(gruende), "befunde": befunde, "gruende": gruende,
-            "haltende_papiere": haltende_papiere}
+            "haltende_papiere": haltende_papiere, "ausfaelle": list(dict.fromkeys(ausfaelle))}
 
 
 def weitergabe_pruefen(pfade, moment, root=None):
     """(haelt_an, zeilen) — BW5-1-Vertrag; die Zeilen tragen GENAU eine
-    Schlusszeile (Formfund oder 'kein Halt') und die volle Befund-Liste."""
+    Schlusszeile (Formfund oder 'kein Halt') und die volle Befund-Liste.
+    Ein Ausfall ohne Formfund ist kein sauberes Urteil und wirft KernFehler."""
     kern = _weitergabe_kern(pfade, moment, HALT_FREIGABE, root=root)
-    return kern["haelt_an"], _tor_zeilen(kern, moment)
+    if kern["ausfaelle"] and not kern["haelt_an"]:
+        raise KernFehler("\n".join(kern["ausfaelle"]))
+    return kern["haelt_an"], kern["ausfaelle"] + _tor_zeilen(kern, moment)
 
 
 def _notiz_schreiben(main_root, set_id, welle_id, papiere, grund):
@@ -934,7 +947,9 @@ def docwacht_tor(pfade, moment, *, notausgang=None, set_id=None, welle_id=None,
         return ("nicht_geprueft",
                 ["%s ⚠ Wächter nicht geprüft (%s: %s) — kein Halt"
                  % (ANZEIGE_PRAEFIX, type(exc).__name__, exc)])
-    return "weiter", _tor_zeilen(kern, moment)
+    if kern["ausfaelle"] and not kern["haelt_an"]:
+        return "nicht_geprueft", kern["ausfaelle"] + formatiere_befunde(kern["befunde"])[:-1]
+    return "weiter", kern["ausfaelle"] + _tor_zeilen(kern, moment)
 
 
 # --- BW5-5: Übersicht aller aktiven Pläne (Monitoring, hält nie an) -------------

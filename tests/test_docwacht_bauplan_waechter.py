@@ -896,6 +896,44 @@ def test_docwacht_tor_kernfehler_nicht_geprueft(tmp_path, monkeypatch):
 
 
 
+@pytest.mark.parametrize("fall", ["lesen", "kern"])
+@pytest.mark.parametrize("umgekehrt", [False, True])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_formfund_neben_unlesbarem_plan(tmp_path, monkeypatch, fall, umgekehrt, mit_fund):
+    """W13-C2 E3: ein Papier-Ausfall verdeckt weder R4 noch weitere Ausfaelle."""
+    gut = schreibe(tmp_path, VORHABEN, "BAUPLAN_Gut.md",
+                   HALT_TEXT if mit_fund else haupt_text("✅"))
+    kaputt = schreibe(tmp_path, VORHABEN, "BAUPLAN_Kaputt.md", haupt_text("✅"))
+    fehlt = kaputt.parent / "BAUPLAN_Fehlt.md"
+    if fall == "lesen":
+        kaputt.write_bytes(b"\xff")
+    else:
+        echt = w.pruefe_plan
+        def pruefen(text, pfad):
+            if os.path.realpath(pfad) == os.path.realpath(kaputt):
+                raise w.KernFehler("Probe Kernfehler")
+            return echt(text, pfad)
+        monkeypatch.setattr(w, "pruefe_plan", pruefen)
+    pfade = [str(gut), str(kaputt), str(fehlt)]
+    if umgekehrt:
+        pfade.reverse()
+    ergebnis, zeilen = w.docwacht_tor(pfade, "plan_pruefung", root=str(tmp_path))
+    assert ergebnis == ("weiter" if mit_fund else "nicht_geprueft")
+    assert sum("⚠ Wächter nicht geprüft (" in z for z in zeilen) == 2
+    assert any("BAUPLAN_Kaputt.md" in z or "Probe Kernfehler" in z for z in zeilen)
+    assert any("BAUPLAN_Fehlt.md" in z for z in zeilen)
+    if mit_fund:
+        assert any(" R4 " in z for z in zeilen)
+        assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+        assert "R4" in zeilen[-1] and "hält nicht an" in zeilen[-1]
+        assert "HALT" not in zeilen[-1]
+        haelt, weitergabe = w.weitergabe_pruefen(pfade, "plan_pruefung", root=str(tmp_path))
+        assert haelt and weitergabe == zeilen
+    else:
+        with pytest.raises(w.KernFehler, match="Wächter nicht geprüft"):
+            w.weitergabe_pruefen(pfade, "plan_pruefung", root=str(tmp_path))
+
+
 # --- Reha Welle 1397 E2b: neue Tests (D1/D2/D3/D5/D6) ----------------------------
 
 PARK_ZELLE = "⏸ Park · Auslöser: Probe · Review 2026-12-01"

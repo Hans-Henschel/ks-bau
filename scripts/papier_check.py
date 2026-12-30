@@ -1606,7 +1606,8 @@ def run_kernanker(root=None):
 # ---------------------------------------------------------------------------
 # Lauf
 # ---------------------------------------------------------------------------
-def run(files=None):
+def run(files=None, *, gate=False):
+    """Vier Rueckgabewerte; nur das Gate sammelt unerwartete Papier-Ausfaelle."""
     docs = aktive_docs(files)
     a, d, h = [], [], []
     # Vollscan darf unbekannte Tiefen nicht als Nicht-Papier verschlucken.
@@ -1618,22 +1619,29 @@ def run(files=None):
         if rel is not None and papier_pfade.unbekannte_vorhaben_tiefe(rel):
             h.append(_befund("H", rel, None, "Papier an unbekannter Vorhaben-Tiefe"))
     for path in docs:
-        # W3 E6: derselbe strenge Bytevertrag wie docwacht_tor; damit auch
-        # ks-papier/ks-vortest ohne Sonderweg und ohne Alt-Form-Halt.
-        if files is not None:
-            from docwacht_bauplan_waechter import nur_ersatz_hinweis
-            if nur_ersatz_hinweis(path, root=REPO_ROOT):
-                continue
-        # H braucht keinen Datei-Inhalt (reine Namens-/Pfad-Prüfung) → läuft auch
-        # für Docs, die unten am Lese-Fehler scheitern.
-        h.extend(check_h(path))
         try:
-            text = open(path, encoding="utf-8").read()
-        except (OSError, UnicodeDecodeError) as e:
-            a.append(_befund("Ausfall", os.path.basename(path), None, f"nicht lesbar: {e}"))
-            continue
-        a.extend(check_a(path, text))
-        d.extend(check_d(path, text))
+            # W3 E6: derselbe strenge Bytevertrag wie docwacht_tor.
+            if files is not None:
+                from docwacht_bauplan_waechter import nur_ersatz_hinweis
+                if nur_ersatz_hinweis(path, root=REPO_ROOT):
+                    continue
+            # H braucht keinen Datei-Inhalt und bleibt bei Lese-Fehlern erhalten.
+            h.extend(check_h(path))
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError) as e:
+                a.append(_befund("Ausfall", os.path.basename(path), None, f"nicht lesbar: {e}"))
+                continue
+            a.extend(check_a(path, text))
+            d.extend(check_d(path, text))
+        except Exception as exc:  # Papier-/Pruefergrenze, nur im Gate laut sammeln
+            if not gate:
+                raise
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            a.append(_befund("Ausfall", os.path.basename(path), None,
+                             f"Prüfer-Fehler: {type(exc).__name__}: {exc}"))
     return docs, a, d, h
 
 
@@ -2375,10 +2383,18 @@ def _main(argv):
                 print("  🟢 keine toten/gelöschten main-Links.")
         return 2 if befunde else 0
 
-    docs, a, d, h = run(files=args.files)
-    # F6 ist papier-global (alle aktiven Papiere), nicht vom --files-Scope abhängig:
-    # der Hinweis gilt für den ganzen Bestand. Advisory, zählt nie in die Gate-Summe.
-    f6 = check_f6()
+    docs, a, d, h = run(files=args.files, gate=True) if args.gate else run(files=args.files)
+    # F6 ist papier-global; seine Hinweise zaehlen nie in die Gate-Summe.
+    try:
+        f6 = check_f6()
+    except Exception as exc:  # Pruefergrenze: bereits bewiesene Funde bleiben sichtbar
+        if not args.gate:
+            raise
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        detail = f"F6 Prüfer-Fehler: {type(exc).__name__}: {exc}"
+        a.append(_befund("Ausfall", "F6", None, detail))
+        f6 = ("skip", detail, [])
 
     if args.json:
         # F6-Status und -Grund reisen als eigener Eintrag mit (`check` = "F6-status"),

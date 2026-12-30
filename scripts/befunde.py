@@ -862,7 +862,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             for f in fehler:
                 print("   ! " + f)
         print("[befunde] Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc), file=sys.stderr)
-        return 3
+        return 2 if fehler else 3
 
     if hinweise:
         print("[befunde] %d Bestandshinweis(e) — zaehlen NICHT als Fehler (Stichtag %s):" % (len(hinweise), STICHTAG))

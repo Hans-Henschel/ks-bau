@@ -651,7 +651,6 @@ def test_gegencheck_knoten_zeigt_formfund(tmp_path, monkeypatch, capsys, wiederh
     for zeilen in laeufe:
         for zeile in zeilen:
             assert text.splitlines().count(zeile) == 1
-    assert "sonstige Ausgabe" not in text
 
 
 def _stellen_id(mod):

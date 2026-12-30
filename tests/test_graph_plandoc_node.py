@@ -610,18 +610,21 @@ def _bauplan_fake(tmp_path, inhalt=BAUPLAN_R4):
     return calls, fake_run
 
 
-# ersetzt test_docwacht_zeilen_beenden_den_lauf_nicht (#1036, E3 Beispiel 6: Formfehler beendet den Lauf am Schreibknoten; Nachfolger auch tests/test_graph_pflege02_e3_beispiele.py::test_beispiel_6_formfehler_haelt_am_planschreibknoten)
-def test_docwacht_halt_beendet_den_lauf_am_schreibknoten(tmp_path, form_nur_marker, capsys):
+# W13-C2 E3: Hans a ersetzt den Form-Halt durch sichtbare Meldung, gleiche R4-Pruefung.
+def test_docwacht_formfund_meldet_und_geht_zu_kontra(tmp_path, form_nur_marker, capsys):
     state = _state(tmp_path, plan_docs=[BAUPLAN_REL])
     calls, fake = _bauplan_fake(tmp_path)
     out = _lauf(state, fake)
     err = capsys.readouterr().err
     zeilen = [z for z in err.splitlines() if z.startswith("[DOCWACHT]")]
     assert any(" R4 " in z for z in zeilen), err
-    assert all(z in out["plandoc_block_grund"] for z in zeilen)
+    assert any(z.startswith(gp._docwacht_kern_lokal().MELDE_PRAEFIX) for z in zeilen)
+    assert out.get("plandoc_block_grund") is None
     assert "Form der Plan-Dokumente ok" not in err
-    assert out["plandoc_returncode"] == 0 and out["plandoc_befund"]
-    assert gp.route_nach_plandoc({**state, **out}) == END
+    assert "Formfunde gemeldet, hält nicht an" in err
+    # W13-C2: kein blockierender Befund im Zustand; die Fund-Zeilen stehen oben auf stderr.
+    assert out["plandoc_returncode"] == 0 and out["plandoc_befund"] is None
+    assert gp.route_nach_plandoc({**state, **out}) == "kontra_node"
     assert len(calls) == 1
 
 

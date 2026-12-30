@@ -444,20 +444,20 @@ def pruefe(name):
             raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
         return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
     if name == "befund-schutz":
-        return _ausfall_code(name, _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests", pruefer=name))
+        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests", pruefer=name)
     plaene, docs = geaenderte_papiere(basis, kopf)
     if name == "docwacht":
         if not plaene:
             print("Kein geaenderter Bauplan - nichts zu pruefen.")
             return 0
-        return _ausfall_code(name, _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene], pruefer=name))
+        return _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene], pruefer=name)
     if name == "papier-check":
         if not docs:
             print("Kein geaendertes Papier unter docs/ - nichts zu pruefen.")
             return 0
         import pfadliste
         with pfadliste.temp_liste(docs) as liste:
-            return _ausfall_code(name, _py("scripts/papier_check.py", "--gate", "--files-from", liste, pruefer=name))
+            return _py("scripts/papier_check.py", "--gate", "--files-from", liste, pruefer=name)
     raise HookFehler("unbekannte Pruefung %r" % name)
 
 

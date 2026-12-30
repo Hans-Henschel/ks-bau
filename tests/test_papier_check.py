@@ -514,6 +514,45 @@ def test_kernanker_fund_neben_lesefehler(tmp_path, monkeypatch, capsys, json_fla
         assert "🟢" not in aus.out
 
 
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+@pytest.mark.parametrize("fall", ["papier", "f6"])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_gate_fund_neben_ausnahme_im_zweiten_papier(
+        tmp_path, monkeypatch, capsys, json_flag, fall, mit_fund):
+    """W13-C2 E4: Gate sammelt Ausnahmen, Default wirft sie unveraendert."""
+    import json
+    gut = tmp_path / "BAUPLAN_Gut.md"
+    kaputt = tmp_path / "BAUPLAN_Kaputt.md"
+    gut.write_text("## Hans-Übersicht\n## Vision-Anker\n" +
+                   ("[toter Link](fehlt.md)\n" if mit_fund else ""), encoding="utf-8")
+    kaputt.write_text("## Hans-Übersicht\n## Vision-Anker\n", encoding="utf-8")
+    monkeypatch.setattr(rdc, "DOCS", str(tmp_path))
+    monkeypatch.setattr(rdc, "aktive_docs", lambda files=None: [str(kaputt), str(gut)])
+    echt = rdc.check_a
+    def pruefen(path, text):
+        if fall == "papier" and path == str(kaputt):
+            raise RuntimeError("Probe Papier kaputt")
+        return echt(path, text)
+    def f6():
+        if fall == "f6":
+            raise RuntimeError("Probe F6 kaputt")
+        return "ok", "Probe", []
+    monkeypatch.setattr(rdc, "check_a", pruefen)
+    monkeypatch.setattr(rdc, "check_f6", f6)
+    assert rdc.main(["--gate", *json_flag]) == (2 if mit_fund else 3)
+    aus = capsys.readouterr()
+    assert "Traceback" in aus.err and "kaputt" in aus.err
+    assert "Ausfall" in aus.out
+    if json_flag:
+        befunde = json.loads(aus.out)
+        assert any(b["check"] == "Ausfall" for b in befunde)
+        assert any(b["check"] == "A" for b in befunde) is mit_fund
+    else:
+        assert ("fehlt.md" in aus.out) is mit_fund
+    with pytest.raises(RuntimeError, match="Probe .* kaputt"):
+        rdc.main([])
+
+
 def test_o6_lebende_dateien_ohne_zeilenanker():
     """W13-C2 C18: Formfunde und Ausfall melden, Mindestumfang bleibt hart."""
     import warnings

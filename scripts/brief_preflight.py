@@ -1279,10 +1279,10 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
         add(19, _SC_BLOCK, "Abgenommene Beispiele (WFB-BEISPIELE-01)",
             "Weg schlank (Quelle: Ticket-Ordner) nicht belegt")
 
-    # #20 — Bauplan-Wächter (Form-Halt) vor dem Bau-Auftrag (BW5-3, mechanisch)
+    # #20 — Bauplan-Wächter (Formfunde) vor dem Bau-Auftrag (BW5-3, mechanisch)
     marker20, text20 = _p20_docwacht(entry, repo_root, main_root, welle_id,
                                      set_id, docwacht_notausgang)
-    add(20, marker20, "Bauplan-Wächter (Form-Halt)", text20)
+    add(20, marker20, "Bauplan-Wächter (Formfunde)", text20)
 
     # #21 — das Geruest setzt den Satz; Hand-Briefe melden ihn laut (#2093).
     add(21, _SC_GREEN if PI_HELFER_STARTSATZ in brief_text else _SC_BEDINGT,
