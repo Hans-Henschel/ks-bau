@@ -234,7 +234,7 @@ groups:
         # sichert den Gleichlauf. Konsequenz: ihr Lauf deckt ks:testlauf_aktiv.
         expr: |
           sum by (job, instance, ursprung, runner) (
-            rate(ks_testbaum_cpu_seconds_total{ursprung="ci",runner=~"ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode=~"user|kernel"}[1m])
+            rate(ks_testbaum_cpu_seconds_total{ursprung="ci",runner=~"ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-mini-vortest-1|ks-mini-vortest-2",mode=~"user|kernel"}[1m])
           )
           and on (job, instance, ursprung, runner)
           (ks_testbaum_generation_zeitpunkt_seconds <= time() - 60)

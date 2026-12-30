@@ -38,6 +38,20 @@ def _echt(pfad):
     return json.loads(pfad.read_text(encoding="utf-8"))
 
 
+def test_razer_ohne_runner_namen():
+    # Faengt erneut eingetragene Razer-Namen in Daten, Regel-Regex oder Erfassung.
+    from scripts import runner_namen
+
+    razer = _echt(RECHNER)["rechner"]["razer"]
+    for feld in ("runner_test", "runner_vortest", "runner_gate"):
+        assert razer[feld] == []
+    assert razer["runner_praefix"] == "ks-razer-"
+    regeln = (WURZEL / "tools/monitoring/prometheus/ks_gruppen.rules.yml").read_text(encoding="utf-8")
+    regex = regeln.split('runner=~"', 1)[1].split('"', 1)[0]
+    assert "ks-razer-" not in regex
+    assert "ks-razer-" not in runner_namen.erfassung_regex()
+
+
 def _schreibe(tmp_path, soll=None, abw=None, rechner=None):
     """Schreibt Kopien (None = echte Daten) und gibt die drei Pfade zurueck."""
     soll = _echt(SOLL) if soll is None else soll
@@ -1187,9 +1201,8 @@ def test_fragen_aus_soll():
     assert fragen["runner"] == [{"id": "runner:namen", "namen": []}]
     # RV-6-W2 E4: genau eine Paket-Frage je Rechner, Namen und Pins aus requirements-worker.txt (filelock 4.3.0).
     razer, _ = kar.fragen_aus_soll(soll, "razer")
-    assert razer["runner"] == [{"id": "runner:namen", "namen": [
-        "ks-razer-test-1", "ks-razer-test-2", "ks-razer-vortest-1", "ks-razer-vortest-2",
-        "ks-razer-gate-1", "ks-razer-gate-2", "ks-razer-gate-3"]}]
+    # RV-6-W2 E5c: Auch der Razer hat bewusst keine Runner.
+    assert razer["runner"] == [{"id": "runner:namen", "namen": []}]
     assert razer["befehle"] == befehle
     assert razer["pfade"] == [otelcol, {"id": "pfad:hauptklon", "art": "ordner", "pfad": _echt(RECHNER)["rechner"]["razer"]["klon"]}]
     assert razer["ablage"] is True

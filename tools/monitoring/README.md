@@ -450,7 +450,7 @@ warten bei Last; Hans (Rang 1) fragt nicht an.
 - **Metriken** (Textfile `ks_start_queue.prom` in `KS_TOR_TEXTFILE_DIR`; fehlt die
   Variable, ist der Export aus und das steht in der Meldung des Prozesses):
   `ks_start_wartend{stelle,set,runner}`, `ks_start_eingelassen{stelle,set,runner}`
-  (`runner` = CI-Runner-Name aus `scripts/runner_namen.py`, z. B. `ks-mini-test-1`/`ks-razer-test-1`, leer ausserhalb der CI),
+  (`runner` = CI-Runner-Name aus `scripts/runner_namen.py`, z. B. `ks-mini-test-1`/`ks-mini-test-2`, leer ausserhalb der CI),
   `ks_start_aeltester_wartender_sekunden{stelle}`, `ks_start_stand_zeitpunkt_seconds`,
   `ks_start_einlass_total{stelle,grund}` (Gründe: `beobachtung`, `frei`,
   `messung_unbekannt`, `aus`, `fehler`). Keine Prozess-ID, kein Befehl; je Stelle werden
@@ -532,7 +532,7 @@ Dieser Pilotanspruch entfällt. Es gibt daraus keine Toleranz, keinen neuen
 Schwellwert, Retry oder Wartezeit; kein vierter Fix und kein Planwechsel.
 W3-A4/E1-A bleiben bis zur echten Gegenprobe offen.
 
-**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-razer-test-1|ks-razer-test-2|ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-razer-vortest-1|ks-razer-vortest-2|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
+**Reihen:** `ks_testbaum_cpu_seconds_total{ursprung="ci",runner="ks-mini-test-1|ks-mini-test-2|ks-mini-test-3|ks-mini-test-4|ks-mini-test-5|ks-mini-test-6|ks-mini-vortest-1|ks-mini-vortest-2",mode="user|kernel"}`
 ist der laufübergreifende Zähler in CPU-s (Windows-Ticks / **10000000**, 100 ns).
 Gauges mit denselben Kanal-Labels ohne Mode:
 `ks_testbaum_erfasst_zeitpunkt_seconds` (letzte erfolgreiche Accounting-Abfrage),
@@ -603,7 +603,7 @@ unverändert lassen.
 
 Nur die **Razer-Abweichungen** gelten zusätzlich:
 
-- **Runner-Namen** (Quelle `scripts/runner_namen.py`): `ks-razer-test-1`, `ks-razer-test-2` (Etikett `ks-test`), `ks-razer-gate-1` bis `ks-razer-gate-3` (`ks-gate`), `ks-razer-vortest-1`, `ks-razer-vortest-2` (`ks-vortest`). Die Alt-Namen (`ks-pc`, `ks-pc-2`, `ks-vortest-1`, `ks-vortest-2`) bleiben ruhende Reserve und werden nicht doppelt vergeben. Weitere Etiketten legt E5 fest.
+- **Runner-Namen** (Quelle `scripts/runner_namen.py`): Am Razer sind keine Runner eingetragen; auf sie wurde am 2026-12-29 verzichtet. Die Dienste der Alt-Namen (`ks-pc`, `ks-pc-2`, `ks-vortest-1`, `ks-vortest-2`) sind gelöscht, die Namen nicht neu vergeben.
 - **Python 3.12** in `C:\ks-runner-py`; `psutil` muss im Python der Hooks und Sitzungen installiert sein (die Bremse liest sonst nur Prometheus).
 - **Schreibsperre-Pfad:** Maschinen-Umgebungsvariable `KS_RUNNER_SPERRPFAD` = `C:\ks\Bau_System` (Handgriff Hans; der Runner-Dienst sieht sie erst nach seinem Neustart). Die Workflow-Proben in `.github/workflows/ks-tests-pc.yml` lesen den Pfad daraus; ohne die Variable gilt der im Workflow eingetragene Haupt-PC-Pfad, und fehlt der Ordner, ist die Probe rot.
 - **Prometheus-Vorlage:** `prometheus.yml.vorlage` trägt den Platzhalter `@@KS_REPO@@`; die Einsetz-Zeilen oben (Abschnitt Reihenfolge) setzen den Repo-Ordner des Rechners ein (Razer: `C:/ks/Bau_System`).
@@ -666,11 +666,11 @@ Erwartet: beide Aufgaben `Running`; `collector_success{collector="textfile"} 1`;
 
 ### Razer: Runner anmelden (GL-11 E5, Ticket #3589)
 
-**Ebene A – für Hans.** Danach nimmt der Razer Prüfaufträge von GitHub an: dieselben Arten wie der Haupt-PC (`ks-test`, `ks-gate`, `ks-vortest`), unter eigenen Namen. Ist der Razer aus, macht der Haupt-PC alles wie heute. Das Anmelde-Token ist ein Zugangsdatum: nur Du führst den Block aus, das Token steht in keiner Datei und in keiner Ausgabe (kurz sichtbar ist es nur in der Befehlszeile von `config.cmd`, wie beim Haupt-PC-Muster).
+**Ebene A – für Hans.** Auf die sieben Runner am Razer wurde am 2026-12-29 verzichtet; sie waren nie eingerichtet. Der Block bleibt als Vorlage stehen und wird nicht ausgeführt. Vor einer späteren Einrichtung müssen die Namen zuerst in `config/rechner.json` und im Regex in `prometheus/ks_gruppen.rules.yml` eingetragen werden. Erst nach Einrichtung nimmt der Razer Prüfaufträge von GitHub an. Das Anmelde-Token ist ein Zugangsdatum: nur Du führst den Block aus, das Token steht in keiner Datei und in keiner Ausgabe (kurz sichtbar ist es nur in der Befehlszeile von `config.cmd`, wie beim Haupt-PC-Muster).
 
 **Ebene B – Technik.** Ist-Stand: `docs/belege/pclast/gl22_razer_einrichtung.md`. Werte:
 
-- Sieben Runner, Namen aus `scripts/runner_namen.py`: `ks-razer-test-1`, `-2` (`ks-test`), `ks-razer-gate-1` bis `-3` (`ks-gate`), `ks-razer-vortest-1`, `-2` (`ks-vortest`) · Plan GL-11 E5 (volle Zahl) · die Erfassung kennt die Namen schon.
+- Vorlage für sieben Runner: `ks-razer-test-1`, `-2` (`ks-test`), `ks-razer-gate-1` bis `-3` (`ks-gate`), `ks-razer-vortest-1`, `-2` (`ks-vortest`) · Plan GL-11 E5 (volle Zahl) · die Namen sind derzeit nicht in der Erfassung eingetragen.
 - `KS_TEST_PYTHON` = `C:\ks-runner-py\Scripts\python.exe` (Maschine) · Suchreihenfolge in `.github/actions/ks-runner-python/action.yml` · ohne sie nähme der Job `C:\Program Files\Python312\python.exe` ohne Test-Pakete.
 - Ordner je Runner `C:\ks-runner\<name>`, Dienst-Konto `NT AUTHORITY\NetworkService` mit dem `sc.exe`-Nachzug (Win32-Fehler 1068 auf deutschem Windows) · `_archive/vorhaben/BAUPLAN_SYS-ZIELBILD-01_W-ZIELBILD-FREMDKOPIE.md:194-217`.
 - Schreibsperre auf ganz `C:\ks` statt nur `C:\ks\Bau_System` · am Razer liegen dort auch die Ticket-Ordner (`C:\ks\Bau_System.worktrees`) und Werkstücke, die die heutige Sperre nicht deckt; am Haupt-PC deckt die Sperre auf den übergeordneten Projekte-Ordner alles · die Probe über `KS_RUNNER_SPERRPFAD` bleibt gültig (die Sperre wird geerbt).

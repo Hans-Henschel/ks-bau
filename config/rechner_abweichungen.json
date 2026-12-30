@@ -97,16 +97,16 @@
     {
       "fundstelle": "config/rechner.json runner_praefix, runner_test, runner_vortest, runner_gate, runner_org",
       "art": "Daten",
-      "grund": "Runner-Namen sind die Einstellung der installierten GitHub-Runner (Dienstnamen), keine Ableitung aus dem Ort. Werte wortgleich zu den alten Festlisten (`git show bc85c2ed8a:scripts/runner_namen.py`). Die Schlüssel-Schreibweise `hans02`, `hans-mini`, `razer` folgt den Orca-Umgebungsnamen (`razer`, `hans-mini` aus `tests/test_orca_ticket.py` Klon-Fälle); `hans02` ist Vorgabe des Auftrags, im Code nirgends belegt. Eintrag `runner_gate` des Razers (`ks-razer-gate-1..3`) hatte keinen Leser (`NAMEN_GATE_RAZER` gestrichen), bleibt als Daten erhalten. Die vier Test-/Vortest-Namen von `hans02` sind seit 2026-12-28 entfernt.",
+      "grund": "Runner-Namen sind die Einstellung der installierten GitHub-Runner (Dienstnamen), keine Ableitung aus dem Ort. Werte wortgleich zu den alten Festlisten (`git show bc85c2ed8a:scripts/runner_namen.py`). Die Schlüssel-Schreibweise `hans02`, `hans-mini`, `razer` folgt den Orca-Umgebungsnamen (`razer`, `hans-mini` aus `tests/test_orca_ticket.py` Klon-Fälle); `hans02` ist Vorgabe des Auftrags, im Code nirgends belegt. Alle sieben Razer-Namen sind seit 2026-12-29 entfernt. Die vier Test-/Vortest-Namen von `hans02` sind seit 2026-12-28 entfernt.",
       "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 14",
-      "stand": "stimmt (gelesen: ks-razer-…, ks-mini-…)"
+      "stand": "stimmt (gelesen: ks-mini-…)"
     },
     {
       "fundstelle": "tools/monitoring/prometheus/ks_gruppen.rules.yml:237",
       "art": "außerhalb Umfang",
       "grund": "Prometheus-YAML kann kein Python/JSON lesen: zweite Schreibung der Runner-Namen. Gleichlauf sichert `tests/test_runner_namen.py::test_regel_regex_gleichlauf_mit_quelle` gegen `runner_namen.erfassung_regex()`.",
       "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 15",
-      "stand": "stimmt (ks-razer-test… in der Regex)"
+      "stand": "stimmt (ks-mini-test… in der Regex)"
     },
     {
       "fundstelle": "tools/monitoring/README.md (6 Zeilen), tools/monitoring/grafana/dashboards/provider.yaml:9, tools/monitoring/grafana/einrichten_clickhouse.ps1:17, tools/po_kontext_messung/e6_messung.py:10",
