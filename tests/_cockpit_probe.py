@@ -33,6 +33,8 @@ def probedaten():
     # W13 E4d: ausgeschriebene Schema-Probe ist gefuellt, also lesbar.
     for name in ('preisliste', 'claude', 'uebrige', 'indiz'):
         daten['realkosten'][name].update(lesbar=True, hinweis='')
+    # E8b-6: neue wahlfreie Felder gehoeren zur aktuellen Ausgabe.
+    daten['realkosten']['uebrige'].update(cache_fehlt={}, aufschlag_offen_usd={})
     # W13 E5c: Schema-Probe allein ist kein fachlicher Zahlenblock. Die drei
     # umgestellten Kacheln durch dieselbe Projektion wie im Sammler erzeugen.
     import cockpit_realkosten_quelle as rq
