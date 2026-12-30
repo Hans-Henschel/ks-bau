@@ -9918,7 +9918,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
     Eine Repo-Vorgabe zaehlt allein. Beim Start ohne Ordner entscheidet ein erkannter
     Alt-Weg vor dem Schalter; unlesbare Listen/Wege prueft der Ziel-Code selbst.
     Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr> oder <Ort>/ks-bau/<nr> (nicht unter
-    einem Dach auf `.fremd`: Werkstueck); steht die Nummer in beiden Formen, Abbruch. Fehlender/passfremder
+    einem Dach auf `.fremd`: Werkstueck); steht die Nummer in beiden Formen, Abbruch (`prunable`-Eintraege
+    zaehlen dabei nicht, wenn die andere Form lebt). Fehlender/passfremder
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     ks_bau_fehlt = False
@@ -9941,6 +9942,12 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
             elif (re.fullmatch(r"(?:.*/)?" + re.escape(wurzeln.CODE_ORDNERNAME) + "/" + re.escape(str(nr)), pfad)
                   and not pfad.rsplit("/", 2)[0].endswith(wurzeln.FREMD_ENDUNG)):
                 neue.append(e)
+        # Verwaiste Anmeldung (`prunable`) zaehlt nicht neben einem lebenden Eintrag der anderen Form.
+        lebt_alt, lebt_neu = ([e for e in form if e.get("prunable") is not True] for form in (alte, neue))
+        if lebt_neu:
+            alte = lebt_alt
+        if lebt_alt:
+            neue = lebt_neu
         if alte and neue:
             raise ValueError(f"Ticket-Ordner in beiden Formen: {alte[0]['path']} UND {neue[0]['path']}; "
                              "von Hand klaeren")

@@ -264,9 +264,11 @@ def test_vorschlags_bericht_nennt_ausgefallene_tickets(ort, monkeypatch):
         sperren(mp, [gesperrt])
         b = tw.lauf(mp, dach, tickets, prs)
     assert not {101, 102} & {v["nr"] for v in b["vorschlaege"]}, b["vorschlaege"]
-    assert [w["nr"] for w in b["warnungen"]] == [101, 102], b["warnungen"]
-    assert [e["quelle"] for e in b["eingeschraenkt"]] == ["Ticket #101", "Ticket #102"]
-    for eintrag, pfade in zip(b["eingeschraenkt"], ([gesperrt], doppelt)):
+    assert sorted(w["nr"] for w in b["warnungen"]) == [101, 102], b["warnungen"]
+    assert sorted(e["quelle"] for e in b["eingeschraenkt"]) == ["Ticket #101", "Ticket #102"]
+    je_quelle = {e["quelle"]: e for e in b["eingeschraenkt"]}
+    for nr, pfade in ((101, [gesperrt]), (102, doppelt)):
+        eintrag = je_quelle["Ticket #%s" % nr]
         assert eintrag["auswirkung"] and all(nennt(eintrag["grund"], p) for p in pfade), eintrag
     assert "WARNUNG: #101" in wv.klartext(b)
 
@@ -288,3 +290,74 @@ def test_planer_zusatz_fremder_ordnerfehler_trifft_nur_seine_nummer(ort, tmp_pat
 
     assert zusatz("100", "1") == ("planer_nicht_hier", False)
     assert zusatz("7", "2") == ("fehler", True)
+
+
+def test_planer_ordnerfehler_hinterlaesst_keine_reservierung(ort, tmp_path, monkeypatch):
+    ordner(ort, "Bau_System.worktrees")
+    toter_verweis(ort / "ks-bau" / "7", tmp_path / "ziele")
+    monkeypatch.setenv("KS_ABLAGE_ORDNER", str(tmp_path / "ablage_zustand"))
+    zeilen, gelesen = [], []
+    monkeypatch.setattr(hz, "_planer_ergebnis",
+                        lambda basis, ergebnis, grund, nachliefern=False, trocken=False:
+                        zeilen.append((ergebnis, nachliefern)))
+    monkeypatch.setattr(hz, "_planer_issue", lambda t: gelesen.append(t) or ("Planer: #7", [], 0))
+
+    for lauf_nr in (1, 2):                              # der wiederholte Lauf ueberspringt die Nachricht nicht
+        hz._planer_zusatz(ticket="200", kommentar_id="2", url="u", erstellt="2026-12-28T11:55:00Z",
+                          autor="hans", text="Sachtext")
+        assert zeilen[-1] == ("fehler", True), zeilen
+        assert hz._planer_schon_reserviert("2") is False
+        assert len(gelesen) == lauf_nr
+
+
+def test_angebote_merken_nichts_bei_ausfall(ort, tmp_path, monkeypatch, capsys):
+    from tests.test_ticket_sitzung import LageGh, _tk
+    dach = ordner(ort, "Bau_System.worktrees")
+    for nr in ("11", "12"):
+        ordner(dach, nr)
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(dach))
+    monkeypatch.setenv("KS_ANGEBOTE_GEGENPROBE_LOG", str(tmp_path / "gegenprobe.log"))
+    monkeypatch.setenv("KS_ANGEBOTE_MERK_ORDNER", str(tmp_path / "merk"))
+    monkeypatch.setattr(ts, "_gh", LageGh(tickets={
+        "100": _tk(100, kinder=[(11, "CLOSED"), (12, "CLOSED")]),
+        "11": _tk(11, state="CLOSED"), "12": _tk(12, state="CLOSED")}))
+
+    def angebote():
+        assert ts.main(["lage", "100", "--angebote"]) == 0
+        return capsys.readouterr().out
+
+    voll = angebote()
+    assert "#11" in voll and "#12" in voll, voll
+    merk = ts._angebote_merk_pfad("100")
+    stand = merk.read_text(encoding="utf-8")
+    with monkeypatch.context() as mp:
+        sperren(mp, [ort / "ks-bau" / "11"])
+        teil = angebote()
+    assert "#12" in teil and "#11" not in teil, teil
+    assert merk.read_text(encoding="utf-8") == stand    # die unvollstaendige Liste wird nicht gemerkt
+    assert angebote() == ""                             # derselbe volle Stand erscheint nicht erneut als neu
+
+
+def test_fern_code_klon_uebergeht_verwaiste_anmeldung(fern):
+    alt, neu = "D:/test/alt.worktrees/6080", "D:/test/ks-bau/6080"
+
+    def welt(*eintraege):
+        naht = FernNaht()
+        naht.eintraege = list(eintraege)
+        return naht
+
+    def verwaist(repo, pfad):
+        return dict(FernNaht.ordner(repo, pfad), prunable=True)
+
+    # Verwaiste Anmeldung neben dem lebenden Eintrag der anderen Form: zaehlt nicht, auch nicht als Herkunft.
+    for naht, erwartet in ((welt(verwaist("alt", alt), FernNaht.ordner("bau", neu)), "bau"),
+                           (welt(FernNaht.ordner("bau", alt), verwaist("alt", neu)), "bau")):
+        with pytest.raises(GrenzeErreicht):
+            lauf(naht)
+        assert "path:D:/test/" + erwartet in terminal(naht)
+    # Als einziger Eintrag bleibt sie Herkunfts-Beleg.
+    for pfad in (alt, neu):
+        naht = welt(verwaist("alt", pfad))
+        with pytest.raises(GrenzeErreicht):
+            lauf(naht)
+        assert "path:D:/test/alt" in terminal(naht)

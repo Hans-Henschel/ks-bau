@@ -6540,8 +6540,9 @@ def cmd_lage(args):
                 spur("Worktree-Basis aufloesen")
             basis_pfad = Path(getattr(args, "worktrees_dir", None) or os.environ.get("KS_TICKET_WORKTREES")
                               or _standard_ort("STANDARD_BASIS")).resolve()
+            ausfaelle = []
             angebote = _angebote_sammeln(eintraege, basis_pfad, spur=spur,
-                                         allein=bool(getattr(args, "worktrees_dir", None)))
+                                         allein=bool(getattr(args, "worktrees_dir", None)), ausfaelle=ausfaelle)
             angebote, gp_fehler = _angebote_gegenprobe(nr, angebote, spur=spur)
             angebote, orca_fehler = _angebote_orca_zustand(nr, angebote, spur=spur)
             gp_fehler = gp_fehler + orca_fehler
@@ -6551,11 +6552,13 @@ def cmd_lage(args):
             finger = _angebote_fingerabdruck(nr, angebote)
             if spur:
                 spur("Merk-Datei lesen")
-            if gp_fehler:                                  # nichts merken: der naechste Weckruf versucht es neu
+            if gp_fehler or ausfaelle:                     # nichts merken: der naechste Weckruf versucht es neu
                 neu = _angebote_gemerkt(merk) != finger
                 if spur:
                     spur("Angebote und Gegenprobe-Fehler ausgeben")
-                print("\n".join(gp_fehler + ([_angebote_text(angebote)] if angebote and neu else [])))
+                zeilen = gp_fehler + ([_angebote_text(angebote)] if angebote and neu else [])
+                if zeilen:                                 # Ausfaelle stehen schon auf stderr
+                    print("\n".join(zeilen))
                 return 0
             if _angebote_gemerkt(merk) == finger:
                 return 0                                   # derselbe Stand: keine Ausgabe
