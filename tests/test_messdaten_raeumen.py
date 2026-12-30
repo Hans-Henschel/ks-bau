@@ -1786,6 +1786,76 @@ def e4welt(tmp_path, monkeypatch, m1_testort, repos):
     return namedtuple("E4Welt", "orte gh")(m1_testort, gh)
 
 
+# Nachbesserung E4a: nur dieses Blatt und scripts/messdaten_raeumen.py;
+# Abhaengigkeiten Dateisystem/Git/GH unveraendert, neue: leer.
+# Verify RED 1: ein nicht erreichbarer Projekt-Eintrag wird still verworfen.
+# Verify RED 2: neue Quellen waehrend der Sperrwartezeit werden nicht gelesen.
+@pytest.mark.parametrize("weg", ["umgebung", "zusatzquellen"])
+@pytest.mark.parametrize("fehler", ["link", "rechte", "auflisten"])
+def test_e4_n4_projekt_unerreichbar(e4welt, monkeypatch, fehler, weg):
+    # E4-4, Stoerungszeile Grundkopie; Nachbar e4_4_quellenfehler_sperrt_alles:
+    # neu: Ausfall schon bei der Entdeckung, vor der Repo-Pruefung.
+    orte, gh = e4welt
+    tickets, repos, *_ = mr.umgebung(gh=gh)
+    p = orte.fremd_ordner / "Unlesbar"
+    p.mkdir()
+    lstat, is_dir, iterdir = Path.lstat, Path.is_dir, Path.iterdir
+    def kaputt(self, *args, **kwargs):
+        if self == p:
+            if fehler == "rechte":
+                raise PermissionError("Testrechte")
+            info = lstat(self, *args, **kwargs)
+            from types import SimpleNamespace
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+        return lstat(self, *args, **kwargs)
+    def liste(self):
+        if self == orte.fremd_ordner and fehler == "auflisten":
+            raise PermissionError("Testliste")
+        return iterdir(self)
+    monkeypatch.setattr(Path, "lstat", kaputt)
+    monkeypatch.setattr(Path, "is_dir", lambda self: False if self == p else is_dir(self))
+    monkeypatch.setattr(Path, "iterdir", liste)
+    with pytest.raises(mr.NichtPruefbar, match="pruefen"):
+        if weg == "umgebung":
+            mr.umgebung(gh=gh)
+        else:
+            mr.zusatzquellen(tickets, repos)
+
+
+@pytest.mark.parametrize("quelle", ["projekt", "ticket", "papier", "steuer", "weg"])
+def test_e4_n4_quelle_waehrend_warten(e4welt, monkeypatch, quelle):
+    # E4-4/E4-5, Nachbar e4_5_alle_oertlichen_quellen: neu Sperrwartefenster.
+    from contextlib import contextmanager
+    orte, gh = e4welt
+    tickets, repos, runtime, m1, kern = mr.umgebung(gh=gh)
+    alt = orte.fremd_ordner / "RTS-BR" / "99"
+    alt.mkdir()
+    # Vorheriger Bestand muss in der Ausgangsmenge stehen.
+    tickets, repos, runtime, m1, kern = mr.umgebung(gh=gh)
+    neu = {"projekt": orte.fremd_ordner / "Neues-Projekt",
+           "ticket": orte.fremd_ordner / "RTS-BR" / "98",
+           "papier": orte.fremd_ordner / "kalter-stern" / "98",
+           "steuer": orte.arbeitsordner_dach / "98"}
+    @contextmanager
+    def sperre(*args, **kwargs):
+        if quelle == "weg":
+            alt.rmdir()
+        else:
+            neu[quelle].mkdir(parents=True)
+        yield
+    monkeypatch.setattr(mr, "lauf_sperre", sperre)
+    r = mr.lauf(tickets, repos, runtime, ausfuehren=True, orte=m1, kern=kern,
+                gh=gh, schnappschuss=list, jetzt=NOW)
+    if quelle == "weg":
+        assert r.get("geprueft") is True, r["warnungen"]
+        assert r["geraeumt"]
+    else:
+        assert not r["geraeumt"]
+        assert any(gruppe["grund"] == "belegt" and "Quelle während des Wartens dazugekommen, nächster Lauf räumt" in gruppe["detail"]
+                   for gruppe in r["uebersprungen"])
+        assert not list(runtime.glob("*.jsonl"))
+
+
 # Nachbesserung: betroffen scripts/messdaten_raeumen.py, diese Tests und
 # docs/tech/scripts/11p_worker_orte_raeumen.md; Abhaengigkeiten unveraendert:
 # Git/GH, wurzeln/orca_ticket, Dateisystem. Neue Abhaengigkeiten: leer.

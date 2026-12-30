@@ -1834,6 +1834,47 @@ def _listen_auswahl(s):
     s["entfernbar"] = [d for d in s["entfernbar"] if not d["grund"].startswith("c ")] + s.get("e3b", [])
 
 
+def _ablage_eintraege(ablage, *, nummern=False):
+    """Fehlen belegen; Projekte pruefen, Nummern ungefiltert weiterreichen."""
+    ablage = Path(ablage)
+    try:
+        if not _quelle_vorhanden(ablage):
+            return []
+        info = ablage.lstat()
+        if verknuepfung(info) or not stat.S_ISDIR(info.st_mode):
+            raise NichtPruefbar("Ablage ist kein gewoehnlicher Ordner")
+        eintraege = sorted(ablage.iterdir())
+        if nummern:
+            return [p for p in eintraege if p.name.isdigit()]
+        projekte = []
+        for p in eintraege:
+            try:
+                info = p.lstat()
+                if verknuepfung(info):
+                    raise NichtPruefbar("Projekt ist verknuepft")
+                if stat.S_ISREG(info.st_mode):
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NichtPruefbar("Projekt ist kein gewoehnlicher Ordner")
+            except (OSError, NichtPruefbar) as exc:
+                raise NichtPruefbar(f"Projekt {p}: Zugriff/Verknuepfung pruefen und reparieren: {exc}") from exc
+            projekte.append(p)
+        return projekte
+    except (OSError, NichtPruefbar) as exc:
+        raise NichtPruefbar(f"Ablage {ablage}: Zugriff pruefen und reparieren: {exc}") from exc
+
+
+def _quellen_namen(fremd, dach):
+    """Nur Namen, kein Git/GitHub; gleicher Entdeckungsweg vor/nach Warten."""
+    projekte = _ablage_eintraege(fremd)
+    namen = set(projekte)
+    for projekt in projekte:
+        namen.update(_ablage_eintraege(projekt, nummern=True))
+    namen.update(_ablage_eintraege(Path(fremd) / "kalter-stern", nummern=True))
+    namen.update(_ablage_eintraege(dach, nummern=True))
+    return namen
+
+
 def zusatzquellen(tickets, repos):
     """Orte aus den hineingereichten Werkstuecken, kein ticket_sitzung-Import.
 
@@ -1854,19 +1895,16 @@ def zusatzquellen(tickets, repos):
         ablagen.add(fremd)
     for fremd in ablagen:
         papierwurzel = fremd / "kalter-stern"
-        if papierwurzel.exists():
-            for papier in papierwurzel.iterdir():
-                if papier.name.isdigit():
-                    papiere.setdefault(papier.name, []).append(papier)
-        if fremd.exists():
-            for projekt in fremd.iterdir():
-                if not projekt.is_dir() or projekt.name == "kalter-stern":
-                    continue
-                klon = projekt / "_haupt"
-                if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
-                    continue
-                if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
-                    result.append((klon, _repo_name(klon)))
+        for papier in _ablage_eintraege(papierwurzel, nummern=True):
+            papiere.setdefault(papier.name, []).append(papier)
+        for projekt in _ablage_eintraege(fremd):
+            if projekt.name == "kalter-stern":
+                continue
+            klon = projekt / "_haupt"
+            if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
+                continue
+            if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
+                result.append((klon, _repo_name(klon)))
     return papiere, result
 
 
@@ -1898,6 +1936,7 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
     """
     jetzt = time.time() if jetzt is None else jetzt
     runtime = Path(runtime)
+    quellenstand = getattr(tickets, "quellenstand", None)
     steuerquellen = {str(nr): list(ws) for nr, ws in getattr(tickets, "quellen", {}).items()}
     projekte = getattr(tickets, "projekte", {})
     ziele = getattr(tickets, "ziele", tickets)
@@ -1932,6 +1971,10 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
     try:
         runtime.mkdir(parents=True, exist_ok=True)
         with lauf_sperre(runtime, "raeumen.lock", warten=warten):
+            if quellenstand is not None:
+                fremd, dach, namen = quellenstand
+                if _quellen_namen(fremd, dach) - namen:
+                    raise BlockingIOError("Quelle während des Wartens dazugekommen, nächster Lauf räumt")
             cache = _cache_lesen(runtime / "cache.json")
             erlaubt = ausfuehren and freigegeben(orte, kern)
             if erlaubt:
@@ -2307,7 +2350,9 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
     tickets = TicketOrte()
     tickets.raeum_nummern = set()
     repos = [(Path(orte.hauptordner), "Hans-Henschel/kalter-stern")]
-    projektordner = sorted(p for p in fremd.iterdir() if p.is_dir()) if fremd.exists() else []
+    tickets.quellenstand = (fremd, Path(orte.arbeitsordner_dach),
+                           _quellen_namen(fremd, orte.arbeitsordner_dach))
+    projektordner = _ablage_eintraege(fremd)
     if not lesend and wiederherstellen:
         # Erst oertlich zurueckbenennen, auch wenn spaeter ein fremdes Repo
         # oder die Historie sperrt. Feststellbare eigene Fehlzuordnung auslassen.
@@ -2325,7 +2370,7 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
                     continue
             except (OSError, UnicodeError, NichtPruefbar):
                 pass  # Spaetere Repo-Pruefung sperrt neue Loeschungen weiterhin.
-            lokal = {p.name for p in projekt.iterdir() if p.name.isdigit()}
+            lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
             projekt_tickets[projekt.name] = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
         tickets.wiederanlauf_warnungen.extend(_lokaler_wiederanlauf(
             {}, runtime, raeumorte, kern, nr, projekt_tickets=projekt_tickets,
@@ -2345,7 +2390,7 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
             tickets.projekt_repos[projekt.name] = klon
             if repo.split("/")[1] != projekt.name:
                 tickets.projekt_fehler[projekt.name] = f"Projekt {projekt.name}: Name passt nicht zum Repo {repo}; Ordner/Repo-Zuordnung pruefen"
-        lokal = {p.name for p in projekt.iterdir() if p.name.isdigit()}
+        lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
         lokale_tickets = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
         for n, ws in lokale_tickets.items():
             tickets.setdefault(n, []).extend(w for w in ws if w not in tickets.get(n, []))
@@ -2415,10 +2460,8 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
                 tickets.raeum_nummern.add(n)
     # Auch Steuer-/Papierordner ohne Marke enthalten projektuebergreifende Belege.
     dach = Path(orte.arbeitsordner_dach)
-    if dach.exists():
-        for steuer in dach.iterdir():
-            if steuer.name.isdigit():
-                tickets.quellen.setdefault(steuer.name, []).append(steuer)
+    for steuer in _ablage_eintraege(dach, nummern=True):
+        tickets.quellen.setdefault(steuer.name, []).append(steuer)
     for n, quellen in tickets.quellen.items():
         tickets.quellen[n] = list({os.path.normcase(os.path.abspath(p)): p for p in quellen}.values())
     if lesend:
