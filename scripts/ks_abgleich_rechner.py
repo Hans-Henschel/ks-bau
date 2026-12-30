@@ -265,16 +265,23 @@ def _pfad_zeile(z: dict, name: str, rechner, rd: _RechnerDaten, fehler: list) ->
         melde("soll muss ein Pfad mit Laufwerksbuchstabe sein")
 
 
-def _haken_teile(befehl):
-    """(Name, Skript-Pfad, Argumente) eines Haken-Befehls `<Programm> "<Skript>" <Argumente>`; None bei anderer Form.
+def _haken_teile(befehl, marken):
+    """(Name, Skript-Pfad, Argumente) eines Haken-Befehls: das erste Wort (auch in Anfuehrungszeichen), das eine der
+    `marken` traegt, ist das Skript, dahinter die Argumente; was davor steht (Programm, Optionen) zaehlt nicht.
+    None, wenn sich der Befehl nicht so zerlegen laesst.
     Name: Marken-Adapter = "marke", Einstieg (.py) = erstes Argument (Ziel), sonst Skript-Name ohne Endung.
     Der Quelltext wird mitgesendet (sammler_quelltext()): nur Standardbibliothek."""
     import re
-    treffer = re.match(r'\s*\S+\s+(?:"([^"]*)"|(\S+))(.*)$', str(befehl).replace("\\", "/"), re.S)
-    if treffer is None:
+    text = str(befehl).replace("\\", "/")
+    if text.count('"') % 2:
         return None
-    pfad = treffer.group(1) if treffer.group(1) is not None else treffer.group(2)
-    argumente = treffer.group(3).strip()
+    for wort in re.finditer(r'(?:"[^"]*"|[^\s"])+', text):
+        pfad = wort.group().replace('"', "")
+        if any(m in pfad for m in marken):
+            break
+    else:
+        return None
+    argumente = text[wort.end():].strip()
     datei = pfad.rsplit("/", 1)[-1]
     if datei == "absender_marke_adapter.py":
         name = "marke"
@@ -292,7 +299,7 @@ def _haken_erwartet(gruppen, marken):
         for gruppe in liste:
             for h in gruppe.get("hooks", []):
                 befehl = str(h.get("command", "")).replace("\\", "/")
-                teile = _haken_teile(befehl) if any(m in befehl for m in marken) else None
+                teile = _haken_teile(befehl, marken) if any(m in befehl for m in marken) else None
                 if teile is None:
                     continue
                 name, pfad, argumente = teile
@@ -655,8 +662,10 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # Haken (T6109; `haken` [{id, ort, basis, benutzer, klon, marken, erwartet}], fehlt der Schluessel: keine Zeile):
 # liest die Soll-Datei (Codex: System-Datei aus `ort`; Claude: `.claude/settings.json` im Hauptordner oder im
 # Werkzeug-Klon) und bei `benutzer` die Dateien aus codex_dateien(), in denen kein KS-Haken stehen darf. Ist
-# "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]" und "anders: a (Grund)", bei Orca-Dateien mit Gattung davor.
-# Lesefehler, fremde Form, gesperrter Ordner und unbestimmbarer Ort sind nicht messbar, nie "fehlt".
+# "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]", "anders: a (Grund)" und "anders: unbekannter KS-Haken"
+# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor.
+# Lesefehler, fremde Form (auch `command` ohne Text oder nicht zerlegbarer KS-Befehl), gesperrter Ordner und
+# unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
 def sammle(fragen, wurzel=None):
     import json
     import os
@@ -1031,25 +1040,40 @@ def sammle(fragen, wurzel=None):
                 if not isinstance(eintraege, list) or not all(isinstance(h, dict) for h in eintraege):
                     raise ValueError("Form")
                 for h in eintraege:
-                    befehl = str(h.get("command", "")).replace("\\", "/")
-                    teile = _haken_teile(befehl) if any(m in befehl for m in marken) else None
-                    if teile is not None:
-                        gefunden.append({"name": teile[0], "ereignis": ereignis, "filter": gruppe.get("matcher"),
-                                         "pfad": teile[1], "argumente": teile[2], "zeitgrenze": h.get("timeout")})
+                    befehl = h.get("command", "")
+                    if not isinstance(befehl, str):
+                        raise ValueError("Form")
+                    befehl = befehl.replace("\\", "/")
+                    if not any(m in befehl for m in marken):
+                        continue
+                    teile = _haken_teile(befehl, marken)
+                    if teile is None:
+                        raise ValueError("Form")
+                    gefunden.append({"name": teile[0], "ereignis": ereignis, "filter": gruppe.get("matcher"),
+                                     "pfad": teile[1], "argumente": teile[2], "zeitgrenze": h.get("timeout")})
         return gefunden
 
     for f in fragen.get("haken", []):
         zid = f["id"]
         schritt("Haken " + zid)
         try:
+            import wurzeln
             if f["basis"] == "papier":  # ausdruecklich der Hauptordner, nicht `wurzel` (lokal ist das der Code-Klon)
-                import wurzeln
-                basis = str(wurzeln.systemorte().hauptordner)
+                haupt = basis = str(wurzeln.systemorte().hauptordner)
             else:
                 import ticket_sitzung
                 basis = ticket_sitzung._ablage().joinpath(*f["klon"]).as_posix()
+                haupt = None  # mit KS_FREMD_ABLAGE wird nichts aus dem Hauptordner abgeleitet
+                if not os.environ.get("KS_FREMD_ABLAGE"):
+                    env = {k: v for k, v in os.environ.items() if k in wurzeln.ENV_SYSTEM_ORT}
+                    haupt = wurzeln.systemorte(env=env).hauptordner
         except (Exception, SystemExit) as exc:  # Import-/Aufloese-Grenze: nur der Typname
             zeile(zid, None, "Haken-Ort nicht bestimmbar (%s)" % type(exc).__name__)
+            continue
+        # Ohne KS_SYSTEM_ORT gilt aus dem Werkzeug-Klon (und seinen Ticket-Ordnern) der Klon selbst als Hauptordner.
+        ende = str(haupt).replace("\\", "/").rstrip("/").casefold().split("/")[-len(f["klon"]):]
+        if ende == [teil.casefold() for teil in f["klon"]]:
+            zeile(zid, None, "Haken-Ort nicht bestimmbar")
             continue
         if f["ort"] is None:
             ort = os.path.join(basis, ".claude", "settings.json")
@@ -1108,7 +1132,11 @@ def sammle(fragen, wurzel=None):
             if anders[gattung]:
                 teile.append(("" if gattung is None else gattung + ": ") + "anders: "
                              + ", ".join(dict.fromkeys("%s (%s)" % paar for paar in anders[gattung])))
-        zeile(zid, "; ".join(teile) or "vorhanden")
+        bekannt = {e["name"] for e in f["erwartet"]}  # der fremde Name selbst wird nie ausgegeben
+        fremd = {g for g, funde in [(None, system or [])] + benutzer if any(x["name"] not in bekannt for x in funde)}
+        for gattung in sorted(fremd, key=lambda g: g or ""):
+            teile.append(("" if gattung is None else gattung + ": ") + "anders: unbekannter KS-Haken")
+        zeile(zid,"; ".join(teile) or "vorhanden")
     return ergebnis
 
 
@@ -1478,6 +1506,8 @@ def _haken_ist_ok(ist, namen) -> bool:
         gattung = next((g for g in HAKEN_GATTUNGEN if teil.startswith(g + ": ")), None)
         if gattung is not None:
             teil = teil[len(gattung) + 2:]
+        if teil == "anders: unbekannter KS-Haken":
+            continue
         if teil.startswith("fehlt: ") and gattung is None:
             erlaubt, teil = set(namen), teil[7:].removesuffix(" (Datei fehlt)")
         elif teil.startswith("anders: "):

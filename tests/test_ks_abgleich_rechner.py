@@ -2259,3 +2259,76 @@ def test_haken_code_und_papier_klon_getrennt(tmp_path, monkeypatch):
     _claude_ordner(papier, "disziplin_melder.sh")
     _claude_ordner(welt.klon, "anderes.sh")
     assert ist() == {"haken:claude-papier": "vorhanden", "haken:claude-code": "fehlt: disziplin_melder"}
+
+
+def _extra(daten, *befehle):
+    daten["hooks"].setdefault("Stop", []).append({"hooks": [{"type": "command", "command": b} for b in befehle]})
+    return daten
+
+
+def test_haken_unerwarteter_ks_eintrag_ist_anders(tmp_path, monkeypatch):
+    # Faengt: ein zurueckgebliebener oder neuer KS-Eintrag ausserhalb der Erwartung gilt als gleich; sein Name
+    # steht in der Ausgabe.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    alt = 'python "x/scripts/hooks/codex_user_einstieg.py" GEHEIM-ALTZIEL'
+    for system, benutzer, orca, soll in (
+            (True, False, False, "anders: unbekannter KS-Haken"),
+            (False, True, False, "anders: unbekannter KS-Haken"),
+            (False, False, True, "Orca-Profil: anders: unbekannter KS-Haken")):
+        _schreibe_json(welt.system, _extra(welt.richtig(), alt) if system else welt.richtig())
+        _schreibe_json(welt.benutzer, _extra({"hooks": {}}, alt) if benutzer else {"hooks": {}})
+        _schreibe_json(welt.orca / "codex-accounts" / "konto-a" / "home" / "hooks.json",
+                       _extra({"hooks": {}}, alt) if orca else {"hooks": {}})
+        zeile = welt.messen()
+        assert zeile["ist"] == soll
+        assert "GEHEIM" not in json.dumps(zeile)
+        assert kar._fern_ist_form([zeile], {"haken:codex": HAKEN_NAMEN})["haken:codex"]["ist"] == soll
+
+
+@pytest.mark.parametrize("befehl", [
+    ["scripts/hooks/codex_user_einstieg.py"], None, 7,
+    'python "x/scripts/hooks/codex_user_einstieg.py gate',
+])
+@pytest.mark.parametrize("ziel", ["system", "benutzer"])
+def test_haken_falsch_geformter_befehl_ist_nicht_messbar(tmp_path, monkeypatch, befehl, ziel):
+    # Faengt: ein falsch typisierter oder nicht zerlegbarer KS-Befehl wird still uebergangen und die Datei gilt als
+    # gleich; Eintraege ohne command und fremde Befehle bleiben erlaubt.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = _extra(welt.richtig(), 'fremd "offen')
+    daten["hooks"]["Stop"].append({"hooks": [{"type": "prompt"}]})
+    _schreibe_json(welt.system, daten)
+    assert welt.messen()["ist"] == "vorhanden"
+    _schreibe_json(getattr(welt, ziel), _extra(welt.richtig() if ziel == "system" else {"hooks": {}}, befehl))
+    zeile = welt.messen()
+    assert (zeile["ist"], zeile["lage"]) == (None, "nicht_messbar")
+
+
+@pytest.mark.parametrize("programm", ['"C:/Program Files/x/python.exe"', "py -3"])
+def test_haken_name_unabhaengig_vom_programm(tmp_path, monkeypatch, programm):
+    # Faengt: ein Programm in Anfuehrungszeichen mit Leerzeichen oder eine Option vor dem Skript verfaelscht Name
+    # oder Ort.
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    daten = welt.richtig()
+    for gruppen in daten["hooks"].values():
+        for gruppe in gruppen:
+            for haken in gruppe["hooks"]:
+                haken["command"] = programm + haken["command"].removeprefix("python")
+    _schreibe_json(welt.system, daten)
+    assert welt.messen()["ist"] == "vorhanden"
+
+
+def test_haken_ort_im_werkzeug_klon_ist_nicht_messbar(tmp_path, monkeypatch):
+    # Faengt: ohne KS_SYSTEM_ORT gilt der Werkzeug-Klon als Hauptordner und es wird gegen falsche Ordner geprueft.
+    import wurzeln
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    for name in ("KS_FREMD_ABLAGE", "KS_SYSTEM_ORT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(wurzeln, "systemorte", lambda **kw: types.SimpleNamespace(
+        hauptordner=str(welt.klon), fremd_ordner=str(tmp_path / "falsch")))
+    _claude_ordner(tmp_path / "projekt", "disziplin_melder.sh")
+    monkeypatch.setattr(kar, "WURZEL", tmp_path / "projekt")
+    fragen, vorab = kar.fragen_aus_soll(_haken_soll(
+        welt.zeile, _claude_zeile("haken:claude-papier", ".claude/settings.json")), "x")
+    assert vorab == {}
+    assert [(e["ist"], e["lage"], e["hinweis"]) for e in kar.sammle(fragen, wurzel=WURZEL)] == [
+        (None, "nicht_messbar", "Haken-Ort nicht bestimmbar")] * 2
