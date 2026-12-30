@@ -182,3 +182,135 @@ def test_zitat_im_modelltext_bremst_nicht(tmp_path):
     for i, f in enumerate(faelle):
         sperren, meldungen, retour = merke(tmp_path / (str(i) + ".json"), f)
         assert sperren == {} and meldungen == [] and retour == []
+
+
+@pytest.mark.parametrize("pruef_art", ["plan", "audit"])
+def test_ersatzkette_versucht_gemerktes_leeres_konto_weiter(welt, pruef_art):
+    """RED: vorab gemerktes Leer-Konto wird als Ersatz hart ausgeschlossen."""
+    pr.merke_sperre("commandcode", grund="kontingent_erschoepft")
+    aufrufe = []
+
+    def runde(paare, efforts, nr, flag):
+        aufrufe.extend(paare)
+        c, m = paare[0]
+        return [dict(cli=c, model=m, adapter_exit=0, returncode=0,
+                     raw_output="VERDIKT: GO\n", error="")]
+
+    reserve = gc.kandidaten_pruefer("claude", kandidaten_fn=lambda: [
+        dict(cli=A2[0], model=A2[1])], kontingent=False,
+        pruef_art=pruef_art, melder=lambda t: None)
+    neu, _, _ = gc._ersatz_kette("claude", [B, C], [None, None],
+        [finding("429: insufficient credits", cli=B[0], model=B[1]),
+         dict(cli=C[0], model=C[1], adapter_exit=0, returncode=0, verdict="GO")],
+        reserve, runde, SimpleNamespace(pruef_art=pruef_art), melder=lambda t: None)
+    assert aufrufe == [A2]
+    assert len(neu) == 2 and all(f["verdict"] == "GO" for f in neu)
+    assert gc.familie(neu[0]["model"]) != gc.familie(neu[1]["model"])
+
+
+@pytest.mark.parametrize("schreibbar", [True, False])
+@pytest.mark.parametrize("adapter_exit", [0, 1])
+def test_bau_zieht_nach_bremse_anderes_modell_desselben_kontos(
+        welt, monkeypatch, capsys, schreibbar, adapter_exit):
+    """RED: echte Bau-Schleife sperrt gebremstes Konto; frei muss davor bleiben.
+
+    Nur Systemgrenzen ersetzt: Adapter, Git, Ziel-Vorlauf und Akten-Schreiber.
+    Jeder Kandidat bremst: zugleich Beweis des endlichen Pools ohne Wartezeit.
+    """
+    import befunde
+    aufrufe = []
+
+    def kandidaten(rolle, **kw):
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+                            for c, m in (A, A2, B)], rolle=rolle,
+                           gesperrt=pr.lies_sperren())
+
+    def adapter(cli, model, *a, **kw):
+        aufrufe.append((cli, model))
+        return finding(cli=cli, model=model, adapter_exit=adapter_exit)
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    monkeypatch.setattr(build, "run_adapter", adapter)
+    monkeypatch.setattr(build, "_bau_vorlauf", lambda args: (None, "Auftrag", str(welt)))
+    monkeypatch.setattr(build, "_kern_waechter_anlegen", lambda *a: None)
+    monkeypatch.setattr(build, "_git_stand", lambda *a: None)
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: 0)
+    if not schreibbar:
+        def unbeschreibbar(konto, **kw):
+            kw["melder"]("WARNUNG: Test-Merker nicht schreibbar")
+            return False, None
+        monkeypatch.setattr(pr, "merke_sperre", unbeschreibbar)
+    leer, benutzt = set(), set()
+    code = build._weiterzieh_zuege(SimpleNamespace(modellwahl="bauer", timeout=5,
+        effort=None), None, None, leer, benutzt, build._Vorgaenger())
+    assert aufrufe == [A, B, A2]
+    assert code == build.EX_RUN_ERROR and benutzt == {A, B, A2} and leer == set()
+    text = capsys.readouterr().err
+    assert "gleichzeitig gebremst" in text
+    assert "Konto commandcode leer" not in text
+    assert "In diesem Aufruf leer gemeldete Konten" not in text
+
+
+def test_kurzer_rest_einer_leer_sperre_bleibt_leer(welt):
+    """RED: Bremse weicht gueltige Leer-Sperre mit <30 Minuten Rest auf."""
+    pfad = str(welt / "rest.json")
+    pr.merke_sperre("commandcode", grund="kontingent_erschoepft", dauer_s=600,
+                    jetzt=1000, pfad=pfad)
+    gc._merke_kontingent_sperren([finding()], jetzt=1001, pfad=pfad,
+                                melder=lambda t: None)
+    sperre = pr.lies_sperren(pfad, jetzt=1001)["commandcode"]
+    assert sperre["grund"] == "kontingent_erschoepft"
+    assert sperre["bis"] >= 1600
+    assert pr.nur_gebremste_konten({"commandcode": sperre}) == set()
+    # Erst nach Ablauf darf der alte Grund durch eine Bremse ersetzt werden.
+    gc._merke_kontingent_sperren([finding()], jetzt=sperre["bis"] + 1, pfad=pfad,
+                                melder=lambda t: None)
+    assert pr.nur_gebremste_konten(pr.lies_sperren(
+        pfad, jetzt=sperre["bis"] + 1)) == {"commandcode"}
+
+
+def test_gebremstes_konto_steht_zwischen_frei_und_leer(welt, monkeypatch, capsys):
+    """RED: Rang/Reihum heben leer vor gebremst; Dedupe verliert den Zugang.
+
+    Echte Sortierung, Prueferwahl, Bau-Dedupe, Graph-Erstwahl und Pruefgutwahl.
+    """
+    import importlib
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(build.__file__).parent / "bench" / "pruefreihe2"))
+    pb = importlib.import_module("pruefgut_bau")
+    pr.merke_sperre("openai", grund="kontingent_erschoepft")
+    gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
+    paare = [B, A, C]
+    kategorie = {p: dict(rang=3-i) for i, p in enumerate(paare)}
+    monkeypatch.setattr(pr, "_kategorie_quelle", lambda: kategorie)
+    roh = [dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
+           for c, m in paare]
+    geordnet = pr.sortiere(roh, gesperrt=pr.lies_sperren())
+    assert [k["model"] for k in geordnet] == [C[1], A[1], B[1]]
+    zuletzt = [pr.schluessel(*C), pr.schluessel(*A)]
+    pool = gc.kandidaten_pruefer("claude", kandidaten_fn=lambda: roh,
+        zuletzt=zuletzt, kontingent=False, melder=lambda t: None)
+    assert [k["model"] for k in pool] == [C[1], A[1], B[1]]
+    # Gleiche Basis auf leerem und gebremstem Zugang: Dedupe muss Bremse behalten.
+    karte = {p: dict(freigabe={"bau"}, basismodell="gleiche-basis") for p in (A, B)}
+    monkeypatch.setattr(build, "_bau_karte", lambda *a, **kw: karte)
+    hinweise = []
+    graph_pool = es.kandidaten("prozess", kandidaten_fn=lambda: roh,
+                               kontingent=False, melder=hinweise.append)
+    assert [k["model"] for k in graph_pool] == [C[1], A[1], B[1]]
+    assert any("commandcode (gebremst)" in t and "openai (Kontingent-Sperre)" in t
+               for t in hinweise)
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
+        k for k in geordnet if k["model"] != C[1]])
+    assert build._waehle_bau_modell(melder=lambda t: None) == A
+    assert gp.erstwahl("bauer", {"stationen": {"bauer": {"erstwahl": True}}}) == A
+    monkeypatch.setattr(pb, "h4b_frei", lambda k: True)
+    assert pb.modell_aus_rotation("test-6187")["model"] == A[1]
+    assert "gebremst" in capsys.readouterr().err
+    # Auch ein zuletzt gezogenes freies Modell bleibt vor der unbenutzten Bremse.
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: geordnet)
+    pr.merke("test-6187", [C])
+    assert pb.modell_aus_rotation("test-6187")["model"] == C[1]
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
+        k for k in geordnet if k["model"] == B[1]])
+    assert pb.modell_aus_rotation("test-6187") is None

@@ -773,6 +773,11 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
             return False, None
         sperren = lies_sperren(pfad, jetzt=jetzt, auch_abgelaufene=True)
         alt = sperren.get(key)
+        # Eine Bremse darf eine noch gueltige Sperre anderer Art nicht aufweichen,
+        # auch wenn deren Rest kuerzer als BREMSE_S ist. Abgelaufen gilt sie nicht.
+        if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
+                and float(alt.get("bis") or 0) > jetzt):
+            return True, float(alt["bis"])
         if alt and float(alt.get("bis") or 0) >= bis and limit_info is None:
             return True, float(alt["bis"])     # laengere Sperre bleibt stehen
         from ausfall_beleg import schwaerze
@@ -924,12 +929,25 @@ def _einsatz_vorzug(einsatz, rolle):
     return 0 if einsatz in ("pruefung", "audit") else 1
 
 
+def sperr_rang(konto, gesperrt):
+    """Gemeinsame Reihenfolge: frei (0), gleichzeitig gebremst (1), leer (2).
+
+    Eine blosse Menge kennt keinen Grund und gilt wie bisher als Leer-Sperre.
+    """
+    if not gesperrt or konto not in gesperrt:
+        return 0
+    if isinstance(gesperrt, dict) and gesperrt[konto].get("grund") == GRUND_BREMSE:
+        return 1
+    return 2
+
+
 def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     """Kandidaten ordnen. Gibt eine NEUE Liste, ohne Ausschluss.
 
     STAERKE-DISKRIMINATOR ist seit SYS-MODELLKARTE-01 W2 allein die von Hand
     gepflegte Kategorien-Liste (`_kategorie_quelle`), NICHT die gemessene
-    Note: der Schluessel ordnet nach `rang_gesperrt` -> `kontingent_hinten` ->
+    Note: der Schluessel ordnet nach `rang_sperre` (frei, gebremst, leer)
+    -> `kontingent_hinten` ->
     `rang_abgestellt` -> Kategorie-Rang -> (weich, nur Pruefer) Einsatz-Vorzug ->
     Laeufer-Rang -> Name. Seit
     W-LANGFUSE-WERTUNG-ABBAU-1 E1 liest die Funktion keine Wertung mehr; die
@@ -943,7 +961,8 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     Ein-Werkzeug: keine zweite Rotations-Mechanik).
 
     Jeder Eintrag ist ein dict mit mindestens `cli` und `model`; er wird um
-    `rang_gesperrt` und `rang_abgestellt` ergaenzt, damit ein Leser im Nachhinein BELEGEN kann, warum jemand vorn stand.
+    `rang_gesperrt` (weiter 0/1), `rang_sperre` (0/1/2) und `rang_abgestellt`
+    ergaenzt, damit ein Leser im Nachhinein BELEGEN kann, warum jemand vorn stand.
 
     `gesperrt` (SYS-KONTINGENT-SPERRE-01 / -ROUTE-01): Abbildung `{konto: {...}}`
     aus `lies_sperren` oder eine blosse Menge von Konto-Schluesseln. Der Abgleich
@@ -991,12 +1010,13 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
         # seine Route hinten an, nicht die ganze Marke. Ohne `gesperrt` (oder ohne
         # `konto`-Feld am Kandidaten) ist das Feld ueberall 0.
         eintrag["rang_gesperrt"] = 1 if eintrag.get("konto") in sperr_kontos else 0
+        eintrag["rang_sperre"] = sperr_rang(eintrag.get("konto"), gesperrt)
         angereichert.append(eintrag)
 
     # SYS-MODELLKARTE-01 W2: die Kategorien-Liste ist der alleinige Staerke-
     # Diskriminator.
     angereichert.sort(key=lambda e: (
-        e["rang_gesperrt"],                    # 0. Merker-Sperre -> ganz hinten
+        e["rang_sperre"],                      # 0. frei -> gebremst -> leer
         bool(e.get("kontingent_hinten")),       # 1. voll+alt -> hinter die freien
         e["rang_abgestellt"],                  # 2. abgestellt -> hinter die Aktiven
         -e["_kat_rang"],                       # 3. Kategorie-Rang (frontier>...>leicht)

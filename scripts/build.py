@@ -1646,7 +1646,7 @@ def _bau_karte(melder=None):
 
 
 def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
-                       benutzt=None, wahl_info=None):
+                       benutzt=None, wahl_info=None, gebremste_konten=None):
     """Bau-Modell ueber die GETEILTE Rotations-Engine ziehen (opt-in --modellwahl).
 
     `ausschluss` (optional, nur aus --bau-ausschluss): (art, cli, modell) aus
@@ -1662,7 +1662,8 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
     fuer fehlenden/leeren Konto-Schluessel). Beides wirkt an derselben Stelle wie
     `--bau-ausschluss` (danach, vor dem Basismodell-Dedupe), weiter unter dem
     `zieh`-Schloss. Ohne die Angaben gilt nur der persistierte Kontostand;
-    #6187: kurze Bremsen bleiben mit Hinweis als letzter Ausweg waehlbar.
+    #6187: `gebremste_konten` fuehrt kurze Bremsen dieses Aufrufs auch ohne
+    schreibbaren Merker weich weiter: freie zuerst, Bremse als letzter Ausweg.
     Kein Zaehler: das Ende kommt aus dem endlichen Kandidaten-Pool.
 
     SYS-BAUMODELLWAHL-01 Welle A: build.py wird der erste Bau-Knoten AUF der
@@ -1779,6 +1780,13 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         statistik = {}
         kand = eskalation.kandidaten("bauer", melder=melder,
                                      kontingent=stand, statistik=statistik)
+        sperren = None
+        if gebremste_konten:
+            sperren = pruefer_rotation.lies_sperren()
+            for kg in gebremste_konten:
+                # Eine gespeicherte Leer-Sperre hat weiterhin Vorrang.
+                sperren.setdefault(kg, {"grund": pruefer_rotation.GRUND_BREMSE})
+            kand = pruefer_rotation.sortiere(kand, rolle="bauer", gesperrt=sperren)
         geeignet = bau_filter(kand, melder)
         # BASISMODELL-DEDUPE: pro echtem Modell nur EIN Abrufname. Stabile Wahl =
         # der ERSTE in der bestehenden Kandidaten-Ordnung (eskalation.kandidaten
@@ -1796,7 +1804,9 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         geordnet = pruefer_rotation.reihum(dedup, zuletzt)             # zuletzt-gebautes ans Ende
         frei = [k for k in geordnet if k.get("rang_gesperrt", 0) == 0]
         if not frei:
-            gebremst = pruefer_rotation.nur_gebremste_konten(pruefer_rotation.lies_sperren())
+            if sperren is None:
+                sperren = pruefer_rotation.lies_sperren()
+            gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
             frei = [k for k in geordnet if k.get("konto") in gebremst]
             if frei:
                 melder("[build:modellwahl] Konto gebremst; kein freies Konto, "
@@ -2194,6 +2204,7 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
     laeufe = 0
     leer_gemeldet = False
     gestoert = []
+    gebremste_konten = set()
     stoerung_zuletzt = False
     while True:
         wahl_info = {}
@@ -2201,7 +2212,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             gewaehlt = _waehle_bau_modell(
                 ausschluss=ausschluss,
                 leere_konten=leere_konten or None,
-                benutzt=benutzt or None, wahl_info=wahl_info)
+                benutzt=benutzt or None, wahl_info=wahl_info,
+                gebremste_konten=gebremste_konten or None)
         except Exception as exc:  # noqa: BLE001 — fail-closed statt roher Traceback
             # Daten-Drift Handliste<->Registry (modellkarte.ModellkarteError) oder
             # ein anderer Ausfall beim Aufloesen des Bau-Modells schlug bisher als
@@ -2223,8 +2235,8 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                     sys.stderr.write(fehler)
             sys.stderr.write(
                 "FEHLER: --modellwahl %s — kein bau-faehiges Modell frei (Pool "
-                "leer, nichts mit Bau-Freigabe oder alle geeigneten Konten "
-                "kontingent-gesperrt) -> nichts gebaut, kein Modell-Lauf "
+                "leer, alle Paare bereits benutzt, nichts mit Bau-Freigabe oder "
+                "alle geeigneten Konten kontingent-gesperrt) -> nichts gebaut, kein Modell-Lauf "
                 "(fail-closed).\n" % args.modellwahl)
             if leer_gemeldet:
                 sys.stderr.write(
@@ -2274,10 +2286,9 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                         setattr(bericht_args, name, getattr(args, name))
         if ergebnis != EX_KONTINGENT:
             return ergebnis
-        # Belegtes Kontingent-Ende -> IMMER weiterziehen (F4): Konto des
-        # gelaufenen Paars in die Liste — UNABHAENGIG davon, ob die Sperre
-        # geschrieben werden konnte (die steht in _cmd_build_inner) —, Paar in
-        # benutzt und als Vorgaenger vermerkt, EINE Zeile je Wechsel, neu ziehen.
+        # Belegtes Kontingent-Ende/Bremse -> IMMER weiterziehen (F4): Paar in
+        # benutzt und als Vorgaenger vermerkt. Nur echte Leer-Meldungen sperren
+        # das Konto hart; Bremsen bleiben weich, auch ohne schreibbaren Merker.
         paar = (args.cli, args.model)
         benutzt.add(paar)
         vorgaenger.append(paar)
@@ -2291,6 +2302,14 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
                 "-> im selben Aufruf neu ziehen.\n" % paar)
             continue
         kg = kontext["konto"]
+        if kontext.get("gebremst"):
+            if kg:
+                gebremste_konten.add(kg)
+            sys.stderr.write(
+                "[build:modellwahl] WECHSEL: %s/%s faellt aus (Konto %s gleichzeitig "
+                "gebremst) -> im selben Aufruf neu ziehen.\n"
+                % (paar[0], paar[1], kg or "?"))
+            continue
         if kg:
             leere_konten.add(kg)
         leer_gemeldet = True
@@ -2625,6 +2644,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             if kontext is not None:
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
+                kontext["gebremst"] = gegencheck.ist_gleichzeitig_bremse(res)
             return EX_KONTINGENT
         ja, sgrund = _ist_stoerungs_ende(res, args.cli)
         if ja:
@@ -2689,6 +2709,7 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
             if kontext is not None:
                 kontext["kontingent_grund"] = kgrund
                 kontext["konto"] = _bau_konto(args.cli, args.model)
+                kontext["gebremst"] = gegencheck.ist_gleichzeitig_bremse(res)
             return EX_KONTINGENT
         ja, sgrund = _ist_stoerungs_ende(res, args.cli)
         if ja:
