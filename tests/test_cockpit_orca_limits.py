@@ -72,14 +72,16 @@ def welt(tmp_path, monkeypatch):
             from subprocess import CompletedProcess
             aufrufe.append(args)
             assert args == ['orca-fixture', 'account', 'list', '--json']
-            assert kw['stdin'] is not None and kw['timeout'] == limits.ORCA_SEKUNDEN
+            assert kw['timeout'] == limits.ORCA_SEKUNDEN
+            assert kw['stderr'] == limits.subprocess.DEVNULL
+            assert kw['stdout'].fileno() >= 0  # Ausgabe-Datei, kein geerbtes Rohr.
             if prozessfehler is not None:
                 raise prozessfehler
             text = json.dumps(antwort if kommando is None else kommando) if kommando_text is None else kommando_text
-            return CompletedProcess(args, returncode,
-                                    text.encode('utf-8') if isinstance(text, str) else text,
-                                    b'PRIVATE-STDERR\xff')
-        monkeypatch.setattr('cockpit_orca_limits.subprocess.run', lauf)
+            kw['stdout'].write(text.encode('utf-8') if isinstance(text, str) else text)
+            return CompletedProcess(args, returncode)
+        # Neue Prozessgrenze: quellprozess selbst wird im Huellen-Test real geprueft.
+        monkeypatch.setattr('cockpit_orca_limits.quellprozess', lauf)
         return limits.lesen(jetzt=jetzt)
     return roh, antwort, lesen, aufrufe
 
@@ -88,6 +90,68 @@ def welt(tmp_path, monkeypatch):
 # SCRIPTS.md. Abhaengigkeiten: lesen -> Cockpit (Werte unveraendert) und
 # kontingent_stand -> Wahl; _verlauf -> lauf_kosten (Opt-in unveraendert).
 # Weitere Schreibstellen: leer. Keine weiteren Aufrufe, Cache oder Merker-Aenderung.
+def test_w16_kommando_frist_mit_offener_kind_ausgabe(tmp_path):
+    # Beispiel 28; Nachbar: test_w16_konten_zahl_und_anzeige hat nur einen Timeout-Stub.
+    # V1: ein Hüllen-Test fuer Windows-Rohre/Prozessbaum ist hier noetig.
+    # 1 s = Test-Naht fuer die Produktfrist; 10 s = aeusserer Haenger-Schutz,
+    # endet am alten Windows-Code rot und raeumt ausschliesslich eigene Kinder auf.
+    import sys
+    import cockpit_orca_limits as limits
+    from pathlib import Path
+    kind = 'import threading; threading.Event().wait()'
+    huelle = ('import subprocess,sys,threading; '
+              f'subprocess.Popen([sys.executable,"-c",{kind!r}]); '
+              'print("bereit",flush=True); threading.Event().wait()')
+    probe = ('import sys,subprocess; '
+             f'sys.path.insert(0,{str(Path(limits.__file__).parent)!r}); '
+             'import cockpit_orca_limits as m; '
+             f'm._orca_weg=lambda: [sys.executable,"-c",{huelle!r}]' + chr(10) +
+             'try: m._kommando(sekunden=1)' + chr(10) +
+             'except subprocess.TimeoutExpired: print("Frist eingehalten")' + chr(10) +
+             'else: raise AssertionError("Timeout fehlt")')
+    with (tmp_path / 'probe.txt').open('w+b') as aus:
+        p = ce.quellprozess([sys.executable, '-c', probe], stdout=aus,
+                           stderr=aus, timeout=10)
+        aus.seek(0)
+        text = aus.read().decode('utf-8')
+    assert p.returncode == 0, text
+    assert 'Frist eingehalten' in text
+
+
+def test_w16_konten_zahl_und_anzeige(welt, monkeypatch):
+    import cockpit_orca_limits as limits
+    from subprocess import TimeoutExpired
+    kommando = limits._kommando
+    _, antwort, lesen, _ = welt
+    # Unbekannte, aber gelistete Kennung: _konto liefert den vollen Schluessel
+    # 'Konto abcd'; nur die Anzeige darf dieses Praefix einmal entfernen.
+    antwort['result']['claude']['activeAccountId'] = 'abcd-anonym'
+    aus = lesen()
+    assert any(z['name'].startswith('Claude-Konto abcd') for z in aus['kachel']['konten'])
+    vorher = deepcopy(aus['konten'])
+    assert all('Konto Konto' not in z['name'] for z in aus['kachel']['tatsache']['zeilen'])
+    assert all('Claude-Konto Konto' not in z['name'] for z in aus['kachel']['konten'])
+    assert lesen()['konten'] == vorher
+    monkeypatch.setattr(limits, '_kommando', lambda **kw: json.dumps(antwort))
+    assert limits.konten_zahl() == 4
+    def fehler(**kw):
+        raise TimeoutExpired('fixture', 10)
+    monkeypatch.setattr(limits, '_kommando', fehler)
+    assert limits.konten_zahl() is None
+    # Echter Kommando-Helfer, nur die Prozessgrenze ist ersetzt: eigene 10-s-Frist.
+    from subprocess import CompletedProcess
+    def prozess(args, **kw):
+        assert kw['timeout'] == limits.KONTEN_FRIST_S == 10
+        kw['stdout'].write(json.dumps(antwort).encode('utf-8'))
+        return CompletedProcess(args, 0)
+    monkeypatch.setattr(limits, '_kommando', kommando)
+    monkeypatch.setattr(limits, '_orca_weg', lambda: ['orca-fixture'])
+    monkeypatch.setattr(limits, 'quellprozess', prozess)
+    assert limits.konten_zahl() == 4
+    monkeypatch.setattr(limits, '_kommando', lambda **kw: '{')
+    assert limits.konten_zahl() is None
+
+
 @pytest.mark.parametrize('kommando_aktiv', [False, True])
 def test_e5_kurze_fenster_eigenes_feld(welt, kommando_aktiv):
     import cockpit_orca_limits as limits
@@ -338,11 +402,12 @@ def test_e5a_limits_ausgabe_nicht_utf8(welt, monkeypatch):
     import cockpit_orca_limits as limits
     lesen()  # Fixture stellt den echten Quellenweg mit Prozess-Naht her.
     def lauf(args, **kw):
-        assert kw.get('stdout') == subprocess.PIPE
+        assert kw['stdout'].fileno() >= 0
         assert kw.get('stderr') == subprocess.DEVNULL
         assert not kw.get('text') and 'encoding' not in kw
-        return subprocess.CompletedProcess(args, 0, ausgabe[0])
-    monkeypatch.setattr('cockpit_orca_limits.subprocess.run', lauf)
+        kw['stdout'].write(ausgabe[0])
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr('cockpit_orca_limits.quellprozess', lauf)
     ausgabe = [b'\xff']
     d = limits.lesen(jetzt=JETZT)
     assert d['hinweis'] == 'Quelle nicht lesbar: Kommando'

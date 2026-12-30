@@ -166,6 +166,25 @@ def lesen(tmp_path, monkeypatch):
     return lauf
 
 
+def test_w16_tag_ohne_nutzung_null(lesen):
+    # Nachbar: Beispiel09; neu: Null nur innerhalb belegter Reihe ohne Scanfehler.
+    roh = quelle()
+    fehlt = JETZT.date() - 3 * TAG
+    roh['dailyAggregates'] = [z for z in roh['dailyAggregates'] if z['day'] != fehlt.isoformat()]
+    aus = lesen(roh)
+    assert aus['tage'][fehlt] == {} and fehlt not in aus['fehlende_tage']
+    assert abgeschlossen(aus)[fehlt] == 0
+    roh['scanState']['lastScanError'] = 'Scan fehlgeschlagen'
+    aus = lesen(roh)
+    assert fehlt in aus['fehlende_tage'] and fehlt not in aus['tage']
+    roh['scanState']['lastScanError'] = None
+    roh['dailyAggregates'] = [zeile(JETZT.date() - TAG)]
+    aus = lesen(roh)
+    assert fehlt in aus['fehlende_tage']
+    roh['dailyAggregates'] = []
+    assert len(lesen(roh)['fehlende_tage']) == rk.FENSTER_TAGE
+
+
 def abgeschlossen(aus, jetzt=JETZT):
     von, bis = rk.fenster(jetzt.astimezone(ZONE).date())
     return {tag: (None if any(m["usd"] is None for m in modelle.values())
@@ -221,13 +240,15 @@ def test_beispiel09_claude_tag_fehlt(lesen):
     fehlt = date(2026, 12, 15)  # Beispiel 9.
     roh["dailyAggregates"] = [z for z in roh["dailyAggregates"] if z["day"] != fehlt.isoformat()]
     aus = lesen(roh)
-    assert aus["fehlende_tage"] == [fehlt]
+    # Hans' Entscheid 29.12., #5171 Kommentar 8202593692: fehlerfrei gezaehlt = Nulltag.
+    assert aus["fehlende_tage"] == []
+    assert aus['tage'][fehlt] == {}
     preise = {"abos": [{"anbieter": "Claude", "bezeichnung": "A", "betrag": 180,
                         "ab": None, "bis": None}], "aufladbar": [], "aufladungen": [], "kurs": None}
     wert = rk.verhaeltnis(preise, "Claude", abgeschlossen(aus), rk.fenster(JETZT.date()),
                           fehlende_orca_tage=aus["fehlende_tage"])
-    assert wert["text"] == "noch nicht belastbar, Orca-Tag fehlt"
-    assert wert["wert"] is None
+    assert wert["wert"] is not None
+    assert wert['gegenwert_eur'] == pytest.approx(sum(abgeschlossen(aus).values()) / rk.KURS_USD_JE_EUR)
     for jetzt in (JETZT, datetime(2026, 3, 30, 12, tzinfo=ZONE),
                   datetime(2026, 10, 26, 12, tzinfo=ZONE)):
         ende = datetime.combine(jetzt.date(), time.min, ZONE)

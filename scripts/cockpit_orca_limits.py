@@ -1,7 +1,7 @@
 """W13 E3: lesende, datensparsame Projektion der zwei Orca-Limit-Quellen.
 
 Abhaengigkeiten: cockpit_realkosten.ausgeschoepft/RESET_TOLERANZ,
-start_hilfe.verborgen_kwargs; Konsumenten: cockpit_quellen/Erzeuger-Schema.
+cockpit_erzeuger.quellprozess; Konsumenten: cockpit_quellen/Erzeuger-Schema.
 Keine Kachel, keine Schreiboperation, kein anderer Orca-Befehl.
 """
 from datetime import datetime, timedelta, timezone
@@ -12,12 +12,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from zoneinfo import ZoneInfo
 
 from cockpit_realkosten import RESET_TOLERANZ, VOLL_PROZENT, _woche, ausgeschoepft
 from cockpit_realkosten_quelle import (NAMENSFOLGE, PROZENT, balken, deutsch, eintrag, kennzahl,
                                        seitendetail, sortierung)
-from start_hilfe import verborgen_kwargs
+from cockpit_erzeuger import quellprozess
 
 # Quelle: W13 Weitere Messbefunde / Router-Brief; feste Anzeige-Reihenfolge.
 KONTO_PRAEFIXE = {'936dce7b': 'A', '233eed11': 'B', 'bb420c33': 'C'}
@@ -75,20 +76,38 @@ def _orca_weg():
     return befehl
 
 
-def _kommando():
+# W13 E8b-1 Entscheid 1: Messung 21.12. 0,74 s, rund 13-fache Frist.
+# 90 s Langfuse + 10 s bleiben unter 120 s Quelle; Ablauf = Vergleich unlesbar.
+KONTEN_FRIST_S = 10
+
+
+def konten_zahl():
+    """Existierende Kennungen, niemals Konto-/Rechnernamen ausgeben."""
+    try:
+        return len(_antwort(json.loads(_kommando(sekunden=KONTEN_FRIST_S)))[2])
+    except (OSError, UnicodeError, json.JSONDecodeError, FormatFehler,
+            subprocess.SubprocessError):
+        return None
+
+
+def _kommando(*, sekunden=ORCA_SEKUNDEN):
     # Nicht cq.aufruf: dessen stderr-Durchreichen koennte Kontonamen verraten.
     # Derselbe fensterlose Start; Prozessfehler gehen bereinigt in cq.main (Exit 1).
     try:
-        p = subprocess.run([*_orca_weg(), 'account', 'list', '--json'],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=ORCA_SEKUNDEN, **verborgen_kwargs())
+        # Datei statt PIPE: unter Windows haelt ein Enkel sonst nach Ablauf
+        # die Ausgabe offen. quellprozess beendet und wartet den ganzen Baum.
+        with tempfile.TemporaryFile() as aus:
+            p = quellprozess([*_orca_weg(), 'account', 'list', '--json'],
+                             stdout=aus, stderr=subprocess.DEVNULL, timeout=sekunden)
+            aus.seek(0)
+            roh = aus.read()
     except subprocess.TimeoutExpired:
-        raise subprocess.TimeoutExpired('orca account list --json', ORCA_SEKUNDEN) from None
+        raise subprocess.TimeoutExpired('orca account list --json', sekunden) from None
     except OSError:
         raise OSError('Orca-Limit-Aufruf fehlgeschlagen') from None
     if p.returncode:
         raise subprocess.CalledProcessError(p.returncode, 'orca account list --json')
-    return p.stdout.decode('utf-8')
+    return roh.decode('utf-8')
 
 
 def _zahl(wert):
@@ -347,7 +366,7 @@ def _kachel(daten, jetzt=None):
                  tatsache=dict(text=t['text'], zeilen=[], pillen=t['pillen']))
         for w in daten['konten']:
             name = w['konto']
-            z = zeile('Claude-Konto ' + name, w)
+            z = zeile('Claude-Konto ' + name.removeprefix('Konto '), w)
             z['wert'] = (f'{w["prozent"]:g}'.replace('.', ',') + ' %'
                          if w['prozent'] is not None else 'unbekannt')
             z['alt'] = bool(w['stand'] and jetzt is not None and
@@ -368,9 +387,9 @@ def _kachel(daten, jetzt=None):
             for label, woche in wochen.items():
                 if woche and woche['seit_text']:
                     label = {'laufende_woche': 'laufende Woche', 'letzte_woche': 'letzte Woche'}[label]
-                    k['details'].append('Konto ' + name + ' · ' + label + ': ' + woche['seit_text'])
+                    k['details'].append('Konto ' + name.removeprefix('Konto ') + ' · ' + label + ': ' + woche['seit_text'])
             k['konten'].append(z)
-            k['tatsache']['zeilen'].append(dict(name='Konto ' + name,
+            k['tatsache']['zeilen'].append(dict(name='Konto ' + name.removeprefix('Konto '),
                 wert=('voll ' + kurz(letzte['seit_text']) if letzte and letzte['seit_text'] else
                       'unbekannt' if letzte is None else
                       'nicht bis zum Ende gemessen' if letzte['unvollstaendig'] else 'nicht ausgeschöpft'), breite=0,
@@ -392,8 +411,8 @@ def _kachel(daten, jetzt=None):
     # W13 E6b: nur die Seite fuehrt Zusatzwissen beim Konto. Die kurze Kachel
     # behaelt ihre bisherigen Zeilen; der danach-nicht-gemessen-Beleg bleibt voll.
     k['tatsache']['detail_zeilen'] = []
-    for z in k['tatsache']['zeilen']:
-        wochen = daten['tatsache']['konten'][z['name'].removeprefix('Konto ')]
+    for roh, z in zip(daten['konten'], k['tatsache']['zeilen']):
+        wochen = daten['tatsache']['konten'][roh['konto']]
         info = []
         aktuell, letzte = wochen['laufende_woche'], wochen['letzte_woche']
         if aktuell and aktuell['seit_text']:

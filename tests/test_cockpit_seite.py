@@ -29,6 +29,7 @@ from start_hilfe import verborgen_kwargs
 from _cockpit_probe import schema_probe as _schema_probe, probedaten
 from test_cockpit_realkosten_quelle import daten as _e5b_quellen
 from test_cockpit_orca_limits import welt as _e5b_limits
+from cockpit_orca_limits import _kommando as _e5b_limits_kommando
 
 # Wiederverwendung echter Quellen-Fixtures, keine zweite Datenform.
 e5b_quellen, e5b_limits = _e5b_quellen, _e5b_limits
@@ -2957,6 +2958,9 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
     import cockpit_realkosten as rk
     import cockpit_realkosten_quelle as rq
     lauf, c, u, _ = e5b_quellen
+    # Auch e5b_quellen ersetzt _kommando. Limits braucht den echten Helfer;
+    # seine eigene Fixture ersetzt die Prozessgrenze vor jedem Lesen.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', _e5b_limits_kommando)
     liste = {'abos': [dict(anbieter='Claude', bezeichnung=k, betrag=180, ab=None, bis=None)
                      for k in ('A', 'B', 'C')] + [dict(anbieter=a, bezeichnung=a, betrag=b,
                      ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
@@ -2982,7 +2986,13 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
                 monkeypatch.setattr(rk, 'lade_preisliste', kaputt)
             else:
                 monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
-            r = lauf()
+            # Drei erfundene Konten passend zu den drei Claude-Abos gelten
+            # nur fuer diese Quelle, nie fuer die nachfolgende Limit-Antwort.
+            with monkeypatch.context() as konten_patch:
+                konten_patch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+                    'result': {'rateLimits': {}, 'claude': {'accounts': [
+                        {'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]}}}))
+                r = lauf()
             if maengel:
                 w = r['verhaeltnisse']['opencode-go']
                 gruende = ['Indiz auffällig 18.–20.12.', 'ohne Preis: opencode-go/x, opencode-go/y']
@@ -3547,6 +3557,38 @@ def test_e5b_bringt_verhaeltnis_und_gruende(e5b_seite):
               'Aufladungen unbekannt', '21.11.2026', '20.12.2026', '532,60 €', '27.134,41 €'):
         assert s in text
     assert r['verhaeltnisse']['Claude']['wert'] == pytest.approx(50.947, abs=.01)
+
+
+def test_w16_seitenfixture_kontenliste(e5b_quellen, e5b_limits, monkeypatch, request):
+    # Nachbar: test_e5b_bringt_tatsache_und_annahme; hier muessen Realkosten
+    # UND Limits in wiederholten Render-Laeufen ihre eigene CLI-Antwort behalten.
+    import cockpit_orca_limits as limits
+    antwort = limits._antwort
+    listen = []
+    def erfassen(roh):
+        listen.append(roh['result']['claude']['accounts'])
+        return antwort(roh)
+    monkeypatch.setattr(limits, '_antwort', erfassen)
+    lauf, _, _, _ = e5b_quellen
+    lauf()
+    lauf()  # Auch wiederholte Quelllaeufe bleiben an der Fixture-Grenze.
+    assert listen == [[{'id': 'fixture-konto'}]] * 2
+    render = request.getfixturevalue('e5b_seite')
+    _, limit_antwort, _, _ = e5b_limits
+    def kein_echtes_orca():
+        pytest.fail('Realkosten-Quelle darf das echte Orca nicht erreichen')
+    for _ in range(2):
+        # Die Limit-Fixture ersetzt diese Grenze selbst, bevor sie liest.
+        monkeypatch.setattr(limits, '_orca_weg', kein_echtes_orca)
+        listen.clear()
+        _, aus, limit_aus = render()
+        assert listen == [
+            [{'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}],
+            limit_antwort['result']['claude']['accounts']]
+        assert aus['annahme']['preis_eur'] is not None
+        assert 'ein viertes Konto' in aus['annahme']['text']
+        assert any(k['prozent'] == 21 for k in limit_aus['konten'])
+        assert any('Anmeldung abgelaufen' in k['text'] for k in limit_aus['konten'])
 
 
 def test_e5b_bringt_tatsache_und_annahme(e5b_seite):
@@ -7264,6 +7306,46 @@ def test_e6_langfuse_seiten_kein_feld_fehlt(e5b_seite, tmp_path):
     assert len(punkte) == 4 == len(merge.select('.detail-liste .dl-eintrag'))
     assert [float(b['data-breite']) for b in merge.select('.detail-liste [data-breite]')] == [p['wert'] for p in punkte]
     assert '11.12.2026' in _e6_zeilen(merge)
+
+
+def test_w16_eintrag_bleibt_offen(e5b_seite):
+    # Nachbar: test_e7_eintrag_bleibt_offen_wenn_sich_der_status_aendert
+    # in test_cockpit_detail_w14.py; neu: Kostenbetrag und Quellenstand wechseln.
+    e5b_seite()
+    e5b_seite.seite('ke_modelle')
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    assert browser, 'W16 verlangt den benannten Browser, kein Skip'
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(executable_path=browser, headless=True)
+        try:
+            page = br.new_page()
+            page.clock.install()
+            page.goto(e5b_seite.url + '/ke_modelle-detail')
+            page.wait_for_selector('.dl-bedienung:not([hidden])')
+            zeile = page.locator('.dl-rk details.dl-eintrag').filter(has_text='claude-opus-5-6').first
+            key = zeile.get_attribute('data-schluessel')
+            assert key, 'Kosten-Eintrag hat keinen festen Schluessel'
+            alter_wert = zeile.locator('.dl-wert').inner_text()
+            zeile.locator('summary').click()
+            assert zeile.get_attribute('open') is not None
+            def neu(liste, c, u):
+                for modelle in c['tage'].values():
+                    for w in modelle.values():
+                        w['usd'] *= 2
+            e5b_seite(vorbereiten=neu)
+            e5b_seite.seite('ke_modelle')
+            # Gleicher Echtweg/Test-Uhr wie W14, keine feste Schlafzeit.
+            page.evaluate('() => { window.__vor_neuladen = true; document.activeElement.blur(); }')
+            page.clock.fast_forward(5 * 60 * 1000 + 5000)  # cockpit.js NEULADEN_MS + W14-Abstand
+            page.wait_for_function('() => window.__vor_neuladen === undefined')
+            page.wait_for_selector('.dl-bedienung:not([hidden])')
+            offen = page.locator('.dl-rk details.dl-eintrag[open]')
+            assert offen.count() == 1
+            assert offen.get_attribute('data-schluessel') == key
+            assert offen.locator('.dl-wert').inner_text() != alter_wert
+        finally:
+            br.close()
 
 
 def test_e6_suche_und_reihenfolge(e5b_seite):

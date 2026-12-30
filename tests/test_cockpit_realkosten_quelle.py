@@ -21,6 +21,13 @@ import cockpit_realkosten as rk
 from test_cockpit_claude_verbrauch import lesen as orca, quelle, zeile, JETZT, TAG, OPUS
 from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beobachtung, MODELL, MIO
 
+@pytest.fixture(autouse=True)
+def _w16_keine_echten_konten(monkeypatch):
+    # Auch Quelltests ohne daten-Fixture duerfen die echte CLI nicht erreichen.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+        'result': {'rateLimits': {}, 'claude': {'accounts': [{'id': 'fixture-konto'}]}}}))
+
+
 __all__ = ['orca', 'welt']  # pytest-Fixture-Exports; keine unbenutzten Helfer-Importe.
 
 
@@ -292,7 +299,7 @@ def test_e4e_kurz_nach_mitternacht(daten, monkeypatch, zeit):
 # E4e RED: 0-Token-Zeilen verdecken nur unbepreisten Verbrauch als Null.
 # Naechster: test_e4d_teilsumme_mit_ohne_preis (positiver bekannter Preis).
 def test_e4e_null_token_verdeckt_keinen_preis(daten):
-    lauf, c, u, _ = daten
+    lauf, c, u, rows = daten
     for tage, name, anbieter in ((c['tage'], 'claude-neu', 'Claude'),
                                  (u['tage'], 'agy/neu', 'Agy')):
         for t in tage:
@@ -301,6 +308,11 @@ def test_e4e_null_token_verdeckt_keinen_preis(daten):
                                          'ohne_preis': 1, 'anbieter': anbieter}
         tage[JETZT.date() - TAG]['claude-null' if anbieter == 'Claude' else 'agy/null'] = {
             'usd': 0., 'tokens': 0, 'ohne_preis': 0, 'anbieter': anbieter}
+    # W16 Fund 2: Nulltage muessen auch im Indiz null sein. Dieser Test
+    # prueft fehlende Modellpreise, nicht widersprochene Orca-Nulltage.
+    for row in rows:
+        row['sum_totalTokens'] = (100 if row['time_dimension'].startswith(
+            (JETZT.date() - TAG).isoformat()) else 0)
     for h, anbieter, name in ((c['heute'], 'Claude', 'claude-neu'),
                               (u['heute'], 'Agy', 'agy/neu')):
         h['modelle'] = {name: {'usd': None, 'tokens': 100, 'ohne_preis': 1, 'anbieter': anbieter},
@@ -585,8 +597,356 @@ def test_e4c_token_alias(welt):
     assert aus['ohne_menge'] == 1
 
 
+def test_w16_fester_schluessel_ohne_betrag(daten, monkeypatch):
+    import cockpit_realkosten_quelle as q
+    lauf, c, _, _ = daten
+    a = lauf()
+    c['tage'][JETZT.date() - TAG][OPUS]['usd'] *= 2
+    c['stand'] = (JETZT - TAG / 2).isoformat()
+    b = lauf()
+    for ident in ('ke_woche', 'ke_modelle', 'rk_bringt'):
+        assert [e['schluessel'] for e in a['kacheln'][ident]['detail']['eintraege']] == [
+            e['schluessel'] for e in b['kacheln'][ident]['detail']['eintraege']]
+    p = a['preisliste']
+    x = dict(anbieter='Command Code', art='Aufladung', name='Aufladung',
+             betrag=25, ab='2026-12-01', bis=None)
+    p['posten'] = [x, dict(x)]
+    detail = q._detail_zahlt(p, a['kacheln']['rk_zahlt'])
+    keys = [e['schluessel'] for e in detail['eintraege'][-2:]]
+    assert len(set(keys)) == 2
+    x['betrag'] = 30
+    assert [e['schluessel'] for e in q._detail_zahlt(p, a['kacheln']['rk_zahlt'])['eintraege'][-2:]] == keys
+
+
+@pytest.mark.parametrize('hinweis', ['ältere Tage nicht abrufbar', 'heute nicht abrufbar',
+                                    'Ablage nicht schreibbar'])
+def test_w16_hinweis_trotz_lesbarer_quelle(daten, hinweis):
+    lauf, _, u, _ = daten
+    u['hinweis'] = hinweis
+    u['tage'][JETZT.date() - TAG][MODELL]['unbekannte_token_arten'] = {'neue_art': 1}
+    aus = lauf()
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        assert u['hinweis'] in (k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        assert 'Token-Art nicht eingerechnet: neue_art' in str(
+            k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        if 'detail' in k:
+            assert u['hinweis'] in k['detail']['hinweise']
+    del u['tage'][JETZT.date() - TAG]
+    assert 'ohne übrige Anbieter' in lauf()['kacheln']['ke_modelle']['kopf_zusatz']
+
+
+def test_w16_claude_unbekannter_weg(daten):
+    lauf, _, _, rows = daten
+    fremde = ['openrouter/anthropic/claude-x', 'us.anthropic.claude-x']
+    names = [*fremde, 'openai/claude-x', 'claude-x', 'anthropic/claude-x',
+             'unbekannt/claude-x', 'openrouter/anthropic/claude-null',
+             'openrouter/anthropic/claude fremder Text']
+    rows[:] = [dict(time_dimension=(JETZT.date() - TAG).isoformat() + 'T00:00:00Z',
+                    providedModelName=n, sum_totalTokens=0 if n.endswith('null') else 100)
+               for n in names]
+    aus = lauf()
+    assert aus['indiz']['unbekannte_wege'] == sorted([*fremde, 'unbekannt'])
+    assert 'claude fremder Text' not in str(aus['indiz'])
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        assert 'nicht eingerechnet' in str(k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        if 'detail' in k:
+            assert all(n in str(k['detail']['hinweise']) for n in fremde)
+    rows[:] = [r for r in rows if r['providedModelName'] not in [*fremde, 'openrouter/anthropic/claude fremder Text']]
+    assert lauf()['indiz']['unbekannte_wege'] == []
+    rows[:] = [{}] * 1000
+    aus = lauf()
+    assert aus['indiz']['unbekannte_wege'] == []
+    assert 'Claude-Wege nicht geprüft' in aus['kacheln']['ke_woche']['pille']
+
+
+@pytest.mark.parametrize('fall', ['heute', 'zehn_tage', 'zusaetzlich', 'keine',
+                                  'unlesbar', 'claude_heute'])
+def test_w16_hinweis_ganzes_fenster(daten, fall):
+    # Nachbarn: Hinweis/Claude-Weg pruefen bisher nur abgeschlossene Wochentage.
+    # RED: Verlust heute, ausserhalb der Woche und an Zusatztagen bleibt still.
+    lauf, c, u, rows = daten
+    arten = {'z_art': 1, 'a_art': 1}
+    if fall == 'heute':
+        u['heute']['modelle'][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'zehn_tage':
+        u['tage'][JETZT.date() - 10 * TAG][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'zusaetzlich':
+        tag = JETZT.date() - TAG
+        c['letzter_voller_tag'] = tag - TAG
+        u['zusaetzliche_tage'][tag] = u['tage'].pop(tag)
+        u['zusaetzliche_tage'][tag][MODELL]['unbekannte_token_arten'] = arten
+    elif fall == 'unlesbar':
+        u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
+    elif fall == 'claude_heute':
+        rows.append(dict(time_dimension=JETZT.date().isoformat() + 'T00:00:00Z',
+                         providedModelName='openrouter/anthropic/claude-x', sum_totalTokens=100))
+    aus = lauf()
+    token_hinweis = 'Token-Art nicht eingerechnet: a_art, z_art'
+    wege_hinweis = 'Claude über unbekannten Weg, nicht eingerechnet: openrouter/anthropic/claude-x'
+    hat_arten = fall in ('heute', 'zehn_tage', 'zusaetzlich')
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        pillen = k['pillen'] if ident == 'rk_bringt' else [k['pille']]
+        assert (token_hinweis in ' · '.join(pillen)) == hat_arten
+        assert (wege_hinweis in ' · '.join(pillen)) == (fall == 'claude_heute')
+        if 'detail' in k:
+            assert (token_hinweis in k['detail']['hinweise']) == hat_arten
+            assert (wege_hinweis in k['detail']['hinweise']) == (fall == 'claude_heute')
+    assert aus['uebrige']['unbekannte_token_arten'] == (['a_art', 'z_art'] if hat_arten else [])
+    assert aus['indiz']['unbekannte_wege'] == (
+        ['openrouter/anthropic/claude-x'] if fall == 'claude_heute' else [])
+    assert JETZT.date().isoformat() not in aus['indiz']['auffaellige_tage']
+    assert JETZT.date().isoformat() not in aus['indiz']['fehlende_orca_tage']
+
+
+def test_w16_indiz_utc_vortag_durch_heute_erklaert(daten):
+    # Beispiel 25; Nachbar: test_w16_indiz_utc_folgetag liefert den Folgetag schon an den Kern.
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - TAG
+    c['tage'][tag] = {}
+    c['heute']['modelle'][OPUS]['tokens'] = 100
+    aus = lauf()
+    assert tag.isoformat() not in aus['indiz']['auffaellige_tage']
+    assert tag.isoformat() not in aus['claude']['fehlende_tage']
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
+
+
+def test_w16_unlesbare_preisliste_mit_widerlegtem_nulltag(daten, monkeypatch):
+    # Auftrag Punkt 2: Nulltag-Nachbar hat eine lesbare Liste und prueft kein Schema.
+    import cockpit_erzeuger as ce
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - 3 * TAG
+    c['tage'][tag] = {}
+    c['tage'][tag + TAG][OPUS]['tokens'] = 99
+
+    def unlesbar():
+        raise rk.QuelleNichtLesbar('Preisliste nicht lesbar')
+
+    monkeypatch.setattr(rk, 'lade_preisliste', unlesbar)
+    aus = lauf()
+    assert not aus['preisliste']['lesbar']
+    assert tag.isoformat() in aus['indiz']['auffaellige_tage']
+    assert 'Orca zählt 0, Langfuse zeigt Nutzung' in str(aus['claude']['pillen'])
+    ce.schema_pruefen('realkosten', aus)
+    assert aus['annahme'] is None
+    assert aus['verhaeltnisse'] == {}
+
+
+def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
+    # Beispiel 25; Nachbar: test_beispiel06_realkosten_indiz sperrt nur andere Anbieter.
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - 3 * TAG
+    c['tage'][tag] = {}
+    c['tage'][tag + TAG][OPUS]['tokens'] = 99
+    aus = lauf()
+    grund = 'Orca zählt 0, Langfuse zeigt Nutzung'
+    assert tag.isoformat() in aus['claude']['fehlende_tage']
+    assert aus['verhaeltnisse']['Claude']['wert'] is None
+    assert grund in aus['verhaeltnisse']['Claude']['text']
+    assert tag.strftime('%d.%m.%Y') in aus['verhaeltnisse']['Claude']['text']
+    assert aus['woche']['claude_usd'] is None
+    assert grund in aus['woche']['claude_grund']
+    assert aus['annahme']['preis_eur'] is None
+    assert grund in aus['annahme']['text']
+    assert grund in str(aus['kacheln']['ke_woche']['detail'])
+    # Mit ausreichender Folgetagsmenge ist der UTC-Vortag dagegen erklaert.
+    c['tage'][tag + TAG][OPUS]['tokens'] = 100
+    erklaert = lauf()
+    assert tag.isoformat() not in erklaert['claude']['fehlende_tage']
+    assert erklaert['woche']['claude_usd'] is not None
+    assert erklaert['verhaeltnisse']['Claude']['wert'] is not None
+
+
+@pytest.mark.parametrize('scan_alter', [1, 3])
+def test_w16_preis_heute_nicht_fehlend(daten, monkeypatch, scan_alter):
+    # Beispiel 28; Nachbar: test_w16_konten_ohne_preis ohne neuen heutigen Preis bei N>M.
+    lauf, c, _, _ = daten
+    c['letzter_voller_tag'] = JETZT.date() - scan_alter * TAG
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Heute', betrag=20,
+                              ab=JETZT.date().isoformat(), bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
+    aus = lauf()
+    assert aus['preisliste']['kosten']['belastbar']
+    assert '2 Claude-Konten in Orca, 1 Preis' not in aus['kacheln']['rk_zahlt']['fehlt']
+    grund = 'neuer Preis gilt erst seit ' + JETZT.date().strftime('%d.%m.%Y')
+    assert grund in aus['verhaeltnisse']['Claude']['text']
+    assert aus['verhaeltnisse']['Claude']['wert'] is None
+    assert aus['annahme']['preis_eur'] is None
+    assert grund in aus['annahme']['text']
+    assert 'Preis fehlt' not in str(aus['verhaeltnisse']['Claude'])
+    assert aus['verhaeltnisse']['Claude']['bis'] == c['letzter_voller_tag'].isoformat()
+    # Heute bereits beendetes Abo darf nicht als heutiger Preis mitzaehlen.
+    liste['abos'][-1].update(ab=None, bis=(JETZT.date() - TAG).isoformat())
+    assert not lauf()['preisliste']['kosten']['belastbar']
+
+
+@pytest.mark.parametrize('preis_alter', [0, 1, 2, 3],
+                         ids=['heute', 'gestern', 'am-scanende', 'vor-scanende'])
+def test_w16_preisbeginn_nach_scanende(daten, monkeypatch, preis_alter):
+    # Auftrag Punkt 2; Nachbar: preis_heute_nicht_fehlend deckt nur ab == heute.
+    lauf, c, u, rows = daten
+    c['letzter_voller_tag'] = JETZT.date() - 2 * TAG
+    # Das verschobene 30-Tage-Fenster braucht auch seinen aelteren Anfangstag.
+    aeltester_tag = JETZT.date() - 31 * TAG
+    c['tage'][aeltester_tag] = deepcopy(c['tage'][JETZT.date() - 30 * TAG])
+    u['tage'][aeltester_tag] = deepcopy(u['tage'][JETZT.date() - 30 * TAG])
+    rows.append(dict(time_dimension=aeltester_tag.isoformat() + 'T00:00:00Z',
+                     providedModelName=OPUS, sum_totalTokens=100))
+    ab = JETZT.date() - preis_alter * TAG
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites Abo', betrag=20,
+                              ab=ab.isoformat(), bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
+    aus = lauf()
+    verhaeltnis = aus['verhaeltnisse']['Claude']
+    assert aus['preisliste']['kosten']['belastbar']
+    assert verhaeltnis['bis'] == c['letzter_voller_tag'].isoformat()
+    if ab > c['letzter_voller_tag']:
+        grund = 'neuer Preis gilt erst seit ' + ab.strftime('%d.%m.%Y')
+        assert verhaeltnis['wert'] is None
+        assert grund in verhaeltnis['text']
+        assert grund in verhaeltnis['gruende']
+        assert aus['annahme']['preis_eur'] is None
+        assert grund in aus['annahme']['text']
+        assert not any('2 Claude-Konten in Orca, 1 Preis' in p
+                       for p in verhaeltnis['pillen'])
+    else:
+        assert verhaeltnis['wert'] is not None
+        assert 'neuer Preis gilt erst seit' not in verhaeltnis['text']
+        assert 'neuer Preis gilt erst seit' not in aus['annahme']['text']
+
+
+def test_w16_bereichskopf_liest_kurze_pille():
+    # Beispiel 28; Nachbar: test_w16_kopf_pille_ohne_lange_hinweise prueft nur die Quelldaten.
+    # DOM ist die Systemgrenze; der echte JS-Konsument laeuft in Node, ohne Fenster.
+    import subprocess
+    import shutil
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / 'tools/cockpit/assets/cockpit.js').read_text(encoding='utf-8')
+    start = js.index('  function bereichKoepfe() {')
+    stop = js.index('  let detailMerken', start)
+    funktion = js[start:stop]
+    probe = '''
+const assert = require('node:assert/strict');
+const kurz = 'übrige Anbieter: Vollständigkeit nicht geprüft';
+const lang = kurz + ' · Token-Art nicht eingerechnet: a_art, z_art';
+const felder = Object.fromEntries(['.pill','.kz b','.kz span','.rk-wochenpille',
+  '.kz','.satz','.stand','.rk-bekannt'].map(k => [k, {
+  textContent:'', appendChild(){}, replaceChildren(){} }]));
+const pille = {textContent:lang, dataset:{kopfPille:kurz}};
+const woche = {dataset:{id:'ke_woche', zustand:'ok'}, classList:{contains:()=>false},
+  querySelector:s => s === '.rk-quellpille' ? pille :
+    s === '.ks-lf-text' ? {textContent:'100,00 $'} : null,
+  querySelectorAll:()=>[]};
+const kopf = {querySelector:s => felder[s]};
+const gruppe = {id:'g7', querySelectorAll:()=>[woche],
+  querySelector:s => s === 'summary' ? kopf : null};
+const d = {querySelectorAll:()=>[gruppe]};
+const lesetext = x => x;
+__FUNKTION__
+bereichKoepfe();
+assert.equal(felder['.rk-wochenpille'].textContent, kurz);
+assert.equal(pille.textContent, lang);
+'''.replace('__FUNKTION__', funktion)
+    node = shutil.which('node')
+    assert node, 'Node fuer den fensterlosen Test des JS-Konsumenten fehlt'
+    p = subprocess.run([node, '-e', probe], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=10)
+    assert p.returncode == 0, p.stderr
+    vorlage = (root / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+    assert 'data-kopf-pille=' in vorlage
+    assert '.JSON.String "daten.woche.pille"' in vorlage
+
+
+def test_w16_kopf_pille_ohne_lange_hinweise(daten):
+    # Beispiel 28; Nachbar: test_w16_hinweis_ganzes_fenster prueft nur die langen Hinweise.
+    lauf, _, u, rows = daten
+    kurz = lauf()['kacheln']['ke_woche']['pille']
+    u['hinweis'] = 'ältere Tage nicht abrufbar'
+    rows.append(dict(time_dimension=JETZT.date().isoformat() + 'T00:00:00Z',
+                     providedModelName='openrouter/anthropic/claude-x', sum_totalTokens=100))
+    aus = lauf()
+    k = aus['kacheln']['ke_woche']
+    assert aus['woche']['pille'] == kurz
+    assert u['hinweis'] in k['pille']
+    assert 'nicht eingerechnet' in k['pille']
+    assert u['hinweis'] in k['detail']['hinweise']
+
+
+def test_w16_konten_ohne_preis(daten, monkeypatch):
+    import cockpit_orca_limits as limits
+    lauf, _, _, _ = daten
+    for n in (5, 1, 0, None):
+        monkeypatch.setattr(limits, 'konten_zahl', lambda: n)
+        aus = lauf()
+        k = aus['kacheln']
+        if n == 5:
+            assert '5 Claude-Konten in Orca, 1 Preis in der Liste' in k['rk_zahlt']['fehlt']
+            assert 'Verhältnis zu hoch, falls das Konto bezahlt ist' in str(k['rk_bringt'])
+            assert aus['annahme']['preis_eur'] is None
+        elif n == 0:
+            assert aus['annahme']['gegenwert_eur'] is None
+        elif n is None:
+            assert 'Konten-Vergleich nicht möglich' in str(k['rk_bringt']['pillen'])
+            assert 'ein weiteres Konto' in aus['annahme']['text']
+        else:
+            assert 'ein zweites Konto' in aus['annahme']['text']
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites', betrag=20,
+                              ab=None, bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 5)
+    aus = lauf()
+    assert '5 Claude-Konten in Orca, 2 Preise in der Liste' in aus['kacheln']['rk_zahlt']['fehlt']
+    assert not aus['preisliste']['kosten']['belastbar']
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 1)
+    aus = lauf()
+    assert aus['annahme']['preis_eur'] is None  # N < M, auch dann keine Rechnung.
+    assert aus['annahme']['text'] == 'Keine Annahmerechnung: 1 Claude-Konto in Orca, 2 Preise in der Liste'
+    for i in range(2):
+        liste['abos'].append(dict(anbieter='Claude', bezeichnung=f'Weitere-{i}', betrag=20,
+                                  ab=None, bis=None))
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 4)
+    assert 'ein fünftes Konto' in lauf()['annahme']['text']
+    # Ein erst heute beginnendes Abo zaehlt am gemeinsamen Stichtag bis nicht.
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Heute', betrag=20,
+                              ab=JETZT.date().isoformat(), bis=None))
+    assert 'ein fünftes Konto' in lauf()['annahme']['text']
+
+
+@pytest.mark.parametrize('konten, preise, text', [
+    (1, 0, '1 Claude-Konto in Orca, 0 Preise in der Liste'),
+    (2, 1, '2 Claude-Konten in Orca, 1 Preis in der Liste'),
+    (1, 2, '1 Claude-Konto in Orca, 2 Preise in der Liste'),
+])
+def test_w16_konten_grammatik(daten, monkeypatch, konten, preise, text):
+    # Nachbar: test_w16_konten_ohne_preis; hier Einzahl in allen drei Anzeigen.
+    lauf, _, _, _ = daten
+    liste = rk.lade_preisliste()
+    andere = [a for a in liste['abos'] if a['anbieter'] != 'Claude']
+    claude = next(a for a in liste['abos'] if a['anbieter'] == 'Claude')
+    liste['abos'] = andere + [dict(claude, bezeichnung=f'Abo-{i}') for i in range(preise)]
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: konten)
+    aus = lauf()
+    assert aus['annahme']['text'] == 'Keine Annahmerechnung: ' + text
+    if konten > preise:
+        assert text in aus['kacheln']['rk_zahlt']['fehlt']
+        assert text + ' · Verhältnis zu hoch, falls das Konto bezahlt ist' in str(
+            aus['kacheln']['rk_bringt'])
+
+
 @pytest.fixture
 def daten(tmp_path, monkeypatch):
+    # Die Fixture wird vom Seitentest importiert; dessen Modul erbt autouse nicht.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+        'result': {'rateLimits': {}, 'claude': {'accounts': [{'id': 'fixture-konto'}]}}}))
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
     import langfuse_modelle as lm
     for name in lm.UMGEBUNG:

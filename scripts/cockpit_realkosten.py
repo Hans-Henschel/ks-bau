@@ -55,7 +55,6 @@ WOCHE = timedelta(days=7)  # W13 Kennzahl 2: Fenster 10.080 Minuten.
 RESET_TOLERANZ = timedelta(hours=1)  # Router cr-ab1f-2/3/4: Nachbarabstand strikt darunter.
 KURS_FORMAT = ".4f"  # Auftrag cr-ab1f-6: gespeicherter Kurs mit vier Nachkommastellen.
 KEHRWERT_ZAEHLER = 1  # Einheitenumrechnung EUR je USD -> USD je EUR.
-DREI_KONTEN = 3  # Kennzahl 4: dann heisst das weitere Konto viertes Konto.
 GELD_FORMAT = ",.2f"  # Textvertrag: deutsch, sonst zwei Nachkommastellen.
 GANZ_FORMAT = ",.0f"  # Textvertrag: ganze Betraege/gerundete Summen ohne Cent.
 VERHAELTNIS_FORMAT = ".1f"  # Textvertrag: eine Nachkommastelle.
@@ -306,7 +305,13 @@ def indiz(langfuse_tokens, orca_tokens, fenster):
             fehlend.append(tag)
         else:
             lf = langfuse_tokens[tag] if tag in langfuse_tokens else NULL
-            if lf < INDIZ_SCHWELLE * orca_tokens[tag]:
+            # Langfuse zaehlt UTC-Tage, Orca Ortszeit: Nutzung kurz nach
+            # Mitternacht kann bei Langfuse noch auf dem Vortag liegen.
+            # Ein Nulltag ist erst auffaellig, wenn der Folgetag die Menge
+            # nicht erklaert; ein fehlender Folgetagswert erklaert nichts.
+            folgetag = orca_tokens.get(tag + VORTAG, NULL)
+            if (lf < INDIZ_SCHWELLE * orca_tokens[tag]
+                    or (orca_tokens[tag] == NULL and lf > folgetag)):
                 auffaellig.append(tag)
         tag += VORTAG
     return auffaellig, fehlend
@@ -453,8 +458,20 @@ def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
             "preis_eur": preis_eur, "gegenwert_eur": gegenwert_eur, "text": text}
 
 
-def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
+def konten_preise_text(konten, preise):
+    """Gemeinsamer Vergleichssatz fuer Zahlt, Bringt und Annahme."""
+    konto_wort = 'Claude-Konto' if konten == 1 else 'Claude-Konten'
+    preis_wort = 'Preis' if preise == 1 else 'Preise'
+    return f'{konten} {konto_wort} in Orca, {preise} {preis_wort} in der Liste'
+
+
+def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster, konten_zahl=None):
     """Annahme gleicher Nutzung, keine Bedarfsprognose und kein Versprechen."""
+    stichtag = fenster[LETZTER_INDEX]
+    preise = len(_aktive_eintraege(liste, 'Claude', (stichtag, stichtag)))
+    if konten_zahl is not None and konten_zahl != preise:
+        return {'gegenwert_eur': None, 'preis_eur': None,
+                'text': 'Keine Annahmerechnung: ' + konten_preise_text(konten_zahl, preise)}
     if claude_verhaeltnis["wert"] is None:
         return None
     aktive = _aktive_eintraege(liste, "Claude", fenster)
@@ -467,7 +484,13 @@ def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
         return None
     gegenwert = claude_verhaeltnis["gegenwert_eur"] / konto_tage * FENSTER_TAGE
     preis = math.fsum(letzte_tarife.values()) / anzahl * FENSTER_TAGE / MONAT_TAGE
-    konto = "ein viertes Konto" if anzahl == DREI_KONTEN else "ein weiteres Konto"
+    ordnung = {1: 'erstes', 2: 'zweites', 3: 'drittes', 4: 'viertes', 5: 'fünftes',
+               6: 'sechstes', 7: 'siebtes', 8: 'achtes', 9: 'neuntes', 10: 'zehntes',
+               11: 'elftes', 12: 'zwölftes'}
+    naechstes = None if konten_zahl is None else konten_zahl + 1
+    konto = ('ein weiteres Konto' if naechstes is None else
+             'ein ' + ordnung[naechstes] + ' Konto' if naechstes in ordnung else
+             f'das {naechstes}. Konto')
     text = ("Nutzt Du " + konto + " so voll wie ein Durchschnitts-Konto, sind es rund "
             + _deutsch(gegenwert, GANZ_FORMAT) + " € Gegenwert je 30 Tage")
     return {"gegenwert_eur": gegenwert, "preis_eur": preis, "text": text}
@@ -721,29 +744,39 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def main(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[PROGRAMM_ARGUMENTE:]
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None):
+    """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
+
+    Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
+    das Fenster sie zeigt, ohne die bestehende CLI-Ausgabe zu veraendern.
+    verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
+    entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
+
+    erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
+    erfolgt im Aenderungs-Callback, also unter dem Ablage-Schloss.
+    """
     if argv == ["zeigen"]:
         try:
             daten = lade_preisliste()
         except QuelleNichtLesbar as exc:
-            _klartext(str(exc), sys.stderr)
-            return ABWEISUNG
+            return ABWEISUNG, [], [str(exc)]
         # Nur Zeit und Eingabe, keine zurueckgenommenen Daten aus vorher-Snapshots.
         ausgabe = {feld: daten[feld] for feld in DATENFELDER}
         ausgabe["journal"] = [{"zeit": z["zeit"], "eingabe": z["eingabe"]}
                               for z in daten["journal"]]
-        print(json.dumps(ausgabe, ensure_ascii=True, indent=JSON_EINRUECKUNG))
-        return ERFOLG
+        return ERFOLG, [json.dumps(ausgabe, ensure_ascii=True, indent=JSON_EINRUECKUNG)], []
     meldungen = []
     abweisung = []
     aenderungszeilen = []
+    verworfene_daten = []
 
     def aenderung(roh):
         try:
             daten = _aus_ablage(roh, meldungen)
             vorher_abos = deepcopy(daten["abos"])
+            if argv == ['zurueck'] and erwartete_zeit is not None:
+                if not daten['journal'] or daten['journal'][-1]['zeit'] != erwartete_zeit:
+                    raise EingabeAbgewiesen('Die letzte Eingabe hat sich geaendert. Bitte zuerst die neue letzte Eingabe ansehen.')
             _anwenden(daten, argv)
             if argv and argv[ERSTER_INDEX] in {"abo", "ende"}:
                 for abo in daten["abos"]:
@@ -755,6 +788,7 @@ def main(argv: list[str] | None = None) -> int:
                                        for feld in ("anbieter", "bezeichnung", "ab"))
                                    for alt in daten["abos"]):
                             aenderungszeilen.append(_abo_zeile("Verworfen", abo))
+                            verworfene_daten.append(deepcopy(abo))
             if argv and argv[ERSTER_INDEX] == "kurs":
                 kurs = daten["kurs"]
                 aenderungszeilen.append(
@@ -765,15 +799,26 @@ def main(argv: list[str] | None = None) -> int:
             return None
 
     geschrieben = ablage_zustand.aendere(ABLAGE_NAME, aenderung, meldungen.append)
+    if ablage_meldungen is not None:
+        ablage_meldungen.extend(meldungen)
     if abweisung:
-        _klartext(abweisung.pop(), sys.stderr)
-        return ABWEISUNG
+        return ABWEISUNG, [], [abweisung.pop()]
     if not geschrieben:
-        _klartext("Nicht geschrieben: " + "; ".join(meldungen), sys.stderr)
-        return NICHT_GESCHRIEBEN
-    for zeile in aenderungszeilen:
+        return NICHT_GESCHRIEBEN, [], ['Nicht geschrieben: ' + '; '.join(meldungen)]
+    if verworfene_abos is not None:
+        verworfene_abos.extend(verworfene_daten)
+    return ERFOLG, aenderungszeilen, []
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[PROGRAMM_ARGUMENTE:]
+    code, ausgabe, fehler = ausfuehren(argv)
+    for zeile in ausgabe:
         _klartext(zeile, sys.stdout)
-    return ERFOLG
+    for zeile in fehler:
+        _klartext(zeile, sys.stderr)
+    return code
 
 
 if __name__ == "__main__":
