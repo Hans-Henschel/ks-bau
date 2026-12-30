@@ -16,7 +16,7 @@ Kommandos, Inhaltssucher, Ordner-Baum-Lauf, `evaluate`/`reads_secret`). Mit dem 
 
 Der Modul-IMPORT KANN werfen (deny_policy.json fehlt/korrupt, W-NEU-PERM-PROJ) - das ist
 gewollt (sichtbarer Bruch statt lautlos falscher Muster) und wird von den Verbrauchern
-behandelt (ks_gate.py fail-open mit Warnung, pi_gate_adapter.py fail-closed). Gleiches gilt fuer
+behandelt (ks_gate.py fail-closed bei nicht geloeschten Pfaden, pi_gate_adapter.py fail-closed). Gleiches gilt fuer
 eine fehlende/leere Ressource `schluessel-orte` (RuntimeError beim Laden). Auch
 `checks/git_stash.py` importiert dieses Modul: ein Ladefehler laesst `stash_block.py` in den
 fail-open-Zweig fallen (sichtbare Warnung auf stderr, Stash-Riegel AUS bis behoben).
@@ -53,7 +53,7 @@ def _load_secret_patterns():
     Kein Hand-Spiegel mehr: diese Datei, .claude/settings.json und opencode.json
     werden alle aus derselben Quelle gespeist (siehe scripts/generate_deny_policy.py).
     Laedt beim Modul-Import; ein Fehler hier propagiert normal -- die Fehler-
-    Behandlung (ks_gate: fail-open mit Warnung; pi-Adapter: fail-closed) liegt bei den
+    Behandlung (ks_gate: fail-closed bei nicht geloeschten Pfaden; pi-Adapter: fail-closed) liegt bei den
     Verbrauchern (sonst wuerde ein kaputtes deny_policy.json leise den ganzen Schutz
     abschalten, statt sichtbar zu brechen)."""
     data = json.loads(_POLICY_PATH.read_text(encoding="utf-8"))

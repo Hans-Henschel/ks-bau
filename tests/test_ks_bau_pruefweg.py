@@ -30,6 +30,40 @@ PYTEST = re.compile(r"(?<![\w.-])(?:pytest|py\.test)(?:\.exe)?(?![\w.-])")
 EIGEN_WENN = 'if [ "$KS_RECHNER" != "github-hosted" ]; then'
 
 
+def test_ks_gate_schritt_uebersetzt_nur_budget_ausfall(tmp_path):
+    schritt, = [s for s in yaml.safe_load(_echter_stand()[PRUEFUNG])["jobs"]["ks-gate"]["steps"]
+                if s.get("name") == "PR-Diff als STAGED simulieren + ks_gate.py aufrufen"]
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    assert shell, "PowerShell fuer echten Workflow-Schritt erforderlich"
+    # H6/V1: echte Huelle ohne main(); 30 s nur Haengerschutz, Git/Python als Systemgrenzen.
+    for code, git_fehler in [(c, "") for c in (0, 1, 2, 3, 4, 10)] + [
+            (0, "origin"), (0, "merge"), (0, "reset")]:
+        summary = tmp_path / (str(code) + git_fehler + ".md")
+        output = tmp_path / "output.txt"
+        treiber = (
+            f"$env:GITHUB_STEP_SUMMARY = '{summary.as_posix()}'\n"
+            f"$env:GITHUB_OUTPUT = '{output.as_posix()}'\n"
+            "function git {\n"
+            "  $global:LASTEXITCODE = 0\n"
+            f"  if (($args[0] -eq 'rev-parse' -and '{git_fehler}' -eq 'origin') -or "
+            f"($args[0] -eq 'merge-base' -and '{git_fehler}' -eq 'merge') -or "
+            f"($args[0] -eq 'reset' -and '{git_fehler}' -eq 'reset')) {{ $global:LASTEXITCODE = 1; return }}\n"
+            "  if ($args[0] -eq 'merge-base') { 'BASE' }\n}\n"
+            f"function Invoke-Probe {{ 'SECRET_LIEF'; $global:LASTEXITCODE = {code} }}\n"
+            "$env:KS_PY = 'Invoke-Probe'\n" + schritt["run"]
+        )
+        lauf = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", treiber],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        assert lauf.returncode == (1 if git_fehler in ("merge", "reset") else 0 if code == 3 else code)
+        if code == 3 or git_fehler == "origin":
+            assert "::warning::" in lauf.stdout and "SECRET_LIEF" in lauf.stdout
+            assert "haelt nicht an" in summary.read_text(encoding="utf-8")
+        elif git_fehler in ("merge", "reset"):
+            assert "SECRET_LIEF" not in lauf.stdout
+        else:
+            assert "::warning::" not in lauf.stdout
+
+
 def _befehle(job: dict) -> list[str]:
     """Shell-Zeilen aller run-Schritte ohne Kommentare, Fortsetzungen zusammengezogen."""
     zeilen = []
@@ -844,7 +878,7 @@ PRUEFWEG_DATEIEN = [
     r"-files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|"
     r"requirements-ci-hosted\.txt|"
     r"scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$",
-    r"-files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_testliste_vergleich|papier_check|"
+    r"-files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_meldung|ci_testliste_vergleich|papier_check|"
     r"docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|"
     r"generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$",
 ]

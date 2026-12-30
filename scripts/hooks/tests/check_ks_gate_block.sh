@@ -3,7 +3,7 @@
 # Seit W-SPERRABRISS-E3B1 nur noch Secret-Datei-Schutz (Persona-Teil entfernt).
 # Teil 1: echte Git-e2e-Faelle (staged -> ks_gate im Temp-Repo -> Exit-Code), inkl. D (Loeschung);
 #         dazu die Ersatzfaelle: gestagte Loeschung/100-%-Kuerzung unter prompts/ blockt NICHT mehr.
-# Teil 2: deterministische Policy-Map-Unit-Checks (Secret fail-open / Staging-Enumeration fail-closed)
+# Teil 2: deterministische Policy-Map-Unit-Checks (Secret und Staging-Enumeration fail-closed)
 #         OHNE Git, damit die Failure-Landkarte auch ohne git-Zufall beweisbar ist.
 # Ergebnis: EIN gruen/rot-Urteil (gt_summary). Wird von run_golden.sh mitgefuehrt.
 GT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -61,7 +61,7 @@ git -C "$TMP" add prompts/x.md >/dev/null 2>&1
 assert_rc 0 "neue header-lose prompts/x.md -> pass"
 reset_repo
 
-# --- SECRET-DATEI (fail-open bei Kern-Fehler, aber Treffer blockt) ---
+# --- SECRET-DATEI (Kern-Fehler und Treffer blocken) ---
 printf 'API_KEY=realvalue1234567890\n' > "$TMP/.env"
 git -C "$TMP" add -f .env >/dev/null 2>&1
 assert_rc 1 "Secret-Datei .env committen -> block"
@@ -97,13 +97,13 @@ sys.path.insert(0, os.environ["KSDIR"])
 import ks_gate
 fails = []
 
-# (d) Secret-Kern-Ladefehler -> fail-OPEN (warn, KEIN block)
+# W13-C1c E1, CF1: Secret-Kern-Ladefehler -> block (Ausfall, kein Fund)
 ks_gate._SECRET_ERR = Exception("sim-secret-down")
 ks_gate.staged_entries = lambda: [("A", None, ".env")]
 f = ks_gate.scan()
-if [x for x in f if x[0] == "block" and x[1] == "secret"] or \
-   not [x for x in f if x[0] == "warn" and x[1] == "secret"]:
-    fails.append("secret core-err nicht fail-open: %r" % f)
+if not [x for x in f if x[0] == "block" and x[1] == "secret" and "Pruefung ausgefallen" in x[3]] or \
+   [x for x in f if x[0] == "warn" and x[1] == "secret"]:
+    fails.append("secret core-err nicht fail-closed: %r" % f)
 ks_gate._SECRET_ERR = None
 
 # harmlose Nicht-Secret-Datei -> keine Funde
@@ -127,7 +127,7 @@ if fails:
 sys.exit(0)
 PYEOF
 if [ "$?" -eq 0 ]; then
-    echo "  OK  Policy-Map (secret fail-open / Staging-Enumeration fail-closed / harmlos leer)"
+    echo "  OK  Policy-Map (secret fail-closed / Staging-Enumeration fail-closed / harmlos leer)"
 else
     echo "  FEHLER Policy-Map-Unit-Checks"
     gt_FAIL=$((gt_FAIL + 1))

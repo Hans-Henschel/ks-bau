@@ -15,15 +15,69 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
 from checks import kern_budget  # noqa: E402
+from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
+
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Repos und die echte Haken-Huelle als Kindprozess",
+    zustaendig="ticket-6064")
 
 KS_GATE = ROOT / "scripts" / "ks_gate.py"
 GO = "Kern-Budget-Go: 2026-10-26 Hans: Anhebung freigegeben"
 
 
+def test_weiche_grenzen_melden_feste_obergrenze_haelt(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, 30000)
+    _stage_text(repo, _agents(30100) + "z" * 600 + "\n")
+    findings = _lokal(repo)
+    assert not _blocks(findings)
+    hinweise = [f for f in findings if f[0] == "hinweis"]
+    assert hinweise and "haelt nicht an" in hinweise[0][3]
+    assert "Sperrklinke" in hinweise[0][3] and "neue/verlaengerte" in hinweise[0][3]
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    r = _ci(repo)
+    assert r.returncode == 0 and "::warning::" in r.stdout + r.stderr
+    assert "haelt nicht an" in summary.read_text(encoding="utf-8")
+    _stage(repo, 33000)
+    findings = _lokal(repo)
+    assert _blocks(findings)
+    assert "Sperrklinke" not in _blocks(findings)[0][3]
+    assert _ci(repo).returncode == 1
+
+
+def test_commit_msg_ausfall_warnt_verstoss_haelt(tmp_path):
+    repo = _repo(tmp_path, 30000)
+    _stage(repo, 33000)
+    assert _hook(repo, "ohne Go\n").returncode == 1
+    ziel = repo / "scripts/hooks/checks/kern_budget.py"
+    # V1: Huelle ohne main(); Fremdprozess nur an der Interpreter-Grenze ersetzt.
+    # W13-C1c Runde 5: Hook und ausgefuehrter Kern duerfen verschiedene Staende haben.
+    for alt in (False, True):
+        for aus_head in (False, True):
+            for code in (0, 1, 2, 3, 10, 17):
+                marker = "" if alt else "# kern_budget_ausfall\n"
+                ziel.write_text(marker + "import sys\nsys.exit(%d)\n" % code, encoding="utf-8")
+                if aus_head:
+                    _git(repo, "add", "scripts/hooks/checks/kern_budget.py")
+                    _git(repo, "-c", "core.hooksPath=", "commit", "-q", "-m", "Budget-Fassung")
+                    ziel.unlink()  # Eigene, nur im Wegwerf-Repo angelegte Testdatei.
+                r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg"), "MSG"],
+                                   cwd=repo, capture_output=True, text=True,
+                                   stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+                block = code == 10 or (alt and code == 1)
+                assert r.returncode == int(block), (alt, aus_head, code, r.stderr)
+                assert ("Meldung statt Block" in r.stderr) is (code != 0 and not block)
+    r = subprocess.run(["sh", str(ROOT / "scripts/githooks/commit-msg")],
+                       cwd=repo, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+    assert r.returncode == 0 and "keine Nachrichten-Datei" in r.stderr
+
+
 def _git(repo, *args, check=True):
     r = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        **verborgen_kwargs())
     if check and r.returncode != 0:
         raise AssertionError("git %s: %s" % (args, r.stderr))
     return r.stdout.strip()
@@ -71,6 +125,17 @@ def _blocks(findings):
     return [f for f in findings if f[0] == "block"]
 
 
+def _keine_funde(findings):
+    # W13-C1c E3: Freigabe und unveraenderter Bestand bleiben frei von Hinweisen.
+    return not [f for f in findings if f[0] in ("block", "hinweis")]
+
+
+def _hinweise(findings):
+    # W13-C1c E3, C3/C5, Hans 2026-12-29: gleicher Fundtext, Hinweis statt Block.
+    assert not _blocks(findings), findings
+    return [f for f in findings if f[0] == "hinweis" and "haelt nicht an" in f[3]]
+
+
 def _lokal(repo, nachricht=None):
     findings, _hinweise = kern_budget.pruefe(repo, nachricht=nachricht)
     return findings
@@ -83,42 +148,42 @@ def _ci(repo, nachricht_bereich=None):
     if nachricht_bereich:
         args += ["--msg-bereich", nachricht_bereich]
     return subprocess.run(args, cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env)
+                          encoding="utf-8", errors="replace", env=env, **verborgen_kwargs())
 
 
 def test_beispiel_1_auf_der_grenze_eine_zeile_mehr_lehnt_ab_lokal_und_ci(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30100)  # eine Zeile (100 B) hinzu, nichts gekuerzt
-    blocks = _blocks(_lokal(repo))
-    assert len(blocks) == 1
-    text = blocks[0][3]
+    hinweise = _hinweise(_lokal(repo))
+    assert len(hinweise) == 1
+    text = hinweise[0][3]
     for muss in ("Ist:", "Grenze:", "Herkunfts-Commit:", "Ablage-Reihenfolge", "Auswege"):
         assert muss in text, muss
     r = _ci(repo)
-    assert r.returncode == 1
-    assert "Kern-Budget verletzt" in r.stderr
+    assert r.returncode == 0
+    assert "haelt nicht an" in r.stderr
 
 
 def test_beispiel_2_nach_kuerzung_300_byte_ohne_ausgleich_lehnt_ab(tmp_path):
     repo = _repo(tmp_path, 31000, 30500)  # Kuerzung um 500 B ist gelandet
     _stage(repo, 30800)                   # +300 B ohne Ausgleich
-    assert _blocks(_lokal(repo))
+    assert _hinweise(_lokal(repo))
     # Gegenprobe: gleicher Stand wie der Tiefststand (Ausgleich) geht durch.
     _stage(repo, 30500)
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def test_beispiel_3_ueber_grenze_nur_mit_go_dann_zaehlt_tiefststand_neu(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30500)  # > Grenze 30000, aber <= 32768 - 0
-    assert _blocks(_lokal(repo)), "ohne Go muss der Commit abgelehnt werden"
-    assert not _blocks(_lokal(repo, nachricht="x\n\n" + GO + "\n")), "mit Go muss er durchgehen"
+    assert _hinweise(_lokal(repo)), "ohne Go muss Wachstum sichtbar melden"
+    assert _keine_funde(_lokal(repo, nachricht="x\n\n" + GO + "\n")), "mit Go muss er durchgehen"
     # ab dort zaehlt der Tiefststand neu: der Go-Commit ist gelandet (Stand 30500)
     _commit_main(repo, 30500, "anheben\n\n" + GO)
     _stage(repo, 30600)
-    assert _blocks(_lokal(repo)), "nach dem Go gilt 30500 als neuer Tiefststand"
+    assert _hinweise(_lokal(repo)), "nach dem Go gilt 30500 als neuer Tiefststand"
     _stage(repo, 30500)
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def test_beispiel_4_ueber_32768_lehnt_auch_mit_go_ab_lokal_und_ci(tmp_path):
@@ -154,13 +219,14 @@ def test_beispiel_5_mit_go_aber_globale_datei_1000_byte_lehnt_lokal_ab(tmp_path,
     _git(repo, "reset", "-q", "--soft", basis)
     r = _ci(repo, "%s..%s" % (basis, kopf))
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
 
 
 def test_beispiel_6_globale_datei_fehlt_zaehlt_null_und_laeuft_ohne_fehler(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30000)
     findings, _ = kern_budget.pruefe(repo)
-    assert not _blocks(findings)
+    assert _keine_funde(findings)
     assert not [f for f in findings if "Fehler" in f[3] or "Traceback" in f[3]]
     assert kern_budget.global_groesse()[0] == 0
 
@@ -177,22 +243,23 @@ def _hook(repo, nachricht, monkeypatch_env=None):
     msg.write_text(nachricht, encoding="utf-8")
     return subprocess.run([sh, str(ROOT / "scripts/githooks/commit-msg"), str(msg)],
                           cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", **verborgen_kwargs())
 
 
 def test_hook_commit_msg_direktaufruf_mit_und_ohne_go(tmp_path):
     repo = _repo(tmp_path, 30000)
     _stage(repo, 30500)
     r = _hook(repo, "ohne Freigabe\n")
-    assert r.returncode == 1 and "Kern-Budget verletzt" in r.stderr
+    assert r.returncode == 0 and "haelt nicht an" in r.stderr and "Sperrklinke" in r.stderr
     r = _hook(repo, "mit Freigabe\n\n# Kommentarzeile\n" + GO + "\n")
     assert r.returncode == 0, r.stderr
+    assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
     # fehlerhafte Zeile (ohne Datum) hebt nichts an
     r = _hook(repo, "Kern-Budget-Go: bitte\n")
-    assert r.returncode == 1
+    assert r.returncode == 0 and "Sperrklinke" in r.stderr
     # auskommentierte Zeile (Git-Vorlage) zaehlt nicht
     r = _hook(repo, "# " + GO + "\n")
-    assert r.returncode == 1
+    assert r.returncode == 0 and "Sperrklinke" in r.stderr
 
 
 def test_hook_commit_msg_ohne_agents_md_im_commit_laeuft_still(tmp_path):
@@ -208,11 +275,13 @@ def test_audit_a_kaputte_freigabe_zeile_in_der_historie_setzt_nichts_zurueck(tmp
     repo = _repo(tmp_path, 30000, 29000)
     _commit_main(repo, 30500, "kaputt\n\nKern-Budget-Go: bitte")  # ohne Datum/Wortlaut
     _stage(repo, 30000)
-    assert _blocks(_lokal(repo)), "kaputte Zeile darf die Sperrklinke nicht neu ansetzen (29000)"
+    assert _hinweise(_lokal(repo)), "kaputte Zeile darf die Sperrklinke nicht neu ansetzen (29000)"
     # Gegenprobe: dieselbe Historie mit formgueltiger Zeile setzt neu an (30500)
     _commit_main(repo, 30600, "ok\n\n" + GO)
-    _stage(repo, 30600)
-    assert not _blocks(_lokal(repo))
+    # Nicht byte-gleich mit main: die Gegenprobe muss die historische Freigabe lesen,
+    # statt schon durch den reinen Nachzug entlastet zu werden (W13-C1c E3).
+    _stage(repo, 30599)
+    assert _keine_funde(_lokal(repo))
 
 
 def test_audit_b_vorhandene_ueberlange_zeile_ein_zweites_mal_wird_gezaehlt(tmp_path):
@@ -230,12 +299,12 @@ def test_audit_b_vorhandene_ueberlange_zeile_ein_zweites_mal_wird_gezaehlt(tmp_p
     # gleiche Groesse, gleiche Zeilenzahl: B-Zeile entfernt, A-Zeile ein zweites Mal eingefuegt
     (repo / "AGENTS.md").write_text(inhalt(lang_a, lang_a), encoding="utf-8", newline="")
     _git(repo, "add", "AGENTS.md")
-    blocks = _blocks(_lokal(repo))
-    assert blocks and "neue/verlaengerte Zeile" in blocks[0][3]
+    hinweise = _hinweise(_lokal(repo))
+    assert hinweise and "neue/verlaengerte Zeile" in hinweise[0][3]
     # Gegenprobe: unveraenderter Bestand bleibt erlaubt
     (repo / "AGENTS.md").write_text(inhalt(lang_a, lang_b), encoding="utf-8", newline="")
     _git(repo, "add", "AGENTS.md")
-    assert not _blocks(_lokal(repo))
+    assert _keine_funde(_lokal(repo))
 
 
 def _historie_beschaedigen(repo):
@@ -245,7 +314,7 @@ def _historie_beschaedigen(repo):
     os.chmod(obj, 0o600)
     obj.unlink()
     assert subprocess.run(["git", "-C", str(repo), "rev-list", "origin/main", "--", "AGENTS.md"],
-                          capture_output=True).returncode != 0
+                          capture_output=True, **verborgen_kwargs()).returncode != 0
 
 
 def test_audit_runde2_gemessener_verstoss_bleibt_bei_historienfehler(tmp_path):
@@ -272,18 +341,19 @@ def _stage_text(repo, text):
 
 
 def _ueberlang_block(findings):
-    return [f for f in _blocks(findings) if "Zeichen" in f[3] and "neue/verlaengerte" in f[3]]
+    # Name aus der alten Abnahme; W13-C1c E3 verlangt denselben Fund als Hinweis.
+    return [f for f in _hinweise(findings) if "Zeichen" in f[3] and "neue/verlaengerte" in f[3]]
 
 
 def test_audit_3b_500_zeichen_regel_bleibt_bei_historienfehler(tmp_path):
     """Bauplan H2: die 500-Zeichen-Regel haengt am Basis-Stand, nicht an der Sperrklinke.
-    Echter Historienfehler + neue Zeile > 500 Zeichen -> blockt; bestehende Ueberlaenge
+    Echter Historienfehler + neue Zeile > 500 Zeichen -> meldet; bestehende Ueberlaenge
     auf main bleibt erlaubt."""
     repo = _repo(tmp_path, 30000, 29900)
     _historie_beschaedigen(repo)
     _stage_text(repo, _agents(29000) + "z" * 600 + "\n")
     findings, _ = kern_budget.pruefe(repo)
-    assert _ueberlang_block(findings), "neue Zeile > 500 muss trotz Historienfehler blocken"
+    assert _ueberlang_block(findings), "neue Zeile > 500 muss trotz Historienfehler melden"
     assert [f for f in findings if f[0] == "warn" and "Historienabfrage" in f[3]]
     # Gegenprobe: dieselbe Ueberlaenge steht schon auf main -> kein Block durch sie.
     lang = _agents(29000) + "z" * 600 + "\n"
@@ -293,7 +363,7 @@ def test_audit_3b_500_zeichen_regel_bleibt_bei_historienfehler(tmp_path):
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _stage_text(repo, lang)
     findings, _ = kern_budget.pruefe(repo)
-    assert not _ueberlang_block(findings)
+    assert _keine_funde(findings)
 
 
 def test_audit_3b_500_zeichen_regel_ohne_marker_basis_und_mit_freigabe(tmp_path):

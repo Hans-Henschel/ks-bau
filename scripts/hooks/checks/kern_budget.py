@@ -24,7 +24,7 @@ SYS-KERNUMBAU-01 W5 (#493), Abschnitt "Pipeline-Werte"):
     schneidet es still ab -> der Waechter blockt vorher. Keine Freigabe-Zeile hebt sie.
   - 500 Zeichen je Zeile. Quelle: `tests/test_kernumbau_beispiele.py:56-66`
     (Hans-abgenommen W-KERNUMBAU-1). Konsequenz: eine NEUE oder VERLAENGERTE Zeile ueber
-    500 Zeichen blockt; bestehende Ueberlaengen (heute: keine) sind Teil des Tiefststands.
+    500 Zeichen meldet als Hinweis, haelt nicht an (W13-C1c E3, Hans 2026-12-29).
   - 400 Zeichen = reine MESSGROESSE der Sperrklinke (Anzahl Zeilen > 400), kein fester
     Einzelwert. Quelle: Wellen-Bauplan W5, Abschnitt "Sperrklinke (K1)".
   - Startpunkt der Sperrklinke = erster main-Stand, in dem AGENTS.md den Marker
@@ -56,9 +56,10 @@ Runde 3 fuegt wieder ein) darf keinen Tiefststand setzen, den main nie hatte. Im
 greift der Waechter ohnehin nur, wenn das Merge-Ergebnis AGENTS.md gegenueber HEAD aendert
 (Vorfilter `diff --cached` in main() bzw. ks_gate).
 
-Fehler-Doktrin (der Bauplan macht fuer Infrastruktur-Luecken keine Vorgabe): fehlende
-main-Referenz, unlesbarer Index-Stand oder gescheiterte git-Abfragen melden laut (warn)
-und blocken NICHT; nur ein gemessener Budget-Verstoss blockt. Geprueft wird ausschliesslich
+W13-C1c: Sperrklinke und Zeilenlaenge melden als hinweis, haelt nicht an. Nur feste
+Obergrenze und lokale Kette blocken. Ausfaelle (Basis, Historie, Index) melden als warn
+mit kind kern_budget_ausfall; Direktaufruf: 3 bei Ausfall, 10 bei hartem Verstoss
+(Vorrang), sonst 0. Die Huelle unterscheidet damit harte Funde von Python-Absturz (1). Geprueft wird ausschliesslich
 der Index-Stand (das, was der Commit enthaelt), nicht der Arbeitsbaum.
 """
 import os
@@ -70,7 +71,7 @@ import sys
 # --- Schwellen (Wert + Quelle siehe Modul-Docstring; keine stillen Limits) ---
 OBERGRENZE_BYTE = 32768          # Codex-Doku project_doc_max_bytes (32 KiB)
 UEBERLANG_ZEICHEN = 400          # Messgroesse der Sperrklinke (Zeilen > 400)
-ZEILEN_MAX_ZEICHEN = 500         # harte Zeilenlaenge (W-KERNUMBAU-1, Beispiel 1)
+ZEILEN_MAX_ZEICHEN = 500         # Hinweis-Zeilenlaenge (W13-C1c E3, Hans 2026-12-29)
 FREIGABE_PRAEFIX = "Kern-Budget-Go:"   # Zeile, die die Sperrklinke neu ansetzt (E2 liest sie)
 START_MARKER = "KS-KERNEL:BEGIN"       # Beginn der NEUEN AGENTS.md (Umzug W-KERNUMBAU-4)
 DATEI = "AGENTS.md"
@@ -321,7 +322,7 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
     abzueglich der Groesse der globalen Codex-Datei). `ci`: None = aus $GITHUB_ACTIONS;
     in CI wird die globale Codex-Datei nicht geprueft (liegt nicht im Repo).
     Rueckgabe (findings, hinweise): findings in der ks_gate-Form
-    ((severity, kind, path, reason), severity in {'block','warn'}); hinweise sind
+    ((severity, kind, path, reason), severity in {'block','warn','hinweis'}); hinweise sind
     Vorab-Zeilen fuer den Aufrufer (z. B. der git-fetch-Stand der Basis).
     """
     findings = []
@@ -344,7 +345,7 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
     if blob is None:
         blob = _blob_im_index(repo, pfad)
     if blob is None:
-        findings.append(("warn", "kern_budget", pfad,
+        findings.append(("warn", "kern_budget_ausfall", pfad,
                          "%s liegt nicht im Index (Loeschung/Umbenennung?) -> "
                          "Budget-Pruefung uebersprungen." % pfad))
         return findings, hinweise
@@ -364,6 +365,8 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
     ist = messung(blob)
     verstoesse = []
     herkunft_zeilen = []
+    weiche_verstoesse = []
+    weiche_herkunft = []
 
     if ist["byte"] > OBERGRENZE_BYTE:
         verstoesse.append("feste Obergrenze %d B ueberschritten (Ist %d B; "
@@ -388,7 +391,7 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
     if ref is None:
         hinweise.append("Basis: keine main-Referenz gefunden (origin/main, main) -> "
                         "Sperrklinke nicht pruefbar.")
-        findings.append(("warn", "kern_budget", pfad,
+        findings.append(("warn", "kern_budget_ausfall", pfad,
                          "Sperrklinke nicht pruefbar: keine main-Referenz (origin/main, main) "
                          "-> nur die feste Obergrenze %d B wurde geprueft." % OBERGRENZE_BYTE))
         grenze = None
@@ -404,14 +407,14 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
             grenze = _grenze(repo, ref)
         except Exception as exc:  # noqa: BLE001
             grenze = None
-            findings.append(("warn", "kern_budget", pfad,
+            findings.append(("warn", "kern_budget_ausfall", pfad,
                              "Sperrklinke nicht pruefbar: Historienabfrage fehlgeschlagen (%s) "
                              "-> Vergleich mit dem Tiefststand entfaellt; feste Obergrenze %d B und Kette "
                              "gelten unabhaengig davon."
                              % (str(exc).replace("\n", " "), OBERGRENZE_BYTE)))
         basis_liste = None if basis_blob is None else messung(basis_blob)["zeilen_liste"]
         if grenze is None and not any("Historienabfrage" in f[3] for f in findings):
-            findings.append(("warn", "kern_budget", pfad,
+            findings.append(("warn", "kern_budget_ausfall", pfad,
                              "Sperrklinke ohne Basis-Stand: kein main-Stand von %s traegt den "
                              "Marker %s -> nur die feste Obergrenze %d B wurde geprueft."
                              % (pfad, START_MARKER, OBERGRENZE_BYTE)))
@@ -428,15 +431,15 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
                 break  # Freigabe-Zeile: Sperrklinke angehoben (Obergrenze/Kette oben bleiben)
             wert = grenze[key]["wert"]
             if ist[key] > wert:
-                verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
-                                  % (name, ist[key], wert))
-                herkunft_zeilen.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
+                weiche_verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
+                                         % (name, ist[key], wert))
+                weiche_herkunft.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
 
     # Unabhaengig von der Sperrklinke: wo ein Basis-Stand lesbar ist, gilt die Regel immer
     # (auch bei Historienfehler, ohne Marker im Basis-Stand, mit Freigabe-Zeile). Ohne lesbaren
     # Basis-Stand ist der Bestand unbekannt: laute Warnung statt stillem Entfallen/Fehl-Block.
     if basis_liste is None:
-        findings.append(("warn", "kern_budget", pfad,
+        findings.append(("warn", "kern_budget_ausfall", pfad,
                          "500-Zeichen-Regel nicht pruefbar: kein Basis-Stand von %s lesbar "
                          "(Bestand unbekannt) -> neue/verlaengerte Zeilen > %d Zeichen wurden "
                          "NICHT geprueft." % (pfad, ZEILEN_MAX_ZEICHEN)))
@@ -457,10 +460,15 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
                                 for nr, ln in neu_ueberlang[:5])
             if len(neu_ueberlang) > 5:
                 stellen += ", ..."
-            verstoesse.append("neue/verlaengerte Zeile(n) > %d Zeichen: %s"
-                              % (ZEILEN_MAX_ZEICHEN, stellen))
-            herkunft_zeilen.append("Zeilenlaenge: W-KERNUMBAU-1 (Abnahme Beispiel 1)")
+            weiche_verstoesse.append("neue/verlaengerte Zeile(n) > %d Zeichen: %s"
+                                     % (ZEILEN_MAX_ZEICHEN, stellen))
+            weiche_herkunft.append("Zeilenlaenge: W13-C1c E3, C5, Hans 2026-12-29")
 
+    if weiche_verstoesse:
+        meldung = _meldung_block(ist, " | ".join(weiche_herkunft), weiche_verstoesse)
+        meldung = meldung.replace("Kern-Budget verletzt -> Commit blockiert.",
+                                 "Kern-Budget Hinweis -> haelt nicht an.")
+        findings.append(("hinweis", "kern_budget", pfad, meldung))
     if verstoesse:
         findings.append(("block", "kern_budget", pfad,
                          _meldung_block(ist, " | ".join(herkunft_zeilen), verstoesse, zusatz)))
@@ -486,7 +494,10 @@ def main(argv=None):
             return 2
         nachricht_datei = argv[i + 1]
     r = _git(".", ["rev-parse", "--show-toplevel"])
-    repo = r.stdout.strip() if r.returncode == 0 else "."
+    if r.returncode != 0 or not r.stdout.strip():
+        sys.stderr.write("kern_budget WARN: Repo-Wurzel nicht ermittelbar; haelt nicht an.\n")
+        return 3
+    repo = r.stdout.strip()
     if nachricht_datei:
         # commit-msg-Hook: Nachricht lesen (Freigabe-Zeile); nur pruefen, wenn der Commit
         # AGENTS.md beruehrt (sonst kein git-log-Aufwand, kein Laerm).
@@ -537,12 +548,12 @@ def main(argv=None):
     for h in hinweise:
         sys.stderr.write("kern_budget INFO: %s\n" % h)
     blocks = [f for f in findings if f[0] == "block"]
-    warns = [f for f in findings if f[0] == "warn"]
+    warns = [f for f in findings if f[0] in ("warn", "hinweis")]
     for _, _, path, reason in warns:
         sys.stderr.write("kern_budget WARN %s: %s\n" % (path, reason))
     for _, _, _, reason in blocks:
         sys.stderr.write("%s\n" % reason)
-    return 1 if blocks else 0
+    return 10 if blocks else 3 if any(f[1] == "kern_budget_ausfall" for f in findings) else 0
 
 
 if __name__ == "__main__":

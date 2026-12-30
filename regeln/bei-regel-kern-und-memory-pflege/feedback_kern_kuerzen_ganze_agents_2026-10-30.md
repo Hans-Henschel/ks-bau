@@ -11,7 +11,7 @@ maschinell geprüft: ""
 
 # Kern kürzen über die ganze AGENTS.md
 
-**Why:** Der Kern-Budget-Wächter (`scripts/hooks/checks/kern_budget.py`) blockt Wachstum der AGENTS.md. Hans will kein Budget-Go, sondern einen schlankeren Kern.
+**Why:** Der Kern-Budget-Wächter (`scripts/hooks/checks/kern_budget.py`) meldet Wachstum und Zeilenlänge der AGENTS.md ohne Halt (W13-C1c, Hans 2026-12-29); nur die feste Obergrenze von 32 768 Byte und die lokale Kette mit der globalen Codex-Datei blockieren. Ausfälle melden nur. Hans will kein Budget-Go, sondern einen schlankeren Kern.
 
 **How to apply:** Reißt eine Kern-Änderung das Budget, sucht das Set den Ausgleich über die ganze AGENTS.md, nicht nur in der Nähe der Änderung: Doppelungen, tote Bezüge (z. B. abgeschaltete Werkzeuge), Detail, für das schon ein Zeiger auf ein Detail-Doc steht. Jede Kürzung steht im Entwurf einzeln mit Grund und Beleg. Die Kern-Änderung bleibt Halt 4 (Entwurf zuerst; Hans-Go bei h4 `an` oder wo die Tafel nicht gilt, sonst Protokoll-Zeile); Löschungs-Tor und >50-%-Cut-Regel bleiben unberührt.
 

@@ -119,6 +119,7 @@ repos:
         name: Secret-Datei-Schutz und Kern-Budget (scripts/ks_gate.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py secret
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -176,6 +177,7 @@ repos:
         name: Integritaet (integrity_check.py --check)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py integritaet
+        verbose: true
         pass_filenames: false
         always_run: true
         stages: [manual]
@@ -230,6 +232,7 @@ repos:
         name: Kern-Test bei geaenderter AGENTS.md (tests/test_kernumbau_beispiele.py)
         language: system
         entry: python -X utf8 scripts/vortest_hook.py kerntest
+        verbose: true
         files: ^AGENTS\.md$
         pass_filenames: false
         stages: [manual]

@@ -6,6 +6,8 @@ Die Tests pruefen den Kern NACH dem Umbau; vor dem Einspielen sind sie rot.
 """
 import re
 import subprocess
+import warnings
+from scripts.ci_meldung import ausfall_warnung
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,24 @@ def _dateien(basis, ausgenommen=()):
 
 # --- Beispiel 1 -------------------------------------------------------------
 
+def test_beispiel_1_weiche_grenzen_melden_obergrenze_haelt(tmp_path, monkeypatch):
+    import sys
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    kern = tmp_path / "AGENTS.md"
+    kern.write_text(("z" * 501 + "\n") * 4, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "KERN", kern)
+    with pytest.warns(UserWarning) as meldungen:
+        test_beispiel_1_groesse_und_zeilen()
+    assert meldungen
+    assert all(any(zeile.startswith("::warning::") for zeile in str(m.message).splitlines())
+               for m in meldungen)
+    assert "500" in summary.read_text(encoding="utf-8")
+    kern.write_text(("z" * 399 + "\n") * 101, encoding="utf-8")
+    with pytest.raises(AssertionError, match="40 000"):
+        test_beispiel_1_groesse_und_zeilen()
+
+
 def test_beispiel_1_groesse_und_zeilen():
     """Beispiel 1: "keine Zeile ueber 500 Zeichen, hoechstens 3 Zeilen ueber
     400 (heute 20), Datei <= 40 000 Byte (heute 37 970)." — gemessen mit
@@ -65,8 +85,15 @@ def test_beispiel_1_groesse_und_zeilen():
     ueber_500 = [(nr, len(z)) for nr, z in enumerate(zeilen, 1) if len(z) > 500]
     ueber_400 = [(nr, len(z)) for nr, z in enumerate(zeilen, 1) if len(z) > 400]
     groesse = KERN.stat().st_size
-    assert ueber_500 == [], f"Zeilen ueber 500 Zeichen: {ueber_500}"
-    assert len(ueber_400) <= 3, f"{len(ueber_400)} Zeilen ueber 400: {ueber_400}"
+    # W13-C1c E3, C5, Hans 2026-12-29: Zeilenlaenge meldet; Groessengrenze bleibt hart.
+    if ueber_500:
+        text = f"Zeilen ueber 500 Zeichen: {ueber_500}; haelt nicht an"
+        meldung = ausfall_warnung(text, annotation=False)
+        warnings.warn(text + "\n" + meldung, stacklevel=1)
+    if len(ueber_400) > 3:
+        text = f"{len(ueber_400)} Zeilen ueber 400: {ueber_400}; haelt nicht an"
+        meldung = ausfall_warnung(text, annotation=False)
+        warnings.warn(text + "\n" + meldung, stacklevel=1)
     assert groesse <= 40_000, f"Datei {groesse} Byte > 40 000"
 
 
