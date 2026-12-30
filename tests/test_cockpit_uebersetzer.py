@@ -385,6 +385,21 @@ def test_freigabe_datei(welt, sorte, fall):
     assert welt.kurz.freigegeben(sorte) is (fall == "vollstaendig")
 
 
+@pytest.mark.parametrize("eintraege,fehler,frei", [
+    (10, 0, True), (9, 0, False), (29, 1, False), (30, 1, True),
+    (30, 2, False), (59, 2, False), (60, 2, True), (30, -1, False),
+    (30, True, False), (30, False, False), (-1, 0, False),
+    (True, 0, False), (False, 0, False)])
+def test_freigabe_fehlerquote(welt, eintraege, fehler, frei):
+    # Hans-Entscheid 2026-12-30, #5209 Kommentar 8208991250: hoechstens 1/30.
+    # Nachbar test_freigabe_datei prueft 10/0 und 10/1, nicht die Quotengrenzen.
+    beleg = welt.freigabe.parent / "beleg.json"
+    beleg.write_text("{}", encoding="utf-8")
+    welt.freigabe.write_text(json.dumps({"handgriff": freigabe_eintrag(
+        beleg, eintraege=eintraege, fehler=fehler)}), encoding="utf-8")
+    assert welt.kurz.freigegeben("handgriff") is frei
+
+
 def test_freigabe_datei_im_repo(tmp_path, monkeypatch):
     kurz = kurz_modul()
     pfad = ROOT / "config/uebersetzer_freigabe.json"
