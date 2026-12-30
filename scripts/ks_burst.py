@@ -98,8 +98,9 @@ def main_stand(io):
         raise BurstFehler(
             "Papierspur aktiv (scopes: in main:.mergify.yml, #6072): Der Code-Platz ist ueber die "
             "Kapazitaet begrenzt, Burst wirkt nicht. Falls ein Burst offen ist, von Hand: "
-            "offene ks-burst/an-...-Antraege schliessen; KS_TEST_WEG auf den Wert aus "
-            "KS_TEST_WEG_VORHER setzen (sonst lokal); KS_BURST_ORT auf auto setzen.")
+            "alle offenen ks-burst/-Antraege (an und aus) schliessen; KS_TEST_WEG auf den Wert aus "
+            "KS_TEST_WEG_VORHER setzen (sonst lokal); KS_BURST_ORT auf auto setzen. "
+            "max_parallel_checks bleibt mit scopes: so, wie es in main steht.")
     match = re.search(rf"(?m)^  max_parallel_checks: ({RUHE_N}|{BURST_N})$", text)
     if match is None or len(re.findall(r"(?m)^  max_parallel_checks:", text)) != 1:
         raise BurstFehler(f"main: genau ein max_parallel_checks {RUHE_N} oder {BURST_N} erwartet")

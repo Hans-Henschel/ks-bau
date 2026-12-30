@@ -67,6 +67,12 @@ PYTEST_ALTER = 90 * 60  # 90 min · P, Lauf K 54–71 min · ältere pytest igno
 # #6072: P gilt nur für lokale Läufe. Läuft ein GitHub-Runner-Job (Runner.Worker), ist nie ruhig,
 # gleich wie alt; Runner.Listener und RunnerService laufen dauerhaft und zählen nicht.
 RUNNER_JOB = 'runner.worker.exe'
+# 10 s · BAUCH · letzte Prozessabfrage so lange vor dem Aus. Restfenster offen: ein Job, der in den
+# letzten höchstens 10 s (plus Dauer der letzten Abfrage) startet, wird nicht mehr gesehen.
+LETZTE_PRUEFUNG = 10
+# 5 s · BAUCH · Reserve für shutdown /a; jede Abfrage der Vorwarnzeit bekommt Restzeit minus 5 s als
+# Zeitlimit (höchstens PROZESS_TIMEOUT). Ablauf zählt als laufender Job, das Aus wird zurückgenommen.
+ABBRUCH_RESERVE = 5
 # Wert · Quelle · Konsequenz: ⚠ BAUCH — die Prozessliste dauert normal Sekunden; 60 s Puffer.
 # Folge bei Überschreitung: Prüfung „nicht ruhig — Prozessliste nicht lesbar (Zeitlimit)“, nie ruhig.
 PROZESS_TIMEOUT = 60  # 60 s · BAUCH · hängende PowerShell-Auswertung bricht ab, statt stumm zu blocken.
@@ -176,7 +182,8 @@ def prozesse_holen():
     fertig = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", befehl],
         capture_output=True, text=True, check=True,
-        encoding="utf-8", errors="replace", timeout=PROZESS_TIMEOUT,
+        encoding="utf-8", errors="replace",
+        timeout=getattr(_rundruf_kontext, 'prozess_timeout', PROZESS_TIMEOUT),
         **verborgen_kwargs(),
     )
     daten = json.loads(fertig.stdout)
@@ -484,12 +491,17 @@ def pruefjob_da(naehte):
 def vorwarnzeit_bewachen(naehte, start):
     """Waehrend der Vorwarnzeit: 'stopp' (Knopf), 'job' (Pruefjob) oder None."""
     ende = naehte.jetzt() + timedelta(seconds=VORWARNUNG)
-    while (ende - naehte.jetzt()).total_seconds() > TAKT:
-        naehte.schlafen(TAKT)
+    while (rest := (ende - naehte.jetzt()).total_seconds()) > LETZTE_PRUEFUNG:
+        naehte.schlafen(min(TAKT, rest - LETZTE_PRUEFUNG))
         if abbruch_pruefen(naehte, start):
             return 'stopp'
-        if pruefjob_da(naehte):
-            return 'job'
+        rest = (ende - naehte.jetzt()).total_seconds()
+        _rundruf_kontext.prozess_timeout = max(0, min(PROZESS_TIMEOUT, rest - ABBRUCH_RESERVE))
+        try:
+            if pruefjob_da(naehte):
+                return 'job'
+        finally:
+            del _rundruf_kontext.prozess_timeout
     return None
 
 
@@ -789,7 +801,11 @@ def main(argv=None, *, naehte=None, plattform=None, umgebung=None):
                                    f'{rueckgabe.stdout.strip()} {rueckgabe.stderr.strip()}')
                     if rueckgabe.returncode != 0:
                         return 1
-                    grund = None if erzwungen else vorwarnzeit_bewachen(naehte, start)
+                    try:
+                        grund = None if erzwungen else vorwarnzeit_bewachen(naehte, start)
+                    except KeyboardInterrupt:
+                        naehte.ausgabe('Strg+C in der Vorwarnzeit: Aus wird zurückgenommen')
+                        grund = 'stopp'
                     if grund is None:
                         return 0
                     gestoppt = grund == 'stopp'

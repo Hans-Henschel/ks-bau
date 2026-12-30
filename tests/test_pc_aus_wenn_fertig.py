@@ -18,7 +18,7 @@ from scripts.hooks import ruhig_marke as hook
 
 JETZT = datetime(2026, 10, 23, 12, tzinfo=timezone.utc)
 # Schlaf waehrend der Vorwarnzeit im Ruhe-Weg (#6072): alle TAKT bis kurz vor dem Aus.
-BEWACHT = pc.VORWARNUNG - pc.TAKT
+BEWACHT = pc.VORWARNUNG - 10
 
 
 @pytest.fixture(autouse=True)
@@ -1253,3 +1253,47 @@ def test_ausdrueckliche_frist_bewacht_vorwarnzeit_nicht():
     assert f.run('--nach-minuten', '1', '--ohne-rundruf') == 0
     assert f.calls == ['fake shutdown']
     assert sum(f.sleeps) == 60 + pc.MIN_WARTEZEIT
+
+
+def test_vorwarnzeit_prueft_bis_zehn_sekunden_vor_aus_mit_restzeitlimit():
+    f = Fakes()
+    job_ab(f, 99)
+    echt, abfragen = f.seam.prozesse, []
+    def prozesse():
+        if f.calls:
+            rest = pc.VORWARNUNG - (f.now - aus[0]).total_seconds()
+            abfragen.append((rest, getattr(pc._rundruf_kontext, 'prozess_timeout', None)))
+        return echt()
+    aus = []
+    f.seam.prozesse = prozesse
+    f.seam.shutdown = lambda: (aus.append(f.now), f.shutdown())[1]
+    assert f.run() == 0
+    assert abfragen[-1] == (10, 5)
+    assert all(limit == min(pc.PROZESS_TIMEOUT, rest - 5) for rest, limit in abfragen)
+    assert not hasattr(pc._rundruf_kontext, 'prozess_timeout')
+
+
+def test_prozessabfrage_nutzt_restzeit_als_zeitlimit(monkeypatch):
+    limits = []
+    def run(*args, **kwargs):
+        limits.append(kwargs['timeout'])
+        return SimpleNamespace(stdout='[]')
+    monkeypatch.setattr(pc.subprocess, 'run', run)
+    monkeypatch.setattr(pc._rundruf_kontext, 'prozess_timeout', 7, raising=False)
+    pc.prozesse_holen()
+    monkeypatch.delattr(pc._rundruf_kontext, 'prozess_timeout')
+    pc.prozesse_holen()
+    assert limits == [7, pc.PROZESS_TIMEOUT]
+
+
+def test_strg_c_in_der_vorwarnzeit_nimmt_aus_zurueck():
+    f = Fakes()
+    job_ab(f, 99)
+    def schlafen(sekunden):
+        if f.calls:
+            raise KeyboardInterrupt
+        f.sleep(sekunden)
+    f.seam.schlafen = schlafen
+    assert f.run() == 0
+    assert f.calls == ['fake shutdown', 'fake abbruch']
+    assert any('Aus zurückgenommen' in line for line in f.lines)

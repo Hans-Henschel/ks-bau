@@ -676,5 +676,5 @@ def test_scopes_meldung_nennt_alle_handschritte():
     io = ScopesIO("burst")
     assert burst.schalten("aus", io) == 1
     fehler = next(m for m in io.messages if m.startswith("FEHLER"))
-    for teil in ("ks-burst/an-", "schliessen", "KS_TEST_WEG_VORHER", "lokal", "KS_BURST_ORT", "auto"):
+    for teil in ("alle offenen ks-burst/-Antraege (an und aus) schliessen", "max_parallel_checks", "KS_TEST_WEG_VORHER", "lokal", "KS_BURST_ORT", "auto"):
         assert teil in fehler
