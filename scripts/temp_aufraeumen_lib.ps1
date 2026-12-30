@@ -118,11 +118,17 @@ public class KsVerlaufIndex {
   public List<string> Errors = new List<string>();
   public int Queries;
   private readonly object sync = new object();
+  // FinalPath kuerzt auch Laufwerks-Wurzeln; X: waere laufwerksrelativ statt absolut.
+  public static string RootPath(string path) {
+    return path != null && path.Length == 2 &&
+      ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':'
+      ? path + @"\" : path;
+  }
   public void AddRoot(string raw) {
-    string final = KsTmpWalk.FinalPath(raw);
+    string final = RootPath(KsTmpWalk.FinalPath(raw));
     RawRoots[raw] = final;
     if (final == null) Errors.Add("Verlauf-Endpfad nicht bestimmbar: " + raw);
-    string root = final ?? raw;
+    string root = final ?? RootPath(raw);
     if (!Roots.Add(root)) return;
     try {
       Parallel.ForEach(Directory.EnumerateDirectories(root),
@@ -375,11 +381,11 @@ function Update-Verlauf {
   $neu = New-Object KsVerlaufIndex
   foreach ($pat in $script:VerlaufWurzeln) {
     # Nur die Wurzeln in PowerShell aufloesen, nie ihre Projektordner umkopieren.
-    $wurzelMuster = $pat -replace '[\\/][*]$', ''
+    $wurzelMuster = [KsVerlaufIndex]::RootPath(($pat -replace '[\\/][*]$', ''))
     try {
       foreach ($r in @(Get-Item -Path $wurzelMuster -Force -ErrorAction Stop)) {
         if ($null -ne $script:verlaufMeldedienst) {
-          $ziel = [KsTmpWalk]::FinalPath($r.FullName)
+          $ziel = [KsVerlaufIndex]::RootPath([KsTmpWalk]::FinalPath($r.FullName))
           if ($ziel) {
             try { $script:verlaufMeldedienst.AddRoot($ziel) }
             catch {
@@ -669,6 +675,10 @@ function Get-Frisch($u, [string]$name) {
 
 # Loeschphase vorbereiten: frischer Schutz-Stand. Je Sitzungseinheit wird zusaetzlich neu gelesen (Get-SchutzgrundFrisch).
 function Start-Loeschphase {
+  # Erst der frische Loeschstart setzt den Vergleichsstand. Die Sammel-Liste
+  # kann Minuten alt sein; seitdem regulaer entfernte Projekte sind kein Verlust.
+  $script:verlauf = $null
+  $script:verlaufVerlust = $false
   $script:verlaufNeuaufbauten = 0
   $script:verlaufLaengsteDauer = 0.0
   $script:verlaufGroesstesAlter = 0.0

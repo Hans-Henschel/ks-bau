@@ -538,7 +538,8 @@ def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.25, wurzeln=None, setup=""):
         "$ErrorActionPreference = 'Stop'", f". {_ps(LIB)}", setup,
         "$cfg = @{ Ausfuehren = $true; TempRoot = " + _ps(tmp / "Temp")
         + "; Protokoll = " + _ps(log) + "; VerlaufWurzeln = @(" + ",".join(map(_ps, roots)) + ") }",
-        ("$cfg.VerlaufMaxAlterSek = " + str(abstand)) if abstand is not None else "",
+        ("if ((Get-Command Initialize-TempAufraeumen).Parameters.ContainsKey('VerlaufMaxAlterSek')) { $cfg.VerlaufMaxAlterSek = "
+         + str(abstand) + " }") if abstand is not None else "",
         "Initialize-TempAufraeumen @cfg", "Invoke-Sammeln", vor,
         "Start-Loeschphase", "try {", nach, "Invoke-Loeschphase", "} finally {",
         "if (Get-Command Stop-VerlaufMeldedienst -ErrorAction SilentlyContinue) { Stop-VerlaufMeldedienst }", "}",
@@ -550,12 +551,57 @@ def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.25, wurzeln=None, setup=""):
     return log.read_text(encoding="utf-8-sig", errors="replace")
 
 
+def test_laufwerks_wurzel_als_verlauf_ziel_behaelt_backslash(tmp_path):
+    """Rueckverfolgung: Audit 58e1aa7c8540, Fund cr-58e1aa7c8540-8b9ae3f-1 | „Zeigt eine Verlaufs-Wurzel per Verweis auf eine Laufwerks-Wurzel, werden aktive Sitzungen nicht erkannt.“
+
+    Naechster: test_doppelte_wurzeln_nur_einmal_abgefragt;
+    nur hier Laufwerks-Wurzel statt Unterordner als aufgeloestes Ziel.
+    Faengt die Pfad-Bildung, nicht eine echte Junction auf ein Laufwerk.
+    """
+    skript = tmp_path / "wurzel.ps1"
+    skript.write_text(
+        f"$ErrorActionPreference = 'Stop'\n. {_ps(LIB)}\n" + r'''
+foreach ($paar in @(
+    @('X:', 'X:\'), @('x:', 'x:\'), @('X:\', 'X:\'),
+    @('X:\projekt', 'X:\projekt'), @('X:projekt', 'X:projekt'),
+    @('\\server\freigabe', '\\server\freigabe'), @('projekt', 'projekt'), @('', '')
+)) {
+    if ([KsVerlaufIndex]::RootPath($paar[0]) -cne $paar[1]) {
+        throw "Verlauf-Wurzel falsch: $($paar[0])"
+    }
+}
+''', encoding="utf-8-sig")
+    r = subprocess.run(_pwsh_argv() + ["-File", str(skript)], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, errors="replace", timeout=60,
+                       **verborgen_kwargs())
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_beim_sammeln_verschwundener_ordner_blockiert_die_nacht_nicht(tmp_path):
+    """Rueckverfolgung: Audit 58e1aa7c8540, Hinweis zu Zeile 397 | „Verschwindet schon während des langen Sammelns ein Projekt-Ordner, bleiben in dieser Nacht alle E1a-Einheiten stehen.“
+
+    Naechster: test_verschwundener_ordner_schuetzt_alles;
+    nur hier verschwindet der Ordner VOR statt NACH Start-Loeschphase.
+    Faengt den blockierten Lauf und prueft zugleich den aktiven Sitzungsschutz.
+    """
+    s = _schutz_baum(tmp_path)
+    aktiv = tmp_path / "verlauf" / "aktiv" / (U2 + ".jsonl")
+    _datei(aktiv)
+    log = _schutz_lauf(tmp_path, abstand=0, vor=(
+        f"[IO.Directory]::Move({_ps(tmp_path / 'verlauf' / 'p')}, {_ps(tmp_path / 'weg')}); "
+        f"[IO.File]::WriteAllText({_ps(aktiv)}, 'aktiv')"))
+    assert not (s / U1).exists(), log
+    assert not (s / U3).exists(), log
+    assert (s / U2 / "alt.txt").exists(), log
+    assert "alle restlichen Einheiten geschuetzt" not in log, log
+
+
 def _alle_bleiben(sitzungen):
     assert all((sitzungen / u / "alt.txt").exists() for u in (U1, U2, U3))
 
 
 def test_doppelte_wurzeln_nur_einmal_abgefragt(tmp_path):
-    """Bauplan B14, Tests zuerst, T1 | „mehrere Junction-Wurzeln auf denselben Ordner: eine eindeutige Wurzel, je Neuaufbau eine Abfrage je Ordner (heute kein Zähler).“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T1 | „mehrere Junction-Wurzeln auf denselben Ordner: eine eindeutige Wurzel, je Neuaufbau eine Abfrage je Ordner (heute kein Zähler).“
 
     Naechster: test_reparse_punkt_wird_nicht_verfolgt; nur hier Verlauf-Aliase und Abfragezahl.
     """
@@ -568,7 +614,7 @@ def test_doppelte_wurzeln_nur_einmal_abgefragt(tmp_path):
 
 
 def test_neuer_projekt_ordner_in_der_loeschphase_schuetzt(tmp_path):
-    """Bauplan B14, Tests zuerst, T2 | „nach Beginn der Löschphase neuer Projekt-Ordner mit frischer `<uuid>.jsonl`, 1 s warten (länger als der Abstand im Wegwerf-Baum), Vorgabewert: Einheit bleibt (echter Schutz-Grund).“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T2 | „nach Beginn der Löschphase neuer Projekt-Ordner mit frischer `<uuid>.jsonl`, 1 s warten (länger als der Abstand im Wegwerf-Baum), Vorgabewert: Einheit bleibt (echter Schutz-Grund).“
 
     Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier neuer Projektordner.
     """
@@ -580,7 +626,7 @@ def test_neuer_projekt_ordner_in_der_loeschphase_schuetzt(tmp_path):
 
 
 def test_neuaufbau_folgt_dem_abstand(tmp_path):
-    """Bauplan B14, Tests zuerst, T3 | „mehrere Einheiten, `VerlaufMaxAlterSek` groß: ein Neuaufbau in der Löschphase; mit 0: je Einheit einer (heute kein Zähler).“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T3 | „mehrere Einheiten, `VerlaufMaxAlterSek` groß: ein Neuaufbau in der Löschphase; mit 0: je Einheit einer (heute kein Zähler).“
 
     Naechster: test_normaler_lauf_zaehlt_keinen_reparse_uebersprung; nur hier Neuaufbauzahl.
     """
@@ -593,7 +639,7 @@ def test_neuaufbau_folgt_dem_abstand(tmp_path):
 
 
 def test_zu_alte_auskunft_nach_langsamem_aufbau_loescht_nicht(tmp_path):
-    """Bauplan B14, Tests zuerst, T23 | „immer zu altes Alter: alle Einheiten bleiben, ZuAlt zählt sie, höchstens 3 Aufbauten je Einheit.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T23 | „immer zu altes Alter: alle Einheiten bleiben, ZuAlt zählt sie, höchstens 3 Aufbauten je Einheit.“
 
     Faengt: Entscheide mit zu alter Auskunft; nicht die Dauer auf dem echten Rechner.
     Naechster: test_neuaufbau_folgt_dem_abstand; nur hier bleibt die Auskunft
@@ -609,15 +655,14 @@ def test_zu_alte_auskunft_nach_langsamem_aufbau_loescht_nicht(tmp_path):
             r"Verlauf E1a: Neuaufbauten=(\d+) LaengsteAufbaudauerSek=[\d.,]+ "
             r"GroesstesAlterSek=([\d.,]+) GroessterAbstandSek=([\d.,]+) ZuAlt=(\d+)", log)
         assert m, log
-        # Ein Start-Aufbau, danach maximal drei je Einheit; alle drei sind zu alt.
-        assert int(m[1]) == 1 + 3 * 3, log
+        # Audit 58e1aa7c8540: Vorgabe ist hoechstens drei Aufbauten je Einheit,
+        # nicht genau drei oder konkrete interne Messwerte; Schutz bleibt Pflicht.
+        assert 1 <= int(m[1]) <= 1 + 3 * 3, log
         assert int(m[4]) == 3, log
-        assert float(m[2].replace(',', '.')) == 0, log
-        assert float(m[3].replace(',', '.')) >= 0.25, log
 
 
 def test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt(tmp_path):
-    """Bauplan B14, Tests zuerst, T4 | „neue `<uuid>.jsonl` in bekanntem Ordner (Wert 0)“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T4 | „neue `<uuid>.jsonl` in bekanntem Ordner (Wert 0)“
 
     Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier neue statt vorhandene Datei.
     """
@@ -627,7 +672,7 @@ def test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt(tmp_path):
 
 
 def test_anhaengen_an_bekannte_datei_schuetzt_ohne_neuaufbau(tmp_path):
-    """Bauplan B14, Tests zuerst, T5 | „Anhängen an bekannte Datei, Wert groß: belegt das Frischlesen ohne Neuaufbau.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T5 | „Anhängen an bekannte Datei, Wert groß: belegt das Frischlesen ohne Neuaufbau.“
 
     Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier grosser Abstand und echtes Anhaengen.
     """
@@ -638,7 +683,7 @@ def test_anhaengen_an_bekannte_datei_schuetzt_ohne_neuaufbau(tmp_path):
 
 
 def test_verschwundener_ordner_schuetzt_alles(tmp_path):
-    """Bauplan B14, Tests zuerst, T6 | „Ordner verschwindet (Wert 0): alles bleibt; wäre ohne Bauschritt 5 rot“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T6 | „Ordner verschwindet (Wert 0): alles bleibt; wäre ohne Bauschritt 5 rot“
 
     Naechster: test_unlesbare_verlaufsdatei_einheit_bleibt; nur hier verschwundener Projektordner.
     """
@@ -648,7 +693,7 @@ def test_verschwundener_ordner_schuetzt_alles(tmp_path):
 
 
 def test_verschwundene_verlaufsdatei_schuetzt(tmp_path):
-    """Bauplan B14, Tests zuerst, T7 | „bekannte alte Datei wird gelöscht: Einheit bleibt.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T7 | „bekannte alte Datei wird gelöscht: Einheit bleibt.“
 
     Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier verschwundene Datei.
     """
@@ -658,7 +703,7 @@ def test_verschwundene_verlaufsdatei_schuetzt(tmp_path):
 
 
 def test_gleiche_uuid_in_zwei_ordnern_schuetzt(tmp_path):
-    """Bauplan B14, Tests zuerst, T8 | „gleiche UUID alt und frisch“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T8 | „gleiche UUID alt und frisch“
 
     Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier mehrere Fundstellen derselben UUID.
     """
@@ -676,7 +721,7 @@ def _acl(pfad, sperren):
 
 @pytest.mark.nur_lokal("ACL-Sperre greift nur ohne Admin-Recht des Kontos")
 def test_unlesbare_wurzel_schuetzt_alles(tmp_path):
-    """Bauplan B14, Tests zuerst, T9 | „Wurzel unlesbar (nur lokal ohne Admin-Recht)“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T9 | „Wurzel unlesbar (nur lokal ohne Admin-Recht)“
 
     Naechster: test_unlesbare_verlaufsdatei_einheit_bleibt; nur hier Wurzel statt Projekt gesperrt.
     """
@@ -692,7 +737,7 @@ def test_unlesbare_wurzel_schuetzt_alles(tmp_path):
 
 
 def test_fehlende_wurzel_wird_uebergangen(tmp_path):
-    """Bauplan B14, Tests zuerst, T10 | „fehlende Wurzel.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T10 | „fehlende Wurzel.“
 
     Naechster: test_ausfuehren_loescht_nur_das_erlaubte; nur hier von Anfang an fehlende Wurzel.
     """
@@ -703,7 +748,7 @@ def test_fehlende_wurzel_wird_uebergangen(tmp_path):
 
 @pytest.mark.nur_lokal("ACL-Sperre greift nur ohne Admin-Recht des Kontos")
 def test_fehler_beim_start_der_loeschphase_bleibt(tmp_path):
-    """Bauplan B14, Tests zuerst, T11 | „Ordner beim Start der Löschphase unlesbar, danach wieder lesbar: alles bleibt (Test-Treiber braucht eine zweite Haltestelle).“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T11 | „Ordner beim Start der Löschphase unlesbar, danach wieder lesbar: alles bleibt (Test-Treiber braucht eine zweite Haltestelle).“
 
     Naechster: test_unlesbare_verlaufsdatei_einheit_bleibt; nur hier Fehler beim Phasenstart mit anschliessender Erholung.
     """
@@ -718,7 +763,7 @@ def test_fehler_beim_start_der_loeschphase_bleibt(tmp_path):
 
 
 def test_abstand_aus_aufbaudauern(tmp_path):
-    """Bauplan B14, Tests zuerst, T12 | „Abstand ohne Stoppuhr, `Get-VerlaufAbstand` mit Wert und Dauern: (0,5; 0,2) → 0,5 · Ausreißer (0,5; 0,38, 0,38, 5,0, 0,38, 0,38) → 0,57, auch wenn 5,0 zuletzt steht · Wachstum (0,5; 1,7 fünfmal) → 2,55 · nur die letzten 5 zählen (0,5; 0,1, dann 1,7 fünfmal) → 2,55 · (0; beliebig) → 0.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T12 | „Abstand ohne Stoppuhr, `Get-VerlaufAbstand` mit Wert und Dauern: (0,5; 0,2) → 0,5 · Ausreißer (0,5; 0,38, 0,38, 5,0, 0,38, 0,38) → 0,57, auch wenn 5,0 zuletzt steht · Wachstum (0,5; 1,7 fünfmal) → 2,55 · nur die letzten 5 zählen (0,5; 0,1, dann 1,7 fünfmal) → 2,55 · (0; beliebig) → 0.“
 
     Naechster: keiner (Suche Get-VerlaufAbstand in dieser Datei); neue Berechnungsfunktion.
     """
@@ -733,7 +778,7 @@ def test_abstand_aus_aufbaudauern(tmp_path):
 
 
 def test_protokollzeile_neuaufbau_am_ende_von_e1a(tmp_path):
-    """Bauplan B14, Tests zuerst, T13 | „Protokoll: am Ende von E1a die Zeile mit Neuaufbauten, längster Dauer und größtem Alter beim Entscheid.“
+    """Rueckverfolgung: Bauplan B14, Tests zuerst, T13 | „Protokoll: am Ende von E1a die Zeile mit Neuaufbauten, längster Dauer und größtem Alter beim Entscheid.“
 
     Naechster: test_normaler_lauf_zaehlt_keinen_reparse_uebersprung; nur hier Aufbaumesswerte und Position im Protokoll.
     """
@@ -748,7 +793,7 @@ def test_protokollzeile_neuaufbau_am_ende_von_e1a(tmp_path):
 
 
 def test_entfernter_doppelter_verlauf_verweis_schuetzt_alle_restlichen(tmp_path):
-    """Bauplan B14, T14 | „zwei Verweis-Profile auf denselben Ordner, eines während der Löschphase entfernt; alles bleibt.“
+    """Rueckverfolgung: Bauplan B14, T14 | „zwei Verweis-Profile auf denselben Ordner, eines während der Löschphase entfernt; alles bleibt.“
 
     Naechster: test_reparse_punkt_wird_nicht_verfolgt; nur hier verschwindender doppelter Verlauf-Alias.
     """
@@ -759,7 +804,7 @@ def test_entfernter_doppelter_verlauf_verweis_schuetzt_alle_restlichen(tmp_path)
 
 
 def test_umgebogener_verlauf_verweis_schuetzt_alle_restlichen(tmp_path):
-    """Bauplan B14, T15 | „Verweis auf ein Ziel mit gleichen Ordnernamen umgebogen; alles bleibt.“
+    """Rueckverfolgung: Bauplan B14, T15 | „Verweis auf ein Ziel mit gleichen Ordnernamen umgebogen; alles bleibt.“
 
     Naechster: test_einheit_nach_dem_sammeln_zur_junction_ziel_und_link_bleiben; nur hier Verlauf statt Temp-Ziel umgebogen.
     """
@@ -772,7 +817,7 @@ def test_umgebogener_verlauf_verweis_schuetzt_alle_restlichen(tmp_path):
 
 
 def test_neue_verlaufsdatei_loest_sofort_neuaufbau_aus(tmp_path):
-    """Bauplan B14 T16 | neue Verlaufsdatei in bekanntem Ordner löst sofort einen Neuaufbau aus; Einheit bleibt.
+    """Rueckverfolgung: Bauplan B14 T16 | neue Verlaufsdatei in bekanntem Ordner löst sofort einen Neuaufbau aus; Einheit bleibt.
 
     Naechster: test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt;
     nur hier grosser Abstand: ohne Meldedienst wird die frische Datei uebersehen.
@@ -786,7 +831,7 @@ def test_neue_verlaufsdatei_loest_sofort_neuaufbau_aus(tmp_path):
 
 
 def test_kurzer_wurzelfehler_schuetzt_nur_bis_zum_naechsten_aufbau(tmp_path):
-    """Bauplan B14 T17 | kurzer Lesefehler schützt nur bis zum nächsten fehlerfreien Aufbau.
+    """Rueckverfolgung: Bauplan B14 T17 | kurzer Lesefehler schützt nur bis zum nächsten fehlerfreien Aufbau.
 
     Naechster: test_fehler_beim_start_der_loeschphase_bleibt;
     nur hier Fehler nach Start und Erholung ohne dauerhaften Wurzelverlust.
@@ -815,7 +860,7 @@ Remove-Item Function:\Get-Item
 
 
 def test_verlauf_muster_ohne_stern_bricht_ab(tmp_path):
-    """Bauplan B14 T18 | Verlaufs-Muster ohne Stern am Ende bricht beim Start ab.
+    """Rueckverfolgung: Bauplan B14 T18 | Verlaufs-Muster ohne Stern am Ende bricht beim Start ab.
 
     Naechster: test_fehlende_wurzel_wird_uebergangen;
     nur hier unzulaessiges Muster statt fehlender gueltiger Wurzel.
@@ -827,7 +872,7 @@ def test_verlauf_muster_ohne_stern_bricht_ab(tmp_path):
 
 
 def test_neuaufbau_zeile_wird_nicht_wiederholt(tmp_path):
-    """Bauplan B14 T19 | Neuaufbau-Zeile nur beim ersten Mal und bei geänderten Zahlen.
+    """Rueckverfolgung: Bauplan B14 T19 | Neuaufbau-Zeile nur beim ersten Mal und bei geänderten Zahlen.
 
     Naechster: test_neuaufbau_folgt_dem_abstand;
     nur hier Unterdrueckung gleicher Einzelzeilen bei unveraendertem Summenzaehler.
@@ -839,7 +884,7 @@ def test_neuaufbau_zeile_wird_nicht_wiederholt(tmp_path):
 
 
 def test_meldedienst_ignoriert_dateien_in_der_wurzel(tmp_path):
-    """Bauplan B14 T16 (Filter) | Eine Datei direkt in der Wurzel ist kein Projekt.
+    """Rueckverfolgung: Bauplan B14 T16 (Filter) | Eine Datei direkt in der Wurzel ist kein Projekt.
 
     Naechster: test_anhaengen_an_bekannte_datei_schuetzt_ohne_neuaufbau;
     nur hier Loeschen/Umbenennen einer Wurzeldatei statt Schreiben einer Verlaufsdatei.
@@ -862,7 +907,7 @@ def _acl_zurueck(root):
 
 @pytest.mark.nur_lokal('ACL-Sperre greift nur ohne Admin-Recht des Kontos')
 def test_gesperrter_ordner_schuetzt_mit_betriebsvorgabe(tmp_path):
-    """Bauplan B14 T20 | Ordner nach Start der Löschphase gesperrt, Vorgabewert: alles bleibt.
+    """Rueckverfolgung: Bauplan B14 T20 | Ordner nach Start der Löschphase gesperrt, Vorgabewert: alles bleibt.
 
     Naechster: test_unlesbare_wurzel_schuetzt_alles;
     nur hier Projekt-Rechteaenderung mit echtem Vorgabewert.
@@ -880,7 +925,7 @@ def test_gesperrter_ordner_schuetzt_mit_betriebsvorgabe(tmp_path):
 
 
 def test_ausfall_des_meldediensts_faellt_auf_abstand_zurueck(tmp_path):
-    """Bauplan B14 T21 | Dienst nicht startbar: Einheit bleibt, Protokoll nennt den Ausfall einmal.
+    """Rueckverfolgung: Bauplan B14 T21 | Dienst nicht startbar: Einheit bleibt, Protokoll nennt den Ausfall einmal.
 
     Naechster: test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt;
     nur hier Startfehler des Meldediensts und einmalige Ausfallmeldung.
@@ -896,7 +941,7 @@ def test_ausfall_des_meldediensts_faellt_auf_abstand_zurueck(tmp_path):
 
 @pytest.mark.nur_lokal('ACL-Sperre greift nur ohne Admin-Recht des Kontos')
 def test_fehler_in_einem_faden_schuetzt_alles(tmp_path):
-    """Bauplan B14 T22 | einer von mehreren Ordnern gesperrt: alles bleibt.
+    """Rueckverfolgung: Bauplan B14 T22 | einer von mehreren Ordnern gesperrt: alles bleibt.
 
     Naechster: test_unlesbare_wurzel_schuetzt_alles;
     nur hier Fehler eines Projekt-Fadens zwischen erfolgreichen Ordnern.
