@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 import gegencheck as gc
+import kontingent_stand
 import model_registry as mr
 import pruefer_rotation as pr
 from scripts import orca_ticket as ot
@@ -230,10 +231,10 @@ def test_smoke_schliesst_gesperrtes_konto_aus(monkeypatch, welt):
 
     geordnet, meldungen, statistik = wahl("smoke")
     assert [(k["cli"], k["model"]) for k in geordnet] == [_SONNET]
-    zeile = ("[gegencheck] ausgeschlossen (smoke): agy Kontingent bis %s" % gc._iso_kurz(bis))
+    zeile = ("[gegencheck] ausgeschlossen (smoke): agy Kontingent bis %s" % kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis)))
     assert meldungen.count(zeile) == 1, meldungen
     assert "AUSFALL" not in zeile and "FEHLER" not in zeile
-    assert (_AGY[0], _AGY[1], "Kontingent bis %s" % gc._iso_kurz(bis)) in statistik["ausgeschlossen"]
+    assert (_AGY[0], _AGY[1], "Kontingent bis %s" % kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis))) in statistik["ausgeschlossen"]
 
     geordnet_plan, meldungen_plan, _s = wahl("plan")
     assert {(k["cli"], k["model"]) for k in geordnet_plan} == {_AGY, _SONNET}
@@ -278,7 +279,7 @@ def test_gegencheck_meldet_nicht_pruefbar_kontingent(monkeypatch, welt, capsys):
     assert code == gc.EX_RUN_ERROR and aufrufe == []
     assert bericht["exit_verdict"] == "LAUF-FEHLER"
     assert bericht["nicht_pruefbar"] == "kontingent"
-    assert bericht["kontingent_bis"] == gc._iso_kurz(bis)
+    assert bericht["kontingent_bis"] == kontingent_stand.bis_kurz(kontingent_stand.merker_zeit(bis))
     # Gegenprobe: gleicher Mangel ohne Sperre (nur ein Pruefer da) -> kein Feld.
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **k: {})
     code, bericht, _err, aufrufe = _cmd_check(monkeypatch, welt, capsys, [_SONNET])

@@ -1474,7 +1474,8 @@ def test_w7_vermerke_werden_angehaengt_statt_ersetzt(monkeypatch):
                   fingerprint="fp1", abbruch=False, ruecksetzen=False,
                   pruefer_override=[(0, "claude", "neu-modell")],
                   effort_override=[], bau_ausschluss_art=None,
-                  wechsel_vermerk=_vermerk())
+                  wechsel_vermerk=_vermerk(),
+                  nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide",
                         lambda *a, **k: ent)
 
@@ -1493,7 +1494,8 @@ def _audit_ent(situation, **kw):
                  neue_stufe=1, zaehler="inhalt", grund="Testfall",
                  fingerprint="fpA", abbruch=False, ruecksetzen=False,
                  pruefer_override=[], effort_override=[],
-                 bau_ausschluss_art=None, wechsel_vermerk=None)
+                 bau_ausschluss_art=None, wechsel_vermerk=None,
+                 nicht_pruefbar=None, kontingent_bis=None)
     werte.update(kw)
     return types.SimpleNamespace(**werte)
 
@@ -1581,7 +1583,8 @@ def test_w7_override_des_anderen_slots_geht_nicht_verloren(monkeypatch):
         achse="modell", slot="pruefer", neue_stufe=2, zaehler="infra",
         grund="Testfall", fingerprint="fp2", abbruch=False, ruecksetzen=False,
         pruefer_override=[(1, "opencode", "slot1-neu")], effort_override=[],
-        bau_ausschluss_art=None, wechsel_vermerk=_vermerk(slot=1))
+        bau_ausschluss_art=None, wechsel_vermerk=_vermerk(slot=1),
+        nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide", lambda *a, **k: ent)
 
     st = _esk_state()
@@ -1602,7 +1605,8 @@ def test_w7_gleicher_slot_wird_ueberschrieben_nicht_verdoppelt(monkeypatch):
         achse="modell", slot="pruefer", neue_stufe=2, zaehler="infra",
         grund="Testfall", fingerprint="fp3", abbruch=False, ruecksetzen=False,
         pruefer_override=[(0, "claude", "slot0-neuer")], effort_override=[],
-        bau_ausschluss_art=None, wechsel_vermerk=_vermerk())
+        bau_ausschluss_art=None, wechsel_vermerk=_vermerk(),
+        nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide", lambda *a, **k: ent)
 
     st = _esk_state()
@@ -1632,7 +1636,8 @@ def test_w4n2_effort_pin_zaehlt_nicht_als_modellwechsel(monkeypatch):
         grund="Testfall Denkstufe", fingerprint="fp-effort", abbruch=False,
         ruecksetzen=False, pruefer_override=pins,
         effort_override=[(0, "high"), (1, "high")],
-        bau_ausschluss_art=None, wechsel_vermerk=None)
+        bau_ausschluss_art=None, wechsel_vermerk=None,
+        nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide", lambda *a, **k: ent)
 
     st = _esk_state()
@@ -1660,7 +1665,8 @@ def test_w4n2_echter_modellwechsel_zaehlt_weiter(monkeypatch):
         grund="Testfall", fingerprint="fp-modell", abbruch=False,
         ruecksetzen=False, pruefer_override=[(0, "claude", "neu-modell")],
         effort_override=[], bau_ausschluss_art=None,
-        wechsel_vermerk=_vermerk())
+        wechsel_vermerk=_vermerk(),
+        nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide", lambda *a, **k: ent)
 
     st = _esk_state()
@@ -1680,7 +1686,8 @@ def test_w7_ruecksetzung_leert_auch_die_vermerke(monkeypatch):
         situation=gp.eskalation.Situation.GRUEN, ziel="ende", achse="keine",
         slot="", neue_stufe=0, zaehler="", grund="GRUEN", fingerprint="",
         abbruch=False, ruecksetzen=True, pruefer_override=[],
-        effort_override=[], bau_ausschluss_art=None, wechsel_vermerk=None)
+        effort_override=[], bau_ausschluss_art=None, wechsel_vermerk=None,
+        nicht_pruefbar=None, kontingent_bis=None)
     monkeypatch.setattr(gp.eskalation, "entscheide", lambda *a, **k: ent)
 
     st = _esk_state()

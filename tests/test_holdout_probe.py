@@ -651,7 +651,7 @@ class _FakeEskalation:
     def __init__(self):
         self.slots = []
 
-    def kandidaten(self, slot, ausschluss_familien=()):
+    def kandidaten(self, slot, ausschluss_familien=(), statistik=None):
         self.slots.append((slot, tuple(ausschluss_familien)))
         return [{"cli": "opencode", "model": "zai/%s-kandidat" % slot}]
 
@@ -675,7 +675,7 @@ def test_ausfuehrer_nimmt_bauer_slot_schreiber_pruefer(monkeypatch, tmp_path):
 def test_ausfuehrer_ohne_bauer_kandidat_laut(monkeypatch, tmp_path):
     class Leer:
         @staticmethod
-        def kandidaten(slot, ausschluss_familien=()):
+        def kandidaten(slot, ausschluss_familien=(), statistik=None):
             return []
     monkeypatch.setitem(sys.modules, "eskalation", Leer)
     with pytest.raises(RuntimeError, match="kein bauer-Kandidat"):
