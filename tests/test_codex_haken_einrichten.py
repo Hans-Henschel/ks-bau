@@ -74,9 +74,12 @@ def _hauptordner(tmp_path, mit_einstieg=True):
     return ordner
 
 
-def _lauf(datei, *argumente, hauptordner=None):
+def _lauf(datei, *argumente, hauptordner=None, fremd=None):
     env = dict(os.environ)
-    env["KS_CODEX_HAUPTORDNER"] = str(hauptordner or _hauptordner(datei.parent))
+    ordner = Path(hauptordner or _hauptordner(datei.parent))
+    env["KS_CODEX_HAUPTORDNER"] = str(ordner)
+    # Fremd-Ablage der Attrappe: --schreiben vergleicht den Hauptordner mit `<Ablage>/ks-bau/_haupt`.
+    env["KS_FREMD_ABLAGE"] = str(fremd or ordner.parents[1])
     return subprocess.run([sys.executable, str(SKRIPT), "--datei", str(datei), *argumente],
                           capture_output=True, timeout=60, creationflags=FLAGS, env=env)
 
@@ -350,6 +353,7 @@ def _welt(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(heim))
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(_hauptordner(tmp_path)))
+    monkeypatch.setenv("KS_FREMD_ABLAGE", str(tmp_path / "fremd"))
     modul = _modul()
     assert modul.codex_dateien()[0][0] == heim / ".codex" / "hooks.json"   # Riegel vor jedem Schreiben
     return modul, heim / ".codex", appdata / "orca"
@@ -474,3 +478,30 @@ def test_schreiben_nur_aus_werkzeug_klon(tmp_path):
     p = _lauf(datei, "--schreiben", hauptordner=fremd)
     assert p.returncode == 2 and datei.read_bytes() == vorher
     assert b'ks-bau/_haupt/scripts/codex_haken_einrichten.py" --schreiben' in p.stderr
+
+
+def test_zweite_kopie_gleicher_ordnerform_ist_nicht_der_werkzeug_klon(tmp_path):
+    datei = _datei(tmp_path)
+    vorher = datei.read_bytes()
+    kopie = _hauptordner(tmp_path / "anderswo")
+    p = _lauf(datei, "--schreiben", hauptordner=kopie, fremd=tmp_path / "fremd")
+    assert p.returncode == 2, p.stdout
+    assert datei.read_bytes() == vorher
+    assert not list(tmp_path.glob("hooks.json.ks-sicherung-*"))
+
+
+def test_fremde_form_in_gruppe_ueberspringt_nur_diese_datei(tmp_path, monkeypatch, capsys):
+    modul, codex, orca = _welt(tmp_path, monkeypatch)
+    formen = ['{"hooks": {"Stop": [{"hooks": null}]}}', '{"hooks": {"Stop": [{"hooks": 1}]}}',
+              '{"hooks": {"Stop": [{"hooks": ["GEHEIM"]}]}}', '{"hooks": {"Stop": ["GEHEIM"]}}']
+    kaputt = [_ordner(codex, hooks_json=formen[0]) / "hooks.json"]
+    for nummer, form in enumerate(formen[1:]):
+        heim = orca / "codex-accounts" / ("a%d" % nummer) / "home"
+        kaputt.append(_ordner(heim, hooks_json=form) / "hooks.json")
+    gut = _ordner(orca / "codex-accounts" / "z" / "home", config_toml="")
+    assert modul.main(["--schreiben"]) == 2
+    assert [p.read_text(encoding="utf-8") for p in kaputt] == formen
+    assert (gut / "hooks.json").is_file()
+    aus = capsys.readouterr()
+    assert aus.err.count("unerwartete Form") == len(formen)
+    assert "GEHEIM" not in aus.out + aus.err

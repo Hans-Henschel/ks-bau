@@ -296,6 +296,20 @@ def test_ziel_im_echten_hauptordner_wird_verweigert(tmp_path, vorlagen_repo, cod
         oa.pruefe_ziel(str(haupt / "unter"))
 
 
+def test_trockenlauf_ablage_ohne_fremde_befehle(tmp_path, vorlagen_repo):
+    datei = tmp_path / "benutzer_hooks.json"
+    # Einzeilig: ein Diff naehme die ganze Zeile samt fremdem Befehl mit.
+    datei.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "python GEHEIM_fremd.py"}]}]}}), encoding="utf-8")
+    klon = str(tmp_path / "fremd" / "ks-bau" / "_haupt")
+    text = oa.codex_trockenlauf(str(vorlagen_repo), klon, str(datei))
+    daten = json.loads(text)
+    assert daten["exit"] == 0, daten
+    assert "GEHEIM" not in text
+    assert "KS-Gruppen an Position" in daten["ausgabe"]
+    assert oa.ort_slash(klon) + "/scripts/hooks/codex_user_einstieg.py" in daten["ausgabe"]
+
+
 # --- Handgriff-Liste -----------------------------------------------------------------------
 
 def test_handgriff_liste_je_zeile_befehl_vorbereitet_grund(tmp_path, vorlagen_repo, codex_datei):

@@ -814,7 +814,7 @@ Prüft und schreibt nur `loeschen`, `kern_regel_pfad` und `ziel_karte_feld` (sic
 ## 3e. Regel-Melder und Codex-Einrichter — `scripts/hooks/disziplin_melder.py` + `disziplin_melder.sh`, `scripts/codex_haken_einrichten.py` *(T6109 E1)*
 
 - Melder: gibt die Titel aus `regeln/disziplin_kern_titel.txt` als `additionalContext` aus (UserPromptSubmit); still bei Ereignis-Eingaben und `KS_SELBSTLAUF_STILL=1`, fail-open `{}`. Noch von keinem Haken gerufen.
-- Einrichter: `python scripts/codex_haken_einrichten.py [--schreiben] [--datei <pfad>]`; ohne `--datei` `~/.codex` und benutzte Orca-Ordner. `--schreiben` nur aus dem Werkzeug-Klon (`<Fremd-Ablage>/ks-bau/_haupt`); ohne Änderung keine Sicherung. Exit 0 ok, 2 Abbruch (schlechteste Datei zählt).
+- Einrichter: `python scripts/codex_haken_einrichten.py [--schreiben] [--ohne-diff] [--datei <pfad>]`; ohne `--datei` `~/.codex` und benutzte Orca-Ordner. `--schreiben` nur aus dem Werkzeug-Klon (`<Fremd-Ablage>/ks-bau/_haupt`); ohne Änderung keine Sicherung. `--ohne-diff` (nur Trockenlauf): je Datei Name, Positionen und Pfad des KS-Einstiegs, keine Zeile der Benutzer-Datei; so ruft `ks_ort_abgleich.py` ihn auf. Exit 0 ok, 2 Abbruch (schlechteste Datei zählt).
 
 ## 3f. Sperren-Abgleich — `scripts/sperren_abgleich.py` *(#5569 W11-B, #5801 W11-C)*
 

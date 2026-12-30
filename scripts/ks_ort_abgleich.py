@@ -467,14 +467,15 @@ def codex_trockenlauf(repo: str, klon: str, datei) -> str:
     skript = os.path.join(repo, "scripts", "codex_haken_einrichten.py")
     if not os.path.isfile(skript):
         return json.dumps({"exit": None, "ausgabe": "Einrichter fehlt: %s" % skript}, indent=1)
-    argv = [sys.executable, "-B", skript] + (["--datei", datei] if datei else [])   # -B: kein Bytecode neben das Repo
+    args = ["--ohne-diff"] + (["--datei", datei] if datei else [])   # Ablage ohne fremde Zeilen der Benutzer-Datei
+    argv = [sys.executable, "-B", skript] + args   # -B: kein Bytecode neben das Repo
     env = dict(os.environ, KS_CODEX_HAUPTORDNER=klon)   # Naht des Einrichters: Befehle nennen den Soll-Werkzeug-Klon
     try:
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=env, timeout=_CODEX_ZEIT, stdin=subprocess.DEVNULL, **verborgen_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:
         raise AbgleichFehler("Trockenlauf des Codex-Einrichters nicht ausfuehrbar: %s" % exc) from exc
-    return json.dumps({"befehl": ["codex_haken_einrichten.py"] + (["--datei", datei] if datei else []),
+    return json.dumps({"befehl": ["codex_haken_einrichten.py"] + args,
                        "exit": p.returncode, "ausgabe": p.stdout, "fehler": p.stderr.strip()},
                       ensure_ascii=True, indent=1) + "\n"
 

@@ -10,6 +10,8 @@ Die Projekt-Datei `.codex/hooks.json` ist leer (Doppellauf vermeiden, Codex-Doku
 
 REGELN DIESES SKRIPTS:
   - Vorgabe Trockenlauf: zeigt die Zieldatei als Diff gegen den Ist-Stand, schreibt nichts.
+    `--ohne-diff` (nur Trockenlauf): statt des Diffs nur Dateiname, Positionen und Pfad des
+    KS-Einstiegs, keine Zeile aus der Benutzer-Datei (Ausgabe fuer Belege).
   - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
   - `--datei <pfad>`: genau diese Zieldatei. Ohne `--datei` alle Dateien aus `codex_dateien()`:
     `~/.codex` (Pflicht) und jeder benutzte Orca-Ordner (mit `config.toml` oder `hooks.json`);
@@ -233,25 +235,45 @@ def codex_dateien(env=None):
     return dateien
 
 
-def _ist_werkzeug_klon(ordner):
-    from scripts.hooks.codex_user_einstieg import KLON_PAAR
-    teile = Path(ordner).parts[-len(KLON_PAAR):]
-    return [t.casefold() for t in teile] == [t.casefold() for t in KLON_PAAR]
-
-
-def _klon_aufruf():
-    """Der richtige Aufruf; ohne bestimmbaren Fremd-Ordner mit Platzhalter."""
-    from scripts.hooks.codex_user_einstieg import KLON_PAAR
+def _werkzeug_klon():
+    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist."""
     try:
         from scripts import wurzeln
-        fremd = wurzeln.systemorte().fremd_ordner
-    except Exception:  # nur der Hinweistext: der Abbruch steht schon fest
-        fremd = "<Fremd-Ablage>"
-    skript = "/".join([_pfad_mit_schraegstrichen(fremd), *KLON_PAAR, "scripts", Path(__file__).name])
-    return 'python "%s" --schreiben' % skript
+        from scripts.hooks.codex_user_einstieg import KLON_PAAR
+        return Path(wurzeln.systemorte().fremd_ordner).joinpath(*KLON_PAAR)
+    except Exception:  # jede Ursache heisst: Ort unbekannt, --schreiben bricht ab
+        return None
 
 
-def _richte_ein(pfad, gattung, einstieg_text, schreiben):
+def _gleicher_ordner(a, b):
+    """Aufgeloeste Pfade, Gross/Klein und Schraegstriche egal."""
+    formen = [_pfad_mit_schraegstrichen(Path(p).resolve()).casefold() for p in (a, b)]
+    return formen[0] == formen[1]
+
+
+def _klon_aufruf(klon):
+    """Der richtige Aufruf; ohne bestimmbaren Klon mit Platzhalter."""
+    basis = _pfad_mit_schraegstrichen(klon) if klon else "<Fremd-Ablage>/ks-bau/_haupt"
+    return 'python "%s/scripts/%s" --schreiben' % (basis, Path(__file__).name)
+
+
+def _form_ok(hooks):
+    """True, wenn `entferne_ks()` und `setze_ks()` mit der Form umgehen koennen."""
+    if not isinstance(hooks, dict):
+        return False
+    for gruppen in hooks.values():
+        if not isinstance(gruppen, list):
+            return False
+        for gruppe in gruppen:
+            if not isinstance(gruppe, dict):
+                return False
+            haken = gruppe.get("hooks", [])
+            if not isinstance(haken, list) or not all(isinstance(h, dict) for h in haken):
+                return False
+    return True
+
+
+def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
     """Eine Zieldatei; Exit-Code 0 oder 2. Bei gesetzter `gattung` nennt keine Zeile den Pfad."""
     name = "%s (%s)" % (gattung, pfad.name) if gattung else str(pfad)
     fehlt = not os.path.lexists(pfad)
@@ -265,7 +287,7 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben):
                          % (name, type(fehler).__name__))
         return 2
     hooks = daten.get("hooks", {}) if isinstance(daten, dict) else None
-    if not isinstance(hooks, dict) or not all(isinstance(g, list) for g in hooks.values()):
+    if not _form_ok(hooks):
         sys.stderr.write("Abbruch: unerwartete Form in %s (nichts geschrieben)\n" % name)
         return 2
 
@@ -278,11 +300,14 @@ def _richte_ein(pfad, gattung, einstieg_text, schreiben):
     print("Zieldatei: %s%s" % (name, " (fehlt)" if fehlt else ""))
     for ereignis, stellen in positionen.items():
         print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
+    if ohne_diff:
+        print("KS-Einstieg: %s" % einstieg_text)
 
     if daten == vorher:
         print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
     elif not schreiben:
-        print(_diff(alt, neu, name), end="")
+        if not ohne_diff:  # der Diff zeigt auch fremde Zeilen der Benutzer-Datei
+            print(_diff(alt, neu, name), end="")
     else:
         try:
             if not fehlt:
@@ -308,16 +333,24 @@ def main(argv=None):
                         help="wirklich schreiben (vorher Sicherungskopie daneben)")
     parser.add_argument("--datei", default=None,
                         help="nur diese Zieldatei (Vorgabe: %s und benutzte Orca-Ordner)" % VORGABE_DATEI)
+    parser.add_argument("--ohne-diff", action="store_true",
+                        help="nur Trockenlauf: keine Zeile der Benutzer-Datei ausgeben")
     args = parser.parse_args(argv)
+    if args.schreiben and args.ohne_diff:
+        parser.error("--ohne-diff gilt nur fuer den Trockenlauf")
 
     ordner = hauptordner()
     if ordner is None:
         sys.stderr.write("Abbruch: Hauptordner nicht bestimmbar (git rev-parse --git-common-dir)\n")
         return 2
-    if args.schreiben and not _ist_werkzeug_klon(ordner):
-        sys.stderr.write("Abbruch: %s ist nicht der Werkzeug-Klon (nichts geschrieben)\n"
-                         "Richtiger Aufruf: %s\n" % (ordner, _klon_aufruf()))
-        return 2
+    if args.schreiben:
+        klon = _werkzeug_klon()
+        if klon is None or not _gleicher_ordner(ordner, klon):
+            grund = ("Ort des Werkzeug-Klons nicht bestimmbar" if klon is None
+                     else "%s ist nicht der Werkzeug-Klon" % ordner)
+            sys.stderr.write("Abbruch: %s (nichts geschrieben)\nRichtiger Aufruf: %s\n"
+                             % (grund, _klon_aufruf(klon)))
+            return 2
     einstieg = ordner / "scripts" / "hooks" / "codex_user_einstieg.py"
     einstieg_text = _pfad_mit_schraegstrichen(einstieg)
     if not einstieg.is_file():
@@ -329,7 +362,7 @@ def main(argv=None):
         print("WARNUNG: Einstiegs-Skript fehlt: %s - --schreiben wuerde abbrechen." % einstieg)
 
     dateien = [(Path(args.datei).expanduser(), None)] if args.datei else codex_dateien()
-    schlechtester = max([_richte_ein(pfad, gattung, einstieg_text, args.schreiben)
+    schlechtester = max([_richte_ein(pfad, gattung, einstieg_text, args.schreiben, args.ohne_diff)
                          for pfad, gattung in dateien])
     if not args.schreiben:
         print("Trockenlauf: nichts geschrieben. Mit --schreiben anwenden.")
