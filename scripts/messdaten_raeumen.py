@@ -6,6 +6,7 @@ import html
 import json
 import ntpath
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -15,8 +16,9 @@ import time
 from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 if __package__:
     from . import wurzeln
@@ -42,7 +44,7 @@ BLOCK = 1 << 20
 # beliebig viele Satzzeichen duerfen zwischen den Zeichen eines Pfades stehen.
 SCHLUESSEL_LAENGE = 160
 TEXT_UEBERLAPPUNG = 512  # > 2*160 Zeichen samt je einem kompakten Trenner.
-CACHE_FORMAT = 10  # Alle Text-Lesarten fuer Kennungen, Hashes und Schluessel.
+CACHE_FORMAT = 11  # Signaturkorrektur: zuvor als Medium verkannter Text neu lesen.
 UNITY_CACHE = frozenset({"Library", "Temp", "obj"})
 UNREAL_CACHE = frozenset({"Intermediate", "DerivedDataCache"})
 BUILD_SCHUTZ = SCHUTZ | {".json", ".jsonl", ".txt", ".md", ".log"}
@@ -145,20 +147,122 @@ class LinkzielNichtPruefbar(NichtPruefbar):
     def __init__(self, pfad, ursache):
         super().__init__(f"Linkziel nicht aufloesbar (Ticket-Ziel moeglich): {pfad}: {ursache}")
         try:
-            roh = os.readlink(pfad).removeprefix("\\\\?\\")
-            ziel = Path(roh)
-            self.ziel = Path(os.path.abspath(ziel if ziel.is_absolute() else pfad.parent / ziel))
-        except OSError:
+            self.ziel = _rohes_linkziel(Path(pfad))
+        except (OSError, ValueError, TypeError, RuntimeError):
             self.ziel = None
 
 
-def _linkziel(pfad):
+LX_SYMLINK = 0xA000001D
+
+
+def _reparse_puffer_lesen(pfad):
+    """Win32-Systemgrenze; Handle auch bei DeviceIoControl-Fehler schliessen."""
+    if os.name != "nt":
+        raise OSError("Reparse-Puffer nur unter Windows lesbar")
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.DeviceIoControl.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
+    kernel.DeviceIoControl.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    # Microsoft CreateFileW: OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS;
+    # share read/write/delete, keine Inhaltsrechte. FSCTL_GET_REPARSE_POINT:
+    # CTL_CODE(FILE_DEVICE_FILE_SYSTEM=9,42,METHOD_BUFFERED=0,FILE_ANY_ACCESS=0).
+    handle = kernel.CreateFileW(str(pfad), 0, 7, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        return pfad.resolve(strict=True)
-    except FileNotFoundError:
-        return None
-    except (OSError, RuntimeError) as exc:
-        raise LinkzielNichtPruefbar(pfad, exc) from exc
+        # Windows MAXIMUM_REPARSE_DATA_BUFFER_SIZE: 16 KiB, kein Abschneiden;
+        # zu grosse/defekte Puffer liefern einen sperrenden Betriebssystemfehler.
+        puffer = ctypes.create_string_buffer(16 * 1024)
+        gelesen = wintypes.DWORD()
+        if not kernel.DeviceIoControl(handle, 0x000900A8, None, 0,
+                puffer, len(puffer), ctypes.byref(gelesen), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return puffer.raw[:gelesen.value]
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _rohes_linkziel(pfad):
+    tag = getattr(pfad.lstat(), "st_reparse_tag", 0)
+    if tag == LX_SYMLINK:
+        import struct
+        puffer = _reparse_puffer_lesen(pfad)
+        if len(puffer) < 12:
+            raise ValueError("LX-Reparse-Puffer zu kurz")
+        kennung, laenge, _ = struct.unpack_from("<IHH", puffer)
+        if kennung != tag or laenge < 5 or len(puffer) != 8 + laenge:
+            raise ValueError("LX-Reparse-Puffer mit ungueltigem Kopf/Laenge")
+        # LX: vier Byte Versionsfeld, danach UTF-8 (kein Windows-WCHAR).
+        roh = puffer[12:].decode("utf-8")
+        if not roh or "\x00" in roh:
+            raise ValueError("LX-Linkziel leer oder mit NUL")
+        roh = posixpath.normpath(roh)
+        if roh.startswith("/"):
+            roh = "/" + roh.lstrip("/")
+        if m := re.match(r"^/mnt/([a-zA-Z])(?:/|$)", roh):
+            roh = m[1].upper() + ":/" + roh[m.end():]
+        elif roh.startswith("/"):
+            return None  # Absolutes Linux-Ziel liegt ausserhalb der Windows-Orte.
+    elif tag not in (0, 0xA0000003, 0xA000000C):
+        raise ValueError(f"Unbekannte Reparse-Kennung 0x{tag:08X}")
+    else:
+        roh = os.readlink(pfad)
+        if roh.startswith("\\\\?\\UNC\\"):
+            roh = "\\\\" + roh[8:]
+        elif roh.startswith("\\\\?\\"):
+            if not re.match(r"^[a-zA-Z]:[\\/]", roh[4:]):
+                raise ValueError(f"Unbekannte Windows-Zielform: {roh}")
+            roh = roh[4:]
+    ziel = Path(roh)
+    return Path(os.path.abspath(ziel if ziel.is_absolute() else pfad.parent / ziel))
+
+
+def _linkziel(pfad, *, ziele=None):
+    start, gesehen, tag = pfad, set(), None
+    try:
+        while True:
+            try:
+                tag = getattr(pfad.lstat(), "st_reparse_tag", 0)
+                if pfad != start and ziele is not None:
+                    ziele.add(pfad)
+            except OSError:
+                tag = None  # resolve prueft auch nicht direkt lesbare Komponenten.
+            punkt = pfad
+            if tag != LX_SYMLINK:
+                try:
+                    return pfad.resolve(strict=True)
+                except FileNotFoundError:
+                    return None
+                except (OSError, RuntimeError, ValueError, TypeError):
+                    # Nur nach resolve-Fehler schrittweise bis zum naechsten Link.
+                    for punkt in (*reversed(pfad.parents), pfad):
+                        info = punkt.lstat()
+                        if verknuepfung(info):
+                            tag = getattr(info, "st_reparse_tag", 0)
+                            break
+                    else:
+                        raise ValueError(f"Kein lesbarer Link in {pfad}")
+                    if tag == LX_SYMLINK and punkt != pfad:
+                        raise ValueError(f"Linux-Verknuepfung mitten im Pfad: {punkt}")
+            # 40 schrittweise gelesene Links laut Auftrag; Zwischenziele zaehlen.
+            if pfad in gesehen or len(gesehen) >= 40:
+                raise ValueError(f"Link-Schleife oder mehr als 40 Schritte: {pfad}")
+            gesehen.add(pfad)
+            ziel = _rohes_linkziel(punkt)
+            if ziel is None:
+                return None
+            pfad = ziel / pfad.relative_to(punkt)
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        kennung = "unlesbar" if tag is None else f"0x{tag:08X}"
+        raise LinkzielNichtPruefbar(pfad, f"Reparse-Kennung {kennung}: {exc}") from exc
 
 
 def geheim(pfad):
@@ -563,10 +667,69 @@ def _text_datei(pfad):
         yield from _text_bloecke(iter(lambda: f.read(BLOCK), b""))
 
 
-def _text_bloecke(bloecke):
-    """Git und Arbeitsdateien: gleicher begrenzter Rohkontext je Fenster."""
-    rest = ""
+def _medien_signatur(kopf):
+    """Nur Inhalt, niemals Endung; nicht erkannte Daten bleiben Rohtext."""
+    # GIF bleibt Rohtext; RIFF nur mit binaerem hoechstem Groessen-Byte.
+    return (kopf.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\x1a\x45\xdf\xa3"))
+            or (len(kopf) >= 10 and kopf[:3] == b"ID3" and 2 <= kopf[3] <= 4
+                and kopf[4] < 0xFF and kopf[5] & 0x0F == 0
+                and all(b < 0x80 for b in kopf[6:10]))
+            or (len(kopf) >= 8 and kopf[4:8] == b"ftyp" and kopf[0] == 0
+                and int.from_bytes(kopf[:4], "big") >= 8)
+            or (len(kopf) >= 14 and kopf[:6] == b"OggS\x00\x02" and kopf[6:14] == bytes(8))
+            or (len(kopf) >= 12 and kopf[:4] == b"RIFF" and kopf[7] < 9
+                and kopf[8:12] in (b"WAVE", b"WEBP"))
+            or (len(kopf) >= 5 and kopf[:4] == b"fLaC" and kopf[4] & 0x7F == 0)
+            or (len(kopf) >= 4 and kopf[0] == 0xFF and kopf[1] & 0xE0 == 0xE0
+                and kopf[1] & 0x18 != 0x08 and kopf[1] & 0x06 == 0x02
+                and kopf[2] & 0xF0 not in (0, 0xF0) and kopf[2] & 0x0C != 0x0C))
+
+
+def _medien_text(bloecke):
+    # 7 statt 12: kuerzester Schluessel-Anfang 'runtime' in Belege.lesen;
+    # STEMPEL >=13 und HEX >=12. Stuecke niemals miteinander verschmelzen.
+    muster = ((re.compile(rb"[ -~]+"), "ascii", 1),
+              (re.compile(rb"(?:[ -~]\x00)+"), "utf-16-le", 2),
+              (re.compile(rb"(?:\x00[ -~])+"), "utf-16-be", 2))
+    reste = [b"", b"", b""]
     for block in bloecke:
+        for i, (regex, encoding, breite) in enumerate(muster):
+            daten = reste[i] + block
+            reste[i] = b""
+            for m in regex.finditer(daten):
+                # Ein unvollstaendiges UTF-16-Zeichen kann am Rand folgen.
+                if m.end() >= len(daten) - (breite - 1):
+                    reste[i] = daten[m.start():]
+                    break
+                if len(m[0]) >= 7 * breite:
+                    yield m[0].decode(encoding)
+            else:
+                # Moegliche erste Haelfte einer UTF-16-Code-Unit erhalten.
+                if breite == 2:
+                    reste[i] = daten[-1:]
+    for daten, (regex, encoding, breite) in zip(reste, muster):
+        for m in regex.finditer(daten):
+            if len(m[0]) >= 7 * breite:
+                yield m[0].decode(encoding)
+
+
+def _text_bloecke(bloecke):
+    """Git und Arbeitsdateien: Medien-Stuecke, sonst unveraenderter Rohkontext."""
+    iterator = iter(bloecke)
+    anfang, laenge = [], 0
+    # 16 Bytes: alle Signaturen inkl. RIFF-Unterart; auch bei kurzen Reads.
+    while laenge < 16:
+        block = next(iterator, None)
+        if block is None:
+            break
+        anfang.append(block)
+        laenge += len(block)
+    strom = chain(anfang, iterator)
+    if _medien_signatur(b"".join(anfang)[:16]):
+        yield from _medien_text(strom)
+        return
+    rest = ""
+    for block in strom:
         roh = rest + block.decode("latin-1")
         yield roh  # Lesarten sofort je Block auswerten, nicht sammeln.
         # 2*512 Rohzeichen erhalten auch UTF-16 und Escapes am Blockrand.
@@ -612,7 +775,7 @@ def _belege_bauen(repos, arbeitsordner, cache, *, gh, jetzt, speichern):
     cache["format"] = CACHE_FORMAT
     blobcache = cache.setdefault("blobs", {})
     pfadnamen = {}
-    for repo, github in repos:
+    def repo_lesen(repo, github):
         gesehen = pfadnamen.setdefault(Path(repo).absolute(), set())
         _fetch(repo)
         main = git(repo, "rev-parse", "--verify", "origin/main^{commit}").decode().strip()
@@ -763,14 +926,20 @@ def _belege_bauen(repos, arbeitsordner, cache, *, gh, jetzt, speichern):
                     break
             belege.ergaenzen(b)
             belege.quellen.append({"quelle": key, "seiten": seiten, "stand": jetzt})
+    for repo, github in repos:
+        try:
+            repo_lesen(repo, github)
+        except (OSError, ValueError, NichtPruefbar) as exc:
+            raise NichtPruefbar(f"Projekt/Repo {github}: Repo/Zugriff/Grundkopie pruefen: {exc}") from exc
     for repo in arbeitsordner:
         try:
             arbeitsbelege_lesen(repo, belege, pfadnamen=pfadnamen)
-        except (OSError, ValueError, NichtPruefbar) as exc:
+        except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
             if not _quelle_vorhanden(repo):
                 continue
-            belege.arbeitsfehler[str(Path(repo).absolute())] = str(exc)
-            belege.quellen.append({"arbeitsordner": str(repo), "status": str(exc)})
+            meldung = f"Arbeitsordner {repo}: {exc}"
+            belege.arbeitsfehler[str(Path(repo).absolute())] = meldung
+            belege.quellen.append({"arbeitsordner": str(repo), "status": meldung})
     cache["belege"] = belege.daten()
     return belege
 
@@ -894,14 +1063,14 @@ def linkziele_lesen(wurzeln, *, ziele=None, fehler=None):
         try:
             info = p.lstat()
             if verknuepfung(info):
-                ziel = _linkziel(p)
+                ziel = _linkziel(p, ziele=ziele)
                 if ziel is not None:
                     ziele.add(ziel)
             elif stat.S_ISDIR(info.st_mode) and p.name != ".git":
                 with os.scandir(p) as it:
                     for k in it:
                         besuchen(Path(k.path))
-        except (OSError, NichtPruefbar) as exc:
+        except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
             if isinstance(exc, FileNotFoundError) and not erneut:
                 # Ein Wettlauf ist kein bleibender Lesefehler. Nur eine
                 # frische Eltern-Liste darf das Verschwinden bestaetigen.
@@ -910,7 +1079,7 @@ def linkziele_lesen(wurzeln, *, ziele=None, fehler=None):
                         return
                     besuchen(p, erneut=True)
                     return
-                except (OSError, NichtPruefbar) as neu:
+                except (OSError, ValueError, TypeError, NichtPruefbar) as neu:
                     exc = neu
             # Rohes Ziel schuetzt auch ohne strikte Aufloesung bekannte Pfade.
             if isinstance(exc, LinkzielNichtPruefbar) and exc.ziel is not None:
@@ -925,7 +1094,7 @@ def linkziele_lesen(wurzeln, *, ziele=None, fehler=None):
                 continue
             if _messdaten_ort(p.parent, p.name, nachweis=True) is None:
                 meldungen.append(f"Link-Lesung unvollstaendig: Ticket-Wurzel ist Verknuepfung: {p}")
-        except OSError as exc:
+        except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
             meldungen.append(f"Link-Lesung unvollstaendig: {p}: {exc}")
     if fehler is None and meldungen:
         raise NichtPruefbar("; ".join(meldungen))
@@ -1005,8 +1174,23 @@ def _nennt(prozess, pfad):
     return False
 
 
-def engine_haelt(prozesse, wurzeln):
-    return any((re.match(r"(?i)^(unity\.exe$|unrealeditor|unrealbuildtool|rts-br|rtsbr)", p["name"])
+def _projektname(ws):
+    try:
+        fremd = Path(wurzeln.systemorte().fremd_ordner).absolute()
+        namen = {Path(w).parent.name for w in ws
+                 if Path(w).absolute().parent.parent == fremd}
+    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
+        return None
+    if len(namen) == 1:
+        return namen.pop()
+    return None
+
+
+def engine_haelt(prozesse, wurzeln, projekt=None):
+    projekt = _projektname(wurzeln) if projekt is None else projekt
+    namen = () if projekt is None else (projekt.casefold(), projekt.replace("-", "").casefold())
+    return any((p["name"].casefold().startswith(namen)
+                or re.match(r"(?i)^(unity\.exe$|unrealeditor|unrealbuildtool|rts-br|rtsbr)", p["name"])
                 or (re.fullmatch(r"(?i)dotnet(?:\.exe)?", p["name"])
                     and (p.get("nicht_lesbar", False) or any(
                         re.search(r"(?i)(?:unrealbuildtool|automationtool)\.dll", str(a))
@@ -1253,13 +1437,15 @@ def _mengen(result):
                      "bytes": sum(d["bytes"] for d in result["entfernbar"] if not d["grund"].startswith("c "))}
 
 
-def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=False, pfade=None):
-    """Eine feste Liste je RTS-BR-Ticket; nur_cache hasht und schreibt niemals."""
+def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=False, pfade=None,
+            projekt=None):
+    """Eine feste Liste je Projekt-Ticket; nur_cache hasht und schreibt niemals."""
     if not str(nr).isdigit():
         raise ValueError("Ticket braucht Nummer, nie _haupt")
     jetzt = time.time() if jetzt is None else jetzt
     wurzeln = [Path(w).absolute() for w in wurzeln]
-    result = {"nr": str(nr), "entfernbar": [], "schutz": {}, "fehler": [], "einheiten": {},
+    projekt = _projektname(wurzeln) if projekt is None else projekt
+    result = {"projekt": projekt, "nr": str(nr), "entfernbar": [], "schutz": {}, "fehler": [], "einheiten": {},
               "uebersprungen": [], "obergrenze": nur_cache, "beleg_stand": belege.stand,
               "wurzeln": [str(w) for w in wurzeln], "anzahl": 0, "bytes": 0,
               "prozess_nicht_lesbar": 0, "e3b": [], "e3a": {"anzahl": 0, "bytes": 0}}
@@ -1275,7 +1461,7 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
         if fehler:
             result["fehler"].extend(fehler)
             return result
-        if engine_haelt(prozesse, wurzeln):
+        if engine_haelt(prozesse, wurzeln, projekt):
             result["uebersprungen"].append("Engine im Ticket")
             return result
         inventare = []
@@ -1291,10 +1477,12 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
             try:
                 ignoriert = ignorierte_dateien(wurzel)
                 ds, ls, schutz = inventar(wurzel)
-            except (OSError, NichtPruefbar):
+            except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
+                # Auch ValueError/TypeError nur bei bestaetigtem Fehlen
+                # uebergehen; vorhandene, unlesbare Ordner sperren weiterhin.
                 if not _quelle_vorhanden(wurzel):
                     continue
-                raise
+                raise NichtPruefbar(f"Ticket-/Steuer-Ordner {wurzel}: {exc}") from exc
             inventare.append((wurzel, ignoriert, ds, ls, schutz))
             belege.linkziele.update(Path(s["ziel"]) for s in schutz if "ziel" in s)
         for wurzel, ignoriert, ds, ls, schutz in inventare:
@@ -1365,8 +1553,8 @@ def auswahl(nr, wurzeln, belege, cache, *, jetzt=None, prozesse=None, nur_cache=
             # Ein unlesbarer Hash sperrt die gesamte Einheit, nicht nur diese Datei.
             result["entfernbar"] = [d for d in result["entfernbar"]
                                     if not result["einheiten"][d["einheit"]].get("gesperrt", False)]
-    except (OSError, ValueError, NichtPruefbar) as exc:
-        result["fehler"].append(str(exc))
+    except (OSError, ValueError, TypeError, NichtPruefbar) as exc:
+        result["fehler"].append(f"Ticket-/Steuer-Ordner {', '.join(map(str, wurzeln))}: {exc}")
         result["entfernbar"] = []
     # Frei wird ein Datei-Inhalt erst mit dem letzten Hardlink. Nur die feste
     # Auswahl zaehlt; ein Link in einem geschuetzten Lauf gibt keinen Platz frei.
@@ -1417,7 +1605,7 @@ def freigabe_ort_fehler(orte):
         ziel = ntpath.join(fremd, "RTS-BR")
         dach = os.fspath(orte_system.arbeitsordner_dach)
         solldach = ntpath.join(ntpath.dirname(fremd), "Bau_System.worktrees")
-        if normal(freigegeben) == normal(ziel) and normal(dach) == normal(solldach):
+        if normal(freigegeben) in (normal(ziel), normal(fremd)) and normal(dach) == normal(solldach):
             return None
         ursache = "Abweichung"
     except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler) as exc:
@@ -1433,6 +1621,22 @@ def freigegeben(orte, kern):
             and freigabe_ort_fehler(orte) is None)
 
 
+def projekt_freigegeben(orte, kern, projekt):
+    """Ein Umfangsentscheid fuer jeden Loesch-/Rename-/Startweg."""
+    if not freigegeben(orte, kern) or projekt is None or projekt.casefold() == "kalter-stern":
+        return False
+    try:
+        m1 = next(o for o in orte if o["id"] == "M1")
+        fremd = os.fspath(wurzeln.systemorte().fremd_ordner)
+        def normal(p):
+            return ntpath.normpath(os.fspath(p)).casefold()
+        return (normal(m1["wurzel"]) == normal(fremd)
+                or (projekt.casefold() == "rts-br"
+                    and normal(m1["wurzel"]) == normal(ntpath.join(fremd, "RTS-BR"))))
+    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
+        return False
+
+
 class ProtokollFehler(RuntimeError):
     """Pflichtprotokoll ausgefallen: ganze Loeschphase sofort beenden."""
 
@@ -1441,8 +1645,15 @@ class Protokoll:
     def __init__(self, runtime, jetzt, warnungen=None):
         self.warnungen = [] if warnungen is None else warnungen
         name = datetime.fromtimestamp(jetzt, UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-        self.pfad = Path(runtime) / (name + ".jsonl")
-        self.f = self.pfad.open("x", encoding="utf-8", newline="\n")
+        nummer = 0
+        while True:
+            zusatz = f"_{nummer}" if nummer else ""
+            self.pfad = Path(runtime) / (name + zusatz + ".jsonl")
+            try:
+                self.f = self.pfad.open("x", encoding="utf-8", newline="\n")
+                break
+            except FileExistsError:
+                nummer += 1
 
     def zeile(self, **daten):
         if ("ergebnis" in daten and daten["ergebnis"] not in ("geloescht", "zurueckbenannt")):
@@ -1601,7 +1812,7 @@ def _raeumen_unter_sperre(auswahlen, protokoll, *, schnappschuss, jetzt, ergebni
             halterort = alt if projekt is None else projekt
             try:
                 ps = schnappschuss()
-                if engine_haelt(ps, liste["wurzeln"]) or any(_nennt(p, halterort) for p in ps):
+                if engine_haelt(ps, liste["wurzeln"], liste["projekt"]) or any(_nennt(p, halterort) for p in ps):
                     raise NichtPruefbar("Halter/Engine vor Umbenennen")
                 if _snapshot(alt) != daten["snapshot"]:
                     raise NichtPruefbar("Stand seit Liste geaendert")
@@ -1628,7 +1839,7 @@ def _raeumen_unter_sperre(auswahlen, protokoll, *, schnappschuss, jetzt, ergebni
                 continue
             try:
                 ps = schnappschuss()
-                if engine_haelt(ps, liste["wurzeln"]) or any(_nennt(p, halterort) or _nennt(p, neu) for p in ps):
+                if engine_haelt(ps, liste["wurzeln"], liste["projekt"]) or any(_nennt(p, halterort) or _nennt(p, neu) for p in ps):
                     raise NichtPruefbar("Halter/Engine nach Umbenennen")
                 if projekt is not None:
                     _unity_lock_pruefen(projekt, alt=alt, neu=neu)
@@ -1738,6 +1949,9 @@ def raeumen(auswahlen, runtime, orte, kern, *, ausfuehren=False, warten=True,
     if (not ausfuehren or not freigegeben(orte, kern)
             or any(s["obergrenze"] for s in auswahlen)):
         return []
+    auswahlen = [s for s in auswahlen if projekt_freigegeben(orte, kern, s["projekt"])]
+    if not auswahlen:
+        return []
     jetzt = time.time() if jetzt is None else jetzt
     Path(runtime).mkdir(parents=True, exist_ok=True)
     with lauf_sperre(runtime, "raeumen.lock", warten=warten):
@@ -1786,34 +2000,90 @@ def _listen_auswahl(s):
     s["entfernbar"] = [d for d in s["entfernbar"] if not d["grund"].startswith("c ")] + s.get("e3b", [])
 
 
+def _ablage_eintraege(ablage, *, nummern=False):
+    """Fehlen belegen; Projekte pruefen, Nummern ungefiltert weiterreichen."""
+    ablage = Path(ablage)
+    try:
+        if not _quelle_vorhanden(ablage):
+            return []
+        info = ablage.lstat()
+        if verknuepfung(info) or not stat.S_ISDIR(info.st_mode):
+            raise NichtPruefbar("Ablage ist kein gewoehnlicher Ordner")
+        eintraege = sorted(ablage.iterdir())
+        if nummern:
+            return [p for p in eintraege if p.name.isdigit()]
+        projekte = []
+        for p in eintraege:
+            try:
+                info = p.lstat()
+                if verknuepfung(info):
+                    raise NichtPruefbar("Projekt ist verknuepft")
+                if stat.S_ISREG(info.st_mode):
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NichtPruefbar("Projekt ist kein gewoehnlicher Ordner")
+            except (OSError, NichtPruefbar) as exc:
+                raise NichtPruefbar(f"Projekt {p}: Zugriff/Verknuepfung pruefen und reparieren: {exc}") from exc
+            projekte.append(p)
+        return projekte
+    except (OSError, NichtPruefbar) as exc:
+        raise NichtPruefbar(f"Ablage {ablage}: Zugriff pruefen und reparieren: {exc}") from exc
+
+
+def _quellen_namen(fremd, dach):
+    """Nur Namen, kein Git/GitHub; gleicher Entdeckungsweg vor/nach Warten."""
+    projekte = _ablage_eintraege(fremd)
+    namen = set(projekte)
+    for projekt in projekte:
+        namen.update(_ablage_eintraege(projekt, nummern=True))
+    namen.update(_ablage_eintraege(Path(fremd) / "kalter-stern", nummern=True))
+    namen.update(_ablage_eintraege(dach, nummern=True))
+    return namen
+
+
 def zusatzquellen(tickets, repos):
     """Orte aus den hineingereichten Werkstuecken, kein ticket_sitzung-Import.
 
-    Papiere sind nur Quellen, niemals Raeumwurzeln. Ein vorhandener ks-bau-Klon
-    wird ueber dieselbe Ablageform wie grundkopie_von erreicht.
+    Papiere sind nur Quellen, niemals Raeumwurzeln. Alle Projekt-Grundkopien
+    werden unabhaengig von Zielmarken und Projekteinstellungen gelesen.
     """
     papiere, result = {}, list(repos)
-    ablagen = {Path(p).parent.parent for p, github in repos
-               if github.endswith("/RTS-BR") and Path(p).parent.name == "RTS-BR"}
-    ablagen.update(Path(w).parent.parent for ws in tickets.values() for w in ws
-                   if Path(w).parent.name == "RTS-BR")
+    # Nur die vom Aufrufer eingespeisten Projekt-Ablagen erweitern: umgebung()
+    # liefert alle Grundkopien. Synthetische/lokale Listen greifen nie nebenbei
+    # auf den echten Bestand zu, wenn sie keine Projekt-Ablage enthalten.
+    ablagen = {Path(p).parent.parent for p, _ in repos if Path(p).name == "_haupt"}
+    try:
+        fremd = Path(wurzeln.systemorte().fremd_ordner).absolute()
+    except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
+        fremd = None
+    if fremd is not None and any(Path(w).absolute().parent.parent == fremd
+                                for ws in tickets.values() for w in ws):
+        ablagen.add(fremd)
     for fremd in ablagen:
-        for nr in tickets:
-            papier = fremd / "kalter-stern" / str(nr)
-            if os.path.lexists(papier):
-                papiere.setdefault(str(nr), []).append(papier)
-        klon = fremd / "ks-bau" / "_haupt"
-        if os.path.lexists(klon) and not any(github.endswith("/ks-bau") for _, github in result):
-            owner = repos[0][1].split("/")[0]
-            result.append((klon, owner + "/ks-bau"))
+        papierwurzel = fremd / "kalter-stern"
+        for papier in _ablage_eintraege(papierwurzel, nummern=True):
+            papiere.setdefault(papier.name, []).append(papier)
+        for projekt in _ablage_eintraege(fremd):
+            if projekt.name == "kalter-stern":
+                continue
+            klon = projekt / "_haupt"
+            if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
+                continue
+            if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
+                result.append((klon, _repo_name(klon)))
     return papiere, result
 
 
 def _quellschutz(tickets, papiere, b):
     """Unvollstaendige Link-Lesung sperrt alle Ziele, auch fremde Tickets."""
     fehler = []
-    for nr, ws in tickets.items():
-        for w in [*ws, *papiere.get(str(nr), [])]:
+    for nr in tickets.keys() | papiere.keys():
+        gesehen = set()
+        for w in [*tickets.get(nr, []), *papiere.get(str(nr), [])]:
+            key = os.path.normcase(os.path.abspath(w))
+            if key in gesehen:
+                continue
+            gesehen.add(key)
             lokal = []
             linkziele_lesen([w], ziele=b.linkziele, fehler=lokal)
             if lokal:
@@ -1827,17 +2097,23 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
          papierordner=None, raeum_nr=None):
     """Produktionsweg: Quellen komplett, alle Auswahlen fertig, dann Wirkung.
 
-    tickets={Nummer: [Werkstueck, Steuer/_runtime]}; nur RTS-BR einspeisen.
+    tickets={Nummer: [Werkstueck, Steuer/_runtime]}; TicketOrte aus umgebung.
     Runtime muss vom Aufrufer im Hauptordner oder im Wegwerf-Ort liegen.
     """
     jetzt = time.time() if jetzt is None else jetzt
     runtime = Path(runtime)
+    quellenstand = getattr(tickets, "quellenstand", None)
     steuerquellen = {str(nr): list(ws) for nr, ws in getattr(tickets, "quellen", {}).items()}
+    projekte = getattr(tickets, "projekte", {})
+    ziele = getattr(tickets, "ziele", tickets)
+    projekt_repos = getattr(tickets, "projekt_repos", {})
+    projekt_fehler = dict(getattr(tickets, "projekt_fehler", {}))
+    aufgegeben = getattr(tickets, "aufgegeben", set())
     startwarnungen = getattr(tickets, "wiederanlauf_warnungen", [])
     raeum_nummern = getattr(tickets, "raeum_nummern", None)
     tickets = {str(nr): ws for nr, ws in tickets.items()}
     schnappschuss = prozess_schnappschuss if schnappschuss is None else schnappschuss
-    raeumtickets = {nr: ws for nr, ws in tickets.items()
+    raeumtickets = {str(nr): ws for nr, ws in ziele.items()
                    if (raeum_nr is None or nr == str(raeum_nr))
                    and (raeum_nummern is None or nr in raeum_nummern)}
     result = {"routine": "orte-raeumen", "ausfuehren": ausfuehren, "eintraege": {},
@@ -1856,11 +2132,15 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
         papiere.setdefault(nr, []).extend(ws)
     result["warnungen"].extend(startwarnungen)
     result["summen"] = []
-    arbeitsordner = list(dict.fromkeys(p for nr, ws in tickets.items()
-        for p in [*ws, *papiere.get(str(nr), [])]))
+    arbeitsordner = list(dict.fromkeys(p for nr in tickets.keys() | papiere.keys()
+        for p in [*tickets.get(nr, []), *papiere.get(nr, [])]))
     try:
         runtime.mkdir(parents=True, exist_ok=True)
         with lauf_sperre(runtime, "raeumen.lock", warten=warten):
+            if quellenstand is not None:
+                fremd, dach, namen = quellenstand
+                if _quellen_namen(fremd, dach) - namen:
+                    raise BlockingIOError("Quelle während des Wartens dazugekommen, nächster Lauf räumt")
             cache = _cache_lesen(runtime / "cache.json")
             erlaubt = ausfuehren and freigegeben(orte, kern)
             if erlaubt:
@@ -1870,10 +2150,13 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                 # funktionieren, unter Freigabe/Sperre und ohne laufende Engine.
                 for nr, ws in raeumtickets.items():
                     try:
-                        if not engine_haelt(schnappschuss(), ws):
+                        name = projekte[nr] if nr in projekte else _projektname(ws)
+                        if (projekt_freigegeben(orte, kern, name)
+                                and not engine_haelt(schnappschuss(), ws, name)):
                             wiederanlauf(ws, protokoll)
                     except (OSError, NichtPruefbar) as exc:
                         result["warnungen"].append(f"Wiederanlauf {nr}: {exc}")
+            _quellen_historie(runtime, repos, aufgegeben)
             def speichern():
                 try:
                     _cache_schreiben(runtime / "cache.json", cache)
@@ -1881,7 +2164,7 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     result["warnungen"].append(f"Zwischenspeicher nicht schreibbar: {exc}")
             try:
                 b = belege_bauen(repos, arbeitsordner, cache,
-                                  gh=gh, jetzt=jetzt, speichern=speichern)
+                                 gh=gh, jetzt=jetzt, speichern=speichern)
             finally:
                 # Auch ein spaeterer Quellenfehler darf Fortschritt behalten,
                 # aber niemals den alten Vollstaendigkeits-Nachweis.
@@ -1890,11 +2173,28 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
             result["warnungen"].extend(linkfehler)
             if erlaubt:
                 protokoll.zeile(phase="quellen", quellen=b.quellen)
+            einstellungen = {}
+            for name, repo in projekt_repos.items():
+                try:
+                    einstellungen[name] = _tageseinstellung(repo)
+                except ValueError as exc:
+                    projekt_fehler[name] = f"Projekt {name}: {exc}; ks-projekt.json auf main korrigieren"
+            for name, grund in projekt_fehler.items():
+                result["warnungen"].append(grund)
+                result["uebersprungen"].append({"nr": name, "grund": "Projekt gesperrt", "detail": grund})
+            for name, aktiv in einstellungen.items():
+                if not aktiv:
+                    result["uebersprungen"].append({"nr": name, "grund": "abgeschaltet", "detail": f"Projekt {name}: origin/main"})
             auswahlen = []
             for nr, ws in raeumtickets.items():
+                name = projekte[nr] if nr in projekte else _projektname(ws)
+                if name in projekt_fehler:
+                    continue
                 try:
                     ps = schnappschuss()
-                    s = auswahl(nr, ws, b, cache, jetzt=jetzt, prozesse=ps, pfade=pfade)
+                    s = auswahl(nr, ws, b, cache, jetzt=jetzt, prozesse=ps, pfade=pfade, projekt=name)
+                    s["loeschen_erlaubt"] = projekt_freigegeben(orte, kern, name)
+                    s["abgeschaltet"] = name in einstellungen and not einstellungen[name]
                 except (OSError, NichtPruefbar) as exc:
                     result["warnungen"].append(str(exc))
                     continue
@@ -1924,6 +2224,19 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                 # frische Refs/Kommentare/Arbeitsdateien, keine neue Auswahl.
                 frisch = belege_bauen(repos, arbeitsordner, cache, gh=gh,
                                       jetzt=time.time(), speichern=speichern)
+                # Auch ein gerade gelandetes Abschalten gilt nach dem zweiten fetch.
+                for name, repo in projekt_repos.items():
+                    if name in projekt_fehler:
+                        continue  # Erste Stoerung bleibt fuer diesen Lauf bindend.
+                    try:
+                        aktiv = _tageseinstellung(repo)
+                        if einstellungen[name] and not aktiv:
+                            result["uebersprungen"].append({"nr": name, "grund": "abgeschaltet",
+                                "detail": f"Projekt {name}: origin/main nach Nachlesung"})
+                        einstellungen[name] = aktiv
+                    except ValueError as exc:
+                        projekt_fehler[name] = f"Projekt {name}: {exc}; ks-projekt.json auf main korrigieren"
+                        result["warnungen"].append(projekt_fehler[name])
                 linkfehler = _quellschutz(tickets, papiere, frisch)
                 if linkfehler or frisch.arbeitsfehler:
                     raise NichtPruefbar("Keine Loeschung: " + "; ".join(
@@ -1967,10 +2280,22 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     _mengen(s)
                 cache["belege"] = frisch.daten()
                 speichern()
-                ticket_von_datei = {id(d): s["nr"] for s in auswahlen for d in s["entfernbar"]}
+                _quellen_historie(runtime, repos, aufgegeben)
+                loeschlisten = []
+                for s in auswahlen:
+                    if not s["loeschen_erlaubt"] or s["projekt"] in projekt_fehler:
+                        continue
+                    s["abgeschaltet"] = s["projekt"] in einstellungen and not einstellungen[s["projekt"]]
+                    if s["abgeschaltet"]:
+                        # Begonnene reine Caches (.weg) bleiben ein erteilter Auftrag.
+                        s = dict(s, entfernbar=[d for d in s["entfernbar"]
+                            if d["einheit"].endswith(".weg")], einheiten={k: v for k, v in s["einheiten"].items()
+                            if k.endswith(".weg")})
+                    loeschlisten.append(s)
+                ticket_von_datei = {id(d): s["nr"] for s in loeschlisten for d in s["entfernbar"]}
                 ds = []
                 try:
-                    _raeumen_unter_sperre(auswahlen, protokoll, schnappschuss=schnappschuss,
+                    _raeumen_unter_sperre(loeschlisten, protokoll, schnappschuss=schnappschuss,
                                           jetzt=jetzt, ergebnisse=ds)
                 finally:
                     gruppen = {}
@@ -1990,7 +2315,10 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
                     "detail": ortfehler if ortfehler else "M1/go/Kern nicht freigegeben"})
             cache["belege"] = b.daten() if not erlaubt else frisch.daten()
             speichern()
-            result["geprueft"] = True
+            freigegebene = {name for name in projekt_repos
+                             if projekt_freigegeben(orte, kern, name)}
+            result["geprueft"] = (not freigegebene
+                                  or any(name not in projekt_fehler for name in freigegebene))
     except BlockingIOError as exc:
         result["uebersprungen"].append({"nr": "M1", "grund": "belegt", "detail": str(exc)})
     except (OSError, ValueError, KeyError, TypeError, NichtPruefbar, ProtokollFehler) as exc:
@@ -2019,11 +2347,93 @@ def lauf(tickets, repos, runtime, *, ausfuehren=False, orte=(), kern=False,
     return result
 
 
+def _repo_name(klon):
+    projekt = Path(klon).parent.name
+    handgriff = f"Projekt {projekt}: Grundkopie/Repo pruefen (gh repo clone nach {klon}) oder bewusst AUFGEGEBEN setzen"
+    try:
+        if not Path(klon).is_dir() or _messdaten_ort(Path(klon).parent, "_haupt", nachweis=True) is None:
+            raise NichtPruefbar("Grundkopie fehlt oder ist verknuepft")
+        remote = git(klon, "remote", "get-url", "origin").decode("utf-8").strip()
+        m = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/\s:]+)/([^/\s]+?)(?:\.git)?/?", remote)
+        if m is None:
+            raise NichtPruefbar("keine GitHub-Adresse")
+        git(klon, "rev-parse", "--verify", "HEAD^{commit}")
+        return m[1] + "/" + m[2]
+    except (OSError, UnicodeError, NichtPruefbar) as exc:
+        raise NichtPruefbar(f"{handgriff}: {exc}") from exc
+
+
+def _quellen_historie(runtime, repos, aufgegeben=()):
+    """Nie vom wegwerfbaren Cache abhaengig; auch kaputte Protokolle sperren."""
+    heute = {repo.split("/")[1].casefold() for _, repo in repos}
+    try:
+        if not _quelle_vorhanden(runtime):
+            return
+        # glob kann Zugriffsfehler beim Auflisten verschlucken.
+        protokolle = sorted(p for p in Path(runtime).iterdir() if p.suffix == ".jsonl")
+    except (OSError, NichtPruefbar) as exc:
+        raise NichtPruefbar(f"Loesch-Protokolle {runtime} unlesbar: pruefen und reparieren, nicht loeschen: {exc}") from exc
+    for pfad in protokolle:
+        try:
+            with pfad.open("rb") as f:
+                for zeile in f:
+                    if not zeile.endswith(b"\n"):
+                        continue  # Letzte Zeile ohne Abschluss ist nicht geschrieben.
+                    d = json.loads(zeile.decode("utf-8"))
+                    if not isinstance(d, dict):
+                        raise ValueError("Zeile ist kein Objekt")
+                    if d.get("phase") == "quellen":
+                        if not isinstance(d["quellen"], list):
+                            raise ValueError("Quellen sind keine Liste")
+                        for q in d["quellen"]:
+                            if not isinstance(q, dict):
+                                raise ValueError("Quelle ist kein Objekt")  # noqa: TRY004 -- externes Protokollschema
+                            # Belege.quellen enthaelt auch GH-Cursor und lokale
+                            # Arbeitsstaende; nur Repo-Zeilen tragen die Identitaet.
+                            if "repo" not in q:
+                                if "quelle" in q or "arbeitsordner" in q:
+                                    continue
+                                raise ValueError("unbekannte Quellen-Zeile")
+                            repo = q["repo"]
+                            if not isinstance(repo, str) or len(repo.split("/")) != 2:
+                                raise ValueError("ungueltige Repo-Quelle")
+                            name = repo.split("/")[1]
+                            if name.casefold() not in heute and name.casefold() not in aufgegeben:
+                                raise NichtPruefbar(f"Projekt/Repo {repo} fehlt: zuruecklegen oder Ordner mit dem alten Namen {name} und der Datei AUFGEGEBEN ohne _haupt anlegen")
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+            raise NichtPruefbar(f"Loesch-Protokoll {pfad} unlesbar: pruefen und reparieren, nicht loeschen: {exc}") from exc
+
+
+def _tageseinstellung(repo):
+    # Erst nach belege_bauen/fetch: nur gelandeter Stand, nie Arbeitsdatei.
+    if not git(repo, "ls-tree", "--name-only", "origin/main", "--", "ks-projekt.json").strip():
+        return True
+    try:
+        daten = json.loads(git(repo, "show", "origin/main:ks-projekt.json"))
+        if not isinstance(daten, dict):
+            raise ValueError("Projekt-Datei ist kein Objekt")
+        if "nach_landen_raeumen" not in daten:
+            return True
+        feld = daten["nach_landen_raeumen"]
+        if feld is False:
+            return False
+        if isinstance(feld, dict):
+            return True
+        raise ValueError("nach_landen_raeumen muss false oder Objekt sein")
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError(f"Einstellung ungueltig: {exc}") from exc
+
+
 class TicketOrte(dict):
     """Raeumwurzeln plus getrennte, niemals geraeumte Steuer-Belegquellen."""
     def __init__(self):
         super().__init__()
         self.quellen = {}
+        self.ziele = {}
+        self.projekte = {}
+        self.projekt_repos = {}
+        self.projekt_fehler = {}
+        self.aufgegeben = set()
         self.raeum_nummern = None  # Nur umgebung setzt die frische Marken-Auswahl.
         self.wiederanlauf_warnungen = []
 
@@ -2051,9 +2461,19 @@ def _tickets_orte(nummern, fremd, dach):
     return tickets
 
 
-def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschuss, jetzt):
-    """Vor JEDEM GitHub-Zugriff, nur oertlich belegte RTS-BR-Nummern."""
+def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschuss, jetzt,
+                          projekt=None, projekt_tickets=None):
+    """Vor JEDEM GitHub-Zugriff, nur oertlich belegte und freigegebene Projekte."""
     if not freigegeben(orte, kern):
+        return []
+    gruppen = [(projekt, tickets)] if projekt_tickets is None else projekt_tickets.items()
+    freigegebene = []
+    for name, lokale in gruppen:
+        for n, ws in lokale.items():
+            projektname = _projektname(ws) if name is None else name
+            if (nr is None or n == str(nr)) and projekt_freigegeben(orte, kern, projektname):
+                freigegebene.append((projektname, ws))
+    if not freigegebene:
         return []
     warnungen = []
     Path(runtime).mkdir(parents=True, exist_ok=True)
@@ -2061,8 +2481,8 @@ def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschus
         p = Protokoll(runtime, jetzt, warnungen)
         try:
             p.zeile(phase="start", frei_vorher=shutil.disk_usage(runtime).free)
-            for n, ws in tickets.items():
-                if (nr is None or n == str(nr)) and not engine_haelt(schnappschuss(), ws):
+            for name, ws in freigegebene:
+                if not engine_haelt(schnappschuss(), ws, name):
                     wiederanlauf(ws, p)
             p.zeile(phase="ende", frei_nachher=shutil.disk_usage(runtime).free)
         finally:
@@ -2072,8 +2492,9 @@ def _lokaler_wiederanlauf(tickets, runtime, orte, kern, nr=None, *, schnappschus
 
 def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
              schnappschuss=None, jetzt=None):
-    """Produktionsorte nur ueber wurzeln; Projektzuordnung aus RTS-BR-Ablage
-    bzw. frischer vollstaendiger projekt:RTS-BR-Issue-Liste (auch geschlossene).
+    """Produktionsorte nur ueber wurzeln; alle Projekte unter Bau_System.fremd
+    ausser kalter-stern, Ticketzuordnung aus frischen vollstaendigen
+    projekt:<name>-Issue-Listen (auch geschlossene).
     """
     if __package__:
         from . import wurzeln
@@ -2085,49 +2506,132 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
         orte = wurzeln.systemorte()
     except wurzeln.WurzelFehler as exc:
         raise NichtPruefbar(f"Systemorte unlesbar: {exc}") from exc
-    fremd = Path(orte.fremd_ordner) / "RTS-BR"
+    fremd = Path(orte.fremd_ordner)
     runtime = Path(orte.hauptordner) / "_runtime/messdaten_raeumen"
     try:
         raeumorte = [] if lesend else raeum_liste_lesen()
         kern = False if lesend else kern_raeum_orte_eingebaut()
     except Abbruch as exc:
         raise NichtPruefbar(f"Raeum-Liste unlesbar: {exc}") from exc
-    nummern = set()
-    warnungen = []
-    if wiederherstellen and not lesend:
-        lokal = {p.name for p in fremd.iterdir() if p.name.isdigit()} if fremd.exists() else set()
-        lokale_tickets = _tickets_orte(lokal, fremd, orte.arbeitsordner_dach)
-        warnungen = _lokaler_wiederanlauf(lokale_tickets, runtime, raeumorte, kern, nr,
+    tickets = TicketOrte()
+    tickets.raeum_nummern = set()
+    repos = [(Path(orte.hauptordner), "Hans-Henschel/kalter-stern")]
+    tickets.quellenstand = (fremd, Path(orte.arbeitsordner_dach),
+                           _quellen_namen(fremd, orte.arbeitsordner_dach))
+    projektordner = _ablage_eintraege(fremd)
+    if not lesend and wiederherstellen:
+        # Erst oertlich zurueckbenennen, auch wenn spaeter ein fremdes Repo
+        # oder die Historie sperrt. Feststellbare eigene Fehlzuordnung auslassen.
+        projekt_tickets = {}
+        for projekt in projektordner:
+            if projekt.name == "kalter-stern" or not projekt_freigegeben(raeumorte, kern, projekt.name):
+                continue
+            klon = projekt / "_haupt"
+            if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
+                continue
+            try:
+                remote = git(klon, "remote", "get-url", "origin").decode("utf-8").strip()
+                name = re.search(r"[:/]([^/:]+?)(?:\.git)?/?$", remote)
+                if name is not None and name[1] != projekt.name:
+                    continue
+            except (OSError, UnicodeError, NichtPruefbar):
+                pass  # Spaetere Repo-Pruefung sperrt neue Loeschungen weiterhin.
+            lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
+            projekt_tickets[projekt.name] = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
+        tickets.wiederanlauf_warnungen.extend(_lokaler_wiederanlauf(
+            {}, runtime, raeumorte, kern, nr, projekt_tickets=projekt_tickets,
             schnappschuss=prozess_schnappschuss if schnappschuss is None else schnappschuss,
-            jetzt=time.time() if jetzt is None else jetzt)
+            jetzt=time.time() if jetzt is None else jetzt))
+    for projekt in projektordner:
+        if projekt.name == "kalter-stern":
+            continue
+        klon = projekt / "_haupt"
+        if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
+            tickets.aufgegeben.add(projekt.name.casefold())
+            continue
+        # Die reine Obergrenzen-Liste braucht weder fetch noch Metadaten.
+        if not lesend:
+            repo = _repo_name(klon)
+            repos.append((klon, repo))
+            tickets.projekt_repos[projekt.name] = klon
+            if repo.split("/")[1] != projekt.name:
+                tickets.projekt_fehler[projekt.name] = f"Projekt {projekt.name}: Name passt nicht zum Repo {repo}; Ordner/Repo-Zuordnung pruefen"
+        lokal = {p.name for p in _ablage_eintraege(projekt, nummern=True)}
+        lokale_tickets = _tickets_orte(lokal, projekt, orte.arbeitsordner_dach)
+        for n, ws in lokale_tickets.items():
+            tickets.setdefault(n, []).extend(w for w in ws if w not in tickets.get(n, []))
+            tickets.quellen.setdefault(n, []).extend(lokale_tickets.quellen.get(n, []))
+        if lesend:
+            for n, ws in lokale_tickets.items():
+                if nr is None or n == str(nr):
+                    tickets.ziele.setdefault(n, []).extend(w for w in ws if w not in tickets.ziele[n])
+                    tickets.projekte[n] = projekt.name
+                    tickets.raeum_nummern.add(n)
+    if not lesend:
+        mehrdeutig, marken = set(), {}
+        for name in tickets.projekt_repos:
+            if name in tickets.projekt_fehler:
+                continue
+            markiert = set()
+            try:
+                seite = 1
+                while True:
+                    daten = gh("repos/Hans-Henschel/kalter-stern/issues?state=all&"
+                               f"labels=projekt%3A{quote(name, safe='')}&per_page=100&page={seite}")
+                    if not isinstance(daten, list) or any(not isinstance(d, dict) for d in daten):
+                        raise NichtPruefbar("Ticketliste unlesbar")
+                    for d in daten:
+                        if "pull_request" not in d:
+                            n = str(d["number"])
+                            if not n.isdigit():
+                                raise NichtPruefbar("Ticketliste enthaelt Nicht-Nummer")
+                            labels = d["labels"]
+                            if not isinstance(labels, list) or any(
+                                    not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                                    for label in labels):
+                                raise NichtPruefbar("Ticket-Marken unlesbar")
+                            if sum(label["name"].startswith("projekt:") for label in labels) > 1:
+                                mehrdeutig.add(n)
+                                tickets.ziele.pop(n, None)
+                                tickets.projekte.pop(n, None)
+                                tickets.raeum_nummern.discard(n)
+                                tickets.wiederanlauf_warnungen.append(
+                                    f"Ticket {n}: mehrdeutige Projekt-Marken; Zuordnung pruefen; Ticket bleibt liegen")
+                            markiert.add(n)
+                    if len(daten) < 100:
+                        break
+                    seite += 1
+            except (OSError, ValueError, KeyError, TypeError, NichtPruefbar) as exc:
+                tickets.projekt_fehler[name] = f"Projekt {name}: Ticketliste unlesbar; Zugriff pruefen: {exc}"
+                continue
+            ziele = _tickets_orte(markiert, fremd / name, orte.arbeitsordner_dach)
+            for n in sorted(markiert):
+                if n in ziele:
+                    tickets.setdefault(n, []).extend(w for w in ziele[n] if w not in tickets.get(n, []))
+                if n in mehrdeutig:
+                    continue
+                if n in marken and marken[n] != name:
+                    mehrdeutig.add(n)
+                    tickets.ziele.pop(n, None)
+                    tickets.projekte.pop(n, None)
+                    tickets.raeum_nummern.discard(n)
+                    tickets.wiederanlauf_warnungen.append(
+                        f"Ticket {n}: mehrdeutige Projekt-Marken; Zuordnung pruefen; Ticket bleibt liegen")
+                    continue
+                marken[n] = name
+                if n not in ziele:
+                    continue
+                tickets.ziele[n] = ziele[n]
+                tickets.projekte[n] = name
+                tickets.raeum_nummern.add(n)
+    # Auch Steuer-/Papierordner ohne Marke enthalten projektuebergreifende Belege.
+    dach = Path(orte.arbeitsordner_dach)
+    for steuer in _ablage_eintraege(dach, nummern=True):
+        tickets.quellen.setdefault(steuer.name, []).append(steuer)
+    for n, quellen in tickets.quellen.items():
+        tickets.quellen[n] = list({os.path.normcase(os.path.abspath(p)): p for p in quellen}.values())
     if lesend:
-        # Kein Netzwerk und keine neue Datei, auch nicht fuer Projekt-Metadaten.
-        if fremd.exists():
-            nummern.update(p.name for p in fremd.iterdir() if p.name.isdigit())
-    else:
-        seite = 1
-        while True:
-            daten = gh("repos/Hans-Henschel/kalter-stern/issues?state=all&"
-                       f"labels=projekt%3ARTS-BR&per_page=100&page={seite}")
-            if not isinstance(daten, list) or any(not isinstance(d, dict) for d in daten):
-                raise NichtPruefbar("RTS-BR-Ticketliste unlesbar")
-            for d in daten:
-                if "pull_request" not in d:
-                    nummern.add(str(d["number"]))
-            if len(daten) < 100:
-                break
-            seite += 1
-    if nr is not None and lesend:
-        nummern &= {str(nr)}
-    markiert = set(nummern)
-    if not lesend and _quelle_vorhanden(fremd):
-        nummern.update(p.name for p in fremd.iterdir() if p.name.isdigit())
-    tickets = _tickets_orte(nummern, fremd, orte.arbeitsordner_dach)
-    tickets.raeum_nummern = None if lesend else markiert
-    tickets.wiederanlauf_warnungen = warnungen
-    repos = [(Path(orte.hauptordner), "Hans-Henschel/kalter-stern"),
-             (fremd / "_haupt", "Hans-Henschel/RTS-BR")]
-    _, repos = zusatzquellen(tickets, repos)
+        tickets = {n: ws for n, ws in tickets.ziele.items()}
     return tickets, repos, runtime, raeumorte, kern
 
 
