@@ -1573,7 +1573,8 @@ def kernanker_dateien(root=None):
 
 def run_kernanker(root=None):
     """Lauf über den lebenden Bereich → (anzahl_dateien, befunde). Fehlt `AGENTS.md`,
-    wird laut `RuntimeError` geworfen (kein stilles Grün); ebenso bei unlesbaren Dateien."""
+    wird laut `RuntimeError` geworfen (kein stilles Grün). Unlesbare Dateien stehen
+    als `Ausfall` neben den Funden und zaehlen nicht als geprueft."""
     root = root or WORKSPACE_ROOT
     agents = os.path.join(root, "AGENTS.md")
     if not os.path.isfile(agents):
@@ -1596,9 +1597,10 @@ def run_kernanker(root=None):
         for b in check_kernanker(p, text, namen):
             b["datei"] = rel
             befunde.append(b)
-    if unlesbar:    # nie als geprueft zaehlen, nie still gruen (--kernanker: Exit 3)
-        raise RuntimeError("Datei(en) nicht lesbar/nicht UTF-8: " + "; ".join(unlesbar))
-    return len(dateien), befunde
+    if unlesbar:
+        befunde.append(_befund("Ausfall", "kernanker", None,
+                               "Datei(en) nicht lesbar/nicht UTF-8: " + "; ".join(unlesbar)))
+    return len(dateien) - len(unlesbar), befunde
 
 
 # ---------------------------------------------------------------------------
@@ -2325,15 +2327,19 @@ def _main(argv):
         except RuntimeError as e:
             print(f"[kernanker] 🔴 Prüfer-Fehler: {e}", file=sys.stderr)
             return 3
+        funde = [b for b in befunde if b["check"] != "Ausfall"]
+        ausfaelle = [b for b in befunde if b["check"] == "Ausfall"]
         if args.json:
             print(json.dumps(befunde, ensure_ascii=False, indent=2))
         else:
-            print(f"Kern-Anker (O6) — {anzahl} Datei(en) geprüft, {len(befunde)} Befund(e)")
-            for f in befunde:
+            print(f"Kern-Anker (O6) — {anzahl} Datei(en) geprüft, {len(funde)} Befund(e)")
+            for f in funde:
                 print(f"  {f['datei']}:{f['zeile']}  {f['detail']}")
+            for f in ausfaelle:
+                print(f"  Ausfall: {f['detail']}")
             if not befunde:
                 print("  🟢 keine Zeilen-Anker, keine unbekannten Abschnitte.")
-        return 2 if befunde else 0
+        return 2 if funde else 3 if ausfaelle else 0
 
     if args.disziplin_drift:
         res = check_disziplin_drift(run_opencode=not args.no_opencode)

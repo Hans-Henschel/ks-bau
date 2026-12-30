@@ -1880,10 +1880,9 @@ def main(argv: list[str] | None = None) -> int:
     # SYS-DOCWACHT-01 BW5-3: begründeter Notausgang am Wächter-Halt #20. Das
     # vorhandene --override gehört #18 (IDEEN-Quittung) und bleibt getrennt.
     p_sc.add_argument("--docwacht-notausgang", default=None,
-                      help="DOCWACHT-Halt (#20) bewusst übergehen; Grund PFLICHT "
-                           "(leer = Aufruf-Fehler, exit 2), schreibt "
-                           "quittier-pflichtige Notiz am Zustandsort. Ohne "
-                           "Schalter: Block, und der Plan wird repariert.")
+                      help="Wird angenommen, wirkt nicht mehr: Formfunde werden nur "
+                           "gemeldet, ohne Notiz. Grund PFLICHT "
+                           "(leer = Aufruf-Fehler, exit 2).")
 
     p_bc = sub.add_parser("bericht-check", help="Bericht-Pflichtfelder pruefen (exit 0/2/3).")
     p_bc.add_argument("--bericht-file", required=True, help="UTF-8-Bericht-Datei.")

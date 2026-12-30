@@ -33,6 +33,24 @@ def test_befund_tests_bestimmen_ausgang(tmp_path, monkeypatch, capsys):
     assert s.main(["--basis", "B"]) == 1
 
 
+def test_check_formfehler_vor_marker_ausfall(monkeypatch, capsys):
+    """W13-C2 E4: bereits bewiesene Formfehler bleiben vor Exit 3 sichtbar."""
+    import argparse
+    import befunde
+    def form(fehler, hinweise):
+        fehler.append("Probe FORMFEHLER")
+    def kaputt(*a):
+        raise OSError("Marker nicht lesbar")
+    monkeypatch.setattr(befunde, "pruefe_ausfaelle", form)
+    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda *a: None)
+    monkeypatch.setattr(befunde, "pruefe_graph", lambda *a: None)
+    monkeypatch.setattr(befunde, "marker_fehler", kaputt)
+    assert befunde.cmd_check(argparse.Namespace(max_hinweise=10)) == 3
+    aus = capsys.readouterr()
+    assert "Probe FORMFEHLER" in aus.out
+    assert "Marker nicht lesbar" in aus.err
+
+
 def test_formfund_vor_pfad_ausfall(monkeypatch, capsys):
     """W13-C2: bewiesener Formfund bleibt 4 neben unbestimmten Pfaden."""
     def kaputt(*a, **k):

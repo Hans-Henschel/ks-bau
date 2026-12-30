@@ -106,7 +106,7 @@ def _run_args(plan_pfad, notausgang=None, set_id=None, welle_id=None):
         set_id=set_id, welle_id=welle_id, docwacht_notausgang=notausgang)
 
 
-def test_kontra_run_haelt_vor_prompt(tmp_path, monkeypatch):
+def test_kontra_run_meldet_formfund_und_startet_pruefer(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     gesehen = []
 
@@ -624,6 +624,34 @@ def test_fehler_der_modul_ausfuehrung_ist_ein_ladefehler(monkeypatch, tmp_path):
         _laut(zeilen)
         assert "RuntimeError: kern kaputt" in zeilen[0], zeilen
         assert mod._DOCWACHT_KERN_LOKAL is None
+
+
+@pytest.mark.parametrize("wiederholung", [False, True])
+def test_gegencheck_knoten_zeigt_formfund(tmp_path, monkeypatch, capsys, wiederholung):
+    """W13-C2 E3: stderr-Funde bleiben je Stationslauf sichtbar, auch vor Exit 5."""
+    import graph_prototype_w_graph2 as gp
+    plan = _plan_halt_fehler(tmp_path)
+    laeufe = []
+    def lauf(cmd):
+        nr = len(laeufe) + 1
+        zeilen = [f"[DOCWACHT] R4 Fund Lauf {nr}",
+                  f"[DOCWACHT] FORMFUND Lauf {nr}: haelt nicht an"]
+        laeufe.append(zeilen)
+        result = types.SimpleNamespace(returncode=0 if wiederholung and nr == 1 else 5,
+                                       stdout="", stderr="\n".join(zeilen) + "\nsonstige Ausgabe\n")
+        return result, {}, {"geheimnis": False, "bindend": None, "ausgefallen": ["Pruefer fehlt"]}
+    monkeypatch.setattr(gp, "_plan_gc_lauf", lauf)
+    # Exit-5-Handling ist nicht Gegenstand dieses Tests; Station selbst laeuft echt.
+    monkeypatch.setattr(gp, "_pruefrunden_halt", lambda *a: {"rundenhalt": True})
+    out = gp.gegencheck_node({"vorfeld_tor_scharf": True, "native": "claude",
+                              "plan_docs": [str(plan)]})
+    assert out == {"rundenhalt": True}
+    assert len(laeufe) == (2 if wiederholung else 1)
+    text = capsys.readouterr().err
+    for zeilen in laeufe:
+        for zeile in zeilen:
+            assert text.splitlines().count(zeile) == 1
+    assert "sonstige Ausgabe" not in text
 
 
 def _stellen_id(mod):

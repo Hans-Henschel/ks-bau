@@ -1689,6 +1689,9 @@ def test_check_26_meldet_gelb_nie_rot(tmp_path):
     assert {b["datei"] for b in jb} == {_REL_VORHABEN + "/bau-system/1500-t/BAUPLAN_R6.md",
                                          _REL_VORHABEN + "/bau-system/1500-t/BAUPLAN_R4.md"}, jb
     assert {b["befund_typ"] for b in jb} == {"Würde-anhalten-R6", "Würde-anhalten-R4"}
+    # W13-C2: bestehender JSON-Vertrag bleibt; Anzeige verspricht keinen Halt.
+    assert "Formfunde, nur gemeldet" in lines[0]
+    assert not any("würde beim Anfassen anhalten" in z or "Halt erst" in z for z in lines)
     assert not any("set-" in b["beschreibung"] for b in jb)        # keine Set-Zuteilung
     lines2, befunde2, had_error = hc._run_hygiene(root, [26])
     assert had_error is False, lines2

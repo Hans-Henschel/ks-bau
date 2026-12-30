@@ -70,12 +70,14 @@ def test_papier_pruefer_melden_fund_und_ausfall(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(vortest_hook, "geaenderte_papiere", lambda *a: (["BAUPLAN_X.md"], ["docs/x.md"]))
     for name, fund in (("docwacht", 2), ("papier-check", 2), ("befund-schutz", 4)):
         for rc in (0, 1, 2, 3, 4, 7):
+            summary = tmp_path / f"summary-{name}-{rc}.md"
+            monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
             monkeypatch.setattr(vortest_hook.subprocess, "run", lambda *a, **k:
                                 SimpleNamespace(returncode=rc, stdout="Fund eins\nFund zwei\n", stderr="Detail drei\n"))
             assert vortest_hook.main([name]) == (0 if rc == 3 else rc)
             aus = capsys.readouterr().out
             assert aus.count("::warning::") == int(rc in (3, fund))
-            if rc == fund:
+            if rc in (3, fund):
                 text = summary.read_text(encoding="utf-8")
                 assert all(z in text for z in ("Fund eins", "Fund zwei", "Detail drei"))
 
@@ -86,7 +88,7 @@ def test_docwacht_kind_trennt_fund_und_ausfall(monkeypatch, capsys):
     for erg, zeilen, code in (("weiter", ["sauber"], 0),
                               ("weiter", ["[DOCWACHT] FORMFUND (abschluss): R4"], 2),
                               ("nicht_geprueft", ["nicht geprueft"], 3),
-                              ("halt", ["alt"], 2)):
+                              ("unbekannt", ["alt"], 1)):
         fake = SimpleNamespace(MELDE_PRAEFIX="[DOCWACHT] FORMFUND",
                                docwacht_tor=lambda *a, **k: (erg, zeilen))
         with monkeypatch.context() as m:
@@ -431,7 +433,7 @@ def test_ohne_tests_startet_keine_testdatei_und_meldet_es(capsys):
     assert capsys.readouterr().out.splitlines()[-1] == "befunde_schutz=gruen-ohne-tests"
 
 
-def test_ohne_tests_check_rot_bleibt_rot(capsys):
+def test_ohne_tests_check_ausfall_endet_mit_3(capsys):
     code = befunde_schutz.lauf([f"{_REL_BEFUNDE}/x.md"], check_fn=lambda: 1, ohne_tests=True)
     # W13-C2 E4: unbekannter check-Code ist Ausfall, kein bewiesener Formfund.
     assert code == 3 and "befunde_schutz=ausfall" in capsys.readouterr().out

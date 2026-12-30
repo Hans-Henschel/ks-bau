@@ -404,12 +404,14 @@ def test_o6_unlesbare_datei_werkzeugfehler(tmp_path, monkeypatch, capsys):
     """Faengt: eine nicht-UTF-8-Datei im lebenden Bereich wurde still uebersprungen und als geprueft gezaehlt."""
     root = _kern_baum(tmp_path, "sauber\n")
     (root / "regeln" / "kaputt.md").write_bytes(b"\xff\xfe\x80 kaputt")
-    with pytest.raises(RuntimeError, match="kaputt.md"):
-        rdc.run_kernanker(root=str(root))
+    anzahl, befunde = rdc.run_kernanker(root=str(root))
+    assert anzahl == 2  # unlesbare Datei zaehlt nicht als geprueft
+    assert len(befunde) == 1 and befunde[0]["check"] == "Ausfall"
+    assert "kaputt.md" in befunde[0]["detail"]
     monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
     # W13-C2 E4: Ausfall bleibt von einem echten Fund (2) getrennt.
     assert rdc.main(["--kernanker"]) == 3
-    assert "kaputt.md" in capsys.readouterr().err
+    assert "kaputt.md" in capsys.readouterr().out
 
 
 def test_o6_wortgrenze_links(tmp_path):
@@ -491,6 +493,27 @@ def test_ausfall_text_und_default_vertrag(tmp_path, monkeypatch, capsys):
         assert "Traceback" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_kernanker_fund_neben_lesefehler(tmp_path, monkeypatch, capsys, json_flag, mit_fund):
+    """W13-C2 E4: Lesefehler darf bewiesene Anker nicht verdecken, auch in JSON."""
+    import json
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n" if mit_fund else "sauber\n")
+    (root / "regeln" / "kaputt.md").write_bytes(b"\xff")
+    monkeypatch.setattr(rdc, "WORKSPACE_ROOT", str(root))
+    assert rdc.main(["--kernanker", *json_flag]) == (2 if mit_fund else 3)
+    aus = capsys.readouterr()
+    assert "kaputt.md" in aus.out
+    if json_flag:
+        befunde = json.loads(aus.out)
+        assert any(b["check"] == "Ausfall" for b in befunde)
+        assert any(b["check"] == "O6" for b in befunde) is mit_fund
+    else:
+        assert "Ausfall" in aus.out
+        assert ("Reparatur" in aus.out) is mit_fund
+        assert "🟢" not in aus.out
+
+
 def test_o6_lebende_dateien_ohne_zeilenanker():
     """W13-C2 C18: Formfunde und Ausfall melden, Mindestumfang bleibt hart."""
     import warnings
@@ -507,3 +530,16 @@ def test_o6_lebende_dateien_ohne_zeilenanker():
             f"{b['datei']}:{b['zeile']} {b['detail']}" for b in befunde) + "; haelt nicht an"
     meldung = ausfall_warnung(text, annotation=False)
     warnings.warn(text + "\n" + meldung, UserWarning, stacklevel=2)
+
+
+def test_kernanker_live_meldet_fund_neben_lesefehler(tmp_path, monkeypatch):
+    """W13-C2 E4: der Live-Melder zeigt Funde trotz Lesefehler, Mindestmenge bleibt echt."""
+    root = _kern_baum(tmp_path, f"`{_KERN}:83`\n")
+    for nr in range(51):  # Gegenprobe fuer die stehende Mindestmenge > 50
+        (root / "regeln" / f"sauber_{nr}.md").write_text("sauber\n", encoding="utf-8")
+    (root / "regeln" / "kaputt.md").write_bytes(b"\xff")
+    monkeypatch.setitem(globals(), "_REPO", str(root))
+    with pytest.warns(UserWarning) as warnungen:
+        test_o6_lebende_dateien_ohne_zeilenanker()
+    text = "\n".join(str(w.message) for w in warnungen)
+    assert "kaputt.md" in text and "Reparatur" in text

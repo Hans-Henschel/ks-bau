@@ -112,7 +112,7 @@ def _marker_akte(tmp_path: Path, monkeypatch, marker: bool) -> None:
     monkeypatch.setattr(befunde, "MARKER_BASIS", akten, raising=False)
 
 
-def test_beispiel_1_befund_pfad_mit_marker_ist_rot_und_pytest_wird_nicht_gerufen(
+def test_beispiel_1_befund_pfad_mit_marker_meldet_formfund_und_ruft_pytest(
         tmp_path, monkeypatch, capsys):
     schutz = _schutz()
     _marker_akte(tmp_path, monkeypatch, marker=True)

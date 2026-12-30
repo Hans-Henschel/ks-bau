@@ -857,6 +857,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         for fund in marker_fehler(MARKER_BASIS):
             fehler.append("%s  Marker-Zeile `<!-- befunde:... -->` (Zaehlblock-Rueckfall, Zeile entfernen)" % fund)
     except (OSError, UnicodeDecodeError) as exc:
+        if fehler:
+            print("[befunde] %d FORMFEHLER ab Stichtag %s:" % (len(fehler), STICHTAG))
+            for f in fehler:
+                print("   ! " + f)
         print("[befunde] Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc), file=sys.stderr)
         return 3
 

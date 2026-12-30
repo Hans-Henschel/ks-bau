@@ -73,7 +73,7 @@ def test_unvereinbare_flags_enden_mit_1_und_sagen_warum():
     assert "kombinierbar" in (r.stderr + r.stdout).lower()
 
 
-def test_kaputte_listendatei_endet_mit_1(tmp_path):
+def test_kaputte_listendatei_endet_mit_3(tmp_path):
     """Zweite Vertragsverletzung: eine unlesbare `--files-from`-Datei ist ein
     Aufruf-Fehler, kein Doc-Verstoß — es wurde nichts geprüft."""
     fehlt = tmp_path / "gibtsnicht.txt"
@@ -121,7 +121,7 @@ def test_sauberer_lauf_bleibt_0(monkeypatch):
     assert papier_check.main(["--gate"]) == 0
 
 
-def test_null_doc_alarm_bleibt_1(monkeypatch):
+def test_null_doc_alarm_endet_mit_3(monkeypatch):
     """W13-C2 E4: blinde Pruefung ist Ausfall 3, nie Doc-Fund 2."""
     monkeypatch.setattr(papier_check, "run",
                         lambda files=None: ([], [], [], []))

@@ -124,7 +124,7 @@ try:
     import docwacht_bauplan_waechter as w
     erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False)
     print('\\n'.join(zeilen))
-    code = {'weiter': 0, 'halt': 2, 'nicht_geprueft': 3}.get(erg, 1)
+    code = {'weiter': 0, 'nicht_geprueft': 3}.get(erg, 1)
     if erg == 'weiter' and zeilen and zeilen[-1].startswith(w.MELDE_PRAEFIX):
         code = 2
 except Exception:
@@ -157,19 +157,21 @@ def detail_ausgabe(text, *, file=None, end="\n"):
         print(text, file=stream, end=end, flush=True)
 
 
-def _ausfall_code(name, rc):
+def _ausfall_code(name, rc, *, details=None):
     if rc == 3:
         if name == "secret":
             ausfall_warnung("secret: nur Kern-Budget-Pruefung ausgefallen; "
                             "Pruefung auf Zugangsdaten-Dateien gelaufen; haelt nicht an")
         else:
-            ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name)
+            ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name,
+                            details=details)
         return 0
     return rc
 
 
 def _lauf(befehl, repo=REPO, *, pruefer=None):
-    """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
+    """Ein Kindprozess ohne Fenster; Ausgabe durchreichen, Papier-Ausfall 3 warnend zu 0.
+    Fund-Codes und alle anderen Rueckgaben bleiben unveraendert."""
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
     if p.stdout:
@@ -188,6 +190,8 @@ def _lauf(befehl, repo=REPO, *, pruefer=None):
     if pruefer is not None and p.returncode == PAPIER_FUNDE[pruefer]:
         ausfall_warnung("%s: Formfund; haelt nicht an; Details in der Job-Zusammenfassung" % pruefer,
                         details=(p.stdout + p.stderr).splitlines())
+    if pruefer is not None:
+        return _ausfall_code(pruefer, p.returncode, details=(p.stdout + p.stderr).splitlines())
     return p.returncode
 
 
@@ -409,7 +413,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
 
 
 def pruefe(name):
-    """Fuehrt die Pruefung `name` aus; Rueckgabe = Exit-Code des bestehenden Pruefers."""
+    """Pruefung `name`: benannte Ausfaelle warnend zu 0, andere Exit-Codes unveraendert."""
     if name == "testlisten":
         return _ausfall_code(name, _py("scripts/testgate_klassen.py", "check"))
     if name == "integritaet":

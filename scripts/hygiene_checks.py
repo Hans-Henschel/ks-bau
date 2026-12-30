@@ -2903,7 +2903,7 @@ def check_25(R, _is_excluded):
 # Check 26 — Bauplan-Wächter-Übersicht — SYS-DOCWACHT-01 BW5-5
 # W-DOCWACHT-BW5-BAU-1. Melde-Prüfung, immer 🟡, nie 🔴, Exit bleibt 0:
 # je aktivem Plan die Befunde der freigegebenen Regeln (`HALT_FREIGABE` im
-# Prüf-Kern), die beim Anfassen DIESES Plans anhalten würden. Ohne Set-Zuteilung,
+# Prüf-Kern): Formfunde, nur gemeldet, auch beim Anfassen DIESES Plans. Ohne Set-Zuteilung,
 # ohne Auftrag (BW-5-Auftrag, Wächter-Wellenplan :273). Daten aus EINER Quelle:
 # `docwacht_bauplan_waechter.uebersicht_halt_regeln` (dieselbe wie im früheren Orient-Skript, Punkt 4c).
 # Datei-Menge = Check 24. Der Kern importiert dieses Modul → Lazy-Import.
@@ -2911,7 +2911,7 @@ def check_25(R, _is_excluded):
 # ===========================================================================
 
 C26_NAME = "Bauplan-Wächter-Übersicht"
-C26_KOPF = "Check 26 — Bauplan-Wächter (würde beim Anfassen anhalten)"
+C26_KOPF = "Check 26 — Bauplan-Wächter (Formfunde, nur gemeldet)"
 
 
 def check_26(R, _is_excluded):
@@ -2935,8 +2935,8 @@ def check_26(R, _is_excluded):
     zahlen = dw.uebersicht_zeile(ue)
     lines = [f"{C26_KOPF}   🟡 {len(jb)} Befund(e) · {zahlen}" if jb
              else f"{C26_KOPF}   🟢 0 Befunde · {zahlen}"]
-    lines.append("  Nur Anzeige: kein Halt, keine Set-Zuteilung. Halt erst, wenn eine Welle "
-                 "den Plan anfasst (Prüfung, Bau-Auftrag, Abschluss).")
+    lines.append("  Formfunde, nur gemeldet: kein Halt, keine Set-Zuteilung; auch beim "
+                 "Anfassen des Plans (Prüfung, Bau-Auftrag, Abschluss).")
     if ue["voll_geprueft"]:
         lines.append("  Regeln ohne Schnell-Prüfung, voll gerechnet: "
                      + ", ".join(ue["voll_geprueft"]))
