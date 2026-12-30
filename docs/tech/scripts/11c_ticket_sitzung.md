@@ -78,12 +78,12 @@ Direkt nach den Kommentar-Zeilen steht je Vorfahr mit Ereignissen ein Block „E
 - **Länge:** `WIEDER_EREIGNIS_ZITAT = 100` Zeichen je Zitat (mit „…“). Über `WIEDER_TEXT_MAX` wird erst der Stand gekappt, dann fallen Ereignis-Zeilen vom ältesten her weg, mit Restzahl und Leseweg. `wieder` endet weiter mit Exit 0.
 - Messung 2026-12-30: `wieder --kurz` in Ticket #5615 gesamt 3,1 s.
 
-## Ziel-Karten beim Landen (#5842)
+## Gegenprüfung der Karten beim Landen (#5842)
 
 `landen` braucht für jede geänderte Ziel-Karte eine belegte Freigabe-Zeile `Ziel-Karten-Go:` (Bedingungen: §3d). Geprüft wird in der Bau-System-Reihe, auch mit `--papier` und `--nur-pruefen` (nur lesend: Git und die Kommentar-Lesung), und beim echten Landen noch einmal nach dem Rebase. Kein Schalter übergeht den Halt.
 
-- Verglichen wird `merge-base(origin/main, HEAD)` gegen `HEAD`, alle `.md` mit Ziel-Karten-Block.
-- Frei: unveränderte Karte; neuer Plan (Erst-Entwurf); reiner Umzug; geänderte Link-Pfade, wenn der Kartentext sonst gleich ist und jeder Link der Reihe nach dasselbe vorhandene Dokument mit demselben Anker meint (gleicher Pfad im Repo oder im Zweig dorthin verschoben). Netz-Adressen und reine Anker müssen zeichengleich sein.
+- Verglichen wird `merge-base(origin/main, HEAD)` gegen `HEAD`. Geprüft werden Karten, deren bisheriger Ort unter `docs/vorhaben/` oder `_archive/` liegt; als neuer Ort einer umgezogenen Karte zählt jede `.md`.
+- Frei: unveränderte Karte; neuer Plan (Erst-Entwurf); reiner Umzug; geänderte Link-Pfade, wenn der Kartentext sonst gleich ist und jeder Link der Reihe nach dasselbe vorhandene Dokument mit demselben Anker meint (gleicher Pfad im Repo oder im Zweig dorthin verschoben, auch als vollständig mitgezogener Ordner); volle Repo-Pfade in Text und Inline-Code, die auf das verschobene Dokument nachgezogen sind. Netz-Adressen und reine Anker müssen zeichengleich sein.
 - Sonst braucht die Endfassung eine passende, neue und belegte Zeile; eine von mehreren genügt. Eine Karte, die weder unverändert umgezogen noch mit Freigabe geändert ist, gilt als verschwunden.
 - Nicht lesbar (Git oder Kommentar) heißt nicht belegt: Exit 2; beim Kommentar später erneut landen. Je Zeile höchstens eine Kommentar-Lesung, 30 s (`LANDEN_GO_ZEIT`).
 
