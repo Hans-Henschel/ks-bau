@@ -476,8 +476,10 @@ def test_vergleich_schluss_liste_mit_rechnern(welt):
 def test_vergleich_schluss_liste_feste_zeilen(welt):
     # Faengt: feste Zeile nur bei offenen Faellen; in --json enthalten.
     satz = "vorhanden = Zugang liegt da, Gültigkeit nicht geprüft"
+    # T6109 E3: die feste Zeile nennt zusaetzlich die Grenze der Haken-Pruefung (Claude-Start im Unterordner).
     zeile_un = ("Nicht gemessen, von Hand prüfen: Runner-Anmeldung, claude-swap (Installation und Konten), "
-                "Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen")
+                "Anmeldungen in Orca-Profilen, weitere pi-Anbieter, Berechtigungen, "
+                "Claude-Start im Unterordner: Projekt-Haken laufen dort nicht")
     assert kar.SATZ_VORHANDEN == satz and kar.ZEILE_NICHT_GEMESSEN == zeile_un
     assert welt.lauf() == 0
     zeilen = welt.out.splitlines()
