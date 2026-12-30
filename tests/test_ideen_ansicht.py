@@ -103,7 +103,7 @@ class Welt:
         return inhalt.decode("utf-8")
 
     def karte(self, ordner: str) -> str:
-        treffer = [k for k in re.findall(r"<details\b.*?</details>", self.seite(), re.DOTALL)
+        treffer = [k for k in re.findall(r"<article\b.*?</article>", self.seite(), re.DOTALL)
                    if f'data-ordner="{ordner}"' in k]
         assert len(treffer) == 1
         return treffer[0]
@@ -130,6 +130,50 @@ def gewaehlt(karte: str, feld: str) -> str:
     return re.search(r'<option value="([^"]*)" selected', auswahl)[1]
 
 
+def teile(karte: str) -> tuple:
+    """(ohne Aufklappen sichtbar, zugeklappter Teil)."""
+    treffer = re.search(r"<details\b([^>]*)>(.*)</details>", karte, re.DOTALL)
+    assert treffer and " open" not in treffer[1]
+    return karte[:treffer.start()] + karte[treffer.end():], treffer[2]
+
+
+def test_wahl_direkt_auf_karte_und_zeile(welt):
+    welt.beitrag("a1", felder={})
+    welt.beitrag("offenB")
+    welt.starte()
+    for name in ("a1", "offenB"):
+        karte = welt.karte(name)
+        sichtbar, _ = teile(karte)
+        for feld in ("thema", "stand"):
+            muster = rf'<select[^>]*data-feld="{feld}"'
+            assert len(re.findall(muster, karte)) == 1, (name, feld)
+            assert re.search(muster, sichtbar), (name, feld)
+    # Karte und Zeile sind dasselbe Element: nirgends ein zweites Auswahl-Feld je Beitrag
+    seite = welt.seite()
+    assert seite.count("<select") == 4
+    assert 'data-ansicht="karten"' in seite and 'data-ansicht="liste"' in seite
+    # die Staende des bejahten Entwurfs (Bauplan W3, "Karten, Themen und Staenden")
+    stand = re.search(r'<select[^>]*data-feld="stand".*?</select>', welt.karte("a1"), re.DOTALL)[0]
+    assert re.findall(r'<option value="([^"]*)"', stand) == ["neu", "ausprobieren", "merken", "erledigt", "weg"]
+    assert welt.speichere("a1", "stand", "erledigt")[0] == 200
+    assert gewaehlt(welt.karte("a1"), "stand") == "erledigt"
+
+
+def test_einzelheiten_erst_nach_aufklappen(welt):
+    welt.beitrag("a1", felder={"namen": ["Harvester"], "unsicher": "Schrift unklar"},
+                 medien=("medium_01.mp4", "medium_02.jpg"))
+    welt.beitrag("a2", felder={"namen": ["harvester"]})
+    welt.starte()
+    sichtbar, zu = teile(welt.karte("a1"))
+    for text in (">Titel a1</button>", "probekonto", "Nutzen fuer Dich", "KI-Vorschlag:"):
+        assert text in sichtbar, text
+    for text in ("Der Kern", "Der Haken", "Schrift unklar", ">Harvester<", ">Titel a2</a>",
+                 'href="https://www.instagram.com/reel/a1/"', "<video", "/m/a1/medium_01.mp4",
+                 'alt="Foto"'):
+        assert text in zu, text
+        assert text not in sichtbar, text
+
+
 def test_seite_zeigt_ausgewertete_und_offene(welt):
     welt.beitrag("fertigA", felder={"namen": ["Harvester"], "unsicher": "Schrift unklar"})
     welt.beitrag("offenB", kurz="Die erste Zeile vom offenen")
@@ -140,7 +184,7 @@ def test_seite_zeigt_ausgewertete_und_offene(welt):
     welt.starte()
     karte = welt.karte("fertigA")
     for text in ("Titel fertigA", "Der Kern", "Der Haken", "Nutzen fuer Dich", "Harvester",
-                 "Schrift unklar", "probekonto", "2026-01-10", "KI-Vorschlag: merken",
+                 "Schrift unklar", "probekonto", "2026-01-10", 'KI-Vorschlag: <b class="v-merken">merken</b>',
                  'href="https://www.instagram.com/reel/fertigA/"', 'preload="none"',
                  "/m/fertigA/medium_01.mp4", "/m/fertigA/medium_01_bild_01.jpg", 'loading="lazy"',
                  "alle zum Thema Spiele"):
@@ -177,7 +221,7 @@ def test_aehnliche_in_beide_richtungen(welt):
     welt.starte()
 
     def verweise(name):
-        block = re.search(r'<p class="aehnlich">.*?</p>', welt.karte(name), re.DOTALL)
+        block = re.search(r'<div class="aehnlich">.*?</div>', welt.karte(name), re.DOTALL)
         return re.findall(r">(Titel a\d)</a>", block[0]) if block else []
 
     assert verweise("a1") == ["Titel a2"]
@@ -274,7 +318,7 @@ def test_speichern_und_neu_laden(welt):
     karte = welt.karte("a1")
     assert (gewaehlt(karte, "thema"), gewaehlt(karte, "stand")) == ("Werkzeuge", "ausprobieren")
     assert 'data-thema="Werkzeuge"' in karte and "Neu ausgewertet" in karte
-    assert "KI-Vorschlag: weg" in karte
+    assert 'KI-Vorschlag: <b class="v-weg">weg</b>' in karte
 
 
 def test_speichern_fremd_oder_ungueltig_abgelehnt(welt):

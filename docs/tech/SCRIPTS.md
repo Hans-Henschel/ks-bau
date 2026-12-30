@@ -1139,7 +1139,7 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 
 ## Ideen-Ansicht — `tools/ideen_eingang/ansicht.py` *(IDEEN-EINGANG-01 W3c bis W3e, #5795)*
 
-**Zweck:** Seite `http://127.0.0.1:47931/` mit allen fertigen Beiträgen als Karten oder Liste (Suche, Filter, Sortieren, Video mit Vorspringen, „Ähnliche“), baut sich je Aufruf aus den Ordnern. Geschrieben wird allein `stand.json` (Thema, Stand, Zeit) im Beitrags-Ordner. Verlinkt aus dem Cockpit (Karte „Ideen unter #2618“).
+**Zweck:** Seite `http://127.0.0.1:47931/` mit allen fertigen Beiträgen als Karten oder Liste (Aussehen des Entwurfs aus Ticket #5795: Suche, Filter-Knöpfe für Thema und Stand mit Anzahl, in der Liste Sortieren über die Spaltenköpfe Titel, Thema, Stand, Datum; Thema und Stand direkt auf Karte und Zeile wählbar, Kern, Haken, Video mit Vorspringen, Fotos und „Ähnliche“ unter „Mehr“). Stände: neu, ausprobieren, merken, erledigt, weg. Die Seite baut sich je Aufruf aus den Ordnern. Geschrieben wird allein `stand.json` (Thema, Stand, Zeit) im Beitrags-Ordner. Verlinkt aus dem Cockpit (Karte „Ideen unter #2618“).
 
 **Aufruf:** `python tools/ideen_eingang/ansicht.py [--einstellung DATEI] [--port N]` — läuft, bis der Prozess endet; im Betrieb als Windows-Aufgabe `Ideen-Ansicht` (`einrichten.ps1`). Auf einem anderen Rechner als `rechner` tut er nichts (Exit 0). Exit 1: Port belegt oder `ort.json` nicht lesbar. Nur Standardbibliothek.
 

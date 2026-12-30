@@ -25,7 +25,7 @@ import auswerten as aw
 import ideen_eingang as ie
 
 PORT = 47931  # neben 47930 (PORT_DATEI_DIENST), Bauplan W3
-STAENDE = ("neu", *aw.VORSCHLAEGE)
+STAENDE = ("neu", "ausprobieren", "merken", "erledigt", "weg")  # "erledigt" setzt nur der Mensch, nie die KI
 ARTEN = {".mp4": "video/mp4", ".mkv": "video/x-matroska", ".webm": "video/webm", ".mov": "video/quicktime",
          ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 STUECK = 64 * 1024  # Videos gehen stueckweise raus, nie ganz durch den Speicher
@@ -39,67 +39,152 @@ SCHUTZ = (
 )
 
 CSS = """
-:root { color-scheme: light dark; --rand: #8885; --leise: #888; }
-body { font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1400px; padding: 12px; }
-h1 { font-size: 1.4rem; margin: 0 0 8px; }
-.leiste { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-.leiste input { flex: 1 1 200px; }
-input, select, button { font: inherit; padding: 4px 8px; }
-button[aria-pressed="true"] { font-weight: bold; text-decoration: underline; }
-[hidden] { display: none !important; }
-.beitrag { border: 1px solid var(--rand); border-radius: 8px; overflow: hidden; }
-summary { cursor: pointer; display: flex; gap: 10px; padding: 8px; }
-.kopf { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.info, .marken { color: var(--leise); font-size: .85rem; }
-.vorschau { width: 84px; height: 112px; object-fit: cover; border-radius: 4px; flex: none; }
-.fuer { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.thema-filter { align-self: flex-start; font-size: .85rem; }
-.einzel { border-top: 1px solid var(--rand); padding: 8px 12px; overflow-wrap: anywhere; }
-.einzel video, .einzel img { max-width: 100%; max-height: 70vh; display: block; margin: 8px 0; }
-.meldung, .rueckmeldung { color: #c33; font-weight: bold; }
-.karten { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
-  align-items: start; }
-.zeilen .beitrag { border-width: 0 0 1px; border-radius: 0; }
-.zeilen .vorschau, .zeilen .fuer { display: none; }
-.zeilen .kopf { flex-direction: row; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+:root{--bg:#0a0e14;--panel:#121820;--panel2:#161e28;--line:#243040;--line-soft:#1b2531;--text:#d5dde7;--muted:#8394a8;--link:#6cb0ff;--info:#5aa9ff;--ok:#3fcf6e;--warn:#f0b43c;--bad:#ff5d57;--info-bg:rgba(90,169,255,.12);--dash:#4a5a6e}
+*{box-sizing:border-box}html{background:var(--bg);scroll-behavior:smooth}
+body{margin:0;font-family:Inter,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;background:radial-gradient(1200px 500px at 10% -10%,#14203a 0,transparent 60%),var(--bg);color:var(--text);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+[hidden]{display:none!important}.muted{color:var(--muted)}
+main{max-width:1500px;margin:0 auto;padding:14px}
+.kopf{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--info);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.zeile{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{margin:0;font-size:17px}
+input,select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 10px;max-width:100%}
+input{flex:1;min-width:170px}
+.was{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);width:44px}
+button{font:inherit;font-size:12px;font-weight:600;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:4px 11px;cursor:pointer}
+button[aria-pressed=true]{background:var(--info-bg);border-color:var(--info);color:var(--info)}
+button span{color:var(--muted);margin-left:6px}.sortier button span{margin:0}
+.raster{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px;margin-top:14px;align-items:start}
+.karte{background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.35);min-width:0;overflow:hidden;scroll-margin-top:12px}
+.karte.ziel{border-color:var(--info);box-shadow:0 0 0 2px var(--info)}
+.karte.abgelegt .bild,.karte.abgelegt h2,.karte.abgelegt .nutzen{opacity:.45}
+.bild{display:flex;justify-content:center;align-items:center;height:340px;background:#0e141b;border-bottom:1px solid var(--line)}
+.bild img{width:100%;height:100%;object-fit:contain}
+.bild.fehlt{color:var(--muted);height:90px}
+.pb{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.konto{font-size:11px;color:var(--muted);margin-bottom:-6px}
+h2{margin:0;font-size:15.5px;line-height:1.3}p{margin:0}
+.block{border-left:2px solid var(--line);padding-left:10px}
+.block b,.aehnlich b{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.haken{border-color:var(--warn)}.haken b{color:var(--warn)}
+.nutzen{border-color:var(--info)}.nutzen b{color:var(--info)}
+.unsicher{border-left-style:dashed;border-color:var(--dash)}
+.namen{display:flex;gap:5px;flex-wrap:wrap}
+.pill{font-size:11.5px;padding:1px 8px;border:1px solid var(--line);border-radius:999px}
+.aehnlich ul{margin:2px 0 0;padding-left:16px}
+.fuss{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;border-top:1px solid var(--line-soft);padding-top:10px}
+.fuss label{display:grid;gap:3px;font-size:11px;color:var(--muted);min-width:0}
+.fuss select{width:100%;min-width:0}
+.fuss .l-thema,.fuss .vorschlag{grid-column:1/-1}
+.btn{font-size:12px;font-weight:600;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 11px;align-self:flex-start;justify-self:start}
+.vorschlag{font-size:12px;color:var(--muted)}
+.vorschlag b{color:var(--text)}.vorschlag .v-ausprobieren{color:var(--ok)}.vorschlag .v-merken{color:var(--info)}.vorschlag .v-weg{color:var(--bad)}
+.thema-filter{background:none;border:0;border-radius:4px;padding:0;color:var(--link);font-weight:400}
+.vorschlag b{margin-right:10px}
+.meldung,.rueckmeldung{color:var(--bad);font-weight:600}.rueckmeldung:empty{display:none}
+.titel{font:inherit;color:inherit;background:none;border:0;border-radius:4px;padding:0;text-align:left;max-width:100%;overflow-wrap:anywhere}
+.titel:hover{color:var(--link)}.datum{display:none}
+summary{cursor:pointer;color:var(--link);font-weight:600;font-size:12px}
+details[open] summary{margin-bottom:10px}
+.inhalt{display:flex;flex-direction:column;gap:10px}
+.inhalt video,.inhalt img{max-width:100%;max-height:70vh;align-self:flex-start;border-radius:7px}
+.umschalter{display:flex}.umschalter button{border-radius:0;padding:7px 12px}
+.umschalter button:first-child{border-radius:7px 0 0 7px}.umschalter button:last-child{border-radius:0 7px 7px 0}
+.sortier{display:none}
+.liste .sortier,.liste .karte{display:grid;grid-template-columns:44px minmax(0,1fr) 150px 215px 135px 80px;grid-template-areas:"bild titel konto thema stand datum";column-gap:10px;align-items:center}
+.liste .sortier{margin-top:14px;padding:0 9px;font-size:11px;text-transform:uppercase;color:var(--muted)}
+.sortier button{justify-self:start;border-radius:6px;text-transform:uppercase;font-size:11px}
+.sortier [data-sort=titel]{grid-area:titel}.sortier .s-konto{grid-area:konto}.sortier [data-sort=thema]{grid-area:thema}.sortier [data-sort=stand]{grid-area:stand}.sortier [data-sort=datum]{grid-area:datum}
+.raster.liste{display:flex;flex-direction:column;align-items:stretch;gap:4px;margin-top:6px}
+.liste .karte{grid-template-areas:"bild titel konto thema stand datum" "nutzen nutzen nutzen nutzen nutzen nutzen" "vorschlag vorschlag vorschlag vorschlag vorschlag vorschlag" "mehr mehr mehr mehr mehr mehr";padding:4px 8px;border-radius:8px;box-shadow:none;flex:none}
+.liste .karte.ziel{box-shadow:0 0 0 2px var(--info)}
+.liste .pb,.liste .fuss{display:contents}
+.liste .bild{grid-area:bild;width:44px;height:44px;border:0;border-radius:5px;overflow:hidden;font-size:9px;text-align:center}
+.liste .bild img{object-fit:cover}
+.liste h2{grid-area:titel;font-size:13px;min-width:0}
+.liste h2 .titel{display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.liste .karte:has(details[open]) h2 .titel{white-space:normal}
+.liste .konto{grid-area:konto;margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.liste .l-thema{grid-area:thema;min-width:0}.liste .l-stand{grid-area:stand;min-width:0}
+.liste .fuss label>span{display:none}.liste .fuss select{padding:3px 4px}
+.liste .datum{display:block;grid-area:datum;color:var(--muted);font-size:11.5px;white-space:nowrap}
+.datum .kurz{display:none}
+.liste .nutzen{grid-area:nutzen;margin-top:10px}.liste .vorschlag{grid-area:vorschlag;margin-top:8px}
+.liste details{grid-area:mehr;margin:10px 0 6px}.liste summary{display:none}
+.liste .karte .meldung,.liste .karte .rueckmeldung{grid-column:1/-1}
+.liste .karte:not(:has(details[open])) :is(.nutzen,.vorschlag,details){display:none}
+@media (max-width:900px){
+.liste .sortier{display:flex;gap:6px;flex-wrap:wrap;padding:0}.sortier .s-konto{display:none}
+.liste .karte{grid-template-columns:40px minmax(0,1fr) 92px 82px 34px;column-gap:6px;row-gap:0;grid-template-areas:"bild titel titel titel titel" "bild konto thema stand datum" "nutzen nutzen nutzen nutzen nutzen" "vorschlag vorschlag vorschlag vorschlag vorschlag" "mehr mehr mehr mehr mehr"}
+.liste .bild{width:40px;height:44px}
+.liste .konto{font-size:11px}.liste .fuss select{font-size:11px;padding:1px 2px}
+.datum .lang{display:none}.datum .kurz{display:inline}
+}
+.leer{border:1.5px dashed var(--dash);border-radius:8px;padding:14px;color:var(--muted);margin-top:14px}
 """
 
 JS = """
 "use strict";
-const liste = document.getElementById("liste");
-const beitraege = Array.from(liste.querySelectorAll(".beitrag"));
-const wahl = id => document.getElementById(id);
+const karten = [...document.querySelectorAll(".karte")];
+const raster = document.querySelector(".raster");
+const suche = document.getElementById("suche");
+const staende = [...document.querySelectorAll('button[data-wahl="stand"]')].map(k => k.value);
+const wahl = {thema: "", stand: ""};
+let ansicht = "karten", sortNach = "", richtung = 1;
 
+function passtText(k) {
+  return suche.value.toLowerCase().split(/\\s+/).every(w => k.dataset.suche.includes(w));
+}
+
+// gefiltert, gezaehlt und sortiert wird nach dem gespeicherten Stand (dataset), nicht nach der offenen Auswahl
 function zeige() {
-  const worte = wahl("suche").value.toLowerCase().split(/\\s+/).filter(Boolean);
   let zahl = 0;
-  for (const b of beitraege) {
-    const passt = worte.every(w => b.dataset.suche.includes(w))
-      && ["thema", "stand", "vorschlag"].every(f => !wahl("f-" + f).value || b.dataset[f] === wahl("f-" + f).value);
-    b.hidden = !passt;
+  for (const k of karten) {
+    const passt = passtText(k) && ["thema", "stand"].every(f => !wahl[f] || k.dataset[f] === wahl[f]);
+    k.hidden = !passt;
     zahl += passt ? 1 : 0;
+    k.classList.toggle("abgelegt", k.dataset.stand === "weg" || k.dataset.stand === "erledigt");
   }
-  wahl("anzahl").textContent = zahl + " von " + beitraege.length;
+  for (const knopf of document.querySelectorAll("button[data-wahl]")) {
+    const feld = knopf.dataset.wahl, anderes = feld === "thema" ? "stand" : "thema";
+    knopf.querySelector("span").textContent = karten.filter(k => passtText(k)
+      && (!wahl[anderes] || k.dataset[anderes] === wahl[anderes])
+      && (!knopf.value || k.dataset[feld] === knopf.value)).length;
+    knopf.setAttribute("aria-pressed", String(wahl[feld] === knopf.value));
+  }
+  document.getElementById("anzahl").textContent = zahl + " von " + karten.length + " Beiträgen";
+  document.getElementById("nichts").hidden = zahl > 0;
 }
 
-function sortiere() {
-  const art = wahl("sortieren").value;
-  const nach = art === "titel"
-    ? (a, b) => a.dataset.titel.localeCompare(b.dataset.titel, "de")
-    : (a, b) => a.dataset.datum.localeCompare(b.dataset.datum) * (art === "neu" ? -1 : 1);
-  liste.append(...[...beitraege].sort(nach));
+function sortWert(k) {
+  return sortNach === "stand" ? String(staende.indexOf(k.dataset.stand)) : k.dataset[sortNach];
 }
 
-function ansicht(name) {
-  liste.className = name;
-  for (const knopf of document.querySelectorAll("[data-ansicht]")) {
-    knopf.setAttribute("aria-pressed", String(knopf.dataset.ansicht === name));
+function ordne() {
+  const reihe = [...karten];
+  if (ansicht === "liste" && sortNach) {
+    reihe.sort((a, b) => richtung * sortWert(a).localeCompare(sortWert(b), "de", {numeric: true}));
   }
-  localStorage.setItem("ansicht", name);
+  raster.append(...reihe);
+  for (const knopf of document.querySelectorAll("button[data-sort]")) {
+    const an = knopf.dataset.sort === sortNach;
+    knopf.setAttribute("aria-pressed", String(an));
+    knopf.querySelector("span").textContent = an ? (richtung > 0 ? "▲" : "▼") : "";
+  }
+}
+
+function zeigeAnsicht() {
+  raster.classList.toggle("liste", ansicht === "liste");
+  document.querySelector(".sortierung").classList.toggle("liste", ansicht === "liste");
+  for (const knopf of document.querySelectorAll("button[data-ansicht]")) {
+    knopf.setAttribute("aria-pressed", String(knopf.dataset.ansicht === ansicht));
+  }
+  ordne();
 }
 
 async function speichere(auswahl) {
-  const b = auswahl.closest(".beitrag");
+  const b = auswahl.closest(".karte");
   const feld = auswahl.dataset.feld;
   const meldung = b.querySelector(".rueckmeldung");
   auswahl.disabled = true;
@@ -122,48 +207,74 @@ async function speichere(auswahl) {
   }
   auswahl.dataset.alt = auswahl.value;
   b.dataset[feld] = auswahl.value;
-  b.querySelector(".marke-" + feld).textContent = auswahl.value;
   if (feld === "thema") {
     const knopf = b.querySelector(".thema-filter");
     knopf.hidden = false;
     knopf.dataset.filter = auswahl.value;
     knopf.textContent = "alle zum Thema " + auswahl.value;
   }
-  meldung.textContent = "";
+  zeige();
 }
 
-for (const auswahl of liste.querySelectorAll("select[data-feld]")) {
-  auswahl.dataset.alt = auswahl.value;
-  auswahl.addEventListener("change", () => speichere(auswahl));
+for (const k of karten) {
+  for (const auswahl of k.querySelectorAll("select[data-feld]")) {
+    auswahl.dataset.alt = auswahl.value;
+    auswahl.addEventListener("change", () => speichere(auswahl));
+  }
+  const einzel = k.querySelector("details"), titel = k.querySelector(".titel");
+  titel.addEventListener("click", () => { einzel.open = !einzel.open; });
+  einzel.addEventListener("toggle", () => {
+    titel.setAttribute("aria-expanded", String(einzel.open));
+    einzel.querySelector("summary").textContent = einzel.open ? "Weniger" : "Mehr";
+  });
 }
-for (const id of ["suche", "f-thema", "f-stand", "f-vorschlag"]) {
-  wahl(id).addEventListener("input", zeige);
+for (const knopf of document.querySelectorAll("button[data-ansicht]")) {
+  knopf.addEventListener("click", () => {
+    ansicht = knopf.dataset.ansicht;
+    try { localStorage.setItem("ansicht", ansicht); } catch (grund) { /* gesperrter Speicher: gilt bis zum Neuladen */ }
+    zeigeAnsicht();
+  });
 }
-wahl("sortieren").addEventListener("input", sortiere);
-for (const knopf of document.querySelectorAll("[data-ansicht]")) {
-  knopf.addEventListener("click", () => ansicht(knopf.dataset.ansicht));
+for (const knopf of document.querySelectorAll("button[data-sort]")) {
+  knopf.addEventListener("click", () => {
+    if (sortNach === knopf.dataset.sort) {
+      richtung = -richtung;
+    } else {
+      sortNach = knopf.dataset.sort;
+      richtung = sortNach === "datum" ? -1 : 1;
+    }
+    ordne();
+  });
 }
-liste.addEventListener("click", ereignis => {
+for (const knopf of document.querySelectorAll("button[data-wahl]")) {
+  knopf.addEventListener("click", () => { wahl[knopf.dataset.wahl] = knopf.value; zeige(); });
+}
+suche.addEventListener("input", zeige);
+raster.addEventListener("click", ereignis => {
   const knopf = ereignis.target.closest(".thema-filter");
   if (knopf) {
-    ereignis.preventDefault();
-    wahl("f-thema").value = knopf.dataset.filter;
+    wahl.thema = knopf.dataset.filter;
     zeige();
     return;
   }
   const verweis = ereignis.target.closest(".aehnlich a");
   if (verweis) {
     ereignis.preventDefault();
-    for (const id of ["suche", "f-thema", "f-stand", "f-vorschlag"]) {
-      wahl(id).value = "";
-    }
-    zeige();
     const ziel = document.querySelector(verweis.getAttribute("href"));
-    ziel.open = true;
-    ziel.scrollIntoView();
+    if (ziel.hidden) {
+      wahl.thema = "";
+      wahl.stand = "";
+      suche.value = "";
+      zeige();
+    }
+    karten.forEach(k => k.classList.toggle("ziel", k === ziel));
+    ziel.querySelector("details").open = true;
+    ziel.querySelector(".titel").focus({preventScroll: true});
+    ziel.scrollIntoView({block: "start"});
   }
 });
-ansicht(localStorage.getItem("ansicht") === "zeilen" ? "zeilen" : "karten");
+try { ansicht = localStorage.getItem("ansicht") === "liste" ? "liste" : "karten"; } catch (grund) { /* s. oben */ }
+zeigeAnsicht();
 zeige();
 """
 
@@ -268,8 +379,8 @@ def auswahl(feld: str, werte: list, gewaehlt: str, leer: str, gesperrt: bool) ->
     optionen = "".join(
         f'<option value="{escape(w)}"{" selected" if w == gewaehlt else ""}{"" if w else " disabled"}>'
         f"{escape(w or leer)}</option>" for w in werte)
-    return (f'<select data-feld="{feld}" autocomplete="off"{" disabled" if gesperrt else ""}>'
-            f"{optionen}</select>")
+    return (f'<select class="w-{feld}" data-feld="{feld}" aria-label="{feld.title()}" autocomplete="off"'
+            f'{" disabled" if gesperrt else ""}>{optionen}</select>')
 
 
 def karte(nr: int, beitrag: dict, themen: list, paare: list, alle: list) -> str:
@@ -294,48 +405,66 @@ def karte(nr: int, beitrag: dict, themen: list, paare: list, alle: list) -> str:
             poster = f' poster="{adresse(einzel[0])}"' if einzel else ""
             medien.append(f'<video controls playsinline preload="none"{poster} src="{adresse(medium)}"></video>')
 
-    info = " · ".join(t for t in (kopf.get("Ablage-Datum", ""), kopf.get("Konto", "")) if t)
-    if felder:
-        kurz = felder["fuer_dich"]
-        texte = [("Kern", felder["kern"]), ("Haken", felder["haken"]), ("Für Dich", felder["fuer_dich"]),
-                 ("Namen", ", ".join(felder["namen"])), ("Unsicher", felder["unsicher"])]
+    titel, konto, datum = titel_von(beitrag), kopf.get("Konto", ""), kopf.get("Ablage-Datum", "")
+    tag = re.match(r"(\d{4})-(\d{2})-(\d{2})", datum)
+    lang, kurz = (f"{tag[3]}.{tag[2]}.{tag[1]}", f"{tag[3]}.{tag[2]}.") if tag else ("?", "?")
+
+    if vorschau:
+        adr = adresse(vorschau)
+        bild = (f'<a class="bild" href="{adr}" target="_blank" rel="noopener" title="Bild groß ansehen">'
+                f'<img loading="lazy" alt="Bild zu: {escape(titel)}" src="{adr}"></a>')
     else:
-        kurz = f"noch nicht ausgewertet: {kopf.get('Kurztext', '')}"
-        texte = [("Erste Textzeile", kopf.get("Kurztext", "")),
-                 ("Noch nicht ausgewertet", beitrag["grund"] or "kommt von selbst")]
-    einzel = [f'<p class="meldung">{escape(m)}</p>' for m in beitrag["meldungen"]]
-    vorschlag = f" KI-Vorschlag: {escape(ki['vorschlag'])}" if felder else ""
-    einzel.append(
-        f"<p><label>Thema {auswahl('thema', themen if thema else ['', *themen], thema, '– offen –', gesperrt)}"
-        f"</label> <label>Stand {auswahl('stand', list(STAENDE), wahl, '– unklar –', gesperrt)}</label>"
-        f"{vorschlag}</p>")
-    einzel.append('<p class="rueckmeldung" role="status"></p>')
-    einzel += [f"<p><b>{n}:</b> {escape(t)}</p>" for n, t in texte if t]
+        bild = '<div class="bild fehlt">Bild fehlt</div>'
+    if felder:
+        nutzen = f"<b>Für Dich</b>{escape(felder['fuer_dich'])}"
+    else:
+        nutzen = (f"<b>noch nicht ausgewertet</b>{escape(kopf.get('Kurztext', ''))}<br>"
+                  f'<span class="muted">{escape(beitrag["grund"] or "kommt von selbst")}</span>')
+    meldungen = "".join(f'<p class="meldung">{escape(m)}</p>' for m in beitrag["meldungen"])
+    vorschlag = escape(ki.get("vorschlag", ""))
+
+    einzel = []
+    if felder:
+        einzel.append(f"<p>{escape(felder['kern'])}</p>")
+        for art, name, feld in (("haken", "Haken", "haken"), ("unsicher", "Nicht sicher erkannt", "unsicher")):
+            if felder[feld]:
+                einzel.append(f'<div class="block {art}"><b>{name}</b>{escape(felder[feld])}</div>')
+        if felder["namen"]:
+            pillen = "".join(f'<span class="pill">{escape(n)}</span>' for n in felder["namen"])
+            einzel.append(f'<div class="namen">{pillen}</div>')
     if paare:
-        verweise = ", ".join(f'<a href="#b-{p}">{escape(titel_von(alle[p]))}</a>' for p in paare)
-        einzel.append(f'<p class="aehnlich"><b>Ähnliche:</b> {verweise}</p>')
+        verweise = "".join(f'<li><a href="#b-{p}">{escape(titel_von(alle[p]))}</a></li>' for p in paare)
+        einzel.append(f'<div class="aehnlich"><b>Ähnliche</b><ul>{verweise}</ul></div>')
     link = kopf.get("Link", "")
     if urlsplit_sicher(link) == "https":
-        einzel.append(f'<p><a href="{escape(link)}" target="_blank" rel="noopener noreferrer">'
-                      "Original bei Instagram ↗</a></p>")
+        einzel.append(f'<a class="btn" href="{escape(link)}" target="_blank" rel="noopener noreferrer">'
+                      "Original ↗</a>")
+    else:
+        einzel.append('<span class="muted">Kein Original-Link</span>')
 
     # ohne Thema: dafuer gibt es den Filter, und der Suchtext wird beim Speichern nicht neu gebaut
-    suche = " ".join([titel_von(beitrag), info, kopf.get("Kurztext", ""),
+    suche = " ".join([titel, datum, konto, kopf.get("Kurztext", ""),
                       *(ki.get(n, "") for n in ("kern", "haken", "fuer_dich", "unsicher")),
                       *ki.get("namen", ())]).casefold()
-    daten = {"ordner": ordner, "datum": kopf.get("Ablage-Datum", ""), "titel": titel_von(beitrag),
-             "thema": thema, "stand": wahl, "vorschlag": ki.get("vorschlag", ""), "suche": suche}
+    daten = {"ordner": ordner, "datum": datum, "titel": titel, "thema": thema, "stand": wahl, "suche": suche}
     attribute = "".join(f' data-{n}="{escape(w)}"' for n, w in daten.items())
-    bild = f'<img class="vorschau" loading="lazy" alt="" src="{adresse(vorschau)}">' if vorschau else ""
+    themen_wahl = auswahl("thema", themen if thema else ["", *themen], thema, "– offen –", gesperrt)
+    stand_wahl = auswahl("stand", list(STAENDE), wahl, "– unklar –", gesperrt)
     return (
-        f'<details class="beitrag" id="b-{nr}"{attribute}><summary>{bild}<span class="kopf">'
-        f'<b class="titel">{escape(titel_von(beitrag))}</b><span class="info">{escape(info)}</span>'
-        f'<span class="fuer">{escape(kurz)}</span>'
-        f'<span class="marken"><span class="marke-thema">{escape(thema)}</span> · '
-        f'<span class="marke-stand">{escape(wahl or "Wahl unklar")}</span></span>'
+        f'<article class="karte" id="b-{nr}"{attribute}>{bild}<div class="pb">'
+        f'<div class="konto">{escape(konto)}</div>'
+        f'<h2><button type="button" class="titel" aria-expanded="false" aria-controls="m-{nr}" '
+        f'title="{escape(titel)}">{escape(titel)}</button></h2>'
+        f'<span class="datum"><span class="lang">{lang}</span><span class="kurz">{kurz}</span></span>'
+        f'<div class="block nutzen">{nutzen}</div>{meldungen}'
+        f'<div class="fuss"><label class="l-thema"><span>Thema</span>{themen_wahl}</label>'
+        f'<label class="l-stand"><span>Stand</span>{stand_wahl}</label>'
+        f'<span class="vorschlag">KI-Vorschlag: <b class="v-{vorschlag}">{vorschlag or "keiner"}</b>'
         f'<button type="button" class="thema-filter" data-filter="{escape(thema)}"{"" if thema else " hidden"}>'
-        f"alle zum Thema {escape(thema)}</button></span></summary>"
-        f'<div class="einzel">{"".join(einzel + medien)}</div></details>')
+        f"alle zum Thema {escape(thema)}</button></span></div>"
+        '<p class="rueckmeldung" role="status"></p>'
+        f'<details id="m-{nr}"><summary>Mehr</summary><div class="inhalt">{"".join(einzel + medien)}</div>'
+        "</details></div></article>")
 
 
 def urlsplit_sicher(link: str) -> str:
@@ -364,24 +493,32 @@ def baue_seite(einst: dict, sperre) -> str:
     genutzt = {(b["stand"] or {}).get("thema") or (b["felder"] or {}).get("thema", "") for b in beitraege}
     alle_themen = [*themen, *sorted(genutzt - set(themen) - {""})]
 
-    def filter_(kennung: str, name: str, werte) -> str:
-        optionen = "".join(f'<option value="{escape(w)}">{escape(w)}</option>' for w in werte)
-        return f'<select id="f-{kennung}" aria-label="{name}"><option value="">{name}: alle</option>{optionen}</select>'
+    def knoepfe(name: str, feld: str, werte) -> str:
+        alle = "".join(f'<button type="button" data-wahl="{feld}" value="{escape(w)}">{escape(w or "alle")}'
+                       "<span></span></button>" for w in ("", *werte))
+        return f'<div class="zeile"><div class="was">{name}</div>{alle}</div>'
 
     return (
         '<!doctype html><html lang="de"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>Ideen-Eingang</title><link rel="stylesheet" href="/seite.css">'
-        '<script src="/seite.js" defer></script></head><body><h1>Ideen-Eingang</h1>'
+        '<title>Ideen</title><link rel="stylesheet" href="/seite.css">'
+        '<script src="/seite.js" defer></script></head><body><main>'
+        '<header class="kopf"><div class="zeile"><h1>Ideen</h1><span class="muted" id="anzahl"></span></div>'
         + "".join(f'<p class="meldung">{escape(m)}</p>' for m in meldungen)
-        + '<div class="leiste"><button type="button" data-ansicht="karten">Karten</button>|'
-        '<button type="button" data-ansicht="zeilen">Liste</button>'
-        '<input id="suche" type="search" placeholder="Suchen" aria-label="Suchen">'
-        + filter_("thema", "Thema", alle_themen) + filter_("stand", "Stand", STAENDE)
-        + filter_("vorschlag", "KI-Vorschlag", aw.VORSCHLAEGE)
-        + '<select id="sortieren" aria-label="Sortieren"><option value="neu">Neueste zuerst</option>'
-        '<option value="alt">Älteste zuerst</option><option value="titel">Titel A–Z</option></select>'
-        f'<span id="anzahl"></span></div><main id="liste" class="karten">{karten}</main></body></html>')
+        + '<div class="zeile"><input id="suche" type="search" placeholder="Suchen …" aria-label="Suchen">'
+        '<div class="umschalter" role="group" aria-label="Ansicht">'
+        '<button type="button" data-ansicht="karten">Karten</button>'
+        '<button type="button" data-ansicht="liste">Liste</button></div></div>'
+        + knoepfe("Thema", "thema", alle_themen) + knoepfe("Stand", "stand", STAENDE)
+        + '</header><div class="sortierung"><div class="sortier">'
+        '<button type="button" data-sort="titel">Titel <span></span></button>'
+        '<div class="s-konto">Konto</div>'
+        '<button type="button" data-sort="thema">Thema <span></span></button>'
+        '<button type="button" data-sort="stand">Stand <span></span></button>'
+        '<button type="button" data-sort="datum">Datum <span></span></button>'
+        f'</div></div><div class="raster">{karten}</div>'
+        '<div class="leer" id="nichts" hidden>Kein Beitrag passt zu Suche und Filter.</div>'
+        "</main></body></html>")
 
 
 # ---------------------------------------------------------------- Speichern
