@@ -5831,10 +5831,15 @@ def _projekt_konfig_dateien(lauf_ort):
     return dateien
 
 
-def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt):
+def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt, *,
+                            projekt_config_abgeschaltet=False):
     """Reine Ableitung der Dienst-Sperre fuer EINEN opencode-Lauf.
 
-    lauf_ort: wo das Kind steht (`--dir` bzw. unser Arbeitsverzeichnis).
+    lauf_ort: Quelle der Projekt-Schalter; normalerweise der Arbeitsort des
+      Kindes, im Fremd-Audit der Steuerbaum.
+    projekt_config_abgeschaltet: Die Projekt-Datei erreicht das Kind nicht;
+      global bekannte Dienste ohne ausdrueckliche Steuer-Freigabe sperren.
+      Nur global bekannte, dort freigegebene Dienste als an melden.
     global_dir: Ordner der globalen opencode-Einstellung.
     eltern_gesetzt: traegt UNSERE Umgebung schon `OPENCODE_CONFIG_CONTENT`?
       Er wird NICHT durchgereicht (Q2, Hans-Entscheid; `clean_child_env` filtert
@@ -5885,14 +5890,20 @@ def _opencode_dienst_sperre(lauf_ort, global_dir, eltern_gesetzt):
     fremd = sorted(global_namen - projekt_namen)
     bericht["an"] = sorted(projekt_namen - set(projekt_aus))
     bericht["aus"] = sorted(set(fremd) | set(projekt_aus))
+    if projekt_config_abgeschaltet:
+        projekt_an = projekt_namen - set(projekt_aus)
+        fremd = sorted(global_namen - projekt_an)
+        bericht["an"] = sorted(global_namen & projekt_an)
+        for name in sorted(projekt_an - global_namen):
+            bericht["hinweise"].append("%s: im Fremd-Audit nicht verfügbar" % name)
     if not global_dateien:
         # Auch ohne globale Datei gehoeren Projekt-Schalter in Bericht und Zeile;
         # ein Kind-Sperrwert ist nur fuer fremde globale Dienste noetig.
         bericht["grund"] = "keine globale Einstellung"
         return {}, bericht
     if not fremd:
-        # Projekt-Aus ist bereits durch die Projekt-Datei gesperrt — kein
-        # `OPENCODE_CONFIG_CONTENT` noetig, aber der Bericht nennt sie als aus.
+        # Ohne abgeschaltete Projekt-Konfig wirkt Projekt-Aus nativ; mit
+        # Abschalter sind hier keine globalen Dienste mehr zu sperren.
         if projekt_aus:
             bericht["grund"] = "Projekt-Einstellung schaltet Dienste aus"
         elif global_namen:
@@ -6476,7 +6487,8 @@ def cmd_run(args):
         try:
             sperre_env, dienst_sperre = _opencode_dienst_sperre(
                 lauf_control if audit_fremd else ziel,
-                _opencode_global_dir(), eltern_gesetzt)
+                _opencode_global_dir(), eltern_gesetzt,
+                projekt_config_abgeschaltet=audit_fremd)
         except DienstSperreFehler as exc:
             grund = "dienst_sperre: %s" % exc
             sys.stderr.write("FEHLER: %s — opencode wird NICHT gestartet.\n" % grund)

@@ -323,6 +323,62 @@ def test_6053_werkstueck_einstellungen_abgeschaltet(
         assert ("--no-skills" in argv) == fremd
 
 
+@pytest.mark.parametrize("fremd", [True, False])
+def test_6053_abgeschaltete_dienste_bleiben_gesperrt(
+        tmp_path, prompt, monkeypatch, capsys, fremd):
+    """Fehler: globaler Dienst startet trotz Steuerbaum-enabled:false.
+
+    Naechster Test: test_6053_werkstueck_einstellungen_abgeschaltet hat
+    keine abgeschalteten/eingeschalteten Steuer-Dienste und merkt den
+    falschen An-Bericht fuer einen nur im Steuerbaum bekannten Dienst nicht.
+    Vertrag 3: Jeder global bekannte Dienst bleibt ohne Steuer-Freigabe aus.
+    """
+    steuer, werk, global_dir = (tmp_path / n for n in ("steuer", "werk", "global"))
+    for root in (steuer, werk):
+        rollen = root / ".opencode" / "agent"
+        rollen.mkdir(parents=True)
+        (root / ".git").mkdir()  # Konfig-Suche endet an der Test-Grenze.
+        (rollen / "ks-pruefer.md").write_text(
+            "---\ndescription: Probe\nmode: all\ntools:\n  read: true\n"
+            "  write: false\npermission:\n  edit: deny\n---\nNur lesen.\n", encoding="utf-8")
+    (steuer / "opencode.json").write_text(json.dumps({
+        "permission": {"edit": "deny"}, "mcp": {
+            "konto-aus": {"enabled": False}, "konto-an": {"enabled": True},
+            "nur-steuer": {"enabled": True}, "nur-steuer-aus": {"enabled": False}}}),
+        encoding="utf-8")
+    (werk / "opencode.json").write_text(json.dumps({"mcp": {
+        "konto-aus": {"enabled": True}, "unbekannt": {"enabled": True}}}), encoding="utf-8")
+    global_dir.mkdir()
+    (global_dir / "opencode.json").write_text(json.dumps({"mcp": {
+        name: {"type": "local", "command": ["nicht-starten"]}
+        for name in ("konto-aus", "konto-an", "unbekannt")}}), encoding="utf-8")
+    monkeypatch.setattr(ca, "_opencode_global_dir", lambda: global_dir)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    gesehen = []
+    def spawn(argv, stdin_text, timeout, **kw):
+        gesehen.append(kw)
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    args = _args(prompt, rolle="ks-pruefer", pruef_art="audit",
+        workspace_root=str(werk if fremd else steuer), control_root=str(steuer))
+    assert ca.cmd_run(args) == ca.EX_OK
+    ausgabe = capsys.readouterr()
+    bericht = json.loads(ausgabe.out)["meta"]["dienst_sperre"]
+    overlay = json.loads(gesehen[0]["extra_env"][ca.DIENST_SPERRE_ENV])
+    gesperrt = {p["resource"] for p in overlay["policies"]
+                if p["action"] == "mcp.use" and p["effect"] == "deny"}
+    assert gesperrt == ({"konto-aus", "unbekannt"} if fremd else {"unbekannt"})
+    assert bericht["an"] == (["konto-an"] if fremd else ["konto-an", "nur-steuer"])
+    assert bericht["aus"] == ["konto-aus", "nur-steuer-aus", "unbekannt"]
+    if fremd:
+        assert any("nur-steuer" in h and "im Fremd-Audit nicht verfügbar" in h
+                   for h in bericht["hinweise"])
+        assert "im Fremd-Audit nicht verfügbar" in ausgabe.err
+    else:
+        assert not bericht["hinweise"]
+
+
 def test_6053_claude_haken_suchen_im_steuerbaum(tmp_path):
     """Fehler: verankerte Huelle liest CLAUDE_PROJECT_DIR aus dem Werkstueck.
 

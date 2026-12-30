@@ -146,8 +146,9 @@ def akten_ort(workspace_root=None):
         basis = repo / wurzeln.REL_BEFUNDE
         if not (basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
             # Systemgrenze: der Haupt-Klon traegt selbst keine Papier-Akte.
-            # Explizites CWD verhindert REPO_ROOT als fremden Ersatz-Ort.
-            aufrufer_repo = Path(wurzeln.papier_basis(workspace_root=Path.cwd()))
+            # Git-Wurzel auch aus Unterordnern, ohne REPO_ROOT als Ersatz-Ort.
+            aufrufer_baum = wurzeln._git_toplevel(str(Path.cwd())) or str(Path.cwd())
+            aufrufer_repo = Path(wurzeln.papier_basis(workspace_root=aufrufer_baum))
             aufrufer_basis = aufrufer_repo / wurzeln.REL_BEFUNDE
             if (aufrufer_basis / "MEMO_Pruefer-Ausfaelle.md").is_file():
                 print("HINWEIS: Ausfall-Akte fehlt am ausdruecklichen Ort %s; "

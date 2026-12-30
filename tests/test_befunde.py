@@ -1528,6 +1528,42 @@ def test_6053_akte_aus_haupt_klon(tmp_path, monkeypatch, capsys, weg, lage):
     assert not list((werk / "docs").rglob("ausfaelle/*.md"))
 
 
+def test_6053_akte_aus_unterordner(tmp_path, monkeypatch, capsys):
+    """Fehler: Ersatz-Akte wird unter scripts/docs statt der Git-Wurzel gesucht.
+
+    Naechster Test: test_6053_akte_aus_haupt_klon startet an der Wurzel,
+    nicht im Unterordner; die Git-Aufloesung wird dort nicht gebraucht.
+    Vertrag 4: gilt laut gemeldet die Akte des Aufrufer-Ordners wie vor der Reparatur.
+    """
+    import subprocess
+    from _ort_hilfe import ohne_orte
+    ohne_orte(monkeypatch)
+    monkeypatch.delenv("KS_BEFUNDE_DIR", raising=False)
+    steuer, aufrufer, werk = (tmp_path / n for n in ("haupt", "aufrufer", "werk"))
+    for ort in (steuer, aufrufer / "scripts" / "tief", werk):
+        ort.mkdir(parents=True)
+    # H6: 30 s wie die Git-Aufbau-Proben dieser Datei; Hänger wird rot.
+    subprocess.run(["git", "init", "-q", str(aufrufer)], check=True,
+                   capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    for root in (aufrufer, werk):
+        akten = root / "docs" / "befunde"
+        akten.mkdir(parents=True)
+        (akten / "MEMO_Pruefer-Ausfaelle.md").write_text(AUSFALL_VORLAGE, encoding="utf-8")
+    monkeypatch.chdir(aufrufer / "scripts" / "tief")
+    monkeypatch.setenv("REPO_ROOT", str(werk))
+    vorher = befunde.AUSFALL
+    assert befunde.main(["--akten-baum", str(steuer), "add-ausfall",
+        "--datum", "2026-12-30", "--set", "ticket-7100", "--modell", "probe",
+        "--bild", "?", "--grund", "Unterordner-Probe"]) == 0
+    assert befunde.AUSFALL == vorher
+    eintraege = list((aufrufer / "docs/befunde/ausfaelle").glob("*.md"))
+    assert eintraege and all("Unterordner-Probe" in p.read_text(encoding="utf-8")
+                             for p in eintraege)
+    assert not list((werk / "docs").rglob("ausfaelle/*.md"))
+    err = capsys.readouterr().err
+    assert "Aufrufer" in err and str(aufrufer) in err
+
+
 def test_6053_befunde_import_ohne_papierwurzel(tmp_path):
     """Fehler: Import verhindert explizite Akte; Sandbox umgeht Marker-Wache.
 

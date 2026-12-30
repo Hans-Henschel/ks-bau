@@ -290,7 +290,15 @@ Liegt es außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz immer
 vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen des Werkstücks:
 opencode erhält die Lauf-Einstellung samt `temperature` und
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` am Kindprozess; seine Dienst-Sperre wird
-aus dem Steuerbaum abgeleitet, nicht aus dem Werkstück. pi erhält den Rollentext
+aus dem Steuerbaum abgeleitet, nicht aus dem Werkstück. Jeder global bekannte
+Dienst ohne eingeschalteten Steuerbaum-Eintrag erhält dabei eine `mcp.use`-Sperre,
+auch bei `enabled: false`. Der An-Bericht nennt nur global bekannte, im Steuerbaum
+eingeschaltete Dienste; nur im Steuerbaum bekannte eingeschaltete Dienste werden
+als „im Fremd-Audit nicht verfügbar“ gemeldet, nicht als an.
+Der gesendete Lauf-Auftrag nennt einmal den absoluten Regel-Ordner des Steuerbaums;
+gleichnamige Dateien im Werkstück sind Prüfgegenstand, keine Regel. Prüfer und
+Urteil-Ernte erhalten denselben Text; im selben Baum und außerhalb von Audit
+bleibt der Auftrag unverändert. pi erhält den Rollentext
 und zusätzlich `--no-approve --no-skills`, damit Projekt-Freigaben und Skills ausbleiben.
 claude (außer `/code-review`) lädt nur Nutzer-Einstellungen sowie ausdrücklich
 die Sperren und alle `PreToolUse`-Haken des Steuerbaums, einschließlich dortiger
@@ -303,7 +311,9 @@ Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird kein
 Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
 `befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
 Fehlt dort die Ausfall-Akte (etwa im Haupt-Klon), gilt die vorhandene Akte des
-Aufrufer-Ordners, mit Hinweis auf stderr. Auch der Review startet den Akten-Befehl
+Aufrufer-Ordners, mit Hinweis auf stderr. Dafür wird auch aus Unterordnern zuerst
+dessen Git-Wurzel aufgelöst, weiterhin ohne `REPO_ROOT` als Ersatz-Ort.
+Auch der Review startet den Akten-Befehl
 mit dem Aufrufer-Ordner als CWD; der Steuerbaum bleibt im Schalter gebunden.
 Das Werkstück wird nie eigenständig zum Ersatz-Ort; es kommt nur infrage, wenn
 der Aufrufer selbst darin steht und es die Akte trägt. Fehlt auch die Aufrufer-Akte,

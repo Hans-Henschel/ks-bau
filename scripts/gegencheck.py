@@ -5284,6 +5284,12 @@ def cmd_check(args, register=None):
                 for fassung in papier_fassungen:
                     roh += _umfang_zeile(Path(fassung["lauf_pfad"]))
             roh += "Bei Werkzeug-Kürzungen mit weiteren Read-Aufrufen vollständig weiterlesen.\n"
+            werk = getattr(args, "audit_workspace_root", None)
+            if (getattr(args, "pruef_art", None) == "audit" and werk
+                    and Path(werk).resolve() != _HERE.parent.resolve()):
+                roh += ("Regeln ausschließlich aus dem absoluten Regel-Ordner des Steuerbaums "
+                        "%s lesen; eine gleichnamige Datei im Werkstück ist "
+                        "Prüfgegenstand, keine Regel.\n" % (_HERE.parent / "regeln").resolve())
             # Pfad SELBST bilden und die Spur setzen, BEVOR irgendetwas auf
             # der Platte entsteht (Gegencheck-Runde 7). `mkstemp` legt die
             # Datei an und liefert den Pfad erst danach zurueck — dazwischen

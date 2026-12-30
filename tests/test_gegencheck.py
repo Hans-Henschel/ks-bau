@@ -298,6 +298,64 @@ def test_6053_audit_werkstueck_erreicht_pruefer(monkeypatch, tmp_path):
                            werkstueck_ordner=werk, **kw)
 
 
+@pytest.mark.parametrize("art,lage", [
+    ("audit", "fremd"), ("audit", "gleich"), ("audit", "ohne"), ("plan", "fremd")])
+def test_6053_auftrag_nennt_regel_ordner(monkeypatch, tmp_path, art, lage):
+    """Fehler: Pruefer lesen Regeln des Werkstuecks statt des Steuerbaums.
+
+    Naechster Test: test_6053_audit_werkstueck_erreicht_pruefer prueft
+    Arbeitsordner-Argumente, nicht den an Pruefer UND Ernte gesendeten Text.
+    Vertrag 3: Der Pruef-Auftrag nennt den absoluten Regel-Ordner des Steuerbaums.
+    """
+    import langstack_ernte_urteil as eu
+    monkeypatch.setattr(gc.lauf_log, "_RUNTIME_DIR", tmp_path / "logs")
+    monkeypatch.setattr(gc, "_audit_start", lambda *a: None)
+    monkeypatch.setattr(gc, "waehle_pairing", lambda *a, **kw: (
+        [("opencode", _GPT), ("opencode", _GLM)], "test", []))
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    gesehen, ernte = [], []
+    def warte(argv, puls_datei=None, **kw):
+        gesehen.append(Path(_argv_wert(argv, "--prompt-file")).read_bytes())
+        return 0, json.dumps({"raw_output": "VERDIKT: GO\n",
+                             "meta": {"returncode": 0}}), ""
+    monkeypatch.setattr(gc.adapter_puls, "warte_beobachtet", warte)
+    monkeypatch.setattr(eu, "ernte_von_gegencheck", lambda *a, **kw: ernte.append(kw))
+    prompt = tmp_path / "auftrag.md"
+    prompt.write_text("Pruefe.\n", encoding="utf-8")
+    werk = tmp_path / "werk"
+    werk.mkdir()
+    args = types.SimpleNamespace(native="claude", prompt_file=str(prompt), effort=None,
+        timeout=0, pruef_art=art, audit_workspace_root=None)
+    # H3: gleiche Temp-Adresse fuer beide Laeufe; der echte Ablauf legt
+    # Fassungen an und raeumt sie wieder ab. Sonst variieren die Auftragspfade.
+    def mkdtemp(**kw):
+        ort = tmp_path / "fassungen"
+        ort.mkdir()
+        return str(ort)
+    monkeypatch.setattr(gc.tempfile, "mkdtemp", mkdtemp)
+    # Erst denselben Auftrag ohne Werkstueck als bytegenaue Referenz fahren.
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        gc.cmd_check(args)
+        referenz = gesehen[0]
+        gesehen.clear()
+        ernte.clear()
+        args.audit_workspace_root = (str(werk) if lage == "fremd" else
+            str(gc._HERE.parent) if lage == "gleich" else None)
+        gc.cmd_check(args)
+    assert len(gesehen) == 2 and len(ernte) == 1
+    # Textmodus des echten Adapter-Lesers normalisiert Windows-CRLF.
+    assert all(text.decode("utf-8").replace("\r\n", "\n") == ernte[0]["prompt_text"]
+               for text in gesehen)
+    pfad = str((gc._HERE.parent / "regeln").resolve())
+    if art == "audit" and lage == "fremd":
+        text = gesehen[0].decode("utf-8")
+        assert text.count(pfad) == 1
+        assert "Prüfgegenstand, keine Regel" in text
+        assert gesehen[0] != referenz
+    else:
+        assert all(text == referenz for text in gesehen)
+
+
 @pytest.mark.parametrize("art,explizit", [("audit", True), ("audit", False), ("plan", True)])
 def test_6053_ernte_stand_vom_werkstueck(monkeypatch, tmp_path, art, explizit):
     """Fehler: Ernte speichert Aufrufer-HEAD statt Werkstueck-HEAD.
