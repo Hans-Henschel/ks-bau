@@ -162,6 +162,23 @@ def test_verwerfen_ausfall_blockt(adapter, tmp_path, monkeypatch, fehler):
     assert len(versuche) == 2
 
 
+def test_verwerfen_hinter_find_exec_nicht_im_falschen_ordner(adapter, tmp_path):
+    # Nur Text pruefen: find wird nie ausgefuehrt. Der Kern kann dessen CWD nicht bestimmen.
+    from test_codex_hooks_e712a import _verwerfen_repo
+
+    dirty = _verwerfen_repo(tmp_path)
+    (dirty / "f").write_text("ungesichert\n", encoding="utf-8")
+    clean_parent = tmp_path / "clean"
+    clean_parent.mkdir()
+    clean = _verwerfen_repo(clean_parent)
+    # Gezielte Datei in beiden Repos, damit der bestehende Baum-Schutz frei bleibt.
+    command = f'cd "{clean.as_posix()}"; find f -exec git reset --hard \\;'
+    assert adapter.pruefe("bash", {"command": command}, str(dirty)) == (True, None)
+    # Die direkte Pruefung am ganzen Befehl bleibt aktiv.
+    assert adapter.pruefe("bash", {"command": "git reset --hard"}, str(dirty))[0] is False
+    assert (dirty / "f").read_text(encoding="utf-8") == "ungesichert\n"
+
+
 def test_shell_unbalancierte_quotes_blocken(adapter, tmp_path):
     erlaubt, grund = adapter.pruefe("bash", {"command": 'cat "unvollstaendig'}, str(tmp_path))
     assert erlaubt is False and "nicht tokenisierbar" in grund

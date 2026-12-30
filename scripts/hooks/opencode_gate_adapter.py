@@ -3,7 +3,7 @@
 
 Ruft AUSSCHLIESSLICH bestehende Pruef-Kerne auf - KEINE eigene Erkennungslogik hier:
   - checks.git_verwerfen.verwerfen_grund                     -> Verlust ungesicherter Arbeit
-    (lazy bei git+Verb; eigener Ausfall laeuft laut auf stderr durch)
+    (lazy bei git+Verb; eigener Ausfall blockiert sichtbar wie ein Plugin-Ausfall)
   - checks.mainfolder.pruefe_edit / pruefe_shell               -> Hauptordner-Schreib-Sperre
     (beide Stufen: Hauptordner-Riegel + fremde Set-Arbeitskopie; SYS-SPERRABRISS-01 E4 - die
     Pruefung liegt im Kern, dieser Adapter liefert nur Nutzlast und Failure-Policy)
@@ -168,13 +168,34 @@ def _check_apply_patch_mainfolder(sections, cwd):
 
 
 def _shell_name():
-    """Host-Auswahl aus SHELL, sonst Windows-PowerShell vor Bash (ks_orte-Vorbild)."""
+    """Host-Auswahl wie shellName() in ks_orte: nur auffindbare SHELL zaehlt."""
+    def kind(path):
+        name = os.path.splitext(path.replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
+        # cmd/fish/unbekannt: Bash ist nur die beste Naeherung. Einfache Befehle
+        # ohne Ordnerwechsel funktionieren; Grammatik-Luecke im Sperren-Verzeichnis.
+        return "powershell" if name in ("pwsh", "powershell") else "bash"
+
+    def git_bash():
+        git = shutil.which("git")
+        if git:
+            bash = os.path.normpath(os.path.join(os.path.dirname(git), "..", "bin", "bash.exe"))
+            if os.path.isfile(bash):
+                return bash
+        return None
+
     selected = os.environ.get("SHELL")
     if selected:
-        name = selected.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        return "powershell" if os.path.splitext(name)[0] in ("pwsh", "powershell") else "bash"
-    if sys.platform == "win32" and (shutil.which("pwsh") or shutil.which("powershell")):
-        return "powershell"
+        name = os.path.splitext(selected.replace("\\", "/").rsplit("/", 1)[-1])[0].lower()
+        resolved = git_bash() if sys.platform == "win32" and name == "bash" else None
+        if not resolved:
+            resolved = selected if os.path.isfile(selected) else shutil.which(
+                name if sys.platform == "win32" and name == "bash" else selected)
+        if resolved:
+            return kind(resolved)
+    if sys.platform == "win32":
+        fallback = shutil.which("pwsh") or shutil.which("powershell") or git_bash()
+        if fallback:
+            return kind(fallback)
     return "bash"
 
 
@@ -243,9 +264,9 @@ def _check_bash(args, cwd=None):
         try:
             from checks.git_verwerfen import verwerfen_grund
             return verwerfen_grund(command, command_cwd, _shell_name())
-        except Exception:  # noqa: BLE001 - Zusatzkern: fail-open, aber nie still.
-            sys.stderr.write("Verwerfen-Pruefung ausgefallen: Verlust ungesicherter Arbeit blieb "
-                             "ungeprueft, Aktion laeuft durch. Waechter reparieren.\n")
+        except Exception as exc:  # noqa: BLE001 - Exit 0 verwirft stderr im Plugin.
+            return (f"Verwerfen-Pruefung fehlgeschlagen ({type(exc).__name__}) "
+                    "- blockiert (fail-closed).")
     return None
 
 

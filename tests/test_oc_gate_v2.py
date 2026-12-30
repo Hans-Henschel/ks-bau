@@ -119,7 +119,7 @@ def test_verwerfen_rot_und_gruen(tmp_path, monkeypatch, shell):
 
 
 @pytest.mark.parametrize("fehler", ["laden", "lauf"])
-def test_verwerfen_ausfall_laut(tmp_path, monkeypatch, capsys, fehler):
+def test_verwerfen_ausfall_blockt(tmp_path, monkeypatch, capsys, fehler):
     import builtins
     import importlib.util
     import io
@@ -147,13 +147,60 @@ def test_verwerfen_ausfall_laut(tmp_path, monkeypatch, capsys, fehler):
         for command in ("git reset --hard", "git status", "git stash"):
             payload = {"tool": "shell", "args": {"command": command}, "cwd": str(tmp_path)}
             monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
-            assert mod.main() == (2 if command == "git stash" else 0)
+            assert mod.main() == (0 if command == "git status" else 2)
             out = capsys.readouterr()
-            if command == "git stash":
-                assert json.loads(out.out)["decision"] == "block"
+            if command == "git status":
+                assert out.out == "" and out.err == ""
             else:
-                assert out.out == ""
-                assert ("Verwerfen-Pruefung ausgefallen" in out.err) is (command == "git reset --hard")
+                assert json.loads(out.out)["decision"] == "block"
+                if command == "git reset --hard":
+                    assert "Verwerfen-Pruefung fehlgeschlagen" in out.err
+                    assert "fail-closed" in out.err
+    finally:
+        for name in set(sys.modules) - vorher:
+            if name == "checks" or name.startswith("checks."):
+                sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize(("selected", "available", "expected"), [
+    ("pwsh.exe", ["pwsh.exe", "bash"], "powershell"),
+    ("/missing/bash", ["pwsh"], "powershell"),
+    (None, ["pwsh", "powershell"], "powershell"),
+    (None, ["powershell"], "powershell"),
+    ("bash", ["git", "git-bash", "pwsh"], "bash"),
+    ("/missing/bash", ["git", "git-bash", "pwsh"], "bash"),
+    (None, ["git", "git-bash"], "bash"),
+    ("fish", ["fish", "pwsh"], "bash"),
+    ("cmd.exe", ["cmd.exe", "pwsh"], "bash"),
+    (None, ["cmd.exe"], "bash"),
+])
+def test_shell_wahl(tmp_path, monkeypatch, selected, available, expected):
+    # Naechster Test: rot_und_gruen setzt SHELL, prueft aber nicht deren Auffindbarkeit.
+    import importlib.util
+    import os
+
+    vorher = set(sys.modules)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    spec = importlib.util.spec_from_file_location("oc_shell_test", ROOT / "scripts/hooks/opencode_gate_adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    git = str(tmp_path / "cmd" / "git.exe")
+    bash = os.path.normpath(os.path.join(os.path.dirname(git), "..", "bin", "bash.exe"))
+    files = {str(tmp_path / name) for name in available}
+    if "git-bash" in available:
+        files.add(bash)
+    found = {name: str(tmp_path / name) for name in available}
+    if "git" in available:
+        found["git"] = git
+    try:
+        if selected is None:
+            monkeypatch.delenv("SHELL", raising=False)
+        else:
+            monkeypatch.setenv("SHELL", selected)
+        monkeypatch.setattr(mod.shutil, "which", lambda name: found.get(name))
+        monkeypatch.setattr(mod.os.path, "isfile", lambda path: os.path.normpath(path) in files)
+        monkeypatch.setattr(mod.sys, "platform", "win32")
+        assert mod._shell_name() == expected
     finally:
         for name in set(sys.modules) - vorher:
             if name == "checks" or name.startswith("checks."):

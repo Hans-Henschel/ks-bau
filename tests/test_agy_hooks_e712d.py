@@ -235,6 +235,9 @@ def test_verwerfen_rot_und_gruen(tmp_path):
     assert urteil("git reset --hard", clean, Cwd="../../" + repo.name)["decision"] == "deny"
     assert urteil("git reset --hard", repo, Cwd="../clean/" + clean.name)["decision"] == "allow"
     assert urteil("git reset --hard", clean, Cwd=str(repo))["decision"] == "deny"
+    # Kleingeschriebenes Host-Feld darf die schmutzige Ziel-Arbeitskopie nicht verlieren.
+    assert urteil("git reset --hard", clean, cwd=str(repo))["decision"] == "deny"
+    assert urteil("git reset --hard", repo, cwd="../clean/" + clean.name)["decision"] == "allow"
     cd = "Set-Location" if sys.platform == "win32" else "cd"
     assert urteil(f'{cd} "{repo.as_posix()}"; git reset --hard', clean)["decision"] == "deny"
     wt = tmp_path / "wt"

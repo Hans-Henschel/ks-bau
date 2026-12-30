@@ -517,7 +517,7 @@ def _find_startpfade(toks):
     return pfade
 
 
-def _find_aktion_grund(toks, pfade, cwd, depth, shell="bash"):
+def _find_aktion_grund(toks, pfade, cwd, depth):
     """find mit Aktion -> wie Inhaltssuche im Baum (inkl. Schreib-Reichweite); Befehl hinter
     -exec/-ok voll pruefen; Ausgabedatei von -fprint*/-fls gegen den Hauptordner."""
     aktion = next((t for t in toks if t in _FIND_AKTIONEN), None)
@@ -533,7 +533,7 @@ def _find_aktion_grund(toks, pfade, cwd, depth, shell="bash"):
             if not innen:
                 return ("Shell-find '%s' ohne Befehl -> nicht bestimmbar, blockiert "
                         "(fail-closed)." % t)
-            grund = _shell_urteil(_zusammen(innen), cwd, depth + 1, shell=shell)
+            grund = _shell_urteil(_zusammen(innen), cwd, depth + 1)
             if grund:
                 return "Shell-find '%s' fuehrt aus: %s" % (t, grund)
         if t in _FIND_DATEI_AUSGABE:
@@ -550,7 +550,7 @@ def _find_aktion_grund(toks, pfade, cwd, depth, shell="bash"):
     return None
 
 
-def _shell_find_aktion(command, cwd, _depth=0, shell="bash"):
+def _shell_find_aktion(command, cwd, _depth=0):
     """Shell-`find` mit Aktion (-exec/-delete/-fprint ...) wird auf Hauptordner-Reichweite geprueft.
     Der Programmname wird normalisiert (`find.exe`, Pfad davor), Huellen (env, sudo, xargs, nice,
     time ...) und Nested-Shells (bash/sh -c, cmd /c, powershell/pwsh -c|-Command) werden
@@ -572,7 +572,7 @@ def _shell_find_aktion(command, cwd, _depth=0, shell="bash"):
         if prog is None:
             continue
         if prog == "<env-split>":
-            grund = _shell_find_aktion(rest[0], cwd, _depth + 1, shell=shell)
+            grund = _shell_find_aktion(rest[0], cwd, _depth + 1)
             if grund:
                 return grund
             continue
@@ -586,13 +586,13 @@ def _shell_find_aktion(command, cwd, _depth=0, shell="bash"):
                             "nicht pruefbar, blockiert (fail-closed)." % (prog, arg))
                 if secret._is_cmd_flag(arg, prog) and j + 1 < len(rest):
                     gefunden = True
-                    grund = _shell_find_aktion(" ".join(rest[j + 1:]), cwd, _depth + 1, shell=shell)
+                    grund = _shell_find_aktion(" ".join(rest[j + 1:]), cwd, _depth + 1)
                     if grund:
                         return grund
             if familie_ps and not gefunden:
                 rest2 = [t for t in rest if not t.startswith("-")]
                 if rest2:
-                    grund = _shell_find_aktion(" ".join(rest2), cwd, _depth + 1, shell=shell)
+                    grund = _shell_find_aktion(" ".join(rest2), cwd, _depth + 1)
                     if grund:
                         return grund
             continue
@@ -601,7 +601,7 @@ def _shell_find_aktion(command, cwd, _depth=0, shell="bash"):
             ausdruck, ende = _find_ausdruck(segmente, idx)
             find_bis = max(find_bis, ende)
             pfade = _find_startpfade(ausdruck) or ["."]  # find ohne Pfad = Arbeitsordner
-            grund = _find_aktion_grund(ausdruck, pfade, cwd, _depth, shell=shell)
+            grund = _find_aktion_grund(ausdruck, pfade, cwd, _depth)
             if grund:
                 return grund
     return None
@@ -634,14 +634,16 @@ def _shell_urteil(command, cwd, _depth=0, shell="bash"):
         return ("Prozess-Ende-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
                 % type(exc).__name__)
     try:
-        grund = _shell_find_aktion(command, cwd, _depth=_depth, shell=shell)
+        grund = _shell_find_aktion(command, cwd, _depth=_depth)
         if grund:
             return grund
     except Exception as exc:  # noqa: BLE001
         return ("Shell-find-Pruefung fehlgeschlagen (%s) - blockiert (fail-closed)."
                 % type(exc).__name__)
     lower = command.lower()
-    if "git" in lower and any(verb in lower for verb in (
+    # find -exec hat keinen bestimmbaren Arbeitsordner: nur den ganzen Befehl
+    # an den Verwerfen-Kern geben, nie den herausgeloesten inneren Befehl.
+    if _depth == 0 and "git" in lower and any(verb in lower for verb in (
         "reset", "clean", "checkout", "switch", "restore", "worktree",
     )):
         try:

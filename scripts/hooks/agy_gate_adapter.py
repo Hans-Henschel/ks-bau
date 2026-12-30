@@ -91,8 +91,8 @@ def _basis(payload):
 
 
 def _shell_cwd(args, base):
-    """Installiertes run_command-Schema: optionales Cwd relativ zur Nutzlast-Basis."""
-    cwd = args.get("Cwd")
+    """Host-Felder Cwd/cwd (wie die Pfad-Felder), relativ zur Nutzlast-Basis."""
+    cwd = args.get("Cwd") or args.get("cwd")
     if isinstance(cwd, str) and cwd:
         return os.path.normpath(os.path.join(base, cwd))
     return base
