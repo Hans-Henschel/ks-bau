@@ -2056,7 +2056,9 @@ def _agy_argv(exe, model, effort=None, rolle=None, prompt_text=None,
     model_name = model[len("agy/"):] if model.startswith("agy/") else model
     if not model_name:
         raise ValueError("cli=agy: Modellname ist nach dem agy/-Praefix leer")
-    if effort and effort not in {"low", "medium", "high"}:
+    if effort and effort not in {"low", "medium", "high"} and not (
+            model_name.endswith(AGY_STUFEN_SUFFIXE) and
+            effort == model_name.rpartition("-")[2]):
         raise ValueError(
             "cli=agy: --effort %r unzulaessig; gueltig sind low|medium|high" % effort)
     if prompt_text is None:
@@ -7021,21 +7023,22 @@ def _mit_kern_waechter(fn, args):
 
 
 def _startname_setzen(args):
-    """#5420: `args.model` auf den Startnamen (`model_registry.STARTNAMEN`) setzen,
+    """#5420/#6084: Startname aus Grundzuordnung und optionaler Karten-Aufgabe,
     bei Aenderung laut; so nennen Start, Bericht und Mitschrift denselben Namen.
     Eine genannte Denkstufe folgt dem Startnamen (bei agy laeuft die aus dem Namen),
     auch wenn der Name selbst schon der Startname ist."""
-    grund: str | None = model_registry.startgrund(args.model)
+    aufgabe = getattr(args, "aufgabe", None)
+    grund: str | None = model_registry.startgrund(args.model, aufgabe=aufgabe)
     if grund is None:
         return
-    start: str = model_registry.startname(args.model)
+    start: str = model_registry.startname(args.model, aufgabe=aufgabe)
     if start != args.model:
         sys.stderr.write("HINWEIS (Startname): %s startet als %s — %s\n"
                          % (args.model, start, grund))
         args.model = start
     stufe: str = start.rpartition("-")[2]
     effort: str | None = getattr(args, "effort", None)
-    if effort and effort != stufe and stufe in ("low", "medium", "high"):
+    if effort and effort != stufe and ("-" + stufe) in AGY_STUFEN_SUFFIXE:
         sys.stderr.write("HINWEIS (Startname): Denkstufe %s gilt nicht, Lauf und "
                          "Mitschrift von %s nennen %s (Stufe des Startnamens)\n"
                          % (effort, start, stufe))
@@ -7048,6 +7051,8 @@ def main(argv=None):
     pr = sub.add_parser("run", help="Ein CLI-Modell mit einem Prompt laufen lassen.")
     pr.add_argument("--cli", required=True, choices=sorted(CLIS), help="opencode | claude | agy | pi.")
     pr.add_argument("--model", required=True, help="Modellname (CLI-eigenes Format).")
+    pr.add_argument("--aufgabe", choices=("pruefung",), default=None,
+                    help="Explizite Aufgaben-Zuordnung aus Tabelle E; sonst Grundzuordnung.")
     pr.add_argument("--prompt-file", required=True, help="Pfad zur Prompt-Datei.")
     pr.add_argument("--effort", default=None, help="Denkstufe (low|medium|high; CLI-abhaengig).")
     pr.add_argument("--rolle", default=None,

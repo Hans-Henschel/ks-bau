@@ -128,6 +128,44 @@ def gemessene_claude_namen(zeilen, tabelle_b):
     return frozenset(namen)
 
 
+def aufgaben_startnamen(zeilen, tabelle_a, tabelle_b):
+    """Optionale Tabelle E: Startname und Beleg je Abrufname und Aufgabe.
+
+    Die ganze Tabelle wird geprueft, auch wenn gerade keine Ausnahme gebraucht
+    wird. Eine fehlende Tabelle oder Zeile bedeutet keine Umschreibung.
+    """
+    anfaenge = [i for i, z in enumerate(zeilen) if z.startswith("## Tabelle E")]
+    if not anfaenge:
+        return {}
+    if len(anfaenge) != 1:
+        raise ModellkarteError("Tabelle E: mehrfache Ueberschrift")
+    start = anfaenge[0] + 1
+    ende = next((i for i in range(start, len(zeilen))
+                 if zeilen[i].startswith("## ")), len(zeilen))
+    abschnitt = zeilen[start:ende]
+    idx = _finde_header(abschnitt, "basismodell", "aufgabe")
+    if _split_zeile(abschnitt[idx]) != ["basismodell", "aufgabe", "startet_als", "beleg"]:
+        raise ModellkarteError("Tabelle E: erwartet basismodell | aufgabe | startet_als | beleg")
+    basis = {s["basismodell"] for s in tabelle_a}
+    gesehen = set()
+    ergebnis = {}
+    for satz in _parse_tabelle(abschnitt, idx):
+        name, aufgabe = satz["basismodell"], satz["aufgabe"]
+        schluessel = (name, aufgabe)
+        if name not in basis or aufgabe != "pruefung":
+            raise ModellkarteError(f"Tabelle E: unbekanntes Basismodell oder Aufgabe: {schluessel}")
+        if schluessel in gesehen or satz["beleg"] in {"", "—"}:
+            raise ModellkarteError(f"Tabelle E: doppelter Schluessel oder fehlender Beleg: {schluessel}")
+        gesehen.add(schluessel)
+        abrufnamen = [s["model"] for s in tabelle_b if s["basismodell"] == name]
+        if satz["startet_als"] not in abrufnamen:
+            raise ModellkarteError(
+                f"Tabelle E: '{satz['startet_als']}' fehlt in Tabelle B fuer '{name}'")
+        for model in abrufnamen:
+            ergebnis[(model.casefold(), aufgabe)] = (satz["startet_als"], satz["beleg"])
+    return ergebnis
+
+
 def pruefe_tabellen(zeilen, pfad=None):
     """Gemeinsamer Datenvertrag A/B; ungueltig ist nie eine leere Freigabeliste.
 
@@ -182,6 +220,7 @@ def pruefe_tabellen(zeilen, pfad=None):
         if not any(freigaben(basis[s["basismodell"]]["freigabe"]) for s in b):
             raise ModellkarteError("Abgeleitete Freigabeliste ist leer; kein Abschalten des Filters")
         gemessene_claude_namen(zeilen, b)
+        aufgaben_startnamen(zeilen, a, b)
         return a, b
     except ModellkarteError as exc:
         raise ModellkarteError(f"{ziel}: {exc}") from exc

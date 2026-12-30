@@ -16,6 +16,8 @@ Datenvertrag (Referenz-Datei ist die Wahrheit):
   · quelle · beleg/ableitung · freigabe` — das Urteil je echtem Modell.
 - Tabelle B: `cli · model · basismodell · abo · denkstufe · speed_variante ·
   abstellgleis` — alle Abrufnamen; Join-Schluessel ist `basismodell`.
+- Tabelle E (optional): `basismodell · aufgabe · startet_als · beleg` —
+  Aufgaben-Startnamen; wird am gemeinsamen Tabellen-Tor mitgeprueft.
 
 `freigabe` ist `—` (keine Erlaubnis) oder eine Komma-Liste aus `pruefung`,
 `bau`, `bau-aufsicht`, `recon`, `routing`, `code-review`. `code-review` erlaubt

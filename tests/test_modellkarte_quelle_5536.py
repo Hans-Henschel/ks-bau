@@ -175,8 +175,118 @@ def _konstanten(datei):
     baum = ast.parse((ROOT / "scripts" / datei).read_text(encoding="utf-8"))
     return {n.targets[0].id: ast.literal_eval(n.value) for n in baum.body
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
-            and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
-                                     "ROUTERS", "SUBS"}}
+             and n.targets[0].id in {"REVIEW_MODELL", "MODELL", "STANDARD_MODELL", "OPENCODE_VORGABE_MODELL", "PRAXIS_PI_PRUEFER", "PONG_WAHL",
+                                      "ROUTERS", "SUBS"}}
+
+
+def _mit_tabelle_e(text, zeilen, kopf="| basismodell | aufgabe | startet_als | beleg |"):
+    """Nur die optionale Aufgaben-Tabelle einer Karten-Kopie austauschen."""
+    basis = []
+    in_e = False
+    for z in text.splitlines():
+        if z.startswith("## "):
+            in_e = z.startswith("## Tabelle E")
+        if not in_e:
+            basis.append(z)
+    if zeilen is not None:
+        basis += ["", "## Tabelle E — Start je Aufgabe", "", kopf,
+                  "|---|---|---|---|", *zeilen, ""]
+    return "\n".join(basis) + "\n"
+
+
+@pytest.mark.parametrize("zeilen, erwartet", [
+    (None, "agy/gemini-4-neon-medium"),
+    ([], "agy/gemini-4-neon-medium"),
+    (["| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"],
+     "agy/gemini-4-neon-low"),
+])
+def test_6084_optionale_aufgaben_zeile(monkeypatch, tmp_path, zeilen, erwartet):
+    # Naechster: test_karten_zeile_bestimmt_stufe prueft Adapter/Registry, nicht das Kartentor.
+    # Fehler: fehlendes E wird abgelehnt oder eine gueltige Zeile wirkt nur im Kartentor.
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen)
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    assert mk.kategorie_quelle()[("agy", "agy/gemini-4-neon-medium")]["basismodell"] == "Gemini 4 Neon"
+    assert mr.startname("gemini-4-neon", aufgabe="pruefung") == erwartet
+    assert mr.startname("gemini-4-neon") == "agy/gemini-4-neon-medium"
+
+
+@pytest.mark.parametrize("fehler", [
+    "aufgabe", "basis", "beleg", "dublette", "abrufname", "fremde_basis", "kopf",
+])
+def test_6084_ungueltiges_e_an_beiden_eingaengen(monkeypatch, tmp_path, fehler):
+    # Naechster: test_karten_zeile_bestimmt_stufe prueft Fehler nur direkt in der Registry.
+    # Fehler: Kartentor und direkte Registry sehen verschiedene Validierung von E.
+    kopf = "| basismodell | aufgabe | startet_als | beleg |"
+    zeile = "| Gemini 4 Neon | pruefung | agy/gemini-4-neon-low | Test #6084 |"
+    zeilen = [zeile]
+    if fehler == "aufgabe":
+        zeilen = [zeile.replace("pruefung", "bau")]
+    elif fehler == "basis":
+        zeilen = [zeile.replace("Gemini 4 Neon", "Unbekannt")]
+    elif fehler == "beleg":
+        zeilen = [zeile.replace("Test #6084", "—")]
+    elif fehler == "dublette":
+        zeilen += [zeile.replace("neon-low", "neon-medium")]
+    elif fehler == "abrufname":
+        zeilen = [zeile.replace("neon-low", "neon-ultra")]
+    elif fehler == "fremde_basis":
+        zeilen = [zeile.replace("gemini-4-neon-low", "gemini-3.7-flash-high")]
+    elif fehler == "kopf":
+        kopf = kopf.replace("startet_als", "start")
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"), zeilen, kopf)
+    mr, mk = _welt(monkeypatch, tmp_path, text)
+    # Absichtlich zuerst Registry: kein vorheriges Kartentor darf erforderlich sein.
+    with pytest.raises(mr._kartentabellen.ModellkarteError):
+        mr.startname("gemini-4-neon", aufgabe="pruefung")
+    with pytest.raises(mk.ModellkarteError):
+        mk.kategorie_quelle()
+
+
+def test_6084_xhigh_start_bericht_und_mitschrift(monkeypatch, tmp_path, capsys):
+    # Naechster: test_karten_zeile_bestimmt_stufe wechselt zwischen low/high, nicht xhigh.
+    # Fehler: Adapter lehnt xhigh aus der Karte ab oder schreibt alte effort-Metadaten.
+    import cli_adapter as ca
+    import verteiler
+
+    erwartet = "agy/gemini-4-neon-xhigh"
+    text = _mit_tabelle_e(KARTE.read_text(encoding="utf-8"),
+                         ["| Gemini 4 Neon | pruefung | %s | Test #6084 |" % erwartet])
+    mr, _ = _welt(monkeypatch, tmp_path, text)
+    monkeypatch.setattr(ca, "model_registry", mr)
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    monkeypatch.delenv("KS_SPUREN_AN", raising=False)
+    papier = tmp_path / "papier"
+    papier.mkdir()
+    monkeypatch.setenv("KS_PAPIER_ROOT", str(papier))
+    monkeypatch.setattr(verteiler, "aktiv", lambda: False)
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-agy")
+    monkeypatch.setattr(ca, "_agy_haken_aktiv", lambda *a, **k: (False, "Test"))
+    starts, felder = [], []
+
+    def spawn(argv, text, timeout, **kw):
+        starts.append(list(argv))
+        return "", "", 0
+
+    original = ca._mit_trace
+
+    def mitschrift(fn, args):
+        felder.append(ca._trace_felder(args))
+        return original(fn, args)
+
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    monkeypatch.setattr(ca, "_mit_trace", mitschrift)
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Test #6084\n", encoding="utf-8")
+    ca.main(["run", "--cli", "agy", "--model", "gemini-4-neon-low",
+             "--effort", "medium", "--aufgabe", "pruefung",
+             "--prompt-file", str(prompt), "--set-id", "ticket-9001",
+             "--welle-id", "TEST-neon"])
+    bericht = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert len(starts) == len(felder) == 1
+    assert starts[0][starts[0].index("--model") + 1] == "gemini-4-neon-xhigh"
+    assert "--effort" not in starts[0]
+    assert bericht["model"] == felder[0]["model"] == erwartet
+    assert felder[0]["effort"] == "xhigh"
 
 
 def test_feste_einzweck_modelle_stehen_in_der_karte(monkeypatch, tmp_path):

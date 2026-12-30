@@ -325,11 +325,12 @@ GESPERRT = {
 
 _NEON_NUR_MEDIUM = (
     "agy/gemini-4-neon-medium",
-    "#5420: Neon laeuft ueberall auf medium (Hans 2026-12-24); die Freigabe-Messung "
+    "#5420: Neon laeuft ohne Aufgaben-Ausnahme aus Tabelle E auf medium "
+    "(Hans 2026-12-24; Pruef-Ausnahme Hans 2026-12-30); die Freigabe-Messung "
     "liegt nur dort vor (E4-Messung Gemini 4 Neon, Ticket #3126)",
 )
 #: Platz-Name oder angeforderte Schreibweise -> (gestarteter Name, Grund mit Beleg).
-#: Gilt ueberall, wo Neon startet (Pruefer, Bauer, Handaufruf, Antigravity-Sitzung).
+#: Grundzuordnung; beim Pruefen hat die optionale Aufgaben-Zeile in Tabelle E Vorrang.
 #: Kein Ausschluss: der Platz bleibt in Registry, Karte und Rotation, nur der Start
 #: nutzt den anderen Namen (bei agy steckt die Denkstufe im Modellnamen).
 STARTNAMEN = {
@@ -355,14 +356,34 @@ def _startzeile(model):
     return STARTNAMEN.get(model.casefold())
 
 
-def startname(model):
-    """Der Name, unter dem `model` startet (ueberall); ohne Zeile unveraendert."""
+def _aufgaben_startzeile(model, aufgabe):
+    """Validierte Aufgaben-Zuordnung aus dem gemeinsamen Karten-Zwischenspeicher."""
+    if aufgabe is None:
+        return None
+    if aufgabe != "pruefung":
+        raise ValueError(f"Unbekannte Aufgabe: {aufgabe!r}")
+    zuordnung = _kartenbestand()[5]
+    if not isinstance(model, str):
+        return None
+    grundzeile = _startzeile(model)
+    name = model if grundzeile is None else grundzeile[0]
+    return zuordnung.get((name.casefold(), aufgabe))
+
+
+def startname(model, aufgabe=None):
+    """Startname nach optionaler Karten-Aufgabe, sonst bisherige Grundzuordnung."""
+    ausnahme = _aufgaben_startzeile(model, aufgabe)
+    if ausnahme is not None:
+        return ausnahme[0]
     zeile: tuple[str, str] | None = _startzeile(model)
     return model if zeile is None else zeile[0]
 
 
-def startgrund(model):
+def startgrund(model, aufgabe=None):
     """Beleg-Text zur Umschreibung von `model`; None = keine Zeile."""
+    ausnahme = _aufgaben_startzeile(model, aufgabe)
+    if ausnahme is not None:
+        return ausnahme[1]
     zeile: tuple[str, str] | None = _startzeile(model)
     return None if zeile is None else zeile[1]
 
@@ -576,7 +597,8 @@ def _kartenlisten():
     freigegeben = frozenset(s["model"] for s in tabelle_b
                            if s["cli"] == "claude" and s["model"] not in CLAUDE_ALIASE
                            and _kartentabellen.freigaben(basis[s["basismodell"]]["freigabe"]))
-    return familien, tuple(sorted(claude)), gemessen, freigegeben, herkunft
+    aufgaben = _kartentabellen.aufgaben_startnamen(zeilen, tabelle_a, tabelle_b)
+    return familien, tuple(sorted(claude)), gemessen, freigegeben, herkunft, aufgaben
 
 
 # Kein Karten-I/O beim Import. Lesbare Karte einmal je Prozess (bis cache_leeren),

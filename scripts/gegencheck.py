@@ -1079,7 +1079,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     import model_registry                                    # noqa: PLC0415
     ausgang = []
     for k in geordnet:
-        start = model_registry.startname(k["model"])
+        start = model_registry.startname(k["model"], aufgabe="pruefung")
         ausgang.append(k if start == k["model"]
                        else dict(k, model=start, platz=k["model"]))
     return ausgang
@@ -1236,7 +1236,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
     gesetzte_plaetze = {}
     umgeschrieben = {}
     for platz, (o_cli, o_model) in (pruefer_override or {}).items():
-        start = model_registry.startname(o_model)
+        start = model_registry.startname(o_model, aufgabe="pruefung")
         umgeschrieben[platz] = (o_cli, start)
         gesetzte_plaetze[(o_cli, start)] = (o_cli, o_model)
         if start != o_model:
@@ -2895,6 +2895,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
             # feinere Aufteilung war Hans-Entscheid 2026-08-07 ausdruecklich
             # NICHT gewollt (Bauplan S1c, offene Frage 1).
             "--anlass", "pruefung",
+            "--aufgabe", "pruefung",
             # W1c-E1 (#1502): in welcher Rolle der Pruefer arbeitet — reines
             # Mitschrift-Etikett, je Pruef-Art getrennt (#1140: Review und
             # Audit muessen trennbar sein).
