@@ -760,17 +760,29 @@ def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
 
 
 @pytest.mark.parametrize('alter', [0, 1, 7, 8, 30, 31])
-def test_w16_hinweise_im_fenster(daten, monkeypatch, alter):
+@pytest.mark.parametrize('aufschlag_art', ['beziffert', 'unbekannt', 'gemischt'])
+def test_w16_hinweise_im_fenster(daten, monkeypatch, alter, aufschlag_art):
     # Nachbar: hinweis_ganzes_fenster ist absichtlich fensterlos fuer Token-Arten.
     # Hier: Cache-Hinweis und offener Aufschlag nur im jeweiligen Zahlenfenster.
     lauf, _, u, _ = daten
     tag = JETZT.date() - alter * TAG
     modell = (u['heute']['modelle'][MODELL] if alter == 0 else
               u['tage'].setdefault(tag, {MODELL: dict(u['heute']['modelle'][MODELL])})[MODELL])
-    modell.update(cache_fehlt=12, aufschlag_offen_usd=536)
+    modell.update(cache_fehlt=12, aufschlag_offen_usd=0 if aufschlag_art == 'unbekannt' else 536,
+                  aufschlag_unbekannt=int(aufschlag_art != 'beziffert'))
+    if aufschlag_art != 'beziffert':
+        # Zwei Modelle desselben Tags: der Zaehler muss addiert werden.
+        modelle = u['heute']['modelle'] if alter == 0 else u['tage'][tag]
+        modelle['openai/weiteres-testmodell'] = dict(modell, cache_fehlt=0, aufschlag_offen_usd=0)
     aus = lauf()
+    if aufschlag_art != 'beziffert':
+        assert aus['uebrige']['aufschlag_unbekannt'][tag.isoformat()] == 2
     cache = 'Cache-Angabe fehlt bei 12 Aufrufen (' + tag.strftime('%d.%m.') + '), Betrag ungenau'
-    aufschlag = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, höchstens 536 $ mehr'
+    aufschlag = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, ' + {
+        'beziffert': 'höchstens 536 $ mehr',
+        'unbekannt': 'Höhe unbekannt',
+        'gemischt': 'mindestens teilweise unbekannt, bezifferbar höchstens 536 $ mehr',
+    }[aufschlag_art]
     for ident, passt in [('rk_bringt', 1 <= alter <= 30), ('ke_woche', 1 <= alter <= 7),
                          ('ke_modelle', 1 <= alter <= 7), ('lf0', 0 <= alter <= 7)]:
         k = aus['kacheln'][ident]
@@ -780,6 +792,11 @@ def test_w16_hinweise_im_fenster(daten, monkeypatch, alter):
         if 'detail' in k:
             assert (cache in k['detail']['hinweise']) == passt
             assert (aufschlag in k['detail']['hinweise']) == passt
+            kernpillen = k['detail']['zahlen'][0]['pillen']
+            assert (cache in kernpillen) == (passt and ident != 'rk_bringt')
+            assert (aufschlag in kernpillen) == (passt and ident != 'rk_bringt')
+        if ident == 'lf0':
+            assert not any(e.get('wert') in (cache, aufschlag) for e in k['zeilen'])
     if alter <= 13:
         e = next(e for e in aus['kacheln']['ke_woche']['detail']['eintraege']
                  if e['schluessel'] == tag.isoformat())
@@ -787,10 +804,12 @@ def test_w16_hinweise_im_fenster(daten, monkeypatch, alter):
     assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
     # Alte Ausgaben ohne optionale Felder bleiben verarbeitbar.
     import cockpit_realkosten_quelle as rq
-    for feld in ('cache_fehlt', 'aufschlag_offen_usd'):
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
         aus['uebrige'].pop(feld, None)
     assert 'Cache-Angabe' not in str(rq.kacheln(aus)['rk_bringt']['pillen'])
-    modell.update(cache_fehlt=0, aufschlag_offen_usd=0)
+    modell.update(cache_fehlt=0, aufschlag_offen_usd=0, aufschlag_unbekannt=0)
+    if aufschlag_art != 'beziffert':
+        modelle['openai/weiteres-testmodell']['aufschlag_unbekannt'] = 0
     leer = lauf()
     for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
         text = str(leer['kacheln'][ident])
@@ -825,6 +844,7 @@ def test_w16_hinweise_im_fenster(daten, monkeypatch, alter):
         kaputt = lauf()
         assert kaputt['uebrige']['cache_fehlt'] == {}
         assert kaputt['uebrige']['aufschlag_offen_usd'] == {}
+        assert kaputt['uebrige']['aufschlag_unbekannt'] == {}
         assert 'Cache-Angabe' not in str(kaputt['kacheln'])
 
 

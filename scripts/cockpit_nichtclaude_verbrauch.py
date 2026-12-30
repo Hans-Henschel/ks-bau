@@ -6,8 +6,8 @@ Schreibziel: ablage_zustand / nichtclaude_verbrauch.json.
 Konsument: cockpit_realkosten_quelle. notwendigkeit: muss. Keine Rohdaten, Zugangsdaten oder URLs im Ergebnis.
 
 Vertrag: tage[UTC-date][Modell] = usd, tokens, beobachtungen, ohne_preis,
-anbieter, cache_fehlt, aufschlag_offen_usd. Tage tragen rechnung=RECHNUNG;
-die drei neuen Ablagefelder sind optional fuer vorhandene Tage.
+anbieter, cache_fehlt, aufschlag_offen_usd, aufschlag_unbekannt. Tage tragen rechnung=RECHNUNG;
+die neuen Ablagefelder sind optional fuer vorhandene Tage.
 Hauptabfrage: core,basic,model,usage. Nur bei Bedarf pi-Kennungen (core),
 bei fehlendem Cache pi/opencode-Metadaten (core,metadata), Zuordnung per id.
 heute enthaelt tag, modelle, modelle_ohne_preis, text. preis_stand
@@ -223,8 +223,9 @@ def _ablage_pruefen(roh):
                 _zahl(wert.get(feld))
             if 'ohne_menge' in wert:
                 _zahl(wert['ohne_menge'])
-            if 'cache_fehlt' in wert and (type(wert['cache_fehlt']) is not int or wert['cache_fehlt'] < 0):
-                raise FormatFehler('Cachezaehler ungueltig')
+            if any(feld in wert and (type(wert[feld]) is not int or wert[feld] < 0)
+                   for feld in ('cache_fehlt', 'aufschlag_unbekannt')):
+                raise FormatFehler('Hinweiszaehler ungueltig')
             if 'aufschlag_offen_usd' in wert:
                 _zahl(wert['aufschlag_offen_usd'])
             if 'unbekannte_token_arten' in wert:
@@ -484,7 +485,7 @@ def _nachlesen(rows, preise, basis, ende, uhr):
         if info is None:
             continue
         usage = row.get('usageDetails')
-        if not isinstance(usage, dict):
+        if not isinstance(usage, dict) or not usage:
             continue
         fehlt = not name.startswith('agy/') and not CACHE_SCHLUESSEL.intersection(usage)
         try:
@@ -506,7 +507,7 @@ def _nachlesen(rows, preise, basis, ende, uhr):
     pi = _nachfrage(basis, 'pi', bool(cache), ende, uhr)
     aufgeteilt = {kennung: wert for kennung, usage in cache.items() if kennung in pi
                  and (wert := _cache_aufteilung(pi[kennung], usage)) is not None}
-    if set(cache) - set(aufgeteilt):
+    if set(cache) - set(pi):
         opencode = _nachfrage(basis, 'opencode', True, ende, uhr)
         for kennung, usage in cache.items():
             if kennung not in aufgeteilt and kennung in opencode:
@@ -585,13 +586,16 @@ def _tag_lesen(tag, preise, ende, uhr):
         w = gruppen.setdefault(name, {"usd": [], "tokens": [], "beobachtungen": 0,
                                       "ohne_preis": 0, "ohne_menge": 0,
                                       "cache_fehlt": 0, "aufschlag_offen_usd": [],
+                                      "aufschlag_unbekannt": 0,
                                       "unbekannte_token_arten": {}})
         w['cache_fehlt'] += int(row.get('id') in cache_fehlt)
         if summe and usd is not None:
             hoch = _kosten(mengen, info)
             if hoch is None:
-                raise FormatFehler('Aufschlag nicht berechenbar')
-            w['aufschlag_offen_usd'].append(_zahl(hoch - usd))
+                w['aufschlag_unbekannt'] += 1
+            else:
+                # Eine billigere obere Stufe erzeugt keinen Aufschlag.
+                w['aufschlag_offen_usd'].append(_zahl(max(0, hoch - usd)))
         for art in arten:
             w['unbekannte_token_arten'][art] = w['unbekannte_token_arten'].get(art, 0) + 1
         w["tokens"].append(token)
@@ -608,6 +612,7 @@ def _tag_lesen(tag, preise, ende, uhr):
                    "tokens": _zahl(math.fsum(w["tokens"])), "beobachtungen": w["beobachtungen"],
                    "ohne_preis": w["ohne_preis"], "ohne_menge": w['ohne_menge'],
                    "cache_fehlt": w['cache_fehlt'],
+                   "aufschlag_unbekannt": w['aufschlag_unbekannt'],
                    "aufschlag_offen_usd": _zahl(math.fsum(w['aufschlag_offen_usd'])),
                    "unbekannte_token_arten": w['unbekannte_token_arten'], "anbieter": next(
                        (a for p, a in ANBIETER.items() if m.startswith(p)), "ohne Zuordnung")}
@@ -660,6 +665,7 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
     heute_gelesen, heute_fehler = False, False
     tag_fehler = False
     ablage_fehler = False
+    offene_tage = None
     # W13 E5f: drei Fehler in Folge statt 9 * 10 s Abfragefrist im
     # 90-s-Sammlerbudget zu verbrauchen (LF_FRIST_S / LF_BUDGET_S).
     FEHLER_IN_FOLGE = 3
@@ -700,7 +706,8 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
         # W13 E5i: neue/faellige Tage vor bereits gescheiterten Tagen lesen.
         # Alle bleiben faellig; Gesamtfrist und Fehlerabbruch gelten weiter.
         reihenfolge = sorted(reversed(fenster), key=lambda t: t in fehlversuche)
-        for text in reihenfolge:
+
+        def faellig(text):
             alt = tage.get(text, {})
             if not isinstance(alt, dict):
                 raise FormatFehler("Tagesablage ungueltig")
@@ -713,6 +720,12 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             if (text not in fehlversuche and text != heute.isoformat() and alt.get("fertig_gelesen_am")
                     and not preis_neu and not alte_zaehler
                     and (not zyklus or alt.get("gesamtlauf") == zyklus)):
+                return False
+            return True
+
+        offene_tage = {t for t in fenster if faellig(t)}
+        for text in reihenfolge:
+            if text not in offene_tage:
                 continue
             tag = date.fromisoformat(text)
             try:
@@ -744,6 +757,7 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             if zyklus:
                 daten["gesamtlauf"] = zyklus
             tage[text] = daten
+            offene_tage.discard(text)
             fehlversuche.discard(text)
             zustand['fehlversuche'] = sorted(fehlversuche)
             speichern()
@@ -765,7 +779,16 @@ def lesen(*, jetzt=None, ende=None, uhr=None, holen=None, bis=None):
             d.get('gelesen_am') and _stempel(d['gelesen_am']) >= datetime.combine(
                 date.fromisoformat(t) + EIN_TAG, time.min, timezone.utc))}
         if any(date.fromisoformat(t) <= bis for t in fertige):
-            hinweis = 'ältere Tage nicht abrufbar' if heute_gelesen else 'heute nicht abrufbar'
+            # Auch ein ausgefallenes Heute darf alte Rechnungen nicht verdecken.
+            # Vor der Faelligkeitspruefung (z.B. Preisabruf gescheitert) sind
+            # fehlende/alte Rechnungen und ungelesene Tage weiterhin erkennbar.
+            if offene_tage is None:
+                offene_tage = {t for t in fenster if tage.get(t, {}).get('rechnung') != RECHNUNG
+                               or not tage.get(t, {}).get('fertig_gelesen_am')}
+            alte_offen = any(date.fromisoformat(t) <= bis for t in offene_tage)
+            hinweis = ' · '.join(h for h in (
+                'heute nicht abrufbar' if not heute_gelesen else '',
+                'ältere Tage nicht abrufbar' if alte_offen else '') if h)
             if neu_aufgebaut:
                 hinweis += ' · Ablage neu aufgebaut'
             if ablage_fehler:

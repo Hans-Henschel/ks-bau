@@ -7313,16 +7313,20 @@ def test_w16_neue_felder_im_schema(e5b_seite):
     # nur hier additive Felder + echter Sammler/Glance/Browser-Konsument.
     from copy import deepcopy
     cache = 'Cache-Angabe fehlt bei 12 Aufrufen (20.12.), Betrag ungenau'
-    aufschlag = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, höchstens 536 $ mehr'
+    aufschlag = ('Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, '
+                 'mindestens teilweise unbekannt, bezifferbar höchstens 536 $ mehr')
     def vorbereiten(liste, c, u):
         u['tage'][datetime.fromisoformat('2026-12-20').date()][
-            'openai/gpt-test'].update(cache_fehlt=12, aufschlag_offen_usd=536)
+            'openai/gpt-test'].update(cache_fehlt=12, aufschlag_offen_usd=536,
+                                    aufschlag_unbekannt=1)
     dom, daten, _ = e5b_seite(vorbereiten=vorbereiten)
     assert 'cache_fehlt' not in ce.SCHEMATA['realkosten']['uebrige']
     assert 'aufschlag_offen_usd' not in ce.SCHEMATA['realkosten']['uebrige']
     ce.schema_pruefen('realkosten', daten)
     for feld, kaputtwerte in [('cache_fehlt', [None, [], {'2026-12-20': True},
                                              {'2026-12-20': 1.5}]),
+                              ('aufschlag_unbekannt', [None, [], {'2026-12-20': True},
+                                                     {'2026-12-20': 1.5}]),
                               ('aufschlag_offen_usd', [None, [], {'2026-12-20': True},
                                                        {'2026-12-20': '1'},
                                                        {'2026-12-20': float('nan')}])]:
@@ -7332,7 +7336,7 @@ def test_w16_neue_felder_im_schema(e5b_seite):
             with pytest.raises(ValueError):
                 ce.schema_pruefen('realkosten', kaputt)
     alt = deepcopy(daten)
-    for feld in ('cache_fehlt', 'aufschlag_offen_usd'):
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
         del alt['uebrige'][feld]
     ce.schema_pruefen('realkosten', alt)
     for ident in ('ke_woche', 'ke_modelle', 'rk_bringt', 'lf0'):
@@ -7343,6 +7347,16 @@ def test_w16_neue_felder_im_schema(e5b_seite):
         if ident != 'lf0':
             text = e5b_seite.seite(ident).get_text(' ', strip=True)
             assert cache in text and aufschlag in text
+    lf0 = deepcopy(dom.select_one('#p-lf0'))
+    modal = lf0.select_one('#m-lf0').extract()
+    # Das Modal liegt im Kachel-DOM: getrennte sichtbare Flaechen pruefen,
+    # nicht den beabsichtigten Hinweis einmal je Flaeche als Doppelung zaehlen.
+    for element in (lf0, modal):
+        text = element.get_text(' ', strip=True)
+        assert text.count(cache) == 1 and text.count(aufschlag) == 1
+    claude = e5b_seite.seite('rk_bringt').select_one('.detail-kopf .dk-kennzahl')
+    assert claude is not None
+    assert cache not in claude.get_text() and aufschlag not in claude.get_text()
     seite = e5b_seite.seite('ke_woche')
     tag = next(e for e in seite.select('.dl-rk details')
                if e['data-schluessel'] == '2026-12-20')

@@ -350,7 +350,8 @@ def schema_pruefen(quelle, daten):
     pruefe(daten, SCHEMATA[quelle])
     if quelle == 'realkosten':
         # E8b-6: additiv wie gruppen; alte Ausgaben bleiben gueltig.
-        for feld, schema in (('cache_fehlt', {str: int}), ('aufschlag_offen_usd', {str: ZAHL})):
+        for feld, schema in (('cache_fehlt', {str: int}), ('aufschlag_offen_usd', {str: ZAHL}),
+                             ('aufschlag_unbekannt', {str: int})):
             if feld in daten['uebrige']:
                 pruefe(daten['uebrige'][feld], schema, 'realkosten.uebrige.' + feld)
         def hat_zahl(wert):

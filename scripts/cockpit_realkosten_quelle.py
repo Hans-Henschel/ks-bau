@@ -252,10 +252,17 @@ def _rechnungshinweise(uebrige, von, bis, *, zusaetzlich=None):
         if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich:
             aufschlaege.append(usd)
     aufschlag = math.fsum(aufschlaege)
-    if aufschlag:
-        # Eine Obergrenze auf volle Dollar immer aufrunden: nie "0 $ mehr".
-        cache.append('Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, höchstens ' +
-                     deutsch(math.ceil(aufschlag)) + ' $ mehr')
+    unbekannt = any(n for tag, n in uebrige.get('aufschlag_unbekannt', {}).items()
+                    if von <= date.fromisoformat(tag) <= bis or date.fromisoformat(tag) == zusaetzlich)
+    if aufschlag or unbekannt:
+        text = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, '
+        if unbekannt:
+            text += ('mindestens teilweise unbekannt, bezifferbar ' if aufschlag else 'Höhe unbekannt')
+        if aufschlag:
+            # Bezifferbare Anteile aufrunden: nie "0 $ mehr" oder eine
+            # Gesamt-Obergrenze behaupten, wenn andere Anteile unbekannt sind.
+            text += 'höchstens ' + deutsch(math.ceil(aufschlag)) + ' $ mehr'
+        cache.append(text)
     return cache
 
 
@@ -381,13 +388,12 @@ def kacheln(daten, *, jetzt=None):
             k['pillen'].extend(alle_hinweise)
         else:
             k['pille'] = ' · '.join(h for h in [k['pille'], *alle_hinweise] if h)
-        if ident == 'lf0':
-            k['zeilen'].extend(dict(name='Hinweis', wert=h) for h in fensterhinweise)
         if 'detail' in k:
             k['detail']['hinweise'].extend(alle_hinweise)
-            # detail.hinweise steht im Bestand unter der Liste, nicht im Kopf.
-            # Der offene Kostenhinweis muss auch direkt an der Kernzahl stehen.
-            k['detail']['zahlen'][0]['pillen'].extend(fensterhinweise)
+            # Nur die Kosten-Summen betreffen die uebrigen Anbieter;
+            # rk_bringt zeigt hier Claude, dessen Zahl davon unberuehrt ist.
+            if ident != 'rk_bringt':
+                k['detail']['zahlen'][0]['pillen'].extend(fensterhinweise)
             if len(wege) > 1:
                 k['detail']['hinweise'].append('Nicht eingerechnete Claude-Wege: ' + ', '.join(wege))
     # Die Tagesliste umfasst auch aeltere Verlaufstage und heute; jeder Tag
@@ -743,13 +749,13 @@ def lesen(*, jetzt=None, ende=None):
                }) if u['lesbar'] else [],
                'pillen': ['Tage in UTC', 'Vollständigkeit nicht geprüft'] if u['lesbar'] else []}
     # E8b-6b: additive, optionale Felder je Modell summieren; keine Schaetzung.
-    for feld in ('cache_fehlt', 'aufschlag_offen_usd'):
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
         tagewerte = {}
         if u['lesbar']:
             for t, modelle in {**ut, **u['zusaetzliche_tage'],
                               **({u['heute']['tag']: u['heute']['modelle']} if u['heute'] else {})}.items():
                 werte = [w.get(feld, 0) for w in modelle.values()]
-                wert = sum(werte) if feld == 'cache_fehlt' else math.fsum(werte)
+                wert = math.fsum(werte) if feld == 'aufschlag_offen_usd' else sum(werte)
                 if wert:
                     tagewerte[t.isoformat()] = wert
         uebrige[feld] = tagewerte

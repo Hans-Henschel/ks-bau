@@ -897,7 +897,8 @@ def nachfragen(welt):
     return [p for p in welt.aufrufe if p['fields'] in ('core', 'core,metadata')]
 
 
-def test_w16_lauf_summe_grundtarif(welt):
+@pytest.mark.parametrize('obere_stufe', ['vollstaendig', 'unbekannt', 'billiger'])
+def test_w16_lauf_summe_grundtarif(welt, obere_stufe):
     # Nachbar: token_arten_und_kontextstufe; dort kein Adapter-/CLI-Merkmal.
     stufenpreis(welt)
     tag = JETZT.date() - TAG
@@ -913,6 +914,26 @@ def test_w16_lauf_summe_grundtarif(welt):
     w = welt.lauf()['tage'][tag][MODELL]
     assert w['usd'] == pytest.approx(.544) and w['aufschlag_offen_usd'] == 0
     assert not nachfragen(welt)
+    if obere_stufe != 'vollstaendig':
+        welt.leer()
+        stufenpreis(welt)
+        oben = welt.katalog[MODELL]['stufen'][1]['preise']
+        if obere_stufe == 'unbekannt':
+            del oben['cache_schreiben_5m']
+        else:
+            oben.update(eingabe=1, cache_schreiben_5m=1)
+        welt.setze(tag, [adapter('rand', input=300_000, input_cached_tokens=0,
+                                input_cache_creation=100_000)])
+        aus = welt.lauf()
+        assert aus['lesbar'] and aus['hinweis'] == ''
+        w = aus['tage'][tag][MODELL]
+        assert w['usd'] == pytest.approx(.85)
+        assert w['aufschlag_offen_usd'] == 0
+        assert w['aufschlag_unbekannt'] == int(obere_stufe == 'unbekannt')
+        gespeichert = az.lies(ABLAGE)['tage'][tag.isoformat()]['modelle'][MODELL]
+        assert gespeichert == w
+        # Wiederlesen der Ablage darf den neuen Zaehler nicht verwerfen.
+        assert welt.lauf()['tage'][tag][MODELL] == w
 
 
 @pytest.mark.parametrize('name,cli', [('cli_adapter.verbrauch', 'opencode'),
@@ -977,6 +998,8 @@ def test_w16_cache_angabe_fehlt(welt, details):
     welt.setze(tag, [adapter('fehlt', input=MIO, details=details)])
     w = welt.lauf()['tage'][tag][MODELL]
     assert w['usd'] == 2 and w['tokens'] == MIO and w['cache_fehlt'] == 1
+    assert len(nachfragen(welt)) == 1
+    assert json.loads(nachfragen(welt)[0]['filter'])[-1]['value'] == 'pi'
 
 
 @pytest.mark.parametrize('agy_preis', [False, True])
@@ -987,13 +1010,16 @@ def test_w16_cache_kein_fehlalarm(welt, agy_preis):
     if agy_preis:
         welt.katalog[agy] = preis()
     welt.setze(tag, [dict(adapter('agy'), model=agy),
-                    adapter('null', input_cached_tokens=0)])
+                    adapter('null', input_cached_tokens=0),
+                    dict(adapter('ohne-menge'), usageDetails={})])
     aus = welt.lauf()
     assert all(w['cache_fehlt'] == 0 for w in aus['tage'][tag].values())
     assert not nachfragen(welt)
+    assert aus['tage'][tag][MODELL]['ohne_menge'] == 1
 
 
-@pytest.mark.parametrize('fehler', ['budget', 'http', 'nachfrage', 'cursor'])
+@pytest.mark.parametrize('fehler', ['budget', 'http', 'nachfrage', 'cursor',
+                                   'heute-alt', 'heute-budget', 'nur-heute'])
 def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
     # Nachbar: e5f_fertiger_tag_ueberlebt_fehler; hier fehlende Rechnungsmarke.
     tag = JETZT.date() - 3 * TAG
@@ -1009,6 +1035,13 @@ def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
     welt.setze(tag, [adapter('pi', details="{'cache_read': 500000, 'cache_creation': 0}")])
     def anfrage(methode, pfad, params):
         trifft = params['fromStartTime'].startswith(tag.isoformat())
+        if fehler in ('heute-alt', 'heute-budget', 'nur-heute'):
+            if params['fromStartTime'].startswith(JETZT.date().isoformat()):
+                raise sb.SpurenBackendFehler('Fixture heute')
+            if trifft and fehler == 'heute-alt':
+                raise sb.SpurenBackendFehler('Fixture alter Tag')
+            if trifft and fehler == 'heute-budget':
+                clock[0] = 100
         if trifft and fehler == 'budget':
             clock[0] = 100
         if trifft and (fehler == 'http' or (fehler == 'nachfrage' and params['fields'] == 'core,metadata')):
@@ -1018,9 +1051,14 @@ def test_w16_alte_tage_hinweis(welt, monkeypatch, fehler):
         return original(methode, pfad, params)
     monkeypatch.setattr(sb, '_anfrage', anfrage)
     aus = welt.lauf(ende=100, uhr=lambda: clock[0])
-    assert aus['tage'][tag][MODELL]['usd'] == 2
-    assert aus['hinweis'] == 'ältere Tage nicht abrufbar'
-    assert az.lies(ABLAGE)['tage'][tag.isoformat()] == vorher
+    if fehler == 'nur-heute':
+        assert aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
+        assert aus['hinweis'] == 'heute nicht abrufbar'
+    else:
+        assert aus['tage'][tag][MODELL]['usd'] == 2
+        assert aus['hinweis'] == ('heute nicht abrufbar · ältere Tage nicht abrufbar'
+                                 if fehler.startswith('heute-') else 'ältere Tage nicht abrufbar')
+        assert az.lies(ABLAGE)['tage'][tag.isoformat()] == vorher
     monkeypatch.setattr(sb, '_anfrage', original)
     aus = welt.lauf()
     assert aus['hinweis'] == '' and aus['tage'][tag][MODELL]['usd'] == pytest.approx(1.05)
@@ -1071,9 +1109,11 @@ def test_w16_ablage_neue_felder(welt):
     for w in alt['tage'][tag]['modelle'].values():
         w.pop('cache_fehlt', None)
         w.pop('aufschlag_offen_usd', None)
+        w.pop('aufschlag_unbekannt', None)
     assert nc._ablage_pruefen({'schema': az.SCHEMA, 'eintraege': alt}) == alt
     for feld, werte in [('rechnung', [True, -1, '2', None]),
                         ('cache_fehlt', [True, -1, 1.2, '1']),
+                        ('aufschlag_unbekannt', [True, -1, 1.2, '1']),
                         ('aufschlag_offen_usd', [True, -1, float('nan'), '1'])]:
         for wert in werte:
             kaputt = deepcopy(alt)
