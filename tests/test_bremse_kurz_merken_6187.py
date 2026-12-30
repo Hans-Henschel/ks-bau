@@ -13,6 +13,11 @@ V5: seriell laut Brief, keine parallele Lastprobe in diesem Helfer-Lauf.
 # diese Datei; read-only: pruefer_rotation, kontingent_stand, eskalation,
 # model_registry. Weitere Schreibstellen: leer.
 # Fehler vor RED: 30-Minuten-Bremse verlaengert 10-Minuten-Leer-Stand.
+# Runde 5 (muss): Schreibstellen pruefer_rotation.py, build.py, gegencheck.py,
+# bench/pruefreihe2/pruefgut_bau.py und diese Datei. Read-only-Abhaengigkeiten:
+# adapter_puls, model_registry, kontingent_stand, befunde; weitere: leer.
+# Vor RED: echte Leer-Meldung behaelt weichen Grund oder alte Bremszeit;
+# uebergebener Konto-Ausschluss nennt eine Bremse im Folgeauftrag leer.
 from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
@@ -37,7 +42,7 @@ C = ("claude", "claude-sonnet-x")
 def finding(text=TEXT, **kw):
     f = dict(cli=A[0], model=A[1], adapter_exit=1, returncode=1, verdict=None,
              raw_output="", note="", stderr_tail="", abbruch_beleg="",
-             abbruch_grund="kontingent_erschoepft", strukturierter_fehler_art="provider",
+             abbruch_grund="opencode_strukturierter_fehler", strukturierter_fehler_art="provider",
              strukturierter_fehler_text=text)
     f.update(kw)
     return f
@@ -57,6 +62,60 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(gc, "_pruefkarte", lambda *a: karte)
     monkeypatch.setattr(build, "_bau_karte", lambda *a, **kw: karte)
     return tmp_path
+
+
+@pytest.mark.parametrize("mit_limit_info", [False, True])
+@pytest.mark.parametrize("dauer", [600, 10800])
+def test_leere_meldung_loest_bestehende_bremse_mit_eigener_zeit_ab(
+        tmp_path, mit_limit_info, dauer):
+    pfad = str(tmp_path / "rotation.json")
+    assert pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE,
+                           dauer_s=pr.BREMSE_S, jetzt=1000, pfad=pfad)[0]
+    info = {} if mit_limit_info else None
+    ok, bis = pr.merke_sperre("commandcode", grund="kontingent_erschoepft",
+        dauer_s=dauer, jetzt=1060, pfad=pfad, limit_info=info)
+    assert ok
+    sperre = pr.lies_sperren(pfad, jetzt=1060)["commandcode"]
+    assert sperre["grund"] == "kontingent_erschoepft"
+    assert bis == sperre["bis"] == 1060 + dauer
+    assert pr.nur_gebremste_konten({"commandcode": sperre}) == set()
+    if mit_limit_info:
+        assert info["fenster_ende"] == 1060 + dauer
+
+
+@pytest.mark.parametrize("gebremst", [True, False])
+def test_uebergebener_ausschluss_nach_bremse_heisst_nicht_leer(
+        welt, monkeypatch, capsys, gebremst):
+    import befunde
+    pr.merke_sperre("commandcode", grund=(pr.GRUND_BREMSE if gebremst
+                    else "kontingent_erschoepft"))
+    prompts, akten = [], []
+
+    def adapter(cli, model, prompt_file, *a, **kw):
+        prompts.append(Path(prompt_file).read_text(encoding="utf-8"))
+        return finding("tool crashed", cli=cli, model=model,
+                       strukturierter_fehler_art="local", abbruch_grund="local_error")
+
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
+        dict(cli=B[0], model=B[1], konto="openai", rang_gesperrt=0)])
+    monkeypatch.setattr(build, "run_adapter", adapter)
+    monkeypatch.setattr(build, "_bau_vorlauf", lambda args: (None, "Auftrag", str(welt)))
+    monkeypatch.setattr(build, "_kern_waechter_anlegen", lambda *a: None)
+    monkeypatch.setattr(build, "_git_stand", lambda *a: None)
+    monkeypatch.setattr(build, "_git_pfade", lambda *a: [])
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben", lambda *a: ("leer", ""))
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    build._bau_mit_weiterziehen(SimpleNamespace(modellwahl="bauer", timeout=5,
+        effort=None), (build.AUSSCHLUSS_ART_KONTO, *A), None)
+    assert len(prompts) == 1 and akten
+    texte = [prompts[0].lower(), capsys.readouterr().err.splitlines()[-1].lower(),
+             str(akten).lower()]
+    for text in texte:
+        if gebremst:
+            assert "bremse" in text or "gebremst" in text
+            assert "leerem konto" not in text and "leeren konto" not in text
+        else:
+            assert "leerem konto" in text or "leeren konto" in text
 
 
 def merke(pfad, *befunde, jetzt=1000):
@@ -205,22 +264,33 @@ def test_bremse_verlaengert_keine_kontingent_rueckkehrzeit(welt, monkeypatch, we
         assert ks.bis_kurz(bremse) not in statistik["ausgeschlossen"][0][2]
 
 
-def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path):
+def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path, monkeypatch):
+    import importlib
+    monkeypatch.syspath_prepend(str(Path(build.__file__).parent / "bench" / "pruefreihe2"))
+    pb = importlib.import_module("pruefgut_bau")
     formen = [(TEXT, "opencode", "opencode_strukturierter_fehler"),
               ('commandcode API error (400): {"message":"' + TEXT +
                '","type":"invalid_request_error","code":"BAD_REQUEST"}',
                "pi", "pi_assistant_error"),
-              (TEXT, "opencode", "kontingent_erschoepft")]
+              (TEXT, "pi", "pi_assistant_error")]
     for i, (text, cli, grund) in enumerate(formen):
         f = finding(text, cli=cli, abbruch_grund=grund)
         pfad = tmp_path / (str(i) + ".json")
         sperren, meldungen, retour = merke(pfad, f)
         assert sperren["commandcode"]["bis"] == 2800
-        assert sperren["commandcode"]["grund"] == "gleichzeitig_gebremst"
+        assert sperren["commandcode"]["grund"] == pr.GRUND_BREMSE
         assert "fenster_ende" not in sperren["commandcode"]
         assert "ausfall_art" not in f and retour == []
         assert any("gebremst" in m for m in meldungen)
         assert pr.lies_sperren(str(pfad), jetzt=2800) == {}
+        # Derselbe echte Befund muss auch am Bench-Schreibweg kurz bremsen.
+        bench_pfad = tmp_path / ("bench%d.json" % i)
+        monkeypatch.setenv(pr.SPEICHER_ENV, str(bench_pfad))
+        monkeypatch.setattr(pr.time, "time", lambda: 1000)
+        meldung = pb.sperre_konto_bei_kontingent(dict(cli=cli, model=A[1]), f)
+        sperre = pr.lies_sperren(str(bench_pfad), jetzt=1000)["commandcode"]
+        assert sperre["grund"] == pr.GRUND_BREMSE and sperre["bis"] == 2800
+        assert "gebremst" in meldung and "leer" not in meldung
 
 
 def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
@@ -285,6 +355,15 @@ def test_ersatzkette_nimmt_gebremstes_konto_nur_wenn_sonst_niemand(welt):
     assert lauf([A2], finding("429: insufficient credits"))[1] == []
     gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
     assert lauf([A2], finding("429: insufficient credits", cli=B[0], model=B[1]))[1] == [A2]
+    # Erschoepfte Kette: Lauf-Bremse auch in Bilanz nicht als Kontingent melden.
+    bilanz, meldungen = [], []
+    gc._ersatz_kette("claude", [A], [None], [finding()], [],
+        lambda *a: pytest.fail("ohne Reserve kein CLI-Aufruf"),
+        SimpleNamespace(pruef_art="audit"), bilanz_out=bilanz,
+        melder=meldungen.append)
+    assert len(bilanz) == 1
+    assert "Bremse" in bilanz[0]["grund"]
+    assert "Kontingent" not in bilanz[0]["grund"]
 
 
 def test_smoke_schliesst_gebremstes_konto_nicht_aus(welt):

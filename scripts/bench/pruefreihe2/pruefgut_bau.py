@@ -495,16 +495,19 @@ def sperre_konto_bei_kontingent(modell, meta):
 
     Nutzt `pruefer_rotation.merke_sperre` (dieselbe Liste wie die Gegenchecks);
     die Dauer kommt aus der Anbieter-Ansage (`adapter_puls.reset_dauer_s`) und
-    wird dort auf die bestehende Obergrenze gedeckelt. Rückgabe: Meldung oder None.
+    wird dort auf die bestehende Obergrenze gedeckelt. Eine getypte
+    Gleichzeitigkeits-Bremse nutzt stattdessen deren kurzen Merker mit eigenem
+    Grund, keine Leer-Sperre. Rückgabe: Meldung oder None.
     Befund für den Router: der ADAPTER selbst setzt diese Sperre nicht — nur der
     Gegencheck. Die Prüfgut-Läufe melden es hier an derselben Stelle an."""
     beleg = " ".join(str(x) for x in (meta.get("strukturierter_fehler_text"),
                                       meta.get("stderr_tail"),
                                       meta.get("abbruch_grund")) if x)
-    if not _KONTINGENT_MUSTER.search(beleg):
-        return None
     try:
         import gegencheck  # noqa: PLC0415
+        gebremst = gegencheck.ist_gleichzeitig_bremse(meta)
+        if not gebremst and not _KONTINGENT_MUSTER.search(beleg):
+            return None
         konto = gegencheck.konto(modell.get("model"), cli=modell.get("cli"))
         if not konto:
             # M28 (Audit W-PR2-REPARATUR): eine Kontingent-Antwort ohne
@@ -519,12 +522,17 @@ def sperre_konto_bei_kontingent(modell, meta):
             return meldung
         import adapter_puls  # noqa: PLC0415
         import pruefer_rotation  # noqa: PLC0415
-        dauer = adapter_puls.reset_dauer_s(beleg)
+        dauer = (pruefer_rotation.BREMSE_S if gebremst
+                 else adapter_puls.reset_dauer_s(beleg))
+        grund = pruefer_rotation.GRUND_BREMSE if gebremst else "kontingent_erschoept"
         ok, bis = pruefer_rotation.merke_sperre(
-            konto, grund="kontingent_erschoept", beleg=beleg[:400],
+            konto, grund=grund, beleg=beleg[:400],
             dauer_s=dauer, melder=_rotation_melder)
         if not ok:
             return None
+        if gebremst:
+            return "Konto %s gleichzeitig gebremst; hinten bis %s" % (
+                konto, time.strftime("%Y-%m-%d %H:%M", time.localtime(bis)))
         return "Konto %s bis %s zurueckgestellt" % (
             konto, time.strftime("%Y-%m-%d %H:%M", time.localtime(bis)))
     except Exception as exc:  # noqa: BLE001 — Sperre ist Ordnung, kein Tor

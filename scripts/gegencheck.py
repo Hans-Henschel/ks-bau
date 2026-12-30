@@ -4269,7 +4269,10 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         for f in verworfen + findings:
             ja, achse, grund = _ist_ersetzbar(f)
             if ja:
-                art = "Kontingent" if achse == "konto" else grund
+                if ist_gleichzeitig_bremse(f):
+                    art = "Gleichzeitigkeits-Bremse"
+                else:
+                    art = "Kontingent" if achse == "konto" else grund
                 eintraege.append({"modell": "%s/%s" % (f["cli"], f["model"]),
                                   "grund": "ausgefallen (%s)" % art})
         eintraege.extend(gruende)

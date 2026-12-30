@@ -735,7 +735,8 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
 
     `dauer_s` fehlt -> `SPERRE_STD_S`. Jede Dauer wird auf `SPERRE_MAX_S`
     gedeckelt (Hans-Entscheid 2026-08-13). Eine bestehende laengere Sperre wird
-    nicht verkuerzt. `limit_info={}` aktiviert das davon getrennte, UNGEDECKELTE
+    nicht verkuerzt; eine aktive Bremse wird durch einen anderen Grund jedoch
+    vollstaendig mit dessen eigener Zeit ersetzt. `limit_info={}` aktiviert das davon getrennte, UNGEDECKELTE
     Anbieter-Fenster und erhaelt nach erfolgreichem Schreiben `fenster_ende`,
     `gemeldet`, `neu`. Pruefung und Markierung passieren unter demselben Schloss.
 
@@ -773,6 +774,11 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
             return False, None
         sperren = lies_sperren(pfad, jetzt=jetzt, auch_abgelaufene=True)
         alt = sperren.get(key)
+        # Eine echte neue Meldung ersetzt eine aktive Bremse vollstaendig:
+        # weder deren weicher Grund noch deren Restzeit gehoeren zur Leer-Sperre.
+        if (alt and alt.get("grund") == GRUND_BREMSE and grund != GRUND_BREMSE
+                and float(alt.get("bis") or 0) > jetzt):
+            alt = None
         # Eine Bremse darf eine noch gueltige Sperre anderer Art nicht aufweichen,
         # auch wenn deren Rest kuerzer als BREMSE_S ist. Abgelaufen gilt sie nicht.
         if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
