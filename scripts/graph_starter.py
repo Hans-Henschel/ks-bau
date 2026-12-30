@@ -2061,7 +2061,6 @@ def _vorflug_plan_kopien(wurzel, docs):
     """Fehlertext oder None (#6051): liegt ein Plan-Papier auch unter
     `REPO_ROOT`, muss es dieselbe Fassung sein wie in der Plan-Wurzel, sonst
     prueft der Graph still eine andere als die, die jemand dort pflegt."""
-    import plan_fingerprint  # noqa: E402
     if os.path.samefile(wurzel, REPO_ROOT):
         return None
     for roh in docs:
@@ -2070,17 +2069,18 @@ def _vorflug_plan_kopien(wurzel, docs):
         if not os.path.isfile(kopie):
             continue
         gelesen = os.path.normpath(os.path.join(str(wurzel), rel))
-        if os.path.samefile(kopie, gelesen):
-            continue
-        fp_wurzel = plan_fingerprint.plan_fingerprint(wurzel, [roh])[0]
-        fp_kopie, grund, _anzeige = plan_fingerprint.plan_fingerprint(
-            str(REPO_ROOT), [roh])
-        if fp_kopie is None or fp_kopie != fp_wurzel:
-            befund = grund or "der Inhalt ist verschieden"
-            return (f"Plan-Doc {roh!r} liegt in zwei Fassungen vor ({befund}): "
-                    f"{gelesen} (diese liest der Graph) und {kopie}. Ausweg: "
-                    f"beide Fassungen angleichen oder die ungueltige umbenennen. "
-                    f"Abbruch vor dem Graph-Start.")
+        try:
+            with open(gelesen, encoding="utf-8", newline=None) as original, \
+                    open(kopie, encoding="utf-8", newline=None) as zweite:
+                if original.read() == zweite.read():
+                    continue
+            befund = "der Inhalt ist verschieden"
+        except (OSError, UnicodeDecodeError) as exc:
+            befund = str(exc)
+        return (f"Plan-Doc {roh!r} liegt in zwei Fassungen vor ({befund}): "
+                f"{gelesen} (diese liest der Graph) und {kopie}. Ausweg: "
+                f"beide Fassungen angleichen oder die ungueltige umbenennen. "
+                f"Abbruch vor dem Graph-Start.")
     return None
 
 
