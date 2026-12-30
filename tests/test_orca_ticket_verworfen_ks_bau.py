@@ -283,6 +283,36 @@ def test_wiederholung_mit_neuem_zweig_ergaenzt_vermerk(bauen, capsys, monkeypatc
     assert len(marken(w)) == 2 and f"ks-bau:{ZWEIG}@{w.code_kopf}" in marken(w)[-1]
 
 
+@pytest.mark.parametrize("lage", ["zweig-fehlt", "zweig-ohne-stand", "commit-unbekannt"])
+def test_wiederholung_mit_stand_in_main(bauen, capsys, monkeypatch, lage):
+    """Fehler: Fortsetzung bricht dauerhaft ab, obwohl der vermerkte Stand in main liegt.
+
+    Naechster: test_wiederholung_ohne_stand_auf_origin_bricht_ab; neu: Stand nur noch in origin/main.
+    """
+    w = bauen()
+    vorbereiten(w, capsys, monkeypatch)
+    remote, haupt, _, kopf, _ = w.seiten()["code"]
+    if lage == "commit-unbekannt":
+        for k in w.kommentare:
+            k["body"] = k["body"].replace(kopf, "0" * 40)
+    else:
+        davor = _git(remote, "rev-parse", "main")
+        _git(haupt, "push", "origin", f"{kopf}:refs/heads/main")
+        if lage == "zweig-fehlt":
+            _git(remote, "update-ref", "-d", "refs/heads/" + ZWEIG)
+        else:
+            _git(remote, "update-ref", "refs/heads/" + ZWEIG, davor)
+    rc, out = lauf(w, capsys)
+    if lage == "commit-unbekannt":
+        assert rc == 1 and "Vermerk: Commit hier unbekannt" in out, out
+        steht(w, out, offen=False, vermerk=True)
+        return
+    assert rc == 0, out
+    for _, haupt, pfad, _, flag in w.seiten().values():
+        assert not pfad.exists() and not getattr(w, flag), out
+        assert not _git(haupt, "branch", "--list", ZWEIG), out
+
+
 @pytest.mark.parametrize("nur_papier", [False, True])
 def test_bereits_geraeumt_ist_wirkungslos(bauen, capsys, nur_papier):
     w = bauen()
@@ -1054,6 +1084,34 @@ def test_marken_maengel_melden_statt_halten(bauen, capsys, monkeypatch, lage):
     assert f"Hinweis: Praxis-Lauf: {text}" in vor_push[0], gesamt
     assert gesamt.count(f"Praxis-Lauf: {text}") == 1, gesamt
     assert any(k["body"].startswith("Hinweis:") and text in k["body"] for k in w.kommentare), w.kommentare
+
+
+@pytest.mark.parametrize("lage", ["nicht-auf-main", "merge-angabe-unlesbar", "papier-zeit-unlesbar"])
+def test_merge_nicht_auf_main_sperrt_auch_ohne_marke(bauen, capsys, monkeypatch, lage):
+    """Fehler: eine fehlende Marke ueberspringt den harten Merge-Beleg und das Ticket wird geraeumt.
+
+    Naechster: test_marken_maengel_melden_statt_halten; neu: gemergter Antrag ganz ohne Marke.
+    """
+    w = bauen()
+    art = "papier" if lage == "papier-zeit-unlesbar" else "code"
+    original = w.gh
+
+    def gh(*a):
+        if a[:2] == ("pr", "list"):
+            repo = a[a.index("--repo") + 1]
+            if not repo.endswith("/" + ("kalter-stern" if art == "papier" else "ks-bau")):
+                return "[]"
+            return json.dumps([{"headRefName": ZWEIG,
+                                "mergedAt": "gestern" if art == "papier" else "2026-12-20T10:00:00Z",
+                                "mergeCommit": None if lage == "merge-angabe-unlesbar" else {"oid": w.code_kopf}}])
+        return original(*a)
+
+    monkeypatch.setattr(w, "gh", gh)
+    rc, out = lauf(w, capsys)
+    grund = {"nicht-auf-main": "nicht auf origin/main", "merge-angabe-unlesbar": "Merge-Commit fehlt",
+             "papier-zeit-unlesbar": "Merge-Zeit"}[lage]
+    assert rc == 1 and grund in out, out
+    steht(w, out)
 
 
 def test_orca_rest_mit_neu_entstandenem_ordner_bleibt(bauen, capsys, monkeypatch):

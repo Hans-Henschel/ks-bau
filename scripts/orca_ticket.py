@@ -4567,7 +4567,11 @@ def _verwerfen_fremdordner_pruefen(naht, nr):
 
 
 def _verwerfen_vermerk_pruefen(naht, seiten, marken):
-    """Alle Staende aller bisherigen Vermerke muessen frisch auf origin belegt sein."""
+    """Alle Staende aller bisherigen Vermerke muessen frisch auf origin belegt sein.
+
+    Beleg ist der Zweig auf origin oder, wenn er fehlt oder den Stand nicht enthaelt, origin/main
+    derselben Seite (der Aufrufer hat unmittelbar davor `fetch origin` gefahren).
+    """
     for paar in set().union(*marken):
         if paar == "ks-bau:kein-zweig":
             continue
@@ -4578,11 +4582,19 @@ def _verwerfen_vermerk_pruefen(naht, seiten, marken):
         s = passend[0]
         name = name.removeprefix(s.praefix)
         remote = _remote_kopf(naht, name, s.haupt)
-        if not remote:
-            raise Abbruch(f"Vermerk: Stand nicht auf origin: {paar}; nichts geraeumt")
-        _remote_holen(naht, name, remote, s.haupt)
-        if naht.git("merge-base", "--is-ancestor", sha, remote, erlaubt=(0, 1), cwd=s.haupt).returncode:
-            raise Abbruch(f"Vermerk: Stand nicht auf origin enthalten: {paar}; nichts geraeumt")
+        if remote:
+            _remote_holen(naht, name, remote, s.haupt)
+            # 128 (Commit hier unbekannt) entscheidet erst die Pruefung gegen origin/main mit klarem Grund.
+            if not naht.git("merge-base", "--is-ancestor", sha, remote, erlaubt=(0, 1, 128),
+                            cwd=s.haupt).returncode:
+                continue
+        beleg = naht.git("merge-base", "--is-ancestor", sha, "origin/main", erlaubt=(0, 1, 128),
+                         cwd=s.haupt).returncode
+        if beleg == 128:
+            raise Abbruch(f"Vermerk: Commit hier unbekannt oder origin/main nicht pruefbar: {paar}; nichts geraeumt")
+        if beleg:
+            lage = "nicht auf origin enthalten" if remote else "nicht auf origin"
+            raise Abbruch(f"Vermerk: Stand {lage}, auch nicht in origin/main: {paar}; nichts geraeumt")
 
 
 def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherungen, reste, wirkungen,
@@ -7029,18 +7041,19 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 if kandidaten:
                     teile.hinweis(marke_tor(max(kandidaten, key=lambda m: m[:2]), nur_seite=True))
                 continue
-            if not kandidaten:
-                if vollstaendig:
-                    teile.hinweis(f"Praxis-Lauf: keine Marke art={art}; {handgriff}", ersetzt_halt=True)
-                continue
-            m = max(kandidaten, key=lambda m: m[:2])
-            teile.hinweis(marke_tor(m, nur_seite=True), ersetzt_halt=True)
+            m = max(kandidaten, key=lambda m: m[:2], default=None)
+            if m is not None:
+                teile.hinweis(marke_tor(m, nur_seite=True), ersetzt_halt=True)
+            elif vollstaendig:
+                teile.hinweis(f"Praxis-Lauf: keine Marke art={art}; {handgriff}", ersetzt_halt=True)
+            # Auch ohne Marke: der Merge-Beleg ist hart, wie im Normalweg.
+            marke, marke_zeit = (m[2], m[0]) if m is not None else (None, None)
             if prs is not fehlt and prs:
                 if art == "papier":
-                    _papier_merge_marke(prs, m[2], m[0], handgriff, teile=teile)
+                    _papier_merge_marke(prs, marke, marke_zeit, handgriff, teile=teile)
                 else:
                     beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
-                        naht, nr, prs, m[2], handgriff, lesend, code, teile=teile))
+                        naht, nr, prs, marke, handgriff, lesend, code, teile=teile))
                     if beleg is not fehlt and not beleg[0]:
                         teile.fund(beleg[1])
         projekt_landungen = [k for k in kommentare if k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")

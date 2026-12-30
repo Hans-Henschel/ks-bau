@@ -310,11 +310,14 @@ vorhandene rote oder nicht prüfbare Marke. Marken-Mängel (fehlt, rot, nicht
 prüfbar, älter als die Landung oder ein Merge, Code-Merge nicht in der Marke, keine Marke
 zur Projekt-Landung) melden seit #5826 nur noch: als `Hinweis:` vor dem ersten Push und im
 Schließ-Kommentar, nicht in der Ergebniszeile. Hart bleiben unlesbare Quellen, die
-Abnahme-Sperre und ein Code-Merge, der nicht auf `origin/main` liegt. Offene Seiten werden
-gesichert und sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
+Abnahme-Sperre und ein Code-Merge, der nicht auf `origin/main` liegt. Der Merge-Beleg eines
+gemergten Antrags (Code: Merge auf `origin/main`; Papier und Code: lesbare Merge-Angaben) gilt
+auch ohne Marke. Offene Seiten werden gesichert und sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
 `<projekt>:`; ohne Code-Sicherung steht `ks-bau:kein-zweig`. Dieser Beleg hält den Weg
 auch bei vollständig geräumtem Ticket erkennbar. Jede Wiederholung prüft die Stände
-aller Vermerke gegen origin; neue Stände erhalten vor dem Räumen einen weiteren Vermerk.
+aller Vermerke gegen origin: enthalten im Zweig dort oder, wenn er fehlt oder den Stand nicht
+enthält, im frisch geholten `origin/main` derselben Seite; sonst Abbruch, ebenso bei lokal
+unbekanntem Commit. Neue Stände erhalten vor dem Räumen einen weiteren Vermerk.
 
 Erst alles sichern, dann schließen, dann Papier, Projekt und zuletzt Code räumen.
 Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft. Vor der ersten Räumwirkung
