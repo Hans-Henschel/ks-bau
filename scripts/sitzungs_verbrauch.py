@@ -189,7 +189,7 @@ def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
     """
     ziel = _pfad(ticket_ordner)
     wurzel = Path(ks_paths.claude_projects_dir() if projects is None else projects)
-    name = re.sub(r"[^a-zA-Z0-9-]", "-", str(ticket_ordner).replace("\\", "/").rstrip("/"))
+    name = _mitschrift_name(ticket_ordner)
     kandidaten = [p for p in wurzel.iterdir() if p.is_dir() and p.name.casefold() == name.casefold()]
     if len(kandidaten) != 1:
         raise ValueError("Ticket-Mitschriftordner fehlt oder ist nicht eindeutig")
@@ -400,6 +400,34 @@ EXIT_ZEILEN_LUECKE = 3
 """Alles Lesbare gebucht; nur unlesbare Zeilen bleiben, kein Nachhol-Befehl."""
 
 
+class OrtNichtPruefbar(ValueError):
+    """Ein Ticket- oder Mitschrift-Ort ist nicht lesbar; die Meldung nennt den Pfad."""
+
+
+def _steuer_ordner(nr):
+    """Ticket-Ordner am alten oder neuen Ort. Ist er weggeraeumt, entscheidet, unter welchem der
+    beiden Namen eine Mitschrift liegt (unter beiden: der neue); ohne Mitschrift der alte Ort. Zwei
+    vorhandene Ordner sind ein Fehler."""
+    import wurzeln
+    try:
+        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr,
+                                               wurzeln.systemorte().arbeitsordner_dach) if p]
+        treffer = [p for p in orte if wurzeln.pfad_steht(p)]
+    except wurzeln.WurzelFehler as exc:
+        raise OrtNichtPruefbar(str(exc)) from exc
+    if not treffer:
+        wurzel = Path(ks_paths.claude_projects_dir())
+        namen = {p.name.casefold() for p in wurzel.iterdir() if p.is_dir()} if wurzel.is_dir() else set()
+        treffer = [p for p in orte if _mitschrift_name(Path(p)).casefold() in namen][-1:]
+    if len(treffer) > 1:
+        raise ValueError("Ticket-Ordner steht an beiden Orten")
+    return Path(treffer[0] if treffer else orte[0])
+
+
+def _mitschrift_name(ticket_ordner):
+    return re.sub(r"[^a-zA-Z0-9-]", "-", str(ticket_ordner).replace("\\", "/").rstrip("/"))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("nr", type=int)
@@ -407,13 +435,15 @@ def main(argv=None):
     parser.add_argument("--steuer-ordner", type=Path)
     args = parser.parse_args(argv)
     try:
-        import wurzeln
         # Auch geloeschte Ticket-Ordner sind aus den Systemorten bestimmbar.
         ordner = (args.steuer_ordner if args.steuer_ordner is not None
-                  else Path(wurzeln.systemorte().arbeitsordner_dach) / str(args.nr))
+                  else _steuer_ordner(args.nr))
         erg = (schreiben(args.nr, ordner) if args.schreiben else lesen(ordner))
     except PreisbedingungUnbekannt:
         _warn("Unbekannte Preisbedingung; NICHTS geschrieben, Preistabelle pruefen.")
+        return 1
+    except OrtNichtPruefbar as exc:
+        _warn("%s; keine Inhalte ausgegeben oder gesendet." % exc)
         return 1
     except (OSError, ValueError):
         _warn("Mitschriften nicht lesbar; keine Inhalte ausgegeben oder gesendet.")

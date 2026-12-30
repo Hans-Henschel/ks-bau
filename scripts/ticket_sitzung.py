@@ -217,7 +217,7 @@ def git(*args, cwd=None, check=True, env=None, errors="strict", roh=False):
 
 
 def basis(args):
-    """Wurzel der Ticket-Ordner, IMMER absolut. Quelle in dieser Ordnung: --worktrees-dir >
+    """ALTER Ort der Ticket-Ordner (Ordner eines Tickets: `_code_ordner`), IMMER absolut. Quelle in dieser Ordnung: --worktrees-dir >
     Umgebung KS_TICKET_WORKTREES > STANDARD_BASIS. Ein relativer Wert (aus Option oder Umgebung)
     loest sich HIER einmal auf - gegen das Arbeitsverzeichnis beim Aufruf - und der genannte
     Befehl in der Meldung/Auftragsdatei traegt ihn absolut: funktioniert auch dann noch, wenn
@@ -229,6 +229,16 @@ def basis(args):
 def _ablage():
     """Wurzel der Fremd-Projekte, IMMER absolut: Umgebung KS_FREMD_ABLAGE > STANDARD_ABLAGE."""
     return Path(os.environ.get("KS_FREMD_ABLAGE") or _standard_ort("STANDARD_ABLAGE")).resolve()
+
+
+def _code_ordner(args, nr):
+    """Ordner des Tickets an altem oder neuem Ort (`wurzeln.ticket_ordner`); ein ausdrueckliches
+    `--worktrees-dir` gilt allein, ohne zweite Suche."""
+    alt = basis(args)
+    if args.worktrees_dir:
+        return alt / str(nr)
+    ordner = Path(wurzeln.ticket_ordner(WERKZEUG_PROJEKT, nr, str(alt)))
+    return ordner.parent.resolve() / ordner.name
 
 
 def ticket_weg():
@@ -290,7 +300,7 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
     und Marke `projekt:ks-bau` entscheiden, (2d) jede andere Lage endet laut, (2e) nichts da: `None`.
     `git_fn` und `gh_fn` ersetzen nur die Prozess-Naht, `klon`, `papier_repo` und `papier_ordner` nur die Orte
     der beiden Grundkopien und des Papier-Ordners (Aufrufer mit eigener Naht, Tests); ohne sie gelten
-    `grundkopie_von(...)` und `papier_pfad(nr)`. Ohne Ordner zuerst Papier-Ordner und lokale Zweige, origin (Netz) nur,
+    `grundkopie_von(...)` und `papier_bestand(nr)`. Ohne Ordner zuerst Papier-Ordner und lokale Zweige, origin (Netz) nur,
     wenn lokal nichts steht."""
     nr = str(nr)
     g = git_fn or git
@@ -334,7 +344,8 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
         return bool(aus.split())
 
     # Reihenfolge (cr-6): erst die lokalen Belege (Papier-Ordner, lokale Zweige), origin (Netz) nur, wenn lokal nichts steht
-    papier = Path(papier_ordner) if papier_ordner is not None else papier_pfad(nr)
+    papier = (Path(papier_ordner) if papier_ordner is not None
+              else papier_bestand(nr, papier_repo=papier_repo, git_fn=git_fn))
     if papier.is_dir():                                                # (2b)
         zweig, grund = lesen("rev-parse", "--abbrev-ref", "HEAD", cwd=papier)
         if zweig is not None and re.fullmatch(r"ticket/%s-.+" % re.escape(nr), zweig.strip()):
@@ -389,10 +400,13 @@ def weg_von(nr, ordner=None, *, git_fn=None, gh_fn=None, klon=None, papier_repo=
 
 
 def grundkopie_von(projekt):
-    """Eine Quelle fuer Grundkopien; Papier nutzt die vorhandene Kopie (E4)."""
+    """Eine Quelle fuer Grundkopien; Papier nutzt die vorhandene Kopie (E4). Die Regel fuer `ks-bau`
+    (alt oder umbenannt) steht in `wurzeln.code_grundkopie`."""
     if _ist_reserviert(projekt, PAPIER_PROJEKT):
         return Path(wurzeln.hauptordner_ort())
-    return _ablage() / projekt / GRUNDKOPIE
+    if not _ist_reserviert(projekt, WERKZEUG_PROJEKT):
+        return _ablage() / projekt / GRUNDKOPIE          # Fremd-Projekte bleiben beim Alten
+    return Path(wurzeln.code_grundkopie(str(_ablage())))
 
 
 def ks_bau_klon():
@@ -427,8 +441,14 @@ def anlegen(args, nr, kurz, ticket_laden=None):
     # `origin/ticket/<nr>-*` stehen bleiben und den Neustart derselben Nummer blockieren.
     git("fetch", "--prune", "origin")
     git("rev-parse", "--verify", "origin/main^{commit}")
+    # Der neue Ort gilt nur aus dem ks-bau-Repo und ohne --worktrees-dir; `alt` bleibt am alten Ort.
+    neu_moeglich = not args.worktrees_dir and _ist_ks_bau_ordner(Path.cwd())
     wurzel = basis(args)
-    while not wurzel.exists():
+    if neu_moeglich:
+        _alt, neu = wurzeln.ticket_orte(WERKZEUG_PROJEKT, "0", str(wurzel))
+        if neu is not None and wurzeln.umzug_aktiv(WERKZEUG_PROJEKT):
+            wurzel = Path(neu).parent
+    while not (wurzeln.pfad_steht(wurzel) and wurzel.exists()):
         wurzel = wurzel.parent
     try:
         # Reale Schreibprobe im naechsten existierenden Vorfahren; kein Ticket-Ordner entsteht.
@@ -439,9 +459,13 @@ def anlegen(args, nr, kurz, ticket_laden=None):
     if ticket_laden is not None:
         issue = ticket_laden()
         nr, kurz = issue["number"], kurzname(issue["title"])
-    ordner = basis(args) / nr
-    if ordner.exists():
-        sys.exit("Ordner existiert schon: %s" % ordner)
+    ordner = _code_ordner(args, nr) if neu_moeglich else basis(args) / nr
+    # Auch auf dem Weg `alt` kein zweiter Ordner derselben Nummer am anderen Ort; --worktrees-dir gilt allein.
+    andere = [] if args.worktrees_dir else [
+        Path(p) for p in wurzeln.ticket_orte(WERKZEUG_PROJEKT, nr, str(basis(args))) if p]
+    for pfad in (ordner, *andere):
+        if wurzeln.pfad_steht(pfad):
+            sys.exit("Ordner existiert schon: %s" % pfad)
     zweig = "%s%s-%s" % (ZWEIG_PRAEFIX, nr, kurz)
     vorhanden = _ticket_zweige(nr)
     if vorhanden:
@@ -825,12 +849,45 @@ def _projekt_repo_erreichbar(projekt):
 
 
 def _werkstueck_pfad(projekt, nr):
-    return _ablage() / projekt / nr
+    """`<Ablage>/<projekt>/<nr>`; nur der Papier-Name kennt zusaetzlich `<Ort>/kalter-stern/<nr>`."""
+    if projekt != PAPIER_PROJEKT:
+        return _ablage() / projekt / nr
+    return Path(wurzeln.ticket_ordner(PAPIER_PROJEKT, nr, str(_ablage())))
+
+
+def _papier_orte(nr):
+    """Alle Papier-Orte des Tickets (alt, ggf. neu), ohne Auswahl und ohne Abbruch."""
+    return [Path(p) for p in wurzeln.ticket_orte(PAPIER_PROJEKT, nr, str(_ablage())) if p]
 
 
 def papier_pfad(nr):
-    """Papier-Ordner des Tickets `<Ablage>/kalter-stern/<nr>`; Delegation, damit es nur EINE Pfadform gibt."""
+    """Papier-Ordner des Tickets (alter oder neuer Ort); Delegation, damit es nur EINE Pfadform gibt.
+    Fehlt er, nennt der Umzugs-Schalter den Anlage-Ort; wer nichts anlegt, nimmt `papier_bestand()`."""
     return _werkstueck_pfad(PAPIER_PROJEKT, nr)
+
+
+def papier_bestand(nr, *, papier_repo=None, git_fn=None):
+    """Such-, Ruhe- und Raeum-Wege, ohne Umzugs-Schalter: der vorhandene Papier-Ordner, sonst der bei Git
+    registrierte Ort, sonst der alte. Zwei vorhandene Ordner sind ein WurzelFehler."""
+    orte = _papier_orte(nr)
+    vorhanden = [p for p in orte if wurzeln.pfad_steht(p)]
+    if len(vorhanden) > 1:
+        raise wurzeln.WurzelFehler("Papier-Ordner zu #%s steht an beiden Orten: %s UND %s - von Hand klaeren, "
+                                   "nichts wird geraten." % (nr, vorhanden[0], vorhanden[1]))
+    if vorhanden:
+        return vorhanden[0]
+    if len(orte) > 1:
+        repo = Path(papier_repo) if papier_repo is not None else grundkopie_von(PAPIER_PROJEKT)
+        if wurzeln.pfad_steht(repo / ".git"):
+            p = (git_fn or git)("worktree", "list", "--porcelain", "-z", cwd=str(repo), check=False)
+            if p.returncode != 0:
+                raise wurzeln.WurzelFehler("Git-Registrierung im Papier-Repo %s nicht lesbar: %s"
+                                           % (repo, (p.stderr or "").strip()))
+            registriert = {_norm_ort(z[9:]) for z in p.stdout.split("\0") if z.startswith("worktree ")}
+            for ort in orte:
+                if _norm_ort(ort) in registriert:
+                    return ort
+    return orte[0]
 
 
 def papier_ordner_von(ordner):
@@ -850,12 +907,14 @@ def papier_ordner_von(ordner):
     if nr is None or _ticket_ordner_zweig(ordner, nr) is None:
         sys.exit("ABBRUCH: ks-bau-Ordner %s traegt keinen Ticket-Zweig %s<nr>-...; "
                  "Papier-Ordner nicht bestimmbar." % (ordner, ZWEIG_PRAEFIX))
+    # Meldungstexte nennen die Orte ohne Auswahl: `papier_pfad()` wuerfe bei doppeltem Papier selbst.
+    erwartet = lambda: " oder ".join(map(str, _papier_orte(nr)))
     try:
         pfad = Path(wurzeln.papier_basis(workspace_root=str(ordner.resolve())))
         haupt = wurzeln.systemorte().hauptordner
     except wurzeln.WurzelFehler as exc:
         sys.exit("ABBRUCH: Papier-Ordner zu Ticket #%s (KS_PAPIER_ROOT/papier_root): %s "
-                 "(erwarteter Papier-Ordner %s)" % (nr, exc, papier_pfad(nr)))
+                 "(erwarteter Papier-Ordner %s)" % (nr, exc, erwartet()))
     # E11 prueft die Auto-Erkennung. Umgebungswerte haben dort Vorrang und
     # brauchen hier zusaetzlich denselben Repo-/Zweig-Vertrag fuer die Landung.
     if _ticket_ordner_zweig(pfad, nr) != name:
@@ -865,7 +924,7 @@ def papier_ordner_von(ordner):
                  "steht auf Zweig %s statt %s; erwarteter Papier-Ordner %s; "
                  "fremde Papiere werden nicht geprueft." % (
                       pfad, ordner, nr, zweig_name or "(kein Git-Arbeitsordner)", name,
-                      papier_pfad(nr)))
+                      erwartet()))
     befund = git("rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel",
                  cwd=str(pfad), check=False)
     daten = befund.stdout.strip().splitlines() if befund.returncode == 0 else []
@@ -877,7 +936,7 @@ def papier_ordner_von(ordner):
             or _norm_ort(pfad) == _norm_ort(ordner)):
         sys.exit("ABBRUCH: KS_PAPIER_ROOT/papier_root: Papier-Ordner %s zu %s gehoert "
                  "nicht zum erwarteten Papier-Repo %s (erwarteter Papier-Ordner %s); nichts gelandet." % (
-                     pfad, ordner, haupt, papier_pfad(nr)))
+                     pfad, ordner, haupt, erwartet()))
     return pfad
 
 
@@ -886,9 +945,10 @@ def _norm_ort(pfad):
 
 
 def rolle_von_pfad(nr, pfad):
-    """Aufgabe eines Fundes zu Ticket `nr`, allein aus dem normierten Pfad: gleich `papier_pfad(nr)` heisst
-    `papier`, jeder andere Fund `werkstueck` (Plan Festlegung b)."""
-    return ROLLE_PAPIER if _norm_ort(pfad) == _norm_ort(papier_pfad(nr)) else ROLLE_WERKSTUECK
+    """Aufgabe eines Fundes zu Ticket `nr`, allein aus dem normierten Pfad: einer der Papier-Orte heisst
+    `papier`, jeder andere Fund `werkstueck` (Plan Festlegung b). Beide Orte zugleich ist hier kein Abbruch."""
+    papiere = {_norm_ort(p) for p in _papier_orte(nr)}
+    return ROLLE_PAPIER if _norm_ort(pfad) in papiere else ROLLE_WERKSTUECK
 
 
 def _exclude_pfad(ordner):
@@ -1177,11 +1237,11 @@ def _befehl(args, unterbefehl, nr):
     jeden genannten Befehl. Traegt die Wurzel als Zusatz mit, sobald sie NICHT der Standard ist
     (also aus `--worktrees-dir` ODER aus der Umgebung kam) - sonst fuehrte derselbe Text nach dem
     Ordnerwechsel (Erfolgsmeldung) in den Standardordner statt zum gemeinten Ziel. Nur der
-    Standard bleibt ohne Zusatz (gilt in derselben Shell weiter). `basis` liefert den Pfad
-    ABSOLUT, also ueberlebt der Befehl auch Spaet-Zurueckweisung/Ordnerwechsel; doppelten
+    Standard bleibt ohne Zusatz (gilt in derselben Shell weiter). Genannt wird ABSOLUT das Dach, in
+    dem der Ticket-Ordner steht (alter oder neuer Ort), also ueberlebt der Befehl auch Spaet-Zurueckweisung/Ordnerwechsel; doppelten
     Anfuehrungszeichen, sonst zerbricht ein Leerzeichen den Befehl."""
     if args.worktrees_dir or os.environ.get("KS_TICKET_WORKTREES"):
-        return '%s %s --worktrees-dir "%s"' % (unterbefehl, nr, basis(args))
+        return '%s %s --worktrees-dir "%s"' % (unterbefehl, nr, _code_ordner(args, nr).parent)
     return "%s %s" % (unterbefehl, nr)
 
 
@@ -1252,7 +1312,7 @@ def cmd_werkstueck(args):
     projekt = _ticket_projekt(nr)
     if projekt is None:
         sys.exit("ABBRUCH: Ticket #%s traegt keine Marke %s<name> - kein Werkstueck." % (nr, MARKE_PROJEKT))
-    ordner = basis(args) / nr
+    ordner = _code_ordner(args, nr)
     zweig = _ticket_ordner_zweig(ordner, nr)
     if zweig is None:
         sys.exit("ABBRUCH: Kein Steuer-Ordner %s auf ticket/%s-* - zuerst "
@@ -1263,9 +1323,14 @@ def cmd_werkstueck(args):
 
 
 def _werkstuecke(nr):
-    """Werkstuecke <Ablage>/*/<nr> (nur lesend, Platte statt Marke): sortierte Liste, leer wenn keine."""
+    """Werkstuecke <Ablage>/*/<nr> und Papier am neuen Ort (nur lesend, Platte statt Marke): sortierte
+    Liste, leer wenn keine. Der Code-Ordner `<Ort>/ks-bau/<nr>` zaehlt nie."""
     ablage = _ablage()
-    return sorted(ablage.glob("*/%s" % nr)) if ablage.is_dir() else []
+    funde = set(ablage.glob("*/%s" % nr)) if ablage.is_dir() else set()
+    orte = _papier_orte(nr)
+    stehen = [wurzeln.pfad_steht(p) for p in orte]     # auch der alte: `glob` verschluckt Lesefehler
+    funde.update(p for p, da in zip(orte[1:], stehen[1:]) if da)
+    return sorted(funde)
 
 
 # Ignorierte Pfade, die `orca_ticket.py ende` als Wegwerf (bekannte Hilfsdatei) durchlaesst.
@@ -4978,11 +5043,11 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
 
 
 def _landeordner_suchen(args, nr):
-    """Ordner, der landet: `<basis>/<nr>`. Fehlt er, gilt unter POSIX der aktuelle
+    """Ordner, der landet: `<basis>/<nr>` oder am neuen Ort (`_code_ordner`). Fehlt er, gilt unter POSIX der aktuelle
     Git-Wurzelordner, wenn sein
     Zweig `ticket/<nr>-...` ist; sonst bleibt `<basis>/<nr>` (der Aufrufer meldet "Ordner fehlt").
-    Windows: unveraendert `<basis>/<nr>`."""
-    ordner = basis(args) / nr
+    Windows: ohne diesen Rueckfall."""
+    ordner = _code_ordner(args, nr)
     if ordner.is_dir() or os.name == "nt":
         return ordner
     wurzel = git("rev-parse", "--show-toplevel", cwd=os.getcwd(), check=False).stdout.strip()
@@ -5120,6 +5185,8 @@ def _fremd_orte(args, nr, projekt, ordner):
         return ordner, ordner
     if args.worktrees_dir:
         return ordner, SKRIPTE.parent
+    if _ist_reserviert(projekt, PAPIER_PROJEKT):            # Landen legt nichts an: ohne Schalter
+        return papier_bestand(nr), ordner
     return _werkstueck_pfad(projekt, nr), ordner
 
 
@@ -5382,7 +5449,9 @@ def _cmd_landen(args, lauf):
         print("ABBRUCH: --nur-pruefen und --tests schliessen sich aus - Probelauf ohne Testlauf.",
               file=sys.stderr)
         return 2
-    if args.papier and basis(args).parent == _ablage():
+    neues_papier = wurzeln.neues_dach(PAPIER_PROJEKT)
+    if args.papier and (basis(args).parent == _ablage()
+                        or (neues_papier is not None and _norm_ort(basis(args)) == _norm_ort(neues_papier))):
         print("ABBRUCH: --papier gilt dem Steuer-Ordner, --worktrees-dir zeigt ins Werkstueck.", file=sys.stderr)
         return 2
     ordner = _landeordner_suchen(args, nr)
@@ -6205,10 +6274,10 @@ def _orca_sitzungen(naht, ordner):
     return (True, arbeitend[0].get("state"), None) if arbeitend else (False, None, None)
 
 
-def _angebote_sammeln(eintraege, basis_pfad, spur=None):
+def _angebote_sammeln(eintraege, basis_pfad, spur=None, allein=False):
     """Faellige Angebote je Art als {art: [nr, ...]} (nur nicht-leere Arten). Reine Auswertung der Lage-Eintraege.
     schliessen: Vorschlag "schließen". oeffnen: Vorschlag "öffnen" nur bei "Blockiert von: -" und nur, wenn
-    `<basis_pfad>/<nr>` NICHT steht (steht der Ordner, ist das Ticket schon offen) und die Marke `laeuft` nicht
+    `<basis_pfad>/<nr>` (oder der Ordner am neuen Ort; mit `allein` nur unter `basis_pfad`) NICHT steht (steht der Ordner, ist das Ticket schon offen) und die Marke `laeuft` nicht
     gesetzt ist (die Sitzung kann in einem anderen Ordner laufen). abraeumen: Ticket zu und
     `<basis_pfad>/<nr>` steht noch. Tickets mit der Marke `dauer` (dauerhaft offenes Berichts-Ticket) bekommen
     nie ein Angebot. Das Wurzel-Ticket selbst bekommt nie "öffnen" und nie "abräumen" (es ist der eigene,
@@ -6220,7 +6289,15 @@ def _angebote_sammeln(eintraege, basis_pfad, spur=None):
         wurzel = e["ebene"] == 1
         if spur:
             spur(f"Worktree pruefen #{e['nr']}")
-        steht = (Path(basis_pfad) / e["nr"]).is_dir()
+        orte = [Path(basis_pfad) / e["nr"]] if allein else wurzeln.ticket_orte(
+            WERKZEUG_PROJEKT, e["nr"], str(basis_pfad))
+        # Liste statt Generator: beide Orte werden geprueft, ein unlesbarer faellt nie still weg.
+        stehen = [p for p in orte if p is not None and wurzeln.pfad_steht(p)]
+        if len(stehen) > 1:                        # Anzeige: nur dieses Ticket faellt aus, der Lauf geht weiter
+            print("Ticket #%s steht an beiden Orten, von Hand klaeren: %s UND %s - kein Angebot."
+                  % (e["nr"], stehen[0], stehen[1]), file=sys.stderr)
+            continue
+        steht = any(Path(p).is_dir() for p in stehen)
         if e["vorschlag"] == ANGEBOT_SCHLIESSEN:
             angebote[ANGEBOT_SCHLIESSEN].append(e["nr"])
         elif (e["vorschlag"] == ANGEBOT_OEFFNEN and not wurzel and e["blocker"] == "-" and not steht
@@ -6452,7 +6529,8 @@ def cmd_lage(args):
                 spur("Worktree-Basis aufloesen")
             basis_pfad = Path(getattr(args, "worktrees_dir", None) or os.environ.get("KS_TICKET_WORKTREES")
                               or _standard_ort("STANDARD_BASIS")).resolve()
-            angebote = _angebote_sammeln(eintraege, basis_pfad, spur=spur)
+            angebote = _angebote_sammeln(eintraege, basis_pfad, spur=spur,
+                                         allein=bool(getattr(args, "worktrees_dir", None)))
             angebote, gp_fehler = _angebote_gegenprobe(nr, angebote, spur=spur)
             angebote, orca_fehler = _angebote_orca_zustand(nr, angebote, spur=spur)
             gp_fehler = gp_fehler + orca_fehler

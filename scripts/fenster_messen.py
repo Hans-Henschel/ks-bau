@@ -82,9 +82,21 @@ def repo_marker(repo=REPO):
     """Marker der Klasse `repo`: Repo-Pfade (Worktree und Hauptordner) und feste Stichworte."""
     pfade = [_norm(repo)]
     eltern = repo.parent
+    neues_dach = wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME)
+    papier_dach = wurzeln.neues_dach(wurzeln.PAPIER_ORDNERNAME)
+    umbenannt = papier_dach is not None and repo.name == "_haupt" and _norm(eltern) == _norm(papier_dach)
     if eltern.name.endswith(".worktrees"):
         pfade.append(_norm(eltern))
         pfade.append(_norm(eltern.with_name(eltern.name[: -len(".worktrees")])))
+        neu = wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, "1", str(eltern))[1]
+        if neu is not None and Path(neu).parent.is_dir():
+            pfade.append(_norm(Path(neu).parent))
+    elif umbenannt or (neues_dach is not None and _norm(eltern) == _norm(neues_dach)):
+        # Neue Form `<Ort>/ks-bau/<nr>` oder `<Ort>/kalter-stern/_haupt`: beide Daecher und beide Grundkopien
+        # sind eigenes Repo.
+        ort = eltern.parent
+        pfade += [_norm(p) for p in (ort / "ks-bau", ort / "kalter-stern", ort / "Bau_System",
+                                     ort / "Bau_System.worktrees")]
     return tuple(pfade) + ("pytest", "graph_starter", wurzeln.RUNTIME_ORDNER + "/")
 
 

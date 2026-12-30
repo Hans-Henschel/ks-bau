@@ -287,10 +287,24 @@ TICKET_DACH = "Bau_System.worktrees"
 
 def _eltern_und_dach() -> tuple:
     """(Elternordner des Hauptordners, Ticket-Dach). Laeuft das Skript aus einem Ticket-Ordner, liegt dieser selbst
-    unter dem Dach: dann ist der Elternordner das Elternteil des Dachs."""
+    unter dem Dach (alt oder neu): dann ist der Elternordner das Elternteil des Dachs."""
     if _REPO_ROOT.parent.name == TICKET_DACH:
         return _REPO_ROOT.parent.parent, _REPO_ROOT.parent
+    neu = wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME)
+    if neu is not None and _REPO_ROOT.parent == Path(neu):
+        ort = _REPO_ROOT.parent.parent
+        return ort, ort / TICKET_DACH
+    papier = wurzeln.neues_dach(wurzeln.PAPIER_ORDNERNAME)
+    if papier is not None and _REPO_ROOT.name == "_haupt" and _REPO_ROOT.parent == Path(papier):
+        ort = _REPO_ROOT.parent.parent      # umbenannte Grundkopie `<Ort>/kalter-stern/_haupt`
+        return ort, ort / TICKET_DACH
     return _REPO_ROOT.parent, _REPO_ROOT.parent / TICKET_DACH
+
+
+def _neues_dach(dach: Path):
+    """`<Ort>/ks-bau` zum alten Ticket-Dach `dach`, oder None (kein neuer Ort, `wurzeln.ticket_orte`)."""
+    neu = wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, "1", str(dach))[1]
+    return None if neu is None else Path(neu).parent
 
 
 def _git_pfade() -> tuple:
@@ -317,11 +331,15 @@ def worktrees(git: tuple | None = None) -> list:
     Funktionen geben). Faellt git aus, bleibt nur der Start-Ordner (Rueckfall): ein Ticket-Ordner unter dem Dach als
     `ticket-<nr>`, sonst der Hauptordner mit None; die Ursache meldet `ticket_ordner_meldungen()` als laute Zeile."""
     elternordner, dach = _eltern_und_dach()
+    daecher = [d for d in (dach, _neues_dach(dach)) if d is not None]
     ergebnis = []
     for p in (git if git is not None else _git_pfade())[0]:
-        if p.parent == dach:
+        if p.parent in daecher:
             if _ticket_nr(p) and p.is_dir():
                 ergebnis.append((p, "ticket-" + p.name))
+            continue
+        if p.name == "_haupt" and p.parent == elternordner / "kalter-stern" and p.is_dir():
+            ergebnis.append((p, None))          # umbenannte Grundkopie des Hauptordners
             continue
         if p.parent != elternordner or not p.is_dir():
             continue
@@ -331,7 +349,7 @@ def worktrees(git: tuple | None = None) -> list:
         elif p.name == "Bau_System":
             ergebnis.append((p, None))
     if not ergebnis:
-        if _REPO_ROOT.parent == dach and _ticket_nr(_REPO_ROOT):
+        if _REPO_ROOT.parent in daecher and _ticket_nr(_REPO_ROOT):
             ergebnis = [(_REPO_ROOT, "ticket-" + _REPO_ROOT.name)]
         else:
             ergebnis = [(_REPO_ROOT, None)]
@@ -348,31 +366,36 @@ def ticket_ordner_meldungen(git: tuple | None = None) -> list:
     if git_fehler:
         return [("git worktree list", "%s — Ticket-Ordner nicht ermittelbar (Ursache: git, nicht die Ordner); "
                  "gezaehlt wird nur der Start-Ordner %s" % (git_fehler, _REPO_ROOT))]
+    neu = _neues_dach(dach)
     meldungen = []
-    for p in git:
-        if p.parent != dach:
+    for d in (d for d in (dach, neu) if d is not None):
+        # Am neuen Dach zaehlen nur Ziffern-Namen: dort liegt auch die Grundkopie `_haupt`.
+        gilt = (lambda p: _ticket_nr(p)) if d == neu else (lambda p: True)
+        for p in git:
+            if p.parent != d or not gilt(p):
+                continue
+            if not _ticket_nr(p):
+                meldungen.append((str(p), "von git gefuehrt, Name ist keine Ticketnummer (nur Ziffern erkannt) — nicht gezaehlt"))
+            elif not p.is_dir():
+                meldungen.append((str(p), "von git gefuehrt, aber Ordner fehlt — nicht gezaehlt"))
+        if not d.is_dir():
             continue
-        if not (p.name.isascii() and p.name.isdigit()):
-            meldungen.append((str(p), "von git gefuehrt, Name ist keine Ticketnummer (nur Ziffern erkannt) — nicht gezaehlt"))
-        elif not p.is_dir():
-            meldungen.append((str(p), "von git gefuehrt, aber Ordner fehlt — nicht gezaehlt"))
-    if not dach.is_dir():
-        return meldungen
-    try:
-        unter_dach = sorted(dach.iterdir())
-    except OSError as exc:
-        return meldungen + [(str(dach), "Dach-Ordner nicht lesbar (%s) — Ticket-Ordner nicht gezaehlt" % type(exc).__name__)]
-    bekannt = set(git)
-    for p in unter_dach:
-        if p in bekannt or not p.is_dir():
+        try:
+            unter_dach = sorted(d.iterdir())
+        except OSError as exc:
+            meldungen.append((str(d), "Dach-Ordner nicht lesbar (%s) — Ticket-Ordner nicht gezaehlt" % type(exc).__name__))
             continue
-        meldungen.append((str(p), "Ordner unter dem Ticket-Dach, von git nicht als Worktree gefuehrt — nicht gezaehlt"))
-    for p in git:
-        if p.parent == dach and p.name.isascii() and p.name.isdigit() and p.is_dir():
-            try:
-                next(p.iterdir(), None)
-            except OSError as exc:
-                meldungen.append((str(p), "Ordner nicht lesbar (%s) — Zaehlung unvollstaendig" % type(exc).__name__))
+        bekannt = set(git)
+        for p in unter_dach:
+            if p in bekannt or not gilt(p) or not p.is_dir():
+                continue
+            meldungen.append((str(p), "Ordner unter dem Ticket-Dach, von git nicht als Worktree gefuehrt — nicht gezaehlt"))
+        for p in git:
+            if p.parent == d and _ticket_nr(p) and p.is_dir():
+                try:
+                    next(p.iterdir(), None)
+                except OSError as exc:
+                    meldungen.append((str(p), "Ordner nicht lesbar (%s) — Zaehlung unvollstaendig" % type(exc).__name__))
     return meldungen
 
 
@@ -382,7 +405,7 @@ def ticket_ordner_zaehlung(wts: list, d: dict) -> list:
     gl = d.get("graph_lokal") or {}
     ergebnis = []
     for wt, set_id in wts:
-        if not (set_id and set_id.startswith("ticket-") and wt.parent.name == TICKET_DACH):
+        if not (set_id and set_id.startswith("ticket-") and wt.parent.name in (TICKET_DACH, wurzeln.CODE_ORDNERNAME)):
             continue
         praefix = str(wt)
         trenner = praefix + os.sep

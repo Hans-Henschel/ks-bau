@@ -1421,14 +1421,30 @@ def transkript_datei(args):
             raise UsageFehler("--sitzung gilt nur mit --ticket")
         return Path(args.datei).resolve()
     # Basis wie ticket_sitzung.basis; der Ordner selbst darf weggeräumt sein.
-    basis = os.environ.get("KS_TICKET_WORKTREES") or skript_modul("wurzeln").DEFAULT_MAIN_ROOT + ".worktrees"
-    pfad = str(Path(basis).resolve() / str(args.ticket))
-    ordner = Path.home() / ".claude/projects" / re.sub(r"[:\\/_.]", "-", pfad)
+    wz = skript_modul("wurzeln")
+    basis = os.environ.get("KS_TICKET_WORKTREES")
+    if not basis:
+        env = {k: v for k, v in os.environ.items() if k in wz.ENV_SYSTEM_ORT}
+        basis = wz.systemorte(env=env).arbeitsordner_dach
+    orte = [Path(p) for p in wz.ticket_orte(wz.CODE_ORDNERNAME, args.ticket,
+                                            str(Path(basis).resolve())) if p]
+    try:
+        vorhanden = [p for p in orte if wz.pfad_steht(p) and p.is_dir()]
+    except wz.WurzelFehler as exc:
+        raise UsageFehler(str(exc)) from exc
+    if len(vorhanden) > 1:
+        raise UsageFehler("Ticket-Ordner steht an beiden Orten: " + " UND ".join(p.as_posix() for p in vorhanden))
+    # Ist der Ordner weggeräumt, werden beide Transkript-Orte geprüft.
+    ordner_liste = [Path.home() / ".claude/projects"
+                    / re.sub(r"[:\\/_.]", "-", str(p.parent.resolve() / p.name))
+                    for p in (vorhanden or orte)]
     if args.sitzung:
-        return ordner / (args.sitzung + ".jsonl")
-    dateien = sorted(ordner.glob("*.jsonl"))
+        dateien = [o / (args.sitzung + ".jsonl") for o in ordner_liste]
+        return next((d for d in reversed(dateien) if d.is_file()), dateien[0])
+    # Dieselbe Sitzung unter beiden Namen zaehlt einmal; der neue Ort steht hinten und gilt.
+    dateien = list({d.name: d for o in ordner_liste for d in sorted(o.glob("*.jsonl"))}.values())
     if not dateien:
-        raise ZiehFehler("Keine Sitzung im Transkript-Ordner: " + ordner.as_posix())
+        raise ZiehFehler("Keine Sitzung im Transkript-Ordner: " + " · ".join(o.as_posix() for o in ordner_liste))
     if len(dateien) > 1:
         raise UsageFehler("Mehrere Sitzungen, --sitzung wählen: " + ", ".join(p.stem for p in dateien))
     return dateien[0]

@@ -1039,8 +1039,14 @@ def graph(*, hauptordner=None, arbeitsordner=None):
     basis = Path(orte.arbeitsordner_dach if hauptordner is None else main.parent / (main.name + ".worktrees")) if arbeitsordner is None else Path(arbeitsordner)
     # Explizite Test-/Probe-Orte begrenzen die Suche; Produktion liest beide Projekte.
     daechern = [basis]
+    neues_dach = None
     if hauptordner is None and arbeitsordner is None:
         daechern.append(Path(orte.fremd_ordner) / "ks-bau")
+        # Neues Dach (Ticket-Ordner und Grundkopie am neuen Ort), erst sobald es steht.
+        neu = wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, "1", orte.arbeitsordner_dach)[1]
+        if neu is not None and Path(neu).parent.is_dir():
+            neues_dach = Path(neu).parent
+            daechern.append(neues_dach)
     # E7: Hauptordner ausdrücklich dabei, unabhängig davon, wo der Sammler läuft.
     nicht_lesbar = []
 
@@ -1054,6 +1060,8 @@ def graph(*, hauptordner=None, arbeitsordner=None):
         try:
             worktrees.extend(sorted(p for p in dach.iterdir() if p.is_dir()))
         except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and neues_dach not in (None, dach):
+                continue  # Altes Dach nach dem Umzug weg: der Bestand liegt unter dem neuen.
             melden(dach, exc)  # Unbekannter Bestand bleibt ausdrücklich ungeprüft.
     gruppen, anzahl = {}, 0
     for root in [main, *worktrees]:
@@ -2601,7 +2609,7 @@ def pruef_runden_lesen(**kw):
     from pruef_runden import runden_je_plan
     orte = wurzeln.systemorte()
     return runden_je_plan(projekte=[Path(orte.hauptordner),
-        Path(orte.fremd_ordner) / 'ks-bau/_haupt'], **kw)
+        Path(wurzeln.code_grundkopie(orte.fremd_ordner))], **kw)
 
 
 def modell_hinweise():

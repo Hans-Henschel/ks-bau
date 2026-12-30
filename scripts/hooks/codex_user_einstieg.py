@@ -65,8 +65,6 @@ ZIELE = {
 # Der eigene Bau-System-Ordner (Skript liegt in <ordner>/scripts/hooks/); sein gemeinsames
 # Git-Verzeichnis ist der Massstab fuer "Bau-System". Nicht hart kodiert (Worktree-fest).
 EIGEN_ORDNER = Path(__file__).resolve().parents[2]
-# Eigenwert aus WERKZEUG_PROJEKT/GRUNDKOPIE; kein Import der Ticket-Mechanik.
-KLON_PAAR = ("ks-bau", "_haupt")
 
 
 def _cwd(rohdaten):
@@ -127,8 +125,8 @@ def _erlaubte_git_verzeichnisse():
         sys.path.insert(0, skripte)
     import wurzeln
     orte = wurzeln.systemorte()
-    kandidaten = (EIGEN_ORDNER, Path(orte.hauptordner),
-                  Path(orte.fremd_ordner).joinpath(*KLON_PAAR))
+    klon = wurzeln.code_grundkopie(orte.fremd_ordner)      # Regel alt/neu an einer Stelle
+    kandidaten = (EIGEN_ORDNER, Path(orte.hauptordner), Path(klon))
     # Git sucht sonst im Elternordner weiter und erlaubte damit ein fremdes Repo.
     return {pfad for ort in kandidaten if ort.is_dir()
             if _git_pfad(ort, "rev-parse", "--show-toplevel") == ort.resolve()

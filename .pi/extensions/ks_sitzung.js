@@ -122,16 +122,43 @@ async function pruefeFassung(electron) {
 }
 
 // ---- Ticket-Ordner ------------------------------------------------------------------------------
-// Eigener Ticket-Ordner = erster Vorfahr von ctx.cwd, dessen Elternordner auf ".worktrees" endet.
+// Alte und neue Form (Regel wie wurzeln.ticket_orte, hier klein nachgebildet): neu ist `<Ort>/ks-bau/<nr>`,
+// nur mit gesetztem KS_SYSTEM_ORT; das zugehoerige alte Dach ist das abgeleitete `<Ort>/Bau_System.worktrees`
+// selbst, und der eigene Ordner direkt darunter heisst eine Ziffernfolge.
+function systemDaecher() {
+  const ort = String(process.env.KS_SYSTEM_ORT || "").trim();
+  if (ort === "") return null;
+  return { alt: pathmod.resolve(ort, "Bau_System.worktrees"), neu: pathmod.resolve(ort, "ks-bau") };
+}
+
+function unterFremd(pfad) {
+  return norm(pfad).split("/").some((teil) => teil.endsWith(".fremd"));
+}
+
+// Eigener Ticket-Ordner = erster Vorfahr von ctx.cwd, dessen Elternordner auf ".worktrees" endet oder
+// das neue Dach ist. `anderes` ist das Dach am anderen Ort (oder null).
 function ticketDach(cwd) {
+  const sys = systemDaecher();
   let ort = pathmod.resolve(String(cwd));
   while (true) {
     const eltern = pathmod.dirname(ort);
     if (eltern === ort) return null;
-    if (pathmod.basename(eltern).toLowerCase().endsWith(".worktrees")) return { eigener: ort, dach: eltern };
+    if (pathmod.basename(eltern).toLowerCase().endsWith(".worktrees")) {
+      const abgeleitet = sys && norm(eltern) === norm(sys.alt) && /^[0-9]+$/.test(pathmod.basename(ort));
+      return { eigener: ort, dach: eltern, anderes: abgeleitet ? sys.neu : null };
+    }
+    if (sys && norm(eltern) === norm(sys.neu) && /^[0-9]+$/.test(pathmod.basename(ort)) && !unterFremd(eltern)) {
+      return { eigener: ort, dach: eltern, anderes: sys.alt };
+    }
     ort = eltern;
   }
 }
+
+function imDach(d, dach) {
+  return norm(dach) === norm(d.dach) || (d.anderes !== null && norm(dach) === norm(d.anderes));
+}
+
+const NUR_TICKET_ORDNER = "nur aus einem Ticket-Ordner (<Hauptordner>.worktrees/<nr> oder <Ort>/ks-bau/<nr>) aufrufbar";
 
 function ticketNummer(wert) {
   const s = typeof wert === "number" && Number.isInteger(wert) ? String(wert) : (typeof wert === "string" ? wert.trim() : "");
@@ -139,11 +166,27 @@ function ticketNummer(wert) {
   return s;
 }
 
+// Unlesbar ist nicht fehlend (wie wurzeln.pfad_steht): nur ENOENT und ENOTDIR heissen "fehlt".
+function pfadSteht(pfad) {
+  try {
+    fs.lstatSync(pfad);
+    return true;
+  } catch (e) {
+    if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) return false;
+    throw new Error("Pfad " + pfad + " nicht lesbar: " + String((e && e.message) || e) + "; verweigert");
+  }
+}
+
 function geschwisterOrdner(ctx, ticketWert) {
   const nr = ticketNummer(ticketWert);
   const d = ticketDach(ctx && ctx.cwd);
-  if (d === null) throw new Error("nur aus einem Ticket-Ordner (<Hauptordner>.worktrees/<nr>) aufrufbar");
-  return { nr, ordner: pathmod.join(d.dach, nr), dach: d.dach };
+  if (d === null) throw new Error(NUR_TICKET_ORDNER);
+  const orte = [d.dach, d.anderes].filter((x) => x !== null).map((dach) => ({ nr, ordner: pathmod.join(dach, nr), dach }));
+  const vorhanden = orte.filter((o) => pfadSteht(o.ordner));
+  if (vorhanden.length > 1) {
+    throw new Error("Ticket-Ordner " + nr + " steht an beiden Orten: " + vorhanden.map((o) => o.ordner).join(" UND ") + "; verweigert");
+  }
+  return vorhanden[0] || orte[0];
 }
 
 // Kanonische Pruefung: der echte Pfad des Ziels muss DIREKT im echten Pfad des Dachs liegen (Junction/Symlink
@@ -331,7 +374,7 @@ export function baueSitzung(naht = {}) {
   async function zeigen(ctx, p) {
     const electron = await mitFassung(ctx);
     const d = ticketDach(ctx && ctx.cwd);
-    if (d === null) throw new Error("nur aus einem Ticket-Ordner (<Hauptordner>.worktrees/<nr>) aufrufbar");
+    if (d === null) throw new Error(NUR_TICKET_ORDNER);
     const zustand = await zustandLesen(electron);
     const zeilen = [];
     const kopf = modellKopf(zustand, ctx) + "\n";
@@ -342,15 +385,17 @@ export function baueSitzung(naht = {}) {
       for (const s of ws.sessions) zeilen.push(sitzungsZeile(nr, s));
       if (!zeilen.length) return ergebnis(kopf + "ticket " + nr + ": Ordner steht in der Seitenleiste, keine Sitzung.");
     } else {
-      const dachNorm = norm(d.dach);
+      const neu = systemDaecher();
       for (const w of zustand.workspaces || []) {
         const p2 = norm(w.path);
         const elt = p2.slice(0, p2.lastIndexOf("/"));
-        if (elt !== dachNorm) continue;
+        if (!imDach(d, elt)) continue;
         const nr = p2.slice(p2.lastIndexOf("/") + 1);
+        if (neu && elt === norm(neu.neu) && !/^[0-9]+$/.test(nr)) continue; // die Grundkopie `_haupt` ist kein Ticket
         for (const s of w.sessions) zeilen.push(sitzungsZeile(nr, s));
       }
-      if (!zeilen.length) return ergebnis(kopf + "Keine Sitzung in Ticket-Ordnern unter " + d.dach + ".");
+      const daecher = [d.dach, d.anderes].filter((x) => x !== null).join(" und ");
+      if (!zeilen.length) return ergebnis(kopf + "Keine Sitzung in Ticket-Ordnern unter " + daecher + ".");
     }
     return ergebnis(kopf + zeilen.join("\n"), { anzahl: zeilen.length });
   }
@@ -368,7 +413,7 @@ export function baueSitzung(naht = {}) {
       const d = ticketDach(ctx && ctx.cwd);
       if (ziel) {
         const dz = ticketDach(ziel.cwd);
-        if (d === null || dz === null || norm(dz.dach) !== norm(d.dach)) {
+        if (d === null || dz === null || !imDach(d, dz.dach)) {
           throw new Error("Sitzung " + zielId + " liegt nicht in einem Ticket-Ordner dieses Dachs; Weitergabe verweigert");
         }
       }
@@ -476,7 +521,7 @@ export function baueSitzung(naht = {}) {
     pi.registerTool({
       name: "ks_sitzung_start",
       label: "KS Sitzung starten",
-      description: "Pi GUI: startet in einem Ticket-Ordner (Geschwister des eigenen Ordners, mit Auftrag.md) einen eigenständigen Thread mit dem genannten Modell und trägt den Ordner bei Bedarf in die Seitenleiste ein. Nur nach Hans' Ja aufrufen. Nimmt nur Ticket-Nummern. Das Modell (modell, Pflicht) von Hans nennen lassen oder das eigene nehmen; beides steht in ks_sitzung_zeigen. Nie Konfig-Dateien lesen, um ein Modell zu finden.",
+      description: "Pi GUI: startet in einem Ticket-Ordner (Geschwister des eigenen Ordners am alten oder neuen Ort, mit Auftrag.md) einen eigenständigen Thread mit dem genannten Modell und trägt den Ordner bei Bedarf in die Seitenleiste ein. Nur nach Hans' Ja aufrufen. Nimmt nur Ticket-Nummern. Das Modell (modell, Pflicht) von Hans nennen lassen oder das eigene nehmen; beides steht in ks_sitzung_zeigen. Nie Konfig-Dateien lesen, um ein Modell zu finden.",
       parameters: {
         type: "object",
         properties: {

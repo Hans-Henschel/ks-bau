@@ -908,7 +908,10 @@ def beispiel_test_ort(pfad, basis_ordner):
     Lazy-Import nur hier):
       1. Nummer = Name des laufenden Steuer-Ordners (`basis_ordner`,
          `.worktrees/<nr>`, nur Ziffern).
-      2. Hat `<Ablage>/<Projekt>/<nr>/<pfad>` die Datei, gilt sie streng.
+      2. Hat das Werkstück die Datei, gilt sie streng. Werkstück ist
+         `<Ablage>/<Projekt>/<nr>`, beim Projekt `ks-bau` der Ticket-Ordner
+         selbst (`basis_ordner`). Orts-Fehler (z.B. Papier an beiden Orten)
+         werden zu ValueError.
       3. Liegt sie stattdessen in der Zweig-Basis des Werkstücks
          (`git merge-base HEAD origin/main`, `git cat-file -e <basis>:<pfad>`)
          oder zeigt der Zweig eine Löschung (`git log --diff-filter=D
@@ -948,7 +951,12 @@ def beispiel_test_ort(pfad, basis_ordner):
             "(Basis %r) — rot, kein Griff auf die Grundkopie" % (pfad, str(basis_ordner)))
     import ticket_sitzung as ts          # lazy: nur bei dieser Form, kein Kreis-Import beim Laden
     rel = rest.replace("\\", "/")
-    stueck = str(ts._werkstueck_pfad(projekt, nr))
+    try:
+        stueck = (str(basis_ordner) if ts._ist_reserviert(projekt, ts.WERKZEUG_PROJEKT)
+                  and ts._ist_ks_bau_ordner(basis_ordner)
+                  else str(ts._werkstueck_pfad(projekt, nr)))
+    except ts.wurzeln.WurzelFehler as exc:
+        raise ValueError("Test-Datei %s: %s" % (pfad, exc)) from exc
     ort = os.path.join(stueck, *rel.split("/"))
     if os.path.exists(ort):
         return ort
@@ -978,7 +986,10 @@ def beispiel_test_ort(pfad, basis_ordner):
                 "Zweig-Basis %s: Git kennt die Datei im Werkstück oder sie "
                 "ist im Zweig gelöscht) — rot, kein Griff auf die Grundkopie %s"
                 % (pfad, nr, stueck, basis[:12], ts.GRUNDKOPIE))
-    haupt_wurzel = os.path.join(str(ts._ablage()), projekt, ts.GRUNDKOPIE)
+    try:
+        haupt_wurzel = str(ts.grundkopie_von(projekt))
+    except ts.wurzeln.WurzelFehler as exc:
+        raise ValueError("Test-Datei %s: %s" % (pfad, exc)) from exc
     haupt = os.path.join(haupt_wurzel, *rel.split("/"))
     # SYS-FREMD-REPARATUR-01 W1 (Abschnitt A b, Zeile 3): ein Hauptordner, der
     # hinter origin/main hinkt, ist LAUT mit dem Nachzieh-Befehl — die Welle
