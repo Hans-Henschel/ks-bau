@@ -349,6 +349,10 @@ def schema_pruefen(quelle, daten):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
     if quelle == 'realkosten':
+        # E8b-6: additiv wie gruppen; alte Ausgaben bleiben gueltig.
+        for feld, schema in (('cache_fehlt', {str: int}), ('aufschlag_offen_usd', {str: ZAHL})):
+            if feld in daten['uebrige']:
+                pruefe(daten['uebrige'][feld], schema, 'realkosten.uebrige.' + feld)
         def hat_zahl(wert):
             if type(wert) in (int, float):
                 return True

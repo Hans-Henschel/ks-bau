@@ -759,6 +759,105 @@ def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
     assert erklaert['verhaeltnisse']['Claude']['wert'] is not None
 
 
+@pytest.mark.parametrize('alter', [0, 1, 7, 8, 30, 31])
+def test_w16_hinweise_im_fenster(daten, monkeypatch, alter):
+    # Nachbar: hinweis_ganzes_fenster ist absichtlich fensterlos fuer Token-Arten.
+    # Hier: Cache-Hinweis und offener Aufschlag nur im jeweiligen Zahlenfenster.
+    lauf, _, u, _ = daten
+    tag = JETZT.date() - alter * TAG
+    modell = (u['heute']['modelle'][MODELL] if alter == 0 else
+              u['tage'].setdefault(tag, {MODELL: dict(u['heute']['modelle'][MODELL])})[MODELL])
+    modell.update(cache_fehlt=12, aufschlag_offen_usd=536)
+    aus = lauf()
+    cache = 'Cache-Angabe fehlt bei 12 Aufrufen (' + tag.strftime('%d.%m.') + '), Betrag ungenau'
+    aufschlag = 'Lange Läufe zum Grundtarif gerechnet; Aufschlag nicht geprüft, höchstens 536 $ mehr'
+    for ident, passt in [('rk_bringt', 1 <= alter <= 30), ('ke_woche', 1 <= alter <= 7),
+                         ('ke_modelle', 1 <= alter <= 7), ('lf0', 0 <= alter <= 7)]:
+        k = aus['kacheln'][ident]
+        pillen = k['pillen'] if ident == 'rk_bringt' else k['pille']
+        assert (cache in pillen) == passt
+        assert (aufschlag in pillen) == passt
+        if 'detail' in k:
+            assert (cache in k['detail']['hinweise']) == passt
+            assert (aufschlag in k['detail']['hinweise']) == passt
+    if alter <= 13:
+        e = next(e for e in aus['kacheln']['ke_woche']['detail']['eintraege']
+                 if e['schluessel'] == tag.isoformat())
+        assert cache in e['pillen']
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
+    # Alte Ausgaben ohne optionale Felder bleiben verarbeitbar.
+    import cockpit_realkosten_quelle as rq
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd'):
+        aus['uebrige'].pop(feld, None)
+    assert 'Cache-Angabe' not in str(rq.kacheln(aus)['rk_bringt']['pillen'])
+    modell.update(cache_fehlt=0, aufschlag_offen_usd=0)
+    leer = lauf()
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        text = str(leer['kacheln'][ident])
+        assert 'Cache-Angabe' not in text and 'Aufschlag nicht geprüft' not in text
+        assert 'höchstens 0 $' not in text
+    # Bei altem Orca-Scan sind Zwischen-Tage weder Woche noch "dazu heute".
+    c = daten[1]
+    c['letzter_voller_tag'] = JETZT.date() - 3 * TAG
+    for n in (31, 32):
+        t = JETZT.date() - n * TAG
+        c['tage'][t] = deepcopy(c['tage'][JETZT.date() - 30 * TAG])
+        u['tage'][t] = deepcopy(u['tage'][JETZT.date() - 30 * TAG])
+    zwischen = JETZT.date() - TAG
+    u['zusaetzliche_tage'][zwischen] = u['tage'].pop(zwischen)
+    u['zusaetzliche_tage'][zwischen][MODELL].update(cache_fehlt=12, aufschlag_offen_usd=536)
+    zwischen_cache = 'Cache-Angabe fehlt bei 12 Aufrufen (' + zwischen.strftime('%d.%m.') + '), Betrag ungenau'
+    verschoben = lauf()
+    assert zwischen_cache not in str(verschoben['kacheln'])
+    assert aufschlag not in str(verschoben['kacheln'])
+    # Sehr kleiner positiver Aufschlag bleibt eine echte Obergrenze, nie "0 $".
+    u['heute']['modelle'][MODELL].update(cache_fehlt=0, aufschlag_offen_usd=.01)
+    klein = lauf()['kacheln']
+    assert 'höchstens 1 $ mehr' in klein['lf0']['pille']
+    assert 'Aufschlag nicht geprüft' not in klein['ke_woche']['pille']
+    for angeschlossen in (True, False):
+        if angeschlossen:
+            u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
+        else:
+            import langfuse_modelle as lm
+            for name in lm.UMGEBUNG:
+                monkeypatch.delenv(name)
+        kaputt = lauf()
+        assert kaputt['uebrige']['cache_fehlt'] == {}
+        assert kaputt['uebrige']['aufschlag_offen_usd'] == {}
+        assert 'Cache-Angabe' not in str(kaputt['kacheln'])
+
+
+@pytest.mark.parametrize('fall', ['nulltag', 'fehlend', 'auffaellig'])
+def test_w16_nulltag_sperrt_uebrige_nicht(daten, fall):
+    # Nachbar: auffaelliger_nulltag_keine_claude_null prueft nur Claude.
+    lauf, c, _, rows = daten
+    tag = JETZT.date() - 3 * TAG
+    if fall == 'fehlend':
+        del c['tage'][tag]
+    elif fall == 'nulltag':
+        c['tage'][tag] = {}
+        c['tage'][tag + TAG][OPUS]['tokens'] = 99
+    else:
+        for row in rows:
+            if row['time_dimension'].startswith(tag.isoformat()):
+                row['sum_totalTokens'] = 0
+    aus = lauf()
+    v = aus['verhaeltnisse']['ChatGPT/Codex']
+    assert (v['wert'] is not None) == (fall == 'nulltag')
+    if fall == 'nulltag':
+        assert 'Indiz auffällig' not in v['text'] and 'Orca-Tag fehlt' not in v['text']
+        assert 'unvollständig' not in aus['woche']['pille']
+        assert aus['verhaeltnisse']['Claude']['wert'] is None
+        assert aus['woche']['claude_usd'] is None
+        assert 'Orca zählt 0, Langfuse zeigt Nutzung' in aus['woche']['claude_grund']
+    elif fall == 'fehlend':
+        assert 'Orca-Tag fehlt' in v['text']
+        assert aus['woche']['erfasst_usd'] is None
+    else:
+        assert 'Indiz auffällig' in v['text'] and 'unvollständig' in aus['woche']['pille']
+
+
 @pytest.mark.parametrize('scan_alter', [1, 3])
 def test_w16_preis_heute_nicht_fehlend(daten, monkeypatch, scan_alter):
     # Beispiel 28; Nachbar: test_w16_konten_ohne_preis ohne neuen heutigen Preis bei N>M.
