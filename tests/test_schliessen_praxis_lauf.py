@@ -3502,3 +3502,173 @@ def test_e1m_unlesbare_kommentare_status_bleibt_ausfall(tmp_path, monkeypatch, c
         assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
         assert "Räumen ausgesetzt" in capsys.readouterr().out
         assert not any(e[:3] == ("orca", "worktree", "rm") for e in w.effects)
+
+
+# E1o R9, notwendigkeit: muss. Vor Verify RED: Rest-Urteile verschweigen die
+# fehlende Marke und aendern den gruenen Text; unlesbare Kommentare plus Marke
+# machen fremden Klon-Status hart; unbekannter Merge wird als unbekannte Marke
+# gemeldet. Zusatzfund der erweiterten Kreuzreihe: eigener Ordner, keine Marke,
+# lesbare Landung plus einzelner Kommentar-Ausfall wird durch neuen Status hart.
+# Dateien: scripts/orca_ticket.py, diese Datei, vergleich288.py und 11c_8-Doku.
+# Abhaengigkeiten: _leer_fall/_praxis_merge_freigabe -> PraxisLage -> ende/Nachzug;
+# neue Abhaengigkeiten/Grenzen/gh-Aufrufe: leer. Wurzel: Lese-Anlass und Objektbeleg.
+@pytest.mark.parametrize("urteil", [ot.REST_URTEIL, ot.VERKNUEPFUNG_URTEIL])
+@pytest.mark.parametrize("mit_marke", [False, True])
+def test_e1o_rest_marke_vor_raeumgrenze(tmp_path, monkeypatch, capsys, urteil, mit_marke):
+    # Naechster: test_raeum_vorpruefung_rest_nutzt_grundkopie hat immer eine
+    # Marke, prueft weder Meldungs-Wortlaut noch den ersten wirkenden Eintritt.
+    from test_orca_ticket import _ohne_landung_welt
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    w.state = "CLOSED"
+    w.praxis = ([kommentar(art="papier")] if mit_marke else []) + [
+        {"body": "<!-- ks-praxis-ausfall #2118 " + "c" * 32 + " -->",
+         "createdAt": "2026-12-28T12:00:00Z"}]
+    b = ot.Befund(ot.Ziel(w.target, w.zweig, repo=w.klon), urteil, "CLOSED", "an", "test")
+    code = ot.praxis_code_seite(w, b)
+    assert code.cwd == w.klon and not code.ticket_ordner
+    lage = ot.praxis_lage(w, "2118", code=code)
+    assert lage.frei and not lage.ausfall and not lage.tor_entfallen, lage.grund
+    if mit_marke:
+        assert lage.grund == "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
+        assert not lage.hinweise
+    else:
+        assert any("Hinweis: Praxis-Lauf: keine Marke" in h for h in lage.hinweise)
+    erreicht = []
+
+    def raeumgrenze(*args, **kw):
+        text = capsys.readouterr()
+        erreicht.append(text.out + text.err)
+        if mit_marke:
+            assert "Hinweis:" not in erreicht[-1]
+        else:
+            assert "Hinweis: Praxis-Lauf: keine Marke" in erreicht[-1]
+        # V4: nur die nachgelagerte Rest-Reparatur ist hier die Grenze. Die
+        # echte Praxis-Freigabe und ihr Konsument laufen; Restaurierung/RM
+        # prueft test_raeum_vorpruefung_rest_nutzt_grundkopie separat. Kein Netz.
+        raise ot.Abbruch("Wegwerf-Raeumgrenze erreicht")
+
+    monkeypatch.setattr(ot, "rest_frisch_lesen" if urteil == ot.REST_URTEIL
+                        else "verknuepfung_herstellen", raeumgrenze)
+    with pytest.raises(ot.Abbruch, match="Wegwerf-Raeumgrenze erreicht"):
+        ot.beenden(w, b, "ja")
+    assert erreicht and w.target.exists() and w.effects == []
+
+
+@pytest.mark.parametrize("eigener_ordner", [False, True])
+@pytest.mark.parametrize("mit_landung", [False, True])
+def test_e1o_marke_kommentarluecke_status_am_richtigen_ort(tmp_path, monkeypatch, capsys,
+                                                        eigener_ordner, mit_landung):
+    # Naechster: test_e1m_unlesbare_kommentare_status_bleibt_ausfall hat keine
+    # gelesene Marke; gerade diese eroeffnet den falschen Klon-Status-Fund.
+    from test_orca_ticket import _ohne_landung_welt
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    w.praxis = [kommentar(art="papier")]
+    if mit_landung:
+        w.landung("Landestand: code=LEER papier=GELANDET")
+    gh = w.gh
+
+    def kommentarluecke(*args):
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "markiert":
+            caller = caller.f_back
+        if (args[:2] == ("issue", "view") and "comments" in args
+                and caller.f_code.co_name == "kommentare_lesen"):
+            return json.dumps({"comments": w.praxis + [{"body": None}]})
+        return gh(*args)
+
+    monkeypatch.setattr(w, "gh", kommentarluecke)
+    if not eigener_ordner:
+        _ordnerlos(w, monkeypatch)
+        w.target.rename(tmp_path / "unbeteiligter-code")
+        w.papier.rename(tmp_path / "unbeteiligtes-papier")
+        w.p_reg = w.p_branch = w.klon_wt = w.branch = False
+        w.zweig_im_ordner = False
+        w.marken = ["projekt:ks-bau"]
+    code = ot.code_seite(w, w.target) if eigener_ordner else ot.code_seite(w)
+    git = w.git
+
+    def unsauber(*args, **kw):
+        if args == ("status", "--porcelain", "--untracked-files=all") and Path(kw.get("cwd", ot.ROOT)) == code.cwd:
+            return SimpleNamespace(stdout="?? fremde-arbeit.txt\n", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", unsauber)
+    lage = ot.praxis_lage(w, "2118", code=code, ohne_ordner=not eigener_ordner,
+                         ohne_zweig=not eigener_ordner)
+    assert not lage.frei
+    if eigener_ordner or mit_landung:
+        assert not lage.ausfall and "nicht sauber" in lage.grund, lage.grund
+    else:
+        assert lage.ausfall and "nicht sauber" not in lage.grund, lage.grund
+        assert run(w, "--hans-wort", "ja") == 0
+        assert w.state == "CLOSED" and len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+        assert "Räumen ausgesetzt" in capsys.readouterr().out
+        assert not any(e[:3] == ("orca", "worktree", "rm") for e in w.effects)
+
+
+@pytest.mark.parametrize("stand", [None, "LEER", "GELANDET"])
+def test_e1o_kommentarluecke_ohne_marke_neuer_status_nur_ausfall(tmp_path, monkeypatch, stand):
+    # Naechster: test_e1m_unlesbare_kommentare_status_bleibt_ausfall prueft
+    # keine daneben lesbare Landung bzw. fremdes Landestand-Zitat.
+    from test_orca_ticket import _ohne_landung_welt
+    w = _ohne_landung_welt(tmp_path, monkeypatch)
+    from test_wksbau6_b7_u3 import _pr
+    w.papier_prs = [_pr(w.zweig)]
+    w.praxis = [landung()]
+    gh = w.gh
+
+    def kommentarluecke(*args):
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "markiert":
+            caller = caller.f_back
+        if (args[:2] == ("issue", "view") and "comments" in args
+                and caller.f_code.co_name == "kommentare_lesen"):
+            return json.dumps({"comments": w.praxis + [{"body": None}]})
+        return gh(*args)
+
+    monkeypatch.setattr(w, "gh", kommentarluecke)
+    if stand:
+        w.praxis.append({"body": f"Fremder Kommentar zitiert:\nLandestand: code={stand} papier=GELANDET",
+                         "createdAt": "2026-12-04T12:00:00Z"})
+    w.neu_fehler = "schmutzig"
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert not lage.frei and lage.ausfall and "nicht sauber" not in lage.grund, lage.grund
+    assert "Issue-Kommentar ohne lesbaren Text" in lage.grund
+    # V4: wie bei Rest-Urteilen ist der bestehende Raeum-Befund vorgegeben;
+    # der zu pruefende Praxis-Konsument beenden() bleibt echt. Die allgemeine
+    # Status-Vorpruefung ist nicht der hier gepruefte neue Praxis-Lese-Anlass.
+    b = ot.Befund(ot.Ziel(w.target, w.zweig, repo=w.klon), "raeumbar", "OPEN", "an", "test")
+    assert "Räumen ausgesetzt" in ot.beenden(w, b, "ja")
+    assert w.state == "CLOSED" and w.target.exists() and w.papier.exists()
+    assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+
+
+@pytest.mark.parametrize("merge_lage", ["nicht-main", "unbekannt"])
+@pytest.mark.parametrize("marke_fehlt", [False, True])
+def test_e1o_merge_fund_wortlaut_und_markenobjekt(welt, monkeypatch, merge_lage, marke_fehlt):
+    # Naechster: test_jeder_fund_gewinnt_gegen_jeden_ausfall beweist den Halt,
+    # nicht den exakten Merge-Text oder einen faelschlich benannten Marken-Commit.
+    git = welt.git
+
+    def objekte(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            if args[2:] == (MERGE, COMMIT):
+                return SimpleNamespace(stdout="", returncode=128 if merge_lage == "unbekannt" or marke_fehlt else 1)
+            if args[2:] == (MERGE, "origin/main"):
+                return SimpleNamespace(stdout="", returncode=128 if merge_lage == "unbekannt" else 1)
+            if args[2:] == (COMMIT, "origin/main"):
+                return SimpleNamespace(stdout="", returncode=128 if marke_fehlt else 0)
+        if args[:2] == ("cat-file", "-e"):
+            fehlt = (args[2] == MERGE + "^{commit}" and merge_lage == "unbekannt"
+                     or args[2] == COMMIT + "^{commit}" and marke_fehlt)
+            return SimpleNamespace(stdout="", returncode=128 if fehlt else 0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", objekte)
+    lage = ot.praxis_lage(welt, "2118")
+    erwartet = (f"Praxis-Lauf: Merge-Commit unbekannt ({MERGE[:12]});" if merge_lage == "unbekannt"
+                else f"Praxis-Lauf: Merge {MERGE[:12]} nicht auf origin/main;")
+    assert not lage.frei and not lage.ausfall and erwartet in lage.ohne_hinweise
+    assert (f"Marken-Commit unbekannt ({COMMIT[:12]})" in "\n".join(lage.hinweise)) is marke_fehlt
+    assert run(welt, "--hans-wort", "ja") == 1
+    assert welt.state == "OPEN" and welt.effects == []

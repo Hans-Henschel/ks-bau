@@ -1552,7 +1552,7 @@
     },
     {
       "werkzeug": "`orca_ticket.py`, `praxis_freigabe()`",
-      "haelt_an_bei": "ungelandeten Zweigen, unsauberen Ordnern oder nicht als leer belegter Code-Seite; Landungsbelege direkt gegen origin/main, unabhängig von der nur gemeldeten Praxis-Marke; Hans' Wort bzw. abschluss und arbeitende Sitzungen bleiben hart; Praxis-Ausfall: Schließen mit Vermerk, kein Räumen; ende --verworfen hält bei Ausfall ganz an",
+      "haelt_an_bei": "ungelandeten Zweigen, unsauberen Ordnern oder nicht als leer belegter Code-Seite; ohne brauchbare Praxis-Marke Landungsbelege direkt gegen origin/main, mit gültiger grüner Marke deren Merge-Abdeckung; Marken-Mängel werden nur gemeldet; Hans' Wort bzw. abschluss und arbeitende Sitzungen bleiben hart; Praxis-Ausfall: Schließen mit Vermerk, kein Räumen; ende --verworfen hält bei Ausfall ganz an",
       "dateien": [
         "scripts/orca_ticket.py"
       ],

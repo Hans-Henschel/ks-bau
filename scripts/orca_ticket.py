@@ -5891,7 +5891,7 @@ def _letzter_landestand(kommentare, nr):
 
 
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
-               *, code_prs, papier_prs, papier_grund, teile, nie_ordnerlos=False):
+               *, code_prs, papier_prs, papier_grund, teile, kommentare_vollstaendig, nie_ordnerlos=False):
     """Code-Leerbeleg, wenn LEER moeglich ist; Quellen je einmal, Zweige einzeln.
 
     Der Aufrufer prueft Papier-Marke und Papier-Seite an ihrer einzigen Stelle.
@@ -5943,17 +5943,20 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
                 return None
             teile.fund(teile.lesen("Code-origin-Zweig", remote_pruefen))
     teile.seiten["Code"] = frisch
-    # Vor E1 wurde LEER nur mit gelesener Marke betreten. Fehlt bei
-    # unlesbaren Kommentaren dieser Anlass, ist der neue Status kein Fund-
-    # Beleg; der Kommentar-Ausfall bleibt bestehen (auch im gemeinsamen Klon).
-    if code.ticket_ordner and not nie_ordnerlos and (marke is not None or landung is not fehlt):
+    # Am eigenen Ordner bleibt der alte Lese-Anlass (Marke) hart. Ohne
+    # Marke ersetzt der Status nur bei vollstaendigen Kommentaren einen
+    # Marken-Halt. Fremder Klon-Status belegt bei unbekannter Landung nichts,
+    # auch wenn eine einzelne Marke noch gelesen werden konnte.
+    if (code.ticket_ordner and not nie_ordnerlos
+            and (not ordnerlos or landung is not fehlt)
+            and (marke is not None or kommentare_vollstaendig)):
         status = teile.lesen("Code-Status", lambda: naht.git(
             "status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip())
         if status is not fehlt and status:
             teile.fund(f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}")
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
-        if not teile.funde and not teile.fehler and (teile.hinweise or ordnerlos):
+        if not teile.funde and not teile.fehler and (teile.hinweise or nie_ordnerlos):
             teile.tor_entfallen = True
             return True, "Praxis-Tor entfaellt: auf keiner Seite etwas gelandet oder begonnen"
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
@@ -6559,9 +6562,9 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         relevante_marken = [neueste] if neueste is not None else []
     if code is not None and code_prs is fehlt and not relevante_marken and neueste is not None:
         relevante_marken = [neueste]
-    # Der alte Status-/Altersvergleich wertete immer die insgesamt neueste
-    # Marke, auch ohne Landung ihrer Art. Ihr alter Halt bleibt als Hinweis
-    # mit Pflichtliste erhalten; daraus folgt keine neue Git-Stand-Lesung.
+    # Status und Alter der insgesamt neuesten Marke gegen die letzte Landung
+    # aller Seiten pruefen. Der fruehere Marken-Halt bleibt als Hinweis mit
+    # Pflichtliste erhalten; daraus folgt keine neue Git-Stand-Lesung.
     if neueste is not None:
         teile.hinweis(marke_tor(neueste, alle_seiten=True), ersetzt_halt=True)
     for eintrag in relevante_marken:
@@ -6596,7 +6599,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         leer = _leer_fall(naht, nr, code, kommentare, landung, m[2] if m else None, handgriff,
                           lesend, m[0] if m else None, code_prs=code_prs, papier_prs=papier_prs,
                           papier_grund=marke_tor(m, alle_seiten=True) if m else None, teile=teile,
-                          nie_ordnerlos=nie and ohne_ordner and ohne_zweig)
+                          kommentare_vollstaendig=vollstaendig, nie_ordnerlos=nie and ohne_ordner and ohne_zweig)
     if code is not None:
         _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
@@ -6667,7 +6670,14 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
         beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
             naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
         if beleg == 128:
-            teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}", ersetzt_halt=True)
+            # Die Vorfahrenfrage kann allein am Merge-Objekt scheitern.
+            # Nur der eigene Objektbeleg rechtfertigt den Marken-Hinweis;
+            # diese Zusatzlesung bleibt bei Ausfall weich (G3).
+            objekt = teile.hinweis_lesen("Code-Marken-Objekt", lambda: naht.git(
+                "cat-file", "-e", f"{marke['commit']}^{{commit}}", erlaubt=(0, 1, 128),
+                **git_kw).returncode, handgriff)
+            if objekt in (1, 128):
+                teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}", ersetzt_halt=True)
         elif beleg == 1:
             teile.hinweis(f"Praxis-Lauf: Marke aelter als Merge oder anderer Verlauf "
                           f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}", ersetzt_halt=True)

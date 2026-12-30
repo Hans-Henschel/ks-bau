@@ -329,4 +329,18 @@ Sammel-Kommentar, nicht auf stdout. Der Fern-Vertrag `KS_ENDE_RESULT` bleibt
 eine JSON-kodierte Ergebniszeile; Hinweise ausserhalb der Zeile sind keine
 Ergebnisdaten. Keine neue Zeitgrenze, Abhaengigkeit oder gh-Abfrage.
 
+**Nachbesserung Pruefrunde 9 (#5826 E1):** Halb geraeumte Ordner
+(`REST_URTEIL`/`VERKNUEPFUNG_URTEIL`) sind keine Ausnahme #4324:
+Auch bei nie begonnenem Ticket bleibt die fehlende Marke als Hinweis vor
+jedem Raeumversuch sichtbar; mit gueltiger gruener Marke bleibt der alte
+Meldungstext erhalten. Bei unlesbarer Landungslage wird der Status des
+geteilten Klons auch mit gelesener Marke nicht zum Fund. Am eigenen
+Ticket-Ordner bleibt der alte Status-Anlass hart; ohne Marke und bei
+unvollstaendigen Kommentaren erzeugt diese neue Lesung keinen Status-Fund.
+Ein Exit 128 beim Merge-/Marken-Vergleich meldet den Marken-Commit nur
+dann als unbekannt, wenn dessen eigenes Commit-Objekt fehlt. Ein fehlender
+Merge-Commit bleibt allein ein harter Merge-Fund; ein Ausfall der nur fuer
+diesen Marken-Hinweis ergaenzten Objekt-Lesung bleibt Hinweis (G3).
+Keine neue gh-Abfrage, Zeitgrenze oder Abhaengigkeit.
+
 Zusatz am 2026-12-30 (#5826 E1, W13-D4), Grund: Hans' Ja zu g trennt Marken-Hinweise von harten Landungs- und Räum-Belegen. Alter Wortlaut: „Ein offenes Ticket schließt `ende` mit grüner Praxis-Marke; lesbare Funde halten weiter an“ · „eine neueste rote Marke hält weiter an“ · „fehlt die Marke lesbar, ist sie rot, nicht prüfbar oder zu alt, bricht `ende` ab“ · „Frei gibt es nur bei grüner Code-Marke“ · „lesbar belegte ungelandete Arbeit oder eine alte/rote/fehlende Marke ist Fund und hält das Schließen an“ · „Die Marke gibt das Schließen nie frei“ · „Beim normalen `ende` erlaubt nur Ausfall das Schließen“ · „ohne Marke und bei allein wegen ausgefallener Antrags-Frage ungeklärter Ausnahme hält das Schließen weiter an“. Der Praxis-Lauf nach der Landung bleibt unverändert; ein Fehler wird weiter zur Befund-Akte.
