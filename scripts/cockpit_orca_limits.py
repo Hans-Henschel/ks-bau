@@ -28,6 +28,7 @@ QUELLTEILE = 4  # Orca-Vertrag 23.12.: local|Anbieter|Konto|Fenster.
 PUNKT_FELDER = 3  # Derselbe Vertrag: Sekunden, Prozent, Reset-Sekunden.
 MILLISEKUNDEN = 1000  # Orca account list: Millisekunden statt Verlaufs-Sekunden.
 EIN_TAG = timedelta(days=1)  # W13 Kennzahl 2: Stand/letzte Messung ueber einen Tag alt.
+KURZES_FENSTER = timedelta(hours=5)  # Orca session/gemini-5h: windowMinutes=300 (30.12.2026).
 WOCHEN_FENSTER = timedelta(days=7)  # Orca weekly: windowMinutes=10080.
 MONATS_FENSTER = timedelta(days=30)  # Orca monthly: windowMinutes=43200.
 ZONE = ZoneInfo('Europe/Berlin')  # W13: Ortszeit mit Zone.
@@ -37,6 +38,10 @@ ANDERE = (('codex', 'weekly', 'codex', 'weekly', 'ChatGPT/Codex', 'Woche'),
           ('opencode-go', 'weekly', 'opencodeGo', 'weekly', 'opencode-go', 'Woche'),
           ('opencode-go', 'monthly', 'opencodeGo', 'monthly', 'opencode-go', 'Monat'),
           ('antigravity', 'gemini-weekly', 'antigravity', 'gemini-weekly', 'Agy (Gemini)', 'Woche'))
+
+KURZE = (('codex', 'session', 'codex', 'session', 'ChatGPT/Codex', '5 Stunden'),
+         ('opencode-go', 'session', 'opencodeGo', 'session', 'opencode-go', '5 Stunden'),
+         ('antigravity', 'gemini-5h', 'antigravity', 'gemini-5h', 'Agy (Gemini)', '5 Stunden'))
 
 
 class FormatFehler(ValueError):
@@ -111,7 +116,8 @@ def _konto(ident):
     return KONTO_PRAEFIXE.get(ident[:KONTO_PRAEFIX_LAENGE], 'Konto ' + ident[:KONTO_KURZ_LAENGE])
 
 
-def _verlauf(roh):
+def _verlauf(roh, *, kurze=False):
+    """Kurze Reihen nur fuer lesen; lauf_kosten behaelt seinen Trace-Vertrag."""
     roh = _objekt(roh)
     if type(roh.get('version')) is not int or roh['version'] != FORMAT_VERSION:
         raise FormatFehler('Version unbekannt')
@@ -126,7 +132,7 @@ def _verlauf(roh):
         if welt == 'local' and all((provider, ident, fenster)):
             form_passt = True
         benoetigt = (provider == 'claude' and fenster == 'weekly') or any(
-            (provider, fenster) == (p, f) for p, f, *_ in ANDERE)
+            (provider, fenster) == (p, f) for p, f, *_ in (ANDERE + KURZE if kurze else ANDERE))
         if welt != 'local' or not benoetigt:
             continue
         row = _objekt(row)
@@ -157,7 +163,7 @@ def _stand(roh, feld):
         raise FormatFehler('Fehlerfeld ungueltig')
     abgelaufen = isinstance(error, str) and 'sign in again' in error.lower()
     wert = roh.get(feld)
-    if feld == 'gemini-weekly':
+    if feld in ('gemini-weekly', 'gemini-5h'):
         buckets = [] if roh.get('buckets') is None else roh['buckets']
         if not isinstance(buckets, list):
             raise FormatFehler('Buckets ungueltig')
@@ -244,7 +250,8 @@ def _antwort(roh):
         neu = _stand(row.get('rateLimits'), 'weekly')
         konten[name] = _zusammenfuehren(konten.get(name), neu)
     andere = [_stand(rates.get(cmd), feld) for _, _, cmd, feld, _, _ in ANDERE]
-    return konten, andere, bekannte_ids, nicht_zugeordnet, unbekanntes_messkonto
+    kurze = [_stand(rates.get(cmd), feld) for _, _, cmd, feld, _, _ in KURZE]
+    return konten, andere, bekannte_ids, nicht_zugeordnet, unbekanntes_messkonto, kurze
 
 
 def _zeile(punkte, aktuell, jetzt, fenster=WOCHEN_FENSTER):
@@ -418,17 +425,18 @@ def _detail(daten, k):
 
 def _unlesbar(quelle):
     return _kachel(dict(lesbar=False, hinweis='Quelle nicht lesbar: ' + quelle,
-                konten=[], anbieter=[], tatsache=None, nicht_zugeordnet=None, entfernte_konten=None))
+                konten=[], anbieter=[], kurze_fenster=[], tatsache=None,
+                nicht_zugeordnet=None, entfernte_konten=None))
 
 
 def lesen(*, jetzt=None):
     try:
-        reihen = _verlauf(json.loads(VERLAUF_PFAD.read_text(encoding='utf-8')))
+        reihen = _verlauf(json.loads(VERLAUF_PFAD.read_text(encoding='utf-8')), kurze=True)
     except (OSError, UnicodeError, json.JSONDecodeError, FormatFehler):
         return _unlesbar('Verlauf')
     try:
         text = _kommando()  # Prozessfehler nicht als Formatfehler verstecken.
-        aktuell, andere, bekannte_ids, ohne_konto, unbekanntes_messkonto = _antwort(json.loads(text))
+        aktuell, andere, bekannte_ids, ohne_konto, unbekanntes_messkonto, kurze = _antwort(json.loads(text))
     except (UnicodeError, json.JSONDecodeError, FormatFehler):
         return _unlesbar('Kommando')
     jetzt = (datetime.now(timezone.utc) if jetzt is None else jetzt).astimezone(timezone.utc)
@@ -517,6 +525,10 @@ def lesen(*, jetzt=None):
         for (provider, window, _, _, name, fenster), stand in zip(ANDERE, andere)]
     anbieter.append(dict(anbieter='Command Code', fenster='', prozent=None, stand=None,
                          reset=None, text='keine Limit-Quelle', pillen=[]))
+    kurze_fenster = [dict(anbieter=name, fenster=fenster,
+        **_zeile(reihen.get((provider, 'default', window), []), stand, jetzt, KURZES_FENSTER))
+        for (provider, window, _, _, name, fenster), stand in zip(KURZE, kurze)]
     return _kachel(dict(lesbar=True, hinweis='', konten=zeilen, anbieter=anbieter,
+                kurze_fenster=kurze_fenster,
                 tatsache=_serialisieren(tatsache), nicht_zugeordnet=nicht_zugeordnet,
                 entfernte_konten=len(entfernte_ids)), jetzt=jetzt)

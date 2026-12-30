@@ -84,6 +84,61 @@ def welt(tmp_path, monkeypatch):
     return roh, antwort, lesen, aufrufe
 
 
+# E5 notwendigkeit: muss. Schreibstellen: Leser, Bewertung, drei Testdateien,
+# SCRIPTS.md. Abhaengigkeiten: lesen -> Cockpit (Werte unveraendert) und
+# kontingent_stand -> Wahl; _verlauf -> lauf_kosten (Opt-in unveraendert).
+# Weitere Schreibstellen: leer. Keine weiteren Aufrufe, Cache oder Merker-Aenderung.
+@pytest.mark.parametrize('kommando_aktiv', [False, True])
+def test_e5_kurze_fenster_eigenes_feld(welt, kommando_aktiv):
+    import cockpit_orca_limits as limits
+    roh, antwort, lesen, aufrufe = welt
+    vorher = lesen()
+    verlauf_vorher = limits._verlauf(roh)
+    for provider, window in (('codex', 'session'), ('opencode-go', 'session'),
+                             ('antigravity', 'gemini-5h')):
+        roh['series'][f'local|{provider}|default|{window}'] = dict(
+            windowMinutes=300, points=[punkt('12-21T04:30', 100, '12-21T08:00')])
+    if kommando_aktiv:
+        rates = antwort['result']['rateLimits']
+        for provider in ('codex', 'opencodeGo', 'antigravity'):
+            rates[provider]['updatedAt'] = zeit('12-21T04:00') * 1000
+            wert = dict(usedPercent=40, windowMinutes=300,
+                        resetsAt=zeit('12-21T07:00') * 1000)
+            if provider == 'antigravity':
+                rates[provider]['buckets'].append(dict(id='gemini-5h', **wert))
+            else:
+                rates[provider]['session'] = wert
+        # Kommandostand juenger als Verlauf: prueft session und Agy-Bucket real.
+        for row in list(roh['series'].values())[-3:]:
+            row['points'][0][0] = zeit('12-21T03:30')
+    aus = lesen()
+    assert aus['lesbar']
+    assert [z['anbieter'] for z in aus['kurze_fenster']] == [
+        'ChatGPT/Codex', 'opencode-go', 'Agy (Gemini)']
+    assert all(z['fenster'] == '5 Stunden' for z in aus['kurze_fenster'])
+    assert [z['prozent'] for z in aus['kurze_fenster']] == [40 if kommando_aktiv else 100] * 3
+    for feld in ('anbieter', 'konten', 'tatsache', 'kachel'):
+        assert aus[feld] == vorher[feld]
+    assert limits._verlauf(roh) == verlauf_vorher  # Trace liest keine kurzen Reihen.
+    assert len(aufrufe) == 2  # Genau ein Abruf pro lesen().
+
+
+def test_e5_kurzes_fenster_fehlt_ist_unbekannt(welt):
+    roh, antwort, lesen, _ = welt
+    antwort['result']['rateLimits']['codex']['session'] = None
+    aus = lesen()
+    assert len(aus['kurze_fenster']) == 3
+    assert all(z['prozent'] is None and z['text'] == 'unbekannt'
+               for z in aus['kurze_fenster'])
+    # Ohne Reset begrenzt das belegte windowMinutes=300 das Alter, nicht 7 Tage.
+    key = 'local|opencode-go|default|session'
+    roh['series'][key] = dict(windowMinutes=300, points=[[zeit('12-20T23:00'), 100, None]])
+    assert lesen()['kurze_fenster'][1]['prozent'] is None
+    roh['series'][key]['points'] = [[zeit('12-21T04:00'), 100, None]]
+    assert lesen()['kurze_fenster'][1]['prozent'] == 100
+    assert lesen(fehlt=True)['kurze_fenster'] == []
+
+
 # E5a: Abhaengigkeiten vor Aenderung: _kommando/_antwort/_verlauf -> lesen
 # -> _zeile/Reset-Zuordnung/ausgeschoepft -> SCHEMATA.LIMIT_WOCHE.
 # Andere Konsumenten bleiben unveraendert; weitere Schreibstellen: leer.

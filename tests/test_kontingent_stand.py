@@ -21,7 +21,71 @@ def zeile(prozent=100, alter=23, reset=48, anbieter="ChatGPT/Codex", fenster="Wo
 
 
 def stand(*zeilen):
-    return dict(lesbar=True, hinweis="", konten=[], anbieter=list(zeilen))
+    return dict(lesbar=True, hinweis="", konten=[], anbieter=list(zeilen), kurze_fenster=[])
+
+
+@pytest.mark.parametrize('konto,anbieter,model', [
+    ('openai', 'ChatGPT/Codex', 'openai/test'),
+    ('opencode-go', 'opencode-go', 'opencode-go/test'),
+    ('agy', 'Agy (Gemini)', 'agy/gemini-test')])
+@pytest.mark.parametrize('lang_voll', [False, True])
+@pytest.mark.parametrize('kurzer_reset', [3, 72])
+def test_e5_volles_kurzes_fenster_macht_leer(konto, anbieter, model, lang_voll, kurzer_reset):
+    lang = zeile(100 if lang_voll else 20, 1, 48, anbieter)
+    kurz = zeile(100, 1, kurzer_reset, anbieter, '5 Stunden')
+    daten = stand(lang)
+    daten['kurze_fenster'] = [kurz]
+    wert = ks.bewerte(daten, 'pi', model, konto, jetzt=JETZT)
+    assert wert['status'] == 'leer'
+    assert wert['bis'] == (lang if lang_voll and kurzer_reset < 48 else kurz)['reset']
+    assert wert['kurz'] == [kurz] and wert['fenster'] == [lang]
+    if konto == 'agy':
+        assert ks.bewerte(daten, 'agy', 'agy/claude-test', konto,
+                          jetzt=JETZT)['status'] == 'ungewiss'
+    kurz['reset'] = None
+    if not lang_voll:
+        wert = ks.bewerte(daten, 'pi', model, konto, jetzt=JETZT)
+        assert wert['status'] == 'ungewiss' and wert['hinten']
+        kurz.update(stand=(JETZT - timedelta(hours=25)).isoformat(),
+                    reset=(JETZT + timedelta(hours=3)).isoformat())
+        wert = ks.bewerte(daten, 'pi', model, konto, jetzt=JETZT)
+        assert wert['status'] == 'ungewiss' and wert['hinten']
+
+
+@pytest.mark.parametrize('prozent,alter,reset', [
+    (None, 1, 3), (100, 1, 0), (20, 1, None), (20, 25, 3), (20, 1, 3)])
+@pytest.mark.parametrize('lang_prozent', [20, None, 100])
+def test_e5_unbekanntes_kurzes_fenster_aendert_status_nicht(
+        monkeypatch, capsys, prozent, alter, reset, lang_prozent):
+    daten = stand(zeile(lang_prozent, 1))
+    vorher = ks.bewerte(daten, 'pi', 'openai/test', 'openai', jetzt=JETZT)
+    kurz = zeile(prozent, alter, reset, fenster='5 Stunden')
+    daten['kurze_fenster'] = [kurz]
+    wert = ks.bewerte(daten, 'pi', 'openai/test', 'openai', jetzt=JETZT)
+    for feld in ('status', 'hinten', 'bis'):
+        assert wert[feld] == vorher[feld]
+    assert wert['kurz'] == [kurz]
+    monkeypatch.setattr(ks, 'lesen', lambda **kw: daten)
+    assert ks.lies(jetzt=JETZT) == daten
+    kandidaten = [dict(cli='pi', model='openai/test'), dict(cli='claude', model='sonnet')]
+    assert ks.main(['--json'], jetzt=JETZT, kandidaten=kandidaten) == 0
+    bericht = json.loads(capsys.readouterr().out)
+    assert 'hinweis' not in bericht  # Kein pauschaler Vermerk mehr.
+    assert bericht['konten'][0]['kurz'] == [kurz]
+    assert bericht['konten'][0]['hinweis'] == (ks.FENSTER_HINWEIS if prozent is None else '')
+    assert bericht['konten'][1]['hinweis'] == ks.FENSTER_HINWEIS
+    assert ks.main([], jetzt=JETZT, kandidaten=kandidaten) == 0
+    text = capsys.readouterr().out
+    assert '5 Stunden: Prozent' in text
+    assert 'claude:anthropic: ungewiss' in text
+    assert ks.FENSTER_HINWEIS in text
+    # Pflichtfeld und gleiche Zeilenpruefung, nicht still leer weiterreichen.
+    for kaputt in (None, [{}], [dict(kurz, prozent=True)], [dict(kurz, stand='ohne-zone')]):
+        daten['kurze_fenster'] = kaputt
+        aus = ks.lies(jetzt=JETZT)
+        assert not aus['lesbar'] and aus['kurze_fenster'] == []
+    del daten['kurze_fenster']
+    assert not ks.lies(jetzt=JETZT)['lesbar']
 
 
 @pytest.fixture(autouse=True)
