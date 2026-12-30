@@ -18,7 +18,7 @@ from scripts.hooks import ruhig_marke as hook
 
 JETZT = datetime(2026, 10, 23, 12, tzinfo=timezone.utc)
 # Schlaf waehrend der Vorwarnzeit im Ruhe-Weg (#6072): alle TAKT bis kurz vor dem Aus.
-BEWACHT = pc.VORWARNUNG - 10
+BEWACHT = pc.VORWARNUNG - 20
 
 
 @pytest.fixture(autouse=True)
@@ -1255,7 +1255,7 @@ def test_ausdrueckliche_frist_bewacht_vorwarnzeit_nicht():
     assert sum(f.sleeps) == 60 + pc.MIN_WARTEZEIT
 
 
-def test_vorwarnzeit_prueft_bis_zehn_sekunden_vor_aus_mit_restzeitlimit():
+def test_vorwarnzeit_prueft_bis_zwanzig_sekunden_vor_aus_mit_restzeitlimit():
     f = Fakes()
     job_ab(f, 99)
     echt, abfragen = f.seam.prozesse, []
@@ -1268,7 +1268,7 @@ def test_vorwarnzeit_prueft_bis_zehn_sekunden_vor_aus_mit_restzeitlimit():
     f.seam.prozesse = prozesse
     f.seam.shutdown = lambda: (aus.append(f.now), f.shutdown())[1]
     assert f.run() == 0
-    assert abfragen[-1] == (10, 5)
+    assert abfragen[-1] == (20, 15)
     assert all(limit == min(pc.PROZESS_TIMEOUT, rest - 5) for rest, limit in abfragen)
     assert not hasattr(pc._rundruf_kontext, 'prozess_timeout')
 
@@ -1297,3 +1297,63 @@ def test_strg_c_in_der_vorwarnzeit_nimmt_aus_zurueck():
     assert f.run() == 0
     assert f.calls == ['fake shutdown', 'fake abbruch']
     assert any('Aus zurückgenommen' in line for line in f.lines)
+
+
+def test_vorwarnzeit_zaehlt_ab_vor_dem_shutdown_aufruf():
+    f = Fakes()
+    job_ab(f, 99)
+    echt, aufruf, abfragen = f.seam.prozesse, [], []
+    def prozesse():
+        if aufruf:
+            abfragen.append((f.now - aufruf[0]).total_seconds())
+        return echt()
+    def langsamer_shutdown():
+        aufruf.append(f.now)
+        f.now += timedelta(seconds=30)
+        return f.shutdown()
+    f.seam.prozesse, f.seam.shutdown = prozesse, langsamer_shutdown
+    assert f.run() == 0
+    assert max(abfragen) == pc.VORWARNUNG - 20
+
+
+def test_echte_vorwarnuhr_ist_monoton(monkeypatch):
+    monkeypatch.setattr(pc.time, 'monotonic', lambda: 123.0)
+    assert pc._uhr(pc.Naehte()) == 123.0
+    assert pc._uhr(Fakes().seam) == JETZT.timestamp()
+
+
+@pytest.mark.parametrize('stelle', ['shutdown', 'erste_stopp_pruefung', 'ruecknahme'])
+def test_strg_c_ab_shutdown_bis_ruecknahme_nimmt_aus_zurueck(stelle):
+    f = Fakes()
+    job_ab(f, 5 if stelle == 'ruecknahme' else 99)
+    offen = [True]
+    def einmal():
+        if offen:
+            offen.clear()
+            raise KeyboardInterrupt
+    echt_abbruch = f.seam.shutdown_abbrechen
+    if stelle == 'shutdown':
+        f.seam.shutdown = lambda: (f.shutdown(), einmal())[0]
+    elif stelle == 'erste_stopp_pruefung':
+        f.seam.stopp_da = lambda: einmal() if f.calls else None
+    else:
+        f.seam.shutdown_abbrechen = lambda: (einmal(), echt_abbruch())[1]
+    assert f.run() == 0
+    assert f.calls == ['fake shutdown', 'fake abbruch']
+
+
+@pytest.mark.parametrize('anlass', ['job', 'stopp', 'strg_c'])
+def test_ruecknahme_kommt_vor_jeder_ausgabe(anlass):
+    f = Fakes()
+    job_ab(f, 5 if anlass == 'job' else 99)
+    f.seam.ausgabe = lambda text: f.calls.append('ausgabe')
+    if anlass == 'stopp':
+        f.seam.stopp_da = lambda: f.now + timedelta(seconds=1) if 'fake shutdown' in f.calls else None
+    if anlass == 'strg_c':
+        def schlafen(sekunden):
+            if 'fake shutdown' in f.calls:
+                raise KeyboardInterrupt
+            f.sleep(sekunden)
+        f.seam.schlafen = schlafen
+    assert f.run() == 0
+    assert f.calls[f.calls.index('fake shutdown') + 1] == 'fake abbruch'
