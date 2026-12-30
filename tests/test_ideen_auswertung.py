@@ -129,13 +129,33 @@ def test_gueltige_antwort_wird_abgelegt(welt):
     assert prompt.index("setze den Stand") < prompt.index(f"<<<ENDE {marke}>>>")
 
 
+def test_zu_lange_felder_werden_gekuerzt(aw):
+    themen, bilder = ["T" * 601, "Sonstiges"], ["a.jpg"]
+    lang = "Wort " * 200
+    namen = ["n" * 601, *(f"Name {nr}" for nr in range(31))]
+    felder = aw.pruefe_antwort(antwort(
+        titel=lang, kern=lang, haken="x" * 601, fuer_dich="y" * 600, unsicher=lang,
+        namen=namen, thema=themen[0], bild="a.jpg"), themen, bilder)
+    assert isinstance(felder, dict), felder
+    assert felder["titel"] == "Wort " * 13 + "Wort…"  # 70 Zeichen samt Zeichen "…"
+    assert felder["kern"] == felder["unsicher"] == "Wort " * 119 + "Wort…"  # genau 600
+    assert felder["haken"] == "x" * 599 + "…"  # kein Wortende: hart gekuerzt
+    assert felder["fuer_dich"] == "y" * 600
+    assert felder["namen"] == [f"Name {nr}" for nr in range(30)]
+    assert (felder["thema"], felder["vorschlag"], felder["bild"]) == (themen[0], "merken", "a.jpg")
+    for falsch in ({"thema": themen[0] + " mehr"}, {"vorschlag": "merken " + lang},
+                   {"bild": "a.jpg " + lang}, {"namen": [1]}):
+        werte = {"bild": "a.jpg", **falsch}
+        assert isinstance(aw.pruefe_antwort(antwort(**werte), themen, bilder), str), falsch
+    assert '"titel": hoechstens 60 Zeichen' in aw.baue_prompt("", "", themen, [])
+
+
+# Ueberlaenge (Titel 71, Text 601, 31 Namen) steht hier nicht mehr: seit der Nachbesserung W3b wird
+# gekuerzt statt abgelehnt, das prueft test_zu_lange_felder_werden_gekuerzt.
 @pytest.mark.parametrize("roh", [
     antwort(konto="fremd"),  # zusaetzliches Feld
     json.dumps({"titel": "nur"}),  # fehlende Felder
-    antwort(titel="x" * 71),
-    antwort(kern="x" * 601),
     antwort(titel=""),
-    antwort(namen=["n"] * 31),
     antwort(namen="Werkzeug"),
     antwort(thema="Erfunden"),
     antwort(vorschlag="vielleicht"),

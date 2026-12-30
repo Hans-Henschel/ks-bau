@@ -27,8 +27,9 @@ ERGEBNIS = "auswertung.json"
 VORSCHLAEGE = ("ausprobieren", "merken", "weg")
 TEXTFELDER = ("titel", "kern", "haken", "fuer_dich", "thema", "vorschlag", "bild", "unsicher")
 FELDER = frozenset((*TEXTFELDER, "namen"))
-# Werte aus dem Bauplan W3b, ⚠ BAUCH (70 aus dem Entwurf). Laengere Antwort: unbrauchbar.
+# Werte aus dem Bauplan W3b, ⚠ BAUCH (70 aus dem Entwurf). Laengeres wird gekuerzt, nicht verworfen.
 TITEL_MAX = 70
+TITEL_BITTE = 60  # im Prompt verlangt, Reserve bis TITEL_MAX
 TEXT_MAX = 600
 NAMEN_MAX = 30
 BILDER_MAX = 20  # darueber gleichmaessig gewaehlt, `unsicher` nennt es
@@ -39,6 +40,14 @@ ANMELDUNG = re.compile(
     r"auth_failed|token has expired|not logged in|please (?:log|sign) in|"
     r"authentication (?:failed|error)|unauthori[sz]ed|\b401\b", re.IGNORECASE)
 HARTES_LIMIT = "rate_limit_event status=rejected (hartes Limit erreicht)"
+
+
+def kuerze(text: str, grenze: int) -> str:
+    """Am letzten Wortende, mit "…" hoechstens `grenze` Zeichen."""
+    if len(text) <= grenze:
+        return text
+    wortende = re.match(r"(.*\S)\s", text[:grenze], re.DOTALL)
+    return (wortende[1] if wortende else text[:grenze - 1]) + "…"
 
 
 def pruefe_antwort(roh: str, themen: list, bilder: list):
@@ -52,21 +61,23 @@ def pruefe_antwort(roh: str, themen: list, bilder: list):
     if not isinstance(felder, dict) or set(felder) != FELDER:
         return "Feldnamen weichen ab"
     for name in TEXTFELDER:
-        grenze = TITEL_MAX if name == "titel" else TEXT_MAX
-        if not isinstance(felder[name], str) or len(felder[name]) > grenze:
-            return f"Feld {name}: kein Text oder laenger als {grenze}"
+        if not isinstance(felder[name], str):
+            return f"Feld {name}: kein Text"
     if not felder["titel"].strip() or not felder["kern"].strip():
         return "titel oder kern ist leer"
     namen = felder["namen"]
-    if (not isinstance(namen, list) or len(namen) > NAMEN_MAX
-            or not all(isinstance(n, str) and len(n) <= TEXT_MAX for n in namen)):
-        return f"namen: keine Liste aus hoechstens {NAMEN_MAX} Texten"
+    if not isinstance(namen, list) or not all(isinstance(n, str) for n in namen):
+        return "namen: keine Liste aus Texten"
     if felder["thema"] not in themen:
         return "thema nicht aus der Liste"
     if felder["vorschlag"] not in VORSCHLAEGE:
         return "vorschlag nicht aus der Liste"
     if felder["bild"] not in (bilder or [""]):
         return "bild wurde nicht mitgeschickt"
+    # thema, vorschlag und bild stammen aus festen Listen und werden nie gekuerzt
+    for name in ("titel", "kern", "haken", "fuer_dich", "unsicher"):
+        felder[name] = kuerze(felder[name], TITEL_MAX if name == "titel" else TEXT_MAX)
+    felder["namen"] = [n for n in namen if len(n) <= TEXT_MAX][:NAMEN_MAX]
     return felder
 
 
@@ -124,7 +135,7 @@ def baue_prompt(inhalt: str, wofuer: str, themen: list, namen: list) -> str:
 Wofuer die Auswertung gebraucht wird: {wofuer}
 
 Antworte mit genau einem JSON-Objekt, ohne Text davor oder danach, mit genau diesen Feldern:
-- "titel": hoechstens {TITEL_MAX} Zeichen
+- "titel": hoechstens {TITEL_BITTE} Zeichen
 - "kern": worum es geht
 - "haken": was daran fraglich oder einschraenkend ist
 - "fuer_dich": was es fuer den genannten Zweck bedeutet
