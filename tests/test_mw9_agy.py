@@ -8,10 +8,11 @@ Synthetic cases below derive from native streams, not native failure captures.
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import cli_adapter
-from test_mw9_e1_e3 import lauf as _shared_lauf
+from test_mw9_e1_e3 import lauf as _shared_lauf, _prozessgrenze
 
 FIX = Path(__file__).parent / "fixtures" / "mw9_e1"
 pytestmark = pytest.mark.schwer(
@@ -228,6 +229,76 @@ def test_urteil_bleibt_wie_bisher(lauf, art):
         assert meta["strukturierter_fehler_art"] == "provider"
         assert "Individual quota reached" in meta["strukturierter_fehler_text"]
     assert meta.get("ende") == {"programm": "agy", "grund": reason}
+
+
+@pytest.mark.parametrize("art", ("warten", "zeitgrenze_beenden"))
+def test_lesefehler_nach_start_bleibt_fehler(lauf, monkeypatch, art):
+    # Nearest: test_lesefehler_behaelt_grund_und_stderr excludes agy;
+    # this drives agy's facts exception and the actual timeout kill branch.
+    rows = _rows()
+    error = OSError("fixture: agy process I/O failed after receipts")
+    _prozessgrenze(monkeypatch, rows,
+                   fehler=error if art == "warten" else None,
+                   stderr=b"agy detail already read\n")
+    kills = []
+    if art == "zeitgrenze_beenden":
+        start = cli_adapter.lastsicht.starte
+
+        def starte(*args, **kwargs):
+            proc = start(*args, **kwargs)
+            poll = proc.poll
+
+            def noch_am_laufen():
+                poll()  # Wait for both readers' EOF, never sleep to synchronize.
+                return None
+
+            proc.poll = noch_am_laufen
+            return proc
+
+        def kill(proc):
+            kills.append(proc)
+            raise error
+
+        monkeypatch.setattr(cli_adapter.lastsicht, "starte", starte)
+        monkeypatch.setattr(cli_adapter, "_kill_tree", kill)
+        # Fixture timeout=10s, virtual elapsed=11s: reach the real timeout
+        # branch immediately. Only adapter's clock changes, not Puls/threads.
+        ticks = iter((0, 11))
+        monkeypatch.setattr(cli_adapter, "time", SimpleNamespace(
+            time=cli_adapter.time.time, monotonic=lambda: next(ticks)))
+    code, env, err = lauf("agy", rows)
+    assert code == 1, err
+    meta = env["meta"]
+    assert meta["run_status"] == "run_error"
+    assert meta["abbruch_grund"] == "agy_strom_io_fehler"
+    assert meta["returncode"] is None
+    assert env["raw_output"] == "fertig\n"
+    assert "agy detail already read" in meta["stderr_tail"]
+    _assert_facts(meta, rows)
+    assert len(kills) == (1 if art == "zeitgrenze_beenden" else 0)
+
+
+@pytest.mark.parametrize("zeile,art,typ,subtyp", (
+    ([], "kein_objekt", "-", "-"),
+    ("valid scalar", "kein_objekt", "-", "-"),
+    ({"type": "native-unknown", "subtype": "diagnostic"},
+     "type_unbekannt", "native-unknown", "diagnostic"),
+))
+def test_diagnose_beleg_nennt_echte_art(lauf, monkeypatch, zeile, art, typ, subtyp):
+    # Nearest: test_urteil_bleibt_wie_bisher checks verdicts, not the first
+    # unknown line's decoded shape/type/subtype in the cmd_run envelope.
+    rows = _rows()
+    rows.insert(-1, zeile)
+    _prozessgrenze(monkeypatch, rows)
+    code, env, err = lauf("agy", rows)
+    assert code == 1 and env["meta"]["run_status"] == "run_error", err
+    assert env["meta"]["abbruch_grund"] == "agy_unbekanntes_ereignis"
+    roh = json.dumps(zeile, ensure_ascii=False)
+    assert env["meta"]["abbruch_beleg"] == (
+        f"unauswertbare Zeile: art={art} type={typ} subtype={subtyp} "
+        f"bytes={len(roh.encode('utf-8'))} anfang={roh}")
+    assert env["raw_output"] == "fertig\n"
+    _assert_facts(env["meta"], _rows())
 
 
 def test_jede_zeile_nur_einmal_dekodiert(monkeypatch):

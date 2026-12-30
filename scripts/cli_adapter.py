@@ -3506,11 +3506,16 @@ def _agy_ereignis_aus_zeile(zeile, stream=adapter_puls.STREAM_STDOUT, fakten=Non
     except (ValueError, TypeError):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
+    if fakten is not None:
+        fakten.fall_art = "kein_objekt"
     if not isinstance(obj, dict):
         return LE(kind=adapter_puls.KIND_UNKNOWN, source=adapter_puls.SOURCE_UNKNOWN,
                   stream=stream, text=roh)
     if fakten is not None:
         _agy_fakten(obj, fakten)
+        # Diagnostic evidence keeps the same top-level fields as before facts.
+        fakten.typ = obj.get("type")
+        fakten.subtyp = obj.get("subtype")
     ereignis = obj.get("event")
     if ereignis == "init":
         nutz = obj.get("init")
@@ -6548,10 +6553,10 @@ def cmd_run(args):
         and returncode == 0)
     if ueberlang_geduldet and not ueberlang_geduldet_sauber:
         unauswertbar = True
-    if fakten is not None and fakten.gestartet and args.cli != "agy":
+    if fakten is not None and fakten.gestartet:
         if aufruf_fehler:
             fakten_fehler = args.cli + "_strom_io_fehler"
-        elif not unauswertbar:
+        elif not unauswertbar and args.cli != "agy":
             fakten_fehler = fakten.fehlergrund(returncode, stdout)
     # K3: „geduldet" nur sagen, wenn wirklich geduldet wurde (Bedingung 2 und 3
     # erfuellt) — sonst endet der Lauf run_error und die Zeile waere falsch.
