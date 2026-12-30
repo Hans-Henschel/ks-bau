@@ -299,6 +299,23 @@ def lies_stand(ordner: Path) -> tuple:
     return werte, ""
 
 
+def lies_themen(lokal: Path) -> tuple:
+    """(Themen, "") oder (["Sonstiges"], Meldung); profil.json pflegt der Mensch, sie wird nur gelesen."""
+    try:
+        try:
+            profil = json.loads((lokal / "profil.json").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            pass  # dann gilt die Vorgabe des Auswerters
+        else:
+            themen = profil.get("themen") if isinstance(profil, dict) else None
+            if not (isinstance(themen, list) and all(isinstance(t, str) for t in themen)):
+                raise ValueError("Aufbau unbekannt")
+        return aw.lies_profil(lokal)[1], ""
+    except (OSError, ValueError, KeyError):
+        return ["Sonstiges"], ("Die Datei profil.json mit Deinen Themen ist nicht lesbar. Sie bleibt unverändert. "
+                               "Bis sie repariert ist, lässt sich als neues Thema nur „Sonstiges“ wählen.")
+
+
 def lies_auswertung(ordner: Path) -> tuple:
     """(Felder oder None, Meldung)."""
     try:
@@ -484,7 +501,7 @@ def urlsplit_sicher(link: str) -> str:
 def baue_seite(einst: dict, sperre) -> str:
     lokal = ie.lokal_pfad(einst)
     eingang = Path(einst.get("drive", "")) / "Ideen-Eingang"
-    themen = aw.lies_profil(lokal)[1]
+    themen, profil_meldung = lies_themen(lokal)
     # nur lesen: aw.lies_zustand benennt eine kaputte Datei um, das bleibt Sache des Auswerters
     try:
         gruende = json.loads((lokal / "auswertung_zustand.json").read_text(encoding="utf-8"))
@@ -494,6 +511,8 @@ def baue_seite(einst: dict, sperre) -> str:
         beitraege, meldungen = lies_beitraege(eingang, sperre, gruende)
     else:
         beitraege, meldungen = [], ["Der Drive-Ordner ist nicht erreichbar. Läuft Google Drive?"]
+    if profil_meldung:
+        meldungen = [profil_meldung, *meldungen]
     paare = aehnliche(beitraege, einst["aehnlich_hoechstens"])
     karten = "".join(karte(nr, b, themen, paare[nr], beitraege) for nr, b in enumerate(beitraege))
     genutzt = {(b["stand"] or {}).get("thema") or (b["felder"] or {}).get("thema", "") for b in beitraege}
@@ -538,7 +557,7 @@ def speichere_wahl(einst: dict, sperre, roh: bytes) -> tuple:
     if not (isinstance(daten, dict) and set(daten) == {"ordner", "feld", "wert"}
             and all(isinstance(w, str) for w in daten.values())):
         return 400, "Anfrage nicht lesbar."
-    werte = {"stand": STAENDE, "thema": aw.lies_profil(ie.lokal_pfad(einst))[1]}.get(daten["feld"])
+    werte = {"stand": STAENDE, "thema": lies_themen(ie.lokal_pfad(einst))[0]}.get(daten["feld"])
     if werte is None or daten["wert"] not in werte:
         return 400, "Dieser Wert steht nicht in der Liste."
     with sperre:

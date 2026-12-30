@@ -386,6 +386,26 @@ def test_kaputte_stand_datei_und_konfliktkopie(welt):
         assert {p.name: p.read_bytes() for p in ordner.glob("stand*")} == vorher
 
 
+def test_kaputtes_profil_legt_seite_nicht_lahm(welt):
+    welt.beitrag("a1", felder={"thema": "Spiele"})
+    ordner = welt.beitrag("a2", felder={"thema": "Musik"})
+    profil = welt.lokal / "profil.json"
+    welt.starte()
+    assert "profil.json" not in welt.seite()
+    for kaputt in ('{"wofuer": "Probe", "themen": ["Spiele",]}', '{"wofuer": "Probe"}', '{"themen": []}',
+                   '{"wofuer": "Probe", "themen": "Spiele"}', '{"wofuer": "Probe", "themen": 5}',
+                   '{"wofuer": "Probe", "themen": [1]}', '["Spiele"]'):
+        profil.write_text(kaputt, encoding="utf-8")
+        seite = welt.seite()
+        assert 'data-ordner="a1"' in seite and 'data-ordner="a2"' in seite, kaputt
+        assert "Die Datei profil.json mit Deinen Themen ist nicht lesbar" in seite, kaputt
+        assert re.findall(r'data-wahl="thema" value="([^"]*)"', seite) == ["", "Sonstiges", "Musik", "Spiele"]
+        assert welt.speichere("a2", "stand", "merken")[0] == 200, kaputt
+        assert gewaehlt(welt.karte("a2"), "stand") == "merken", kaputt
+        assert profil.read_text(encoding="utf-8") == kaputt
+    assert json.loads((ordner / "stand.json").read_text(encoding="utf-8"))["stand"] == "merken"
+
+
 def test_meldungen_ohne_konsole(welt, monkeypatch):
     welt.beitrag("a1", felder={})
     welt.starte()

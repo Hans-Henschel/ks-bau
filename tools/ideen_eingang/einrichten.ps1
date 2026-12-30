@@ -89,9 +89,35 @@ Write-Output "Aufgabe '$aufgabeAuswertung' eingetragen."
 $anmeldung = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $aktion = New-ScheduledTaskAction -Execute $systemw -Argument "`"$ansicht`"" -WorkingDirectory $lokal
 # Eine laufende Seite behielte den alten Code: nur diese eigene Aufgabe beenden und neu starten.
+# Hoechstens 20 s je Warten (Ende der alten Seite, Antwort der neuen). Folge bei Ablauf: Abbruch mit
+# Meldung; ein neuer Start liefe sonst ins Leere (IgnoreNew, belegter Port).
+$warteSekunden = 20
 if (Get-ScheduledTask -TaskName $aufgabeAnsicht -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $aufgabeAnsicht
+    $bis = (Get-Date).AddSeconds($warteSekunden)
+    while ((Get-ScheduledTask -TaskName $aufgabeAnsicht).State -eq 'Running') {
+        if ((Get-Date) -ge $bis) {
+            throw "Aufgabe '$aufgabeAnsicht' laeuft nach $warteSekunden s noch. Die Seite wurde nicht neu eingetragen; bitte erneut einrichten."
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 Register-ScheduledTask -TaskName $aufgabeAnsicht -Action $aktion -Trigger @($anmeldung, $takt) -Principal $wer -Settings $wie -Force | Out-Null
 Start-ScheduledTask -TaskName $aufgabeAnsicht
-Write-Output "Aufgabe '$aufgabeAnsicht' eingetragen und gestartet."
+
+$adresse = 'http://127.0.0.1:47931/'
+$bis = (Get-Date).AddSeconds($warteSekunden)
+$antwortet = $false
+while (-not $antwortet -and (Get-Date) -lt $bis) {
+    $rest = [Math]::Max(1, [int]($bis - (Get-Date)).TotalSeconds)
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $adresse -TimeoutSec $rest | Out-Null
+        $antwortet = $true
+    } catch {
+        Start-Sleep -Milliseconds 500
+    }
+}
+if (-not $antwortet) {
+    throw "Aufgabe '$aufgabeAnsicht' ist eingetragen, aber $adresse antwortet nach $warteSekunden s nicht. Grund steht in $lokal\ansicht.log."
+}
+Write-Output "Aufgabe '$aufgabeAnsicht' eingetragen und gestartet, die Seite antwortet: $adresse"

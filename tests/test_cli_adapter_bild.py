@@ -262,3 +262,27 @@ def test_fehler_in_der_probe_bleibt_sichtbar(tmp_path, vorher, status, text, art
         assert meta["abbruch_grund"] == grund
     else:
         assert meta["abbruch_grund"].startswith("werkzeuge_abweichung: ")
+
+
+# Probe gelingt trotz Kontingent-Ereignis; der echte Lauf endet dann ohne result.
+_PROBE_GELINGT_ECHT_BRICHT = r'''
+import json, sys
+def aus(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+sys.stdin.readline()
+aus({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []})
+aus(%(absage)r)
+aus({"type": "result", "subtype": "success", "is_error": False, "result": "OK"})
+sys.stdin.readline()
+'''
+
+
+def test_probe_fehler_gilt_nicht_nach_erfolgreicher_probe(tmp_path):
+    programm = tmp_path / "abbruch.py"
+    programm.write_text(_PROBE_GELINGT_ECHT_BRICHT % {"absage": _ABSAGE}, encoding="utf-8")
+    proc, _ = _adapter(tmp_path, ["--ohne-werkzeuge"], fake=programm)
+    meta = _huelle(proc)["meta"]
+    assert meta["run_status"] == "run_error"
+    assert meta["abbruch_grund"].startswith("werkzeuge_abweichung: "), meta
+    assert (meta["strukturierter_fehler"], meta["strukturierter_fehler_art"],
+            meta["strukturierter_fehler_text"]) == (False, "", "")

@@ -4691,6 +4691,7 @@ class _WerkzeugProbe:
                 elif obj.get("is_error") is not False:
                     self.abbrechen("Probe-result nicht erfolgreich")
                 else:
+                    self.probe_fehler = None  # Probe gelungen: erklaert keinen spaeteren Abbruch
                     self.phase = "echt"
                     self.weiter.set()
             return False
