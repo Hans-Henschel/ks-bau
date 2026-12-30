@@ -2279,6 +2279,37 @@ def _alt_aufruf(naht, befehl, nr=None, titel=None, *, verworfen=False, lesend=Fa
             "übrige Schalter wie im abgebrochenen Aufruf anhängen")
 
 
+class _AltEndeNaht:
+    """#6049: implizite Git-/PR-Aufrufe ans Papier-Repo; explizite Orte bleiben erhalten.
+
+    Lokale patch.object-Huellen und die bereits markierte innere Naht bleiben unabhaengig
+    patchbar; gebundene Methoden benutzen weiter die innere Naht samt Ende-Marke.
+    """
+    def __init__(self, naht):
+        self._naht = naht
+
+    def __getattr__(self, name):
+        return getattr(self._naht, name)
+
+    def git(self, *args, **kw):
+        from ticket_sitzung import PAPIER_PROJEKT
+        if "cwd" not in kw:
+            kw["cwd"] = Path(self._naht.grundkopie_pfad(PAPIER_PROJEKT))
+        return self._naht.git(*args, **kw)
+
+    def repo_id(self, pfad=None, *, anlegen=False):
+        from ticket_sitzung import PAPIER_PROJEKT
+        if pfad is None:
+            pfad = Path(self._naht.grundkopie_pfad(PAPIER_PROJEKT))
+        return self._naht.repo_id(pfad, anlegen=anlegen)
+
+    def gh(self, *args, **kw):
+        from welle_merge import TICKET_REPO
+        if args[:2] == ("pr", "list") and "--repo" not in args:
+            args = (*args, "--repo", TICKET_REPO)
+        return self._naht.gh(*args, **kw)
+
+
 def weg_erkennen(naht, nr, ordner=None):
     """Weg eines bestehenden Tickets (`ticket_sitzung.weg_von`) ueber die Prozess-Naht: `"ks-bau"`, `"alt"` oder
     `None` (Ticket ohne Weg); ein unklarer Fall endet als `Abbruch` vor jeder Wirkung (W-KSBAU-6 B'7.3b (b))."""
@@ -6714,11 +6745,14 @@ def nachzug_ohne_worktree(naht, nr, wort, lesend, verworfen=False, handgriffe=No
     return ohne_ordner_beenden(naht, nr, wort, lesend, verworfen=verworfen, handgriffe=handgriffe)
 
 
-def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg, *, ausfall):
+def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg, *, ausfall,
+                               papier_alt=False, lesend=False):
     """Harte Zweig-Funde vor Schliessen, auch bei ausgefallener Praxis-Quelle.
 
     Nur an der Git-Grenze darf bei Ausfall lokal ohne Fetch verglichen werden.
     Jede verbleibende Leseluecke geht in den Vermerk; sie gibt niemals Raeumen frei.
+    #6049: `papier_alt` belegt auch fuer Alt-Tickets aus ks-bau die Papier-Zweige auf origin;
+    `lesend` (mit `ausfall=True`) vergleicht ohne Fetch und liefert jede Luecke als Text, nie als Fund.
     """
     fehler = []
 
@@ -6750,17 +6784,17 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
 
     for namen, cwd, zusatz in ((klon_zweige, {"cwd": klon}, " im ks-bau-Klon"), (zweige, {}, "")):
         if namen:
-            fetch = lesen("Zweig-fetch" + zusatz, "fetch", "origin", **cwd)
+            fetch = None if lesend else lesen("Zweig-fetch" + zusatz, "fetch", "origin", **cwd)
             if zustand == "OPEN" or zusatz:
                 for zweig in namen:
                     vergleichen(zweig, zweig + zusatz, cwd, fetch is not None)
-    if zustand == "OPEN" and weg == "ks-bau":
+    if zustand == "OPEN" and (weg == "ks-bau" or papier_alt):
         from ticket_sitzung import PAPIER_PROJEKT
         seiten = [("Papier", Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))]
-        if klon.is_dir() and not klon_alt:
+        if weg == "ks-bau" and klon.is_dir() and not klon_alt:
             seiten.append(("Code", klon))
         for seite, ordner in seiten:
-            fetch = lesen(f"{seite}-Zweig-fetch", "fetch", "origin", cwd=ordner)
+            fetch = None if lesend else lesen(f"{seite}-Zweig-fetch", "fetch", "origin", cwd=ordner)
             remote = lesen(f"{seite}-Zweige auf origin", "ls-remote", "--heads", "origin", f"ticket/{nr}-*", cwd=ordner)
             lokal_noetig = fetch is None or remote is None
 
@@ -6785,7 +6819,7 @@ def _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zu
                 return unlesbar
 
             lokal_noetig = remote_vergleichen(remote) or lokal_noetig
-            if lokal_noetig:
+            if lokal_noetig and not lesend:
                 # Lokale Remote-Refs koennen auch nach Fetch veraltet sein (kein
                 # prune). Ihr negativer Vergleich bleibt immer eine Leseluecke.
                 lokal = lesen(f"{seite}-Zweige lokal ohne fetch", "for-each-ref", "--format=%(objectname) %(refname)",
@@ -6805,8 +6839,9 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
 
     Kein Ordner wird geraten oder geloescht. Vor jeder Wirkung belegt der Aufrufer
     die vollstaendige Fernsicht; ein CLOSED-Nachzug behauptet keinen unbekannten Pfad.
+    #6049: Alt aus ks-bau ohne Papier-Worktree laeuft im belegten Papier-Repo weiter.
     """
-    # U6 F3: auch geschlossene Tickets und --verworfen vor PR-Frage und jeder Wirkung sperren.
+    papier_alt = False
     frueher = None
     fern_sperren = []
     if _skript_weg(naht) == "ks-bau":
@@ -6825,10 +6860,45 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             raise
         else:
             if frueher[0] != "ks-bau":
-                tor = _alt_aufruf(naht, "ende", nr, verworfen=verworfen, lesend=lesend)
-                if lesend:
-                    return f"#{nr}: nur geprueft · Tor gesperrt: {tor}"
-                raise Abbruch(tor)
+                from ticket_sitzung import PAPIER_PROJEKT, WERKZEUG_PROJEKT
+                from welle_merge import TICKET_REPO
+                haupt = Path(naht.grundkopie_pfad(PAPIER_PROJEKT))
+                try:
+                    # Host und Eigentuemer zaehlen mit: dorthin wird gesichert, und die Antrags-Frage geht an TICKET_REPO.
+                    herkunft = naht.git("remote", "get-url", "origin", cwd=haupt).stdout.strip()
+                    if re.fullmatch(rf"(?:https://(?:[^/@]+@)?|ssh://git@|git@)github\.com[/:]{re.escape(TICKET_REPO)}(?:\.git)?/?",
+                                    herkunft, re.IGNORECASE) is None:
+                        raise Abbruch(f"Papier-Hauptordner {haupt}: Herkunft nicht {TICKET_REPO}; nichts geaendert")
+                    roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt).stdout
+                    zeilen = roh.split("\0")
+                    if any(re.fullmatch(rf"branch refs/heads/ticket/{re.escape(nr)}-.+", z) for z in zeilen):
+                        raise Abbruch(_alt_aufruf(naht, "ende", nr, verworfen=verworfen, lesend=lesend))
+                    # Kein Verweis: der Lauf aus kalter-stern erkennt Worktrees nur am Zweig und wuerde diesen uebersehen.
+                    lose = [z.removeprefix("worktree ") for z in zeilen
+                            if z.startswith("worktree ") and Path(z.removeprefix("worktree ")).name == nr]
+                    if lose:
+                        raise Abbruch(f"Papier-Worktree ohne Ticket-Zweig: {lose[0]}; Arbeit dort von Hand "
+                                      "sichern und den Worktree austragen, dann denselben Befehl wiederholen; nichts geaendert")
+                    klon = Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+                    if klon.is_dir() and (naht.git("branch", "--list", f"ticket/{nr}-*", cwd=klon).stdout.strip()
+                                          or _remote_ticket_zweige(naht, nr, klon)):
+                        raise Abbruch("Alt-Ticket traegt Zweige im ks-bau-Klon; nichts geaendert")
+                    if not klon.is_dir() and _code_origin_ohne_klon(naht, nr).strip():
+                        raise Abbruch("Alt-Ticket traegt Zweige auf Code-origin; nichts geaendert")
+                    if _gemergte_ticket_prs(naht, nr, code_seite(naht).repo):
+                        if verworfen:
+                            hinweis = _VERWERFEN_KS_BAU
+                        elif frueher[0] == "alt":
+                            hinweis = "Ruhe-Vermerk und gemergter Code-Antrag widersprechen sich; Ticket von Hand klaeren"
+                        else:
+                            hinweis = "Marke setzen, danach nimmt derselbe Befehl den Code-Weg"
+                        raise Abbruch("Gemergter Ticket-Antrag in ks-bau: Marke projekt:ks-bau fehlt am Ticket; "
+                                      f"{hinweis}; nichts geaendert")
+                except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    if lesend:
+                        return f"#{nr}: nur geprueft · Tor gesperrt: {exc}"
+                    raise Abbruch(str(exc)) from exc
+                papier_alt, naht = True, _AltEndeNaht(naht)
     if not ordnerlos_erlaubt:
         ordnerlos_pruefen(naht, nr, "ende")
     if verworfen:
@@ -6971,6 +7041,12 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                 tor = f"Schließen ginge mit Vermerk, Räumen wäre ausgesetzt: {tor}"
         if not frei and not lesend and not (praxis is not None and praxis.ausfall and not praxis.ordnerlos_ungeklaert):
             raise Abbruch(f"{tor}; nichts geschlossen, nichts geraeumt")
+    if lesend and papier_alt and zustand == "OPEN":
+        # #6049: ohne Fetch ist "nicht in origin/main" nur eine Leseluecke (#5826), kein Fund.
+        luecken = _ordnerlose_zweige_pruefen(naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg,
+                                             ausfall=True, papier_alt=True, lesend=True)
+        if luecken:
+            tor = "; ".join((_PRAXIS_FETCH_VORSCHAU + "; ".join(dict.fromkeys(luecken)), tor))
     if lesend and zustand == "OPEN":
         ort_text = f" am {ort}" if ort is not None else ""
         return "; ".join(filter(None, (
@@ -6980,7 +7056,8 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     if not lesend:
         raeumen = not (praxis is not None and praxis.ausfall)
         zweig_ausfaelle = _ordnerlose_zweige_pruefen(
-            naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg, ausfall=not raeumen)
+            naht, nr, zweige, klon_zweige, klon, klon_alt, zustand, weg, ausfall=not raeumen,
+            papier_alt=papier_alt)
         if zweig_ausfaelle:
             praxis = PraxisLage(False, praxis.grund + "; " + "; ".join(zweig_ausfaelle), ausfall=True)
         if zustand == "OPEN":

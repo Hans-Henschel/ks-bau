@@ -73,6 +73,9 @@ class _Ordnerlos(_FakeEnde):
         if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == ot.ROOT:
             self.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout=f"https://github.com/o/{self.skript_herkunft}.git", returncode=0)
+        if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == self.papier_haupt:
+            self.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout=f"https://github.com/{PAPIER_REPO}.git", returncode=0)
         return super().git(*args, **kw)
 
     def gh(self, *args):
@@ -167,6 +170,7 @@ def test_ende_ohne_ordner_alt_aus_ks_bau_baum_bricht_ab(tmp_path, monkeypatch, w
     """T7-92: OPEN/CLOSED und --verworfen sperren vor PR-Frage, ohne Wirkung; --pruefen meldet Tor."""
     w = _Ordnerlos(tmp_path, monkeypatch, weg=weg)
     w.state = zustand
+    w.p_reg = True  # #6049: nur ein noch registrierter Papier-Worktree verlangt den Alt-Verweis.
     with pytest.raises(ot.Abbruch) as exc:
         ot.ohne_ordner_beenden(w, "2118", "ja", False, verworfen=verworfen, ordnerlos_erlaubt=True)
     text = str(exc.value)
@@ -390,6 +394,7 @@ def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypat
     """T7-92/cr-4 (auch T7-93): Ersatz-Aufruf nennt Pflichtwort und ausgelassene Schalter."""
     w = _Ordnerlos(tmp_path, monkeypatch)
     if befehl == "ende":
+        w.p_reg = True  # #6049: der Ersatzaufruf bleibt bei vorhandenem Papier-Worktree erforderlich.
         with pytest.raises(ot.Abbruch) as exc:
             ot.ohne_ordner_beenden(w, "2118", "ja", False, verworfen=True, ordnerlos_erlaubt=True)
         text = str(exc.value)
@@ -404,6 +409,356 @@ def test_ende_ohne_ordner_alt_aufruf_nennt_fehlende_schalter(tmp_path, monkeypat
         assert "--hans-wort" in text
     assert "übrige Schalter wie im abgebrochenen Aufruf anhängen" in text
     assert w.effects == []
+
+
+# #6049 Verify RED: bisher verweist ein ordnerloses Alt-Ticket statt im Papier-Repo zu schliessen.
+# Abhaengigkeiten: echte Ende-/Praxis-/Restzweig-Funktionen; nur Git/gh/Orca sind Prozess-Naehte.
+_WORKTREES_6049 = ot.worktrees
+
+
+class _Alt6049(_Ordnerlos):
+    def __init__(self, tmp_path, monkeypatch, **kw):
+        super().__init__(tmp_path, monkeypatch, **kw)
+        # FakeKsBauEnde ersetzt worktrees; hier muss dessen echter Quellen-Aufruf geprueft werden.
+        monkeypatch.setattr(ot, "worktrees", _WORKTREES_6049)
+        self.papier_origin = f"https://github.com/{PAPIER_REPO}.git"
+        self.fern_papier = False
+        self.praxis_kommentare = []
+        self.prs = []
+        self.code_prs = []
+        self.spaeterer_zweig = None
+
+    def _zweig_einblenden(self, grenze):
+        if self.spaeterer_zweig is not None and self.spaeterer_zweig[0] == grenze:
+            _, quelle = self.spaeterer_zweig
+            self.p_branch = quelle == "lokal"
+            self.fern_papier = quelle == "origin"
+            self.spaeterer_zweig = None
+
+    def orca(self, *args, **kw):
+        if args == ("worktree", "list"):
+            self._zweig_einblenden("orca")
+        return super().orca(*args, **kw)
+
+    def git(self, *args, **kw):
+        cwd = Path(kw.get("cwd", ot.ROOT))
+        if cwd == self.papier_haupt:
+            if args[:2] == ("fetch", "origin"):
+                self._zweig_einblenden("fetch")
+            if args == ("remote", "get-url", "origin"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout=self.papier_origin, returncode=0)
+            if args[:2] == ("ls-remote", "--heads"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout=(f"{'d' * 40}\trefs/heads/{self.zweig}\n"
+                                              if self.fern_papier else ""), returncode=0)
+            if args[:2] == ("merge-base", "--is-ancestor"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=self.p_ancestor)
+        return super().git(*args, **kw)
+
+    def gh(self, *args):
+        if args[:2] == ("pr", "list"):
+            self.calls.append(("gh", *args))
+            return json.dumps(self.code_prs if "--repo" in args and args[args.index("--repo") + 1] == CODE_REPO else self.prs)
+        if args[:2] == ("issue", "view") and "comments" in args:
+            return json.dumps({"comments": [*self.praxis_kommentare,
+                                           *({"body": b, "createdAt": "2026-12-16T10:00:00Z"}
+                                             for b in self.kommentare)]})
+        return super().gh(*args)
+
+
+def _ende6049(w, lesend=False, verworfen=False):
+    return ot.ohne_ordner_beenden(w, "2118", "ja", lesend, verworfen=verworfen,
+                                  ordnerlos_erlaubt=True)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("zustand", ["OPEN", "CLOSED"])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_6049_ende_alt_aus_ks_bau_schliesst(tmp_path, monkeypatch, weg, zustand, lesend):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = weg == "alt"  # Weg `alt` braucht neben dem Ruhe-Vermerk einen (gelandeten) Papier-Zweig, sonst ist er `None`.
+    w.state = zustand
+    antwort = _ende6049(w, lesend)
+    assert "Tor gesperrt" not in antwort and "Alt-Ticket aus" not in antwort
+    assert w.state == (zustand if lesend else "CLOSED")
+    assert w.p_branch is (weg == "alt" and lesend)  # wirkend wird der gelandete Papier-Zweig geraeumt
+    if lesend:
+        assert w.effects == []
+        assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+    else:
+        for c in w.calls:
+            if c[:2] == ("gh", "issue") and c[2] in ("comment", "close", "reopen"):
+                for flag in ("--body", "--comment"):
+                    if flag in c:
+                        assert c[c.index(flag) + 1].count("<!-- ks-sitzung ende-2118 -->") == 1
+    # Erste worktrees-Quelle und alle impliziten Git-Aufrufe muessen auf Papier zeigen.
+    assert any(a[:2] == ("worktree", "list") and k.get("cwd") == w.papier_haupt
+               for a, k in w.protokoll_git)
+    assert all("cwd" in k for a, k in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("mit_pr", [False, True])
+def test_6049_alt_fragt_antraege_im_papier_repo(tmp_path, monkeypatch, weg, lesend, mit_pr):
+    from welle_merge import TICKET_REPO
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.praxis_kommentare = [_marke("papier")]
+    w.prs = [_pr(w.zweig)] if mit_pr else []
+    _ende6049(w, lesend)
+    prs = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
+    # Vertrag 10: Code-Antraege ausschliessen; das Praxis-Tor bleibt ausschliesslich auf Papier.
+    assert {c[c.index("--repo") + 1] for c in prs} == {TICKET_REPO, CODE_REPO}
+    assert any(a[0] == "merge-base" and k.get("cwd") == w.papier_haupt for a, k in w.protokoll_git)
+    assert not any(a[0] == "merge-base" and k.get("cwd") == w.klon for a, k in w.protokoll_git)
+    assert all("cwd" in k for a, k in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("quelle", ["lokal", "origin"])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("beleg", [1, 128])
+def test_6049_ungelandeter_papier_zweig_sperrt(tmp_path, monkeypatch, weg, quelle, lesend, beleg):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = quelle == "lokal"
+    w.fern_papier = quelle == "origin"
+    w.p_ancestor = beleg  # 128: origin-Spitze lokal unbekannt ist ebenfalls kein Beleg.
+    if weg is None:
+        # #6049: Ohne Vermerk waere ein schon vorhandener Papier-Zweig mehrdeutig
+        # (T7-90/T7-56). Hier erscheint er erst nach der echten Weg-Erkennung:
+        # auch dann muss die spaetere lokale/origin-Pruefung ihn vor jeder Wirkung sperren.
+        w.p_branch = w.fern_papier = False
+        w.spaeterer_zweig = ("orca", quelle)
+    if lesend:
+        text = _ende6049(w, True)
+        # Ohne Fetch kein Fund: origin/main kann lokal veraltet sein (Audit 0cb245279862).
+        assert ot._PRAXIS_FETCH_VORSCHAU in text and w.zweig in text and "ungelandet" not in text
+        assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+    else:
+        with pytest.raises(ot.Abbruch, match="ungelandet|nicht belegbar|Exit 128"):
+            _ende6049(w)
+    assert w.state == "OPEN" and w.effects == []
+    assert any(a[0] == "merge-base" and k.get("cwd") == w.papier_haupt for a, k in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_6049_papier_worktree_verweist_weiter(tmp_path, monkeypatch, weg, lesend):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_reg = True
+    if lesend:
+        text = _ende6049(w, True)
+        assert "Tor gesperrt" in text
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            _ende6049(w)
+        text = str(exc.value)
+    assert "ende --ticket 2118" in text and str(w.papier_haupt / "scripts" / "orca_ticket.py") in text
+    assert w.effects == [] and w.state == "OPEN"
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+
+
+# Runde 3 Verify RED (Test-Knoten): detached-Papier-Worktree wird bisher uebersehen.
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_6049_papier_worktree_ohne_zweig_verweist_weiter(tmp_path, monkeypatch, weg, lesend):
+    """Sperrt mit dem Pfad statt mit dem Alt-Aufruf: der Lauf aus kalter-stern uebersaehe diesen Worktree (Audit 3a8c8ffbf144)."""
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    original_git = w.git
+
+    def git(*args, **kw):
+        if args == ("worktree", "list", "--porcelain", "-z") and Path(kw.get("cwd", ot.ROOT)) == w.papier_haupt:
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout=f"worktree {w.papier_haupt.parent / '2118'}\0HEAD {'d' * 40}\0detached\0\0",
+                                   returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    if lesend:
+        text = _ende6049(w, True)
+        assert "Tor gesperrt" in text
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            _ende6049(w)
+        text = str(exc.value)
+    assert str(w.papier_haupt.parent / "2118") in text and "ohne Ticket-Zweig" in text
+    assert str(w.papier_haupt / "scripts" / "orca_ticket.py") not in text
+    assert w.effects == [] and w.state == "OPEN"
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("origin", ["https://github.com/o/anderes.git", "https://github.com/o/kalter-stern.git",
+                                    f"https://example.org/{PAPIER_REPO}.git", ""])
+def test_6049_fremde_herkunft_sperrt(tmp_path, monkeypatch, weg, lesend, origin):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.papier_origin = origin
+    if lesend:
+        assert "Tor gesperrt" in _ende6049(w, True)
+    else:
+        with pytest.raises(ot.Abbruch):
+            _ende6049(w)
+    assert w.state == "OPEN" and w.effects == []
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+def test_6049_verworfen_alt_sichert_im_papier_repo(tmp_path, monkeypatch, weg):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = True
+    w.p_ancestor = 1
+    if weg is None:
+        # #6049: Weg None verlangt anfangs Zweigfreiheit; erst der Fetch des
+        # Alt-Verwerfen-Ablaufs findet den Zweig (keine Umgehung der Weg-Erkennung).
+        w.p_branch = False
+        w.spaeterer_zweig = ("fetch", "lokal")
+    original_git = w.git
+
+    def git(*args, **kw):
+        if args == ("ls-remote", "origin", "refs/heads/" + w.zweig):
+            # #6049: Systemgrenze der Sicherung: origin hat noch keinen Zweig.
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[0] == "push":
+            w.protokoll_git.append((args, dict(kw)))
+            raise ot.Abbruch("SICHERUNG ERREICHT")
+        if args[:2] == ("rev-parse", "--verify") or args == ("rev-parse", w.zweig):
+            w.protokoll_git.append((args, dict(kw)))
+            return SimpleNamespace(stdout="d" * 40, returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    with pytest.raises(ot.Abbruch, match="SICHERUNG ERREICHT"):
+        _ende6049(w, verworfen=True)
+    assert any(a[0] == "push" and k.get("cwd") == w.papier_haupt for a, k in w.protokoll_git)
+    assert all("cwd" in k for a, k in w.protokoll_git)
+    assert w.state == "OPEN" and w.effects == []
+
+
+# Runde 2 Verify RED (Ausfuehrung im Test-Knoten): falsche Orca-Repo-Kennung,
+# fehlende Code-origin-Lesung ohne Klon und uebersehener gemergter Code-Antrag.
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("rest_repo", ["papier-repo-test", "code-repo-test"])
+def test_6049_orca_rest_gehoert_zum_papier_repo(tmp_path, monkeypatch, weg, lesend, rest_repo):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.target.rmdir()  # Nur der Fake-Rest bleibt; es gibt keinen Plattenordner.
+    w.entry = True
+    original_orca = w.orca
+    repo_fragen = []
+
+    def repo_id(pfad=None, *, anlegen=False):
+        repo_fragen.append((pfad, anlegen))
+        return "papier-repo-test" if pfad == w.papier_haupt else "code-repo-test"
+
+    def orca(*args, **kw):
+        if args == ("worktree", "rm", "--worktree", "id:repo-id::" + str(w.target)):
+            w.calls.append(("orca", *args))
+            w.effects.append(("orca", *args))
+            w.entry = False
+            return {}
+        daten = original_orca(*args, **kw)
+        if args == ("worktree", "list"):
+            for e in daten["worktrees"]:
+                e.update(hostId="local", repoId=rest_repo)
+        return daten
+
+    monkeypatch.setattr(w, "repo_id", repo_id, raising=False)
+    monkeypatch.setattr(w, "orca", orca)
+    # Ein ausdruecklicher Pfad und anlegen bleiben auch in der Huelle unveraendert.
+    assert ot._AltEndeNaht(w).repo_id(w.klon, anlegen=True) == "code-repo-test"
+    assert repo_fragen.pop() == (w.klon, True)
+    if rest_repo == "code-repo-test":
+        with pytest.raises(ot.Abbruch, match="Host, Repo oder Pfad"):
+            _ende6049(w, lesend)
+        assert w.state == "OPEN" and w.effects == [] and w.entry
+    else:
+        _ende6049(w, lesend)
+        assert w.state == ("OPEN" if lesend else "CLOSED")
+        assert w.entry is lesend
+        if lesend:
+            assert w.effects == []
+        else:
+            assert any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
+    assert repo_fragen and all(p == w.papier_haupt and not a for p, a in repo_fragen)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("befund", ["treffer", "abbruch", "oserror", "valueerror", "keyerror", "typeerror"])
+def test_6049_code_origin_ohne_klon_sperrt(tmp_path, monkeypatch, weg, lesend, befund):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.klon.rmdir()
+    original_git = w.git
+    fern_fragen = []
+    fehler = {"abbruch": ot.Abbruch, "oserror": OSError, "valueerror": ValueError,
+              "keyerror": KeyError, "typeerror": TypeError}
+
+    def git(*args, **kw):
+        if args[:3] == ("ls-remote", "--heads", f"https://github.com/{CODE_REPO}.git"):
+            w.protokoll_git.append((args, dict(kw)))
+            fern_fragen.append(args)
+            if befund != "treffer":
+                raise fehler[befund]("Code-origin Testantwort unlesbar")
+            return SimpleNamespace(stdout=f"{'d' * 40}\trefs/heads/{w.zweig}\n", stderr="", returncode=0)
+        return original_git(*args, **kw)
+
+    monkeypatch.setattr(w, "git", git)
+    if lesend:
+        text = _ende6049(w, True)
+        assert "Tor gesperrt" in text
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            _ende6049(w)
+        text = str(exc.value)
+    assert ("Code-origin" if befund == "treffer" else "Testantwort unlesbar") in text
+    assert fern_fragen == [("ls-remote", "--heads", f"https://github.com/{CODE_REPO}.git", "ticket/2118-*")]
+    assert w.state == "OPEN" and w.effects == []
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+@pytest.mark.parametrize("lesend", [False, True])
+@pytest.mark.parametrize("befund", ["treffer", "json", "objekt", "schluessel", "typ", "abbruch", "oserror"])
+@pytest.mark.parametrize("verworfen", [False, True])
+def test_6049_gemergter_code_antrag_sperrt(tmp_path, monkeypatch, weg, lesend, befund, verworfen):
+    w = _Alt6049(tmp_path, monkeypatch, weg=weg)
+    w.p_branch = weg == "alt"  # Weg `alt` braucht neben dem Ruhe-Vermerk einen (gelandeten) Papier-Zweig, sonst ist er `None`.
+    original_gh = w.gh
+
+    def gh(*args):
+        if args[:2] == ("pr", "list") and args[-2:] == ("--repo", CODE_REPO):
+            w.calls.append(("gh", *args))
+            if befund in ("abbruch", "oserror"):
+                raise (ot.Abbruch if befund == "abbruch" else OSError)("Code-Antrag Testantwort unlesbar")
+            return {"treffer": json.dumps([_pr(w.zweig)]), "json": "{",
+                    "objekt": "{}", "schluessel": "[{}]", "typ": "[null]"}[befund]
+        return original_gh(*args)
+
+    monkeypatch.setattr(w, "gh", gh)
+    if lesend:
+        text = _ende6049(w, True, verworfen=verworfen)
+        assert "Tor gesperrt" in text
+    else:
+        with pytest.raises(ot.Abbruch) as exc:
+            _ende6049(w, verworfen=verworfen)
+        text = str(exc.value)
+    if befund == "treffer":
+        assert "projekt:ks-bau" in text and "fehlt" in text
+        if verworfen:
+            assert ot._VERWERFEN_KS_BAU in text
+        elif weg == "alt":
+            assert "Ruhe-Vermerk" in text and "widersprechen" in text and "von Hand klaeren" in text
+        else:
+            assert "Marke setzen" in text and "derselbe Befehl" in text and "Code-Weg" in text
+        if verworfen or weg == "alt":
+            assert "Marke setzen" not in text and "derselbe Befehl" not in text
+    assert any(c[:3] == ("gh", "pr", "list") and c[-2:] == ("--repo", CODE_REPO) for c in w.calls)
+    assert w.state == "OPEN" and w.effects == []
+    assert not any(a[0] == "fetch" for a, _ in w.protokoll_git)
 
 
 class _Auf(_FakeAufRuhe):
@@ -836,6 +1191,8 @@ def test_ende_alt_ersatzaufruf_bleibt_lesend_oder_hat_platzhalter(tmp_path, monk
         return original_git(*args, **kw)
 
     monkeypatch.setattr(w, "git", git)
+    if not unklar:
+        w.p_reg = True  # #6049: eindeutige Alt-Tickets verweisen nur mit Papier-Worktree weiter.
     if lesend:
         text = ot.ohne_ordner_beenden(w, "2118", None, True, ordnerlos_erlaubt=True)
         assert "--pruefen" in text and "--hans-wort" not in text
