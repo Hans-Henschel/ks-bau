@@ -77,6 +77,125 @@ def _args(prompt_file, cli="opencode", **extra):
     return ns
 
 
+@pytest.mark.parametrize("art,gleich", [("audit", False), ("audit", True), ("plan", False)])
+def test_6053_agy_startet_im_steuerbaum(tmp_path, prompt, monkeypatch, capsys, art, gleich):
+    """Fehler: agy oeffnet das Werkstueck und fuehrt dessen Haken aus.
+
+    Nachbar test_claude_und_agy_bekommen_add_dir prueft nur den argv-Bauer,
+    nicht Audit-Verzweigung, Kind-CWD und Haken-Nachweis im echten cmd_run.
+    """
+    steuer, werk = tmp_path / "steuer", tmp_path / "werk"
+    for root in (steuer, werk):
+        haken = root / ".agents"
+        haken.mkdir(parents=True)
+        (haken / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{
+            "matcher": "run_command", "hooks": [{"type": "command",
+            "command": 'python "%s"' % ca.AGY_HAKEN_SKRIPT.as_posix()}]}]}}), encoding="utf-8")
+    ziel = steuer if gleich else werk
+    gesehen, haken_orte = [], []
+    echt = ca._agy_haken_aktiv
+    def haken_pruefen(ort):
+        haken_orte.append(Path(ort))
+        return echt(ort)
+    monkeypatch.setattr(ca, "_agy_haken_aktiv", haken_pruefen)
+    # Git-Systemgrenze; der Haken-Nachweis und argv-Bauer bleiben echt.
+    monkeypatch.setattr(ca, "_agy_git_attr_source_ok", lambda: (True, None))
+    monkeypatch.setattr(ca, "_agy_git_lokal_sauber", lambda ort: (True, None))
+    monkeypatch.setattr(ca, "_resolve_bin", lambda cli: "fake-bin")
+    monkeypatch.delenv("KS_FAKE_CLI", raising=False)
+    def spawn(argv, stdin_text, timeout, **kw):
+        gesehen.append((argv, kw))
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    rc = ca.cmd_run(_args(prompt, cli="agy", model="agy/probe", pruef_art=art,
+        workspace_root=str(ziel), control_root=str(steuer)))
+    assert rc == ca.EX_OK and len(gesehen) == 1
+    argv, kw = gesehen[0]
+    fremd = art == "audit" and not gleich
+    erwartet = steuer if fremd else ziel
+    assert Path(kw["cwd"]) == erwartet
+    assert haken_orte == [erwartet]
+    assert "command(*)" in json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+    assert all(str(werk).replace("\\", "/") not in a.replace("\\", "/") for a in argv)
+    err = capsys.readouterr().err
+    zeile = next(z for z in err.splitlines() if "[S1-1]" in z)
+    assert "Lauf arbeitet in %s " % erwartet.as_posix() in zeile.replace("\\", "/")
+    if fremd:
+        assert "HINWEIS" in err and "absolute Pfade" in err
+    else:
+        assert argv[argv.index("--add-dir") + 1] == steuer.as_posix()
+        assert "absolute Pfade" not in err
+
+
+@pytest.mark.parametrize("fehlt", [None, "AGENTS.md", "regeln/kern.md"])
+def test_6053_opencode_laedt_kernregeln(tmp_path, prompt, monkeypatch, capsys, fehlt):
+    """Fehler: Fremd-Audit verliert Kernregeln durch abgeschaltete Projekt-Konfig.
+
+    Nachbar test_6053_rolle_aus_steuerbaum_nur_im_audit prueft Rechte/Rolle,
+    aber weder instructions noch Abbruch bei fehlender Regeldatei.
+    """
+    steuer, werk = tmp_path / "steuer", tmp_path / "werk"
+    werk.mkdir()
+    rollen = steuer / ".opencode" / "agent"
+    rollen.mkdir(parents=True)
+    (rollen / "ks-pruefer.md").write_text(
+        "---\ndescription: Probe\nmode: all\ntools:\n  read: true\npermission:\n  edit: deny\n---\nNur lesen.\n", encoding="utf-8")
+    (steuer / "regeln").mkdir()
+    (steuer / "AGENTS.md").write_text("Kern.", encoding="utf-8")
+    (steuer / "regeln" / "kern.md").write_text("Prioritaeten.", encoding="utf-8")
+    if fehlt:
+        (steuer / fehlt).rename(steuer / "nicht-geladen.md")
+    (steuer / "opencode.json").write_text(json.dumps({
+        "permission": {"edit": "deny"}, "instructions": ["regeln/kern.md"]}), encoding="utf-8")
+    monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
+    gesehen = []
+    def spawn(argv, stdin_text, timeout, **kw):
+        gesehen.append(kw)
+        return "ok", "", 0
+    monkeypatch.setattr(ca, "_spawn", spawn)
+    rc = ca.cmd_run(_args(prompt, rolle="ks-pruefer", pruef_art="audit",
+        workspace_root=str(werk), control_root=str(steuer)))
+    err = capsys.readouterr().err
+    if fehlt:
+        assert rc == ca.EX_USAGE and not gesehen
+        assert str((steuer / fehlt).resolve()) in err
+    else:
+        assert rc == ca.EX_OK and len(gesehen) == 1
+        overlay = json.loads(gesehen[0]["extra_env"][ca.DIENST_SPERRE_ENV])
+        assert overlay["instructions"] == [str((steuer / p).resolve())
+                                              for p in ("AGENTS.md", "regeln/kern.md")]
+        assert gesehen[0]["extra_env"]["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1"
+        assert "instructions" in err and "AGENTS.md" in err
+    assert list(werk.iterdir()) == []
+
+
+@pytest.mark.parametrize("block", ["permission", "tools"])
+def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, capsys, block):
+    """Fehler: fehlende Rechte erzeugen nackte KeyError-Meldung ohne Rollenname.
+
+    Nachbar test_6053_pruefer_schutz_aus_steuerbaum prueft kaputte/unbekannte
+    Koepfe, aber nicht einen lesbaren Kopf ohne einen der Rechte-Bloecke.
+    """
+    steuer, werk = tmp_path / "steuer", tmp_path / "werk"
+    werk.mkdir()
+    rollen = steuer / ".opencode" / "agent"
+    rollen.mkdir(parents=True)
+    rechte = {"tools": "  read: true\n", "permission": "  edit: deny\n"}
+    kopf = "".join(k + ":\n" + v for k, v in rechte.items() if k != block)
+    (rollen / "ks-pruefer.md").write_text(
+        "---\ndescription: Probe\nmode: all\n" + kopf + "---\nNur lesen.\n", encoding="utf-8")
+    (steuer / "opencode.json").write_text(json.dumps({"permission": {"edit": "deny"}}), encoding="utf-8")
+    (steuer / "AGENTS.md").write_text("Kern.", encoding="utf-8")
+    monkeypatch.setenv("KS_FAKE_CLI", _FAKE_ORT)
+    monkeypatch.setattr(ca, "_spawn", lambda *a, **kw: pytest.fail("Kein Modell-Start erlaubt"))
+    rc = ca.cmd_run(_args(prompt, rolle="ks-pruefer", pruef_art="audit",
+        workspace_root=str(werk), control_root=str(steuer)))
+    err = capsys.readouterr().err
+    fehler = next(z for z in err.splitlines() if z.startswith("FEHLER:"))
+    assert rc == ca.EX_USAGE
+    assert "ks-pruefer" in fehler and block in fehler and "fehlt" in fehler
+
+
 @pytest.mark.parametrize("cli", ["opencode", "pi"])
 @pytest.mark.parametrize("art", ["audit", "kontra"])
 @pytest.mark.parametrize("defekt", [None, "rolle-fehlt", "rolle-unlesbar", "config-unlesbar"])
@@ -346,6 +465,8 @@ def test_6053_abgeschaltete_dienste_bleiben_gesperrt(
             "konto-aus": {"enabled": False}, "konto-an": {"enabled": True},
             "nur-steuer": {"enabled": True}, "nur-steuer-aus": {"enabled": False}}}),
         encoding="utf-8")
+    # Vollstaendiger Steuerbaum: Fremd-Audit laedt auch dessen Kernregeln.
+    (steuer / "AGENTS.md").write_text("Nur pruefen.", encoding="utf-8")
     (werk / "opencode.json").write_text(json.dumps({"mcp": {
         "konto-aus": {"enabled": True}, "unbekannt": {"enabled": True}}}), encoding="utf-8")
     global_dir.mkdir()

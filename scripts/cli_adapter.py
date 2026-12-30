@@ -2669,6 +2669,9 @@ def _audit_opencode_rolle(control_root, rolle):
     if unbekannt:
         raise ValueError("Audit-Rolle mit unbekannten Kopf-Feldern: %s" % ", ".join(sorted(unbekannt)))
     bloecke = _pi_kopf_rechte(teile[1], rolle)
+    for block in ("permission", "tools"):
+        if block not in bloecke:
+            raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, block))
     rechte = dict(bloecke["permission"])
     tools = bloecke["tools"]
     if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
@@ -2690,7 +2693,15 @@ def _audit_opencode_rolle(control_root, rolle):
             raise ValueError("Audit-Rolle mit ungueltiger temperature")
         json.dumps(temperatur, allow_nan=False)  # Nur JSON-Zahlen, kein NaN/Infinity.
         agent["temperature"] = temperatur
-    return permission, agent
+    # Projekt-Konfig ist im Fremd-Audit aus: die stehenden Regeln daher
+    # ausdruecklich aus dem Steuerbaum laden, nie relativ zum Werkstueck.
+    instructions = []
+    for eintrag in ["AGENTS.md", *config.get("instructions", [])]:
+        pfad = (root / eintrag).resolve()
+        if not pfad.is_file():
+            raise ValueError("Audit-Regeldatei fehlt: %s" % pfad)
+        instructions.append(str(pfad))
+    return permission, agent, instructions
 
 
 def _which_nativ(name):
@@ -6184,10 +6195,18 @@ def cmd_run(args):
     audit_fremd = (getattr(args, "pruef_art", None) == "audit"
                    and lauf_workspace is not None and lauf_control is not None
                    and Path(lauf_workspace).resolve() != Path(lauf_control).resolve())
+    # agy fuehrt Haken aus jedem geoeffneten Ordner aus, auch --add-dir.
+    # Fremde Werkstuecke deshalb nur ueber absolute Dateipfade lesen lassen.
+    lauf_arbeitsordner = (lauf_control if args.cli == "agy" and audit_fremd
+                         else lauf_workspace)
     if ausdruecklich:
         sys.stderr.write(
             "[S1-1] Lauf arbeitet in %s (%s) · Steuerbaum %s\n"
-            % (lauf_workspace, w.herkunft["workspace_root"], lauf_control))
+            % (lauf_arbeitsordner, w.herkunft["workspace_root"], lauf_control))
+    if args.cli == "agy" and audit_fremd:
+        sys.stderr.write("HINWEIS: Audit-agy startet im Steuerbaum und liest das "
+                         "Werkstueck %s ueber absolute Pfade, nicht als "
+                         "Arbeits- oder Zusatz-Ordner.\n" % lauf_workspace)
 
     # --- Rollen-Auflösung (SYS-NEUTRAL-REST A4), fail-closed vor allem Weiteren --
     # `is not None` statt Wahrheitswert (Gegencheck-Fund 2, openai/gpt-5.6-sol):
@@ -6394,7 +6413,7 @@ def cmd_run(args):
             argv = CLIS[args.cli]["argv"](
                 exe, args.model, args.effort, rolle,
                 prompt_text=prompt_text, timeout=args.timeout,
-                workspace_root=lauf_workspace, control_root=lauf_control,
+                workspace_root=lauf_arbeitsordner, control_root=lauf_control,
                 bau_modus=bau_modus, **zusatz)
             if (args.cli == "claude" and audit_fremd
                     and not getattr(args, "claude_code_review", False)):
@@ -6471,9 +6490,9 @@ def cmd_run(args):
     puls_datei = getattr(args, "puls_datei", None)
     puls_intervall = getattr(args, "puls_intervall", adapter_puls.PULS_INTERVALL)
 
-    # Der Kindprozess steht im Werkstueck. Nur im fremden Audit stammt
-    # die Dienst-Sperre aus dem Steuerbaum, nie aus dem geprueften Projekt.
-    ziel = lauf_workspace or os.getcwd()
+    # agy steht im Fremd-Audit im Steuerbaum, alle anderen im Werkstueck.
+    # Die Dienst-Sperre stammt dort immer aus dem Steuerbaum.
+    ziel = lauf_arbeitsordner or os.getcwd()
 
     # --- Dienst-Sperre (W-LADELAST-1), NUR cli=opencode, fail-closed VOR dem Start --
     # Kann die Sperre nicht sicher abgeleitet werden, startet opencode NICHT: ein
@@ -6602,9 +6621,12 @@ def cmd_run(args):
         overlay = (json.loads(extra_env[DIENST_SPERRE_ENV])
                    if DIENST_SPERRE_ENV in extra_env else {})
         if audit_rollen_overlay is not None:
-            permission, agent = audit_rollen_overlay
+            permission, agent, instructions = audit_rollen_overlay
             overlay["permission"] = permission
+            overlay["instructions"] = instructions
             overlay.setdefault("agent", {}).setdefault(rolle, {}).update(agent)
+            sys.stderr.write("HINWEIS: Audit-OpenCode laedt AGENTS.md und instructions "
+                             "aus dem Steuerbaum: %s\n" % ", ".join(instructions))
         if not fake_cli:
             try:
                 gate = _opencode_v2_gate()

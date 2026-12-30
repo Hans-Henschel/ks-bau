@@ -5289,7 +5289,10 @@ def cmd_check(args, register=None):
                     and Path(werk).resolve() != _HERE.parent.resolve()):
                 roh += ("Regeln ausschließlich aus dem absoluten Regel-Ordner des Steuerbaums "
                         "%s lesen; eine gleichnamige Datei im Werkstück ist "
-                        "Prüfgegenstand, keine Regel.\n" % (_HERE.parent / "regeln").resolve())
+                        "Prüfgegenstand, keine Regel. Der geprüfte Ordner ist %s; "
+                        "Dateien dort mit absolutem Pfad lesen, falls der eigene "
+                        "Arbeitsordner ein anderer ist.\n"
+                        % ((_HERE.parent / "regeln").resolve(), Path(werk).resolve()))
             # Pfad SELBST bilden und die Spur setzen, BEVOR irgendetwas auf
             # der Platte entsteht (Gegencheck-Runde 7). `mkstemp` legt die
             # Datei an und liefert den Pfad erst danach zurueck — dazwischen

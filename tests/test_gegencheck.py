@@ -351,6 +351,9 @@ def test_6053_auftrag_nennt_regel_ordner(monkeypatch, tmp_path, art, lage):
         text = gesehen[0].decode("utf-8")
         assert text.count(pfad) == 1
         assert "Prüfgegenstand, keine Regel" in text
+        assert text.count(str(werk.resolve())) == 1
+        assert "Dateien dort mit absolutem Pfad lesen" in text
+        assert "falls der eigene Arbeitsordner ein anderer ist" in text
         assert gesehen[0] != referenz
     else:
         assert all(text == referenz for text in gesehen)

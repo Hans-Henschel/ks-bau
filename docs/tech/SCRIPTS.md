@@ -286,16 +286,25 @@ Hand-Aufruf: `--bau-modell <bauer> --audit-ticket <nr>
 --audit-workspace-root <werkstueck> --audit-plan-doc <plan>`.
 Ohne Werkstückangabe gilt CWD; der Plan wird gegen den Steuerordner gerechnet.
 Mit `--audit-workspace-root` arbeiten auch Ersatz-Prüfer im Werkstück.
-Liegt es außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz immer
-vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen des Werkstücks:
-opencode erhält die Lauf-Einstellung samt `temperature` und
-`OPENCODE_DISABLE_PROJECT_CONFIG=1` am Kindprozess; seine Dienst-Sperre wird
+Ausnahme agy bei fremdem Werkstück: Es startet im Steuerbaum, prüft dessen
+Schutz-Haken und liest das Werkstück nur über absolute Pfade. Das Werkstück
+wird weder Arbeits- noch Zusatz-Ordner (`--add-dir`), weil agy aus beiden
+Haken ausführt (Messung 2026-12-30). Diff und Dateipfade müssen im Auftrag stehen;
+der Schutz-Haken erlaubt kein Auflisten und kein git im fremden Werkstück.
+Liegt das Werkstück außerhalb des Steuerbaums, stammen beim Audit Rolle und Schutz
+für opencode, pi und claude vom Steuerbaum, auch bei eigenen Rollen oder Einstellungen
+des Werkstücks (agy ohne Rollen-Schalter, mit obiger Arbeitsordner-Ausnahme):
+opencode erhält die Lauf-Einstellung samt `temperature`, dessen `AGENTS.md`
+und sämtliche `instructions` aus dessen `opencode.json` als absolute Dateipfade
+sowie `OPENCODE_DISABLE_PROJECT_CONFIG=1` am Kindprozess; seine Dienst-Sperre wird
 aus dem Steuerbaum abgeleitet, nicht aus dem Werkstück. Jeder global bekannte
 Dienst ohne eingeschalteten Steuerbaum-Eintrag erhält dabei eine `mcp.use`-Sperre,
 auch bei `enabled: false`. Der An-Bericht nennt nur global bekannte, im Steuerbaum
 eingeschaltete Dienste; nur im Steuerbaum bekannte eingeschaltete Dienste werden
 als „im Fremd-Audit nicht verfügbar“ gemeldet, nicht als an.
-Der gesendete Lauf-Auftrag nennt einmal den absoluten Regel-Ordner des Steuerbaums;
+Der gesendete Lauf-Auftrag nennt einmal den absoluten Regel-Ordner des Steuerbaums
+und den absoluten Werkstück-Ordner, mit dem Hinweis, dessen Dateien bei abweichendem
+Arbeitsordner über absolute Pfade zu lesen;
 gleichnamige Dateien im Werkstück sind Prüfgegenstand, keine Regel. Prüfer und
 Urteil-Ernte erhalten denselben Text; im selben Baum und außerhalb von Audit
 bleibt der Auftrag unverändert. pi erhält den Rollentext
@@ -307,6 +316,8 @@ Jeder Haken-Befehl setzt auch `CLAUDE_PROJECT_DIR` auf den Steuerbaum, damit
 Hüllen ihre Skripte nicht im Werkstück suchen; der Treue-Weg bleibt unverändert.
 Fehlende oder unlesbare Steuer-Dateien brechen vor dem Start mit Exit 2 ab;
 unbekannte Kopf-Felder der opencode-Audit-Rolle werden laut abgewiesen.
+Fehlende Kern-Regeldateien nennen ihren Pfad; fehlende `permission`-/`tools`-Blöcke
+nennen Rolle und Block, ebenfalls Exit 2 vor dem Start.
 Im Steuerbaum selbst bleibt der bisherige Weg erhalten; ins Werkstück wird keine Rolle geschrieben.
 Ausfall-Akten bleiben bei jedem Audit im Bau-System, unabhängig von CWD und `REPO_ROOT`:
 `befunde.py --akten-baum <Steuerbaum> <Befehl>` wählt dafür ausdrücklich den Aktenbaum.
