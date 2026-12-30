@@ -1108,12 +1108,11 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
             welle_id=welle_id, main_root=main_root, root=repo_root)
     except ValueError as exc:
         return _SC_BLOCK, f"Aufruf-Fehler: {exc}"
-    from docwacht_bauplan_waechter import MELDE_PRAEFIX
-    if zeilen and zeilen[-1].startswith(MELDE_PRAEFIX):
-        return _SC_BEDINGT, " | ".join(zeilen)
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")
+    if zeilen and zeilen[-1].startswith(_docwacht_kern_lokal().MELDE_PRAEFIX):
+        return _SC_BEDINGT, " | ".join(zeilen)
     return _SC_GREEN, " | ".join([z for z in zeilen[:-1] if " R17 " in z] + [zeilen[-1]])
 
 

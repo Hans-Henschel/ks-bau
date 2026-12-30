@@ -341,6 +341,23 @@ def _eintrag_merken(tmp_path, entry):
     _EINTRAEGE[str(tmp_path)] = entry
 
 
+def test_punkt20_nutzt_nur_lokalen_kern(lock_tmp, monkeypatch):
+    """W13-C2 Runde 2: fehlender Importname darf Fund/Ausfall nicht zum Absturz machen."""
+    from types import SimpleNamespace
+    tmp_path, _ = lock_tmp
+    monkeypatch.setitem(sys.modules, "docwacht_bauplan_waechter", None)
+    for ergebnis, zeilen in (("nicht_geprueft", ["Kern nicht ladbar"]),
+                              ("weiter", ["R4 Fund", "[DOCWACHT] FORMFUND Schluss"])):
+        monkeypatch.setattr(bp, "_docwacht_tor_sicher", lambda *a, **k: (ergebnis, zeilen))
+        def lokal():
+            assert ergebnis != "nicht_geprueft", "Ausfall darf Kern nicht erneut laden"
+            return SimpleNamespace(MELDE_PRAEFIX="[DOCWACHT] FORMFUND")
+        monkeypatch.setattr(bp, "_docwacht_kern_lokal", lokal)
+        rc, reihe20, _ = _p20("x\n", _read_entry(tmp_path))
+        assert rc == 0 and reihe20[1] == bp._SC_BEDINGT
+        assert all(z in reihe20[3] for z in zeilen)
+
+
 def test_brief_preflight_punkt20_blockt(lock_tmp):
     tmp_path, datei_rel = lock_tmp
     _eintrag_merken(tmp_path, _golden_entry(tmp_path, claimed_files=[datei_rel]))

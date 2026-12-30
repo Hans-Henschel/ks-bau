@@ -316,7 +316,8 @@ def test_weiche_funde_werden_als_warnung_gemeldet(tmp_path, monkeypatch, capsys)
 @pytest.fixture
 def aufrufe(monkeypatch):
     liste = []
-    monkeypatch.setattr(vortest_hook, "_py", lambda *a: liste.append(a) or 0)
+    # W13-C2 Runde 2: Pruefername wird ausdruecklich bis _lauf durchgereicht.
+    monkeypatch.setattr(vortest_hook, "_py", lambda *a, **kw: liste.append(a) or 0)
     monkeypatch.setattr(vortest_hook, "_lauf", lambda befehl, **kw: liste.append(tuple(befehl)) or 0)
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("origin/main", "KOPF", "BASIS"))
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: (0, "", ""))

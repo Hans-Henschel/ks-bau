@@ -8778,9 +8778,13 @@ def plandoc_node(state: GraphState) -> dict:
                          "weiter zu Kontra; das Vorfeld muss die Notiz "
                          "schreiben (kein Fertig-Urteil).\n")
         return updates
-    sys.stderr.write("[PLANDOC] ✅ build.py Rueckgabewert 0, Form der "
-                     "Plan-Dokumente ok (kein Fertig-Urteil) — weiter zu "
-                     "Kontra.\n")
+    if any(z.startswith(_plandoc_waechter_modul().MELDE_PRAEFIX) for z in zeilen):
+        sys.stderr.write("[PLANDOC] ⚠ Formfunde gemeldet, hält nicht an — "
+                         "weiter zu Kontra (kein Fertig-Urteil)\n")
+    else:
+        sys.stderr.write("[PLANDOC] ✅ build.py Rueckgabewert 0, Form der "
+                         "Plan-Dokumente ok (kein Fertig-Urteil) — weiter zu "
+                         "Kontra.\n")
     return updates
 
 

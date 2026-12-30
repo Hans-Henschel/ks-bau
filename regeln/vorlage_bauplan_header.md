@@ -7,7 +7,7 @@ maschinell geprüft: ""
 # Vorlage — Plan-Form (zwei Kopier-Gerüste: Hauptplan · Wellen-Bauplan)
 
 > Die **eine Kopier-Quelle** für neue Pläne. Der Vertrag (Namen, Reihenfolge, Zell-Disziplin) steht in `regeln/bei-plan-doc-pflege-bauplan-konzept-memo/regel_plan_doc_ablage_namen_schichten_2026-11-15_ticket-1978.md` §Plan-Form; diese Datei trägt nur die Gerüste und die Zeichen-Liste.
-> Durchsetzung: `scripts/papier_check.py` Check D (Hans-Übersicht, Vision-Anker; neue Papiere: Ziel-Karte und `**Ticket:**`) · Docwacht `scripts/docwacht_bauplan_waechter.py` R2/R3/R4/R5b/R5c/R6/R7/R8/R9/R13/R16 (R8: Abweichung zwischen Hauptplan-Zeile und Wellen-Bauplan, nur Hinweis ohne Halt; Geltung am Ticket) · `scripts/hygiene_checks.py` Check 24 · beim Landen `ticket_sitzung.py landen` (Docwacht und `papier_check --gate`).
+> Durchsetzung: `scripts/papier_check.py` Check D (Hans-Übersicht, Vision-Anker; neue Papiere: Ziel-Karte und `**Ticket:**`) · Docwacht `scripts/docwacht_bauplan_waechter.py` R2/R3/R4/R5b/R5c/R6/R7/R8/R9/R13/R16 (R8: Abweichung zwischen Hauptplan-Zeile und Wellen-Bauplan, nur Hinweis ohne Halt; Geltung am Ticket) · `scripts/hygiene_checks.py` Check 24 · in ks-bau melden Docwacht und der weiche Haken `papier_check --gate` Funde und Ausfälle sichtbar ohne Halt; `landen` ruft beide nicht mehr.
 > **Bearbeiter** nennt das Set, das gerade daran arbeitet, keinen Besitzer; Übernahme folgt `regeln/bei-scope-verletzungen-1-subagent-verstoss/regel_scope_aenderung_markieren_abtreten_2026-11-15_ticket-1978.md` §3.
 > **Werkzeug-Stand:** `gate_vorflug.py skelett --doc-typ hauptplan|wellenbauplan` liefert die zwei Gerüste (`bauplan` bleibt der Hauptplan-Alias); der Wellen-Bauplan verlangt `--hauptplan <Pfad>` (vorhandene Datei) und `--kernziele "Z1, Z3"`; das Gerüst prüft die Kennungen gegen den Hauptplan, übernimmt das Versuchsobjekt von dort und schreibt sonst nichts (Exit 2). Platzhalter müssen vor dem Landen ausgefüllt werden.
 > **Verweise** in Ebene B: `<symbol>() in <datei> @ <commit>`, Zeile nur Zusatz (§Verweisform in `regel_plan_doc_ablage_namen_schichten`).
@@ -70,7 +70,7 @@ Welches Gerüst: **Hauptplan** je Initiative (immer, die einzige Quelle; Konzept
 
 - **Z1 — <Name>:** *„<Wortlaut>"*
 
-← Beim Landen Pflicht nur für Baupläne, die es auf `main` noch nicht gibt (Präsenz, nie Inhalt; `papier_check --gate` Check D). Für ältere Baupläne wird die Ziel-Karte nachgereicht, sobald an ihnen substanzielle Plan-Arbeit beginnt (`WFB-TREUE-01`).
+← Präsenz-Prüfung nur für Baupläne, die es auf `main` noch nicht gibt (nie Inhalt; `papier_check --gate` Check D); in ks-bau meldet der weiche Haken, ohne anzuhalten. Für ältere Baupläne wird die Ziel-Karte nachgereicht, sobald an ihnen substanzielle Plan-Arbeit beginnt (`WFB-TREUE-01`).
 
 ---
 
@@ -212,3 +212,4 @@ Gültig nur, wenn der Hauptplan die volle Pflichtform trägt (Ziel-Karte, Vision
 **Herkunft (ungeprüfte Praxis, 2026-11-25):** Alter Wortlaut der Übersicht-Zeile im Gerüst 1 vor dem Stand-Nachzug (E5a–E5e erledigt 2026-11-25): „← bisherige Tiefe `../RENOVATION_PLAN.md` bis E5e (aus `docs/vorhaben/bauplaene/`); neue Tiefe `docs/vorhaben/<bereich>/<nr>-<name>/`: `../../RENOVATION_PLAN.md`; unter `plan/`: Rück-Link auf ihre Übersicht“ (Pfade unter `plan/` gelten nicht mehr als aktiv: `scripts/papier_pfade.py`)
 Seit 2026-11-30 (Hans-Entscheid, Ticket #915): neue Pläne verlinken Zeile 1 auf den Hauptplan (Wellen-Plan) oder das Ticket (Hauptplan); alte Pläne behalten ihren Link auf RENOVATION_PLAN.md (seit der Räumung ein Ein-Zeilen-Stub, der Link bleibt gültig).
 Zusatz am 2026-12-28 (#5825, W13-D6), Grund: Das Wellen-Gerüst prüft Kernziele und liest das Versuchsobjekt vor dem Schreiben aus dem vorhandenen Hauptplan; gespeicherte Ziel-Karten-Platzhalter entfallen.
+Abgelöst am 2026-12-30 (#6065, W13-C2), Grund: Hans' Ja zu a, Formfunde und Ausfälle melden in ks-bau sichtbar; alter Wortlaut: „· beim Landen `ticket_sitzung.py landen` (Docwacht und `papier_check --gate`).“ · „← Beim Landen Pflicht nur für Baupläne, die es auf `main` noch nicht gibt (Präsenz, nie Inhalt; `papier_check --gate` Check D).“

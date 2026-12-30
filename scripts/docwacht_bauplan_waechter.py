@@ -3,8 +3,10 @@
 Der Kern liest EINEN Bauplan (oder ein Haupt-/Wellen-Paar) und liefert Befunde
 `{regel, datei, zeile, detail, art}`. Er entscheidet NIE ueber das Anhalten
 (BW-2b): `pruefe_plan`/`pruefe_paar` liefern nur Listen, der CLI-Aufruf endet
-auch mit Befunden mit Exit 0. Ob ein Befund anhaelt, entscheidet spaeter die
-aufrufende Stelle nach B4 und der Mess-Freigabe (BW-4/BW-5, nicht hier).
+auch mit Befunden mit Exit 0. `docwacht_tor` meldet Formfunde mit
+`MELDE_PRAEFIX` und gibt `weiter` zurueck; Ausfall bleibt `nicht_geprueft`.
+`entscheide_weitergabe` und `HALT_FREIGABE` bleiben die Auswahl fuer die
+Formfund-Schlusszeile und die Uebersicht, nicht mehr fuer einen Form-Halt.
 
 Wiederverwendung statt zweiter Pruefer-Implementierung (Bauplan A1 = A):
    - R1  `gate_vorflug.doc_form_pflicht_defekte` + `hygiene_checks.vision_anker_status`
@@ -682,8 +684,8 @@ def freigabe_kennung(b):
     """Kennung eines Befunds in der Freigabe-Menge: Teil-Kennung (F12) oder Regel."""
     return TEIL_KENNUNG.get((b["regel"], b.get("teil")), b["regel"])
 
-# Die eine Schlusszeilen-Fassung an den Halt-Stellen (BW5-1). Der Bau-Graphen
-# (BW5-8) wertet Zeilen mit diesem Präfix als Wächter-Halt, nicht als Ausfall.
+# HALT_PRAEFIX bleibt Lese-Vertrag fuer Graph und bestehende Ausgaben.
+# Neue Formfund-Schlusszeilen tragen ausschliesslich MELDE_PRAEFIX.
 HALT_PRAEFIX = "[DOCWACHT] HALT"
 MELDE_PRAEFIX = "[DOCWACHT] FORMFUND"
 HALT_MOMENTE = ("plan_pruefung", "bau_auftrag", "abschluss")

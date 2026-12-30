@@ -60,10 +60,14 @@ def test_beispiel_6_formfehler_haelt_am_planschreibknoten(
     out = _lauf(state, fake)
     ergebnis, zeilen = gp._plandoc_waechter_modul().docwacht_tor(
         [str(tmp_path / BAUPLAN_REL)], "plan_pruefung", root=str(tmp_path))
-    assert ergebnis == "halt"
-    assert all(z in out["plandoc_block_grund"] for z in zeilen)
-    assert gp.route_nach_plandoc({**state, **out}) == "__end__"
-    assert "Form der Plan-Dokumente ok" not in capsys.readouterr().err
+    # W13-C2 E3: gleiche Funde voll sichtbar; Weg zu Kontra bleibt frei.
+    assert ergebnis == "weiter"
+    assert not out.get("plandoc_block_grund")
+    assert gp.route_nach_plandoc({**state, **out}) == "kontra_node"
+    text = capsys.readouterr().err
+    assert all(z in text for z in zeilen)
+    assert "⚠ Formfunde gemeldet, hält nicht an — weiter zu Kontra (kein Fertig-Urteil)" in text
+    assert "Form der Plan-Dokumente ok" not in text
     assert len(calls) == 1
 
 

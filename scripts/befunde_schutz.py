@@ -24,6 +24,7 @@ Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
   befunde_schutz=ausfall            Exit 3  Form-Pruefung oder Pfad-Ermittlung ausgefallen
   befunde_schutz=formfund           Exit 4  Formfund; Tests nicht rot
 Die Tests laufen auch nach Formfund oder Ausfall; ihre Codes 1/2 gehen vor 3/4.
+Ein bewiesener Formfund (4) geht vor einem gleichzeitigen Pfad-Ausfall (3).
   befunde_schutz=gruen-ohne-tests   Exit 0  nur mit --ohne-tests: check gruen, Befund-Tests bewusst nicht gestartet
 Zwischenzeile `befunde_schutz=noetig` steht vor dem Lauf von check und Tests.
 Kein stiller Fallback: jeder Fehlerweg ist laut.
@@ -109,7 +110,7 @@ def lauf(pfade: Iterable[str], *, check_fn: Callable[[], int] | None = None,
     except Exception as exc:  # noqa: BLE001 - jeder Absturz von check ist ein lauter Werkzeugfehler
         _ausgabe("befunde_schutz=ausfall: check nicht ausfuehrbar: %s: %s" % (type(exc).__name__, exc))
         check_code = 3
-    form_code = 3 if pfad_ausfall or check_code not in (0, 2) else (4 if check_code == 2 else 0)
+    form_code = 4 if check_code == 2 else (3 if pfad_ausfall or check_code != 0 else 0)
     if check_code == 2:
         _ausgabe("befunde_schutz=formfund: check Exit 2; haelt nicht an")
     elif check_code != 0:
@@ -160,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(REPO))
     except (RuntimeError, OSError, UnicodeDecodeError) as exc:
-        _ausgabe("befunde_schutz=ausfall: %s; Pfade unbestimmt, Befund-Tests laufen" % exc)
+        folge = "ohne Befund-Tests (--ohne-tests)" if a.ohne_tests else "Befund-Tests laufen"
+        _ausgabe("befunde_schutz=ausfall: %s; Pfade unbestimmt, %s" % (exc, folge))
         return lauf([], ohne_tests=a.ohne_tests, pfad_ausfall=True)
     return lauf(pfade, ohne_tests=a.ohne_tests)
 

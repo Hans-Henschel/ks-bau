@@ -470,6 +470,27 @@ def test_gate_ausfall_eigener_code_fund_geht_vor(tmp_path, monkeypatch, capsys):
     assert "Pruefer kaputt" in capsys.readouterr().err
 
 
+def test_ausfall_text_und_default_vertrag(tmp_path, monkeypatch, capsys):
+    """W13-C2 Runde 2: Ausfall ist keine objektive A/D/H-Zahl; Melder bleibt main-treu."""
+    ausfall = rdc._befund("Ausfall", "probe.md", None, "git kaputt")
+    text = rdc.render_text(["probe.md"], [ausfall], [ausfall], [])
+    assert "Ausfall" in text and "git kaputt" in text
+    assert "objektive(r) Befund(e)" not in text
+    assert "OK" not in text and "keine Befunde" not in text
+    assert "0 Befund(e)" in text
+    assert rdc.main(["--files-from", str(tmp_path / "fehlt")]) == 1
+    capsys.readouterr()
+    def kaputt(argv):
+        raise RuntimeError("unerwartet kaputt")
+    monkeypatch.setattr(rdc, "_main", kaputt)
+    for argv in ([], ["--selftest"], ["--disziplin-drift"]):
+        with pytest.raises(RuntimeError, match="unerwartet kaputt"):
+            rdc.main(argv)
+    for argv, code in ((["--gate"], 3), (["--kernanker"], 3), (["--gate-main"], 1)):
+        assert rdc.main(argv) == code
+        assert "Traceback" in capsys.readouterr().err
+
+
 def test_o6_lebende_dateien_ohne_zeilenanker():
     """W13-C2 C18: Formfunde und Ausfall melden, Mindestumfang bleibt hart."""
     import warnings

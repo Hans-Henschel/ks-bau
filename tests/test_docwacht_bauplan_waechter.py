@@ -466,8 +466,9 @@ def test_paar_ohne_hauptplan_zeile_und_ohne_rueck_link_haelt_r6(tmp_path):
                           wl.read_text(encoding="utf-8"), str(wl))
     assert [b["regel"] for b in liste] == ["R6"]
     ergebnis, zeilen = w.docwacht_tor([str(h), str(wl)], "plan_pruefung", root=str(tmp_path))
-    assert ergebnis == "halt", zeilen
-    assert "R6" in zeilen[-1], zeilen[-1]
+    # W13-C2 E3: gleiche R6-Funde, nur noch melden statt anhalten.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R6" in zeilen[-1], zeilen[-1]
 
 
 def test_paar_r6_wellenplan_zeigt_auf_anderen_hauptplan(tmp_path):
@@ -599,8 +600,12 @@ def test_freigegebene_regel_haelt_ohne_notausgang(tmp_path, kennung, text):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Frei.md", text)
     for moment in w.HALT_MOMENTE:
         ergebnis, zeilen = w.docwacht_tor([str(datei)], moment, root=str(tmp_path))
-        assert ergebnis == "halt", (moment, zeilen)
-        assert zeilen[-1].startswith(w.HALT_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen[-1]
+        # W13-C2 E3: gleiche Regel und alle Fund-Zeilen, kein Form-Halt.
+        assert ergebnis == "weiter", (moment, zeilen)
+        assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen[-1]
+        assert any(" " + kennung[:2] + " " in z for z in zeilen[:-1])
+        assert moment in zeilen[-1] and "hält nicht an" in zeilen[-1]
+        assert "HALT" not in zeilen[-1] and "Notausgang" not in zeilen[-1]
     for moment in ("anlegen", "anmelden"):
         assert w.docwacht_tor([str(datei)], moment, root=str(tmp_path))[0] == "weiter"
 
@@ -612,11 +617,12 @@ def test_freigegebene_regel_notausgang_uebergeht_halt(tmp_path, monkeypatch, ken
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "bau_auftrag", notausgang="bewusst: Probe %s" % kennung,
         set_id="ticket-42", welle_id="W-BW5B-10", main_root=str(tmp_path), root=str(tmp_path))
-    assert ergebnis == "notausgang", zeilen
-    assert any(z.startswith(w.HALT_PRAEFIX) and kennung + " (form)" in z for z in zeilen), zeilen
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    assert "%s/BAUPLAN_Probe_Frei.md" % VORHABEN in aufzeichnung[0]["text"]
+    # W13-C2 E3: Notausgang validiert weiter, schreibt aber nie eine Notiz.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen
+    assert any(" " + kennung[:2] + " " in z for z in zeilen[:-1])
+    assert "%s/BAUPLAN_Probe_Frei.md" % VORHABEN in "\n".join(zeilen)
+    assert aufzeichnung == []
 
 
 def test_r3_park_vollform_haelt_nicht(tmp_path):
@@ -643,9 +649,11 @@ def test_r5_teile_halten_je_eigener_kennung(tmp_path):
     # Ganze Regel R5 frei -> alle Teile halten (Teil-Kennung schränkt nur ein).
     r = w.entscheide_weitergabe(liste, "angefasst", "abschluss", ("R5",))
     assert r["haelt_an"] is True
-    # Beide Teile sind in der heutigen Freigabe -> das Tor hält an.
+    # W13-C2 E3: beide Teile bleiben im Fund, das Tor meldet statt anzuhalten.
     ergebnis, zeilen = w.docwacht_tor([str(datei)], "abschluss", root=str(tmp_path))
-    assert ergebnis == "halt", zeilen
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+    assert all(kennung in zeilen[-1] for kennung in ("R5b", "R5c"))
 
 
 def test_uebersicht_rechnet_freigabe_ohne_volllauf(tmp_path):
@@ -835,7 +843,7 @@ def test_docwacht_tor_notausgang_schreibt_notiz(tmp_path, monkeypatch):
     # W13-C2 E3: nichts haelt an, daher keine Nachricht nach aussen.
     assert ergebnis == "weiter", zeilen
     assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
-    assert any(" R4 " in z and str(datei) in z for z in zeilen)
+    assert any(" R4 " in z and datei.as_posix() in z for z in zeilen)
     assert "NOTAUSGANG" not in "\n".join(zeilen)
     assert aufzeichnung == []
 

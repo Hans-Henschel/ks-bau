@@ -83,6 +83,8 @@ Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen. Nur Code 3 von fenster, testlist
  testliste, secret, integritaet, docwacht, papier-check und befund-schutz wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code
  bleibt unveraendert. Kleber-Ausfaelle von secret und integritaet bleiben hart.
 Jede Ausfall-Warnung steht als Actions-Annotation und, wenn gesetzt, in GITHUB_STEP_SUMMARY.
+Formfunde von docwacht (2), papier-check (2), befund-schutz (4): eine Annotation,
+alle Ausgabezeilen im Summary; _lauf erhaelt den Pruefernamen ausdruecklich.
 Funde von testliste/testlisten: eine Annotation mit Anzahl, alle Befund-Zeilen im Summary;
 bei testliste zusaetzlich die Abmelde-Zeilen. Die vollstaendigen Details bleiben auch im Log.
 """
@@ -166,7 +168,7 @@ def _ausfall_code(name, rc):
     return rc
 
 
-def _lauf(befehl, repo=REPO):
+def _lauf(befehl, repo=REPO, *, pruefer=None):
     """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
@@ -183,15 +185,6 @@ def _lauf(befehl, repo=REPO):
         # Fataler Eingabe-Befund hat keine Summe; Code 2 bezeichnet dann einen Befund.
         ausfall_warnung("testlisten: %s Befund(e); Details in der Job-Zusammenfassung"
                         % (summe if summe is not None else "1"), details=zeilen)
-    pruefer = None
-    if DOCWACHT_ABSCHNITT in befehl:
-        pruefer = "docwacht"
-    else:
-        for name in ("papier-check", "befund-schutz"):
-            skript = {"papier-check": "scripts/papier_check.py", "befund-schutz": "scripts/befunde_schutz.py"}[name]
-            if skript in befehl:
-                pruefer = name
-                break
     if pruefer is not None and p.returncode == PAPIER_FUNDE[pruefer]:
         ausfall_warnung("%s: Formfund; haelt nicht an; Details in der Job-Zusammenfassung" % pruefer,
                         details=(p.stdout + p.stderr).splitlines())
@@ -265,8 +258,8 @@ def geaenderte_papiere(basis, kopf):
     return plaene, docs
 
 
-def _py(*args):
-    return _lauf([sys.executable, "-X", "utf8", *args])
+def _py(*args, pruefer=None):
+    return _lauf([sys.executable, "-X", "utf8", *args], pruefer=pruefer)
 
 
 def kerntest():
@@ -447,20 +440,20 @@ def pruefe(name):
             raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
         return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
     if name == "befund-schutz":
-        return _ausfall_code(name, _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests"))
+        return _ausfall_code(name, _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests", pruefer=name))
     plaene, docs = geaenderte_papiere(basis, kopf)
     if name == "docwacht":
         if not plaene:
             print("Kein geaenderter Bauplan - nichts zu pruefen.")
             return 0
-        return _ausfall_code(name, _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene]))
+        return _ausfall_code(name, _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene], pruefer=name))
     if name == "papier-check":
         if not docs:
             print("Kein geaendertes Papier unter docs/ - nichts zu pruefen.")
             return 0
         import pfadliste
         with pfadliste.temp_liste(docs) as liste:
-            return _ausfall_code(name, _py("scripts/papier_check.py", "--gate", "--files-from", liste))
+            return _ausfall_code(name, _py("scripts/papier_check.py", "--gate", "--files-from", liste, pruefer=name))
     raise HookFehler("unbekannte Pruefung %r" % name)
 
 

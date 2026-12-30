@@ -31,3 +31,19 @@ def test_befund_tests_bestimmen_ausgang(tmp_path, monkeypatch, capsys):
         assert s.main(["--dateien", str(tmp_path / "fehlt")]) == erwartet
     assert s.lauf(pfade, check_fn=lambda: 0, pytest_fn=kaputt) == 1
     assert s.main(["--basis", "B"]) == 1
+
+
+def test_formfund_vor_pfad_ausfall(monkeypatch, capsys):
+    """W13-C2: bewiesener Formfund bleibt 4 neben unbestimmten Pfaden."""
+    def kaputt(*a, **k):
+        raise RuntimeError("git kaputt")
+    monkeypatch.setattr(s, "geaenderte_pfade", kaputt)
+    monkeypatch.setattr(s, "_check_standard", lambda: 2)
+    gerufen = []
+    monkeypatch.setattr(s, "_pytest_standard", lambda d: gerufen.append(tuple(d)) or 0)
+    assert s.main(["--basis", "B", "--kopf", "K"]) == 4
+    assert gerufen == [s.TESTDATEIEN]
+    text = capsys.readouterr().out
+    assert "git kaputt" in text and "befunde_schutz=formfund" in text
+    assert s.main(["--basis", "B", "--kopf", "K", "--ohne-tests"]) == 4
+    assert gerufen == [s.TESTDATEIEN]
