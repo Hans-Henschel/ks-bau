@@ -1979,7 +1979,8 @@ def _urteil_zeilen(lines, stufen, verdict, blockers):
         spaeter = [i for i in erwaehnt if i > erstes_ja]
         if spaeter:
             nein_idx = spaeter[-1]
-        elif not uneindeutig:
+        # Ablehnung schon vor der Zustimmung erwaehnt: uneindeutig, bleibt None
+        elif not uneindeutig and not any(i < erstes_ja for i in erwaehnt):
             blockers = _blocker_nach(lines, stufen, erstes_ja)
             verdict = "NO-GO" if blockers else "GO"
     if nein_idx is not None:
@@ -2018,7 +2019,8 @@ def extract_verdict(output):
     reine, sichtbare Zeile und fuellt nur die Luecke (Ergebnis sonst None),
     damit die neue Schreibweise kein heutiges Urteil zu GO drehen kann. Blocker
     zaehlen ab der ersten Zustimmung; ein GO mit weiterem Text ist uneindeutig
-    und entwertet jede Zustimmung.
+    und entwertet jede Zustimmung, ebenso eine vor der ersten Zustimmung nur
+    erwaehnte Ablehnung.
     """
     verdict = None
     verdict_line = ""

@@ -3490,6 +3490,10 @@ def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
     for zusatz in ["URTEIL: GO, aber ich lehne ab", "URTEIL: GO/NO-GO"]:
         for text in ["URTEIL: GO\n" + zusatz, zusatz + "\nURTEIL: GO"]:
             assert gc.extract_verdict(text)[0] is None, text
+    # eine erwaehnte Ablehnung VOR der ersten Zustimmung macht uneindeutig
+    text = ("Ich lehne ab, also URTEIL: NO-GO steht fest.\n"
+            "Das Format waere:\nURTEIL: GO")
+    assert gc.extract_verdict(text)[0] is None, text
 
 
 def test_6047_urteil_no_go_vetot():
