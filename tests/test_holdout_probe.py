@@ -654,9 +654,10 @@ class _FakeEskalation:
         self.slots = []
 
     def waehle(self, slot, *, ausschluss_familien=(),
-               zusaetzliche_freigabe=None, kontingent):
+               zusaetzliche_freigabe=None, kontingent,
+               leer_merker_letzter_ausweg=False):
         self.slots.append((slot, tuple(ausschluss_familien),
-                           zusaetzliche_freigabe, kontingent))
+                           zusaetzliche_freigabe, kontingent, leer_merker_letzter_ausweg))
         return SimpleNamespace(cli="opencode", model="zai/%s-kandidat" % slot,
                                startname="zai/%s-kandidat" % slot,
                                konto="test-konto", denkstufe=None,
@@ -676,8 +677,9 @@ def test_ausfuehrer_nimmt_bauer_slot_schreiber_pruefer(monkeypatch, tmp_path):
     hp._echter_ausfuehrer(tmp_path / "ausfuehrer", ["openai"])(
         [{"nr": 1}], kopie_vorher="v", kopie_nachher="n", fixture_root="f")
     hp._echter_schreiber(tmp_path)("auftrag", ausschluss_familien=["openai"])
-    assert fake.slots == [("bauer", ("openai",), {"recon"}, stand),
-                          ("pruefer", ("openai",), None, stand)]
+    # Runde 4: ausdrueckliche Lockerung nur fuer den Ausfuehrer mitpruefen.
+    assert fake.slots == [("bauer", ("openai",), {"recon"}, stand, True),
+                          ("pruefer", ("openai",), None, stand, False)]
     assert gesehen[0]["ausfuehren"] is True
     assert gesehen[0]["rolle"] == "ks-recon-empirie"
     assert gesehen[0]["kandidat"]["model"] == "zai/bauer-kandidat"
@@ -692,7 +694,9 @@ def test_ausfuehrer_ohne_bauer_kandidat_laut(monkeypatch, tmp_path):
     class Leer:
         @staticmethod
         def waehle(slot, *, ausschluss_familien=(),
-                   zusaetzliche_freigabe=None, kontingent):
+                   zusaetzliche_freigabe=None, kontingent,
+                   leer_merker_letzter_ausweg=False):
+            assert leer_merker_letzter_ausweg is True
             assert slot == "bauer"
             assert ausschluss_familien == ("openai",)
             assert zusaetzliche_freigabe == {"recon"}

@@ -617,13 +617,15 @@ def test_rueckkehr_nennt_benutztes_leeres_konto_ohne_merker(monkeypatch, welt):
     meldungen, info = [], {}
     assert build._waehle_bau_modell(
         melder=meldungen.append, benutzt={A}, wahl_info=info) is None
-    # Vertrag der Wahl: Aufruf-Gedaechtnis bleibt draussen; nur leer + Merker zaehlt.
-    assert info == {}
-    assert not any("kein_modell_frei" in m for m in meldungen)
+    # Fund 1, Runde 4: Bau ignoriert den Versuch fuer die Prognose eines
+    # laut Stand leeren Kontos, auch ohne Merker oder Lauf-Leer-Meldung.
+    assert info == {"kontingent_bis": ks.bis_kurz(ks._zeit(zeile["reset"]))}
+    assert any("kein_modell_frei" in m for m in meldungen)
     ent = es._entscheide_kern(
         _state(build_returncode=1, bau_wahl_lage="kein_modell_frei",
-               bau_kontingent_bis=None), None, "bau", jetzt=1001.0)
-    assert ent.abbruch and "kein Kontingent" in ent.grund
+               bau_kontingent_bis=info["kontingent_bis"]), None, "bau", jetzt=1001.0)
+    assert ent.abbruch and "kein Kontingent" not in ent.grund
+    assert info["kontingent_bis"] in ent.grund
 
 
 def test_ersatz_rueckkehr_bei_umbenanntem_modell(monkeypatch, welt):
@@ -901,14 +903,13 @@ def test_rueckkehr_beim_bauen_nur_von_bau_konten(monkeypatch, welt, filter_art):
     meldungen = []
     assert build._waehle_bau_modell(melder=meldungen.append, **kwargs) is None
     rueckkehr = [m for m in meldungen if "kein_modell_frei" in m]
-    if filter_art in {"kein_bau_konto", "alle_ungeeignet"}:
-        # Vertrag: bereits benutztes einziges geeignetes Paar zaehlt nicht.
+    if filter_art == "kein_bau_konto":
         assert rueckkehr == []
     else:
-        # Runde 3: leere Konten zaehlen trotz Konto-Ausschluss mit Stand-Zeit;
-        # nur ein bereits benutztes Paar ohne Leermeldung bleibt draussen.
+        # Runde 4/Fund 1: auch benutzte leere Bau-Konten liefern ihre Zeit;
+        # Freigabe und schreibfaehige CLI bleiben zwingend.
         assert len(rueckkehr) == 1
-        erwartet, nicht = ((frueh, spaet) if filter_art in {"ausschluss", "leere_konten"}
+        erwartet, nicht = ((frueh, spaet) if filter_art in {"ausschluss", "leere_konten", "benutzt"}
                            else (spaet, frueh))
         assert ks.bis_kurz(erwartet["reset"]) in rueckkehr[0]
         assert ks.bis_kurz(nicht["reset"]) not in rueckkehr[0]
@@ -1982,8 +1983,8 @@ def test_graph_nennt_kontingent_beim_bauen(monkeypatch, welt, lage):
     ent = es._entscheide_kern(st, None, "bau", jetzt=1001.0)
     assert ent.situation is es.Situation.BAU_KEIN_MODELL and ent.abbruch
     assert "bau_kontingent_bis" in gp.GraphState.__annotations__
-    if lage == "leer":
-        # Vertrag: bereits benutzt ohne Merker ist keine Rueckkehr-Zusage.
+    if lage in ("leer", "ohne"):
+        # Runde 4/Fund 1: auch benutzt ohne Merker behaelt die Leer-Stand-Zeit.
         assert "kein Kontingent" not in ent.grund
         bis = ks.bis_kurz(zeile["reset"])
         assert bericht["kontingent_bis"] == bis
@@ -1992,7 +1993,7 @@ def test_graph_nennt_kontingent_beim_bauen(monkeypatch, welt, lage):
         assert len(aufrufe) == 1
     else:
         assert "kein Kontingent" in ent.grund
-        if lage in ("ungeeignet", "ohne"):
+        if lage == "ungeeignet":
             assert "kontingent_bis" not in bericht
         assert updates["bau_kontingent_bis"] is None
         assert "veraltet" not in ent.grund
@@ -2234,9 +2235,9 @@ def test_rueckkehr_nennt_im_aufruf_geleertes_konto(monkeypatch, welt, gedaechtni
     if gedaechtnis == "ohne_schreibrecht":
         assert info == {}
     else:
-        # Runde 3: auch expliziter Konto-Ausschluss behaelt die Merker-Zeit;
-        # Modell-Ausschluss und blosses Paar-Gedaechtnis bleiben draussen.
-        zeit = (frueh.isoformat() if gedaechtnis in {"leere_konten", "konto_ausschluss"}
+        # Runde 4/Fund 1: benutztes leeres Bau-Konto behaelt die Merker-Zeit;
+        # nur Modell-Ausschluss und fehlende Freigabe bleiben draussen.
+        zeit = (frueh.isoformat() if gedaechtnis in {"leere_konten", "konto_ausschluss", "benutzt"}
                 else zeile["reset"])
         assert info == {"kontingent_bis": ks.bis_kurz(zeit)}
 

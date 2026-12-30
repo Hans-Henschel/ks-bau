@@ -689,6 +689,7 @@ def _erster_kandidat(slot, ausschluss_familien):
     wahl = eskalation.waehle(
         slot, ausschluss_familien=tuple(ausschluss_familien or ()),
         zusaetzliche_freigabe={"recon"} if slot == AUSFUEHRER_SLOT else None,
+        leer_merker_letzter_ausweg=slot == AUSFUEHRER_SLOT,
         kontingent=kontingent_stand.lies())
     if wahl.model is None:
         if wahl.kontingent_bis is not None:

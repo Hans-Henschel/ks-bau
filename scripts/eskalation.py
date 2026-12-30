@@ -1109,7 +1109,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
            dauerhaft=False, kandidaten_fn=None, kontingent=False,
            rotation_pfad=None, zuletzt=(), melder=None, freigabe_fn=None,
            claude_code_review=False, freigabe_ausnahme=None,
-           ausgeschlossene_basismodelle=()):
+           ausgeschlossene_basismodelle=(), gebremste_konten=(),
+           leer_merker_letzter_ausweg=False):
     """Die gemeinsame lesende Wahl der Startwege, ohne Fortschreibung.
 
     `kandidaten_fn` liefert Registry-Eintraege wie bei `kandidaten`.
@@ -1123,7 +1124,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     Rueckkehr fuer alle Rollen gleich: je sonst zulaessigem Modell die spaetere
     Stand-/ausschliessende Merker-Zeit, davon die frueheste. Aufruf-Gedaechtnis
     bleibt ausgeschlossen; ein leer gemeldetes oder vom Aufrufer ausgeschlossenes
-    Konto zaehlt bei leerem Stand oder Sperr-Merker mit.
+    Konto zaehlt bei leerem Stand oder Leer-Sperr-Merker mit; bei Bau-Rollen
+    auch dann, wenn sein Paar schon versucht wurde. `gebremste_konten` stellt
+    nur zurueck (auch ohne schreibbaren Merker); Leer-Sperren haben Vorrang.
+    `leer_merker_letzter_ausweg` behaelt gemerkt leere Konten als letzten Ausweg,
+    nicht aber laut Stand oder im Aufruf leere Konten (Holdout-Ausfuehrer).
     Unlesbare Karte wirft ModellkarteError fuer alle Aufrufer; sie ist keine
     leere Wahl und darf keinen Bericht kein_modell_frei erzeugen.
     """
@@ -1178,6 +1183,20 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     sperren = {}
     if not dauerhaft:
         sperren = pr.sperren_auswerten(pr._lies_roh(rotation_pfad))
+        sperren = dict(sperren)
+        for konto in gebremste_konten:
+            sperren.setdefault(konto, {"grund": pr.GRUND_BREMSE})
+    gebremst = pr.nur_gebremste_konten(sperren)
+    leer_sperren = set(sperren) - gebremst
+    merker_ausschliessen = (bau_rolle or lauf_rolle == "smoke") and not leer_merker_letzter_ausweg
+    if sperren:
+        hinten = set(sperren) - (leer_sperren if merker_ausschliessen else set())
+        fehlt = leer_sperren if merker_ausschliessen else set()
+        melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen; "
+               "%d Konto/Route(n) ausgeschlossen: %s"
+               % (len(hinten), len(fehlt), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
+                   for k in sorted(sperren))))
     liste = kandidaten(slot, ausschluss_familien=ausschluss_familien,
                        **({"kandidaten_fn": kandidaten_fn} if kandidaten_fn is not None else {}),
                        melder=melder, rotation_pfad=os.devnull, pruef_art=pruef_art,
@@ -1237,7 +1256,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return "Basismodell ausgeschlossen"
         start_ausgeschlossen = (start[1] in ausgeschlossene_startnamen
                                 or start in ausgeschlossene_startnamen)
-        leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in sperren)
+        leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in leer_sperren)
         # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
         # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
         konto_ausschluss = bau_rolle and start_ausgeschlossen
@@ -1246,7 +1265,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         if konten_hart and k["konto"] in gesperrte_konten and not leeres_konto:
             return "Konto im Aufruf ausgeschlossen"
         if start in versucht and not (leeres_konto and (
-                k["konto"] in gesperrte_konten or konto_ausschluss)):
+                bau_rolle or k["konto"] in gesperrte_konten or konto_ausschluss)):
             return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"
@@ -1291,12 +1310,13 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = []
     for k in geeignet:
-        if (bau_rolle or pruef_art == "smoke") and k["konto"] in sperren:
+        if merker_ausschliessen and k["konto"] in leer_sperren:
             aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
         else:
             frei.append(k)
     # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
-    # Weiche Konten kommen zuletzt, bevorzugte andere CLI davor (Nachpruefer).
+    # Nachpruefer: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
+    # zuletzt im Lauf leer. Den Sperr-Rang berechnet nur pruefer_rotation.
     if not konten_hart:
         for k in frei:
             if k["konto"] in gesperrte_konten:
@@ -1304,8 +1324,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                        (k["cli"], k["model"], k["konto"]))
     frei.sort(key=lambda k: (
         k["konto"] in gesperrte_konten,
+        pr.sperr_rang(k["konto"], sperren),
         bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,
-        k["konto"] in sperren or bool(k.get("kontingent_hinten"))))
+        bool(k.get("kontingent_hinten"))))
     bis = None
     if not frei and not dauerhaft:
         wartend = [(k, None) for k in liste]
@@ -1315,12 +1336,16 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         for k, zeit in wartend:
             if grund_dagegen(k, rueckkehr=True) is None:
                 merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
-                          if k["konto"] in sperren and (bau_rolle or pruef_art == "smoke"
+                          if k["konto"] in leer_sperren and (merker_ausschliessen
                               or (konten_hart and k["konto"] in gesperrte_konten)) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         bis = ks.zeit_wahl(rueckkehr)
     if frei:
         k = frei[0]
+        if pr.sperr_rang(k["konto"], sperren) or k["konto"] in gesperrte_konten:
+            zustand = ("gebremst" if k["konto"] in gebremst
+                       and k["konto"] not in gesperrte_konten else "leer")
+            melder("[wahl] HINWEIS: Konto %s %s; letzter Ausweg" % (k["konto"], zustand))
         stufe = regel_denkstufe(k["cli"], k["model"]) if pruef_rolle else None
         freigabe = "/".join(sorted(PRUEF_FREIGABEN if lauf_rolle == "smoke"
                                    else LAUF_ROLLEN_FREIGABEN[lauf_rolle]))

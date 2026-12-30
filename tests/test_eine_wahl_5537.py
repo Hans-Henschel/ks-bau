@@ -139,10 +139,9 @@ def test_rueckkehr_mit_hart_gesperrtem_konto(welt, monkeypatch, mit_stand_leerem
     wahl = es.waehle("bauer", rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in pool], **kw)
     assert wahl.model is None
-    # Runde 5, eine Regel: benutzt bleibt draussen; ein leer gemeldetes
-    # Konto mit Merker ist die ausdrueckliche Ausnahme zum Aufruf-Gedaechtnis.
-    erwartet = frueh if gedaechtnis == "konto" else spaet if mit_stand_leerem_konto else None
-    assert wahl.kontingent_bis == erwartet
+    # Runde 4/Fund 1: ein leeres Bau-Konto zaehlt auch mit benutztem Paar;
+    # der fruehe Leer-Merker bleibt in beiden Gedaechtnis-Faellen massgeblich.
+    assert wahl.kontingent_bis == frueh
 
 
 @pytest.mark.parametrize("als_paar", (True, False))
@@ -242,9 +241,8 @@ def test_pruef_art_folgt_der_lauf_rolle(welt, monkeypatch, art, rolle):
 @pytest.mark.parametrize("blockade", ("benutzt", "konto"))
 @pytest.mark.parametrize("merker", (False, True))
 def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merker):
-    # Runde 3 (4b): benutzte Paare bleiben draussen; ein im Aufruf leer
-    # gemeldetes Konto zaehlt mit leerem Stand ODER Merker zur Rueckkehr.
-    # V7: genaue Zeit nach dem neuen Auftrag pruefen, nicht die alte Merker-Pflicht.
+    # Runde 4/Fund 1: bei Bau-Rollen zaehlt ein leeres Konto auch mit
+    # benutztem Paar. Die anderen Rollen behalten ihre Gedaechtnis-Regel.
     paare, _, pfad = welt
     jetzt = datetime(2030, 1, 1, tzinfo=timezone.utc)
     reset = datetime(2030, 1, 1, 1, tzinfo=timezone.utc)
@@ -260,7 +258,7 @@ def test_rueckkehr_ohne_schon_benutzte(welt, monkeypatch, rolle, blockade, merke
     wahl = es.waehle(rolle, rotation_pfad=pfad, kontingent={"lesbar": True},
         kandidaten_fn=lambda: [dict(cli=paare[0][0], model=paare[0][1])], **kw)
     assert wahl.model is None
-    assert wahl.kontingent_bis == (reset if blockade == "konto" else None)
+    assert wahl.kontingent_bis == (reset if blockade == "konto" or rolle == "bauer" else None)
 
 
 @pytest.mark.parametrize("rolle", ("bauer", "worker", "pruefer", "smoke"))

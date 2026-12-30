@@ -41,6 +41,7 @@ import build
 import graph_prototype_w_graph2 as gp
 import model_registry as mr
 import kontingent_stand as ks
+import modellkarte as mk
 
 TEXT = ("You have insufficient credits to make this request while your other requests "
         "are still running. Please wait for them to finish or purchase more credits "
@@ -64,7 +65,8 @@ def finding(text=TEXT, **kw):
 def welt(monkeypatch, tmp_path):
     monkeypatch.setenv(pr.SPEICHER_ENV, str(tmp_path / "rotation.json"))
     monkeypatch.setattr(ks, "stand_wert", lambda stand: None)
-    monkeypatch.setattr(ks, "lies", lambda **kw: None)
+    # 4b: abgeschalteter Stand, keine Nach-Abfrage in waehle().
+    monkeypatch.setattr(ks, "lies", lambda **kw: False)
     monkeypatch.setattr(gc, "_gesperrt_grund", lambda cli: None)
     monkeypatch.setattr(gc, "_pruef_beleg", lambda *a: (True, ""))
     monkeypatch.setattr(pr, "_kategorie_quelle", lambda: {})
@@ -73,6 +75,7 @@ def welt(monkeypatch, tmp_path):
     karte = {p: dict(freigabe={"bau", "pruefung"}, basismodell=p[1]) for p in (A, A2, B, C)}
     monkeypatch.setattr(gc, "_pruefkarte", lambda *a: karte)
     monkeypatch.setattr(build, "_bau_karte", lambda *a, **kw: karte)
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: build._bau_karte())
     return tmp_path
 
 
@@ -157,7 +160,7 @@ def test_uebergebener_ausschluss_nach_bremse_heisst_nicht_leer(
                        strukturierter_fehler_art="local", abbruch_grund="local_error")
 
     monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
-        dict(cli=B[0], model=B[1], konto="openai", rang_gesperrt=0)])
+        dict(cli=B[0], model=B[1], konto="openai", familie=gc.familie(B[1]), rang_gesperrt=0)])
     monkeypatch.setattr(build, "run_adapter", adapter)
     monkeypatch.setattr(build, "_bau_vorlauf", lambda args: (None, "Auftrag", str(welt)))
     monkeypatch.setattr(build, "_kern_waechter_anlegen", lambda *a: None)
@@ -194,7 +197,7 @@ def test_nachpruefung_behandelt_bremse_nicht_als_leeres_konto(
     paare = [A, A2, B] if freies_konto else [A, A2]
 
     def kandidaten(*a, **kw):
-        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in paare], gesperrt=pr.lies_sperren())
 
     def basis(_id):
@@ -272,13 +275,17 @@ def test_nachpruefung_waehlt_frei_dann_gebremst_dann_gemerkt_leer(
     monkeypatch.setattr(mr, "hersteller", lambda m: (familien.get(m), "test"))
     monkeypatch.setattr(gc, "treue_faehig", lambda *a: (True, "Test-Profil"))
     paare = [B, A, frei, frei_pi]
-    karte = {p: dict(freigabe={"pruefung"}) for p in paare}
+    # 4b sortiert in waehle() erneut mit der Karten-Grenze: denselben
+    # bisher im Kandidaten-Stub gesetzten Rang dort hinterlegen.
+    karte = {p: dict(freigabe={"pruefung"},
+                    rang=2 if p == frei else 1 if p == frei_pi else 0) for p in paare}
     monkeypatch.setattr(gc, "_pruefkarte", lambda: karte)
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: karte)
     pr.merke_sperre("openai", grund="kontingent_erschoepft")
     pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE, dauer_s=pr.BREMSE_S)
 
     def kandidaten(*a, **kw):
-        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in paare], gesperrt=pr.lies_sperren(),
                            kategorie={frei: {"rang": 2}, frei_pi: {"rang": 1}})
 
@@ -313,7 +320,7 @@ def test_nachpruefung_meidet_bremse_auch_ohne_schreibbaren_merker(
     aufrufe, werte = [], []
 
     def kandidaten(*a, **kw):
-        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in (A, A2, B)], gesperrt=pr.lies_sperren())
 
     def unbeschreibbar(konto, **kw):
@@ -409,11 +416,14 @@ def test_bau_rechnet_bremse_nicht_als_leeres_kontingent(welt, monkeypatch, lage)
     reset = ks.merker_zeit(jetzt + 600)
 
     def kandidaten(rolle, **kw):
-        paare = [A] if lage == "stand_und_bremse" else [B]
+        # 4b-Vertrag prognostiziert jedes sonst geeignete leere Konto.
+        # Fuer die reine Brems-Probe kein zusaetzliches leeres B vortaeuschen;
+        # A bleibt benutzt/ausgeschlossen. Echte Leer-Zeit prueft der dritte Fall.
+        paare = [A] if lage == "stand_und_bremse" else []
         kw["statistik"]["kontingent_leer"] = [
             (c, m, gc.familie(m), reset) for c, m in paare]
         return [] if lage == "stand_und_bremse" else [
-            dict(cli=A[0], model=A[1], konto="commandcode", rang_gesperrt=1)]
+            dict(cli=A[0], model=A[1], konto="commandcode", familie=gc.familie(A[1]), rang_gesperrt=1)]
 
     monkeypatch.setattr(es, "kandidaten", kandidaten)
     info, meldungen = {}, []
@@ -436,7 +446,7 @@ def test_folge_bauer_erfaehrt_bremse_statt_leer(welt, monkeypatch, capsys, zwisc
     paare = [A, B] if zwischen is None else [A, B, C]
 
     def kandidaten(rolle, **kw):
-        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in paare], gesperrt=pr.lies_sperren())
 
     def adapter(cli, model, prompt_file, *a, **kw):
@@ -483,7 +493,7 @@ def test_folge_bauer_erfaehrt_bremse_statt_leer(welt, monkeypatch, capsys, zwisc
 def test_erstwahl_meldet_bremse_auch_ohne_stand_ausschluss(welt, monkeypatch, capsys):
     gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
     monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
-        dict(cli=A[0], model=A[1], konto="commandcode", rang_gesperrt=1)])
+        dict(cli=A[0], model=A[1], konto="commandcode", familie=gc.familie(A[1]), rang_gesperrt=1)])
     assert gp.erstwahl("bauer", {"stationen": {"bauer": {"erstwahl": True}}}) == A
     text = capsys.readouterr().err.lower()
     assert "gebremst" in text and "letzter ausweg" in text
@@ -652,7 +662,7 @@ def test_smoke_schliesst_gebremstes_konto_nicht_aus(welt):
 
 def test_bau_und_erstwahl_nehmen_gebremstes_konto_als_letzten_ausweg(welt, monkeypatch, capsys):
     gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
-    pool = [dict(cli=A2[0], model=A2[1], konto="commandcode", rang_gesperrt=1)]
+    pool = [dict(cli=A2[0], model=A2[1], konto="commandcode", familie=gc.familie(A2[1]), rang_gesperrt=1)]
     def kandidaten(rolle, **kw):
         if "statistik" in kw:
             kw["statistik"]["kontingent_leer"] = [(B[0], B[1], "openai", None)]
@@ -666,7 +676,7 @@ def test_bau_und_erstwahl_nehmen_gebremstes_konto_als_letzten_ausweg(welt, monke
     profil = {"stationen": {"bauer": {"erstwahl": True}}}
     assert gp.erstwahl("bauer", profil) == A2
     assert "gebremst" in capsys.readouterr().err
-    pool.append(dict(cli=B[0], model=B[1], konto="openai", rang_gesperrt=0))
+    pool.append(dict(cli=B[0], model=B[1], konto="openai", familie=gc.familie(B[1]), rang_gesperrt=0))
     assert build._waehle_bau_modell(melder=lambda t: None) == B
     assert gp.erstwahl("bauer", profil) == B
     pool.pop()
@@ -723,7 +733,7 @@ def test_bau_zieht_nach_bremse_anderes_modell_desselben_kontos(
     aufrufe = []
 
     def kandidaten(rolle, **kw):
-        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c), familie=gc.familie(m))
                             for c, m in (A, A2, B)], rolle=rolle,
                            gesperrt=pr.lies_sperren())
 

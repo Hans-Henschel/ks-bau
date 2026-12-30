@@ -350,6 +350,102 @@ def test_rueckkehr_mit_ausgeschlossenem_leerem_konto(monkeypatch, welt, ausschlu
                     if zweites_konto or (ausschluss != "modell" and quelle != "keine") else {})
 
 
+# Runde 4, notwendigkeit: muss. Vor RED: Bremse wird als Leer-Sperre
+# ausgeschlossen/als Rueckkehrzeit gerechnet; versuchtes leeres Bau-Konto
+# verschwindet aus der Prognose; Holdout versucht Leer-Merker nicht; Sperren
+# wirken ohne Meldung. Nur Registry/Karte/Stand/Vermerk-Grenzen ersetzt.
+@pytest.mark.parametrize("rolle", ["bauer", "smoke", "go_nachpruefung", "go_sichtung"])
+@pytest.mark.parametrize("quelle", ["merker", "aufruf"])
+def test_bremse_rang_und_keine_rueckkehr_zeit(monkeypatch, welt, rolle, quelle, capsys):
+    frueh = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    sperren = {"konto-opencode": dict(bis=frueh.timestamp(), grund="kontingent_erschoepft")}
+    if quelle == "merker":
+        sperren["konto-pi"] = dict(bis=frueh.timestamp(), grund=pr.GRUND_BREMSE)
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: sperren)
+    kwargs = dict(gebremste_konten={"konto-pi"}) if quelle == "aufruf" else {}
+    if rolle in ("go_nachpruefung", "go_sichtung"):
+        # Freie gemiedene CLI bleibt vor Bremse; fremde Familie bleibt Pflicht.
+        welt.karte[welt.paare[2]]["freigabe"] = set()
+        assert gn.modell_waehlen("original", pruef_art=rolle,
+            bevorzugte_cli_nicht="opencode", **kwargs)["model"] == "test-a"
+        sperren.pop("konto-opencode")
+        assert gn.modell_waehlen("original", pruef_art=rolle,
+            bevorzugte_cli_nicht="opencode", **kwargs)["model"] == "test-b"
+        # Ohne freien Zugang: Bremse vor gemerkt leer, dann im Lauf leer.
+        sperren["konto-opencode"] = dict(bis=frueh.timestamp(), grund="kontingent_erschoepft")
+        assert gn.modell_waehlen("original", pruef_art=rolle,
+            gesperrte_konten={"konto-pi"}, **kwargs)["model"] == "test-b"
+        assert "letzter Ausweg" in capsys.readouterr().out
+    else:
+        assert es.waehle(rolle, **kwargs).model == "test-c"
+        welt.karte[welt.paare[2]]["freigabe"] = set()
+        wahl = es.waehle(rolle, **kwargs)
+        assert wahl.model == "test-a" and wahl.kontingent_bis is None
+        if rolle == "bauer":
+            info = {}
+            assert build._waehle_bau_modell(wahl_info=info, **kwargs) == welt.paare[0]
+            assert "kontingent_bis" not in info
+    # Nur die Bremse ist vorhanden: nach verbrauchtem Paar keine Rueckkehrzeit.
+    sperren.pop("konto-opencode")
+    monkeypatch.setattr(mr, "alle_kandidaten", lambda: [dict(cli="pi", model="test-a")])
+    wahl = es.waehle(rolle, benutzt=[welt.paare[0]], **kwargs)
+    assert wahl.model is None and wahl.kontingent_bis is None
+    # Leer-Merker gewinnt auch gegen die nur im Aufruf bekannte Bremse.
+    sperren["konto-pi"] = dict(bis=frueh.timestamp(), grund="kontingent_erschoepft")
+    if rolle in ("bauer", "smoke"):
+        wahl = es.waehle(rolle, gebremste_konten={"konto-pi"})
+        assert wahl.model is None and wahl.kontingent_bis == frueh
+
+
+@pytest.mark.parametrize("quelle", ["stand", "merker", "stand_und_bremse"])
+def test_rueckkehr_bau_mit_versuchtem_leerem_konto(monkeypatch, welt, quelle):
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(mr, "alle_kandidaten", lambda: [dict(cli="pi", model="test-a")])
+    monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+    monkeypatch.setattr(ks, "bewerte", lambda *a: dict(
+        status="frei" if quelle == "merker" else "leer", bis=bis.isoformat(),
+        konto="konto-pi", quelle="Test", stand=bis.isoformat(), hinten=False))
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: {
+        "konto-pi": dict(bis=bis.timestamp() + 1800,
+            grund=pr.GRUND_BREMSE if quelle == "stand_und_bremse" else "kontingent_erschoepft")
+    } if quelle != "stand" else {})
+    info = {}
+    assert build._waehle_bau_modell(benutzt={welt.paare[0]}, wahl_info=info) is None
+    erwartet = ks.merker_zeit(bis.timestamp() + 1800) if quelle == "merker" else bis
+    assert info == {"kontingent_bis": ks.bis_kurz(erwartet)}
+
+
+def test_holdout_nimmt_leer_gemerktes_konto_zuletzt(monkeypatch, welt):
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    sperren = {"konto-pi": dict(bis=bis.timestamp(), grund="kontingent_erschoepft")}
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: sperren)
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-b"
+    sperren["konto-opencode"] = dict(bis=bis.timestamp(), grund=pr.GRUND_BREMSE)
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-c"
+    welt.karte[welt.paare[2]]["freigabe"] = set()
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-b"
+    welt.karte[welt.paare[1]]["freigabe"] = set()
+    assert hp._erster_kandidat("bauer", ())["model"] == "test-a"
+    # Die ausdrueckliche Lockerung gilt nur dem Holdout, nicht normalem Bau.
+    assert es.waehle("bauer").model is None
+
+
+@pytest.mark.parametrize("rolle", ["bauer", "worker"])
+def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle):
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: {
+        "konto-pi": dict(bis=bis.timestamp(), grund=pr.GRUND_BREMSE),
+        "konto-opencode": dict(bis=bis.timestamp(), grund="kontingent_erschoepft")})
+    meldungen = []
+    assert es.waehle(rolle, melder=meldungen.append).model == "test-c"
+    text = "\n".join(meldungen)
+    assert "gebremst" in text and "Kontingent-Sperre" in text
+    assert "1 Konto/Route(n)" in text if rolle == "bauer" else "2 Konto/Route(n)" in text
+    assert "HINTEN" in text
+    if rolle == "bauer":
+        assert "ausgeschlossen" in text
+
+
 def test_wahl_grund_bleibt_kurz():
     aus = [("pi", "privater-name-%d" % i, "Modell ausgeschlossen") for i in range(500)]
     text = mk.wahl_grund("bauer", "pi", "test", "konto-test", None,

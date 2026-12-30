@@ -190,6 +190,9 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     Kontingent-Ausfall im selben Fall) ganz uebersprungen.
     `bevorzugte_cli_nicht` stellt freie Kandidaten dieser CLI zurueck, noch vor
     Kandidaten auf weich gesperrten Konten; None laesst die Reihenfolge unberuehrt.
+    Rangfolge: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
+    zuletzt im Lauf leer. `gebremste_konten` wirkt auch ohne schreibbaren Merker;
+    eine Leer-Sperre hat Vorrang. Gebremst bleibt letzter Ausweg, nie Ausschluss.
     Alle Filter und die Rueckkehr-Zeit kommen aus `eskalation.waehle()`.
     Die Lauf-Rolle folgt der Pruef-Art (auch go_sichtung); das Ergebnis traegt
     Startnamen, Denkstufe und Wahlgrund fuer den Adapter.
@@ -206,6 +209,7 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         rolle, ausschluss_familien=(fam,), pruef_art=pruef_art,
         ausgeschlossene_modelle=ausgeschlossen, gesperrte_konten=gesperrte_konten,
         konten_hart=konten_hart, bevorzugte_cli_nicht=bevorzugte_cli_nicht,
+        gebremste_konten=gebremste_konten,
         kontingent=kontingent_stand.lies(), melder=melden)
     # Diagnose aus der Wahl, keine zweite Filterung beim Aufrufer.
     for cli, model, grund in wahl.ausgeschlossen:

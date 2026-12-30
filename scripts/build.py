@@ -1703,6 +1703,7 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         wahl = eskalation.waehle(
             "bauer", erlaubte_programme=SCHREIBFAEHIGE_CLIS,
             gesperrte_konten=leere_konten or (), konten_hart=True,
+            gebremste_konten=gebremste_konten or (),
             benutzt=benutzt or (), zuletzt=zuletzt, kontingent=stand,
             melder=melder, **eingaben)
         if wahl_info is not None and wahl.model is not None:
