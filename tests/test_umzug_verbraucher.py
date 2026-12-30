@@ -20,6 +20,7 @@ import pytest
 import brief_preflight as bp
 import cockpit_quellen as cq
 import code_bild as cb
+import codex_haken_einrichten as che
 import fenster_messen as fm
 import gate_vorflug as gv
 import graph_prototype_w_graph2 as g
@@ -414,6 +415,27 @@ def test_abgleich_nach_umbenennen_und_fremd_grenze(ort, tmp_path):
         assert re.search(oa._PS_HAUPT_MUSTER, pfad), pfad
     for pfad in ("C:/x/kalter-stern/12/a.py", "C:/x/kalter-stern/_haupt2/a.py"):
         assert not re.search(oa._PS_HAUPT_MUSTER, pfad), pfad
+
+
+def test_werkzeug_klon_folgt_der_grundkopie_regel(ort, monkeypatch, capsys):
+    """`--schreiben` gelingt aus dem Werkzeug-Klon vor und nach dem Umbenennen seiner Grundkopie."""
+    alt = ordner(ort, "Bau_System.fremd", "ks-bau", "_haupt")
+    ordner(alt, ".git")
+    (ordner(alt, "scripts", "hooks") / "codex_user_einstieg.py").write_text("", encoding="utf-8")
+    datei = ort / "hooks.json"
+    neu = ort / "ks-bau" / "_haupt"
+    for klon in (alt, neu):
+        if klon == neu:
+            ordner(neu.parent)
+            alt.rename(neu)
+        datei.write_text('{"hooks": {}}', encoding="utf-8")
+        monkeypatch.setenv("KS_CODEX_HAUPTORDNER", str(klon))
+        code = che.main(["--datei", str(datei), "--schreiben"])
+        assert code == 0, (klon, capsys.readouterr().err)
+        eintraege = json.loads(datei.read_text(encoding="utf-8"))["hooks"].values()
+        teile = [teil for gruppen in eintraege for gruppe in gruppen for haken in gruppe["hooks"]
+                 for teil in shlex.split(haken["command"])]
+        assert (klon / "scripts" / "hooks" / "codex_user_einstieg.py").as_posix() in teile
 
 
 def test_verbraucher_nach_umbenennen(ort, monkeypatch):
