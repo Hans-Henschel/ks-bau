@@ -742,6 +742,10 @@ try {
         }
         $Ziel = Join-Path $Ort 'Bau_System'
         $Umgebung = Join-Path $Ort 'venv'
+        # Umbenannte Grundkopie: sonst entstuende eine zweite Kopie neben kalter-stern\_haupt.
+        if ((Test-Path -LiteralPath (Join-Path $Ort 'kalter-stern\_haupt\.git')) -and -not (Test-Path -LiteralPath (Join-Path $Ziel '.git'))) {
+            throw 'Die Grundkopie liegt schon unter kalter-stern\_haupt, unter Bau_System steht keine. Einen anderen Ort ueber KS_SYSTEM_ORT waehlen'
+        }
         if ((Test-Path -LiteralPath $Ort) -and -not (Test-Path -LiteralPath $Ort -PathType Container)) {
             throw 'KS-Ort ist kein Ordner. Einen anderen Ort ueber KS_SYSTEM_ORT waehlen'
         }

@@ -2038,7 +2038,20 @@ def _quellen_namen(fremd, dach):
         namen.update(_ablage_eintraege(projekt, nummern=True))
     namen.update(_ablage_eintraege(Path(fremd) / "kalter-stern", nummern=True))
     namen.update(_ablage_eintraege(dach, nummern=True))
+    for projekt, altes_dach in ((wurzeln.PAPIER_ORDNERNAME, fremd), (wurzeln.CODE_ORDNERNAME, dach)):
+        neu = _neues_quellen_dach(projekt, altes_dach)
+        if neu is not None:
+            namen.update(_ablage_eintraege(neu, nummern=True))
     return namen
+
+
+def _neues_quellen_dach(projekt, altes_dach):
+    """`<Ort>/<projekt>` zum abgeleiteten alten Dach, sonst None (eigene Basis). Nur Quelle, nie Raeumziel."""
+    try:
+        neu = wurzeln.ticket_orte(projekt, "0", str(altes_dach))[1]
+    except wurzeln.WurzelFehler as exc:
+        raise NichtPruefbar(f"Quellen-Orte unlesbar: {exc}") from exc
+    return None if neu is None else Path(neu).parent
 
 
 def zusatzquellen(tickets, repos):
@@ -2046,12 +2059,16 @@ def zusatzquellen(tickets, repos):
 
     Papiere sind nur Quellen, niemals Raeumwurzeln. Alle Projekt-Grundkopien
     werden unabhaengig von Zielmarken und Projekteinstellungen gelesen.
+    Stehen Papiere am alten UND am neuen Ort, zaehlen beide; ebenso eine umbenannte
+    ks-bau-Grundkopie.
     """
     papiere, result = {}, list(repos)
     # Nur die vom Aufrufer eingespeisten Projekt-Ablagen erweitern: umgebung()
     # liefert alle Grundkopien. Synthetische/lokale Listen greifen nie nebenbei
     # auf den echten Bestand zu, wenn sie keine Projekt-Ablage enthalten.
-    ablagen = {Path(p).parent.parent for p, _ in repos if Path(p).name == "_haupt"}
+    # `<Ort>/kalter-stern/_haupt` ist die umbenannte Papier-Grundkopie, ihr Ort keine Projekt-Ablage.
+    ablagen = {Path(p).parent.parent for p, _ in repos
+               if Path(p).name == "_haupt" and Path(p).parent.name != wurzeln.PAPIER_ORDNERNAME}
     try:
         fremd = Path(wurzeln.systemorte().fremd_ordner).absolute()
     except (OSError, ValueError, TypeError, AttributeError, wurzeln.WurzelFehler):
@@ -2070,6 +2087,16 @@ def zusatzquellen(tickets, repos):
             if not os.path.lexists(klon) and (projekt / "AUFGEGEBEN").is_file():
                 continue
             if not any(Path(p).absolute() == klon.absolute() for p, _ in result):
+                result.append((klon, _repo_name(klon)))
+        papier_neu = _neues_quellen_dach(wurzeln.PAPIER_ORDNERNAME, fremd)
+        if papier_neu is not None:
+            try:
+                klon = Path(wurzeln.code_grundkopie(str(fremd)))
+            except wurzeln.WurzelFehler as exc:
+                raise NichtPruefbar(f"Quellen-Orte unlesbar: {exc}") from exc
+            for papier in _ablage_eintraege(papier_neu, nummern=True):
+                papiere.setdefault(papier.name, []).append(papier)
+            if klon.parent.parent != fremd and not any(Path(p).absolute() == klon.absolute() for p, _ in result):
                 result.append((klon, _repo_name(klon)))
     return papiere, result
 
@@ -2454,10 +2481,17 @@ def _tickets_orte(nummern, fremd, dach):
             except OSError:
                 pass  # Quelle bleibt sichtbar unpruefbar, niemals still wegfiltern.
             vorhanden.append(p)
-        if vorhanden or os.path.lexists(steuer):
+        # Der Steuer-Ordner am neuen Ort ist nur Beleg-Quelle, nie Raeumwurzel.
+        try:
+            neu = wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, n, str(dach))[1]
+            quellen = [p for p in (steuer, None if neu is None else Path(neu))
+                       if p is not None and wurzeln.pfad_steht(p)]
+        except wurzeln.WurzelFehler as exc:
+            raise NichtPruefbar(f"Steuer-Orte unlesbar: {exc}") from exc
+        if vorhanden or quellen:
             tickets[n] = vorhanden
-            if os.path.lexists(steuer):
-                tickets.quellen[n] = [steuer]
+            if quellen:
+                tickets.quellen[n] = quellen
     return tickets
 
 
@@ -2626,8 +2660,10 @@ def umgebung(nr=None, *, lesend=False, gh=gh_lesen, wiederherstellen=False,
                 tickets.raeum_nummern.add(n)
     # Auch Steuer-/Papierordner ohne Marke enthalten projektuebergreifende Belege.
     dach = Path(orte.arbeitsordner_dach)
-    for steuer in _ablage_eintraege(dach, nummern=True):
-        tickets.quellen.setdefault(steuer.name, []).append(steuer)
+    neu_dach = _neues_quellen_dach(wurzeln.CODE_ORDNERNAME, dach)
+    for wurzel in (dach, *([] if neu_dach is None else [neu_dach])):
+        for steuer in _ablage_eintraege(wurzel, nummern=True):
+            tickets.quellen.setdefault(steuer.name, []).append(steuer)
     for n, quellen in tickets.quellen.items():
         tickets.quellen[n] = list({os.path.normcase(os.path.abspath(p)): p for p in quellen}.values())
     if lesend:

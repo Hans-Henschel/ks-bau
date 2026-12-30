@@ -115,10 +115,22 @@ def _unter(pfad: str, ort: str) -> bool:
     return p == o or p.startswith(o.rstrip("\\/") + os.sep)
 
 
-def ort_von(hauptordner: str) -> str:
-    """Der Ort des Systems = Elternordner des Hauptordners (Quelle: Wurzel-Vertrag,
-    Hauptordner liegt direkt im Ort). Nur was darunter liegt, gilt als eigen."""
-    return os.path.dirname(os.path.abspath(hauptordner))
+def ort_von(hauptordner: str, ort: str | None = None) -> str:
+    """Der Ort des Systems; nur was darunter liegt, gilt als eigen. Ein uebergebener `ort` gilt.
+    Vorgabe: Elternordner des Hauptordners (Quelle: Wurzel-Vertrag, Hauptordner liegt direkt im Ort).
+    Einzige Ausnahme: genau die Grundkopie `<Ort>/ks-bau/_haupt` oder `<Ort>/kalter-stern/_haupt`
+    zum ausdruecklich gesetzten Ort (`KS_SYSTEM_ORT`); dann gilt `<Ort>`."""
+    if ort is not None:
+        return os.path.abspath(ort)
+    haupt = os.path.abspath(hauptordner)
+    try:
+        for projekt in (wurzeln.CODE_ORDNERNAME, wurzeln.PAPIER_ORDNERNAME):
+            dach = wurzeln.neues_dach(projekt)
+            if dach is not None and _norm(haupt) == _norm(dach + "/" + wurzeln.KLON_PAAR[1]):
+                return os.path.dirname(os.path.dirname(haupt))
+    except wurzeln.WurzelFehler as exc:
+        raise OrtGitFehler(str(exc)) from exc
+    return os.path.dirname(haupt)
 
 
 def _lies_zeile(datei: str):
@@ -136,7 +148,7 @@ def _loese_auf(wert: str, basis: str) -> str:
     return os.path.abspath(wert if _ist_absolut(wert) else os.path.join(basis, wert))
 
 
-def eintraege(hauptordner: str) -> list:
+def eintraege(hauptordner: str, *, ort: str | None = None) -> list:
     """ALLE Eintraege unter `<hauptordner>/.git/worktrees/*`, ohne jeden Filter (auch
     prunable, auch mit fehlender/beschaedigter `.git`-Datei). Je Eintrag:
     name, gitdir_roh (None = fehlt/unlesbar), ordner (aufgeloester Arbeitsordner oder
@@ -146,7 +158,7 @@ def eintraege(hauptordner: str) -> list:
     wt = os.path.join(hauptordner, ".git", "worktrees")
     if not os.path.isdir(wt):
         return erg
-    ort = ort_von(hauptordner)
+    ort = ort_von(hauptordner, ort)
     gesehen = {}
     for name in sorted(os.listdir(wt)):
         edir = os.path.join(wt, name)
@@ -179,24 +191,24 @@ def eintraege(hauptordner: str) -> list:
     return erg
 
 
-def probleme(hauptordner: str) -> list:
+def probleme(hauptordner: str, *, ort: str | None = None) -> list:
     """Menschenlesbare Liste aller Eintrags-Probleme (leer = jeder Eintrag eigen und gesund)."""
     return ["%s: %s (%s)" % (e["name"], g, e["ordner"] or "Ordner unbekannt")
-            for e in eintraege(hauptordner) for g in e["probleme"]]
+            for e in eintraege(hauptordner, ort=ort) for g in e["probleme"]]
 
 
-def eigene_gesunde_ordner(hauptordner: str) -> list:
+def eigene_gesunde_ordner(hauptordner: str, *, ort: str | None = None) -> list:
     """Arbeitsordner aller Eintraege, die eigen und gesund sind."""
-    return [e["ordner"] for e in eintraege(hauptordner) if e["ordner"] and not e["probleme"]]
+    return [e["ordner"] for e in eintraege(hauptordner, ort=ort) if e["ordner"] and not e["probleme"]]
 
 
-def verweise(hauptordner: str) -> list:
+def verweise(hauptordner: str, *, ort: str | None = None) -> list:
     """[(beschreibung, roh, aufgeloest)] ALLER gitdir-Verweise beider Richtungen: jede
     `.git/worktrees/*/gitdir` und die `.git`-Datei jedes genannten Arbeitsordners, ohne
     Verengung auf eigene/gesunde Ordner."""
     erg = []
     wt = os.path.join(hauptordner, ".git", "worktrees")
-    for e in eintraege(hauptordner):
+    for e in eintraege(hauptordner, ort=ort):
         if e["gitdir_roh"] is not None:
             erg.append(("Haupt->Arbeitsordner %s" % e["name"], e["gitdir_roh"],
                         _loese_auf(e["gitdir_roh"], os.path.join(wt, e["name"]))))
@@ -215,20 +227,21 @@ def _konfig(hauptordner: str, schluessel: str):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def soll_ist(hauptordner: str, *, relativ: bool = True, hooks: bool = True) -> list:
+def soll_ist(hauptordner: str, *, relativ: bool = True, hooks: bool = True,
+             ort: str | None = None) -> list:
     """Nur lesend: Liste der Abweichungen vom Soll (leer = in Ordnung). `hooks=False`
     (Fremd-Projekte, 8.7): `core.hooksPath` und der Hook-Ordner gehoeren dem Fremd-Projekt
     und sind nie Soll."""
     if not os.path.isdir(os.path.join(hauptordner, ".git")):
         raise OrtGitFehler("kein Hauptordner mit .git-Verzeichnis: %s" % hauptordner)
     abw = []
-    for p in probleme(hauptordner):
+    for p in probleme(hauptordner, ort=ort):
         abw.append("Eintrag nicht eigen/gesund (anwenden bricht ab): %s" % p)
     soll_konf = "true" if relativ else "false"
     ist_konf = _konfig(hauptordner, KONFIG_RELATIV)
     if (ist_konf or "false").lower() != soll_konf:
         abw.append("%s ist %r, Soll %r" % (KONFIG_RELATIV, ist_konf, soll_konf))
-    for beschr, roh, _aufg in verweise(hauptordner):
+    for beschr, roh, _aufg in verweise(hauptordner, ort=ort):
         if _ist_absolut(roh) == relativ:
             abw.append("gitdir-Verweis %s ist %s, Soll %s" % (
                 beschr, "absolut" if relativ else "relativ",
@@ -253,7 +266,7 @@ def _echte_hauptordner() -> set:
 
 
 def anwenden(hauptordner: str, *, relativ: bool = True, ja_echt: bool = False,
-             hooks: bool = True) -> list:
+             hooks: bool = True, ort: str | None = None) -> list:
     """Bringt die Git-Schicht ins Soll; Rueckgabe: ausgefuehrte Schritte (leer,
     wenn schon im Soll = idempotent). `relativ=False` ist der Rueckweg."""
     if not ja_echt and _norm(hauptordner) in _echte_hauptordner():
@@ -267,24 +280,24 @@ def anwenden(hauptordner: str, *, relativ: bool = True, ja_echt: bool = False,
     # halb kaputte Arbeitsordner (Schreibgrenze ueber die Pfad-Liste nicht haltbar). Konsequenz:
     # VOR jedem Schreiben ALLE Eintraege unter .git/worktrees/* pruefen (kein Filter, auch
     # prunable); nur wenn jeder eigen und gesund ist, wird geschrieben.
-    probl = probleme(hauptordner)
+    probl = probleme(hauptordner, ort=ort)
     if probl:
         raise OrtGitFehler("Eintraege nicht eigen/gesund, nichts geschrieben (erst `git worktree "
                            "prune` bzw. entfernen/reparieren): %s" % "; ".join(probl))
-    abw = soll_ist(hauptordner, relativ=relativ, hooks=hooks)
+    abw = soll_ist(hauptordner, relativ=relativ, hooks=hooks, ort=ort)
     if not abw:
         return schritte
     try:
-        return _schreibe(hauptordner, abw, schritte, relativ, hooks)
+        return _schreibe(hauptordner, abw, schritte, relativ, hooks, ort)
     except OrtGitFehler as exc:
         if schritte and not exc.schritte:
             raise OrtGitFehler(str(exc), schritte) from exc
         raise
 
 
-def _schreibe(hauptordner, abw, schritte, relativ, hooks):
+def _schreibe(hauptordner, abw, schritte, relativ, hooks, ort):
     """Schreibteil von `anwenden`; `schritte` wird laufend gefuellt (bei Abbruch: Teiländerung sichtbar)."""
-    ordner = eigene_gesunde_ordner(hauptordner)
+    ordner = eigene_gesunde_ordner(hauptordner, ort=ort)
     soll_konf = "true" if relativ else "false"
     if (_konfig(hauptordner, KONFIG_RELATIV) or "false").lower() != soll_konf:
         _git(["config", "--local", KONFIG_RELATIV, soll_konf], hauptordner)
@@ -299,7 +312,7 @@ def _schreibe(hauptordner, abw, schritte, relativ, hooks):
     if hooks and _konfig(hauptordner, "core.hooksPath") != HOOKS_PFAD_REL:
         _git(["config", "--local", "core.hooksPath", HOOKS_PFAD_REL], hauptordner)
         schritte.append("config core.hooksPath %s" % HOOKS_PFAD_REL)
-    rest = soll_ist(hauptordner, relativ=relativ, hooks=hooks)
+    rest = soll_ist(hauptordner, relativ=relativ, hooks=hooks, ort=ort)
     if rest:
         raise OrtGitFehler("nach anwenden bleiben Abweichungen: %s" % "; ".join(rest), schritte)
     return schritte
@@ -543,6 +556,8 @@ def main(argv=None) -> int:
     ap.add_argument("modus", choices=("pruefen", "anwenden"))
     ap.add_argument("--hauptordner", default=None,
                     help="Vorgabe: wurzeln.hauptordner_ort()")
+    ap.add_argument("--ort", default=None,
+                    help="Ort, unter dem die Arbeitsordner liegen; Vorgabe: ort_von(hauptordner)")
     ap.add_argument("--no-relative-paths", action="store_true",
                     help="Rueckweg: absolute Verweise (nur die Verweise, nicht hooksPath)")
     ap.add_argument("--ja-echt", action="store_true",
@@ -555,11 +570,11 @@ def main(argv=None) -> int:
     relativ = not a.no_relative_paths
     try:
         if a.modus == "pruefen":
-            abw = soll_ist(haupt, relativ=relativ, hooks=not a.fremd)
+            abw = soll_ist(haupt, relativ=relativ, hooks=not a.fremd, ort=a.ort)
             ergebnis = {"hauptordner": haupt, "abweichungen": abw}
             code = 1 if abw else 0
         else:
-            schritte = anwenden(haupt, relativ=relativ, ja_echt=a.ja_echt, hooks=not a.fremd)
+            schritte = anwenden(haupt, relativ=relativ, ja_echt=a.ja_echt, hooks=not a.fremd, ort=a.ort)
             ergebnis = {"hauptordner": haupt, "schritte": schritte}
             code = 0
     except OrtGitFehler as exc:
@@ -568,7 +583,8 @@ def main(argv=None) -> int:
             print("BEREITS GESCHRIEBEN: %s" % s, file=sys.stderr)
         if exc.schritte:
             print("Rueckweg: python scripts/ks_ort_git.py anwenden --no-relative-paths --ja-echt --hauptordner %s; "
-                  "core.hooksPath zuruecksetzen: git -C <hauptordner> config --local --unset core.hooksPath" % haupt,
+                  "core.hooksPath zuruecksetzen: git -C <hauptordner> config --local --unset core.hooksPath"
+                  % (haupt + (" --ort %s" % a.ort if a.ort else "")),
                   file=sys.stderr)
         return 2
     if a.json:

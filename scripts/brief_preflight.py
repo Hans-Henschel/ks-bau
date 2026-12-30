@@ -700,7 +700,14 @@ def brief_skelett(klasse, domain: str | None = None,
     sektionen = BRIEF_SKELETT_SEKTIONEN.replace(
         "\n\n## Was du tun sollst", block + "\n\n## Was du tun sollst", 1)
     orte = wurzeln.systemorte()
-    sektionen = (sektionen.replace("<Arbeitsordner-Dach>", orte.arbeitsordner_dach)
+    dach = orte.arbeitsordner_dach
+    # Laeuft das Skript aus einem Ticket-Ordner am neuen Ort, gilt dessen Dach.
+    baum = code_root.repo_root(__file__)
+    nr = os.path.basename(baum)
+    neu = wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach)[1] if nr.isdigit() else None
+    if neu and os.path.normcase(os.path.realpath(neu)) == os.path.normcase(os.path.realpath(baum)):
+        dach = os.path.dirname(neu).replace("\\", "/")
+    sektionen = (sektionen.replace("<Arbeitsordner-Dach>", dach)
                  .replace("<Hauptordner>", orte.hauptordner))
     return 0, PI_HELFER_STARTSATZ + "\n\n" + kopf + "\n\n" + sektionen
 

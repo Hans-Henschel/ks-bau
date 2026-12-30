@@ -273,11 +273,10 @@ def codex_dateien(env=None, gesperrt=None):
 
 
 def _werkzeug_klon():
-    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist."""
+    """ks-bau-Grundkopie dieses Rechners (alt oder umbenannt); None, wenn der Ort nicht bestimmbar ist."""
     try:
         from scripts import wurzeln
-        from scripts.hooks.codex_user_einstieg import KLON_PAAR
-        return Path(wurzeln.systemorte().fremd_ordner).joinpath(*KLON_PAAR)
+        return Path(wurzeln.code_grundkopie(wurzeln.systemorte().fremd_ordner))
     except Exception:  # jede Ursache heisst: Ort unbekannt, --schreiben bricht ab
         return None
 

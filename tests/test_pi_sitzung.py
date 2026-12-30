@@ -538,3 +538,138 @@ def test_e2_keine_stellungs_zeile_nur_die_fuellstands_zeile(tmp_path):
     assert len(s[0]) == 1 and s[0][0].startswith("Kontext ticket-971: ") and s[0][0].endswith("- Schwelle erreicht")
     assert not any("Selbstlauf" in z for z in s[0])
     assert s[1] is None
+
+
+# ---------------------------------------------------------------- Ticket-Ordner neuer Form (<Ort>/ks-bau/<nr>)
+_DACH_SKRIPT = """
+import { baueSitzung } from "./.pi/extensions/ks_sitzung.js";
+const P = JSON.parse(process.argv[1]);
+const ws = [];
+const piApp = {
+  getState: async () => ({ runtimeByWorkspace: {}, workspaces: ws }),
+  selectSession: async () => ({}),
+  addWorkspacePath: async (p) => { ws.push({ id: "ws" + ws.length, path: p, sessions: [] }); return { workspaces: ws }; },
+  startThread: async (inp) => {
+    const w = ws.find((x) => x.id === inp.rootWorkspaceId);
+    const sid = "sid" + w.id;
+    w.sessions.push({ id: sid, status: "running", config: { provider: "mock", modelId: "a" } });
+    return { selectedSessionId: sid, workspaces: ws };
+  },
+};
+const electron = { app: { getVersion: () => "1.0.1" }, BrowserWindow: { getAllWindows: () => [{ webContents: {
+  executeJavaScript: async (js) => await (new Function("window", "return " + js))({ piApp }) } }] } };
+const tools = {};
+baueSitzung({ electron: () => electron, belegWarteMs: 10 })({ on: () => {}, registerTool: (d) => { tools[d.name] = d; } });
+const aus = [];
+for (const [werkzeug, cwd, params] of P) {
+  const ctx = { cwd, sessionManager: { getSessionId: () => "chef" }, ui: { notify: () => {} } };
+  try {
+    const r = await tools[werkzeug].execute("id", params, null, null, ctx);
+    aus.push({ ok: true, text: r.content[0].text, details: r.details });
+  } catch (e) { aus.push({ ok: false, fehler: String(e.message) }); }
+}
+console.log(JSON.stringify(aus));
+"""
+
+
+def test_ticket_dach_neue_form(tmp_path):
+    """Faengt Verweigern im neuen Ordner und uebersehene Geschwister am anderen Ort, nicht die echte App."""
+    ordner = _arbeitsordner(tmp_path / "ext")
+    ort = (tmp_path / "ort").resolve()
+    alt, neu, papier = ort / "Bau_System.worktrees", ort / "ks-bau", ort / "Bau_System.fremd" / "ks-bau"
+    for pfad in (neu / "971", neu / "971" / "unter", alt / "971", papier / "971", alt / "900", neu / "901",
+                 alt / "902", neu / "902"):
+        pfad.mkdir(parents=True, exist_ok=True)
+        (pfad / "Auftrag.md").write_text("Auftrag", encoding="utf-8")
+    fern = tmp_path / "woanders" / "903"
+    fern.mkdir(parents=True)
+    (fern / "Auftrag.md").write_text("Auftrag", encoding="utf-8")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(fern), str(neu / "903"))
+    else:
+        os.symlink(fern, neu / "903", target_is_directory=True)
+
+    def start(cwd, nr):
+        return ["ks_sitzung_start", str(cwd), {"ticket": nr, "rolle": "planer", "modell": "mock/a"}]
+
+    def lauf(aufrufe, mit_ort=True):
+        env = _umgebung()
+        env.pop("KS_SYSTEM_ORT", None)
+        if mit_ort:
+            env["KS_SYSTEM_ORT"] = str(ort)
+        p = subprocess.run(["node", "--input-type=module", "-e", _DACH_SKRIPT, json.dumps(aufrufe)], cwd=ordner,
+                           capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+                           stdin=subprocess.DEVNULL, **verborgen_kwargs())
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    anderer, eigen, rueck, doppelt, junction, zeigen, fremd = lauf([
+        start(neu / "971", 900), start(neu / "971" / "unter", 901), start(alt / "971", 901),
+        start(neu / "971", 902), start(neu / "971", 903),
+        ["ks_sitzung_zeigen", str(neu / "971"), {}], start(papier / "971", 900)])
+    assert anderer["ok"], anderer
+    assert Path(anderer["details"]["ordner"]) == alt / "900"
+    assert eigen["ok"] and Path(eigen["details"]["ordner"]) == neu / "901", eigen
+    assert "schon eine Sitzung" in rueck["fehler"]                    # vom alten Ordner aus am neuen gefunden
+    assert not doppelt["ok"] and "beiden Orten" in doppelt["fehler"]
+    assert not junction["ok"] and "nicht direkt im Ticket-Dach" in junction["fehler"]
+    assert "ticket 900 |" in zeigen["text"] and "ticket 901 |" in zeigen["text"]
+    assert not fremd["ok"] and "Ticket-Ordner" in fremd["fehler"]
+    ohne, = lauf([start(neu / "971", 900)], mit_ort=False)
+    assert not ohne["ok"] and "Ticket-Ordner" in ohne["fehler"]
+    # Eigene Basis in einem Ticket-Ordner: der Ordner 901 am neuen Ort gehoert nicht zu ihr.
+    probe = alt / "971" / "_runtime" / "probe" / "haupt.worktrees" / "971"
+    probe.mkdir(parents=True)
+    isoliert, = lauf([start(probe, 901)])
+    assert not isoliert["ok"] and str(probe.parent / "901") in isoliert["fehler"], isoliert
+    # Kein Ticket-Ordner direkt unter dem alten Dach (Name keine Ziffernfolge): nur das alte Dach zaehlt.
+    (alt / "Schaufenster").mkdir()
+    nur_alt, = lauf([start(alt / "Schaufenster", 902)])
+    assert nur_alt["ok"] and Path(nur_alt["details"]["ordner"]) == alt / "902", nur_alt
+
+
+# Zugriffsfehler an der Betriebssystem-Grenze von Node: lstat und stat scheitern mit EACCES, existsSync
+# meldet dabei wie das echte "fehlt".
+_SPERRE = """
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import nodePath from "node:path";
+const gesperrt = nodePath.resolve(process.env.KS_PROBE_SPERRE).toLowerCase();
+const trifft = (p) => { const r = nodePath.resolve(String(p)).toLowerCase();
+  return r === gesperrt || r.startsWith(gesperrt + nodePath.sep); };
+for (const name of ["lstatSync", "statSync"]) {
+  const echt = nodeFs[name];
+  nodeFs[name] = (p, ...rest) => {
+    if (trifft(p)) throw Object.assign(new Error("EACCES: " + p), { code: "EACCES" });
+    return echt(p, ...rest);
+  };
+}
+const echtDa = nodeFs.existsSync;
+nodeFs.existsSync = (p) => !trifft(p) && echtDa(p);
+syncBuiltinESMExports();
+"""
+
+
+@pytest.mark.parametrize("gesperrt_neu", [True, False], ids=["neu-unlesbar", "alt-unlesbar"])
+def test_unlesbarer_zweiter_ort_startet_keine_sitzung(tmp_path, gesperrt_neu):
+    """Faengt stille Ortswahl bei unlesbarem Ort, nicht die echte App."""
+    ordner = _arbeitsordner(tmp_path / "ext")
+    ort = (tmp_path / "ort").resolve()
+    alt, neu = ort / "Bau_System.worktrees", ort / "ks-bau"
+    lesbar, gesperrt = (alt, neu) if gesperrt_neu else (neu, alt)
+    for pfad in (alt / "971", lesbar / "900"):
+        pfad.mkdir(parents=True, exist_ok=True)
+        (pfad / "Auftrag.md").write_text("Auftrag", encoding="utf-8")
+    cwd = str(alt / "971") if gesperrt_neu else str(neu / "971")
+    Path(cwd).mkdir(parents=True, exist_ok=True)
+    aufrufe = [["ks_sitzung_start", cwd, {"ticket": 900, "rolle": "planer", "modell": "mock/a"}],
+               ["ks_sitzung_zeigen", cwd, {"ticket": 900}],
+               ["ks_sitzung_melden", cwd, {"ticket": 900, "text": "hallo"}]]
+    env = dict(_umgebung(), KS_SYSTEM_ORT=str(ort), KS_PROBE_SPERRE=str(gesperrt / "900"))
+    p = subprocess.run(["node", "--input-type=module", "-e", _SPERRE + _DACH_SKRIPT, json.dumps(aufrufe)],
+                       cwd=ordner, capture_output=True, text=True, encoding="utf-8", timeout=120, env=env,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    assert p.returncode == 0, p.stderr
+    for antwort in json.loads(p.stdout.strip().splitlines()[-1]):
+        assert not antwort["ok"] and str(gesperrt / "900") in antwort["fehler"], antwort

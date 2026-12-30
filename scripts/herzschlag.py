@@ -53,6 +53,11 @@ SYSTEM_ORT_ENV = "KS_SYSTEM_ORT"
 # Mit KS_SYSTEM_ORT dort suchen; sonst den Hauptordner aus Orcas lokaler Repo-Liste nehmen.
 # Der Runner-Checkout ist nur eine Teilkopie, nicht der Hauptordner.
 DACH_IM_ORT = "Bau_System.worktrees"
+# Neue Form (Regel wie wurzeln.ticket_orte, hier klein nachgebildet): Code-Ordner `<Ort>/ks-bau/<nr>`,
+# Papier `<Ort>/kalter-stern/<nr>`, umbenannte Grundkopie `<Ort>/kalter-stern/_haupt`.
+CODE_ORDNER = "ks-bau"
+PAPIER_ORDNER = "kalter-stern"
+GRUNDKOPIE = "_haupt"
 # Wert: herzschlag.jsonl · Quelle: Plan EBENE B "Protokoll herzschlag.jsonl ohne Rotation" ·
 # Folge: eine JSONL-Zeile je Ereignis (gesendet, unzugestellt, keine Sitzung, gefiltert, Fehler).
 PROTOKOLL_NAME = "herzschlag.jsonl"
@@ -362,15 +367,22 @@ def _dach_aus_lage():
             if identitaet.get("canonicalKey") != kennung:
                 continue
             pfad = str(repo["path"])
-            if any(teil.endswith(".worktrees") for teil in re.split(r"[\\/]", pfad)):
+            teile = [teil for teil in re.split(r"[\\/]", pfad) if teil]
+            if any(teil.endswith(".worktrees") for teil in teile):
                 continue
+            if teile[-2:-1] == [PAPIER_ORDNER] and re.fullmatch(r"[0-9]+", teile[-1]):
+                continue                        # Papier-Ordner eines Tickets, kein Klon
             treffer.append(pfad)
     except (HerzschlagFehler, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise AufrufFehler("Klon-Abfrage in Orca fehlgeschlagen: %s" % exc) from None
     if len(treffer) != 1:
         raise AufrufFehler("Klon in Orca nicht eindeutig (%d Treffer fuer %s); Kandidaten: %s"
                            % (len(treffer), kennung, ", ".join(treffer) if treffer else "keiner"))
-    return os.path.join(os.path.dirname(treffer[0]), DACH_IM_ORT)
+    klon = os.path.normpath(treffer[0])
+    ort = os.path.dirname(klon)
+    if os.path.basename(klon) == GRUNDKOPIE and os.path.basename(ort) == PAPIER_ORDNER:
+        ort = os.path.dirname(ort)              # umbenannte Grundkopie <Ort>/kalter-stern/_haupt
+    return os.path.join(ort, DACH_IM_ORT)
 
 
 def _arbeitsordner_dach():
@@ -404,11 +416,42 @@ def _alt_chats_lesen(ordner):
     return set(ALT_CHAT_ZEILE.findall(text))
 
 
+def _ticket_daecher():
+    """[altes Dach] oder [altes Dach, neues Dach]. Neu nur, wenn KS_SYSTEM_ORT gesetzt ist und das
+    wirksame alte Dach selbst das daraus abgeleitete ist (Regel wie in `wurzeln.ticket_orte`,
+    nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
+    alt = _arbeitsordner_dach()
+    ort = (os.environ.get(SYSTEM_ORT_ENV) or "").strip()
+    if not ort:
+        return [alt]
+    wirksam, abgeleitet = (os.path.normcase(os.path.realpath(p))
+                           for p in (alt, os.path.join(ort, DACH_IM_ORT)))
+    if wirksam != abgeleitet:
+        return [alt]
+    return [alt, os.path.join(ort, CODE_ORDNER)]
+
+
+def _ordner_steht(pfad):
+    """Ist `pfad` ein Ordner? Fehlend ist False, nicht lesbar HerzschlagFehler (wie `wurzeln.pfad_steht`,
+    nachgebildet: die Runner-Teil-Kopie hat `wurzeln.py` nicht)."""
+    try:
+        os.lstat(pfad)
+        return Path(pfad).is_dir()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise HerzschlagFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from None
+
+
 def _sitzung_fuer(nr):
-    """(sitzung_id, grund) fuer Ticket-Ordner <Wurzel>/<nr>; grund ist nur belegt, wenn None."""
-    ordner = Path(_arbeitsordner_dach()) / str(nr)
-    if not ordner.is_dir():
+    """(sitzung_id, grund) fuer Ticket-Ordner <Dach>/<nr> (alt oder neu); grund ist nur belegt, wenn None."""
+    vorhanden = [p for p in (Path(d) / str(nr) for d in _ticket_daecher()) if _ordner_steht(p)]
+    if len(vorhanden) > 1:
+        raise HerzschlagFehler("Ticket-Ordner zu #%s steht an beiden Orten: %s UND %s"
+                               % (nr, vorhanden[0], vorhanden[1]))
+    if not vorhanden:
         return None, "ordner_fehlt"
+    ordner = vorhanden[0]
     alt_chats = _alt_chats_lesen(ordner)
     befehl = [*_orca_weg(), "agent", "list",
               "--worktree", "path:" + str(ordner), "--json"]
@@ -818,22 +861,41 @@ def _planer_sitzungen():
         fehler[pfad.name] = grund
         print("FEHLER: Planer-Ordner " + grund, file=sys.stderr)
 
-    try:
-        pfade = list(Path(_arbeitsordner_dach()).iterdir())
-    except (FileNotFoundError, NotADirectoryError):
-        return {}, {}
-    for pfad in pfade:
-        if not pfad.name.isascii() or not pfad.name.isdecimal() or not pfad.is_dir():
-            continue
+    je_nummer = {}
+    unlesbar = []
+    for dach in _ticket_daecher():
         try:
-            text = (pfad / "Auftrag.md").read_text(encoding="utf-8")
-        except FileNotFoundError:
+            pfade = list(Path(dach).iterdir())
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        except (OSError, UnicodeError) as exc:
-            ordnerfehler(pfad, exc)
-            continue
-        if rolle_aus_auftragstext(text) == "planer":
-            ordner[pfad.name] = pfad
+        except OSError as exc:
+            raise HerzschlagFehler("Ticket-Dach %s nicht lesbar (%s: %s)"
+                                   % (dach, type(exc).__name__, exc)) from None
+        for pfad in pfade:
+            if not (pfad.name.isascii() and pfad.name.isdecimal()):
+                continue
+            try:
+                if _ordner_steht(pfad):
+                    je_nummer.setdefault(pfad.name, []).append(pfad)
+            except HerzschlagFehler as exc:
+                unlesbar.append((pfad, exc))
+    for orte in je_nummer.values():
+        for pfad in orte:
+            try:
+                text = (pfad / "Auftrag.md").read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeError) as exc:
+                ordnerfehler(pfad, exc)
+                continue
+            if rolle_aus_auftragstext(text) == "planer":
+                ordner[pfad.name] = pfad
+        if len(orte) > 1 and orte[0].name in ordner:
+            ordnerfehler(ordner.pop(orte[0].name), HerzschlagFehler(
+                "Ticket-Ordner steht an beiden Orten: %s" % " UND ".join(map(str, orte))))
+    for pfad, exc in unlesbar:            # auch der lesbare Ordner derselben Nummer gilt dann nicht
+        ordner.pop(pfad.name, None)
+        ordnerfehler(pfad, exc)
     if not ordner:
         return {}, fehler
     p = _lauf([*_orca_weg(), "agent", "list", "--json"], ORCA_SEKUNDEN, "orca agent list")

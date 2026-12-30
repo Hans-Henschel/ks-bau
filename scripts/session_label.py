@@ -95,12 +95,16 @@ def set_from_cwd(cwd: str | None) -> str:
     if not cwd:
         return "??"
     norm = cwd.replace("\\", "/")
-    prev = ""
+    davor = prev = ""
     for comp in norm.split("/"):
         # Orca nestWorkspaces (#3202): `<X>.worktrees/<Repo>/<nr>` - das Repo-Segment dort ist kein main.
         if _SET_SEGMENT.match(comp.strip()) and not prev.lower().endswith(".worktrees"):
             return "main"
-        prev = comp.strip()
+        # Umbenannte Grundkopien `<Ort>/<projekt>/_haupt`; die Klone unter `.fremd` sind es nicht.
+        if (comp.strip().lower() == "_haupt" and prev.lower() in ("ks-bau", "kalter-stern")
+                and not davor.lower().endswith(".fremd")):
+            return "main"
+        davor, prev = prev, comp.strip()
     return "??"
 
 

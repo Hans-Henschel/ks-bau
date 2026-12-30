@@ -89,6 +89,9 @@ STICHPROBE_ANZAHL = 20
 # Papieren enthaelt `_runtime/`; der fruehere Doppel-Eintrag waere ein zweiter
 # Ort fuer dieselbe Frage (E5d-1, #1399).
 HILFSDATEI_MUSTER = ("_runtime/", "Bau_System.worktrees/", "Bau_System.fremd")
+# Ticket-Ordner neuer Form `<Ort>/ks-bau/<nr>` bzw. `<Ort>/kalter-stern/<nr>`: nur als absoluter
+# Pfad mit Nummer, nicht jedes Vorkommen der Projekt-Namen.
+TICKET_ORDNER_NEU = re.compile(r"(?:[A-Za-z]:|(?<![\w.\-/:]))/(?:[^\s\"'`/]+/)*?(?:ks-bau|kalter-stern)/[0-9]+(?![\w\-])")
 # Quelle gegencheck.LAUF_ROLLE_JE_PRUEF_ART; keine Treue-Ernte vorhanden.
 STICHPROBE_ROLLEN = {"audit": "pruefer-audit", "plan": "pruefer-plan", "kontra": "kontra"}
 # Wert 20 000 Zeichen · Quelle BAUCH: gleiche Groessenordnung wie RAW_OUTPUT_MAX
@@ -856,7 +859,8 @@ def stichprobe_pool(eintraege: list, *, git=None, gruende=None) -> tuple:
             gruende["fehlender Papier-Text"] += 1
             continue
         texte = [p["text"].replace("\\", "/") for p in e["input"]["papier"]]
-        if not any(m in t for t in texte for m in HILFSDATEI_MUSTER):
+        if not any(m in t for t in texte for m in HILFSDATEI_MUSTER) \
+                and not any(TICKET_ORDNER_NEU.search(t) for t in texte):
             pool.append(e)
         else:
             gruende["Hilfsdatei-Verweis"] += 1
@@ -920,7 +924,7 @@ def stichprobe_ziehen(eintraege: list, scores: list, rng=None, *, score_huellen=
     for z in reihenfolge:
         gezogen.extend(zellen[z][int(i)] for i in rng.choice(len(zellen[z]), size=mengen[z], replace=False))
     zeilen = ["ausgeschlossen: %d von %d, Grund Landungs-Filter, Hilfsdatei-Verweis (%s) oder fehlender Papier-Text" %
-              (ausgeschlossen, gesamt, ", ".join(HILFSDATEI_MUSTER)),
+              (ausgeschlossen, gesamt, ", ".join(HILFSDATEI_MUSTER + ("Ticket-Ordner neuer Form",))),
               "davon fehlender Papier-Text: %d" % gruende["fehlender Papier-Text"],
               *["davon %s: %d" % (g, gruende[g]) for g in
                 ("nicht gelandet", "Ticket nicht bestimmbar", "Commit nicht aufloesbar", "Hilfsdatei-Verweis")],
