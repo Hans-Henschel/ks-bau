@@ -32,11 +32,17 @@ NOW = 2_000_000_000  # injizierte Uhr: auch Anlagezeit der Testdateien ist alt
 # Verify RED vor Fix: druckbarer ID3-Text/BOM verliert umbrochenen Pfad;
 # LX-Kette endet faelschlich am Zwischenlink; //mnt und /mnt/./ bleiben Linux.
 
+# E4a Korrektur: nur mr, diese Tests und 11p; Abhaengigkeiten
+# _linkziel -> Linkschutz/Inventar, _medien_signatur -> Git-/Arbeitsbelege.
+# ticket_sitzung/11c: leer; neue Abhaengigkeiten: leer.
+# Verify RED: pnpm-Elternjunction sperrt, OggS+NUL verliert Umbruchbeleg,
+# RIFF-WAV/WEBP erreicht teure Volltext-Lesarten statt Medienextraktor.
+
 @pytest.mark.parametrize("kopf", [
     b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff\xe0", b"\x1a\x45\xdf\xa3",
     b"ID3\x02\x00\x00\x00\x00\x00\x00", b"ID3\x03\x00\x00\x00\x00\x00\x00",
     b"ID3\x04\x00\x00\x00\x00\x00\x00", b"\xff\xfb\x90\x00",
-    b"\x00\x00\x00\x18ftypisom", b"OggS\x00", b"fLaC\x00", b"fLaC\x80",
+    b"\x00\x00\x00\x18ftypisom", b"OggS\x00\x02" + bytes(8), b"fLaC\x00", b"fLaC\x80",
 ])
 def test_e4s_echte_medienkoepfe(kopf):
     # E4-5; Nachbar e4r_medien_stuecke_blockrand prueft keine Klassifikation.
@@ -88,11 +94,114 @@ def test_e4s_alter_blobcache_neu_lesen(repos, tmp_path):
     assert b.projekt_genannt(Path("_runtime/projekt/probe"))
 
 
+@pytest.mark.parametrize("roh", [b"OggS\x00", b"OggS\x00\x02" + bytes(8),
+    b"OggS\x01\x02" + bytes(8), b"OggS\x00\x03" + bytes(8),
+    *[b"OggS\x00\x02" + bytes(1 if i == j else 0 for i in range(8)) for j in range(8)]])
+def test_e4t_ogg_erste_seite(roh):
+    # E4-5 / E3-9; Nachbar e4s_text_kein_medium hat kein OggS+NUL.
+    erwartet = roh == b"OggS\x00\x02" + bytes(8)
+    assert bool(mr._medien_signatur(roh)) == erwartet
+    if not erwartet:
+        b = mr.Belege()
+        for text in mr._text_bloecke([roh + b"\n_runtime/projekt/\nprobe"]):
+            b.lesen(text)
+        assert b.projekt_genannt(Path("_runtime/projekt/probe"))
+
+
+@pytest.mark.parametrize("art", [b"WAVE", b"WEBP"])
+@pytest.mark.parametrize("groesse", [0, 8, 9])
+def test_e4t_riff_lesarten_last(art, groesse, monkeypatch):
+    # E4-5; Nachbar e4r_medien_lesarten_last hat weder WAV noch WEBP.
+    kopf = b"RIFF\xff\xff\xff" + bytes([groesse]) + art
+    assert bool(mr._medien_signatur(kopf)) == (groesse < 9)
+    if groesse < 9:
+        test_e4r_medien_lesarten_last(kopf, monkeypatch)
+
+
+def test_e4t_junction_hinter_junction_schuetzt(auswahl_welt, tmp_path):
+    # Beispiel 8 / E4-5; Nachbar e4s_lx_kette hat keine echte Elternjunction.
+    root, runs = auswahl_welt
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    paket = tmp_path / "paket"
+    link_anlegen(paket, runs[0].parent)
+    link_anlegen(quelle / "pnpm", paket / runs[0].name)
+    ziele, fehler = set(), []
+    mr.linkziele_lesen([quelle], ziele=ziele, fehler=fehler)
+    assert not fehler
+    assert runs[0].resolve() in ziele
+    b = mr.Belege(stand=NOW, linkziele=ziele)
+    s = mr.auswahl("42", [root], b, {}, jetzt=NOW, prozesse=[])
+    assert not any(e["pfad"].startswith(str(runs[0])) for e in s["entfernbar"])
+
+
+@pytest.mark.parametrize("roh", [r"\\?\UNC\server\share\ziel", r"\\?\Volume{abc}\ziel",
+    r"\\?\D:\ziel"])
+def test_e4t_windows_praefix(roh, tmp_path, monkeypatch):
+    # Beispiel 8 / Stoerung Ablage unlesbar; Nachbar e4r_wsl_linkziel nur LX.
+    link = tmp_path / "link"
+    zielordner = tmp_path / "ziel"
+    zielordner.mkdir()
+    link_anlegen(link, zielordner)
+    monkeypatch.setattr(os, "readlink", lambda p: roh)
+    if "Volume" in roh:
+        with pytest.raises(ValueError, match="Volume"):
+            mr._rohes_linkziel(link)
+    else:
+        ziel = mr._rohes_linkziel(link)
+        erwartet = r"\\server\share\ziel" if "UNC" in roh else "D:/ziel"
+        assert ziel == Path(os.path.abspath(erwartet))
+    if "D:" not in roh:
+        original_resolve, original_lstat = Path.resolve, Path.lstat
+        def resolve(p, *a, **kw):
+            if p == link or str(p).startswith("\\\\server"):
+                raise PermissionError("Windows-Ziel nicht lesbar")
+            return original_resolve(p, *a, **kw)
+        def lstat(p, *a, **kw):
+            if str(p).startswith("\\\\server"):
+                raise PermissionError("UNC nicht lesbar")
+            return original_lstat(p, *a, **kw)
+        monkeypatch.setattr(Path, "resolve", resolve)
+        monkeypatch.setattr(Path, "lstat", lstat)
+        with pytest.raises(mr.LinkzielNichtPruefbar, match="link|server"):
+            mr._linkziel(link)  # nie still als totes Ziel zurueckgeben
+
+
+def test_e4t_windows_lx_kette_schuetzt(auswahl_welt, tmp_path, monkeypatch):
+    # Beispiel 8 / E4-5; Nachbar e4s_lx_kette beginnt direkt mit LX.
+    root, runs = auswahl_welt
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    lx = tmp_path / "lx"
+    lx.mkdir()
+    link = quelle / "win"
+    link_anlegen(link, lx)
+    # LX benutzt POSIX-Ziele; das echte Windows-Laufwerk via /mnt abbilden.
+    drive, rest = os.path.splitdrive(str(runs[0]))
+    ziel = ("/mnt/" + drive[0].lower() + rest.replace("\\", "/") if drive
+            else os.path.relpath(runs[0], lx.parent))
+    _e4s_lx(monkeypatch, {lx: ziel})
+    ziele = set()
+    assert mr._linkziel(link, ziele=ziele) == runs[0].resolve()
+    assert runs[0] in ziele
+    b = mr.Belege(stand=NOW, linkziele=ziele)
+    s = mr.auswahl("42", [root], b, {}, jetzt=NOW, prozesse=[])
+    assert not any(e["pfad"].startswith(str(runs[0])) for e in s["entfernbar"])
+
+
 def _e4s_lx(monkeypatch, ziele):
     # Nur die Windows-Reparse-Systemgrenze emulieren, echte Wegwerf-Pfade.
     import struct
     from types import SimpleNamespace
     original = Path.lstat
+    original_resolve = Path.resolve
+    def resolve(p, *a, **kw):
+        if any(t in ziele for t in (p, *p.parents)):
+            raise ValueError("LX-Punkt im Pfad")
+        if p.exists() and original_resolve(p) in ziele:
+            raise ValueError("Windows-Link endet an LX")
+        return original_resolve(p, *a, **kw)
+    monkeypatch.setattr(Path, "resolve", resolve)
     def lstat(p, *a, **kw):
         if p in ziele:
             return SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=mr.LX_SYMLINK)
@@ -176,7 +285,8 @@ def test_e4r_medien_lesarten_last(kopf, monkeypatch):
     b"RIFF\x00\x00\x00\x00WEBP", b"RIFF\x00\x00\x00\x00WAVE",
     b"\x00\x00\x00\x18ftypisom", b"\x00\x00\x00\x14ftypqt  ",
     b"\x1a\x45\xdf\xa3", b"ID3\x04\x00\x00\x00\x00\x00\x00",
-    b"\xff\xfb\x90\x00", b"OggS\x00", b"fLaC\x00",
+    # Auftrag Korrektur 2: nur vollstaendiger OGG-Erstseitenkopf ist ein Medium.
+    b"\xff\xfb\x90\x00", b"OggS\x00\x02" + bytes(8), b"fLaC\x00",
 ])
 @pytest.mark.parametrize("encoding", ["ascii", "utf-16-le", "utf-16-be"])
 def test_e4r_medien_stuecke_blockrand(kopf, encoding):
@@ -186,10 +296,10 @@ def test_e4r_medien_stuecke_blockrand(kopf, encoding):
     daten = kopf + b"\x01" * 20 + text.encode(encoding) + b"\x01" * 9
     daten += "runtime".encode(encoding) + b"\x01" * 9
     daten += b"abc123\x01def456\x01"  # Nicht zu einer Pruefsumme verbinden.
-    rohformat = kopf.startswith((b"GIF", b"RIFF"))
+    rohformat = kopf.startswith(b"GIF")
     if rohformat:
-        # Auftragsgemaess kein Medienfilter fuer GIF/RIFF: kein zwingendes
-        # Binaerbyte im kurzen Kopf. Rohkontext pruefen; die bisherigen
+        # Auftrag Korrektur 3: RIFF mit binaerem Groessenbyte wieder filtern;
+        # nur GIF bleibt Rohtext. Die bisherigen
         # Stueck-Assertions bleiben zusaetzlich direkt am Extraktor erhalten.
         assert not mr._medien_signatur(kopf)
         assert list(mr._text_bloecke([daten])) == [daten.decode("latin-1")]
@@ -4757,18 +4867,23 @@ def test_audit_linkziel_datei_fehler_und_nicht_vorhanden(auswahl_welt, repos, tm
     datei(quell / ".gitignore", b"link\n")
     link = quell / "link"
     link_anlegen(link, runs[0])
-    original = os.readlink
-    def readlink(p, *a, **kw):
-        if Path(p) == link:
+    original = Path.resolve
+    original_readlink = os.readlink
+    def resolve(p, *a, **kw):
+        if p == link:
+            # Auftrag Korrektur 1: Windows zuerst per resolve; die OS-Naht
+            # an diese Stelle zuruecksetzen, Schutz-Assertions unveraendert.
             if zustand == "datei":
-                # OS-Naht: Windows braucht fuer Datei-Symlinks Sonderrechte;
-                # Ziel-Datei und echte Auswahl bleiben unersetzt. Seit der
-                # Kettenlesung readlink statt Path.resolve am Link emulieren.
-                return str(runs[0] / "roh.bin")
+                return runs[0] / "roh.bin"
             if zustand == "unaufloesbar":
                 raise PermissionError("Zielrechte fehlen")
             raise FileNotFoundError("Ziel existiert nicht mehr")
         return original(p, *a, **kw)
+    def readlink(p, *a, **kw):
+        if Path(p) == link and zustand == "unaufloesbar":
+            raise PermissionError("Zielrechte fehlen")
+        return original_readlink(p, *a, **kw)
+    monkeypatch.setattr(Path, "resolve", resolve)
     monkeypatch.setattr(os, "readlink", readlink)
     neutral = tmp_path / "44"
     neutral.mkdir()
