@@ -268,6 +268,8 @@ def test_vorlagen_text_ohne_schalter_gleich_wie_vorher():
     assert neu.count(gc.PROMPT_EIGENE_LAEUFE) == 1
     text = neu.replace(gc.PROMPT_AUDIT_TESTFRAGE, "", 1)
     text = text.replace(gc.PROMPT_EIGENE_LAEUFE, "", 1)
+    assert neu.count(gc.PROMPT_AUDIT_EINBETTUNG) == 1  # #3639 W-AR-10
+    text = text.replace(gc.PROMPT_AUDIT_EINBETTUNG, "", 1)
     text = text.replace(gc.PROMPT_AUDIT_BIS_URTEIL, "", 1)
     assert len(text) == _ALT_AUDIT_LAENGE
     assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _ALT_AUDIT_SHA256

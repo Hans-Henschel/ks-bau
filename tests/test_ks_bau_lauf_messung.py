@@ -1757,12 +1757,11 @@ TEILBAUM_2_4_KR = _teilbaum_dateien("2.4-K", "2.4-R1", "2.4-R2", "2.4-R3", "2.4-
 # rehydrate` (Read-Sperre der Schluessel-Datei, 1), `project_writers_room_ordner_kein_ks` (Hans' fremder Ordner als
 # Schutz, dazu Herkunft, 9). (H) historische Herkunft/Beleg: `project_kalter_stern_setup.md` (Messbefund, Herkunft und
 # Abloese-Zeile; Fremd-Ordner des Produkt-Repos ohne Bezug zum System-Ort, 4), `feedback_hook_text_lauf_pruefen`
-# (gemessene Abloese-Zeile, 1). (R) Regel ueber Pfad-Formen: `ks-code-auditor.md` (Backslash/`/g/`-Pfade, 2),
+# (gemessene Abloese-Zeile, 1). (R) Regel ueber Pfad-Formen:
 # `_subagent_briefing_reminder.md` (1). Zitierte Fundstellen ohne Laufwerksbuchstaben zaehlt die Messlatte nicht;
 # sie stehen mit Grund im Wurzel-Vertrag 7.2.
 RESTZEILEN_2_4_KR = {
     "C3": {
-        ".opencode/agent/ks-code-auditor.md": 2,
         "AGENTS.md": 1,
         "agents/_subagent_briefing_reminder.md": 1,
         "regeln/_wegweiser/bei-werkzeug-shell-und-git-nutzung.md": 1,
@@ -1781,7 +1780,7 @@ RESTZEILEN_2_4_KR = {
 def test_zaehler_teilbaum_2_4_kr_nur_ausgewiesene_restzeilen():
     """Faengt: verbliebenes oder neues Werkstatt-Literal (C3/C23/C24) in Kern, Agent-Specs und `regeln/` (2.4-K, R1..R4)."""
     wurzel = m._SKRIPT_ORDNER.parent
-    assert len(set(TEILBAUM_2_4_KR)) == len(TEILBAUM_2_4_KR) == 92
+    assert len(set(TEILBAUM_2_4_KR)) == len(TEILBAUM_2_4_KR) == 91
     assert all((wurzel / rel).is_file() for rel in TEILBAUM_2_4_KR)
     funde = {}
     for name, muster, fest in (("C3", m.C3_MUSTER, False), ("C23", m.C23_MUSTER, True),
@@ -1815,3 +1814,31 @@ RESTZEILEN_2_5 = {
 }
 
 
+#: W-AR-7 (#3639): Name zusammengesetzt, damit die Suche nicht ihren eigenen Test trifft.
+AUDITOR_ROLLE = "ks-" + "code-auditor"
+AUDITOR_ROLLENDATEIEN = (f".opencode/agent/{AUDITOR_ROLLE}.md", f".claude/agents/{AUDITOR_ROLLE}.md")
+
+
+def test_war7_auditor_rolle_archiviert():
+    """Faengt: eine noch (oder wieder) im Baum liegende Rollendatei oder ihr Claude-Adapter."""
+    wurzel = m._SKRIPT_ORDNER.parent
+    assert [rel for rel in AUDITOR_ROLLENDATEIEN if (wurzel / rel).exists()] == []
+
+
+def test_war7_kein_lebender_zeiger_auf_auditor_rolle():
+    """Faengt: verbliebenen Zeiger mit dem Rollennamen ausserhalb von Abloese-, Zusatz- und Vorher-Wortlaut-Zeilen."""
+    wurzel = m._SKRIPT_ORDNER.parent
+    historie = ("Abgelöst ", "Zusatz ", "Vorher-Wortlaut", "Alter Wortlaut")
+    dateien = subprocess.run(
+        ["git", "ls-files", "-z", "--", "AGENTS.md", "agents", "regeln", ".claude", ".opencode"],
+        cwd=wurzel, capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL,
+    ).stdout.decode("utf-8").split("\0")
+    funde = [
+        f"{rel}:{nr}"
+        for rel in dateien
+        # Die Rollendateien selbst prueft test_war7_auditor_rolle_archiviert.
+        if rel and rel not in AUDITOR_ROLLENDATEIEN and (wurzel / rel).is_file()
+        for nr, zeile in enumerate((wurzel / rel).read_text(encoding="utf-8").splitlines(), 1)
+        if "code-auditor" in zeile and not zeile.startswith(historie)
+    ]
+    assert funde == []

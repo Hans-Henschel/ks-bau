@@ -51,7 +51,7 @@ Effizienz darf NICHT auf Kosten der Wurzel-Fix-Disziplin gehen:
 
 ## Sektion C — Sub-Agent-Berichte kurz im Hauptchat — Volltext in `_runtime/`
 
-Sub-Agent-Berichte werden im Hauptchat ab jetzt nur als Kurz-Status gezeigt. Volltext bleibt im Bericht-File in `_runtime/`. Das gilt für Helfer mit Schreibwerkzeug; ein read-only Helfer (`ks-recon-*`, `ks-code-auditor`) schreibt keine Datei, sein Rücklauf ist sein Bericht (`regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuerst_datei_2026-09-06.md`, Zeile 3; Kern `AGENTS.md` §„Least Privilege für Agents“).
+Sub-Agent-Berichte werden im Hauptchat ab jetzt nur als Kurz-Status gezeigt. Volltext bleibt im Bericht-File in `_runtime/`. Das gilt für Helfer mit Schreibwerkzeug; ein read-only Helfer (`ks-recon-*`) schreibt keine Datei, sein Rücklauf ist sein Bericht (`regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuerst_datei_2026-09-06.md`, Zeile 3; Kern `AGENTS.md` §„Least Privilege für Agents“).
 
 **Im Hauptchat-Output nach Subagent-Bericht:**
 
@@ -84,3 +84,4 @@ Abgelöst am 2026-12-02 (W8), Grund: F7: „würde … zurückbringen“ setzte 
 Zusatz am 2026-12-02 (W8), Grund: F1 (Nachzug aus Stapel 8, Variante von W7 Probe Z5-1): „Volltext bleibt im Bericht-File“ und „Subagent schreibt Bericht in `_runtime/…`“ gelten für Helfer mit Schreibwerkzeug; für read-only Helfer (`ks-recon-*`, `ks-code-auditor`) nennt `regeln/waehrend-ein-helfer-laeuft-oder-zurueckkommt/feedback_sub_bericht_zuerst_datei_2026-09-06.md` Zeile 3 die Ausnahme (Rücklauf = Bericht), Kern `AGENTS.md` §„Least Privilege für Agents“ (Prüf-Subs read-only); Sätze bleiben wörtlich
 Zusatz am 2026-12-02 (W8), Grund: F1: Zeile „Subagent schreibt Bericht in `_runtime/…`“ ohne die Ausnahme für read-only Helfer (siehe Zusatz zu Sektion C); Satz bleibt wörtlich
 Abgelöst am 2026-12-02 (W8), Grund: F5: „max 5“ war ein Limit ohne Messweg und konnte nötige Prüfungen abschneiden (Kern `AGENTS.md:67 @ ad0999756e`: „Keine stillen Limits“; `AGENTS.md:92 @ ad0999756e`: ⚠ BAUCH-Markierung; dieselbe Datei markiert ihre Heuristiken als „⚠ BAUCH“); alter Wortlaut: „Smoke-Tests max 5.“
+Abgelöst am 2026-12-30 (#3639 W-AR-7), Grund: die Auditor-Rolle liegt im Archiv des Papier-Repos, Prüfweg nach dem Bau ist das Audit-Tor `WFB-AUDIT-02`; alter Wortlaut: „ein read-only Helfer (`ks-recon-*`, `ks-code-auditor`) schreibt keine Datei“

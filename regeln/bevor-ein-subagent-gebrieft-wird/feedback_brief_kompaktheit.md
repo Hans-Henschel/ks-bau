@@ -65,7 +65,7 @@ Briefs an Subagents packen nicht den Volltext von Domain-Manifest (⚠ BAUCH, ~2
 
 ### Mess-Stab + Verifikation
 
-- **Pflicht-Lese-Bestätigung:** Der Bericht beginnt mit der Bestätigung, dass Rolle, Reminder und Memories gelesen sind (Form: `regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md`, „Bericht-Format im Brief“). Der Auditor prüft sie nicht mehr (`.opencode/agent/ks-code-auditor.md`, „Ausgelagerte Prozess-Checks“).
+- **Pflicht-Lese-Bestätigung:** Der Bericht beginnt mit der Bestätigung, dass Rolle, Reminder und Memories gelesen sind (Form: `regeln/bevor-ein-subagent-gebrieft-wird/regel_brief_bau_ablauf_bericht_2026-11-15_ticket-1978.md`, „Bericht-Format im Brief“). Das Audit nach dem Bau (`WFB-AUDIT-02`) prüft sie nicht.
 - **Token-Vergleich:** Ein Pointer-Brief ist deutlich kürzer als ein Volltext-Brief. Die Pflichten oben gelten unabhängig vom Spar-Effekt.
 - **Qualitäts-Stichprobe:** Verschlechtern sich bei Pointer-Briefen Pflaster-Verstöße, Eskalations-Disziplin oder Schema-Reading-Disziplin, geht der Brief zurück zu mehr Volltext (siehe unten).
 
@@ -73,7 +73,7 @@ Briefs an Subagents packen nicht den Volltext von Domain-Manifest (⚠ BAUCH, ~2
 
 **Output-Token-Disziplin:**
 - Bericht ist Output. Jede überflüssige Zeile ist volle Output-Last — streichen statt schreiben; über die Pflicht-Eval (Zeile darunter) gemessen.
-- Pflicht-Eval pro Welle: Bericht-Länge gegen das Bericht-Format des Briefs. Überschreitung = Form-Mahnung des Routers beim Lesen des Berichts (`AGENTS.md` §„Der Router erzeugt nichts“); der Auditor prüft das Bericht-Größen-Limit nicht mehr (`.opencode/agent/ks-code-auditor.md:271`).
+- Pflicht-Eval pro Welle: Bericht-Länge gegen das Bericht-Format des Briefs. Überschreitung = Form-Mahnung des Routers beim Lesen des Berichts (`AGENTS.md` §„Der Router erzeugt nichts“); das Audit nach dem Bau (`WFB-AUDIT-02`) prüft das Bericht-Größen-Limit nicht.
 - Persona-/Knowledge-Versions-Sprünge: cp + natives Edit-Tool, nicht Full-File-`atomic_write_text`.
 - Hauptchat-Antworten kompakter: 1-2 Zeilen Status statt 5-10; es gilt die Antwort-Disziplin des Kerns (kürzeste Fassung, keine Tabelle für drei Werte, `AGENTS.md` §„Kürzeste Fassung, die die Frage beantwortet“).
 
@@ -94,3 +94,4 @@ Nachbesserung nach Audit R1 (W7-E2 2026-12-01): Die Fassung „.auto-memory/, `_
 Berichtigt im Regelteil (Audit E2 Abschluss, 2026-12-01, Ausnahme (c)): Zeilenanker `agents/_subagent_briefing_reminder.md:31` → `:30` (Zeile „Out-of-Scope …“, `sed -n 29,32p` geprüft).
 Abgelöst am 2026-12-02 (W8), Grund: F2/F8: `refs/<api_doc>.md` gibt es im Repo nicht (`ls refs` fehlt, `git ls-files | grep -c ^refs/` = 0; Dauerwissen liegt in `docs/referenz/`, siehe Herkunft von `regeln/bei-schnittstellen-architektur-bauten/feedback_recherche_first_bei_api_specs.md:72`), und „authoritativ“ ist weiter als der Reminder: er verlangt, zuerst die formale Spec zu lesen (`agents/_subagent_briefing_reminder.md:182`, §4.6); alter Wortlaut: „Schema-Reading-Pflicht: refs/<api_doc>.md / Pydantic / Tool-Schema authoritativ.“
 Abgelöst am 2026-12-02 (W8), Grund: F2/F4: der Auditor prüft das Bericht-Größen-Limit nicht mehr (`.opencode/agent/ks-code-auditor.md:271`, Abschnitt „Ausgelagerte Prozess-Checks“; dieselbe Datei sagt in Zeile 68 schon, dass er die Pflicht-Lese-Bestätigung nicht mehr prüft); Täter der Mahnung ist der Router, der Berichte überwacht (`AGENTS.md:80 @ f1df21055f`); alter Wortlaut: „Überschreitung = Form-Mahnung im Auditor.“
+Abgelöst am 2026-12-30 (#3639 W-AR-7), Grund: die Auditor-Rolle liegt im Archiv des Papier-Repos, Prüfweg nach dem Bau ist das Audit-Tor `WFB-AUDIT-02`; alter Wortlaut: „Der Auditor prüft sie nicht mehr (`.opencode/agent/ks-code-auditor.md`, „Ausgelagerte Prozess-Checks“).“ · „der Auditor prüft das Bericht-Größen-Limit nicht mehr (`.opencode/agent/ks-code-auditor.md:271`).“

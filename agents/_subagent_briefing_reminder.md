@@ -239,13 +239,13 @@ Wenn du eine 🟡-Stelle findest die du nicht selbst entscheiden kannst:
 - `regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md` — Fallback- und Umbau-Regel mit Begründung; Datei-Persistierung und weitere Hintergründe: frühere Chronik (`regeln/_archive/STRATEGIE_HINWEISE_ARCHIV.md`)
 - `_archive/plan/temp_reports/fallback_sweep_schema_2026-04-22.md` — Pattern-Detail-Katalog
 - `_archive/plan/temp_reports/reasoning_routing_schema_2026-04-22.md` Kapitel 11b — Resolver-Pattern
-- `.opencode/agent/ks-code-auditor.md` Check 10 + 13 — Auditor prüft Verstöße als 🔴 FAIL
+- Audit-Tor `WFB-AUDIT-02` (`scripts/gegencheck.py --pruef-art audit`) — prüft nach dem Bau; Einbettung, Ersatzwerte, Querschnitt und Erreichbarkeit fragt dort der Block `PROMPT_AUDIT_EINBETTUNG`
 
 ---
 
 ## 8 Bindung
 
-Dieser Reminder ist **bindend** für jeden Subagent-Auftrag. Verstöße werden vom Code-Auditor als 🔴 FAIL bewertet. Bei Unsicherheit: 🟡 melden, nicht selbst entscheiden.
+Dieser Reminder ist **bindend** für jeden Subagent-Auftrag. Nach dem Bau prüft das Audit-Tor `WFB-AUDIT-02`. Bei Unsicherheit: 🟡 melden, nicht selbst entscheiden.
 
 ---
 

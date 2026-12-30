@@ -12,7 +12,6 @@ C24	docs/tech/SCRIPTS.md	1
 C24	scripts/laufwerke.py	1
 C24	tests/test_ks_bau_lauf_messung.py	2
 C24	tests/test_worker_systemzustand.py	1
-C3	.opencode/agent/ks-code-auditor.md	2
 C3	AGENTS.md	1
 C3	agents/_subagent_briefing_reminder.md	1
 C3	config/rechner_abweichungen.json	1
@@ -69,7 +68,6 @@ C3	tools/monitoring/grafana/einrichten_clickhouse.ps1	1
 C3	tools/po_kontext_messung/e6_messung.py	1
 C5	.gitattributes	3
 C5	.gitignore	15
-C5	.opencode/agent/ks-code-auditor.md	1
 C5	.opencode/agent/ks-recon-historie.md	1
 C5	.opencode/agent/ks-steuer.md	2
 C5	.opencode/plugins/PIN	1

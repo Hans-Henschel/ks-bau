@@ -1,12 +1,12 @@
 # KS Subagent-Overview — Router-Lookup
 
-**Status:** Aktive Rollen: Code-Auditor und Recon-Fleet. Die sechs App-Rollen (Backend-Generation, Regie-Agent, Knowledge-Personas, DNA-System, Cutter-Resolve, Dossier-Composite) sind seit W-ABBAU-8 aus diesem Repo entfernt. Restliche Domänen (Quality-Stats, Story-Pipeline, Graph) bedarfsgetrieben beim ersten echten Auftrag.
+**Status:** Aktive Rollen: Recon-Fleet. Die sechs App-Rollen (Backend-Generation, Regie-Agent, Knowledge-Personas, DNA-System, Cutter-Resolve, Dossier-Composite) sind seit W-ABBAU-8 aus diesem Repo entfernt. Restliche Domänen (Quality-Stats, Story-Pipeline, Graph) bedarfsgetrieben beim ersten echten Auftrag.
 **Letzte Anpassung:** 2026-04-21 (Phase-1-Learnings eingearbeitet) · W-ABBAU-8 (App-Rollen entfernt) · 2026-06-12 (SYS-DISPATCH-01: nativer `subagent_type`-Dispatch seit SYS-07, Cowork-`general-purpose`-Mechanik als Historie markiert)
 
-Diese Datei ist der Lookup für den Router (Hauptchat). Bei jedem nicht-trivialen User-Auftrag: Domain identifizieren, die zuständige `ks-<domain>`-Rolle wählen. **Helfer immer; eingebauter Helfer erlaubt, sein Modell immer ausdrücklich gesetzt** (Aufgaben-Zuordnung und Detail: `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md`): **Der Runner der Rolle wird über die Auswahl-Engine gewählt (`SYS-BAUMODELLWAHL-01` Welle B), nicht mehr fest nativ:** **Fremd-CLI, wo der Runner die Aufgabe kann** (Bau über `build.py --cli/--model`, Nicht-Bau-Rollen über `cli_adapter.py run --rolle` auf OpenCode) — **nativ (`Agent(subagent_type: "ks-<domain>")`) nur bei harness-gebundenen Aufträgen** (Claude-eigene Werkzeuge: MCP/Browser/bestimmte Skills) Die `ks-*`-Agents sind seit SYS-07 eine **native Registry** — Persona + Tool-Rechte (inkl. read-only bei `ks-code-auditor`) trägt der Agent **selbst**; KEIN Persona-Einpacken in den Prompt, KEIN `general-purpose` für Domänen-/Review-Rollen. `general-purpose` nur für echte Generik (Recherche/Bulk-Read ohne zuständigen Fach-Agent).
+Diese Datei ist der Lookup für den Router (Hauptchat). Bei jedem nicht-trivialen User-Auftrag: Domain identifizieren, die zuständige `ks-<domain>`-Rolle wählen. **Helfer immer; eingebauter Helfer erlaubt, sein Modell immer ausdrücklich gesetzt** (Aufgaben-Zuordnung und Detail: `regeln/bei-modell-runner-und-pruefer-wahl/feedback_papier_hintergrund_kleine_modelle_2026-10-10.md`): **Der Runner der Rolle wird über die Auswahl-Engine gewählt (`SYS-BAUMODELLWAHL-01` Welle B), nicht mehr fest nativ:** **Fremd-CLI, wo der Runner die Aufgabe kann** (Bau über `build.py --cli/--model`, Nicht-Bau-Rollen über `cli_adapter.py run --rolle` auf OpenCode) — **nativ (`Agent(subagent_type: "ks-<domain>")`) nur bei harness-gebundenen Aufträgen** (Claude-eigene Werkzeuge: MCP/Browser/bestimmte Skills) Die `ks-*`-Agents sind seit SYS-07 eine **native Registry** — Persona + Tool-Rechte (inkl. read-only bei `ks-recon-*`) trägt der Agent **selbst**; KEIN Persona-Einpacken in den Prompt, KEIN `general-purpose` für Domänen-/Review-Rollen. `general-purpose` nur für echte Generik (Recherche/Bulk-Read ohne zuständigen Fach-Agent).
 
 ## Technischer Hintergrund
-**Aufruf-Mechanik (seit SYS-07 nativ; Runner-Wahl seit `SYS-BAUMODELLWAHL-01` Welle B):** Claude Code kennt die `ks-*`-Agents aus `.claude/agents/` im Repo als echte Subagents. **Wo der native (Claude-)Runner zieht** — harness-gebundene Aufträge — ruft der Router `Agent(subagent_type: "ks-<domain>")` und übergibt **nur den Job** als `prompt` (Welle-Kontext, Frage-Achsen, Bericht-Format) — Persona + Tool-Rechte (read-only bei Auditor) kommen aus dem registrierten Agent selbst. **Wählt die Engine einen Fremd-Runner**, läuft dieselbe Rolle über ihre `.opencode/agent/<rolle>.md`-Spec auf dem gewählten `(cli,model)` (Bau: `build.py`; Nicht-Bau: `cli_adapter.py run --rolle`) — der native Weg wird vom **Standard** zum **Filter-Fall**, nicht abgeschafft. Helfer immer; eingebauter Helfer erlaubt, sein Modell immer ausdrücklich gesetzt. Das Manifest wird **nicht** in den Prompt gepackt; der Sub liest seine Spec selbst. Kontextisolation greift identisch (eigenes Fenster, eigene Tools, nur Bericht kommt zurück).
+**Aufruf-Mechanik (seit SYS-07 nativ; Runner-Wahl seit `SYS-BAUMODELLWAHL-01` Welle B):** Claude Code kennt die `ks-*`-Agents aus `.claude/agents/` im Repo als echte Subagents. **Wo der native (Claude-)Runner zieht** — harness-gebundene Aufträge — ruft der Router `Agent(subagent_type: "ks-<domain>")` und übergibt **nur den Job** als `prompt` (Welle-Kontext, Frage-Achsen, Bericht-Format) — Persona + Tool-Rechte (read-only bei `ks-recon-*`) kommen aus dem registrierten Agent selbst. **Wählt die Engine einen Fremd-Runner**, läuft dieselbe Rolle über ihre `.opencode/agent/<rolle>.md`-Spec auf dem gewählten `(cli,model)` (Bau: `build.py`; Nicht-Bau: `cli_adapter.py run --rolle`) — der native Weg wird vom **Standard** zum **Filter-Fall**, nicht abgeschafft. Helfer immer; eingebauter Helfer erlaubt, sein Modell immer ausdrücklich gesetzt. Das Manifest wird **nicht** in den Prompt gepackt; der Sub liest seine Spec selbst. Kontextisolation greift identisch (eigenes Fenster, eigene Tools, nur Bericht kommt zurück).
 
 **Historie (Cowork-Ära, überholt):** Vor der nativen Registrierung las die Harness `agents/*.md` nicht als Subagent-Registry → der Router rief `general-purpose` mit eingepackter Persona ("Du agierst als ks-X…"). Seit SYS-07 obsolet. Review-Rollen-Spezifik: Kontra-Prüfung (`WFB-KONTRA-01`) + zwei Plan-Gegenchecks von freigegebenen Prüfern aus zwei Familien (`WFB-PLAN-01`), `regeln/bevor-ein-bau-plan-an-hans-geht/regel_plan_gegencheck_ablauf_2026-11-15_ticket-1978.md`.
 
@@ -24,7 +24,7 @@ Der Router (Hauptchat) schreibt oder editiert **keine Code-, Prompt-, YAML-, Con
 
 **Subagent-Aufruf:** Jede Projekt-Änderung. Helfer an getrennten Dateien parallel; gemeinsame Schnittstelle vorher festlegen; abhängige Schritte nacheinander — Router orchestriert.
 
-**Code-Auditor-Trigger:** Audit-Auslöser nach Kern; reiner Stand-Nachzug ausgenommen. Standard-Cases (einzelne Datei, Single-Domain): schnelle Stichprobe. Kritische Cases (Persona-Touch / Knowledge+injection_registry-Touch / pipelines.yaml-Touch / Cross-Domain): vollständige Konsistenz-Prüfung. Ohne grünen Auditor-Bericht gilt nichts als deploybar.
+**Audit-Trigger:** Audit-Auslöser nach Kern; reiner Stand-Nachzug ausgenommen. Standard-Cases (einzelne Datei, Single-Domain): schnelle Stichprobe. Kritische Cases (Persona-Touch / Knowledge+injection_registry-Touch / pipelines.yaml-Touch / Cross-Domain): vollständige Konsistenz-Prüfung. Ohne GO des Audit-Tors `WFB-AUDIT-02` (`scripts/gegencheck.py --pruef-art audit`) gilt nichts als deploybar.
 
 **Brief-Build-Pflicht (gültig ab 2026-04-26):**
 
@@ -35,9 +35,9 @@ Vor jedem Subagent-Dispatch baut der Router den Brief nach `regeln/bevor-ein-sub
 2. Router identifiziert Domain via Domain-Lookup-Tabelle (siehe unten)
 3. Router ruft `ks-brief-build` auf — Skill liefert vollständigen Briefing-Text
 4. Router dispatcht Subagent mit dem Briefing-Text als `prompt`
-5. Subagent baut, Auditor prüft (Audit-Auslöser nach Kern; reiner Stand-Nachzug ausgenommen; siehe Code-Auditor-Trigger)
+5. Subagent baut, das Audit-Tor `WFB-AUDIT-02` prüft (Audit-Auslöser nach Kern; reiner Stand-Nachzug ausgenommen; siehe Audit-Trigger)
 
-Dispatch ohne Brief-Build = 🔴 FAIL im Auditor-Bericht. Volltext der Regel: `regeln/bevor-ein-subagent-gebrieft-wird/feedback_brief_build_pflicht.md`.
+Dispatch ohne Brief-Build = 🔴 FAIL. Volltext der Regel: `regeln/bevor-ein-subagent-gebrieft-wird/feedback_brief_build_pflicht.md`.
 
 **Workflow-Skills (zusätzlich zum Subagent):** Wenn der Auftrag in ein bekanntes Muster fällt wird der passende Workflow aus `workflows/` (relativ zum Projektordner) mitgeliefert; derzeit sind keine Workflows hinterlegt.
 
@@ -45,7 +45,6 @@ Dispatch ohne Brief-Build = 🔴 FAIL im Auditor-Bericht. Volltext der Regel: `r
 
 | Domain | Manifest | Trigger-Keywords | Status |
 |---|---|---|---|
-| **Code-Auditor** | `ks-code-auditor.md` | — (Router ruft auf Trigger) | **Aktiv** |
 | **Review-Bot** (Konto `ks-review`; kein Router-Dispatch, Wecker ist das Tor `scripts/review_lage.py`) | `docs/worker/bots/ks-review.SOUL.md` | — (Anträge über `scripts/review_antrag.py einreichen`) | **Im Bau** (SYS-REVIEWBOT-01 B3; Betrieb erst nach B4/B5) |
 
 ## Rollen-Index
@@ -58,7 +57,6 @@ Jede Rolle hat **eine** kanonische Spec in `.opencode/agent/<rolle>.md` (Ausnahm
 |---|---|---|
 | `_overview` | `agents/_overview.md` | Router-Lookup: Domain → zuständige Rolle + Cross-Cuts |
 | `_subagent_briefing_reminder` | `agents/_subagent_briefing_reminder.md` | bindende Bau-Verhaltensregeln vor jedem Code-Write |
-| Code-Auditor | `.opencode/agent/ks-code-auditor.md` | Post-Bau-Prüfung (read-only) |
 
 ### Recon-Fleet (SYS-RECON-01 — IST-Grounding vor Bau, read-only, ein Späher = eine Rolle)
 | Rolle | Spec | Aufgabe |
@@ -87,7 +85,7 @@ Jeder Subagent-Bericht enthält am Ende:
 - **Regeln verletzt:** [keine / Liste]
 - **Offene Punkte:** [was konnte nicht erledigt werden und warum]
 - **Risiken:** [was könnte brechen]
-- **Bereit für Auditor:** [ja / nein — warum]
+- **Bereit für das Audit:** [ja / nein — warum]
 ```
 
 Der Hintergrund-Helfer übernimmt Was, Warum, Dateien, Offen als Stand ans Issue; keine Bericht-Vollabschrift.
@@ -146,7 +144,7 @@ Bindende Referenzen:
 - Regeln: `regeln/bei-skript-und-pruefer-bau/feedback_fallback_philosophie.md`
 ```
 
-Auditor (`ks-code-auditor.md` Check 10) prüft Verstöße als 🔴 FAIL.
+Nach dem Bau prüft das Audit-Tor `WFB-AUDIT-02`.
 
 ---
 
