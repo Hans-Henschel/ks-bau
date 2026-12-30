@@ -118,6 +118,8 @@ def test_6053_audit_ticket_geht_vor(tmp_path, monkeypatch, explizit):
             self.daten = {"ticket": ticket}
         def sichern(self, *a, **kw):
             pass  # Issue-Systemgrenze; kein echtes gh.
+        def gegenpruefen(self, findings, auftrag, *, stufe=None, bau_modell=None):
+            pass  # Fremdmodell-Systemgrenze; hier nur Ticket-Weitergabe pruefen.
         def abschliessen(self):
             # Schema des echten Audit-Abschlusses, ohne Issue-Schreibzugriff.
             return {"audit_inventar": {"quellen": {"probe": {"fund_ids": []}}}}
