@@ -554,11 +554,49 @@ def erstfassung_lesen(kommentar):
         return None
 
 
+# Gemeinsamer GraphQL-Leser fuer `ticket_sitzung.py wieder` und den Herzschlag-Kind-Weg (KO-3).
+# comments(last:100): GraphQL-Hoechstwert je Seite, aeltere folgen per Cursor - keine Obergrenze.
+# userContentEdits(last:1): aelteste Fassung (gemessen 2026-12-30 an #5136 und #5477: 7 von 7
+# bearbeiteten Kommentaren mit editedAt = createdAt). graphql_erstfassung() nimmt sie trotzdem nur,
+# wenn sie zeitgleich mit der Anlage ist, sonst lautes "ungueltig oder unbestimmbar".
+GRAPHQL_KOMMENTARE = ("comments(last:100%s){pageInfo{hasPreviousPage startCursor} nodes{databaseId id createdAt "
+                      "updatedAt url body userContentEdits(last:1){nodes{editedAt diff}}}}")
+
+
+def graphql_seiten_abfrage(mit_cursor):
+    """Abfrage fuer genau eine Kommentar-Seite eines Tickets (mit_cursor: die naechst aeltere)."""
+    return ("query($owner:String!,$name:String!,$nr:Int!%s){repository(owner:$owner,name:$name)"
+            "{issue(number:$nr){number %s}}}"
+            % (",$cursor:String!" if mit_cursor else "",
+               GRAPHQL_KOMMENTARE % (",before:$cursor" if mit_cursor else "")))
+
+
+def graphql_seite(issue):
+    """(Kommentare in REST-Form, Cursor fuer aeltere oder None) aus einem GraphQL-Issue."""
+    seite = issue["comments"]
+    komm = [{"id": k["databaseId"], "node_id": k["id"], "body": k["body"] or "", "url": k["url"],
+             "created_at": k["createdAt"], "updated_at": k["updatedAt"],
+             "fassungen": k["userContentEdits"]["nodes"] if k["userContentEdits"] else []}
+            for k in seite["nodes"]]
+    info = seite["pageInfo"]
+    return komm, info["startCursor"] if info["hasPreviousPage"] else None
+
+
+def graphql_erstfassung(k):
+    """Erstfassung aus den geladenen Daten; ohne Beleg (nicht zeitgleich mit der Anlage) None."""
+    for fassung in k["fassungen"]:
+        if isinstance(fassung.get("diff"), str) and fassung.get("editedAt") == k["created_at"]:
+            return fassung["diff"]
+    return None
+
+
 def ereignisse_lesen(nr, kommentare=None, erstfassung=None):
     """Importierbarer Leser, keine Ausgabe/exit. Liste mit Fehlern und Erstfassung.
 
     Auch ungueltige Ereignisse werden geliefert. Duplikat: der fruehere Kommentar gewinnt.
     Ersetzt gilt nur aus gueltigem Text oder gueltiger, belegter Erstfassung.
+    erstfassung: optionaler Leser (Kommentar -> Erstfassung oder None), z. B. aus schon
+    geladenen GraphQL-Daten (KO-3); ohne ihn wie bisher je Kommentar erstfassung_lesen().
     """
     comments = kommentare_lesen(nr) if kommentare is None else kommentare
     erstfassung = erstfassung_lesen if erstfassung is None else erstfassung

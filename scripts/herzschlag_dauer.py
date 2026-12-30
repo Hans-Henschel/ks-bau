@@ -72,7 +72,8 @@ PROBE_WIEDERHOLEN_S = 300
 # Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
 SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung",
                  "sitzung_rolle", "nachzug",  # Planer-Zusatzweg #5448
-                 "weck_weiche", "weck_warten")  # #6007
+                 "weck_weiche", "weck_warten",  # #6007
+                 "ereignis")  # Kind-Weg #5615
 ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung", "abgelegt"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -218,6 +219,10 @@ def cmd_schleife(pause):
         return 0
 
 
+# Lebenszeichen-Rueckruf fuer den Kind-Weg (#5615); nur waehrend eines Takts von lauf_takte gesetzt.
+_STEMPEL = None
+
+
 def zustellen(kommentar):
     """Rohes GitHub-Objekt an beide Wege; nur der Direktweg bestimmt ERLEDIGT.
 
@@ -235,7 +240,7 @@ def zustellen(kommentar):
     _, ergebnis = hz.kommentar_zustellen(
         ticket=nr, kommentar_id=str(kommentar["id"]), url=kommentar["html_url"],
         erstellt=kommentar["created_at"], autor=kommentar["user"]["login"],
-        text=kommentar["body"] or "")
+        text=kommentar["body"] or "", stempel=_STEMPEL)
     return ergebnis in ERLEDIGT
 
 
@@ -453,6 +458,17 @@ def _warteliste_takt():
         _protokoll_laut("dauer_warteliste_fehler", grund="%s: %s" % (type(exc).__name__, exc))
 
 
+def _kind_takt():
+    """#5615: nach dem Abruf offene Kind-Wege nachholen; ihr Fehler beendet den Lauf nie.
+
+    Ein gesetzter Stillstand haelt sie an; ist_gesperrt nur bei faelligen Eintraegen.
+    """
+    try:
+        hz.kind_nachholen(gesperrt=ist_gesperrt, stempel=_STEMPEL)
+    except Exception as exc:
+        _protokoll_laut("dauer_kindweg_fehler", grund="%s: %s" % (type(exc).__name__, exc))
+
+
 def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     """Ein Faden: sofort stempeln, abrufen, volle Pause mit Stempel-Scheiben.
 
@@ -463,8 +479,10 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     unlesbar, gilt der erste lesbare als neu (geladener Code unbekannt); der neue Lauf
     liest beim Start wieder einen Ausgangsstand, daher keine Dauerschleife.
     Uhr/Schlaf standardmaessig monotonic/sleep (zur Laufzeit fuer Test-Naehte).
-    Ueberfaelliges einmal schreiben, nie nachholen. Keine Stempel in takt().
+    Ueberfaelliges einmal schreiben, nie nachholen. In takt() stempelt nur der Kind-Weg
+    zwischen seinen Aufrufen, mit derselben Drossel.
     """
+    global _STEMPEL
     uhr = time.monotonic if uhr is None else uhr
     schlaf = time.sleep if schlaf is None else schlaf
     unlesbar_gemeldet = False
@@ -484,9 +502,21 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     stand = os.environ.get(STAND_ENV) or stand_oder_nichts()
     _stempeln(abfrager)
     naechster_stempel = uhr() + STEMPEL_TAKT_S
+
+    def stempeln_wenn_faellig():
+        nonlocal naechster_stempel
+        if uhr() >= naechster_stempel:
+            _stempeln(abfrager)
+            naechster_stempel = uhr() + STEMPEL_TAKT_S
+
     while True:
-        abfrager.takt()
-        _warteliste_takt()
+        _STEMPEL = stempeln_wenn_faellig
+        try:
+            abfrager.takt()
+            _warteliste_takt()
+            _kind_takt()
+        finally:
+            _STEMPEL = None
         neu = stand_oder_nichts()
         if neu not in (None, stand) and (neu != wartend or uhr() >= naechste_probe):
             ereignis = None
@@ -515,8 +545,7 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
         while True:
             jetzt = uhr()
             if jetzt >= naechster_stempel:
-                _stempeln(abfrager)
-                naechster_stempel = uhr() + STEMPEL_TAKT_S
+                stempeln_wenn_faellig()
                 continue
             if jetzt >= pause_bis:
                 break
