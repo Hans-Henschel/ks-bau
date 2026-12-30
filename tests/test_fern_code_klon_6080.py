@@ -5,6 +5,7 @@ Gefangener Fehler vor RED: terminal create startet kalter-stern statt ks-bau.
 Schemas: klon_pfad und TicketOrdnerSuche.ist_fern_ticket (bestehende Konsumenten).
 """
 import base64
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,13 +79,101 @@ def lauf(fern, befehl="ende"):
     return {"ende": ot.fern_beenden, "ruhen": ot.fern_ruhen}[befehl](fern, args)
 
 
-def terminal(fern):
-    return next(c for c in fern.calls if c[:2] == ("terminal", "create"))
+def terminal(fern, index=0):
+    return [c for c in fern.calls if c[:2] == ("terminal", "create")][index]
 
 
-def code(fern):
-    cmd = terminal(fern)[-1]
+def code(fern, index=0):
+    cmd = terminal(fern, index)[-1]
     return base64.b64decode(re.search(r"b64decode\(''([A-Za-z0-9+/=]+)''\)", cmd)[1]).decode()
+
+
+@pytest.fixture
+def ordnerlos(fern, monkeypatch):
+    """Orca liefert im ersten Lauf den echten Ordner-fehlt-Drahtbeleg.
+
+    V4: Weg-Erkennung/Ortsfreigabe sind hier Eingaben; geprueft wird deren
+    Weitergabe durch die echten Fern-Aufrufer bis zum zweiten terminal create.
+    """
+    fern.eintraege = []
+    orca = fern.orca
+    freigaben = []
+
+    def antwort(*args, **kwargs):
+        if args[:2] == ("terminal", "create"):
+            if any(c[:2] == ("terminal", "create") for c in fern.calls):
+                return orca(*args, **kwargs)
+            fern.calls.append(args)
+            return {"terminal": {"handle": "test-terminal"}}
+        if args[:2] == ("terminal", "read"):
+            fern.calls.append(args)
+            return {"terminal": {"tail": [
+                'KS_ENDE_FEHLER ' + json.dumps("Abbruch: am Rechner ziel kein Ordner zu #6080; nichts geaendert"),
+                'KS_ENDE_ZUSTAND ' + json.dumps({"ordnerlos": [], "zweige": [], "ordner": []}),
+                'KS_ENDE_EXIT 1'], "nextCursor": 1, "status": "exited"}}
+        if args[:2] == ("terminal", "close"):
+            fern.calls.append(args)
+            return {}
+        return orca(*args, **kwargs)
+
+    monkeypatch.setattr(fern, "orca", antwort)
+    monkeypatch.setattr(fern, "gh", lambda *a: json.dumps({"state": "OPEN"}), raising=False)
+    monkeypatch.setattr(ot, "ordnerlos_pruefen", lambda *a, **k: freigaben.append((a, k)))
+    return freigaben
+
+
+@pytest.mark.parametrize("weg", ["alt", None, "ks-bau", "unklar"])
+def test_6080_ruhen_ordnerlos_waehlt_nach_weg(fern, ordnerlos, monkeypatch, capsys, weg):
+    # Fehler vor RED: Zweitlauf eines Alt-/weglosen Tickets startet ks-bau;
+    # ein unklarer Weg wird nicht erkannt und startet ebenfalls ein Terminal.
+    erkannt = []
+    fehler = ot.Abbruch("Weg unklar")
+
+    def erkenne(naht, nr):
+        assert len(ordnerlos) == 1  # Weg erst nach Ortsfreigabe lesen.
+        assert naht is fern and nr == "6080"
+        erkannt.append(weg)
+        if weg == "unklar":
+            raise fehler
+        return weg
+
+    monkeypatch.setattr(ot, "_ordnerlos_weg", erkenne)
+    if weg == "unklar":
+        with pytest.raises(ot.Abbruch) as exc:
+            lauf(fern, "ruhen")
+        assert exc.value is fehler
+        assert sum(c[:2] == ("terminal", "create") for c in fern.calls) == 1
+    else:
+        with pytest.raises(GrenzeErreicht):
+            lauf(fern, "ruhen")
+        erwartet = "bau" if weg == "ks-bau" else "alt"
+        t = terminal(fern, 1)
+        assert t[t.index("--worktree") + 1] == "path:D:/test/" + erwartet
+        assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in t[-1]
+        assert "_ks_klon = 'D:/test/" + erwartet + "'" in code(fern, 1)
+        assert "fern_ruhen_vor_ort(Naht(), '6080', 'ja', 'ziel', ordnerlos_erlaubt=True)" in code(fern, 1)
+        assert ("kalter-stern" in capsys.readouterr().err) == (weg != "ks-bau")
+    assert erkannt == [weg]
+    assert "ordnerlos_erlaubt=False" in code(fern)
+    assert "path:D:/test/bau" in terminal(fern)
+
+
+@pytest.mark.parametrize("weg", ["alt", None])
+def test_6080_ende_ordnerlos_bleibt_bei_ks_bau(fern, ordnerlos, monkeypatch, capsys, weg):
+    # Absicherung: kein Alt-Routing fuer ende; #6049 schliesst Alt-Tickets selbst.
+    erkannt = []
+    monkeypatch.setattr(ot, "_ordnerlos_weg", lambda *a: erkannt.append(weg) or weg)
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern, "ende")
+    assert len(ordnerlos) == 1
+    assert erkannt == []
+    t = terminal(fern, 1)
+    assert t[t.index("--worktree") + 1] == "path:D:/test/bau"
+    assert "Set-Location -LiteralPath 'D:/test/bau'" in t[-1]
+    assert "_ks_klon = 'D:/test/bau'" in code(fern, 1)
+    assert "fern_beenden_vor_ort(Naht(), '6080', 'ja', True, 'ziel', None, ordnerlos_erlaubt=True)" in code(fern, 1)
+    assert "ordnerlos_erlaubt=False" in code(fern)
+    assert "kalter-stern" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
