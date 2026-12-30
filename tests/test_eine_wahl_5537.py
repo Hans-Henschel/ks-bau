@@ -158,8 +158,9 @@ def test_ausgeschlossenes_modell_unter_anderem_platz(welt, monkeypatch, als_paar
     assert (*paare[0], "Modell ausgeschlossen") in wahl.ausgeschlossen
 
 
+@pytest.mark.parametrize("rand", ("", " \t"))
 @pytest.mark.parametrize("eingabe", ("wunsch", "benutzt", "modell", "paar", "bau-name", "bau-paar", "ausnahme"))
-def test_namen_aller_eingaben_einheitlich_aufgeloest(welt, monkeypatch, eingabe):
+def test_namen_aller_eingaben_einheitlich_aufgeloest(welt, monkeypatch, eingabe, rand):
     # Fund 1: dieselbe Alias->Startname-Kette fuer jede Aufrufer-Eingabe.
     paare, karte, _ = welt
     paar = paare[2]
@@ -180,6 +181,17 @@ def test_namen_aller_eingaben_einheitlich_aufgeloest(welt, monkeypatch, eingabe)
         kw["ausgeschlossene_modelle"] = ("haiku" if eingabe == "modell" else ("claude", "haiku"),)
     else:
         kw["bau_modell"] = "haiku" if eingabe == "bau-name" else ("claude", "haiku")
+    # Dieselbe Aufloesung muss bei jeder Modell-Eingabe Rand-Leerraum entfernen.
+    def mit_rand(wert):
+        if isinstance(wert, tuple):
+            return (wert[0], rand + wert[1] + rand)
+        return rand + wert + rand
+    for feld in ("wunsch", "bau_modell"):
+        if feld in kw:
+            kw[feld] = mit_rand(kw[feld])
+    for feld in ("benutzt", "ausgeschlossene_modelle"):
+        if feld in kw:
+            kw[feld] = tuple(mit_rand(wert) for wert in kw[feld])
     wahl = es.waehle("worker", **kw)
     if eingabe in ("wunsch", "ausnahme"):
         assert (wahl.cli, wahl.model) == paar
@@ -279,6 +291,53 @@ def test_rueckkehr_eine_regel(welt, monkeypatch, rolle, lage):
         assert wahl.model is None
         assert wahl.kontingent_bis == (reset if lage == "benutzt-und-leer"
             or rolle in ("worker", "pruefer") else spaet)
+
+
+def test_smoke_waehlt_nach_pruefer_regeln(welt):
+    # Runde 6 / Fund 1: smoke darf code-review nicht als Pruef-Freigabe nehmen;
+    # bei gleichem Rang muss ausserdem der Pruefer-Einsatz gewinnen.
+    paare, karte, _ = welt
+    karte[paare[0]].update(freigabe={"code-review"}, rang=3)
+    karte[paare[1]].update(freigabe={"pruefung"}, rang=1, einsatz="audit")
+    karte[paare[2]].update(freigabe={"pruefung"}, rang=1)
+    alt = gc.kandidaten_pruefer("claude", pruef_art="smoke", kontingent=False)
+    neu = es.waehle("smoke")
+    assert (alt[0]["cli"], alt[0]["model"]) == paare[1]
+    assert (neu.cli, neu.model) == paare[1]
+    assert "weil pruefung," in neu.grund
+    # Der Start-Riegel bleibt absichtlich weiter als die automatische Wahl.
+    assert mk.darf_starten("smoke", *paare[0], karte=karte).erlaubt
+
+
+def test_messung_nur_mit_wunsch(welt):
+    # Runde 6 / Fund 2: eine Messung darf kein beliebiges Modell waehlen.
+    paare, _, _ = welt
+    with pytest.raises(ValueError, match="messung.*[Ww]unsch|[Ww]unsch.*messung"):
+        es.waehle("messung")
+    wahl = es.waehle("messung", wunsch=paare[0])
+    assert (wahl.cli, wahl.model) == paare[0]
+
+
+@pytest.mark.parametrize("als_paar", (False, True))
+@pytest.mark.parametrize("bekannt", (False, True))
+def test_bau_modell_prueft_nie_sich_selbst(welt, als_paar, bekannt):
+    # Runde 6 / Fund 3: Rand-Leerraum darf den Basismodell-Ausschluss nicht
+    # verlieren; ohne Kartentreffer laut melden, aber wie alt weiterwaehlen.
+    paare, _, _ = welt
+    name = paare[0][1] if bekannt else "openai/nicht-in-karte"
+    eingabe = (paare[0][0], " \t" + name + "\n ") if als_paar else " \t" + name + "\n "
+    meldungen = []
+    neu = es.waehle("pruefer-audit", bau_modell=eingabe, wunsch=paare[0],
+                    melder=meldungen.append)
+    alt = gc.kandidaten_pruefer("claude", pruef_art="audit", bau_modell=name,
+                               kontingent=False)
+    assert ((neu.cli, neu.model) == paare[0]) == (not bekannt)
+    assert (paare[0] in [(k["cli"], k["model"]) for k in alt]) == (not bekannt)
+    if bekannt:
+        assert (*paare[0], "Bau-Basismodell prueft nicht mit") in neu.ausgeschlossen
+    else:
+        assert any(name in text and "Bau-Modell" in text and "Karte" in text
+                   for text in meldungen)
 
 
 def test_smoke_dreht_mit(welt):

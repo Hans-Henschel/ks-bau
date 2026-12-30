@@ -1127,6 +1127,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         raise ValueError("Unbekannte Lauf-Rolle: %s" % lauf_rolle)
     if kontingent is None and not dauerhaft:
         raise ValueError("waehle: Kontingent-Stand vorher lesen und hineinreichen")
+    if lauf_rolle == "messung" and wunsch is None:
+        raise ValueError("waehle: messung braucht ein Wunschmodell (wunsch)")
     if freigabe_ausnahme is not None and wunsch is None:
         raise ValueError("waehle: Freigabe-Ausnahme braucht ein Wunschmodell (wunsch)")
     if melder is None:
@@ -1146,7 +1148,10 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         elif pruef_art not in rollen_arten:
             raise ValueError("waehle: Pruef-Art %s widerspricht Lauf-Rolle %s"
                              % (pruef_art, lauf_rolle))
-    slot = "pruefer" if pruef_rolle else "bauer" if bau_rolle else "prozess"
+    # smoke hat am Start-Riegel eine breitere Erlaubnis, die automatische
+    # Wahl folgt aber wie kandidaten_pruefer den Pruefer-Regeln.
+    pruef_wahl = pruef_rolle or lauf_rolle == "smoke"
+    slot = "pruefer" if pruef_wahl else "bauer" if bau_rolle else "prozess"
     # Code-Review und ausdrueckliche Ausnahme haben andere Erlaubnis-Tokens;
     # die Rollen-Erlaubnis prueft unten stets darf_starten, kein Bypass.
     if claude_code_review or freigabe_ausnahme is not None:
@@ -1179,13 +1184,19 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         """Namen und CLI/Name-Paare immer Alias -> Startname, auch Ausnahmen."""
         if isinstance(eingabe, (tuple, list)):
             c, m = eingabe
+            m = m.strip()
             return (c, mr.startname(mk.agent_alias(m) if c == "claude" else m))
-        return mr.startname(mk.agent_alias(eingabe))
+        if eingabe is None:
+            return None
+        return mr.startname(mk.agent_alias(eingabe.strip()))
 
     bau_name = aufloesen(bau_modell)
     bau_basis = {u["basismodell"] for (c, m), u in karte.items()
                  if bau_name is not None and (aufloesen((c, m)) == bau_name
                                               or aufloesen(m) == bau_name)}
+    if bau_modell is not None and not bau_basis:
+        melder("[wahl] HINWEIS: Bau-Modell %r ohne Basismodell in der Karte; "
+               "kein Bau-Basismodell ausgeschlossen (wie kandidaten_pruefer)." % (bau_modell,))
     versucht = {aufloesen(paar) for paar in benutzt}
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
@@ -1204,6 +1215,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                  freigabe_ausnahme=ausnahme)
         if not urteil.erlaubt:
             return urteil.meldung
+        if lauf_rolle == "smoke" and "pruefung" not in karte.get(paar, {}).get("freigabe", ()):
+            return "smoke-Wahl verlangt Freigabe pruefung"
         if zusaetzliche_freigabe is not None and not zusaetzliche_freigabe.intersection(karte.get(paar, {}).get("freigabe", ())):
             return "zusaetzliche Freigabe fehlt: " + "/".join(sorted(zusaetzliche_freigabe))
         if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
@@ -1221,7 +1234,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                 ok, text = gegencheck.treue_faehig("pi", "papiere_und_stand")
                 if not ok:
                     return text
-        elif pruef_rolle and not claude_code_review:
+        elif pruef_wahl and not claude_code_review:
             clis = gegencheck._erlaubte_lese_clis(pruef_art, wahl=True)
             if clis is not None and c not in clis:
                 return gegencheck._lese_cli_grund(c, pruef_art, wahl=True)
@@ -1278,7 +1291,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     if frei:
         k = frei[0]
         stufe = regel_denkstufe(k["cli"], k["model"]) if pruef_rolle else None
-        freigabe = "/".join(sorted(LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
+        freigabe = "/".join(sorted(PRUEF_FREIGABEN if lauf_rolle == "smoke"
+                                   else LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
         if claude_code_review:
             freigabe = "code-review"
         if freigabe_ausnahme is not None:

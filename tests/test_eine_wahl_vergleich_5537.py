@@ -22,7 +22,8 @@ import worker_start as ws
 import worker_automationen as wa
 
 PAARE = (("pi", "openai/test-a"), ("opencode", "deepseek/test-b"),
-         ("claude", "claude-haiku-999"))
+         ("claude", "claude-haiku-999"), ("claude", "claude-sonnet-999"),
+         ("claude", "claude-opus-999"))
 FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
           "merker", "zuletzt", "karte-unlesbar", "registry-leer",
           "alle-leer-merker", "hart-konto", "alle-nur-merker", "eines-benutzt-eines-leer")
@@ -31,10 +32,16 @@ FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
 @pytest.mark.parametrize("weg", ("bau", "pruefung", "smoke", "worker", "nachpruefer", "bot-wecker"))
 @pytest.mark.parametrize("fall", FAELLE)
 def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
-    karte = {p: dict(freigabe={"bau", "pruefung", "routing", "recon"},
-                     basismodell=p[1], rang=r, einsatz=None, abgestellt=False)
-             for p, r in zip(PAARE, (2, 1, 0))}
-    familie = dict(zip((p[1] for p in PAARE), ("openai", "deepseek", "anthropic")))
+    # Runde 6 / Fund 4: unterschiedliche Freigaben machen Rollenfehler sichtbar.
+    # Zwei Claude-Routing-Modelle trennen Kartenfolge von gemeinsamer Rangfolge.
+    freigaben = ({"bau", "pruefung", "recon"},
+                 {"bau-aufsicht", "pruefung", "routing", "recon"},
+                 {"routing"}, {"routing", "pruefung"}, {"code-review"})
+    karte = {p: dict(freigabe=f, basismodell=p[1], rang=r,
+                     einsatz=None, abgestellt=False)
+             for p, r, f in zip(PAARE, (2, 1, 0, 1, 3), freigaben)}
+    familie = dict(zip((p[1] for p in PAARE),
+                       ("openai", "deepseek", "anthropic", "anthropic", "anthropic")))
     stand = {"lesbar": True}
     pfad = tmp_path / "rotation.json"
     zuletzt = [pr.schluessel(*PAARE[0])] if fall == "zuletzt" else []
@@ -167,10 +174,15 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     if (fall, weg) == ("registry-leer", "bot-wecker"):
         # Plan 4a, erklaerter Unterschied (2): alt liest nur die Karte;
         # neu verlangt auch fuer dauerhafte Wahlen einen Registry-Kandidaten.
-        assert alt == next(p for p in karte if p[0] in wa.GEMESSENE_AGENTEN)
+        assert alt == PAARE[2]
         assert neu.model is None
         assert paar is None
         assert neu.grund.strip()
+    elif weg == "bot-wecker" and fall != "karte-unlesbar":
+        # Plan 4a, erklaerter Unterschied (4): alt Kartenfolge (Haiku),
+        # neu gemeinsame Rangfolge (Sonnet), beide ausdruecklich pruefen.
+        assert alt == PAARE[2]
+        assert paar == PAARE[3]
     else:
         assert alt == paar, (weg, fall, alt, neu)
     if weg == "nachpruefer" and paar is not None:
