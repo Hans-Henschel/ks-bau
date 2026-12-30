@@ -9413,7 +9413,6 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
     Ordner zaehlen allein am Pfad <Dach>.worktrees/<nr>; fehlender/passfremder
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
-    klon = klon or klon_pfad(naht, rechner)
     ks_bau_fehlt = False
     try:
         repos = naht.orca("repo", "list", "--environment", rechner)["repos"]
@@ -9451,6 +9450,11 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
             except Abbruch:
                 pass  # Nur Start: der Ziel-Code prueft den am Aufrufer unbestimmbaren Weg selbst.
     if repo == "kalter-stern" or (repo is None and KS_KENNUNG in gefunden):
+        try:
+            klon = klon or klon_pfad(naht, rechner, KS_KENNUNG, repos)
+        except Abbruch as exc:
+            handgriffe = "\n" + KS_BAU_KLON_HANDGRIFFE if ks_bau_fehlt else ""
+            raise Abbruch(f"{exc}{handgriffe}") from exc
         print(f"HINWEIS: Ticket #{nr} am Rechner {rechner}: Code aus kalter-stern ({klon})", file=sys.stderr)
         return klon, "kalter-stern"
     return klon_pfad(naht, rechner, KS_BAU_KENNUNG, repos), "ks-bau"
@@ -9583,13 +9587,18 @@ def fern_start_klon(naht, rechner, nr, worktrees, klon, sitzung, rolle, starter_
     try:
         return fern_code_klon(naht, rechner, nr, worktrees, klon=klon, start=True)
     except Abbruch as exc:
-        ursache = exc
-        while ursache is not None:
-            if isinstance(ursache, OrcaAusfall):
-                ziel = klon if fern_weg_wert() == "alt" else "<Ablage>/ks-bau/_haupt"
-                raise Abbruch(f"{exc}\n{fern_ersatz(nr, sitzung, rolle, rechner, ziel, starter_ticket)}") from exc
-            ursache = ursache.__cause__
+        fern_start_ausfall(exc, rechner, nr, klon, sitzung, rolle, starter_ticket)
         raise
+
+
+def fern_start_ausfall(exc, rechner, nr, klon, sitzung, rolle, starter_ticket):
+    """#6080: Auch vor der Code-Wahl bleibt bei Orca-Ausfall ein Handlauf."""
+    ursache = exc
+    while ursache is not None:
+        if isinstance(ursache, OrcaAusfall):
+            ziel = (klon or "<kalter-stern-Hauptordner>") if fern_weg_wert() == "alt" else "<Ablage>/ks-bau/_haupt"
+            raise Abbruch(f"{exc}\n{fern_ersatz(nr, sitzung, rolle, rechner, ziel, starter_ticket)}") from exc
+        ursache = ursache.__cause__
 
 
 def fern_chat_pruefen(naht, umgebung, ordner, sid, ort):
@@ -10198,7 +10207,6 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     Ein haengender Python-Prozess wird vom Mini/Hans per Abbruch beendet, nicht per Stoppuhr.
     """
     umgebung = args.rechner
-    klon = klon or klon_pfad(naht, umgebung)
     starter = "orca_session_id:" + sitzung
     ort = ort_name(umgebung)
     warnungen = []
@@ -10219,10 +10227,18 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         warnungen.append(f"Starter-Ticket nicht eingetragen (kein Weckruf des Starters bei FERTIG): {grund}")
     suche = TicketOrdnerSuche(naht)
     # Herkunft vor der Anlage lesen, ohne Repo-Grenze fuer Eltern oder Kinder.
-    ziel_liste = suche.liste(umgebung)
-    code_klon, _ = fern_start_klon(naht, umgebung, args.nr,
-                                   ziel_liste["worktrees"] if ziel_liste is not None else None,
-                                   klon, sitzung, args.rolle, starter_ticket)
+    try:
+        try:
+            klon = klon or klon_pfad(naht, umgebung)
+        except Abbruch as exc:
+            fern_start_ausfall(exc, umgebung, args.nr, klon, sitzung, args.rolle, starter_ticket)
+            raise
+        ziel_liste = suche.liste(umgebung)
+        code_klon, _ = fern_start_klon(naht, umgebung, args.nr,
+                                       ziel_liste["worktrees"] if ziel_liste is not None else None,
+                                       klon, sitzung, args.rolle, starter_ticket)
+    except Abbruch as exc:
+        raise Abbruch("\n".join([*(f"WARNUNG: {w}" for w in warnungen), str(exc)])) from exc
     bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
                                          for e in ziel_liste["worktrees"])
     planer_warnungen = planer_zuordnen(
@@ -10671,8 +10687,9 @@ def starten(naht, args):
     # E7.12-0: das gewuenschte Werkzeug gegen die installierten pruefen, VOR jeder Aenderung -
     # ein Weg fuer alle Werte, auch fuer die Vorgabe `claude` (kein stiller Rueckfall).
     werkzeug = args.agent
-    klon = klon_pfad(naht, args.rechner) if args.rechner else None  # GL25-E1: vor jeder Aenderung
+    klon = None
     try:
+        klon = klon_pfad(naht, args.rechner) if args.rechner else None  # GL25-E1: vor jeder Aenderung
         werkzeug_installiert(naht, werkzeug)
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         if args.rechner:
@@ -10683,14 +10700,19 @@ def starten(naht, args):
                     naht, sitzung, folge="Starter-Nummer nicht bestimmbar"))
             except Abbruch as starter_fehler:
                 grund = str(starter_fehler)
+            warnung = (f"WARNUNG: Starter-Ticket nicht eingetragen (kein Weckruf des Starters bei FERTIG): {grund}\n"
+                       if starter_ticket is None else "")
             suche = TicketOrdnerSuche(naht)
             ziel_liste = suche.liste(args.rechner)
             try:
+                if klon is None:
+                    fern_start_ausfall(exc, args.rechner, args.nr, klon, sitzung, args.rolle, starter_ticket)
+                    raise exc
                 code_klon, _ = fern_start_klon(naht, args.rechner, args.nr,
                                                ziel_liste["worktrees"] if ziel_liste is not None else None,
                                                klon, sitzung, args.rolle, starter_ticket)
             except Abbruch as klon_fehler:
-                raise Abbruch(f"{exc}; nichts geaendert\nErsatz-Code-Klon nicht bestimmbar: {klon_fehler}") from exc
+                raise Abbruch(f"{exc}; nichts geaendert\n{warnung}Ersatz-Code-Klon nicht bestimmbar: {klon_fehler}") from exc
             ersatz = fern_ersatz(args.nr, sitzung, args.rolle, args.rechner, code_klon, starter_ticket)
             if starter_ticket is None:
                 ersatz = ("WARNUNG: Starter-Ticket nicht eingetragen "

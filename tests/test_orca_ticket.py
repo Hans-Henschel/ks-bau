@@ -3241,7 +3241,8 @@ def test_3202_close_fehler_nach_anlage_startet_chat(fern_3202, monkeypatch, caps
     capture = capsys.readouterr()
     assert "Anlage am razer erfolgt (Ordner C:\\ticket ordner\\2700), Terminal-Schließen fehlgeschlagen:" in capture.out
     assert "Schliessen kaputt" in capture.out and "Sitzung: fern-1" in capture.out
-    assert not capture.err
+    # #6080: Alt-Code-Wahl meldet ihren Klon; keine weitere Warnung darf hinzukommen.
+    assert capture.err == f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})\n"
     calls = [json.loads(z) for z in spur.read_text(encoding="utf-8").splitlines()]
     # E1 (#4029): show/set liegen zwischen close und Start; GL-31: Start ist agent launch, danach rename/list.
     # Audit Runde 3: Neuanlage ohne Vorfahren-Lesung; Kind-Belege umschliessen das Set.
@@ -3258,7 +3259,9 @@ def test_3202_razer_warnungen_erreichen_mini(fern_3202, monkeypatch, capsys):
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
     assert "Sitzung: fern-1" in capture.out
+    # #6080: zusaetzlicher Alt-Code-Hinweis; beide Warnungen bleiben wortgleich geprueft.
     assert capture.err.splitlines() == [
+        f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})",
         "Ordner angelegt · WARNUNG: Board-Abgleich kaputt", "WARNUNG M5: falscher Ort"]
 
 
@@ -3267,7 +3270,10 @@ def test_3202_stream_echo_gefiltert_warnung_einmal(fern_3202, monkeypatch, capsy
     monkeypatch.setenv("FERN_MODUS", "echo")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
     capture = capsys.readouterr()
-    assert capture.err.splitlines() == ["WARNUNG: " + "w" * 230 + " ENDEWARN"]
+    # #6080: Alt-Code-Hinweis ist kein Stream-Echo; die lange Warnung bleibt genau einmal.
+    assert capture.err.splitlines() == [
+        f"HINWEIS: Ticket #2700 am Rechner razer: Code aus kalter-stern ({RAZER_KLON_DATEN})",
+        "WARNUNG: " + "w" * 230 + " ENDEWARN"]
     assert "Sitzung: fern-1" in capture.out
     assert r"Ticket-Ordner: C:\ticket ordner\2700" in capture.out
     assert "$ksExit" not in capture.out + capture.err
@@ -10907,6 +10913,8 @@ def _gl36_transport_probe(welt, monkeypatch, tmp_path, importfehler=False, gitfe
     remote = ModuleType("orca_ticket")
     remote.__dict__.update(vars(ot))  # #5329: complete target module before injecting one boundary fault.
     remote.Naht = lambda: welt
+    # #6080: Der Ziel-Klon muss auch die Grundkopie sein, sonst sperrt das Orts-Tor vor dem Testfehler.
+    monkeypatch.setattr(welt, "grundkopie_pfad", lambda projekt: tmp_path)
     remote.Abbruch = ot.Abbruch
     remote.json = json
 
@@ -10991,7 +10999,8 @@ def test_gl36_pfadfehler_behaelt_gelesene_zweige(welt, monkeypatch, tmp_path):
     assert len(zustand) == 1
     assert zustand[0]["zweige"] == ["ticket/2118-rest"]
     assert "CalledProcessError" in zustand[0]["fehler"]
-    assert "Zweige am hans-mini: ['ticket/2118-rest']" in text
+    # #6080: Die Teilzustands-Lesung benennt nun das ausgewaehlte Repo.
+    assert "Zweige am hans-mini (Repo ks-bau): ['ticket/2118-rest']" in text
     assert "nicht pruefbar: CalledProcessError" in text
 
 
@@ -11007,7 +11016,8 @@ def test_gl36_teilzustand_liest_zweige_der_gegenseite(welt, monkeypatch, tmp_pat
                for argv, _ in gelesen)
     if gitfehler:
         assert "fehler" in zustand[0]
-        assert "Zweige/Ordner am hans-mini nicht pruefbar:" in text
+        # #6080: Lesefehler bleibt zwingend, jetzt mit ausdruecklicher Repo-Zuordnung.
+        assert "Zweige/Ordner am hans-mini (Repo ks-bau) nicht pruefbar:" in text
     else:
         assert zustand[0]["zweige"] == ["ticket/2118-rest"]
         assert zustand[0]["ordner"] == [{"pfad": pfad.as_posix(), "existiert": True}]
@@ -11015,7 +11025,8 @@ def test_gl36_teilzustand_liest_zweige_der_gegenseite(welt, monkeypatch, tmp_pat
     assert "kein Zweig" not in text
     # Ohne transportierten Beleg bleibt die Git-/Dateisystem-Lesung ausdruecklich offen.
     ohne = ot.fern_teilzustand(welt, "hans-mini", "2118", set())
-    assert "Zweige/Ordner am hans-mini nicht gelesen" in ohne
+    # #6080: Kein transportierter Beleg bleibt offen, einschliesslich Repo-Angabe.
+    assert "Zweige/Ordner am hans-mini (Repo kalter-stern) nicht gelesen" in ohne
     assert "kein Zweig" not in ohne
 
 
@@ -11043,7 +11054,8 @@ def test_gl36_teilzustand_geaendert_wird_benannt(welt, monkeypatch):
     assert "geaendert:" in text and repr(sorted(vorher)) in text and "jetzt []" in text
     assert "Orca-Registrierung" in text
     assert "Ticket offen" in text
-    assert "Zweige/Ordner am hans-mini nicht gelesen" in text
+    # #6080: Die fehlende Lesung bleibt benannt; die Meldung traegt jetzt das Repo.
+    assert "Zweige/Ordner am hans-mini (Repo kalter-stern) nicht gelesen" in text
 
 
 def test_gl36_fern_importfehler_meldet_grund(welt, monkeypatch, tmp_path):

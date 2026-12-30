@@ -31,7 +31,12 @@ def fern(tmp_path, monkeypatch):
     welt = alt.FakeAuf(tmp_path, monkeypatch)
     spur = tmp_path / "spur.jsonl"
     antwort = tmp_path / "repos.json"
-    antwort.write_text(json.dumps({"repos": []}), encoding="utf-8")
+    # #6080: Auch bei bekanntem Dach liest die Code-Wahl beide Ziel-Repos.
+    antwort.write_text(json.dumps({"repos": [
+        {"id": "alt", "path": alt.RAZER_KLON_DATEN,
+         "gitRemoteIdentity": {"canonicalKey": ot.KS_KENNUNG}},
+        {"id": "bau", "path": alt.RAZER_KLON_DATEN,
+         "gitRemoteIdentity": {"canonicalKey": ot.KS_BAU_KENNUNG}}]}), encoding="utf-8")
     programm = tmp_path / "orca.py"
     # Die bestehenden Fern-Antworten bleiben unveraendert; nur repo list und
     # der simulierte Vorpruefungsfehler werden an der Orca-Prozessgrenze ergaenzt.
