@@ -6156,6 +6156,17 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
             if m is not None:
                 marken.append((_kommentar_zeit(k), index, m, k["createdAt"]))
     vollstaendig = roh is not fehlt and len(kommentare) == len(roh)
+
+    def abnahme():
+        from ticket_sitzung import WERKZEUG_PROJEKT
+        modul, cwd = _praxis_import("abnahme_sicht"), Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT))
+        if not lesend:
+            naht.git("fetch", "origin", "main", cwd=cwd)
+        # Unlesbare Kommentare: kommentare_lesen wirft erneut bzw. liefert die frische Antwort.
+        return modul.pruefen(nr, lambda *a: naht.git(*a, cwd=cwd).stdout,
+                             kommentare_lesen if roh is fehlt else lambda: roh)
+
+    teile.fund(teile.lesen("Abnahme", abnahme))
     landung = _letzte_landung(kommentare, nr) if roh is not fehlt else fehlt
     code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
     papier_prs = fehlt

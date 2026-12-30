@@ -170,6 +170,8 @@ class Fern5329:
                         return SimpleNamespace(stdout="", returncode=0)
                     if argv[1:3] == ["branch", "--list"]:
                         return SimpleNamespace(stdout="", returncode=0)
+                    if argv[1] == "log":                       # W17-1: keine sichtbare Landung
+                        return SimpleNamespace(stdout="", returncode=0)
                     raise AssertionError(argv)
 
                 with monkeypatch.context() as m, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -581,6 +583,8 @@ class Fake:
         out, code = "", 0
         if args[:2] == ("worktree", "list"):
             out = "".join(f"worktree {p}\0HEAD test\0branch refs/heads/{z}\0\0" for p, z in self.ziele)
+        elif args[0] == "log":
+            pass                                        # W17-1: keine sichtbare Landung
         elif args[:3] == ("remote", "get-url", "origin"):
             out = self.herkunft.get(Path(cwd), "https://github.com/Hans-Henschel/kalter-stern.git")
         elif args[:3] == ("ls-remote", "--heads", "origin"):
@@ -872,7 +876,7 @@ class FernNaht:
         elif args[:3] == ("remote", "get-url", "origin"):
             # V7 (U6 F3): `ohne_ordner_beenden` liest die Skript-Herkunft (`_skript_weg`); Alt-Klon am razer ist `kalter-stern`.
             out = "https://github.com/Hans-Henschel/kalter-stern.git"
-        elif args[:2] != ("fetch", "origin"):
+        elif args[0] != "log" and args[:2] != ("fetch", "origin"):
             raise AssertionError(args)
         return SimpleNamespace(stdout=out, returncode=code)
 

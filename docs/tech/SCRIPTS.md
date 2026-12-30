@@ -253,6 +253,24 @@ Planer-Einzel-`ende` erinnert nach dem letzten geschlossenen Unter-Ticket an Zie
 
 Text: `docs/tech/scripts/11c_8_orca_ticket.md` (Abschnitt „Praxis-Lauf“) — `praxis_lauf.py <nr> [--art code|papier]` prüft nach dem Merge die echte Ticket-Kette (Exit 0 grün · 1 rot oder nicht prüfbar · 2 Aufruf · 3 abgebrochen) und schreibt die Marke `PRAXIS-LAUF GRUEN|ROT|NICHT-PRUEFBAR`; `landen` startet ihn nach `LANDED`, `ende` schließt ein offenes Ticket mit gemergtem PR mit grüner Marke (`praxis_freigabe()`) oder bei ausgefallener Prüfung mit geschriebenem und gegengelesenem Vermerk, dann ohne Räumen, bis die Prüfung frei gibt; ohne Ticket-Ordner und ohne gemergten PR, und bei verworfenen Tickets ohne Landungsbeleg und ohne gemergten PR, entfällt das Tor (Blatt `11c_8_orca_ticket.md`).
 
+## Abnahme-Sperre — `scripts/abnahme_sicht.py` *(SYS-COCKPIT-01 W17-1, #6117)*
+
+Hat ein Ticket eine **sichtbare** Cockpit-Änderung gelandet, gehen `FERTIG` (`nachzug.py --bericht`) und `ende` (auch `--pruefen`, `--verworfen`) erst mit gültiger Abnahme durch; `landen` ist unberührt. **Sichtbar:** `tools/cockpit/**`, `scripts/cockpit_*.py`, `config/uebersetzer_freigabe.json`; ausgenommen `*_start.py`, `cockpit_umstellen.py`, `pruefen_e15.py`, `messung_detailseiten.py`, `vergleich_*`. Gelesen wird die Merge-Historie von `origin/main` im `ks-bau`-Klon (`ende` holt vorher, `--pruefen` und `FERTIG` nicht). Die Abnahme ist **ein** Kommentar am Ticket; es zählt der jüngste, er muss jünger als der Merge sein:
+
+```
+ABNAHME COCKPIT #<nr> stand=ks-bau#<pr der jüngsten sichtbaren Landung>
+Ja: „<Wortlaut mit ja, ohne nein/nicht/kein>“ · <JJJJ-MM-TT> · <Link zum Kommentar oder „Chat ticket-<nr>“>
+Foto: <Link oder Pfad>, Stand mit Live-Daten nach der Landung
+Kachel: <Name>
+Sagt: <Satz>
+Tue: <Satz>
+Laie: <Satz>
+Kachel: <Name> · Sätze: <Fundstelle>
+Nicht gezeigt: keine
+```
+
+Reine Reparatur ohne sichtbare Wirkung: erste Zeile mit Zusatz ` ohne-sicht`, dann `Ja:` und `Grund: <Satz>`. Nie gültig mit „durch die Sitzung“, „Halte-Tafel“ oder „vorläufig“. **Ausfall:** ohne sichtbare Landung wird das Ticket nicht gelesen; sichtbare Landung und unlesbare Kommentare sperren („Abnahme nicht lesbar, erneut versuchen“); unlesbare Historie (Git, Fetch, kein Klon) ist laut: `FERTIG` geht mit „Abnahme ungeprüft: …“ hinaus, `ende` schließt mit Ausfall-Vermerk und räumt nichts, `--verworfen` bleibt gesperrt. Die Echtheit des „ja“ und von „Nicht gezeigt“ prüft das Skript nicht.
+
 ## JSONL-Anhängen — `scripts/ablage_zustand.py` (W11.3.4, #3119)
 
 Herzschlag #5448: [örtlicher Planer-Zusatzweg, Ablage und Betriebsnachweis](scripts/16_herzschlag.md#5448--kommentare-zusätzlich-an-den-örtlichen-planer).

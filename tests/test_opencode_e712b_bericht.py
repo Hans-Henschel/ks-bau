@@ -308,6 +308,18 @@ zeile_anhaengen(pathlib.Path(__file__).parent / (sys.argv[1] + ".jsonl"), json.d
 '''
 
 
+def _leerer_ks_bau(ablage):
+    """Wegwerf-Klon mit leerer origin/main-Historie fuer die Abnahme-Abfrage."""
+    klon = ablage / "ks-bau" / "_haupt"
+    klon.mkdir(parents=True)
+    ident = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+    for args in (("init", "-q"), (*ident, "commit", "-q", "--allow-empty", "-m", "Anfang"),
+                 ("update-ref", "refs/remotes/origin/main", "HEAD")):
+        subprocess.run(["git", *args], cwd=klon, check=True, capture_output=True, timeout=30,
+                       stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    return ablage
+
+
 @pytest.fixture
 def echt(tmp_path):
     """Echtes Plugin und echte Kerne aus dem Repo, Ticket-Ordner und Sendewege in tmp."""
@@ -323,6 +335,7 @@ def echt(tmp_path):
     }
     env["KS_NACHZUG_MERK_ORDNER"] = str(tmp_path / "merk")
     env["KS_SELBSTANKLAGE_LOG"] = str(tmp_path / "selbstanklage.log")
+    env["KS_FREMD_ABLAGE"] = str(_leerer_ks_bau(tmp_path / "ablage"))     # W17-1: keine sichtbare Landung
 
     def execute(zuege):
         out = node_lauf(tmp_path, zuege, REPO / PLUGIN, ordner, env)
