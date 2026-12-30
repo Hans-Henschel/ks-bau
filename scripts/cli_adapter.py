@@ -2831,6 +2831,8 @@ class _LaufFakten:
         self.werkzeug_fakten_luecke = None
         self.werkzeug_ausfall = None  # #6048: nur nativer Pi-Sperrbeleg
         self.werkzeug_ausfall_read = False
+        self.pi_start_folge = {}
+        self.werkzeug_ausfall_start = None
 
     def beginn(self, ident, name, eingabe, quittung=False, hauptauftrag=True):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -3028,11 +3030,38 @@ def _claude_fakten(obj, fakten):
         fakten.ende(obj.get("stop_reason"), obj.get("is_error") is not True)
 
 
+def _pi_gate_antwort(fakten, ident, tool):
+    """Only a later-started call can clear the outstanding gate outage."""
+    start = fakten.pi_start_folge.get(ident)
+    if (start is not None and fakten.werkzeug_ausfall_start is not None
+            and start > fakten.werkzeug_ausfall_start
+            and tool in ("write", "edit", "bash", "powershell", "read")
+            and (tool != "read" or fakten.werkzeug_ausfall_read)):
+        fakten.werkzeug_ausfall = None
+        fakten.werkzeug_ausfall_read = False
+        fakten.werkzeug_ausfall_start = None
+
+
+def _pi_werkzeug_end_kopf(zeile):
+    """Decode only Pi's anchored end header, never a discarded payload."""
+    kopf = re.match(
+        r'^\s*\{\s*"type"\s*:\s*"tool_execution_end"\s*,\s*'
+        r'"toolCallId"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*,\s*'
+        r'"toolName"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*[,}]',
+        zeile)
+    if kopf is not None:
+        return json.loads(kopf.group(1)), json.loads(kopf.group(2))
+    return None
+
+
 def _pi_fakten(obj, fakten):
     typ = obj.get("type")
     fakten.zeile(obj.get("id") if typ == "session" else obj.get("session_id"), typ)
     if typ == "tool_execution_start":
-        fakten.beginn(obj.get("toolCallId"), obj.get("toolName"), obj.get("args"))
+        ident = obj.get("toolCallId")
+        if isinstance(ident, str) and ident:
+            fakten.pi_start_folge[ident] = fakten.zeilennr
+        fakten.beginn(ident, obj.get("toolName"), obj.get("args"))
     elif typ == "tool_execution_end":
         fakten.quittung(obj.get("toolCallId"),
                         "fehler" if obj.get("isError") is True else "ok")
@@ -3056,13 +3085,18 @@ def _pi_fakten(obj, fakten):
                             gate_antwort = True
         if ausfall is not None:
             # Ein read-Ausfall darf einen noch offenen Schreibausfall nicht ersetzen.
-            if tool != "read" or fakten.werkzeug_ausfall is None or fakten.werkzeug_ausfall_read:
+            start = fakten.pi_start_folge.get(obj.get("toolCallId"))
+            gleiche_klasse = (tool == "read") == fakten.werkzeug_ausfall_read
+            neuer = (fakten.werkzeug_ausfall_start is None
+                     or (start is not None and start > fakten.werkzeug_ausfall_start))
+            if (fakten.werkzeug_ausfall is None
+                    or (tool != "read" and fakten.werkzeug_ausfall_read)
+                    or (gleiche_klasse and neuer)):
                 fakten.werkzeug_ausfall = ausfall
                 fakten.werkzeug_ausfall_read = tool == "read"
-        elif (gate_antwort and tool in ("write", "edit", "bash", "powershell", "read")
-              and (tool != "read" or fakten.werkzeug_ausfall_read)):
-            fakten.werkzeug_ausfall = None
-            fakten.werkzeug_ausfall_read = False
+                fakten.werkzeug_ausfall_start = start
+        elif gate_antwort:
+            _pi_gate_antwort(fakten, obj.get("toolCallId"), tool)
     elif typ == "message_end":
         msg = obj.get("message")
         if isinstance(msg, dict) and msg.get("role") == "assistant":
@@ -4183,16 +4217,12 @@ class PapierLeseProtokoll:
         Unknown header order cannot exclude any pending foreign read. Approved
         reads never gain success evidence from a discarded end event.
         """
-        kopf = re.match(
-            r'^\s*\{\s*"type"\s*:\s*"tool_execution_end"\s*,\s*'
-            r'"toolCallId"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*,\s*'
-            r'"toolName"\s*:\s*("(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*")\s*[,}]',
-            zeile)
+        kopf = _pi_werkzeug_end_kopf(zeile)
         if kopf is None:
             self.fremd.update(self.fremd_offen.values())
             self.fremd_offen.clear()
-        elif json.loads(kopf.group(2)) == "read":
-            call = json.loads(kopf.group(1))
+        elif kopf[1] == "read":
+            call = kopf[0]
             if call in self.fremd_offen:
                 self.fremd.add(self.fremd_offen.pop(call))
             self.offen.pop(call, None)
@@ -4918,6 +4948,9 @@ def _spawn(argv, prompt_text, timeout, puls=None,
         if m:
             typ = m.group(1) or m.group(2)
             if typ == "tool_execution_end":
+                kopf = _pi_werkzeug_end_kopf(zeile)
+                if fakten is not None and kopf is not None:
+                    _pi_gate_antwort(fakten, *kopf)
                 if puls is not None and hasattr(puls, "papier_leseprotokoll"):
                     puls.papier_leseprotokoll.verworfene_pi_werkzeug_zeile(zeile)
                 if puls is not None:

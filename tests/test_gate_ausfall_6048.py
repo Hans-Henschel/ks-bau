@@ -1,4 +1,11 @@
 """#6048: Reminder gelesen/bestaetigt; CWD ist Ticket-Worktree.
+Nachbesserung Review -2/-3: Notwendigkeit muss. Betroffen ausschliesslich:
+scripts/cli_adapter.py und diese Tests. Abhaengigkeiten: Pi-Start/Ende ->
+_LaufFakten -> meta; _spawn/Zeilenlimit -> gemeinsame Gate-Loeschregel.
+Gate, Build und Klassifizierung unveraendert; neue Abhaengigkeiten: leer.
+Vorab/Verify RED: frueher erlaubtes Ende loescht spaeteren Ausfall;
+verworfene ueberlange Endzeile laesst beantworteten Ausfall stehen.
+Neue Tests: reine Zustaende/BytesIO-Prozessgrenze, keine Wartezeit.
 Muss-Abhaengigkeiten: ks_gate.js -> _pi_fakten/meta -> run_adapter/cmd_build
 -> build_node -> classify/entscheide. Neue Abhaengigkeiten: leer.
 Runde 4: Notwendigkeit muss. Betroffen: .pi/extensions/ks_gate.js,
@@ -138,8 +145,16 @@ def test_gate_ausfall_sperrt_mit_marke(tmp_path, antwort):
     assert anzahl == 2
 
 
-def _ende(fakten, text=MARKE, tool="read", **kw):
-    ca._pi_fakten(dict(type="tool_execution_end", toolCallId="a", toolName=tool,
+def _start(fakten, ident, tool="read"):
+    ca._pi_fakten(dict(type="tool_execution_start", toolCallId=ident,
+                      toolName=tool, args={}), fakten)
+
+
+def _ende(fakten, text=MARKE, tool="read", ident=None, **kw):
+    if ident is None:
+        ident = f"aufruf-{fakten.zeilennr}"
+        _start(fakten, ident, tool)
+    ca._pi_fakten(dict(type="tool_execution_end", toolCallId=ident, toolName=tool,
                       result={"content": [{"type": "text", "text": text}]}, **kw), fakten)
 
 
@@ -211,6 +226,56 @@ def test_read_loescht_schreib_ausfall_nicht(tool, read_ausfall_zuerst):
     assert fakten.meta()["werkzeug_ausfall"] == MARKE + " schreiben"
     _ende(fakten, text="ok", tool=tool, isError=False, durationMs=1)
     assert "werkzeug_ausfall" not in fakten.meta()
+
+
+@pytest.mark.parametrize("tool", ["read", "write", "edit", "bash", "powershell"])
+@pytest.mark.parametrize("fall", ["parallel", "ohne_start", "ausfaelle_umgekehrt"])
+def test_frueher_erlaubter_aufruf_loescht_beleg_nicht(tool, fall):
+    # Naechster: test_gate_antwort_loescht_beleg; dort nur serielle Aufrufe.
+    fakten = ca._LaufFakten("pi")
+    if fall != "ohne_start":
+        _start(fakten, "frueh", tool)
+    _start(fakten, "spaet", tool)
+    _ende(fakten, tool=tool, ident="spaet", isError=True)
+    if fall == "ausfaelle_umgekehrt":
+        _ende(fakten, text=MARKE + " alt", tool=tool, ident="frueh", isError=True)
+    else:
+        _ende(fakten, text="ok", tool=tool, ident="frueh", isError=False, durationMs=1)
+    assert fakten.meta()["werkzeug_ausfall"] == MARKE
+    _ende(fakten, text="ok", tool=tool, isError=False, durationMs=1)
+    assert "werkzeug_ausfall" not in fakten.meta()
+
+
+@pytest.mark.parametrize("tool", ["read", "write"])
+@pytest.mark.parametrize("kopf", ["spaeter", "frueher", "ohne_start", "unlesbar"])
+def test_ueberlange_gate_antwort_loescht_beleg(monkeypatch, tool, kopf):
+    # Naechster: test_gate_antwort_loescht_beleg; nur hier echter _spawn-Leser
+    # mit verworfener Endzeile. V4: nur Fremdprozess durch BytesIO ersetzt.
+    fakten = ca._LaufFakten("pi")
+    if kopf == "frueher":
+        _start(fakten, "antwort", tool)
+    _ende(fakten, tool=tool, isError=True)
+    if kopf == "spaeter":
+        _start(fakten, "antwort", tool)
+    end = dict(type="tool_execution_end", toolCallId="antwort", toolName=tool,
+               result={"content": [{"type": "text", "text": "x" * ca.PI_ZEILE_MAX}]},
+               isError=False, durationMs=1)
+    if kopf == "unlesbar":
+        end = dict(type=end.pop("type"), result=end.pop("result"), **end)
+    roh = (json.dumps(end) + "\n").encode()
+    proc = SimpleNamespace(pid=123456, stdin=io.BytesIO(), stdout=io.BytesIO(roh),
+                           stderr=io.BytesIO(), returncode=0, poll=lambda: 0,
+                           wait=lambda **kw: 0)
+    monkeypatch.setattr(ca.subprocess, "Popen", lambda *a, **kw: proc)
+    puls = ca.adapter_puls.Puls()
+    puls.lauf_fakten = fakten
+    _, _, rc = ca._spawn(["fake-pi"], "", 0, puls=puls, cli="pi")
+    assert rc == 0
+    assert puls.pi_verworfen_anzahl == 1
+    if kopf == "spaeter":
+        assert "werkzeug_ausfall" not in fakten.meta()
+    else:
+        assert fakten.meta()["werkzeug_ausfall"] == MARKE
 
 
 @pytest.mark.parametrize("commits", [0, 1])
