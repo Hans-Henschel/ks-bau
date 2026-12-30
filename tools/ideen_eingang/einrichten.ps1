@@ -14,6 +14,8 @@ $skript = Join-Path $PSScriptRoot 'ideen_eingang.py'
 $pakete = Join-Path $PSScriptRoot 'requirements.txt'
 $modelle = Join-Path $lokal 'modelle'
 $aufgabe = 'Ideen-Eingang'
+$auswerter = Join-Path $PSScriptRoot 'auswerten.py'
+$aufgabeAuswertung = 'Ideen-Auswertung'
 
 if ($env:COMPUTERNAME -ne $einst.rechner) {
     Write-Output "Dieser Rechner ($env:COMPUTERNAME) ist nicht $($einst.rechner): nichts zu tun."
@@ -38,6 +40,8 @@ if ($NurZeigen) {
     Write-Output "4. Aufgabe '$aufgabe': alle $($einst.takt_minuten) Minuten, nur angemeldet, keine zweite Instanz,"
     Write-Output "   verpasste Starts nachholen, niedrige Prioritaet, keine Laufzeitgrenze."
     Write-Output "   Befehl: `"$pythonw`" `"$skript`" lauf"
+    Write-Output "5. Aufgabe '$aufgabeAuswertung': gleicher Takt und gleiche Regeln"
+    Write-Output "   Befehl: pythonw.exe des System-Python 3.12 (braucht psutil) `"$auswerter`""
     exit 0
 }
 
@@ -47,6 +51,10 @@ if (-not $Drive -and -not (Test-Path -LiteralPath $ort)) {
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and -not $einst.ffmpeg_ordner) {
     throw 'ffmpeg nicht im PATH und ffmpeg_ordner in einstellung.json leer.'
 }
+# Der Auswerter laeuft mit dem System-Python: der Modell-Adapter braucht psutil, die Umgebung hat es nicht.
+$system = & py -3.12 -c "import sys, psutil; print(sys.executable)"
+if ($LASTEXITCODE) { throw 'System-Python 3.12 mit psutil fehlt. Nichts wurde geaendert.' }
+$systemw = Join-Path (Split-Path -Parent $system) 'pythonw.exe'
 if ($Drive) {
     New-Item -ItemType Directory -Force -Path $lokal | Out-Null
     @{ drive = $Drive } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $ort
@@ -67,3 +75,7 @@ $wie = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvail
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $aufgabe -Action $aktion -Trigger $takt -Principal $wer -Settings $wie -Force | Out-Null
 Write-Output "Aufgabe '$aufgabe' eingetragen."
+
+$aktion = New-ScheduledTaskAction -Execute $systemw -Argument "`"$auswerter`"" -WorkingDirectory $lokal
+Register-ScheduledTask -TaskName $aufgabeAuswertung -Action $aktion -Trigger $takt -Principal $wer -Settings $wie -Force | Out-Null
+Write-Output "Aufgabe '$aufgabeAuswertung' eingetragen."

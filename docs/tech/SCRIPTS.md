@@ -1115,7 +1115,7 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 
 **Aufruf:** `python tools/ideen_eingang/ideen_eingang.py lauf [--probe] [--einstellung DATEI]` — ein Durchgang, dann Ende; `--probe` nennt nur, was geschähe. Auf einem anderen Rechner als `rechner` in `einstellung.json` tut er nichts (Exit 0). Exit 1: Drive-Pfad fehlt oder Lauf abgebrochen.
 
-**Einrichten:** `tools/ideen_eingang/einrichten.ps1 [-NurZeigen]` aus `ks-bau-installiert` (die Aufgabe zeigt auf den Ordner, aus dem eingerichtet wird): Umgebung und Modell unter `%LOCALAPPDATA%\ideen-eingang`, Windows-Aufgabe `Ideen-Eingang` alle 15 Minuten. Braucht Python 3.12 und ffmpeg. Der Drive-Ordner steht nicht im Repo, sondern in `%LOCALAPPDATA%\ideen-eingang\ort.json` (Feld `drive`, geht einem `drive` der Einstellung vor); `einrichten.ps1 -Drive <Pfad>` legt die Datei an und ist nötig, solange sie fehlt.
+**Einrichten:** `tools/ideen_eingang/einrichten.ps1 [-NurZeigen]` aus der Grundkopie `Bau_System.fremd/ks-bau/_haupt` (die Aufgaben zeigen auf den Ordner, aus dem eingerichtet wird): Umgebung und Modell unter `%LOCALAPPDATA%\ideen-eingang`, Windows-Aufgaben `Ideen-Eingang` und `Ideen-Auswertung` alle 15 Minuten. Braucht Python 3.12 und ffmpeg. Der Drive-Ordner steht nicht im Repo, sondern in `%LOCALAPPDATA%\ideen-eingang\ort.json` (Feld `drive`, geht einem `drive` der Einstellung vor); `einrichten.ps1 -Drive <Pfad>` legt die Datei an und ist nötig, solange sie fehlt.
 
 **Lokale Dateien:** `zustand.json` (Versuche, Zeitpunkte, Gründe, `gebremst_bis`; kaputt: wird als `zustand_defekt.json` beiseitegelegt), `protokoll.log`, `sperre` (nur ein Lauf zugleich), `arbeit/` (Wegwerf-Ordner je Versuch). **Grenzen:** 3 Versuche (sofort, +1 h, +24 h), erneutes Teilen startet neu; 60 s Pause zwischen Beiträgen; Werte in `einstellung.json`. `/share/`-Links werden nicht aufgelöst und bleiben liegen.
 
@@ -1124,3 +1124,15 @@ nur meldend, Exit immer 0; Aufrufe, Grenzen und Rückweg in §15g der Detail-Dat
 **Sichern und Nachholen:** Geladene Medien, Beschreibung und Mitschrift stehen in `daten.json` und im Beitrags-Ordner und werden von späteren Versuchen nur ergänzt; ein Ordner in `fertig/` wird nicht mehr angefasst. Fehler bei Einzelbildern (ffmpeg) oder Mitschrift (Modell) sind ein Mangel und werden beim nächsten Versuch nachgeholt. Liefert ffmpeg ohne Fehler weniger als 10 Einzelbilder, steht die Zahl in `inhalt.md`; bei 0 ist der Beitrag unvollständig. Ein nicht lesbares Video und ein unvollständiges Bild (Dateiende, strenges Dekodieren) gelten als fehlendes Medium (eine schon gesicherte solche Datei wird zu `defekt_…`). `fertig` nur, wenn die Zahl der Medien bekannt und erreicht ist. Lässt sich ein Ordner nicht verschieben, holt der nächste Lauf das nach. Link-Dateien werden nur verschoben (in den Beitrags-Ordner bzw. `doppelt/`); eine Datei mit mehreren Links erst, wenn alle Beiträge fertig sind, und keine, die sich seit Laufbeginn geändert hat.
 
 **Tests:** `python -m pytest tests/test_ideen_eingang.py -q` (ohne Netz, Modell, ffmpeg). Nicht abgedeckt: Änderungen bei Instagram, Güte des Transkripts, Drive-Synchronisation.
+
+## Ideen-Auswertung — `tools/ideen_eingang/auswerten.py` *(IDEEN-EINGANG-01 W3b, #5795)*
+
+**Zweck:** Jeder Beitrag unter `Ideen-Eingang/fertig/` ohne `auswertung.json` wird mit einem KI-Aufruf ausgewertet (`scripts/cli_adapter.py run --cli claude --ohne-werkzeuge`, Modell `auswertung_modell` in `einstellung.json`). Mitgeschickt werden `inhalt.md` (höchstens 20.000 Zeichen) und höchstens 20 Bilder (Fotos und Einzelbilder, lange Seite 768 Pixel). Felder: `titel`, `kern`, `haken`, `fuer_dich`, `thema`, `vorschlag`, `namen`, `bild`, `unsicher`, dazu `konto` und `link` aus `inhalt.md`. `stand.json` wird nie geschrieben.
+
+**Aufruf:** `python tools/ideen_eingang/auswerten.py [--einstellung DATEI]` — ein Lauf; ohne offenen Beitrag kein KI-Aufruf. `… neu <ordner>` ersetzt eine Auswertung und setzt die Versuche zurück (Ordnername unter `fertig/` oder Pfad). Braucht das System-Python 3.12 mit `psutil` und ffmpeg.
+
+**Örtliche Dateien** (`%LOCALAPPDATA%\ideen-eingang`): `profil.json` (`wofuer`: ein Satz, `themen`: Liste; fehlt sie, gilt ein neutraler Satz und nur `Sonstiges`), `auswertung_zustand.json` (je Kennung Versuche, letzter Versuch, Grund), `auswertung_sperre`, Meldungen in `protokoll.log`.
+
+**Ausfall:** Versuche sofort, nach 1 h, nach 24 h, danach höchstens einer je Tag. Kontingent, Anmeldung und kein Netz zählen nicht und beenden den Lauf. Ein stiller Aufruf wird von der Lebenszeichen-Erkennung des Adapters beendet; der Auswerter hat dafür keine Stoppuhr.
+
+**Tests:** `python -m pytest -q tests/test_ideen_auswertung.py` (Adapter und ffmpeg ersetzt).
