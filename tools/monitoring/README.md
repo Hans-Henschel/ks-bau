@@ -199,7 +199,16 @@ try {
 } finally {
     if (Test-Path -LiteralPath $pruefung) { Remove-Item -LiteralPath $pruefung }
 }
-function Restart-Prom { Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'; Start-Sleep -Seconds 3; Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\' }
+function Stop-Prom {
+    Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
+    $ende = (Get-Date).AddSeconds(60)
+    while (Get-NetTCPConnection -LocalPort 9090 -State Listen -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -ge $ende) { return $false }
+        Start-Sleep -Seconds 1
+    }
+    $true
+}
+function Start-Prom { Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\' }
 function Wait-Prom {
     $ende = (Get-Date).AddSeconds(180)
     do {
@@ -208,13 +217,31 @@ function Wait-Prom {
     } while ((Get-Date) -lt $ende)
     $false
 }
-Restart-Prom
-if (Wait-Prom) { 'Prometheus ist bereit.' }
-else {
-    Move-Item -LiteralPath $sicherung -Destination $konfig -Force
-    Restart-Prom
-    throw 'Prometheus nach 180 s nicht bereit: Sicherung zurückgelegt und neu gestartet'
+function Wait-Jobs {
+    $ende = (Get-Date).AddSeconds(60)
+    do {
+        try {
+            $jobs = (Invoke-RestMethod -TimeoutSec 15 'http://127.0.0.1:9090/api/v1/targets?state=active').data.activeTargets.labels.job
+            if ($jobs -contains 'sensoren' -and $jobs -contains 'sensoren_mini') { return $true }
+        } catch { Write-Host "Ziele nicht lesbar: $($_.Exception.Message)" }
+        Start-Sleep -Seconds 5
+    } while ((Get-Date) -lt $ende)
+    $false
 }
+$fehler = $null
+if (-not (Stop-Prom)) { $fehler = 'Port 9090 nach 60 s noch belegt' }
+else {
+    Start-Prom
+    if (-not (Wait-Prom)) { $fehler = 'Prometheus nach 180 s nicht bereit' }
+    elseif (-not (Wait-Jobs)) { $fehler = 'Ziele sensoren und sensoren_mini fehlen nach 60 s' }
+}
+if ($fehler) {
+    Move-Item -LiteralPath $sicherung -Destination $konfig -Force
+    $null = Stop-Prom
+    Start-Prom
+    throw "${fehler}: Sicherung zurückgelegt, Aufgabe neu gestartet"
+}
+'Prometheus ist bereit, die Ziele sensoren und sensoren_mini sind vorhanden.'
 }
 ```
 
@@ -222,16 +249,55 @@ Den Block als Ganzes einfügen: jeder Abbruch beendet ihn. Eine vorhandene Siche
 
 Die Ansicht erscheint, sobald die veröffentlichte Fassung im Ordner liegt, den `provider.yaml` nennt.
 
-**Rückweg:** je Rechner `einrichten.ps1 -Entfernen` (Dienst, Firewall-Regel und Programm-Ordner; **PawnIO bleibt**, Deinstallation über die Windows-App-Liste). Jobs: die Sicherung `<Konfiguration>.vor-sensoren` zurücklegen und die Aufgabe `KS_prometheus` stoppen, 3 s warten, starten.
+**Rückweg:** je Rechner `einrichten.ps1 -Entfernen` (eigener Dienst, eigene Firewall-Regel und Programm-Ordner; ein Dienst aus einem anderen Ordner bleibt unberührt; **PawnIO bleibt**, Deinstallation über die Windows-App-Liste). Jobs auf der Sammelstelle (PowerShell als Administrator): nur der Block zwischen den Markern wird aus der laufenden Datei geschnitten, spätere Änderungen bleiben. Keine alte Sicherung zurücklegen.
+
+```powershell
+& {
+$ErrorActionPreference = 'Stop'
+$task = Get-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
+$promtool = Join-Path (Split-Path $task.Actions[0].Execute.Trim('"')) 'promtool.exe'
+if ($task.Actions[0].Arguments -notmatch '--config\.file="?([^"\s]+)') { throw 'Konfigurations-Pfad nicht lesbar: Abbruch' }
+$konfig = $Matches[1]
+$alt = [IO.File]::ReadAllText($konfig)
+$muster = '(?s)[ \t]*# KS-SENSOREN-ANFANG.*?# KS-SENSOREN-ENDE[^\r\n]*(\r?\n)?'
+if ($alt -notmatch $muster) { throw 'Marker-Block fehlt in der laufenden Datei: Abbruch' }
+$pruefung = "$konfig.pruefung"
+try {
+    [IO.File]::WriteAllText($pruefung, ($alt -replace $muster, ''), (New-Object Text.UTF8Encoding $false))
+    & $promtool check config $pruefung
+    if ($LASTEXITCODE -ne 0) { throw 'promtool: Fehler, laufende Datei unverändert' }
+    Copy-Item -LiteralPath $pruefung -Destination $konfig -Force
+} finally {
+    if (Test-Path -LiteralPath $pruefung) { Remove-Item -LiteralPath $pruefung }
+}
+Stop-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
+$ende = (Get-Date).AddSeconds(60)
+while (Get-NetTCPConnection -LocalPort 9090 -State Listen -ErrorAction SilentlyContinue) {
+    if ((Get-Date) -ge $ende) { throw 'Port 9090 nach 60 s noch belegt: alten Prometheus-Prozess beenden, dann die Aufgabe KS_prometheus starten' }
+    Start-Sleep -Seconds 1
+}
+Start-ScheduledTask -TaskName 'KS_prometheus' -TaskPath '\'
+$ende = (Get-Date).AddSeconds(180)
+do {
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 'http://127.0.0.1:9090/-/ready' | Out-Null; return 'Prometheus ist bereit, die Sensor-Jobs sind entfernt.' }
+    catch { Start-Sleep -Seconds 5 }
+} while ((Get-Date) -lt $ende)
+throw 'Prometheus nach 180 s nicht bereit: Aufgabe KS_prometheus prüfen'
+}
+```
+
+Vor einer erneuten Übernahme die alte Datei `<Konfiguration>.vor-sensoren` umbenennen, sonst bricht der Übernahme-Block ab.
 
 **Ebene B – Grenzen (Wert · Quelle · Folge).**
 
 - Port **4445** · README-Beispiel von OhmGraphite · ein Anschluss je Rechner. Auch mit `localhost` zeigt `netstat` `0.0.0.0:4445`; ob von außen erreichbar, ist ungemessen. Die Regel `KS-Sensoren` erlaubt nur die Sammelstelle; schon vorhandene andere Freigaben hebt sie nicht auf.
 - Abfrage alle **15 s** · `scrape_interval` der Vorlage · OhmGraphite liest die Fühler je Abfrage.
-- Selbstprüfung bis **90 s**, je Abruf höchstens **15 s** · Setzung (6 Abfrage-Takte) · danach Abbruch mit Grund.
+- Selbstprüfung bis **90 s**, je Abruf höchstens **10 s** · 90 s: Setzung (6 Abfrage-Takte), 10 s: Vorgabe `scrape_timeout` von Prometheus · Lesefehler werden bis zum Ablauf wiederholt, danach Abbruch mit Grund.
 - Neustart des Dienstes nach jedem Absturz nach **60 s** (Windows wiederholt die letzte Aktion), Zähler-Rücksetzung nach 1 Tag · Setzung · bis zum Neustart ist `up` = 0.
 - Löschen des Dienstes: bis **15 s** warten · Setzung (Windows löscht verzögert) · danach Abbruch, der Programm-Ordner bleibt.
 - Bereitschaft von Prometheus nach der Übernahme: bis **180 s**, Abfrage alle **5 s** · Setzung (beim Start werden bis zu 30 Tage Daten eingelesen) · danach wird die Sicherung zurückgelegt.
+- Stoppen von Prometheus: bis **60 s** auf den freien Port 9090 warten · Setzung · danach Abbruch.
+- Ziele nach der Übernahme: bis **60 s**, Abfrage alle **5 s** · Setzung · fehlt `sensoren` oder `sensoren_mini`, wird die Sicherung zurückgelegt.
 - Protokoll täglich, **7** Dateien · `NLog.config` im Paket · Platz begrenzt.
 - **Last:** rund 0,5 s CPU-Zeit je 20 s und 146–156 MB Speicher · gemessen 2026-12-29 **ohne** Administrator-Rechte; mit Rechten ungemessen (Messweg: `process_cpu_seconds_total`, `process_working_set_bytes` der Jobs nach 10 min).
 

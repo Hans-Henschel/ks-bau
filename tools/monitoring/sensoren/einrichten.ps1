@@ -19,6 +19,8 @@ $PawnIoMindestens = [version]'2.0'
 # Selbstpruefung: 90 s = 6 Abfrage-Takte zu je 15 s; danach Abbruch mit Grund.
 $PruefSekunden = 90
 $TaktSekunden = 15
+# Zeitlimit je Abruf: 10 s wie Prometheus (Vorgabe scrape_timeout); langsamer faellt durch.
+$AbrufSekunden = 10
 # Windows loescht einen Dienst verzoegert: so lange warten, danach Abbruch (Setzung).
 $LoeschSekunden = 15
 
@@ -26,6 +28,9 @@ function Get-KonfigText {
     param([string]$LauschName, [string]$SammelstellenAdresse)
     if ($LauschName -ne 'localhost' -and [string]::IsNullOrWhiteSpace($SammelstellenAdresse)) {
         throw 'SammelstellenAdresse fehlt: sie ist Pflicht, wenn LauschName nicht localhost ist.'
+    }
+    if ($LauschName -eq 'localhost' -and -not [string]::IsNullOrWhiteSpace($SammelstellenAdresse)) {
+        throw 'LauschName fehlt: mit SammelstellenAdresse darf er nicht localhost sein.'
     }
     $name = [System.Security.SecurityElement]::Escape($LauschName)
     @"
@@ -99,9 +104,26 @@ function Install-PawnIoBeiBedarf {
     Write-Output "PawnIO $version installiert."
 }
 
+# Programmpfad des eingetragenen Dienstes (PathName ohne Anfuehrungszeichen und Argumente).
+function Get-DienstPfad {
+    $eintrag = Get-CimInstance -ClassName Win32_Service -Filter "Name='$DienstName'"
+    if ($eintrag.PathName -match '^\s*"?(.*?\.exe)') { return $Matches[1] }
+    return [string]$eintrag.PathName
+}
+
+# Nur die eigene Regel: Name und Gruppe muessen stimmen.
+function Remove-EigeneRegel {
+    Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue |
+        Where-Object { $_.Group -eq $RegelName } | Remove-NetFirewallRule
+}
+
 function Remove-DienstUndRegel {
     param([string]$Ordner)
     if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
+        $pfad = Get-DienstPfad
+        if ($pfad -ne (Join-Path $Ordner 'OhmGraphite.exe')) {
+            throw "Der Dienst $DienstName gehoert nicht zu dieser Einrichtung (Programm: $pfad). Nichts geaendert."
+        }
         $programm = Join-Path $Ordner 'OhmGraphite.exe'
         if (Test-Path -LiteralPath $programm) {
             & $programm stop | Out-Host
@@ -111,7 +133,7 @@ function Remove-DienstUndRegel {
             & sc.exe delete $DienstName | Out-Host
         }
     }
-    Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Remove-EigeneRegel
     $ende = (Get-Date).AddSeconds($LoeschSekunden)
     while (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
         if ((Get-Date) -ge $ende) {
@@ -127,12 +149,13 @@ function Wait-Fuehlerwerte {
     do {
         Start-Sleep -Seconds $TaktSekunden
         try {
-            $text = (Invoke-WebRequest -UseBasicParsing -TimeoutSec $TaktSekunden -Uri $Adresse).Content
+            $text = (Invoke-WebRequest -UseBasicParsing -TimeoutSec $AbrufSekunden -Uri $Adresse).Content
             $fehlt = @(Get-FehlendeWerte -Text $text)
             if ($fehlt.Count -eq 0) { return }
             $grund = "Nicht groesser 0 geliefert: $($fehlt -join ', ')"
-        } catch [System.Net.WebException] {
-            $grund = "$Adresse antwortet nicht: $($_.Exception.Message)"
+        } catch {
+            # Jeder Lesefehler kann voruebergehend sein: merken und bis zum Ablauf erneut versuchen.
+            $grund = "$Adresse nicht lesbar: $($_.Exception.Message)"
         }
         Write-Host "Warte auf Werte: $grund"
     } while ((Get-Date) -lt $ende)
@@ -160,7 +183,11 @@ function Invoke-Einrichtung {
     }
 
     if (Get-Service -Name $DienstName -ErrorAction SilentlyContinue) {
-        throw "Der Dienst $DienstName ist schon vorhanden: zuerst einrichten.ps1 -Entfernen."
+        $pfad = Get-DienstPfad
+        if ($pfad -eq (Join-Path $ordner 'OhmGraphite.exe')) {
+            throw "Der Dienst $DienstName ist schon vorhanden (Programm: $pfad): zuerst einrichten.ps1 -Entfernen."
+        }
+        throw "Der Dienst $DienstName ist schon vorhanden (Programm: $pfad). Er stammt nicht von diesem Skript und bleibt unberuehrt."
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -182,8 +209,8 @@ function Invoke-Einrichtung {
 
     try {
         if ($LauschName -ne 'localhost') {
-            Get-NetFirewallRule -DisplayName $RegelName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-            New-NetFirewallRule -DisplayName $RegelName -Direction Inbound -Protocol TCP -LocalPort $Port `
+            Remove-EigeneRegel
+            New-NetFirewallRule -DisplayName $RegelName -Group $RegelName -Direction Inbound -Protocol TCP -LocalPort $Port `
                 -RemoteAddress $SammelstellenAdresse -Action Allow | Out-Null
         }
         & $programm install | Out-Host
@@ -211,7 +238,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     try {
-        # Wait-Fuehlerwerte faengt nur System.Net.WebException; PowerShell 7 wirft dort andere Fehler.
+        # Vorgesehen und geprueft ist nur Windows PowerShell 5.1.
         if ($PSVersionTable.PSVersion.Major -gt 5) {
             throw 'Dieses Skript braucht Windows PowerShell 5.1: mit powershell statt pwsh starten.'
         }

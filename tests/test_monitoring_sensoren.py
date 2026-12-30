@@ -67,6 +67,13 @@ def test_t6043_2_lauschname_braucht_sammelstelle():
     assert "SammelstellenAdresse" in ohne.stderr
     assert "prometheus_port" not in ohne.stdout
 
+    # Umgekehrt: Sammelstelle ohne LauschName ergaebe eine von aussen unerreichbare Quelle.
+    umgekehrt = konfig_text("localhost", "192.0.2.10")
+    assert umgekehrt.returncode != 0
+    assert "LauschName" in umgekehrt.stderr
+    assert "prometheus_port" not in umgekehrt.stdout
+
+
     for lausch_name, adresse in (("rechner-zwei", "192.0.2.10"), ("localhost", "")):
         lauf = konfig_text(lausch_name, adresse)
         assert lauf.returncode == 0, lauf.stderr
@@ -78,6 +85,36 @@ def test_t6043_2_lauschname_braucht_sammelstelle():
             'key="/network/enabled" value="false"',
         ):
             assert zeile in lauf.stdout
+
+
+def entfernen_mit_attrappen(ordner, dienst_pfad):
+    """Ruft Remove-DienstUndRegel ohne Rechte auf; alle Dienst- und Firewall-Befehle sind Attrappen."""
+    befehl = (
+        f". '{SKRIPT}'; "
+        "function Get-Service { if (-not $global:weg) { 'dienst' } }; "
+        f"function Get-CimInstance {{ [pscustomobject]@{{ PathName = '\"{dienst_pfad}\" -servicename x' }} }}; "
+        "function sc.exe { \"LOESCH sc.exe $args\"; $global:weg = $true }; "
+        "function Get-NetFirewallRule { [pscustomobject]@{ Group = 'KS-Sensoren' } }; "
+        "function Remove-NetFirewallRule { [Console]::WriteLine('LOESCH firewall') }; "
+        f"try {{ Remove-DienstUndRegel -Ordner '{ordner}' }} catch {{ \"ABBRUCH $($_.Exception.Message)\" }}"
+    )
+    lauf = powershell("-Command", befehl)
+    assert lauf.returncode == 0, lauf.stderr
+    return lauf.stdout
+
+
+@NUR_WINDOWS
+def test_t6043_7_fremder_dienst_bleibt(tmp_path):
+    """Faengt: -Entfernen loescht einen Dienst, den das Skript nie angelegt hat."""
+    ordner = tmp_path / "KS-Sensoren"
+    fremd = entfernen_mit_attrappen(ordner, tmp_path / "fremd" / "OhmGraphite.exe")
+    assert "ABBRUCH" in fremd
+    assert "LOESCH" not in fremd
+
+    eigen = entfernen_mit_attrappen(ordner, ordner / "OhmGraphite.exe")
+    assert "ABBRUCH" not in eigen
+    assert "LOESCH sc.exe delete" in eigen
+    assert "LOESCH firewall" in eigen
 
 
 def test_t6043_4_vorlage_sensor_jobs():
