@@ -17,6 +17,12 @@ AUFTRAG = "Wache nach deiner Rolle."
 JETZT = datetime(2026, 11, 30, 12, tzinfo=ZoneInfo("Europe/Berlin"))
 
 
+@pytest.fixture(autouse=True)
+def ohne_echte_werkzeug_kopie(monkeypatch):
+    """Diese Tests prüfen die Lage ohne zweites Repo; eine Kopie auf dem Rechner darf sie nicht umlenken."""
+    monkeypatch.setattr(wau, "_klon_ort", lambda: None)
+
+
 @pytest.fixture
 def zeitplan(tmp_path, monkeypatch):
     daten = {
