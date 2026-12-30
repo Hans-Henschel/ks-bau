@@ -979,7 +979,10 @@ def test_erhalt_agy_ohne_unbelegte_fakten(lauf):
     source = FIX.parent / "cli_struct_20260901_agy_stream_stdout.jsonl"
     code, env, err = lauf("agy", source.read_text(encoding="utf-8"))
     assert code == 0 and env["meta"]["run_status"] == "ok", err
-    assert all(field not in env["meta"] for field in FELDER)
+    # Native stdout now supplies receipts; a text-only stream proves no tools.
+    assert env["meta"]["werkzeug_aufrufe"] == []
+    assert env["meta"]["geaenderte_dateien"] == []
+    assert env["meta"]["ende"] == {"programm": "agy", "grund": "SUCCESS"}
 
 
 @pytest.mark.parametrize("fall", ("unterhelfer", "unterhelfer_result", "neue_antwort", "letzte_antwort", "neuer_schritt"))
