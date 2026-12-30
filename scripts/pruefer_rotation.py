@@ -774,11 +774,11 @@ def merke_sperre(konto, grund="", beleg="", dauer_s=None, pfad=None,
             return False, None
         sperren = lies_sperren(pfad, jetzt=jetzt, auch_abgelaufene=True)
         alt = sperren.get(key)
-        # Eine echte neue Meldung ersetzt eine aktive Bremse vollstaendig:
-        # weder deren weicher Grund noch deren Restzeit gehoeren zur Leer-Sperre.
+        # Eine echte neue Meldung ersetzt Grund, Beleg und Restzeit der Bremse.
+        # Geerbte Melde- und Aktenfelder des Kontos bleiben dabei erhalten.
         if (alt and alt.get("grund") == GRUND_BREMSE and grund != GRUND_BREMSE
                 and float(alt.get("bis") or 0) > jetzt):
-            alt = None
+            alt = {k: v for k, v in alt.items() if k not in ("bis", "grund", "beleg")}
         # Eine Bremse darf eine noch gueltige Sperre anderer Art nicht aufweichen,
         # auch wenn deren Rest kuerzer als BREMSE_S ist. Abgelaufen gilt sie nicht.
         if (alt and grund == GRUND_BREMSE and alt.get("grund") != GRUND_BREMSE
