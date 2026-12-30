@@ -1269,7 +1269,7 @@ def test_vorwarnzeit_prueft_bis_zwanzig_sekunden_vor_aus_mit_restzeitlimit():
     f.seam.shutdown = lambda: (aus.append(f.now), f.shutdown())[1]
     assert f.run() == 0
     assert abfragen[-1] == (20, 15)
-    assert all(limit == min(pc.PROZESS_TIMEOUT, rest - 5) for rest, limit in abfragen)
+    assert all(limit == min(pc.ABFRAGE_HOECHSTENS, rest - 5) for rest, limit in abfragen)
     assert not hasattr(pc._rundruf_kontext, 'prozess_timeout')
 
 
@@ -1299,21 +1299,67 @@ def test_strg_c_in_der_vorwarnzeit_nimmt_aus_zurueck():
     assert any('Aus zurückgenommen' in line for line in f.lines)
 
 
-def test_vorwarnzeit_zaehlt_ab_vor_dem_shutdown_aufruf():
-    f = Fakes()
+def shutdown_dauert(f, sekunden):
+    """Nur der erste shutdown-Aufruf braucht `sekunden`; Rueckgabe: (Aufrufzeit, Abfragen der Vorwarnzeit)."""
     job_ab(f, 99)
     echt, aufruf, abfragen = f.seam.prozesse, [], []
     def prozesse():
-        if aufruf:
-            abfragen.append((f.now - aufruf[0]).total_seconds())
+        limit = getattr(pc._rundruf_kontext, 'prozess_timeout', None)
+        if aufruf and 'fake abbruch' not in f.calls and limit is not None:
+            abfragen.append(((f.now - aufruf[0]).total_seconds(), limit))
         return echt()
-    def langsamer_shutdown():
-        aufruf.append(f.now)
-        f.now += timedelta(seconds=30)
+    def shutdown():
+        if not aufruf:
+            aufruf.append(f.now)
+            f.now += timedelta(seconds=sekunden)
         return f.shutdown()
-    f.seam.prozesse, f.seam.shutdown = prozesse, langsamer_shutdown
+    f.seam.prozesse, f.seam.shutdown = prozesse, shutdown
+    return abfragen
+
+
+def test_vorwarnzeit_prueft_bis_spaetes_aus_mit_limit_gegen_fruehes_aus():
+    f = Fakes()
+    abfragen = shutdown_dauert(f, 10)
     assert f.run() == 0
-    assert max(abfragen) == pc.VORWARNUNG - 20
+    assert f.calls == ['fake shutdown']
+    assert abfragen[-1] == (pc.VORWARNUNG + 10 - 20, 5)
+
+
+def test_sehr_langsamer_shutdown_nimmt_aus_zurueck_und_prueft_neu():
+    f = Fakes()
+    abfragen = shutdown_dauert(f, 30)
+    assert f.run() == 0
+    assert f.calls == ['fake shutdown', 'fake abbruch', 'fake shutdown']
+    assert all(limit > 0 for _, limit in abfragen)
+
+
+def test_abfrage_der_vorwarnzeit_dauert_hoechstens_15_sekunden():
+    f = Fakes()
+    abfragen = shutdown_dauert(f, 0)
+    assert f.run() == 0
+    assert max(limit for _, limit in abfragen) == pc.ABFRAGE_HOECHSTENS == 15
+
+
+@pytest.mark.parametrize('unterbrechungen,code', [(3, 0), (99, 1)])
+def test_strg_c_waehrend_ruecknahme_wird_wiederholt(unterbrechungen, code):
+    f = Fakes()
+    job_ab(f, 5)
+    echt, versuche = f.seam.shutdown_abbrechen, []
+    def abbrechen():
+        versuche.append(None)
+        if len(versuche) <= unterbrechungen:
+            raise KeyboardInterrupt
+        return echt()
+    f.seam.shutdown_abbrechen = abbrechen
+    if code:
+        assert f.run() == 1
+        assert len(versuche) == 4
+        assert any('PC kann ausgehen' in line for line in f.lines)
+        assert not any('Strg+C: Aus wird zurückgenommen' in line or 'Mit Strg+C beendet' in line
+                       for line in f.lines)
+    else:
+        assert f.run() == 0
+        assert f.calls[:2] == ['fake shutdown', 'fake abbruch']
 
 
 def test_echte_vorwarnuhr_ist_monoton(monkeypatch):

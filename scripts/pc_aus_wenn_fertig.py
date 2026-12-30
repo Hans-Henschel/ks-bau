@@ -67,12 +67,12 @@ PYTEST_ALTER = 90 * 60  # 90 min · P, Lauf K 54–71 min · ältere pytest igno
 # #6072: P gilt nur für lokale Läufe. Läuft ein GitHub-Runner-Job (Runner.Worker), ist nie ruhig,
 # gleich wie alt; Runner.Listener und RunnerService laufen dauerhaft und zählen nicht.
 RUNNER_JOB = 'runner.worker.exe'
-# 20 s · BAUCH · letzte Prozessabfrage so lange vor dem Aus (15 s Abfragezeit, damit ein langsamer Rechner
-# das Aus nicht ständig zurücknimmt). Restfenster offen: ein Job, der in den letzten höchstens 20 s
-# startet, wird nicht mehr gesehen.
+# 20 s · BAUCH · geprüft wird bis so lange vor dem spätesten Aus. Restfenster offen: ein Job, der in den
+# letzten höchstens rund 35 s (20 s plus Dauer der letzten Abfrage, höchstens 15 s) startet, wird nicht gesehen.
 LETZTE_PRUEFUNG = 20
-# 5 s · BAUCH · Reserve für shutdown /a; jede Abfrage der Vorwarnzeit bekommt Restzeit minus 5 s als
-# Zeitlimit (höchstens PROZESS_TIMEOUT). Ablauf zählt als laufender Job, das Aus wird zurückgenommen.
+# 15 s · BAUCH · Zeitlimit je Abfrage der Vorwarnzeit; Ablauf zählt als laufender Job, das Aus wird zurückgenommen.
+ABFRAGE_HOECHSTENS = 15
+# 5 s · BAUCH · Reserve für shutdown /a: keine Abfrage läuft in die letzten 5 s vor dem frühesten Aus.
 ABBRUCH_RESERVE = 5
 # Wert · Quelle · Konsequenz: ⚠ BAUCH — die Prozessliste dauert normal Sekunden; 60 s Puffer.
 # Folge bei Überschreitung: Prüfung „nicht ruhig — Prozessliste nicht lesbar (Zeitlimit)“, nie ruhig.
@@ -495,15 +495,21 @@ def _uhr(naehte):
     return time.monotonic() if naehte.jetzt is utc_jetzt else naehte.jetzt().timestamp()
 
 
-def vorwarnzeit_bewachen(naehte, start, beginn, meldungen):
-    """Ab `beginn` (vor shutdown): 'stopp' (Knopf), 'job' (Pruefjob) oder None; Texte nach `meldungen`."""
-    ende = beginn + VORWARNUNG
-    while (rest := ende - _uhr(naehte)) > LETZTE_PRUEFUNG:
+def vorwarnzeit_bewachen(naehte, start, frueh, meldungen):
+    """'stopp' (Knopf), 'job' (Pruefjob oder keine Zeit zum Pruefen) oder None; Texte nach `meldungen`.
+
+    Das Aus liegt zwischen `frueh` (Uhr vor shutdown + Vorwarnung) und `spaet` (nach Rueckkehr).
+    """
+    spaet = _uhr(naehte) + VORWARNUNG
+    while (rest := spaet - _uhr(naehte)) > LETZTE_PRUEFUNG:
         naehte.schlafen(min(TAKT, rest - LETZTE_PRUEFUNG))
         if abbruch_pruefen(naehte, start, meldungen.append):
             return 'stopp'
-        rest = ende - _uhr(naehte)
-        _rundruf_kontext.prozess_timeout = max(0, min(PROZESS_TIMEOUT, rest - ABBRUCH_RESERVE))
+        zeit = frueh - _uhr(naehte) - ABBRUCH_RESERVE
+        if zeit <= 0:
+            meldungen.append('Keine Zeit mehr zum Prüfen (shutdown-Aufruf zu langsam); kein Aus')
+            return 'job'
+        _rundruf_kontext.prozess_timeout = min(ABFRAGE_HOECHSTENS, zeit)
         try:
             job = pruefjob_da(naehte)
         finally:
@@ -526,7 +532,7 @@ def aus_ausfuehren(naehte, start, erzwungen):
         for text in meldungen:
             naehte.ausgabe(text)
 
-    beginn = _uhr(naehte)
+    frueh = _uhr(naehte) + VORWARNUNG
     try:
         try:
             rueckgabe = naehte.shutdown()
@@ -539,18 +545,21 @@ def aus_ausfuehren(naehte, start, erzwungen):
                              f'{rueckgabe.stdout.strip()} {rueckgabe.stderr.strip()}')
             grund = None
             if rueckgabe.returncode == 0 and not erzwungen:
-                grund = vorwarnzeit_bewachen(naehte, start, beginn, meldungen)
+                grund = vorwarnzeit_bewachen(naehte, start, frueh, meldungen)
             if grund is None:
                 melden()
                 return 0 if rueckgabe.returncode == 0 else 1
             gestoppt = grund == 'stopp'
-        abbruch, fehlschlag = _zuruecknehmen(naehte)
+        abbruch, fehlschlag, strg_c = _zuruecknehmen(naehte)
     except KeyboardInterrupt:
         if erzwungen:
             raise
+        abbruch, fehlschlag, _ = _zuruecknehmen(naehte)
+        strg_c = True
+    if strg_c:  # auch während shutdown /a: wer Strg+C drückt, will kein neues Aus
         gestoppt = True
-        abbruch, fehlschlag = _zuruecknehmen(naehte)
-        meldungen.append('Strg+C: Aus wird zurückgenommen')
+        if fehlschlag is None and abbruch.returncode in (0, 1116):
+            meldungen.append('Strg+C: Aus wird zurückgenommen')
     melden()
     if fehlschlag is not None:
         naehte.ausgabe(f'Rücknahme gescheitert: {fehlschlag} — PC kann ausgehen')
@@ -566,11 +575,16 @@ def aus_ausfuehren(naehte, start, erzwungen):
 
 
 def _zuruecknehmen(naehte):
-    """(Ergebnis, None) oder (None, Fehler) von shutdown /a; ohne Ausgabe."""
-    try:
-        return naehte.shutdown_abbrechen(), None
-    except (OSError, subprocess.SubprocessError) as fehler:
-        return None, fehler
+    """(Ergebnis, Fehler, Strg+C gesehen) von shutdown /a; ohne Ausgabe."""
+    strg_c = False
+    for _ in range(4):  # erster Aufruf plus höchstens 3 Wiederholungen bei Strg+C
+        try:
+            return naehte.shutdown_abbrechen(), None, strg_c
+        except KeyboardInterrupt:
+            strg_c = True
+        except (OSError, subprocess.SubprocessError) as fehler:
+            return None, fehler, strg_c
+    return None, 'shutdown /a wiederholt durch Strg+C unterbrochen', strg_c
 
 
 def berechne_frist(lokal_start, uhr):
