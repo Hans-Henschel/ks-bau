@@ -284,7 +284,7 @@ def test_abgeloester_kopf_sperrt_ohne_jede_landung(tmp_path, monkeypatch, seite)
 
 @pytest.mark.parametrize("art,sha", [("code", "a"), ("papier", "c")])
 @pytest.mark.parametrize("rc", [1, 128])
-def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc):
+def test_marken_commit_nicht_auf_main_meldet(tmp_path, monkeypatch, art, sha, rc):
     w = _Welt(tmp_path, monkeypatch)
     _frei(w)
     w.marken_rc[sha * 40] = rc
@@ -318,7 +318,7 @@ def test_papier_marken_commit_nur_in_papier_haupt_gibt_frei(tmp_path, monkeypatc
             if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 
 
-def test_marke_aelter_als_fremd_merge_sperrt(tmp_path, monkeypatch):
+def test_marke_aelter_als_fremd_merge_meldet(tmp_path, monkeypatch):
     w = _Welt(tmp_path, monkeypatch)
     _frei(w)
     w.projekt_prs[0]["mergedAt"] = "2026-12-05T00:00:00Z"

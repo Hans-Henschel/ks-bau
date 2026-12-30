@@ -2150,8 +2150,10 @@ def test_praxis_freigabe_ohne_marke_aus_frischem_prozess():
     code = ("import json, sys; sys.path[0] = sys.argv[1]; import orca_ticket as o; "
             "naht = type('Naht', (), {'gh': lambda self, *a: json.dumps({'comments': []})})(); "
             "print(json.dumps(o.praxis_freigabe(naht, sys.argv[2])))")
+    # H6 / #5826 E1 R11: gemessen 1,00 s Kindprozess-Aufruf (pytest --durations=1).
+    # 30 s = 30-fache Reserve fuer Last; ein haengender Prozess wird rot, kein Produkt-Limit.
     p = subprocess.run([sys.executable, "-B", "-c", code, str(ot.ROOT / "scripts"), "2118"],
-                       capture_output=True, text=True, encoding="utf-8", check=False,
+                       capture_output=True, text=True, encoding="utf-8", check=False, timeout=30,
                        stdin=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
     assert p.returncode == 0, p.stderr

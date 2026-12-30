@@ -12861,6 +12861,11 @@ def wegwerf(naht, ausfuehren=False):
         return _wegwerf(naht, ausfuehren)
 
 
+def _raeum_einzeilig(text):
+    """Kommentar-Felder einzeilig serialisieren; JSON behaelt den Originaltext."""
+    return " / ".join(text.splitlines())
+
+
 def _wegwerf(naht, ausfuehren):
     orte = raeum_liste_lesen()
     o1 = next((e for e in orte if e["id"] == "O1" and e["mechanik"] == "orca-worktree-rm"), None)
@@ -12895,13 +12900,13 @@ def _wegwerf(naht, ausfuehren):
         teil["uebersprungen"].append(e)
         kennung = f"KS-RAEUMEN rest {nr}" if rest else f"KS-RAEUMEN {nr} {grund}"
         if not rest and "Räumen ausgesetzt: " in detail:
-            rueckweg = " / ".join(detail.split("Räumen ausgesetzt: ", 1)[1].splitlines())
+            rueckweg = _raeum_einzeilig(detail.split("Räumen ausgesetzt: ", 1)[1])
         else:
             rueckweg = "Einzelpruefung mit Hans-Wort" if rest else f"ende --ticket {nr} mit Hans-Wort"
         # JSON vollstaendig; Kommentar: Urteil + 20 Detailzeilen (Router-Wahl, BAUCH),
         # damit lange Dateilisten den Sammel-Kommentar nicht sprengen.
         zeilen = detail.splitlines()
-        kommentar_detail = " / ".join(zeilen[:21])
+        kommentar_detail = _raeum_einzeilig("\n".join(zeilen[:21]))
         if len(zeilen) > 21:
             kommentar_detail += f" / … (+{len(zeilen) - 21} weitere Zeilen)"
         vorschlaege.append((kennung, f"{kennung} | {groesse} | {kommentar_detail} | Rueckweg: {rueckweg}"))
@@ -12923,7 +12928,7 @@ def _wegwerf(naht, ausfuehren):
                 detail = beenden(naht, b, None, sammel=True)
                 if "Ordner weg" in detail:
                     teil["geraeumt"].append({"nr": int(ziel.nr), "grund": "geraeumt", "detail": detail})
-                    geraeumte.append(f"KS-RAEUMEN {ziel.nr} geraeumt | {groesse} | {detail} | Rueckweg: Ticket-Zweig aus origin/main")
+                    geraeumte.append(f"KS-RAEUMEN {ziel.nr} geraeumt | {groesse} | {_raeum_einzeilig(detail)} | Rueckweg: Ticket-Zweig aus origin/main")
                     continue
             grund = wegwerf_grund(
                 KERN_WARTET if KERN_WARTET in detail else LISTE_BLOCKT if LISTE_BLOCKT in detail else b.urteil)

@@ -297,6 +297,52 @@ def test_e1_r10_wegwerf_rueckweg_mit_markenhinweis_einzeilig(welt, monkeypatch, 
     assert len(welt.sammel_kommentare()) == 1 and pfad.is_dir() and welt.rm_calls() == []
 
 
+# #5826 E1 R11, notwendigkeit muss: geraeumtes Ticket zerreisst bei einem
+# Marken-Hinweis die KS-RAEUMEN-Zeile und trennt den Rueckweg ab (Verify RED).
+# Naechster: test_e1_r2_wegwerf_hinweis_im_detail prueft Inhalt, nicht Zeilenform;
+# test_e1_r10_wegwerf_rueckweg_mit_markenhinweis_einzeilig prueft nur Uebersprungene.
+# Faengt: Mehrzeilen-Kommentar trotz erfolgreichem Raeumen; nicht: echte gh-Antworten.
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR"])
+def test_e1_r11_wegwerf_geraeumt_mit_markenhinweis_einzeilig(welt, monkeypatch, capsys, status):
+    pfad = welt.ticket(2118)
+    gh, git = welt.gh, welt.git
+
+    def praxis_gh(*args):
+        if args[:2] == ("issue", "view") and args[2] == "2118":
+            if "labels" in args:
+                return json.dumps({"labels": []})
+            if "comments" in args:
+                return json.dumps({"comments": [
+                    {"body": "<!-- ks-praxis-ausfall #2118 " + "d" * 32 + " -->",
+                     "createdAt": "2026-12-28T00:00:00Z"},
+                    {"body": f"PRAXIS-LAUF {status} commit=" + "a" * 40 + " datum=2026-12-28 art=code",
+                     "createdAt": "2026-12-28T12:00:00Z"},
+                ]})
+        return gh(*args)
+
+    def praxis_git(*args, **kw):
+        if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+            return SimpleNamespace(stdout="ticket/2118-t", returncode=0)
+        if args[:2] == ("ls-remote", "--heads"):
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == "a" * 40:
+            return SimpleNamespace(stdout="", returncode=0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "gh", praxis_gh)
+    monkeypatch.setattr(welt, "git", praxis_git)
+    rc, teil, _ = lauf_json(welt, capsys, "--ausfuehren")
+    assert rc == 0 and not pfad.exists() and len(welt.rm_calls()) == 1
+    detail = teil["geraeumt"][0]["detail"]
+    assert "\nHinweis:" in detail  # JSON behaelt das mehrzeilige Original.
+    text = teil["kommentar_entwurf"]
+    assert text == welt.kommentare[-1]
+    assert len(text.splitlines()) == 1
+    assert text.startswith("KS-RAEUMEN 2118 geraeumt | ")
+    assert " / ".join(detail.splitlines()) in text
+    assert text.endswith(" | Rueckweg: Ticket-Zweig aus origin/main")
+
+
 def lauf(w, *args):
     return ot.main(["wegwerf", *args], naht=w)
 
