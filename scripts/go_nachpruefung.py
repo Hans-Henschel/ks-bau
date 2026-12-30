@@ -102,7 +102,7 @@ def melden(text):
 
 
 class KontoMerker:
-    """Anbieter-Konten mit Kontingent-Signal aus EINEM Lauf.
+    """Leere und gleichzeitig gebremste Anbieter-Konten aus EINEM Lauf.
 
     Wert/Lebensdauer: ein Objekt je `nachpruefen()`-Aufruf | Quelle: Plan
     BAUPLAN_SYS-WORKER-01_P-DAEMON_Pruefer-Modellwechsel E1 | Konsequenz: das
@@ -115,6 +115,7 @@ class KontoMerker:
     def __init__(self):
         self._sperre = threading.Lock()
         self._konten = set()
+        self._gebremst = set()
 
     def merke(self, konto, beleg=None):
         """True, wenn `konto` in diesem Lauf neu ist (sonst False)."""
@@ -122,7 +123,19 @@ class KontoMerker:
             if konto in self._konten:
                 return False
             self._konten.add(konto)
+            self._gebremst.discard(konto)
             return True
+
+    def merke_bremse(self, konto):
+        """Bremse weich merken; eine Leer-Meldung desselben Laufs gewinnt."""
+        with self._sperre:
+            if konto not in self._konten:
+                self._gebremst.add(konto)
+
+    def gebremste_konten(self):
+        """Unveraenderliche Momentaufnahme der nur gebremsten Konten."""
+        with self._sperre:
+            return frozenset(self._gebremst)
 
     def konten(self):
         """Momentaufnahme (unveraenderlich) der bekannten leeren Konten."""
@@ -138,8 +151,8 @@ def kontingent_merken(res, merker):
     Konto nutzbar (W-KONT-1). Die dauerhafte Sperre schreibt der vorhandene
     Baustein `gc._merke_kontingent_sperren` (fail-soft, entscheidet selbst, ob
     ein Beleg fuer eine Sperre reicht); der Merker hier gilt nur im Lauf.
-    Eine Gleichzeitig-Bremse geht nur in den gemeinsamen Merker, nicht in
-    die lauflokale Liste leerer Konten: sie bleibt letzter Ausweg.
+    Eine Gleichzeitig-Bremse geht getrennt von leeren Konten auch in den
+    Lauf-Merker: sie bleibt letzter Ausweg, selbst ohne schreibbare Datei.
     """
     ja, achse, grund = gc._ist_ersetzbar(res)
     if not ja or achse != "konto":
@@ -153,6 +166,7 @@ def kontingent_merken(res, merker):
     # selbst, ob das Signal fuer eine dauerhafte Sperre belegt genug ist.
     gc._merke_kontingent_sperren([res], melder=melden)
     if gc.ist_gleichzeitig_bremse(res):
+        merker.merke_bremse(kto)
         melden("KONTO %s gebremst: freie Konten zuerst; anderes Modell dieses "
                "Kontos bleibt letzter Ausweg" % kto)
         return None
@@ -164,7 +178,8 @@ def kontingent_merken(res, merker):
 
 
 def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
-                   gesperrte_konten=(), konten_hart=False, bevorzugte_cli_nicht=None):
+                   gesperrte_konten=(), konten_hart=False, bevorzugte_cli_nicht=None,
+                   gebremste_konten=()):
     """Erstes freigegebenes Nachpruefer-Modell fremder Familie.
 
     `ausgeschlossen` nennt Modellnamen (`k["model"]`), die in diesem Fall schon
@@ -175,8 +190,9 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     Kontingent-Ausfall im selben Fall) ganz uebersprungen.
     `bevorzugte_cli_nicht` stellt freie Kandidaten dieser CLI zurueck, noch vor
     Kandidaten auf weich gesperrten Konten; None laesst die Reihenfolge unberuehrt.
-    Standard `()`/`konten_hart=False` = Auswahl wie bisher (byte-gleich fuer
-    go_sichtung und Tests).
+    `gebremste_konten` nennt lauflokale Bremsen, auch ohne schreibbaren Merker.
+    Rangfolge: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
+    zuletzt im Lauf leer. go_sichtung braucht keine lauflokale Angabe.
     Die Freigabe-Liste wird nicht umgangen: der Kandidat laeuft weiter durch alle
     Filter und der Kandidaten-Vorrat kommt unveraendert aus `eskalation.kandidaten`.
     """
@@ -192,15 +208,16 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
                                  statistik=statistik)
     karte = gc._pruefkarte()
     freigabe = gc.pruef_verhalten(pruef_art)["freigabe"]
-    # Zurueckgestellter Kandidat auf einem leeren Konto (weiche Stellung): erst
-    # nehmen, wenn kein Kandidat auf einem freien Konto mehr uebrig ist.
-    import pruefer_rotation
-    gebremste_konten = pruefer_rotation.nur_gebremste_konten(
-        pruefer_rotation.lies_sperren())
-    gebremst = None
+    # Der Kandidaten-Rang enthaelt bereits den gemeinsamen Merker. Laufwissen
+    # ergaenzt ihn ohne zweiten Dateizugriff; stabile Ordnung erhaelt Gleichstand.
+    def rang(k):
+        return max(k.get("rang_sperre", 0),
+                   int(gc.konto(k["model"], cli=k["cli"]) in gebremste_konten))
+
     zurueck = None
+    lauf_leer = None
     gleiche_cli = None
-    for k in liste:
+    for k in sorted(liste, key=rang):
         paar = (k["cli"], k["model"])
         if k["model"] in ausgeschlossen:
             melden("ausgeschlossen %s/%s: im ersten Versuch schon verwendet" % paar)
@@ -232,13 +249,13 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
                          else "leer (Kontingent-Signal im Lauf)")
                 melden("ausgeschlossen %s/%s: Konto %s %s" % (*paar, kto, grund))
                 continue
-            if zurueck is None:
-                zurueck = k
+            if lauf_leer is None:
+                lauf_leer = k
                 melden("zurueckgestellt %s/%s: Konto %s leer" % (*paar, kto))
             continue
-        if kto in gebremste_konten:
-            if gebremst is None:
-                gebremst = k
+        if rang(k) > 0:
+            if zurueck is None:
+                zurueck = k
             continue
         if bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht:
             if gleiche_cli is None:
@@ -247,15 +264,16 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         return k
     if gleiche_cli is not None:
         return gleiche_cli
-    if gebremst is not None:
-        melden("Konto %s gebremst; %s/%s wird als letzter Ausweg versucht" %
-               (gc.konto(gebremst["model"], cli=gebremst["cli"]),
-                gebremst["cli"], gebremst["model"]))
-        return gebremst
     if zurueck is not None:
+        melden("Konto %s %s; %s/%s wird als letzter Ausweg versucht" %
+               (gc.konto(zurueck["model"], cli=zurueck["cli"]),
+                "gebremst" if rang(zurueck) == 1 else "leer",
+                zurueck["cli"], zurueck["model"]))
+        return zurueck
+    if lauf_leer is not None:
         melden("alle zulaessigen Kandidaten stehen auf leeren Konten; erster wird "
                "trotzdem versucht")
-        return zurueck
+        return lauf_leer
     # Nur auch fuer DIESE Nachpruefung passende, vom Stand entfernte Modelle
     # begruenden Kontingent (kein zweiter Leser-/Kandidaten-Aufruf).
     import kontingent_stand
@@ -341,7 +359,8 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
     except (WorkerFehler, lb.spuren_backend.SpurenBackendFehler) as exc:
         melden("OHNE WERT Fall %s: Repo des Stands nicht bestimmbar: %s" % (pid, exc))
         return False
-    k = modell_waehlen(m["model"], gesperrte_konten=konten.konten())
+    k = modell_waehlen(m["model"], gesperrte_konten=konten.konten(),
+                       gebremste_konten=konten.gebremste_konten())
     # Modellnamen (nicht CLI+Modell) der bisherigen Versuche: dasselbe Modell ueber
     # die andere CLI gilt nicht als Wechsel (SYS-WORKER-01 P-DAEMON, #1846).
     bisher = [k["model"]]
@@ -363,16 +382,19 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
                         neu = modell_waehlen(
                             m["model"], ausgeschlossen=tuple(bisher),
                             gesperrte_konten=konten.konten() | ({fehl_konto} if fehl_konto else set()),
-                            konten_hart=True, bevorzugte_cli_nicht=ausfall_cli)
+                            konten_hart=True, bevorzugte_cli_nicht=ausfall_cli,
+                            gebremste_konten=konten.gebremste_konten())
                     except ValueError:
                         melden("Fall %s/%d: kein Pruefer auf anderem Konto; Wiederholung wie bisher" %
                                (pid, platz))
                         neu = modell_waehlen(m["model"], ausgeschlossen=tuple(bisher),
-                                             gesperrte_konten=konten.konten(), konten_hart=False)
+                                             gesperrte_konten=konten.konten(), konten_hart=False,
+                                             gebremste_konten=konten.gebremste_konten())
                 else:
                     neu = modell_waehlen(m["model"], ausgeschlossen=tuple(bisher),
                                          gesperrte_konten=konten.konten(),
-                                         konten_hart=ausfall_konto is not None)
+                                         konten_hart=ausfall_konto is not None,
+                                         gebremste_konten=konten.gebremste_konten())
             except ValueError as exc:
                 if ausfall_konto is not None:
                     # Ein leeres Konto heilt nicht in Sekunden: derselbe Versuch

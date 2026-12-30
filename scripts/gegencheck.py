@@ -4395,15 +4395,20 @@ def _ersatz_kette(native_key, pairing, efforts, findings, reserve, runde_fn, arg
         # fuer die GANZE Kette leer (W-KONT-3). #6187: die getypte kurze Bremse
         # ist dagegen nur weich: freie zuerst, sonst unbenutztes Modell desselben
         # Kontos; Familien-Regel und harte Leer-Meldungen gelten unveraendert.
-        if achse == "konto":
-            kg = konto(alt.get("model"), cli=alt.get("cli"))
+        # Alle bereits vorliegenden Ausfaelle einordnen, bevor der erste Platz
+        # Ersatz zieht: auch das Konto des anderen Platzes ist schon bekannt.
+        for _, ausfall in offen:
+            _, ausfall_achse, _ = _ist_ersetzbar(ausfall)
+            if ausfall_achse != "konto":
+                continue
+            kg = konto(ausfall.get("model"), cli=ausfall.get("cli"))
             if kg:
-                if ist_gleichzeitig_bremse(alt):
-                    # Nur weich; eine echte Leer-Meldung desselben Kontos
-                    # gewinnt unabhaengig von der Reihenfolge.
+                if ist_gleichzeitig_bremse(ausfall):
                     konto_gebremst.add(kg)
                 else:
                     konto_gesperrt.add(kg)
+        # Eine Leer-Meldung gewinnt auch bei zugleich gebremstem Konto.
+        konto_gebremst.difference_update(konto_gesperrt)
         # Lauf-lokale Bremsen gelten auch ohne schreibbaren Merker. Stabil:
         # freie vor gebremsten, diese vor gemerkt leeren Konten (rang_sperre).
         frei.sort(key=lambda k: max(k.get("rang_sperre", 0),

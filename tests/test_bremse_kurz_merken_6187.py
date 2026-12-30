@@ -24,6 +24,12 @@ V5: seriell laut Brief, keine parallele Lastprobe in diesem Helfer-Lauf.
 # langstack_ernte_urteil (Fall-Schema); weitere Abhaengigkeiten: leer.
 # Vor RED: Nachpruefung nennt Bremse leer und verhindert Versuch 2;
 # erste Bau-Akte, Wechsel-Meldung und Historie nennen Kontingent statt Bremse.
+# Runde 9 (muss): Schreibstellen scripts/go_nachpruefung.py,
+# scripts/gegencheck.py und diese Datei. Read-only: eskalation,
+# pruefer_rotation, go_sichtung_lauf, langstack_ernte_urteil, utils;
+# weitere Schreibstellen/Abhaengigkeiten: leer.
+# Vor RED: Nachpruefung zieht gemerkt leer vor gebremst; ohne schreibbaren
+# Merker wieder gebremst vor frei; Ersatz kennt den anderen Ausfall zu spaet.
 from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
@@ -252,6 +258,137 @@ def test_erste_bau_akte_nennt_bremse_als_ursache(welt, monkeypatch, capsys, adap
     for text in (historie[0]["grund"], wechsel[0]):
         assert "bremse" in text.lower() or "gebremst" in text.lower()
         assert "Kontingent/Anmeldung" not in text
+
+
+@pytest.mark.parametrize("pruef_art", ["go_nachpruefung", "go_sichtung"])
+@pytest.mark.parametrize("gemiedene_cli", [None, "opencode"])
+def test_nachpruefung_waehlt_frei_dann_gebremst_dann_gemerkt_leer(
+        welt, monkeypatch, capsys, pruef_art, gemiedene_cli):
+    import go_nachpruefung as gn
+    frei = ("opencode", "google/frei")
+    frei_pi = ("pi", "mistral/frei")
+    familien = {A[1]: "deepseek", B[1]: "openai", C[1]: "anthropic",
+                frei[1]: "google", frei_pi[1]: "mistral"}
+    monkeypatch.setattr(mr, "hersteller", lambda m: (familien.get(m), "test"))
+    monkeypatch.setattr(gc, "treue_faehig", lambda *a: (True, "Test-Profil"))
+    paare = [B, A, frei, frei_pi]
+    karte = {p: dict(freigabe={"pruefung"}) for p in paare}
+    monkeypatch.setattr(gc, "_pruefkarte", lambda: karte)
+    pr.merke_sperre("openai", grund="kontingent_erschoepft")
+    pr.merke_sperre("commandcode", grund=pr.GRUND_BREMSE, dauer_s=pr.BREMSE_S)
+
+    def kandidaten(*a, **kw):
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+                            for c, m in paare], gesperrt=pr.lies_sperren(),
+                           kategorie={frei: {"rang": 2}, frei_pi: {"rang": 1}})
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    reihenfolge = [frei_pi, frei, A, B] if gemiedene_cli else [frei, frei_pi, A, B]
+    benutzt = []
+    for paar in reihenfolge:
+        k = gn.modell_waehlen(C[1], pruef_art=pruef_art,
+            ausgeschlossen=benutzt, bevorzugte_cli_nicht=gemiedene_cli)
+        assert (k["cli"], k["model"]) == paar
+        benutzt.append(k["model"])
+        text = capsys.readouterr().out.lower()
+        if paar == A:
+            assert "gebremst" in text
+        if paar == B:
+            assert "leer" in text
+    # Im selben Lauf leer gemeldet kommt noch hinter ein gemerkt leeres Konto.
+    assert gn.modell_waehlen(C[1], pruef_art=pruef_art,
+        ausgeschlossen=(frei[1], frei_pi[1]), gesperrte_konten={"commandcode"})["model"] == B[1]
+
+
+def test_nachpruefung_meidet_bremse_auch_ohne_schreibbaren_merker(
+        welt, monkeypatch, capsys):
+    import go_nachpruefung as gn
+    # Schema gelesen: langstack_ernte_urteil.beispiel_bauen().
+    fall = {"input": {"prompt": "Auftrag", "papier": []},
+            "expected": {"verdict": "GO", "begruendung": "BELEG: a.py:1",
+                         "begruendung_gekuerzt": False},
+            "metadata": {"pruefung_id": "test-6187-r9", "pruef_platz": "1",
+                         "pruef_versuch": "0", "model": C[1],
+                         "commit": "test-stand", "stand": "sauber"}}
+    aufrufe, werte = [], []
+
+    def kandidaten(*a, **kw):
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+                            for c, m in (A, A2, B)], gesperrt=pr.lies_sperren())
+
+    def unbeschreibbar(konto, **kw):
+        kw["melder"]("WARNUNG: Test-Merker nicht schreibbar")
+        return False, None
+
+    def basis(_id):
+        p = welt / ("r9-versuch-%d" % len(aufrufe))
+        p.mkdir()
+        return p
+
+    def adapter(cli, model, *a, **kw):
+        aufrufe.append((cli, model))
+        if len(aufrufe) == 1:
+            return finding(run_status="error")
+        return dict(cli=cli, model=model, adapter_exit=0, returncode=0,
+            run_status="ok", raw_output="BELEG: a.py:1\nNACHPRUEFUNG: stimmte",
+            lese_nachweis=dict(zustand="belegt_ohne_fremd", fremd_gelesen=[],
+                               fremd_versucht=[]))
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    monkeypatch.setattr(pr, "merke_sperre", unbeschreibbar)
+    monkeypatch.setattr(gc, "_blind_basis_anlegen", basis)
+    monkeypatch.setattr(gc, "_stand_exportieren", lambda commit, p: p)
+    monkeypatch.setattr(gc, "_papier_rolle_anlegen", lambda *a, **kw: None)
+    monkeypatch.setattr(gc, "run_adapter", adapter)
+    monkeypatch.setattr(gn.lb, "go_vermerk", lambda *a, **kw: werte.append(a) or "vermerkt")
+    konten = gn.KontoMerker()
+    assert gn.fall_pruefen(fall, gc._ProzessRegister(), konten=konten,
+                           repos=lambda commit: None)
+    assert aufrufe == [A, B]
+    assert len(werte) == 1 and not konten.konten() and not pr.lies_sperren()
+    assert "nicht schreibbar" in capsys.readouterr().out
+    # Laufweite Bremse bleibt auch im naechsten Fall bekannt; leer gewinnt
+    # unabhaengig von der Reihenfolge weiterer Meldungen desselben Kontos.
+    assert konten.gebremste_konten() == {"commandcode"}
+    gn.kontingent_merken(finding("429: insufficient credits"), konten)
+    gn.kontingent_merken(finding(), konten)
+    assert konten.konten() == {"commandcode"}
+    assert not konten.gebremste_konten()
+
+
+@pytest.mark.parametrize("erste_bremse,zweite_bremse,gleiches_konto", [
+    (False, True, False), (True, False, False),
+    (False, True, True), (True, False, True)])
+def test_ersatzkette_kennt_ausfaelle_beider_plaetze_vor_der_wahl(
+        welt, monkeypatch, erste_bremse, zweite_bremse, gleiches_konto):
+    zweiter = A2 if gleiches_konto else B
+    konto = "commandcode" if gleiches_konto else "openai"
+    ersatz = ("opencode", konto + "/google/ersatz")
+    frei = ("opencode", "mistral/frei")
+    familien = {A[1]: "deepseek", A2[1]: "alibaba", B[1]: "openai",
+                ersatz[1]: "google", frei[1]: "mistral"}
+    monkeypatch.setattr(mr, "hersteller", lambda m: (familien.get(m), "test"))
+    aufrufe = []
+
+    def runde(paare, efforts, nr, flag):
+        aufrufe.extend(paare)
+        c, m = paare[0]
+        return [dict(cli=c, model=m, adapter_exit=0, returncode=0,
+                     raw_output="VERDIKT: GO\n", error="")]
+
+    befunde = [finding(TEXT if erste_bremse else "429: insufficient credits"),
+               finding(TEXT if zweite_bremse else "429: insufficient credits",
+                       cli=zweiter[0], model=zweiter[1])]
+    reserve = [dict(cli=c, model=m, familie=gc.familie(m), konto=gc.konto(m, cli=c),
+                    rang_sperre=0) for c, m in (ersatz, frei)]
+    neu, _, _ = gc._ersatz_kette("claude", [A, zweiter], [None, None],
+        befunde, reserve, runde, SimpleNamespace(pruef_art="smoke"), melder=lambda t: None)
+    assert aufrufe[0] == frei
+    if gleiches_konto or not zweite_bremse:
+        assert aufrufe == [frei]  # Das zugleich leere Konto bleibt hart gesperrt.
+    else:
+        assert aufrufe == [frei, ersatz]
+        assert all(f["verdict"] == "GO" for f in neu)
 
 
 def merke(pfad, *befunde, jetzt=1000):
