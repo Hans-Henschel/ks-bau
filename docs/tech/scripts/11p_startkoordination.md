@@ -212,7 +212,10 @@ stehen laut in stderr und im Ergebnis (`alles_ok`), der Exit bleibt 0.
   mit `STREUUNG_KERNE = 2.2` (#6172; p90 +3,2 Kerne minus 1 gebuchter Kern, Messung #1671,
   Rohausgabe nicht gefunden; für `ci`, `engine`, `wecker` ohne eigenen Beleg): 9,2 Punkte bei
   24 Kernen, 6,9 bei 32, 18,3 bei 12. Nach einem Bau-Lauf pausiert der nächste bei
-  32 Kernen/90 % ab 76,9 % CPU, bei 24 Kernen/80 % ab 62,5 %. Rang 2/3/4: Pause 0 s,
+  32 Kernen/90 % ab 76,9 % CPU, bei 24 Kernen/80 % ab 62,5 %. Bewusst strenger als der frühere
+  Pauschalwert von 32,4 Punkten ist die Regel, wo Buchungen und Zuschlag zusammen darüber liegen:
+  12 Kerne Bau nach Bau 35,0 Punkte, 24 Kerne `ci` nach Bau 34,2, `engine` nach Bau 38,3. Derselbe
+  Lauf braucht auf einem kleineren Rechner einen größeren Teil der Leistung. Rang 2/3/4: Pause 0 s,
   Rang 5/6: 75 s nach gleichem oder höherem Rang (GL-2e, bisherige Pausen je Stelle).
   Das Einlass-Ereignis trägt den Zuschlag als `einschwing_hub_prozent`.
 - Grenze je Rechner (#5324): `config/rechner.json`, Feld `start_grenze_prozent` des

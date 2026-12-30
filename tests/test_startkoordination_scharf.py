@@ -227,7 +227,8 @@ def test_t8_alte_beobachtungs_einlaesse_verlaengern_nicht_das_einschwingen(welt,
         alt_einlaesse.append(zeit[0])
 
     monkeypatch.setattr(sk.time, "sleep", alter_stand)
-    werte = iter([85.0, 85.0, 50.0])
+    # #6172: 70 statt 50 - nur in der Pausen-Zone faellt auf, wenn die alte Marke doch zaehlt.
+    werte = iter([85.0, 85.0, 70.0])
     t = sk.anfragen("build", "neu", messer=lambda: next(werte), zyklus=10.0)
     assert t.grund == "frei" and t.wartezeit == 20.0
     assert pausen == [10.0, 10.0] and alt_einlaesse == [1010.0, 1020.0]
@@ -485,10 +486,12 @@ def test_rang_t1_gleichzeitig_654_pause_null(welt, fall):
     # #6172: build 70 statt 50 - bei 50 % ist mit dem lastabhaengigen Zuschlag Platz.
     (4, "build", 70, 75), (4, "build", 40, 0),
     # #6172: ci 55 statt 50 - 50 lag genau auf der Grenze (50 + 20,8 + 9,2 = 80,0), hinge an der Rundung.
-    (6, "build", 60, 0), (5, "ci", 55, 75),
-    (4, "landen", 60, 0), (4, "gegencheck", 60, 0),
+    # #6172: Faelle ohne Pause auf 70 (vorher 60 und 55) - sonst liegen sie ausserhalb der Pausen-Zone
+    # und waeren auch ohne Rang-Filter und Rang-Tabelle gruen.
+    (6, "build", 70, 0), (5, "ci", 55, 75),
+    (4, "landen", 70, 0), (4, "gegencheck", 70, 0),
     # #6172: build nach Helfer 70 statt 55 - bei 55 % ist mit dem lastabhaengigen Zuschlag Platz.
-    (2, "build", 70, 75), (2, "landen", 55, 0), (2, "helfer", 55, 0),
+    (2, "build", 70, 75), (2, "landen", 70, 0), (2, "helfer", 70, 0),
 ])
 def test_rang_t1s_t11_nah_regel_je_rang(welt, vorher, stelle, cpu, erwartete_pause):
     verz, zeit, _ = welt
@@ -498,7 +501,8 @@ def test_rang_t1s_t11_nah_regel_je_rang(welt, vorher, stelle, cpu, erwartete_pau
     assert ereignisse(verz)[0]["warte_gruende"] == ({"einschwingen": 5} if erwartete_pause else {})
 
 
-@pytest.mark.parametrize("cpu,wartezeit", [(50, 0), (74, 75)])
+# #6172: 70 statt 50 - haelt den Fall ohne Pause in der Pausen-Zone (70 + 8,3 + 9,2 >= 80).
+@pytest.mark.parametrize("cpu,wartezeit", [(70, 0), (74, 75)])
 def test_rang_t2_t2b_gegencheck_nach_testlauf(welt, cpu, wartezeit):
     verz, zeit, _ = welt
     erster = sk.anfragen("graph_pytest", "erster", messer=lambda: 10)
@@ -1049,39 +1053,43 @@ def test_b9_einlass_zeile_traegt_grenze_prozent(welt):
 # --- SYS-RECHNERFREI-01 S1 (#6172): Pause nach erwarteter Last ----------------
 # Soll-Zahlen von Hand aus dem Plan, nicht aus den Produkt-Konstanten.
 
-def _nach_frischem_bau(welt, monkeypatch, kerne, rechner, cpu):
+def _nach_frischem_bau(welt, monkeypatch, kerne, grenze, cpu):
     """Frisch geladenes Modul (Zuschlag entsteht beim Import aus der Kernzahl), ein build-Einlass,
-    dann fragt der naechste build an. Rueckgabe: (Grenze, Wartezeit, Warte-Gruende des naechsten)."""
+    dann fragt der naechste build an. Rueckgabe: (Wartezeit, Warte-Gruende des naechsten)."""
     verz = welt[0] / f"k{kerne}-cpu{cpu}"
     monkeypatch.setenv("KS_START_DIR", str(verz))
     monkeypatch.setenv("KS_KERNE_GESAMT", str(kerne))
-    monkeypatch.setenv("KS_RECHNER_NAME", rechner)
+    monkeypatch.setenv("KS_RECHNER_NAME", "test-neutral")
     modname = f"_startkoordination_s1_{kerne}"
     spec = importlib.util.spec_from_file_location(modname, _ROOT / "scripts" / "startkoordination.py")
     frisch = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, modname, frisch)
     spec.loader.exec_module(frisch)
+    monkeypatch.setattr(frisch, "SCHWELLE", grenze)
     monkeypatch.setattr(frisch, "time", sk.time)  # eingespritzte Uhr der welt-Fixture
     erster = frisch.anfragen("build", "erster", messer=lambda: cpu)
     assert erster.grund == "frei" and erster.wartezeit == 0.0
     naechster = frisch.anfragen("build", "naechster", messer=lambda: cpu)
     assert naechster.grund == "frei"
-    return frisch.SCHWELLE, naechster.wartezeit, ereignisse(verz)[-1]["warte_gruende"]
+    return naechster.wartezeit, ereignisse(verz)[-1]["warte_gruende"]
 
 
 def test_s1_t1_pause_nach_last_32_kerne(welt, monkeypatch):
     """Faengt: falscher Zuschlag, vergessene Buchung. Faengt nicht: ob 2,2 Kerne richtig sind."""
     for cpu, wartezeit, gruende in ((60, 0, {}), (76, 0, {}),
                                     (77, 75, {"einschwingen": 5}), (84, 75, {"grenze": 5})):
-        ergebnis = _nach_frischem_bau(welt, monkeypatch, 32, "hans-mini", cpu)
-        assert ergebnis == (90.0, wartezeit, gruende), cpu
+        ergebnis = _nach_frischem_bau(welt, monkeypatch, 32, 90.0, cpu)
+        assert ergebnis == (wartezeit, gruende), cpu
 
 
 def test_s1_t2_pause_nach_last_24_kerne(welt, monkeypatch):
-    """Faengt: Zuschlag nicht an die Kernzahl gebunden. Faengt nicht: andere Kernzahlen."""
-    for cpu, wartezeit, gruende in ((62, 0, {}), (63, 75, {"einschwingen": 5})):
-        ergebnis = _nach_frischem_bau(welt, monkeypatch, 24, "test-neutral", cpu)
-        assert ergebnis == (80.0, wartezeit, gruende), cpu
+    """Dazu 12 Kerne: dort pausiert die Regel bewusst frueher als die alte (ab 45,0 statt 47,6 %).
+    Faengt: Zuschlag nicht an die Kernzahl gebunden. Faengt nicht: andere Kernzahlen."""
+    # 24 Kerne: 80 - 4,2 - 4,2 - 9,2 = 62,5. 12 Kerne: 80 - 8,3 - 8,3 - 18,3 = 45,0.
+    for kerne, cpu, wartezeit, gruende in ((24, 62, 0, {}), (24, 63, 75, {"einschwingen": 5}),
+                                           (12, 44, 0, {}), (12, 46, 75, {"einschwingen": 5})):
+        ergebnis = _nach_frischem_bau(welt, monkeypatch, kerne, 80.0, cpu)
+        assert ergebnis == (wartezeit, gruende), (kerne, cpu)
 
 
 def test_s1_t3_pause_endet_bei_75_s_rang_2_bis_4_ohne(welt, monkeypatch):

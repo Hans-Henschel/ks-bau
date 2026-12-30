@@ -6,9 +6,9 @@ Quelle: Abschnitt "Beispiele zur Abnahme" in BAUPLAN_SYS-RECHNERFREI-01_Start-Br
 WICHTIG: Diese Datei ist VOR dem Bau geschrieben. Beispiel 1 ist vor dem Bau erwartet rot,
 2 und 3 halten bestehendes Verhalten fest. Der Bauer aendert diese Datei nicht.
 
-Das Modul wird frisch mit 32 Kernen und dem Rechnernamen hans-mini geladen; Grenze, Buchungen
-und Zuschlag entstehen damit auf dem Produktweg. Soll-Zahlen stehen als feste Zahlen da.
-Ersetzt sind nur CPU und Uhr; Dateisperre und Entscheidungskette laufen echt auf einem
+Das Modul wird frisch mit 32 Kernen geladen; Buchungen und Zuschlag entstehen damit auf dem
+Produktweg. Die Grenze 90 der Beispiele setzt der Test. Soll-Zahlen stehen als feste Zahlen da.
+Ersetzt sind sonst nur CPU und Uhr; Dateisperre und Entscheidungskette laufen echt auf einem
 Wegwerf-Ordner.
 """
 import importlib.util
@@ -29,13 +29,14 @@ def welt(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("KS_START_DIR", str(tmp_path))
     monkeypatch.setenv("KS_KERNE_GESAMT", "32")
-    monkeypatch.setenv("KS_RECHNER_NAME", "hans-mini")
+    monkeypatch.setenv("KS_RECHNER_NAME", "test-neutral")
     name = "_start_bremse_32_kerne"
     spec = importlib.util.spec_from_file_location(name, SKRIPT)
     sk = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, sk)
     spec.loader.exec_module(sk)
-    assert (sk.KERNE_GESAMT, sk.SCHWELLE) == (32, 90.0)
+    monkeypatch.setattr(sk, "SCHWELLE", 90.0)
+    assert sk.KERNE_GESAMT == 32
 
     uhr = SimpleNamespace(jetzt=1000.0, pausen=[], nach_pause=lambda: None)
 

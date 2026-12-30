@@ -184,6 +184,9 @@ VORGRIFF_JE_STELLE = vorgriffe_je_stelle(KERNE_GESAMT)
 # Konsequenz: 9,2 Punkte bei 24 Kernen, 6,9 bei 32, 18,3 bei 12. Pausiert wird nur bei
 # messwert + frische + eigene Buchung + Zuschlag >= schwelle; nach einem Bau-Lauf fuer den
 # naechsten: 32 Kerne/90 ab 76,9 % CPU, 24 Kerne/80 ab 62,5 %.
+# Bewusst strenger als der alte Pauschalwert (32,4 Punkte), wo Buchungen + Zuschlag darueber liegen:
+# 12 Kerne Bau nach Bau 35,0 · 24 Kerne ci nach Bau 34,2 · 24 Kerne engine nach Bau 38,3.
+# Derselbe Lauf braucht auf einem kleineren Rechner einen groesseren Teil der Leistung.
 STREUUNG_KERNE = 2.2
 EINSCHWING_HUB_PROZENT = 100 * STREUUNG_KERNE / KERNE_GESAMT
 # Pruefzyklus der Wartenden. Quelle: tools/monitoring/prometheus/prometheus.yml.vorlage:4-5
