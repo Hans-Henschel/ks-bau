@@ -367,7 +367,8 @@ REFERENZ_AUFRUFE = [
     ("git", "fetch", "origin", "main"),
     ("fetch",),
     ("git", "log", "origin/main", "--first-parent", "--merges", "--extended-regexp",
-     "--grep=from [^ ]+/ticket/900-", "-m", "--name-only", "--format=@%H %cI %s"),
+     "--grep=from [^ ]+/ticket/900-", "-m", "--name-only", "--no-renames",
+     "--format=@%H %cI %s"),
     (
         "gh",
         "pr",

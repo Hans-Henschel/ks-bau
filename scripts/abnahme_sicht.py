@@ -25,7 +25,8 @@ def sichtbar(pfad):
 def _juengste_sichtbare(git, nr):
     """(PR-Nummer, Commit-Zeit) der juengsten sichtbaren Landung oder None; Git-Fehler wirft der Aufrufer."""
     ausgabe = git("log", "origin/main", "--first-parent", "--merges", "--extended-regexp",
-                  f"--grep=from [^ ]+/ticket/{nr}-", "-m", "--name-only", "--format=@%H %cI %s")
+                  f"--grep=from [^ ]+/ticket/{nr}-", "-m", "--name-only", "--no-renames",
+                  "--format=@%H %cI %s")
     kopf = None
     for zeile in ausgabe.splitlines():
         if zeile.startswith("@"):
@@ -75,7 +76,8 @@ def _gueltig(kommentar, nr, pr, zeit):
         return False
     if datetime.fromisoformat(kommentar["createdAt"].replace("Z", "+00:00")) <= zeit:
         return False
-    if any(wort in text.lower() for wort in _NIE_GUELTIG) or not _ja(zeilen):
+    # Nur die Ja-Zeile: Kachel-Namen und Saetze duerfen die Wendungen tragen.
+    if any(wort in _feld(zeilen, "Ja").lower() for wort in _NIE_GUELTIG) or not _ja(zeilen):
         return False
     if zeilen[0].endswith(" ohne-sicht"):
         return bool(_feld(zeilen, "Grund"))

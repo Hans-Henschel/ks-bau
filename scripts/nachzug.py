@@ -913,21 +913,26 @@ def _bericht(daten, *, start=None):
 PROBE_SEKUNDEN = 5
 
 
-def _gh_lesen(cwd, *args):
+def _gh_lesen(cwd, *args, folge=5):
     import welle_merge as wm
     p = subprocess.run([*wm._gh_befehl(), *args], cwd=str(cwd), capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                        # Vier Folge-Aufrufe: Ticket-Text, Planer-Zustand, Uebergabe, Abschluss-Stand; einer Spielraum.
-                       timeout=_zeit(PROBE_SEKUNDEN, folge=5), env=wm.gh_umgebung(args), **verborgen_kwargs())
+                       timeout=_zeit(PROBE_SEKUNDEN, folge=folge), env=wm.gh_umgebung(args), **verborgen_kwargs())
     if p.returncode:
         raise ValueError("gh: " + (p.stderr or p.stdout))
     return p.stdout
 
 
-def _ticket_lesen(cwd, nr):
+def _ticket_lesen(cwd, nr, folge=5):
     import welle_merge as wm
     return json.loads(_gh_lesen(cwd, "issue", "view", nr, "--repo", wm.TICKET_REPO,
-                                "--json", "number,title,body,comments,labels,state"))
+                                "--json", "number,title,body,comments,labels,state", folge=folge))
+
+
+# W17-1: ein Folge-Aufruf weniger als in der Vorabprobe, weil das hier gelesene Ticket deren Lesung ersetzt.
+# Die Gesamtfrist HOOK_FRIST_SEKUNDEN bleibt.
+ABNAHME_FOLGE = 4
 
 
 def _abnahme_pruefen(cwd):
@@ -945,22 +950,23 @@ def _abnahme_pruefen(cwd):
         def git(*args):
             p = subprocess.run(["git", *args], cwd=klon, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=git_lesen.lese_umgebung(),
-                               timeout=_zeit(PROBE_SEKUNDEN, folge=5), **verborgen_kwargs())
+                               timeout=_zeit(PROBE_SEKUNDEN, folge=ABNAHME_FOLGE), **verborgen_kwargs())
             if p.returncode:
                 raise ValueError("git: " + p.stderr)
             return p.stdout
 
         def kommentare():
-            gelesen.append(_ticket_lesen(cwd, nr))
+            gelesen.append(_ticket_lesen(cwd, nr, folge=ABNAHME_FOLGE))
             return gelesen[0]["comments"]
 
         return abnahme_sicht.pruefen(nr, git, kommentare), (gelesen[0] if gelesen else None)
     except (Exception, SystemExit) as exc:  # Systemgrenze: nie still, nie ein Absturz des Hooks.
-        vorzeile = _einzeilig("Abnahme ungeprüft: %s: %s" % (type(exc).__name__, exc))
+        # In die Meldung nur die Ausnahmeart (ohne wechselnde Zahlen), der volle Text nur ins Protokoll.
+        vorzeile = "Abnahme ungeprüft: %s" % type(exc).__name__
         kontext = _HOOK.get()
         if kontext is not None:
             kontext["vorzeile"] = vorzeile
-        _protokoll_zeile(vorzeile)
+        _protokoll_zeile(_einzeilig("%s: %s" % (vorzeile, exc)))
         return None, None
 
 
@@ -1077,6 +1083,9 @@ def _formfehler_melden(daten, cwd, marke, text, grund, *, protokoll=True, h20=Fa
     merk = _meldung_merk_pfad(_sitzung(daten), cwd)
     merk_orca, merk_komm = merk[:-len(".json")] + ".ff-orca.json", merk[:-len(".json")] + ".ff-komm.json"
     stand = hashlib.sha256((betreff + "\n" + koerper_voll).encode("utf-8")).hexdigest()   # aus dem Volltext
+    vorzeile = (_HOOK.get() or {}).get("vorzeile")
+    if vorzeile:                             # W17-1: erst nach dem Merker-Stand, wie in _mini_melden()
+        koerper, koerper_voll = vorzeile + "\n" + koerper, vorzeile + "\n" + koerper_voll
     try:
         weg = _meldeweg(ordner)
         ziel_info = _melde_ziel(ordner, cwd)
@@ -1239,13 +1248,14 @@ def _einzeilig(text):
     return " ".join(text.split())
 
 
-def _meldung_teile(ordner, cwd, marke, text, voll=False):
+def _meldung_teile(ordner, cwd, marke, text, voll=False, ohne_vorzeile=False):
     """(Betreff, Koerper) der Meldung. `voll=True` (Meldeweg `kommentar`, GL-31): voller Bericht ohne
-    Kuerzung auf MELDUNG_ZEICHEN (die Grenze gilt nur fuer Orca-Nachrichten)."""
+    Kuerzung auf MELDUNG_ZEICHEN (die Grenze gilt nur fuer Orca-Nachrichten). `ohne_vorzeile`: Fassung fuer
+    den Merker gegen Doppelversand (W17-1)."""
     nr = _ticket_nr(ordner, cwd)
     koerper = text.strip() if voll else text.strip()[:MELDUNG_ZEICHEN]
     if marke == "FERTIG":
-        vorzeile = (_HOOK.get() or {}).get("vorzeile")          # W17-1: Ausfall steht vorn in der Meldung
+        vorzeile = None if ohne_vorzeile else (_HOOK.get() or {}).get("vorzeile")  # W17-1: Ausfall steht vorn
         ergebnis = _bericht_feld(text, "Ergebnis")
         befunde = _bericht_feld(text, "Befunde")
         belege = _beleg_eintraege(_bericht_feld(text, "Belege"))
@@ -1354,7 +1364,9 @@ def _mini_melden(cwd, session, marke, text, zweiter):
     if zweiter and gemerkt.startswith(MELDUNG_SPERRE):
         return "zeile", _einzeilig("Meldung an Planer nicht gesendet: %s — Planer nicht erreichbar; Kommentar am "
                                    "Ticket steht schon, kein zweiter Versuch" % gemerkt[len(MELDUNG_SPERRE):])
-    stand = hashlib.sha256((betreff + "\n" + koerper).encode("utf-8")).hexdigest()
+    # Merker ohne Ausfall-Vorzeile: ein wechselnder Ausfall darf keinen zweiten Versand ausloesen.
+    fuer_merker = _meldung_teile(ordner, cwd, marke, text, ohne_vorzeile=True)[1]
+    stand = hashlib.sha256((betreff + "\n" + fuer_merker).encode("utf-8")).hexdigest()
     if gemerkt == stand:                         # derselbe Bericht war schon beim Mini
         return _abschluss_stand(ordner, cwd, merk, text) if marke == "FERTIG" else None
     try:

@@ -10,6 +10,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import abnahme_sicht
 import nachzug
 import schliessen_gegenprobe as sg
 import welle_merge
@@ -23,6 +24,12 @@ AUTO = chr(10).join(["## Stand 2026-01-01 (ticket-731) — fertig gemeldet", "Qu
 
 def kommentar(text, kid):
     return {"body": text, "url": URL + str(kid), "createdAt": "2026-01-01T00:00:00Z"}
+
+
+@pytest.fixture(autouse=True)
+def keine_sichtbare_landung(monkeypatch):
+    """W17-1: Git-Antwort der Abnahme ist 'keine sichtbare Landung', unabhaengig von einem ks-bau-Klon."""
+    monkeypatch.setattr(abnahme_sicht, "_juengste_sichtbare", lambda git, nr: None)
 
 
 @pytest.fixture
