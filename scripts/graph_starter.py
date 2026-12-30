@@ -2057,11 +2057,39 @@ def _plan_wurzel():
             f"Plan-Wurzel fuer {REPO_ROOT} nicht lesbar: {exc}") from exc
 
 
+def _vorflug_plan_kopien(wurzel, docs):
+    """Fehlertext oder None (#6051): liegt ein Plan-Papier auch unter
+    `REPO_ROOT`, muss es dieselbe Fassung sein wie in der Plan-Wurzel, sonst
+    prueft der Graph still eine andere als die, die jemand dort pflegt."""
+    if os.path.samefile(wurzel, REPO_ROOT):
+        return None
+    for roh in docs:
+        rel = roh.replace("\\", "/").strip()
+        kopie = os.path.normpath(os.path.join(str(REPO_ROOT), rel))
+        if not os.path.isfile(kopie):
+            continue
+        gelesen = os.path.normpath(os.path.join(str(wurzel), rel))
+        try:
+            with open(gelesen, encoding="utf-8", newline=None) as original, \
+                    open(kopie, encoding="utf-8", newline=None) as zweite:
+                if original.read() == zweite.read():
+                    continue
+            befund = "der Inhalt ist verschieden"
+        except (OSError, UnicodeDecodeError) as exc:
+            befund = str(exc)
+        return (f"Plan-Doc {roh!r} liegt in zwei Fassungen vor ({befund}): "
+                f"{gelesen} (diese liest der Graph) und {kopie}. Ausweg: "
+                f"beide Fassungen angleichen oder die ungueltige umbenennen. "
+                f"Abbruch vor dem Graph-Start.")
+    return None
+
+
 def _vorflug_plan_docs(args, ticket_nr=None):
     """Fehlertext oder None: dieselbe Pruefung wie der Graph spaeter
-    (`plan_fingerprint`), gegen dessen Plan-Wurzel (ggf. Papier-Ordner).
+    (`plan_fingerprint`), gegen dessen Plan-Wurzel (ggf. Papier-Ordner),
+    dazu keine abweichende Kopie unter `REPO_ROOT` (`_vorflug_plan_kopien`).
     Mit `--plan-auftrag` schreibt der Plan-Knoten das Ziel-Dokument erst:
-    dann nur die Form, nicht die Existenz."""
+    dann nur die Form, nicht die Existenz und kein Kopien-Vergleich."""
     try:
         docs = _plan_doc_liste(args)
     except (OSError, UnicodeDecodeError) as exc:
@@ -2111,6 +2139,9 @@ def _vorflug_plan_docs(args, ticket_nr=None):
         if fp is None:
             return (f"Plan-Doc ungueltig: {grund} (Wurzel {wurzel}). "
                     f"Abbruch vor dem Graph-Start.")
+        fehler = _vorflug_plan_kopien(wurzel, docs)
+        if fehler:
+            return fehler
     for name in _wurzeln.ENV_PAPIER_ROOT:
         if os.environ.get(name, "").strip():
             print(f"[graph-starter] Plan-Wurzel: {wurzel} "

@@ -297,6 +297,23 @@ def test_spawn_drops_invalid_opencode_output_max(monkeypatch):
     assert _OC not in captured["env"]
 
 
+@pytest.mark.parametrize("wert", ["system-ort-probe", "", None])
+def test_6051_spawn_reicht_system_ort_ohne_geheimnis_weiter(monkeypatch, wert):
+    """Echtes Kind: `KS_SYSTEM_ORT` kommt an (leer/ungesetzt: fehlt), der Schluessel nie."""
+    if wert is None:
+        monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    else:
+        monkeypatch.setenv("KS_SYSTEM_ORT", wert)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+    code = ("import os; print(repr(os.environ.get('KS_SYSTEM_ORT')), "
+            "repr(os.environ.get('ANTHROPIC_API_KEY')))")
+
+    out, err, rc = ca._spawn([sys.executable, "-c", code], "", 60)
+
+    assert rc == 0, err
+    assert out.strip() == "%r None" % (wert or None)
+
+
 def test_helper_selftest_green():
     assert cce._selftest() == 0
 
