@@ -379,3 +379,16 @@ def test_jede_fundstelle_braucht_ihre_datei(lage, genannt, datei, fehlt):
     if fehlt:
         assert "KS-Morgen · ausgelassen · Skript fehlt in der Werkzeug-Kopie: %s\n" % fehlt in text, text
     assert [a[2] for a in orca.edits()] == (["id-2"] if fehlt else ["id-1", "id-2"])
+
+
+# Naechster: test_ohne_nur_bleibt_orte_raeumen; dort der loeschende Wecker, nicht der ausgeschaltete.
+# Rueckverfolgung: Audit 88d15a5c1e68 Punkt 2 | `newsfeed` wird nur mit ausdruecklichem `--nur` umgestellt
+def test_ohne_nur_bleibt_newsfeed(lage):
+    haupt, klon, _ = lage
+    orca = Orca([wecker(haupt, "KS-Worker-newsfeed", 1, an=False), wecker(haupt, "KS-Worker-a", 2)])
+    vorher = copy.deepcopy(orca.stand)
+    text = lauf(orca, ausfuehren=True)
+    assert "ausgelassen: KS-Worker-newsfeed · nur einzeln mit --nur KS-Worker-newsfeed · vom Bauherrn" in text, text
+    assert orca.stand[0] == vorher[0] and klon in orca.stand[1]["prompt"]
+    lauf(orca, ausfuehren=True, nur="newsfeed")
+    assert klon in orca.stand[0]["prompt"] and orca.stand[0]["enabled"] is False

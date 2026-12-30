@@ -12166,10 +12166,11 @@ def wegwerf_groesse(pfad):
 
 @contextmanager
 def steuer_auf_hauptordner():
-    """Lauf aus der Werkzeug-Kopie: Steuer-Aufrufe (Git-Liste, merge-base, Orca) laufen wie beim Start aus dem
-    Hauptordner; Liste und Freigabe bleiben die der Kopie. Sonst bleibt `ROOT`."""
+    """Lauf aus der Werkzeug-Kopie: Steuer-Aufrufe (git, Orca, `gh` ohne genanntes Repo, auch in Kind-Prozessen)
+    laufen wie beim Start aus dem Hauptordner; Liste und Freigabe bleiben die der Kopie. Sonst bleibt `ROOT`."""
     global _STEUER_WURZEL
     import wurzeln
+    from welle_merge import GH_ORDNER_ENV
     try:
         wurzeln.loesch_schutz(ROOT)      # zuerst: bricht auch bei nicht feststellbarer Herkunft ab
         haupt = Path(wurzeln.hauptordner_ort()) if wurzeln.ist_werkzeug_klon(ROOT) else None
@@ -12180,7 +12181,8 @@ def steuer_auf_hauptordner():
         return
     vorher, _STEUER_WURZEL = _STEUER_WURZEL, haupt
     try:
-        yield
+        with patch.dict(os.environ, {GH_ORDNER_ENV: str(haupt)}):
+            yield
     finally:
         _STEUER_WURZEL = vorher
 
