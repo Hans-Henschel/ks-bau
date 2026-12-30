@@ -52,7 +52,7 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -2466,7 +2466,8 @@ def weg_erkennen(naht, nr, ordner=None):
 
 
 def _ks_bau_ticket_belegt(naht, nr):
-    """Ticket-Metadaten fuer ks-bau: Marke `projekt:ks-bau`, `ks-bau:`-Ruhe-Paar oder eigene Landestand-Zeile.
+    """Ticket-Metadaten fuer ks-bau: Marke `projekt:ks-bau`, `ks-bau:`-Paar im Ruhe- oder Verworfen-Vermerk
+    oder eigene Landestand-Zeile. Die Kommentare werden hoechstens einmal gelesen.
 
     Unlesbare Marken enden als `Abbruch`, nie als "nicht gesetzt" (Audit 8b8145886679 cr-1/cr-2).
     """
@@ -2477,7 +2478,8 @@ def _ks_bau_ticket_belegt(naht, nr):
     if marke:
         return True
     kommentare = _verworfen_kommentare(naht, nr)
-    if any(p.startswith(WERKZEUG_PROJEKT + ":") for m in _ruht_marken(kommentare, nr) for p in m):
+    if any(p.startswith(WERKZEUG_PROJEKT + ":")
+           for m in _ruht_marken(kommentare, nr) + _verworfen_marken(kommentare, nr) for p in m):
         return True
     return any(k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
                and any(z.startswith("Landestand: code=") for z in k["body"].splitlines())
@@ -2508,7 +2510,7 @@ def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
     if weg is not None:
         return weg, False
     # Der Vermerk ersetzt nur den Ticket-Beleg; die Klon-/Zweig-Pruefung laeuft wie ohne ihn.
-    if not verworfen_belegt() and not _ks_bau_ticket_belegt(naht, nr):
+    if not _ks_bau_ticket_belegt(naht, nr):
         return None, True
     from ticket_sitzung import WERKZEUG_PROJEKT
     if not Path(naht.grundkopie_pfad(WERKZEUG_PROJEKT)).is_dir():
@@ -4540,8 +4542,28 @@ def _verwerfen_seiten(naht, nr, ziel):
         seiten.insert(1, _RuheSeite("projekt", projekt + ":", w.grundkopie, w.ziel.pfad, w.ziel.pfad))
     elif projekt not in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
         haupt = Path(naht.grundkopie_pfad(projekt))
-        seiten.insert(1, _RuheSeite("projekt", projekt + ":", haupt, None))
+        seiten.insert(1, _RuheSeite("projekt", projekt + ":", haupt, None,
+                                    Path(naht.werkstueck_pfad(projekt, nr))))
     return seiten, code, projekt, werk, daten
+
+
+def _verwerfen_fremdordner_pruefen(naht, nr):
+    """Fehlt hier Papier- oder Code-Ordner: kein anderer Rechner darf einen Ordner des Tickets fuehren.
+
+    Ein nicht einsehbarer Rechner ist ein lauter Hinweis, kein Abbruch."""
+    eintraege, selektoren, luecken = lage_eintraege(
+        naht, "Orca-Liste unvollstaendig; nichts geaendert", spiegel_hinweis=False)
+    for eintrag in eintraege:
+        if re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", eintrag.get("branch") or "") is None:
+            continue
+        sel = selektoren.selektor(eintrag)
+        if sel or eintrag.get("hostId") not in (None, "local"):
+            rechner = sel[1] if sel else eintrag["hostId"]
+            raise Abbruch(f"Ordner liegt am Rechner {rechner}; `ende --ticket {nr} --verworfen --hans-wort <WORT> "
+                          f"--rechner {rechner}`; nichts geaendert")
+    for host, selektor, grund, _ in luecken:
+        print(f"Hinweis: Rechner {selektor_umgebung(selektor) or host} ({host}) nicht einsehbar, ein Ordner von "
+              f"#{nr} dort ist nicht ausgeschlossen: {grund}", file=sys.stderr, flush=True)
 
 
 def _verwerfen_vermerk_pruefen(naht, seiten, marken):
@@ -4568,6 +4590,8 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     """Eine frisch gepruefte Seite raeumen und jede einzelne Wirkung festhalten.
 
     `ruhe_pruefen(pfade)` liest Sitzungen und Terminals der Seite unmittelbar vor ihrer ersten Wirkung.
+    Orca-Reste der Seite (samt Git-Registrierung) gehen vor ihrem Ordner; ein Projekt wird erst nach
+    frischem Beleg seines Stands auf origin (schon gelandet: origin/main) geraeumt.
     Merker werden nach erfolgreichem Eingriff VOR dessen Gegenlesung gesetzt: `wirkungen` fuer belegte
     Wirkungen, `ausgetragen` (Art, Pfad) fuer einen Orca-/Git-Austrag, dessen Ordner noch zu belegen ist.
     Entfernte Ordner erkennt der Aufrufer auch bei fehlgeschlagener rm-Antwort.
@@ -4579,9 +4603,34 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
         ausgetragen.append((s.art, s.ordner))
 
     namen = {l: n for l, n, _ in sicherungen if l}
+    eigene_reste = [e for rs, e in reste if rs.art == s.art]
+    if eigene_reste and s.ordner is not None:
+        # Alle Orte der Seite vor ihrer ersten Wirkung, auch der Ordner neben einem Rest.
+        ruhe_pruefen([s.ordner, *(e["path"] for e in eigene_reste)])
+    # Reste zuerst: solange der Code-Ordner steht, findet ihn die Wiederholung als Ziel (D3).
+    for e in eigene_reste:
+        ruhe_pruefen([e["path"]])
+        if _pfad_steht(e["path"]):
+            raise Abbruch(f"Pfad inzwischen vorhanden: {e['path']}; nichts geraeumt")
+        _orca_rest_raeumen(naht, nr, e, nach_rm=wirkt)
+        _ruhe_registrierung_austragen(naht, replace(s, soll=Path(e["path"])), nach_rm=wirkt)
     if s.ordner is not None:
         _, eintrag, beleg, _ = struktur[s.art]
         if s.art == "projekt":
+            # Der einzige benannte Stand: frisch auf origin lesen; schon gelandet zaehlt origin/main.
+            gegen, zweig = "origin/main", werk[0].ziel.zweig
+            if zweig in namen:
+                try:
+                    gegen = _remote_kopf(naht, namen[zweig], s.haupt)
+                    if not gegen:
+                        raise Abbruch("Remote-Zweig fehlt")
+                    _remote_holen(naht, namen[zweig], gegen, s.haupt)
+                    if naht.git("merge-base", "--is-ancestor", kopf, gegen, erlaubt=(0, 1),
+                                cwd=s.haupt).returncode:
+                        raise Abbruch("Stand nicht im frisch gelesenen Remote-Stand")
+                except (Abbruch, OSError) as exc:
+                    raise Abbruch(f"Projekt-Ordner und Zweig behalten, Remote-Sicherung fehlt auf origin: "
+                                  f"{namen[zweig]} ({exc})") from exc
             ruhe_pruefen([s.ordner])
             # Orca-Rest-Nachweis verlangt ALLE Projekt-Zweige weg.
             for z, ungelandet in zweige:
@@ -4589,7 +4638,7 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
                     restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None,
                                         cwd=s.haupt, nach_loeschen=wirkt)
             werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
-                               gesichert=kopf, nach_rm=ausgetragen_merken)
+                               gesichert=gegen, nach_rm=ausgetragen_merken)
             wirkt()
         else:
             _einordnung_protokoll_sichern(s.ordner, nr, s.art)
@@ -4602,10 +4651,6 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
             if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
                 raise Abbruch("Orca-Eintrag nach rm noch da")
     else:
-        for rs, e in reste:
-            if rs.art == s.art:
-                ruhe_pruefen([e["path"]])
-                _orca_rest_raeumen(naht, nr, e, nach_rm=wirkt)
         _ruhe_registrierung_austragen(naht, s, nach_rm=wirkt)
     _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, nach_loeschen=wirkt)
 
@@ -4634,7 +4679,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     Kein Warten, kein Praxis-Ausfall-Bypass. Nach Schliessen sperrt jedes lebende
     Terminal, auch eine leere Start-Shell. Vor erster Raeumwirkung wird nur ein
     hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
-    Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen.
+    Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen. Auch Strg+C
+    und `SystemExit` nach dem Sichern laufen ueber dieselbe Ruecknahme und Meldung.
     """
     from ticket_sitzung import WERKZEUG_PROJEKT, _projekt_repo
     from welle_merge import TICKET_REPO
@@ -4708,7 +4754,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         ign, _ = ordner_sauber_pruefen(naht, z, koepfe[s.art])
         if s.art == "projekt":
             werk[0].ignoriert = ign      # `werkstueck_raeumen()` vergleicht gegen diesen Stand
-        if s.art == "projekt" and naht.git("status", "--porcelain", "--untracked-files=all", cwd=s.ordner).stdout.strip():
+        if s.art == "projekt" and naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                                           cwd=s.ordner).stdout.strip():
             raise Abbruch("Projekt-Werkstueck unsauber; nichts geraeumt")
         if naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip() != zweig:
             raise Abbruch("Zweigname seit Sicherung bewegt; nichts geraeumt")
@@ -4727,6 +4774,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
                                 abnahme=zustand == "OPEN")
     if not frei:
         raise Abbruch(tor + "; nichts geschlossen, nichts geraeumt")
+    hinweise = [z for z in tor.splitlines() if z.startswith("Hinweis:")]
+    if hinweise:        # wie `verworfen_ablegen()`: vor dem ersten Push, nicht in der Ergebniszeile
+        print("\n".join(hinweise), flush=True)
     for s in seiten:
         naht.git("fetch", "origin", cwd=s.haupt)
     zweige = {s.art: _ticket_zweige(naht, nr, s.haupt) for s in seiten}
@@ -4750,6 +4800,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     fortsetzung = zustand == "CLOSED" and bool(marken)
     if fortsetzung:
         _verwerfen_vermerk_pruefen(naht, seiten, marken)
+    if (not fortsetzung and not ordnerlos_erlaubt and vorhanden
+            and any(s.ordner is None for s in seiten if s.art in ("papier", "code"))):
+        _verwerfen_fremdordner_pruefen(naht, nr)
     if not any(a or b for a, b in plaene.values()) and not fortsetzung:
         raise Abbruch("kein ungelandeter Zweig; normales ende benutzen")
     if fortsetzung and not vorhanden and not reste and not any(zweige.values()):
@@ -4789,10 +4842,12 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
             # Entfernte Pfade nicht erneut als aktive Arbeitsorte befragen.
             pfade[:] = [p for p in pfade if not (s.ordner is not None and norm(p) == norm(s.ordner))
                         and not any(rs.art == s.art and norm(p) == norm(e["path"]) for rs, e in reste)]
-    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt, SystemExit) as exc:
         entfernte = [s.art for s in vorhanden if _pfad_belegt_weg(s.ordner)]
         wirkung = bool(wirkungen or ausgetragen or entfernte)
         text = str(exc)
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            text = f"abgebrochen ({type(exc).__name__}) {text}".rstrip()
         if not wirkung and abgesetzt:
             text = _verwerfen_ruecknahme(naht, nr, text)
         if wirkung:
@@ -4810,7 +4865,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         raise Abbruch(text) from exc
     beleg = ", ".join(f"{s.praefix}{s.zweig} @ {s.sha}" for s in sicherungen)
     return ergebnis(nr, "zu", "weg", "weg", "weg", 0,
-                    "; ".join(filter(None, ("verworfen, gesichert: " + beleg, tor, abschluss_nachziehen(naht, nr)))))
+                    "; ".join(filter(None, ("verworfen, gesichert: " + beleg, tor.split("\nHinweis:", 1)[0],
+                                            abschluss_nachziehen(naht, nr)))))
 
 
 def _code_origin_ohne_klon(naht, nr):
@@ -4933,7 +4989,8 @@ def _verwerfen_markiert(naht, ziel, wort, repo_wurzeln, handgriffe=None, *, ordn
     if norm(ziel.pfad) in repo_wurzeln:
         raise Abbruch("Orca-Repo-Wurzel; --verworfen nicht anwendbar")
     if not os.path.lexists(ziel.pfad):
-        return _verworfen_ohne_ordner(naht, ziel.nr, wort, ziel=ziel, handgriffe=handgriffe)
+        return _verworfen_ohne_ordner(naht, ziel.nr, wort, ziel=ziel, handgriffe=handgriffe,
+                                      ordnerlos_erlaubt=ordnerlos_erlaubt)
     b = pruefen(naht, ziel, wort, lesend=False, repo_wurzeln=repo_wurzeln)
     if b.urteil != "ungelandet":
         raise Abbruch(f"kein ungelandeter Zweig (Urteil {b.urteil}); --verworfen nicht anwendbar")
@@ -6958,20 +7015,26 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         return None
 
     if verworfen and code is not None:
-        # Verwerfen sichert ungelandete Seiten, statt sie als Praxis-Fund zu behandeln.
+        # Verwerfen sichert ungelandete Seiten, statt sie als Praxis-Fund zu behandeln. Marken-Maengel
+        # melden seit #5826 nur noch; hart bleiben unlesbare Quelle, Abnahme und Merge nicht auf origin/main.
+        if marken and not lesend:
+            # Marken gelten gegen den Stand auf origin: nicht abrufbar = unlesbare Quelle (der Kern braeche ebenso ab).
+            teile.einmal("Papier-fetch", lambda: naht.git("fetch", "origin", "main", cwd=Path(
+                naht.grundkopie_pfad(_praxis_import("ticket_sitzung").PAPIER_PROJEKT))))
         for art, prs in (("papier", papier_prs), ("code", code_prs)):
             gelandet = _letzte_landung(_nur_seite(kommentare, art), nr)
-            if gelandet is None and (prs is fehlt or not prs):
-                continue
             kandidaten = [m for m in marken if m[2]["art"] == art]
+            if gelandet is None and (prs is fehlt or not prs):
+                # Nichts gelandet: nur eine VORHANDENE rote oder nicht pruefbare Marke melden.
+                if kandidaten:
+                    teile.hinweis(marke_tor(max(kandidaten, key=lambda m: m[:2]), nur_seite=True))
+                continue
             if not kandidaten:
                 if vollstaendig:
-                    teile.fund(f"Praxis-Lauf: keine Marke art={art}; {handgriff}")
+                    teile.hinweis(f"Praxis-Lauf: keine Marke art={art}; {handgriff}", ersetzt_halt=True)
                 continue
             m = max(kandidaten, key=lambda m: m[:2])
-            teile.fund(marke_tor(m, nur_seite=True))
-            if gelandet is not None and m[:2] <= gelandet[:2]:
-                teile.fund(f"Praxis-Lauf: Marke aelter als {art}-Landung; {handgriff}")
+            teile.hinweis(marke_tor(m, nur_seite=True), ersetzt_halt=True)
             if prs is not fehlt and prs:
                 if art == "papier":
                     _papier_merge_marke(prs, m[2], m[0], handgriff, teile=teile)
@@ -6984,9 +7047,9 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                              and not any(z.strip() in ("Seite papier", "Seite code") for z in k["body"].splitlines())]
         if projekt_landungen:
             if marken:
-                teile.fund(marke_tor(max(marken, key=lambda m: m[:2]), alle_seiten=True))
+                teile.hinweis(marke_tor(max(marken, key=lambda m: m[:2]), alle_seiten=True), ersetzt_halt=True)
             elif vollstaendig:
-                teile.fund(f"Praxis-Lauf: keine Marke fuer Projekt-Landung; {handgriff}")
+                teile.hinweis(f"Praxis-Lauf: keine Marke fuer Projekt-Landung; {handgriff}", ersetzt_halt=True)
         return teile.urteil("Praxis-Tor: verworfen; gelandete Seiten geprueft, offene Seiten werden gesichert")
 
     neueste = max(marken, key=lambda m: m[:2]) if marken else None
@@ -7795,7 +7858,8 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     if verworfen:
         if lesend or not wort or not wort.strip():
             raise Abbruch("--verworfen braucht --hans-wort und einen wirkenden Lauf")
-        return _verworfen_ohne_ordner(naht, nr, wort, handgriffe=handgriffe)
+        return _verworfen_ohne_ordner(naht, nr, wort, handgriffe=handgriffe,
+                                      ordnerlos_erlaubt=ordnerlos_erlaubt)
     daten = naht.orca("worktree", "list")
     if (not isinstance(daten, dict) or daten.get("truncated") is not False
             or not isinstance(daten.get("hostScope"), dict)

@@ -346,14 +346,16 @@ def test_projekt_ordner_ohne_code_ordner_bricht_ab(bauen, capsys):
 def test_gelandete_seite(bauen, capsys, monkeypatch, seite, farbe):
     w = bauen(True)
     art = "code" if seite.startswith("code") else "papier"
-    s = w.seiten()["code" if seite.startswith("code") else seite]
-    kopf = s[3]
+    name = "code" if seite.startswith("code") else seite
+    davor = _git(w.seiten()[name][1], "rev-parse", "main")
+    # Der gelandete Stand liegt auf origin/main (hart), darueber liegt neue ungelandete Arbeit.
+    merge, kopf = landen(w, name)
     kommentar = {"body": f"LANDE-TELEMETRIE Ticket #{NR}: Test\n" +
                  ("Projekt-Landung" if seite == "projekt" else "Seite " + ("code" if seite.startswith("code") else seite)),
                  "createdAt": "2026-12-20T10:00:00Z"}
     w.kommentare.append(kommentar)
     if farbe != "fehlt":
-        stand = _git(s[1], "rev-parse", "main") if farbe == "merge-fehlt" else kopf
+        stand = davor if farbe == "merge-fehlt" else kopf
         w.kommentare.append({"body": f"PRAXIS-LAUF {'ROT' if farbe == 'ROT' else 'GRUEN'} commit={stand} datum=2026-12-21 art={art}",
                                 "createdAt": "2026-12-19T10:00:00Z" if farbe == "alt" else "2026-12-21T10:00:00Z"})
     original = w.gh
@@ -361,18 +363,18 @@ def test_gelandete_seite(bauen, capsys, monkeypatch, seite, farbe):
         if a[:2] == ("pr", "list"):
             repo = a[a.index("--repo") + 1]
             zutreffend = seite in ("papier", "code") and repo.endswith("/" + ("kalter-stern" if seite == "papier" else "ks-bau"))
-            return json.dumps([{"headRefName": ZWEIG, "mergedAt": "2026-12-20T10:00:00Z", "mergeCommit": {"oid": kopf}}] if zutreffend else [])
+            return json.dumps([{"headRefName": ZWEIG, "mergedAt": "2026-12-20T10:00:00Z", "mergeCommit": {"oid": merge}}] if zutreffend else [])
         return original(*a)
     monkeypatch.setattr(w, "gh", gh)
     rc, out = lauf(w, capsys)
-    # V7: Papier belegt laut Praxis-Tabelle Farbe/Zeit, nicht Commit-Vorfahren;
-    # nur Code mit Antrag verlangt dessen Merge im Marken-Commit.
-    erlaubt = farbe == "GRUEN" or (farbe == "merge-fehlt" and seite in ("papier", "projekt", "code-ohne-antrag"))
-    if erlaubt:
-        fertig(w, rc, out)
+    # V7: seit #5826 (Hans 2026-12-29) melden Marken-Maengel nur noch: Durchlauf mit Hinweis statt Abbruch.
+    fertig(w, rc, out)
+    erwartet = {"ROT": "Marke rot", "fehlt": "keine Marke", "alt": "aelter",
+                "merge-fehlt": "aelter als Merge" if seite == "code" else None}.get(farbe)
+    if erwartet is None:
+        assert "Hinweis:" not in out, out
     else:
-        assert rc == 1 and "Praxis" in out, out
-        steht(w, out)
+        assert "Hinweis: " in out and erwartet in out, out
 
 
 @pytest.mark.parametrize("seite", ["papier", "code"])
@@ -654,10 +656,13 @@ def test_marke_in_derselben_sekunde_nach_der_landung(bauen, capsys):
     w.kommentare.extend([
         {"body": "Notiz", "createdAt": zeit}, dict(marke),
         {"body": f"LANDE-TELEMETRIE Ticket #{NR}: Test\nSeite code", "createdAt": zeit}])
-    rc, out = lauf(w, capsys)
-    assert rc == 1 and "aelter" in out, out
-    steht(w, out)
+    # V7: seit #5826 meldet "zu alt" nur noch; geprueft wird das Urteil des Tors statt eines Abbruchs.
+    code = ot.code_seite(w, w.code)
+    frei, grund = ot.praxis_freigabe(w, NR, verworfen=True, code=code)
+    assert frei and grund.count("aelter als letzte") == 1, grund
     w.kommentare.append(dict(marke))
+    frei, grund = ot.praxis_freigabe(w, NR, verworfen=True, code=code)
+    assert frei and "aelter als letzte" not in grund, grund
     rc, out = lauf(w, capsys)
     fertig(w, rc, out)
 
@@ -986,3 +991,266 @@ def test_fortsetzung_ohne_erneute_abnahme_sperre(bauen, capsys, monkeypatch):
     monkeypatch.setattr(ot, "_praxis_import", mit_fund)
     rc, out = lauf(w, capsys)
     fertig(w, rc, out)
+
+
+def landen(w, seite):
+    """Der bisherige Stand der Seite liegt auf origin/main, neue ungelandete Arbeit darueber."""
+    _, haupt, pfad, kopf, _ = w.seiten()[seite]
+    _git(haupt, "push", "origin", f"{kopf}:refs/heads/main")
+    _git(pfad, "commit", "--allow-empty", "-m", "nach der Landung")
+    neu = _git(pfad, "rev-parse", "HEAD")
+    setattr(w, {"papier": "kopf", "code": "code_kopf", "projekt": "projekt_kopf"}[seite], neu)
+    return kopf, neu
+
+
+def antraege(w, monkeypatch, art, merge):
+    """Genau die Seite `art` hat einen gemergten Antrag mit diesem Merge-Commit."""
+    original = w.gh
+
+    def gh(*a):
+        if a[:2] == ("pr", "list"):
+            repo = a[a.index("--repo") + 1]
+            trifft = art is not None and repo.endswith("/" + ("kalter-stern" if art == "papier" else "ks-bau"))
+            return json.dumps([{"headRefName": ZWEIG, "mergedAt": "2026-12-20T10:00:00Z",
+                                "mergeCommit": {"oid": merge}}] if trifft else [])
+        return original(*a)
+
+    monkeypatch.setattr(w, "gh", gh)
+
+
+@pytest.mark.parametrize("lage", ["rot", "fehlt", "projekt", "merge-nicht-auf-main"])
+def test_marken_maengel_melden_statt_halten(bauen, capsys, monkeypatch, lage):
+    """Fehler: Verwerfen haelt wegen einer Praxis-Marke an, die `ende` nur noch meldet (#5826).
+
+    Naechster: test_gelandete_seite; neu: Ausgabe vor dem ersten Push und Schliess-Kommentar.
+    """
+    w = bauen(lage == "projekt")
+    merge = w.code_kopf
+    if lage != "merge-nicht-auf-main":
+        merge = landen(w, "projekt" if lage == "projekt" else "code")[0]
+    w.kommentare.append({"body": f"LANDE-TELEMETRIE Ticket #{NR}: Test\n"
+                         + ("Projekt-Landung" if lage == "projekt" else "Seite code"),
+                         "createdAt": "2026-12-20T10:00:00Z"})
+    if lage in ("rot", "merge-nicht-auf-main"):
+        w.kommentare.append({"body": f"PRAXIS-LAUF ROT commit={merge} datum=2026-12-21 art=code",
+                             "createdAt": "2026-12-21T10:00:00Z"})
+    antraege(w, monkeypatch, None if lage == "projekt" else "code", merge)
+    vor_push = []
+
+    def erster_push(a, kw):
+        if a[0] == "push" and not vor_push:
+            erfasst = capsys.readouterr()
+            vor_push.append(erfasst.out + erfasst.err)
+
+    inj_git(w, monkeypatch, erster_push)
+    rc, out = lauf(w, capsys)
+    if lage == "merge-nicht-auf-main":
+        assert rc == 1 and "nicht auf origin/main" in out, out
+        steht(w, out)
+        return
+    text = {"rot": "Marke rot", "fehlt": "keine Marke art=code", "projekt": "keine Marke fuer Projekt-Landung"}[lage]
+    gesamt = "".join(vor_push) + out
+    fertig(w, rc, gesamt)
+    assert f"Hinweis: Praxis-Lauf: {text}" in vor_push[0], gesamt
+    assert gesamt.count(f"Praxis-Lauf: {text}") == 1, gesamt
+    assert any(k["body"].startswith("Hinweis:") and text in k["body"] for k in w.kommentare), w.kommentare
+
+
+def test_orca_rest_mit_neu_entstandenem_ordner_bleibt(bauen, capsys, monkeypatch):
+    """Fehler: ein nach der Pruefung entstandener Ordner wird mit dem Orca-Rest entfernt.
+
+    Naechster: test_sitzung_oder_terminal_unmittelbar_vor_rm; neu: statt Sitzung entsteht der Ordner.
+    """
+    w = bauen()
+    _git(w.klon, "worktree", "remove", str(w.code))  # Orca-Eintrag bleibt als Rest
+    original, terminale = w.orca, w.terminale_im
+
+    def terminale_im(p, **kw):
+        if w.state == "CLOSED" and ot.norm(p) == ot.norm(w.code) and not w.code.exists():
+            w.code.mkdir()
+            (w.code / "neu.txt").write_text("behalten", encoding="utf-8")
+        return terminale(p, **kw)
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.code)):
+            shutil.rmtree(w.code, ignore_errors=True)  # so entfernt Orca einen stehenden Ordner
+            w.code_entry = False
+            return {}
+        return original(*a)
+
+    monkeypatch.setattr(w, "terminale_im", terminale_im)
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Pfad inzwischen vorhanden" in out, out
+    assert (w.code / "neu.txt").is_file(), out
+    assert w.code_entry and _git(w.klon, "branch", "--list", ZWEIG), out
+
+
+def test_orca_rest_neben_vorhandenem_ordner_wird_geraeumt(bauen, capsys, monkeypatch):
+    """Fehler: Rest-Eintrag bleibt stehen, die Meldung sagt `Orca-Eintrag weg`.
+
+    Naechster: test_einzelne_raeumwirkung_verhindert_ruecknahme; neu: Rest NEBEN dem vorhandenen Ordner.
+    """
+    w = bauen()
+    zweiter, weg = f"ticket/{NR}-alt", w.code.parent / "alter-ort"
+    _git(w.klon, "worktree", "add", "-q", "-b", zweiter, str(weg), "origin/main")
+    _git(weg, "commit", "--allow-empty", "-m", "alter Stand")
+    kopf = _git(weg, "rev-parse", "HEAD")
+    shutil.rmtree(weg)  # eigener tmp_path-Worktree; Registrierung absichtlich behalten
+    rest = {"id": f"repo-code::{weg}", "path": str(weg), "branch": "refs/heads/" + zweiter, "repoId": "repo-code",
+            "hostId": "local", "isMainWorktree": False, "childWorktreeIds": [], "parentWorktreeId": None}
+    offen, original = [rest], w.orca
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3] == "id:" + rest["id"]:
+            offen.clear()
+            return {}
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["worktrees"] += [dict(e) for e in offen]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+    assert not offen, out
+    assert weg.name not in _git(w.klon, "worktree", "list", "--porcelain"), out
+    assert not _git(w.klon, "branch", "--list", zweiter), out
+    assert _git(w.code_remote, "rev-parse", zweiter) == kopf
+
+
+@pytest.mark.parametrize("gelandet", [False, True])
+def test_projekt_zweig_auf_origin_verschwunden_bleibt_lokal(bauen, capsys, gelandet):
+    """Fehler: der einzige benannte Stand des Projekts wird geloescht.
+
+    Naechster: test_neuer_commit_nach_sicherung_haelt_an; neu: origin-Zweig nach der Sicherung weg.
+    Gelandet: dann zaehlt origin/main, der fehlende Zweig haelt nicht an.
+    """
+    w = bauen(True)
+    if gelandet:
+        _git(w.projekt_haupt, "push", "origin", f"{w.projekt_kopf}:refs/heads/main")
+    w.nach_close = lambda welt: _git(w.projekt_remote, "update-ref", "-d", "refs/heads/" + ZWEIG, check=False)
+    rc, out = lauf(w, capsys)
+    if gelandet:
+        assert rc == 0 and not w.projekt_dir.exists(), out
+        return
+    assert rc == 1 and "Remote-Sicherung fehlt" in out, out
+    assert w.projekt_dir.is_dir() and w.projekt_entry, out
+    assert _git(w.projekt_haupt, "rev-parse", ZWEIG) == w.projekt_kopf, out
+
+
+@pytest.mark.parametrize("rechner", ["fuehrt", "nicht-erreichbar"])
+def test_code_ordner_auf_anderem_rechner_bricht_ab(bauen, capsys, monkeypatch, rechner):
+    """Fehler: Ticket gilt als gesichert, obwohl der Code anderswo ungesichert liegt.
+
+    Naechster: test_code_ordner_fehlt_papier_steht; neu: Ordner auf einem gekoppelten Rechner.
+    """
+    w = bauen()
+    _git(w.klon, "worktree", "remove", str(w.code))
+    _git(w.klon, "branch", "-D", ZWEIG)
+    w.code_entry = False
+    original = w.orca
+
+    def orca(*a):
+        if a[:2] == ("worktree", "list") and "--environment" in a:
+            if rechner == "nicht-erreichbar":
+                raise ot.OrcaAusfall("Rechner antwortet nicht (Test)")
+            return {"worktrees": [{"id": "repo-code::fern", "path": "fern/" + NR, "branch": "refs/heads/" + ZWEIG,
+                                   "repoId": "repo-code", "hostId": "local"}], "truncated": False,
+                    "hostScope": {"hostIds": ["local"], "omittedHostIds": []}}
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["hostScope"]["omittedHostIds"] = ["fremd-a"]
+            daten["hostScope"]["omittedHostSelectors"] = [{"hostId": "fremd-a",
+                                                           "selector": "--environment zielrechner"}]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    if rechner == "nicht-erreichbar":
+        assert rc == 0 and w.state == "CLOSED" and not w.target.exists(), out
+        assert "Hinweis:" in out and "fremd-a" in out, out
+        return
+    assert rc == 1 and "zielrechner" in out and "--rechner" in out, out
+    assert w.state == "OPEN" and w.target.is_dir() and w.entry and not w.effects, out
+    assert all(v is None for v in w.auf_github().values())
+
+
+@pytest.mark.parametrize("art", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("wann", ["vor-der-ersten-wirkung", "nach-der-ersten-wirkung"])
+def test_abbruch_per_tastatur_oeffnet_wieder(bauen, capsys, monkeypatch, art, wann):
+    """Fehler: Strg+C laesst das Ticket zu, obwohl nichts geraeumt ist.
+
+    Naechster: test_fehler_beim_wiederoeffnen_verdeckt_die_ursache_nicht; neu: kein `Exception`-Abbruch.
+    """
+    w = bauen()
+
+    def abbrechen(*_):
+        raise art()
+
+    if wann == "vor-der-ersten-wirkung":
+        w.nach_close = abbrechen
+    else:
+        original = w.orca
+
+        def orca(*a):
+            if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.code)):
+                abbrechen()
+            return original(*a)
+
+        monkeypatch.setattr(w, "orca", orca)
+    try:
+        rc, out = lauf(w, capsys)
+    except KeyboardInterrupt:
+        pytest.fail("Abbruch entkommt ohne Ruecknahme und Meldung")
+    assert rc == 1 and art.__name__ in out, out
+    assert w.code.is_dir(), out
+    if wann == "vor-der-ersten-wirkung":
+        assert w.state == "OPEN" and "in diesem Lauf geschlossen und wieder geoeffnet" in out, out
+        assert w.target.is_dir() and not w.rm_pfade(), out
+    else:
+        assert w.state == "CLOSED" and not w.target.exists(), out
+        assert "bereits geraeumt: papier" in out and "derselbe Befehl setzt fort" in out, out
+
+
+def test_projekt_ordner_geloescht_aber_registriert(bauen, capsys):
+    """Fehler: Verwerfen bricht dauerhaft am eigenen, fehlenden Projekt-Pfad ab.
+
+    Naechster: test_code_ordner_fehlt_papier_steht; neu: Projekt-Seite ohne Ordner mit Git-Registrierung.
+    """
+    w = bauen(True)
+    shutil.rmtree(w.projekt_dir)  # eigener tmp_path-Worktree; Registrierung absichtlich behalten
+    w.projekt_entry = False
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+    liste = _git(w.projekt_haupt, "worktree", "list", "--porcelain")
+    assert liste.count("worktree ") == 1, liste  # nur noch die Grundkopie
+
+
+@pytest.mark.parametrize("weg", ["registrierung-fehlt", "ohne-ordner"])
+def test_ordnerlos_erlaubt_kommt_im_kern_an(bauen, monkeypatch, weg):
+    """Fehler: der Schalter aus dem Fern-Aufruf geht auf dem Weg zum Kern verloren.
+
+    Naechster: test_verworfen_rechner_reicht_durch; neu: der Wert selbst an beiden Zwischenstellen.
+    """
+    w = bauen()
+    werte = []
+    monkeypatch.setattr(ot, "verwerfen_ks_bau",
+                        lambda *a, **kw: werte.append(kw.get("ordnerlos_erlaubt", False)) or "Kern")
+    if weg == "registrierung-fehlt":
+        ot.verwerfen(w, ot.Ziel(w.target.parent / "fehlt", ZWEIG), "ja", {}, ordnerlos_erlaubt=True)
+    else:
+        aufrufe, original = [], ot._ordnerlos_weg
+
+        def erst_unlesbar(naht, nr):
+            aufrufe.append(nr)
+            if len(aufrufe) == 1:
+                raise ot.Abbruch("voruebergehend unlesbar")
+            return original(naht, nr)
+
+        for _, haupt, pfad, _, _ in w.seiten().values():
+            _git(haupt, "worktree", "remove", str(pfad))
+        monkeypatch.setattr(ot, "_skript_weg", lambda naht: "alt")
+        monkeypatch.setattr(ot, "_ordnerlos_weg", erst_unlesbar)
+        ot.ohne_ordner_beenden(w, NR, "ja", False, verworfen=True, ordnerlos_erlaubt=True)
+    assert werte == [True]

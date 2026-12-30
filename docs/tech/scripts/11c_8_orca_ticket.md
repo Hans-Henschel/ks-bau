@@ -305,11 +305,13 @@ Steht der Code-Ordner an beiden Orten, endet der Lauf vor jeder Wirkung (`zweite
 Gesichert und vermerkt werden auch ungelandete origin-Ticket-Zweige neben lokalen Zweigen.
 Ein nicht lesbarer Pfad gilt nie als „geräumt“ und nach dem Schließen nicht als Räum-Wirkung.
 
-Das eigene Praxis-Tor prüft nur gelandete Seiten: Papier braucht eine grüne Papier-Marke
-nach Landung und Papier-Merges; Code eine grüne Code-Marke nach Landung und mit enthaltenem
-Code-Merge (bei lesbar leerer Antrags-Liste ohne Merge-Beleg). Eine Projekt-Landungszeile
-verlangt eine neuere grüne Marke beliebiger Art. Offene Seiten werden gesichert und
-sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
+Das eigene Praxis-Tor prüft gelandete Seiten; auf den übrigen meldet es nur eine
+vorhandene rote oder nicht prüfbare Marke. Marken-Mängel (fehlt, rot, nicht
+prüfbar, älter als die Landung oder ein Merge, Code-Merge nicht in der Marke, keine Marke
+zur Projekt-Landung) melden seit #5826 nur noch: als `Hinweis:` vor dem ersten Push und im
+Schließ-Kommentar, nicht in der Ergebniszeile. Hart bleiben unlesbare Quellen, die
+Abnahme-Sperre und ein Code-Merge, der nicht auf `origin/main` liegt. Offene Seiten werden
+gesichert und sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
 `<projekt>:`; ohne Code-Sicherung steht `ks-bau:kein-zweig`. Dieser Beleg hält den Weg
 auch bei vollständig geräumtem Ticket erkennbar. Jede Wiederholung prüft die Stände
 aller Vermerke gegen origin; neue Stände erhalten vor dem Räumen einen weiteren Vermerk.
@@ -319,7 +321,21 @@ Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft. Vor der ersten 
 wird ein nur in diesem Lauf geschlossenes Ticket bei Fehler wieder geöffnet; danach
 bleibt es zu und derselbe Befehl setzt fort. Projekt-Reste ohne Git und Orca-Kinder ohne
 Ordner sperren. Ein Projekt-Ordner ohne Code-Ordner verlangt den Handgriff `auf <nr>`,
-danach Wiederholung. Ausschließlich ein registrierter, physisch fehlender Pfad darf mit
+danach Wiederholung.
+
+- Orca-Reste (Eintrag ohne Ordner) räumt jede Seite, auch neben ihrem vorhandenen Ordner,
+  samt Git-Registrierung. Steht am Rest-Pfad inzwischen ein Ordner, bricht der Lauf ab.
+- Ein von Hand gelöschter, in Git noch geführter Projekt-Ordner wird am erwarteten Pfad erkannt.
+- Vor dem Räumen des Projekts wird der gesicherte Zweig frisch auf origin belegt (schon
+  gelandet: `origin/main`); sonst bleiben Ordner und lokaler Zweig.
+- Fehlt hier der Papier- oder Code-Ordner, steht aber ein anderer, und führt ein anderer
+  Rechner einen Ordner des Tickets, bricht der Lauf vor jeder Wirkung ab und nennt
+  `--rechner`. Ein nicht einsehbarer Rechner ist ein Hinweis. Nicht geprüft bei Fortsetzung
+  und nach der Fernsicht des Aufrufers (`ordnerlos_erlaubt`).
+- Strg+C oder `SystemExit` nach dem Schließen wird wie jeder Abbruch behandelt: ohne
+  Räum-Wirkung Wiederöffnen, sonst Meldung mit Zwischenstand.
+
+ Ausschließlich ein registrierter, physisch fehlender Pfad darf mit
 `git worktree remove --force` ausgetragen werden; kein `prune` oder Orca-Zweig-Loeschschalter.
 Orte kommen aus der Naht, nicht aus selbst zusammengesetzten Pfaden. Kosten: je Seite
 rund acht Netz-Aufrufe laut Bauplan V1; echte Dauer ungemessen, keine neue Zeitgrenze.
