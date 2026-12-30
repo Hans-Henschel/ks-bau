@@ -1754,7 +1754,7 @@ STICHPROBE_K = 5
 EMPFANG_LIMIT = 1000
 EMPFANG_SEKUNDEN = 8
 KOMMENTAR_URL = "https://github.com/Hans-Henschel/kalter-stern/issues/{ticket}#issuecomment-{kommentar_id}"
-ZAEHL_ERGEBNISSE = ("gesendet", "eigen", "gefiltert", "keine_sitzung", "unzugestellt", "fehler")
+ZAEHL_ERGEBNISSE = ("gesendet", "eigen", "gefiltert", "keine_sitzung", "unzugestellt", "fehler", "abgelegt")
 ZUSTELLFEHLER = ("fehler", "unzugestellt")
 
 
