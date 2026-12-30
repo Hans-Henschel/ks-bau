@@ -118,9 +118,10 @@ def test_beispiel_1_befund_pfad_mit_marker_ist_rot_und_pytest_wird_nicht_gerufen
     _marker_akte(tmp_path, monkeypatch, marker=True)
     gerufen = []
     code = schutz.lauf([f"{_REL_BEFUNDE}/graph/x.md"], pytest_fn=lambda d: gerufen.append(d) or 0)
-    assert code == 2
-    assert "befunde_schutz=rot" in capsys.readouterr().out
-    assert gerufen == []
+    # W13-C2 E3, Hans d: Formfund meldet; Tests laufen danach weiter.
+    assert code == 4
+    assert "befunde_schutz=formfund" in capsys.readouterr().out
+    assert gerufen == [schutz.TESTDATEIEN]
 
 
 def test_beispiel_1_befund_pfad_sauber_ruft_pytest_mit_testdateien(tmp_path, monkeypatch, capsys):

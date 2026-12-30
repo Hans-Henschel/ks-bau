@@ -1684,7 +1684,7 @@ def test_check_26_meldet_gelb_nie_rot(tmp_path):
     lines, jb = _c26_run(root)
     assert hc.CHECKS[26] is hc.check_26 and 26 in hc.DEFAULT_CHECKS
     assert lines[0].startswith(hc.C26_KOPF) and "🟡" in lines[0], lines[0]
-    assert "2 von 3 aktiven Plänen würden beim Anfassen anhalten" in lines[0], lines[0]
+    assert "2 von 3 aktiven Plänen haben Formfunde beim Anfassen" in lines[0], lines[0]
     assert jb and all(b["severity"] == "🟡" and b["check_id"] == 26 for b in jb), jb
     assert {b["datei"] for b in jb} == {_REL_VORHABEN + "/bau-system/1500-t/BAUPLAN_R6.md",
                                          _REL_VORHABEN + "/bau-system/1500-t/BAUPLAN_R4.md"}, jb

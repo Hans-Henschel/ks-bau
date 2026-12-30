@@ -309,7 +309,9 @@ def test_e6_probe_alter_formmangel(verlauf, monkeypatch):
     alt.write_text(papier(), encoding="utf-8")  # Bekannte fehlende Kurzfelder/Legende.
     basis = commit(root, "Alter Plan")
     git(root, "update-ref", "refs/remotes/origin/main", basis)
-    assert dw.docwacht_tor([str(alt)], "abschluss", root=str(root), schreiben=False)[0] == "halt"
+    # W13-C2 E3: Altform meldet denselben Fund, haelt aber nicht an.
+    erg, fundzeilen = dw.docwacht_tor([str(alt)], "abschluss", root=str(root), schreiben=False)
+    assert erg == "weiter" and fundzeilen[-1].startswith(dw.MELDE_PRAEFIX)
     zeilen = alt.read_text(encoding="utf-8").splitlines(keepends=True)
     zeilen.insert(1, "> ⚠ **Ersetzt durch:** [BAUPLAN_Neu.md](BAUPLAN_Neu.md) (Ticket #3190) — dieses Papier ist eine Momentaufnahme und wird nicht mehr nachgezogen.\n")
     alt.write_text("".join(zeilen), encoding="utf-8")
@@ -322,7 +324,8 @@ def test_e6_probe_alter_formmangel(verlauf, monkeypatch):
     # Genau die beiden Konsumenten aus ks-papier und ks-vortest, keine Ersatz-Prüfung.
     assert pc.main(["--gate", "--files", str(alt)]) == 0
     alt.write_text("".join(zeilen) + "Weitere Inhaltsänderung\n", encoding="utf-8")
-    assert dw.docwacht_tor([str(alt)], "abschluss", root=str(root), schreiben=False)[0] == "halt"
+    erg, fundzeilen = dw.docwacht_tor([str(alt)], "abschluss", root=str(root), schreiben=False)
+    assert erg == "weiter" and fundzeilen[-1].startswith(dw.MELDE_PRAEFIX)
     assert pc.main(["--gate", "--files", str(alt)]) == 2
 
 

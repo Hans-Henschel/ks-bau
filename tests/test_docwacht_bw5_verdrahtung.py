@@ -38,7 +38,8 @@ pytestmark = pytest.mark.schwer(
 )
 
 PAPIER_ORDNER = _REL_VORHABEN + "/bau-system/1500-t"
-HALT_PRAEFIX = wd.HALT_PRAEFIX  # "[DOCWACHT] HALT"
+HALT_PRAEFIX = wd.HALT_PRAEFIX  # Graph-Vertrag bleibt
+MELDE_PRAEFIX = wd.MELDE_PRAEFIX
 
 # Plan mit Form-Fehler (R4: Vision vor Hans-Übersicht) + Ziel-Karte-Tabelle
 # mit Versuchsobjekt-Zeile (Treue braucht sie).
@@ -111,15 +112,18 @@ def test_kontra_run_haelt_vor_prompt(tmp_path, monkeypatch):
 
     def fake_run(*a, **k):
         gesehen.append(a)
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"findings": [
+            {"run_status": "ok", "raw_output": "## KONTRA-BEFUND\nBauteil A -> streichen - Beleg: scripts/a.py:10"}]}), stderr="")
     monkeypatch.setattr(kontra.subprocess, "run", fake_run)
     buf, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
         rc = kontra.run(_run_args(plan))
-    assert rc == 1, (rc, err.getvalue())
-    assert gesehen == [], "Prüfer-Lauf darf bei Halt nicht starten"
+    # W13-C2 E3: der Formfund meldet; der eigentliche Pruefer laeuft weiter.
+    assert rc == 0, (rc, err.getvalue())
+    assert gesehen, "Pruefer muss trotz Formfund starten"
     zeilen = [z for z in err.getvalue().splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert not any("HALT" in z for z in zeilen), zeilen
     assert any("R4" in z for z in zeilen), zeilen
 
 
@@ -166,11 +170,10 @@ def test_kontra_notausgang_laeuft_weiter(tmp_path, monkeypatch):
                                   set_id="ticket-42", welle_id="W-BW5"))
     assert rc == 0, (rc, err.getvalue())
     assert gesehen, "Prüfer-Lauf läuft mit Notausgang wie heute weiter"
-    assert any("NOTAUSGANG (plan_pruefung)" in z
-               for z in err.getvalue().splitlines())
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    assert "DOCWACHT-NOTAUSGANG" in aufzeichnung[0]["text"]
+    # W13-C2 E3: auch mit Notausgang alle Funde, nie eine Notiz.
+    assert MELDE_PRAEFIX in err.getvalue() and "R4" in err.getvalue()
+    assert "NOTAUSGANG" not in err.getvalue()
+    assert aufzeichnung == []
 
 
 # ---------------------------------------------------------------------------
@@ -205,11 +208,13 @@ def _treue_lauf(monkeypatch, tmp_path, plan_pfad, notausgang=None):
 def test_kontra_treue_haelt_vor_lauf(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     rc, gesehen, err, out = _treue_lauf(monkeypatch, tmp_path, plan)
-    # Exit-Vertrag §6: `1` („Abbruch vor dem Lauf"); kein Grundlagen-Schreiben.
-    assert rc == 1, (rc, err)
-    assert gesehen == [], "Prüfer-Lauf darf bei Halt nicht starten"
+    # W13-C2 E3: Treue laeuft nach dem sichtbaren Formfund.
+    assert rc == 0, (rc, err)
+    assert gesehen, "Pruefer muss trotz Formfund starten"
     zeilen = [z for z in err.splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert any(" R4 " in z for z in zeilen), zeilen
+    assert not any("HALT" in z for z in zeilen), zeilen
 
 
 def test_kontra_treue_notausgang_notiz(tmp_path, monkeypatch):
@@ -218,9 +223,9 @@ def test_kontra_treue_notausgang_notiz(tmp_path, monkeypatch):
     rc, gesehen, err, _out = _treue_lauf(monkeypatch, tmp_path, plan,
                                          notausgang="bewusst: Treue-Probe")
     assert rc == 0 and gesehen
-    assert any("NOTAUSGANG (plan_pruefung)" in z for z in err.splitlines())
-    assert "DOCWACHT-NOTAUSGANG" in (aufzeichnung[0]["text"]
-                                     if aufzeichnung else "")
+    assert MELDE_PRAEFIX in err and "R4" in err
+    assert "NOTAUSGANG" not in err
+    assert aufzeichnung == []
 
 
 # ---------------------------------------------------------------------------
@@ -246,9 +251,12 @@ def test_gegencheck_plan_haelt_vor_pruefer_wahl(tmp_path, monkeypatch, capsys):
     rc = gc.cmd_check(_gc_args(plan))
     out, err = capsys.readouterr()
     assert rc == gc.EX_RUN_ERROR, (rc, out, err)
-    assert marcator["pruefkarte"] is False, "Halt liegt vor der Prüfer-Wahl"
+    # W13-C2 E3: Formfund sperrt die Pruefer-Wahl nicht mehr.
+    assert marcator["pruefkarte"] is True
+    assert "Modellkarte nicht lesbar" in err
     zeilen = [z for z in err.splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert any(" R4 " in z for z in zeilen), zeilen
 
 
 def test_gegencheck_audit_ungeprueft(tmp_path, monkeypatch, capsys):
@@ -337,9 +345,11 @@ def test_brief_preflight_punkt20_blockt(lock_tmp):
     tmp_path, datei_rel = lock_tmp
     _eintrag_merken(tmp_path, _golden_entry(tmp_path, claimed_files=[datei_rel]))
     rc, reihe20, _az = _p20("x\n", _read_entry(tmp_path))
-    assert reihe20[1] == bp._SC_BLOCK, reihe20
-    assert HALT_PRAEFIX in reihe20[3]
-    assert rc == 2  # Block = Exit 2 wie irgendein Block (§6)
+    # W13-C2 E3: bedingt mit allen Fund-Zeilen, kein Block.
+    assert reihe20[1] == bp._SC_BEDINGT, reihe20
+    assert MELDE_PRAEFIX in reihe20[3] and " R4 " in reihe20[3]
+    assert HALT_PRAEFIX not in reihe20[3]
+    assert rc == 0
 
 
 def test_brief_preflight_punkt20_notausgang_bedingt(lock_tmp, monkeypatch):
@@ -349,8 +359,9 @@ def test_brief_preflight_punkt20_notausgang_bedingt(lock_tmp, monkeypatch):
         "x\n", _read_entry(tmp_path), notausgang="bewusst: P20",
         monkeypatch=monkeypatch)
     assert reihe20[1] == bp._SC_BEDINGT, reihe20
-    assert "Notausgang: bewusst: P20" in reihe20[3] and "Notiz" in reihe20[3]
-    assert len(aufzeichnung) == 1
+    assert MELDE_PRAEFIX in reihe20[3] and " R4 " in reihe20[3]
+    assert "NOTAUSGANG" not in reihe20[3] and "Notiz" not in reihe20[3]
+    assert aufzeichnung == []
 
 
 def test_brief_preflight_punkt20_kernfehler_bedingt(lock_tmp, monkeypatch):
@@ -400,7 +411,7 @@ def test_uebersicht_halt_regeln_nur_freigegebene(tmp_path):
     assert r5["voll_geprueft"] == ["R5"]
     assert all(b["regel"] == "R5" for bs in r5["haltende_plaene"].values() for b in bs)
     assert wd.uebersicht_zeile(ue).startswith(
-        "2 von 3 aktiven Plänen würden beim Anfassen anhalten")
+        "2 von 3 aktiven Plänen haben Formfunde beim Anfassen")
 
 
 def test_uebersicht_unlesbarer_plan_bricht_nicht_ab(tmp_path, monkeypatch):

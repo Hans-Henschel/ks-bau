@@ -1094,7 +1094,7 @@ def _docwacht_tor_sicher(*args, **kwargs):
 
 def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
                   welle_id: str, set_id: str, notausgang: str | None) -> tuple[str, str]:
-    """Punkt 20 — Bauplan-Wächter (Form-Halt) vor dem Bau-Auftrag (BW5-3).
+    """Punkt 20 — Bauplan-Wächter: Formfunde melden vor dem Bau-Auftrag.
     Rueckgabe (marker, text). Die Plan-Menge des Claims gilt je Papier als
     angefasst (E3); wie #19 im Lese-Lauf: kein Claim-Eintrag → bedingt."""
     if entry is None:
@@ -1108,13 +1108,9 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
             welle_id=welle_id, main_root=main_root, root=repo_root)
     except ValueError as exc:
         return _SC_BLOCK, f"Aufruf-Fehler: {exc}"
-    if ergebnis == "halt":
-        return _SC_BLOCK, " | ".join(zeilen)
-    if ergebnis == "notausgang":
-        grund = (notausgang or "").strip()
-        return _SC_BEDINGT, f"Notausgang: {grund} · Notiz auf dem Board"
-    if ergebnis == "notiz_fehlt":
-        return _SC_IO, "Notausgang-Notiz nicht geschrieben — Halt bleibt (override nie still)"
+    from docwacht_bauplan_waechter import MELDE_PRAEFIX
+    if zeilen and zeilen[-1].startswith(MELDE_PRAEFIX):
+        return _SC_BEDINGT, " | ".join(zeilen)
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")

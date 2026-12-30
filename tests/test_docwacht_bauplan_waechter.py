@@ -773,7 +773,8 @@ def test_weitergabe_pruefen_paar_beide_richtungen(tmp_path):
     # Angefasster Hauptplan (übergeben) → R7 am Hauptplan hält:
     haelt, zeilen = w.weitergabe_pruefen([str(h_path), str(wl_path)], "plan_pruefung", root=root)
     assert haelt is True
-    assert w.HALT_PRAEFIX in zeilen[-1] and "R7" in zeilen[-1]
+    # W13-C2 E3: gleiche Formregel und alle Fund-Zeilen, aber kein Halt-Praefix.
+    assert w.MELDE_PRAEFIX in zeilen[-1] and "R7" in zeilen[-1]
     assert any(" R7 " in z for z in zeilen)
     # Angefasster Wellenplan allein → R7 am nicht übergebenen Hauptplan meldet nur:
     haelt2, zeilen2 = w.weitergabe_pruefen([str(wl_path)], "plan_pruefung", root=root)
@@ -793,8 +794,10 @@ HALT_TEXT = ("# BAUPLAN — Probe\n\n## Vision-Anker\n\nText\n\n"
 def test_docwacht_tor_halt_ohne_notausgang(tmp_path):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Tor.md", HALT_TEXT)
     ergebnis, zeilen = w.docwacht_tor([str(datei)], "plan_pruefung")
-    assert ergebnis == "halt"
-    assert zeilen[-1].startswith(w.HALT_PRAEFIX) and "--docwacht-notausgang" in zeilen[-1]
+    # W13-C2 E3, Hans a: Formfund meldet ohne Halt oder Notausgang-Hinweis.
+    assert ergebnis == "weiter"
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "hält nicht an" in zeilen[-1]
+    assert "HALT" not in zeilen[-1] and "notausgang" not in zeilen[-1]
     assert any(" R4 " in z for z in zeilen)
     ergebnis_anzeige, _z = w.docwacht_tor([str(datei)], "anlegen")
     assert ergebnis_anzeige == "weiter", "Anlege-Moment hält nie"
@@ -829,24 +832,23 @@ def test_docwacht_tor_notausgang_schreibt_notiz(tmp_path, monkeypatch):
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="bewusst: Notausgang-Probe",
         set_id="ticket-42", welle_id="W-BW5", main_root=str(tmp_path))
-    assert ergebnis == "notausgang", zeilen
-    assert any("NOTAUSGANG (abschluss)" in z for z in zeilen)
-    assert any("am Ticket" in z for z in zeilen)
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    text = aufzeichnung[0]["text"]
-    assert "DOCWACHT-NOTAUSGANG" in text
-    assert str(datei) in text, text
+    # W13-C2 E3: nichts haelt an, daher keine Nachricht nach aussen.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+    assert any(" R4 " in z and str(datei) in z for z in zeilen)
+    assert "NOTAUSGANG" not in "\n".join(zeilen)
+    assert aufzeichnung == []
 
 
 def test_docwacht_tor_notausgang_ohne_ticket_kennung_haelt(tmp_path, monkeypatch):
-    """W-ABBAU-3 E7: ohne `ticket-<nr>` keine Notiz, der Halt bleibt."""
+    """W13-C2 E3: auch ohne Ticket-Kennung keine Notiz und kein Halt."""
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA5.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch)
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="Grund", set_id="kein-ticket",
         main_root=str(tmp_path))
-    assert ergebnis == "notiz_fehlt", zeilen
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R4" in zeilen[-1]
     assert aufzeichnung == []
 
 
@@ -864,14 +866,15 @@ def test_docwacht_tor_notausgang_ohne_set_id(tmp_path):
 
 def test_docwacht_tor_notausgang_notiz_fehlt_haelt(tmp_path, monkeypatch):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA4.md", HALT_TEXT)
-    _fake_notiz(monkeypatch, ok=False)
+    aufzeichnung = _fake_notiz(monkeypatch, ok=False)
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="Grund", set_id="ticket-42",
         main_root=str(tmp_path))
-    assert ergebnis == "notiz_fehlt"
-    assert zeilen[-1].startswith(w.HALT_PRAEFIX) or any(
-        x.startswith(w.HALT_PRAEFIX) for x in zeilen)
-    assert any("Notausgang-Notiz nicht geschrieben" in z for z in zeilen)
+    # W13-C2 E3: selbst ein scheiternder Notiz-Schreiber wird nicht aufgerufen.
+    assert ergebnis == "weiter"
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R4" in zeilen[-1]
+    assert any(" R4 " in z for z in zeilen)
+    assert aufzeichnung == []
 
 
 def test_docwacht_tor_kernfehler_nicht_geprueft(tmp_path, monkeypatch):

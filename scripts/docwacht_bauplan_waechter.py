@@ -685,6 +685,7 @@ def freigabe_kennung(b):
 # Die eine Schlusszeilen-Fassung an den Halt-Stellen (BW5-1). Der Bau-Graphen
 # (BW5-8) wertet Zeilen mit diesem Präfix als Wächter-Halt, nicht als Ausfall.
 HALT_PRAEFIX = "[DOCWACHT] HALT"
+MELDE_PRAEFIX = "[DOCWACHT] FORMFUND"
 HALT_MOMENTE = ("plan_pruefung", "bau_auftrag", "abschluss")
 MOMENTE = ("anlegen", "anmelden") + HALT_MOMENTE
 PLAN_STATUS = ("neu", "angefasst", "ruhend")
@@ -715,12 +716,10 @@ def entscheide_weitergabe(befunde, plan_status, moment, freigegebene_form_regeln
 
 
 def _tor_zeilen(kern, moment):
-    """Schlusszeile in GENAU einer Fassung: HALT oder 'kein Halt' (BW5-1)."""
+    """Alle Fund-Zeilen mit einer Schlusszeile; Formfunde halten nicht an."""
     if kern["haelt_an"]:
-        halt_zeile = ("[DOCWACHT] HALT (%s): %s — Plan reparieren lassen, dann "
-                      "erneut; kein Werkzeug-Ausfall. Begründete Ausnahme: "
-                      "--docwacht-notausgang '<Grund>'"
-                      % (moment, "; ".join(kern["gruende"])))
+        halt_zeile = ("%s (%s): %s — hält nicht an"
+                      % (MELDE_PRAEFIX, moment, "; ".join(kern["gruende"])))
         return formatiere_befunde(kern["befunde"], schlusszeile=halt_zeile)
     keine_halt_zeile = ("%s %d Befund(e) — kein Halt (keine freigegebene Regel "
                         "an einem angefassten Papier)"
@@ -880,7 +879,7 @@ def _weitergabe_kern(pfade, moment, freigabe, root=None):
 
 def weitergabe_pruefen(pfade, moment, root=None):
     """(haelt_an, zeilen) — BW5-1-Vertrag; die Zeilen tragen GENAU eine
-    Schlusszeile (HALT oder 'kein Halt') und die volle Befund-Liste."""
+    Schlusszeile (Formfund oder 'kein Halt') und die volle Befund-Liste."""
     kern = _weitergabe_kern(pfade, moment, HALT_FREIGABE, root=root)
     return kern["haelt_an"], _tor_zeilen(kern, moment)
 
@@ -913,15 +912,12 @@ def _notiz_schreiben(main_root, set_id, welle_id, papiere, grund):
 
 def docwacht_tor(pfade, moment, *, notausgang=None, set_id=None, welle_id=None,
                  main_root=None, schreiben=True, root=None):
-    """Die EINE Tor-Hilfe für alle Halt-Stellen (BW5-1, E2/E5/E6).
+    """Gemeinsamer Melder: Formfund ergibt `weiter`, Ausfall `nicht_geprueft`.
 
-    `ergebnis ∈ {"weiter", "halt", "notausgang", "notiz_fehlt", "nicht_geprueft"}`.
-    Der Notausgang braucht einen nicht-leeren Grund und `--set-id` — fehlt eins
-    davon, ist das ein lauter Aufruf-Fehler (ValueError), kein Plan-Halt. Ein
-    Fehler des Wächters selbst (KernFehler/Lese-Fehler) hält NIE: laute Zeile,
-    `nicht_geprueft` (E6). Die Notausgang-Notiz nennt NUR die haltenden
-    Papiere. Misslingt das Notiz-Schreiben, bleibt der Halt (Override nie
-    still; Ausweg: Reparatur oder erneuter Versuch)."""
+    Alle Fund-Zeilen bleiben sichtbar. Der Notausgang bleibt als Argument mit
+    ValueError-Pruefung erhalten, schreibt aber keine Notiz mehr: nichts haelt an.
+    `schreiben`, `main_root` und `welle_id` bleiben fuer die Aufrufer erhalten.
+    """
     if notausgang is not None and not str(notausgang).strip():
         raise ValueError("Notausgang braucht einen Grund: "
                          "--docwacht-notausgang '<Grund>' (leerer Grund ist "
@@ -936,25 +932,7 @@ def docwacht_tor(pfade, moment, *, notausgang=None, set_id=None, welle_id=None,
         return ("nicht_geprueft",
                 ["%s ⚠ Wächter nicht geprüft (%s: %s) — kein Halt"
                  % (ANZEIGE_PRAEFIX, type(exc).__name__, exc)])
-    zeilen = _tor_zeilen(kern, moment)
-    if not kern["haelt_an"]:
-        return "weiter", zeilen
-    if grund is None:
-        return "halt", zeilen
-    if not schreiben:
-        return ("notausgang", zeilen + [
-            "%s ⚠ NOTAUSGANG (%s): %s — WÜRDE übergangen (Dry-Run — keine "
-            "Notiz geschrieben; der echte Lauf schreibt sie fail-closed)."
-            % (ANZEIGE_PRAEFIX, moment, grund)])
-    ok = _notiz_schreiben(main_root, set_id, welle_id, kern["haltende_papiere"], grund)
-    if not ok:
-        return ("notiz_fehlt", zeilen + [
-            "%s 🔴 Notausgang-Notiz nicht geschrieben — Halt bleibt (override "
-            "nie still). Ausweg: Plan reparieren oder erneut versuchen."
-            % ANZEIGE_PRAEFIX])
-    return ("notausgang", zeilen + [
-        "%s ⚠ NOTAUSGANG (%s): %s — Halt übergangen, quittier-pflichtige Notiz "
-        "am Ticket" % (ANZEIGE_PRAEFIX, moment, grund)])
+    return "weiter", _tor_zeilen(kern, moment)
 
 
 # --- BW5-5: Übersicht aller aktiven Pläne (Monitoring, hält nie an) -------------
@@ -969,10 +947,9 @@ _UEBERSICHT_PAAR = ("R7", "R8")
 
 
 def uebersicht_halt_regeln(root=None, plaene=None, freigabe=None):
-    """Je aktivem Plan die Befunde, die beim Anfassen DIESES Plans anhalten
-    würden (BW5-5; eigene R2/R3/R4/R5b/R5c/R9, R7/R8 am Hauptplan). Reine Anzeige: keine
+    """Je aktivem Plan die Formfunde aus der bisherigen Halt-Freigabe (BW5-5; eigene R2/R3/R4/R5b/R5c/R9, R7/R8 am Hauptplan). Reine Anzeige: keine
     Set-Zuteilung, kein Auftrag, kein Halt. Entschieden wird über denselben
-    `entscheide_weitergabe` wie an den Halt-Stellen (Papier gilt als angefasst).
+    `entscheide_weitergabe` (Papier gilt als angefasst); das Tor meldet nur noch.
 
     Wächst `HALT_FREIGABE`, wächst die Übersicht ohne Bau: eine Regel ohne
     schnelle Einzel-Prüfung wird über das volle `pruefe_plan` gerechnet
@@ -1049,7 +1026,7 @@ def uebersicht_halt_regeln(root=None, plaene=None, freigabe=None):
 def uebersicht_zeile(ue):
     """Eine Zusammenfassungszeile der Übersicht (BW5-5/BW5-7, eine Fassung)."""
     regeln = " · ".join("%s %d" % (r, n) for r, n in ue["je_regel"].items())
-    zeile = ("%d von %d aktiven Plänen würden beim Anfassen anhalten (%s; freigegeben: %s)"
+    zeile = ("%d von %d aktiven Plänen haben Formfunde beim Anfassen (%s; freigegeben: %s)"
              % (len(ue["haltende_plaene"]), ue["plaene"], regeln or "—",
                 ", ".join(ue["freigabe"]) or "keine"))
     if ue["fehler"]:

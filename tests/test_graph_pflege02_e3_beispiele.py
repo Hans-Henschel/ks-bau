@@ -174,13 +174,15 @@ def test_beispiel_6_notausgang_wie_vorfeld_notiz_nur_einmal(
             gp._vorfeld_plan_doc_pfade(state), "plan_pruefung",
             notausgang=state["docwacht_notausgang"], set_id=state["set_id"],
             welle_id=state["welle_id"])
-        assert entscheid == "notausgang"
-        notiz.assert_called_once()
+        # W13-C2 E3: Formfund gibt weiter, auch mit Notausgang nie eine Notiz.
+        assert entscheid == "weiter"
+        notiz.assert_not_called()
     assert not out.get("plandoc_block_grund")
     assert gp.route_nach_plandoc({**state, **out}) == "kontra_node"
     assert len(calls) == 1
     text = capsys.readouterr().err
-    assert "NOTAUSGANG" in text
+    assert wd.MELDE_PRAEFIX in text and "R4" in text
+    assert "NOTAUSGANG" not in text and "HALT" not in text
     assert "Form der Plan-Dokumente ok" not in text
 
 

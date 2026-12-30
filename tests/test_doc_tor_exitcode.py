@@ -77,7 +77,8 @@ def test_kaputte_listendatei_endet_mit_1(tmp_path):
     """Zweite Vertragsverletzung: eine unlesbare `--files-from`-Datei ist ein
     Aufruf-Fehler, kein Doc-Verstoß — es wurde nichts geprüft."""
     fehlt = tmp_path / "gibtsnicht.txt"
-    assert _lauf("--gate", "--files-from", str(fehlt)).returncode == 1
+    # W13-C2 E4: Listen-Ausfall ist 3, Argparse-Aufruffehler bleiben 1.
+    assert _lauf("--gate", "--files-from", str(fehlt)).returncode == 3
 
 
 # ---------------------------------------------------------------------------
@@ -121,14 +122,14 @@ def test_sauberer_lauf_bleibt_0(monkeypatch):
 
 
 def test_null_doc_alarm_bleibt_1(monkeypatch):
-    """Der 0-Doc-Alarm war schon vor diesem Ticket auf 1 — er darf nicht mitwandern."""
+    """W13-C2 E4: blinde Pruefung ist Ausfall 3, nie Doc-Fund 2."""
     monkeypatch.setattr(papier_check, "run",
                         lambda files=None: ([], [], [], []))
     monkeypatch.setattr(papier_check, "check_f6", lambda **k: ("ok", "", []))
     monkeypatch.setattr(papier_check, "render_text", lambda *a, **k: "")
     monkeypatch.setattr(papier_check, "_null_doc_diagnose",
                         lambda files, docs: "0 Docs im Scope")
-    assert papier_check.main(["--gate"]) == 1
+    assert papier_check.main(["--gate"]) == 3
 
 
 # ---------------------------------------------------------------------------
