@@ -18,6 +18,12 @@ V5: seriell laut Brief, keine parallele Lastprobe in diesem Helfer-Lauf.
 # adapter_puls, model_registry, kontingent_stand, befunde; weitere: leer.
 # Vor RED: echte Leer-Meldung behaelt weichen Grund oder alte Bremszeit;
 # uebergebener Konto-Ausschluss nennt eine Bremse im Folgeauftrag leer.
+# Runde 8 (muss): Schreibstellen scripts/go_nachpruefung.py, scripts/build.py,
+# scripts/gegencheck.py, diese Datei und tests/test_kontingent_wahl.py.
+# Read-only: pruefer_rotation, eskalation, kontingent_stand, befunde,
+# langstack_ernte_urteil (Fall-Schema); weitere Abhaengigkeiten: leer.
+# Vor RED: Nachpruefung nennt Bremse leer und verhindert Versuch 2;
+# erste Bau-Akte, Wechsel-Meldung und Historie nennen Kontingent statt Bremse.
 from pathlib import Path
 from datetime import datetime
 from types import SimpleNamespace
@@ -164,6 +170,88 @@ def test_uebergebener_ausschluss_nach_bremse_heisst_nicht_leer(
             assert "leerem konto" not in text and "leeren konto" not in text
         else:
             assert "leerem konto" in text or "leeren konto" in text
+
+
+@pytest.mark.parametrize("freies_konto", [False, True])
+def test_nachpruefung_behandelt_bremse_nicht_als_leeres_konto(
+        welt, monkeypatch, capsys, freies_konto):
+    import go_nachpruefung as gn
+    # Fall-Schema: langstack_ernte_urteil.beispiel_bauen; echte Fall-Schleife,
+    # Wahl und Merker, nur Stand-/Profil-/CLI-/Vermerk-Grenzen lokal ersetzt.
+    fall = {"input": {"prompt": "Auftrag", "papier": []},
+            "expected": {"verdict": "GO", "begruendung": "BELEG: a.py:1",
+                         "begruendung_gekuerzt": False},
+            "metadata": {"pruefung_id": "test-6187", "pruef_platz": "1",
+                         "pruef_versuch": "0", "model": C[1],
+                         "commit": "test-stand", "stand": "sauber"}}
+    aufrufe, werte = [], []
+    paare = [A, A2, B] if freies_konto else [A, A2]
+
+    def kandidaten(*a, **kw):
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+                            for c, m in paare], gesperrt=pr.lies_sperren())
+
+    def basis(_id):
+        p = welt / ("versuch-%d" % len(aufrufe))
+        p.mkdir()
+        return p
+
+    def adapter(cli, model, *a, **kw):
+        aufrufe.append((cli, model))
+        if len(aufrufe) == 1:
+            return finding(run_status="error")
+        return dict(cli=cli, model=model, adapter_exit=0, returncode=0,
+            run_status="ok", raw_output="BELEG: a.py:1\nNACHPRUEFUNG: stimmte",
+            lese_nachweis=dict(zustand="belegt_ohne_fremd", fremd_gelesen=[],
+                               fremd_versucht=[]))
+
+    monkeypatch.setattr(gn.eskalation, "kandidaten", kandidaten)
+    monkeypatch.setattr(gn.gc, "_blind_basis_anlegen", basis)
+    monkeypatch.setattr(gn.gc, "_stand_exportieren", lambda commit, p: p)
+    monkeypatch.setattr(gn.gc, "_papier_rolle_anlegen", lambda *a, **kw: None)
+    monkeypatch.setattr(gn.gc, "run_adapter", adapter)
+    monkeypatch.setattr(gn.lb, "go_vermerk", lambda *a, **kw: werte.append(a) or "vermerkt")
+    konten = gn.KontoMerker()
+    assert gn.fall_pruefen(fall, gn.gc._ProzessRegister(), konten=konten,
+                           repos=lambda commit: None)
+    assert aufrufe == [A, B if freies_konto else A2]
+    assert len(werte) == 1
+    assert konten.konten() == frozenset()
+    assert pr.lies_sperren()["commandcode"]["grund"] == pr.GRUND_BREMSE
+    text = capsys.readouterr().out
+    assert "gebremst" in text.lower()
+    assert "KONTO LEER" not in text
+    assert "Leerlauf auf leerem Konto" not in text
+
+
+@pytest.mark.parametrize("adapter_exit", [0, 1])
+def test_erste_bau_akte_nennt_bremse_als_ursache(welt, monkeypatch, capsys, adapter_exit):
+    import befunde
+    akten, kontext = [], {}
+    res = finding(adapter_exit=adapter_exit)
+    monkeypatch.setattr(build, "run_adapter", lambda *a, **kw: res)
+    monkeypatch.setattr(build, "_git_stand", lambda *a: None)
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    args = SimpleNamespace(cli=A[0], model=A[1], timeout=5, effort=None)
+    assert build._cmd_build_inner_lauf(args, "Auftrag", str(welt), None, None,
+                                      None, kontext=kontext) == build.EX_KONTINGENT
+    assert len(akten) == 1
+    for grund in (akten[0]["grund"], kontext["kontingent_grund"]):
+        assert "bremse" in grund.lower() or "gebremst" in grund.lower()
+        assert "Kontingent/Anmeldung" not in grund
+    assert "Kontingent/Anmeldung" not in capsys.readouterr().err
+    meldungen = []
+    _, _, historie = gc._ersatz_kette("claude", [A], [None], [res],
+        [dict(cli=B[0], model=B[1], familie=gc.familie(B[1]), konto="openai")],
+        lambda *a: [dict(cli=B[0], model=B[1], adapter_exit=0, returncode=0,
+                        raw_output="VERDIKT: GO\n", error="")],
+        SimpleNamespace(pruef_art="smoke"), melder=meldungen.append)
+    assert len(historie) == 1
+    wechsel = [m for m in meldungen if "WECHSEL:" in m]
+    assert len(wechsel) == 1
+    for text in (historie[0]["grund"], wechsel[0]):
+        assert "bremse" in text.lower() or "gebremst" in text.lower()
+        assert "Kontingent/Anmeldung" not in text
 
 
 def merke(pfad, *befunde, jetzt=1000):

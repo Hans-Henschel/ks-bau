@@ -2668,13 +2668,16 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         if ja:
             _merke_bau_kontingent(res)
             import gegencheck                                # noqa: PLC0415
+            gebremst = gegencheck.ist_gleichzeitig_bremse(res)
+            ende = "Bremse-Ende" if gebremst else "Kontingent-Ende"
             konto_text = ("das Konto ist gleichzeitig gebremst"
-                          if gegencheck.ist_gleichzeitig_bremse(res) else "das Konto ist leer")
+                          if gebremst else "das Konto ist leer")
             sys.stderr.write(
-                "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
+                "%s (Exit %d): %s -> build.py hat nichts "
                 "geschrieben; %s, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto", konto_text))
-            _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
+                % (ende.upper(), EX_KONTINGENT,
+                   kgrund or "Adapter meldet leeres Konto", konto_text))
+            _melde_sicherung(res.get("raw_output"), ende, args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(
                 res, args, set_id,
@@ -2732,13 +2735,16 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
         if ja:
             _merke_bau_kontingent(res)
             import gegencheck                                # noqa: PLC0415
+            gebremst = gegencheck.ist_gleichzeitig_bremse(res)
+            ende = "Bremse-Ende" if gebremst else "Kontingent-Ende"
             konto_text = ("das Konto ist gleichzeitig gebremst"
-                          if gegencheck.ist_gleichzeitig_bremse(res) else "das Konto ist leer")
+                          if gebremst else "das Konto ist leer")
             sys.stderr.write(
-                "KONTINGENT-ENDE (Exit %d): %s -> build.py hat nichts "
+                "%s (Exit %d): %s -> build.py hat nichts "
                 "geschrieben; %s, kein Bau-Fehler.\n"
-                % (EX_KONTINGENT, kgrund or "Adapter meldet leeres Konto", konto_text))
-            _melde_sicherung(res.get("raw_output"), "Kontingent-Ende", args)
+                % (ende.upper(), EX_KONTINGENT,
+                   kgrund or "Adapter meldet leeres Konto", konto_text))
+            _melde_sicherung(res.get("raw_output"), ende, args)
             # W-KONT-5 B2: Code-7-Ende additiv zaehlen — Grund woertlich aus kgrund.
             _zaehle_stillen_ausfall(
                 res, args, set_id,

@@ -39,7 +39,8 @@ ANLAUF_STILLE_MAX = 1800
 # anderes freigegebenes Pruefer-Modell, wenn eins zulaessig ist; gibt es keins,
 # laeuft er wie bisher mit demselben Modell weiter (sichtbar mit Grund).
 # Ausnahme, ebenfalls #1846: stand im ersten Versuch ein Kontingent-Signal
-# (Konto-Achse), wird das ganze Konto hart ausgeschlossen und ohne Kandidat auf
+# (Konto-Achse, nicht die kurze Gleichzeitig-Bremse), wird das ganze Konto
+# hart ausgeschlossen und ohne Kandidat auf
 # einem anderen Konto gibt es KEINEN zweiten Versuch (Leerlauf auf leerem Konto).
 # #4497 E1: bei Anbieter-Ausfall ohne Kontingent/Modell-Zugangs-Signal nimmt
 # Versuch 2 ein anderes Konto, bevorzugt andere CLI; ohne Ersatz wie bisher.
@@ -137,6 +138,8 @@ def kontingent_merken(res, merker):
     Konto nutzbar (W-KONT-1). Die dauerhafte Sperre schreibt der vorhandene
     Baustein `gc._merke_kontingent_sperren` (fail-soft, entscheidet selbst, ob
     ein Beleg fuer eine Sperre reicht); der Merker hier gilt nur im Lauf.
+    Eine Gleichzeitig-Bremse geht nur in den gemeinsamen Merker, nicht in
+    die lauflokale Liste leerer Konten: sie bleibt letzter Ausweg.
     """
     ja, achse, grund = gc._ist_ersetzbar(res)
     if not ja or achse != "konto":
@@ -149,6 +152,10 @@ def kontingent_merken(res, merker):
     # Verhalten wie im Bau (build.py): der vorhandene Sperr-Merker entscheidet
     # selbst, ob das Signal fuer eine dauerhafte Sperre belegt genug ist.
     gc._merke_kontingent_sperren([res], melder=melden)
+    if gc.ist_gleichzeitig_bremse(res):
+        melden("KONTO %s gebremst: freie Konten zuerst; anderes Modell dieses "
+               "Kontos bleibt letzter Ausweg" % kto)
+        return None
     if merker.merke(kto, grund):
         melden("KONTO LEER %s: Kontingent-Signal (%s) bei %s/%s; im Lauf hinten "
                "angestellt, im zweiten Versuch ausgeschlossen" %
@@ -187,6 +194,10 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     freigabe = gc.pruef_verhalten(pruef_art)["freigabe"]
     # Zurueckgestellter Kandidat auf einem leeren Konto (weiche Stellung): erst
     # nehmen, wenn kein Kandidat auf einem freien Konto mehr uebrig ist.
+    import pruefer_rotation
+    gebremste_konten = pruefer_rotation.nur_gebremste_konten(
+        pruefer_rotation.lies_sperren())
+    gebremst = None
     zurueck = None
     gleiche_cli = None
     for k in liste:
@@ -225,6 +236,10 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
                 zurueck = k
                 melden("zurueckgestellt %s/%s: Konto %s leer" % (*paar, kto))
             continue
+        if kto in gebremste_konten:
+            if gebremst is None:
+                gebremst = k
+            continue
         if bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht:
             if gleiche_cli is None:
                 gleiche_cli = k
@@ -232,6 +247,11 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         return k
     if gleiche_cli is not None:
         return gleiche_cli
+    if gebremst is not None:
+        melden("Konto %s gebremst; %s/%s wird als letzter Ausweg versucht" %
+               (gc.konto(gebremst["model"], cli=gebremst["cli"]),
+                gebremst["cli"], gebremst["model"]))
+        return gebremst
     if zurueck is not None:
         melden("alle zulaessigen Kandidaten stehen auf leeren Konten; erster wird "
                "trotzdem versucht")

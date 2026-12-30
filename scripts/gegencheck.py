@@ -3722,6 +3722,8 @@ def ist_wechsel_fall(finding):
     text = finding.get("strukturierter_fehler_text") or ""
     art = finding.get("strukturierter_fehler_art") or ""
     if art == "provider" and isinstance(text, str) and muster.search(text):
+        if ist_gleichzeitig_bremse(finding):
+            return True, "Gleichzeitig-Bremse erkannt (Anbieter-Fehler-Text)"
         return True, "Kontingent/Anmeldung erkannt (Anbieter-Fehler-Text)"
     # #3839 B2-fix: agy-Kontingent ohne ein `_MUSTER_LIMIT`-Wort (nur `RESOURCE_
     # EXHAUSTED`/429) — dieselbe Signal-Menge wie die Adapter-Typisierung.
