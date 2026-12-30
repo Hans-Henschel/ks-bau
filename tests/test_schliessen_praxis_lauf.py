@@ -1766,10 +1766,18 @@ def test_ohne_pr_ohne_zweig_marke_nicht_auf_main_verweigert(welt, capsys, rc_mai
     # V7: #5826 E1, Hans 2026-12-29: Marken-Stand auf main ist nur Hinweis.
     rc = run(welt, "--hans-wort", "ja")
     ausgabe = capsys.readouterr()
-    assert rc == 0 and welt.state == "CLOSED" and not welt.target.exists()
-    assert "Hinweis" in ausgabe.out and "praxis_lauf.py" in ausgabe.out
-    assert (grund if rc_main == 1 else "Exit 128") in ausgabe.out
-    assert "Räumen ausgesetzt" not in ausgabe.out and not _ausfall_vermerke(welt)
+    assert rc == 0 and welt.state == "CLOSED"
+    # V7: #5826 E1, Hans 2026-12-29: nur belegbar unbekannte Marken sind
+    # Hinweise. Exit 128 bei vorhandenen Objekten ist ein echter Git-Ausfall.
+    if rc_main == 1:
+        assert not welt.target.exists()
+        assert "Hinweis" in ausgabe.out and "praxis_lauf.py" in ausgabe.out
+        assert grund in ausgabe.out
+        assert "Räumen ausgesetzt" not in ausgabe.out and not _ausfall_vermerke(welt)
+    else:
+        assert welt.target.exists() and welt.branch is False and welt.entry
+        assert "Exit 128" in ausgabe.out and "Räumen ausgesetzt" in ausgabe.out
+        assert len(_ausfall_vermerke(welt)) == 1
     assert ("git", "merge-base", "--is-ancestor", COMMIT, "origin/main") in welt.calls
 
 
@@ -2429,6 +2437,127 @@ def test_e1_nachtrag_hinweis_und_vorschau(welt, monkeypatch, capsys, fall):
     else:
         assert "keine Marke" not in text
         assert all("keine Marke" not in c[-1] for c in welt.effects if c[:3] == ("gh", "issue", "close"))
+
+
+# Pruefrunde 2: notwendigkeit muss. Dateien: orca_ticket.py, 11c_8 und die
+# beauftragten Alt-Testdateien; Abhaengigkeiten: Marken-/Merge-/LEER-Teile ->
+# PraxisLage -> ende/wegwerf/Fern-Ergebnis. Neue Abhaengigkeiten/Grenzen: leer.
+# Vor Verify RED: unlesbare Marke gibt Raeumen frei; entfallenes Tor verschluckt
+# Rot; kaputte Merge-/PR-Daten verdecken origin-b; Hinweis zerstoert JSON.
+@pytest.mark.parametrize("fehler", [ot.Abbruch, ValueError, ot.PraxisFetchNoetig])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_e1_r2_markenfehler_ist_ausfall(welt, monkeypatch, fehler, lesend):
+    git = welt.git
+
+    def kaputt(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2:] == (MERGE, COMMIT):
+            raise fehler("Markenvergleich ausgefallen")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", kaputt)
+    lage = ot.praxis_lage(welt, "2118", lesend=lesend)
+    nur_hinweis = lesend and fehler is ot.PraxisFetchNoetig
+    assert lage.ausfall is not nur_hinweis, lage.grund
+    assert lage.frei is nur_hinweis, lage.grund
+    if nur_hinweis:
+        assert "Marke lokal nicht pruefbar" in lage.grund
+    else:
+        assert "Markenvergleich ausgefallen" in lage.grund
+    if not lesend:
+        assert run(welt, "--hans-wort", "ja") == 0
+        assert welt.state == "CLOSED" and welt.target.exists() and welt.branch and welt.entry
+        assert "Markenvergleich ausgefallen" in _ausfall_vermerke(welt)[0]["body"]
+
+
+@pytest.mark.parametrize("status", ["ROT", "NICHT-PRUEFBAR"])
+@pytest.mark.parametrize("weg", ["leer", "ordnerlos", "verworfen"])
+@pytest.mark.parametrize("papier_ausfall", [False, True])
+def test_e1_r2_vorhandene_marke_bleibt(welt, monkeypatch, capsys, status, weg, papier_ausfall):
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(welt.target.parent / "ks-bau", monkeypatch)
+    w.praxis = [kommentar(status)]
+    w.code_prs = []
+    w.papier_prs = []
+    code = ot.code_seite(w, w.target)
+    if papier_ausfall:
+        _teil_ausfall(w, monkeypatch, "papier_fetch", w.target, w.papier_haupt)
+    lage = ot.praxis_lage(w, "2118", code=code, ohne_ordner=weg == "ordnerlos",
+                         ohne_zweig=weg == "ordnerlos", verworfen=weg == "verworfen")
+    assert lage.hinweise and ("Marke rot" if status == "ROT" else "nicht pruefbar") in lage.grund
+    assert "keine Marke" not in lage.grund
+    if papier_ausfall:
+        assert lage.ausfall and "Tor entfaellt" not in lage.grund
+    # Der echte Abschluss muss denselben Hinweis vor seiner ersten Wirkung zeigen.
+    gh = w.gh
+
+    def vor_wirkung(*args):
+        if args[:2] in (("issue", "close"), ("issue", "comment")):
+            assert "Hinweis:" in capsys.readouterr().out or gesehen
+            gesehen.append(True)
+        return gh(*args)
+
+    gesehen = []
+    monkeypatch.setattr(w, "gh", vor_wirkung)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED" and gesehen
+    assert "Hinweis:" in next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
+    if papier_ausfall:
+        assert "Hinweis:" in next(k["body"] for k in w.praxis if "ks-praxis-ausfall" in k["body"])
+
+
+@pytest.mark.parametrize("weg", ["alt", "ks-bau"])
+@pytest.mark.parametrize("ausfall", ["zeit", "commit", "code_prs", "leer_ruecksprung"])
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot"])
+@pytest.mark.parametrize("offen", [False, True])
+def test_e1_r2_code_zweige_trotz_ausfall(welt, monkeypatch, weg, ausfall, markenlage, offen):
+    if weg == "ks-bau":
+        from test_wksbau6_b7_u3 import _FakeTor
+        w = _FakeTor(welt.target.parent / "ks-bau", monkeypatch)
+        w.praxis = [] if markenlage == "fehlt" else [kommentar("ROT")]
+        code_cwd = w.target
+        if ausfall == "leer_ruecksprung":
+            w.landung("Landestand: code=GELANDET papier=GELANDET")
+    else:
+        w, code_cwd = welt, None
+        w.kommentare = [] if markenlage == "fehlt" else [kommentar("ROT")]
+    gh, git = w.gh, w.git
+    quellen = {"prs": 0, "fetch": 0, "lokal": 0, "origin": 0}
+    sha = "e" * 40
+
+    def antraege(*args):
+        if args[:2] == ("pr", "list") and ("--repo" not in args or args[args.index("--repo") + 1].endswith("/ks-bau")):
+            quellen["prs"] += 1
+            if ausfall in ("code_prs", "leer_ruecksprung"):
+                raise ot.Abbruch("Code-Antraege ausgefallen")
+            pr = {"headRefName": w.zweig, "mergeCommit": {"oid": MERGE}, "mergedAt": "2026-12-04T10:00:00Z"}
+            pr["mergedAt" if ausfall == "zeit" else "mergeCommit"] = None
+            return json.dumps([pr])
+        return gh(*args)
+
+    def zweige(*args, **kw):
+        if code_cwd is None or Path(kw.get("cwd", ot.ROOT)) == code_cwd:
+            if args == ("fetch", "origin", "main"):
+                quellen["fetch"] += 1
+            if args[:2] == ("branch", "--list") and args[2] == "ticket/2118-*":
+                quellen["lokal"] += 1
+                return SimpleNamespace(stdout=w.zweig, returncode=0)
+            if args[:2] == ("ls-remote", "--heads"):
+                quellen["origin"] += 1
+                return SimpleNamespace(stdout=f"{sha} refs/heads/ticket/2118-b\n", returncode=0)
+            if args[:2] == ("merge-base", "--is-ancestor") and args[2] == sha:
+                return SimpleNamespace(stdout="", returncode=int(offen))
+        return git(*args, **kw)
+
+    monkeypatch.setattr(w, "gh", antraege)
+    monkeypatch.setattr(w, "git", zweige)
+    assert run(w, "--hans-wort", "ja") == int(offen)
+    assert quellen == dict.fromkeys(quellen, 1), quellen
+    if offen:
+        assert w.state == "OPEN" and w.effects == []
+    else:
+        assert w.state == "CLOSED" and w.target.exists() and w.branch and w.entry
+        kommentare = w.praxis if weg == "ks-bau" else w.kommentare
+        assert len(ot._praxis_ausfall_marken(kommentare, "2118")) == 1
 
 
 def test_e1_gemischter_ausfall_ist_keine_fetch_vorschau(tmp_path, monkeypatch, capsys):

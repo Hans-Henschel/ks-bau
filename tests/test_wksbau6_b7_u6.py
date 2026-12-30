@@ -985,7 +985,8 @@ def test_praxis_papier_marke_fehlt_handgriff_mit_und_ohne_ordner(tmp_path, monke
         handgriff = "Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf 2118, dann " + handgriff
     # V7: #5826 E1, Hans 2026-12-29: Handgriff bleibt, Marke ist nur Hinweis.
     assert frei is True
-    assert text == "Praxis-Landung belegt\nHinweis: Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; " + handgriff
+    # V7: #5826 E1, Hans 2026-12-29: Landungsgrund nicht durch Marken-Hinweis ersetzen.
+    assert text == "Praxis-Lauf: Landungsbelege geprueft\nHinweis: Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; " + handgriff
     assert w.effects == [] and w.state == "OPEN"
 
 
@@ -1000,7 +1001,8 @@ def test_praxis_alt_marke_fehlt_ohne_ordner_handgriff_bleibt_alt(tmp_path, monke
     # V7: #5826 E1, Hans 2026-12-29: Alt-Weg meldet statt zu halten; Handgriff bleibt alt.
     assert frei is True
     assert "orca_ticket.py auf" not in text
-    assert text == ("Praxis-Landung belegt\nHinweis: Praxis-Lauf: keine Marke; "
+    # V7: #5826 E1, Hans 2026-12-29: Landungsgrund bleibt neben dem Hinweis erhalten.
+    assert text == ("Praxis-Lauf: Landungsbelege geprueft\nHinweis: Praxis-Lauf: keine Marke; "
                     "im Ticket-Ordner: python scripts/praxis_lauf.py 2118"
                     " (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py 2118 --art papier)")
     assert any(c[:3] == ("gh", "pr", "list") for c in w.calls)
@@ -1057,6 +1059,11 @@ def test_ende_nie_begonnenes_ks_bau_ticket_schliesst_ohne_praxis_marke(tmp_path,
     def git(*args, **kw):
         if args == ("remote", "get-url", "origin") and Path(kw.get("cwd", ot.ROOT)) == ot.ROOT:
             return SimpleNamespace(stdout=f"https://github.com/o/{herkunft}.git", returncode=0)
+        # Die nun unabhaengige LEER-Pruefung liest auch den gemeinsamen Klon.
+        if args == ("status", "--porcelain", "--untracked-files=all") and Path(kw["cwd"]) == w.klon:
+            return SimpleNamespace(stdout="", returncode=0)
+        if args[:2] == ("rev-list", "--count") and Path(kw["cwd"]) == w.klon:
+            return SimpleNamespace(stdout="1" if fall == "code-zweig" else "0", returncode=0)
         return original_git(*args, **kw)
 
     def gh(*args):
@@ -1087,6 +1094,11 @@ def test_ende_nie_begonnenes_ks_bau_ticket_schliesst_ohne_praxis_marke(tmp_path,
         # Vorgabe des neuen Parameters bleibt False: direkter Aufruf ohne ihn sperrt weiter.
         frei_direkt, _ = ot.praxis_freigabe(w, "2118", ohne_ordner=True, code=ot.code_seite(w))
         assert frei_direkt is False
+    elif fall in ("code-pr", "papier-pr", "rote-marke"):
+        # V7: #5826 E1, Hans 2026-12-29: fehlende/rote Marke meldet und schliesst.
+        text = ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert w.state == "CLOSED", text
+        assert "Hinweis:" in next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
     else:
         with pytest.raises(ot.Abbruch):
             ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
@@ -1247,7 +1259,8 @@ def test_ende_papier_antrag_ohne_telemetrie_braucht_gruene_papier_marke(tmp_path
     if fall != "fehlt":
         w.praxis.append(_marke("papier", "ROT" if fall == "rot" else "GRUEN", 4 if fall == "alt" else 6))
     w.praxis.append(_marke("code", tag=7))
-    assert _ende(w, "--hans-wort", "ja") == (0 if fall in ("gruen", "unlesbar") else 1)
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Hinweise schliessen, Ausfall nur mit Vermerk.
+    assert _ende(w, "--hans-wort", "ja") == 0
     ausgabe = capsys.readouterr()
     if fall == "unlesbar":
         # Ausfall ist keine gruene Freigabe: die sonst echten Raeumwirkungen bleiben verboten.
@@ -1256,7 +1269,8 @@ def test_ende_papier_antrag_ohne_telemetrie_braucht_gruene_papier_marke(tmp_path
         assert w.entry and w.branch
         assert len([k for k in w.praxis if k["body"].startswith("<!-- ks-praxis-ausfall #2118 ")]) == 1
     elif fall != "gruen":
-        assert "--art papier" in ausgabe.err
-        assert w.effects == [] and w.state == "OPEN"
+        assert "Hinweis:" in ausgabe.out and "--art papier" in ausgabe.out
+        assert w.state == "CLOSED"
+        assert "Hinweis:" in next(e[-1] for e in w.effects if e[:3] == ("gh", "issue", "close"))
     else:
         assert w.state == "CLOSED"

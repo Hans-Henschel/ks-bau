@@ -243,8 +243,9 @@ Eine Wiederholung erkennt dieselben Zweig/Kopf-Paare und kommentiert nicht doppe
 Auch bei gemergten Ticket-PRs meldet die Praxis-Pruefung Marken-Maengel,
 statt deshalb anzuhalten; harte Landungs- und Raeum-Belege bleiben. Ohne
 gemergten PR und ohne Lande-Telemetrie dieses Tickets entfaellt die Pruefung
-weiter ausdruecklich, auch bei roter oder nicht pruefbarer Marke. Mit
-Landungsbeleg wird die Marke weiter geprueft und ein Mangel gemeldet;
+weiter ausdruecklich: nur der Hinweis auf eine fehlende Marke entfaellt.
+Vorhandene rote, nicht pruefbare oder alte Marken werden auch dann gemeldet.
+Mit Landungsbeleg wird die Marke weiter geprueft und ein Mangel gemeldet;
 der verworfene Restzweig muss nicht in deren Stand liegen.
 `ende --verworfen` haelt bei Ausfall der Praxis-Pruefung weiter ganz an.
 
@@ -311,5 +312,19 @@ ein lokales Wegwerf-Remote geprueft. Keine neue Produkt-Zeitgrenze.
 - **Stille statt Stoppuhr:** Es gibt keine Gesamtlaufzeit-Grenze; `STILLE_MAX` (900 s, `scripts/adapter_puls.py`) beendet nur einen Schritt ohne neue Ausgabe, und der Schritt ist dann rot. Rohausgaben bleiben im Laufordner (`ausgabe.log`, `protokoll.txt`).
 - **Ende mit dem Auftraggeber (E10c):** Der Lauf merkt sich beim Start den nächsten Vorfahr-Prozess, der keine Shell ist (`auftraggeber_finden()`), und den direkten Python-Elternprozess. Stirbt einer, endet der Lauf mit Exit 3 und `PRAXIS-LAUF ABGEBROCHEN` nur lokal: keine gültige Marke, kein Kommentar. Die Arbeitskopie (`haupt`, `haupt.worktrees`) wird bei jedem Ende geräumt; Logs und `besitzer.json` bleiben. `--reste` listet liegengebliebene Kopien (nur lesen), `--reste --raeumen` räumt nur im eigenen Ticket-Ordner.
 - **Schließ-Tor:** Wie `ende` die Marke prüft und Mängel nur meldet (`praxis_freigabe() in scripts/orca_ticket.py`), steht oben im Abschnitt „Schließ-Tor (Praxis-Lauf …)“. Die Prüf-Ausnahmen ohne Ticket-Ordner und ohne gemergten PR (#4324) sowie bei `ende --verworfen` ohne Landungsbeleg und ohne gemergten PR bleiben. `praxis_lage()` unterscheidet frei, harten Fund und Ausfall und führt Marken-Hinweise gesondert; `praxis_freigabe()` behält für bestehende Aufrufer zwei Werte und gibt bei hartem Fund oder Ausfall nicht frei. Marken-Hinweise stehen vor Protokoll, Schließen und Räumen in der Ausgabe und zusätzlich im Schließ-Kommentar. Beim normalen `ende` erlaubt Ausfall das Schließen mit zuvor geschriebenem und frisch belegtem Vermerk, nie das Räumen; harte Funde bleiben vorrangig. Eine danach lesbare Prüfung ohne harten Fund erlaubt das Räumen auch mit gemeldeter Marke. `ende --verworfen` hält bei Ausfall weiter ganz an. `ende --pruefen` liest nur und nennt diese Trennung. Kosten für geschlossenen Nachzug ohne Vermerk: ein zusätzliches `gh issue view` je Ticket; mit Vermerk die erneute Praxis-Prüfung, keine neue Zeitgrenze.
+
+**Nachbesserung Pruefrunde 2 (#5826 E1):** `marke_lesen() in scripts/orca_ticket.py`
+macht nur lesenden Fetch-Bedarf zum Hinweis; andere Git-/Lese-Fehler sind
+Ausfall, niemals Raeumfreigabe. Das Entfallen des Tors ist ein eigener Zustand,
+kein Textvergleich: nur „keine Marke“ wird dann nicht erzeugt. Vorhandene
+Marken-Hinweise bleiben auch ohne Landung sichtbar; faellt ein weiterer Teil
+aus, entfaellt das Tor nicht. Unlesbare Merge-Zeit, fehlender/ungueltiger
+Merge-Commit und ausgefallene Code-PR-Liste verdecken die Code-Zweige nicht;
+auch nach fruehem LEER-Ruecksprung werden sie unabhaengig gelesen. Bereits
+gelesene Quellen werden weitergereicht, nicht nochmals abgefragt.
+`wegwerf --json` sammelt Marken-Hinweise im `detail` des Eintrags und im
+Sammel-Kommentar, nicht auf stdout. Der Fern-Vertrag `KS_ENDE_RESULT` bleibt
+eine JSON-kodierte Ergebniszeile; Hinweise ausserhalb der Zeile sind keine
+Ergebnisdaten. Keine neue Zeitgrenze, Abhaengigkeit oder gh-Abfrage.
 
 Zusatz am 2026-12-30 (#5826 E1, W13-D4), Grund: Hans' Ja zu g trennt Marken-Hinweise von harten Landungs- und Räum-Belegen. Alter Wortlaut: „Ein offenes Ticket schließt `ende` mit grüner Praxis-Marke; lesbare Funde halten weiter an“ · „eine neueste rote Marke hält weiter an“ · „fehlt die Marke lesbar, ist sie rot, nicht prüfbar oder zu alt, bricht `ende` ab“ · „Frei gibt es nur bei grüner Code-Marke“ · „lesbar belegte ungelandete Arbeit oder eine alte/rote/fehlende Marke ist Fund und hält das Schließen an“ · „Die Marke gibt das Schließen nie frei“ · „Beim normalen `ende` erlaubt nur Ausfall das Schließen“ · „ohne Marke und bei allein wegen ausgefallener Antrags-Frage ungeklärter Ausnahme hält das Schließen weiter an“. Der Praxis-Lauf nach der Landung bleibt unverändert; ein Fehler wird weiter zur Befund-Akte.

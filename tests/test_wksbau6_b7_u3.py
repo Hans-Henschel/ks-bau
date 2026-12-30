@@ -2121,8 +2121,10 @@ def test_praxis_tor_ks_bau_nimmt_fuer_die_code_seite_nur_marken_art_code(tmp_pat
     w2 = _FakeTor(tmp_path / "zwei", monkeypatch) if (tmp_path / "zwei").mkdir() is None else None
     w2.praxis = [papier_marke]
     capsys.readouterr()
-    assert _ende(w2, "--hans-wort", "ja") == 1
-    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err
+    # V7: #5826 E1, Hans 2026-12-29: fehlende Code-Marke meldet und schliesst.
+    assert _ende(w2, "--hans-wort", "ja") == 0
+    assert "Hinweis: Praxis-Lauf: keine Marke art=code" in capsys.readouterr().out
+    assert w2.state == "CLOSED"
 
 
 def test_ruhen_ohne_ordner_traegt_eine_hauptordner_registrierung_im_papier_repo_aus(tmp_path, monkeypatch, capsys):
@@ -2735,7 +2737,8 @@ def test_ende_leer_fall_bindet_die_marke_an_den_papier_merge(tmp_path, monkeypat
     w.papier_prs = [dict(_pr(w.zweig), mergedAt="2026-12-06T00:00:00Z")]      # Marke steht auf 2026-12-04
     w.landung("Landestand: code=LEER papier=GELANDET")
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
-    assert frei is False and "Marke" in tor and "Papier" in tor, tor
+    # V7: #5826 E1, Hans 2026-12-29: alte Papier-Marke meldet statt zu sperren.
+    assert frei is True and "Hinweis:" in tor and "Marke" in tor and "Papier" in tor, tor
     w.papier_prs = [dict(_pr(w.zweig), mergedAt="2026-12-03T00:00:00Z")]
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
@@ -2751,7 +2754,8 @@ def test_ende_leer_fall_verlangt_gruene_papier_marke_eine_code_marke_zaehlt_nich
     w.landung("Landestand: code=LEER papier=GELANDET")
     w.praxis = [dict(p, body=p["body"].replace("art=papier", "art=code")) for p in w.praxis]    # nur eine Code-Marke da
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
-    assert frei is False and "art=papier" in tor, tor
+    # V7: #5826 E1, Hans 2026-12-29: fehlende Papier-Marke meldet statt zu sperren.
+    assert frei is True and "Hinweis:" in tor and "art=papier" in tor, tor
     w.praxis = [dict(p, body=p["body"].replace("art=code", "art=papier")) for p in w.praxis]    # gruene Papier-Marke
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
     assert frei is True, tor
@@ -3008,8 +3012,10 @@ def test_praxis_tor_ks_bau_prueft_jede_marke_nur_gegen_die_landung_ihrer_eigenen
     assert "Praxis-Lauf: gruen " + "a" * 12 + ", Merge " + "b" * 12 + " enthalten" in capsys.readouterr().out
     w2 = _FakeTor(tmp_path / "zu", monkeypatch)
     w2.praxis = w.praxis + [_seite_landung("2026-12-04T03:00:00Z", "code")]
-    assert _ende(w2, "--hans-wort", "ja") == 1
-    assert "nichts geschlossen, nichts geraeumt" in capsys.readouterr().err and w2.effects == []
+    # V7: #5826 E1, Hans 2026-12-29: alte Code-Marke meldet und schliesst.
+    assert _ende(w2, "--hans-wort", "ja") == 0
+    assert "Hinweis:" in capsys.readouterr().out and w2.state == "CLOSED"
+    assert "aelter als letzte Landung" in next(e[-1] for e in w2.effects if e[:3] == ("gh", "issue", "close"))
 
 
 def test_papier_vorhanden_folgt_der_entscheidung_von_papier_soll_bei_fremdem_papier_root(tmp_path, monkeypatch, capsys):

@@ -4760,7 +4760,9 @@ def _ohne_landung_welt(tmp_path, monkeypatch):
             vor = (w.neu_fehler == "code-commit" and cwd == w.target
                    or w.neu_fehler == "papier-commit" and cwd == w.papier)
             return SimpleNamespace(stdout="1" if vor else "0", returncode=0)
-        if args == ("status", "--porcelain", "--untracked-files=all") and cwd == w.target:
+        if args == ("status", "--porcelain", "--untracked-files=all") and cwd in (w.target, w.klon):
+            # #5826 E1 R2: vorhandene Marken werden auch ordnerlos geprueft;
+            # die Naht kennt deshalb den sauberen gemeinsamen Klon ebenfalls.
             w.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout="?? neu.txt" if w.neu_fehler == "schmutzig" else "", returncode=0)
         return original(*args, **kw)

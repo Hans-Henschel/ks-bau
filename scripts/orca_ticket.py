@@ -5793,7 +5793,7 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
     frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
     if frisch is not fehlt and marke_commit is not None:
         auf_main = teile.marke_lesen("Marken-Stand", lambda: _praxis_vorfahre(
-            naht, marke_commit, "origin/main", lesend=lesend), handgriff)
+            naht, marke_commit, "origin/main", lesend=lesend), handgriff, lesend=lesend)
         if auf_main == 128:
             teile.hinweis(f"Praxis-Lauf: Marken-Commit {marke_commit[:12]} unbekannt; {handgriff}")
         elif auf_main == 1:
@@ -5824,9 +5824,9 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
                     elif landung in (1, 128):
                         teile.fund(f"Praxis-Lauf: kein gemergter Ticket-PR und Zweig {zweig} nicht im "
                                    f"Marken-Stand {marke_commit[:12]} und nicht auf origin/main; {handgriff}")
-    if teile.hinweise:
+    if teile.hinweise or teile.fehler:
         _seiten_zweige_pruefen(naht, nr, None, handgriff, lesend,
-                              gemergt=False, repo="origin", seite="Code", teile=teile, frisch=frisch)
+                              gemergt=False, repo="origin", seite="Code", teile=teile, frisch=frisch, namen=zweige)
         return True, "Praxis-Lauf: Ticket-Zweige auf origin/main geprueft"
     if zweige == []:
         return True, "Praxis-Lauf: gruene Marke auf origin/main, nichts gelandet, kein Ticket-Zweig"
@@ -5951,10 +5951,21 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
             "status", "--porcelain", "--untracked-files=all", cwd=code.cwd).stdout.strip())
         if status is not fehlt and status:
             teile.fund(f"Praxis-Lauf: Code-Seite leer, aber Ordner {code.cwd} nicht sauber; {handgriff}")
+    # Vor dem LEER-Rueckweg auch vorhandene Marken-Staende melden; eine
+    # leere Landung macht eine unbekannte/fremde Marke nicht unsichtbar.
+    if stand is None and frisch is not fehlt:
+        for art in ("code", "papier"):
+            eigene = [m for m in marken if m[2].get("art") == art]
+            if eigene:
+                commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
+                beleg = teile.marke_lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
+                    naht, commit, "origin/main", lesend=lesend, cwd=code.cwd), handgriff, lesend=lesend)
+                if beleg in (1, 128):
+                    teile.hinweis(f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) nicht auf origin/main belegt; {handgriff}")
     projekt_gemergt = _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, teile=teile)
     if nie_gelandet and projekt_gemergt is False:
-        if not teile.funde and not teile.fehler and teile.hinweise:
-            teile.hinweise.clear()
+        if not teile.funde and not teile.fehler and (teile.keine_marke or teile.hinweise or ordnerlos):
+            teile.tor_entfallen = True
             return True, "Praxis-Tor entfaellt: auf keiner Seite etwas gelandet oder begonnen"
         return True, "Praxis-Lauf: gruen, auf keiner Seite etwas gelandet oder begonnen"
     if code_prs == [] and landung is not fehlt and (
@@ -5962,15 +5973,6 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         if marke is None or marke.get("art") != "papier":
             teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}")
         teile.hinweis(papier_grund)
-    if stand is None and frisch is not fehlt:
-        for art in ("code", "papier"):
-            eigene = [m for m in marken if m[2].get("art") == art]
-            if eigene:
-                commit = max(eigene, key=lambda m: m[:2])[2]["commit"]
-                beleg = teile.marke_lesen(f"{art}-Marken-Stand", lambda: _praxis_vorfahre(
-                    naht, commit, "origin/main", lesend=lesend, cwd=code.cwd), handgriff)
-                if beleg in (1, 128):
-                    teile.hinweis(f"Praxis-Lauf: {art}-Marken-Commit {commit[:12]} in {code.repo} ({code.cwd}) nicht auf origin/main belegt; {handgriff}")
     if code_prs == [] and papier_prs == [] and projekt_gemergt is False:
         repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
         if repo is not fehlt:
@@ -6078,14 +6080,16 @@ def _projekt_seiten_pruefen(naht, nr, handgriff, lesend, marke, marke_zeit, *, t
     return True if gemergt else False if vollstaendig else fehlt
 
 
-def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier", teile, frisch=None):
+def _seiten_zweige_pruefen(naht, nr, haupt, handgriff, lesend, *, gemergt, repo, seite="Papier", teile,
+                          frisch=None, namen=None):
     """Lokale und origin-Zweige jeder Seite; einen vorhandenen Fetch wiederverwenden."""
     fehlt = _PRAXIS_UNLESBAR
     git_kw = {"cwd": haupt} if haupt is not None else {}
     if frisch is None:
         frisch = True if lesend else teile.lesen(f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
-    namen = teile.lesen(f"{seite}-Zweige", lambda: naht.git(
-        "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **git_kw).stdout.split())
+    if namen is None:
+        namen = teile.lesen(f"{seite}-Zweige", lambda: naht.git(
+            "branch", "--list", f"ticket/{nr}-*", "--format=%(refname:short)", **git_kw).stdout.split())
     remote = teile.lesen(f"{seite}-origin-Zweige", lambda: naht.git(
         "ls-remote", "--heads", "origin", f"ticket/{nr}-*", **git_kw).stdout.splitlines())
     bezuege = [(z, z) for z in sorted(set(namen))] if namen is not fehlt else []
@@ -6193,6 +6197,8 @@ class _PraxisTeile:
     def __init__(self):
         self.funde = []
         self.hinweise = []
+        self.keine_marke = None
+        self.tor_entfallen = False
         self.fehler = []
         self.fetch_noetig = False
         self.nur_fetch_ausfaelle = True
@@ -6210,15 +6216,14 @@ class _PraxisTeile:
         if grund is not None and grund is not _PRAXIS_UNLESBAR:
             self.funde.append(grund)
 
-    def marke_lesen(self, name, fn, handgriff):
+    def marke_lesen(self, name, fn, handgriff, *, lesend=False):
         def pruefen():
             try:
                 return fn()
             except PraxisFetchNoetig:
+                if not lesend:
+                    raise
                 self.hinweis(f"Praxis-Lauf: {name}: Marke lokal nicht pruefbar; {handgriff}")
-                return _PRAXIS_UNLESBAR
-            except _PRAXIS_FEHLER as exc:
-                self.hinweis(f"Praxis-Lauf: {name}: {exc}; {handgriff}")
                 return _PRAXIS_UNLESBAR
         return self.lesen(name, pruefen)
 
@@ -6228,9 +6233,15 @@ class _PraxisTeile:
             if zeile not in self.hinweise:
                 self.hinweise.append(zeile)
 
+    def entfaellt(self, grund):
+        self.tor_entfallen = True
+        return self.urteil(grund)
+
     def urteil(self, grund):
-        if "Praxis-Tor entfaellt:" in grund:
-            self.hinweise.clear()
+        if not self.tor_entfallen or self.funde or self.fehler:
+            self.hinweis(self.keine_marke)
+            if self.tor_entfallen:
+                grund = "Praxis-Lauf: Landungsbelege nicht vollstaendig"
         ausfall = "; ".join(self.fehler)
         if self.funde:
             text = self.funde[0] + (f"; zusaetzlicher Ausfall: {ausfall}" if ausfall else "")
@@ -6245,7 +6256,8 @@ class _PraxisTeile:
         return PraxisLage(not self.funde and not ausfall, text,
                           bool(ausfall) and not self.funde,
                           self.fetch_noetig and not self.funde,
-                          list(self.hinweise))
+                          list(self.hinweise),
+                          self.tor_entfallen and not self.funde and not ausfall)
 
 
 def _praxis_markenzeile(text):
@@ -6275,6 +6287,7 @@ class PraxisLage:
     ausfall: bool = False
     fetch_noetig: bool = False
     hinweise: list[str] = field(default_factory=list)
+    tor_entfallen: bool = False
 
     @property
     def ohne_hinweise(self):
@@ -6371,12 +6384,12 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         handgriff = f"kein gemergter Code-Antrag in {code.repo}; {handgriff}"
 
     if not marken and vollstaendig:
-        teile.hinweis(f"Praxis-Lauf: keine Marke; {handgriff}")
+        teile.keine_marke = f"Praxis-Lauf: keine Marke; {handgriff}"
         if code is None and ohne_ordner and code_prs == [] and not verworfen:
-            return teile.urteil("Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)")
+            return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)")
         if (code is not None and ohne_ordner and ohne_zweig and landung is None
                 and code_prs == [] and papier_prs == []):
-            return teile.urteil(f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
+            return teile.entfaellt(f"Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig, keine Landung, "
                                f"kein gemergter Antrag in {code.repo} und {TICKET_REPO}; "
                                "auf keiner Seite etwas gelandet oder begonnen (#4324)")
 
@@ -6404,7 +6417,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if neueste is not None:
         teile.hinweis(marke_tor(neueste))
     if code is None and verworfen and code_prs == [] and landung is None:
-        return teile.urteil("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
+        return teile.entfaellt("Praxis-Tor entfaellt: verworfen, kein Landungsbeleg, "
                            + ("weder Marke noch gemergter PR" if not marken
                               else "kein gemergter PR; Marke ohne Ticket-Landung"))
     papier_marken = [m for m in marken if m[2]["art"] == "papier"]
@@ -6419,13 +6432,13 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                     _papier_merge_marke(papier_prs, papier[2], papier[0], handgriff, teile=teile)
 
     nie = code is not None and landung is None and code_prs == [] and papier_prs == []
-    if nie and ohne_ordner and ohne_zweig:
-        return teile.urteil("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
+    if nie and ohne_ordner and ohne_zweig and not marken and not teile.fehler:
+        return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein Zweig; "
                            "auf keiner Seite etwas gelandet oder begonnen (#4324)")
     # Unbekannte Listen sind keine leeren Seiten; fehlende Marken verhindern
     # weder den LEER-Beweis noch die Projekt-Pruefung.
     leer_moeglich = (code is not None and (code_prs is fehlt or not code_prs)
-                     and (not ohne_ordner or landung is not None
+                     and ((nie and marken and ohne_zweig) or not ohne_ordner or landung is not None
                           or (papier_prs is not fehlt and papier_prs)))
     leer = None
     if leer_moeglich:
@@ -6433,6 +6446,14 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         leer = _leer_fall(naht, nr, code, kommentare, landung, m[2] if m else None, handgriff,
                           lesend, m[0] if m else None, code_prs=code_prs, papier_prs=papier_prs,
                           marken=marken, papier_grund=marke_tor(m, alle_seiten=True) if m else None, teile=teile)
+    # Eine fehlende PR-Liste oder ein frueher LEER-Ruecksprung darf die
+    # unabhaengigen Code-Zweige nicht verdecken. Ein echter LEER-Lauf hat
+    # dieselben Quellen bereits genau einmal gelesen.
+    if code_prs is fehlt and leer is None:
+        _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
+                              handgriff, lesend, gemergt=False,
+                              repo=code.repo if code is not None else "origin",
+                              seite="Code", teile=teile)
     if code is not None:
         _papier_seite_pruefen(naht, nr, code, handgriff, lesend,
                              papier_prs=papier_prs, leer=code_prs == [], teile=teile)
@@ -6485,19 +6506,28 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
         zeit = teile.lesen("Code-Merge-Zeit", lambda: _merge_zeit(pr))
         if zeit is not _PRAXIS_UNLESBAR:
             lesbare.append((zeit, pr))
-    if not lesbare:
-        return True, handgriff  # Der Sammler traegt die unlesbaren Merge-Zeiten.
-    pr = max(lesbare, key=lambda eintrag: eintrag[0])[1]
-    if pr.get("mergeCommit") is None:
-        raise ValueError("Merge-Commit fehlt")
-    merge = pr["mergeCommit"]["oid"]
-    if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
-        raise ValueError("Merge-Commit ist ungueltig")
+    def merge_lesen():
+        pr = max(lesbare, key=lambda eintrag: eintrag[0])[1]
+        if pr.get("mergeCommit") is None:
+            raise ValueError("Merge-Commit fehlt")
+        merge = pr["mergeCommit"]["oid"]
+        if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
+            raise ValueError("Merge-Commit ist ungueltig")
+        return merge
+
+    merge = teile.lesen("Code-Merge in Marke", merge_lesen) if lesbare else _PRAXIS_UNLESBAR
     git_kw = {"cwd": code.cwd} if code is not None else {}
     frisch = True if lesend else teile.lesen("Code-fetch", lambda: naht.git("fetch", "origin", "main", **git_kw))
+    if merge is _PRAXIS_UNLESBAR:
+        if not verworfen:
+            _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
+                                  handgriff, lesend, gemergt=True,
+                                  repo=code.repo if code is not None else "origin",
+                                  seite="Code", teile=teile, frisch=frisch)
+        return True, handgriff
     if marke is not None:
         beleg = teile.marke_lesen("Code-Merge in Marke", lambda: _praxis_vorfahre(
-            naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw), handgriff)
+            naht, merge, marke["commit"], lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw), handgriff, lesend=lesend)
         if beleg == 128:
             teile.hinweis(f"Praxis-Lauf: Marken-Commit unbekannt ({marke['commit'][:12]}); {handgriff}")
         elif beleg == 1:
@@ -6505,10 +6535,10 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
                           f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}")
         if beleg == 0 and frisch is not _PRAXIS_UNLESBAR and not lesend:
             auf_main = teile.marke_lesen("Code-Marken-Stand", lambda: _praxis_vorfahre(
-                naht, marke["commit"], "origin/main", lesend=lesend, **git_kw), handgriff)
+                naht, marke["commit"], "origin/main", lesend=lesend, **git_kw), handgriff, lesend=lesend)
             if auf_main in (1, 128):
                 teile.hinweis(f"Praxis-Lauf: Marken-Commit {marke['commit'][:12]} nicht auf origin/main belegt; {handgriff}")
-        if beleg == 0 and not teile.hinweise:
+        if beleg == 0 and not teile.hinweise and not teile.keine_marke and not teile.fehler:
             return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
     if not verworfen:
         _seiten_zweige_pruefen(naht, nr, code.cwd if code is not None else None,
@@ -6539,7 +6569,8 @@ def _praxis_ausfall_marken(kommentare, nr):
 
 
 def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=False, verworfen=False,
-                            frueher=None, klon_alt=False, hinweise_ausgegeben=None):
+                            frueher=None, klon_alt=False, hinweise_ausgegeben=None,
+                            hinweise_sammeln=False):
     """Vor jeder Raeumwirkung am geschlossenen Ticket; kein Vermerk = Bestandsweg.
 
     Kosten: ein frisches gh issue view je Ticket ohne Vermerk (W13-D4).
@@ -6568,7 +6599,8 @@ def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=F
     neue_hinweise = [z for z in lage.hinweise
                      if hinweise_ausgegeben is None or z not in hinweise_ausgegeben]
     if neue_hinweise:
-        print("\n".join(neue_hinweise), flush=True)
+        if not hinweise_sammeln:
+            print("\n".join(neue_hinweise), flush=True)
         if hinweise_ausgegeben is not None:
             hinweise_ausgegeben.update(neue_hinweise)
     if lage.frei:
@@ -6663,9 +6695,18 @@ def beenden(naht, b, wort, *, sammel=False, handgriffe=None, hinweise_ausgegeben
     """Ein Abschluss, auch bei erneutem Eintritt nach der Rest-Wiederherstellung."""
     if hinweise_ausgegeben is None:
         hinweise_ausgegeben = set()
+    vorher = set(hinweise_ausgegeben)
     with ende_kommentare(naht, b.ziel.nr):
-        return _beenden_mit_ruecknahme(naht, b, wort, sammel=sammel, handgriffe=handgriffe,
-                                      hinweise_ausgegeben=hinweise_ausgegeben)
+        try:
+            ergebnis = _beenden_mit_ruecknahme(naht, b, wort, sammel=sammel, handgriffe=handgriffe,
+                                             hinweise_ausgegeben=hinweise_ausgegeben)
+        except Abbruch as exc:
+            if sammel and hinweise_ausgegeben - vorher:
+                raise type(exc)(str(exc) + "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))) from exc
+            raise
+    if sammel and hinweise_ausgegeben - vorher:
+        ergebnis += "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))
+    return ergebnis
 
 
 def _beenden_mit_ruecknahme(naht, b, wort, *, hinweise_ausgegeben, sammel=False, handgriffe=None):
@@ -6726,7 +6767,8 @@ def _beenden(naht, b, wort, *, raeumwirkungen, hinweise_ausgegeben, sammel=False
     sperre = None
     if b.zustand == "CLOSED":
         sperre = praxis_raeum_vorpruefung(naht, nr, code=code, verworfen=bool(b.sicherung),
-                                         hinweise_ausgegeben=hinweise_ausgegeben)
+                                         hinweise_ausgegeben=hinweise_ausgegeben,
+                                         hinweise_sammeln=sammel)
         if sperre and b.geschlossen_hier:
             # Verwerfen muss vor jeder Raeumwirkung ueber beenden() zurueckrollen.
             raise Abbruch(f"#{nr}: Ticket zu, {sperre}")
@@ -7354,7 +7396,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
                 restzweig_entfernen(naht, zweig, cwd=klon)
         warnung = abschluss_nachziehen(naht, nr)
     nachzug = "Nur Abschluss-Nachzug; alter physischer Pfad nicht mehr feststellbar" if zustand == "CLOSED" else ""
-    tor_hinweis = tor if "entfaellt" in tor else ""  # #4324: entfallenes Tor offen ausweisen
+    tor_hinweis = tor if praxis is not None and praxis.tor_entfallen else ""  # #4324: eigener Zustand
     return ergebnis(nr, "zu", "nicht registriert", "noch da" if lesend and (zweige or klon_zweige) else "weg",
                     "noch da" if lesend and eintrag is not None else "weg", "unbekannt",
                     "; ".join(filter(None, (nachzug, tor_hinweis, warnung, hinweis))))
