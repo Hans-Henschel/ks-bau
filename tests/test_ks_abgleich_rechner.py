@@ -38,6 +38,20 @@ def _echt(pfad):
     return json.loads(pfad.read_text(encoding="utf-8"))
 
 
+def test_razer_ohne_runner_namen():
+    # Faengt erneut eingetragene Razer-Namen in Daten, Regel-Regex oder Erfassung.
+    from scripts import runner_namen
+
+    razer = _echt(RECHNER)["rechner"]["razer"]
+    for feld in ("runner_test", "runner_vortest", "runner_gate"):
+        assert razer[feld] == []
+    assert razer["runner_praefix"] == "ks-razer-"
+    regeln = (WURZEL / "tools/monitoring/prometheus/ks_gruppen.rules.yml").read_text(encoding="utf-8")
+    regex = regeln.split('runner=~"', 1)[1].split('"', 1)[0]
+    assert "ks-razer-" not in regex
+    assert "ks-razer-" not in runner_namen.erfassung_regex()
+
+
 def _schreibe(tmp_path, soll=None, abw=None, rechner=None):
     """Schreibt Kopien (None = echte Daten) und gibt die drei Pfade zurueck."""
     soll = _echt(SOLL) if soll is None else soll
