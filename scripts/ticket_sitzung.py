@@ -5333,8 +5333,8 @@ def _praxis_nach_landung(ordner, nr, art):
     elif rc == 1:
         # praxis_lauf.py gibt Exit 1 auch ohne Akte (kein sicherer Laufordner,
         # gruener Lauf mit gescheitertem Versand) -- keine Akte behaupten.
-        print("[landen] Praxis-Lauf ROT (Exit 1) — Ticket bleibt offen, `ende` verweigert "
-              "ohne gruene Marke; ob Marke und Befund-Akte geschrieben wurden, steht in der "
+        print("[landen] Praxis-Lauf ROT (Exit 1) — Ticket bleibt offen; `ende` meldet die rote Marke "
+              "nur noch und haelt deshalb nicht an. Lauf nachholen; ob Marke und Befund-Akte geschrieben wurden, steht in der "
               "Ausgabe von praxis_lauf.py oben; sonst Handgriff: im Ticket-Ordner "
               f"`python scripts/praxis_lauf.py {nr} --art {art}`", flush=True)
     elif rc == 3:

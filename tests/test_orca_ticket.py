@@ -4760,7 +4760,9 @@ def _ohne_landung_welt(tmp_path, monkeypatch):
             vor = (w.neu_fehler == "code-commit" and cwd == w.target
                    or w.neu_fehler == "papier-commit" and cwd == w.papier)
             return SimpleNamespace(stdout="1" if vor else "0", returncode=0)
-        if args == ("status", "--porcelain", "--untracked-files=all") and cwd == w.target:
+        if args == ("status", "--porcelain", "--untracked-files=all") and cwd in (w.target, w.klon):
+            # #5826 E1 R2: vorhandene Marken werden auch ordnerlos geprueft;
+            # die Naht kennt deshalb den sauberen gemeinsamen Klon ebenfalls.
             w.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout="?? neu.txt" if w.neu_fehler == "schmutzig" else "", returncode=0)
         return original(*args, **kw)
@@ -4818,7 +4820,13 @@ def test_ende_ks_bau_ohne_landung_bleibt_zu_bei_ungelandeter_arbeit_oder_roter_m
         w.praxis.append({"body": w.praxis[0]["body"].replace("GRUEN", "ROT"),
                          "createdAt": "2026-12-07T00:00:00Z"})
     frei, grund = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
-    assert not frei and "Praxis-Lauf" in grund
+    # V7: #5826 E1, Hans 2026-12-29: nur die rote Marke meldet und gibt frei.
+    assert frei is (fall == "rot") and "Praxis-Lauf" in grund
+    if fall == "rot":
+        assert "Hinweis" in grund
+        assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 0
+        assert w.state == "CLOSED" and not w.target.exists() and not w.papier.exists()
+        return
     if fall == "unlesbar":
         # V7 #5826 W13-D4: unlesbare Git-Antwort ist Ausfall, kein lesbarer Fund;
         # nur Schliessen mit belegtem Vermerk, niemals Raeumen, wird freigegeben.

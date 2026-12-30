@@ -31,6 +31,7 @@ class _Welt(_FakeTor):
         self.head_vor = "0"
         self.papier_head = "0"
         self.marken_rc = {}
+        self.marken_rc_papier = {}
         self.projekt_lokal = True
         self.projekt_lokal_rc = 0
         self.projekt_fern = None
@@ -64,14 +65,20 @@ class _Welt(_FakeTor):
 
     def git(self, *args, **kw):
         cwd = Path(kw.get("cwd", ot.ROOT))
-        if cwd == self.target and args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
-            self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout=str(cwd / ".git"), returncode=0)
-        if cwd == self.target and args[:2] == ("cat-file", "-e"):
-            assert args in [("cat-file", "-e", sha + "^{commit}")
-                            for sha, rc in self.marken_rc.items() if rc == 128], args
-            self.protokoll_git.append((args, dict(kw)))
-            return SimpleNamespace(stdout="", returncode=128)
+        if cwd in (self.target, self.papier_haupt):
+            marken_rc = self.marken_rc if cwd == self.target else self.marken_rc_papier
+            if args == ("rev-parse", "--git-dir", "origin/main^{commit}"):
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout=str(cwd / ".git"), returncode=0)
+            if args[:2] == ("cat-file", "-e"):
+                assert args in [("cat-file", "-e", sha + "^{commit}")
+                                for sha, rc in marken_rc.items() if rc == 128], args
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=128)
+            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in ("a" * 40, "c" * 40):
+                assert args[3] == "origin/main", args
+                self.protokoll_git.append((args, dict(kw)))
+                return SimpleNamespace(stdout="", returncode=marken_rc.get(args[2], 0))
         if cwd == self.papier and args == ("rev-list", "--count", "origin/main..HEAD"):
             self.protokoll_git.append((args, dict(kw)))
             return SimpleNamespace(stdout=self.papier_head, returncode=0)
@@ -79,9 +86,6 @@ class _Welt(_FakeTor):
             if args == ("rev-list", "--count", "origin/main..HEAD"):
                 self.protokoll_git.append((args, dict(kw)))
                 return SimpleNamespace(stdout=self.head_vor, returncode=0)
-            if args[:2] == ("merge-base", "--is-ancestor") and args[2] in ("a" * 40, "c" * 40):
-                self.protokoll_git.append((args, dict(kw)))
-                return SimpleNamespace(stdout="", returncode=self.marken_rc.get(args[2], 0))
         if cwd not in (self.haupt, self.werk):
             return super().git(*args, **kw)
         self.protokoll_git.append((args, dict(kw)))
@@ -159,8 +163,23 @@ def test_papier_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch):
 @pytest.mark.parametrize("fall", ["code-lokal", "code-origin", "head", "code-unsauber",
                                   "papier-zweig", "projekt-lokal", "projekt-origin",
                                   "projekt-unsauber", "projekt-head", "code-offen"])
-def test_ungelandete_arbeit_sperrt(tmp_path, monkeypatch, fall):
+@pytest.mark.parametrize("markenlage", ["gruen", "fehlt", "rot", "nicht-pruefbar", "landung",
+                                        "merge", "unbekannt", "nicht-main"])
+def test_ungelandete_arbeit_sperrt(tmp_path, monkeypatch, fall, markenlage):
+    # #5826 E1: Kreuzreihe Marken-Lage x harter Landungsfund. Die harten
+    # Erwartungen unten bleiben wortgleich. Faengt nicht echte gh-Antworten.
     w = _Welt(tmp_path, monkeypatch)
+    if markenlage == "fehlt":
+        w.praxis = [k for k in w.praxis if not k["body"].startswith("PRAXIS-LAUF")]
+    elif markenlage in ("rot", "nicht-pruefbar"):
+        w.praxis = [dict(k, body=k["body"].replace("GRUEN", "ROT" if markenlage == "rot" else "NICHT-PRUEFBAR")) for k in w.praxis]
+    elif markenlage == "landung":
+        w.landung("Landestand: code=LEER papier=GELANDET", zeit="2026-12-05T00:00:00Z")
+    elif markenlage == "merge":
+        w.projekt_prs[0]["mergedAt"] = "2026-12-05T00:00:00Z"
+    elif markenlage in ("unbekannt", "nicht-main"):
+        w.marken_rc["c" * 40] = 128 if markenlage == "unbekannt" else 1
+        w.marken_rc_papier["c" * 40] = w.marken_rc["c" * 40]
     _frei(w)
     if fall == "code-lokal":
         w.vor_main = "1"
@@ -181,11 +200,18 @@ def test_ungelandete_arbeit_sperrt(tmp_path, monkeypatch, fall):
     elif fall == "projekt-head":
         w.projekt_head = "1"
     else:
-        w.landung("Landestand: code=OFFEN papier=GELANDET")
+        # Neuester Landestand muss OFFEN sein, auch neben der alten Marken-Landung.
+        w.landung("Landestand: code=OFFEN papier=GELANDET", zeit="2026-12-06T00:00:00Z")
     frei, text = _tor(w)
     assert frei is False, text
     assert "praxis_lauf.py 2118" in text
     assert w.effects == []
+    # Eintritt am Abschluss-Verbraucher: der Befund ist der Datenvertrag seiner
+    # vorangehenden Ordner-Pruefung; die zu pruefende Praxis-Logik bleibt echt.
+    b = ot.Befund(ot.Ziel(w.target, w.zweig, repo=w.klon), "raeumbar", "OPEN", "an", "Test-Tafel")
+    with pytest.raises(ot.Abbruch, match="nichts geschlossen, nichts geraeumt"):
+        ot.beenden(w, b, "ja")
+    assert w.state == "OPEN" and w.effects == []
 
 
 @pytest.mark.parametrize("fall", ["projekt-prs", "projekt-ls-remote", "marken", "grundkopie",
@@ -258,22 +284,47 @@ def test_abgeloester_kopf_sperrt_ohne_jede_landung(tmp_path, monkeypatch, seite)
 
 @pytest.mark.parametrize("art,sha", [("code", "a"), ("papier", "c")])
 @pytest.mark.parametrize("rc", [1, 128])
-def test_marken_commit_nicht_auf_main_sperrt(tmp_path, monkeypatch, art, sha, rc):
+def test_marken_commit_nicht_auf_main_meldet(tmp_path, monkeypatch, art, sha, rc):
     w = _Welt(tmp_path, monkeypatch)
     _frei(w)
     w.marken_rc[sha * 40] = rc
+    w.marken_rc_papier[sha * 40] = rc
     frei, text = _tor(w)
-    assert frei is False, text
+    # V7: #5826 E1, Hans 2026-12-29: unbekannte/fremde Marke meldet statt zu halten.
+    assert frei is True and "Hinweis" in text, text
     assert sha * 12 in text and "origin/main" in text and "praxis_lauf.py 2118" in text
     assert art in text
 
 
-def test_marke_aelter_als_fremd_merge_sperrt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rc", [1, 128])
+def test_papier_marken_commit_nur_in_papier_haupt_gibt_frei(tmp_path, monkeypatch, rc):
+    """Faengt: fehlende Repo-Trennung; gueltiger Papier-Beleg erlaubt Schliessen.
+
+    Faengt nicht: echtes Git, gh oder Raeumen.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    w.marken_rc["c" * 40] = rc
+    w.marken_rc_papier = {"c" * 40: rc}
+    assert "Hinweis" in _frei(w)
+    w.marken_rc_papier["c" * 40] = 0
+    w.protokoll_git.clear()
+    # V7/G4 E1m: vor E1 hielt LEER ohne Landestand am Code-Ort an;
+    # der Papier-Beleg ersetzt den Halt, nicht die Meldung des Code-Mangels.
+    text = _frei(w)
+    assert "Hinweis" in text and "im Code-Repo nicht auf origin/main belegt" in text
+    assert "im Papier-Repo belegt" in text
+    assert ("Commit unbekannt" in text) == (rc == 128)
+    assert [k["cwd"] for a, k in w.protokoll_git
+            if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
+
+
+def test_marke_aelter_als_fremd_merge_meldet(tmp_path, monkeypatch):
     w = _Welt(tmp_path, monkeypatch)
     _frei(w)
     w.projekt_prs[0]["mergedAt"] = "2026-12-05T00:00:00Z"
     frei, text = _tor(w)
-    assert frei is False, text
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Alter bleibt sichtbar, sperrt aber nicht.
+    assert frei is True and "Hinweis" in text, text
     assert PROJEKT_REPO in text and "aelter" in text and "praxis_lauf.py 2118" in text
 
 
@@ -288,6 +339,7 @@ def test_projekt_merge_ohne_lande_kommentar_verlangt_marken_beleg(tmp_path, monk
         w.praxis = [p for p in w.praxis if "art=papier" not in p["body"]]
     elif fall.startswith("commit-"):
         w.marken_rc["c" * 40] = int(fall.split("-")[1])
+        w.marken_rc_papier["c" * 40] = w.marken_rc["c" * 40]
     else:
         # Eine spaetere gruene Code-Marke darf die rote Papier-Marke nicht verdecken.
         w.praxis = [dict(p, body=p["body"].replace("GRUEN", "ROT"))
@@ -295,9 +347,35 @@ def test_projekt_merge_ohne_lande_kommentar_verlangt_marken_beleg(tmp_path, monk
         w.praxis.append({"body": "PRAXIS-LAUF GRUEN commit=" + "a" * 40 +
                         " datum=2026-12-05 art=code", "createdAt": "2026-12-05T00:00:00Z"})
     frei, text = _tor(w)
-    assert frei is False, text
+    # V7: #5826 E1, Hans 2026-12-29: Papier-Marken sind Hinweise; Landungsbelege bleiben hart.
+    assert frei is True and "Hinweis" in text, text
     assert "papier" in text.lower() and "praxis_lauf.py 2118" in text
     assert w.effects == []
+
+
+@pytest.mark.parametrize("rc", [1, 128])
+@pytest.mark.parametrize("mit_landung", [False, True])
+def test_projekt_merge_mit_marken_beleg_nur_in_papier_haupt(tmp_path, monkeypatch, rc, mit_landung):
+    """Faengt: ignorierten Papier-Beleg mit/ohne Lande-Kommentar.
+
+    Faengt nicht: echtes Git, gh oder Raeumen.
+    """
+    w = _Welt(tmp_path, monkeypatch)
+    if not mit_landung:
+        w.praxis = [p for p in w.praxis if "LANDE-TELEMETRIE" not in p["body"]]
+    w.marken_rc["c" * 40] = rc
+    w.marken_rc_papier = {"c" * 40: rc}
+    assert "Hinweis" in _frei(w)
+    w.marken_rc_papier["c" * 40] = 0
+    w.protokoll_git.clear()
+    # V7/G4 E1m: Der alte Halt am Code-Ort bleibt mit seinem Mangel sichtbar,
+    # auch bei Projekt-Landung ohne ausdruecklichen LEER-Landestand.
+    text = _frei(w)
+    assert "Hinweis" in text and "im Code-Repo nicht auf origin/main belegt" in text
+    assert "im Papier-Repo belegt" in text
+    assert ("Commit unbekannt" in text) == (rc == 128)
+    assert [k["cwd"] for a, k in w.protokoll_git
+            if a == ("merge-base", "--is-ancestor", "c" * 40, "origin/main")] == [w.target, w.papier_haupt]
 
 
 def test_projekt_rest_ohne_git_verknuepfung_gibt_frei(tmp_path, monkeypatch):
