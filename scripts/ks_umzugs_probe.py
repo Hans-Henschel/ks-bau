@@ -1175,6 +1175,8 @@ def probe(a) -> tuple:
             "arbeitsordner_original": orig_arbeit, "arbeitsordner_kopie": kopie_arbeit, "fremd_probe": fremd_quelle,
             "venv": None, "abgleich_geaendert": None}
     env = og.git_umgebung()
+    env.pop("REPO_ROOT", None)
+    env["KS_AUFTRAG_ORT"] = w_haupt  # Auch Zeile 7 liest die Vorlagen der Kopie, nicht des echten Systems.
     env["KS_SYSTEM_ORT"] = wegwerf         # NUR in der Umgebung der Kindprozesse (nie im Elternprozess)
     if sicher_ok:
         abgl = os.path.join(repo, "scripts", "ks_ort_abgleich.py")

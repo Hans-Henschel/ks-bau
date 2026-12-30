@@ -1688,6 +1688,68 @@ def test_ohne_repo_kommen_vorlagen_aus_der_werkstatt(tmp_path, monkeypatch, caps
     assert list((w / up.PROBE_ORDNER / up.ABGLEICH_ZIEL / 'aufgaben').glob('*.xml'))
 
 
+# Naechster: test_ohne_repo_kommen_vorlagen_aus_der_werkstatt prueft keinen
+# defekten Kopierstand und fuehrt Kind-Umgebungen nur im Elternprozess nach.
+# R7 Punkt 2: „Fehlt dort docs/worker, muss die Probe rot sein.“
+@pytest.mark.parametrize('ohne_vorlagen', [False, True])
+def test_probe_liest_die_kopie_nicht_das_echte_system(tmp_path, monkeypatch, ohne_vorlagen):
+    s = baue_system(tmp_path / 'welt')
+    w = tmp_path / 'wegwerf'
+    haupt = w / 'Bau_System'
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(s['haupt']))
+    monkeypatch.setenv('REPO_ROOT', str(s['haupt']))
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(s['ort']))
+    original_kopieren = up.kopiere_baum
+
+    def kopieren(quelle, ziel, wegwerf):
+        original_kopieren(quelle, ziel, wegwerf)
+        if os.path.normcase(os.path.abspath(ziel)) == os.path.normcase(str(haupt)):
+            if ohne_vorlagen:
+                # Eigene, nie versionierte Wegwerf-Kopie; nicht die Quelle.
+                shutil.rmtree(haupt / 'docs/worker')
+            else:
+                for p in (haupt / 'docs/worker').glob('*.task.xml'):
+                    p.write_text(p.read_text(encoding='utf-8') + '<!-- KOPIE -->', encoding='utf-8')
+
+    monkeypatch.setattr(up, 'kopiere_baum', kopieren)
+    gesehen = []
+    original_kind = up._kind
+
+    def kind(skript, args, env):
+        if os.path.basename(skript) == 'ks_ort_abgleich.py':
+            # V1: echte Kindprozesse noetig, um geerbte Orts-Variablen zu pruefen.
+            k = original_kind(skript, args, env)
+            gesehen.append((args[0], k.returncode, dict(env)))
+            return k
+        raise AssertionError('unerwarteter Kindprozess')
+
+    monkeypatch.setattr(up, '_kind', kind)
+    monkeypatch.setattr(up, 'baue_umgebung', lambda *a: {'ok': True, 'text': 'ausserhalb Testgrenze'})
+    for nr in ('3', '4', '8', '9', '10', '10b'):
+        monkeypatch.setattr(up, 'zeile_' + nr, lambda *a, nr=nr: up._zeile(nr, True, 0, 'ausserhalb Testgrenze'))
+    monkeypatch.setattr(up, 'zeile_5', lambda *a: (up._zeile('5', True, 0, 'ausserhalb Testgrenze'), {}))
+    args = SimpleNamespace(quelle_haupt=str(s['haupt']), alt_ort=[str(s['ort'])], repo=None,
+                           arbeitsordner=list(map(str, s['arbeit'])), fremd_probe=str(s['fremd']),
+                           wegwerf_ort=str(w), venv_weg='venv', claude_projekte=str(s['claude']))
+    zeilen, _ = up.probe(args)
+    status = {z['nr']: z['status'] for z in zeilen}
+    if ohne_vorlagen:
+        assert status['1'] == status['7'] == 'nein', zeilen
+        assert gesehen and all(rc != 0 for _, rc, _ in gesehen)
+    else:
+        assert status['1'] == status['7'] == 'ja', zeilen
+        assert [(modus, rc) for modus, rc, _ in gesehen] == [
+            ('anwenden', 0), ('pruefen', 0), ('erzeugen', 0), ('erzeugen', 0)]
+        for ziel in (w / up.PROBE_ORDNER / up.ABGLEICH_ZIEL,
+                     w / up.PROBE_ORDNER / 'zwei/ziel_ort_a',
+                     w / up.PROBE_ORDNER / 'zwei/ziel_ort_b'):
+            xml = list((ziel / 'aufgaben').glob('*.xml'))
+            assert xml and all('KOPIE' in p.read_text(encoding='utf-8') for p in xml)
+    assert all(env.get('KS_AUFTRAG_ORT') == str(haupt) and 'REPO_ROOT' not in env
+               for _, _, env in gesehen)
+    assert os.environ['KS_AUFTRAG_ORT'] == os.environ['REPO_ROOT'] == str(s['haupt'])
+
+
 def test_t61_7_probe_nutzt_lokales_bare_repo_und_pruefen_rc_0(tmp_path, monkeypatch, capsys):
     """Audit 3: lauf_gruen prueft bisher nicht gezielt Herkunft und rc der Zeile 1.
 

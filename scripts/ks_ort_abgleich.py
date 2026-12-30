@@ -923,7 +923,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ort", default=None, help="Soll-Ort; Vorgabe: KS_SYSTEM_ORT (wurzeln), sonst Lage des Hauptordners")
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort fuer die Pruefung von ks-projekt.json (mehrfach)")
     ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/_sicherung/ks_ort_abgleich laut Orts-Liste (Zweck erzeugt)")
-    ap.add_argument("--repo", default=None, help="Repo mit den Vorlagen; Vorgabe: Werkstatt (worker_tafel.werkstatt_wurzel)")
+    ap.add_argument("--repo", default=None, help="Repo mit Code UND Vorlagen; ohne --repo: Code vom Skript-Repo, Vorlagen vom --ort-Hauptordner mit docs/worker, sonst Werkstatt")
     ap.add_argument("--hauptordner", default=None, help="nur Pruef-Gegenstand: muss dem aus --ort abgeleiteten Hauptordner entsprechen, sonst Abbruch")
     ap.add_argument("--codex-datei", default=None, help="Benutzer-Datei fuer den Codex-Trockenlauf (Vorgabe: ~/.codex/hooks.json, nur gelesen)")
     quelle = ap.add_mutually_exclusive_group()
@@ -940,12 +940,18 @@ def main(argv=None) -> int:
         ort = a.ort or wurzeln.systemorte().system_ort
         # erzeugen, pruefen und die No-op-Wiederholung ohne `--ziel` nutzen denselben Ordner.
         ziel = a.ziel or vorgabe_ziel(ort)
+        abgeleitet = wurzeln.systemorte(system_ort=ort, env={}).hauptordner
         try:
-            vorlagen_repo = a.repo if a.repo is not None else worker_werte.werkstatt_wurzel()
+            if a.repo is not None:
+                vorlagen_repo = a.repo
+            elif a.ort is not None and os.path.isdir(os.path.join(abgeleitet, 'docs', 'worker')):
+                # Beim Umzug koennen die geerbten Einstellungen noch zum alten Ort zeigen.
+                vorlagen_repo = worker_werte.werkstatt_wurzel(env={'KS_AUFTRAG_ORT': abgeleitet})
+            else:
+                vorlagen_repo = worker_werte.werkstatt_wurzel()
         except worker_werte.WorkerFehler as exc:
             raise AbgleichFehler(str(exc)) from exc
         alt = a.alt_ort or ab._alt_vorgabe()
-        abgeleitet = wurzeln.systemorte(system_ort=ort, env={}).hauptordner
         if a.hauptordner and os.path.normcase(os.path.abspath(a.hauptordner)) != os.path.normcase(os.path.abspath(abgeleitet)):
             # A11: genau EIN Orts-Schalter (`--ort`); `--hauptordner` ist nur noch Pruef-Gegenstand.
             raise AbgleichFehler("--hauptordner %s stimmt nicht mit dem aus --ort abgeleiteten Hauptordner %s ueberein"
@@ -954,7 +960,8 @@ def main(argv=None) -> int:
                        else registrierte_aus_ordner(a.aufgaben_xml_ordner) if a.aufgaben_xml_ordner else None)
         p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert,
                   install_url=a.ks_bau_url, vorlagen_repo=vorlagen_repo)
-        ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "ableitung": p.ableitung, "hinweise": p.hinweise,
+        ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "vorlagen_repo": str(vorlagen_repo),
+                    "ableitung": p.ableitung, "hinweise": p.hinweise,
                     "handgriffe": handgriffe(ort, ziel, vorlagen_namen(p), p.ableitung["hauptordner"],
                                              alt=alt[0] if alt else ALT_PLATZHALTER, registriert=p.registriert,
                                              schritt0=p.schritt0, mit_ort=_mit_ort(p)),
@@ -991,7 +998,7 @@ def main(argv=None) -> int:
     if a.json:
         print(json.dumps(ergebnis, ensure_ascii=True, indent=1))
     else:
-        print("Abgleich Modus=%s Ort=%s Ziel=%s" % (a.modus, ort, ziel))
+        print("Abgleich Modus=%s Ort=%s Ziel=%s Vorlagen=%s" % (a.modus, ort, ziel, vorlagen_repo))
         for k in ("abweichungen", "nicht_messbar", "geaendert", "git_schritte", "hinweise"):
             for z in ergebnis.get(k, []):
                 print("%s: %s" % (k, z))

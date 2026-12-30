@@ -31,6 +31,7 @@ NAME = re.compile(r'[A-Z0-9_]+\Z')
 class WorkerTemplate(string.Template):
     delimiter = '@@'
     flags = 0
+    # Template erwartet escaped/named; (?!) laesst beide nie treffen: nur @@{NAME}, kein Escape/Kurzname.
     pattern = r'@@(?:(?P<escaped>(?!))|(?P<named>(?!))|\{(?P<braced>[A-Z0-9_]+)\}|(?P<invalid>\{))'
 
 
@@ -147,7 +148,8 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
     liste = _git(muster, 'show', ':config/worker_werte.json')
     namen = _json(liste, 'Git-Index config/worker_werte.json')
     geladen, datei = _mit_rechnerwerten(namen, werte)
-    bestand = set(_git(werkstatt, 'ls-tree', '-r', '--name-only', stand, '--', 'docs/worker').decode('utf-8').splitlines())
+    bestand = {p for p in _git(werkstatt, 'ls-tree', '-r', '--name-only', '-z', stand,
+                               '--', 'docs/worker').decode('utf-8').split('\0') if p}
     abweichung = bool(nicht_index)
     verglichen = 0
     for p, roh in sorted(musterdateien.items()):

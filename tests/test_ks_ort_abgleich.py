@@ -149,6 +149,35 @@ def test_ohne_repo_kommen_vorlagen_vom_auftragsort(tmp_path, monkeypatch):
     assert (tmp_path / 'abgleich/codex/trockenlauf.json').is_file()
 
 
+# Naechster: test_ohne_repo_kommen_vorlagen_vom_auftragsort hat am Soll-Ort
+# keine Vorlagen. Nur dieser Test faengt die alte Umgebung trotz Kopie am --ort.
+# R7 Punkt 1: „Hat der Hauptordner dieses Orts ein docs/worker, kommen die Vorlagen von dort“.
+@pytest.mark.parametrize('als_json', [False, True])
+def test_ort_mit_eigenen_vorlagen_geht_vor_alter_einstellung(
+        tmp_path, vorlagen_repo, codex_datei, monkeypatch, capsys, als_json):
+    ort = tmp_path / 'neu'
+    haupt = ort / 'Bau_System'
+    shutil.copytree(vorlagen_repo / 'docs', haupt / 'docs')
+    (tmp_path / 'alt').mkdir()
+    for p in (haupt / 'docs/worker').glob('*.task.xml'):
+        p.write_text(p.read_text(encoding='utf-8') + '<!-- KOPIE -->', encoding='utf-8')
+    monkeypatch.setenv('KS_SYSTEM_ORT', str(tmp_path / 'alt'))
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(vorlagen_repo))
+    monkeypatch.setenv('REPO_ROOT', str(vorlagen_repo))
+    monkeypatch.setattr(oa, '_repo_vorgabe', lambda: str(vorlagen_repo))
+    ziel = tmp_path / 'ziel'
+    args = ['erzeugen', '--ort', str(ort), '--ziel', str(ziel),
+            '--codex-datei', codex_datei, '--alt-ort', str(tmp_path / 'alt')]
+    assert oa.main(args + (['--json'] if als_json else [])) == 0
+    ausgabe = capsys.readouterr().out
+    xml = list((ziel / 'aufgaben').glob('*.xml'))
+    assert xml and all('KOPIE' in p.read_text(encoding='utf-8') for p in xml)
+    if als_json:
+        assert os.path.samefile(json.loads(ausgabe)['vorlagen_repo'], haupt)
+    else:
+        assert str(haupt) in ausgabe
+
+
 # Naechster: Ortsvergleich oben; dort fehlen nie Vorlagen. Plan U1 Fallen:
 # „kein docs/worker, keine *.task.xml oder kein zeitplan.json“.
 @pytest.mark.parametrize('fehlt', ['worker', 'xml', 'zeitplan'])
