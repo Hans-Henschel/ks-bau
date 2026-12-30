@@ -408,12 +408,21 @@ def lies_sperren(pfad=None, jetzt=None, auch_abgelaufene=False):
     jetzt = time.time() if jetzt is None else float(jetzt)
     roh = _lies_roh(pfad)
     gesperrt = roh.get("gesperrt")
-    if not isinstance(gesperrt, dict):
-        return {}
-    if roh.get("achse") != ACHSE_KONTO:
-        # Alt-achsige Datei: gespeicherte Familien-Keys nicht als Konten lesen.
-        if gesperrt:
-            _migriere_achse(pfad)
+    if isinstance(gesperrt, dict) and gesperrt and roh.get("achse") != ACHSE_KONTO:
+        # Die bisherige Migration bleibt allein beim bestehenden Datei-Leser.
+        _migriere_achse(pfad)
+    return sperren_auswerten(roh, jetzt=jetzt, auch_abgelaufene=auch_abgelaufene)
+
+
+def sperren_auswerten(roh, jetzt=None, auch_abgelaufene=False):
+    """Sperren aus einem gelesenen Stand, ohne Datei-Zugriff oder Migration.
+
+    Alte Familien-Achsen gelten wie bei lies_sperren als leer. Deckel,
+    Ablauf und optionale Schreiber-Felder haben dieselbe Auswertung.
+    """
+    jetzt = time.time() if jetzt is None else float(jetzt)
+    gesperrt = roh.get("gesperrt")
+    if not isinstance(gesperrt, dict) or roh.get("achse") != ACHSE_KONTO:
         return {}
     out = {}
     for key, wert in gesperrt.items():
