@@ -525,7 +525,7 @@ def _ps(p):
     return "'" + str(p).replace("'", "''") + "'"
 
 
-def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.5, wurzeln=None):
+def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.25, wurzeln=None, setup=""):
     """Zwei echte Haltestellen im Test-Treiber: vor und nach Start-Loeschphase.
 
     Auf altem Stand neuen Parameter nicht binden: RED soll den Schutzfehler,
@@ -535,10 +535,10 @@ def _schutz_lauf(tmp, *, nach="", vor="", abstand=0.5, wurzeln=None):
     skript = tmp / "schutz.ps1"
     roots = wurzeln or [tmp / "verlauf" / "*"]
     skript.write_text("\n".join([
-        "$ErrorActionPreference = 'Stop'", f". {_ps(LIB)}",
+        "$ErrorActionPreference = 'Stop'", f". {_ps(LIB)}", setup,
         "$cfg = @{ Ausfuehren = $true; TempRoot = " + _ps(tmp / "Temp")
         + "; Protokoll = " + _ps(log) + "; VerlaufWurzeln = @(" + ",".join(map(_ps, roots)) + ") }",
-        "if ((Get-Command Initialize-TempAufraeumen).Parameters.ContainsKey('VerlaufMaxAlterSek')) { $cfg.VerlaufMaxAlterSek = " + str(abstand) + " }",
+        ("$cfg.VerlaufMaxAlterSek = " + str(abstand)) if abstand is not None else "",
         "Initialize-TempAufraeumen @cfg", "Invoke-Sammeln", vor,
         "Start-Loeschphase", nach, "Invoke-Loeschphase",
     ]), encoding="utf-8-sig")
@@ -562,7 +562,7 @@ def test_doppelte_wurzeln_nur_einmal_abgefragt(tmp_path):
     _junction(tmp_path / "alias", tmp_path / "verlauf")
     log = _schutz_lauf(tmp_path, abstand=10000, wurzeln=[tmp_path / "verlauf" / "*", tmp_path / "alias" / "*"])
     zeilen = [z for z in log.splitlines() if "Verlauf-Neuaufbau:" in z]
-    assert len(zeilen) == 2, log
+    assert len(zeilen) == 1, log
     assert all("Wurzeln=1 Ordner-Abfragen=1" in z for z in zeilen), log
 
 
@@ -609,9 +609,7 @@ def test_anhaengen_an_bekannte_datei_schuetzt_ohne_neuaufbau(tmp_path):
     s = _schutz_baum(tmp_path)
     log = _schutz_lauf(tmp_path, abstand=10000, nach=f"[IO.File]::AppendAllText({_ps(tmp_path / 'verlauf' / 'p' / (U1 + '.jsonl'))}, 'neu')")
     assert (s / U1 / "alt.txt").exists()
-    # Alter Stand hat noch keinen Zaehler; Schutz war bereits vorhanden.
-    if "Verlauf-Neuaufbau:" in log:
-        assert log.count("Verlauf-Neuaufbau:") == 2, log
+    assert "Verlauf E1a: Neuaufbauten=1 " in log, log
 
 
 def test_verschwundener_ordner_schuetzt_alles(tmp_path):
@@ -745,4 +743,122 @@ def test_umgebogener_verlauf_verweis_schuetzt_alle_restlichen(tmp_path):
     _junction(tmp_path / "alias", tmp_path / "verlauf")
     alias = _ps(tmp_path / "alias")
     _schutz_lauf(tmp_path, abstand=0, wurzeln=[tmp_path / "alias" / "*"], nach=f"[IO.Directory]::Delete({alias}); & cmd /c mklink /J {alias} {_ps(tmp_path / 'anderes')} | Out-Null; if ($LASTEXITCODE -ne 0) {{ throw 'Junction fehlgeschlagen' }}")
+    _alle_bleiben(s)
+
+
+def test_neue_verlaufsdatei_loest_sofort_neuaufbau_aus(tmp_path):
+    """Bauplan B14 T16 | neue Verlaufsdatei in bekanntem Ordner löst sofort einen Neuaufbau aus; Einheit bleibt.
+
+    Naechster: test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt;
+    nur hier grosser Abstand: ohne Meldedienst wird die frische Datei uebersehen.
+    """
+    s = _schutz_baum(tmp_path)
+    # Die Sekunde prueft das vereinbarte Sofort-Fenster, nicht Prozess-Bereitschaft (H2).
+    log = _schutz_lauf(tmp_path, abstand=10000, nach=f"[IO.File]::WriteAllText({_ps(tmp_path / 'verlauf' / 'p' / (U2 + '.jsonl'))}, 'neu'); Start-Sleep -Seconds 1")
+    assert (s / U2 / 'alt.txt').exists(), log
+    assert not (s / U3).exists(), log
+    assert 'Verlauf E1a: Neuaufbauten=2 ' in log, log
+
+
+def test_kurzer_wurzelfehler_schuetzt_nur_bis_zum_naechsten_aufbau(tmp_path):
+    """Bauplan B14 T17 | kurzer Lesefehler schützt nur bis zum nächsten fehlerfreien Aufbau.
+
+    Naechster: test_fehler_beim_start_der_loeschphase_bleibt;
+    nur hier Fehler nach Start und Erholung ohne dauerhaften Wurzelverlust.
+    """
+    s = _schutz_baum(tmp_path)
+    nach = r'''
+function Get-Item {
+  [CmdletBinding()]param([string]$Path, [switch]$Force)
+  throw 'kurzer Wurzelfehler'
+}
+Update-Verlauf
+if ((Get-Schutzgrund 'UUID') -ne 'fehler') { throw 'Lesefehler schuetzt nicht' }
+Remove-Item Function:\Get-Item
+'''.replace('UUID', U2)
+    log = _schutz_lauf(tmp_path, abstand=0, nach=nach)
+    assert not (s / U2).exists(), log
+    assert 'Wurzel fehlt' not in log and 'Endpfad geaendert' not in log, log
+
+
+def test_verlauf_muster_ohne_stern_bricht_ab(tmp_path):
+    """Bauplan B14 T18 | Verlaufs-Muster ohne Stern am Ende bricht beim Start ab.
+
+    Naechster: test_fehlende_wurzel_wird_uebergangen;
+    nur hier unzulaessiges Muster statt fehlender gueltiger Wurzel.
+    """
+    s = _schutz_baum(tmp_path)
+    with pytest.raises(AssertionError, match='Verlaufs-Muster'):
+        _schutz_lauf(tmp_path, wurzeln=[tmp_path / 'verlauf' / 'D--*'])
+    _alle_bleiben(s)
+
+
+def test_neuaufbau_zeile_wird_nicht_wiederholt(tmp_path):
+    """Bauplan B14 T19 | Neuaufbau-Zeile nur beim ersten Mal und bei geänderten Zahlen.
+
+    Naechster: test_neuaufbau_folgt_dem_abstand;
+    nur hier Unterdrueckung gleicher Einzelzeilen bei unveraendertem Summenzaehler.
+    """
+    _schutz_baum(tmp_path)
+    log = _schutz_lauf(tmp_path, abstand=0)
+    assert log.count('Verlauf-Neuaufbau:') == 1, log
+    assert 'Verlauf E1a: Neuaufbauten=4 ' in log, log
+
+
+def _acl_zurueck(root):
+    subprocess.run(['icacls', str(root), '/remove:d', os.environ['USERNAME']],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **verborgen_kwargs())
+
+
+@pytest.mark.nur_lokal('ACL-Sperre greift nur ohne Admin-Recht des Kontos')
+def test_gesperrter_ordner_schuetzt_mit_betriebsvorgabe(tmp_path):
+    """Bauplan B14 T20 | Ordner nach Start der Löschphase gesperrt, Vorgabewert: alles bleibt.
+
+    Naechster: test_unlesbare_wurzel_schuetzt_alles;
+    nur hier Projekt-Rechteaenderung mit echtem Vorgabewert.
+    """
+    s = _schutz_baum(tmp_path)
+    root = tmp_path / 'verlauf' / 'p'
+    try:
+        # Die Sekunde ist das Schutz-Fenster laut Auftrag (H2), kein Bereitschafts-Warten.
+        _schutz_lauf(tmp_path, abstand=None, nach=_acl(root, True) + '; Start-Sleep -Seconds 1')
+        with pytest.raises(PermissionError):
+            os.listdir(root)
+    finally:
+        _acl_zurueck(root)
+    _alle_bleiben(s)
+
+
+def test_ausfall_des_meldediensts_faellt_auf_abstand_zurueck(tmp_path):
+    """Bauplan B14 T21 | Dienst nicht startbar: Einheit bleibt, Protokoll nennt den Ausfall einmal.
+
+    Naechster: test_neue_verlaufsdatei_in_bekanntem_ordner_schuetzt;
+    nur hier Startfehler des Meldediensts und einmalige Ausfallmeldung.
+    """
+    s = _schutz_baum(tmp_path)
+    log = _schutz_lauf(tmp_path, abstand=0,
+        setup="function Start-VerlaufMeldedienst { throw 'Test-Startfehler' }",
+        nach=f"[IO.File]::WriteAllText({_ps(tmp_path / 'verlauf' / 'p' / (U2 + '.jsonl'))}, 'neu')")
+    assert (s / U2 / 'alt.txt').exists(), log
+    assert not (s / U3).exists(), log
+    assert log.count('Verlauf-Meldedienst nicht startbar:') == 1, log
+
+
+@pytest.mark.nur_lokal('ACL-Sperre greift nur ohne Admin-Recht des Kontos')
+def test_fehler_in_einem_faden_schuetzt_alles(tmp_path):
+    """Bauplan B14 T22 | einer von mehreren Ordnern gesperrt: alles bleibt.
+
+    Naechster: test_unlesbare_wurzel_schuetzt_alles;
+    nur hier Fehler eines Projekt-Fadens zwischen erfolgreichen Ordnern.
+    """
+    s = _schutz_baum(tmp_path)
+    for i in range(12):
+        _datei(tmp_path / 'verlauf' / ('p' + str(i)) / (U1 + '.jsonl'))
+    root = tmp_path / 'verlauf' / 'p5'
+    try:
+        _schutz_lauf(tmp_path, abstand=0, nach=_acl(root, True))
+        with pytest.raises(PermissionError):
+            os.listdir(root)
+    finally:
+        _acl_zurueck(root)
     _alle_bleiben(s)
