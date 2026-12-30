@@ -17,6 +17,271 @@ pytestmark = pytest.mark.schwer(
 
 NOW = 2_000_000_000  # injizierte Uhr: auch Anlagezeit der Testdateien ist alt
 
+# E4a Nachbesserung: betroffen mr, diese Tests und 11p; Konsumenten
+# _text_datei/_blobs, Belege.lesen, _quellschutz und Inventar. Neue Abhaengigkeiten:
+# leer (ctypes/struct/itertools sind Standardbibliothek); ticket_sitzung/11c leer.
+# Vorab gefangene Fehler: 1 Medien-Volltext erreicht Lesarten; 2 LX-Link wirft
+# ValueError statt Zielschutz; 3 TypeError verliert den Arbeitsordner im Bericht.
+# Mindeststueck 7 statt 12: STEMPEL mindestens 13, HEX mindestens 12,
+# aber Belege.lesen erkennt schon den Schluessel-Anfang 'runtime' (7).
+
+@pytest.mark.parametrize("kopf", [b"\x89PNG\r\n\x1a\n", b"\x00\x00\x00\x18ftypisom"])
+def test_e4r_medien_lesarten_last(kopf, monkeypatch):
+    # E4-5 / E3-2/3: Nachbar test_rest3_git_blob_blockweise prueft nur
+    # Blockgroessen, nicht den an text_lesarten weitergegebenen Medienanteil.
+    import random
+    roh = kopf + random.Random(5401).randbytes(1 << 20)
+    menge = 0
+    original = mr.text_lesarten
+    def lesen(text):
+        nonlocal menge
+        for lesart in original(text):
+            menge += len(lesart)
+            yield lesart
+    monkeypatch.setattr(mr, "text_lesarten", lesen)
+    b = mr.Belege()
+    for text in mr._text_bloecke([roh]):
+        b.lesen(text)
+    # Deterministische Daten und Lesartenzeichen statt Stoppuhr: <= 1/20 Rohtext
+    # (grosszuegig gegen das gemessene benoetigte Tempo 11,3 -> 0,5 s/MB).
+    assert menge < len(roh) / 20
+
+
+@pytest.mark.parametrize("kopf", [
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff\xe0", b"GIF87a", b"GIF89a",
+    b"RIFF\x00\x00\x00\x00WEBP", b"RIFF\x00\x00\x00\x00WAVE",
+    b"\x00\x00\x00\x18ftypisom", b"\x00\x00\x00\x14ftypqt  ",
+    b"\x1a\x45\xdf\xa3", b"ID3", b"\xff\xfb\x90\x00", b"OggS", b"fLaC",
+])
+@pytest.mark.parametrize("encoding", ["ascii", "utf-16-le", "utf-16-be"])
+def test_e4r_medien_stuecke_blockrand(kopf, encoding):
+    # E4-5 / E3-2/3/9: Nachbar test_n3_text_blockweise_mit_ueberlappung
+    # prueft keine Mediensignaturen und keine getrennten kurzen Schluessel.
+    text = "20200101T120000Z%2F_" + "ab" * 32
+    daten = kopf + b"\x01" * 20 + text.encode(encoding) + b"\x01" * 9
+    daten += "runtime".encode(encoding) + b"\x01" * 9
+    daten += b"abc123\x01def456\x01"  # Nicht zu einer Pruefsumme verbinden.
+    for breite in (1, 17, 64):  # auch Signatur/UTF-16-Code-Unit getrennt
+        b = mr.Belege()
+        for stueck in mr._text_bloecke(daten[i:i+breite] for i in range(0, len(daten), breite)):
+            b.lesen(stueck)
+        assert b.genannt({"20200101T120000"}) and b.hash_genannt("ab" * 32)
+        assert "runtime" in b.schluessel
+        assert not b.hash_genannt("abc123def456" + "0" * 52)
+
+
+@pytest.mark.parametrize("daten", [b"{\"x\": 42}", b"RIFFxxxxAVI ", b"\x00binary\x01without-signature"])
+def test_e4r_ohne_medien_signatur_unveraendert(daten):
+    # E4-5: Nachbar n3_text_blockweise; nur neu: bytegenaue alte Fenster.
+    bloecke = [daten[:5], daten[5:]]
+    rest, erwartet = "", []
+    import re
+    for block in bloecke:
+        roh = rest + block.decode("latin-1")
+        erwartet.append(roh)
+        kompakt = re.sub(r"\x00{2,}", "\x00\x00", roh)
+        rest = re.sub(r"[^a-zA-Z0-9%\\&#;\x00]+", "/", kompakt)[-2 * mr.TEXT_UEBERLAPPUNG:]
+    assert list(mr._text_bloecke(bloecke)) == erwartet
+
+
+@pytest.mark.parametrize("zielart", ["relativ", "mnt", "linux", "tot", "pufferfehler", "pufferfehlt", "defekt", "fremdtag"])
+def test_e4r_wsl_linkziel(auswahl_welt, tmp_path, monkeypatch, zielart):
+    # E3-8 / Stoerung: Ablage unlesbar. Nachbar
+    # test_audit_linkziel_datei_fehler_und_nicht_vorhanden hat kein LX-Reparse.
+    import struct
+    from types import SimpleNamespace
+    root, runs = auswahl_welt
+    quelle = tmp_path / "wsl-quelle"
+    quelle.mkdir()
+    link = quelle / "lx-link"
+    link.touch()
+    tag = 0xA000001D if zielart != "fremdtag" else 0xA0000099
+    original = Path.lstat
+    def lstat(p, *a, **kw):
+        if p == link:
+            return SimpleNamespace(st_mode=0, st_file_attributes=0x400, st_reparse_tag=tag)
+        return original(p, *a, **kw)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    original_resolve = Path.resolve
+    windows_ziel = None
+    def resolve(p, *a, **kw):
+        if p == link:
+            raise ValueError("not a symbolic link")
+        if windows_ziel is not None and p == windows_ziel:
+            # POSIX hat kein Laufwerk: nur die physische Zielaufloesung
+            # emulieren, Reparse-Parser und Auswahl bleiben echt.
+            return original_resolve(runs[0], *a, **kw)
+        return original_resolve(p, *a, **kw)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    ziel = os.path.relpath(runs[0], quelle).replace("\\", "/")
+    if zielart == "mnt":
+        laufwerk, rest = os.path.splitdrive(str(runs[0]))
+        if not laufwerk:
+            laufwerk, rest = "C:", runs[0].as_posix()
+            windows_ziel = Path(os.path.abspath(laufwerk + rest))
+        ziel = "/mnt/" + laufwerk[0].lower() + rest.replace("\\", "/")
+    elif zielart == "linux":
+        ziel = "/home/anderes/projekt"
+    elif zielart == "tot":
+        ziel = "fehlt"
+    payload = (2).to_bytes(4, "little") + ziel.encode("utf-8")
+    puffer = struct.pack("<IHH", tag, len(payload), 0) + payload
+    def puffer_lesen(p):
+        assert p == link
+        if zielart == "pufferfehler":
+            raise OSError("Reparse nicht lesbar")
+        if zielart == "pufferfehlt":
+            raise FileNotFoundError("Puffer unlesbar trotz vorhandenem Link")
+        if zielart == "defekt":
+            return puffer[:-1]
+        return puffer
+    monkeypatch.setattr(mr, "_reparse_puffer_lesen", puffer_lesen, raising=False)
+    if windows_ziel is not None:
+        assert mr._rohes_linkziel(link) == windows_ziel
+    ziele, fehler = set(), []
+    mr.linkziele_lesen([quelle], ziele=ziele, fehler=fehler)
+    if zielart in ("pufferfehler", "pufferfehlt", "defekt", "fremdtag"):
+        assert fehler and str(link) in fehler[0] and f"0x{tag:08X}" in fehler[0]
+    else:
+        assert not fehler
+        if zielart in ("relativ", "mnt"):
+            assert runs[0].resolve() in ziele
+            b = mr.Belege(stand=NOW, linkziele=ziele)
+            s = mr.auswahl("42", [root], b, {}, jetzt=NOW, prozesse=[])
+            assert not any(e["pfad"].startswith(str(runs[0])) for e in s["entfernbar"])
+        else:
+            assert not ziele
+
+
+@pytest.mark.parametrize("quelle", ["git", "arbeit"])
+def test_e4r_medien_git_arbeit(repos, monkeypatch, quelle):
+    # E4-5 / E3-2/3: Nachbar test_n5_ascii_quellen hat keine Medien;
+    # echter Git-Blob bzw. Arbeitsdatei mit absichtlich falscher Endung.
+    monkeypatch.setattr(mr, "BLOCK", 31)
+    repo = repos[0][0]
+    text = "20200101T120000Z _runtime/probe " + "ab" * 32
+    datei(repo / "beleg.json", b"\x89PNG\r\n\x1a\n\x01" + text.encode("utf-16-le") + b"\x01")
+    if quelle == "git":
+        g(repo, "add", ".")
+        g(repo, "commit", "-m", "Medienbeleg")
+        b = mr.belege_bauen(repos[:1], [], {}, gh=github_leer, jetzt=NOW)
+    else:
+        b = mr.Belege()
+        mr.arbeitsbelege_lesen(repo, b)
+    assert b.genannt({"20200101T120000"}) and b.hash_genannt("ab" * 32)
+    assert b.projekt_genannt(Path("_runtime/probe"))
+
+
+@pytest.mark.parametrize("fehler", [False, True])
+def test_e4r_reparse_handle_schliesst(tmp_path, monkeypatch, fehler):
+    # Stoerung Ablage unlesbar / E3-8: Nachbar e4r_wsl_linkziel ersetzt
+    # den ganzen Leser; nur neu: ABI-Naht mit garantiertem CloseHandle.
+    import ctypes
+    from types import SimpleNamespace
+    geschlossen = []
+    def create(*a):
+        return 123
+    def ioctl(*a):
+        if fehler:
+            return 0
+        ctypes.memmove(a[4], b"Puffer", 6)
+        a[6]._obj.value = 6
+        return 1
+    def close(handle):
+        geschlossen.append(handle)
+        return 1
+    kernel = SimpleNamespace(CreateFileW=create, DeviceIoControl=ioctl, CloseHandle=close)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError("IOCTL unlesbar"), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    # Nur die Windows-Systemgrenze emulieren, Path bleibt plattformecht.
+    monkeypatch.setattr(mr, "os", SimpleNamespace(name="nt"))
+    if fehler:
+        with pytest.raises(OSError, match="IOCTL unlesbar"):
+            mr._reparse_puffer_lesen(tmp_path / "link")
+    else:
+        assert mr._reparse_puffer_lesen(tmp_path / "link") == b"Puffer"
+    assert geschlossen == [123]
+
+
+def test_e4r_wsl_echter_reparse_puffer(tmp_path):
+    # E3-8 / Stoerung Ablage unlesbar. Nachbar e4r_wsl_linkziel ersetzt den
+    # Puffer-Leser; nur hier echtes SET/GET ohne WSL (Windows-Systemgrenze).
+    if os.name != "nt":
+        with pytest.raises(OSError, match="nur unter Windows"):
+            mr._reparse_puffer_lesen(tmp_path / "link")
+        return  # Auf POSIX kein Reparse-IOCTL; keine Windows-Zusage.
+    import ctypes
+    import struct
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID,
+                                  w.DWORD, w.DWORD, w.HANDLE)
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.DeviceIoControl.argtypes = (w.HANDLE, w.DWORD, w.LPVOID, w.DWORD,
+        w.LPVOID, w.DWORD, ctypes.POINTER(w.DWORD), w.LPVOID)
+    kernel.DeviceIoControl.restype = w.BOOL
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+    kernel.CloseHandle.restype = w.BOOL
+    ziel = tmp_path / "target"
+    ziel.mkdir()
+    link = tmp_path / "link"
+    link.touch()
+    payload = struct.pack("<I", 2) + b"target"
+    data = struct.pack("<IHH", 0xA000001D, len(payload), 0) + payload
+    handle = kernel.CreateFileW(str(link), 2, 7, None, 3, 0x02200000, None)
+    assert handle != w.HANDLE(-1).value
+    try:
+        gelesen = w.DWORD()
+        puffer = ctypes.create_string_buffer(data)
+        # SET: CTL_CODE(FILE_DEVICE_FILE_SYSTEM,41,METHOD_BUFFERED,FILE_SPECIAL_ACCESS).
+        ok = kernel.DeviceIoControl(handle, 0x000900A4, puffer, len(data),
+                                    None, 0, ctypes.byref(gelesen), None)
+        assert ok, f"FSCTL_SET_REPARSE_POINT: {ctypes.WinError(ctypes.get_last_error())}"
+    finally:
+        assert kernel.CloseHandle(handle)
+    assert link.lstat().st_reparse_tag == 0xA000001D
+    assert mr._reparse_puffer_lesen(link) == data
+    assert mr._linkziel(link) == ziel.resolve()
+    ziele = mr.linkziele_lesen([tmp_path])
+    assert ziel.resolve() in ziele
+    ziel.rmdir()  # Eigener leerer Wegwerf-Ordner: toter LX-Link wie andere.
+    assert mr._linkziel(link) is None
+
+
+@pytest.mark.parametrize("fehlerklasse", [ValueError, TypeError])
+@pytest.mark.parametrize("quelle", ["ticket", "steuer", "linklesung", "inventar"])
+def test_e4r_lesefehler_nennt_ordner(tmp_path, monkeypatch, fehlerklasse, quelle):
+    # E3-4 / Stoerung: Ablage unlesbar. Nachbar
+    # test_n3_arbeitsfehler_sperrt_alle_tickets hat nur PermissionError.
+    ordner = tmp_path / quelle
+    ordner.mkdir()
+    if quelle == "inventar":
+        # Die Auswahl liest ein echtes Wegwerf-Repo; nur die OS-Lesenaht wirft.
+        g(ordner, "init", "-b", "main")
+        def inventar(p):
+            assert p == ordner
+            raise fehlerklasse("unerwartete Form")
+        monkeypatch.setattr(mr, "inventar", inventar)
+        s = mr.auswahl("42", [ordner], mr.Belege(stand=NOW), {}, jetzt=NOW, prozesse=[])
+        assert not s["entfernbar"] and any(str(ordner) in e for e in s["fehler"])
+    elif quelle == "linklesung":
+        original = os.scandir
+        def scandir(p):
+            if Path(p) == ordner:
+                raise fehlerklasse("unerwartete Form")
+            return original(p)
+        monkeypatch.setattr(os, "scandir", scandir)
+        with pytest.raises(mr.NichtPruefbar, match=str(ordner).replace("\\", "\\\\")):
+            mr.linkziele_lesen([ordner])
+    else:
+        def lesen(*a, **kw):
+            raise fehlerklasse("unerwartete Form")
+        monkeypatch.setattr(mr, "arbeitsbelege_lesen", lesen)
+        b = mr.belege_bauen([], [ordner], {}, gh=lambda _: [], jetzt=NOW)
+        assert str(ordner.absolute()) in b.arbeitsfehler
+        assert str(ordner) in b.arbeitsfehler[str(ordner.absolute())]
+
 # Ort-Bindung: betroffen sind die sieben Auftragsdateien; Abhaengigkeiten:
 # wurzeln.systemorte, orca_ticket.raeum_liste_lesen und Wiederanlauf/Landung.
 # Neue Abhaengigkeiten: leer. Tageslauf/Schutzfristen bleiben unveraendert.
