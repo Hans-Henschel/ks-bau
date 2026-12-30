@@ -296,6 +296,20 @@ def test_ziel_im_echten_hauptordner_wird_verweigert(tmp_path, vorlagen_repo, cod
         oa.pruefe_ziel(str(haupt / "unter"))
 
 
+def test_trockenlauf_ablage_ohne_fremde_befehle(tmp_path, vorlagen_repo):
+    datei = tmp_path / "benutzer_hooks.json"
+    # Einzeilig: ein Diff naehme die ganze Zeile samt fremdem Befehl mit.
+    datei.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "python GEHEIM_fremd.py"}]}]}}), encoding="utf-8")
+    klon = str(tmp_path / "fremd" / "ks-bau" / "_haupt")
+    text = oa.codex_trockenlauf(str(vorlagen_repo), klon, str(datei))
+    daten = json.loads(text)
+    assert daten["exit"] == 0, daten
+    assert "GEHEIM" not in text
+    assert "KS-Gruppen an Position" in daten["ausgabe"]
+    assert oa.ort_slash(klon) + "/scripts/hooks/codex_user_einstieg.py" in daten["ausgabe"]
+
+
 # --- Handgriff-Liste -----------------------------------------------------------------------
 
 def test_handgriff_liste_je_zeile_befehl_vorbereitet_grund(tmp_path, vorlagen_repo, codex_datei):
@@ -403,13 +417,14 @@ def test_fremd_git_schicht_ohne_hooks_und_ks_projekt_json_pruefung(tmp_path, vor
     assert og.soll_ist(str(h), hooks=False) == [] and og._konfig(str(h), "core.hooksPath") is None
 
 
-def test_codex_trockenlauf_nie_schreiben_und_nennt_den_neuen_hauptordner(tmp_path, vorlagen_repo, codex_datei):
+# T6109 E1: Die Codex-Haken laufen aus dem Werkzeug-Klon, nicht mehr aus dem Hauptordner.
+def test_trockenlauf_ort_abgleich_nennt_werkzeug_klon(tmp_path, vorlagen_repo, codex_datei):
     a, _b = _orte(tmp_path)
     vorher = open(codex_datei, "rb").read()
     assert lauf(*_args("erzeugen", a, tmp_path / "z", vorlagen_repo, codex_datei, tmp_path / "alt")).returncode == 0
     j = json.loads((tmp_path / "z" / "codex" / "trockenlauf.json").read_text(encoding="utf-8"))
     assert j["exit"] == 0 and "--schreiben" not in j["befehl"]
-    assert oa.ort_slash(str(a)) + "/Bau_System/scripts/hooks/codex_user_einstieg.py" in oa.ort_slash(j["ausgabe"])
+    assert oa.ort_slash(str(a)) + "/Bau_System.fremd/ks-bau/_haupt/scripts/hooks/codex_user_einstieg.py" in oa.ort_slash(j["ausgabe"])
     assert open(codex_datei, "rb").read() == vorher
 
 
@@ -960,3 +975,20 @@ def test_t61_6_git_pruefung_nicht_ausfuehrbar_bleibt_unberuehrt(install_welt, in
     assert oa.main(["anwenden", *basis]) == 1
     assert "Git-Pruefung nicht ausfuehrbar: Git-Testausfall" in capsys.readouterr().out
     assert (_baum(ort), _baum(ziel)) == vorher
+
+
+def test_pruefen_haengt_nicht_an_orca_dateien(tmp_path, vorlagen_repo, monkeypatch):
+    """Ohne `--codex-datei` wird nur `~/.codex/hooks.json` geprueft; Orca-Inhalte aendern nichts."""
+    heim, appdata = tmp_path / "heim", tmp_path / "appdata"
+    (heim / ".codex").mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(heim))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    klon = str(tmp_path / "fremd" / "ks-bau" / "_haupt")
+    vorher = oa.codex_trockenlauf(str(vorlagen_repo), klon, None)
+    orca = appdata / "orca" / "codex-runtime-home" / "home"
+    orca.mkdir(parents=True)
+    (orca / "hooks.json").write_text("{kaputt", encoding="utf-8")
+    nachher = oa.codex_trockenlauf(str(vorlagen_repo), klon, None)
+    assert json.loads(nachher)["exit"] == 0, nachher
+    assert nachher == vorher

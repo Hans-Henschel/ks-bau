@@ -457,19 +457,27 @@ def orca_text(haupt: str, arbeitsordner: list, fremd: list) -> str:
     return "\n".join(z) + "\n"
 
 
-def codex_trockenlauf(repo: str, haupt: str, datei) -> str:
+def werkzeug_klon(so) -> str:
+    """Von dort laufen die Codex-Haken (`<Fremd-Ordner>/ks-bau/_haupt`)."""
+    return os.path.join(so.fremd_ordner, *wurzeln.KLON_PAAR)
+
+
+def codex_trockenlauf(repo: str, klon: str, datei) -> str:
     """JSON-Text des Trockenlaufs von `scripts/codex_haken_einrichten.py` (nie `--schreiben`)."""
     skript = os.path.join(repo, "scripts", "codex_haken_einrichten.py")
     if not os.path.isfile(skript):
         return json.dumps({"exit": None, "ausgabe": "Einrichter fehlt: %s" % skript}, indent=1)
-    argv = [sys.executable, "-B", skript] + (["--datei", datei] if datei else [])   # -B: kein Bytecode neben das Repo
-    env = dict(os.environ, KS_CODEX_HAUPTORDNER=haupt)   # Naht des Einrichters: Befehle nennen den Soll-Hauptordner
+    # Ohne Angabe nur die Benutzer-Datei: `pruefen` darf nicht am Live-Inhalt der Orca-Ordner haengen.
+    datei = "~/.codex/hooks.json" if datei is None else datei
+    args = ["--ohne-diff", "--datei", datei]   # Ablage ohne fremde Zeilen der Benutzer-Datei
+    argv = [sys.executable, "-B", skript] + args   # -B: kein Bytecode neben das Repo
+    env = dict(os.environ, KS_CODEX_HAUPTORDNER=klon)   # Naht des Einrichters: Befehle nennen den Soll-Werkzeug-Klon
     try:
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=env, timeout=_CODEX_ZEIT, stdin=subprocess.DEVNULL, **verborgen_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:
         raise AbgleichFehler("Trockenlauf des Codex-Einrichters nicht ausfuehrbar: %s" % exc) from exc
-    return json.dumps({"befehl": ["codex_haken_einrichten.py"] + (["--datei", datei] if datei else []),
+    return json.dumps({"befehl": ["codex_haken_einrichten.py"] + args,
                        "exit": p.returncode, "ausgabe": p.stdout, "fehler": p.stderr.strip()},
                       ensure_ascii=True, indent=1) + "\n"
 
@@ -538,7 +546,8 @@ def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT
          "grund": "Benutzer-Umgebung, Konto-Einstellung (Handgriff 6.1)",
          "rueckweg": "alten Benutzer-PATH aus %TEMP%\\ks-path-sicherung.txt zurücksetzen; KS_SYSTEM_ORT auf den alten Ort setzen oder entfernen"},
         {"befehl": "python scripts/codex_haken_einrichten.py --schreiben",
-         "vorbereitet": "%s\\codex\\trockenlauf.json (Trockenlauf des vorhandenen Einrichters)" % z,
+         "vorbereitet": "%s\\codex\\trockenlauf.json (Trockenlauf des vorhandenen Einrichters); Aufruf im Werkzeug-Klon %s"
+                        % (z, ort_win(os.path.join(ort, wurzeln.HAUPTORDNER_NAME + wurzeln.FREMD_ENDUNG, *wurzeln.KLON_PAAR))),
          "grund": "schreibt die Benutzer-Datei ~/.codex/hooks.json, nur Hans",
          "rueckweg": "automatische Sicherung der Benutzer-Datei zurücklegen"},
         {"befehl": 'powershell -File "%s\\orca\\orca_befehle.ps1"' % z,
@@ -610,7 +619,7 @@ def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_dat
     p.dateien["benutzer/benutzer_hooks.ps1"] = benutzer_hooks_text(ort, haupt)
     p.dateien["benutzer/benutzer_path.ps1"] = benutzer_path_text(ort, haupt)
     p.dateien["runner/runner_sperrpfad.ps1"] = runner_sperrpfad_text(ort)
-    p.dateien["codex/trockenlauf.json"] = codex_trockenlauf(repo, haupt, codex_datei)
+    p.dateien["codex/trockenlauf.json"] = codex_trockenlauf(repo, werkzeug_klon(so), codex_datei)
     p.dateien["umgebungen/rezepte.ps1"] = rezepte_text(haupt, so.fremd_ordner)
     p.fremd = fremd_projekte(so.fremd_ordner)
     arbeit = []

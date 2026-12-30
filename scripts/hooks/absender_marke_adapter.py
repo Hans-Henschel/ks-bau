@@ -29,9 +29,54 @@ def _git_gemeinsam(cwd):
     return None
 
 
+def _absolut(wert):
+    """Nur eine absolute Orts-Angabe zaehlt; leer oder relativ hinge am Arbeitsordner."""
+    wert = (wert or '').strip()
+    return wert if wert and Path(wert).is_absolute() else None
+
+
+def _haupt_neben_klon(repo):
+    """`<X>`, wenn `repo` unter `<X>.fremd/ks-bau/_haupt` liegt und `<X>` ein Repo ist; sonst None."""
+    teile = tuple(t.casefold() for t in repo.parts[-3:])
+    if len(teile) != 3 or teile[1:] != ('ks-bau', '_haupt') or not teile[0].endswith('.fremd'):
+        return None
+    ablage = repo.parents[1]
+    name = ablage.name[:-len('.fremd')]
+    if not name:
+        return None
+    haupt = ablage.with_name(name)
+    return haupt if haupt.is_dir() and (haupt / '.git').exists() else None
+
+
+def _system_wurzeln():
+    """Hauptordner und Werkzeug-Klon wie in `wurzeln.systemorte()`, ohne dessen git-Aufruf."""
+    ort = _absolut(os.environ.get('KS_SYSTEM_ORT'))
+    if ort:
+        basis = Path(ort) / 'Bau_System'
+    else:
+        gemeinsam = _git_gemeinsam(Path(__file__).resolve().parents[2])
+        if gemeinsam is None:
+            return ()
+        vermerk = gemeinsam / 'ks_hauptordner'
+        vermerkt = _absolut(vermerk.read_text(encoding='utf-8')) if vermerk.is_file() else None
+        basis = Path(vermerkt) if vermerkt else gemeinsam.parent
+        basis = _haupt_neben_klon(basis) or basis
+    haupt = (_absolut(os.environ.get('KS_MAIN_ROOT'))
+             or _absolut(os.environ.get('MAIN_ROOT')) or basis)
+    fremd = _absolut(os.environ.get('KS_FREMD_ABLAGE')) or str(basis) + '.fremd'
+    return Path(haupt), Path(fremd) / 'ks-bau' / '_haupt'
+
+
 def _bau_system(cwd):
-    eigen = _git_gemeinsam(Path(__file__).resolve().parents[2])
-    return eigen is not None and _git_gemeinsam(cwd) == eigen
+    """Dieselben Repos wie `_erlaubte_git_verzeichnisse()` im Codex-Einstieg: eigenes Repo,
+    Hauptordner und Werkzeug-Klon (nur echte Repo-Wurzeln), je mit allen Arbeitsordnern."""
+    ziel = _git_gemeinsam(cwd)
+    if ziel is None:
+        return False
+    if ziel == _git_gemeinsam(Path(__file__).resolve().parents[2]):
+        return True
+    return any(_git_gemeinsam(ort) == ziel
+               for ort in _system_wurzeln() if (ort / '.git').exists())
 
 
 def main(argv=None):
