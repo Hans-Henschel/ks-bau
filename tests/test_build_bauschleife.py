@@ -327,8 +327,14 @@ def test_b_alle_konten_leer_ende_kein_konto_mehr_frei(tmp_path, monkeypatch):
     assert "kein bau-faehiges Modell frei" in stderr, stderr
     assert ("In diesem Aufruf leer gemeldete Konten: konto-a, konto-b — "
             "nach 2 Modell-Lauf/Laeufen.") in stderr, stderr
-    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == \
-        {"wahl": "kein_modell_frei"}
+    # 4b R2: Konto UND Paar sind gemerkt; die Konto-Merker-Zeit muss
+    # trotzdem im Wahl-Bericht stehen (kein blosses Erschoepfungs-Signal).
+    import kontingent_stand
+    sperren = pruefer_rotation.sperren_auswerten(
+        json.loads((tmp_path / "vermerk.json").read_text(encoding="utf-8")))
+    frueheste = min(kontingent_stand.merker_zeit(s["bis"]) for s in sperren.values())
+    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == {
+        "wahl": "kein_modell_frei", "kontingent_bis": kontingent_stand.bis_kurz(frueheste)}
     # Je leerem Lauf eine Ausfall-Zeile (Automatik, Recorder) — bei JEDEM.
     assert len(ausfall) == 2, ausfall
     # (n/e) Vermerk-Zeile auch beim Ende "kein Konto frei", zusaetzlich zur

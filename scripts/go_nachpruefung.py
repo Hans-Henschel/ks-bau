@@ -168,10 +168,9 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     Kontingent-Ausfall im selben Fall) ganz uebersprungen.
     `bevorzugte_cli_nicht` stellt freie Kandidaten dieser CLI zurueck, noch vor
     Kandidaten auf weich gesperrten Konten; None laesst die Reihenfolge unberuehrt.
-    Standard `()`/`konten_hart=False` = Auswahl wie bisher (byte-gleich fuer
-    go_sichtung und Tests).
-    Die Freigabe-Liste wird nicht umgangen: der Kandidat laeuft weiter durch alle
-    Filter und der Kandidaten-Vorrat kommt unveraendert aus `eskalation.kandidaten`.
+    Alle Filter und die Rueckkehr-Zeit kommen aus `eskalation.waehle()`.
+    Die Lauf-Rolle folgt der Pruef-Art (auch go_sichtung); das Ergebnis traegt
+    Startnamen, Denkstufe und Wahlgrund fuer den Adapter.
     """
     fam = gc.familie(original)
     if fam is None:
@@ -197,7 +196,10 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
         elif grund == "nur opencode/pi fuer Nachpruefung gemessen":
             grund = "nur opencode/pi gemessen"
         elif grund == "Konto im Aufruf ausgeschlossen":
-            grund = "Konto %s leer (Kontingent-Signal im Lauf)" % gc.konto(model, cli=cli)
+            konto = gc.konto(model, cli=cli)
+            grund = ("Konto %s nach Anbieter-Ausfall ausgeschlossen" % konto
+                     if bevorzugte_cli_nicht is not None else
+                     "Konto %s leer (Kontingent-Signal im Lauf)" % konto)
         melden("ausgeschlossen %s/%s: %s" % (cli, model, grund))
     melden(wahl.grund)
     if wahl.model is not None:

@@ -119,10 +119,17 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         alt = None
     alt_dauer = perf_counter() - start
     start = perf_counter()
-    neu = es.waehle(rolle, **kw)
+    if fall == "karte-unlesbar":
+        # Wie die alten Aufrufer jetzt ein technischer Fehler, kein Wahl-Ergebnis.
+        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+            es.waehle(rolle, **kw)
+        neu = None
+        paar = neu_bis = None
+    else:
+        neu = es.waehle(rolle, **kw)
+        paar = (neu.cli, neu.startname) if neu.model is not None else None
+        neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     neu_dauer = perf_counter() - start
-    paar = (neu.cli, neu.startname) if neu.model is not None else None
-    neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     record_property("vergleich", dict(weg=weg, fall=fall, alt=alt, neu=paar,
                     alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
     print("VERGLEICH " + json.dumps(dict(weg=weg, fall=fall, alt=alt, neu=paar,

@@ -1165,8 +1165,8 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     karte = explizite Freigabe-Karte {(cli,model): {freigabe, basismodell}};
     None => _auto_karte (alle geeignet, je eigenes Basismodell)."""
     import modellkarte
-    orig_wahlkarte = modellkarte.kategorie_quelle
-    orig_sortiere = pruefer_rotation.sortiere
+    from unittest.mock import patch
+    wahl_patch = contextlib.ExitStack()
     orig_kand = eskalation.kandidaten
     orig_adapter = build.run_adapter
     orig_karte = build._bau_karte
@@ -1190,8 +1190,6 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     eskalation.kandidaten = fake_kandidaten
     build.run_adapter = fake_run_adapter
     build._bau_karte = lambda melder=None: effektiv_karte
-    modellkarte.kategorie_quelle = lambda: effektiv_karte
-    pruefer_rotation.sortiere = lambda roh, **kw: roh
     os.environ[pruefer_rotation.SPEICHER_ENV] = store_path
     os.environ["KS_FAKE_CLI"] = "1"  # nur die Modellname-Eingangspruefung umgehen
     tf = tempfile.NamedTemporaryFile("w", suffix="_task.txt", delete=False, encoding="utf-8")
@@ -1199,6 +1197,8 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     tf.close()
     out_dir = tempfile.mkdtemp(prefix="build_mw_")
     try:
+        wahl_patch.enter_context(patch.object(modellkarte, "kategorie_quelle", lambda: effektiv_karte))
+        wahl_patch.enter_context(patch.object(pruefer_rotation, "sortiere", lambda roh, **kw: roh))
         # Der Snapshot traegt Sperren, nicht mehr ein Rang-Feld der Attrappe.
         for k in pool:
             if k.get("rang_gesperrt"):
@@ -1215,8 +1215,7 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
         if mitschnitt is not None:
             mitschnitt["stdout"], mitschnitt["stderr"] = ausgabe.getvalue(), fehler.getvalue()
     finally:
-        modellkarte.kategorie_quelle = orig_wahlkarte
-        pruefer_rotation.sortiere = orig_sortiere
+        wahl_patch.close()
         eskalation.kandidaten = orig_kand
         build.run_adapter = orig_adapter
         build._bau_karte = orig_karte

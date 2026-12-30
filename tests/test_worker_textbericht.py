@@ -54,11 +54,9 @@ class Fake(AblageAussen):
             return self.auftrag
         return "a" * 40
 
-    def routing_freigegebene(self):
-        return self.kand
-
-    def kandidaten(self):
-        return [{"cli": c, "model": m} for c, m in self.kand]
+    def waehle(self, *, benutzt=()):
+        from _worker_ablage import wahl_aus_testdaten
+        return wahl_aus_testdaten(self.kand, benutzt=benutzt)
 
     def festes_skript(self, pfad, nur_pruefen, *, berichte=None, fenster_stunden=None):
         # E3 isolates the writer. E5's unavailable profiles use the repo fallback;
@@ -203,7 +201,9 @@ def test_13_alle_routing_traeger_standardweg(umgebung, cli):
     assert "--claude-werkzeuge" not in argv
     assert argv == ["run", "--cli", cli, "--model", "aus-engine",
                     "--prompt-file", argv[argv.index("--prompt-file") + 1],
-                    "--lauf-rolle", "worker", ws.ADAPTER_SCHALTER_OHNE_WERKZEUGE]
+                    "--lauf-rolle", "worker", ws.ADAPTER_SCHALTER_OHNE_WERKZEUGE,
+                    "--wahl-grund", f.wahl_grund]
+    assert f.wahl_grund.startswith("Wahl worker: " + cli + "/aus-engine")
     assert "sperre" not in ws.auftrag_parsen(AUFTRAG, "newsfeed")
 
 

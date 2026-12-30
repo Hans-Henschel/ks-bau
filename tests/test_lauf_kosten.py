@@ -455,7 +455,7 @@ def test_sammel_dienst_bildet_alle_neuen_merkmale_ab():
     config = yaml.safe_load((Path(__file__).resolve().parents[1] /
                              "config/otel_collector.yaml").read_text(encoding="utf-8"))
     actions = config["processors"]["attributes/langfuse_ks"]["actions"]
-    for name in ("konto", "kostenart", "kontingent_start", "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
+    for name in ("konto", "wahl_grund", "kostenart", "kontingent_start", "bau_versuch", "bau_stufe", "bau_wechsel", "bau_weiterzug"):
         assert name in cli_adapter.TRACE_METADATA_FELDER
         assert {"key": "langfuse.trace.metadata." + name,
                 "from_attribute": "langsmith.metadata." + name, "action": "upsert"} in actions

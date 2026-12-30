@@ -174,11 +174,9 @@ def starter(ws, tmp_path, routine, daten, *, antwort="Testbericht.", fehler=Fals
                 raise ws.WorkerFehler("Test: festes Skript fehlgeschlagen")
             return deepcopy(daten)
 
-        def routing_freigegebene(self):
-            return [("test", "modell")]
-
-        def kandidaten(self):
-            return [{"cli": "test", "model": "modell"}]
+        def waehle(self, *, benutzt=()):
+            from _worker_ablage import wahl_aus_testdaten
+            return wahl_aus_testdaten([("test", "modell")], benutzt=benutzt)
 
         def adapter(self, argv):
             if argv == ["run", "--help"]:
@@ -192,7 +190,7 @@ def starter(ws, tmp_path, routine, daten, *, antwort="Testbericht.", fehler=Fals
             return 0, json.dumps({"cli": "test", "model": "modell", "raw_output": text,
                                    "meta": {"returncode": 0, "run_status": "ok"}}), ""
 
-        def frage(self, frage, modell):
+        def frage(self, frage, modell, *, wahl_grund=None):
             # Nur die Classifier-Systemgrenze ersetzen; Planung, Auswertung,
             # Bericht und Ablage der Urteilsstufe bleiben echter Produkt-Code.
             self.fragen.append((frage, modell))

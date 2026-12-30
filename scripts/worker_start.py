@@ -361,10 +361,10 @@ class Aussen:
             p = _lauf(befehl, self.root, env=env)
         return p.returncode, p.stdout, p.stderr
 
-    def frage(self, frage, modell):
+    def frage(self, frage, modell, *, wahl_grund=None):
         """Eine Classifier-Frage (W2-E2b); der Classifier meldet Ausfaelle selbst, wirft nicht."""
         import classifier
-        return classifier.frage_stellen(frage, modell)
+        return classifier.frage_stellen(frage, modell, wahl_grund=wahl_grund)
 
 
 # --------------------------------------------------------------------------- #
@@ -494,12 +494,16 @@ def modell_waehlen(aussen, ausgeschlossen=()):
     Kein Name im Starter, kein Vorzug, kein Ersatz: keiner / Karte unlesbar = Fehler.
     """
     import kontingent_stand
+    import modellkarte
+    aussen.wahl_grund = None
     try:
         wahl = aussen.waehle(benutzt=ausgeschlossen)
+    except modellkarte.ModellkarteError as exc:
+        raise WorkerFehler(str(exc)) from exc
     except Exception as exc:
         raise WorkerFehler("Kandidaten der Engine nicht lesbar: %s" % exc) from exc
-    aussen.wahl_grund = wahl.grund
     if wahl.model is not None:
+        aussen.wahl_grund = wahl.grund
         return wahl.cli, wahl.startname
     if wahl.kontingent_bis is not None:
         raise WorkerFehler("kein routing-Modell: Kontingent leer; frueheste Rueckkehr %s"
@@ -1649,7 +1653,8 @@ def urteile_lauf(aussen, auftrag, daten, routine, kriterien, nein_kennungen, fre
                  "grund": "Prompt %d Zeichen, über der Adapter-Schwelle %d - nicht ans Modell gegeben, Hans prüft"
                           % (laenge[0], laenge[1])}
         else:
-            r = urteile_auswerten(v, aussen.frage(frage, name), nein_kennungen)
+            r = urteile_auswerten(v, aussen.frage(frage, name,
+                wahl_grund=aussen.wahl_grund), nein_kennungen)
         alt = bekannt.get((v["nr"], v["art"]))
         r.update(vorschlag=v, status="bewertet" if r["urteil"] else "ausfall")
         r["melden"] = bool(r["urteil"] in ("ja", "unklar") and not (alt and alt[1] in ("ja", "unklar")))

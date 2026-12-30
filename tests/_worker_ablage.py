@@ -3,6 +3,24 @@ import worker_ablage as wa
 import worker_start as ws
 
 
+def wahl_aus_testdaten(paare, *, traeger=None, benutzt=()):
+    """Echte Wahl, aber nur eingespeiste Daten; kein Karten-/Registry-Zugriff."""
+    import os
+    import pytest
+    import eskalation
+    import modellkarte
+    import pruefer_rotation
+    karte = {p: dict(freigabe={"routing"}, basismodell=p[1])
+             for p in (paare if traeger is None else traeger)}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(modellkarte, "kategorie_quelle", lambda: karte)
+        mp.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
+        mp.setattr(eskalation, "kandidaten", lambda *a, **kw: [
+            dict(cli=c, model=m, familie="Test", konto="test") for c, m in paare])
+        return eskalation.waehle("worker", kontingent=False, benutzt=benutzt,
+            rotation_pfad=os.devnull, melder=lambda text: None)
+
+
 class AblageAussen(ws.Aussen):
     def __init__(self, root):
         super().__init__(root)

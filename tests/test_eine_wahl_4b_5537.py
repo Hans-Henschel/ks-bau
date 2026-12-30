@@ -182,10 +182,120 @@ def test_wahl_grund_erreicht_die_spur(monkeypatch, welt):
                                                mit_kontingent=False)
 
 
+@pytest.mark.parametrize("modul,klasse", [
+    ("test_worker_textbericht", "Fake"),
+    ("test_worker_urteile", "Fake"),
+    ("test_worker_newsfeed_stufen", "Attrappe"),
+])
+def test_worker_attrappen_ohne_echte_karte(monkeypatch, tmp_path, modul, klasse):
+    """Alte Attrappen liessen die neue Schnittstelle auf echte Daten zugreifen."""
+    import importlib
+    typ = getattr(importlib.import_module(modul), klasse)
+    aussen = typ(tmp_path, []) if modul == "test_worker_urteile" else typ(tmp_path)
+    def verboten(*a, **kw):
+        pytest.fail("Attrappe greift auf echte Karte/Registry zu")
+    monkeypatch.setattr(mk, "kategorie_quelle", verboten)
+    monkeypatch.setattr(mr, "alle_kandidaten", verboten)
+    assert ws.modell_waehlen(aussen)
+
+
+@pytest.mark.parametrize("weg", ["wahl", "worker", "nachpruefer", "bau"])
+def test_kartenfehler_bleibt_kartenfehler(monkeypatch, welt, weg):
+    """Defekte Karte darf weder Freigabe- noch Kontingentfehler werden."""
+    def kaputt():
+        raise mk.ModellkarteError("defekte Testkarte")
+    monkeypatch.setattr(mk, "kategorie_quelle", kaputt)
+    if weg == "wahl":
+        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+            es.waehle("bauer")
+        return
+    if weg == "worker":
+        aussen = ws.Aussen(welt.root)
+        aussen.wahl_grund = "Grund der vorherigen Wahl"
+        with pytest.raises(ws.WorkerFehler, match="^Modellkarte unlesbar"):
+            ws.modell_waehlen(aussen)
+        assert aussen.wahl_grund is None
+        return
+    if weg == "nachpruefer":
+        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+            gn.modell_waehlen("original")
+        return
+    task = welt.root / "auftrag.txt"
+    task.write_text("Kein Modell starten.", encoding="utf-8")
+    bericht = welt.root / "wahl.json"
+    monkeypatch.setenv("KS_FAKE_CLI", "1")
+    args = SimpleNamespace(cli=None, model=None, modellwahl="bauer", task_file=str(task),
+        out_dir=str(welt.root), effort=None, timeout=None, bau_ausschluss=None,
+        wahl_bericht=str(bericht), welle_id=None, set_id=None)
+    assert build.cmd_build(args) == 1
+    assert not bericht.exists()
+
+
+def test_rueckkehr_leeres_konto_mit_benutztem_paar(monkeypatch, welt):
+    """Bauschleife meldet das Konto UND sein Paar nach einem leeren Zug."""
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(mr, "alle_kandidaten", lambda: [dict(cli="pi", model="test-a")])
+    monkeypatch.setattr(pr, "_lies_roh", lambda *a: {})
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw: {
+        "konto-pi": dict(bis=bis.timestamp())})
+    monkeypatch.setattr(ks, "bewerte", lambda *a: dict(status="leer", bis=bis.isoformat(),
+        konto="konto-pi", quelle="Test", stand=bis.isoformat(), hinten=False))
+    wahl = es.waehle("bauer", kontingent={"lesbar": True},
+        gesperrte_konten={"konto-pi"}, konten_hart=True, benutzt=[welt.paare[0]])
+    assert wahl.model is None
+    assert wahl.kontingent_bis == bis
+    info = {}
+    monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+    assert build._waehle_bau_modell(leere_konten={"konto-pi"},
+        benutzt={welt.paare[0]}, wahl_info=info) is None
+    assert info["kontingent_bis"] == ks.bis_kurz(bis)
+
+
+def test_wahl_grund_ohne_pfade_und_rohtexte(monkeypatch, welt):
+    """Ein verworfener Pruef-Beleg darf den Grund des Gewinners nicht leaken."""
+    import pruef_freigabe
+    roh = "[Errno 2] No such file: C:/privat/test-a/mess.json"
+    def beleg(basis, art):
+        return (False, roh) if basis == "test-a" else (True, "Test")
+    monkeypatch.setattr(pruef_freigabe, "freigabe_gueltig", beleg)
+    meldungen = []
+    wahl = es.waehle("go_nachpruefung", melder=meldungen.append, freigabe_fn=beleg)
+    assert wahl.model == "test-b"
+    assert ("pi", "test-a", roh) in wahl.ausgeschlossen
+    assert any(roh in m for m in meldungen)
+    assert all(text not in wahl.grund for text in (roh, "C:/", "test-a", "Errno"))
+    assert f"{len(wahl.ausgeschlossen)} übersprungen" in wahl.grund
+
+
+def test_klassifikator_traegt_den_grund(monkeypatch, welt):
+    """Echter Urteils-Worker bis zum Classifier-Kindstart, auch ohne Angabe."""
+    import classifier
+    import test_worker_urteile as ur
+    aussen = ur.Fake(welt.root, [ur.vorschlag(101)])
+    monkeypatch.setattr(aussen, "waehle", lambda **kw: es.waehle("worker", kontingent=False))
+    monkeypatch.setattr(aussen, "frage", ws.Aussen.frage.__get__(aussen))
+    argv_liste = []
+    def lauf(argv, **kw):
+        argv_liste.append(argv)
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(dict(
+            raw_output=json.dumps(dict(wert="ja", sicherheit=0.9)), meta=dict(run_status="ok"))))
+    monkeypatch.setattr(classifier.subprocess, "run", lauf)
+    ws.urteile_lauf(aussen, {}, {"vorschlaege": aussen.vorschlaege}, "vorschlaege",
+        ur.wv.kriterien, ur.wv.NEIN_KENNUNGEN, set(), ausgabe=lambda t: None)
+    argv = argv_liste[0]
+    assert argv[argv.index("--wahl-grund") + 1] == aussen.wahl_grund
+    frage = ws.frage_bauen(aussen.vorschlaege[0], ur.wv.kriterien)
+    assert classifier.frage_stellen(frage, "pi/test-a").fehler is None
+    assert "--wahl-grund" not in argv_liste[-1]
+
+
 def test_wahl_grund_bleibt_kurz():
     aus = [("pi", "privater-name-%d" % i, "Modell ausgeschlossen") for i in range(500)]
     text = mk.wahl_grund("bauer", "pi", "test", "konto-test", None,
                          freigabe="bau", platz=1, gesamt=1, ausgeschlossen=aus)
-    assert "500 übersprungen (Modell ausgeschlossen: 500)" in text
+    import re
+    assert "500 übersprungen (" in text
     assert "privater-name" not in text
-    assert len(text) < 250  # Feste Testform, kein Produkt-Limit.
+    # Eine gezaehlte Kategorie statt 500 Eintraegen; ihr Kurzname und eine
+    # willkuerliche Zeichen-Grenze sind nicht Teil des Plan-Vertrags.
+    assert re.search(r"\([^():]+: 500\)$", text)

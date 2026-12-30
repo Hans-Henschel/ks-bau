@@ -74,11 +74,13 @@ class Fake(AblageAussen):
         # 4b: Fake der Daten-Grenzen, echte gemeinsame Freigabe/Wahl.
         import pruefer_rotation
         import eskalation
-        if self.karte_kaputt:
-            raise modellkarte.ModellkarteError("Modellkarte unlesbar (Test)")
+        def quelle():
+            if self.karte_kaputt:
+                raise modellkarte.ModellkarteError("defekte Testkarte")
+            return karte
         karte = {p: dict(freigabe={"routing"}, basismodell=p[1]) for p in self.traeger}
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(modellkarte, "kategorie_quelle", lambda: karte)
+            mp.setattr(modellkarte, "kategorie_quelle", quelle)
             mp.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
             mp.setattr(eskalation, "kandidaten", lambda *a, **kw: [
                 dict(cli=c, model=m, familie="Test", konto="test") for c, m in self.kand])

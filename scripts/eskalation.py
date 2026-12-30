@@ -1120,6 +1120,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     Rueckkehr fuer alle Rollen gleich: je sonst zulaessigem Modell die spaetere
     Stand-/ausschliessende Merker-Zeit, davon die frueheste. Aufruf-Gedaechtnis
     bleibt ausgeschlossen; ein leer gemeldetes Konto mit Merker zaehlt mit.
+    Unlesbare Karte wirft ModellkarteError fuer alle Aufrufer; sie ist keine
+    leere Wahl und darf keinen Bericht kein_modell_frei erzeugen.
     """
     import modellkarte as mk
     import model_registry as mr
@@ -1164,10 +1166,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     except (OSError, UnicodeError, mk.ModellkarteError) as exc:
         text = "Modellkarte unlesbar (%s): %s" % (type(exc).__name__, exc)
         melder("[wahl] FEHLER: " + text)
-        return Wahl(None, None, None, None, None,
-                    mk.wahl_grund(lauf_rolle, "—", "—", "—", None,
-                                  freigabe="Modellkarte unlesbar", platz=0, gesamt=0, ausgeschlossen=()),
-                    (), None)
+        raise mk.ModellkarteError(text) from exc
 
     # Ein Snapshot, rein ausgewertet: auch ein paralleler Alt-Schreiber kann
     # keine Migration ausloesen. kandidaten bekommt /dev/null (Windows: nul),
@@ -1234,7 +1233,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return "Modell ausgeschlossen"
         if konten_hart and k["konto"] in gesperrte_konten and not (rueckkehr and k["konto"] in sperren):
             return "Konto im Aufruf ausgeschlossen"
-        if start in versucht:
+        if start in versucht and not (rueckkehr and k["konto"] in gesperrte_konten
+                                      and k["konto"] in sperren):
             return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"

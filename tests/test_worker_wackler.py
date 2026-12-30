@@ -252,11 +252,9 @@ class StarterFake(AblageAussen):
                                   % (Path(skript_pfad).name, rc, err.getvalue().strip()[-400:]))
         return json.loads(aus.getvalue())
 
-    def routing_freigegebene(self):
-        return [("x", "m1")]
-
-    def kandidaten(self):
-        return [{"cli": "x", "model": "m1"}]
+    def waehle(self, *, benutzt=()):
+        from _worker_ablage import wahl_aus_testdaten
+        return wahl_aus_testdaten([("x", "m1")], benutzt=benutzt)
 
     def adapter(self, argv):
         self.prompt = Path(argv[argv.index("--prompt-file") + 1]).read_text(encoding="utf-8")

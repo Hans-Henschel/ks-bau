@@ -466,10 +466,16 @@ def test_leere_menge_ohne_ersatz(welt, monkeypatch, capsys, lage):
         def kaputt():
             raise mk.ModellkarteError("defekte Testkarte")
         monkeypatch.setattr(mk, "kategorie_quelle", kaputt)
-    wahl = es.waehle("worker")
-    assert wahl.cli is wahl.model is wahl.startname is None
-    assert wahl.grund and wahl.kontingent_bis is None
-    assert ("unlesbar" if lage == "karte-unlesbar" else "Zugangsliste") in capsys.readouterr().err
+    if lage == "karte-unlesbar":
+        # 4b: technische Kartenfehler sind keine leere Kandidatenmenge.
+        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+            es.waehle("worker")
+        assert "unlesbar" in capsys.readouterr().err
+    else:
+        wahl = es.waehle("worker")
+        assert wahl.cli is wahl.model is wahl.startname is None
+        assert wahl.grund and wahl.kontingent_bis is None
+        assert "Zugangsliste" in capsys.readouterr().err
 
 
 def test_grund_hat_eine_feste_form(welt):
