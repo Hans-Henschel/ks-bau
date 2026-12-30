@@ -435,6 +435,36 @@ def test_commit_weg_behaelt_bauer_meldung(monkeypatch, belegt, art, testcode, er
     assert "ohne Quittung" not in grund
 
 
+def test_ausfall_feld_nur_bei_bedarf(monkeypatch):
+    """Nachbesserung a43b3d9, Notwendigkeit: muss; reine Zustandsprobe.
+
+    Betroffen: build_node in scripts/graph_prototype_w_graph2.py, diese Datei,
+    Ausfall-Liste in tests/test_graph_pflege01_e6_beispiele.py.
+    Abhaengigkeiten: build.py-stdout -> build_node-Updates -> GraphState ->
+    eskalation.classify; Alt-Aufrufer E1/E2/Bauwahl erwarten unveraenderte Keys.
+    Gate/Adapter/Klassifizierung: sauber, unveraendert. Neue Abhaengigkeiten: leer.
+    Verify RED: ohne Beleg liefert build_node unerwartet einen None-Schluessel.
+    Naechster: test_inhaltliche_meldung_bleibt_terminal prueft das Ruecksetzen,
+    nicht das Fehlen des Schluessels bei einem Alt-Aufrufer ohne alten Beleg.
+    """
+    state = _state(bau_commits=0)
+    ohne_beleg = json.dumps({"meldung": "Reparatur blockiert", "meldung_art": "blockiert"})
+    updates = _build_node_mit_stdout(monkeypatch, state, 3, ohne_beleg)
+    assert "bau_werkzeug_ausfall" not in updates
+
+    mit_beleg = json.dumps({"werkzeug_ausfall": MARKE})
+    updates = _build_node_mit_stdout(monkeypatch, state, 3, mit_beleg)
+    assert updates["bau_werkzeug_ausfall"] == MARKE
+    state.update(updates)
+
+    updates = _build_node_mit_stdout(monkeypatch, state, 3, ohne_beleg)
+    assert "bau_werkzeug_ausfall" in updates
+    assert updates["bau_werkzeug_ausfall"] is None
+    state.update(updates)
+    updates = _build_node_mit_stdout(monkeypatch, state, 3, ohne_beleg)
+    assert "bau_werkzeug_ausfall" not in updates
+
+
 @pytest.mark.parametrize("art", ["blockiert", ""])
 def test_inhaltliche_meldung_bleibt_terminal(monkeypatch, art):
     state = _state(bau_commits=1, bau_werkzeug_ausfall=MARKE)

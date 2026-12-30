@@ -2289,9 +2289,11 @@ def build_node(state: GraphState) -> dict:
         if obj is not None and isinstance(obj.get("meldung"), str):
             meldung = obj["meldung"]
     ausfall = obj.get("werkzeug_ausfall") if obj is not None else None
-    updates["bau_werkzeug_ausfall"] = (
-        ausfall if result.returncode == eskalation.BAU_EX_ENVELOPE
-        and isinstance(ausfall, str) and ausfall.startswith("KS-GATE-AUSFALL") else None)
+    if (result.returncode == eskalation.BAU_EX_ENVELOPE
+            and isinstance(ausfall, str) and ausfall.startswith("KS-GATE-AUSFALL")):
+        updates["bau_werkzeug_ausfall"] = ausfall
+    elif state.get("bau_werkzeug_ausfall"):
+        updates["bau_werkzeug_ausfall"] = None
     if meldung.strip():
         updates["bau_meldung"] = meldung
         updates["bau_meldung_art"] = (
