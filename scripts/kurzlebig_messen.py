@@ -204,7 +204,8 @@ class Kurzlebig:
             self.lebend[key] = [name, cpu, jetzt]
         for key in [k for k in self.lebend if k not in gesehen]:
             name, cpu, letzte = self.lebend.pop(key)
-            if letzte - key[1] < self.kurz_grenze:
+            # ohne CPU-Wert (als alt gefuehrt) nie zaehlen, auch wenn die Uhr zurueckspringt
+            if cpu is not None and letzte - key[1] < self.kurz_grenze:
                 r = self._reihe(name)
                 self.cpu[r] += cpu
                 self.starts[r] += 1
@@ -223,6 +224,19 @@ class Kurzlebig:
               '# TYPE ks_kurzlebig_letzter_lauf_timestamp_seconds gauge',
               f'ks_kurzlebig_letzter_lauf_timestamp_seconds {jetzt!r}']
         return '\n'.join(z) + '\n'
+
+
+def reste_entfernen(pfad):
+    """Liegen gebliebene Zwischendateien dieser Zieldatei entfernen: nur das eigene
+    mkstemp-Muster `<Zielname>.<8 Zeichen>.tmp` im selben Ordner."""
+    ordner = os.path.dirname(os.path.abspath(pfad))
+    muster = re.compile(re.escape(os.path.basename(pfad)) + r'\.[a-z0-9_]{8}\.tmp')
+    for name in os.listdir(ordner):
+        if muster.fullmatch(name):
+            try:
+                os.unlink(os.path.join(ordner, name))
+            except PermissionError as exc:
+                print('Zwischendatei noch gesperrt: %s' % exc, file=sys.stderr, flush=True)
 
 
 def prom_schreiben(pfad, text):
@@ -245,8 +259,12 @@ def prom_schreiben(pfad, text):
         except PermissionError as exc:
             print('Schreiben ausgesetzt, naechster Schreibtakt versucht es neu: %s' % exc,
                   file=sys.stderr, flush=True)
-            os.unlink(tmp)
+            try:
+                os.unlink(tmp)
+            except PermissionError as weg:
+                print('Zwischendatei bleibt vorerst liegen: %s' % weg, file=sys.stderr, flush=True)
             return False
+        reste_entfernen(pfad)
         return True
     except BaseException:
         if os.path.exists(tmp):

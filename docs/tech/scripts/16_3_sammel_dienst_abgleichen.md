@@ -10,7 +10,7 @@ Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
 | Abfrage: richtiger Dienst | Nummer in die PID-Datei |
 | Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
 | Abfrage: kein Dienst | prüfen, aus der Kopie starten |
-| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, Datei ungültig | nichts beenden, nichts starten |
+| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, Datei ungültig, Zustandsordner, Log- oder PID-Datei nicht beschreibbar | nichts beenden, nichts starten |
 
 **Sanftes Beenden:** Ein Hilfsprozess hängt sich an die Konsole des Dienstes und sendet `CTRL_BREAK`, nur wenn
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung

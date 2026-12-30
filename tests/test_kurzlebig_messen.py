@@ -81,3 +81,33 @@ def test_anderer_schreibfehler_wirft(tmp_path, uhr, ein_kurzer_prozess, monkeypa
     with pytest.raises(OSError, match="kein Platz"):
         messen(ziel)
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".tmp")]
+
+
+# Audit 993c48b9c7f1, cr-5. Nachbar: test_belegte_zieldatei_wird_beim_naechsten_takt_geschrieben.
+def test_gesperrte_zwischendatei_wird_spaeter_entfernt(tmp_path, uhr, ein_kurzer_prozess,
+                                                       monkeypatch, capsys):
+    ziel = tmp_path / "ks_kurzlebig.prom"
+    fremde = ["anderes.tmp", ziel.name + ".x.tmp"]
+    for name in fremde:
+        (tmp_path / name).write_text("", encoding="utf-8")
+    ersetzen_scheitert(monkeypatch, ziel, PermissionError(13, "belegt"))
+    echt, gesperrt = os.unlink, []
+
+    def unlink(pfad):
+        if str(pfad).endswith(".tmp") and not gesperrt:
+            gesperrt.append(pfad)
+            raise PermissionError(13, "belegt")
+        echt(pfad)
+
+    monkeypatch.setattr(km.os, "unlink", unlink)
+    assert messen(ziel) == 0
+    assert gesperrt and "bleibt vorerst liegen" in capsys.readouterr().err
+    assert sorted(os.listdir(tmp_path)) == sorted(fremde + [ziel.name])
+
+
+# Audit 993c48b9c7f1, cr-7 (Uhr springt zurueck). Nachbar: test_kurzer_lauf_schreibt_messdatei.
+def test_eintrag_ohne_cpu_wird_nie_gezaehlt():
+    messung = km.Kurzlebig()
+    messung.schritt([(7, 100.0, None, None)], 112.0)  # als alt gefuehrt, Uhr inzwischen zurueck
+    messung.schritt([], 113.0)
+    assert messung.cpu == {} and messung.starts == {}

@@ -209,17 +209,40 @@ class Umstellung:
 
     def _laeufe(self, name, xml, fehlt, mehrfach):
         """Fuer eine Aufgabe, die nicht gewechselt wird: ein aktivierter Dauerlaeufer muss
-        genau einmal laufen. Traegt Abweichungen in `fehlt` bzw. `mehrfach` ein."""
+        genau einmal und aus dem Ordner der Aufgabe laufen. Meldet Abweichungen sofort (auch
+        ein spaeterer Abbruch verschweigt sie so nicht) und traegt sie in `fehlt`
+        [(Name, XML, falscher Skript-Pfad oder None)] bzw. `mehrfach` ein."""
         if name not in DAUERLAEUFER or not hu._aktiv(hu._baum(xml)):
             return
-        treffer, unlesbar = self._prozesse(set(DAUERLAEUFER[name]), _start_von(xml)[1])
+        soll, rest = _start_von(xml)
+        treffer, unlesbar = self._prozesse(set(DAUERLAEUFER[name]), rest)
         if unlesbar:
             return  # nicht zaehlbar; `_unlesbar` meldet das Hindernis
         if not treffer:
-            fehlt.append((name, xml))
+            fehlt.append((name, xml, None))
+            print("Befund: %s laeuft nicht" % name)
         elif len(treffer) > 1:
             mehrfach.append("%s laeuft %d-mal (PID %s)"
                             % (name, len(treffer), ", ".join(str(z[0]) for z in treffer)))
+            print("Befund: %s" % mehrfach[-1])
+        else:
+            ist = _absolut(treffer[0][2], hu._aktionen(hu._baum(xml))[0][2])
+            if not hu._gleich(self.a.aufgeloest(ist), self.a.aufgeloest(soll)):
+                fehlt.append((name, xml, ist))
+                print("Befund: %s laeuft aus dem falschen Ordner: %s" % (name, ist))
+
+    def _deaktiviert(self, plan):
+        """Hindernisse: ein laufender Dauerlaeufer einer deaktivierten Aufgabe bliebe nach dem
+        Wechsel aus; er wird nicht beendet."""
+        gruende = []
+        for name, vorher, neu in plan:
+            if name not in DAUERLAEUFER or all(hu._aktiv(hu._baum(x)) for x in (vorher, neu)):
+                continue
+            treffer = self._prozesse(set(DAUERLAEUFER[name]), _start_von(vorher)[1])[0]
+            if treffer:
+                gruende.append("%s ist deaktiviert, laeuft aber (PID %s); von Hand klaeren"
+                               % (name, ", ".join(str(z[0]) for z in treffer)))
+        return gruende
 
     def beenden(self, name, namen, rest):
         """Beendet den Dauerlaeufer und belegt das Ende; sonst UmstellFehler."""
@@ -267,6 +290,9 @@ class Umstellung:
         Dauerlaeufer genau einmal laufen lassen oder ACHTUNG mit Befehl melden."""
         try:
             treffer, unlesbar = self._prozesse(namen, rest)
+            if treffer:  # er kann gerade enden: erst die zweite Sichtung zaehlt
+                self.a.schlaf(TAKT_S)
+                treffer, unlesbar = self._prozesse(namen, rest)
             if unlesbar or len(treffer) > 1:
                 raise UmstellFehler("%d Prozess(e) gefunden, nicht lesbar: %s"
                                     % (len(treffer), ", ".join(map(str, unlesbar)) or "keine"))
@@ -357,14 +383,19 @@ class Umstellung:
             except ABBRUECHE as exc:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
         gruende += self._unlesbar(betroffen + [p[0] for p in plan])
+        gruende += self._deaktiviert(plan)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         return plan, gruende, fehlt, mehrfach
 
     def pruefen(self):
         print("Werkzeug-Kopie: %s" % self.klon)
         _, gruende, fehlt, mehrfach = self.plan()
-        for name, _ in fehlt:
-            print("Hinweis: %s laeuft nicht; --ausfuehren startet ihn." % name)
+        for name, _, falsch in fehlt:
+            if falsch:
+                print("Hinweis: %s laeuft aus dem falschen Ordner; --ausfuehren beendet ihn und "
+                      "startet den richtigen." % name)
+            else:
+                print("Hinweis: %s laeuft nicht; --ausfuehren startet ihn." % name)
         for grund in gruende + mehrfach:
             print("Hindernis: %s" % grund)
         ergebnis = "bereit zum Umstellen"
@@ -378,20 +409,30 @@ class Umstellung:
         return 1 if gruende or mehrfach else 0
 
     def _je_einmal(self, fehlt, mehrfach):
-        """Startet fehlende Dauerlaeufer. True, wenn danach keiner fehlt oder mehrfach laeuft."""
+        """Startet fehlende und ersetzt falsch liegende Dauerlaeufer. True, wenn danach jeder
+        genau einmal aus seinem Ordner laeuft."""
         gut = not mehrfach
         for grund in mehrfach:
             print("ACHTUNG: %s; nichts beendet, von Hand pruefen." % grund)
-        for name, xml in fehlt:
+        for name, xml, falsch in fehlt:
+            namen = set(DAUERLAEUFER[name])
             try:
                 skript, rest = _start_von(xml)
-                self.starten(name, set(DAUERLAEUFER[name]), rest, skript,
-                             hu._aktionen(hu._baum(xml))[0][2])
-                print("%s: lief nicht, gestartet" % name)
+                ordner = hu._aktionen(hu._baum(xml))[0][2]
+                if falsch:  # erst das Ende belegen, dann starten: nie zwei zugleich
+                    try:
+                        self.beenden(name, namen, rest)
+                    except hu.FEHLER as exc:
+                        gut = False
+                        print("ACHTUNG: %s: %s\n%s" % (name, hu._grund(exc), self._nach_beende_fehler(
+                            name, namen, rest, skript, ordner, True)))
+                        continue
+                self.starten(name, namen, rest, skript, ordner)
+                print("%s: %s" % (name, "aus dem richtigen Ordner neu gestartet" if falsch
+                                  else "lief nicht, gestartet"))
             except hu.FEHLER as exc:
                 gut = False
-                print("ACHTUNG: %s lief nicht und ist nicht sicher gestartet (%s)."
-                      % (name, hu._grund(exc)))
+                print("ACHTUNG: %s ist nicht sicher gestartet (%s)." % (name, hu._grund(exc)))
         return gut
 
     def _ausfuehren(self, plan):
@@ -411,7 +452,11 @@ class Umstellung:
             raise UmstellFehler("; ".join(gruende))
         for name, vorher, _ in plan:
             self.sichern(name, vorher)
-        self._ausfuehren(plan)
+        try:
+            self._ausfuehren(plan)
+        except UmstellFehler:
+            self._je_einmal(fehlt, mehrfach)  # die uebrigen Befunde trotzdem behandeln
+            raise
         return 0 if self._je_einmal(fehlt, mehrfach) else 1
 
     def zurueck(self):
@@ -439,12 +484,17 @@ class Umstellung:
         if not gesichert:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
         gruende += self._unlesbar(betroffen + [p[0] for p in plan])
+        gruende += self._deaktiviert(plan)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         if gruende:
             raise UmstellFehler("; ".join(gruende))
         for grund in uebersprungen:
             print("UEBERSPRUNGEN: %s" % grund)
-        self._ausfuehren(plan)
+        try:
+            self._ausfuehren(plan)
+        except UmstellFehler:
+            self._je_einmal(fehlt, mehrfach)
+            raise
         gut = self._je_einmal(fehlt, mehrfach)
         if uebersprungen:
             print("ACHTUNG: %d Aufgabe(n) nicht zurueckgestellt (siehe oben)." % len(uebersprungen))

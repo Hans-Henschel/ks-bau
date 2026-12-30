@@ -39,7 +39,12 @@ Befehlszeile (gemessen 2026-12-30).
 
 **Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
 laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und
-`--zurueck` starten den fehlenden und melden den mehrfachen (nichts wird beendet, Exit 1).
+`--zurueck` starten den fehlenden und melden den mehrfachen (nichts wird beendet, Exit 1). Läuft genau einer,
+aber aus einem anderen Ordner als dem der Aufgabe, wird er belegt beendet und der richtige gestartet. Diese
+Befunde (`Befund: …`) erscheinen auch bei einem Abbruch; scheitert der Wechsel einer Aufgabe, werden die übrigen
+Befunde trotzdem behandelt.
+
+**Deaktivierte Aufgabe, Dauerläufer läuft:** Hindernis vor der ersten Änderung; er wird nicht beendet.
 
 **`--zurueck`:** Fehlt eine Aufgabe oder ihr altes Skript, wird nur diese übersprungen (`UEBERSPRUNGEN: …`), die
 übrigen werden zurückgestellt, Exit 1. Fehlende Rechte brechen weiter vor der ersten Änderung ab.
@@ -48,7 +53,7 @@ laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hi
 wieder. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie.
 
 **Scheitert schon das Beenden:** Die Aufgabe ist noch unverändert. Läuft der Dauerläufer noch genau einmal,
-bleibt es dabei; läuft er nachweislich nicht und lief er vorher, wird er mit der alten Aufgabe gestartet; ist
+bleibt es dabei (erst nach zwei Sichtungen im Abstand eines Takts); läuft er nachweislich nicht und lief er vorher, wird er mit der alten Aufgabe gestartet; ist
 beides nicht feststellbar, kommt `ACHTUNG` mit dem Befehl `schtasks /run /tn <Aufgabe>`.
 
 **Ablage:** `%LOCALAPPDATA%\ks-bau\aufgaben_umstellung\<Aufgabe>.xml` (enthält das Konto, nie ins Repo).
@@ -66,4 +71,5 @@ Zählt CPU-Zeit und Starts von Prozessen, die kürzer als 15 s leben (`ks_kurzle
 stehen im Kopf der Datei. Läuft als Aufgabe `KS_kurzlebig`.
 
 Hält ein Leser die Zieldatei offen (`PermissionError` beim Ersetzen), meldet das Programm es auf stderr,
-läuft weiter und schreibt beim nächsten Takt. Jeder andere Fehler beendet es.
+läuft weiter und schreibt beim nächsten Takt. Ist auch die Zwischendatei gesperrt, bleibt sie liegen und wird
+beim nächsten erfolgreichen Schreiben entfernt. Jeder andere Fehler beendet es.

@@ -905,6 +905,19 @@ def _start_hindernis():
     if res.returncode != 0:
         # Die Ausgabe wird nicht uebernommen: sie kann eingesetzte Werte nennen.
         return "Konfiguration ungueltig (validate Exit %d): %s" % (res.returncode, CONFIG_PATH)
+    try:
+        # Was `starte_dienst` braucht. Anhaengen ohne Schreiben laesst die Aenderungszeit
+        # der PID-Datei stehen (`_pid_datei_passt` haengt daran).
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_PATH, "ab"):
+            pass
+        neu = not PID_PATH.exists()
+        with open(PID_PATH, "ab"):
+            pass
+        if neu:
+            PID_PATH.unlink()
+    except OSError as exc:
+        return "Zustandsablage nicht beschreibbar: %s" % exc
     return None
 
 

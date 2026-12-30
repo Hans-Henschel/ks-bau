@@ -241,3 +241,19 @@ def test_neuer_dienst_ohne_antwort_ist_kein_erfolg(welt, monkeypatch, fall):
     (zeile,) = welt.protokoll()
     assert zeile["ereignis"] == "dienst_fehler" and str(NEU) in zeile["grund"]
     assert (welt.zeit >= 30) is (fall == "stumm")  # ein toter Prozess wird sofort gemeldet
+
+
+# Audit 993c48b9c7f1, cr-2 (Ersatz kann nicht starten). Nachbar: test_ohne_sicheren_grund_wird_nichts_beendet.
+@pytest.mark.parametrize("gesperrt", ["log", "pid"])
+def test_nicht_beschreibbare_ablage_beendet_nichts(welt, tmp_path, gesperrt):
+    welt.pfad = tmp_path / "alt.yaml"  # ohne das Hindernis wuerde ersetzt
+    ordner = oc.LOG_PATH if gesperrt == "log" else oc.PID_PATH
+    ordner.mkdir(parents=True)  # ein Ordner laesst sich nicht zum Schreiben oeffnen
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [] and welt.starts == []
+    assert "nicht beschreibbar" in welt.protokoll()[-1]["grund"]
+    ordner.rmdir()
+    assert oc._start_hindernis() is None and not welt.pid_datei.exists()  # keine leere Datei
+    pid_schreiben(welt, "%d\n" % PID)
+    os.utime(welt.pid_datei, (1500, 1500))
+    assert oc._start_hindernis() is None and welt.pid_datei.stat().st_mtime == 1500

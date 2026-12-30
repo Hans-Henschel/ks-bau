@@ -330,3 +330,73 @@ def test_zurueck_ueberspringt_nur_die_betroffene(welt, klon, capsys, fall):
         if name != "KS_kurzlebig":
             assert hu._definition(hu._baum(xml)) == vorher[name], name
     assert "UEBERSPRUNGEN: KS_kurzlebig" in capsys.readouterr().out
+
+
+def ohne_lauf(welt, name):
+    welt.prozessliste = {p: w for p, w in welt.prozessliste.items() if w[0] != name}
+
+
+# Audit 993c48b9c7f1, cr-1. Nachbar: test_schon_richtig_heisst_genau_ein_lauf.
+@pytest.mark.parametrize("schalter", ["--ausfuehren", "--zurueck"])
+def test_lauf_aus_falschem_ordner_wird_ersetzt(welt, klon, capsys, schalter):
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    soll, falsch = im_klon(klon, "lastwaechter.py"), r"C:\haupt\scripts\lastwaechter.py"
+    if schalter == "--zurueck":
+        assert lauf(welt, klon, "--zurueck") == 0
+        soll, falsch = falsch, soll
+    ohne_lauf(welt, "KS_lastwaechter")
+    welt.prozessliste[900] = ("KS_lastwaechter", '"%s" "%s" schleife' % (PYTHON, falsch))
+    capsys.readouterr()
+    if schalter == "--ausfuehren":
+        assert lauf(welt, klon, "--pruefen") == 0
+        assert "falschen Ordner" in capsys.readouterr().out and 900 in welt.prozessliste
+    assert lauf(welt, klon, schalter) == 0
+    assert welt.skripte("KS_lastwaechter") == [soll]
+
+
+# Audit 993c48b9c7f1, cr-3 (Befund bei Abbruch verschwiegen). Nachbar: test_schon_richtig_heisst_genau_ein_lauf.
+@pytest.mark.parametrize("abbruch", ["vorher", "wechsel"])
+def test_befund_trotz_abbruch(welt, klon, capsys, abbruch):
+    original = welt.aufgaben["KS_kurzlebig"]
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    welt.aufgaben["KS_kurzlebig"] = original  # nur diese ist noch zu wechseln
+    ohne_lauf(welt, "KS_lastwaechter")
+    if abbruch == "vorher":
+        welt.gesperrt = {"KS_kurzlebig"}
+    else:
+        welt.create_fehler = ["KS_kurzlebig"]
+    capsys.readouterr()
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert "KS_lastwaechter laeuft nicht" in capsys.readouterr().out
+    erwartet = [] if abbruch == "vorher" else [im_klon(klon, "lastwaechter.py")]
+    assert welt.skripte("KS_lastwaechter") == erwartet
+
+
+# Audit 993c48b9c7f1, cr-4 (deaktivierte Aufgabe). Nachbar: test_alter_dauerlaeufer_endet_nicht_kein_start.
+def test_laufender_dauerlaeufer_einer_deaktivierten_aufgabe_bleibt(welt, klon, capsys):
+    welt.aufgaben["KS_lastwaechter"] = welt.aufgaben["KS_lastwaechter"].replace(
+        "<Settings><Enabled>true", "<Settings><Enabled>false")
+    vorher = dict(welt.prozessliste)
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.aufrufe == [] and welt.prozessliste == vorher
+    assert "KS_lastwaechter ist deaktiviert" in capsys.readouterr().out
+
+
+# Audit 993c48b9c7f1, cr-6 (eine Momentaufnahme). Nachbar: test_beenden_scheitert_mittendrin.
+def test_endender_dauerlaeufer_gilt_nicht_als_laufend(welt, klon):
+    welt.haengt = {"KS_lastwaechter"}
+    endet = []
+
+    def beenden(pid, start):
+        endet.append(pid)
+        raise hu.UmstellFehler("Zeitueberschreitung")
+
+    def schlaf(sekunden):
+        welt.zeit += sekunden
+        while endet:  # der Prozess verschwindet erst nach der ersten Sichtung
+            welt.prozessliste.pop(endet.pop(), None)
+
+    welt.beenden, welt.schlaf = beenden, schlaf
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert ("/run", "KS_lastwaechter") in welt.aufrufe
+    assert welt.skripte("KS_lastwaechter") == [r"C:\haupt\scripts\lastwaechter.py"]
