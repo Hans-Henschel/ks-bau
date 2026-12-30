@@ -755,7 +755,7 @@ def test_landen_marke_nachtrag_kaputter_kommentar_liste_und_altzeile(welt):
 
 # --- Lande-Sperre kontra (#5625 W12-C1) -------------------------------------------------------
 
-PLAN = "docs/BAUPLAN_K.md"
+PLAN = "docs/vorhaben/BAUPLAN_K.md"
 GEMESSEN = "10 % · test"
 
 
@@ -834,7 +834,7 @@ def test_kontra_station_neuer_plan_ohne_kommentar_ist_mangel(tmp_path, reihe):
 
 
 def test_kontra_station_liste_deckt_umformulieren_und_streichen(tmp_path, reihe):
-    alt = "docs/BAUPLAN_ALT.md"
+    alt = "docs/vorhaben/BAUPLAN_ALT.md"
     r = _repo(tmp_path, {alt: _plan(E1, E2)})
     geprueft = _plan(E1, E2)
     _commit(r, PLAN, _plan(("Liste neu gesagt (E1)", "muss", "erledigt"), satz="Anders."))
@@ -878,7 +878,7 @@ def test_kontra_station_ausfall_zaehlt_nicht_nogo_zaehlt(tmp_path, reihe):
 
 
 def test_kontra_station_alter_kommentar_ohne_liste(tmp_path, reihe):
-    alt = "docs/BAUPLAN_ALT.md"
+    alt = "docs/vorhaben/BAUPLAN_ALT.md"
     r = _repo(tmp_path, {alt: _plan(E1)})
     _commit(r, PLAN, _plan(E1, E2))
     zahl, err, out = reihe(r, [_kontra(_plan(E1))])
@@ -889,7 +889,7 @@ def test_kontra_station_alter_kommentar_ohne_liste(tmp_path, reihe):
 
 
 def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monkeypatch):
-    zweiter = "docs/BAUPLAN_L.md"
+    zweiter = "docs/vorhaben/BAUPLAN_L.md"
     r = _repo(tmp_path, {})
     text = _plan(E1, ticket="77")
     _commit(r, PLAN, text)
@@ -927,10 +927,10 @@ def test_kontra_station_plan_ticket_und_unlesbares_ticket(tmp_path, reihe, monke
 
 
 def test_kontra_station_umbenannter_plan(tmp_path, reihe):
-    neu = "docs/neu/BAUPLAN_K.md"
+    neu = "docs/vorhaben/bau-system/1-neu/BAUPLAN_K.md"
     text = _plan(E1, E2, satz="\n".join("Zeile %d bleibt." % i for i in range(20)))
     r = _repo(tmp_path, {PLAN: text})
-    (r / "docs" / "neu").mkdir()
+    (r / neu).parent.mkdir(parents=True)
     _b4._git(r, "mv", PLAN, neu)
     _b4._git(r, "commit", "-m", "Umzug")
     zahl, err, _out = reihe(r, [])
@@ -946,7 +946,8 @@ def test_kontra_station_umbenannter_plan(tmp_path, reihe):
 def test_kontra_station_zwei_ordner(umgebung, monkeypatch, capsys):
     """Echter Ablauf `landen --nur-pruefen`: Ordner- und Rollenwahl laufen ungeaendert."""
     code, papier = _b4._paar(umgebung, monkeypatch)
-    _commit(papier, _b4.PAPIER, _plan(E1, ticket=_b4.NR))
+    plan = "docs/vorhaben/bau-system/9201-probe/BAUPLAN_B4_Probe.md"    # gueltiger Vorhaben-Ordner
+    _commit(papier, plan, _plan(E1, ticket=_b4.NR))
     _ohne_nebenwege(monkeypatch)
     monkeypatch.setattr(ts, "_ticket_lage", lambda wm, ordner, nr, stand: (
         stand.update(kommentare=[]) or False, 0))
@@ -959,7 +960,7 @@ def test_kontra_station_zwei_ordner(umgebung, monkeypatch, capsys):
     basis = ["--nur-pruefen", "--worktrees-dir", str(umgebung)]
     zahl = ts.main(["landen", _b4.NR, "--papier", *basis])
     err = capsys.readouterr().err
-    assert zahl == 2 and _b4.PAPIER in err and "offen: E1." in err, err
+    assert zahl == 2 and plan in err and "offen: E1." in err, err
     assert '--worktrees-dir "%s"' % papier.parent.as_posix() in err, err
     zahl = ts.main(["landen", _b4.NR, *basis])
     err = capsys.readouterr().err
@@ -1017,14 +1018,21 @@ _KOPF = "| Welle | Was | notwendigkeit | Status |\n|---|---|---|---|\n"
      + "| E1 | tut | muss | x |\n", ["E1"]),
     ("> ```\n> x\n\n" + _KOPF + "| E1 | tut | muss | x |\n", ["E1"]),   # Zitat-Ende schliesst
     ("```\n> ```\n" + _KOPF + "| E8 | tut | muss | x |\n```\n", []),     # Zitat schliesst nicht
+    # Link auf eine andere Plan-Datei nimmt die Zeile aus, der Link auf den Plan selbst nicht
+    (_KOPF + "| [GL (E8)](x/BAUPLAN_PC-01_GL-2e.md) | t | muss | x |\n"
+     "| [hier (E1)](BAUPLAN_K.md#e1) | t | muss | x |\n| [da (E2)](#e2) | t | muss | x |\n",
+     ["E1", "E2"]),
+    # Schreibweisen der Zelle `notwendigkeit`
+    (_KOPF + "| E1 | t | notwendigkeit: muss | x |\n| E2 | t | ✅ muss | x |\n"
+     "| E3 | t | _muss_ | x |\n| E8 | t | soll (in Welle 2: muss) | x |\n", ["E1", "E2", "E3"]),
 ])
 def test_bauteile_tabellenformen(text, schluessel):
-    assert [s for s, _k in pz.bauteile_aus_text(text)] == schluessel
+    assert [s for s, _k in pz.bauteile_aus_text(text, "BAUPLAN_K.md")] == schluessel
 
 
 def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     monkeypatch.setattr(ts, "_gh", lambda *a, **k: json.dumps({"comments": []}))
-    alt, neu = "docs/BAUPLAN_ALT.md", "docs/BAUPLAN_NEU.md"
+    alt, neu = "docs/vorhaben/BAUPLAN_ALT.md", "docs/vorhaben/BAUPLAN_NEU.md"
     satz = "\n".join("Zeile %d bleibt." % i for i in range(20))
 
     def umzug(ordner, ticket):
@@ -1046,9 +1054,34 @@ def test_kontra_station_vorgaenger_und_dateiname(tmp_path, reihe, monkeypatch):
     r = _repo(tmp_path / "name", {})
     text = _plan(E1)
     _commit(r, PLAN, text)
-    assert reihe(r, [_kontra(text, ["E9"], pfad="docs/BAUPLAN_ENTWURF.md")])[0] == 0   # gleiche Fassung
-    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/BAUPLAN_ENTWURF.md")])[0] == 1
-    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/bauplan_k.md")])[0] == 0    # Schreibweise
+    assert reihe(r, [_kontra(text, ["E9"], pfad="docs/vorhaben/BAUPLAN_ENTWURF.md")])[0] == 0   # gleiche Fassung
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/vorhaben/BAUPLAN_ENTWURF.md")])[0] == 1
+    assert reihe(r, [_kontra(_plan(E2), ["E1"], pfad="docs/vorhaben/bauplan_k.md")])[0] == 0    # Schreibweise
+
+    # Im Ticket umbenannt, dann geaendert: der fruehere Name zaehlt, ein fremder Vorgaenger nicht.
+    for ordner, ticket, erwartet in (("kette", "42", 0), ("kette_fremd", "99", 1)):
+        (tmp_path / ordner).mkdir()
+        r = _repo(tmp_path / ordner, {})
+        _commit(r, alt, _plan(E1, satz=satz))
+        _b4._git(r, "mv", alt, neu)
+        _b4._git(r, "commit", "-m", "Umzug")
+        _commit(r, neu, _plan(E1, satz=satz + " Neu.", ticket=ticket))
+        zahl, err, _out = reihe(r, [_kontra(_plan(E1), ["E1"], pfad=alt)])
+        assert zahl == erwartet, (ordner, err)
+
+    # Testdaten und Archiv sind keine Plaene; der Rueckzug aus dem Archiv wird verglichen.
+    archiv = "_archive/BAUPLAN_ALT.md"
+    (tmp_path / "archiv").mkdir()
+    r = _repo(tmp_path / "archiv", {archiv: _plan(E1, satz=satz)})
+    _commit(r, "tests/fixtures/x/BAUPLAN_F.md", _plan(E3))
+    _commit(r, "_archive/BAUPLAN_WEG.md", _plan(E3))
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 0, err
+    (r / alt).parent.mkdir(parents=True, exist_ok=True)
+    _b4._git(r, "mv", archiv, alt)
+    _commit(r, alt, _plan(E1, E2, satz=satz))
+    zahl, err, _out = reihe(r, [])
+    assert zahl == 1 and alt in err and "offen: E2." in err, err
 
 
 def test_kontra_station_gleiche_namen_zaehlen(tmp_path, reihe):

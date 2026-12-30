@@ -433,7 +433,8 @@ def plan_stand_mit_bauteilen(wurzel, docs) -> tuple:
     paare, grund = _paare_aus_texten(wurzel, docs, texte)
     if paare is None:
         raise PruefZeilenFehler("Fingerabdruck nicht berechenbar: %s" % grund)
-    bauteile = {_rel(str(d), wurzel): [s for s, _k in bauteile_aus_text(text)]
+    bauteile = {_rel(str(d), wurzel): [
+                    s for s, _k in bauteile_aus_text(text, os.path.basename(str(d)))]
                 for d, text in zip(docs, texte)}
     return (_wert_aus_paaren(paare), [(anzeige, wert) for _k, wert, anzeige in paare],
             bauteile)
@@ -451,7 +452,9 @@ _BAUTEIL_RE = re.compile(
 _KENNUNG = r"[A-ZÄÖÜ][A-ZÄÖÜ′’'\-]*\d[0-9A-Za-z.′’'\-]*"
 _KENNUNG_KLAMMER_RE = re.compile(r"\(\s*(%s)\s*\)" % _KENNUNG)
 _KENNUNG_ANFANG_RE = re.compile(r"\W*(%s)(?![0-9A-Za-zÄÖÜäöüß])" % _KENNUNG)
-_WELLEN_PLAN_RE = re.compile(r"^BAUPLAN_.+_W[-0-9][^/]*\.md$")
+_PLAN_DATEI_RE = re.compile(r"^BAUPLAN_[^/]*\.md$")
+# Wert der Spalte `notwendigkeit`: `muss`, auch `✅ muss`, `_muss_`, `notwendigkeit: muss`.
+_MUSS_RE = re.compile(r"[\W_]*(?:notwendigkeit\s*:[\W_]*)?muss(?![^\W_]|-)")
 _LINK_ZIEL_RE = re.compile(r"\]\(\s*<?([^)\s>#]*)")
 
 
@@ -518,15 +521,16 @@ def _ohne_markup(zelle) -> str:
     return " ".join(text.replace("*", "").replace("`", "").replace("~~", "").split())
 
 
-def bauteile_aus_text(text) -> list:
+def bauteile_aus_text(text, eigener_name="") -> list:
     """[(Schluessel, hat_Kennung)] je `muss`-Zeile aller Tabellen mit Spalte
     `notwendigkeit`, ausserhalb von Code-Zaeunen und HTML-Kommentaren. Eine Kennung steht
     so oft in der Liste wie in der Tabelle mit den meisten Zeilen dazu (Uebersicht plus
     Detail zaehlt einmal). Namens-Zelle ist die erste nicht leere, die keine blosse Nummer
-    ist; verlinkt sie auf einen Wellen-Bauplan, zaehlt die Zeile nicht (jener Plan wird
-    selbst geprueft)."""
+    ist; verlinkt sie auf eine andere `BAUPLAN_*.md` als `eigener_name`, zaehlt die Zeile
+    nicht (jener Plan wird selbst geprueft)."""
     zeilen = _sichtbare_zeilen(text)
     teile, gezaehlt, i = [], Counter(), 0
+    selbst = eigener_name.casefold()
     while i < len(zeilen):
         kopf = _tabellen_zellen(zeilen[i]) if "|" in zeilen[i] else []
         notw = next((j for j, c in enumerate(kopf)
@@ -542,13 +546,13 @@ def bauteile_aus_text(text) -> list:
             zellen = _tabellen_zellen(zeilen[i])
             i += 1
             if (len(zellen) <= max(notw, 1)
-                    or not re.match(r"muss(?![\w-])", _ohne_markup(zellen[notw]).lower())):
+                    or not _MUSS_RE.match(_ohne_markup(zellen[notw]).lower())):
                 continue
             gefuellt = [c for j, c in enumerate(zellen) if j != notw and _ohne_markup(c)]
             roh = next((c for c in gefuellt if not _NUMMER_RE.fullmatch(_ohne_markup(c))),
                        gefuellt[0] if gefuellt else "")
-            if any(_WELLEN_PLAN_RE.match(ziel.replace("\\", "/").rsplit("/", 1)[-1])
-                   for ziel in _LINK_ZIEL_RE.findall(roh)):
+            ziele = [z.replace("\\", "/").rsplit("/", 1)[-1] for z in _LINK_ZIEL_RE.findall(roh)]
+            if any(_PLAN_DATEI_RE.match(z) and z.casefold() != selbst for z in ziele):
                 continue
             name = _ohne_markup(roh) or _OHNE_NAMEN
             klammern = _KENNUNG_KLAMMER_RE.findall(name)
