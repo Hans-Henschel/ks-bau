@@ -429,3 +429,41 @@ def test_gekapselte_routine_laeuft_nicht_aus_ticket_ordner(orte, tmp_path, monke
                                 bericht_ablegen=lambda *a, **kw: abgelegt.append(a[2]))
     assert ws.langfuse_preise(gekapselt) == ws.EXIT_FEHLSCHLAG
     assert kinder == [] and "Werkzeug-Ort" in abgelegt[0]
+
+
+# Naechster: test_neuerungen_liest_quellen_am_auftragsort; dort nur `requirements`, keine Sperrdatei und kein MCP-Paket.
+# Rueckverfolgung: Auftrag Audit-Funde Punkt 1 | bei doppeltem Pin gilt der Werkzeug-Ort
+def test_doppelter_pin_werkzeug_ort_gewinnt(orte, tmp_path, monkeypatch):
+    auftrag, klon = orte
+    for ort, version in ((auftrag, "1.0.0"), (klon, "2.0.0")):
+        (ort / "package-lock.json").write_text(
+            '{"packages": {"node_modules/beide": {"version": "%s"}}}' % version, encoding="utf-8")
+        (ort / ".mcp.json").write_text(
+            '{"mcpServers": {"m": {"command": "npx", "args": ["paket-%s"]}}}' % ort.name, encoding="utf-8")
+    monkeypatch.setattr(pl.Path, "home", classmethod(lambda cls: tmp_path / "heim"))   # kein echter Paket-Cache
+
+    def nicht_da(*a, **kw):
+        raise OSError("nicht da")
+
+    assert pl._npm_installation(pl._orte(klon, [auftrag]), "beide") == ("2.0.0", "Sperrdatei")
+    inv = pl.inventar(klon, SimpleNamespace(root=klon, lauf=nicht_da), [auftrag])
+    assert [p["paket"] for p in inv["programme"] if p["art"] == "mcp-server"] == ["paket-_haupt"]
+
+
+# Naechster: test_neuerungen_liest_quellen_am_auftragsort; dort ersetzt eine Naht `verarbeite`, kein Beleg-Bestand.
+# Rueckverfolgung: Auftrag Audit-Funde Punkt 2 | der Beleg-Bestand umfasst beide Orte, wie das Inventar
+def test_beleg_bestand_umfasst_beide_orte(orte, monkeypatch):
+    auftrag, klon = orte
+    for ort in (auftrag, klon):
+        (ort / "scripts/gleich.py").write_text("ort = '%s'\n" % ort.name, encoding="utf-8")
+        (ort / ".claude/skills").mkdir(parents=True)
+    (auftrag / ".claude/skills/s.md").write_text("nutzt probeplugin\n", encoding="utf-8")
+    bestand = wn._bestand_e4(klon)
+    assert bestand.zeile("scripts/gleich.py", 1) == "ort = '_haupt'"
+    assert bestand.zeile("auftrag:scripts/gleich.py", 1) == "ort = 'auftrag'"
+    assert {"scripts/gleich.py", "auftrag:scripts/gleich.py"} <= set(bestand.python)
+    basis = wn._basis({"name": "probeplugin", "art": "plugin"}, bestand)     # Pfad-Regeln greifen auch dort
+    assert [z[0] for z in basis.zeilen] == ["auftrag:.claude/skills/s.md"]
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(klon))                          # ein Ort: nur einmal, ohne Vorsatz
+    pfade = [z[0] for z in wn._bestand_e4(klon)]
+    assert pfade.count("scripts/gleich.py") == 1 and not [p for p in pfade if p.startswith("auftrag:")]

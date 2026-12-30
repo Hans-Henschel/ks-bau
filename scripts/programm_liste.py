@@ -199,6 +199,7 @@ def inventar(root, befehle, weitere=()):
         if m:
             add("npm-paket", m[1], "npm-list:%d" % nr, version=m[2])
 
+    mcp_paket = {}          # name -> (Ort, Paket, Art): je Ort der erste Treffer, der Werkzeug-Ort (zuletzt) gewinnt
     for basis in orte:
         for rel, field in (("opencode.json", "mcp"), (".mcp.json", "mcpServers")):
             p = basis / rel
@@ -213,8 +214,11 @@ def inventar(root, befehle, weitere=()):
                 if isinstance(args, str):
                     args = [args]
                 hints = " ".join(str(x) for x in command + args)
-                add("mcp-server", name, "%s:%d" % (rel, nr), paket=_paket(hints),
-                    paket_art="npm" if "npx" in command else "pypi",
+                paket, paket_art = _paket(hints), "npm" if "npx" in command else "pypi"
+                if paket and mcp_paket.get(name, (None,))[0] != basis:
+                    mcp_paket[name] = (basis, paket, paket_art)
+                add("mcp-server", name, "%s:%d" % (rel, nr), paket=paket,
+                    paket_art=paket_art,
                     dienst=bool(config.get("url")) or config.get("type") in {
                         "remote", "http", "sse", "streamable-http"})
             for name in data.get("plugin", []):
@@ -222,6 +226,11 @@ def inventar(root, befehle, weitere=()):
                     continue
                 nr = next((i for i, z in enumerate(lines, 1) if name in z), 1)
                 add("plugin", name, "%s:%d" % (rel, nr), paket=name)
+
+    for name, (_, paket, paket_art) in mcp_paket.items():
+        eintrag = gefunden.get(("mcp-server", name))
+        if eintrag:
+            eintrag.update(paket=paket, paket_art=paket_art)
 
     for nr, z in ausgabe(["claude", "mcp", "list"]):
         m = re.match(r"^\s*([\w.@/-]+):\s+(.+)", z)
@@ -511,7 +520,8 @@ def _npm_installation(roots, name):
             return data["version"], "opencode-Paket-Cache"
     except (OSError, ValueError):
         pass  # Externe Installation fehlt; Sperrdatei belegt ausdrücklich nur die Festlegung.
-    for root, rel in ((r, f) for r in roots for f in (".opencode/package-lock.json", "package-lock.json")):
+    # `_orte` nennt den Werkzeug-Ort zuletzt; hier endet der erste Treffer, darum rueckwaerts.
+    for root, rel in ((r, f) for r in reversed(roots) for f in (".opencode/package-lock.json", "package-lock.json")):
         raw = repo_text(root, root / rel, [])
         if not raw:
             continue
