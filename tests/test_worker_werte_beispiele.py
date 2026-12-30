@@ -142,7 +142,9 @@ def test_beispiel_2_fehlende_werte(welt, tmp_path):
     with pytest.raises(Exception) as fehler:
         mod.lesen("drei.md")
     assert type(fehler.value).__name__ == "WorkerFehler", fehler.value
-    assert "NAME_FEHLT" in str(fehler.value) and "NAME_LEER" in str(fehler.value)
+    meldung = str(fehler.value).replace("\\\\", "/").replace("\\", "/")
+    assert "NAME_FEHLT" in meldung and "NAME_LEER" in meldung, meldung
+    assert str(welt.rechner).replace("\\", "/") in meldung, meldung
 
 
 def _neuerungen(welt, neben, monkeypatch):
@@ -205,9 +207,10 @@ def _cockpit(welt, neben, monkeypatch):
         spec.loader.exec_module(pruefer)
         m.setattr(pruefer, "ROOT", neben)
         m.setattr(wau, "wecker_lesen", lambda *a, **kw: [])     # Orca-Grenze
-        namen_ = sorted(pruefer.routine_namen())
+        routinen = sorted(pruefer.routine_namen())
         bestand = pruefer.Probe.__new__(pruefer.Probe).routinen_bestand()
-    return "+".join(dict.fromkeys(namen_ + bestand["ausserhalb"]))
+    # Beide Lesewege einzeln: ein leerer Weg darf nicht im anderen verschwinden.
+    return "+".join(routinen), "+".join(bestand["ausserhalb"])
 
 
 def _ortsabgleich(welt, neben, tmp_path, monkeypatch):
@@ -228,23 +231,27 @@ def _ortsabgleich(welt, neben, tmp_path, monkeypatch):
         m.setattr(oa, "__file__", str(neben / "scripts/ks_ort_abgleich.py"))
         assert oa.main(["erzeugen", "--ort", str(ort), "--ziel", str(ziel), "--codex-datei", str(codex),
                         "--alt-ort", str(tmp_path / "alt"), "--json"]) == 0
-    dateien = sorted((ziel / "aufgaben").iterdir())
-    assert dateien, "keine Aufgaben-Datei erzeugt"
-    marken = {x for d in dateien for x in re.findall(r"MARKE-(NEBEN|WERKSTATT)", d.read_text(encoding="utf-8"))}
-    return "+".join(sorted(marken))
+    # Je Datei die Marken: eine fehlende oder markenlose Datei faellt einzeln auf.
+    return {d.name: "+".join(sorted(set(re.findall(r"MARKE-(NEBEN|WERKSTATT)", d.read_text(encoding="utf-8")))))
+            for d in (ziel / "aufgaben").iterdir()}
 
 
 # Rueckverfolgung: Plan U1, Beispiel 3 | "benutzt jedes der vier die Fassung aus der Werkstatt"
 def test_beispiel_3_werkstatt_fassung(welt, tmp_path, monkeypatch):
     # Code-Ort ist ein Ticket-Ordner ohne KS_AUFTRAG_ORT.
     neben = tmp_path / "Bau_System.worktrees" / "7"
-    gelesen = {
-        "neuerungen": _neuerungen(welt, neben, monkeypatch),
-        "einrichtung": _einrichtung(welt, tmp_path),
-        "cockpit": _cockpit(welt, neben, monkeypatch),
-        "orts_abgleich": _ortsabgleich(welt, neben, tmp_path, monkeypatch),
-    }
-    assert gelesen == dict.fromkeys(gelesen, "WERKSTATT")
+    neuerungen = _neuerungen(welt, neben, monkeypatch)
+    einrichtung = _einrichtung(welt, tmp_path)
+    routinen, bestand = _cockpit(welt, neben, monkeypatch)
+    aufgaben = _ortsabgleich(welt, neben, tmp_path, monkeypatch)
+    gelesen = {"neuerungen": neuerungen, "einrichtung": einrichtung, "cockpit_routinen": routinen,
+               "cockpit_bestand": bestand}
+    vorlagen = [d.name for d in VORLAGEN.glob("*.task.xml")]
+    assert vorlagen, "keine Vorlagen im Testmaterial"
+    gelesen["orts_abgleich"] = aufgaben
+    soll = dict.fromkeys(gelesen, "WERKSTATT")
+    soll["orts_abgleich"] = dict.fromkeys([*vorlagen, "zeitplan.json"], "WERKSTATT")
+    assert gelesen == soll
 
 
 def git(repo, *args):
