@@ -702,15 +702,25 @@ def test_verschwundene_verlaufsdatei_schuetzt(tmp_path):
     assert (s / U1 / "alt.txt").exists()
 
 
-def test_gleiche_uuid_in_zwei_ordnern_schuetzt(tmp_path):
-    """Rueckverfolgung: Bauplan B14, Tests zuerst, T8 | „gleiche UUID alt und frisch“
+@pytest.mark.parametrize("frisch", ["p", "zweites"])
+def test_gleiche_uuid_in_zwei_ordnern_schuetzt(tmp_path, frisch):
+    """Rueckverfolgung: Audit Runde 2, tests/test_temp_aufraeumen.py:720 | „Zwei Fundstellen derselben UUID, von denen erst nach dem Sammeln eine frisch wird“
 
-    Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt; nur hier mehrere Fundstellen derselben UUID.
+    Naechster: test_verlauf_nach_dem_sammeln_angefasst_bleibt;
+    nur hier zwei bekannte Fundstellen, abwechselnd erst nach Loeschstart frisch.
+    Faengt eine uebersehene zweite Fundstelle beim Frischlesen, nicht neue Dateien.
     """
     s = _schutz_baum(tmp_path)
-    _datei(tmp_path / "verlauf" / "zweites" / (U1 + ".jsonl"), tage_w=0)
-    _schutz_lauf(tmp_path)
-    assert (s / U1 / "alt.txt").exists()
+    _datei(tmp_path / "verlauf" / "zweites" / (U1 + ".jsonl"))
+    # Beide Dateien sind beim Sammeln und beim Index-Aufbau alt. Erst danach
+    # wird eine frisch; beide Varianten verhindern einen Schutz nur der ersten.
+    log = _schutz_lauf(tmp_path, abstand=10000, vor=(
+        "if ($script:posten['E1a-Temp-claude'].Count -ne 3) { "
+        "throw 'Sitzung muss nach dem Sammeln Loeschkandidat sein' }"), nach=(
+        f"[IO.File]::AppendAllText({_ps(tmp_path / 'verlauf' / frisch / (U1 + '.jsonl'))}, 'aktiv')"))
+    assert (s / U1 / "alt.txt").exists(), log
+    assert not (s / U2).exists(), log
+    assert not (s / U3).exists(), log
 
 
 def _acl(pfad, sperren):
