@@ -435,19 +435,22 @@ def _tag_lesen(tag, preise, ende, uhr):
             mengen = [max((_zahl(usage[k]) for k in lm.PREIS_SCHLUESSEL[art] if k in usage), default=0)
                       for art in ARTEN]
             token = _zahl(math.fsum(mengen))
-            unbekannte_art = token == 0 and _zahl(usage.get("total", 0)) > 0
+            unbekannte_art = False
         except FormatFehler:
             # Die Menge ist nicht bekannt, nicht der ganze Tag kaputt.
             mengen, token, unbekannte_art, ohne_angabe = [0] * len(ARTEN), 0, False, True
+        # total ist optional: ein ungueltiger Gesamtwert entwertet nicht
+        # die getrennt belegten Mengen und Kosten bekannter Arten.
+        try:
+            total = _zahl(usage['total']) if 'total' in usage else None
+        except FormatFehler:
+            total = None
+        unbekannte_art = not ohne_angabe and token == 0 and total is not None and total > 0
         arten = set()
         if not ohne_angabe and not unbekannte_art:
             bekannte = {k for art in ARTEN for k in lm.PREIS_SCHLUESSEL[art]}
-            # Ungueltiges total liefert keinen Mengenbeleg; wie die anderen
-            # Mengenfehler wird es an dieser externen Grenze sichtbar gehalten.
-            try:
-                rest = 'total' not in usage or _zahl(usage['total']) > token
-            except FormatFehler:
-                rest, ohne_angabe = False, True
+            # Fehlendes/ungueltiges total kann unbekannte Arten nicht ausschliessen.
+            rest = total is None or total > token
             if rest:
                 for art, wert in usage.items():
                     if art in bekannte or art == 'total':
@@ -462,7 +465,7 @@ def _tag_lesen(tag, preise, ende, uhr):
                     except FormatFehler:
                         arten.add('unbekannt')
         if unbekannte_art:
-            token = usage["total"]
+            token = total
         info = preise.get(name)
         usd = None if ohne_angabe or unbekannte_art or (name == UNBEKANNT and token > 0) else _kosten(mengen, info)
         w = gruppen.setdefault(name, {"usd": [], "tokens": [], "beobachtungen": 0,

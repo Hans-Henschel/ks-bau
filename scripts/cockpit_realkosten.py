@@ -739,21 +739,22 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def main(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[PROGRAMM_ARGUMENTE:]
+def ausfuehren(argv: list[str], erwartete_zeit=None):
+    """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
+
+    erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
+    erfolgt im Aenderungs-Callback, also unter dem Ablage-Schloss.
+    """
     if argv == ["zeigen"]:
         try:
             daten = lade_preisliste()
         except QuelleNichtLesbar as exc:
-            _klartext(str(exc), sys.stderr)
-            return ABWEISUNG
+            return ABWEISUNG, [], [str(exc)]
         # Nur Zeit und Eingabe, keine zurueckgenommenen Daten aus vorher-Snapshots.
         ausgabe = {feld: daten[feld] for feld in DATENFELDER}
         ausgabe["journal"] = [{"zeit": z["zeit"], "eingabe": z["eingabe"]}
                               for z in daten["journal"]]
-        print(json.dumps(ausgabe, ensure_ascii=True, indent=JSON_EINRUECKUNG))
-        return ERFOLG
+        return ERFOLG, [json.dumps(ausgabe, ensure_ascii=True, indent=JSON_EINRUECKUNG)], []
     meldungen = []
     abweisung = []
     aenderungszeilen = []
@@ -762,6 +763,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             daten = _aus_ablage(roh, meldungen)
             vorher_abos = deepcopy(daten["abos"])
+            if argv == ['zurueck'] and erwartete_zeit is not None:
+                if not daten['journal'] or daten['journal'][-1]['zeit'] != erwartete_zeit:
+                    raise EingabeAbgewiesen('Die letzte Eingabe hat sich geaendert. Bitte zuerst die neue letzte Eingabe ansehen.')
             _anwenden(daten, argv)
             if argv and argv[ERSTER_INDEX] in {"abo", "ende"}:
                 for abo in daten["abos"]:
@@ -784,14 +788,21 @@ def main(argv: list[str] | None = None) -> int:
 
     geschrieben = ablage_zustand.aendere(ABLAGE_NAME, aenderung, meldungen.append)
     if abweisung:
-        _klartext(abweisung.pop(), sys.stderr)
-        return ABWEISUNG
+        return ABWEISUNG, [], [abweisung.pop(), *meldungen]
     if not geschrieben:
-        _klartext("Nicht geschrieben: " + "; ".join(meldungen), sys.stderr)
-        return NICHT_GESCHRIEBEN
-    for zeile in aenderungszeilen:
+        return NICHT_GESCHRIEBEN, [], ['Nicht geschrieben: ' + '; '.join(meldungen)]
+    return ERFOLG, aenderungszeilen, meldungen
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[PROGRAMM_ARGUMENTE:]
+    code, ausgabe, fehler = ausfuehren(argv)
+    for zeile in ausgabe:
         _klartext(zeile, sys.stdout)
-    return ERFOLG
+    for zeile in fehler:
+        _klartext(zeile, sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

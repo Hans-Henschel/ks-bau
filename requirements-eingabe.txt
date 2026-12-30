@@ -1,0 +1,9 @@
+# W13 E8b-3: eigene Python-3.12-Umgebung, nicht das Python des Takts.
+Gooey==1.0.8.2  # fertiges Eingabeformular
+wxPython==4.4.0  # Gooey-Fenster
+colored==1.4.4  # Gooey-Terminalfarben
+numpy==2.6.0  # wxPython-Abhaengigkeit
+pillow==13.0.0  # Gooey-Bilder
+psutil==7.2.2  # Gooey-Prozessverwaltung
+pygtrie==2.6.2  # Gooey-Abhaengigkeit
+tzdata==2026.3  # ZoneInfo, gleicher Stand wie im Repo

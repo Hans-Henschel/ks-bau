@@ -116,9 +116,6 @@ def _indiz(jetzt, ende, von, bis, claude):
             if not name.startswith(rk.ORCA_CLAUDE_PRAEFIX):
                 continue
             t = datetime.fromisoformat(row['time_dimension']).date()
-            wert = row['sum_totalTokens']
-            if type(wert) not in (int, float) or not math.isfinite(wert) or wert < 0:
-                raise ValueError('Token')
             token.setdefault(t, []).append(wert)
     except (ValueError, KeyError, TypeError):
         return _indiz_unlesbar('Indiz nicht abrufbar')

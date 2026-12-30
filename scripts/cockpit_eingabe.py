@@ -1,0 +1,291 @@
+"""W13 E8b: Gooey-Eingabe; nur argumentloser Start braucht Gooey/wxPython.
+
+Abhaengigkeiten: cockpit_realkosten (einziger Schreiber), wurzeln (Symbol).
+"""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+from datetime import date, datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import cockpit_realkosten as rk
+from wurzeln import KLON_PAAR, systemorte
+
+NEUER_ANBIETER = 'neuer Anbieter'
+TAKT_TEXT = 'Die Seite rechnet beim nächsten Takt (etwa 15 Minuten).'
+
+
+def datum(wert):
+    """Formular nimmt TT.MM.JJJJ oder den vorhandenen ISO-Vertrag an."""
+    try:
+        if '.' in wert:
+            tag = datetime.strptime(wert, '%d.%m.%Y').date()
+            if tag.strftime('%d.%m.%Y') != wert:
+                raise ValueError('TT.MM.JJJJ erwartet')
+            return tag.isoformat()
+        return rk._datum(wert).isoformat()
+    except ValueError as exc:
+        raise rk.EingabeAbgewiesen('Datum braucht TT.MM.JJJJ oder JJJJ-MM-TT') from exc
+
+
+def letzte_eingabe(liste):
+    if not liste['journal']:
+        return 'Journal ist leer'
+    letzte = liste['journal'][-1]
+    return letzte['zeit'] + ' | ' + json.dumps(letzte['eingabe'], ensure_ascii=False)
+
+
+def parser_bauen(liste, *, kind=False):
+    parser = argparse.ArgumentParser(description='Abo-Preise und Aufladungen pflegen')
+    aktionen = parser.add_subparsers(dest='aktion', required=True)
+    namen = list(dict.fromkeys([*rk.BEKANNTE_ANBIETER,
+                              *(a['anbieter'] for a in liste['abos'])]))
+    abo = aktionen.add_parser('abo', help='Abo-Preis')
+    abo.add_argument('anbieter', choices=[*namen, NEUER_ANBIETER], help='Anbieter')
+    abo.add_argument('name', help='Name des Abos')
+    abo.add_argument('betrag', help='Euro je Monat, ohne Tausenderpunkt')
+    abo.add_argument('--neuer-anbieter', default='', help='Name des neuen Anbieters')
+    abo.add_argument('--ab', default='', help='Gilt ab (TT.MM.JJJJ), leer: laufenden Preis ändern')
+    abo.add_argument('--aufladbar', action='store_true', help='Aufladbar')
+    ende = aktionen.add_parser('ende', help='Abo beenden')
+    heute = rk._heute().isoformat()
+    laufend = list(dict.fromkeys(json.dumps([a['anbieter'], a['bezeichnung']], ensure_ascii=False)
+                               for a in liste['abos']
+                               if (a['ab'] is None or a['ab'] <= heute)
+                               and (a['bis'] is None or a['bis'] >= heute)))
+    ende.add_argument('abo', choices=laufend, help='Laufendes Abo (Anbieter, Name)')
+    ende.add_argument('bis', help='Letzter Tag (TT.MM.JJJJ)')
+    ladung = aktionen.add_parser('aufladung', help='Aufladung')
+    ladung.add_argument('anbieter', choices=liste['aufladbar'], help='Aufladbarer Anbieter')
+    ladung.add_argument('betrag', help='Gezahlter Betrag, nicht das Guthaben')
+    ladung.add_argument('--zahltag', default=heute, help='Zahltag (TT.MM.JJJJ)')
+    zurueck = aktionen.add_parser('zurueck', help='Zurücknehmen')
+    # Pflicht-Auswahl reist ins Kind: kein Default aus einer neueren Liste.
+    auswahl = {} if kind else {'choices': [letzte_eingabe(liste)]}
+    zurueck.add_argument('letzte', **auswahl, help='Letzte Eingabe zurücknehmen')
+    return parser
+
+
+def felder_zu_befehl(args):
+    if args.aktion == 'abo':
+        anbieter = args.neuer_anbieter.strip() if args.anbieter == NEUER_ANBIETER else args.anbieter
+        befehl = ['abo', anbieter, args.name.strip(), args.betrag.strip()]
+        if args.anbieter == NEUER_ANBIETER:
+            befehl.append('neu')
+        if args.ab.strip():
+            befehl.extend(['ab', datum(args.ab.strip())])
+        if args.aufladbar:
+            befehl.append('aufladbar')
+        return befehl
+    if args.aktion == 'ende':
+        anbieter, name = json.loads(args.abo)
+        return ['ende', anbieter, name, datum(args.bis.strip())]
+    if args.aktion == 'aufladung':
+        return ['aufladung', args.anbieter, datum(args.zahltag.strip()), args.betrag.strip()]
+    if args.aktion == 'zurueck':
+        return ['zurueck']
+    raise rk.EingabeAbgewiesen('Unbekannte Aktion')
+
+
+def wirkung_zahltag(zahltag, heute):
+    von, bis = rk.fenster(heute)
+    monat = ('in der Monats-Kachel nach dem nächsten Takt' if
+             (zahltag.year, zahltag.month) == (heute.year, heute.month)
+             else 'nicht in der Monats-Kachel des laufenden Monats')
+    if zahltag == heute:
+        verh = 'im Verhältnis ab morgen, nicht heute'
+    elif zahltag > heute:
+        verh = 'im Verhältnis erst ab dem Tag nach dem Zahltag'
+    elif von <= zahltag <= bis:
+        verh = 'im Verhältnis nur solange der Zahltag in den letzten 30 abgeschlossenen Tagen liegt'
+    else:
+        verh = 'nicht im Verhältnis: außerhalb der letzten 30 abgeschlossenen Tage'
+    return 'Die Zahlung steht in der Liste der Detailseite; ' + monat + '; ' + verh + '.'
+
+
+def dialog(text, frage=False):
+    """Nur Ja/Nein und Meldungen; das Formular selbst ist Gooey."""
+    import tkinter as tk
+    from tkinter import messagebox
+    wurzel = tk.Tk()
+    wurzel.withdraw()
+    try:
+        wurzel.attributes('-topmost', True)
+        if frage:
+            return messagebox.askyesno('Preisliste', text, parent=wurzel)
+        messagebox.showerror('Preisliste', text, parent=wurzel)
+        return None
+    finally:
+        wurzel.destroy()
+
+
+def _ausgeben(text, fehler=False):
+    strom = sys.stderr if fehler else sys.stdout
+    if strom is None:
+        dialog(text)
+    else:
+        rk._klartext(text, strom)
+
+
+def aktion_ausfuehren(args, liste, bestaetigen=None):
+    if bestaetigen is None:
+        bestaetigen = lambda text: dialog(text, frage=True)
+    try:
+        befehl = felder_zu_befehl(args)
+        erwartete_zeit = None
+        if args.aktion == 'zurueck':
+            if not liste['journal']:
+                raise rk.EingabeAbgewiesen('Journal ist leer')
+            erwartete_zeit = args.letzte.split(' | ', 1)[0]
+            if erwartete_zeit != liste['journal'][-1]['zeit']:
+                raise rk.EingabeAbgewiesen('Die letzte Eingabe hat sich geändert. Neue letzte Eingabe: ' + letzte_eingabe(liste))
+            text = 'Zurücknehmen: ' + args.letzte + '?'
+        else:
+            # Vor der Rueckfrage dieselbe Pruefung; beim Schreiben nochmals im Schloss.
+            rk._anwenden(deepcopy(liste), befehl)
+            if args.aktion == 'aufladung':
+                zahlung = {'anbieter': befehl[1], 'datum': befehl[2],
+                           'betrag': rk._eingabe_betrag(befehl[3])}
+                text = f"{befehl[1]}: {befehl[3]} Euro, Zahltag {befehl[2]}. "
+                text += wirkung_zahltag(date.fromisoformat(befehl[2]), rk._heute())
+                if zahlung in liste['aufladungen']:
+                    text += ' Dieselbe Zahlung ist schon eingetragen. Wirklich eine zweite Zahlung?'
+                if befehl[2] > rk._heute().isoformat():
+                    text += ' Der Zahltag liegt in der Zukunft. Trotzdem eintragen?'
+            elif args.aktion == 'abo':
+                text = 'Abo-Preis speichern: ' + ' '.join(befehl[1:]) + '?'
+                if not any((a['anbieter'], a['bezeichnung']) == (befehl[1], befehl[2]) for a in liste['abos']):
+                    text += ' Neuer Abo-Name: ' + befehl[2] + '. Wirklich neu anlegen?'
+            else:
+                text = 'Abo beenden: ' + ' '.join(befehl[1:]) + '?'
+        if not bestaetigen(text):
+            _ausgeben('Nichts gespeichert.')
+            return 0
+        code, ausgabe, fehler = rk.ausfuehren(befehl, erwartete_zeit=erwartete_zeit)
+        for zeile in ausgabe:
+            _ausgeben(zeile)
+        for zeile in fehler:
+            _ausgeben(zeile, fehler=True)
+        if code:
+            _ausgeben('Nicht gespeichert.', fehler=True)
+            if args.aktion == 'zurueck':
+                _ausgeben('Neue letzte Eingabe: ' + letzte_eingabe(rk.lade_preisliste()), fehler=True)
+        else:
+            _ausgeben('Gespeichert. ' + TAKT_TEXT)
+            _, zeilen, _ = rk.ausfuehren(['zeigen'])
+            for zeile in zeilen:
+                _ausgeben(zeile)
+        return code
+    except (rk.EingabeAbgewiesen, rk.QuelleNichtLesbar) as exc:
+        _ausgeben('Nicht gespeichert: ' + str(exc), fehler=True)
+        return 2
+
+
+def fenster_starten(liste):
+    # Nicht am Modulkopf: --help und Kind-Lauf brauchen kein Gooey/wxPython.
+    try:
+        from gooey import Gooey
+    except ImportError as exc:
+        dialog('Gooey fehlt. Bitte requirements-eingabe.txt in der Eingabe-Umgebung installieren. ' + str(exc))
+        return 2
+
+    @Gooey(language='german', program_name='Abo-Preise und Aufladungen',
+           requires_shell=False, show_success_modal=False, show_failure_modal=False,
+           show_restart_button=False, disable_stop_button=True)
+    def formular():
+        parser_bauen(liste).parse_args()
+        return 0
+
+    return formular()
+
+
+def desktop_ordner():
+    """Windows Known Folder, beruecksichtigt auch umgeleitete Desktops."""
+    import ctypes
+    import uuid
+    guid = (ctypes.c_ubyte * 16).from_buffer_copy(
+        uuid.UUID('B4BFCC3A-DB2C-424C-B029-7FE99A87C641').bytes_le)
+    ziel = ctypes.c_wchar_p()
+    shell = ctypes.WinDLL('shell32', use_last_error=True)
+    ole = ctypes.WinDLL('ole32', use_last_error=True)
+    shell.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                          ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    shell.SHGetKnownFolderPath.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    code = shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(ziel))
+    if code:
+        raise OSError('Desktop nicht ermittelbar: ' + str(code))
+    try:
+        return Path(ziel.value)
+    finally:
+        ole.CoTaskMemFree(ctypes.cast(ziel, ctypes.c_void_p))
+
+
+def symbol_ziele():
+    skript = Path(systemorte().fremd_ordner).joinpath(*KLON_PAAR, 'scripts', 'cockpit_eingabe.py')
+    pythonw = Path(os.environ['LOCALAPPDATA']) / 'ks-bau' / 'venv_eingabe' / 'Scripts' / 'pythonw.exe'
+    return pythonw, skript
+
+
+def symbol_anlegen():
+    try:
+        pythonw, skript = symbol_ziele()
+        python = pythonw.with_name('python.exe')
+        for pfad in (pythonw, python, skript):
+            if not pfad.is_file():
+                raise OSError('Ziel fehlt: ' + str(pfad))
+        probe = subprocess.run([str(python), '-c', 'import gooey'],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if probe.returncode:
+            raise OSError('Gooey im Ziel nicht importierbar: ' + probe.stderr)
+        ziel = desktop_ordner() / 'Abo-Preise und Aufladungen.lnk'
+        def ps(text):
+            return "'" + str(text).replace("'", "''") + "'"
+        befehl = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut(" + ps(ziel) + ");"
+                  "$s.TargetPath=" + ps(pythonw) + ";$s.Arguments=" + ps(subprocess.list2cmdline([str(skript)]))
+                  + ";$s.WorkingDirectory=" + ps(skript.parent.parent) + ";$s.Save()")
+        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', befehl],
+                       check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        _ausgeben('Symbol angelegt: ' + str(ziel))
+        return 0
+    except (OSError, KeyError, subprocess.CalledProcessError) as exc:
+        _ausgeben('Kein Symbol angelegt: ' + str(exc), fehler=True)
+        return 2
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ['symbol']:
+        return symbol_anlegen()
+    if not argv:
+        try:
+            liste = rk.lade_preisliste()
+        except rk.QuelleNichtLesbar as exc:
+            dialog('Preisliste nicht lesbar. Nichts wird überschrieben. ' + str(exc))
+            return 2
+        return fenster_starten(liste)
+    kind = argv[0] == '--ignore-gooey'
+    if kind:
+        argv.pop(0)
+    if '--help' in argv or '-h' in argv:
+        parser_bauen(rk._leer()).parse_args(argv)
+        return 0
+    try:
+        liste = rk.lade_preisliste()
+    except rk.QuelleNichtLesbar as exc:
+        _ausgeben(str(exc), fehler=True)
+        return 2
+    args = parser_bauen(liste, kind=kind).parse_args(argv)
+    if kind:
+        return aktion_ausfuehren(args, liste)
+    _ausgeben('Zum Speichern das Fenster ohne Argumente öffnen.', fehler=True)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

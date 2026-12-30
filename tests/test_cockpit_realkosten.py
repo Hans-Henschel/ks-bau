@@ -32,6 +32,39 @@ LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
 VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
 
 
+def test_w16_ausfuehren_liefert_meldungen(ablage, monkeypatch, capsys):
+    # Nachbar: test_fund_f76e_4_betrag_eindeutig; neu: Rueckgabe ohne stdout/stderr.
+    code, aus, fehler = rk.ausfuehren(['abo', 'Claude', 'A', '1.800'])
+    assert code == 2 and aus == []
+    assert '1800' in '\n'.join(fehler)
+    assert not ablage.exists()
+    assert capsys.readouterr() == ('', '')
+    assert rk.main(['abo', 'Claude', 'A', '1.800']) == code
+    assert capsys.readouterr().err == '\n'.join(fehler) + '\n'
+    monkeypatch.setattr(az, 'aendere', lambda name, fn, melder: (melder('Schloss belegt'), False)[1])
+    assert rk.ausfuehren(['zurueck']) == (3, [], ['Nicht geschrieben: Schloss belegt'])
+
+
+def test_w16_zurueck_nur_erwartete_eingabe(ablage, monkeypatch):
+    # Nachbar: test_beispiel12_daten_aufladung_und_zurueck; neu: Pruefung im Schloss.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:00:00+00:00')
+    befehl('abo', 'Claude', 'A', '100')
+    gesehen = rk.lade_preisliste()['journal'][-1]['zeit']
+    original = az.aendere
+    def mit_fremder_eingabe(name, fn, melder):
+        monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T10:01:00+00:00')
+        assert original(name, lambda d: (rk._anwenden(d, ['abo', 'Claude', 'B', '100']), d)[1], melder)
+        return original(name, fn, melder)
+    monkeypatch.setattr(az, 'aendere', mit_fremder_eingabe)
+    code, _, fehler = rk.ausfuehren(['zurueck'], erwartete_zeit=gesehen)
+    assert code == 2 and 'letzte Eingabe' in '\n'.join(fehler)
+    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A', 'B']
+    monkeypatch.setattr(az, 'aendere', original)
+    zeit = rk.lade_preisliste()['journal'][-1]['zeit']
+    assert rk.ausfuehren(['zurueck'], erwartete_zeit=zeit)[0] == 0
+    assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A']
+
+
 def test_w16_indiz_null_orca():
     # Nachbar: test_beispiel06_indiz; neu: Null gegen Null/positive Token.
     tag = date(2026, 12, 1)

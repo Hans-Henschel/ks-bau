@@ -748,15 +748,17 @@ def test_w16_unbekannte_token_art(welt):
     # Nachbar: token_arten_und_kontextstufe; neu: Verlust-Hinweis und Altbestand.
     # Drei Tage alt: jenseits der regulaeren 24-h-Nachlese, daher fertig gespeichert.
     tag = JETZT.date() - 3 * TAG
-    for total, erwartet in ((140, True), (100, False), (None, True)):
+    for total, erwartet in ((140, True), (100, False), ('fehlt', True), (None, True)):
         welt.leer()
         usage = {'input': 100, 'neue_art': 40, 'fremder Text': 20}
-        if total is not None:
+        if total != 'fehlt':
             usage['total'] = total
         welt.setze(tag, [dict(model=MODELL, usageDetails=usage)])
         aus = welt.lauf()
         m = aus['tage'][tag][MODELL]
         assert m['tokens'] == 100
+        assert m['usd'] is not None and m['usd'] > 0
+        assert m['ohne_menge'] == 0
         assert bool(m.get('unbekannte_token_arten')) == erwartet
         if erwartet:
             assert m['unbekannte_token_arten'] == {'neue_art': 1, 'unbekannt': 1}
