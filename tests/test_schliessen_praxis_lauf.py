@@ -1467,6 +1467,10 @@ def test_ausfall_nachzug_alt_klon_unlesbar(tmp_path, monkeypatch):
     rest = {"zweig": True}
 
     def git_alt(*args, **kw):
+        # V7 W17-1: die Abnahme-Historie (fetch/log) bleibt hier lesbar und leer; unlesbar ist der Weg-Nachschlag.
+        # Die unlesbare Historie selbst prueft test_abnahme_sicht.py::test_ausfall_ist_laut.
+        if args[0] in ("fetch", "log") and Path(kw.get("cwd", ot.ROOT)) == w.klon:
+            return SimpleNamespace(stdout="", returncode=0)
         if Path(kw.get("cwd", ot.ROOT)) == w.klon:
             raise ot.Abbruch("Klon nicht lesbar")
         if args[:2] == ("branch", "--list"):

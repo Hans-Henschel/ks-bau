@@ -32,6 +32,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import abnahme_sicht
 import nachzug
 
 SID = "s-4403"
@@ -119,6 +120,12 @@ def transcript_schreiben(pfad, via=None, eltern=ELTERN_ID):
     zeilen.append({"type": "assistant", "message": {"role": "assistant", "content": "ok"}})
     pfad.write_text("".join(json.dumps(z) + "\n" for z in zeilen), encoding="utf-8")
     return pfad
+
+
+@pytest.fixture(autouse=True)
+def keine_sichtbare_landung(monkeypatch):
+    """W17-1: Git-Antwort der Abnahme ist 'keine sichtbare Landung', unabhaengig von einem ks-bau-Klon."""
+    monkeypatch.setattr(abnahme_sicht, "_juengste_sichtbare", lambda git, nr: None)
 
 
 class Welt:

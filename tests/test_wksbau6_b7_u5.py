@@ -292,6 +292,8 @@ def test_fern_ende_pruefen_nutzt_das_ks_bau_tor(tmp_path, monkeypatch):
                 return SimpleNamespace(stdout="", returncode=0)
             if args[:2] == ("remote", "get-url", "origin"):
                 return SimpleNamespace(stdout="https://github.com/Hans-Henschel/ks-bau.git", returncode=0)
+            if args[0] == "log":                       # W17-1: keine sichtbare Landung
+                return SimpleNamespace(stdout="", returncode=0)
             raise AssertionError(args)
 
         def orca(self, *args):

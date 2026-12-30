@@ -98,6 +98,9 @@ class Welt(Fake):
     # ---- Git: echt, aber der Standard-Ordner (ROOT) ist der Temp-Hauptordner ----
     def git(self, *args, cwd=ot.ROOT, erlaubt=(0,)):
         self.git_log.append(tuple(args))
+        if args and args[0] in ("log", "fetch") and Path(cwd) == Fake.grundkopie_pfad(self, "ks-bau"):
+            # W17-1: kein ks-bau-Klon in dieser Welt, keine Landung
+            return SimpleNamespace(stdout="", stderr="", returncode=0)
         # V7/cr-5: neuer Code-origin-Lesepfad ohne Klon; dieser Alt-Fake hat dort keine Zweige, nie echtes Netz.
         if args[:3] == ("ls-remote", "--heads", f"https://github.com/{ot.code_seite(self).repo}.git"):
             return SimpleNamespace(stdout="", stderr="", returncode=0)

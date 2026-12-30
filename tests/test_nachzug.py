@@ -17,6 +17,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import abnahme_sicht  # noqa: E402
 import nachzug  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 
@@ -92,6 +93,12 @@ class Welt:
 
     def head(self):
         return git(self.mini, "rev-parse", "HEAD")
+
+
+@pytest.fixture(autouse=True)
+def keine_sichtbare_landung(monkeypatch):
+    """W17-1: Git-Antwort der Abnahme ist 'keine sichtbare Landung', unabhaengig von einem ks-bau-Klon."""
+    monkeypatch.setattr(abnahme_sicht, "_juengste_sichtbare", lambda git, nr: None)
 
 
 @pytest.fixture
