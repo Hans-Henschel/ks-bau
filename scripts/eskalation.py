@@ -660,9 +660,9 @@ def _zen_reserve_default():
 
 
 #: Tokens und Praedikat ausschliesslich aus der gemeinsamen Modellkarte.
-from modellkarte import BAU_FREIGABEN, hat_bau_freigabe
-PRUEF_FREIGABEN = frozenset({gegencheck.STANDARD_FREIGABE})
-ROLLEN_FREIGABEN = {"bauer": BAU_FREIGABEN, "pruefer": PRUEF_FREIGABEN}
+from modellkarte import BAU_FREIGABEN, LAUF_ROLLEN_FREIGABEN, hat_bau_freigabe
+PRUEF_FREIGABEN = LAUF_ROLLEN_FREIGABEN["pruefer"]
+ROLLEN_FREIGABEN = dict(LAUF_ROLLEN_FREIGABEN)
 PRUEF_FREIGABE_MARKE = "[eskalation] PRUEF-FREIGABE"
 
 #: Kennung der lauten Meldungen des Bau-Freigabe-Filters. Der Ersatzbauer-Pfad in
@@ -909,6 +909,10 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
 
+    # Freiwillige Diagnose-Ausgabe; Signatur und Kandidaten bleiben unveraendert.
+    ausgeschlossen = []
+    if statistik is not None:
+        statistik["ausgeschlossen"] = ausgeschlossen
     rufbare = list(_rufbare_modelle(kandidaten_fn, melder))
     # E3 (SYS-MODELLWAHL-01): die Zen-Notfall-Reserve wird NUR bei antwortender
     # Registry (rufbare nicht leer) zugezogen — ein toter Read liefert [] und
@@ -928,6 +932,8 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         try:
             bau_karte = _bau_freigabe_quelle()
         except Exception as exc:                                # noqa: BLE001
+            ausgeschlossen.extend((c, m, "Modellkarte unlesbar: %s" % exc)
+                                   for c, m in rufbare)
             if rolle == "pruefer":
                 melder("%s: FEHLER — Handliste nicht lesbar (%s: %s). "
                        "(fail-closed: KEIN Prüfer-Kandidat)"
@@ -971,14 +977,18 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
             # macht es seit W5 genau so. Ohne die Meldung schrumpft die
             # Eskalationsmenge unsichtbar.
             unbelegt.append("%s/%s" % (cli, model))
+            ausgeschlossen.append((cli, model, "Hersteller unbelegt"))
             continue
         if fam in aus:
+            ausgeschlossen.append((cli, model, "Familie ausgeschlossen: %s" % fam))
             continue  # Fremdheits-Sperre
         if bau_karte is not None and not (
                 hat_bau_freigabe(bau_karte.get((cli, model))) if rolle == "bauer"
                 else ROLLEN_FREIGABEN[rolle] & set(bau_karte.get((cli, model), ()))):
             # Erlaubnis-Frage beider Rollen: LAUT genannt, nicht still.
             ohne_bau.append("%s/%s" % (cli, model))
+            ausgeschlossen.append((cli, model, "keine Freigabe %s" %
+                                   "/".join(sorted(ROLLEN_FREIGABEN[rolle]))))
             continue
         if rolle == "pruefer" and beleg_art is not None:
             basis = pruef_karte.get((cli, model), {}).get("basismodell")
@@ -986,6 +996,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
             if not ok or grund:
                 melder("%s: %s (%s/%s): %s" % (PRUEF_FREIGABE_MARKE, basis, cli, model, grund))
             if not ok:
+                ausgeschlossen.append((cli, model, grund))
                 continue
         kto = gegencheck.konto(model, cli=cli)
         kontingent_wert = None
@@ -997,6 +1008,8 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                     kontingent_gemeldet.add(kto)
                     melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
                 kontingent_leer.append((cli, model, fam, bis))
+                ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
+                                       % kontingent_stand.bis_kurz(bis)))
                 continue
         eintrag = {
             "cli": cli,
@@ -1071,6 +1084,202 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     if not zen_reserve:
         modell_hinweise.melde(geordnet, rolle, "[eskalation]", melder)
     return geordnet
+
+
+class Wahl(NamedTuple):
+    """Lesendes Ergebnis, auch wenn kein Modell erlaubt oder frei ist."""
+
+    cli: Optional[str]
+    model: Optional[str]
+    startname: Optional[str]
+    konto: Optional[str]
+    denkstufe: Optional[str]
+    grund: str
+    ausgeschlossen: tuple[tuple[str, str, str], ...]
+    kontingent_bis: object  # UTC-Zeitpunkt aus kontingent_stand, sonst None.
+
+
+def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
+           ausgeschlossene_modelle=(), gesperrte_konten=(), konten_hart=False,
+           benutzt=(), bau_modell=None, zusaetzliche_freigabe=None,
+           pruef_art=None, bevorzugte_cli_nicht=None, wunsch=None,
+           dauerhaft=False, kandidaten_fn=None, kontingent=False,
+           rotation_pfad=None, zuletzt=(), melder=None, freigabe_fn=None,
+           claude_code_review=False, freigabe_ausnahme=None):
+    """Die gemeinsame Wahl NEBEN den Startwegen (W-MW-4a), ohne Fortschreibung.
+
+    `kandidaten_fn` liefert Registry-Eintraege wie bei `kandidaten`.
+    `ausgeschlossene_modelle`: Namen oder (cli, Modell)-Paare; `benutzt`: Paare.
+    `wunsch`: ein (cli, Modell)-Paar, wird geprueft, nie ersetzt.
+    `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
+    Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
+    nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
+    """
+    import modellkarte as mk
+    import model_registry as mr
+    import pruefer_rotation as pr
+    import kontingent_stand as ks
+
+    if lauf_rolle not in LAUF_ROLLEN_FREIGABEN:
+        raise ValueError("Unbekannte Lauf-Rolle: %s" % lauf_rolle)
+    if kontingent is None and not dauerhaft:
+        raise ValueError("waehle: Kontingent-Stand vorher lesen und hineinreichen")
+    if melder is None:
+        melder = lambda text: sys.stderr.write(text + "\n")
+    aus = []
+    statistik = {}
+    pruef_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == PRUEF_FREIGABEN
+    bau_rolle = LAUF_ROLLEN_FREIGABEN[lauf_rolle] == BAU_FREIGABEN
+    slot = "pruefer" if pruef_rolle else "bauer" if bau_rolle else "prozess"
+    # Code-Review und ausdrueckliche Ausnahme haben andere Erlaubnis-Tokens;
+    # die Rollen-Erlaubnis prueft unten stets darf_starten, kein Bypass.
+    if claude_code_review or freigabe_ausnahme is not None:
+        slot = "prozess"
+    try:
+        karte = mk.kategorie_quelle()
+    except (OSError, UnicodeError, mk.ModellkarteError) as exc:
+        text = "Modellkarte unlesbar: %s" % exc
+        melder("[wahl] FEHLER: " + text)
+        return Wahl(None, None, None, None, None,
+                    mk.wahl_grund(lauf_rolle, "—", "—", "—", None,
+                                  freigabe=text, platz=0, gesamt=0, ausgeschlossen=()),
+                    (), None)
+
+    # lies_sperren migriert alte Familien-Dateien schreibend. Nur die bereits
+    # konto-achsige Fassung darf den bestehenden Leser erreichen. kandidaten
+    # bekommt /dev/null (Windows: nul); so ist auch dessen Leser rein und liest
+    # dauerhaft weder echten Merker noch Kontingent. Danach dieselbe Sortierung.
+    sperren = {}
+    if not dauerhaft:
+        roh = pr._lies_roh(rotation_pfad)
+        if roh.get("achse") == pr.ACHSE_KONTO:
+            sperren = pr.lies_sperren(rotation_pfad)
+    liste = kandidaten(slot, ausschluss_familien,
+                       kandidaten_fn=kandidaten_fn, melder=melder,
+                       rotation_pfad=os.devnull, pruef_art=pruef_art,
+                       freigabe_fn=freigabe_fn,
+                       kontingent=False if dauerhaft else kontingent,
+                       statistik=statistik)
+    aus.extend(statistik.get("ausgeschlossen", ()))
+    liste = pr.sortiere(liste, rolle=slot, gesperrt=sperren, kategorie=karte)
+    bau_name = mr.startname(bau_modell)
+    bau_basis = {u["basismodell"] for (c, m), u in karte.items()
+                 if mr.startname(m) == bau_name and bau_name is not None}
+    versucht = {(c, mr.startname(m)) for c, m in benutzt}
+    wunsch_paar = None
+    if wunsch is not None:
+        c, m = wunsch
+        wunsch_paar = (c, mk.agent_alias(m) if c == "claude" else m)
+
+    def grund_dagegen(k, *, gedaechtnis=True):
+        c, m = k["cli"], k["model"]
+        paar = (c, m)
+        start = (c, mr.startname(m))
+        if erlaubte_programme is not None and c not in erlaubte_programme:
+            return "Programm nicht erlaubt"
+        if k["familie"] is None or k["familie"] in ausschluss_familien:
+            return "Hersteller unbekannt oder Familie ausgeschlossen"
+        urteil = mk.darf_starten(lauf_rolle, c, m, karte=karte,
+                                 claude_code_review=claude_code_review,
+                                 freigabe_ausnahme=freigabe_ausnahme)
+        if not urteil.erlaubt:
+            return urteil.meldung
+        if zusaetzliche_freigabe is not None and zusaetzliche_freigabe not in karte.get(paar, {}).get("freigabe", ()):
+            return "zusaetzliche Freigabe fehlt: " + zusaetzliche_freigabe
+        if m in ausgeschlossene_modelle or paar in ausgeschlossene_modelle or start in ausgeschlossene_modelle:
+            return "Modell ausgeschlossen"
+        if gedaechtnis and start in versucht:
+            return "Paar bereits benutzt"
+        if gedaechtnis and konten_hart and k["konto"] in gesperrte_konten:
+            return "Konto im Aufruf ausgeschlossen"
+        if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
+            return "Bau-Basismodell prueft nicht mit"
+        if lauf_rolle in ("go_nachpruefung", "go_sichtung"):
+            if c not in ("pi", "opencode"):
+                return "nur opencode/pi fuer Nachpruefung gemessen"
+            if c == "pi":
+                ok, text = gegencheck.treue_faehig("pi", "papiere_und_stand")
+                if not ok:
+                    return text
+        elif pruef_rolle and not claude_code_review:
+            clis = gegencheck._erlaubte_lese_clis(pruef_art, wahl=True)
+            if clis is not None and c not in clis:
+                return gegencheck._lese_cli_grund(c, pruef_art, wahl=True)
+        if wunsch_paar is not None and paar != wunsch_paar and start != wunsch_paar:
+            return "nicht das Wunschmodell"
+        return None
+
+    geeignet = []
+    for k in liste:
+        grund = grund_dagegen(k)
+        if grund is None:
+            geeignet.append(k)
+        else:
+            aus.append((k["cli"], k["model"], grund))
+    if bau_rolle:
+        gesehen = set()
+        dedup = []
+        for k in geeignet:
+            basis = karte[(k["cli"], k["model"])]["basismodell"]
+            if basis in gesehen:
+                aus.append((k["cli"], k["model"], "Basismodell schon vertreten"))
+            else:
+                gesehen.add(basis)
+                dedup.append(k)
+        geeignet = dedup
+    if bau_rolle or pruef_rolle:
+        geeignet = pr.reihum(geeignet, zuletzt)
+    frei = []
+    for k in geeignet:
+        if (bau_rolle or pruef_art == "smoke") and k["konto"] in sperren:
+            aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
+        else:
+            frei.append(k)
+    # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
+    # Weiche Konten kommen zuletzt, bevorzugte andere CLI davor (Nachpruefer).
+    frei.sort(key=lambda k: (
+        k["konto"] in gesperrte_konten,
+        bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,
+        k["konto"] in sperren or bool(k.get("kontingent_hinten"))))
+    bis = None
+    if not frei and not dauerhaft:
+        rueckkehr = []
+        for c, m, fam, zeit in statistik.get("kontingent_leer", ()):
+            k = dict(cli=c, model=m, familie=fam, konto=gegencheck.konto(m, cli=c))
+            if grund_dagegen(k, gedaechtnis=False) is None:
+                merker = ks.merker_zeit(sperren.get(k["konto"], {}).get("bis"))
+                rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
+        for k in geeignet:
+            if k["konto"] in sperren:
+                rueckkehr.append(ks.merker_zeit(sperren[k["konto"]]["bis"]))
+        # Kein Kontingent-Vorwand fuer ein nur durch Aufruf-Gedaechtnis
+        # verhindertes Modell auf einem sonst freien Konto.
+        andere_blockade = any(grund_dagegen(k, gedaechtnis=False) is None
+                             and grund_dagegen(k) is not None
+                             and k["konto"] not in sperren
+                             and k["konto"] not in gesperrte_konten for k in liste)
+        if not andere_blockade:
+            bis = ks.zeit_wahl(rueckkehr)
+    if frei:
+        k = frei[0]
+        stufe = regel_denkstufe(k["cli"], k["model"]) if pruef_rolle else None
+        freigabe = "/".join(sorted(LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
+        if claude_code_review:
+            freigabe = "code-review"
+        if freigabe_ausnahme is not None:
+            freigabe = "FREIGABE-AUSNAHME: " + freigabe_ausnahme.strip()
+            melder(mk.darf_starten(lauf_rolle, k["cli"], k["model"], karte=karte,
+                                  freigabe_ausnahme=freigabe_ausnahme).meldung)
+        text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
+                             freigabe=freigabe, platz=1, gesamt=len(frei), ausgeschlossen=aus)
+        return Wahl(k["cli"], k["model"], mr.startname(k["model"]), k["konto"],
+                    stufe, text, tuple(aus), None)
+    text = "kein Modell freigegeben oder frei"
+    if wunsch is not None:
+        text += "; Wunsch %s/%s wird nicht ersetzt" % wunsch
+    text = mk.wahl_grund(lauf_rolle, "—", "—", "—", None, freigabe=text,
+                         platz=0, gesamt=0, ausgeschlossen=aus)
+    return Wahl(None, None, None, None, None, text, tuple(aus), bis)
 
 
 # =========================================================================== #
