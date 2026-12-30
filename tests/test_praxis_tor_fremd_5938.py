@@ -144,7 +144,8 @@ def test_fremd_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch, lesend, 
     assert prs.count(PROJEKT_REPO) == 1
     assert any(a[:2] == ("branch", "--list") and k["cwd"] == w.haupt for a, k in w.protokoll_git)
     fetch = [k["cwd"] for a, k in w.protokoll_git if a[0] == "fetch"]
-    assert fetch == [] if lesend else set(fetch) == {w.target, w.haupt, w.papier_haupt}
+    assert fetch == [] if lesend else set(fetch) == {w.target, w.haupt, w.papier_haupt,
+                                                w.grundkopie_pfad("ks-bau")}   # W17-1: Abnahme holt die ks-bau-Seite
 
 
 def test_papier_landung_ohne_landestand_gibt_frei(tmp_path, monkeypatch):

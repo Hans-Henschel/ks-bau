@@ -362,6 +362,13 @@ REFERENZ_AUFRUFE = [
     ("git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"),
     ("orca", "worktree", "list"),
     ("gh", "issue", "view", "900", "--json", "comments"),
+    # V7 (W17-1): die Abnahme-Sperre holt die ks-bau-Seite und liest deren Merge-Historie; beides nur lesend.
+    # Die Referenz bleibt strikt: genau diese zwei Aufrufe (samt Fetch-Vermerk der Attrappe) kommen hinzu.
+    ("git", "fetch", "origin", "main"),
+    ("fetch",),
+    ("git", "log", "origin/main", "--first-parent", "--merges", "--extended-regexp",
+     "--grep=from [^ ]+/ticket/900-", "-m", "--name-only", "--no-renames",
+     "--format=@%H %cI %s"),
     (
         "gh",
         "pr",

@@ -264,7 +264,7 @@ def test_b2_maschinenwort_mitten_im_bericht_weckt(welt, text):
 # ---------------------------------------------------------------- Beispiel 3
 
 MASCHINEN_EINTRAEGE = ["LANDE-TELEMETRIE", "Graph-Lauf", "Wiederaufnahme bestätigt", "@mergifyio", "KS-PRUEFUNG ",
-                       "Zustand: BAUPLAN_", "KS-PRUEFWEG "]
+                       "Zustand: BAUPLAN_", "KS-PRUEFWEG ", "ABNAHME COCKPIT "]
 
 
 def test_b3_liste_ist_genau_die_getestete():
