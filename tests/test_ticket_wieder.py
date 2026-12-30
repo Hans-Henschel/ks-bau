@@ -134,7 +134,11 @@ def welt(tmp_path, monkeypatch):
             return json.dumps(rest_antwort(args, json.loads(roh))), None
         except ValueError:
             return roh, None
-    monkeypatch.setattr(ts.halte_tafel, "_gh", rest)
+    # #5615: der Vorfahren-Abruf nutzt dieselbe Netznaht; hier immer "kein Eltern-Ticket".
+    ohne_eltern = json.dumps({"data": {"repository": {"eigen": {"parent": None}, "planer": None}}})
+    monkeypatch.setattr(ts.halte_tafel, "_gh", lambda args, zeit, eingabe=None: (
+        (ohne_eltern, None) if "graphql" in args and any("eigen:" in a for a in args)
+        else rest(args, zeit, eingabe)))
     from types import SimpleNamespace
     monkeypatch.setattr(ts.halte_tafel, "time", SimpleNamespace(monotonic=lambda: 0.0))
     monkeypatch.setattr(ts, "_wieder_git", w.git)

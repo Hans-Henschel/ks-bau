@@ -226,7 +226,7 @@ def test_e3_11_wieder_kurz_keine_zweite_netzabfrage(tmp_path, monkeypatch, capsy
     w.kommentare = [_view_kommentar("Wartet auf Hans: Nichts")]
     _, antwort, _, _ = _e3_welt()
     antwort["data"]["kommentar"] = {"id": "IC_nichts", "updatedAt": "2026-12-18T12:00:00Z"}
-    calls = []
+    calls, vorfahren_abrufe = [], []
     def wieder_gh_attrappe(*args, **kw):
         calls.append(args)
         return json.dumps(antwort) if args[:2] == ("api", "graphql") else w.gh(*args, **kw)
@@ -235,6 +235,9 @@ def test_e3_11_wieder_kurz_keine_zweite_netzabfrage(tmp_path, monkeypatch, capsy
     from _gh_kommentar_seiten import rest_antwort
 
     def rest(args, zeit, eingabe=None):
+        if any("{eigen: issue(" in a for a in args):   # #5615: Vorfahren-Abruf, hier ohne Eltern-Ticket
+            vorfahren_abrufe.append(args)
+            return json.dumps({"data": {"repository": {"eigen": {"parent": None}}}}), None
         return json.dumps(rest_antwort(args, json.loads(wieder_gh_attrappe(*args, zeit=zeit)))), None
 
     monkeypatch.setattr(ts.halte_tafel, "_gh", rest)
@@ -244,6 +247,7 @@ def test_e3_11_wieder_kurz_keine_zweite_netzabfrage(tmp_path, monkeypatch, capsy
     text = ts._wieder_text(SimpleNamespace(kurz=kurz), tmp_path)
     # #5423: Kopf + erste REST-Seite; nur voll zusaetzlich ein Historien-Abruf.
     assert len(calls) == (2 if kurz else 3)
+    assert len(vorfahren_abrufe) == 1
     assert ("Text-Verlauf nicht geprüft" in text) == kurz
     assert ("Neue Frage" in text) != kurz
     capsys.readouterr()
