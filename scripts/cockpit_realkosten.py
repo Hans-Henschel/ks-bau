@@ -739,11 +739,13 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None):
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
     Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
     das Fenster sie zeigt, ohne die bestehende CLI-Ausgabe zu veraendern.
+    verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
+    entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
 
     erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
     erfolgt im Aenderungs-Callback, also unter dem Ablage-Schloss.
@@ -761,6 +763,7 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None):
     meldungen = []
     abweisung = []
     aenderungszeilen = []
+    verworfene_daten = []
 
     def aenderung(roh):
         try:
@@ -780,6 +783,7 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None):
                                        for feld in ("anbieter", "bezeichnung", "ab"))
                                    for alt in daten["abos"]):
                             aenderungszeilen.append(_abo_zeile("Verworfen", abo))
+                            verworfene_daten.append(deepcopy(abo))
             if argv and argv[ERSTER_INDEX] == "kurs":
                 kurs = daten["kurs"]
                 aenderungszeilen.append(
@@ -796,6 +800,8 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None):
         return ABWEISUNG, [], [abweisung.pop()]
     if not geschrieben:
         return NICHT_GESCHRIEBEN, [], ['Nicht geschrieben: ' + '; '.join(meldungen)]
+    if verworfene_abos is not None:
+        verworfene_abos.extend(verworfene_daten)
     return ERFOLG, aenderungszeilen, []
 
 

@@ -28,7 +28,7 @@ def welt(tmp_path, monkeypatch):
 
 
 def args(*werte):
-    return f.parser_bauen(rk.lade_preisliste(), kind=True).parse_args(list(werte))
+    return f.parser_bauen(rk.lade_preisliste()).parse_args(list(werte))
 
 
 def grundlage():
@@ -269,12 +269,18 @@ def test_w16_leere_auswahl_bleibt_dynamisch(monkeypatch):
     # Nur die Bibliotheksgrenze ist ersetzt; der echte Fenster-Parser wird gebaut.
     import argparse
     import sys
-    class GooeyParser(argparse.ArgumentParser):
+    class WidgetGroup(argparse._ArgumentGroup):
+        # Wie GooeyArgumentGroup: auch eigene Gruppen nehmen widget entgegen.
         def add_argument(self, *a, **kw):
             widget = kw.pop('widget', None)
             feld = super().add_argument(*a, **kw)
             feld.widget = widget
             return feld
+    class GooeyParser(argparse.ArgumentParser):
+        def add_argument_group(self, *a, **kw):
+            gruppe = WidgetGroup(self, *a, **kw)
+            self._action_groups.append(gruppe)
+            return gruppe
     gebaut = []
     monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: gebaut.append(p))
     monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(
@@ -324,6 +330,116 @@ def test_w16_lesbare_texte(monkeypatch, capsys):
     for text in [*texte, *auswahl, letzte, aus, capsys.readouterr().out]:
         assert not any(zeichen in text for zeichen in ('[', ']', '{', '}'))
         assert '2027-01-05' not in text
+
+
+def test_w16_formular_sprache(monkeypatch):
+    # Nachbar: lesbare_texte; neu: Gruppen, Hilfen und Gooey-Konfiguration.
+    import argparse
+    import sys
+    from pathlib import Path
+    parser = f.parser_bauen(rk._leer())
+    sub = next(a for a in parser._actions if a.dest == 'aktion').choices
+    for p in sub.values():
+        assert {g.title for g in p._action_groups} == {'Pflichtfelder', 'Zusätzlich'}
+    felder = {a.dest: a for a in sub['abo']._actions}
+    assert felder['anbieter'].help == 'Wer das Geld bekommt'
+    assert 'nur bei Auswahl „neuer Anbieter“' in felder['neuer_anbieter'].help
+    konfiguration = {}
+    def gooey(**kw):
+        konfiguration.update(kw)
+        return lambda fn: fn
+    monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(Gooey=gooey, GooeyParser=argparse.ArgumentParser))
+    monkeypatch.setattr(argparse.ArgumentParser, 'parse_args', lambda p: None)
+    assert f.fenster_starten(rk._leer()) == 0
+    assert konfiguration['default_size'] == (760, 720)
+    pfad = Path(konfiguration['language_dir']) / 'german.json'
+    assert pfad == Path(f.__file__).resolve().parents[1] / 'tools/cockpit/eingabe_sprache/german.json'
+    sprache = json.loads(pfad.read_text(encoding='utf-8'))
+    # Vollständige Schlüsselmenge der mit Gooey 1.0.8.2 gelieferten Kopie.
+    assert set(sprache) == set('''browse cancel checkbox_label choose_colour choose_date choose_time choose_file choose_folder choose_folders_msg choose_folders_title choose_one close close_program edit enter_filename error_required_fields error_title execution_finished finished_error finished_forced_quit finished_msg finished_title dropdown.no_matches ok open_file open_files optional_args_msg required_args_msg restart running_msg running_title select_date select_time select_option settings_title simple_config start status stop stop_task success_message sure_you_want_to_exit sure_you_want_to_stop uh_oh validation_failed dialog_button_yes dialog_button_no dialog_button_ok'''.split())
+    assert sprache['start'] == 'Weiter' and sprache['cancel'] == 'Schließen'
+    assert sprache['finished_title'] == 'Erledigt'
+    assert sprache['finished_msg'] == sprache['execution_finished'] == 'Das Ergebnis steht unten.'
+    assert sprache['finished_error'] == 'Nicht gespeichert, der Grund steht unten.'
+    assert 'Rückfrage' in sprache['running_msg']
+
+
+def test_w16_ende_verworfener_preis(capsys):
+    # Nachbar: lesbare_texte; neu: entfernter Zukunftspreis vor UND nach Schreiben.
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '100'])[0] == 0
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '120', 'ab', '2027-02-01'])[0] == 0
+    fragen = []
+    assert f.aktion_ausfuehren(args('ende', 'Claude · A', '31.01.2027'), rk.lade_preisliste(),
+                             lambda t: (fragen.append(t), True)[1]) == 0
+    aus = capsys.readouterr().out
+    for text in [fragen[0], aus]:
+        assert 'Verworfen:' in text and '120,00 €' in text and '01.02.2027' in text
+        assert 'Claude · A' in text and '2027-02-01' not in text
+    assert len(rk.lade_preisliste()['abos']) == 1
+
+
+def test_w16_neues_abo_rueckwirkend():
+    # Nachbar: rueckfragen_nein[neu]; neu: Wirkung ohne Gilt-ab ausdrücklich genannt.
+    fragen = []
+    assert f.aktion_ausfuehren(args('abo', 'Claude', 'Neu', '100'), rk.lade_preisliste(),
+                             lambda t: (fragen.append(t), False)[1]) == 0
+    assert 'gilt von Anfang an, auch rückwirkend' in fragen[0]
+    assert 'laufender Preis' not in fragen[0]
+    assert not rk.lade_preisliste()['abos']
+
+
+@pytest.mark.parametrize('spaet', [False, True])
+@pytest.mark.parametrize('fall', ['kein_laufender', 'anbieter', 'aufladbar', 'datum'])
+def test_w16_fehler_formular_sprache(fall, spaet, monkeypatch, capsys):
+    # Nachbar: felder_zu_befehl; neu: CLI-Hinweise vor und unter dem Schreibschloss.
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '100', 'ab', '2027-02-01'])[0] == 0
+    liste = rk.lade_preisliste()
+    a = args('abo', 'Claude', 'A', '110')
+    original, erwartet = {
+        'kein_laufender': ('Kein laufender Eintrag; nutze abo mit ab <Datum>', 'Gilt ab'),
+        'anbieter': ('Unbekannter Anbieter braucht neu', 'Neuer Anbieter'),
+        'aufladbar': ('Anbieter nicht aufladbar; nutze abo ... aufladbar', 'Aufladbar'),
+        'datum': ('ab muss nach dem juengsten Eintrag liegen', 'Gilt ab'),
+    }[fall]
+    if spaet:
+        monkeypatch.setattr(rk, '_anwenden', lambda *a: None)
+        monkeypatch.setattr(rk, 'ausfuehren', lambda *a, **k: (2, [], [original]))
+    else:
+        def abweisen(*a):
+            raise rk.EingabeAbgewiesen(original)
+        monkeypatch.setattr(rk, '_anwenden', abweisen)
+    assert f.aktion_ausfuehren(a, liste, lambda t: True) == 2
+    text = capsys.readouterr().err
+    assert erwartet in text and original not in text
+    assert 'nutze abo' not in text and '<Datum>' not in text
+    assert rk.lade_preisliste() == liste
+
+
+@pytest.mark.parametrize('stelle', ['import', 'dekorator', 'formular'])
+def test_w16_startfehler_meldungsfenster(stelle, monkeypatch):
+    # Nachbar: help_ohne_gooey_und_fehlendes_paket; neu: wx-Fehler nach Import.
+    import argparse
+    import builtins
+    import sys
+    meldungen = []
+    monkeypatch.setattr(f, 'dialog', lambda t: meldungen.append(t))
+    def kaputt(*a, **k):
+        raise RuntimeError('wx-Testfehler')
+    def gooey(**kw):
+        if stelle == 'dekorator':
+            kaputt()
+        return lambda fn: kaputt
+    monkeypatch.setitem(sys.modules, 'gooey', SimpleNamespace(Gooey=gooey, GooeyParser=argparse.ArgumentParser))
+    if stelle == 'import':
+        original = builtins.__import__
+        def importieren(name, *a, **k):
+            if name == 'gooey':
+                kaputt()
+            return original(name, *a, **k)
+        monkeypatch.setattr(builtins, '__import__', importieren)
+    assert f.main([]) == 2
+    assert len(meldungen) == 1
+    assert 'Fenster' in meldungen[0] and 'wx-Testfehler' in meldungen[0]
 
 
 DIALOG = f.dialog
