@@ -75,7 +75,11 @@ def fern(tmp_path, monkeypatch):
 
 
 def test_beispiel_1_razer_unveraendert(fern, capsys, monkeypatch, tmp_path):
+    import ticket_sitzung as ts
+
     ot, welt, _, calls = fern
+    # #6080: Lokale Klon-Aufloesung ersetzen; die echte Fern-Code-Wahl bleibt geprueft.
+    monkeypatch.setattr(ts, "ks_bau_klon", lambda: Path("D:/caller/ks-bau"))
     monkeypatch.setenv("KS_TICKET_WEG", "ks-bau")
     assert ot.main(["auf", "2700", "--rechner", "razer"], naht=welt) == 0
     create = next(c for c in calls() if c[:2] == ["terminal", "create"])
