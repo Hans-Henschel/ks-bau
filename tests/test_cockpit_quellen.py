@@ -3342,7 +3342,7 @@ def test_herzschlag_d2_vorhandene_leere_datei_ist_noch_keine_zeilen_nicht_fehlt(
     assert p["vorhanden"] is True and p["zeilen"] == 0 and p["unlesbar"] == 0
     assert p["letzter_eintrag"] is None and p["letzte_zustellung"] is None
     assert p["zaehlung_24h"] == {k: 0 for k in ("gesendet", "eigen", "gefiltert", "keine_sitzung",
-                                                "unzugestellt", "fehler", "sonstige")}
+                                                "unzugestellt", "fehler", "abgelegt", "sonstige")}
 
 
 def test_herzschlag_d4a_letzte_zeile_ohne_zeilenende_still_jung_nicht_gezaehlt(herz):
@@ -3427,7 +3427,7 @@ def test_herzschlag_zaehlung_24h_je_ergebnis_verspaetet_letzte_zustellung_und_fe
     p = herz_lesen(herz)["protokoll"]
     assert p["zeilen"] == 11
     assert p["zaehlung_24h"] == {"gesendet": 2, "eigen": 1, "gefiltert": 1, "keine_sitzung": 1,
-                                 "unzugestellt": 1, "fehler": 1, "sonstige": 2}
+                                 "unzugestellt": 1, "fehler": 1, "abgelegt": 0, "sonstige": 2}
     assert p["verspaetet_24h"] == 1  # nur verzug_s > 120; 120,0 zählt nicht
     assert p["letzte_zustellung"] == {"zeit": _iso(1800), "ticket": "12", "verzug_s": 120.0}
     assert p["letzter_eintrag"] == _iso(1100)

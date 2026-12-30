@@ -71,8 +71,9 @@ PROBE_WIEDERHOLEN_S = 300
 # Module aus scripts/, die der Takt-Weg erst spaeter importiert. `lauf` laedt sie beim
 # Start: Ein weiterlaufender alter Prozess holt sie so nie aus einem kaputten neuen Stand.
 SPAET_GELADEN = ("pruefer_rotation", "clean_child_env", "job_objekt", "job_messung",
-                 "sitzung_rolle", "nachzug")  # die letzten zwei: Planer-Zusatzweg #5448
-ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung"})
+                 "sitzung_rolle", "nachzug",  # Planer-Zusatzweg #5448
+                 "weck_weiche", "weck_warten")  # #6007
+ERLEDIGT = frozenset({"gesendet", "eigen", "gefiltert", "keine_sitzung", "abgelegt"})
 OFFEN = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
 
@@ -440,6 +441,18 @@ def _stempeln(abfrager):
     return ablage_zustand.aendere(STEMPEL_NAME, lambda alt: felder)
 
 
+def _warteliste_takt():
+    """#6007: nach dem Abruf die Warteliste; ihr Fehler beendet den Lauf nie.
+
+    Ein gesetzter Stillstand haelt sie an; ist_gesperrt nur bei offenen Eintraegen.
+    """
+    try:
+        import weck_warten
+        weck_warten.takt(gesperrt=ist_gesperrt)
+    except Exception as exc:
+        _protokoll_laut("dauer_warteliste_fehler", grund="%s: %s" % (type(exc).__name__, exc))
+
+
 def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     """Ein Faden: sofort stempeln, abrufen, volle Pause mit Stempel-Scheiben.
 
@@ -473,6 +486,7 @@ def lauf_takte(abfrager, *, uhr=None, schlaf=None):
     naechster_stempel = uhr() + STEMPEL_TAKT_S
     while True:
         abfrager.takt()
+        _warteliste_takt()
         neu = stand_oder_nichts()
         if neu not in (None, stand) and (neu != wartend or uhr() >= naechste_probe):
             ereignis = None
