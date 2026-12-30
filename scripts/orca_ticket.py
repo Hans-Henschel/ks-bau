@@ -4118,6 +4118,7 @@ def _verworfen_abschliessen(naht, nr, sicherungen, wort, tor, *, handgriff_plan=
         if geschlossen:
             if beim_schliessen is not None:
                 beim_schliessen()
+            hinweise = [z for z in tor.splitlines() if z.startswith("Hinweis:")]
             naht.gh("issue", "close", nr, "--reason", "not planned",
                     *(("--comment", "\n".join(hinweise)) if hinweise else ()))
         nach = json.loads(naht.gh("issue", "view", nr, "--json", "state,stateReason"))
@@ -6975,10 +6976,10 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 if art == "papier":
                     _papier_merge_marke(prs, m[2], m[0], handgriff, teile=teile)
                 else:
-                    urteil = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
-                        naht, prs, m[2], handgriff, lesend, code, teile=teile))
-                    if urteil is not fehlt and not urteil[0]:
-                        teile.fund(urteil[1])
+                    beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
+                        naht, nr, prs, m[2], handgriff, lesend, code, teile=teile))
+                    if beleg is not fehlt and not beleg[0]:
+                        teile.fund(beleg[1])
         projekt_landungen = [k for k in kommentare if k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
                              and not any(z.strip() in ("Seite papier", "Seite code") for z in k["body"].splitlines())]
         if projekt_landungen:
