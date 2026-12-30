@@ -1,5 +1,6 @@
 """W-LANGFUSE-GRAPH-1 E3 + Teil 2 E4a/E4b — scripts/graph_telemetrie.py
 (ohne Netz, Handler gemockt; Teil-2-Tests pruefen nur reine Funktionen)."""
+import os
 import sys
 import types
 from pathlib import Path
@@ -54,6 +55,84 @@ def _bereit(monkeypatch, dienst_ok=True):
     monkeypatch.setattr(gt, "_dienst_erreichbar",
                         lambda basis: (dienst_ok, "HTTP 200" if dienst_ok else "URLError"))
     return _falsches_paket(monkeypatch)
+
+
+@pytest.fixture
+def import_paket(monkeypatch, tmp_path):
+    """Echtes Import-Paket an der Fremdpaket-Grenze, ohne Dienst."""
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", GEHEIM_PUB)
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", GEHEIM_SEC)
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(gt, "_dienst_erreichbar", lambda basis: (True, "HTTP 200"))
+    for name in tuple(sys.modules):
+        if name == "langfuse" or name.startswith("langfuse."):
+            monkeypatch.delitem(sys.modules, name)
+    paket = tmp_path / "langfuse"
+    paket.mkdir()
+    paket.joinpath("__init__.py").write_text(
+        'import os\n'
+        'thread_werte = (os.environ.get("OPENBLAS_NUM_THREADS"), '
+        'os.environ.get("OMP_NUM_THREADS"))\n'
+        'class Langfuse:\n'
+        '    @staticmethod\n'
+        '    def create_trace_id(seed):\n'
+        '        return "T-" + seed\n', encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def vorbereiten(scheitert=False):
+        paket.joinpath("langchain.py").write_text(
+            'import os\n'
+            'thread_werte = (os.environ.get("OPENBLAS_NUM_THREADS"), '
+            'os.environ.get("OMP_NUM_THREADS"))\n'
+            + ('raise RuntimeError("Import-Attrappe")\n' if scheitert else
+               'class CallbackHandler:\n'
+               '    def __init__(self, trace_context):\n'
+               '        self.trace_context = trace_context\n'), encoding="utf-8")
+
+    try:
+        yield vorbereiten
+    finally:
+        # Importierte Attrappen entfernen; monkeypatch stellt alte Module wieder her.
+        for name in tuple(sys.modules):
+            if name == "langfuse" or name.startswith("langfuse."):
+                del sys.modules[name]
+
+
+def test_langfuse_import_sieht_einen_openblas_thread_und_raeumt_auf(monkeypatch, import_paket):
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    import_paket()
+    vorher = dict(os.environ)
+    assert gt.config_ergaenzung("W-1", "set-x")["callbacks"]
+    assert sys.modules["langfuse"].thread_werte == ("1", None)
+    assert sys.modules["langfuse.langchain"].thread_werte == ("1", None)
+    assert dict(os.environ) == vorher
+
+
+@pytest.mark.parametrize("variable", ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"])
+@pytest.mark.parametrize("wert", ["7", ""])
+def test_gesetzte_thread_werte_bleiben_unberuehrt(monkeypatch, import_paket, variable, wert):
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv(variable, wert)
+    import_paket()
+    vorher = dict(os.environ)
+    erwartet = (vorher.get("OPENBLAS_NUM_THREADS"), vorher.get("OMP_NUM_THREADS"))
+    assert gt.config_ergaenzung("W-1", "set-x")["callbacks"]
+    assert sys.modules["langfuse"].thread_werte == erwartet
+    assert sys.modules["langfuse.langchain"].thread_werte == erwartet
+    assert dict(os.environ) == vorher
+
+
+def test_umgebung_nach_gescheitertem_import_unveraendert(monkeypatch, import_paket, capsys):
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    import_paket(scheitert=True)
+    vorher = dict(os.environ)
+    assert gt.config_ergaenzung("W-1", "set-x") == {}
+    assert dict(os.environ) == vorher
+    assert sys.modules["langfuse"].thread_werte == ("1", None)
+    assert "Paket langfuse nicht ladbar (RuntimeError)" in capsys.readouterr().err
 
 
 def test_ohne_schluessel_leer_und_eine_stderr_zeile(capsys):
