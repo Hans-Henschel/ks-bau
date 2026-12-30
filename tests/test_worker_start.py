@@ -148,6 +148,39 @@ def test_ungesichertes_marke_und_keine_wiederholung(ort):
     assert len(marken(f3)) == 1
 
 
+def test_faelle_merkmal_raeum_ort_bleibt_text_zahl_bleibt_zahl():
+    """Bauplan B14, B14-E2 | „Merkmal trägt die Zahl als Zahl, C1 als Text.“
+
+    Naechster Test: test_ungesichertes_marke_und_keine_wiederholung;
+    nur dieser prueft gemischte Kennungen statt ausschliesslich Ticketnummern.
+    """
+    faelle = [FALL_9009, {"nr": "C1", "grund": "ungesichert", "detail": "alt"}]
+    text = ws.faelle_merkmal("aufraeumen", faelle)
+    payload = json.loads(text.split("aufraeumen ", 1)[1].rsplit(" -->", 1)[0])
+    assert payload == [[9009, "ungesichert", "1 fremde Datei"], ["C1", "ungesichert", "alt"]]
+    assert type(payload[0][0]) is int and type(payload[1][0]) is str
+
+
+def test_raeum_ort_als_nr_ist_am_folgetag_bekannt(ort):
+    """Bauplan B14, B14-E2 | „derselbe Fall ist nicht neu.“
+
+    Naechster Test: test_ungesichertes_marke_und_keine_wiederholung;
+    nur dieser treibt starten mit einem textuellen Raeum-Ort.
+    """
+    daten = dict(SKRIPT_AUS, melden=[{"nr": "C1", "grund": "ungesichert", "detail": "alt"}])
+    erster = Fake(ort, skript=daten)
+    rc, aus = lauf(ort, erster)
+    assert rc == 0, aus
+    bericht = kommentar_texte(erster)[0]
+    assert '[["C1", "ungesichert", "alt"]]' in bericht
+    zweiter = Fake(ort, skript=daten, kommentare=[{"body": bericht}])
+    rc, aus = lauf(ort, zweiter, heute=HEUTE + datetime.timedelta(days=1))
+    assert rc == 0, aus
+    assert marken(zweiter) == []
+    assert " · melden 0 · " in kommentar_texte(zweiter)[0].split("\n")[0]
+    assert "Neu zu melden (nicht im letzten Bericht)\nkeine" in zweiter.prompt
+
+
 # --- Beispiel 9: Luecke allein setzt keine Marke ---------------------------------
 def test_luecke_in_kopfzeile_ohne_marke(ort):
     f = Fake(ort, kommentare=[bericht_kommentar("2026-11-05", [])])
