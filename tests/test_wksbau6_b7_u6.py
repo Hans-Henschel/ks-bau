@@ -45,13 +45,11 @@ def test_leer_fall_mit_gemergtem_code_antrag_prueft_die_code_marke(tmp_path, mon
         w.code_prs = []
     elif code_farbe:
         w.praxis.append(_marke("code", code_farbe))
-    frei = code_farbe in ("GRUEN", "kein-antrag")
-    assert _ende(w, "--hans-wort", "ja") == (0 if frei else 1)
-    if not frei:
-        assert ("Marke rot" if code_farbe == "ROT" else "keine Marke art=code") in capsys.readouterr().err
-        assert w.effects == [] and w.state == "OPEN"
-    else:
-        assert w.state == "CLOSED"
+    # V7: #5826 E1, Hans 2026-12-29: fehlende/rote Code-Marke ist Hinweis.
+    assert _ende(w, "--hans-wort", "ja") == 0
+    if code_farbe in (None, "ROT"):
+        assert ("Marke rot" if code_farbe == "ROT" else "keine Marke art=code") in capsys.readouterr().out
+    assert w.state == "CLOSED"
     prs = [c for c in w.calls if c[:3] == ("gh", "pr", "list")]
     assert any("--repo" in c and c[c.index("--repo") + 1] == CODE_REPO for c in prs)
 
@@ -299,9 +297,10 @@ def test_ende_ohne_ordner_geraeumtes_ks_bau_ticket_braucht_code_marke(
         text = ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
         assert w.state == "CLOSED" and "zu" in text
     else:
-        with pytest.raises(ot.Abbruch, match="keine Marke art=code"):
-            ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
-        assert w.state == "OPEN" and w.effects == []
+        # V7: #5826 E1, Hans 2026-12-29: Marke meldet auch auf dem ordnerlosen Weg.
+        ot.ohne_ordner_beenden(w, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert w.state == "CLOSED"
+        assert "keine Marke art=code" in next(c[-1] for c in w.effects if c[:3] == ("gh", "issue", "close"))
     assert any(c[:3] == ("gh", "pr", "list") and c[-2:] == ("--repo", CODE_REPO) for c in w.calls)
 
 
@@ -962,10 +961,11 @@ def test_ende_rote_papier_marke_bleibt_trotz_spaeterem_gruenem_code_lauf(tmp_pat
     if farbe:
         w.praxis.append(_marke("papier", farbe, 5))
     w.praxis.append(_marke("code", tag=7))
-    assert _ende(w, "--hans-wort", "ja") == 1
-    text = capsys.readouterr().err
+    # V7: #5826 E1, Hans 2026-12-29: Papier-Marke meldet statt zu halten.
+    assert _ende(w, "--hans-wort", "ja") == 0
+    text = capsys.readouterr().out
     assert "--art papier" in text and ("Marke rot" if farbe else "keine Marke art=papier") in text
-    assert w.effects == [] and w.state == "OPEN"
+    assert w.state == "CLOSED" and not w.target.exists() and not w.papier.exists()
 
 
 @pytest.mark.parametrize("ohne_ordner", [True, False])
@@ -983,8 +983,9 @@ def test_praxis_papier_marke_fehlt_handgriff_mit_und_ohne_ordner(tmp_path, monke
                  " (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py 2118 --art papier)")
     if ohne_ordner:
         handgriff = "Ticket-Ordner fehlt: zuerst python scripts/orca_ticket.py auf 2118, dann " + handgriff
-    assert frei is False
-    assert text == "Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; " + handgriff
+    # V7: #5826 E1, Hans 2026-12-29: Handgriff bleibt, Marke ist nur Hinweis.
+    assert frei is True
+    assert text == "Praxis-Landung belegt\nHinweis: Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; " + handgriff
     assert w.effects == [] and w.state == "OPEN"
 
 
@@ -996,10 +997,10 @@ def test_praxis_alt_marke_fehlt_ohne_ordner_handgriff_bleibt_alt(tmp_path, monke
     w.papier.rmdir()
     w.target.rmdir()
     frei, text = ot.praxis_freigabe(w, "2118", code=None, ohne_ordner=True)
-    assert frei is False
+    # V7: #5826 E1, Hans 2026-12-29: Alt-Weg meldet statt zu halten; Handgriff bleibt alt.
+    assert frei is True
     assert "orca_ticket.py auf" not in text
-    # V7-Begruendung: wortgleichen Alt-Text aus 6b04938 pruefen; "am Issue" war ein Aufbau-Irrtum, keine Produktvorgabe.
-    assert text == ("Praxis-Lauf: keine Marke; "
+    assert text == ("Praxis-Landung belegt\nHinweis: Praxis-Lauf: keine Marke; "
                     "im Ticket-Ordner: python scripts/praxis_lauf.py 2118"
                     " (bei Papier: im Ticket-Ordner: python scripts/praxis_lauf.py 2118 --art papier)")
     assert any(c[:3] == ("gh", "pr", "list") for c in w.calls)

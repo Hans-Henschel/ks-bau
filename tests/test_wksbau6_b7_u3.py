@@ -805,7 +805,9 @@ class _FakeTor(_FakeEnde):
                 self.protokoll_git.append((args, dict(kw)))
                 out, rc = "", 0
                 if args[0] == "merge-base":
-                    rc = self.im_stand
+                    # V7: #5826 E1, Hans 2026-12-29: im_stand steuert nur die Marke,
+                    # nicht den neuen direkten Landungsbeleg auf main.
+                    rc = self.im_stand if args[3] != "origin/main" else 0
                 elif args[0] == "rev-list":
                     if self.rev_antwort_fehler:
                         raise ot.Abbruch("rev-list kaputt")
@@ -896,7 +898,10 @@ def test_ende_ks_bau_ticket_bleibt_zu_ohne_den_beleg(tmp_path, monkeypatch, caps
     Alter Stand: gruen (die Sperre schliesst alles; Absicherung, kein RED)."""
     w = _FakeTor(tmp_path, monkeypatch)
     fall(w)
-    # V7 W13-D4: unlesbare gh-Antwort ist Ausfall; lesbare Marken-Funde bleiben harte Abbrueche.
+    # V7: #5826 E1, Hans 2026-12-29: reine Marken-Funde melden und schliessen;
+    # Landungs-Fund und Ausfall behalten ihren Vertrag.
+    markenfall = fall in {_fall_keine_marke, _fall_marke_rot, _fall_marke_nicht_pruefbar,
+                         _fall_marke_aelter, _fall_merge_nicht_im_stand}
     rc = _ende(w, "--hans-wort", "ja")
     ausgabe = capsys.readouterr()
     if fall is _fall_gh_unlesbar:
@@ -904,10 +909,15 @@ def test_ende_ks_bau_ticket_bleibt_zu_ohne_den_beleg(tmp_path, monkeypatch, caps
         assert "Ticket zu, Räumen ausgesetzt:" in ausgabe.out
         assert any(e[:3] == ("gh", "issue", "close") for e in w.effects)
         assert w.entry and w.branch
+    elif markenfall:
+        assert rc == 0 and w.state == "CLOSED"
+        assert "Hinweis" in ausgabe.out and "praxis_lauf.py" in ausgabe.out
+        assert not w.target.exists() and not w.papier.exists()
     else:
         assert rc == 1 and "nichts geschlossen, nichts geraeumt" in ausgabe.err
         assert w.effects == []
-    assert w.target.exists() and w.papier.exists()
+    if not markenfall:
+        assert w.target.exists() and w.papier.exists()
 
 
 def test_praxis_tor_fragt_den_code_antrag_im_ks_bau_repo_mit_cwd_im_ticket_ordner(tmp_path, monkeypatch):
@@ -1020,7 +1030,10 @@ def test_ende_leer_fall_bleibt_zu_ohne_nachweis(tmp_path, monkeypatch, fall):
         assert _ende(w, "--hans-wort", "ja") == 1
         return
     frei, tor = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
-    assert frei is False and tor
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Rot/-Alter sind Hinweise, keine Landungsfunde.
+    assert frei is (fall in {_leer_marke_rot, _leer_marke_aelter}) and tor
+    if fall in {_leer_marke_rot, _leer_marke_aelter}:
+        assert "Hinweis" in tor
     assert w.effects == []
 
 

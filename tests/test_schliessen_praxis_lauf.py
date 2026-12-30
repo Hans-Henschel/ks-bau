@@ -309,17 +309,25 @@ def test_jeder_fund_gewinnt_gegen_jeden_ausfall(welt, monkeypatch, capsys, weg, 
         return git(*args, **kw)
 
     monkeypatch.setattr(w, "git", fund_git)
-    anfragen = _teil_ausfall(w, monkeypatch, fehler, w.target, w.papier_haupt if code else None)
+    anfragen = _teil_ausfall(w, monkeypatch, fehler, w.target if code else None, w.papier_haupt if code else None)
     lage = ot.praxis_lage(w, "2118", code=code)
-    assert not lage.frei and not lage.ausfall, lage.grund
+    # V7: #5826 E1, Hans 2026-12-29: reine Marken-Funde sind Hinweise;
+    # der unabhaengige Ausfall schliesst mit Vermerk, aber ohne Raeumen.
+    markenfund = fund in {"keine_marke", "rot", "kontingent", "alt", "papier_fehlt",
+                         "papier_alt", "code_fehlt"} or (fund == "merge" and fehler == "code_fetch")
+    assert not lage.frei and lage.ausfall is markenfund, lage.grund
     assert erwartet in lage.grund
     assert all(zahl <= 1 for zahl in anfragen.values()), anfragen
     if anfragen[fehler]:
-        assert "zusaetzlicher Ausfall" in lage.grund and fehler in lage.grund
+        assert ("nicht belegbar" if markenfund else "zusaetzlicher Ausfall") in lage.grund and fehler in lage.grund
     # Der Fund kann die ausgefallene Quelle unnoetig machen; wird sie gelesen,
     # muss der zusaetzliche Ausfall in der Meldung stehen, nicht das Urteil ersetzen.
-    assert run(w, "--hans-wort", "ja") == 1
-    assert w.state == "OPEN" and w.effects == [] and w.target.exists()
+    assert run(w, "--hans-wort", "ja") == (0 if markenfund else 1)
+    if markenfund:
+        assert w.state == "CLOSED" and w.target.exists() and w.entry and w.branch
+        assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
+    else:
+        assert w.state == "OPEN" and w.effects == [] and w.target.exists()
     capsys.readouterr()
 
 
@@ -441,7 +449,7 @@ def test_ausfall_ohne_belegten_vermerk_schliesst_nicht(welt, monkeypatch, capsys
 @pytest.mark.parametrize("fund", ["fehlt", "rot", "kontingent", "alt", "andere_art_rot",
                                   "rot_kaputter_kommentar", "alt_kaputte_landung"])
 def test_ausfall_verdeckt_lesbaren_fund_nicht(welt, monkeypatch, capsys, fehler, fund):
-    # W13-D4: ein gh/git/Import-Ausfall darf lesbare harte Marken-Funde nicht weich machen.
+    # V7: #5826 E1, Hans 2026-12-29: Ausfall und Marken-Hinweis bleiben beide sichtbar.
     if fund == "andere_art_rot":
         # Neueste Marke je Art gilt fuer ks-bau; der Alt-Weg nutzt die neueste insgesamt.
         from test_wksbau6_b7_u3 import _FakeTor
@@ -461,12 +469,20 @@ def test_ausfall_verdeckt_lesbaren_fund_nicht(welt, monkeypatch, capsys, fehler,
         # W13-D4: Papier-Fund am echten Tor belegen, nicht nur in der entfernten
         # Ausfall-Kopie: die Papier-Landung verlangt ihre eigene Marke.
         welt.praxis.insert(0, dict(landung(), body=landung()["body"] + "\nSeite papier"))
-    assert run(welt, "--hans-wort", "ja") == 1
-    assert welt.effects == [] and welt.state == "OPEN" and welt.target.exists()
-    assert _ausfall_vermerke(welt) == []
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Hinweis plus Ausfall schliesst ohne Raeumen.
+    if fund == "rot_kaputter_kommentar":
+        # Unlesbare Kommentar-Liste verhindert weiterhin den belegten Ausfall-Vermerk.
+        assert run(welt, "--hans-wort", "ja") == 1
+        assert welt.state == "OPEN" and welt.effects == [] and welt.target.exists()
+        assert "Vermerk nicht belegt" in capsys.readouterr().err
+        return
+    assert run(welt, "--hans-wort", "ja") == 0
+    assert welt.state == "CLOSED" and welt.target.exists() and welt.entry and welt.branch
+    assert not any(c[:3] == ("orca", "worktree", "rm") for c in welt.effects)
+    kommentare = welt.praxis if fund == "andere_art_rot" else welt.kommentare
+    assert len(ot._praxis_ausfall_marken(kommentare, "2118")) == 1
     if fund == "andere_art_rot":
-        assert "Marke rot" in capsys.readouterr().err
-        assert welt.entry and welt.branch
+        assert "Marke rot" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fehler", ["import", "gh", "fetch"])
@@ -617,7 +633,9 @@ def test_ordnerlos_ohne_belegte_zweigfreiheit_haelt(tmp_path, monkeypatch, unsau
 
 @pytest.mark.parametrize("ort", ["lokal", "klon", "origin_papier", "origin_code"])
 @pytest.mark.parametrize("ausfall", ["gh", "fetch", "ls-remote", "ls-remote-unlesbar", "vergleich"])
-def test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, ort, ausfall):
+@pytest.mark.parametrize("markenlage", ["gruen", "fehlt", "rot", "nicht-pruefbar", "landung",
+                                        "merge", "unbekannt", "nicht-main"])
+def test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, ort, ausfall, markenlage):
     from test_wksbau6_b7_u3 import _FakeTor
     w = _FakeTor(tmp_path / "ks-bau", monkeypatch)
     _ordnerlos(w, monkeypatch)
@@ -626,6 +644,16 @@ def test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, o
     w.p_reg = w.klon_wt = w.p_branch = False
     w.zweig_im_ordner = False
     w.marken = ["projekt:ks-bau"]
+    # #5826 E1: auch lokale/Klon-/origin-Belege bleiben neben jeder Marken-Lage
+    # unabhaengig. Bei ausgefallener PR-Liste ist das Marken-Merge-Alter nicht lesbar.
+    if markenlage == "fehlt":
+        w.praxis = []
+    elif markenlage in ("rot", "nicht-pruefbar"):
+        w.praxis = [kommentar("ROT" if markenlage == "rot" else "NICHT-PRUEFBAR")]
+    elif markenlage == "landung":
+        w.landung("Landestand: code=GELANDET papier=GELANDET", zeit="2026-12-05T00:00:00Z")
+    elif markenlage == "merge":
+        w.praxis = [kommentar(zeit="2026-12-01T00:00:00Z")]
     git, gh = w.git, w.gh
     aktiv = {"an": False}
     sha = "e" * 40
@@ -642,6 +670,10 @@ def test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, o
         cwd = Path(kw.get("cwd", ot.ROOT))
         code = cwd == w.klon
         passend = code == (ort in ("klon", "origin_code"))
+        if args[:2] == ("merge-base", "--is-ancestor") and COMMIT in args and markenlage in ("unbekannt", "nicht-main"):
+            return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" else 1)
+        if args[:2] == ("cat-file", "-e"):
+            return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" and args[2] == COMMIT + "^{commit}" else 0)
         if args[:2] == ("branch", "--list"):
             return SimpleNamespace(stdout=w.zweig + "\n" if passend and not ort.startswith("origin") else "", returncode=0)
         if aktiv["an"] and passend:
@@ -752,10 +784,12 @@ def test_unbelegter_fund_bleibt_ausfall(welt, monkeypatch, tmp_path, fall):
         elif fall.startswith("r14-code-"):
             erwartet = {"r14-code-rot": "Marke rot", "r14-code-fehlt": "keine Marke art=code",
                         "r14-code-alt": "aelter als letzte Landung"}[fall]
-            assert not lage.frei and not lage.ausfall and erwartet in lage.grund, lage.grund
-            assert run(w, "--hans-wort", "ja") == 1
-            assert w.state == "OPEN" and w.effects == [] and w.target.exists()
-            assert ot._praxis_ausfall_marken(w.praxis, "2118") == []
+            # V7: #5826 E1, Hans 2026-12-29: Marken-Hinweis verdeckt den Ausfall nicht.
+            assert not lage.frei and lage.ausfall and erwartet in lage.grund, lage.grund
+            assert run(w, "--hans-wort", "ja") == 0
+            assert w.state == "CLOSED" and w.target.exists() and w.entry and w.branch
+            assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+            assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
         else:
             assert not lage.frei and lage.ausfall, lage.grund
             assert "keine Marke art=code" not in lage.grund
@@ -806,8 +840,9 @@ def test_unbelegter_fund_bleibt_ausfall(welt, monkeypatch, tmp_path, fall):
         lage = ot.praxis_lage(w, "2118", code=code)
         assert not lage.frei, lage.grund
         if beleg == "fund":
-            assert not lage.ausfall and "Marke aelter als Merge" in lage.grund, lage.grund
-        else:
+            # V7: #5826 E1, Hans 2026-12-29: alte Marke ist Hinweis, Zeitfehler Ausfall.
+            assert lage.ausfall and "Marke aelter als Merge" in lage.grund, lage.grund
+        if lage.ausfall:
             assert lage.ausfall and "Merge-Zeit" in lage.grund, lage.grund
             if weg == "code":
                 assert "Räumen ausgesetzt" in ot.beenden(w, befund, "ja")
@@ -841,7 +876,7 @@ def test_unbelegter_fund_bleibt_ausfall(welt, monkeypatch, tmp_path, fall):
 
         monkeypatch.setattr(welt, "git", fetch_luecke)
     if fall == "cr-1":
-        test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, "origin_papier", "fetch")
+        test_ordnerlos_ausfall_haelt_bei_ungelandetem_zweig(tmp_path, monkeypatch, "origin_papier", "fetch", "gruen")
         return
     if fall == "cr-2":
         _ordnerlos(welt, monkeypatch)
@@ -914,7 +949,8 @@ def test_unbelegter_fund_bleibt_ausfall(welt, monkeypatch, tmp_path, fall):
             if args[:2] == ("cat-file", "-e"):
                 return SimpleNamespace(stdout="", returncode=128)
             if args[:2] == ("rev-parse", "--git-dir"):
-                assert ("origin/main^{commit}" in args) == (fall == "cr-5-main")
+                # V7: #5826 E1, Hans 2026-12-29: Ersatzbeleg beteiligt auch origin/main.
+                assert args in (("rev-parse", "--git-dir"), ("rev-parse", "--git-dir", "origin/main^{commit}"))
                 raise ot.Abbruch("Repo unlesbar" if fall == "cr-5-repo" else "origin/main unaufloesbar")
             return git(*args, **kw)
 
@@ -1018,12 +1054,9 @@ def test_ordnerlos_ausfall_schliesst_und_raeumt_nichts(welt, monkeypatch, mit_re
     if fehlende_marke:
         welt.kommentare, welt.prs = [], []
         lage = ot.praxis_lage(welt, "2118", ohne_ordner=True)
-        assert lage.ausfall and lage.ordnerlos_ungeklaert and not lage.frei
-        with pytest.raises(ot.Abbruch) as exc:
-            ot.ohne_ordner_beenden(welt, "2118", "ja", False)
-        assert "keine Marke" in str(exc.value) and "Praxis-gh ausgefallen" in str(exc.value)
-        assert welt.state == "OPEN" and welt.effects == [] and welt.branch
-        return
+        # V7: #5826 E1, Hans 2026-12-29: Listen-Ausfall ist auch ordnerlos ein Ausfall.
+        assert lage.ausfall and not lage.frei
+        assert "keine Marke" in lage.grund and "Praxis-gh ausgefallen" in lage.grund
     text = ot.ohne_ordner_beenden(welt, "2118", "ja", False)
     assert "Ticket zu, Räumen ausgesetzt:" in text
     assert welt.state == "CLOSED" and welt.branch and welt.entry == mit_rest
@@ -1210,7 +1243,7 @@ def test_ausfall_zieht_marke_und_board_nach(welt, monkeypatch, capsys, ordnerlos
 ])
 @pytest.mark.parametrize("lesend", [False, True, "sammel"])
 def test_unbekannter_marken_commit_ist_fund(welt, monkeypatch, capsys, ohne_pr, unbekannt, weg, lesend):
-    # Fehler: erfolgreicher fetch + belegbar fehlender Commit wird als Ausfall geschlossen.
+    # #5826 E1: fehlender Merge bleibt hart, fehlender Marken-Commit meldet nur.
     if weg == "ks-bau":
         from test_wksbau6_b7_u3 import _FakeTor
         welt = _FakeTor(welt.target.parent / "ks-bau", monkeypatch)
@@ -1247,16 +1280,28 @@ def test_unbekannter_marken_commit_ist_fund(welt, monkeypatch, capsys, ohne_pr, 
         else:
             assert run(welt, "--pruefen") == 0
         text = capsys.readouterr().out
-        assert "Ohne Fetch nicht belegbar" in text and "wirkende Lauf holt zuerst" in text
+        # V7: #5826 E1, Hans 2026-12-29: nur fehlende Merge-Objekte brauchen Fetch;
+        # ein unbekannter Marken-Commit ist ein nicht sperrender Hinweis.
+        if unbekannt == COMMIT:
+            assert "Hinweis" in text and "praxis_lauf.py" in text
+            assert "Ohne Fetch nicht belegbar; der wirkende Lauf" not in text
+        else:
+            assert "Ohne Fetch nicht belegbar" in text and "wirkende Lauf holt zuerst" in text
         assert "Räumen ausgesetzt" not in text
         if lesend == "sammel":
             assert "--tickets 2118" in text, text
         assert welt.effects == [] and welt.target.exists()
         assert ("git", "fetch", "origin", "main") not in welt.calls
     else:
-        assert run(welt, "--hans-wort", "ja") == 1
-        assert "unbekannt" in capsys.readouterr().err
-        assert welt.state == "OPEN" and welt.effects == [] and welt.target.exists()
+        # V7: #5826 E1, Hans 2026-12-29: nur der Merge-Commit bleibt hart.
+        assert run(welt, "--hans-wort", "ja") == (0 if unbekannt == COMMIT else 1)
+        ausgabe = capsys.readouterr()
+        if unbekannt == COMMIT:
+            assert "unbekannt" in ausgabe.out and "Hinweis" in ausgabe.out
+            assert welt.state == "CLOSED" and not welt.target.exists()
+        else:
+            assert "unbekannt" in ausgabe.err
+            assert welt.state == "OPEN" and welt.effects == [] and welt.target.exists()
         assert ("git", "fetch", "origin", "main") in welt.calls
 
 
@@ -1435,10 +1480,14 @@ def test_ausfall_verdeckt_fehlende_marke_einer_seite_nicht(tmp_path, monkeypatch
         assert w.target.exists() and w.papier.exists()
         assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
     else:
-        assert run(w, "--hans-wort", "ja") == 1
+        # V7: #5826 E1, Hans 2026-12-29: fehlende Seiten-Marke meldet statt zu halten.
+        assert run(w, "--hans-wort", "ja") == 0
         art = "code" if fall == "code" else "papier"
-        assert f"keine Marke art={art}" in capsys.readouterr().err
-        assert w.state == "OPEN" and w.effects == [] and w.target.exists() and w.papier.exists()
+        assert f"keine Marke art={art}" in capsys.readouterr().out
+        assert w.state == "CLOSED"
+        if fall != "papier_merge":
+            assert w.target.exists() and w.papier.exists()
+            assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
 
 
 @pytest.mark.parametrize("defekt_zuerst", [False, True])
@@ -1450,9 +1499,11 @@ def test_unlesbare_merge_zeit_verdeckt_alte_papier_marke_nicht(tmp_path, monkeyp
     prs = [{"headRefName": w.zweig, "mergeCommit": {"oid": MERGE}, "mergedAt": zeit}
            for zeit in ("kaputt", "2026-12-05T00:00:00Z")]
     w.papier_prs = prs if defekt_zuerst else list(reversed(prs))
-    assert run(w, "--hans-wort", "ja") == 1
-    assert "aelter als der Merge" in capsys.readouterr().err
-    assert w.state == "OPEN" and w.effects == [] and w.target.exists() and w.papier.exists()
+    # V7: #5826 E1, Hans 2026-12-29: alte Marke meldet, defekte Merge-Zeit bleibt Ausfall.
+    assert run(w, "--hans-wort", "ja") == 0
+    assert "aelter als der Merge" in capsys.readouterr().out
+    assert w.state == "CLOSED" and w.target.exists() and w.papier.exists()
+    assert not any(c[:3] == ("orca", "worktree", "rm") for c in w.effects)
 
 
 def test_ausfall_nachzug_alt_klon_unlesbar(tmp_path, monkeypatch):
@@ -1525,11 +1576,12 @@ def test_landung_nach_marke_verweigert_ohne_close(welt, capsys, ohne_pr):
     welt.kommentare = [kommentar(), landung(zeit="2026-12-04T13:00:00Z")]
     if ohne_pr:
         welt.prs = []
-    assert run(welt, "--hans-wort", "ja") == 1
-    assert "aelter als letzte Landung" in capsys.readouterr().err
-    assert welt.state == "OPEN" and welt.effects == []
-    assert not any(c[:3] == ("gh", "issue", "close") for c in welt.calls)
-    # W13-D4: unabhaengige Quellen laufen trotz Fund; kein close bleibt hart.
+    # V7: #5826 E1, Hans 2026-12-29: Alter der Marke ist nur Hinweis.
+    assert run(welt, "--hans-wort", "ja") == 0
+    assert "aelter als letzte Landung" in capsys.readouterr().out
+    assert welt.state == "CLOSED"
+    assert any(c[:3] == ("gh", "issue", "close") for c in welt.calls)
+    # Unabhaengige Quellen laufen trotz Hinweis.
     assert any(c[:3] == ("gh", "pr", "list") for c in welt.calls)
 
 
@@ -1549,7 +1601,9 @@ def test_landung_zeit_unbelegbar(welt, zeit):
 def test_gleiche_zeit_index_entscheidet(welt, marke_zuerst):
     l = landung(zeit="2026-12-04T12:00:00Z")
     welt.kommentare = [kommentar(), l] if marke_zuerst else [l, kommentar()]
-    assert ot.praxis_freigabe(welt, "2118")[0] is not marke_zuerst
+    # V7: #5826 E1, Hans 2026-12-29: Index entscheidet nur noch ueber den Hinweis.
+    lage = ot.praxis_lage(welt, "2118")
+    assert lage.frei and bool(lage.hinweise) is marke_zuerst
 
 
 def test_gruen_merge_vorfahre_gibt_frei(welt):
@@ -1577,19 +1631,21 @@ def test_verweigert_vor_jeder_wirkung(welt, capsys, fall, grund):
         original = welt.git
 
         def git(*args, **kwargs):
-            if args[:3] == ("merge-base", "--is-ancestor", MERGE):
+            if args == ("merge-base", "--is-ancestor", MERGE, COMMIT):
                 return SimpleNamespace(returncode=1, stdout="")
             return original(*args, **kwargs)
 
         welt.git = git
-    welt.st = "aus"  # auch das Protokoll darf nicht geschrieben werden
-    assert run(welt, "--hans-wort", "ja") == 1
-    err = capsys.readouterr().err
-    assert grund in err and "nichts geschlossen, nichts geraeumt" in err
-    assert "im Ticket-Ordner: python scripts/praxis_lauf.py 2118" in err
+    welt.st = "aus"
+    # V7: #5826 E1, Hans 2026-12-29: Hinweis ersetzt ausschliesslich das Marken-Tor.
+    # Der Git-Fake verweigert nur den Markenbeleg, nicht den direkten main-Beleg.
+    assert run(welt, "--hans-wort", "ja") == 0
+    text = capsys.readouterr()
+    assert grund in text.out + text.err
+    assert "im Ticket-Ordner: python scripts/praxis_lauf.py 2118" in text.out + text.err
     if fall == "rot":
-        assert "--art papier" in err
-    assert welt.effects == [] and welt.state == "OPEN" and welt.target.exists()
+        assert "--art papier" in text.out
+    assert welt.state == "CLOSED" and not welt.target.exists()
 
 
 def test_closed_raeumt_ohne_marke(welt):
@@ -1682,7 +1738,7 @@ def test_ohne_pr_nur_mit_belegtem_zweig(welt, capsys, zweig, enthalten, frei):
     (128, "Praxis-Lauf nicht belegbar"),
 ])
 def test_ohne_pr_ohne_zweig_marke_nicht_auf_main_verweigert(welt, capsys, rc_main, grund):
-    # Audit-Einwand R4: kein PR + kein Zweig darf eine unbekannte/fremde Marke nicht freigeben.
+    # #5826 E1: ohne PR/Zweig ist nur die Marke unbekannt/fremd, nicht die Landung.
     welt.prs = []
     welt.branch = False
     original = welt.git
@@ -1695,44 +1751,38 @@ def test_ohne_pr_ohne_zweig_marke_nicht_auf_main_verweigert(welt, capsys, rc_mai
 
     welt.git = git
     welt.st = "aus"
-    # V7 W13-D4: Exit 128 ist Ausfall, nicht der lesbare negative Vorfahren-Beleg (Exit 1).
+    # V7: #5826 E1, Hans 2026-12-29: Marken-Stand auf main ist nur Hinweis.
     rc = run(welt, "--hans-wort", "ja")
     ausgabe = capsys.readouterr()
-    if rc_main == 128:
-        assert rc == 0 and welt.state == "CLOSED"
-        assert grund in ausgabe.out and "Exit 128" in ausgabe.out
-        assert "Ticket zu, Räumen ausgesetzt:" in ausgabe.out
-        assert len(_ausfall_vermerke(welt)) == 1 and welt.entry
-    else:
-        assert rc == 1 and welt.state == "OPEN" and welt.effects == []
-        assert grund in ausgabe.err and "nichts geschlossen, nichts geraeumt" in ausgabe.err
-        assert "im Ticket-Ordner: python scripts/praxis_lauf.py 2118" in ausgabe.err
-        assert not any(c[:3] == ("gh", "issue", "close") for c in welt.calls)
+    assert rc == 0 and welt.state == "CLOSED" and not welt.target.exists()
+    assert "Hinweis" in ausgabe.out and "praxis_lauf.py" in ausgabe.out
+    assert (grund if rc_main == 1 else "Exit 128") in ausgabe.out
+    assert "Räumen ausgesetzt" not in ausgabe.out and not _ausfall_vermerke(welt)
     assert ("git", "merge-base", "--is-ancestor", COMMIT, "origin/main") in welt.calls
-    assert welt.target.exists()
 
 
 def test_aeltere_gruene_marke_vor_neuem_merge_verweigert(welt, capsys):
-    # Gegenposition zu Einwand 2: Startfehler in landen hinterlaesst nur die alte gruene
-    # Marke; der neue Merge liegt nicht in ihrem Commit -> ende verweigert.
+    # #5826 E1: der neue Merge fehlt im alten Marken-Stand; der direkte main-Beleg
+    # entscheidet ueber die Landung, das Marken-Alter bleibt sichtbar.
     welt.kommentare = [kommentar(zeit="2026-12-01T12:00:00Z")]
     welt.prs = [{"headRefName": welt.zweig, "mergeCommit": {"oid": MERGE},
                  "mergedAt": "2026-12-04T10:00:00Z"}]
     original = welt.git
 
     def git(*args, **kwargs):
-        if args[:3] == ("merge-base", "--is-ancestor", MERGE):
+        if args == ("merge-base", "--is-ancestor", MERGE, COMMIT):
             welt.calls.append(("git", *args))
             return SimpleNamespace(returncode=1, stdout="")
         return original(*args, **kwargs)
 
     welt.git = git
     welt.st = "aus"
-    assert run(welt, "--hans-wort", "ja") == 1
-    assert "Marke aelter als Merge" in capsys.readouterr().err
+    # V7: #5826 E1, Hans 2026-12-29: alter Marken-Stand meldet, main belegt die Landung.
+    assert run(welt, "--hans-wort", "ja") == 0
+    assert "Marke aelter als Merge" in capsys.readouterr().out
     assert ("git", "merge-base", "--is-ancestor", MERGE, COMMIT) in welt.calls
-    assert welt.state == "OPEN" and welt.target.exists() and welt.effects == []
-    assert not any(c[:3] == ("gh", "issue", "close") for c in welt.calls)
+    assert welt.state == "CLOSED" and not welt.target.exists()
+    assert any(c[:3] == ("gh", "issue", "close") for c in welt.calls)
 
 
 def test_lesend_meldet_tor_ohne_fetch(welt, capsys):
@@ -1766,9 +1816,13 @@ def test_ohne_registrierten_ordner_tor_vor_protokoll(welt, monkeypatch, lesend):
         assert "keine Marke" in ot.fern_beenden_vor_ort(
             welt, "2118", "ja", True, ordnerlos_erlaubt=True)
     else:
-        with pytest.raises(ot.Abbruch, match="nichts geschlossen, nichts geraeumt"):
-            ot.fern_beenden_vor_ort(welt, "2118", "ja", False, ordnerlos_erlaubt=True)
-    assert welt.effects == []
+        # V7: #5826 E1, Hans 2026-12-29: fehlende Marke schliesst mit Hinweis.
+        ot.fern_beenden_vor_ort(welt, "2118", "ja", False, ordnerlos_erlaubt=True)
+        assert welt.state == "CLOSED"
+        schliessen = next(c for c in welt.effects if c[:3] == ("gh", "issue", "close"))
+        assert "keine Marke" in schliessen[-1]
+    if lesend:
+        assert welt.effects == []
 
 
 @pytest.mark.parametrize("status,fremd,probe,dateien,erwartet", [
@@ -1925,8 +1979,9 @@ def test_praxis_freigabe_ohne_marke_aus_frischem_prozess():
     assert p.returncode == 0, p.stderr
     frei, grund = json.loads(p.stdout)
     assert not frei
-    assert grund.startswith("Praxis-Lauf: keine Marke; im Ticket-Ordner: "
-                            "python scripts/praxis_lauf.py 2118")
+    # V7: #5826 E1, Hans 2026-12-29: mangelhafte PR-Liste bleibt Ausfall,
+    # die fehlende Marke steht daneben als Hinweis, ohne unvollstaendige Naht freizugeben.
+    assert "Hinweis: Praxis-Lauf: keine Marke; im Ticket-Ordner: python scripts/praxis_lauf.py 2118" in grund
     assert "--art papier" in grund
 
 
@@ -1997,34 +2052,39 @@ def test_4324_ordnerlos_ohne_pr_ohne_marke_schliesst(welt, monkeypatch):
     assert "Praxis-Tor entfaellt" in text
     assert welt.state == "CLOSED"
     # #5586: ende ergaenzt auch ordnerlos exakt die Endmarke; das Hans-Wort davor bleibt unveraendert.
-    assert ("gh", "issue", "close", "2118", "--comment",
-            "ja\n\n<!-- ks-sitzung ende-2118 -->") in welt.effects
+    # V7: #5826 E1, Hans 2026-12-29: Endmarke bleibt, fehlende Praxis-Marke wird mitbelegt.
+    schliessen = next(c for c in welt.effects if c[:3] == ("gh", "issue", "close"))
+    assert schliessen[-1].startswith("ja\nHinweis: Praxis-Lauf: keine Marke;")
+    assert schliessen[-1].endswith("\n\n<!-- ks-sitzung ende-2118 -->")
 
 
 def test_4324_ordnerlos_mit_pr_ohne_marke_sperrt(welt, monkeypatch):
     _ordnerlos(welt, monkeypatch)
     welt.kommentare = []  # welt.prs enthaelt einen gemergten Ticket-PR
-    with pytest.raises(ot.Abbruch, match="keine Marke"):
-        ot.ohne_ordner_beenden(welt, "2118", "ja", False)
-    assert welt.state == "OPEN" and welt.effects == []
+    # V7: #5826 E1, Hans 2026-12-29: fehlende Marke meldet und schliesst.
+    ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    assert welt.state == "CLOSED"
+    assert "keine Marke" in next(c[-1] for c in welt.effects if c[:3] == ("gh", "issue", "close"))
 
 
 def test_4324_ordnerlos_rote_marke_ohne_pr_sperrt(welt, monkeypatch):
     _ordnerlos(welt, monkeypatch)
     welt.kommentare = [kommentar("ROT")]
     welt.prs = []
-    with pytest.raises(ot.Abbruch, match="Marke rot"):
-        ot.ohne_ordner_beenden(welt, "2118", "ja", False)
-    assert welt.state == "OPEN" and welt.effects == []
+    # V7: #5826 E1, Hans 2026-12-29: rote Marke meldet und schliesst.
+    ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    assert welt.state == "CLOSED"
+    assert "Marke rot" in next(c[-1] for c in welt.effects if c[:3] == ("gh", "issue", "close"))
 
 
 def test_4324_ordner_weg_ohne_marke_sperrt_weiter(welt):
-    # Ohne `ohne_ordner` bleibt das Tor auch ohne PR und ohne Marke zu.
+    # #5826 E1: auch ohne `ohne_ordner` belegt Git die gelandeten Zweige direkt.
     welt.kommentare = []
     welt.prs = []
     frei, grund = ot.praxis_freigabe(welt, "2118")
-    assert not frei and "keine Marke" in grund
-    # W13-D4: unabhaengige Quellen laufen trotz Fund; keine Wirkung bleibt hart.
+    # V7: #5826 E1, Hans 2026-12-29: direkt belegte Landung gibt auch ohne Marke frei.
+    assert frei and "keine Marke" in grund
+    # Unabhaengige Quellen laufen trotz Hinweis; diese reine Pruefung wirkt nicht.
     assert any(c[:3] == ("gh", "pr", "list") for c in welt.calls)
 
 
@@ -2039,3 +2099,214 @@ def test_praxis_nach_landung_exit3_behauptet_keine_akte_aussage(tmp_path, monkey
     assert "ob Arbeitskopie geraeumt und ob eine Befund-Akte entstand, steht in der Ausgabe oben" in ausgabe
     assert "keine Akte geschrieben" not in ausgabe
     assert "python scripts/praxis_lauf.py 42 --art papier" in ausgabe
+
+
+# #5826 E1: Dateien: scripts/orca_ticket.py, diese Testdatei, angegebene
+# Alt-Tests/Sperren-Zeile/Praxis-Dokumentation. Abhaengigkeiten: _PraxisTeile ->
+# PraxisLage -> Abschluss/Raeum-Vorpruefung/Vorschau -> Fern-/Sammel-Lauf.
+# Neue Abhaengigkeiten/Grenzen/gh-Aufrufe: leer. notwendigkeit: muss.
+# Fehler vor Verify RED: Marken-Rot sperrt trotz gelandeter Arbeit; eine fehlende
+# Marke darf umgekehrt keinen direkten Landungsbeleg gegen origin/main umgehen.
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot", "nicht-pruefbar", "landung",
+                                        "merge", "unbekannt", "nicht-main"])
+@pytest.mark.parametrize("harter_fund", [False, True])
+@pytest.mark.parametrize("weg", ["alt", "ks-bau", "ordnerlos", "papier", "fremd"])
+def test_e1_markenhinweis_vor_wirkung_und_zweig_bleibt_hart(welt, monkeypatch, capsys,
+                                                         markenlage, harter_fund, weg):
+    # V7: #5826 E1, Hans 2026-12-29: Marke meldet, Landungsbeleg bleibt hart.
+    # Faengt: alle Marken-Lagen je Abschlussweg, Ausgabe vor erster Wirkung und
+    # bleibender Kommentar; faengt nicht: echte GitHub-Antworten.
+    code = None
+    if weg == "ks-bau":
+        from test_wksbau6_b7_u3 import _FakeTor
+        welt = _FakeTor(welt.target.parent / "ks-bau", monkeypatch)
+        code = ot.code_seite(welt, welt.target)
+    elif weg in ("papier", "fremd"):
+        from test_praxis_tor_fremd_5938 import _Welt
+        welt = _Welt(welt.target.parent / weg, monkeypatch, projekt=weg == "fremd")
+        if weg == "fremd":
+            # Projekt wird am Ticket benannt; kein zusaetzliches Werkstueck im Abschluss-Fake.
+            (welt.werk / ".git").unlink()
+            welt.werk.rmdir()
+        code = ot.code_seite(welt, welt.target)
+    else:
+        welt.prs = []
+        if weg == "ordnerlos":
+            _ordnerlos(welt, monkeypatch)
+    art = "papier" if weg in ("papier", "fremd") else "code"
+    kommentare = [kommentar(art=art)]
+    if markenlage == "fehlt":
+        kommentare = []
+    elif markenlage in ("rot", "nicht-pruefbar"):
+        kommentare = [kommentar("ROT" if markenlage == "rot" else "NICHT-PRUEFBAR", art=art)]
+    elif markenlage == "landung":
+        kommentare.append(landung(zeit="2026-12-04T13:00:00Z"))
+    elif markenlage == "merge":
+        prs = [{"headRefName": welt.zweig, "mergeCommit": {"oid": MERGE},
+                "mergedAt": "2026-12-04T13:00:00Z"}]
+        if weg == "papier":
+            welt.papier_prs = prs
+        elif weg == "fremd":
+            welt.projekt_prs = prs
+        elif code:
+            welt.code_prs = prs
+        else:
+            welt.prs = prs
+    if code:
+        welt.praxis = kommentare
+        if harter_fund:
+            if weg == "fremd":
+                welt.projekt_lokal_rc = 1
+            else:
+                welt.p_ancestor = 1
+    else:
+        welt.kommentare = kommentare
+    git, gh, protokoll = welt.git, welt.gh, welt.protokoll
+
+    def git_beleg(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            if args[2] == welt.zweig and args[3] == "origin/main":
+                return SimpleNamespace(stdout="", returncode=int(harter_fund))
+            if COMMIT in args and markenlage in ("unbekannt", "nicht-main"):
+                return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" else 1)
+            if args[2:] == (MERGE, COMMIT) and markenlage == "merge":
+                return SimpleNamespace(stdout="", returncode=1)
+        if args[:2] == ("cat-file", "-e"):
+            return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" and args[2] == COMMIT + "^{commit}" else 0)
+        return git(*args, **kw)
+
+    ausgabe = []
+
+    def vor_wirkung():
+        text = capsys.readouterr()
+        ausgabe.append(text.out + text.err)
+        assert "Hinweis" in "".join(ausgabe) and "praxis_lauf.py" in "".join(ausgabe)
+
+    def gh_beleg(*args):
+        if args[:2] in (("issue", "close"), ("issue", "comment")):
+            vor_wirkung()
+        return gh(*args)
+
+    def protokoll_beleg(*args):
+        vor_wirkung()
+        return protokoll(*args)
+
+    welt.st = "aus"  # Protokoll ist eine echte erste Wirkung, nicht bloss ein unbenutzter Spy.
+    monkeypatch.setattr(welt, "git", git_beleg)
+    monkeypatch.setattr(welt, "gh", gh_beleg)
+    monkeypatch.setattr(welt, "protokoll", protokoll_beleg)
+    if harter_fund:
+        assert run(welt, "--hans-wort", "ja") == 1
+        assert welt.state == "OPEN" and welt.effects == []
+    else:
+        assert run(welt, "--pruefen") == 0
+        vorschau = capsys.readouterr().out
+        assert welt.effects == [] and welt.state == "OPEN"
+        assert run(welt, "--hans-wort", "ja") == 0
+        assert welt.state == "CLOSED"
+        assert "Hinweis" in vorschau and "praxis_lauf.py" in vorschau
+        schliessen = next(e for e in welt.effects if e[:3] == ("gh", "issue", "close"))
+        assert "Hinweis" in schliessen[-1] and "praxis_lauf.py" in schliessen[-1]
+        assert "gruen" not in schliessen[-1].lower()
+        rest = capsys.readouterr()
+        voll = "".join(ausgabe) + rest.out + rest.err
+        hinweise = [z for z in voll.splitlines() if z.startswith("Hinweis:")]
+        assert hinweise and len(hinweise) == len(set(hinweise)), voll
+        assert all("praxis_lauf.py" in z and "gruen" not in z.lower() for z in hinweise)
+
+
+@pytest.mark.parametrize("markenlage", ["fehlt", "rot", "nicht-pruefbar", "landung",
+                                        "merge", "unbekannt", "nicht-main"])
+def test_e1_vermerk_raeumt_nach_ausfall_auch_mit_hinweis(welt, monkeypatch, capsys, markenlage):
+    # Fehler vor Verify RED: nach einem Ausfall verweigert eine fehlende/rote/alte
+    # Marke das Raeumen trotz wieder lesbarer Landungsbelege.
+    # Naechster: test_zweiter_lauf_raeumt_nach_ausfall_nicht deckt nur den
+    # fortbestehenden Ausfall ab; faengt nicht: echtes gh/Orca oder Dateireste.
+    aktiv = _ausfall_naehte(welt, monkeypatch, "gh")
+    assert run(welt, "--hans-wort", "ja") == 0
+    assert welt.state == "CLOSED" and welt.target.exists() and len(_ausfall_vermerke(welt)) == 1
+    aktiv["an"] = False
+    vermerke = _ausfall_vermerke(welt)
+    welt.kommentare = vermerke + ([] if markenlage == "fehlt" else [kommentar(
+        "ROT" if markenlage == "rot" else "NICHT-PRUEFBAR" if markenlage == "nicht-pruefbar" else "GRUEN")])
+    if markenlage == "landung":
+        welt.kommentare.append(landung(zeit="2026-12-05T00:00:00Z"))
+    git = welt.git
+
+    def objekte(*args, **kw):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            if markenlage == "merge" and args[2:] == (MERGE, COMMIT):
+                return SimpleNamespace(stdout="", returncode=1)
+            if COMMIT in args and markenlage in ("unbekannt", "nicht-main"):
+                return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" else 1)
+        if args[:2] == ("cat-file", "-e"):
+            return SimpleNamespace(stdout="", returncode=128 if markenlage == "unbekannt" and args[2] == COMMIT + "^{commit}" else 0)
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", objekte)
+    welt.effects.clear()
+    capsys.readouterr()
+    assert ot.main(["ende", "--alle-pruefen"], naht=welt) == 0
+    vorschau = capsys.readouterr().out
+    assert "Hinweis" in vorschau and "--tickets 2118" in vorschau
+    assert welt.effects == [] and welt.target.exists()
+    assert run(welt, "--hans-wort", "ja") == 0
+    text = capsys.readouterr().out
+    assert "Hinweis" in text and "Räumen ausgesetzt" not in text
+    assert not welt.target.exists() and not welt.branch and not welt.entry
+    assert not any(c[:3] == ("gh", "issue", "close") for c in welt.effects)
+    assert len(_ausfall_vermerke(welt)) == 1
+
+
+def test_e1_ordnerlos_zweig_ausfall_dupliziert_hinweis_nicht(welt, monkeypatch, capsys):
+    # Fehler vor Verify RED: ein spaeterer Zweig-Ausfall wird an die letzte
+    # Hinweis-Zeile angehaengt und gibt denselben Hinweis am Ende nochmals aus.
+    # Naechster: test_ordnerlos_ausfall_schliesst_und_raeumt_nichts prueft nicht die
+    # Kombination von Praxis- und nachfolgendem Zweig-Ausfall. Keine echten APIs.
+    _ordnerlos(welt, monkeypatch)
+    welt.kommentare = [kommentar("ROT")]
+    _ausfall_naehte(welt, monkeypatch, "gh")
+    git = welt.git
+
+    def zweig_fetch(*args, **kw):
+        if args == ("fetch", "origin"):
+            raise ot.Abbruch("Praxis-fetch ausgefallen")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", zweig_fetch)
+    text = ot.ohne_ordner_beenden(welt, "2118", "ja", False)
+    ausgabe = capsys.readouterr().out + text
+    assert ausgabe.count("Hinweis: Praxis-Lauf: Marke rot") == 1, ausgabe
+    assert "Praxis-gh ausgefallen" in ausgabe and "Praxis-fetch ausgefallen" in ausgabe
+    assert welt.state == "CLOSED" and welt.branch and not welt.entry
+    assert len(_ausfall_vermerke(welt)) == 1
+    assert not any(c[:3] == ("git", "branch", "-D") for c in welt.effects)
+    assert "Marke rot" in _ausfall_vermerke(welt)[0]["body"]
+
+
+def test_e1_gemischter_ausfall_ist_keine_fetch_vorschau(tmp_path, monkeypatch, capsys):
+    # Fehler vor Verify RED: ein spaeterer Fetch-Bedarf verdeckt einen echten
+    # Papier-PR-Ausfall und listet das Ticket faelschlich als raeumbar.
+    # Naechster: test_ausfall_vorschau_bleibt_lesend prueft die einzelnen Ausfaelle,
+    # nicht ihre Mischung. Faengt nicht: echte GitHub-/Git-Antworten.
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.praxis = [kommentar(art="papier")]
+    w.landung("Landestand: code=LEER papier=GELANDET")
+    w.vor_main = "1"
+    _teil_ausfall(w, monkeypatch, "papier_prs", w.target, w.papier_haupt)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target), lesend=True)
+    assert lage.ausfall and not lage.frei and not lage.fetch_noetig, lage.grund
+    assert "papier_prs ausgefallen" in lage.grund
+    assert run(w, "--pruefen") == 0
+    text = capsys.readouterr().out
+    assert "papier_prs ausgefallen" in text and "Räumen wäre ausgesetzt" in text
+    assert "Ohne Fetch nicht belegbar; der wirkende Lauf" not in text
+    w.state = "CLOSED"
+    w.praxis.append({"body": "<!-- ks-praxis-ausfall #2118 " + "d" * 32 + " -->",
+                     "createdAt": "2026-12-28T00:00:00Z"})
+    assert ot.main(["ende", "--alle-pruefen"], naht=w) == 0
+    text = capsys.readouterr().out
+    assert "papier_prs ausgefallen" in text and "--tickets 2118" not in text
+    assert w.effects == [] and w.target.exists() and w.papier.exists()

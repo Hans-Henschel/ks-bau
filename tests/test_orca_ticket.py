@@ -4818,7 +4818,13 @@ def test_ende_ks_bau_ohne_landung_bleibt_zu_bei_ungelandeter_arbeit_oder_roter_m
         w.praxis.append({"body": w.praxis[0]["body"].replace("GRUEN", "ROT"),
                          "createdAt": "2026-12-07T00:00:00Z"})
     frei, grund = ot.praxis_freigabe(w, "2118", code=ot.code_seite(w, w.target))
-    assert not frei and "Praxis-Lauf" in grund
+    # V7: #5826 E1, Hans 2026-12-29: nur die rote Marke meldet und gibt frei.
+    assert frei is (fall == "rot") and "Praxis-Lauf" in grund
+    if fall == "rot":
+        assert "Hinweis" in grund
+        assert ot.main(["ende", "--ticket", "2118", "--hans-wort", "ja"], naht=w) == 0
+        assert w.state == "CLOSED" and not w.target.exists() and not w.papier.exists()
+        return
     if fall == "unlesbar":
         # V7 #5826 W13-D4: unlesbare Git-Antwort ist Ausfall, kein lesbarer Fund;
         # nur Schliessen mit belegtem Vermerk, niemals Raeumen, wird freigegeben.
