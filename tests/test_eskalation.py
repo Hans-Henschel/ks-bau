@@ -397,6 +397,13 @@ def test_classify_pruef_no_go_rohtext_begruendung_ist_beleg(raw):
     assert es.classify(_state(), _report(2, [finding])) is S.PRUEF_NO_GO
 
 
+def test_6047_nacktes_urteil_no_go_ist_unbelegt():
+    for nackt in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__"]:
+        assert es.einwand_belegt({"raw_output": nackt}) is False, nackt
+    assert es.einwand_belegt(
+        {"raw_output": "scripts/x.py:12 gibt None.\nURTEIL: NO-GO"}) is True
+
+
 def test_classify_pruef_no_go_rohtext_mit_pruefblockade_feld_unbelegt():
     finding = _finding(verdict="NO-GO", raw_output="Text, der aussieht wie Einwand")
     finding["pruefblockade"] = ["PRUEFBLOCKADE: kein Lesezugriff"]

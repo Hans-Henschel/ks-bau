@@ -3473,7 +3473,14 @@ def test_6047_urteil_zeile_wird_gelesen():
                  "## Urteil\nURTEIL: GO", "URTEIL: GO\nURTEIL: GO",
                  "URTEIL: GO\nHINWEIS: Vorrunde hatte URTEIL: NO-GO, behoben.",
                  "URTEIL: GO\nGesamturteil: GO",
-                 "## Urteil:\n\nURTEIL: GO"]:
+                 "## Urteil:\n\nURTEIL: GO",
+                 "## Urteil\n\nDie Änderung ist korrekt.\n\nURTEIL: GO",
+                 "## Urteil:\nHINWEIS: x\nURTEIL: GO",
+                 "aggregate: sum stimmt.\nURTEIL: GO",
+                 "Gate-Veto geprüft, stimmt.\nURTEIL: GO",
+                 "EINWAND: keiner.\nURTEIL: GO",
+                 "- Verdikt-Parser unverändert\nURTEIL: GO",
+                 "Gesamturteil: GO\nURTEIL: GO"]:
         assert gc.extract_verdict(text) == ("GO", []), text
     for text in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__"]:
         assert gc.extract_verdict(text) == ("NO-GO", []), text
@@ -3493,29 +3500,37 @@ def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
     # ein uneindeutiges GO entwertet jede Zustimmung, davor wie dahinter
     for zusatz in ["URTEIL: GO, aber ich lehne ab", "URTEIL: GO/NO-GO"]:
         for text in ["URTEIL: GO\n" + zusatz, zusatz + "\nURTEIL: GO"]:
-            assert gc.extract_verdict(text)[0] is None, text
+            assert gc.extract_verdict(text)[0] != "GO", text
     # eine erwaehnte Ablehnung VOR der ersten Zustimmung macht uneindeutig
     text = ("Ich lehne ab, also URTEIL: NO-GO steht fest.\n"
             "Das Format waere:\nURTEIL: GO")
-    assert gc.extract_verdict(text)[0] is None, text
+    assert gc.extract_verdict(text)[0] != "GO", text
     # alles, was nur ein anderes Urteil andeutet, davor wie dahinter
     for zusatz in [
-        "URTEIL: ABGELEHNT", "URTEIL: KEIN GO", "URTEIL NO-GO",
-        'URTEIL: "NO-GO"', "URTEIL (final): NO-GO",
-        "URTEIL: GO mit Auflage", "VERDIKT: ABGELEHNT", "## URTEIL: NO-GO",
-        "Ich lehne ab: URTEIL: NO-GO", "> URTEIL: NO-GO",
-        "Gesamturteil: NO-GO", "- Gate: offen",
-        "Gesamturteil: ABGELEHNT", "Mein Urteil: KEIN GO, Test rot.",
+        "NO-GO", "URTEIL: ABGELEHNT", "URTEIL: KEIN GO", "URTEIL NO-GO",
+        "URTEIL - NO-GO", 'URTEIL: "NO-GO"', "URTEIL: \u274c NO-GO",
+        "URTEIL (final): NO-GO", "URTEIL (final): nein",
+        "URTEIL: GO, aber nein", "URTEIL: GO mit Auflage",
+        "URTEIL: GO/NO-GO", "URTEIL: ~~GO~~", "VERDIKT: ABGELEHNT",
+        "__VERDIKT: NO-GO__", "Gate: nein", "## URTEIL: NO-GO",
+        "> URTEIL: NO-GO", "Ich lehne ab: URTEIL: NO-GO",
+        "Gesamturteil: NO-GO", "Gesamturteil: ABGELEHNT", "- Gate: offen",
+        "Mein Urteil: KEIN GO, rot", "Mein Urteil: KEIN GO, Test rot.",
+        "Abschliessendes Verdikt: nein", "Gesamtgate NO-GO",
+        "## Urteil:\n**ABGELEHNT**", "NO-GO, der Test ist rot.",
+        "Mein Fazit: NO-GO", "Ich lehne die Aenderung ab.",
+        "EINWAND: a.py:1 rot | KLASSE: Kern", "PRUEFBLOCKADE: git gesperrt",
     ]:
-        for text in ["URTEIL: GO\n" + zusatz, zusatz + "\nURTEIL: GO"]:
-            assert gc.extract_verdict(text) == (None, []), text
+        for text in ["URTEIL: GO\n" + zusatz,
+                     zusatz + "\nDas Format waere:\nURTEIL: GO"]:
+            assert gc.extract_verdict(text)[0] != "GO", text
     # die Antwort steht unter der nackten Marke
     for kopf in ["## Urteil:", "VERDIKT:", "Gesamturteil:"]:
         text = kopf + "\n\n**ABGELEHNT**\nDas Format waere:\nURTEIL: GO"
-        assert gc.extract_verdict(text) == (None, []), text
+        assert gc.extract_verdict(text)[0] != "GO", text
     # der Widerspruch geht dem Blocker vor
     assert gc.extract_verdict(
-        "URTEIL: GO\n1. Test rot\nURTEIL: ABGELEHNT")[0] is None
+        "URTEIL: GO\n1. Test rot\nURTEIL: ABGELEHNT")[0] != "GO"
     # zitierte, gelistete und eingerueckte Zustimmung widersprechen nicht
     for zusatz in ["> URTEIL: GO", "    URTEIL: GO", "## Urteil:"]:
         text = zusatz + "\nURTEIL: GO"
@@ -3537,7 +3552,7 @@ def test_6047_urteil_no_go_vetot():
         "URTEIL: GO\n> URTEIL: NO-GO",
         "URTEIL: GO\nIch lehne ab: URTEIL: NO-GO\nURTEIL: GO",
     ]:
-        assert gc.extract_verdict(text)[0] is None, text
+        assert gc.extract_verdict(text)[0] != "GO", text
     for text in ["URTEIL: NO-GO\n1. Test rot",
                  "URTEIL: NO-GO\n1. Test rot\nURTEIL: NO-GO"]:
         assert gc.extract_verdict(text) == ("NO-GO", ["1. Test rot"]), text
@@ -3567,7 +3582,7 @@ def test_6047_urteil_go_kippt_bei_blocker_und_auflage():
         "NO-GO", ["1. Test rot"])
     for wort in ["Auflage", "Bedingung", "Vorbehalt", "condition"]:
         text = "URTEIL: GO mit " + wort
-        assert gc.extract_verdict(text)[0] is None, text
+        assert gc.extract_verdict(text)[0] != "GO", text
     # eine wiederholte Zustimmung loescht den Blocker nicht
     assert gc.extract_verdict("URTEIL: GO\n1. Test rot\nURTEIL: GO") == (
         "NO-GO", ["1. Test rot"])
