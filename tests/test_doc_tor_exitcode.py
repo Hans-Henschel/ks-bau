@@ -101,9 +101,13 @@ def test_echter_doc_verstoss_bleibt_2(monkeypatch):
     bleibt er per `--override` bewusst übergehbar. Gepatcht statt gegen die echten
     Docs gefahren, damit der Test nicht davon abhängt, ob das Repo gerade Befunde hat."""
     befund = [{"check": "A", "datei": "x.md", "zeile": 1, "detail": "toter Link"}]
-    # W-ABBAU-6: run() gibt (docs, a, d, h) zurück; F6 ist der einzige Hinweis daneben.
-    monkeypatch.setattr(papier_check, "run",
-                        lambda files=None: (["x.md"], befund, [], []))
+    # W13-C2 Runde 4: Gate sammelt Ausfaelle je Papier; die Attrappe bildet
+    # den keyword-only Gate-Vertrag ab, ohne die Exit-Zusicherung zu aendern.
+    def run(files=None, *, gate=False):
+        assert gate is True
+        return ["x.md"], befund, [], []
+
+    monkeypatch.setattr(papier_check, "run", run)
     monkeypatch.setattr(papier_check, "check_f6", lambda **k: ("ok", "", []))
     monkeypatch.setattr(papier_check, "render_text", lambda *a, **k: "")
     assert papier_check.main(["--gate"]) == 2
@@ -111,8 +115,11 @@ def test_echter_doc_verstoss_bleibt_2(monkeypatch):
 
 def test_sauberer_lauf_bleibt_0(monkeypatch):
     """Gegenprobe zum Test darüber: ohne Funde bleibt das Tor grün."""
-    monkeypatch.setattr(papier_check, "run",
-                        lambda files=None: (["x.md"], [], [], []))
+    def run(files=None, *, gate=False):
+        assert gate is True
+        return ["x.md"], [], [], []
+
+    monkeypatch.setattr(papier_check, "run", run)
     # F6 zählt nie in die Gate-Summe, auch mit Befund nicht.
     monkeypatch.setattr(papier_check, "check_f6",
                         lambda **k: ("warn", "", [{"check": "F6", "datei": "x.md",
@@ -121,15 +128,21 @@ def test_sauberer_lauf_bleibt_0(monkeypatch):
     assert papier_check.main(["--gate"]) == 0
 
 
-def test_null_doc_alarm_endet_mit_3(monkeypatch):
+def test_null_doc_alarm_endet_mit_3(monkeypatch, capsys):
     """W13-C2 E4: blinde Pruefung ist Ausfall 3, nie Doc-Fund 2."""
-    monkeypatch.setattr(papier_check, "run",
-                        lambda files=None: ([], [], [], []))
+    def run(files=None, *, gate=False):
+        assert gate is True
+        return [], [], [], []
+
+    monkeypatch.setattr(papier_check, "run", run)
     monkeypatch.setattr(papier_check, "check_f6", lambda **k: ("ok", "", []))
     monkeypatch.setattr(papier_check, "render_text", lambda *a, **k: "")
     monkeypatch.setattr(papier_check, "_null_doc_diagnose",
                         lambda files, docs: "0 Docs im Scope")
     assert papier_check.main(["--gate"]) == 3
+    stderr = capsys.readouterr().err
+    assert "0-Doc-Alarm" in stderr
+    assert "Traceback" not in stderr
 
 
 # ---------------------------------------------------------------------------
