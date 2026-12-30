@@ -307,12 +307,19 @@ def test_einordnung_papier_antrag_entfaellt_zeile(befehl, capsys):
     befehl.assert_genau_ein_status()
 
 
-@pytest.mark.parametrize("feld", ["summary", "file", "severity", "zuweisung", "zeile"])
+@pytest.mark.parametrize("feld", ["summary", "file", "severity", "zuweisung", "zeile",
+                                 "unlesbar", "rezept", "adapter", "fehlertext"])
 def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, capsys, feld):
-    """U09: dekodierte und fertige Werte scannen; unbekannte Muster bleiben Grenze.
+    """U09: kein Secret im Laufordner, auch nicht im Rohbeleg oder dessen .prev.
 
-    Nachbar U04 prueft nur bereits im Rohblock sichtbare Muster.
-    Plan Teil 1, Geheimnisse: „über jeden Fund erneut“.
+    Gefangener Fehler R6: spaetes Ueberschreiben hinterlaesst die rohe .prev;
+    Parser-/Adapter-Ausfaelle koennen vor der dekodierten Sperre abbrechen.
+    Nachbar U04 prueft Wiederlesen, test_json_escaptes_token_nicht_im_bericht
+    nur den Bericht, nicht alle Dateien oder fruehe Ausfaelle. Unbekannte
+    Secret-Muster bleiben Grenze. Plan Teil 1: „über jeden Fund erneut“.
+    Betroffen: dieser Test und pruefen() in scripts/audit_code_review.py;
+    Abhaengigkeiten: echter Writer, Parser, _mit_ursache(), _ausfall().
+    Weitere Aenderungen leer; keine neuen Zeitgrenzen.
     """
     ex._review_mit(monkeypatch, json.dumps(ex.FUNDE))
     erst, _ = ex._audit(audit_welt, capsys)
@@ -331,22 +338,71 @@ def test_geheimnis_erst_nach_dem_dekodieren_sichtbar(audit_welt, monkeypatch, ca
         fund[feld] = "\n" + muster
     # Der echte Schreibweg muss schon vor der ersten Berichtsablage sperren.
     # JSON-Escapes verstecken die Muster im Rohtext, nicht in den Ausgabewerten.
-    antwort = json.dumps([fund])
-    assert not cr.secret_scan.scan_text(antwort, immer_fenster=True)
-    stream = [json.dumps(dict(
-        type="assistant", parent_tool_use_id="forked-command-code-review", session_id="s",
-        agent_id="a", message={"content": [{"type": "text", "text": antwort}]}))]
-    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
-        "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+    antwort = "\n" + muster if feld == "unlesbar" else json.dumps([fund])
+    if feld != "unlesbar":
+        assert not cr.secret_scan.scan_text(antwort, immer_fenster=True)
+    stream = [json.dumps({
+        "type": "assistant", "parent_tool_use_id": "forked-command-code-review", "session_id": "s",
+        "agent_id": "a", "message": {"content": [{"type": "text", "text": antwort}]}})]
+    if feld == "rezept":
+        stream.insert(0, json.dumps({"type": "system", "subtype": "task_started",
+                                    "description": "/code-review", "prompt": "\n" + muster}))
+    meta = {"returncode": 0, "run_status": "ok", "code_review_stream": stream}
+    if feld == "adapter":
+        meta.update(returncode=1, run_status="error", error="\n" + muster)
+    res = SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": meta}))
+    assert not cr.secret_scan.scan_text(res.stdout, immer_fenster=True)
     daten = cr.kontext(audit_welt, ex.NR, "secret-probe", ["plan.md"])
-    q = ex.ECHT_PRUEFEN(audit_welt, daten, runner=lambda *a: (
-        SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
-        if "add-ausfall" in a[1] else res))
+    roh = audit_welt / "_runtime" / "audit" / ex.NR / daten["lauf"] / "code_review_roh.txt"
+
+    def runner(repo, argv):
+        if "add-ausfall" in argv:
+            # Die Akte muss bereits auf einen sicheren, vorhandenen Beleg zeigen.
+            assert roh.exists()
+            assert "gesperrte Ausgabe" in roh.read_text(encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+        if feld == "fehlertext":
+            raise ValueError("Adapterfehler\n" + muster)
+        return res
+
+    q = ex.ECHT_PRUEFEN(audit_welt, daten, runner=runner)
     assert q["status"] == "ausfall"
     assert "gesperrte Ausgabe" in q["grund"]
-    assert muster not in (audit_welt / q["bericht"]).read_text(encoding="utf-8")
-    roh = audit_welt / q["bericht"].replace("code_review.md", "code_review_roh.txt")
     assert roh.read_text(encoding="utf-8") == q["grund"]
+    assert list(roh.parent.glob("code_review_roh*")) == [roh], "kein .prev-Rohbeleg"
+    for datei in roh.parent.rglob("*"):
+        if datei.is_file():
+            inhalt = datei.read_text(encoding="utf-8")
+            assert muster not in inhalt, datei.name
+            assert res.stdout not in inhalt, datei.name
+            assert not cr.secret_scan.scan_text(inhalt, immer_fenster=True), datei.name
+
+    if feld in {"unlesbar", "rezept", "adapter", "fehlertext"}:
+        # Gegenprobe: ein nicht gesperrter Format-Ausfall behaelt alles,
+        # auch stderr, und der Rohbeleg steht bereits beim Akten-Aufruf.
+        harmlos = SimpleNamespace(returncode=0, stdout=json.dumps({"meta": {
+            "returncode": 0, "run_status": "ok", "code_review_stream": [json.dumps({
+                "type": "assistant", "parent_tool_use_id": "forked-command-code-review",
+                "session_id": "s", "agent_id": "a",
+                "message": {"content": [{"type": "text", "text": "unbekannt"}]}})]}}),
+            stderr="vollstaendige Diagnose")
+        kontrolle = cr.kontext(audit_welt, ex.NR, "ohne-muster", ["plan.md"])
+        roh_kontrolle = roh.parent.parent / kontrolle["lauf"] / roh.name
+
+        def ohne_muster(repo, argv):
+            if "add-ausfall" in argv:
+                assert roh_kontrolle.read_text(encoding="utf-8") == (
+                    harmlos.stdout + "\nSTDERR:\n" + harmlos.stderr)
+                return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+            return harmlos
+
+        normal = ex.ECHT_PRUEFEN(audit_welt, kontrolle, runner=ohne_muster)
+        assert normal["status"] == "ausfall"
+        assert "gesperrte Ausgabe" not in normal["grund"]
+        assert roh_kontrolle.read_text(encoding="utf-8") == (
+            harmlos.stdout + "\nSTDERR:\n" + harmlos.stderr)
+        return
+
     # Wiederaufnahme: denselben Schutz nach Manipulation eines echt geschriebenen Berichts.
     pfad = audit_welt / quelle["bericht"]
     text = pfad.read_text(encoding="utf-8")
