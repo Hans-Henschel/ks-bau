@@ -55,9 +55,10 @@ Berührt ein Antrag eine Datei aus den `-files ~=`-Zeilen der `.mergify.yml` auf
 - Leerer Grund oder der Platzhalter `<Grund>`: Exit 2. Ohne betroffene Datei bewirkt der Schalter nichts (Hinweis).
 - `--nur-pruefen` prüft gegen das örtliche `origin/main` und schreibt nichts; mit Schalter kündigt es nur an.
 - Sind Regel-Datei, Muster oder Dateiliste nicht lesbar, hält `landen` mit Grund an. Ohne `.mergify.yml`, ohne die Bedingung `label = ks-pruefweg` darin oder ohne solche Zeile hat der Schritt keine Wirkung.
-- Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2). Es bleibt dran, wenn der Antrag schon auf demselben Commit steht und dieser Lauf den Grund vermerkt hat.
+- Ein Label aus einem früheren Lauf wird vor dem Push abgenommen; jeder Lauf urteilt neu. Scheitert das Abnehmen, hält `landen` an (Exit 2). Es bleibt dran, wenn der Antrag schon auf demselben Commit steht und dieser Lauf den Grund vermerkt hat. Ein so wartender Antrag behält das Label auch, wenn der Lauf vor seinem eigenen Einreihen scheitert; steht der Zweig auf GitHub inzwischen woanders, geht es ab.
 - Ist der PR-Stand nicht lesbar (Fehler von `gh`, unlesbare Antwort), hält `landen` vor dem Push an (Exit 2) und nennt den Grund. Meldet `gh`, dass es zum Zweig keinen PR gibt, ist das die erste Landung.
-- Das Label wird nur gesetzt, wenn der Antrag unmittelbar davor und danach auf dem geprüften Commit steht. Weicht der Kopf ab oder ist er nicht lesbar, wird nicht eingereiht und ein eben gesetztes Label wieder abgenommen.
+- Das Label wird nur gesetzt, wenn der Antrag unmittelbar davor und danach auf dem geprüften Commit steht. Weicht der Kopf ab oder ist er nicht lesbar, wird nicht eingereiht und ein eben gesetztes Label wieder abgenommen (bei einem schon wartenden Antrag nur, wenn der Zweig auf GitHub woanders steht).
+- An einer Abrufgrenze von GitHub wartet die Freigabe (auch für `ks_burst.py`). Hinkt nur der PR-Kopf nach, während der Zweig auf GitHub schon auf dem geprüften Commit steht, liest `landen` ihn im Takt erneut (mit Lebenszeichen wie beim Warten auf die Warteschlange).
 - Endet die Landung blockiert (auch: aus der Warteschlange genommen oder Einreihen gescheitert), nimmt `landen` das Label ab; scheitert das, steht es auf stderr. Bei unbekanntem Stand bleibt der Antrag mit Label in der Schlange.
 - `ks_burst.py` setzt das Label an seinem Einstellungs-Antrag selbst, mit festem Grund, und nur, wenn der Antrag gegenüber der gemeinsamen Basis mit `main` allein die Zeile `max_parallel_checks` in `.mergify.yml` auf den Zielwert stellt.
 
@@ -76,6 +77,15 @@ Direkt nach den Kommentar-Zeilen steht je Vorfahr mit Ereignissen ein Block „E
 - **Zeit:** `WIEDER_EREIGNIS_ZEIT = 4` s je Seite (Quelle Auftrag #5615), bei `--kurz` 4 s insgesamt (der SessionStart-Hook bricht nach 15 s hart ab). Folge: „Eltern-Ereignisse nicht lesbar (Zeit)“ mit dem Nachleseweg; gelesene Seiten bleiben sichtbar.
 - **Länge:** `WIEDER_EREIGNIS_ZITAT = 100` Zeichen je Zitat (mit „…“). Über `WIEDER_TEXT_MAX` wird erst der Stand gekappt, dann fallen Ereignis-Zeilen vom ältesten her weg, mit Restzahl und Leseweg. `wieder` endet weiter mit Exit 0.
 - Messung 2026-12-30: `wieder --kurz` in Ticket #5615 gesamt 3,1 s.
+
+## Ziel-Karten beim Landen (#5842)
+
+`landen` braucht für jede geänderte Ziel-Karte eine belegte Freigabe-Zeile `Ziel-Karten-Go:` (Bedingungen: §3d). Geprüft wird in der Bau-System-Reihe, auch mit `--papier` und `--nur-pruefen` (nur lesend: Git und die Kommentar-Lesung), und beim echten Landen noch einmal nach dem Rebase. Kein Schalter übergeht den Halt.
+
+- Verglichen wird `merge-base(origin/main, HEAD)` gegen `HEAD`, alle `.md` mit Ziel-Karten-Block.
+- Frei: unveränderte Karte; neuer Plan (Erst-Entwurf); reiner Umzug; geänderte Link-Pfade, wenn der Kartentext sonst gleich ist und jeder Link der Reihe nach dasselbe vorhandene Dokument mit demselben Anker meint (gleicher Pfad im Repo oder im Zweig dorthin verschoben). Netz-Adressen und reine Anker müssen zeichengleich sein.
+- Sonst braucht die Endfassung eine passende, neue und belegte Zeile; eine von mehreren genügt. Eine Karte, die weder unverändert umgezogen noch mit Freigabe geändert ist, gilt als verschwunden.
+- Nicht lesbar (Git oder Kommentar) heißt nicht belegt: Exit 2; beim Kommentar später erneut landen. Je Zeile höchstens eine Kommentar-Lesung, 30 s (`LANDEN_GO_ZEIT`).
 
 ## W3: Herkunft, Zustand und Ersatz (#3190)
 

@@ -3961,6 +3961,8 @@ def test_e9_pruefreihe_liests_alle_seiten_vor_fetch(tmp_path, monkeypatch, nur_p
     # V4-Abweichung: Regel-Papier braucht echte Git-Lesungen; der Git-Fake
     # liefert rc=1 und dieser Test prueft die Seiten-/Einordnungs-Verdrahtung.
     monkeypatch.setattr(ts, "_audit_regel_papier", lambda *a, **k: [])
+    # Ebenso die Ziel-Karten-Freigabe: ohne lesbare Basis haelt sie an; eigene Faelle in test_landen_zielkarte.py.
+    monkeypatch.setattr(ts, "_karten_freigabe", lambda *a: iter(()))
     args = SimpleNamespace(beispiele_hans_go=None, tafel_gilt=False, nr="3392")
     stand = {"fremd": False, "lage_rc": 0}
     mangel = list(itertools.takewhile(lambda z: z is not ts.FORM_ENDE,

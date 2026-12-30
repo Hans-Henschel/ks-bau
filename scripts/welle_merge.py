@@ -1233,28 +1233,59 @@ def pruefweg_dateien(repo: str, commit: str) -> list[str]:
     return sorted(n for n in namen if n and any(m.search(n) for m in muster))
 
 
-def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh) -> str:
-    """Leer = der Antrag steht auf `commit`, sonst der Grund."""
+def zweig_ueberschrieben(repo: str, zweig: str, commit: str) -> bool:
+    """True nur, wenn `origin/<zweig>` lesbar ist und nicht (mehr) auf `commit` steht."""
+    ls = _ls_remote_begrenzt(repo, zweig)
+    return ls.returncode == 0 and (ls.stdout.split() or [""])[0] != (_oid(repo, f"{commit}^{{commit}}") or commit)
+
+
+def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = "") -> str:
+    """Leer = der Antrag steht auf `commit`, sonst der Grund. Hinkt nur der PR-Kopf nach (`origin/<zweig>` steht
+    schon auf `commit`), wird er im Takt erneut gelesen, mit Lebenszeichen wie beim Warten auf die Warteschlange."""
     soll = _oid(repo, f"{commit}^{{commit}}")
     if not soll:
         return f"Commit {commit} nicht lesbar"
-    out = _gh_ueber(_gh if gh is None else gh, ["pr", "view", nummer, "--json", "headRefOid"], repo)
-    if out.returncode != 0:
-        return f"Kopf von PR #{nummer} nicht lesbar: {gekappt(out.stderr.strip(), 200)}"
-    try:
-        kopf = json.loads(out.stdout)["headRefOid"]
-    except (ValueError, KeyError, TypeError):
-        return f"Kopf von PR #{nummer} nicht lesbar: Antwort ohne headRefOid"
-    if kopf != soll:
-        return f"PR #{nummer} steht auf {str(kopf)[:12]}, geprueft ist {soll[:12]}"
-    return ""
+    fehlschlaege, gemeldet = 0, None
+    while True:
+        out = _gh_ueber(_gh if gh is None else gh, ["pr", "view", nummer, "--json", "headRefOid"], repo)
+        if out.returncode != 0:
+            return f"Kopf von PR #{nummer} nicht lesbar: {gekappt(out.stderr.strip(), 200)}"
+        try:
+            kopf = json.loads(out.stdout)["headRefOid"]
+        except (ValueError, KeyError, TypeError):
+            return f"Kopf von PR #{nummer} nicht lesbar: Antwort ohne headRefOid"
+        if kopf == soll:
+            return ""
+        abweichung = f"PR #{nummer} steht auf {str(kopf)[:12]}, geprueft ist {soll[:12]}"
+        if not zweig:
+            return abweichung
+        ls = _ls_remote_begrenzt(repo, zweig)
+        if ls.returncode != 0:
+            fehlschlaege += 1
+            if fehlschlaege >= KS_GATE_FEHLABFRAGEN:
+                return f"{abweichung}; ls-remote origin gescheitert: {gekappt(ls.stderr.strip(), 200)}"
+        elif (ls.stdout.split() or [""])[0] != soll:
+            return abweichung
+        else:
+            fehlschlaege = 0
+        jetzt = time.monotonic()
+        if gemeldet is None or jetzt - gemeldet >= KS_GATE_LEBENSZEICHEN_SECONDS:
+            print(f"[landen] wartet: PR-Kopf {str(kopf)[:12]} hinkt dem geprueften Stand {soll[:12]} nach", flush=True)
+            gemeldet = jetzt
+        time.sleep(KS_GATE_TAKT_SECONDS)
 
 
-def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *, gh=None) -> str:
+def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *, gh=None, zweig: str = "",
+                       behalten: bool = False) -> str:
     """Urteil unmittelbar vor dem Einreihen, gegen das hier geholte origin/main; einzige Stelle, die PRUEFWEG_LABEL
     setzt, und nur, wenn der Antrag vor und nach dem Setzen auf `commit` steht. `grund` ist der bereits vermerkte
     Grund (`landen`: Kommentar am Ticket), None = keiner vermerkt. Repos ohne die Regel bleiben unberuehrt.
-    Leer = nichts zu melden, sonst der Grund, nicht einzureihen."""
+    Leer = nichts zu melden, sonst der Grund, nicht einzureihen.
+    Ohne `gh` warten die Abrufe an einer Abrufgrenze. Mit `zweig` wird ein nachhinkender PR-Kopf abgewartet.
+    `behalten` (der Antrag wartete schon gueltig): das Label geht nach dem Setzen nur ab, wenn der Zweig auf GitHub
+    woanders steht."""
+    if gh is None:
+        gh = _gh_wartend(time.sleep, time.monotonic)
     try:
         if not _pruefweg_muster(repo):
             return ""
@@ -1270,14 +1301,14 @@ def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *
         return (f"Aenderungen an den Pruefungen brauchen das Label {PRUEFWEG_LABEL} und einen vermerkten Grund "
                 f"({', '.join(dateien)}); erneut mit `landen --pruefweg \"{PRUEFWEG_PLATZHALTER}\"`"
                 ).encode("cp1252", "backslashreplace").decode("cp1252")
-    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh)
+    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig)
     if fehler:
         return fehler
     fehler = labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
     if fehler:
         return fehler
-    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh)
-    if fehler:
+    fehler = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig)
+    if fehler and (not behalten or zweig_ueberschrieben(repo, zweig, commit)):
         ab = labels_setzen(repo, nummer, (), (PRUEFWEG_LABEL,), gh=gh)
         if ab:
             fehler += f"; Label {PRUEFWEG_LABEL} nicht abgenommen: {ab}"

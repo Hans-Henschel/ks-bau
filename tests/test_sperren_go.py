@@ -400,6 +400,26 @@ def test_go_faelle(welt, capsys, fall):
             assert 'neue Go-Zeile fehlt' in aus, aus
 
 
+@pytest.mark.parametrize('wort,kommentar,erwartet', [
+    ('Ja', 'Nein, NICHT Ja', False),
+    ('passt soweit', '„passt soweit, aber …“', False),
+    ('passt soweit', 'passt soweit', False),
+    ('passt soweit', '„passt sha:abc123 soweit“', False),
+    ('passt soweit', '„passt soweit“', True),
+    ('passt soweit', '"passt soweit"', True),
+    ('passt soweit', '“passt soweit”', True),
+    ('passt soweit', '«passt\n soweit»', True),
+])
+def test_zitat_gleichlauf_mit_waechter(wort, kommentar, erwartet):
+    """Fehler: Waechter und Abgleich-Skript (einzelne Kopie, kein Import) urteilen verschieden."""
+    ort = REPO / 'scripts/hooks/einordnung_waechter.py'
+    spec_w = importlib.util.spec_from_file_location('waechter_gleichlauf', ort)
+    waechter = importlib.util.module_from_spec(spec_w)
+    spec_w.loader.exec_module(waechter)
+    assert abgleich.wort_im_kommentar(wort, kommentar) is erwartet
+    assert waechter._wort_im_kommentar(wort, kommentar) is erwartet
+
+
 @pytest.mark.parametrize('fall', ['ok', 'schalter', 'pull', 'nummer', 'wort', 'teilwort',
                                   'sha', 'sha_suffix', 'gh_fehler', 'json', 'felder',
                                   'timeout', 'fehlt', 'zwei_zeilen',
@@ -453,11 +473,11 @@ def test_link_pruefung(welt, capsys, monkeypatch, fall):
             raise subprocess.TimeoutExpired(args, 30)
         if fall == 'fehlt':
             raise FileNotFoundError('gh fehlt')
-        body = f'Entscheid: ja bitte. sha:{sha}'
+        body = f'Entscheid: „ja bitte“. sha:{sha}'
         if fall == 'wort':
             body = f'nein sha:{sha}'
         if fall == 'teilwort':
-            body = f'xja bittex sha:{sha}'
+            body = f'„xja bittex“ sha:{sha}'
         if fall == 'sha':
             body = 'ja bitte sha:0123456789ab'
         if fall == 'sha_suffix':

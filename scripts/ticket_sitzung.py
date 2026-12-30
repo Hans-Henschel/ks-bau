@@ -4868,6 +4868,19 @@ def _werkzeug_in_kalter_stern(ordner, grund, nur_pruefen=False):
     return "", abschnitt.replace("<", "&lt;"), hinweis
 
 
+def _karten_freigabe(ordner, zweig):
+    """Jede geaenderte Ziel-Karte braucht beim Landen ihre belegte Freigabe-Zeile; liest nur (Git, Kommentar)."""
+    try:
+        from hooks import einordnung_waechter
+        maengel = einordnung_waechter.karten_maengel(
+            lambda *a: git(*a, cwd=str(ordner), check=False, errors="surrogateescape"), zweig)
+    except (Exception, SystemExit) as exc:  # nicht pruefbar = Mangel, nie Durchlass
+        maengel = ["Ziel-Karten nicht prüfbar: %s: %s" % (type(exc).__name__, exc)]
+    if maengel:
+        yield ("ABBRUCH: Ziel-Karte ohne belegte Freigabe - nicht gelandet.\n%s" % "\n".join(maengel)
+               ).encode("cp1252", "backslashreplace").decode("cp1252")
+
+
 def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
     """Eine Reihe: Formblock bis FORM_ENDE sammeln, dann Rebase und Vergleich.
     Probelauf: dieselben Formpruefungen und Vergleich, ohne Fetch/Rebase/Schreiben.
@@ -4925,6 +4938,7 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
         # `ks-tests` der Warteschlange (`ks-tests-pc.yml:567-640`), nicht in `ks-vortest`; hier startet `landen`
         # davon nichts mehr (Hans 2026-11-24 "landen prueft lokal nichts mehr vorab").
         yield from _papiere_form(ordner, nr, stand, nur_pruefen)
+        yield from _karten_freigabe(ordner, zweig)
         for zeile in _landen_park_hinweis(ordner):
             # Pfade/Fehlertexte koennen Zeichen ausserhalb der Windows-Konsole tragen.
             print(zeile.encode("cp1252", "backslashreplace").decode("cp1252"))
@@ -5009,6 +5023,9 @@ def _pruefreihe(args, ordner, zweig, nr, steuer, stand, nur_pruefen=False):
                 return
             if _konfig(ordner, zweig, "ks-konflikt"):
                 yield from formblock()
+            elif not fremd:
+                # Der gemischte Stand kann eine neue Karten-Fassung sein: erneut pruefen.
+                yield from _karten_freigabe(ordner, zweig)
         konflikt = bool(_konfig(ordner, zweig, "ks-konflikt"))
     stand["konflikt"] = konflikt
     stand["zaehler"] = zaehler
@@ -5245,7 +5262,8 @@ def _pruefweg_label_abnehmen(wm, repo, nummer):
               file=sys.stderr, flush=True)
 
 
-def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_grund=None, antrag=None, **kw):
+def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_grund=None, antrag=None,
+                           behalten=False, **kw):
     """GL-5: Vortest-Vorpruefung und Ausreihen im Landen-Weg; `welle_merge.pr_landen` bleibt
     unveraendert (W-ABBAU-3, Beispiel 2). Die Vorpruefung braucht den PR (er entsteht erst in
     `pr_landen`), darum haengt sie als Vorstufe am Einreihen: `wm._pr_einreihen` wird nur fuer
@@ -5260,18 +5278,25 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     Stand als eigene `PrLandung` mit `stand_unbekannt=True` zurueckgegeben, ohne
     Ausreihen und ohne falsche „eingereiht“-Meldung (nur eine Hinweiszeile auf stderr).
     Endet der Lauf mit vermerktem `pruefweg_grund` blockiert, geht das Pruefweg-Label wieder ab (`antrag`: Nummer
-    eines schon vorhandenen PR); bei unbekanntem Stand bleibt es."""
+    eines schon vorhandenen PR); bei unbekanntem Stand bleibt es. `behalten`: der Antrag wartete schon vor diesem Lauf
+    gueltig; scheitert der Lauf vor seinem eigenen Einreihen und steht der Zweig auf GitHub nicht woanders, bleibt das
+    Label."""
     vorpruefung = {}
     unbekannt = {}
     einreihen = wm._pr_einreihen
     beobachtung = wm._warteschlange_abwarten
+
+    def abnehmen_vor_einreihen(nummer):
+        if not behalten or wm.zweig_ueberschrieben(repo, zweig, commit):
+            _pruefweg_label_abnehmen(wm, repo, nummer)
 
     def einreihen_nach_vortest(repo_, nummer, kopf, gh=None):
         grund = wm._vortest_vorpruefung(repo_, nummer, kopf)
         # Nach bestandener Vorpruefung, unmittelbar vor dem Einreihen neu urteilen, auch ohne Schalter: `main` kann
         # sich waehrend des Wartens geaendert haben. Scheitert es, wird nicht eingereiht.
         if not grund:
-            grund = wm.pruefweg_freigeben(repo_, nummer, kopf, pruefweg_grund, gh=gh)
+            grund = wm.pruefweg_freigeben(repo_, nummer, kopf, pruefweg_grund, gh=gh, zweig=zweig,
+                                          behalten=behalten)
         if grund:
             vorpruefung["grund"], vorpruefung["nummer"] = grund, nummer
             return grund
@@ -5294,7 +5319,7 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     schalter = wm._haupt_kern_schalter(hauptordner)
     if schalter:
         if pruefweg_grund is not None and antrag:
-            _pruefweg_label_abnehmen(wm, repo, antrag)
+            abnehmen_vor_einreihen(antrag)
         return wm.PrLandung("BLOCKED", schalter)
     wm._pr_einreihen = einreihen_nach_vortest
     wm._warteschlange_abwarten = beobachtung_merken
@@ -5305,7 +5330,7 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
         wm._warteschlange_abwarten = beobachtung
     if vorpruefung:
         if pruefweg_grund is not None:
-            _pruefweg_label_abnehmen(wm, repo, vorpruefung["nummer"])
+            abnehmen_vor_einreihen(vorpruefung["nummer"])
         return wm.PrLandung("BLOCKED", "%s — PR #%s bleibt offen, main unberuehrt"
                             % (vorpruefung["grund"], vorpruefung["nummer"]), vorpruefung["nummer"],
                             kopf=commit)
@@ -5323,7 +5348,10 @@ def _pr_landen_mit_vortest(wm, repo, hauptordner, zweig, commit, *, pruefweg_gru
     if res.status == "BLOCKED" and res.merge_gestartet:
         wm._vortest_ausreihen(repo, res.pr)
     if res.status == "BLOCKED" and pruefweg_grund is not None and (res.pr or antrag):
-        _pruefweg_label_abnehmen(wm, repo, res.pr or antrag)
+        if res.merge_gestartet:
+            _pruefweg_label_abnehmen(wm, repo, res.pr or antrag)
+        else:
+            abnehmen_vor_einreihen(res.pr or antrag)
     return res
 
 
@@ -5703,7 +5731,8 @@ def _cmd_landen(args, lauf):
              or (n.startswith("rebase:") and n not in labels)]
     # Das alte Pruefweg-Label muss weg sein, bevor gepusht wird: jeder Lauf urteilt neu. Ausnahme: der Antrag steht
     # schon auf `commit` und dieser Lauf hat den Grund vermerkt - dann bleibt es, ein wartender Antrag bleibt drin.
-    if wm.PRUEFWEG_LABEL in stale and vermerkt is not None and pr.get("kopf") == commit:
+    behalten = wm.PRUEFWEG_LABEL in stale and vermerkt is not None and pr.get("kopf") == commit
+    if behalten:
         stale.remove(wm.PRUEFWEG_LABEL)
     if wm.PRUEFWEG_LABEL in stale:
         stale.remove(wm.PRUEFWEG_LABEL)
@@ -5725,7 +5754,7 @@ def _cmd_landen(args, lauf):
         dateien = [p for p in diff.stdout.split("\0") if p]
         praxis_art = "papier" if dateien and all(p.endswith(".md") for p in dateien) else "code"
     res = _pr_landen_mit_vortest(wm, str(ordner), _hauptordner(ordner), zweig, commit, pruefweg_grund=vermerkt,
-                                 antrag=pr["number"] if pr else None, titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
+                                 antrag=pr["number"] if pr else None, behalten=behalten, titel="Ticket #%s: %s" % (nr, kurz), text=text, labels=labels)
     print("[landen] %s: %s" % (res.status, res.message))
     if "seiten" in lauf and res.status == "INDETERMINATE":
         lauf["seiten"][ziel.rolle] = "UNBESTIMMT"

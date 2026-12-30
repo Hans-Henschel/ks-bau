@@ -589,6 +589,7 @@ def test_label_nur_am_geprueften_kopf(tmp_path, monkeypatch, capsys):
     # Im Lande-Lauf: nicht einreihen.
     welt.spur.clear()
     welt.koepfe = [fremd]
+    monkeypatch.setattr(wm, "_ls_remote_begrenzt", _fern(fremd))
     assert welt.landen(pruefweg=GRUND) == 2
     assert welt.arten() == ["kommentar", "push", "vortest", "label_weg"]
     assert fremd[:12] in capsys.readouterr().out
@@ -623,12 +624,81 @@ def test_label_faellt_nach_gescheiterter_landung(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert wm.PRUEFWEG_LABEL in err and "abgelehnt" in err
 
-    # Behaltenes Label und Abbruch, bevor der Lauf die Antrags-Nummer kennt.
+    # Label vom frueheren Lauf am selben Kopf, Abbruch vor dem Einreihen: es bleibt.
     welt.spur.clear()
     welt.label_weg_grund = ""
     kopf = _git(welt.repo, "rev-parse", "HEAD")
     monkeypatch.setattr(ts, "_pr_lesen", lambda *a: {"number": "7", "labels": [wm.PRUEFWEG_LABEL], "kopf": kopf})
     monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: wm.PrLandung("BLOCKED", "Zweig-Push gescheitert"))
     assert welt.landen(pruefweg=GRUND) == 2
-    # Danach folgen nur noch die Halt-Marken.
-    assert welt.arten()[:2] == ["kommentar", "label_weg"] and welt.spur[1] == ab
+    assert "label_weg" not in welt.arten()
+
+
+def _fern(sha):
+    return lambda *a: SimpleNamespace(returncode=0, stdout=sha + "\trefs/heads/x\n", stderr="")
+
+
+def test_freigabe_wartet_bei_abrufgrenze(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    takte, grenze = [], [2]
+    monkeypatch.setattr(wm.time, "sleep", takte.append)
+
+    def gh(args, cwd):
+        if grenze[0]:
+            grenze[0] -= 1
+            return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403: API rate limit exceeded")
+        return _kopf_antwort(kopf)
+
+    monkeypatch.setattr(wm, "_gh", gh)
+    # Ohne eigenen gh-Aufrufer, wie `ks_burst.py` und das erste Einreihen.
+    assert wm.pruefweg_freigeben(str(welt.repo), "7", kopf, GRUND) == ""
+    assert takte == [wm.KS_LIMIT_TAKT_SECONDS] * 2 and welt.spur == [("label", (wm.PRUEFWEG_LABEL,))]
+    assert "Abruflimit" in capsys.readouterr().out
+
+
+def test_freigabe_wartet_auf_nachhinkenden_kopf(tmp_path, monkeypatch, capsys):
+    welt = Welt(tmp_path, monkeypatch)
+    takte = []
+    monkeypatch.setattr(wm.time, "sleep", takte.append)
+    alt = "f" * 40
+    welt.koepfe = [alt, alt]
+    assert welt.landen(pruefweg=GRUND) == 0
+    assert welt.arten() == ["kommentar", "push", "vortest", "label", "einreihen"]
+    assert takte == [wm.KS_GATE_TAKT_SECONDS] * 2
+    assert "hinkt" in capsys.readouterr().out
+
+    # Ist der Zweig auf GitHub nicht lesbar, endet das Warten mit Grund.
+    welt.spur.clear()
+    takte.clear()
+    welt.koepfe = [alt] * wm.KS_GATE_FEHLABFRAGEN
+    monkeypatch.setattr(wm, "_ls_remote_begrenzt",
+                        lambda *a: SimpleNamespace(returncode=128, stdout="", stderr="kein Netz"))
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert "einreihen" not in welt.arten() and len(takte) == wm.KS_GATE_FEHLABFRAGEN - 1
+    assert "kein Netz" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stelle", ["kern_schalter", "lande_schritt", "vorpruefung", "lesefehler_nach_setzen"])
+def test_wartender_antrag_behaelt_label_bei_oertlichem_fehler(tmp_path, monkeypatch, stelle):
+    welt = Welt(tmp_path, monkeypatch)
+    kopf = _git(welt.repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(ts, "_pr_lesen", lambda *a: {"number": "7", "labels": [wm.PRUEFWEG_LABEL], "kopf": kopf})
+    if stelle == "kern_schalter":
+        monkeypatch.setattr(wm, "_haupt_kern_schalter", lambda *a: "Kern-Schalter gesetzt")
+    elif stelle == "lande_schritt":
+        monkeypatch.setattr(wm, "pr_landen", lambda *a, **k: wm.PrLandung("BLOCKED", "Fetch gescheitert"))
+    elif stelle == "vorpruefung":
+        welt.vortest_grund = "Vortest nicht lesbar"
+    else:
+        welt.koepfe = [kopf, None]
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert "label_weg" not in welt.arten()
+
+    # Steht der Zweig auf GitHub inzwischen woanders, geht das Label ab.
+    welt.spur.clear()
+    if stelle == "lesefehler_nach_setzen":
+        welt.koepfe = [kopf, None]
+    monkeypatch.setattr(wm, "_ls_remote_begrenzt", _fern("f" * 40))
+    assert welt.landen(pruefweg=GRUND) == 2
+    assert "label_weg" in welt.arten()
