@@ -50,11 +50,12 @@ Testlisten-Vergleich (GL-5 E14, Hans 2026-11-25 "ja"): Vorfilter `ci_testliste_v
   Trailern aus Basis..Kopf. Der Kopf-Stand ist der Arbeitsbaum (im Job: Index = Kopf nach `git reset --soft`).
   Wert | Quelle | Folge: (a) rot 63-155 s, (b) gruen 65,7 s, (c) uebersprungen 0,39 s | Klon-Messung 2026-11-25 | ueber 60 s
     nur bei Verdacht (wenige PRs), laut ausgewiesen; merge-base-, Vorfilter-, Baum- und Collect-Ausfaelle
-    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen bleiben hart: pytest Exit 5 auf einer
-    Seite endet mit ::error:: und Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
+    sowie Vergleichs-Code 3 warnen mit Exit 0. Leere Listen melden mit ::warning:::
+    pytest Exit 5 auf einer Seite bleibt Exit 1, auch neben einem Sammel-Fehler der anderen Seite;
     ohne Node-IDs trotz erfolgreichem Sammeln endet der Vergleich mit Exit 2.
-    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1;
-    fehlende Umgebung, nicht bildbare Auswahl, Import- und sonstige Laufzeitfehler bleiben hart.
+    Test ohne Abmeldung oder ungueltige Zeile bleibt Exit 1 mit ::warning::.
+    Alle anderen Rueckgabecodes bleiben unveraendert; in ks-bau melden testliste und testlisten
+    im weichen pre-commit-Schritt, ohne anzuhalten. `testgate_klassen.py auswahl` bleibt hart.
 
 Kern-Test (Hans 2026-11-25, Chat #2683: "Wenn die agents.md geaendert wird, dann muss das in den Vortest rein."):
   Wert | Quelle | Folge
@@ -81,10 +82,13 @@ Secret und Schrumpf halten an, Fenster meldet den Ausfall als Warnung. Fenster-F
 Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen. Nur Code 3 von fenster, testlisten, schwer und
  testliste wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code bleibt unveraendert.
 Jede Ausfall-Warnung steht als Actions-Annotation und, wenn gesetzt, in GITHUB_STEP_SUMMARY.
+Funde von testliste/testlisten: eine Annotation mit Anzahl, alle Befund-Zeilen im Summary;
+bei testliste zusaetzlich die Abmelde-Zeilen. Die vollstaendigen Details bleiben auch im Log.
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,9 +107,10 @@ except Exception as exc:
     # Auch ein Laufzeitfehler beim Laden gehoert an dieselbe Prozessgrenze in main().
     _IMPORT_FEHLER = exc
 
-# Nur Kleber-Ausfaelle dieser Pruefer melden; ihre Kindprozess-Funde bleiben hart.
+# Kleber-Ausfaelle dieser Pruefer melden; Kindprozess-Codes bleiben unveraendert.
+# In ks-bau melden testlisten/schwer im weichen pre-commit-Schritt auch Funde.
 HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
-# testliste: nur TestlistenAusfall wird weich; Auswahl-/Import-/Laufzeitfehler und Funde bleiben hart.
+# testliste: nur TestlistenAusfall wird hier Exit 0; andere Codes meldet der weiche CI-Schritt.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
 DOCWACHT_ABSCHNITT = (
     "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
@@ -122,15 +127,29 @@ class TestlistenAusfall(HookFehler):
     """Benannter Ausfall: nur testliste darf damit warnend weiterlaufen."""
 
 
-def ausfall_warnung(text, *, annotation=True):
+def detail_ausgabe(text, *, file=None, end="\n"):
+    """UTF-8-Details auch an Nicht-UTF-8-Konsolen unveraendert ausgeben."""
+    stream = sys.stdout if file is None else file
+    if hasattr(stream, "buffer"):
+        stream.flush()
+        stream.buffer.write((text + end).encode("utf-8"))
+        stream.buffer.flush()
+    else:
+        # Text-Senken ohne Byte-Strom (z.B. StringIO) behalten Unicode direkt.
+        print(text, file=stream, end=end, flush=True)
+
+
+def ausfall_warnung(text, *, annotation=True, details=()):
     """ASCII-Annotation zurueckgeben und melden; pytest kann sie selbst ausgeben.
 
     Mit annotation=False nur die Job-Zusammenfassung schreiben, damit die
     Warnliste von pytest die Annotation genau einmal ins Job-Log traegt.
+    details ergaenzt vollstaendige UTF-8-Befund-Zeilen im Summary-Codeblock
+    ohne weitere Annotationen; der Zaun ist laenger als jede Backtick-Folge.
     Melde-Dateifehler aendern keinen Exit.
     """
-    text = text.encode("ascii", "backslashreplace").decode("ascii")
-    meldung = "::warning::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    annotation_text = text.encode("ascii", "backslashreplace").decode("ascii")
+    meldung = "::warning::" + annotation_text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     if annotation:
         print(meldung)
     ziel = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -138,6 +157,10 @@ def ausfall_warnung(text, *, annotation=True):
         try:
             with open(ziel, "a", encoding="utf-8") as f:
                 f.write("- " + text + "\n")
+                if details:
+                    inhalt = "\n".join(details)
+                    zaun = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", inhalt)), default=0))
+                    f.write("\n" + zaun + "\n" + inhalt + "\n" + zaun + "\n")
         except OSError:
             print("GITHUB_STEP_SUMMARY: Job-Zusammenfassung nicht beschreibbar", file=sys.stderr)
     return meldung
@@ -155,10 +178,18 @@ def _lauf(befehl, repo=REPO):
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
     if p.stdout:
-        sys.stdout.write(p.stdout)
+        detail_ausgabe(p.stdout, end="")
     if p.stderr:
-        sys.stdout.write(p.stderr)
+        detail_ausgabe(p.stderr, end="")
     sys.stdout.flush()
+    # W13-C1b E5: vorhandene check-Ausgabe lesen, kein zweiter Prozess/Pruefer.
+    if befehl[-2:] == ["scripts/testgate_klassen.py", "check"] and p.returncode == 2:
+        zeilen = (p.stdout + p.stderr).splitlines()
+        summe = next((z.removeprefix("Summe Befunde: ") for z in zeilen
+                      if re.fullmatch(r"Summe Befunde: [0-9]+", z)), None)
+        # Fataler Eingabe-Befund hat keine Summe; Code 2 bezeichnet dann einen Befund.
+        ausfall_warnung("testlisten: %s Befund(e); Details in der Job-Zusammenfassung"
+                        % (summe if summe is not None else "1"), details=zeilen)
     return p.returncode
 
 
@@ -268,7 +299,7 @@ def bestand(repo=REPO):
 
 
 def testliste_vergleich(basis, kopf, repo=REPO):
-    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung (Exit 5) bleibt hart.
+    """E14: Vergleich `basis..kopf` nur bei Verdacht; leere Sammlung warnt bei gleichem Code.
 
     Andere Sammel-Fehler sind Ausfaelle. Git-Startfehler beim Aufraeumen warnen,
     ohne das vorherige Vergleichs-Ergebnis oder dessen Ausnahme zu verdecken.
@@ -311,7 +342,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
             auswahl_datei = tmp / ("testauswahl_%s.txt" % seite)
             liste = tmp / ("testliste_%s.txt" % seite)
             fehler_datei = tmp / ("testliste_%s.err" % seite)
-            # Beide Collect-Laeufe gleichzeitig (W-TESTBAU-LAUF-1); Auswahlfehler oben bleiben hart.
+            # Beide Collect-Laeufe gleichzeitig (W-TESTBAU-LAUF-1); Auswahlfehler oben bleiben HookFehler.
             try:
                 auswahl_datei.write_text("\n".join(auswahl) + "\n", encoding="utf-8")
                 handles.append(open(liste, "wb"))
@@ -342,7 +373,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
                 raise TestlistenAusfall("Collect %s gescheitert: %s" % (seite, exc)) from exc
         if leer:
             text = "Testliste leer: Collect %s hat keine Tests gefunden (pytest Exit 5)" % ", ".join(leer)
-            print("::error::" + text)
+            ausfall_warnung("testliste: 1 Eingabe-Fehler; " + text)
             raise HookFehler(text)
         if gescheitert:
             raise TestlistenAusfall("Collect %s gescheitert" % ", ".join(gescheitert))

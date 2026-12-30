@@ -3,6 +3,9 @@
 
 Die Git- und Pruefer-Aufrufe der Kleber sind ersetzt; der Bestands-Pfadfehler-Test faehrt einen echten
 pytest-Kindprozess. Geprueft wird, WAS aufgerufen wird und dass nichts still gruen wird."""
+import io
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -147,7 +150,7 @@ def test_ausfall_warnt_nur_bei_hinweis_pruefungen(monkeypatch, capsys):
     assert "::warning::" in capsys.readouterr().out
     assert vortest_hook.main(["secret"]) == 1
     assert vortest_hook.main(["unbekannt"]) == 1
-    # W13-C1b E1: auch Testlisten-Code 3 wird uebersetzt, alle anderen Codes bleiben hart.
+    # W13-C1b E1/E3/E5: Code 3 wird uebersetzt, alle anderen Codes bleiben unveraendert.
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("basis", "kopf", "basis"))
     monkeypatch.setattr(vortest_hook, "index_pruefen", lambda *a: None)
     for rc in (0, 1, 2, 3, 7):
@@ -590,7 +593,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "tests/test_probe.py").write_text("def test_bleibt(): pass\n", encoding="utf-8")
-    # W13-C1b Runde 3: erfolgreiche Sammlung ohne Node-IDs bleibt hart.
+    # W13-C1b E3/E5, Hans 2026-12-29: Fund warnt, Rueckgabecode bleibt vom Ausfall getrennt.
     # W13-C1b Runde 5: Exit 5 ist leer, kein Ausfall; Aufraeumen verdeckt kein Ergebnis.
     faelle = (("baum", 0), ("collect", 0), ("auswahl", 1), ("fund", 1), ("kopf_leer", 2))
     if zusatz is not None:
@@ -645,13 +648,18 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
             assert vortest_hook.main(["testliste"]) == erwartet, fall
             aus = capsys.readouterr()
             aufraeumfehler = fall.endswith(("_remove", "_prune"))
-            assert ("::warning::" in aus.out) is (erwartet == 0 or aufraeumfehler), fall
+            # W13-C1b E3/E5, Hans 2026-12-29: nur Auswahlfehler ohne Aufraeum-Ausfall bleibt ohne Warnung.
+            assert ("::warning::" in aus.out) is (fall != "auswahl" or aufraeumfehler), fall
+            assert "::error::" not in aus.out, fall
             if aufraeumfehler:
                 assert "Aufraeumen git nicht startbar" in aus.out
                 assert "Aufraeumen git nicht startbar" in summary.read_text(encoding="utf-8")
             if "exit5" in fall:
-                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "::warning::" in aus.out and "Testliste leer" in aus.out
                 assert "pytest Exit 5" in aus.out
+                # W13-C1b E3/E5, Hans 2026-12-29: Eingabe-Fund auch voll im Summary.
+                assert "Testliste leer" in summary.read_text(encoding="utf-8")
+                assert "pytest Exit 5" in summary.read_text(encoding="utf-8")
             if fall.startswith("vergleich_"):
                 # W13-C1b Runde 6: Verlust trotz Ausfall im Log, Zahl auch in Annotation/Summary.
                 warnung = next(z for z in aus.out.splitlines() if z.startswith("::warning::"))
@@ -666,8 +674,10 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
                 assert ("Arbeitsbaum" if fall == "baum" else "Collect") in summary.read_text(encoding="utf-8")
             elif fall.startswith("fund"):
                 assert "verschwunden ohne Abmeldung" in aus.out
+                assert "tests.test_probe::test_weg" in summary.read_text(encoding="utf-8")
             elif fall == "kopf_leer":
-                assert "::error::" in aus.out and "Testliste leer" in aus.out
+                assert "::warning::" in aus.out and "Testliste leer" in aus.out
+                assert "Testliste leer" in summary.read_text(encoding="utf-8")
     monkeypatch.setattr(vortest_hook, "_git", lambda *a: (1, "", "git kaputt"))
     assert vortest_hook.main(["testliste"]) == 0
     assert "::warning::" in capsys.readouterr().out
@@ -690,6 +700,7 @@ def test_testliste_ausfall_warnt_und_fund_haelt(tmp_path, monkeypatch, capsys, z
 
 
 def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys):
+    echte_py = vortest_hook._py
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setattr(vortest_hook, "bereich", lambda: ("B", "K", "B"))
@@ -704,6 +715,38 @@ def test_ausfall_code_der_testlisten_pruefer_warnt(tmp_path, monkeypatch, capsys
             if rc == 3:
                 assert name in summary.read_text(encoding="utf-8")
         assert vortest_hook.main(["secret"]) == rc
+    # W13-C1b E3/E5, Hans 2026-12-29: echten Kleber mit check-Ausgabe fahren.
+    from types import SimpleNamespace
+    befund = "    ? tests/test_gr\u00fcn__name__*.py -> <Grund> ```` Zeile nachziehen"
+    def check_lauf(befehl, **kwargs):
+        assert befehl[-2:] == ["scripts/testgate_klassen.py", "check"]
+        return SimpleNamespace(returncode=2, stdout=befund + "\nSumme Befunde: 1\n", stderr="")
+    # Die vorigen Code-Tests ersetzen _py; hier echten _py/_lauf nutzen.
+    monkeypatch.setattr(vortest_hook, "_py", echte_py)
+    monkeypatch.setattr(vortest_hook.subprocess, "run", check_lauf)
+    assert vortest_hook.main(["testlisten"]) == 2
+    aus = capsys.readouterr().out
+    assert aus.count("::warning::") == 1 and "::warning::testlisten: 1 Befund(e)" in aus
+    assert befund in aus and befund in summary.read_text(encoding="utf-8")
+    # W13-C1b E3/E5, Hans 2026-12-29: Details woertlich und sicher eingezaeunt.
+    text = summary.read_text(encoding="utf-8")
+    zaeune = re.findall(r"^`{3,}$", text, re.MULTILINE)
+    assert len(zaeune) == 2 and zaeune[0] == zaeune[1] and len(zaeune[0]) > 4
+    assert text.index(zaeune[0]) < text.index(befund) < text.rindex(zaeune[0])
+    puffer = io.BytesIO()
+    konsole = io.TextIOWrapper(puffer, encoding="ascii")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "stdout", konsole)
+        assert vortest_hook.main(["testlisten"]) == 2
+        konsole.flush()
+        assert befund in puffer.getvalue().decode("utf-8")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY")
+    assert vortest_hook.main(["testlisten"]) == 2
+    capsys.readouterr()
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
+    assert vortest_hook.main(["testlisten"]) == 2
+    assert "nicht beschreibbar" in capsys.readouterr().err
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     # Derselbe Warnweg fuer Kleber-Fehler: ASCII und Actions-Escaping, kein Zeilen-Injizieren.
     def kaputt(name):
         raise OSError("100%\n\r\u2192")
