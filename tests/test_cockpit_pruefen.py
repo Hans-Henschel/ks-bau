@@ -2360,7 +2360,11 @@ def test_p_routinen_bestand_liest_orca_und_ausseninventar_unabhaengig(pruefer, m
     inventar.parent.mkdir(parents=True)
     inventar.write_text(json.dumps(None if modus == 'inventar_defekt' else
         [dict(id='windows:x'), dict(id='github:y')]), encoding='utf-8')
-    monkeypatch.setattr(pruefer, 'ROOT', tmp_path)
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(tmp_path))
+    neben = tmp_path / 'neben'
+    (neben / 'docs/worker').mkdir(parents=True)
+    (neben / 'docs/worker/routinen_ausserhalb.json').write_text('[{"id":"falsch"}]', encoding='utf-8')
+    monkeypatch.setattr(pruefer, 'ROOT', neben)
     aufrufe = []
     def orca(args):
         aufrufe.append(args)
@@ -2378,6 +2382,30 @@ def test_p_routinen_bestand_liest_orca_und_ausseninventar_unabhaengig(pruefer, m
         with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
             p.routinen_bestand()
     assert aufrufe == [['automations', 'list', '--json']]
+
+
+# Naechster: test_p_routinen_bestand_liest_orca_und_ausseninventar_unabhaengig,
+# dort Bestandsinventar, hier Zeitplan-Namen. Plan U1 Beispiel 3:
+# „benutzt jedes der vier die Fassung aus der Werkstatt“.
+def test_routine_namen_liest_am_auftragsort(pruefer, tmp_path, monkeypatch):
+    for name in ('werkstatt', 'neben'):
+        p = tmp_path / name / 'docs/worker/zeitplan.json'
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({'routinen': [{'routine': name}]}), encoding='utf-8')
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(tmp_path / 'werkstatt'))
+    monkeypatch.setattr(pruefer, 'ROOT', tmp_path / 'neben')
+    assert pruefer.routine_namen() == {'werkstatt'}
+
+
+# Naechster: test_routine_namen_liest_am_auftragsort hat eine lesbare Werkstatt.
+# Plan U1 Leser | „WorkerFehler wird im Bestand zu „Vollstaendigkeit nicht messbar““.
+def test_routine_namen_meldet_fehlende_werkstatt_als_nicht_messbar(pruefer, tmp_path, monkeypatch):
+    monkeypatch.setenv('KS_AUFTRAG_ORT', str(tmp_path / 'fehlt'))
+    with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
+        pruefer.routine_namen()
+    # Auch ein echter Aufrufer darf keinen WorkerFehler nach aussen lassen.
+    with pytest.raises(ValueError, match='Vollstaendigkeit nicht messbar'):
+        pruefer.ampel_text('HANDLUNGSBEDARF\n')
 
 
 def test_wertung_offene_harte_routinenfaelle_nie_bestanden(pruefer):

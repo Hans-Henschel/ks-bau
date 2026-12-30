@@ -953,6 +953,10 @@ Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scrip
 
 Text: [docs/tech/scripts/11zd_worker_spielwissen.md](scripts/11zd_worker_spielwissen.md) — lesender Quellenvergleich mit `nvchecker` · `--json` · `--nur-pruefen` · `--stand` · Monats-Sammelfall nach 180 Tagen
 
+## Worker-Werte — `scripts/worker_werte.py`
+
+Text (Zweck, Aufrufe, Exit-Codes, Dateiformen, Risiken und Grenzen): [docs/tech/scripts/11ze_worker_werte.md](scripts/11ze_worker_werte.md) — `ausgeben <rel> [--wurzel <Ordner>] [--ziel <Datei>]`, `gleichlauf --werkstatt <Repo> [--muster <Repo>] [--werte <Datei>] [--stand origin/main]`; fehlende Werte führen zum Abbruch, keine Zugangsdaten.
+
 ## 1. Standard-Checks (Befehle, keine Skripte)
 
 Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`

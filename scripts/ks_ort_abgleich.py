@@ -44,6 +44,7 @@ except ImportError:  # Aufruf als `python scripts/ks_ort_abgleich.py`
     from scripts import orte
     from scripts import ks_ort_git as og
     from scripts import ks_aussen_bindungen as ab
+from scripts import worker_werte  # noqa: E402
 from scripts import laufwerke  # noqa: E402  (eine Quelle der ueberwachten Laufwerke, #4205)
 from scripts.start_hilfe import verborgen_kwargs  # noqa: E402
 
@@ -97,24 +98,39 @@ def aufgaben_dateien(repo: str, ort: str) -> dict:
     """{relpfad: text}: Vorlagen mit eingesetztem Ort. `KS_CURRENT_USER_PLACEHOLDER` und die
     Programm-Platzhalter bleiben (Konto und Interpreter setzt Hans beim Anlegen, Anleitung
     docs/tech/scripts/16_herzschlag.md)."""
+    try:
+        worker_werte.werkstatt_pruefen(repo)
+    except worker_werte.WorkerFehler as exc:
+        raise AbgleichFehler(str(exc)) from exc
+    vorlagen = sorted(glob.glob(os.path.join(repo, *VORLAGEN_REL, "*.task.xml")))
+    if not vorlagen:
+        raise AbgleichFehler('Keine Aufgaben-Vorlagen *.task.xml in %s/docs/worker' % repo)
     erg = {}
-    for p in sorted(glob.glob(os.path.join(repo, *VORLAGEN_REL, "*.task.xml"))):
-        t = _text(p)
+    for p in vorlagen:
+        t = _vorlage(p)
         if PLATZHALTER_ORT not in t:
             raise AbgleichFehler("Vorlage ohne Platzhalter %s: %s" % (PLATZHALTER_ORT, p))
         # XML-Ziel: der Ort wird als XML-Text maskiert (`&`, `<`, `>`), sonst ist die Datei nicht registrierbar
         erg["aufgaben/" + os.path.basename(p)] = t.replace(PLATZHALTER_ORT, xml_escape(ort_win(ort)))
     zp = os.path.join(repo, *VORLAGEN_REL, "zeitplan.json")
-    if os.path.isfile(zp):
-        t = _text(zp)
-        if PLATZHALTER_HAUPT not in t:
-            raise AbgleichFehler("zeitplan.json ohne Platzhalter %s" % PLATZHALTER_HAUPT)
-        o = ort_slash(ort).rstrip("/")
-        # Abgeleiteter Hauptordner wie in wurzeln: auch nach dem Umbenennen der Grundkopie.
-        haupt = wurzeln.grundkopie_ort(o + "/" + wurzeln.HAUPTORDNER_NAME,
-                                       "%s/%s/%s" % (o, wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE))
-        erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, haupt)
+    if not os.path.isfile(zp):
+        raise AbgleichFehler('Vorlage fehlt: %s' % zp)
+    t = _vorlage(zp)
+    if PLATZHALTER_HAUPT not in t:
+        raise AbgleichFehler("zeitplan.json ohne Platzhalter %s" % PLATZHALTER_HAUPT)
+    o = ort_slash(ort).rstrip("/")
+    # Abgeleiteter Hauptordner wie in wurzeln: auch nach dem Umbenennen der Grundkopie.
+    haupt = wurzeln.grundkopie_ort(o + "/" + wurzeln.HAUPTORDNER_NAME,
+                                   "%s/%s/%s" % (o, wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE))
+    erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, haupt)
     return erg
+
+
+def _vorlage(pfad):
+    try:
+        return worker_werte.einsetzen(_text(pfad), pfad)
+    except worker_werte.WorkerFehler as exc:
+        raise AbgleichFehler(str(exc)) from exc
 
 
 def aufgaben_name(dateiname: str) -> str:
@@ -648,7 +664,7 @@ class Plan:
 
 
 def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_datei=None,
-          registriert: dict | None = None, install_url: str | None = None) -> Plan:
+          registriert: dict | None = None, install_url: str | None = None, vorlagen_repo=None) -> Plan:
     """Rechnet alles aus dem EINEN Ort aus; schreibt nichts."""
     so = wurzeln.systemorte(system_ort=ort, env={})
     haupt = haupt or so.hauptordner
@@ -658,7 +674,7 @@ def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_dat
                    "fremd_ordner": so.fremd_ordner, "installierte_kopie": so.installierte_kopie,
                    # Quelle: `laufwerke.laufwerke_fuer` (C: + Laufwerk des Orts + Zusatz, #4205)
                    "laufwerke": list(laufwerke.laufwerke_fuer(so.system_ort))}
-    p.dateien.update(aufgaben_dateien(repo, ort))
+    p.dateien.update(aufgaben_dateien(repo if vorlagen_repo is None else vorlagen_repo, ort))
     p.dateien.update(ueberwachung_dateien(ort, repo, p.ableitung["laufwerke"]))
     p.dateien["benutzer/benutzer_hooks.ps1"] = benutzer_hooks_text(ort, haupt)
     p.dateien["benutzer/benutzer_path.ps1"] = benutzer_path_text(ort, haupt)
@@ -907,7 +923,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ort", default=None, help="Soll-Ort; Vorgabe: KS_SYSTEM_ORT (wurzeln), sonst Lage des Hauptordners")
     ap.add_argument("--alt-ort", action="append", default=None, help="alter Ort fuer die Pruefung von ks-projekt.json (mehrfach)")
     ap.add_argument("--ziel", default=None, help="Ordner fuer erzeugte Dateien; Vorgabe: <Ort>/_sicherung/ks_ort_abgleich laut Orts-Liste (Zweck erzeugt)")
-    ap.add_argument("--repo", default=None, help="Repo mit den Vorlagen; Vorgabe: Repo dieses Skripts")
+    ap.add_argument("--repo", default=None, help="Repo mit Code UND Vorlagen; ohne --repo: Code vom Skript-Repo, Vorlagen vom --ort-Hauptordner mit docs/worker, sonst Werkstatt")
     ap.add_argument("--hauptordner", default=None, help="nur Pruef-Gegenstand: muss dem aus --ort abgeleiteten Hauptordner entsprechen, sonst Abbruch")
     ap.add_argument("--codex-datei", default=None, help="Benutzer-Datei fuer den Codex-Trockenlauf (Vorgabe: ~/.codex/hooks.json, nur gelesen)")
     quelle = ap.add_mutually_exclusive_group()
@@ -924,16 +940,28 @@ def main(argv=None) -> int:
         ort = a.ort or wurzeln.systemorte().system_ort
         # erzeugen, pruefen und die No-op-Wiederholung ohne `--ziel` nutzen denselben Ordner.
         ziel = a.ziel or vorgabe_ziel(ort)
-        alt = a.alt_ort or ab._alt_vorgabe()
         abgeleitet = wurzeln.systemorte(system_ort=ort, env={}).hauptordner
+        try:
+            if a.repo is not None:
+                vorlagen_repo = a.repo
+            elif a.ort is not None and os.path.isdir(os.path.join(abgeleitet, 'docs', 'worker')):
+                # Beim Umzug koennen die geerbten Einstellungen noch zum alten Ort zeigen.
+                vorlagen_repo = worker_werte.werkstatt_wurzel(env={'KS_AUFTRAG_ORT': abgeleitet})
+            else:
+                vorlagen_repo = worker_werte.werkstatt_wurzel()
+        except worker_werte.WorkerFehler as exc:
+            raise AbgleichFehler(str(exc)) from exc
+        alt = a.alt_ort or ab._alt_vorgabe()
         if a.hauptordner and os.path.normcase(os.path.abspath(a.hauptordner)) != os.path.normcase(os.path.abspath(abgeleitet)):
             # A11: genau EIN Orts-Schalter (`--ort`); `--hauptordner` ist nur noch Pruef-Gegenstand.
             raise AbgleichFehler("--hauptordner %s stimmt nicht mit dem aus --ort abgeleiteten Hauptordner %s ueberein"
                                  % (a.hauptordner, abgeleitet))
         registriert = (registrierte_abfragen() if a.aufgaben_abfragen
                        else registrierte_aus_ordner(a.aufgaben_xml_ordner) if a.aufgaben_xml_ordner else None)
-        p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert, install_url=a.ks_bau_url)
-        ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "ableitung": p.ableitung, "hinweise": p.hinweise,
+        p = plane(ort, repo, alt=alt, codex_datei=a.codex_datei, registriert=registriert,
+                  install_url=a.ks_bau_url, vorlagen_repo=vorlagen_repo)
+        ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "vorlagen_repo": str(vorlagen_repo),
+                    "ableitung": p.ableitung, "hinweise": p.hinweise,
                     "handgriffe": handgriffe(ort, ziel, vorlagen_namen(p), p.ableitung["hauptordner"],
                                              alt=alt[0] if alt else ALT_PLATZHALTER, registriert=p.registriert,
                                              schritt0=p.schritt0, mit_ort=_mit_ort(p)),
@@ -970,7 +998,7 @@ def main(argv=None) -> int:
     if a.json:
         print(json.dumps(ergebnis, ensure_ascii=True, indent=1))
     else:
-        print("Abgleich Modus=%s Ort=%s Ziel=%s" % (a.modus, ort, ziel))
+        print("Abgleich Modus=%s Ort=%s Ziel=%s Vorlagen=%s" % (a.modus, ort, ziel, vorlagen_repo))
         for k in ("abweichungen", "nicht_messbar", "geaendert", "git_schritte", "hinweise"):
             for z in ergebnis.get(k, []):
                 print("%s: %s" % (k, z))

@@ -154,7 +154,15 @@ try {
     if ($PruefElement -and $echt) { throw 'Testparameter an echter Wurzel abgelehnt' }
     if ($PruefElement) { . $PruefElement }
     # PS 5.1 does not reliably bind PSScriptRoot in parameter default expressions.
+    if ($Quelle) { $Quelle = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Quelle) }
+    $RollenWurzel = $Quelle
     if (-not $Quelle) { $Quelle = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
+    if (-not $Python) { $Python = 'python' }
+    if ($Python -notmatch '[/\\:]') {
+        $Python = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } else {
+        $Python = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Python)
+    }
     if (-not $Trockenlauf -and -not (Test-IstAdministrator)) { throw 'Administrator erforderlich; nichts eingerichtet' }
     $copies = [ordered]@{
         'scripts/freigabe/ks_freigabe_wrapper.ps1'='ks_freigabe_wrapper.ps1'
@@ -165,16 +173,33 @@ try {
         'scripts/review_lage.py'='bot\review_lage.py'
         'scripts/review_antrag.py'='bot\review_antrag.py'
         'scripts/absender_vormerkung.py'='bot\absender_vormerkung.py'
-        'docs/worker/bots/ks-review.SOUL.md'='bot\ks-review.SOUL.md'
     }
+    # Resolve ONLY the role via the common workshop selector, never via $Quelle by default.
+    # Relative -Quelle and -Python keep their meaning from the caller's start directory.
+    # -P excludes Python's implicit start/script directory (Python >= 3.11).
+    # Unlike -I it preserves explicit PYTHONPATH dependencies of partial code copies.
+    # The required scripts directory is inserted explicitly by both entry points.
+    if (-not $RollenWurzel) {
+        $rootJson = & $Python -P -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from worker_tafel import werkstatt_wurzel,werkstatt_pruefen; print(json.dumps(str(werkstatt_pruefen(werkstatt_wurzel()))))' (Split-Path $PSScriptRoot -Parent)
+        if ($LASTEXITCODE -ne 0) { throw 'Rollen-Quelle nicht bestimmbar' }
+        $RollenWurzel = $rootJson | ConvertFrom-Json
+    }
+    $RollenQuelle = Join-Path $RollenWurzel 'docs/worker/bots/ks-review.SOUL.md'
+    if (-not [IO.File]::Exists($RollenQuelle)) { throw ('Quelle fehlt: ' + $RollenQuelle + ' - B3 (#4980) noch nicht gelandet?') }
+    $rollenTemp = Join-Path ([IO.Path]::GetTempPath()) ('ks-rolle-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        & $Python -P (Join-Path (Split-Path $PSScriptRoot -Parent) 'worker_werte.py') ausgeben bots/ks-review.SOUL.md --wurzel $RollenWurzel --ziel $rollenTemp
+        if ($LASTEXITCODE -ne 0) { throw 'Rollen-Text nicht fertig; nichts eingerichtet' }
+        $RollenBytes = [IO.File]::ReadAllBytes($rollenTemp)
+    } finally { if ([IO.File]::Exists($rollenTemp)) { [IO.File]::Delete($rollenTemp) } }
     # Check EVERY source before the first change, also during dry runs.
     foreach ($source in $copies.Keys) {
         $path = Join-Path $Quelle $source
         if (-not [IO.File]::Exists($path)) { throw ('Quelle fehlt: ' + $path + ' - B3 (#4980) noch nicht gelandet?') }
     }
-    if (-not $Python) { $Python = (Get-Command python -ErrorAction Stop).Source }
     $plan = Get-AufgabenPlan $Wurzel $Konto $Python
     if ($Trockenlauf) {
+        Write-Output ('Rollen-Quelle: ' + $RollenQuelle)
         foreach ($step in @('Konto ks-review (lokal, Standard)', 'Ordner laut S5', 'ACL setzen und maschinell pruefen',
                              'Dateien bytegleich kopieren', ('KS-Freigabe-Lauf Konto=' + $Konto + ' ' + $plan.wrapper.argumente),
                              ('KS-Review-Bot alle 15 Minuten, parallel: ' + $Python + ' ' + $plan.bot.argumente))) {
@@ -221,6 +246,14 @@ try {
         [IO.File]::Copy((Join-Path $Quelle $source), $target, $true)
         if ($echt) { Set-BereichAcl $target @('S-1-5-18','S-1-5-32-544') }
     }
+    $RollenZiel = Join-Path $Wurzel 'bot\ks-review.SOUL.md'
+    if ($echt -and [IO.File]::Exists($RollenZiel)) {
+        $h = [KsNative]::Open($RollenZiel, $null, $false, $false)
+        $h.Dispose()
+        Set-BereichAcl $RollenZiel @('S-1-5-18','S-1-5-32-544')
+    }
+    [IO.File]::WriteAllBytes($RollenZiel, $RollenBytes)
+    if ($echt) { Set-BereichAcl $RollenZiel @('S-1-5-18','S-1-5-32-544') }
     if ($echt -and [IO.File]::Exists((Join-Path $Wurzel 'vertretung.json'))) {
         $h = [KsNative]::Open((Join-Path $Wurzel 'vertretung.json'), $null, $false, $false)
         $h.Dispose()

@@ -860,20 +860,21 @@ def werkzeugnamen_zuordnen(root, inv, weitere=()):
             inv["warnungen"].append({"text": "keine MCP-Werkzeugnamen gefunden: %s (Abgleich nur gegen Dokumente)" % p["name"]})
 
 
-def sammeln(root, befehle=None, register=None):
+def sammeln(root, befehle=None, register=None, werkstatt=None):
     start = time.monotonic()
     root = Path(root).resolve()
     befehle = befehle if befehle is not None else Befehle(root)
     register = register if register is not None else Register()
-    # Werkzeug-Ort (`root`) und Auftrags-Ort; die Quellen-Zuordnung liegt nur am Auftrags-Ort.
+    # Werkzeug-Ort (`root`) und Auftrags-Ort; Quellen-Zuordnung aus Werkstatt bzw. Auftrags-Ort.
     import worker_tafel
     auftrag = Path(worker_tafel.auftrag_ort_statt(root)).resolve()
     weitere = [o for o in _orte(root, [auftrag]) if o != root]
     inv = inventar(root, befehle, weitere)
-    p = auftrag / "docs/worker/programm_quellen.json"
-    if weitere and not p.is_file():
-        raise FileNotFoundError("Quellen-Zuordnung fehlt am Auftrags-Ort: %s" % p)
-    raw = repo_text(auftrag, p, inv["warnungen"])
+    quellenort = Path(werkstatt).resolve() if werkstatt is not None else auftrag
+    p = quellenort / "docs/worker/programm_quellen.json"
+    if quellenort != root and not p.is_file():
+        raise FileNotFoundError("Quellen-Zuordnung fehlt in Werkstatt bzw. Auftrags-Ort: %s" % p)
+    raw = repo_text(quellenort, p, inv["warnungen"])
     zuordnung = json.loads(raw) if raw else {}
     quellen_aufloesen(inv, register, zuordnung)
     installiert_lesen(inv, befehle, zuordnung, register, root, weitere)
@@ -888,7 +889,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     import worker_tafel     # wie in `sammeln`; traegt dessen WorkerFehler
     try:
-        inv = sammeln(Path(__file__).resolve().parents[1])
+        inv = sammeln(Path(__file__).resolve().parents[1], werkstatt=worker_tafel.werkstatt_wurzel())
     except (worker_tafel.WorkerFehler, FileNotFoundError) as exc:
         print("[programm_liste] Fehler: %s" % exc, file=sys.stderr)
         return 1
