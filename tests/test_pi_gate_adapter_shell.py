@@ -9,6 +9,11 @@ from pathlib import Path
 import pytest
 from _ort_hilfe import PROBE_HAUPT
 
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter="Echte Git-Zustaende und Pi-Prozesse pruefen den JSON-/Exit-Vertrag.",
+    zustaendig="Ticket #6036",
+)
+
 # Fester Schutzpfad (Wurzel-Vertrag 7.3, K4), einmal woertlich (Restzeile 7.2).
 SCHLUESSEL_ORT = "G:/config.txt"
 
@@ -91,10 +96,6 @@ def test_shell_policy_ladefehler_blockt(adapter, tmp_path, monkeypatch):
     assert erlaubt is False and "Policy nicht ladbar" in grund
 
 
-@pytest.mark.schwer(
-    warum_nicht_leichter="Echte Git-Zustaende und Pi-Prozesse pruefen den JSON-/Exit-Vertrag.",
-    zustaendig="Ticket #6036",
-)
 @pytest.mark.parametrize("tool", ["bash", "powershell"])
 def test_verwerfen_rot_und_gruen(tmp_path, tool):
     # V1: Prozessaufrufe je Zustand belegen den echten Pi-JSON-/Exit-Vertrag.

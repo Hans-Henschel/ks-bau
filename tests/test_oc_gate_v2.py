@@ -74,7 +74,7 @@ catch(e) { console.log(JSON.stringify({denied:true, reason:e.message})); }
         assert "KS_GATE_DENY:" in actual["reason"], actual
 
 
-@pytest.mark.parametrize("shell", ["/bin/bash", "pwsh.exe"])
+@pytest.mark.parametrize("shell", ["bash", "pwsh.exe"])
 def test_verwerfen_rot_und_gruen(tmp_path, monkeypatch, shell):
     # V1: echte Python-Prozesse pruefen workdir und die durchgereichte Host-Umgebung.
     from test_codex_hooks_e712a import _verwerfen_git, _verwerfen_repo
@@ -82,7 +82,11 @@ def test_verwerfen_rot_und_gruen(tmp_path, monkeypatch, shell):
     clean_parent = tmp_path / "clean"
     clean_parent.mkdir()
     clean = _verwerfen_repo(clean_parent)
-    monkeypatch.setenv("SHELL", shell)
+    # _shell_name() prueft nur die Datei; keine installierte Shell wird gestartet.
+    # Windows darf zuerst Git-Bash finden: beide Bash-Wege haben dieselbe Grammatik.
+    shell_path = tmp_path / shell
+    shell_path.touch()
+    monkeypatch.setenv("SHELL", str(shell_path))
     script = ROOT / "scripts/hooks/opencode_gate_adapter.py"
 
     def urteil(command, cwd=repo, **args):
