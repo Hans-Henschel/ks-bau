@@ -1,4 +1,4 @@
-"""W-FIX-14 U01-U18: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
+"""W-FIX-14 U01-U20: Klartext und Einordnungs-Befehl, nur Systemgrenzen ersetzt.
 
 V5-Abweichung: Auftrag verlangt ausdruecklich serielle, gezielte Laeufe ohne -n.
 Git-Grenze 30 s unveraendert aus den Beispiel-Tests; keine neue Wartezeit.
@@ -18,6 +18,71 @@ pytestmark = pytest.mark.schwer(
 )
 audit_welt = ex.audit_welt
 befehl = ex.befehl
+
+
+def test_kein_fehlalarm_ueber_fundgrenzen(audit_welt, monkeypatch, capsys):
+    """U19: Nachbarn bilden kein Secret; nicht Fehlalarme innerhalb eines Funds.
+
+    Nachbar U09 sperrt einen echten Treffer in EINEM Fund; hier sind beide
+    einzeln harmlos. Plan Teil 1, Geheimnisse: „über jeden Fund erneut“.
+    Betroffen: pruefen(), dieser Test; Writer/Scanner/Parser als Abhaengigkeiten.
+    Weitere Dateien leer, keine neue Zeitgrenze.
+    """
+    texte = ['token = "', 'Ab7Cd9' * 6 + '"']
+    assert all(not cr.secret_scan.scan_text(t, immer_fenster=True) for t in texte)
+    assert cr.secret_scan.scan_text(" ".join(texte), immer_fenster=True)
+    ex._review_mit(monkeypatch, json.dumps([
+        {"summary": texte[0]}, {"severity": "Ab7Cd9" * 6, "summary": texte[1]}]))
+    report, err = ex._audit(audit_welt, capsys)
+    assert report["code_review"]["status"] == "erfolgreich", report["code_review"]
+    assert [f["zusammenfassung"] for f in report["code_review_funde"]] == texte
+    assert "AUSFALL" not in err
+
+
+def test_schreibfehler_rohbeleg_ist_ausfall(audit_welt, monkeypatch):
+    """U20: OSError am Rohbeleg wird Ausfall; nicht volle Platte beim Bericht.
+
+    Nachbar test_ausfall_mit_akte_nie_nullfund wirft im Review-Prozess, nicht
+    im Writer. Plan Teil 1, Fall-Tabelle: „plus Aktenstatus, Liste leer“.
+    Betroffen: pruefen(), dieser Test; echter Writer ausser OS-Fehler am Rohbeleg.
+    Weitere Dateien leer, keine neue Zeitgrenze.
+    """
+    schreiben = cr.atomic_write_text
+    muster = "ghp_" + "Z" * 36
+    versuche = []
+
+    def writer(pfad, text, **kwargs):
+        if pfad.name == "code_review_roh.txt":
+            versuche.append(pfad)
+            raise OSError("Schreibfehler\n" + muster)
+        return schreiben(pfad, text, **kwargs)
+
+    monkeypatch.setattr(cr, "atomic_write_text", writer)
+    akten = []
+
+    def runner(repo, argv):
+        if "add-ausfall" in argv:
+            akten.append(argv)
+            assert muster not in " ".join(argv)
+            return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
+        stream = [json.dumps({
+            "type": "assistant", "parent_tool_use_id": "forked-command-code-review",
+            "session_id": "s", "agent_id": "a",
+            "message": {"content": [{"type": "text", "text": json.dumps(ex.FUNDE)}]}})]
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"meta": {
+            "returncode": 0, "run_status": "ok", "code_review_stream": stream}}))
+
+    daten = cr.kontext(audit_welt, ex.NR, "roh-schreibfehler", ["plan.md"])
+    quelle = ex.ECHT_PRUEFEN(audit_welt, daten, runner=runner)
+    assert len(versuche) == 1
+    assert quelle["status"] == "ausfall"
+    assert "Code-Review-Ausfall" in quelle["grund"]
+    assert quelle["akte"] and akten
+    assert cr.funde_aus_bericht(audit_welt, quelle) == []
+    bericht = (audit_welt / quelle["bericht"]).read_text(encoding="utf-8")
+    assert "Status: Ausfall" in bericht
+    assert muster not in bericht + json.dumps(quelle)
+    assert not cr.secret_scan.scan_text(bericht, immer_fenster=True)
 
 
 @pytest.mark.parametrize("fund,stelle", [
@@ -66,7 +131,7 @@ def test_ausfall_und_nicht_anwendbar_zeilen(audit_welt, monkeypatch, capsys, sta
     if status == "ausfall":
         def runner(repo, argv):
             if "add-ausfall" in argv:
-                return SimpleNamespace(returncode=0, stdout="Akte: docs/befunde/probe.md", stderr="")
+                return SimpleNamespace(returncode=0, stdout="Akte: Test", stderr="")
             raise OSError("Review-Prozess fehlt")
         monkeypatch.setattr(cr, "pruefen", lambda root, daten: ex.ECHT_PRUEFEN(
             root, daten, runner=runner))

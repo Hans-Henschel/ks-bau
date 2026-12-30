@@ -160,6 +160,126 @@ def test_pr_kopf_ohne_versioniertes_verzeichnis_verlangt_rebase(grund, tmp_path,
     assert 'Eingabefehler:' not in ausgabe
 
 
+@pytest.fixture
+def status_welt(welt):
+    """E3a: nur Wegwerf-Eingaben, E3b bleibt im echten Repo ausgeschaltet."""
+    root, index = welt
+    daten = _lesen(root)
+    for regel in ('default', 'notweg'):
+        daten['job_bedingungen'].append({
+            'regel': regel, 'abschnitt': 'queue_conditions', 'job': 'ks-einordnung',
+            'art': 'status', 'datei': 'scripts/ticket_sitzung.py', 'symbol': 'cmd_einordnung()'})
+    # Der Status ist hier reines Inventar, keine Aenderung einer Sperre.
+    daten['blockt_ohne_sperre'].append({
+        'werkzeug': 'status-probe', 'haelt_an_bei': 'Teststatus', 'dateien': [], 'symbole': [],
+        'deny': [], 'jobs': ['ks-einordnung'], 'haken': []})
+    _schreiben(root, daten)
+    p = root / '.mergify.yml'
+    quelle = p.read_text(encoding='utf-8')
+    block = ('      - or:\n'
+             '          - check-success = ks-einordnung\n'
+             '          - label = weg:schlank\n'
+             '          - label = ks-burst\n')
+    quelle = quelle.replace('    merge_conditions:', block + '    merge_conditions:')
+    assert quelle.count('check-success = ks-einordnung') == 2
+    p.write_text(quelle, encoding='utf-8')
+    assert 'scripts/ticket_sitzung.py' in index
+    return root
+
+
+def test_status_sorte_gruen(status_welt, capsys):
+    """S01: zwei or/status-Paare lesbar; nicht die Mergify-Auswertung.
+
+    Nachbar test_echtes_repo_ist_gruen enthaelt keine status-Sorte.
+    Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
+    Betroffen: Abgleich/Form/Leser, Test und 3f-Doku; go_aenderungen leer.
+    """
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 0
+    assert 'Eingabefehler' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('fehlt', ['block', 'zeile'])
+def test_status_sorte_fehlende_seite(status_welt, capsys, fehlt):
+    """S02: fehlender Block R1, fehlende Zeile R2; nicht reine Label-Drift.
+
+    Nachbar test_richtung_1_meldet_kennung prueft nur Workflow-Jobs.
+    Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
+    """
+    if fehlt == 'zeile':
+        daten = _lesen(status_welt)
+        daten['job_bedingungen'] = [j for j in daten['job_bedingungen']
+                                   if not (j['job'] == 'ks-einordnung' and j['regel'] == 'default')]
+        _schreiben(status_welt, daten)
+    else:
+        p = status_welt / '.mergify.yml'
+        p.write_text(p.read_text(encoding='utf-8').replace(
+            '      - or:\n          - check-success = ks-einordnung\n'
+            '          - label = weg:schlank\n          - label = ks-burst\n', '', 1), encoding='utf-8')
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 1
+    ausgabe = capsys.readouterr().out
+    assert ('R1' if fehlt == 'block' else 'R2') + ' ks-einordnung:' in ausgabe
+    assert 'default, queue_conditions, status' in ausgabe
+
+
+@pytest.mark.parametrize('mutation', ['not', 'and', 'zweiter_check', 'merge'])
+def test_status_sorte_verdrehte_bedingung(status_welt, capsys, mutation):
+    """S03: falsche Gruppen sind nicht status; nicht weitere zulaessige Labels.
+
+    Nachbar job_nur_in_or im Richtung-1-Test prueft keinen Skript-Status.
+    Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
+    """
+    p = status_welt / '.mergify.yml'
+    text = p.read_text(encoding='utf-8')
+    block = ('      - or:\n          - check-success = ks-einordnung\n'
+             '          - label = weg:schlank\n          - label = ks-burst\n')
+    if mutation in {'not', 'and'}:
+        text = text.replace(block, block.replace('- or:', '- ' + mutation + ':'), 1)
+    elif mutation == 'zweiter_check':
+        text = text.replace(block, block + '          - check-success = ks-vortest\n', 1)
+    else:
+        text = text.replace(block + '    merge_conditions:\n', '    merge_conditions:\n' + block, 1)
+    p.write_text(text, encoding='utf-8')
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 1
+    ausgabe = capsys.readouterr().out
+    assert 'R1 ks-einordnung:' in ausgabe
+    assert 'verschachtelt' in ausgabe
+
+
+def test_status_sorte_setzer_fehlt(status_welt, capsys):
+    """S04: fehlende Funktion wird R1; nicht das tatsaechliche Setzen.
+
+    Nachbar symbol_fehlt prueft Durchsetzer, nicht job_bedingungen.
+    Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
+    """
+    daten = _lesen(status_welt)
+    for j in daten['job_bedingungen']:
+        if j['art'] == 'status':
+            j['symbol'] = 'nicht_vorhanden()'
+    _schreiben(status_welt, daten)
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 1
+    assert 'R1 ks-einordnung: Symbol nicht_vorhanden() fehlt' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('fehler', ['workflow', 'datei', 'symbol', 'merge'])
+def test_status_sorte_form(status_welt, capsys, fehler):
+    """S05: halbe status-Zeile ist Eingabefehler; nicht falscher vorhandener Setzer.
+
+    Nachbar test_kaputte_eingabe_ist_exit_2 kennt die neue status-Form nicht.
+    Plan E3: „eigene Sorte „Status von Skript“ (Setzer: Datei + Symbol)“.
+    """
+    daten = _lesen(status_welt)
+    j = next(j for j in daten['job_bedingungen'] if j['art'] == 'status')
+    if fehler == 'workflow':
+        j['workflow'] = '.github/workflows/ks-vortest.yml'
+    elif fehler == 'merge':
+        j['abschnitt'] = 'merge_conditions'
+    else:
+        del j[fehler]
+    _schreiben(status_welt, daten)
+    assert abgleich.main(['--wurzel', str(status_welt)]) == 2
+    assert 'Eingabefehler' in capsys.readouterr().out
+
+
 def test_echtes_repo_ist_gruen(grund, monkeypatch, capsys):
     """Fehler: selbst das unveränderte Verzeichnis passt nicht zum heutigen Code."""
     _, dateien = grund

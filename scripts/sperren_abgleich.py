@@ -17,6 +17,8 @@ lokale settings-Dateien. Rechte je Agent in opencode.json
 nicht gelesen. Workflow-Jobs werden nur als Job-Schlüssel geprüft. Streng
 werden nur die in job_bedingungen genannten Workflows gelesen; alle anderen
 Workflows werden lediglich nach gleichnamigen Jobs durchsucht.
+`status`: Commit-Status, den ein Skript setzt; geprueft werden Datei und
+Funktion, nicht das Setzen.
 Sperren-Go gilt nur fuer Sperren und zugeordnete Haken, OpenCode-Verbote und
 Jobs (Basis oder Kopf, bei Ersatz alte und neue Zeile). Reines Inventar ist
 frei; unbekannte Listen und nicht zuordenbare Haken bleiben go-pflichtig.
@@ -192,11 +194,17 @@ def pruefe_form(verz):
         objekt(j, 'job_bedingungen')
         for feld in ('regel', 'abschnitt', 'job', 'art'):
             text(j.get(feld), 'job_bedingungen.' + feld)
-        workflow = pfad(j.get('workflow'), 'job_bedingungen.workflow')
-        if not re.fullmatch(r'\.github/workflows/[^/]+\.ya?ml', workflow):
-            raise Eingabefehler('job_bedingungen.workflow: Workflow-Datei erwartet')
-        if j['abschnitt'] not in {'queue_conditions', 'merge_conditions'} or j['art'] not in {'pflicht', 'ueberspringbar'}:
+        if j['abschnitt'] not in {'queue_conditions', 'merge_conditions'} or j['art'] not in {'pflicht', 'ueberspringbar', 'status'}:
             raise Eingabefehler('job_bedingungen: unbekannter Abschnitt oder unbekannte Art')
+        if j['art'] == 'status':
+            if j['abschnitt'] != 'queue_conditions' or 'workflow' in j:
+                raise Eingabefehler('job_bedingungen.status: nur queue_conditions, kein workflow')
+            pfad(j.get('datei'), 'job_bedingungen.datei')
+            text(j.get('symbol'), 'job_bedingungen.symbol')
+        else:
+            workflow = pfad(j.get('workflow'), 'job_bedingungen.workflow')
+            if not re.fullmatch(r'\.github/workflows/[^/]+\.ya?ml', workflow):
+                raise Eingabefehler('job_bedingungen.workflow: Workflow-Datei erwartet')
     for o in liste(verz.get('opencode_deny'), 'opencode_deny'):
         objekt(o, 'opencode_deny')
         text(o.get('werkzeug'), 'opencode_deny.werkzeug')
@@ -577,15 +585,21 @@ def mergify_lesen(wurzel):
                     regel['merge'].add(name)
             elif 'check-' in z:
                 raise Eingabefehler('.mergify.yml: check-Bedingung nicht lesbar: ' + z.strip())
+            elif gruppen and re.fullmatch(r' {10}- label\s*=\s*[\w:.-]+', z):
+                gruppen[-1][1].append(('label', '', False))
             elif gruppen and z.strip() != '- or:':
-                # Ein Label im or macht den Job gerade NICHT zur Pflicht.
+                # Andere Verschachtelungen sind weder Pflicht noch Status.
                 gruppen[-1][1].append(('andere', '', False))
         for abschnitt, gruppe in gruppen:
-            for name in {j for art, j, _ in gruppe if art != 'andere'}:
+            for name in {j for art, j, _ in gruppe if art in {'success', 'skipped'}}:
                 if gruppe == [('success', name, True)]:
                     art = 'pflicht'
                 elif sorted(gruppe) == [('skipped', name, False), ('success', name, False)]:
                     art = 'ueberspringbar'
+                elif (abschnitt == 'queue_conditions'
+                      and gruppe.count(('success', name, False)) == 1
+                      and all(e == ('success', name, False) or e[0] == 'label' for e in gruppe)):
+                    art = 'status'
                 else:
                     art = 'verschachtelt'
                 bedingungen[(regel['name'], abschnitt, name, art)] += 1
@@ -635,7 +649,7 @@ def abgleichen(wurzel):
     regeln, jobs_ist, skipped, jobs_ist_genau = mergify_lesen(wurzel)
     dateien = dateiliste(wurzel)
     symbole = Symbole(wurzel)
-    workflows = workflow_jobs(wurzel, dateien, {j['workflow'] for j in verz['job_bedingungen']})
+    workflows = workflow_jobs(wurzel, dateien, {j['workflow'] for j in verz['job_bedingungen'] if 'workflow' in j})
     funde = set()
 
     def fund(richtung, kennung, grund):
@@ -704,6 +718,9 @@ def abgleichen(wurzel):
                  ('im Verzeichnis' if richtung == 'R1' else 'in .mergify.yml'))
 
     for j in verz['job_bedingungen']:
+        if j['art'] == 'status':
+            datei_pruefen(j['job'], j['datei'], j['symbol'])
+            continue
         job, workflow = j['job'], j['workflow']
         datei_pruefen(job, workflow)
         if workflows.get(job, set()) != {workflow}:

@@ -619,21 +619,24 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
                   + "\n\nKS-REVIEW-FUNDE v1: " + datenzeile + "\n")
         # JSON-Escapes koennen erst nach dem zweiten Dekodieren als Muster
         # sichtbar sein. Auch die spaeter normalisierte Ausgabe vorab scannen.
-        dekodiert = []
+        if secret_scan.scan_text(fertig, immer_fenster=True):
+            ausgabe_gesperrt = True
+            raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         for fund in funde:
-            dekodiert.extend([fund["schweregrad"], fund["text"]])
+            # Kein Scan-Fenster ueber Fundgrenzen: harmlose Nachbarn duerfen
+            # nicht erst zusammen ein Muster bilden (#6052 R7).
+            dekodiert = [fund["schweregrad"], fund["text"]]
             try:
                 objekt = json.loads(fund["text"])
             except ValueError:
                 objekt = None
             if isinstance(objekt, dict):
                 dekodiert.extend(str(wert) for wert in objekt.values())
-        scantext = "\n".join(dekodiert)
-        if (secret_scan.scan_text(fertig, immer_fenster=True)
-                or secret_scan.scan_text(scantext, immer_fenster=True)
-                or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
-            ausgabe_gesperrt = True
-            raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
+            scantext = "\n".join(dekodiert)
+            if (secret_scan.scan_text(scantext, immer_fenster=True)
+                    or secret_scan.scan_text(" ".join(scantext.split()), immer_fenster=True)):
+                ausgabe_gesperrt = True
+                raise ValueError("gesperrte Ausgabe: Secret-Muster; Text zurueckgehalten")
         quelle.update(status="erfolgreich", fund_ids=ids)
         text = fertig
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -649,8 +652,14 @@ def pruefen(repo, daten, *, runner=_lauf, einwaende=None, auftrag=None,
     # Genau eine Rohablage, erst nach allen Scans. Ueberschreiben wuerde den
     # ungesperrten Erstinhalt als .prev erhalten. Vor _ausfall() muss der Beleg
     # bereits existieren; andere Ausfaelle behalten die ganze Rohausgabe.
-    atomic_write_text(roh, quelle["grund"] if ausgabe_gesperrt or rohausgabe is None
-                      else rohausgabe, caller_hint="audit-code-review-roh")
+    try:
+        atomic_write_text(roh, quelle["grund"] if ausgabe_gesperrt or rohausgabe is None
+                          else rohausgabe, caller_hint="audit-code-review-roh")
+    except OSError as exc:
+        grund = f"Code-Review-Ausfall: Rohbeleg nicht schreibbar: {exc}"
+        if secret_scan.scan_text(grund, immer_fenster=True):
+            grund = "Code-Review-Ausfall: Rohbeleg nicht schreibbar (Secret-Muster; Text zurueckgehalten)"
+        quelle.update(status="ausfall", fund_ids=[], grund=grund)
     if quelle["status"] == "ausfall":
         grund = quelle["grund"]
         akte = _ausfall(repo, daten["ticket"], grund, roh, runner)
