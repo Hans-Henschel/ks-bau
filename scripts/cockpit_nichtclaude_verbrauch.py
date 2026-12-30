@@ -445,6 +445,10 @@ def _tag_lesen(tag, preise, ende, uhr):
             total = _zahl(usage['total']) if 'total' in usage else None
         except FormatFehler:
             total = None
+            if token == 0:
+                # Ungueltiges total belegt keine Null. Nur bekannte Mengen
+                # koennen trotz eines defekten Gesamtfelds belastbar bleiben.
+                ohne_angabe = True
         unbekannte_art = not ohne_angabe and token == 0 and total is not None and total > 0
         arten = set()
         if not ohne_angabe and not unbekannte_art:

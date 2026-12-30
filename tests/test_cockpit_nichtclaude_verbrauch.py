@@ -775,6 +775,22 @@ def test_w16_unbekannte_token_art(welt):
         assert all(datetime.fromisoformat(p['fromStartTime']).date() != tag for p in welt.aufrufe)
 
 
+@pytest.mark.parametrize('total', [None, -5, 'x', True])
+@pytest.mark.parametrize('token', [0, 100])
+def test_w16_ungueltiges_total_nur_ohne_bekannte_menge(welt, total, token):
+    # Beispiel 27; Nachbar: test_w16_unbekannte_token_art (hat bekannte Token).
+    tag = JETZT.date() - TAG
+    welt.setze(tag, [zeile(input=token, total=total)])
+    w = welt.lauf()['tage'][tag][MODELL]
+    assert w['tokens'] == token
+    assert w['ohne_menge'] == (1 if token == 0 else 0)
+    assert w['ohne_preis'] == 0
+    if token:
+        assert w['usd'] == pytest.approx(token * 2 / MIO)
+    else:
+        assert w['usd'] is None
+
+
 def test_nichtclaude_token_arten_und_kontextstufe(welt):
     p = welt.katalog[MODELL]
     p["stufen"] += [

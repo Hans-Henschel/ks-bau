@@ -305,8 +305,13 @@ def indiz(langfuse_tokens, orca_tokens, fenster):
             fehlend.append(tag)
         else:
             lf = langfuse_tokens[tag] if tag in langfuse_tokens else NULL
+            # Langfuse zaehlt UTC-Tage, Orca Ortszeit: Nutzung kurz nach
+            # Mitternacht kann bei Langfuse noch auf dem Vortag liegen.
+            # Ein Nulltag ist erst auffaellig, wenn der Folgetag die Menge
+            # nicht erklaert; ein fehlender Folgetagswert erklaert nichts.
+            folgetag = orca_tokens.get(tag + VORTAG, NULL)
             if (lf < INDIZ_SCHWELLE * orca_tokens[tag]
-                    or (orca_tokens[tag] == NULL and lf > NULL)):
+                    or (orca_tokens[tag] == NULL and lf > folgetag)):
                 auffaellig.append(tag)
         tag += VORTAG
     return auffaellig, fehlend

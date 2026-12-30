@@ -105,7 +105,9 @@ def test_hook_prueft_alle_fuenf_listen():
     assert args[args.index("--config") + 1] == "osv-scanner.toml"
     listen = [args[i + 1] for i, arg in enumerate(args) if arg == "-L"]
     erwartet = {pfad.name for pfad in WURZEL.glob("requirements*.txt")}
-    assert len(erwartet) == 5
+    # W16: requirements-eingabe.txt prueft die getrennte Gooey-Umgebung mit;
+    # sechs statt fuenf Listen, keine Ausnahme fuer deren Pins.
+    assert len(erwartet) == 6
     assert len(listen) == len(erwartet) and set(listen) == erwartet
 
 

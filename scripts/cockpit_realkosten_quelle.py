@@ -121,6 +121,12 @@ def _indiz(jetzt, ende, von, bis, claude):
         return _indiz_unlesbar('Indiz nicht abrufbar')
     orca = {t: math.fsum(w['tokens'] for w in modelle.values())
             for t, modelle in claude.get('tage', {}).items()}
+    # Der erklaerende Folgetag kann heute sein. Dessen bereits gezaehlte
+    # Ortszeit-Menge dient nur dem UTC-Abgleich, nicht der Fensterrechnung.
+    if (claude['heute'] and datetime.fromisoformat(claude['stand']).astimezone(cv.ZONE).date()
+            >= claude['heute']['tag']):
+        orca[claude['heute']['tag']] = math.fsum(
+            w['tokens'] for w in claude['heute']['modelle'].values())
     auffaellig, fehlend = rk.indiz({t: math.fsum(w) for t, w in token.items()}, orca, (von, bis))
     return {'lesbar': True, 'hinweis': '', 'auffaellige_tage': auffaellig,
             'fehlende_orca_tage': fehlend, 'stand': jetzt.isoformat(),
@@ -659,8 +665,15 @@ def lesen(*, jetzt=None, ende=None):
              'modelle_ohne_preis': [], 'preis_stand': {}}
         indiz = _indiz_unlesbar('nicht angeschlossen' if c['lesbar'] else
                                 'Indiz nicht abrufbar: Orca fehlt')
-    ct, ut = c['tage'], u['tage']
     auffaellig = indiz.get('auffaellige_tage', [])
+    # Ein durch Langfuse widerlegter Nulltag ist keine belegte Claude-Null.
+    # Nur die Projektion sperren, niemals die gespeicherten Orca-Daten aendern.
+    nulltage = {t for t in auffaellig if t in c['tage']
+                and math.fsum(w['tokens'] for w in c['tage'][t].values()) == 0}
+    nullgruende = {t: datum(t) + ': Orca zählt 0, Langfuse zeigt Nutzung' for t in sorted(nulltage)}
+    nullgrund = '; '.join(nullgruende.values())
+    ct = {t: w for t, w in c['tage'].items() if t not in nulltage}
+    ut = u['tage']
     fehlend = [t for t in _tage(von, bis) if t not in ct or t in c.get('fehlende_tage', [])]
     unbekannt = not indiz['lesbar']
     heute_gezaehlt = (c['lesbar'] and
@@ -672,7 +685,8 @@ def lesen(*, jetzt=None, ende=None):
               'heute_usd': (_preissumme(w['usd'] for w in c['heute']['modelle'].values())
                             if heute_gezaehlt else None),
               'text': (c['heute']['text'] if c['lesbar'] else None), 'fehlende_tage': fehlend if c['lesbar'] else [],
-              'modelle_ohne_preis': c.get('modelle_ohne_preis', []), 'pillen': c.get('pillen', [])}
+              'modelle_ohne_preis': c.get('modelle_ohne_preis', []),
+              'pillen': [*c.get('pillen', []), *nullgruende.values()]}
     uebrige = {'lesbar': u['lesbar'], 'hinweis': u['hinweis'],
                'verbrauch_stand': u.get('stand') if u['lesbar'] else None,
                'stand': u.get('preis_stand', {}) if u['lesbar'] else None,
@@ -721,23 +735,51 @@ def lesen(*, jetzt=None, ende=None):
                 wert['gruende'].append(hinweis)
             else:
                 wert['pillen'].append(hinweis)
+        if a == 'Claude' and nulltage:
+            wert['gruende'].append(nullgrund)
+            wert['text'] += ' · ' + nullgrund
         verhaeltnisse[a] = {**wert, 'von': von, 'bis': bis}
     import cockpit_orca_limits as limits
     konten = limits.konten_zahl()
     konten_hinweis = ('Konten-Vergleich nicht möglich: Orca-Kontenliste nicht lesbar'
                      if konten is None else '')
+    neuer_preis = False
     if liste is not None and konten is not None:
-        anzahl_preise = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
-        if konten > anzahl_preise:
-            grund = rk.konten_preise_text(konten, anzahl_preise)
+        preise_bis = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
+        preise_heute = len(rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
+        # Monats-Kachel = heute laufende Preise; Verhaeltnis/Annahme = bis.
+        if konten > preise_heute:
+            grund = rk.konten_preise_text(konten, preise_heute)
             preise['kosten']['gruende'].append(grund)
             preise['kosten'].update(belastbar=False, status_text='noch nicht belastbar')
-            verhaeltnisse['Claude']['pillen'].append(
-                grund + ' · Verhältnis zu hoch, falls das Konto bezahlt ist')
+        if konten > preise_bis:
+            neuer_preis = (konten <= preise_heute and any(
+                a['ab'] == heute.isoformat() for a, _, _ in
+                rk._aktive_eintraege(liste, 'Claude', (heute, heute))))
+            if neuer_preis:
+                grund = 'neuer Preis gilt erst seit heute'
+                w = verhaeltnisse['Claude']
+                w.update(wert=None, status='nicht_belastbar',
+                         text='noch nicht belastbar, ' + grund)
+                w['gruende'] = [grund, *([nullgrund] if nulltage else [])]
+                if nulltage:
+                    w['text'] += ' · ' + nullgrund
+            else:
+                grund = rk.konten_preise_text(konten, preise_bis)
+                verhaeltnisse['Claude']['pillen'].append(
+                    grund + ' · Verhältnis zu hoch, falls das Konto bezahlt ist')
     if konten_hinweis and 'Claude' in verhaeltnisse:
         verhaeltnisse['Claude']['pillen'].append(konten_hinweis)
     annahme = (rk.annahme_weiteres_konto(liste, verhaeltnisse['Claude'], (von, bis), konten)
                if liste is not None else None)
+    if neuer_preis:
+        annahme = dict(gegenwert_eur=None, preis_eur=None,
+                       text='Keine Annahmerechnung: neuer Preis gilt erst seit heute')
+    if nulltage:
+        if annahme is None:
+            annahme = dict(gegenwert_eur=None, preis_eur=None, text='Keine Annahmerechnung: ' + nullgrund)
+        else:
+            annahme['text'] += ' · ' + nullgrund
 
     def zusammen(start, stop, ctage, utage, vorwoche=None):
         # Null-Token-Zeilen sind kein bepreister Verbrauch. Nicht als Preisbeleg
@@ -767,6 +809,10 @@ def lesen(*, jetzt=None, ende=None):
         summe['claude_grund'] = (c['hinweis'] if not c['lesbar'] else
             'noch nicht belastbar, Orca-Tag fehlt (' + rk._tagesbereiche(luecken) + ')' if luecken else
             _mengengruende(ctage, start, stop))
+        nullhinweis = '; '.join(g for t, g in nullgruende.items() if start <= t <= stop)
+        if nullhinweis:
+            summe['claude_grund'] += ' · ' + nullhinweis
+            summe['summe_text'] += ' · ' + nullhinweis
         summe['uebrige_usd'] = None if not u['lesbar'] or ufehlend else _preissumme(um.values())
         summe['uebrige_grund'] = (u['hinweis'] if not u['lesbar'] else
             'noch nicht belastbar, Tage der übrigen Anbieter fehlen (' + rk._tagesbereiche(ufehlend) + ')'

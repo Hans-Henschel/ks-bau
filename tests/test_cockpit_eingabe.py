@@ -167,10 +167,11 @@ def test_w16_symbol_ziel(welt, monkeypatch, capsys, fehlt):
     # Nachbar: keiner: rg symbol in test_cockpit_realkosten.py ohne Treffer.
     # Neu: kanonischer Hauptklon, Zielpruefung und umgeleiteter Desktop ohne COM.
     fremd = welt / 'fremd'
-    monkeypatch.setattr(f, 'systemorte', lambda: SimpleNamespace(fremd_ordner=str(fremd)))
+    import wurzeln
+    monkeypatch.setattr(wurzeln, 'systemorte', lambda: SimpleNamespace(fremd_ordner=str(fremd)))
     monkeypatch.setenv('LOCALAPPDATA', str(welt / 'lokal'))
     pythonw, skript = f.symbol_ziele()
-    assert skript == fremd.joinpath(*f.KLON_PAAR, 'scripts', 'cockpit_eingabe.py')
+    assert skript == fremd.joinpath(*wurzeln.KLON_PAAR, 'scripts', 'cockpit_eingabe.py')
     assert pythonw == welt / 'lokal' / 'ks-bau' / 'venv_eingabe' / 'Scripts' / 'pythonw.exe'
     for pfad in (pythonw, pythonw.with_name('python.exe'), skript):
         pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +274,9 @@ def test_w16_leere_auswahl_bleibt_dynamisch(monkeypatch):
         # Wie GooeyArgumentGroup: auch eigene Gruppen nehmen widget entgegen.
         def add_argument(self, *a, **kw):
             widget = kw.pop('widget', None)
+            optionen = kw.pop('gooey_options', {})
             feld = super().add_argument(*a, **kw)
+            feld.gooey_options = optionen
             feld.widget = widget
             return feld
     class GooeyParser(argparse.ArgumentParser):
@@ -317,7 +320,8 @@ def test_w16_lesbare_texte(monkeypatch, capsys):
                              rk.lade_preisliste(), ja) == 0
     letzte = f.letzte_eingabe(rk.lade_preisliste())
     assert letzte == ('Aufladung Command Code, 25,00 €, Zahltag 05.01.2027, '
-                      'eingetragen am 05.01.2027 um 10:15')
+                      # W16 Fund 9: UTC-Speicherzeit wird als Ortszeit gezeigt.
+                      'eingetragen am 05.01.2027 um 11:15')
     aus = capsys.readouterr().out
     assert 'Claude · A' in aus and '120,00 €' in aus and '01.02.2027' in aus
     assert '25,00 €' in aus and '05.01.2027' in aus
@@ -330,6 +334,98 @@ def test_w16_lesbare_texte(monkeypatch, capsys):
     for text in [*texte, *auswahl, letzte, aus, capsys.readouterr().out]:
         assert not any(zeichen in text for zeichen in ('[', ']', '{', '}'))
         assert '2027-01-05' not in text
+
+
+def test_w16_gespeichert_trotz_listen_lesefehler(monkeypatch, capsys):
+    # Beispiel 21; Nachbar: test_w16_unlesbare_liste_gesperrt (vor statt nach Schreiben).
+    grundlage()
+    liste = rk.lade_preisliste()
+    a = args('aufladung', 'Command Code', '25')
+    lesen = rk.lade_preisliste
+    def unlesbar():
+        raise rk.QuelleNichtLesbar('Quelle nicht lesbar: Preisliste')
+    monkeypatch.setattr(rk, 'lade_preisliste', unlesbar)
+    assert f.aktion_ausfuehren(a, liste, lambda t: True) == 0
+    aus = capsys.readouterr()
+    assert 'Gespeichert.' in aus.out
+    assert 'Liste ist gerade nicht anzeigbar' in aus.out + aus.err
+    assert 'Nicht gespeichert' not in aus.out + aus.err
+    assert lesen()['aufladungen'] == [{'anbieter': 'Command Code', 'datum': HEUTE.isoformat(), 'betrag': 25}]
+
+
+def test_w16_letzte_eingabe_ortszeit_datumswechsel(monkeypatch):
+    # Beispiel 19/20; Nachbar: test_w16_lesbare_texte (nur Uhrzeit am selben Tag).
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-07-01T22:30:00+00:00')
+    grundlage()
+    assert 'eingetragen am 02.07.2027 um 00:30' in f.letzte_eingabe(rk.lade_preisliste())
+
+
+def test_w16_neuer_anbieter_nicht_still_verworfen(capsys):
+    # Beispiel 21; Nachbar: test_w16_felder_zu_befehl (beide Felder passend).
+    liste = rk.lade_preisliste()
+    fragen = []
+    a = args('abo', 'Claude', 'Pro', '20', '--neuer-anbieter', 'Beispiel')
+    assert f.aktion_ausfuehren(a, liste, lambda t: fragen.append(t) or True) == 2
+    assert not fragen
+    assert rk.lade_preisliste() == liste
+    assert 'neuer Anbieter' in capsys.readouterr().err
+
+
+def test_w16_import_ohne_wurzeln(monkeypatch, capsys):
+    # Beispiel 29; Nachbar: test_w16_help_ohne_gooey_und_fehlendes_paket (Git-Import nicht gesperrt).
+    import builtins
+    import runpy
+    original = builtins.__import__
+    def importieren(name, *a, **kw):
+        if name == 'wurzeln':
+            raise RuntimeError('Ortsregister darf beim Fensterstart nicht geladen werden')
+        return original(name, *a, **kw)
+    monkeypatch.setattr(builtins, '__import__', importieren)
+    modul = runpy.run_path(f.__file__, run_name='eingabe_import_probe')
+    with pytest.raises(SystemExit) as exc:
+        modul['main'](['--help'])
+    assert exc.value.code == 0
+    assert 'Abo-Preise' in capsys.readouterr().out
+    with pytest.raises(RuntimeError, match='Ortsregister'):
+        modul['symbol_ziele']()
+
+
+@pytest.mark.parametrize('feld', ['name', 'neuer_anbieter'])
+def test_w16_rueckstrich_name_vor_speichern_abgewiesen(feld, capsys):
+    # Beispiel 15; Nachbar: test_w16_lesbare_texte (Trenner, kein Windows-Quoting).
+    liste = rk.lade_preisliste()
+    argv = ['abo', 'Claude', 'Plan', '20'] if feld == 'name' else [
+        'abo', f.NEUER_ANBIETER, 'Plan', '20', '--neuer-anbieter', 'Beispiel']
+    a = args(*argv)
+    setattr(a, feld, getattr(a, feld) + chr(92))
+    assert f.aktion_ausfuehren(a, liste, lambda t: True) == 2
+    assert rk.lade_preisliste() == liste
+    assert 'Rückstrich' in capsys.readouterr().err
+
+
+def test_w16_rueckstrich_validator_vor_gooey_kind(monkeypatch):
+    # Beispiel 15; Nachbar: rueckstrich_name prueft erst den Kind-Lauf, nicht das Formular.
+    import argparse
+    erfasst = {}
+    original = argparse._ActionsContainer.add_argument
+    def add(container, *a, **kw):
+        if 'gooey_options' in kw:
+            erfasst[a[0]] = kw.pop('gooey_options')
+        kw.pop('widget', None)
+        return original(container, *a, **kw)
+    class FormularParser(argparse.ArgumentParser):
+        pass
+    monkeypatch.setattr(argparse._ActionsContainer, 'add_argument', add)
+    f.parser_bauen(rk._leer(), parser_klasse=FormularParser)
+    assert {'name', '--neuer-anbieter'} <= erfasst.keys()
+    for feld in ('name', '--neuer-anbieter'):
+        v = erfasst[feld]['validator']
+        assert 'Rückstrich' in v['message']
+        assert not eval(v['test'], {}, {'user_input': 'Plan' + chr(92)})
+        assert eval(v['test'], {}, {'user_input': 'Plan "Max"'})
+    # Eigener Validator darf die Gooey-Pflichtfeldpruefung nicht verlieren.
+    assert not eval(erfasst['name']['validator']['test'], {}, {'user_input': '  '})
+    assert eval(erfasst['--neuer-anbieter']['validator']['test'], {}, {'user_input': ''})
 
 
 def test_w16_formular_sprache(monkeypatch):

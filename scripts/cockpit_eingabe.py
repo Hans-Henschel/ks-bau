@@ -14,10 +14,11 @@ import subprocess
 import sys
 
 import cockpit_realkosten as rk
-from wurzeln import KLON_PAAR, systemorte
 
 NEUER_ANBIETER = 'neuer Anbieter'
 TAKT_TEXT = 'Die Seite rechnet beim nächsten Takt (etwa 15 Minuten).'
+NAMEN_FEHLER = ('Bitte einen Namen ohne Rückstrich eingeben. '
+                'Gooey kann diesen unter Windows verändert übergeben.')
 
 
 def datum(wert):
@@ -75,7 +76,7 @@ def letzte_eingabe(liste):
     if not liste['journal']:
         return 'Journal ist leer'
     letzte = liste['journal'][-1]
-    zeit = datetime.fromisoformat(letzte['zeit'])
+    zeit = datetime.fromisoformat(letzte['zeit']).astimezone(rk.ANZEIGE_ZONE)
     return befehl_anzeige(letzte['eingabe']) + zeit.strftime(', eingetragen am %d.%m.%Y um %H:%M')
 
 
@@ -120,15 +121,23 @@ def parser_bauen(liste, *, parser_klasse=argparse.ArgumentParser):
     parser = parser_klasse(description='Abo-Preise und Aufladungen pflegen')
     # Gooey waehlt bei leeren choices sonst TextField, das Seeds ignoriert.
     dropdown = {} if parser_klasse is argparse.ArgumentParser else {'widget': 'Dropdown'}
+    # Gooey 1.0.8.2 quote() verdoppelt nur Anfuehrungszeichen, nicht die
+    # Rueckstriche davor/am Ende. Deshalb schon VOR dem Kind-Aufruf pruefen.
+    # Vertrag: offizielle README 1.0.8.2, Writing a validator.
+    name_optionen = {} if parser_klasse is argparse.ArgumentParser else {'gooey_options': {
+        'validator': {'test': 'bool(user_input.strip()) and chr(92) not in user_input',
+                      'message': 'Bitte einen Abo-Namen eingeben. ' + NAMEN_FEHLER}}}
+    anbieter_optionen = {} if parser_klasse is argparse.ArgumentParser else {'gooey_options': {
+        'validator': {'test': 'chr(92) not in user_input', 'message': NAMEN_FEHLER}}}
     aktionen = parser.add_subparsers(dest='aktion', required=True)
     werte = auswahlwerte(liste)
     abo = aktionen.add_parser('abo', prog='Abo-Preis', help='Abo-Preis')
     pflicht, zusatz = formular_gruppen(abo)
     pflicht.add_argument('anbieter', choices=werte['anbieter'], metavar='Anbieter', help='Wer das Geld bekommt')
-    pflicht.add_argument('name', metavar='Abo-Name', help='Name des Abos')
+    pflicht.add_argument('name', metavar='Abo-Name', help='Name des Abos', **name_optionen)
     pflicht.add_argument('betrag', metavar='Monatspreis', help='Euro je Monat, ohne Tausenderpunkt')
     zusatz.add_argument('--neuer-anbieter', metavar='Neuer Anbieter', default='',
-                       help='Name, nur bei Auswahl „neuer Anbieter“')
+                       help='Name, nur bei Auswahl „neuer Anbieter“', **anbieter_optionen)
     zusatz.add_argument('--ab', metavar='Gilt ab', default='',
                        help='TT.MM.JJJJ; leer: laufenden Preis ändern; neues Abo gilt von Anfang an')
     zusatz.add_argument('--aufladbar', action='store_true', help='Aufladbar')
@@ -155,6 +164,11 @@ def parser_bauen(liste, *, parser_klasse=argparse.ArgumentParser):
 
 def felder_zu_befehl(args):
     if args.aktion == 'abo':
+        if args.neuer_anbieter.strip() and args.anbieter != NEUER_ANBIETER:
+            raise rk.EingabeAbgewiesen(
+                'Bitte „neuer Anbieter“ auswählen oder das Feld „Neuer Anbieter“ leeren.')
+        if chr(92) in args.name or chr(92) in args.neuer_anbieter:
+            raise rk.EingabeAbgewiesen(NAMEN_FEHLER)
         anbieter = args.neuer_anbieter.strip() if args.anbieter == NEUER_ANBIETER else args.anbieter
         befehl = ['abo', anbieter, args.name.strip(), args.betrag.strip()]
         if args.anbieter == NEUER_ANBIETER:
@@ -297,8 +311,14 @@ def aktion_ausfuehren(args, liste, bestaetigen=None):
             _ausgeben('Gespeichert. ' + TAKT_TEXT)
             for abo in verworfen:
                 _ausgeben(verworfen_anzeige(abo))
-            for zeile in lesbare_liste(rk.lade_preisliste()):
-                _ausgeben(zeile)
+            try:
+                neue_liste = rk.lade_preisliste()
+            except rk.QuelleNichtLesbar:
+                # Der Schreib-Erfolg steht fest; keine zweite Buchung nahelegen.
+                _ausgeben('Die Liste ist gerade nicht anzeigbar. Die Eingabe ist gespeichert.', fehler=True)
+            else:
+                for zeile in lesbare_liste(neue_liste):
+                    _ausgeben(zeile)
         return code
     except (rk.EingabeAbgewiesen, rk.QuelleNichtLesbar) as exc:
         _ausgeben('Nicht gespeichert: ' + formular_fehler(str(exc)), fehler=True)
@@ -357,6 +377,8 @@ def desktop_ordner():
 
 
 def symbol_ziele():
+    from wurzeln import KLON_PAAR, systemorte
+
     skript = Path(systemorte().fremd_ordner).joinpath(*KLON_PAAR, 'scripts', 'cockpit_eingabe.py')
     pythonw = Path(os.environ['LOCALAPPDATA']) / 'ks-bau' / 'venv_eingabe' / 'Scripts' / 'pythonw.exe'
     return pythonw, skript

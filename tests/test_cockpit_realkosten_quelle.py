@@ -299,7 +299,7 @@ def test_e4e_kurz_nach_mitternacht(daten, monkeypatch, zeit):
 # E4e RED: 0-Token-Zeilen verdecken nur unbepreisten Verbrauch als Null.
 # Naechster: test_e4d_teilsumme_mit_ohne_preis (positiver bekannter Preis).
 def test_e4e_null_token_verdeckt_keinen_preis(daten):
-    lauf, c, u, _ = daten
+    lauf, c, u, rows = daten
     for tage, name, anbieter in ((c['tage'], 'claude-neu', 'Claude'),
                                  (u['tage'], 'agy/neu', 'Agy')):
         for t in tage:
@@ -308,6 +308,11 @@ def test_e4e_null_token_verdeckt_keinen_preis(daten):
                                          'ohne_preis': 1, 'anbieter': anbieter}
         tage[JETZT.date() - TAG]['claude-null' if anbieter == 'Claude' else 'agy/null'] = {
             'usd': 0., 'tokens': 0, 'ohne_preis': 0, 'anbieter': anbieter}
+    # W16 Fund 2: Nulltage muessen auch im Indiz null sein. Dieser Test
+    # prueft fehlende Modellpreise, nicht widersprochene Orca-Nulltage.
+    for row in rows:
+        row['sum_totalTokens'] = (100 if row['time_dimension'].startswith(
+            (JETZT.date() - TAG).isoformat()) else 0)
     for h, anbieter, name in ((c['heute'], 'Claude', 'claude-neu'),
                               (u['heute'], 'Agy', 'agy/neu')):
         h['modelle'] = {name: {'usd': None, 'tokens': 100, 'ohne_preis': 1, 'anbieter': anbieter},
@@ -694,6 +699,125 @@ def test_w16_hinweis_ganzes_fenster(daten, fall):
         ['openrouter/anthropic/claude-x'] if fall == 'claude_heute' else [])
     assert JETZT.date().isoformat() not in aus['indiz']['auffaellige_tage']
     assert JETZT.date().isoformat() not in aus['indiz']['fehlende_orca_tage']
+
+
+def test_w16_indiz_utc_vortag_durch_heute_erklaert(daten):
+    # Beispiel 25; Nachbar: test_w16_indiz_utc_folgetag liefert den Folgetag schon an den Kern.
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - TAG
+    c['tage'][tag] = {}
+    c['heute']['modelle'][OPUS]['tokens'] = 100
+    aus = lauf()
+    assert tag.isoformat() not in aus['indiz']['auffaellige_tage']
+    assert tag.isoformat() not in aus['claude']['fehlende_tage']
+    assert aus['verhaeltnisse']['ChatGPT/Codex']['wert'] is not None
+
+
+def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
+    # Beispiel 25; Nachbar: test_beispiel06_realkosten_indiz sperrt nur andere Anbieter.
+    lauf, c, _, _ = daten
+    tag = JETZT.date() - 3 * TAG
+    c['tage'][tag] = {}
+    c['tage'][tag + TAG][OPUS]['tokens'] = 99
+    aus = lauf()
+    grund = 'Orca zählt 0, Langfuse zeigt Nutzung'
+    assert tag.isoformat() in aus['claude']['fehlende_tage']
+    assert aus['verhaeltnisse']['Claude']['wert'] is None
+    assert grund in aus['verhaeltnisse']['Claude']['text']
+    assert tag.strftime('%d.%m.%Y') in aus['verhaeltnisse']['Claude']['text']
+    assert aus['woche']['claude_usd'] is None
+    assert grund in aus['woche']['claude_grund']
+    assert aus['annahme']['preis_eur'] is None
+    assert grund in aus['annahme']['text']
+    assert grund in str(aus['kacheln']['ke_woche']['detail'])
+    # Mit ausreichender Folgetagsmenge ist der UTC-Vortag dagegen erklaert.
+    c['tage'][tag + TAG][OPUS]['tokens'] = 100
+    erklaert = lauf()
+    assert tag.isoformat() not in erklaert['claude']['fehlende_tage']
+    assert erklaert['woche']['claude_usd'] is not None
+    assert erklaert['verhaeltnisse']['Claude']['wert'] is not None
+
+
+@pytest.mark.parametrize('scan_alter', [1, 3])
+def test_w16_preis_heute_nicht_fehlend(daten, monkeypatch, scan_alter):
+    # Beispiel 28; Nachbar: test_w16_konten_ohne_preis ohne neuen heutigen Preis bei N>M.
+    lauf, c, _, _ = daten
+    c['letzter_voller_tag'] = JETZT.date() - scan_alter * TAG
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Heute', betrag=20,
+                              ab=JETZT.date().isoformat(), bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 2)
+    aus = lauf()
+    assert aus['preisliste']['kosten']['belastbar']
+    assert '2 Claude-Konten in Orca, 1 Preis' not in aus['kacheln']['rk_zahlt']['fehlt']
+    assert 'neuer Preis gilt erst seit heute' in aus['verhaeltnisse']['Claude']['text']
+    assert aus['verhaeltnisse']['Claude']['wert'] is None
+    assert aus['annahme']['preis_eur'] is None
+    assert 'neuer Preis gilt erst seit heute' in aus['annahme']['text']
+    assert 'Preis fehlt' not in str(aus['verhaeltnisse']['Claude'])
+    assert aus['verhaeltnisse']['Claude']['bis'] == c['letzter_voller_tag'].isoformat()
+    # Heute bereits beendetes Abo darf nicht als heutiger Preis mitzaehlen.
+    liste['abos'][-1].update(ab=None, bis=(JETZT.date() - TAG).isoformat())
+    assert not lauf()['preisliste']['kosten']['belastbar']
+
+
+def test_w16_bereichskopf_liest_kurze_pille():
+    # Beispiel 28; Nachbar: test_w16_kopf_pille_ohne_lange_hinweise prueft nur die Quelldaten.
+    # DOM ist die Systemgrenze; der echte JS-Konsument laeuft in Node, ohne Fenster.
+    import subprocess
+    import shutil
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    js = (root / 'tools/cockpit/assets/cockpit.js').read_text(encoding='utf-8')
+    start = js.index('  function bereichKoepfe() {')
+    stop = js.index('  let detailMerken', start)
+    funktion = js[start:stop]
+    probe = '''
+const assert = require('node:assert/strict');
+const kurz = 'übrige Anbieter: Vollständigkeit nicht geprüft';
+const lang = kurz + ' · Token-Art nicht eingerechnet: a_art, z_art';
+const felder = Object.fromEntries(['.pill','.kz b','.kz span','.rk-wochenpille',
+  '.kz','.satz','.stand','.rk-bekannt'].map(k => [k, {
+  textContent:'', appendChild(){}, replaceChildren(){} }]));
+const pille = {textContent:lang, dataset:{kopfPille:kurz}};
+const woche = {dataset:{id:'ke_woche', zustand:'ok'}, classList:{contains:()=>false},
+  querySelector:s => s === '.rk-quellpille' ? pille :
+    s === '.ks-lf-text' ? {textContent:'100,00 $'} : null,
+  querySelectorAll:()=>[]};
+const kopf = {querySelector:s => felder[s]};
+const gruppe = {id:'g7', querySelectorAll:()=>[woche],
+  querySelector:s => s === 'summary' ? kopf : null};
+const d = {querySelectorAll:()=>[gruppe]};
+const lesetext = x => x;
+__FUNKTION__
+bereichKoepfe();
+assert.equal(felder['.rk-wochenpille'].textContent, kurz);
+assert.equal(pille.textContent, lang);
+'''.replace('__FUNKTION__', funktion)
+    node = shutil.which('node')
+    assert node, 'Node fuer den fensterlosen Test des JS-Konsumenten fehlt'
+    p = subprocess.run([node, '-e', probe], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=10)
+    assert p.returncode == 0, p.stderr
+    vorlage = (root / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+    assert 'data-kopf-pille=' in vorlage
+    assert '.JSON.String "daten.woche.pille"' in vorlage
+
+
+def test_w16_kopf_pille_ohne_lange_hinweise(daten):
+    # Beispiel 28; Nachbar: test_w16_hinweis_ganzes_fenster prueft nur die langen Hinweise.
+    lauf, _, u, rows = daten
+    kurz = lauf()['kacheln']['ke_woche']['pille']
+    u['hinweis'] = 'ältere Tage nicht abrufbar'
+    rows.append(dict(time_dimension=JETZT.date().isoformat() + 'T00:00:00Z',
+                     providedModelName='openrouter/anthropic/claude-x', sum_totalTokens=100))
+    aus = lauf()
+    k = aus['kacheln']['ke_woche']
+    assert aus['woche']['pille'] == kurz
+    assert u['hinweis'] in k['pille']
+    assert 'nicht eingerechnet' in k['pille']
+    assert u['hinweis'] in k['detail']['hinweise']
 
 
 def test_w16_konten_ohne_preis(daten, monkeypatch):

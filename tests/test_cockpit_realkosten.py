@@ -95,6 +95,17 @@ def test_w16_zurueck_nur_erwartete_eingabe(ablage, monkeypatch):
     assert [a['bezeichnung'] for a in rk.lade_preisliste()['abos']] == ['A']
 
 
+@pytest.mark.parametrize('folgetag, erwartet', [(100, []), (101, []), (99, [date(2026, 12, 1)]),
+                                                   (None, [date(2026, 12, 1)])])
+def test_w16_indiz_utc_folgetag(folgetag, erwartet):
+    # Beispiel 25; Nachbar: test_w16_indiz_null_orca (kein UTC/Ortszeit-Wechsel).
+    tag = date(2026, 12, 1)
+    orca = {tag: 0}
+    if folgetag is not None:
+        orca[tag + timedelta(days=1)] = folgetag
+    assert rk.indiz({tag: 100}, orca, (tag, tag)) == (erwartet, [])
+
+
 def test_w16_indiz_null_orca():
     # Nachbar: test_beispiel06_indiz; neu: Null gegen Null/positive Token.
     tag = date(2026, 12, 1)

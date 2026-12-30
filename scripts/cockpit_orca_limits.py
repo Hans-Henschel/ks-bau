@@ -1,7 +1,7 @@
 """W13 E3: lesende, datensparsame Projektion der zwei Orca-Limit-Quellen.
 
 Abhaengigkeiten: cockpit_realkosten.ausgeschoepft/RESET_TOLERANZ,
-start_hilfe.verborgen_kwargs; Konsumenten: cockpit_quellen/Erzeuger-Schema.
+cockpit_erzeuger.quellprozess; Konsumenten: cockpit_quellen/Erzeuger-Schema.
 Keine Kachel, keine Schreiboperation, kein anderer Orca-Befehl.
 """
 from datetime import datetime, timedelta, timezone
@@ -12,12 +12,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from zoneinfo import ZoneInfo
 
 from cockpit_realkosten import RESET_TOLERANZ, VOLL_PROZENT, _woche, ausgeschoepft
 from cockpit_realkosten_quelle import (NAMENSFOLGE, PROZENT, balken, deutsch, eintrag, kennzahl,
                                        seitendetail, sortierung)
-from start_hilfe import verborgen_kwargs
+from cockpit_erzeuger import quellprozess
 
 # Quelle: W13 Weitere Messbefunde / Router-Brief; feste Anzeige-Reihenfolge.
 KONTO_PRAEFIXE = {'936dce7b': 'A', '233eed11': 'B', 'bb420c33': 'C'}
@@ -93,16 +94,20 @@ def _kommando(*, sekunden=ORCA_SEKUNDEN):
     # Nicht cq.aufruf: dessen stderr-Durchreichen koennte Kontonamen verraten.
     # Derselbe fensterlose Start; Prozessfehler gehen bereinigt in cq.main (Exit 1).
     try:
-        p = subprocess.run([*_orca_weg(), 'account', 'list', '--json'],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=sekunden, **verborgen_kwargs())
+        # Datei statt PIPE: unter Windows haelt ein Enkel sonst nach Ablauf
+        # die Ausgabe offen. quellprozess beendet und wartet den ganzen Baum.
+        with tempfile.TemporaryFile() as aus:
+            p = quellprozess([*_orca_weg(), 'account', 'list', '--json'],
+                             stdout=aus, stderr=subprocess.DEVNULL, timeout=sekunden)
+            aus.seek(0)
+            roh = aus.read()
     except subprocess.TimeoutExpired:
         raise subprocess.TimeoutExpired('orca account list --json', sekunden) from None
     except OSError:
         raise OSError('Orca-Limit-Aufruf fehlgeschlagen') from None
     if p.returncode:
         raise subprocess.CalledProcessError(p.returncode, 'orca account list --json')
-    return p.stdout.decode('utf-8')
+    return roh.decode('utf-8')
 
 
 def _zahl(wert):
