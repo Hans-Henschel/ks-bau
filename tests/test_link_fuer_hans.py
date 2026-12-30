@@ -713,8 +713,8 @@ def test_rv10_dienst_einrichten_ausloeser_nur_eigener_benutzer(tmp_path, monkeyp
 def test_rv10_dienst_einrichten_ersetzt_und_nennt_kein_konto(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("USERNAME", "testkonto")
     monkeypatch.setenv("USERDOMAIN", "TESTRECHNER")
-    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")
-    monkeypatch.setattr(sys, "executable", r"C:\Users\testkonto\Python\python.exe")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\testkonto")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
+    monkeypatch.setattr(sys, "executable", r"C:\Users\testkonto\Python\python.exe")  # benutzerpfad-ok: erfundener Pfad, kein Dateizugriff
     monkeypatch.setattr(lfh.tempfile, "tempdir", str(tmp_path))
     aufrufe = []
     def fake(args, cwd=None):
