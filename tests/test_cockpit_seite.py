@@ -7318,12 +7318,16 @@ def test_w16_neue_felder_im_schema(e5b_seite):
     def vorbereiten(liste, c, u):
         u['tage'][datetime.fromisoformat('2026-12-20').date()][
             'openai/gpt-test'].update(cache_fehlt=12, aufschlag_offen_usd=536,
-                                    aufschlag_unbekannt=1)
+                                    aufschlag_unbekannt=1,
+                                    unbekannte_token_arten={'test_art': 1})
     dom, daten, _ = e5b_seite(vorbereiten=vorbereiten)
+    assert daten['uebrige']['token_arten_tage'] == {'2026-12-20': ['test_art']}
     assert 'cache_fehlt' not in ce.SCHEMATA['realkosten']['uebrige']
     assert 'aufschlag_offen_usd' not in ce.SCHEMATA['realkosten']['uebrige']
     ce.schema_pruefen('realkosten', daten)
-    for feld, kaputtwerte in [('cache_fehlt', [None, [], {'2026-12-20': True},
+    for feld, kaputtwerte in [('token_arten_tage', [None, [], {'2026-12-20': 1},
+                                                   {'2026-12-20': [1]}]),
+                              ('cache_fehlt', [None, [], {'2026-12-20': True},
                                              {'2026-12-20': 1.5}]),
                               ('aufschlag_unbekannt', [None, [], {'2026-12-20': True},
                                                      {'2026-12-20': 1.5}]),
@@ -7336,7 +7340,7 @@ def test_w16_neue_felder_im_schema(e5b_seite):
             with pytest.raises(ValueError):
                 ce.schema_pruefen('realkosten', kaputt)
     alt = deepcopy(daten)
-    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt'):
+    for feld in ('cache_fehlt', 'aufschlag_offen_usd', 'aufschlag_unbekannt', 'token_arten_tage'):
         del alt['uebrige'][feld]
     ce.schema_pruefen('realkosten', alt)
     for ident in ('ke_woche', 'ke_modelle', 'rk_bringt', 'lf0'):
@@ -7344,6 +7348,7 @@ def test_w16_neue_felder_im_schema(e5b_seite):
         assert panel['data-zustand'] == 'ok'
         assert cache in panel.get_text(' ', strip=True)
         assert aufschlag in panel.get_text(' ', strip=True)
+        assert 'Token-Art nicht eingerechnet: test_art' in panel.get_text(' ', strip=True)
         if ident != 'lf0':
             text = e5b_seite.seite(ident).get_text(' ', strip=True)
             assert cache in text and aufschlag in text

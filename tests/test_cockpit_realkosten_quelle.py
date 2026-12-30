@@ -665,7 +665,7 @@ def test_w16_claude_unbekannter_weg(daten):
                                   'unlesbar', 'claude_heute'])
 def test_w16_hinweis_ganzes_fenster(daten, fall):
     # Nachbarn: Hinweis/Claude-Weg pruefen bisher nur abgeschlossene Wochentage.
-    # RED: Verlust heute, ausserhalb der Woche und an Zusatztagen bleibt still.
+    # RED: Token-Arten ausserhalb des Zahlenfensters duerfen dort nicht warnen.
     lauf, c, u, rows = daten
     arten = {'z_art': 1, 'a_art': 1}
     if fall == 'heute':
@@ -687,14 +687,20 @@ def test_w16_hinweis_ganzes_fenster(daten, fall):
     wege_hinweis = 'Claude über unbekannten Weg, nicht eingerechnet: openrouter/anthropic/claude-x'
     hat_arten = fall in ('heute', 'zehn_tage', 'zusaetzlich')
     for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        passt = ((fall == 'heute' and ident == 'lf0') or
+                 (fall == 'zehn_tage' and ident == 'rk_bringt'))
         k = aus['kacheln'][ident]
         pillen = k['pillen'] if ident == 'rk_bringt' else [k['pille']]
-        assert (token_hinweis in ' · '.join(pillen)) == hat_arten
+        assert (token_hinweis in ' · '.join(pillen)) == passt
         assert (wege_hinweis in ' · '.join(pillen)) == (fall == 'claude_heute')
         if 'detail' in k:
-            assert (token_hinweis in k['detail']['hinweise']) == hat_arten
+            assert (token_hinweis in k['detail']['hinweise']) == passt
             assert (wege_hinweis in k['detail']['hinweise']) == (fall == 'claude_heute')
     assert aus['uebrige']['unbekannte_token_arten'] == (['a_art', 'z_art'] if hat_arten else [])
+    assert aus['uebrige']['token_arten_tage'] == ({
+        (JETZT.date() if fall == 'heute' else JETZT.date() -
+         (10 if fall == 'zehn_tage' else 1) * TAG).isoformat(): ['a_art', 'z_art']
+    } if hat_arten else {})
     assert aus['indiz']['unbekannte_wege'] == (
         ['openrouter/anthropic/claude-x'] if fall == 'claude_heute' else [])
     assert JETZT.date().isoformat() not in aus['indiz']['auffaellige_tage']
@@ -762,8 +768,8 @@ def test_w16_auffaelliger_nulltag_keine_claude_null(daten):
 @pytest.mark.parametrize('alter', [0, 1, 7, 8, 30, 31])
 @pytest.mark.parametrize('aufschlag_art', ['beziffert', 'unbekannt', 'gemischt'])
 def test_w16_hinweise_im_fenster(daten, monkeypatch, alter, aufschlag_art):
-    # Nachbar: hinweis_ganzes_fenster ist absichtlich fensterlos fuer Token-Arten.
-    # Hier: Cache-Hinweis und offener Aufschlag nur im jeweiligen Zahlenfenster.
+    # Nachbar: hinweis_ganzes_fenster prueft Token-Arten je Zahlenfenster.
+    # Hier: Cache-Summe mit Tagesbereichen statt eines Satzes je Tag.
     lauf, _, u, _ = daten
     tag = JETZT.date() - alter * TAG
     modell = (u['heute']['modelle'][MODELL] if alter == 0 else
@@ -834,6 +840,35 @@ def test_w16_hinweise_im_fenster(daten, monkeypatch, alter, aufschlag_art):
     klein = lauf()['kacheln']
     assert 'höchstens 1 $ mehr' in klein['lf0']['pille']
     assert 'Aufschlag nicht geprüft' not in klein['ke_woche']['pille']
+    c['letzter_voller_tag'] = JETZT.date() - TAG
+    u['tage'][zwischen] = u['zusaetzliche_tage'].pop(zwischen)
+    u['tage'][zwischen][MODELL].update(cache_fehlt=0, aufschlag_offen_usd=0)
+    # Drei benachbarte Tage, ein getrennter Tag, ein einzelner Aufruf heute:
+    # Kachel genau ein Cache-Satz, am Tag weiterhin dessen eigener Satz.
+    u['heute']['modelle'][MODELL].update(cache_fehlt=1, aufschlag_offen_usd=0)
+    for n, anzahl in ((1, 2), (2, 3), (3, 4), (5, 6)):
+        u['tage'][JETZT.date() - n * TAG][MODELL]['cache_fehlt'] = anzahl
+    gesammelt = lauf()
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = gesammelt['kacheln'][ident]
+        # Wörtlicher Sollwert, nicht aus dem produktiven Formatierer erzeugt.
+        satz = ('Cache-Angabe fehlt bei 16 Aufrufen (16.12., 18.–21.12.), Betrag ungenau'
+                if ident == 'lf0' else
+                'Cache-Angabe fehlt bei 15 Aufrufen (16.12., 18.–20.12.), Betrag ungenau')
+        pillen = k['pillen'] if ident == 'rk_bringt' else [k['pille']]
+        assert ' · '.join(pillen).count('Cache-Angabe fehlt') == 1
+        assert satz in ' · '.join(pillen)
+        if 'detail' in k:
+            assert [h for h in k['detail']['hinweise'] if h.startswith('Cache-Angabe fehlt')] == [satz]
+    heute_satz = ('Cache-Angabe fehlt bei 1 Aufruf (' + JETZT.strftime('%d.%m.') + '), Betrag ungenau')
+    eintrag = next(e for e in gesammelt['kacheln']['ke_woche']['detail']['eintraege']
+                   if e['schluessel'] == JETZT.date().isoformat())
+    assert heute_satz in eintrag['pillen']
+    # Ein einzelner fehlender Aufruf auch am Kachelkopf in der Einzahl.
+    for modelle in u['tage'].values():
+        for wert in modelle.values():
+            wert['cache_fehlt'] = 0
+    assert heute_satz in lauf()['kacheln']['lf0']['pille']
     for angeschlossen in (True, False):
         if angeschlossen:
             u.update(lesbar=False, hinweis='Quelle nicht lesbar', tage={}, heute={})
