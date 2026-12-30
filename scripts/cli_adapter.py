@@ -89,8 +89,7 @@ from vergleichslauf_p0_pruefer import SCHREIB_TOOLS  # noqa: E402 (existing writ
 
 # agy write names: edit_file in tests/fixtures/mw9_e1/agy_A/B.jsonl;
 # write_file in tests/fixtures/vergleichslauf/agy_hook_post.json (toolCall.name).
-# Remaining names: native init.tools in
-# _runtime/2657/e1_mitschnitt_agy/vorlagen/agy_{A,B}/stdout.jsonl:1.
+# Remaining names: native init.tools in tests/fixtures/mw9_e1/agy_A.jsonl:1.
 # Names evidence writing, not the Path schema of every tool.
 AGY_SCHREIB_TOOLS = frozenset({
     "edit_file", "write_file", "write_to_file", "replace_file_content",
@@ -3434,7 +3433,10 @@ def _agy_fakten(obj, fakten):
     nutz = obj.get(typ) if isinstance(typ, str) else None
     if not isinstance(nutz, dict):
         nutz = {}
-    fakten.zeile(nutz.get("conversation_id") or obj.get("conversation_id"), typ)
+    sid = nutz.get("conversation_id") or obj.get("conversation_id")
+    fakten.zeile(sid, typ)
+    if fakten.sitzung is None and isinstance(sid, str) and sid:
+        fakten.sitzung = sid
     if typ == "result":
         status = nutz.get("status")
         fakten.ende(status, True)
@@ -3449,7 +3451,9 @@ def _agy_fakten(obj, fakten):
         parameters = info.get("parameters") if isinstance(info, dict) else None
         pfad = parameters.get("Path") if isinstance(parameters, dict) else None
         eingabe = {"path": pfad} if isinstance(pfad, str) and pfad else {}
-        ident = "schritt-%s" % index  # No native call ID; index is unique per run.
+        ident = "schritt-%s" % index  # Native index is local to each conversation.
+        if isinstance(sid, str) and sid and sid != fakten.sitzung:
+            ident += "@" + sid
         name = nutz.get("tool_name")
         if not isinstance(name, str) or not name:
             return

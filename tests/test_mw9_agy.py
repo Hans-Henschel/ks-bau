@@ -181,6 +181,46 @@ def test_belegte_schreibnamen_zaehlen(lauf, name, state, mit_path):
         assert "werkzeug_fakten_luecke" not in meta
 
 
+@pytest.mark.parametrize("umgekehrt", (False, True))
+def test_schritte_fremder_sitzung_bleiben_getrennt(lauf, umgekehrt):
+    # SYNTHETIC native-derived: no capture proves mixed subagent streams exist.
+    # Nearest: test_ohne_beleg_keine_aenderung[offen] has only one session;
+    # only this case catches a foreign DONE confirming the main ACTIVE step.
+    # Affected: _agy_fakten, this test, 10b_cli_adapter.md, agy_BAUBERICHT.md.
+    # Read-only: _LaufFakten, build.run_adapter, shared replay, agy_B fixture.
+    # Other production files/hooks/settings: empty. notwendigkeit: muss.
+    rows = _rows()
+    edits = [r for r in rows
+             if r.get("step_update", {}).get("tool_name") == "edit_file"]
+    active, done = copy.deepcopy(edits[0]), copy.deepcopy(edits[-1])
+    main_sid = rows[0]["conversation_id"]
+    foreign_sid = "synthetic-subagent"
+    active["step_update"]["conversation_id"] = main_sid
+    active["step_update"]["tool_info"]["parameters"] = {"Path": "A.txt"}
+    done["step_update"]["conversation_id"] = foreign_sid
+    done["step_update"]["tool_info"]["parameters"] = {"Path": "B.txt"}
+    index = active["step_update"]["step_index"]
+    assert done["step_update"]["step_index"] == index
+    assert active["step_update"]["state"] == "ACTIVE"
+    assert done["step_update"]["state"] == "DONE"
+    rows = [r for r in rows if r not in edits]
+    pair = [done, active] if umgekehrt else [active, done]
+    rows[-1:-1] = pair  # init fixes main session before either tool order.
+    code, env, err = lauf("agy", rows)
+    assert code == 0 and env["meta"]["run_status"] == "ok", err
+    main_id = f"schritt-{index}"
+    foreign_id = f"{main_id}@{foreign_sid}"
+    calls = [c for c in env["meta"]["werkzeug_aufrufe"]
+             if c["name"] == "edit_file"]
+    expected = [
+        {"id": main_id, "name": "edit_file", "status": "offen", "pfade": ["A.txt"]},
+        {"id": foreign_id, "name": "edit_file", "status": "ok", "pfade": ["B.txt"]},
+    ]
+    assert calls == (list(reversed(expected)) if umgekehrt else expected)
+    assert env["meta"]["geaenderte_dateien"] == [
+        {"pfad": "B.txt", "quelle": foreign_id, "beleg": "werkzeug_abschluss"}]
+
+
 def _variant(art):
     rows = _rows()
     rc = 0
