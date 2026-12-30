@@ -277,7 +277,7 @@
         }
       ],
       "melder": [],
-      "luecke": "in Claude, OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; Codex ohne Schutz; übrige Anmeldungen, SSH, AWS, Azure fehlen; Ausgeben, Weitergeben und Konto anlegen erkennt nichts; `ks_gate.py` lässt durch, wenn sein Prüf-Kern nicht lädt; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
+      "luecke": "in Claude, OpenCode und Antigravity nur das Lese-Werkzeug, nicht die Shell; Codex ohne Schutz; übrige Anmeldungen, SSH, AWS, Azure fehlen; Ausgeben, Weitergeben und Konto anlegen erkennt nichts; ob die Haken der anderen Werkzeuge auf jedem Rechner eingehängt sind, ist ungeprüft (Codex liest sie aus der Benutzer-Datei)",
       "tests": [
         "tests/test_mainfolder.py",
         "tests/test_vortest_hook.py",
@@ -1849,7 +1849,7 @@
     },
     {
       "werkzeug": "`scripts/hooks/checks/kern_budget.py` über `ks_gate.py`",
-      "haelt_an_bei": "`AGENTS.md` wächst oder überschreitet 32 768 Byte; lokale Vorstufe `scripts/githooks/commit-msg` nur bei gesetztem `core.hooksPath`",
+      "haelt_an_bei": "`AGENTS.md` überschreitet 32 768 Byte, lokal zusammen mit der globalen Codex-Datei; Wachstum, Zeilenlänge und Ausfall melden nur; lokale Vorstufe `scripts/githooks/commit-msg` nur bei gesetztem `core.hooksPath`",
       "dateien": [
         "scripts/hooks/checks/kern_budget.py",
         "scripts/ks_gate.py"
@@ -2146,6 +2146,7 @@
   "sperren_go": [
     "Sperren-Go: 2026-12-28 sha:13fa2fe69b00 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
     "Sperren-Go: 2026-12-28 sha:8225867686f9 „es reicht völlig im chat. Also bist du verantworlich.“ https://github.com/Hans-Henschel/kalter-stern/issues/5809#issuecomment-8161606587",
+    "Sperren-Go: 2026-12-22 sha:e784bf24dc42 „ja, ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6064#issuecomment-8213011704",
     "Sperren-Go: 2026-12-29 sha:f196d06f5158 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
     "Sperren-Go: 2026-12-29 sha:298d21511069 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/4611#issuecomment-8174486669",
     "Sperren-Go: 2026-12-29 sha:59507b9081c3 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/5826#issuecomment-8197342865",

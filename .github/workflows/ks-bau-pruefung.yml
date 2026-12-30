@@ -154,12 +154,23 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $base) { Write-Host "::error::merge-base($env:PR_BASE, $env:PR_HEAD) nicht bestimmbar (Job rot)"; exit 1 }
           $base = "$base".Trim()
           git rev-parse --verify --quiet 'origin/main^{commit}' | Out-Null
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error::origin/main fehlt im Checkout (Job rot)."; exit 1 }
+          if ($LASTEXITCODE -ne 0) {
+            $meldung = 'origin/main fehlt im Checkout; Budget-Basis nicht pruefbar, haelt nicht an. Secret-Pruefung laeuft weiter.'
+            Write-Host "::warning::$meldung"
+            if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "- $meldung`n") }
+          }
           git reset --soft $base
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::git reset --soft $base gescheitert (Job rot)"; exit 1 }
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "base=$base`n")
           & $env:KS_PY scripts/ks_gate.py --msg-bereich "$base..$env:PR_HEAD"
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          if ($code -eq 3) {
+            $meldung = 'ks_gate: Budget-Pruefung ausgefallen; haelt nicht an (Exit 3).'
+            Write-Host "::warning::$meldung"
+            if ($env:GITHUB_STEP_SUMMARY) { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "- $meldung`n") }
+            exit 0
+          }
+          exit $code
 
       - name: Schrumpf-Pruefung (scripts/schrumpf_pruefung.py)
         env:

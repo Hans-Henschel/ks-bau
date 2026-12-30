@@ -6,7 +6,7 @@ scripts/githooks/pre-commit liegt seit W-ABBAU-11 im Archiv). Prueft die
 ZUM COMMIT gestagten Dateien auf ein Schutzziel mit Git-Spur, auf dem isolierten Kern
 scripts/hooks/checks/secret.py - EIN Kern fuer Claude-Hook UND Backstop:
 
-  Secret-Datei (fail-OPEN): gestagter Pfad ist .env / *.key / ein Schluessel-Ort -> block.
+  Secret-Datei (fail-CLOSED): gestagter Pfad ist .env / *.key / ein Schluessel-Ort -> block.
      Nutzt checks.secret._is_secret (pfad-/basename-basiert).
      Ergaenzt secret_scan.py (das nur INHALTE prueft) um die Datei-NAME-Luecke; kein Doppel.
 
@@ -16,20 +16,23 @@ GESTRICHEN (W-NEU-3, B1): keine Hauptordner-Segment-Pruefung - am Commit-Backsto
 GESTRICHEN (W-SPERRABRISS-E3B1): der Persona-Teil (Header-/Cut-/Loeschungs-Schutz auf prompts/*.md).
 
 ZUSAETZLICH (W-KERNUMBAU-5): Kern-Budget-Waechter auf AGENTS.md - Sperrklinke (kein Wachstum
-ueber den kleinsten main-Stand) + feste Obergrenze 32 768 Byte + Zeilenlaenge 500 Zeichen.
+ueber den kleinsten main-Stand) und Zeilenlaenge 500 Zeichen melden als Hinweis;
+die feste Obergrenze 32 768 Byte und die lokale Kette blocken weiter.
 Kern: scripts/hooks/checks/kern_budget.py (Werte + Quellen im Modul-Docstring). Laeuft NUR,
 wenn der Commit AGENTS.md beruehrt; sonst kein git-log-Aufwand.
 
 Guardrail, kein Tresor: 'git commit --no-verify' umgeht ihn (und secret_scan) bewusst; der
-Server-Job ks-gate (.github/workflows/ks-gate-push.yml) faengt denselben Stand in CI.
+Server-Job ks-gate (.github/workflows/ks-bau-pruefung.yml) faengt denselben Stand in CI.
 
 FAILURE-POLICY-LANDKARTE (Design §8, keine Pauschal-Policy):
-  - Secret-Kern nicht ladbar -> fail-OPEN (laut auf stderr warnen, NICHT blocken).
+  - Secret-Kern nicht ladbar und mindestens ein nicht geloeschter Pfad -> block, Exit 1.
+    Reine Loeschungen bleiben erlaubt; Ausfall ist kein behaupteter Secret-Fund.
   - Staging-Enumeration schlaegt fehl (git kaputt) -> fail-CLOSED (block): die Secret-Pruefung
     kann ohne die Datei-Liste nicht garantieren -> im Zweifel sperren (wie secret_scan.py).
-  - Kern-Budget-Kern nicht ladbar / keine main-Basis / Index-Stand unlesbar -> Meldung statt
-    Block (warn): der Bauplan gibt fuer diese Infrastruktur-Luecken keine Vorgabe her; nur ein
-    GEMESSENER Budget-Verstoss blockt.
+  - Budget-Ausfall (Laden, Laufzeit, Repo, Nachrichten, Basis, Historie, Index) ->
+    kind kern_budget_ausfall, warn, Exit 3 ohne Block; ein Block hat Vorrang (Exit 1).
+  - Sperrklinke und Zeilenlaenge -> Hinweis, Exit 0; Obergrenze/Kette bleiben block.
+  - Melde-Modul nicht ladbar -> alle Pruefungen weiter, Warnung auf stderr.
 """
 import os
 import subprocess
@@ -38,7 +41,15 @@ import sys
 # checks/-Paket liegt unter scripts/hooks/ - fuer 'from checks.X' auf den Pfad legen.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
 
-# --- Secret-Kern: GUARDED (fail-open-Doktrin). Ladefehler -> Secret-Datei-Pruefung AUS + Warnung. ---
+# Melde-Grenze: ein Ladefehler darf keinen der Pruefer ueberspringen.
+try:
+    from ci_meldung import ausfall_warnung
+except Exception as _meld_err:  # noqa: BLE001
+    sys.stderr.write("ks-gate WARN: Melde-Modul nicht ladbar (%s).\n" % _meld_err)
+    def ausfall_warnung(text):
+        sys.stderr.write("ks-gate WARN: %s\n" % text)
+
+# --- Secret-Kern: GUARDED, Ladefehler blockt nicht geloeschte Pfade. ---
 try:
     from checks.secret import _is_secret
     _SECRET_ERR = None
@@ -96,13 +107,13 @@ def scan(entries=None):
     findings = []
     secret_warned = False
     for code, old, path in (staged_entries() if entries is None else entries):
-        # Secret-DATEI (fail-open). Loeschung einer Secret-Datei ist harmlos -> D ueberspringen.
+        # Loeschung einer Secret-Datei ist harmlos -> D ueberspringen.
         if code != "D":
             if _SECRET_ERR is not None:
                 if not secret_warned:
-                    findings.append(("warn", "secret", path,
-                                     "Secret-Kern (checks/secret) nicht ladbar (%s) "
-                                     "-> Secret-Datei-Pruefung AUS (fail-open)." % _SECRET_ERR))
+                    findings.append(("block", "secret", path,
+                                     "Secret-Pruefung ausgefallen: Kern (checks/secret) nicht "
+                                     "ladbar (%s) -> Commit blockiert; kein Fund behauptet." % _SECRET_ERR))
                     secret_warned = True
             elif _is_secret(path):
                 findings.append(("block", "secret", path,
@@ -131,18 +142,18 @@ def budget_findings(entries, nachricht=None):
                  "AGENTS.md wird in diesem Commit geloescht -> Budget-Pruefung uebersprungen "
                  "(kein Mess-Stand).")]
     if _KERN_BUDGET_ERR is not None:
-        return [("warn", "kern_budget", "AGENTS.md",
+        return [("warn", "kern_budget_ausfall", "AGENTS.md",
                  "Kern-Budget-Kern (checks/kern_budget) nicht ladbar (%s) -> "
                  "Budget-Pruefung AUS (Meldung statt Block)." % _KERN_BUDGET_ERR)]
-    repo = _repo_root()
-    if repo is None:
-        return [("warn", "kern_budget", "AGENTS.md",
-                 "Repo-Wurzel nicht ermittelbar -> Budget-Pruefung uebersprungen "
-                 "(Meldung statt Block).")]
     try:
+        repo = _repo_root()
+        if repo is None:
+            return [("warn", "kern_budget_ausfall", "AGENTS.md",
+                     "Repo-Wurzel nicht ermittelbar -> Budget-Pruefung ausgefallen "
+                     "(Meldung statt Block).")]
         findings, hinweise = _kern_budget_pruefe(repo, nachricht=nachricht)
     except Exception as exc:  # noqa: BLE001
-        return [("warn", "kern_budget", "AGENTS.md",
+        return [("warn", "kern_budget_ausfall", "AGENTS.md",
                  "Budget-Pruefung fehlgeschlagen (%s) -> kein Block (Meldung statt Block)." % exc)]
     for h in hinweise:
         sys.stderr.write("ks-gate INFO [kern_budget] %s\n" % h)
@@ -151,23 +162,19 @@ def budget_findings(entries, nachricht=None):
 
 def _nachricht_aus_argv(argv):
     """CI: `--msg-bereich <base>..<head>` -> alle Commit-Nachrichten des PR-Bereichs (fuer die
-    Freigabe-Zeile `Kern-Budget-Go:`). Ohne Argument: None. Unlesbarer Bereich -> Warnung
-    (die Freigabe zaehlt dann nicht = strenger Ausgang, nie stilles Durchlassen)."""
+    Freigabe-Zeile `Kern-Budget-Go:`). Ohne Argument: None. Unlesbarer Bereich -> Ausfall;
+    main() meldet ihn und prueft alle harten Grenzen trotzdem."""
     if "--msg-bereich" not in argv:
         return None
     i = argv.index("--msg-bereich")
     if i + 1 >= len(argv) or _KERN_BUDGET_ERR is not None:
-        sys.stderr.write("ks-gate WARN [kern_budget] --msg-bereich ohne Bereich oder "
-                         "Budget-Kern nicht ladbar -> Freigabe-Zeile wird nicht gelesen.\n")
-        return None
+        raise RuntimeError("--msg-bereich ohne Bereich oder Budget-Kern nicht ladbar; "
+                           "Freigabe-Zeile wird nicht gelesen")
     repo = _repo_root()
-    try:
-        from checks.kern_budget import nachrichten_bereich
-        return nachrichten_bereich(repo, argv[i + 1])
-    except Exception as exc:  # noqa: BLE001
-        sys.stderr.write("ks-gate WARN [kern_budget] Commit-Nachrichten des Bereichs nicht "
-                         "lesbar (%s) -> Freigabe-Zeile wird nicht gelesen.\n" % exc)
-        return None
+    if repo is None:
+        raise RuntimeError("Repo-Wurzel fuer Nachrichten-Bereich nicht ermittelbar")
+    from checks.kern_budget import nachrichten_bereich
+    return nachrichten_bereich(repo, argv[i + 1])
 
 
 def main(argv=None):
@@ -179,11 +186,19 @@ def main(argv=None):
         sys.stderr.write("ks-gate: interner Fehler bei der Staging-Analyse "
                          "-> Commit blockiert (fail-closed, P0 Secret-Schutz).\n%s\n" % exc)
         return 1
-    findings.extend(budget_findings(entries, _nachricht_aus_argv(argv)))
-    warns = [f for f in findings if f[0] == "warn"]
+    nachricht = None
+    try:
+        nachricht = _nachricht_aus_argv(argv)
+    except Exception as exc:  # noqa: BLE001
+        findings.append(("warn", "kern_budget_ausfall", "AGENTS.md",
+                         "Commit-Nachrichten nicht lesbar (%s); haelt nicht an." % exc))
+    findings.extend(budget_findings(entries, nachricht))
+    warns = [f for f in findings if f[0] in ("warn", "hinweis")]
     blocks = [f for f in findings if f[0] == "block"]
     for _, kind, path, reason in warns:
-        sys.stderr.write("ks-gate WARN [%s] %s: %s\n" % (kind, path, reason))
+        meldung = "ks-gate WARN [%s] %s: %s" % (kind, path, reason)
+        sys.stderr.write(meldung + "\n")
+        ausfall_warnung(meldung)
     if blocks:
         sys.stderr.write("\nks-gate: Commit BLOCKIERT (harness-neutraler Backstop):\n")
         for _, kind, path, reason in blocks:
@@ -191,7 +206,7 @@ def main(argv=None):
         sys.stderr.write("\nBewusst noetig? -> 'git commit --no-verify' "
                          "(umgeht ALLE pre-commit-Checks, auch den Secret-Scan).\n")
         return 1
-    return 0
+    return 3 if any(f[1] == "kern_budget_ausfall" for f in findings) else 0
 
 
 if __name__ == "__main__":

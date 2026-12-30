@@ -17,7 +17,7 @@ Die Tafel zeigt je Eintrag unter HANDLUNGSBEDARF `<routine> · EINGESCHRÄNKT ·
 
 | Check | Befehl | Zweck |
 |---|---|---|
-| Integrity | `python3 integrity_check.py --check` | 4 Checkpoints (A Session-Start · B vor Bauphase · C nach Bauphase · D Session-Ende); bei 🔴 Ursache klären vor Weiterbau |
+| Integrity | `python3 integrity_check.py --check` | 4 Checkpoints (A Session-Start · B vor Bauphase · C nach Bauphase · D Session-Ende); FAIL hält mit Exit 1 an, sonst AUSFALL mit Exit 3, sonst Exit 0; bei 🔴 Ursache klären vor Weiterbau. Ledger-Brüche sind WARN; nicht gelaufene pyflakes-/Ledger-Prüfung ist AUSFALL, nie OK. Warnung in Annotation und Job-Zusammenfassung; der Vortest übersetzt nur Exit 3 in Exit 0 |
 | Python-Syntax | `python3 -c "import ast; ast.parse(open('DATEI').read())"` | Parse-Check ohne Ausführung. **Hinweis:** `open()` nutzt auf Windows cp1252 → Quelldateien ASCII-sauber halten (oder `encoding='utf-8'`) |
 | Git-Status | `git status --short && git branch --show-current` | Worktree-Sauberkeit + aktueller Branch |
 | Deny-Test | (nach Settings-/Permission-Änderung) | Prüfen, dass gesperrte Pfade gesperrt bleiben |

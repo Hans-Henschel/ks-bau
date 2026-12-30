@@ -25,6 +25,104 @@ pytestmark = pytest.mark.schwer(
     zustaendig="ticket-4647")
 
 
+@pytest.mark.parametrize("fall", [
+    "timeout_bytes", "timeout_str", "timeout_leer", "traceback", "modul_pfad",
+    "absturz_stdout", "absturz_all", "absturz_kein_fund",
+])
+def test_ausfall_hat_eigenen_code_und_fail_geht_vor(tmp_path, monkeypatch, capsys, fall):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    (tmp_path / "probe.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(ic, "BASE_DIR", tmp_path)
+    def run(argv, **kwargs):
+        raise OSError("Startfehler")
+    monkeypatch.setattr(ic.subprocess, "run", run)
+    ausfall = ic.check_pyflakes()
+    assert ausfall.fail_count == 0 and ausfall.ok_count == 0
+    assert ic.print_report([ausfall]) == 3
+    aus = capsys.readouterr().out
+    assert "AUSFALL" in aus and "::warning::" in aus
+    assert "Startfehler" in summary.read_text(encoding="utf-8")
+    hart = ic.CategoryResult("Python", fail_count=1)
+    hart.issues.append(ic.Issue("FAIL", "python", "probe.py", "SyntaxError"))
+    assert ic.print_report([ausfall, hart]) == 1
+    assert "SyntaxError" in capsys.readouterr().out
+
+    # W13-C1c E2: Ein Absturz darf bereits ausgegebene harte Funde nicht verschlucken.
+    def crash(argv, **kwargs):
+        return subprocess.CompletedProcess(
+            argv, 1, "probe.py:1:1: undefined name 'fehlt'\n",
+            "Traceback (most recent call last):\nRuntimeError: kaputt\n")
+    monkeypatch.setattr(ic.subprocess, "run", crash)
+    gemischt = ic.check_pyflakes()
+    assert gemischt.fail_count == 1 and gemischt.ausfall_count == 1
+    assert gemischt.ok_count == 0
+    assert ic.print_report([gemischt]) == 1
+    aus = capsys.readouterr().out
+    assert "undefined name 'fehlt'" in aus and "AUSFALL" in aus
+    assert "::warning::" in aus
+
+    # W13-C1c Runde 4: Nur echte stdout-Fundzeilen bleiben neben Ausfall hart.
+    fund = "probe.py:1:1: undefined name 'fehlt'\n"
+    python_vorspann = sys.executable
+    if ":" not in python_vorspann:
+        python_vorspann = "Interpreter: " + python_vorspann
+    def ausgefallen(argv, **kwargs):
+        if fall.startswith("timeout"):
+            output = {"timeout_bytes": fund.encode("utf-8"),
+                      "timeout_str": fund, "timeout_leer": None}[fall]
+            raise subprocess.TimeoutExpired(
+                argv, 30, output=output,
+                stderr=b"RuntimeError: undefined name 'kein_fund'\n")
+        stdout, stderr = {
+            "traceback": ("", "Traceback (most recent call last):\n"
+                          "RuntimeError: undefined name 'kein_fund'\n"),
+            "modul_pfad": ("", python_vorspann + ": No module named pyflakes"),
+            "absturz_stdout": (fund, "Traceback (most recent call last):\n"
+                               "RuntimeError: undefined name 'kein_fund'\n"),
+            "absturz_all": (fund.rstrip("\n") + " in __all__\n",
+                            "Traceback (most recent call last):\nRuntimeError: kaputt\n"),
+            "absturz_kein_fund": (
+                "undefined name 'kein_fund'\nprobe.py:1: undefined name 'kein_fund'\n",
+                "Traceback (most recent call last):\nRuntimeError: kaputt\n"),
+        }[fall]
+        return subprocess.CompletedProcess(argv, 1, stdout, stderr)
+    monkeypatch.setattr(ic.subprocess, "run", ausgefallen)
+    ergebnis = ic.check_pyflakes()
+    hat_fund = fall in ("timeout_bytes", "timeout_str", "absturz_stdout", "absturz_all")
+    assert ergebnis.ausfall_count == 1
+    assert ergebnis.fail_count == int(hat_fund)
+    assert ergebnis.warn_count == 0 and ergebnis.ok_count == 0
+    assert [i.level for i in ergebnis.issues].count("AUSFALL") == 1
+    assert all(i.message == "undefined name 'fehlt'"
+               for i in ergebnis.issues if i.level == "FAIL")
+    assert ic.print_report([ergebnis]) == (1 if hat_fund else 3)
+    assert "AUSFALL" in capsys.readouterr().out
+
+
+def test_ledger_fund_meldet_ohne_fail(tmp_path, monkeypatch, capsys):
+    live = tmp_path / "docs" / "vorhaben" / "bench_data" / "live"
+    live.mkdir(parents=True)
+    (live / "probe.jsonl").write_text("{}\n", encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ic, "BASE_DIR", tmp_path)
+    bruch = SimpleNamespace(file="probe.jsonl", line_no=1, kind="hash", detail="Kettenbruch")
+    for art in ("breaks", "git_anchor_breaks", "import", "replay"):
+        def replay(**kwargs):
+            if art == "replay":
+                raise RuntimeError("Replay kaputt")
+            return SimpleNamespace(ok=False, breaks=[bruch] if art == "breaks" else [],
+                                   git_anchor_breaks=[bruch] if art == "git_anchor_breaks" else [])
+        monkeypatch.setattr(ic, "_blrv", None if art == "import" else SimpleNamespace(replay=replay))
+        result = ic.check_bench_live_chain()
+        assert result.fail_count == 0 and result.ok_count == 0
+        assert ic.print_report([result]) == (3 if art in ("import", "replay") else 0)
+        assert "::warning::" in capsys.readouterr().out
+    text = summary.read_text(encoding="utf-8")
+    assert "Kettenbruch" in text and "Replay kaputt" in text and "nicht importierbar" in text
+
+
 def test_keine_app_pruefungen_mehr(monkeypatch):
     # E2 (f) W-INTEGRITY-RAUSCHEN-1: die sechs App-Pruefungen und ihr Zubehoer sind weg;
     # Bau-Pruefungen bleiben. W-INTEGRITY-WEGB-1 E3: sieben Pruefungen, kein Foto-Teil;
@@ -106,8 +204,10 @@ def test_pyflakes_nicht_gelaufen_ist_fail(tmp_path, monkeypatch, fall, grund):
 
     monkeypatch.setattr(ic.subprocess, "run", run)
     ergebnis = ic.check_pyflakes()
-    assert ergebnis.fail_count == 1, ergebnis
+    # W13-C1c E2, CF33/CF34, Hans 2026-12-29: Ausfall ist weder Fund noch OK.
+    assert ergebnis.ausfall_count == 1 and ergebnis.fail_count == 0, ergebnis
     assert ergebnis.ok_count == 0
+    assert all(i.level == "AUSFALL" for i in ergebnis.issues)
     meldung = "\n".join(i.message for i in ergebnis.issues)
     assert grund in meldung
     assert f"{sys.executable} -m pip install -r requirements-adapter.txt" in meldung
@@ -136,7 +236,8 @@ def test_pyflakes_absturz_mit_exit_eins_ist_fail(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ic.subprocess, 'run', run)
     ergebnis = ic.check_pyflakes()
-    assert ergebnis.fail_count == 1, ergebnis
+    # W13-C1c E2, CF34, Hans 2026-12-29: Absturz mit 1 bleibt Ausfall, nicht Fund.
+    assert ergebnis.ausfall_count == 1 and ergebnis.fail_count == 0, ergebnis
     assert ergebnis.ok_count == 0
     assert any('nicht gelaufen' in i.message and 'Traceback' in i.message for i in ergebnis.issues)
 
