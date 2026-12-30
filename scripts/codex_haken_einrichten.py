@@ -10,8 +10,15 @@ Die Projekt-Datei `.codex/hooks.json` ist leer (Doppellauf vermeiden, Codex-Doku
 
 REGELN DIESES SKRIPTS:
   - Vorgabe Trockenlauf: zeigt die Zieldatei als Diff gegen den Ist-Stand, schreibt nichts.
+    `--ohne-diff` (nur Trockenlauf): statt des Diffs nur Dateiname, Positionen und Pfad des
+    KS-Einstiegs, keine Zeile aus der Benutzer-Datei (Ausgabe fuer Belege).
   - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
-  - `--datei <pfad>`: Zieldatei (Vorgabe `~/.codex/hooks.json`); Tests nutzen eine Temp-Kopie.
+  - `--datei <pfad>`: genau diese Zieldatei (leer oder nur Leerraum: Exit 2, nichts gelesen).
+    Ohne `--datei` alle Dateien aus `codex_dateien()`:
+    `~/.codex` (Pflicht) und jeder benutzte Orca-Ordner (mit `config.toml` oder `hooks.json`);
+    Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung;
+    fuer Orca-Dateien zeigt der Trockenlauf deshalb keinen Diff (wie `--ohne-diff`).
+    Ein gesperrter Orca-Ordner wird mit Gattung und Typname gemeldet; die anderen laufen weiter, Exit 2.
   - Baut die KS-Eintraege aus der kanonischen Liste (unten) und entfernt vorhandene KS-Eintraege
     (Marke: der Befehl zeigt auf `scripts/hooks/codex_user_einstieg.py`); alle fremden Eintraege -
     auch leere Gruppen - bleiben unveraendert (idempotent).
@@ -19,7 +26,15 @@ REGELN DIESES SKRIPTS:
     `orca\\agent-hooks` im Befehl, sonst ans Ende. Grund (Messung M26b): Orcas Installer entfernt nur
     eigene Eintraege und haengt sie ans Ende; stuenden die KS-Eintraege dahinter, verschob jedes
     Orca-Neuschreiben ihren Gruppen-Index und ihre Freigabe verfiele.
-  - Datei fehlt, unlesbar oder kein JSON: Abbruch Exit 2, nichts geschrieben.
+  - Fehlt die Zieldatei, legt `--schreiben` sie an. Unlesbar, kein JSON oder fremde Form: diese Datei
+    bleibt unberuehrt, die anderen laufen weiter, Exit 2 (Meldung nur mit Typnamen).
+  - Scheitert das Schreiben, nennt die Meldung Sicherung und `.broken_`-Datei; fehlt die Zieldatei
+    danach, kommt der alte Inhalt aus der Sicherung zurueck.
+  - Steht schon alles richtig: nichts schreiben, keine Sicherung.
+  - `--schreiben` nur, wenn der Hauptordner der Werkzeug-Klon ist (`KLON_PAAR`), sonst Exit 2 mit
+    dem richtigen Aufruf; der Trockenlauf laeuft ueberall.
+  - `--schreiben` bricht mit Exit 2 ab, wenn `KS_SYSTEM_ORT` nicht gesetzt ist: ohne die Variable
+    findet der Einstieg den Hauptordner nicht, die Haken taeten dort nichts.
   - `--schreiben` bricht ebenfalls mit Exit 2 ab, wenn `<Hauptordner>/scripts/hooks/codex_user_einstieg.py`
     fehlt: die Eintraege wuerden sonst in jeder Codex-Sitzung mit `python`-Exit 2 enden. Der
     Trockenlauf nennt das als Warnung.
@@ -29,13 +44,16 @@ Hauptordner = Elternordner von `git rev-parse --git-common-dir` am Skript-Ort (W
 `statusMessage` steht nur an den beiden PreToolUse-Haken und zwar wortgleich wie in der bisherigen
 `.codex/hooks.json`; alle anderen bleiben meldungslos (keine neue sichtbare Meldung).
 
-Ausgabe ist ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention).
+Eigene Texte sind ASCII (Windows cp1252, feedback_helper_skript_encoding_konvention); Zeichen aus der
+Benutzer-Datei, die die Konsole nicht kennt, werden in der Ausgabe ersetzt.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import difflib
+import io
 import json
 import os
 import subprocess
@@ -206,33 +224,223 @@ def _sicherung(pfad):
     return ziel
 
 
+def _vorhanden(pfad):
+    """Wie `exists()`, aber eine Sperre wirft (`exists()` kann sie als "fehlt" verschlucken)."""
+    try:
+        os.stat(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def codex_dateien(env=None, gesperrt=None):
+    """[(pfad, gattung)] aller zu versorgenden Dateien; `gattung` ist None fuer `~/.codex` (Pflicht),
+    sonst der Name in der Meldung. Orca-Ordner zaehlen nur, wenn Codex sie benutzt.
+
+    Ein gesperrter Orca-Ordner wird nur mit Gattung und Typname gemeldet (der Pfad traegt die
+    Konto-Kennung) und, falls `gesperrt` eine Liste ist, dort als (gattung, typname) vermerkt."""
+    env = os.environ if env is None else env
+    dateien = [(Path(VORGABE_DATEI).expanduser(), None)]
+    appdata = env.get("APPDATA")
+    if not appdata:
+        return dateien
+    orca = Path(appdata) / "orca"
+    kandidaten = [(orca / "codex-runtime-home" / "home", "Orca-Laufordner")]
+    konten = orca / "codex-accounts"
+
+    def melde(gattung, fehler):
+        sys.stderr.write("Abbruch: Ordner nicht lesbar: %s (%s)\n" % (gattung, type(fehler).__name__))
+        if gesperrt is not None:
+            gesperrt.append((gattung, type(fehler).__name__))
+
+    try:
+        namen = sorted(os.listdir(konten))
+    except (FileNotFoundError, NotADirectoryError):
+        namen = []
+    except OSError as fehler:
+        namen = []
+        melde("Orca-Profil", fehler)
+    kandidaten += [(konten / name / "home", "Orca-Profil") for name in namen]
+    for heim, gattung in kandidaten:
+        try:
+            benutzt = _vorhanden(heim / "config.toml") or _vorhanden(heim / "hooks.json")
+        except OSError as fehler:
+            melde(gattung, fehler)
+            continue
+        if benutzt:
+            dateien.append((heim / "hooks.json", gattung))
+    return dateien
+
+
+def _werkzeug_klon():
+    """`<Fremd-Ordner>/ks-bau/_haupt` dieses Rechners; None, wenn der Ort nicht bestimmbar ist."""
+    try:
+        from scripts import wurzeln
+        from scripts.hooks.codex_user_einstieg import KLON_PAAR
+        return Path(wurzeln.systemorte().fremd_ordner).joinpath(*KLON_PAAR)
+    except Exception:  # jede Ursache heisst: Ort unbekannt, --schreiben bricht ab
+        return None
+
+
+def _gleicher_ordner(a, b):
+    """Aufgeloeste Pfade, Gross/Klein und Schraegstriche egal."""
+    formen = [_pfad_mit_schraegstrichen(Path(p).resolve()).casefold() for p in (a, b)]
+    return formen[0] == formen[1]
+
+
+def _klon_aufruf(klon):
+    """Der richtige Aufruf; ohne bestimmbaren Klon mit Platzhalter."""
+    basis = _pfad_mit_schraegstrichen(klon) if klon else "<Fremd-Ablage>/ks-bau/_haupt"
+    return 'python "%s/scripts/%s" --schreiben' % (basis, Path(__file__).name)
+
+
+def _form_ok(hooks):
+    """True, wenn `entferne_ks()` und `setze_ks()` mit der Form umgehen koennen."""
+    if not isinstance(hooks, dict):
+        return False
+    for gruppen in hooks.values():
+        if not isinstance(gruppen, list):
+            return False
+        for gruppe in gruppen:
+            if not isinstance(gruppe, dict):
+                return False
+            haken = gruppe.get("hooks", [])
+            if not isinstance(haken, list) or not all(isinstance(h, dict) for h in haken):
+                return False
+    return True
+
+
+def _richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff=False):
+    """Eine Zieldatei; Exit-Code 0 oder 2. Bei gesetzter `gattung` nennt keine Zeile den Pfad."""
+    name = "%s (%s)" % (gattung, pfad.name) if gattung else str(pfad)
+    # Nicht `lexists()`: das meldet bei jedem Zugriffsfehler "fehlt".
+    try:
+        os.lstat(pfad)
+        fehlt = False
+    except (FileNotFoundError, NotADirectoryError):
+        fehlt = True
+    except OSError as fehler:
+        sys.stderr.write("Abbruch: Datei nicht lesbar: %s (%s)\n" % (name, type(fehler).__name__))
+        return 2
+    alt, daten = "", {}
+    try:
+        if not fehlt:
+            alt = pfad.read_text(encoding="utf-8")
+            daten = json.loads(alt)
+    except (OSError, ValueError) as fehler:
+        sys.stderr.write("Abbruch: Datei nicht lesbar oder kein JSON: %s (%s)\n"
+                         % (name, type(fehler).__name__))
+        return 2
+    hooks = daten.get("hooks", {}) if isinstance(daten, dict) else None
+    if not _form_ok(hooks):
+        sys.stderr.write("Abbruch: unerwartete Form in %s (nichts geschrieben)\n" % name)
+        return 2
+
+    vorher = None if fehlt else json.loads(alt)
+    daten.setdefault("hooks", {})
+    entferne_ks(daten)
+    positionen = setze_ks(daten, ks_gruppen(einstieg_text))
+    neu = _neuer_text(daten)
+
+    print("Zieldatei: %s%s" % (name, " (fehlt)" if fehlt else ""))
+    for ereignis, stellen in positionen.items():
+        print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
+    # Der Diff zeigt auch fremde Zeilen; in Orca-Dateien koennen sie die Konto-Kennung tragen.
+    ohne_diff = ohne_diff or bool(gattung)
+    if ohne_diff:
+        print("KS-Einstieg: %s" % einstieg_text)
+
+    if daten == vorher:
+        print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
+    elif not schreiben:
+        if not ohne_diff:
+            print(_diff(alt, neu, name), end="")
+    else:
+        sicherung, vorher_kaputt = None, set()
+        try:
+            neu.encode("utf-8")  # einzelnes Surrogat: scheitern, bevor eine Sicherung entsteht
+            vorher_kaputt = _kaputt_dateien(pfad)
+            if not fehlt:
+                ziel = _sicherung(pfad)
+                ziel.write_bytes(pfad.read_bytes())
+                sicherung = ziel
+            # Das Schreib-Protokoll nennt im Fehlerfall den ganzen Pfad (Konto-Kennung).
+            with contextlib.redirect_stdout(io.StringIO()):
+                atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
+        except (OSError, ValueError) as fehler:
+            sys.stderr.write("Abbruch: Schreiben fehlgeschlagen: %s (%s)\n"
+                             % (name, type(fehler).__name__))
+            _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt)
+            return 2
+        if not fehlt:
+            print("Sicherung: %s" % (sicherung.name if gattung else sicherung))
+        print("Geschrieben: %s" % name)
+    return 0
+
+
+def _kaputt_dateien(pfad):
+    """`.broken_*`-Geschwister, die `atomic_write_text()` neben der Zieldatei ablegt."""
+    try:
+        return set(pfad.parent.glob(pfad.stem + ".broken_*" + pfad.suffix))
+    except OSError:
+        return set()
+
+
+def _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt):
+    """Nennt Sicherung und `.broken_`-Datei (Orca: nur Dateinamen) und legt eine fehlende Zieldatei
+    aus der Sicherung zurueck."""
+    def zeige(p):
+        return p.name if gattung else str(p)
+
+    if sicherung is not None:
+        sys.stderr.write("Sicherung: %s\n" % zeige(sicherung))
+    for kaputt in sorted(_kaputt_dateien(pfad) - vorher_kaputt):
+        sys.stderr.write("Beschaedigte Datei abgelegt als: %s\n" % zeige(kaputt))
+    if sicherung is None or os.path.lexists(pfad):
+        return
+    try:
+        pfad.write_bytes(sicherung.read_bytes())
+    except OSError as fehler:
+        sys.stderr.write("Zieldatei fehlt, Zuruecklegen fehlgeschlagen (%s)\n" % type(fehler).__name__)
+        return
+    sys.stderr.write("Zieldatei fehlte: alter Inhalt aus der Sicherung zurueckgelegt\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="KS-Codex-Haken in die Benutzer-Datei einrichten (Vorgabe: Trockenlauf).")
     parser.add_argument("--schreiben", action="store_true",
                         help="wirklich schreiben (vorher Sicherungskopie daneben)")
-    parser.add_argument("--datei", default=VORGABE_DATEI,
-                        help="Zieldatei (Vorgabe %s)" % VORGABE_DATEI)
+    parser.add_argument("--datei", default=None,
+                        help="nur diese Zieldatei (Vorgabe: %s und benutzte Orca-Ordner)" % VORGABE_DATEI)
+    parser.add_argument("--ohne-diff", action="store_true",
+                        help="nur Trockenlauf: keine Zeile der Benutzer-Datei ausgeben")
     args = parser.parse_args(argv)
-
-    pfad = Path(args.datei).expanduser()
-    if not pfad.is_file():
-        sys.stderr.write("Abbruch: Datei nicht gefunden: %s (nichts geschrieben)\n" % pfad)
+    if args.schreiben and args.ohne_diff:
+        parser.error("--ohne-diff gilt nur fuer den Trockenlauf")
+    if args.datei is not None and not args.datei.strip():
+        sys.stderr.write("Abbruch: --datei ist leer (nichts gelesen, nichts geschrieben)\n")
         return 2
-    try:
-        alt = pfad.read_text(encoding="utf-8")
-        daten = json.loads(alt)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as fehler:
-        sys.stderr.write("Abbruch: Datei nicht lesbar oder kein JSON: %s (%s)\n" % (pfad, fehler))
-        return 2
-    if not isinstance(daten, dict) or not isinstance(daten.get("hooks", {}), dict):
-        sys.stderr.write("Abbruch: unerwartete Form in %s (nichts geschrieben)\n" % pfad)
-        return 2
+    # Zeichen ausserhalb der Konsolen-Kodierung (Diff, Pfade) ersetzen statt abbrechen.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
 
     ordner = hauptordner()
     if ordner is None:
         sys.stderr.write("Abbruch: Hauptordner nicht bestimmbar (git rev-parse --git-common-dir)\n")
         return 2
+    if args.schreiben:
+        if not os.environ.get("KS_SYSTEM_ORT", "").strip():
+            sys.stderr.write("Abbruch: KS_SYSTEM_ORT ist nicht gesetzt (nichts geschrieben)\n"
+                             "Ohne diese Variable finden die Haken den Hauptordner nicht.\n")
+            return 2
+        klon = _werkzeug_klon()
+        if klon is None or not _gleicher_ordner(ordner, klon):
+            grund = ("Ort des Werkzeug-Klons nicht bestimmbar" if klon is None
+                     else "%s ist nicht der Werkzeug-Klon" % ordner)
+            sys.stderr.write("Abbruch: %s (nichts geschrieben)\nRichtiger Aufruf: %s\n"
+                             % (grund, _klon_aufruf(klon)))
+            return 2
     einstieg = ordner / "scripts" / "hooks" / "codex_user_einstieg.py"
     einstieg_text = _pfad_mit_schraegstrichen(einstieg)
     if not einstieg.is_file():
@@ -243,31 +451,15 @@ def main(argv=None):
             return 2
         print("WARNUNG: Einstiegs-Skript fehlt: %s - --schreiben wuerde abbrechen." % einstieg)
 
-    daten.setdefault("hooks", {})
-    entferne_ks(daten)
-    positionen = setze_ks(daten, ks_gruppen(einstieg_text))
-    neu = _neuer_text(daten)
-
-    print("Zieldatei: %s" % pfad)
-    for ereignis, stellen in positionen.items():
-        print("%s: KS-Gruppen an Position %s" % (ereignis, ", ".join(str(s) for s in stellen)))
-
+    gesperrt = []
+    dateien = ([(Path(args.datei).expanduser(), None)] if args.datei is not None
+               else codex_dateien(gesperrt=gesperrt))
+    schlechtester = max([_richte_ein(pfad, gattung, einstieg_text, args.schreiben, args.ohne_diff)
+                         for pfad, gattung in dateien] + ([2] if gesperrt else []))
     if not args.schreiben:
-        unterschied = _diff(alt, neu, pfad)
-        if unterschied:
-            print(unterschied, end="")
-        else:
-            print("Keine Aenderung: die KS-Gruppen stehen bereits so in der Datei.")
         print("Trockenlauf: nichts geschrieben. Mit --schreiben anwenden.")
-    else:
-        sicherung = _sicherung(pfad)
-        sicherung.write_bytes(pfad.read_bytes())
-        atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
-        print("Sicherung: %s" % sicherung)
-        print("Geschrieben: %s" % pfad)
-
     print("Hans gibt diese Haken in Codex einmal ueber /hooks frei (Hash an den Eintrag gebunden).")
-    return 0
+    return schlechtester
 
 
 if __name__ == "__main__":
