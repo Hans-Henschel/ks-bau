@@ -5454,16 +5454,11 @@ def cmd_check(args, register=None):
             key, {j: (f["cli"], f["model"]) for j, f in enumerate(findings) if j != idx},
             len(findings), kand, karte, bau_modell=getattr(args, "bau_modell", None),
             pruef_art=getattr(args, "pruef_art", None), gesperrt=gesperrt)[idx]
-        if neu is None:
+        if neu is None or not familien_frei(args):  # `an`: kein Ersatz, wie auf main
             return None
-        paare = [(f["cli"], f["model"]) for f in findings]
-        paare[idx] = neu
-        # Eine echte fremde Familie braucht weder Tafel noch Hinweis.
-        if familien_arten(key, paare, karte, bau_modell=getattr(args, "bau_modell", None),
-                          pruef_art=getattr(args, "pruef_art", None)):
-            if not familien_frei(args):
-                return None
-            args._familien_frei = True
+        args._familien_frei = True
+        for k in kand:
+            plaetze.setdefault((k["cli"], k["model"]), (k["cli"], k.get("platz", k["model"])))
         return {"cli": neu[0], "model": neu[1], "familie": familie(neu[1])}
 
     # --- A3.3: Effort pro Slot (Default = globaler --effort wie heute) ------

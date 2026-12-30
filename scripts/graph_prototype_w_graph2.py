@@ -805,6 +805,8 @@ class GraphState(TypedDict):
     # unsichtbar.
     wechsel_vermerk: list
     effort_override: list
+    # #6085: `pruefer_override`/`effort_override` wie vom Aufrufer gesetzt (Start, Fortsetzen).
+    aufrufer_vorgaben: Optional[dict]
     bau_modell_override: Optional[str]
     # Zusatz gegenueber der Plan-Liste: die Aufruf-CLI gehoert zum Modellnamen.
     # Die Live-Registry liefert (cli, model) — ein Modell mit falscher --cli waere ein
@@ -2681,19 +2683,6 @@ def pruefen_node(state: GraphState) -> dict:
     # 77-t1308: auch bei Teil-Ausfall nur die auswertbaren Slots ersetzen.
     if (result.returncode in (0, 1, 2, 4) and not report.get("parse_fehler")
             and report.get("findings")):
-        # #6085: Plaetze mit gleicher Familie nicht festhalten, die naechste Runde
-        # zieht sie neu; auch einen dort von der Eskalation eingewechselten Pruefer.
-        gelockert = {p["platz"] for p in
-                     (report.get("familien_gelockert") or {}).get("plaetze", [])}
-        # Der Vermerk nennt den Startnamen, der Pin ggf. den Platz-Namen (#5420).
-        eingewechselt = [(v["slot"], v["ersatz"]["cli"], v["ersatz"]["model"])
-                         for v in state.get("wechsel_vermerk") or []
-                         if v["slot"] in gelockert and v.get("herkunft") != "vorrunde"]
-        bleibt = [(i, c, m) for i, c, m in overrides if not {
-            (int(i), c, m), (int(i), c, model_registry.startname(m, aufgabe="pruefung"))
-        } & set(eingewechselt)]
-        if len(bleibt) != len(overrides):
-            updates["pruefer_override"] = bleibt
         updates["pruefer_paar_fest"] = [
             # #5420: der Pin traegt den Rotations-Platz, wenn der Befund ihn nennt.
             (slot, f["cli"], f.get("platz") or f["model"])
@@ -2701,9 +2690,12 @@ def pruefen_node(state: GraphState) -> dict:
             if isinstance(f, dict) and f.get("adapter_exit") == 0
             and f.get("returncode") == 0 and f.get("verdict") in ("GO", "NO-GO")
             and not f.get("pruefblockade") and f.get("cli") and f.get("model")
-            and slot not in gelockert
         ]
         updates["pruefer_paar_bauer"] = bau_modell
+    # #6085: hat `familien=aus` gelockert, gelten nur noch die Festlegungen des Aufrufers.
+    vorgaben = state.get("aufrufer_vorgaben")
+    if vorgaben is not None and "familien_gelockert" in report:
+        updates.update(vorgaben, pruefer_paar_fest=[])
     return {
         **updates,
         "pruefen_returncode": result.returncode,
@@ -9893,6 +9885,12 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
                             for e in state_in["pruefer_override"]})
             profil_feld["pruefer_override"] = [je_slot[s]
                                                for s in sorted(je_slot)]
+            vorgaben = (faden_werte or {}).get("aufrufer_vorgaben")
+            if vorgaben is not None:
+                neu = {int(e[0]): tuple(e) for e in
+                       [*vorgaben["pruefer_override"], *state_in["pruefer_override"]]}
+                profil_feld["aufrufer_vorgaben"] = dict(
+                    vorgaben, pruefer_override=[neu[s] for s in sorted(neu)])
             # Runde 2: stehen nach der Zusammenfuehrung beide Slots fest, muss
             # das Paar aus zwei Familien sein (wie gegencheck es spaeter
             # verlangt) — sonst Ende VOR dem Fortsetzen.
@@ -9994,6 +9992,9 @@ def run(state_in: GraphState, state_out_path: Optional[str] = None,
         # W-b6 (Bauteil 4): ein WARTENDER Halt auf diesem Faden
         # wird nicht mehr still geraeumt — laut abgewiesen; nur
         # `--halt-verwerfen` wirft den alten Halt ausdruecklich weg.
+        state_in["aufrufer_vorgaben"] = {
+            feld: list(state_in.get(feld) or [])
+            for feld in ("pruefer_override", "effort_override")}
         halt_grund = _wartender_halt_grund(compiled, config)
         if halt_grund:
             if not state_in.get("halt_verwerfen"):

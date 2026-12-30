@@ -482,17 +482,39 @@ def test_plan_gc_reicht_ticket_kennung_durch(monkeypatch, tmp_path):
         assert "--welle-id" not in cmd
 
 
-def test_gelockerte_plaetze_nicht_festgehalten(monkeypatch):
-    findings = [dict(cli="opencode", model=m, adapter_exit=0, returncode=0, verdict="NO-GO")
-                for m in (SOL, TERRA)]
-    report = {"findings": findings, "familien_gelockert": {
-        "herkunft": "Tafel", "plaetze": [{"platz": 1, "modell": "opencode/" + TERRA,
-                                          "art": "gleiche Familie"}]}}
-    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **kw: types.SimpleNamespace(
-        returncode=2, stdout=json.dumps(report), stderr=""))
+def test_nach_gelockerter_runde_gilt_nur_der_aufrufer(monkeypatch):
+    paare = [("opencode", SOL), ("opencode", TERRA)]
+    karte = _karte(*paare)
+    report = {"findings": [dict(cli=c, model=m, adapter_exit=0, returncode=0, verdict="NO-GO")
+                           for c, m in paare],
+              "familien_gelockert": {"herkunft": "Tafel",
+                                     "plaetze": gc.familien_arten("claude", paare, karte)}}
+    befehle = []
+
+    def pruef_lauf(cmd, *a, **kw):
+        befehle.append(cmd)
+        return types.SimpleNamespace(returncode=2, stdout=json.dumps(report), stderr="")
+
+    monkeypatch.setattr(gp.subprocess, "run", pruef_lauf)
+    aufrufer = {"pruefer_override": [(1, "opencode", TERRA)], "effort_override": []}
     state = {"welle_id": "TEST-familien", "set_id": "ticket-6085", "native": "claude",
-             "build_model": "some-model", "prompt_file": str(_REPO / "AGENTS.md")}
-    assert gp.pruefen_node(state)["pruefer_paar_fest"] == [(0, "opencode", SOL)]
+             "build_model": "some-model", "prompt_file": str(_REPO / "AGENTS.md"),
+             "aufrufer_vorgaben": aufrufer,
+             # Platz 0 und die Denkstufe hat die Eskalation gesetzt.
+             "pruefer_override": [(0, "opencode", SOL), (1, "opencode", TERRA)],
+             "effort_override": [(0, "high")]}
+    neu = gp.pruefen_node(state)
+    assert neu["pruefer_paar_fest"] == []
+    assert neu["pruefer_override"] == aufrufer["pruefer_override"]
+    assert neu["effort_override"] == []
+    gp.pruefen_node(dict(state, **neu))
+    assert [w for w in befehle[-1] if w.startswith(("0=", "1="))] == ["1=opencode:" + TERRA]
+
+    # Alter Faden ohne das Feld: wie auf main.
+    del state["aufrufer_vorgaben"]
+    alt = gp.pruefen_node(state)
+    assert "pruefer_override" not in alt and "effort_override" not in alt
+    assert [s for s, _c, _m in alt["pruefer_paar_fest"]] == [0, 1]
 
 
 class _Faden:
@@ -598,16 +620,22 @@ def test_eskalation_legt_nur_getauschten_platz_fest(welt, lauf, monkeypatch):
     assert aufrufe.count(("opencode", SOL)) >= 1 and len(aufrufe) == len(bericht["findings"]) == 2
 
 
-def test_fremder_ersatz_aus_reserve_ohne_tafel(welt, lauf, monkeypatch):
+def test_an_zieht_im_lauf_keine_reserve(welt, lauf, monkeypatch):
     dritte = ("agy", "agy/gemini-4-neon-medium")  # nur in der Zen-Reserve
     monkeypatch.setattr(mr, "zen_reserve_kandidaten",
                         lambda *a, **k: [{"cli": dritte[0], "model": dritte[1]}])
-    code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,),
-                                       karte=_karte(*ZWEI_FAMILIEN, dritte))
+    karte = _karte(*ZWEI_FAMILIEN, dritte)
     start = (dritte[0], mr.startname(dritte[1], aufgabe="pruefung"))
-    assert code == gc.EX_GO and start in aufrufe, err
-    assert welt.aufrufe == [] and HINWEIS not in err
-    assert "familien_gelockert" not in bericht and "familien_hinweis" not in bericht
+    code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,), karte=karte)
+    assert code != gc.EX_GO and start not in aufrufe, err
+    assert err.count(HINWEIS) == 1 and bericht["familien_hinweis"].startswith(HINWEIS), err
+    assert "familien_gelockert" not in bericht
+
+    welt.tickets[TAFEL] = ["Halte-Tafel: familien=aus"]
+    code, bericht, aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,), karte=karte)
+    assert code == gc.EX_GO and aufrufe[-1] == start, err
+    assert sorted(f.get("platz", f["model"]) for f in bericht["findings"]) == [dritte[1], TERRA]
+    assert "familien_gelockert" not in bericht and HINWEIS not in err
 
 
 def test_ticket_unlesbar_wackler_ergibt_an(welt):
@@ -770,27 +798,7 @@ def test_konto_im_lauf_leer_zieht_keine_reserve(welt, lauf, monkeypatch):
     assert _arten(bericht) == ["frischer Lauf"]
 
 
-# --- Audit-Nachbesserung: Wechsel loesen, leeres Konto, fehlender gh-Ordner ----
-def test_eingesprungener_pruefer_wird_neu_gezogen(monkeypatch):
-    # `platz`-Name im Pin, Startname im Vermerk (#5420).
-    pin = "agy/gemini-4-neon-medium"
-    start = mr.startname(pin, aufgabe="pruefung")
-    findings = [dict(cli=c, model=m, adapter_exit=0, returncode=0, verdict="NO-GO")
-                for c, m in (("claude", OPUS), ("agy", start))]
-    report = {"findings": findings, "familien_gelockert": {"herkunft": "Tafel", "plaetze": [
-        {"platz": 0, "modell": "claude/" + OPUS, "art": "gleiche Familie"},
-        {"platz": 1, "modell": "agy/" + start, "art": "gleiche Familie"}]}}
-    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **kw: types.SimpleNamespace(
-        returncode=2, stdout=json.dumps(report), stderr=""))
-    state = {"welle_id": "TEST-familien", "set_id": "ticket-6085", "native": "claude",
-             "build_model": "some-model", "prompt_file": str(_REPO / "AGENTS.md"),
-             # Platz 0 hat der Aufrufer festgelegt, Platz 1 die Eskalation.
-             "pruefer_override": [(0, "claude", OPUS), (1, "agy", pin)],
-             "wechsel_vermerk": [{"slot": 1, "ersetzt": {"cli": "opencode", "model": DSF},
-                                  "ersatz": {"cli": "agy", "model": start}, "grund": "x"}]}
-    assert gp.pruefen_node(state)["pruefer_override"] == [(0, "claude", OPUS)]
-
-
+# --- Audit-Nachbesserung: leeres Konto, fehlender gh-Ordner -------------------
 def test_eskalation_achtet_leeres_konto(welt, monkeypatch):
     # Platz 0: Modell nicht im Abo; der andere Lauf: Konto `openai` leer. Terra haengt daran.
     karte = _karte(("opencode", TERRA), ("opencode", SOL), ("claude", SONNET))
