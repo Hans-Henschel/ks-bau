@@ -1181,18 +1181,20 @@ def ticket_nr_aus_ordner(wurzel) -> tuple:
                       % (zweig, ticket_sitzung.ZWEIG_PRAEFIX))
     nr = treffer.group(1)
     pfad = str(wurzel)
-    dach = _wurzeln.DEFAULT_MAIN_ROOT + ".worktrees/"
+    daecher = []
     if os.name != "nt":
-        # Pruefe den tatsaechlichen Ort, auch bei relativen Pfaden/Symlinks.
+        # Pruefe den tatsaechlichen Ort, auch bei relativen Pfaden/Symlinks. Altes und neues Dach.
         pfad = os.path.realpath(pfad)
-        dach = os.path.realpath(dach).replace("\\", "/").rstrip("/") + "/"
-    else:
-        dach = dach.replace("\\", "/").lower()
+        try:
+            alt = _wurzeln.systemorte().arbeitsordner_dach
+            neu = _wurzeln.neues_dach(_wurzeln.CODE_ORDNERNAME)
+        except _wurzeln.WurzelFehler as exc:
+            return None, str(exc)
+        daecher = [os.path.realpath(d).replace("\\", "/").rstrip("/") + "/"
+                   for d in (_wurzeln.DEFAULT_MAIN_ROOT + ".worktrees", alt, neu) if d]
     ordner = os.path.basename(os.path.normpath(pfad))
     norm = pfad.replace("\\", "/").rstrip("/")
-    if os.name == "nt":
-        norm = norm.lower()
-    if (os.name == "nt" or norm.startswith(dach)) and ordner != nr:
+    if (os.name == "nt" or norm.startswith(tuple(daecher))) and ordner != nr:
         return None, ("Ordnername %r passt nicht zur Ticket-Nummer %s aus Zweig %r"
                       % (ordner, nr, zweig))
     return nr, ""
@@ -3002,9 +3004,12 @@ def plan_wurzel(state) -> str:
             and tuple(p.casefold() for p in common.parent.parts[-2:]) != _wurzeln.KLON_PAAR):
         return basis  # Bewiesen anderes Repo: keine Ticket-Papier-Suche.
     orte = _wurzeln.systemorte()
-    papier = Path(orte.fremd_ordner) / _wurzeln.PAPIER_ORDNERNAME / Path(basis).name
+    # Beide moeglichen Papier-Orte (alt, ggf. neu) gehoeren in den Schluessel.
+    papier_orte = _wurzeln.ticket_orte(_wurzeln.PAPIER_ORDNERNAME, Path(basis).name,
+                                       orte.fremd_ordner)
     key = (basis, einstellungen, git_stand,
-           _plan_git_stand(papier)[1], _plan_git_stand(orte.hauptordner)[1])
+           tuple(_plan_git_stand(p)[1] for p in papier_orte if p),
+           _plan_git_stand(orte.hauptordner)[1])
     if key not in _PLAN_WURZEL_CACHE:
         papier = _wurzeln.papier_basis(workspace_root=absolut)
         _PLAN_WURZEL_CACHE[key] = basis if Path(papier) == Path(absolut) else papier

@@ -18,7 +18,9 @@ STATE_ROOT_VORGABE aus dem gefundenen Ort ab (W-ZIELBILD-ORT-1).
 """
 
 import os
+import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,6 +31,7 @@ sys.path.insert(0, os.path.join(_REPO, "scripts", "hooks"))
 import wurzeln                          # noqa: E402
 import session_label                    # noqa: E402
 from checks import mainfolder           # noqa: E402
+from start_hilfe import verborgen_kwargs  # noqa: E402
 from _ort_hilfe import PROBE_DACH, PROBE_HAUPT, PROBE_ORT  # noqa: E402
 
 
@@ -43,7 +46,7 @@ def test_hauptordner_namen_sind_alt_und_neu():
     assert _hauptordner_namen() == {"01_agent", "bau_system"}
 
 
-def test_grundkopie_paar_namen_gleich_den_konstanten():
+def test_grundkopie_paar_namen_gleich_den_konstanten(tmp_path, monkeypatch):
     """B′6 Test 45: B′8.1 muss beide Listen beim Hauptordner-Umzug gleichzeitig umstellen."""
     import ticket_sitzung
     assert (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
@@ -51,8 +54,14 @@ def test_grundkopie_paar_namen_gleich_den_konstanten():
     assert wurzeln.KLON_PAAR == (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
                                 ticket_sitzung.GRUNDKOPIE)
     import codex_user_einstieg
-    assert codex_user_einstieg.KLON_PAAR == (ticket_sitzung.WERKZEUG_PROJEKT.casefold(),
-                                             ticket_sitzung.GRUNDKOPIE)
+    # Der Codex-Einstieg fuehrt keine eigene Namens-Kopie: er erlaubt, was `wurzeln.code_grundkopie()` nennt.
+    klon = tmp_path / "woanders" / "klon"
+    subprocess.run(["git", "init", "-q", str(klon)], check=True, capture_output=True, timeout=60,
+                   stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    monkeypatch.setattr(wurzeln, "systemorte", lambda: SimpleNamespace(
+        hauptordner=str(tmp_path / "haupt"), fremd_ordner=str(tmp_path / "ablage")))
+    monkeypatch.setattr(wurzeln, "code_grundkopie", lambda ablage: str(klon))
+    assert (klon / ".git").resolve() in codex_user_einstieg._erlaubte_git_verzeichnisse()
     assert ticket_sitzung.PAPIER_PROJEKT == wurzeln.PAPIER_ORDNERNAME
     # B′8.1: genau zwei Grundkopien - Werkzeug-Projekt und kuenftige Papier-Grundkopie.
     assert set(mainfolder.GRUNDKOPIE_PAARE) == {

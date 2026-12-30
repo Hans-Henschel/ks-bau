@@ -21,6 +21,12 @@ Vorrang: Parameter > spezifische Variable (Widerspruch wird gemeldet) >
 ``KS_SYSTEM_ORT`` > Lage des Hauptordners. ``control_root`` (Ort des CODES, aus
 ``__file__``) bewegt die Einstellung nicht.
 
+ZWEI ORTE (W-KSBAU-6 B′8.1): Ticket-Ordner, Papier-Ordner und die Grundkopien
+``ks-bau``/``kalter-stern`` werden am alten UND am neuen Ort (``<Ort>/<projekt>``)
+gefunden (:func:`ticket_orte`, :func:`ticket_ordner`, :func:`grundkopie_ort`).
+Wo NEUE Ordner entstehen, sagt allein der Schalter-Eintrag je Projekt
+(:func:`umzug_aktiv`). Neue Orte gibt es nur mit gesetzter Orts-Einstellung.
+
 VORRANG: Parameter > Umgebung > Vorgabe. **Mit einer benannten Ausnahme:**
 ``control_root`` hat KEINEN Umgebungs-Weg — der wurde im Vertrag ausdruecklich
 verworfen (§3: „unsichtbar im Aufruf, nicht nachvollziehbar im Protokoll").
@@ -45,6 +51,7 @@ an stdlib). Kein Konsument wird von hier importiert.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -126,6 +133,11 @@ INSTALLIERT_NAME = "ks-bau-installiert"
 # B′6 E11: feste Rollen-Namen, eine Quelle fuer Papier und den Klon-Erkenner.
 PAPIER_ORDNERNAME = "kalter-stern"
 KLON_PAAR = ("ks-bau", "_haupt")
+# Code-Ordner der Tickets am neuen Ort: `<Ort>/ks-bau/<nr>`; Papier: `<Ort>/kalter-stern/<nr>`.
+CODE_ORDNERNAME = "ks-bau"
+# Schalter-Eintraege je Projekt: `<Ort>/_betrieb/umzug/<projekt>.json`.
+UMZUG_REL = "_betrieb/umzug"
+UMZUG_VERSION = 1
 # Nicht gelesen, sondern BEWACHT: wer das setzt, meint den verworfenen Weg.
 ENV_CONTROL_ROOT_VERBOTEN = ("KS_CONTROL_ROOT", "CONTROL_ROOT")
 
@@ -363,7 +375,7 @@ def ticket_papier_ordner(workspace_root, fremd_ordner=None, *, env=None, system_
     if tuple(klon.casefold().split("/")[-2:]) != KLON_PAAR:
         return None  # Fremd-Werkstueck/alt/Frischklon: Papier-Regel gilt nicht
     orte = systemorte(system_ort=system_ort, fremd_ordner=fremd_ordner, env=env)
-    papier = _ort_pfad(_ort_pfad(orte.fremd_ordner, PAPIER_ORDNERNAME), nr)
+    papier = ticket_ordner(PAPIER_ORDNERNAME, nr, orte.fremd_ordner, system_ort=system_ort, env=env)
 
     def fehler(grund):
         return WurzelFehler(
@@ -538,14 +550,14 @@ def _melde_widerspruch(wurzel: str, env: dict, env_namen: tuple, wert: str,
 
 def _workspace_root(parameter, ort, env: dict, cwd: str, herkunft: dict,
                     meldungen: list) -> str:
-    """Parameter > `REPO_ROOT` > Git-Baum um `cwd` > `<Ort>/Bau_System` (nur mit
-    Einstellung) > `cwd`. EINE Rechnung fuer :func:`aufloesen` und
+    """Parameter > `REPO_ROOT` > Git-Baum um `cwd` > Grundkopie im Ort (nur mit
+    Einstellung, :func:`_abgeleiteter_hauptordner`) > `cwd`. EINE Rechnung fuer :func:`aufloesen` und
     :func:`arbeitsbaum`."""
     # Mit Parameter ist die Vorgabe ungenutzt — dann auch kein git-Aufruf.
     baum = None if parameter is not None else _git_toplevel(cwd)
     w_vorgabe, w_quelle = baum or cwd, QUELLE_VORGABE
     if ort is not None and baum is None:
-        w_vorgabe = _ort_pfad(ort, HAUPTORDNER_NAME)
+        w_vorgabe = _abgeleiteter_hauptordner(ort)
         w_quelle = QUELLE_SYSTEM_ORT
     w_root = _dreikette("workspace_root", parameter, ENV_WORKSPACE_ROOT,
                         env, w_vorgabe, herkunft, meldungen,
@@ -587,7 +599,7 @@ def aufloesen(start_file: str, *, control_root=None, workspace_root=None,
 
     c_root = _control_root(start_file, control_root, env, herkunft, meldungen)
     ort, _quelle = _system_ort(system_ort, env, meldungen)
-    haupt_im_ort = None if ort is None else _ort_pfad(ort, HAUPTORDNER_NAME)
+    haupt_im_ort = None if ort is None else _abgeleiteter_hauptordner(ort)
 
     w_root = _workspace_root(workspace_root, ort, env, cwd, herkunft, meldungen)
 
@@ -816,8 +828,133 @@ def _abgeleiteter_ort(name: str, parameter, env_namen: tuple, env: dict,
 
 
 def _abgeleiteter_hauptordner(ort) -> str:
-    """`<Ort>/Bau_System` mit Einstellung, sonst die gefundene Lage."""
-    return _BAU_SYSTEM_MAIN_ROOT if ort is None else _ort_pfad(ort, HAUPTORDNER_NAME)
+    """Ohne Einstellung die gefundene Lage. Mit Einstellung `<Ort>/Bau_System`,
+    solange es ihn gibt oder `<Ort>/kalter-stern/_haupt` fehlt; sonst dieser."""
+    if ort is None:
+        return _BAU_SYSTEM_MAIN_ROOT
+    return grundkopie_ort(_ort_pfad(ort, HAUPTORDNER_NAME),
+                          _ort_pfad(_ort_pfad(ort, PAPIER_ORDNERNAME), KLON_PAAR[1]))
+
+
+def _hauptordner_vorgabe(ort, parameter) -> str:
+    """Wie `_abgeleiteter_hauptordner`; bei gesetztem Parameter wird die Platte nicht gefragt."""
+    if ort is not None and parameter is not None:
+        return _ort_pfad(ort, HAUPTORDNER_NAME)
+    return _abgeleiteter_hauptordner(ort)
+
+
+# --- alte und neue Orte (W-KSBAU-6 B'8.1) -------------------------------------
+
+def pfad_steht(pfad) -> bool:
+    """Steht der Pfad (auch als toter Verweis)? Fehlend ist False; nicht lesbar ist WurzelFehler,
+    nie "fehlt"."""
+    try:
+        os.lstat(pfad)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise WurzelFehler("Pfad %s nicht lesbar (%s: %s)" % (pfad, type(exc).__name__, exc)) from exc
+    return True
+
+
+def grundkopie_ort(alt: str, neu) -> str:
+    """Massstab ist ein echter Klon (`.git`), nicht der blosse Ordner: `neu` nur, wenn er einer ist und
+    `alt` keiner. Sonst `alt`, auch bei zwei Klonen oder unlesbarem `.git` (`neu` darf None sein)."""
+    if neu is None:
+        return alt
+    try:
+        nur_neu = pfad_steht(os.path.join(neu, ".git")) and not pfad_steht(os.path.join(alt, ".git"))
+    except WurzelFehler:
+        return alt
+    return neu if nur_neu else alt
+
+
+def code_grundkopie(ablage, *, system_ort=None, env=None) -> str:
+    """ks-bau-Grundkopie zur Fremd-Ablage, Regel wie `grundkopie_ort`; der neue Ort gilt nur zur
+    abgeleiteten Ablage."""
+    alt = _ort_pfad(_ort_pfad(_norm(ablage), CODE_ORDNERNAME), KLON_PAAR[1])
+    if ticket_orte(PAPIER_ORDNERNAME, KLON_PAAR[1], ablage, system_ort=system_ort, env=env)[1] is None:
+        return alt
+    neu = _ort_pfad(neues_dach(CODE_ORDNERNAME, system_ort=system_ort, env=env), KLON_PAAR[1])
+    return grundkopie_ort(alt, neu)
+
+
+def neues_dach(projekt: str, *, system_ort=None, env=None):
+    """`<Ort>/<projekt>` - nur bei ausdruecklich gesetztem Ort (Parameter oder
+    `KS_SYSTEM_ORT`), sonst None (kein neuer Ort)."""
+    env = os.environ if env is None else env
+    ort, _quelle = _system_ort(system_ort, env, [])   # Leer-Meldung traegt systemorte()
+    return None if ort is None else _ort_pfad(ort, projekt)
+
+
+def umzug_aktiv(projekt: str, *, system_ort=None, env=None) -> bool:
+    """Sollen NEUE Ordner des Projekts am neuen Ort entstehen? Allein der
+    Eintrag `<Ort>/_betrieb/umzug/<projekt>.json` entscheidet; er wird jedes Mal
+    neu gelesen. Fehlt er: False. Vorhanden, aber unbrauchbar: WurzelFehler."""
+    env = os.environ if env is None else env
+    ort, _quelle = _system_ort(system_ort, env, [])
+    if ort is None:
+        return False
+    pfad = _ort_pfad(_ort_pfad(ort, UMZUG_REL), projekt + ".json")
+    if not pfad_steht(pfad):
+        return False
+    try:
+        with open(pfad, encoding="utf-8") as fh:
+            daten = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise WurzelFehler("Schalter-Eintrag %s unlesbar (%s: %s)"
+                           % (pfad, type(exc).__name__, exc)) from exc
+    if (not isinstance(daten, dict) or type(daten.get("version")) is not int
+            or daten["version"] != UMZUG_VERSION or daten.get("projekt") != projekt
+            or daten.get("neue_ordner") not in ("neu", "alt")):
+        raise WurzelFehler(
+            'Schalter-Eintrag %s unbrauchbar: erwartet {"version": %d, "projekt": "%s", '
+            '"neue_ordner": "neu"|"alt"}, gelesen %r' % (pfad, UMZUG_VERSION, projekt, daten))
+    return daten["neue_ordner"] == "neu"
+
+
+def _dach_mit_neuem_ort(dach: str, abgeleitet: str) -> bool:
+    """Gehoert zum wirksamen alten Dach ein neuer Ort? Nur beim abgeleiteten Dach selbst."""
+    return _vergleichsform(dach) == _vergleichsform(abgeleitet)
+
+
+def ticket_orte(projekt: str, nr, altes_dach, *, system_ort=None, env=None):
+    """(alt, neu) des Ticket-Ordners; `neu` ist None, wenn es keinen neuen Ort gibt.
+
+    `projekt` ist `ks-bau` (Code, `altes_dach` = Basis der Ticket-Ordner, alt
+    `<dach>/<nr>`) oder `kalter-stern` (Papier, `altes_dach` = Fremd-Ablage, alt
+    `<dach>/kalter-stern/<nr>`). Neu ist `<Ort>/<projekt>/<nr>`, aber nur, wenn
+    `altes_dach` das aus dem Ort abgeleitete alte Dach selbst ist: Proben, Tests und
+    Klone mit eigener Basis (auch unter dem Dach) lesen den neuen Ort nie mit.
+    """
+    nr = str(nr)
+    papier = projekt == PAPIER_ORDNERNAME
+    dach = _norm(altes_dach)
+    alt = _ort_pfad(_ort_pfad(dach, PAPIER_ORDNERNAME) if papier else dach, nr)
+    env = os.environ if env is None else env
+    ort, _quelle = _system_ort(system_ort, env, [])
+    if ort is None:
+        return alt, None
+    abgeleitet = _ort_pfad(ort, HAUPTORDNER_NAME) + (FREMD_ENDUNG if papier else DACH_ENDUNG)
+    if not _dach_mit_neuem_ort(dach, abgeleitet):
+        return alt, None
+    return alt, _ort_pfad(_ort_pfad(ort, projekt), nr)
+
+
+def ticket_ordner(projekt: str, nr, altes_dach, *, system_ort=None, env=None) -> str:
+    """Der EINE Ticket-Ordner: der vorhandene; steht keiner, der Soll-Ort nach dem
+    Schalter des Projekts; stehen beide, lauter Abbruch."""
+    alt, neu = ticket_orte(projekt, nr, altes_dach, system_ort=system_ort, env=env)
+    if neu is None:
+        return alt
+    vorhanden = [p for p in (alt, neu) if pfad_steht(p)]
+    if len(vorhanden) > 1:
+        raise WurzelFehler(
+            "Ticket-Ordner zu #%s steht an beiden Orten: %s UND %s - von Hand klaeren, "
+            "nichts wird geraten." % (nr, alt, neu))
+    if vorhanden:
+        return vorhanden[0]
+    return neu if umzug_aktiv(projekt, system_ort=system_ort, env=env) else alt
 
 
 def hauptordner_ort(*, system_ort=None, hauptordner=None, env=None) -> str:
@@ -828,7 +965,7 @@ def hauptordner_ort(*, system_ort=None, hauptordner=None, env=None) -> str:
     meldungen: list = []
     ort, _quelle = _system_ort(system_ort, env, meldungen)
     wert = _abgeleiteter_ort("hauptordner", hauptordner, ENV_STATE_ROOT, env,
-                             _abgeleiteter_hauptordner(ort), ort, {}, meldungen)
+                             _hauptordner_vorgabe(ort, hauptordner), ort, {}, meldungen)
     _warne(meldungen)
     return wert
 
@@ -840,16 +977,25 @@ def systemorte(*, system_ort=None, hauptordner=None, arbeitsordner_dach=None,
     Mit Einstellung liegen sie unter dem Ort; ohne gilt die ueber Git gefundene
     Lage des Hauptordners (`system_ort` ist dann dessen Elternordner). Dach und
     Fremd-Ordner haengen an diesem abgeleiteten Hauptordner, NICHT an
-    ``KS_MAIN_ROOT``/``MAIN_ROOT``. Die installierte Kopie hat keine eigene
+    ``KS_MAIN_ROOT``/``MAIN_ROOT``; mit Einstellung haengen sie weiter am alten
+    Namen ``<Ort>/Bau_System``, auch wenn die Grundkopie umbenannt ist. Dasselbe gilt
+    ohne Einstellung fuer die gefundene Lage ``<Ort>/kalter-stern/_haupt`` (nicht unter
+    ``*.fremd``): Ort ist dann ``<Ort>``. Die installierte Kopie hat keine eigene
     Variable. `env` ist Test-Naht.
     """
     env = os.environ if env is None else env
     herkunft: dict = {}
     meldungen: list = []
     ort, quelle = _system_ort(system_ort, env, meldungen)
-    basis = _abgeleiteter_hauptordner(ort)
+    basis = _hauptordner_vorgabe(ort, hauptordner)
+    namens_basis = basis if ort is None else _ort_pfad(ort, HAUPTORDNER_NAME)
     if ort is None:
         traeger = _norm(os.path.dirname(basis))
+        # Umbenannte Grundkopie `<Ort>/kalter-stern/_haupt`: Dach und Ablage bleiben am alten Namen.
+        ueber = _norm(os.path.dirname(traeger))
+        if (tuple(basis.casefold().split("/")[-2:]) == (PAPIER_ORDNERNAME, KLON_PAAR[1])
+                and not ueber.casefold().endswith(FREMD_ENDUNG)):
+            traeger, namens_basis = ueber, _ort_pfad(ueber, HAUPTORDNER_NAME)
         herkunft["system_ort"] = herkunft["installierte_kopie"] = QUELLE_VORGABE
     else:
         traeger = ort
@@ -859,9 +1005,9 @@ def systemorte(*, system_ort=None, hauptordner=None, arbeitsordner_dach=None,
                               basis, ort, herkunft, meldungen)
     dach = _abgeleiteter_ort(
         "arbeitsordner_dach", arbeitsordner_dach, ENV_ARBEITSORDNER_DACH, env,
-        basis + DACH_ENDUNG, ort, herkunft, meldungen)
+        namens_basis + DACH_ENDUNG, ort, herkunft, meldungen)
     fremd = _abgeleiteter_ort("fremd_ordner", fremd_ordner, ENV_FREMD_ORDNER,
-                              env, basis + FREMD_ENDUNG, ort, herkunft,
+                              env, namens_basis + FREMD_ENDUNG, ort, herkunft,
                               meldungen)
     return SystemOrte(
         system_ort=traeger, hauptordner=haupt, arbeitsordner_dach=dach,
@@ -877,12 +1023,17 @@ _BAU_SYSTEM_MAIN_ROOT, BAU_SYSTEM_DACH, _BAU_SYSTEM_LAUFWERK = \
 # sonst traefe `01_Agent (Kopie)` den eigenen Arbeitsordner nicht, und ein `.`
 # traefe fremde Ordner mit (Audit R1).
 def _worktree_daecher(meldungen: list):
-    """((laufwerk, dach),) des Hauptordners: aus `KS_SYSTEM_ORT`, sonst aus der
-    gefundenen Lage. Ein ungueltiger Wert bricht laut ab, ein leerer landet in
-    `meldungen`."""
+    """((laufwerk, dach), ...) des Hauptordners: aus `KS_SYSTEM_ORT`, sonst aus der
+    gefundenen Lage. Mit Einstellung gelten beide Namen, `<Ort>/Bau_System` und
+    `<Ort>/kalter-stern/_haupt`; der wirksame steht vorn. Ein ungueltiger Wert bricht
+    laut ab, ein leerer landet in `meldungen`."""
     ort, _quelle = _system_ort(None, os.environ, meldungen)
-    dach, laufwerk = _dach_teile(_abgeleiteter_hauptordner(ort))
-    return ((re.escape(laufwerk), re.escape(dach)),)
+    haupt = [_abgeleiteter_hauptordner(ort)]
+    if ort is not None:
+        haupt += [_ort_pfad(ort, HAUPTORDNER_NAME),
+                  _ort_pfad(_ort_pfad(ort, PAPIER_ORDNERNAME), KLON_PAAR[1])]
+    teile = (_dach_teile(p) for p in haupt)
+    return tuple(dict.fromkeys((re.escape(laufwerk), re.escape(dach)) for dach, laufwerk in teile))
 
 
 _WORKTREE_SYSTEM_ORT = tuple(os.environ.get(n) for n in ENV_SYSTEM_ORT)

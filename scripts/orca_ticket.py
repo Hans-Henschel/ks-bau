@@ -57,6 +57,7 @@ from unittest.mock import patch
 from sitzung_rolle import ROLLE_MANAGER, ROLLE_PLANER, ROLLEN, ROLLEN_DELEGATOR, rolle_normalisieren
 from start_hilfe import verborgen_kwargs
 from runner_namen import lade_rechner
+import wurzeln
 
 ROOT = Path(__file__).resolve().parents[1]
 ERZEUGNISSE = frozenset((
@@ -330,6 +331,61 @@ class ElternKonflikt(Abbruch):
 
 def norm(pfad):
     return os.path.normcase(os.path.realpath(pfad))
+
+
+@contextmanager
+def _orts_fehler():
+    """Orts-Fehler enden als `Abbruch`, nie als Traceback."""
+    try:
+        yield
+    except wurzeln.WurzelFehler as exc:
+        raise Abbruch(str(exc)) from exc
+
+
+def _ticket_orte(projekt, nr, altes_dach):
+    """[alter Ort, ggf. neuer Ort] eines Ticket-Ordners (`wurzeln.ticket_orte`)."""
+    with _orts_fehler():
+        return [Path(p) for p in wurzeln.ticket_orte(projekt, nr, str(altes_dach)) if p]
+
+
+def _ticket_orte_papier(nr):
+    """Beide Papier-Orte des Tickets (`ticket_sitzung._papier_orte`), ohne Auswahl."""
+    from ticket_sitzung import _papier_orte
+    with _orts_fehler():
+        return _papier_orte(nr)
+
+
+def zweiter_code_ordner(naht, nr):
+    """Abbruch-Text, wenn an beiden Code-Orten ein Ordner der Nummer steht (Git-gefuehrt oder lose), sonst None."""
+    from ticket_sitzung import basis
+    with _orts_fehler():
+        if wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME) is None:      # ohne Ort-Einstellung gibt es keinen zweiten Ort
+            return None
+        dach = basis(SimpleNamespace(worktrees_dir=None))           # dieselbe Quelle wie `Naht.basis()`
+    orte = _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach)
+    with _orts_fehler():
+        stehen = [p for p in orte if wurzeln.pfad_steht(p)]
+    if len(stehen) < 2:
+        return None
+    return (f"Ticket #{nr}: Code-Ordner steht an beiden Orten: {stehen[0]} UND {stehen[1]} - "
+            "von Hand klaeren; nichts geaendert")
+
+
+def soll_ordner(nr, weg, altes_dach):
+    """Soll-Ort eines NEU angelegten Code-Ordners: Weg `alt` immer am alten Ort, `ks-bau` nach Schalter."""
+    orte = _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, altes_dach)
+    if weg == "ks-bau" and len(orte) > 1:
+        with _orts_fehler():
+            if wurzeln.umzug_aktiv(wurzeln.CODE_ORDNERNAME):
+                return orte[1]
+    return orte[0]
+
+
+def ort_falsch(ordner, nr, altes_dach, soll_neu):
+    """Liegt `ordner` falsch? Neu angelegt gilt allein `soll_neu`; beim Bestand (`soll_neu` None) jeder
+    der beiden Orte, unabhaengig vom Schalter."""
+    erlaubt = [soll_neu] if soll_neu is not None else _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, altes_dach)
+    return norm(ordner) not in {norm(p) for p in erlaubt}
 
 
 def orca_repos(naht):
@@ -832,14 +888,24 @@ class Naht:
 
     def werkstueck_pfad(self, projekt, nr):
         """Ordner `<Ablage>/<projekt>/<nr>` ueber die Naht (Weg-Erkennung: Papier-Ordner, nie am echten Rechner vorbei)."""
-        return self.legacy._werkstueck_pfad(projekt, nr)
+        with _orts_fehler():
+            return self.legacy._werkstueck_pfad(projekt, nr)
 
     def papier_soll(self, nr):
         """Runde 3 (gc-s1-v0-1, cr-3): SOLL-Pfad des Papier-Ordners eines `ks-bau`-Tickets, ohne Existenz zu verlangen.
         Regel (Sammel-Nachbesserung 6, cr-4): `KS_PAPIER_ROOT` (absolut, nicht leer) gilt NUR fuer diese Nummer, wenn der Ordner da
         ist und auf `ticket/<nr>-*` steht; ist die Variable gesetzt, gehoert aber nicht nachweislich zur Nummer (Ordner noch nicht
         angelegt, fremder Zweig), gilt die Standard-Ablage `<Ablage>/kalter-stern/<nr>` MIT lauter Hinweiszeile auf stderr, nie still;
-        ohne Variable gilt die Standard-Ablage. Hier wird angelegt (`auf`), gesucht und geraeumt - immer am selben Ort."""
+        ohne Variable gilt die Standard-Ablage. Suchen, Ruhen und Raeumen: der Umzugs-Schalter wird nicht gelesen
+        (`ticket_sitzung.papier_bestand`); nur `auf` legt am Soll-Ort nach Schalter an."""
+
+        def bestand():
+            def git_lesen(*args, cwd=None, check=True):
+                return self.git(*args, cwd=Path(cwd), erlaubt=(0, 1, 128))
+            with _orts_fehler():
+                return Path(self.legacy.papier_bestand(nr, git_fn=git_lesen,
+                                                       papier_repo=self.grundkopie_pfad(PAPIER_PROJEKT)))
+
         from ticket_sitzung import PAPIER_PROJEKT
         for name in self.legacy.wurzeln.ENV_PAPIER_ROOT:
             wert = os.environ.get(name, "").strip()
@@ -857,20 +923,21 @@ class Naht:
                         return Path(wert)
                 # Sammel-Nachbesserung 6 (cr-4): gesetzt, aber nicht nachweislich dieses Tickets (Ordner fehlt, fremder Zweig,
                 # unlesbar) - Standard-Ort, aber nie still: eine laute Hinweiszeile nennt Variable, Wert und Ersatz.
-                standard = Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
+                standard = bestand()
                 print(f"HINWEIS: {name}={wert} gehoert nicht nachweislich zu Ticket #{nr} (Ordner fehlt oder Zweig ist nicht "
                       f"ticket/{nr}-*); es gilt der Standard-Ort {standard}", file=sys.stderr)
                 return standard
-        return Path(self.werkstueck_pfad(PAPIER_PROJEKT, nr))
+        return bestand()
 
     def papier_vorhanden(self, nr, code_ordner=None):
         """Runde 3 (gc-s1-v0-1): der VORHANDENE Papier-Ordner (Existenz geprueft) oder `None`. Mit vorhandenem Code-Ordner gilt
         der Vertrag `papier_ordner_von()` (falscher Zweig/Repo endet als `Abbruch`, nie still); ohne Code-Ordner gilt der Soll-Pfad."""
         soll = self.papier_soll(nr)
-        if not os.path.lexists(soll):
-            return None
-        if code_ordner is None or not os.path.lexists(code_ordner):
-            return soll
+        with _orts_fehler():
+            if not wurzeln.pfad_steht(soll):
+                return None
+            if code_ordner is None or not wurzeln.pfad_steht(code_ordner):
+                return soll
         # Sammel-Nachbesserung 7 (gc-r0-s1-v0-1): dieselbe Entscheidung wie `papier_soll()`. Ist `KS_PAPIER_ROOT` gesetzt, hat
         # `papier_soll()` aber den Standard-Ort gewaehlt (Variable gehoert nicht nachweislich zu `<nr>`), darf der Vertrag
         # `papier_ordner_von()` (liest dieselbe Variable) nicht hart abbrechen; der gewaehlte Standard-Ort gilt.
@@ -918,7 +985,7 @@ class Naht:
             return 0
 
         try:
-            with (self.gebunden(), patch.object(self.legacy, "git", self.legacy_git),
+            with (_orts_fehler(), self.gebunden(), patch.object(self.legacy, "git", self.legacy_git),
                   patch.object(self.legacy, "_unterlauf", unterlauf), redirect_stdout(aus)):
                 pfad = self.legacy._werkstueck_anlegen(nr, projekt, zweig)
         except SystemExit as exc:
@@ -939,11 +1006,13 @@ class Naht:
         return True
 
     def werkstuecke(self, nr):
-        return self.legacy._werkstuecke(nr)
+        with _orts_fehler():
+            return self.legacy._werkstuecke(nr)
 
     def rolle_von(self, nr, pfad):
         """Aufgabe eines Fundes (`papier` oder `werkstueck`); EINE Quelle in `ticket_sitzung.rolle_von_pfad`."""
-        return self.legacy.rolle_von_pfad(nr, pfad)
+        with _orts_fehler():
+            return self.legacy.rolle_von_pfad(nr, pfad)
 
     def werkstueck_eintragen(self, ordner, issue, projekt, pfad, *, titel="Werkstück", textblock=None):
         """Nur den Werkstueck-Abschnitt ersetzen, dessen Text bleibt aus der Bibliothek.
@@ -1277,10 +1346,11 @@ def werkstueck_eltern(nach_id, eintrag):
     return eltern
 
 
-def unter_ticket_kind(eintrag, steuer, ablage):
+def unter_ticket_kind(eintrag, steuer, ablage, altes_dach=None):
     """#5329 E6: Geschwister-Ticket aus dem Werkzeug-Klon, kein Werkstueck.
 
-    Nur nach der beidseitigen Orca-Kettenpruefung aufrufen. Jede Schema- oder
+    Nur nach der beidseitigen Orca-Kettenpruefung aufrufen. Gleiches Eltern-Dach, oder beide Daecher
+    sind altes Dach (`altes_dach()`, erst bei Bedarf gelesen) bzw. neues ks-bau-Dach. Jede Schema- oder
     Form-Luecke bleibt False und damit im bisherigen Fremd-Kind-Abbruchpfad.
     """
     for e in (eintrag, steuer):
@@ -1293,9 +1363,20 @@ def unter_ticket_kind(eintrag, steuer, ablage):
     if kind is None or oben is None or kind.group(1) == oben.group(1):
         return False
     pfad = Path(eintrag["path"])
-    return (pfad.name == kind.group(1)
-            and norm(pfad.parent) == norm(Path(steuer["path"]).parent)
-            and not Path(norm(pfad)).is_relative_to(Path(norm(ablage))))
+    if pfad.name != kind.group(1) or Path(norm(pfad)).is_relative_to(Path(norm(ablage))):
+        return False
+    with _orts_fehler():
+        neu_code = wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME)
+        neu_papier = wurzeln.neues_dach(wurzeln.PAPIER_ORDNERNAME)
+    if neu_papier is not None and norm(pfad.parent) == norm(neu_papier):
+        return False                        # Papier am neuen Ort ist nie ein Unter-Ticket
+    eltern = {norm(pfad.parent), norm(Path(steuer["path"]).parent)}
+    if len(eltern) == 1:
+        return True
+    if neu_code is None or altes_dach is None or norm(neu_code) not in eltern:
+        return False                        # ohne neues ks-bau-Dach unter den Eltern: `altes_dach` bleibt ungelesen
+    daecher = {norm(p.parent) for p in _ticket_orte(wurzeln.CODE_ORDNERNAME, kind.group(1), altes_dach())}
+    return len(daecher) == 2 and eltern <= daecher
 
 
 def eltern_konflikt(eintrag, eltern_id):
@@ -1430,7 +1511,7 @@ def werkstuecke_finden(naht, ziel, eintraege, rolle=None, rest_erlaubt=False, re
         ablage = _ablage()
         # Unter-Tickets bleiben wie gleich-Repo-Kinder stehen: kein Fund, kein
         # Warten, kein Raeumen, kein Aendern der Eltern-Verweise (#5327).
-        fremd = [e for e in fremd if not unter_ticket_kind(e, steuer, ablage)]
+        fremd = [e for e in fremd if not unter_ticket_kind(e, steuer, ablage, lambda: naht.basis())]
         kinder = [e for e in fremd if werkstueck_eltern(nach_id, e) is steuer]
         if len(kinder) != len(fremd):
             raise Abbruch("Fremdes Orca-Kind gehoert nicht zum Ticket; nichts geraeumt")
@@ -1615,17 +1696,22 @@ def _ticket_zweige_lokal(naht, haupt, nr):
     return [z.strip() for z in ergebnis.stdout.splitlines() if z.strip()]
 
 
+def _ist_neues_papier(p, nr, ablage):
+    """Ist `p` der Papier-Ordner am neuen Ort (nur bei abgeleiteter Ablage vorhanden)?"""
+    return any(norm(p) == norm(n) for n in _ticket_orte(wurzeln.PAPIER_ORDNERNAME, nr, ablage)[1:])
+
+
 def werkstueck_rest_pruefen(naht, ziel, p, eintrag, steuer_common, fund_rolle="werkstueck"):
     """E2/I5: Rest-Werkstueck ohne Git-Verknuepfung oder fehlender Ordner pruefen (nur lesend).
 
-    Pfad = `<Ablage>/<projekt>/<nr>`, Grundkopie `<Ablage>/<projekt>/_haupt` ist ein Git-Repo
+    Pfad = `<Ablage>/<projekt>/<nr>` oder Papier am neuen Ort `<Ort>/kalter-stern/<nr>`, Grundkopie `<Ablage>/<projekt>/_haupt` ist ein Git-Repo
     mit anderem gemeinsamen Git-Verzeichnis als der Steuer-Ordner, `git worktree list` der
     Grundkopie fuehrt den Pfad nicht, Zweig aus Orca-Eintrag und `branch --list ticket/<nr>-*`
     stimmen ueberein (genau einer). Ordner weg mit Zweig: I1/I5 ohne Ordner-Lesung. Ordner weg
     ohne lokalen Zweig: nur I11b (kein I1, I5-Zweigteil gilt nicht)."""
     from ticket_sitzung import GRUNDKOPIE, PAPIER_PROJEKT, _ablage
     ablage = _ablage()
-    if p.name != ziel.nr or norm(p.parent.parent) != norm(ablage):
+    if p.name != ziel.nr or (norm(p.parent.parent) != norm(ablage) and not _ist_neues_papier(p, ziel.nr, ablage)):
         raise Abbruch(f"Rest-Ordner {p} liegt nicht unter <Ablage>/<projekt>/<nr>; "
                       "Handgriff; nichts geraeumt")
     projekt = p.parent.name
@@ -1968,7 +2054,11 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     if zweig_nur:
         b.werkstueck_zweig = "; ".join(zweig_nur)
     if b.ziel.repo is not None and not any(w.rolle == "papier" for w in funde):
-        from ticket_sitzung import PAPIER_PROJEKT, papier_pfad
+        from ticket_sitzung import PAPIER_PROJEKT, _papier_orte
+        # Raeumen liest keinen Umzugs-Schalter: die Meldung nennt beide Papier-Orte.
+        with _orts_fehler():
+            papier_orte = _papier_orte(b.ziel.nr)
+        orte_text = " oder ".join(map(str, papier_orte))
         haupt = naht.grundkopie_pfad(PAPIER_PROJEKT)
         zweige_ergebnis = naht.git("branch", "--list", f"ticket/{b.ziel.nr}-*", cwd=haupt)
         registriert_ergebnis = naht.git("worktree", "list", "--porcelain", "-z", cwd=haupt)
@@ -1976,7 +2066,7 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
                 or lesung_vollstaendig(registriert_ergebnis,
                                        f"worktree list --porcelain {haupt}"))
         if warn:
-            text = (f"Papier-Zweig/Registrierung nicht lesbar (Lesung unvollständig: {warn}): {papier_pfad(b.ziel.nr)}; "
+            text = (f"Papier-Zweig/Registrierung nicht lesbar (Lesung unvollständig: {warn}): {orte_text}; "
                     "Handgriff: Papier-Zweig und Worktree-Registrierung im Papier-Repo pruefen; nichts geraeumt")
             if not lesend and not sammel:
                 raise Abbruch(text)
@@ -1984,11 +2074,11 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
             return b
         zweige = zweige_ergebnis.stdout.strip()
         registriert = registriert_ergebnis.stdout
-        pfad = papier_pfad(b.ziel.nr)
-        steht = any(z.startswith("worktree ") and norm(z[9:]) == norm(pfad)
+        orte = {norm(o) for o in papier_orte}
+        steht = any(z.startswith("worktree ") and norm(z[9:]) in orte
                     for z in registriert.split("\0"))
         if zweige or steht:
-            text = (f"Papier fehlt, Zweig steht oder Registrierung vorhanden: {pfad}; "
+            text = (f"Papier fehlt, Zweig steht oder Registrierung vorhanden: {orte_text}; "
                     "Handgriff: Papier-Zweig und Worktree-Registrierung im Papier-Repo pruefen; nichts geraeumt")
             if not lesend and not sammel:
                 raise Abbruch(text)
@@ -3105,6 +3195,12 @@ def pruefen(naht, ziel, wort, lesend, *, sammel=False, repo_wurzeln=None):
     zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
     if zustand not in ("OPEN", "CLOSED"):
         raise Abbruch(f"Ticket #{nr}: ungueltiger Zustand {zustand}")
+    doppelt = zweiter_code_ordner(naht, nr)
+    if doppelt:
+        if not sammel:
+            raise Abbruch(doppelt)
+        # Sammel-Lauf: nur dieses Ticket ist unklar - listen, nie raeumen, uebrige weiter pruefen.
+        return Befund(ziel, "ungesichert", zustand, st, herkunft, unsauber=doppelt + "\n")
     # Halt 8: nur ein OPEN-Ticket wird geschlossen; ein schon geschlossenes braucht kein Wort (B2).
     if not lesend and st == "an" and not wort and zustand == "OPEN":
         raise Abbruch("Schließen braucht Hans' Wort")
@@ -3293,7 +3389,8 @@ def lokal_belegt_ohne_eintrag(naht, w, daten):
     if not (w.rest or w.ordner_weg or w.nur_zweig):
         return False
     p = w.ziel.pfad
-    if p.name != w.ziel.nr or norm(p.parent.parent) != norm(_ablage()):
+    if p.name != w.ziel.nr or (norm(p.parent.parent) != norm(_ablage())
+                               and not _ist_neues_papier(p, w.ziel.nr, _ablage())):
         return False
     eintrag = eintrag_finden(daten["worktrees"], p)
     if eintrag is not None:
@@ -3578,23 +3675,30 @@ def eintrag_finden(eintraege, pfad):
 
 
 def github_eltern_ordner(eltern_nr, eintraege, basis):
-    """Oertlicher Ticket-Beleg: Pfad, Platte, Host und Zweig; Repo unabhaengig."""
-    pfad = basis / str(eltern_nr)
-    eintrag = eintrag_finden(eintraege, pfad)
-    vorhanden = os.path.lexists(pfad)
-    if eintrag is None:
-        if vorhanden:
-            raise Abbruch(f"Ticket #{eltern_nr}: {pfad} steht ohne Orca-Eintrag; nichts gesetzt")
-        return None
-    if not vorhanden:
-        raise Abbruch(f"Ticket #{eltern_nr}: oertlicher Eintrag ohne Ordner auf der Platte: {pfad}; nichts gesetzt")
-    if eintrag.get("hostId") != "local":
-        raise Abbruch(f"Ticket #{eltern_nr}: {pfad} hat hostId {eintrag.get('hostId')!r} statt local; nichts gesetzt")
-    zweig = eintrag.get("branch")
-    ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
-    if ticket is None or ticket[1] != str(eltern_nr):
-        raise Abbruch(f"Ticket #{eltern_nr}: {pfad} hat keinen passenden Ticket-Zweig ({zweig!r}); nichts gesetzt")
-    return "id:" + eintrag["id"]
+    """Oertlicher Ticket-Beleg: Pfad, Platte, Host und Zweig; Repo unabhaengig. Gesucht am alten und
+    am neuen Ort, zwei Treffer brechen ab."""
+    treffer = []
+    for pfad in _ticket_orte(wurzeln.CODE_ORDNERNAME, eltern_nr, basis):
+        eintrag = eintrag_finden(eintraege, pfad)
+        with _orts_fehler():
+            vorhanden = wurzeln.pfad_steht(pfad)
+        if eintrag is None:
+            if vorhanden:
+                raise Abbruch(f"Ticket #{eltern_nr}: {pfad} steht ohne Orca-Eintrag; nichts gesetzt")
+            continue
+        if not vorhanden:
+            raise Abbruch(f"Ticket #{eltern_nr}: oertlicher Eintrag ohne Ordner auf der Platte: {pfad}; nichts gesetzt")
+        if eintrag.get("hostId") != "local":
+            raise Abbruch(f"Ticket #{eltern_nr}: {pfad} hat hostId {eintrag.get('hostId')!r} statt local; nichts gesetzt")
+        zweig = eintrag.get("branch")
+        ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
+        if ticket is None or ticket[1] != str(eltern_nr):
+            raise Abbruch(f"Ticket #{eltern_nr}: {pfad} hat keinen passenden Ticket-Zweig ({zweig!r}); nichts gesetzt")
+        treffer.append(eintrag)
+    if len(treffer) > 1:
+        raise Abbruch(f"Ticket #{eltern_nr} steht an beiden Orten: {treffer[0]['path']} UND "
+                      f"{treffer[1]['path']}; nichts gesetzt")
+    return "id:" + treffer[0]["id"] if treffer else None
 
 
 @dataclass
@@ -4999,6 +5103,9 @@ def ruhen_kern(naht, nr, wort, *, fern_ort=None, ordnerlos_erlaubt=False):
     if len(ziele) > 1:
         raise Abbruch(f"Ticket #{nr}: {len(ziele)} passende Worktrees; Ziel nicht eindeutig")
     ziel = ziele[0] if ziele else None
+    doppelt = zweiter_code_ordner(naht, nr)
+    if doppelt:
+        raise Abbruch(doppelt)
     if ziel is not None and ziel.repo is not None:                                  # P2: Ordner aus ks-bau (B'7.3b (e))
         return ruhen_ks_bau(naht, nr, wort, ziel, ordnerlos_erlaubt=ordnerlos_erlaubt,
                             fern_ort=fern_ort)
@@ -5256,14 +5363,22 @@ def _ruhe_seiten(naht, nr, ziel):
     code = Path(ziel.pfad) if ziel is not None and ziel.pfad is not None and ziel.repo is not None else None
     soll = Path(naht.papier_soll(nr))
     if ziel is not None and ziel.repo is None and ziel.pfad is not None and norm(ziel.pfad) != norm(soll):
-        # Audit 45755a55a9b6 (cr-6): eine Hauptordner-Registrierung (Repo `kalter-stern`, Ordner fehlt) ist die Papier-Seite am Soll-Pfad;
-        # an einem anderen Pfad ist sie bei einem ks-bau-Ticket unerklaerlich: nie als Code-Seite im Klon suchen, Abbruch vor jeder Wirkung.
-        raise Abbruch(f"Registrierung {ziel.pfad} (Hauptordner) bei einem ks-bau-Ticket nicht erklaerbar "
-                      f"(Papier-Ordner waere {soll}); nichts geändert")
+        # Audit 45755a55a9b6 (cr-6): eine Hauptordner-Registrierung (Repo `kalter-stern`, Ordner fehlt) ist die Papier-Seite am Soll-Pfad
+        # oder am anderen Papier-Ort; sonst ist sie bei einem ks-bau-Ticket unerklaerlich: nie als Code-Seite im Klon suchen,
+        # Abbruch vor jeder Wirkung. Der registrierte Pfad gilt weiter, solange am Soll-Pfad nichts steht.
+        papier_orte = {norm(p) for p in _ticket_orte_papier(nr)}
+        with _orts_fehler():
+            soll_steht = wurzeln.pfad_steht(soll)
+        if norm(ziel.pfad) not in papier_orte or soll_steht:
+            raise Abbruch(f"Registrierung {ziel.pfad} (Hauptordner) bei einem ks-bau-Ticket nicht erklaerbar "
+                          f"(Papier-Ordner waere {soll}); nichts geändert")
+        soll = Path(ziel.pfad)
     papier = naht.papier_vorhanden(nr, code)
+    with _orts_fehler():
+        code_steht = code is not None and wurzeln.pfad_steht(code)
     return (_RuheSeite("papier", "", Path(naht.grundkopie_pfad(PAPIER_PROJEKT)),
                        None if papier is None else Path(papier), soll),
-            _RuheSeite("code", WERKZEUG_PROJEKT + ":", klon, code if code is not None and os.path.lexists(code) else None, code))
+            _RuheSeite("code", WERKZEUG_PROJEKT + ":", klon, code if code_steht else None, code))
 
 
 def _ruhe_ks_bau_ordnerlos(naht, nr):
@@ -5334,8 +5449,11 @@ def _ruhe_registrierung_austragen(naht, s):
         return
     roh = naht.git("worktree", "list", "--porcelain", "-z", cwd=s.haupt).stdout
     for zeile in roh.split("\0"):
-        if zeile.startswith("worktree ") and norm(zeile[9:]) == norm(s.soll) and not os.path.lexists(zeile[9:]):
-            naht.git("worktree", "remove", "--force", zeile[9:], cwd=s.haupt)
+        if zeile.startswith("worktree ") and norm(zeile[9:]) == norm(s.soll):
+            with _orts_fehler():
+                steht = wurzeln.pfad_steht(zeile[9:])
+            if not steht:
+                naht.git("worktree", "remove", "--force", zeile[9:], cwd=s.haupt)
 
 
 def _ruhe_paare_ungelandet(naht, s, remote_paare):
@@ -5518,7 +5636,8 @@ def ruhen_ks_bau(naht, nr, wort, ziel=None, *, ordnerlos_erlaubt=False, fern_ort
                         for e in reste:
                             if e["id"] in entfernte_reste:
                                 continue
-                            if (norm(e["path"]) == norm(papier.soll)) == (s.art == "papier"):
+                            ist_papier = norm(e["path"]) in {norm(p) for p in (papier.soll, *_ticket_orte_papier(nr))}
+                            if ist_papier == (s.art == "papier"):
                                 _orca_rest_raeumen(
                                     naht, nr, e, vorbereitet="Marke ab, Zweig gesichert",
                                     arbeitet=lambda: _ruhe_w5_lesen(
@@ -9596,6 +9715,7 @@ def ausgelassen_hinweis(exc):
 
 def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=False):
     """Klon nach Repo-Kennung; Rechner-Daten gelten nur fuer kalter-stern.
+    Pfade unter `*.worktrees` und `kalter-stern/<Ziffern>`, `ks-bau/<Ziffern>` sind Ticket-Ordner, kein Klon.
 
     _repos uebernimmt einen bereits gelesenen Repo-Snapshot des Fern-Aufrufers.
 
@@ -9621,7 +9741,9 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
             if not isinstance(pfad, str) or not pfad.strip():
                 raise Abbruch("repo list ohne lesbaren Pfad")
             kandidaten.append(pfad)
-            if any(teil.endswith(".worktrees") for teil in re.split(r"[\\/]", pfad)):
+            teile = [t for t in re.split(r"[\\/]", pfad) if t]
+            neuer_ort = teile[-2:-1] in ([wurzeln.PAPIER_ORDNERNAME], [wurzeln.CODE_ORDNERNAME]) and teile[-1].isdigit()
+            if neuer_ort or any(teil.endswith(".worktrees") for teil in teile):
                 ticket_repos.append(repo)
             else:
                 treffer.append(pfad)
@@ -9791,13 +9913,23 @@ class TicketOrdnerSuche:
 
     @staticmethod
     def ist_fern_ticket(e, nr, klon):
-        """Ticket-Weg statt Papier: Repo-unabhaengig, aber unter dem Worktree-Dach."""
+        """Ticket-Weg statt Papier: Repo-unabhaengig, aber unter dem Worktree-Dach oder direkt unter
+        `<Ort des Klons>/ks-bau`. Klon-Formen: `<Ort>/Bau_System` und `<Ort>/kalter-stern/_haupt`."""
         zweig = e.get("branch")
         ticket = TICKET_ZWEIG.fullmatch(zweig.removeprefix("refs/heads/")) if isinstance(zweig, str) else None
         pfad = norm(e["path"]).replace("\\", "/")
-        dach = norm(klon + ".worktrees").replace("\\", "/") + "/"
+        daecher = [klon + ".worktrees"]
+        teile = klon.replace("\\", "/").rstrip("/").split("/")
+        ort = None
+        if [t.casefold() for t in teile[-2:]] == [wurzeln.PAPIER_ORDNERNAME, wurzeln.KLON_PAAR[1]]:
+            ort = "/".join(teile[:-2])
+            daecher.append(f"{ort}/{wurzeln.HAUPTORDNER_NAME}{wurzeln.DACH_ENDUNG}")   # Bestand bleibt
+        elif teile[-1].casefold() == wurzeln.HAUPTORDNER_NAME.casefold():
+            ort = "/".join(teile[:-1])
+        unter_dach = any(pfad.startswith(norm(d).replace("\\", "/") + "/") for d in daecher)
+        neu = ort is not None and pfad == norm(f"{ort}/{wurzeln.CODE_ORDNERNAME}/{nr}").replace("\\", "/")
         return (ticket is not None and ticket[1] == str(nr) and e.get("hostId") == "local"
-                and e.get("prunable") is not True and pfad.startswith(dach) and pfad.rsplit("/", 1)[-1] == str(nr))
+                and e.get("prunable") is not True and (unter_dach or neu) and pfad.rsplit("/", 1)[-1] == str(nr))
 
     def finden(self, nr, *, fern=True, ortsreste=None):
         # Nur Kinder-Nachhaengen darf ungueltige Ortsreste melden und fern weitersuchen.
@@ -10827,6 +10959,11 @@ def starten(naht, args):
             naht._planer_geprueft = int(args.nr)
     if args.rechner:
         return fern_starten(naht, args, sitzung, rolle, klon)
+    # W-KSBAU-6 B'8.1: zwei Code-Ordner einer genannten Nummer brechen auf jedem Weg ab, vor jeder Wirkung.
+    if args.nr is not None and not args.titel:
+        doppelt = zweiter_code_ordner(naht, args.nr)
+        if doppelt:
+            raise Abbruch(doppelt)
     # E7.11a: bei `--titel` ist (1) schon eine Aenderung und der Ordner sicher neu - Eltern vorher.
     if worker:
         starter_selektor = "path:" + naht.git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip()
@@ -10835,6 +10972,13 @@ def starten(naht, args):
     # SYS-TICKET-DOPPEL-01: erst nach den reinen Lese-Pruefungen (Werkzeug, Eltern-Worktree) und
     # unmittelbar vor der ersten Wirkung `ticket_holen`; nur bei `--titel` (`auf <nr>` unveraendert).
     # Die Treffersuche und die Eltern-Pruefung sind rein lesend; ein Fehler dabei legt nichts an.
+    if weg == "ks-bau":
+        # W-KSBAU-6 B'8.1: beide Schalter lesen, solange noch kein Ticket angelegt ist - nur wo es neue Orte gibt.
+        from ticket_sitzung import _ablage
+        for projekt_ordner, dach in ((wurzeln.CODE_ORDNERNAME, naht.basis), (wurzeln.PAPIER_ORDNERNAME, _ablage)):
+            if len(_ticket_orte(projekt_ordner, "1", dach())) > 1:
+                with _orts_fehler():
+                    wurzeln.umzug_aktiv(projekt_ordner)
     treffer = titel_pruefung(naht, args) if args.titel else []
     eltern_ticket = args.eltern_ticket if args.titel else None
     if eltern_ticket is not None:
@@ -10873,7 +11017,11 @@ def starten(naht, args):
     except SystemExit as exc:
         raise Abbruch(f"{exc.code}{weiter('Ordner nicht')}") from exc
     if weg == "ks-bau":
-        papier = papier_pfad(nr)
+        try:
+            with _orts_fehler():
+                papier = papier_pfad(nr)
+        except Abbruch as exc:
+            raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
         if papier.exists() and not _ticket_ordner_zweig(papier, nr):
             raise Abbruch(f"Unbrauchbarer Rest statt Papier: {papier}; nichts angelegt"
                           f"{weiter('Ordner nicht')}")
@@ -11003,7 +11151,17 @@ def starten(naht, args):
                 gesichert = ruhe_zweig_suchen(naht, str(nr), weiter)
                 if gesichert is not None:
                     zweig, basis_ref = gesichert[0], "origin/" + gesichert[0]
-            eltern = None if worker else ordner_eltern(naht.basis() / nr, start_warnungen)
+            try:                                     # vor der Ordner-Anlage (Ticket, fetch, Repo sind schon durch)
+                soll_neu = soll_ordner(nr, weg, naht.basis())
+                with _orts_fehler():
+                    andere = [p for p in _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, naht.basis())
+                              if norm(p) != norm(soll_neu) and wurzeln.pfad_steht(p)]
+            except Abbruch as exc:
+                raise Abbruch(f"{exc}{weiter('Ordner nicht')}") from exc
+            if andere:
+                raise Abbruch(f"Ticket #{nr}: am anderen Ort steht schon ein Ordner: {andere[0]} (neu entstuende "
+                              f"{soll_neu}); von Hand klaeren; nichts angelegt{weiter('Ordner nicht')}")
+            eltern = None if worker else ordner_eltern(soll_neu, start_warnungen)
             ferne_eltern = eltern if isinstance(eltern, tuple) and eltern[0] is not None else None
             if ferne_eltern is not None:
                 # Belegtes Ziel ist erst nach dem Set ein belegter Eltern-Eintrag.
@@ -11049,12 +11207,12 @@ def starten(naht, args):
                     raise Abbruch(f"Ordner angelegt, Zweig oder Kopf weicht ab ({ist_zweig}@{ist_kopf[:12]} statt "
                                   f"{gesichert[0]}@{gesichert[1][:12]}); Sitzung nicht gestartet; "
                                   f"origin/{gesichert[0]} unberührt{weiter('Ordner angelegt')}")
-        erwartet = naht.basis() / nr
+        erwartet = soll_neu if angelegt else naht.basis() / nr
         if worker:
             # Vor der Sitzungspruefung und vor einem M5-Abbruch ausgeben: auch ein bereits erreichbarer
             # oder wegen falschem Ort abgebrochener Worker meldet Bestand/Neuanlage.
             print("KS_AUF_ORDNER " + json.dumps({"angelegt": angelegt}), flush=True)
-        falscher_ort = norm(ordner) != norm(erwartet)
+        falscher_ort = ort_falsch(ordner, nr, naht.basis(), soll_neu if angelegt else None)
         if falscher_ort:
             print(f"WARNUNG M5: Ordner liegt nicht unter {erwartet.parent}/{nr}: {ordner}",
                   file=sys.stderr, flush=True)
@@ -11088,6 +11246,8 @@ def starten(naht, args):
             if os.path.lexists(papier_ziel):
                 papier_ziel = Path(naht.papier_vorhanden(str(nr), ordner))        # Vertrag `papier_ordner_von`: falscher Ordner laut
             else:
+                if norm(papier_ziel) in {norm(p) for p in _ticket_orte_papier(str(nr))}:
+                    papier_ziel = Path(naht.werkstueck_pfad(PAPIER_PROJEKT, str(nr)))   # Anlage: Soll-Ort nach Schalter
                 naht.git("worktree", "add", "-b", papier_gesichert[0], str(papier_ziel), "origin/" + papier_gesichert[0],
                          cwd=Path(naht.grundkopie_pfad(PAPIER_PROJEKT)))
             ist = naht.git("rev-parse", "HEAD", cwd=papier_ziel).stdout.strip()
@@ -12633,6 +12793,14 @@ def abschluss_hinweis(naht, nr):
 
 
 def main(argv=None, *, naht=None):
+    try:
+        return _befehl_ausfuehren(argv, naht)
+    except wurzeln.WurzelFehler as exc:                 # wie `ticket_sitzung.main`: nie als Traceback
+        print("ABBRUCH: " + str(exc), file=sys.stderr)
+        return 1
+
+
+def _befehl_ausfuehren(argv, naht):
     from ticket_sitzung import (
         DRINGLICHKEIT_WERTE,
         MARKE_PROJEKT,

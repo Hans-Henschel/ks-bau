@@ -56,7 +56,7 @@ from start_hilfe import verborgen_kwargs  # noqa: E402  (einzige Bindung; der Fe
 # T6109: Haken-Liste, Marken und Benutzer-Dateien kommen aus dem Einrichter (keine zweite Liste).
 from codex_haken_einrichten import (KS_MARKE, MARKEN_ADAPTER, VORGABE_DATEI, _vorhanden,  # noqa: E402
                                     codex_dateien, ks_gruppen)
-from scripts.hooks.codex_user_einstieg import KLON_PAAR  # noqa: E402  (codex_haken_einrichten setzt WURZEL in sys.path)
+from wurzeln import KLON_PAAR  # noqa: E402
 SOLL_DATEI = WURZEL / "config" / "rechner_soll.json"
 ABW_DATEI = WURZEL / "config" / "rechner_abweichungen.json"
 RECHNER_DATEI = WURZEL / "config" / "rechner.json"

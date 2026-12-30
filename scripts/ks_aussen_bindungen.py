@@ -149,7 +149,9 @@ def ist_absolut(pfad: str) -> bool:
 
 
 def _system_token(token: str) -> bool:
-    return re.search(r"/bau_system(\.worktrees|\.fremd)?(/|$)", kanon(token)) is not None
+    # Alt `Bau_System[...]`; neu die Grundkopien und Ticket-Ordner `<Ort>/<projekt>/(_haupt|<nr>)`.
+    return re.search(r"/(bau_system(\.worktrees|\.fremd)?|(ks-bau|kalter-stern)/(_haupt|[0-9]+))(/|$)",
+                     kanon(token)) is not None
 
 
 @dataclass

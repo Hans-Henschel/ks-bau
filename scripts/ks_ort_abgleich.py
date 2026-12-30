@@ -109,7 +109,11 @@ def aufgaben_dateien(repo: str, ort: str) -> dict:
         t = _text(zp)
         if PLATZHALTER_HAUPT not in t:
             raise AbgleichFehler("zeitplan.json ohne Platzhalter %s" % PLATZHALTER_HAUPT)
-        erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, ort_slash(ort).rstrip("/") + "/" + wurzeln.HAUPTORDNER_NAME)
+        o = ort_slash(ort).rstrip("/")
+        # Abgeleiteter Hauptordner wie in wurzeln: auch nach dem Umbenennen der Grundkopie.
+        haupt = wurzeln.grundkopie_ort(o + "/" + wurzeln.HAUPTORDNER_NAME,
+                                       "%s/%s/%s" % (o, wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE))
+        erg["aufgaben/zeitplan.json"] = t.replace(PLATZHALTER_HAUPT, haupt)
     return erg
 
 
@@ -264,8 +268,9 @@ def _satz(art: str, ort: str) -> str:
 
 
 # Muster: Hauptordner-Pfad eines Hook-/PATH-Eintrags, ohne den alten Ort zu nennen (Quelle: der Hauptordner
-# heisst `Bau_System`, Wurzel-Vertrag; `Bau_System.worktrees`/`.fremd` zaehlen nicht dazu: Lookahead).
-_PS_HAUPT_MUSTER = r"(?i)[A-Za-z]:[\\/]+(?:[^\"\\/]+[\\/]+)*?Bau_System(?=[\\/\"]|$)"
+# heisst `Bau_System` oder `kalter-stern/_haupt`, Wurzel-Vertrag; `Bau_System.worktrees`/`.fremd` zaehlen
+# nicht dazu: Lookahead).
+_PS_HAUPT_MUSTER = r"(?i)[A-Za-z]:[\\/]+(?:[^\"\\/]+[\\/]+)*?(?:Bau_System|kalter-stern[\\/]+_haupt)(?=[\\/\"]|$)"
 
 
 def benutzer_hooks_text(ort: str, haupt: str) -> str:
@@ -438,6 +443,42 @@ def fremd_projekte(fremd: str) -> list:
     return erg
 
 
+def _code_klon_ergaenzen(fremd: list, klon: str, dach: str) -> None:
+    """Die umbenannte ks-bau-Grundkopie (`<Ort>/ks-bau/_haupt`) liegt ausserhalb der Fremd-Ablage und
+    gehoert trotzdem zum Abgleich; eine noch in der Ablage stehende bleibt, wie gefunden. Ticket-Ordner
+    am neuen Ort (`dach`/<Ziffern>) zaehlen als ihre Werkstuecke, auch bei Grundkopie am alten Ort."""
+    git_klon = os.path.join(klon, ".git")
+    if not (wurzeln.pfad_steht(git_klon) and os.path.isdir(git_klon)):
+        return
+    eintrag = next((f for f in fremd if f["projekt"] == wurzeln.CODE_ORDNERNAME), None)
+    if eintrag is None:
+        eintrag = {"projekt": wurzeln.CODE_ORDNERNAME, "haupt": None, "werkstuecke": []}
+        fremd.append(eintrag)
+    if eintrag["haupt"] is None:
+        eintrag.update(haupt=os.path.normpath(klon), projekt_datei=os.path.join(os.path.normpath(klon), PROJEKT_DATEI))
+    if wurzeln.pfad_steht(dach) and os.path.isdir(dach):
+        for name in sorted(os.listdir(dach)):
+            ordner = os.path.normpath(os.path.join(dach, name))
+            git_ordner = os.path.join(ordner, ".git")
+            if name.isdigit() and wurzeln.pfad_steht(git_ordner) and os.path.exists(git_ordner):
+                eintrag["werkstuecke"].append(ordner)
+
+
+def _git_ort(p: "Plan", ordner: str):
+    """Der Ort gilt nur fuer Hauptordner und ks-bau-Grundkopie; andere Fremd-Projekte behalten ihre
+    Grenze (Projekt-Ordner, `ks_ort_git.ort_von`)."""
+    return p.ableitung["system_ort"] if ordner in (p.ableitung["hauptordner"], *p.code_klone) else None
+
+
+def _mit_ort(p: "Plan") -> tuple:
+    """Grundkopien, deren Schritt-0-Befehl `--ort` nennt (wie `_git_ort`): ks-bau und der Hauptordner,
+    wenn er die umbenannte Papier-Grundkopie ist; am alten Ort bleibt sein Befehl ohne."""
+    haupt = p.ableitung["hauptordner"]
+    neu = os.path.join(p.ableitung["system_ort"], wurzeln.PAPIER_ORDNERNAME, GRUNDKOPIE)
+    umbenannt = os.path.normcase(os.path.abspath(haupt)) == os.path.normcase(os.path.abspath(neu))
+    return p.code_klone + ((haupt,) if umbenannt else ())
+
+
 def orca_text(haupt: str, arbeitsordner: list, fremd: list) -> str:
     """Befehlsliste (8.0 (c): `orca repo add --path`, `orca repo hide`, `orca project setup-existing-folder`).
     Wird nie ausgefuehrt; die `profile-state.db` wird nie beschrieben."""
@@ -497,14 +538,16 @@ def rueckweg_aufgabe(name: str, z: str) -> str:
             % (name, z, SICHERUNG_REL, name, name))
 
 
-def schritt0_zeilen(schritt0: list) -> list:
+def schritt0_zeilen(schritt0: list, ort: str = "", mit_ort: tuple = ()) -> list:
     """Schritt 0 der Umzugs-Anleitung je Grundkopie mit Arbeitsordnern (Hauptordner UND jede Fremd-`_haupt`): die absoluten
     Git-Verweise AM ALTEN ORT relativ stellen, bevor kopiert wird (sonst bricht `anwenden` am neuen Ort an fremden Arbeitsordnern ab).
-    `schritt0`: [(pfad, fremd)]; Quelle der Liste: der Abgleich mit `--ort <alter Ort>` (lesend)."""
+    `schritt0`: [(pfad, fremd)]; Quelle der Liste: der Abgleich mit `--ort <alter Ort>` (lesend).
+    Pfade in `mit_ort` (`_mit_ort`) nennen `--ort`: ihre Arbeitsordner liegen ausserhalb des Projekt-Ordners."""
     erg = []
     for pfad, fremd in schritt0:
         w = ort_win(pfad)
-        opt = ' --hauptordner "%s"%s' % (w, " --fremd" if fremd else "")
+        opt = ' --hauptordner "%s"%s%s' % (w, " --fremd" if fremd else "",
+                                           ' --ort "%s"' % ort_win(ort) if pfad in mit_ort else "")
         erg.append({
             "befehl": "python scripts/ks_ort_git.py anwenden --ja-echt" + opt,
             "vorbereitet": "Schritt 0, AM ALTEN ORT vor dem Kopieren (%s): Git-Verweise relativ; danach `python scripts/ks_ort_git.py pruefen%s` Exit 0"
@@ -515,11 +558,11 @@ def schritt0_zeilen(schritt0: list) -> list:
 
 
 def handgriffe(ort: str, ziel_text: str, namen: list, haupt: str, alt: str = ALT_PLATZHALTER, registriert: list = (),
-               schritt0: list = ()) -> list:
+               schritt0: list = (), mit_ort: tuple = ()) -> list:
     """[{befehl, vorbereitet, grund, rueckweg[, sicherung]}] je Handgriff (Bauplan 8.3, Tabelle `Handgriffe`).
     `registriert`: [(relpfad, name)] registrierter Aufgaben ohne Vorlage (Datei unter `aufgaben_registriert/`)."""
     z = ort_win(ziel_text) if ziel_text != "<ZIEL>" else ziel_text
-    zeilen = schritt0_zeilen(schritt0)
+    zeilen = schritt0_zeilen(schritt0, ort, mit_ort)
     aufgaben = [(name, "aufgaben/" + datei) for datei, name in namen] + [(name, rel) for rel, name in registriert]
     for name, rel in aufgaben:
         pfad = "%s\\%s" % (z, rel.replace("/", "\\"))
@@ -600,6 +643,7 @@ class Plan:
         self.registriert: list = []   # [(relpfad, name)] registrierte Aufgaben ohne Vorlage
         self.registriert_status: dict = {}   # {name: umzustellen | im Soll}
         self.schritt0: list = []      # [(pfad, fremd)] Grundkopien mit Arbeitsordnern fuer Schritt 0 am alten Ort
+        self.code_klone: tuple = ()   # ks-bau-Grundkopie (Arbeitsordner auch ausserhalb ihres Projekt-Ordners)
         self.install_url: str = KS_BAU_URL
 
 
@@ -622,10 +666,13 @@ def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_dat
     p.dateien["codex/trockenlauf.json"] = codex_trockenlauf(repo, werkzeug_klon(so), codex_datei)
     p.dateien["umgebungen/rezepte.ps1"] = rezepte_text(haupt, so.fremd_ordner)
     p.fremd = fremd_projekte(so.fremd_ordner)
+    _code_klon_ergaenzen(p.fremd, wurzeln.code_grundkopie(so.fremd_ordner, system_ort=ort, env={}),
+                         wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME, system_ort=ort, env={}))
+    p.code_klone = tuple(f["haupt"] for f in p.fremd if f["haupt"] and f["projekt"] == wurzeln.CODE_ORDNERNAME)
     arbeit = []
     if os.path.isdir(os.path.join(haupt, ".git")):
         p.git_ziele.append((haupt, True))
-        arbeit = [e["ordner"] for e in og.eintraege(haupt) if e["ordner"]]
+        arbeit = [e["ordner"] for e in og.eintraege(haupt, ort=ort) if e["ordner"]]
     else:
         p.hinweise.append("Git-Schicht Hauptordner uebersprungen: kein .git-Verzeichnis in %s" % haupt)
     for f in p.fremd:
@@ -642,7 +689,8 @@ def plane(ort: str, repo: str, *, alt: list, haupt: str | None = None, codex_dat
     else:
         p.hinweise.append("Registrierte Aufgaben ohne Vorlage nicht erfasst (--aufgaben-abfragen liest sie lesend aus dem Taskplaner)")
     p.schritt0 = ([(haupt, False)] if os.path.isdir(os.path.join(haupt, ".git")) else []) + [(f["haupt"], True) for f in p.fremd if f["haupt"]]
-    p.handgriffe = handgriffe(ort, "<ZIEL>", namen, haupt, registriert=p.registriert, schritt0=p.schritt0)
+    p.handgriffe = handgriffe(ort, "<ZIEL>", namen, haupt, registriert=p.registriert, schritt0=p.schritt0,
+                              mit_ort=_mit_ort(p))
     p.dateien[_HANDGRIFF_DATEI] = ("# Handgriff-Liste (Pfade relativ zum Ziel-Ordner `<ZIEL>`)\n\n" + handgriff_tabelle(p.handgriffe))
     return p
 
@@ -737,7 +785,8 @@ def abweichungen(p: Plan, ziel: str, soll: str, alt: list) -> tuple:
             abw.append("Datei weicht vom Soll ab: %s" % rel)
     for ordner, hooks in p.git_ziele:
         try:
-            abw += ["git %s: %s" % (ordner, a) for a in og.soll_ist(ordner, hooks=hooks)]
+            abw += ["git %s: %s" % (ordner, a)
+                    for a in og.soll_ist(ordner, hooks=hooks, ort=_git_ort(p, ordner))]
         except og.OrtGitFehler as exc:
             nm.append("git %s: %s" % (ordner, exc))
     for b in ks_projekt_befunde(p, soll, alt):
@@ -785,7 +834,7 @@ def git_anwenden(p: Plan, ja_echt: bool) -> list:
     if zustand == "abweichung":
         raise AbgleichFehler("Installierte Kopie: %s; bleibt unberuehrt" % grund)
     for ordner, hooks in p.git_ziele:
-        for s in og.anwenden(ordner, ja_echt=ja_echt, hooks=hooks):
+        for s in og.anwenden(ordner, ja_echt=ja_echt, hooks=hooks, ort=_git_ort(p, ordner)):
             schritte.append("%s: %s" % (ordner, s))
     if zustand == "fehlt":
         pfad = p.ableitung["installierte_kopie"]
@@ -887,7 +936,7 @@ def main(argv=None) -> int:
         ergebnis = {"modus": a.modus, "ort": ort, "ziel": ziel, "ableitung": p.ableitung, "hinweise": p.hinweise,
                     "handgriffe": handgriffe(ort, ziel, vorlagen_namen(p), p.ableitung["hauptordner"],
                                              alt=alt[0] if alt else ALT_PLATZHALTER, registriert=p.registriert,
-                                             schritt0=p.schritt0),
+                                             schritt0=p.schritt0, mit_ort=_mit_ort(p)),
                     "schritt0": [{"pfad": x, "fremd": fr} for x, fr in p.schritt0],
                     "registriert_status": p.registriert_status,
                     "fremd": [{"projekt": f["projekt"], "grundkopie": bool(f["haupt"]), "werkstuecke": len(f["werkstuecke"])} for f in p.fremd],

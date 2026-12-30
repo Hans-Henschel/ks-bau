@@ -13,7 +13,7 @@ Lese-Logik dazu sind abgebaut (Skript-Archiv: selbstlauf_schalter); ein alter
 Block `graph` in selbstlauf.json bleibt tot liegen. „Graph zuerst“ gilt als Regel
 (`regeln/vor-jedem-bau-schritt-ueberhaupt/regel_bau_weg_ticket_graph_2026-11-15_ticket-1978.md` §3).
 Zusaetzlich (SYS-SCHLANK-01 L8): `ist_ticket_kennung(wert)` (`ticket-<ziffern>`),
-`ticket_kennung_aus_cwd(cwd)` (`<Hauptordner>.worktrees/<nr>` -> `ticket-<nr>`) und
+`ticket_kennung_aus_cwd(cwd)` (`<Hauptordner>.worktrees/<nr>` oder `<Ort>/ks-bau/<nr>` -> `ticket-<nr>`) und
 `kennung_aus_cwd(cwd)` (nur Ticket, sonst None) leiten die Sitzungs-Kennung ab; ihr
 Leser ist `scripts/kontext_fuellstand.py --schwellen`.
 """
@@ -60,10 +60,15 @@ def _rest_unter_ticket_dach(cwd):
 
 
 def _ticket_daecher():
-    """Ticket-Daecher: das feste TICKET_DACH und, falls gesetzt, KS_TICKET_WORKTREES (die Basis, die
+    """Ticket-Daecher: das feste TICKET_DACH, mit gesetztem Ort das neue Dach `<Ort>/ks-bau/`
+    (unabhaengig vom Schalter) und, falls gesetzt, KS_TICKET_WORKTREES (die Basis, die
     ticket_sitzung.basis() nutzt; am Razer `C:/ks/Bau_System.worktrees/Bau_System` wegen Orca nestWorkspaces,
     #3202). Ohne die Umgebung war dort jeder Ticket-Ordner "kein Ticket-Ordner"."""
     daecher = [TICKET_DACH]
+    neu = wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME)
+    if neu is not None:
+        dach = neu + "/"
+        daecher.append(dach.lower() if os.name == "nt" else dach)
     env = os.environ.get("KS_TICKET_WORKTREES")
     if env and os.path.isabs(env):
         dach = env.replace("\\", "/").rstrip("/") + "/"

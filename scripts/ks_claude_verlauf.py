@@ -69,8 +69,9 @@ def ist_echt(projekte: str) -> bool:
     return a == b
 
 
-def plan(projekte: str, alt_ort: str, neu_ort: str) -> list:
-    """[{alt, neu, ziel_vorhanden}] je betroffenem Ordner; nur lesend."""
+def plan(projekte: str, alt_ort: str, neu_ort: str, *, genau: bool = False) -> list:
+    """[{alt, neu, ziel_vorhanden}] je betroffenem Ordner; nur lesend. `genau`: nur der Ordner
+    genau dieses Arbeits-Pfads (Grundkopie: ihr Name ist Anfang der Namen von `.worktrees`/`.fremd`)."""
     if not os.path.isdir(projekte):
         raise VerlaufFehler("Projekte-Ordner nicht vorhanden: %s" % projekte)
     alt_k, neu_k = kodiere(alt_ort), kodiere(neu_ort)
@@ -78,7 +79,7 @@ def plan(projekte: str, alt_ort: str, neu_ort: str) -> list:
         raise VerlaufFehler("--alt-ort und --neu-ort duerfen nicht leer sein")
     if alt_k.lower() == neu_k.lower():
         raise VerlaufFehler("alter und neuer Ort ergeben denselben Ordnernamen (%s): nichts zu tun" % alt_k)
-    if neu_k.lower().startswith(alt_k.lower() + "-"):
+    if not genau and neu_k.lower().startswith(alt_k.lower() + "-"):
         # Konsequenz: die Kopien trugen selbst den alten Praefix und wuerden bei jedem Lauf erneut erfasst.
         raise VerlaufFehler("neuer Ort liegt im alten Ort (%s in %s): Namen waeren nicht eindeutig, abgebrochen" % (neu_k, alt_k))
     erg = []
@@ -87,7 +88,7 @@ def plan(projekte: str, alt_ort: str, neu_ort: str) -> list:
         if not os.path.isdir(os.path.join(projekte, name)) or name.endswith(ZWISCHEN_ENDUNG):
             continue
         neu = neuer_name(name, alt_k, neu_k)
-        if neu is None:
+        if neu is None or (genau and name.lower() != alt_k.lower()):
             continue
         erg.append({"alt": name, "neu": neu, "ziel_vorhanden": neu.lower() in vorhanden})
     return erg
@@ -150,6 +151,8 @@ def main(argv=None) -> int:
     ap.add_argument("--neu-ort", required=True, help="neuer Ort")
     ap.add_argument("--projekte", default=None,
                     help="Claude-Projekte-Ordner; Vorgabe: KS_CLAUDE_PROJECTS_DIR, sonst $CLAUDE_CONFIG_DIR/projects, sonst ~/.claude/projects")
+    ap.add_argument("--genau", action="store_true",
+                    help="nur der Verlauf genau dieses Ordners, ohne Ordner mit gleichem Namens-Anfang")
     ap.add_argument("--ja-echt", action="store_true", help="kopieren auch am echten Projekte-Ordner (echter Umzug: #3517)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -157,7 +160,7 @@ def main(argv=None) -> int:
         projekte = os.path.normpath(a.projekte) if a.projekte else projekte_vorgabe()
         if a.modus == "kopieren" and ist_echt(projekte) and not a.ja_echt:
             raise VerlaufFehler("kopieren am echten Projekte-Ordner nur mit --ja-echt (echter Umzug: #3517): %s" % projekte)
-        eintraege = plan(projekte, a.alt_ort, a.neu_ort)
+        eintraege = plan(projekte, a.alt_ort, a.neu_ort, genau=a.genau)
         ergebnis = {"modus": a.modus, "projekte": projekte, "zahl": len(eintraege),
                     "ziel_schon_vorhanden": sum(1 for e in eintraege if e["ziel_vorhanden"]), "eintraege": eintraege}
         code = 0

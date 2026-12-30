@@ -15,7 +15,7 @@ Zeitgrenzen (Wert - Quelle - Folge), Plan BAUPLAN_4028.md "Zeitgrenzen":
 - gesamt 8 s - bleibt unter dem settings-Timeout von 10 s des Hooks - darueber `unbekannt`.
 
 Wiederverwendung statt Neubau: Programmwahl, Ticket-Ordner-Dach, Agent-Liste und Sitzungswahl kommen
-aus `scripts/herzschlag.py` (`_bin_naht`, `_orca_weg`, `_arbeitsordner_dach`, `_agenten_aus_json`,
+aus `scripts/herzschlag.py` (`_bin_naht`, `_orca_weg`, `_ticket_daecher`, `_agenten_aus_json`,
 `_sitzung_waehlen`). Der Import hat keine Nebenwirkung (gemessen: ~0,08 s, keine Schreib- oder Netz-
 zugriffe beim Laden). Nicht genutzt wird `herzschlag._sitzung_fuer`: sie hat eine feste 60-s-Grenze und
 wirft bei jedem Fehler; hier braucht es 4 s und Zustand `unbekannt`. Test-Naehte wie dort:
@@ -117,14 +117,20 @@ def pruefe(nr, *, aufruf_s=None, gesamt_s=None):
         import herzschlag as hz
         gh_befehl = hz._bin_naht(hz.GH_BIN_ENV, "gh")
         orca_befehl = hz._orca_weg()
-        ordner = Path(hz._arbeitsordner_dach()) / str(nr)
-        ordner_da = ordner.is_dir()
+        daecher = hz._ticket_daecher()
     except Exception as exc:
         return "unbekannt", "Konfiguration unlesbar (%s)" % type(exc).__name__
+    try:
+        vorhanden = [p for p in (Path(d) / str(nr) for d in daecher) if hz._ordner_steht(p)]
+    except hz.HerzschlagFehler as exc:
+        return "unbekannt", str(exc)
+    if len(vorhanden) > 1:
+        return "unbekannt", "Ticket-Ordner steht an beiden Orten: %s UND %s" % tuple(vorhanden)
+    ordner = vorhanden[0] if vorhanden else None
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     try:
         f_offen = pool.submit(_offen, gh_befehl, nr, aufruf_s)
-        f_sitzung = pool.submit(_sitzung, hz, orca_befehl, ordner, aufruf_s) if ordner_da else None
+        f_sitzung = pool.submit(_sitzung, hz, orca_befehl, ordner, aufruf_s) if ordner else None
         try:
             offen = f_offen.result(timeout=max(0.1, gesamt_s - (time.monotonic() - start)))
             sitzung = (f_sitzung.result(timeout=max(0.1, gesamt_s - (time.monotonic() - start)))
