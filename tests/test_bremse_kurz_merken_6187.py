@@ -4,6 +4,12 @@ model_registry, kontingent_stand, go_nachpruefung (read-only); weitere: leer.
 Verify RED: fehlender 30-Minuten-Merker; harter statt weicher Ausschluss.
 V5: seriell laut Brief, keine parallele Lastprobe in diesem Helfer-Lauf.
 """
+# Runde 3: Schreibstellen build.py, graph_prototype_w_graph2.py und diese Datei.
+# Abhaengigkeiten (read-only): pruefer_rotation, eskalation, gegencheck,
+# kontingent_stand, befunde; weitere Schreibstellen: leer.
+# Gefangene Fehler vor RED: Bremszeit als Kontingent-Rueckkehr, falsches
+# leeres Konto im Folgeauftrag/Vermerk und stummer Erstwahl-Rueckgriff.
+from pathlib import Path
 from types import SimpleNamespace
 import pytest
 import gegencheck as gc
@@ -53,6 +59,97 @@ def merke(pfad, *befunde, jetzt=1000):
     retour = gc._merke_kontingent_sperren(list(befunde), pfad=str(pfad),
                                         jetzt=jetzt, melder=meldungen.append)
     return pr.lies_sperren(str(pfad), jetzt=jetzt), meldungen, retour
+
+
+@pytest.mark.parametrize("lage", ["benutzt", "ausschluss", "stand_und_bremse"])
+def test_bau_rechnet_bremse_nicht_als_leeres_kontingent(welt, monkeypatch, lage):
+    """Bremse darf weder alle_kontingent noch die Rueckkehrzeit liefern."""
+    # Feste Uhr: der echte Leer-Stand kehrt nach 10 Minuten zurueck,
+    # die davon unabhaengige Bremse nach 30 Minuten (V3).
+    jetzt = 2000000000
+    monkeypatch.setattr(pr.time, "time", lambda: jetzt)
+    gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
+    reset = ks.merker_zeit(jetzt + 600)
+
+    def kandidaten(rolle, **kw):
+        paare = [A] if lage == "stand_und_bremse" else [B]
+        kw["statistik"]["kontingent_leer"] = [
+            (c, m, gc.familie(m), reset) for c, m in paare]
+        return [] if lage == "stand_und_bremse" else [
+            dict(cli=A[0], model=A[1], konto="commandcode", rang_gesperrt=1)]
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    info, meldungen = {}, []
+    kw = dict(benutzt={A}) if lage == "benutzt" else dict(
+        ausschluss=(build.AUSSCHLUSS_ART_KONTO, *A)) if lage == "ausschluss" else {}
+    assert build._waehle_bau_modell(wahl_info=info, melder=meldungen.append, **kw) is None
+    if lage == "stand_und_bremse":
+        # Der echte Leer-Stand bleibt massgeblich; die Bremse ist keine Zeitquelle.
+        assert info == {"kontingent_bis": ks.bis_kurz(reset)}
+    else:
+        assert "kontingent_bis" not in info
+        assert not any("Rückkehr" in m for m in meldungen)
+
+
+@pytest.mark.parametrize("zwischen", [None, "leer", "stoerung"])
+def test_folge_bauer_erfaehrt_bremse_statt_leer(welt, monkeypatch, capsys, zwischen):
+    """Echte Weiterzieh-Schleife bis Prompt, Abschluss und Akten-Vermerk."""
+    import befunde
+    prompts, akten = [], []
+    paare = [A, B] if zwischen is None else [A, B, C]
+
+    def kandidaten(rolle, **kw):
+        return pr.sortiere([dict(cli=c, model=m, konto=gc.konto(m, cli=c))
+                            for c, m in paare], gesperrt=pr.lies_sperren())
+
+    def adapter(cli, model, prompt_file, *a, **kw):
+        prompts.append(Path(prompt_file).read_text(encoding="utf-8"))
+        if len(prompts) == 1:
+            return finding(cli=cli, model=model)
+        if len(prompts) == 2 and zwischen is not None:
+            if zwischen == "leer":
+                return finding("429: insufficient credits", cli=cli, model=model)
+            return finding("Upstream model provider is temporarily unavailable",
+                           cli=cli, model=model,
+                           abbruch_grund="opencode_strukturierter_fehler")
+        # Ein lokaler Fehler schreibt die Ausfall-Akte mit Vorgaenger-Vermerk;
+        # eine leere Quittung wuerde diese Akte gar nicht anlegen (V4).
+        return finding("tool crashed", cli=cli, model=model,
+                       strukturierter_fehler_art="local", abbruch_grund="local_error")
+
+    monkeypatch.setattr(es, "kandidaten", kandidaten)
+    monkeypatch.setattr(build, "run_adapter", adapter)
+    monkeypatch.setattr(build, "_bau_vorlauf", lambda args: (None, "Auftrag", str(welt)))
+    monkeypatch.setattr(build, "_kern_waechter_anlegen", lambda *a: None)
+    monkeypatch.setattr(build, "_git_stand", lambda *a: None)
+    monkeypatch.setattr(build, "_git_pfade", lambda *a: [])
+    monkeypatch.setattr(build, "_arbeitsbaum_hat_geschrieben", lambda *a: ("leer", ""))
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    build._bau_mit_weiterziehen(SimpleNamespace(modellwahl="bauer", timeout=5,
+        effort=None), None, None)
+    assert len(prompts) == len(paare)
+    folge = prompts[1].lower()
+    assert "bremse" in folge or "gebremst" in folge
+    assert "leeren konto" not in folge and "leerem konto" not in folge
+    abschluss = capsys.readouterr().err.splitlines()[-1].lower()
+    assert "bremse" in abschluss or "gebremst" in abschluss
+    vermerke = str(akten[1:]).lower()
+    assert "bremse" in vermerke or "gebremst" in vermerke
+    if zwischen != "leer":
+        assert "leerem konto" not in abschluss and "leerem konto" not in vermerke
+    else:
+        assert "leerem konto" in abschluss
+    if zwischen == "stoerung":
+        assert "stoerung" in abschluss and "stoerung" in prompts[-1].lower()
+
+
+def test_erstwahl_meldet_bremse_auch_ohne_stand_ausschluss(welt, monkeypatch, capsys):
+    gc._merke_kontingent_sperren([finding()], melder=lambda t: None)
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
+        dict(cli=A[0], model=A[1], konto="commandcode", rang_gesperrt=1)])
+    assert gp.erstwahl("bauer", {"stationen": {"bauer": {"erstwahl": True}}}) == A
+    text = capsys.readouterr().err.lower()
+    assert "gebremst" in text and "letzter ausweg" in text
 
 
 def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path):

@@ -1079,10 +1079,14 @@ HINWEIS_VORGAENGER_UEBERSCHRIFT = "## HINWEIS — Vorgaenger am leeren Konto abg
 
 
 class _Vorgaenger(list):
-    """Vorgaenger-Paare eines Aufrufs; `stoerung` = mindestens einer endete an
-    einer Anbieter-Stoerung (#5871), nur fuer den Wortlaut der Meldungen."""
+    """Vorgaenger-Paare; Ursachen-Merkmale nur fuer den Meldungs-Wortlaut.
+
+    `gebremst`, `stoerung` und `leer` kennzeichnen auch gemischte Folgen.
+    """
 
     stoerung = False
+    gebremst = False
+    leer = False
 
 
 def _bau_konto(cli, model):
@@ -1131,8 +1135,8 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     Korrektur F4 Punkt 2) — "\\n\\n" + Block, ohne Schluss-Umbruch; er steht
     zwischen Auftrag und Format-Anweisung.
 
-    `vorgaenger`: die (cli, model)-Paare, die fuer diesen Auftrag am leeren
-    Konto endeten, in Lauf-Reihenfolge (vorne ggf. das per `--bau-ausschluss
+    `vorgaenger`: die (cli, model)-Paare, die fuer diesen Auftrag an Bremse,
+    Stoerung oder leerem Konto endeten, in Lauf-Reihenfolge (vorne ggf. das per `--bau-ausschluss
     konto=...` uebergebene Paar). Die Pfadliste wird je Zug frisch bestimmt
     (`_git_pfade`), ungekuerzt; nicht bestimmbar -> Zeile "(Pfadliste nicht
     bestimmbar)", leer -> "(git meldet keine veraenderten Pfade)".
@@ -1144,7 +1148,10 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     Hilfe ohne Gewaehr (sie kann unvollstaendig sein oder fehlen, z. B. fuer
     ignorierte Orte oder ausserhalb eines Repos)."""
     pfade = _git_pfade(out_dir)
-    if getattr(vorgaenger, "stoerung", False):
+    if getattr(vorgaenger, "gebremst", False):
+        ueberschrift = "## HINWEIS — Vorgaenger abgebrochen (Gleichzeitigkeits-Bremse)"
+        anlass = "an " + _anlass_weitergezogen(vorgaenger)
+    elif getattr(vorgaenger, "stoerung", False):
         ueberschrift = "## HINWEIS — Vorgaenger abgebrochen (Anbieter-Stoerung)"
         anlass = "an Anbieter-Stoerung oder leerem Konto"
     else:
@@ -1168,11 +1175,23 @@ def _hinweis_vorgaenger(vorgaenger, out_dir):
     return "\n\n" + "\n".join(zeilen)
 
 
+def _anlass_weitergezogen(vorgaenger):
+    """Nur belegte Ursachen nennen; alte Listen bleiben Leer-Vorgaenger."""
+    if getattr(vorgaenger, "gebremst", False):
+        anlaesse = ["Gleichzeitigkeits-Bremse"]
+        if vorgaenger.stoerung:
+            anlaesse.append("Anbieter-Stoerung")
+        if vorgaenger.leer:
+            anlaesse.append("leerem Konto")
+        return " oder ".join(anlaesse)
+    return ("Anbieter-Stoerung" if getattr(vorgaenger, "stoerung", False)
+            else "leerem Konto")
+
+
 def _vermerk_weitergezogen(vorgaenger):
     """Der eine Vermerk-Wortlaut fuer Abschluss-Zeile und Ausfall-Akte."""
-    anlass = ("Anbieter-Stoerung" if getattr(vorgaenger, "stoerung", False)
-              else "leerem Konto")
-    return "nach %s weitergezogen, %d Vorgaenger" % (anlass, len(vorgaenger))
+    return "nach %s weitergezogen, %d Vorgaenger" % (
+        _anlass_weitergezogen(vorgaenger), len(vorgaenger))
 
 
 def _mit_vermerk(grund, vorgaenger):
@@ -1819,6 +1838,11 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
                      for cli, model, _familie, bis
                      in (statistik.get("kontingent_leer") or [])]
             sperren = pruefer_rotation.lies_sperren()
+            gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
+            # Brems-Merker sind weder Leer-Beleg noch Kontingent-Zeitquelle,
+            # auch nicht fuer ein unabhaengig davon laut Stand leeres Modell.
+            sperren = {kg: merker for kg, merker in sperren.items()
+                       if kg not in gebremst}
             bis_liste = []
             # Aufruf-Gedaechtnis und Konto-Ausschluss verhindern die Wahl,
             # nicht die Prognose eines laut Stand leeren geeigneten Bau-Kontos.
@@ -2183,6 +2207,7 @@ def _bau_mit_weiterziehen(args, ausschluss, wahl_bericht):
     vorgaenger = _Vorgaenger()
     if ausschluss is not None and ausschluss[0] == AUSSCHLUSS_ART_KONTO:
         vorgaenger.append((ausschluss[1], ausschluss[2]))
+        vorgaenger.leer = True
     try:
         return _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten,
                                  benutzt, vorgaenger, bericht_args=args)
@@ -2303,6 +2328,7 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             continue
         kg = kontext["konto"]
         if kontext.get("gebremst"):
+            vorgaenger.gebremst = True
             if kg:
                 gebremste_konten.add(kg)
             sys.stderr.write(
@@ -2312,6 +2338,7 @@ def _weiterzieh_zuege(args, ausschluss, wahl_bericht, leere_konten, benutzt,
             continue
         if kg:
             leere_konten.add(kg)
+        vorgaenger.leer = True
         leer_gemeldet = True
         sys.stderr.write(
             "[build:modellwahl] WECHSEL: %s/%s faellt aus (Konto %s leer: %s) "
