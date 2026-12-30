@@ -6225,6 +6225,8 @@ def erstwahl(rolle, profil):
                 rueckkehr.setdefault((k["cli"], model_registry.startname(k["model"])), None)
             for (cli, model), bis in rueckkehr.items():
                 konto = model_registry.konto(model, cli)
+                if konto in gebremst:
+                    continue  # Bremse ist keine Kontingent-Rueckkehrzeit.
                 merker = sperren.get(konto, {}).get("bis")
                 rueckkehr[(cli, model)] = kontingent_stand.zeit_wahl(
                     [bis, kontingent_stand.merker_zeit(merker)], spaeteste=True)
