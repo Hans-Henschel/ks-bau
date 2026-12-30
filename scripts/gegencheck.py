@@ -1752,6 +1752,29 @@ _GATE_INLINE_RE = re.compile(r"(?i)Gate:\s*(NO[-_ ]?GO|GO)\b")
 _STANDALONE_RE = re.compile(
     r"(?im)^ {0,3}[*_`]*(NO[ _-]?GO|GO)[*_`.:!\s   ]*$")
 
+# `URTEIL:`-Zeilen (#6047). `(?![^\W_])` statt `\b`: `_` ist Hervorhebung.
+_URTEIL_KOPF = r"URTEIL[*_` \t]*:[*_` \t]*"
+_URTEIL_NEIN_RE = re.compile(
+    r"(?i)^[ \t]*[*_`]*" + _URTEIL_KOPF + r"NO[\s_-]?GO(?![^\W_])")
+# reine Zustimmung: nur diese Form zaehlt ...
+_URTEIL_JA_RE = re.compile(
+    r"(?i)^[ \t]*[*_`]*" + _URTEIL_KOPF + r"GO[*_`.:!\s]*$")
+# Widerspruch: ein Ablehnungs-Wort irgendwo in der Zeile ...
+_URTEIL_WORT_RE = re.compile(
+    r"(?i)(?<![^\W_])NO[\s_-]?GO(?![^\W_])"
+    r"|^[\W\d_]*(?:abgelehnt|rejected)\b"
+    # ausgenommen ist nur die reine Leermeldung (`EINWAND: keine Einwaende`)
+    r"|^[\W\d_]*(?:EINWAND|PRUEFBLOCKADE)[*_`]*:"
+    r"(?!\W*kein(?:e|er|en)?(?:\s+Einw\w+)?[\W_]*$)"
+    r"|\b(?:ich lehne|lehne ich|i reject|cannot approve)\b"
+    r"|(?:urteil|verdi[ck]t|fazit)[^\w:]*:\W*(?:abgelehnt|rejected|nein|no\b"
+    r"|kein\w*[\W_]+(?:GO|Freigabe|Zustimmung)(?![^\W_]))")
+# ... oder ein Urteils-Feld am Zeilenanfang, hinter dem mehr als GO steht.
+_URTEIL_FELD_RE = re.compile(
+    r"(?i)^(?:[\s>#*_`+|~-]|\d+[.)])*(?:URTEIL|VERDI[CK]T|GATE)"
+    r"[^\w:]*(?:\([^)]*\))?[^\w:]*:[*_` \t]*(.*)$")
+_URTEIL_PUR_RE = re.compile(r"(?i)^(?:GO)?[*_`.:!\s]*$")
+
 # Zaun-Zeilen eines eingefassten Code-Blocks (``` oder ~~~, beliebig eingerueckt,
 # optional mit Sprach-Angabe). Alles zwischen zwei Zaeunen ist Beispiel-Text und
 # wird bei der Standalone-Suche uebersprungen — sonst entscheidet ein Beispiel
@@ -1921,6 +1944,62 @@ def zeilen_sichtbarkeit(lines):
     return stufen
 
 
+def _blocker_nach(lines, stufen, start):
+    """Blocker-Zeilen nach Zeile `start` (ohne sichtbare HINWEIS-Zeilen)."""
+    blockers = []
+    for j in range(start + 1, len(lines)):
+        ln = lines[j]
+        # Markierter HINWEIS (SYS-URTEIL-HINWEIS-01 W1): nicht-bindend ->
+        # NICHT als Blocker sammeln, damit die Kippregel unten ein GO nicht
+        # darauf kippt. ZUERST pruefen, weil ein als Stichpunkt formatierter
+        # Hinweis (`- HINWEIS: ...`) sonst ueber _BLOCKER_RE als Blocker
+        # zaehlte. Kein Durchbluten: ein echtes NO-GO/`Gate:` steht auf
+        # EIGENER Zeile ohne HINWEIS-Praefix und wird von der Veto-Kette
+        # unten (Gate-/Standalone-/Primaer-Veto) weiterhin gefangen.
+        #
+        # Die HINWEIS-Ausnahme greift NUR fuer sichtbare Zeilen — deckungs-
+        # gleich mit extract_hinweise, das ZITAT_ZU honoriert (glm-Audit-
+        # Hinweis 2026-09-19): ein HINWEIS in einem sauber geschlossenen
+        # Beispiel-Block ist Beispieltext, keine echte Ausnahme; dort bleibt
+        # die normale Blocker-Regel unveraendert (Pre-Bestandsverhalten der
+        # Blocker-Sammlung fuer Nicht-HINWEIS-Zeilen ist NICHT beruehrt).
+        if stufen[j] != ZITAT_ZU and _HINWEIS_RE.match(normalisiere_zeile(ln)):
+            continue
+        if _BLOCKER_RE.search(ln):
+            blockers.append(ln.strip())
+    return blockers
+
+
+def _urteil_zeilen(lines, stufen, verdict, blockers):
+    """Eigener Schritt fuer `URTEIL:`-Zeilen nach der heutigen Auswertung (#6047)."""
+    erstes = erstes_ja = None
+    nein = widerspruch = False
+    for i, roh_ln in enumerate(lines):
+        if stufen[i] == ZITAT_ZU:
+            continue
+        ln = normalisiere_zeile(roh_ln)
+        if _URTEIL_NEIN_RE.match(ln):
+            nein = True
+        elif stufen[i] == SICHTBAR and _URTEIL_JA_RE.match(ln):
+            erstes_ja = i if erstes_ja is None else erstes_ja
+        else:
+            if not _HINWEIS_RE.match(ln):
+                feld = _URTEIL_FELD_RE.match(ln)
+                widerspruch = widerspruch or bool(
+                    _URTEIL_WORT_RE.search(ln)
+                    or feld and not _URTEIL_PUR_RE.match(feld.group(1)))
+            continue
+        erstes = i if erstes is None else erstes
+    if nein:
+        # Die Liste ab der frueheren Fundstelle enthaelt die spaetere.
+        return "NO-GO", max(blockers, _blocker_nach(lines, stufen, erstes),
+                            key=len)
+    if verdict is None and erstes_ja is not None and not widerspruch:
+        blockers = _blocker_nach(lines, stufen, erstes_ja)
+        verdict = "NO-GO" if blockers else "GO"
+    return verdict, blockers
+
+
 def extract_verdict(output):
     """(verdict, blockers) aus dem Modell-Output. verdict in {'GO','NO-GO',None}.
 
@@ -1945,6 +2024,11 @@ def extract_verdict(output):
     NICHTS auf: es fuellt nur die Luecke, wenn kein primaeres Verdikt da ist.
     Ein sauberes 'VERDIKT GO' ohne Gate bleibt GO — Gruen muss erreichbar
     bleiben, sonst ist der Waechter genauso kaputt wie mit falschem Gruen.
+
+    `URTEIL:`-Zeilen (#6047) wertet danach `_urteil_zeilen` aus: eine Ablehnung
+    am Zeilenanfang vetot. Eine reine, sichtbare Zustimmung fuellt nur die
+    Luecke und zaehlt nur, wenn nichts anderes ein Urteil andeutet (sonst None).
+    Getragene Grenze: eine Ablehnung nur in freiem Text erkennt der Parser nicht.
     """
     verdict = None
     verdict_line = ""
@@ -2040,28 +2124,7 @@ def extract_verdict(output):
     if verdict is None and standalone:
         last_idx, verdict = standalone[-1]
         verdict_line = lines[last_idx]
-    blockers = []
-    if last_idx >= 0:
-        for j in range(last_idx + 1, len(lines)):
-            ln = lines[j]
-            # Markierter HINWEIS (SYS-URTEIL-HINWEIS-01 W1): nicht-bindend ->
-            # NICHT als Blocker sammeln, damit die Kippregel unten ein GO nicht
-            # darauf kippt. ZUERST pruefen, weil ein als Stichpunkt formatierter
-            # Hinweis (`- HINWEIS: ...`) sonst ueber _BLOCKER_RE als Blocker
-            # zaehlte. Kein Durchbluten: ein echtes NO-GO/`Gate:` steht auf
-            # EIGENER Zeile ohne HINWEIS-Praefix und wird von der Veto-Kette
-            # unten (Gate-/Standalone-/Primaer-Veto) weiterhin gefangen.
-            #
-            # Die HINWEIS-Ausnahme greift NUR fuer sichtbare Zeilen — deckungs-
-            # gleich mit extract_hinweise, das ZITAT_ZU honoriert (glm-Audit-
-            # Hinweis 2026-09-19): ein HINWEIS in einem sauber geschlossenen
-            # Beispiel-Block ist Beispieltext, keine echte Ausnahme; dort bleibt
-            # die normale Blocker-Regel unveraendert (Pre-Bestandsverhalten der
-            # Blocker-Sammlung fuer Nicht-HINWEIS-Zeilen ist NICHT beruehrt).
-            if stufen[j] != ZITAT_ZU and _HINWEIS_RE.match(normalisiere_zeile(ln)):
-                continue
-            if _BLOCKER_RE.search(ln):
-                blockers.append(ln.strip())
+    blockers = _blocker_nach(lines, stufen, last_idx) if last_idx >= 0 else []
     # Kippregel auch fuer das PRIMAERE Verdikt (nicht nur im Gate-Fallback):
     # ein GO mit nachfolgenden Blocker-Zeilen ODER einer Auflage/Bedingung/Vorbehalt
     # in der Verdikt-Zeile selbst ist ein bedingtes GO -> fail-closed NO-GO.
@@ -2107,7 +2170,7 @@ def extract_verdict(output):
     # Riegel nichts.
     if primaeres_no_go:
         verdict = "NO-GO"
-    return verdict, blockers
+    return _urteil_zeilen(lines, stufen, verdict, blockers)
 
 
 def extract_hinweise(output):
