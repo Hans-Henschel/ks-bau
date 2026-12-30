@@ -1100,6 +1100,12 @@ def pruefer_zahl(pruef_art=None, pruef_stufe=None):
     return PRUEFER_ZAHL[pruef_stufe or "schwer"] if pruef_art in ("plan", "audit") else 2
 
 
+def _pruefe_plaetze(fest, anzahl):
+    """Ein gesetzter Platz, den es bei dieser Prueferzahl nicht gibt: ValueError."""
+    if any(i < 0 or i >= anzahl for i in (fest or {})):
+        raise ValueError("Pruefer-Override ausserhalb der %d Slots dieser Pruefung" % anzahl)
+
+
 def _fuelle_paar(geordnet, fest, anzahl=2):
     """(paar, rest) — die freien Slots aus der geordneten Menge besetzen.
 
@@ -1116,8 +1122,7 @@ def _fuelle_paar(geordnet, fest, anzahl=2):
     (`assert_pairing_fremd` verlangt exakt zwei) und bricht ohne einen einzigen
     Adapter-Aufruf ab — kein Lauf, kein Urteil, kein Geld.
     """
-    if any(i < 0 or i >= anzahl for i in (fest or {})):
-        raise ValueError("Pruefer-Override ausserhalb der %d Slots dieser Pruefung" % anzahl)
+    _pruefe_plaetze(fest, anzahl)
     slots = [None] * anzahl
     familien = set()
     for idx, (cli, model) in (fest or {}).items():
@@ -1268,19 +1273,15 @@ def familien_zeile(gelockert):
         "; ".join("Platz %(platz)s %(modell)s: %(art)s" % p for p in gelockert["plaetze"]))
 
 
-def familien_kandidaten(native_key, roh, zen_reserve=True, **wahl):
-    """Kandidaten ohne Bau-Ausschluss: normale Zugaenge, dahinter die Zen-Reserve.
-
-    `zen_reserve=False`: die erste Wahl hat die Reserve nicht gezogen, weil leere
-    Konten der Grund sind (#5534); dann zieht sie auch die Auffuellung nicht.
-    """
+def familien_kandidaten(native_key, roh, zen=(), **wahl):
+    """Kandidaten ohne Bau-Ausschluss: normale Zugaenge, dahinter `zen`, die schon
+    geholte Zen-Reserve. Ruft die Reserve nicht selbst ab."""
     if not roh:  # Registry-Ausfall: wie heute keine Reserve
         return []
     stumm = lambda _text: None  # die Hinweise hat die erste Wahl schon gemeldet
     normal = kandidaten_pruefer(native_key, kandidaten_fn=lambda: roh, melder=stumm, **wahl)
     da = {(k["cli"], k["model"]) for k in normal}
-    zen = _zen_reserve_default() if zen_reserve else []
-    reserve = kandidaten_pruefer(native_key, kandidaten_fn=lambda: zen, melder=stumm, **wahl) if zen else []
+    reserve =kandidaten_pruefer(native_key, kandidaten_fn=lambda: zen, melder=stumm, **wahl) if zen else []
     return normal + [k for k in reserve if (k["cli"], k["model"]) not in da]
 
 
@@ -1305,9 +1306,10 @@ def _familien_hinweis_text(nr):
             "  für alle:          python scripts/halte_tafel.py setzen %s" % (nr or "<nr>", ende, ende))
 
 
-def familien_frei(args):
+def familien_frei(args, hinweis=True):
     """True bei `familien=aus`, sonst einmal je Lauf der Hinweis. Nur bei Mangel
-    rufen: die Tafel wird hoechstens einmal je Lauf gelesen (Cache an `args`)."""
+    rufen: die Tafel wird hoechstens einmal je Lauf gelesen (Cache an `args`).
+    `hinweis=False`: ohne Nachweis, dass `aus` den Mangel loest, kein Hinweis."""
     nr = _familien_ticket(args)
     if getattr(args, "_familien_stellung", None) is None:
         import halte_tafel                                    # noqa: PLC0415
@@ -1317,7 +1319,7 @@ def familien_frei(args):
         args._familien_stellung = (stellung, herkunft)
     if args._familien_stellung[0] == "aus":
         return True
-    if getattr(args, "_familien_hinweis", None) is None:
+    if hinweis and getattr(args, "_familien_hinweis", None) is None:
         args._familien_hinweis = _familien_hinweis_text(nr)
         sys.stderr.write(args._familien_hinweis + "\n")
     return False
@@ -1593,6 +1595,7 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # Auswahlmenge im Notfall. KEIN Reserve-Griff bei totem Registry-Read (der
         # fiel oben schon fail-closed, kaeme nie hierher).
         reserve_kand = (reserve_fn or _zen_reserve_default)()
+        statistik["zen_reserve"] = reserve_kand  # #6085: die Auffuellung ruft nicht neu ab
         if reserve_kand:
             quelle_container[0] = list(roh) + list(reserve_kand)
             (pairing_r, reserve_r), _rr = pruefer_rotation.zieh(
@@ -5306,6 +5309,8 @@ def cmd_check(args, register=None):
         # die Liste leer und der Befund byte-gleich zum Stand vor W7.
         vorlauf_vermerke = _parse_wechsel_vermerke(
             getattr(args, "wechsel_vermerk", None))
+        _pruefe_plaetze(pruefer_override, pruefer_zahl(
+            getattr(args, "pruef_art", None), getattr(args, "pruef_stufe", None)))
     except ValueError as exc:
         sys.stderr.write("FEHLER: %s\n" % exc)
         return EX_RUN_ERROR
@@ -5345,15 +5350,34 @@ def cmd_check(args, register=None):
     zugaenge = statistik.get("roh", [])
     # Gesetzt, sobald `zugaenge` nicht leer ist: derselbe Stand wie bei der Wahl.
     stand = statistik.get("kontingent_stand")
+    # #5534: waren leere Konten der Grund, zieht auch die Auffuellung keine Reserve.
     zen_ziehen = not statistik.get("zen_uebersprungen")
+    zen_stand = [statistik.get("zen_reserve")]  # None: in diesem Lauf nicht gezogen
 
-    def _kandidaten_ohne_bau(zen=zen_ziehen):
+    def _kandidaten_ohne_bau(zen):
         return familien_kandidaten(
-            key, zugaenge, zen_reserve=zen, kontingent=stand,
+            key, zugaenge, zen=zen, kontingent=stand,
             rotation_pfad=getattr(args, "_rotation_pfad", None),
             karte_fn=karte_quelle, freigabe=freigabe, cli_filter=cli_filter,
             pruef_art=getattr(args, "pruef_art", None),
             freigabe_fn=getattr(args, "_freigabe_fn", None))
+
+    def _auffuellen(fuellen, mit_zen=True):
+        """(fuellen(kandidaten), kandidaten) bei `familien=aus` und Loesung, sonst None.
+
+        Erst die Stellung, erst bei `aus` die Zen-Reserve (#6085). Der Hinweis bei
+        `an` braucht eine Loesung ohne neuen Reserve-Abruf.
+        """
+        if not zugaenge:  # Registry-Ausfall: keine Tafel-Lesung, kein Hinweis
+            return None
+        ohne_abruf = fuellen(_kandidaten_ohne_bau((mit_zen and zen_stand[0]) or []))
+        if not familien_frei(args, hinweis=ohne_abruf is not None):
+            return None
+        if mit_zen and zen_ziehen and zen_stand[0] is None:
+            zen_stand[0] = _zen_reserve_default()
+        kand = _kandidaten_ohne_bau((mit_zen and zen_stand[0]) or [])
+        neu = fuellen(kand)
+        return None if neu is None else (neu, kand)
 
     # --- W3/S3.2: Eingangspruefung gegen die echte Zugangsliste -------------
     #
@@ -5402,22 +5426,24 @@ def cmd_check(args, register=None):
                                      pruef_art=getattr(args, "pruef_art", None),
                                      pruef_stufe=getattr(args, "pruef_stufe", None),
                                      freigabe_fn=getattr(args, "_freigabe_fn", None))
-    # #6085: Mangel an Vielfalt? Nur wenn die Auffuellung ein volles Paar ergibt,
-    # wird die Halte-Tafel gelesen (`aus` -> benutzen, `an` -> Hinweis).
+    # #6085: Mangel an Vielfalt? Dann entscheidet die Halte-Tafel
+    # (`aus` -> auffuellen, `an` -> Hinweis, wenn `aus` den Mangel loesen wuerde).
     if not ok or _audit_ohne_fremde(args, pairing):
-        kand = _kandidaten_ohne_bau()
-        neu = fuelle_familien(
-            key, gesetzt,
-            pruefer_zahl(getattr(args, "pruef_art", None), getattr(args, "pruef_stufe", None)),
-            kand, karte, bau_modell=getattr(args, "bau_modell", None),
-            pruef_art=getattr(args, "pruef_art", None))
-        if (all(neu) and assert_pairing_fremd(
+        def _volles_paar(kand):
+            neu = fuelle_familien(
+                key, gesetzt,
+                pruefer_zahl(getattr(args, "pruef_art", None), getattr(args, "pruef_stufe", None)),
+                kand, karte, bau_modell=getattr(args, "bau_modell", None),
+                pruef_art=getattr(args, "pruef_art", None))
+            return neu if all(neu) and assert_pairing_fremd(
                 key, neu, karte_fn=karte_quelle, freigabe=freigabe,
                 pruef_art=getattr(args, "pruef_art", None),
                 pruef_stufe=getattr(args, "pruef_stufe", None),
-                freigabe_fn=getattr(args, "_freigabe_fn", None), familien_frei=True)[0]
-                and familien_frei(args)):
-            pairing, ok, args._familien_frei = neu, True, True
+                freigabe_fn=getattr(args, "_freigabe_fn", None), familien_frei=True)[0] else None
+
+        gefuellt = _auffuellen(_volles_paar)
+        if gefuellt:
+            (pairing, kand), ok, args._familien_frei = gefuellt, True, True
             for k in kand:
                 plaetze.setdefault((k["cli"], k["model"]), (k["cli"], k.get("platz", k["model"])))
     # #6085: `an` und nur Bau-Familie im Audit: derselbe Bericht wie die Paar-Sperre,
@@ -5454,15 +5480,19 @@ def cmd_check(args, register=None):
     def _familien_ersatz(idx, findings, verworfen, konto_gesperrt):
         gesperrt = {_basis(karte, f["cli"], f["model"])
                     for f in verworfen + findings if _ausgefallen(f)}
+
+        def _ersatzplatz(kand):
+            return fuelle_familien(
+                key, {j: (f["cli"], f["model"]) for j, f in enumerate(findings) if j != idx},
+                len(findings), [k for k in kand if k.get("konto") not in konto_gesperrt],
+                karte, bau_modell=getattr(args, "bau_modell", None),
+                pruef_art=getattr(args, "pruef_art", None), gesperrt=gesperrt)[idx]
+
         # #5534: ein im Lauf leer gewordenes Konto zieht die Zen-Reserve nicht.
-        kand = [k for k in _kandidaten_ohne_bau(zen_ziehen and not konto_gesperrt)
-                if k.get("konto") not in konto_gesperrt]
-        neu = fuelle_familien(
-            key, {j: (f["cli"], f["model"]) for j, f in enumerate(findings) if j != idx},
-            len(findings), kand, karte, bau_modell=getattr(args, "bau_modell", None),
-            pruef_art=getattr(args, "pruef_art", None), gesperrt=gesperrt)[idx]
-        if neu is None or not familien_frei(args):  # `an`: kein Ersatz, wie auf main
+        gefuellt = _auffuellen(_ersatzplatz, mit_zen=not konto_gesperrt)
+        if gefuellt is None:  # `an` oder kein Ersatz: wie auf main
             return None
+        neu, kand = gefuellt
         args._familien_frei = True
         for k in kand:
             plaetze.setdefault((k["cli"], k["model"]), (k["cli"], k.get("platz", k["model"])))

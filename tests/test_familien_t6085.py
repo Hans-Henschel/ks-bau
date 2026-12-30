@@ -887,3 +887,38 @@ def test_beispiel_station_nennt_lockerung(monkeypatch, tmp_path, capsys):
     assert vermerk.count(satz("Bau-Modell")) == 1 and "claude/m2 — " in vermerk
     erg, _frage, _err = besuch((halb, gelockert("Bau-Modell")), (halb, None))
     assert satz("Bau-Modell") in erg["beispiel_ausfall_vermerk"]
+
+
+def test_an_ruft_die_reserve_nicht_ab(welt, lauf, monkeypatch):
+    abrufe = []
+    monkeypatch.setattr(gc, "_zen_reserve_default", lambda: abrufe.append(1) or [])
+    # `waehle_pairing` zieht die Reserve selbst einmal; alles darueber kommt vom Schalter.
+    start = lambda: len(abrufe) - 1
+
+    code, _bericht, aufrufe, err = lauf(EINE_FAMILIE)  # Mangel beim Start
+    assert code == gc.EX_RUN_ERROR and aufrufe == [], err
+    assert start() == 0 and err.count(HINWEIS) == 1, (abrufe, err)
+
+    abrufe.clear()  # Ersatz im Lauf: die erste Wahl gelingt ohne Reserve
+    code, _bericht, _aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,))
+    assert code != gc.EX_GO and abrufe == [] and err.count(HINWEIS) == 1, (abrufe, err)
+
+    welt.tickets[TAFEL] = ["Halte-Tafel: familien=aus"]
+    abrufe.clear()
+    code, _bericht, _aufrufe, err = lauf(EINE_FAMILIE)
+    assert code == gc.EX_GO and start() == 0, (abrufe, err)  # Stand weitergereicht
+    abrufe.clear()
+    code, _bericht, _aufrufe, err = lauf(ZWEI_FAMILIEN, ausfall=(DSF,))
+    assert code == gc.EX_GO and len(abrufe) == 1, (abrufe, err)
+
+
+def test_festgelegter_pruefer_auf_ungueltigem_platz(welt, lauf):
+    welt.tickets[TAFEL] = ["Halte-Tafel: familien=aus"]
+    # DSF faellt am Beleg durch: die Wahl bricht dann vor ihrer eigenen Platz-Pruefung ab.
+    for gesetzt in (SOL, DSF):
+        code, bericht, aufrufe, err = lauf(
+            EINE_FAMILIE, pruef_art="plan", pruef_stufe="leicht", override=["1=opencode:" + gesetzt],
+            karte=_karte(*EINE_FAMILIE, ("opencode", DSF)),
+            _freigabe_fn=lambda basis, art: (basis != DSF, "" if basis != DSF else "kein Beleg"))
+        assert code == gc.EX_RUN_ERROR and aufrufe == [] and bericht is None, (gesetzt, err)
+        assert "Pruefer-Override ausserhalb der 1 Slots dieser Pruefung" in err
