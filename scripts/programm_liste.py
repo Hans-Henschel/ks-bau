@@ -199,7 +199,7 @@ def inventar(root, befehle, weitere=()):
         if m:
             add("npm-paket", m[1], "npm-list:%d" % nr, version=m[2])
 
-    mcp_paket = {}          # name -> (Ort, Paket, Art): je Ort der erste Treffer, der Werkzeug-Ort (zuletzt) gewinnt
+    mcp = {}                # name -> [Ort, Paket, Art, Dienst]: der Werkzeug-Ort (zuletzt) gewinnt geschlossen
     for basis in orte:
         for rel, field in (("opencode.json", "mcp"), (".mcp.json", "mcpServers")):
             p = basis / rel
@@ -215,22 +215,27 @@ def inventar(root, befehle, weitere=()):
                     args = [args]
                 hints = " ".join(str(x) for x in command + args)
                 paket, paket_art = _paket(hints), "npm" if "npx" in command else "pypi"
-                if paket and mcp_paket.get(name, (None,))[0] != basis:
-                    mcp_paket[name] = (basis, paket, paket_art)
+                dienst = bool(config.get("url")) or config.get("type") in {
+                    "remote", "http", "sse", "streamable-http"}
+                stand = mcp.get(name)
+                if not stand or stand[0] != basis:
+                    mcp[name] = [basis, paket, paket_art, dienst]
+                else:               # zweite Datei am selben Ort: ergaenzt nur
+                    if not stand[1] and paket:
+                        stand[1:3] = paket, paket_art
+                    stand[3] = stand[3] or dienst
                 add("mcp-server", name, "%s:%d" % (rel, nr), paket=paket,
-                    paket_art=paket_art,
-                    dienst=bool(config.get("url")) or config.get("type") in {
-                        "remote", "http", "sse", "streamable-http"})
+                    paket_art=paket_art, dienst=dienst)
             for name in data.get("plugin", []):
                 if name.startswith((".", "file:")):
                     continue
                 nr = next((i for i, z in enumerate(lines, 1) if name in z), 1)
                 add("plugin", name, "%s:%d" % (rel, nr), paket=name)
 
-    for name, (_, paket, paket_art) in mcp_paket.items():
+    for name, (_, paket, paket_art, dienst) in mcp.items():
         eintrag = gefunden.get(("mcp-server", name))
         if eintrag:
-            eintrag.update(paket=paket, paket_art=paket_art)
+            eintrag.update(paket=paket, paket_art=paket_art, dienst=dienst)
 
     for nr, z in ausgabe(["claude", "mcp", "list"]):
         m = re.match(r"^\s*([\w.@/-]+):\s+(.+)", z)

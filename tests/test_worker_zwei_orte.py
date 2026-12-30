@@ -1,5 +1,8 @@
 """E1: Auftrags-Ort und Werkzeug-Ort getrennt. Echte Starter-Kette, nur Prozess-Grenzen ersetzt; keine Wecker."""
+import json
 import subprocess
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -467,3 +470,66 @@ def test_beleg_bestand_umfasst_beide_orte(orte, monkeypatch):
     monkeypatch.setenv("KS_AUFTRAG_ORT", str(klon))                          # ein Ort: nur einmal, ohne Vorsatz
     pfade = [z[0] for z in wn._bestand_e4(klon)]
     assert pfade.count("scripts/gleich.py") == 1 and not [p for p in pfade if p.startswith("auftrag:")]
+
+
+# Naechster: test_vorpruefung_bricht_beim_ersten_ort_ab; dort faellt der Nachzug, die Zeit reicht.
+# Rueckverfolgung: Auftrag Audit a062369 Punkt 1 | vor jedem weiteren Ort das Restbudget pruefen
+def test_vorpruefung_ohne_restbudget_laesst_zweiten_ort(orte):
+    auftrag, klon = orte
+    rufe, nachgezogen, zeilen, uhr = [], [], [], [0.0]
+
+    def kind(wurzel, rest):
+        nachgezogen.append(Path(wurzel).as_posix())
+        uhr[0] = 40.0
+        return 0, "ok"
+
+    assert wau.precheck(git=git_naht(None, rufe, nachgezogen), kind=kind, ausgabe=zeilen.append,
+                        uhr=lambda: uhr[0]) == wau.EXIT_ABWEICHUNG
+    assert {ort for ort, _ in rufe} == {klon.as_posix()}
+    assert auftrag.as_posix() in zeilen[-1] and "Restbudget 5 s" in zeilen[-1], zeilen
+
+
+# Naechster: tests/test_worker_automationen.py::test_precheck_b17_neuvergleich_zeitgrenze; dort haengt erst der Neuvergleich.
+# Rueckverfolgung: Auftrag Audit a062369 Punkt 1 | Jeder `git fetch` der Vorpruefung bekommt eine Zeitgrenze
+def test_vorpruefung_fetch_zeitgrenze_aus_restbudget(monkeypatch):
+    grenzen, zeilen = [], []
+
+    def haengt(argv, **kwargs):
+        grenzen.append(kwargs.get("timeout"))
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setattr(wau.subprocess, "run", haengt)
+    assert wau.precheck("X", ausgabe=zeilen.append, uhr=lambda: 0.0) == wau.EXIT_ABWEICHUNG
+    assert grenzen == [wau.PRECHECK_BUDGET_S]
+    assert any("git fetch am Ort X" in z and "Restbudget 45 s" in z for z in zeilen), zeilen
+
+
+# Naechster: test_vorpruefung_fetch_zeitgrenze_aus_restbudget; dort gibt es keinen Enkel-Prozess, der die Ausgabe haelt.
+# Rueckverfolgung: Auftrag Audit a062369 Punkt 1 | laeuft sie ab, ebenfalls Grundzeile und Exit
+def test_git_zeitgrenze_greift_trotz_helferprozess(monkeypatch):
+    echt = subprocess.run
+    code = ("import subprocess,sys,time; "
+            "subprocess.Popen([sys.executable,'-c','import time; time.sleep(8)']); time.sleep(8)")
+    monkeypatch.setattr(wau.subprocess, "run", lambda argv, **kw: echt([sys.executable, "-c", code], **kw))
+    beginn = time.monotonic()
+    with pytest.raises(WorkerFehler, match="Zeitgrenze 1 s"):
+        wau._git("X", "fetch", "origin", timeout=1)
+    assert time.monotonic() - beginn < 6     # mit Rohren erst nach den 8 s des Enkels
+
+
+# Naechster: test_doppelter_pin_werkzeug_ort_gewinnt; dort ist an beiden Orten ein npx-Paket, `dienst` bleibt gleich.
+# Rueckverfolgung: Auftrag Audit a062369 Punkt 3 | `paket`, `paket_art` und `dienst` gemeinsam vom Werkzeug-Ort
+@pytest.mark.parametrize("werkzeug, auftragsort, soll", [
+    ({"command": "npx", "args": ["foo-mcp"]}, {"url": "https://example.invalid/mcp"}, ("foo-mcp", "npm", False)),
+    ({"url": "https://example.invalid/mcp"}, {"command": "npx", "args": ["foo-mcp"]}, (None, "pypi", True)),
+])
+def test_mcp_eintrag_kommt_geschlossen_vom_werkzeug_ort(orte, werkzeug, auftragsort, soll):
+    auftrag, klon = orte
+    for ort, config in ((auftrag, auftragsort), (klon, werkzeug)):
+        (ort / ".mcp.json").write_text(json.dumps({"mcpServers": {"foo": config}}), encoding="utf-8")
+
+    def nicht_da(*a, **kw):
+        raise OSError("nicht da")
+
+    inv = pl.inventar(klon, SimpleNamespace(root=klon, lauf=nicht_da), [auftrag])
+    assert [(p["paket"], p["paket_art"], p["dienst"]) for p in inv["programme"] if p["art"] == "mcp-server"] == [soll]
