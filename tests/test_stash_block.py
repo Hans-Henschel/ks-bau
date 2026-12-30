@@ -432,6 +432,11 @@ def verwerfen_repos(tmp_path_factory):
     _git(base, "commit", "-qm", "other")
     # Gewoehnlicher Zweig-Wechsel, kein verwerfender Git-Aufruf.
     _git(base, "checkout", "-q", "main")
+    # Q2/V7: alte checkout/switch-Sollwerte bleiben; der fehlende lokale Name
+    # ist jetzt ein wirklich erratbarer einzelner Fern-Zweig, nicht pauschal Risiko.
+    _git(base, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    for name in ("absent-ref", "feature"):
+        _git(base, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
     repos = {}
     for state in states:
         repo = root / state / "repo"
@@ -476,6 +481,7 @@ def git_abfragen_einmal(request, monkeypatch, git_abfrage_cache):
     # verdicts or parsing. Every distinct query runs real Git at least once.
     # Their byte snapshots still detect writes; mutable local repos, hook,
     # failure, performance and stale-index regression tests stay uncached.
+    # Finalized local copies may opt in explicitly, with a byte snapshot.
     from scripts.hooks.checks import git_verwerfen as core
     roots = set()
     for name in ("verwerfen_repos", "audit2_repos", "audit3_repos"):
@@ -488,9 +494,13 @@ def git_abfragen_einmal(request, monkeypatch, git_abfrage_cache):
     def read_once(cwd, *args, input_text=None):
         folder = Path(cwd).resolve()
         if folder in roots or any(root in folder.parents for root in roots):
-            # Include the environment: tests deliberately vary HOME/USERPROFILE.
-            key = (folder, args, input_text, tuple(sorted(
-                (name, value) for name, value in os.environ.items() if name != "PYTEST_CURRENT_TEST"
+            # HOME/GIT_* etc. bleiben Teil des Schluessels. KS-Test-Umlenkungen
+            # liest Git nicht; PATH variiert wegen der Gitleaks-Attrappe je Test.
+            # Diese unveraenderlichen Repos haben keine externen Git-Filter:
+            # fuer PATH ist daher das wirklich gefundene Git-Programm entscheidend.
+            key = (folder, args, input_text, shutil.which("git"), tuple(sorted(
+                (name, value) for name, value in os.environ.items()
+                if name not in ("PYTEST_CURRENT_TEST", "PATH") and not name.startswith("KS_")
             )))
             if key not in git_abfrage_cache:
                 git_abfrage_cache[key] = original(cwd, *args, input_text=input_text)
@@ -498,6 +508,7 @@ def git_abfragen_einmal(request, monkeypatch, git_abfrage_cache):
         return original(cwd, *args, input_text=input_text)
 
     monkeypatch.setattr(core, "git_result", read_once)
+    return lambda folder: roots.add(folder.resolve())
 
 
 def _vergleich_55():
@@ -594,9 +605,8 @@ def test_verwerfen_weitere_faelle(verwerfen_repos, tmp_path, git_abfragen_einmal
         ("git restore -SW f", "vorgemerkt", "repo", True),
         ("git checkout HEAD f sub/s", "vorgemerkt", "repo", True),
         ("git checkout f sub/s", "geaendert", "repo", True),
-        # N6 changes the requirement: unresolved refs can appear earlier in the chain.
-        # V7: stricter, not a weakening; tracked loss must still be checked.
-        ("git reset --hard absent-ref", "geaendert", "repo", True),
+        # V7/Q2: ein alleinstehender Reset auf ein fehlendes Ziel bricht ohne Verlust ab.
+        ("git reset --hard absent-ref", "geaendert", "repo", False),
         ("git restore --source=absent-ref .", "geaendert", "repo", True),
         ("git checkout -f absent-ref", "geaendert", "repo", True),
         ("git restore --sta f", "vorgemerkt", "repo", False),
@@ -790,36 +800,49 @@ def test_verwerfen_audit_durchlaesse(verwerfen_repos, tmp_path, monkeypatch, git
         for redirect in ("2>$null", ">out.txt"):
             check("N1-clean", "git clean -fd " + redirect, untracked, expected, "powershell")
 
-    # N7/N12: new isolated repositories, including literal special characters in cwd.
+    # Q2/V2: gleiche N7/N12-Zustaende einmal aufbauen, dann nur kopieren.
+    # Alle bisherigen Urteile bleiben; Sonderzeichen werden in jeder Phase geprueft.
+    template = tmp_path / "vorlage"
+    template.mkdir()
+    _git(template, "init", "-q")
+    unborn = tmp_path / "unborn"
+    shutil.copytree(template, unborn)
+    _git(template, "config", "user.name", "test")
+    _git(template, "config", "user.email", "test@example.invalid")
+    for name in ("a.py", "b.py", "f"):
+        _schreib(template, name, "eins\n")
+    _git(template, "add", ".")
+    _git(template, "commit", "-qm", "eins")
+    clean_template = tmp_path / "clean-template"
+    shutil.copytree(template, clean_template)
+    for name in ("a.py", "b.py", "f"):
+        _schreib(template, name)
+    dirty_template = tmp_path / "dirty-template"
+    shutil.copytree(template, dirty_template)
+    _git(template, "rm", "--cached", "f")
+    _git(template, "add", "a.py", "b.py")
+    _git(template, "commit", "-qm", "index deletion")
+    _git(template, "update-index", "--add", "--cacheinfo", "100644," + _git(template, "rev-parse", "HEAD~1:f").strip() + ",f")
+    _git(template, "commit", "-qm", "track f")
+    _git(template, "rm", "--cached", "f")
     for suffix in ("[x]", "$x", "{a,b}"):
-        repo = tmp_path / suffix
-        repo.mkdir()
-        _git(repo, "init", "-q")
-        check("N7-unborn", "git reset --hard", repo, False)
-        _git(repo, "config", "user.name", "test")
-        _git(repo, "config", "user.email", "test@example.invalid")
-        for name in ("a.py", "b.py", "f"):
-            _schreib(repo, name, "eins\n")
-        _git(repo, "add", ".")
-        _git(repo, "commit", "-qm", "eins")
-        check("N12-cwd-clean", "git reset --hard", repo, False)
-        for verb in ("restore", "checkout --"):
-            check("N12-braces-clean", "git " + verb + " {a,b}.py", repo, False)
-        for name in ("a.py", "b.py", "f"):
-            _schreib(repo, name)
-        check("N12-cwd", "git reset --hard", repo, True)
-        for verb in ("restore", "checkout --"):
-            check("N12-braces", "git " + verb + " {a,b}.py", repo, True)
-        _git(repo, "rm", "--cached", "f")
-        # Only f's content remains changed; the other changes are now secured.
-        _git(repo, "add", "a.py", "b.py")
-        _git(repo, "commit", "-qm", "index deletion")
-        # Restore HEAD's f in the index without altering the disk, then remove from index.
-        _git(repo, "update-index", "--add", "--cacheinfo", "100644," + _git(repo, "rev-parse", "HEAD~1:f").strip() + ",f")
-        _git(repo, "commit", "-qm", "track f")
-        _git(repo, "rm", "--cached", "f")
-        for verb in ("reset --hard", "checkout -f", "switch -f"):
-            check("N7-default-head", "git " + verb, repo, True)
+        for state, source in (("unborn", unborn), ("clean", clean_template),
+                              ("dirty", dirty_template), ("index", template)):
+            repo = tmp_path / state / suffix
+            shutil.copytree(source, repo)
+            git_abfragen_einmal(repo)  # Finaler Snapshot; ab hier nur echte Lese-Abfragen.
+            before = _abdruck([repo])
+            if state == "unborn":
+                check("N7-unborn", "git reset --hard", repo, False)
+            elif state in ("clean", "dirty"):
+                expected = state == "dirty"
+                check("N12-cwd", "git reset --hard", repo, expected)
+                for verb in ("restore", "checkout --"):
+                    check("N12-braces", "git " + verb + " {a,b}.py", repo, expected)
+            else:
+                for verb in ("reset --hard", "checkout -f", "switch -f"):
+                    check("N7-default-head", "git " + verb, repo, True)
+            assert _abdruck([repo]) == before
     assert failures == [], failures
     registry = json.loads((Path(__file__).resolve().parents[1] / "scripts/sperren_verzeichnis.json").read_text(encoding="utf-8"))
     entry = next(s for s in registry["sperren"] if s["kennung"] == "uncommittete-arbeit-verwerfen")
@@ -1220,9 +1243,12 @@ def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, m
     for name in ("iex", "Invoke-Expression"):
         for flag in ("-Command", "-Comm", "-c"):
             cases.append((f'{name} {flag} "git reset --hard"', dirty, "powershell", True))
+    literal_repos = []
     for name in ("[id]", "$literal", "{a,b}"):
         repo = tmp_path / name
         shutil.copytree(audit3_repos["arbeitsverlust"], repo)
+        literal_repos.append(repo)
+        git_abfragen_einmal(repo)  # Nach dem Kopieren unveraenderlich.
         for shell in ("bash", "powershell"):
             for command in (f'cd \'{repo.as_posix()}\'; git reset --hard',
                             f'git -C \'{repo.as_posix()}\' reset --hard'):
@@ -1260,13 +1286,15 @@ def test_verwerfen_audit4_durchlaesse(verwerfen_repos, audit3_repos, tmp_path, m
     oid = _git(sub, "rev-parse", "HEAD").strip()
     _git(sub, "update-index", "--add", "--cacheinfo", "160000," + oid + ",mod")
     cases.append(("git reset --hard", sub, "bash", True))
-    before = _abdruck([overlay, crlf, equal, sub])
+    before = _abdruck([*literal_repos, overlay, crlf, equal, sub])
+    for folder in (overlay, crlf, equal, sub):
+        git_abfragen_einmal(folder)  # Finalisierte Kopien; bulk bleibt bewusst ungecacht.
     failures = []
     for command, repo, shell, expected in cases:
         reason = core.verwerfen_grund(command, str(repo), shell)
         if bool(reason) != expected:
             failures.append((command, repo.name, expected, reason))
-    assert _abdruck([overlay, crlf, equal, sub]) == before
+    assert _abdruck([*literal_repos, overlay, crlf, equal, sub]) == before
     # M3: 2000 overlaps, one hash-object process, no per-file child process.
     bulk = tmp_path / "bulk"
     shutil.copytree(audit3_repos["sauber"], bulk)
@@ -1350,3 +1378,119 @@ def test_verwerfen_kern_laedt_nur_bei_verb(monkeypatch, capsys, tmp_path):
         assert mod["main"]() == 0
         assert calls == ["checks.git_verwerfen"]
         assert "Verwerfen-Pruefung ausgefallen" in capsys.readouterr().out
+
+
+def test_verwerfen_audit5_ordner(verwerfen_repos, git_abfragen_einmal):
+    # Verify RED Q1: Kind-Shell, geklebte Umleitung und Funktionsrumpf leaken cwd/env.
+    # Naechster: ordner_und_shell hat keine Rueckkehr aus lokal bestimmbaren Wechseln.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    dirty = verwerfen_repos["geaendert"][0]
+    clean = verwerfen_repos["sauber"][0]
+    cases = []
+    for outer, inner, expected in ((dirty, clean, True), (clean, dirty, False)):
+        path = inner.as_posix()
+        for command in (
+            f"bash <<'EOF'\ncd '{path}'\nEOF\ngit reset --hard",
+            f"bash <<'EOF'\nexport GIT_DIR=x\ncd '{path}'\nEOF\ngit reset --hard",
+            f"(cd '{path}' && make)>/dev/null; git reset --hard",
+            f"(export GIT_DIR=x; cd '{path}')>/dev/null; git reset --hard",
+            f"pushd '{path}' && git status && popd && git reset --hard",
+            f"cd '{path}'; cd -; git reset --hard",
+            f"f() {{ cd '{path}'; export GIT_DIR=x; }}\ngit reset --hard",
+            f"function f {{ cd '{path}'; }}; git reset --hard",
+        ):
+            cases.append((command, outer, "bash", expected))
+        for command in (
+            f"Push-Location '{path}'; Pop-Location; git reset --hard",
+            f"function f {{ Set-Location '{path}'; $env:GIT_DIR='x' }}; git reset --hard",
+        ):
+            cases.append((command, outer, "powershell", expected))
+    for shell in ("bash", "powershell"):
+        for command in ("popd; git reset --hard", "cd -; git reset --hard"):
+            cases.append((command, dirty, shell, False))
+    cases += [
+        (f"bash <<'EOF'\ncd '{dirty.as_posix()}'\ngit reset --hard\nEOF", clean, "bash", True),
+        (f"(cd '{dirty.as_posix()}' && git reset --hard)>/dev/null", clean, "bash", True),
+        ("f() { git reset --hard; }; echo ok", dirty, "bash", False),
+        (f"cd '{clean.as_posix()}'; pushd '{dirty.as_posix()}'; popd; cd -; git reset --hard", dirty, "bash", True),
+    ]
+    failures = []
+    for command, repo, shell, expected in cases:
+        reason = verwerfen_grund(command, str(repo), shell)
+        if bool(reason) != expected:
+            failures.append((command, repo.name, expected, reason))
+    assert failures == [], failures
+
+
+def test_verwerfen_audit5_genau(verwerfen_repos, tmp_path, git_abfragen_einmal):
+    # Verify RED Q2/Q3: fehlender Ref, Shell-Glob, leere Ordner, PS-Kommentar/Liste/config.
+    # Naechster: audit2_kein_falscher_alarm prueft keine dieser Schreibweisen.
+    from scripts.hooks.checks.git_verwerfen import verwerfen_grund
+    dirty = verwerfen_repos["geaendert"][0]
+    cases = []
+    for shell in ("bash", "powershell"):
+        for verb in ("reset --hard", "checkout -f", "switch -f"):
+            for prefix, expected in (("", False), ("git fetch; ", True), ("(git fetch); ", True), ("helper; ", True),
+                                     ("echo ok; ", False), ("git commit -am saved; ", True)):
+                cases.append((prefix + f"git {verb} no-remote-ref", dirty, shell, expected))
+        cases += [("git reset --hard $H", dirty, shell, True),
+                  ("git commit -am saved; git reset --hard", dirty, shell, True),
+                  ("git restore .", dirty, shell, True)]
+    for shell, command, expected in (
+        ("powershell", "<# aufraeumen #> git reset --hard", True),
+        ("powershell", "<#\ngit reset --hard\n#>\nGet-Date", False),
+        ("powershell", "<# a <# b #> c #> git reset --hard", True),
+        ("powershell", "git restore f, g", True),
+        ("powershell", "git restore 'f,' g", False),
+        ("powershell", "git restore f, sub/s", True),
+    ):
+        cases.append((command, dirty, shell, expected))
+    for key, expected in (("core.longpaths", True), ("color.ui", True),
+                          ("core.worktree", False), ("core.excludesfile", False)):
+        env = f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0={key} GIT_CONFIG_VALUE_0=true"
+        cases += [(env + " git reset --hard", dirty, "bash", expected),
+                  ("export " + env + "; git reset --hard", dirty, "bash", expected),
+                  (f"$env:GIT_CONFIG_COUNT=1; $env:GIT_CONFIG_KEY_0='{key}'; $env:GIT_CONFIG_VALUE_0='true'; git reset --hard", dirty, "powershell", expected)]
+    cases.append(("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=x; unset GIT_CONFIG_KEY_0; git reset --hard", dirty, "bash", True))
+    repo = tmp_path / "genau"
+    shutil.copytree(verwerfen_repos["sauber"][0], repo)
+    _schreib(repo, "README.md", "eins\n")
+    _schreib(repo, "docs/plan.md", "eins\n")
+    _git(repo, "add", "README.md", "docs/plan.md")
+    _git(repo, "commit", "-qm", "markdown")
+    _schreib(repo, "docs/plan.md", "ungesichert\n")
+    (repo / "empty/nested").mkdir(parents=True)
+    _schreib(repo, "notes.txt~", "ungesichert\n")
+    _git(repo, "update-ref", "refs/remotes/origin/remote-only", "HEAD")
+    _git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    cases.append((r"git restore \*.md", repo, "bash", True))
+    for shell in ("bash", "powershell"):
+        for verb in ("restore", "checkout --"):
+            cases += [(f"git {verb} *.md", repo, shell, shell == "powershell"),
+                      (f"git {verb} '*.md'", repo, shell, True)]
+        for command, expected in (("git clean -fd empty/", False),
+                                  ("git clean -fd -e '*~'", False),
+                                  ("git clean -fd", True),
+                                  ("git reset --hard remote-only", False),
+                                  ("git switch -f remote-only", True),
+                                  ("git checkout -f remote-only", True),
+                                  ("git checkout -f --no-guess remote-only", False),
+                                  ("git switch -f --no-guess remote-only", False)):
+            cases.append((command, repo, shell, expected))
+    # Remote-Mehrdeutigkeit: kein guessing und kein Verlust.
+    ambiguous = tmp_path / "ambiguous"
+    shutil.copytree(repo, ambiguous)
+    _git(ambiguous, "update-ref", "refs/remotes/second/remote-only", "HEAD")
+    _git(ambiguous, "config", "remote.second.fetch", "+refs/heads/*:refs/remotes/second/*")
+    for verb in ("switch -f", "checkout -f"):
+        cases.append((f"git {verb} remote-only", ambiguous, "bash", False))
+    before = _abdruck([repo, ambiguous])
+    git_abfragen_einmal(repo)
+    git_abfragen_einmal(ambiguous)
+    failures = []
+    for command, folder, shell, expected in cases:
+        reason = verwerfen_grund(command, str(folder), shell)
+        if bool(reason) != expected:
+            failures.append((command, folder.name, shell, expected, reason))
+    assert _abdruck([repo, ambiguous]) == before
+    assert failures == [], failures
