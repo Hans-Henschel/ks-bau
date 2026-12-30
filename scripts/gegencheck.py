@@ -2806,7 +2806,7 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 pruef_versuch=None, pruef_art=None, blind_ordner=None,
                 papier_datei=None, papier_ordner=None, vorlage_fassung=None, stand_ordner=None,
                 mit_rueckverfolgung=False,
-                anlauf_stille_max=None):
+                anlauf_stille_max=None, wahl_grund=None):
     """Ruft cli_adapter.py als Subprozess und liefert ein Ergebnis-Dict.
 
     `blind_ordner` (SYS-ZIELFADEN-01 W5): NUR der Treue-Lauf setzt ihn
@@ -2901,6 +2901,8 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
             # Audit muessen trennbar sein).
             "--lauf-rolle", (LAUF_ROLLE_OHNE_PRUEF_ART if pruef_art is None
                              else LAUF_ROLLE_JE_PRUEF_ART[str(pruef_art)])]
+    if wahl_grund is not None:
+        argv += ["--wahl-grund", wahl_grund]
     if pruef_art is not None:
         argv += ["--pruef-art", str(pruef_art)]
     argv += ["--prompt-fassung", prompt_fassung(vorlagen_text(pruef_art, vorlage_fassung,

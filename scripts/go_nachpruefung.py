@@ -179,77 +179,36 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     melden("kandidaten('pruefer', ausschluss_familien=%r)" % ((fam,),))
     # #3299 R3: die bekannte Art weiterreichen, nicht den Audit-Ersatz verwenden.
     # Das gilt auch fuer go_sichtung, das dieselbe Modellwahl benutzt.
-    statistik = {}
-    liste = eskalation.kandidaten("pruefer", ausschluss_familien=(fam,),
-                                 melder=melden, pruef_art=pruef_art,
-                                 statistik=statistik)
-    karte = gc._pruefkarte()
-    freigabe = gc.pruef_verhalten(pruef_art)["freigabe"]
-    # Zurueckgestellter Kandidat auf einem leeren Konto (weiche Stellung): erst
-    # nehmen, wenn kein Kandidat auf einem freien Konto mehr uebrig ist.
-    zurueck = None
-    gleiche_cli = None
-    for k in liste:
-        paar = (k["cli"], k["model"])
-        if k["model"] in ausgeschlossen:
-            melden("ausgeschlossen %s/%s: im ersten Versuch schon verwendet" % paar)
-            continue
-        # Die Nachpruefung garantiert Fremdheit auch bei fehlerhafter Kandidatenliste.
-        kandidat_familie = gc.familie(k["model"])
-        if kandidat_familie is None or kandidat_familie == fam:
-            melden("ausgeschlossen %s/%s: Hersteller-Familie unbekannt oder gleich %s" %
-                   (*paar, fam))
-            continue
-        if k["cli"] not in ("opencode", "pi"):
-            melden("ausgeschlossen %s/%s: nur opencode/pi gemessen" % paar)
-            continue
-        if k["cli"] == "pi":
-            faehig, grund = gc.treue_faehig("pi", "papiere_und_stand")
-            if not faehig:
-                melden("ausgeschlossen %s/%s: %s" % (*paar, grund))
-                continue
-        if freigabe not in karte.get(paar, {}).get("freigabe", ()):
-            melden("ausgeschlossen %s/%s: keine Karten-Freigabe %s" % (*paar, freigabe))
-            continue
-        # Kontingent-Achse (SYS-WORKER-01 P-DAEMON, #1846): ein leeres Konto ist
-        # die Sperr-Einheit, nicht das Modell — Geschwister-Modelle desselben
-        # Kontos laufen dort in denselben Fehler.
-        kto = gc.konto(k["model"], cli=k["cli"])
-        if kto and kto in gesperrte_konten:
-            if konten_hart:
-                grund = ("nach Anbieter-Ausfall ausgeschlossen" if bevorzugte_cli_nicht is not None
-                         else "leer (Kontingent-Signal im Lauf)")
-                melden("ausgeschlossen %s/%s: Konto %s %s" % (*paar, kto, grund))
-                continue
-            if zurueck is None:
-                zurueck = k
-                melden("zurueckgestellt %s/%s: Konto %s leer" % (*paar, kto))
-            continue
-        if bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht:
-            if gleiche_cli is None:
-                gleiche_cli = k
-            continue
-        return k
-    if gleiche_cli is not None:
-        return gleiche_cli
-    if zurueck is not None:
-        melden("alle zulaessigen Kandidaten stehen auf leeren Konten; erster wird "
-               "trotzdem versucht")
-        return zurueck
-    # Nur auch fuer DIESE Nachpruefung passende, vom Stand entfernte Modelle
-    # begruenden Kontingent (kein zweiter Leser-/Kandidaten-Aufruf).
     import kontingent_stand
-    bis = kontingent_stand.frueheste_rueckkehr(
-        statistik.get("kontingent_leer", ()),
-        lambda e: e[0] in ("opencode", "pi") and e[1] not in ausgeschlossen
-        and e[2] is not None and e[2] != fam
-        and freigabe in karte.get((e[0], e[1]), {}).get("freigabe", ())
-        and (e[0] != "pi" or gc.treue_faehig("pi", "papiere_und_stand")[0])
-        and not (konten_hart and gc.konto(e[1], cli=e[0]) in gesperrte_konten))
-    if bis is not None:
+    rolle = gc.LAUF_ROLLE_JE_PRUEF_ART[pruef_art]
+    wahl = eskalation.waehle(
+        rolle, ausschluss_familien=(fam,), pruef_art=pruef_art,
+        ausgeschlossene_modelle=ausgeschlossen, gesperrte_konten=gesperrte_konten,
+        konten_hart=konten_hart, bevorzugte_cli_nicht=bevorzugte_cli_nicht,
+        kontingent=kontingent_stand.lies(), melder=melden)
+    # Diagnose aus der Wahl, keine zweite Filterung beim Aufrufer.
+    for cli, model, grund in wahl.ausgeschlossen:
+        if grund == "Modell ausgeschlossen":
+            grund = "im ersten Versuch schon verwendet"
+        elif grund == "Hersteller unbekannt oder Familie ausgeschlossen" or grund.startswith("Familie ausgeschlossen:"):
+            grund = "Hersteller-Familie unbekannt oder gleich " + fam
+        elif grund == "keine Freigabe pruefung":
+            grund = "keine Karten-Freigabe pruefung"
+        elif grund == "nur opencode/pi fuer Nachpruefung gemessen":
+            grund = "nur opencode/pi gemessen"
+        elif grund == "Konto im Aufruf ausgeschlossen":
+            grund = "Konto %s leer (Kontingent-Signal im Lauf)" % gc.konto(model, cli=cli)
+        melden("ausgeschlossen %s/%s: %s" % (cli, model, grund))
+    melden(wahl.grund)
+    if wahl.model is not None:
+        return dict(cli=wahl.cli, model=wahl.startname, konto=wahl.konto,
+                    familie=gc.familie(wahl.model), denkstufe=wahl.denkstufe,
+                    wahl_grund=wahl.grund)
+    if wahl.kontingent_bis is not None:
         raise ValueError("kein Nachpruefer: Kontingent leer; frueheste Rueckkehr %s"
-                         % kontingent_stand.bis_kurz(bis))
-    raise ValueError("kein opencode-Nachpruefer oder belegter pi-Nachpruefer mit Karten-Freigabe " + freigabe)
+                         % kontingent_stand.bis_kurz(wahl.kontingent_bis))
+    raise ValueError("kein opencode-Nachpruefer oder belegter pi-Nachpruefer mit Karten-Freigabe "
+                     + gc.pruef_verhalten(pruef_art)["freigabe"])
 
 
 def fall_material(fall):
@@ -405,6 +364,7 @@ def fall_pruefen(fall, register, pool_hole=None, konten=None, repos=None):
             start = time.monotonic()
             res = gc.run_adapter(
                 k["cli"], k["model"], prompt, None,
+                effort=k["denkstufe"], wahl_grund=k["wahl_grund"],
                 pruef_art="go_nachpruefung", papier_ordner=basis, papier_datei=papiere,
                 stand_ordner=stand, stille_max=STILLE_MAX, anlauf_stille_max=ANLAUF_STILLE_MAX,
                 pruefung_id=lauf_id, pruef_runde=1, pruef_platz=0, pruef_versuch=nr,

@@ -294,7 +294,9 @@ def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
 def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,
                platz, gesamt, ausgeschlossen):
     """Ein Textvertrag auch fuer feste Wahlen ohne eigene Auswahl (4e)."""
-    gruende = "; ".join(f"{c}/{m}: {g}" for c, m, g in ausgeschlossen)
+    from collections import Counter
+    anzahl = Counter(g for _c, _m, g in ausgeschlossen)
+    gruende = "; ".join(f"{g}: {n}" for g, n in sorted(anzahl.items()))
     if not gruende:
         gruende = "keine"
     return (f"Wahl {lauf_rolle}: {cli}/{model} · Konto {konto} · "

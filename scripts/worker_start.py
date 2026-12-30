@@ -342,18 +342,11 @@ class Aussen:
         return daten
 
     # -- Modell ------------------------------------------------------------
-    def kandidaten(self):
+    def waehle(self, *, benutzt=()):
         import eskalation
-        statistik = {}
-        liste = eskalation.kandidaten("prozess", statistik=statistik)
-        leer = statistik.get("kontingent_leer") or []
-        # Ergebnis-Metadaten dieses Aufrufs, kein wiederverwendeter Leser-Stand.
-        self.kontingent_leer = leer
-        return liste
-
-    def routing_freigegebene(self):
-        import modellkarte
-        return modellkarte.routing_freigegebene()
+        import kontingent_stand
+        return eskalation.waehle("worker", benutzt=benutzt,
+                                 kontingent=kontingent_stand.lies())
 
     def adapter(self, argv):
         """Ein `cli_adapter.py run`-Aufruf; Rueckgabe = (returncode, stdout, stderr)."""
@@ -500,33 +493,18 @@ def modell_waehlen(aussen, ausgeschlossen=()):
 
     Kein Name im Starter, kein Vorzug, kein Ersatz: keiner / Karte unlesbar = Fehler.
     """
+    import kontingent_stand
     try:
-        traeger = set(tuple(p) for p in aussen.routing_freigegebene())
-    except Exception as exc:    # ModellkarteError u. a.: Karte unlesbar -> laut, kein Ersatz
-        raise WorkerFehler("Modellkarte unlesbar: %s" % exc) from exc
-    try:
-        kandidaten = list(aussen.kandidaten())
+        wahl = aussen.waehle(benutzt=ausgeschlossen)
     except Exception as exc:
         raise WorkerFehler("Kandidaten der Engine nicht lesbar: %s" % exc) from exc
-    import model_registry  # erst hier: der Import des Starters bleibt schlank
-    # #5420: versucht ist der STARTNAME, sonst liefe Neon je Platz-Name erneut.
-    versucht: set[tuple[str, str]] = {(c, model_registry.startname(m)) for c, m in ausgeschlossen}
-    for k in kandidaten:
-        if (k["cli"], k["model"]) in traeger:
-            start: tuple[str, str] = (k["cli"], model_registry.startname(k["model"]))
-            if start not in versucht:
-                return start
-    import kontingent_stand
-    bis = kontingent_stand.frueheste_rueckkehr(
-        getattr(aussen, "kontingent_leer", ()),
-        lambda e: (e[0], e[1]) in traeger
-        and (e[0], model_registry.startname(e[1])) not in versucht)
-    if bis is not None:
+    aussen.wahl_grund = wahl.grund
+    if wahl.model is not None:
+        return wahl.cli, wahl.startname
+    if wahl.kontingent_bis is not None:
         raise WorkerFehler("kein routing-Modell: Kontingent leer; frueheste Rueckkehr %s"
-                           % kontingent_stand.bis_kurz(bis))
-    raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing' "
-                       "(%d Traeger in der Karte, %d rufbare Kandidaten, Schnitt leer)"
-                       % (len(traeger), len(kandidaten)))
+                           % kontingent_stand.bis_kurz(wahl.kontingent_bis))
+    raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing'")
 
 
 # --------------------------------------------------------------------------- #
@@ -1045,6 +1023,9 @@ def _modell_text(aussen, cli, model, prompt, argv_erzeugen):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(prompt)
         argv = argv_erzeugen(cli, model, pfad)
+        grund = getattr(aussen, "wahl_grund", None)
+        if grund is not None:
+            argv += ["--wahl-grund", grund]
         rc, out, err = aussen.adapter(argv)
     finally:
         try:

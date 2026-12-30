@@ -1105,11 +1105,14 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
            pruef_art=None, bevorzugte_cli_nicht=None, wunsch=None,
            dauerhaft=False, kandidaten_fn=None, kontingent=False,
            rotation_pfad=None, zuletzt=(), melder=None, freigabe_fn=None,
-           claude_code_review=False, freigabe_ausnahme=None):
-    """Die gemeinsame Wahl NEBEN den Startwegen (W-MW-4a), ohne Fortschreibung.
+           claude_code_review=False, freigabe_ausnahme=None,
+           ausgeschlossene_basismodelle=()):
+    """Die gemeinsame lesende Wahl der Startwege, ohne Fortschreibung.
 
     `kandidaten_fn` liefert Registry-Eintraege wie bei `kandidaten`.
     `ausgeschlossene_modelle`: Namen oder (cli, Modell)-Paare; `benutzt`: Paare.
+    `ausgeschlossene_basismodelle`: dieselben Eingabeformen, sperrt alle
+    Karten-Zugaenge derselben Basis; ohne Basis nur den genannten Startnamen.
     `wunsch`: ein (cli, Modell)-Paar, wird geprueft, nie ersetzt.
     `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
     Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
@@ -1159,11 +1162,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     try:
         karte = mk.kategorie_quelle()
     except (OSError, UnicodeError, mk.ModellkarteError) as exc:
-        text = "Modellkarte unlesbar: %s" % exc
+        text = "Modellkarte unlesbar (%s): %s" % (type(exc).__name__, exc)
         melder("[wahl] FEHLER: " + text)
         return Wahl(None, None, None, None, None,
                     mk.wahl_grund(lauf_rolle, "—", "—", "—", None,
-                                  freigabe=text, platz=0, gesamt=0, ausgeschlossen=()),
+                                  freigabe="Modellkarte unlesbar", platz=0, gesamt=0, ausgeschlossen=()),
                     (), None)
 
     # Ein Snapshot, rein ausgewertet: auch ein paralleler Alt-Schreiber kann
@@ -1172,10 +1175,10 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     sperren = {}
     if not dauerhaft:
         sperren = pr.sperren_auswerten(pr._lies_roh(rotation_pfad))
-    liste = kandidaten(slot, ausschluss_familien,
-                       kandidaten_fn=kandidaten_fn, melder=melder,
-                       rotation_pfad=os.devnull, pruef_art=pruef_art,
-                       freigabe_fn=freigabe_fn,
+    liste = kandidaten(slot, ausschluss_familien=ausschluss_familien,
+                       **({"kandidaten_fn": kandidaten_fn} if kandidaten_fn is not None else {}),
+                       melder=melder, rotation_pfad=os.devnull, pruef_art=pruef_art,
+                       **({"freigabe_fn": freigabe_fn} if freigabe_fn is not None else {}),
                        kontingent=False if dauerhaft else kontingent,
                        statistik=statistik)
     aus.extend(statistik.get("ausgeschlossen", ()))
@@ -1190,6 +1193,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return None
         return mr.startname(mk.agent_alias(eingabe.strip()))
 
+    basis_ausschluesse = {aufloesen(e) for e in ausgeschlossene_basismodelle}
+    ausgeschlossene_basen = {u["basismodell"] for (c, m), u in karte.items()
+                             if u.get("basismodell") is not None
+                             and (aufloesen((c, m)) in basis_ausschluesse
+                                  or aufloesen(m) in basis_ausschluesse)}
     bau_name = aufloesen(bau_modell)
     bau_basis = {u["basismodell"] for (c, m), u in karte.items()
                  if bau_name is not None and (aufloesen((c, m)) == bau_name
@@ -1214,20 +1222,26 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                  claude_code_review=claude_code_review,
                                  freigabe_ausnahme=ausnahme)
         if not urteil.erlaubt:
-            return urteil.meldung
+            return "keine Freigabe " + "/".join(sorted(LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
         if lauf_rolle == "smoke" and "pruefung" not in karte.get(paar, {}).get("freigabe", ()):
             return "smoke-Wahl verlangt Freigabe pruefung"
         if zusaetzliche_freigabe is not None and not zusaetzliche_freigabe.intersection(karte.get(paar, {}).get("freigabe", ())):
             return "zusaetzliche Freigabe fehlt: " + "/".join(sorted(zusaetzliche_freigabe))
+        if (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
+                or start in basis_ausschluesse or start[1] in basis_ausschluesse):
+            return "Basismodell ausgeschlossen"
         if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
             return "Modell ausgeschlossen"
-        if start in versucht:
-            return "Paar bereits benutzt"
         if konten_hart and k["konto"] in gesperrte_konten and not (rueckkehr and k["konto"] in sperren):
             return "Konto im Aufruf ausgeschlossen"
+        if start in versucht:
+            return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"
         if lauf_rolle in ("go_nachpruefung", "go_sichtung"):
+            familie = gegencheck.familie(m)
+            if familie is None or familie in ausschluss_familien:
+                return "Hersteller unbekannt oder Familie ausgeschlossen"
             if c not in ("pi", "opencode"):
                 return "nur opencode/pi fuer Nachpruefung gemessen"
             if c == "pi":
@@ -1271,6 +1285,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             frei.append(k)
     # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
     # Weiche Konten kommen zuletzt, bevorzugte andere CLI davor (Nachpruefer).
+    if not konten_hart:
+        for k in frei:
+            if k["konto"] in gesperrte_konten:
+                melder("zurueckgestellt %s/%s: Konto %s leer" %
+                       (k["cli"], k["model"], k["konto"]))
     frei.sort(key=lambda k: (
         k["konto"] in gesperrte_konten,
         bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,

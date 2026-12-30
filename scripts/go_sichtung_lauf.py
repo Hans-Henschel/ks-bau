@@ -149,6 +149,7 @@ def gruppe_sichten(nr, faelle, modell, zaehler, repos=None):
             gc._papier_rolle_anlegen(basis, papiere, stand_ordner=staende)
             res = gc.run_adapter(
                 k["cli"], k["model"], prompt, None, pruef_art="go_sichtung",
+                effort=k["denkstufe"], wahl_grund=k["wahl_grund"],
                 papier_ordner=basis, papier_datei=papiere, stand_ordner=staende,
                 stille_max=gn.STILLE_MAX, anlauf_stille_max=gn.ANLAUF_STILLE_MAX,
                 pruefung_id=lauf_id, pruef_runde=1, pruef_platz=0, pruef_versuch=versuch,

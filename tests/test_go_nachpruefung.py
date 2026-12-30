@@ -68,6 +68,8 @@ def auswahl(monkeypatch):
     monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
     karte = {paar: {"freigabe": ["pruefung"]} for paar in modelle}
     karte[("opencode", "ohne-karte")] = {"freigabe": ["bau"]}
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(gn.gc, "_pruefkarte", lambda: karte)
     monkeypatch.setattr(gn.eskalation, "_bau_freigabe_quelle", lambda: {
         p: {"pruefung"} for p in modelle})
@@ -96,6 +98,8 @@ def lauf(monkeypatch, tmp_path, auswahl):
         assert model == "fremd"
         assert timeout is None
         assert kw["pruef_art"] == "go_nachpruefung"
+        assert kw["effort"] == gn.eskalation.regel_denkstufe(cli, model)
+        assert kw["wahl_grund"].startswith("Wahl go_nachpruefung: " + cli + "/" + model)
         assert "blind_ordner" not in kw
         assert Path(kw["stand_ordner"]).parent == kw["papier_ordner"]
         assert kw["papier_datei"] == [str(Path(prompt).resolve())]
@@ -145,9 +149,9 @@ def test_familien_ausschluss_greift(auswahl, capsys, monkeypatch):
 def test_fehlerhafte_kandidatenliste_keine_gleiche_oder_unbekannte_familie(
         auswahl, monkeypatch, capsys, modell, mit_fremdem):
     # Gezielt defekte Systemantwort: der lokale Schutz selbst bleibt echt.
-    liste = [{"cli": "opencode", "model": modell, "familie": "B"}]
+    liste = [{"cli": "opencode", "model": modell, "familie": "B", "konto": "fake-konto"}]
     if mit_fremdem:
-        liste.append({"cli": "opencode", "model": "fremd", "familie": "B"})
+        liste.append({"cli": "opencode", "model": "fremd", "familie": "B", "konto": "fake-konto"})
     auswahl[("opencode", modell)] = {"freigabe": ["pruefung"]}
     monkeypatch.setattr(gn.eskalation, "kandidaten", lambda *a, **kw: liste)
     if mit_fremdem:
@@ -245,6 +249,8 @@ def _auswahl_setzen(monkeypatch, familien, modelle, ohne_freigabe=()):
     karte = {paar: {"freigabe": ["pruefung"]} for paar in modelle}
     for paar in ohne_freigabe:
         karte[paar] = {"freigabe": ["bau"]}
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(gn.gc, "_pruefkarte", lambda: karte)
     monkeypatch.setattr(gn.eskalation, "_bau_freigabe_quelle", lambda: {
         p: {"pruefung"} for p in modelle})
@@ -347,11 +353,12 @@ def test_zweiter_versuch_achtet_familie_karte_und_cli_erneut(fall, monkeypatch, 
     # Auch mit defekter Kandidatenliste (Familie-Gleicher und Karte-Loser darin)
     # prueft der zweite Aufruf Fremdheit, CLI und Freigabe selbst nach.
     monkeypatch.setattr(gn.eskalation, "kandidaten", lambda *a, **kw: [
+        dict(k, konto="fake-konto") for k in [
         {"cli": "opencode", "model": "gleich", "familie": "B"},
         {"cli": "claude", "model": "andere-cli", "familie": "C"},
         {"cli": "opencode", "model": "ohne-karte", "familie": "B"},
         {"cli": "opencode", "model": "fremd", "familie": "B"},
-        {"cli": "opencode", "model": "fremd2", "familie": "B"}])
+        {"cli": "opencode", "model": "fremd2", "familie": "B"}]])
     capsys.readouterr()
     assert gn.modell_waehlen("original", ausgeschlossen=("fremd",))["model"] == "fremd2"
     zweiter_text = capsys.readouterr().out
@@ -536,6 +543,8 @@ def sichtung(monkeypatch, tmp_path, fall):
     monkeypatch.setattr(pruefer_rotation, "lies_sperren", lambda *a: {})
     monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
     monkeypatch.setattr(gs.gc, "_pruefkarte", lambda: {p: {"freigabe": ["pruefung"]} for p in modelle})
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: gs.gc._pruefkarte())
     monkeypatch.setattr(gs.gn.eskalation, "_bau_freigabe_quelle", lambda: {
         p: {"pruefung"} for p in modelle})
     hinweise = [("fall%d" % i, 1, "BELEG: Nachpruefer=opencode/nach-%s; pruefung_id=n%d\n"
@@ -575,6 +584,8 @@ def sichtung(monkeypatch, tmp_path, fall):
         aufrufe.append((model, material, kw))
         assert timeout is None and cli == "opencode"
         assert kw["pruef_art"] == "go_sichtung"
+        assert kw["effort"] == gn.eskalation.regel_denkstufe(cli, model)
+        assert kw["wahl_grund"].startswith("Wahl go_sichtung: " + cli + "/" + model)
         assert len(kw["stand_ordner"]) == len(material)
         assert all(p.parent.parent.name == "faelle" for p in kw["stand_ordner"])
         assert all(m["Original-Prompt"] == fall["input"]["prompt"] for m in material)

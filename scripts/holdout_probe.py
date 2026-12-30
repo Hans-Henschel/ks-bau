@@ -644,6 +644,10 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
     cli, model = kandidat["cli"], kandidat["model"]
     argv = _adapter_argv(cli, model, rolle=rolle, prompt_datei=prompt_datei,
                          arbeit=arbeit, ausfuehren=ausfuehren)
+    if "wahl_grund" in kandidat:
+        argv += ["--wahl-grund", kandidat["wahl_grund"]]
+    if kandidat.get("denkstufe") is not None:
+        argv += ["--effort", kandidat["denkstufe"]]
     modell = "%s/%s" % (cli, model)
     start = time.monotonic()
     cp = subprocess.run(argv, cwd=str(arbeit), capture_output=True, text=True,
@@ -679,25 +683,21 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
 
 
 def _erster_kandidat(slot, ausschluss_familien):
-    """Bester Kandidat aus `eskalation.kandidaten(slot, …)`; leer → laut."""
+    """Gemeinsame Wahl; der Ausfuehrer braucht Bau-Freigabe UND recon."""
     import eskalation  # noqa: PLC0415
-    statistik = {}
-    liste = eskalation.kandidaten(slot,
-                                  ausschluss_familien=tuple(ausschluss_familien or ()),
-                                  statistik=statistik)
-    if not liste:
-        import kontingent_stand
-        bis = kontingent_stand.frueheste_rueckkehr(
-            statistik.get("kontingent_leer") or (),
-            lambda e: e[2] not in (ausschluss_familien or ()))
-        if bis is not None:
+    import kontingent_stand
+    wahl = eskalation.waehle(
+        slot, ausschluss_familien=tuple(ausschluss_familien or ()),
+        zusaetzliche_freigabe={"recon"} if slot == AUSFUEHRER_SLOT else None,
+        kontingent=kontingent_stand.lies())
+    if wahl.model is None:
+        if wahl.kontingent_bis is not None:
             raise RuntimeError("kein %s-Kandidat: Kontingent leer; frueheste Rueckkehr %s"
-                               % (slot, kontingent_stand.bis_kurz(bis)))
+                               % (slot, kontingent_stand.bis_kurz(wahl.kontingent_bis)))
         raise RuntimeError("kein %s-Kandidat nach Familien-Ausschluss %s"
                            % (slot, list(ausschluss_familien or ())))
-    # #5420: jeder Slot startet unter dem Startnamen.
-    import model_registry  # noqa: PLC0415
-    return dict(liste[0], model=model_registry.startname(liste[0]["model"]))
+    return dict(cli=wahl.cli, model=wahl.startname, konto=wahl.konto,
+                denkstufe=wahl.denkstufe, wahl_grund=wahl.grund)
 
 
 def _echter_schreiber(arbeit):
