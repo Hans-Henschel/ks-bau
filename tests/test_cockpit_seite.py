@@ -2957,6 +2957,10 @@ def e5b_seite(tmp_path, monkeypatch, e5b_quellen, e5b_limits):
     import cockpit_realkosten as rk
     import cockpit_realkosten_quelle as rq
     lauf, c, u, _ = e5b_quellen
+    # Drei erfundene Konten passend zu den drei Claude-Abos; echte Zaehllogik.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+        'result': {'rateLimits': {}, 'claude': {'accounts': [
+            {'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]}}}))
     liste = {'abos': [dict(anbieter='Claude', bezeichnung=k, betrag=180, ab=None, bis=None)
                      for k in ('A', 'B', 'C')] + [dict(anbieter=a, bezeichnung=a, betrag=b,
                      ab=None, bis=None) for a, b in [('Agy', 20), ('opencode-go', 40), ('Command Code', 10)]],
@@ -3547,6 +3551,33 @@ def test_e5b_bringt_verhaeltnis_und_gruende(e5b_seite):
               'Aufladungen unbekannt', '21.11.2026', '20.12.2026', '532,60 €', '27.134,41 €'):
         assert s in text
     assert r['verhaeltnisse']['Claude']['wert'] == pytest.approx(50.947, abs=.01)
+
+
+def test_w16_seitenfixture_kontenliste(e5b_quellen, monkeypatch, tmp_path):
+    # Nachbar: test_e5b_bringt_tatsache_und_annahme; faehrt ohne Browser
+    # den echten Kontenzaehler mit der gemeinsamen, ersetzten CLI-Antwort.
+    from contextlib import closing, nullcontext
+    import cockpit_orca_limits as limits
+    antwort = limits._antwort
+    listen = []
+    def erfassen(roh):
+        listen.append(roh['result']['claude']['accounts'])
+        return antwort(roh)
+    monkeypatch.setattr(limits, '_antwort', erfassen)
+    lauf, _, _, _ = e5b_quellen
+    lauf()
+    lauf()  # Auch wiederholte Quelllaeufe bleiben an der Fixture-Grenze.
+    assert listen == [[{'id': 'fixture-konto'}]] * 2
+    # Nur die Glance-Startgrenze ersetzen: den Aufbau der echten Seitenfixture
+    # samt drei Abos und drei Konten vor dem ersten HTTP-Aufruf pruefen.
+    monkeypatch.setattr(__name__ + '.glance_starten',
+                        lambda *a: nullcontext(('http://fixture', tmp_path)))
+    with closing(e5b_seite.__wrapped__(tmp_path, monkeypatch, e5b_quellen, None)) as aufbau:
+        next(aufbau)
+        aus = lauf()
+        assert listen[-1] == [{'id': 'fixture-a'}, {'id': 'fixture-b'}, {'id': 'fixture-c'}]
+        assert aus['annahme']['preis_eur'] is not None
+        assert 'ein viertes Konto' in aus['annahme']['text']
 
 
 def test_e5b_bringt_tatsache_und_annahme(e5b_seite):

@@ -23,7 +23,9 @@ from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beo
 
 @pytest.fixture(autouse=True)
 def _w16_keine_echten_konten(monkeypatch):
-    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 1)
+    # Auch Quelltests ohne daten-Fixture duerfen die echte CLI nicht erreichen.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+        'result': {'rateLimits': {}, 'claude': {'accounts': [{'id': 'fixture-konto'}]}}}))
 
 
 __all__ = ['orca', 'welt']  # pytest-Fixture-Exports; keine unbenutzten Helfer-Importe.
@@ -662,7 +664,7 @@ def test_w16_konten_ohne_preis(daten, monkeypatch):
         aus = lauf()
         k = aus['kacheln']
         if n == 5:
-            assert '5 Claude-Konten in Orca, 1 Preise in der Liste' in k['rk_zahlt']['fehlt']
+            assert '5 Claude-Konten in Orca, 1 Preis in der Liste' in k['rk_zahlt']['fehlt']
             assert 'Verhältnis zu hoch, falls das Konto bezahlt ist' in str(k['rk_bringt'])
             assert aus['annahme']['preis_eur'] is None
         elif n == 0:
@@ -681,7 +683,9 @@ def test_w16_konten_ohne_preis(daten, monkeypatch):
     assert '5 Claude-Konten in Orca, 2 Preise in der Liste' in aus['kacheln']['rk_zahlt']['fehlt']
     assert not aus['preisliste']['kosten']['belastbar']
     monkeypatch.setattr(limits, 'konten_zahl', lambda: 1)
-    assert lauf()['annahme']['preis_eur'] is None  # N < M, auch dann keine Rechnung.
+    aus = lauf()
+    assert aus['annahme']['preis_eur'] is None  # N < M, auch dann keine Rechnung.
+    assert aus['annahme']['text'] == 'Keine Annahmerechnung: 1 Claude-Konto in Orca, 2 Preise in der Liste'
     for i in range(2):
         liste['abos'].append(dict(anbieter='Claude', bezeichnung=f'Weitere-{i}', betrag=20,
                                   ab=None, bis=None))
@@ -693,9 +697,33 @@ def test_w16_konten_ohne_preis(daten, monkeypatch):
     assert 'ein fünftes Konto' in lauf()['annahme']['text']
 
 
+@pytest.mark.parametrize('konten, preise, text', [
+    (1, 0, '1 Claude-Konto in Orca, 0 Preise in der Liste'),
+    (2, 1, '2 Claude-Konten in Orca, 1 Preis in der Liste'),
+    (1, 2, '1 Claude-Konto in Orca, 2 Preise in der Liste'),
+])
+def test_w16_konten_grammatik(daten, monkeypatch, konten, preise, text):
+    # Nachbar: test_w16_konten_ohne_preis; hier Einzahl in allen drei Anzeigen.
+    lauf, _, _, _ = daten
+    liste = rk.lade_preisliste()
+    andere = [a for a in liste['abos'] if a['anbieter'] != 'Claude']
+    claude = next(a for a in liste['abos'] if a['anbieter'] == 'Claude')
+    liste['abos'] = andere + [dict(claude, bezeichnung=f'Abo-{i}') for i in range(preise)]
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: konten)
+    aus = lauf()
+    assert aus['annahme']['text'] == 'Keine Annahmerechnung: ' + text
+    if konten > preise:
+        assert text in aus['kacheln']['rk_zahlt']['fehlt']
+        assert text + ' · Verhältnis zu hoch, falls das Konto bezahlt ist' in str(
+            aus['kacheln']['rk_bringt'])
+
+
 @pytest.fixture
 def daten(tmp_path, monkeypatch):
-    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 1)
+    # Die Fixture wird vom Seitentest importiert; dessen Modul erbt autouse nicht.
+    monkeypatch.setattr('cockpit_orca_limits._kommando', lambda **kw: json.dumps({
+        'result': {'rateLimits': {}, 'claude': {'accounts': [{'id': 'fixture-konto'}]}}}))
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
     import langfuse_modelle as lm
     for name in lm.UMGEBUNG:

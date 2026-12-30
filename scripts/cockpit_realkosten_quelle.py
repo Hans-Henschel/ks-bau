@@ -727,7 +727,7 @@ def lesen(*, jetzt=None, ende=None):
     if liste is not None and konten is not None:
         anzahl_preise = len(rk._aktive_eintraege(liste, 'Claude', (bis, bis)))
         if konten > anzahl_preise:
-            grund = f'{konten} Claude-Konten in Orca, {anzahl_preise} Preise in der Liste'
+            grund = rk.konten_preise_text(konten, anzahl_preise)
             preise['kosten']['gruende'].append(grund)
             preise['kosten'].update(belastbar=False, status_text='noch nicht belastbar')
             verhaeltnisse['Claude']['pillen'].append(

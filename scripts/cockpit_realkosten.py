@@ -454,13 +454,20 @@ def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
             "preis_eur": preis_eur, "gegenwert_eur": gegenwert_eur, "text": text}
 
 
+def konten_preise_text(konten, preise):
+    """Gemeinsamer Vergleichssatz fuer Zahlt, Bringt und Annahme."""
+    konto_wort = 'Claude-Konto' if konten == 1 else 'Claude-Konten'
+    preis_wort = 'Preis' if preise == 1 else 'Preise'
+    return f'{konten} {konto_wort} in Orca, {preise} {preis_wort} in der Liste'
+
+
 def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster, konten_zahl=None):
     """Annahme gleicher Nutzung, keine Bedarfsprognose und kein Versprechen."""
     stichtag = fenster[LETZTER_INDEX]
     preise = len(_aktive_eintraege(liste, 'Claude', (stichtag, stichtag)))
     if konten_zahl is not None and konten_zahl != preise:
         return {'gegenwert_eur': None, 'preis_eur': None,
-                'text': f'Keine Annahmerechnung: {konten_zahl} Claude-Konten in Orca, {preise} Preise in der Liste'}
+                'text': 'Keine Annahmerechnung: ' + konten_preise_text(konten_zahl, preise)}
     if claude_verhaeltnis["wert"] is None:
         return None
     aktive = _aktive_eintraege(liste, "Claude", fenster)
