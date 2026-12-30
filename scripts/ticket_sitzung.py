@@ -515,7 +515,7 @@ ZIEL_WEG_SATZ = (
 # `orca_ticket.py auf <nr> --rolle manager|planer|ticket`; Vorgabe
 # `ticket`. `wieder` liest ihn, raet nie. Werte und Anfang-Tabelle: scripts/sitzung_rolle.py (E1d, #4834).
 ROLLE_ANFANG = {
-    ROLLE_MANAGER: "Manager: Du führst dein Projekt als Delegator,delegierst nur und baust und planst nie selbst. "
+    ROLLE_MANAGER: "Manager: Du führst dein Projekt als Delegator, delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",
     ROLLE_PLANER: "Planer: Du führst dieses Ticket als Delegator, delegierst nur und baust und planst nie selbst. "
             "Lies `.opencode/agent/ks-steuer.md` und `gh issue view %s --comments`.",

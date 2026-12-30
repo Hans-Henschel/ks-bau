@@ -208,7 +208,7 @@ def test_schreibt_nichts_und_liest_den_stand_mit_einer_gh_abfrage(welt, capsys):
 def test_vollform_gh_abfrage_ohne_8s_grenze(welt, monkeypatch, capsys):
     welt.rolle("manager")
     monkeypatch.setattr(welt.ts, "_lage_text", lambda nr: ("l", None))
-    lesung =welt.ts.halte_tafel.ticket_mit_kommentaren_lesen
+    lesung = welt.ts.halte_tafel.ticket_mit_kommentaren_lesen
     gesamtfristen = []
 
     def lesen(nr, **kwargs):
