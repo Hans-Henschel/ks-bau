@@ -88,6 +88,39 @@ def welt(tmp_path, monkeypatch):
 # SCRIPTS.md. Abhaengigkeiten: lesen -> Cockpit (Werte unveraendert) und
 # kontingent_stand -> Wahl; _verlauf -> lauf_kosten (Opt-in unveraendert).
 # Weitere Schreibstellen: leer. Keine weiteren Aufrufe, Cache oder Merker-Aenderung.
+def test_w16_konten_zahl_und_anzeige(welt, monkeypatch):
+    import cockpit_orca_limits as limits
+    from subprocess import TimeoutExpired
+    kommando = limits._kommando
+    _, antwort, lesen, _ = welt
+    # Unbekannte, aber gelistete Kennung: _konto liefert den vollen Schluessel
+    # 'Konto abcd'; nur die Anzeige darf dieses Praefix einmal entfernen.
+    antwort['result']['claude']['activeAccountId'] = 'abcd-anonym'
+    aus = lesen()
+    assert any(z['name'].startswith('Claude-Konto abcd') for z in aus['kachel']['konten'])
+    vorher = deepcopy(aus['konten'])
+    assert all('Konto Konto' not in z['name'] for z in aus['kachel']['tatsache']['zeilen'])
+    assert all('Claude-Konto Konto' not in z['name'] for z in aus['kachel']['konten'])
+    assert lesen()['konten'] == vorher
+    monkeypatch.setattr(limits, '_kommando', lambda **kw: json.dumps(antwort))
+    assert limits.konten_zahl() == 4
+    def fehler(**kw):
+        raise TimeoutExpired('fixture', 10)
+    monkeypatch.setattr(limits, '_kommando', fehler)
+    assert limits.konten_zahl() is None
+    # Echter Kommando-Helfer, nur die Prozessgrenze ist ersetzt: eigene 10-s-Frist.
+    from subprocess import CompletedProcess
+    def prozess(args, **kw):
+        assert kw['timeout'] == limits.KONTEN_FRIST_S == 10
+        return CompletedProcess(args, 0, json.dumps(antwort).encode('utf-8'), b'')
+    monkeypatch.setattr(limits, '_kommando', kommando)
+    monkeypatch.setattr(limits, '_orca_weg', lambda: ['orca-fixture'])
+    monkeypatch.setattr(limits.subprocess, 'run', prozess)
+    assert limits.konten_zahl() == 4
+    monkeypatch.setattr(limits, '_kommando', lambda **kw: '{')
+    assert limits.konten_zahl() is None
+
+
 @pytest.mark.parametrize('kommando_aktiv', [False, True])
 def test_e5_kurze_fenster_eigenes_feld(welt, kommando_aktiv):
     import cockpit_orca_limits as limits

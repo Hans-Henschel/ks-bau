@@ -7266,6 +7266,46 @@ def test_e6_langfuse_seiten_kein_feld_fehlt(e5b_seite, tmp_path):
     assert '11.12.2026' in _e6_zeilen(merge)
 
 
+def test_w16_eintrag_bleibt_offen(e5b_seite):
+    # Nachbar: test_e7_eintrag_bleibt_offen_wenn_sich_der_status_aendert
+    # in test_cockpit_detail_w14.py; neu: Kostenbetrag und Quellenstand wechseln.
+    e5b_seite()
+    e5b_seite.seite('ke_modelle')
+    browser = os.environ.get('KS_COCKPIT_BROWSER')
+    assert browser, 'W16 verlangt den benannten Browser, kein Skip'
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(executable_path=browser, headless=True)
+        try:
+            page = br.new_page()
+            page.clock.install()
+            page.goto(e5b_seite.url + '/ke_modelle-detail')
+            page.wait_for_selector('.dl-bedienung:not([hidden])')
+            zeile = page.locator('.dl-rk details.dl-eintrag').filter(has_text='claude-opus-5-6').first
+            key = zeile.get_attribute('data-schluessel')
+            assert key, 'Kosten-Eintrag hat keinen festen Schluessel'
+            alter_wert = zeile.locator('.dl-wert').inner_text()
+            zeile.locator('summary').click()
+            assert zeile.get_attribute('open') is not None
+            def neu(liste, c, u):
+                for modelle in c['tage'].values():
+                    for w in modelle.values():
+                        w['usd'] *= 2
+            e5b_seite(vorbereiten=neu)
+            e5b_seite.seite('ke_modelle')
+            # Gleicher Echtweg/Test-Uhr wie W14, keine feste Schlafzeit.
+            page.evaluate('() => { window.__vor_neuladen = true; document.activeElement.blur(); }')
+            page.clock.fast_forward(5 * 60 * 1000 + 5000)  # cockpit.js NEULADEN_MS + W14-Abstand
+            page.wait_for_function('() => window.__vor_neuladen === undefined')
+            page.wait_for_selector('.dl-bedienung:not([hidden])')
+            offen = page.locator('.dl-rk details.dl-eintrag[open]')
+            assert offen.count() == 1
+            assert offen.get_attribute('data-schluessel') == key
+            assert offen.locator('.dl-wert').inner_text() != alter_wert
+        finally:
+            br.close()
+
+
 def test_e6_suche_und_reihenfolge(e5b_seite):
     def modelle(liste, c, u):
         for tag in c['tage']:

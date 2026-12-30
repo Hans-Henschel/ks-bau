@@ -744,6 +744,35 @@ def test_beispiel14_rabattpreis_nicht_als_listenpreis(welt, monkeypatch, capsys)
 
 # Naechster: test_beispiel03_claude_tageswerte_cache_dauer;
 # nur neu: Kontext je Beobachtung (nicht Tag), Cache-Anteile und fehlende Art.
+def test_w16_unbekannte_token_art(welt):
+    # Nachbar: token_arten_und_kontextstufe; neu: Verlust-Hinweis und Altbestand.
+    # Drei Tage alt: jenseits der regulaeren 24-h-Nachlese, daher fertig gespeichert.
+    tag = JETZT.date() - 3 * TAG
+    for total, erwartet in ((140, True), (100, False), (None, True)):
+        welt.leer()
+        usage = {'input': 100, 'neue_art': 40, 'fremder Text': 20}
+        if total is not None:
+            usage['total'] = total
+        welt.setze(tag, [dict(model=MODELL, usageDetails=usage)])
+        aus = welt.lauf()
+        m = aus['tage'][tag][MODELL]
+        assert m['tokens'] == 100
+        assert bool(m.get('unbekannte_token_arten')) == erwartet
+        if erwartet:
+            assert m['unbekannte_token_arten'] == {'neue_art': 1, 'unbekannt': 1}
+        # Ein gespeicherter Tag ohne neues Feld bleibt gueltig, kein Neulesen.
+        def ohne_neues_feld(z):
+            for d in z['tage'].values():
+                for w in d['modelle'].values():
+                    w.pop('unbekannte_token_arten', None)
+            return z
+        az.aendere(ABLAGE, ohne_neues_feld)
+        welt.aufrufe.clear()
+        alt = welt.lauf()
+        assert not alt['tage'][tag][MODELL].get('unbekannte_token_arten')
+        assert all(datetime.fromisoformat(p['fromStartTime']).date() != tag for p in welt.aufrufe)
+
+
 def test_nichtclaude_token_arten_und_kontextstufe(welt):
     p = welt.katalog[MODELL]
     p["stufen"] += [

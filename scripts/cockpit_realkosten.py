@@ -306,7 +306,8 @@ def indiz(langfuse_tokens, orca_tokens, fenster):
             fehlend.append(tag)
         else:
             lf = langfuse_tokens[tag] if tag in langfuse_tokens else NULL
-            if lf < INDIZ_SCHWELLE * orca_tokens[tag]:
+            if (lf < INDIZ_SCHWELLE * orca_tokens[tag]
+                    or (orca_tokens[tag] == NULL and lf > NULL)):
                 auffaellig.append(tag)
         tag += VORTAG
     return auffaellig, fehlend
@@ -453,8 +454,13 @@ def verhaeltnis(liste, anbieter, gegenwert_usd, fenster, fehlende_orca_tage=(),
             "preis_eur": preis_eur, "gegenwert_eur": gegenwert_eur, "text": text}
 
 
-def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
+def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster, konten_zahl=None):
     """Annahme gleicher Nutzung, keine Bedarfsprognose und kein Versprechen."""
+    stichtag = fenster[LETZTER_INDEX]
+    preise = len(_aktive_eintraege(liste, 'Claude', (stichtag, stichtag)))
+    if konten_zahl is not None and konten_zahl != preise:
+        return {'gegenwert_eur': None, 'preis_eur': None,
+                'text': f'Keine Annahmerechnung: {konten_zahl} Claude-Konten in Orca, {preise} Preise in der Liste'}
     if claude_verhaeltnis["wert"] is None:
         return None
     aktive = _aktive_eintraege(liste, "Claude", fenster)
@@ -467,7 +473,13 @@ def annahme_weiteres_konto(liste, claude_verhaeltnis, fenster):
         return None
     gegenwert = claude_verhaeltnis["gegenwert_eur"] / konto_tage * FENSTER_TAGE
     preis = math.fsum(letzte_tarife.values()) / anzahl * FENSTER_TAGE / MONAT_TAGE
-    konto = "ein viertes Konto" if anzahl == DREI_KONTEN else "ein weiteres Konto"
+    ordnung = {1: 'erstes', 2: 'zweites', 3: 'drittes', 4: 'viertes', 5: 'fünftes',
+               6: 'sechstes', 7: 'siebtes', 8: 'achtes', 9: 'neuntes', 10: 'zehntes',
+               11: 'elftes', 12: 'zwölftes'}
+    naechstes = None if konten_zahl is None else konten_zahl + 1
+    konto = ('ein weiteres Konto' if naechstes is None else
+             'ein ' + ordnung[naechstes] + ' Konto' if naechstes in ordnung else
+             f'das {naechstes}. Konto')
     text = ("Nutzt Du " + konto + " so voll wie ein Durchschnitts-Konto, sind es rund "
             + _deutsch(gegenwert, GANZ_FORMAT) + " € Gegenwert je 30 Tage")
     return {"gegenwert_eur": gegenwert, "preis_eur": preis, "text": text}

@@ -32,6 +32,13 @@ LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
 VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
 
 
+def test_w16_indiz_null_orca():
+    # Nachbar: test_beispiel06_indiz; neu: Null gegen Null/positive Token.
+    tag = date(2026, 12, 1)
+    assert rk.indiz({tag: 0}, {tag: 0}, (tag, tag)) == ([], [])
+    assert rk.indiz({tag: 1}, {tag: 0}, (tag, tag)) == ([tag], [])
+
+
 @pytest.fixture(autouse=True)
 def ablage(tmp_path, monkeypatch):
     # Gleicher Unterordner wie der bestehende conftest-Waechter; Schutz bleibt aktiv.
@@ -327,7 +334,8 @@ def test_beispiel03_claude_verhaeltnis_und_annahmerechnung(preise):
     assert wert["gegenwert_eur"] == pytest.approx(27134.41, abs=CENT_TOLERANZ)
     assert wert["text"] == "1 € echt = 50,9 € Gegenwert"
     assert wert["gruende"] == []
-    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER)
+    # W16: Ordnungszahl nur bei bestaetigter Orca-Kontenzahl; Rechenwerte unveraendert.
+    annahme = rk.annahme_weiteres_konto(preise, wert, FENSTER, konten_zahl=3)
     assert annahme["gegenwert_eur"] == pytest.approx(9044.80, abs=CENT_TOLERANZ)
     assert annahme["preis_eur"] == pytest.approx(177.53, abs=CENT_TOLERANZ)
     assert annahme["text"] == "Nutzt Du ein viertes Konto so voll wie ein Durchschnitts-Konto, sind es rund 9.045 € Gegenwert je 30 Tage"

@@ -211,6 +211,14 @@ def _ablage_pruefen(roh):
                 _zahl(wert.get(feld))
             if 'ohne_menge' in wert:
                 _zahl(wert['ohne_menge'])
+            if 'unbekannte_token_arten' in wert:
+                arten = wert['unbekannte_token_arten']
+                if not isinstance(arten, dict):
+                    raise FormatFehler('Tokenartenablage ungueltig')
+                for art, n in arten.items():
+                    _modell(art)
+                    if type(n) is not int or n < 0:
+                        raise FormatFehler('Tokenartenzaehler ungueltig')
             if 'usd' not in wert:
                 raise FormatFehler('Modellablage ungueltig')
             if wert['usd'] is not None:
@@ -352,6 +360,18 @@ def _kosten(mengen, info):
     return _zahl(math.fsum(n / TOKEN_JE_MIO * tarif for n, tarif in zip(mengen, tarife) if n))
 
 
+def claude_erfasst(name):
+    """W16: entspricht den bestehenden, case-sensitiven Zusatzfiltern.
+
+    Native Namen gehoeren Orca; Grossschreibung ohne kleines 'claude' wird
+    bereits vom Basisfilter gelesen, genau wie vor dieser Auslagerung.
+    """
+    if not isinstance(name, str) or name.lower().startswith(ORCA_CLAUDE):
+        return False
+    return ('claude' not in name or name.startswith(tuple(ANBIETER)) or
+            ('/' in name and 'anthropic/' not in name and 'claude/' not in name))
+
+
 def _beobachtungen(basis, ende, uhr):
     # Basis, vier Anbieter und unbekannte Wege. Leeres Praefix = Restmenge.
     # Client-Pruefung haelt die Mengen auch bei ungenauer API-Antwort disjunkt.
@@ -373,10 +393,8 @@ def _beobachtungen(basis, ende, uhr):
                 if isinstance(name, str) and name.lower().startswith(ORCA_CLAUDE):
                     continue
                 claude = isinstance(name, str) and 'claude' in name.lower()
-                unbekannter_weg = (claude and '/' in name
-                                    and not name.lower().startswith(ORCA_CLAUDE)
-                                    and not name.startswith(tuple(ANBIETER))
-                                    and 'anthropic/' not in name and 'claude/' not in name)
+                unbekannter_weg = (claude and claude_erfasst(name)
+                                    and not name.startswith(tuple(ANBIETER)))
                 # Basisfilter ist case-sensitiv; andere Schreibweisen koennen
                 # dort auftauchen. Auch bei case-insensitivem Server bleibt
                 # die Client-Partition disjunkt (kein ID-/Mengen-Deduplizieren).
@@ -421,12 +439,37 @@ def _tag_lesen(tag, preise, ende, uhr):
         except FormatFehler:
             # Die Menge ist nicht bekannt, nicht der ganze Tag kaputt.
             mengen, token, unbekannte_art, ohne_angabe = [0] * len(ARTEN), 0, False, True
+        arten = set()
+        if not ohne_angabe and not unbekannte_art:
+            bekannte = {k for art in ARTEN for k in lm.PREIS_SCHLUESSEL[art]}
+            # Ungueltiges total liefert keinen Mengenbeleg; wie die anderen
+            # Mengenfehler wird es an dieser externen Grenze sichtbar gehalten.
+            try:
+                rest = 'total' not in usage or _zahl(usage['total']) > token
+            except FormatFehler:
+                rest, ohne_angabe = False, True
+            if rest:
+                for art, wert in usage.items():
+                    if art in bekannte or art == 'total':
+                        continue
+                    try:
+                        if _zahl(wert) <= 0:
+                            continue
+                    except FormatFehler:
+                        continue
+                    try:
+                        arten.add(_modell(art))
+                    except FormatFehler:
+                        arten.add('unbekannt')
         if unbekannte_art:
             token = usage["total"]
         info = preise.get(name)
         usd = None if ohne_angabe or unbekannte_art or (name == UNBEKANNT and token > 0) else _kosten(mengen, info)
         w = gruppen.setdefault(name, {"usd": [], "tokens": [], "beobachtungen": 0,
-                                      "ohne_preis": 0, "ohne_menge": 0})
+                                      "ohne_preis": 0, "ohne_menge": 0,
+                                      "unbekannte_token_arten": {}})
+        for art in arten:
+            w['unbekannte_token_arten'][art] = w['unbekannte_token_arten'].get(art, 0) + 1
         w["tokens"].append(token)
         w["beobachtungen"] += 1
         if ohne_angabe or unbekannte_art:
@@ -439,7 +482,8 @@ def _tag_lesen(tag, preise, ende, uhr):
                 preis_stand[name] = {"quelle": info["quelle"], "abruf_datum": info["abruf_datum"], "art": "liste"}
     modelle = {m: {"usd": (_zahl(math.fsum(w["usd"])) if w["usd"] and (any(w["usd"]) or not (w["ohne_preis"] or w["ohne_menge"])) else None),
                    "tokens": _zahl(math.fsum(w["tokens"])), "beobachtungen": w["beobachtungen"],
-                   "ohne_preis": w["ohne_preis"], "ohne_menge": w['ohne_menge'], "anbieter": next(
+                   "ohne_preis": w["ohne_preis"], "ohne_menge": w['ohne_menge'],
+                   "unbekannte_token_arten": w['unbekannte_token_arten'], "anbieter": next(
                        (a for p, a in ANBIETER.items() if m.startswith(p)), "ohne Zuordnung")}
                for m, w in sorted(gruppen.items())}
     return {"modelle": modelle, "preis_stand": preis_stand,

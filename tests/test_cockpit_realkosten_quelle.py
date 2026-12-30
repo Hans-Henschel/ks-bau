@@ -21,6 +21,11 @@ import cockpit_realkosten as rk
 from test_cockpit_claude_verbrauch import lesen as orca, quelle, zeile, JETZT, TAG, OPUS
 from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beobachtung, MODELL, MIO
 
+@pytest.fixture(autouse=True)
+def _w16_keine_echten_konten(monkeypatch):
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 1)
+
+
 __all__ = ['orca', 'welt']  # pytest-Fixture-Exports; keine unbenutzten Helfer-Importe.
 
 
@@ -585,8 +590,112 @@ def test_e4c_token_alias(welt):
     assert aus['ohne_menge'] == 1
 
 
+def test_w16_fester_schluessel_ohne_betrag(daten, monkeypatch):
+    import cockpit_realkosten_quelle as q
+    lauf, c, _, _ = daten
+    a = lauf()
+    c['tage'][JETZT.date() - TAG][OPUS]['usd'] *= 2
+    c['stand'] = (JETZT - TAG / 2).isoformat()
+    b = lauf()
+    for ident in ('ke_woche', 'ke_modelle', 'rk_bringt'):
+        assert [e['schluessel'] for e in a['kacheln'][ident]['detail']['eintraege']] == [
+            e['schluessel'] for e in b['kacheln'][ident]['detail']['eintraege']]
+    p = a['preisliste']
+    x = dict(anbieter='Command Code', art='Aufladung', name='Aufladung',
+             betrag=25, ab='2026-12-01', bis=None)
+    p['posten'] = [x, dict(x)]
+    detail = q._detail_zahlt(p, a['kacheln']['rk_zahlt'])
+    keys = [e['schluessel'] for e in detail['eintraege'][-2:]]
+    assert len(set(keys)) == 2
+    x['betrag'] = 30
+    assert [e['schluessel'] for e in q._detail_zahlt(p, a['kacheln']['rk_zahlt'])['eintraege'][-2:]] == keys
+
+
+@pytest.mark.parametrize('hinweis', ['ältere Tage nicht abrufbar', 'heute nicht abrufbar',
+                                    'Ablage nicht schreibbar'])
+def test_w16_hinweis_trotz_lesbarer_quelle(daten, hinweis):
+    lauf, _, u, _ = daten
+    u['hinweis'] = hinweis
+    u['tage'][JETZT.date() - TAG][MODELL]['unbekannte_token_arten'] = {'neue_art': 1}
+    aus = lauf()
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        assert u['hinweis'] in (k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        assert 'Token-Art nicht eingerechnet: neue_art' in str(
+            k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        if 'detail' in k:
+            assert u['hinweis'] in k['detail']['hinweise']
+    del u['tage'][JETZT.date() - TAG]
+    assert 'ohne übrige Anbieter' in lauf()['kacheln']['ke_modelle']['kopf_zusatz']
+
+
+def test_w16_claude_unbekannter_weg(daten):
+    lauf, _, _, rows = daten
+    fremde = ['openrouter/anthropic/claude-x', 'us.anthropic.claude-x']
+    names = [*fremde, 'openai/claude-x', 'claude-x', 'anthropic/claude-x',
+             'unbekannt/claude-x', 'openrouter/anthropic/claude-null',
+             'openrouter/anthropic/claude fremder Text']
+    rows[:] = [dict(time_dimension=(JETZT.date() - TAG).isoformat() + 'T00:00:00Z',
+                    providedModelName=n, sum_totalTokens=0 if n.endswith('null') else 100)
+               for n in names]
+    aus = lauf()
+    assert aus['indiz']['unbekannte_wege'] == sorted([*fremde, 'unbekannt'])
+    assert 'claude fremder Text' not in str(aus['indiz'])
+    for ident in ('rk_bringt', 'ke_woche', 'ke_modelle', 'lf0'):
+        k = aus['kacheln'][ident]
+        assert 'nicht eingerechnet' in str(k['pillen'] if ident == 'rk_bringt' else k['pille'])
+        if 'detail' in k:
+            assert all(n in str(k['detail']['hinweise']) for n in fremde)
+    rows[:] = [r for r in rows if r['providedModelName'] not in [*fremde, 'openrouter/anthropic/claude fremder Text']]
+    assert lauf()['indiz']['unbekannte_wege'] == []
+    rows[:] = [{}] * 1000
+    aus = lauf()
+    assert aus['indiz']['unbekannte_wege'] == []
+    assert 'Claude-Wege nicht geprüft' in aus['kacheln']['ke_woche']['pille']
+
+
+def test_w16_konten_ohne_preis(daten, monkeypatch):
+    import cockpit_orca_limits as limits
+    lauf, _, _, _ = daten
+    for n in (5, 1, 0, None):
+        monkeypatch.setattr(limits, 'konten_zahl', lambda: n)
+        aus = lauf()
+        k = aus['kacheln']
+        if n == 5:
+            assert '5 Claude-Konten in Orca, 1 Preise in der Liste' in k['rk_zahlt']['fehlt']
+            assert 'Verhältnis zu hoch, falls das Konto bezahlt ist' in str(k['rk_bringt'])
+            assert aus['annahme']['preis_eur'] is None
+        elif n == 0:
+            assert aus['annahme']['gegenwert_eur'] is None
+        elif n is None:
+            assert 'Konten-Vergleich nicht möglich' in str(k['rk_bringt']['pillen'])
+            assert 'ein weiteres Konto' in aus['annahme']['text']
+        else:
+            assert 'ein zweites Konto' in aus['annahme']['text']
+    liste = rk.lade_preisliste()
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Zweites', betrag=20,
+                              ab=None, bis=None))
+    monkeypatch.setattr(rk, 'lade_preisliste', lambda: deepcopy(liste))
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 5)
+    aus = lauf()
+    assert '5 Claude-Konten in Orca, 2 Preise in der Liste' in aus['kacheln']['rk_zahlt']['fehlt']
+    assert not aus['preisliste']['kosten']['belastbar']
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 1)
+    assert lauf()['annahme']['preis_eur'] is None  # N < M, auch dann keine Rechnung.
+    for i in range(2):
+        liste['abos'].append(dict(anbieter='Claude', bezeichnung=f'Weitere-{i}', betrag=20,
+                                  ab=None, bis=None))
+    monkeypatch.setattr(limits, 'konten_zahl', lambda: 4)
+    assert 'ein fünftes Konto' in lauf()['annahme']['text']
+    # Ein erst heute beginnendes Abo zaehlt am gemeinsamen Stichtag bis nicht.
+    liste['abos'].append(dict(anbieter='Claude', bezeichnung='Heute', betrag=20,
+                              ab=JETZT.date().isoformat(), bis=None))
+    assert 'ein fünftes Konto' in lauf()['annahme']['text']
+
+
 @pytest.fixture
 def daten(tmp_path, monkeypatch):
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 1)
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
     import langfuse_modelle as lm
     for name in lm.UMGEBUNG:
