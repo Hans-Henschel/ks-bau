@@ -2830,6 +2830,7 @@ class _LaufFakten:
         self.zusatz_beleg = None
         self.werkzeug_fakten_luecke = None
         self.werkzeug_ausfall = None  # #6048: nur nativer Pi-Sperrbeleg
+        self.werkzeug_ausfall_read = False
 
     def beginn(self, ident, name, eingabe, quittung=False, hauptauftrag=True):
         if not isinstance(ident, str) or not ident or not isinstance(name, str) or not name:
@@ -3036,7 +3037,10 @@ def _pi_fakten(obj, fakten):
         fakten.quittung(obj.get("toolCallId"),
                         "fehler" if obj.get("isError") is True else "ok")
         # Pi blockiert vor Werkzeug-Start: isError, content, KEIN durationMs.
-        # Modelltext/Envelope und normale Werkzeug-Ausgaben belegen nichts.
+        # Eine Gate-Antwort beendet den Ausfall auch bei Werkzeugfehler/Verbot.
+        tool = obj.get("toolName")
+        gate_antwort = "durationMs" in obj or obj.get("isError") is False
+        ausfall = None
         if obj.get("isError") is True and "durationMs" not in obj:
             result = obj.get("result")
             content = result.get("content") if isinstance(result, dict) else None
@@ -3045,11 +3049,20 @@ def _pi_fakten(obj, fakten):
                     if not isinstance(block, dict) or block.get("type") != "text":
                         continue
                     text = block.get("text")
-                    if isinstance(text, str) and text.startswith("KS-GATE-AUSFALL"):
-                        fakten.werkzeug_ausfall = text
-        elif (obj.get("isError") is False
-              and obj.get("toolName") in ("write", "edit", "bash", "powershell", "read")):
+                    if isinstance(text, str):
+                        if text.startswith("KS-GATE-AUSFALL"):
+                            ausfall = text
+                        elif text.startswith("KS-Pi-Wächter:"):
+                            gate_antwort = True
+        if ausfall is not None:
+            # Ein read-Ausfall darf einen noch offenen Schreibausfall nicht ersetzen.
+            if tool != "read" or fakten.werkzeug_ausfall is None or fakten.werkzeug_ausfall_read:
+                fakten.werkzeug_ausfall = ausfall
+                fakten.werkzeug_ausfall_read = tool == "read"
+        elif (gate_antwort and tool in ("write", "edit", "bash", "powershell", "read")
+              and (tool != "read" or fakten.werkzeug_ausfall_read)):
             fakten.werkzeug_ausfall = None
+            fakten.werkzeug_ausfall_read = False
     elif typ == "message_end":
         msg = obj.get("message")
         if isinstance(msg, dict) and msg.get("role") == "assistant":

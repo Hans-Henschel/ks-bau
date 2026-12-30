@@ -2784,6 +2784,9 @@ def _cmd_build_inner_lauf(args, task_text, out_dir, welle_id, set_id, main_root,
                 "wurden (NICHT behauptet: 'nichts') (%s).\n" % err)
             sys.stderr.write("  git: %s\n  Rohausgabe unter %s\n"
                              % (detail, pfad_txt))
+        if "werkzeug_ausfall" in res:
+            print(json.dumps({"werkzeug_ausfall": res["werkzeug_ausfall"]},
+                             ensure_ascii=False))
         return EX_ENVELOPE
 
     args._bericht_quittung = True
