@@ -38,7 +38,30 @@ const PFAD_PFLICHT = new Set(["write", "edit", "read"]);   // pi-Schema verlangt
 const __dirname = pathmod.dirname(fileURLToPath(import.meta.url));
 const ADAPTER_PATH = pathmod.join(__dirname, "..", "..", "scripts", "hooks", "pi_gate_adapter.py");
 
-const TIMEOUT_MS = 5000; // Quelle: ks_gate_hook.js:98 (OC-Kanal); Konsequenz: Timeout blockiert.
+// Quelle: OC-Kanal ks_gate_hook.js:98; gesunder Aufruf ca. 0,1 s (2026-12-29).
+const TIMEOUT_MS = 5000;
+// Quelle: Plan #6048 Vertrag 1; ohne gueltiges Urteil erneut, insgesamt 5 + 20 = 25 s.
+// Konsequenz: nach beiden Ausfaellen fail-closed, kein konfigurierbarer Durchlass.
+const RETRY_TIMEOUT_MS = 20000;
+
+function rufeAdapter(payload, timeout) {
+  const start = performance.now();
+  let stdout = "";
+  let status = 0;
+  let code = null;
+  try {
+    stdout = execFileSync("python", [ADAPTER_PATH], {
+      input: payload, encoding: "utf-8", timeout, windowsHide: true,
+    });
+  } catch (e) {
+    status = (e && typeof e.status === "number") ? e.status : -1;
+    code = e && e.code;
+    stdout = (e && e.stdout) ? e.stdout.toString() : "";
+  }
+  return { urteil: liesUrteil(stdout), status,
+    diagnose: String(code || ("Exit " + status)) + ", " +
+      Math.round(performance.now() - start) + " ms" };
+}
 
 function pickPayload(toolName, input, cwd) {
   // EIN Formular auf stdin, wie am OC-Kanal: {"tool","args","cwd"} — pi_gate_adapter.py versteht
@@ -95,21 +118,13 @@ export default function ksGate(pi) {
     }
 
     const payload = pickPayload(tool, args, cwd);
-    let stdout = "";
-    let status = 0;
-    try {
-      stdout = execFileSync("python", [ADAPTER_PATH], {
-        input: payload,
-        encoding: "utf-8",
-        timeout: TIMEOUT_MS,
-        windowsHide: true,
-      });
-    } catch (e) {
-      status = (e && typeof e.status === "number") ? e.status : -1;
-      stdout = (e && e.stdout) ? e.stdout.toString() : "";
+    const versuche = [rufeAdapter(payload, TIMEOUT_MS)];
+    const erster = versuche[0];
+    if (!(erster.urteil && (erster.urteil.erlaubt === false ||
+          (erster.status === 0 && erster.urteil.erlaubt === true)))) {
+      versuche.push(rufeAdapter(payload, RETRY_TIMEOUT_MS));
     }
-
-    const urteil = liesUrteil(stdout);
+    const { urteil, status } = versuche[versuche.length - 1];
     // Ausdrückliches Erlaubt-Urteil NUR bei Exit 0. Alles andere blockt, laut und mit Grund.
     if (status === 0 && urteil && urteil.erlaubt === true) {
       return undefined; // ALLOW
@@ -117,12 +132,10 @@ export default function ksGate(pi) {
     let reason;
     if (urteil && urteil.erlaubt === false) {
       reason = "KS-Pi-Wächter: " + (urteil.grund || "Prüfung verweigert (ohne lesbaren Grund)") ;
-    } else if (status === 0) {
-      reason = "KS-Gate: Adapter lieferte kein ausdrückliches Erlaubt-Urteil — blockiert (fail-closed).";
-    } else if (status === 2) {
-      reason = "KS-Gate: DENY ohne lesbares Urteil — blockiert (fail-closed).";
     } else {
-      reason = "KS-Gate: Adapter-Aufruf endete mit Exit " + status + " — nichts überprüfbar, blockiert (fail-closed).";
+      reason = "KS-GATE-AUSFALL " + versuche.map((v, i) =>
+        "Versuch " + (i + 1) + ": " + v.diagnose).join("; ") +
+        " — kein erfolgreiches Erlaubt-Urteil, blockiert (fail-closed).";
     }
     if (ctx && ctx.hasUI) {
       try { ctx.ui.notify("KS-Gate blockiert: " + reason, "warning"); } catch (_e) {}

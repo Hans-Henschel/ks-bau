@@ -1078,6 +1078,7 @@ class GraphState(TypedDict):
     kern_budget_go: Optional[str]           # Hans' Go-Wortlaut "<JJJJ-MM-TT> <Wortlaut>" (--kern-budget-go); None = keine Go-Zeile
     bau_start_head: Optional[str]           # HEAD beim Eintritt der laufenden Bau-Runde; None = nicht gemessen
     bau_commits_vor_runde: Optional[int]    # #1528: `bau_commits` beim Eintritt der Bau-Runde; None = nicht gemessen
+    bau_werkzeug_ausfall: Optional[str]      # #6048: nativer Pi-Sperrbeleg, kein Bauer-Freitext
     bau_meldung: Optional[str]              # #1528: Bauer-Meldung (files [] + Bericht, build.py Exit 3); None = keine
     bau_meldung_art: Optional[str]          # #4779: leer/blockiert/""; fehlender Schluessel = Zustand vor dem Feld
     bau_adapter_abbruch: Optional[str]      # #3340: Adapter-Abbruchgrund dieser Runde; None = unbekannt
@@ -2287,6 +2288,12 @@ def build_node(state: GraphState) -> dict:
     if result.returncode == eskalation.BAU_EX_ENVELOPE:
         if obj is not None and isinstance(obj.get("meldung"), str):
             meldung = obj["meldung"]
+    ausfall = obj.get("werkzeug_ausfall") if obj is not None else None
+    if (result.returncode == eskalation.BAU_EX_ENVELOPE
+            and isinstance(ausfall, str) and ausfall.startswith("KS-GATE-AUSFALL")):
+        updates["bau_werkzeug_ausfall"] = ausfall
+    elif state.get("bau_werkzeug_ausfall"):
+        updates["bau_werkzeug_ausfall"] = None
     if meldung.strip():
         updates["bau_meldung"] = meldung
         updates["bau_meldung_art"] = (
@@ -4410,10 +4417,16 @@ def eskalation_node(state: GraphState) -> dict:
     )
 
     ohne_quittung_satz = ""
-    if eskalation.bau_ergebnis_vorhanden(arbeits_state):
+    if (ent.situation != eskalation.Situation.BAU_MELDUNG
+            and eskalation.bau_ergebnis_vorhanden(arbeits_state)):
         if eskalation.bau_ergebnis_trotz_stille(arbeits_state):
             ohne_quittung_satz = ("Bau-Exit 1 (Abbruch still), Ergebnis dieser Runde "
                                   "vorhanden (Commit) — nicht als Bau-Fehler gewertet.")
+        elif arbeits_state.get("bau_meldung"):
+            ohne_quittung_satz = (
+                "Bau-Exit 3 mit Bauer-Meldung, Ergebnis dieser Runde vorhanden "
+                "(Commit) — Test und Audit entscheiden. Bauer-Meldung (wörtlich): %s"
+                % arbeits_state["bau_meldung"])
         else:
             ohne_quittung_satz = ("Bau-Exit 3 ohne Quittung, Ergebnis dieser Runde "
                                   "vorhanden (Commit) — nicht als Infra-Panne gewertet.")
@@ -4865,7 +4878,8 @@ def halt_stopp_marke(anlass) -> str:
 #: Ausweg ausfiel: Halte-Liste (5) „Werkzeug-Ausfall nach einer Wiederholung ohne
 #: Ausweg“. Vollstaendig aus `eskalation.Situation`: PRUEF_INFRA_TIMEOUT/FEHLT/
 #: LIMIT/SERVER/TRANSIENT/SONST/ROT_TOR, PRUEF_LEERLAUF, PRUEF_ANTWORT_ZU_LANG
-#: (Pruefer-Antwort nicht auswertbar), TEST_INFRA, BAU_KONTINGENT, BAU_KEIN_MODELL.
+#: (Pruefer-Antwort nicht auswertbar), TEST_INFRA, BAU_KONTINGENT, BAU_KEIN_MODELL,
+#: BAU_WERKZEUG_AUSFALL (nativer Pi-Waechter ohne Urteil).
 #: Bewusst NICHT hier: GRUEN, PRUEF_NO_GO(_UNBELEGT)/PRUEF_UNPARSBAR (Inhalt bzw.
 #: Parser, kein Ausfall), TEST_ROT/TEST_STALE, BAU_FEHLER/BAU_ENVELOPE/
 #: BAU_MELDUNG/NACHBAU_LEER (Inhalt des Baus), UNBEKANNT; BAU_SECRET/PRUEF_SECRET gehen an
@@ -4875,7 +4889,7 @@ _WERKZEUG_AUSFALL_SITUATIONEN = frozenset(
         "PRUEF_INFRA_TIMEOUT", "PRUEF_INFRA_FEHLT", "PRUEF_INFRA_LIMIT",
         "PRUEF_INFRA_SERVER", "PRUEF_LEERLAUF", "PRUEF_INFRA_TRANSIENT",
         "PRUEF_INFRA_SONST", "PRUEF_INFRA_ROT_TOR", "PRUEF_ANTWORT_ZU_LANG",
-        "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL"))
+        "TEST_INFRA", "BAU_KONTINGENT", "BAU_KEIN_MODELL", "BAU_WERKZEUG_AUSFALL"))
 
 #: Anfaenge des Grundes, an denen eine WIRKLICH gerissene Obergrenze der
 #: Eskalation erkennbar ist (`eskalation.py`: „Grenze max_...“, „Obergrenze
@@ -10625,6 +10639,7 @@ def main(argv: Optional[list] = None) -> int:
         "bau_start_stand": None,
         "umfang_erststand": None,
         "bau_commits_vor_runde": None,
+        "bau_werkzeug_ausfall": None,
         "bau_meldung": None,
         "bau_adapter_abbruch": None,
         "abschluss_ergebnis": None,
