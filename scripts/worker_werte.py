@@ -83,7 +83,10 @@ def _einsetzen(text, herkunft, werte, datei):
     ersetzt = {n: escape(werte[n]) if suffix == '.xml' else
                json.dumps(werte[n], ensure_ascii=False)[1:-1] if suffix == '.json' else werte[n]
                for n in namen}
-    return tpl.substitute(ersetzt)
+    fertig = tpl.substitute(ersetzt)
+    if '@@{' in fertig:
+        raise WorkerFehler('Offener Platzhalter nach Einsetzen in %s (Naht zwischen Wert und Text)' % herkunft)
+    return fertig
 
 
 def einsetzen(text, herkunft):

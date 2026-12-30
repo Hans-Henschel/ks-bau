@@ -55,6 +55,28 @@ def test_nur_pruefen_ohne_root_liest_die_quelle_am_auftragsort(tmp_path, monkeyp
         assert gesehen[name] == (ticket.resolve(), [auftrag.resolve()])
 
 
+# Naechster auf origin/main: test_routinen_karte.py::test_e16_karte_aus_werkstatt;
+# dort gueltiger Ort; hier beide alten WurzelFehler-Faenger mit echtem relativem Ort.
+# Plan U1 Hans-Uebersicht | „an den laufenden Routinen ändert sich nichts“.
+def test_unbrauchbarer_ort_bleibt_fuer_alte_leser_messbar(monkeypatch, capsys):
+    import cockpit_quellen as cq
+    import routinen_karte as rk
+
+    for name in ('KS_AUFTRAG_ORT', 'REPO_ROOT', 'KS_MAIN_ROOT', 'MAIN_ROOT'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('KS_SYSTEM_ORT', 'relativ/ungueltig')
+    daten = rk.routinen_lesen()
+    assert daten['zustand'] == 'nicht_messbar'
+    assert daten['routinen'] is None
+    assert daten['grund'].startswith('Karte: ') and 'KS_SYSTEM_ORT' in daten['grund']
+    assert cq.main(['routinen']) == 0
+    aus = capsys.readouterr()
+    fehler = json.loads(aus.out)
+    assert isinstance(fehler, str) and 'KS_SYSTEM_ORT' in fehler
+    assert aus.err == 'FEHLER: ' + fehler + '\n'
+    assert 'Traceback' not in aus.err
+
+
 KLON_URL = "https://example.invalid/team/ks-bau.git"
 
 

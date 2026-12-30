@@ -95,6 +95,21 @@ def test_kaputte_datei_und_unbekannter_name_brechen_ab(welt):
             m.lesen(rel)
 
 
+# Naechster auf origin/main: test_ks_ort_abgleich.py::test_vorlage_ohne_platzhalter_bricht_laut_ab_exit_2
+# prueft den Orts-Platzhalter der XML-Vorlage, nicht neue Werte-Luecken an Text-Naehten.
+# Plan U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
+@pytest.mark.parametrize('text, wert', [('@@{NAME}{ANDERER}', 'x@@'), ('@@@{NAME}', '@{ANDERER}')])
+def test_naht_zwischen_wert_und_text_ergibt_keine_luecke(welt, tmp_path, text, wert):
+    m = modul(welt, NAME=None)
+    ex.werte(welt.rechner, NAME=wert)
+    ex.vorlage(welt, 'probe.md', text)
+    ziel = tmp_path / 'fertig.md'
+    with pytest.raises(m.WorkerFehler, match='probe.md'):
+        m.lesen('probe.md')
+    assert m.main(['ausgeben', 'probe.md', '--ziel', str(ziel)]) == 2
+    assert not ziel.exists()
+
+
 # Naechster: Beispiel 1 nur Markdown; XML/JSON muessen Sonderzeichen schuetzen.
 # Plan U1 Bauteil | „In .xml werden &, <, > maskiert“.
 def test_wert_wird_in_xml_und_json_maskiert(welt):

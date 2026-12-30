@@ -35,6 +35,10 @@ def systemorte_gemeldet(env=None):
 ENV_AUFTRAG_ORT = "KS_AUFTRAG_ORT"
 
 
+class WerkstattWurzelFehler(WorkerFehler, wurzeln.WurzelFehler):
+    """Ortsfehler fuer neue Worker- und bestehende WurzelFehler-Faenger."""
+
+
 def werkstatt_wurzel(env=None):
     """Auftrags-Ort der Worker (docs/worker/*) - EINE Regel fuer alle Worker-Skripte:
     `KS_AUFTRAG_ORT` > `REPO_ROOT` > Hauptordner aus `wurzeln.systemorte()` (Einstellung
@@ -51,7 +55,7 @@ def werkstatt_wurzel(env=None):
     try:
         return _hauptordner_wahl(env)
     except wurzeln.WurzelFehler as exc:
-        raise WorkerFehler(str(exc)) from exc
+        raise WerkstattWurzelFehler(str(exc)) from exc
 
 
 def _hauptordner_wahl(env):
