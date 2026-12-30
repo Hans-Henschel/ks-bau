@@ -22,7 +22,7 @@ Kern: scripts/hooks/checks/kern_budget.py (Werte + Quellen im Modul-Docstring). 
 wenn der Commit AGENTS.md beruehrt; sonst kein git-log-Aufwand.
 
 Guardrail, kein Tresor: 'git commit --no-verify' umgeht ihn (und secret_scan) bewusst; der
-Server-Job ks-gate (.github/workflows/ks-gate-push.yml) faengt denselben Stand in CI.
+Server-Job ks-gate (.github/workflows/ks-bau-pruefung.yml) faengt denselben Stand in CI.
 
 FAILURE-POLICY-LANDKARTE (Design §8, keine Pauschal-Policy):
   - Secret-Kern nicht ladbar und mindestens ein nicht geloeschter Pfad -> block, Exit 1.

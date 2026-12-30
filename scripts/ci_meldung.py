@@ -29,5 +29,3 @@ def ausfall_warnung(text, *, annotation=True, details=()):
         except OSError:
             print("GITHUB_STEP_SUMMARY: Job-Zusammenfassung nicht beschreibbar", file=sys.stderr)
     return meldung
-
-

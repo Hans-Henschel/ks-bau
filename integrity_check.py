@@ -223,7 +223,7 @@ def check_pyflakes() -> CategoryResult:
             or (result.returncode != 0 and not ausgabe.strip())):
         cr.ausfall_count += 1
         grund = ausgabe.strip() if ausgabe.strip() else "ohne Ausgabe"
-        cr.issues.append(Issue("AUSFALL", "pyflakes", "*", 
+        cr.issues.append(Issue("AUSFALL", "pyflakes", "*",
                                f"Pyflakes nicht gelaufen (Exit {result.returncode}): "
                                f"{grund}; Installation: {installation}"))
         return cr
@@ -617,9 +617,11 @@ def print_report(results: list[CategoryResult]) -> int:
         total_fail += cr.fail_count
         total_ausfall += cr.ausfall_count
         detail = ""
-        anzahl = cr.ok_count + cr.warn_count + cr.fail_count + cr.ausfall_count
-        if anzahl > 0:
-            detail = f"({anzahl} geprueft/einschliesslich Ausfaelle)"
+        anzahl = cr.ok_count + cr.warn_count + cr.fail_count
+        if anzahl > 0 or cr.ausfall_count > 0:
+            detail = f"({anzahl} geprüft)"
+            if cr.ausfall_count > 0:
+                detail += f", {cr.ausfall_count} ausgefallen"
         name = cr.name.ljust(40, ".")
         print(f"[{i}/{len(results)}] {name} {cr.status} {detail}")
 
