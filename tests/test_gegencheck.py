@@ -3479,6 +3479,9 @@ def test_6047_urteil_zeile_wird_gelesen():
                  "aggregate: sum stimmt.\nURTEIL: GO",
                  "Gate-Veto geprüft, stimmt.\nURTEIL: GO",
                  "EINWAND: keiner.\nURTEIL: GO",
+                 "EINWAND: keine Einwaende\nURTEIL: GO",
+                 "PRUEFBLOCKADE: keine\nURTEIL: GO",
+                 "Fazit: Keine Einwaende, alles korrekt.\nURTEIL: GO",
                  "- Verdikt-Parser unverändert\nURTEIL: GO",
                  "Gesamturteil: GO\nURTEIL: GO"]:
         assert gc.extract_verdict(text) == ("GO", []), text
@@ -3520,6 +3523,10 @@ def test_6047_urteil_go_nur_als_reine_sichtbare_zeile():
         "## Urteil:\n**ABGELEHNT**", "NO-GO, der Test ist rot.",
         "Mein Fazit: NO-GO", "Ich lehne die Aenderung ab.",
         "EINWAND: a.py:1 rot | KLASSE: Kern", "PRUEFBLOCKADE: git gesperrt",
+        "EINWAND: kein Test deckt a.py:12 ab | KLASSE: Kern",
+        "EINWAND: keine Tests laufen.", "PRUEFBLOCKADE: kein Lesezugriff",
+        "Fazit: keine Freigabe", "Fazit: kein GO",
+        "Fazit: keine Zustimmung",
     ]:
         for text in ["URTEIL: GO\n" + zusatz,
                      zusatz + "\nDas Format waere:\nURTEIL: GO"]:

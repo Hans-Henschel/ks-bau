@@ -1763,9 +1763,12 @@ _URTEIL_JA_RE = re.compile(
 _URTEIL_WORT_RE = re.compile(
     r"(?i)(?<![^\W_])NO[\s_-]?GO(?![^\W_])"
     r"|^[\W\d_]*(?:abgelehnt|rejected)\b"
-    r"|^[\W\d_]*(?:EINWAND|PRUEFBLOCKADE)[*_`]*:(?!\W*kein)"
+    # ausgenommen ist nur die reine Leermeldung (`EINWAND: keine Einwaende`)
+    r"|^[\W\d_]*(?:EINWAND|PRUEFBLOCKADE)[*_`]*:"
+    r"(?!\W*kein(?:e|er|en)?(?:\s+Einw\w+)?[\W_]*$)"
     r"|\b(?:ich lehne|lehne ich|i reject|cannot approve)\b"
-    r"|(?:urteil|verdi[ck]t|fazit)[^\w:]*:\W*(?:abgelehnt|rejected|nein|no\b|kein)")
+    r"|(?:urteil|verdi[ck]t|fazit)[^\w:]*:\W*(?:abgelehnt|rejected|nein|no\b"
+    r"|kein\w*[\W_]+(?:GO|Freigabe|Zustimmung)(?![^\W_]))")
 # ... oder ein Urteils-Feld am Zeilenanfang, hinter dem mehr als GO steht.
 _URTEIL_FELD_RE = re.compile(
     r"(?i)^(?:[\s>#*_`+|~-]|\d+[.)])*(?:URTEIL|VERDI[CK]T|GATE)"

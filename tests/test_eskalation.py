@@ -22,16 +22,6 @@ import gegencheck as gc  # noqa: E402
 import model_registry as mr  # noqa: E402
 
 
-def test_6047_nacktes_urteil_no_go_ist_unbelegt():
-    """#6047: die `URTEIL:`-Zeile allein ist wie `VERDIKT:` kein Einwand."""
-    for zeile in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__",
-                  "URTEIL: NO-GO.", "URTEIL: NO\u2011GO", "VERDIKT: NO-GO.",
-                  "Gate: NO\u2011GO"]:
-        assert es.einwand_belegt({"raw_output": zeile}) is False, zeile
-    assert es.einwand_belegt(
-        {"raw_output": "Der Test ist rot.\nURTEIL: NO-GO"}) is True
-
-
 def test_nogo_belegt_pruefblockade_schlaegt_einwand_zeile():
     """E2 #2221 Runde 3: Werkzeug-Ausfall bleibt Ausfall, auch mit EINWAND-Zeile."""
     assert es._nogo_belegt({"einwaende": ["EINWAND: x"], "pruefblockade": True}) is False
@@ -398,10 +388,14 @@ def test_classify_pruef_no_go_rohtext_begruendung_ist_beleg(raw):
 
 
 def test_6047_nacktes_urteil_no_go_ist_unbelegt():
-    for nackt in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__"]:
+    """#6047: die `URTEIL:`-Zeile allein ist wie `VERDIKT:` kein Einwand."""
+    for nackt in ["URTEIL: NO-GO", "**URTEIL:** NO GO", "__URTEIL: NO-GO__",
+                  "URTEIL: NO-GO.", "URTEIL: NO\u2011GO", "VERDIKT: NO-GO.",
+                  "Gate: NO\u2011GO"]:
         assert es.einwand_belegt({"raw_output": nackt}) is False, nackt
-    assert es.einwand_belegt(
-        {"raw_output": "scripts/x.py:12 gibt None.\nURTEIL: NO-GO"}) is True
+    for begruendet in ["Der Test ist rot.", "scripts/x.py:12 gibt None."]:
+        assert es.einwand_belegt(
+            {"raw_output": begruendet + "\nURTEIL: NO-GO"}) is True, begruendet
 
 
 def test_classify_pruef_no_go_rohtext_mit_pruefblockade_feld_unbelegt():
