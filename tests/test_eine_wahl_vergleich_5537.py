@@ -118,7 +118,15 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
                                         alt_s=alt_dauer, neu_s=neu_dauer)))
     assert pfad.read_bytes() == vorher
     assert set(tmp_path.iterdir()) == dateien
-    assert alt == paar, (weg, fall, alt, neu)
+    if (fall, weg) == ("registry-leer", "bot-wecker"):
+        # Plan 4a, erklaerter Unterschied (2): alt liest nur die Karte;
+        # neu verlangt auch fuer dauerhafte Wahlen einen Registry-Kandidaten.
+        assert alt == next(p for p in karte if p[0] in wa.GEMESSENE_AGENTEN)
+        assert neu.model is None
+        assert paar is None
+        assert neu.grund.strip()
+    else:
+        assert alt == paar, (weg, fall, alt, neu)
     if weg == "nachpruefer" and paar is not None:
-        # Einziger im Plan vorab erklaerter Unterschied: bisher keine Denkstufe.
+        # Plan 4a, erklaerter Unterschied (1): bisher keine Denkstufe.
         assert neu.denkstufe == es.regel_denkstufe(neu.cli, neu.model)
