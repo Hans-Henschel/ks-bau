@@ -123,7 +123,8 @@ def kapsel(monkeypatch):
 
 @pytest.mark.parametrize("routine", sorted(ws.GEKAPSELTE_ROUTINEN))
 @pytest.mark.parametrize("exit_code", [0, 3])
-def test_gekapselt_traegt_letzte_ausgabezeilen(kapsel, capfdbinary, routine, exit_code):
+def test_gekapselt_traegt_letzte_ausgabezeilen(kapsel, capfdbinary, routine, exit_code, monkeypatch, tmp_path):
+    monkeypatch.setenv("KS_LANGFUSE_ABLAGE", str(tmp_path))
     kapsel["code"] = ("import sys\nfor i in range(30): print('Zeile %%02d' %% i)\n"
                       "sys.stdout.write('-- Ergebnis: fertig'); sys.exit(%d)" % exit_code)
     assert ws.main([routine]) == exit_code
@@ -136,7 +137,15 @@ def test_gekapselt_traegt_letzte_ausgabezeilen(kapsel, capfdbinary, routine, exi
              else "FEHLER · Handlungsbedarf ja (Fehlerlauf, 0 offen)")
     assert zeilen[0] == "ERGEBNIS · %s · Exit %d · %s · Lauf %d" % (routine, exit_code, stand, gespeichert["id"])
     assert zeilen[1:-1] == kern(gespeichert["body"])[-15:] and "-- Ergebnis: fertig" in zeilen
-    assert zeilen[-1].startswith("… 6 frühere Zeilen weggelassen (voll: worker.sqlite, Lauf ")
+    if routine == "langfuse-sicherung" and exit_code == 3:
+        # Gewollte Zusatzzeile zaehlt mit; alle anderen Faelle bleiben unveraendert.
+        assert re.fullmatch(
+            r"ABBRUCH Exit 3 \(0x00000003\) · Kind-Ende .+ · letzte Ausgabe: -- Ergebnis: fertig",
+            zeilen[-2])
+        weggelassen = 7
+    else:
+        weggelassen = 6
+    assert zeilen[-1].startswith("… %d frühere Zeilen weggelassen (voll: worker.sqlite, Lauf " % weggelassen)
 
 
 def test_gekapselt_ohne_ausgabe_erfindet_nichts(kapsel, capfdbinary):

@@ -52,6 +52,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -189,8 +190,16 @@ class Aussen:
         # (kein Git-Arbeitsbaum), `git rev-parse` der Kinder endet dort mit Exit 128.
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, env=env, cwd=str(self.root), **verborgen_kwargs())
+        self.kind_ende = None
+
+        def kind_warten():
+            rc = p.wait()
+            self.kind_ende = (rc, datetime.datetime.now().astimezone())
+
         zeilen, gesamt, rest = collections.deque(maxlen=AUSGABE_ZEILEN), 0, b""
         with p:
+            beobachter = threading.Thread(target=kind_warten)
+            beobachter.start()
             try:
                 sys.stdout.flush()
                 # 65536 Byte · Quelle: eigene Wahl (Lesepuffer) · Folge: keine Kappe, read1 liefert, was da ist.
@@ -210,6 +219,8 @@ class Aussen:
             except BaseException:
                 p.kill()    # wie subprocess.call: bei Abbruch laeuft das Kind nicht verwaist weiter
                 raise
+            finally:
+                beobachter.join()  # ohne Frist: p.wait() endet mit dem direkten Kind
 
     # -- GitHub-Quellen (W10), unabhängig vom lokalen Bericht-Gedächtnis -----
     def gh_lesen(self, *args):
@@ -2397,15 +2408,19 @@ def _log_ordner():
     return _repo() / "_runtime" / "worker_laeufe"
 
 
-def _ergebnis_text(aussen):
-    """Ausgabe des zuletzt durchgereichten Skripts als Berichtstext der Ablage-Zeile."""
+def _bereinigte_ausgabe(aussen):
+    """Gesamttext vor jeder Kuerzung pruefen, damit Geheimnis-Bloecke erkennbar bleiben."""
     # NUL und Farb-Steuerfolgen raus: NUL ist in einem Prozess-Argument unmoeglich.
     text = "\n".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x00", "", z)
                      for z in getattr(aussen, "letzte_zeilen", []))
+    return geheimnisse_schwaerzen(text)
+
+
+def _ergebnis_text(aussen):
+    """Ausgabe des zuletzt durchgereichten Skripts als Berichtstext der Ablage-Zeile."""
+    text, geschwaerzt = _bereinigte_ausgabe(aussen)
     if not text.strip():
         return KEINE_ERGEBNISZEILE
-    # Vor dem Zeichen-Schnitt: ein angeschnittenes Geheimnis wuerde nicht mehr erkannt.
-    text, geschwaerzt = geheimnisse_schwaerzen(text)
     hinweise = []
     if len(text) > AUSGABE_ZEICHEN:
         hinweise.append("(%d Zeichen am Anfang nicht gespeichert, nur im Chat-Strom des Laufs)"
@@ -2517,6 +2532,50 @@ def go_nachpruefung(aussen):
                            kennung=kennung)
 
 
+# 500 Zeichen inklusive Kuerzungsmarke · Quelle: Windows-Befehlszeile 32767 Zeichen,
+# wie AUSGABE_ZEICHEN oben. Folge: die zusaetzliche letzte Zeile bleibt klein genug fuer
+# --text (auch mit Anfuehrung); laengere Ausgabe bleibt im Lauf-Strom, Kuerzung ist sichtbar.
+SICHERUNG_LETZTE_ZEICHEN = 500
+
+
+def _sicherung_abbruch(aussen, rc, text, *, skript_gelaufen, log_start=None):
+    """Nur den eigenen Start schliessen; Protokollfehler aendern den Lauf-Code nicht."""
+    kind_ende = getattr(aussen, "kind_ende", None) if skript_gelaufen else None
+    zeit = kind_ende[1] if kind_ende is not None else None
+    # Nicht _ergebnis_text aufteilen: dessen letzte Zeilen koennen nur Hinweise sein.
+    ausgabe = _bereinigte_ausgabe(aussen)[0] if skript_gelaufen else ""
+    zeilen = [z for z in ausgabe.splitlines() if z.strip()]
+    letzte = zeilen[-1] if zeilen else KEINE_ERGEBNISZEILE
+    if len(letzte) > SICHERUNG_LETZTE_ZEICHEN:
+        marke = "… [gekürzt]"
+        letzte = letzte[:SICHERUNG_LETZTE_ZEICHEN - len(marke)] + marke
+    art, warnung = "ABBRUCH", None
+    if skript_gelaufen and log_start is not None:
+        log = Path(sicherung_ablage()) / "sicherung.log"
+        try:
+            with log.open("r+", encoding="utf-8") as strom:
+                # Byte-Groesse vor dem Kindstart: nie einen alten offenen Start schliessen.
+                strom.seek(log_start)
+                inhalt = strom.read()
+                marken = list(re.finditer(r"(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (Start|Ende):", inhalt.lstrip("\ufeff")))
+                starts = [i for i, m in enumerate(marken) if m.group(1) == "Start"]
+                if starts and marken[-1].group(1) == "Ende":
+                    art = "Fehlerende"
+                elif starts and zeit is not None:
+                    strom.write(("\n" if inhalt and not inhalt.endswith("\n") else "")
+                                + f"{zeit:%Y-%m-%d %H:%M:%S} Ende: ABBRUCH Exit {rc} um {zeit:%H:%M:%S}\n")
+        except FileNotFoundError:
+            pass  # Kein Protokoll: das Kind hat keinen Start zum Schliessen geschrieben.
+        except (OSError, UnicodeError) as exc:
+            warnung = fehlertext_schwaerzen(f"sicherung.log: ABBRUCH nicht schreibbar: {exc}")[0]
+            print("WARNUNG · " + warnung, file=sys.stderr, flush=True)
+    text += (f"\n{art} Exit {rc} (0x{rc & 0xFFFFFFFF:08X}) · Kind-Ende "
+             f"{zeit.isoformat() if zeit is not None else 'nicht belegt'} · letzte Ausgabe: {letzte}")
+    if warnung:
+        text += "\nWARNUNG · " + warnung
+    return text
+
+
 @_mit_fehlerbehandlung("langfuse-sicherung")
 def langfuse_sicherung(aussen):
     """Start-Marke, Sicherung (pwsh.exe; fehlt es: Exit 127), Ablage-Zeile; Rueckgabe = Exit-Code."""
@@ -2528,7 +2587,18 @@ def langfuse_sicherung(aussen):
     st = 0 if _marke_steht() else aussen.durchreichen(
         [sys.executable, tafel, "start-eintragen", "langfuse-sicherung", "--kennung", kennung])
     _nachtragen_melden()
+    log_start = None
+    log_warnung = None
     if exe:
+        try:
+            log_start = (Path(sicherung_ablage()) / "sicherung.log").stat().st_size
+        except FileNotFoundError:
+            log_start = 0  # Noch kein Protokoll: nur vom Kind neu geschriebene Marken zaehlen.
+        except OSError as exc:
+            # Ohne sichere Start-Grenze keine Protokoll-Zeile schliessen, aber Sicherung starten.
+            log_warnung = fehlertext_schwaerzen(
+                f"sicherung.log: Groesse vor Start nicht lesbar; kein ABBRUCH-Nachtrag: {exc}")[0]
+            print("WARNUNG · " + log_warnung, file=sys.stderr, flush=True)
         rc = aussen.durchreichen([exe, "-NoProfile", "-File", SICHERUNG_PS1,
                                   "-AufraeumenTage", SICHERUNG_AUFRAEUMEN_TAGE,
                                   "-AufbewahrenAnzahl", SICHERUNG_AUFBEWAHREN_ANZAHL,
@@ -2536,6 +2606,10 @@ def langfuse_sicherung(aussen):
         text = _ergebnis_text(aussen)
     else:
         rc, text = 127, "pwsh.exe nicht gefunden: Sicherung nicht gelaufen"
+    if rc != 0:
+        text = _sicherung_abbruch(aussen, rc, text, skript_gelaufen=bool(exe), log_start=log_start)
+    if log_warnung:
+        text += "\nWARNUNG · " + log_warnung
     return _lauf_eintragen(aussen, tafel, "langfuse-sicherung", rc, st, text, kennung=kennung)
 
 
@@ -2613,6 +2687,73 @@ def _pid_seitendatei(log):
     """
     log = Path(log)
     return log.with_name(log.stem + ".pid.json")
+
+
+def _beobachten_windows(log):
+    """Am selben geprueften Prozess-Griff warten, ohne Abfrage-Schleife/Frist.
+
+    Windows-SDK: INFINITE=0xFFFFFFFF; der Beobachter endet nur mit dem Lauf.
+    Oeffnungs-/Identitaetsfehler sind kein Tod-Beleg und schreiben kein Urteil.
+    """
+    handle = None
+    try:
+        seite = _seitendatei_lesen(log)
+        if seite is None:
+            raise ValueError("PID/Startzeit in Seitendatei nicht lesbar")
+        pid, start = seite
+        api = prozess_kennung._win_api()
+        c, w, k = api["c"], api["w"], api["k"]
+        handle = prozess_kennung._win_handle(
+            pid, prozess_kennung._SYNCHRONIZE | prozess_kennung._PROCESS_QUERY_LIMITED_INFORMATION)
+        if not handle:
+            raise OSError("Prozess-Griff nicht zu oeffnen; kein Urteil")
+        ticks = prozess_kennung._win_start_filetime(handle)
+        if ticks is None:
+            raise ValueError("Startzeit am Prozess-Griff nicht lesbar")
+        echt = prozess_kennung._FILETIME_EPOCHE + datetime.timedelta(microseconds=ticks // 10)
+        if abs((echt - start).total_seconds()) > PID_STARTZEIT_TOLERANZ_S:
+            raise ValueError("Startzeit weicht ab; kein Urteil")
+        # GetExitCodeProcess fehlt in der gemeinsamen Fassade; lokal typisieren,
+        # alle bereits vorhandenen Griff-/Zeit-Helfer kommen aus prozess_kennung.
+        exit_lesen = k.GetExitCodeProcess
+        exit_lesen.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+        exit_lesen.restype = w.BOOL
+        if k.WaitForSingleObject(handle, 0xFFFFFFFF) != prozess_kennung._WAIT_OBJECT_0:
+            raise OSError("Warten am Prozess-Griff gescheitert; kein Urteil")
+        code = w.DWORD()
+        if not exit_lesen(handle, c.byref(code)):
+            raise OSError("Exit-Code am Prozess-Griff nicht lesbar")
+        zeiten = [w.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(handle, *(c.byref(t) for t in zeiten)):
+            raise OSError("Endzeit am Prozess-Griff nicht lesbar")
+        ende_ticks = (zeiten[1].dwHighDateTime << 32) | zeiten[1].dwLowDateTime
+        if not ende_ticks:
+            raise ValueError("Endzeit am Prozess-Griff fehlt")
+        ende = (prozess_kennung._FILETIME_EPOCHE
+                + datetime.timedelta(microseconds=ende_ticks // 10)).astimezone()
+        letzte = collections.deque(maxlen=1)
+        with Path(log).open(encoding="utf-8", errors="replace") as strom:
+            for zeile in strom:
+                if zeile.strip():
+                    letzte.append(zeile.rstrip("\r\n"))
+        daten = {"pid": pid, "exit_code": code.value, "ende": ende.isoformat(),
+                 "letzte_zeile": letzte[-1] if letzte else ""}
+        Path(log).with_suffix(".ende.json").write_text(json.dumps(daten, ensure_ascii=False), encoding="utf-8")
+        return 0
+    except (OSError, ValueError, TypeError) as exc:
+        print("WARNUNG · Beobachter: " + fehlertext_schwaerzen(exc)[0], file=sys.stderr, flush=True)
+        return EXIT_FEHLSCHLAG
+    finally:
+        if handle:
+            prozess_kennung._win_api()["k"].CloseHandle(handle)
+
+
+def beobachten(log):
+    """Interner Unterbefehl; Prozess-Griff-Warten ist ein Windows-Vertrag."""
+    if os.name != "nt":
+        print("WARNUNG · Beobachter: Prozess-Griff-Warten nur unter Windows", file=sys.stderr, flush=True)
+        return EXIT_FEHLSCHLAG
+    return _beobachten_windows(Path(log))
 
 
 def _seitendatei_lesen(log):
@@ -3039,6 +3180,18 @@ def _abgekoppelt_starten(routine, ausgabe=print):
         try:
             _pid_seitendatei(log_pfad).write_text(
                 json.dumps({"pid": prozess.pid, "start": start_zeit, "kennung": kennung}), encoding="utf-8")
+            # Eigene Ausgabe: kein zweiter Schreib-Griff auf das Lauf-Log. Die Endung
+            # .txt wird von den Lauf-Lesern (routine + "_*.log") nicht gefunden.
+            # Fehler beim Start duerfen die laufende Routine nicht abbrechen.
+            try:
+                with log_pfad.with_suffix(".beobachter.txt").open("a", encoding="utf-8") as beobachter_log:
+                    subprocess.Popen(
+                        [sys.executable, str(Path(__file__).resolve()), "beobachten", str(log_pfad)],
+                        stdin=subprocess.DEVNULL, stdout=beobachter_log, stderr=subprocess.STDOUT,
+                        cwd=str(_repo()), env=env, creationflags=flags)
+            except OSError as exc:
+                ausgabe("WARNUNG · %s · Beobachter nicht gestartet: %s"
+                        % (routine, fehlertext_schwaerzen(exc)[0]), flush=True)
         except OSError as exc:
             ausgabe("WARNUNG · %s · Seitendatei %s nicht schreibbar: %s — kein Tot-Urteil fuer "
                     "diesen Lauf" % (routine, _pid_seitendatei(log_pfad).name, exc), flush=True)
@@ -3057,6 +3210,10 @@ def main(argv=None):
         if hasattr(strom, "reconfigure"):
             strom.reconfigure(encoding="utf-8", errors="replace")
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["beobachten"]:
+        bp = argparse.ArgumentParser(description="Ende eines abgekoppelten Workers am Griff festhalten.")
+        bp.add_argument("log", type=Path)
+        return beobachten(bp.parse_args(argv[1:]).log)
     if argv[:1] == ["warten"]:
         wp = argparse.ArgumentParser(description="Ergebnis eines abgekoppelten Workers abholen.")
         wp.add_argument("routine")

@@ -181,18 +181,25 @@ def test_gestoerte_sperre_ohne_marke_laut_weiter(ablage, monkeypatch, capsys):
     assert "läuft ohne Sperre weiter" in capsys.readouterr().out
 
 
-def test_abgekoppelt_startet_kind_mit_ergebnis_block(ablage, monkeypatch, capsys):
+@pytest.mark.parametrize("beobachter_fehler", [False, True])
+def test_abgekoppelt_startet_kind_mit_ergebnis_block(ablage, monkeypatch, capsys, beobachter_fehler):
     import startkoordination as sk
     monkeypatch.setattr(sk, "einlass", _nie_einlassen)
     aufgerufe = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: aufgerufe.append((argv, kw))
-                        or type("P", (), {"pid": 4242}))
+    def popen(argv, **kw):
+        aufgerufe.append((argv, kw))
+        if "beobachten" in argv and beobachter_fehler:
+            raise OSError("Test: Beobachter-Start verweigert")
+        return type("P", (), {"pid": 4242})
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
     # Startzeit gefakt: sonst wuerde die echte PID 4242 abgefragt.
     monkeypatch.setattr(ws.prozess_kennung, "_pid_start_time_iso",
                         lambda pid: "2026-12-01T06:00:00+00:00")
     rc = ws.main([ROUTINE, ws.ABGEKOPPELT])
     aus = capsys.readouterr().out
-    assert rc == 0 and len(aufgerufe) == 1
+    # #5262: zusaetzlich ein Beobachter; Routine-Start bleibt unveraendert.
+    assert rc == 0 and len(aufgerufe) == 2
     argv, kwargs = aufgerufe[0]
     assert argv[0] == sys.executable and argv[-1] == ROUTINE
     assert kwargs["stdin"] == subprocess.DEVNULL
@@ -205,13 +212,21 @@ def test_abgekoppelt_startet_kind_mit_ergebnis_block(ablage, monkeypatch, capsys
     log_zeile = [z for z in aus.splitlines() if z.startswith("abgekoppelt gestartet")][0]
     log_pfad = Path(log_zeile.split(" · Log ")[1])
     assert log_pfad.is_file()
+    beobachter_argv, beobachter_kwargs = aufgerufe[1]
+    assert beobachter_argv == [sys.executable, argv[1], "beobachten", str(log_pfad)]
+    for name in ("stdin", "stderr", "cwd", "env", "creationflags"):
+        assert beobachter_kwargs[name] == kwargs[name]
+    assert beobachter_kwargs["stdout"].name == str(log_pfad.with_suffix(".beobachter.txt"))
     # Seitendatei neben dem Log: PID (selbst gesetzter Fake) + Startzeit des Kindes.
     seitendatei = log_pfad.with_name(log_pfad.stem + ".pid.json")
     # #5115 E4 (e), Abweichung mit Begruendung: der Eltern-Weg schreibt zusaetzlich die Kennung des Starts.
     daten = json.loads(seitendatei.read_text(encoding="utf-8"))
     assert isinstance(daten.pop("kennung"), str)
     assert daten == {"pid": 4242, "start": "2026-12-01T06:00:00+00:00"}
-    assert "WARNUNG" not in aus
+    if beobachter_fehler:
+        assert "WARNUNG" in aus and "Beobachter nicht gestartet" in aus
+    else:
+        assert "WARNUNG" not in aus
 
 
 def test_abgekoppelt_ohne_startzeit_startet_laut_weiter(ablage, monkeypatch, capsys):
