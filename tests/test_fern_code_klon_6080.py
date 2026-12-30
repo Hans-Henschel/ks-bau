@@ -263,7 +263,9 @@ def test_6080_ohne_ks_bau_klon_kein_rueckfall(fern, fehler):
         fern.eintraege = []  # #6080: fehlender Klon ohne zusaetzlich unbekannte Ordner-Herkunft.
     else:
         fern.repos.append(dict(fern.repos[-1], path="D:/test/bau2"))
-    with pytest.raises(ot.Abbruch, match="nicht eindeutig"):
+    # #6080: 0 Treffer hat jetzt eine eigene Ursache; Mehrdeutigkeit bleibt gesperrt.
+    meldung = "fehlt oder ist in Orca nicht angemeldet" if fehler == "fehlt" else "nicht eindeutig"
+    with pytest.raises(ot.Abbruch, match=meldung):
         lauf(fern)
     assert not any(c[:2] == ("terminal", "create") for c in fern.calls)
 
@@ -330,6 +332,59 @@ def test_6080_auf_ruhendes_alt_ticket(fern, monkeypatch, capsys, weg, erwartet):
     assert "path:D:/test/" + erwartet in terminal(fern)
     assert "Set-Location -LiteralPath 'D:/test/" + erwartet + "'" in terminal(fern)[-1]
     assert capsys.readouterr().err.count("Code aus") == (erwartet == "alt")
+
+
+def test_6080_fehlender_klon_nennt_befehle(fern, monkeypatch):
+    # Fehler vor RED: auf meldet nur 0 Treffer statt Ursache und Handgriffen.
+    # Naechster Test: test_fern_auf_zeigt_ursache_und_klon_befehl_des_ziels
+    # prueft erst einen Fehler des bereits gestarteten Ziel-Codes.
+    # V4 #6080: lokaler Weg ohne Beleg als Eingabe, Ziel-Repo-Liste bleibt echt ausgewertet.
+    monkeypatch.setattr(ot, "weg_erkennen", lambda *a: None)
+    fern.repos.pop()
+    fern.eintraege = []
+    args = SimpleNamespace(rechner="ziel", nr="6080", rolle=None)
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.fern_starten(fern, args, "test-session", "ticket")
+    text = str(exc.value)
+    assert "ks-bau-Klon fehlt oder ist in Orca nicht angemeldet" in text
+    assert 'gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"' in text
+    assert 'orca repo add --path "<Ablage>/ks-bau/_haupt"' in text
+    assert not any(c[:2] in (("terminal", "create"), ("repo", "add"),
+                            ("agent", "launch")) for c in fern.calls)
+
+
+@pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
+def test_6080_falscher_ort_am_ziel_sperrt(fern, monkeypatch, capsys, befehl):
+    # Fehler vor RED: Ziel-Code fuehrt den Einstieg trotz falsch abgeleitetem Ort aus.
+    # Naechster Test test_6080_fern_weg_nutzt_ks_bau_klon liest nur den Transport.
+    import sys
+    import types
+    import subprocess
+
+    with pytest.raises(GrenzeErreicht):
+        lauf(fern, befehl)
+    modul = types.ModuleType("orca_ticket")
+    modul.__dict__.update(vars(ot))
+    wirkungen = []
+    modul.Naht = lambda: SimpleNamespace(grundkopie_pfad=lambda projekt: "D:/test/falsch/_haupt")
+    for name in ("fern_beenden_vor_ort", "fern_ruhen_vor_ort", "fern_neustart_vor_ort"):
+        monkeypatch.setattr(modul, name, lambda *a, **k: wirkungen.append("Einstieg"))
+    monkeypatch.setitem(sys.modules, "orca_ticket", modul)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    def git(argv, **kwargs):
+        assert argv[0] == "git"
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", git)
+    with pytest.raises(SystemExit) as exc:
+        exec(code(fern), {})
+    assert exc.value.code == 1
+    assert wirkungen == []
+    text = capsys.readouterr().out
+    assert "KS_SYSTEM_ORT" in text
+    assert "D:/test/falsch/_haupt" in text
+    assert "D:/test/bau" in text
 
 
 @pytest.mark.parametrize("fehler", ["unbekannt", "beide"])
