@@ -6,7 +6,7 @@
       {
         "id": "programm:Anthropic.ClaudeCode",
         "ist": "fehlt",
-        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Umstellen gehoert zu RV-6.",
+        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Die Soll-Zeile bleibt fuer fremde Rechner bei winget.",
         "quelle": "docs/belege/rechnerverbund/rv5_w1_e1/hans02_claude_code.txt",
         "bis": null
       }
@@ -39,6 +39,13 @@
         "grund": "Lösch-Konfiguration der Räum-Orte (Halt 2, regel_raeum_orte), nicht in RV-3 geändert; die feste O1-Wurzel gilt nur fuer Hans02, nicht fuer den Ablage-Ort dieses Rechners. RV-4 fuehrt sie als Abweichung und stellt sie nicht um; die Umstellung liegt bei #4611 B'8.1.",
         "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md (Zeile scripts/raeum_orte.json:7); Plan BAUPLAN_SYS-RECHNERVERBUND-01.md Karte RV-4 (d)",
         "bis": "B'8.1 (#4611)"
+      },
+      {
+        "id": "programm:Anthropic.ClaudeCode",
+        "ist": "fehlt",
+        "grund": "Claude Code laeuft aus npm; winget list findet ihn nicht. Die Soll-Zeile bleibt fuer fremde Rechner bei winget.",
+        "quelle": "docs/belege/rechnerverbund/rv6/w5_messungen/ERGEBNIS_messungen_w5.md M1",
+        "bis": null
       }
     ],
     "razer": [
@@ -104,7 +111,7 @@
     {
       "fundstelle": "tools/monitoring/prometheus/ks_gruppen.rules.yml:237",
       "art": "außerhalb Umfang",
-      "grund": "Prometheus-YAML kann kein Python/JSON lesen: zweite Schreibung der Runner-Namen. Gleichlauf sichert `tests/test_runner_namen.py::test_regel_regex_gleichlauf_mit_quelle` gegen `runner_namen.erfassung_regex()`.",
+      "grund": "Prometheus-YAML kann kein Python/JSON lesen: zweite Schreibung der Runner-Namen. Gleichlauf sichert `tests/test_rechner_daten.py::test_prometheus_regex_gleich_quelle` gegen `runner_namen.erfassung_regex()`.",
       "quelle": "docs/belege/4645_rechnerverbund/ABWEICHUNGEN_RV-3.md Zeile 15",
       "stand": "stimmt (ks-mini-test… in der Regex)"
     },
