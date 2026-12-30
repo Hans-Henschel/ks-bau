@@ -954,6 +954,52 @@ def test_w16_einzelaufruf_behaelt_stufe(welt, name, cli):
     assert len(nachfragen(welt)) == (1 if name == 'cli_adapter.verbrauch' else 0)
 
 
+def test_w16_nachfrage_voller_schluessel(welt):
+    # Nachbar: cache_aus_metadaten prueft Seiten/IDs ohne Kontextstufe;
+    # hier muss der echte Filter trotz leerer Antwort bei kurzem Key wirken.
+    stufenpreis(welt)
+    tag = JETZT.date() - TAG
+    alt = JETZT.date() - 3 * TAG
+    welt.setze(alt, [zeile()])
+    welt.lauf()
+
+    def marke_zwei(z):
+        z['tage'][alt.isoformat()]['rechnung'] = 2
+        return z
+
+    az.aendere(ABLAGE, marke_zwei)
+    assert az.lies(ABLAGE)['tage'][alt.isoformat()]['modelle'][MODELL]['usd'] == 4
+    for datum in (tag, alt):
+        welt.setze(datum, [adapter('summe-mit-cache', input=MIO,
+            details="{'cache_read': 600000, 'cache_creation': 100000}")])
+    welt.aufrufe.clear()
+    # Die welt-Attrappe liefert fuer jeden anderen Metadaten-Key leere Daten.
+    aus = welt.lauf()
+    assert aus['lesbar'] and aus['hinweis'] == ''
+    for datum in (tag, alt):
+        w = aus['tage'][datum][MODELL]
+        assert w['usd'] == pytest.approx(.91)  # .6 + .06 + .25, Grundtarif
+        assert w['aufschlag_offen_usd'] == pytest.approx(.91)
+        assert w['cache_fehlt'] == 0
+        assert w['tokens'] == MIO and w['beobachtungen'] == 1
+        fragen = [p for p in nachfragen(welt)
+                  if p['fromStartTime'].startswith(datum.isoformat())]
+        assert len(fragen) == 1
+        assert fragen[0]['fields'] == 'core,metadata' and fragen[0]['limit'] == 250
+        assert json.loads(fragen[0]['filter']) == [
+            {'type': 'string', 'column': 'name', 'operator': '=',
+             'value': 'cli_adapter.verbrauch'},
+            {'type': 'stringObject', 'column': 'metadata',
+             'key': 'attributes.langsmith.metadata.ks_verbrauch_cli',
+             'operator': '=', 'value': 'pi'}]
+    gespeichert = az.lies(ABLAGE)['tage'][alt.isoformat()]
+    assert gespeichert['rechnung'] == 3
+    assert gespeichert['modelle'][MODELL] == aus['tage'][alt][MODELL]
+    welt.aufrufe.clear()
+    assert welt.lauf()['tage'][alt][MODELL] == gespeichert['modelle'][MODELL]
+    assert not any(p['fromStartTime'].startswith(alt.isoformat()) for p in welt.aufrufe)
+
+
 def test_w16_cache_aus_metadaten(welt):
     # Nachbar: e4c_token_alias; hier Nachlese, IDs und mehrere Metadaten-Seiten.
     tag = JETZT.date() - TAG
