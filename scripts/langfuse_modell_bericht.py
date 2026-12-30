@@ -11,8 +11,9 @@ Nur --hinweise-schreiben schreibt eine Datei: W3-E2-Vorschlaege in die Ablage;
 Langfuse bleibt ausschliesslich lesend.
 
 Bewusste Abweichung zu Plan B3: statt fester Tagesbloecke wird das Fenster als Ganzes abgefragt und
-erst bei 1000 Zeilen halbiert, bis zum Tagesblock; ein Tagesblock am Limit bricht laut ab (gleiche
-Sicherheit, weniger Abfragen). Hochrechnung „Wochen bis 30“ nennt alle Zellen.
+erst bei 1000 Zeilen halbiert: ueber einem Tag an Tagesgrenzen, darunter in der Zeit bis zum Block
+von 1 Minute; ein kleinster Block am Limit bricht laut ab (gleiche Sicherheit, weniger Abfragen).
+Hochrechnung „Wochen bis 30“ nennt alle Zellen.
 
 Messbefund 2026-11-11 (Grundlage der Form): die Metrics-API gruppiert Scores nur nach
 `observationId`, nicht nach Huellen-Merkmalen; Modell/Rolle/Art kommen darum aus den
@@ -51,7 +52,11 @@ Tage gelandet ist, zaehlen nicht in den Nenner der Quote uebersehen."""
 
 ZEILEN_LIMIT = sb.METRICS_ROW_LIMIT
 """Wert 1000 · Quelle: Plan B3 / spuren_backend (HTTP 400 darueber) · Konsequenz: erreicht ein
-Block das Limit, wird er halbiert bis zum Tagesblock; ein Tagesblock am Limit bricht laut ab."""
+Block das Limit, wird er halbiert bis `KLEINSTER_BLOCK`; ein kleinster Block am Limit bricht laut ab."""
+
+KLEINSTER_BLOCK = timedelta(minutes=1)
+"""Wert 1 Minute · Quelle: Entscheid dieses Baus ⚠ BAUCH (Messung: ein Tag mit 1234 Zeilen geht in
+Stundenbloecke) · Konsequenz: `ZEILEN_LIMIT` Zeilen in einer Minute = lauter Abbruch."""
 
 HUELLEN_MAX_SEITEN = 50
 """Wert 50 Seiten x `sb.SEITE_LIMIT` (50 000 Huellen) · Quelle: Entscheid dieses Baus ⚠ BAUCH
@@ -121,15 +126,22 @@ def _metrics(abfrage: dict) -> list:
 
 
 def _block_zeilen(bauer, von: datetime, bis: datetime) -> list:
-    """Zeilen fuer [von, bis); erreicht der Block das Limit, wird halbiert (Tagesblock = Minimum)."""
+    """Zeilen fuer [von, bis); erreicht der Block das Limit, wird halbiert.
+
+    Ueber einem Tag an Tagesgrenzen, darunter auf ganze Minuten (Minimum `KLEINSTER_BLOCK`);
+    die Haelften sind halboffen und schliessen lueckenlos aneinander an.
+    """
     zeilen = _metrics(bauer(von, bis))
     if len(zeilen) < ZEILEN_LIMIT:
         return zeilen
-    tage = (bis - von).days
-    if tage <= 1:
-        raise BerichtFehler("Metrics-Tagesblock %s erreicht das Zeilen-Limit %d — Zeilen koennten "
-                            "fehlen, Abbruch statt stillem Abschneiden" % (von.date(), ZEILEN_LIMIT))
-    mitte = von + timedelta(days=(tage + 1) // 2)
+    dauer = bis - von
+    if dauer <= KLEINSTER_BLOCK:
+        raise BerichtFehler("Metrics-Block ab %s UTC erreicht das Zeilen-Limit %d — Zeilen koennten "
+                            "fehlen, Abbruch statt stillem Abschneiden"
+                            % (von.strftime("%Y-%m-%d %H:%M:%S"), ZEILEN_LIMIT))
+    einheit = timedelta(days=1) if dauer > timedelta(days=1) else KLEINSTER_BLOCK
+    anzahl = -(-dauer // einheit)                      # aufgerundet, hier mindestens 2
+    mitte = von + einheit * ((anzahl + 1) // 2)
     return _block_zeilen(bauer, von, mitte) + _block_zeilen(bauer, mitte, bis)
 
 

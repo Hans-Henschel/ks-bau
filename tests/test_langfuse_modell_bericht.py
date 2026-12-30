@@ -379,6 +379,11 @@ def huelle(i, modell="m1", art="audit", anlass="pruefung", welle="ticket-1", sta
             "latency": latency, "metadata": meta, "output": json.dumps({"run_status": "ok"})}
 
 
+def _zeitpunkt(tag):
+    """Score-Zeit: `tag` darf eine Uhrzeit tragen (...THH:MM:SS), ohne gilt 12:00 UTC."""
+    return datetime.fromisoformat((tag if "T" in tag else tag + "T12:00:00") + "+00:00")
+
+
 class Fake:
     """Gefaelschte Langfuse-Antworten (observations + metrics)."""
 
@@ -398,12 +403,12 @@ class Fake:
         if pfad.endswith("/v3/scores"):
             # Bestehende Positivfaelle bilden neu zugeordnete Scores ab.
             return {"data": [dict(name=name, value=wert, subject=dict(kind="observation", id=obs),
-                                  timestamp=tag + "T12:00:00Z", comment=self.audit_kommentar)
+                                  timestamp=_zeitpunkt(tag).isoformat(), comment=self.audit_kommentar)
                              for name, wert, obs, tag in self.scores
                              if name == params["name"]], "meta": {}}
         assert pfad.endswith("/metrics")
         q = json.loads(params["query"])
-        von, bis = q["fromTimestamp"][:10], q["toTimestamp"][:10]
+        von, bis = (datetime.fromisoformat(q[k]) for k in ("fromTimestamp", "toTimestamp"))
         if q["view"] == "observations":
             ids = q["filters"][0]["value"]
             return {"data": [{"traceId": t, "sum_totalCost": self.kosten[t]} for t in ids if t in self.kosten]}
@@ -412,8 +417,8 @@ class Fake:
         zeilen = []
         for (name, wert, obs, tag) in self.scores:
             kat = isinstance(wert, str)
-            if name in namen and kat == (feld == "stringValue") and von <= tag < bis:
-                zeilen.append({"name": name, feld: wert, "observationId": obs, "timestampDay": tag,
+            if name in namen and kat == (feld == "stringValue") and von <= _zeitpunkt(tag) < bis:
+                zeilen.append({"name": name, feld: wert, "observationId": obs, "timestampDay": tag[:10],
                                "count_count": 1})
         return {"data": zeilen}
 
@@ -851,12 +856,45 @@ def test_pruef_urteil_gesamt_und_scores_ohne_huelle(fake):
     assert b["pruef_urteil_gesamt"] == 2 and b["warnungen"]["ohne_huelle"] == {"pruef_urteil": 1}
 
 
-def test_zeilen_limit_tagesblock_bricht_laut_ab(fake, monkeypatch):
+def test_zeilen_limit_kleinster_block_bricht_laut_ab(fake, monkeypatch):
     monkeypatch.setattr(mb, "ZEILEN_LIMIT", 2)
-    scores = [("pruef_urteil", "GO", "o%d" % i, "2026-11-02") for i in range(1, 4)]   # 3 Zeilen an einem Tag
+    scores = [("pruef_urteil", "GO", "o%d" % i, "2026-11-02") for i in range(1, 4)]   # 3 Zeilen zur selben Uhrzeit
     fake(Fake([huelle(1)], scores))
-    with pytest.raises(mb.BerichtFehler, match="Zeilen-Limit"):
+    with pytest.raises(mb.BerichtFehler, match="Zeilen-Limit") as fehler:
         mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
+    assert "2026-11-02 12:00:00" in str(fehler.value)                     # Beginn mit Uhrzeit
+
+
+def _tag_holen():
+    von, bis = (datetime.fromisoformat("2026-11-0%dT00:00:00+00:00" % t) for t in (2, 3))
+    return mb.scores_holen((mb.N_URTEIL,), (), von, bis)
+
+
+def test_tag_ueber_limit_wird_unter_den_tag_geteilt(fake, monkeypatch):
+    monkeypatch.setattr(mb, "ZEILEN_LIMIT", 3)
+    uhr = ("00:00:00", "03:10:00", "09:45:30", "13:00:00", "18:20:00", "23:59:59")
+    scores = [("pruef_urteil", "GO", "o%d" % i, "2026-11-02T" + u) for i, u in enumerate(uhr, 1)]
+    fake(Fake([huelle(1)], scores))
+    b = mb.bericht(date(2026, 11, 1), date(2026, 11, 4), HEUTE, kosten_lesen=False)
+    assert b["pruef_urteil_gesamt"] == 6
+
+
+def test_zeile_auf_teilungsgrenze_zaehlt_einmal(fake, monkeypatch):
+    monkeypatch.setattr(mb, "ZEILEN_LIMIT", 3)
+    scores = [("pruef_urteil", "GO", "o%d" % i, "2026-11-02T" + u)
+              for i, u in enumerate(("06:00:00", "12:00:00", "18:00:00"), 1)]
+    f = fake(Fake([], scores))
+    assert sorted(z["obs"] for z in _tag_holen()) == ["o1", "o2", "o3"]
+    abfragen = [json.loads(p["query"]) for _, p in f.aufrufe]
+    assert [(q["fromTimestamp"], q["toTimestamp"]) for q in abfragen[1:]] == [   # halboffen, lueckenlos
+        ("2026-11-02T00:00:00+00:00", "2026-11-02T12:00:00+00:00"),
+        ("2026-11-02T12:00:00+00:00", "2026-11-03T00:00:00+00:00")]
+
+
+def test_tag_unter_limit_eine_einzige_abfrage(fake, monkeypatch):
+    monkeypatch.setattr(mb, "ZEILEN_LIMIT", 3)
+    f = fake(Fake([], [("pruef_urteil", "GO", "o%d" % i, "2026-11-02") for i in (1, 2)]))
+    assert len(_tag_holen()) == 2 and len(f.aufrufe) == 1
 
 
 def test_tagesblock_teilung_sammelt_alle_zeilen(fake, monkeypatch):
