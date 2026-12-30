@@ -5952,7 +5952,7 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
         if marke is None or marke.get("art") != "papier":
             teile.hinweis(f"Praxis-Lauf: keine Marke art=papier fuer die Papier-Seite; {handgriff}", ersetzt_halt=True)
         teile.hinweis(papier_grund, ersetzt_halt=True)
-    if code_prs == [] and papier_prs == [] and projekt_gemergt is False:
+    if landung is not fehlt and code_prs == [] and papier_prs == [] and projekt_gemergt is False:
         repo = teile.lesen("Import TICKET_REPO", lambda: _praxis_import("welle_merge").TICKET_REPO)
         if repo is not fehlt:
             teile.fund(f"Praxis-Lauf: kein gemergter Papier-/Projekt-Antrag (Papier: {repo}); {handgriff}")
@@ -6436,7 +6436,11 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
 
     if abnahme:
         teile.fund(teile.lesen("Abnahme", abnahme_fund))
-    landung = _letzte_landung(kommentare, nr) if roh is not fehlt else fehlt
+    landung = _letzte_landung(kommentare, nr)
+    if landung is None and not vollstaendig:
+        # Eine gelesene Landung ist ein positiver Beleg. Ihr Fehlen ist nur
+        # bei vollstaendigen Kommentaren belegt, sonst koennte sie im Ausfall liegen.
+        landung = fehlt
     code_prs = teile.lesen("Code-Antraege", lambda: _gemergte_ticket_prs(naht, nr, code.repo if code else None))
     papier_prs = fehlt
     if code is not None:
@@ -6770,7 +6774,10 @@ def beenden(naht, b, wort, *, sammel=False, handgriffe=None, hinweise_ausgegeben
                                              hinweise_ausgegeben=hinweise_ausgegeben)
         except Abbruch as exc:
             if sammel and hinweise_ausgegeben - vorher:
-                raise type(exc)(str(exc) + "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))) from exc
+                zusatz = "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))
+                exc.args = (str(exc) + zusatz, *exc.args[1:])
+                if isinstance(exc, KindArbeitet):
+                    exc.kern += zusatz
             raise
     if sammel and hinweise_ausgegeben - vorher:
         ergebnis += "\n" + "\n".join(sorted(hinweise_ausgegeben - vorher))

@@ -396,6 +396,76 @@ def test_ausfall_schliesst_auch_ohne_orca_eintrag(welt, monkeypatch, capsys):
     assert not any(c[:3] == ("orca", "worktree", "rm") for c in welt.effects)
 
 
+# R5: notwendigkeit muss. Dateien: orca_ticket.py, diese Tests, vergleich288.py,
+# 11c_8/11c_ticket_sitzung und Audit-Regel; neue Abhaengigkeiten: leer.
+# Wurzel: unbekannte Kommentar-Lage ist kein Beleg fuer fehlende Landung/Antraege.
+# Vor Verify RED: _leer_fall erfindet bei ganz/teilweise unlesbaren Kommentaren
+# einen harten Papier-/Projekt-Fund; beenden rekonstruiert KindArbeitet und
+# verliert Identitaet, kern und sitzung. Die Tests treiben Urteil/ende bzw.
+# den echten Sammel-Wrapper; nur Quellen bzw. dessen werfender Auftrag sind ersetzt.
+@pytest.mark.parametrize("quelle", ["ganz", "einzeln"])
+def test_e1_r5_unlesbare_kommentare_schliessen_mit_vermerk(tmp_path, monkeypatch, capsys, quelle):
+    from test_wksbau6_b7_u3 import _FakeTor
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = []
+    w.praxis = [kommentar(art="papier")]
+    gh = w.gh
+
+    def ausfall(*args):
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "markiert":  # ende_kommentare ist ein Transport-Wrapper.
+            caller = caller.f_back
+        if (args[:2] == ("issue", "view") and "comments" in args
+                and caller.f_code.co_name == "kommentare_lesen"):
+            if quelle == "ganz":
+                raise ot.Abbruch("Kommentare ausgefallen")
+            # Ein unlesbarer Kommentar koennte eine Landung enthalten;
+            # die daneben lesbare Marke beweist deren Abwesenheit nicht.
+            return json.dumps({"comments": w.praxis + [{"body": None}]})
+        return gh(*args)
+
+    monkeypatch.setattr(w, "gh", ausfall)
+    lage = ot.praxis_lage(w, "2118", code=ot.code_seite(w, w.target))
+    assert not lage.frei and lage.ausfall, lage.grund
+    assert "kein gemergter Papier-/Projekt-Antrag" not in lage.grund
+    assert run(w, "--hans-wort", "ja") == 0
+    assert w.state == "CLOSED" and w.target.exists() and w.papier.exists() and w.branch and w.entry
+    assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+    assert not any(c[:3] == ("orca", "worktree", "rm") or c[:3] == ("git", "branch", "-D")
+                   or c[:2] == ("git", "restore") for c in w.effects)
+    schreiben = next(i for i, c in enumerate(w.calls) if c[:3] == ("gh", "issue", "comment"))
+    schliessen = next(i for i, c in enumerate(w.calls) if c[:3] == ("gh", "issue", "close"))
+    assert schreiben < schliessen
+    assert "Räumen ausgesetzt" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("art", [ot.Abbruch, ot.KindArbeitet])
+def test_e1_r5_sammel_ausnahme_bleibt_erhalten(welt, monkeypatch, art):
+    sitzung = {"orcaSessionId": "kind", "state": "working"}
+    kern = "Kind arbeitet wieder; Raeumen abgebrochen"
+    fehler = (art("Vorspann: " + kern, kern=kern, sitzung=sitzung)
+              if art is ot.KindArbeitet else art(kern))
+    hinweis = "Hinweis: Praxis-Marke rot"
+
+    def auftrag(*args, hinweise_ausgegeben, **kw):
+        hinweise_ausgegeben.add(hinweis)
+        raise fehler
+
+    # Geprueft wird der Wrapper, nicht ein nachgebauter Sitzungs-Schutz.
+    monkeypatch.setattr(ot, "_beenden_mit_ruecknahme", auftrag)
+    b = SimpleNamespace(ziel=SimpleNamespace(nr="2118"))
+    with pytest.raises(art) as exc:
+        ot.beenden(welt, b, "ja", sammel=True)
+    assert exc.value is fehler
+    assert str(exc.value).count(hinweis) == 1
+    if art is ot.KindArbeitet:
+        assert exc.value.sitzung is sitzung
+        assert exc.value.kern == kern + "\n" + hinweis
+        assert "Vorspann" not in exc.value.kern
+    assert welt.effects == []
+
+
 def _ausfall_vermerke(welt):
     return [k for k in welt.kommentare if isinstance(k["body"], str)
             and k["body"].startswith("<!-- ks-praxis-ausfall #2118 ")]
