@@ -2490,7 +2490,10 @@ def test_e1_nachtrag_hinweis_und_vorschau(welt, monkeypatch, capsys, fall):
         if fall == "verworfen":
             assert lage.frei and "entfaellt" in lage.grund and not lage.hinweise
         else:
-            assert lage.frei and "Restzweige verworfen" in lage.grund and lage.hinweise
+            # V7/G1 R7: Schon vor E1 galt #4324 ohne Marke auch mit Landung
+            # beim Verwerfen; weder neuer Hinweis noch neue Git-Pflicht.
+            assert lage.frei and lage.tor_entfallen and not lage.hinweise
+            assert lage.grund == "Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)"
             assert "belegt" not in lage.grund and "gruen" not in lage.grund
         return
     if fall == "grund":
@@ -3208,3 +3211,95 @@ def test_e1_r3_nie_begonnen_mit_marke_ignoriert_klonstatus(tmp_path, monkeypatch
     monkeypatch.setattr(w, "git", klon_status)
     assert run(w, "--hans-wort", "ja") == 0
     assert w.state == "CLOSED" and status_aufrufe == []
+
+
+# R7 E1k, notwendigkeit: muss. Vor Verify RED: ein fremdes Landestand-Zitat
+# macht alte Pflichtlesungen weich und erlaubt Raeumen trotz Git-Ausfall;
+# Alt-ordnerlos/Verwerfen verliert #4324 und die alte Gruen-Meldung;
+# ein weich zwischengespeicherter Ausfall zaehlt beim harten Verbraucher nicht.
+# Betroffen: scripts/orca_ticket.py, scripts/praxis_lauf.py, diese Datei und
+# _runtime/5826/vergleich288.py. Abhaengigkeiten: Landestand -> _leer_fall und
+# markenstand_pruefen -> PraxisLage -> ende; _PraxisTeile -> Seiten-Lesungen.
+# Neue Abhaengigkeiten/Grenzen: leer. Acht Vergleichsprozesse laut Auftrag,
+# keine neue gh-Lesung, kein Timeout. Wurzel: gemeinsame Belegquelle und Sammler.
+@pytest.mark.parametrize("zitat", ["LEER", "GELANDET"])
+@pytest.mark.parametrize("art", ["code", "papier"])
+def test_e1k_landestand_zitat_ist_keine_telemetrie(tmp_path, monkeypatch, capsys, zitat, art):
+    from test_wksbau6_b7_u3 import _FakeTor, _pr
+    w = _FakeTor(tmp_path, monkeypatch)
+    w.code_prs = []
+    w.papier_prs = [_pr(w.zweig)]
+    w.landung("")  # Echte Telemetrie ohne Landestand-Zeile.
+    w.praxis += [{"body": f"Fremder Kommentar zitiert:\nLandestand: code={zitat} papier=GELANDET",
+                  "createdAt": "2026-12-04T11:30:00Z"},
+                 kommentar(), kommentar(art="papier")]
+    git = w.git
+    gelesen = []
+
+    def kaputt(*args, **kw):
+        if args == ("merge-base", "--is-ancestor", COMMIT, "origin/main"):
+            # Die Marken erhalten eigene Commits, damit beide Pflichtarten
+            # einzeln erreicht werden, nicht nur der Papier-Suchort.
+            if art == "code":
+                gelesen.append(args)
+                raise ot.Abbruch("Code-Marken-Vergleich ausgefallen")
+        if args == ("merge-base", "--is-ancestor", "c" * 40, "origin/main") and art == "papier":
+            gelesen.append(args)
+            raise ot.Abbruch("Papier-Marken-Vergleich ausgefallen")
+        return git(*args, **kw)
+
+    w.praxis[-1]["body"] = w.praxis[-1]["body"].replace(COMMIT, "c" * 40)
+    monkeypatch.setattr(w, "git", kaputt)
+    assert run(w, "--hans-wort", "ja") == 0
+    assert gelesen and w.state == "CLOSED"
+    assert len(ot._praxis_ausfall_marken(w.praxis, "2118")) == 1
+    assert w.target.exists() and w.papier.exists() and w.branch and w.entry
+    assert "Räumen ausgesetzt" in capsys.readouterr().out
+    assert not any(e[:3] == ("git", "worktree", "remove")
+                   or e[:3] == ("git", "branch", "-D") for e in w.effects)
+
+
+@pytest.mark.parametrize("marke", [False, True])
+@pytest.mark.parametrize("lesend", [False, True])
+def test_e1k_alt_ordnerlos_verworfen_wie_vor_e1(welt, monkeypatch, marke, lesend):
+    welt.prs = []
+    welt.kommentare = [landung(), kommentar()] if marke else [landung()]
+    git = welt.git
+    gelesen = []
+
+    def kaputt(*args, **kw):
+        gelesen.append(args)
+        if not marke:
+            raise ot.Abbruch("alte Ausnahme braucht kein Git")
+        return git(*args, **kw)
+
+    monkeypatch.setattr(welt, "git", kaputt)
+    lage = ot.praxis_lage(welt, "2118", ohne_ordner=True, verworfen=True, lesend=lesend)
+    assert lage.frei and not lage.ausfall and not lage.hinweise, lage.grund
+    if marke:
+        assert lage.grund == f"Praxis-Lauf: gruen {COMMIT[:12]}, Landungsbeleg; Restzweig verworfen"
+    else:
+        assert lage.tor_entfallen and not gelesen
+        assert lage.grund == "Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)"
+
+
+@pytest.mark.parametrize("quelle", ["Code-fetch", "Papier-fetch", "Papier-Grundkopie"])
+def test_e1k_weicher_quellenausfall_wird_hart_ohne_neulesung(quelle):
+    teile = ot._PraxisTeile()
+    versuche = []
+
+    def ausgefallen():
+        versuche.append(quelle)
+        raise ot.Abbruch("Quelle nicht lesbar")
+
+    # Derselbe Register-Vertrag wie die Marken-Zusatzlesung; danach fordert
+    # ein Landungs-Verbraucher dieselbe Quelle hart ueber einmal() an.
+    teile.quellen[quelle] = teile.hinweis_lesen(quelle, ausgefallen, "Lauf wiederholen")
+    assert teile.urteil("Landungsbeleg").frei and not teile.fehler
+    assert teile.einmal(quelle, ausgefallen) is ot._PRAXIS_UNLESBAR
+    assert teile.einmal(quelle, ausgefallen) is ot._PRAXIS_UNLESBAR
+    lage = teile.urteil("Landungsbeleg")
+    assert versuche == [quelle]
+    assert not lage.frei and lage.ausfall and not lage.fetch_noetig
+    assert len(teile.fehler) == 1 and quelle in teile.fehler[0]
+    assert lage.hinweise

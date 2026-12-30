@@ -5792,6 +5792,8 @@ def _ohne_pr_freigabe(naht, nr, marke_commit, handgriff, *, lesend, verworfen=Fa
     fehlt = _PRAXIS_UNLESBAR
     frisch = True if lesend else teile.einmal("Code-fetch", lambda: naht.git("fetch", "origin", "main"))
     if verworfen:
+        if marke_commit is not None and not teile.hinweise and not teile.fehler:
+            return True, f"Praxis-Lauf: gruen {marke_commit[:12]}, Landungsbeleg; Restzweig verworfen"
         return True, "Praxis-Lauf: Restzweige verworfen; keine Zweig-Landung geprueft"
     if marke_commit is None or teile.ersetzt_halt:
         # Den direkten Landungsbeleg vervollstaendigt die zentrale Pflichtliste.
@@ -5882,6 +5884,13 @@ def code_seite(naht, ordner=None):
 _LANDESTAND_LEER = re.compile(r"^Landestand: code=LEER papier=GELANDET(?: \(PR #\d+\))?\s*$", re.MULTILINE)
 
 
+def _letzter_landestand(kommentare, nr):
+    """Nur Landestand im eigenen Telemetrie-Kommentar ist ein Beleg, nie ein Zitat."""
+    zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
+    stand = _letzte_landung(zeilen, nr)
+    return zeilen[stand[1]] if stand is not None else None
+
+
 def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, marke_zeit,
                *, code_prs, papier_prs, papier_grund, teile, nie_ordnerlos=False):
     """Code-Leerbeleg, wenn LEER moeglich ist; Quellen je einmal, Zweige einzeln.
@@ -5891,9 +5900,8 @@ def _leer_fall(naht, nr, code, kommentare, landung, marke, handgriff, lesend, ma
     """
     fehlt = _PRAXIS_UNLESBAR
     nie_gelandet = landung is None and papier_prs == []
-    stand_zeilen = [k for k in kommentare if re.search(r"^Landestand:", k["body"], re.MULTILINE)]
-    stand = _letzte_landung(stand_zeilen, nr)
-    if not nie_gelandet and stand is not None and not _LANDESTAND_LEER.search(stand_zeilen[stand[1]]["body"]):
+    stand = _letzter_landestand(kommentare, nr)
+    if not nie_gelandet and stand is not None and not _LANDESTAND_LEER.search(stand["body"]):
         return None
     if code_prs is not fehlt and code_prs:
         return None
@@ -6203,6 +6211,12 @@ class _PraxisTeile:
         """Auch ein ausgefallener Quellen-Versuch wird nicht wiederholt."""
         if name not in self.quellen:
             self.quellen[name] = self.lesen(name, fn)
+        if self.quellen[name] is _PRAXIS_UNLESBAR and not any(
+                fehler.startswith(name + ":") for fehler in self.fehler):
+            # Ein weicher Erstverbrauch nimmt dem spaeteren harten Verbraucher
+            # nicht den Ausfall. Den Quellenversuch trotzdem nie wiederholen.
+            self.fehler.append(f"{name}: bereits bei Hinweis-Lesung nicht lesbar")
+            self.nur_fetch_ausfaelle = self.fetch_noetig = False
         return self.quellen[name]
 
     def lesen(self, name, fn):
@@ -6338,8 +6352,8 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
         if not teile.tor_entfallen:
             git_kw = {"cwd": code.cwd} if code is not None else {}
             stand_ohne_pr = code is None and code_prs == []
-            stand_leer = (leer is not None and not (nie and teile.seiten.get("Projekt") is False) and not any(
-                re.search(r"^Landestand:", k["body"], re.MULTILINE) for k in kommentare))
+            stand_leer = (leer is not None and not (nie and teile.seiten.get("Projekt") is False)
+                          and _letzter_landestand(kommentare, nr) is None)
             pflicht = stand_ohne_pr or stand_leer
             # Ohne Landestand las LEER schon vor E1 die neueste Marke beider
             # Arten. Diese Pflichtlesung (auch Code) darf nicht weich werden.
@@ -6489,7 +6503,7 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
 
     if not marken and vollstaendig:
         teile.keine_marke = f"Praxis-Lauf: keine Marke; {handgriff}"
-        if code is None and ohne_ordner and code_prs == [] and not verworfen:
+        if code is None and ohne_ordner and code_prs == [] and not (verworfen and landung is None):
             return teile.entfaellt("Praxis-Tor entfaellt: kein Ticket-Ordner, kein gemergter Ticket-PR (#4324)")
         if (code is not None and ohne_ordner and ohne_zweig and landung is None
                 and code_prs == [] and papier_prs == []):
