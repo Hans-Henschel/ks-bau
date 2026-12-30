@@ -779,9 +779,9 @@ Text (Zweck, Aufruf, Ablauf, Risiko, Rückweg, Beispiel): [docs/tech/scripts/11z
 
 Text: [docs/tech/scripts/11zc_worker_ablage_reparatur.md](scripts/11zc_worker_ablage_reparatur.md) — Trockenlauf · `--ausfuehren` · `--zurueck` für die vom Test-Leck verfälschte `worker.sqlite`
 
-## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2, #5614)*
+## Ereignisse — `scripts/ereignis.py` *(SYS-KOMMUNIKATION-01 KO-2 / KO-4a, #5614 / #5616)*
 
-Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung.
+Text (Zweck, Aufruf, Exit-Codes, Risiko, Beispiel und Grenzen): [docs/tech/scripts/11zd_ereignis.md](scripts/11zd_ereignis.md) — `anhaengen --trocken`, `pruefen`, `lesen [--vorfahren]`, `etikett <nr> [--json]`; eigener nur lesender Orca-Journal-Adapter, getrennte Zitate und Lesarten, laute Bearbeitungsprüfung. Etiketten ohne Zitat und Fundstelle: modellfreier Hinweis beim Anhängen/Kind-Start, kein Halt; `etikett` Exit 0 auch mit Befunden, 1 bei Lesefehler, 2 bei ungültiger Nummer. Etikettenliste, Belege und Grenzen im Detailtext.
 
 ## Spielwissen-Abgleich — `scripts/worker_spielwissen.py` *(SPIELE-BASIS-01 W8-E1, #5820)*
 

@@ -1,10 +1,34 @@
-# 11zd. Ereignisse — `scripts/ereignis.py` (SYS-KOMMUNIKATION-01 KO-2, #5614)
+# 11zd. Ereignisse — `scripts/ereignis.py` (SYS-KOMMUNIKATION-01 KO-2 / KO-4a, #5614 / #5616)
 
 ## Zweck und Zusammenhang
 
 Hans' Wortlaut, seine Fundstelle und die davon getrennte Lesart einer Rolle bleiben als Ereignis am Ticket nachlesbar. Das Werkzeug prüft die Form vor jedem Versand; eine Bearbeitung wird laut ungültig, eine belegte Erstfassung bleibt maßgeblich. Es nimmt keine inhaltliche Abnahme vor und wartet nicht auf Entscheidungen; nur nach dem Schreiben liest es bei verzögerter Anzeige kurz erneut.
 
-`notwendigkeit: muss`. Betroffen: `ereignis.py`, dessen zwei Testdateien, `orca_ticket.sitzungs_prompt()` und `worker_automationen.soll_wecker()/vergleichen()/zeigen()`, diese Dokumentation und der Katalog. Bestehende Erwartungen an den neuen Prompt-Text in `test_e712l_chat_name.py` und `test_worker_automationen_werkstatt.py` sind angepasst. Abhängigkeiten: das projektimportfreie `absender_marke.py` (Marke und drei unverändert verschobene Funktionen; in `ereignis.py` weiter erreichbar, von Start/Wecker direkt importiert), `halte_tafel._gh()`, `absender_vormerkung.mit_sitzungsmarke()/marke_abtrennen()`, `secret_scan.scan_text()`, der vorhandene Orca-Prozessadapter aus `worker_automationen`. Änderungsbedarf **leer**: Regeln, Skills, Hooks, AGENTS.md, `halte_tafel.py`, `absender_vormerkung.py`, `herzschlag.py` und Plan. KO-3 bis KO-6 sind nicht Teil dieses Baus.
+`notwendigkeit: muss`. Betroffen: `ereignis.py`, dessen zwei Testdateien, `orca_ticket.sitzungs_prompt()` und `worker_automationen.soll_wecker()/vergleichen()/zeigen()`, diese Dokumentation und der Katalog. Bestehende Erwartungen an den neuen Prompt-Text in `test_e712l_chat_name.py` und `test_worker_automationen_werkstatt.py` sind angepasst. Abhängigkeiten: das projektimportfreie `absender_marke.py` (Marke und drei unverändert verschobene Funktionen; in `ereignis.py` weiter erreichbar, von Start/Wecker direkt importiert), `halte_tafel._gh()`, `absender_vormerkung.mit_sitzungsmarke()/marke_abtrennen()`, `secret_scan.scan_text()`, der vorhandene Orca-Prozessadapter aus `worker_automationen`. Änderungsbedarf **leer**: Regeln, Skills, Hooks, AGENTS.md, `halte_tafel.py`, `absender_vormerkung.py`, `herzschlag.py` und Plan. Der ursprüngliche KO-2-Bau umfasst KO-3 bis KO-6 nicht; die unten beschriebene Erweiterung KO-4a ergänzt ausschließlich die modellfreie Etikett-Prüfung.
+
+## KO-4a: Etiketten ohne Beleg — Hinweis, kein Halt
+
+`notwendigkeit: muss`. Wer Hans eine Aussage mit einem Etikett zuschreibt, soll Zitat **und** Fundstelle mitliefern. Ohne beides erscheint ein Hinweis mit Ort, Zeile und gekürztem Ausschnitt; nichts wird gesperrt. Abhängigkeiten: `etiketten_pruefen()` → reine Textmuster und optional übergebener Nachschlag; `anhaengen` → bereits gelesene Ereignisse; `etikett` und `orca_ticket.sitzung_vorbereiten()` → bei Bedarf `ereignis_nachschlag()` mit den bestehenden Ticket-/Vorfahren-Lesern. Geändert: diese Doku, Katalog, `scripts/ereignis.py`, `scripts/orca_ticket.py`, neue `tests/test_ereignis_abgleich.py`. Änderungsbedarf leer: Regeln, Skills, Hooks, AGENTS.md, `ticket_sitzung.py`, `nachzug.py` und Bestands-Tests.
+
+```text
+python scripts/ereignis.py etikett 5616
+python scripts/ereignis.py etikett 5616 --json
+```
+
+Exit **0** auch bei Beanstandungen, **1** bei nicht lesbarem Ticket/Nachschlag, **2** bei ungültiger Ticket-Nummer. Ohne Beanstandung: `keine Beanstandung`; `--json` liefert stets eine Liste der Beanstandungen (sauber: `[]`). Kein GitHub-Schreiben durch diesen Befehl. `treue-abgleich` und Modellprüfung (KO-4b) gehören nicht dazu.
+
+`etiketten_pruefen(text, *, modus='fliesstext', nachschlagen=None)` ist ohne Ausgabe und ohne `sys.exit` importierbar. Rückgabe je Beanstandung: `zeile`, `spalte` (beide 1-basiert), `etikett`, `ausschnitt`, `fehlend` (`Zitat`, `Fundstelle`, `beides`, `ungültiger Verweis`). Modus `feld`: ganzer Text, für Lesart. Modus `fliesstext`: Absatz mit Etikett plus genau der nächste Absatz; Leerzeilen trennen Absätze. Ein beliebiger Beleg weiter hinten entschuldigt kein Etikett.
+
+- Etiketten: Hans' Wunsch, Hans' ausdrücklicher Wunsch, Hans' Idee einschließlich Beugungen; gerade/typografische Apostrophe und Bindestrich-Schreibungen. Hans' Wort/Worte nur mit zuschreibendem Doppelpunkt in derselben Zeile (dazwischen nur Datum, Klammer-/Ortsangabe), in einer Markdown-Überschrift oder als Klammervermerk. Dasselbe für wörtlich, zusätzlich muss Hans im selben Satz stehen.
+- Frei bleiben bloße Erwähnungen wie nur auf Hans' Wort und wörtlich in den Brief übernehmen, Code-Zeichen, eingerückter Code und Codeblöcke (auch offene). Ein Anführungs-Paar nur um den Etikett-Begriff ist kein Zuschreiben. Enthält es auch die Aussage, wird geprüft, aber dieses Paar zählt nicht als Zitat.
+- Zitat: nichtleerer Text in „…“, “…”, "…" oder »…«, auch mehrzeilig, oder eine nichtleere `>`-Zitatzeile. Fundstelle: `issuecomment-<id>` (auch im Kommentar-Link), `orca:…#…`, `orca:…~…`, `claude:…#…`, oder Datum (JJJJ-MM-TT / TT.MM.JJJJ) zusammen mit Chat, Ticket, `#<nr>` oder Ticket-Link. Nackte Ticket-Nummer, Ticket-Link ohne Datum und nacktes Datum genügen nicht.
+- Ereignis-Verweis: im Feld `E<n>`, im Fließtext ausdrücklich `Ereignis E<n>`; Etappen wie `E7.11h` zählen nie. Der Nachschlag erhält die Nummer und liefert das bestehende Ereignis-Leser-Dict oder `None`. Nur ein gültiges Ereignis bzw. seine gültige maßgebliche Erstfassung mit Wortlaut und Fundstelle genügt. Ticket vor Vorfahren, nächste Quelle gewinnt bei gleicher Nummer.
+
+Beim Anhängen wird ausschließlich die Lesart geprüft; vorhandene Ereignisse dienen als Nachschlag. Hinweise stehen auch mit `--trocken` auf stderr; Kommentar-Text, Ereignisform und Exit-Code bleiben unverändert. Beim Kind-Start läuft die Prüfung direkt vor `marke_setzen()`, nach spätem Import: Ticket-Body und Ziel der Auftrag.md (vor Kontext). Die identische Ziel-Kopie wird nicht doppelt gemeldet. Hinweise gehen in `warnungen`, die Zahl in `stand` als `Etiketten ohne Beleg: <Anzahl>`. Ohne Fund bleiben beide unverändert. **Jeder Prüffehler** wird laut `Etikett-Prüfung nicht gelaufen: <Grund>`; Marke und Start laufen weiter.
+
+Aufwand: Textprüfung im Speicher, kein Modell und kein neuer Prozess. Nachschlag wird erst bei einem sonst unbelegten Etikett mit Ereignis-Verweis gerufen und pro Prüfung gecacht; normale Starts ohne solchen Verweis verursachen keinen zusätzlichen GitHub-Abruf. Im Bedarfsfall gelten die vollständigen Abrufe der vorhandenen Ticket-/Vorfahren-Leser, einschließlich möglicher Erstfassungen. Hinweis-Ausschnitt: **180 Zeichen einschließlich …**, lokale Setzung KO-4a (**⚠ BAUCH**); nur Darstellung gekürzt, nie Prüftext oder Belege. Keine neue Zeit-/Mengenbegrenzung.
+
+Grenzen: keine Wahrheitsprüfung eines Zitats, keine Deutungsprüfung ohne Etikett, kein vollständiger Markdown-/Sprachparser und keine Erkennung außerhalb der Etikettenliste (etwa Hans' Ja oder laut Hans). Tests fangen fehlende Belegteile, ungültige Verweise, Fehlalarme bei Erwähnung/nächster Absatz und einen blockierenden Start; sie nutzen ausschließlich erfundene Texte und Attrappen, nicht echte GitHub-Antworten. Die bestehenden Form-/Journal-Tests bleiben unverändert.
 
 ## Aufruf und Beispiel
 
