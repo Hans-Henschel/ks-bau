@@ -153,13 +153,23 @@ def _nogo_zeile(f, lauf_id, log_pfad) -> str:
         wortlaut = "ersetzt%s | %s" % (
             " (%s)" % _einzeilig(f["run_status"]) if f.get("run_status") else "", wortlaut)
     urteil = MARKE_URTEIL
+    gestrichen = [e for e in (f.get("unter_schwelle") or [])
+                  if isinstance(e, dict) and "Gegenprüfung:" in str(e.get("grund", ""))]
+    if f.get("bindend") is not False and gestrichen:
+        # W-AR-8: der Prüfer bindet weiter, die einzelne Streichung bleibt benannt.
+        wortlaut += " | Gestrichen, nicht umsetzen: " + _einzeilig("; ".join(
+            "%s (%s)" % (e.get("einwand"), e["grund"]) for e in gestrichen))
     if f.get("bindend") is False:
-        klassen = []
-        for k in f.get("einwand_klassen", []):
-            if k.get("klasse") and k["klasse"] not in klassen:
-                klassen.append(k["klasse"])
-        urteil = "beobachtung | nicht bindend (Klasse %s, Stufe %s)" % (
-            ", ".join(klassen) or "keine", f.get("pruef_stufe"))
+        if gestrichen:
+            urteil = "beobachtung | nicht bindend (%s)" % _einzeilig(
+                "; ".join(str(e["grund"]) for e in gestrichen))
+        else:
+            klassen = []
+            for k in f.get("einwand_klassen", []):
+                if k.get("klasse") and k["klasse"] not in klassen:
+                    klassen.append(k["klasse"])
+            urteil = "beobachtung | nicht bindend (Klasse %s, Stufe %s)" % (
+                ", ".join(klassen) or "keine", f.get("pruef_stufe"))
     return "%s %s %s | Lauf %s | Log %s | %s" % (
         pid, platz, urteil,
         lauf_id or "fehlt: Lauf-ID", log_pfad or "fehlt: Log-Pfad", wortlaut)

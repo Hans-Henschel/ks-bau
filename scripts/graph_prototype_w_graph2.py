@@ -1405,6 +1405,34 @@ def _require_test_welle(welle_id: str, state=None, phase=None) -> None:
 
 E2_TRENNER = "=" * 74
 
+# W-AR-8: Satz vor dem ungekuerzten Wortlaut, sobald etwas gestrichen ist.
+GC_WORTLAUT_HINWEIS = ("Von der Gegenprüfung gestrichene Einwände stehen noch im "
+                       "Wortlaut des Prüfers; sie sind darin nicht umzusetzen.")
+
+
+def _gc_gestrichen(finding) -> dict:
+    """W-AR-8: Einwand -> Grund fuer die von der Gegenpruefung gestrichenen."""
+    unter = finding.get("unter_schwelle")
+    if not isinstance(unter, list):
+        return {}
+    return {str(e.get("einwand") or "").strip(): str(e.get("grund"))
+            for e in unter
+            if isinstance(e, dict) and str(e.get("einwand") or "").strip()
+            and "Gegenprüfung:" in str(e.get("grund") or "")}
+
+
+def _gc_ohne_gestrichene(texte, gestrichen) -> list:
+    """`texte` ohne die gestrichenen Einwaende; Listenzeichen zaehlen nicht."""
+    if not gestrichen:
+        return list(texte)
+    from audit_code_review import ohne_listenzeichen
+    weg = {ohne_listenzeichen(e) for e in gestrichen}
+    return [t for t in texte if ohne_listenzeichen(t) not in weg]
+
+
+def _gc_gestrichen_zeilen(gestrichen) -> list:
+    return ["Gestrichen, nicht umsetzen: %s (%s)" % paar for paar in gestrichen.items()]
+
 # Zaehler fuer die Namen der Zwischendateien (s. `_e2_schreibe_atomar`): PID
 # allein reicht nicht, wenn derselbe Prozess zweimal schreibt.
 _E2_TMP_ZAEHLER = 0
@@ -1453,6 +1481,8 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
         if not isinstance(rohe_einwaende, (list, tuple)):
             rohe_einwaende = []
         einwaende = [str(e).strip() for e in rohe_einwaende if str(e).strip()]
+        gestrichen = _gc_gestrichen(f)
+        blocker = _gc_ohne_gestrichene(blocker, gestrichen)
         rohwert = f.get("raw_output")
         roh = rohwert.strip() if isinstance(rohwert, str) else ""
         notiz = f.get("note")
@@ -1467,13 +1497,17 @@ def e2_maengel_block(report, runde: int) -> Optional[str]:
         if blocker:
             stueck.append("Blocker:")
             stueck += ["  - %s" % b for b in blocker]
-        if einwaende:
+        offen = _gc_ohne_gestrichene(einwaende, gestrichen)
+        if offen:
             stueck.append("Einwaende:")
-            stueck += ["  - %s" % e for e in einwaende]
+            stueck += ["  - %s" % e for e in offen]
+        stueck += _gc_gestrichen_zeilen(gestrichen)
         if roh:
             # Der Rohtext ist die massgebliche Quelle (s. Modul-Kommentar oben).
             # Nur Rand-Whitespace und lokale Markdown-file:-Links werden
             # umgeformt; Pfad und Zeile bleiben lesbar, nichts wird gekuerzt.
+            if gestrichen:
+                stueck.append(GC_WORTLAUT_HINWEIS)
             stueck.append("Befund im Wortlaut:")
             stueck.append(roh)
         teile.append(ohne_file_links("\n".join(stueck)))
@@ -2384,6 +2418,9 @@ def e3_einwand_zeilen(report) -> list:
             roh = f.get(feld)
             if isinstance(roh, (list, tuple)):
                 gefunden += [str(e).strip() for e in roh if str(e).strip()]
+        gestrichen = _gc_gestrichen(f)
+        gefunden = _gc_ohne_gestrichene(gefunden, gestrichen)
+        hinweis = _gc_gestrichen_zeilen(gestrichen)
         # GO-Pruefer haben keinen Einwand: ihr Rohtext ist Zustimmung.
         # Der Rohtext zaehlt IMMER als zweite Quelle (er kann einen Einwand
         # tragen, der nicht in blockers/einwaende steht). Eintraege, die im
@@ -2393,8 +2430,11 @@ def e3_einwand_zeilen(report) -> list:
             begruendung = eskalation.nogo_begruendung_aus_rohtext(f)
             if begruendung:
                 gefunden = [g for g in gefunden if g not in begruendung]
-                gefunden.append(begruendung)
-        zeilen += gefunden
+                if gestrichen:
+                    hinweis.append(GC_WORTLAUT_HINWEIS)
+                gefunden += hinweis + [begruendung]
+                hinweis = []
+        zeilen += gefunden + hinweis
     return zeilen
 
 
@@ -7935,17 +7975,25 @@ def _audit_nogo_wortlaut(report) -> list:
             continue
         name = "%s/%s" % (finding.get("cli"), finding.get("model"))
         teile = []
+        gestrichen = _gc_gestrichen(finding)
+        if gestrichen and finding.get("bindend") is False:
+            name += " (NO-GO bindet nach der Gegenprüfung nicht mehr)"
         einwaende = finding.get("einwaende")
         if isinstance(einwaende, list):
-            teile += ["EINWAND: %s" % e for e in einwaende if e]
+            teile += ["EINWAND: %s" % e for e in _gc_ohne_gestrichene(
+                [e for e in einwaende if e], gestrichen)]
         blockers = finding.get("blockers")
         if isinstance(blockers, list):
-            teile += ["BLOCKER: %s" % b for b in blockers if b]
+            teile += ["BLOCKER: %s" % b for b in _gc_ohne_gestrichene(
+                [b for b in blockers if b], gestrichen)]
+        teile += _gc_gestrichen_zeilen(gestrichen)
         if isinstance(finding.get("note"), str) and finding["note"].strip():
             teile.append("NOTE: %s" % finding["note"])
         if not finding.get("pruefblockade"):
             roh = eskalation.nogo_begruendung_aus_rohtext(finding)
             if roh:
+                if gestrichen:
+                    teile.append(GC_WORTLAUT_HINWEIS)
                 teile.append("ROHTEXT: %s" % roh)
         if teile:
             eintraege.append("%s — %s" % (name, "\n".join(teile)))

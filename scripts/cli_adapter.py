@@ -5316,6 +5316,28 @@ def _werkzeug_satz_pruefen(args):
     return None
 
 
+_CODE_REVIEW_SLASH = (r"/code-review medium --max-findings all "
+                      r"[0-9a-f]{40,64}\.\.[0-9a-f]{40,64}")
+
+
+def _code_review_prompt_zulaessig(prompt_text):
+    """W-AR-8: genau der gemessene Slash-Aufruf oder er plus fester Zusatz.
+
+    Der Zusatz ist der eine Wortlaut aus `audit_code_review.GEGENPRUEF_ZUSATZ`;
+    beide Pfade liegen unter `_runtime/audit/<Zahl>/<Laufkennung>/` mit denselben
+    Namen `einwaende.md` und `auftrag.md`. Kein freier Text, keine anderen Pfade.
+    """
+    if re.fullmatch(_CODE_REVIEW_SLASH + r"\s*", prompt_text) is not None:
+        return True
+    import audit_code_review
+    vor, rest = audit_code_review.GEGENPRUEF_ZUSATZ.split("{einwaende}")
+    mitte, nach = rest.split("{auftrag}")
+    ordner = r"(?P<gw_ordner>_runtime/audit/\d+/[A-Za-z0-9_-]+/)"
+    muster = (re.escape(vor) + ordner + r"einwaende\.md" + re.escape(mitte)
+              + r"(?P=gw_ordner)" + r"auftrag\.md" + re.escape(nach))
+    return re.fullmatch(_CODE_REVIEW_SLASH + muster + r"\s*", prompt_text) is not None
+
+
 # --------------------------------------------------------------------------- #
 # Dienst-Sperre fuer opencode-Laeufe (W-LADELAST-1, BAUPLAN_SYS-LADELAST-01)
 # --------------------------------------------------------------------------- #
@@ -5801,13 +5823,13 @@ def cmd_run(args):
     lese_grenze_warnung = None
     if getattr(args, "claude_code_review", False):
         # #3236: der gemessene Slash-Aufruf muss am Anfang von stdin stehen.
+        # W-AR-8: zusaetzlich genau die eine feste Vorlage mit den zwei Pfaden
+        # (`einwaende.md`, `auftrag.md`) unter `_runtime/audit/<Zahl>/<Lauf>/`.
         # Nur die belegte lokale Syntax, keine allgemeinen Prompt-Ausnahmen.
         if (args.cli != "claude"
                 or getattr(args, "lauf_rolle", None) != "pruefer-audit"
                 or getattr(args, "claude_setting_sources", None) != "user"
-                or re.fullmatch(r"/code-review medium --max-findings all "
-                                r"[0-9a-f]{40,64}\.\.[0-9a-f]{40,64}\s*",
-                                prompt_text) is None):
+                or not _code_review_prompt_zulaessig(prompt_text)):
             sys.stderr.write("FEHLER: code-review erwartet lokalen Slash-Aufruf, "
                              "pruefer-audit und Quellenwahl user.\n")
             return EX_USAGE
