@@ -273,6 +273,35 @@ def test_neon_stufe_folgt_dem_startnamen(monkeypatch):
     assert es.regel_denkstufe("pi", "opencode-go/tarnname") == "high"
 
 
+def test_fehlende_deepseek_stufe_bricht_ohne_policy_ab(monkeypatch, capsys):
+    # Fehler vorab: fehlendes high/low wird ohne Policy ersetzt statt abgebrochen,
+    # auch im Slot-Weg, der die Standard-Leiter als explizite Policy weitergibt.
+    es, _, mr = _module(monkeypatch)
+    monkeypatch.setattr(mr, "katalog", lambda *a, **k: {})
+    original = es.EFFORT_LEITER["pi"]
+    for model, fehlt, ersatz in [
+        ("deepseek/deepseek-v4-pro", "high", "xhigh"),
+        ("openai/gpt-6.1-sol", "low", "medium"),
+    ]:
+        leiter = tuple(s for s in original if s != fehlt)
+        monkeypatch.setitem(es.EFFORT_LEITER, "pi", leiter)
+        with pytest.raises(ValueError, match="Leiter"):
+            es.regel_denkstufe("pi", model)
+        state = {"pruefen_report": {"pruef_art": "audit", "findings": [
+            {"cli": "pi", "model": model},
+            {"cli": "opencode", "model": "zai-coding-plan/glm-5.3"}]}}
+        # Auch eine wertgleiche Kopie ist keine abweichende Policy-Leiter.
+        policy = dict(es.DEFAULT_POLICY, effort_leiter=dict(es.EFFORT_LEITER))
+        with pytest.raises(ValueError, match="Leiter"):
+            es._effort_fuer_alle_slots(state, 1, "hoch", policy)
+        assert capsys.readouterr().err == ""
+        assert es.regel_denkstufe("pi", model, leiter=leiter) == ersatz
+        assert "verwende " + ersatz in capsys.readouterr().err
+    monkeypatch.setitem(es.EFFORT_LEITER, "pi", tuple(s for s in original if s != "medium"))
+    assert es.regel_denkstufe("pi", "openai/gpt-6-luna") == "high"
+    assert capsys.readouterr().err == ""
+
+
 def test_policy_leiter_ohne_regel_stufe_bricht_nicht(monkeypatch, capsys):
     # Fehler vorab: Regel-Start high liegt nicht in Policy minimal/low.
     es, _, _ = _module(monkeypatch)

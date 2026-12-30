@@ -478,9 +478,9 @@ EFFORT_LEITER = {
 def regel_denkstufe(cli, model, *, leiter=None):
     """Regel feedback_denkstufen_pruefer: medium, DeepSeek high, Sol low.
 
-    Der Startname bestimmt bei agy die Stufe. Fehlt die Regel-Stufe in
-    der optionalen Policy-Leiter, gilt laut die naechsthoehere vorhandene
-    Sprosse, sonst die hoechste. Keine Prozesse; Hersteller-Auskunft normal.
+    Der Startname bestimmt bei agy die Stufe. Ohne Policy darf nur fehlendes
+    medium still ausweichen. Mit expliziter Policy-Leiter gilt laut die
+    naechsthoehere vorhandene Sprosse, sonst die hoechste. Keine Prozesse.
     """
     if cli not in EFFORT_LEITER:
         pruefe_effort(cli, None)
@@ -496,17 +496,19 @@ def regel_denkstufe(cli, model, *, leiter=None):
         wert = "low"
     else:
         wert = "medium"
+    policy_leiter = leiter is not None
     leiter = tuple(EFFORT_LEITER[cli] if leiter is None else leiter)
     if not leiter:
         raise ValueError("Effort: leere Leiter fuer %s" % cli)
     for sprosse in leiter:
         pruefe_effort(cli, sprosse)
-    if wert not in leiter:
+    if wert not in leiter and (wert == "medium" or policy_leiter):
         rang = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
         hoeher = [s for s in leiter if rang.index(s) > rang.index(wert)]
         ersatz = min(hoeher, key=rang.index) if hoeher else max(leiter, key=rang.index)
-        sys.stderr.write("[eskalation] Regel-Denkstufe %s fehlt in Leiter %s fuer %s/%s; verwende %s.\n"
-                         % (wert, "|".join(leiter), cli, model, ersatz))
+        if policy_leiter:
+            sys.stderr.write("[eskalation] Regel-Denkstufe %s fehlt in Leiter %s fuer %s/%s; verwende %s.\n"
+                             % (wert, "|".join(leiter), cli, model, ersatz))
         wert = ersatz
     return pruefe_effort(cli, wert)
 
@@ -2030,7 +2032,9 @@ def _effort_fuer_alle_slots(state, stufe, richtung, policy, pruef_report=None):
             )
         start = starts.get(cli)
         if start is None:
-            start = regel_denkstufe(cli, _model, leiter=leitern[cli])
+            policy_leiter = tuple(leitern[cli]) != tuple(EFFORT_LEITER[cli])
+            start = regel_denkstufe(cli, _model,
+                                   leiter=leitern[cli] if policy_leiter else None)
         wert = effort_wert(cli, stufe, richtung, model=_model,
                            leiter=leitern[cli], start=start)
         out.append((i, wert))
