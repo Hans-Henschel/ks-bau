@@ -1762,3 +1762,1174 @@ def test_5261_regel_papier_nur_im_index_geaendert_gesperrt(werk):
     maengel = ts._audit_funde_maengel(repo, "3392", uebergabe, [kommentar])
     assert any("Regel-Papier" in m and "regeln/x.md" in m
                and "erst committen, dann neues Audit" in m for m in maengel), maengel
+
+# ==============================================================================================
+# W-AR-8: Gegenpruefung jedes fremden Einwands vor dem Exit-Code
+# ==============================================================================================
+
+_WAR8_ECHT_PRUEFEN = cr.pruefen
+
+
+def _war8_kennung(lauf="war8", nummer="r0-s0-v0", i=1):
+    return "gc-%s-%s-%s" % (lauf, nummer, i)
+
+
+def _war8_rest(lauf="war8", nummer="r0-s0-v0", wert="keine_weiteren",
+               grund="kein weiterer Grund im Wortlaut"):
+    """Antwortzeile auf die Restlos-Frage."""
+    return "gc-%s-%s-rest | %s | einwaende.md:2 | %s" % (lauf, nummer, wert, grund)
+
+
+def _war8_runner(antwort, gesehen=None):
+    """Adapter-Grenze: Antwort der letzten Fork-Antwort; add-ausfall ist Erfolg."""
+    def runner(root, argv):
+        if "add-ausfall" in argv:
+            return SimpleNamespace(returncode=0, stdout="Akte: probe.md",
+                                   stderr="")
+        if gesehen is not None:
+            pfad = Path(argv[argv.index("--prompt-file") + 1])
+            gesehen.append(pfad.read_text(encoding="utf-8"))
+        if antwort is None:
+            envelope = json.loads(_antwort("[]").stdout)
+            envelope["meta"]["returncode"] = 1
+            envelope["meta"]["run_status"] = "run_error"
+            return SimpleNamespace(returncode=1, stderr="", stdout=json.dumps(envelope))
+        return _antwort(antwort)
+    return runner
+
+
+def _war8_review(monkeypatch, antwort, gesehen=None):
+    """Echter pruefen()-Weg, nur der Adapter-Aufruf ist ersetzt."""
+    monkeypatch.setattr(cr, "pruefen", lambda repo_, daten_, **kw: _WAR8_ECHT_PRUEFEN(
+        repo_, daten_, runner=_war8_runner(antwort, gesehen), **kw))
+
+
+def _war8_finding(lauf, roh):
+    """Aktiver Befund mit sauberem Lauf aus der Rohantwort geformt (echte Parser)."""
+    finding = {"cli": "opencode", "model": "openai/gpt-6.1-sol", "adapter_exit": 0,
+               "returncode": 0, "verdict": "NO-GO", "raw_output": roh,
+               "einwaende": gc.extract_einwaende(roh),
+               "hinweise": gc.extract_hinweise(roh)}
+    lauf.sichern(finding, nummer="r0-s0-v0")
+    return finding
+
+
+def _war8_ignoriere_runtime(repo):
+    """Testwelt: `_runtime/` ist wie im echten ks-bau gitignoriert (kontext prueft
+    uncommittierten Code ausserhalb von .md)."""
+    gi = repo / ".gitignore"
+    if gi.exists():
+        return
+    gi.write_text("_runtime/\n", encoding="utf-8")
+    ziel = repo / "scripts" / "x.py"
+    ziel.parent.mkdir(exist_ok=True)
+    ziel.write_text("".join("z%d = %d\n" % (i, i) for i in range(1, 21)), encoding="utf-8")
+    _git(repo, "add", ".gitignore", "scripts/x.py")
+    _git(repo, "commit", "-m", "testwelt: _runtime ignorieren")
+
+
+_WAR8_KARTE = {
+    ("claude", cr.REVIEW_MODELL): {"basismodell": "claude-opus-5"},
+    ("claude", "claude-opus-5-5"): {"basismodell": "claude-opus-4"},
+    ("opencode", "openai/gpt-6.1-sol"): {"basismodell": "gpt-6.1"},
+}
+
+
+def _war8_lauf(repo, lauf_id, roh, *, monkeypatch, antwort, stufe="leicht",
+               bau_modell="claude-opus-5-5", karte=None, gesehen=None,
+               review_fehler=False):
+    """Ein echter AuditLauf bis gegenpruefen(); Modell-Aufruf ist die Adapter-Grenze."""
+    lauf = cr.AuditLauf(repo, "3392", lauf_id, ["plan.md"])
+    finding = _war8_finding(lauf, roh)
+    gc.schwelle_anwenden(finding, stufe)
+    monkeypatch.setattr(gc, "_pruefkarte",
+                        lambda *a: _WAR8_KARTE if karte is None else karte)
+    _war8_review(monkeypatch, None if review_fehler else antwort, gesehen)
+    lauf.gegenpruefen([finding], (repo / "plan.md").read_text(encoding="utf-8"),
+                      stufe=stufe, bau_modell=bau_modell)
+    return lauf, finding
+
+
+def _war8_args(repo):
+    return SimpleNamespace(
+        native="claude", prompt_file=str(repo / "plan.md"), effort=None, timeout=0,
+        pruef_art="audit", pruef_stufe="leicht", bau_modell="claude-opus-5-5",
+        audit_workspace_root=str(repo), audit_ticket="3392", audit_plan_doc=["plan.md"])
+
+
+def _war8_buch(beendet):
+    """Runden-Buch-Attrappe (Papier-Ordner ist Systemgrenze)."""
+    class Buch:
+        runde, eintrag = 1, {"hans_go": ""}
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def schreibbarkeit_pruefen(self):
+            pass
+
+        def erlaubt(self):
+            return True
+
+        def schreiben(self):
+            pass
+
+        def beenden(self, code, findings):
+            beendet.append(code)
+
+    return Buch
+
+
+def test_war8_zusatzforderung_faellt_weg(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 1: Zusatzforderung ohne Auftrag/Schaden/Vorschrift faellt weg
+    und steht mit Grund in der Bilanz; das Verdikt bleibt woertlich NO-GO."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = ("EINWAND: scripts/x.py:1 \u2014 zusaetzlich eine Hilfe-Seite fehlt; kein "
+               "Schaden, keine verletzte Vorschrift | KLASSE: Pflichtfrage")
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | zusatzforderung | scripts/x.py:1 | "
+               "Der Auftrag verlangt nur Exit 2 bei falschem Argument\n"
+               + _war8_rest() + "\n\n(none)")
+    gesehen = []
+    lauf, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch,
+                               antwort=antwort, gesehen=gesehen)
+    assert finding["verdict"] == "NO-GO"
+    assert finding["bindend"] is False
+    assert gc.exit_verdict([finding]) == gc.EX_GO == 0
+    (eintrag,) = finding["unter_schwelle"]
+    assert eintrag["einwand"] == einwand
+    assert eintrag["klasse"] == "Pflichtfrage" and eintrag["stufe"] == "leicht"
+    assert eintrag["grund"].startswith(
+        "Gegenprüfung: Zusatzforderung ohne Auftrag, ohne Schaden und ohne Vorschrift")
+    assert "scripts/x.py:1" in eintrag["grund"]
+    assert "Der Auftrag verlangt nur Exit 2 bei falschem Argument" in eintrag["grund"]
+    assert bool(gc.EX_GO == 0 and any(f.get("hinweise") or f.get("unter_schwelle")
+                                      for f in [finding])) is True
+    # Pruefstoff steht nur in den zwei Dateien; die Aufruf-Vorlage traegt den
+    # festen Zusatz mit genau diesen zwei Pfaden.
+    assert len(gesehen) == 1
+    assert gesehen[0].startswith("/code-review medium --max-findings all ")
+    assert "_runtime/audit/3392/war8/einwaende.md" in gesehen[0]
+    assert "_runtime/audit/3392/war8/auftrag.md" in gesehen[0]
+    ordner = repo / "_runtime" / "audit" / "3392" / "war8"
+    einwaende_text = (ordner / "einwaende.md").read_text(encoding="utf-8")
+    assert _war8_kennung() in einwaende_text and einwand in einwaende_text
+    assert "Testplan" in (ordner / "auftrag.md").read_text(encoding="utf-8")
+
+
+def test_war8_am_code_widerlegt_faellt_weg(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 2: am Code widerlegt faellt weg mit Fundstelle."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 behauptet Fehler an Zeile 1 | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | widerlegt_am_code | scripts/x.py:12 | "
+               "dort steht kein Fehler, die Zeile ist ein Kommentar\n"
+               + _war8_rest() + "\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["verdict"] == "NO-GO"
+    assert finding["bindend"] is False
+    assert gc.exit_verdict([finding]) == gc.EX_GO == 0
+    (eintrag,) = finding["unter_schwelle"]
+    assert eintrag["grund"].startswith("Gegenprüfung: am Code widerlegt")
+    assert "scripts/x.py:12" in eintrag["grund"]
+    assert "dort steht kein Fehler" in eintrag["grund"]
+
+
+def test_war8_bestaetigt_bindet(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 3: bestaetigter Einwand bindet; unter der Schwelle sperrt
+    er auch bestaetigt nicht."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | bestaetigt | scripts/x.py:1 | "
+               "Der Fehler besteht\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["verdict"] == "NO-GO"
+    assert finding["bindend"] is True
+    assert finding["unter_schwelle"] == []
+    assert gc.exit_verdict([finding]) == gc.EX_NO_GO == 2
+
+    # Gleiche Aussage, Einwand schon unter der Schwelle (Rand bei leicht):
+    # bestaetigt aendert nichts, er sperrt nicht und bekommt keinen Gegenpruef-Grund.
+    roh2 = ("VERDIKT: NO-GO\n"
+            "EINWAND: scripts/x.py:2 \u2014 Stilfrage | KLASSE: Rand\n")
+    antwort2 = (_war8_kennung(lauf="war8b") + " | bestaetigt | "
+                "scripts/x.py:2 | Die Stilfrage besteht\n\n(none)")
+    _, finding2 = _war8_lauf(repo, "war8b", roh2, monkeypatch=monkeypatch,
+                             antwort=antwort2)
+    assert finding2["bindend"] is False
+    assert gc.exit_verdict([finding2]) == gc.EX_GO == 0
+    (eintrag2,) = finding2["unter_schwelle"]
+    assert eintrag2["klasse"] == "Rand"
+    assert eintrag2["grund"].startswith(
+        "Klasse Rand ist bei Prüf-Stufe leicht nur Bilanz, nicht bindend.")
+    assert "Gegenprüfung" not in eintrag2["grund"]
+
+
+def test_war8_ausfall_und_unlesbar_binden(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 4: fehlende, doppelte, unlesbare Zeile, Fundstelle ohne
+    datei:zeile, Review-Ausfall, 'nicht anwendbar' und gesperrter Pruefstoff
+    lassen den Einwand binden (fail-closed)."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+
+    def fall(lauf_id, antwort, *, repo_=repo, review_fehler=False, karte=None):
+        lauf_, finding = _war8_lauf(repo_, lauf_id, roh, monkeypatch=monkeypatch,
+                                    antwort=antwort, review_fehler=review_fehler,
+                                    karte=karte)
+        assert gc.exit_verdict([finding]) == gc.EX_NO_GO, lauf_id
+        assert finding["verdict"] == "NO-GO" and finding["bindend"] is True, lauf_id
+        assert finding["unter_schwelle"] == [], lauf_id
+        return lauf_, finding
+
+    # fehlende Zeile
+    fall("w8fehlt", _war8_rest("w8fehlt") + "\n\n(none)")
+    # doppelte Zeile (zwei Urteile zur selben Kennung)
+    fall("w8dopp",
+         _war8_kennung("w8dopp") + " | widerlegt_am_code | scripts/x.py:1 | erster\n"
+         + _war8_rest("w8dopp") + "\n\n"
+         + _war8_kennung("w8dopp") + " | bestaetigt | scripts/x.py:1 | zweiter\n\n(none)")
+    # unlesbares Urteil
+    fall("w8urt", _war8_kennung("w8urt")
+         + " | kein_urteil | scripts/x.py:1 | Grund\n"
+         + _war8_rest("w8urt") + "\n\n(none)")
+    # leerer Grund
+    fall("w8leer", _war8_kennung("w8leer")
+         + " | widerlegt_am_code | scripts/x.py:1 | \n"
+         + _war8_rest("w8leer") + "\n\n(none)")
+    # Fundstelle ohne datei:zeile
+    fall("w8fund", _war8_kennung("w8fund")
+         + " | widerlegt_am_code | irgendwo im Code | Grund\n"
+         + _war8_rest("w8fund") + "\n\n(none)")
+    # Review-Ausfall
+    fall("w8ausf", None, review_fehler=True)
+    # Mit Zaun oder Zitat-Zeichen ist keine gc-Zeile mehr ein Urteil.
+    fall("w8zitat", _war8_rest("w8zitat") + '\n\n```json\n[]\n```\n\nZitat:\n```\n'
+         + _war8_kennung("w8zitat") + " | widerlegt_am_code | scripts/x.py:1 | zitiert\n```")
+    fall("w8zitat2", _war8_rest("w8zitat2") + '\n\n```json\n[]\n```\n\n> '
+         + _war8_kennung("w8zitat2")
+         + " | widerlegt_am_code | scripts/x.py:1 | zitiert")
+
+    # 'nicht anwendbar': leerer Diff, die Einwaende binden wie heute.
+    leer = repo.parent / (repo.name + "_leer")
+    leer.mkdir()
+    _git(leer, "init")
+    _git(leer, "config", "user.email", "test@example.invalid")
+    _git(leer, "config", "user.name", "Test")
+    (leer / "plan.md").write_text("# Testplan\n", encoding="utf-8")
+    _git(leer, "add", ".")
+    _git(leer, "commit", "-m", "basis")
+    _git(leer, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lauf_leer, _ = fall("w8papier", "(none)", repo_=leer)
+    assert lauf_leer.daten["quellen"]["code-review"]["status"] == "nicht anwendbar"
+
+    # secret_scan auf einer der zwei Eingaben: Review laeuft ohne Zusatz,
+    # alle Einwaende binden, der Grund steht im Bericht.
+    geheim = "ghp_" + "Z" * 36  # synthetisches Scanner-Muster, kein Zugangswert
+    lauf_s = cr.AuditLauf(repo, "3392", "w8sec", ["plan.md"])
+    finding_s = _war8_finding(lauf_s, roh)
+    gc.schwelle_anwenden(finding_s, "leicht")
+    geheim_auftrag = "# Auftrag\n" + geheim + "\n"
+    antwort_s = (_war8_kennung("w8sec") + " | widerlegt_am_code | "
+                 "scripts/x.py:1 | Der Fehler kommt nicht vor\n"
+                 + _war8_rest("w8sec") + "\n\n(none)")
+    gesehen_s = []
+    monkeypatch.setattr(gc, "_pruefkarte", lambda *a: {})
+    _war8_review(monkeypatch, antwort_s, gesehen_s)
+    lauf_s.gegenpruefen([finding_s], geheim_auftrag, stufe="leicht",
+                        bau_modell="claude-opus-5-5")
+    assert finding_s["bindend"] is True and finding_s["unter_schwelle"] == []
+    assert gc.exit_verdict([finding_s]) == gc.EX_NO_GO
+    assert "einwaende.md" not in gesehen_s[0] and "auftrag.md" not in gesehen_s[0]
+    bericht_s = (repo / lauf_s.daten["quellen"]["code-review"]["bericht"]).read_text(
+        encoding="utf-8")
+    assert "Zusatz" in bericht_s and "Secret" in bericht_s
+
+
+def test_war8_fehler_ohne_auftrag_bindet(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 5: belegter Fehler am Code bindet, auch wenn der Auftrag
+    das Thema nicht nennt."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    (repo / "plan.md").write_text("# Auftrag\nExit 2 bei falschem Argument.\n",
+                                  encoding="utf-8")
+    einwand = ("EINWAND: scripts/x.py:7 \u2014 x or \"default\" auf einem Pflichtfeld "
+               "(Verstoss gegen die Fallback-Philosophie) | KLASSE: Pflichtfrage")
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | bestaetigt | scripts/x.py:7 | "
+               "Der Pflichtwert wird still durch einen Standardwert ersetzt\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["verdict"] == "NO-GO"
+    assert finding["bindend"] is True
+    assert finding["unter_schwelle"] == []
+    assert gc.exit_verdict([finding]) == gc.EX_NO_GO == 2
+    ordner = repo / "_runtime" / "audit" / "3392" / "war8"
+    assert "Exit 2 bei falschem Argument" in (ordner / "auftrag.md").read_text(
+        encoding="utf-8")
+
+
+def test_war8_hinweis_entbindet_nicht(werk, issue, monkeypatch):
+    """W-AR-8: Hinweise stehen nie in einwaende.md und koennen nie entbinden."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:3 \u2014 Pflichtpruefung fehlt | KLASSE: Pflichtfrage"
+    hinweis = "HINWEIS: scripts/x.py:4 \u2014 nur eine Beobachtung"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n" + hinweis + "\n"
+    # Nur die Kennung des Hinweises (i=2) wird widerlegt; der Einwand (i=1) nicht.
+    antwort = (_war8_kennung(i=2) + " | widerlegt_am_code | "
+               "scripts/x.py:4 | dort ist kein Fehler\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["einwaende"] == [einwand]
+    assert finding["bindend"] is True and finding["unter_schwelle"] == []
+    assert gc.exit_verdict([finding]) == gc.EX_NO_GO
+    ordner = repo / "_runtime" / "audit" / "3392" / "war8"
+    inhalt = (ordner / "einwaende.md").read_text(encoding="utf-8")
+    # V7: der Wortlaut des Pruefers traegt den Hinweis mit; nur die Kennungs-Liste
+    # darf ihn nicht fuehren, sonst bekaeme er ein Urteil.
+    liste, wortlaut = inhalt.split("\n\n## Wortlaut der Prüfer")
+    assert liste == "%s | %s\ngc-war8-r0-s0-v0-rest | %s" % (
+        _war8_kennung(i=1), einwand,
+        cr.GEGENPRUEF_RESTLOS_FRAGE % "opencode/openai/gpt-6.1-sol")
+    assert hinweis not in liste and hinweis in wortlaut
+
+
+def test_war8_ein_lauf_und_resume(werk, issue, monkeypatch):
+    """W-AR-8: genau ein Review-Lauf je Audit; der Resume liest dieselben Urteile
+    aus dem gespeicherten code_review.md, ohne zweiten Lauf."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | widerlegt_am_code | scripts/x.py:1 | "
+               "Der Fehler kommt nicht vor\n" + _war8_rest() + "\n\n(none)")
+    gesehen = []
+    lauf, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch,
+                               antwort=antwort, gesehen=gesehen)
+    assert finding["bindend"] is False
+    (eintrag_erst,) = finding["unter_schwelle"]
+    erster_grund = eintrag_erst["grund"]
+    lauf.abschliessen()
+    assert len(gesehen) == 1
+    assert len(issue[0]) == 1
+
+    # Resume: Quelle liegt im Inventar, kein neuer Review-Lauf, gleiche Streichung.
+    monkeypatch.setattr(cr, "pruefen", lambda *a, **kw: pytest.fail(
+        "kein zweiter Review-Lauf beim Resume"))
+    resume = cr.AuditLauf(repo, "3392", "war8", ["plan.md"])
+    finding2 = {"cli": "opencode", "model": "openai/gpt-6.1-sol", "adapter_exit": 0,
+                "returncode": 0, "verdict": "NO-GO", "einwaende": [einwand], "hinweise": [],
+                # Wie jeder echte Befund: ohne Rohtext bindet die Gegenpruefung.
+                "raw_output": roh}
+    gc.schwelle_anwenden(finding2, "leicht")
+    resume.gegenpruefen([finding2], "# Testplan\n", stufe="leicht",
+                        bau_modell="claude-opus-5-5")
+    assert finding2["bindend"] is False
+    (eintrag,) = finding2["unter_schwelle"]
+    assert eintrag["grund"] == erster_grund
+    assert len(issue[0]) == 1
+
+    # Resume ohne die einwaende.md des Laufs: keine gueltige Restlos-Fundstelle,
+    # das NO-GO bindet weiter (fail-closed).
+    (repo / "_runtime" / "audit" / "3392" / "war8" / "einwaende.md").unlink()
+    resume2 = cr.AuditLauf(repo, "3392", "war8", ["plan.md"])
+    finding3 = dict(finding2)
+    gc.schwelle_anwenden(finding3, "leicht")
+    resume2.gegenpruefen([finding3], "# Testplan\n", stufe="leicht",
+                         bau_modell="claude-opus-5-5")
+    assert finding3["bindend"] is True
+    assert gc.exit_verdict([finding3]) == gc.EX_NO_GO == 2
+    assert "Restlos-Zeile fehlt oder unlesbar" in finding3.get("note", "")
+
+
+def test_war8_gleiches_basismodell_streicht_nicht(werk, issue, monkeypatch):
+    """W-AR-8: hat das Review-Modell dasselbe Basismodell wie der Bauer, streicht
+    es nicht; die Einwaende binden."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    karte = {
+        ("claude", cr.REVIEW_MODELL): {"basismodell": "claude-opus-5"},
+        ("claude", "claude-opus-5-6"): {"basismodell": "claude-opus-5"},
+        ("opencode", "openai/gpt-6.1-sol"): {"basismodell": "gpt-6.1"},
+    }
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung() + " | widerlegt_am_code | scripts/x.py:1 | "
+               "Der Fehler kommt nicht vor\n" + _war8_rest() + "\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort,
+                            bau_modell="claude-opus-5-6", karte=karte)
+    assert finding["verdict"] == "NO-GO"
+    assert finding["bindend"] is True and finding["unter_schwelle"] == []
+    assert gc.exit_verdict([finding]) == gc.EX_NO_GO == 2
+    # Unvollstaendige Zuordnung ist fail-closed: nichts wird gestrichen.
+    for i, (karte_klein, bau) in enumerate([
+            ({}, cr.REVIEW_MODELL),
+            ({("opencode", "openai/gpt-6.1-sol"): {"basismodell": "gpt-6.1"}},
+             cr.REVIEW_MODELL),
+            ({("claude", cr.REVIEW_MODELL): {},
+              ("claude", "claude-opus-5-6"): {"basismodell": "claude-opus-5"}},
+             "claude-opus-5-6"),
+            ({("claude", cr.REVIEW_MODELL): {"basismodell": "claude-opus-5"}},
+             "unbekanntes-modell"),
+    ]):
+        lauf_id = "w8bm%d" % i
+        _, f = _war8_lauf(
+            repo, lauf_id, roh, monkeypatch=monkeypatch,
+            antwort=(_war8_kennung(lauf_id)
+                    + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+                    + _war8_rest(lauf_id) + "\n\n(none)"),
+            bau_modell=bau, karte=karte_klein)
+        assert f["bindend"] is True and f["unter_schwelle"] == [], (i, karte_klein)
+        assert gc.exit_verdict([f]) == gc.EX_NO_GO == 2
+
+
+def test_war8_zeilen_stoeren_funde_nicht(werk):
+    """W-AR-8: die Kennungs-Zeilen werden vor funde_lesen() herausgenommen; so
+    bleiben ein JSON-Block, eine nackte Liste und (none) lesbar."""
+    repo, daten = werk
+    zeile = _war8_kennung("laufprobe") + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler"
+    faelle = [
+        ('```json\n[{"summary":"Fehler","severity":"nit"}]\n```', 1),
+        ('[{"summary":"eins"},{"summary":"zwei"}]', 2),
+        ("(none)", 0),
+    ]
+    for fundtext, anzahl in faelle:
+        antwort = fundtext + "\n\n" + zeile
+        q = cr.pruefen(repo, daten, runner=_war8_runner(antwort))
+        assert q["status"] == "erfolgreich", (fundtext, q)
+        assert len(q["fund_ids"]) == anzahl, (fundtext, q)
+        bericht = (repo / q["bericht"]).read_text(encoding="utf-8")
+        assert zeile in bericht
+
+
+def test_war8_leser_zeigen_streichung(werk, issue, monkeypatch):
+    """W-AR-8: die Leser nennen einen gestrichenen Einwand nicht mehr bindend
+    (eskalation) und begruenden es mit der Gegenpruefung (Uebergabe)."""
+    import eskalation as es
+    import uebergabe_graph as ug
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:5 \u2014 Pflichtpruefung fehlt | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+    antwort = (_war8_kennung("war8l") + " | widerlegt_am_code | "
+               "scripts/x.py:5 | die Pruefung steht in scripts/y.py:9\n"
+               + _war8_rest("war8l") + "\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8l", roh, monkeypatch=monkeypatch,
+                            antwort=antwort, stufe="schwer")
+    assert finding["bindend"] is False
+    werte = es.pruef_einwand_wertungen(finding, "schwer")
+    assert len(werte) == 1 and werte[0]["einwand"] == einwand
+    assert werte[0]["bindend"] is False
+    bilanz = es.pruef_urteile({"findings": [finding], "pruef_art": "audit",
+                               "pruef_stufe": "schwer"}, None)
+    text = es.pruef_urteile_text(bilanz)
+    assert einwand in text and "bindend" not in text.replace("nicht bindend", "")
+    zeile_f = dict(finding, pruefung_id="war8l", pruef_platz=0, pruef_stufe="schwer",
+                   herkunft="aktiv")
+    zeile = ug._nogo_zeile(zeile_f, "lauf-1", "log-1")
+    assert "nicht bindend" in zeile and "widerlegt" in zeile
+    assert "Gegenprüfung" in zeile and "scripts/x.py:5" in zeile
+
+
+def test_war8_regeltext_passt_zum_exit(tmp_path):
+    """W-AR-8: Regeltext und exit_verdict() stimmen ueberein (alle Einwaende
+    widerlegt -> Exit 0, ein bestaetigter Einwand -> Exit 2); eskalation gibt
+    keinen Reparatur-Auftrag, das Runden-Buch zaehlt GO."""
+    import eskalation as es
+    import pruef_runden as pr
+    regel = (Path(__file__).resolve().parent.parent
+             / "regeln/bei-auditor-lauf-pruefung"
+               "/regel_audit_tor_landung_abschluss_2026-11-15_ticket-1978.md"
+             ).read_text(encoding="utf-8")
+    zeilen = regel.splitlines()
+    exit_matrix = next(z for z in zeilen if z.startswith("**Exit-Matrix:**"))
+    for wort in ("verbleibender bindender Einwand", "Gegenprüfung", "widerlegt",
+                 "Zusatzforderung", "`2` = NO-GO"):
+        assert wort in exit_matrix, wort
+    cr_zeile = next(z for z in zeilen
+                    if z.startswith("Im gemeinsamen Audit-Weg kommt der Bericht"))
+    assert "binden nicht" in cr_zeile and "entscheidet" in cr_zeile
+    assert "Exit-Matrix" in cr_zeile
+    assert "verändert dessen Exit-Vertrag nicht" not in cr_zeile
+    grenze = next(z for z in zeilen if z.startswith("Abweichung vom Regelfall"))
+    assert "Exit-Matrix" in grenze and "Gegenprüfung" in grenze
+
+    alle_widerlegt = {"adapter_exit": 0, "returncode": 0, "verdict": "NO-GO",
+                      "bindend": False, "model": "a",
+                      "unter_schwelle": [{"einwand": "x", "klasse": "Pflichtfrage",
+                                          "stufe": "schwer",
+                                          "grund": cr.GEGENPRUEF_GRUND_AM_CODE}]}
+    bestaetigt = {"adapter_exit": 0, "returncode": 0, "verdict": "NO-GO",
+                  "bindend": True, "model": "a", "unter_schwelle": [],
+                  "einwaende": ["EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld"]}
+    assert gc.exit_verdict([alle_widerlegt]) == gc.EX_GO == 0
+    assert gc.exit_verdict([bestaetigt]) == gc.EX_NO_GO == 2
+    assert es.classify({"pruefen_returncode": 0}, {"findings": [alle_widerlegt]},
+                       quelle="pruefung") is es.Situation.GRUEN
+    assert es.classify({"pruefen_returncode": 2}, {"findings": [bestaetigt]},
+                       quelle="pruefung") is es.Situation.PRUEF_NO_GO
+
+    # Runden-Buch: alle Einwaende widerlegt zaehlt als GO, ein bindender nicht.
+    p = tmp_path / "B.md"
+    p.write_text("# Audit\n", encoding="utf-8")
+    ort = tmp_path / "buch"
+    zeiten = iter(["001-start", "001-ende"])
+    b = pr.Buch("audit", [p], p, "lauf-1", "", orte=(tmp_path, ort),
+                uhr=lambda: next(zeiten))
+    b.beenden(0, [dict(alle_widerlegt, raw_output="EINWAND: x\n")])
+    assert b.eintrag["alle_go"] is True
+    zeiten2 = iter(["002-start", "002-ende"])
+    b2 = pr.Buch("audit", [p], p, "lauf-2", "", orte=(tmp_path, ort),
+                 uhr=lambda: next(zeiten2))
+    b2.beenden(2, [dict(bestaetigt, raw_output="EINWAND: x\n")])
+    assert b2.eintrag["alle_go"] is False
+
+
+def test_war8_nur_eindeutige_zeile_streicht(werk, issue, monkeypatch):
+    """W-AR-8: gestrichen wird nur aus dem Zeilenblock, mit dem die Antwort beginnt;
+    nie bei zwei Zeilen oder spaeterer Nennung derselben Kennung. Gemessen: Das
+    Produkt haengt an eine leere Fundliste selbst einen Satz an."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+
+    def urteil(lauf_id):
+        return _war8_kennung(lauf_id) + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler"
+
+    def bindend(lauf_id, antwort):
+        _, finding = _war8_lauf(repo, lauf_id, roh, monkeypatch=monkeypatch, antwort=antwort)
+        return finding["bindend"]
+
+    block = "```json\n[]\n```"
+    # p = Urteils- und Restlos-Zeile gemeinsam verpackt: wer die Verpackung
+    # faelschlich liest, liest beide und entbindet.
+    mehrdeutig = {
+        "w8pre": lambda z, r, p, k: "<pre>\n" + p + "\n</pre>\n\n" + block,
+        "w8zaun": lambda z, r, p, k: "```\n" + p + "\n```\n\n" + block,
+        "w8vier": lambda z, r, p, k: "````\n```\n" + p + "\n````\n\n" + block,
+        "w8tilde": lambda z, r, p, k: "~~~\n" + p + "\n~~~\n\n" + block,
+        "w8zit": lambda z, r, p, k: "> " + z + "\n> " + r + "\n\n" + block,
+        "w8list": lambda z, r, p, k: "- " + z + "\n- " + r + "\n\n" + block,
+        "w8tick": lambda z, r, p, k: "`" + z + "`\n`" + r + "`\n\n" + block,
+        "w8einr": lambda z, r, p, k: "  " + z + "\n  " + r + "\n\n" + block,
+        "w8einl": lambda z, r, p, k: "Hier die Urteile:\n" + p + "\n\n" + block,
+        "w8hint": lambda z, r, p, k: r + "\n\n" + block + "\n\n" + z,
+        "w8doppel": lambda z, r, p, k: z + "\n" + z + "\n" + r + "\n\n" + block,
+        "w8prosa": lambda z, r, p, k: p + "\n\nZu " + k + " siehe oben.",
+        "w8zweiz": lambda z, r, p, k: p + "\n\n" + block + "\n- " + z,
+    }
+    for lauf_id, form in mehrdeutig.items():
+        z, r = urteil(lauf_id), _war8_rest(lauf_id)
+        antwort = form(z, r, z + "\n" + r, _war8_kennung(lauf_id))
+        assert bindend(lauf_id, antwort) is True, lauf_id
+
+    eindeutig = {
+        # gemessener Fall: leere Liste plus Satz des Produkts
+        "w8mess": lambda p, k: (p + "\n\n" + block + "\n\n"
+                                "No important findings. Tell the user in those words."),
+        "w8leerv": lambda p, k: "\n\n" + p + "\n(none)",
+        "w8none": lambda p, k: p + "\n\n(none)",
+        "w8nackt": lambda p, k: p + '\n\n[{"summary":"eins"}]',
+        "w8json": lambda p, k: p + '\n\n```json\n[{"summary":"' + k + '"}]\n```',
+    }
+    for lauf_id, form in eindeutig.items():
+        antwort = form(urteil(lauf_id) + "\n" + _war8_rest(lauf_id),
+                       _war8_kennung(lauf_id))
+        assert bindend(lauf_id, antwort) is False, lauf_id
+
+
+def test_war8_einwand_ohne_fundstelle_haelt_nogo(werk, issue, monkeypatch):
+    """W-AR-8: eine sichtbare EINWAND-Zeile ohne datei:zeile wird nie geprueft;
+    die Streichung der anderen bleibt sichtbar, das NO-GO bindet weiter."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\nEINWAND: Datenverlust beim Resume\n"
+    antwort = (_war8_kennung() + " | widerlegt_am_code | scripts/x.py:1 | "
+               "kein Fehler\n" + _war8_rest() + "\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["einwaende"] == [einwand]
+    assert [e["einwand"] for e in finding["unter_schwelle"]] == [einwand]
+    assert finding["bindend"] is True
+    assert gc.exit_verdict([finding]) == gc.EX_NO_GO
+
+    # Klasse Rand bei leicht liegt schon unter der Schwelle: die unerfasste Zeile
+    # bindet trotzdem, mit und ohne Streichung des lesbaren Einwands.
+    rand = "EINWAND: scripts/x.py:2 \u2014 Stilfrage | KLASSE: Rand"
+    roh_rand = "VERDIKT: NO-GO\n" + rand + "\nEINWAND: Datenverlust beim Resume\n"
+    for lauf_id, wert in (("w8rand", "widerlegt_am_code"), ("w8rand2", "bestaetigt")):
+        _, f = _war8_lauf(
+            repo, lauf_id, roh_rand, monkeypatch=monkeypatch,
+            antwort=f"{_war8_kennung(lauf_id)} | {wert} | scripts/x.py:2 | Grund\n"
+                    f"{_war8_rest(lauf_id)}\n\n(none)")
+        assert f["einwaende"] == [rand], lauf_id
+        assert f["bindend"] is True, lauf_id
+        assert gc.exit_verdict([f]) == gc.EX_NO_GO, lauf_id
+
+
+def test_war8_geheimnis_vor_gescheiterter_gegenpruefung(werk, issue, monkeypatch):
+    """W-AR-8: scheitert gegenpruefen() bei einem Geheimnis-Fund, bleibt Exit 3."""
+    repo, _ = werk
+    _gc_grenzen(monkeypatch, issue, "NO-GO", "erfolgreich")
+    echt = gc.run_adapter
+    monkeypatch.setattr(gc, "run_adapter", lambda *a, **kw: dict(
+        echt(*a, **kw), adapter_exit=gc._ADAPTER_EXIT_SECRET))
+    # Ausfall-Akte und Runden-Buch sind Systemgrenzen (Papier-Ordner).
+    monkeypatch.setattr(cr, "_lauf", lambda *a: SimpleNamespace(
+        returncode=0, stdout="Akte: probe.md", stderr=""))
+    beendet = []
+
+    class Buch:
+        runde, eintrag = 1, {"hans_go": ""}
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def schreibbarkeit_pruefen(self):
+            pass
+
+        def erlaubt(self):
+            return True
+
+        def schreiben(self):
+            pass
+
+        def beenden(self, code, findings):
+            beendet.append(code)
+
+    def kaputt(*a, **kw):
+        raise OSError("Probe-Fehler")
+
+    import pruef_runden
+    monkeypatch.setattr(pruef_runden, "Buch", Buch)
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    monkeypatch.setattr(cr.AuditLauf, "gegenpruefen", kaputt)
+    args = SimpleNamespace(
+        native="claude", prompt_file=str(repo / "plan.md"), effort=None, timeout=0,
+        pruef_art="audit", pruef_stufe="leicht", bau_modell="claude-opus-5-5",
+        audit_workspace_root=str(repo), audit_ticket="3392", audit_plan_doc=["plan.md"])
+    assert gc.cmd_check(args) == gc.EX_SECRET == 3
+    assert beendet == [gc.EX_SECRET]
+
+
+def test_war8_fehler_der_gegenpruefung_schliesst_runde(werk, issue, monkeypatch, capsys):
+    """W-AR-8: scheitert gegenpruefen(), endet die Runde mit Exit 1 und Befunden."""
+    import pruef_runden
+    repo, _ = werk
+    _gc_grenzen(monkeypatch, issue, "NO-GO", "erfolgreich")
+    beendet = []
+
+    class Buch:
+        runde, eintrag = 1, {"hans_go": ""}
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def schreibbarkeit_pruefen(self):
+            pass
+
+        def erlaubt(self):
+            return True
+
+        def schreiben(self):
+            pass
+
+        def beenden(self, code, findings):
+            beendet.append((code, [f["verdict"] for f in findings]))
+
+    def kaputt(*a, **kw):
+        raise OSError("Probe-Fehler")
+
+    monkeypatch.setattr(pruef_runden, "Buch", Buch)
+    # Ohne Ausfall nichts zu schreiben; der echte Weg verlangt den Papier-Ordner.
+    monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+    monkeypatch.setattr(cr.AuditLauf, "gegenpruefen", kaputt)
+    args = SimpleNamespace(
+        native="claude", prompt_file=str(repo / "plan.md"), effort=None, timeout=0,
+        pruef_art="audit", pruef_stufe="leicht", bau_modell="claude-opus-5-5",
+        audit_workspace_root=str(repo), audit_ticket="3392", audit_plan_doc=["plan.md"])
+    assert gc.cmd_check(args) == gc.EX_RUN_ERROR
+    assert beendet == [(gc.EX_RUN_ERROR, ["NO-GO"])]
+    assert "Probe-Fehler" in capsys.readouterr().err
+
+
+def test_war8_einwand_jeder_schreibweise_haelt_nogo(werk, issue, monkeypatch):
+    """W-AR-8: jede sichtbare, nicht erfasste EINWAND-Zeile eines NO-GO bindet;
+    das Wort mitten im Satz und ein geschlossener Zaun zaehlen nicht."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Stilfrage am Feld | KLASSE: Pflichtfrage"
+
+    def fall(lauf_id, zusatz):
+        roh = "VERDIKT: NO-GO\n" + einwand + "\n" + zusatz + "\n"
+        _, finding = _war8_lauf(
+            repo, lauf_id, roh, monkeypatch=monkeypatch,
+            antwort=_war8_kennung(lauf_id)
+            + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+            + _war8_rest(lauf_id) + "\n\n(none)")
+        assert finding["einwaende"] == [einwand], lauf_id
+        return finding["bindend"], gc.exit_verdict([finding])
+
+    schaden = "scripts/x.py:9 \u2014 Datenverlust | KLASSE: Nicht-r\u00fcckholbar"
+    for i, zeile in enumerate([
+            "> EINWAND 2: " + schaden, "Einwand 2: Datenverlust beim Resume",
+            "`EINWAND 2:` " + schaden, "\u2022 EINWAND 2: " + schaden,
+            "| EINWAND 2 | " + schaden, "[EINWAND 2] " + schaden,
+            "EINWAND 2: " + schaden, "EINWAND (Kern): " + schaden,
+            "## EINWAND: " + schaden, "### 2. EINWAND: " + schaden,
+            "- **EINWAND 2:** " + schaden, "3) EINWAND 3 " + schaden,
+            "__EINWAND__ " + schaden]):
+        assert fall("w8s%d" % i, zeile) == (True, gc.EX_NO_GO), zeile
+    assert fall("w8satz", "Der EINWAND oben ist der einzige.") == (False, gc.EX_GO)
+    assert fall("w8zaun", "```\nEINWAND 2: " + schaden + "\n```") == (False, gc.EX_GO)
+
+
+def test_war8_fundstelle_muss_am_kopf_existieren(werk, issue, monkeypatch):
+    """W-AR-8: gestrichen wird nur mit einer Zeile, die es im Kopf-Commit gibt."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    (repo / "neu.md").write_text("nur im Arbeitsbaum\n", encoding="utf-8")
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+
+    def fall(lauf_id, fundstelle):
+        _, finding = _war8_lauf(
+            repo, lauf_id, roh, monkeypatch=monkeypatch,
+            antwort="%s | widerlegt_am_code | %s | kein Fehler\n%s\n\n(none)"
+            % (_war8_kennung(lauf_id), fundstelle, _war8_rest(lauf_id)))
+        return finding["bindend"]
+
+    for i, fundstelle in enumerate([
+            "scripts/gibtsnicht.py:1", "scripts/x.py:9999", "scripts/x.py:21",
+            "scripts/x.py:0", "12:30", "scripts:1", "neu.md:1",
+            "../x.py:1", "scripts/../scripts/x.py:1", "/scripts/x.py:1",
+            "C:/scripts/x.py:1", "scripts/x.py:1, scripts/gibtsnicht.py:2"]):
+        assert fall("w8o%d" % i, fundstelle) is True, fundstelle
+    for i, fundstelle in enumerate(["scripts/x.py:20", "`scripts/x.py:3`",
+                                    "scripts/x.py:3-5"]):
+        assert fall("w8p%d" % i, fundstelle) is False, fundstelle
+
+    # Nicht dekodierbare Datei im Kopf-Commit: bindet, kein Abbruch.
+    (repo / "latin1.csv").write_bytes(b"a;b\nK\xf6ln;1\n")
+    _git(repo, "add", "latin1.csv")
+    _git(repo, "commit", "-m", "latin1")
+    assert fall("w8latin", "latin1.csv:1") is True
+    # Zeitgrenze von Git beim Lesen: bindet ebenso.
+    echt = subprocess.run
+
+    def traege(argv, *a, **kw):
+        if "show" in argv:
+            raise subprocess.TimeoutExpired(argv, 15)
+        return echt(argv, *a, **kw)
+
+    monkeypatch.setattr(cr.subprocess, "run", traege)
+    assert fall("w8zeit", "scripts/x.py:1") is True
+
+
+def test_war8_bauer_auftrag_nennt_streichung(werk, issue, monkeypatch):
+    """W-AR-8: Reparatur-Auftrag und Abbruch-Zeile fuehren einen gestrichenen
+    Einwand nicht unter den Einwaenden; ohne Streichung bleibt alles wie bisher."""
+    import graph_prototype_w_graph2 as gp
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    echt = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    extra = "EINWAND: scripts/x.py:2 \u2014 Hilfe-Seite fehlt | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + echt + "\n" + extra + "\n"
+    antwort = (_war8_kennung(i=1) + " | bestaetigt | scripts/x.py:1 | besteht\n"
+               + _war8_kennung(i=2) + " | zusatzforderung | scripts/x.py:2 | nicht verlangt"
+               "\n\n(none)")
+    _, finding = _war8_lauf(repo, "war8", roh, monkeypatch=monkeypatch, antwort=antwort)
+    assert finding["bindend"] is True
+    finding["raw_output"] = roh
+
+    import uebergabe_graph as ug
+    zeile_f = dict(finding, pruefung_id="war8", pruef_platz=0, pruef_stufe="leicht",
+                   herkunft="aktiv")
+    zeile = ug._nogo_zeile(zeile_f, "lauf-1", "log-1")
+    ohne_zeile = ug._nogo_zeile(dict(zeile_f, unter_schwelle=[]), "lauf-1", "log-1")
+    assert ug.MARKE_URTEIL in zeile and zeile.startswith(ohne_zeile)
+    nachsatz = zeile[len(ohne_zeile):]
+    assert nachsatz.startswith(" | Gestrichen, nicht umsetzen: " + extra)
+    assert "Zusatzforderung ohne Auftrag" in nachsatz and echt not in nachsatz
+    assert "Gestrichen" not in ohne_zeile
+
+    block = gp.e2_maengel_block({"findings": [finding]}, 1)
+    liste = block.split("Einwaende:\n", 1)[1].split("\nGestrichen", 1)[0]
+    assert liste == "  - " + echt
+    (gestrichen,) = [z for z in block.splitlines()
+                     if z.startswith("Gestrichen, nicht umsetzen: ")]
+    assert extra in gestrichen and "Zusatzforderung ohne Auftrag" in gestrichen
+    assert block.index("sind darin nicht umzusetzen") < block.index("Befund im Wortlaut:")
+    assert block.endswith(roh.strip())
+
+    zeilen = gp.e3_einwand_zeilen({"findings": [finding]})
+    assert extra not in zeilen
+    (gestrichen3,) = [z for z in zeilen if z.startswith("Gestrichen, nicht umsetzen: ")]
+    assert extra in gestrichen3 and "Zusatzforderung ohne Auftrag" in gestrichen3
+    assert any("sind darin nicht umzusetzen" in z for z in zeilen)
+
+    # Nur unter der Schwelle (ohne Gegenpruefung): zeichengleich wie ohne Eintrag.
+    ohne = dict(finding, unter_schwelle=[])
+    schwelle = dict(finding, unter_schwelle=[
+        {"einwand": extra, "klasse": "Rand", "stufe": "leicht", "grund": "nur Bilanz"}])
+    for leser in (lambda f: gp.e2_maengel_block({"findings": [f]}, 1),
+                  lambda f: gp.e3_einwand_zeilen({"findings": [f]})):
+        assert leser(schwelle) == leser(ohne)
+        assert "Gestrichen" not in str(leser(ohne))
+
+    # Gestrichener Einwand auch als Listenpunkt unter den Blockern.
+    als_blocker = dict(finding, blockers=["- " + echt, "- " + extra])
+    block = gp.e2_maengel_block({"findings": [als_blocker]}, 1)
+    liste = block.split("Blocker:\n", 1)[1].split("\nEinwaende:", 1)[0]
+    assert liste == "  - - " + echt
+
+    # Antwort-Halt: gestrichen mit Grund, nicht mehr als offener Einwand.
+    (halt,) = gp._audit_nogo_wortlaut({"findings": [als_blocker]})
+    kopfteil = halt.split("ROHTEXT: ")[0]
+    assert "EINWAND: " + echt in kopfteil and "BLOCKER: - " + echt in kopfteil
+    assert "EINWAND: " + extra not in kopfteil and "BLOCKER: - " + extra not in kopfteil
+    assert "Gestrichen, nicht umsetzen: " + extra in kopfteil
+    assert "sind darin nicht umzusetzen" in kopfteil
+    assert "bindet nach der Gegenprüfung nicht mehr" not in halt
+    (frei,) = gp._audit_nogo_wortlaut({"findings": [dict(als_blocker, bindend=False)]})
+    assert frei.startswith("opencode/openai/gpt-6.1-sol (NO-GO bindet nach der "
+                           "Gegenprüfung nicht mehr) — ")
+    # Ohne Streichung zeichengleich wie vorher.
+    (unveraendert,) = gp._audit_nogo_wortlaut({"findings": [dict(ohne, bindend=False)]})
+    assert unveraendert == ("opencode/openai/gpt-6.1-sol — EINWAND: %s\nEINWAND: %s\n"
+                            "ROHTEXT: %s\n%s" % (echt, extra, echt, extra))
+
+
+def test_war8_eigene_funde_bleiben_lesbar(werk):
+    """W-AR-8: nur Zeilen `Kennung |` werden herausgenommen; eigene Funde mit
+    Kennung im Text und Sonder-Trennzeichen im JSON bleiben erhalten."""
+    repo, daten = werk
+    kennung = _war8_kennung("laufprobe")
+    zeile = kennung + " | widerlegt_am_code | code.py:1 | kein Fehler"
+    trenner = "a\u2028b\u2029c\u0085d"
+    faelle = [
+        (zeile + "\n\n1. eins\n2. " + kennung + " zeigt einen Fehler in code.py:1", 2),
+        (zeile + "\n\n1. " + kennung + " zeigt einen Fehler\n2. zwei", 2),
+        ("- " + zeile + "\n> " + zeile + "\n`" + kennung + "` | x | y | z\n\n(none)", 0),
+        (zeile + '\n\n```json\n[{"summary":"' + trenner + '"}]\n```', 1),
+        (zeile + '\r\n\r\n```json\r\n[{"summary":"eins"}]\r\n```', 1),
+    ]
+    for antwort, anzahl in faelle:
+        q = cr.pruefen(repo, daten, runner=_war8_runner(antwort))
+        assert q["status"] == "erfolgreich", (antwort, q)
+        assert len(q["fund_ids"]) == anzahl, (antwort, q)
+    assert cr._gc_urteile(zeile + " " + trenner)[kennung][2].endswith(trenner)
+
+
+def test_war8_gegenpruefer_sieht_auftrag_und_wortlaut_ganz(werk, issue, monkeypatch):
+    """W-AR-8: auftrag.md ist der gesendete Auftrag samt Pflichtbloecken,
+    einwaende.md traegt die volle Antwort; gekuerzt ohne volle Fassung bindet."""
+    import pruef_runden
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Pruefung fehlt | KLASSE: Pflichtfrage"
+    folge = "Folge: beim Resume gehen Daten verloren, Verstoss gegen die Fallback-Regel"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n" + folge + "\n"
+
+    gesehen = []
+    with monkeypatch.context() as m:
+        _gc_grenzen(m, issue, "NO-GO", "erfolgreich")
+        m.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+        m.setattr(gc, "run_adapter", lambda cli, model, *a, **kw: dict(
+            cli=cli, model=model, adapter_exit=0, returncode=0, raw_output=roh,
+            error=""))
+        m.setattr(pruef_runden, "Buch", _war8_buch([]))
+        _war8_review(m, "(none)", gesehen)
+        gc.cmd_check(_war8_args(repo))
+    (lauf_ordner,) = (repo / "_runtime" / "audit" / "3392").iterdir()
+    auftrag = (lauf_ordner / "auftrag.md").read_text(encoding="utf-8")
+    assert "# Testplan" in auftrag
+    assert gc.PROMPT_AUDIT_TESTFRAGE.strip() in auftrag
+    liste, wortlaut = (lauf_ordner / "einwaende.md").read_text(encoding="utf-8").split(
+        "\n\n## Wortlaut der Prüfer")
+    assert folge not in liste
+    assert "### opencode/openai/gpt-6.1-sol\n\n" + roh in wortlaut
+    assert "Erlaeuterung im Wortlaut" in gesehen[0]
+
+    # Auch ein Pruefer ohne erfassten Einwand steht mit vollem Wortlaut darin,
+    # ein nicht sauber gelaufener nicht.
+    monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _WAR8_KARTE)
+    stuetze = "VERDIKT: GO\nHINWEIS: scripts/x.py:4 \u2014 stuetzt den Einwand\n"
+    zweiter = {"cli": "claude", "model": "zweit", "adapter_exit": 0, "returncode": 0,
+               "verdict": "GO", "raw_output": stuetze, "einwaende": [],
+               "hinweise": gc.extract_hinweise(stuetze)}
+    kaputt = dict(zweiter, model="kaputt", returncode=1, raw_output="Abbruchtext")
+    lauf = cr.AuditLauf(repo, "3392", "w8zwei", ["plan.md"])
+    finding = _war8_finding(lauf, roh)
+    lauf.sichern(zweiter, nummer="r0-s1-v0")
+    gc.schwelle_anwenden(finding, "leicht")
+    _war8_review(monkeypatch, "(none)", [])
+    lauf.gegenpruefen([finding, zweiter, kaputt], "# Auftrag\n", stufe="leicht",
+                      bau_modell="claude-opus-5-5")
+    liste, wortlaut = (repo / "_runtime" / "audit" / "3392" / "w8zwei"
+                       / "einwaende.md").read_text(encoding="utf-8").split(
+        "\n\n## Wortlaut der Prüfer")
+    assert "### claude/zweit\n\n" + stuetze in wortlaut
+    assert "claude/zweit" not in liste and "Abbruchtext" not in wortlaut
+    # Gar kein Einwand: der Aufruf bleibt ohne Zusatz.
+    lauf = cr.AuditLauf(repo, "3392", "w8null", ["plan.md"])
+    lauf.sichern(zweiter, nummer="r0-s1-v0")
+    prompt = []
+    _war8_review(monkeypatch, "(none)", prompt)
+    lauf.gegenpruefen([zweiter], "# Auftrag\n", stufe="leicht",
+                      bau_modell="claude-opus-5-5")
+    assert len(prompt) == 1 and "einwaende.md" not in prompt[0]
+
+    # Gekuerzt ohne volle Fassung MIT erfasstem Einwand: Platzhalter unter dem
+    # Namen, keine Kennungs-Zeile, das NO-GO bindet; der andere ist pruefbar.
+    lauf = cr.AuditLauf(repo, "3392", "w8teil", ["plan.md"])
+    finding = _war8_finding(lauf, roh)
+    erster = dict(finding, cli="claude", model="erste", raw_output_truncated=True)
+    lauf.sichern(erster, nummer="r0-s1-v0")
+    for f in (erster, finding):
+        gc.schwelle_anwenden(f, "leicht")
+    _war8_review(monkeypatch, "".join(
+        _war8_kennung("w8teil", n) + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+        + _war8_rest("w8teil", n) + "\n" for n in ("r0-s0-v0", "r0-s1-v0"))
+        + "\n(none)", [])
+    lauf.gegenpruefen([erster, finding], "# Auftrag\n", stufe="leicht",
+                      bau_modell="claude-opus-5-5")
+    liste, wortlaut = (repo / "_runtime" / "audit" / "3392" / "w8teil"
+                       / "einwaende.md").read_text(encoding="utf-8").split(
+        "\n\n## Wortlaut der Prüfer")
+    assert "### claude/erste\n\n" + cr.GEGENPRUEF_KEIN_WORTLAUT in wortlaut
+    assert _war8_kennung("w8teil", "r0-s1-v0") not in liste and "claude/erste" not in liste
+    assert erster["bindend"] is True and erster["unter_schwelle"] == []
+    assert finding["bindend"] is False
+
+    # Ohne gesendeten Auftrag und bei gekuerzter Antwort ohne volle Fassung.
+    monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _WAR8_KARTE)
+    for lauf_id, text, gekuerzt, grund in (
+            ("w8ohne", None, False, "gesendeter Auftrag fehlt"),
+            ("w8kurz", "# Auftrag\n", True, "keine ungekürzte Antwort")):
+        lauf = cr.AuditLauf(repo, "3392", lauf_id, ["plan.md"])
+        finding = _war8_finding(lauf, roh)
+        finding["raw_output_truncated"] = gekuerzt
+        gc.schwelle_anwenden(finding, "leicht")
+        prompt = []
+        _war8_review(monkeypatch, _war8_kennung(lauf_id)
+                     + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+                     + _war8_rest(lauf_id) + "\n\n(none)",
+                     prompt)
+        lauf.gegenpruefen([finding], text, stufe="leicht", bau_modell="claude-opus-5-5")
+        assert finding["bindend"] is True and finding["unter_schwelle"] == [], lauf_id
+        assert "einwaende.md" not in prompt[0], lauf_id
+        bericht = lauf.daten["quellen"]["code-review"]["bericht"]
+        assert grund in (repo / bericht).read_text(encoding="utf-8"), lauf_id
+
+
+def test_war8_blocker_ausserhalb_der_einwaende_haelt_nogo(werk, issue, monkeypatch):
+    """W-AR-8: ein Blocker, der kein erfasster Einwand ist, wurde nie geprueft."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Fehler am Feld | KLASSE: Pflichtfrage"
+
+    def fall(lauf_id, zeilen):
+        lauf = cr.AuditLauf(repo, "3392", lauf_id, ["plan.md"])
+        roh = "VERDIKT: NO-GO\n" + zeilen
+        finding = _war8_finding(lauf, roh)
+        finding["blockers"] = gc.extract_verdict(roh)[1]
+        assert finding["blockers"], lauf_id
+        gc.schwelle_anwenden(finding, "leicht")
+        monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _WAR8_KARTE)
+        _war8_review(monkeypatch, _war8_kennung(lauf_id)
+                     + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+                     + _war8_rest(lauf_id) + "\n\n(none)")
+        lauf.gegenpruefen([finding], "# Auftrag\n", stufe="leicht",
+                          bau_modell="claude-opus-5-5")
+        return finding["bindend"], gc.exit_verdict([finding])
+
+    assert fall("w8b1", einwand + "\nBlocker: Migration loescht Daten\n") == (
+        True, gc.EX_NO_GO)
+    assert fall("w8b2", einwand + "\n2. Datenverlust beim Resume\n") == (True, gc.EX_NO_GO)
+    # Nur der erfasste Einwand als Listenpunkt: die Streichung wirkt.
+    assert fall("w8b3", "- " + einwand + "\n") == (False, gc.EX_GO)
+
+    # Ein Blocker VOR der Verdikt-Zeile steht nicht in `blockers`, bindet aber.
+    def fall_davor(lauf_id, davor):
+        lauf = cr.AuditLauf(repo, "3392", lauf_id, ["plan.md"])
+        roh = davor + "\nVERDIKT: NO-GO\n" + einwand + "\n"
+        finding = _war8_finding(lauf, roh)
+        finding["blockers"] = gc.extract_verdict(roh)[1]
+        gc.schwelle_anwenden(finding, "leicht")
+        monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _WAR8_KARTE)
+        _war8_review(monkeypatch, _war8_kennung(lauf_id)
+                     + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler\n"
+                     + _war8_rest(lauf_id) + "\n\n(none)")
+        lauf.gegenpruefen([finding], "# Auftrag\n", stufe="leicht",
+                          bau_modell="claude-opus-5-5")
+        return finding["bindend"], gc.exit_verdict([finding])
+
+    for i, zeile in enumerate(["Blocker: Migration loescht Daten",
+                               "- **BLOCKER** Migration loescht Daten",
+                               "> 2. blocker: Migration loescht Daten"]):
+        assert fall_davor(f"w8v{i}", zeile) == (True, gc.EX_NO_GO), zeile
+    assert fall_davor("w8vsatz", "Kein Blocker im Sinn des Auftrags.") == (False, gc.EX_GO)
+
+
+def test_war8_git_stoerung_ist_benannter_lauf_fehler(werk, issue, monkeypatch, capsys):
+    """W-AR-8: eine Zeitgrenze von Git in Gegenpruefung oder Abschluss endet
+    benannt mit Exit 1, die Runde ist geschlossen."""
+    import pruef_runden
+    repo, _ = werk
+
+    def traege(*a, **kw):
+        raise subprocess.TimeoutExpired(["git", "diff"], 15)
+
+    for ziel, name in ((cr, "Audit-Gegenprüfung"), (cr.AuditLauf, "Audit-Abschluss")):
+        with monkeypatch.context() as m:
+            _gc_grenzen(m, issue, "NO-GO", "erfolgreich")
+            m.setattr(gc, "_ausfall_akten", lambda *a, **kw: None)
+            beendet = []
+            m.setattr(pruef_runden, "Buch", _war8_buch(beendet))
+            if ziel is cr:
+                m.setattr(cr, "pruefen", traege)
+            else:
+                m.setattr(cr.AuditLauf, "abschliessen", traege)
+            assert gc.cmd_check(_war8_args(repo)) == gc.EX_RUN_ERROR, name
+        assert len(beendet) == 1, name
+        assert "FEHLER (%s)" % name in capsys.readouterr().err
+
+
+def test_war8_nogo_faellt_nur_mit_restlos_zeile(werk, issue, monkeypatch):
+    """W-AR-8: ein Grund ausserhalb der erfassten Einwaende (hier in der
+    Verdikt-Zeile) haelt das NO-GO, solange die Gegenpruefung nicht eindeutig
+    `keine_weiteren` sagt; die einzelne Streichung bleibt sichtbar."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Stilfrage am Feld | KLASSE: Pflichtfrage"
+    roh = einwand + "\nVERDIKT: NO-GO \u2014 Migration loescht Daten\n"
+
+    def fall(lauf_id, rest_zeilen):
+        antwort = "\n".join(
+            [_war8_kennung(lauf_id) + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler",
+             *rest_zeilen]) + "\n\n(none)"
+        lauf, finding = _war8_lauf(repo, lauf_id, roh, monkeypatch=monkeypatch,
+                                   antwort=antwort)
+        assert [e["einwand"] for e in finding["unter_schwelle"]] == [einwand], lauf_id
+        return lauf, finding["bindend"], gc.exit_verdict([finding])
+
+    def rest(lauf_id, stelle):
+        return _war8_rest(lauf_id).replace("einwaende.md:2", stelle)
+
+    for lauf_id, zeilen in (
+            ("w8rohne", [rest("w8rohne", "")]),
+            ("w8rfremd", [rest("w8rfremd", "scripts/x.py:2")]),
+            ("w8rauftrag", [rest("w8rauftrag", "auftrag.md:2")]),
+            ("w8rpfad", [rest("w8rpfad", "_runtime/audit/3392/anderer/einwaende.md:2")]),
+            ("w8raus", [rest("w8raus", "einwaende.md:999")]),
+            ("w8rnull", [rest("w8rnull", "einwaende.md:0")]),
+            ("w8rzweite", [rest("w8rzweite", "einwaende.md:2, einwaende.md:999")]),
+            ("w8rfehlt", []),
+            ("w8rmehr", [_war8_rest("w8rmehr", wert="weitere_gruende")]),
+            ("w8rzwei", [_war8_rest("w8rzwei")] * 2),
+            ("w8rurt", [_war8_rest("w8rurt", wert="bestaetigt")]),
+            ("w8rleer", [_war8_rest("w8rleer", grund="")]),
+    ):
+        assert fall(lauf_id, zeilen)[1:] == (True, gc.EX_NO_GO), lauf_id
+
+    lauf, bindend, code = fall("w8rok", [_war8_rest("w8rok")])
+    assert (bindend, code) == (False, gc.EX_GO)
+    pfad_voll = "_runtime/audit/3392/w8rokpfad/einwaende.md:2"
+    _, bindend_pfad, code_pfad = fall("w8rokpfad", [rest("w8rokpfad", pfad_voll)])
+    assert (bindend_pfad, code_pfad) == (False, gc.EX_GO)
+    liste = (repo / "_runtime" / "audit" / "3392" / "w8rok" / "einwaende.md").read_text(
+        encoding="utf-8").split("\n\n## Wortlaut der Prüfer")[0]
+    assert liste.splitlines()[1] == "gc-w8rok-r0-s0-v0-rest | " + (
+        cr.GEGENPRUEF_RESTLOS_FRAGE % "opencode/openai/gpt-6.1-sol")
+    # Die Rest-Kennung ist keine Fund-Kennung: nichts einzuordnen.
+    assert not [i for q in lauf.daten["quellen"].values() for i in q["fund_ids"]
+                if i.endswith("-rest")]
+
+
+def test_war8_weitere_gruende_binden_auch_unter_schwelle(werk, issue, monkeypatch):
+    """W-AR-8: `weitere_gruende` haelt das NO-GO auch dann, wenn alle erfassten
+    Einwaende unter der Schwelle liegen; der Grund erreicht den Bauer."""
+    import graph_prototype_w_graph2 as gp
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Stilfrage | KLASSE: Rand"
+    roh = einwand + "\nVERDIKT: NO-GO \u2014 Migration loescht Daten\n"
+
+    def fall(lauf_id, urteil, rest_zeilen):
+        antwort = "\n".join([
+            "%s | %s | scripts/x.py:1 | gesehen" % (_war8_kennung(lauf_id), urteil),
+            *rest_zeilen]) + "\n\n(none)"
+        _, finding = _war8_lauf(repo, lauf_id, roh, monkeypatch=monkeypatch,
+                                antwort=antwort)
+        return finding
+
+    for lauf_id, urteil in (("w8uw", "widerlegt_am_code"), ("w8ub", "bestaetigt")):
+        finding = fall(lauf_id, urteil, [_war8_rest(
+            lauf_id, wert="weitere_gruende", grund="Migration ohne Kennung")])
+        assert finding["bindend"] is True, lauf_id
+        assert gc.exit_verdict([finding]) == gc.EX_NO_GO == 2, lauf_id
+        block = gp.e2_maengel_block({"findings": [finding]}, 1)
+        assert ("Begruendung:\n  Gegenprüfung: NO-GO bindet weiter, Restlos-Zeile "
+                "weitere_gruende: Migration ohne Kennung") in block, lauf_id
+
+    # Alle Einwaende gestrichen, Restlos-Zeile fehlt oder ist unlesbar: das NO-GO
+    # bindet weiter, der Grund steht im Bauer-Auftrag; vorhandene note bleibt davor.
+    pflicht = "EINWAND: scripts/x.py:1 \u2014 Fehler am Pflichtfeld | KLASSE: Pflichtfrage"
+    roh_pflicht = "VERDIKT: NO-GO\n" + pflicht + "\n"
+    for lauf_id, rest_zeilen, teil in (
+            ("w8unot", [], "Restlos-Zeile fehlt oder unlesbar: keine eindeutige Zeile"),
+            ("w8uleer", [_war8_rest("w8uleer", grund="")],
+             "Restlos-Zeile fehlt oder unlesbar: Grund leer")):
+        lauf = cr.AuditLauf(repo, "3392", lauf_id, ["plan.md"])
+        finding = _war8_finding(lauf, roh_pflicht)
+        finding["note"] = "Vorheriger Text"
+        gc.schwelle_anwenden(finding, "leicht")
+        monkeypatch.setattr(gc, "_pruefkarte", lambda *a: _WAR8_KARTE)
+        _war8_review(monkeypatch, "\n".join([
+            _war8_kennung(lauf_id) + " | widerlegt_am_code | scripts/x.py:1 | kein Fehler",
+            *rest_zeilen]) + "\n\n(none)")
+        lauf.gegenpruefen([finding], "# Auftrag\n", stufe="leicht",
+                          bau_modell="claude-opus-5-5")
+        assert finding["bindend"] is True, lauf_id
+        assert gc.exit_verdict([finding]) == gc.EX_NO_GO == 2, lauf_id
+        block = gp.e2_maengel_block({"findings": [finding]}, 1)
+        assert ("Begruendung:\n  Vorheriger Text Gegenprüfung: NO-GO bindet weiter, "
+                + teil) in block, lauf_id
+
+    # Ohne Restlos-Zeile und ohne Streichung entscheidet die Schwelle wie heute.
+    finding = fall("w8uo", "bestaetigt", [])
+    assert finding["bindend"] is False
+    assert gc.exit_verdict([finding]) == gc.EX_GO
+    assert not finding.get("note")
+
+
+def test_war8_zusatzforderung_mit_beleg_im_auftrag(werk, issue, monkeypatch):
+    """W-AR-8 Beispiel 1: die Zusatzforderung darf mit dem Auftrag belegt werden,
+    `widerlegt_am_code` nicht."""
+    repo, _ = werk
+    _war8_ignoriere_runtime(repo)
+    einwand = "EINWAND: scripts/x.py:1 \u2014 Hilfe-Seite fehlt | KLASSE: Pflichtfrage"
+    roh = "VERDIKT: NO-GO\n" + einwand + "\n"
+
+    def fall(lauf_id, urteil, stelle):
+        antwort = "%s | %s | %s | nicht verlangt\n%s\n\n(none)" % (
+            _war8_kennung(lauf_id), urteil, stelle, _war8_rest(lauf_id))
+        _, finding = _war8_lauf(repo, lauf_id, roh, monkeypatch=monkeypatch,
+                                antwort=antwort)
+        return finding["bindend"], gc.exit_verdict([finding])
+
+    frei, bindet = (False, gc.EX_GO), (True, gc.EX_NO_GO)
+    assert fall("w8a1", "zusatzforderung", "auftrag.md:1") == frei
+    assert fall("w8a2", "zusatzforderung",
+                "_runtime/audit/3392/w8a2/auftrag.md:1, scripts/x.py:2") == frei
+    assert fall("w8a3", "zusatzforderung", "auftrag.md:999") == bindet
+    assert fall("w8a4", "zusatzforderung", "auftrag.md:1, auftrag.md:999") == bindet
+    assert fall("w8a5", "zusatzforderung",
+                "_runtime/audit/3392/anderer/auftrag.md:1") == bindet
+    assert fall("w8a6", "widerlegt_am_code", "auftrag.md:1") == bindet

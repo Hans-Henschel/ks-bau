@@ -5630,12 +5630,38 @@ def cmd_check(args, register=None):
     if getattr(args, "pruef_art", None) in ("plan", "audit"):
         for finding in findings:
             schwelle_anwenden(finding, getattr(args, "pruef_stufe", None))
+    # W-AR-8: der /code-review-Lauf prueft jeden fremden Einwand nach, bevor
+    # der Exit-Code entsteht. Nur im Audit; Fehler wie beim Abschluss (Exit 1).
+    gegenpruefung_gescheitert = False
+    if audit_lauf is not None:
+        # Die Pruefer bekamen den Auftragstext mit Verweisen auf Papier-Kopien,
+        # die schon geloescht sind: deren festgehaltener Wortlaut gehoert dazu.
+        auftrag = None
+        if (gesendeter_auftrag and papier_fuer_ernte
+                and all(p["text"] is not None for p in papier_fuer_ernte)):
+            auftrag = gesendeter_auftrag + "".join(
+                "\n\n## Papier %s\n\n%s" % (p["name"], p["text"])
+                for p in papier_fuer_ernte)
+        try:
+            audit_lauf.gegenpruefen(
+                findings, auftrag,
+                stufe=getattr(args, "pruef_stufe", None),
+                bau_modell=getattr(args, "bau_modell", None))
+        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
+                subprocess.SubprocessError) as exc:
+            sys.stderr.write("FEHLER (Audit-Gegenprüfung): %s\n" % exc)
+            gegenpruefung_gescheitert = True
     code = exit_verdict(findings, verworfen)
+    # Gescheiterte Gegenpruefung ist Lauf-Fehler; nur der Geheimnis-Riegel geht vor.
+    if gegenpruefung_gescheitert and code != EX_SECRET:
+        code = EX_RUN_ERROR
     if runden_buch is not None:
         try:
             runden_buch.beenden(code, findings)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             pruef_runden.ausfall(exc)
+    if gegenpruefung_gescheitert:
+        return code
     label = EXIT_VERDICT_LABEL[code]
     # SYS-URTEIL-HINWEIS-01 W1 (Audit-Tor-Riegel): ein GO, das nicht-bindende
     # Hinweise traegt, wird dem Router VORGELEGT statt still als Exit 0
@@ -5698,7 +5724,8 @@ def cmd_check(args, register=None):
     if audit_lauf is not None:
         try:
             report.update(audit_lauf.abschliessen())
-        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit) as exc:
+        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
+                subprocess.SubprocessError) as exc:
             sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
             return EX_RUN_ERROR
         report["router_lektuere_noetig"] = bool(
