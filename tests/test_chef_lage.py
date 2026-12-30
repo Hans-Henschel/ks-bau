@@ -1186,3 +1186,22 @@ def test_nachzug_frist_gilt_je_ort(c, monkeypatch, orte, frist):
     assert c.nachziehen("A", 123) == 0
     assert fristen == [frist]
     assert a.chef_nachzug_lesen()["grund"] == "Nachzug nach %d s beendet" % frist
+
+
+# Naechster: test_tor_meldet_nur_bei_abgelehntem_vorspulen; dort gibt es nur einen Ort.
+# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 4 | attach the reason only to the place it names
+def test_rueckstand_grund_nur_am_verursachenden_ort(c, gitlage, monkeypatch):
+    import worker_automationen
+    erster, zweiter = str(gitlage.haupt), str(gitlage.haupt) + "/."     # derselbe Baum, zwei Orte
+    monkeypatch.setattr(worker_automationen, "_precheck_orte", lambda: [erster, zweiter])
+
+    def details():
+        return {p["schluessel"]: p["detail"] for p in c.rueckstand_lesen()
+                if p["schluessel"] in ("werkzeugort", "hauptordner")}
+
+    gitlage.ergebnis("abgelehnt", "Torende nicht abgewartet; Ort %s: schmutzig; Rest" % erster)
+    assert details() == {"werkzeugort": "Ort %s: Torende nicht abgewartet; schmutzig; Rest" % erster,
+                         "hauptordner": "Ort %s: nicht versucht" % zweiter}
+    gitlage.ergebnis("abgelehnt", "Ort %s: vorgespult; Ort %s: nicht auf main" % (erster, zweiter))
+    assert details() == {"werkzeugort": "Ort %s: vorgespult" % erster,
+                         "hauptordner": "Ort %s: nicht auf main" % zweiter}

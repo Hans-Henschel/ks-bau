@@ -227,6 +227,24 @@ def _git(haupt, *args, check=True, frist=None):
     return p
 
 
+def _grund_am_ort(grund, ort, orte):
+    """Nachzug-Grund fuer den Ort `ort`. Bei zwei Orten traegt `grund` "Ort <x>: " je versuchtem Ort; der
+    letzte genannte ist der, an dem der Nachzug hielt, ein nicht genannter wurde nicht versucht."""
+    if len(orte) == 1:
+        return grund
+    marke = "Ort %s: " % ort
+    stellen = {o: grund.find("Ort %s: " % o) for o in orte}
+    halt = max(stellen, key=stellen.get)
+    if stellen[halt] < 0:      # Grund ohne Ortsangabe (Fehler vor oder neben dem Nachzug)
+        return marke + grund
+    if stellen[ort] < 0:
+        return marke + "nicht versucht"
+    if ort == halt:
+        vermerk = grund[:min(s for s in stellen.values() if s >= 0)]
+        return marke + vermerk + grund[stellen[ort] + len(marke):]
+    return marke + grund[stellen[ort] + len(marke):stellen[halt]].rstrip("; ")
+
+
 def rueckstand_lesen(*, frist=None):
     # Dieselben Orte wie die Vorpruefung der uebrigen Wecker: Werkzeug-Ort, dann Auftrags-Ort (oder nur einer).
     from worker_automationen import _precheck_orte
@@ -268,7 +286,7 @@ def rueckstand_lesen(*, frist=None):
                 raise ValueError("Fehlende Änderungsstände ohne Datum")
             if jetzt() - datum(zeiten[0]) > timedelta(minutes=RUECKSTAND_MIN) and n is not None and n["art"] == "abgelehnt":
                 p.append(kandidat(schluessel, "Hauptordner-Rückstand", stand, "rueckstand", seit=zeiten[0],
-                                  detail=ortsangabe + n["grund"]))
+                                  detail=_grund_am_ort(n["grund"], ort, orte)))
     kopf = []
     if veraltet:
         kopf.append(lesefehler("Abgleich mit GitHub", "abgleich-alt", "Letzter erfolgreicher Abgleich älter als drei Stunden"))
@@ -480,9 +498,9 @@ def nachziehen_kern(lauf_id, vermerk=""):
         except TimeoutError:
             belegt = True
             raise
+    orte, gruende, haupt = [], [], None
     try:
         orte = _precheck_orte()
-        gruende = []
         for haupt in orte:      # beim ersten Ort, der nicht nachzieht, ist Schluss
             head = _git(haupt, "rev-parse", "HEAD").stdout.strip()
             r = _pr_nachzug_unter_g(str(ROOT), haupt, "", head, lock_timeout=SPERRE_S,
@@ -493,7 +511,8 @@ def nachziehen_kern(lauf_id, vermerk=""):
                 break
         grund = "; ".join(gruende)
     except Exception as exc:  # Systemgrenze Hintergrund-Nachzug: Ergebnis statt verlorener Marke.
-        art, grund = "abgelehnt", str(exc)
+        art = "abgelehnt"
+        grund = "; ".join(gruende + ["Ort %s: %s" % (haupt, exc)]) if len(orte) > 1 else str(exc)
     ablage.chef_nachzug_ende(lauf_id, art, vermerk + grund, zeit=jetzt())
     return 0
 

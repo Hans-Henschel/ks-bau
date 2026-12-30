@@ -189,8 +189,8 @@ def test_zurueck_ueberschreibt_spaetere_aenderung_nicht_still(lage):
     text = lauf(orca, wau.EXIT_ABWEICHUNG, ausfuehren=True, zurueck=True)
     assert orca.stand == [bewusst, vorher[1]]
     assert "enabled" in text and "rrule" in text and "--nur KS-Worker-a" in text, text
-    with pytest.raises(WorkerFehler, match="rrule"):      # Zeit laesst sich nicht zuruecksetzen: laut
-        lauf(orca, ausfuehren=True, zurueck=True, nur="a")
+    text = lauf(orca, wau.EXIT_ABWEICHUNG, ausfuehren=True, zurueck=True, nur="a")     # Zeit bleibt: laut
+    assert "lässt sich nicht zurücksetzen · rrule" in text, text
     assert orca.stand[0] == dict(vorher[0], rrule="0 5 * * *")
 
 
@@ -421,3 +421,45 @@ def test_ohne_nur_bleibt_newsfeed(lage):
     assert orca.stand[0] == vorher[0] and klon in orca.stand[1]["prompt"]
     lauf(orca, ausfuehren=True, nur="newsfeed")
     assert klon in orca.stand[0]["prompt"] and orca.stand[0]["enabled"] is False
+
+
+# Naechster: test_zurueck_ueberschreibt_spaetere_aenderung_nicht_still; dort ist die Sicherung nach dem Lauf offen.
+# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 2 | set the backup aside once the resettable fields match
+def test_zurueck_verbraucht_sicherung_trotz_festem_feld(lage):
+    haupt, _, ablage = lage
+    orca = Orca([wecker(haupt, "KS-Worker-a", 1)])
+    vorher = copy.deepcopy(orca.stand[0])
+    lauf(orca, ausfuehren=True)
+    orca.stand[0]["rrule"] = "0 5 * * *"
+    text = lauf(orca, wau.EXIT_ABWEICHUNG, ausfuehren=True, zurueck=True, nur="a")
+    assert orca.stand[0] == dict(vorher, rrule="0 5 * * *")
+    assert "Sicherung verbraucht" in text, text
+    assert not list(ablage.rglob("id-1.json")) and len(list(ablage.rglob("id-1.verbraucht-*.json"))) == 1
+
+
+# Naechster: test_soll_haengt_nicht_am_aufruf_ort (Routine mit Platzhalter); eine Wache hat keinen Platzhalter.
+# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 3 | apply the same path mapping to the wache prompt
+def test_wache_auftrag_folgt_dem_umstellen(lage, monkeypatch):
+    haupt, klon, _ = lage
+    wache = {"wache": "w", "bot": "b1", "cron": "0 4 * * *", "modell": "claude-haiku-4-5",
+             "auftrag": "python %s/scripts/y.py zeigen" % haupt}
+    plan = {"zeitzone": "Europe/Berlin", "routinen": [], "wachen": [wache]}
+    soll = wau.soll_wecker(plan, wache, "claude", "claude-haiku-4-5")
+    assert klon + "/scripts/y.py" in soll["prompt"] and haupt + "/scripts" not in soll["prompt"]
+    monkeypatch.setattr(wau, "modell_waehlen", lambda routing: ("claude", "claude-haiku-4-5"))
+    stand = {"id": "id-1", "name": soll["name"], "enabled": False, "rrule": soll["cron"],
+             "timezone": soll["zeitzone"], "missedRunGraceMinutes": soll["nachhol"],
+             "precheck": {"command": soll["precheck"]},
+             "bot": {"botId": "b1", "runsIn": "new",
+                     "agentSetup": {"agent": "claude", "launch": {"model": "claude-haiku-4-5"}}}}
+
+    def orca(argv):
+        ergebnis = {"bots": [{"id": "b1", "name": "b1"}]} if argv[0] == "bot" else {"automations": [stand]}
+        return 0, json.dumps({"ok": True, "result": ergebnis}), ""
+
+    # vor dem Umstellen (roh, mit und ohne Absender-Marke) und danach: keine Abweichung
+    for prompt in (wache["auftrag"], wau.soll_wecker(plan, wache, "claude", "x")["prompt_bestand"][1],
+                   soll["prompt"]):
+        stand["prompt"] = prompt
+        aus = []
+        assert wau.zeigen(plan, "b1", orca=orca, ausgabe=aus.append) == wau.EXIT_OK, "\n".join(aus)

@@ -461,15 +461,21 @@ def gedaechtnis_export():
 def fall_fix(test, commit):
     """W13 E5: setzt den Fix-Zeitpunkt eines Tests (`wackler_fix`) von Hand; ohne Tafel, ohne Bericht.
 
-    Der Commit wird ueber `ticket_sitzung._gh` aufgeloest (Zeitpunkt = Commit-Datum, UTC); ein unbekannter
-    Commit ist ein lauter Fehler und schreibt nichts."""
+    Der Commit wird ueber `ticket_sitzung._gh` aufgeloest (Zeitpunkt = Commit-Datum, UTC): erst im Ticket-Repo,
+    dann im Repo des laufenden Skripts (`{owner}/{repo}`). Nur "No commit found" fuehrt zum zweiten Repo;
+    jeder andere Fehler und ein in beiden unbekannter Commit sind laut und schreiben nichts."""
     import ticket_sitzung as ts
     if not isinstance(test, str) or not test.strip() or not isinstance(commit, str) or not commit.strip():
         raise WorkerFehler("fall-fix: Test und Commit angeben")
-    try:
-        text = ts._gh("api", "repos/%s/commits/%s" % (ts.TICKET_REPO, commit))
-    except SystemExit as exc:
-        raise WorkerFehler("fall-fix: Commit %r unbekannt oder nicht lesbar: %s" % (commit, exc.code)) from None
+    for repo in (ts.TICKET_REPO, "{owner}/{repo}"):
+        try:
+            text = ts._gh("api", "repos/%s/commits/%s" % (repo, commit))
+            break
+        except SystemExit as exc:
+            # Wortlaut von `gh` bei HTTP 422 (gemessen am echten Ticket-Repo); 404/Netz/Anmeldung bleiben laut.
+            if repo == ts.TICKET_REPO and "No commit found for SHA" in str(exc.code):
+                continue
+            raise WorkerFehler("fall-fix: Commit %r unbekannt oder nicht lesbar: %s" % (commit, exc.code)) from None
     try:
         daten = json.loads(text)
         sha = daten["sha"]

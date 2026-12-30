@@ -533,3 +533,57 @@ def test_mcp_eintrag_kommt_geschlossen_vom_werkzeug_ort(orte, werkzeug, auftrags
 
     inv = pl.inventar(klon, SimpleNamespace(root=klon, lauf=nicht_da), [auftrag])
     assert [(p["paket"], p["paket_art"], p["dienst"]) for p in inv["programme"] if p["art"] == "mcp-server"] == [soll]
+
+
+# Naechster: tests/test_worker_ablage.py::test_w13_fall_fix_unbekannter_commit_ist_laut; dort nur ein Repo.
+# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 1 | query the ticket repo first and then the script's own repo
+@pytest.mark.parametrize("fehler, abfragen", [("gh: No commit found for SHA: abc (HTTP 422)", 2),
+                                              ("gh: Not Found (HTTP 404)", 1)])
+def test_fall_fix_sucht_auch_im_repo_des_skripts(monkeypatch, fehler, abfragen):
+    import ticket_sitzung as ts
+    import worker_ablage as wa
+    rufe = []
+
+    def gh(*args):
+        rufe.append(args[1])
+        if ts.TICKET_REPO in args[1]:
+            raise SystemExit(fehler)
+        return json.dumps({"sha": "f" * 40, "commit": {"committer": {"date": "2026-12-01T10:00:00Z"}}})
+
+    monkeypatch.setattr(ts, "_gh", gh)
+    if abfragen == 2:
+        assert wa.fall_fix("t::a", "abc")[0] == "f" * 40
+        assert rufe[1] == "repos/{owner}/{repo}/commits/abc"
+    else:
+        with pytest.raises(WorkerFehler, match="404"):
+            wa.fall_fix("t::a", "abc")
+    assert len(rufe) == abfragen and ts.TICKET_REPO in rufe[0]
+
+
+# Naechster: test_herkunft_nicht_lesbar_endet_mit_ergebnis_statt_traceback; dort laeuft der Starter, nicht main().
+# Rueckverfolgung: Code-Durchsicht 24a48ca52823, Fund 1 | catch both errors in `programm_liste.main`
+@pytest.mark.parametrize("skript, fehler", [("langfuse_bewertung", WorkerFehler), ("programm_liste", WorkerFehler),
+                                            ("programm_liste", FileNotFoundError)])
+def test_main_meldet_ortsfehler_als_eine_zeile(monkeypatch, capsys, skript, fehler):
+    import langfuse_bewertung as lb
+
+    def werfen(*a, **kw):
+        raise fehler("Ort fehlt")
+
+    modul, name, argv = ((lb, "stichprobe", ["stichprobe", "--datei", "x"]) if skript == "langfuse_bewertung"
+                         else (pl, "sammeln", []))
+    monkeypatch.setattr(modul, name, werfen)
+    assert modul.main(argv) == 1
+    assert capsys.readouterr().err == "[%s] Fehler: Ort fehlt\n" % skript
+
+
+# Naechster: test_auftragsort_fehlt_oder_leer_bricht_ab; dort setzt der Test die Variable selbst und will sie.
+# Rueckverfolgung: Code-Durchsicht 21523ae91548, Fund 5 | add `KS_AUFTRAG_ORT` to `_ORTS_VARIABLEN`
+@pytest.mark.parametrize("hilfe", ["eigener_baum", "ohne_orte"])
+def test_ort_hilfen_nehmen_auftragsort_weg(tmp_path, monkeypatch, hilfe):
+    import os
+
+    import _ort_hilfe
+    monkeypatch.setenv("KS_AUFTRAG_ORT", str(repo(tmp_path / "echt")))
+    getattr(_ort_hilfe, hilfe)(monkeypatch)
+    assert "KS_AUFTRAG_ORT" not in os.environ

@@ -369,10 +369,13 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
     Ein Chat-Fehler bricht ab; nur mit Liste `chat_fehler` (`zeigen`) wird er dort gesammelt und
     das Soll ohne `chat_id` gebaut, damit die uebrigen Pruefungen laufen."""
     from absender_marke import mit_absender_marke
+    bestand = ()
     if "wache" in r:
         modell = r["modell"]
         modell_pruefen(agent, modell)
-        prompt = r["auftrag"]
+        # Derselbe Pfadtausch wie `umstellen`; der unveraenderte Auftrag bleibt fuer `vergleichen` gueltig.
+        prompt = _pfad_tauschen(r["auftrag"], wecker_hauptordner(), werkzeug_ort_text(main_root))
+        bestand = (r["auftrag"], mit_absender_marke(r["auftrag"]))
     else:
         # Zeitplan traegt den Platzhalter; in Wecker-Befehlen steht er fuer den Werkzeug-Ort.
         befehl = r["befehl"].replace(HAUPTORDNER_PLATZHALTER, werkzeug_ort_text())
@@ -401,6 +404,7 @@ def soll_wecker(plan, r, agent, modell, main_root=None, *, chats=None, chat_fehl
         agent = modell = None
     return {"chat_name": chat_name, "chat_id": chat_id, "name": NAMENS_VORSATZ + wecker_name(r), "cron": r["cron"], "zeitzone": plan["zeitzone"],
             "bot": r["bot"], "agent": agent, "modell": modell, "prompt": mit_absender_marke(prompt),
+            "prompt_bestand": bestand,
             "runs_in": runs_in, "precheck_timeout_s": r.get("precheck_timeout_s"),
             "precheck": precheck, "nachhol": NACHHOL_MINUTEN}
 
@@ -525,8 +529,8 @@ def vergleichen(soll, wecker, soll_bot_id, chats=None):
         if not da:
             unterschiede.append("%s: nicht messbar, Feld `%s` fehlt in der Orca-Ausgabe" % (titel, ".".join(pfad)))
         elif ist != erwartet:
-            if titel == "Prompt" and _alte_absender_marke(soll, wecker):
-                continue
+            if titel == "Prompt" and (_alte_absender_marke(soll, wecker) or ist in soll["prompt_bestand"]):
+                continue     # Wache vor dem Umstellen: der Auftrag wie im Zeitplan ist kein Unterschied
             if titel in ("Prompt", "Precheck") and _zeigt_auf_hauptordner(ist, erwartet):
                 unterschiede.append("%s: %s (zeigt noch auf den Hauptordner)" % (titel, NICHT_UMGESTELLT))
                 continue
@@ -976,6 +980,7 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                               for f in ("prompt", "precheck")})
 
     plan, am_ziel, ausgelassen, offen = [], [], [], False
+    nicht_ruecksetzbar = {}     # id -> Felder, die schon als `fest` gemeldet sind
     for w in wecker:
         name, alt = w.get("name"), _stand(w)
         if zurueck:
@@ -1022,7 +1027,9 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
                 ausgabe("%s · WARNUNG · lässt sich nicht zurücksetzen · %s: Orca %r · gesichert %r"
                         % (name, feld, ist, soll))
             offen = offen or bool(fest)
+            nicht_ruecksetzbar[w.get("id")] = {a[0] for a in fest}
             if not _abweichungen(alt, neu):
+                am_ziel.append(w)     # alles Ruecksetzbare stimmt: Sicherung ist verbraucht
                 continue
         plan.append((w, neu))
 
@@ -1054,7 +1061,8 @@ def umstellen(*, ausfuehren=False, nur=None, zurueck=False, orca=orca_lauf, ausg
     for w, neu in plan:
         try:
             gelesen = _aendern_und_pruefen(w, neu, orca)
-            rest = _abweichungen(gelesen, _sicherung_lesen(w["id"])) if zurueck else []
+            rest = [a for a in _abweichungen(gelesen, _sicherung_lesen(w["id"]))
+                    if a[0] not in nicht_ruecksetzbar[w["id"]]] if zurueck else []
             if rest:
                 raise WorkerFehler("weicht weiter von der Sicherung ab · %s"
                                    % " · ".join("%s: Orca %r · gesichert %r" % a for a in rest))

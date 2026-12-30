@@ -2083,6 +2083,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    import worker_tafel     # schon fuer den Auftrags-Ort genutzt; traegt dessen WorkerFehler
+
     try:
         if args.befehl == "stichprobe":
             print("\n".join(stichprobe(args.datei)))
@@ -2124,7 +2126,7 @@ def main(argv=None) -> int:
                 sys.stderr.write("[langfuse_bewertung] Ausfall: %s\n" % ausfall)
             return 1 if (ergebnis.fehler or ergebnis.ausfaelle) else 0
         zeile = fund(args.pruefung, args.platz, args.urteil, args.grund)
-    except spuren_backend.SpurenBackendFehler as exc:
+    except (spuren_backend.SpurenBackendFehler, worker_tafel.WorkerFehler) as exc:
         sys.stderr.write("[langfuse_bewertung] Fehler: %s\n" % exc)
         return 1
     print(zeile)

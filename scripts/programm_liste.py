@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -885,7 +886,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
-    inv = sammeln(Path(__file__).resolve().parents[1])
+    import worker_tafel     # wie in `sammeln`; traegt dessen WorkerFehler
+    try:
+        inv = sammeln(Path(__file__).resolve().parents[1])
+    except (worker_tafel.WorkerFehler, FileNotFoundError) as exc:
+        print("[programm_liste] Fehler: %s" % exc, file=sys.stderr)
+        return 1
     print(json.dumps(inv, ensure_ascii=False, indent=None if args.json else 2))
     return 0 if inv["programme"] else 1
 
