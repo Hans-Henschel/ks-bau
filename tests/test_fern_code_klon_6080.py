@@ -377,6 +377,75 @@ def test_6080_fehlender_klon_nennt_befehle(fern, monkeypatch):
                             ("agent", "launch")) for c in fern.calls)
 
 
+def test_6080_fehlender_klon_trotz_ticket_ordner(fern):
+    # Fehler vor RED: unbekannte repoId verdeckt beide Handgriffe bei fehlendem Klon.
+    # Naechster Test test_6080_fehlender_klon_nennt_befehle hat keinen Ticket-Ordner.
+    fern.repos.pop()
+    fern.eintraege[0]["repoId"] = "nicht-gelistet"
+    with pytest.raises(ot.Abbruch) as exc:
+        ot.fern_starten(fern, SimpleNamespace(rechner="ziel", nr="6080", rolle=None),
+                        "test-session", "ticket")
+    text = str(exc.value)
+    assert "Herkunft" in text
+    assert 'gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"' in text
+    assert 'orca repo add --path "<Ablage>/ks-bau/_haupt"' in text
+    assert "Ersatz:" not in text
+    assert not any(c[:2] in (("terminal", "create"), ("repo", "add"),
+                            ("agent", "launch")) for c in fern.calls)
+
+
+@pytest.mark.parametrize("zweig", ["fern_starten", "werkzeugfehler"])
+@pytest.mark.parametrize("schalter,sperre", [("alt", False), ("ks-bau", False), ("ks-bau", True)])
+def test_6080_auf_ohne_orca_behaelt_ersatz(fern, monkeypatch, zweig, schalter, sperre):
+    # Fehler vor RED: Klon-Wahl bei Orca-Ausfall verliert den Handlauf-Ersatz.
+    # Naechster Test test_6080_unklare_herkunft_sperrt prueft keinen Ersatz und keinen Ausfall.
+    monkeypatch.setenv("KS_TICKET_WEG", schalter)
+    orca = fern.orca
+
+    def antwort(*args, **kwargs):
+        if args[:2] == ("repo", "list") and not sperre:
+            raise ot.OrcaAusfall("Ziel antwortet nicht")
+        return orca(*args, **kwargs)
+
+    monkeypatch.setattr(fern, "orca", antwort)
+    if sperre:
+        fern.eintraege[0]["repoId"] = "nicht-gelistet"
+    args = SimpleNamespace(rechner="ziel", nr="6080", rolle=None)
+    with pytest.raises(ot.Abbruch) as exc:
+        if zweig == "fern_starten":
+            ot.fern_starten(fern, args, "test-session", "ticket")
+        else:
+            # V4: nur vorgelagerte lokale Systemgrenzen ersetzen; Klon-Wahl bleibt echt.
+            import ticket_sitzung as ts
+            monkeypatch.setenv(ot.SESSION_VAR, "test-session")
+            monkeypatch.setattr(fern, "rolle", lambda *a: "planer", raising=False)
+            monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [])
+            monkeypatch.setattr(ts, "ks_bau_klon", lambda: Path("D:/caller/ks-bau"))
+            monkeypatch.setattr(ts, "ticket_projekt_pruefen", lambda *a: None)
+
+            def werkzeugfehler(*a):
+                raise ot.Abbruch("Werkzeug nicht verfuegbar")
+
+            monkeypatch.setattr(ot, "werkzeug_installiert", werkzeugfehler)
+            args.ohne_start, args.titel, args.projekt, args.agent = False, None, None, "claude"
+            ot.starten(fern, args)
+    text = str(exc.value)
+    assert ("Ersatz:" in text) is (not sperre)
+    if sperre:
+        assert "Herkunft" in text
+        assert "python scripts/orca_ticket.py auf" not in text
+    else:
+        assert "Ziel antwortet nicht" in text
+        assert "python scripts/orca_ticket.py auf 6080" in text
+        assert "--ohne-start" in text
+        assert ("im Klon D:/test/alt" if schalter == "alt" else
+                "im Klon <Ablage>/ks-bau/_haupt") in text
+    if zweig == "werkzeugfehler":
+        assert "Werkzeug nicht verfuegbar" in text
+    assert not any(c[:2] in (("terminal", "create"), ("repo", "add"),
+                            ("agent", "launch")) for c in fern.calls)
+
+
 @pytest.mark.parametrize("befehl", ["ende", "ruhen", "neustart"])
 def test_6080_falscher_ort_am_ziel_sperrt(fern, monkeypatch, capsys, befehl):
     # Fehler vor RED: Ziel-Code fuehrt den Einstieg trotz falsch abgeleitetem Ort aus.

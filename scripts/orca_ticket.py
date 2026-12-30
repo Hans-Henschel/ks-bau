@@ -9400,6 +9400,9 @@ def fern_teilzustand(naht, umgebung, nr, vorher, fernzustand=None, *, repo="kalt
 
 KS_KENNUNG = "github.com/Hans-Henschel/kalter-stern"
 KS_BAU_KENNUNG = "github.com/Hans-Henschel/ks-bau"
+KS_BAU_KLON_HANDGRIFFE = (
+    'Am Ziel klonen: gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"\n'
+    'Vorhandenen Klon in Orca anmelden: orca repo add --path "<Ablage>/ks-bau/_haupt"')
 
 
 def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=False):
@@ -9411,6 +9414,7 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
     Zweig, unbekannte/gemischte Herkunft oder fehlender lokaler Host-Beleg sperrt.
     """
     klon = klon or klon_pfad(naht, rechner)
+    ks_bau_fehlt = False
     try:
         repos = naht.orca("repo", "list", "--environment", rechner)["repos"]
         if not isinstance(repos, list):
@@ -9421,6 +9425,7 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
             if r["id"] in herkunft and herkunft[r["id"]] != kennung:
                 raise ValueError("Repo-Id mit mehreren Herkuenften")
             herkunft[r["id"]] = kennung
+        ks_bau_fehlt = KS_BAU_KENNUNG not in herkunft.values()
         ordner = [e for e in (worktrees if worktrees is not None else [])
                     if re.fullmatch(r".*\.worktrees/" + re.escape(str(nr)),
                                     e["path"].replace("\\", "/").rstrip("/"))]
@@ -9436,7 +9441,8 @@ def fern_code_klon(naht, rechner, nr, worktrees, *, klon=None, repo=None, start=
         if not gefunden.issubset({KS_KENNUNG, KS_BAU_KENNUNG}) or len(gefunden) > 1:
             raise ValueError("Ticket-Herkunft unbekannt oder aus beiden Repos")
     except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise Abbruch(f"Code-Klon: Herkunft am Rechner {rechner} nicht belegbar: {exc}; nichts geaendert") from exc
+        handgriffe = "\n" + KS_BAU_KLON_HANDGRIFFE if ks_bau_fehlt else ""
+        raise Abbruch(f"Code-Klon: Herkunft am Rechner {rechner} nicht belegbar: {exc}; nichts geaendert{handgriffe}") from exc
     if start:
         repo = "kalter-stern" if fern_weg_wert() == "alt" else None
         if not ordner and worktrees is not None and repo is None and nr is not None:
@@ -9543,8 +9549,7 @@ def klon_pfad(naht, rechner, kennung=KS_KENNUNG, _repos=None, *, leer_erlaubt=Fa
         return None  # Lesbare Repo-Liste ohne KS-Klon: kein Suchtreffer, kein Ausfall.
     if not treffer and kennung == KS_BAU_KENNUNG:
         raise Abbruch(f"ks-bau-Klon fehlt oder ist in Orca nicht angemeldet (Rechner {rechner}); nichts geaendert.\n"
-                      'Am Ziel klonen: gh repo clone Hans-Henschel/ks-bau "<Ablage>/ks-bau/_haupt"\n'
-                      'Vorhandenen Klon in Orca anmelden: orca repo add --path "<Ablage>/ks-bau/_haupt"')
+                      + KS_BAU_KLON_HANDGRIFFE)
     if len(treffer) != 1:
         raise Abbruch(f"Klon am Rechner {rechner} nicht eindeutig ({len(treffer)} Treffer fuer {kennung}); "
                       f"Kandidaten: {', '.join(kandidaten) if kandidaten else 'keiner'}\n{hinweis}")
@@ -9571,6 +9576,20 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     return (f'Ersatz: am Rechner {rechner} lokal angemeldet (PowerShell) im Klon {klon} '
             f'`{fern_weg_zuweisung()}python scripts/orca_ticket.py auf {nr} --starter orca_session_id:{sitzung} '
             f'--ohne-start{rollen_arg}{ticket_arg}` ausfuehren und {danach}')
+
+
+def fern_start_klon(naht, rechner, nr, worktrees, klon, sitzung, rolle, starter_ticket):
+    """Nur bei Orca-Ausfall den Handlauf behalten, nie bei einer Herkunfts-Sperre."""
+    try:
+        return fern_code_klon(naht, rechner, nr, worktrees, klon=klon, start=True)
+    except Abbruch as exc:
+        ursache = exc
+        while ursache is not None:
+            if isinstance(ursache, OrcaAusfall):
+                ziel = klon if fern_weg_wert() == "alt" else "<Ablage>/ks-bau/_haupt"
+                raise Abbruch(f"{exc}\n{fern_ersatz(nr, sitzung, rolle, rechner, ziel, starter_ticket)}") from exc
+            ursache = ursache.__cause__
+        raise
 
 
 def fern_chat_pruefen(naht, umgebung, ordner, sid, ort):
@@ -10201,9 +10220,9 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
     suche = TicketOrdnerSuche(naht)
     # Herkunft vor der Anlage lesen, ohne Repo-Grenze fuer Eltern oder Kinder.
     ziel_liste = suche.liste(umgebung)
-    code_klon, _ = fern_code_klon(naht, umgebung, args.nr,
-                                  ziel_liste["worktrees"] if ziel_liste is not None else None,
-                                  klon=klon, start=True)
+    code_klon, _ = fern_start_klon(naht, umgebung, args.nr,
+                                   ziel_liste["worktrees"] if ziel_liste is not None else None,
+                                   klon, sitzung, args.rolle, starter_ticket)
     bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
                                          for e in ziel_liste["worktrees"])
     planer_warnungen = planer_zuordnen(
@@ -10667,9 +10686,9 @@ def starten(naht, args):
             suche = TicketOrdnerSuche(naht)
             ziel_liste = suche.liste(args.rechner)
             try:
-                code_klon, _ = fern_code_klon(naht, args.rechner, args.nr,
-                                              ziel_liste["worktrees"] if ziel_liste is not None else None,
-                                              klon=klon, start=True)
+                code_klon, _ = fern_start_klon(naht, args.rechner, args.nr,
+                                               ziel_liste["worktrees"] if ziel_liste is not None else None,
+                                               klon, sitzung, args.rolle, starter_ticket)
             except Abbruch as klon_fehler:
                 raise Abbruch(f"{exc}; nichts geaendert\nErsatz-Code-Klon nicht bestimmbar: {klon_fehler}") from exc
             ersatz = fern_ersatz(args.nr, sitzung, args.rolle, args.rechner, code_klon, starter_ticket)
