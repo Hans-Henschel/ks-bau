@@ -1,5 +1,6 @@
 """E3/E5: echte Parser, ausschließlich Attrappen an der Prozess-/GitHub-Grenze."""
 from datetime import date, datetime, timezone
+import importlib
 import itertools
 import json
 import os
@@ -15,6 +16,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from _ort_hilfe import ohne_orte
 import cockpit_erzeuger as ce
 import cockpit_quellen as cq
 import halte_tafel as ht
@@ -42,6 +44,12 @@ def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
         (papier / rel).mkdir(parents=True)
     monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
     import worker_tafel
+    # Vorab laden ohne geerbte Orte: Import-Konstanten duerfen daran nicht scheitern
+    # und from-Imports duerfen den Ersatz nicht dauerhaft uebernehmen.
+    with monkeypatch.context() as lade_umgebung:
+        ohne_orte(lade_umgebung)
+        for name in ('routinen_karte', 'worker_werte'):
+            importlib.import_module(name)
     monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
 
 
@@ -4821,7 +4829,7 @@ def test_e13_schonmodus_endet_vor_der_zeitgrenze(tmp_path, monkeypatch, capsys, 
 # test_graph_alle_ordner_und_eigene_endmarke; keiner prueft Ticket-Repo, Papier-Ort oder ks-bau.
 def _e16_umgebung(monkeypatch, tmp_path):
     """Eigener System-Ort mit Papier; main() setzt Variablen, monkeypatch raeumt sie wieder ab."""
-    for name in ('GH_REPO', 'KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT', 'KS_KARTE_SKRIPT'):
+    for name in ('GH_REPO', 'KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT', 'KS_KARTE_SKRIPT', 'KS_TICKET_WORKTREES'):
         monkeypatch.setenv(name, 'x')
         monkeypatch.delenv(name)
     ort = tmp_path / 'ort'
@@ -4835,7 +4843,7 @@ def _e16_umgebung(monkeypatch, tmp_path):
 
 def _e16_repo_lauf(monkeypatch, capsys):
     """Echter Einstieg `wartende`; aufgezeichnet wird GH_REPO, das jedes Kind saehe."""
-    import cockpit_kurz  # noqa: F401  (Import ruft git; vor der Prozess-Attrappe laden)
+    importlib.import_module('cockpit_kurz')  # Import ruft git; vor der Prozess-Attrappe laden.
     gesehen = []
 
     def run(args, **kw):
