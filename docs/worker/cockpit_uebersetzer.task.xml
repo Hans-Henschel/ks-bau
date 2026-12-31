@@ -3,11 +3,34 @@
   Vorlage fuer KS_cockpit_uebersetzer (#5209); keine automatische Anmeldung.
   Wert | Quelle | Folge:
   15 Minuten (PT15M) | Hans' Ja vom 2026-12-31, Kommentar 8257098244 |
-    ohne neue Eintraege kein Modellaufruf.
+    ohne neue Eintraege kein Modellaufruf; nach technischen Fehlern Pause
+    von 1, 2, 4, 8, danach jeweils 16 Laeufen (bis zu 4 Stunden, ⚠ BAUCH).
   Startminute 13 | rund 4 Minuten nach dem Sammler, ⚠ BAUCH |
     versetzter Start statt gleichzeitigem Takt.
   PT0S | der Adapter endet ueber Lebenszeichen | keine Stoppuhr.
   IgnoreNew | Doppelstart-Schutz der Aufgabe | dazu die Sperre uebersetzer.lock.
+
+  Anlegen bleibt Handgriff, diese Vorlage meldet nichts automatisch an:
+  1. Mit python scripts/ks_ort_abgleich.py erzeugen die Vorlage nach <ZIEL>
+     erzeugen; dabei Schalter repo mit <ks-bau-Klon>, Schalter ort mit dem
+     System-Ort und Schalter ziel mit <ZIEL> angeben. Ohne Schalter repo
+     koennte die Vorlage aus einer anderen installierten Fassung kommen.
+  2. In einer PowerShell-Konsole die erzeugte Vorlage lesen, UTF-16-Kopfzeile,
+     vollen pythonw.exe-Pfad und das aktuelle Konto USERDOMAIN\USERNAME setzen:
+    $ziel = '<ZIEL>'
+    $x = Get-Content -Raw -Encoding UTF8 (Join-Path $ziel 'aufgaben\cockpit_uebersetzer.task.xml')
+    $x = $x -replace 'encoding="UTF-8"','encoding="UTF-16"'
+    $pythonExe = (Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+      Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1).Source
+    if (-not $pythonExe) { throw 'Keine echte python.exe im PATH.' }
+    $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
+    if (-not (Test-Path -LiteralPath $pythonwExe)) { throw "pythonw.exe fehlt neben $pythonExe." }
+    $x = $x.Replace('<Command>pythonw.exe</Command>', "<Command>$pythonwExe</Command>")
+    $konto = "$env:USERDOMAIN\$env:USERNAME"
+    $x = $x.Replace('KS_CURRENT_USER_PLACEHOLDER', $konto)
+    Register-ScheduledTask -TaskName 'KS_cockpit_uebersetzer' -Xml $x
+  schtasks mit /xml scheitert an der UTF-8-Kopfzeile; pythonw.exe ohne vollen
+  Pfad wird von der Aufgabe nicht gefunden (0x80070002). Die Werte unten bleiben.
 -->
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
