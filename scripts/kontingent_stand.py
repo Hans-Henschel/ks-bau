@@ -1,8 +1,10 @@
 """Kontingent bewerten und anzeigen; die Modellwahl nutzt denselben Stand (E3).
 
-Abhaengigkeiten: cockpit_orca_limits.lesen, model_registry; kein Cache.
+Abhaengigkeiten: cockpit_orca_limits.lesen, commandcode_kontingent.lesen,
+model_registry; kein Cache.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -23,6 +25,8 @@ except ZoneInfoNotFoundError:
 
 # Einspritzbare Leser-Naht fuer Tests; produktiv kein Import oder Cache hier.
 lesen = None
+commandcode_lesen = None  # Eigene Systemgrenzen-Naht; lesen ersetzt beide.
+COMMANDCODE_QUELLE = "pi /commandcode-quota"
 
 VOLL = 100  # W-MW-2 Statusregeln, nicht die Anzeige-Warnschwelle 95.
 QUELLE = "Orca (Verlauf und Kommando)"
@@ -34,7 +38,7 @@ def _hinweis(text):
 
 
 def _pruefe_zeilen(zeilen, textfelder):
-    """Nur den von Bewertung/Anzeige genutzten Vertrag des Orca-Lesers pruefen."""
+    """Nur den von Bewertung/Anzeige genutzten Vertrag der Leser pruefen."""
     if not isinstance(zeilen, list):
         raise ValueError("Leser-Format")
     for zeile in zeilen:
@@ -59,6 +63,38 @@ def _pruefe_zeilen(zeilen, textfelder):
                 zeit.astimezone(ZONE).astimezone(timezone.utc)
 
 
+def _vorgabe_lesen(*, jetzt=None):
+    from cockpit_orca_limits import lesen as orca_lesen
+    def commandcode(**kw):
+        if commandcode_lesen is not None:
+            return commandcode_lesen(**kw)
+        # Import und Aufruf gehoeren gemeinsam zur isolierten Systemgrenze.
+        import commandcode_kontingent
+        return commandcode_kontingent.lesen(**kw)
+    kw = {} if jetzt is None else dict(jetzt=jetzt)
+    with ThreadPoolExecutor(max_workers=2) as pool:  # Zwei unabhaengige Quellen parallel.
+        orca = pool.submit(orca_lesen, **kw)
+        cc = pool.submit(commandcode, **kw)
+        stand = orca.result()  # Orca-Ausfall behaelt den bisherigen Rueckweg.
+        try:
+            neu = cc.result()
+            _pruefe_zeilen(neu['anbieter'], ('anbieter', 'fenster'))
+            _pruefe_zeilen(neu['kurze_fenster'], ('anbieter', 'fenster'))
+            if neu['hinweis']:
+                raise ValueError('Command Code nicht lesbar')
+        except Exception:  # Nur neutraler Grund; niemals Fremdtext melden.
+            _hinweis('Command Code nicht lesbar')
+            zeit = datetime.now(ZONE) if jetzt is None else jetzt
+            neu = dict(anbieter=[dict(anbieter='Command Code', fenster='Monat',
+                                       prozent=None, stand=zeit.isoformat(), reset=None)],
+                       kurze_fenster=[])
+    if not stand['lesbar']:
+        return stand
+    return dict(stand,
+                anbieter=[z for z in stand['anbieter'] if z['anbieter'] != 'Command Code'] + neu['anbieter'],
+                kurze_fenster=[z for z in stand['kurze_fenster'] if z['anbieter'] != 'Command Code'] + neu['kurze_fenster'])
+
+
 def lies(*, jetzt=None):
     """Ein Leser-Aufruf; aus und Prozessfehler sind unlesbar, ohne Rohtexte.
 
@@ -71,7 +107,7 @@ def lies(*, jetzt=None):
         try:
             leser = lesen
             if leser is None:
-                from cockpit_orca_limits import lesen as leser
+                leser = _vorgabe_lesen
             stand = leser() if jetzt is None else leser(jetzt=jetzt)
             if not isinstance(stand, dict):
                 raise ValueError("Leser-Format")
@@ -222,6 +258,8 @@ def bewerte(stand, cli, model, konto, *, jetzt=None):
     basis = dict(konto=konto, cli=cli, model=model, status="ungewiss", hinten=False,
                  bis=None, prozent=None, stand=None, reset=None, quelle=QUELLE,
                  grund="Keine Leser-Zeile", fenster=[], kurz=[], hinweis=FENSTER_HINWEIS)
+    if konto == 'commandcode':
+        basis['quelle'] = COMMANDCODE_QUELLE
     if not stand["lesbar"]:
         basis.update(status="fehler", grund=stand["hinweis"])
         return basis
@@ -250,8 +288,6 @@ def bewerte(stand, cli, model, konto, *, jetzt=None):
         basis["hinweis"] = ""
     if zuordnung is not None:
         basis.update(status="ungewiss", hinten=False, bis=None, grund=zuordnung)
-    elif konto == "commandcode":
-        basis.update(status="ungewiss", grund="Keine Limit-Quelle")
     return basis
 
 
@@ -317,9 +353,9 @@ def main(argv=None, *, jetzt=None, kandidaten=None):
             for z in w["fenster"] + w["kurz"]:
                 label = z["konto"] if w["konto"] == "claude:anthropic" else z["fenster"]
                 if not label:
-                    continue  # Command Code hat keine Fensterzeile (leere Quelle)
+                    continue  # Leere Fensterbezeichnungen nicht anzeigen.
                 print(f'[kontingent] HINWEIS: {label}: Prozent {z["prozent"]}; '
-                      f'Stand {_anzeige_zeit(z["stand"])}; Reset {_anzeige_zeit(z["reset"])}; Quelle {QUELLE}')
+                      f'Stand {_anzeige_zeit(z["stand"])}; Reset {_anzeige_zeit(z["reset"])}; Quelle {w["quelle"]}')
         print("[kontingent] HINWEIS: Konten ohne Zahl")
         for w in ohne:
             print(f'[kontingent] HINWEIS: {w["konto"]}: {w["grund"]}')
