@@ -105,6 +105,7 @@ SPERRE_STD_S = 3 * 3600.0
 #: als letzter Ausweg weiter waehlbar; kein Kontingent-Fenster.
 BREMSE_S = 30 * 60.0
 GRUND_BREMSE = "gleichzeitig_gebremst"
+GRUND_GUTHABEN = "guthaben_leer"
 #: Harte Obergrenze JEDER Sperre. WERT: 24 h Â· QUELLE: Hans-Entscheid 2026-08-13
 #: (*"da zb Codex oft schon frueher wieder freigibt, gegen die eigene Ansage"*) Â·
 #: KONSEQUENZ: eine vom Anbieter genannte laengere Frist wird gekappt â€” lieber
@@ -459,9 +460,6 @@ def sperren_auswerten(roh, jetzt=None, auch_abgelaufene=False):
             if feld in wert:
                 out[str(key)][feld] = wert[feld]
     return out
-
-
-GRUND_GUTHABEN = "guthaben_leer"
 
 
 def nur_gebremste_konten(sperren):

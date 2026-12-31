@@ -30,6 +30,46 @@ def test_guthaben_beleg_24h(welt, monkeypatch, tmp_path):
     import build
     import go_nachpruefung as gn
 
+    # #6084 Runde 3: je Belegzeile Bremse ausschliessen, auch ohne Typisierung.
+    # Der Nachbartest prueft nur getypten Bremstext, nicht gemischte Kanaele.
+    fehler = []
+    bremse = "level=ERROR error.error=429: " + beispiele.BREMSE
+    for feld in ("stderr_tail", "abbruch_beleg", "model_error", "note"):
+        pfad = str(tmp_path / ("bremse-" + feld + ".json"))
+        f = dict(finding("429: rate limit reached"), **{feld: bremse})
+        gc._merke_kontingent_sperren([f], pfad=pfad, jetzt=START,
+                                    melder=lambda t: None)
+        if pr.lies_sperren(pfad).get("commandcode", {}).get("grund") == pr.GRUND_GUTHABEN:
+            fehler.append("Bremse als Guthaben: " + feld)
+        # Auch eine ungetypte Bremse allein darf niemals 24 h ausloesen.
+        pfad = str(tmp_path / ("ungetypt-" + feld + ".json"))
+        f = dict(finding(""), strukturierter_fehler_art="",
+                 abbruch_grund="kontingent_erschoepft", **{feld: bremse})
+        gc._merke_kontingent_sperren([f], pfad=pfad, jetzt=START,
+                                    melder=lambda t: None)
+        if pr.lies_sperren(pfad).get("commandcode", {}).get("grund") == pr.GRUND_GUTHABEN:
+            fehler.append("Ungetypte Bremse als Guthaben: " + feld)
+        # Eine getrennte echte Guthaben-Zeile bleibt trotz Bremse gueltig.
+        pfad = str(tmp_path / ("gemischt-" + feld + ".json"))
+        f = dict(finding(LEER), **{feld: bremse})
+        gc._merke_kontingent_sperren([f], pfad=pfad, jetzt=START,
+                                    melder=lambda t: None)
+        if pr.lies_sperren(pfad)["commandcode"]["grund"] != pr.GRUND_GUTHABEN:
+            fehler.append("Echte Guthaben-Zeile verloren: " + feld)
+    # #6084: mehrere Befunde desselben Kontos, Reihenfolge darf nichts aendern.
+    for umgekehrt in (False, True):
+        pfad = str(tmp_path / ("reihenfolge-%s.json" % umgekehrt))
+        befunde = [dict(finding("429: rate limit reached"),
+                        abbruch_grund="kontingent_erschoepft"), finding()]
+        if umgekehrt:
+            befunde.reverse()
+        gc._merke_kontingent_sperren(befunde, pfad=pfad, jetzt=START,
+                                    melder=lambda t: None)
+        eintrag = pr.lies_sperren(pfad)["commandcode"]
+        if eintrag["grund"] != pr.GRUND_GUTHABEN or eintrag["bis"] != START + TAG:
+            fehler.append("Guthaben nach anderem Limit verloren: %s" % umgekehrt)
+    assert fehler == []
+
     f = finding()
     gc._merke_kontingent_sperren([f], pfad=welt["pfad"], jetzt=START,
                                 melder=lambda t: None)
@@ -129,6 +169,25 @@ def test_override_mit_hinweis(welt, monkeypatch):
     assert gc.kandidaten_pruefer(
         "claude", kandidaten_fn=lambda: [dict(cli=A[0], model=A[1])],
         rotation_pfad=welt["pfad"], statistik=stat, melder=lambda t: None) == []
+    # #6084 Runde 3: automatische Reserve trotz Guthaben-Luecke; der
+    # Override-Fall oben startet bewusst und faengt diesen Fehler nicht.
+    reserve_aufrufe = []
+    paar, quelle, _ = gc.waehle_pairing(
+        "claude", kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in (A, B)],
+        reserve_fn=lambda: reserve_aufrufe.append(1) or [dict(cli=G[0], model=G[1])],
+        rotation_pfad=welt["pfad"], melder=lambda t: None, statistik=stat)
+    assert reserve_aufrufe == [1]
+    assert set(paar) == {B, G} and quelle.endswith("+zen-reserve")
+    assert {e[:2] for e in stat["guthaben_leer"]} == {A}
+    # Ohne hilfreiche Reserve bleibt die Wiederwahlzeit benannt.
+    meldungen = []
+    paar, _, _ = gc.waehle_pairing(
+        "claude", kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in (A, B)],
+        reserve_fn=lambda: [], rotation_pfad=welt["pfad"],
+        melder=meldungen.append, statistik=stat)
+    assert paar == [B]
+    assert gc._nicht_pruefbar_ausschluss(stat, 2) == bis
+    assert any("commandcode" in t and bis in t for t in meldungen)
 
 
 def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
@@ -145,6 +204,25 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
     import cockpit_erzeuger as ce
     from test_kontingent_wahl import _ersatz_entscheidung, _report, _finding
 
+    # #6084 Runde 3: ohne gespeicherten Merker keine erfundene 24-h-Zusage.
+    # Der Nachbartest kennt nur den erfolgreichen Schreibweg mit Rueckkehr.
+    ohne_merker = pl._nicht_pruefbar_text(
+        "nicht pruefbar: Kontingent", {"commandcode": ""}, [], [finding()])
+    assert "24 Stunden" not in ohne_merker and "Wiederwahl" not in ohne_merker
+    assert "anderen freigegebenen Weg nutzen" in ohne_merker
+    for zone in ("", " UTC", " CET", " CEST"):
+        rueckkehr = "2033-05-19 03:33" + zone
+        f = dict(finding(), guthaben_wiederwahl=rueckkehr)
+        assert gc._nicht_pruefbar_nach_lauf([f]) == rueckkehr
+        text = pl._nicht_pruefbar_text(
+            "nicht pruefbar: Kontingent", {"commandcode": ""}, [], [f])
+        zeile = "- gegencheck · exit 1 · 0.001 s · " + text
+        treffer = pl.MELDUNG_NICHT_PRUEFBAR.fullmatch(zeile)
+        assert treffer is not None, zeile
+        assert rueckkehr in treffer.group(1)
+    assert pl.MELDUNG_NICHT_PRUEFBAR.fullmatch(
+        "- gegencheck · exit 1 · 0.001 s · " + ohne_merker)
+
     pool = [A]
     karte = gc._pruefkarte()
     original = es.kandidaten
@@ -159,7 +237,8 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
     monkeypatch.setattr(build, "_bau_karte", lambda melder=None: karte)
     monkeypatch.setattr(mk, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(gc, "zugangsliste",
-                        lambda fn=None: [dict(cli=c, model=m) for c, m in pool])
+                        lambda fn=None: fn() if fn else [
+                            dict(cli=c, model=m) for c, m in pool])
     monkeypatch.setattr(gc, "_zen_reserve_default", lambda: [])
     monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: pool)
     merke(welt, A, LEER)
@@ -218,6 +297,13 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
     ent = _ersatz_entscheidung(_report(
         1, [_finding(adapter_exit=1, verdict=None, cli=B[0], model=B[1])]))
     assert ent.abbruch and ent.kontingent_bis == bis
+    # #6084: Ersatz greift ebenfalls nach Zen, bevor er wegen Guthaben endet.
+    monkeypatch.setattr(es, "_zen_reserve_default",
+                        lambda: [dict(cli=G[0], model=G[1])])
+    ent = _ersatz_entscheidung(_report(
+        1, [_finding(adapter_exit=1, verdict=None, cli=B[0], model=B[1])]))
+    assert not ent.abbruch and ent.pruefer_override == [(0, *G)]
+    monkeypatch.setattr(es, "_zen_reserve_default", lambda: [])
     # Reale GO-Sichtung reicht den bestehenden Nachprueferweg durch.
     akten = []
     monkeypatch.setattr(gs, "ausfall_ablegen", lambda *a: akten.append(a))
