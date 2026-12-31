@@ -44,8 +44,10 @@ Nicht vorgemerkte Dateien werden ebenfalls gemeldet;
 ist der Index dort leer, bleibt das Ergebnis Exit 2 („nichts verglichen“). Ohne `--muster` gilt das Repo dieses Skripts.
 Verglichen wird mit `git show <stand>:<pfad>` der Werkstatt, ohne Zeilenenden
 umzuwandeln; der Git-Inhalt hat gewöhnlich LF. `--werte` ersetzt nur die Rechner-Datei.
-Exit **0**: alle Muster gleich; **1**: Abweichung (Datei und erste Zeile), Datei nur
-im Muster oder Muster nicht im Index; **2**: Abbruch oder „nichts verglichen“,
+Vorgemerkte Dateien ohne Gegenstück in der Werkstatt werden mit vollem Namen als
+„nur im Produkt“ genannt und sind kein Fehler; auch Tippfehler im Namen bleiben so sichtbar.
+Exit **0**: alle verglichenen Muster gleich; **1**: Abweichung (Datei und erste Zeile)
+oder Muster nicht im Index; **2**: Abbruch oder „nichts verglichen“ (auch wenn nur Produkt-Dateien vorliegen),
 auch bei fehlender Namensliste. Die Ausgabe zählt verglichene Dateien und die
 Werkstatt-Dateien, die noch nicht als Muster vorliegen. Keine Änderungen an Repos.
 
@@ -74,6 +76,9 @@ auch in neutralen Vorgaben; es darf keine offene Lücke durch einen Wert entsteh
 In XML werden `&`, `<`, `>` maskiert, in JSON die Zeichen eines JSON-Strings
 (Platzhalter stehen dort innerhalb der Anführungszeichen).
 Ein Wert mit `--` bricht für `.xml` vor der Ausgabe mit Name und Herkunft ab, weil `--` in XML-Kommentaren verboten ist; in `.md` und `.json` bleibt es erlaubt.
+Zusätzlich wird nach dem Einsetzen der ganze XML-Text geparst: Auch eine Naht wie
+`@@{NAME}-Wahl` mit einem auf `-` endenden Wert oder ungültige XML-Zeichen führen
+zum lauten Abbruch vor der Ausgabe. Ohne Lücken bleibt XML ungeprüft wie bisher.
 
 **Neutrale Vorgabe oder Abbruch:** Eine Vorgabe ist nur für harmlose Angaben wie
 Zeitzone oder neutralen Eigentümer sinnvoll. Tickets, Meldeziele, Konten, Repos
@@ -83,8 +88,9 @@ und Pfade bekommen `null`: Ein geratener Wert könnte an ein fremdes Ziel schrei
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
 Elf `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
-mitgeliefert. Die drei Namen ohne Vorgabe sind `BERICHT_TICKET`, `NEWSFEED_TICKET`
-(nur Ziffern) und `ORCA_BIN` (voller Pfad). Sie gehören in
+mitgeliefert. Die drei Aufgaben-Namen ohne Vorgabe sind `BERICHT_TICKET`, `NEWSFEED_TICKET`
+(nur Ziffern, nur Anzeige in den Aufgaben-Vorlagen; Skript-Meldeziele folgen separat)
+und `ORCA_BIN` (voller Pfad ohne Anführungszeichen). Sie gehören in
 `worker_werte_rechner.json` in der rechnerweiten Ablage: standardmäßig
 `%LOCALAPPDATA%\ks-bau`, bei gesetztem `KS_ABLAGE_ORDNER` dort. Kunstbeispiel:
 
@@ -114,7 +120,40 @@ und `WOCHENTAG_NEUERUNGEN` stehen bewusst
 registrierbarer Zeitplan. Vor dem Registrieren Termine und Wochentag wählen,
 Konto-/Interpreter-Platzhalter und den Orts-Abgleich laut Aufgaben-Anleitung
 behandeln. `WERKZEUG_ORDNER` hat die neutrale Vorgabe `Bau_System`; er betrifft
-nur die zehn Worker-Aufgaben. Beim Herzschlag bleibt die Werkzeug-Kopie fest.
+nur die zehn Worker-Aufgaben. Er muss dem Hauptordner des System-Orts entsprechen
+(`HAUPTORDNER_NAME` in `scripts/wurzeln.py`) oder ab dem Umschalten der Werkzeug-Kopie,
+nicht einem beliebigen Ordner. Beim Herzschlag bleibt die Werkzeug-Kopie fest.
+
+## Bot-Rollen und Rechte-Dateien
+
+Vier Rollen und drei Rechte-Dateien unter `docs/worker/bots/` werden als Muster
+mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vorgabe:
+`TICKET_REPO` (Konto/Name), `TICKET_KONTO` (nur Konto), `WERKSTATT_NAME`,
+`FIXDIENST_TICKET`, `MANAGER_TICKET`, `IDEEN_TICKET`, `ERNTE_TICKET`,
+`SPIEL_REPO_1`, `SPIEL_REPO_2` (Spiel-Ordner bzw. Repo-Namen),
+`BOT_ORT_BASH` (System-Ort als `X:/Beispiel`), `BOT_ORT_RECHTE`
+(derselbe Ort als `//x/Beispiel`), `BOT_SCHREIBSPERRE_ORT_RECHTE`
+(übergeordneter gesperrter Schreibbereich) und `BOT_GESPERRTE_KONFIG_RECHTE`
+(zusätzlich gegen Lesen gesperrter Einzelpfad). Pfade ohne abschließenden Schrägstrich
+und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
+`EIGENTUEMER_NAME` benutzt weiter die neutrale Vorgabe. Produktnamen wie `KS`,
+`ks-bau` und `ks-bau-installiert` bleiben Text.
+
+`soul-angleichen` setzt die Werte vor Vergleich und Schreiben der Rolle ein;
+fehlende Werte lassen die installierte Rolle unverändert. Ohne Lücken bleiben
+Bytes und Meldungen unverändert, auch ohne Werte-Datei. `<Hauptordner>` wird
+weiterhin erst beim Angleichen aus den System-Orten bestimmt.
+Rechte-Dateien werden **nicht** von `soul-angleichen` installiert. Zuerst erzeugen:
+
+```text
+python scripts/worker_werte.py ausgeben bots/ks-spaeher.settings.json --wurzel . --ziel _runtime/ks-spaeher.settings.json
+```
+
+Das Ergebnis als JSON prüfen und von Hand als `.claude/settings.json` in den
+jeweiligen Bot-Ordner einspielen; für Chef und Wächter entsprechend.
+Nie das Muster mit offenen Lücken kopieren. Der Einspielweg ändert keine
+Rechte automatisch. Die Bot-Leseaufträge unter `docs/worker/` bleiben bis U5
+unverändert; bis U6 liest der Betrieb weiter lückenfreie Werkstatt-Texte.
 
 ## Risiko, Rückweg und Grenzen
 

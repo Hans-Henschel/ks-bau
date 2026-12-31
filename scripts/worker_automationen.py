@@ -45,6 +45,7 @@ sys.path.insert(0, str(_HERE))
 
 import modellkarte
 import worker_tafel
+import worker_werte
 import wurzeln
 from start_hilfe import flags_verborgen, verborgen_kwargs
 from worker_ablage import WorkerFehler
@@ -687,10 +688,11 @@ def soul_angleichen(bot, *, schreiben=False, repo=None, bots_dir=None, jetzt=Non
         raise WorkerFehler("Rollen-Quelle fehlt: %s" % quelle)
     if not ordner.is_dir():
         raise WorkerFehler("Bot-Ordner fehlt: %s (Bot-Karte noch nicht angenommen?)" % ordner)
-    roh = quelle.read_bytes()
+    roh = worker_werte.einsetzen(quelle.read_bytes().decode('utf-8'), quelle).encode('utf-8')
     # Nur wenn die Rolle den Platzhalter traegt, wird der Hauptordner bestimmt (sonst bricht ein unbestimmbarer Ort grundlos ab).
     haupt = hauptordner_text(ausgabe) if HAUPTORDNER_PLATZHALTER.encode("utf-8") in roh else ""
-    neu = quelle.read_text(encoding="utf-8").replace(HAUPTORDNER_PLATZHALTER, haupt)
+    # Wie read_text zuvor: Vergleich mit universellen Zeilenenden, Schreiben bytegetreu.
+    neu = roh.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n').replace(HAUPTORDNER_PLATZHALTER, haupt)
     alt = ziel.read_text(encoding="utf-8") if ziel.is_file() else None
     if alt == neu:
         ausgabe("gleich · %s" % ziel)

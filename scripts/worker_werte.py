@@ -14,6 +14,7 @@ import string
 import subprocess
 import sys
 from xml.sax.saxutils import escape
+import xml.etree.ElementTree as ET
 
 # Auch als scripts.worker_werte und als allein kopiertes Skript benutzbar.
 if str(Path(__file__).resolve().parent) not in sys.path:
@@ -92,6 +93,12 @@ def _einsetzen(text, herkunft, werte, datei):
     fertig = tpl.substitute(ersetzt)
     if '@@{' in fertig:
         raise WorkerFehler('Offener Platzhalter nach Einsetzen in %s (Naht zwischen Wert und Text)' % herkunft)
+    if suffix == '.xml':
+        try:
+            ET.fromstring(fertig)
+        except ET.ParseError as exc:
+            raise WorkerFehler('Ungueltiges XML nach Einsetzen in %s (Namen: %s; Werte-Datei %s): %s' %
+                               (herkunft, ', '.join(namen), datei, exc)) from exc
     return fertig
 
 
@@ -158,6 +165,9 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
     abweichung = bool(nicht_index)
     verglichen = 0
     for p, roh in sorted(musterdateien.items()):
+        if p not in bestand:
+            print('%s: nur im Produkt' % p)
+            continue
         fertig = roh
         if b'@@{' in roh:
             try:
@@ -167,7 +177,7 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
             fertig = _einsetzen(text, p, geladen, datei).encode('utf-8')
         alt = _git(werkstatt, 'show', stand + ':' + p, optional=True)
         if alt is None:
-            print('%s: nur im Muster' % p)
+            print('%s: nicht lesbar in Werkstatt' % p)
             abweichung = True
             continue
         verglichen += 1
@@ -177,6 +187,9 @@ def gleichlauf(werkstatt, muster=None, werte=None, stand='origin/main'):
             print('%s: Zeile %d abweichend' % (p, zeile))
             abweichung = True
     print('%d verglichen; %d noch nicht umgezogen' % (verglichen, len(bestand - set(musterdateien))))
+    if not verglichen:
+        print('nichts verglichen: keine gemeinsame Datei')
+        return 2
     return 1 if abweichung else 0
 
 
