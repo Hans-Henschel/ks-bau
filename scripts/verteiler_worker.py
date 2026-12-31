@@ -81,6 +81,14 @@ def json_schreiben(pfad, daten):
     atomar(pfad, json.dumps(daten, ensure_ascii=True, sort_keys=True).encode())
 
 
+# Netz-Aufrufe: weniger als 1 Byte je Sekunde ueber 60 s beendet den Abruf
+# (Quelle: BAUCH, git-Einstellung laut git-config-Doku; wirkt bei http/https).
+# Folge: nur ein stummer Abruf endet und laeuft in die vorhandene Wiederholung
+# bzw. Fehlermeldung, ein fliessender nie.
+NETZ_BEFEHLE = ('fetch', 'push', 'ls-remote')
+STUMM_ENDE = ('-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=60')
+
+
 def git(wo, *args, eingabe=None, env=None):
     umgebung = dict(os.environ)
     # Ein geerbter Index oder fremdes GIT_DIR darf nie das Ziel aendern.
@@ -90,12 +98,15 @@ def git(wo, *args, eingabe=None, env=None):
     if env is not None:
         umgebung.update(env)
     kwargs = {'input': eingabe} if eingabe is not None else {'stdin': subprocess.DEVNULL}
-    r = subprocess.run(['git', '-c', 'core.longpaths=true', '-C', str(wo), *map(str, args)],
+    befehl = next(str(a) for a in args if not str(a).startswith('-') and '=' not in str(a))
+    netz = STUMM_ENDE if befehl in NETZ_BEFEHLE else ()
+    r = subprocess.run(['git', '-c', 'core.longpaths=true', *netz, '-C', str(wo), *map(str, args)],
                        capture_output=True, env=umgebung, **kwargs,
                        **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     if r.returncode:
         # Git kann z.B. eine URL mit Zugangsdaten ausgeben. Nie stderr uebernehmen.
-        raise TransportFehler('Git-Schritt fehlgeschlagen: ' + next(a for a in args if not a.startswith('-') and '=' not in a))
+        raise TransportFehler('Git-Schritt fehlgeschlagen: ' + befehl +
+                              ' (Exit ' + str(r.returncode) + ')')
     return r.stdout
 
 

@@ -52,8 +52,9 @@ class LaufFehler(Exception):
 
 def adapter_starten(argv):
     """Keine Stoppuhr: der Adapter beendet ueber Lebenszeichen (W15)."""
-    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                          stdin=subprocess.DEVNULL, **verborgen_kwargs())
+    import verteiler  # Abbruch (Strg-C, SystemExit) beendet auch den Fern-Auftrag.
+    return verteiler.lauf_vertreter(argv, capture_output=True, text=True, encoding="utf-8",
+                                    stdin=subprocess.DEVNULL, **verborgen_kwargs())
 
 
 def _antwort_liste(raw_output):
