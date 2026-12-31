@@ -18,48 +18,48 @@
       "vorgabe": null
     },
     "START_DEADCODE": {
-      "zweck": "Erster Start der Windows-Aufgabe deadcode.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe deadcode (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-12-01T05:00:00"
     },
     "START_HERZSCHLAG_ANMELDUNG": {
-      "zweck": "Erster Start der Windows-Aufgabe herzschlag_anmeldung.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe herzschlag_anmeldung (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-12-04T00:00:00"
     },
     "START_MODELL_HINWEISE": {
-      "zweck": "Erster Start der Windows-Aufgabe modell_hinweise.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe modell_hinweise (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-12-16T08:30:00"
     },
     "START_NEUERUNGEN": {
-      "zweck": "Erster Start der Windows-Aufgabe neuerungen.",
+      "zweck": "Erster Start der Windows-Aufgabe neuerungen (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
       "vorgabe": "DATUM_T_UHRZEIT"
     },
     "START_NEWSFEED": {
-      "zweck": "Erster Start der Windows-Aufgabe newsfeed.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe newsfeed (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-15T06:00:00"
     },
     "START_PAKETE": {
-      "zweck": "Erster Start der Windows-Aufgabe pakete.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe pakete (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-17T06:00:00"
     },
     "START_PR_TAG": {
-      "zweck": "Erster Start der Windows-Aufgabe pr-tag.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe pr-tag (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-15T05:00:00"
     },
     "START_REGELN": {
-      "zweck": "Erster Start der Windows-Aufgabe regeln.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe regeln (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-18T06:00:00"
     },
     "START_SYSTEMZUSTAND": {
-      "zweck": "Erster Start der Windows-Aufgabe systemzustand.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe systemzustand (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-15T07:30:00"
     },
     "START_VORSCHLAEGE": {
-      "zweck": "Erster Start der Windows-Aufgabe vorschlaege.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe vorschlaege (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-16T05:00:00"
     },
     "START_WACKLER": {
-      "zweck": "Erster Start der Windows-Aufgabe wackler.",
-      "vorgabe": "2026-12-31T15:28:20"
+      "zweck": "Erster Start der Windows-Aufgabe wackler (JJJJ-MM-TTThh:mm:ss, Ortszeit).",
+      "vorgabe": "2026-11-16T06:00:00"
     },
     "WERKZEUG_ORDNER": {
       "zweck": "Werkzeug-Ordner relativ zum System-Ort fuer Worker-Aufgaben.",
