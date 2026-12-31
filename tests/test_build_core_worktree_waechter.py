@@ -42,6 +42,7 @@ import adapter_puls  # noqa: E402
 import befunde  # noqa: E402
 import build  # noqa: E402
 import eskalation  # noqa: E402
+import modellkarte  # noqa: E402
 import pruefer_rotation  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 
@@ -257,7 +258,8 @@ _KONT_RES = {"adapter_exit": 1, "returncode": None, "error": "", "abbruch_grund"
 
 
 def _k(cli, model, konto):
-    return ({"cli": cli, "model": model, "rang_gesperrt": 0, "konto": konto},
+    return ({"cli": cli, "model": model, "rang_gesperrt": 0,
+             "familie": "test", "konto": konto},
             {"freigabe": frozenset({"bau"}), "basismodell": model})
 
 
@@ -270,7 +272,7 @@ def _schleife(monkeypatch, tmp_path, out_dir, run_adapter_fn, *, aufrufe, warte=
     auftrag = tmp_path / "auftrag.txt"
     auftrag.write_text("Baue eine Datei.\n", encoding="utf-8")
     monkeypatch.setattr(eskalation, "kandidaten", lambda rolle, *a, **kw: [dict(k) for k in pool])
-    monkeypatch.setattr(build, "_bau_karte", lambda melder=None: karte)
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
     monkeypatch.setattr(build, "_ist_kontingent_ende",
                         lambda res: ((True, "konto leer (Attrappe)") if res.get("kontingent") or
                                      res.get("abbruch_grund") == "kontingent_erschoepft" else (False, "")))

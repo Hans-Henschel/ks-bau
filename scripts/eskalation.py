@@ -1126,6 +1126,9 @@ class Wahl(NamedTuple):
     grund: str
     ausgeschlossen: tuple[tuple[str, str, str], ...]
     kontingent_bis: object  # UTC-Zeitpunkt aus kontingent_stand, sonst None.
+    # Sonst geeignetes Paar nur in diesem Aufruf versucht/ausgeschlossen,
+    # sein Konto weder im Stand noch im Merker noch im Aufruf leer.
+    kontingent_frueher_moeglich: bool = False
 
 
 def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
@@ -1134,18 +1137,29 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
            pruef_art=None, bevorzugte_cli_nicht=None, wunsch=None,
            dauerhaft=False, kandidaten_fn=None, kontingent=False,
            rotation_pfad=None, zuletzt=(), melder=None, freigabe_fn=None,
-           claude_code_review=False, freigabe_ausnahme=None):
-    """Die gemeinsame Wahl NEBEN den Startwegen (W-MW-4a), ohne Fortschreibung.
+           claude_code_review=False, freigabe_ausnahme=None,
+           ausgeschlossene_basismodelle=(), gebremste_konten=(),
+           leer_merker_letzter_ausweg=False):
+    """Die gemeinsame lesende Wahl der Startwege, ohne Fortschreibung.
 
     `kandidaten_fn` liefert Registry-Eintraege wie bei `kandidaten`.
     `ausgeschlossene_modelle`: Namen oder (cli, Modell)-Paare; `benutzt`: Paare.
+    `ausgeschlossene_basismodelle`: dieselben Eingabeformen, sperrt alle
+    Karten-Zugaenge derselben Basis; ohne Basis nur den genannten Startnamen.
     `wunsch`: ein (cli, Modell)-Paar, wird geprueft, nie ersetzt.
     `zuletzt`: Schluessel-Liste aus dem aeusseren zieh-Schloss, kein eigener Zug.
     Kontingent vorher lesen und hineinreichen; False liest nicht. None ist hier
     nicht erlaubt, weil der lesende Kern keine externe Abfrage anstossen darf.
     Rueckkehr fuer alle Rollen gleich: je sonst zulaessigem Modell die spaetere
     Stand-/ausschliessende Merker-Zeit, davon die frueheste. Aufruf-Gedaechtnis
-    bleibt ausgeschlossen; ein leer gemeldetes Konto mit Merker zaehlt mit.
+    bleibt ausgeschlossen; ein leer gemeldetes oder vom Aufrufer ausgeschlossenes
+    Konto zaehlt bei leerem Stand oder Leer-Sperr-Merker mit; bei Bau-Rollen
+    auch dann, wenn sein Paar schon versucht wurde. `gebremste_konten` stellt
+    nur zurueck (auch ohne schreibbaren Merker); Leer-Sperren haben Vorrang.
+    `leer_merker_letzter_ausweg` behaelt gemerkt leere Konten als letzten Ausweg,
+    nicht aber laut Stand oder im Aufruf leere Konten (Holdout-Ausfuehrer).
+    Unlesbare Karte wirft ModellkarteError fuer alle Aufrufer; sie ist keine
+    leere Wahl und darf keinen Bericht kein_modell_frei erzeugen.
     """
     import modellkarte as mk
     import model_registry as mr
@@ -1188,12 +1202,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     try:
         karte = mk.kategorie_quelle()
     except (OSError, UnicodeError, mk.ModellkarteError) as exc:
-        text = "Modellkarte unlesbar: %s" % exc
+        text = "Modellkarte unlesbar (%s): %s" % (type(exc).__name__, exc)
         melder("[wahl] FEHLER: " + text)
-        return Wahl(None, None, None, None, None,
-                    mk.wahl_grund(lauf_rolle, "—", "—", "—", None,
-                                  freigabe=text, platz=0, gesamt=0, ausgeschlossen=()),
-                    (), None)
+        raise mk.ModellkarteError(text) from exc
 
     # Ein Snapshot, rein ausgewertet: auch ein paralleler Alt-Schreiber kann
     # keine Migration ausloesen. kandidaten bekommt /dev/null (Windows: nul),
@@ -1201,10 +1212,29 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     sperren = {}
     if not dauerhaft:
         sperren = pr.sperren_auswerten(pr._lies_roh(rotation_pfad))
-    liste = kandidaten(slot, ausschluss_familien,
-                       kandidaten_fn=kandidaten_fn, melder=melder,
-                       rotation_pfad=os.devnull, pruef_art=pruef_art,
-                       freigabe_fn=freigabe_fn,
+        sperren = dict(sperren)
+        for konto in gebremste_konten:
+            sperren.setdefault(konto, {"grund": pr.GRUND_BREMSE})
+    gebremst = pr.nur_gebremste_konten(sperren)
+    leer_sperren = set(sperren) - gebremst
+    merker_ausschliessen = (bau_rolle or lauf_rolle == "smoke") and not leer_merker_letzter_ausweg
+    ausschliessende_sperren = {konto for konto in leer_sperren
+                              if merker_ausschliessen
+                              or sperren[konto].get("grund") == pr.GRUND_GUTHABEN}
+    if sperren:
+        hinten = set(sperren) - ausschliessende_sperren
+        fehlt = ausschliessende_sperren
+        melder("[wahl] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen; "
+               "%d Konto/Route(n) ausgeschlossen: %s"
+               % (len(hinten), len(fehlt), ", ".join(
+                   "%s (%s)" % (k, "gebremst" if k in gebremst else
+                               "Guthaben leer" if sperren[k].get("grund") == pr.GRUND_GUTHABEN
+                               else "Kontingent-Sperre")
+                   for k in sorted(sperren))))
+    liste = kandidaten(slot, ausschluss_familien=ausschluss_familien,
+                       **({"kandidaten_fn": kandidaten_fn} if kandidaten_fn is not None else {}),
+                       melder=melder, rotation_pfad=os.devnull, pruef_art=pruef_art,
+                       **({"freigabe_fn": freigabe_fn} if freigabe_fn is not None else {}),
                        kontingent=False if dauerhaft else kontingent,
                        statistik=statistik)
     aus.extend(statistik.get("ausgeschlossen", ()))
@@ -1219,6 +1249,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             return None
         return mr.startname(mk.agent_alias(eingabe.strip()))
 
+    basis_ausschluesse = {aufloesen(e) for e in ausgeschlossene_basismodelle}
+    ausgeschlossene_basen = {u["basismodell"] for (c, m), u in karte.items()
+                             if u.get("basismodell") is not None
+                             and (aufloesen((c, m)) in basis_ausschluesse
+                                  or aufloesen(m) in basis_ausschluesse)}
     bau_name = aufloesen(bau_modell)
     bau_basis = {u["basismodell"] for (c, m), u in karte.items()
                  if bau_name is not None and (aufloesen((c, m)) == bau_name
@@ -1230,7 +1265,9 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     ausgeschlossene_startnamen = {aufloesen(e) for e in ausgeschlossene_modelle}
     wunsch_paar = aufloesen(wunsch) if wunsch is not None else None
 
-    def grund_dagegen(k, *, rueckkehr=False):
+    leere_paare = {(c, m) for c, m, _fam, _zeit in statistik.get("kontingent_leer", ())}
+
+    def grund_dagegen(k, *, rueckkehr=False, ohne_aufruf=False):
         c, m = k["cli"], k["model"]
         paar = (c, m)
         start = aufloesen(paar)
@@ -1243,20 +1280,33 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
                                  claude_code_review=claude_code_review,
                                  freigabe_ausnahme=ausnahme)
         if not urteil.erlaubt:
-            return urteil.meldung
+            return "keine Freigabe " + "/".join(sorted(LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
         if lauf_rolle == "smoke" and "pruefung" not in karte.get(paar, {}).get("freigabe", ()):
             return "smoke-Wahl verlangt Freigabe pruefung"
         if zusaetzliche_freigabe is not None and not zusaetzliche_freigabe.intersection(karte.get(paar, {}).get("freigabe", ())):
             return "zusaetzliche Freigabe fehlt: " + "/".join(sorted(zusaetzliche_freigabe))
-        if start[1] in ausgeschlossene_startnamen or start in ausgeschlossene_startnamen:
+        if not ohne_aufruf and (karte.get(paar, {}).get("basismodell") in ausgeschlossene_basen
+                or start in basis_ausschluesse or start[1] in basis_ausschluesse):
+            return "Basismodell ausgeschlossen"
+        start_ausgeschlossen = (start[1] in ausgeschlossene_startnamen
+                                or start in ausgeschlossene_startnamen)
+        leeres_konto = rueckkehr and (paar in leere_paare or k["konto"] in leer_sperren)
+        # Bau uebergibt Art=konto als Startname; andere Rollen nutzen dieses
+        # Feld fuer Modell-/Versuchs-Ausschluesse, nicht fuer leere Konten.
+        konto_ausschluss = bau_rolle and start_ausgeschlossen
+        if not ohne_aufruf and start_ausgeschlossen and not (leeres_konto and konto_ausschluss):
             return "Modell ausgeschlossen"
-        if start in versucht:
-            return "Paar bereits benutzt"
-        if konten_hart and k["konto"] in gesperrte_konten and not (rueckkehr and k["konto"] in sperren):
+        if not ohne_aufruf and konten_hart and k["konto"] in gesperrte_konten and not leeres_konto:
             return "Konto im Aufruf ausgeschlossen"
+        if not ohne_aufruf and start in versucht and not (leeres_konto and (
+                bau_rolle or k["konto"] in gesperrte_konten or konto_ausschluss)):
+            return "Paar bereits benutzt"
         if bau_basis and karte.get(paar, {}).get("basismodell") in bau_basis:
             return "Bau-Basismodell prueft nicht mit"
         if lauf_rolle in ("go_nachpruefung", "go_sichtung"):
+            familie = gegencheck.familie(m)
+            if familie is None or familie in ausschluss_familien:
+                return "Hersteller unbekannt oder Familie ausgeschlossen"
             if c not in ("pi", "opencode"):
                 return "nur opencode/pi fuer Nachpruefung gemessen"
             if c == "pi":
@@ -1272,12 +1322,36 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         return None
 
     geeignet = []
+    frueher_moeglich = False
     for k in liste:
         grund = grund_dagegen(k)
         if grund is None:
             geeignet.append(k)
         else:
+            if (grund in ("Basismodell ausgeschlossen", "Modell ausgeschlossen",
+                          "Konto im Aufruf ausgeschlossen", "Paar bereits benutzt")
+                    # Der Stand bewertet Modell/Konto zusammen: dieselbe
+                    # Route kann fuer eine andere Modellfamilie frei sein.
+                    and (k["cli"], k["model"]) not in leere_paare
+                    and k["konto"] not in leer_sperren
+                    and k["konto"] not in gesperrte_konten
+                    and grund_dagegen(k, ohne_aufruf=True) is None):
+                frueher_moeglich = True
+            # Ein bereits benutztes, zugleich leer gesperrtes Konto ist kein
+            # Beleg fuer einen frueher moeglichen Neustart. Die Diagnose muss
+            # den ausschliessenden Leer-Merker nennen, ohne die Wahl zu aendern.
+            if grund == "Paar bereits benutzt" and merker_ausschliessen and k["konto"] in leer_sperren:
+                grund = "Kontingent-Sperr-Merker"
             aus.append((k["cli"], k["model"], grund))
+    # Ausschliessende Konto-Sperren muessen vor dem Basismodell-Dedupe
+    # wirken: ein unbrauchbarer Zugang darf keinen nutzbaren verdraengen.
+    frei = []
+    for k in geeignet:
+        if k["konto"] in ausschliessende_sperren:
+            aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
+        else:
+            frei.append(k)
+    geeignet = frei
     if bau_rolle:
         gesehen = set()
         dedup = []
@@ -1292,19 +1366,20 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = dedup
     if bau_rolle or pruef_rolle or pruef_art == "smoke":
         geeignet = pr.reihum(geeignet, zuletzt)
-    frei = []
-    for k in geeignet:
-        if (bau_rolle or pruef_art == "smoke"
-                or sperren.get(k["konto"], {}).get("grund") == pr.GRUND_GUTHABEN) and k["konto"] in sperren:
-            aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
-        else:
-            frei.append(k)
+    frei = geeignet
     # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
-    # Weiche Konten kommen zuletzt, bevorzugte andere CLI davor (Nachpruefer).
+    # Nachpruefer: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
+    # zuletzt im Lauf leer. Den Sperr-Rang berechnet nur pruefer_rotation.
+    if not konten_hart:
+        for k in frei:
+            if k["konto"] in gesperrte_konten:
+                melder("zurueckgestellt %s/%s: Konto %s leer" %
+                       (k["cli"], k["model"], k["konto"]))
     frei.sort(key=lambda k: (
         k["konto"] in gesperrte_konten,
+        pr.sperr_rang(k["konto"], sperren),
         bevorzugte_cli_nicht is not None and k["cli"] == bevorzugte_cli_nicht,
-        k["konto"] in sperren or bool(k.get("kontingent_hinten"))))
+        bool(k.get("kontingent_hinten"))))
     bis = None
     if not frei and not dauerhaft:
         wartend = [(k, None) for k in liste]
@@ -1314,13 +1389,17 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         for k, zeit in wartend:
             if grund_dagegen(k, rueckkehr=True) is None:
                 merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
-                          if k["konto"] in sperren and (bau_rolle or pruef_art == "smoke"
-                              or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN
-                              or (konten_hart and k["konto"] in gesperrte_konten)) else None)
+                          if k["konto"] in ausschliessende_sperren
+                          or (k["konto"] in leer_sperren and konten_hart
+                              and k["konto"] in gesperrte_konten) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         bis = ks.zeit_wahl(rueckkehr)
     if frei:
         k = frei[0]
+        if pr.sperr_rang(k["konto"], sperren) or k["konto"] in gesperrte_konten:
+            zustand = ("gebremst" if k["konto"] in gebremst
+                       and k["konto"] not in gesperrte_konten else "leer")
+            melder("[wahl] HINWEIS: Konto %s %s; letzter Ausweg" % (k["konto"], zustand))
         stufe = regel_denkstufe(k["cli"], k["model"]) if pruef_rolle else None
         freigabe = "/".join(sorted(PRUEF_FREIGABEN if lauf_rolle == "smoke"
                                    else LAUF_ROLLEN_FREIGABEN[lauf_rolle]))
@@ -1333,13 +1412,23 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         text = mk.wahl_grund(lauf_rolle, k["cli"], k["model"], k["konto"], stufe,
                              freigabe=freigabe, platz=1, gesamt=len(frei), ausgeschlossen=aus)
         return Wahl(k["cli"], k["model"], aufloesen((k["cli"], k["model"]))[1], k["konto"],
-                    stufe, text, tuple(aus), None)
+                    stufe, text, tuple(aus), None, frueher_moeglich)
     text = "kein Modell freigegeben oder frei"
     if wunsch is not None:
         text += "; Wunsch %s/%s wird nicht ersetzt" % tuple(wunsch)
     text = mk.wahl_grund(lauf_rolle, "—", "—", "—", None, freigabe=text,
                          platz=0, gesamt=0, ausgeschlossen=aus)
-    return Wahl(None, None, None, None, None, text, tuple(aus), bis)
+    return Wahl(None, None, None, None, None, text, tuple(aus), bis, frueher_moeglich)
+
+
+def kontingent_rueckkehr_text(bis, frueher_moeglich=False):
+    """Kontingent-Zeit ist keine Untergrenze fuer einen neuen Aufruf."""
+    text = ("Ein leeres Konto wird ab %s wieder versucht; "
+            "ob dann Kontingent da ist, zeigt erst der Versuch") % bis
+    if frueher_moeglich:
+        text += ("; ein schon versuchtes oder fuer diesen Aufruf ausgeschlossenes Modell kann "
+                 "bei einem neuen Aufruf frueher gehen")
+    return text + "."
 
 
 # =========================================================================== #
@@ -2511,7 +2600,11 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
     if reihe[0].terminal:
         deutung = _TERMINAL_GRUND[sit]
         if sit == Situation.BAU_KEIN_MODELL and state.get("bau_kontingent_bis"):
-            deutung = deutung.replace("kein Kontingent, ", "")
+            deutung = (
+                "Kein Bau-Modell frei; Kontingent: " + kontingent_rueckkehr_text(
+                    state["bau_kontingent_bis"],
+                    state.get("bau_kontingent_frueher_moeglich", False)) +
+                " Kein inhaltlicher Baufehler; ein Mensch entscheidet")
         if sit == Situation.PRUEF_INFRA_LIMIT:
             bilanz = pruef_urteile(pruef_report, state.get("eskalation_log"))
             if bilanz["hat_urteil"]:
@@ -2538,7 +2631,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         bis = (pruef_report or {}).get("kontingent_bis") if kontingent else None
         if sit == Situation.BAU_KEIN_MODELL:
             bis = state.get("bau_kontingent_bis")
-        if bis:
+        if bis and sit != Situation.BAU_KEIN_MODELL:
             terminal_grund += " Kontingent: frueheste Rueckkehr %s." % bis
         return _ent(
             ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,

@@ -546,9 +546,13 @@ def test_graph_starter_schreibt_modelle_um(monkeypatch):
 
 
 def test_worker_probiert_neon_einmal(monkeypatch):
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: {
+        (k["cli"], k["model"]): {"freigabe": {"routing"}} for k in _NEONS})
+    monkeypatch.setattr(es, "kandidaten", lambda *a, **kw: [
+        dict(k, familie="google", konto="Test") for k in _NEONS])
     aussen = types.SimpleNamespace(
-        routing_freigegebene=lambda: [(k["cli"], k["model"]) for k in _NEONS],
-        kandidaten=lambda: list(_NEONS))
+        waehle=lambda **kw: es.waehle("worker", kontingent=False, **kw))
     versuche = []
 
     def schreiber(a, cli, model, prompt):

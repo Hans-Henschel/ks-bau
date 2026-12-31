@@ -77,10 +77,9 @@ ROLLEN_CLIS = ("opencode", "pi")
 # Kandidaten-Wege (Realbefund Trockenlauf 2026-10-22: Ausführer aus der
 # Prüfer-Liste = agy ohne Ausführungs-Recht → `Ausfall Ausführer (unparsbar)`).
 # Der Schreiber liest nur Text → Prüfer-Liste. Der Ausführer muss Befehle in den
-# Kopien ausführen → Bauer-Liste: `eskalation.kandidaten("bauer")` lässt nur
-# Modelle mit Bau-Freigabe (`bau`/`bau-aufsicht`, dieselbe Definition wie
-# `modellkarte.hat_bau_freigabe`) durch (`eskalation.py:715-728`), also genau die
-# Runner, die mit Werkzeug-Rechten auf Code laufen dürfen.
+# Kopien ausführen → `eskalation.waehle("bauer")` verlangt Bau-Freigabe
+# (`bau`/`bau-aufsicht`) und zusätzlich `recon`, damit der gewählte Runner
+# auch für seine Lauf-Rolle `spaeher` freigegeben ist.
 SCHREIBER_SLOT = "pruefer"
 AUSFUEHRER_SLOT = "bauer"
 # Ausführungs-Recht je CLI für den Ausführer-Lauf: OpenCode über die Rolle
@@ -644,6 +643,10 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
     cli, model = kandidat["cli"], kandidat["model"]
     argv = _adapter_argv(cli, model, rolle=rolle, prompt_datei=prompt_datei,
                          arbeit=arbeit, ausfuehren=ausfuehren)
+    if "wahl_grund" in kandidat:
+        argv += ["--wahl-grund", kandidat["wahl_grund"]]
+    if kandidat.get("denkstufe") is not None:
+        argv += ["--effort", kandidat["denkstufe"]]
     modell = "%s/%s" % (cli, model)
     start = time.monotonic()
     import verteiler
@@ -680,25 +683,22 @@ def _adapter_lauf(prompt, *, kandidat, rolle, arbeit, schluessel,
 
 
 def _erster_kandidat(slot, ausschluss_familien):
-    """Bester Kandidat aus `eskalation.kandidaten(slot, …)`; leer → laut."""
+    """Gemeinsame Wahl; der Ausfuehrer braucht Bau-Freigabe UND recon."""
     import eskalation  # noqa: PLC0415
-    statistik = {}
-    liste = eskalation.kandidaten(slot,
-                                  ausschluss_familien=tuple(ausschluss_familien or ()),
-                                  statistik=statistik)
-    if not liste:
-        import kontingent_stand
-        bis = kontingent_stand.frueheste_rueckkehr(
-            statistik.get("kontingent_leer") or (),
-            lambda e: e[2] not in (ausschluss_familien or ()))
-        if bis is not None:
+    import kontingent_stand
+    wahl = eskalation.waehle(
+        slot, ausschluss_familien=tuple(ausschluss_familien or ()),
+        zusaetzliche_freigabe={"recon"} if slot == AUSFUEHRER_SLOT else None,
+        leer_merker_letzter_ausweg=slot == AUSFUEHRER_SLOT,
+        kontingent=kontingent_stand.lies())
+    if wahl.model is None:
+        if wahl.kontingent_bis is not None:
             raise RuntimeError("kein %s-Kandidat: Kontingent leer; frueheste Rueckkehr %s"
-                               % (slot, kontingent_stand.bis_kurz(bis)))
+                               % (slot, kontingent_stand.bis_kurz(wahl.kontingent_bis)))
         raise RuntimeError("kein %s-Kandidat nach Familien-Ausschluss %s"
                            % (slot, list(ausschluss_familien or ())))
-    # #5420: jeder Slot startet unter dem Startnamen.
-    import model_registry  # noqa: PLC0415
-    return dict(liste[0], model=model_registry.startname(liste[0]["model"]))
+    return dict(cli=wahl.cli, model=wahl.startname, konto=wahl.konto,
+                denkstufe=wahl.denkstufe, wahl_grund=wahl.grund)
 
 
 def _echter_schreiber(arbeit):

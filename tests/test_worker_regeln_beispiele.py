@@ -1094,11 +1094,9 @@ def sfake(wr):
                     Path(skript_pfad).name, rc, (err.getvalue() or out.getvalue()).strip()[-400:]))
             return json.loads(out.getvalue())
 
-        def routing_freigegebene(self):
-            return [("x", "m1")]
-
-        def kandidaten(self):
-            return [{"cli": "x", "model": "m1"}]
+        def waehle(self, *, benutzt=()):
+            from _worker_ablage import wahl_aus_testdaten
+            return wahl_aus_testdaten([("x", "m1")], benutzt=benutzt)
 
         def adapter(self, argv):
             self.adapter_argv.append(argv)

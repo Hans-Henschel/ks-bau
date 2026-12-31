@@ -25,6 +25,7 @@ import build  # noqa: E402
 import pruefer_rotation as pr  # noqa: E402
 import graph_prototype_w_graph2 as gp  # noqa: E402
 import model_registry as mr  # noqa: E402
+import modellkarte as mk  # noqa: E402
 
 ZONE = ZoneInfo("Europe/Berlin")
 A = ("opencode", "openai/gpt-x")
@@ -40,6 +41,18 @@ FAM = {"openai/gpt-x": "openai", "openai/gpt-y": "openai",
 
 KARTE = {(cli, model): {"freigabe": {"pruefung", "bau"}, "basismodell": model}
          for cli, model in (A, A2, B, C, CL, R)}
+
+
+def _wahl_sperren(monkeypatch):
+    # 4b liest den Roh-Snapshot; derselbe feste Merker-Stand wie die Alt-Naht.
+    leser = pr.lies_sperren
+    monkeypatch.setattr(pr, "_lies_roh", lambda *a: {"gesperrt": leser()})
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda roh: roh["gesperrt"])
+
+
+def _routing_karte(traeger):
+    return {p: dict(u, freigabe=set(u["freigabe"]) | ({"routing"} if p in traeger else set()))
+            for p, u in KARTE.items()}
 
 
 def _paare(paare):
@@ -85,6 +98,9 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(es, "_bau_freigabe_quelle",
                         lambda: {k: set(v["freigabe"]) for k, v in KARTE.items()})
     monkeypatch.setattr(pr, "_kategorie_quelle", lambda: {})
+    # 4b: bisherige Karten-Grenze speist nun die gemeinsame Wahl.
+    monkeypatch.setattr(build, "_bau_karte", lambda melder=None: KARTE)
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: build._bau_karte())
     import pruef_freigabe
     monkeypatch.setattr(pruef_freigabe, "freigabe_gueltig", lambda basis, art: (True, ""))
     return tmp_path
@@ -292,7 +308,8 @@ def test_praxis_lauf_nennt_laut_stand_leeres_konto(monkeypatch, welt, capsys, mi
 @pytest.mark.parametrize("filter_art", ["benutzt", "konto"])
 def test_bau_halt_nicht_kontingent_bei_ungesperrtem_benutzten_konto(
         monkeypatch, welt, filter_art):
-    _leser(monkeypatch, _stand(_zeile()))
+    zeile = _zeile()
+    _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
     original = es.kandidaten
 
@@ -307,12 +324,18 @@ def test_bau_halt_nicht_kontingent_bei_ungesperrtem_benutzten_konto(
     info, meldungen = {}, []
     assert build._waehle_bau_modell(
         melder=meldungen.append, wahl_info=info, **kwargs) is None
-    assert "kontingent_bis" not in info
-    assert not any("Rückkehr" in m for m in meldungen)
+    # Plan 4a, Unterschied (3): anderes benutztes Konto unterdrueckt die Zeit nicht.
+    # Runde 7: Versucht UND nur fuer diesen Aufruf ausgeschlossen lassen
+    # das freie Konto beim Neustart wieder zu; beide brauchen den Zusatz.
+    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"]),
+                "kontingent_frueher_moeglich": True}
+    assert info == erwartet
+    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen)
+    assert any("Rückkehr" in m for m in meldungen)
     ent = es._entscheide_kern(
         _state(build_returncode=1, bau_wahl_lage="kein_modell_frei",
                bau_kontingent_bis=info.get("kontingent_bis")), None, "bau", jetzt=1001.0)
-    assert ent.abbruch and "Alle passenden Bau-Konten sind leer" not in ent.grund
+    assert ent.abbruch and info["kontingent_bis"] in ent.grund
 
 
 @pytest.mark.parametrize("station", ["plan", "kontra"])
@@ -434,7 +457,8 @@ def test_bau_halt_unterscheidet_modelle_desselben_kontos(monkeypatch, welt, filt
     karte = {**KARTE, anderes: {"freigabe": {"bau"}, "basismodell": anderes[1]}}
     monkeypatch.setattr(es, "_bau_freigabe_quelle",
                         lambda: {k: set(v["freigabe"]) for k, v in karte.items()})
-    _leser(monkeypatch, _stand(_zeile("Agy (Gemini)")))
+    zeile = _zeile("Agy (Gemini)")
+    _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {})
     original = es.kandidaten
 
@@ -448,8 +472,14 @@ def test_bau_halt_unterscheidet_modelle_desselben_kontos(monkeypatch, welt, filt
               {"ausschluss": (build.AUSSCHLUSS_ART_KONTO, *anderes)})
     info, meldungen = {}, []
     assert build._waehle_bau_modell(melder=meldungen.append, wahl_info=info, **kwargs) is None
-    assert "kontingent_bis" not in info
-    assert not any("Rückkehr" in m for m in meldungen)
+    # Plan 4a, Unterschied (3): nur C ist sonst zulaessig und leer.
+    # Runde 7: Das andere Modell hat trotz derselben CLI ein freies Konto;
+    # versucht und aufrufweise ausgeschlossen sind beide beim Neustart frei.
+    erwartet = {"kontingent_bis": ks.bis_kurz(zeile["reset"]),
+                "kontingent_frueher_moeglich": True}
+    assert info == erwartet
+    assert any("bei einem neuen Aufruf frueher" in m for m in meldungen)
+    assert any("Rückkehr" in m for m in meldungen)
 
 
 @pytest.mark.parametrize("ohne_tzdata", [False, True])
@@ -597,14 +627,15 @@ def test_rueckkehr_nennt_benutztes_leeres_konto_ohne_merker(monkeypatch, welt):
     meldungen, info = [], {}
     assert build._waehle_bau_modell(
         melder=meldungen.append, benutzt={A}, wahl_info=info) is None
-    bis = ks.bis_kurz(zeile["reset"])
-    assert info == {"kontingent_bis": bis}
-    assert any("kein_modell_frei" in m and bis in m for m in meldungen)
+    # Fund 1, Runde 4: Bau ignoriert den Versuch fuer die Prognose eines
+    # laut Stand leeren Kontos, auch ohne Merker oder Lauf-Leer-Meldung.
+    assert info == {"kontingent_bis": ks.bis_kurz(ks._zeit(zeile["reset"]))}
+    assert any("kein_modell_frei" in m for m in meldungen)
     ent = es._entscheide_kern(
         _state(build_returncode=1, bau_wahl_lage="kein_modell_frei",
                bau_kontingent_bis=info["kontingent_bis"]), None, "bau", jetzt=1001.0)
-    assert ent.abbruch and "Kontingent" in ent.grund and bis in ent.grund
-    assert "kein Kontingent" not in ent.grund
+    assert ent.abbruch and "kein Kontingent" not in ent.grund
+    assert info["kontingent_bis"] in ent.grund
 
 
 def test_ersatz_rueckkehr_bei_umbenanntem_modell(monkeypatch, welt):
@@ -885,11 +916,11 @@ def test_rueckkehr_beim_bauen_nur_von_bau_konten(monkeypatch, welt, filter_art):
     if filter_art == "kein_bau_konto":
         assert rueckkehr == []
     else:
-        # Runde 13: Konto-/Aufruf-Ausschluss verhindert nur die Wahl, nicht
-        # die belegte Rueckkehr; Schreibrecht und Bau-Freigabe bleiben noetig.
+        # Runde 4/Fund 1: auch benutzte leere Bau-Konten liefern ihre Zeit;
+        # Freigabe und schreibfaehige CLI bleiben zwingend.
         assert len(rueckkehr) == 1
-        erwartet, nicht = ((frueh, spaet) if filter_art in {
-            "ausschluss", "leere_konten", "benutzt"} else (spaet, frueh))
+        erwartet, nicht = ((frueh, spaet) if filter_art in {"ausschluss", "leere_konten", "benutzt"}
+                           else (spaet, frueh))
         assert ks.bis_kurz(erwartet["reset"]) in rueckkehr[0]
         assert ks.bis_kurz(nicht["reset"]) not in rueckkehr[0]
 
@@ -1447,7 +1478,7 @@ def test_nachpruefung_nennt_kontingent_als_grund(monkeypatch, welt, aufrufer):
     elif aufrufer == "holdout":
         call = lambda: hp._erster_kandidat("pruefer", ())
     else:
-        monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: [A])
+        monkeypatch.setattr(mk, "kategorie_quelle", lambda: _routing_karte([A]))
         call = lambda: ws.modell_waehlen(ws.Aussen(welt))
     # Jede erneute Auswahl muss neu lesen, kein Cache.
     for _ in range(2):
@@ -1525,6 +1556,7 @@ def test_frueheste_rueckkehr_in_doppelter_stunde(monkeypatch, welt, aufrufer, me
         gc.konto(A[1], cli=A[0]): {"bis": datetime.fromisoformat(spaet).timestamp()},
         gc.konto(B[1], cli=B[0]): {"bis": datetime.fromisoformat(frueh).timestamp()}
     } if merker else {})
+    _wahl_sperren(monkeypatch)
     original_kandidaten = es.kandidaten
 
     def kandidaten(rolle, **kw):
@@ -1554,7 +1586,7 @@ def test_frueheste_rueckkehr_in_doppelter_stunde(monkeypatch, welt, aufrufer, me
         assert ent.abbruch and ent.kontingent_bis == erwartet
     else:
         if aufrufer == "worker":
-            monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: [A, B])
+            monkeypatch.setattr(mk, "kategorie_quelle", lambda: _routing_karte([A, B]))
             call = lambda: ws.modell_waehlen(ws.Aussen(welt))
         elif aufrufer == "holdout":
             call = lambda: hp._erster_kandidat("pruefer", ())
@@ -1757,7 +1789,7 @@ def test_kontingent_grund_nur_mit_zulaessigem_konto(monkeypatch, welt, aufrufer,
         text = "Kontingent " + info["kontingent_bis"] if info else "kein Bau-Modell"
     else:
         if aufrufer == "worker":
-            monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: [B])
+            monkeypatch.setattr(mk, "kategorie_quelle", lambda: _routing_karte([B]))
             call = lambda: ws.modell_waehlen(ws.Aussen(welt))
         elif aufrufer == "nachpruefung":
             call = lambda: gn.modell_waehlen(A[1])
@@ -1766,9 +1798,9 @@ def test_kontingent_grund_nur_mit_zulaessigem_konto(monkeypatch, welt, aufrufer,
             # liefern: der Holdout muss auch an dieser Grenze selbst filtern.
             original = es.kandidaten
 
-            def kandidaten(slot, *, ausschluss_familien, statistik):
+            def kandidaten(slot, *, ausschluss_familien, statistik, **kw):
                 assert ausschluss_familien == (FAM[A[1]],)
-                return original(slot, statistik=statistik)
+                return original(slot, statistik=statistik, **kw)
 
             monkeypatch.setattr(es, "kandidaten", kandidaten)
             call = lambda: hp._erster_kandidat("pruefer", (FAM[A[1]],))
@@ -1962,7 +1994,7 @@ def test_graph_nennt_kontingent_beim_bauen(monkeypatch, welt, lage):
     assert ent.situation is es.Situation.BAU_KEIN_MODELL and ent.abbruch
     assert "bau_kontingent_bis" in gp.GraphState.__annotations__
     if lage in ("leer", "ohne"):
-        # Bereits benutzt ohne Merker bleibt ein laut Stand leeres Bau-Konto.
+        # Runde 4/Fund 1: auch benutzt ohne Merker behaelt die Leer-Stand-Zeit.
         assert "kein Kontingent" not in ent.grund
         bis = ks.bis_kurz(zeile["reset"])
         assert bericht["kontingent_bis"] == bis
@@ -2026,7 +2058,7 @@ def test_worker_nennt_kontingent_trotz_unpassendem_rest(monkeypatch, welt, ausge
     aufrufe = []
     _leser(monkeypatch, _stand(zeile), aufrufe=aufrufe)
     monkeypatch.setattr(es, "_rufbare_modelle", lambda *a: [A, B])
-    monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: [A])
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: _routing_karte([A]))
     with pytest.raises(ws.WorkerFehler) as exc:
         ws.modell_waehlen(ws.Aussen(welt), ausgeschlossen=[A] if ausgeschlossen else [])
     text = str(exc.value)
@@ -2046,27 +2078,27 @@ def test_worker_ohne_kandidaten_nennt_gefilterte_rueckkehr(monkeypatch, welt, la
             (*B, FAM[B[1]], ks.zeitpunkt("2027-01-02T15:00:00+01:00"))]
     aufrufe = []
 
-    def kandidaten(rolle, *, statistik):
+    def kandidaten(rolle, *, statistik, **kw):
         aufrufe.append(rolle)
         statistik["kontingent_leer"] = list(leer)
         return []
 
     monkeypatch.setattr(es, "kandidaten", kandidaten)
     traeger = [] if lage == "ohne_freigabe" else [B]
-    monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: traeger)
+    monkeypatch.setattr(mk, "kategorie_quelle", lambda: _routing_karte(traeger))
     aussen = ws.Aussen(welt)
     ausgeschlossen = [A, B] if lage == "ausgeschlossen" else []
     with pytest.raises(ws.WorkerFehler) as exc:
         ws.modell_waehlen(aussen, ausgeschlossen=ausgeschlossen)
     text = str(exc.value)
     assert aufrufe == ["prozess"]
-    assert aussen.kontingent_leer == leer
+    # Die Rueckkehr kommt jetzt aus Wahl.kontingent_bis; kein Nebenkanal am Aussen.
     if lage == "spaetere_freigabe":
         assert text == "kein routing-Modell: Kontingent leer; frueheste Rueckkehr " + spaet
         assert frueh not in text
     else:
         assert "kein rufbares Modell traegt heute die Freigabe 'routing'" in text
-        assert "0 rufbare Kandidaten, Schnitt leer" in text
+        assert text == "kein rufbares Modell traegt heute die Freigabe 'routing'"
         assert "Kontingent" not in text
         assert frueh not in text and spaet not in text
     assert "Kandidaten der Engine nicht lesbar" not in text
@@ -2113,6 +2145,7 @@ def test_rueckkehr_beim_bauen_zaehlt_reine_merker_sperre(monkeypatch, welt, leer
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {
         gc.konto(A[1], cli=A[0]): {"bis": spaet.timestamp()},
         gc.konto(B[1], cli=B[0]): {"bis": frueh.timestamp()}})
+    _wahl_sperren(monkeypatch)
     orig = es.kandidaten
 
     def kandidaten_mit_pool(rolle, *args, **kwargs):
@@ -2124,14 +2157,11 @@ def test_rueckkehr_beim_bauen_zaehlt_reine_merker_sperre(monkeypatch, welt, leer
     meldungen, info = [], {}
     assert build._waehle_bau_modell(melder=meldungen.append, wahl_info=info) is None
     rueckkehr = [m for m in meldungen if "kein_modell_frei" in m]
-    if leer:
-        erwartet = ks.bis_kurz(ks.merker_zeit(frueh.timestamp()))
-        assert info == {"kontingent_bis": erwartet}
-        assert len(rueckkehr) == 1
-        assert erwartet in rueckkehr[0]
-    else:
-        assert info == {}
-        assert rueckkehr == []
+    # Plan 4a, Unterschied (3): reine Merker nennen jetzt ebenfalls ihre Rueckkehr.
+    erwartet = ks.bis_kurz(ks.merker_zeit(frueh.timestamp()))
+    assert info == {"kontingent_bis": erwartet}
+    assert len(rueckkehr) == 1
+    assert erwartet in rueckkehr[0]
 
 
 @pytest.mark.parametrize("spaeter", ["merker", "stand"])
@@ -2142,6 +2172,7 @@ def test_rueckkehr_beim_bauen_nimmt_spaetere_merker_sperre(monkeypatch, welt, sp
     _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {
         gc.konto(A[1], cli=A[0]): {"bis": merker.timestamp()}})
+    _wahl_sperren(monkeypatch)
     orig = es.kandidaten
 
     def kandidaten_mit_pool(rolle, *args, **kwargs):
@@ -2184,6 +2215,7 @@ def test_rueckkehr_nennt_im_aufruf_geleertes_konto(monkeypatch, welt, gedaechtni
     _leser(monkeypatch, _stand(zeile))
     monkeypatch.setattr(pr, "lies_sperren", lambda *a, **kw: {
         gc.konto(B[1], cli=B[0]): {"bis": frueh.timestamp()}})
+    _wahl_sperren(monkeypatch)
     original = es.kandidaten
 
     def kandidaten(rolle, **kw):
@@ -2213,7 +2245,10 @@ def test_rueckkehr_nennt_im_aufruf_geleertes_konto(monkeypatch, welt, gedaechtni
     if gedaechtnis == "ohne_schreibrecht":
         assert info == {}
     else:
-        zeit = zeile["reset"] if gedaechtnis in {"modell_ausschluss", "ohne_freigabe"} else frueh.isoformat()
+        # Runde 4/Fund 1: benutztes leeres Bau-Konto behaelt die Merker-Zeit;
+        # nur Modell-Ausschluss und fehlende Freigabe bleiben draussen.
+        zeit = (frueh.isoformat() if gedaechtnis in {"leere_konten", "konto_ausschluss", "benutzt"}
+                else zeile["reset"])
         assert info == {"kontingent_bis": ks.bis_kurz(zeit)}
 
 

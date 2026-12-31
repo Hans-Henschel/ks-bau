@@ -130,6 +130,8 @@ def _fake_lauf(base, ziel, *, art="still", weg="adapter", gitdir=None,
         encoding="utf-8")
     env = _env()
     env["KS_FAKE_CLI"] = str(fake)
+    # Der Modell-Pool ist fest; keine echte Konto-Abfrage im Bau-Vorlauf.
+    env["KS_KONTINGENT_LESEN"] = "aus"
     # Netz ist eine Systemgrenze: auch die optionale Last-Auskunft darf
     # keinen lokalen Prometheus ansprechen. Nur im Wegwerf-Kindprozess.
     (base / "sitecustomize.py").write_text(
@@ -162,14 +164,14 @@ def _fake_lauf(base, ziel, *, art="still", weg="adapter", gitdir=None,
             launcher.write_text(
                 "import os, sys\n"
                 f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
-                "import build, eskalation, pruefer_rotation\n"
+                "import build, eskalation, modellkarte, pruefer_rotation\n"
                 "pool=[{'cli':'opencode','model':k+'/modell',"
-                "'konto':k,'rang_gesperrt':0} for k in ('konto-a','konto-b')]\n"
+                "'familie':'test','konto':k,'rang_gesperrt':0} for k in ('konto-a','konto-b')]\n"
                 "karte={(k['cli'],k['model']):"
                 "{'freigabe':frozenset({'bau'}),'basismodell':k['model']} "
                 "for k in pool}\n"
                 "eskalation.kandidaten=lambda *a, **kw: [dict(k) for k in pool]\n"
-                "build._bau_karte=lambda melder=None: karte\n"
+                "modellkarte.kategorie_quelle=lambda: karte\n"
                 # Konto-Vermerke duerfen keine echte Kontosperre schreiben.
                 "build._merke_bau_kontingent=lambda res: None\n"
                 f"os.environ[pruefer_rotation.SPEICHER_ENV]={str(base / 'rotation.json')!r}\n"

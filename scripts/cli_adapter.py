@@ -436,7 +436,7 @@ Ziel um einen fehlenden Spuren-Pfad ergaenzt; abschliessende Schraegstriche
 im Pfad werden entfernt, Abfrage und Fragment bleiben erhalten."""
 
 TRACE_METADATA_FELDER = (
-    "cli", "model", "rolle",
+    "cli", "model", "rolle", "wahl_grund",
     "set_id", "welle_id", "anlass", "pruef_art",
     "pruefung_id", "pruef_runde", "pruef_platz", "pruef_versuch",
     "prompt_fassung",
@@ -800,7 +800,7 @@ def _trace_felder(args, *, mit_kontingent=True):
     if rolle:
         felder["rolle"] = rolle
     for name in (
-        "effort", "pruefung_id", "pruef_runde", "pruef_platz",
+        "effort", "wahl_grund", "pruefung_id", "pruef_runde", "pruef_platz",
         "pruef_versuch", "prompt_fassung",
         "verbrauch_von", "verbrauch_bis", "verbrauch_nachrichten", "verbrauch_unlesbar",
     ):
@@ -7241,6 +7241,8 @@ def main(argv=None):
                           "--cli opencode/pi; unbekannter Name = Exit 2 (fail-closed, "
                          "kein stiller Rueckfall auf die Standard-Rolle). Bei "
                          "--cli agy/claude nur Mitschrift-Feld (kein Start-Schalter).")
+    pr.add_argument("--wahl-grund", default=None,
+                    help="Freiwilliger Grund der Modellwahl fuer die Lauf-Spur.")
     pr.add_argument("--lauf-rolle", default=None, choices=TRACE_LAUF_ROLLEN,
                     help="W1c-E1: In welcher Rolle das Modell arbeitet — %s. "
                          "NUR fuer die Mitschrift (Merkmal rolle), geht an kein "

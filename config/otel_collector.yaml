@@ -238,6 +238,9 @@ processors:
       - key: langfuse.trace.metadata.konto
         from_attribute: langsmith.metadata.konto
         action: upsert
+      - key: langfuse.trace.metadata.wahl_grund
+        from_attribute: langsmith.metadata.wahl_grund
+        action: upsert
       - key: langfuse.trace.metadata.kostenart
         from_attribute: langsmith.metadata.kostenart
         action: upsert

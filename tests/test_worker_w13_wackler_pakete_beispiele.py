@@ -347,11 +347,9 @@ def starter(monkeypatch, tmp_path, daten, *, routine_name="wackler", fehler=Fals
             assert args[0] in ("fetch", "rev-parse"), args
             return "a" * 40
 
-        def routing_freigegebene(self):
-            return [("test", "modell")]
-
-        def kandidaten(self):
-            return [{"cli": "test", "model": "modell"}]
+        def waehle(self, *, benutzt=()):
+            from _worker_ablage import wahl_aus_testdaten
+            return wahl_aus_testdaten([("test", "modell")], benutzt=benutzt)
 
         def adapter(self, argv):
             if argv == ["run", "--help"]:

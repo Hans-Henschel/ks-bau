@@ -86,11 +86,9 @@ class Attrappe(AblageAussen):
         return ('---\nroutine: newsfeed\nskript: scripts/worker_newsfeed.py\n'
                 'modell: ja\nbericht: text\nworker_ticket: 1963\n---\nSchreibe das Briefing.')
 
-    def kandidaten(self):
-        return [{'cli': 'pi', 'model': 'engine-a'}, {'cli': 'agy', 'model': 'engine-b'}]
-
-    def routing_freigegebene(self):
-        return [('pi', 'engine-a'), ('agy', 'engine-b')]
+    def waehle(self, *, benutzt=()):
+        from _worker_ablage import wahl_aus_testdaten
+        return wahl_aus_testdaten([('pi', 'engine-a'), ('agy', 'engine-b')], benutzt=benutzt)
 
     def berichte(self, routine):
         return self.vorberichte(routine, self.memory)

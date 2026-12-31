@@ -7,18 +7,14 @@ V5: maximal vier unabhaengige Dateien parallel laut Bau-Auftrag statt xdist.
 from datetime import datetime, timezone
 import json
 from time import perf_counter
-from types import SimpleNamespace
 
 import pytest
-import build
 import eskalation as es
 import gegencheck as gc
-import go_nachpruefung as gn
 import kontingent_stand as ks
 import model_registry as mr
 import modellkarte as mk
 import pruefer_rotation as pr
-import worker_start as ws
 import worker_automationen as wa
 
 PAARE = (("pi", "openai/test-a"), ("opencode", "deepseek/test-b"),
@@ -29,7 +25,8 @@ FAELLE = ("normal", "leer-pi", "leer-opencode", "leer-claude", "alle-leer",
           "alle-leer-merker", "hart-konto", "alle-nur-merker", "eines-benutzt-eines-leer")
 
 
-@pytest.mark.parametrize("weg", ("bau", "pruefung", "smoke", "worker", "nachpruefer", "bot-wecker"))
+# 4b: Bau/Worker/Nachpruefer wurden vor dem Umschalten gruen verglichen.
+@pytest.mark.parametrize("weg", ("pruefung", "smoke", "bot-wecker"))
 @pytest.mark.parametrize("fall", FAELLE)
 def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
     # Runde 6 / Fund 4: unterschiedliche Freigaben machen Rollenfehler sichtbar.
@@ -93,38 +90,14 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         return waehle_fn(zuletzt)
     monkeypatch.setattr(pr, "zieh", nicht_fortschreiben)
 
-    def worker_kandidaten():
-        statistik = {}
-        liste = es.kandidaten("prozess", kontingent=stand, statistik=statistik)
-        aussen.kontingent_leer = statistik.get("kontingent_leer", ())
-        return liste
-    aussen = SimpleNamespace(routing_freigegebene=mk.routing_freigegebene,
-                             kandidaten=worker_kandidaten)
-    rolle = {"bau": "bauer", "pruefung": "pruefer", "smoke": "smoke", "worker": "worker",
-             "nachpruefer": "go_nachpruefung", "bot-wecker": "worker"}[weg]
+    rolle = {"pruefung": "pruefer", "smoke": "smoke", "bot-wecker": "worker"}[weg]
     kw = dict(kontingent=stand, rotation_pfad=pfad)
-    wahl_info = {}
-    benutzt = (PAARE[0],) if fall == "eines-benutzt-eines-leer" else ()
     pruef_statistik = {}
-    if weg == "bau":
-        leere_konten = {"konto-opencode"} if fall == "hart-konto" else set()
-        alt_fn = lambda: build._waehle_bau_modell(wahl_info=wahl_info,
-                                                  leere_konten=leere_konten, benutzt=benutzt)
-        kw.update(erlaubte_programme=build.SCHREIBFAEHIGE_CLIS, zuletzt=zuletzt,
-                  gesperrte_konten=leere_konten, konten_hart=True, benutzt=benutzt)
-    elif weg in ("pruefung", "smoke"):
+    if weg in ("pruefung", "smoke"):
         alt_fn = lambda: gc.kandidaten_pruefer("claude", zuletzt=zuletzt,
             rotation_pfad=pfad, kontingent=stand,
             pruef_art="smoke" if weg == "smoke" else "audit", statistik=pruef_statistik)
         kw.update(pruef_art="smoke" if weg == "smoke" else "audit", zuletzt=zuletzt)
-    elif weg == "worker":
-        alt_fn = lambda: ws.modell_waehlen(aussen, ausgeschlossen=benutzt)
-        kw.update(benutzt=benutzt)
-    elif weg == "nachpruefer":
-        alt_fn = lambda: gn.modell_waehlen("original-fremd", ausgeschlossen={m for _, m in benutzt})
-        kw.update(benutzt=benutzt)
-        familie["original-fremd"] = "google"
-        kw.update(ausschluss_familien=("google",), pruef_art="go_nachpruefung")
     else:
         alt_fn = wa.modell_waehlen
         kw.update(dauerhaft=True, erlaubte_programme=tuple(wa.GEMESSENE_AGENTEN))
@@ -142,33 +115,27 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
             alt = (alt[0]["cli"], alt[0]["model"]) if alt else None
         elif isinstance(alt, dict):
             alt = (alt["cli"], alt["model"])
-    except (ValueError, mk.ModellkarteError, ws.WorkerFehler, wa.WorkerFehler) as exc:
+    except (ValueError, mk.ModellkarteError, wa.WorkerFehler):
         alt = None
-        if weg in ("worker", "nachpruefer") and "frueheste Rueckkehr " in str(exc):
-            alt_bis = str(exc).split("frueheste Rueckkehr ", 1)[1]
-    if weg == "bau":
-        alt_bis = wahl_info.get("kontingent_bis")
     alt_dauer = perf_counter() - start
     start = perf_counter()
-    neu = es.waehle(rolle, **kw)
+    if fall == "karte-unlesbar":
+        # Wie die alten Aufrufer jetzt ein technischer Fehler, kein Wahl-Ergebnis.
+        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+            es.waehle(rolle, **kw)
+        neu = None
+        paar = neu_bis = None
+    else:
+        neu = es.waehle(rolle, **kw)
+        paar = (neu.cli, neu.startname) if neu.model is not None else None
+        neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     neu_dauer = perf_counter() - start
-    paar = (neu.cli, neu.startname) if neu.model is not None else None
-    neu_bis = ks.bis_kurz(neu.kontingent_bis) if neu.kontingent_bis is not None else None
     record_property("vergleich", dict(weg=weg, fall=fall, alt=alt, neu=paar,
                     alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer))
     print("VERGLEICH " + json.dumps(dict(weg=weg, fall=fall, alt=alt, neu=paar,
                     alt_bis=alt_bis, neu_bis=neu_bis, alt_s=alt_dauer, neu_s=neu_dauer)))
-    if weg == "bau" and fall in ("alle-nur-merker", "eines-benutzt-eines-leer"):
-        # Plan 4a, erklaerter Unterschied (3), ausdruecklich beide Lagen:
-        # alt schweigt, neu nennt die frueheste tatsaechliche Rueckkehr.
-        assert alt_bis is None
-        erwartet = datetime(2030, 1, 1, 3 if fall == "alle-nur-merker" else 1,
-                             tzinfo=timezone.utc)
-        assert neu.kontingent_bis == erwartet
-        assert neu_bis == ks.bis_kurz(erwartet)
-    else:
-        # Auch eine neu hinzugekommene Zeit ohne alte Zeit ist eine Abweichung.
-        assert neu_bis == alt_bis, (weg, fall, alt_bis, neu_bis)
+    # Auch eine neu hinzugekommene Zeit ohne alte Zeit ist eine Abweichung.
+    assert neu_bis == alt_bis, (weg, fall, alt_bis, neu_bis)
     assert pfad.read_bytes() == vorher
     assert set(tmp_path.iterdir()) == dateien
     if (fall, weg) == ("registry-leer", "bot-wecker"):
@@ -185,6 +152,3 @@ def test_alt_gleich_neu(monkeypatch, tmp_path, record_property, weg, fall):
         assert paar == PAARE[3]
     else:
         assert alt == paar, (weg, fall, alt, neu)
-    if weg == "nachpruefer" and paar is not None:
-        # Plan 4a, erklaerter Unterschied (1): bisher keine Denkstufe.
-        assert neu.denkstufe == es.regel_denkstufe(neu.cli, neu.model)

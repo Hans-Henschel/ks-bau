@@ -360,6 +360,8 @@ def test_go_modellwahl_nutzt_plan_statt_audit_default(welt, monkeypatch, art, be
     welt.bestand([])
     welt.mess(arten=[beleg_art])
     welt.karte(beleg_art + ": Mess-Beleg mess.json")
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: welt.auswahlkarte)
     monkeypatch.setattr(welt.gc, "_pruefkarte", lambda: welt.auswahlkarte)
     monkeypatch.setattr(welt.es, "_bau_freigabe_quelle", lambda: {
         ("opencode", welt.modell): {"pruefung"}})

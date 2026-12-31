@@ -294,7 +294,31 @@ def darf_starten(lauf_rolle, cli, model, *, claude_code_review=False,
 def wahl_grund(lauf_rolle, cli, model, konto, denkstufe, *, freigabe,
                platz, gesamt, ausgeschlossen):
     """Ein Textvertrag auch fuer feste Wahlen ohne eigene Auswahl (4e)."""
-    gruende = "; ".join(f"{c}/{m}: {g}" for c, m, g in ausgeschlossen)
+    from collections import Counter
+    # Nur feste Kategorien gelangen in die Spur. Diagnose-Texte bleiben beim
+    # Melder und in Wahl.ausgeschlossen, auch unbekannte neue Fehlertexte.
+    feste_gruende = {
+        "Hersteller unbelegt", "Programm nicht erlaubt",
+        "Hersteller unbekannt oder Familie ausgeschlossen", "Basismodell ausgeschlossen",
+        "Modell ausgeschlossen", "Konto im Aufruf ausgeschlossen", "Paar bereits benutzt",
+        "Bau-Basismodell prueft nicht mit", "Basismodell schon vertreten",
+        "Kontingent-Sperr-Merker", "nur opencode/pi fuer Nachpruefung gemessen",
+        "nicht das Wunschmodell", "smoke-Wahl verlangt Freigabe pruefung",
+    }
+    def kurzgrund(grund):
+        if grund in feste_gruende:
+            return grund
+        for prefix, kurz in (
+                ("Familie ausgeschlossen:", "Familie ausgeschlossen"),
+                ("keine Freigabe ", "Freigabe fehlt"),
+                ("zusaetzliche Freigabe fehlt:", "Zusaetzliche Freigabe fehlt"),
+                ("Kontingent bis ", "Kontingent leer"),
+                ("Modellkarte unlesbar:", "Modellkarte unlesbar")):
+            if grund.startswith(prefix):
+                return kurz
+        return "Pruefung oder Zugang nicht verfuegbar"
+    anzahl = Counter(kurzgrund(g) for _c, _m, g in ausgeschlossen)
+    gruende = "; ".join(f"{g}: {n}" for g, n in sorted(anzahl.items()))
     if not gruende:
         gruende = "keine"
     return (f"Wahl {lauf_rolle}: {cli}/{model} · Konto {konto} · "
