@@ -82,6 +82,7 @@ TESTLISTE = {
     "T17": "Beispiel 14: Uebergabe an ruhenden Wartenden, C wartet, B Exit 4",
     "T18": "Beispiel 15: fremder lebender Warteplatz nur mit --warteplatz",
     "T22": "Ablage im alten Format: Freigabe uebergibt, alte Zeilen nie nachgesendet",
+    "T68": "Pannenhilfe #5899: Zustand und Protokoll vor dem Ersetzen auf die Platte gezwungen; fsync-Fehler laesst Altstand; unlesbare Ablage nennt Ordner und Doku",
 }
 # Jeder Aufruf bleibt ein echter Python-Unterprozess. Nur der Bildname an der
 # OS-Grenze wird fuer die echten langlebigen Python-Sitzungen als Agent benannt;
@@ -203,14 +204,51 @@ def _lesen_text(path, *, fehlt_ok=False):
             time.sleep(.005)
 
 
-def until(fn, message, beobachte=None):
+UNTIL_FRIST_S = 10.0
+
+
+def _zeitablauf_text(message, beobachte):
+    # E9 Pannenhilfe T23: lebt der beobachtete Aufruf beim Zeitablauf noch, nennt die Meldung, was
+    # im Lauf-Ordner liegt (huelle.json, ausgabe.log, ende.json), dessen Ausgabe (letzte 2000
+    # Zeichen) und das Alter. Kein communicate() auf den lebenden Prozess (es wuerde blockieren).
+    text = message
+    if beobachte is None or beobachte.poll() is not None:
+        return text
+    alter = time.monotonic() - getattr(beobachte, 'gestartet', time.monotonic())
+    text += f' - Aufruf lebt noch (Alter {alter:.1f} s)'
+    ordner = getattr(beobachte, 'lauf_ordner', None)
+    if ordner is None:
+        return text + '; Lauf-Ordner unbekannt'
+    namen = ('huelle.json', 'ausgabe.log', 'ende.json')
+    da = []
+    for n in namen:
+        try:
+            if (ordner / n).exists():
+                da.append(n)
+        except OSError:
+            pass
+    fehlt = [n for n in namen if n not in da]
+    # Die Diagnose darf nie an der Ausgabe scheitern: Bytes lesen, mit errors='replace' dekodieren
+    # (der Befehl darf in der lokalen Codepage schreiben); eine gesperrte Datei ergibt nur einen Hinweis.
+    try:
+        log = (ordner / 'ausgabe.log').read_bytes().decode('utf-8', errors='replace')
+    except FileNotFoundError:
+        log = ''
+    except OSError as exc:
+        log = f'<nicht lesbar: {type(exc).__name__}>'
+    text += f'; im Lauf-Ordner da: {da}, fehlt: {fehlt}; ausgabe.log (letzte 2000 Zeichen): {log[-2000:]!r}'
+    return text
+
+
+def until(fn, message, beobachte=None, frist=None):
     # 10 s Test-Deckel (H2/H6), kein Ablauf-Timer fuer Belegungen.
+    # frist: nur fuer die Tests T66/T67 (Naht, verkleinert); sonst gilt UNTIL_FRIST_S.
     # beobachte: der laufen-Aufruf (Popen), dessen Fehler-Ende die Bedingung unerreichbar macht.
     # Ist er schon mit Exit != 0 zu Ende und die Bedingung (nach einer letzten Pruefung, weil
     # sie zwischen beiden Blicken eintreten kann) nicht da, bricht der Test sofort mit seiner
     # Ausgabe ab, statt die 10 s auszusitzen. Kein Skip, kein Versions-Schalter: auf dem Kopf
     # gilt dieselbe Pruefung, sie ist dort nur schneller.
-    end = time.monotonic() + 10
+    end = time.monotonic() + (UNTIL_FRIST_S if frist is None else frist)
     while time.monotonic() < end:
         value = fn()
         if value:
@@ -223,7 +261,7 @@ def until(fn, message, beobachte=None):
             pytest.fail(f'{message} - beobachteter Aufruf endete vorher mit Exit '
                         f'{beobachte.returncode}: {out!r} {err!r}')
         time.sleep(.01)
-    pytest.fail(message)
+    pytest.fail(_zeitablauf_text(message, beobachte))
 
 
 class Welt:
@@ -258,6 +296,7 @@ class Welt:
                              cwd=cwd or ROOT, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, encoding='utf-8', **verborgen_kwargs())
+        p.gestartet = time.monotonic()
         self.processes.append(p)
         return p
 
@@ -335,6 +374,19 @@ class Welt:
         p = self.lauf(session, stelle, sys.executable, '-c', code, **kw)
         lid = until(lambda: next((i for i in self.lauf_ids() if i not in vorher), None),
                     'Lauf-Ordner fehlt', beobachte=p)
+        ordner = self.laeufe / lid
+        p.lauf_ordner = ordner
+        # E9 Pannenhilfe T23: der Lauf-Ordner entsteht VOR dem Start der Huelle; die 10 s von
+        # until() gelten dem Befehl, nicht PowerShell-/WMI-/Huellen-Kaltstart. Darum erst die
+        # Huelle abwarten (huelle.json oder ende.json da, oder der Aufruf ist zu Ende - auch mit
+        # Fehler, damit Tests mit absichtlich fehlender/spaeter Huelle ihr Verhalten behalten).
+        # Begruendungszeile (V7/V8): Frist = die des Programms (WMI_KAPPE_S + START_BELEG_KAPPE_S,
+        # aus dem Modul gelesen); das Programm endet selbst frueher mit 125, sie greift nur bei einem
+        # echten Haenger. Die 10-s-Frist fuer den Befehl bleibt unveraendert.
+        import bauplatz_lauf
+        until(lambda: (ordner / 'huelle.json').exists() or (ordner / 'ende.json').exists()
+              or p.poll() is not None, 'Huelle meldet sich nicht', beobachte=p,
+              frist=bauplatz_lauf.WMI_KAPPE_S + bauplatz_lauf.START_BELEG_KAPPE_S)
         return p, lid
 
     def lauf_log(self, lid):
@@ -616,6 +668,129 @@ def test_T11(w):
     assert rc == 1 and 'Ablage' in err
     assert (w.store / 'zustand.json').read_text() == 'unlesbares JSON'
     assert not w.sent.exists()
+
+
+def test_T68(w):
+    # Beispiel 11: "Gegeben die Ablage des Programms ist unlesbar; wenn A `belegen bau` ruft,
+    # dann endet der Aufruf mit Exit 1 und dem Grund; es wird nie stillschweigend "frei" angenommen."
+    # Faengt: Ersetzen vor dem Erzwingen auf die Platte (Absturz laesst Nullen), fsync-Fehler, der
+    # den Altstand zerstoert oder still bleibt, Meldung ohne Ordner und Doku-Verweis.
+    a = w.session()
+    assert w.run(a, 'belegen', 'bau')[0] == 0
+    marke = w.path / 'folge.json'
+    runner = RUNNER.replace('sent = []', """
+import json as _j, atexit
+_folge = []
+_orig_fsync, _orig_replace, _orig_open = b.os.fsync, b.os.replace, b.Path.open
+_fd_pfad = {}
+def _open(self, *a, **k):
+    f = _orig_open(self, *a, **k)
+    _fd_pfad[f.fileno()] = str(self)
+    return f
+def fsync(fd):
+    # Inhalt der Zwischendatei im Augenblick des fsync, von der Platte/aus dem Dateisystem gelesen:
+    # ohne flush stuende hier noch nichts (der Puffer wuerde erst beim Schliessen geschrieben).
+    pfad = _fd_pfad.get(fd, '?')
+    try:
+        inhalt = open(pfad, 'rb').read().decode('utf-8')
+    except OSError:
+        inhalt = None
+    _folge.append(['fsync', pfad, inhalt])
+    if os.environ.get('KS_T68_FEHLER'):
+        raise OSError('fsync absichtlich gestoert')
+    return _orig_fsync(fd)
+def replace(src, dst):
+    _folge.append(['replace', str(src), None])
+    return _orig_replace(src, dst)
+b.Path.open, b.os.fsync, b.os.replace = _open, fsync, replace
+atexit.register(lambda: open(os.environ['KS_T68_MARKE'], 'w').write(_j.dumps(_folge)))
+sent = []""")
+
+    def lauf(fehler, *args):
+        env = dict(os.environ, KS_BAUPLATZ_TEST_DIR=str(w.store), KS_T68_MARKE=str(marke))
+        if fehler:
+            env['KS_T68_FEHLER'] = '1'
+        marke.unlink(missing_ok=True)
+        return subprocess.run([sys.executable, '-c', runner, str(ROOT / 'scripts'),
+                               json.dumps({str(a.pid): 'claude.exe'}), str(w.sent),
+                               json.dumps(list(args)), runner],
+                              check=False, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30, **verborgen_kwargs())
+
+    p = lauf(False, 'freigeben', 'bau', '--ticket', '4567')
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    folge = json.loads(marke.read_text())
+    for name, endung in (('zustand', '.json'), ('ereignisse', '.jsonl')):
+        # dieselbe Zwischendatei: erst fsync, danach replace
+        i_fsync = next((i for i, (art, x, _) in enumerate(folge)
+                        if art == 'fsync' and x.endswith(name + '.tmp')), None)
+        i_repl = next((i for i, (art, x, _) in enumerate(folge)
+                       if art == 'replace' and x.endswith(name + '.tmp')), None)
+        assert i_fsync is not None and i_repl is not None and i_fsync < i_repl, (name, folge)
+        assert folge[i_fsync][1] == folge[i_repl][1], (name, folge)
+        # Inhalt beim fsync: vollstaendig, gueltig und gleich der spaeteren Datei (ein fehlendes
+        # flush liesse die Zwischendatei hier leer oder halb).
+        inhalt = folge[i_fsync][2]
+        assert inhalt, (name, 'Zwischendatei beim fsync leer: flush fehlt', folge)
+        if name == 'zustand':
+            assert set(json.loads(inhalt)) == {'nummern', 'eintraege', 'ereignisse'}, inhalt
+        else:
+            assert all(json.loads(z) for z in inhalt.splitlines()), inhalt
+        assert inhalt == (w.store / (name + endung)).read_bytes().decode('utf-8'), name
+    # fsync-Fehler: laut, Exit 1, beide Dateien bleiben unveraendert, keine Zwischendatei bleibt.
+    nach = {n: (w.store / n).read_bytes() for n in ('zustand.json', 'ereignisse.jsonl')}
+    p = lauf(True, 'belegen', 'bau', '--ticket', '4567')
+    assert p.returncode == 1 and 'fsync absichtlich gestoert' in p.stderr, (p.stdout, p.stderr)
+    assert nach == {n: (w.store / n).read_bytes() for n in nach}
+    assert not list(w.store.glob('*.tmp')), list(w.store.glob('*.tmp'))
+    # Kaputte huelle.json bei gesunder zustand.json: keine Neuanlage-Anleitung (sie fuehrte zum
+    # Wegraeumen einer gesunden Ablage und damit zur Doppelbelegung), nur die bisherige Meldung.
+    lid = '1-abcdef'
+    (w.laeufe / lid).mkdir(parents=True)
+    (w.laeufe / lid / 'auftrag.json').write_text('{}', encoding='utf-8')
+    (w.laeufe / lid / 'huelle.json').write_text('Nullen', encoding='utf-8')
+    rc, _, err = w.run(None, 'nachsehen', lid)
+    assert rc == 125 and 'Ablage gestoert' in err and '12f_bauplatz.md' not in err, (rc, err)
+    assert 'Ablage unlesbar' not in err, err
+    # Unlesbare zustand.json: Exit 1, Ordner und Doku-Verweis, nichts ueberschrieben.
+    (w.store / 'zustand.json').write_text('Nullen', encoding='utf-8')
+    rc, _, err = w.run(a, 'belegen', 'bau')
+    assert rc == 1 and str(w.store) in err and '12f_bauplatz.md' in err, err
+    assert (w.store / 'zustand.json').read_text() == 'Nullen'
+    # Ablauf der Doku: alles ausser kurz.lock wegschieben (auch fehler.jsonl, *.tmp); das
+    # naechste belegen legt die Ablage neu an.
+    weg = w.path / 'weggeschoben'
+    weg.mkdir()
+    (w.store / 'liegengeblieben.tmp').write_text('x', encoding='utf-8')
+    for datei in list(w.store.iterdir()):
+        if datei.name != 'kurz.lock':
+            datei.replace(weg / datei.name)
+    assert {d.name for d in weg.iterdir()} >= {'zustand.json', 'ereignisse.jsonl', 'fehler.jsonl',
+                                               'liegengeblieben.tmp'}, list(weg.iterdir())
+    rc, _, err = w.run(a, 'belegen', 'bau')
+    assert rc == 0, err
+    assert w.zustand()['eintraege'][0]['stelle'] == 'bau'
+
+
+def test_lesefehler_zustand_ohne_wegraeum_hinweis(w, monkeypatch, capsys):
+    # Pannenhilfe E9 (Audit a2c279b4a4f9): ein Lesefehler (OSError, z. B. gesperrte Datei) heisst,
+    # die Datei ist heil; der Wegraeum-Hinweis liesse laufende Belegungen verschwinden.
+    # Faengt: Hinweis "Ablage unlesbar" bei OSError statt nur bei unlesbarem Inhalt.
+    a = w.session()
+    rc, _, err = w.run(a, 'belegen', 'bau')
+    assert rc == 0, err
+    monkeypatch.setenv('KS_BAUPLATZ_TEST_DIR', str(w.store))
+    monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
+    import bauplatz as b
+
+    def gesperrt(_p):
+        raise PermissionError('gesperrt (Test)')
+
+    monkeypatch.setattr(b, '_lesen', gesperrt)
+    rc = b.main(['zeigen'])
+    err = capsys.readouterr().err
+    assert rc == 1 and 'Ablage gestoert' in err and 'PermissionError' in err, (rc, err)
+    assert 'Ablage unlesbar' not in err and '12f_bauplatz.md' not in err, err
 
 
 def test_zustand_fehlt_trotz_protokoll_fail_closed(w):

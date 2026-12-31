@@ -80,6 +80,8 @@ TESTLISTE = {
     "T63": "Runde 6 cr-1: nachsehen auf die eigene Lauf-Nummer aus dem Lauf heraus wird abgelehnt (125), fremde bleiben lesbar",
     "T64": "Runde 6 cr-3: gleichzeitige _json_schreiben auf dieselbe Datei stoeren sich nicht, keine Zwischendatei bleibt",
     "T65": "Runde 6 cr-4: Befehl schon zu Ende, nur Ueberlebende abgebrochen: dessen Exit-Code kommt an; sonst 125",
+    "T66": "Pannenhilfe T23: langsamer Huellen-Start (laenger als die Befehls-Frist) bricht den Lauf nicht; lauf_starten wartet die Huelle ab",
+    "T67": "Pannenhilfe T23: Befehl meldet sich nie: Zeitablauf nennt Dateiliste, ausgabe.log und Alter des lebenden Aufrufs",
 }
 
 
@@ -199,6 +201,8 @@ def test_T24(w):
     p = w.lauf(a, 'bau', EXE, '-c', schreibt)
     out, err = p.communicate(timeout=60)
     assert p.returncode == 125 and 'Ablage gestoert' in out + err, (out, err)
+    # Der Hinweis der anderen Befehle kommt auch hier beim Rufer an (Audit a2c279b4a4f9).
+    assert str(w.store) in out + err and '12f_bauplatz.md' in out + err, (out, err)
     assert not marke.exists()
     (w.store / 'zustand.json').write_text(gesund, encoding='utf-8')
     # spaete Huelle: der Rufer gibt nach der verkuerzten Kappe auf (Abbruch-Marke);
@@ -1669,3 +1673,77 @@ def test_T65(w):
     assert rc == 0, (out, err)
     p2.communicate(timeout=60)
     assert p2.returncode == 125 and w.ende(lid2)['exit'] == 125
+
+
+def test_T66(w):
+    # Beispiel 21: "Gegeben `bau` ist frei; wenn #A `laufen bau -- <Skript>` ruft, dann ist der
+    # Platz während des Laufs belegt, danach frei, die Ausgabe erscheint beim Aufruf, und er
+    # endet mit dem Exit-Code des Skripts."
+    # Faengt: lauf_starten() kehrt zurueck, sobald der Lauf-Ordner da ist; die Befehls-Frist
+    # (until) umfasst dann auch den Huellen-Start. Ist dieser langsam (GitHub-Rechner), scheitert
+    # der Test mit "Befehl laeuft nicht", obwohl der Lauf gruen wird.
+    # Begruendungszeile (V7/V8): Die Befehls-Frist bleibt die normale von 10 s (kein frist=). Neu ist
+    # nur die Trennung von Start und Befehl in lauf_starten() mit der Frist des Programms; der
+    # Huellen-Start (Patch, vor huelle.json) wird um 12 s verzoegert - ueber den 10 s des Befehls,
+    # unter START_BELEG_KAPPE_S = 20 s.
+    a = w.session()
+    go, lauft, patch = w.path / 'go', w.path / 'lauft', w.path / 'patch_langsam.py'
+    patch.write_text('import time\ntime.sleep(12)\n', encoding='utf-8')
+    p, lid = w.lauf_starten(a, 'bau', _marke(lauft) + "print('hallo-t66', flush=True)\n" + _warte_auf(go),
+                            runner=PATCH_RUNNER, env_extra={'KS_T_HUELLEPATCH': str(patch)})
+    until(lauft.exists, 'Befehl laeuft nicht', beobachte=p)
+    assert w.show()['bau']['halter']['lauf'] == lid
+    go.write_text('x')
+    out, err = p.communicate(timeout=60)
+    assert p.returncode == 0 and 'hallo-t66' in out, (out, err)
+    assert w.show()['bau']['halter'] is None
+
+
+class _ZeitRaffer:
+    """Ersatz fuer das time-Modul von test_bauplatz: monotonic() laeuft ab dem Einsetzen `faktor`-mal
+    schneller (stetig, ohne Sprung), alles andere (sleep ...) gehoert dem echten Modul."""
+
+    def __init__(self, faktor):
+        self._faktor = faktor
+        self._basis = time.monotonic()
+
+    def monotonic(self):
+        jetzt = time.monotonic()
+        return jetzt + (jetzt - self._basis) * (self._faktor - 1)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_T67(w, monkeypatch):
+    # Beispiel 21: "Gegeben `bau` ist frei; wenn #A `laufen bau -- <Skript>` ruft, dann ist der
+    # Platz während des Laufs belegt, danach frei, die Ausgabe erscheint beim Aufruf, und er
+    # endet mit dem Exit-Code des Skripts."
+    # Faengt: Zeitablauf bei lebendem Aufruf mit der blossen Meldung "Befehl laeuft nicht" ohne
+    # Dateiliste, ausgabe.log und Alter; die Frist selbst bleibt (until scheitert weiter).
+    # Begruendungszeile (V7/V8): Die Frist von until() bleibt 10 s; nur die Uhr des Helfer-Moduls
+    # laeuft in diesem einen Aufruf 7-mal schneller (time-Naht), damit der absichtliche Zeitablauf
+    # kurz bleibt. Ohne neuen Parameter laeuft der Test auch gegen die alten Helfer und scheitert
+    # dort an der fehlenden Diagnose.
+    a = w.session()
+    lauft = w.path / 'lauft'
+    # Die Ausgabe enthaelt Bytes, die kein UTF-8 sind (lokale Codepage, vgl. T55).
+    code = ("import sys\nsys.stdout.buffer.write(b'hallo-t67 \\xff\\xfe\\n')\nsys.stdout.buffer.flush()\n"
+            + _warte_auf(w.path / 'nie'))
+    p, lid = w.lauf_starten(a, 'bau', code)
+    log = w.laeufe / lid / 'ausgabe.log'
+    try:
+        until(lambda: log.exists() and b'hallo-t67' in log.read_bytes(), 'Ausgabe fehlt', beobachte=p)
+        import test_bauplatz
+        with monkeypatch.context() as m, pytest.raises(pytest.fail.Exception) as info:
+            m.setattr(test_bauplatz, 'time', _ZeitRaffer(7))
+            until(lauft.exists, 'Befehl laeuft nicht', beobachte=p)
+        text = str(info.value)
+        assert text.startswith('Befehl laeuft nicht'), text
+        assert 'huelle.json' in text and 'ausgabe.log' in text and 'ende.json' in text, text
+        assert "'huelle.json', 'ausgabe.log'" in text.split('da:')[1].split('fehlt')[0], text
+        assert 'hallo-t67' in text and 'Alter' in text, text
+        assert '\ufffd' in text, text
+    finally:
+        w.run(a, 'abbrechen', lid, cwd=w.path)
+        p.communicate(timeout=60)
