@@ -296,7 +296,7 @@ assert 'gate_vorflug' in sys.modules, 'conftest hat gate_vorflug nicht vorgelade
 
 
 def _ausgabelauf(testordner, startordner, probe_text, conftest_text, *,
-                 schalter=(), fehlendes_modul="vorlade_absichtlich_fehlend_5852"):
+                 fehlendes_modul="vorlade_absichtlich_fehlend_5852"):
     """Startet einen pytest-Kindlauf ueber `testordner/test_vorlade_ausgabe.py`.
 
     `startordner` ist das cwd des Kindes; `conftest_text` steht in `testordner`.
@@ -312,13 +312,15 @@ def _ausgabelauf(testordner, startordner, probe_text, conftest_text, *,
     (testordner / "conftest.py").write_text(conftest_text, encoding="utf-8")
     vorgabe = ("" if fehlendes_modul is None
                else f"_vorladen.MODULE = ({fehlendes_modul!r},)\n")
+    # #6286: Beide Grenzen verhindern das Auflisten gemeinsamer Oberordner.
     code = (
         "import sys\n"
         "import pytest\n"
         f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
         "import _vorladen\n"
         + vorgabe
-        + f"raise SystemExit(pytest.main(['-q', *{list(schalter)!r}, sys.argv[1]]))\n"
+        + f"raise SystemExit(pytest.main(['-q', '--rootdir', {str(testordner)!r}, "
+        f"'--confcutdir', {str(testordner)!r}, sys.argv[1]]))\n"
     )
     return subprocess.run([sys.executable, "-c", code, str(probe)], cwd=startordner,
                           stdin=subprocess.DEVNULL, capture_output=True,
@@ -363,7 +365,6 @@ def test_ausgabelauf_liest_keinen_fremden_ordner(tmp_path):
         testordner, startordner,
         "def test_laeuft_trotzdem():\n    assert True\n",
         conftest,
-        schalter=["--rootdir", str(testordner), "--confcutdir", str(testordner)],
         fehlendes_modul=None)
     ausgabe = lauf.stdout + lauf.stderr
     assert lauf.returncode == 0, ausgabe
