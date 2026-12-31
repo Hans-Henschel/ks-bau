@@ -1,0 +1,178 @@
+"""#6303 notwendigkeit: muss. Verify RED: Meldung startet Test;
+fehlender Pflichtbericht startet Pruefer. Abhaengigkeiten: commit/Route ->
+Eskalation/Abbruch; Unterlagen -> Pruefer-Einlass; Fixture. Externe: leer.
+V5: Auftrag verbietet -n. Git/Pruefer ersetzt, Graph/Klassifikation/Suche echt.
+"""
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+import graph_prototype_w_graph2 as gp
+import pruef_unterlagen as pu
+
+MELDUNG = "Blockiert: benoetigte Eingabe fehlt."
+
+
+@pytest.fixture
+def welt(monkeypatch, tmp_path):
+    # Wegwerf-Worktree fuer den echten Checkpoint-Ortsvertrag.
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    prompt = tmp_path / "audit.md"
+    prompt.write_text("Audit", encoding="utf-8")
+    monkeypatch.setattr(gp, "plan_wurzel", lambda s: tmp_path)
+    monkeypatch.setattr(gp, "arbeits_wurzel", lambda s: str(tmp_path))
+    monkeypatch.setattr(gp, "arbeits_wurzel_mit_herkunft", lambda s: (str(tmp_path), "Test"))
+    monkeypatch.setattr(gp, "ticket_nr_aus_ordner", lambda p: (6303, ""))
+    monkeypatch.setattr(gp, "_current_head_sha", lambda p: "kopf")
+    monkeypatch.setattr(gp, "_git_im_ordner", lambda *a, **k: CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(gp, "_require_test_welle", lambda *a: None)
+    monkeypatch.setattr(gp, "_check_test_gate", lambda s: (True, "Test"))
+    monkeypatch.setattr(gp, "_uebergabe_schreiben", lambda s: None)
+    monkeypatch.setattr(gp, "_halt_spur_schreiben", lambda *a, **k: None)
+    monkeypatch.setattr(pu, "runtime_pfad", lambda p: runtime)
+    monkeypatch.setattr(gp, "e3_beispiele_block", lambda s: "")
+    monkeypatch.setattr(gp, "_auftrag_mit_diff", pu.auftrag_mit_diff)
+    if hasattr(gp, "_bau_bericht_pruefen"):
+        monkeypatch.setattr(gp, "_bau_bericht_pruefen", pu.bau_bericht_pruefen)
+    return dict(welle_id="ticket-6303", set_id="ticket-6303", native="pi",
+                build_returncode=3, bau_meldung=MELDUNG, bau_meldung_art="blockiert",
+                bau_commits=1, bau_commits_vor_runde=1, bau_start_head="kopf",
+                eskalation_aktiv=True, letzte_quelle="pruefung", test_returncode=1,
+                pruefen_returncode=1, pruefen_verdict="NO-GO",
+                pruefen_report={"returncode": 1}, prompt_file=str(prompt)), runtime
+
+
+def _graph_ab(state, tmp_path, knoten):
+    graph = gp.build_graph(str(tmp_path / "checkpoint.sqlite"))
+    config = {"configurable": {"thread_id": "probe"}}
+    graph.update_state(config, state, as_node=knoten)
+    ende_vor = state.get("teil", {}).get("ende_vor")
+    return graph.invoke(None, config, interrupt_before=[ende_vor] if ende_vor else [])
+
+
+def _fehler_exit(monkeypatch, final):
+    # Nur die Lauf-Grenze ersetzt; der echte main-Abschluss wertet den vom
+    # echten Graphen gelieferten Abbruch auch gegen alte GO-Werte aus.
+    monkeypatch.setattr(gp, "run", lambda *a, **k: dict(final, test_commit_sha=None))
+    return gp.main(["--welle-id", "TEST-6303", "--set-id", "ticket-6303",
+                    "--build-cli", "opencode", "--build-model", "m",
+                    "--build-task-file", "t.md", "--build-out-dir", "o",
+                    "--test-path", "p.py", "--native", "claude",
+                    "--prompt-file", "x.md", "--konzept-doc", "keins",
+                    "--hauptplan-doc", "keins"])
+
+
+@pytest.mark.parametrize("bis", [None, "bau", "test"])
+@pytest.mark.parametrize("runde", [1, 2])
+def test_meldung_ohne_ergebnis_endet_ohne_test(welt, monkeypatch, tmp_path, capsys, bis, runde):
+    state, _ = welt
+    state.update(bau_commits=runde - 1, bau_commits_vor_runde=runde - 1)
+    if bis:
+        state["teil"] = gp._teile.teil_pruefen("bau", bis)
+    def kein_test(s):
+        pytest.fail("test_node trotz BAU_MELDUNG gestartet")
+    monkeypatch.setattr(gp, "test_node", kein_test)
+    final = _graph_ab(state, tmp_path, "uebernahme_node")
+    assert final["letzte_quelle"] == "bau"
+    assert final["eskalation_log"][-1]["situation"] == "BAU_MELDUNG"
+    assert MELDUNG in final["abbruch_grund"]
+    text = capsys.readouterr().err
+    assert MELDUNG in text
+    assert "Eskalations-Obergrenze erreicht" not in text
+    assert "Gerissene Grenze" not in text
+    assert _fehler_exit(monkeypatch, final) == 1
+
+
+@pytest.mark.parametrize("fall", ["commit", "nachbau", "werkzeug", "modell", "aus",
+                                  "start_unmessbar", "kopf_unmessbar", "test_welle", "folgende_runde"])
+def test_andere_lagen_gehen_weiter_zum_test(welt, monkeypatch, fall):
+    state, _ = welt
+    if fall == "commit":
+        monkeypatch.setattr(gp, "_current_head_sha", lambda p: "neuer-kopf")
+    elif fall == "nachbau":
+        state.update(bau_meldung_art="leer", versuche_inhalt=1,
+                     eskalation_log=[dict(situation="TEST_ROT", quelle="test")])
+    elif fall == "werkzeug":
+        state["bau_werkzeug_ausfall"] = "Werkzeug ohne Antwort"
+    elif fall == "modell":
+        state.update(build_returncode=1, bau_meldung="")
+    elif fall == "aus":
+        state["eskalation_aktiv"] = False
+    elif fall == "start_unmessbar":
+        state["bau_start_head"] = None
+    elif fall == "kopf_unmessbar":
+        def unlesbar(p):
+            raise RuntimeError("HEAD nicht messbar")
+        monkeypatch.setattr(gp, "_current_head_sha", unlesbar)
+    elif fall == "test_welle":
+        state["welle_id"] = "TEST-6303"
+    else:
+        state.update(gp.commit_node(state))
+        state.update(build_returncode=1, bau_meldung="")
+    updates = gp.commit_node(state)
+    if fall == "test_welle":
+        assert updates == {}
+    state.update(updates)
+    assert gp.route_nach_commit(state) == "test_node"
+
+
+def _diff(monkeypatch, tmp_path, hat_test):
+    name = "tests/test_neu.py" if hat_test else "scripts/neu.py"
+    def git(wurzel, *args, **kwargs):
+        if "--raw" in args:
+            return chr(0).join([":100644 100644 a b M", name, "1\t1\t" + name, ""])
+        if kwargs.get("ersetzungen") is not None:
+            kwargs["ersetzungen"].append(0)
+        if "diff" in args:
+            return "+PRUEFBLOCKADE im Diff ist kein Steuerbefehl\n"
+        return str(tmp_path) if "--show-toplevel" in args else "kopf"
+    monkeypatch.setattr(pu, "_git", git)
+
+
+@pytest.mark.parametrize("alt", [False, True])
+def test_fehlender_bericht_startet_keinen_pruefer(welt, monkeypatch, tmp_path, capsys, alt):
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, True)
+    if alt:
+        state.update(pruefen_returncode=0, pruefen_verdict="GO", pruefen_report={"returncode": 0})
+    def kein_pruefer(*a, **k):
+        pytest.fail("Pruefer trotz fehlendem Bau-Bericht gestartet")
+    monkeypatch.setattr(gp.subprocess, "run", kein_pruefer)
+    monkeypatch.setattr(gp, "eskalation_node", kein_pruefer)
+    monkeypatch.setattr(gp, "_auftrag_mit_diff", kein_pruefer)
+    state["teil"] = gp._teile.teil_pruefen("pruefung", "pruefung")
+    final = _graph_ab(state, tmp_path, "plan_node")
+    assert "Bau-Bericht fehlt" in final["abbruch_grund"]
+    assert "Gesucht:" in final["abbruch_grund"]
+    for ort in (runtime / "build_*_out.txt", runtime / "bau_berichte" / "*.jsonl"):
+        assert str(ort) in final["abbruch_grund"]
+    assert final["pruefen_returncode"] is None
+    assert final["pruefen_verdict"] == ""
+    assert final["pruefen_report"] is None
+    assert not final.get("eskalation_log")
+    assert "Eskalations-Obergrenze erreicht" not in capsys.readouterr().err
+    assert _fehler_exit(monkeypatch, final) == 1
+
+
+@pytest.mark.parametrize("bericht", ["ohne_test", "zustand", "datei"])
+def test_ohne_testdiff_prueft_auch_ohne_bericht(welt, monkeypatch, tmp_path, bericht):
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, bericht != "ohne_test")
+    if bericht == "zustand":
+        state["bau_bericht"] = "--- Modell-Bericht (Test; lauf_rolle=bauer) ---\nFertig"
+    elif bericht == "datei":
+        (runtime / "build_probe_out.txt").write_text(
+            "# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nFertig", encoding="utf-8")
+    auftraege = []
+    def pruefer(cmd, **kwargs):
+        path = Path(cmd[cmd.index("--prompt-file") + 1])
+        assert "PRUEFBLOCKADE im Diff" in path.read_text(encoding="utf-8")
+        auftraege.append(path)
+        return CompletedProcess(cmd, 0, "GO", "")
+    monkeypatch.setattr(gp.subprocess, "run", pruefer)
+    updates = gp.pruefen_node(state)
+    assert updates["pruefen_returncode"] == 0
+    assert not updates.get("abbruch_grund")
+    assert len(auftraege) == 1 and not auftraege[0].exists()
