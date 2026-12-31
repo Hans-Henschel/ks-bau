@@ -3928,3 +3928,25 @@ def test_von_hand_geloeschte_datei_kommt_nicht_wieder(tmp_path, monkeypatch, weg
     datei.unlink()
     assert abbruch_9001(tmp_path) == []
     assert merk_dateien(tmp_path) == [] and not v.offene_akten([tmp_path])
+
+
+# --- Runde 21: eine Modulkopie, auch bei umgeleitetem stderr ------------------
+
+@pytest.mark.parametrize('zuerst', [
+    'import adapter_puls',
+    'from scripts import adapter_puls',
+    'import verteiler',
+    'from scripts import verteiler',
+])
+def test_verteiler_laden_bei_umgeleitetem_stderr_mit_einer_puls_kopie(zuerst):
+    code = ('import io, sys\n'
+            'sys.path[:0] = [' + repr(str(ROOT / 'scripts')) + ', ' + repr(str(ROOT)) + ']\n'
+            'echt, sys.stderr = sys.stderr, io.StringIO()\n'
+            + zuerst + '\n'
+            'import verteiler, adapter_puls\n'
+            'from scripts import adapter_puls as paket\n'
+            'sys.stderr = echt\n'
+            'assert verteiler.adapter_puls is adapter_puls is paket\n')
+    lauf = subprocess.run([sys.executable, '-c', code], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, errors='replace', timeout=SCHUTZ_S)
+    assert lauf.returncode == 0, lauf.stderr

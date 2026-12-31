@@ -27,7 +27,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts import adapter_puls
+import scripts
+# Eine Puls-Kopie: die Aufrufer importieren `adapter_puls`, Tests `scripts.adapter_puls`.
+adapter_puls = sys.modules.get('adapter_puls') or sys.modules.get('scripts.adapter_puls')
+if adapter_puls is None:
+    from scripts import adapter_puls
+sys.modules.setdefault('adapter_puls', adapter_puls)
+scripts.adapter_puls = sys.modules.setdefault('scripts.adapter_puls', adapter_puls)
 from scripts import verteiler_worker as w
 from scripts.tor_metrik import _os_lock_try, _os_unlock
 
