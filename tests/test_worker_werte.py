@@ -56,6 +56,27 @@ def test_ausgelieferte_muster_bestehen_ihre_leser(monkeypatch):
                                if quelle['art'] is not None else None)
 
 
+# Naechster: Aufgaben-Lesertest prueft XML, nicht die sieben Bot-Dateien.
+# Plan Teil 4 | „`ks-bau` allein mit neutralen Vorgabewerten“.
+def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
+    from scripts import worker_werte as ww
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
+    ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
+             **{n: 'Kunst-' + n for n, e in namen.items() if e['vorgabe'] is None})
+    erwartet = {n + '.SOUL.md' for n in ('ks-chef', 'ks-review', 'ks-spaeher', 'ks-waechter')}
+    erwartet |= {n + '.settings.json' for n in ('ks-chef', 'ks-spaeher', 'ks-waechter')}
+    ordner = ex.REPO / 'docs/worker/bots'
+    assert {p.name for p in ordner.iterdir()} == erwartet
+    for name in sorted(erwartet):
+        text = ww.lesen('bots/' + name, wurzel=ex.REPO)
+        assert text.strip() and '@@{' not in text, name
+        if name.endswith('.json'):
+            rechte = json.loads(text)['permissions']
+            assert all(isinstance(rechte[k], list) and rechte[k] for k in ('allow', 'deny')), name
+
+
 AUFGABEN = tuple(name + '.task.xml' for name in (
     'deadcode', 'herzschlag_anmeldung', 'modell_hinweise', 'neuerungen', 'newsfeed',
     'pakete', 'pr-tag', 'regeln', 'systemzustand', 'vorschlaege', 'wackler'))
@@ -72,7 +93,10 @@ def test_ausgelieferte_aufgaben_ergeben_mit_vorgaben_gueltige_vorlagen(tmp_path,
     liste = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
     kunstwerte = {'BERICHT_TICKET': '4711', 'NEWSFEED_TICKET': '4712',
                  'ORCA_BIN': r'C:\Beispiel\orca.exe'}
-    fehlt = {n for n, eintrag in liste.items() if eintrag['vorgabe'] is None}
+    # U4: Weitere null-Namen betreffen nur Bots; hier weiterhin alle Aufgaben-Namen pruefen.
+    genutzt = set().union(*(ww.WorkerTemplate(p.read_text(encoding='utf-8')).get_identifiers()
+                            for p in (ex.REPO / 'docs/worker').glob('*.task.xml')))
+    fehlt = {n for n in genutzt if liste[n]['vorgabe'] is None}
     assert fehlt <= kunstwerte.keys(), 'Neuer null-Name braucht einen Kunstwert im Test'
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              **{n: kunstwerte[n] for n in fehlt})
@@ -212,15 +236,21 @@ def test_wert_wird_in_xml_und_json_maskiert(welt):
 # Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Sonderzeichen,
 # aber kein -- im XML-Kommentar und keinen Abbruch vor dem Schreiben.
 # Plan U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
-def test_wert_mit_doppelstrich_bricht_in_xml_ab(welt, tmp_path, capsys):
+@pytest.mark.parametrize('wert, text', [
+    ('Erika--Beispiel', '<probe><!-- @@{NAME} --></probe>'),
+    ('Erika-', '<probe><!-- @@{NAME}-Wahl --></probe>'),
+    ('Erika\x01', '<probe>@@{NAME}</probe>'),
+])
+def test_wert_mit_doppelstrich_bricht_in_xml_ab(welt, tmp_path, capsys, wert, text):
     m = modul(welt, NAME=None)
-    wert = 'Erika--Beispiel'
     ex.werte(welt.rechner, NAME=wert)
-    text = '<probe><!-- @@{NAME} --></probe>'
     ex.vorlage(welt, 'probe.task.xml', text)
     with pytest.raises(m.WorkerFehler) as e:
         m.lesen('probe.task.xml')
-    assert all(teil in str(e.value) for teil in ('NAME', 'probe.task.xml', '--'))
+    assert all(teil in str(e.value) for teil in ('NAME', 'probe.task.xml'))
+    # Urspruengliche --Meldungs-Zusicherung bleibt fuer den bisherigen Fall bestehen.
+    if '--' in wert:
+        assert '--' in str(e.value)
     ziel = tmp_path / 'fertig.xml'
     args = ['ausgeben', 'probe.task.xml', '--ziel', str(ziel)]
     assert m.main(args) == 2
@@ -229,7 +259,10 @@ def test_wert_mit_doppelstrich_bricht_in_xml_ab(welt, tmp_path, capsys):
     assert m.main(args) == 2
     assert ziel.read_bytes() == b'vorher\r\n'
     meldung = capsys.readouterr().err
-    assert all(teil in meldung for teil in ('NAME', 'probe.task.xml', '--'))
+    assert all(teil in meldung for teil in ('NAME', 'probe.task.xml'))
+    if '--' in wert:
+        assert '--' in meldung
+    assert m.einsetzen('<kaputt>', 'ohne-luecke.xml') == '<kaputt>'
     assert m.einsetzen('@@{NAME}', 'probe.md') == wert
     assert json.loads(m.einsetzen('{"name":"@@{NAME}"}', 'probe.json')) == {'name': wert}
 
@@ -299,8 +332,9 @@ def test_gleichlauf_vergleicht_auch_dateien_ohne_platzhalter(welt, tmp_path, cap
     assert lauf() == 1
     assert 'neu.md' in capsys.readouterr().out
     ex.git(muster, 'add', 'docs/worker/neu.md')
-    assert lauf() == 1
-    assert 'neu.md' in capsys.readouterr().out
+    # U4 Auftrag 5: vorgemerkte Produkt-Ergaenzung ist kein Gleichlauf-Fehler.
+    assert lauf() == 0
+    assert 'docs/worker/neu.md: nur im Produkt' in capsys.readouterr().out
     ex.git(muster, 'rm', '--cached', '-r', 'docs/worker')
     assert lauf() == 2
     meldung = capsys.readouterr().out
@@ -335,6 +369,25 @@ def _git_welt(welt, tmp_path, inhalt=b'Kopf\nText\n'):
         ex.git(repo, 'add', '.')
         ex.git(repo, 'commit', '-qm', 'probe')
     return m, muster, rel
+
+
+# Naechster: Gleichlauf ohne Platzhalter prueft eine Ergaenzung neben Verglichenem,
+# hier auch nur Produkt-Dateien (Exit 2) und den Namen eines Tippfehlers.
+# Plan Teil 4 Doppelpflege | „Die Gleichlauf-Probe läuft in jeder Etappe und erneut direkt vor U6“.
+def test_gleichlauf_nennt_neue_produktdatei_ohne_rot(welt, tmp_path, capsys):
+    m, muster, rel = _git_welt(welt, tmp_path)
+    neu = 'docs/worker/tippfehler.md'
+    ex.schreibe(muster / neu, 'Nur im Produkt\n')
+    assert m.gleichlauf(welt.werkstatt, muster, welt.rechner, 'HEAD') == 1
+    assert neu + ': nicht im Index' in capsys.readouterr().out
+    ex.git(muster, 'add', neu)
+    assert m.gleichlauf(welt.werkstatt, muster, welt.rechner, 'HEAD') == 0
+    assert neu + ': nur im Produkt' in capsys.readouterr().out
+    ex.git(muster, 'rm', '--cached', rel)
+    # Arbeitsbaum-Datei bleibt absichtlich unvorgemerkt: kein Verglichenes ist nie gruen.
+    assert m.gleichlauf(welt.werkstatt, muster, welt.rechner, 'HEAD') == 2
+    text = capsys.readouterr().out
+    assert neu + ': nur im Produkt' in text and 'nichts verglichen' in text
 
 
 # Naechster: Gleichlauf ohne Platzhalter, aber ohne geerbten Hook-Kontext.
