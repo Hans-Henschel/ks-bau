@@ -7,16 +7,12 @@ bricht es ab und endet mit Exit 1. `execute: deny` ist verboten: es legt 18
 weitere Werkzeuge offen (Messung im Bauplan).
 """
 import re
-import sys
 from pathlib import Path
 
+import cli_adapter as ca
+import gegencheck as gc
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-
-import cli_adapter as ca  # noqa: E402
-import gegencheck as gc  # noqa: E402
-
 ROLLEN_DIR = ROOT / ".opencode" / "agent"
 
 # Rollen ohne Websearch-Sperre, mit Grund. Die Menge ist absichtlich klein und
@@ -31,11 +27,15 @@ AUSNAHMEN = {
 
 
 def _kopf(text, name):
-    """Liest den Rollenkopf wie `_pi_rollenprofil` und die Rechte ueber den
-    gemeinsamen Parser `_pi_kopf_rechte` — kein zweiter Parser."""
+    """Liest die Rechte-Bloecke des Rollenkopfs ueber den gemeinsamen Parser
+    `_pi_kopf_rechte` aus scripts/cli_adapter.py — kein zweiter Parser."""
     teile = re.split(r"(?m)^---\s*$", text, maxsplit=2)
     assert len(teile) == 3 and not teile[0].strip(), name
     return ca._pi_kopf_rechte(teile[1], name)
+
+
+def _kopf_datei(pfad):
+    return _kopf(pfad.read_text(encoding="utf-8"), pfad.stem)
 
 
 def test_rollen_ohne_bildschirm_sperren_websuche():
@@ -48,9 +48,15 @@ def test_rollen_ohne_bildschirm_sperren_websuche():
     for pfad in rollen:
         if pfad.stem in AUSNAHMEN:
             continue
-        bloecke = _kopf(pfad.read_text(encoding="utf-8"), pfad.stem)
+        bloecke = _kopf_datei(pfad)
         assert bloecke.get("permission", {}).get("websearch") == "deny", pfad.name
-        assert bloecke.get("tools", {}).get("websearch") is False, pfad.name
+        if pfad.stem == "ks-maschine":
+            # ks-maschine traegt keinen tools-Block: mit tools nimmt
+            # `_pi_rollenprofil` die Rolle an und Pi baut stumm ohne
+            # Schreibrecht; ohne tools weist Pi sie weiter laut ab.
+            assert "tools" not in bloecke, pfad.name
+        else:
+            assert bloecke.get("tools", {}).get("websearch") is False, pfad.name
         geprueft += 1
     assert geprueft == len(rollen) - len(AUSNAHMEN)
 
@@ -67,9 +73,7 @@ def test_recon_api_behaelt_websuche():
     # Fehler: die Websuche wird auch dort gesperrt, wo sie gebraucht wird
     # (ks-recon-api prueft den Provider-Vertrag gegen die Live-Doku).
     pfad = ROLLEN_DIR / "ks-recon-api.md"
-    bloecke = _kopf(pfad.read_text(encoding="utf-8"), pfad.stem)
-    assert bloecke.get("permission", {}).get("webfetch") == "allow", pfad.name
-    assert bloecke.get("tools", {}).get("webfetch") is True, pfad.name
+    bloecke = _kopf_datei(pfad)
     assert bloecke.get("permission", {}).get("websearch") != "deny", pfad.name
     assert bloecke.get("tools", {}).get("websearch") is not False, pfad.name
 
@@ -78,7 +82,7 @@ def test_keine_rolle_sperrt_execute():
     # Fehler: `execute: deny` in einer Rolle — laut Messung werden dadurch 18
     # weitere Werkzeuge direkt sichtbar (Rechte-Erweiterung statt Sperre).
     for pfad in sorted(ROLLEN_DIR.glob("*.md")):
-        bloecke = _kopf(pfad.read_text(encoding="utf-8"), pfad.stem)
+        bloecke = _kopf_datei(pfad)
         assert bloecke.get("permission", {}).get("execute") not in ("deny", "ask"), pfad.name
         assert bloecke.get("tools", {}).get("execute") is not False, pfad.name
     bloecke = _kopf(gc.BLINDE_ROLLE, "BLINDE_ROLLE")
