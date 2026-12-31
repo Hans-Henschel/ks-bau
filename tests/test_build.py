@@ -1165,6 +1165,9 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     Store nicht noetig — der Vermerk in store_path traegt den Zustand).
     karte = explizite Freigabe-Karte {(cli,model): {freigabe, basismodell}};
     None => _auto_karte (alle geeignet, je eigenes Basismodell)."""
+    import modellkarte
+    from unittest.mock import patch
+    wahl_patch = contextlib.ExitStack()
     orig_kand = eskalation.kandidaten
     orig_adapter = build.run_adapter
     orig_karte = build._bau_karte
@@ -1174,7 +1177,8 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
 
     def fake_kandidaten(rolle, *a, **kw):
         assert rolle == "bauer", rolle
-        return [dict(k) for k in (kandidaten_fn() if kandidaten_fn else pool)]
+        return [dict(k, familie="Test", konto=k["model"])
+                for k in (kandidaten_fn() if kandidaten_fn else pool)]
 
     def fake_run_adapter(cli_, model_, prompt_file, timeout, effort=None, **kw):
         ADAPTER_CALLS.append((cli_, model_))
@@ -1194,6 +1198,12 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
     tf.close()
     out_dir = tempfile.mkdtemp(prefix="build_mw_")
     try:
+        wahl_patch.enter_context(patch.object(modellkarte, "kategorie_quelle", lambda: effektiv_karte))
+        wahl_patch.enter_context(patch.object(pruefer_rotation, "sortiere", lambda roh, **kw: roh))
+        # Der Snapshot traegt Sperren, nicht mehr ein Rang-Feld der Attrappe.
+        for k in pool:
+            if k.get("rang_gesperrt"):
+                pruefer_rotation.merke_sperre(k["model"], grund="Test", beleg="Test")
         args = types.SimpleNamespace(cli="opencode" if model else None, model=model,
                                      modellwahl=modellwahl,
                                      task_file=tf.name, out_dir=out_dir,
@@ -1206,6 +1216,7 @@ def _run_modellwahl_build(pool, store_path, kandidaten_fn=None, karte=None,
         if mitschnitt is not None:
             mitschnitt["stdout"], mitschnitt["stderr"] = ausgabe.getvalue(), fehler.getvalue()
     finally:
+        wahl_patch.close()
         eskalation.kandidaten = orig_kand
         build.run_adapter = orig_adapter
         build._bau_karte = orig_karte
@@ -1524,7 +1535,7 @@ def test_x16_modellkarte_drift_wird_benannt_abgefangen_kein_traceback():
     durch. Jetzt benannt + fail-closed: EX_RUN_ERROR, KEIN run_adapter-Aufruf,
     klare Meldung mit dem Ausnahme-Typ."""
     import modellkarte  # noqa: PLC0415
-    orig_karte = build._bau_karte
+    orig_karte = modellkarte.kategorie_quelle
     orig_adapter = build.run_adapter
     del ADAPTER_CALLS[:]
 
@@ -1532,7 +1543,7 @@ def test_x16_modellkarte_drift_wird_benannt_abgefangen_kein_traceback():
         raise modellkarte.ModellkarteError(
             "Daten-Drift: basismodell 'X' fehlt in Tabelle A")
 
-    build._bau_karte = kaputte_karte
+    modellkarte.kategorie_quelle = kaputte_karte
     build.run_adapter = lambda *a, **kw: ADAPTER_CALLS.append(a[:2]) or _valid_result()
     buf = io.StringIO()
     try:
@@ -1542,7 +1553,7 @@ def test_x16_modellkarte_drift_wird_benannt_abgefangen_kein_traceback():
         with contextlib.redirect_stderr(buf):
             code = build.cmd_build(args)
     finally:
-        build._bau_karte = orig_karte
+        modellkarte.kategorie_quelle = orig_karte
         build.run_adapter = orig_adapter
     assert code == build.EX_RUN_ERROR, code
     assert ADAPTER_CALLS == [], ADAPTER_CALLS          # kein Modell-Lauf
@@ -1807,8 +1818,9 @@ def test_ba1_a_art_modell_nimmt_alle_zugaenge_desselben_basismodells_raus():
     assert code == 0, code
     assert chosen == ("opencode", "opencode/y"), chosen
     assert ADAPTER_CALLS == [("opencode", "opencode/y")], ADAPTER_CALLS
-    assert ("Ausschluss Art=modell opencode / opencode/x:8b (Basismodell X): "
-            "2 Kandidat(en) fallen weg") in mitschnitt["stderr"], mitschnitt["stderr"]
+    # 4b: Diagnose aus der Wahl statt aus dem entfernten lokalen Filter.
+    assert "Ausschluss Art=modell opencode / opencode/x:8b" in mitschnitt["stderr"]
+    assert "Basismodell ausgeschlossen: 2" in mitschnitt["stderr"]
 
 
 def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
@@ -1820,8 +1832,8 @@ def test_ba1_b_art_konto_nimmt_nur_den_einen_abrufnamen_raus():
         felder={"bau_ausschluss": "konto=opencode:opencode/x-1"})
     assert code == 0, code
     assert chosen == ("claude", "claude/x-2"), chosen   # anderer Zugang desselben Basismodells bleibt waehlbar
-    assert "Ausschluss Art=konto opencode / opencode/x-1 (nur dieser Abrufname): 1 Kandidat(en)" \
-        in mitschnitt["stderr"], mitschnitt["stderr"]
+    assert "Ausschluss Art=konto opencode / opencode/x-1" in mitschnitt["stderr"]
+    assert "Modell ausgeschlossen: 1" in mitschnitt["stderr"]
     # Gegenprobe: dieselbe Lage mit Art modell laesst nichts frei.
     code2, chosen2 = _run_modellwahl_build(
         pool, _frischer_store("ba1b2_"), karte=karte,
@@ -1850,15 +1862,14 @@ def test_ba1_d_basismodell_unbekannt_faellt_nur_der_abrufname_selbst_weg():
         pool, _frischer_store("ba1d_"), karte=karte, mitschnitt=mitschnitt,
         felder={"bau_ausschluss": "modell=opencode:opencode/a"})
     assert code == 0 and chosen == ("claude", "claude/b"), (code, chosen)
-    assert "(Basismodell der Karte unbekannt, nur dieser Abrufname): 1 Kandidat(en)" \
-        in mitschnitt["stderr"], mitschnitt["stderr"]
+    assert "Basismodell ausgeschlossen: 1" in mitschnitt["stderr"]
     # Abrufname gar nicht in der Karte: nichts faellt weg, laut gemeldet (0).
     mitschnitt2 = {}
     code2, chosen2 = _run_modellwahl_build(
         pool, _frischer_store("ba1d2_"), karte=karte, mitschnitt=mitschnitt2,
         felder={"bau_ausschluss": "modell=opencode:opencode/fremd"})
     assert code2 == 0 and chosen2 == ("opencode", "opencode/a"), (code2, chosen2)
-    assert ": 0 Kandidat(en) fallen weg" in mitschnitt2["stderr"], mitschnitt2["stderr"]
+    assert "0 übersprungen (keine)" in mitschnitt2["stderr"]
 
 
 def test_ba1_e_nach_ausschluss_nichts_frei_exit_1_bericht_kein_modell_frei():

@@ -343,18 +343,11 @@ class Aussen:
         return daten
 
     # -- Modell ------------------------------------------------------------
-    def kandidaten(self):
+    def waehle(self, *, benutzt=()):
         import eskalation
-        statistik = {}
-        liste = eskalation.kandidaten("prozess", statistik=statistik)
-        leer = statistik.get("kontingent_leer") or []
-        # Ergebnis-Metadaten dieses Aufrufs, kein wiederverwendeter Leser-Stand.
-        self.kontingent_leer = leer
-        return liste
-
-    def routing_freigegebene(self):
-        import modellkarte
-        return modellkarte.routing_freigegebene()
+        import kontingent_stand
+        return eskalation.waehle("worker", benutzt=benutzt,
+                                 kontingent=kontingent_stand.lies())
 
     def adapter(self, argv):
         """Ein `cli_adapter.py run`-Aufruf; Rueckgabe = (returncode, stdout, stderr)."""
@@ -369,10 +362,10 @@ class Aussen:
             p = _lauf(befehl, self.root, env=env)
         return p.returncode, p.stdout, p.stderr
 
-    def frage(self, frage, modell):
+    def frage(self, frage, modell, *, wahl_grund=None):
         """Eine Classifier-Frage (W2-E2b); der Classifier meldet Ausfaelle selbst, wirft nicht."""
         import classifier
-        return classifier.frage_stellen(frage, modell)
+        return classifier.frage_stellen(frage, modell, wahl_grund=wahl_grund)
 
 
 # --------------------------------------------------------------------------- #
@@ -510,33 +503,22 @@ def modell_waehlen(aussen, ausgeschlossen=()):
 
     Kein Name im Starter, kein Vorzug, kein Ersatz: keiner / Karte unlesbar = Fehler.
     """
+    import kontingent_stand
+    import modellkarte
+    aussen.wahl_grund = None
     try:
-        traeger = set(tuple(p) for p in aussen.routing_freigegebene())
-    except Exception as exc:    # ModellkarteError u. a.: Karte unlesbar -> laut, kein Ersatz
-        raise WorkerFehler("Modellkarte unlesbar: %s" % exc) from exc
-    try:
-        kandidaten = list(aussen.kandidaten())
+        wahl = aussen.waehle(benutzt=ausgeschlossen)
+    except modellkarte.ModellkarteError as exc:
+        raise WorkerFehler(str(exc)) from exc
     except Exception as exc:
         raise WorkerFehler("Kandidaten der Engine nicht lesbar: %s" % exc) from exc
-    import model_registry  # erst hier: der Import des Starters bleibt schlank
-    # #5420: versucht ist der STARTNAME, sonst liefe Neon je Platz-Name erneut.
-    versucht: set[tuple[str, str]] = {(c, model_registry.startname(m)) for c, m in ausgeschlossen}
-    for k in kandidaten:
-        if (k["cli"], k["model"]) in traeger:
-            start: tuple[str, str] = (k["cli"], model_registry.startname(k["model"]))
-            if start not in versucht:
-                return start
-    import kontingent_stand
-    bis = kontingent_stand.frueheste_rueckkehr(
-        getattr(aussen, "kontingent_leer", ()),
-        lambda e: (e[0], e[1]) in traeger
-        and (e[0], model_registry.startname(e[1])) not in versucht)
-    if bis is not None:
+    if wahl.model is not None:
+        aussen.wahl_grund = wahl.grund
+        return wahl.cli, wahl.startname
+    if wahl.kontingent_bis is not None:
         raise WorkerFehler("kein routing-Modell: Kontingent leer; frueheste Rueckkehr %s"
-                           % kontingent_stand.bis_kurz(bis))
-    raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing' "
-                       "(%d Traeger in der Karte, %d rufbare Kandidaten, Schnitt leer)"
-                       % (len(traeger), len(kandidaten)))
+                           % kontingent_stand.bis_kurz(wahl.kontingent_bis))
+    raise WorkerFehler("kein rufbares Modell traegt heute die Freigabe 'routing'")
 
 
 # --------------------------------------------------------------------------- #
@@ -1058,6 +1040,9 @@ def _modell_text(aussen, cli, model, prompt, argv_erzeugen):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(prompt)
         argv = argv_erzeugen(cli, model, pfad)
+        grund = getattr(aussen, "wahl_grund", None)
+        if grund is not None:
+            argv += ["--wahl-grund", grund]
         rc, out, err = aussen.adapter(argv)
     finally:
         try:
@@ -1681,7 +1666,8 @@ def urteile_lauf(aussen, auftrag, daten, routine, kriterien, nein_kennungen, fre
                  "grund": "Prompt %d Zeichen, über der Adapter-Schwelle %d - nicht ans Modell gegeben, Hans prüft"
                           % (laenge[0], laenge[1])}
         else:
-            r = urteile_auswerten(v, aussen.frage(frage, name), nein_kennungen)
+            r = urteile_auswerten(v, aussen.frage(frage, name,
+                wahl_grund=aussen.wahl_grund), nein_kennungen)
         alt = bekannt.get((v["nr"], v["art"]))
         r.update(vorschlag=v, status="bewertet" if r["urteil"] else "ausfall")
         r["melden"] = bool(r["urteil"] in ("ja", "unklar") and not (alt and alt[1] in ("ja", "unklar")))

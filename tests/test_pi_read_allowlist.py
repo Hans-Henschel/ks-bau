@@ -222,13 +222,18 @@ def test_pi_stand_reads_entwerten_papier_nachweis_nicht(material):
     (True, True, False, True), (False, True, False, False),
     (True, False, False, False), (True, True, True, False)])
 def test_go_wahl_pi_karte_familie_version(monkeypatch, freigabe, faehig, gleiche_familie, ok):
-    k = {"cli": "pi", "model": "pruefer"}
+    k = {"cli": "pi", "model": "pruefer", "familie": "B", "konto": "Test"}
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: gn.gc._pruefkarte())
     monkeypatch.setattr(gn.gc, "familie", lambda m: "A" if m == "autor" or gleiche_familie else "B")
     monkeypatch.setattr(gn.eskalation, "kandidaten", lambda *a, **kw: [k])
     monkeypatch.setattr(gn.gc, "_pruefkarte", lambda: {("pi", "pruefer"): {"freigabe": ["pruefung"] if freigabe else []}})
     monkeypatch.setattr(gn.gc, "treue_faehig", lambda *a: (faehig, "unbelegt"))
     if ok:
-        assert gn.modell_waehlen("autor") == k
+        wahl = gn.modell_waehlen("autor")
+        assert (wahl["cli"], wahl["model"]) == (k["cli"], k["model"])
+        assert wahl["denkstufe"] is not None
+        assert wahl["wahl_grund"].startswith("Wahl go_nachpruefung:")
     else:
         with pytest.raises(ValueError):
             gn.modell_waehlen("autor")

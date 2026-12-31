@@ -332,7 +332,7 @@ def _antwort_objekt(roh) -> dict:
     raise ValueError("JSON-Antwort ohne wert" if gesehen else "keine JSON-Antwort")
 
 
-def _cli_aufruf(frage: Frage, modell: str) -> tuple[object, object, str, dict]:
+def _cli_aufruf(frage: Frage, modell: str, *, wahl_grund: str | None = None) -> tuple[object, object, str, dict]:
     """Fremd-CLI-Weg (`cli_adapter.py run --cli <cli> --model <modell>` wie E1p).
 
     Die CLI steht als Vorsatz im Modellnamen (`agy/...`, `claude/...`, `opencode/...`,
@@ -372,7 +372,8 @@ def _cli_aufruf(frage: Frage, modell: str) -> tuple[object, object, str, dict]:
             [sys.executable, str(_CLI_ADAPTER), "run",
              "--cli", cli, "--model", adapter_modell, "--prompt-file", str(pfad), *sperre,
              # W1c-E1 (#1502): Rollen-Etikett, nur Mitschrift.
-             "--lauf-rolle", "klassifikator"],
+             "--lauf-rolle", "klassifikator",
+             *(["--wahl-grund", wahl_grund] if wahl_grund is not None else [])],
             cwd=str(_SKRIPT_ORDNER.parent), capture_output=True, text=True,
             encoding="utf-8", errors="replace", **verborgen_kwargs(),
         )
@@ -399,7 +400,7 @@ def _protokoll_anhaengen(pfad, antwort: Antwort) -> None:
 
 
 def frage_stellen(frage: Frage, modell: str,
-                  protokoll: Path | None = None) -> Antwort:
+                  protokoll: Path | None = None, *, wahl_grund: str | None = None) -> Antwort:
     """Stellt eine Frage ueber das Backend der Zeile und liefert eine Antwort.
 
     Backend-Zeile: `jev_client.DEFAULT_MODEL` -> Jev; `<cli>/...` mit einer CLI aus
@@ -435,7 +436,10 @@ def frage_stellen(frage: Frage, modell: str,
             fehler = "ausfall: riegel_inhalt"
         else:
             try:
-                rueck = aufruf(frage, modell)
+                if aufruf is _cli_aufruf and wahl_grund is not None:
+                    rueck = aufruf(frage, modell, wahl_grund=wahl_grund)
+                else:
+                    rueck = aufruf(frage, modell)
                 wert, sicherheit, version = rueck[:3]
                 if len(rueck) > 3 and isinstance(rueck[3], dict):
                     extra = rueck[3]

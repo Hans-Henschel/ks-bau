@@ -320,7 +320,15 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
                             dict(cli=c, model=m) for c, m in pool])
     monkeypatch.setattr(gc, "_zen_reserve_default", lambda: [])
     monkeypatch.setattr(es, "_zen_reserve_default", lambda: [])
-    monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: pool)
+    def worker_wahl(self, *, benutzt=()):
+        # Die bisherige Routing-Attrappe erklaert genau pool fuer freigegeben.
+        worker_karte = {p: dict(karte[p], freigabe={"routing"}) for p in pool}
+        with monkeypatch.context() as grenze:
+            grenze.setattr(mk, "kategorie_quelle", lambda: worker_karte)
+            return es.waehle("worker", benutzt=benutzt, kontingent=ks.lies(),
+                             rotation_pfad=welt["pfad"])
+
+    monkeypatch.setattr(ws.Aussen, "waehle", worker_wahl)
     merke(welt, A, LEER)
     # #6084 Runde 4: automatisch festgehalten ist keine bewusste Probe.
     # Nachbar test_pflege01_bauerwechsel_und_override_vorrang prueft nur den

@@ -134,7 +134,8 @@ _UEBERSCHRIFT = "## HINWEIS — Vorgaenger am leeren Konto abgebrochen"
 def _k(cli, model, konto=None, basis=None, gesperrt=0):
     """(Kandidat, Karten-Eintrag); konto=None -> ohne Konto-Feld (Sicherungs-
     Fall fuer die benutzt-Menge), basis=None -> Basismodell = model."""
-    kandidat = {"cli": cli, "model": model, "rang_gesperrt": gesperrt}
+    kandidat = {"cli": cli, "model": model, "rang_gesperrt": gesperrt,
+                "familie": "test", "konto": konto}
     if konto is not None:
         kandidat["konto"] = konto
     return kandidat, {"freigabe": frozenset({"bau"}),
@@ -197,6 +198,10 @@ def _lauf(monkeypatch, tmp_path, pool, karte, ergebnisse, *,
         return ((True, kontingent_grund) if res.get("kontingent")
                 else (False, ""))
 
+    # 4b: die Wahl liest die kanonische Karte, nicht mehr build._bau_karte.
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
+    monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
     monkeypatch.setattr(eskalation, "kandidaten", fake_kandidaten)
     monkeypatch.setattr(build, "run_adapter", fake_run_adapter)
     monkeypatch.setattr(build, "_bau_karte", lambda melder=None: karte)
@@ -218,6 +223,10 @@ def _lauf(monkeypatch, tmp_path, pool, karte, ergebnisse, *,
     monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV,
                        str(tmp_path / "vermerk.json"))
     monkeypatch.setenv("KS_FAKE_CLI", "1")
+    # Der Riegel liest nun den Snapshot statt eines vorgerechneten Rang-Felds.
+    for k in pool:
+        if k["rang_gesperrt"]:
+            pruefer_rotation.merke_sperre(k["konto"], grund="Test", beleg="Test")
 
     args = types.SimpleNamespace(
         cli=None if modellwahl else "opencode", model=model,
@@ -318,8 +327,14 @@ def test_b_alle_konten_leer_ende_kein_konto_mehr_frei(tmp_path, monkeypatch):
     assert "kein bau-faehiges Modell frei" in stderr, stderr
     assert ("In diesem Aufruf leer gemeldete Konten: konto-a, konto-b — "
             "nach 2 Modell-Lauf/Laeufen.") in stderr, stderr
-    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == \
-        {"wahl": "kein_modell_frei"}
+    # 4b R2: Konto UND Paar sind gemerkt; die Konto-Merker-Zeit muss
+    # trotzdem im Wahl-Bericht stehen (kein blosses Erschoepfungs-Signal).
+    import kontingent_stand
+    sperren = pruefer_rotation.sperren_auswerten(
+        json.loads((tmp_path / "vermerk.json").read_text(encoding="utf-8")))
+    frueheste = min(kontingent_stand.merker_zeit(s["bis"]) for s in sperren.values())
+    assert json.loads(bericht_pfad.read_text(encoding="utf-8")) == {
+        "wahl": "kein_modell_frei", "kontingent_bis": kontingent_stand.bis_kurz(frueheste)}
     # Je leerem Lauf eine Ausfall-Zeile (Automatik, Recorder) — bei JEDEM.
     assert len(ausfall) == 2, ausfall
     # (n/e) Vermerk-Zeile auch beim Ende "kein Konto frei", zusaetzlich zur
@@ -949,6 +964,9 @@ def test_waehle_filter_wirken_vor_dedupe(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(eskalation, "kandidaten",
                         lambda rolle, *a, **kw: [dict(k) for k in pool])
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
+    monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
     monkeypatch.setattr(build, "_bau_karte", lambda melder=None: karte)
     monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV,
                        str(tmp_path / "rot.json"))

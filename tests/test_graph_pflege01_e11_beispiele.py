@@ -93,6 +93,7 @@ def _lauf_umgebung(monkeypatch, tmp_path_factory):
     """Wegwerf-Hauptordner + Determinismus: kein git, keine echte Policy-Datei."""
     root = tmp_path_factory.mktemp("wegwurf-hauptordner-e11")
     monkeypatch.setattr(gp, "DEFAULT_MAIN_ROOT", str(root))
+    monkeypatch.setattr(gp, "plan_wurzel", lambda state: root)
     monkeypatch.setattr(gp, "_current_head_sha", lambda cwd=None: "deadbeef")
     monkeypatch.setattr(gp, "_check_test_gate", lambda st: (True, ""))
     monkeypatch.setattr(gp.eskalation, "lade_policy",
@@ -203,8 +204,11 @@ def test_beispiel_1_gezogenes_modell_ist_nicht_sonnet_und_vermerk_unberuehrt(
     Vermerk liegt in der Wegwerf-Datei, der echte bleibt unberuehrt."""
     pool, karte = _pool(SONNET, ("opencode", "anderes-modell"),
                         ("agy", "weiteres-modell"))
+    import modellkarte
+    monkeypatch.setattr(modellkarte, "kategorie_quelle", lambda: karte)
+    monkeypatch.setattr(pruefer_rotation, "sortiere", lambda roh, **kw: roh)
     monkeypatch.setattr(eskalation, "kandidaten",
-                        lambda rolle, *a, **kw: [dict(k) for k in pool])
+                        lambda rolle, *a, **kw: [dict(k, familie="Test", konto=k["model"]) for k in pool])
     monkeypatch.setattr(build, "_bau_karte", lambda melder=None: karte)
     wegwerf = tmp_path / "rotation.json"
     monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(wegwerf))

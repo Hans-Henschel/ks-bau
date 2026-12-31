@@ -71,16 +71,14 @@ class Fake(AblageAussen):
         return {"routine": "vorschlaege", "vorschlaege": self.vorschlaege, "melden": [],
                 "warnungen": self.warnungen}
 
-    def routing_freigegebene(self):
-        return self.traeger
-
-    def kandidaten(self):
-        return [{"cli": c, "model": m} for c, m in self.kand]
+    def waehle(self, *, benutzt=()):
+        from _worker_ablage import wahl_aus_testdaten
+        return wahl_aus_testdaten(self.kand, traeger=self.traeger, benutzt=benutzt)
 
     def adapter(self, argv):
         raise AssertionError("W2 ruft den Adapter nie selbst (nur ueber den Classifier)")
 
-    def frage(self, frage, modell):
+    def frage(self, frage, modell, *, wahl_grund=None):
         self.fragen.append(frage)
         self.modelle.append(modell)
         nr = int(frage.frage_id.split("_")[1])
@@ -412,7 +410,7 @@ def test_w1_lauf_mit_urteile_nein_bleibt_unveraendert(ort):
         def festes_skript(self, skript_pfad, nur_pruefen):
             return {"geraeumt": [], "uebersprungen": [], "melden": [], "warnungen": []}
 
-        def frage(self, *a):
+        def frage(self, *a, **kw):
             raise AssertionError("W1 darf den Classifier nie rufen")
 
     f = W1Fake(ort, [])
