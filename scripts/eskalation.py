@@ -1004,7 +1004,8 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                 continue
         kto = gegencheck.konto(model, cli=cli)
         kontingent_wert = None
-        if sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+        if (kontingent is not False
+                and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
             bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
             if kto not in kontingent_gemeldet:
                 kontingent_gemeldet.add(kto)
@@ -1090,7 +1091,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     # (ausser Guthaben bleibt der Merker ein Rang-Merkmal; Guthaben und
     # laut Stand leere Konten sind bereits oben ausgeschlossen).
     hinten = {k: v for k, v in sperren.items()
-              if v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
+              if kontingent is False or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
     if hinten:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
         gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
@@ -1307,6 +1308,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             if grund_dagegen(k, rueckkehr=True) is None:
                 merker = (ks.merker_zeit(sperren[k["konto"]]["bis"])
                           if k["konto"] in sperren and (bau_rolle or pruef_art == "smoke"
+                              or sperren[k["konto"]].get("grund") == pr.GRUND_GUTHABEN
                               or (konten_hart and k["konto"] in gesperrte_konten)) else None)
                 rueckkehr.append(ks.zeit_wahl([zeit, merker], spaeteste=True))
         bis = ks.zeit_wahl(rueckkehr)

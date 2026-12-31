@@ -982,7 +982,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
             # The adapter reports an actual start failure on the selected path.
         kto = konto(model, cli=cli)
         kontingent_wert = None
-        if (not kontingent_gegenrechnung
+        if (kontingent is not False and not kontingent_gegenrechnung
                 and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
             bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
             if kto not in kontingent_gemeldet:
@@ -1077,7 +1077,8 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
     # es wird also keine Pflichtpruefung verhindert. #6084: Guthaben ist bereits
     # fuer alle Arten entfernt und darf nicht als "nur hinten" gemeldet werden.
     hinten = {k: v for k, v in sperren.items()
-              if v.get("grund") != pruefer_rotation.GRUND_GUTHABEN
+              if (kontingent is False or kontingent_gegenrechnung
+                  or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN)
               and not (smoke_ausschluss and any(
                   konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
     if hinten:
