@@ -237,8 +237,9 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
         return _ergebnis("trennzeichen")
     if not marke:  # ohne Marke schreibt ein Mensch: immer wecken, auch mit Regel-Satz
         return _ergebnis("ohne_marke")
-    fertig = bool(FERTIG_RE.match(erste))
-    if not fertig and _regel_legt_ab(text):
+    if FERTIG_RE.match(erste):
+        return _ergebnis("fertig")
+    if _regel_legt_ab(text):
         return _ergebnis("regel", ablegen=True)
     if len(text) > TEXT_ZEICHEN:
         return _ergebnis("zu_lang")
@@ -249,7 +250,8 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
             return _ergebnis("modell_fehler: pause")
         beginn = time.monotonic()
         try:
-            _gemerkt[schluessel] = _modell_fragen(text, lauf)
+            # Ohne den angehaengten Meldungs-Satz: das Modell las ihn als Urteil des Absenders.
+            _gemerkt[schluessel] = _modell_fragen(text.replace(_anhang(), ""), lauf)
         except _ModellFehler as exc:
             _gemerkt[schluessel] = ("modell_fehler: %s" % exc, None)
             if str(exc) == "zeitgrenze":
@@ -259,7 +261,7 @@ def entscheiden(kommentar_id, text, marke, *, lauf):
     if entscheid == "ablegen":
         return _ergebnis("modell", True, sekunden, modell_grund)
     if entscheid == "wecken":
-        entscheid = "fertig_unklar" if fertig else "modell_wecken"
+        entscheid = "modell_wecken"
     return _ergebnis(entscheid, False, sekunden, modell_grund)
 
 

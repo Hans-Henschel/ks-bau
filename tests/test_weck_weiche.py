@@ -230,14 +230,22 @@ def test_pflicht_marke_weckt_trotz_anhang(welt, marke):
     assert welt.modell_aufrufe() == []
 
 
-def test_fertig_mit_marke_geht_ans_modell(welt):
-    text = ("Übergabe von ticket-9 (rechner) an ticket-3119: FERTIG — kurz\n\nFERTIG ticket-9%s\n\n"
-            "Ergebnis: gebaut" % ANHANG)
+def test_fertig_weckt_ohne_modell(welt):
+    welt.fremd("Übergabe von ticket-9 (rechner) an ticket-3119: FERTIG — kurz\n\nFERTIG ticket-9%s\n\n"
+               "Ergebnis: gebaut\nBelege: Lauf gr\u00fcn\nBefunde: keine" % ANHANG)
+    geweckt(welt, welt.ereignis(), "fertig")  # die Modell-Attrappe wuerde "ablegen" sagen
+    assert welt.modell_aufrufe() == []
+
+
+def test_anhang_geht_nicht_ans_modell(welt):
+    kopf = "Übergabe von ticket-9 (rechner) an ticket-3119: Stand — kurz\n\nStand ticket-9"
+    rest = "\n\nErgebnis: gebaut"
+    text = kopf + ANHANG + rest
     welt.modell("wecken")
     welt.fremd(text)
-    geweckt(welt, welt.ereignis(), "fertig_unklar")
+    geweckt(welt, welt.ereignis(), "modell_wecken")
     [aufruf] = welt.modell_aufrufe()
-    assert aufruf["stdin"] == "<kommentar>\n%s\n</kommentar>\n" % text
+    assert aufruf["stdin"] == "<kommentar>\n%s\n</kommentar>\n" % (kopf + rest)
     assert aufruf["still"] == "1"
     assert aufruf["cwd_inhalt"] == []
     argv = aufruf["argv"]
