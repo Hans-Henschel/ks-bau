@@ -87,7 +87,7 @@ und Pfade bekommen `null`: Ein geratener Wert könnte an ein fremdes Ziel schrei
 
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
-Elf `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
+Alle `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
 mitgeliefert. Die drei Aufgaben-Namen ohne Vorgabe sind `BERICHT_TICKET`, `NEWSFEED_TICKET`
 (nur Ziffern, nur Anzeige in den Aufgaben-Vorlagen; Skript-Meldeziele folgen separat)
 und `ORCA_BIN` (voller Pfad ohne Anführungszeichen). Sie gehören in
