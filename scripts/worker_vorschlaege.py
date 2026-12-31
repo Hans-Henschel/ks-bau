@@ -351,6 +351,7 @@ def lauf(nur_pruefen=False, heute=None, basis_pfad=None):
         for art in ARTEN:                  # `abräumen` gehoert zu W1 und wird verworfen
             for nr in sorted(angebote.get(art, []), key=int):
                 gesammelt.append((nr, art, wurzel, baum))
+    bericht["ausgefallen"] = sorted(int(nr) for nr in ausgefallen)     # der Starter behaelt ihren Merker-Eintrag
     for nr, grund in sorted(ausgefallen.items(), key=lambda x: int(x[0])):
         bericht["eingeschraenkt"].append({"quelle": "Ticket #%s" % nr, "grund": grund,
                                         "auswirkung": "kein Vorschlag"})
@@ -359,6 +360,7 @@ def lauf(nur_pruefen=False, heute=None, basis_pfad=None):
     for nr, art, wurzel, baum in gesammelt:
         ticket, fehler = ticket_lesen(nr)
         if ticket is None:
+            bericht["ausgefallen"].append(int(nr))
             bericht["eingeschraenkt"].append({"quelle": "Ticket #%s" % nr, "grund": fehler,
                                             "auswirkung": "Vorschlag nicht beurteilt"})
             bericht["warnungen"].append({"nr": int(nr), "text": fehler})

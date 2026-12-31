@@ -175,22 +175,34 @@ def _gruppen(alle, gezaehlt):
     return [pakete[k] for k in sorted(pakete)]
 
 
+def _dach_aufgeloest(ordner):
+    """Schreibweise mit aufgeloestem Dach (Verweis davor); der Ticket-Ordner selbst bleibt unaufgeloest."""
+    ordner = Path(ordner)
+    return _pfad(Path(os.path.realpath(ordner.parent)) / ordner.name)
+
+
 def _eigene_orte(ticket_ordner):
     """Als eigene Herkunft geltende Orte: der gelesene Ordner; liegt er an einem der beiden Orte
-    seines Tickets (`ticket_orte`), auch der andere (kopierte Mitschrift mit altem `cwd`)."""
-    ziel = _pfad(ticket_ordner)
+    seines Tickets (`ticket_orte`), auch der andere (kopierte Mitschrift mit altem `cwd`). Verglichen wird
+    mit aufgeloestem Dach; beide Schreibweisen (wie genannt und aufgeloest) gelten."""
+    eigene = {_pfad(ticket_ordner), _dach_aufgeloest(ticket_ordner)}
     nr = Path(ticket_ordner).name
     if not (nr.isascii() and nr.isdecimal()):
-        return {ziel}
+        return eigene
     import wurzeln
     try:
         if wurzeln.neues_dach(wurzeln.CODE_ORDNERNAME) is None:
-            return {ziel}
-        orte = {_pfad(p) for p in wurzeln.ticket_orte(
-            wurzeln.CODE_ORDNERNAME, nr, wurzeln.systemorte().arbeitsordner_dach) if p}
+            return eigene
+        # Einen zweiten Ort gibt es nur zum abgeleiteten Dach `<Ort>/Bau_System.worktrees`; es haengt allein am
+        # Systemort, eine unbeteiligte ungueltige Orts-Variable stoert darum nicht.
+        dach = wurzeln.neues_dach(wurzeln.HAUPTORDNER_NAME + wurzeln.DACH_ENDUNG)
+        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach) if p]
     except wurzeln.WurzelFehler as exc:
         raise OrtNichtPruefbar(str(exc)) from exc
-    return orte if ziel in orte else {ziel}
+    aufgeloest = {_dach_aufgeloest(p) for p in orte}
+    if _dach_aufgeloest(ticket_ordner) not in aufgeloest:
+        return eigene
+    return eigene | aufgeloest | {_pfad(p) for p in orte}
 
 
 def lesen(ticket_ordner, *, projects=None, gezaehlt=()):
@@ -428,8 +440,16 @@ def _steuer_ordner(nr):
     vorhandene Ordner sind ein Fehler."""
     import wurzeln
     try:
-        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr,
-                                               wurzeln.systemorte().arbeitsordner_dach) if p]
+        try:
+            dach = wurzeln.systemorte().arbeitsordner_dach
+        except wurzeln.WurzelFehler:
+            # `systemorte()` prueft auch Orte, die fuer den Ticket-Ordner nichts bedeuten: wie `_eigene_orte()` haengt
+            # das abgeleitete Dach allein am Systemort. Ein ausdrueckliches Dach wird nie uebergangen.
+            dach = (None if any(os.environ.get(n, "").strip() for n in wurzeln.ENV_ARBEITSORDNER_DACH)
+                    else wurzeln.neues_dach(wurzeln.HAUPTORDNER_NAME + wurzeln.DACH_ENDUNG))
+            if dach is None:
+                raise
+        orte = [p for p in wurzeln.ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach) if p]
         treffer = [p for p in orte if wurzeln.pfad_steht(p)]
     except wurzeln.WurzelFehler as exc:
         raise OrtNichtPruefbar(str(exc)) from exc
