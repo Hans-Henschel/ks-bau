@@ -41,6 +41,11 @@ class WechselWelt(FakeB2Auf):
         monkeypatch.setattr(ts, "git", self.legacy_git)
 
     prozess = ot.Naht.prozess
+    je_ordner = None                             # {Ordner: Sitzungen}; None: `laufende` gilt fuer jeden Ordner
+
+    def sitzungen_im(self, ordner):
+        alle = super().sitzungen_im(ordner)
+        return alle if self.je_ordner is None else list(self.je_ordner.get(Path(ordner), []))
 
     def git(self, *args, cwd=ot.ROOT, erlaubt=(0,), **kw):
         cwd = self.haupt if Path(cwd) == Path(ot.ROOT) else Path(cwd)
@@ -533,8 +538,36 @@ def _lage_ohne_papier_zweig(tmp_path, monkeypatch, capsys):
     assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
 
 
-@pytest.mark.parametrize("lage", [_lage_vorziehen, _lage_ordner_unbekannt, _lage_ohne_papier_zweig],
-                         ids=["vorziehen", "ordner-unbekannt", "ohne-papier-zweig"])
+def _lage_nur_papier_sitzung(tmp_path, monkeypatch, capsys):
+    """Endzustand steht, erreichbar ist nur die Sitzung im Papier-Ordner: melden, nichts Zweites starten."""
+    w = SkriptInKsBau(tmp_path, monkeypatch)
+    _papier_zweig(w, "nur-lokal")
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+    capsys.readouterr()
+    code, papier = w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"
+    worker = ["--ohne-start", "--starter", "orca_session_id:s-koordinator", "--starter-ticket", "872"]
+    im_code = {"orcaSessionId": "s-code", "state": "working"}
+    for je_ordner, argv, exit_code, genannt in (
+            ({papier: [_sitzung()]}, AUF, 0, ("s-offen", str(papier))),
+            ({papier: [_sitzung()], code: [im_code]}, AUF, 0, ("s-code", str(code))),
+            ({papier: [_sitzung()]}, AUF + worker, 1, ("s-offen", str(papier)))):
+        w.je_ordner = je_ordner
+        w.log.clear()
+        if argv != AUF:
+            monkeypatch.chdir(w.klon)                            # der Worker-Lauf startet aus dem Klon
+
+        assert ot.main(argv, naht=w) == exit_code
+
+        aus = capsys.readouterr()
+        text = aus.out + aus.err
+        assert all(g in text for g in genannt), aus
+        if code not in je_ordner:                                # der gewohnte Weg schreibt hier nichts fest
+            assert not any(c[0] in ("marke", "auftrag", "starter", "anlage") for c in w.log), w.log
+
+
+@pytest.mark.parametrize("lage", [_lage_vorziehen, _lage_ordner_unbekannt, _lage_ohne_papier_zweig,
+                                  _lage_nur_papier_sitzung],
+                         ids=["vorziehen", "ordner-unbekannt", "ohne-papier-zweig", "nur-papier-sitzung"])
 def test_wechsel_laesst_erreichbare_sitzung_unberuehrt(tmp_path, monkeypatch, capsys, lage):
     """Gefangener Fehler: Dateien werden unter einer laufenden Sitzung vorgezogen (auch bei unlesbarem
     Sitzungs-Stand oder in Orca unbekanntem Ordner), oder der fertige Wechsel meldet die Sitzung nicht."""
@@ -577,6 +610,8 @@ def test_auf_ohne_weg_nennt_nach_halbem_wechsel_den_fuehrenden_befehl(tmp_path, 
         assert "s-offen" in text and str(ordner) in text, aus
     if lage == "unlesbar":
         assert str(ordner) in text, aus
+        if hinweis == "papier":                                 # `ruhen` braeche hier ebenfalls ab
+            assert "orca_ticket.py ruhen" not in text and "Sitzungsliste unvollstaendig" in text, aus
     if lage == "worker":
         assert "rechner-zz" in text, aus
     assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
