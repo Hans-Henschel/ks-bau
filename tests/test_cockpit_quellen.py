@@ -4839,7 +4839,7 @@ def _e16_umgebung(monkeypatch, tmp_path):
 
 def _e16_repo_lauf(monkeypatch, capsys):
     """Echter Einstieg `wartende`; aufgezeichnet wird GH_REPO, das jedes Kind saehe."""
-    import cockpit_kurz  # noqa: F401  (Import ruft git; vor der Prozess-Attrappe laden)
+    importlib.import_module('cockpit_kurz')  # Import ruft git; vor der Prozess-Attrappe laden.
     gesehen = []
 
     def run(args, **kw):
