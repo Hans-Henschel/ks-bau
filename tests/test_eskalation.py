@@ -2538,6 +2538,41 @@ def test_no_go_bleibt_trotz_stoerung_wirksam(tmp_path, monkeypatch):
     assert "Test prueft nichts" in json.dumps(erg, default=str, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("produktiv", [False, True])
+def test_text_no_go_bleibt_im_plan_gegencheck_trotz_stoerung(tmp_path, monkeypatch, produktiv):
+    """NO-GO nur im Rohtext geht vor der Stoerung, ohne als vollstaendig zu gelten."""
+    monkeypatch.setattr(sys, "path", [str(Path(__file__).resolve().parent), *sys.path])
+    import graph_prototype_w_graph2 as gp
+    from test_graph_prototype_w_graph2 import (FakeCompletedProcess, _wb3_finding,
+                                               _wb3_gc_stdout, _wb3_state)
+    (tmp_path / "plan" / "_runtime").mkdir(parents=True)
+    monkeypatch.setattr(gp, "REPO_ROOT", tmp_path)
+    erster = dict(_wb3_finding("m1", "NO-GO"), raw_output="Die Zusage in Satz 2 ist falsch.\nNO-GO")
+    findings = [erster, _verteiler_gestoert(_wb3_finding("m2"))]
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k: FakeCompletedProcess(
+        1, _wb3_gc_stdout(findings, "LAUF-FEHLER")))
+    state = _wb3_state()
+    if produktiv:
+        state = _wb3_state(produktiv=True, welle_id="ticket-9010")
+        monkeypatch.setattr(gp, "_plan_pruefwert", lambda *a: ("fp", "", ""))
+        monkeypatch.setattr(gp, "_pruef_kommentar_pflicht", lambda _s: False)
+    out = gp.gegencheck_node(state)
+    assert "Die Zusage in Satz 2 ist falsch." in str(out.get("plan_gc_router_urteil"))
+    assert out["plan_gc_verdikte"] and not out.get("freigegebener_plan_fp")
+    assert es.VERTEILER_STOERUNG_ANFANG in str(out.get("plan_gc_ausfall_vermerk"))
+    assert "auftragsliste_nicht_erreichbar" in out["plan_gc_ausfall_vermerk"]
+    state.update(out)
+    if produktiv:
+        meldung = out["freigabe_block_grund"]
+        assert gp.route_nach_gegencheck(state) == gp.END
+    else:
+        assert gp.route_nach_gegencheck(state) == gp.ANTWORT_HALT_KNOTEN
+        frage = gp._urteil_halt_frage(state)
+        meldung = frage["frage"] + " ".join(frage["nogo_wortlaut"])
+    assert es.VERTEILER_STOERUNG_ANFANG in meldung, meldung
+    assert "Die Zusage in Satz 2 ist falsch." in meldung, meldung
+
+
 @pytest.mark.parametrize("fall", ["findings", "durchsicht", "unbelegt", "echter_ausfall"])
 def test_no_go_neben_stoerung_erreicht_den_nachbau(fall):
     """Exit 1 wegen Stoerung des Zweiten: das begruendete NO-GO des Ersten baut nach."""
