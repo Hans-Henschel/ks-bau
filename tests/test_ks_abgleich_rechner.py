@@ -2397,6 +2397,14 @@ def test_fenster_datei_fehlt(_konto_unter_tmp):
     assert _ist(kar.sammle(_fenster_fragen(), wurzel=WURZEL)) == _fenster_ist("fehlt", "fehlt")
 
 
+def test_fenster_ohne_tomllib_nicht_messbar(_konto_unter_tmp, monkeypatch):
+    # Faengt: ohne jede config.toml meldet ein Python ohne tomllib "fehlt" statt "nicht messbar".
+    monkeypatch.setitem(sys.modules, "tomllib", None)   # Import wirft wie vor Python 3.11
+    ergebnis = kar.sammle(_fenster_fragen(), wurzel=WURZEL)
+    assert {z["lage"] for z in ergebnis} == {"nicht_messbar"} and len(ergebnis) == 2
+    assert all("tomllib fehlt" in str(z) for z in ergebnis)
+
+
 def test_fenster_benutzer_wert_ueberstimmt(_konto_unter_tmp, monkeypatch):
     # Faengt: falsches Ist - ein Benutzer-Wert ueberstimmt unbemerkt, oder er verdeckt einen falschen System-Wert.
     welt = _konto_unter_tmp

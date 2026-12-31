@@ -596,8 +596,10 @@ def _fenster_einrichten(schreiben):
     except (OSError, ValueError) as fehler:
         sys.stderr.write("Abbruch: Schreiben fehlgeschlagen: %s (%s)\n" % (pfad, type(fehler).__name__))
         if isinstance(fehler, PermissionError):
-            sys.stderr.write("Kein Schreibrecht. Als Administrator diese Zeilen oben (vor der ersten Tabelle) "
-                             "in die Datei eintragen:\n%s" % soll_zeilen)
+            sys.stderr.write("Kein Schreibrecht. Als Administrator die Datei auf diese Werte bringen: steht ein "
+                             "Schluessel oben (vor der ersten Tabelle) schon da, dort nur die Zahl ersetzen "
+                             "(nicht doppelt eintragen); nur fehlende Zeilen oben vor der ersten Tabelle "
+                             "ergaenzen:\n%s" % soll_zeilen)
         _nach_fehlschlag(pfad, None, sicherung, vorher_kaputt)
         return 2
     if sicherung is not None:

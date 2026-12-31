@@ -941,6 +941,25 @@ def test_fenster_abweichende_zeile_ersetzt_sonst_abbruch(tmp_path, monkeypatch, 
         assert "GEHEIM" not in aus.out + aus.err and "Abbruch" in aus.err
 
 
+def test_fenster_ohne_schreibrecht_anleitung_ersetzt_statt_doppelt(tmp_path, monkeypatch, capsys):
+    # Faengt: die Anleitung "Zeilen eintragen" erzeugt bei vorhandenem Schluessel ein doppeltes TOML.
+    alt = b"model_context_window = 300000\n"
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, alt)
+    echt = modul.atomic_write_text
+
+    def ohne_recht(pfad, text, **kw):
+        if pfad == ziel:
+            raise PermissionError(13, "gesperrt", str(pfad))
+        return echt(pfad, text, **kw)
+
+    monkeypatch.setattr(modul, "atomic_write_text", ohne_recht)
+    assert modul.main(["--schreiben"]) == 2
+    err = capsys.readouterr().err
+    assert "Administrator" in err and FENSTER_TEXT in err
+    assert "nur die Zahl ersetzen" in err and "nur fehlende Zeilen" in err
+    assert ziel.read_bytes() == alt
+
+
 @pytest.mark.parametrize("inhalt", [b'x = "GEHEIM', FENSTER_TEXT.encode("utf-16")])
 def test_fenster_unlesbar_bleibt_unberuehrt(tmp_path, monkeypatch, capsys, inhalt):
     modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch, inhalt)

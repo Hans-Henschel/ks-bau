@@ -865,6 +865,7 @@ def sammle(fragen, wurzel=None):
             return
         gesperrt = []
         try:
+            __import__("tomllib")  # Messvoraussetzung: fehlt sie, auch ohne jede Datei nicht messbar
             system = toml_lesen(ort)
             benutzer = [toml_lesen(pfad.with_name("config.toml")) for pfad, _ in codex_dateien(gesperrt=gesperrt)]
         except ImportError as exc:
