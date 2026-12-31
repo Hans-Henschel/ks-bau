@@ -7,7 +7,8 @@ Ohne --ausfuehren wird nur gelesen und berichtet. Mit --ausfuehren wird eine Spe
 JSON: {routine: "kommentar-sperre", ausfuehren, ergebnis, text, gueltig_bis};
 ergebnis ist reicht, wuerde-erneuern, erneuert oder fehler.
 Exit 0 = Sperre reicht, wurde erneuert oder wuerde im Trockenlauf erneuert.
-Exit 1 = Sperre fehlt oder ist abgelaufen (wird nicht selbst gesetzt) oder ein Schritt scheiterte; FEHLER auf stderr.
+Exit 1 = Sperre fehlt oder ist abgelaufen (wird nicht selbst gesetzt), hat eine andere Art als
+collaborators_only (wird nicht ueberschrieben) oder ein Schritt scheiterte; FEHLER auf stderr.
 Nutzt die vorhandene Anmeldung von gh; Schreiben braucht "Administration: write".
 """
 import argparse
@@ -57,13 +58,15 @@ def _lesen():
         raise SperreFehler("Antwort ist kein JSON-Objekt")
     if not obj:
         return None
+    if not isinstance(obj.get("limit"), str):
+        raise SperreFehler("limit fehlt oder ist kein Text")
     try:
         bis = datetime.fromisoformat(obj["expires_at"])
         if bis.tzinfo is None:
             raise ValueError("ohne Zeitzone")
-    except (KeyError, AttributeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise SperreFehler(f"expires_at fehlt oder ist unlesbar: {exc}") from exc
-    return obj.get("limit"), bis
+    return obj["limit"], bis
 
 
 def _text(bis):
@@ -77,7 +80,10 @@ def pruefen(ausfuehren, jetzt):
         lage = "fehlt" if stand is None else f"ist am {_text(stand[1])} abgelaufen"
         raise SperreFehler(f"Kommentar-Sperre {lage}. Sie wird nicht selbst gesetzt, denn sie kann bewusst "
                            "aufgehoben worden sein: zuerst Hans fragen.")
-    bis = stand[1]
+    art, bis = stand
+    if art != LIMIT:
+        raise SperreFehler(f"Kommentar-Sperre hat die Art {art} statt {LIMIT} und gilt bis {_text(bis)}. "
+                           "Sie wird nicht ueberschrieben: zuerst Hans fragen.")
     if bis - jetzt >= SCHWELLE:
         return "reicht", f"Kommentar-Sperre gilt bis {_text(bis)}, nichts zu tun.", _text(bis)
     if not ausfuehren:

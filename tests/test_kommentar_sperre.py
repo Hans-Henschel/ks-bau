@@ -1,6 +1,7 @@
 """Skript `scripts/kommentar_sperre.py`: die gh-Grenze (`subprocess.run`) ist ersetzt, kein Netz."""
 
-# Rückverfolgung: test_genug_rest_schreibt_nichts | Plan, FS-6 | „gilt die Sperre noch **150 Tage** oder länger, nichts tun“
+# Rückverfolgung: test_andere_sperrart_wird_nur_gemeldet | Plan, FS-6 | „Dasselbe gilt für eine andere Sperr-Art als `collaborators_only`, egal wie lange sie noch gilt: Exit 1, nichts überschreiben.“
+# Rückverfolgung: test_genug_rest_schreibt_nichts| Plan, FS-6 | „gilt die Sperre noch **150 Tage** oder länger, nichts tun“
 # Rückverfolgung: test_wenig_rest_erneuert_und_liest_nach | Plan, Beispiel 15 | „dann gilt sie danach wieder rund sechs Monate“
 # Rückverfolgung: test_fehlende_sperre_wird_nur_gemeldet | Plan, FS-6 | „Fehlt die Sperre ganz: **nicht** selbst setzen, sondern Exit 1“
 # Rückverfolgung: test_fehler_sind_exit_1_mit_grund | Plan, FS-6 | „Jeder Fehler: Exit 1 mit Grund.“
@@ -80,6 +81,17 @@ def test_fehlende_sperre_wird_nur_gemeldet(monkeypatch, capsys, antwort):
     assert len(gh.aufrufe) == 1 and gh.schreiben == []
 
 
+@pytest.mark.parametrize("args", [("--ausfuehren",), ()])
+@pytest.mark.parametrize("tage", [170, 149])
+def test_andere_sperrart_wird_nur_gemeldet(monkeypatch, capsys, tage, args):
+    # Fehler: eine andere Sperr-Art gilt als ausreichend oder wird ueberschrieben.
+    rc, teil, err, gh = _lauf(monkeypatch, capsys, [_sperre(tage, "contributors_only")], *args)
+    assert rc == 1 and teil["ergebnis"] == "fehler"
+    for wort in ("contributors_only", "zuerst Hans fragen"):
+        assert wort in teil["text"] and wort in err
+    assert gh.aufrufe == [["gh", "api", PFAD]]
+
+
 @pytest.mark.parametrize("antworten,grund", [
     ([(1, "", "HTTP 403 verweigert")], "HTTP 403 verweigert"),
     ([FileNotFoundError("gh fehlt")], "gh fehlt"),
@@ -88,6 +100,14 @@ def test_fehlende_sperre_wird_nur_gemeldet(monkeypatch, capsys, antwort):
     (["[1]"], "Objekt"),
     (['{"limit": "collaborators_only"}'], "expires_at"),
     (['{"limit": "collaborators_only", "expires_at": "2027-06-28T10:00:00"}'], "expires_at"),
+    (['{"limit": "collaborators_only", "expires_at": null}'], "expires_at"),
+    (['{"limit": "collaborators_only", "expires_at": 1814176000}'], "expires_at"),
+    (['{"expires_at": "2027-06-28T10:00:00Z"}'], "limit"),
+    (['{"limit": null, "expires_at": "2027-06-28T10:00:00Z"}'], "limit"),
+    (['{"limit": 1, "expires_at": "2027-06-28T10:00:00Z"}'], "limit"),
+    ([_sperre(149), _sperre(183), '{"limit": "collaborators_only", "expires_at": null}'], "Nachlesen"),
+    ([_sperre(149), _sperre(183), '{"limit": "collaborators_only", "expires_at": 1814176000}'], "Nachlesen"),
+    ([_sperre(149), _sperre(183), '{"expires_at": "2027-06-28T10:00:00Z"}'], "Nachlesen"),
     ([_sperre(149), (1, "", "Schreiben verweigert")], "Schreiben verweigert"),
     ([_sperre(149), _sperre(183), _sperre(149)], "Nachlesen"),
     ([_sperre(149), _sperre(183), _sperre(183, "contributors_only")], "Nachlesen"),
