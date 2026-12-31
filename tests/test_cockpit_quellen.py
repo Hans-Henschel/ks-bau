@@ -1,5 +1,6 @@
 """E3/E5: echte Parser, ausschließlich Attrappen an der Prozess-/GitHub-Grenze."""
 from datetime import date, datetime, timezone
+import importlib
 import itertools
 import json
 import os
@@ -42,6 +43,9 @@ def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
         (papier / rel).mkdir(parents=True)
     monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
     import worker_tafel
+    # Vorab laden: from-Imports duerfen den Ersatz nicht dauerhaft uebernehmen.
+    for name in ('routinen_karte', 'worker_werte'):
+        importlib.import_module(name)
     monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
 
 
