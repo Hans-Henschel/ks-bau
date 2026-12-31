@@ -5,10 +5,12 @@
 Liest die sechs Python-Listen (`requirements-ci-hosted.txt`, `requirements-stack.txt`,
 `requirements-stack.lock.txt`, `requirements-adapter.txt`, `requirements-worker.txt`,
 `requirements-eingabe.txt`) und die npm-Sperrdatei `package-lock.json`.
+Listen, npm-Dateien und Import-Belege kommen aus dem Repo, in dem dieses Skript liegt; nur der Auftrag
+`docs/worker/pakete.md` kommt vom Auftrags-Ort (Werkstatt). Fehlt eine Datei an ihrem Ort, bricht der Lauf ab.
 Die Listen kommen aus `origin/main` (`git show`), nicht aus dem Arbeitsbaum, und werden in einen Temp-Ordner
-ausserhalb des Arbeitsbaums kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
-des Starters) kommen Listen und Auftrag aus dem Arbeitsbaum. Das Skript liest nur: keine Liste wird geaendert,
-nichts installiert, nichts auf GitHub geschrieben.
+ausserhalb beider Repos kopiert; dort laufen `pip-audit` und `npm audit`. Mit `--nur-pruefen` (Probelauf
+des Starters) kommen Listen und Auftrag aus dem jeweiligen Arbeitsbaum. Das Skript liest nur: keine Liste wird
+geaendert, nichts installiert, nichts auf GitHub geschrieben.
 
 Aufruf: python scripts/worker_pakete.py [--json] [--nur-pruefen] [--listen <Datei> ...]
 `--listen` ersetzt die sechs Python-Listen (nur fuer Tests; Dateien aus dem Arbeitsbaum, npm-Teil bleibt).
@@ -66,7 +68,8 @@ sys.path.insert(0, str(_HERE))
 import worker_start
 import wurzeln  # noqa: E402  (Archiv-Name)
 
-_REPO = worker_start.werkstatt_wurzel()  # Werkstatt: docs/worker/*
+_REPO = worker_start.werkstatt_wurzel()  # Auftrags-Ort (Werkstatt): nur docs/worker/*
+_WERKZEUG = _HERE.parent                 # Repo des Skripts: Listen, npm-Dateien, Import-Suche
 
 ROUTINE = "pakete"
 LISTEN = ("requirements-ci-hosted.txt", "requirements-stack.txt",
@@ -145,16 +148,18 @@ def json_objekt(rc, out, err, was, schluessel):
 # --------------------------------------------------------------------------- #
 class Aussen:
     def __init__(self, root=None):
-        self.root = Path(root) if root else _REPO
+        self.root = Path(root) if root else _WERKZEUG
+        self.auftrag_root = _REPO
 
     def lesen(self, rel, aus_arbeitsbaum):
         """Dateitext: normal `git show origin/main:<rel>`, mit `aus_arbeitsbaum` aus dem Arbeitsbaum."""
+        root = self.auftrag_root if rel == AUFTRAG_REL else self.root
         if aus_arbeitsbaum:
-            pfad = self.root / rel
+            pfad = root / rel
             if not pfad.is_file():
                 raise Abbruch("Datei %s fehlt im Arbeitsbaum" % rel)
             return pfad.read_text(encoding="utf-8")
-        p = _lauf(["git", "show", "origin/main:" + rel], self.root)
+        p = _lauf(["git", "show", "origin/main:" + rel], root)
         if p.returncode != 0:
             raise Abbruch("Datei %s fehlt in origin/main (git show Exit %d): %s"
                           % (rel, p.returncode, _ende(p.stderr)))
@@ -724,14 +729,16 @@ def lauf(aussen, nur_pruefen=False, listen=None, heute=None):
                 "module": module_je_paket(aussen.paket_module()),
                 "importe": import_inventar(aussen.import_fundstellen(aus_baum))}
     temp = Path(tempfile.mkdtemp(prefix="worker_pakete_"))    # ausserhalb des Arbeitsbaums
-    if aussen.root.resolve() in (temp.resolve(), *temp.resolve().parents):
+    ziel = (temp.resolve(), *temp.resolve().parents)
+    repo = next((r for r in (aussen.root, aussen.auftrag_root) if r.resolve() in ziel), None)
+    if repo is not None:
         rest = ""
         try:
             temp.rmdir()                           # eben selbst angelegt und leer
         except OSError as exc:
             rest = "; Ordner nicht geraeumt (%s)" % exc
         raise Abbruch("Temp-Ordner %s liegt im Repo %s (TEMP/TMP zeigt ins Repo); Abbruch vor dem Kopieren%s"
-                      % (temp, aussen.root, rest))
+                      % (temp, repo, rest))
     try:
         audits = {}
         for i, (n, t) in enumerate(texte.items()):
