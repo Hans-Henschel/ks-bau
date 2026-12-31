@@ -758,13 +758,14 @@ def test_rb_e11_halte_tafel_nur_beim_kern_pfad_geladen(waechter, monkeypatch, tm
 
 # ---- #1729: Ziel-Karten-Aenderung mit belegtem Hans-Entscheid ----
 
+GO_ZWEIG = "ticket/915-probe"
 LINK = "https://github.com/Hans-Henschel/kalter-stern/issues/915#issuecomment-7249263562"
 WORT = "Prüftermin und die vier Felder sind abgenommen"
 NEU_PAPIER = "# Plan\n## Ziel-Karte\nneu\n## Andere\nx\n"
 
 
 def _kommentar_text(waechter, papier=NEU_PAPIER, wort=WORT):
-    return "Hans: %s, bitte so. sha:%s\n" % (wort, waechter.ziel_karte_abdruck(papier))
+    return "Hans: „%s“, bitte so. sha:%s\n" % (wort, waechter.ziel_karte_abdruck(papier))
 
 
 def _go_zeile(waechter, wort=WORT, sha=None, link=LINK):
@@ -782,8 +783,9 @@ def _karte(tmp_path, go=None):
 ISSUE_URL = "https://api.github.com/repos/Hans-Henschel/kalter-stern/issues/915"
 
 
-def _kommentar(monkeypatch, antwort, issue_url=ISSUE_URL):
-    """`antwort` = (Kommentar-Text, Grund); die Attrappe stellt wie `--jq .issue_url,.body` die URL-Zeile voran."""
+def _kommentar(monkeypatch, antwort, issue_url=ISSUE_URL, konto="MEMBER"):
+    """`antwort` = (Kommentar-Text, Grund); die Attrappe stellt wie
+    `--jq .issue_url,.author_association,.body` die URL- und die Konto-Zeile voran."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     import halte_tafel
     gerufen = []
@@ -791,7 +793,7 @@ def _kommentar(monkeypatch, antwort, issue_url=ISSUE_URL):
     def gh(args, zeit, eingabe=None):
         gerufen.append((args, zeit))
         text, grund = antwort
-        return (None if text is None else issue_url + "\n" + text + "\n"), grund
+        return (None if text is None else issue_url + "\n" + konto + "\n" + text + "\n"), grund
 
     monkeypatch.setattr(halte_tafel, "_gh", gh)
     return gerufen
@@ -806,11 +808,11 @@ def test_abdruck_ignoriert_go_zeile_und_leerraum(waechter):
 def test_ziel_karte_mit_belegtem_go_geht_durch(waechter, monkeypatch, tmp_path):
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == ""
     assert zeile["treffer"] == ["ziel_karte_feld"]  # Mitschrift bleibt
     assert zeile["lage"]["ziel_karte_go"] is True and zeile["lage"]["sperre"] == "nur_protokoll"
-    assert gerufen == [(["api", "repos/Hans-Henschel/kalter-stern/issues/comments/7249263562", "--jq", ".issue_url,.body"], 3)]
+    assert gerufen == [(["api", "repos/Hans-Henschel/kalter-stern/issues/comments/7249263562", "--jq", ".issue_url,.author_association,.body"], 3)]
     assert WORT not in json.dumps(zeile)  # nie Inhalt im Log
 
 
@@ -834,14 +836,14 @@ def _bot_go_welt(waechter, monkeypatch, tmp_path, *, stand="an", mit_beleg=True)
             "kommentar_url": LINK, "karte_sha12": beleg_sha}), encoding="utf-8")
     monkeypatch.setattr(vs, "oeffne_standard", lambda p: vs.OffeneDatei(p.read_bytes(), vs.BOT_KONTO, False, 1))
     body = ("**Vom Review-Bot abgenommen am 2026-12-20** · Beleg " + LINK
-            + "\n" + WORT + " sha:" + sha)
+            + "\n„" + WORT + "“ sha:" + sha)
     gerufen = _kommentar(monkeypatch, (body, None))
     return gerufen, eingabe
 
 
 def test_go_bot_abnahme_mit_beleg_und_an_gilt(waechter, monkeypatch, tmp_path):
     gerufen, eingabe = _bot_go_welt(waechter, monkeypatch, tmp_path)
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
     assert len(gerufen) == 1
 
@@ -849,7 +851,7 @@ def test_go_bot_abnahme_mit_beleg_und_an_gilt(waechter, monkeypatch, tmp_path):
 @pytest.mark.parametrize("stand,mit_beleg", [("aus", True), ("an", False)])
 def test_go_bot_abnahme_ohne_beleg_oder_bei_aus_gilt_nicht(waechter, monkeypatch, tmp_path, stand, mit_beleg):
     gerufen, eingabe = _bot_go_welt(waechter, monkeypatch, tmp_path, stand=stand, mit_beleg=mit_beleg)
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and len(gerufen) == 1
 
@@ -862,7 +864,7 @@ def test_hans_go_mit_bot_zitat_bleibt_gueltig(waechter, monkeypatch, erwaehnung)
     # Hans-Go darf durch Erwaehnung/Zitat der Bot-Formel nicht ungueltig werden.
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter) + erwaehnung, None))
     papier = NEU_PAPIER.replace("neu\n", "neu\n" + _go_zeile(waechter) + "\n")
-    assert waechter._go_pruefen("", papier)[0] is True
+    assert waechter._go_pruefen("", papier, {"915"})[0] is True
     assert len(gerufen) == 1
 
 
@@ -888,8 +890,8 @@ def test_go_bot_gemeinsamer_schnitt_mit_html_und_abnahme(waechter, monkeypatch, 
         "antrag_id": "915-schnitt", "ticket": 915, "zeit": "2026-12-20T10:00:00Z",
         "kommentar_url": LINK, "karte_sha12": beleg_sha}), encoding="utf-8")
     monkeypatch.setattr(vs, "oeffne_standard", lambda p: vs.OffeneDatei(p.read_bytes(), vs.BOT_KONTO, False, 1))
-    gerufen = _kommentar(monkeypatch, (abnahme + "\n" + WORT + " sha:" + sha, None))
-    assert waechter._go_pruefen("", papier)[0] is True
+    gerufen = _kommentar(monkeypatch, (abnahme + "\n„" + WORT + "“ sha:" + sha, None))
+    assert waechter._go_pruefen("", papier, {"915"})[0] is True
     assert len(gerufen) == 1
     import kontra
     assert "**Z1** Ziel" in kontra.treue_ersatzgrundlage(papier)
@@ -912,7 +914,7 @@ def test_kommentar_traegt_alten_sha_sperrt(waechter, monkeypatch, tmp_path):
     go = _go_zeile(waechter, sha=waechter.ziel_karte_abdruck(neu_papier))
     eingabe = _karte(tmp_path, go)
     eingabe["new_string"] = eingabe["new_string"].replace("neu", "ganz anderes Kernziel", 1)
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False
 
@@ -922,7 +924,7 @@ def test_alter_beleg_fuer_geaenderte_karte_sperrt(waechter, monkeypatch, tmp_pat
     gerufen = _kommentar(monkeypatch, ("Hans: " + WORT, None))
     eingabe = _karte(tmp_path, _go_zeile(waechter))
     eingabe["new_string"] = eingabe["new_string"].replace("neu", "ganz anderes Kernziel", 1)
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and gerufen == []
 
@@ -935,7 +937,7 @@ def test_alter_beleg_fuer_geaenderte_karte_sperrt(waechter, monkeypatch, tmp_pat
 def test_ziel_karte_unbelegtes_go_sperrt(waechter, monkeypatch, tmp_path, antwort, wort):
     _kommentar(monkeypatch, antwort)
     eingabe = _karte(tmp_path, _go_zeile(waechter, wort=wort))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and zeile["lage"]["sperre"] == "gesperrt"
 
@@ -946,7 +948,7 @@ def test_kurzes_ja_ist_belegt_und_geht_durch(waechter, monkeypatch, tmp_path):
     """R4-gpt-1: ein kurzes echtes 'Ja' mit sha im Kommentar ist ein Beleg (GO_WORT_MIN = 2)."""
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter, wort="Ja"), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter, wort="Ja"))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
     assert zeile["lage"]["sperre"] == "nur_protokoll" and len(gerufen) == 1
 
@@ -1074,7 +1076,7 @@ def test_go_pruefen_importfehler_sperrt_statt_durchzulassen(waechter, monkeypatc
     """R4-E3: blockierter `halte_tafel`-Import im Pruefpfad = nicht belegt = Sperre, kein Durchlass."""
     monkeypatch.setitem(sys.modules, "halte_tafel", None)  # `import halte_tafel` wirft ImportError
     eingabe = _karte(tmp_path, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert _deny(aus)["permissionDecisionReason"].startswith("Wächter sperrt")
     assert zeile["lage"]["ziel_karte_go"] is False and zeile["lage"]["sperre"] == "gesperrt"
 
@@ -1090,7 +1092,7 @@ def test_go_pruefen_importfehler_oder_wurf_beim_lesen_sperrt(waechter, monkeypat
 
     monkeypatch.setattr(halte_tafel, "_gh", gh)
     eingabe = _karte(tmp_path, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert _deny(aus)["permissionDecisionReason"].startswith("Wächter sperrt")
     assert zeile["lage"]["ziel_karte_go"] is False and zeile["lage"]["sperre"] == "gesperrt"
 
@@ -1119,7 +1121,7 @@ def test_hoechstens_ein_gh_aufruf_bei_mehreren_go_zeilen(waechter, monkeypatch, 
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter), None))
     alte = "\n".join([_go_zeile(waechter, sha="0" * 12), _go_zeile(waechter, sha="1" * 12)])
     eingabe = _karte_mit_alt(tmp_path, alte, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
     assert len(gerufen) == 1
 
@@ -1141,14 +1143,14 @@ FREMDE_ZEILE = 'Ziel-Karten-Go: 2026-12-01 sha:000000000000 "Kernziel A entfaell
 def test_audit_k1_belegte_plus_unbelegte_zweite_neue_zeile_sperrt(waechter, monkeypatch, tmp_path, reihenfolge):
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter), None))
     eingabe = _karte(tmp_path, "\n".join([_go_zeile(waechter), FREMDE_ZEILE][::reihenfolge]))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     grund = _deny(aus)["permissionDecisionReason"]
     assert "2 neue Go-Zeilen, je Änderung ist genau eine erlaubt" in grund
     assert zeile["lage"]["ziel_karte_go"] is False and gerufen == []
 
 
 @pytest.mark.parametrize("dazu,grundteil", [
-    ([FREMDE_ZEILE], "neue Zeile fehlt, Fingerabdruck passt nicht"),   # eine neue Zeile, sha passt nicht
+    ([FREMDE_ZEILE], "Fingerabdruck passt nicht"),   # eine neue Zeile, sha passt nicht
     (["BELEGT", FREMDE_ZEILE], "2 neue Go-Zeilen"),                    # verdoppelte alte Zeile zaehlt als neu
 ])
 def test_audit_k1_alte_belegte_zeile_deckt_neue_unbelegte_nicht(waechter, monkeypatch, tmp_path, dazu, grundteil):
@@ -1159,7 +1161,7 @@ def test_audit_k1_alte_belegte_zeile_deckt_neue_unbelegte_nicht(waechter, monkey
     ziel.write_text(NEU_PAPIER.replace("neu\n", "neu\n%s\n" % go), encoding="utf-8")
     angehaengt = [go if z == "BELEGT" else z for z in dazu]
     eingabe = {"file_path": str(ziel), "old_string": go, "new_string": "\n".join([go, *angehaengt])}
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert grundteil in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and gerufen == []
 
@@ -1169,7 +1171,7 @@ def test_audit_r1_alte_unlesbare_plus_neue_belegte_zeile_geht_durch(waechter, mo
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter), None))
     alt = _go_zeile(waechter, wort="steht nirgends", link=LINK.replace("7249263562", "1"))
     eingabe = _karte_mit_alt(tmp_path, alt, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
     assert len(gerufen) == 1 and gerufen[0][0][1].endswith("/comments/7249263562")
 
@@ -1183,8 +1185,8 @@ def test_audit_k2_go_zeile_im_tilde_block_sperrt(waechter, monkeypatch, tmp_path
     # Zeile und Kommentar tragen den sha der Karte ohne die Go-Zeile: ohne ~~~-Behandlung waere das ein Beleg.
     sha = waechter.ziel_karte_abdruck(NEU_PAPIER.replace("neu\n", "neu\n\n%s\n" % block.replace("\n%s", "")))
     eingabe = _karte(tmp_path, block % _go_zeile(waechter, sha=sha))
-    gerufen = _kommentar(monkeypatch, ("Hans: %s. sha:%s" % (WORT, sha), None))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    gerufen = _kommentar(monkeypatch, ("Hans: „%s“. sha:%s" % (WORT, sha), None))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and gerufen == []
 
@@ -1192,9 +1194,9 @@ def test_audit_k2_go_zeile_im_tilde_block_sperrt(waechter, monkeypatch, tmp_path
 def test_audit_k2_zeile_nach_geschlossenem_tilde_block_zaehlt(waechter, monkeypatch, tmp_path):
     beispiel = "~~~\nBeispiel\n~~~\n"
     sha = waechter.ziel_karte_abdruck(NEU_PAPIER.replace("neu\n", "neu\n\n" + beispiel))
-    _kommentar(monkeypatch, ("%s sha:%s" % (WORT, sha), None))
+    _kommentar(monkeypatch, ("„%s“ sha:%s" % (WORT, sha), None))
     eingabe = _karte(tmp_path, beispiel + _go_zeile(waechter, sha=sha))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
 
 
@@ -1202,7 +1204,7 @@ def test_audit_k2_zeile_nach_geschlossenem_tilde_block_zaehlt(waechter, monkeypa
 def test_audit_r2_kommentar_aus_anderem_issue_sperrt(waechter, monkeypatch, tmp_path, issue_url):
     gerufen = _kommentar(monkeypatch, (_kommentar_text(waechter), None), issue_url=issue_url)
     eingabe = _karte(tmp_path, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert zeile["lage"]["ziel_karte_go"] is False and len(gerufen) == 1
 
@@ -1210,24 +1212,24 @@ def test_audit_r2_kommentar_aus_anderem_issue_sperrt(waechter, monkeypatch, tmp_
 def test_audit_r2_pr_link_mit_issues_url_geht_durch(waechter, monkeypatch, tmp_path):
     _kommentar(monkeypatch, (_kommentar_text(waechter), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter, link=LINK.replace("/issues/", "/pull/")))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
 
 
 @pytest.mark.parametrize("wort,kommentar,durch", [
-    ("Ja", "Im Jahr danach.", False),
-    ("Ja", "Ja, so", True),
-    ("sh", "Nur der Fingerabdruck.", False),    # steckt allein im `sha:`-Token
-    ("sha", "Nur der Fingerabdruck.", False),
-    ("vier Felder", "die vier\nFelder sind gut", True),
-    ("vier Feld", "die vier Felder sind gut", False),
-    ("ier Felder", "die vier Felder sind gut", False),
-    ("die gut", "die sha:abc123 gut", False),   # das entfernte Token fuegt keine Wortfolge zusammen
+    ("Ja", "Im „Jahr“ danach.", False),
+    ("Ja", "„Ja“, so", True),
+    ("sha:abc123", "„sha:abc123“ steht hier.", False),    # ein `sha:`-Token zaehlt auch zitiert nicht mit
+    ("sha:abc123 gut", "„sha:abc123 gut“", False),
+    ("vier Felder", "„vier\nFelder“ sind gut", True),
+    ("vier Feld", "„vier Felder“ sind gut", False),
+    ("ier Felder", "„vier Felder“ sind gut", False),
+    ("die gut", "„die sha:abc123 gut“", False),   # das entfernte Token fuegt keine Wortfolge zusammen
 ])
-def test_audit_h1_wortlaut_nur_als_ganzes_wort(waechter, monkeypatch, tmp_path, wort, kommentar, durch):
+def test_audit_h1_wortlaut_nur_als_vollstaendiges_zitat(waechter, monkeypatch, tmp_path, wort, kommentar, durch):
     _kommentar(monkeypatch, ("%s\nsha:%s" % (kommentar, waechter.ziel_karte_abdruck(NEU_PAPIER)), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter, wort=wort))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert zeile["lage"]["ziel_karte_go"] is durch
     assert (aus == "") is durch
 
@@ -1241,9 +1243,9 @@ def test_audit_h1_wortlaut_nur_als_ganzes_wort(waechter, monkeypatch, tmp_path, 
 ])
 def test_audit_a3_r1_sha_nur_als_abgegrenzter_wert(waechter, monkeypatch, tmp_path, nachsatz, durch):
     sha = waechter.ziel_karte_abdruck(NEU_PAPIER)
-    _kommentar(monkeypatch, ("Hans: %s, bitte so. sha:%s%s" % (WORT, sha, nachsatz), None))
+    _kommentar(monkeypatch, ("Hans: „%s“, bitte so. sha:%s%s" % (WORT, sha, nachsatz), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert zeile["lage"]["ziel_karte_go"] is durch
     assert (aus == "") is durch
 
@@ -1255,7 +1257,7 @@ def test_audit_a3_r2_sperrtext_kern_regel_pfad_nennt_andere_muster(waechter):
 def test_ziel_karte_go_im_codeblock_zaehlt_nicht(waechter, monkeypatch, tmp_path):
     gerufen = _kommentar(monkeypatch, ("Hans: " + WORT, None))
     go = "```\n%s\n```" % _go_zeile(waechter)
-    aus, _ = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", _karte(tmp_path, go), "Edit")
+    aus, _ = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, _karte(tmp_path, go), "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"] and gerufen == []
 
 
@@ -1267,6 +1269,131 @@ def test_restzeit_aufgebraucht_liest_nicht_und_sperrt(waechter, monkeypatch, tmp
     t0 = time.monotonic()
     werte = iter([t0])
     monkeypatch.setattr(waechter.time, "monotonic", lambda: next(werte, t0 + waechter.GESAMT_ZEIT - 0.5))
-    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", eingabe, "Edit")
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
     assert "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
     assert gerufen == [] and zeile["lage"]["ziel_karte_go"] is False
+
+
+# ---- Freigabe nur am Ticket der Arbeit, von berechtigtem Konto, mit vollstaendigem Zitat ----
+
+def _go_lauf(waechter, monkeypatch, tmp_path, *, zweig=GO_ZWEIG, body=None, konto="MEMBER", link=LINK,
+             issue="915", wort=WORT):
+    gerufen = _kommentar(monkeypatch, (body or _kommentar_text(waechter, wort=wort), None),
+                         issue_url=ISSUE_URL.replace("/915", "/" + issue), konto=konto)
+    eingabe = _karte(tmp_path, _go_zeile(waechter, wort=wort, link=link))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, zweig, eingabe, "Edit")
+    return aus, zeile["lage"]["ziel_karte_go"], gerufen
+
+
+@pytest.mark.parametrize("zweig,link,issue", [
+    (GO_ZWEIG, LINK.replace("kalter-stern", "anderes-repo"), "915"),
+    (GO_ZWEIG, LINK.replace("Hans-Henschel", "Jemand"), "915"),
+    ("ticket/4711-probe", LINK, "915"),
+    ("arbeit", LINK, "915"),
+])
+def test_go_nur_am_richtigen_ort(waechter, monkeypatch, tmp_path, zweig, link, issue):
+    aus, belegt, gerufen = _go_lauf(waechter, monkeypatch, tmp_path, zweig=zweig, link=link, issue=issue)
+    assert belegt is False and "Ziel-Karten-Feld" in _deny(aus)["permissionDecisionReason"]
+    assert gerufen == []
+
+
+@pytest.mark.parametrize("konto,durch", [("OWNER", True), ("MEMBER", True), ("COLLABORATOR", True),
+                                         ("CONTRIBUTOR", False), ("NONE", False), ("", False)])
+def test_go_braucht_berechtigtes_konto(waechter, monkeypatch, tmp_path, konto, durch):
+    aus, belegt, _ = _go_lauf(waechter, monkeypatch, tmp_path, konto=konto)
+    assert belegt is durch and (aus == "") is durch
+
+
+@pytest.mark.parametrize("wort,kommentar,durch", [
+    ("Ja", "Nein, NICHT Ja", False),
+    ("passt soweit", "„passt soweit, aber …“", False),
+    ("passt soweit", "passt soweit", False),
+    ("passt soweit", "„passt“ sha:abc123 „soweit“", False),
+    ("passt soweit", "„passt sha:abc123 soweit“", False),
+    ("passt soweit", "Hans: „passt soweit“", True),
+    ("passt soweit", 'Hans: "passt soweit"', True),
+    ("passt soweit", "Hans: “passt soweit”", True),
+    ("passt soweit", "Hans: «passt\n soweit»", True),
+])
+def test_go_braucht_vollstaendiges_zitat(waechter, monkeypatch, tmp_path, wort, kommentar, durch):
+    body = "%s\nsha:%s" % (kommentar, waechter.ziel_karte_abdruck(NEU_PAPIER))
+    aus, belegt, _ = _go_lauf(waechter, monkeypatch, tmp_path, wort=wort, body=body)
+    assert belegt is durch and (aus == "") is durch
+
+
+@pytest.mark.parametrize("zweig,datei,mit_sha,durch", [
+    (GO_ZWEIG, "plan.md", True, True),
+    ("arbeit", "docs/vorhaben/sys/915-probe/plan.md", True, True),
+    ("ticket/4711-probe", "docs/vorhaben/sys/915-probe.md", True, True),     # Eltern-Ticket am Plan-Ordner
+    ("ticket/4711-probe", "docs/vorhaben/sys/915-probe.md", False, False),
+    ("ticket/4711-probe", "docs/vorhaben/sys/916-probe.md", True, False),    # Kommentar an einem dritten Ticket
+    ("arbeit", "docs/plan.md", True, False),                                 # kein Ticket bekannt
+])
+def test_go_ticket_aus_zweig_oder_plan_ordner(waechter, monkeypatch, tmp_path, zweig, datei, mit_sha, durch):
+    _kommentar(monkeypatch, (_kommentar_text(waechter) if mit_sha else "„%s“" % WORT, None))
+    ablage = tmp_path / "ablage"
+    ablage.mkdir()
+    eingabe = _karte(ablage, _go_zeile(waechter))
+    repo = _repo(tmp_path, zweig)
+    ziel = repo / datei
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    Path(eingabe["file_path"]).replace(ziel)
+    eingabe["file_path"] = str(ziel)
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, zweig, eingabe, "Edit")
+    assert zeile["lage"]["ziel_karte_go"] is durch and (aus == "") is durch
+
+
+def test_ticket_repo_gleich_welle_merge(waechter):
+    import welle_merge
+    assert waechter.GO_REPO == welle_merge.TICKET_REPO
+
+
+@pytest.mark.parametrize("aenderung,nennt", [
+    ({"link": LINK.replace("kalter-stern", "anderes-repo")}, "Link zeigt nicht ins Ticket-Repo"),
+    ({"zweig": "ticket/4711-probe"}, "nicht am Ticket der Arbeit"),
+    ({"konto": "NONE"}, "Konto nicht berechtigt"),
+    ({"body": "egal"}, "nicht vollständig in Anführungszeichen"),
+])
+def test_sperr_text_nennt_fehlende_bedingung(waechter, monkeypatch, tmp_path, aenderung, nennt):
+    aus, belegt, _ = _go_lauf(waechter, monkeypatch, tmp_path, **aenderung)
+    grund = _deny(aus)["permissionDecisionReason"]
+    assert belegt is False and "fehlt: " in grund and nennt in grund
+    assert "sha:" + waechter.ziel_karte_abdruck(NEU_PAPIER) in grund and "„<Hans-Wortlaut>“ sha:<12 hex>" in grund
+    assert WORT not in grund and "ursprünglichen Kommentar" in grund
+
+
+@pytest.mark.parametrize("weise", ["--merge", "--apply"])
+def test_go_ticket_waehrend_eines_rebase(waechter, monkeypatch, tmp_path, weise):
+    repo = _repo(tmp_path, GO_ZWEIG)
+    wer = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+
+    def stand(zahl):
+        (repo / "scripts/einordnung.py").write_text("x = %d\n" % zahl, encoding="utf-8")
+        _git_still(repo, *wer, "commit", "-q", "--no-verify", "-a", "-m", "stand")
+
+    _git_still(repo, "branch", "basis")
+    stand(2)
+    _git_still(repo, "checkout", "-q", "basis")
+    stand(3)
+    _git_still(repo, "checkout", "-q", GO_ZWEIG)
+    halt = subprocess.run(["git", "-C", str(repo), *wer, "rebase", weise, "basis"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", timeout=TEST_TIMEOUT,
+                          **verborgen_kwargs())
+    assert halt.returncode != 0, halt.stdout + halt.stderr
+    _kommentar(monkeypatch, (_kommentar_text(waechter), None))
+    ablage = repo / "docs"  # Unterordner ohne Ticket-Nummer im Pfad
+    ablage.mkdir()
+    eingabe = _karte(ablage, _go_zeile(waechter))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
+    assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
+
+    # Auch in einem zweiten Arbeitsordner desselben Repos.
+    _git_still(repo, "rebase", "--abort")
+    _git_still(repo, "checkout", "-q", "basis")
+    baum = tmp_path / "baum"
+    _git_still(repo, "worktree", "add", "-q", str(baum), GO_ZWEIG)
+    halt = subprocess.run(["git", "-C", str(baum), *wer, "rebase", weise, "basis"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", timeout=TEST_TIMEOUT,
+                          **verborgen_kwargs())
+    assert halt.returncode != 0, halt.stdout + halt.stderr
+    assert waechter._ticket_aus_zweig(baum) == "915"
