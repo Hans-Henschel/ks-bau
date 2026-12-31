@@ -65,11 +65,16 @@ def _pruefe_zeilen(zeilen, textfelder):
 
 def _vorgabe_lesen(*, jetzt=None):
     from cockpit_orca_limits import lesen as orca_lesen
-    import commandcode_kontingent
+    def commandcode(**kw):
+        if commandcode_lesen is not None:
+            return commandcode_lesen(**kw)
+        # Import und Aufruf gehoeren gemeinsam zur isolierten Systemgrenze.
+        import commandcode_kontingent
+        return commandcode_kontingent.lesen(**kw)
     kw = {} if jetzt is None else dict(jetzt=jetzt)
     with ThreadPoolExecutor(max_workers=2) as pool:  # Zwei unabhaengige Quellen parallel.
         orca = pool.submit(orca_lesen, **kw)
-        cc = pool.submit(commandcode_lesen or commandcode_kontingent.lesen, **kw)
+        cc = pool.submit(commandcode, **kw)
         stand = orca.result()  # Orca-Ausfall behaelt den bisherigen Rueckweg.
         try:
             neu = cc.result()

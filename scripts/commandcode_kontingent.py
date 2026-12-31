@@ -14,10 +14,16 @@ import threading
 import time
 
 import cli_adapter
+from clean_child_env import clean_child_env
+from start_hilfe import verborgen_kwargs
 
 # QUOTA_TIMEOUT_MS des Herstellers: 15 s Netz + 15 s pi-Startreserve.
 # Ohne diese 30-s-Grenze koennte jede Modellwahl unbegrenzt haengen.
 WARTEZEIT_S = 30
+# 5 s fuer das GESAMTE Aufraeumen (Wert: BAUCH, Auftrag W-MW-2b).
+# Ohne Grenze kann jede Modellwahl an taskkill/join/close haengen.
+# Die Haelfte bleibt fuer direkten Kill, Reaping und Leser-Abschluss reserviert.
+AUFRAEUMZEIT_S = 5
 FEHLER = "Command Code nicht lesbar"
 MONATE = dict(zip('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(), range(1, 13)))
 
@@ -52,7 +58,7 @@ def _parse(text, jetzt):
             credits = True
         elif zeile in ('Usage', 'Usage (billing period)'):
             bereich = 'usage'
-            usage = True
+            usage = zeile == 'Usage (billing period)'
         elif zeile == 'Account':
             bereich = 'account'
         elif zeile == 'Usage windows:':
@@ -62,12 +68,18 @@ def _parse(text, jetzt):
         p = re.fullmatch(r'  (\d+(?:\.\d+)?)% used', zeile)
         if p and bereich == 'credits':
             monat = float(p[1])
-        erneuert = re.fullmatch(r'Plan: .* · renews ([A-Z][a-z]{2}) (\d{1,2}) \((?:\d+d|today)\)', zeile)
-        if erneuert and erneuert[1] in MONATE:
-            tag = datetime(jetzt.year, MONATE[erneuert[1]], int(erneuert[2]), tzinfo=timezone.utc)
-            if tag.date() < jetzt.date():
-                tag = tag.replace(year=tag.year + 1)
-            reset = tag + timedelta(days=1) - timedelta(microseconds=1)
+        erneuert = re.fullmatch(r'Plan: .* · renews ([A-Z][a-z]{2}) (\d{1,2}) \((\d+d|today)\)', zeile)
+        if erneuert:
+            reset = None
+            if erneuert[3] != 'today' and erneuert[1] in MONATE:
+                # Hersteller: ceil(diff in Tagen). Nur diese beiden UTC-Tage
+                # kommen infrage; ihr Jahr gilt auch am Jahres-/Schaltwechsel.
+                tage = int(erneuert[3][:-1])
+                for abstand in (tage - 1, tage):
+                    tag = jetzt + timedelta(days=abstand)
+                    if (tag.month, tag.day) == (MONATE[erneuert[1]], int(erneuert[2])):
+                        reset = tag.replace(hour=23, minute=59, second=59, microsecond=999999)
+                        break
         w = re.fullmatch(r'  (5-hour|Weekly): (\d+(?:\.\d+)?) / \d+(?:\.\d+)? credits \((\d+(?:\.\d+)?)% used\)(?: \(resets ([^()]*)\))?', zeile)
         if w and bereich == 'windows':
             kurzzeit = w[1] == '5-hour'
@@ -94,7 +106,8 @@ def _rpc():
              '--no-mcp', '--extension', cli_adapter.PI_COMMANDCODE_ERWEITERUNG]
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
-                            start_new_session=os.name != 'nt')
+                            start_new_session=os.name != 'nt',
+                            env=clean_child_env(), **verborgen_kwargs())
     ereignisse = queue.Queue()
     def pump():
         try:
@@ -128,10 +141,57 @@ def _rpc():
                 if event.get('notifyType') == 'info' and isinstance(event.get('message'), str):
                     return event['message']
     finally:
-        cli_adapter._kill_tree(proc)
-        worker.join()
-        proc.stdin.close()
-        proc.stdout.close()
+        _aufraeumen(proc, worker)
+
+
+def _aufraeumen(proc, worker):
+    """Auch ein haengendes taskkill/close darf den Aufrufer nicht festhalten.
+
+    OS-Aufraeumen in Daemon-Threads; Fehler nie mit Fremdtext weitergeben.
+    Ein nicht bestaetigter Abschluss macht die Abfrage unlesbar.
+    """
+    ende = time.monotonic() + AUFRAEUMZEIT_S
+    fehler = []
+
+    def rest():
+        return max(0, ende - time.monotonic())
+
+    def baum_beenden():
+        try:
+            cli_adapter._kill_tree(proc)
+        except Exception:
+            fehler.append(True)
+
+    def aufraeumen():
+        try:
+            baum = threading.Thread(target=baum_beenden, daemon=True)
+            baum.start()
+            baum.join(timeout=rest() / 2)
+            if baum.is_alive():
+                fehler.append(True)
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=rest())
+                if proc.poll() is None:
+                    fehler.append(True)
+            except Exception:
+                fehler.append(True)
+            worker.join(timeout=rest())
+            if worker.is_alive():
+                fehler.append(True)
+            else:
+                # close neben einem lesenden Thread kann selbst blockieren.
+                proc.stdout.close()
+            proc.stdin.close()
+        except Exception:
+            fehler.append(True)
+
+    abschluss = threading.Thread(target=aufraeumen, daemon=True)
+    abschluss.start()
+    abschluss.join(timeout=rest())
+    if abschluss.is_alive() or fehler:
+        raise OSError(FEHLER)
 
 
 def lesen(jetzt=None):

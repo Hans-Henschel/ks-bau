@@ -232,7 +232,8 @@ def test_commandcode_volles_monatsguthaben_ist_leer_bis_verlaengerung(monkeypatc
     monkeypatch.setattr(cockpit_orca_limits, 'lesen', orca)
     monkeypatch.setattr(ks, 'commandcode_lesen', commandcode)
     aus = ks.lies(jetzt=JETZT)
-    assert aus['anbieter'][1:] == daten['anbieter']
+    assert [z for z in aus['anbieter'] if z['anbieter'] == 'Command Code'] == daten['anbieter']
+    assert [z for z in aus['anbieter'] if z['anbieter'] != 'Command Code'] == [zeile(20, 0)]
     assert ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)['status'] == 'leer'
     monkeypatch.setattr(ks, 'lesen', lambda **kw: aus)
     assert ks.main([], jetzt=JETZT, kandidaten=[dict(cli='pi', model='commandcode/test')]) == 0
@@ -255,6 +256,30 @@ def test_commandcode_ausfall_laesst_andere_konten_stehen(monkeypatch, capsys):
     wert = ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)
     assert wert['status'] == 'ungewiss' and wert['stand'] == JETZT.isoformat()
     assert wert['quelle'] == 'pi /commandcode-quota'
+    text = capsys.readouterr().err
+    assert text.startswith('[kontingent] HINWEIS:')
+    assert 'KONTONAME' not in text and 'ZUGANGSWERT' not in text
+
+
+def test_commandcode_importfehler_laesst_andere_konten_stehen(monkeypatch, capsys):
+    import builtins
+    import cockpit_orca_limits
+    daten = stand(zeile(20, 0), zeile(None, 0, None, 'Command Code', ''))
+    original = builtins.__import__
+    def importieren(name, *args, **kw):
+        if name == 'commandcode_kontingent':
+            raise ImportError('KONTONAME ZUGANGSWERT')
+        return original(name, *args, **kw)
+    monkeypatch.setattr(ks, 'lesen', None)
+    monkeypatch.setattr(ks, 'commandcode_lesen', None)
+    monkeypatch.setattr(cockpit_orca_limits, 'lesen', lambda **kw: daten)
+    monkeypatch.setattr(builtins, '__import__', importieren)
+    aus = ks.lies(jetzt=JETZT)
+    assert aus['lesbar']
+    assert zeile(20, 0) in aus['anbieter']
+    assert ks.bewerte(aus, 'pi', 'openai/test', 'openai', jetzt=JETZT)['status'] == 'ok'
+    wert = ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)
+    assert wert['status'] == 'ungewiss' and wert['stand'] == JETZT.isoformat()
     text = capsys.readouterr().err
     assert text.startswith('[kontingent] HINWEIS:')
     assert 'KONTONAME' not in text and 'ZUGANGSWERT' not in text
