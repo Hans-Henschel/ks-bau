@@ -449,6 +449,12 @@ def test_vorschlag_nach_ausfall_nicht_erneut_neu(ort, tmp_path, monkeypatch):
     assert 101 in {v["nr"] for v in daten["vorschlaege"]}
     assert "- #101 " not in dritter and fake.fragen == [], dritter
 
+    # Ein Wahrheitswert ist keine Ticket-Nummer (True zaehlte sonst als #1).
+    fake = tu.Fake(repo, daten["vorschlaege"], kommentare=[{"body": dritter}])
+    fake.festes_skript = lambda *a, **k: dict(daten, ausgefallen=[True])
+    rc, ausgabe = tu.lauf(repo, fake)
+    assert rc != 0 and "ausgefallen ist keine Liste" in ausgabe, (rc, ausgabe)
+
 
 def test_mitschrift_ort_hinter_verweis_und_fremde_variable(ort, sender, tmp_path, capsys, monkeypatch):
     """Gefangener Fehler: ein Ort hinter einem Verweis oder eine unbeteiligte ungueltige Orts-Variable laesst

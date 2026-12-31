@@ -644,7 +644,7 @@ def pruefe_ergebnis(daten, urteile=False):
             raise WorkerFehler("festes Skript: meldung ist kein Objekt: %r" % (f,))
     if urteile:
         if "ausgefallen" in daten and (not isinstance(daten["ausgefallen"], list) or any(
-                not isinstance(n, int) for n in daten["ausgefallen"])):
+                type(n) is not int for n in daten["ausgefallen"])):
             raise WorkerFehler("festes Skript: ausgefallen ist keine Liste von Ticket-Nummern")
         for v in daten["vorschlaege"]:
             if (not isinstance(v, dict) or not isinstance(v.get("nr"), int)
