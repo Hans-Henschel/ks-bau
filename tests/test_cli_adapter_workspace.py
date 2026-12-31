@@ -206,7 +206,12 @@ def test_6053_rolle_ohne_rechte_klare_meldung(tmp_path, prompt, monkeypatch, cap
         _, kw = gesehen[0]
         overlay = json.loads(kw["extra_env"][ca.DIENST_SPERRE_ENV])
         assert overlay["permission"] == {"edit": "deny"}
-        assert "permission" not in overlay["agent"][name]
+        if block == "permission":
+            assert "permission" not in overlay["agent"][name]
+        else:
+            # Rolle mit permission, ohne tools: _audit_opencode_rolle()
+            # uebernimmt einen vorhandenen Block seit #6301.
+            assert overlay["agent"][name]["permission"] == {"edit": "deny"}
         # KS_FAKE_CLI ersetzt argv vollstaendig; Rollenwahl am echten Overlay belegen.
         assert "Audit-Rolle %s aus Steuerbaum" % name in err
         assert overlay["agent"][name]["prompt"] == "Nur lesen."

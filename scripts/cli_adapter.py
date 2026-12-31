@@ -2673,8 +2673,14 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
     if fehlende and not maschinen_default:
         raise ValueError("Audit-Rolle %s: Block %s fehlt" % (rolle, fehlende[0]))
     # Das Maschinen-Schild ohne eigene Rechte erbt allein die Steuer-Konfig.
-    rechte = {} if fehlende else dict(bloecke["permission"])
-    tools = {} if fehlende else bloecke["tools"]
+    # Ein vorhandener permission-Block gilt auch, wenn der tools-Block fehlt
+    # (#6301: ks-maschine sperrt die Websuche ohne tools-Block, damit Pi die
+    # Rolle weiter laut abweist).
+    if "permission" in bloecke:
+        rechte = dict(bloecke["permission"])
+        tools = dict(bloecke.get("tools") or {})
+    else:
+        rechte, tools = {}, {}
     if not kopf["description"] or kopf["mode"] not in ("all", "primary", "subagent"):
         raise ValueError("Audit-Rolle ohne Beschreibung/gueltigen mode")
     if any(w not in ("allow", "ask", "deny") for w in rechte.values()):
@@ -2688,7 +2694,7 @@ def _audit_opencode_rolle(control_root, rolle, *, maschinen_default=False):
         rechte["edit"] = "deny"
     agent = {"description": kopf["description"], "mode": kopf["mode"],
              "prompt": teile[2].strip()}
-    if not fehlende:
+    if "permission" in bloecke:
         agent["permission"] = rechte
     if "temperature" in kopf:
         temperatur = json.loads(kopf["temperature"])

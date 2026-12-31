@@ -5027,3 +5027,27 @@ def test_war8_sperre_laesst_nur_feste_vorlage_zu(monkeypatch, tmp_path):
         code, err = lauf(text)
         assert code == ca.EX_USAGE, (text, err)
         assert gesehen == [], "gesperrte Vorlage hat den Modellstart erreicht"
+
+
+def test_audit_maschinenrolle_behaelt_websuche_sperre():
+    # Fehler: die echte Rollendatei .opencode/agent/ks-maschine.md (permission-
+    # Block ohne tools-Block) faellt im Audit-Weg durch oder das Overlay gibt
+    # der Maschinenrolle mehr Rechte als `websearch: deny`.
+    # Nachbar test_6053_rolle_ohne_rechte_klare_meldung prueft denselben Zweig
+    # an einer Attrappen-Rolle; hier laeuft die echte Rolle mit der echten
+    # Steuer-Konfig des Repos durch `_audit_opencode_rolle()` — nur dieser Weg
+    # faengt einen Rollenkopf, den der Audit-Pfad ablehnt (unbekanntes Feld,
+    # ungueltiger mode), und ein Overlay, das Rechte ueber die Sperre hinaus
+    # erteilt.
+    _permission, agent, _instructions = ca._audit_opencode_rolle(
+        _REPO, ca.OC_MASCHINEN_ROLLE, maschinen_default=True)
+    assert agent["permission"] == {"websearch": "deny"}
+
+
+def test_pi_weist_maschinenrolle_weiter_ab():
+    # Fehler: ks-maschine bekommt einen tools-Block; `_pi_rollenprofil` nimmt
+    # die Rolle dann an und Pi baut stumm ohne Schreibrecht.
+    for bau_modus in (False, True):
+        with pytest.raises(ValueError) as fehler:
+            ca._pi_rollenprofil("ks-maschine", str(_REPO), bau_modus=bau_modus)
+        assert "Werkzeug-Rechte" in str(fehler.value)

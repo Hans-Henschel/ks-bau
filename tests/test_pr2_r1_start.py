@@ -20,6 +20,7 @@ import r1_start as rs  # noqa: E402
 
 # Testmaterial: Kopie der Laufliste aus Beleg pruefreihe2 (Etappe 5.1b, #3547).
 LISTE = Path(__file__).resolve().parent / "fixtures" / "pruefreihe2_r1" / "r1_laeufe.json"
+ROLLE_REIHE2 = Path(__file__).resolve().parent / "fixtures" / "pruefreihe2_r1" / "ks-pruefer_reihe2.md"
 PLAN = REPO / "tests" / "fixtures" / "bauplaene_testdaten" / "PLAN_W-PR2-R1.md"
 BONSAI = "Ternary-Bonsai-2-27B-PQ2_0.gguf"
 QWEN = "Qwen3.8-27B-UD-Q4_K_M.gguf"
@@ -32,7 +33,11 @@ def gm():
 
 @pytest.fixture()
 def cfg():
-    return rs.lade_liste(LISTE)
+    # Die Reihe 2 lief mit dieser Fassung von ks-pruefer.md; der Startschutz
+    # `rollen-sha` haelt sie bei geaenderter Rolle weiter an (#6301).
+    c = rs.lade_liste(LISTE)
+    c["gemeinsam"]["rolle"] = ROLLE_REIHE2.relative_to(REPO).as_posix()
+    return c
 
 
 # ------------------------------------------------------------------ Liste
