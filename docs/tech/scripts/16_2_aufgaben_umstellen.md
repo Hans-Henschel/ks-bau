@@ -45,6 +45,13 @@ Ist vor einem Wechsel nicht feststellbar, ob der Dauerläufer lief, gilt er als 
 Dauerläufer, weichen aber Interpreter-Schalter (z. B. `-X utf8`) oder Argumente ab, ist das ein Hindernis.
 `lastwaechter.py status`/`lauf` und Aufrufe, die den Namen nur als Argument tragen (`-m pytest …`), zählen nicht.
 
+**Weitere Hindernisse vor der ersten Änderung:** Eine Dauerläufer-Aufgabe nutzt ein Python aus einer virtuellen
+Umgebung (`pyvenv.cfg`), oder eine noch umzustellende läuft mehr als einmal.
+
+**Start nur nach frischer Zählung:** Läuft direkt vor `schtasks /run` schon genau ein Prozess der gewünschten
+Fassung, wird nicht gestartet. Bei mehreren, unlesbaren oder einer anderen Fassung: kein Start, Exit 1 (beim
+Wechsel greift der Rückweg).
+
 **Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
 laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und
 `--zurueck` starten den fehlenden und melden den mehrfachen (nichts wird beendet, Exit 1). Läuft genau einer,

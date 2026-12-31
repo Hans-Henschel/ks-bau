@@ -269,6 +269,15 @@ class Aussen:
         time.sleep(sekunden)
 
 
+def venv_ordner(aussen, programm):
+    """Ordner von `programm`, wenn es aus einer virtuellen Umgebung stammt, sonst None."""
+    ordner = ntpath.dirname(programm.strip('"'))
+    if ordner and any(aussen.datei_da(ntpath.join(o, "pyvenv.cfg"))
+                      for o in (ordner, ntpath.dirname(ordner))):
+        return ordner
+    return None
+
+
 # --- XML der Aufgabe ---------------------------------------------------------
 
 def _dekodieren(roh):
@@ -963,9 +972,8 @@ class Umstellung:
             quelle = self.quelle(aktuell)
             if quelle is None:
                 return None
-            ordner = ntpath.dirname(_anmelden_aktion(_baum(quelle))[0].strip('"'))
-            if ordner and any(self.a.datei_da(ntpath.join(o, "pyvenv.cfg"))
-                              for o in (ordner, ntpath.dirname(ordner))):
+            ordner = venv_ordner(self.a, _anmelden_aktion(_baum(quelle))[0])
+            if ordner:
                 return "die Aufgabe nutzt eine virtuelle Python-Umgebung (%s)" % ordner
 
         def vor_ersteinrichtung():

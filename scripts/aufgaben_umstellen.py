@@ -290,6 +290,28 @@ class Umstellung:
                                % (name, ", ".join(str(z[0]) for z in treffer)))
         return gruende
 
+    def _ist_fassung(self, lauf, ordner, soll):
+        """Laeuft `lauf` (PID, Startzeit, Skript) aus der gewuenschten Fassung `soll`?"""
+        return hu._gleich(self.a.aufgeloest(_absolut(lauf[2], ordner)), self.a.aufgeloest(soll))
+
+    def _vorab(self, plan, betroffen, vorhanden, aufnahme):
+        """Hindernisse vor der ersten Aenderung: Start und Zaehlung wuerden sicher scheitern."""
+        gruende = []
+        for name in betroffen + [p[0] for p in plan]:
+            if name not in DAUERLAEUFER:
+                continue
+            programm = os.path.expandvars(hu._aktionen(hu._baum(vorhanden[name]))[0][0])
+            ordner = hu.venv_ordner(self.a, programm)
+            if ordner:  # der venv-Starter ergaebe zwei Prozesse mit gleicher Befehlszeile
+                gruende.append(f"{name} nutzt eine virtuelle Python-Umgebung ({ordner})")
+        for name, vorher, _ in plan:
+            if name in DAUERLAEUFER:
+                treffer = self._prozesse(set(DAUERLAEUFER[name]), _start_von(vorher)[1], aufnahme)[0]
+                if len(treffer) > 1:
+                    gruende.append(f"{name} laeuft {len(treffer)}-mal (PID "
+                                   f"{', '.join(str(z[0]) for z in treffer)}); von Hand klaeren")
+        return gruende
+
     def beenden(self, name, namen, rest):
         """Beendet den Dauerlaeufer und belegt das Ende; sonst UmstellFehler."""
         rc, _, fehl = self.a.schtasks("/end", "/tn", name)
@@ -309,18 +331,26 @@ class Umstellung:
             self.a.schlaf(TAKT_S)
 
     def starten(self, name, namen, rest, soll, ordner):
-        """Startet und verlangt genau einen Prozess aus `soll`, auch einen Takt spaeter."""
-        self._sch("/run", "/tn", name)
+        """Verlangt genau einen Prozess aus `soll`, auch einen Takt spaeter, und startet nur,
+        wenn frisch gezaehlt keiner laeuft. True, wenn gestartet wurde."""
+        treffer, unlesbar = self._prozesse(namen, rest)
+        if unlesbar or len(treffer) > 1 or (treffer and not self._ist_fassung(treffer[0], ordner, soll)):
+            pids = [str(z[0]) for z in treffer] + [f"{p} nicht lesbar oder nicht eindeutig"
+                                                   for p in unlesbar]
+            raise UmstellFehler(f"{name}: kein Start; es laeuft schon etwas anderes als genau ein "
+                                f"Prozess aus {soll} (PID {', '.join(pids)})")
+        gestartet = not treffer
+        if gestartet:
+            self._sch("/run", "/tn", name)
         frist = self.a.uhr() + START_S
         gesehen = False
         while True:
             treffer, unlesbar = self._prozesse(namen, rest)
             if len(treffer) > 1:
                 raise UmstellFehler("%s laeuft %d-mal" % (name, len(treffer)))
-            richtig = not unlesbar and bool(treffer) and hu._gleich(
-                self.a.aufgeloest(_absolut(treffer[0][2], ordner)), self.a.aufgeloest(soll))
+            richtig = not unlesbar and bool(treffer) and self._ist_fassung(treffer[0], ordner, soll)
             if richtig and gesehen:
-                return
+                return gestartet
             gesehen = richtig
             if not richtig and self.a.uhr() >= frist:
                 if unlesbar:
@@ -343,6 +373,8 @@ class Umstellung:
                 raise UmstellFehler("%d Prozess(e) gefunden, nicht lesbar oder nicht eindeutig: %s"
                                     % (len(treffer), ", ".join(map(str, unlesbar)) or "keine"))
             if treffer:
+                if not self._ist_fassung(treffer[0], ordner, skript):
+                    raise UmstellFehler(f"es laeuft {treffer[0][2]} statt {skript}")
                 return "Die Aufgabe ist unveraendert und laeuft noch."
             if not lief:
                 return "Die Aufgabe ist unveraendert und lief auch vorher nicht."
@@ -435,6 +467,7 @@ class Umstellung:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
         gruende += self._unlesbar(betroffen + [p[0] for p in plan], vorhanden, aufnahme)
         gruende += self._deaktiviert(plan, aufnahme)
+        gruende += self._vorab(plan, betroffen, vorhanden, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         return plan, gruende, fehlt, mehrfach
 
@@ -473,9 +506,11 @@ class Umstellung:
             try:
                 if falsch:  # erst das Ende belegen, dann starten: nie zwei zugleich
                     self.beenden(name, namen, rest)
-                self.starten(name, namen, rest, skript, ordner)
-                print("%s: %s" % (name, "aus dem richtigen Ordner neu gestartet" if falsch
-                                  else "lief nicht, gestartet"))
+                if not self.starten(name, namen, rest, skript, ordner):
+                    print(f"{name}: laeuft inzwischen richtig, nicht neu gestartet")
+                else:
+                    print("%s: %s" % (name, "aus dem richtigen Ordner neu gestartet" if falsch
+                                      else "lief nicht, gestartet"))
             except ABBRUECHE as exc:
                 gut = False
                 abgebrochen = abgebrochen or isinstance(exc, KeyboardInterrupt)
@@ -547,6 +582,7 @@ class Umstellung:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
         gruende += self._unlesbar(betroffen + [p[0] for p in plan], vorhanden, aufnahme)
         gruende += self._deaktiviert(plan, aufnahme)
+        gruende += self._vorab(plan, betroffen, vorhanden, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         if gruende:
             raise UmstellFehler("; ".join(gruende))

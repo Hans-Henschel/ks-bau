@@ -176,28 +176,38 @@ def erfassen(tmp_path, monkeypatch, befehlszeilen, befehl):
     (["skript.py", "geheim"], ["geheim"]),
     (["-pgeheim"], ["geheim"]),
     (["--pw_geheim"], ["geheim"]),
+    (["tool", "login", "--password", "/Geheim123"], ["Geheim123"]),
+    (["tool", "--token", "--Geheim"], ["Geheim"]),
+    (["python", "x.py", "-m", "Geheim123"], ["Geheim123"]),
 ], ids=["password_getrennt", "password_mit_leerzeichen", "token_gleich", "token_getrennt",
         "secret_key", "umgebungs_zuweisung", "json_feld", "bearer_ein_argument",
         "bearer_kopfzeile", "bearer_verteilt", "basic_kopfzeile", "basic_verteilt",
         "basic_zwei_argumente", "kurzschalter", "adresse", "adresse_als_skript", "schraegstrich",
-        "drittes_wort", "wort_nach_skript", "angehaengter_wert", "name_ungueltig"])
+        "drittes_wort", "wort_nach_skript", "angehaengter_wert", "name_ungueltig",
+        "schraegstrich_wert", "schalter_als_wert", "m_nach_skript"])
 def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch, argumente, werte):
-    zeile = ["prog.exe", *argumente, "rest"]
+    eigen = argumente[0] in ("tool", "python")  # Fall bringt sein Programm selbst mit
+    programm, *argumente = argumente if eigen else ["prog.exe", *argumente]
+    zeile = [programm, *argumente, "rest"]
     text = erfassen(tmp_path, monkeypatch, [zeile, zeile], zeile)
     assert not [w for w in werte if w in text]
     daten = json.loads(text)
     kind = daten["neue_prozesse"][1]
     assert kind["chain"] and "***" in kind["chain"][0]["cmd"]
     for liste in (daten["befehl"], kind["argv"]):
-        assert liste[0] == "prog.exe" and "***" in " ".join(liste)
+        assert liste[0] == programm and "***" in " ".join(liste)
 
 
 def test_lesbare_befehle_und_zaehlung_bleiben(tmp_path, uhr, monkeypatch):
-    zeilen = [["gh", "pr", "view"], ["python", "skript.py"], ["python", "-m", "pytest"],
-              ["opencode", "--print-logs", "models"]]
+    zeilen = [["gh", "pr", "view"], ["python", "skript.py"], ["python", "-m", "pytest", "tests/x.py"],
+              ["opencode", "--print-logs", "models"], ["gh", "api", "repos/o/r"],
+              ["gitleaks.exe", "detect"], ["tasklist.exe", "/FO", "CSV"]]
     daten = json.loads(erfassen(tmp_path, monkeypatch, zeilen, zeilen[2]))
     assert [p["cmd"] for p in daten["neue_prozesse"]] == [
-        "gh pr view", "python skript.py", "python -m pytest", "opencode --print-logs ***"]
-    assert daten["befehl"] == ["python", "-m", "pytest"]
-    assert daten["zaehlung"]["gh_unterbefehle"] == {"pr view": 1}
-    assert daten["zaehlung"]["opencode_models"] == 1
+        "gh pr view", "python skript.py", "python -m pytest ***", "opencode ***", "gh api ***",
+        "gitleaks.exe detect", "tasklist.exe ***"]
+    assert daten["befehl"] == ["python", "-m", "pytest", "***"]
+    zaehlung = daten["zaehlung"]
+    assert zaehlung["gh_unterbefehle"] == {"pr view": 1, "api": 1}
+    assert zaehlung["gitleaks_pfade"] == {"gitleaks.exe": 1}
+    assert zaehlung["opencode_models"] == 1 and zaehlung["tasklist"] == 1

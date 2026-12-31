@@ -16,6 +16,9 @@ Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung
 2026-12-30: 0,09 bis 0,39 s; Aufschlag BAUCH), wird nichts hart beendet; der nächste Takt versucht es wieder.
 
+Der Helfer bekommt die erwartete Startzeit und prüft unmittelbar vor dem Senden erneut Programmname und Startzeit;
+passt das nicht, sendet er nichts (Exit 6). Der Programmname folgt `_exe()` (auch `KS_OTELCOL_EXE`).
+
 **Beendet nur mit Beleg:** keine Nummer (`OpenProcess` Fehler 87), lesbarer Exit-Code ungleich 259 oder unter der
 Nummer eine andere Startzeit. Scheitert die Abfrage anders, wird bis zur Frist gewartet, dann „Ende nicht belegt“
 ohne zweiten Start; ebenso gilt ein neuer Dienst ohne feststellbaren Zustand weder als beendet noch als gestartet.

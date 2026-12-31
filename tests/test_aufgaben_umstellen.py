@@ -5,6 +5,7 @@ geaendert, kein Rueckweg, Aendern ohne Rechte/Variable/Klon. Naechster Bestand:
 test_herzschlag_umstellen.py prueft nur die Herzschlag-Aufgabe.
 """
 import datetime
+import ntpath
 import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -325,7 +326,7 @@ def test_zurueck_ueberspringt_nur_die_betroffene(welt, klon, capsys, fall):
     if fall == "aufgabe_fehlt":
         del welt.aufgaben["KS_kurzlebig"]
     else:
-        welt.datei_da = lambda pfad: "startmessung" not in pfad
+        welt.datei_da = lambda pfad: "startmessung" not in pfad and not pfad.endswith("pyvenv.cfg")
     capsys.readouterr()
     assert lauf(welt, klon, "--zurueck") == 1
     for name, xml in welt.aufgaben.items():
@@ -588,3 +589,95 @@ def test_name_nur_als_argument_ist_kein_hindernis(welt, klon, argumente):
     welt.prozessliste[900] = ("von Hand", f'"{PYTHON}" {argumente}')
     assert lauf(welt, klon, "--ausfuehren") == 0
     assert 900 in welt.prozessliste
+
+
+def dazwischen(welt, lage):
+    """Ein Lauf, der nach der Plan-Aufnahme von selbst entsteht."""
+    if lage == "unlesbar":
+        welt.unlesbar = [999]
+        return
+    skript = ARGUMENTE["KS_lastwaechter"] if lage == "alt" else None
+    for _ in range(2 if lage == "zwei" else 1):
+        welt.naechste_pid += 1
+        befehl = f'"{PYTHON}" {skript or welt.argumente("KS_lastwaechter")}'
+        welt.prozessliste[welt.naechste_pid] = ("KS_lastwaechter", befehl)
+
+
+# Audit 5543765a4d51, gc-2 (`/run` ohne frische Zaehlung). Nachbar: test_schon_richtig_heisst_genau_ein_lauf.
+@pytest.mark.parametrize("lage,exit_code", [("richtig", 0), ("zwei", 1), ("unlesbar", 1), ("alt", 1)])
+def test_kein_start_neben_einem_neuen_lauf(welt, klon, capsys, lage, exit_code):
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    ohne_lauf(welt, "KS_lastwaechter")
+    welt.aufgaben["KS_kurzlebig"] = aufgabe(ARGUMENTE["KS_kurzlebig"])  # es gibt noch etwas zu wechseln
+
+    def darf_aendern(name):  # die letzte Pruefung des Plans
+        if name == "KS_lastwaechter":
+            dazwischen(welt, lage)
+        return True
+
+    welt.darf_aendern = darf_aendern
+    welt.aufrufe.clear()
+    capsys.readouterr()
+    if lage == "unlesbar":  # erst nach dem Wechsel der anderen Aufgabe unlesbar
+        welt.darf_aendern = lambda name: True
+        echt = welt.schtasks
+
+        def schtasks(*a):
+            ergebnis = echt(*a)
+            if a[0] == "/run" and "KS_kurzlebig" in a:
+                welt.unlesbar = [999]
+            return ergebnis
+
+        welt.schtasks = schtasks
+    assert lauf(welt, klon, "--ausfuehren") == exit_code
+    assert ("/run", "KS_lastwaechter") not in welt.aufrufe
+    aus = capsys.readouterr().out
+    assert ("ACHTUNG" in aus) is bool(exit_code)
+
+
+# Audit 5543765a4d51, gc-2 beim Wechsel. Nachbar: test_kein_start_neben_einem_neuen_lauf.
+@pytest.mark.parametrize("lage", ["neu", "alt"])
+def test_wechsel_startet_nicht_neben_einem_lauf(welt, klon, capsys, lage):
+    echt, offen = welt.schtasks, [lage]
+
+    def schtasks(*a):
+        ergebnis = echt(*a)
+        if a[0] == "/create" and "KS_lastwaechter" in a and offen:
+            offen.clear()
+            dazwischen(welt, "richtig" if lage == "neu" else "alt")
+        return ergebnis
+
+    welt.schtasks = schtasks
+    assert lauf(welt, klon, "--ausfuehren") == (0 if lage == "neu" else 1)
+    if lage == "neu":
+        assert ("/run", "KS_lastwaechter") not in welt.aufrufe
+        assert welt.skripte("KS_lastwaechter") == [im_klon(klon, "lastwaechter.py")]
+    else:  # falsche Fassung gilt nicht als erfuellt: Rueckweg
+        assert welt.skripte("KS_lastwaechter") == [r"C:\haupt\scripts\lastwaechter.py"]
+        aus = capsys.readouterr().out
+        assert "kein Start" in aus and "ist wieder wie vorher" in aus
+
+
+# Audit 5543765a4d51, gc-2 nach gescheitertem Beenden. Nachbar: test_beenden_scheitert_mittendrin.
+def test_nach_fehler_zaehlt_nur_die_gewuenschte_fassung(welt, klon):
+    soll = im_klon(klon, "lastwaechter.py")
+    meldung = au.Umstellung(welt, klon)._nach_beende_fehler(
+        "KS_lastwaechter", {"lastwaechter.py"}, ["schleife"], soll, HAUPT, True)
+    assert "ACHTUNG" in meldung and "laeuft noch" not in meldung
+
+
+# Audit 5543765a4d51, cr-5 (venv und Doppel-Lauf vorab). Nachbar: test_laufender_dauerlaeufer_einer_deaktivierten_aufgabe_bleibt.
+@pytest.mark.parametrize("fall", ["venv_daneben", "venv_darueber", "doppelt"])
+def test_hindernis_vor_der_ersten_aenderung(welt, klon, capsys, fall):
+    if fall == "doppelt":
+        welt._starten("KS_lastwaechter")
+    else:
+        ordner = ntpath.dirname(PYTHON) if fall == "venv_daneben" else ntpath.dirname(ntpath.dirname(PYTHON))
+        marke = ntpath.join(ordner, "pyvenv.cfg")
+        echt = welt.datei_da
+        welt.datei_da = lambda pfad: pfad == marke or echt(pfad)
+    vorher = dict(welt.prozessliste)
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert welt.aufrufe == [] and welt.prozessliste == vorher
+    erwartet = "laeuft 2-mal" if fall == "doppelt" else "virtuelle"
+    assert erwartet in capsys.readouterr().out

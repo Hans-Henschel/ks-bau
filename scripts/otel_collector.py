@@ -41,6 +41,7 @@ Betriebsmechanik Stdlib; schritt_aktiv liest YAML mit PyYAML.
 Ausgaben ASCII-sicher (Windows cp1252).
 """
 import argparse
+import ntpath
 import os
 import signal
 import socket
@@ -210,6 +211,11 @@ def _exe():
     return os.path.expanduser(DEFAULT_EXE_POSIX)
 
 
+def _prozess_name():
+    """Programmname des Dienstes ohne Endung, klein: folgt `_exe()` (auch KS_OTELCOL_EXE)."""
+    return ntpath.splitext(ntpath.basename(_exe()))[0].lower()
+
+
 def _pid_lesen():
     """PID aus der PID-Datei, oder None (fehlt/unlesbar/kaputt)."""
     try:
@@ -324,7 +330,7 @@ def _laufende_konfiguration():
 
 
 def _dienste_abfragen():
-    """Alle `otelcol-contrib`-Prozesse als [(PID, Konfigurationspfad|None, Startzeit|None)].
+    """Alle Prozesse mit dem Programmnamen aus `_exe()` als [(PID, Konfigurationspfad|None, Startzeit|None)].
 
     [] heisst: Abfrage gelungen, es laeuft keiner. None heisst: nicht feststellbar
     (Abfrage gescheitert, unbrauchbare Ausgabe, andere Plattform).
@@ -335,9 +341,11 @@ def _dienste_abfragen():
         return None
     import json
     from datetime import datetime
+    # Fuer WQL (') und die PowerShell-Zeichenkette (` $) maskiert; " gibt es in Dateinamen nicht.
+    name = (_prozess_name() + ".exe").replace("'", "\\'").replace("`", "``").replace("$", "`$")
     befehl = ("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject "
               '@(Get-CimInstance Win32_Process -Filter '
-              '"Name=\'otelcol-contrib.exe\'" | ForEach-Object { '
+              f'"Name=\'{name}\'" | ForEach-Object {{ '
               '[pscustomobject]@{ProcessId=$_.ProcessId; CommandLine=$_.CommandLine; '
               'Start=$_.CreationDate.ToUniversalTime().ToString("o")} })')
     try:
@@ -908,7 +916,7 @@ def _pid_datei_passt():
     CONFIG_PATH als Einstellung, gestartet nach deren letzter Aenderung, und der Empfaenger
     antwortet. Ist die Befehlszeile nicht lesbar, passt nichts (dann die Abfrage)."""
     stand = _prozess_stand(_pid_lesen())
-    if stand is None or stand[0] != "otelcol-contrib" or not stand[2]:
+    if stand is None or stand[0] != _prozess_name() or not stand[2]:
         return False
     pfad = _config_aus_kommandozeile(stand[2])
     if not pfad or not _gleicher_pfad(pfad, CONFIG_PATH):
@@ -960,9 +968,10 @@ def _start_hindernis():
     return None
 
 
-def _sende_break(k, pid):
+def _sende_break(k, pid, gestartet):
     """Im Hilfsprozess: CTRL_BREAK an die Konsole des Dienstes `pid`. Rueckgabe = Exit-Code:
-    0 gesendet, 3 Konsole nicht erreichbar, 4 fremde Prozesse an der Konsole, 5 Senden scheitert."""
+    0 gesendet, 3 Konsole nicht erreichbar, 4 fremde Prozesse an der Konsole, 5 Senden scheitert,
+    6 unter `pid` laeuft nicht mehr belegt der Dienst mit der Startzeit `gestartet`."""
     import ctypes
     k.FreeConsole()
     if not k.AttachConsole(pid):
@@ -973,6 +982,9 @@ def _sende_break(k, pid):
         if anzahl != 2 or sorted(liste[:2]) != sorted([pid, k.GetCurrentProcessId()]):
             return 4
         k.SetConsoleCtrlHandler(None, True)  # das Ereignis soll den Helfer nicht beenden
+        # Direkt vor dem Senden: seit der Pruefung des Aufrufers kann die Nummer neu vergeben sein.
+        if not _ist_dienst(_prozess_stand(pid), gestartet):
+            return 6
         if not k.GenerateConsoleCtrlEvent(1, pid):  # CTRL_BREAK_EVENT an die Prozessgruppe
             return 5
         SCHLAF(0.5)  # Probe 2026-12-30: erst nach der Zustellung von der Konsole loesen
@@ -983,29 +995,31 @@ def _sende_break(k, pid):
 
 def cmd_konsole_abbruch(args):
     import ctypes
-    return _sende_break(ctypes.windll.kernel32, args.pid)
+    return _sende_break(ctypes.windll.kernel32, args.pid, args.gestartet)
 
 
-def _break_senden(pid):
+def _break_senden(pid, gestartet):
     """Startet den Hilfsprozess. None = gesendet, sonst der Grund."""
     # `_base_executable`: ein venv-Starter waere ein dritter Prozess an der Konsole.
     python = getattr(sys, "_base_executable", None) or sys.executable
     try:
-        res = subprocess.run([python, "-B", str(Path(__file__).resolve()), "konsole-abbruch", str(pid)],
+        res = subprocess.run([python, "-B", str(Path(__file__).resolve()), "konsole-abbruch", str(pid),
+                              repr(gestartet)],
                              stdin=subprocess.DEVNULL, capture_output=True,
                              timeout=DIENST_PRUEF_TIMEOUT_S, **verborgen_kwargs())
     except (OSError, subprocess.SubprocessError) as exc:
         return "Hilfsprozess scheitert: %s" % type(exc).__name__
     gruende = {0: None, 3: "Konsole des Dienstes nicht erreichbar",
                4: "an der Konsole haengen weitere Prozesse; kein Signal gesendet",
-               5: "CTRL_BREAK liess sich nicht senden"}
+               5: "CTRL_BREAK liess sich nicht senden",
+               6: "Dienst beim Senden nicht mehr sicher zuzuordnen; kein Signal gesendet"}
     return gruende.get(res.returncode, "Hilfsprozess endet mit %d" % res.returncode)
 
 
 def _ist_dienst(stand, gestartet):
     """Zeigt `stand` den Sammel-Dienst mit der Startzeit `gestartet`?"""
     # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
-    return (stand is not None and stand[0] == "otelcol-contrib" and gestartet is not None
+    return (stand is not None and stand[0] == _prozess_name() and gestartet is not None
             and abs(stand[1] - gestartet) <= 1)
 
 
@@ -1014,7 +1028,7 @@ def _sanft_beenden(pid, gestartet):
     stand = _prozess_stand(pid)
     if not _ist_dienst(stand, gestartet):
         return "Dienst PID %s nicht sicher zuzuordnen" % pid
-    grund = _break_senden(pid)
+    grund = _break_senden(pid, stand[1])
     if grund:
         return grund
     frist = UHR() + SANFT_FRIST_S
@@ -1159,8 +1173,9 @@ def main(argv=None):
                                   "EIN Start-Versuch, Ergebnis melden")
     sub.add_parser("abgleichen", help="Dienst mit fremder oder alter Einstellung sanft "
                                       "ersetzen, fehlenden starten")
-    sub.add_parser("konsole-abbruch", help="intern: Hilfsprozess von abgleichen").add_argument(
-        "pid", type=int)
+    abbruch = sub.add_parser("konsole-abbruch", help="intern: Hilfsprozess von abgleichen")
+    abbruch.add_argument("pid", type=int)
+    abbruch.add_argument("gestartet", type=float, help="erwartete Startzeit (Epoch)")
     args = parser.parse_args(argv)
     return {"start": cmd_start, "stop": cmd_stop, "status": cmd_status,
             "ensure": cmd_ensure, "abgleichen": cmd_abgleichen,

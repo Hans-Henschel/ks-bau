@@ -8,10 +8,10 @@ beendet oder veraendert; ein per `--` angegebener Befehl wird nur gestartet und
 abgewartet. Prozesse, die kuerzer leben als der Abtastschritt, koennen fehlen
 (Untergrenze der Zahlen).
 Gespeichert wird von einer Kommandozeile (argv, cmd, chain, befehl) nur: das Programm;
-hoechstens zwei Woerter (einfache Unterbefehle bis 32 Zeichen oder ein Skript-Pfad, nach dem
-keines mehr folgt) bis zum ersten Schalter oder unbekannten Teil; der Modulname nach
-`python -m`; Schalter-Namen (Wert nach = oder : als ***; bei einem Bindestrich nur die ersten
-zwei Zeichen). Alles andere wird ***. Der Programmpfad (exe) bleibt unveraendert.
+dahinter hoechstens zwei einfache Unterbefehle (bis 32 Zeichen) oder ein Skript-Pfad, bei
+Python stattdessen `-m <Modul>` als erstes Argument. Ab dem ersten anderen Argument (jeder
+Schalter, jeder andere Text) steht ein einziges *** fuer den ganzen Rest. Der Programmpfad
+(exe) bleibt unveraendert.
 Bewusst bleibende Grenze: Ein Geheimnis im Programmpfad selbst oder als eines der ersten zwei
 Woerter bleibt lesbar.
 
@@ -61,7 +61,6 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from itertools import pairwise
 
 import psutil
 
@@ -70,37 +69,30 @@ from start_hilfe import verborgen_kwargs
 # Erlaubnisliste: gespeichert wird nur, was hier passt; alles andere wird ***.
 UNTERBEFEHL = re.compile(r'[A-Za-z0-9_-]{1,32}')
 SKRIPT = re.compile(r'(?is)(?!.*(?:://|=)).*\.(?:py|ps1|js|cmd|bat|sh)')
-SCHALTER = re.compile(r'(?s)(--[A-Za-z0-9-]{0,32}|/[A-Za-z?][A-Za-z0-9_-]{0,31}|-[A-Za-z?]?)([=:].*)?')
-ANGEHAENGT = re.compile(r'(?s)-[A-Za-z?].+')  # ein Bindestrich: der Rest kann ein Wert sein
 MODUL = re.compile(r'[A-Za-z_][A-Za-z0-9_.]{0,63}')
 PYTHON = re.compile(r'(?i)(?:.*[\\/])?py(?:thon[0-9.]*w?)?(?:\.exe)?')
 HOSTSCHRITT = 15
 
 
 def bereinigen(argumente):
-    """Befehlszeile nach Erlaubnisliste: Programm, hoechstens zwei Unterbefehle/Skript vor dem
-    ersten Schalter, Modul nach `python -m`, Schalter-Namen. Jeder andere Teil wird ***."""
+    """Befehlszeile nach Erlaubnisliste: Programm, dann hoechstens zwei Unterbefehle oder ein
+    Skript-Pfad, bei Python stattdessen `-m <Modul>` direkt nach dem Programm. Ab dem ersten
+    anderen Argument steht ein einziges *** fuer den ganzen Rest."""
     if not argumente:
         return []
-    python = PYTHON.fullmatch(argumente[0]) is not None
-    out, frei = [argumente[0]], 2  # noch lesbare Woerter nach dem Programm
-    for davor, x in pairwise(argumente):
-        schalter = SCHALTER.fullmatch(x)
-        if ANGEHAENGT.fullmatch(x):
-            frei = 0
-            out.append(x[:2] + '***')
-        elif schalter:
-            frei = 0
-            name, wert = schalter.groups()
-            out.append(name + wert[0] + '***' if wert else name)
-        elif python and davor == '-m' and MODUL.fullmatch(x):
-            out.append(x)
-        else:
-            # Nach einem Skript oder unbekannten Teil kann jedes weitere Wort ein Wert sein.
+    programm, *rest = argumente
+    lesbar = 0
+    if PYTHON.fullmatch(programm) and len(rest) > 1 and rest[0] == '-m' and MODUL.fullmatch(rest[1]):
+        lesbar = 2
+    else:
+        for x in rest[:2]:
             skript = SKRIPT.fullmatch(x)
-            lesbar = frei > 0 and not x.startswith('-') and bool(skript or UNTERBEFEHL.fullmatch(x))
-            out.append(x if lesbar else '***')
-            frei = frei - 1 if lesbar and not skript else 0
+            if x.startswith('-') or not (skript or UNTERBEFEHL.fullmatch(x)):
+                break
+            lesbar += 1
+            if skript:
+                break
+    out = [programm, *rest[:lesbar]] + (['***'] if rest[lesbar:] else [])
     return [x[:300] for x in out]
 
 
@@ -137,7 +129,7 @@ def zaehlung(neu):
         low = n['name'].lower()
         teile = n.get('argv', [])
         if low in ('gh.exe', 'gh'):
-            gh[' '.join(t for t in teile[1:3] if not t.startswith('-')) or '(ohne)'] += 1
+            gh[' '.join(t for t in teile[1:3] if t != '***' and not t.startswith('-')) or '(ohne)'] += 1
         if low in ('gitleaks.exe', 'gitleaks'):
             gl[n['exe'] or '(Pfad unbekannt)'] += 1
     oc = sum(1 for n in neu if n['name'].lower().startswith('opencode') and n.get('models'))

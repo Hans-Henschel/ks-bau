@@ -66,7 +66,8 @@ class Welt:
         if "validate" in befehl:
             return types.SimpleNamespace(returncode=self.validate_rc)
         assert "konsole-abbruch" in befehl, befehl
-        pid = int(befehl[-1])
+        pid = int(befehl[-2])  # ... konsole-abbruch <pid> <startzeit>
+        assert float(befehl[-1]) == self.lebend[pid][1]
         self.signale.append(pid)
         if self.endet:
             del self.lebend[pid]
@@ -192,12 +193,53 @@ class Kern:
         return 1
 
 
-def test_fremder_prozess_an_konsole_kein_signal(monkeypatch):
+def test_fremder_prozess_an_konsole_kein_signal(welt, monkeypatch):
     monkeypatch.setattr(oc, "SCHLAF", lambda s: None)
     fremd = Kern([PID, 99, 5])
-    assert oc._sende_break(fremd, PID) == 4 and fremd.ereignisse == []
+    assert oc._sende_break(fremd, PID, welt.gestartet) == 4 and fremd.ereignisse == []
     allein = Kern([99, PID])  # Gegenprobe: Dienst und Helfer -> CTRL_BREAK an die Gruppe
-    assert oc._sende_break(allein, PID) == 0 and allein.ereignisse == [(1, PID)]
+    assert oc._sende_break(allein, PID, welt.gestartet) == 0 and allein.ereignisse == [(1, PID)]
+
+
+# Audit 5543765a4d51, gc-1 (PID vor dem Senden neu vergeben). Nachbar: test_fremder_prozess_an_konsole_kein_signal.
+@pytest.mark.parametrize("jetzt", [None, ("notepad", 2000.0), ("otelcol-contrib", 2500.0), oc.UNBEKANNT],
+                         ids=["weg", "fremdes_programm", "anderer_dienst", "unbekannt"])
+def test_helfer_prueft_den_dienst_vor_dem_signal(welt, monkeypatch, jetzt):
+    monkeypatch.setattr(oc, "SCHLAF", lambda s: None)
+    monkeypatch.setattr(oc, "_prozess_stand",
+                        lambda pid: jetzt if jetzt in (None, oc.UNBEKANNT) else (*jetzt, None))
+    kern = Kern([99, PID])
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=kern), raising=False)
+    assert oc.main(["konsole-abbruch", str(PID), repr(welt.gestartet)]) == 6
+    assert kern.ereignisse == []
+
+
+# Audit 5543765a4d51, cr-6 (anderer Programmname). Nachbar: test_fremde_einstellung_oder_juengere_datei_startet_neu.
+@pytest.mark.parametrize("lage", ["passt", "ersatz"])
+def test_prozessname_kommt_aus_dem_programm(welt, tmp_path, monkeypatch, lage):
+    welt.exe = tmp_path / "otelcol.exe"
+    welt.exe.write_text("", encoding="utf-8")
+    welt.lebend = {PID: ("otelcol", welt.gestartet)}
+    pid_schreiben(welt, f"{PID}\n")
+    if lage == "ersatz":
+        welt.pfad = tmp_path / "alt.yaml"
+    assert oc.abgleichen()["zustand"] == {"passt": "passt", "ersatz": "ersetzt"}[lage]
+    assert welt.abfragen == (0 if lage == "passt" else 1)
+
+
+# Audit 5543765a4d51, cr-6. Nachbar: test_prozessname_kommt_aus_dem_programm.
+def test_abfrage_sucht_den_programmnamen(monkeypatch):
+    befehle = []
+
+    def run(befehl, **_):
+        befehle.append(befehl[-1])
+        return types.SimpleNamespace(returncode=0, stdout="[]")
+
+    monkeypatch.setattr(oc, "_exe", lambda: r"C:\werkzeug\OtelCol.exe")
+    monkeypatch.setattr(oc, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(oc.subprocess, "run", run)
+    assert oc._dienste_abfragen() == []
+    assert "Name='otelcol.exe'" in befehle[0]
 
 
 def test_alles_stimmt_keine_abfrage(welt):
