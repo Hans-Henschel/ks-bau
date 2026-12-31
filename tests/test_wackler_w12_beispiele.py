@@ -306,7 +306,15 @@ sys.path.insert(0, sys.argv[1])
 import startkoordination as s
 stelle, basis = sys.argv[2], Path(sys.argv[3])
 def zahl(name):
-    return float((basis / name).read_text(encoding="ascii"))
+    # Windows-Lesekonflikt beim Ersetzen: bis 200 Versuche mit 10 ms Pause
+    # (2 s Test-Schutz, kein Produktwert), danach letzten Fehler laut werfen.
+    for versuch in range(200):
+        try:
+            return float((basis / name).read_text(encoding="ascii"))
+        except PermissionError:
+            if versuch == 199:
+                raise
+            time.sleep(0.01)
 s.time = SimpleNamespace(time=lambda: zahl("rang_uhr.txt"), sleep=lambda _: time.sleep(0.05))
 t = s.anfragen(stelle, stelle, schwelle=80, messer=lambda: zahl("rang_cpu.txt"))
 (basis / (stelle + ".ein")).write_text(str(t.nr), encoding="ascii")
