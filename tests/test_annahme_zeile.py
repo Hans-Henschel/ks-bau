@@ -74,6 +74,186 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+@pytest.mark.parametrize('art', ['audit', 'plan', 'kontra', 'treue'])
+@pytest.mark.parametrize('mit_ok', [False, True])
+def test_runde_mit_unlesbarem_status_ist_weder_gescheitert_noch_null(welt, art, mit_ok):
+    """Fehler: unbekannte Runde gilt als gescheitert und vollstaendig.
+    Naechster Ausfallrundentest kennt nur lesbare Statuswerte; hier bleibt
+    auch Nacharbeit nach einer spaeteren ok-Runde samt Median unsicher.
+    """
+    h, _, _, _, run = welt
+    h.append(huelle('unlesbar', pruef_art=art, pruefung_id='r1'))
+    h[0]['output'] = 'nicht lesbares erfundenes Format'
+    h.append(huelle('bau', 20, anlass='bau'))
+    if mit_ok:
+        h.append(huelle('ok', 40, pruef_art=art, pruefung_id='r2'))
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z, a = b['auftraege'][0], b['ausgangswert']
+    assert z['gescheiterte_pruefrunden'][art] == 0
+    assert z['pruefrunden'][art] == int(mit_ok)
+    assert z['pruefrunden_unvollstaendig'][art]
+    assert az.rundentext(z, art) == ('mindestens 1' if mit_ok else 'unbekannt')
+    if art == 'audit':
+        assert z['nacharbeit_unvollstaendig']
+        assert a['median_audit_runden'] is a['median_nacharbeit'] is None
+        assert a['audit_runden_unvollstaendig'] == a['nacharbeit_unbekannt'] == 1
+
+
+@pytest.mark.parametrize('zahl', [None, 'unbekannt', 'kaputt'])
+@pytest.mark.parametrize('bekannt', [False, True])
+def test_paket_ohne_nachrichtenzahl_ist_mindestwert(welt, zahl, bekannt):
+    """Fehler: fehlende Nachrichtenzahl ohne verbrauch_unlesbar wird sichere null.
+    Naechster Teilpakettest hat lesbare Nachrichten; keine neuen API-Formate.
+    """
+    h, _, _, _, run = welt
+    h.append(huelle('ohne', anlass='sitzung', verbrauch_nachrichten=zahl))
+    if bekannt:
+        h.append(huelle('mit', anlass='sitzung', verbrauch_nachrichten='20'))
+    z = run('41')['auftraege'][0]
+    assert z['sitzungs_nachrichten'] == (20 if bekannt else None)
+    assert z['sitzungs_nachrichten_mindestwert']
+    assert ('Nachrichten mindestens 20' if bekannt else 'Nachrichten unbekannt') in run('41', json_ausgabe=False)
+
+
+@pytest.mark.parametrize('grund', ['connectex: A connection attempt failed',
+    'wsarecv: An existing connection was forcibly closed', 'forcibly closed',
+    'gh-Aufruf nach 60s abgebrochen'])
+@pytest.mark.parametrize('dauerhaft', [False, True])
+def test_windows_verbindungsabbruch_wird_nach_pause_wiederholt(monkeypatch, capsys, grund, dauerhaft):
+    """Fehler: Windows/gh-Zeitablauf ohne Retry; alter Netztest nur Unix.
+    Die Pause selbst ist geprueft, nicht Synchronisation: keine echte Wartezeit.
+    """
+    ablauf = []
+    def gh(args, cwd):
+        ablauf.append('lesen')
+        return (None, grund) if dauerhaft or ablauf.count('lesen') == 1 else ({'number': 1}, '')
+    monkeypatch.setattr(az, '_gh_json', gh)
+    monkeypatch.setattr(az.time, 'sleep', lambda sekunden: ablauf.append(sekunden))
+    if dauerhaft:
+        with pytest.raises(az.QuellenFehler, match=grund):
+            az.gh(['pr', 'view', '1'])
+    else:
+        assert az.gh(['pr', 'view', '1']) == {'number': 1}
+    assert ablauf == ['lesen', 5, 'lesen']
+    err = capsys.readouterr().err
+    assert err.count('genau einmal wiederholt') == 1 and '5 Sekunden' in err
+
+
+@pytest.mark.parametrize('bekannt', [False, True])
+def test_teilsumme_der_dauer_heisst_mindestens(welt, bekannt):
+    """Fehler: Modell/Konto und Ausgangswert geben Teildauer als volle Dauer.
+    Naechster Rundungstest hat keine fehlende Bau-Dauer; keine echte Uhr.
+    """
+    h, _, _, _, run = welt
+    h.append(huelle('ohne', anlass='bau'))
+    h[0]['output'] = json.dumps(dict(run_status='ok'))
+    if bekannt:
+        h.append(huelle('mit', dauer=60, anlass='bau'))
+    args = ('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    b = run(*args)
+    z = b['auftraege'][0]
+    p = next(p for p in z['posten'] if p['name'] == 'Bau')
+    for summe in (p, p['modelle_konten'][0], b['ausgangswert']['posten']['Bau']):
+        assert summe['ohne_dauer'] == 1
+        assert summe['dauer_s'] == (60 if bekannt else None)
+    s = run(*args, json_ausgabe=False)
+    zeilen = [s for s in s.splitlines() if 'Bau:' in s or 'Modell erfunden-klein' in s]
+    assert len(zeilen) == 3
+    assert all(('mindestens 1,0 min' if bekannt else 'unbekannt') in s for s in zeilen)
+
+
+def test_unlesbare_zeilen_werden_nicht_je_paket_vervielfacht(welt):
+    """Fehler: derselbe Lesezaehler wird pro Paket addiert; alter Test nur ein Paket."""
+    h, _, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    for ticket, werte in [(41, [3, 3, 2]), (42, [4, 4])]:
+        for i, wert in enumerate(werte):
+            h.append(huelle(f'{ticket}-{i}', set_id=str(ticket), anlass='sitzung',
+                            verbrauch_unlesbar=str(wert), verbrauch_nachrichten='1'))
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    assert {z['nr']: z['verbrauch_unlesbar'] for z in b['auftraege']} == {41: 3, 42: 4}
+    assert b['ausgangswert']['verbrauch_unlesbar'] == 7
+    s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
+    assert 'Unlesbare Verbrauchszeilen: 7' in s
+
+
+@pytest.mark.parametrize('lesen', [False, True])
+def test_ausgangswert_nennt_kontingent_je_konto_und_fenster(welt, lesen):
+    """Fehler: Ausgangswert ohne Kontingentsumme; alter Anteiltest nur ein Auftrag.
+    Erfundene Punkte: zwei Auftraege teilen denselben Reset; andere Konten,
+    Kuerzel, Fenster und Resets bleiben getrennt. Kein echter Dienstlauf.
+    """
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.extend([messlauf('a', 0, 10, 0, 0, 2, 10),
+              messlauf('b', 10, 10, 2, 10, 5, 20, set_id='42'),
+              messlauf('reset', 30, 10, 0, 30, 4, 40, reset=2000),
+              messlauf('konto', 0, 10, 0, 0, 6, 10, konto='anderes'),
+              messlauf('code', 50, 10, 0, 50, 7, 60),
+              messlauf('fenster', 70, 10, 0, 70, 8, 80),
+              huelle('rest', 90, set_id='42')])
+    for r, alt, neu in [(h[4], 'defa:', 'zweit:'), (h[5], ':weekly=', ':daily=')]:
+        r['metadata']['kontingent_start'] = r['metadata']['kontingent_start'].replace(alt, neu)
+        r['output'] = r['output'].replace(alt, neu)
+    preise.update({r['traceId']: 1 for r in h})
+    args = ('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01',
+            *([] if lesen else ['--ohne-kontingent']))
+    b = run(*args)
+    q = b['ausgangswert']['kontingent_summe']
+    assert b['ausgangswert']['kontingent_abgefragt'] is lesen
+    assert q['laeufe'] == 7
+    if lesen:
+        summen = {(a['konto'], a['kuerzel'], a['fenster'], a['reset']): a['prozentpunkte'] for a in q['anteile']}
+        assert summen == {('erfunden', 'defa', 'weekly', START.timestamp()+1000): 5,
+                          ('erfunden', 'defa', 'weekly', START.timestamp()+2000): 4,
+                          ('anderes', 'defa', 'weekly', START.timestamp()+1000): 6,
+                          ('erfunden', 'zweit', 'weekly', START.timestamp()+1000): 7,
+                          ('erfunden', 'defa', 'daily', START.timestamp()+1000): 8}
+        assert q['rest_ungewiss_laeufe'] == 1
+    else:
+        assert q['anteile'] == []
+    s = run(*args, json_ausgabe=False)
+    if lesen:
+        assert 'Ausgangswert Kontingent Konto erfunden/defa:weekly Reset' in s
+        assert 'mindestens 5,0 Prozentpunkte' in s
+        assert 'Ausgangswert Kontingent Rest ungewiss: 1 von 7 Läufen' in s
+    else:
+        assert 'Ausgangswert Kontingent: nicht abgefragt' in s
+
+
+def test_erfassungs_luecken_zaehlen_zugeordnete_reviews_nicht(welt):
+    """Fehler: gebundener Review steht als Luecke da; alter Zuordnungstest nur Rundenzahl."""
+    h, _, _, _, run = welt
+    h.extend([huelle('audit', pruef_art='audit', pruefung_id='r1'),
+              huelle('review', 20, rolle='pruefer-audit'),
+              huelle('offen', 90, rolle='pruefer-audit')])
+    z = run('41')['auftraege'][0]
+    assert z['code_reviews_zeitlich_zugeordnet'] == 1
+    assert z['pruefungen_ohne_kennung'] == z['pruefungen_ohne_art'] == 1
+    assert 'Prüfungen ohne Kennung: 1, ohne Prüfart: 1' in run('41', json_ausgabe=False)
+
+
+def test_pr_suche_wechselt_vor_kappung_zum_cursor(monkeypatch, capsys):
+    """Fehler: 960->1920 kaschiert 1000er-Kappung; alter Seitentest nur Cursor.
+    Erfundene 1001 PRs, jeweils volle Suchseiten; letzter PR nur per Cursor.
+    """
+    anfragen = []
+    rows = [pr(number=i) for i in range(1, 1002)]
+    def gh(args, cwd):
+        anfragen.append(args)
+        if args[:2] == ['pr', 'list']:
+            limit = int(args[args.index('--limit')+1])
+            return rows[:min(limit, 1000)], ''
+        assert args[:2] == ['api', 'graphql']
+        return {'data': {'repository': {'pullRequests': {'nodes': rows, 'pageInfo': {
+            'hasNextPage': False, 'endCursor': None}}}}}, ''
+    monkeypatch.setattr(az, '_gh_json', gh)
+    assert len(az.prs_holen('erfunden/code', [41])) == 1001
+    assert all(int(a[a.index('--limit')+1]) <= 1000 for a in anfragen if '--limit' in a)
+    assert any(a[:2] == ['api', 'graphql'] for a in anfragen)
+    assert 'vollstaendiger Cursor-Abruf' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('abstand', [0, 60])
 @pytest.mark.parametrize('audit_status', ['ok', 'run_error'])
 @pytest.mark.parametrize('review_status', ['ok', 'run_error'])
@@ -461,6 +641,8 @@ def test_lauf_mit_zwei_ticketkennungen_zaehlt_einmal(welt):
 def test_netz_aussetzer_wird_einmal_laut_wiederholt(welt, monkeypatch, capsys, quelle, fehler):
     """Fehler: sporadisches Netz beendet Ausgabe; alter Quellentest prueft keinen Retry."""
     h, preise, _, _, run = welt
+    # H2: Retry-Pause separat geprueft, hier keine echte Wartezeit am Netz-Fake.
+    monkeypatch.setattr(az.time, 'sleep', lambda sekunden: None)
     h.append(huelle('a'))
     preise['spur-a'] = 1
     n = []
