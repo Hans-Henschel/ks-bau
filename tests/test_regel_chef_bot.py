@@ -14,12 +14,13 @@ def _wecker_bedingung_3():
 
 
 def test_regel_nur_hans_selbst_getippt_ist_sein_wort_agenten_nachricht_nie():
-    # #5508 E1, Plan Regel-Entwurf 7 "Ja im Bot-Chat"; Stand heute: P5/P12 ungemessen, es gilt der Klick.
+    # #5508 E1, Plan Regel-Entwurf 7 "Ja im Bot-Chat"; E7: P5 gemessen (Eintrags-Antwort zaehlt), P12 ungemessen.
     text = _absatz("Ja im Bot-Chat")
     for satz in (
-        "Als Hans' Wort gilt bei jedem Bot ein Klick auf eine Nachfrage des Programms.",
-        "Eine Nachricht, die Hans selbst in dessen Chat tippt, und eine Antwort auf einen Eintrag, bei der Orca Hans als Urheber zeigt, zählen erst, wenn gemessen ist",
-        "beides ist ungemessen, heute gilt nur der Klick.",
+        "Als Hans' Wort gelten bei jedem Bot ein Klick auf eine Nachfrage des Programms und eine Antwort auf einen Eintrag, bei der Orca Hans als Urheber zeigt (gemessen, #5508).",
+        "Eine Nachricht, die Hans selbst in dessen Chat tippt, zählt erst, wenn gemessen ist, dass sie sich von Agenten-Post unterscheiden lässt; das ist ungemessen.",
+        "Löst die Handlung eine Nachfrage des Programms aus, bleibt der Klick zusätzlich nötig.",
+        "Klick und Eintrags-Antwort gelten genau für die gefragte Handlung:",
         # Audit cr-1f058345ca2e-e3c752f-1: die Liste deckt sich mit den ask-Listen von Chef und Spaeher.
         "beim Chef Start, Verteilung (auch Übergabe), jede Nachricht an eine Sitzung, Eintrag für einen anderen Bot und Schließen, in jeder Tafel-Stellung",
         "beim Späher Kommentar, Idee, eigener Wecker (anlegen oder ändern), Auftrag oder Eintrag an einen anderen Bot und Chat umbenennen",
@@ -121,8 +122,8 @@ def test_regel_feste_halte_bleiben():
     # #5508 E1, Plan Regel-Entwurf 7: Absatz heisst jetzt "Ja im Bot-Chat", der Rest bleibt.
     text = _absatz("Ja im Bot-Chat")
     # Audit cr-5 (#5508): auch der Klick gibt keine festen Halte frei.
-    assert "Weder Klick noch Nachricht zählen für die festen Halte (2), echte Mehrdeutigkeit und die Abnahme von Ziel-Karten-Feldern; diese gibt Hans in der Sitzung." in text
-    assert "Der Klick gilt genau für die gefragte Handlung:" in text
+    assert "Weder Klick noch Eintrags-Antwort noch Nachricht zählen für die festen Halte (2), echte Mehrdeutigkeit und die Abnahme von Ziel-Karten-Feldern; diese gibt Hans in der Sitzung." in text
+    assert "Klick und Eintrags-Antwort gelten genau für die gefragte Handlung:" in text
     assert "Sie gilt genau für" not in text
     assert "Ein „Halt“ im Bot-Chat befolgt der Bot immer" in text
     assert "Räumen und Löschen von Tickets (`ende` ohne `--pruefen`, `weg`) gehören nicht dazu (Halt (2), Halt (8))." in _absatz("Chef-Bot")
