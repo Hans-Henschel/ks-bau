@@ -31,6 +31,9 @@ TAG = timedelta(days=1)  # UTC-Kalendertag; --bis ist inklusive laut Auftrag.
 HUELLEN_BLOCK = timedelta(days=7)  # 7 Tage: Messung 2026-12-31 ca. 2900/Tag,
 # ca. 20300 statt maximal 50000 Huellen je Abfrage (mb.HUELLEN_MAX_SEITEN *
 # sb.SEITE_LIMIT). Reserve fuer Dichteschwankungen; am Limit weiterhin lauter Fehler.
+# 60 s: Messung 2026-12-31, 22 Auftraege: 299/304 Reviews nach 4–39 s,
+# uebrige 5 nach mindestens 277 s; Konsequenz: spaetere Laeufe bleiben unsicher.
+CODE_REVIEW_ABSTAND = timedelta(seconds=60)
 RUNDEN_ARTEN = ('audit', 'plan', 'kontra', 'treue')
 ROLLEN_ARTEN = {'pruefer-audit': 'audit', 'pruefer-plan': 'plan',
                'kontra': 'kontra', 'treue': 'treue'}
@@ -532,6 +535,21 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
     for r in drin:
         if r['pruef_art'] in vorgaenge and r['pruefung_id']:
             vorgaenge[r['pruef_art']][r['pruefung_id']].append(r)
+    # Nur die Enden der gekennzeichneten Pruefer-Laeufe sind Zeitanker.
+    # Reviews bilden keine Kette, die spaetere unbekannte Laeufe verschluckt.
+    audit_enden = {kennung: max(r['ende'] for r in rs)
+                   for kennung, rs in vorgaenge['audit'].items()
+                   if all(r['ende'] is not None for r in rs)}
+    code_reviews = {}
+    for r in drin:
+        if r['rolle'] != 'pruefer-audit' or r['pruef_art'] is not None or r['pruefung_id']:
+            continue
+        passend = [kennung for kennung, ende in audit_enden.items()
+                   if ende <= r['start'] <= ende + CODE_REVIEW_ABSTAND]
+        if passend:
+            # Bei mehreren nahen Runden gehoert der Review zur zuletzt beendeten.
+            # Gleiche Enden werden nach Kennung stabil aufgeloest, nie API-Reihenfolge.
+            code_reviews[r['id']] = max(passend, key=lambda k: (audit_enden[k], k))
     # Eine Kennung mit mehreren Plaetzen/Versuchen zaehlt erst mit einem ok.
     # Reine Ausfaelle sind weder Pruefrunde noch Beginn von Nacharbeit.
     runden = {art: {kennung: rs for kennung, rs in gruppen.items()
@@ -539,6 +557,12 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
               for art, gruppen in vorgaenge.items()}
     gescheitert = {art: len(vorgaenge[art])-len(runden[art]) for art in RUNDEN_ARTEN}
     audits = runden['audit']
+    # Erst NACH der Statuswertung ergaenzen: ein erfolgreicher Review darf
+    # eine reine Ausfallrunde nicht zur erfolgreichen Pruefrunde machen.
+    for r in drin:
+        kennung = code_reviews.get(r['id'])
+        if kennung in audits:
+            audits[kennung].append(r)
     nacharbeit = None
     if audits:
         erste = min(audits.values(), key=lambda rs: min(r["start"] for r in rs))
@@ -547,7 +571,7 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
             nacharbeit = sum(r["bau"] and r["start"] > ende for r in drin)
     # Bekannte andere Adapter-Arten sind keine Erfassungsluecke. Bei fehlender
     # Art grenzt eine eindeutige Rolle die Unsicherheit auf genau diese Art ein.
-    unvollstaendig = {art: any(r['pruefung'] and (
+    unvollstaendig = {art: any(r['id'] not in code_reviews and r['pruefung'] and (
         (r['pruef_art'] is None and (r['rolle'] not in ROLLEN_ARTEN or ROLLEN_ARTEN[r['rolle']] == art))
         or (r['pruef_art'] == art and not r['pruefung_id']))
         for r in drin) for art in RUNDEN_ARTEN}
@@ -556,6 +580,7 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
                 laeufe=drin, nach_der_landung=dict(**zusammen(spaet), laeufe_details=spaet),
                 tests=vortest_status(ticket["prs"]), pruefrunden={k: len(v) for k, v in runden.items()},
                 gescheiterte_pruefrunden=gescheitert,
+                code_reviews_zeitlich_zugeordnet=len(code_reviews),
                 pruefrunden_unvollstaendig=unvollstaendig,
                 gescheiterte_paket_exporte=export_fehler,
                 doppelte_kennungen=sum(r['doppelte_kennung'] for r in drin),
@@ -687,6 +712,14 @@ def dollar(wert):
     return ("unter 0,01" if 0 < wert < 0.01 else dezimal(wert, 2)) + " Dollar"
 
 
+def mediantext(wert):
+    # 1 Nachkommastelle: Auftrag Nachbesserung nach echter Probe;
+    # nur Text runden, genaue JSON-Mediane und positive Kleinstwerte erhalten.
+    if wert is None:
+        return 'unbekannt'
+    return 'unter 0,1' if 0 < wert < 0.1 else dezimal(wert, 1)
+
+
 def preis(z):
     wert = z["listenpreis_usd"]
     return "Listenpreis unbekannt" if wert is None else (
@@ -748,7 +781,7 @@ def text(b, *, laeufe=False):
                 if g['kostenart_unbekannt']:
                     arten.append('Kostenart ungewiss (nicht erfasst)')
                 out.append(f"    - Modell {sicher(g['modell']) if g['modell'] else 'nicht erfasst'} · Konto {sicher(g['konto']) if g['konto'] else 'nicht erfasst'}: {g['anzahl']} Läufe · {minuten(g['dauer_s'])} · {', '.join(arten)} · {preis(g)} · ohne Preis {g['ohne_preis']}")
-        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; gescheiterte Prüfrunden: Audit {z['gescheiterte_pruefrunden']['audit']}, Plan {z['gescheiterte_pruefrunden']['plan']}, Kontra {z['gescheiterte_pruefrunden']['kontra']}, Treue {z['gescheiterte_pruefrunden']['treue']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {('mindestens ' if z['sitzungs_nachrichten_mindestwert'] else '') + str(z['sitzungs_nachrichten'])}; unlesbare Verbrauchszeilen {z['verbrauch_unlesbar']}; gescheiterte Paket-Exporte {z['gescheiterte_paket_exporte']}; doppelte Ticketkennungen {z['doppelte_kennungen']}")
+        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; Code-Reviews zeitlich zugeordnet: {z['code_reviews_zeitlich_zugeordnet']}; gescheiterte Prüfrunden: Audit {z['gescheiterte_pruefrunden']['audit']}, Plan {z['gescheiterte_pruefrunden']['plan']}, Kontra {z['gescheiterte_pruefrunden']['kontra']}, Treue {z['gescheiterte_pruefrunden']['treue']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {('mindestens ' if z['sitzungs_nachrichten_mindestwert'] else '') + str(z['sitzungs_nachrichten'])}; unlesbare Verbrauchszeilen {z['verbrauch_unlesbar']}; gescheiterte Paket-Exporte {z['gescheiterte_paket_exporte']}; doppelte Ticketkennungen {z['doppelte_kennungen']}")
         qs = z['kontingent_summe']
         for a in qs['anteile']:
             out.append('  - Kontingent ' + anteiltext(a))
@@ -775,13 +808,14 @@ def text(b, *, laeufe=False):
         out.extend([
             f"Ausgangswert: {a['auftraege']} Aufträge",
             f"- Summe Listenpreis: mindestens {dollar(a['listenpreis_summe_usd'])}",
-            f"- Median Listenpreis: {dollar(a['listenpreis_median_bekannter_anteil_usd'])} je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_fallzahl']}",
-            f"- Median Listenpreis mit Sitzungs-Paket: {dollar(a['listenpreis_median_mit_paket_bekannter_anteil_usd'])} je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_mit_paket_fallzahl']}",
+            f"- Median Listenpreis: {mediantext(a['listenpreis_median_bekannter_anteil_usd'])} Dollar je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_fallzahl']}",
+            f"- Median Listenpreis mit Sitzungs-Paket: {mediantext(a['listenpreis_median_mit_paket_bekannter_anteil_usd'])} Dollar je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_mit_paket_fallzahl']}",
             f"- Preis unvollständig: {a['auftraege_mit_unvollstaendigem_preis']} Aufträge; ganz ohne Preis: {a['auftraege_ganz_ohne_preis']} (nicht als null gezählt)",
-            f"- Audit-Runden: Median {a['median_audit_runden'] if a['median_audit_runden'] is not None else 'unbekannt'}; unvollständige Aufträge {a['audit_runden_unvollstaendig']}",
-            f"- Nacharbeit: Median {a['median_nacharbeit'] if a['median_nacharbeit'] is not None else 'unbekannt'}; unbekannt {a['nacharbeit_unbekannt']}",
+            f"- Audit-Runden: Median {mediantext(a['median_audit_runden'])}; unvollständige Aufträge {a['audit_runden_unvollstaendig']}",
+            f"- Nacharbeit: Median {mediantext(a['median_nacharbeit'])}; unbekannt {a['nacharbeit_unbekannt']}",
             f"- Läufe ohne Preis: {prozentpunkte(a['anteil_ohne_preis'] * 100).replace('Prozentpunkte', 'Prozent') if a['anteil_ohne_preis'] is not None else 'unbekannt'}; ohne Konto: {prozentpunkte(a['anteil_ohne_konto'] * 100).replace('Prozentpunkte', 'Prozent') if a['anteil_ohne_konto'] is not None else 'unbekannt'}",
-            f"- Ohne Sitzungs-Paket: {a['ohne_sitzungs_paket']} Aufträge: {', '.join('#'+str(n) for n in a['auftraege_ohne_sitzungs_paket'])}",
+            (f"- Ohne Sitzungs-Paket: {a['ohne_sitzungs_paket']} Aufträge: {', '.join('#'+str(n) for n in a['auftraege_ohne_sitzungs_paket'])}"
+             if a['auftraege_ohne_sitzungs_paket'] else '- Ohne Sitzungs-Paket: keine'),
             f"- Gescheiterte Paket-Exporte: {a['gescheiterte_paket_exporte']}; doppelte Ticketkennungen: {a['doppelte_kennungen']}",
         ])
         # 100: Anteil [0,1] in Prozent, nicht gerundete JSON-Werte veraendern.

@@ -74,6 +74,97 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+@pytest.mark.parametrize('abstand', [0, 60])
+@pytest.mark.parametrize('audit_status', ['ok', 'run_error'])
+@pytest.mark.parametrize('review_status', ['ok', 'run_error'])
+def test_code_review_direkt_nach_der_runde_gehoert_zu_ihr(welt, abstand, audit_status, review_status):
+    """Verify RED: Code-Review macht bisher Rundenzahl/Nacharbeit unsicher.
+    Naechster Ausfallrundentest kennt keine Code-Reviews; faengt hier auch
+    Wiederbelebung einer gescheiterten Runde und falschen Nacharbeitsbeginn.
+    Zahlen sind erfundene Sekunden: 60 ist die inklusive Auftragsgrenze.
+    Betroffen: annahme_zeile.py (zeile/text), dieser Test, Doku 14;
+    Abhaengigkeiten: langfuse_modell_bericht unveraendert, weitere leer.
+    """
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(merge=400)]
+    review_start = 15 + abstand
+    h.extend([huelle('a1', pruef_art='audit', pruefung_id='r1'),
+              huelle('a2', 5, pruef_art='audit', pruefung_id='r1'),
+              huelle('review1', review_start, 20, rolle='pruefer-audit'),
+              huelle('waehrend', review_start + 1, anlass='bau'),
+              huelle('danach', review_start + 21, anlass='bau'),
+              huelle('b1', 200, pruef_art='audit', pruefung_id='r2'),
+              huelle('review2', 220, rolle='pruefer-audit'),
+              huelle('paket', anlass='sitzung')])
+    for r, status in [(h[0], audit_status), (h[1], 'run_error'), (h[2], review_status)]:
+        r['output'] = json.dumps(dict(run_status=status, duration_s=10))
+    preise.update({r['traceId']: 1.234567 for r in h})
+    # Absichtlich nicht chronologisch: Zuordnung haengt nicht an API-Reihenfolge.
+    h.reverse()
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z, a = b['auftraege'][0], b['ausgangswert']
+    assert z['tests'] == 'grün'
+    assert z['pruefrunden']['audit'] == (2 if audit_status == 'ok' else 1)
+    assert z['gescheiterte_pruefrunden']['audit'] == (0 if audit_status == 'ok' else 1)
+    assert not any(z['pruefrunden_unvollstaendig'].values())
+    assert z['nacharbeit'] == (1 if audit_status == 'ok' else 0)
+    assert not z['nacharbeit_unvollstaendig']
+    assert z['code_reviews_zeitlich_zugeordnet'] == 2
+    assert a['audit_runden_unvollstaendig'] == a['nacharbeit_unbekannt'] == 0
+    assert a['median_nacharbeit'] == z['nacharbeit']
+    assert z['anzahl'] == sum(p['anzahl'] for p in z['posten']) == len(h)
+    assert {r['id'] for r in z['laeufe']} == {r['id'] for r in h}
+    s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
+    assert 'Code-Reviews zeitlich zugeordnet: 2' in s
+    assert 'Ohne Sitzungs-Paket: keine' in s
+    assert 'Median Listenpreis: 9,9 Dollar' in s
+    assert 'Median Listenpreis mit Sitzungs-Paket: 9,9 Dollar' in s
+    # V7: Nur Mediane muessen einstellig sein; Auftragssummen bleiben zweistellig.
+    assert all(az.dezimal(z['listenpreis_usd'], 2) not in zeile
+               for zeile in s.splitlines() if 'Median' in zeile)
+
+
+@pytest.mark.parametrize('fall', ['spaet', 'viel_spaeter', 'ueberlappt', 'ohne_ende',
+                                 'fremder_auftrag', 'ohne_audit', 'keine_kette'])
+def test_spaeter_audit_lauf_ohne_kennung_bleibt_unsicher(welt, fall):
+    """Faengt Verschlucken ungebundener Laeufe; alter Kennungstest hat keine Zeitgrenze.
+    Erfundene Sekunden: 61 knapp ausserhalb, 277 spaeter Messfall; keine Wartezeit.
+    Kein Test hier prueft den Ablauf von gegencheck.py oder echte Dienstformate.
+    """
+    h, _, prs, _, run = welt
+    prs['code'] = [pr(merge=500)]
+    h.append(huelle('audit', pruef_art='audit', pruefung_id='r1'))
+    start = 71
+    if fall == 'viel_spaeter':
+        start = 287
+    elif fall == 'ueberlappt':
+        start = 9
+    elif fall == 'ohne_ende':
+        h[0].pop('endTime')
+        h[0]['output'] = json.dumps(dict(run_status='ok'))
+        start = 20
+    elif fall == 'fremder_auftrag':
+        h[0]['metadata']['set_id'] = '42'
+        start = 20
+    elif fall == 'ohne_audit':
+        h.clear()
+        start = 20
+    elif fall == 'keine_kette':
+        h.append(huelle('echter_review', 20, 50, rolle='pruefer-audit'))
+        start = 80  # Nah am Review-Ende, aber nicht am Ende der Pruefer-Laeufe.
+    h.extend([huelle('ohne', start, rolle='pruefer-audit'),
+              huelle('bau', start + 11, anlass='bau')])
+    z = run('41')['auftraege'][0]
+    assert z['pruefrunden_unvollstaendig']['audit']
+    assert z['nacharbeit_unvollstaendig']
+    assert az.rundentext(z, 'audit') == ('unbekannt' if fall in ('fremder_auftrag', 'ohne_audit') else 'mindestens 1')
+    assert z['code_reviews_zeitlich_zugeordnet'] == (1 if fall == 'keine_kette' else 0)
+    assert 'ohne' in {r['id'] for r in z['laeufe']}
+    a = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')['ausgangswert']
+    assert a['audit_runden_unvollstaendig'] == a['nacharbeit_unbekannt'] == 1
+    assert a['median_audit_runden'] is a['median_nacharbeit'] is None
+
+
 @pytest.mark.parametrize('bau_start, erwartet', [(20, 0), (50, 1)])
 def test_nacharbeit_ist_mindestwert_wenn_ein_audit_ohne_kennung_vorliegt(welt, bau_start, erwartet):
     """Fehler vor Fix: exakte Nacharbeit trotz unbekannter erster Runde.
@@ -121,7 +212,8 @@ def test_andere_bekannte_pruefarten_machen_die_runden_nicht_unsicher(welt, art, 
     h, _, _, _, run = welt
     h.extend([huelle('a', pruef_art='audit', pruefung_id='r1'),
               huelle('b', 20, pruef_art='audit', pruefung_id='r2'),
-              huelle('anders', 40, anlass='pruefung', pruef_art=art, rolle=rolle)])
+              # 91: erfundener Start, 61 s nach Rundenende; kein gebundener Review.
+              huelle('anders', 91, anlass='pruefung', pruef_art=art, rolle=rolle)])
     z = run('41')['auftraege'][0]
     assert z['pruefrunden']['audit'] == 2
     assert {a for a, u in z['pruefrunden_unvollstaendig'].items() if u} == unsicher
@@ -518,7 +610,7 @@ def test_ausgangswert_hat_median_auch_bei_laeufen_ohne_listenpreis(welt):
     assert a['auftraege_ganz_ohne_preis'] == 1
     assert a['median_nacharbeit'] == 1 and a['nacharbeit_unbekannt'] == 2
     s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
-    assert 'Median Listenpreis: 4,00 Dollar' in s
+    assert 'Median Listenpreis: 4,0 Dollar' in s
     assert 'Median Listenpreis: mindestens' not in s and 'Fallzahl 2' in s
     assert 'Summe Listenpreis: mindestens 8,00 Dollar' in s
     assert 'Nacharbeit: Median 1' in s and 'unbekannt 2' in s
