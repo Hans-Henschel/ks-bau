@@ -96,6 +96,8 @@ def lauf(monkeypatch, tmp_path):
     monkeypatch.setattr(gc, "_ausfall_akten", lambda *a, **k: None)
 
     class FalschesAudit:
+        geheimnis, stoerung = False, ""  # wie AuditLauf: Durchsicht fand statt.
+
         def __init__(self, repo, ticket, *a, **k):
             self.daten = {"ticket": ticket}
 

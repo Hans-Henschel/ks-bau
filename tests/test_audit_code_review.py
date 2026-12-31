@@ -3152,3 +3152,182 @@ def test_war10_resume_mit_neuem_wortlaut_entbindet_nicht(werk, issue, monkeypatc
         f = resume("VERDIKT: %s\n" % verdict, verdict=verdict, einwaende=())
         assert "note" not in f, (verdict, f)
         assert verdict == "GO" or es.einwand_belegt(f) is False
+
+
+def test_code_review_stoerung_ohne_ausfallakte(werk, monkeypatch):
+    """E3: Nachbar test_ausfall_mit_akte_nie_nullfund prueft, DASS eine Akte
+    entsteht. Fehler: eine Verteiler-Stoerung legt eine Pruefer-Ausfall-Akte an.
+    """
+    repo, daten = werk
+    aufrufe = []
+
+    def runner(root, argv):
+        aufrufe.append(argv)
+        envelope = json.loads(_antwort("[]").stdout)
+        envelope["meta"].update(returncode=None, run_status="run_error",
+                                abbruch_grund="auftragsliste_nicht_erreichbar")
+        return SimpleNamespace(returncode=1, stdout=json.dumps(envelope), stderr="")
+
+    q = cr.pruefen(repo, daten, runner=runner)
+    assert q["status"] == "ausfall" and "auftragsliste_nicht_erreichbar" in q["akte"]
+    assert len(aufrufe) == 1 and "add-ausfall" not in aufrufe[0]
+    finding = _finding()
+    finding.update(verdict=None, adapter_exit=1, returncode=None,
+                   raw_output="", abbruch_grund="verteiler_konflikt")
+    monkeypatch.setattr(cr, "_lauf", lambda *_: pytest.fail("Keine Ausfall-Akte"))
+    _quelle, q = cr.fremde_quelle(repo, daten, finding, "1")
+    assert q["status"] == "ausfall" and "verteiler_konflikt" in q["akte"]
+
+
+def test_stoerung_der_code_durchsicht_beendet_den_graphen(
+        werk, issue, monkeypatch, capsys):
+    """Fund 9: kein bestandenes Audit ohne Durchsicht. Der NO-GO-Fall steht in
+    test_no_go_bleibt_trotz_stoerung_wirksam (Audit ba9fd902d6d4: er bindet)."""
+    import eskalation
+    repo, _ = werk
+    echt = cr.pruefen
+    _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
+    aufrufe = []
+
+    def runner(root, argv):
+        aufrufe.append(argv)
+        envelope = json.loads(_antwort("[]").stdout)
+        envelope["meta"].update(returncode=None, run_status="run_error",
+                                abbruch_grund="verteiler_abgebrochen")
+        return SimpleNamespace(returncode=1, stdout=json.dumps(envelope), stderr="")
+
+    monkeypatch.setattr(cr, "pruefen",
+                        lambda root, daten, **kw: echt(root, daten, runner=runner, **kw))
+    code = gc.cmd_check(_war8_args(repo))
+    report = json.loads(capsys.readouterr().out)
+    assert code == gc.EX_RUN_ERROR and len(aufrufe) == 1
+    assert report["abbruch_grund"] == "verteiler_abgebrochen"
+    assert not any(schritt["abgeschlossen"] for schritt in issue[1])
+    assert not any("code-review" in schritt["quellen"] for schritt in issue[1])
+    report["exit_code"] = code
+    ent = eskalation.entscheide({"pruefen_returncode": code}, report, "pruefung")
+    assert (ent.ziel, ent.abbruch) == ("ende", True), ent.grund
+    assert ent.grund.startswith(eskalation.VERTEILER_STOERUNG_ANFANG)
+
+
+@pytest.mark.parametrize("erreichbar", [True, False])
+def test_strg_c_in_der_code_durchsicht_bricht_fern_ab(
+        tmp_path, monkeypatch, capsys, erreichbar):
+    """Fund 10: der Start der Durchsicht bricht seinen Fern-Auftrag ab."""
+    import sys
+    import psutil
+    import verteiler
+    _git(tmp_path, "init")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"an": True, "protokoll_ausgaben": [],
+                                  "puls_abstand_s": 0.01}), encoding="utf-8")
+    monkeypatch.setenv("KS_VERTEILER_CONFIG", str(config))
+    monkeypatch.delenv("KS_VERTEILER_WORKER", raising=False)
+    ordner = tmp_path / "_runtime" / "verteiler"
+    ordner.mkdir(parents=True)
+    abgebrochen, prozesse = [], []
+
+    def lage(_auftrag):
+        if not erreichbar:
+            raise OSError("Liste weg")
+        return {"zustand": "laeuft", "rechner": "r1"}
+
+    monkeypatch.setattr(verteiler, "_liste", lambda: SimpleNamespace(
+        lage=lage, abbrechen=abgebrochen.append, zuweisungen=lambda _a: []))
+    argv = [sys.executable, "-c", "import time; time.sleep(60)"]
+    echt = subprocess.Popen.communicate
+
+    def strg_c(proc, *a, **kw):
+        if proc.args != argv:
+            return echt(proc, *a, **kw)
+        prozesse.append(proc)
+        kennung = [proc.pid, psutil.Process(proc.pid).create_time()]
+        (ordner / "eigen.json").write_text(json.dumps({
+            "auftrag": "eigen", "ticket_ordner": str(tmp_path), "zustand": "offen",
+            "puls_abstand_s": 0.01, "vertreter": [kennung]}),
+            encoding="utf-8")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", strg_c)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cr._lauf(tmp_path, argv)
+        assert prozesse and prozesse[0].poll() is not None, "oertlich nicht beendet"
+    finally:
+        for proc in prozesse:
+            proc.kill()
+    err = capsys.readouterr().err
+    if erreichbar:
+        assert abgebrochen == ["eigen"] and "Ende bestätigt" in err
+    else:
+        assert abgebrochen == [] and "Fern-Auftrag läuft noch" in err
+
+
+def _durchsicht_endet_mit(monkeypatch, echt, code, grund):
+    """Echter Umschlag aus `cli_adapter._verteiler_abbruch`, echter `pruefen()`."""
+    import contextlib
+    import io
+    import cli_adapter
+    puffer = io.StringIO()
+    with contextlib.redirect_stdout(puffer), contextlib.redirect_stderr(io.StringIO()):
+        cli_adapter._verteiler_abbruch(SimpleNamespace(cli="claude", model="m"), code, grund)
+    aufrufe = []
+
+    def runner(root, argv):
+        aufrufe.append(argv)
+        return SimpleNamespace(returncode=code, stdout=puffer.getvalue(), stderr="")
+
+    monkeypatch.setattr(cr, "pruefen",
+                        lambda root, daten, **kw: echt(root, daten, runner=runner, **kw))
+    return aufrufe
+
+
+def test_geheimnis_treffer_ist_keine_verteilerstoerung(werk, issue, monkeypatch, capsys):
+    import eskalation
+    repo, _ = werk
+    echt = cr.pruefen
+    _gc_grenzen(monkeypatch, issue, "GO", "erfolgreich")
+    aufrufe = _durchsicht_endet_mit(monkeypatch, echt, 3, "Geheimnis-Treffer: x.py")
+    code = gc.cmd_check(_war8_args(repo))
+    report = json.loads(capsys.readouterr().out)
+    assert code == gc.EX_SECRET and len(aufrufe) == 1 and "add-ausfall" not in aufrufe[0]
+    assert "abbruch_grund" not in report
+    assert not any(schritt["abgeschlossen"] for schritt in issue[1])
+    report["exit_code"] = code
+    assert eskalation.classify({"pruefen_returncode": code}, report,
+                               "pruefung") is eskalation.Situation.PRUEF_SECRET
+
+
+def test_no_go_bleibt_trotz_stoerung_wirksam(werk, issue, monkeypatch, capsys):
+    import eskalation
+    repo, _ = werk
+    echt = cr.pruefen
+    _gc_grenzen(monkeypatch, issue, "NO-GO", "erfolgreich")
+    _durchsicht_endet_mit(monkeypatch, echt, 1, "auftragsliste_nicht_erreichbar: weg")
+    code = gc.cmd_check(_war8_args(repo))
+    report = json.loads(capsys.readouterr().out)
+    assert code == gc.EX_NO_GO and report["abbruch_grund"] == "auftragsliste_nicht_erreichbar"
+    assert not any(schritt["abgeschlossen"] for schritt in issue[1])
+    assert not any("code-review" in schritt["quellen"] for schritt in issue[1])
+    report["exit_code"] = code
+    ent = eskalation.entscheide({"pruefen_returncode": code}, report, "pruefung")
+    assert not ent.grund.startswith(eskalation.VERTEILER_STOERUNG_ANFANG), ent.grund
+
+
+def test_geheimnis_riegel_erzeugt_keine_ausfallakte(werk, monkeypatch):
+    """Kein Modell lief: keine Akte, keine Zaehlung. Fehler: Ausfall des Pruefers gebucht."""
+    import befunde
+    repo, daten = werk
+    akten = []
+    monkeypatch.setattr(befunde, "fuege_ausfall", lambda **kw: akten.append(kw))
+    monkeypatch.setattr(cr, "_lauf", lambda *_: pytest.fail("Keine Ausfall-Akte"))
+    finding = _finding()
+    finding.update(verdict=None, adapter_exit=3, returncode=None,
+                   raw_output="", abbruch_grund="geheimnis_riegel")
+    _quelle, q = cr.fremde_quelle(repo, daten, finding, "1")
+    assert q["status"] == "ausfall" and "keine Ausfall-Akte" in q["akte"]
+    gc._ausfall_akten([finding])
+    assert akten == []
+    statistik = gc.ausfall_statistik([finding])
+    assert (statistik["s5_zaehler"], statistik["s5_nenner"]) == (0, 0)
+    assert gc.exit_verdict([finding]) == gc.EX_SECRET

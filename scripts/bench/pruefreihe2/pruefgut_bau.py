@@ -1050,7 +1050,8 @@ def adapter_lauf(modell, prompt, *, arbeit, name, workspace, pflicht_schluessel,
     for versuch in range(1 + BETRIEBS_WIEDERHOLUNG):
         with _sem(modell["cli"]):
             start = time.monotonic()
-            cp = subprocess.run(argv, cwd=str(workspace), capture_output=True,
+            import verteiler
+            cp = verteiler.lauf_vertreter(argv, cwd=str(workspace), capture_output=True,
                                 text=True, encoding="utf-8", errors="replace")
             dauer = round(time.monotonic() - start, 1)
         with open(log_datei, "a", encoding="utf-8") as lf:

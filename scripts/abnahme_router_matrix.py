@@ -151,7 +151,8 @@ EMPTY_RE = re.compile(r"^\s*$")
 # --------------------------------------------------------------------------- #
 
 def _run(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, cwd=str(_REPO),
+    import verteiler
+    return verteiler.lauf_vertreter(argv, capture_output=True, text=True, cwd=str(_REPO),
                           encoding="utf-8", errors="replace", timeout=timeout)
 
 
