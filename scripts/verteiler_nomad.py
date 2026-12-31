@@ -250,6 +250,13 @@ class Liste:
             if exc.status == 404:
                 return None
             raise
+        if not antwort:  # Nomad antwortet auch fuer unbekannte Jobs mit 200 [].
+            try:
+                self.anfrage('GET', '/v1/job/' + quote(auftrag, safe=''))
+            except NomadHTTPFehler as exc:
+                if exc.status == 404:
+                    return None
+                raise
         return [{'rechner': a.get('NodeName') or a['NodeID'], 'status': a['ClientStatus']}
                 for a in sorted(antwort or [], key=lambda a: a['CreateIndex'])]
 

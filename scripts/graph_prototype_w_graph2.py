@@ -8045,9 +8045,12 @@ def _urteil_halt_frage(state) -> dict:
     Zeigt den Wortlaut je Pruefer UNGEKUERZT; antworten muss das Set
     (WFB-PLAN-01). Kein Schreiben, keine Nebenwirkung (der Knoten laeuft beim
     Fortsetzen von vorn an)."""
+    vermerk = str(state.get("plan_gc_ausfall_vermerk") or "")
+    if eskalation.VERTEILER_STOERUNG_ANFANG not in vermerk:
+        vermerk = ""
     return {
         "anlass": URTEIL_HALT_ANLASS,
-        "frage": ("NO-GO mit Begründungstext oder ohne Begründung im Befund — "
+        "frage": ((vermerk + " " if vermerk else "") + "NO-GO mit Begründungstext oder ohne Begründung im Befund — "
                   "Router-Urteil nötig (WFB-PLAN-01): benennt der Text eine "
                   "falsche Aussage, bindet er (Plan überarbeiten, Neulauf); "
                   "verlangt er nur Detailtiefe — oder fehlt jede Begründung "
@@ -9098,6 +9101,8 @@ def gegencheck_node(state: GraphState) -> dict:
     bindend_alle = []
     bilanz_alle = []
     router_urteil = []
+    parser_nogo = []
+    stoerung_nogo = []
     geheimnis = False
     laeufe = []
     for doc in docs:
@@ -9226,8 +9231,10 @@ def gegencheck_node(state: GraphState) -> dict:
         # NO-GO mit Begruendungstext aus beiden Versuchen, Reihenfolge erhalten
         # (W-GRAPH-NOGO-LESER-1; der Wiederholungs-Block oben bleibt unberuehrt).
         router_urteil += werte["router_urteil"]
+        parser_nogo += werte["parser_nogo"]
         if wiederholung is not None:
             router_urteil += werte2["router_urteil"]
+            parser_nogo += werte2["parser_nogo"]
         ausfaelle = list(werte["ausgefallen"])
         # Geheilte Kontingent-Ausfaelle sperren die Freigabe nicht erneut.
         # Fehlen noch Pflichturteile, gilt die letzte Kontingent-Meldung;
@@ -9246,6 +9253,13 @@ def gegencheck_node(state: GraphState) -> dict:
         if (verteiler_stoerung and bindend is None
                 and len(urteile) < _pruef_stufe.PRUEFER_ZAHL[
                     state.get("pruef_stufe") or "schwer"]):
+            # Ein NO-GO mit Begruendungstext geht vor der Stoerung: weiter wie
+            # bei jedem fehlenden Pflichturteil (Vermerk, keine Freigabe).
+            stoerung_nogo = [u for u in router_urteil if u not in parser_nogo]
+            if stoerung_nogo:
+                ausfaelle.append("%s (%s), nicht vollstaendig geprueft" % (
+                    eskalation.VERTEILER_STOERUNG_ANFANG, verteiler_stoerung))
+                break
             grund = _verteiler_block_text("Plan-Gegencheck", verteiler_stoerung)
             sys.stderr.write("[VORFELD-PLAN-GC] ⛔ %s\n" % grund)
             return {"vorfeld_block_grund": grund, "plan_gc_report":
@@ -9314,6 +9328,9 @@ def gegencheck_node(state: GraphState) -> dict:
             "Ausfallgrund woertlich: %s" % (erwartete_zahl, "; ".join(alle_ausfaelle)))
     if ausfall_vermerk is not None:
         grund_vier.append(ausfall_vermerk)
+    if stoerung_nogo:
+        grund_vier.append("NO-GO mit Begründungstext liegt vor: "
+                          + " || ".join(stoerung_nogo))
     treue_stand = state.get("treue_geprueft_von")
     treue_entfaellt_grund = state.get("treue_entfaellt_grund")
     treue_entfaellt = (treue_stand is None

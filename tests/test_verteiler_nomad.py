@@ -801,6 +801,19 @@ def test_worker_nimmt_eigene_orte(tmp_path, monkeypatch):
     assert w.ausfuehren(a) == 77
 
 
+def test_zuweisungen_unbekannter_auftrag_ist_none(nomad):
+    liste, s = nomad  # Wie am Dienst gemessen: Zuweisungen 200 [], der Job selbst 404.
+    assert liste.zuweisungen('auftrag') is None
+    s['job'] = {'ID': 'auftrag'}
+    assert liste.zuweisungen('auftrag') == []
+    s['job_codes'] = [500]
+    with pytest.raises(OSError, match='auftragsliste_nicht_erreichbar'):
+        liste.zuweisungen('auftrag')
+    s.update(job=None, allocs=[alloc('a', 1, 'running')], job_codes=[500])
+    assert liste.zuweisungen('auftrag') == [{'rechner': 'worker-a', 'status': 'running'}]
+    assert s['job_codes'] == [500]  # Nicht leer: keine zweite Abfrage.
+
+
 def test_abbrechen_unbekannt_und_bekannt(nomad):
     liste, s = nomad
     with pytest.raises(n.NomadFehler, match='Unbekannter Auftrag'):
