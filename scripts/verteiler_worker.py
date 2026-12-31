@@ -563,8 +563,12 @@ def ausfuehren(angaben, *, pause=time.sleep):
                 print('[verteiler] Ergebnis nachgewiesen; Endstatus nicht schreibbar',
                       file=sys.stderr, flush=True)
             return 0
-        platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
-                            eingereicht=a['eingereicht'])
+        if 'lauf' in a:
+            platz = sk.anfragen('graph_pytest', a['auftrag'], ohne_warten=True,
+                                eingereicht=a['eingereicht'])
+        else:
+            platz = sk.anfragen('helfer' if a['helfer_lauf'] else 'cli_adapter', a['auftrag'], ohne_warten=True,
+                                eingereicht=a['eingereicht'])
         if platz is None:
             _status(status, zustand='abgelehnt', grund='Last-Warteschlange voll',
                     rechner=rechner, zuweisung=alloc, kopie=str(kopie))
@@ -650,6 +654,14 @@ def ausfuehren(angaben, *, pause=time.sleep):
         if any(Path(arg).name == 'cli_adapter.py' for arg in befehl) and 'run' in befehl:
             befehl += ['--puls-datei', str(kopie / '_runtime/verteiler-worker-puls.json')]
         env = dict(os.environ, KS_VERTEILER_WORKER='1')
+        if 'lauf' in paket:
+            for name, wert in paket['lauf']['umgebung'].items():
+                if wert is None:
+                    env.pop(name, None)
+                else:
+                    env[name] = wert
+            for rel in paket['lauf']['ergebnisse']:
+                sicherer_pfad(kopie, rel).parent.mkdir(parents=True, exist_ok=True)
         # Die Worker-Orte dienen nur dem Einlass, niemals dem Modell oder
         # seinen Tests: deren eigene Worker muessen Wegwerf-Orte verwenden.
         for name in orte:
@@ -699,6 +711,9 @@ def ausfuehren(angaben, *, pause=time.sleep):
                     'karte': karte, 'nebenprodukte': ausgelassen,
                     'dateien': {p: None if d is None else True
                                               for p, d in delta.items()}}
+        if 'lauf' in paket and not funde:
+            ergebnis['stdout_bytes'] = base64.b64encode(stdout).decode('ascii')
+            ergebnis['stderr_bytes'] = base64.b64encode(stderr).decode('ascii')
         if funde:
             ergebnis.update(exit_code=3, stdout='', stderr='Geheimnis-Treffer: ' + ', '.join(funde),
                             grund='geheimnis', dateien={})

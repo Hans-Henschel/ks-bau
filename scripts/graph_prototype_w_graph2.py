@@ -4015,7 +4015,7 @@ def _test_node_projekt(state, arbeitsbaum, commit_sha) -> dict:
         return rueck(2, zeilen, mangel=mangel)
     try:
         # SYS-PCLAST-01 W7 E3 (#1670): Stelle graph_pytest; wartet ab 80 % Gesamt-CPU (GL-2d); Beobachtung nur Rueckfall None.
-        with startkoordination.einlass("graph_pytest", state.get("set_id")):
+        with startkoordination.einlass("graph_pytest", state.get("set_id"), oertlich=True):
             ergebnis = subprocess.run(befehl, cwd=str(arbeitsbaum), capture_output=True,
                                       text=True, encoding="utf-8", errors="replace",
                                       env=umgebung)
@@ -4235,9 +4235,13 @@ def test_node(state: GraphState) -> dict:
     # byte-gleich zu vor dieser Welle (dieselbe Sorgfalt wie beim `env=` oben).
     if os.path.realpath(arbeitsbaum) != os.path.realpath(str(REPO_ROOT)):
         zusatz["cwd"] = arbeitsbaum
+    import verteiler
+    oertlicher_cmd = cmd
+    cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
     try:
-        # SYS-PCLAST-01 W7 E3 (#1670): Stelle graph_pytest; wartet ab 80 % Gesamt-CPU (GL-2d); Beobachtung nur Rueckfall None.
-        with startkoordination.einlass("graph_pytest", state.get("set_id")):
+        # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
+        with startkoordination.einlass("graph_pytest", state.get("set_id"),
+                                      oertlich=cmd is oertlicher_cmd):
             result = subprocess.run(cmd, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", **zusatz)
         anzahl, uebersprungen = (
@@ -4252,6 +4256,16 @@ def test_node(state: GraphState) -> dict:
                 sys.stderr.write(
                     "[UEBERNAHME-TOR] Hinweis: Testbeleg %s nicht aufraeumbar "
                     "(%s)\n" % (bericht, exc))
+
+    stoerung = verteiler.lauf_stoerung(result.returncode, result.stderr)
+    if stoerung is not None:
+        grund = '[TEST] Infrastruktur: Verteiler-Stoerung: ' + stoerung
+        sys.stderr.write(grund + '\n')
+        return {'test_returncode': 3, 'rot_tor_exit': 3, 'test_commit_sha': commit_sha,
+                'test_output_tail': [grund], 'test_rot_block': [grund],
+                'test_rot_namen': [], 'test_gelaufen_anzahl': anzahl,
+                'test_uebersprungen_anzahl': uebersprungen,
+                'test_beleg_art': None, 'letzte_quelle': 'test'}
 
     # Ticket #3057: bei Rot nennt das Lauf-Log Test und Fehler; derselbe Block
     # geht als `test_rot_block` in den Zustand (Rueckkanal an den Bauer).
@@ -7995,9 +8009,15 @@ def beispiel_node(state: GraphState) -> dict:
         if form["befunde"]:
             return block("; ".join("%s: %s" % (b["pfad"], b["text"]) for b in form["befunde"]))
         junit = datei("", "_beispiel_junit_", ".xml")
-        result = subprocess.run([sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit],
-                                cwd=str(wurzel), capture_output=True, text=True,
+        import verteiler
+        cmd = verteiler.lauf_befehl(
+            [sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit],
+            wurzel, ergebnisse=[junit])
+        result = subprocess.run(cmd, cwd=str(wurzel), capture_output=True, text=True,
                                 encoding="utf-8", errors="replace")
+        stoerung = verteiler.lauf_stoerung(result.returncode, result.stderr)
+        if stoerung is not None:
+            return block('Infrastruktur: Verteiler-Stoerung: ' + stoerung)
         if result.returncode not in (0, 1):
             return block("Beispiel-Form-Prüfung: pytest Aufruf-/Sammelfehler %s: %s"
                          % (result.returncode, result.stderr))

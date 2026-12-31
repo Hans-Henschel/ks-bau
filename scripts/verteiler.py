@@ -63,7 +63,105 @@ class VerteilerFehler(RuntimeError):
 
 
 class ModellErgebnis(tuple):
-    """Drei Rueckgabewerte wie bisher; Herkunft ist ein fertiger Adapter-Lauf."""
+    """Drei Rueckgabewerte; fertiger Befehl, bei lauf mit Byte-Ausgaben."""
+
+
+LAUF_STOERUNG_EXIT = 78  # E4-Vertrag: nur zusammen mit dem Vorsatz eine Stoerung.
+LAUF_STOERUNG = '[verteiler] lauf nicht ausgefuehrt: '
+LAUF_UMGEBUNG = ('PYTHONDONTWRITEBYTECODE', 'PYTEST_ADDOPTS')
+
+
+def verteiler_ticket(ordner=None):
+    """Gemeinsamer Einlass fuer Adapter und Graph; ausgeschaltet ohne Git."""
+    if not aktiv():
+        return None
+    ticket = ticket_ordner_hier(ordner)
+    if ticket is not None and (ticket / 'config/verteiler.json').is_file():
+        return ticket
+    return None
+
+
+def lauf_befehl(befehl, ordner, *, ergebnisse=()):
+    """Nur verteilbare Bau-System-Ordner einhuellen, sonst exakt unveraendert."""
+    if verteiler_ticket(ordner) is None:
+        return befehl
+    return [sys.executable, str(ROOT / 'scripts/verteiler.py'), 'lauf',
+            *[arg for p in ergebnisse for arg in ('--ergebnis', str(p))],
+            '--', *befehl]
+
+
+def lauf_stoerung(code, stderr):
+    """Ein Befehl selbst darf 78 liefern; beides ist zum Erkennen Pflicht."""
+    if code == LAUF_STOERUNG_EXIT:
+        for zeile in stderr.splitlines():
+            if zeile.startswith(LAUF_STOERUNG):
+                return zeile[len(LAUF_STOERUNG):]
+    return None
+
+
+class LaufBefehl(list):
+    """Lokale Auftragsart fuer vertreten(); dessen Lebenszyklus bleibt gleich."""
+
+    def __init__(self, befehl, ergebnisse, ticket_ordner):
+        argv = list(befehl)
+        ziele = {}
+        _, geheim = w.schutz(ROOT)
+        for nr, wert in enumerate(ergebnisse):
+            pfad = Path(wert).resolve()
+            if geheim(str(pfad)):
+                raise VerteilerFehler('Geheimnis-Dateiname: ' + pfad.name, 3)
+            if pfad.is_symlink():
+                raise VerteilerFehler('Ergebnisziel ist Symlink: ' + str(pfad))
+            rel = '_runtime/lauf_ergebnisse/' + str(nr)
+            gefunden = False
+            for i, arg in enumerate(argv):
+                schalter, gleich, inhalt = arg.partition('=')
+                kandidat = inhalt if gleich and schalter.startswith('-') else arg
+                try:
+                    passt = Path(kandidat).resolve() == pfad
+                except (OSError, ValueError):
+                    passt = False  # Freies Befehlsargument, kein gueltiger Pfad.
+                if passt:
+                    argv[i] = (schalter + '=' if gleich and schalter.startswith('-') else '') + str(
+                        Path(ticket_ordner).resolve() / rel)
+                    gefunden = True
+            if not gefunden:
+                raise VerteilerFehler('--ergebnis fehlt im Befehl: ' + str(pfad))
+            ziele[rel] = {'pfad': pfad.as_posix(),
+                         'summe': w.summe(pfad.read_bytes()) if pfad.is_file() else None}
+        super().__init__(argv)
+        self.lauf = {'ergebnisse': ziele,
+                     'umgebung': {k: os.environ.get(k) for k in LAUF_UMGEBUNG}}
+
+
+def _lauf(args, parser):
+    befehl = args.argv
+    if befehl[:1] == ['--']:
+        befehl = befehl[1:]
+    if not befehl:
+        parser.error('lauf erwartet -- <Befehl ...>')
+    ticket = ticket_ordner_hier()
+    try:
+        if ticket is None:
+            raise VerteilerFehler('Aufruf-Ordner ohne Git-Stamm')
+        argv = LaufBefehl(befehl, args.ergebnis, ticket)
+        try:
+            ergebnis = vertreten(argv, ticket_ordner=ticket, puls_datei=None)
+        except (KeyboardInterrupt, SystemExit):
+            vertreter_abbrechen_und_melden([prozess_kennung(os.getpid())], [ticket])
+            raise
+        code, stdout, stderr = ergebnis
+        if not isinstance(ergebnis, ModellErgebnis):
+            raise VerteilerFehler(stderr)
+        # Binaere Standardstroeme: kein Windows-Newline-Umbau, keine Dekodierung.
+        sys.stdout.buffer.write(stdout)
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(stderr)
+        sys.stderr.buffer.flush()
+        return code
+    except (VerteilerFehler, OSError, ValueError) as exc:
+        sys.stderr.write(LAUF_STOERUNG + str(exc).replace('\n', ' ') + '\n')
+        return LAUF_STOERUNG_EXIT
 
 
 def ist_transportstoerung(*gruende):
@@ -870,10 +968,15 @@ def vertreter_abbrechen_und_melden(prozesse, ordner=None):
 
 def main(argv=None):
     import argparse
-    p = argparse.ArgumentParser(description='Verteilte Auftraege abbrechen')
+    p = argparse.ArgumentParser(description='Verteilte Auftraege starten oder abbrechen')
     unter = p.add_subparsers(dest='befehl', required=True)
     unter.add_parser('abbrechen').add_argument('--ticket', required=True)
+    lauf = unter.add_parser('lauf')
+    lauf.add_argument('--ergebnis', action='append', default=[])
+    lauf.add_argument('argv', nargs=argparse.REMAINDER)
     args = p.parse_args(argv)
+    if args.befehl == 'lauf':
+        return _lauf(args, p)
     treffer = re.fullmatch(r'(?:#|ticket-)?([0-9]+)', args.ticket)
     if treffer is None:
         p.error('--ticket erwartet eine Ticket-Nummer (<nr>, #<nr> oder ticket-<nr>)')
@@ -996,11 +1099,12 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     uebernimmt; ohne Treffer None, niemals neuer Schnappschuss oder neue Akte.
     """
     ticket = Path(ticket_ordner).resolve()
+    lauf = argv.lauf if isinstance(argv, LaufBefehl) else None
     arbeits_rel = Path.cwd().resolve().relative_to(ticket).as_posix()
     config = einstellungen()
     server = _transport_server(config, server)
     scan, geheim = w.schutz(ROOT)
-    werte = _argumente(argv)  # Werte pruefen, bevor Dateien gelesen werden.
+    werte = _argumente(argv) if lauf is None else {}  # Adapter-Schema gilt nicht fuer freie Befehle.
     papier_ordner = []
     for arg in WURZEL_ARGUMENTE:
         if arg not in werte:
@@ -1045,14 +1149,14 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     runtime_ziele = set()
     genannte_ziele = set()
     pruef_extra = set()
-    blind = _blind_workspace(argv, ticket) if blind_ordner is None else Path(blind_ordner).resolve()
+    blind = (None if lauf is not None else _blind_workspace(argv, ticket)) if blind_ordner is None else Path(blind_ordner).resolve()
     i = 0
     while i < len(argv):
         arg, gleich, wert = argv[i].partition('=')
-        if arg in WEGLASSEN:
+        if lauf is None and arg in WEGLASSEN:
             i += 1 if gleich else 2
             continue
-        if arg in DATEI_ARGUMENTE + WURZEL_ARGUMENTE:
+        if lauf is None and arg in DATEI_ARGUMENTE + WURZEL_ARGUMENTE:
             if not gleich:
                 i += 1
                 wert = argv[i]
@@ -1086,7 +1190,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 norm += [arg, 'beigabe:' + str(index)]
             i += 1
             continue
-        if arg == '--pruefung-id':
+        if lauf is None and arg == '--pruefung-id':
             befehl += [arg, wert if gleich else argv[i + 1]]
             i += 1 if gleich else 2
             continue
@@ -1096,12 +1200,14 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
         else:
             pfad = _pfadwert(argv[i])
             befehl.append(argv[i])
-            norm.append(argv[i])
+            norm.append(w.ersetzen(argv[i], {ticket.as_posix(): '@ticket'}) if lauf is not None else argv[i])
             if pfad.is_relative_to(ticket):
                 rel = pfad.relative_to(ticket).as_posix()
                 if rel.startswith('_runtime/'):
                     runtime_ziele.add(rel)
         i += 1
+    if lauf is not None:
+        runtime_ziele.update(lauf['ergebnisse'])
     # Auftragstext: genannte existierende Pfade unter Ticket mitnehmen.
     # Andere absolute Pfade sind nur Hinweise (z.B. Verbot des Hauptordners).
     hinweise = []
@@ -1194,6 +1300,11 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             summen[p] = None
     fingerprint_daten = {p: s for p, s in summen.items()
                          if not any(p.startswith(x) for x in config['protokoll_ausgaben'])}
+    if lauf is not None:
+        for ziel in lauf['ergebnisse'].values():
+            p = Path(ziel['pfad'])
+            if p.is_relative_to(ticket):
+                fingerprint_daten.pop(p.relative_to(ticket).as_posix(), None)
     # Pfadnamen der Eingabedateien sind zufaellig; nur deren Inhalt zaehlt.
     for p in texte:
         fingerprint_daten.pop(p, None)
@@ -1229,6 +1340,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     identitaet = {'ticket': ticket.as_posix(), 'cwd': arbeits_rel, 'argv': norm, 'head': head,
                   'beigaben': beigaben_fp, 'server': server,
                   'origin': origin}
+    if lauf is not None:
+        identitaet['lauf_umgebung'] = lauf['umgebung']
     identitaet = w.summe(json.dumps(identitaet, sort_keys=True).encode())
     text_summen = [text_summe(daten[p]) for p in texte]
     fp = w.summe(json.dumps({'identitaet': identitaet, 'dateien': fingerprint_daten,
@@ -1257,6 +1370,9 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
             if ((alt['fingerabdruck'] == fp or halb) and
                     alt['zustand'] in (('übernimmt',) if nur_fortsetzen else ('offen', 'übernimmt'))):
                 print('[verteiler] offenen Auftrag wiedergefunden: ' + alt['auftrag'], file=sys.stderr)
+                if lauf is not None:
+                    alt['lauf'] = lauf
+                    _akte_schreiben(alt)
                 if papier_ordner:
                     # Die Transportakte behaelt ihre Originalpfade. Nur die
                     # Rueckgabe wird auf die Wurzeln dieses Aufrufs gerichtet.
@@ -1275,6 +1391,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
              'arbeits_rel': arbeits_rel, 'genannte_ziele': sorted(genannte_ziele | runtime_ziele),
              'blind_ordner': None if blind is None else blind.as_posix(),
              'beigaben': beigaben, 'texte': texte}
+    if lauf is not None:
+        paket['lauf'] = lauf
     daten[w.META + '/auftrag.json'] = json.dumps(paket, ensure_ascii=True).encode()
     commit_daten = dict(daten)
     commit_daten.update({p: None for p, s in summen.items() if s is None})
@@ -1292,6 +1410,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
          'zustand': 'offen', 'eingereicht': time.time(), 'ablehnungen': [],
          'ticket_nr': ticket_nr,
          'puls_abstand_s': config['puls_abstand_s']}
+    if lauf is not None:
+        a['lauf'] = lauf
     _akte_schreiben(a)
     return a
 
@@ -1490,6 +1610,19 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
     ergebnis_ordner = {elter.as_posix() for p, vorhanden in ergebnis['dateien'].items()
                        if vorhanden is not None for elter in Path(zielpfad(p)).parents}
     for p, vorhanden in ergebnis['dateien'].items():
+        if 'lauf' in a and p in a['lauf']['ergebnisse']:
+            # Output-only: fehlt sie nach dem Lauf, bleibt der Aufruf-Ort gleich.
+            if vorhanden is None:
+                continue
+            ziel = a['lauf']['ergebnisse'][p]
+            voll = Path(ziel['pfad'])
+            daten = w.lesen(ticket, ref, p)
+            aktuell = w.summe(voll.read_bytes()) if voll.is_file() else None
+            neu = w.summe(daten)
+            if voll.is_dir() or (aktuell != neu and aktuell != ziel['summe']):
+                raise VerteilerFehler('verteiler_konflikt: Ergebnisziel: ' + str(voll))
+            schreiben.append((voll, daten, aktuell == neu))
+            continue
         ziel = zielpfad(p)
         voll = w.sicherer_pfad(ticket, ziel)
         if vorhanden is None and voll.is_dir() and ziel not in ergebnis_ordner:
@@ -1592,6 +1725,12 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
         # Der Fundort ist ein echter Worker-Pfad, kein zurueckzuuebersetzender
         # Zielpfad des Tickets. Erst NACH der Pfaduebersetzung anhaengen.
         stderr += '; Rechner: ' + ergebnis['rechner'] + '; erhaltene Kopie: ' + ergebnis['kopie']
+    if 'lauf' in a and not ergebnis['grund']:
+        roh_stderr = base64.b64decode(ergebnis['stderr_bytes'])
+        if meldungen:
+            roh_stderr += ('\n' + '\n'.join(meldungen)).encode('utf-8')
+        return ModellErgebnis((ergebnis['exit_code'],
+                               base64.b64decode(ergebnis['stdout_bytes']), roh_stderr))
     rueckgabe = (ergebnis['exit_code'], w.ersetzen(ergebnis['stdout'], rueckkarte), stderr)
     if not ergebnis['grund']:
         return ModellErgebnis(rueckgabe)

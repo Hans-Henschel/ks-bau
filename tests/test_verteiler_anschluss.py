@@ -469,7 +469,8 @@ def test_einlass_gibt_nur_bau_und_pruefung_frei(tmp_path, monkeypatch):
     monkeypatch.setattr(sk, 'anfragen', lambda stelle, *_a, **_kw: anfragen.append(stelle) or stelle)
     monkeypatch.setattr(sk, 'freigeben', lambda t, _v: freigaben.append(t))
     for stelle in ('build', 'gegencheck', 'graph_pytest', 'cli_adapter', 'helfer', 'ci', 'engine'):
-        with sk.einlass(stelle, 'test'):
+        # E4: dieser Test prueft ausdruecklich den oertlich bleibenden Testlauf.
+        with sk.einlass(stelle, 'test', oertlich=stelle == 'graph_pytest'):
             pass
     assert anfragen == ['graph_pytest', 'cli_adapter', 'helfer', 'ci', 'engine']
     assert freigaben == anfragen

@@ -6017,19 +6017,14 @@ def cmd_run(args):
         try:
             # Nur der eingeschaltete Weg braucht Git. Auch aus Unterordnern
             # reist der ganze Ticket-Baum, nie die Steuerfassung des Werkzeugs.
-            try:
-                ticket = Path(verteiler.w.textgit(Path.cwd(), 'rev-parse', '--show-toplevel')).resolve()
-            except verteiler.w.TransportFehler:
-                # Git-Grenze: Temp-/Projektordner ohne Repository laufen lokal.
-                ticket = None
+            ticket = verteiler.verteiler_ticket(Path.cwd())
             befehl = _verteiler_befehl(args, ticket) if ticket is not None else None
             bauziel = getattr(args, "out_dir", None)
             externes_ziel = (ticket is not None and bauziel is not None and
                              not Path(bauziel).resolve().is_relative_to(ticket))
-            if (ticket is None or not (ticket / 'config/verteiler.json').is_file() or
-                    externes_ziel or getattr(args, "bild", None) or  # Pfade nur hier
+            if (ticket is None or externes_ziel or getattr(args, "bild", None) or  # Pfade nur hier
                     verteiler.projekt_ticket(befehl, ticket)):
-                sys.stderr.write("[verteiler] Projekt-Ordner: bis E4 oertlicher Lauf; Adapter holt Einlass.\n")
+                sys.stderr.write("[verteiler] Projekt-Ordner: oertlicher Lauf; Adapter holt Einlass.\n")
             else:
                 try:
                     ergebnis = verteiler.vertreten(
