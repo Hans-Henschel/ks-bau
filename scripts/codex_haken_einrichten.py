@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""SYS-OPENHANDS-01 E7.12a-2, T6109 E5 - KS-Haken in Codex' System-Datei
-`%ProgramData%/OpenAI/Codex/hooks.json` einrichten.
+"""SYS-OPENHANDS-01 E7.12a-2, T6109 E5/E9 - KS-Haken in Codex' System-Datei
+`%ProgramData%/OpenAI/Codex/hooks.json` einrichten und die Fenstergroesse in
+`%ProgramData%/OpenAI/Codex/config.toml` setzen.
 
 WARUM: Codex 0.172 fuehrt Projekt-Haken nur nach Freigabe aus, und die Freigabe haengt am absoluten
 Pfad der hooks.json; Ticket-Ordner unter `Bau_System.worktrees/<nr>` sind nie freigegeben. Ein Eintrag
@@ -16,10 +17,12 @@ REGELN DIESES SKRIPTS:
     noetig" oder "Keine Aenderung".
   - `--schreiben`: Sicherungskopie `hooks.json.ks-sicherung-<JJJJMMTT-HHMMSS>` daneben, dann schreiben.
   - `--datei <pfad>`: genau diese Zieldatei (leer oder nur Leerraum: Exit 2, nichts gelesen).
-    Ohne `--datei` zwei Schritte in einem Lauf: (1) die System-Datei setzen und nachlesen; scheitert
-    das (auch: `ProgramData` leer, kein Schreibrecht), Exit 2 und keine Benutzer-Datei angefasst.
-    (2) aus jeder Datei von `codex_dateien()` nur die KS-Eintraege nehmen; fehlende Dateien werden
-    nicht angelegt. `codex_dateien()` = `~/.codex` und jeder benutzte Orca-Ordner (mit
+    Ohne `--datei` drei Schritte in einem Lauf: (1) die System-Datei setzen und nachlesen; scheitert
+    das (auch: `ProgramData` leer, kein Schreibrecht), Exit 2, keine Benutzer-Datei angefasst und kein
+    Schritt 3. (2) aus jeder Datei von `codex_dateien()` nur die KS-Eintraege nehmen; fehlende Dateien
+    werden nicht angelegt. (3) die Fenstergroesse in die System-`config.toml` setzen (unten); Fehler in
+    Schritt 2 halten ihn nicht auf, Exit = schlechtester Code.
+    `codex_dateien()` = `~/.codex` und jeder benutzte Orca-Ordner (mit
     `config.toml` oder `hooks.json`);
     Orca-Orte erscheinen in der Ausgabe nur als Gattung, nie mit Pfad oder Konto-Kennung;
     fuer Orca-Dateien zeigt der Trockenlauf deshalb keinen Diff (wie `--ohne-diff`).
@@ -50,6 +53,16 @@ REGELN DIESES SKRIPTS:
     fehlt: die Eintraege wuerden sonst in jeder Codex-Sitzung mit `python`-Exit 2 enden. Der
     Trockenlauf nennt das als Warnung.
 
+SCHRITT 3 (`config.toml`, T6109 E9): Schluessel und Zahlen sind die `einstellung:`-Zeilen aus
+`config/rechner_soll.json` mit `ort` = `SYSTEM_EINSTELLUNGEN` (zwei Ganzzahlen, sonst Exit 2).
+Fehlt die Datei, wird sie angelegt; stimmen beide, nichts tun; ein fehlender Schluessel kommt an den
+Anfang (vor jede Tabelle), eine abweichende einfache Zahl-Zeile oberster Ebene wird ersetzt (Kommentar
+bleibt), sonst Abbruch. Vor dem Schreiben wird mit `tomllib` gegengelesen (nur die zwei Schluessel
+aendern sich). BOM und Zeilenende der Datei bleiben, eine neue Datei ist UTF-8 ohne BOM mit LF.
+Unlesbar, kein TOML oder nicht UTF-8: unberuehrt, Exit 2. Nie ein Diff und nie eine Zeile der Datei.
+Sicherung, Schreibprobe und Nachlesen wie bei `hooks.json`; Benutzer-`config.toml` werden nie
+geschrieben. `--datei` hat keinen Schritt 3.
+
 BEFEHL je KS-Haken: `python "<Hauptordner>/scripts/hooks/codex_user_einstieg.py" <ziel>`.
 Hauptordner = Elternordner von `git rev-parse --git-common-dir` am Skript-Ort (Worktree-fest).
 `statusMessage` steht nur an den beiden PreToolUse-Haken und zwar wortgleich wie in der bisherigen
@@ -61,12 +74,14 @@ Zieldatei, die die Konsole nicht kennt, werden in der Ausgabe ersetzt.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime
 import difflib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -80,6 +95,8 @@ MARKEN_ADAPTER = "scripts/hooks/absender_marke_adapter.py"
 ORCA_MUSTER = ("orca/agent-hooks", "orca\\agent-hooks")
 VORGABE_DATEI = "~/.codex/hooks.json"   # Benutzer-Datei von `codex_dateien()`
 SYSTEM_DATEI = "%ProgramData%/OpenAI/Codex/hooks.json"   # Vorgabe-Ziel; = `haken:codex.ort` im Soll
+SYSTEM_EINSTELLUNGEN = "%ProgramData%/OpenAI/Codex/config.toml"   # = `ort` der Fenster-Zeilen im Soll
+SOLL_DATEI = PROJEKT / "config" / "rechner_soll.json"
 
 
 def atomic_write_text(pfad, text, **kw):
@@ -89,14 +106,14 @@ def atomic_write_text(pfad, text, **kw):
     return schreibe(pfad, text, **kw)
 
 
-def system_datei(env=None):
-    """`SYSTEM_DATEI` mit `%ProgramData%` aus der Umgebung (auf jedem Betriebssystem gleich); None, wenn
+def system_datei(env=None, vorlage=SYSTEM_DATEI):
+    """`vorlage` mit `%ProgramData%` aus der Umgebung (auf jedem Betriebssystem gleich); None, wenn
     die Variable fehlt oder leer ist."""
     env = os.environ if env is None else env
     basis = env.get("ProgramData", "")
     if not basis.strip():
         return None
-    return Path(SYSTEM_DATEI.replace("%ProgramData%", basis))
+    return Path(vorlage.replace("%ProgramData%", basis))
 
 
 def hauptordner():
@@ -480,9 +497,118 @@ def _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt):
     sys.stderr.write("Zieldatei fehlte: alter Inhalt aus der Sicherung zurueckgelegt\n")
 
 
+def _fenster_soll():
+    """{Schluessel: Zahl} aus der Soll-Datei; None, wenn nicht genau zwei Ganzzahl-Zeilen da sind."""
+    try:
+        daten = json.loads(SOLL_DATEI.read_text(encoding="utf-8"))
+        werte = {z["id"].split(":", 1)[1]: z["soll"]
+                 for schicht in daten["schichten"].values() for z in schicht.get("einstellungen", [])
+                 if z.get("ort") == SYSTEM_EINSTELLUNGEN and z["id"].startswith("einstellung:")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if len(werte) != 2 or not all(type(w) is int for w in werte.values()):
+        return None
+    return werte
+
+
+def _setze_werte(text, daten, werte):
+    """Neuer Datei-Text (ohne BOM) mit den Werten; None, wenn das nicht sicher geht. `daten` ist `text`
+    als TOML gelesen."""
+    import tomllib
+    zeilen = text.split("\n")
+    ende = next((i for i, z in enumerate(zeilen) if z.lstrip().startswith("[")), len(zeilen))
+    cr = "\r" if "\r\n" in text else ""
+    davor = []
+    for schluessel, zahl in werte.items():
+        if schluessel not in daten:
+            davor.append("%s = %d%s\n" % (schluessel, zahl, cr))
+            continue
+        if type(daten[schluessel]) is int and daten[schluessel] == zahl:
+            continue
+        muster = re.compile(r"([ \t]*%s[ \t]*=[ \t]*)[+-]?[0-9][0-9_]*([ \t]*(?:#[^\r]*)?\r?)"
+                            % re.escape(schluessel))
+        treffer = [(i, m) for i in range(ende) for m in [muster.fullmatch(zeilen[i])] if m]
+        if len(treffer) != 1:
+            return None
+        i, m = treffer[0]
+        zeilen[i] = m.group(1) + str(zahl) + m.group(2)
+    neu = "".join(davor) + "\n".join(zeilen)
+    try:
+        gegen = tomllib.loads(neu)
+    except (ValueError, RuntimeError):
+        return None
+    # Nur die zwei Schluessel duerfen sich aendern (etwa nicht eine gleich aussehende Zeile in einem Text).
+    return neu if gegen == {**daten, **werte} else None
+
+
+def _fenster_einrichten(schreiben):
+    """Schritt 3: die Fenstergroesse in der System-`config.toml`; Exit 0 oder 2. Gibt nie Datei-Inhalt aus."""
+    pfad = system_datei(vorlage=SYSTEM_EINSTELLUNGEN)
+    werte = _fenster_soll()
+    if werte is None:
+        sys.stderr.write("Abbruch: die zwei Soll-Zeilen fuer %s fehlen oder sind keine Ganzzahlen "
+                         "(nichts geschrieben)\n" % SYSTEM_EINSTELLUNGEN)
+        return 2
+    soll_zeilen = "".join("%s = %d\n" % paar for paar in werte.items())
+    try:
+        os.lstat(pfad)
+        fehlt = False
+    except (FileNotFoundError, NotADirectoryError):
+        fehlt = True
+    except OSError as fehler:
+        sys.stderr.write("Abbruch: Datei nicht lesbar: %s (%s)\n" % (pfad, type(fehler).__name__))
+        return 2
+    try:
+        import tomllib
+        roh = b"" if fehlt else pfad.read_bytes()
+        text = roh.decode("utf-8-sig")
+        daten = tomllib.loads(text)
+    except (ImportError, OSError, ValueError, RuntimeError) as fehler:   # nie Parser-Text oder Inhalt
+        sys.stderr.write("Abbruch: Datei nicht lesbar oder kein TOML: %s (%s)\n" % (pfad, type(fehler).__name__))
+        return 2
+    print("Zieldatei: %s%s" % (pfad, " (fehlt)" if fehlt else ""))
+    print(soll_zeilen, end="")
+    if all(type(daten.get(k)) is int and daten[k] == w for k, w in werte.items()):
+        print("Keine Aenderung: beide Werte sind schon richtig.")
+        return 0
+    neu = _setze_werte(text, daten, werte)
+    if neu is None:
+        sys.stderr.write("Abbruch: ein Wert steht nicht als einfache Zahl-Zeile oberster Ebene da (nichts "
+                         "geschrieben): %s\nVon Hand auf diese Zeilen bringen:\n%s" % (pfad, soll_zeilen))
+        return 2
+    if not schreiben:
+        print("Aenderung noetig: die zwei Werte werden gesetzt.")
+        return 0
+    if roh.startswith(codecs.BOM_UTF8):
+        neu = "\ufeff" + neu
+    sicherung, vorher_kaputt = None, set()
+    try:
+        vorher_kaputt = _kaputt_dateien(pfad)
+        _schreibprobe(pfad.parent)
+        if not fehlt:
+            ziel = _sicherung(pfad)
+            ziel.write_bytes(roh)
+            sicherung = ziel
+        with contextlib.redirect_stdout(io.StringIO()):
+            atomic_write_text(pfad, neu, caller_hint="codex haken einrichten")
+        if pfad.read_bytes() != neu.encode("utf-8"):
+            raise ValueError("Nachlesen weicht vom Soll ab")
+    except (OSError, ValueError) as fehler:
+        sys.stderr.write("Abbruch: Schreiben fehlgeschlagen: %s (%s)\n" % (pfad, type(fehler).__name__))
+        if isinstance(fehler, PermissionError):
+            sys.stderr.write("Kein Schreibrecht. Als Administrator diese Zeilen oben (vor der ersten Tabelle) "
+                             "in die Datei eintragen:\n%s" % soll_zeilen)
+        _nach_fehlschlag(pfad, None, sicherung, vorher_kaputt)
+        return 2
+    if sicherung is not None:
+        print("Sicherung: %s" % sicherung)
+    print("Geschrieben: %s" % pfad)
+    return 0
+
+
 def _system_und_benutzer(einstieg_text, schreiben, ohne_diff, gerueckt):
     """Vorgabe ohne `--datei`: erst die System-Datei setzen, dann die KS-Eintraege aus den
-    Benutzer-Dateien nehmen. Scheitert Schritt 1, bleiben die Benutzer-Dateien unberuehrt."""
+    Benutzer-Dateien nehmen, dann die Fenstergroesse. Scheitert Schritt 1, bleibt alles Weitere aus."""
     ziel = system_datei()
     if ziel is None:
         sys.stderr.write("Abbruch: System-Ort nicht bestimmbar, die Variable ProgramData ist leer "
@@ -497,17 +623,20 @@ def _system_und_benutzer(einstieg_text, schreiben, ohne_diff, gerueckt):
     gesperrt = []
     codes = [_richte_ein(pfad, gattung, einstieg_text, schreiben, ohne_diff, setzen=False, gerueckt=gerueckt)
              for pfad, gattung in codex_dateien(gesperrt=gesperrt)]
+    print("Schritt 3: Codex-Fenstergroesse in die System-config.toml setzen")
+    codes.append(_fenster_einrichten(schreiben))
     return max(codes + ([2] if gesperrt else []))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="KS-Codex-Haken in die System-Datei einrichten (Vorgabe: Trockenlauf).")
+        description="KS-Codex-Haken und Fenstergroesse in die System-Dateien einrichten (Vorgabe: Trockenlauf).")
     parser.add_argument("--schreiben", action="store_true",
                         help="wirklich schreiben (vorher Sicherungskopie daneben)")
     parser.add_argument("--datei", default=None,
-                        help="nur in diese Zieldatei setzen (Vorgabe: System-Datei unter ProgramData, danach "
-                             "KS-Eintraege aus den Benutzer-Dateien nehmen)")
+                        help="nur in diese hooks.json setzen, ohne Fenstergroesse (Vorgabe: System-Datei unter "
+                             "ProgramData, danach KS-Eintraege aus den Benutzer-Dateien nehmen und die "
+                             "System-config.toml setzen)")
     parser.add_argument("--ohne-diff", action="store_true",
                         help="nur Trockenlauf: keine Zeile der Zieldateien ausgeben")
     args = parser.parse_args(argv)

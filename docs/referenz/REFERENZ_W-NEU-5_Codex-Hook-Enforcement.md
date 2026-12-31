@@ -16,7 +16,7 @@ Gemessen (`plan/_runtime/R6_REST3_messungen.md` Punkt 0.1b, CW-Praxistest; CW-Ba
 
 **Neue Verdrahtung:**
 
-- Einziger Schutz-Eintrag liegt seit Ticket #2981 nicht mehr in der (leeren) Projekt-Datei `.codex/hooks.json`, sondern in der Benutzer-Datei `~/.codex/hooks.json` (eingetragen von `scripts/codex_haken_einrichten.py`) und ruft über `scripts/hooks/codex_user_einstieg.py` den Wächter `scripts/hooks/codex_gate_adapter.py` im Hauptordner auf.
+- Einziger Schutz-Eintrag liegt seit Ticket #2981 nicht mehr in der (leeren) Projekt-Datei `.codex/hooks.json`, sondern heute in der System-Datei `%ProgramData%/OpenAI/Codex/hooks.json` (seit #6109; eingetragen von `scripts/codex_haken_einrichten.py`) und ruft über `scripts/hooks/codex_user_einstieg.py` den Wächter `scripts/hooks/codex_gate_adapter.py` im Hauptordner auf. Rückweg: gezielt den KS-Eintrag dort entfernen oder die Sicherungskopie `hooks.json.ks-sicherung-…` daneben zurücklegen.
 - `.codex/config.toml` enthält keine Hooks mehr.
 - Codex lädt Hooks aus dem Hauptordner `<Hauptordner>/.codex/`. Die Hooks müssen durch Hans getrustet werden (`/hooks`).
 
