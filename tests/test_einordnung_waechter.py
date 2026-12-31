@@ -1360,3 +1360,40 @@ def test_sperr_text_nennt_fehlende_bedingung(waechter, monkeypatch, tmp_path, ae
     assert belegt is False and "fehlt: " in grund and nennt in grund
     assert "sha:" + waechter.ziel_karte_abdruck(NEU_PAPIER) in grund and "„<Hans-Wortlaut>“ sha:<12 hex>" in grund
     assert WORT not in grund and "ursprünglichen Kommentar" in grund
+
+
+@pytest.mark.parametrize("weise", ["--merge", "--apply"])
+def test_go_ticket_waehrend_eines_rebase(waechter, monkeypatch, tmp_path, weise):
+    repo = _repo(tmp_path, GO_ZWEIG)
+    wer = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+
+    def stand(zahl):
+        (repo / "scripts/einordnung.py").write_text("x = %d\n" % zahl, encoding="utf-8")
+        _git_still(repo, *wer, "commit", "-q", "--no-verify", "-a", "-m", "stand")
+
+    _git_still(repo, "branch", "basis")
+    stand(2)
+    _git_still(repo, "checkout", "-q", "basis")
+    stand(3)
+    _git_still(repo, "checkout", "-q", GO_ZWEIG)
+    halt = subprocess.run(["git", "-C", str(repo), *wer, "rebase", weise, "basis"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", timeout=TEST_TIMEOUT,
+                          **verborgen_kwargs())
+    assert halt.returncode != 0, halt.stdout + halt.stderr
+    _kommentar(monkeypatch, (_kommentar_text(waechter), None))
+    ablage = repo / "docs"  # Unterordner ohne Ticket-Nummer im Pfad
+    ablage.mkdir()
+    eingabe = _karte(ablage, _go_zeile(waechter))
+    aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")
+    assert aus == "" and zeile["lage"]["ziel_karte_go"] is True
+
+    # Auch in einem zweiten Arbeitsordner desselben Repos.
+    _git_still(repo, "rebase", "--abort")
+    _git_still(repo, "checkout", "-q", "basis")
+    baum = tmp_path / "baum"
+    _git_still(repo, "worktree", "add", "-q", str(baum), GO_ZWEIG)
+    halt = subprocess.run(["git", "-C", str(baum), *wer, "rebase", weise, "basis"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", timeout=TEST_TIMEOUT,
+                          **verborgen_kwargs())
+    assert halt.returncode != 0, halt.stdout + halt.stderr
+    assert waechter._ticket_aus_zweig(baum) == "915"

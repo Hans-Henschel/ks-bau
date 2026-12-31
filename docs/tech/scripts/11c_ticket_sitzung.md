@@ -84,7 +84,9 @@ Direkt nach den Kommentar-Zeilen steht je Vorfahr mit Ereignissen ein Block „E
 
 - Verglichen wird `merge-base(origin/main, HEAD)` gegen `HEAD`. Geprüft werden Karten, deren bisheriger Ort unter `docs/vorhaben/` oder `_archive/` liegt; als neuer Ort einer umgezogenen Karte zählt jede `.md`.
 - Frei: unveränderte Karte; neuer Plan (Erst-Entwurf); reiner Umzug; geänderte Link-Pfade, wenn der Kartentext sonst gleich ist und jeder Link der Reihe nach dasselbe vorhandene Dokument mit demselben Anker meint (gleicher Pfad im Repo oder im Zweig dorthin verschoben, auch als vollständig mitgezogener Ordner); volle Repo-Pfade in Text und Inline-Code, die auf das verschobene Dokument nachgezogen sind. Netz-Adressen und reine Anker müssen zeichengleich sein.
-- Sonst braucht die Endfassung eine passende, neue und belegte Zeile; eine von mehreren genügt. Eine Karte, die weder unverändert umgezogen noch mit Freigabe geändert ist, gilt als verschwunden.
+- Sonst braucht die Endfassung eine passende, neue und belegte Zeile; eine von mehreren genügt.
+- Umzug: Als neuer Ort gilt nur ein Pfad, den Git als umbenannt meldet, oder eine Karte mit gleichem Text. Sonst gilt die Karte als verschwunden; dann Umzug und Änderung getrennt landen.
+- Go-Zeilen und Leerzeilen: Rand-Leerzeilen zählen nicht zur Änderung. Ein Umzug ist nur frei, wenn die Go-Zeilen dieselben bleiben; neue müssen belegt sein, und beim Umzug mit gleichem Text darf keine bisherige entfallen.
 - Nicht lesbar (Git oder Kommentar) heißt nicht belegt: Exit 2; beim Kommentar später erneut landen. Je Zeile höchstens eine Kommentar-Lesung, 30 s (`LANDEN_GO_ZEIT`).
 
 ## W3: Herkunft, Zustand und Ersatz (#3190)

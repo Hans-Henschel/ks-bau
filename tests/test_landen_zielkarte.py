@@ -5,18 +5,27 @@ Tore der Pruefreihe sind ersetzt. Wie GitHub wirklich antwortet, faengt diese Da
 """
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
-import einordnung_waechter as waechter  # noqa: E402
-import halte_tafel  # noqa: E402
-import ticket_sitzung as ts  # noqa: E402
+PFADE = (str(ROOT / "scripts"), str(ROOT / "scripts" / "hooks"))
+# H4: der Suchpfad gilt nur fuer den Import und je Test, danach steht er wie vorher.
+with pytest.MonkeyPatch.context() as _patch:
+    for _pfad in PFADE:
+        _patch.syspath_prepend(_pfad)
+    import einordnung_waechter as waechter
+    import halte_tafel
+    import ticket_sitzung as ts
+
+
+@pytest.fixture(autouse=True)
+def _suchpfad(monkeypatch):
+    for pfad in PFADE:
+        monkeypatch.syspath_prepend(pfad)
+
 
 NR = "915"
 ZWEIG = "ticket/915-karte"
@@ -24,6 +33,8 @@ ORDNER = "docs/vorhaben/sys/915-plan/"
 PLAN = ORDNER + "BAUPLAN_X.md"
 ARCHIV = "_archive/vorhaben/BAUPLAN_X.md"
 WORT = "Die Karte ist so abgenommen"
+# Fuellt Plan-Dateien, damit Git einen Umzug mit geaenderter Karte als umbenannt erkennt.
+FUELLUNG = "".join("\nAbsatz %d bleibt beim Umzug stehen.\n" % i for i in range(8))
 
 
 def _git(repo, *args):
@@ -192,9 +203,9 @@ def test_link_vergleich(tmp_path, monkeypatch, fall):
 
 
 def test_verschobene_und_verschwundene_karten(tmp_path, monkeypatch):
-    alt = _plan("- Ziel alt", "[A](a.md)")
+    alt = _plan("- Ziel alt", "[A](a.md)") + FUELLUNG
     basis = {PLAN: alt, ORDNER + "a.md": "a\n"}
-    umzug = _plan("- Ziel alt", "[A](../../docs/vorhaben/sys/915-plan/a.md)")
+    umzug = _plan("- Ziel alt", "[A](../../docs/vorhaben/sys/915-plan/a.md)") + FUELLUNG
     anders = _plan("- Ziel neu")
     gerufen = _kommentare(monkeypatch, anders)
 
@@ -211,9 +222,9 @@ def test_verschobene_und_verschwundene_karten(tmp_path, monkeypatch):
     # Zeichengleicher relativer Link, der am neuen Ort woandershin zeigt.
     assert ARCHIV in fall("link_woanders", {ARCHIV: alt, "_archive/vorhaben/a.md": "fremd\n"})
     assert "verschwunden" in fall("geloescht", {})
-    assert ARCHIV in fall("umzug_mit_aenderung", {ARCHIV: anders})
+    assert ARCHIV in fall("umzug_mit_aenderung", {ARCHIV: anders + FUELLUNG})
     assert gerufen == []
-    assert fall("umzug_mit_freigabe", {ARCHIV: _plan("- Ziel neu", _go(anders))}) == ""
+    assert fall("umzug_mit_freigabe", {ARCHIV: _plan("- Ziel neu", _go(anders)) + FUELLUNG}) == ""
     # Wegschieben und am alten Pfad neu anlegen.
     mangel = fall("neu_am_alten_pfad", {ARCHIV: umzug, PLAN: anders}, weg=False)
     assert PLAN in mangel and ARCHIV not in mangel
@@ -303,13 +314,25 @@ def test_nur_plan_orte_zaehlen(tmp_path, monkeypatch):
     _schreiben(repo, ARCHIV, basis[ARCHIV])
     (repo / PLAN).unlink()
     for ort in ("docs/neu.md", andere[0]):
-        _schreiben(repo, ort, _plan("- Ziel neu"))
+        _schreiben(repo, ort, _plan("- Ziel alt"))
         _commit(repo)
-        mangel = _reihe(monkeypatch, repo)
-        assert ort in mangel and "sha:" in mangel, mangel
+        assert _reihe(monkeypatch, repo) == "", ort
         _git(repo, "checkout", "-q", "refs/remotes/origin/main", "--", andere[0])
         (repo / "docs/neu.md").unlink(missing_ok=True)
         _commit(repo, "zurueck")
+    # Eine geaenderte Karte an einem vorhandenen Ort gilt nicht als Umzug.
+    _schreiben(repo, andere[0], _plan("- Ziel neu"))
+    (repo / PLAN).unlink(missing_ok=True)
+    _commit(repo)
+    mangel = _reihe(monkeypatch, repo)
+    assert PLAN in mangel and "verschwunden" in mangel, mangel
+    _git(repo, "checkout", "-q", "refs/remotes/origin/main", "--", andere[0])
+    _commit(repo, "zurueck")
+    # Von Git als umbenannt gemeldet und geaendert: die Freigabe wird am neuen Ort verlangt.
+    _schreiben(repo, "docs/neu.md", _plan("- Ziel neu"))
+    _commit(repo)
+    mangel = _reihe(monkeypatch, repo)
+    assert "docs/neu.md" in mangel and "sha:" in mangel, mangel
     assert gerufen == []
 
 
@@ -374,3 +397,52 @@ def test_nachgezogene_pfadnennung(tmp_path, monkeypatch):
     assert "Freigabe" in fall("anderes_dokument", karte(andere))
     assert "Freigabe" in fall("text_dazu", karte(b_neu, " und mehr"))
     assert "Freigabe" in fall("text_dazu_mit_umzug", karte(b_neu, " und mehr"), plan=ARCHIV)
+
+
+def test_neuer_plan_ersetzt_keine_verschwundene_karte(tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "r", {PLAN: _plan("- Ziel alt") + FUELLUNG})
+    anderer = "# Ganz anderer Plan\n\n## Ziel-Karte\n\n- Vorhaben B\n\n## Weg\n\nb\n"
+    (repo / PLAN).unlink()
+    _schreiben(repo, ORDNER + "BAUPLAN_NEU.md",
+               anderer.replace("- Vorhaben B", "- Vorhaben B\n" + _go(anderer)))
+    _commit(repo)
+    gerufen = _kommentare(monkeypatch, anderer)
+    mangel = _reihe(monkeypatch, repo)
+    assert PLAN in mangel and "verschwunden" in mangel and "getrennt landen" in mangel, mangel
+    assert gerufen == []
+
+
+def test_umzug_mit_neuer_go_zeile_wird_geprueft(tmp_path, monkeypatch):
+    karte = _plan("- Ziel")
+    alte, neue = _go(karte), _go(karte, kommentar="2")
+    basis = {PLAN: _plan("- Ziel", alte) + FUELLUNG}
+    gerufen = _kommentare(monkeypatch, karte)
+
+    def fall(name, *zeilen):
+        repo = _repo(tmp_path / name, basis)
+        (repo / PLAN).unlink()
+        _schreiben(repo, ARCHIV, _plan("- Ziel", *zeilen) + FUELLUNG)
+        _commit(repo)
+        return _reihe(monkeypatch, repo)
+
+    assert fall("unveraendert", alte) == "" and gerufen == []
+    unbelegt = neue.replace("sha:" + waechter.ziel_karte_abdruck(karte), "sha:000000000000")
+    assert ARCHIV in fall("unbelegt", alte, unbelegt) and gerufen == []
+    for name, zeilen in (("entfallen", ()), ("ersetzt", (neue,))):
+        mangel = fall(name, *zeilen)
+        assert ARCHIV in mangel and "Go-Zeile beim Umzug entfallen" in mangel, mangel
+    assert gerufen == []
+    assert fall("belegt", alte, neue) == ""
+    assert [g.rsplit("/", 1)[1] for g in gerufen] == ["2"]
+
+
+def test_leerzeilen_am_rand_sind_keine_aenderung(tmp_path, monkeypatch):
+    karte = _plan("- Ziel")
+    go = _go(karte)
+    repo = _repo(tmp_path / "r", {PLAN: _plan("- Ziel", go)})
+    gerufen = _kommentare(monkeypatch)
+    for zeilen in (("", "- Ziel", go, ""), ("- Ziel", "", go), ("- Ziel", go, "", "")):
+        _schreiben(repo, PLAN, _plan(*zeilen))
+        _commit(repo)
+        assert _reihe(monkeypatch, repo) == "", zeilen
+    assert gerufen == []

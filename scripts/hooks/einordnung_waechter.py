@@ -689,6 +689,11 @@ def _karten_vergleich(git, zweig, zeit):
     def geruest(zeilen):
         return _links_trennen("\n".join(z for z in zeilen if _go_treffer(z) is None).strip("\n"))
 
+    def rein(pfad, ort, alt, neu, a, n):
+        """Gleicher Karten-Text, dieselben Dokumente und dieselben Go-Zeilen."""
+        return (_text_gleich(a[0], n[0], staende.umbenannt) and _links_gleich((pfad, a[1]), (ort, n[1]), staende)
+                and not _neue_go_zeilen(alt, neu) and not _neue_go_zeilen(neu, alt))
+
     offen = []            # (alter Pfad, neuer Pfad, alter Text, neuer Text)
     verschwunden = []     # (Pfad, alter Text, Karten-Zeilen)
     neue_orte = {}        # Pfad -> (neuer Text, Karten-Zeilen)
@@ -706,8 +711,7 @@ def _karten_vergleich(git, zweig, zeit):
         if vorher is not None and nachher is not None:
             if vorher == nachher:
                 continue
-            a, n = _links_trennen("\n".join(vorher)), _links_trennen("\n".join(nachher))
-            if not (_text_gleich(a[0], n[0], staende.umbenannt) and _links_gleich((pfad, a[1]), (pfad, n[1]), staende)):
+            if not rein(pfad, pfad, alt, neu, geruest(vorher), geruest(nachher)):
                 offen.append((pfad, pfad, alt, neu))
         elif vorher is not None:
             verschwunden.append((pfad, alt, vorher))
@@ -717,10 +721,9 @@ def _karten_vergleich(git, zweig, zeit):
     # Erst alle reinen Umzuege zuordnen, damit ein spaeterer Rest keinen passenden Ort wegnimmt.
     rest = []
     for pfad, alt, zeilen in verschwunden:
-        text_alt, links_alt = geruest(zeilen)
-        for ort, (_, zeilen_neu) in neue_orte.items():
-            text_neu, links_neu = geruest(zeilen_neu)
-            if _text_gleich(text_alt, text_neu, staende.umbenannt) and _links_gleich((pfad, links_alt), (ort, links_neu), staende):
+        alt_geruest = geruest(zeilen)
+        for ort, (neu, zeilen_neu) in neue_orte.items():
+            if rein(pfad, ort, alt, neu, alt_geruest, geruest(zeilen_neu)):
                 del neue_orte[ort]
                 break
         else:
@@ -732,19 +735,16 @@ def _karten_vergleich(git, zweig, zeit):
         if ort not in neue_orte:
             ort = next((o for o, (_, z) in neue_orte.items()
                         if _text_gleich(geruest(zeilen)[0], geruest(z)[0], staende.umbenannt)), None)
-        if ort is not None:
-            offen.append((pfad, ort, alt, neue_orte.pop(ort)[0]))
+        if ort is None:
+            maengel.append("%s · Karte verschwunden (von Git nicht als umbenannt gemeldet, Kartentext an keinem neuen "
+                           "Ort gleich). Umzug und Änderung getrennt landen." % pfad)
             continue
-        gruende = []
-        for ort, (neu, _) in neue_orte.items():
-            grund = _freigabe_grund(alt, neu, tickets(pfad, ort), zeit)
-            if not grund:
-                del neue_orte[ort]
-                break
-            gruende.append(_mangel(ort, neu, grund))
+        neu, zeilen_neu = neue_orte.pop(ort)
+        if _text_gleich(geruest(zeilen)[0], geruest(zeilen_neu)[0], staende.umbenannt) and _neue_go_zeilen(neu, alt):
+            maengel.append("%s · Go-Zeile beim Umzug entfallen. Die bisherigen `Ziel-Karten-Go:`-Zeilen "
+                           "mitnehmen." % ort)
         else:
-            maengel.append("%s · Karte verschwunden (weder unverändert umgezogen noch mit Freigabe geändert)." % pfad
-                           + "".join(" Neuer Ort: " + g for g in gruende))
+            offen.append((pfad, ort, alt, neu))
 
     for alt_pfad, pfad, alt, neu in offen:
         grund = _freigabe_grund(alt, neu, tickets(alt_pfad, pfad), zeit)
@@ -818,8 +818,20 @@ def _ticket_aus_name(zweig):
 
 
 def _ticket_aus_zweig(cwd):
-    """Ticket-Nummer (Text) aus dem Zweig `ticket/<nr>-...` am cwd; sonst None (auch ausserhalb eines Repos)."""
-    return _ticket_aus_name(_git(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip())
+    """Ticket-Nummer (Text) aus dem Zweig `ticket/<nr>-...` am cwd; sonst None (auch ausserhalb eines Repos).
+
+    Waehrend eines Rebase ist HEAD losgeloest; der Zweig steht dann in der `head-name`-Datei des Rebase."""
+    zweig = _git(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if zweig == "HEAD":
+        orte = _git(cwd, "rev-parse", "--git-path", "rebase-merge/head-name",
+                    "--git-path", "rebase-apply/head-name").stdout.splitlines()
+        for ort in orte:
+            try:
+                zweig = (Path(cwd) / ort).read_text(encoding="utf-8").strip().removeprefix("refs/heads/")
+                break
+            except (OSError, UnicodeError):  # Datei fehlt oder ist unlesbar: kein Ticket aus dieser Quelle.
+                continue
+    return _ticket_aus_name(zweig)
 
 
 def _h4_nicht_an(ticket):
