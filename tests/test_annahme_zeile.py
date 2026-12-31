@@ -74,6 +74,110 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+@pytest.mark.parametrize('abdeckung', ['luecke', 'ganz', 'stillstand'])
+def test_kontingent_heisst_geschaetzt_und_nie_mindestens(welt, abdeckung):
+    """Verify RED: kurze Laufzeit bekommt den ganzen Anstieg als Untergrenze.
+    Naechster Auftrag-Anteiltest hat keine ungemessene Nutzung im Intervall.
+    Betroffen: scripts/annahme_zeile.py, dieser Test, Doku 14; Abhaengigkeiten:
+    gh/_gh_json, mb.huellen_holen/kosten_holen unveraendert; weitere leer.
+    """
+    h, preise, _, _, run = welt
+    start, dauer = (0, 60) if abdeckung == 'ganz' else (30, 10)
+    anstieg = 0 if abdeckung == 'stillstand' else 10
+    h.append(messlauf('kurz', start, dauer, 10, 0, 10+anstieg, 60))
+    preise['spur-kurz'] = 1
+    args = ('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    b = run(*args)
+    q = b['auftraege'][0]['kontingent'][0]
+    assert q['anteile'][0]['prozentpunkte'] == anstieg
+    assert q['ungewiss'] == (['nicht erfasste Nutzung möglich'] if abdeckung == 'luecke' else [])
+    s = run(*args, '--laeufe', json_ausgabe=False)
+    fensterzeilen = [z for z in s.splitlines() if 'Reset ' in z]
+    assert len(fensterzeilen) == 3  # Lauf, Auftrag, Ausgangswert.
+    assert all('geschätzt ' in z and 'mindestens ' not in z for z in fensterzeilen)
+    assert 'nicht erfasste Nutzung' in s
+    # Ohne jeden Preis bleibt die Ausgangswert-Summe unbekannt, nie Untergrenze.
+    preise.clear()
+    s = run(*args, json_ausgabe=False)
+    assert 'Summe Listenpreis: unbekannt' in s
+    assert 'mindestens unbekannt' not in s
+
+
+@pytest.mark.parametrize('abstand', [1, az.RESET_TOLERANZ, az.RESET_TOLERANZ+1])
+def test_ausgangswert_fasst_dasselbe_fenster_trotz_reset_schwankung_zusammen(welt, abstand):
+    """Verify RED: ticketlokale Anker desselben Fensters ergeben zwei Zeilen.
+    Naechster Ausgangswert-Fenstertest hat identische Anker, keinen Jitter.
+    """
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.extend([messlauf('a', 0, 10, 0, 0, 2, 10),
+              # Fremder Messpunkt trennt die ticketlokalen Startanker.
+              messlauf('punkt', 20, 0, 2, 20, 2, 20, reset=1000+abstand, set_id='99'),
+              messlauf('b', 30, 10, 2, 30, 5, 40, reset=1000+abstand, set_id='42')])
+    preise.update({r['traceId']: 1 for r in h})
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    anteile = b['ausgangswert']['kontingent_summe']['anteile']
+    assert [a['prozentpunkte'] for a in anteile] == ([5] if abstand <= az.RESET_TOLERANZ else [2, 3])
+    assert anteile[0]['reset'] == START.timestamp()+1000
+
+
+@pytest.mark.parametrize('grenze', [None, 50])
+def test_pr_der_waehrend_der_abfrage_nach_vorn_rueckt_geht_nicht_verloren(monkeypatch, grenze):
+    """Verify RED: UPDATED_AT-Verschiebung vor den Cursor verliert einen PR.
+    Naechster juengste-Test hat statische Seiten, keinen verschobenen PR.
+    Auch Nachlesen ueber mehrere Seiten, inklusive Startzeit und Entdoppelung.
+    """
+    class Uhr(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return az.zeit(stamp(200))
+    monkeypatch.setattr(az, 'datetime', Uhr)
+    anfragen = []
+    vorne = 0
+    def gh(args, cwd):
+        nonlocal vorne
+        after = next((a for a in args if a.startswith('after=')), None)
+        anfragen.append(after)
+        if after is None:
+            vorne += 1
+            rows = ([dict(pr(number=1), updatedAt=stamp(190))] if vorne == 1 else
+                    [dict(pr(42, number=2), updatedAt=stamp(201))])
+            cursor, weiter = 'erste', True
+        elif after == 'after=erste':
+            rows = ([pr(43, 40, 3)] if vorne == 1 else
+                    [dict(pr(number=1), updatedAt=stamp(200))])
+            cursor, weiter = 'zweite', vorne != 1
+        else:
+            assert vorne == 2 and after == 'after=zweite'
+            rows, cursor, weiter = [pr(43, 40, 3)], None, False
+        return {'data': {'repository': {'pullRequests': {'nodes': rows, 'pageInfo': {
+            'hasNextPage': weiter, 'endCursor': cursor}}}}}, ''
+    monkeypatch.setattr(az, '_gh_json', gh)
+    rows = az.prs_holen('erfunden/code', [], von=az.zeit(stamp(grenze)) if grenze else None)
+    assert {p['number'] for p in rows} == {1, 2, 3}
+    assert len(rows) == 3
+    assert anfragen == [None, 'after=erste', None, 'after=erste', 'after=zweite']
+
+
+def test_planer_und_testschreiber_sind_keine_nacharbeit(welt):
+    """Verify RED: anlass=bau zaehlt Plan/Test als Nachbau und Stufenluecke.
+    Naechster Nacharbeits-Test prueft ungebundene Audits statt Bau-Rollen.
+    Posten Bau bleibt inklusive Testschreiber, alle Laeufe bleiben sichtbar.
+    """
+    h, _, _, _, run = welt
+    h.extend([huelle('audit', pruef_art='audit', pruefung_id='r1'),
+              huelle('plan', 20, anlass='bau', rolle='planer'),
+              huelle('test', 30, anlass='bau', rolle='test-schreiber'),
+              huelle('bau', 40, anlass='bau', rolle='bauer')])
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z = b['auftraege'][0]
+    assert z['nacharbeit'] == z['bau_stufe_nicht_erfasst'] == 1
+    assert b['ausgangswert']['median_nacharbeit'] == 1
+    assert not z['nacharbeit_unvollstaendig']
+    assert {r['id'] for r in z['laeufe']} == {'audit', 'plan', 'test', 'bau'}
+    assert next(p['anzahl'] for p in z['posten'] if p['name'] == 'Bau') == 2
+
+
 @pytest.mark.parametrize('art', ['audit', 'plan', 'kontra', 'treue'])
 @pytest.mark.parametrize('mit_ok', [False, True])
 def test_runde_mit_unlesbarem_status_ist_weder_gescheitert_noch_null(welt, art, mit_ok):
@@ -215,7 +319,8 @@ def test_ausgangswert_nennt_kontingent_je_konto_und_fenster(welt, lesen):
     s = run(*args, json_ausgabe=False)
     if lesen:
         assert 'Ausgangswert Kontingent Konto erfunden/defa:weekly Reset' in s
-        assert 'mindestens 5,0 Prozentpunkte' in s
+        # Runde 4: Kontingent ist eine Schaetzung, keine Untergrenze.
+        assert 'geschätzt 5,0 Prozentpunkte' in s
         assert 'Ausgangswert Kontingent Rest ungewiss: 1 von 7 Läufen' in s
     else:
         assert 'Ausgangswert Kontingent: nicht abgefragt' in s
@@ -494,7 +599,8 @@ def test_kontingent_nimmt_den_stand_vor_dem_ersten_start_mit(welt):
     preise['spur-a'] = 1
     q = run('41')['auftraege'][0]['kontingent'][0]
     assert q['anteile'][0]['prozentpunkte'] == 3
-    assert q['ungewiss'] == ['Laufzeit nicht ganz abgedeckt']
+    # Runde 4: vor dem Lauf liegt zugleich ungemessene Nutzung im Intervall.
+    assert q['ungewiss'] == ['Laufzeit nicht ganz abgedeckt', 'nicht erfasste Nutzung möglich']
 
 
 def messlauf(i, start, dauer, p0, t0, p1, t1, reset=1000, **meta):
@@ -514,7 +620,8 @@ def test_kontingent_nennt_jede_nicht_abgedeckte_laufzeit(welt, spaeter):
     preise['spur-a'] = 1
     q = run('41')['auftraege'][0]['kontingent'][0]
     assert sum(a['prozentpunkte'] for a in q['anteile']) == (5 if spaeter else 2)
-    assert q['ungewiss'] == ([] if spaeter else ['Laufzeit nicht ganz abgedeckt'])
+    # Spaeterer Punkt schliesst die Messluecke, aber 30..31 hat keinen erfassten Lauf.
+    assert q['ungewiss'] == (['nicht erfasste Nutzung möglich'] if spaeter else ['Laufzeit nicht ganz abgedeckt'])
     konten = [a for a in anfragen if isinstance(a, dict) and 'filter' in a and
               any(f.get('key') == 'konto' for f in json.loads(a['filter']))]
     assert len(konten) == 1
@@ -766,7 +873,8 @@ def test_kontingent_steht_je_auftrag_mit_mindestwert_und_rest(welt):
     assert q['rest_ungewiss_laeufe'] == 1
     assert q['gruende'] == {'Stand fehlt oder ist unlesbar': 1}
     s = run('41', json_ausgabe=False)
-    assert 'mindestens 5,0 Prozentpunkte' in s and 'mindestens unter 0,1 Prozentpunkte' in s
+    # Runde 4: gleicher Rechenwert, ehrlich als Schaetzung benannt.
+    assert 'geschätzt 5,0 Prozentpunkte' in s and 'geschätzt unter 0,1 Prozentpunkte' in s
     assert 'Rest ungewiss: 1' in s and 'Stand fehlt oder ist unlesbar: 1' in s
 
 
@@ -835,7 +943,8 @@ def test_juengste_beendet_die_pr_abfrage_sobald_nichts_neueres_kommen_kann(monke
     von = az.zeit(stamp(60)) if modus == 'fenster' else None
     ts = az.auftraege_holen([], 2, von, az.zeit(stamp(150)) if von else None)
     assert [t['nr'] for t in ts] == [42, 41]
-    assert graph == [0, 1, 2]
+    # Runde 4: eine Kopfseite nachlesen; keine weitere Vollhistorie.
+    assert graph == [0, 1, 2, 0]
     # Listenfunde werden seit Audit-Runde 1 behalten; nichts wird verworfen.
     assert [{p['number'] for p in t['prs']} for t in ts] == [{4, 142}, {1, 2, 141}]
     assert set(gesucht) == {(f'erfunden/{repo}', nr) for repo in ('code', 'papier') for nr in (41, 42)}
@@ -1006,12 +1115,12 @@ def test_kontingent_ungewiss_bei_fehlendem_preis_oder_mehreren_anmeldungen(welt)
     a['metadata']['kontingent_start'] = stand(20,0)
     a['output'] = json.dumps(dict(run_status='ok', duration_s=10, kontingent_ende=stand(10,10)))
     assert any('faellt' in g for g in run('41')['auftraege'][0]['kontingent'][0]['ungewiss'])
-    # Erst berechenbar, dann ein fallender Stand: bekannter Anteil bleibt Mindestwert.
+    # Erst berechenbar, dann fallender Stand: Anteil bleibt geschaetzt (Runde 4).
     a['metadata']['kontingent_start'] = stand(0,0)
     h.append(huelle('b', 20, 10, kontingent_start=stand(5,20)))
     h[-1]['output'] = json.dumps(dict(run_status='ok', duration_s=10, kontingent_ende=stand(8,30)))
     preise['spur-b'] = 1
-    assert 'mindestens' in run('41', json_ausgabe=False) and 'Rest ungewiss' in run('41', json_ausgabe=False)
+    assert 'geschätzt' in run('41', json_ausgabe=False) and 'Rest ungewiss' in run('41', json_ausgabe=False)
 
 
 def test_pruefung_ohne_auftrag_bleibt_sichtbar(welt):
