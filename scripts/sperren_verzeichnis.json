@@ -1383,6 +1383,22 @@
   ],
   "blockt_ohne_sperre": [
     {
+      "werkzeug": "`ticket_sitzung.py landen` [Gegenpruefung Ziel-Karten]",
+      "haelt_an_bei": "geaenderte Ziel-Karte ohne belegte Freigabe-Zeile",
+      "dateien": [
+        "scripts/ticket_sitzung.py",
+        "scripts/hooks/einordnung_waechter.py"
+      ],
+      "symbole": [
+        {"datei": "scripts/ticket_sitzung.py", "symbol": "_karten_freigabe()"},
+        {"datei": "scripts/hooks/einordnung_waechter.py", "symbol": "karten_maengel()"}
+      ],
+      "deny": [],
+      "jobs": [],
+      "haken": [],
+      "saetze": []
+    },
+    {
       "werkzeug": "`popup_block.py` [Haken]",
       "haelt_an_bei": "Werkzeugname `RemoteTrigger`",
       "dateien": [
