@@ -1219,8 +1219,8 @@ def test_audit_r2_pr_link_mit_issues_url_geht_durch(waechter, monkeypatch, tmp_p
 @pytest.mark.parametrize("wort,kommentar,durch", [
     ("Ja", "Im „Jahr“ danach.", False),
     ("Ja", "„Ja“, so", True),
-    ("sh", "Nur der Fingerabdruck.", False),    # steckt allein im `sha:`-Token
-    ("sha", "Nur der Fingerabdruck.", False),
+    ("sha:abc123", "„sha:abc123“ steht hier.", False),    # ein `sha:`-Token zaehlt auch zitiert nicht mit
+    ("sha:abc123 gut", "„sha:abc123 gut“", False),
     ("vier Felder", "„vier\nFelder“ sind gut", True),
     ("vier Feld", "„vier Felder“ sind gut", False),
     ("ier Felder", "„vier Felder“ sind gut", False),

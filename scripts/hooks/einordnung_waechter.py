@@ -729,17 +729,28 @@ def _karten_vergleich(git, zweig, zeit):
         else:
             rest.append((pfad, alt, zeilen))
 
-    maengel = []
+    # Erst Git-Umbenennung und gleicher Text, dann der eindeutige Dateiname unter den noch freien Orten.
+    belegt = {}           # alter Pfad -> (neuer Pfad, neuer Text, Karten-Zeilen)
     for pfad, alt, zeilen in rest:
         ort = staende.umbenannt.get(pfad)
         if ort not in neue_orte:
             ort = next((o for o, (_, z) in neue_orte.items()
                         if _text_gleich(geruest(zeilen)[0], geruest(z)[0], staende.umbenannt)), None)
-        if ort is None:
+        if ort is not None:
+            belegt[pfad] = (ort, *neue_orte.pop(ort))
+
+    maengel = []
+    for pfad, alt, zeilen in rest:
+        if pfad not in belegt:
+            gleichnamig = [o for o in neue_orte if posixpath.basename(o) == posixpath.basename(pfad)]
+            if len(gleichnamig) == 1:
+                belegt[pfad] = (gleichnamig[0], *neue_orte.pop(gleichnamig[0]))
+        if pfad not in belegt:
             maengel.append("%s · Karte verschwunden (von Git nicht als umbenannt gemeldet, Kartentext an keinem neuen "
-                           "Ort gleich). Umzug und Änderung getrennt landen." % pfad)
+                           "Ort gleich, nicht genau ein neuer Ort mit demselben Dateinamen). Umzug und Änderung "
+                           "getrennt landen." % pfad)
             continue
-        neu, zeilen_neu = neue_orte.pop(ort)
+        ort, neu, zeilen_neu = belegt[pfad]
         if _text_gleich(geruest(zeilen)[0], geruest(zeilen_neu)[0], staende.umbenannt) and _neue_go_zeilen(neu, alt):
             maengel.append("%s · Go-Zeile beim Umzug entfallen. Die bisherigen `Ziel-Karten-Go:`-Zeilen "
                            "mitnehmen." % ort)

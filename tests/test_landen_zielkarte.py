@@ -412,6 +412,38 @@ def test_neuer_plan_ersetzt_keine_verschwundene_karte(tmp_path, monkeypatch):
     assert gerufen == []
 
 
+def test_stark_geaenderter_umzug_mit_freigabe(tmp_path, monkeypatch):
+    karte = _plan("- Ziel neu")
+    neu_gefasst = "".join("\nNeu gefasster Schritt %d.\n" % i for i in range(8))
+    frei = karte.replace("- Ziel neu", "- Ziel neu\n" + _go(karte)) + neu_gefasst
+    zweiter = "docs/vorhaben/sys/918-d/BAUPLAN_X.md"
+    gerufen = _kommentare(monkeypatch, karte)
+
+    def fall(name, dateien, basis=None, umzug=None):
+        repo = _repo(tmp_path / name, {PLAN: _plan("- Ziel alt") + FUELLUNG, **(basis or {})})
+        (repo / PLAN).unlink()
+        if umzug:
+            _nach(repo, umzug, ARCHIV)
+        for pfad, text in dateien.items():
+            _schreiben(repo, pfad, text)
+        _commit(repo)
+        # Voraussetzung: Git meldet den Plan nicht als umbenannt.
+        assert PLAN not in _git(repo, "diff", "--name-status", "-M", "--diff-filter=R", "origin/main", "HEAD")
+        return _reihe(monkeypatch, repo)
+
+    assert fall("belegt", {ARCHIV: frei}) == ""
+    assert len(gerufen) == 1
+    mangel = fall("ohne_freigabe", {ARCHIV: karte + neu_gefasst})
+    assert ARCHIV in mangel and "neue Go-Zeile" in mangel, mangel
+    assert "verschwunden" in fall("zwei_orte", {ARCHIV: frei, zweiter: frei})
+    # Ein Ort, den Git einem anderen Plan zuordnet, bleibt bei diesem.
+    anderer = _plan("- Anderes Ziel") + "".join("\nEigener Absatz %d.\n" % i for i in range(12))
+    mangel = fall("vergeben", {ARCHIV: anderer.replace("Anderes Ziel", "Anderes Ziel, neu")},
+                  basis={zweiter: anderer}, umzug=zweiter)
+    assert PLAN + " · Karte verschwunden" in mangel, mangel
+    assert len(gerufen) == 1
+
+
 def test_umzug_mit_neuer_go_zeile_wird_geprueft(tmp_path, monkeypatch):
     karte = _plan("- Ziel")
     alte, neue = _go(karte), _go(karte, kommentar="2")

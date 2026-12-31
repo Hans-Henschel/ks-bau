@@ -479,7 +479,7 @@ def test_link_pruefung(welt, capsys, monkeypatch, fall):
         if fall == 'teilwort':
             body = f'„xja bittex“ sha:{sha}'
         if fall == 'sha':
-            body = 'ja bitte sha:0123456789ab'
+            body = '„ja bitte“ sha:0123456789ab'
         if fall == 'sha_suffix':
             body += 'a'
         if fall == 'zwei_zeilen':

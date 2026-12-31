@@ -313,7 +313,7 @@ C5	tests/test_ks_abgleich_rechner_fern.py	1
 C5	tests/test_ks_bau_export.py	1
 C5	tests/test_ks_bau_lauf_messung.py	2
 C5	tests/test_ks_bau_sortierung.py	11
-C5	tests/test_landen_zielkarte.py	8
+C5	tests/test_landen_zielkarte.py	9
 C5	tests/test_orca_ticket_4467_beispiele.py	1
 C5	tests/test_orca_ticket_4632_beispiele.py	1
 C5	tests/test_orca_ticket_4649_beispiele.py	1
