@@ -338,7 +338,9 @@ ungelandeten origin-Stand nennen, meldet der Lauf „bereits verworfen und gerae
 Erst alles sichern, dann schließen, dann Papier, Projekt und zuletzt Code räumen.
 Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft; Sauberkeit, Zweigname und HEAD
 eines Papier- oder Code-Ordners nochmals nach dem Austrag der Orca-Reste, unmittelbar vor
-`orca worktree rm` (danach nur noch Sitzungs- und Terminal-Lesung). War das Ticket beim ersten
+`orca worktree rm` (danach nur noch Sitzungs- und Terminal-Lesung). Beim Projekt-Werkstück geschieht
+dieselbe Prüfung nach dem Löschen seiner weiteren Zweige, unmittelbar vor `werkstueck_raeumen()`, das
+den HEAD selbst nur als Vorfahr des gesicherten Stands belegt. War das Ticket beim ersten
 Lesen zu und ist es vor dem Schließen wieder offen, endet der Lauf mit „Ticket inzwischen wieder
 geöffnet; denselben Befehl wiederholen“, ohne zu schließen oder zu räumen. Vor der ersten Räumwirkung
 wird ein nur in diesem Lauf geschlossenes Ticket bei Fehler wieder geöffnet; danach

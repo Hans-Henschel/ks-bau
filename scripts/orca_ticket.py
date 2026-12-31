@@ -4657,9 +4657,11 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     """Eine frisch gepruefte Seite raeumen und jede einzelne Wirkung festhalten.
 
     `ruhe_pruefen(pfade)` liest Sitzungen und Terminals der Seite unmittelbar vor ihrer ersten Wirkung.
-    `frisch_pruefen()` liest Sauberkeit, Zweigname und HEAD des Papier- oder Code-Ordners nach dem Austrag
-    der Reste erneut; zwischen ihm und `orca worktree rm` liegt nur die Sitzungs- und Terminal-Lesung.
-    Das Projekt prueft `werkstueck_raeumen()` selbst.
+    `frisch_pruefen()` liest Sauberkeit, Zweigname und HEAD des Ordners nach dem Austrag der Reste erneut.
+    Bei Papier und Code liegt zwischen ihm und `orca worktree rm` nur die Sitzungs- und Terminal-Lesung.
+    Beim Projekt folgt er auf die Loeschung der weiteren Zweige, unmittelbar vor `werkstueck_raeumen()`;
+    dieses liest vor `git worktree remove` Status, ignorierte Dateien, HEAD-Zweig, Sitzungen und
+    Terminals selbst, den HEAD aber nur als Vorfahr des gesicherten Stands.
     Orca-Reste der Seite (samt Git-Registrierung) gehen vor ihrem Ordner; ein Projekt wird erst nach
     frischem Beleg seines Stands auf origin (schon gelandet: origin/main) geraeumt.
     Merker werden nach erfolgreichem Eingriff VOR dessen Gegenlesung gesetzt: `wirkungen` fuer belegte
@@ -4713,6 +4715,8 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
                 if z != werk[0].ziel.zweig:
                     restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None,
                                         cwd=s.haupt, nach_loeschen=wirkt)
+            # Nach dem Loeschen: `werkstueck_raeumen()` belegt den HEAD nur als Vorfahr, nicht als gleich.
+            frisch_pruefen()
             werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
                                gesichert=gegen, nach_rm=ausgetragen_merken)
             wirkt()

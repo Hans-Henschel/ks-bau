@@ -660,6 +660,31 @@ def test_einzelne_raeumwirkung_verhindert_ruecknahme(bauen, capsys, monkeypatch,
         assert not w.code_entry and _git(w.klon, "branch", "--list", ZWEIG)
 
 
+def test_projekt_kopf_bewegt_beim_zweig_loeschen_haelt_an(bauen, capsys, monkeypatch):
+    """Fehler: Projekt-Ordner wird trotz bewegtem HEAD geraeumt.
+
+    Naechster: test_einzelne_raeumwirkung_verhindert_ruecknahme; neu: HEAD faellt waehrend der
+    Zweig-Loeschung auf einen aelteren, gesicherten Commit, den der Vorfahr-Beleg durchliesse.
+    Rückverfolgung: Bauplan V1 | "unmittelbar vorher Sitzung, Sauberkeit, Zweigname und HEAD
+    gegen den festgehaltenen, gesicherten Stand."
+    """
+    w = bauen(True)
+    zweiter = f"ticket/{NR}-zweiter"
+    _git(w.projekt_haupt, "branch", zweiter, w.projekt_kopf)
+
+    def zuruecksetzen(a, kw):
+        if a == ("branch", "-D", zweiter):
+            _git(w.projekt_dir, "reset", "-q", "--hard", "HEAD~1")
+
+    inj_git(w, monkeypatch, zuruecksetzen)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "HEAD seit der Sicherung bewegt" in out, out
+    assert w.projekt_dir.is_dir() and w.projekt_entry and w.code.is_dir(), out
+    assert _git(w.projekt_haupt, "branch", "--list", ZWEIG), out
+    assert not _git(w.projekt_haupt, "branch", "--list", zweiter), out
+    assert w.state == "CLOSED" and not w.hat("gh", "issue", "reopen"), out
+
+
 def test_projekt_mit_bekannten_ignorierten_dateien_wird_geraeumt(bauen, capsys):
     """Fehler: Projekt-Ordner bleibt nach dem Schliessen dauerhaft stehen.
 
