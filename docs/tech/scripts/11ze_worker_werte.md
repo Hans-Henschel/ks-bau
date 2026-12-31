@@ -104,8 +104,11 @@ Der Orts-Abgleich setzt später den System-Ort ein; er braucht zusätzlich
 `zeitplan.json` aus der Werkstatt, die erst in U5 als Muster mitgeliefert wird.
 Bis U6 bleibt der Vorlagen-Ort im Betrieb die Werkstatt.
 
-Die Start-Vorgaben sind der Zeitpunkt beim Bau dieser Muster, nicht die Termine
-der Werkstatt. Für `START_NEUERUNGEN` und `WOCHENTAG_NEUERUNGEN` stehen bewusst
+Die Start-Vorgaben übernehmen die StartBoundary der jeweiligen Werkstatt-Vorlage
+als frei änderbare Vorschlagszeiten (JJJJ-MM-TTThh:mm:ss, Ortszeit), nicht die
+Bauzeit dieser Muster. Liegt das Datum in der Vergangenheit, holt Windows einen
+verpassten Start nach, falls `StartWhenAvailable` an ist. Für `START_NEUERUNGEN`
+und `WOCHENTAG_NEUERUNGEN` stehen bewusst
 `DATUM_T_UHRZEIT` und `WOCHENTAG_ERSETZEN`: Das ist lesbares XML, aber noch kein
 registrierbarer Zeitplan. Vor dem Registrieren Termine und Wochentag wählen,
 Konto-/Interpreter-Platzhalter und den Orts-Abgleich laut Aufgaben-Anleitung
