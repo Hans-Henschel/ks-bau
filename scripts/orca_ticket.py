@@ -10412,11 +10412,12 @@ def eltern_verweise(wt):
 def manager_widersprueche(naht, nr, *, eltern_ticket=None, github_lesen=True, umgebung=None, ordner=None):
     """#6243: ein Manager hat keine Eltern. Meldet vorhandene Eltern-Belege, aendert und haengt nichts um.
 
-    `github_lesen=False`: `eltern_ticket` ist der belegte Stand (neues Ticket). `ordner` nennt nur einen
-    schon vorhandenen Ordner. Rueckgabe: Warnungen ohne Vorsatz `WARNUNG:`.
+    `github_lesen=False`: `eltern_ticket` ist der belegte Stand (neues Ticket). `ordner` ist der zu
+    pruefende Ordner; fern auch ein neu angelegter (alter Ziel-Klon). Rueckgabe: Warnungen ohne
+    Vorsatz `WARNUNG:`.
     """
     warnungen = []
-    handgriff = f"Handgriff: gh issue edit {nr} --remove-parent"
+    handgriff = f"Handgriff: gh issue edit {nr} --repo {naht.bau_repo()} --remove-parent"
     if github_lesen:
         try:
             eltern_ticket, _ = github_eltern_nummer(naht, nr)
@@ -10954,6 +10955,23 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         suche.liste(umgebung)
     if ordner_angelegt is not None:
         bestand = not ordner_angelegt
+
+    def wirksame_rolle():
+        """#6243: --rolle, sonst der gelesene Beleg, sonst bei Bestand genau eine Fern-Lesung."""
+        if args.rolle or not bestand:
+            return rolle
+        if fern_belege:
+            return fern_belege[-1][0]
+        try:
+            gelesen = fern_rolle_lesen(naht, args.nr, umgebung)
+            if gelesen not in ROLLEN:
+                raise ValueError(f"unbekannte Rolle: {gelesen!r}")
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            folge = "Start mit" if erreichbar is None else "nichts gestartet,"
+            warnungen.append(f"Fern-Rolle nicht gelesen: {exc}; {folge} bisheriger Rolle {rolle}")
+            return rolle
+        return gelesen
+
     if erreichbar is not None:
         text = f"#{args.nr}: Ticket-Ordner: {ordner}; {erreichbar['sitzungen']}; nichts gestartet"
         if args.rolle:
@@ -10970,29 +10988,20 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
                                         text + f"; Rolle {args.rolle} nicht gesetzt: {grund}"]))
             text += (f"; Rolle {args.rolle} gesetzt, Auftrag.md blieb sonst unverändert; "
                      "der offene Chat liest die neue Rolle erst nach einer Nachricht oder `wieder`")
-        # Ohne --rolle gilt nur ein schon gelesener Rollen-Beleg; hier wird nichts eingehaengt.
-        if (args.rolle or (fern_belege[-1][0] if fern_belege else None)) == ROLLE_MANAGER:
-            warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung,
-                                                  ordner=ordner if bestand else None))
+        # Hier wird nichts eingehaengt; ein Manager mit Eltern-Belegen wird trotzdem gemeldet.
+        if wirksame_rolle() == ROLLE_MANAGER:
+            warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung, ordner=ordner))
         print("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
                             for w in warnungen), text]), flush=True)
         return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche)
     # Die wirksame Rolle eines Bestands steht vor der Eltern-Wahl fest (#6243: Manager ohne Eltern).
-    if bestand and args.rolle is None:
-        try:
-            gelesen = fern_rolle_lesen(naht, args.nr, umgebung)
-            if gelesen not in ROLLEN:
-                raise ValueError(f"unbekannte Rolle: {gelesen!r}")
-            rolle = gelesen
-        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
-            warnungen.append(f"Fern-Rolle nicht gelesen: {exc}; Start mit bisheriger Rolle {rolle}")
+    rolle = wirksame_rolle()
     # Erst jetzt Eltern bestimmen: eine bereits erreichbare Sitzung wird gar nicht
     # umgehaengt und bekommt deshalb auch keine Warnung ueber eine fiktive Einhaengung.
     wahl = None
     eltern_umgebung = None
     if rolle == ROLLE_MANAGER:
-        warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung,
-                                              ordner=ordner if bestand else None))
+        warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung, ordner=ordner))
         eltern = None
     else:
         wahl = eltern_aufloesen(naht, args.nr, suche, warnungen)
