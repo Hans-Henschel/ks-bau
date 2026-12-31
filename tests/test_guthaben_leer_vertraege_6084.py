@@ -22,7 +22,19 @@ def finding(text=LEER):
     return dict(cli=A[0], model=A[1], adapter_exit=1, returncode=1,
                 verdict=None, raw_output="", note="", stderr_tail="",
                 abbruch_beleg="", abbruch_grund="opencode_strukturierter_fehler",
-                strukturierter_fehler_art="provider", strukturierter_fehler_text=text)
+                 strukturierter_fehler_art="provider", strukturierter_fehler_text=text)
+
+
+def _stand_leer(grenze, welt, reset):
+    """Leser-Systemgrenze ersetzt, echte Stand-Bewertung mit gesetzter Uhr."""
+    bewerten = ks.bewerte
+    grenze.setattr(ks, "lesen", lambda **kw: dict(
+        lesbar=True, hinweis="", konten=[], kurze_fenster=[],
+        anbieter=[dict(anbieter="Command Code", prozent=100, fenster="Monat",
+                       stand=ks.merker_zeit(START).isoformat(),
+                       reset=ks.merker_zeit(reset).isoformat())]))
+    grenze.setattr(ks, "bewerte", lambda *a, **kw: bewerten(
+        *a, **dict(kw, jetzt=ks.merker_zeit(welt["uhr"]["t"]))))
 
 
 def test_guthaben_beleg_24h(welt, monkeypatch, tmp_path):
@@ -59,15 +71,40 @@ def test_guthaben_beleg_24h(welt, monkeypatch, tmp_path):
     # #6084: mehrere Befunde desselben Kontos, Reihenfolge darf nichts aendern.
     for umgekehrt in (False, True):
         pfad = str(tmp_path / ("reihenfolge-%s.json" % umgekehrt))
-        befunde = [dict(finding("429: rate limit reached"),
+        befunde = [dict(finding("commandcode API error (429): rate limit reached. Resets in 0hr 30min"),
                         abbruch_grund="kontingent_erschoepft"), finding()]
         if umgekehrt:
             befunde.reverse()
+        meldungen = []
         gc._merke_kontingent_sperren(befunde, pfad=pfad, jetzt=START,
-                                    melder=lambda t: None)
+                                    melder=meldungen.append)
         eintrag = pr.lies_sperren(pfad)["commandcode"]
         if eintrag["grund"] != pr.GRUND_GUTHABEN or eintrag["bis"] != START + TAG:
             fehler.append("Guthaben nach anderem Limit verloren: %s" % umgekehrt)
+        # #6084 Runde 5: nicht nur die Datei, jeder Befund muss die spaetere
+        # Wiederwahl tragen; der Bremse-Nachbartest prueft keine Sammelbefunde.
+        bis = ks.bis_kurz(ks.merker_zeit(START + TAG))
+        if any(f.get("guthaben_wiederwahl") != bis for f in befunde):
+            fehler.append("Befund ohne Guthaben-Stand: %s" % umgekehrt)
+        if gc._nicht_pruefbar_nach_lauf(befunde) != bis:
+            fehler.append("Sammelbefunde melden zu fruehe Rueckkehr")
+        if any("kein Ausschluss" in t for t in meldungen):
+            fehler.append("Weiche Meldung trotz Guthaben: %s" % umgekehrt)
+        # Auch im naechsten Lauf gilt der gespeicherte Grund, ohne neue
+        # Guthaben-Absage; verworfene Versuche gehoeren zum selben Endstand.
+        alt = dict(finding("commandcode API error (429): rate limit reached. Resets in 0hr 30min"),
+                   abbruch_grund="kontingent_erschoepft")
+        verworfen = finding(beispiele.BREMSE)
+        meldungen = []
+        gc._merke_kontingent_sperren(
+            [alt], verworfen=[verworfen], pfad=pfad, jetzt=START + 1,
+            melder=meldungen.append)
+        if any(f.get("guthaben_wiederwahl") != bis for f in (alt, verworfen)):
+            fehler.append("Aktiver Guthaben-Grund nicht weitergereicht")
+        if gc._nicht_pruefbar_nach_lauf([alt]) != bis:
+            fehler.append("Anderes Fenster verkuerzt aktive Guthaben-Rueckkehr")
+        if any("kein Ausschluss" in t for t in meldungen):
+            fehler.append("Weiche Meldung bei gespeichertem Guthaben-Grund")
     assert fehler == []
 
     f = finding()
@@ -188,6 +225,27 @@ def test_override_mit_hinweis(welt, monkeypatch):
     assert paar == [B]
     assert gc._nicht_pruefbar_ausschluss(stat, 2) == bis
     assert any("commandcode" in t and bis in t for t in meldungen)
+    # #6084 Runde 5: voller Stand bleibt Stand-Fall (keine Zen-Reserve),
+    # Override startet bewusst, nennt aber die spaetere beider Zeiten.
+    for reset in (START + TAG // 2, START + 2 * TAG):
+        with monkeypatch.context() as grenze:
+            _stand_leer(grenze, welt, reset)
+            meldungen, reserve_aufrufe, stat = [], [], {}
+            paar, _, _ = gc.waehle_pairing(
+                "claude", pruefer_override={0: A},
+                kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in (A, B)],
+                rotation_pfad=welt["pfad"], melder=meldungen.append)
+            spaeter = ks.bis_kurz(ks.merker_zeit(max(reset, START + TAG)))
+            assert set(paar) == {A, B}
+            assert any("Override" in t and "Guthaben" in t and spaeter in t
+                       for t in meldungen)
+            paar, _, _ = gc.waehle_pairing(
+                "claude", kandidaten_fn=lambda: [dict(cli=c, model=m) for c, m in (A, B)],
+                reserve_fn=lambda: reserve_aufrufe.append(1) or [],
+                rotation_pfad=welt["pfad"], melder=lambda t: None, statistik=stat)
+            assert paar == [B] and reserve_aufrufe == []
+            assert stat["guthaben_leer"] == []
+            assert gc._nicht_pruefbar_ausschluss(stat, 2) == spaeter
 
 
 def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
@@ -203,6 +261,27 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
     import cockpit_quellen as cq
     import cockpit_erzeuger as ce
     from test_kontingent_wahl import _ersatz_entscheidung, _report, _finding
+
+    # #6084 Runde 5: Stand und Merker gemeinsam, beide Zeit-Reihenfolgen.
+    # Der Bremse-Nachbartest faehrt weder Stand-Bewertung noch Wahl-Wege.
+    merke(welt, A, LEER)
+    for reset in (START + TAG // 2, START + 2 * TAG):
+        with monkeypatch.context() as grenze:
+            _stand_leer(grenze, welt, reset)
+            grenze.setattr(mk, "kategorie_quelle", gc._pruefkarte)
+            spaeter = ks.merker_zeit(max(reset, START + TAG))
+            for weg, (paare, stat, meldungen) in beispiele.wahlen(welt, [A]).items():
+                assert paare == [], weg
+                assert stat["guthaben_leer"] == [], weg
+                assert ks.zeitpunkt(stat["kontingent_leer"][0][3]) == spaeter, weg
+                assert any(ks.bis_kurz(spaeter) in t for t in meldungen), weg
+            for rolle in ("bauer", "pruefer"):
+                wahl = es.waehle(
+                    rolle, rotation_pfad=welt["pfad"],
+                    kontingent=ks.lies(),
+                    kandidaten_fn=lambda: [dict(cli=A[0], model=A[1])],
+                    freigabe_fn=lambda *a: (True, ""), melder=lambda t: None)
+                assert wahl.cli is None and wahl.kontingent_bis == spaeter
 
     # #6084 Runde 3: ohne gespeicherten Merker keine erfundene 24-h-Zusage.
     # Der Nachbartest kennt nur den erfolgreichen Schreibweg mit Rueckkehr.
