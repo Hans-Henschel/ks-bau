@@ -1361,7 +1361,13 @@ def z5_abo_ausnahme(root):
         js = re.sub(r'''('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)''',
                     lambda m: '' if m[0].startswith(('//', '/*')) else m[0], js)
         kopf = '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>'
+        # DIENST endet ohne Schraegstrich: nur feste Pfade, sonst waere ein
+        # fremder Host moeglich („@…“). Neben der Definition keine andere Nutzung.
+        feste_aufrufe = re.findall(r'''(?<!function )\bruf\(\s*(?:'/stand'\s*\)|'/eingabe'\s*,\s*koerper\s*\))''', js)
         return (len(aktion_mutationen) == 1 and not indizierte_mutationen
+            and len(re.findall(r'\basync function ruf\(pfad, koerper\) \{', js)) == 1
+            and len(re.findall(r'\bruf\b', js)) == len(feste_aufrufe) + 1
+            and not re.search(r'\bpfad\s*(?:[-+*/%&|^?]{1,3})?=(?!=)', js)
             and not methoden_mutationen and len(schreibaufrufe) == 1
             and len(re.findall(r'\bfetch\b', js)) == 1
             and len(re.findall(r'fetch\s*\(', js)) == 1

@@ -1529,6 +1529,24 @@ def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):
                 assert not pruefer.z5_abo_ausnahme(root), fall
 
 
+def test_w16_z5_pfade_fest(pruefer, tmp_path):
+    # Nachbar: test_w16_z5_regel_ohne_fingerabdruck prueft Netzwege, nicht Pfade.
+    pfade = ('tools/cockpit/assets/abo_eingabe.js', 'tools/cockpit/glance.yml',
+             'scripts/cockpit_abo_dienst.py')
+    for rel in pfade:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text((pruefer.ROOT / rel).read_text(encoding='utf-8'), encoding='utf-8')
+    js = tmp_path / pfade[0]
+    original = js.read_text(encoding='utf-8')
+    assert pruefer.z5_abo_ausnahme(tmp_path)
+    for zusatz in ("ruf('@fremd.example/x', koerper);", "ruf('@fremd.example/x');",
+                   "ruf('/stand' + x);", "ruf(ziel);", "const r = ruf; r('@x');",
+                   "pfad = '@fremd.example';", "pfad += '@fremd.example';"):
+        js.write_text(original + '\n' + zusatz, encoding='utf-8')
+        assert not pruefer.z5_abo_ausnahme(tmp_path), zusatz
+
+
 def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path):
     f = pruefer.z5_funde(pruefer.ROOT)
     # W14 E6: zwölf bisherige Fundzeilen + eigene Zähler-Bedienzeile (Alle auf/zu).

@@ -4,6 +4,7 @@ Auftrag dateiweise parallel <=3 statt xdist. Keine echte Quelle/Anmeldung.
 Nachbar fuer alle Bedienfaelle: test_e5b_zahlt_beispiel1 (nur Lesen).
 Die neuen Faelle treiben Schreiben, Ausfall und Eingabeschutz im Browser.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -444,6 +445,8 @@ def test_w16_fehler_nach_bestaetigter_doppelzahlung(welt, monkeypatch, ausgang):
     monkeypatch.setattr(rk, 'ausfuehren', fehler)
     gelesen = []
     p.on('response', lambda r: gelesen.append(r.status) if r.url.endswith('/stand') else None)
+    # Die Vorab-Lesung vor dem Senden zaehlt nicht als Nachlesen nach dem Ausgang.
+    p.on('request', lambda r: gelesen.clear() if r.url.endswith('/eingabe') else None)
     if ausgang == 'netz':
         p.route('**/eingabe', lambda route: route.abort('failed'))
     ja.click()
@@ -600,7 +603,9 @@ def test_w16_meldungen_je_formzustand(welt, monkeypatch, art, ausgang):
         assert welt.preise() != vorher
         expect(p.locator('.ae-alt > summary')).to_contain_text('Stand vor Deiner letzten Eingabe')
     else:
-        text = 'Nicht gespeichert.' if ausgang == 'abgewiesen' else 'Unklar, ob gespeichert'
+        # Ohne Verbindung ist sicher nichts gesendet; unklar nur, wenn die Anfrage draussen war.
+        text = {'abgewiesen': 'Nicht gespeichert.', 'unklar': 'Unklar, ob gespeichert',
+                'dienst_weg': 'Nicht gespeichert, das Eingabe-Programm läuft gerade nicht'}[ausgang]
         meldung = p.locator('.ae-fehler') if art != 'direkt' else p.locator('#ae-meldung')
         expect(meldung).to_contain_text(text)
         if ausgang == 'abgewiesen':
@@ -608,7 +613,7 @@ def test_w16_meldungen_je_formzustand(welt, monkeypatch, art, ausgang):
         if f:
             expect(f).to_have_value(wert)
         assert (welt.preise() != vorher) is (ausgang == 'unklar')
-        if ausgang in ('unklar', 'dienst_weg'):
+        if ausgang == 'unklar':
             expect(p.locator('.ae-verlauf')).to_have_attribute('open', '')
 
 
@@ -775,4 +780,230 @@ def test_w16_meldung_nach_ausgang(welt, monkeypatch):
         assert len(welt.preise()['aufladungen']) == 2
     finally:
         freigabe.set()
+
+
+def antwort_halten(monkeypatch):
+    erreicht, frei_ = threading.Event(), threading.Event()
+    antwort = ad.Anfrage.antworte
+    def halten(self, code, obj):
+        if self.command == 'POST':
+            erreicht.set()
+            assert frei_.wait(DECKEL), 'Antwort nicht freigegeben'
+        return antwort(self, code, obj)
+    monkeypatch.setattr(ad.Anfrage, 'antworte', halten)
+    return erreicht, frei_
+
+
+@contextmanager
+def dienst_wieder(w):
+    # Neuer Dienst auf demselben freien Port: neues Merkmal wie nach Neustart.
+    dienst = ad.Dienst(w.ziel, port=w.dp, cockpit_port=w.gp)
+    thread = threading.Thread(target=dienst.serve_forever, kwargs={'poll_interval': 0.01})
+    thread.start()
+    try:
+        yield
+    finally:
+        dienst.shutdown()
+        thread.join(DECKEL)
+        dienst.server_close()
+        assert not thread.is_alive()
+
+
+def abos(w, anbieter, name='Abo'):
+    return [(a['betrag'], a['ab'], a['bis']) for a in w.preise()['abos']
+            if (a['anbieter'], a['bezeichnung']) == (anbieter, name)]
+
+
+@pytest.mark.parametrize('art', ['preis', 'keine'])
+def test_w16_antwort_stiehlt_keinen_fokus(welt, monkeypatch, art):
+    # Nachbar: test_w16_tippen_waehrend_des_speicherns bleibt im selben Feld.
+    p = oeffne(welt)
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    b = p.get_by_label('Claude B, Preis im Monat', exact=True)
+    try:
+        if art == 'preis':
+            a = p.get_by_label('Claude A, Preis im Monat', exact=True)
+            a.fill('200')
+            a.press('Enter')
+        else:
+            p.get_by_role('button', name='Es gab keine', exact=True).click()
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        b.click()
+        p.keyboard.type('19')
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(b).to_be_focused()
+    p.keyboard.type('0')
+    expect(b).to_have_value('190')
+    if art == 'preis':
+        expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_have_value('200')
+
+
+def test_w16_gleicher_betrag_anderer_beginn(welt):
+    # Nachbar: test_w16_preis_ab_januar_steht_an_der_zeile nimmt einen neuen Betrag.
+    assert rk.ausfuehren(['preis', 'Claude', 'Claude A', '200', 'ab', '2027-01-01'])[0] == 0
+    p = oeffne(welt)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('185')
+    p.get_by_label('Ab Januar', exact=True).check()
+    f.fill('180')
+    expect(p.get_by_label('Ab Januar', exact=True)).to_be_checked()
+    f.press('Enter')
+    gespeichert(p)
+    januar = [b for b, ab, _ in abos(welt, 'Claude', 'Claude A') if ab and ab >= '2027-01-01']
+    assert januar == [180]
+
+
+def test_w16_geplantes_abo_beenden(welt):
+    # Nachbar: test_w16_doch_behalten prueft nur ein laufendes Abo.
+    p = oeffne(welt)
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+    p.get_by_label('Preis im Monat', exact=True).fill('22')
+    p.get_by_label('Ab Januar', exact=True).check()
+    p.get_by_label('Preis im Monat', exact=True).press('Enter')
+    gespeichert(p)
+    expect(p.get_by_role('button', name='Testdienst beenden', exact=True)).to_have_count(0)
+    nicht = p.get_by_role('button', name='Testdienst doch nicht', exact=True)
+    expect(nicht).to_have_text('Doch nicht')
+    nicht.click()
+    expect(p.locator('#ae-meldung')).to_contain_text('Zurückgenommen: ')
+    expect(nicht).to_have_count(0)
+    assert abos(welt, 'Testdienst') == []
+    # Gerade begonnen: ein Ende vor dem Beginn hat seine eigene, wahre Meldung.
+    assert rk.ausfuehren(['abo', 'Testdienst', 'Abo', '22', 'neu', 'ab', '2026-12-01'])[0] == 0
+    p.reload()
+    p.get_by_role('button', name='Testdienst beenden', exact=True).click()
+    p.get_by_label('Nein, schon vorher beendet', exact=True).check()
+    p.get_by_role('button', name='Abo beenden', exact=True).click()
+    meldung = p.get_by_role('alert')
+    expect(meldung).to_contain_text('beginnt erst am 1. Dezember')
+    expect(meldung).not_to_contain_text('nicht mehr in der Liste')
+    assert abos(welt, 'Testdienst') == [(22, '2026-12-01', None)]
+
+
+def test_w16_preis_in_einer_luecke(welt):
+    # Nachbar: test_w16_preis_ueber_eine_luecke prueft den Speicher, nicht die Vorgabe.
+    def luecke(d):
+        d['abos'] = [a for a in d['abos'] if a['anbieter'] != 'Agy'] + [
+            dict(anbieter='Agy', bezeichnung='Abo', betrag=20, ab=None, bis='2026-12-10'),
+            dict(anbieter='Agy', bezeichnung='Abo', betrag=30, ab='2027-01-05', bis=None)]
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, luecke, lambda t: pytest.fail(t))
+    p = oeffne(welt)
+    f = p.get_by_label('Agy, Preis im Monat', exact=True)
+    expect(f).to_have_value('30')
+    f.fill('35')
+    expect(p.get_by_label('Ab Beginn (5. Januar)', exact=True)).to_be_checked()
+    f.press('Enter')
+    gespeichert(p)
+    assert abos(welt, 'Agy') == [(20, None, '2026-12-10'), (35, '2027-01-05', None)]
+    summe(p, 710)
+
+
+def test_w16_leerer_kontoname_wird_genannt(welt):
+    # Nachbar: test_w16_tausenderpunkt_bleibt_stehen prueft nur das Betragsfeld.
+    p = oeffne(welt)
+    vor = welt.preise()
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Claude')
+    konto = p.get_by_label('Name des Kontos', exact=True)
+    konto.fill('')
+    preisfeld = p.get_by_label('Preis im Monat', exact=True)
+    preisfeld.fill('20')
+    preisfeld.press('Enter')
+    expect(p.get_by_role('alert')).to_have_text('Wie soll das Konto heißen?')
+    expect(konto).to_be_focused()
+    expect(konto).to_have_attribute('aria-invalid', 'true')
+    expect(preisfeld).not_to_have_attribute('aria-invalid', 'true')
+    assert welt.preise() == vor
+
+
+def test_w16_ausfall_vor_dem_senden_ist_nicht_unklar(welt):
+    # Nachbar: test_w16_meldungen_je_formzustand[dienst_weg] kehrt nicht zurueck.
+    p = oeffne(welt)
+    vor = welt.preise()
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('200')
+    welt.stopp()
+    f.press('Enter')
+    expect(p.locator('.ae-fehler')).to_have_text('Nicht gespeichert, das Eingabe-Programm läuft gerade nicht')
+    expect(p.locator('.ae')).not_to_contain_text('Unklar')
+    expect(f).to_have_value('200')
+    assert welt.preise() == vor
+    with dienst_wieder(welt):
+        f.press('Enter')  # genau ein Enter nach der Rueckkehr
+        gespeichert(p)
+        summe(p, 730)
+
+
+def test_w16_ungespeichertes_feld_ist_erkennbar(welt, monkeypatch):
+    # Nachbar: test_w16_lange_offen_mit_angefangener_eingabe prueft nur den Wert.
+    p = oeffne(welt)
+    a = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    b = p.get_by_label('Claude B, Preis im Monat', exact=True)
+    offen = p.locator('.ae-form').filter(has_text='noch nicht gespeichert')
+    a.fill('200')
+    expect(offen).to_have_count(1)
+    b.click()
+    b.fill('190')
+    b.press('Enter')
+    gespeichert(p)
+    expect(offen).to_have_count(1)
+    expect(a).to_have_value('200')
+    assert abos(welt, 'Claude', 'Claude A') == [(180, None, None)]
+    # Zweites Enter waehrend des Speicherns: der Hinweis ueberlebt die Antwort.
+    erreicht, frei_ = antwort_halten(monkeypatch)
+    try:
+        a.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        b.fill('195')
+        b.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('läuft noch')
+    finally:
+        frei_.set()
+    gespeichert(p)
+    expect(p.locator('#ae-meldung')).to_contain_text('noch nicht gespeichert')
+    expect(offen).to_have_count(1)
+
+
+def test_w16_fokus_nach_knopf_bleibt_nah(welt):
+    # Nachbar: test_w16_tastatur_und_schmal prueft nur Speichern im selben Feld.
+    p = oeffne(welt)
+    p.get_by_role('button', name='Claude C beenden', exact=True).click()
+    p.get_by_role('button', name='Abo beenden', exact=True).click()
+    expect(p.get_by_role('button', name='Doch behalten', exact=True)).to_be_focused()
+    preis(p, 'Claude A', '200')
+    p.locator('#ae-meldung button').click()
+    summe(p, 710)
+    expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_be_focused()
+    p.locator('.ae-fehlt li').filter(has_text='Command Code').get_by_role('button', name='Jetzt eintragen').click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('25')
+    f.press('Enter')
+    summe(p, 735)
+    expect(p.get_by_role('button', name='Command Code aufgeladen', exact=True)).to_be_focused()
+    p.locator('.ae-verlauf summary').click()
+    p.locator('.ae-verlauf button').first.click()
+    summe(p, 710)
+    expect(p.locator('.ae-verlauf button').first).to_be_focused()
+    p.get_by_role('button', name='Es gab keine', exact=True).click()
+    expect(p.get_by_role('button', name='Command Code aufgeladen', exact=True)).to_be_focused()
+
+
+@pytest.mark.parametrize('breite', [1500, 400])
+def test_w16_hinweis_dienst_aus_steht_oben(welt, breite):
+    # Nachbar: test_w16_dienst_aus_beim_oeffnen prueft nur, dass die Seite lesbar ist.
+    welt.page.set_viewport_size({'width': breite, 'height': 860})
+    welt.stopp()
+    p = oeffne(welt, eingabe=False)
+    expect(p.locator('#page-content .dl-rk')).to_be_visible()
+    hinweis = p.locator('.ae-aus').bounding_box()
+    navigation = p.locator('.dk-navigation').bounding_box()
+    inhalt = p.locator('.rk-seite').bounding_box()
+    assert navigation['y'] + navigation['height'] <= hinweis['y'] + 1
+    assert hinweis['y'] + hinweis['height'] <= inhalt['y'] + 1
+    assert hinweis['y'] + hinweis['height'] <= 860
+    assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
 

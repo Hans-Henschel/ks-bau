@@ -10,6 +10,7 @@ Test bindet den echten Dienst oder faehrt dessen Nachzug/Start-Einstieg.
 """
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from datetime import timedelta
 import json
 from pathlib import Path
 import socket
@@ -42,6 +43,10 @@ def welt(tmp_path, monkeypatch, daten):
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     monkeypatch.setattr(rk, 'lade_preisliste', _LADER)
     monkeypatch.setattr(rk, '_jetzt', lambda: JETZT.isoformat())
+    # Dieselbe Uhr fuer den Preisteil des Sammlers, sonst kippen die
+    # Dezember-Erwartungen am Monatswechsel.
+    preisteil = rq.preisteil
+    monkeypatch.setattr(rq, 'preisteil', lambda *, jetzt=None, **kw: preisteil(jetzt=JETZT if jetzt is None else jetzt, **kw))
     liste = rk._leer()
     liste['abos'] = [dict(anbieter='Claude', bezeichnung='A', betrag=10, ab=None, bis=None),
                      dict(anbieter='Command Code', bezeichnung='Abo', betrag=10, ab=None, bis=None)]
@@ -339,7 +344,9 @@ def test_w16_ohne_langfuse_bleibt_ertrag_stehen(welt, monkeypatch):
     nach['detail']['hinweise'].remove(ad.PREIS_WARNUNG)
     assert nach == vor
     assert welt.dienst.nachzug.thread is None
-    assert 'beim nächsten Durchlauf' in welt.dienst.nachzug.lage()['meldung']
+    # Eine Zeit wird nur versprochen, wenn der letzte Lauf hoechstens einen Takt alt ist.
+    assert 'rechnet in spätestens 15 Minuten nach' in welt.dienst.nachzug.lage(JETZT)['meldung']
+    assert 'rechnet später nach' in welt.dienst.nachzug.lage(JETZT + timedelta(minutes=16))['meldung']
     # Mit Anschluss: eine laufende Arbeit und genau ein Folgelauf, auch bei
     # vielen Eingaben. Ereignisse statt Schlafen steuern beide Arbeitsphasen.
     for n in lm.UMGEBUNG:
@@ -407,6 +414,7 @@ def test_w16_port_belegt_meldet_grund(welt, monkeypatch):
 def test_w16_protokoll_ohne_betraege(welt):
     d = zahlung()
     d['betrag'] = '12345,67'  # Erfunden, als Ereignistext eindeutig erkennbar.
+    d['betrag_bestaetigt'] = 'ja'  # Ueber der Rueckfrage-Grenze.
     assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 200
     logs = list(welt.ziel.glob('abo_dienst_*.jsonl'))
     assert len(logs) == 1
@@ -484,8 +492,8 @@ def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
 
 @pytest.mark.parametrize('segmente,preis,notizen', [
     ([(None, '2026-12-14', 180), ('2026-12-15', None, 200)], '200', ['bis 14. Dezember 180 €', 'ab 15. Dezember 200 €']),
-    ([(None, '2026-12-14', 180)], '180', ['endet am 14. Dezember']),
-    ([(None, '2026-09-30', 170), ('2026-10-01', '2026-10-31', 180)], '180', ['Zurzeit kein laufendes Abo', 'endet am 31. Oktober']),
+    ([(None, '2026-12-14', 180)], '180', ['endete am 14. Dezember']),
+    ([(None, '2026-09-30', 170), ('2026-10-01', '2026-10-31', 180)], '180', ['Zurzeit kein laufendes Abo', 'endete am 31. Oktober']),
     ([(None, '2026-12-10', 180), ('2026-12-25', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 25. Dezember 200 €', 'kein Abo vom 11. Dezember bis 24. Dezember']),
     ([(None, '2026-12-10', 180), ('2026-12-15', None, 200)], '200', ['kein Abo vom 11. Dezember bis 14. Dezember']),
     ([(None, '2026-10-31', 180), ('2027-02-01', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 1. Februar 2027 200 €']),
@@ -822,3 +830,65 @@ def test_w16_anbieter_andere_schreibweise(welt):
     assert any(a['anbieter'] == 'Agy' for a in rk.lade_preisliste()['abos'])
     assert not any(a['anbieter'] == 'agy' for a in rk.lade_preisliste()['abos'])
     assert not any(a['anbieter'] == 'Agy' and a['art'] == 'neu' for a in aus['stand']['aufgaben'])
+
+
+@pytest.mark.parametrize('aktion', ['erstpreis', 'preis'])
+def test_w16_erster_preis_ist_kein_verlust(welt, aktion):
+    # Nachbar: test_w16_beenden_nennt_weggefallene_preise ist ein echter Verlust.
+    _liste_setzen(welt, [(None, None, None)])
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion=aktion, anbieter='Claude', name='A', betrag='90',
+        ab='' if aktion == 'erstpreis' else JETZT.date().isoformat()))
+    assert code == 200
+    assert 'weggefallen' not in aus['gespeichert']['text']
+    assert [a['betrag'] for a in _LADER()['abos'] if a['bezeichnung'] == 'A'][-1] == 90
+
+
+def test_w16_ruecknahme_nennt_die_eingabe(welt):
+    # Nachbar: test_w16_eigene_seite_darf_schreiben liest keinen Ruecknahme-Text.
+    assert anfrage(welt, 'POST', '/eingabe', daten=zahlung())[0] == 200
+    zeit = _LADER()['journal'][-1]['zeit']
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='zuruecknehmen', zeit=zeit))
+    assert code == 200
+    erwartet = 'Zurückgenommen: Aufladung Command Code 25 € '
+    assert aus['gespeichert']['text'] == erwartet + 'von heute'
+    for tage, wann in [(0, 'von heute'), (1, 'von gestern'), (20, 'vom 21. Dezember 2026')]:
+        st = ad.stand(welt.ziel, welt.dienst.nachzug, jetzt=JETZT + timedelta(days=tage))
+        assert st['verlauf'][0]['text'] == erwartet + wann
+    zeit = _LADER()['journal'][-1]['zeit']
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='zuruecknehmen', zeit=zeit))
+    assert code == 200
+    assert aus['stand']['verlauf'][0]['text'] == 'Wiederhergestellt: Aufladung Command Code 25 € von heute'
+
+
+def test_w16_hoher_betrag_fragt_einmal(welt):
+    # Nachbar: test_w16_doppelzahlung_fragt_nach fragt nur bei gleicher Zahlung.
+    vor = welt.liste.read_bytes()
+    d = dict(aktion='preis', anbieter='Claude', name='A', betrag='2001', ab=JETZT.date().isoformat())
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
+    assert code == 409 and aus['art'] == 'hoch' and welt.liste.read_bytes() == vor
+    assert anfrage(welt, 'POST', '/eingabe', daten=dict(d, betrag_bestaetigt='ja'))[0] == 200
+    assert anfrage(welt, 'POST', '/eingabe', daten=dict(d, betrag='2000'))[0] == 200
+
+
+def test_w16_ende_hat_frist(welt, monkeypatch):
+    # Nachbar: test_w16_code_aenderung_beendet_dienst gibt den Nachzug immer frei.
+    drin, frei = threading.Event(), threading.Event()
+    def haengt(*a, **k):
+        drin.set()
+        frei.wait(TEST_DECKEL_S * 2)
+    monkeypatch.setattr(ad, 'uebersicht_sofort', haengt)
+    monkeypatch.setattr(ad, 'NACHZUG_ENDE_S', 0.05, raising=False)
+    ereignisse = []
+    n = ad.Nachzug(welt.ziel, ereignisse.append)
+    n.vormerken()
+    n.anstossen()
+    assert drin.wait(TEST_DECKEL_S)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ende = pool.submit(n.schliessen)
+        try:
+            ende.result(TEST_DECKEL_S)
+            assert ereignisse == ['nachzug_ende_unbestimmt']
+        finally:
+            frei.set()
+            n.thread.join(TEST_DECKEL_S)

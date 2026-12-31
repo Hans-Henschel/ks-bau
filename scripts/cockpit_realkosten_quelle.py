@@ -737,8 +737,7 @@ def preisteil(*, jetzt=None, liste=None, konten=None):
         journal, kurs = liste['journal'], liste['kurs']
         kosten = rk.monatskosten(liste, heute.year, heute.month)
         if konten is not None:
-            preise = sum(a['betrag'] is not None for a, _, _ in
-                         rk._aktive_eintraege(liste, 'Claude', (heute, heute)))
+            preise = rk.claude_preise(liste, heute)
             if konten > preise:
                 kosten['gruende'].append(rk.konten_preise_text(konten, preise))
                 kosten.update(belastbar=False, status_text='noch nicht belastbar')

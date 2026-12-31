@@ -128,7 +128,7 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Ausgabeort wie der Sammler über `KS_COCKPIT_ORDNER`, Preisliste über den
   vorhandenen Ablagevertrag (`KS_ABLAGE_ORDNER` nur in Tests umlenken).
   Nur `127.0.0.1`, Dienst-Port **47932**, über `KS_ABO_PORT` änderbar;
-  Glance-Port **8080**, über `KS_COCKPIT_PORT` änderbar. Ungültig oder belegt:
+  Glance-Port **8080** (Vorgabe aus `cockpit_erzeuger.PORT`), über `KS_COCKPIT_PORT` änderbar. Ungültig oder belegt:
   Exit **1** mit Grund in `abo_dienst_<JJJJ-MM>.jsonl`, kein Ersatz-Port.
   Leere Port-Variablen gelten als ungesetzt. Der Vorgabe-Dienst-Port steht nur
   in `cockpit_erzeuger.ABO_PORT`; ein falscher Port meldet im Sammler einen
@@ -176,7 +176,17 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Rücknahmen liefern `blockierende_eingabe` mit `zeit`, `eingabe`, `art` aus
   `ausfuehren(abweisung_details=...)`, dazu Alltagstext mit Eingabetag.
   Entfernte Preisabschnitte aus `verworfene_abos` werden in der Speicherbestätigung
-  genannt. Der Fehler-Vorsatz entsteht ausschließlich im Dienst.
+  genannt; ein erstmals gefüllter leerer Preis zählt nicht als entfernt.
+  Der Fehler-Vorsatz entsteht ausschließlich im Dienst.
+  Ein Betrag über **2.000 €** (`RUECKFRAGE_AB_EUR`, BAUCH, Tippfehler-Schutz)
+  wird mit 409 `art=hoch` einmal nachgefragt; bestätigt wird mit dem wahlfreien
+  Feld `betrag_bestaetigt=ja`. Ein Ende vor dem Beginn eines Abos hat eine eigene
+  Meldung. Ein erst geplantes Abo trägt `doch_nicht` (Kennung der einzigen Eingabe,
+  die es angelegt hat; die Seite nimmt sie über `zuruecknehmen` zurück), sonst
+  `null`: nach späteren Änderungen oder ohne Journal-Eintrag gibt es dafür keinen
+  Befehl. Rücknahmen nennen im Verlauf ihr Ziel („Zurückgenommen: …“,
+  „Wiederhergestellt: …“). Die Seite liest unmittelbar vor jedem Senden den Stand:
+  kommt keine Verbindung zustande, ist nichts gesendet („Nicht gespeichert“).
   Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
   gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
   Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
@@ -206,7 +216,13 @@ HTTP-Grenze; kein Test legt Aufgaben an oder startet den Dienst dauerhaft.
   Preisschritt nach, auch ohne Langfuse.
   `eingabe_sperre` umfasst nur das Schreiben. `index.json` bleibt unberührt.
   Ohne Langfuse-Zugang kein voller Lauf und keine Überschreibung guter
-  Ertragszahlen; Hinweis „Was das Abo bringt rechnet beim nächsten Durchlauf nach.“
+  Ertragszahlen; Hinweis „Was das Abo bringt rechnet in spätestens 15 Minuten
+  nach.“, wenn der letzte Lauf der Quelle (`versuch_um`) höchstens einen Takt alt
+  ist, sonst „rechnet später nach“.
+  Beim geordneten Ende wartet der Dienst auf den Nachzug höchstens die
+  Quellgrenze plus **10 s** (`NACHZUG_ENDE_S`, BAUCH; Schaden: eine gehaltene
+  Dateisperre ließe ihn nie enden) und protokolliert sonst
+  `nachzug_ende_unbestimmt`.
 - Protokoll: `abo_dienst_<JJJJ-MM>.jsonl` im Ausgabeort, nur Zeit und feste
   Ereignisse/Statuscodes (beim Startfehler zusätzlich ein fester Grund), keine
   Namen, Beträge, Merkmale oder Anfrageinhalte. Ist das Protokoll nicht

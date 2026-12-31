@@ -5,7 +5,7 @@
 .ae :focus-visible{outline:2px solid var(--info);outline-offset:2px}.ae h2:focus{outline:0}
 .ae .ae-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .ae #ae-meldung button{white-space:nowrap}
-.ae-aus{border:1px solid #f0b43c66;border-radius:10px;padding:12px 16px;margin:0 0 14px;color:var(--text)}
+.ae-aus{border:1px solid #f0b43c66;border-radius:10px;padding:12px 16px;max-width:1032px;margin:14px auto;color:var(--text)}
 html[data-abo-eingabe] .detail-kopf h1,html[data-abo-eingabe] .detail-kopf .dk-zahlen,html[data-abo-eingabe] .teil>.ph{display:none}
 html[data-abo-eingabe] .teil.panel{background:none;border:0;box-shadow:none}
 .ae-alt{max-width:1032px;margin:0 auto;color:var(--muted)}
@@ -26,6 +26,7 @@ html[data-abo-eingabe] .teil.panel{background:none;border:0;box-shadow:none}
 .ae .ae-text:focus{outline:0;border-color:var(--info);box-shadow:0 0 0 1px var(--info)}
 .ae .ae-text.ae-falsch{border-color:var(--bad)}
 .ae .ae-fehler{color:var(--bad);flex-basis:100%}
+.ae .ae-ungespeichert{color:var(--warn);align-self:flex-end;line-height:36px}
 .ae fieldset{border:0;margin:0;padding:0;min-width:0}
 .ae legend{padding:0}
 .ae .ae-chips{display:flex;flex-wrap:wrap;gap:6px}

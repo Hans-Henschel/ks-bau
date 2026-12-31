@@ -268,6 +268,11 @@ def _aktive_eintraege(liste, anbieter, zeitraum):
     return aktiv
 
 
+def claude_preise(liste, tag):
+    """Gemeinsame Zaehlung: am Tag laufende Claude-Abos mit eingetragenem Preis."""
+    return sum(a['betrag'] is not None for a, _, _ in _aktive_eintraege(liste, 'Claude', (tag, tag)))
+
+
 def _aufladungen(liste, anbieter, zeitraum):
     von, bis = zeitraum
     return [ladung["betrag"] for ladung in liste["aufladungen"]
@@ -1049,8 +1054,10 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
                         aenderungszeilen.append(_abo_zeile("Geaendert", abo))
                 if argv[ERSTER_INDEX] in {"ende", "preis"}:
                     for abo in vorher_abos:
+                        # Ein leerer Preis, der jetzt gefuellt wird, ist kein Verlust.
                         gleicher_beginn_ersetzt = (
                             argv[ERSTER_INDEX] == "preis"
+                            and abo['betrag'] is not None
                             and (abo['anbieter'], abo['bezeichnung']) == tuple(argv[1:3])
                             and any(alt['ab'] == abo['ab'] and alt['betrag'] != abo['betrag']
                                     for alt in daten['abos']
