@@ -905,6 +905,9 @@ def _e3_auftrag_mit_diff_hermetisch(request, tmp_path_factory):
     # dennoch bis zum Testende hermetisch (wie beim vorhandenen Rot-Tor).
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(gp, "_auftrag_mit_diff", fake)
+        # #6303: derselbe hermetische Unterlagen-Ersatz umfasst den neuen
+        # Einlass; echte Bericht-/Diff-Suche wird gezielt separat getestet.
+        patch.setattr(gp, "_bau_bericht_pruefen", lambda *a: ("", None))
         patch.setattr(gp, "e3_beispiele_block", lambda state: "")
         yield
 

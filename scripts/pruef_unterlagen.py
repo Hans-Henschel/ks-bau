@@ -269,11 +269,25 @@ def _ist_testdatei(pfad: str) -> bool:
         or any(p.match(muster) for muster in TEST_DATEI_MUSTER))
 
 
-def _bericht_block(wurzel, bau_bericht, inventar) -> str:
+def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
+                        graph_einlass=False) -> tuple[str, str | None]:
+    """Bericht-Block und strukturierter Blockade-Grund fuer Graph und Hand-Audit.
+
+    Ohne Inventar wird derselbe Audit-Diff gelesen. Der Grund entsteht aus
+    Berichtsuche und Test-Inventar, niemals aus dem fertigen Auftragstext.
+    Am Graph-Einlass bindet eine vorhandene Chronik die Suche ausschliesslich
+    an ihren Inhalt und ihre Volltext-Pfade. Hand-Audit-Text bleibt unveraendert.
+    """
+    if inventar is None:
+        inventar = _aenderungen(wurzel, "origin/main...HEAD")
+    blockade = None
     git_wurzel = _git(wurzel, "rev-parse", "--show-toplevel").strip()
     runtime = runtime_pfad(git_wurzel).resolve()
     erlaubte_ordner = {runtime, runtime_pfad(Path(__file__).resolve().parent.parent).resolve()}
-    dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
+    if graph_einlass and bau_bericht.strip():
+        dateien, hinweise = {}, []
+    else:
+        dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
     teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)
@@ -343,14 +357,31 @@ def _bericht_block(wurzel, bau_bericht, inventar) -> str:
                             and (a.art[0] in ("A", "R", "T") or (a.plus, a.minus) != ("0", "0"))
                             and _ist_testdatei(a.nachher) for a in inventar)
             if hat_tests:
-                teile.append("PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar.")
+                blockade = "PRUEFBLOCKADE: Bau-Bericht fehlt; Pflichtfeld nicht pruefbar."
+                teile.append(blockade)
             else:
                 teile.append("Bau-Bericht fehlt; der Diff enthält keinen neuen oder "
                              "geänderten Test; die Testfrage entfällt deshalb.")
-            teile.append("Gesucht: übergebener Bau-Bericht, " +
-                         str(runtime / "build_*_out.txt") + " und ausgabe-Pfade aus " +
-                         str(runtime / "bau_berichte" / "*.jsonl"))
-    return "\n\n".join(teile)
+            if graph_einlass and bau_bericht.strip():
+                teile.append("Gesucht: Bau-Chronik (übergebener Bau-Bericht) und "
+                             "ihre Volltext-Pfade: " +
+                             (", ".join(match.group(1) for match in
+                                        VOLLTEXT_PFAD_MUSTER.finditer(bau_bericht))
+                              or "keine angegeben") +
+                             "; andere Dateien in _runtime zählen nicht.")
+            else:
+                teile.append("Gesucht: übergebener Bau-Bericht, " +
+                             str(runtime / "build_*_out.txt") + " und ausgabe-Pfade aus " +
+                             str(runtime / "bau_berichte" / "*.jsonl"))
+            if blockade is not None:
+                blockade += "\n" + teile[-1]
+    return "\n\n".join(teile), blockade
+
+
+def _bericht_block(wurzel, bau_bericht, inventar) -> str:
+    """Hand-Audit-Text unveraendert aus der gemeinsamen Bericht-Entscheidung."""
+    block, _grund = bau_bericht_pruefen(wurzel, bau_bericht, inventar)
+    return block
 
 
 def auftrag_text(prompt_file: str, wurzel: str, beispiele_text: str = "",
