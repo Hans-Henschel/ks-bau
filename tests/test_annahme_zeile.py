@@ -74,6 +74,223 @@ def welt(monkeypatch, capsys):
     return h, preise, prs, anfragen, run
 
 
+def test_kontingent_nimmt_den_stand_vor_dem_ersten_start_mit(welt):
+    """Fehler: erster Anstieg fehlt; alter Verteilungstest misst erst am Start.
+    Faengt vergangene Orca-Punkte mit 3 Punkten Verbrauch, keine neuen Formate.
+    """
+    h, preise, _, _, run = welt
+    r = huelle('a', 2, 8, kontingent_start=stand(10, 0))
+    r['output'] = json.dumps(dict(run_status='ok', duration_s=8, kontingent_ende=stand(13, 9)))
+    h.append(r)
+    preise['spur-a'] = 1
+    q = run('41')['auftraege'][0]['kontingent'][0]
+    assert q['anteile'][0]['prozentpunkte'] == 3
+    assert q['ungewiss'] == ['Laufzeit nicht ganz abgedeckt']
+
+
+def messlauf(i, start, dauer, p0, t0, p1, t1, reset=1000, **meta):
+    r = huelle(i, start, dauer, kontingent_start=stand(p0, t0, reset), **meta)
+    r['output'] = json.dumps(dict(run_status='ok', duration_s=dauer,
+                                  kontingent_ende=stand(p1, t1, reset)))
+    return r
+
+
+@pytest.mark.parametrize('spaeter', [False, True])
+def test_kontingent_nennt_jede_nicht_abgedeckte_laufzeit(welt, spaeter):
+    """Fehler: ein Intervall behauptet volle Deckung; alter Reset-Test hat exakte Enden."""
+    h, preise, _, anfragen, run = welt
+    h.append(messlauf('a', 0, 30, 10, 0, 12, 20))
+    if spaeter:
+        h.append(messlauf('nachbar', 31, 10, 15, 31, 15, 41, set_id='42'))
+    preise['spur-a'] = 1
+    q = run('41')['auftraege'][0]['kontingent'][0]
+    assert sum(a['prozentpunkte'] for a in q['anteile']) == (5 if spaeter else 2)
+    assert q['ungewiss'] == ([] if spaeter else ['Laufzeit nicht ganz abgedeckt'])
+    konten = [a for a in anfragen if isinstance(a, dict) and 'filter' in a and
+              any(f.get('key') == 'konto' for f in json.loads(a['filter']))]
+    assert len(konten) == 1
+    assert az.zeit(konten[0]['fromStartTime']) == START-az.KONTO_VORLAUF
+
+
+@pytest.mark.parametrize('mangel', ['preis', 'reset', 'stillstand', 'anmeldung', 'einzelanmeldung'])
+def test_kontingent_mangel_trifft_nur_ueberlappende_laeufe(welt, mangel):
+    """Fehler: Fremdintervall vergiftet alle; alter Ungewiss-Test hat nur einen Lauf."""
+    h, preise, _, _, run = welt
+    h.extend([messlauf('a', 0, 10, 0, 0, 2, 10),
+              messlauf('mitte', 20, 10, 2, 20, 4, 30, set_id='42'),
+              messlauf('b', 40, 10, 4, 40, 6, 50)])
+    preise.update({'spur-a': 1, 'spur-b': 1})
+    if mangel == 'reset':
+        h[1]['output'] = json.dumps(dict(run_status='ok', duration_s=10,
+                                         kontingent_ende=stand(4, 30, 2000)))
+        h[2] = messlauf('b', 40, 10, 4, 40, 6, 50, reset=2000)
+        preise['spur-mitte'] = 1
+    elif mangel == 'stillstand':
+        h[1] = messlauf('mitte', 20, 10, 2, 20, 2, 30, set_id='42')
+        h[2] = messlauf('b', 40, 10, 2, 40, 4, 50)
+        # Stillstand ist auch ohne Preis null, nicht ungewiss.
+        h[1]['metadata']['set_id'] = '41'
+    elif mangel in ('anmeldung', 'einzelanmeldung'):
+        h[1]['metadata']['set_id'] = '41'
+        h[1]['metadata']['kontingent_start'] += ';'+stand(0, 20, code='andere')
+        if mangel == 'anmeldung':
+            out = json.loads(h[1]['output'])
+            out['kontingent_ende'] += ';'+stand(1, 30, code='andere')
+            h[1]['output'] = json.dumps(out)
+        preise['spur-mitte'] = 1
+    qs = {q['id']: q for q in run('41')['auftraege'][0]['kontingent']}
+    assert qs['a']['ungewiss'] == qs['b']['ungewiss'] == []
+    assert qs['a']['anteile'][0]['prozentpunkte'] == qs['b']['anteile'][0]['prozentpunkte'] == 2
+    if mangel in ('anmeldung', 'einzelanmeldung'):
+        assert 'mehrere Anmeldungen fuer weekly' in qs['mitte']['ungewiss']
+    if mangel == 'stillstand':
+        assert qs['mitte']['ungewiss'] == []
+        assert sum(a['prozentpunkte'] for a in qs['mitte']['anteile']) == 0
+    # Ein Ziel-Lauf ueber den Reset behaelt den bekannten Rest UND den Grund.
+    if mangel == 'reset':
+        h[0] = messlauf('lang', 0, 50, 0, 0, 6, 50, reset=2000)
+        h[0]['metadata']['kontingent_start'] = stand(0, 0)
+        preise['spur-lang'] = 1
+        q = next(q for q in run('41')['auftraege'][0]['kontingent'] if q['id'] == 'lang')
+        assert 'Reset im Messintervall' in q['ungewiss'] and q['anteile']
+
+
+def test_vortest_abgebrochen_und_erfolgreich_ist_gruen(welt, monkeypatch):
+    """Fehler: CANCELLED schlaegt SUCCESS; alter Postentest hat nur einen Check."""
+    h, _, _, _, run = welt
+    h.append(huelle('a'))
+    alt = az._gh_json
+    def gh(args, cwd):
+        if args[:2] == ['pr', 'view']:
+            return {'statusCheckRollup': [dict(name='ks-vortest', status='COMPLETED', conclusion=c)
+                                          for c in ('CANCELLED', 'SUCCESS')]}, ''
+        return alt(args, cwd)
+    monkeypatch.setattr(az, '_gh_json', gh)
+    assert run('41')['auftraege'][0]['tests'] == 'grün'
+    assert az.tests_von([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='FAILURE')])]) == 'rot'
+    assert az.tests_von([dict(statusCheckRollup=[dict(name='ks-vortest', conclusion='CANCELLED')])]) != 'grün'
+
+
+def test_pruefrunden_ohne_kennung_sind_nie_null(welt):
+    """Fehler: fehlende Erfassung senkt Median; alter Rundentest hat volle Kennungen."""
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.extend([huelle('a', pruef_art='audit', pruefung_id='r1'),
+              huelle('b', pruef_art='audit'),
+              huelle('c', set_id='42', rolle='pruefer-audit')])
+    preise.update({r['traceId']: 1 for r in h})
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    zs = {z['nr']: z for z in b['auftraege']}
+    assert az.rundentext(zs[41], 'audit') == 'mindestens 1'
+    assert az.rundentext(zs[42], 'audit') == 'unbekannt'
+    assert b['ausgangswert']['median_audit_runden'] is None
+    assert b['ausgangswert']['audit_runden_unvollstaendig'] == 2
+    h[1]['metadata']['pruefung_id'] = 'r2'
+    a = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')['ausgangswert']
+    assert a['median_audit_runden'] == 2 and a['audit_runden_unvollstaendig'] == 1
+
+
+def test_gescheiterter_paketversand_zaehlt_nicht_als_paket(welt):
+    """Fehler: Retry verdoppelt Nachrichten; alter Pakettest hat nur Erfolge."""
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.append(huelle('ohnepaket', set_id='42'))
+    preise['spur-ohnepaket'] = 7
+    h.extend([huelle(i, anlass='sitzung', verbrauch_von=stamp(0), verbrauch_bis=stamp(10),
+                     verbrauch_nachrichten=50) for i in ('fehl', 'gut')])
+    h[1]['output'] = json.dumps(dict(run_status='run_error', duration_s=10))
+    preise['spur-gut'] = 3
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    z, a = next(z for z in b['auftraege'] if z['nr'] == 41), b['ausgangswert']
+    assert z['anzahl'] == z['sitzungs_pakete'] == 1 and z['sitzungs_nachrichten'] == 50
+    assert z['ohne_preis'] == 0 and z['listenpreis_usd'] == 3
+    assert z['gescheiterte_paket_exporte'] == a['gescheiterte_paket_exporte'] == 1
+    assert [r['id'] for r in z['kontingent']] == ['gut']
+    assert a['listenpreis_median_mit_paket_bekannter_anteil_usd'] == 3
+    assert a['listenpreis_median_mit_paket_fallzahl'] == 1
+    assert a['listenpreis_median_bekannter_anteil_usd'] == 5
+    assert a['listenpreis_median_fallzahl'] == 2
+    assert a['auftraege_ohne_sitzungs_paket'] == [42]
+    assert 'gescheiterte Paket-Exporte 1' in run('41', json_ausgabe=False)
+
+
+def test_lauf_mit_zwei_ticketkennungen_zaehlt_einmal(welt):
+    """Fehler: Vereinigung zaehlt Preis doppelt; alter Kennungstest hat gleiche Nummern."""
+    h, preise, prs, _, run = welt
+    prs['code'] = [pr(41), pr(42, number=2)]
+    h.extend([huelle('a', welle_id='ticket-42'), huelle('b', set_id='unbekannt', welle_id='42')])
+    preise.update({'spur-a': 5, 'spur-b': 2})
+    b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
+    assert {z['nr']: z['listenpreis_usd'] for z in b['auftraege']} == {41: 5, 42: 2}
+    assert b['ausgangswert']['listenpreis_summe_usd'] == 7
+    assert sum(z['anzahl'] for z in b['auftraege']) == 2
+    assert b['doppelte_kennungen'] == b['ausgangswert']['doppelte_kennungen'] == 1
+
+
+@pytest.mark.parametrize('quelle', ['gh', 'langfuse'])
+@pytest.mark.parametrize('fehler', ['netz', 'dauerhaft', 'anmeldung', 'format', 'limit'])
+def test_netz_aussetzer_wird_einmal_laut_wiederholt(welt, monkeypatch, capsys, quelle, fehler):
+    """Fehler: sporadisches Netz beendet Ausgabe; alter Quellentest prueft keinen Retry."""
+    h, preise, _, _, run = welt
+    h.append(huelle('a'))
+    preise['spur-a'] = 1
+    n = []
+    grenze = az if quelle == 'gh' else az.sb
+    name = '_gh_json' if quelle == 'gh' else '_anfrage'
+    alt = getattr(grenze, name)
+    grund = {'netz': 'connection reset', 'dauerhaft': 'connection reset',
+             'anmeldung': 'HTTP 401', 'format': 'Antwort ist kein JSON', 'limit': 'Seiten-Grenze'}[fehler]
+    def kaputt(*args, **kwargs):
+        n.append(1)
+        if len(n) == 1 or fehler != 'netz':
+            if quelle == 'gh':
+                return None, grund
+            raise az.sb.SpurenBackendFehler('Langfuse nicht erreichbar' if fehler in ('netz', 'dauerhaft') else grund)
+        return alt(*args, **kwargs)
+    monkeypatch.setattr(grenze, name, kaputt)
+    if fehler == 'netz':
+        assert run('41')['auftraege'][0]['listenpreis_usd'] == 1
+        # run() entnimmt stdout/stderr; der direkte Grenzaufruf belegt genau 2 Versuche.
+        n.clear()
+    else:
+        assert az.main(['41', '--json']) == 1
+        aus = capsys.readouterr()
+        assert ('genau einmal wiederholt' in aus.err) == (fehler == 'dauerhaft')
+        # Parallel laufende Ticket-Abfragen koennen weitere eigene Versuche haben.
+        n.clear()
+    if quelle == 'gh':
+        lesen = lambda: az.gh(['pr', 'view', '1', '--repo', 'erfunden/code', '--json', 'statusCheckRollup'])
+    else:
+        lesen = lambda: az.langfuse_anfrage('GET', '/api/public/v2/observations',
+                                           {'fields': 'core,basic,time,metadata,io', 'filter': '[]'})
+    if fehler == 'netz':
+        lesen()
+    else:
+        with pytest.raises((az.QuellenFehler, az.sb.SpurenBackendFehler)):
+            lesen()
+    assert len(n) == (2 if fehler in ('netz', 'dauerhaft') else 1)
+    assert capsys.readouterr().err.count('genau einmal wiederholt') == (1 if fehler in ('netz', 'dauerhaft') else 0)
+
+
+def test_frisch_gelandeter_pr_fehlt_im_suchindex_und_bleibt_doch(welt, monkeypatch):
+    """Fehler: Liste wird durch Suchindex ersetzt; alter Seitentest findet alles in Suche."""
+    h, preise, prs, _, run = welt
+    h.append(huelle('a', 110))
+    preise['spur-a'] = 5
+    prs['code'] = [pr(41, 120, 1)]
+    alt = az._gh_json
+    def gh(args, cwd):
+        if args[:2] == ['pr', 'list']:
+            return ([pr(41, 100, 2)] if args[args.index('--repo')+1].endswith('/code') else []), ''
+        return alt(args, cwd)
+    monkeypatch.setattr(az, '_gh_json', gh)
+    z = run('--juengste', '1')['auftraege'][0]
+    assert z['landung'] == stamp(120) and z['listenpreis_usd'] == 5
+    assert z['tests'] == 'grün' and z['nach_der_landung']['anzahl'] == 0
+    monkeypatch.setattr(az, '_gh_json', lambda args, cwd: ([], '') if args[:2] == ['pr', 'list'] else alt(args, cwd))
+    assert run('--juengste', '1')['auftraege'][0]['landung'] == stamp(120)
+
+
 def test_platzhalter_unbekannt_macht_keinen_lauf_zur_pruefung(welt):
     """Fehler: echter Platzhalter macht Bau zu Pruefung; alter Postentest hat ihn nicht."""
     h, _, _, _, run = welt
@@ -154,12 +371,18 @@ def test_ausgangswert_hat_median_auch_bei_laeufen_ohne_listenpreis(welt):
     preise.update({'spur-a': 2, 'spur-b': 6})
     b = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01')
     a = b['ausgangswert']
-    assert a['listenpreis_median_usd'] == 4 and a['listenpreis_summe_usd'] == 8
+    assert a['listenpreis_median_bekannter_anteil_usd'] == 4 and a['listenpreis_summe_usd'] == 8
+    assert a['listenpreis_median_fallzahl'] == 2
+    assert a['listenpreis_summe_mindestwert'] is True
+    assert a['listenpreis_median_mit_paket_bekannter_anteil_usd'] is None
+    assert a['listenpreis_median_mit_paket_fallzahl'] == 0
+    assert a['auftraege_ohne_sitzungs_paket'] == [43, 42, 41]
     assert a['auftraege_mit_unvollstaendigem_preis'] == 3
     assert a['auftraege_ganz_ohne_preis'] == 1
     assert a['median_nacharbeit'] == 1 and a['nacharbeit_unbekannt'] == 2
     s = run('--ausgangswert', '--von', '2026-12-01', '--bis', '2026-12-01', json_ausgabe=False)
-    assert 'Median Listenpreis: mindestens 4,00 Dollar' in s
+    assert 'Median Listenpreis: 4,00 Dollar' in s
+    assert 'Median Listenpreis: mindestens' not in s and 'Fallzahl 2' in s
     assert 'Summe Listenpreis: mindestens 8,00 Dollar' in s
     assert 'Nacharbeit: Median 1' in s and 'unbekannt 2' in s
     assert 'Befehl:' in s and 'Stand' in s and 'Ausgangswert: {' not in s
@@ -180,7 +403,9 @@ def test_juengste_beendet_die_pr_abfrage_sobald_nichts_neueres_kommen_kann(monke
         if args[:2] == ['pr', 'list']:
             nr = int(args[args.index('--search')+1].split('/')[1].split('-')[0])
             gesucht.append((repo, nr))
-            return ([pr(nr, 100 if nr == 42 else 90, nr), pr(nr, -100, nr+100)]
+            # Gleiche PR-Identitaeten wie die Liste, plus ein alter PR je Ticket.
+            return (([pr(42, 100, 4), pr(42, -100, 142)] if nr == 42 else
+                     [pr(41, 90, 1), pr(41, 80, 2), pr(41, -100, 141)])
                     if repo.endswith('/code') else []), ''
         assert 'orderBy:{field:UPDATED_AT,direction:DESC}' in next(a for a in args if a.startswith('query='))
         name = next(a for a in args if a.startswith('name='))
@@ -200,7 +425,8 @@ def test_juengste_beendet_die_pr_abfrage_sobald_nichts_neueres_kommen_kann(monke
     ts = az.auftraege_holen([], 2, von, az.zeit(stamp(150)) if von else None)
     assert [t['nr'] for t in ts] == [42, 41]
     assert graph == [0, 1, 2]
-    assert all(len(t['prs']) == 2 for t in ts)
+    # Listenfunde werden seit Audit-Runde 1 behalten; nichts wird verworfen.
+    assert [{p['number'] for p in t['prs']} for t in ts] == [{4, 142}, {1, 2, 141}]
     assert set(gesucht) == {(f'erfunden/{repo}', nr) for repo in ('code', 'papier') for nr in (41, 42)}
 
 
@@ -388,7 +614,7 @@ def test_pruefung_ohne_auftrag_bleibt_sichtbar(welt):
     assert b['ohne_auftrag']['anzahl'] == b['ohne_auftrag']['pruefungen'] == 1
     assert b['ohne_auftrag']['listenpreis_usd'] == 7
     a = b['ausgangswert']
-    assert a['auftraege'] == 1 and a['listenpreis_summe_usd'] == a['listenpreis_median_usd'] == 2
+    assert a['auftraege'] == 1 and a['listenpreis_summe_usd'] == a['listenpreis_median_bekannter_anteil_usd'] == 2
     assert a['ohne_sitzungs_paket'] == 1 and a['anteil_ohne_preis'] == 0
     assert b['fenster']['bis_exklusive'] == '2026-12-02T00:00:00+00:00'
     assert 'ohne Auftrag' in run('41', json_ausgabe=False)

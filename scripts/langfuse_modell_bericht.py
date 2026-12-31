@@ -122,8 +122,9 @@ def _parse_tag(text: str) -> date:
 # --------------------------------------------------------------------------- #
 # Abfragen
 # --------------------------------------------------------------------------- #
-def _metrics(abfrage: dict) -> list:
-    antwort = sb._anfrage("GET", "/api/public/v2/metrics", {"query": json.dumps(abfrage)})
+def _metrics(abfrage: dict, *, anfrage=None) -> list:
+    leser = sb._anfrage if anfrage is None else anfrage
+    antwort = leser("GET", "/api/public/v2/metrics", {"query": json.dumps(abfrage)})
     zeilen = antwort.get("data") if isinstance(antwort, dict) else None
     if not isinstance(zeilen, list):
         raise BerichtFehler("Langfuse v2/metrics: Antwort ohne `data`-Liste")
@@ -200,7 +201,7 @@ def scores_holen(namen_kat: tuple, namen_bool: tuple, von: datetime, bis: dateti
 
 
 def huellen_holen(von: datetime | None = None, bis: datetime | None = None,
-                  *, metadaten: dict | None = None) -> list:
+                  *, metadaten: dict | None = None, anfrage=None) -> list:
     """Huellen mit io, optionalem Zeitfenster und zusaetzlichen UND-Metadatenfiltern.
 
     Ohne neue Angaben bleibt die bisherige Abfrage unveraendert. Ohne Zeitgrenzen
@@ -227,7 +228,8 @@ def huellen_holen(von: datetime | None = None, bis: datetime | None = None,
             params["filter"] = json.dumps(filter_liste)
         if cursor:
             params["cursor"] = cursor
-        antwort = sb._anfrage("GET", "/api/public/v2/observations", params)
+        leser = sb._anfrage if anfrage is None else anfrage
+        antwort = leser("GET", "/api/public/v2/observations", params)
         daten = antwort.get("data") if isinstance(antwort, dict) else None
         if not isinstance(daten, list):
             raise BerichtFehler("Langfuse v2/observations: Antwort ohne `data`-Liste")
@@ -240,7 +242,7 @@ def huellen_holen(von: datetime | None = None, bis: datetime | None = None,
                         "koennten fehlen (HUELLEN_MAX_SEITEN)" % HUELLEN_MAX_SEITEN)
 
 
-def kosten_holen(huellen: list) -> dict:
+def kosten_holen(huellen: list, *, anfrage=None) -> dict:
     """traceId -> Summe `totalCost` (USD) der Spur; nur Spuren mit Kosten > 0 (Kind-Beobachtungen)."""
     kosten: dict = {}
     geordnet = sorted(huellen, key=lambda h: h.get("startTime") or "")
@@ -255,7 +257,7 @@ def kosten_holen(huellen: list) -> dict:
                    "toTimestamp": _iso(max(starts) + timedelta(days=2)),
                    "orderBy": [{"field": "sum_totalCost", "direction": "desc"}],
                    "config": {"row_limit": ZEILEN_LIMIT}}
-        zeilen = _metrics(abfrage)
+        zeilen = _metrics(abfrage) if anfrage is None else _metrics(abfrage, anfrage=anfrage)
         if len(zeilen) >= ZEILEN_LIMIT:
             raise BerichtFehler("Kosten-Abfrage erreicht Metrics-Limit; moeglicherweise "
                                 "abgeschnitten, keine kleinere Summe ausgeben")

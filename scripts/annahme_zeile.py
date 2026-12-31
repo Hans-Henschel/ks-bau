@@ -17,12 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import langfuse_modell_bericht as mb  # noqa: E402
 import spuren_backend as sb  # noqa: E402
 from ticket_sitzung import _projekt_repo, WERKZEUG_PROJEKT, PAPIER_PROJEKT  # noqa: E402
-from welle_merge import _gh_json  # noqa: E402
+from welle_merge import _gh_json, _rollup_rot  # noqa: E402
 
 PARALLEL = 3  # Auftrag: hoechstens 3 unabhaengige Abfragen, kein Modell.
 JUENGSTE = 10  # Auftrag: ohne Auswahl zehn juengste Auftraege.
 PR_SEITE = 100  # GitHub GraphQL connection-Maximum; Cursor bis zum Ende.
 RESET_TOLERANZ = 120  # Sekunden, Router: Schwankung; groesser = neues Fenster.
+# 24 Stunden, Auftrag Audit-Runde 1: ⚠ BAUCH, da cli_adapter.DEFAULT_TIMEOUT=0
+# keine maximale Laufdauer garantiert. Begrenzt Kontohistorie; laengere gefundene
+# Laeufe werden laut gemeldet, nicht als Vollstaendigkeitsbeweis ausgegeben.
+KONTO_VORLAUF = timedelta(hours=24)
 TAG = timedelta(days=1)  # UTC-Kalendertag; --bis ist inklusive laut Auftrag.
 ZEITSCHRITT = timedelta(microseconds=1)  # datetime-Aufloesung; inklusive Spanne nach [von,bis).
 SITZUNG = "Hauptsitzung und Helfer (Planung darin nicht getrennt)"
@@ -62,9 +66,15 @@ def merkmal(h, name):
     return werte[0] if werte else None
 
 
+def alle_kennungen(h):
+    return [int(t.group(1)) for k in ("set_id", "welle_id")
+            if (t := TICKET.fullmatch(str(merkmal(h, k))))]
+
+
 def kennungen(h):
-    return {int(t.group(1)) for k in ("set_id", "welle_id")
-            if (t := TICKET.fullmatch(str(merkmal(h, k))))}
+    ids = alle_kennungen(h)
+    # Auftrag: gueltige set_id vor welle_id; nie zwei Auftraege fuer einen Lauf.
+    return {ids[0]} if ids else set()
 
 
 def vereinigen(huellen):
@@ -81,11 +91,43 @@ def parallel(auftraege):
         return list(pool.map(lambda f: f(), auftraege))
 
 
+def netz_lesen(lesen):
+    """Genau ein lauter Retry nur fuer belegte Verbindungsfehler der Grenzen.
+
+    sb._anfrage kennzeichnet URLError/OSError als 'nicht erreichbar'; gh reicht
+    Transportfehler als Text weiter. Keine Wiederholung von HTTP/Auth/JSON/Limits.
+    """
+    try:
+        return lesen()
+    except (sb.SpurenBackendFehler, QuellenFehler, OSError) as exc:
+        grund = str(exc).lower()
+        transport = ('nicht erreichbar', 'tls handshake timeout', 'connection reset',
+                     'connection refused', 'connection timed out', 'network is unreachable',
+                     'temporary failure in name resolution', 'no such host',
+                     'error connecting to', 'unexpected eof', 'i/o timeout')
+        if not isinstance(exc, (ConnectionError, TimeoutError)) and not any(g in grund for g in transport):
+            raise
+        sys.stderr.write('Netz-Aussetzer: lesende Abfrage wird genau einmal wiederholt\n')
+    return lesen()
+
+
+def langfuse_anfrage(methode, pfad, params=None, body=None):
+    if methode != 'GET' or body is not None:
+        raise QuellenFehler('Annahme-Zeile erlaubt nur lesende Langfuse-Abfragen')
+    return netz_lesen(lambda: sb._anfrage(methode, pfad, params))
+
+
+def huellen_holen(*args, **kwargs):
+    return mb.huellen_holen(*args, **kwargs, anfrage=langfuse_anfrage)
+
+
 def gh(args):
-    daten, grund = _gh_json(args, str(Path(__file__).resolve().parents[1]))
-    if grund:
-        raise QuellenFehler(grund)
-    return daten
+    def lesen():
+        daten, grund = _gh_json(args, str(Path(__file__).resolve().parents[1]))
+        if grund:
+            raise QuellenFehler(grund)
+        return daten
+    return netz_lesen(lesen)
 
 
 def prs_holen(repo, nummern, *, juengste=None, von=None):
@@ -156,7 +198,7 @@ def prs_holen(repo, nummern, *, juengste=None, von=None):
         seen.add(cursor)
 
 
-def auftraege_holen(nummern, juengste, von, bis):
+def auftraege_holen(nummern, juengste, von, bis, *, gefunden=()):
     repos = [_projekt_repo(p) for p in (WERKZEUG_PROJEKT, PAPIER_PROJEKT)]
     gruppen = defaultdict(list)
     for repo, rows in zip(repos, parallel([lambda r=r: prs_holen(r, nummern, juengste=juengste if von is None else None, von=von) for r in repos])):
@@ -164,6 +206,11 @@ def auftraege_holen(nummern, juengste, von, bis):
             nr = int(KOPF.match(p["headRefName"]).group(1))
             if not nummern or nr in nummern:
                 gruppen[nr].append(dict(p, repo=repo))
+    # GraphQL-Funde behalten: der Suchindex kann nach einer Landung nachhinken.
+    for t in gefunden:
+        gruppen[t['nr']].extend(t['prs'])
+    for nr, ps in gruppen.items():
+        gruppen[nr] = list({(p['repo'], p['number']): p for p in ps}.values())
     fehlt = set(nummern) - set(gruppen)
     if fehlt:
         raise QuellenFehler("Kein gelandeter Auftrag gefunden: " + ", ".join(map(str, sorted(fehlt))))
@@ -176,12 +223,12 @@ def auftraege_holen(nummern, juengste, von, bis):
     if not nummern and tickets:
         # Die begrenzten Seiten finden Kandidaten, nicht alle PRs eines Tickets.
         # Suche in BEIDEN Repos, damit Tests und letzte Landung vollstaendig sind.
-        return auftraege_holen([t["nr"] for t in tickets], juengste, von, bis)
+        return auftraege_holen([t["nr"] for t in tickets], juengste, von, bis, gefunden=tickets)
     return tickets
 
 
 def ticket_laeufe(nummern):
-    jobs = [lambda k=k, v=v: mb.huellen_holen(metadaten={k: v})
+    jobs = [lambda k=k, v=v: huellen_holen(metadaten={k: v})
             for nr in nummern for key in ("set_id", "welle_id")
             for k in (key, "attributes.langsmith.metadata." + key)
             for v in (str(nr), "ticket-" + str(nr))]
@@ -231,7 +278,8 @@ def lauf(h, kosten):
                 konto=konto, modell=merkmal(h, "model"), kostenart=merkmal(h, "kostenart"),
                 status=status, posten=posten, sitzung=sitzung, pruefung=pruefung,
                 pruef_art=art, pruefung_id=merkmal(h, "pruefung_id"), bau=anlass == "bau",
-                stufe=stufe, kennungen=kennungen(h),
+                stufe=stufe, kennungen=kennungen(h), doppelte_kennung=len(set(alle_kennungen(h))) > 1,
+                export_fehler=sitzung and status == 'run_error',
                 verbrauch_von=zeit(merkmal(h, "verbrauch_von")) if sitzung and merkmal(h, "verbrauch_von") else None,
                 verbrauch_bis=zeit(merkmal(h, "verbrauch_bis")) if sitzung and merkmal(h, "verbrauch_bis") else None,
                 nachrichten=merkmal(h, "verbrauch_nachrichten") if sitzung else None,
@@ -275,7 +323,8 @@ def kontingent(ziele, alle, lesen):
     Reset-Wechsel werden nie ueberbrueckt; berechenbare Reste bleiben Mindestwerte.
     """
     ids = {r["id"] for r in ziele}
-    betraege, gruende, gedeckt = defaultdict(float), defaultdict(set), set()
+    betraege, gruende = defaultdict(float), defaultdict(set)
+    abdeckung = defaultdict(list)
     for r in ziele:
         if not lesen:
             gruende[r["id"]].add("nicht abgefragt")
@@ -293,28 +342,30 @@ def kontingent(ziele, alle, lesen):
                 continue
             von = min(r["start"].timestamp() for r in ziel)
             bis = max((r["ende"] if r["ende"] else r["start"]).timestamp() for r in ziel)
-            gruppen, kuerzel = defaultdict(set), defaultdict(set)
+            gruppen = defaultdict(set)
             for r in laeufe:
                 for feld in ("kontingent_start", "kontingent_ende"):
                     ps = punkte(r[feld])
                     if ps is None:
                         continue
                     for code, fenster, p, t, reset in ps:
-                        if von <= t <= bis:
-                            gruppen[code, fenster].add((t, p, reset))
-                            kuerzel[fenster].add(code)
-            for (code, fenster), ps in gruppen.items():
-                if len(kuerzel[fenster]) > 1:
-                    for r in ziel:
-                        gruende[r["id"]].add("mehrere Anmeldungen fuer " + fenster)
-                    continue
+                        gruppen[code, fenster].add((t, p, reset))
+            reihen = {}
+            for key, ps in gruppen.items():
+                # Je Reihe alle inneren Punkte plus den letzten davor/ersten danach.
+                davor = [p[0] for p in ps if p[0] < von]
+                danach = [p[0] for p in ps if p[0] > bis]
+                links = max(davor) if davor else von
+                rechts = min(danach) if danach else bis
                 geordnet = []
-                for punkt in sorted(ps, key=lambda p: (p[0], p[1])):
+                for punkt in sorted((p for p in ps if links <= p[0] <= rechts), key=lambda p: (p[0], p[1])):
                     if geordnet and punkt[:2] == geordnet[-1][:2]:
                         alt_reset, neu_reset = geordnet[-1][2], punkt[2]
                         if alt_reset is not None and neu_reset is not None and abs(alt_reset-neu_reset) <= RESET_TOLERANZ:
                             continue  # Gleicher Messpunkt mit gemessenem Reset-Jitter, kein neues Intervall.
                     geordnet.append(punkt)
+                reihen[key] = geordnet
+            for (code, fenster), geordnet in reihen.items():
                 reset_anker = None
                 for a, b in zip(geordnet, geordnet[1:]):
                     t0, p0, reset0 = a
@@ -336,16 +387,41 @@ def kontingent(ziele, alle, lesen):
                         if schnitt > 0:
                             gewicht = None if r["listenpreis_usd"] is None or dauer <= 0 else r["listenpreis_usd"] * schnitt / dauer
                             ueberlappt.append((r, gewicht))
+                    betroffen = [r for r, _ in ueberlappt if r['id'] in ids]
+                    for r in betroffen:
+                        abdeckung[r['id'], code, fenster].append((t0, t1))
+                    # Andere Kuerzel zaehlen nur in der tatsaechlich gemeinsam
+                    # ueberlappten Laufzeit, nicht pauschal fuer den ganzen Auftrag.
+                    mehrdeutig = set()
+                    for (anderer_code, anderes_fenster), andere in reihen.items():
+                        if anderer_code == code or anderes_fenster != fenster:
+                            continue
+                        for r in betroffen:
+                            r_ende = r['ende'].timestamp() if r['ende'] else t1
+                            if (any(max(t0, r['start'].timestamp()) <= p[0] <= min(t1, r_ende)
+                                    for p in andere) or
+                                    any(min(t1, y[0], r_ende) > max(t0, x[0], r['start'].timestamp())
+                                        for x, y in zip(andere, andere[1:]))):
+                                mehrdeutig.add(r['id'])
+                                gruende[r['id']].add('mehrere Anmeldungen fuer ' + fenster)
                     grund = None
                     if reset0 is None or reset1 is None:
                         grund = "Reset unbekannt"
                     elif abs(reset0-reset1) > RESET_TOLERANZ:
                         reset_anker = reset1
-                        continue
+                        grund = 'Reset im Messintervall'
                     elif t1 <= t0:
                         grund = "widerspruechliche Messpunkte"
                     elif p1 < p0:
                         grund = "Stand faellt ohne belegten Reset"
+                    elif p1 == p0:
+                        # Belegter Stillstand braucht weder Preis noch Verteilgewicht.
+                        if reset_anker is None:
+                            reset_anker = reset0
+                        for r in betroffen:
+                            if r['id'] not in mehrdeutig:
+                                betraege[r['id'], konto, code, fenster, reset_anker] += 0
+                        continue
                     elif not ueberlappt:
                         grund = "kein Lauf ueberlappt das Messintervall"
                     elif any(g is None for _, g in ueberlappt):
@@ -353,20 +429,30 @@ def kontingent(ziele, alle, lesen):
                     elif sum(g for _, g in ueberlappt) <= 0:
                         grund = "Verteilgewicht ist null"
                     if grund:
-                        for r in ziel:
+                        for r in betroffen:
                             gruende[r["id"]].add(grund)
                         continue
                     if reset_anker is None:
                         reset_anker = reset0
                     gesamt = sum(g for _, g in ueberlappt)
                     for r, gewicht in ueberlappt:
-                        if r["id"] in ids:
+                        if r["id"] in ids and r['id'] not in mehrdeutig:
                             betraege[r["id"], konto, code, fenster, reset_anker] += (p1-p0)*gewicht/gesamt
-                            gedeckt.add(r["id"])
     result = []
     for r in ziele:
-        if r["id"] not in gedeckt and not gruende[r["id"]]:
-            gruende[r["id"]].add("kein vollstaendiges Messintervall")
+        if lesen and not r['sitzung'] and r['konto'] and not gruende[r['id']].intersection({'Stand fehlt oder ist unlesbar'}):
+            reihen_lauf = [intervalle for (i, _, _), intervalle in abdeckung.items() if i == r['id']]
+            ganz = bool(reihen_lauf) and r['ende'] is not None
+            for intervalle in reihen_lauf:
+                bis_gedeckt = r['start'].timestamp()
+                for links, rechts in sorted(intervalle):
+                    if links > bis_gedeckt:
+                        break
+                    bis_gedeckt = max(bis_gedeckt, rechts)
+                if r['ende'] is None or bis_gedeckt < r['ende'].timestamp():
+                    ganz = False
+            if not ganz:
+                gruende[r['id']].add('Laufzeit nicht ganz abgedeckt')
         anteile = [dict(konto=k, kuerzel=c, fenster=f, reset=reset, prozentpunkte=p)
                    for (i, k, c, f, reset), p in sorted(betraege.items()) if i == r["id"]]
         result.append(dict(id=r["id"], anteile=anteile, ungewiss=sorted(gruende[r["id"]])))
@@ -383,9 +469,9 @@ def tests_von(prs):
         matches = [c for c in checks if c.get("name") == "ks-vortest"]
         if not matches:
             ergebnisse.append("unbekannt")
-        elif any(c.get("conclusion") in ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for c in matches):
+        elif _rollup_rot(p, 'ks-vortest'):
             ergebnisse.append("rot")
-        elif all(c.get("status") == "COMPLETED" and c.get("conclusion") == "SUCCESS" for c in matches):
+        elif any(c.get("status") == "COMPLETED" and c.get("conclusion") == "SUCCESS" for c in matches):
             ergebnisse.append("grün")
         else:
             ergebnisse.append("unbekannt")
@@ -395,7 +481,10 @@ def tests_von(prs):
 def zeile(ticket, laeufe, alle, kontingent_lesen):
     landung = ticket["landung"]
     drin, spaet = [], []
+    export_fehler = sum(r['export_fehler'] for r in laeufe)
     for r in laeufe:
+        if r['export_fehler']:
+            continue
         start = r["verbrauch_von"] if r["sitzung"] and r["verbrauch_von"] is not None else r["start"]
         ist_spaet = start >= landung if r["sitzung"] else start > landung
         (spaet if ist_spaet else drin).append(r)
@@ -421,10 +510,16 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
         if all(r["ende"] is not None for r in erste):
             ende = max(r["ende"] for r in erste)
             nacharbeit = sum(r["bau"] and r["start"] > ende for r in drin)
-    anteile = kontingent(drin, alle, kontingent_lesen)
+    unvollstaendig = {art: any(r['pruefung'] and
+                      (r['pruef_art'] not in runden or (r['pruef_art'] == art and not r['pruefung_id']))
+                      for r in drin) for art in runden}
+    anteile = kontingent(drin, [r for r in alle if not r['export_fehler']], kontingent_lesen)
     return dict(nr=ticket["nr"], landung=landung, **zusammen(drin), posten=posten,
                 laeufe=drin, nach_der_landung=dict(**zusammen(spaet), laeufe_details=spaet),
                 tests=tests_von(ticket["prs"]), pruefrunden={k: len(v) for k, v in runden.items()},
+                pruefrunden_unvollstaendig=unvollstaendig,
+                gescheiterte_paket_exporte=export_fehler,
+                doppelte_kennungen=sum(r['doppelte_kennung'] for r in drin),
                 pruefungen_ohne_kennung=sum(r["pruefung"] and not r["pruefung_id"] for r in drin),
                 pruefungen_ohne_art=sum(r["pruefung"] and not r["pruef_art"] for r in drin),
                 nacharbeit=nacharbeit, bau_stufe_nicht_erfasst=sum(r["bau"] and r["stufe"] is None for r in drin),
@@ -451,18 +546,27 @@ def ausgangswert(zeilen):
     alle = [r for z in zeilen for r in z["laeufe"]]
     preise = [z["listenpreis_usd"] for z in zeilen if z["listenpreis_usd"] is not None]
     nacharbeit = [z["nacharbeit"] for z in zeilen if z["nacharbeit"] is not None]
+    audits = [z['pruefrunden']['audit'] for z in zeilen if not z['pruefrunden_unvollstaendig']['audit']]
+    paketpreise = [z['listenpreis_usd'] for z in zeilen if z['sitzungs_pakete'] and z['listenpreis_usd'] is not None]
     return dict(auftraege=len(zeilen), listenpreis_summe_usd=sum(preise) if preise else None,
-                listenpreis_median_usd=statistics.median(preise) if preise else None,
-                listenpreis_mindestwerte=True,
+                listenpreis_median_bekannter_anteil_usd=statistics.median(preise) if preise else None,
+                listenpreis_median_fallzahl=len(preise),
+                listenpreis_median_mit_paket_bekannter_anteil_usd=statistics.median(paketpreise) if paketpreise else None,
+                listenpreis_median_mit_paket_fallzahl=len(paketpreise),
+                listenpreis_summe_mindestwert=True,
+                gescheiterte_paket_exporte=sum(z['gescheiterte_paket_exporte'] for z in zeilen),
+                doppelte_kennungen=sum(z['doppelte_kennungen'] for z in zeilen),
                 auftraege_mit_unvollstaendigem_preis=sum(bool(z["ohne_preis"]) for z in zeilen),
                 auftraege_ganz_ohne_preis=sum(z["listenpreis_usd"] is None for z in zeilen),
                 posten={name: zusammen([r for r in alle if r["posten"] == name]) for name in POSTEN},
-                median_audit_runden=statistics.median([z["pruefrunden"]["audit"] for z in zeilen]) if zeilen else None,
+                median_audit_runden=statistics.median(audits) if audits else None,
+                audit_runden_unvollstaendig=len(zeilen)-len(audits),
                 median_nacharbeit=statistics.median(nacharbeit) if nacharbeit else None,
                 nacharbeit_unbekannt=len(zeilen)-len(nacharbeit),
                 anteil_ohne_preis=sum(r["listenpreis_usd"] is None for r in alle)/len(alle) if alle else None,
                 anteil_ohne_konto=sum(r["konto"] is None for r in alle)/len(alle) if alle else None,
-                ohne_sitzungs_paket=sum(not z["sitzungs_pakete"] for z in zeilen))
+                ohne_sitzungs_paket=sum(not z["sitzungs_pakete"] for z in zeilen),
+                auftraege_ohne_sitzungs_paket=[z['nr'] for z in zeilen if not z['sitzungs_pakete']])
 
 
 def bericht(nummern, juengste, von, bis, kontingent_lesen, baseline, jetzt):
@@ -477,30 +581,30 @@ def bericht(nummern, juengste, von, bis, kontingent_lesen, baseline, jetzt):
     ende = max(t["landung"] for t in tickets) + ZEITSCHRITT if tickets else bis
     fenster_von, fenster_bis = (von, bis) if baseline else (anfang, ende)
     if anfang is not None and ende is not None:
-        umfeld = mb.huellen_holen(min(anfang, fenster_von), max(ende, fenster_bis))
+        umfeld = huellen_holen(min(anfang, fenster_von), max(ende, fenster_bis))
     else:
         umfeld = []
-    # Kontonutzung kann VOR dem ersten Ticket-Lauf begonnen haben. Startfenster
-    # allein unterschlaegt solche Mitlaeufer. Kontoleser ohne Untergrenze, danach
-    # nur zeitlich relevante Huellen bepreisen; Seiten-Grenze bleibt lauter Fehler.
+    # Kontonutzung kann vor dem ersten Ticket-Lauf beginnen; Vorlauf siehe Konstante.
+    # Bis zum Berichtsstand lesen, damit ein spaeterer Messpunkt die Endluecke
+    # schliessen kann. Keine zusaetzliche Abfrage je Auftrag.
     konto_huellen = []
     if kontingent_lesen and huellen:
         konten = {merkmal(h, "konto") for h in huellen} - {None, "ungewiss"}
-        ende_konto = max(ende, max(
+        ende_konto = max(jetzt, ende, max(
             zeit(h["endTime"]) if h.get("endTime") else mb._hstart(h) for h in huellen)) + ZEITSCHRITT
-        jobs = [lambda k=k, konto=konto: mb.huellen_holen(bis=ende_konto, metadaten={k: konto})
+        jobs = [lambda k=k, konto=konto: huellen_holen(von=anfang-KONTO_VORLAUF, bis=ende_konto, metadaten={k: konto})
                 for konto in konten for k in ("konto", "attributes.langsmith.metadata.konto")]
         for rows in parallel(jobs):
-            for h in rows:
-                ende_h = zeit(h["endTime"]) if h.get("endTime") else None
-                if merkmal(h, "anlass") == "sitzung" and merkmal(h, "verbrauch_bis"):
-                    ende_h = zeit(merkmal(h, "verbrauch_bis"))
-                if ende_h is None or ende_h >= anfang:
-                    konto_huellen.append(h)
+            # Auch nicht ueberlappende Huellen koennen den Nachbarpunkt tragen.
+            konto_huellen.extend(rows)
     huellen = vereinigen(huellen + umfeld + konto_huellen)
+    lange_laeufe = sum(merkmal(h, 'anlass') != 'sitzung' and h.get('endTime') is not None
+                       and zeit(h['endTime'])-mb._hstart(h) > KONTO_VORLAUF for h in huellen)
+    if kontingent_lesen and lange_laeufe:
+        sys.stderr.write(f'Kontohistorie: {lange_laeufe} gefundene Laeufe laenger als 24 Stunden Vorlauf (⚠ BAUCH); fruehere Mitlaeufer koennen fehlen\n')
     kosten = {}
     # Bestehender URL-sicherer Chunk aus dem gemeinsamen Leser; insgesamt hoechstens PARALLEL.
-    jobs = [lambda teil=huellen[i:i+mb.KOSTEN_CHUNK]: mb.kosten_holen(teil)
+    jobs = [lambda teil=huellen[i:i+mb.KOSTEN_CHUNK]: mb.kosten_holen(teil, anfrage=langfuse_anfrage)
             for i in range(0, len(huellen), mb.KOSTEN_CHUNK)]
     for teil in parallel(jobs):
         kosten.update(teil)
@@ -516,12 +620,18 @@ def bericht(nummern, juengste, von, bis, kontingent_lesen, baseline, jetzt):
     for t in tickets:
         t["prs"] = [nach_pr[p["repo"], p["number"]] for p in t["prs"]]
     zeilen = [zeile(t, [r for r in alle if t["nr"] in r["kennungen"]], alle, kontingent_lesen) for t in tickets]
-    ohne = [r for r in alle if not r["kennungen"] and fenster_von <= r["start"] < fenster_bis]
+    ohne_fehler = [r for r in alle if not r['export_fehler']]
+    ohne = [r for r in ohne_fehler if not r["kennungen"] and fenster_von <= r["start"] < fenster_bis]
     return dict(stand=jetzt, fenster=dict(von=fenster_von, bis_exklusive=fenster_bis), auftraege=zeilen,
-                ohne_auftrag=dict(**zusammen(ohne), pruefungen=sum(r["pruefung"] for r in ohne)),
+                ohne_auftrag=dict(**zusammen(ohne), pruefungen=sum(r["pruefung"] for r in ohne),
+                    gescheiterte_paket_exporte=sum(r['export_fehler'] for r in alle if not r['kennungen'] and fenster_von <= r['start'] < fenster_bis)),
+                doppelte_kennungen=sum(r['doppelte_kennung'] for r in alle),
                 ausgangswert=ausgangswert(zeilen) if baseline else None,
                 hinweise=["Listenpreise sind Gegenwerte, keine bezahlten Betraege; fehlende Werte bleiben unbekannt.",
-                          "Sitzungs-Pakete werden nicht zeitanteilig geteilt; Kontingent immer ungewiss."])
+                          "Sitzungs-Pakete werden nicht zeitanteilig geteilt; Kontingent immer ungewiss."] +
+                         (["Kontohistorie: 24 Stunden Vorlauf (⚠ BAUCH); Adapter ohne feste Laufzeitgrenze. "
+                           "Noch frueher gestartete Mitlaeufer koennen fehlen; " + str(lange_laeufe) + " gefundene Laeufe laenger als der Vorlauf."]
+                          if kontingent_lesen else []))
 
 
 def dezimal(wert, stellen):
@@ -568,10 +678,17 @@ def sicher(wert):
     return str(wert).replace("\n", " ").replace("\r", " ").replace("|", "/")
 
 
+def rundentext(z, art):
+    n = z['pruefrunden'][art]
+    if z['pruefrunden_unvollstaendig'][art]:
+        return 'mindestens ' + str(n) if n else 'unbekannt'
+    return str(n)
+
+
 def text(b, *, laeufe=False):
     out = [f"Befehl: `{sicher(b['befehl'])}` · UTC {zeittext(b['fenster']['von'])} bis {zeittext(b['fenster']['bis_exklusive'])} (Ende ausgeschlossen) · Stand {zeittext(b['stand'])}"]
     for z in b["auftraege"]:
-        out.append(f"- **#{z['nr']}** · letzte Landung {zeittext(z['landung'])} · {preis(z)} · ohne Listenpreis {z['ohne_preis']} · Tests {z['tests']} · Audit {z['pruefrunden']['audit']} Runden · Plan {z['pruefrunden']['plan']} Runden · Nacharbeit {z['nacharbeit'] if z['nacharbeit'] is not None else 'unbekannt'}")
+        out.append(f"- **#{z['nr']}** · letzte Landung {zeittext(z['landung'])} · {preis(z)} · ohne Listenpreis {z['ohne_preis']} · Tests {z['tests']} · Audit {rundentext(z, 'audit')} Runden · Plan {rundentext(z, 'plan')} Runden · Nacharbeit {z['nacharbeit'] if z['nacharbeit'] is not None else 'unbekannt'}")
         for p in z["posten"]:
             if not p['anzahl']:
                 if p['name'] in ('Planung', 'Bau', 'Prüfung', 'Fehlversuche', 'Hochstufen'):
@@ -583,7 +700,7 @@ def text(b, *, laeufe=False):
                 if g['kostenart_unbekannt']:
                     arten.append('Kostenart ungewiss (nicht erfasst)')
                 out.append(f"    - Modell {sicher(g['modell']) if g['modell'] else 'nicht erfasst'} · Konto {sicher(g['konto']) if g['konto'] else 'nicht erfasst'}: {g['anzahl']} Läufe · {minuten(g['dauer_s'])} · {', '.join(arten)} · {preis(g)} · ohne Preis {g['ohne_preis']}")
-        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {z['sitzungs_nachrichten']}")
+        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {z['sitzungs_nachrichten']}; gescheiterte Paket-Exporte {z['gescheiterte_paket_exporte']}; doppelte Ticketkennungen {z['doppelte_kennungen']}")
         qs = z['kontingent_summe']
         for a in qs['anteile']:
             out.append('  - Kontingent ' + anteiltext(a))
@@ -602,18 +719,20 @@ def text(b, *, laeufe=False):
         s = z["nach_der_landung"]
         out.append(f"  - nach der Landung (nicht in Summe): {s['anzahl']} Läufe · {preis(s)} · ohne Listenpreis {s['ohne_preis']}")
     o = b["ohne_auftrag"]
-    out.append(f"- **ohne Auftrag**: {o['anzahl']} Läufe, davon {o['pruefungen']} Prüfungen · {preis(o)} · ohne Listenpreis {o['ohne_preis']}")
+    out.append(f"- **ohne Auftrag**: {o['anzahl']} Läufe, davon {o['pruefungen']} Prüfungen · {preis(o)} · ohne Listenpreis {o['ohne_preis']} · gescheiterte Paket-Exporte {o['gescheiterte_paket_exporte']}")
     if b["ausgangswert"] is not None:
         a = b['ausgangswert']
         out.extend([
             f"Ausgangswert: {a['auftraege']} Aufträge",
             f"- Summe Listenpreis: mindestens {dollar(a['listenpreis_summe_usd'])}",
-            f"- Median Listenpreis: mindestens {dollar(a['listenpreis_median_usd'])} je Auftrag mit bekanntem Preisanteil",
+            f"- Median Listenpreis: {dollar(a['listenpreis_median_bekannter_anteil_usd'])} je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_fallzahl']}",
+            f"- Median Listenpreis mit Sitzungs-Paket: {dollar(a['listenpreis_median_mit_paket_bekannter_anteil_usd'])} je Auftrag mit bekanntem Preisanteil; Fallzahl {a['listenpreis_median_mit_paket_fallzahl']}",
             f"- Preis unvollständig: {a['auftraege_mit_unvollstaendigem_preis']} Aufträge; ganz ohne Preis: {a['auftraege_ganz_ohne_preis']} (nicht als null gezählt)",
-            f"- Audit-Runden: Median {a['median_audit_runden'] if a['median_audit_runden'] is not None else 'unbekannt'}",
+            f"- Audit-Runden: Median {a['median_audit_runden'] if a['median_audit_runden'] is not None else 'unbekannt'}; unvollständige Aufträge {a['audit_runden_unvollstaendig']}",
             f"- Nacharbeit: Median {a['median_nacharbeit'] if a['median_nacharbeit'] is not None else 'unbekannt'}; unbekannt {a['nacharbeit_unbekannt']}",
             f"- Läufe ohne Preis: {prozentpunkte(a['anteil_ohne_preis'] * 100) if a['anteil_ohne_preis'] is not None else 'unbekannt'}; ohne Konto: {prozentpunkte(a['anteil_ohne_konto'] * 100) if a['anteil_ohne_konto'] is not None else 'unbekannt'}",
-            f"- Ohne Sitzungs-Paket: {a['ohne_sitzungs_paket']} Aufträge",
+            f"- Ohne Sitzungs-Paket: {a['ohne_sitzungs_paket']} Aufträge: {', '.join('#'+str(n) for n in a['auftraege_ohne_sitzungs_paket'])}",
+            f"- Gescheiterte Paket-Exporte: {a['gescheiterte_paket_exporte']}; doppelte Ticketkennungen: {a['doppelte_kennungen']}",
         ])
         # 100: Anteil [0,1] in Prozent, nicht gerundete JSON-Werte veraendern.
         for name, p in a['posten'].items():
