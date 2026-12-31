@@ -1004,6 +1004,24 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                 continue
         kto = gegencheck.konto(model, cli=cli)
         kontingent_wert = None
+        if stand_lesbar:
+            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
+            if kontingent_wert["status"] == "leer":
+                bis = kontingent_stand.zeitpunkt(kontingent_wert)
+                if sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+                    bis = kontingent_stand.zeit_wahl([
+                        bis, kontingent_stand.merker_zeit(sperren[kto]["bis"])],
+                        spaeteste=True)
+                if kto not in kontingent_gemeldet:
+                    kontingent_gemeldet.add(kto)
+                    melder(kontingent_stand.uebersprungen_meldung(
+                        dict(kontingent_wert, bis=bis.isoformat())))
+                    melder("[eskalation] Konto %s: Wiederwahl ab %s (Stand und Merker)."
+                           % (kto, kontingent_stand.bis_kurz(bis)))
+                kontingent_leer.append((cli, model, fam, bis))
+                ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
+                                       % kontingent_stand.bis_kurz(bis)))
+                continue
         if (kontingent is not False
                 and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
             bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
@@ -1017,17 +1035,6 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
             ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
                                    % kontingent_stand.bis_kurz(bis)))
             continue
-        if stand_lesbar:
-            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
-            if kontingent_wert["status"] == "leer":
-                bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if kto not in kontingent_gemeldet:
-                    kontingent_gemeldet.add(kto)
-                    melder(kontingent_stand.uebersprungen_meldung(kontingent_wert))
-                kontingent_leer.append((cli, model, fam, bis))
-                ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
-                                       % kontingent_stand.bis_kurz(bis)))
-                continue
         eintrag = {
             "cli": cli,
             "model": model,
