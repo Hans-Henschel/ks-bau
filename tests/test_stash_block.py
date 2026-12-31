@@ -8,6 +8,7 @@ Paket). tests/conftest.py setzt den Repo-Root bereits in sys.path -> der Import
 identisch zu jedem anderen `import scripts.x.y`-Pfad in dieser Suite.
 """
 import builtins
+import errno
 import hashlib
 import io
 import json
@@ -1612,6 +1613,43 @@ def test_namens_beendigung_vor_git_pruefung(monkeypatch, capsys, tmp_path, verwe
         reason = output["hookSpecificOutput"]["permissionDecisionReason"]
         assert "Verwerfen ungesicherter Arbeit" in reason
         assert "Prozess-Ende-Pruefung ausgefallen" in reason
+
+
+def test_git_ergebnis_ohne_temporaere_dateien(tmp_path, monkeypatch):
+    # Die Git-Aufrufe brauchen keinen Temp-Ort: mit Zeitbudget dasselbe Ergebnis wie ohne, auch wenn der
+    # Temp-Ort unbeschreibbar oder voll ist.
+    from scripts.hooks.checks import git_verwerfen as core
+    _git(tmp_path, "init", "-q")
+    namen = ["a b.txt", "\u00fcber.txt"]
+    for name in namen:
+        _schreib(tmp_path, name, "eins\n")
+    _git(tmp_path, "add", *namen)
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "alt")
+    _schreib(tmp_path, namen[0])
+
+    def unbeschreibbar(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "kein Platz")
+
+    def voll(*args, **kwargs):
+        return open(os.devnull, encoding="utf-8")  # nur lesbar: jedes Schreiben scheitert
+
+    monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", "1")
+    for attrappe in (unbeschreibbar, voll):
+        with monkeypatch.context() as ort:
+            ort.setattr(tempfile, "TemporaryFile", attrappe)
+            assert core.verwerfen_grund("git reset --hard", str(tmp_path)), attrappe.__name__
+
+    # Gesunder Durchlauf mit Eingabe und Ausgabe jenseits eines Pipe-Puffers.
+    eingabe = "".join(json.dumps(name, ensure_ascii=False) + "\n" for name in namen) * 4000
+    assert len(eingabe) > 64 * 1024
+    ergebnisse = []
+    for budget in ("", "1"):  # leer: Schalter aus
+        monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", budget)
+        monkeypatch.setattr(core, "_git_ende", [])
+        p = core.git_result(str(tmp_path), "hash-object", "--stdin-paths", input_text=eingabe)
+        ergebnisse.append((p.returncode, p.stdout, p.stderr))
+    assert ergebnisse[0] == ergebnisse[1]
+    assert ergebnisse[1][0] == 0 and len(ergebnisse[1][1].splitlines()) == 8000
 
 
 def test_zeitgrenze_gilt_auch_bei_grosser_eingabe(tmp_path, monkeypatch):
