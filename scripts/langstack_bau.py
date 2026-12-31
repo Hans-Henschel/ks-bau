@@ -297,7 +297,8 @@ def rufe_modell(cli, modell, prompt_text):
     os.close(fd)
     try:
         Path(pfad).write_text(prompt_text, encoding="utf-8")
-        cp = subprocess.run(
+        import verteiler
+        cp = verteiler.lauf_vertreter(
             adapter_argv(cli, modell, pfad),
             capture_output=True,
             text=True,

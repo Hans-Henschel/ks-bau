@@ -64,9 +64,9 @@ import tempfile
 import threading
 import time
 
-if hasattr(sys.stdout, "reconfigure"):      # ⚠/§ in Docstrings + CLI-Ausgabe
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+for _strom in (sys.stdout, sys.stderr):     # ⚠/§ in Docstrings + CLI-Ausgabe
+    if hasattr(_strom, "reconfigure"):      # je Strom: einer kann umgeleitet sein
+        _strom.reconfigure(encoding="utf-8")
 
 # --------------------------------------------------------------------------- #
 # Schwellen — Wert + Quelle + Konsequenz je Konstante (P0 "keine stillen Limits").

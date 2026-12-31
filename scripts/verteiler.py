@@ -10,13 +10,16 @@ abbrechen(auftrag). Keine Liste bedeutet lauten Fehler, niemals lokalen Lauf.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from functools import lru_cache
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from urllib.error import HTTPError
@@ -24,9 +27,30 @@ from urllib.parse import urlsplit, urlunsplit
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import scripts
+# Eine Puls-Kopie: die Aufrufer importieren `adapter_puls`, Tests `scripts.adapter_puls`.
+adapter_puls = sys.modules.get('adapter_puls') or sys.modules.get('scripts.adapter_puls')
+if adapter_puls is None:
+    from scripts import adapter_puls
+sys.modules.setdefault('adapter_puls', adapter_puls)
+scripts.adapter_puls = sys.modules.setdefault('scripts.adapter_puls', adapter_puls)
 from scripts import verteiler_worker as w
+from scripts.tor_metrik import _os_lock_try, _os_unlock
 
 ROOT = Path(__file__).resolve().parents[1]
+# Nachfrage-Takt an der Ablage-Sperre (wie die Start-Nachfrage in verteiler_nomad), keine Frist.
+SPERRE_TAKT_S = 0.5
+# Zustaende der Liste und Status je Zuweisung (Nomad ClientStatus).
+_FERTIG = ('fertig', 'eigener_fehler')
+_LAUFEND = ('running', 'pending')
+_WEG = ('lost', 'unknown')
+# Je Auftrag mit unbestaetigtem Ende eine Datei neben den Akten; nur der Abbruch fasst sie an.
+MERK = '.unbestaetigt'
+# Akten-Zustaende, die ein Abbruch noch prueft ('abbruch_gesehen': vom Vertreter gemeldet).
+_ZU_PRUEFEN = ('offen', 'abbruch_gesehen')
+# Ende ohne Zuweisungs-Liste: Liste nicht befragbar bzw. Einreichen eindeutig abgelehnt.
+_STUMM = 'stumm'
+_ABGELEHNT = 'abgelehnt'
 DATEI_ARGUMENTE = ('--prompt-file', '--papier-datei', '--stand-ordner')
 WURZEL_ARGUMENTE = ('--workspace-root', '--control-root')
 WEGLASSEN = ('--main-root', '--puls-datei')
@@ -45,6 +69,14 @@ class ModellErgebnis(tuple):
 def ist_transportstoerung(*gruende):
     """Verteiler-/Listenfehler sind weder Modell- noch Pruefer-Ausfaelle."""
     return any(str(g).startswith(('verteiler_', 'auftragsliste_')) for g in gruende)
+
+
+def ohne_modell_lauf(*gruende):
+    """Kein Ausfall eines Modells (keine Ausfall-Akte, keine Zaehlung).
+
+    Stoerung oder Geheimnis-Treffer im eigenen Paket: es lief kein Modell.
+    """
+    return 'geheimnis_riegel' in gruende or ist_transportstoerung(*gruende)
 
 
 def einstellungen(umgebung=None):
@@ -115,6 +147,7 @@ def projekt_ticket(argv, ticket_ordner):
 
 def _blind_workspace(argv, ticket_ordner):
     werte = _argumente(argv)
+    # Nur die Treue-Pruefung darf ihren Ordner blind (ausserhalb jedes Git-Baums) mitnehmen.
     if werte.get('--pruef-art') != 'treue' or '--workspace-root' not in werte:
         return None
     p = _pfadwert(werte['--workspace-root'])
@@ -122,7 +155,7 @@ def _blind_workspace(argv, ticket_ordner):
         return None
     # Derselbe Vertrag wie _blind_basis_anlegen: ausserhalb jedes Git-Baums.
     if any((elter / '.git').exists() for elter in (p, *p.parents)):
-        raise VerteilerFehler('Blinder Treue-Ordner liegt in einem Git-Baum')
+        raise VerteilerFehler('Blinder Pruef-Ordner liegt in einem Git-Baum')
     return p
 
 
@@ -180,8 +213,703 @@ def abbrechen(auftrag):
     return _listen_aufruf('abbrechen', auftrag)
 
 
+def auftraege(ticket_nr):
+    """Alle nicht beendeten Auftraege eines Tickets laut Liste."""
+    return _listen_aufruf('auftraege', ticket_nr)
+
+
+def zuweisungen(auftrag):
+    """[{'rechner', 'status'}] je Zuweisung; None = Auftrag unbekannt."""
+    return _listen_aufruf('zuweisungen', auftrag)
+
+
+def prozess_kennung(pid):
+    """[pid, Startzeit] oder None; eine nackte PID ist keine Identitaet."""
+    import psutil
+    try:
+        return [pid, psutil.Process(pid).create_time()]
+    except (psutil.Error, OSError, ValueError):
+        return None
+
+
+def kennung_falls_aktiv(proc):
+    """Vom Aufrufer direkt nach dem Start zu merken; ausgeschaltet nichts."""
+    pid = getattr(proc, 'pid', None)  # Test-/Fremdgriffe ohne PID.
+    if type(pid) is not int or not aktiv():
+        return None
+    return prozess_kennung(pid)
+
+
+def _vertreter_anmelden(a):
+    # Ganze Eltern-Kette: zwischen dem Prozess, den der Aufrufer gestartet hat,
+    # und dem wartenden Interpreter koennen mehrere Huellen liegen
+    # (venv-Starter unter Windows, Skript oder `python -c` um den Adapter).
+    import psutil
+    try:
+        eltern = psutil.Process().parents()
+    except (psutil.Error, OSError):
+        eltern = []
+    kette = [prozess_kennung(pid) for pid in [os.getpid()] + [p.pid for p in eltern]]
+    a['vertreter'] = [k for k in kette if k]
+    _akte_schreiben(a)
+
+
+def ticket_ordner_hier(cwd=None):
+    """Git-Wurzel des CWD (dort liegen die Akten) oder None."""
+    try:
+        wo = Path.cwd() if cwd is None else Path(cwd)
+        return Path(w.textgit(wo, 'rev-parse', '--show-toplevel')).resolve()
+    except (OSError, w.TransportFehler):
+        return None
+
+
+def _akten(ordner, muster='*.json'):
+    for wurzel in ordner:
+        yield from sorted((Path(wurzel) / '_runtime/verteiler').glob(muster))
+
+
+def _akte_lesen(pfad):
+    return json.loads(w.lesen_mit_wiederholung(pfad))
+
+
+def gemerkt(ordner, ticket_nr=None):
+    """Dateien unbestaetigter Enden, je Ticket; unlesbare zaehlen mit."""
+    for pfad in _akten(ordner, '*' + MERK):
+        try:
+            nr = _akte_lesen(pfad).get('ticket_nr')
+        except (OSError, ValueError):
+            yield pfad
+            continue
+        if ticket_nr is None or nr in (None, ticket_nr):
+            yield pfad
+
+
+def _abbruch_ergebnis(auftrag, rechner, bestaetigt, grund=''):
+    return {'auftrag': auftrag, 'rechner': rechner or 'unbekannt',
+            'bestaetigt': bestaetigt, 'grund': grund}
+
+
+def _abbruch_grund(exc):
+    return str(exc) if isinstance(exc, VerteilerFehler) else type(exc).__name__
+
+
+def _angekommen(a):
+    """Das Einreichen wurde beantwortet oder eine Zuweisung gesehen."""
+    return any(a.get(feld) for feld in
+               ('einreichen_beantwortet', 'zuweisung', 'ablehnungen', 'rechner'))
+
+
+def _offenes_ende(a, stellen):
+    """Warum das Ende aller Zuweisungen nicht belegt ist, sonst ''.
+
+    stellen: Zuweisungen laut Liste, None (Liste fuehrt ihn nicht), _STUMM
+    oder _ABGELEHNT.
+    """
+    if not a.get('listen_eingereicht'):
+        return ''
+    if stellen == _ABGELEHNT:
+        if not a.get('einreichen_ohne_antwort'):
+            return ''
+        return 'Erst die Wiederholung abgelehnt; der unbeantwortete Versuch kann noch ankommen'
+    if stellen == _STUMM:
+        return 'Liste nicht befragbar, Ende offen'
+    if stellen is None:
+        return '' if _angekommen(a) else (
+            'Einreichen abgesendet, nie beantwortet; der Auftrag kann noch ankommen')
+    offen = [z for z in stellen if z['status'] in _LAUFEND + _WEG]
+    return 'Rechner laut Liste ' + offen[-1]['status'] if offen else ''
+
+
+def _zustand_setzen(a, zustand, stellen=_STUMM, datei=None):
+    """Der einzige Ort, der a['zustand'] setzt und die Akte damit schreibt.
+
+    Verlaesst die Akte _ZU_PRUEFEN, ist das Ende belegt (`stellen`) oder die
+    .unbestaetigt-Datei liegt. Laesst sie sich nicht schreiben, bleibt der alte
+    Zustand. Rueckgabe: das neu gemerkte Ergebnis oder None.
+    """
+    eins = None
+    if a['zustand'] in _ZU_PRUEFEN and zustand not in _ZU_PRUEFEN:
+        grund = _offenes_ende(a, stellen)
+        if grund:
+            if datei is None:
+                datei = _akte_pfad(a).with_suffix(MERK)
+            rechner = a.get('rechner')
+            neuer_stand = isinstance(stellen, list)
+            if neuer_stand:
+                rechner = [z for z in stellen if z['status'] in _LAUFEND + _WEG][-1]['rechner']
+            # Ohne neuen Stand der Liste bleibt eine liegende Datei, wie sie ist.
+            if neuer_stand or not datei.exists():
+                eins = _unbestaetigt(a['auftrag'], (datei, a.get('ticket_nr')), rechner, grund)
+                if not datei.exists():
+                    _akte_schreiben(a)
+                    return eins
+    a['zustand'] = zustand
+    _akte_schreiben(a)
+    return eins
+
+
+def _stellen_einmal(auftrag):
+    try:
+        return zuweisungen(auftrag)
+    except (OSError, VerteilerFehler, ValueError, KeyError):
+        return _STUMM
+
+
+def _gemerkt_zeile(eins):
+    return '' if eins is None else '; ' + abbruch_zeilen([eins])[0]
+
+
+def _akte_abgebrochen(pfad, rechner, stellen):
+    if pfad is None:
+        return
+    a = _akte_lesen(pfad)  # Der Vertreter kann inzwischen geschrieben haben.
+    if rechner:
+        a['rechner'] = rechner
+    _zustand_setzen(a, 'abgebrochen', stellen)
+
+
+def _akte_pfad(a):
+    return Path(a['ticket_ordner']) / '_runtime/verteiler' / (a['auftrag'] + '.json')
+
+
+def _marke_setzen(ticket_nr, wurzel):
+    """Abbruch-Marke des Tickets; neuer Inhalt = seit Aufruf-Beginn abgebrochen."""
+    ordner = Path(wurzel) / '_runtime/verteiler'
+    # Ausgeschaltet und ohne Akten-Ordner wartet kein Vertreter: nichts anlegen.
+    if not ordner.is_dir() and not aktiv():
+        return
+    ordner.mkdir(parents=True, exist_ok=True)
+    w.atomar(ordner / ('ticket-' + str(ticket_nr) + '.abbruch'), uuid.uuid4().hex.encode())
+
+
+def _marken_lesen(wurzel):
+    """{ticket_nr: Inhalt} der Abbruch-Marken eines Ordners."""
+    return {p.stem[len('ticket-'):]: w.lesen_mit_wiederholung(p)
+            for p in (Path(wurzel) / '_runtime/verteiler').glob('ticket-*.abbruch')}
+
+
+def _abgebrochen_seit(a, marken):
+    nr = a.get('ticket_nr')  # Datei-Grenze: Akten von vor E3 ohne Nummer.
+    return nr is not None and _marken_lesen(a['ticket_ordner']).get(nr) != marken.get(nr)
+
+
+def _zweig_ticket(wurzel):
+    """Ticket-Nummer des Zweigs `ticket/<nr>-...` im Ordner oder None."""
+    try:
+        zweig = w.textgit(wurzel, 'rev-parse', '--abbrev-ref', 'HEAD')
+    except (OSError, w.TransportFehler):
+        return None
+    treffer = re.match(r'ticket/(\d+)-', zweig)
+    return None if treffer is None else treffer.group(1)
+
+
+def offene_akten(ordner):
+    """True, wenn eine Akte offen (oder unlesbar) oder ein Ende unbestaetigt ist."""
+    if any(gemerkt(ordner)):
+        return True
+    for pfad in _akten(ordner):
+        try:
+            if _akte_lesen(pfad)['zustand'] in _ZU_PRUEFEN:
+                return True
+        except (OSError, ValueError, KeyError):
+            return True
+    return False
+
+
+def _unbestaetigt(auftrag, merk, rechner, grund):
+    """Unbestaetigt melden und merken; merk = (Datei oder None, Ticket-Nummer)."""
+    datei, ticket_nr = merk
+    if datei is None:
+        grund += '; nicht gemerkt: kein Ticket-Ordner'
+    else:
+        try:
+            w.json_schreiben(datei, {'auftrag': auftrag, 'ticket_nr': ticket_nr,
+                                     'rechner': rechner, 'grund': grund, 'zeit': time.time()})
+        except OSError as exc:
+            grund += '; nicht gemerkt: ' + type(exc).__name__
+    return _abbruch_ergebnis(auftrag, rechner, False, grund)
+
+
+def _vergessen(datei):
+    """Nur rufen, wenn die Liste das Ende aller Zuweisungen gemeldet hat."""
+    if datei is not None:
+        datei.unlink(missing_ok=True)
+
+
+def _nicht_gefuehrt(auftrag, pfad, rechner, merk):
+    """Die Liste kennt den Auftrag nicht: erledigt nur, wenn nichts mehr ankommen kann.
+
+    Ein gemerktes Ende bleibt, und neben seiner Datei wird die Akte nicht mehr
+    geprueft. Ein abgesendetes, nie beantwortetes Einreichen ohne je gesehene
+    Zuweisung wird gemerkt ('ende_unbestaetigt', nicht wiederaufgenommen).
+    """
+    datei, ticket_nr = merk
+    a = None if pfad is None else _akte_lesen(pfad)
+    if datei is not None and datei.exists():
+        if a is not None and a['zustand'] in _ZU_PRUEFEN:
+            _zustand_setzen(a, 'ende_unbestaetigt', None, datei)
+        return _abbruch_ergebnis(
+            auftrag, rechner, False,
+            'Liste führt den Auftrag nicht mehr; nach Prüfung des Rechners darf die Datei ' +
+            str(datei) + ' von Hand gelöscht werden')
+    if a is not None and a['zustand'] == 'ende_unbestaetigt':
+        return None  # Die Datei wurde von Hand geloescht: sie kommt nicht wieder.
+    if a is not None and a.get('listen_eingereicht') and not rechner and not _angekommen(a):
+        if datei is None:
+            return _unbestaetigt(auftrag, merk, rechner, _offenes_ende(a, None))
+        a.setdefault('ticket_nr', ticket_nr)  # Datei-Grenze: Akten von vor E3.
+        return _zustand_setzen(a, 'ende_unbestaetigt', None, datei)
+    _akte_abgebrochen(pfad, rechner, None)
+    return _abbruch_ergebnis(auftrag, rechner, True)
+
+
+def _melden(melden, text):
+    if melden is None:
+        return
+    try:
+        melden(text)
+    except (OSError, ValueError):
+        pass  # Kaputter Ausgabekanal darf den Abbruch nicht aufhalten.
+
+
+def _abbrechen_einen(auftrag, pfad, puls, rechner, merk, pause, *, warten=True, melden=None,
+                     netz_fehler=None):
+    """Ein Auftrag bis zum gemeldeten Ende; None = nichts zu tun.
+
+    `warten=False` sendet den Abbruch nur ab (Ergebnis unbestaetigt).
+    `netz_fehler` (Liste, je Durchgang geteilt): nach dem ersten Verbindungsfehler
+    fragt kein weiterer Auftrag mehr die Liste, er wird nur gemerkt.
+
+    Keine Stoppuhr: das Warten endet erst, wenn die Liste keine laufende oder
+    wartende Zuweisung mehr meldet (oder selbst nicht mehr antwortet).
+    """
+    datei = merk[0]
+
+    def frage(aufruf):
+        try:  # Nur Listen-Aufrufe zaehlen als Verbindungsfehler, Akten-Fehler nicht.
+            return aufruf(auftrag)
+        except OSError:
+            if netz_fehler is not None:
+                netz_fehler.append(auftrag)
+            raise
+
+    try:
+        if netz_fehler:
+            raise OSError('nach Verbindungsfehler nicht mehr gefragt')
+        stand = frage(lage)
+        if stand['zustand'] == 'unbekannt':
+            return _nicht_gefuehrt(auftrag, pfad, rechner, merk)
+        # Ein fertiges Ergebnis wird nicht verworfen: Akte bleibt abholbar. Nur
+        # eine alte Zuweisung daneben (Ersatz nach Ausfall) wird noch beendet.
+        if stand['zustand'] in _FERTIG:
+            stellen = frage(zuweisungen)
+            if not any(z['status'] in _LAUFEND + _WEG for z in stellen or []):
+                if stellen is None and datei is not None and datei.exists():
+                    return _nicht_gefuehrt(auftrag, pfad, rechner, merk)
+                _vergessen(datei)
+                return None
+        rechner = stand.get('rechner') or rechner
+        # Vor dem Senden gemerkt: ein Strg-C ab hier verliert den Auftrag nicht.
+        eins = _unbestaetigt(auftrag, merk, rechner, 'Abbruch abgesendet, Ende offen')
+        gesendet = stand['zustand'] != 'abgebrochen'
+        if gesendet:
+            frage(abbrechen)
+        if not warten:
+            eins['gesendet'] = gesendet
+            return eins
+        gemeldet = None
+        while True:
+            stellen = frage(zuweisungen)
+            if stellen is None:
+                return _nicht_gefuehrt(auftrag, pfad, rechner, merk)
+            laufend = [z for z in stellen if z['status'] in _LAUFEND]
+            if not laufend:
+                break
+            rechner = laufend[-1]['rechner']
+            worauf = (str(rechner), laufend[-1]['status'])
+            if worauf != gemeldet:  # Nur bei neuem Stand, keine Zeile je Takt.
+                gemeldet = worauf
+                _melden(melden, '[verteiler] Warte auf das Ende von Auftrag ' + auftrag +
+                        ' auf ' + worauf[0] + ' (' + worauf[1] + ')')
+            pause(puls)
+        weg = [z for z in stellen if z['status'] in _WEG]
+        if weg:
+            return _unbestaetigt(auftrag, merk, weg[-1]['rechner'],
+                                 'Rechner laut Liste ' + weg[-1]['status'])
+        _vergessen(datei)
+        # Kurz vor dem Abbruch fertig geworden: die Akte bleibt abholbar.
+        if frage(lage)['zustand'] in _FERTIG:
+            return None
+        if stellen:
+            rechner = stellen[-1]['rechner']
+        _akte_abgebrochen(pfad, rechner, stellen)
+        return _abbruch_ergebnis(auftrag, rechner, True)
+    except (OSError, VerteilerFehler, ValueError, KeyError) as exc:
+        grund = ('Auftragsliste nicht erreichbar oder Antwort unbrauchbar: ' +
+                 _abbruch_grund(exc))
+        try:
+            a = None if pfad is None else _akte_lesen(pfad)
+        except (OSError, ValueError):
+            a = None
+        # Ein nie eingereichter Auftrag bekommt keine Datei.
+        if a is not None and not a.get('listen_eingereicht'):
+            return _abbruch_ergebnis(auftrag, rechner, False, grund)
+        ohne_antwort = a is not None and not rechner and not _angekommen(a)
+        if (ohne_antwort and a.get('zustand') == 'ende_unbestaetigt'
+                and datei is not None and not datei.exists()):
+            return None  # Von Hand geloescht.
+        eins = _unbestaetigt(auftrag, merk, rechner, grund)
+        # Nie beantwortet und gemerkt: ab jetzt haelt allein die Datei es offen.
+        if (ohne_antwort and a.get('zustand') in _ZU_PRUEFEN
+                and datei is not None and datei.exists()):
+            try:
+                _zustand_setzen(a, 'ende_unbestaetigt', _STUMM, datei)
+            except (OSError, KeyError) as fehler:
+                eins['grund'] += '; Akte nicht schreibbar: ' + type(fehler).__name__
+        return eins
+
+
+def _abbrechen_alle(ziele, pause, *, warten=True, melden=None, netz_fehler=None,
+                    vorlauf=None):
+    """ziele: [(auftrag, pfad, puls, rechner, merk)]; erst alle senden, dann warten.
+
+    Ein nicht leerer `vorlauf`: die Liste ist schon stumm, der Vorlauf fragt nicht.
+    """
+    if warten and len(ziele) > 1:
+        # Sonst laeuft der zweite Auftrag weiter, solange der erste endet (oder
+        # das Warten abgebrochen wird). Fehler meldet der Durchgang danach.
+        if vorlauf is None:
+            vorlauf = []  # Stumme Liste: nur einmal fragen; der Hauptlauf fragt neu.
+        for ziel in ziele:
+            _abbrechen_einen(*ziel, pause, warten=False, netz_fehler=vorlauf)
+    if netz_fehler is None:
+        netz_fehler = []
+    ergebnisse = [_abbrechen_einen(*ziel, pause, warten=warten, melden=melden,
+                                   netz_fehler=netz_fehler)
+                  for ziel in ziele]
+    return [e for e in ergebnisse if e is not None]
+
+
+def abbrechen_ticket(ticket_nr, ordner, *, pause=time.sleep, warten=True, melden=None,
+                     immer_fragen=False):
+    """Offene Akten und gemerkte Enden der Ordner UND Liste; ausgeschaltet ohne beides kein Netz.
+
+    Zuerst je Ordner die Ticket-Marke. `immer_fragen`: die Liste auch dann
+    fragen (ein frueherer Stopp blieb unbestaetigt).
+    """
+    ergebnisse = []
+    ziele = {}
+    for wurzel in ordner:
+        try:
+            _marke_setzen(ticket_nr, wurzel)
+        except OSError as exc:
+            ergebnisse.append(_abbruch_ergebnis('-', None, False,
+                                                'Abbruch-Marke nicht schreibbar: ' +
+                                                type(exc).__name__))
+    fremd = set()
+    for wurzel in ordner:
+        gehoert = None
+        for pfad in [*_akten([wurzel]), *_akten([wurzel], '*' + MERK)]:
+            try:
+                a = _akte_lesen(pfad)
+                akte = pfad.suffix == '.json'
+                if akte and a['zustand'] not in _ZU_PRUEFEN:
+                    continue
+                # Datei-Grenze: vor E3 angelegte Akten haben keine Ticket-Nummer.
+                nr = a.get('ticket_nr')
+                if nr is None:
+                    if gehoert is None:
+                        gehoert = _zweig_ticket(wurzel) == str(ticket_nr)
+                    if not gehoert:
+                        if a['auftrag'] in fremd:
+                            continue
+                        fremd.add(a['auftrag'])
+                        eins = _abbruch_ergebnis(a['auftrag'], a.get('rechner'), False,
+                                                 'Akte ohne Ticket-Nummer')
+                        eins['nicht_zuordenbar'] = True
+                        ergebnisse.append(eins)
+                        continue
+                elif nr != ticket_nr:
+                    continue
+                if akte:
+                    ziele[a['auftrag']] = (pfad, a['puls_abstand_s'], a.get('rechner'),
+                                           (pfad.with_suffix(MERK), ticket_nr))
+                else:
+                    akte_pfad, puls, rechner, _ = ziele.get(a['auftrag'], (None,) * 4)
+                    ziele[a['auftrag']] = (akte_pfad, puls, a.get('rechner') or rechner,
+                                           (pfad, ticket_nr))
+            except (OSError, ValueError, KeyError) as exc:
+                ergebnisse.append(_abbruch_ergebnis(pfad.stem, None, False,
+                                                    'Datei ' + str(pfad) + ' unlesbar: ' +
+                                                    type(exc).__name__))
+    if not ziele and not immer_fragen and not aktiv():
+        return ergebnisse
+    # Nur der erste Durchgang: er steht vor dem oertlichen Stopp.
+    netz_fehler = None if warten else []
+    vorlauf = []
+    try:
+        for auftrag in auftraege(ticket_nr):
+            if auftrag not in fremd:
+                datei = (Path(ordner[0]) / '_runtime/verteiler' / (auftrag + MERK)
+                         if ordner else None)
+                ziele.setdefault(auftrag, (None, None, None, (datei, ticket_nr)))
+    except (OSError, VerteilerFehler, ValueError, KeyError) as exc:
+        if isinstance(exc, OSError):
+            (vorlauf if netz_fehler is None else netz_fehler).append('-')
+        ergebnisse.append(_abbruch_ergebnis('-', None, False,
+                                            'Auftragsliste nicht erreichbar: ' + _abbruch_grund(exc)))
+    dran = []
+    for auftrag, (pfad, puls, rechner, merk) in ziele.items():
+        if puls is None and warten:
+            try:
+                puls = einstellungen()['puls_abstand_s']
+            except (OSError, ValueError, KeyError) as exc:
+                ergebnisse.append(_abbruch_ergebnis(auftrag, rechner, False,
+                                                    'Einstellung unlesbar: ' + type(exc).__name__))
+                continue
+        dran.append((auftrag, pfad, puls, rechner, merk))
+    return ergebnisse + _abbrechen_alle(dran, pause, warten=warten, melden=melden,
+                                        netz_fehler=netz_fehler, vorlauf=vorlauf)
+
+
+def abbrechen_vertreter(prozesse, ordner, *, pause=time.sleep, melden=None):
+    """Nur die Auftraege genau dieser Vertreter-Prozesse ([pid, Startzeit])."""
+    gesucht = [list(p) for p in prozesse if p]
+    ergebnisse = []
+    if not gesucht:
+        return ergebnisse
+    dran = []
+    for pfad in _akten(ordner):
+        try:
+            a = _akte_lesen(pfad)
+            kette = a.get('vertreter', ())  # Datei-Grenze: Akten von vor E3.
+            if a['zustand'] not in _ZU_PRUEFEN or not any(k in gesucht for k in kette):
+                continue
+            dran.append((a['auftrag'], pfad, a['puls_abstand_s'], a.get('rechner'),
+                         (pfad.with_suffix(MERK), a.get('ticket_nr'))))
+        except (OSError, ValueError, KeyError) as exc:
+            ergebnisse.append(_abbruch_ergebnis(pfad.stem, None, False,
+                                                'Akte unlesbar: ' + type(exc).__name__))
+    return ergebnisse + _abbrechen_alle(dran, pause, melden=melden)
+
+
+def abbruch_zeilen(ergebnisse):
+    zeilen = []
+    for e in ergebnisse:
+        if e.get('nicht_zuordenbar'):
+            zeilen.append('[verteiler] Fern-Auftrag nicht zuordenbar (Akte ohne Ticket-Nummer), '
+                          'nicht angerührt (unbestätigt): ' + e['auftrag'] + ' auf ' + e['rechner'])
+        elif e['bestaetigt']:
+            zeilen.append('[verteiler] Fern-Auftrag abgebrochen, Ende bestätigt: ' +
+                          e['auftrag'] + ' auf ' + e['rechner'])
+        else:
+            zeilen.append('[verteiler] Fern-Auftrag läuft noch auf ' + e['rechner'] +
+                          ' (unbestätigt): Auftrag ' + e['auftrag'] + '; ' + e['grund'])
+    return zeilen
+
+
+def _fortschritt_stderr(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def _ist_abbruch(exc):
+    """Strg-C oder SystemExit: darf nur untergehen, wenn schon eine Ausnahme reist."""
+    return isinstance(exc, (KeyboardInterrupt, SystemExit))
+
+
+def baum_beenden(proc):
+    """`kill_baum` fuer Abbruchwege: meldet ein unbelegtes Ende.
+
+    Wirft nur einen Abbruch, und nur wenn der Aufrufer keine Ausnahme weiterreicht.
+    """
+    reicht_weiter = sys.exc_info()[1] is not None
+    abbruch = None
+    try:
+        ende = adapter_puls.kill_baum(proc)
+        if ende.voll_bestaetigt:
+            return
+        lage = ende.text()
+    except BaseException as exc:  # auch zweites Strg-C: melden statt verdraengen
+        lage = 'Abschuss-Fehler: ' + type(exc).__name__
+        if _ist_abbruch(exc) and not reicht_weiter:
+            abbruch = exc
+    _melden(_fortschritt_stderr, '[verteiler] Prozessbaum-Ende unbestätigt (' + lage +
+            '); ein überlebender Prozess kann noch einen Auftrag einreichen')
+    if abbruch is not None:
+        raise abbruch
+
+
+def oertlich_dann_fern(oertlich, prozesse, ordner=None):
+    """Oertlich aufraeumen, dann genau diese Vertreter fern abmelden.
+
+    Die Abmeldung laeuft auch, wenn das oertliche Aufraeumen abbricht (zweites
+    Strg-C, OSError). Dann wird das unbelegte Ende gemeldet und nicht geworfen,
+    damit die Ursache des Aufrufers weiterreist; reicht er keine weiter, wird ein
+    Strg-C/SystemExit nach der Abmeldung geworfen. Ausgeschaltet und ohne Kennung
+    reist der Fehler wie ohne Verteiler weiter (keine Meldung, kein Netz).
+    """
+    reicht_weiter = sys.exc_info()[1] is not None
+    abbruch = None
+    try:
+        oertlich()
+    except BaseException as exc:
+        if not any(prozesse) and not aktiv():
+            raise
+        _melden(_fortschritt_stderr, '[verteiler] Prozessbaum-Ende unbestätigt '
+                '(Abschuss-Fehler: ' + type(exc).__name__ +
+                '); ein überlebender Prozess kann noch einen Auftrag einreichen')
+        if _ist_abbruch(exc) and not reicht_weiter:
+            abbruch = exc
+    finally:
+        vertreter_abbrechen_und_melden(prozesse, ordner)
+    if abbruch is not None:
+        raise abbruch
+
+
+def _rohre_schliessen(proc):
+    """Rohre eines vielleicht noch lebenden Kindes schliessen, ohne zu warten.
+
+    In einem eigenen Faden: unter Windows haelt ein lesender Faden die Sperre des
+    Rohrs, `close()` blockierte sonst bis zum Ende des Kindes.
+    """
+    def schliessen():
+        for rohr in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if rohr is not None:
+                    rohr.close()
+            except (OSError, ValueError):
+                pass  # Kaputtes Rohr: die Ausnahme des Aufrufers zaehlt.
+
+    try:
+        threading.Thread(target=schliessen, daemon=True).start()
+    except BaseException as exc:  # Die Ursache des Aufrufers reist weiter.
+        _melden(_fortschritt_stderr, '[verteiler] Rohre nicht geschlossen: ' + type(exc).__name__)
+
+
+def lauf_vertreter(argv, **kwargs):
+    """`subprocess.run` fuer einen Lauf, der ein Vertreter sein kann.
+
+    Bei jeder Ausnahme (Strg-C, SystemExit, TimeoutExpired) endet erst der
+    ganze Prozessbaum, dann wird genau dessen Fern-Auftrag abgebrochen; ein
+    ueberlebender Enkel koennte sonst noch einreichen. Ausgeschaltet ist es
+    `subprocess.run`.
+    """
+    if not aktiv():
+        return subprocess.run(argv, **kwargs)
+    eingabe = kwargs.pop('input', None)
+    timeout = kwargs.pop('timeout', None)
+    check = kwargs.pop('check', False)
+    if kwargs.pop('capture_output', False):
+        kwargs['stdout'] = kwargs['stderr'] = subprocess.PIPE
+    if eingabe is not None:
+        kwargs['stdin'] = subprocess.PIPE
+    wurzel = ticket_ordner_hier(kwargs.get('cwd'))
+    gruppe = adapter_puls.prozessgruppe_kwargs()  # Voraussetzung fuer kill_baum.
+    if 'creationflags' in gruppe:
+        gruppe['creationflags'] |= kwargs.get('creationflags', 0)
+    kwargs.update(gruppe)
+    kennung = None
+    abgebrochen = False
+    proc = subprocess.Popen(argv, **kwargs)
+    try:  # Ab hier ohne Luecke: auch `with` selbst ist ein Aufruf.
+        kennung = kennung_falls_aktiv(proc)
+        aus, fehl = proc.communicate(eingabe, timeout=timeout)
+    except BaseException:
+        abgebrochen = True
+        oertlich_dann_fern(lambda: baum_beenden(proc), [kennung],
+                           [] if wurzel is None else [wurzel])
+        raise
+    finally:
+        if abgebrochen:  # Nie auf ein ueberlebendes Kind warten.
+            proc.poll()
+            _rohre_schliessen(proc)
+        else:
+            proc.__exit__(*sys.exc_info())  # Rohre schliessen und warten wie `with`.
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv, aus, fehl)
+    return subprocess.CompletedProcess(argv, proc.returncode, aus, fehl)
+
+
+def akten_ordner(cwd=None):
+    """Die Akten-Ordner eines Laufs in `cwd`: die Git-Wurzel oder keiner."""
+    wurzel = ticket_ordner_hier(cwd)
+    return [] if wurzel is None else [wurzel]
+
+
+def vertreter_abbrechen_und_melden(prozesse, ordner=None):
+    """Fuer Abbruchwege: meldet jeden Fehler und verdraengt nie die Ursache.
+
+    Reicht der Aufrufer keine Ausnahme weiter, wird ein Strg-C/SystemExit nach
+    der Meldung geworfen; die Akte bleibt gemerkt bzw. offen.
+    `ordner` darf eine Funktion sein: dann wird er erst hier ermittelt, sodass
+    auch ein Abbruch dabei gemeldet wird.
+    """
+    reicht_weiter = sys.exc_info()[1] is not None
+    abbruch = None
+    try:
+        if not any(prozesse):
+            return []
+        if ordner is None:
+            ordner = akten_ordner
+        if callable(ordner):
+            ordner = ordner()
+        ergebnisse = abbrechen_vertreter(prozesse, ordner, melden=_fortschritt_stderr)
+    except BaseException as exc:  # auch zweites Strg-C: melden statt verdraengen
+        ergebnisse = [_abbruch_ergebnis('-', None, False, 'Abbruch-Fehler: ' + type(exc).__name__)]
+        if _ist_abbruch(exc) and not reicht_weiter:
+            abbruch = exc
+    try:
+        for zeile in abbruch_zeilen(ergebnisse):
+            print(zeile, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # Kaputter Ausgabekanal darf die Ursache nicht verdraengen.
+    if abbruch is not None:
+        raise abbruch
+    return ergebnisse
+
+
+def main(argv=None):
+    import argparse
+    p = argparse.ArgumentParser(description='Verteilte Auftraege abbrechen')
+    unter = p.add_subparsers(dest='befehl', required=True)
+    unter.add_parser('abbrechen').add_argument('--ticket', required=True)
+    args = p.parse_args(argv)
+    treffer = re.fullmatch(r'(?:#|ticket-)?([0-9]+)', args.ticket)
+    if treffer is None:
+        p.error('--ticket erwartet eine Ticket-Nummer (<nr>, #<nr> oder ticket-<nr>)')
+    nummer = treffer.group(1)
+    wurzel = ticket_ordner_hier()
+    # Die Marke erreicht einen noch packenden Aufruf nur im Ticket-Ordner.
+    fremd = wurzel is None or _zweig_ticket(wurzel) != nummer
+    ergebnisse = abbrechen_ticket(nummer, [] if wurzel is None else [wurzel], melden=print)
+    for zeile in abbruch_zeilen(ergebnisse):
+        print(zeile)
+    if not ergebnisse:
+        print('[verteiler] Kein offener Fern-Auftrag fuer Ticket ' + nummer)
+    if fremd:
+        print('[verteiler] Dieser Ordner gehoert nicht zum Ticket ' + nummer + ' (Zweig): ein '
+              'gerade packender Aufruf im Ticket-Ordner wurde nicht erreicht. '
+              'Den Befehl im Ticket-Ordner wiederholen.')
+    return 0 if not fremd and all(e['bestaetigt'] for e in ergebnisse) else 1
+
+
+def _akte_speichern(a):
+    w.json_schreiben(_akte_pfad(a), a)
+
+
 def _akte_schreiben(a):
-    w.json_schreiben(Path(a['ticket_ordner']) / '_runtime/verteiler' / (a['auftrag'] + '.json'), a)
+    # Ein noch laufender Vertreter darf eine Akte, deren offenes Ende nur noch
+    # die Datei haelt, nicht zurueck auf 'offen' setzen - ausser die Liste hat
+    # geantwortet. Wirklich erneutes Einreichen schreibt ueber _akte_speichern.
+    # .get: geschrieben wird auch eine Akte, die noch keinen Zustand traegt.
+    if a.get('zustand') in _ZU_PRUEFEN and not _angekommen(a):
+        try:
+            liegt = _akte_lesen(_akte_pfad(a))['zustand']
+        except (OSError, ValueError, KeyError):
+            liegt = None
+        if liegt == 'ende_unbestaetigt':
+            a = dict(a, zustand=liegt)
+    _akte_speichern(a)
 
 
 def _pfadwert(wert):
@@ -223,7 +951,43 @@ def _papier_inhalt(daten, karte):
     return w.ersetzen(text, karte).encode('utf-8')
 
 
-def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetzen=False):
+@contextmanager
+def _ablage_sperre(ticket, puls_datei):
+    """Ein Vertreter zur Zeit je Git-Ablage; Arbeitsbaeume teilen sie.
+
+    Git vertraegt unter Windows kein gleichzeitiges Schreiben derselben Objekte.
+    Betriebssystem-Sperre ohne Frist: sie endet auch mit dem Prozess.
+    """
+    ablage = w.textgit(ticket, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    with open(Path(ablage) / 'ks-verteiler.lock', 'a+b') as f:
+        f.seek(0)
+        gemeldet = False
+        while True:
+            try:
+                _os_lock_try(f)
+                break
+            except OSError as exc:
+                # Nur "belegt" heisst warten; alles andere endet nie von selbst.
+                if not isinstance(exc, (PermissionError, BlockingIOError)):
+                    raise VerteilerFehler('verteiler_sperre_fehler: ' + type(exc).__name__ +
+                                          ' errno ' + str(exc.errno)) from None
+                text = '[verteiler] Warte auf einen anderen Auftrag an derselben Git-Ablage'
+                if not gemeldet:
+                    gemeldet = True
+                    print(text, file=sys.stderr, flush=True)
+                if puls_datei is not None:
+                    adapter_puls.schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+                                             'zustand': 'wartet', 'text': text,
+                                             'last_activity_at': time.time()})
+                time.sleep(SPERRE_TAKT_S)
+        try:
+            yield
+        finally:
+            _os_unlock(f)
+
+
+def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetzen=False,
+           puls_datei=None):
     """Nur lokal packen; schiebt NICHT. Rueckgabe ist die persistierte Akte.
 
     server ersetzt fuer Tests das Pflichtziel transport_server; nie origin.
@@ -252,6 +1016,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                        Path(z).relative_to(ticket).as_posix() for p, z in papier_karte.items()}
     head = w.textgit(ticket, 'rev-parse', 'HEAD')
     origin = _adresse_bereinigen(w.textgit(ticket, 'remote', 'get-url', 'origin'))
+    zweig = re.match(r'ticket/(\d+)-', w.textgit(ticket, 'rev-parse', '--abbrev-ref', 'HEAD'))
+    ticket_nr = None if zweig is None else zweig.group(1)
     main = w.textgit(ticket, 'for-each-ref', '--format=%(objectname)',
                      'refs/remotes/origin/main')
     origin_main = main if main else None
@@ -512,7 +1278,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
     daten[w.META + '/auftrag.json'] = json.dumps(paket, ensure_ascii=True).encode()
     commit_daten = dict(daten)
     commit_daten.update({p: None for p, s in summen.items() if s is None})
-    sha = w.commit(ticket, commit_daten, [head], schnappschuss=True)
+    with _ablage_sperre(ticket, puls_datei):
+        sha = w.commit(ticket, commit_daten, [head], schnappschuss=True)
     a = {'auftrag': auftrag, 'ticket_ordner': ticket.as_posix(), 'head': head, 'fingerabdruck': fp,
          'eingabe': sha, 'eingabe_ref': 'refs/ks-auftrag/' + auftrag + '/eingabe',
          'server': str(server), 'origin': origin, 'origin_main': origin_main,
@@ -523,6 +1290,7 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
          'papier_ordner': papier_ordner, 'papier_aktuell': papier_ordner,
          'helfer_lauf': '--helfer-lauf' in argv,
          'zustand': 'offen', 'eingereicht': time.time(), 'ablehnungen': [],
+         'ticket_nr': ticket_nr,
          'puls_abstand_s': config['puls_abstand_s']}
     _akte_schreiben(a)
     return a
@@ -530,21 +1298,22 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
 
 def warten(auftrag, *, ticket_ordner, puls_datei, pause=time.sleep):
     """Warten ohne Stoppuhr; fertig ohne Ref ist ein eigener Fehlerweg."""
-    from adapter_puls import schreibe_puls
     a = json.loads(w.lesen_mit_wiederholung(Path(ticket_ordner) / '_runtime/verteiler' / (auftrag + '.json')))
     while True:
         stand = _lage_mit_wiederholung(a, puls_datei, pause)
         a['ablehnungen'] = stand['ablehnungen']
         a['rechner'] = stand['rechner']
+        if stand['zuweisung'] or stand['rechner']:  # Je gesehen: kann nicht mehr neu ankommen.
+            a['einreichen_beantwortet'] = True
         if 'grund' in stand:
             a['listen_grund'] = stand['grund']
         a['zuweisung'] = stand['zuweisung']
         _akte_schreiben(a)
         if stand['zustand'] in ('fertig', 'eigener_fehler'):
             if not stand['zuweisung']:
-                a['zustand'] = 'beendet_ohne_ergebnis'
-                _akte_schreiben(a)
-                raise VerteilerFehler('beendet_ohne_ergebnis: ' + str(stand['rechner']) + ' / keine Zuweisung')
+                eins = _zustand_setzen(a, 'beendet_ohne_ergebnis', _stellen_einmal(auftrag))
+                raise VerteilerFehler('beendet_ohne_ergebnis: ' + str(stand['rechner']) +
+                                     ' / keine Zuweisung' + _gemerkt_zeile(eins))
             ref = 'refs/ks-auftrag/' + auftrag + '/' + stand['zuweisung']
             try:
                 vorhanden = w.textgit(ticket_ordner, 'ls-remote', a['server'], ref)
@@ -553,9 +1322,9 @@ def warten(auftrag, *, ticket_ordner, puls_datei, pause=time.sleep):
                 pause(a['puls_abstand_s'])
                 continue
             if not vorhanden:
-                a['zustand'] = 'beendet_ohne_ergebnis'
-                _akte_schreiben(a)
-                raise VerteilerFehler('beendet_ohne_ergebnis: ' + str(stand['rechner']) + ' / ' + stand['zuweisung'])
+                eins = _zustand_setzen(a, 'beendet_ohne_ergebnis', _stellen_einmal(auftrag))
+                raise VerteilerFehler('beendet_ohne_ergebnis: ' + str(stand['rechner']) + ' / ' +
+                                     stand['zuweisung'] + _gemerkt_zeile(eins))
             a['ergebnis_ref'] = ref
             _akte_schreiben(a)
             return a
@@ -564,22 +1333,21 @@ def warten(auftrag, *, ticket_ordner, puls_datei, pause=time.sleep):
             raise VerteilerFehler('auftrag_verschwunden: ' + auftrag +
                                  '; neuer Aufruf reicht den aktuellen Stand neu ein')
         if stand['zustand'] == 'abgebrochen':
-            a['zustand'] = 'abgebrochen'
-            _akte_schreiben(a)
-            raise VerteilerFehler('Auftrag abgebrochen: ' + auftrag)
+            # Nicht wiederaufnehmen; ob alles endete, belegt erst ein Abbruch.
+            _zustand_setzen(a, 'abbruch_gesehen')
+            raise VerteilerFehler('verteiler_abgebrochen: Auftrag abgebrochen: ' + auftrag)
         if puls_datei is not None:  # Direkter run-Aufruf hat keinen Puls-Leser.
-            schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+            adapter_puls.schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
                                      'zustand': stand['zustand'],
                                      'text': json.dumps(stand, ensure_ascii=True),
                                      'last_activity_at': time.time()})
         pause(a['puls_abstand_s'])
 
 
-def _lage_mit_wiederholung(a, puls_datei, pause=time.sleep):
-    from adapter_puls import schreibe_puls
+def _lage_mit_wiederholung(a, puls_datei, pause=time.sleep, abfrage=None):
     while True:
         try:
-            return lage(a['auftrag'])
+            return (lage if abfrage is None else abfrage)(a['auftrag'])
         except OSError as exc:
             if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
                 raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code)) from None
@@ -588,25 +1356,80 @@ def _lage_mit_wiederholung(a, puls_datei, pause=time.sleep):
             _akte_schreiben(a)
             print(text, file=sys.stderr, flush=True)
             if puls_datei is not None:
-                schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+                adapter_puls.schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
                                          'zustand': 'wartet', 'text': text,
                                          'last_activity_at': time.time()})
             pause(a['puls_abstand_s'])
 
 
+def _alten_lauf_abwarten(a, puls_datei, pause=time.sleep):
+    """Vor dem Neu-Einreichen auf das gemeldete Ende des alten Laufs warten.
+
+    Keine Stoppuhr. Ein Rechner, der lost/unknown ist, haelt den Neustart nicht
+    auf; das Ende bleibt dann gemerkt, ein spaeterer Stopp findet es.
+    """
+    while True:
+        gemeldet = _lage_mit_wiederholung(a, puls_datei, pause, zuweisungen)
+        stellen = gemeldet or []
+        laufend = [z for z in stellen if z['status'] in ('running', 'pending')]
+        if not laufend:
+            break
+        a['rechner'] = laufend[-1]['rechner']
+        if puls_datei is not None:
+            adapter_puls.schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+                                     'zustand': 'wartet',
+                                     'text': '[verteiler] Alter Lauf endet noch auf ' +
+                                             str(a['rechner']),
+                                     'last_activity_at': time.time()})
+        pause(a['puls_abstand_s'])
+    weg = [z for z in stellen if z['status'] in ('lost', 'unknown')]
+    if stellen:
+        a['rechner'] = (weg or stellen)[-1]['rechner']
+    datei = _akte_pfad(a).with_suffix(MERK)
+    eins = _zustand_setzen(a, 'abgebrochen', gemeldet, datei)
+    if eins is not None:
+        print(abbruch_zeilen([eins])[0], file=sys.stderr, flush=True)
+    if a['zustand'] != 'abgebrochen':
+        raise VerteilerFehler('verteiler_ende_nicht_gemerkt: Auftrag: ' + a['auftrag'])
+    if stellen and not weg:
+        _vergessen(datei)
+
+
+def _marke_pruefen(a, marken):
+    """Seit Aufruf-Beginn abgebrochen: nichts (mehr) laufen lassen und enden."""
+    if not _abgebrochen_seit(a, marken):
+        return
+    zeilen = []
+    if a.get('listen_eingereicht'):
+        # Jetzt eingereicht: ein frueher bestaetigter Abbruch gilt nicht mehr.
+        _zustand_setzen(a, 'offen')
+        pfad = _akte_pfad(a)
+        eins = _abbrechen_einen(a['auftrag'], pfad, a['puls_abstand_s'], a.get('rechner'),
+                                (pfad.with_suffix(MERK), a.get('ticket_nr')), time.sleep,
+                                melden=_fortschritt_stderr)
+        zeilen = [] if eins is None else abbruch_zeilen([eins])
+    else:
+        _zustand_setzen(a, 'abgebrochen')  # Nichts eingereicht.
+    raise VerteilerFehler('; '.join(
+        ['verteiler_abgebrochen: Auftrag abgebrochen: ' + a['auftrag']] + zeilen))
+
+
 def _verschwunden(a):
-    a['zustand'] = 'verschwunden'
-    _akte_schreiben(a)
+    eins = _zustand_setzen(a, 'verschwunden', None)
+    if a['zustand'] != 'verschwunden':
+        raise VerteilerFehler('verteiler_ende_nicht_gemerkt: Auftrag: ' + a['auftrag'] +
+                             _gemerkt_zeile(eins))
+    if eins is not None:
+        print(abbruch_zeilen([eins])[0], file=sys.stderr, flush=True)
     print('[verteiler] Auftrag verschwunden: ' + a['auftrag'] +
           '; aktueller Stand wird beim naechsten Aufruf neu eingereicht', file=sys.stderr)
 
 
 def _hol_puls(a, puls_datei, schritt):
-    from adapter_puls import schreibe_puls
     text = '[verteiler] ' + schritt + ' fehlgeschlagen; Holen wird wiederholt'
     print(text, file=sys.stderr, flush=True)
     if puls_datei is not None:
-        schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
+        adapter_puls.schreibe_puls(puls_datei, {'pid': os.getpid(), 'fremd_pid': os.getpid(),
                                  'zustand': 'holt', 'text': text, 'last_activity_at': time.time()})
 
 
@@ -625,7 +1448,8 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
             if fortsetzen and not w.textgit(ticket, 'ls-remote', a['server'], a['ergebnis_ref']):
                 raise VerteilerFehler('ergebnis_ref_fehlt: Auftrag: ' + a['auftrag'] +
                                      '; Ergebnis-Ref: ' + a['ergebnis_ref'])
-            ref = w.holen(ticket, a['server'], a['ergebnis_ref'])
+            with _ablage_sperre(ticket, puls_datei):
+                ref = w.holen(ticket, a['server'], a['ergebnis_ref'])
             break
         except (OSError, w.TransportFehler):
             _hol_puls(a, puls_datei, 'fetch')
@@ -736,12 +1560,18 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
                             or (not p.is_dir() and p not in loeschen)):
                         raise VerteilerFehler('verteiler_konflikt: Fremder Inhalt im Zielordner: ' + str(p))
                 ordner_entfernen.add(wurzel)
-    a['zustand'] = 'übernimmt'
+    # Ein Ergebnis belegt nicht das Ende einer alten Zuweisung daneben.
+    stellen = _STUMM if fortsetzen else _stellen_einmal(a['auftrag'])
     a['ergebnis_summen'] = ergebnis_summen
     a['rechner'] = ergebnis['rechner']
     a['kopie'] = ergebnis['kopie']
     a['grund'] = ergebnis['grund']
-    _akte_schreiben(a)
+    eins = _zustand_setzen(a, 'übernimmt', stellen)
+    if a['zustand'] != 'übernimmt':
+        raise VerteilerFehler('verteiler_ende_nicht_gemerkt: Auftrag: ' + a['auftrag'] +
+                             _gemerkt_zeile(eins))
+    if eins is not None:
+        meldungen.append(abbruch_zeilen([eins])[0])
     for voll, daten, erledigt in schreiben:
         if daten is None and not erledigt:
             voll.unlink()
@@ -750,8 +1580,7 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
     for voll, daten, erledigt in schreiben:
         if daten is not None and not erledigt:
             w.atomar(voll, daten)
-    a['zustand'] = 'abgeholt'
-    _akte_schreiben(a)
+    _zustand_setzen(a, 'abgeholt')
     stderr = w.ersetzen(ergebnis['stderr'], rueckkarte)
     # Optionales Transportfeld: Fundorte nie in das oertliche Ticket uebersetzen.
     if ergebnis.get('nebenprodukte'):
@@ -769,7 +1598,7 @@ def uebernehmen(a, *, pause=time.sleep, puls_datei=None):
     return rueckgabe
 
 
-def _oertliche_commits_pruefen(a):
+def _oertliche_commits_pruefen(a, puls_datei=None):
     """Nur noch nicht auf dem Server erreichbare Geschichte vor Push pruefen."""
     ticket = Path(a['ticket_ordner'])
     scan, geheim = w.schutz(ROOT)
@@ -779,29 +1608,32 @@ def _oertliche_commits_pruefen(a):
     origin_refs = (server_refs if origin == a['server'] else
                    [zeile.split() for zeile in w.textgit(ticket, 'ls-remote', origin).splitlines()])
     tips = {sha for sha, _ in server_refs + origin_refs}
-    # Server-Tips koennen oertlich fehlen oder Tags statt Commits sein.
-    # Batch-Aufloesung und stdin vermeiden O(Refs) Prozesse / Windows-argv-Limit.
-    bekannt = set()
-    if tips:
-        antwort = w.textgit(ticket, 'cat-file', '--batch-check',
-                           eingabe=('\n'.join(sorted(tips)) + '\n').encode())
-        for zeile in antwort.splitlines():
-            felder = zeile.split()
-            if len(felder) == 3 and felder[1] == 'commit':
-                bekannt.add(felder[0])
-    # Tracking-Refs sind kein Nachweis. Fremde Transport-Historie nie holen;
-    # nur origin darf fehlendes HEAD liefern, ohne Ref/FETCH_HEAD zu schreiben.
-    for sha, name in origin_refs:
-        if name == 'HEAD' and sha not in bekannt:
-            w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
-                  '--refmap=', origin, sha)
-            bekannt.add(sha)
-    startpunkte = [a['head']]
-    if a['origin_main'] is not None:
-        startpunkte.append(a['origin_main'])
-    revisionen = startpunkte + ['^' + sha for sha in sorted(bekannt)]
-    commits = w.textgit(ticket, 'rev-list', '--stdin',
-                        eingabe=('\n'.join(revisionen) + '\n').encode()).splitlines()
+    # Waehrend ein anderer Vertreter auspackt, ist eine Spitze schon da, ihre
+    # Vorgaenger noch nicht: Nachsehen, Holen und Zaehlen nur nacheinander.
+    with _ablage_sperre(ticket, puls_datei):
+        # Server-Tips koennen oertlich fehlen oder Tags statt Commits sein.
+        # Batch-Aufloesung und stdin vermeiden O(Refs) Prozesse / Windows-argv-Limit.
+        bekannt = set()
+        if tips:
+            antwort = w.textgit(ticket, 'cat-file', '--batch-check',
+                               eingabe=('\n'.join(sorted(tips)) + '\n').encode())
+            for zeile in antwort.splitlines():
+                felder = zeile.split()
+                if len(felder) == 3 and felder[1] == 'commit':
+                    bekannt.add(felder[0])
+        # Tracking-Refs sind kein Nachweis. Fremde Transport-Historie nie holen;
+        # nur origin darf fehlendes HEAD liefern, ohne Ref/FETCH_HEAD zu schreiben.
+        for sha, name in origin_refs:
+            if name == 'HEAD' and sha not in bekannt:
+                w.git(ticket, 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
+                      '--refmap=', origin, sha)
+                bekannt.add(sha)
+        startpunkte = [a['head']]
+        if a['origin_main'] is not None:
+            startpunkte.append(a['origin_main'])
+        revisionen = startpunkte + ['^' + sha for sha in sorted(bekannt)]
+        commits = w.textgit(ticket, 'rev-list', '--stdin',
+                            eingabe=('\n'.join(revisionen) + '\n').encode()).splitlines()
     for sha in commits:
         # Raw-Commit enthaelt Nachricht und beide Verfasser-Zeilen. Kein
         # Treffer-Inhalt und keine Identitaet darf in die Diagnose gelangen.
@@ -825,9 +1657,50 @@ def _oertliche_commits_pruefen(a):
                 raise VerteilerFehler('Geheimnis-Treffer: ' + p + '; Commit: ' + sha, 3)
 
 
+def _eigenen_abbrechen(a):
+    """Der Vertreter endet mit eigenem Fehler: seinen offenen Auftrag beenden.
+
+    Liefert den Zusatz zum Fehlertext ('' = nichts zu tun), damit der
+    urspruengliche Grund erhalten bleibt. Nur Strg-C/SystemExit wird nach der
+    Meldung geworfen: der Vertreter liefert sonst ein Ergebnis und nichts reist.
+    """
+    try:
+        pfad = _akte_pfad(a)
+        try:
+            stand = _akte_lesen(pfad)
+        except (OSError, ValueError):
+            stand = a
+        # Nie eingereicht oder schon zu Ende gefuehrt: nichts abbrechen.
+        if not stand.get('listen_eingereicht') or stand.get('zustand') != 'offen':
+            return ''
+        eins = _abbrechen_einen(a['auftrag'], pfad, a['puls_abstand_s'], stand.get('rechner'),
+                                (pfad.with_suffix(MERK), a.get('ticket_nr')), time.sleep,
+                                melden=_fortschritt_stderr)
+        zeilen = [] if eins is None else abbruch_zeilen([eins])
+    except BaseException as exc:
+        zeilen = abbruch_zeilen([_abbruch_ergebnis(a['auftrag'], a.get('rechner'), False,
+                                                   'Abbruch-Fehler: ' + type(exc).__name__)])
+        if _ist_abbruch(exc):
+            _melden(_fortschritt_stderr, zeilen[0])
+            raise
+    return ''.join('; ' + z for z in zeilen)
+
+
 def vertreten(argv, *, ticket_ordner, puls_datei):
     schritt = 'Transportziel'
+    a = None
+
+    def fehler(exit_code, grund):
+        # Ab 'Uebernehmen' ist das Ergebnis fertig; beim Warten auf den alten
+        # Lauf und nach einer Abbruch-Marke ist schon abgebrochen.
+        if (a is not None and schritt not in ('Uebernehmen', 'Alten Lauf abwarten')
+                and not grund.startswith('verteiler_abgebrochen')):
+            grund += _eigenen_abbrechen(a)
+        return exit_code, '', grund
+
     try:
+        # Ganz am Anfang: nur spaeter geaenderte Marken gelten diesem Aufruf.
+        marken = _marken_lesen(Path(ticket_ordner).resolve())
         _transport_server(einstellungen())
         schritt = 'Auftragsliste'
         # Erreichbarkeit vor Packen/Schieben pruefen, nie oertlich zurueckfallen.
@@ -847,22 +1720,33 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
                 schritt = 'Wiederfinden'
                 a = packen(argv, ticket_ordner=ticket_ordner, nur_fortsetzen=True)
                 if a is not None:
+                    _vertreter_anmelden(a)
                     schritt = 'Uebernehmen'
                     return uebernehmen(a, puls_datei=puls_datei)
             raise VerteilerFehler('auftragsliste_nicht_erreichbar: ' + listen_fehler)
-        schritt = 'Packen'
-        a = packen(argv, ticket_ordner=ticket_ordner)
-        if a['zustand'] == 'übernimmt':
-            schritt = 'Uebernehmen'
-            return uebernehmen(a, puls_datei=puls_datei)
-        schritt = 'Auftragslage'
-        stand = _lage_mit_wiederholung(a, puls_datei)
-        if stand['zustand'] == 'unbekannt':
-            if a.get('listen_eingereicht'):
+        while True:
+            schritt = 'Packen'
+            a = packen(argv, ticket_ordner=ticket_ordner, puls_datei=puls_datei)
+            _vertreter_anmelden(a)
+            if a['zustand'] == 'übernimmt':
+                schritt = 'Uebernehmen'
+                return uebernehmen(a, puls_datei=puls_datei)
+            _marke_pruefen(a, marken)
+            schritt = 'Auftragslage'
+            stand = _lage_mit_wiederholung(a, puls_datei)
+            # Vor diesem Aufruf abgebrochen (etwa aus einem anderen Ordner, nur
+            # in der Liste): neu, nicht wieder aufnehmen.
+            if not (a.get('listen_eingereicht') and
+                    stand['zustand'] in ('unbekannt', 'abgebrochen')):
+                break
+            if stand['zustand'] == 'unbekannt':
                 _verschwunden(a)
-                a = packen(argv, ticket_ordner=ticket_ordner)
+            else:
+                schritt = 'Alten Lauf abwarten'
+                _alten_lauf_abwarten(a, puls_datei)
+        if stand['zustand'] == 'unbekannt':
             schritt = 'Oertliche Commits pruefen'
-            _oertliche_commits_pruefen(a)
+            _oertliche_commits_pruefen(a, puls_datei)
             schritt = 'Eingabe schieben'
             refs = [a['eingabe'] + ':' + a['eingabe_ref']]
             if a['origin_main'] is not None:
@@ -875,39 +1759,52 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
                            arbeitsordner=str(arbeitsordner),
                            status_datei=str(arbeitsordner / 'status' / (a['auftrag'] + '.json')))
             schritt = 'Einreichen'
-            # Vor der Provider-Grenze persistieren: auch bei verloren gegangener
-            # Antwort darf der naechste Aufruf einen verschwundenen Job erkennen.
-            a['listen_eingereicht'] = True
-            _akte_schreiben(a)
             while True:
+                _marke_pruefen(a, marken)
+                # Vor der Provider-Grenze persistieren: auch bei verloren gegangener
+                # Antwort darf der naechste Aufruf einen verschwundenen Job erkennen.
+                # Erst nach der Marke: ein nie eingereichter Auftrag gilt nicht als einer.
+                a['listen_eingereicht'] = True
+                _akte_speichern(a)
                 try:
                     einreichen(a['auftrag'], angaben)
+                    a['einreichen_beantwortet'] = True
+                    _akte_schreiben(a)
                     break
-                except VerteilerFehler:
+                except VerteilerFehler as exc:
                     # Eindeutig abgelehnt statt unklarer Netz-Ausgang: nicht
                     # als offenen Auftrag beim naechsten Aufruf wiederfinden.
-                    a['zustand'] = 'einreichen_abgelehnt'
-                    _akte_schreiben(a)
-                    raise
+                    eins = _zustand_setzen(a, 'einreichen_abgelehnt', _ABGELEHNT)
+                    raise VerteilerFehler(str(exc) + _gemerkt_zeile(eins), exc.exit_code) from None
                 except OSError as exc:
                     if isinstance(exc, HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
-                        raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code)) from None
+                        eins = _zustand_setzen(a, 'einreichen_abgelehnt', _ABGELEHNT)
+                        raise VerteilerFehler('auftragsliste_http_fehler: Status ' + str(exc.code) +
+                                             _gemerkt_zeile(eins)) from None
                     text = '[verteiler] Einreich-Antwort verloren; dieselbe Kennung wird wiedergefunden'
                     a.setdefault('listen_aussetzer', []).append(text)
+                    a['einreichen_ohne_antwort'] = True
                     _akte_schreiben(a)
                     _hol_puls(a, puls_datei, 'Einreichen')
                     time.sleep(a['puls_abstand_s'])
                     if _lage_mit_wiederholung(a, puls_datei)['zustand'] != 'unbekannt':
+                        a['einreichen_beantwortet'] = True  # Die Liste fuehrt ihn: angekommen.
+                        _akte_schreiben(a)
                         break
                     # Unklarer Ausgang: nur dieselbe CAS-Kennung erneut einreichen.
+            _marke_pruefen(a, marken)
         schritt = 'Warten'
         a = warten(a['auftrag'], ticket_ordner=ticket_ordner, puls_datei=puls_datei)
         schritt = 'Uebernehmen'
         return uebernehmen(a, puls_datei=puls_datei)
     except VerteilerFehler as exc:
-        return exc.exit_code, '', str(exc)
+        return fehler(exc.exit_code, str(exc))
     except w.TransportFehler as exc:
-        return 1, '', 'verteiler_eigener_fehler: ' + schritt + ': ' + str(exc)
+        return fehler(1, 'verteiler_eigener_fehler: ' + schritt + ': ' + str(exc))
     except Exception as exc:
         # Prozess-/Provider-Grenze: fremder Ausnahmetext darf Inhalt tragen.
-        return 1, '', 'verteiler_eigener_fehler: ' + schritt + ': ' + type(exc).__name__
+        return fehler(1, 'verteiler_eigener_fehler: ' + schritt + ': ' + type(exc).__name__)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -59,7 +59,7 @@ def test_adapter_grenze_lehnt_direktkonto_ab(cli, modell, tmp_path, monkeypatch)
         return types.SimpleNamespace(returncode=rc, stdout="", stderr=err.getvalue())
 
     monkeypatch.setattr(cli_adapter, "_spawn", _verbotener_subprocess)
-    monkeypatch.setattr(probe.subprocess, "run", adapter)
+    monkeypatch.setattr("verteiler.lauf_vertreter", adapter)
     antwort, huelle = probe.rufe_modell(cli, modell, "P", prompt_ordner=tmp_path)
     assert antwort == ""
     assert huelle["meta"]["adapter_exit"] == cli_adapter.EX_USAGE
@@ -94,7 +94,7 @@ def _verbotener_subprocess(*a, **kw):
 @pytest.fixture
 def kein_weg_nach_draussen(monkeypatch):
     """Sperrt den CLI-Start fuer die Dauer des Tests."""
-    monkeypatch.setattr(probe.subprocess, "run", _verbotener_subprocess)
+    monkeypatch.setattr("verteiler.lauf_vertreter", _verbotener_subprocess)
     return True
 
 
@@ -201,7 +201,7 @@ def test_pruefreihe_setzt_keine_wanduhr_grenze(tmp_path, monkeypatch):
     def fake_run(argv, **kw):
         gesehen.append(argv)
         return _Cp()
-    monkeypatch.setattr(probe.subprocess, "run", fake_run)
+    monkeypatch.setattr("verteiler.lauf_vertreter", fake_run)
     monkeypatch.setattr(gm, "pr2_harness_version", lambda cli: ["test"])
     # Fake-Repo auf einem anderen Laufwerk als tmp_path: auf dem Prüfrechner
     # liegen beide auf C: und die (richtige) Laufwerks-Sperre bricht ab.
