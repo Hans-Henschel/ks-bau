@@ -115,8 +115,7 @@ _ZIEL_NEU = {}    # alter und neuer Text der Ziel-Karten-Aenderung; nie in die L
 
 
 def _git(cwd, *args):
-    # E8: kein eigener Git-Timer. Betriebsgrenze ist die innere Grenze 8 s der Huelle
-    # einordnung_waechter.sh (unter dem Hook-timeout 10 s); ein Abbruch kann eine Zeile verlieren.
+    # Die Huelle begrenzt den Python-Teil.
     return subprocess.run(["git", "-C", str(cwd), *args], stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8")
 

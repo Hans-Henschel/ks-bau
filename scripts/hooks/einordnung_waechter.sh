@@ -61,9 +61,9 @@ if [ "${KS_EINORDNUNG_WAECHTER_PROTOKOLL+x}" = x ]; then
 else
     PROTOKOLL=""
     if [ -n "$SCRIPT_DIR" ]; then
-        # Grenze der Ortssuche 0,3 s | Quelle: ein gesundes git antwortet deutlich darunter | Folge:
-        # ohne Antwort gilt der Ersatzort aus CLAUDE_PROJECT_DIR, sonst entfaellt die Mitschrift.
-        if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL 0.3; else set --; fi
+        # Grenze der Ortssuche 1 s | Quelle: die 2 s zwischen innerer Grenze 8 s und Werkzeug-Grenze
+        # 10 s | Folge: ohne Antwort gilt der Ersatzort aus CLAUDE_PROJECT_DIR.
+        if [ -x "$ZEITPROG" ]; then set -- "$ZEITPROG" -s KILL 1; else set --; fi
         COMMON="$("$@" git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null | tr -d '\r')"
         # Nur absolute Orte: ein relatives ".git" (altes Git) darf nie zu
         # einem Protokoll im jeweiligen cwd werden.

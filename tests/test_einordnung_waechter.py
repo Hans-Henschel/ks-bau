@@ -733,6 +733,7 @@ KERN_EDIT = {"file_path": "AGENTS.md", "old_string": "x", "new_string": "y"}
 ])
 def test_rb_e11_kern_pfad_folgt_der_halte_tafel(waechter, monkeypatch, tmp_path, antwort, gesperrt):
     gerufen = _tafel_attrappe(monkeypatch, antwort)
+    monkeypatch.setattr(waechter.time, "monotonic", lambda: 1000.0)  # feste Uhr: unabhaengig von der Rechnerlast
     aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, "ticket/4711-probe", KERN_EDIT, "Edit")
     assert gerufen == [("tafel", 4), ("ticket", "4711", 4)]
     assert zeile["treffer"] == ["kern_regel_pfad"] and zeile["lage"]["ticket"] == "4711"
