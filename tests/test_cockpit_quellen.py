@@ -16,6 +16,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from _ort_hilfe import ohne_orte
 import cockpit_erzeuger as ce
 import cockpit_quellen as cq
 import halte_tafel as ht
@@ -43,9 +44,12 @@ def e16_papier_und_prozess_umgebung(tmp_path, monkeypatch):
         (papier / rel).mkdir(parents=True)
     monkeypatch.setenv('KS_PAPIER_ROOT', str(papier))
     import worker_tafel
-    # Vorab laden: from-Imports duerfen den Ersatz nicht dauerhaft uebernehmen.
-    for name in ('routinen_karte', 'worker_werte'):
-        importlib.import_module(name)
+    # Vorab laden ohne geerbte Orte: Import-Konstanten duerfen daran nicht scheitern
+    # und from-Imports duerfen den Ersatz nicht dauerhaft uebernehmen.
+    with monkeypatch.context() as lade_umgebung:
+        ohne_orte(lade_umgebung)
+        for name in ('routinen_karte', 'worker_werte'):
+            importlib.import_module(name)
     monkeypatch.setattr(worker_tafel, 'werkstatt_wurzel', lambda: papier)
 
 
