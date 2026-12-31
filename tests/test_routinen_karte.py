@@ -20,7 +20,7 @@ def karte(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     modul = importlib.import_module("routinen_karte")
     # V7 (Nachtrag Luecke 6 U1 #5029): die Funktion wird gegen eine Karten-Kopie geprueft, nicht gegen
-    # docs/worker (Papier, fehlt im Export); der Vertrag zur echten Karte steht in test_routinen_karte_werkstatt.py.
+    # docs/worker (ausgelieferte Muster sind Produkt); der Vertrag zur echten Werkstatt-Karte steht in test_routinen_karte_werkstatt.py.
     fix = Path(__file__).resolve().parent / "fixtures/routinen_karte/routinen_ausserhalb.json"
     monkeypatch.setattr(modul, "KARTEN_PFAD", fix)
     monkeypatch.setattr(modul.routinen_lesen, "__defaults__", (fix,))

@@ -52,7 +52,7 @@ Werkstatt-Dateien, die noch nicht als Muster vorliegen. Keine Änderungen an Rep
 ## Form der Dateien
 
 Die öffentliche Liste `config/worker_werte.json` liegt neben dem Skript-Repo;
-sie wird zunächst mit einer leeren Namensliste ausgeliefert. Beispiel einer späteren Liste:
+sie führt alle in den ausgelieferten Mustern benutzten Namen. Beispiel der Form:
 
 ```json
 {"version": 1, "werte": {"EIGENTUEMER_NAME": {"zweck": "Name im Text", "vorgabe": "Erika Beispiel"}, "TICKET_REPO": {"zweck": "Meldeziel", "vorgabe": null}}}
@@ -73,11 +73,48 @@ Großbuchstaben, Ziffern und `_`; ein anderes `@@{...}` ist ein Fehler, sonstige
 auch in neutralen Vorgaben; es darf keine offene Lücke durch einen Wert entstehen.
 In XML werden `&`, `<`, `>` maskiert, in JSON die Zeichen eines JSON-Strings
 (Platzhalter stehen dort innerhalb der Anführungszeichen).
+Ein Wert mit `--` bricht für `.xml` vor der Ausgabe mit Name und Herkunft ab, weil `--` in XML-Kommentaren verboten ist; in `.md` und `.json` bleibt es erlaubt.
 
 **Neutrale Vorgabe oder Abbruch:** Eine Vorgabe ist nur für harmlose Angaben wie
 Zeitzone oder neutralen Eigentümer sinnvoll. Tickets, Meldeziele, Konten, Repos
 und Pfade bekommen `null`: Ein geratener Wert könnte an ein fremdes Ziel schreiben.
 **Keine Zugangsdaten** in diese Dateien eintragen.
+
+## Aufgaben-Vorlagen für einen anderen Rechner
+
+Elf `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
+mitgeliefert. Die drei Namen ohne Vorgabe sind `BERICHT_TICKET`, `NEWSFEED_TICKET`
+(nur Ziffern) und `ORCA_BIN` (voller Pfad). Sie gehören in
+`worker_werte_rechner.json` in der rechnerweiten Ablage: standardmäßig
+`%LOCALAPPDATA%\ks-bau`, bei gesetztem `KS_ABLAGE_ORDNER` dort. Kunstbeispiel:
+
+```json
+{"version": 1, "werte": {"BERICHT_TICKET": "4711", "NEWSFEED_TICKET": "4712", "ORCA_BIN": "C:\\Beispiel\\orca.exe"}}
+```
+
+Für die Ausgabe einer Aufgabe (Zielordner vorher anlegen):
+
+```text
+python scripts/worker_werte.py ausgeben deadcode.task.xml --wurzel . --ziel _runtime/aufgaben/deadcode.task.xml
+```
+
+Für die anderen Aufgaben denselben Befehl mit ihrem Dateinamen aufrufen.
+Dies setzt die eigenen Werte ein, legt aber keine Windows-Aufgabe an.
+`{KS_SYSTEM_ORT}` und `KS_CURRENT_USER_PLACEHOLDER` bleiben absichtlich erhalten.
+Der Orts-Abgleich setzt später den System-Ort ein; er braucht zusätzlich
+`zeitplan.json` aus der Werkstatt, die erst in U5 als Muster mitgeliefert wird.
+Bis U6 bleibt der Vorlagen-Ort im Betrieb die Werkstatt.
+
+Die Start-Vorgaben übernehmen die StartBoundary der jeweiligen Werkstatt-Vorlage
+als frei änderbare Vorschlagszeiten (JJJJ-MM-TTThh:mm:ss, Ortszeit), nicht die
+Bauzeit dieser Muster. Liegt das Datum in der Vergangenheit, holt Windows einen
+verpassten Start nach, falls `StartWhenAvailable` an ist. Für `START_NEUERUNGEN`
+und `WOCHENTAG_NEUERUNGEN` stehen bewusst
+`DATUM_T_UHRZEIT` und `WOCHENTAG_ERSETZEN`: Das ist lesbares XML, aber noch kein
+registrierbarer Zeitplan. Vor dem Registrieren Termine und Wochentag wählen,
+Konto-/Interpreter-Platzhalter und den Orts-Abgleich laut Aufgaben-Anleitung
+behandeln. `WERKZEUG_ORDNER` hat die neutrale Vorgabe `Bau_System`; er betrifft
+nur die zehn Worker-Aufgaben. Beim Herzschlag bleibt die Werkzeug-Kopie fest.
 
 ## Risiko, Rückweg und Grenzen
 

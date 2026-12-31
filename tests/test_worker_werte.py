@@ -56,6 +56,62 @@ def test_ausgelieferte_muster_bestehen_ihre_leser(monkeypatch):
                                if quelle['art'] is not None else None)
 
 
+AUFGABEN = tuple(name + '.task.xml' for name in (
+    'deadcode', 'herzschlag_anmeldung', 'modell_hinweise', 'neuerungen', 'newsfeed',
+    'pakete', 'pr-tag', 'regeln', 'systemzustand', 'vorschlaege', 'wackler'))
+
+
+# Naechster: test_wert_wird_in_xml_und_json_maskiert prueft nur Kunst-XML.
+# Plan Teil 4, Tests je Etappe | „`ks-bau` allein mit neutralen Vorgabewerten“.
+def test_ausgelieferte_aufgaben_ergeben_mit_vorgaben_gueltige_vorlagen(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+    from scripts import worker_werte as ww
+
+    # Ohne Zugriff auf echte Rechnerwerte: ausschliesslich null-Namen ergaenzen.
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    liste = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
+    kunstwerte = {'BERICHT_TICKET': '4711', 'NEWSFEED_TICKET': '4712',
+                 'ORCA_BIN': r'C:\Beispiel\orca.exe'}
+    fehlt = {n for n, eintrag in liste.items() if eintrag['vorgabe'] is None}
+    assert fehlt <= kunstwerte.keys(), 'Neuer null-Name braucht einen Kunstwert im Test'
+    ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
+             **{n: kunstwerte[n] for n in fehlt})
+    ns = {'t': 'http://schemas.microsoft.com/windows/2004/02/mit/task'}
+    aufgaben = sorted((ex.REPO / 'docs/worker').glob('*.task.xml'))
+    assert set(AUFGABEN) <= {p.name for p in aufgaben}, 'Bekannte Aufgaben fehlen'
+    for datei in aufgaben:
+        name = datei.name
+        text = ww.lesen(name, wurzel=ex.REPO)
+        assert '@@{' not in text, name
+        assert '{KS_SYSTEM_ORT}' in text, name
+        root = ET.fromstring(text)
+        assert root.tag == '{' + ns['t'] + '}Task', name
+        for cwd in root.findall('.//t:WorkingDirectory', ns):
+            assert cwd.text.startswith('{KS_SYSTEM_ORT}\\'), name
+        assert root.findall('.//t:StartBoundary', ns), name
+
+
+# Naechster: test_kaputte_datei_und_unbekannter_name_brechen_ab prueft Kunstlisten,
+# nicht die Vollstaendigkeit der ausgelieferten Namensliste (beide Richtungen).
+# Plan Teil 4, Tests je Etappe | „Test hängt an Werkstatt-Werten“.
+def test_jede_luecke_ist_in_der_namensliste():
+    from scripts import worker_werte as ww
+
+    namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
+    benutzt = set()
+    for datei in (ex.REPO / 'docs/worker').rglob('*'):
+        if not datei.is_file():
+            continue
+        roh = datei.read_bytes()
+        if b'@@{' not in roh:
+            continue
+        template = ww.WorkerTemplate(roh.decode('utf-8'))
+        assert template.is_valid(), str(datei)
+        benutzt.update(template.get_identifiers())
+    assert benutzt, 'Ausgelieferte Aufgaben brauchen eigene Werte als Luecken'
+    assert benutzt == set(namen), (benutzt - set(namen), set(namen) - benutzt)
+
+
 # Naechster: Beispiel 1; hier auch direkter expliziter wurzel-Pfad.
 # Plan U1 Beispiel 1 | „ist das Ergebnis Zeichen für Zeichen der ursprüngliche Text“.
 @pytest.mark.parametrize('ende', ['\n', '\r\n', ''])
@@ -150,6 +206,31 @@ def test_wert_wird_in_xml_und_json_maskiert(welt):
     xml = m.einsetzen('<name>@@{NAME}</name>', 'probe.task.xml')
     assert '&amp;' in xml and '&lt;' in xml and '&gt;' in xml
     assert ET.fromstring(xml).text == wert
+    assert json.loads(m.einsetzen('{"name":"@@{NAME}"}', 'probe.json')) == {'name': wert}
+
+
+# Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Sonderzeichen,
+# aber kein -- im XML-Kommentar und keinen Abbruch vor dem Schreiben.
+# Plan U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
+def test_wert_mit_doppelstrich_bricht_in_xml_ab(welt, tmp_path, capsys):
+    m = modul(welt, NAME=None)
+    wert = 'Erika--Beispiel'
+    ex.werte(welt.rechner, NAME=wert)
+    text = '<probe><!-- @@{NAME} --></probe>'
+    ex.vorlage(welt, 'probe.task.xml', text)
+    with pytest.raises(m.WorkerFehler) as e:
+        m.lesen('probe.task.xml')
+    assert all(teil in str(e.value) for teil in ('NAME', 'probe.task.xml', '--'))
+    ziel = tmp_path / 'fertig.xml'
+    args = ['ausgeben', 'probe.task.xml', '--ziel', str(ziel)]
+    assert m.main(args) == 2
+    assert not ziel.exists()
+    ziel.write_bytes(b'vorher\r\n')
+    assert m.main(args) == 2
+    assert ziel.read_bytes() == b'vorher\r\n'
+    meldung = capsys.readouterr().err
+    assert all(teil in meldung for teil in ('NAME', 'probe.task.xml', '--'))
+    assert m.einsetzen('@@{NAME}', 'probe.md') == wert
     assert json.loads(m.einsetzen('{"name":"@@{NAME}"}', 'probe.json')) == {'name': wert}
 
 
