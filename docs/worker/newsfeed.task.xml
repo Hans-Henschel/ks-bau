@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe "KS-Worker-newsfeed" (SYS-WORKER-01, W7-E6, Beispiel 33).
+  Anlage durch @@{EIGENTUEMER_NAME}, nicht automatisch:
+      python scripts/ks_ort_abgleich.py erzeugen (Option Ort = <ORT>, Option Ziel = <ZIEL>; Aufruf im Skript-Kopf)
+      schtasks /create /tn "KS-Worker-newsfeed" /xml <ZIEL>\aufgaben\newsfeed.task.xml
+  @@{EIGENTUEMER_NAME}' Wahl: 06:00 taeglich, StartWhenAvailable an, eigenes Worker-Ticket #@@{NEWSFEED_TICKET}.
+  Wie W1 nur bei angemeldetem Benutzer, mit geringsten Rechten.
+  IgnoreNew verhindert parallele Laeufe; PT0S bedeutet keine Stoppuhr
+  (sonst Windows-Standard 72 h). Keine eigene Pipeline oder Modellwahl.
+  Die Aufgabe ruft nur den Starter auf; Startort ist der Hauptordner.
+  Datei ist ASCII/UTF-8; meldet schtasks einen Kodierungsfehler, vorher nach UTF-16 umwandeln.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Worker newsfeed: ruft nur python scripts/worker_start.py newsfeed auf (SYS-WORKER-01, #@@{NEWSFEED_TICKET})</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>@@{START_NEWSFEED}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>python</Command>
+      <Arguments>scripts/worker_start.py newsfeed</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\@@{WERKZEUG_ORDNER}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
