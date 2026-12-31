@@ -270,6 +270,7 @@ def test_attrappen_werden_nicht_geladen(repo, monkeypatch, name):
     ("ausfuehrbar", False), ("verweis", False), ("liste_fehlt", None), ("liste_kaputt", None),
     ("schub", True), ("schub_angepasst", True), ("schub_plus_beleg", True),
     ("schub_150", True), ("schub_umlaut", True),
+    ("nennt_umlaut", False), ("nennt_name_150", False),
     ("schub_docs_nennt", True), ("schub_zurueck", False), ("schub_anderer_ordner", False),
     ("schub_neu_geschrieben", False), ("schub_ausfuehrbar", False),
     *[("lese_" + o, False) for o in ("bench_data", "pruefer_messung", "pruefreihe2", "gobias", "welle_stats", "tempo_1169", "cockpit_w9")],
@@ -285,19 +286,23 @@ def test_mit_archiv_wie_werkstatt(repo, capsys, fall, erwartet):
             alt, neu = neu, alt
         if fall == "schub_anderer_ordner":
             alt = "docs/tech/PLAN_X.md"
-        if fall == "schub_umlaut":
+        if fall in ("schub_umlaut", "nennt_umlaut"):
             alt, neu = "docs/vorhaben/a/Prü.md", "_archive/a/Prü.md"
         vorab = {alt: inhalt}
-        if fall == "schub_150":
+        if fall in ("schub_150", "nennt_name_150"):
             vorab.update({f"docs/vorhaben/a/PLAN_{i:03}.md": inhalt + str(i) for i in range(149)})
-        if fall.startswith("nennt_"):
+        if fall == "nennt_umlaut":
+            vorab["scripts/l.py"] = "Prü.md\n"
+        elif fall == "nennt_name_150":
+            vorab["scripts/l.py"] = "PLAN_148.md\n"
+        elif fall.startswith("nennt_"):
             vorab[fall.removeprefix("nennt_")] = "PLAN_X.md\n"
         if fall == "schub_docs_nennt":
             vorab["docs/y.md"] = "PLAN_X.md\n"
         _aendern(repo, vorab)
         (repo / neu).parent.mkdir(parents=True, exist_ok=True)
         (repo / alt).rename(repo / neu)
-        if fall == "schub_150":
+        if fall in ("schub_150", "nennt_name_150"):
             for i in range(149):
                 (repo / f"docs/vorhaben/a/PLAN_{i:03}.md").rename(repo / f"_archive/a/PLAN_{i:03}.md")
         if fall == "schub_angepasst":
@@ -391,6 +396,7 @@ def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
     echt = subprocess.run
     kinder = []
     def prozess(befehl, **kwargs):
+        kwargs.setdefault("timeout", 120)  # vorhandener H6-Haengerschutz, kein groesserer Deckel
         if befehl[0] != "git":
             kinder.append(kwargs["env"])
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -401,6 +407,56 @@ def test_geerbte_umgebung_wirkt_nicht(repo, monkeypatch, variable, capsys):
     assert len(kinder) == 3
     assert all(variable not in env for env in kinder)
     assert all(env["KS_PAPIER_ROOT"] == str(repo.resolve()) for env in kinder)
+
+
+def test_unlesbare_akte_ist_werkzeugfehler(repo):
+    _akten_sauber(repo)
+    (repo / "docs/befunde/MEMO_Pruefer-Ausfaelle.md").write_bytes(b"\xff")
+    liste = repo.parent / "pfade.txt"
+    liste.write_text("docs/befunde/MEMO_Pruefer-Ausfaelle.md\n", encoding="utf-8")
+    rc, text = _prozess(repo, "befunde_schutz.py", "--repo", str(repo),
+                        "--dateien", str(liste), "--ohne-tests")
+    assert rc == 1, text
+    assert "befunde_schutz=fehler" in text
+    assert "befunde_schutz=rot" not in text
+
+
+def test_ohne_baum_laedt_keine_wurzeln(repo):
+    # Frischer Prozess: bereits geladene Module koennten den Ladefehler verdecken.
+    code = (
+        "import sys, runpy, importlib.abc\n"
+        "class Sperre(importlib.abc.MetaPathFinder):\n"
+        " def find_spec(self, fullname, path=None, target=None):\n"
+        "  if fullname == 'wurzeln': raise ImportError('WURZELN_KAPUTT')\n"
+        "sys.meta_path.insert(0, Sperre())\n"
+        f"sys.argv = [{str(ROOT / 'scripts/vortest_hook.py')!r}, 'docwacht']\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    env = dict(os.environ)
+    env.pop("PRE_COMMIT_FROM_REF", None)
+    env.pop("PRE_COMMIT_TO_REF", None)
+    p = subprocess.run([sys.executable, "-P", "-c", code], cwd=repo, env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "nicht gelaufen" in p.stdout + p.stderr
+    assert "WURZELN_KAPUTT" not in p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("name", [
+    "test_beispiel_3_keine_der_fuenf_akten_hat_union",
+    "test_beispiel_3_rebase_loeschen_gegen_aendern_endet_mit_konflikt",
+])
+def test_geerbtes_repo_root_lenkt_attributtests_nicht_um(repo, monkeypatch, tmp_path, name):
+    import test_t2304_beispiele as beispiele
+    _schreiben(repo, {".gitattributes": "docs/befunde/*.md merge=union\n"})
+    monkeypatch.setenv("REPO_ROOT", str(repo))
+    monkeypatch.delenv("KS_BEFUND_PAPIER", raising=False)
+    test = getattr(beispiele, name)
+    if name.endswith("hat_union"):
+        test()
+    else:
+        test(tmp_path)
 
 
 @pytest.mark.parametrize("fall", ["sauber", "collect_only", "plugin", "union", "union_attr"])

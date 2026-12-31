@@ -122,7 +122,6 @@ if str(SKRIPTE) not in sys.path:
     sys.path.insert(0, str(SKRIPTE))
 
 from ci_meldung import ausfall_warnung  # noqa: E402, F401
-import wurzeln  # noqa: E402
 
 _IMPORT_FEHLER = None
 try:
@@ -182,6 +181,7 @@ def _lauf(befehl, repo=REPO):
     baum = _BAUM.get()
     umgebung = {}
     if baum is not None:
+        import wurzeln
         umgebung["env"] = dict(wurzeln._git_umgebung(), KS_PAPIER_ROOT=str(baum), REPO_ROOT=str(baum),
                                PYTHONPATH=os.pathsep.join((str(SKRIPTE), str(REPO))))
         for name in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
@@ -206,7 +206,10 @@ def _lauf(befehl, repo=REPO):
 
 
 def _git(*args):
-    umgebung = {"env": wurzeln._git_umgebung()} if _BAUM.get() is not None else {}
+    umgebung = {}
+    if _BAUM.get() is not None:
+        import wurzeln
+        umgebung["env"] = wurzeln._git_umgebung()
     p = subprocess.run(["git", *args], cwd=str(_BAUM.get() or REPO), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **umgebung, **verborgen_kwargs())
     return p.returncode, p.stdout.strip(), p.stderr.strip()

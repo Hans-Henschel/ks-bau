@@ -18,7 +18,8 @@ Dazu (GL-5 Landung 3, E8) die Option `--ohne-tests`: nur `befunde.py check`, ohn
 `--repo <Ordner>` waehlt ausdruecklich den Baum fuer Git, check und den Arbeitsordner der Tests.
 Programme und Testdateien bleiben absolut aus dem eigenen Programm-Baum; Python -P und ein
 PYTHONPATH nur aus dessen scripts/ und Wurzel verhindern Imports aus dem Papier-Baum.
-KS_PAPIER_ROOT und REPO_ROOT zeigen fuer die Kinder auf --repo; eine geerbte KS_BEFUNDE_DIR
+KS_PAPIER_ROOT, REPO_ROOT und KS_BEFUND_PAPIER zeigen fuer die Kinder auf --repo;
+eine geerbte KS_BEFUNDE_DIR
 wird dabei nicht benutzt. Git-Variablen werden mit wurzeln._git_umgebung() bereinigt;
 Kinder erben weder PYTEST_ADDOPTS noch PYTEST_PLUGINS. --repo muss nichtleer und die
 aufgeloeste Git-Wurzel sein (Windows: Gross-/Kleinschreibung egal), sonst Exit 1.
@@ -117,8 +118,11 @@ def _pytest_standard(dateien: Sequence[str], *, repo: Path = REPO, env=None) -> 
 
 
 def _fremder_check(repo: Path, env) -> int:
-    return subprocess.run([sys.executable, "-P", "-X", "utf8", str(REPO / "scripts/befunde.py"), "check"],
+    code = subprocess.run([sys.executable, "-P", "-X", "utf8", str(REPO / "scripts/befunde.py"), "check"],
                           cwd=repo, env=env, stdin=subprocess.DEVNULL, check=False).returncode
+    if code not in (0, 2, 3):
+        raise RuntimeError("check Exit %s ausserhalb des Vertrags (0, 2, 3)" % code)
+    return code
 
 
 def _ausgabe(zeile: str) -> None:
@@ -186,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         _ausgabe("befunde_schutz=fehler: Aufruf: %s" % exc)
         return 1
     env = (dict(wurzeln._git_umgebung(), KS_PAPIER_ROOT=str(repo), REPO_ROOT=str(repo),
+                KS_BEFUND_PAPIER=str(repo),
                 PYTHONPATH=os.pathsep.join((str(REPO / "scripts"), str(REPO))))
            if a.repo is not None else None)
     if a.repo is not None:
