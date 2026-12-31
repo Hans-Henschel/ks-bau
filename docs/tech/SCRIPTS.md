@@ -89,7 +89,10 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   `OPTIONS` nur für diese beiden Pfade. Nur JSON, höchstens **2048 Byte**
   und **80 Zeichen je Feld** (W13 Schutz-Wertetabelle, BAUCH; längere Eingaben
   abgewiesen). Hängende Verbindung endet nach **10 s** (W13, BAUCH, Schaden:
-  aufgestaute Verbindungen); parallele Anfragen laufen unabhängig. Vor frühen
+  aufgestaute Verbindungen); die Frist umfasst Kopf und Körper insgesamt,
+  auch bei tröpfelnden Bytes (Leserichtung am Socket wird beendet). Eine laufende
+  Speicherung und ihre Antwort werden nicht abgeschnitten. Parallele Anfragen
+  laufen unabhängig. Vor frühen
   Ablehnungen wird der Körper bis zur Bytegrenze gelesen und verworfen,
   innerhalb derselben Verbindungsfrist, auch bei getrenntem Kopf und Körper.
 - Wirkung: je Eingabe ein Zeitpunkt für Vorprüfung, Berlin-Tag und Journal;
@@ -108,7 +111,18 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   beim Senden leer für ohne Beginn); unter dem Schloss wird geprüft, dass
   genau dort noch der Preis fehlt. Neues Abo mit gleichem Namen wird nur bei
   überschneidender Laufzeit abgewiesen. Aufladungs-Aufgaben und Monatsrechnung
-  verwenden gemeinsam `aufladungen_erwartet()`.
+  verwenden gemeinsam `aufladungen_erwartet()`. `keine` sendet den angezeigten
+  Monat als `monat` (JJJJ-MM); ein inzwischen gewechselter Monat wird unter dem
+  Schloss abgewiesen (`art=monat`), die Seite liest dann neu. Anbieter-Schreibweisen
+  werden im Dienst unter demselben Schloss gegen alle bekannten Anbieter abgeglichen.
+  Ein vorhandenes Konto ohne Preis erzeugt nur die Erstpreis-, keine Neu-Aufgabe.
+  Verlauf: `ruecknehmbar` und `zurueckgenommen` sind unabhängige Felder; nur sicher
+  zurückgenommene Zeilen tragen diesen Text. `anzeigezeit` ist ISO mit Zone oder
+  null („Zeit unbekannt“); `zeit` bleibt die unveränderte Kennung. Abhängige
+  Rücknahmen liefern `blockierende_eingabe` mit `zeit`, `eingabe`, `art` aus
+  `ausfuehren(abweisung_details=...)`, dazu Alltagstext mit Eingabetag.
+  Entfernte Preisabschnitte aus `verworfene_abos` werden in der Speicherbestätigung
+  genannt. Der Fehler-Vorsatz entsteht ausschließlich im Dienst.
   Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
   gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
   Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
@@ -124,7 +138,12 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   Liste mit `preisteil()` / `preiskachel()` neu ein, auch im Quellenfehlerweg.
   Hat sich die Liste seit Laufbeginn geändert, bleibt an `rk_bringt` der Hinweis
   „neuer Preis wird noch eingerechnet“. Ein erfolgreicher Folgelauf mit seit
-  Beginn unveränderter Liste entfernt ihn. Eine beim Zusammenführen unlesbare
+  Beginn unveränderter Liste entfernt ihn. Ein Ausfall allein behauptet keinen
+  neuen Preis: im Fehlerweg wird mit dem Preisstand der letzten guten Hülle
+  verglichen und ein schon ausstehender Hinweis erhalten. Ein defekter Preisschritt
+  macht nur diese Quelle zu „ausgefallen“ und bewahrt ihre letzte gute Hülle;
+  der Gesamtindex läuft weiter. Die Kontenzahl-Abfrage liegt außerhalb des
+  eigenen Langfuse-Budgets. Eine beim Zusammenführen unlesbare
   Liste ergibt wie beim Quellenleser einen unlesbaren Preisteil, keine Summe.
   Der Sofortschritt schreibt die neue Summe vor der Antwort; er wartet weiterhin
   **0 s** auf die kurze Dateisperre (`SOFORT_SPERR_WARTEN_S`; Nachbesserung 1:
@@ -152,7 +171,9 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
 
 - Auf `/rk_zahlt-detail` zeichnet `assets/abo_eingabe.js` Entwurf A innerhalb
   der echten Navigation; die bisherige Leseansicht bleibt unter „Alle Einträge
-  und Rechenweg“. Auf jeder anderen Seite endet das Skript vor jedem Zugriff.
+  und Rechenweg“. Nach einer Änderung trägt das Fach sichtbar „Stand vor Deiner
+  letzten Eingabe“, ohne Neuladen und ohne Getipptes zu verwerfen.
+  Auf jeder anderen Seite endet das Skript vor jedem Zugriff.
   `glance.yml::document.head` bindet Skript, `data-dienst` und eigenen Stil ein;
   Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
 - Betrag anklicken, tippen, Enter; Esc verwirft und gibt den Fokus zurück.
@@ -162,6 +183,12 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   Fehlender Preis, Doppelzahlung, Monatsmeldung „Es gab keine“, letzte Zahlung
   als Vorgabe, „heute“/„gestern“ und gezieltes Rückgängig gehören zum Feld.
   Rücknahme nennt die ursprüngliche Eingabe; Konflikte bleiben sichtbar.
+  Nach unklarem Ausgang verschwindet die Doppelzahlungs-Bestätigung, die Seite
+  liest zuerst neu und öffnet „Letzte Eingaben“. Ohne neuen Stand kein erneutes
+  Schreiben. Während einer Anfrage veränderter Text bleibt einschließlich Cursor
+  erhalten; ein zweites Absenden meldet die laufende Speicherung. Erledigt ein
+  neu gelesener Stand die Aufgabe, bleibt ihr noch offenes Formular sichtbar.
+  „Jetzt eintragen“ ersetzt kein schon begonnenes neues Abo.
 - Werte aus W13/Entwurf A: Lesen **60 s**, nur bei sichtbarer Seite (Probe
   **2 ms** pro Lesen); ohne Inhaltsänderung kein Neuzeichnen. Schreiben wartet
   **8 s**, danach unbekannter Ausgang, niemals automatisch wiederholen.
@@ -177,19 +204,22 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   bleiben Text und Fokus erhalten; ohne Verbindung und offene Eingabe gilt
   wieder das normale Neuladen. Meldungen werden als Status/Alarm angesagt.
 - `pruefen_e15.py::z5_abo_ausnahme()` ist die einzige Z5-Ausnahmeregel, auch
-  in Seitentests. Sie bindet den geprüften JS- und Dienst-Text über normalisierte
-  Fingerabdrücke und prüft zusätzlich einen `fetch(DIENST + pfad)`, ein POST,
-  genau den lokalen Zielplatzhalter sowie die festen Aktionen und `data-act`-
-  Werte. Jede Textänderung verlangt erneute Prüfung und Fingerabdruck-Nachzug;
-  neue Knöpfe, alternative Aufrufe und neue Dienst-Schreibwege sind nicht
-  automatisch erlaubt. Alle übrigen Dateien behalten die strengen Muster.
+  in Seitentests. Sie prüft ausschließlich die Struktur, keine Fingerabdrücke:
+  einen `fetch(DIENST + pfad)`, ein POST, genau den lokalen Zielplatzhalter und
+  die festen Aktionen/`data-act`-Werte. Keine dynamischen Knöpfe oder `data-act`-
+  Attribute, kein eval/Function/import, keine weiteren Netzwege (XHR, Beacon,
+  WebSocket, EventSource, Formular, location-Zuweisung). Die Dienst-Aktionsliste
+  wird per AST gelesen; nachträgliche Erweiterungen fallen auf. Kommentare
+  brauchen keinen Nachzug. Alle übrigen Dateien behalten die strengen Muster.
 - Tests: `test_cockpit_abo_seite.py` mit echtem Glance/Edge, gestellter Uhr,
   freien Ports, einem Glance-/Browser-Start je Datei und echter Wegwerf-Ablage;
   `test_cockpit_pruefen.py` mit veränderten Kopien und unverändertem Original;
   aus `test_cockpit_seite.py` die Z5-Fälle. Programme über
   `KS_COCKPIT_GLANCE_EXE` und `KS_COCKPIT_BROWSER`, keine festen Rechnerpfade.
   Bildtreue/Verständlichkeit durch fremden Helfer (E8c-5) und Windows-Aufgabe
-  (E8c-4) sind damit nicht abgenommen. Der Dienst wurde für E8c-3 nicht geändert.
+  (E8c-4) sind damit nicht abgenommen. Ohne die benannten ausführbaren Programme
+  werden nur die Browser-Fälle sichtbar übersprungen (wie W14); mit Runtime
+  laufen sie vollständig. E8c-3-Nachbesserung ändert auch den Dienst-Vertrag.
 
 ### Speicher-Befehle (E8c-1)
 

@@ -16,6 +16,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
 
@@ -810,7 +811,7 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
     with _quell_dateisperre(quelle, ziel):
         alt, alt_fehler = _alte_huelle(pfad, quelle)
     if quelle == 'realkosten':
-        from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen
+        from cockpit_realkosten_quelle import preisteil, preisstand, preisteil_einsetzen, PREIS_WARNUNG
         preis_beginn = preisstand(preisteil())
     versuch, start = uhr(), time.monotonic()
     if quelle in ("system", "leistung"):
@@ -909,11 +910,25 @@ def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_
                       "fehler": {"art": fehler[0], "text": " ".join(fehler[1].splitlines()), "seit": seit},
                       "dauer_s": time.monotonic() - start, "daten": None if alt is None else alt["daten"]}
         if quelle == 'realkosten' and huelle['daten'] is not None:
-            d = huelle['daten']
-            p = preisteil(konten=d.get('konten_orca'))
-            preisteil_einsetzen(d, p, nachrechnen=(fehler is not None or not p['lesbar']
-                                                 or preisstand(p) != preis_beginn))
-            schema_pruefen(quelle, d)
+            # Die letzte gute Huelle bleibt bei einem Fehler im Preisschritt intakt.
+            d = deepcopy(huelle['daten'])
+            try:
+                p = preisteil(konten=d.get('konten_orca'))
+                if fehler is not None:
+                    nachrechnen = (preisstand(p) != preisstand(d['preisliste']) or
+                        PREIS_WARNUNG in d['kacheln']['rk_bringt']['pillen'])
+                else:
+                    nachrechnen = preisstand(p) != preis_beginn
+                preisteil_einsetzen(d, p, nachrechnen=nachrechnen)
+                schema_pruefen(quelle, d)
+                huelle['daten'] = d
+            except (ValueError, TypeError, KeyError, OSError, OverflowError) as exc:
+                # Quellen-Grenze: nur realkosten faellt aus, Gesamtindex laeuft weiter.
+                huelle.update(zustand='ausgefallen',
+                    erzeugt_um=None if alt is None else alt['erzeugt_um'],
+                    daten=None if alt is None else alt['daten'],
+                    fehler={'art': 'ungueltig', 'text': 'Preisteil: ' + str(exc),
+                            'seit': alt['fehler']['seit'] if alt is not None and alt['zustand'] == 'ausgefallen' else versuch})
         if quarantaene_diagnose is not None:
             # Additive Diagnose der aktuellen Lesung, auch bei letzter guter Zahl.
             huelle.update(quarantaene_diagnose)

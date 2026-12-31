@@ -69,7 +69,11 @@ class QuelleNichtLesbar(Exception):
 
 
 class EingabeAbgewiesen(ValueError):
-    """Erwarteter Eingabefehler, keine Schreibfreigabe."""
+    """Erwarteter Eingabefehler, optional mit strukturiertem Journal-Bezug."""
+
+    def __init__(self, text, *, blockierende_eingabe=None):
+        super().__init__(text)
+        self.blockierende_eingabe = blockierende_eingabe
 
 
 def _leer():
@@ -789,9 +793,11 @@ def _neu_abspielen(journal, wirksam, start, bisher_wirksam=None):
         except EingabeAbgewiesen as exc:
             if bisher_wirksam is not None and i not in bisher_wirksam:
                 raise EingabeAbgewiesen('Voraussetzung fehlt für ' + ' '.join(z['eingabe'])
-                    + ': ' + str(exc) + '. Bitte zuerst deren Rücknahme aufheben.') from exc
+                    + ': ' + str(exc) + '. Bitte zuerst deren Rücknahme aufheben.',
+                    blockierende_eingabe=dict(zeit=z['zeit'], eingabe=list(z['eingabe']), art='voraussetzung')) from exc
             raise EingabeAbgewiesen('Eine spätere Eingabe baut darauf auf: '
-                + ' '.join(z['eingabe']) + '. Bitte zuerst diese zurücknehmen.') from exc
+                + ' '.join(z['eingabe']) + '. Bitte zuerst diese zurücknehmen.',
+                blockierende_eingabe=dict(zeit=z['zeit'], eingabe=list(z['eingabe']), art='spaeter')) from exc
     return _stand(neu)
 
 
@@ -979,7 +985,7 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None):
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None, abweisung_details=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
     Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
@@ -987,6 +993,8 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
     verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
     entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
 
+    abweisung_details erhaelt bei Abweisung den strukturierten Journal-Bezug
+    {zeit, eingabe, art} einer blockierenden Eingabe, ohne CLI-Text zu zerlegen.
     bestaetigung ist eine optionale Ergebnis-Liste: nach bestaetigtem Schreiben
     erhaelt sie Zeit und Eingabe aus genau diesem Schreibvorgang (kein Nachlesen).
     zeitpunkt ist optional eine bereits einmal gelesene ISO-Zeit mit Zone;
@@ -1058,6 +1066,9 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
                     f"Kurs: {format(kurs['usd_je_eur'], KURS_FORMAT)} USD je EUR | {kurs['datum']}")
             return daten
         except (EingabeAbgewiesen, QuelleNichtLesbar) as exc:
+            if (abweisung_details is not None and isinstance(exc, EingabeAbgewiesen)
+                    and exc.blockierende_eingabe is not None):
+                abweisung_details.append(deepcopy(exc.blockierende_eingabe))
             abweisung.append(str(exc))
             return None
 

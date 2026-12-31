@@ -57,6 +57,9 @@ def liste():
 
 @pytest.fixture(scope='module')
 def rahmen(tmp_path_factory):
+    for name in ('KS_COCKPIT_GLANCE_EXE', 'KS_COCKPIT_BROWSER'):
+        if not os.environ.get(name) or not Path(os.environ[name]).is_file():
+            pytest.skip('bewusst: Echter Glance/Edge-Lauf nur mit ausdrücklich benanntem ' + name + ' (Prüfrechner ohne Runtime)')
     ziel = tmp_path_factory.mktemp('abo_glance')
     gp, dp = frei(), frei()
     assert gp != dp
@@ -421,6 +424,192 @@ def test_w16_name_mit_html_bleibt_text(welt):
     expect(h).to_be_visible()
     expect(h.locator('b')).to_have_count(0)
     summe(p, 722)
+
+
+@pytest.mark.parametrize('ausgang', ['unklar', 'nicht_gespeichert', 'abgewiesen', 'netz'])
+def test_w16_fehler_nach_bestaetigter_doppelzahlung(welt, monkeypatch, ausgang):
+    # Nachbar: test_w16_nachfrage_nein_bucht_nicht; hier scheitert erst das Ja.
+    p = oeffne(welt)
+    aufladen(p, '50')
+    gespeichert(p)
+    aufladen(p, '50')
+    ja = p.get_by_role('button', name='Ja, zweite Aufladung', exact=True)
+    expect(ja).to_be_visible()
+    original = rk.ausfuehren
+    def fehler(*a, **kw):
+        if ausgang in ('unklar', 'netz'):
+            original(*a, **kw)
+            raise OSError('Ausgang unbekannt')
+        return (rk.ABWEISUNG if ausgang == 'abgewiesen' else rk.NICHT_GESCHRIEBEN), [], ['Nicht geschrieben: Test']
+    monkeypatch.setattr(rk, 'ausfuehren', fehler)
+    gelesen = []
+    p.on('response', lambda r: gelesen.append(r.status) if r.url.endswith('/stand') else None)
+    if ausgang == 'netz':
+        p.route('**/eingabe', lambda route: route.abort('failed'))
+    ja.click()
+    expect(ja).to_have_count(0)
+    expect(p.get_by_role('alert')).to_contain_text('Unklar, ob gespeichert' if ausgang in ('unklar', 'netz') else 'Nicht gespeichert')
+    if ausgang in ('unklar', 'netz'):
+        assert gelesen, 'Unklar verlangt einen neuen Stand'
+        expect(p.locator('.ae-verlauf')).to_have_attribute('open', '')
+    monkeypatch.setattr(rk, 'ausfuehren', original)
+    p.unroute('**/eingabe')
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    expect(f).to_have_value('50')
+    vorher = len(welt.preise()['aufladungen'])
+    f.press('Enter')
+    expect(ja).to_be_visible()  # neuer unbestaetigter Versuch, nie drittes Buchen
+    assert len(welt.preise()['aufladungen']) == vorher
+
+
+@pytest.mark.parametrize('neuer_wert', ['210', '180'])
+def test_w16_tippen_waehrend_des_speicherns(welt, monkeypatch, neuer_wert):
+    # Nachbar: test_w16_meldung_nach_ausgang; neue Eingabe vor erster Antwort.
+    p = oeffne(welt)
+    erreicht, frei = threading.Event(), threading.Event()
+    antwort = ad.Anfrage.antworte
+    def halten(self, code, obj):
+        if self.command == 'POST':
+            erreicht.set()
+            assert frei.wait(DECKEL), 'Antwort nicht freigegeben'
+        return antwort(self, code, obj)
+    monkeypatch.setattr(ad.Anfrage, 'antworte', halten)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    try:
+        f.fill('200')
+        f.press('Enter')
+        warte_bis(erreicht.is_set, DECKEL, 'Speichern hat Antwortgrenze nicht erreicht')
+        f.fill(neuer_wert)
+        f.press('Enter')
+        expect(p.locator('#ae-meldung')).to_contain_text('läuft noch')
+    finally:
+        frei.set()
+    gespeichert(p)
+    expect(f).to_have_value(neuer_wert)
+    assert any(a['bezeichnung'] == 'Claude A' and a['betrag'] == 200 for a in welt.preise()['abos'])
+    f.press('Enter')
+    summe(p, 530 + int(neuer_wert))
+
+
+def test_w16_meldung_ohne_doppelten_vorsatz(welt, monkeypatch):
+    # Nachbar: test_w16_rueckgaengig_mit_fremder_eingabe; hier genauer Fehlertext.
+    p = oeffne(welt)
+    monkeypatch.setattr(rk, 'ausfuehren', lambda *a, **kw: (rk.ABWEISUNG, [], ['Danach wurde an derselben Stelle etwas geaendert']))
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('200')
+    f.press('Enter')
+    expect(p.get_by_role('alert')).to_have_text('Nicht gespeichert. Dort wurde inzwischen etwas geändert. Es wurde nichts zurückgenommen.')
+    expect(f).to_have_value('200')
+
+
+def test_w16_unklare_eintraege_heissen_nicht_zurueckgenommen(welt):
+    # Nachbar: test_w16_rueckgaengig_mit_fremder_eingabe; alte Kennung ohne Datum.
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-20', '25'])[0] == 0
+    def alt(d):
+        d['journal'][-1]['zeit'] = 'alt-1'
+        d['journal'][-1]['eingabe'] = ['alt']
+        d['journal'].append(deepcopy(d['journal'][-1]))
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, alt, lambda t: pytest.fail(t))
+    p = welt.page
+    p.goto(welt.url + '/rk_zahlt-detail')
+    expect(p.locator('[data-summe]')).to_have_text('735\u00a0€')
+    p.locator('.ae-verlauf summary').click()
+    expect(p.locator('.ae-verlauf')).not_to_contain_text('zurückgenommen')
+    expect(p.locator('.ae-verlauf')).to_contain_text('Zeit unbekannt')
+    expect(p.locator('.ae-verlauf button')).to_have_count(0)
+
+
+def test_w16_angefangenes_neues_abo_bleibt(welt):
+    # Nachbar: test_w16_lange_offen_mit_angefangener_eingabe; zweiter Einstieg.
+    def ohne(d):
+        d['abos'] = [a for a in d['abos'] if a['anbieter'] != 'Agy']
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, ohne, lambda t: pytest.fail(t))
+    p = welt.page
+    p.goto(welt.url + '/rk_zahlt-detail')
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Angefangen')
+    p.get_by_label('Preis im Monat', exact=True).fill('22')
+    p.locator('.ae-fehlt li').filter(has_text='Agy').get_by_role('button', name='Jetzt eintragen').click()
+    expect(p.get_by_label('Anbieter', exact=True)).to_have_value('Angefangen')
+    expect(p.get_by_label('Preis im Monat', exact=True)).to_have_value('22')
+
+
+def test_w16_rechenweg_nicht_still_veraltet(welt):
+    # Nachbar: test_w16_vier_anliegen; prueft den nach Speichern alten Rechenweg.
+    p = oeffne(welt)
+    preis(p, 'Claude A', '200')
+    p.locator('.ae-alt > summary').click()
+    expect(p.locator('.ae-alt')).to_contain_text('Stand vor Deiner letzten Eingabe')
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('210')
+    expect(f).to_have_value('210')
+
+
+@pytest.mark.parametrize('art', ['preis', 'erstpreis', 'laden', 'laden_oben', 'ende', 'neu', 'direkt'])
+@pytest.mark.parametrize('ausgang', ['erfolg', 'abgewiesen', 'unklar', 'dienst_weg'])
+def test_w16_meldungen_je_formzustand(welt, monkeypatch, art, ausgang):
+    # Nachbar: test_w16_meldung_nach_ausgang; alle Formarten statt nur Aufladung.
+    p = oeffne(welt)
+    f = None
+    if art == 'preis':
+        f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+        f.fill('200')
+        knopf = p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True)
+    elif art == 'erstpreis':
+        li = p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')
+        f = li.locator('input')
+        f.fill('90')
+        knopf = li.get_by_role('button', name='Speichern', exact=True)
+    elif art in ('laden', 'laden_oben'):
+        if art == 'laden_oben':
+            p.locator('.ae-fehlt li').filter(has_text='Command Code').get_by_role('button', name='Jetzt eintragen').click()
+        else:
+            p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+        f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+        f.fill('25')
+        knopf = p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True)
+    elif art == 'ende':
+        p.get_by_role('button', name='Claude C beenden', exact=True).click()
+        knopf = p.get_by_role('button', name='Abo beenden', exact=True)
+    elif art == 'neu':
+        p.get_by_role('button', name='Neues Abo', exact=True).click()
+        p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+        f = p.get_by_label('Preis im Monat', exact=True)
+        f.fill('22')
+        knopf = p.locator('.ae-form').get_by_role('button', name='Speichern', exact=True)
+    else:
+        knopf = p.get_by_role('button', name='Es gab keine', exact=True)
+    vorher = welt.preise()
+    wert = f.input_value() if f else None
+    original = rk.ausfuehren
+    def schreiben(*a, **kw):
+        if ausgang == 'abgewiesen':
+            return rk.ABWEISUNG, [], ['Danach wurde an derselben Stelle etwas geaendert']
+        ergebnis = original(*a, **kw)
+        if ausgang == 'unklar':
+            raise OSError('Antwort nach echtem Schreiben verloren')
+        return ergebnis
+    monkeypatch.setattr(rk, 'ausfuehren', schreiben)
+    if ausgang == 'dienst_weg':
+        welt.stopp()
+    knopf.click()
+    if ausgang == 'erfolg':
+        gespeichert(p)
+        assert welt.preise() != vorher
+        expect(p.locator('.ae-alt > summary')).to_contain_text('Stand vor Deiner letzten Eingabe')
+    else:
+        text = 'Nicht gespeichert.' if ausgang == 'abgewiesen' else 'Unklar, ob gespeichert'
+        meldung = p.locator('.ae-fehler') if art != 'direkt' else p.locator('#ae-meldung')
+        expect(meldung).to_contain_text(text)
+        if ausgang == 'abgewiesen':
+            assert meldung.inner_text().count('Nicht gespeichert') == 1
+        if f:
+            expect(f).to_have_value(wert)
+        assert (welt.preise() != vorher) is (ausgang == 'unklar')
+        if ausgang in ('unklar', 'dienst_weg'):
+            expect(p.locator('.ae-verlauf')).to_have_attribute('open', '')
 
 
 def test_w16_meldung_nach_ausgang(welt, monkeypatch):

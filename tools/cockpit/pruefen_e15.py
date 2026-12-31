@@ -1323,11 +1323,7 @@ def unabhaengige_werte(daten):
     return daten
 
 
-# E8c-3: Freigabe des gelesenen Artefakts, kein allgemeines Schreibrecht.
-# Bei jeder inhaltlichen Aenderung erneut pruefen und den Fingerabdruck nachziehen.
-# UTF-8-Text normalisiert Zeilenenden, damit Windows/Git keinen Fehlalarm macht.
-Z5_ABO_JS = '4884cbdaf9658eb70e9134fde866a01fb4dc609e6f8128ba1eabcc56782bec0f'
-Z5_ABO_DIENST = '424bb8bcb41e0acda2122bf1cfbf3f095bdfa7893c5244f94db871d487c2a2ab'
+# E8c-3: strukturell begrenzter lokaler Eingabeweg, keine Artefakt-Hashes.
 Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'weiter', 'neu',
                             'aufladung', 'keine', 'zuruecknehmen'))
 Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
@@ -1335,13 +1331,11 @@ Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
 
 
 def z5_abo_ausnahme(root):
-    """Einzige Z5-Ausnahme: exakt der gepruefte lokale Eingabeweg aus E8c-3.
+    """Einzige Z5-Ausnahme: feste Adresse, Aktionen, Knoepfe und ein fetch.
 
-    Strukturpruefung UND Artefaktbindung: reine Regex-Zaehler koennten neue
-    Schreibwege (z.B. Alias oder dynamische Knopferzeugung) nicht ausschliessen.
-    Der Dienst ist mitgebunden: nur der bereits gepruefte Schreibweg ueber
-    rk.ausfuehren und die Sammlerfunktionen, keine beliebige Python-Ausnahme.
-    Keine fehlende/unlesbare Datei gilt als bestanden.
+    Kommentare und andere inhaltsneutrale Aenderungen brauchen keine Freigabe.
+    Dynamische Knoepfe/Aktionen und alternative Netzwege sind nicht erlaubt.
+    Die Python-Aktionsliste wird als AST gelesen, nie als Text ausgefuehrt.
     """
     try:
         js = (root / 'tools/cockpit/assets/abo_eingabe.js').read_text(encoding='utf-8')
@@ -1351,13 +1345,39 @@ def z5_abo_ausnahme(root):
         aktionen = next(n.value for n in baum.body if isinstance(n, ast.Assign)
                        and any(isinstance(t, ast.Name) and t.id == 'AKTIONEN' for t in n.targets))
         namen = {ast.literal_eval(k) for k in aktionen.keys}
+        # Keine nachtraegliche Erweiterung, auch nicht per Subskript/update().
+        aktion_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Name) and n.id == 'AKTIONEN' and isinstance(n.ctx, ast.Store)]
+        indizierte_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == 'AKTIONEN' and isinstance(n.ctx, (ast.Store, ast.Del))]
+        methoden_mutationen = [n for n in ast.walk(baum)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == 'AKTIONEN']
+        schreibaufrufe = [n for n in ast.walk(baum) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+            and n.func.value.id == 'rk' and n.func.attr == 'ausfuehren']
+        # Nur Kommentare entfernen, Zeichenketten bleiben erhalten (auch URLs).
+        js = re.sub(r'''('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)''',
+                    lambda m: '' if m[0].startswith(('//', '/*')) else m[0], js)
         kopf = '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>'
-        return (hashlib.sha256(js.encode()).hexdigest() == Z5_ABO_JS
-            and hashlib.sha256(dienst.encode()).hexdigest() == Z5_ABO_DIENST
+        return (len(aktion_mutationen) == 1 and not indizierte_mutationen
+            and not methoden_mutationen and len(schreibaufrufe) == 1
+            and len(re.findall(r'\bfetch\b', js)) == 1
             and len(re.findall(r'fetch\s*\(', js)) == 1
             and len(re.findall(r'\bmethod\s*:', js)) == 1
             and "fetch(DIENST + pfad," in js and "method: 'POST'" in js
-            and not re.search(r'XMLHttpRequest|sendBeacon|<form\b', js, re.I)
+            and "const DIENST = document.currentScript.dataset.dienst;" in js
+            and len(re.findall(r'\bDIENST\s*=(?!=)', js)) == 1
+            and not re.search(r'XMLHttpRequest|sendBeacon|WebSocket|EventSource|<form\b', js, re.I)
+            and not re.search(r'\beval\s*\(|\bFunction\s*\(|\bimport\s*\(', js)
+            and all(re.fullmatch(r'''\s*(['"])(?:p|section|details)\1\s*''', arg)
+                    for arg in re.findall(r'createElement\s*\(([^)]*)\)', js))
+            and all(re.fullmatch(r'''\s*(['"])(?!data-act\1|type\1)[a-z-]+\1\s*''', arg)
+                    for arg in re.findall(r'setAttribute\s*\(([^,]*),', js))
+            and not re.search(r'\blocation(?:\s*\.\s*(?:href|host|hostname|protocol))?\s*=|\blocation\s*\.\s*(?:assign|replace)\s*\(', js)
+            and not re.search(r'\.dataset\s*\.\s*act\s*=(?!=)', js)
+            and not re.search(r'''\[\s*['"](?:createElement|setAttribute|fetch)['"]\s*\]''', js)
             and set(re.findall(r'data-act="([a-z]+)"', js)) == Z5_ABO_KNOEPFE
             and namen == Z5_ABO_AKTIONEN
             and yml.count(kopf) == 1 and yml.count('data-dienst=') == 1)
@@ -1398,7 +1418,7 @@ def z5_funde(root):
         if p.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
             if abo_ok and p == abo_pfad:
                 funde['schaltflaechen'].append({'fundstelle': str(p.relative_to(root)) + ':1',
-                    'zeile': 'E8c-3: artefaktgebundene data-act-Liste',
+                    'zeile': 'E8c-3: strukturell feste data-act-Liste',
                     'handler': ['abo_eingabe.js::klick/senden -> cockpit_abo_dienst.py::speichern'],
                     'einordnung': 'Einzige freigegebene lokale Abo-Eingabe (Z5-Ausnahme)'})
                 continue

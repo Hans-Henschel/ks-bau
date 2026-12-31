@@ -9,7 +9,7 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
  abos_jetzt, abos_naechst, anbieter: [{name,summe,anteil,aufladbar,
  abos: [{name,titel,preis: Text|null,endet,notiz,ab,bis,geplant: [Abo]}],
  aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
- aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,text,ruecknehmbar}],
+ aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,anzeigezeit: ISO-Zeit|null,text,ruecknehmbar,zurueckgenommen}],
  erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
  liefert ab/bis als ISO-Tag|null. Die Vorpruefung schuetzt fremde Preisnachtraege.
  liste_stand: ISO-Zeit|null, kosten: monatskosten(), konten_orca: int|null,
@@ -36,6 +36,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -66,7 +67,7 @@ AKTIONEN = {
     'weiter': ('anbieter name', lambda f, h: ['weiter', f['anbieter'], f['name']]),
     'neu': ('anbieter name betrag ab aufladbar', lambda f, h: ['abo', f['anbieter'], f['name'], f['betrag'], 'neu', 'ab', f['ab'], *(['aufladbar'] if f['aufladbar'] == 'ja' else [])]),
     'aufladung': ('anbieter betrag datum bestaetigt', lambda f, h: ['aufladung', f['anbieter'], f['datum'], f['betrag']]),
-    'keine': ('anbieter', lambda f, h: ['keine-aufladung', f['anbieter'], h.strftime('%Y-%m')]),
+    'keine': ('anbieter monat', lambda f, h: ['keine-aufladung', f['anbieter'], f['monat']]),
     'zuruecknehmen': ('zeit', lambda f, h: ['zuruecknehmen', f['zeit']]),
 }
 
@@ -170,9 +171,11 @@ def verlauf_lesen(journal, heute):
     """Alte, laut Listenvertrag gueltige Eintraege blockieren die Seite nicht."""
     start = max(0, len(journal) - LETZTE_EINGABEN)
     letzte = list(enumerate(journal[start:], start))
+    eindeutig = True
     try:
         wirksam = rk._wirksame_eingaben(journal)
     except rk.EingabeAbgewiesen:
+        eindeutig = False
         wirksam = set()  # Doppelte Kennungen / alte Ruecknahmen sind nicht gezielt adressierbar.
     verlauf = []
     for i, z in reversed(letzte):
@@ -180,7 +183,14 @@ def verlauf_lesen(journal, heute):
             text = satz(z['eingabe'], heute)
         except (ValueError, rk.EingabeAbgewiesen, IndexError, OverflowError):
             text = 'Eingabe im Cockpit'
-        verlauf.append(dict(zeit=z['zeit'], text=text, ruecknehmbar=i in wirksam and text != 'Eingabe im Cockpit'))
+        try:
+            zeit = datetime.fromisoformat(z['zeit'])
+            anzeigezeit = zeit.isoformat() if zeit.utcoffset() is not None else None
+        except (ValueError, OverflowError):
+            anzeigezeit = None  # Listenvertrag erlaubt alte Text-Kennungen.
+        verlauf.append(dict(zeit=z['zeit'], anzeigezeit=anzeigezeit, text=text,
+                            ruecknehmbar=i in wirksam and text != 'Eingabe im Cockpit' and anzeigezeit is not None,
+                            zurueckgenommen=eindeutig and i not in wirksam))
     return verlauf
 
 
@@ -226,8 +236,10 @@ def stand(ziel, nachzug, *, jetzt=None):
             abos=abos, aufladbar=auf, aufladungen=dict(zahl=len(lad), summe=rk._geld(w['aufladungen_eur']) + ' €',
             zuletzt=tag(max(z['datum'] for z in lad), h) if lad else '', keine=keine, eintraege=lad,
             letzter_betrag=None if not alle_lad else rk._geld(alle_lad[-1]['betrag']).replace('.', ''))))
+    laufende = len(rk._aktive_eintraege(liste, 'Claude', (h, h)))
     preise = sum(a['betrag'] is not None for a, _, _ in rk._aktive_eintraege(liste, 'Claude', (h, h)))
-    if konten is not None and konten > preise:
+    if konten is not None and konten > laufende:
+        aufgaben = [a for a in aufgaben if not (a['art'] == 'neu' and a['anbieter'] == 'Claude')]
         aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=f'Claude: {konten} Konten, {preise} Preise. Was kostet das fehlende?'))
     verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
@@ -363,7 +375,9 @@ def alltag(text, eingabe, protokoll):
     # Nur diese selbst erzeugten Meldungen duerfen unveraendert zur Seite.
     eigene = {'Dieser Tag kommt erst noch.', 'Diese Zahlung steht schon da. Noch einmal gezahlt?',
               'Der Name ist in diesem Zeitraum schon belegt. Bitte einen anderen Namen wählen oder den Preis am vorhandenen Abo ändern.',
-              'Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.'}
+              'Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.',
+              'Der angezeigte Monat ist vorbei. Bitte den neuen Monat ansehen.',
+              'Mehrere Anbieter haben diese Schreibweise. Bitte die Liste prüfen.'}
     if text in eigene:
         return text
     for anfang, uebersetzung in uebersetzungen:
@@ -376,6 +390,25 @@ def alltag(text, eingabe, protokoll):
 class Anfrage(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = VERBINDUNG_S
+
+    def setup(self):
+        super().setup()
+        # Gesamtfrist auch fuer troepfelnde Kopfzeilen/Koerper, nicht je read().
+        # Nur die Leserichtung beenden; eine bestaetigte Speicherantwort bleibt moeglich.
+        self.lesefrist = time.monotonic() + VERBINDUNG_S
+        self.lesewecker = threading.Timer(VERBINDUNG_S, self.lesen_beenden)
+        self.lesewecker.start()
+
+    def lesen_beenden(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RD)
+        except OSError:
+            pass  # Verbindung wurde inzwischen geschlossen.
+
+    def finish(self):
+        self.lesewecker.cancel()
+        self.lesewecker.join()
+        super().finish()
 
     def log_message(self, *args):
         pass  # BaseHTTP protokolliert Pfad/Angreifertext; nur feste Ereignisse unten.
@@ -419,7 +452,7 @@ class Anfrage(BaseHTTPRequestHandler):
         n = MAX_ANFRAGE_BYTE
         if laengen and len(laengen) == 1 and re.fullmatch(r'[0-9]{1,8}', laengen[0]):
             n = min(n, int(laengen[0]))
-        frist = time.monotonic() + VERBINDUNG_S
+        frist = self.lesefrist
         try:
             while n:
                 rest = frist - time.monotonic()
@@ -435,11 +468,12 @@ class Anfrage(BaseHTTPRequestHandler):
         finally:
             self.connection.settimeout(VERBINDUNG_S)
 
-    def fehler(self, code, art, text):
+    def fehler(self, code, art, text, *, blockierende_eingabe=None):
         if self.command == 'POST' and not self.koerper_gelesen:
             self.koerper_verwerfen()
             self.koerper_gelesen = True
-        self.antworte(code, dict(art=art, meldung=text, gespeichert=None, stand=None))
+        self.antworte(code, dict(art=art, meldung=text, gespeichert=None, stand=None,
+                                blockierende_eingabe=blockierende_eingabe))
 
     def do_GET(self):
         if not self.tor():
@@ -514,8 +548,19 @@ class Anfrage(BaseHTTPRequestHandler):
             befehl = bau(e, heute)
         except Exception:  # Sicher VOR dem Schreibaufruf.
             return self.fehler(503, 'nicht_gespeichert', 'Nicht gespeichert. Die Eingabe konnte nicht vorbereitet werden.')
-        frage, ruecknahme, bestaetigung = [], [], []
+        frage, ruecknahme, bestaetigung, verworfen, abweisung_details = [], [], [], [], []
         def vorher(d):
+            if 'anbieter' in e:
+                bekannte = dict.fromkeys([*rk.BEKANNTE_ANBIETER, *d['aufladbar'],
+                    *(a['anbieter'] for a in d['abos']), *(a['anbieter'] for a in d['aufladungen'])])
+                treffer = [p for p in bekannte if p.casefold() == e['anbieter'].strip().casefold()]
+                if len(treffer) > 1:
+                    raise rk.EingabeAbgewiesen('Mehrere Anbieter haben diese Schreibweise. Bitte die Liste prüfen.')
+                if treffer:
+                    e['anbieter'] = treffer[0]
+                    befehl[:] = bau(e, heute)
+            if e['aktion'] == 'keine' and e['monat'] != heute.strftime('%Y-%m'):
+                raise rk.EingabeAbgewiesen('Der angezeigte Monat ist vorbei. Bitte den neuen Monat ansehen.')
             if e['aktion'] == 'erstpreis':
                 treffer = [a for a in d['abos'] if (a['anbieter'], a['bezeichnung'], a['ab']) ==
                            (e['anbieter'], e['name'], e['ab'] or None)]
@@ -539,19 +584,34 @@ class Anfrage(BaseHTTPRequestHandler):
         try:
             # Nur der Schreibaufruf: kein Quellenlauf, keine Anzeige, keine Antwort.
             with self.server.eingabe_sperre:
-                code, _, fehler = rk.ausfuehren(befehl, vorpruefung=vorher, zeitpunkt=zeitpunkt, bestaetigung=bestaetigung)
+                code, _, fehler = rk.ausfuehren(befehl, vorpruefung=vorher, zeitpunkt=zeitpunkt,
+                    bestaetigung=bestaetigung, verworfene_abos=verworfen, abweisung_details=abweisung_details)
         except Exception:  # Abbruch WAEHREND Schreiben: dessen Ausgang ist unbekannt.
             self.server.protokoll('schreiben_unklar')
             return self.fehler(503, 'unklar', 'Unklar, ob gespeichert, bitte unter Letzte Eingaben nachsehen')
         if code:
+            block = abweisung_details[0] if abweisung_details else None
+            text = alltag(' '.join(fehler), e, self.server.protokoll)
+            if block is not None:
+                tag_der_eingabe = datetime.fromisoformat(block['zeit']).astimezone(rk.ANZEIGE_ZONE).date()
+                beschreibung = satz(block['eingabe'], heute) + f' (Eingabe vom {tag_der_eingabe.day}. {MONATE[tag_der_eingabe.month - 1]} {tag_der_eingabe.year})'
+                text = ('Bitte zuerst die Rücknahme der früheren Eingabe aufheben; diese Eingabe braucht sie noch: '
+                        if block['art'] == 'voraussetzung' else 'Bitte zuerst diese spätere Eingabe zurücknehmen: ') + beschreibung
+            monat_alt = e['aktion'] == 'keine' and e['monat'] != heute.strftime('%Y-%m')
             return self.fehler(409 if frage else 422 if code == rk.ABWEISUNG else 503,
-                'doppelt' if frage else 'nicht_gespeichert', ('Nicht gespeichert. ' if not frage else '') + alltag(' '.join(fehler), e, self.server.protokoll))
+                'doppelt' if frage else 'monat' if monat_alt else 'nicht_gespeichert',
+                ('Nicht gespeichert. ' if not frage else '') + text, blockierende_eingabe=block)
         gespeichert, st = None, None
         anzeigefehler = False
         try:
             # Bestaetigung stammt aus dem Schreib-Schloss, nicht aus einem evtl.
             # schon neueren Stand einer parallel beantworteten zweiten Eingabe.
             gespeichert = dict(zeit=bestaetigung[0]['zeit'], text=satz(bestaetigung[0]['eingabe'], heute))
+            if verworfen:
+                gespeichert['text'] += '. Dabei weggefallen: ' + '; '.join(
+                    abo_name(a['anbieter'], a['bezeichnung']) + ' ' +
+                    ('Preis offen' if a['betrag'] is None else rk._geld(a['betrag']) + ' €') +
+                    (' ab ' + tag(a['ab'], heute) if a['ab'] else '') for a in verworfen)
             if not uebersicht_sofort(self.server.ziel, jetzt=jetzt):
                 self.server.nachzug.vormerken()
         except Exception:  # Bestaetigt gespeichert, unabhaengige Schritte weiter versuchen.

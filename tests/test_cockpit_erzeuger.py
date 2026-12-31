@@ -23,6 +23,50 @@ pytestmark = pytest.mark.schwer(
     zustaendig="SYS-COCKPIT-01 / Ticket 2818")
 
 ZEIT = "2026-11-29T12:00:00+01:00"
+
+
+def test_w16_preishinweis_nur_bei_neuem_preis(w16_welt, monkeypatch):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; hier KEINE Aenderung.
+    import cockpit_realkosten_quelle as rq
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    rq.preisteil_einsetzen(h['daten'], rq.preisteil(), nachrechnen=False)
+    ce.json_schreiben(w16_welt.pfad, h)
+    monkeypatch.setattr(ce, 'quellprozess', lambda b, **kw: subprocess.CompletedProcess(b, 1))
+    aus = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert aus['zustand'] == 'ausgefallen'
+    assert rq.PREIS_WARNUNG not in aus['daten']['kacheln']['rk_bringt']['pillen']
+    # Ein bereits ausstehender Preis darf durch einen Ausfall nicht verschwinden.
+    rq.preisteil_einsetzen(h['daten'], rq.preisteil(), nachrechnen=True)
+    ce.json_schreiben(w16_welt.pfad, h)
+    aus = ce.sammeln_quelle('realkosten', ['Test-Quelle'], w16_welt.ziel)
+    assert rq.PREIS_WARNUNG in aus['daten']['kacheln']['rk_bringt']['pillen']
+
+
+def test_w16_fehler_im_preisteil_nur_diese_quelle(w16_welt, monkeypatch):
+    # Nachbar: test_w16_alter_lauf_schreibt_neuen_preisteil; Fehler beim Einsetzen.
+    import ablage_zustand as az
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    vorher = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert rk.ausfuehren(['aufladung', 'Command Code', '2026-12-21', '25'])[0] == 0
+    def alte_kennung(d):
+        d['journal'][-1]['zeit'] = 'alt-1'
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, alte_kennung, lambda t: pytest.fail(t))
+    def prozess(b, **kw):
+        if b == ['Preisteil']:
+            kw['stdout'].write(json.dumps(vorher['daten']).encode())
+        else:
+            kw['stdout'].write(json.dumps({'offen': 0, 'liste': []}).encode())
+        return subprocess.CompletedProcess(b, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    # Echter Sammler-Gesamteinstieg muss auch nach dem Preisteilfehler Index schreiben.
+    ce.sammeln(w16_welt.ziel, {'realkosten': ['Preisteil']})
+    h = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))
+    assert h['zustand'] == 'ausgefallen'
+    assert h['daten'] == vorher['daten']
+    assert (w16_welt.ziel / 'assets/daten/index.json').is_file()
+    assert rq.preisteil()['stand'] == 'alt-1'
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
 
 

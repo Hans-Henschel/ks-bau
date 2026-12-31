@@ -195,7 +195,7 @@ def test_w16_eigene_seite_darf_schreiben(welt, monkeypatch):
     ('weiter', dict(anbieter='Claude', name='A'), ['weiter', 'Claude', 'A']),
     ('neu', dict(anbieter='Claude', name='B', betrag='12', ab='2026-12-01', aufladbar='ja'), ['abo', 'Claude', 'B', '12', 'neu', 'ab', '2026-12-01', 'aufladbar']),
     ('aufladung', dict(anbieter='Command Code', betrag='25', datum='2026-12-21', bestaetigt='nein'), ['aufladung', 'Command Code', '2026-12-21', '25']),
-    ('keine', dict(anbieter='Command Code'), ['keine-aufladung', 'Command Code', '2026-12']),
+    ('keine', dict(anbieter='Command Code', monat='2026-12'), ['keine-aufladung', 'Command Code', '2026-12']),
     ('zuruecknehmen', dict(zeit='kennung'), ['zuruecknehmen', 'kennung']),
 ])
 def test_w16_jede_aktion_genau_ein_befehl(welt, monkeypatch, aktion, felder, befehl):
@@ -710,3 +710,115 @@ def test_w16_start_und_ende_echt(tmp_path, monkeypatch):
     ereignisse = [json.loads(z)['ereignis'] for z in logs[0].read_text().splitlines()]
     assert ereignisse[0] == 'start' and ereignisse[-1] == 'ende'
     assert 'code_geaendert' in ereignisse
+
+
+def test_w16_verbindungsfrist_auch_bei_troepfeln(welt, monkeypatch):
+    # Nachbar: test_w16_haengende_verbindung_blockiert_nicht; dauernd neue Bytes.
+    # Der 0.02-s-Takt ist der Angriff selbst, keine Schlaf-Synchronisation (H2).
+    monkeypatch.setattr(ad, 'VERBINDUNG_S', 0.15)
+    ende = threading.Event()
+    with socket.create_connection(('127.0.0.1', welt.dienst.server_port), TEST_DECKEL_S) as s:
+        s.settimeout(1)  # Test-Haengerdeckel deutlich ueber der gestellten Produktfrist.
+        s.sendall(b'GET /stand HTTP/1.1\r\nX-Test: ')
+        def tropfen():
+            while not ende.wait(0.02):
+                try:
+                    s.sendall(b'x')
+                except OSError:
+                    return
+        thread = threading.Thread(target=tropfen)
+        thread.start()
+        try:
+            try:
+                s.recv(65536)  # Antwort oder EOF belegt das Ende trotz weiterer Bytes.
+            except ConnectionResetError:
+                pass
+        finally:
+            ende.set()
+            thread.join(TEST_DECKEL_S)
+            assert not thread.is_alive()
+
+
+def test_w16_kontenzahl_verbraucht_kein_langfuse_budget(daten, monkeypatch):
+    # Nachbar: test_w16_ohne_langfuse_bleibt_ertrag_stehen; Budgetbeginn vor Netz.
+    import cockpit_orca_limits as limits
+    import cockpit_quellen as cq
+    uhr, fristen = [100.0], []
+    monkeypatch.setattr(rq, 'monotonic', lambda: uhr[0])
+    def konten():
+        uhr[0] += 7
+        return 1
+    monkeypatch.setattr(limits, 'konten_zahl', konten)
+    indiz = rq._indiz
+    def pruefe(jetzt, ende, *a):
+        fristen.append(ende - uhr[0])
+        return indiz(jetzt, ende, *a)
+    monkeypatch.setattr(rq, '_indiz', pruefe)
+    daten[0]()
+    assert fristen == [cq.LF_BUDGET_S]
+
+
+def test_w16_abhaengige_eingabe_wird_genannt(welt):
+    # Nachbar: test_w16_doppelzahlung_fragt_nach; hier scheitert gezielte Ruecknahme.
+    neu = dict(aktion='neu', anbieter='Testdienst', name='Abo', betrag='20',
+               ab=JETZT.date().isoformat(), aufladbar='ja')
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=neu)
+    assert code == 200
+    zeit = aus['gespeichert']['zeit']
+    p = zahlung()
+    p['anbieter'] = 'Testdienst'
+    assert anfrage(welt, 'POST', '/eingabe', daten=p)[0] == 200
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='zuruecknehmen', zeit=zeit))
+    assert code == 422
+    assert 'Testdienst heute mit 25 € aufgeladen' in aus['meldung']
+    assert '21. Dezember' in aus['meldung']
+    assert aus['blockierende_eingabe']['eingabe'] == ['aufladung', 'Testdienst', '2026-12-21', '25']
+
+
+def test_w16_beenden_nennt_weggefallene_preise(welt):
+    # Nachbar: test_w16_jede_aktion_genau_ein_befehl prueft nicht die Verlustmeldung.
+    assert rk.ausfuehren(['abo', 'Claude', 'A', '20', 'ab', '2027-02-01'])[0] == 0
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='ende', anbieter='Claude', name='A', bis='2026-12-31'))
+    assert code == 200
+    assert '20 €' in aus['gespeichert']['text']
+    assert '1. Februar' in aus['gespeichert']['text']
+    assert 'weggefallen' in aus['gespeichert']['text']
+
+
+def test_w16_keine_aufladung_nur_fuer_gezeigten_monat(welt):
+    # Nachbar: test_w16_jede_aktion_genau_ein_befehl; alter Anzeigemonat statt heutiger.
+    vor = welt.liste.read_bytes()
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='keine', anbieter='Command Code', monat='2026-11'))
+    assert code == 422
+    assert aus['art'] == 'monat'
+    assert 'Monat' in aus['meldung']
+    assert welt.liste.read_bytes() == vor
+    assert anfrage(welt, 'POST', '/eingabe', daten=dict(
+        aktion='keine', anbieter='Command Code', monat='2026-12'))[0] == 200
+
+
+def test_w16_konto_ohne_preis_nur_eine_aufgabe(welt):
+    # Nachbar: test_w16_stand_je_abo_zeile; Konto existiert, nur sein Preis fehlt.
+    def luecke(d):
+        d['abos'][0]['betrag'] = None
+        return d
+    assert az.aendere(rk.ABLAGE_NAME, luecke, lambda t: pytest.fail(t))
+    h = json.loads(welt.pfad.read_text(encoding='utf-8'))
+    h['daten']['konten_orca'] = 1
+    ce.json_schreiben(welt.pfad, h)
+    code, _, aus = anfrage(welt)
+    assert code == 200
+    assert len([a for a in aus['aufgaben'] if a['anbieter'] == 'Claude']) == 1
+    assert next(a for a in aus['aufgaben'] if a['anbieter'] == 'Claude')['art'] == 'erstpreis'
+
+
+def test_w16_anbieter_andere_schreibweise(welt):
+    # Nachbar: test_w16_neues_abo_mit_laufendem_namen; Anbieter ohne Abo.
+    code, _, aus = anfrage(welt, 'POST', '/eingabe', daten=dict(aktion='neu',
+        anbieter='agy', name='Abo', betrag='20', ab='2026-12-01', aufladbar='nein'))
+    assert code == 200
+    assert any(a['anbieter'] == 'Agy' for a in rk.lade_preisliste()['abos'])
+    assert not any(a['anbieter'] == 'agy' for a in rk.lade_preisliste()['abos'])
+    assert not any(a['anbieter'] == 'Agy' and a['art'] == 'neu' for a in aus['stand']['aufgaben'])

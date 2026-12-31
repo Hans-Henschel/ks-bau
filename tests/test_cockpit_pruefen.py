@@ -1462,6 +1462,32 @@ def test_ampel_kollision_json_nur_zur_erkennung_einmal(pruefer, monkeypatch, fol
                                       {'go-nachpruefung'})
 
 
+def test_w16_z5_regel_ohne_fingerabdruck(pruefer, tmp_path):
+    # Nachbar: test_w16_z5_ausnahme_nur_dieses_feld. Kommentar darf bestehen,
+    # dynamische Knopferzeugung und alternative Netzwege weiterhin nicht.
+    pfade = ('tools/cockpit/assets/abo_eingabe.js', 'tools/cockpit/glance.yml',
+             'scripts/cockpit_abo_dienst.py')
+    for rel in pfade:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text((pruefer.ROOT / rel).read_text(encoding='utf-8'), encoding='utf-8')
+    js = tmp_path / pfade[0]
+    dienst = tmp_path / pfade[2]
+    dienst.write_text(dienst.read_text(encoding='utf-8') + '\n# Kommentar ohne Wirkung\n', encoding='utf-8')
+    original = js.read_text(encoding='utf-8')
+    assert pruefer.z5_abo_ausnahme(tmp_path)
+    for zusatz in ('document.createElement("button");',
+                   'const tag = "button"; document.createElement(tag);',
+                   'x.setAttribute("data-act", "sichern");',
+                   'const attr = "data-act"; x.setAttribute(attr, "sichern");',
+                   'new WebSocket("ws://fremd.invalid");',
+                   'new EventSource("http://fremd.invalid");',
+                   'eval("x");', 'new Function("x");', 'import("x");',
+                   'location.href = "http://fremd.invalid";'):
+        js.write_text(original + '\n' + zusatz, encoding='utf-8')
+        assert not pruefer.z5_abo_ausnahme(tmp_path), zusatz
+
+
 def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):
     """W13 E8c-3 / Beispiel 50. Nachbar test_z5_dateiarten_und_fundstellen
     prueft nur allgemeine Muster, nicht die Grenze einer lokalen Ausnahme.

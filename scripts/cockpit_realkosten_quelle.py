@@ -758,10 +758,12 @@ def lesen(*, jetzt=None, ende=None):
     """Ein Budget fuer beide Langfuse-Teile; kein Netz ohne angeschlossenen Zugang."""
     import cockpit_quellen as cq
     jetzt = datetime.now(cv.ZONE) if jetzt is None else jetzt.astimezone(cv.ZONE)
-    ende = monotonic() + cq.LF_BUDGET_S if ende is None else ende
     heute = jetzt.date()
     import cockpit_orca_limits as limits
     konten = limits.konten_zahl()
+    # Die unabhaengige Orca-Abfrage verbraucht kein Langfuse-Budget.
+    # Ein vom Aufrufer vorgegebenes Ende bleibt dessen verbindliche Frist.
+    ende = monotonic() + cq.LF_BUDGET_S if ende is None else ende
     liste = None
     try:
         liste = rk.lade_preisliste()
