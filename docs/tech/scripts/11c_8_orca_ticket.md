@@ -351,6 +351,20 @@ Ordner darf als Orca-Kinder nur Papier und Projekt dieses Tickets führen, die v
 werden; jedes andere Kind sperrt. Ein Projekt-Ordner ohne Code-Ordner verlangt den Handgriff `auf <nr>`,
 danach Wiederholung.
 
+Vor jeder Seite liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
+der Lauf ohne weitere Wirkung mit „Ticket inzwischen wieder geoeffnet“ und dem, was schon
+geräumt ist; ist der Zustand unlesbar, endet er ebenso („Ticket-Zustand unlesbar“). In beiden
+Fällen schließt er nicht erneut und öffnet nicht.
+
+Scheitert `orca worktree rm` oder `git worktree remove`, gilt das nur dann als keine Wirkung,
+wenn die Seite nachweislich unverändert ist: Git-Registrierung und Git-Verzeichnis da, Status
+lesbar und leer, HEAD gleich dem festgehaltenen, Orca-Eintrag da. Sonst, auch bei unlesbarer
+Antwort, bleibt das Ticket zu und die Meldung nennt „teilweise geraeumt oder nicht pruefbar:
+<Pfad>“. Jeder stehende Ordner muss beim nächsten Lauf sauber sein, auch reine Löschungen
+halten an; fehlt Registrierung, Verknüpfung oder Orca-Eintrag, ebenso. Der Lauf nennt dann den
+Handgriff samt Pfad und löscht die Reste nicht selbst. Nur gelöschte ignorierte Dateien erkennt
+die Prüfung nicht.
+
 - Orca-Reste (Eintrag ohne Ordner) räumt jede Seite, auch neben ihrem vorhandenen Ordner,
   samt Git-Registrierung. Steht am Rest-Pfad inzwischen ein Ordner, bricht der Lauf ab.
 - Ein von Hand gelöschter, in Git noch geführter Projekt-Ordner wird am erwarteten Pfad erkannt.

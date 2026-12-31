@@ -7,7 +7,9 @@ DEVNULL und gesperrte interaktive Git-Umgebung aus conftest. Keine neue Zeitgren
 V2-Abweichung: jede Welt braucht unabhaengige Worktree-Registrierungen fuer Fehler-Injektion.
 """
 import json
+import os
 import shutil
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -1904,3 +1906,113 @@ def test_ordner_auf_zwei_rechnern_nennt_handgriff(bauen, capsys, monkeypatch, fe
     assert rc == 1 and "zielrechner" in out and "--rechner" not in out, out
     assert "sichern (pushen) und entfernen" in out and "denselben Befehl wiederholen" in out, out
     assert w.state == "OPEN" and not w.effects and not marken(w), out
+
+
+@pytest.mark.parametrize("lage", ["offen", "unlesbar"])
+def test_waehrend_des_raeumens_wieder_geoeffnet_haelt_an(bauen, capsys, monkeypatch, lage):
+    """Fehler: wieder geoeffnetes Ticket wird weiter geraeumt und als zu gemeldet.
+
+    Naechster: test_waehrend_des_laufs_wieder_geoeffnet_schliesst_nicht; neu: Wechsel nach der
+    ersten geraeumten Seite statt vor dem Schliessen.
+    Rueckverfolgung: Bauplan V1 | "Arbeitet jemand oder ist der Zustand unlesbar, wird ein in diesem
+    Lauf geschlossenes Ticket wieder geoeffnet, nichts geraeumt."
+    """
+    w = bauen(True)
+    original_orca, original_gh, papier_weg = w.orca, w.gh, []
+
+    def orca(*a):
+        antwort = original_orca(*a)
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.target)):
+            papier_weg.append(True)
+            if lage == "offen":
+                w.state = "OPEN"
+        return antwort
+
+    def gh(*a):
+        if lage == "unlesbar" and papier_weg and a[:2] == ("issue", "view") and "state" in a:
+            raise ot.Abbruch("GitHub nicht erreichbar")
+        return original_gh(*a)
+
+    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "gh", gh)
+    rc, out = lauf(w, capsys)
+    grund = "Ticket inzwischen wieder geoeffnet" if lage == "offen" else "Ticket-Zustand unlesbar"
+    assert rc == 1 and grund in out, out
+    assert "bereits geraeumt: papier" in out and "Ticket zu" not in out, out
+    assert w.code.is_dir() and w.projekt_dir.is_dir() and w.code_entry and w.projekt_entry, out
+    assert _git(w.klon, "branch", "--list", ZWEIG) and _git(w.projekt_haupt, "branch", "--list", ZWEIG), out
+    assert w.state == ("OPEN" if lage == "offen" else "CLOSED"), out
+    assert not w.hat("gh", "issue", "reopen"), out
+    assert len([e for e in w.effects if e[:3] == ("gh", "issue", "close")]) <= 1, out
+
+
+@pytest.mark.parametrize("seite,schaden", [
+    ("papier", "datei"), ("code", "datei"), ("projekt", "datei"),
+    ("papier", "registrierung"), ("code", "registrierung"), ("projekt", "registrierung"),
+    ("papier", "verknuepfung"), ("projekt", "verknuepfung"),
+    ("papier", "eintrag"), ("papier", "unlesbar"), ("papier", "keiner"),
+])
+def test_halb_geloeschter_ordner_ist_eine_wirkung(bauen, capsys, monkeypatch, seite, schaden):
+    """Fehler: Teil-Loeschung bleibt ungenannt, das Ticket geht wieder auf.
+
+    Naechster: test_ordner_steht_nach_erfolgreichem_rm_bleibt_geschlossen; neu: rm scheitert selbst,
+    nachdem es schon etwas weggenommen hat. `keiner` sichert das bisherige Verhalten ab.
+    Rueckverfolgung: Bauplan V1 | "Nach der ersten Raeum-Wirkung bleibt das Ticket zu, und die Meldung
+    nennt, was schon weg ist"
+    """
+    w = bauen(seite == "projekt")
+    if seite != "papier":  # ohne Papier-Seite ist der Versuch die erste moegliche Wirkung
+        _git(w.haupt, "worktree", "remove", str(w.target))
+        _git(w.haupt, "branch", "-D", ZWEIG)
+        w.entry = False
+    haupt, pfad, flag = w.seiten()[seite][1], w.seiten()[seite][2], w.seiten()[seite][4]
+    monkeypatch.setattr(ot, "worktrees", lambda *a, **k: [ot.Ziel(w.code, ZWEIG, repo=w.klon)])
+    original, original_git, gescheitert = w.orca, w.git, []
+
+    def scheitern():
+        gescheitert.append(True)
+        if schaden in ("datei", "registrierung"):
+            (pfad / _git(pfad, "ls-files").splitlines()[0]).unlink()  # eigene Wegwerf-Datei
+        if schaden == "registrierung":
+            shutil.rmtree(_git(pfad, "rev-parse", "--path-format=absolute", "--git-dir"),
+                          onerror=_beschreibbar)
+        if schaden == "verknuepfung":
+            (pfad / ".git").unlink()
+        if schaden == "eintrag":
+            setattr(w, flag, False)
+        raise ot.Abbruch("Datei gesperrt")
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(pfad)) and not gescheitert:
+            scheitern()
+        return original(*a)
+
+    def git(*a, **kw):
+        if seite == "projekt" and a[:2] == ("worktree", "remove") and str(pfad) in a and not gescheitert:
+            scheitern()
+        if schaden == "unlesbar" and gescheitert and len(gescheitert) == 1 and "status" in a:
+            raise ot.Abbruch("status nicht lesbar")
+        return original_git(*a, **kw)
+
+    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "git", git)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and gescheitert and "Datei gesperrt" in out and pfad.is_dir(), out
+    if schaden == "keiner":
+        assert w.state == "OPEN" and "teilweise" not in out, out
+        return
+    assert w.state == "CLOSED" and not w.hat("gh", "issue", "reopen"), out
+    assert f"teilweise geraeumt oder nicht pruefbar: {pfad}" in out, out
+    gescheitert.append(True)  # die Stoerung ist vorbei
+    if schaden == "unlesbar":
+        return
+    vorher = sorted(str(p) for p in pfad.rglob("*"))
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Handgriff" in out and str(pfad) in out, out
+    assert sorted(str(p) for p in pfad.rglob("*")) == vorher and w.state == "CLOSED", out
+    assert _git(haupt, "branch", "--list", ZWEIG), out
+
+
+def _beschreibbar(funktion, pfad, _):
+    os.chmod(pfad, stat.S_IWRITE)
+    funktion(pfad)

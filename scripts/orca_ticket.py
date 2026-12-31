@@ -2238,14 +2238,15 @@ def werkstuecke_pruefen(naht, b, wort, lesend, sammel, repo_wurzeln):
     return b
 
 
-def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_rm=None):
+def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_rm=None, vor_rm=None):
     """Ausgang B: das Werkstueck ist ein Legacy-Git-Worktree, geraeumt wird wie beim
     Steuer-Ordner ueber Git in seiner Grundkopie (Halt-2-Muster; Sicherung beim Aufrufer).
 
     `gesichert` ersetzt beim Verwerfen alle drei origin/main-Vorfahr-Belege durch
     den zuvor auf origin belegten Stand (auch in den Fehlertexten); None behaelt den Normalweg
     unveraendert. `nach_rm` merkt beim Verwerfen den Git-Austrag unmittelbar nach
-    `git worktree remove`, vor jeder Gegenlesung.
+    `git worktree remove`, vor jeder Gegenlesung. `vor_rm` merkt beim Verwerfen den Versuch
+    unmittelbar davor (ein gescheiterter Aufruf kann den Ordner schon angegriffen haben).
     `beleg` ist der vor jeder Wirkung begruendete lokale Beleg des Werkstueck-Ordners
     (`lokal_belegt`, Nachzug 2026-11-29); nach dem Raeumen (Ordner dann weg) traegt die
     Nachpruefung denselben Beleg weiter.
@@ -2332,6 +2333,8 @@ def werkstueck_raeumen(naht, w, beleg, *, steuer_id=None, gesichert=None, nach_r
             if naht.terminale_im(p, lokaler_beleg=beleg):
                 raise Abbruch("Lebendes Terminal im Werkstueck; nichts entfernt")
             _einordnung_protokoll_sichern(p, w.ziel.nr, w.rolle)
+            if vor_rm is not None:
+                vor_rm()
             naht.git("worktree", "remove", str(p), cwd=haupt)
             if nach_rm is not None:
                 nach_rm()
@@ -4520,13 +4523,21 @@ def _herkunft_pruefen(naht, haupt, repo):
         raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
 
 
+def _verwerfen_ordner_handgriff(pfad):
+    """Der Handgriff zu einem Ordner ohne brauchbare Git-Verknuepfung, etwa nach halbem Raeumen."""
+    return (f"Handgriff: Ordner {pfad} pruefen, Arbeit darin sichern und ihn entfernen, "
+            "dann denselben Befehl wiederholen")
+
+
 def _verwerfen_repo_pruefen(naht, s, folge):
     """Der zu raeumende Ordner teilt das Git-Verzeichnis mit `s.haupt`: nur dort wird gesichert.
 
     Ein Worktree eines anderen Klons oder ein nicht lesbares Verzeichnis ist ein `Abbruch`."""
     ordner, haupt = git_common_dir(naht, s.ordner), git_common_dir(naht, s.haupt)
     if ordner is None or haupt is None or norm(ordner) != norm(haupt):
-        raise Abbruch(f"{s.art}: Ordner {s.ordner} gehoert nicht zum Repo {s.haupt} "
+        kaputt = ordner is None or not _pfad_steht(Path(s.ordner) / ".git")
+        hilfe = _verwerfen_ordner_handgriff(s.ordner) + "; " if kaputt else ""
+        raise Abbruch(f"{hilfe}{s.art}: Ordner {s.ordner} gehoert nicht zum Repo {s.haupt} "
                       f"(Git-Verzeichnis {ordner or 'nicht lesbar'}); {folge}")
 
 
@@ -4580,6 +4591,12 @@ def _verwerfen_seiten(naht, nr, ziel):
                     and norm(e["path"]) == soll and not _pfad_steht(e["path"])):
                 raise Abbruch(_projekt_eintrag_handgriff(e) + "; nichts geaendert")
     if code.ordner is not None:
+        if projekt not in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
+            # Vor der Suche: sie meldet einen angegriffenen Ordner ohne Handgriff.
+            ort = Path(naht.werkstueck_pfad(projekt, nr))
+            if _pfad_steht(ort) and (not _pfad_steht(ort / ".git") or git_common_dir(naht, ort) is None):
+                raise Abbruch(_verwerfen_ordner_handgriff(ort)
+                              + "; Projekt-Ordner: Rest ohne Git-Verknuepfung; nichts geaendert")
         werk = werkstuecke_finden(naht, ziel, daten["worktrees"], "werkstueck", rest_erlaubt=False)
     else:
         fremd = [p for p in naht.werkstuecke(nr) if norm(p) != norm(papier.soll)]
@@ -4653,7 +4670,7 @@ def _verwerfen_vermerk_pruefen(naht, seiten, marken):
 
 
 def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherungen, reste, wirkungen,
-                             *, ruhe_pruefen, frisch_pruefen, ausgetragen):
+                             *, ruhe_pruefen, frisch_pruefen, versucht, ausgetragen):
     """Eine frisch gepruefte Seite raeumen und jede einzelne Wirkung festhalten.
 
     `ruhe_pruefen(pfade)` liest Sitzungen und Terminals der Seite unmittelbar vor ihrer ersten Wirkung.
@@ -4666,6 +4683,8 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     frischem Beleg seines Stands auf origin (schon gelandet: origin/main) geraeumt.
     Merker werden nach erfolgreichem Eingriff VOR dessen Gegenlesung gesetzt: `wirkungen` fuer belegte
     Wirkungen, `ausgetragen` (Art, Pfad) fuer einen Orca-/Git-Austrag, dessen Ordner noch zu belegen ist.
+    `versucht` (Art, Pfad) steht VOR dem Raeum-Aufruf eines Ordners: scheitert er, prueft der Aufrufer,
+    ob die Seite unveraendert ist.
     Entfernte Ordner erkennt der Aufrufer auch bei fehlgeschlagener rm-Antwort.
     """
     def wirkt():
@@ -4673,6 +4692,9 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
 
     def ausgetragen_merken():
         ausgetragen.append((s.art, s.ordner))
+
+    def versuch_merken():
+        versucht.append((s.art, s.ordner))
 
     namen = {l: n for l, n, _ in sicherungen if l}
     eigene_reste = [e for rs, e in reste if rs.art == s.art]
@@ -4718,12 +4740,13 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
             # Nach dem Loeschen: `werkstueck_raeumen()` belegt den HEAD nur als Vorfahr, nicht als gleich.
             frisch_pruefen()
             werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
-                               gesichert=gegen, nach_rm=ausgetragen_merken)
+                               gesichert=gegen, nach_rm=ausgetragen_merken, vor_rm=versuch_merken)
             wirkt()
         else:
             _einordnung_protokoll_sichern(s.ordner, nr, s.art)
             frisch_pruefen()
             ruhe_pruefen([s.ordner])
+            versuch_merken()
             naht.orca("worktree", "rm", "--worktree", "id:" + eintrag["id"])
             ausgetragen_merken()
             if _pfad_steht(s.ordner):
@@ -4734,6 +4757,44 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     else:
         _ruhe_registrierung_austragen(naht, s, nach_rm=wirkt)
     _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, nach_loeschen=wirkt)
+
+
+def _verwerfen_seite_unveraendert(naht, s, kopf, beleg):
+    """Nach gescheitertem Raeum-Aufruf: True nur bei vollem Beleg, dass nichts weggenommen wurde.
+
+    Verlangt Git-Registrierung, Git-Verzeichnis, lesbaren und leeren Status, denselben HEAD und den
+    Orca-Eintrag. Jede unlesbare Antwort ist False."""
+    try:
+        liste = naht.git("worktree", "list", "--porcelain", "-z", cwd=s.haupt)
+        if lesung_vollstaendig(liste, f"worktree list --porcelain {s.haupt}"):
+            return False
+        if not any(z.startswith("worktree ") and norm(z[9:]) == norm(s.ordner) for z in liste.stdout.split("\0")):
+            return False
+        _verwerfen_repo_pruefen(naht, s, "nach Raeum-Fehler")
+        status = naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", cwd=s.ordner)
+        if lesung_vollstaendig(status, f"status {s.ordner}") or status.stdout.strip():
+            return False
+        if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != kopf:
+            return False
+        eintraege = orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg)
+        return eintrag_finden(eintraege, s.ordner) is not None
+    except (Abbruch, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+class _TicketNichtZu(Abbruch):
+    """Waehrend des Raeumens ist das Ticket nicht belegt zu: keine weitere Wirkung, auch nicht am Ticket."""
+
+
+def _verwerfen_ticket_zu_pruefen(naht, nr):
+    try:
+        zustand = json.loads(naht.gh("issue", "view", nr, "--json", "state"))["state"]
+    except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
+        raise _TicketNichtZu(f"Ticket-Zustand unlesbar: {exc}") from exc
+    if zustand == "OPEN":
+        raise _TicketNichtZu("Ticket inzwischen wieder geoeffnet")
+    if zustand != "CLOSED":
+        raise _TicketNichtZu(f"Ticket-Zustand unlesbar: {zustand}")
 
 
 def _verwerfen_projekt_rest(naht, struktur, seiten):
@@ -4775,8 +4836,12 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     Kein Warten, kein Praxis-Ausfall-Bypass. Nach Schliessen sperrt jedes lebende
     Terminal, auch eine leere Start-Shell. Vor erster Raeumwirkung wird nur ein
     hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
-    Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen. Auch Strg+C
+    Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen, ebenso ein gescheiterter
+    Raeum-Aufruf, nach dem der Ordner nicht nachweislich unveraendert ist. Auch Strg+C
     und `SystemExit` nach dem Sichern laufen ueber dieselbe Ruecknahme und Meldung.
+    Vor jeder Seite wird das Ticket gelesen: offen oder unlesbar beendet den Lauf ohne
+    weitere Wirkung, auch ohne Schliessen oder Wiederoeffnen.
+    Jeder stehende Ordner muss einen leeren Status haben; sonst Handgriff, nie Loeschung der Reste.
 
     Vor jeder Wirkung teilt jeder vorhandene Ordner Git-Verzeichnis und Orca-Repo mit seinem Hauptklon;
     vor dem Schliessen liegt sein HEAD in einem gesicherten Stand der Seite oder in ihrem origin/main.
@@ -4814,6 +4879,10 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         for ort in _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach):
             if _pfad_steht(ort):
                 raise handgriff(ort, "Code-Ordner ohne Git-Registrierung")
+    for s in seiten:
+        # Ein gescheitertes Raeumen kann die Registrierung schon ausgetragen haben.
+        if s.art == "papier" and s.ordner is None and s.soll is not None and _pfad_steht(s.soll):
+            raise handgriff(s.soll, "Papier-Ordner ohne Git-Registrierung")
     struktur, belege, repo_ids = {}, {}, {}
     for s in seiten:
         if not (s.haupt / ".git").exists():
@@ -4894,9 +4963,14 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         ign, _ = ordner_sauber_pruefen(naht, z, koepfe[s.art])
         if s.art == "projekt":
             werk[0].ignoriert = ign      # `werkstueck_raeumen()` vergleicht gegen diesen Stand
-        if s.art == "projekt" and naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
-                                           cwd=s.ordner).stdout.strip():
-            raise Abbruch("Projekt-Werkstueck unsauber; nichts geraeumt")
+        # Auch reine Loeschungen halten an: ohne `--force` raeumt sie niemand, und sie koennen der Rest
+        # eines gescheiterten Raeumens sein.
+        status = naht.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
+                          cwd=s.ordner).stdout.strip()
+        if status:
+            name = "Projekt-Werkstueck" if s.art == "projekt" else f"{s.art}-Ordner"
+            raise Abbruch(f"Handgriff: Ordner {s.ordner} pruefen, Arbeit darin sichern und ihn entfernen, "
+                          f"dann denselben Befehl wiederholen; {name} unsauber: {status}; nichts geraeumt")
         if naht.git("rev-parse", "--abbrev-ref", "HEAD", cwd=s.ordner).stdout.strip() != zweig:
             raise Abbruch("Zweigname seit Sicherung bewegt; nichts geraeumt")
         if naht.git("rev-parse", "HEAD", cwd=s.ordner).stdout.strip() != koepfe[s.art]:
@@ -4978,7 +5052,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         stand = ", ".join(dict.fromkeys(schon)) or "nichts"
         raise Abbruch(f"{text}; schon gesichert: {stand}; nichts geschlossen oder geraeumt") from exc
     sicherungen = list(je_name.values())
-    wirkungen, ausgetragen, abgesetzt = [], [], []
+    wirkungen, versucht, ausgetragen, abgesetzt = [], [], [], []
     try:
         # Merker unmittelbar vor `gh issue close`: auch eine gescheiterte Gegenlesung danach wird
         # zurueckgenommen, ein fremdes Schliessen oder ein Abbruch davor nie.
@@ -4990,33 +5064,51 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         for s in seiten:
             ruhe_pruefen(nach_schliessen=True)
             frisch(s, koepfe)
+            _verwerfen_ticket_zu_pruefen(naht, nr)
             _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, koepfe.get(s.art),
                                      zweige[s.art], sich[s.art], reste, wirkungen,
                                      ruhe_pruefen=functools.partial(ruhe_pruefen, nach_schliessen=True),
                                      frisch_pruefen=functools.partial(frisch, s, koepfe),
-                                     ausgetragen=ausgetragen)
+                                     versucht=versucht, ausgetragen=ausgetragen)
             # Entfernte Pfade nicht erneut als aktive Arbeitsorte befragen.
             pfade[:] = [p for p in pfade if not (s.ordner is not None and norm(p) == norm(s.ordner))
                         and not any(rs.art == s.art and norm(p) == norm(e["path"]) for rs, e in reste)]
     except (Abbruch, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt, SystemExit) as exc:
         entfernte = [s.art for s in vorhanden if _pfad_belegt_weg(s.ordner)]
-        wirkung = bool(wirkungen or ausgetragen or entfernte)
+        ordner = {s.art: s for s in vorhanden}
+        # Gescheiterter Raeum-Aufruf, Ordner steht noch: ohne vollen Beleg gilt er als angegriffen.
+        teilweise = [p for art, p in versucht
+                     if (art, p) not in ausgetragen and not _pfad_belegt_weg(p)
+                     and not _verwerfen_seite_unveraendert(naht, ordner[art], koepfe[art], struktur[art][2])]
+        wirkung = bool(wirkungen or ausgetragen or entfernte or teilweise)
+        nicht_zu = isinstance(exc, _TicketNichtZu)
         text = str(exc)
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             text = f"abgebrochen ({type(exc).__name__}) {text}".rstrip()
-        if not wirkung and abgesetzt:
+        stand = list(dict.fromkeys(wirkungen + entfernte))
+        if nicht_zu:
+            if not stand and not ausgetragen:
+                text += "; nichts geraeumt"
+        elif not wirkung and abgesetzt:
             text = _verwerfen_ruecknahme(naht, nr, text)
         if wirkung:
-            stand = list(dict.fromkeys(wirkungen + entfernte))
-            text += "; Ticket zu"
+            if not nicht_zu:
+                text += "; Ticket zu"
             if stand:
                 text += "; bereits geraeumt: " + ", ".join(stand)
             for art, pfad in ausgetragen:
                 if not _pfad_belegt_weg(pfad):
                     text += (f"; {'Git' if art == 'projekt' else 'Orca'}-Eintrag ausgetragen, "
                              f"Ordner steht oder nicht lesbar: {pfad}")
-            rest = _verwerfen_projekt_rest(naht, struktur, seiten)
-            text += "; " + (_projekt_eintrag_handgriff(rest) if rest else "derselbe Befehl setzt fort")
+            for pfad in teilweise:
+                text += (f"; teilweise geraeumt oder nicht pruefbar: {pfad}; Handgriff: den Ordner pruefen, "
+                         "Arbeit darin sichern und ihn entfernen, dann denselben Befehl wiederholen")
+            if not nicht_zu:
+                rest = _verwerfen_projekt_rest(naht, struktur, seiten)
+                if rest:
+                    text += "; " + _projekt_eintrag_handgriff(rest)
+                elif not teilweise:
+                    text += "; derselbe Befehl setzt fort"
         if isinstance(exc, KindArbeitet):
             raise KindArbeitet(text, sitzung=exc.sitzung) from exc
         raise Abbruch(text) from exc
