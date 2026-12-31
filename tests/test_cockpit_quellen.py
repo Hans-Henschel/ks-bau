@@ -5055,7 +5055,7 @@ def test_e16_graph_beide_projekte(tmp_path, monkeypatch):
 @pytest.mark.parametrize('papier_variable', [None, '', '   ', 'gesetzt'])
 def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, capsys, papier_variable):
     import cockpit_kurz as kurz
-    from test_cockpit_uebersetzer import freigabe_eintrag
+    from test_cockpit_uebersetzer import beleg_schreiben, freigabe_eintrag
     _e16_umgebung(monkeypatch, tmp_path)
     haupt = cq.papier_ort()
     papier = haupt
@@ -5074,15 +5074,15 @@ def test_e16_freigabe_findet_beleg_ohne_variable(tmp_path, monkeypatch, capsys, 
     monkeypatch.setattr(kurz, 'FREIGABE_DATEI', freigabe)
     freigabe.write_text(json.dumps({'handgriff': freigabe_eintrag('beleg.json')}), encoding='utf-8')
     beleg = papier / 'beleg.json'
-    beleg.write_text('{}', encoding='utf-8')
+    beleg_schreiben(beleg)
     assert kurz.freigegeben('handgriff')
     beleg.rename(papier / 'beleg.weg')
     code_beleg = code / 'beleg.json'
-    code_beleg.write_text('{}', encoding='utf-8')
+    beleg_schreiben(code_beleg)
     # Auftrag bau_m: main-Vertrag gilt auch in E16 — ohne Variable ROOT zuerst.
     if papier_variable == 'gesetzt':
         haupt_beleg = haupt / 'beleg.json'
-        haupt_beleg.write_text('{}', encoding='utf-8')
+        beleg_schreiben(haupt_beleg)
         assert not kurz.freigegeben('handgriff')  # Weder ROOT noch Hauptordner zaehlen.
         meldung = capsys.readouterr().err
         assert str(beleg) in meldung and 'KS_PAPIER_ROOT' in meldung
