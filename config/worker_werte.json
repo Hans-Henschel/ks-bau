@@ -2,19 +2,71 @@
   "version": 1,
   "werte": {
     "BERICHT_TICKET": {
-      "zweck": "Ticketnummer als Ziel der Worker-Berichte.",
+      "zweck": "Ticketnummer nur zur Anzeige in den Aufgaben-Vorlagen; Skript-Ziele folgen separat.",
+      "vorgabe": null
+    },
+    "BOT_ORT_BASH": {
+      "zweck": "System-Ort in Bash-Pfaden der Bots, Schreibweise X:/Ordner ohne abschliessenden Schraegstrich.",
+      "vorgabe": null
+    },
+    "BOT_ORT_RECHTE": {
+      "zweck": "Derselbe System-Ort fuer Read/Edit-Rechte, Schreibweise //x/Ordner ohne abschliessenden Schraegstrich.",
+      "vorgabe": null
+    },
+    "BOT_SCHREIBSPERRE_ORT_RECHTE": {
+      "zweck": "Uebergeordneter gesperrter Schreibbereich der Bots in //x/Ordner-Schreibweise.",
+      "vorgabe": null
+    },
+    "BOT_GESPERRTE_KONFIG_RECHTE": {
+      "zweck": "Einzelpfad einer zusaetzlich gegen Lesen gesperrten lokalen Konfiguration, in Rechte-Schreibweise.",
+      "vorgabe": null
+    },
+    "ERNTE_TICKET": {
+      "zweck": "Ticketnummer fuer Berichte der Spiele-Ernte.",
+      "vorgabe": null
+    },
+    "FIXDIENST_TICKET": {
+      "zweck": "Ticketnummer des Fix-Diensts in den Bot-Rollen und Rechten.",
+      "vorgabe": null
+    },
+    "IDEEN_TICKET": {
+      "zweck": "Eltern-Ticketnummer fuer Ideen des Chef-Bots.",
+      "vorgabe": null
+    },
+    "MANAGER_TICKET": {
+      "zweck": "Ticketnummer der Manager-Sitzung und ihrer Halte-Tafel fuer den Chef-Bot.",
+      "vorgabe": null
+    },
+    "SPIEL_REPO_1": {
+      "zweck": "Erster Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte.",
+      "vorgabe": null
+    },
+    "SPIEL_REPO_2": {
+      "zweck": "Zweiter Spiel-Ordner bzw. Repo-Name fuer lesende Bot-Rechte.",
+      "vorgabe": null
+    },
+    "TICKET_KONTO": {
+      "zweck": "GitHub-Konto allein fuer projektuebergreifende Lese-Aufrufe des Chef-Bots.",
+      "vorgabe": null
+    },
+    "TICKET_REPO": {
+      "zweck": "Repo der Tickets in der Form Konto/Name fuer Bot-Rollen und Rechte.",
+      "vorgabe": null
+    },
+    "WERKSTATT_NAME": {
+      "zweck": "Name des Werkstatt-Repos ohne Konto in den Bot-Rollen.",
       "vorgabe": null
     },
     "EIGENTUEMER_NAME": {
-      "zweck": "Name des Eigentuemers in den Aufgaben-Vorlagen.",
+      "zweck": "Name des Eigentuemers in Aufgaben-Vorlagen und Bot-Rollen.",
       "vorgabe": "Eigentuemer"
     },
     "NEWSFEED_TICKET": {
-      "zweck": "Ticketnummer als Ziel des Newsfeeds.",
+      "zweck": "Ticketnummer nur zur Anzeige in der Newsfeed-Aufgaben-Vorlage; Skript-Ziel folgt separat.",
       "vorgabe": null
     },
     "ORCA_BIN": {
-      "zweck": "Voller Pfad der Orca-Programmdatei.",
+      "zweck": "Voller Pfad der Orca-Programmdatei ohne Anfuehrungszeichen.",
       "vorgabe": null
     },
     "START_DEADCODE": {
@@ -62,7 +114,7 @@
       "vorgabe": "2026-11-16T06:00:00"
     },
     "WERKZEUG_ORDNER": {
-      "zweck": "Werkzeug-Ordner relativ zum System-Ort fuer Worker-Aufgaben.",
+      "zweck": "Hauptordner des System-Orts (HAUPTORDNER_NAME in scripts/wurzeln.py), ab dem Umschalten die Werkzeug-Kopie; relativ zum System-Ort.",
       "vorgabe": "Bau_System"
     },
     "WOCHENTAG_NEUERUNGEN": {

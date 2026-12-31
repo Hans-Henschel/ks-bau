@@ -239,7 +239,9 @@ def test_batch_huelle_gilt_auch_fuer_ks_orca_bin(monkeypatch, tmp_path):
         wau.orca_lauf(["a", 'b "c"'])
 
 
-def test_soul_angleichen(tmp_path):
+def test_soul_angleichen(tmp_path, monkeypatch):
+    # Ohne Luecken darf Angleichen weder Namensliste noch Rechnerwerte oeffnen.
+    monkeypatch.setattr(wau.worker_werte, 'laden', lambda *a, **k: pytest.fail('Wertedatei geoeffnet'))
     quelle = tmp_path / "repo/docs/worker/bots/x.SOUL.md"
     quelle.parent.mkdir(parents=True)
     quelle.write_text("neu\n", encoding="utf-8")
@@ -260,6 +262,59 @@ def test_soul_angleichen(tmp_path):
     assert lauf(wau.soul_angleichen, "x", **args)[0] == 0
     with pytest.raises(WorkerFehler, match="ungültig"):
         wau.soul_angleichen("../x", **args)
+
+
+# Naechster: Hauptordner-Test kennt keine Werte-Luecken, CRLF oder Werte-Datei.
+# U1 Beispiel 1 | „dann ist das Ergebnis Zeichen für Zeichen der ursprüngliche Text“.
+@pytest.mark.parametrize('ende', ['\n', '\r\n', ''])
+def test_soul_angleichen_setzt_werte_vor_vergleich_ein(tmp_path, monkeypatch, ende):
+    import worker_werte as ww
+    import test_worker_werte_beispiele as ex
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    vorgabe = tmp_path / 'config/worker_werte.json'
+    ex.namen(tmp_path, NAME=None)
+    monkeypatch.setattr(ww, 'VORGABE', vorgabe)
+    ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json', NAME='Erika $ Beispiel-Müller')
+    monkeypatch.setattr(wau, 'hauptordner_text', lambda ausgabe: 'X:/Kunst Ort/Bau_System')
+    quelle = tmp_path / 'repo/docs/worker/bots/x.SOUL.md'
+    quelle.parent.mkdir(parents=True)
+    quelle.write_bytes(('@@{NAME} <Hauptordner>/scripts/a.py' + ende).encode('utf-8'))
+    ziel = tmp_path / 'bots/x/SOUL.md'
+    ziel.parent.mkdir(parents=True)
+    ziel.write_bytes(b'alt\r\n')
+    args = {'repo': tmp_path / 'repo', 'bots_dir': tmp_path / 'bots'}
+    erwartet = ('Erika $ Beispiel-Müller X:/Kunst Ort/Bau_System/scripts/a.py' + ende).encode('utf-8')
+    assert lauf(wau.soul_angleichen, 'x', **args)[0] == 1
+    assert ziel.read_bytes() == b'alt\r\n'
+    assert lauf(wau.soul_angleichen, 'x', schreiben=True, **args)[0] == 0
+    assert ziel.read_bytes() == erwartet
+    assert [p.read_bytes() for p in (tmp_path / 'repo/_runtime/soul_sicherung').iterdir()] == [b'alt\r\n']
+    rc, text = lauf(wau.soul_angleichen, 'x', **args)
+    assert rc == 0 and text.startswith('gleich')
+
+
+# Naechster: ohne_hauptordner bricht bei Ortsfehler ab, nicht bei fehlenden Werten.
+# U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
+def test_soul_angleichen_bricht_bei_fehlendem_wert_ab(tmp_path, monkeypatch):
+    import worker_werte as ww
+    import test_worker_werte_beispiele as ex
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    ex.namen(tmp_path, FEHLT=None)
+    monkeypatch.setattr(ww, 'VORGABE', tmp_path / 'config/worker_werte.json')
+    quelle = tmp_path / 'repo/docs/worker/bots/x.SOUL.md'
+    quelle.parent.mkdir(parents=True)
+    quelle.write_bytes(b'@@{FEHLT}\n')
+    ziel = tmp_path / 'bots/x/SOUL.md'
+    ziel.parent.mkdir(parents=True)
+    ziel.write_bytes(b'alt\r\n')
+    args = {'repo': tmp_path / 'repo', 'bots_dir': tmp_path / 'bots'}
+    for schreiben in (False, True):
+        with pytest.raises(WorkerFehler, match='FEHLT'):
+            wau.soul_angleichen('x', schreiben=schreiben, **args)
+        assert ziel.read_bytes() == b'alt\r\n'
+        assert not (tmp_path / 'repo/_runtime').exists()
 
 
 def test_soul_angleichen_setzt_hauptordner_platzhalter_ein(tmp_path, monkeypatch):
