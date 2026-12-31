@@ -6,12 +6,14 @@ permission:
   edit: deny
   bash: allow
   webfetch: deny
+  websearch: deny
 tools:
   write: false
   edit: false
   patch: false
   bash: true
   webfetch: false
+  websearch: false
 ---
 
 # ks-recon-empirie — Empirie-Messer (Fütter-Fleet, SYS-RECON-01)
