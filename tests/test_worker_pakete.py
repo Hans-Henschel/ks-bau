@@ -503,6 +503,38 @@ def test_listen_kommen_aus_dem_repo_des_skripts(monkeypatch, tmp_path):
             aussen.lesen("nur-auftrag.txt", aus_baum)
 
 
+# Naechster: test_listen_kommen_aus_dem_repo_des_skripts prueft Orte, keine Werte.
+# U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
+@pytest.mark.parametrize('aus_baum', [False, True])
+def test_auftrag_bekommt_werte_oder_bricht_ab(monkeypatch, tmp_path, aus_baum):
+    import worker_werte as ww
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage'))
+    vorgabe = tmp_path / 'namen.json'
+    vorgabe.write_text(json.dumps({'version': 1, 'werte': {
+        'PROBE': {'zweck': 'Kunstwert', 'vorgabe': None}}}), encoding='utf-8')
+    monkeypatch.setattr(ww, 'VORGABE', vorgabe)
+    repo = tmp_path / 'repo'
+    _wegwerf_repo(repo, {wp.AUFTRAG_REL: 'Auftrag @@{PROBE}\n',
+                        'liste.txt': '@@{PROBE}\n', 'ohne.txt': 'Unveraendert\n'})
+    aussen = wp.Aussen(repo)
+    aussen.auftrag_root = repo
+    assert aussen.lesen('liste.txt', aus_baum) == '@@{PROBE}\n'
+    assert aussen.lesen('ohne.txt', aus_baum) == 'Unveraendert\n'
+    with pytest.raises(wp.Abbruch) as fehler:
+        aussen.lesen(wp.AUFTRAG_REL, aus_baum)
+    assert all(t in str(fehler.value) for t in ('PROBE', wp.AUFTRAG_REL, 'worker_werte_rechner.json'))
+    ablage = tmp_path / 'ablage'
+    ablage.mkdir(exist_ok=True)
+    (ablage / 'worker_werte_rechner.json').write_text(
+        json.dumps({'version': 1, 'werte': {'PROBE': 'Kunsttext'}}), encoding='utf-8')
+    assert aussen.lesen(wp.AUFTRAG_REL, aus_baum) == 'Auftrag Kunsttext\n'
+    # Platzhalter-freie Auftraege oeffnen selbst eine kaputte Namensliste nicht.
+    monkeypatch.setattr(wp, 'AUFTRAG_REL', 'ohne.txt')
+    vorgabe.write_text('{kaputt', encoding='utf-8')
+    assert aussen.lesen('ohne.txt', aus_baum) == 'Unveraendert\n'
+
+
 def test_lesen_ohne_datei_im_arbeitsbaum_nennt_die_datei(tmp_path):
     with pytest.raises(wp.Abbruch) as exc:
         wp.Aussen(tmp_path).lesen("requirements-x.txt", True)
