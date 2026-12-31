@@ -113,6 +113,45 @@ def test_w16_ruecknahme_mit_spaeterer_abhaengigkeit(ablage):
     _w16_tu('aufladung', 'X', '2026-12-20', '30')
 
 
+def test_w16_ein_zeitpunkt_je_eingabe(monkeypatch, ablage):
+    # Nachbar: ruecknahme_an_spaeterem_tag; neu: Rechnerdatum != Berlin,
+    # genau ein Uhrenaufruf und Wiederabspielen des Tages um Mitternacht.
+    zeiten = []
+    def uhr():
+        zeiten.append(1)
+        return '2026-12-31T23:30:00+00:00'
+    monkeypatch.setattr(rk, '_jetzt', uhr)
+    monkeypatch.setattr(rk, '_heute', lambda: date(2026, 12, 31))
+    _w16_tu('abo', 'Claude', 'A', '10', 'ab', '2026-12-01')
+    _w16_tu('abo', 'Claude', 'A', '20', 'ab', '2027-01-01')
+    d, _ = _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-01')
+    zeit = d['journal'][-1]['zeit']
+    _w16_tu('abo', 'Claude', 'A', '25')
+    d, _ = _w16_tu('zuruecknehmen', zeit)
+    assert [a['betrag'] for a in d['abos']] == [10, 25]
+    assert len(zeiten) == 5
+
+
+def test_w16_rat_beim_aufheben_ist_ausfuehrbar(ablage):
+    # Nachbar: abhaengige_nicht_ohne_aufladbar; neu: vorgeschlagener Weg
+    # wird wirklich ausgefuehrt und stellt die Eingabe anschliessend wieder her.
+    d, _ = _w16_tu('abo', 'Command Code', 'A', '10', 'aufladbar')
+    abo = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('aufladung', 'Command Code', '2026-12-10', '25')
+    d, _ = _w16_tu('zuruecknehmen', d['journal'][-1]['zeit'])
+    zahlung_ruecknahme = d['journal'][-1]['zeit']
+    d, _ = _w16_tu('zuruecknehmen', abo)
+    abo_ruecknahme = d['journal'][-1]['zeit']
+    code, _, fehler = rk.ausfuehren(['zuruecknehmen', zahlung_ruecknahme])
+    assert code == 2
+    assert 'Voraussetzung fehlt' in fehler[0]
+    assert 'Anbieter nicht aufladbar' in fehler[0]
+    assert 'zuerst deren Rücknahme aufheben' in fehler[0]
+    _w16_tu('zuruecknehmen', abo_ruecknahme)
+    d, _ = _w16_tu('zuruecknehmen', zahlung_ruecknahme)
+    assert len(d['aufladungen']) == 1
+
+
 def test_w16_ruecknahme_an_spaeterem_tag(monkeypatch, ablage):
     monkeypatch.setattr(rk, '_jetzt', lambda: '2026-12-22T23:30:00+00:00')
     monkeypatch.setattr(rk, '_heute', lambda: date(2026, 12, 23))
@@ -139,7 +178,7 @@ def test_w16_ruecknahme_an_spaeterem_tag(monkeypatch, ablage):
 
 
 def test_w16_preis_ueber_eine_luecke(monkeypatch):
-    monkeypatch.setattr(rk, '_heute', lambda: date(2027, 3, 1))
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-03-01T10:00:00+00:00')
     _w16_tu('abo', 'Claude', 'C', '20', 'ab', '2026-12-15')
     _w16_tu('ende', 'Claude', 'C', '2026-12-31')
     _w16_tu('abo', 'Claude', 'C', '40', 'ab', '2027-02-01')
@@ -334,15 +373,16 @@ def test_w16_zuruecknehmen_abhaengige_nicht_ohne_aufladbar(art, ablage):
     vor = ablage.read_bytes()
     code, aus, fehler = rk.ausfuehren(['zuruecknehmen', zeit])
     assert code == 2 and not aus
-    assert fehler == ['Eine spätere Eingabe baut darauf auf: ' + ' '.join(argv)
-                      + '. Bitte zuerst diese zurücknehmen.']
+    assert 'Voraussetzung fehlt' in fehler[0]
+    assert 'zuerst deren Rücknahme aufheben' in fehler[0]
+    assert 'Anbieter nicht aufladbar' in fehler[0]
     assert ablage.read_bytes() == vor
     rk._daten_pruefen(rk._stand(rk.lade_preisliste()))
 
 
 # Speicher-Entscheid 6: Vorpruefung des aktuellen Zustands statt Teile-Modell.
-def test_w16_zuruecknehmen_unbekannte_teilart_laut(ablage):
-    # Historische Test-ID bleibt; unbekannte Journal-Befehle muessen laut scheitern.
+def test_w16_zuruecknehmen_unbekannter_befehl_laut(ablage):
+    # Unbekannte Journal-Befehle muessen laut scheitern.
     d, _ = _w16_tu('kurs', '1.1', 'usd-je-eur', '2026-12-22')
     zeit = d['journal'][-1]['zeit']
     assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': [

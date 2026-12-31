@@ -13,6 +13,10 @@ import cockpit_erzeuger as ce
 import pytest
 import start_hilfe
 from fenster_pruefung import pruefe_quelle
+from test_cockpit_realkosten_quelle import daten as daten
+from test_cockpit_abo_dienst import welt as w16_welt
+
+__all__ = ['daten', 'w16_welt']
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Prozess-Isolation, OS-Dateisperre und Freigabe bei Prozessende brauchen echte Kindprozesse",
@@ -20,6 +24,87 @@ pytestmark = pytest.mark.schwer(
 
 ZEIT = "2026-11-29T12:00:00+01:00"
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
+
+
+def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
+    # Nachbar: test_v26_sperre; neu: realkosten-Lesen bis Schreiben umfasst
+    # dieselbe Sperre wie der echte HTTP-Schritt 1. Kein Schlafen.
+    from concurrent.futures import ThreadPoolExecutor
+    import cockpit_realkosten as rk
+    import cockpit_realkosten_quelle as rq
+    from test_cockpit_abo_dienst import anfrage, zahlung
+    from test_cockpit_claude_verbrauch import JETZT
+    gelesen, frei, gespeichert = threading.Event(), threading.Event(), threading.Event()
+    echt = rk.ausfuehren
+    def schreiben(*a, **k):
+        ergebnis = echt(*a, **k)
+        gespeichert.set()
+        return ergebnis
+    monkeypatch.setattr(rk, 'ausfuehren', schreiben)
+    def prozess(befehl, **kw):
+        d = rq.lesen(jetzt=JETZT)
+        gelesen.set()
+        assert frei.wait(10), 'Sammler nicht freigegeben'
+        kw['stdout'].write(json.dumps(d).encode('utf-8'))
+        return subprocess.CompletedProcess(befehl, 0)
+    monkeypatch.setattr(ce, 'quellprozess', prozess)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sammler = pool.submit(ce.sammeln_quelle, 'realkosten', ['Test-Quelle'], w16_welt.ziel)
+        eingabe = None
+        try:
+            assert gelesen.wait(10)
+            eingabe = pool.submit(anfrage, w16_welt, 'POST', '/eingabe', daten=zahlung())
+            assert gespeichert.wait(10)
+            assert not eingabe.done(), 'Dienst umgeht die realkosten-Sperre'
+        finally:
+            frei.set()
+        assert sammler.result(10)['zustand'] == 'ok'
+        assert eingabe.result(10)[2]['art'] == 'gespeichert'
+    d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
+    assert d['preisliste']['kosten']['bekannt_eur'] == 45
+    assert d['kacheln']['rk_zahlt']['text'] == '45 €'
+
+
+def test_w16_platzhalter_fuer_eingabe(tmp_path, monkeypatch):
+    # Nachbar: test_vorlagen_*; neu: optionale neue Assets, laute fehlende
+    # referenzierte Datei und KS_ABO_PORT. Kein Glance/Browser erforderlich.
+    import socket
+    vorlagen = tmp_path / 'vorlagen'
+    assets = vorlagen / 'assets'
+    assets.mkdir(parents=True)
+    ziel = tmp_path / 'ausgabe'
+    config = vorlagen / 'glance.yml'
+    config.write_text('port: @@PORT@@\nabo: @@ABO_PORT@@\n', encoding='utf-8')
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        monkeypatch.setenv('KS_ABO_PORT', str(port))
+        assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
+        assert 'abo: ' + str(port) in (ziel / 'glance/glance.yml').read_text()
+        for name, marker in [('abo_eingabe.js', '@@ABO_JS_V@@'), ('abo_eingabe.css', '@@ABO_CSS_V@@')]:
+            config.write_text('version: ' + marker, encoding='utf-8')
+            assert ce.vorlagen_kopieren(ziel, vorlagen, port), 'Referenzierte fehlende Datei bleibt laut'
+            (assets / name).write_bytes(b'/* erfunden */')
+            assert ce.vorlagen_kopieren(ziel, vorlagen, port) == {}
+            text = (ziel / 'glance/glance.yml').read_text()
+            assert '@@' not in text
+            assert hashlib.sha256(b'/* erfunden */').hexdigest()[:12] in text
+
+
+@pytest.mark.parametrize('wert', [None, 0, 5, 'fehlt', True, -1, 1.5, '5', {}, []])
+def test_w16_konten_orca_wahlfrei(daten, wert):
+    # Nachbar: test_e4d_schema_ausgeschrieben; neu: additive Feldpruefung.
+    d = daten[0]()
+    d.pop('konten_orca')
+    ce.schema_pruefen('realkosten', d)
+    if wert == 'fehlt':
+        return
+    d['konten_orca'] = wert
+    if wert is None or type(wert) is int and wert >= 0:
+        ce.schema_pruefen('realkosten', d)
+    else:
+        with pytest.raises(ValueError):
+            ce.schema_pruefen('realkosten', d)
 
 
 def test_schema_herzschlag_ohne_wartende():

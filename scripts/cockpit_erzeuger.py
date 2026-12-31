@@ -349,6 +349,10 @@ def schema_pruefen(quelle, daten):
             raise ValueError("Quarantäne: keine lesbare Zeile; " + "; ".join(daten["hinweise"]))
     pruefe(daten, SCHEMATA[quelle])
     if quelle == 'realkosten':
+        if 'konten_orca' in daten:
+            pruefe(daten['konten_orca'], nullable(int), 'realkosten.konten_orca')
+            if daten['konten_orca'] is not None and daten['konten_orca'] < 0:
+                raise ValueError('realkosten.konten_orca: negative Kontenzahl')
         # E8b-6: additiv wie gruppen; alte Ausgaben bleiben gueltig.
         for feld, schema in (('cache_fehlt', {str: int}), ('aufschlag_offen_usd', {str: ZAHL}),
                              ('aufschlag_unbekannt', {str: int}), ('token_arten_tage', {str: [str]})):
@@ -766,6 +770,15 @@ def quellprozess(befehl, *, stdout, stderr, timeout):
 
 
 def sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
+    """E8c: Sperre umfasst Lesen, Prozess und Austausch, auch im Takt."""
+    if quelle != 'realkosten':
+        return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
+    Path(ziel).mkdir(parents=True, exist_ok=True)
+    with lauf_sperre(ziel, 'realkosten.lock'):
+        return _sammeln_quelle(quelle, befehl, ziel, zeitgrenze=zeitgrenze, uhr=uhr)
+
+
+def _sammeln_quelle(quelle, befehl, ziel, *, zeitgrenze=ZEITGRENZE_S, uhr=jetzt_iso):
     pfad = Path(ziel) / "assets" / "daten" / (quelle + ".json")
     pfad.parent.mkdir(parents=True, exist_ok=True)
     alt = None
@@ -966,6 +979,11 @@ def vorlagen_kopieren(ziel, vorlagen, port):
     # atomar schreibt mit newline="\n" ebenfalls ohne Zeilenumwandlung.
     with (vorlagen / "glance.yml").open(encoding="utf-8", newline="") as f:
         config = f.read()
+    # E8c Schutz-Wertetabelle: 47932, neben den bestehenden lokalen Diensten.
+    abo_port = int(os.environ.get('KS_ABO_PORT', '47932'))
+    if not 1 <= abo_port <= 65535:  # TCP-Portbereich, kein stiller Ersatzwert.
+        raise ValueError('KS_ABO_PORT muss zwischen 1 und 65535 liegen')
+    config = config.replace('@@ABO_PORT@@', str(abo_port))
     config = config.replace("@@PORT@@", str(port)).replace("@@ASSETS@@", assets)
     json_daten = ziel / "assets" / "daten"
     json_daten.mkdir(parents=True, exist_ok=True)
@@ -981,7 +999,9 @@ def vorlagen_kopieren(ziel, vorlagen, port):
                 # koennte eine alte Browser-Kopie weiterverwenden lassen.
                 # Zielbytes nach dem Kopieren hashen, nicht Zeitstempel/Quelle.
                 for name, platzhalter in (("cockpit.js", "@@JS_V@@"),
-                                          ("cockpit.css", "@@CSS_V@@")):
+                                          ("cockpit.css", "@@CSS_V@@"),
+                                          ("abo_eingabe.js", "@@ABO_JS_V@@"),
+                                          ("abo_eingabe.css", "@@ABO_CSS_V@@")):
                     if platzhalter in config:
                         version = hashlib.sha256((ziel / "assets" / name).read_bytes()).hexdigest()[:12]
                         config = config.replace(platzhalter, version)

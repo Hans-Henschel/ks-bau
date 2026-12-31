@@ -64,6 +64,60 @@ Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
 Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
 keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
 
+### Lokaler Abo-Dienst (E8c-2)
+
+- Zweck: `scripts/cockpit_abo_dienst.py` liefert den Stand für „Was Du zahlst“
+  und nimmt genau acht feste Aktionen an. Schreiben der Liste ausschließlich
+  über `cockpit_realkosten.ausfuehren()`. Der vollständige JSON-Vertrag steht
+  im Modul-Kopf; Browser-Seite (E8c-3) und Windows-Aufgabe (E8c-4) folgen separat.
+- Start: `python scripts/cockpit_abo_dienst.py` (auch `pythonw` möglich).
+  Ausgabeort wie der Sammler über `KS_COCKPIT_ORDNER`, Preisliste über den
+  vorhandenen Ablagevertrag (`KS_ABLAGE_ORDNER` nur in Tests umlenken).
+  Nur `127.0.0.1`, Dienst-Port **47932**, über `KS_ABO_PORT` änderbar;
+  Glance-Port **8080**, über `KS_COCKPIT_PORT` änderbar. Ungültig oder belegt:
+  Exit **1** mit Grund in `abo_dienst_<JJJJ-MM>.jsonl`, kein Ersatz-Port.
+  Orca-Pfad wie im Takt über `orca_fuer_kind()`; keine eigene Orca-Abfrage
+  des Diensts, `konten_orca` stammt aus der letzten Quellenhülle (optional,
+  unbekannt ist `null`, nie eine erfundene 0).
+- Schutz: Host genau einmal, exakt `127.0.0.1:<Dienst-Port>`; Origin genau
+  einmal und exakt `http://127.0.0.1:<Glance-Port>` oder `http://localhost:<Glance-Port>`,
+  auch beim Lesen. Freigabe nur dieser Herkunft, nie `*`. Pro Start neues
+  Merkmal, nur in `GET /stand`, Pflicht in `X-KS-Merkmal` bei `POST /eingabe`.
+  `OPTIONS` nur für diese beiden Pfade. Nur JSON, höchstens **2048 Byte**
+  und **80 Zeichen je Feld** (W13 Schutz-Wertetabelle, BAUCH; längere Eingaben
+  abgewiesen). Hängende Verbindung endet nach **10 s** (W13, BAUCH, Schaden:
+  aufgestaute Verbindungen); parallele Anfragen laufen unabhängig.
+- Wirkung: je Eingabe ein Zeitpunkt für Vorprüfung, Berlin-Tag und Journal;
+  Kennung bleibt unter dem Ablage-Schloss eindeutig. Gleiche Zahlung fragt
+  nach, zukünftiger Zahltag wird abgewiesen. Die Antwort enthält den neuen
+  Stand und die letzten **acht** Eingaben (Entwurf A), ohne Journal-Snapshots.
+  Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
+  gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
+  Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
+  Nur eine ausdrückliche Merkmal-Abweisung darf die spätere Seite einmal
+  wiederholen; andere Fehler niemals still wiederholen.
+- Übersicht: sofort nur `preisliste` und `rk_zahlt` mit `preisteil()` /
+  `preiskachel()` nachziehen, an `rk_bringt` „neuer Preis wird noch eingerechnet“
+  anhängen. Dann höchstens ein laufender und ein folgender Quellenlauf über
+  `sammeln_quelle('realkosten', ...)`; unveränderte Quellgrenze **120 s**
+  (Erzeuger V2). Dieselbe `realkosten.lock` umfasst im Sammler Lesen bis
+  Austausch, im Sofortschritt ebenfalls. `index.json` bleibt unberührt.
+  Ohne Langfuse-Zugang kein voller Lauf und keine Überschreibung guter
+  Ertragszahlen; Hinweis „Was das Abo bringt rechnet beim nächsten Durchlauf nach.“
+- Protokoll: `abo_dienst_<JJJJ-MM>.jsonl` im Ausgabeort, nur Zeit und feste
+  Ereignisse/Statuscodes (beim Startfehler zusätzlich ein fester Grund), keine
+  Namen, Beträge, Merkmale oder Anfrageinhalte. Ist das Protokoll nicht
+  schreibbar, melden folgende HTTP-Antworten das im Feld `hinweise`; eine
+  Speicherantwort reißt deswegen nicht ab, es gibt keinen stillen Ersatzort.
+  Änderungen der geladenen Dienst-Dateien beenden den Dienst geordnet nach
+  laufenden Anfragen/Nachzug; Prüfung alle **0,5 s** (Python-
+  `serve_forever`-Standard, keine Anfrage wird dafür abgebrochen).
+- Rückweg: Dienst nicht mehr starten/beenden; Leseseite und Preisliste bleiben.
+  Kein Installieren einer Aufgabe, keine Anmeldung, kein Löschen von Daten.
+  Tests: die vier Dateien `test_cockpit_{abo_dienst,erzeuger,realkosten,realkosten_quelle}.py`,
+  unabhängige Dateien mit höchstens drei Prozessen. Browser und Windows-Betrieb
+  sind damit ausdrücklich nicht abgenommen.
+
 ### Speicher-Befehle (E8c-1)
 
 `scripts/cockpit_realkosten.py` bietet zusätzlich:
@@ -76,6 +130,8 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   vorhandenes Segment gilt nicht als verworfen.
 - `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
   Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
+  Steht als jüngster Eintrag ein noch offener geplanter Preis in der Zukunft,
+  wird `weiter` abgewiesen („Kein beendetes Abo“), statt den Plan zu verändern.
 - `keine-aufladung <Anbieter> <JJJJ-MM>` meldet den Monat vollständig ohne
   Aufladung. Eine doppelte Marke wird ohne Journal-Eintrag abgewiesen
   („ist schon so eingetragen“). Das optionale Feld `keine_aufladung` fehlt
@@ -96,7 +152,10 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   Rücknahme wie bisher. Für Zahlungen, Marken und `aufladbar` gelten allein die
   normalen Befehlsregeln beim Abspielen. Braucht eine spätere Eingabe die
   zurückgenommene, lautet die Abweisung: „Eine spätere Eingabe baut darauf auf:
-  <Eingabe>. Bitte zuerst diese zurücknehmen.“ Ein nicht bestimmbares
+  <Eingabe>. Bitte zuerst diese zurücknehmen.“ Scheitert dagegen eine bisher
+  unwirksame, gerade wiederherzustellende Eingabe, nennt die Meldung deren
+  fehlende Voraussetzung und rät, zuerst deren Rücknahme aufzuheben (nicht die
+  bereits unwirksame Eingabe nochmals zurückzunehmen). Ein nicht bestimmbares
   Journal-Datum wird laut abgewiesen, nie durch heute ersetzt. Bestehende Listen
   bleiben lesbar. Zeit-Kennungen sind unter dem Schloss eindeutig; Journal-Form
   und `zurueck` bleiben unverändert.

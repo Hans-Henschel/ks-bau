@@ -759,7 +759,7 @@ def _vergleichsstand(daten):
     return stand
 
 
-def _neu_abspielen(journal, wirksam, start):
+def _neu_abspielen(journal, wirksam, start, bisher_wirksam=None):
     neu = {**deepcopy(journal[start]['vorher']), 'journal': []}
     for i in range(start, len(journal)):
         z = journal[i]
@@ -775,6 +775,9 @@ def _neu_abspielen(journal, wirksam, start):
         try:
             _anwenden(neu, z['eingabe'], heute=tag, journalisieren=False)
         except EingabeAbgewiesen as exc:
+            if bisher_wirksam is not None and i not in bisher_wirksam:
+                raise EingabeAbgewiesen('Voraussetzung fehlt für ' + ' '.join(z['eingabe'])
+                    + ': ' + str(exc) + '. Bitte zuerst deren Rücknahme aufheben.') from exc
             raise EingabeAbgewiesen('Eine spätere Eingabe baut darauf auf: '
                 + ' '.join(z['eingabe']) + '. Bitte zuerst diese zurücknehmen.') from exc
     return _stand(neu)
@@ -807,14 +810,14 @@ def _zuruecknehmen(daten, zeit):
         if stelle is not None and any(
                 j > i and _preisstelle(journal[j]['eingabe']) == stelle for j in neu):
             raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    ergebnis = _neu_abspielen(journal, neu, start)
+    ergebnis = _neu_abspielen(journal, neu, start, bisher_wirksam=alt)
     for feld in OPTIONALE_DATENFELDER - ergebnis.keys():
         daten.pop(feld, None)
     daten.update(ergebnis)
     return []
 
 
-def _anwenden(daten, argv, *, heute=None, journalisieren=True):
+def _anwenden(daten, argv, *, heute=None, journalisieren=True, zeitpunkt=None):
     if argv == ["zurueck"]:
         if not daten["journal"]:
             raise EingabeAbgewiesen("Journal ist leer")
@@ -823,8 +826,9 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True):
             daten.pop(feld, None)
         daten.update(deepcopy(vorher))
         return
-    if heute is None:
-        heute = _heute()
+    if journalisieren:
+        zeitpunkt = _jetzt() if zeitpunkt is None else zeitpunkt
+        heute = datetime.fromisoformat(zeitpunkt).astimezone(ANZEIGE_ZONE).date()
     vorher = _stand(daten)
     meldungen = []
     match argv:
@@ -942,7 +946,7 @@ def _anwenden(daten, argv, *, heute=None, journalisieren=True):
     _daten_pruefen(_stand(daten))
     if not journalisieren:
         return meldungen
-    zeit = _jetzt()
+    zeit = zeitpunkt
     kennungen = {z['zeit'] for z in daten['journal']}
     # Alte Kennungen bleiben Text laut Journal-Vertrag, nur die eigene Zeit wird gerechnet.
     while zeit in kennungen:
@@ -963,7 +967,7 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None):
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
     Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
@@ -971,6 +975,8 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
     verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
     entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
 
+    zeitpunkt ist optional eine bereits einmal gelesene ISO-Zeit mit Zone;
+    der Dienst nutzt sie auch fuer seine Vorpruefung. Sonst unter dem Schloss.
     vorpruefung(daten) darf mit EingabeAbgewiesen abbrechen und laeuft unter
     dem Schloss auf dem frisch gelesenen Stand, bevor etwas geaendert wird.
     erwartete_zeit schuetzt Ruecknahme vor fremder neuer Eingabe. Vergleich
@@ -998,12 +1004,14 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
             if argv == ['zurueck'] and erwartete_zeit is not None:
                 if not daten['journal'] or daten['journal'][-1]['zeit'] != erwartete_zeit:
                     raise EingabeAbgewiesen('Die letzte Eingabe hat sich geaendert. Bitte zuerst die neue letzte Eingabe ansehen.')
+            # Genau ein Zeitpunkt fuer Vorpruefung, Tagesrechnung und Journal.
+            eingabezeit = _jetzt() if zeitpunkt is None else zeitpunkt
             if vorpruefung is not None:
                 vorpruefung(daten)
             ruecknahme = None
             if len(argv) == 2 and argv[0] == 'zuruecknehmen':
                 ruecknahme = next((z['eingabe'] for z in daten['journal'] if z['zeit'] == argv[1]), None)
-            rueckmeldungen = _anwenden(daten, argv)
+            rueckmeldungen = _anwenden(daten, argv, zeitpunkt=eingabezeit)
             if ruecknahme is not None:
                 aenderungszeilen.extend(rueckmeldungen)
                 aenderungszeilen.append('Zurueckgenommen: ' + ' '.join(ruecknahme))

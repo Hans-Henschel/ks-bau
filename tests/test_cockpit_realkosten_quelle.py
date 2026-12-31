@@ -21,6 +21,28 @@ import cockpit_realkosten as rk
 from test_cockpit_claude_verbrauch import lesen as orca, quelle, zeile, JETZT, TAG, OPUS
 from test_cockpit_nichtclaude_verbrauch import welt as welt, preis, zeile as beobachtung, MODELL, MIO
 
+def test_w16_preisteil_gleich_vollem_lauf(daten, monkeypatch):
+    # Nachbar: test_realkosten_quelle_angeschlossen; neu: dieselbe Projektion
+    # fuer Sofort-Schritt und Voll-Lauf, ohne zweiten Orca-Aufruf.
+    import cockpit_realkosten_quelle as q
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: 5)
+    aus = daten[0]()
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: pytest.fail('Orca im Preisteil'))
+    p = q.preisteil(jetzt=JETZT, konten=5)
+    assert p == aus['preisliste']
+    assert q.preiskachel(p, 5) == aus['kacheln']['rk_zahlt']
+
+
+@pytest.mark.parametrize('konten', [None, 0, 5])
+def test_w16_konten_orca_im_ergebnis(daten, monkeypatch, konten):
+    # Nachbar: Kontenvergleich-Kachel; neu: maschinenlesbarer nullable Wert.
+    monkeypatch.setattr('cockpit_orca_limits.konten_zahl', lambda: konten)
+    aus = daten[0]()
+    assert 'konten_orca' in aus and aus['konten_orca'] == konten
+    if konten is None:
+        assert aus['konten_orca'] is None
+
+
 @pytest.fixture(autouse=True)
 def _w16_keine_echten_konten(monkeypatch):
     # Auch Quelltests ohne daten-Fixture duerfen die echte CLI nicht erreichen.
