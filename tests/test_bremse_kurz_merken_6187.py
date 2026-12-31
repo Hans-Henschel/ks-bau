@@ -567,12 +567,13 @@ def test_bremse_stellt_konto_30_minuten_zurueck(tmp_path, monkeypatch):
 
 
 def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
+    # #6084: Hans laedt nicht nach; belegtes Guthaben 24 h statt 3 h.
     for i, umgekehrt in enumerate((False, True)):
         leer = finding("429: insufficient credits")
         befunde = [leer, finding()] if umgekehrt else [finding(), leer]
         sperren, _, retour = merke(tmp_path / (str(i) + ".json"), *befunde)
-        assert sperren["commandcode"]["bis"] == 11800
-        assert sperren["commandcode"]["grund"] == "kontingent_erschoepft"
+        assert sperren["commandcode"]["bis"] == 87400
+        assert sperren["commandcode"]["grund"] == pr.GRUND_GUTHABEN
         assert len(retour) == 1 and leer["ausfall_art"] == "Limit"
     pfad = str(tmp_path / "lang.json")
     assert pr.merke_sperre("commandcode", grund="kontingent_erschoepft",
@@ -583,8 +584,8 @@ def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
     pfad = tmp_path / "spaeter.json"
     merke(pfad, finding())
     sperren, _, _ = merke(pfad, finding("429: insufficient credits"), jetzt=1100)
-    assert sperren["commandcode"]["bis"] == 11900
-    assert sperren["commandcode"]["grund"] == "kontingent_erschoepft"
+    assert sperren["commandcode"]["bis"] == 87500
+    assert sperren["commandcode"]["grund"] == pr.GRUND_GUTHABEN
     # Beide Quellen zaehlen: Endbefund und abgeloester Fehlversuch.
     for i, (ende, alt) in enumerate((
             ([finding()], [finding("429: insufficient credits")]),
@@ -592,8 +593,8 @@ def test_leeres_konto_und_laengere_sperre_gehen_vor(tmp_path):
         pfad = str(tmp_path / ("verworfen%d.json" % i))
         gc._merke_kontingent_sperren(ende, verworfen=alt, pfad=pfad,
                                     jetzt=1000, melder=lambda t: None)
-        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["grund"] == "kontingent_erschoepft"
-        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["bis"] == 11800
+        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["grund"] == pr.GRUND_GUTHABEN
+        assert pr.lies_sperren(pfad, jetzt=1000)["commandcode"]["bis"] == 87400
 
 
 

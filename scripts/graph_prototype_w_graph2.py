@@ -6234,7 +6234,9 @@ def erstwahl(rolle, profil):
             sys.stderr.write("[ERSTWAHL] %s: Konto gebremst; kein freies Konto, "
                              "letzter Ausweg: %s\n"
                              % (rolle, ", ".join(sorted({k["konto"] for k in frei}))))
-    if statistik.get("kontingent_leer"):
+    if statistik.get("kontingent_leer") and (
+            not kand or any(e not in statistik.get("guthaben_leer", ())
+                            for e in statistik["kontingent_leer"])):
         # Sobald der Stand Konten entfernt hat, zaehlt wie bei der Bau-Wahl
         # zuerst ein Kandidat ohne Merker-Sperre als frei. Kurze Bremsen
         # bleiben als letzter Ausweg waehlbar.

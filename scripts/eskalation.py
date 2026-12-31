@@ -948,7 +948,10 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     import kontingent_stand                                  # noqa: PLC0415
     stand = kontingent_stand.stand_wert(kontingent)
     stand_lesbar = bool(stand and stand.get("lesbar"))
+    import pruefer_rotation
+    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
     kontingent_leer = []
+    guthaben_leer = []
     kontingent_gemeldet = set()
     roh, unbelegt, ohne_bau = [], [], []
     if rolle == "pruefer":
@@ -1001,6 +1004,18 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
                 continue
         kto = gegencheck.konto(model, cli=cli)
         kontingent_wert = None
+        if sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+            bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
+            if kto not in kontingent_gemeldet:
+                kontingent_gemeldet.add(kto)
+                melder("[eskalation] Konto %s: Guthaben leer; Wiederwahl ab %s."
+                       % (kto, kontingent_stand.bis_kurz(bis)))
+            eintrag = (cli, model, fam, bis)
+            kontingent_leer.append(eintrag)
+            guthaben_leer.append(eintrag)
+            ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
+                                   % kontingent_stand.bis_kurz(bis)))
+            continue
         if stand_lesbar:
             kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
             if kontingent_wert["status"] == "leer":
@@ -1032,6 +1047,7 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
         roh.append(eintrag)
     if statistik is not None:
         statistik["kontingent_leer"] = list(kontingent_leer)
+        statistik["guthaben_leer"] = list(guthaben_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1071,17 +1087,18 @@ def kandidaten(rolle, ausschluss_familien=(), *, kandidaten_fn=None,
     # nie nach hinten rutschte. Analog zum direkten Pruef-Weg (gegencheck.py:
     # 571/:579): die Sperre lesen und als `gesperrt=` durchreichen. Fail-soft —
     # faellt der Vermerk aus, ist die Menge leer und alles bleibt wie vorher
-    # (der MERKER ist kein Ausschluss, nur ein Rang-Merkmal; die Stand-Bewertung
-    # `kontingent_stand` dagegen ueberspringt leere Konten schon oben).
-    sperren = pruefer_rotation.lies_sperren(rotation_pfad)
-    if sperren:
+    # (ausser Guthaben bleibt der Merker ein Rang-Merkmal; Guthaben und
+    # laut Stand leere Konten sind bereits oben ausgeschlossen).
+    hinten = {k: v for k, v in sperren.items()
+              if v.get("grund") != pruefer_rotation.GRUND_GUTHABEN}
+    if hinten:
         # P0 "keine stillen Limits": wer nach hinten sortiert, sagt es laut.
         gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
         melder("[eskalation] HINWEIS: %d Konto/Route(n) "
                "stehen HINTEN, nicht draussen: %s"
-               % (len(sperren), ", ".join(
+               % (len(hinten), ", ".join(
                    "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
-                   for k in sorted(sperren))))
+                   for k in sorted(hinten))))
     geordnet = pruefer_rotation.sortiere(roh, rolle=rolle, gesperrt=sperren)
     import modell_hinweise                                    # noqa: PLC0415
     # Reserve wird von gegencheck.kandidaten_pruefer neu sortiert und dort angezeigt.
@@ -1269,7 +1286,8 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = pr.reihum(geeignet, zuletzt)
     frei = []
     for k in geeignet:
-        if (bau_rolle or pruef_art == "smoke") and k["konto"] in sperren:
+        if (bau_rolle or pruef_art == "smoke"
+                or sperren.get(k["konto"], {}).get("grund") == pr.GRUND_GUTHABEN) and k["konto"] in sperren:
             aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
         else:
             frei.append(k)
@@ -2940,8 +2958,9 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
             # gegengerechnet (kein neuer Abruf, keine Reservierung). Ergaebe sie
             # dann einen brauchbaren Ersatz, ist Kontingent der Grund: kein Zen-Griff.
             gegen = []
-            if stand["lesbar"] and (stat_norm.get("kontingent_leer")
-                                      or stat_norm.get("kontingent_ausgeschlossen")):
+            if ((stand["lesbar"] or stat_norm.get("kontingent_leer"))
+                    and (stat_norm.get("kontingent_leer")
+                         or stat_norm.get("kontingent_ausgeschlossen"))):
                 stat_gegen = {}
                 gegen = [k for k in _brauchbar(_pruef_kandidaten(
                     kontingent_wert=False, stat=stat_gegen,
@@ -2998,9 +3017,9 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     basis_grund += hinweis
                     if ersatz:
                         kand = [ersatz]
-                    elif stand["lesbar"]:
-                        # Ohne lesbaren Stand gilt der bisherige Merker-Weg, auch
-                        # fuer Grund und Entscheidungsfelder: keine Gegenrechnung.
+                    elif stand["lesbar"] or stat_reserve.get("kontingent_leer"):
+                        # #6084: belegtes Guthaben erklaert die Rueckkehr auch ohne
+                        # lesbaren Stand. Andere Merker behalten den bisherigen Weg.
                         gegen_r = []
                         if (stat_reserve.get("kontingent_leer")
                                 or stat_reserve.get("kontingent_ausgeschlossen")):
