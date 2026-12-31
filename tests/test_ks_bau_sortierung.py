@@ -74,6 +74,15 @@ def test_jede_datei_genau_eine_seite(sortierung, monkeypatch):
     assert any("genau eine Seite" in b for b in sortierung.pruefen(["notizen.txt"], regeln()))
 
 
+def test_eigene_liste_ist_ohne_befund(sortierung, capsys):
+    # Fehler: tote Einzelzeilen oder andere Befunde im echten Repo bleiben
+    # unbemerkt; die bisherigen Repo-Tests pruefen nur Seiten und Doku-Links.
+    repo = Path(__file__).resolve().parents[1]
+    rc = sortierung.main(["pruefen", "--wurzel", str(repo)])
+    aus = capsys.readouterr()
+    assert rc == 0, aus.out + aus.err
+
+
 def test_readme_und_license_sind_produkt(sortierung):
     # Vorab gefangener Fehler: README.md und LICENSE fallen ohne ausdrueckliche
     # Produkt-Muster auf Papier zurueck und fehlen damit im Export.
