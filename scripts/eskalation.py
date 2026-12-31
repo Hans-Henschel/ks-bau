@@ -2977,7 +2977,8 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                     (k["cli"], model_registry.startname(k["model"])) for k in gegen}
                 passend_leer = any(
                     (cli, model_registry.startname(model)) in erlaubte_paare
-                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or [])
+                    for cli, model, _fam, _bis in stat_norm.get("kontingent_leer") or []
+                    if (cli, model, _fam, _bis) not in (stat_norm.get("guthaben_leer") or []))
                 if passend_leer and bis is not None:
                     # #6085: erst auffuellen (ohne Zen), dann erst das Ende.
                     abbruch, ersatz, hinweis = _familien_ersatz(mit_zen=False)

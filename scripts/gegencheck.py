@@ -929,6 +929,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                        and not kontingent_gegenrechnung)
     kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
     kontingent_leer = []         # (cli, model, familie, bis) der Stand-Ausgeschlossenen
+    guthaben_leer = []           # Teilmenge: nur wegen Guthaben ausgeschlossen (#6084)
     kontingent_gemeldet = set()
     erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
     sperr_nr = {}
@@ -990,6 +991,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                 melder("[gegencheck] Konto %s: Guthaben leer; Wiederwahl ab %s."
                        % (kto, kontingent_stand.bis_kurz(bis)))
             kontingent_leer.append((cli, model, fam, bis))
+            guthaben_leer.append((cli, model, fam, bis))
             ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
                                    % kontingent_stand.bis_kurz(bis)))
             continue
@@ -1057,6 +1059,7 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
         # `nicht_pruefbar` im Bericht.
         statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
         statistik["kontingent_leer"] = list(kontingent_leer)
+        statistik["guthaben_leer"] = list(guthaben_leer)
 
     if unbelegt:
         gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
@@ -1602,7 +1605,8 @@ def waehle_pairing(key, pruefer_override=None, kandidaten_fn=None,
         # ein Smoke-Merker der fehlenden Familie allein verhindert Zen nicht.
         passend_leer = any(
             fam not in (statistik.get("familien") or ())
-            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or [])
+            for _cli, _model, fam, _bis in statistik.get("kontingent_leer") or []
+            if (_cli, _model, fam, _bis) not in (statistik.get("guthaben_leer") or []))
         if passend_leer and kontingent_bis is not None:
             melder("[gegencheck] HINWEIS: Kontingent ist der Grund — leere "
                    "Konten uebersprungen, frei ab %s; die Zen-Notfall-Reserve "
@@ -4396,17 +4400,26 @@ def _merke_kontingent_sperren(findings, verworfen=None, pfad=None, melder=None,
             kto = konto(f.get("model"), cli=f.get("cli"))
             if not kto:
                 continue
-            if kto in gesehen:
-                f.update(gesehen[kto])
-                continue
-            info = {}
             # Fuer die Dauer den UNGEKUERZTEN belegten Kanal verwenden; die
             # vorhandene Absage-Funktion liefert absichtlich nur 400 Zeichen.
             text = "\n".join(_anbieter_zeilen(f))
             if (f.get("strukturierter_fehler_art") == "provider"
                     and (f.get("strukturierter_fehler_text") or "").startswith(beleg)):
                 text += "\n" + f["strukturierter_fehler_text"]
-            guthaben = "insufficient credits" in text.lower()
+            import eskalation                                # noqa: PLC0415
+            # #6084: Beleg und Bremse je Zeile pruefen. Ein anderer belegter
+            # Limit-Text macht eine daneben zitierte Bremse nicht zu Guthaben.
+            guthaben_zeile = next(
+                (z for z in text.splitlines()
+                 if "insufficient credits" in z.lower()
+                 and not eskalation._MUSTER_ABSAGE_GLEICHZEITIG.search(z)), None)
+            guthaben = guthaben_zeile is not None
+            if kto in gesehen and (not guthaben or gesehen[kto].get("guthaben_wiederwahl")):
+                f.update(gesehen[kto])
+                continue
+            if guthaben:
+                beleg = guthaben_zeile.strip()[:400]
+            info = {}
             dauer = None if guthaben else adapter_puls.reset_dauer_s(text)
             ok, bis = pruefer_rotation.merke_sperre(
                 kto, grund=(pruefer_rotation.GRUND_GUTHABEN if guthaben

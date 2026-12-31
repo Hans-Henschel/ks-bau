@@ -290,7 +290,7 @@ _CLAUDE_LIMIT = re.compile(r"You['\u2019]ve hit your (?:[\w-]+ ){0,2}limit\b")
 _KONTO = r"[a-z][a-z0-9_-]{0,30}"
 _UHR = (r"(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?, )?\d{1,2}(?::\d{2})?(?:am|pm)")
 _ZONE = r"[A-Za-z_]{1,20}/[A-Za-z_]{1,20}"
-_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}|{_UHR}(?: {_ZONE})?)"
+_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}(?: (?:UTC|CET|CEST))?|{_UHR}(?: {_ZONE})?)"
 _RESETS = re.compile(rf"\bresets ({_UHR})(?: \(({_ZONE})\))?")
 _LEER = rf"{_KONTO} \(frei (?:unbekannt|{_ZEIT})\)"
 _AUSFAELLE = (rf"(?: · Konto leer: {_LEER}(?:, {_LEER})*)?"
@@ -300,8 +300,8 @@ MELDUNG_NICHT_PRUEFBAR = re.compile(
     r"- (?:gegencheck|cli_pong) · exit -?\d+ · \d+\.\d{3} s · "
     r"nicht pruefbar: (?:Kontingent|Anbieter-Stoerung)"
     rf"({_AUSFAELLE} · neuer Versuch: (?:ab {_ZEIT}|Freigabezeit unbekannt)"
-    rf"(?:, Guthaben aufladen|, (?:automatische Wiederwahl "
-    rf"(?:ab {_ZEIT}|nach 24 Stunden)|Wiederwahl nach Anbieterzeit)"
+    rf"(?:, Guthaben aufladen|(?:, (?:automatische Wiederwahl "
+    rf"ab {_ZEIT}|Wiederwahl nach Anbieterzeit))?"
     r" oder anderen freigegebenen Weg nutzen)?)")
 
 
@@ -456,8 +456,8 @@ def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
         if guthaben:
             wiederwahl = [str(f["guthaben_wiederwahl"]) for f in guthaben
                           if f.get("guthaben_wiederwahl")]
-            rat += (", automatische Wiederwahl ab " + min(wiederwahl)
-                    if wiederwahl else ", automatische Wiederwahl nach 24 Stunden")
+            if wiederwahl:
+                rat += ", automatische Wiederwahl ab " + min(wiederwahl)
         else:
             rat += ", Wiederwahl nach Anbieterzeit"
         rat += " oder anderen freigegebenen Weg nutzen"
