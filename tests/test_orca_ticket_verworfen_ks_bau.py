@@ -2013,6 +2013,70 @@ def test_halb_geloeschter_ordner_ist_eine_wirkung(bauen, capsys, monkeypatch, se
     assert _git(haupt, "branch", "--list", ZWEIG), out
 
 
+def test_zustand_unlesbar_vor_erster_wirkung_oeffnet_wieder(bauen, capsys, monkeypatch):
+    """Fehler: Ticket bleibt zu, obwohl nichts geraeumt ist.
+
+    Naechster: test_waehrend_des_raeumens_wieder_geoeffnet_haelt_an; neu: Lesefehler vor der ersten
+    Wirkung. Rueckverfolgung: Bauplan V1 | "Dasselbe gilt fuer jeden Fehler vor der ersten Raeum-Wirkung"
+    """
+    w = bauen()
+    original, gegengelesen = w.gh, []
+
+    def gh(*a):
+        if a[:2] == ("issue", "view") and gegengelesen and any("state" in x for x in a):
+            raise ot.Abbruch("GitHub nicht erreichbar")
+        antwort = original(*a)
+        if a[:2] == ("issue", "view") and "state,stateReason" in a:
+            gegengelesen.append(True)
+        return antwort
+
+    monkeypatch.setattr(w, "gh", gh)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and gegengelesen and "Ticket-Zustand unlesbar" in out, out
+    assert "nichts geraeumt" in out and "wieder geoeffnet" in out, out
+    assert w.hat("gh", "issue", "reopen"), out
+    steht(w, out, vermerk=True)
+
+
+@pytest.mark.parametrize("lage", ["offen", "unlesbar"])
+def test_wieder_geoeffnet_waehrend_der_letzten_seite_meldet_offen(bauen, capsys, monkeypatch, lage):
+    """Fehler: Ergebnis sagt "zu", obwohl das Ticket offen ist.
+
+    Naechster: test_waehrend_des_raeumens_wieder_geoeffnet_haelt_an; neu: Wechsel erst in der letzten
+    Seite, nach der keine Lesung vor einer Seite mehr folgt. `unlesbar`: Hinweis, Ergebnis bleibt.
+    Rueckverfolgung: Bauplan V1 | "Nach der ersten Raeum-Wirkung bleibt das Ticket zu, und die Meldung
+    nennt, was schon weg ist"
+    """
+    w = bauen()
+    original_orca, original_gh, code_weg = w.orca, w.gh, []
+
+    def orca(*a):
+        antwort = original_orca(*a)
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.code)):
+            code_weg.append(True)
+            if lage == "offen":
+                w.state = "OPEN"
+        return antwort
+
+    def gh(*a):
+        if lage == "unlesbar" and code_weg and a[:2] == ("issue", "view") and "state" in a:
+            raise ot.Abbruch("GitHub nicht erreichbar")
+        return original_gh(*a)
+
+    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "gh", gh)
+    rc, out = lauf(w, capsys)
+    assert code_weg and not w.code.exists() and not w.target.exists(), out
+    assert not w.hat("gh", "issue", "reopen"), out
+    if lage == "unlesbar":
+        assert rc == 0 and "Hinweis: Ticket-Zustand unlesbar" in out, out
+        assert "verworfen, gesichert" in out and w.state == "CLOSED", out
+        return
+    assert rc == 1 and "Ticket inzwischen wieder geoeffnet" in out, out
+    assert "bereits geraeumt: papier, code" in out and "verworfen, gesichert" not in out, out
+    assert w.state == "OPEN", out
+
+
 def _beschreibbar(funktion, pfad, _):
     os.chmod(pfad, stat.S_IWRITE)
     funktion(pfad)

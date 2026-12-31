@@ -353,8 +353,11 @@ danach Wiederholung.
 
 Vor jeder Seite liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
 der Lauf ohne weitere Wirkung mit „Ticket inzwischen wieder geoeffnet“ und dem, was schon
-geräumt ist; ist der Zustand unlesbar, endet er ebenso („Ticket-Zustand unlesbar“). In beiden
-Fällen schließt er nicht erneut und öffnet nicht.
+geräumt ist; er schließt dann nicht erneut und öffnet nicht. Ist der Zustand unlesbar, endet er
+mit „Ticket-Zustand unlesbar“ und räumt nicht weiter: Ist noch nichts geräumt, öffnet er ein in
+diesem Lauf geschlossenes Ticket wieder; danach bleibt es zu. Nach der letzten Seite liest der
+Lauf den Zustand noch einmal: Ist das Ticket offen, endet er mit Fehler samt dem Geräumten; ist
+der Zustand unlesbar, steht ein Hinweis in der Ausgabe und das Ergebnis bleibt.
 
 Scheitert `orca worktree rm` oder `git worktree remove`, gilt das nur dann als keine Wirkung,
 wenn die Seite nachweislich unverändert ist: Git-Registrierung und Git-Verzeichnis da, Status

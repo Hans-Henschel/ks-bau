@@ -4783,7 +4783,11 @@ def _verwerfen_seite_unveraendert(naht, s, kopf, beleg):
 
 
 class _TicketNichtZu(Abbruch):
-    """Waehrend des Raeumens ist das Ticket nicht belegt zu: keine weitere Wirkung, auch nicht am Ticket."""
+    """Waehrend des Raeumens ist das Ticket nicht belegt zu: keine weitere Raeum-Wirkung."""
+
+
+class _TicketOffen(_TicketNichtZu):
+    """Belegt wieder offen: auch am Ticket nichts mehr, weder schliessen noch oeffnen."""
 
 
 def _verwerfen_ticket_zu_pruefen(naht, nr):
@@ -4792,7 +4796,7 @@ def _verwerfen_ticket_zu_pruefen(naht, nr):
     except (Abbruch, OSError, ValueError, KeyError, TypeError) as exc:
         raise _TicketNichtZu(f"Ticket-Zustand unlesbar: {exc}") from exc
     if zustand == "OPEN":
-        raise _TicketNichtZu("Ticket inzwischen wieder geoeffnet")
+        raise _TicketOffen("Ticket inzwischen wieder geoeffnet")
     if zustand != "CLOSED":
         raise _TicketNichtZu(f"Ticket-Zustand unlesbar: {zustand}")
 
@@ -4840,7 +4844,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     Raeum-Aufruf, nach dem der Ordner nicht nachweislich unveraendert ist. Auch Strg+C
     und `SystemExit` nach dem Sichern laufen ueber dieselbe Ruecknahme und Meldung.
     Vor jeder Seite wird das Ticket gelesen: offen oder unlesbar beendet den Lauf ohne
-    weitere Wirkung, auch ohne Schliessen oder Wiederoeffnen.
+    weitere Raeum-Wirkung. Ein belegt offenes Ticket wird weder geschlossen noch geoeffnet; ist es
+    nur unlesbar und noch nichts geraeumt, wird ein hier geschlossenes wieder geoeffnet.
+    Nach der letzten Seite wird es nochmals gelesen: offen ist ein Fehler, unlesbar nur ein Hinweis.
     Jeder stehende Ordner muss einen leeren Status haben; sonst Handgriff, nie Loeschung der Reste.
 
     Vor jeder Wirkung teilt jeder vorhandene Ordner Git-Verzeichnis und Orca-Repo mit seinem Hauptklon;
@@ -5086,10 +5092,9 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             text = f"abgebrochen ({type(exc).__name__}) {text}".rstrip()
         stand = list(dict.fromkeys(wirkungen + entfernte))
-        if nicht_zu:
-            if not stand and not ausgetragen:
-                text += "; nichts geraeumt"
-        elif not wirkung and abgesetzt:
+        if nicht_zu and not stand and not ausgetragen:
+            text += "; nichts geraeumt"
+        if not wirkung and abgesetzt and not isinstance(exc, _TicketOffen):
             text = _verwerfen_ruecknahme(naht, nr, text)
         if wirkung:
             if not nicht_zu:
@@ -5112,6 +5117,14 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if isinstance(exc, KindArbeitet):
             raise KindArbeitet(text, sitzung=exc.sitzung) from exc
         raise Abbruch(text) from exc
+    # Ein Wiederoeffnen waehrend der letzten Seite faellt keiner Lesung vor einer Seite mehr auf.
+    try:
+        _verwerfen_ticket_zu_pruefen(naht, nr)
+    except _TicketOffen as exc:
+        stand = ", ".join(dict.fromkeys(wirkungen)) or "nichts"
+        raise Abbruch(f"{exc}; bereits geraeumt: {stand}") from exc
+    except _TicketNichtZu as exc:
+        print(f"Hinweis: {exc} (Lesung nach dem Raeumen)", flush=True)
     beleg = ", ".join(f"{s.praefix}{s.zweig} @ {s.sha}" for s in sicherungen)
     return ergebnis(nr, "zu", "weg", "weg", "weg", 0,
                     "; ".join(filter(None, ("verworfen, gesichert: " + beleg, tor.split("\nHinweis:", 1)[0],
