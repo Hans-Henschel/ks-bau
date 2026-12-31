@@ -1515,3 +1515,175 @@ def test_projekt_ordner_auf_anderem_rechner_bricht_ab(bauen, capsys, monkeypatch
     assert rc == 1 and "zielrechner" in out and "--rechner" in out, out
     assert w.state == "OPEN" and w.target.is_dir() and w.code.is_dir() and not marken(w), out
     assert not w.rm_pfade(), out
+
+
+ECHT_WORKTREES = ot.worktrees   # vor jeder Welt gegriffen: `VWelt` ersetzt `worktrees()` durch ein festes Ziel
+
+
+def orca_dazu(w, monkeypatch, eintraege):
+    """Zusaetzliche Orca-Eintraege neben denen der Welt."""
+    original = w.orca
+
+    def orca(*a):
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["worktrees"] += [dict(e) for e in eintraege]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+
+
+@pytest.mark.parametrize("lage", ["alter-ort", "neuer-ort", "unlesbar", "orca-eintrag", "fremdes-repo"])
+def test_code_ordner_steht_ohne_registrierung_haelt_an(bauen, capsys, monkeypatch, tmp_path, lage):
+    """Fehler: stehengebliebener Code-Ordner wird uebersehen und als weg gemeldet.
+
+    Naechster: test_ordner_steht_nach_erfolgreichem_rm_bleibt_geschlossen; neu: Git fuehrt ihn nicht mehr.
+    """
+    w = bauen()
+    monkeypatch.delenv("KS_SYSTEM_ORT", raising=False)
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(w.code.parent))
+    monkeypatch.setattr(ot, "worktrees", ECHT_WORKTREES)
+    if lage in ("orca-eintrag", "fremdes-repo"):
+        anderswo = tmp_path / "anderswo"
+        anderswo.mkdir()
+        repo = "repo-code" if lage == "orca-eintrag" else "repo-fremd"
+        orca_dazu(w, monkeypatch, [{"id": f"{repo}::{anderswo}", "path": str(anderswo), "repoId": repo,
+                                    "branch": f"refs/heads/ticket/{NR}-alt", "hostId": "local",
+                                    "isMainWorktree": False, "childWorktreeIds": [], "parentWorktreeId": None}])
+        rc, out = lauf(w, capsys)
+        if lage == "fremdes-repo":
+            fertig(w, rc, out)
+        else:
+            assert rc == 1 and "Handgriff" in out and str(anderswo) in out, out
+            assert not w.effects, out
+            steht(w, out)
+        assert anderswo.is_dir()
+        return
+    original = w.orca
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.code)):
+            original(*a)                    # Orca und Git tragen aus ...
+            w.code.mkdir()                  # ... ein Rest haelt den Ordner
+            (w.code / "rest.txt").write_text("x", encoding="utf-8")
+            return {}
+        return original(*a)
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and w.state == "CLOSED" and not w.code_entry, out
+    assert str(w.code) not in _git(w.klon, "worktree", "list", "--porcelain"), out
+    monkeypatch.setattr(w, "orca", original)
+    if lage == "neuer-ort":
+        monkeypatch.setattr(ot.wurzeln, "ticket_orte", lambda *a, **k: (str(tmp_path / "leer" / NR), str(w.code)))
+    with monkeypatch.context() as m:
+        if lage == "unlesbar":
+            lstat, ziel = ot.os.lstat, ot.norm(w.code)
+
+            def lstat_kaputt(p, *a, **kw):
+                if ot.norm(p) == ziel:
+                    raise PermissionError("Test: Pfad nicht lesbar")
+                return lstat(p, *a, **kw)
+
+            # `realpath` in `norm()` braucht `lstat` selbst: nur der Orts-Leser bekommt den Fehler.
+            m.setattr(ot.wurzeln, "os", SimpleNamespace(**{**vars(ot.os), "lstat": lstat_kaputt}))
+        rc, out = lauf(w, capsys)
+    assert rc == 1 and ("nicht lesbar" if lage == "unlesbar" else str(w.code)) in out, out
+    if lage != "unlesbar":
+        assert "Handgriff" in out, out
+    assert (w.code / "rest.txt").is_file() and _git(w.klon, "branch", "--list", ZWEIG), out
+    shutil.rmtree(w.code)                   # der genannte Handgriff, eigener tmp_path-Ordner
+    rc, out = lauf(w, capsys)
+    assert rc == 0 and not _git(w.klon, "branch", "--list", ZWEIG), out
+
+
+@pytest.mark.parametrize("seite,art", [("papier", "datei"), ("code", "datei"), ("code", "commit"),
+                                       ("code", "zweig")])
+def test_aenderung_waehrend_rest_austrag_haelt_an(bauen, capsys, monkeypatch, seite, art):
+    """Fehler: Ordner wird mit veraltetem Beleg geraeumt.
+
+    Naechster: test_orca_rest_neben_vorhandenem_ordner_wird_geraeumt; neu: Aenderung beim Rest-Austrag.
+    """
+    w = bauen()
+    ordner, haupt, repo = ((w.target, w.haupt, "repo-id") if seite == "papier"
+                           else (w.code, w.klon, "repo-code"))
+    zweiter, weg = f"ticket/{NR}-alt", ordner.parent / "alter-ort"
+    _git(haupt, "worktree", "add", "-q", "-b", zweiter, str(weg), "origin/main")
+    shutil.rmtree(weg)  # eigener tmp_path-Worktree; Registrierung absichtlich behalten
+    rest = {"id": f"{repo}::{weg}", "path": str(weg), "branch": "refs/heads/" + zweiter, "repoId": repo,
+            "hostId": "local", "isMainWorktree": False, "childWorktreeIds": [], "parentWorktreeId": None}
+    offen, original = [rest], w.orca
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3] == "id:" + rest["id"]:
+            offen.clear()
+            if art == "datei":
+                (ordner / "waehrenddessen.txt").write_text("x", encoding="utf-8")
+            elif art == "commit":
+                _git(ordner, "commit", "--allow-empty", "-m", "waehrenddessen")
+            else:
+                _git(ordner, "checkout", "-q", "-b", "nebenbei")
+            return {}
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["worktrees"] += [dict(e) for e in offen]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    grund = {"datei": "waehrenddessen.txt", "commit": "HEAD seit", "zweig": "Zweigname seit"}[art]
+    assert rc == 1 and grund in out and "derselbe Befehl setzt fort" in out, out
+    assert not offen and ordner.is_dir() and str(ordner) not in w.rm_pfade(), out
+    assert w.state == "CLOSED" and _git(haupt, "branch", "--list", ZWEIG), out
+
+
+@pytest.mark.parametrize("wann", ["beim-push", "beim-vermerk"])
+def test_waehrend_des_laufs_wieder_geoeffnet_schliesst_nicht(bauen, capsys, monkeypatch, wann):
+    """Fehler: Abnahme-Sperre wird umgangen (Ticket war beim ersten Lesen zu, ist vor dem Schliessen offen).
+
+    Naechster: test_nur_eigenes_schliessen_wird_zurueckgenommen; neu: fremdes Wiederoeffnen.
+    """
+    w = bauen()
+    w.state = "CLOSED"
+    if wann == "beim-push":
+        def oeffnen(a, kw):
+            if a[0] == "push" and "--dry-run" not in a:
+                w.state = "OPEN"
+        inj_git(w, monkeypatch, oeffnen)
+    else:
+        original = w.gh
+
+        def gh(*a):
+            antwort = original(*a)
+            if a[:2] == ("issue", "comment"):
+                w.state = "OPEN"
+            return antwort
+
+        monkeypatch.setattr(w, "gh", gh)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Ticket inzwischen wieder geöffnet; denselben Befehl wiederholen" in out, out
+    assert w.state == "OPEN" and not w.hat("gh", "issue", "close"), out
+    steht(w, out, vermerk=True)
+
+
+@pytest.mark.parametrize("seite", ["papier", "code"])
+def test_neuer_origin_zweig_nach_raeumung_ergaenzt_vermerk(bauen, capsys, seite):
+    """Fehler: neuer Stand auf GitHub fehlt im Vermerk.
+
+    Naechster: test_bereits_geraeumt_ist_wirkungslos; neu: origin-Zweig erst nach der Raeumung.
+    """
+    w = bauen()
+    rc, out = lauf(w, capsys)
+    fertig(w, rc, out)
+    remote, haupt, _, kopf, _ = w.seiten()[seite]
+    spaet = f"ticket/{NR}-spaet"
+    neu = _git(haupt, "commit-tree", kopf + "^{tree}", "-p", kopf, "-m", "spaeter Stand")
+    _git(haupt, "push", "-q", "origin", f"{neu}:refs/heads/{spaet}")
+    rc, out = lauf(w, capsys)
+    praefix = "ks-bau:" if seite == "code" else ""
+    assert rc == 0 and len(marken(w)) == 2, out
+    assert f"{praefix}{spaet}@{neu}" in marken(w)[-1], out
+    assert _git(remote, "rev-parse", spaet) == neu
+    n = len(w.effects)
+    rc, out = lauf(w, capsys)
+    assert rc == 0 and "bereits verworfen und geraeumt" in out and len(w.effects) == n, out

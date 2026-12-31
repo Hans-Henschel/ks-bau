@@ -302,6 +302,10 @@ Alle Trockenlauf-Pushes kommen vor dem ersten echten Push. Ohne ungelandete Arbe
 ohne Fortsetzungsvermerk lautet der Weg weiterhin normales `ende`. Kein Warten auf
 `working`, `blocked` oder `waiting`, keine Stand-Notiz nötig. Unlesbare Quellen sperren.
 Steht der Code-Ordner an beiden Orten, endet der Lauf vor jeder Wirkung (`zweiter_code_ordner()`).
+Ohne Code-Ziel (Git führt den Ordner nicht mehr) zählt die Platte: Steht an einem der beiden
+Code-Orte etwas oder ist ein Ort nicht lesbar, endet der Lauf vor jeder Wirkung; bei stehendem
+Ordner nennt er Handgriff und Pfad. Gleiches gilt für einen lokalen Orca-Eintrag des Tickets, dessen
+Pfad steht und zu keinem geprüften Ordner gehört; Einträge fremder Repos zählen nicht.
 Gesichert und vermerkt werden auch ungelandete origin-Ticket-Zweige neben lokalen Zweigen.
 Ein nicht lesbarer Pfad gilt nie als „geräumt“; war der Austrag (`orca worktree rm` bzw. `git worktree remove`) erfolgreich, zählt dieser trotzdem als Räum-Wirkung und das Ticket bleibt zu.
 
@@ -319,10 +323,16 @@ sperren ebenso. Der Papier-`fetch` läuft nur bei Papier-Marke oder Papier-Antra
 auch bei vollständig geräumtem Ticket erkennbar. Jede Wiederholung prüft die Stände
 aller Vermerke gegen origin: enthalten im Zweig dort oder, wenn er fehlt oder den Stand nicht
 enthält, im frisch geholten `origin/main` derselben Seite; sonst Abbruch, ebenso bei lokal
-unbekanntem Commit. Neue Stände erhalten vor dem Räumen einen weiteren Vermerk.
+unbekanntem Commit. Neue Stände erhalten vor dem Räumen einen weiteren Vermerk, auch ein Zweig, der
+nach vollständiger Räumung nur auf origin neu entstanden ist; erst wenn die Vermerke jeden
+ungelandeten origin-Stand nennen, meldet der Lauf „bereits verworfen und geraeumt“.
 
 Erst alles sichern, dann schließen, dann Papier, Projekt und zuletzt Code räumen.
-Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft. Vor der ersten Räumwirkung
+Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft; Sauberkeit, Zweigname und HEAD
+eines Papier- oder Code-Ordners nochmals nach dem Austrag der Orca-Reste, unmittelbar vor
+`orca worktree rm` (danach nur noch Sitzungs- und Terminal-Lesung). War das Ticket beim ersten
+Lesen zu und ist es vor dem Schließen wieder offen, endet der Lauf mit „Ticket inzwischen wieder
+geöffnet; denselben Befehl wiederholen“, ohne zu schließen oder zu räumen. Vor der ersten Räumwirkung
 wird ein nur in diesem Lauf geschlossenes Ticket bei Fehler wieder geöffnet; danach
 bleibt es zu und derselbe Befehl setzt fort. Projekt-Reste ohne Git sperren. Ein Code-Eintrag ohne
 Ordner darf als Orca-Kinder nur Papier und Projekt dieses Tickets führen, die vor ihm geräumt
