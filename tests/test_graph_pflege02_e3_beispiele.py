@@ -53,17 +53,21 @@ def _report(text, auswertbar=True):
                          "auswertbar": True, "raw_output": "| B1 | Zitat | getragen |"}]}
 
 
-def test_beispiel_6_formfehler_haelt_am_planschreibknoten(
+def test_beispiel_6_formfehler_meldet_und_geht_zu_kontra(
         tmp_path, form_nur_marker, capsys):
     state = _state(tmp_path, plan_docs=[BAUPLAN_REL])
     calls, fake = _bauplan_fake(tmp_path, BAUPLAN_R4)
     out = _lauf(state, fake)
     ergebnis, zeilen = gp._plandoc_waechter_modul().docwacht_tor(
         [str(tmp_path / BAUPLAN_REL)], "plan_pruefung", root=str(tmp_path))
-    assert ergebnis == "halt"
-    assert all(z in out["plandoc_block_grund"] for z in zeilen)
-    assert gp.route_nach_plandoc({**state, **out}) == "__end__"
-    assert "Form der Plan-Dokumente ok" not in capsys.readouterr().err
+    # W13-C2 E3: gleiche Funde voll sichtbar; Weg zu Kontra bleibt frei.
+    assert ergebnis == "weiter"
+    assert not out.get("plandoc_block_grund")
+    assert gp.route_nach_plandoc({**state, **out}) == "kontra_node"
+    text = capsys.readouterr().err
+    assert all(z in text for z in zeilen)
+    assert "⚠ Formfunde gemeldet, hält nicht an — weiter zu Kontra (kein Fertig-Urteil)" in text
+    assert "Form der Plan-Dokumente ok" not in text
     assert len(calls) == 1
 
 
@@ -174,13 +178,15 @@ def test_beispiel_6_notausgang_wie_vorfeld_notiz_nur_einmal(
             gp._vorfeld_plan_doc_pfade(state), "plan_pruefung",
             notausgang=state["docwacht_notausgang"], set_id=state["set_id"],
             welle_id=state["welle_id"])
-        assert entscheid == "notausgang"
-        notiz.assert_called_once()
+        # W13-C2 E3: Formfund gibt weiter, auch mit Notausgang nie eine Notiz.
+        assert entscheid == "weiter"
+        notiz.assert_not_called()
     assert not out.get("plandoc_block_grund")
     assert gp.route_nach_plandoc({**state, **out}) == "kontra_node"
     assert len(calls) == 1
     text = capsys.readouterr().err
-    assert "NOTAUSGANG" in text
+    assert wd.MELDE_PRAEFIX in text and "R4" in text
+    assert "NOTAUSGANG" not in text and "HALT" not in text
     assert "Form der Plan-Dokumente ok" not in text
 
 

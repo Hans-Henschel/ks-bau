@@ -643,16 +643,38 @@ def _entferne_geloest_marker(zeilen: list[str], bild: str) -> bool:
 # --- check ------------------------------------------------------------------
 
 
-def pruefe_ausfaelle(fehler: list[str], hinweise: list[str]) -> None:
-    zeilen = lies(AUSFALL)
-    erlaubt = set(katalog_bilder(zeilen))
+def _akten_schritt(pfad: Path, pruefen, ausfaelle: list[str] | None):
+    """Nur check sammelt Dateiausfaelle; alle anderen Aufrufer werfen wie bisher."""
+    try:
+        return pruefen()
+    except (AktenFehler, OSError, UnicodeError) as exc:
+        if ausfaelle is None:
+            raise
+        ausfaelle.append("[befunde] ABBRUCH: %s: %s: %s" % (pfad, type(exc).__name__, exc))
+        return None
+
+
+def pruefe_ausfaelle(fehler: list[str], hinweise: list[str], *,
+                     ausfaelle: list[str] | None = None) -> None:
+    zeilen = _akten_schritt(AUSFALL, lambda: lies(AUSFALL), ausfaelle)
+    katalog = (_akten_schritt(AUSFALL, lambda: katalog_bilder(zeilen), ausfaelle)
+               if zeilen is not None else None)
+    erlaubt = set(katalog) if katalog is not None else None
     pruefe_einzel_namen("ausfall", fehler)
+    daten = []
+    if zeilen is not None:
+        reihen_daten = _akten_schritt(AUSFALL, lambda: reihe(zeilen), ausfaelle)
+        if reihen_daten is not None:
+            daten.extend((AUSFALL, nr, z) for nr, z in reihen_daten[2])
     for p in einzel_dateien("ausfall"):
-        tabelle = [z for z in lies(p) if z.startswith("|")]
-        if len(tabelle) < 2 or spaltenzahl(tabelle[0]) != SPALTEN + 1 or not re.fullmatch(r"\|[\s:|-]+\|", tabelle[1]):
+        ez = _akten_schritt(p, lambda: lies(p), ausfaelle)
+        if ez is None:
+            continue
+        tabelle = [(i + 1, z) for i, z in enumerate(ez) if z.startswith("|")]
+        if len(tabelle) < 2 or spaltenzahl(tabelle[0][1]) != SPALTEN + 1 or not re.fullmatch(r"\|[\s:|-]+\|", tabelle[1][1]):
             fehler.append("%s  Einzeldatei traegt keinen Tabellenkopf mit Trennzeile (Spalten: %d)"
                           % (_relativ(p), SPALTEN))
-    daten = ausfall_reihe()
+        daten.extend((p, nr, z) for nr, z in tabelle[2:])
     for datei, nr, z in daten:
         ort = "%s:%d" % (_relativ(datei), nr)
         n = spaltenzahl(z)
@@ -676,7 +698,7 @@ def pruefe_ausfaelle(fehler: list[str], hinweise: list[str]) -> None:
         kern = bild_kern(c[3])
         if c[3].strip() in ("?", "—"):
             hinweise.append("%s  Bild offen ('%s') — Einordnung fehlt noch" % (ort, c[3].strip()))
-        elif not kern or kern not in erlaubt:
+        elif erlaubt is not None and (not kern or kern not in erlaubt):
             (fehler if _ab_stichtag(z) else hinweise).append(
                 "%s  Bild %r steht nicht im Katalog (erlaubt: %s, oder '?')"
                 % (ort, c[3][:60], ", ".join(sorted(erlaubt)))
@@ -685,21 +707,27 @@ def pruefe_ausfaelle(fehler: list[str], hinweise: list[str]) -> None:
             (fehler if _ab_stichtag(z) else hinweise).append("%s  Ausfallgrund leer" % ort)
 
     # --- Gelöst-Marker: Waise (Exit 3) · Formfehler (Exit 2) · Widerspruch (Hinweis) ---
+    if erlaubt is None:
+        return  # Katalog-/Marker-Urteile brauchen den lesbaren Katalog.
     marker = _geloest_marker_zeilen(zeilen)
     rel = _relativ(AUSFALL)
     # (Waise, Exit 3) Marker fuer einen Buchstaben, den der Katalog nicht (mehr) kennt —
     # das Werkzeug kann nicht urteilen, also lauter Abbruch statt stillem Gruen.
     for _, _, b, _ in marker:
         if b is not None and b not in erlaubt:
-            raise AktenFehler(
-                "Gelöst-Marker fuer Fehlerbild %r, das der Katalog nicht (mehr) kennt — "
-                "verwaister Marker." % b
-            )
+            def verwaist():
+                raise AktenFehler(
+                    "Gelöst-Marker fuer Fehlerbild %r, das der Katalog nicht (mehr) kennt — "
+                    "verwaister Marker." % b
+                )
+            _akten_schritt(AUSFALL, verwaist, ausfaelle)
     # (Formfehler, Exit 2) Jede Gelöst-Zeile muss die GEMEINSAME Pruefung bestehen — genau
     # das, was `loesen` verlangt: Katalog-Buchstabe · echtes Datum · gueltiger, end-begrenzter
     # Beleg (datei:zeile|commit) · Begruendungssatz. Das lose GELOEST_ANFANG faengt auch
     # halb-getippte Handeintraege, die GELOEST_MARKER gar nicht erst matcht.
-    for i, _, _, p in marker:
+    for i, _, b, p in marker:
+        if b is not None and b not in erlaubt:
+            continue  # Schon als Katalog-Ausfall gemeldet, kein bewiesener Formfehler.
         if p is None or not _geloest_gueltig(*p, erlaubt):
             fehler.append(
                 "%s:%d  Gelöst-Marker ungueltig — erwartet '> **Gelöst X** — DATUM · BELEG · Satz' "
@@ -760,9 +788,12 @@ def _ab_stichtag(zeile: str) -> bool:
     return wert > STICHTAG
 
 
-def pruefe_fehlerbilder(fehler: list[str], hinweise: list[str]) -> None:
-    zeilen = lies(FEHLERBILDER)
-    bauarten = katalog_bauarten(zeilen)
+def pruefe_fehlerbilder(fehler: list[str], hinweise: list[str], *,
+                       ausfaelle: list[str] | None = None) -> None:
+    zeilen = _akten_schritt(FEHLERBILDER, lambda: lies(FEHLERBILDER), ausfaelle)
+    katalog = (_akten_schritt(FEHLERBILDER, lambda: katalog_bauarten(zeilen), ausfaelle)
+               if zeilen is not None else None)
+    bauarten = katalog if katalog is not None else []
 
     doppelt = [w for w, n in collections.Counter(bauarten).items() if n > 1]
     if doppelt:
@@ -778,16 +809,19 @@ def pruefe_fehlerbilder(fehler: list[str], hinweise: list[str]) -> None:
             % ", ".join(bauarten)
         )
 
-    _pruefe_belegfaelle(zeilen, _relativ(FEHLERBILDER), fehler, hinweise)
+    if zeilen is not None:
+        _pruefe_belegfaelle(zeilen, _relativ(FEHLERBILDER), fehler, hinweise)
 
     pruefe_einzel_namen("fehlerbilder", fehler)
     for p in einzel_dateien("fehlerbilder"):
-        ez = lies(p)
+        ez = _akten_schritt(p, lambda: lies(p), ausfaelle)
+        if ez is None:
+            continue
         rel = _relativ(p)
         nr = next((BAUART_ZEILE.match(z).group(1) for z in ez if BAUART_ZEILE.match(z)), None)
         if nr is None:
             fehler.append("%s  Einzeldatei nennt keine Bauart ('**Bauart:** <Nr>' fehlt)" % rel)
-        elif nr not in bauarten:
+        elif katalog is not None and nr not in bauarten:
             fehler.append("%s  Bauart %s steht nicht im Katalog der Hauptdatei" % (rel, nr))
         if not any(BELEGFALL.match(z) for z in ez):
             fehler.append("%s  Einzeldatei enthaelt keinen Belegfall ('**Belegfall …')" % rel)
@@ -829,17 +863,20 @@ def _pruefe_belegfaelle(zeilen: list[str], rel: str, fehler: list[str], hinweise
         )
 
 
-def marker_fehler(basis: Path) -> list[str]:
+def marker_fehler(basis: Path, *, ausfaelle: list[str] | None = None) -> list[str]:
     """Fundstellen `datei:zeile` aller Marker-Zeilen (`<!-- befunde:xyz -->` am Zeilenanfang) in `*.md` unter `basis`.
 
     Nur ganze Zeilen treffen; Erwaehnungen im Fliesstext, in Code-Spannen oder eingerueckt nicht.
-    Nicht lesbare Datei: OSError/UnicodeDecodeError steigt laut auf (kein stilles Gruen).
+    Ohne `ausfaelle` steigen Lesefehler wie bisher auf; check sammelt sie je Datei.
     """
     basis = Path(basis)
     treffer: list[str] = []
     for datei in sorted(basis.rglob("*.md")):
-        text = datei.read_text(encoding="utf-8")
-        for nr, zeile in enumerate(text.splitlines(), 1):
+        zeilen = _akten_schritt(
+            datei, lambda: datei.read_text(encoding="utf-8").splitlines(), ausfaelle)
+        if zeilen is None:
+            continue
+        for nr, zeile in enumerate(zeilen, 1):
             if MARKER_ZEILE.match(zeile):
                 treffer.append("%s:%d" % (datei.as_posix(), nr))
     return treffer
@@ -848,17 +885,26 @@ def marker_fehler(basis: Path) -> list[str]:
 def cmd_check(args: argparse.Namespace) -> int:
     fehler: list[str] = []
     hinweise: list[str] = []
-    pruefe_ausfaelle(fehler, hinweise)
-    pruefe_fehlerbilder(fehler, hinweise)
-    pruefe_graph(fehler, hinweise)
-    pruefe_graph(fehler, hinweise, TICKETWEG_AKTE)
-    pruefe_graph(fehler, hinweise, FREMDREPO_AKTE)
+    ausfaelle: list[str] = []
+    schritte = (
+        ("Ausfaelle", pruefe_ausfaelle, (fehler, hinweise)),
+        ("Fehlerbilder", pruefe_fehlerbilder, (fehler, hinweise)),
+        ("Graph", pruefe_graph, (fehler, hinweise)),
+        ("Ticketweg", pruefe_graph, (fehler, hinweise, TICKETWEG_AKTE)),
+        ("Fremdrepo", pruefe_graph, (fehler, hinweise, FREMDREPO_AKTE)),
+    )
+    for name, pruefer, argumente in schritte:
+        try:
+            pruefer(*argumente, ausfaelle=ausfaelle)
+        except (AktenFehler, OSError, UnicodeError) as exc:
+            ausfaelle.append("[befunde] ABBRUCH: %s nicht moeglich: %s" % (name, exc))
     try:
-        for fund in marker_fehler(MARKER_BASIS):
+        for fund in marker_fehler(MARKER_BASIS, ausfaelle=ausfaelle):
             fehler.append("%s  Marker-Zeile `<!-- befunde:... -->` (Zaehlblock-Rueckfall, Zeile entfernen)" % fund)
-    except (OSError, UnicodeDecodeError) as exc:
-        print("[befunde] Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc), file=sys.stderr)
-        return 3
+    except (AktenFehler, OSError, UnicodeError) as exc:
+        ausfaelle.append("[befunde] ABBRUCH: Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc))
+    for ausfall in ausfaelle:
+        print(ausfall, file=sys.stderr)
 
     if hinweise:
         print("[befunde] %d Bestandshinweis(e) — zaehlen NICHT als Fehler (Stichtag %s):" % (len(hinweise), STICHTAG))
@@ -871,6 +917,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         for f in fehler:
             print("   ! " + f)
         return 2
+    if ausfaelle:
+        return 3
     print("[befunde] Form ok — keine Verletzung ab Stichtag %s." % STICHTAG)
     return 0
 
@@ -1027,13 +1075,13 @@ def _graph_geloest_fehler(kennung: str, zeile: str) -> str | None:
     return None
 
 
-def _graph_block_fehler(b: dict, register: list[str], rel: str,
+def _graph_block_fehler(b: dict, register: list[str] | None, rel: str,
                         akte: AbschnittsAkte = GRAPH_AKTE) -> list[str]:
     """Struktur-Pruefung eines Befund-Abschnitts (gemeinsam fuer check und add-befund)."""
     fehler: list[str] = []
     k, zeile = b["kennung"], b["start"] + 1
     for t in b["typen"]:
-        if t not in register:
+        if register is not None and t not in register:
             fehler.append("%s  Befund %s (Zeile %d): Typ %s steht nicht im Register (%s)"
                           % (rel, k, zeile, t, ", ".join(sorted(set(register)))))
     if len(b["geloest"]) > 1:
@@ -1074,14 +1122,26 @@ def _graph_bekannte_ueberschrift(z: str, akte: AbschnittsAkte = GRAPH_AKTE) -> b
     return any(z.strip() == k or z.startswith(k + " ") for k in akte.bekannte_koepfe)
 
 
-def pruefe_graph(fehler: list[str], hinweise: list[str], akte: AbschnittsAkte = GRAPH_AKTE) -> None:
-    zeilen = lies(akte.pfad)
+def pruefe_graph(fehler: list[str], hinweise: list[str], akte: AbschnittsAkte = GRAPH_AKTE, *,
+                 ausfaelle: list[str] | None = None) -> None:
+    zeilen = _akten_schritt(akte.pfad, lambda: lies(akte.pfad), ausfaelle)
     rel = _relativ(akte.pfad)
-    register = graph_register(zeilen, akte)
-    for t in sorted({t for t in register if register.count(t) > 1}):
+    register = (_akten_schritt(akte.pfad, lambda: graph_register(zeilen, akte), ausfaelle)
+                if zeilen is not None else None)
+    for t in sorted({t for t in (register or []) if register.count(t) > 1}):
         fehler.append("%s  Register: Typ %s ist mehrfach definiert (doppelt)" % (rel, t))
     gesehen: dict[str, str] = {}
-    for b in abschnitts_bloecke(akte):
+    einzel = []
+    for pfad in einzel_dateien(akte.art, akte.pfad):
+        ez = _akten_schritt(pfad, lambda: lies(pfad), ausfaelle)
+        if ez is not None:
+            einzel.append((pfad, ez))
+    bloecke = []
+    for pfad, inhalt in ([(akte.pfad, zeilen)] if zeilen is not None else []) + einzel:
+        for b in graph_bloecke(inhalt):
+            b["datei"] = pfad
+            bloecke.append(b)
+    for b in bloecke:
         brel = _relativ(b["datei"])
         k, zeile = b["kennung"], b["start"] + 1
         if k in gesehen:
@@ -1093,7 +1153,7 @@ def pruefe_graph(fehler: list[str], hinweise: list[str], akte: AbschnittsAkte = 
         if not (b["nummer"] > akte.bestandsgrenze or b["kuerzel"] is not None) and not b["typen"]:
             hinweise.append("%s  Befund %s (Zeile %d): Altbestand ohne Typ — nicht eingeordnet"
                             % (brel, k, zeile))
-    for i, z in enumerate(zeilen):
+    for i, z in enumerate(zeilen if zeilen is not None else []):
         if not z.startswith("## ") or GRAPH_UEBERSCHRIFT.match(z):
             continue
         if not _graph_bekannte_ueberschrift(z, akte):
@@ -1105,8 +1165,7 @@ def pruefe_graph(fehler: list[str], hinweise: list[str], akte: AbschnittsAkte = 
                             "Altbestand, zaehlt nicht als Befund" % (rel, i + 1))
     # Einzeldateien: Namensregel, genau ein Befund-Abschnitt, kein Text davor.
     pruefe_einzel_namen(akte.art, fehler)
-    for pfad in einzel_dateien(akte.art, akte.pfad):
-        ez = lies(pfad)
+    for pfad, ez in einzel:
         erste = next((i for i, z in enumerate(ez) if z.strip()), None)
         if erste is None or not GRAPH_UEBERSCHRIFT.match(ez[erste]):
             fehler.append("%s  Einzeldatei beginnt nicht mit einer Befund-Ueberschrift '## <Kennung> · Titel'"

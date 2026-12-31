@@ -466,8 +466,9 @@ def test_paar_ohne_hauptplan_zeile_und_ohne_rueck_link_haelt_r6(tmp_path):
                           wl.read_text(encoding="utf-8"), str(wl))
     assert [b["regel"] for b in liste] == ["R6"]
     ergebnis, zeilen = w.docwacht_tor([str(h), str(wl)], "plan_pruefung", root=str(tmp_path))
-    assert ergebnis == "halt", zeilen
-    assert "R6" in zeilen[-1], zeilen[-1]
+    # W13-C2 E3: gleiche R6-Funde, nur noch melden statt anhalten.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R6" in zeilen[-1], zeilen[-1]
 
 
 def test_paar_r6_wellenplan_zeigt_auf_anderen_hauptplan(tmp_path):
@@ -595,12 +596,16 @@ HALT_IDS = ["R2", "R5b", "R5c", "R6"] + ["R3-" + k for k in R3_FAELLE]
 
 
 @pytest.mark.parametrize("kennung,text", HALT_FAELLE, ids=HALT_IDS)
-def test_freigegebene_regel_haelt_ohne_notausgang(tmp_path, kennung, text):
+def test_freigegebene_regel_meldet_ohne_notausgang(tmp_path, kennung, text):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Frei.md", text)
     for moment in w.HALT_MOMENTE:
         ergebnis, zeilen = w.docwacht_tor([str(datei)], moment, root=str(tmp_path))
-        assert ergebnis == "halt", (moment, zeilen)
-        assert zeilen[-1].startswith(w.HALT_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen[-1]
+        # W13-C2 E3: gleiche Regel und alle Fund-Zeilen, kein Form-Halt.
+        assert ergebnis == "weiter", (moment, zeilen)
+        assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen[-1]
+        assert any(" " + kennung[:2] + " " in z for z in zeilen[:-1])
+        assert moment in zeilen[-1] and "hält nicht an" in zeilen[-1]
+        assert "HALT" not in zeilen[-1] and "Notausgang" not in zeilen[-1]
     for moment in ("anlegen", "anmelden"):
         assert w.docwacht_tor([str(datei)], moment, root=str(tmp_path))[0] == "weiter"
 
@@ -612,11 +617,12 @@ def test_freigegebene_regel_notausgang_uebergeht_halt(tmp_path, monkeypatch, ken
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "bau_auftrag", notausgang="bewusst: Probe %s" % kennung,
         set_id="ticket-42", welle_id="W-BW5B-10", main_root=str(tmp_path), root=str(tmp_path))
-    assert ergebnis == "notausgang", zeilen
-    assert any(z.startswith(w.HALT_PRAEFIX) and kennung + " (form)" in z for z in zeilen), zeilen
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    assert "%s/BAUPLAN_Probe_Frei.md" % VORHABEN in aufzeichnung[0]["text"]
+    # W13-C2 E3: Notausgang validiert weiter, schreibt aber nie eine Notiz.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and kennung + " (form)" in zeilen[-1], zeilen
+    assert any(" " + kennung[:2] + " " in z for z in zeilen[:-1])
+    assert "%s/BAUPLAN_Probe_Frei.md" % VORHABEN in "\n".join(zeilen)
+    assert aufzeichnung == []
 
 
 def test_r3_park_vollform_haelt_nicht(tmp_path):
@@ -643,9 +649,11 @@ def test_r5_teile_halten_je_eigener_kennung(tmp_path):
     # Ganze Regel R5 frei -> alle Teile halten (Teil-Kennung schränkt nur ein).
     r = w.entscheide_weitergabe(liste, "angefasst", "abschluss", ("R5",))
     assert r["haelt_an"] is True
-    # Beide Teile sind in der heutigen Freigabe -> das Tor hält an.
+    # W13-C2 E3: beide Teile bleiben im Fund, das Tor meldet statt anzuhalten.
     ergebnis, zeilen = w.docwacht_tor([str(datei)], "abschluss", root=str(tmp_path))
-    assert ergebnis == "halt", zeilen
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+    assert all(kennung in zeilen[-1] for kennung in ("R5b", "R5c"))
 
 
 def test_uebersicht_rechnet_freigabe_ohne_volllauf(tmp_path):
@@ -773,7 +781,8 @@ def test_weitergabe_pruefen_paar_beide_richtungen(tmp_path):
     # Angefasster Hauptplan (übergeben) → R7 am Hauptplan hält:
     haelt, zeilen = w.weitergabe_pruefen([str(h_path), str(wl_path)], "plan_pruefung", root=root)
     assert haelt is True
-    assert w.HALT_PRAEFIX in zeilen[-1] and "R7" in zeilen[-1]
+    # W13-C2 E3: gleiche Formregel und alle Fund-Zeilen, aber kein Halt-Praefix.
+    assert w.MELDE_PRAEFIX in zeilen[-1] and "R7" in zeilen[-1]
     assert any(" R7 " in z for z in zeilen)
     # Angefasster Wellenplan allein → R7 am nicht übergebenen Hauptplan meldet nur:
     haelt2, zeilen2 = w.weitergabe_pruefen([str(wl_path)], "plan_pruefung", root=root)
@@ -790,11 +799,13 @@ HALT_TEXT = ("# BAUPLAN — Probe\n\n## Vision-Anker\n\nText\n\n"
              "## Hans-Übersicht\n\nText\n" + ZF)
 
 
-def test_docwacht_tor_halt_ohne_notausgang(tmp_path):
+def test_docwacht_tor_formfund_weiter_ohne_notausgang(tmp_path):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Tor.md", HALT_TEXT)
     ergebnis, zeilen = w.docwacht_tor([str(datei)], "plan_pruefung")
-    assert ergebnis == "halt"
-    assert zeilen[-1].startswith(w.HALT_PRAEFIX) and "--docwacht-notausgang" in zeilen[-1]
+    # W13-C2 E3, Hans a: Formfund meldet ohne Halt oder Notausgang-Hinweis.
+    assert ergebnis == "weiter"
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "hält nicht an" in zeilen[-1]
+    assert "HALT" not in zeilen[-1] and "notausgang" not in zeilen[-1]
     assert any(" R4 " in z for z in zeilen)
     ergebnis_anzeige, _z = w.docwacht_tor([str(datei)], "anlegen")
     assert ergebnis_anzeige == "weiter", "Anlege-Moment hält nie"
@@ -823,30 +834,29 @@ def _fake_notiz(monkeypatch, ok=True):
     return aufzeichnung
 
 
-def test_docwacht_tor_notausgang_schreibt_notiz(tmp_path, monkeypatch):
+def test_docwacht_tor_notausgang_schreibt_keine_notiz(tmp_path, monkeypatch):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch)
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="bewusst: Notausgang-Probe",
         set_id="ticket-42", welle_id="W-BW5", main_root=str(tmp_path))
-    assert ergebnis == "notausgang", zeilen
-    assert any("NOTAUSGANG (abschluss)" in z for z in zeilen)
-    assert any("am Ticket" in z for z in zeilen)
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    text = aufzeichnung[0]["text"]
-    assert "DOCWACHT-NOTAUSGANG" in text
-    assert str(datei) in text, text
+    # W13-C2 E3: nichts haelt an, daher keine Nachricht nach aussen.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+    assert any(" R4 " in z and datei.as_posix() in z for z in zeilen)
+    assert "NOTAUSGANG" not in "\n".join(zeilen)
+    assert aufzeichnung == []
 
 
-def test_docwacht_tor_notausgang_ohne_ticket_kennung_haelt(tmp_path, monkeypatch):
-    """W-ABBAU-3 E7: ohne `ticket-<nr>` keine Notiz, der Halt bleibt."""
+def test_docwacht_tor_notausgang_ohne_ticket_kennung_weiter(tmp_path, monkeypatch):
+    """W13-C2 E3: auch ohne Ticket-Kennung keine Notiz und kein Halt."""
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA5.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch)
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="Grund", set_id="kein-ticket",
         main_root=str(tmp_path))
-    assert ergebnis == "notiz_fehlt", zeilen
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R4" in zeilen[-1]
     assert aufzeichnung == []
 
 
@@ -862,16 +872,17 @@ def test_docwacht_tor_notausgang_ohne_set_id(tmp_path):
         w.docwacht_tor([str(datei)], "abschluss", notausgang="Grund", set_id=None)
 
 
-def test_docwacht_tor_notausgang_notiz_fehlt_haelt(tmp_path, monkeypatch):
+def test_docwacht_tor_notausgang_ohne_notiz_weiter(tmp_path, monkeypatch):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA4.md", HALT_TEXT)
-    _fake_notiz(monkeypatch, ok=False)
+    aufzeichnung = _fake_notiz(monkeypatch, ok=False)
     ergebnis, zeilen = w.docwacht_tor(
         [str(datei)], "abschluss", notausgang="Grund", set_id="ticket-42",
         main_root=str(tmp_path))
-    assert ergebnis == "notiz_fehlt"
-    assert zeilen[-1].startswith(w.HALT_PRAEFIX) or any(
-        x.startswith(w.HALT_PRAEFIX) for x in zeilen)
-    assert any("Notausgang-Notiz nicht geschrieben" in z for z in zeilen)
+    # W13-C2 E3: selbst ein scheiternder Notiz-Schreiber wird nicht aufgerufen.
+    assert ergebnis == "weiter"
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX) and "R4" in zeilen[-1]
+    assert any(" R4 " in z for z in zeilen)
+    assert aufzeichnung == []
 
 
 def test_docwacht_tor_kernfehler_nicht_geprueft(tmp_path, monkeypatch):
@@ -883,6 +894,58 @@ def test_docwacht_tor_kernfehler_nicht_geprueft(tmp_path, monkeypatch):
     assert ergebnis == "nicht_geprueft"
     assert zeilen == ["[DOCWACHT] ⚠ Wächter nicht geprüft (KernFehler: leser weg) — kein Halt"]
 
+
+
+@pytest.mark.parametrize("fall", ["lesen", "kern"])
+@pytest.mark.parametrize("umgekehrt", [False, True])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_formfund_neben_unlesbarem_plan(tmp_path, monkeypatch, fall, umgekehrt, mit_fund):
+    """W13-C2 E3: ein Papier-Ausfall verdeckt weder R4 noch weitere Ausfaelle."""
+    gut = schreibe(tmp_path, VORHABEN, "BAUPLAN_Gut.md",
+                   HALT_TEXT if mit_fund else haupt_text("✅"))
+    kaputt = schreibe(tmp_path, VORHABEN, "BAUPLAN_Kaputt.md", haupt_text("✅"))
+    fehlt = kaputt.parent / "BAUPLAN_Fehlt.md"
+    if fall == "lesen":
+        kaputt.write_bytes(b"\xff")
+    else:
+        echt = w.pruefe_plan
+        def pruefen(text, pfad):
+            if os.path.realpath(pfad) == os.path.realpath(kaputt):
+                raise w.KernFehler("Probe Kernfehler")
+            return echt(text, pfad)
+        monkeypatch.setattr(w, "pruefe_plan", pruefen)
+    pfade = [str(gut), str(kaputt), str(fehlt)]
+    if umgekehrt:
+        pfade.reverse()
+    ergebnis, zeilen = w.docwacht_tor(pfade, "plan_pruefung", root=str(tmp_path))
+    assert ergebnis == ("weiter" if mit_fund else "nicht_geprueft")
+    assert sum("⚠ Wächter nicht geprüft (" in z for z in zeilen) == 2
+    assert any("BAUPLAN_Kaputt.md" in z or "Probe Kernfehler" in z for z in zeilen)
+    assert any("BAUPLAN_Fehlt.md" in z for z in zeilen)
+    if mit_fund:
+        assert any(" R4 " in z for z in zeilen)
+        assert zeilen[-1].startswith(w.MELDE_PRAEFIX)
+        assert "R4" in zeilen[-1] and "hält nicht an" in zeilen[-1]
+        assert "HALT" not in zeilen[-1]
+        haelt, weitergabe = w.weitergabe_pruefen(pfade, "plan_pruefung", root=str(tmp_path))
+        assert haelt and weitergabe == zeilen
+    else:
+        with pytest.raises(w.KernFehler, match="Wächter nicht geprüft"):
+            w.weitergabe_pruefen(pfade, "plan_pruefung", root=str(tmp_path))
+
+
+def test_einzelpapier_paar_ausfall_nennt_kandidatenpfad(tmp_path, monkeypatch):
+    """W13-C2 E3: der Ausfall eines Paar-Kandidaten bleibt zuordenbar."""
+    haupt = schreibe(tmp_path, VORHABEN, HAUPT, haupt_text("✅"))
+    kandidat = schreibe(tmp_path, VORHABEN, WELLE, welle_text("✅"))
+    kandidat.write_bytes(b"\xff")
+    monkeypatch.setattr(w, "_plan_menge", lambda root: [str(haupt), str(kandidat)])
+    ergebnis, zeilen = w.docwacht_tor([str(haupt)], "plan_pruefung", root=str(tmp_path))
+    assert ergebnis == "nicht_geprueft"
+    ausfaelle = [z for z in zeilen if "Wächter nicht geprüft" in z]
+    assert len(ausfaelle) == 1
+    assert os.path.realpath(kandidat) in ausfaelle[0]
+    assert "UnicodeDecodeError" in ausfaelle[0]
 
 
 # --- Reha Welle 1397 E2b: neue Tests (D1/D2/D3/D5/D6) ----------------------------

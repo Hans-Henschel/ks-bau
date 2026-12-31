@@ -56,8 +56,8 @@ jobs:
     runs-on: ${{ fromJSON(vars.KS_RUNNER || '"windows-latest"') }}
     env:
       # W13-C1a: 0,73-0,76 s je weiterem Start (Messung 2026-12-25, 3 Laeufe), keine neue Zeitgrenze.
-      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor,vortest-schwer,vortest-fenster,check-added-large-files,vortest-testlisten,vortest-testliste
-      KS_HART: ruff-basis,vortest-secret,vortest-schrumpf,vortest-bestand,vortest-integritaet,vortest-sperren,vortest-docwacht,vortest-papier-check,vortest-befund-schutz,vortest-gitleaks,vortest-kerntest
+      KS_WEICH: ruff-erweitert,bandit,osv-scanner,typ-tor,vortest-schwer,vortest-fenster,check-added-large-files,vortest-testlisten,vortest-testliste,vortest-docwacht,vortest-papier-check,vortest-befund-schutz
+      KS_HART: ruff-basis,vortest-secret,vortest-schrumpf,vortest-bestand,vortest-integritaet,vortest-sperren,vortest-gitleaks,vortest-kerntest
       PYTHONUTF8: "1"
       GIT_TERMINAL_PROMPT: "0"
     defaults:

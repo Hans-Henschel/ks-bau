@@ -6541,11 +6541,9 @@ def main(argv=None):
     # SYS-DOCWACHT-01 BW5-2: begründeter Notausgang am Wächter-Halt (nur bei
     # --pruef-art plan; Grund Pflicht, quittier-pflichtige Notiz).
     parser.add_argument("--docwacht-notausgang", default=None,
-                        help="DOCWACHT-Halt bewusst übergehen; Grund Pflicht "
-                             "(leer = Aufruf-Fehler, Exit 1), schreibt "
-                             "quittier-pflichtige Notiz am Standard-"
-                             "Zustandsort. Ohne Schalter: Halt, und der Plan "
-                             "wird repariert.")
+                        help="Wird angenommen, wirkt nicht mehr: Formfunde werden nur "
+                             "gemeldet, ohne Notiz. Grund Pflicht "
+                             "(leer = Aufruf-Fehler, Exit 1).")
     args = parser.parse_args(argv)
     _bau_modell_umschreiben(args)  # #5420: vor den Audit-Pflichtangaben
     args._kennung_genannt = (args.welle_id, args.set_id)  # #6085: vor dem Ableiten

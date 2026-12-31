@@ -19,9 +19,15 @@ Dazu (GL-5 Landung 3, E8) die Option `--ohne-tests`: nur `befunde.py check`, ohn
 Ausgabe (letzte Zeile `befunde_schutz=...`) und Exit:
   befunde_schutz=entfaellt          Exit 0  kein Befund-Pfad geaendert
   befunde_schutz=gruen              Exit 0  check und Befund-Tests gruen
-  befunde_schutz=rot: <Grund>       Exit 2  check meldet Formfehler/Marker oder Befund-Tests rot
-  befunde_schutz=fehler: <Grund>    Exit 1  Werkzeug-/Aufruf-Fehler (git, Start, check Exit 3, Pytest-Fehler)
+  befunde_schutz=rot: <Grund>       Exit 2  Befund-Tests rot
+  befunde_schutz=fehler: <Grund>    Exit 1  Aufruf-/Start-/Sammelfehler der Befund-Tests
+  befunde_schutz=ausfall            Exit 3  Form-Pruefung oder Pfad-Ermittlung ausgefallen
+  befunde_schutz=formfund           Exit 4  Formfund; Tests nicht rot
+Die Tests laufen auch nach Formfund oder Ausfall; ihre Codes 1/2 gehen vor 3/4.
+Ein bewiesener Formfund (4) geht vor einem gleichzeitigen Pfad-Ausfall (3).
   befunde_schutz=gruen-ohne-tests   Exit 0  nur mit --ohne-tests: check gruen, Befund-Tests bewusst nicht gestartet
+  befunde_schutz=ausfall-ohne-tests Exit 3  nur mit --ohne-tests: Form-/Pfad-Pruefung ausgefallen
+  befunde_schutz=formfund-ohne-tests Exit 4 nur mit --ohne-tests: Formfund (geht vor Ausfall)
 Zwischenzeile `befunde_schutz=noetig` steht vor dem Lauf von check und Tests.
 Kein stiller Fallback: jeder Fehlerweg ist laut.
 """
@@ -90,11 +96,12 @@ def _ausgabe(zeile: str) -> None:
 
 
 def lauf(pfade: Iterable[str], *, check_fn: Callable[[], int] | None = None,
-         pytest_fn: Callable[[Sequence[str]], int] | None = None, ohne_tests: bool = False) -> int:
-    """Entscheidet und fuehrt den Befund-Schutz aus; Rueckgabe = Exit-Code (0, 1 Fehler, 2 rot).
-    `ohne_tests`: nach gruenem check keine Testdatei starten (Ausgabe `befunde_schutz=gruen-ohne-tests`)."""
+         pytest_fn: Callable[[Sequence[str]], int] | None = None, ohne_tests: bool = False,
+         pfad_ausfall: bool = False) -> int:
+    """Form meldet (3 Ausfall, 4 Fund); Tests laufen danach und haben Vorrang.
+    `ohne_tests`: nie Testdateien starten. Pfad-Ausfall gilt als betroffen."""
     pfade = list(pfade)
-    if not betrifft_befunde(pfade):
+    if not pfad_ausfall and not betrifft_befunde(pfade):
         _ausgabe("befunde_schutz=entfaellt")
         return 0
     _ausgabe("befunde_schutz=noetig")
@@ -103,25 +110,24 @@ def lauf(pfade: Iterable[str], *, check_fn: Callable[[], int] | None = None,
     except SystemExit as exc:
         check_code = exc.code if isinstance(exc.code, int) else 3
     except Exception as exc:  # noqa: BLE001 - jeder Absturz von check ist ein lauter Werkzeugfehler
-        _ausgabe("befunde_schutz=fehler: check nicht ausfuehrbar: %s: %s" % (type(exc).__name__, exc))
-        return 1
-    if check_code == 3:
-        _ausgabe("befunde_schutz=fehler: check Exit 3 (Werkzeug kann nicht urteilen)")
-        return 1
-    if check_code != 0:
-        _ausgabe("befunde_schutz=rot: check Exit %s" % check_code)
-        return 2
+        _ausgabe("befunde_schutz=ausfall: check nicht ausfuehrbar: %s: %s" % (type(exc).__name__, exc))
+        check_code = 3
+    form_code = 4 if check_code == 2 else (3 if pfad_ausfall or check_code != 0 else 0)
+    if check_code == 2:
+        _ausgabe("befunde_schutz=formfund: check Exit 2; haelt nicht an")
+    elif check_code != 0:
+        _ausgabe("befunde_schutz=ausfall: check Exit %s; haelt nicht an" % check_code)
     if ohne_tests:
-        _ausgabe("befunde_schutz=gruen-ohne-tests")
-        return 0
+        _ausgabe("befunde_schutz=%s-ohne-tests" % {0: "gruen", 3: "ausfall", 4: "formfund"}[form_code])
+        return form_code
     try:
         pytest_code = (pytest_fn or _pytest_standard)(TESTDATEIEN)
     except Exception as exc:  # noqa: BLE001 - Startfehler laut melden
         _ausgabe("befunde_schutz=fehler: Tests nicht startbar: %s: %s" % (type(exc).__name__, exc))
         return 1
     if pytest_code == 0:
-        _ausgabe("befunde_schutz=gruen")
-        return 0
+        _ausgabe("befunde_schutz=%s" % {0: "gruen", 3: "ausfall", 4: "formfund"}[form_code])
+        return form_code
     if pytest_code == 1:
         _ausgabe("befunde_schutz=rot: Tests")
         return 2
@@ -157,8 +163,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             pfade = geaenderte_pfade(a.basis, a.kopf, repo=str(REPO))
     except (RuntimeError, OSError, UnicodeDecodeError) as exc:
-        _ausgabe("befunde_schutz=fehler: %s" % exc)
-        return 1
+        folge = "ohne Befund-Tests (--ohne-tests)" if a.ohne_tests else "Befund-Tests laufen"
+        _ausgabe("befunde_schutz=ausfall: %s; Pfade unbestimmt, %s" % (exc, folge))
+        return lauf([], ohne_tests=a.ohne_tests, pfad_ausfall=True)
     return lauf(pfade, ohne_tests=a.ohne_tests)
 
 

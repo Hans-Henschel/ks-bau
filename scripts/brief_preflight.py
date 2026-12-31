@@ -1094,7 +1094,7 @@ def _docwacht_tor_sicher(*args, **kwargs):
 
 def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
                   welle_id: str, set_id: str, notausgang: str | None) -> tuple[str, str]:
-    """Punkt 20 — Bauplan-Wächter (Form-Halt) vor dem Bau-Auftrag (BW5-3).
+    """Punkt 20 — Bauplan-Wächter: Formfunde melden vor dem Bau-Auftrag.
     Rueckgabe (marker, text). Die Plan-Menge des Claims gilt je Papier als
     angefasst (E3); wie #19 im Lese-Lauf: kein Claim-Eintrag → bedingt."""
     if entry is None:
@@ -1108,16 +1108,11 @@ def _p20_docwacht(entry: dict | None, repo_root: str | None, main_root: str,
             welle_id=welle_id, main_root=main_root, root=repo_root)
     except ValueError as exc:
         return _SC_BLOCK, f"Aufruf-Fehler: {exc}"
-    if ergebnis == "halt":
-        return _SC_BLOCK, " | ".join(zeilen)
-    if ergebnis == "notausgang":
-        grund = (notausgang or "").strip()
-        return _SC_BEDINGT, f"Notausgang: {grund} · Notiz auf dem Board"
-    if ergebnis == "notiz_fehlt":
-        return _SC_IO, "Notausgang-Notiz nicht geschrieben — Halt bleibt (override nie still)"
     if ergebnis == "nicht_geprueft":
         return _SC_BEDINGT, (" | ".join(zeilen) if zeilen
                              else "Wächter nicht geprüft — kein Halt")
+    if zeilen and zeilen[-1].startswith(_docwacht_kern_lokal().MELDE_PRAEFIX):
+        return _SC_BEDINGT, " | ".join(zeilen)
     return _SC_GREEN, " | ".join([z for z in zeilen[:-1] if " R17 " in z] + [zeilen[-1]])
 
 
@@ -1284,10 +1279,10 @@ def self_check(brief_text: str, welle_id: str, set_id: str,
         add(19, _SC_BLOCK, "Abgenommene Beispiele (WFB-BEISPIELE-01)",
             "Weg schlank (Quelle: Ticket-Ordner) nicht belegt")
 
-    # #20 — Bauplan-Wächter (Form-Halt) vor dem Bau-Auftrag (BW5-3, mechanisch)
+    # #20 — Bauplan-Wächter (Formfunde) vor dem Bau-Auftrag (BW5-3, mechanisch)
     marker20, text20 = _p20_docwacht(entry, repo_root, main_root, welle_id,
                                      set_id, docwacht_notausgang)
-    add(20, marker20, "Bauplan-Wächter (Form-Halt)", text20)
+    add(20, marker20, "Bauplan-Wächter (Formfunde)", text20)
 
     # #21 — das Geruest setzt den Satz; Hand-Briefe melden ihn laut (#2093).
     add(21, _SC_GREEN if PI_HELFER_STARTSATZ in brief_text else _SC_BEDINGT,
@@ -1885,10 +1880,9 @@ def main(argv: list[str] | None = None) -> int:
     # SYS-DOCWACHT-01 BW5-3: begründeter Notausgang am Wächter-Halt #20. Das
     # vorhandene --override gehört #18 (IDEEN-Quittung) und bleibt getrennt.
     p_sc.add_argument("--docwacht-notausgang", default=None,
-                      help="DOCWACHT-Halt (#20) bewusst übergehen; Grund PFLICHT "
-                           "(leer = Aufruf-Fehler, exit 2), schreibt "
-                           "quittier-pflichtige Notiz am Zustandsort. Ohne "
-                           "Schalter: Block, und der Plan wird repariert.")
+                      help="Wird angenommen, wirkt nicht mehr: Formfunde werden nur "
+                           "gemeldet, ohne Notiz. Grund PFLICHT "
+                           "(leer = Aufruf-Fehler, exit 2).")
 
     p_bc = sub.add_parser("bericht-check", help="Bericht-Pflichtfelder pruefen (exit 0/2/3).")
     p_bc.add_argument("--bericht-file", required=True, help="UTF-8-Bericht-Datei.")

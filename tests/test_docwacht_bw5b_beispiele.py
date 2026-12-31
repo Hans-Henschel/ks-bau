@@ -214,9 +214,11 @@ def _kein_halt(ergebnis, zeilen):
 
 
 def _halt_mit(ergebnis, zeilen, regel):
-    assert ergebnis == "halt", zeilen
-    assert zeilen[-1].startswith(w.HALT_PRAEFIX), zeilen[-1]
-    assert regel in zeilen[-1], zeilen[-1]
+    # W13-C2 E3: dieselbe Regel samt allen Fund-Zeilen, jetzt Melden statt Halt.
+    assert ergebnis == "weiter", zeilen
+    assert zeilen[-1].startswith(w.MELDE_PRAEFIX), zeilen[-1]
+    assert regel in zeilen[-1] and _gemeldet(zeilen, regel), zeilen
+    assert "HALT" not in zeilen[-1] and "notausgang" not in zeilen[-1]
 
 
 def _gemeldet(zeilen, regel):

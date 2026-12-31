@@ -7,9 +7,12 @@ von Hans am 2026-11-04 abgenommen) prüft er nur noch, was die Plan-Form verlang
 tote Links, Plan-Aufbau, Namen; dazu den Hinweis F6 und den eigenen Modus E.
 
 EXIT-VERTRAG PRO MODUS:
-  Default (kein Flag)  → immer 0 (reiner Melder)
-  `--gate`             → 2 bei objektiven Funden (A+D+H) · 1 bei 0-Doc-Alarm
-                         (fail-closed, NICHT per --override wegwinkbar) · sonst 0
+  Default (kein Flag)  → 0 (reiner Melder), unlesbare Liste 1;
+                         unerwartete Ausnahmen werden weitergereicht
+  `--gate`             → 2 bei objektiven Funden (A+D+H) · 3 bei Ausfall
+                         (Liste, 0-Doc-Alarm, Pruefer, Lesen) · sonst 0
+  `--kernanker`        → 2 bei Funden · 3 bei Ausfall · sonst 0
+  Echte Funde gehen vor Ausfaellen; Ausfaelle werden trotzdem ausgegeben, auch als JSON.
   `--gate-main`        → 2 bei toten/gelöschten main-Links · 1 bei 0-Doc-Alarm
                          ODER Prüfer-Fehler/RuntimeError (fail-closed, NICHT
                          wegwinkbar) · sonst 0
@@ -17,17 +20,19 @@ EXIT-VERTRAG PRO MODUS:
   `--disziplin-drift`  → nonzero bei Titel-Drift/Parität-Bruch (Check E)
 Der Hinweis F6 zählt NIE in eine Tor-Summe.
 
-EXIT 1 = WERKZEUG-/AUFRUF-FEHLER, NIE EIN DOC-BEFUND (SYS-TOR-EXITCODE-01):
-  Ein Aufrufer liest Exit `2` als „objektiver Doc-Verstoß"; jeden anderen nonzero-Code
-  als Prüfer-Fehler — fail-closed. Deshalb darf NICHTS, was gar keine Doc-Prüfung war,
-  mit `2` enden: `--help` bleibt 0, jeder Aufruf-Fehler (unbekannte Option,
-  unvereinbare Flags, fehlende Pflicht-Argumente — alles über `argparse.error`) und
-  jede unlesbare Listendatei enden mit `1`.
+EXIT 1 = AUFRUF-FEHLER ODER WERKZEUG-FEHLER ANDERER MODI, NIE DOC-BEFUND:
+  Exit `2` bezeichnet einen objektiven Doc-Verstoß, `3` den Ausfall bei
+  --gate/--kernanker. Die weichen Haken melden beide; nur `3` wird dort Exit 0.
+  Deshalb darf NICHTS, was gar keine Doc-Prüfung war,
+  mit `2` enden: `--help` bleibt 0; jeder Aufruf-Fehler (unbekannte Option,
+  unvereinbare Flags, fehlende Pflicht-Argumente — alles über `argparse.error`)
+  endet mit `1`. Unlesbare Listendateien enden mit `3` bei --gate/--kernanker,
+  sonst mit `1`.
   Belegfall 2026-08-06: eine unbekannte Option beendete das Werkzeug mit
   argparse-Standard `2`; der Aufrufer meldete daraufhin „objektive Doc-Verstöße
   (s.o.)" — oberhalb stand nichts, weil gar nichts geprüft worden war.
   ⚠ FÜR KÜNFTIGE ERWEITERUNGEN: ein neuer `return 2` ist eine Aussage über die DOCS.
-  Alles andere — kaputte Eingabe, fehlende Voraussetzung, Absturz — gehört auf `1`.
+  Ausfaelle bei --gate/--kernanker gehoeren auf `3`, nicht auf den Fund-Code `2`.
 
 Checks:
   A  tote Links     — jeder `](ziel.md)`/`](ziel.svg)`-Link muss auflösbar sein
@@ -347,16 +352,17 @@ def _check_d_zielfaden(path, name, text):
     Ziel-Karte (+ Versuchsobjekt-Zeile). KEINE eigene Regex-Kopie: dieselbe Funktion
     wie der Graph-Doku-Knoten — `gate_vorflug.zielfaden_tor_defekte`, inkl.
     Altbestand-Ausnahme H1. Ist das Prüf-Modul nicht ladbar oder main nicht
-    befragbar, meldet der Melder das als D-Fund (laut, nie still übersprungen)."""
+    befragbar, meldet der Melder einen Ausfall (kein bewiesener D-Fund)."""
     try:
         import gate_vorflug  # HERE liegt bereits in sys.path (siehe Kopf)
         fehlend, warnung = gate_vorflug.zielfaden_tor_defekte("bauplan", text, path)
     except (ImportError, AttributeError) as exc:
-        return [_befund("D", name, None,
+        return [_befund("Ausfall", name, None,
                         f"Ziel-Karten-Prüfung nicht ladbar ({type(exc).__name__}: {exc})")]
     befunde = []
     if warnung:
-        befunde.append(_befund("D", name, None, warnung))
+        return [_befund("Ausfall", name, None,
+                        f"{warnung}; unbewiesen: {', '.join(fehlend)}")]
     for teil in fehlend:
         befunde.append(_befund("D", name, None,
                                f"neuer Bauplan ohne {teil} (SYS-ZIELFADEN-01 W1)"))
@@ -368,16 +374,17 @@ def _check_d_planform(path, name, text):
     planform_tor_defekte`: ein neues Papier (nicht auf `main`) ohne das
     Kopf-Feld `**Ticket:** #<n>` ist ein Mangel (die Plan-Form-Weiche ist
     entfallen, Weg R; D6 — `check_k` bleibt draußen). Nicht ladbar oder
-    main nicht befragbar: laut als D-Fund."""
+    main nicht befragbar: laut als Ausfall, nicht als bewiesener D-Fund."""
     try:
         import gate_vorflug  # HERE liegt bereits in sys.path (siehe Kopf)
         fehlend, warnung = gate_vorflug.planform_tor_defekte(text, path)
     except (ImportError, AttributeError) as exc:
-        return [_befund("D", name, None,
+        return [_befund("Ausfall", name, None,
                         f"Plan-Form-Prüfung nicht ladbar ({type(exc).__name__}: {exc})")]
     befunde = []
     if warnung:
-        befunde.append(_befund("D", name, None, warnung))
+        return [_befund("Ausfall", name, None,
+                        f"{warnung}; unbewiesen: {', '.join(fehlend)}")]
     for teil in fehlend:
         befunde.append(_befund("D", name, None, teil))
     return befunde
@@ -1566,7 +1573,8 @@ def kernanker_dateien(root=None):
 
 def run_kernanker(root=None):
     """Lauf über den lebenden Bereich → (anzahl_dateien, befunde). Fehlt `AGENTS.md`,
-    wird laut `RuntimeError` geworfen (kein stilles Grün); ebenso bei unlesbaren Dateien."""
+    wird laut `RuntimeError` geworfen (kein stilles Grün). Unlesbare Dateien stehen
+    als `Ausfall` neben den Funden und zaehlen nicht als geprueft."""
     root = root or WORKSPACE_ROOT
     agents = os.path.join(root, "AGENTS.md")
     if not os.path.isfile(agents):
@@ -1589,15 +1597,17 @@ def run_kernanker(root=None):
         for b in check_kernanker(p, text, namen):
             b["datei"] = rel
             befunde.append(b)
-    if unlesbar:    # nie als geprueft zaehlen, nie still gruen (Werkzeug-Fehler, Exit 1)
-        raise RuntimeError("Datei(en) nicht lesbar/nicht UTF-8: " + "; ".join(unlesbar))
-    return len(dateien), befunde
+    if unlesbar:
+        befunde.append(_befund("Ausfall", "kernanker", None,
+                               "Datei(en) nicht lesbar/nicht UTF-8: " + "; ".join(unlesbar)))
+    return len(dateien) - len(unlesbar), befunde
 
 
 # ---------------------------------------------------------------------------
 # Lauf
 # ---------------------------------------------------------------------------
-def run(files=None):
+def run(files=None, *, gate=False):
+    """Vier Rueckgabewerte; nur das Gate sammelt unerwartete Papier-Ausfaelle."""
     docs = aktive_docs(files)
     a, d, h = [], [], []
     # Vollscan darf unbekannte Tiefen nicht als Nicht-Papier verschlucken.
@@ -1609,28 +1619,37 @@ def run(files=None):
         if rel is not None and papier_pfade.unbekannte_vorhaben_tiefe(rel):
             h.append(_befund("H", rel, None, "Papier an unbekannter Vorhaben-Tiefe"))
     for path in docs:
-        # W3 E6: derselbe strenge Bytevertrag wie docwacht_tor; damit auch
-        # ks-papier/ks-vortest ohne Sonderweg und ohne Alt-Form-Halt.
-        if files is not None:
-            from docwacht_bauplan_waechter import nur_ersatz_hinweis
-            if nur_ersatz_hinweis(path, root=REPO_ROOT):
-                continue
-        # H braucht keinen Datei-Inhalt (reine Namens-/Pfad-Prüfung) → läuft auch
-        # für Docs, die unten am Lese-Fehler scheitern.
-        h.extend(check_h(path))
         try:
-            text = open(path, encoding="utf-8").read()
-        except (OSError, UnicodeDecodeError) as e:
-            a.append(_befund("A", os.path.basename(path), None, f"nicht lesbar: {e}"))
-            continue
-        a.extend(check_a(path, text))
-        d.extend(check_d(path, text))
+            # W3 E6: derselbe strenge Bytevertrag wie docwacht_tor.
+            if files is not None:
+                from docwacht_bauplan_waechter import nur_ersatz_hinweis
+                if nur_ersatz_hinweis(path, root=REPO_ROOT):
+                    continue
+            # H braucht keinen Datei-Inhalt und bleibt bei Lese-Fehlern erhalten.
+            h.extend(check_h(path))
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (OSError, UnicodeDecodeError) as e:
+                a.append(_befund("Ausfall", os.path.basename(path), None, f"nicht lesbar: {e}"))
+                continue
+            a.extend(check_a(path, text))
+            d.extend(check_d(path, text))
+        except Exception as exc:  # Papier-/Pruefergrenze, nur im Gate laut sammeln
+            if not gate:
+                raise
+            import traceback
+            traceback.print_exc(file=sys.stderr)
+            a.append(_befund("Ausfall", os.path.basename(path), None,
+                             f"Prüfer-Fehler: {type(exc).__name__}: {exc}"))
     return docs, a, d, h
 
 
 def render_text(docs, a, d=None, h=None, f6=None):
     d = d or []
     h = h or []
+    ausfaelle = [b for b in a + d + h if b["check"] == "Ausfall"]
+    a, d, h = ([b for b in gruppe if b["check"] != "Ausfall"] for gruppe in (a, d, h))
     n = len(docs)
     lines = []
     lines.append(f"Vorhaben-Doc-Check — {n} aktive Docs in {wurzeln.REL_VORHABEN}/")
@@ -1657,6 +1676,12 @@ def render_text(docs, a, d=None, h=None, f6=None):
     if not h:
         lines.append("  (keine)")
 
+    if ausfaelle:
+        lines.append("")
+        lines.append(f"Ausfall — {len(ausfaelle)} nicht abgeschlossene Prüfung(en)")
+        for bef in ausfaelle:
+            lines.append(f"  {bef['datei']}  —  {bef['detail']}")
+
     # Check F6 — Hinweis (advisory, zählt NICHT in die Gate-Summe).
     if f6 is not None:
         st, msg, bef_x = f6
@@ -1670,9 +1695,11 @@ def render_text(docs, a, d=None, h=None, f6=None):
     lines.append("")
     lines.append("-" * 64)
     total = len(a) + len(d) + len(h)
-    if total == 0:
+    if total == 0 and not ausfaelle:
         # Maschinenlesbarer Kern bleibt stabil.
         lines.append(f"OK — {n} aktive Docs geprüft, keine Befunde.")
+    elif total == 0:
+        lines.append("Prüfung unvollständig — Ausfall, kein Erfolgsurteil.")
     else:
         lines.append(f"{total} objektive(r) Befund(e) gesamt (A={len(a)}, D={len(d)}, "
                      f"H={len(h)}).")
@@ -2212,16 +2239,27 @@ def messung_main(argv):
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        return _main(argv)
+    except Exception:  # Prozessgrenze nur fuer die Tor-Modi, nie falsches Melder-Gruen
+        if not any(flag in argv for flag in ("--gate-main", "--gate", "--kernanker")):
+            raise
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        return 1 if "--gate-main" in argv else 3
+
+
+def _main(argv):
     if argv and argv[0] == "messung-vorhaben":
         return messung_main(argv[1:])
     parser = _WerkzeugFehlerParser(
         description="Melder für die aktiven Vorhaben-Docs (tote Links, Plan-Aufbau, "
                     "Namens-Norm; Hinweis F6 über GitHub; Disziplin-Drift als eigener "
-                    "Modus). Exit je Modus: Default 0 · --gate 2/1 · --gate-main 2/1 · "
+                    "Modus). Exit je Modus: Default 0 · --gate 2/3 · --gate-main 2/1 · "
                     "--selftest 1 · --disziplin-drift nonzero bei Drift. "
-                    "Exit 2 = objektiver DOC-Befund; Aufruf-/Werkzeug-Fehler enden mit 1 "
-                    "(fail-closed, nicht per --override wegwinkbar). "
+                    "Exit 2 = objektiver DOC-Befund; Ausfall bei --gate/--kernanker = 3, "
+                    "Aufruf-Fehler und Werkzeug-Fehler bei --gate-main = 1. "
                     "Voller Exit-Vertrag: Modul-Docstring.")
     parser.add_argument("--json", action="store_true",
                         help="Maschinenlesbar: Liste von {check, datei, zeile, detail}.")
@@ -2241,7 +2279,7 @@ def main(argv=None):
                              "Dateien (regeln, docs/referenz, docs/tech, agents, scripts, "
                              ".opencode/agent, .claude), und jeder Verweis mit Paragraphzeichen "
                              "nennt einen Abschnitt, den AGENTS.md hat. Befund mit Reparaturzeile; "
-                             "exit 2 bei Funden, 1 bei Werkzeug-Fehler.")
+                             "exit 2 bei Funden, 3 bei Werkzeug-Fehler.")
     parser.add_argument("--no-opencode", action="store_true",
                         help="Mit --disziplin-drift: den opencode-Canary auslassen "
                              "(reiner Text-Drift-Check, kein Subprozess).")
@@ -2278,9 +2316,9 @@ def main(argv=None):
     fehler = _aufloesen_listen_dateien(args)
     if fehler:
         print(f"[papier-check] 🔴 STOP: {fehler}", file=sys.stderr)
-        # SYS-TOR-EXITCODE-01: 1, NICHT 2 — eine unlesbare Listendatei ist ein
-        # Aufruf-Fehler; es wurde kein einziges Doc geprüft.
-        return 1
+        # Unlesbare Liste: Ausfall 3 bei --gate/--kernanker, sonst wie zuvor 1;
+        # nie Fund 2, denn es wurde kein einziges Doc geprueft.
+        return 3 if (args.gate or args.kernanker) and not args.gate_main else 1
 
     # --disziplin-drift ist nicht mit --gate/--gate-main kombinierbar: klarer Fehler
     # statt stillem Bypass des Doc-Tors (Codex-Post W-NEU-OC-REMINDER, Fix 2).
@@ -2296,16 +2334,20 @@ def main(argv=None):
             anzahl, befunde = run_kernanker()
         except RuntimeError as e:
             print(f"[kernanker] 🔴 Prüfer-Fehler: {e}", file=sys.stderr)
-            return 1
+            return 3
+        funde = [b for b in befunde if b["check"] != "Ausfall"]
+        ausfaelle = [b for b in befunde if b["check"] == "Ausfall"]
         if args.json:
             print(json.dumps(befunde, ensure_ascii=False, indent=2))
         else:
-            print(f"Kern-Anker (O6) — {anzahl} Datei(en) geprüft, {len(befunde)} Befund(e)")
-            for f in befunde:
+            print(f"Kern-Anker (O6) — {anzahl} Datei(en) geprüft, {len(funde)} Befund(e)")
+            for f in funde:
                 print(f"  {f['datei']}:{f['zeile']}  {f['detail']}")
+            for f in ausfaelle:
+                print(f"  Ausfall: {f['detail']}")
             if not befunde:
                 print("  🟢 keine Zeilen-Anker, keine unbekannten Abschnitte.")
-        return 2 if befunde else 0
+        return 2 if funde else 3 if ausfaelle else 0
 
     if args.disziplin_drift:
         res = check_disziplin_drift(run_opencode=not args.no_opencode)
@@ -2341,10 +2383,18 @@ def main(argv=None):
                 print("  🟢 keine toten/gelöschten main-Links.")
         return 2 if befunde else 0
 
-    docs, a, d, h = run(files=args.files)
-    # F6 ist papier-global (alle aktiven Papiere), nicht vom --files-Scope abhängig:
-    # der Hinweis gilt für den ganzen Bestand. Advisory, zählt nie in die Gate-Summe.
-    f6 = check_f6()
+    docs, a, d, h = run(files=args.files, gate=True) if args.gate else run(files=args.files)
+    # F6 ist papier-global; seine Hinweise zaehlen nie in die Gate-Summe.
+    try:
+        f6 = check_f6()
+    except Exception as exc:  # Pruefergrenze: bereits bewiesene Funde bleiben sichtbar
+        if not args.gate:
+            raise
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        detail = f"F6 Prüfer-Fehler: {type(exc).__name__}: {exc}"
+        a.append(_befund("Ausfall", "F6", None, detail))
+        f6 = ("skip", detail, [])
 
     if args.json:
         # F6-Status und -Grund reisen als eigener Eintrag mit (`check` = "F6-status"),
@@ -2357,15 +2407,16 @@ def main(argv=None):
 
     if args.gate:
         # 0-Doc-Alarm ZUERST: „0 Docs geprüft, keine Befunde" ist sonst nicht von
-        # „alles sauber" zu unterscheiden. exit 1, NICHT 2 — ein blinder Prüfer darf
-        # nicht wegwinkbar sein.
+        # „alles sauber" zu unterscheiden. Ausfall 3, NICHT Fund 2;
+        # ein daneben bewiesener Fund hat weiterhin Vorrang.
         lage = _null_doc_diagnose(args.files, docs)
         if lage:
             print(f"[gate] 🔴 0-Doc-Alarm: {lage}", file=sys.stderr)
-            return 1
+            return 2 if any(b["check"] != "Ausfall" for b in a + d + h) else 3
         # Objektive Funde blocken (exit 2): A, D, H. F6 zählt bewusst NICHT mit.
-        objektiv = len(a) + len(d) + len(h)
-        return 2 if objektiv > 0 else 0
+        objektiv = sum(b["check"] != "Ausfall" for b in a + d + h)
+        ausfaelle = any(b["check"] == "Ausfall" for b in a + d + h)
+        return 2 if objektiv else (3 if ausfaelle else 0)
     return 0  # Melder-Default: IMMER 0
 
 

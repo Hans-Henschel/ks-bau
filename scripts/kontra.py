@@ -1850,10 +1850,8 @@ def baue_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--docwacht-notausgang",
         default=None,
-        help="DOCWACHT-Halt bewusst übergehen; Grund Pflicht (leer = Aufruf-"
-             "Fehler, Exit 1), schreibt quittier-pflichtige Notiz am "
-             "Standard-Zustandsort. Ohne Schalter: Halt, und der Plan wird "
-             "repariert.",)
+        help="Wird angenommen, wirkt nicht mehr: Formfunde werden nur gemeldet, "
+             "ohne Notiz. Grund Pflicht (leer = Aufruf-Fehler, Exit 1).",)
 
     treue_parser = subparser.add_parser(
         "treue",
@@ -1909,10 +1907,8 @@ def baue_parser() -> argparse.ArgumentParser:
     treue_parser.add_argument(
         "--docwacht-notausgang",
         default=None,
-        help="DOCWACHT-Halt am Bauplan bewusst übergehen; Grund Pflicht "
-             "(leer = Aufruf-Fehler, Exit 1), schreibt quittier-pflichtige "
-             "Notiz am Standard-Zustandsort. Ohne Schalter: Halt, und der "
-             "Plan wird repariert.",)
+        help="Wird angenommen, wirkt nicht mehr: Formfunde werden nur gemeldet, "
+             "ohne Notiz. Grund Pflicht (leer = Aufruf-Fehler, Exit 1).",)
 
     test_parser = subparser.add_parser(
         "selftest",

@@ -112,15 +112,17 @@ def _marker_akte(tmp_path: Path, monkeypatch, marker: bool) -> None:
     monkeypatch.setattr(befunde, "MARKER_BASIS", akten, raising=False)
 
 
-def test_beispiel_1_befund_pfad_mit_marker_ist_rot_und_pytest_wird_nicht_gerufen(
+def test_beispiel_1_befund_pfad_mit_marker_meldet_formfund_und_ruft_pytest(
         tmp_path, monkeypatch, capsys):
+    """Plan W13-C2 E3; frueher test_beispiel_1_befund_pfad_mit_marker_ist_rot_und_pytest_wird_nicht_gerufen."""
     schutz = _schutz()
     _marker_akte(tmp_path, monkeypatch, marker=True)
     gerufen = []
     code = schutz.lauf([f"{_REL_BEFUNDE}/graph/x.md"], pytest_fn=lambda d: gerufen.append(d) or 0)
-    assert code == 2
-    assert "befunde_schutz=rot" in capsys.readouterr().out
-    assert gerufen == []
+    # W13-C2 E3, Hans d: Formfund meldet; Tests laufen danach weiter.
+    assert code == 4
+    assert "befunde_schutz=formfund" in capsys.readouterr().out
+    assert gerufen == [schutz.TESTDATEIEN]
 
 
 def test_beispiel_1_befund_pfad_sauber_ruft_pytest_mit_testdateien(tmp_path, monkeypatch, capsys):

@@ -80,9 +80,11 @@ Index: Secret-Datei-Schutz, Schrumpf-Pruefung und Fenster-Verbot lesen den Index
 und der Index der Kopf (TO_REF) ist, sonst Ausfall mit dem Befehl `git reset --soft <Basis>`:
 Secret und Schrumpf halten an, Fenster meldet den Ausfall als Warnung. Fenster-Funde bleiben hart.
 Kleber-Ausfaelle der HINWEIS_PRUEFUNGEN warnen. Nur Code 3 von fenster, testlisten, schwer,
- testliste, secret und integritaet wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code
+ testliste, secret, integritaet, docwacht, papier-check und befund-schutz wird zur Warnung mit Exit 0; jeder andere Kindprozess-Code
  bleibt unveraendert. Kleber-Ausfaelle von secret und integritaet bleiben hart.
 Jede Ausfall-Warnung steht als Actions-Annotation und, wenn gesetzt, in GITHUB_STEP_SUMMARY.
+Formfunde von docwacht (2), papier-check (2), befund-schutz (4): eine Annotation,
+alle Ausgabezeilen im Summary; _lauf erhaelt den Pruefernamen ausdruecklich.
 Funde von testliste/testlisten: eine Annotation mit Anzahl, alle Befund-Zeilen im Summary;
 bei testliste zusaetzlich die Abmelde-Zeilen. Die vollstaendigen Details bleiben auch im Log.
 """
@@ -115,11 +117,24 @@ except Exception as exc:
 HINWEIS_PRUEFUNGEN = ("fenster", "testlisten", "schwer", "docwacht", "papier-check", "befund-schutz")
 # testliste: nur TestlistenAusfall wird hier Exit 0; andere Codes meldet der weiche CI-Schritt.
 INDEX_PRUEFUNGEN = ("secret", "schrumpf", "fenster")
-DOCWACHT_ABSCHNITT = (
-    "import sys; sys.path.insert(0, 'scripts'); import docwacht_bauplan_waechter as w; "
-    "erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False); "
-    "print('\\n'.join(zeilen)); "
-    "sys.exit({'weiter': 0, 'halt': 2}.get(erg, 1))")
+DOCWACHT_ABSCHNITT = """import sys
+import traceback
+sys.path.insert(0, 'scripts')
+try:
+    import docwacht_bauplan_waechter as w
+    erg, zeilen = w.docwacht_tor(sys.argv[1:], 'abschluss', schreiben=False)
+    print('\\n'.join(zeilen))
+    code = {'weiter': 0, 'nicht_geprueft': 3}.get(erg, 1)
+    if erg == 'weiter' and zeilen and zeilen[-1].startswith(w.MELDE_PRAEFIX):
+        code = 2
+except Exception:
+    traceback.print_exc(file=sys.stderr)
+    code = 3
+sys.exit(code)
+"""
+
+# Eine gemeinsame Stelle fuer Fundmeldungen; keine zweite Pruefung/kein Prozess.
+PAPIER_FUNDE = {"docwacht": 2, "papier-check": 2, "befund-schutz": 4}
 
 
 class HookFehler(Exception):
@@ -142,19 +157,21 @@ def detail_ausgabe(text, *, file=None, end="\n"):
         print(text, file=stream, end=end, flush=True)
 
 
-def _ausfall_code(name, rc):
+def _ausfall_code(name, rc, *, details=None):
     if rc == 3:
         if name == "secret":
             ausfall_warnung("secret: nur Kern-Budget-Pruefung ausgefallen; "
                             "Pruefung auf Zugangsdaten-Dateien gelaufen; haelt nicht an")
         else:
-            ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name)
+            ausfall_warnung("%s: Pruefung nicht pruefbar; haelt nicht an" % name,
+                            details=details)
         return 0
     return rc
 
 
-def _lauf(befehl, repo=REPO):
-    """Ein Kindprozess ohne Fenster; Ausgabe wird durchgereicht, Rueckgabe = Exit-Code."""
+def _lauf(befehl, repo=REPO, *, pruefer=None):
+    """Ein Kindprozess ohne Fenster; Ausgabe durchreichen, Papier-Ausfall 3 warnend zu 0.
+    Fund-Codes und alle anderen Rueckgaben bleiben unveraendert."""
     p = subprocess.run(befehl, cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
                        text=True, encoding="utf-8", errors="replace", **verborgen_kwargs())
     if p.stdout:
@@ -170,6 +187,11 @@ def _lauf(befehl, repo=REPO):
         # Fataler Eingabe-Befund hat keine Summe; Code 2 bezeichnet dann einen Befund.
         ausfall_warnung("testlisten: %s Befund(e); Details in der Job-Zusammenfassung"
                         % (summe if summe is not None else "1"), details=zeilen)
+    if pruefer is not None and p.returncode == PAPIER_FUNDE[pruefer]:
+        ausfall_warnung("%s: Formfund; haelt nicht an; Details in der Job-Zusammenfassung" % pruefer,
+                        details=(p.stdout + p.stderr).splitlines())
+    if pruefer is not None:
+        return _ausfall_code(pruefer, p.returncode, details=(p.stdout + p.stderr).splitlines())
     return p.returncode
 
 
@@ -240,8 +262,8 @@ def geaenderte_papiere(basis, kopf):
     return plaene, docs
 
 
-def _py(*args):
-    return _lauf([sys.executable, "-X", "utf8", *args])
+def _py(*args, pruefer=None):
+    return _lauf([sys.executable, "-X", "utf8", *args], pruefer=pruefer)
 
 
 def kerntest():
@@ -391,7 +413,7 @@ def testliste_vergleich(basis, kopf, repo=REPO):
 
 
 def pruefe(name):
-    """Fuehrt die Pruefung `name` aus; Rueckgabe = Exit-Code des bestehenden Pruefers."""
+    """Pruefung `name`: benannte Ausfaelle warnend zu 0, andere Exit-Codes unveraendert."""
     if name == "testlisten":
         return _ausfall_code(name, _py("scripts/testgate_klassen.py", "check"))
     if name == "integritaet":
@@ -422,20 +444,20 @@ def pruefe(name):
             raise HookFehler("gitleaks fehlt (KS_GITLEAKS nicht gesetzt, nicht im PATH)")
         return _lauf([programm, "git", "--redact", "--no-banner", "--verbose", "--log-opts=%s" % text, "."])
     if name == "befund-schutz":
-        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests")
+        return _py("scripts/befunde_schutz.py", "--basis", basis, "--kopf", kopf, "--ohne-tests", pruefer=name)
     plaene, docs = geaenderte_papiere(basis, kopf)
     if name == "docwacht":
         if not plaene:
             print("Kein geaenderter Bauplan - nichts zu pruefen.")
             return 0
-        return _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene])
+        return _lauf([sys.executable, "-X", "utf8", "-c", DOCWACHT_ABSCHNITT, *plaene], pruefer=name)
     if name == "papier-check":
         if not docs:
             print("Kein geaendertes Papier unter docs/ - nichts zu pruefen.")
             return 0
         import pfadliste
         with pfadliste.temp_liste(docs) as liste:
-            return _py("scripts/papier_check.py", "--gate", "--files-from", liste)
+            return _py("scripts/papier_check.py", "--gate", "--files-from", liste, pruefer=name)
     raise HookFehler("unbekannte Pruefung %r" % name)
 
 

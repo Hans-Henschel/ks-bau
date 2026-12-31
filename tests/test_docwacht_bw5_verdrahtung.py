@@ -38,7 +38,8 @@ pytestmark = pytest.mark.schwer(
 )
 
 PAPIER_ORDNER = _REL_VORHABEN + "/bau-system/1500-t"
-HALT_PRAEFIX = wd.HALT_PRAEFIX  # "[DOCWACHT] HALT"
+HALT_PRAEFIX = wd.HALT_PRAEFIX  # Graph-Vertrag bleibt
+MELDE_PRAEFIX = wd.MELDE_PRAEFIX
 
 # Plan mit Form-Fehler (R4: Vision vor Hans-Übersicht) + Ziel-Karte-Tabelle
 # mit Versuchsobjekt-Zeile (Treue braucht sie).
@@ -105,21 +106,25 @@ def _run_args(plan_pfad, notausgang=None, set_id=None, welle_id=None):
         set_id=set_id, welle_id=welle_id, docwacht_notausgang=notausgang)
 
 
-def test_kontra_run_haelt_vor_prompt(tmp_path, monkeypatch):
+def test_kontra_run_meldet_formfund_und_startet_pruefer(tmp_path, monkeypatch):
+    """Plan W13-C2 E3; frueher test_kontra_run_haelt_vor_prompt."""
     plan = _plan_halt_fehler(tmp_path)
     gesehen = []
 
     def fake_run(*a, **k):
         gesehen.append(a)
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"findings": [
+            {"run_status": "ok", "raw_output": "## KONTRA-BEFUND\nBauteil A -> streichen - Beleg: scripts/a.py:10"}]}), stderr="")
     monkeypatch.setattr(kontra.subprocess, "run", fake_run)
     buf, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
         rc = kontra.run(_run_args(plan))
-    assert rc == 1, (rc, err.getvalue())
-    assert gesehen == [], "Prüfer-Lauf darf bei Halt nicht starten"
+    # W13-C2 E3: der Formfund meldet; der eigentliche Pruefer laeuft weiter.
+    assert rc == 0, (rc, err.getvalue())
+    assert gesehen, "Pruefer muss trotz Formfund starten"
     zeilen = [z for z in err.getvalue().splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert not any("HALT" in z for z in zeilen), zeilen
     assert any("R4" in z for z in zeilen), zeilen
 
 
@@ -166,11 +171,10 @@ def test_kontra_notausgang_laeuft_weiter(tmp_path, monkeypatch):
                                   set_id="ticket-42", welle_id="W-BW5"))
     assert rc == 0, (rc, err.getvalue())
     assert gesehen, "Prüfer-Lauf läuft mit Notausgang wie heute weiter"
-    assert any("NOTAUSGANG (plan_pruefung)" in z
-               for z in err.getvalue().splitlines())
-    assert len(aufzeichnung) == 1
-    assert aufzeichnung[0]["args"][:3] == ("issue", "comment", "42")
-    assert "DOCWACHT-NOTAUSGANG" in aufzeichnung[0]["text"]
+    # W13-C2 E3: auch mit Notausgang alle Funde, nie eine Notiz.
+    assert MELDE_PRAEFIX in err.getvalue() and "R4" in err.getvalue()
+    assert "NOTAUSGANG" not in err.getvalue()
+    assert aufzeichnung == []
 
 
 # ---------------------------------------------------------------------------
@@ -202,25 +206,27 @@ def _treue_lauf(monkeypatch, tmp_path, plan_pfad, notausgang=None):
     return rc, gesehen, err.getvalue(), buf.getvalue()
 
 
-def test_kontra_treue_haelt_vor_lauf(tmp_path, monkeypatch):
+def test_kontra_treue_meldet_formfund_und_startet_pruefer(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     rc, gesehen, err, out = _treue_lauf(monkeypatch, tmp_path, plan)
-    # Exit-Vertrag §6: `1` („Abbruch vor dem Lauf"); kein Grundlagen-Schreiben.
-    assert rc == 1, (rc, err)
-    assert gesehen == [], "Prüfer-Lauf darf bei Halt nicht starten"
+    # W13-C2 E3: Treue laeuft nach dem sichtbaren Formfund.
+    assert rc == 0, (rc, err)
+    assert gesehen, "Pruefer muss trotz Formfund starten"
     zeilen = [z for z in err.splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert any(" R4 " in z for z in zeilen), zeilen
+    assert not any("HALT" in z for z in zeilen), zeilen
 
 
-def test_kontra_treue_notausgang_notiz(tmp_path, monkeypatch):
+def test_kontra_treue_notausgang_ohne_notiz(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     aufzeichnung = _fake_notiz(monkeypatch)
     rc, gesehen, err, _out = _treue_lauf(monkeypatch, tmp_path, plan,
                                          notausgang="bewusst: Treue-Probe")
     assert rc == 0 and gesehen
-    assert any("NOTAUSGANG (plan_pruefung)" in z for z in err.splitlines())
-    assert "DOCWACHT-NOTAUSGANG" in (aufzeichnung[0]["text"]
-                                     if aufzeichnung else "")
+    assert MELDE_PRAEFIX in err and "R4" in err
+    assert "NOTAUSGANG" not in err
+    assert aufzeichnung == []
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +241,7 @@ def _gc_args(plan_pfad, pruef_art="plan", notausgang=None, set_id=None,
         set_id=set_id, welle_id=welle_id, docwacht_notausgang=notausgang)
 
 
-def test_gegencheck_plan_haelt_vor_pruefer_wahl(tmp_path, monkeypatch, capsys):
+def test_gegencheck_plan_meldet_formfund_und_erreicht_pruefer_wahl(tmp_path, monkeypatch, capsys):
     plan = _plan_halt_fehler(tmp_path)
     marcator = {"pruefkarte": False}
 
@@ -246,9 +252,12 @@ def test_gegencheck_plan_haelt_vor_pruefer_wahl(tmp_path, monkeypatch, capsys):
     rc = gc.cmd_check(_gc_args(plan))
     out, err = capsys.readouterr()
     assert rc == gc.EX_RUN_ERROR, (rc, out, err)
-    assert marcator["pruefkarte"] is False, "Halt liegt vor der Prüfer-Wahl"
+    # W13-C2 E3: Formfund sperrt die Pruefer-Wahl nicht mehr.
+    assert marcator["pruefkarte"] is True
+    assert "Modellkarte nicht lesbar" in err
     zeilen = [z for z in err.splitlines() if z.startswith("[DOCWACHT]")]
-    assert any(z.startswith(HALT_PRAEFIX) for z in zeilen), zeilen
+    assert any(z.startswith(MELDE_PRAEFIX) for z in zeilen), zeilen
+    assert any(" R4 " in z for z in zeilen), zeilen
 
 
 def test_gegencheck_audit_ungeprueft(tmp_path, monkeypatch, capsys):
@@ -333,13 +342,32 @@ def _eintrag_merken(tmp_path, entry):
     _EINTRAEGE[str(tmp_path)] = entry
 
 
-def test_brief_preflight_punkt20_blockt(lock_tmp):
+def test_punkt20_nutzt_nur_lokalen_kern(lock_tmp, monkeypatch):
+    """W13-C2 Runde 2: fehlender Importname darf Fund/Ausfall nicht zum Absturz machen."""
+    from types import SimpleNamespace
+    tmp_path, _ = lock_tmp
+    monkeypatch.setitem(sys.modules, "docwacht_bauplan_waechter", None)
+    for ergebnis, zeilen in (("nicht_geprueft", ["Kern nicht ladbar"]),
+                              ("weiter", ["R4 Fund", "[DOCWACHT] FORMFUND Schluss"])):
+        monkeypatch.setattr(bp, "_docwacht_tor_sicher", lambda *a, **k: (ergebnis, zeilen))
+        def lokal():
+            assert ergebnis != "nicht_geprueft", "Ausfall darf Kern nicht erneut laden"
+            return SimpleNamespace(MELDE_PRAEFIX="[DOCWACHT] FORMFUND")
+        monkeypatch.setattr(bp, "_docwacht_kern_lokal", lokal)
+        rc, reihe20, _ = _p20("x\n", _read_entry(tmp_path))
+        assert rc == 0 and reihe20[1] == bp._SC_BEDINGT
+        assert all(z in reihe20[3] for z in zeilen)
+
+
+def test_brief_preflight_punkt20_formfund_bedingt(lock_tmp):
     tmp_path, datei_rel = lock_tmp
     _eintrag_merken(tmp_path, _golden_entry(tmp_path, claimed_files=[datei_rel]))
     rc, reihe20, _az = _p20("x\n", _read_entry(tmp_path))
-    assert reihe20[1] == bp._SC_BLOCK, reihe20
-    assert HALT_PRAEFIX in reihe20[3]
-    assert rc == 2  # Block = Exit 2 wie irgendein Block (§6)
+    # W13-C2 E3: bedingt mit allen Fund-Zeilen, kein Block.
+    assert reihe20[1] == bp._SC_BEDINGT, reihe20
+    assert MELDE_PRAEFIX in reihe20[3] and " R4 " in reihe20[3]
+    assert HALT_PRAEFIX not in reihe20[3]
+    assert rc == 0
 
 
 def test_brief_preflight_punkt20_notausgang_bedingt(lock_tmp, monkeypatch):
@@ -349,8 +377,9 @@ def test_brief_preflight_punkt20_notausgang_bedingt(lock_tmp, monkeypatch):
         "x\n", _read_entry(tmp_path), notausgang="bewusst: P20",
         monkeypatch=monkeypatch)
     assert reihe20[1] == bp._SC_BEDINGT, reihe20
-    assert "Notausgang: bewusst: P20" in reihe20[3] and "Notiz" in reihe20[3]
-    assert len(aufzeichnung) == 1
+    assert MELDE_PRAEFIX in reihe20[3] and " R4 " in reihe20[3]
+    assert "NOTAUSGANG" not in reihe20[3] and "Notiz" not in reihe20[3]
+    assert aufzeichnung == []
 
 
 def test_brief_preflight_punkt20_kernfehler_bedingt(lock_tmp, monkeypatch):
@@ -400,7 +429,7 @@ def test_uebersicht_halt_regeln_nur_freigegebene(tmp_path):
     assert r5["voll_geprueft"] == ["R5"]
     assert all(b["regel"] == "R5" for bs in r5["haltende_plaene"].values() for b in bs)
     assert wd.uebersicht_zeile(ue).startswith(
-        "2 von 3 aktiven Plänen würden beim Anfassen anhalten")
+        "2 von 3 aktiven Plänen haben Formfunde beim Anfassen")
 
 
 def test_uebersicht_unlesbarer_plan_bricht_nicht_ab(tmp_path, monkeypatch):
@@ -596,6 +625,33 @@ def test_fehler_der_modul_ausfuehrung_ist_ein_ladefehler(monkeypatch, tmp_path):
         _laut(zeilen)
         assert "RuntimeError: kern kaputt" in zeilen[0], zeilen
         assert mod._DOCWACHT_KERN_LOKAL is None
+
+
+@pytest.mark.parametrize("wiederholung", [False, True])
+def test_gegencheck_knoten_zeigt_formfund(tmp_path, monkeypatch, capsys, wiederholung):
+    """W13-C2 E3: stderr-Funde bleiben je Stationslauf sichtbar, auch vor Exit 5."""
+    import graph_prototype_w_graph2 as gp
+    plan = _plan_halt_fehler(tmp_path)
+    laeufe = []
+    def lauf(cmd):
+        nr = len(laeufe) + 1
+        zeilen = [f"[DOCWACHT] R4 Fund Lauf {nr}",
+                  f"[DOCWACHT] FORMFUND Lauf {nr}: haelt nicht an"]
+        laeufe.append(zeilen)
+        result = types.SimpleNamespace(returncode=0 if wiederholung and nr == 1 else 5,
+                                       stdout="", stderr="\n".join(zeilen) + "\nsonstige Ausgabe\n")
+        return result, {}, {"geheimnis": False, "bindend": None, "ausgefallen": ["Pruefer fehlt"]}
+    monkeypatch.setattr(gp, "_plan_gc_lauf", lauf)
+    # Exit-5-Handling ist nicht Gegenstand dieses Tests; Station selbst laeuft echt.
+    monkeypatch.setattr(gp, "_pruefrunden_halt", lambda *a: {"rundenhalt": True})
+    out = gp.gegencheck_node({"vorfeld_tor_scharf": True, "native": "claude",
+                              "plan_docs": [str(plan)]})
+    assert out == {"rundenhalt": True}
+    assert len(laeufe) == (2 if wiederholung else 1)
+    text = capsys.readouterr().err
+    for zeilen in laeufe:
+        for zeile in zeilen:
+            assert text.splitlines().count(zeile) == 1
 
 
 def _stellen_id(mod):
