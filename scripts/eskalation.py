@@ -1294,6 +1294,11 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         if grund is None:
             geeignet.append(k)
         else:
+            # Ein bereits benutztes, zugleich leer gesperrtes Konto ist kein
+            # Beleg fuer einen frueher moeglichen Neustart. Die Diagnose muss
+            # den ausschliessenden Leer-Merker nennen, ohne die Wahl zu aendern.
+            if grund == "Paar bereits benutzt" and merker_ausschliessen and k["konto"] in leer_sperren:
+                grund = "Kontingent-Sperr-Merker"
             aus.append((k["cli"], k["model"], grund))
     if bau_rolle:
         gesehen = set()
@@ -1366,6 +1371,15 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
     text = mk.wahl_grund(lauf_rolle, "—", "—", "—", None, freigabe=text,
                          platz=0, gesamt=0, ausgeschlossen=aus)
     return Wahl(None, None, None, None, None, text, tuple(aus), bis)
+
+
+def kontingent_rueckkehr_text(bis, frueher_moeglich=False):
+    """Kontingent-Zeit ist keine Untergrenze fuer einen neuen Aufruf."""
+    text = "Ein leeres Konto ist ab %s wieder frei" % bis
+    if frueher_moeglich:
+        text += ("; ein schon versuchtes oder nur gebremstes Modell kann "
+                 "bei einem neuen Aufruf frueher gehen")
+    return text + "."
 
 
 # =========================================================================== #
@@ -2481,10 +2495,10 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         deutung = _TERMINAL_GRUND[sit]
         if sit == Situation.BAU_KEIN_MODELL and state.get("bau_kontingent_bis"):
             deutung = (
-                "Kein Bau-Modell frei; fruehestens %s ist wieder eines frei "
-                "(Kontingent). Ein Modell kann fehlen, weil es in diesem Aufruf "
-                "schon versucht wurde; kein inhaltlicher Baufehler; ein Mensch entscheidet"
-                % state["bau_kontingent_bis"])
+                "Kein Bau-Modell frei; Kontingent: " + kontingent_rueckkehr_text(
+                    state["bau_kontingent_bis"],
+                    state.get("bau_kontingent_frueher_moeglich", False)) +
+                " Kein inhaltlicher Baufehler; ein Mensch entscheidet")
         if sit == Situation.PRUEF_INFRA_LIMIT:
             bilanz = pruef_urteile(pruef_report, state.get("eskalation_log"))
             if bilanz["hat_urteil"]:
@@ -2511,7 +2525,7 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
         bis = (pruef_report or {}).get("kontingent_bis") if kontingent else None
         if sit == Situation.BAU_KEIN_MODELL:
             bis = state.get("bau_kontingent_bis")
-        if bis:
+        if bis and sit != Situation.BAU_KEIN_MODELL:
             terminal_grund += " Kontingent: frueheste Rueckkehr %s." % bis
         return _ent(
             ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,

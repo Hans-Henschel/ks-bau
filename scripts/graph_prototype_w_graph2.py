@@ -820,8 +820,9 @@ class GraphState(TypedDict):
     # terminale Lage BAU_KEIN_MODELL — ohne das Neu-Setzen liese sie einen
     # alten Wert stehen.
     bau_wahl_lage: Optional[str]
-    # Optionale frueheste Rueckkehr aus demselben Bau-Wahl-Bericht.
+    # Optionale Rueckkehr eines leeren Kontos aus demselben Bau-Wahl-Bericht.
     bau_kontingent_bis: Optional[str]
+    bau_kontingent_frueher_moeglich: bool
     # Anstehender Bau-Wechsel aus der Eskalation: {"art": "modell"|"konto",
     # "cli": ..., "model": ...} — die Art des Ausfalls und GENAU das gerade
     # ausgefallene Bau-Paar (keine wachsende Liste). build_node verbraucht den
@@ -1938,6 +1939,8 @@ def _lies_wahl_bericht(pfad: str, returncode: int, wahl_info=None) -> tuple:
         bis = daten.get("kontingent_bis")
         if wahl_info is not None and isinstance(bis, str) and bis.strip():
             wahl_info["kontingent_bis"] = bis
+            if daten.get("kontingent_frueher_moeglich") is True:
+                wahl_info["kontingent_frueher_moeglich"] = True
         return eskalation.BAU_WAHL_KEIN_MODELL_FREI, None
     raise RuntimeError(
         "Vertragsbruch: Wahl-Bericht %s nennt unbekanntes Wort %r — kein "
@@ -2245,6 +2248,7 @@ def build_node(state: GraphState) -> dict:
             updates["bau_modell_override"] = gezogen[1]
         updates["bau_wahl_lage"] = lage
         updates["bau_kontingent_bis"] = wahl_info.get("kontingent_bis")
+        updates["bau_kontingent_frueher_moeglich"] = wahl_info.get("kontingent_frueher_moeglich", False)
         # SYS-GRAPH-PFLEGE-01 E11: der Zaehler steigt erst NACH der Wahl, nur
         # bei Art "modell" und nur bei echtem Wechsel (anderes Paar).
         if (lage == WAHL_GEZOGEN
@@ -2286,6 +2290,7 @@ def build_node(state: GraphState) -> dict:
         updates["bau_wahl_lage"] = None
     if not wechsel and state.get("bau_kontingent_bis") is not None:
         updates["bau_kontingent_bis"] = None
+        updates["bau_kontingent_frueher_moeglich"] = False
     # #1528: Bauer-Meldung (build.py Exit 3 + stdout-Feld `meldung`). Unlesbares
     # stdout ist keine Meldung; eine alte Meldung wird zurueckgesetzt.
     meldung = ""
@@ -4761,11 +4766,12 @@ def abbruch_node(state: GraphState) -> dict:
             "ein Mensch, nicht der laufende Ablauf.")
         if state.get("bau_kontingent_bis"):
             deutung = (
-                "Was das heisst: Kein Bau-Modell frei; fruehestens %s ist wieder "
-                "eines frei (Kontingent). Ein Modell kann fehlen, weil es in diesem "
-                "Aufruf schon versucht wurde. Kein Modell gestartet, "
-                "kein inhaltlicher Baufehler — hier entscheidet ein Mensch, "
-                "nicht der laufende Ablauf." % state["bau_kontingent_bis"])
+                "Was das heisst: Kein Bau-Modell frei; Kontingent: " +
+                eskalation.kontingent_rueckkehr_text(
+                    state["bau_kontingent_bis"],
+                    state.get("bau_kontingent_frueher_moeglich", False)) +
+                " Kein Modell gestartet, kein inhaltlicher Baufehler — hier "
+                "entscheidet ein Mensch, nicht der laufende Ablauf.")
     elif letzter.get("situation") == eskalation.Situation.PRUEF_INFRA_LIMIT.value:
         einstieg = "Pruef-Konto leer — das Pruef-Werkzeug hat keinen Ersatz mehr."
         deutung = (
@@ -10604,6 +10610,7 @@ def main(argv: Optional[list] = None) -> int:
         "bau_cli_override": None,
         "bau_wahl_lage": None,          # W-KONT-GRAPH-S2-BAU-1
         "bau_kontingent_bis": None,
+        "bau_kontingent_frueher_moeglich": False,
         "bau_wechsel_ausschluss": None, # W-KONT-GRAPH-S2-BAU-1
         "pruefen_report": None,
         "eskalation_log": [],

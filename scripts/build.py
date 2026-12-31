@@ -1716,9 +1716,15 @@ def _waehle_bau_modell(melder=None, ausschluss=None, leere_konten=None,
         if wahl.model is None:
             if wahl.kontingent_bis is not None:
                 bis = kontingent_stand.bis_kurz(wahl.kontingent_bis)
+                # Nur die Ausschluss-Auskunft derselben Wahl verwenden: Ein
+                # laut Stand leeres Paar traegt dort keinen Versuchs-Grund.
+                frueher = any(g == "Paar bereits benutzt" for _c, _m, g in wahl.ausgeschlossen)
                 if wahl_info is not None:
                     wahl_info["kontingent_bis"] = bis
-                melder("[build:modellwahl] kein_modell_frei: früheste Rückkehr am %s" % bis)
+                    if frueher:
+                        wahl_info["kontingent_frueher_moeglich"] = True
+                melder("[build:modellwahl] kein_modell_frei: Kontingent-Rückkehr: " +
+                       eskalation.kontingent_rueckkehr_text(bis, frueher))
             return None, []
         return (wahl.cli, wahl.startname), [(wahl.cli, wahl.model)]
 

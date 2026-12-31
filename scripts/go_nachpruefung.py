@@ -205,12 +205,17 @@ def modell_waehlen(original, pruef_art="go_nachpruefung", ausgeschlossen=(),
     # Das gilt auch fuer go_sichtung, das dieselbe Modellwahl benutzt.
     import kontingent_stand
     rolle = gc.LAUF_ROLLE_JE_PRUEF_ART[pruef_art]
-    wahl = eskalation.waehle(
-        rolle, ausschluss_familien=(fam,), pruef_art=pruef_art,
-        ausgeschlossene_modelle=ausgeschlossen, gesperrte_konten=gesperrte_konten,
-        konten_hart=konten_hart, bevorzugte_cli_nicht=bevorzugte_cli_nicht,
-        gebremste_konten=gebremste_konten,
-        kontingent=kontingent_stand.lies(), melder=melden)
+    import modellkarte
+    try:
+        wahl = eskalation.waehle(
+            rolle, ausschluss_familien=(fam,), pruef_art=pruef_art,
+            ausgeschlossene_modelle=ausgeschlossen, gesperrte_konten=gesperrte_konten,
+            konten_hart=konten_hart, bevorzugte_cli_nicht=bevorzugte_cli_nicht,
+            gebremste_konten=gebremste_konten,
+            kontingent=kontingent_stand.lies(), melder=melden)
+    except modellkarte.ModellkarteError as exc:
+        # Alle Fall-/Gruppen-Aufrufer behandeln ValueError als lokalen Ausfall.
+        raise ValueError(str(exc)) from exc
     # Diagnose aus der Wahl, keine zweite Filterung beim Aufrufer.
     for cli, model, grund in wahl.ausgeschlossen:
         if grund == "Modell ausgeschlossen":

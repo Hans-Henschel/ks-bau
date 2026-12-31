@@ -217,7 +217,9 @@ def test_kartenfehler_bleibt_kartenfehler(monkeypatch, welt, weg):
         assert aussen.wahl_grund is None
         return
     if weg == "nachpruefer":
-        with pytest.raises(mk.ModellkarteError, match="Modellkarte unlesbar"):
+        # Der Kartenfehler bleibt laut, aber in der von Fall und Gruppe
+        # bereits behandelten Fehlerart (sonst Abbruch aller Faelle).
+        with pytest.raises(ValueError, match="Modellkarte unlesbar"):
             gn.modell_waehlen("original")
         return
     task = welt.root / "auftrag.txt"
@@ -304,7 +306,8 @@ def test_meldung_behauptet_nicht_alle_konten_leer(monkeypatch, welt, capsys):
     assert build._waehle_bau_modell(benutzt={welt.paare[0]}, wahl_info=info) is None
     assert info["kontingent_bis"] == ks.bis_kurz(bis)
     state = dict(welle_id="TEST-5537", build_returncode=1,
-                 bau_wahl_lage="kein_modell_frei", bau_kontingent_bis=info["kontingent_bis"])
+                 bau_wahl_lage="kein_modell_frei", bau_kontingent_bis=info["kontingent_bis"],
+                 bau_kontingent_frueher_moeglich=info["kontingent_frueher_moeglich"])
     ent = es._entscheide_kern(state, None, "bau", jetzt=1001.0)
     state.update(abbruch_grund=ent.grund,
                  eskalation_log=[dict(situation=ent.situation.value)])
@@ -314,8 +317,9 @@ def test_meldung_behauptet_nicht_alle_konten_leer(monkeypatch, welt, capsys):
     assert "Alle passenden Bau-Konten sind leer" not in text
     for meldung in (text, ent.grund):
         assert "Kein Bau-Modell frei" in meldung
-        assert "fruehestens" in meldung and info["kontingent_bis"] in meldung
-        assert "in diesem Aufruf schon versucht" in meldung
+        # Runde 6: Kontingent-Zeit ist keine Untergrenze fuer alle Modelle.
+        assert "fruehestens" not in meldung and info["kontingent_bis"] in meldung
+        assert "bei einem neuen Aufruf frueher" in meldung
         assert "kein Kontingent" not in meldung
 
 
@@ -444,6 +448,89 @@ def test_sperr_meldung_bleibt_laut(monkeypatch, welt, rolle):
     assert "HINTEN" in text
     if rolle == "bauer":
         assert "ausgeschlossen" in text
+
+
+# Runde 6, notwendigkeit: muss. Kartenfehler darf keinen ganzen Lauf
+# abbrechen; Rueckkehrtext darf freie, nur versuchte Modelle nicht verbergen.
+def test_kartenfehler_bricht_nur_einen_fall_ab(monkeypatch, welt, capsys):
+    import go_sichtung_lauf as gs
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import test_go_nachpruefung as vorhandene
+
+    def kaputt():
+        raise PermissionError("Testkarte gesperrt")
+    monkeypatch.setattr(mk, "kategorie_quelle", kaputt)
+    bearbeitet = []
+    laeuft, weiter = Event(), Event()
+    echt_fall, echt_melden = gn.fall_pruefen, gn.melden
+    monkeypatch.setattr(gn.lb, "RepoWahl", lambda: lambda commit: None)
+    def melden(text):
+        echt_melden(text)
+        if text.startswith(("FEHLER ohne Wert", "ABBRUCH")):
+            weiter.set()
+    monkeypatch.setattr(gn, "melden", melden)
+    def fall(f, *args):
+        if f == "laufend":
+            laeuft.set()
+            assert weiter.wait(5), "Fehlerbehandlung hat laufenden Fall nicht freigegeben"
+        elif f == "kaputt":
+            assert laeuft.wait(5), "Parallelfall nicht gestartet"
+            return echt_fall(vorhandene.fall.__wrapped__(), *args)
+        bearbeitet.append(f)
+        return True
+    # Zwei echte Arbeiter: einer laeuft bereits, weitere warten. Nur deren
+    # Modell-Arbeit wird ersetzt; der defekte Fall treibt fall_pruefen echt.
+    # Event-Deckel 5s: haengende Tests werden rot, keine Synchronisations-Pause.
+    monkeypatch.setattr(gn, "fall_pruefen", fall)
+    monkeypatch.setattr(gn, "ThreadPoolExecutor",
+                        lambda **kw: ThreadPoolExecutor(max_workers=2))
+    assert gn.nachpruefen(["laufend", "kaputt", "wartend-1", "wartend-2"]) == 1
+    assert set(bearbeitet) == {"laufend", "wartend-1", "wartend-2"}
+    text = capsys.readouterr().out
+    assert "Modellkarte unlesbar" in text and "ABBRUCH" not in text
+    ausfaelle = []
+    monkeypatch.setattr(gs, "ausfall_ablegen", lambda *a: ausfaelle.append(a))
+    zaehler = {"ausfall": 0}
+    gs.gruppe_sichten(1, [1, 2], "original", zaehler)
+    assert zaehler["ausfall"] == 2
+    assert "Modellkarte unlesbar" in ausfaelle[0][-1]
+
+
+@pytest.mark.parametrize("versucht", [False, True])
+@pytest.mark.parametrize("gebremst", [False, True])
+def test_rueckkehr_text_verspricht_kein_fruehestens(monkeypatch, welt, capsys, versucht, gebremst):
+    import graph_prototype_w_graph2 as gp
+    bis = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    welt.karte[welt.paare[2]]["freigabe"] = set()
+    monkeypatch.setattr(ks, "lies", lambda **kw: {"lesbar": True})
+    monkeypatch.setattr(ks, "bewerte", lambda stand, cli, model, konto: dict(
+        status="frei" if versucht and model == "test-a" else "leer",
+        bis=bis.isoformat(), konto=konto, quelle="Test", stand=bis.isoformat(), hinten=False))
+    monkeypatch.setattr(pr, "sperren_auswerten", lambda *a, **kw:
+        {"konto-pi": dict(bis=bis.timestamp(), grund=pr.GRUND_BREMSE)} if gebremst else {})
+    info, meldungen = {}, []
+    assert build._waehle_bau_modell(benutzt={welt.paare[0]} if versucht else set(),
+        wahl_info=info, melder=meldungen.append) is None
+    # Echter Bericht-Leser: Zusatzinfo muss den Prozesswechsel ueberleben.
+    pfad = welt.root / "wahl.json"
+    pfad.write_text(json.dumps(dict(wahl="kein_modell_frei", **info)), encoding="utf-8")
+    gelesen = {}
+    gp._lies_wahl_bericht(str(pfad), 1, gelesen)
+    state = dict(welle_id="TEST-5537", build_returncode=1,
+        bau_wahl_lage="kein_modell_frei", bau_kontingent_bis=gelesen["kontingent_bis"],
+        bau_kontingent_frueher_moeglich=gelesen.get("kontingent_frueher_moeglich", False))
+    ent = es._entscheide_kern(state, None, "bau", jetzt=1001.0)
+    state.update(abbruch_grund=ent.grund,
+                 eskalation_log=[dict(situation=ent.situation.value)])
+    monkeypatch.setattr(gp, "_uebergabe_schreiben", lambda *a: None)
+    gp.abbruch_node(state)
+    graph_text = capsys.readouterr().err
+    for text in ("\n".join(meldungen), ent.grund, graph_text):
+        assert "fruehestens" not in text and "früheste Rückkehr" not in text
+        assert "frueheste Rueckkehr" not in text
+        assert "Ein leeres Konto ist ab " + ks.bis_kurz(bis) + " wieder frei" in text
+        assert ("bei einem neuen Aufruf frueher" in text) is versucht
 
 
 def test_wahl_grund_bleibt_kurz():
