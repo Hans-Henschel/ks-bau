@@ -107,6 +107,11 @@ def _warteplatz_hinweis(stelle):
             f'gebraucht: "freigeben {stelle}"')
 
 
+ABLAGE_HINWEIS = ('Ablage unlesbar in {ordner}; nicht neu angelegt. Vorgehen: '
+                  'docs/tech/scripts/12f_bauplatz.md, Abschnitt '
+                  '"Ablage nach einem Rechner-Absturz unlesbar"')
+
+
 def _zeit():
     return datetime.now(UTC).isoformat()
 
@@ -115,10 +120,44 @@ def _lesen(p):
     return json.loads(p.read_text(encoding='utf-8'))
 
 
-def _schreiben(p, value):
+def _ersetzen(p, text):
+    # Pannenhilfe #5899 (Absturz-Fund 2026-12-30): ohne erzwungenes Schreiben auf
+    # die Platte kann ein Rechner-Absturz die ersetzte Datei als Nullen hinterlassen.
+    # Reihenfolge: Zwischendatei schreiben, flush, fsync, erst danach ersetzen.
+    # Ein Fehler (auch beim fsync) ist ein Schreibfehler; die alte Datei bleibt.
     tmp = p.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, ensure_ascii=True), encoding='utf-8')
-    os.replace(tmp, p)
+    try:
+        with tmp.open('w', encoding='utf-8') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        # Nach dem Anlegen darf keine Zwischendatei liegen bleiben; ein Fehler
+        # beim Entfernen verdeckt den urspruenglichen Fehler nicht.
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+class _ZustandKaputt(ValueError):
+    """zustand.json selbst ist nicht lesbar oder nicht gueltig (nur dann der Hinweis)."""
+
+
+def _zustand_lesen(path):
+    # Begruendung: nur unlesbarer INHALT (ValueError) ist _ZustandKaputt und bekommt den
+    # Wegraeum-Hinweis. Ein Lesefehler (OSError, z. B. gesperrte Datei) heisst: die Datei
+    # ist heil; Wegraeumen liesse laufende Belegungen verschwinden. Also kein Hinweis.
+    try:
+        return _lesen(path)
+    except ValueError as exc:
+        raise _ZustandKaputt(f'{type(exc).__name__}: {exc}') from exc
+
+
+def _schreiben(p, value):
+    _ersetzen(p, json.dumps(value, ensure_ascii=True))
 
 
 def _log(root, name, event):
@@ -146,17 +185,23 @@ def _transaktion(root, pending=None, ohne=False):
     with FileLock(str(root / 'kurz.lock')):
         path = root / 'zustand.json'
         if path.exists():
-            state = _lesen(path)
+            state = _zustand_lesen(path)
             # Eigene persistente Form muss vollstaendig sein, kein leerer Ersatz.
-            if (not isinstance(state, dict) or set(state) != {'nummern', 'eintraege', 'ereignisse'}
-                    or set(state['nummern']) != set(STELLEN)
-                    or not isinstance(state['eintraege'], list)
-                    or not isinstance(state['ereignisse'], list)):
-                raise ValueError('ungueltiges Zustandsformat')
-            for e in state['eintraege']:
-                if (e['stelle'] not in STELLEN or e['zustand'] not in ('belegt', 'wartet')
-                        or not isinstance(e['halter']['start'], (int, float))):
-                    raise ValueError('ungueltiger Eintrag')
+            try:
+                if (not isinstance(state, dict)
+                        or set(state) != {'nummern', 'eintraege', 'ereignisse'}
+                        or set(state['nummern']) != set(STELLEN)
+                        or not isinstance(state['eintraege'], list)
+                        or not isinstance(state['ereignisse'], list)):
+                    raise ValueError('ungueltiges Zustandsformat')
+                for e in state['eintraege']:
+                    if (e['stelle'] not in STELLEN or e['zustand'] not in ('belegt', 'wartet')
+                            or not isinstance(e['halter']['start'], (int, float))):
+                        raise ValueError('ungueltiger Eintrag')
+            except (ValueError, KeyError, TypeError) as exc:
+                if isinstance(exc, _ZustandKaputt):
+                    raise
+                raise _ZustandKaputt(f'{type(exc).__name__}: {exc}') from exc
         else:
             # Fail-closed: zustand.json fehlt, aber andere Ablage-Dateien liegen
             # (z. B. ereignisse.jsonl): niemals ueberschreiben, Exit 1.
@@ -167,8 +212,8 @@ def _transaktion(root, pending=None, ohne=False):
             # darum keinen fehler.jsonl-Eintrag mehr).
             andere = [p.name for p in root.iterdir() if p.name != 'kurz.lock']
             if andere:
-                raise ValueError('zustand.json fehlt bei vorhandenen Ablage-Dateien: '
-                                 + ', '.join(sorted(andere)))
+                raise _ZustandKaputt('zustand.json fehlt bei vorhandenen Ablage-Dateien: '
+                                     + ', '.join(sorted(andere)))
             state = {'nummern': dict.fromkeys(STELLEN, 0), 'eintraege': [], 'ereignisse': []}
         vorher = json.dumps(state, ensure_ascii=True)
         # Zustand UND Ereignisse haben genau einen Commit-Punkt (os.replace).
@@ -196,9 +241,7 @@ def _protokoll_exportieren(root, state):
     text = ''.join(json.dumps(e, ensure_ascii=True) + '\n' for e in state['ereignisse'])
     if path.exists() and path.read_text(encoding='utf-8') == text:
         return
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(text, encoding='utf-8')
-    os.replace(tmp, path)
+    _ersetzen(path, text)
 
 
 def _kommentar_senden(nr, text):
@@ -604,7 +647,7 @@ def _auswerten(root, args):
     # Fehlendes/unlesbares Protokoll ist Fehler 1, niemals erfundene Null.
     with FileLock(str(root / 'kurz.lock')):
         if (root / 'zustand.json').exists():
-            _protokoll_exportieren(root, _lesen(root / 'zustand.json'))
+            _protokoll_exportieren(root, _zustand_lesen(root / 'zustand.json'))
         events = [json.loads(line) for line in (root / 'ereignisse.jsonl').read_text(encoding='utf-8').splitlines()]
     for event in sorted(events, key=lambda e: _datum(e['zeit'])):
         dt = _datum(event['zeit'])
@@ -792,6 +835,11 @@ def main(argv=None):
         return _eigener_fehler(args)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _ausgabe(f'Ablage gestoert: {type(exc).__name__}: {exc}', fehler=True)
+        if isinstance(exc, _ZustandKaputt):
+            # Beispiel 11: nie stillschweigend neu anlegen; der Weg steht in der Doku.
+            # Nur bei kaputter zustand.json: der Hinweis fuehrt zum Wegraeumen, bei
+            # gesunder Ablage entstuende eine Doppelbelegung.
+            _ausgabe(ABLAGE_HINWEIS.format(ordner=ordner()), fehler=True)
         try:
             root = ordner()
             if (getattr(args, 'befehl', None) in ('laufen', 'nachsehen', 'abbrechen')
