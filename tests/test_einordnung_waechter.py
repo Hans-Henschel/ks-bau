@@ -429,7 +429,7 @@ def test_sh_relatives_git_ergebnis_kein_streufile(tmp_path):
 
 def test_sh_rueckfall_nutzt_git_common_dir(tmp_path):
     """Runde 2: Scheitert Python, schreibt die .sh in den Hauptordner aus
-    `git rev-parse --git-common-dir` (hier als Funktion nachgestellt)."""
+    `git rev-parse --git-common-dir` (hier durch ein Schein-Programm im PATH nachgestellt)."""
     main = tmp_path / "main"
     (main / ".git").mkdir(parents=True)
     p = _sh_ohne_werkzeuge(tmp_path, common=(main / ".git").as_posix())
@@ -743,7 +743,7 @@ def test_rb_e11_kern_pfad_folgt_der_halte_tafel(waechter, monkeypatch, tmp_path,
         assert aus == ""
 
 
-@pytest.mark.parametrize("dauer,ticket_zeit", [(5.0, 3.0), (7.5, None)])
+@pytest.mark.parametrize("dauer,ticket_zeit", [(5.0, 1.5), (7.5, None)])
 def test_tafel_lesungen_teilen_ein_zeitbudget(waechter, monkeypatch, tmp_path, dauer, ticket_zeit):
     # Die Tafel-Lesung braucht `dauer`; die Ticket-Lesung bekommt nur den Rest, unter 1 s wird nicht gelesen (= `an`).
     _tafel_attrappe(monkeypatch, _stellung("aus"))

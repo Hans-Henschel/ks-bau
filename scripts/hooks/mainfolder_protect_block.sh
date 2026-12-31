@@ -40,7 +40,7 @@ if [ "$EINGABE_RC" = 0 ] && [ -f "$SCRIPT" ]; then
                     if [ -n "$AUS" ]; then
                         printf '%s\n' "$AUS"
                     elif [ "$#" = 0 ]; then
-                        TEXT="$WAECHTER: innere Zeitgrenze fehlt, Pfad $ZEITPROG"
+                        TEXT="$WAECHTER: Hilfsprogramm nicht gefunden: $ZEITPROG. Git-Installation pr\u00fcfen."
                         printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
                     fi
                     exit 0 ;;
