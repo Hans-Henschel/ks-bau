@@ -7,6 +7,7 @@ den Wechsel an einem echten Planer-Ordner. Alles in tmp_path.
 V5-Abweichung: kein `-n auto`-Probelauf, der Bauauftrag laesst die benannten Dateien nur seriell zu.
 """
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -269,6 +270,38 @@ def test_wechsel_liest_beide_repos_vor_jeder_wirkung(tmp_path, monkeypatch, caps
     assert ot.main(["auf", "2700"], naht=w) != 0
     aus = capsys.readouterr()
     assert "--weg ks-bau" not in aus.out + aus.err, aus
+    if vorher is _papier_verwaist:
+        _verwaiste_am_eigenen_ort(w, capsys)
+
+
+def _verwaiste_am_eigenen_ort(w, capsys):
+    """Ordner am eigenen Code- und Papier-Ort von Hand weg, Git fuehrt sie noch: genau die genannten Befehle plus
+    derselbe `auf` fuehren zum Endzustand, Zweige samt Commits bleiben."""
+    _g(w.haupt, "worktree", "remove", str(w.ablage.parent / "woanders"))
+    code, papier = w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"
+    for repo, ordner in ((w.klon, code), (w.haupt, papier)):
+        ordner.parent.mkdir(parents=True, exist_ok=True)
+        _g(repo, "worktree", "add", str(ordner), PAPIER_ZWEIG)
+        ordner.rename(ordner.parent.parent / (repo.name + "-von-hand-weg"))
+    koepfe = [_koepfe(r) for r in (w.klon, w.haupt)]
+
+    assert ot.main(AUF, naht=w) != 0
+
+    aus = capsys.readouterr()
+    text = aus.out + aus.err
+    befehle = re.findall(r'git -C "([^"]+)" worktree remove "([^"]+)"', text)
+    assert len(befehle) == 2 and "auf 2700 --weg ks-bau" in text, aus
+    assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe       # das Skript traegt selbst nichts aus
+    assert all(str(o) in _g(r, "worktree", "list") or o.as_posix() in _g(r, "worktree", "list")
+               for r, o in ((w.klon, code), (w.haupt, papier)))
+    for repo, pfad in befehle:
+        _g(Path(repo), "worktree", "remove", pfad)
+
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+
+    for ordner in (code, papier):
+        assert _g(ordner, "rev-parse", "--abbrev-ref", "HEAD").strip() == PAPIER_ZWEIG
+    assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
 
 
 def _vermerk(nr, zeit, ks_bau):

@@ -11224,8 +11224,16 @@ def weg_wechsel_pruefen(naht, args):
     def passt(z):
         return name is not None and z is not None and not z.prunable and z.zweig == name and z.pfad.is_dir()
 
+    def verwaist(k):
+        """Grundkopie, wenn `k` ein von Hand geloeschter Ordner am eigenen Ort auf dem Zielzweig ist."""
+        for orte, liste, repo in ((code_norm, code_liste, klon), (papier_norm, papier_liste, haupt)):
+            z = liste.get(k)
+            if k in orte and z is not None and z.prunable and z.zweig == name and not os.path.lexists(z.pfad):
+                return repo
+        return None
+
     code_da, papier_ordner = False, None
-    fremd = []
+    fremd, austragen = [], []
     for k, pfad in funde.items():
         if k in code_norm and passt(code_liste.get(k)) and weg_erkennen(naht, nr, pfad) == "ks-bau":
             code_da = True
@@ -11233,6 +11241,12 @@ def weg_wechsel_pruefen(naht, args):
             papier_ordner = Path(pfad)
         else:
             fremd.append(str(pfad))
+            repo = verwaist(k)
+            if repo is not None:
+                austragen.append(f'`git -C "{repo}" worktree remove "{pfad}"`')
+    if fremd and len(austragen) == len(fremd):     # nur dann fuehrt genau diese Folge weiter
+        raise Abbruch(f"Ticket #{nr}: Ordner von Hand geloescht, Git fuehrt ihn noch. Weiter mit "
+                      f"{', '.join(austragen)}, danach `{_auf_wiederholungsbefehl(args.nr, args)}`; nichts geaendert")
     if fremd:
         raise Abbruch(f"Ticket #{nr}: --weg gilt nur ohne Ordner des Tickets oder zum Zu-Ende-Fuehren eines halben "
                       f"Wechsels; es steht oder ist bei Git noch gefuehrt: {', '.join(sorted(fremd))}. Denselben "
