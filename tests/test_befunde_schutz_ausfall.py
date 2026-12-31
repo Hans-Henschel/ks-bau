@@ -53,6 +53,54 @@ def test_check_formfehler_vor_marker_ausfall(monkeypatch, capsys, mit_fund):
     assert "Marker nicht lesbar" in aus.err
 
 
+@pytest.mark.parametrize("station", ["ausfaelle", "fehlerbilder", "graph", "ticketweg", "fremdrepo", "marker"])
+@pytest.mark.parametrize("fehlerart", ["AktenFehler", "OSError", "UnicodeError"])
+@pytest.mark.parametrize("mit_fund", [False, True])
+def test_check_pruefschritte_sammeln_ausfaelle(monkeypatch, capsys, station, fehlerart, mit_fund):
+    """W13-C2 E4: jeder Akten-Ausfall laesst spaetere Formpruefungen laufen."""
+    import argparse
+    import befunde
+
+    gerufen = []
+    reihenfolge = ["ausfaelle", "fehlerbilder", "graph", "ticketweg", "fremdrepo", "marker"]
+    exception = {"AktenFehler": befunde.AktenFehler,
+                 "OSError": OSError, "UnicodeError": UnicodeError}[fehlerart]
+
+    def pruefen(name, fehler):
+        gerufen.append(name)
+        if mit_fund:
+            fehler.append("Formfund " + name)
+        if name == station:
+            raise exception("Ausfall " + name)
+
+    monkeypatch.setattr(befunde, "pruefe_ausfaelle", lambda f, h: pruefen("ausfaelle", f))
+    monkeypatch.setattr(befunde, "pruefe_fehlerbilder", lambda f, h: pruefen("fehlerbilder", f))
+
+    def graph(f, h, akte=None):
+        name = ("ticketweg" if akte is befunde.TICKETWEG_AKTE else
+                "fremdrepo" if akte is befunde.FREMDREPO_AKTE else "graph")
+        pruefen(name, f)
+
+    def marker(basis):
+        f = []
+        pruefen("marker", f)
+        return f
+
+    monkeypatch.setattr(befunde, "pruefe_graph", graph)
+    monkeypatch.setattr(befunde, "marker_fehler", marker)
+    assert befunde.cmd_check(argparse.Namespace(max_hinweise=10)) == (2 if mit_fund else 3)
+    assert gerufen == reihenfolge
+    aus = capsys.readouterr()
+    assert "Ausfall " + station in aus.err
+    assert ("FORMFEHLER" in aus.out) is mit_fund
+    assert "Form ok" not in aus.out
+    if mit_fund:
+        for name in reihenfolge[:-1]:
+            assert "Formfund " + name in aus.out
+        if station != "marker":
+            assert "Formfund marker" in aus.out
+
+
 def test_formfund_vor_pfad_ausfall(monkeypatch, capsys):
     """W13-C2: bewiesener Formfund bleibt 4 neben unbestimmten Pfaden."""
     def kaputt(*a, **k):

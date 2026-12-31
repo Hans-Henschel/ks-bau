@@ -612,6 +612,7 @@ def _bauplan_fake(tmp_path, inhalt=BAUPLAN_R4):
 
 # W13-C2 E3: Hans a ersetzt den Form-Halt durch sichtbare Meldung, gleiche R4-Pruefung.
 def test_docwacht_formfund_meldet_und_geht_zu_kontra(tmp_path, form_nur_marker, capsys):
+    """Plan W13-C2 E3; frueher test_docwacht_halt_beendet_den_lauf_am_schreibknoten."""
     state = _state(tmp_path, plan_docs=[BAUPLAN_REL])
     calls, fake = _bauplan_fake(tmp_path)
     out = _lauf(state, fake)

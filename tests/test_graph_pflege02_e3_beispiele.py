@@ -53,7 +53,7 @@ def _report(text, auswertbar=True):
                          "auswertbar": True, "raw_output": "| B1 | Zitat | getragen |"}]}
 
 
-def test_beispiel_6_formfehler_haelt_am_planschreibknoten(
+def test_beispiel_6_formfehler_meldet_und_geht_zu_kontra(
         tmp_path, form_nur_marker, capsys):
     state = _state(tmp_path, plan_docs=[BAUPLAN_REL])
     calls, fake = _bauplan_fake(tmp_path, BAUPLAN_R4)

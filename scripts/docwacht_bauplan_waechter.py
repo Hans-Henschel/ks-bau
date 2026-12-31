@@ -841,8 +841,9 @@ def _weitergabe_kern(pfade, moment, freigabe, root=None):
     befunde, ausfaelle = [], []
 
     def melde_ausfall(pfad, exc):
-        # Einzelpapier-Vertrag bleibt wortgleich; mehrere Ausfaelle sind zuordenbar.
-        ort = " [%s]" % os.path.realpath(pfad) if len(aufgeloest) > 1 else ""
+        # Einzelpapier-Vertrag bleibt; Ausfaelle anderer Paar-Kandidaten nennen den Pfad.
+        ort = (" [%s]" % os.path.realpath(pfad)
+               if len(aufgeloest) > 1 or os.path.realpath(pfad) not in pfade_norm else "")
         ausfaelle.append("%s ⚠ Wächter nicht geprüft (%s: %s%s) — kein Halt"
                          % (ANZEIGE_PRAEFIX, type(exc).__name__, exc, ort))
 

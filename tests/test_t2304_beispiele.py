@@ -114,6 +114,7 @@ def _marker_akte(tmp_path: Path, monkeypatch, marker: bool) -> None:
 
 def test_beispiel_1_befund_pfad_mit_marker_meldet_formfund_und_ruft_pytest(
         tmp_path, monkeypatch, capsys):
+    """Plan W13-C2 E3; frueher test_beispiel_1_befund_pfad_mit_marker_ist_rot_und_pytest_wird_nicht_gerufen."""
     schutz = _schutz()
     _marker_akte(tmp_path, monkeypatch, marker=True)
     gerufen = []

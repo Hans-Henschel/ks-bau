@@ -434,6 +434,7 @@ def test_ohne_tests_startet_keine_testdatei_und_meldet_es(capsys):
 
 
 def test_ohne_tests_check_ausfall_endet_mit_3(capsys):
+    """Plan W13-C2 E4; frueher test_ohne_tests_check_rot_bleibt_rot."""
     code = befunde_schutz.lauf([f"{_REL_BEFUNDE}/x.md"], check_fn=lambda: 1, ohne_tests=True)
     # W13-C2 E4: unbekannter check-Code ist Ausfall, kein bewiesener Formfund.
     assert code == 3 and "befunde_schutz=ausfall" in capsys.readouterr().out

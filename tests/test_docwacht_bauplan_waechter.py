@@ -596,7 +596,7 @@ HALT_IDS = ["R2", "R5b", "R5c", "R6"] + ["R3-" + k for k in R3_FAELLE]
 
 
 @pytest.mark.parametrize("kennung,text", HALT_FAELLE, ids=HALT_IDS)
-def test_freigegebene_regel_haelt_ohne_notausgang(tmp_path, kennung, text):
+def test_freigegebene_regel_meldet_ohne_notausgang(tmp_path, kennung, text):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Frei.md", text)
     for moment in w.HALT_MOMENTE:
         ergebnis, zeilen = w.docwacht_tor([str(datei)], moment, root=str(tmp_path))
@@ -799,7 +799,7 @@ HALT_TEXT = ("# BAUPLAN — Probe\n\n## Vision-Anker\n\nText\n\n"
              "## Hans-Übersicht\n\nText\n" + ZF)
 
 
-def test_docwacht_tor_halt_ohne_notausgang(tmp_path):
+def test_docwacht_tor_formfund_weiter_ohne_notausgang(tmp_path):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_Tor.md", HALT_TEXT)
     ergebnis, zeilen = w.docwacht_tor([str(datei)], "plan_pruefung")
     # W13-C2 E3, Hans a: Formfund meldet ohne Halt oder Notausgang-Hinweis.
@@ -834,7 +834,7 @@ def _fake_notiz(monkeypatch, ok=True):
     return aufzeichnung
 
 
-def test_docwacht_tor_notausgang_schreibt_notiz(tmp_path, monkeypatch):
+def test_docwacht_tor_notausgang_schreibt_keine_notiz(tmp_path, monkeypatch):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch)
     ergebnis, zeilen = w.docwacht_tor(
@@ -848,7 +848,7 @@ def test_docwacht_tor_notausgang_schreibt_notiz(tmp_path, monkeypatch):
     assert aufzeichnung == []
 
 
-def test_docwacht_tor_notausgang_ohne_ticket_kennung_haelt(tmp_path, monkeypatch):
+def test_docwacht_tor_notausgang_ohne_ticket_kennung_weiter(tmp_path, monkeypatch):
     """W13-C2 E3: auch ohne Ticket-Kennung keine Notiz und kein Halt."""
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA5.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch)
@@ -872,7 +872,7 @@ def test_docwacht_tor_notausgang_ohne_set_id(tmp_path):
         w.docwacht_tor([str(datei)], "abschluss", notausgang="Grund", set_id=None)
 
 
-def test_docwacht_tor_notausgang_notiz_fehlt_haelt(tmp_path, monkeypatch):
+def test_docwacht_tor_notausgang_ohne_notiz_weiter(tmp_path, monkeypatch):
     datei = schreibe(tmp_path, VORHABEN, "BAUPLAN_Probe_NA4.md", HALT_TEXT)
     aufzeichnung = _fake_notiz(monkeypatch, ok=False)
     ergebnis, zeilen = w.docwacht_tor(
@@ -932,6 +932,20 @@ def test_formfund_neben_unlesbarem_plan(tmp_path, monkeypatch, fall, umgekehrt, 
     else:
         with pytest.raises(w.KernFehler, match="Wächter nicht geprüft"):
             w.weitergabe_pruefen(pfade, "plan_pruefung", root=str(tmp_path))
+
+
+def test_einzelpapier_paar_ausfall_nennt_kandidatenpfad(tmp_path, monkeypatch):
+    """W13-C2 E3: der Ausfall eines Paar-Kandidaten bleibt zuordenbar."""
+    haupt = schreibe(tmp_path, VORHABEN, HAUPT, haupt_text("✅"))
+    kandidat = schreibe(tmp_path, VORHABEN, WELLE, welle_text("✅"))
+    kandidat.write_bytes(b"\xff")
+    monkeypatch.setattr(w, "_plan_menge", lambda root: [str(haupt), str(kandidat)])
+    ergebnis, zeilen = w.docwacht_tor([str(haupt)], "plan_pruefung", root=str(tmp_path))
+    assert ergebnis == "nicht_geprueft"
+    ausfaelle = [z for z in zeilen if "Wächter nicht geprüft" in z]
+    assert len(ausfaelle) == 1
+    assert os.path.realpath(kandidat) in ausfaelle[0]
+    assert "UnicodeDecodeError" in ausfaelle[0]
 
 
 # --- Reha Welle 1397 E2b: neue Tests (D1/D2/D3/D5/D6) ----------------------------

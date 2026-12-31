@@ -75,7 +75,9 @@ def test_unvereinbare_flags_enden_mit_1_und_sagen_warum():
 
 def test_kaputte_listendatei_endet_mit_3(tmp_path):
     """Zweite Vertragsverletzung: eine unlesbare `--files-from`-Datei ist ein
-    Aufruf-Fehler, kein Doc-Verstoß — es wurde nichts geprüft."""
+    Aufruf-Fehler, kein Doc-Verstoß — es wurde nichts geprüft.
+    Plan W13-C2 E4; frueher test_kaputte_listendatei_endet_mit_1.
+    """
     fehlt = tmp_path / "gibtsnicht.txt"
     # W13-C2 E4: Listen-Ausfall ist 3, Argparse-Aufruffehler bleiben 1.
     assert _lauf("--gate", "--files-from", str(fehlt)).returncode == 3
@@ -129,7 +131,9 @@ def test_sauberer_lauf_bleibt_0(monkeypatch):
 
 
 def test_null_doc_alarm_endet_mit_3(monkeypatch, capsys):
-    """W13-C2 E4: blinde Pruefung ist Ausfall 3, nie Doc-Fund 2."""
+    """W13-C2 E4: blinde Pruefung ist Ausfall 3, nie Doc-Fund 2.
+    Plan W13-C2 E4; frueher test_null_doc_alarm_bleibt_1.
+    """
     def run(files=None, *, gate=False):
         assert gate is True
         return [], [], [], []

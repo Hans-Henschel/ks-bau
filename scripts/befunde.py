@@ -848,21 +848,26 @@ def marker_fehler(basis: Path) -> list[str]:
 def cmd_check(args: argparse.Namespace) -> int:
     fehler: list[str] = []
     hinweise: list[str] = []
-    pruefe_ausfaelle(fehler, hinweise)
-    pruefe_fehlerbilder(fehler, hinweise)
-    pruefe_graph(fehler, hinweise)
-    pruefe_graph(fehler, hinweise, TICKETWEG_AKTE)
-    pruefe_graph(fehler, hinweise, FREMDREPO_AKTE)
+    ausfaelle: list[str] = []
+    schritte = (
+        ("Ausfaelle", pruefe_ausfaelle, (fehler, hinweise)),
+        ("Fehlerbilder", pruefe_fehlerbilder, (fehler, hinweise)),
+        ("Graph", pruefe_graph, (fehler, hinweise)),
+        ("Ticketweg", pruefe_graph, (fehler, hinweise, TICKETWEG_AKTE)),
+        ("Fremdrepo", pruefe_graph, (fehler, hinweise, FREMDREPO_AKTE)),
+    )
+    for name, pruefer, argumente in schritte:
+        try:
+            pruefer(*argumente)
+        except (AktenFehler, OSError, UnicodeError) as exc:
+            ausfaelle.append("[befunde] ABBRUCH: %s nicht moeglich: %s" % (name, exc))
     try:
         for fund in marker_fehler(MARKER_BASIS):
             fehler.append("%s  Marker-Zeile `<!-- befunde:... -->` (Zaehlblock-Rueckfall, Zeile entfernen)" % fund)
-    except (OSError, UnicodeDecodeError) as exc:
-        if fehler:
-            print("[befunde] %d FORMFEHLER ab Stichtag %s:" % (len(fehler), STICHTAG))
-            for f in fehler:
-                print("   ! " + f)
-        print("[befunde] Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc), file=sys.stderr)
-        return 2 if fehler else 3
+    except (AktenFehler, OSError, UnicodeError) as exc:
+        ausfaelle.append("[befunde] ABBRUCH: Marker-Suche in %s nicht moeglich: %s" % (MARKER_BASIS, exc))
+    for ausfall in ausfaelle:
+        print(ausfall, file=sys.stderr)
 
     if hinweise:
         print("[befunde] %d Bestandshinweis(e) — zaehlen NICHT als Fehler (Stichtag %s):" % (len(hinweise), STICHTAG))
@@ -875,6 +880,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         for f in fehler:
             print("   ! " + f)
         return 2
+    if ausfaelle:
+        return 3
     print("[befunde] Form ok — keine Verletzung ab Stichtag %s." % STICHTAG)
     return 0
 

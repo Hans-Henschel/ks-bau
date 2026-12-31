@@ -107,6 +107,7 @@ def _run_args(plan_pfad, notausgang=None, set_id=None, welle_id=None):
 
 
 def test_kontra_run_meldet_formfund_und_startet_pruefer(tmp_path, monkeypatch):
+    """Plan W13-C2 E3; frueher test_kontra_run_haelt_vor_prompt."""
     plan = _plan_halt_fehler(tmp_path)
     gesehen = []
 
@@ -205,7 +206,7 @@ def _treue_lauf(monkeypatch, tmp_path, plan_pfad, notausgang=None):
     return rc, gesehen, err.getvalue(), buf.getvalue()
 
 
-def test_kontra_treue_haelt_vor_lauf(tmp_path, monkeypatch):
+def test_kontra_treue_meldet_formfund_und_startet_pruefer(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     rc, gesehen, err, out = _treue_lauf(monkeypatch, tmp_path, plan)
     # W13-C2 E3: Treue laeuft nach dem sichtbaren Formfund.
@@ -217,7 +218,7 @@ def test_kontra_treue_haelt_vor_lauf(tmp_path, monkeypatch):
     assert not any("HALT" in z for z in zeilen), zeilen
 
 
-def test_kontra_treue_notausgang_notiz(tmp_path, monkeypatch):
+def test_kontra_treue_notausgang_ohne_notiz(tmp_path, monkeypatch):
     plan = _plan_halt_fehler(tmp_path)
     aufzeichnung = _fake_notiz(monkeypatch)
     rc, gesehen, err, _out = _treue_lauf(monkeypatch, tmp_path, plan,
@@ -240,7 +241,7 @@ def _gc_args(plan_pfad, pruef_art="plan", notausgang=None, set_id=None,
         set_id=set_id, welle_id=welle_id, docwacht_notausgang=notausgang)
 
 
-def test_gegencheck_plan_haelt_vor_pruefer_wahl(tmp_path, monkeypatch, capsys):
+def test_gegencheck_plan_meldet_formfund_und_erreicht_pruefer_wahl(tmp_path, monkeypatch, capsys):
     plan = _plan_halt_fehler(tmp_path)
     marcator = {"pruefkarte": False}
 
@@ -358,7 +359,7 @@ def test_punkt20_nutzt_nur_lokalen_kern(lock_tmp, monkeypatch):
         assert all(z in reihe20[3] for z in zeilen)
 
 
-def test_brief_preflight_punkt20_blockt(lock_tmp):
+def test_brief_preflight_punkt20_formfund_bedingt(lock_tmp):
     tmp_path, datei_rel = lock_tmp
     _eintrag_merken(tmp_path, _golden_entry(tmp_path, claimed_files=[datei_rel]))
     rc, reihe20, _az = _p20("x\n", _read_entry(tmp_path))
