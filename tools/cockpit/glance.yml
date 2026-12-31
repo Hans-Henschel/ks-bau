@@ -10,6 +10,8 @@ document:
   head: |
     <script src="/assets/cockpit.js?v=@@JS_V@@" defer></script>
     <link rel="stylesheet" href="/assets/cockpit.css?v=@@CSS_V@@">
+    <script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>
+    <link rel="stylesheet" href="/assets/abo_eingabe.css?v=@@ABO_CSS_V@@">
 theme:
   # Z5: keine Glance-Themenauswahl mit Cookie-/Schreibweg neben localStorage.
   disable-picker: true

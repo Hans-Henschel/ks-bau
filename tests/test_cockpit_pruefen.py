@@ -1462,12 +1462,55 @@ def test_ampel_kollision_json_nur_zur_erkennung_einmal(pruefer, monkeypatch, fol
                                       {'go-nachpruefung'})
 
 
+def test_w16_z5_ausnahme_nur_dieses_feld(pruefer, tmp_path):
+    """W13 E8c-3 / Beispiel 50. Nachbar test_z5_dateiarten_und_fundstellen
+    prueft nur allgemeine Muster, nicht die Grenze einer lokalen Ausnahme.
+    Faengt auch neue Knopferzeugung ohne bereits bekanntes Schreibmuster.
+    """
+    pfade = ('tools/cockpit/assets/abo_eingabe.js', 'tools/cockpit/assets/cockpit.js',
+             'tools/cockpit/glance.yml', 'scripts/cockpit_abo_dienst.py',
+             'scripts/cockpit_erzeuger.py', 'scripts/cockpit_quellen.py')
+    faelle = {
+        'original': None,
+        'zweites_fetch': ('tools/cockpit/assets/abo_eingabe.js', '\nfetch(DIENST + pfad);'),
+        'beacon': ('tools/cockpit/assets/abo_eingabe.js', '\nnavigator.sendBeacon(DIENST, "x");'),
+        'formular': ('tools/cockpit/assets/abo_eingabe.js', '\nconst form = `<form></form>`;'),
+        'adresse': ('tools/cockpit/glance.yml', 'adresse'),
+        'aktion': ('scripts/cockpit_abo_dienst.py', '\nAKTIONEN["fremd"] = None\n'),
+        'knopf': ('tools/cockpit/assets/abo_eingabe.js', '\nconst neu = `<button data-act="fremd">Neu</button>`;'),
+        'dynamischer_knopf': ('tools/cockpit/assets/abo_eingabe.js', '\ndocument.createElement("button");'),
+        'andere_datei': ('tools/cockpit/assets/cockpit.js', '\nfetch(DIENST + pfad);'),
+    }
+    for fall, mutation in faelle.items():
+        root = tmp_path / fall
+        for rel in pfade:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text((pruefer.ROOT / rel).read_text(encoding='utf-8'), encoding='utf-8')
+        if mutation:
+            rel, zusatz = mutation
+            p = root / rel
+            t = p.read_text(encoding='utf-8')
+            t = t.replace('http://127.0.0.1:@@ABO_PORT@@', 'http://fremd.invalid') if fall == 'adresse' else t + zusatz
+            p.write_text(t, encoding='utf-8')
+        funde = pruefer.z5_funde(root)
+        if fall == 'original':
+            assert pruefer.z5_abo_ausnahme(root), fall
+            assert not funde['browser_konfiguration'] and not funde['schaltflaechen_mit_wirkung'], funde
+        else:
+            assert funde['browser_konfiguration'] or funde['schaltflaechen_mit_wirkung'], fall
+            if fall != 'andere_datei':
+                assert not pruefer.z5_abo_ausnahme(root), fall
+
+
 def test_z5_liste_aller_gelesenen_knopfe_und_unbekannter_laut(pruefer, tmp_path):
     f = pruefer.z5_funde(pruefer.ROOT)
     # W14 E6: zwölf bisherige Fundzeilen + eigene Zähler-Bedienzeile (Alle auf/zu).
     # Beide Knöpfe teilen die Quellzeile und den vorhandenen rein lokalen Handler.
     # W13 E6b: eigene zwei Fundzeilen der Bereich-7-Liste, gleicher lokaler Handler.
-    assert len(f['schaltflaechen']) == 15
+    # E8c: genau ein zusaetzlicher, artefaktgebundener Ausnahme-Nachweis.
+    assert len(f['schaltflaechen']) == 16
+    assert sum(r['einordnung'].startswith('Einzige freigegebene') for r in f['schaltflaechen']) == 1
     neue = [r for r in f['schaltflaechen'] if 'class="dl-alle"' in r['zeile']]
     assert any('Alle aufklappen' in r['zeile'] for r in neue)
     assert any('Alle zuklappen' in r['zeile'] for r in neue)

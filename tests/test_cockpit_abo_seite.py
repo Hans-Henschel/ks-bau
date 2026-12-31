@@ -1,0 +1,458 @@
+"""W16 E8c-3: echter Glance, Edge und HTTP-Dienst auf Wegwerf-Ablage.
+V1/V2: ein Glance/Edge je Datei; Dienst im Prozess je Test. V5: expliziter
+Auftrag dateiweise parallel <=3 statt xdist. Keine echte Quelle/Anmeldung.
+Nachbar fuer alle Bedienfaelle: test_e5b_zahlt_beispiel1 (nur Lesen).
+Die neuen Faelle treiben Schreiben, Ausfall und Eingabeschutz im Browser.
+"""
+from copy import deepcopy
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import threading
+from types import SimpleNamespace
+import urllib.request
+
+import pytest
+import yaml
+from playwright.sync_api import sync_playwright, expect
+
+import ablage_zustand as az
+import cockpit_abo_dienst as ad
+import cockpit_erzeuger as ce
+import cockpit_realkosten as rk
+import cockpit_realkosten_quelle as rq
+import langfuse_modelle as lm
+from _cockpit_probe import probedaten
+from _warten import warte_bis
+
+ROOT = Path(__file__).resolve().parents[1]
+JETZT = datetime.fromisoformat('2026-12-20T12:00:00+01:00')
+# Reine Test-Haengerdeckel, keine Produktions-Wartewerte. Zustand statt Schlaf.
+DECKEL = 15
+pytestmark = pytest.mark.schwer(
+    warum_nicht_leichter='Echte Glance/Edge/HTTP-Eingabe und Neuladen statt DOM-Attrappe',
+    zustaendig='Ticket #6114 E8c-3')
+
+
+def frei():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def liste():
+    def abo(p, n, b):
+        return dict(anbieter=p, bezeichnung=n, betrag=b, ab=None, bis=None)
+    d = rk._leer()
+    d['abos'] = [abo('Command Code', 'Abo', 10), abo('Claude', 'Claude A', 180),
+                 abo('Claude', 'Claude B', 180), abo('Claude', 'Claude C', 180),
+                 abo('Claude', 'Viertes Konto', None), abo('ChatGPT/Codex', 'Abo', 100),
+                 abo('opencode-go', 'Abo', 40), abo('Agy', 'Abo', 20)]
+    d['aufladbar'] = ['Command Code']
+    return d
+
+
+@pytest.fixture(scope='module')
+def rahmen(tmp_path_factory):
+    ziel = tmp_path_factory.mktemp('abo_glance')
+    gp, dp = frei(), frei()
+    assert gp != dp
+    # H4: module-lange Umgebung mit eigenem Patch, stets Rueckbau.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv('KS_ABO_PORT', str(dp))
+        ce.vorlagen_kopieren(ziel, ROOT / 'tools/cockpit', gp)
+    zeit = JETZT.isoformat()
+    for q, daten in probedaten().items():
+        ce.json_schreiben(ziel / 'assets/daten' / (q + '.json'), dict(schema=1,
+            quelle=q, erzeugt_um=zeit, versuch_um=zeit, zustand='ok', fehler=None,
+            dauer_s=0.1, daten=daten))
+    ce.json_schreiben(ziel / 'assets/daten/index.json', dict(schema=1,
+        sammler_lauf_um=zeit, quellen=list(ce.QUELLEN), dauer_s=1.0))
+    exe = Path(os.environ['KS_COCKPIT_GLANCE_EXE'])
+    with (ziel / 'glance.log').open('w', encoding='utf-8') as log:
+        prozess = subprocess.Popen([str(exe), '--config', str(ziel / 'glance/glance.yml')],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            url = f'http://127.0.0.1:{gp}'
+            def erreichbar():
+                assert prozess.poll() is None, (ziel / 'glance.log').read_text(encoding='utf-8')
+                try:
+                    with urllib.request.urlopen(url, timeout=1) as r:
+                        return r.status == 200
+                except OSError:
+                    return False
+            warte_bis(erreichbar, DECKEL, "Glance startet nicht")
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.environ['KS_COCKPIT_BROWSER'])
+                try:
+                    yield SimpleNamespace(ziel=ziel, gp=gp, dp=dp, url=url, browser=browser)
+                finally:
+                    browser.close()
+        finally:
+            prozess.terminate()
+            prozess.wait(timeout=DECKEL)
+
+
+@pytest.fixture
+def welt(rahmen, tmp_path, monkeypatch):
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    jetzt = [JETZT]  # Dieselbe gestellte Uhr fuer Eingaben und Stand, verstellbar.
+    monkeypatch.setattr(rk, '_jetzt', lambda: jetzt[0].isoformat())
+    for name in lm.UMGEBUNG:
+        monkeypatch.delenv(name, raising=False)
+    l = liste()
+    assert az.aendere(rk.ABLAGE_NAME, lambda _: deepcopy(l), lambda t: pytest.fail(t))
+    echt_stand = ad.stand
+    monkeypatch.setattr(ad, 'stand', lambda z, n, **kw: echt_stand(z, n, jetzt=jetzt[0]))
+    # Nur die Uhr und fremde Quellen sind gestellt; Summe, HTTP und Schreiben echt.
+    p = rahmen.ziel / 'assets/daten/realkosten.json'
+    huelle = json.loads(p.read_text(encoding='utf-8'))
+    rq.preisteil_einsetzen(huelle['daten'], rq.preisteil(jetzt=JETZT), nachrechnen=False)
+    ce.json_schreiben(p, huelle)
+    dienst = ad.Dienst(rahmen.ziel, port=rahmen.dp, cockpit_port=rahmen.gp)
+    thread = threading.Thread(target=dienst.serve_forever, kwargs={'poll_interval': 0.01})
+    thread.start()
+    # Abweichende Browser-Zone: massgeblich bleiben Berliner Buchungs-/Verlaufstage.
+    ctx = rahmen.browser.new_context(viewport={'width': 1500, 'height': 1000}, locale='de-DE', timezone_id='America/Los_Angeles')
+    seite = ctx.new_page()
+    seite.set_default_timeout(DECKEL * 1000)
+    seite.clock.install(time=JETZT)
+    fehler = []
+    seite.on('pageerror', lambda e: fehler.append(str(e)))
+    w = SimpleNamespace(**vars(rahmen), page=seite, ctx=ctx, dienst=dienst,
+        thread=thread, preise=lambda: rk.lade_preisliste(), gestoppt=False, jetzt=jetzt)
+    def stopp():
+        if not w.gestoppt:
+            dienst.shutdown()
+            thread.join(DECKEL)
+            dienst.server_close()
+            w.gestoppt = True
+            assert not thread.is_alive()
+    w.stopp = stopp
+    try:
+        yield w
+        assert not fehler, fehler
+    finally:
+        ctx.close()
+        stopp()
+
+
+def oeffne(w, *, eingabe=True):
+    w.page.goto(w.url + '/rk_zahlt-detail')
+    if eingabe:
+        expect(w.page.locator('[data-summe]')).to_have_text('710\u00a0€')
+    else:
+        expect(w.page.locator('.ae-aus')).to_contain_text('Eintragen geht gerade nicht')
+    return w.page
+
+
+def summe(p, wert):
+    expect(p.locator('[data-summe]')).to_have_text(str(wert) + '\u00a0€')
+
+
+def gespeichert(p):
+    expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert')
+    expect(p.locator('.ae[aria-busy]')).to_have_count(0)
+
+
+def preis(p, name, wert, ab=None):
+    f = p.get_by_label(name + ', Preis im Monat', exact=True)
+    f.click()
+    # fill erzeugt die echte input-Aenderung; Tastatur-Test prueft Auswahl separat.
+    f.fill(wert)
+    if ab:
+        p.get_by_label(ab, exact=True).check()
+    f.press('Enter')
+    gespeichert(p)
+
+
+def aufladen(p, wert):
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill(wert)
+    f.press('Enter')
+
+
+def test_w16_vier_anliegen(welt):
+    p = oeffne(welt)
+    expect(p.locator('.ae-anb h3')).to_have_text(['Command Code', 'Claude', 'ChatGPT/Codex', 'opencode-go', 'Agy'])
+    expect(p.locator('.ae-fehlt li').first).to_contain_text('Command Code')
+    aufladen(p, '50')
+    gespeichert(p)
+    summe(p, 760)
+    preis(p, 'Claude A', '200')
+    summe(p, 780)
+    p.get_by_role('button', name='Claude C beenden', exact=True).click()
+    p.get_by_role('button', name='Abo beenden', exact=True).click()
+    expect(p.get_by_role('button', name='Doch behalten')).to_be_visible()
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Testdienst')
+    p.get_by_label('Preis im Monat', exact=True).fill('22')
+    p.get_by_label('Preis im Monat', exact=True).press('Enter')
+    gespeichert(p)
+    summe(p, 802)
+    assert any(a['anbieter'] == 'Testdienst' and a['betrag'] == 22 for a in welt.preise()['abos'])
+    assert any(a['bezeichnung'] == 'Claude C' and a['bis'] == '2026-12-31' for a in welt.preise()['abos'])
+    uebersicht = welt.ctx.new_page()
+    uebersicht.goto(welt.url + '/uebersicht')
+    expect(uebersicht.locator('#p-rk_zahlt .rk-kopf b')).to_have_text('802 €')
+    expect(uebersicht.locator('#p-rk_bringt')).to_contain_text('neuer Preis wird noch eingerechnet')
+    uebersicht.close()
+    # Ein ueber Nacht offenes Heute-Feld darf nicht den gestrigen Tag buchen.
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    welt.jetzt[0] = datetime.fromisoformat('2026-12-21T00:30:00+01:00')
+    p.clock.set_system_time(welt.jetzt[0])
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    f.fill('17')
+    f.press('Enter')
+    summe(p, 819)
+    assert welt.preise()['aufladungen'][-1]['datum'] == '2026-12-21'
+    p.locator('.ae-verlauf summary').click()
+    expect(p.locator('.ae-verlauf time').first).to_have_text('heute um 00:30 Uhr')
+
+
+def test_w16_preis_ab_januar_steht_an_der_zeile(welt):
+    p = oeffne(welt)
+    preis(p, 'Claude A', '200', 'Ab Januar')
+    summe(p, 710)
+    expect(p.locator('.ae-anb', has_text='Claude A')).to_contain_text('ab 1. Januar 200 €')
+    expect(p.get_by_label('Claude A, Preis im Monat', exact=True)).to_have_value('180')
+
+
+def test_w16_zweimal_denselben_preis(welt):
+    p = oeffne(welt)
+    preis(p, 'Claude A', '200')
+    summe(p, 730)
+    preis(p, 'Claude A', '190')
+    summe(p, 720)
+    assert [a['betrag'] for a in welt.preise()['abos'] if a['bezeichnung'] == 'Claude A' and a['ab'] == '2026-12-01'] == [190]
+    assert not any(a['betrag'] == 200 for a in welt.preise()['abos'])
+
+
+def test_w16_nachfrage_nein_bucht_nicht(welt):
+    p = oeffne(welt)
+    aufladen(p, '50')
+    summe(p, 760)
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    f = p.get_by_label('Command Code aufgeladen mit', exact=True)
+    expect(f).to_have_value('50')
+    f.press('Enter')
+    expect(p.get_by_role('button', name='Nein', exact=True)).to_be_visible()
+    assert len(welt.preise()['aufladungen']) == 1
+    p.get_by_role('button', name='Nein', exact=True).click()
+    expect(p.get_by_role('button', name='Nein', exact=True)).to_have_count(0)
+    summe(p, 760)
+    assert len(welt.preise()['aufladungen']) == 1
+
+
+def test_w16_es_gab_keine(welt):
+    p = oeffne(welt)
+    p.get_by_role('button', name='Es gab keine', exact=True).click()
+    expect(p.locator('.ae-anb').filter(has_text='Command Code')).to_contain_text('keine im Dezember')
+    expect(p.get_by_role('button', name='Es gab keine', exact=True)).to_have_count(0)
+    assert rk.keine_aufladung(welt.preise(), 'Command Code', (JETZT.date().replace(day=1), JETZT.date().replace(day=31)))
+    assert not rk.keine_aufladung(welt.preise(), 'Command Code', (JETZT.date().replace(year=2027, month=1, day=1), JETZT.date().replace(year=2027, month=1, day=31)))
+    welt.jetzt[0] = datetime.fromisoformat('2027-01-01T12:00:00+01:00')
+    p.clock.set_system_time(welt.jetzt[0])
+    p.reload()
+    expect(p.get_by_role('button', name='Es gab keine', exact=True)).to_be_visible()
+    expect(p.locator('[data-titel]')).to_have_text('Du zahlst im Januar')
+
+
+def test_w16_konto_ohne_preis_als_aufgabe(welt, monkeypatch):
+    p = oeffne(welt)
+    aufgabe = p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')
+    expect(aufgabe).to_contain_text('Was kostet es?')
+    f = aufgabe.locator('input')
+    expect(f).to_be_visible()
+    f.fill('90')
+    f.press('Enter')
+    gespeichert(p)
+    summe(p, 800)
+    expect(p.locator('.ae-fehlt li').filter(has_text='Viertes Konto')).to_have_count(0)
+    assert next(a for a in welt.preise()['abos'] if a['bezeichnung'] == 'Viertes Konto')['betrag'] == 90
+    # HTTP-Vertrag deklariert summe als Zahl|null: nie selbst zu 0 rechnen.
+    original = ad.stand
+    monkeypatch.setattr(ad, 'stand', lambda *a, **kw: {**original(*a, **kw), 'summe': None})
+    p.reload()
+    expect(p.locator('[data-summe]')).to_have_text('noch offen')
+
+
+def test_w16_doch_behalten(welt):
+    p = oeffne(welt)
+    p.get_by_role('button', name='Claude C beenden', exact=True).click()
+    p.get_by_role('button', name='Abo beenden', exact=True).click()
+    p.get_by_role('button', name='Doch behalten', exact=True).click()
+    expect(p.get_by_role('button', name='Claude C beenden', exact=True)).to_be_visible()
+    assert all(a['bis'] is None for a in welt.preise()['abos'] if a['bezeichnung'] == 'Claude C')
+
+
+def test_w16_rueckgaengig_mit_fremder_eingabe(welt):
+    p = oeffne(welt)
+    aufladen(p, '25')
+    summe(p, 735)
+    assert rk.ausfuehren(['preis', 'Agy', 'Abo', '30', 'ab', '2026-12-01'])[0] == 0
+    p.locator('#ae-meldung button').click()
+    summe(p, 720)
+    expect(p.locator('#ae-meldung')).to_contain_text('Zurückgenommen: Command Code')
+    assert not welt.preise()['aufladungen']
+    assert any(a['anbieter'] == 'Agy' and a['betrag'] == 30 for a in welt.preise()['abos'])
+    preis(p, 'Claude A', '200')
+    assert rk.ausfuehren(['preis', 'Claude', 'Claude A', '210', 'ab', '2026-12-01'])[0] == 0
+    p.locator('#ae-meldung button').click()
+    expect(p.locator('#ae-meldung')).to_contain_text('Nicht gespeichert')
+    assert any(a['bezeichnung'] == 'Claude A' and a['betrag'] == 210 for a in welt.preise()['abos'])
+
+
+def test_w16_tausenderpunkt_bleibt_stehen(welt):
+    p = oeffne(welt)
+    vor = welt.preise()
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('1.800')
+    f.press('Enter')
+    expect(f).to_have_value('1.800')
+    expect(p.get_by_role('alert')).to_have_text('Bitte ohne Punkt: 1800 statt 1.800')
+    assert welt.preise() == vor
+
+
+def test_w16_dienst_aus_beim_oeffnen(welt):
+    welt.stopp()
+    p = oeffne(welt, eingabe=False)
+    # Die bestehende Leseansicht nennt bei fehlendem Preis keine Gesamtsumme.
+    # Geprueft werden die echten lesbaren Preiszeilen, nicht eine neue UI-Annahme.
+    expect(p.locator('.dl-rk')).to_be_visible()
+    expect(p.locator('.rk-seite')).to_contain_text('Claude A')
+    expect(p.locator('.rk-seite')).to_contain_text('180 €')
+    expect(p.locator('.ae')).to_have_count(0)
+
+
+def test_w16_dienst_faellt_beim_tippen_aus(welt):
+    p = oeffne(welt)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.fill('77')
+    p.evaluate('window.zeugnis = 6114')
+    welt.stopp()
+    p.clock.run_for(61000)
+    expect(p.locator('.ae-aus')).to_be_visible()
+    p.clock.run_for(300001)
+    p.evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange'))")
+    p.evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:false}); document.dispatchEvent(new Event('visibilitychange'))")
+    expect(f).to_have_value('77')
+    assert p.evaluate('window.zeugnis') == 6114
+
+
+def test_w16_lange_offen_mit_angefangener_eingabe(welt):
+    p = oeffne(welt)
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('Angefangen')
+    p.evaluate('window.zeugnis = 6114')
+    p.clock.run_for(360001)
+    expect(p.get_by_label('Anbieter', exact=True)).to_have_value('Angefangen')
+    assert p.evaluate('window.zeugnis') == 6114
+
+
+def test_w16_andere_seiten_fragen_dienst_nie(welt):
+    p = welt.page
+    anfragen = []
+    p.on('request', lambda r: anfragen.append(r.url) if f':{welt.dp}/' in r.url else None)
+    config = yaml.safe_load((ROOT / 'tools/cockpit/glance.yml').read_text(encoding='utf-8').replace('@@PORT@@', str(welt.gp)))
+    for slug in [s['slug'] for s in config['pages'] if s['slug'] != 'rk_zahlt-detail']:
+        p.goto(welt.url + '/' + slug)
+        expect(p.locator('body')).to_be_visible()
+        p.clock.run_for(61000)
+    assert anfragen == []
+    # Eine fremde Herkunft bekommt auch im echten Browser weder Stand noch Wirkung.
+    vor = welt.preise()
+    p.goto('data:text/html,<p>Fremde Seite</p>')
+    aus = p.evaluate("""async port => {
+      const aus = [];
+      for (const [pfad, opts] of [['/stand', {}], ['/eingabe', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({aktion:'keine',anbieter:'Command Code'})}]]) {
+        try { await fetch('http://127.0.0.1:'+port+pfad, opts); aus.push('gelesen'); }
+        catch(e) { aus.push('gesperrt'); }
+      }
+      return aus;
+    }""", welt.dp)
+    assert aus == ['gesperrt', 'gesperrt']
+    assert welt.preise() == vor
+
+
+def test_w16_tastatur_und_schmal(welt):
+    p = oeffne(welt)
+    f = p.get_by_label('Claude A, Preis im Monat', exact=True)
+    f.focus()
+    p.keyboard.type('200')
+    expect(f).to_have_value('200')
+    f.press('Escape')
+    expect(f).to_have_value('180')
+    expect(f).to_be_focused()
+    f.click()
+    p.keyboard.type('190')
+    f.press('Enter')
+    summe(p, 720)
+    expect(f).to_be_focused()
+    f.press('Tab')
+    assert p.evaluate('document.activeElement.tagName') != 'BODY'
+    p.set_viewport_size({'width': 400, 'height': 860})
+    assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).focus()
+    p.keyboard.press('Enter')
+    p.keyboard.type('50')
+    p.keyboard.press('Enter')
+    summe(p, 770)
+    assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    p.get_by_role('button', name='Command Code aufgeladen', exact=True).click()
+    p.get_by_label('Command Code aufgeladen mit', exact=True).press('Enter')
+    expect(p.get_by_role('button', name='Nein', exact=True)).to_be_focused()
+    p.get_by_role('button', name='Nein', exact=True).click()
+    assert len(welt.preise()['aufladungen']) == 1
+
+
+def test_w16_name_mit_html_bleibt_text(welt):
+    p = oeffne(welt)
+    p.get_by_role('button', name='Neues Abo', exact=True).click()
+    p.get_by_label('Anbieter', exact=True).fill('<b>Testdienst</b>')
+    p.get_by_label('Preis im Monat', exact=True).fill('12')
+    p.get_by_label('Preis im Monat', exact=True).press('Enter')
+    gespeichert(p)
+    h = p.get_by_role('heading', name='<b>Testdienst</b>', exact=True)
+    expect(h).to_be_visible()
+    expect(h.locator('b')).to_have_count(0)
+    summe(p, 722)
+
+
+def test_w16_meldung_nach_ausgang(welt, monkeypatch):
+    p = oeffne(welt)
+    def kaputt(*a, **kw):
+        raise OSError('Anzeige nicht lesbar')
+    original = ad.uebersicht_sofort
+    monkeypatch.setattr(ad, 'uebersicht_sofort', kaputt)
+    aufladen(p, '25')
+    expect(p.locator('#ae-meldung')).to_contain_text('Gespeichert, aber')
+    assert len(welt.preise()['aufladungen']) == 1
+    assert 'Nicht gespeichert' not in p.locator('#ae-meldung').inner_text()
+    # Netzwerkgrenze: Server schreibt echt, nur seine Antwort bleibt aus.
+    monkeypatch.setattr(ad, 'uebersicht_sofort', original)
+    posts, geschrieben, freigabe = [], threading.Event(), threading.Event()
+    antwort = ad.Anfrage.antworte
+    def halten(self, code, obj):
+        if self.command == 'POST':
+            posts.append(obj['art'])
+            geschrieben.set()  # Erst NACH dem wirklichen Schreiben/Nachziehen.
+            assert freigabe.wait(DECKEL), 'Test hat Antwort-Sperre nicht freigegeben'
+        return antwort(self, code, obj)
+    monkeypatch.setattr(ad.Anfrage, 'antworte', halten)
+    try:
+        aufladen(p, '31')
+        warte_bis(geschrieben.is_set, DECKEL, 'Echte Buchung hat Antwortgrenze nicht erreicht')
+        expect(p.locator('.ae[aria-busy]')).to_have_count(1)
+        p.clock.run_for(8001)
+        expect(p.locator('#ae-meldung')).to_contain_text('Unklar, ob gespeichert')
+        p.clock.run_for(8001)
+        assert len(posts) == 1
+        assert len(welt.preise()['aufladungen']) == 2
+    finally:
+        freigabe.set()
+

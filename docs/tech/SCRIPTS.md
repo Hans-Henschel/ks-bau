@@ -69,7 +69,7 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
 - Zweck: `scripts/cockpit_abo_dienst.py` liefert den Stand für „Was Du zahlst“
   und nimmt genau acht feste Aktionen an. Schreiben der Liste ausschließlich
   über `cockpit_realkosten.ausfuehren()`. Der vollständige JSON-Vertrag steht
-  im Modul-Kopf; Browser-Seite (E8c-3) und Windows-Aufgabe (E8c-4) folgen separat.
+  im Modul-Kopf; Browser-Seite siehe E8c-3 unten. Windows-Aufgabe (E8c-4) folgt separat.
 - Start: `python scripts/cockpit_abo_dienst.py` (auch `pythonw` möglich).
   Ausgabeort wie der Sammler über `KS_COCKPIT_ORDNER`, Preisliste über den
   vorhandenen Ablagevertrag (`KS_ABLAGE_ORDNER` nur in Tests umlenken).
@@ -147,6 +147,49 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   Tests: die vier Dateien `test_cockpit_{abo_dienst,erzeuger,realkosten,realkosten_quelle}.py`,
   unabhängige Dateien mit höchstens drei Prozessen. Browser und Windows-Betrieb
   sind damit ausdrücklich nicht abgenommen.
+
+### Abo-Eingabe im Cockpit (E8c-3)
+
+- Auf `/rk_zahlt-detail` zeichnet `assets/abo_eingabe.js` Entwurf A innerhalb
+  der echten Navigation; die bisherige Leseansicht bleibt unter „Alle Einträge
+  und Rechenweg“. Auf jeder anderen Seite endet das Skript vor jedem Zugriff.
+  `glance.yml::document.head` bindet Skript, `data-dienst` und eigenen Stil ein;
+  Erzeuger ersetzt Port und Asset-Hashes wie bei den übrigen Assets.
+- Betrag anklicken, tippen, Enter; Esc verwirft und gibt den Fokus zurück.
+  Vier Anliegen: Aufladen, Preis, Beenden/Doch behalten, neues Abo. Aufgaben
+  kommen vollständig aus `/stand`, Erstpreis mit seinem Abschnittsbeginn.
+  Summen und neue Preise kommen ausschließlich aus der Dienstantwort.
+  Fehlender Preis, Doppelzahlung, Monatsmeldung „Es gab keine“, letzte Zahlung
+  als Vorgabe, „heute“/„gestern“ und gezieltes Rückgängig gehören zum Feld.
+  Rücknahme nennt die ursprüngliche Eingabe; Konflikte bleiben sichtbar.
+- Werte aus W13/Entwurf A: Lesen **60 s**, nur bei sichtbarer Seite (Probe
+  **2 ms** pro Lesen); ohne Inhaltsänderung kein Neuzeichnen. Schreiben wartet
+  **8 s**, danach unbekannter Ausgang, niemals automatisch wiederholen.
+  Nur ausdrückliche Merkmal-Abweisung erlaubt genau einen Wiederholversuch
+  nach neuem Lesen. Rückgängig-Meldung **10 s**, sonstige Meldung **4 s**;
+  Hover/Fokus hält die Meldung sichtbar (erneute Prüfung **2 s**, Entwurf A).
+  Verlauf: die letzten **acht**, ältere bleiben im Journal. Eingabefelder
+  höchstens **80 Zeichen**, identisch mit dem Dienstvertrag.
+- `cockpit.js::erneuern()` schützt diese Seite am gemeinsamen Einstieg vor
+  Takt, Sichtbarwerden und Fenster-Schließen: kein Neuladen bei Verbindung
+  **oder** offenen/veränderten Feldern, auch während eines Ausfalls.
+  Ohne Dienst beim Öffnen bleibt die Leseansicht mit Hinweis. Nach Ausfall
+  bleiben Text und Fokus erhalten; ohne Verbindung und offene Eingabe gilt
+  wieder das normale Neuladen. Meldungen werden als Status/Alarm angesagt.
+- `pruefen_e15.py::z5_abo_ausnahme()` ist die einzige Z5-Ausnahmeregel, auch
+  in Seitentests. Sie bindet den geprüften JS- und Dienst-Text über normalisierte
+  Fingerabdrücke und prüft zusätzlich einen `fetch(DIENST + pfad)`, ein POST,
+  genau den lokalen Zielplatzhalter sowie die festen Aktionen und `data-act`-
+  Werte. Jede Textänderung verlangt erneute Prüfung und Fingerabdruck-Nachzug;
+  neue Knöpfe, alternative Aufrufe und neue Dienst-Schreibwege sind nicht
+  automatisch erlaubt. Alle übrigen Dateien behalten die strengen Muster.
+- Tests: `test_cockpit_abo_seite.py` mit echtem Glance/Edge, gestellter Uhr,
+  freien Ports, einem Glance-/Browser-Start je Datei und echter Wegwerf-Ablage;
+  `test_cockpit_pruefen.py` mit veränderten Kopien und unverändertem Original;
+  aus `test_cockpit_seite.py` die Z5-Fälle. Programme über
+  `KS_COCKPIT_GLANCE_EXE` und `KS_COCKPIT_BROWSER`, keine festen Rechnerpfade.
+  Bildtreue/Verständlichkeit durch fremden Helfer (E8c-5) und Windows-Aufgabe
+  (E8c-4) sind damit nicht abgenommen. Der Dienst wurde für E8c-3 nicht geändert.
 
 ### Speicher-Befehle (E8c-1)
 

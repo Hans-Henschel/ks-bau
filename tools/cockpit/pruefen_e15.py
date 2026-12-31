@@ -18,6 +18,7 @@ worker_tafel/Prometheus-Vertrag/Regeln bleiben unberührt. Notwendigkeit: muss.
 Playwright: context7 /microsoft/playwright-python, abgerufen 2026-11-29.
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -1322,6 +1323,48 @@ def unabhaengige_werte(daten):
     return daten
 
 
+# E8c-3: Freigabe des gelesenen Artefakts, kein allgemeines Schreibrecht.
+# Bei jeder inhaltlichen Aenderung erneut pruefen und den Fingerabdruck nachziehen.
+# UTF-8-Text normalisiert Zeilenenden, damit Windows/Git keinen Fehlalarm macht.
+Z5_ABO_JS = '4884cbdaf9658eb70e9134fde866a01fb4dc609e6f8128ba1eabcc56782bec0f'
+Z5_ABO_DIENST = '424bb8bcb41e0acda2122bf1cfbf3f095bdfa7893c5244f94db871d487c2a2ab'
+Z5_ABO_AKTIONEN = frozenset(('preis', 'erstpreis', 'ende', 'weiter', 'neu',
+                            'aufladung', 'keine', 'zuruecknehmen'))
+Z5_ABO_KNOEPFE = frozenset(('sichern', 'zu', 'auf', 'doppelja', 'weiter',
+                           'keine', 'neu', 'undo', 'verlauf'))
+
+
+def z5_abo_ausnahme(root):
+    """Einzige Z5-Ausnahme: exakt der gepruefte lokale Eingabeweg aus E8c-3.
+
+    Strukturpruefung UND Artefaktbindung: reine Regex-Zaehler koennten neue
+    Schreibwege (z.B. Alias oder dynamische Knopferzeugung) nicht ausschliessen.
+    Der Dienst ist mitgebunden: nur der bereits gepruefte Schreibweg ueber
+    rk.ausfuehren und die Sammlerfunktionen, keine beliebige Python-Ausnahme.
+    Keine fehlende/unlesbare Datei gilt als bestanden.
+    """
+    try:
+        js = (root / 'tools/cockpit/assets/abo_eingabe.js').read_text(encoding='utf-8')
+        yml = (root / 'tools/cockpit/glance.yml').read_text(encoding='utf-8')
+        dienst = (root / 'scripts/cockpit_abo_dienst.py').read_text(encoding='utf-8')
+        baum = ast.parse(dienst)
+        aktionen = next(n.value for n in baum.body if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == 'AKTIONEN' for t in n.targets))
+        namen = {ast.literal_eval(k) for k in aktionen.keys}
+        kopf = '<script src="/assets/abo_eingabe.js?v=@@ABO_JS_V@@" data-dienst="http://127.0.0.1:@@ABO_PORT@@" defer></script>'
+        return (hashlib.sha256(js.encode()).hexdigest() == Z5_ABO_JS
+            and hashlib.sha256(dienst.encode()).hexdigest() == Z5_ABO_DIENST
+            and len(re.findall(r'fetch\s*\(', js)) == 1
+            and len(re.findall(r'\bmethod\s*:', js)) == 1
+            and "fetch(DIENST + pfad," in js and "method: 'POST'" in js
+            and not re.search(r'XMLHttpRequest|sendBeacon|<form\b', js, re.I)
+            and set(re.findall(r'data-act="([a-z]+)"', js)) == Z5_ABO_KNOEPFE
+            and namen == Z5_ABO_AKTIONEN
+            and yml.count(kopf) == 1 and yml.count('data-dienst=') == 1)
+    except (OSError, ValueError, SyntaxError, StopIteration, AttributeError):
+        return False
+
+
 def z5_funde(root):
     browser = re.compile(r'fetch\s*\(|XMLHttpRequest|sendBeacon|<form\b|\bmethod\s*:', re.I)
     python = re.compile(
@@ -1329,6 +1372,10 @@ def z5_funde(root):
         r'\bgh[\s\"\x27,]+api[^\n]*(?:-X|--method)[\s\"\x27,]+(?:POST|PUT|PATCH|DELETE)\b|'
         r'(?:urlopen|Request|requests\.(?:post|put|patch|delete))\([^\n]*(?:data\s*=|method\s*=\s*[\x27\"](?:POST|PUT|PATCH|DELETE))', re.I)
     funde = {'browser_konfiguration': [], 'python': [], 'schaltflaechen': [], 'schaltflaechen_mit_wirkung': []}
+    abo_ok = z5_abo_ausnahme(root)
+    abo_pfad = root / 'tools/cockpit/assets/abo_eingabe.js'
+    if abo_pfad.exists() and not abo_ok:
+        funde['browser_konfiguration'].append('E8c: lokales Eingabefeld ausserhalb der eng gebundenen Z5-Ausnahme')
     # Gelesene Handler: nur Darstellung/Navigation und lokaler Browser-Speicher.
     # Unbekannte Treffer bleiben laut ungeprüft und verfehlen (c), nie automatisch grün.
     gelesen = (
@@ -1349,6 +1396,12 @@ def z5_funde(root):
     knopf = re.compile(r'<button\b|element\(\s*[\x27"]button[\x27"]|onclick\b|addEventListener\(\s*[\x27"]click[\x27"]')
     for p in (root / 'tools/cockpit').rglob('*'):
         if p.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
+            if abo_ok and p == abo_pfad:
+                funde['schaltflaechen'].append({'fundstelle': str(p.relative_to(root)) + ':1',
+                    'zeile': 'E8c-3: artefaktgebundene data-act-Liste',
+                    'handler': ['abo_eingabe.js::klick/senden -> cockpit_abo_dienst.py::speichern'],
+                    'einordnung': 'Einzige freigegebene lokale Abo-Eingabe (Z5-Ausnahme)'})
+                continue
             for n, z in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
                 if browser.search(z):
                     funde['browser_konfiguration'].append(f'{p.relative_to(root)}:{n}: {z}')

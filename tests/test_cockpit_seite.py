@@ -2565,7 +2565,12 @@ def test_ro_alle_dauer_und_grund_werden_aus_details_gespeist():
 
 
 def test_z5_nur_get_und_kein_browser_schreibweg():
+    from tools.cockpit.pruefen_e15 import z5_abo_ausnahme
+    # E8c: dieselbe fail-closed Regel wie der Pruefer, keine zweite Erlaubnisliste.
+    assert z5_abo_ausnahme(VORLAGE.parents[1])
     for pfad in VORLAGE.rglob("*"):
+        if pfad == VORLAGE / 'assets/abo_eingabe.js':
+            continue
         # §8 P-Z5(a): Browser-/Konfiguration, nicht Python-Messskripte.
         if pfad.is_file() and pfad.suffix in ('.js', '.css', '.yml', '.yaml', '.html'):
             text = pfad.read_text(encoding="utf-8")
