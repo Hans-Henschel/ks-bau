@@ -68,7 +68,8 @@ class ModellErgebnis(tuple):
 
 LAUF_STOERUNG_EXIT = 78  # E4-Vertrag: nur zusammen mit dem Vorsatz eine Stoerung.
 LAUF_STOERUNG = '[verteiler] lauf nicht ausgefuehrt: '
-LAUF_UMGEBUNG = ('PYTHONDONTWRITEBYTECODE', 'PYTEST_ADDOPTS')
+LAUF_UMGEBUNG = ('PYTHONDONTWRITEBYTECODE', 'PYTEST_ADDOPTS',
+                 'PYTHONUTF8', 'PYTHONIOENCODING')
 
 
 def verteiler_ticket(ordner=None):
@@ -140,8 +141,12 @@ def _lauf(args, parser):
         befehl = befehl[1:]
     if not befehl:
         parser.error('lauf erwartet -- <Befehl ...>')
-    ticket = ticket_ordner_hier()
     try:
+        if not aktiv():
+            grund = ('Worker darf nicht erneut verteilen' if os.environ.get('KS_VERTEILER_WORKER')
+                     else 'Verteiler ausgeschaltet oder Konfiguration ungueltig')
+            raise VerteilerFehler(grund)
+        ticket = ticket_ordner_hier()
         if ticket is None:
             raise VerteilerFehler('Aufruf-Ordner ohne Git-Stamm')
         argv = LaufBefehl(befehl, args.ergebnis, ticket)
@@ -1281,11 +1286,15 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                 pruef_extra.add(relativ)
     # Bestehende Pfadargumente ausserhalb der erlaubten Liste nicht still verlieren.
     for arg in befehl[1:]:
-        if arg.startswith('-') or arg == ticket.as_posix():
+        if (arg == ticket.as_posix() or
+                (arg.startswith('-') and (lauf is None or '=' not in arg))):
             continue
         voll = _pfadwert(arg) if lauf is None else _lauf_pfadwert(arg)
         if voll is None:
             continue
+        if lauf is not None and voll.is_relative_to(ticket):
+            if voll.relative_to(ticket).as_posix() in lauf['ergebnisse']:
+                continue  # Output-only: weder Eingabe lesen noch als solche pruefen.
         if voll.exists() and voll.is_file() and voll.is_relative_to(ticket):
             rel = voll.relative_to(ticket).as_posix()
             if rel not in daten:
@@ -1383,8 +1392,8 @@ def packen(argv, *, ticket_ordner, server=None, blind_ordner=None, nur_fortsetze
                     alt['zustand'] in (('übernimmt',) if nur_fortsetzen else ('offen', 'übernimmt'))):
                 print('[verteiler] offenen Auftrag wiedergefunden: ' + alt['auftrag'], file=sys.stderr)
                 if lauf is not None:
+                    # Ergebnisziele gehoeren diesem Aufruf, nicht der geteilten Akte.
                     alt['lauf'] = lauf
-                    _akte_schreiben(alt)
                 if papier_ordner:
                     # Die Transportakte behaelt ihre Originalpfade. Nur die
                     # Rueckgabe wird auf die Wurzeln dieses Aufrufs gerichtet.
@@ -1951,6 +1960,10 @@ def vertreten(argv, *, ticket_ordner, puls_datei):
             _marke_pruefen(a, marken)
         schritt = 'Warten'
         a = warten(a['auftrag'], ticket_ordner=ticket_ordner, puls_datei=puls_datei)
+        if isinstance(argv, LaufBefehl):
+            # warten liest die geteilte Akte neu; ihre Ziele koennen von einem
+            # wortgleichen anderen Aufruf stammen. Nur unsere Ziele beschreiben.
+            a['lauf'] = argv.lauf
         schritt = 'Uebernehmen'
         return uebernehmen(a, puls_datei=puls_datei)
     except VerteilerFehler as exc:

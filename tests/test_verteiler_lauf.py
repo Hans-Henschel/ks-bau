@@ -61,6 +61,7 @@ def test_roter_test_wortgleich_und_bericht_am_ort(welt, monkeypatch, capsys):
 
 def test_lauf_unterscheidet_stoerung_von_rotem_test(monkeypatch, capsys):
     """Listen-/Transportfehler sind keine roten Tests, auch bei Befehl-Exit 78."""
+    monkeypatch.setattr(v, 'aktiv', lambda: True)
     monkeypatch.setattr(v, 'ticket_ordner_hier', lambda: v.ROOT)
     for grund in ('auftragsliste_nicht_erreichbar', 'verteiler_konflikt', 'Geheimnis-Treffer'):
         monkeypatch.setattr(v, 'vertreten', lambda *a, **k: (1, '', grund))
@@ -92,18 +93,31 @@ def test_lauf_reicht_bytes_und_exit_durch(welt, code):
 
 @pytest.mark.parametrize('wert', [None, '-q'])
 def test_umgebung_des_testlaufs_reist_mit(welt, monkeypatch, capsys, wert):
-    for name in v.LAUF_UMGEBUNG:
+    werte = {'PYTHONDONTWRITEBYTECODE': '1', 'PYTEST_ADDOPTS': '-q',
+             'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
+    for name, gesetzt in werte.items():
         if wert is None:
             monkeypatch.delenv(name, raising=False)
         else:
-            monkeypatch.setenv(name, '1' if name == 'PYTHONDONTWRITEBYTECODE' else wert)
+            monkeypatch.setenv(name, gesetzt)
+    # Echte abweichende Worker-Umgebung, bevor ausfuehren() env baut. Die
+    # Listen-Attrappe allein wuerde die Aufruferwerte unveraendert vererben.
+    queue = welt['klon'] / 'scripts/startkoordination.py'
+    zusatz = '\nimport os\n' + '\n'.join(
+        'os.environ[%r] = %r' % (name, 'utf-8' if name == 'PYTHONIOENCODING' else
+                                '1' if name != 'PYTEST_ADDOPTS' else '-v')
+        if wert is None else 'os.environ.pop(%r, None)' % name
+        for name in werte)
+    schreiben(queue, queue.read_bytes() + zusatz.encode())
     schreiben(welt['ticket'] / 'env.py',
               b'import os,json; print(json.dumps({k:os.environ.get(k) for k in '
-              b'["PYTHONDONTWRITEBYTECODE","PYTEST_ADDOPTS","KS_VERTEILER_WORKER"]}))\n')
+              b'["PYTHONDONTWRITEBYTECODE","PYTEST_ADDOPTS","PYTHONUTF8",'
+              b'"PYTHONIOENCODING","KS_VERTEILER_WORKER"]}))\n')
     assert _main([sys.executable, 'env.py']) == 0
     assert json.loads(capsys.readouterr().out) == {
         'PYTHONDONTWRITEBYTECODE': None if wert is None else '1',
-        'PYTEST_ADDOPTS': wert, 'KS_VERTEILER_WORKER': '1'}
+        'PYTEST_ADDOPTS': wert, 'PYTHONUTF8': None if wert is None else '1',
+        'PYTHONIOENCODING': None if wert is None else 'utf-8', 'KS_VERTEILER_WORKER': '1'}
 
 
 def test_worker_haelt_platz_als_graph_pytest(welt, capsys):
@@ -133,7 +147,7 @@ def test_rot_vergleich_gegen_head_des_tickets(welt, monkeypatch, tor):
         '"fork":git("merge-base","origin/main","HEAD"),'
         '"shallow":git("rev-parse","--is-shallow-repository")}\n'
         'print(json.dumps({"exit_code":0,"message":json.dumps(info)}))\n').encode())
-    monkeypatch.setattr(tor, '__file__', str(ticket / 'scripts/rot_tor.py'))
+    assert not str(tor.__file__).startswith(str(ticket))
     # Fixture-Repos sind winzig; der Worker-Klon kennt die Basis absichtlich nicht.
     schreiben(ticket / 'config/verteiler.json', b'{"an":false}\n')
     ausgaben = []
@@ -167,6 +181,153 @@ def _graph_test(monkeypatch, tmp_path, ausgang):
 
     monkeypatch.setattr(g.subprocess, 'run', run)
     return g, aufrufe
+
+
+@pytest.mark.parametrize('worker', [False, True])
+def test_lauf_verweigert_aus_und_worker_vor_packen(tmp_path, monkeypatch, capsys, worker):
+    config = tmp_path / 'verteiler.json'
+    config.write_text(json.dumps({'an': False}))
+    monkeypatch.setenv('KS_VERTEILER_CONFIG', str(config))
+    if worker:
+        monkeypatch.setenv('KS_VERTEILER_WORKER', '1')
+    else:
+        monkeypatch.delenv('KS_VERTEILER_WORKER', raising=False)
+    monkeypatch.setattr(v, 'vertreten', lambda *a, **k: pytest.fail('darf nicht packen'))
+    assert _main([sys.executable, '-c', 'pass']) == 78
+    grund = v.lauf_stoerung(78, capsys.readouterr().err)
+    assert ('Worker' if worker else 'ausgeschaltet') in grund
+
+
+@pytest.mark.parametrize('extern', [False, True])
+def test_schalterpfad_reist_mit_oder_wird_abgewiesen(welt, extern):
+    ticket = welt['ticket']
+    eingabe = (welt['tmp'] if extern else ticket / '_runtime') / 'fall.json'
+    schreiben(eingabe, b'{"fall":42}')
+    cmd = v.LaufBefehl([sys.executable, '-c', 'pass', '--config=' + str(eingabe)], [], ticket)
+    if extern:
+        with pytest.raises(v.VerteilerFehler, match='ausserhalb des Pakets'):
+            v.packen(cmd, ticket_ordner=ticket)
+    else:
+        a = v.packen(cmd, ticket_ordner=ticket)
+        assert v.w.lesen(ticket, a['eingabe'], '_runtime/fall.json') == eingabe.read_bytes()
+
+
+def test_geteilte_akte_behaelt_eigene_ergebnisziele(welt, monkeypatch, capsys):
+    ticket = welt['ticket']
+    schreiben(ticket / 'ergebnis.py',
+              b'import pathlib,sys; pathlib.Path(sys.argv[1]).write_text("Bericht")\n')
+    eins, zwei = welt['tmp'] / 'eins.xml', welt['tmp'] / 'zwei.xml'
+    cmd = [sys.executable, 'ergebnis.py', str(zwei)]
+    fremd = v.LaufBefehl([sys.executable, 'ergebnis.py', str(eins)], [eins], ticket)
+    a = v.packen(fremd, ticket_ordner=ticket)
+    echt_warten = v.warten
+
+    def warten(*args, **kw):
+        stand = echt_warten(*args, **kw)
+        assert stand['auftrag'] == a['auftrag']
+        # Deterministischer Interleave: anderer Vertreter speichert seine Ziele.
+        stand['lauf'] = fremd.lauf
+        v._akte_schreiben(stand)
+        return stand
+
+    monkeypatch.setattr(v, 'warten', warten)
+    assert _main(cmd, zwei) == 0
+    assert zwei.read_text() == 'Bericht'
+    assert not eins.exists()
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize('verteilt', [False, True])
+def test_beispielform_holt_platz_nur_oertlich(tmp_path, monkeypatch, verteilt):
+    import contextlib
+    from tests import test_graph_beispiel_kette as bk
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'aktiv', lambda: True)
+    monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path if verteilt else None)
+    monkeypatch.setattr(bk.gp, 'REPO_ROOT', tmp_path)
+    einlaesse, innen = [], []
+
+    @contextlib.contextmanager
+    def einlass(stelle, set_id, **kw):
+        einlaesse.append((stelle, kw['oertlich']))
+        innen.append(True)
+        try:
+            yield
+        finally:
+            innen.pop()
+
+    monkeypatch.setattr(bk.gp.startkoordination, 'einlass', einlass)
+    stubs = bk.Stubs(tmp_path)
+
+    def run(cmd, **kw):
+        if 'pytest' in cmd:
+            assert innen, 'Formlauf ohne Lastplatz-Einlass'
+            if verteilt:
+                cmd = cmd[cmd.index('--') + 1:]
+        return stubs(cmd, **kw)
+
+    _, result = bk._lauf(monkeypatch, tmp_path, run)
+    assert not result.get('beispiel_block_grund')
+    assert einlaesse == [('graph_pytest', not verteilt)]
+
+
+@pytest.mark.parametrize('art', ['projekt', 'nicht_verteilbar', 'verteilt'])
+def test_testknoten_setzt_oertlich_und_worker_cwd(tmp_path, monkeypatch, art):
+    import contextlib
+    kanon = importlib.import_module('verteiler')
+    monkeypatch.setattr(kanon, 'verteiler_ticket', lambda *a: tmp_path if art == 'verteilt' else None)
+    g, _ = _graph_test(monkeypatch, tmp_path, (1, '1 failed', ''))
+    monkeypatch.setattr(g, 'REPO_ROOT', tmp_path)
+    innen, einlaesse = [], []
+
+    @contextlib.contextmanager
+    def einlass(stelle, set_id, **kw):
+        einlaesse.append((stelle, kw['oertlich']))
+        innen.append(True)
+        try:
+            yield
+        finally:
+            innen.pop()
+
+    monkeypatch.setattr(g.startkoordination, 'einlass', einlass)
+
+    def run(cmd, **kw):
+        assert innen
+        if art == 'verteilt':
+            assert kw.get('cwd') == str(tmp_path), 'Verteilter Lauf erbt fremden CWD'
+        return subprocess.CompletedProcess(cmd, 1, '1 failed', '')
+
+    monkeypatch.setattr(g.subprocess, 'run', run)
+    if art == 'projekt':
+        ts = importlib.import_module('ticket_sitzung')
+        monkeypatch.setattr(ts, '_fremd_testbefehl', lambda *a: ([sys.executable, 'test.py'], None))
+        monkeypatch.setattr(ts, '_fremd_zaehlbefehl', lambda *a: (None, None))
+        result = g._test_node_projekt({'set_id': 'test'}, tmp_path, 'head')
+    else:
+        result = g.test_node({'welle_id': 'TEST-E4', 'test_path': 'tests'})
+    assert result['test_returncode'] == 1
+    assert einlaesse == [('graph_pytest', art != 'verteilt')]
+
+
+def test_halttext_nennt_verteiler_stoerung():
+    e = importlib.import_module('eskalation')
+    text = e._TERMINAL_GRUND[e.Situation.PRUEF_INFRA_ROT_TOR]
+    assert 'Verteiler-Stoerung' in text
+    assert 'Log' in text
+
+
+def test_geheimnis_ausgabe_nennt_rechner_und_erhaltene_kopie(welt, capsys):
+    schreiben(welt['ticket'] / 'ausgabe.py', b'print("ghp_" + "A" * 36)\n')
+    assert _main([sys.executable, 'ausgabe.py']) == 78
+    aus = capsys.readouterr()
+    grund = v.lauf_stoerung(78, aus.err)
+    assert 'Geheimnis-Treffer' in grund
+    assert '; Rechner: ' in grund and '; erhaltene Kopie: ' in grund
+    kopie = grund.split('; erhaltene Kopie: ', 1)[1]
+    from pathlib import Path
+    assert Path(kopie).is_dir()
+    assert not aus.out
+    assert 'ghp_' + 'A' * 36 not in aus.err
 
 
 def test_knoten_unveraendert_bei_schalter_aus(tmp_path, monkeypatch):

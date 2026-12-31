@@ -457,7 +457,7 @@ def test_kaputte_einstellung_haelt_nichts_an(anschluss, monkeypatch, capsys, inh
     assert not (anschluss['ticket'] / '_runtime/verteiler').exists()
 
 
-def test_einlass_gibt_nur_bau_und_pruefung_frei(tmp_path, monkeypatch):
+def test_einlass_gibt_vertreter_frei_und_haelt_oertliche_tests(tmp_path, monkeypatch):
     config = tmp_path / 'verteiler.json'
     config.write_text(json.dumps({'an': True, 'protokoll_ausgaben': [],
                                   'puls_abstand_s': 5}), encoding='utf-8')

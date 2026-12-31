@@ -52,6 +52,7 @@ def rot_tor_pruefen(repo, base, head, *, verteilt=False):
             if kennung.returncode != 0 or not kennung.stdout.strip():
                 return 3, 'Infrastruktur: nicht pruefbar: Ticket-HEAD unlesbar'
             cmd[cmd.index('--head') + 1] = kennung.stdout.strip()
+            cmd[1] = str(Path(repo).resolve() / 'scripts/rot_vor_gruen.py')
             cmd = verteiler.lauf_befehl(cmd, repo)
         result = _run(cmd, repo)
     except (OSError, subprocess.SubprocessError) as exc:

@@ -4238,6 +4238,8 @@ def test_node(state: GraphState) -> dict:
     import verteiler
     oertlicher_cmd = cmd
     cmd = verteiler.lauf_befehl(cmd, arbeitsbaum, ergebnisse=[bericht] if bericht else [])
+    if cmd is not oertlicher_cmd:
+        zusatz['cwd'] = arbeitsbaum
     try:
         # Der Vertreter wartet ohne Lastplatz, nur der Worker haelt graph_pytest.
         with startkoordination.einlass("graph_pytest", state.get("set_id"),
@@ -8010,11 +8012,12 @@ def beispiel_node(state: GraphState) -> dict:
             return block("; ".join("%s: %s" % (b["pfad"], b["text"]) for b in form["befunde"]))
         junit = datei("", "_beispiel_junit_", ".xml")
         import verteiler
-        cmd = verteiler.lauf_befehl(
-            [sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit],
-            wurzel, ergebnisse=[junit])
-        result = subprocess.run(cmd, cwd=str(wurzel), capture_output=True, text=True,
-                                encoding="utf-8", errors="replace")
+        oertlicher_cmd = [sys.executable, "-m", "pytest", *tests, "-q", "--junitxml=" + junit]
+        cmd = verteiler.lauf_befehl(oertlicher_cmd, wurzel, ergebnisse=[junit])
+        with startkoordination.einlass("graph_pytest", state.get("set_id"),
+                                      oertlich=cmd is oertlicher_cmd):
+            result = subprocess.run(cmd, cwd=str(wurzel), capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace")
         stoerung = verteiler.lauf_stoerung(result.returncode, result.stderr)
         if stoerung is not None:
             return block('Infrastruktur: Verteiler-Stoerung: ' + stoerung)
