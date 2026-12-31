@@ -2656,9 +2656,20 @@ def pruefen_node(state: GraphState) -> dict:
     overrides = state.get("pruefer_override") or []
     if (state.get("pruefer_paar_fest")
             and state.get("pruefer_paar_bauer") == bau_modell):
+        import pruefer_rotation
+        sperren = pruefer_rotation.lies_sperren()
         gesetzte_slots = {int(i) for i, _, _ in overrides}
         for idx, cli, model in state.get("pruefer_paar_fest") or []:
             if int(idx) not in gesetzte_slots:
+                # #6084: ein automatisch festgehaltenes Paar ist kein
+                # ausdruecklicher Override auf ein Konto ohne Guthaben.
+                konto = gegencheck.konto(model, cli=cli)
+                if sperren.get(konto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN:
+                    sys.stderr.write(
+                        "[PRUEFEN] Konto %s: Guthaben leer (%s); "
+                        "automatischer Pruefer-Platz %d wird frei gewaehlt.\n"
+                        % (konto, pruefer_rotation.GRUND_GUTHABEN, int(idx)))
+                    continue
                 cmd += ["--pruefer-override", "%d=%s:%s" % (int(idx), cli, model)]
     for eintrag in overrides:
         idx, cli, model = eintrag

@@ -190,7 +190,7 @@ def test_override_mit_hinweis(welt, monkeypatch):
     assert any("commandcode" in t and bis in t for t in meldungen)
 
 
-def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
+def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path, capsys):
     """E1: echte Konsumentenketten, Rueckkehr und weicher Graph-Reservefall."""
     import build
     import graph_prototype_w_graph2 as gp
@@ -240,8 +240,40 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
                         lambda fn=None: fn() if fn else [
                             dict(cli=c, model=m) for c, m in pool])
     monkeypatch.setattr(gc, "_zen_reserve_default", lambda: [])
+    monkeypatch.setattr(es, "_zen_reserve_default", lambda: [])
     monkeypatch.setattr(ws.Aussen, "routing_freigegebene", lambda self: pool)
     merke(welt, A, LEER)
+    # #6084 Runde 4: automatisch festgehalten ist keine bewusste Probe.
+    # Nachbar test_pflege01_bauerwechsel_und_override_vorrang prueft nur den
+    # Slot-Vorrang, nicht den aktiven Guthaben-Grund. Git-Unterlagen und
+    # Fremd-CLI sind Systemgrenzen; Merker, Kontozuordnung und Node bleiben echt.
+    merke(welt, G, GO_LIMIT)
+    with monkeypatch.context() as grenze:
+        aufrufe = []
+
+        def gegencheck_start(cmd, **kwargs):
+            aufrufe.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+        grenze.setattr(gp, "_auftrag_mit_diff", lambda *a: "")
+        grenze.setattr(gp.subprocess, "run", gegencheck_start)
+        state = dict(welle_id="TEST-guthaben-6084", set_id="ticket-6084",
+                     workspace_root=str(tmp_path), prompt_file="", native="claude",
+                     build_model=B[1], pruefer_paar_bauer=B[1],
+                     pruefer_paar_fest=[(0, *A), (1, *G)])
+        for explizit in (False, True):
+            capsys.readouterr()
+            gp.pruefen_node(dict(
+                state, pruefer_override=[(0, *A)] if explizit else []))
+            pins = [aufrufe[-1][i + 1] for i, arg in enumerate(aufrufe[-1])
+                    if arg == "--pruefer-override"]
+            erwartet = ["1=%s:%s" % G]
+            if explizit:
+                erwartet.append("0=%s:%s" % A)
+            assert pins == erwartet
+            stderr = capsys.readouterr().err
+            if not explizit:
+                assert "commandcode" in stderr and "guthaben" in stderr.lower()
     welt["stand"]["art"] = "unlesbar"
     bis = ks.bis_kurz(ks.merker_zeit(START + TAG))
     # #6084 Runde 2: Bestand/Gegenrechnung startet nichts. Der Guthaben-Merker

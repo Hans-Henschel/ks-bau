@@ -1006,7 +1006,9 @@ def sortiere(kandidaten, rolle="pruefer", gesperrt=None, kategorie=None):
     lazy geladen; faellt sie aus, hat niemand einen Kategorie-Rang und die
     Sortierung faellt fail-soft auf die Namens-Ordnung zurueck. `abgestellt` und
     `gesperrt`/`kontingent_hinten` sind reine 'nach-hinten'-Flags; der
-    Merker ist NIE Ausschluss (Stand-Filter und smoke stehen in gegencheck).
+    Sortierer selbst schliesst nicht aus. Ausnahme im Wahl-Weg: ein aktiver
+    Guthaben-Grund wird vor der Sortierung ausgeschlossen (wie Stand-Filter
+    und smoke in gegencheck).
     """
     if kategorie is None:
         kategorie = _kategorie_quelle()
