@@ -19,7 +19,9 @@ def test_regel_nur_hans_selbst_getippt_ist_sein_wort_agenten_nachricht_nie():
     for satz in (
         "Als Hans' Wort gelten bei jedem Bot ein Klick auf eine Nachfrage des Programms und eine Antwort auf einen Eintrag, bei der Orca Hans als Urheber zeigt (gemessen, #5508).",
         "Eine Nachricht, die Hans selbst in dessen Chat tippt, zählt erst, wenn gemessen ist, dass sie sich von Agenten-Post unterscheiden lässt; das ist ungemessen.",
-        "Löst die Handlung eine Nachfrage des Programms aus, bleibt der Klick zusätzlich nötig.",
+        "Die feste Liste bei Chef und Späher braucht immer Hans' Klick auf die Nachfrage des Programms, auch wenn keine Nachfrage erscheint; dann wird nicht ausgeführt, sondern im Eintrag genannt, was Hans selbst tun kann.",
+        "Eine Antwort am Eintrag genügt allein nur für die übrigen Halte der Tafel von #867 bei `an` (etwa Neustart).",
+        "Nur eine zustimmende Antwort zur konkreten Handlung zählt; bei Nein oder Unklarem wird nichts ausgeführt, im Eintrag notiert und der Eintrag geschlossen.",
         "Klick und Eintrags-Antwort gelten genau für die gefragte Handlung:",
         # Audit cr-1f058345ca2e-e3c752f-1: die Liste deckt sich mit den ask-Listen von Chef und Spaeher.
         "beim Chef Start, Verteilung (auch Übergabe), jede Nachricht an eine Sitzung, Eintrag für einen anderen Bot und Schließen, in jeder Tafel-Stellung",
