@@ -1244,7 +1244,8 @@ def _neustart_ein_block(w):
     return eintritt, err
 
 
-def test_beispiel_24_ende_vor_test_haengt_nicht_doppelt_an(welt, monkeypatch):
+def test_beispiel_24_ende_vor_test_haengt_nicht_doppelt_an(welt, monkeypatch, tmp_path):
+    import pruefer_rotation
     # Ende am Commit-Tor.
     w = welt()
     _lauf1_tor(w, monkeypatch, "commit_node", "commit_block_grund")
@@ -1260,12 +1261,15 @@ def test_beispiel_24_ende_vor_test_haengt_nicht_doppelt_an(welt, monkeypatch):
 
     # (a) Ende am Uebernahme-Tor: gleiches Ergebnis.
     monkeypatch.undo()
+    # #6084: undo entfernt auch die Test-Ablage aus conftest; nie echte Sperren lesen.
+    monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
     a = welt()
     _lauf1_tor(a, monkeypatch, "uebernahme_node", "uebernahme_block_grund")
     _neustart_ein_block(a)
 
     # (b) Knotenfehler im build_node selbst: nichts angehaengt, beim Erben genau einmal.
     monkeypatch.undo()
+    monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
     b = welt()
 
     def _knotenfehler(n):
@@ -1281,6 +1285,7 @@ def test_beispiel_24_ende_vor_test_haengt_nicht_doppelt_an(welt, monkeypatch):
 
     # (c) Alt-Faden ohne Marke, letzter Block = Report-Rumpf: nicht doppelt.
     monkeypatch.undo()
+    monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
     c = welt()
     _lauf1_tor(c, monkeypatch, "commit_node", "commit_block_grund")
     c.faden_setzen({"e2_report_fp": None})
@@ -1288,6 +1293,7 @@ def test_beispiel_24_ende_vor_test_haengt_nicht_doppelt_an(welt, monkeypatch):
     assert "Marke fehlt, Wortlaut-Vergleich" in _erbe_zeile(err)
     # ... und mit anderem Rumpf: angehaengt (kein stiller Verlust).
     monkeypatch.undo()
+    monkeypatch.setenv(pruefer_rotation.SPEICHER_ENV, str(tmp_path / "rotation.json"))
     d = welt()
     alt = _lauf1_tor(d, monkeypatch, "commit_node", "commit_block_grund")
     anders = json.loads(json.dumps(alt["pruefen_report"]))
