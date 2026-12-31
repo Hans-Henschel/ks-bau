@@ -85,6 +85,22 @@ Zeitzone oder neutralen Eigentümer sinnvoll. Tickets, Meldeziele, Konten, Repos
 und Pfade bekommen `null`: Ein geratener Wert könnte an ein fremdes Ziel schreiben.
 **Keine Zugangsdaten** in diese Dateien eintragen.
 
+## Aufträge der Wachen
+
+Acht Anleitungen liegen als Muster vor: `wackler.md`, `runner.md`, `schlange.md`,
+`prueftermin.md`, `fixdienst.md`, `orte-bericht.md`, `orte-raeumen.md` und `spielwissen.md`.
+`auftrag_lesen()` in `scripts/worker_start.py` setzt Werte auf beiden Lesewegen
+(`git show origin/main` und Arbeitsbaum) vor dem Kopf-Parser ein. Ohne Lücken
+bleibt der Auftrag unverändert, auch ohne Werte-Datei. `meldeziel` bleibt Text
+wie beim bisherigen Parser; ein fehlender Wert beendet den Start laut vor Skript,
+Modell oder Kommentar.
+Zusätzlich ohne Vorgabe: `SPIELWISSEN_TICKET` (Ticketnummer der Quellenprüfung)
+und `TEMP_RAEUM_ORT` (fester Temp-Ordner der zweiten Räum-Mechanik, Windows-Pfad).
+Die Aufträge benutzen außerdem `FIXDIENST_TICKET`, `MANAGER_TICKET`,
+`WERKSTATT_NAME` (alle ohne Vorgabe) und `EIGENTUEMER_NAME` (neutraler Name).
+Herkunfts-Nummern und Produktnamen bleiben Text. Feste Ticket-/Repo-Werte der
+Skripte werden erst ab U6 gelesen; diese Muster schalten den Betrieb nicht um.
+
 ## Aufgaben-Vorlagen für einen anderen Rechner
 
 Alle `*.task.xml` unter `docs/worker/` (ohne `fixdienst`) werden als Muster
@@ -136,6 +152,14 @@ mitgeliefert; der Review-Bot hat keine solche Rechte-Datei. Zusätzlich ohne Vor
 (übergeordneter gesperrter Schreibbereich) und `BOT_GESPERRTE_KONFIG_RECHTE`
 (zusätzlich gegen Lesen gesperrter Einzelpfad). Pfade ohne abschließenden Schrägstrich
 und ohne Anführungszeichen eintragen; die übrigen Pfadteile stehen im Muster.
+`einsetzen()` prüft jeden benutzten Namen mit Endung `_RECHTE`: genau ein
+kleiner Laufwerksbuchstabe in `//x/Ordner`, nur Schrägstriche, nicht am Ende,
+keine leeren Pfadteile. `BOT_ORT_BASH` verlangt entsprechend `X:/Ordner`
+mit großem Laufwerksbuchstaben. Leerzeichen in Ordnernamen sind erlaubt.
+Falsche Form: lauter `WorkerFehler` mit Name und erwarteter Form, vor Ausgabe.
+Die Formprüfung gilt nur für die Namen im jeweiligen Text; ein unbenutzter
+falsch geformter Pfad blockiert keinen anderen Auftrag. Sie prüft nicht,
+ob der gewählte Ordner inhaltlich der richtige Sperrbereich ist.
 `EIGENTUEMER_NAME` benutzt weiter die neutrale Vorgabe. Produktnamen wie `KS`,
 `ks-bau` und `ks-bau-installiert` bleiben Text.
 
@@ -152,8 +176,9 @@ python scripts/worker_werte.py ausgeben bots/ks-spaeher.settings.json --wurzel .
 Das Ergebnis als JSON prüfen und von Hand als `.claude/settings.json` in den
 jeweiligen Bot-Ordner einspielen; für Chef und Wächter entsprechend.
 Nie das Muster mit offenen Lücken kopieren. Der Einspielweg ändert keine
-Rechte automatisch. Die Bot-Leseaufträge unter `docs/worker/` bleiben bis U5
-unverändert; bis U6 liest der Betrieb weiter lückenfreie Werkstatt-Texte.
+Rechte automatisch. Die sechs Muster für Chef, Späher und Wächter folgen dem
+aktuellen Werkstatt-Stand (Starter auch aus der Werkzeug-Kopie erlaubt);
+bis U6 liest der Betrieb weiter lückenfreie Werkstatt-Texte.
 
 ## Risiko, Rückweg und Grenzen
 
