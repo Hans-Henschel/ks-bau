@@ -10,10 +10,131 @@ import importlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
 import pytest
 import cockpit_takt_start
 from start_hilfe import verborgen_kwargs
+
+
+# Naechster: test_ausgelieferte_aufgaben_ergeben_mit_vorgaben_gueltige_vorlagen
+# prueft XML/Orts-Platzhalter allgemein, nicht Takt, Aktion und Aufgabenname.
+# Rueckverfolgung: dieser Auftrag, 1 | „Die Vorlage startet alle 15 Minuten nur
+# scripts/cockpit_uebersetzer_start.py“.
+def test_aufgaben_vorlage_cockpit_uebersetzer():
+    from scripts import ks_ort_abgleich as oa
+
+    vorlage = Path(__file__).resolve().parents[1] / "docs/worker/cockpit_uebersetzer.task.xml"
+    assert vorlage.is_file(), "Aufgaben-Vorlage fuer den Uebersetzer fehlt"
+    text = vorlage.read_text(encoding="utf-8")
+    assert "@@{" not in text
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    root = ET.fromstring(text)
+    assert root.tag == "{" + ns["t"] + "}Task"
+    triggers = root.find("t:Triggers", ns)
+    assert triggers is not None and len(triggers) == 1
+    trigger = triggers[0]
+    assert trigger.tag == "{" + ns["t"] + "}TimeTrigger"
+    assert trigger.findtext("t:StartBoundary", namespaces=ns) == "2026-12-01T00:13:00"
+    assert trigger.findtext("t:Enabled", namespaces=ns) == "true"
+    repetition = trigger.find("t:Repetition", ns)
+    assert repetition is not None
+    assert repetition.findtext("t:Interval", namespaces=ns) == "PT15M"
+    assert repetition.find("t:Duration", ns) is None
+    assert repetition.findtext("t:StopAtDurationEnd", namespaces=ns) == "false"
+    principals = root.find("t:Principals", ns)
+    assert principals is not None and len(principals) == 1
+    principal = principals[0]
+    assert principal.tag == "{" + ns["t"] + "}Principal"
+    assert principal.findtext("t:UserId", namespaces=ns) == "KS_CURRENT_USER_PLACEHOLDER"
+    assert principal.findtext("t:LogonType", namespaces=ns) == "InteractiveToken"
+    assert principal.findtext("t:RunLevel", namespaces=ns) == "LeastPrivilege"
+    for key, value in {
+        "MultipleInstancesPolicy": "IgnoreNew", "ExecutionTimeLimit": "PT0S",
+        "DisallowStartIfOnBatteries": "false", "StopIfGoingOnBatteries": "false",
+        "Enabled": "true",
+    }.items():
+        assert root.findtext(f"t:Settings/t:{key}", namespaces=ns) == value, key
+    actions = root.find("t:Actions", ns)
+    assert actions is not None and len(actions) == 1
+    assert actions.attrib["Context"] == principal.attrib["id"]
+    action = actions[0]
+    assert action.tag == "{" + ns["t"] + "}Exec"
+    assert action.findtext("t:Command", namespaces=ns) == "pythonw.exe"
+    assert action.findtext("t:Arguments", namespaces=ns) == r"-B scripts\cockpit_uebersetzer_start.py"
+    assert action.findtext("t:WorkingDirectory", namespaces=ns) == (
+        r"{KS_SYSTEM_ORT}\Bau_System.fremd\ks-bau\_haupt")
+    assert oa.AUFGABEN_NAMEN["cockpit_uebersetzer"] == "KS_cockpit_uebersetzer"
+    assert oa.aufgaben_name(vorlage.name) == "KS_cockpit_uebersetzer"
+
+
+# Naechster: test_aufgaben_vorlage_cockpit_uebersetzer prueft XML vor,
+# nicht nach der Ortsersetzung und nicht den unveraenderten Kopf-Kommentar.
+# Rueckverfolgung: Runde 4, a | Platzhalter nur im XML-Wert, nicht im Kommentar.
+def test_anlege_schritte_ueberstehen_ortsersetzung():
+    from scripts import ks_ort_abgleich as oa
+
+    text = (Path(__file__).resolve().parents[1] /
+            "docs/worker/cockpit_uebersetzer.task.xml").read_text(encoding="utf-8")
+    kommentar = text.split("<!--", 1)[1].split("-->", 1)[0]
+    assert "--" not in kommentar
+    # Dieselbe Ersetzung wie aufgaben_dateien(); keine Rechnerwerte laden.
+    ersetzt = text.replace(oa.PLATZHALTER_ORT, oa.xml_escape(oa.ort_win(r"X:\a--b")))
+    root = ET.fromstring(ersetzt)
+    assert ersetzt.split("<!--", 1)[1].split("-->", 1)[0] == kommentar
+    assert oa.PLATZHALTER_ORT not in kommentar
+    assert "$ort = '{KS_' + 'SYSTEM_ORT}'" in kommentar
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert root.findtext("t:Actions/t:Exec/t:WorkingDirectory", namespaces=ns) == (
+        r"X:\a--b\Bau_System.fremd\ks-bau\_haupt")
+
+
+# Naechster: test_aufgaben_vorlage_cockpit_uebersetzer prueft Soll-XML,
+# nicht die vollstaendige Pruefanleitung fuer die angemeldete Aufgabe.
+# Rueckverfolgung: Runde 4, b | Abgleich vergleicht jedes gesetzte Feld.
+def test_anlege_abgleich_nennt_alle_felder():
+    text = (Path(__file__).resolve().parents[1] /
+            "docs/worker/cockpit_uebersetzer.task.xml").read_text(encoding="utf-8")
+    abgleich = text.split("  3. Abgleich", 1)[1].split("-->", 1)[0]
+    assert "Get-ScheduledTask" in abgleich
+    assert "Export-ScheduledTask" not in abgleich
+    for ausdruck in (
+        "@($angemeldet.Triggers).Count", "@($angemeldet.Actions).Count",
+        "$trigger.Enabled", "$trigger.StartBoundary", "$trigger.Repetition.Interval",
+        "$trigger.Repetition.Duration", "$trigger.Repetition.StopAtDurationEnd",
+        "$angemeldet.Settings.Enabled", "$angemeldet.Settings.MultipleInstances",
+        "$angemeldet.Settings.ExecutionTimeLimit",
+        "$angemeldet.Settings.DisallowStartIfOnBatteries",
+        "$angemeldet.Settings.StopIfGoingOnBatteries",
+        "$angemeldet.Principal.LogonType", "$angemeldet.Principal.RunLevel",
+        "$angemeldet.Principal.UserId", "$aktion.Execute", "$aktion.Arguments",
+        "$aktion.WorkingDirectory", "$task.Task.Principals.Principal.UserId",
+        "[Security.Principal.NTAccount]", "Translate([Security.Principal.SecurityIdentifier])",
+        "'PT15M'", "'PT0S'", "'IgnoreNew'", "'Interactive'", "'Limited'",
+        "Aufgabe entspricht der Vorlage", 'throw "Aufgabe weicht ab: $feld"',
+    ):
+        assert ausdruck in abgleich, ausdruck
+    assert "$ist[$feld] -cne $soll[$feld]" in abgleich
+    # Nur Erwaehnen reicht nicht: jedes Ist-Feld braucht einen Soll-Vergleich.
+    import re
+    felder = {
+        "Trigger.Enabled", "StartBoundary", "Repetition.Interval",
+        "Repetition.Duration", "Repetition.StopAtDurationEnd", "Settings.Enabled",
+        "MultipleInstances", "ExecutionTimeLimit", "DisallowStartIfOnBatteries",
+        "StopIfGoingOnBatteries", "LogonType", "RunLevel", "UserId", "Execute",
+        "Arguments", "WorkingDirectory", "Description",
+    }
+    for name in ("soll", "ist"):
+        block = abgleich.split(f"${name} = @{{", 1)[1].split("\n    }", 1)[0]
+        assert set(re.findall(r"^\s*'?([\w.]+)'? =", block, re.M)) == felder
+    for zeile in (
+        "Description = [string]$task.Task.RegistrationInfo.Description",
+        "Description = [string]$angemeldet.Description",
+        "'Trigger.Enabled' = $true", "'Settings.Enabled' = $true",
+        "'Repetition.Duration' = ''", "'Repetition.StopAtDurationEnd' = $false",
+        "DisallowStartIfOnBatteries = $false", "StopIfGoingOnBatteries = $false",
+    ):
+        assert zeile in abgleich, zeile
 
 
 @pytest.mark.parametrize("code", [0, 7])
