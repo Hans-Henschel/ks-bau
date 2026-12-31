@@ -165,6 +165,36 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
     merke(welt, A, LEER)
     welt["stand"]["art"] = "unlesbar"
     bis = ks.bis_kurz(ks.merker_zeit(START + TAG))
+    # #6084 Runde 2: Bestand/Gegenrechnung startet nichts. Der Guthaben-Merker
+    # darf hier weder die Zaehlung verkuerzen noch den weichen Rang verlieren.
+    for rolle in ("bauer", "pruefer"):
+        meldungen, statistik = [], {}
+        liste = es.kandidaten(
+            rolle, kontingent=False, statistik=statistik,
+            rotation_pfad=welt["pfad"], melder=meldungen.append)
+        assert [(k["cli"], k["model"]) for k in liste] == [A]
+        assert statistik["kontingent_leer"] == []
+        assert any("commandcode" in t and "stehen HINTEN" in t for t in meldungen)
+    for gegenrechnung in (False, True):
+        meldungen, statistik = [], {}
+        liste = gc.kandidaten_pruefer(
+            "claude", kontingent=False, kontingent_gegenrechnung=gegenrechnung,
+            rotation_pfad=welt["pfad"], statistik=statistik, melder=meldungen.append)
+        assert [(k["cli"], k["model"]) for k in liste] == [A]
+        assert statistik["kontingent_leer"] == []
+        assert any("commandcode" in t and "stehen HINTEN" in t for t in meldungen)
+    # Mit freiem zweiten Konto muss das Guthaben-Konto in beiden Sichten hinten
+    # stehen, nicht bloss in der Ein-Konto-Liste erhalten bleiben.
+    pool.append(B)
+    for rolle in ("bauer", "pruefer"):
+        liste = es.kandidaten(rolle, kontingent=False, rotation_pfad=welt["pfad"],
+                              melder=lambda t: None)
+        assert [(k["cli"], k["model"]) for k in liste] == [B, A]
+    liste = gc.kandidaten_pruefer(
+        "claude", kontingent=False, rotation_pfad=welt["pfad"],
+        melder=lambda t: None)
+    assert [(k["cli"], k["model"]) for k in liste] == [B, A]
+    pool[:] = [A]
     info = {}
     assert build._waehle_bau_modell(wahl_info=info, melder=lambda t: None) is None
     assert info == {"kontingent_bis": bis}
@@ -197,7 +227,11 @@ def test_konsumenten_und_rueckkehr(welt, monkeypatch, tmp_path):
     monkeypatch.setattr(ce, "ausgabeort", lambda: tmp_path / "cockpit")
     monkeypatch.setattr(mr, "alle_kandidaten",
                         lambda **kw: [dict(cli=c, model=m) for c, m in pool])
-    assert cq.modell_kandidaten() == ([], [])
+    # #6084, Hans laedt nicht nach: automatische Wahl sperrt, Bestandszaehlung
+    # bleibt unveraendert und zeigt das vorhandene Konto weiterhin an.
+    bauer, pruefer = cq.modell_kandidaten()
+    assert [(k["cli"], k["model"]) for k in bauer] == [A]
+    assert [(k["cli"], k["model"]) for k in pruefer] == [A]
     # Graph: nur wegen Guthaben fehlt A; G bleibt trotz weichem Limit waehlbar.
     pool.append(G)
     merke(welt, G, GO_LIMIT)
