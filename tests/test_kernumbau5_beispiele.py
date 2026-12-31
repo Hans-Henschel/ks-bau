@@ -141,7 +141,7 @@ def _git(repo, *args, check=True):
     r = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        **verborgen_kwargs())
+        stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
     if check and r.returncode != 0:
         raise AssertionError("git %s: %s" % (args, r.stderr))
     return r.stdout.strip()
@@ -212,7 +212,8 @@ def _ci(repo, nachricht_bereich=None):
     if nachricht_bereich:
         args += ["--msg-bereich", nachricht_bereich]
     return subprocess.run(args, cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", env=env, **verborgen_kwargs())
+                          encoding="utf-8", errors="replace", env=env,
+                          stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
 
 
 def test_beispiel_1_auf_der_grenze_eine_zeile_mehr_lehnt_ab_lokal_und_ci(tmp_path):
@@ -310,7 +311,66 @@ def _hook(repo, nachricht, monkeypatch_env=None):
     msg.write_text(nachricht, encoding="utf-8")
     return subprocess.run([sh, str(ROOT / "scripts/githooks/commit-msg"), str(msg)],
                           cwd=str(repo), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", **verborgen_kwargs())
+                          encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, timeout=30, **verborgen_kwargs())
+
+
+def _zweig_und_main_aendert_kopf(ordner, commit_nachricht):
+    """Zweig haengt 100 B an AGENTS.md an; main aendert danach gleich gross eine fruehere Zeile."""
+    ordner.mkdir()
+    repo = _repo(ordner, 30000)
+    _git(repo, "switch", "-q", "-c", "zweig")
+    _stage(repo, 30100)
+    _git(repo, "commit", "-q", "-m", commit_nachricht)
+    _git(repo, "switch", "-q", "main")
+    _stage_text(repo, _agents(30000).replace("y", "m", 1))
+    _git(repo, "commit", "-q", "-m", "main aendert")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "switch", "-q", "zweig")
+    return repo
+
+
+def test_go_im_zweig_gilt_lokal_fuer_folgecommit_und_merge(tmp_path):
+    repo = _zweig_und_main_aendert_kopf(tmp_path / "mit", "wachsen\n\n" + GO)
+    # Folge-Commit an AGENTS.md ohne Go-Zeile
+    _stage_text(repo, _agents(30100)[:-2] + "q\n")
+    r = _hook(repo, "folge\n")
+    assert r.returncode == 0, r.stderr
+    assert "frueheren Commit des Zweigs" in r.stderr
+    _git(repo, "commit", "-q", "-m", "folge")
+    # git merge origin/main: Ergebnis traegt main-Aenderung und Zweig-Wachstum
+    _git(repo, "merge", "--no-commit", "--no-ff", "origin/main")
+    r = _hook(repo, "Merge origin/main\n")
+    assert r.returncode == 0, r.stderr
+    assert "frueheren Commit des Zweigs" in r.stderr
+    # Gegenprobe: ohne fruehere Go-Zeile bleiben beide rot
+    repo = _zweig_und_main_aendert_kopf(tmp_path / "ohne", "wachsen")
+    _stage_text(repo, _agents(30100)[:-2] + "q\n")
+    r = _hook(repo, "folge\n")
+    assert r.returncode == 1 and "Sperrklinke" in r.stderr, r.stderr
+    _git(repo, "commit", "-q", "-m", "folge")
+    _git(repo, "merge", "--no-commit", "--no-ff", "origin/main")
+    r = _hook(repo, "Merge origin/main\n")
+    assert r.returncode == 1 and "Sperrklinke" in r.stderr, r.stderr
+
+
+def test_zweig_hinter_main_ohne_wachstum_blockt_lokal_nicht(tmp_path):
+    repo = _repo(tmp_path, 30000)
+    _git(repo, "switch", "-q", "-c", "zweig")
+    _git(repo, "switch", "-q", "main")
+    _commit_main(repo, 29000, "main kuerzt")
+    _git(repo, "switch", "-q", "zweig")
+    _stage_text(repo, _agents(30000).replace("y", "q", 1))
+    r = _hook(repo, "gleich gross\n")
+    assert r.returncode == 0, r.stderr
+    assert "hinter origin/main" in r.stderr and "rebasen" in r.stderr
+    # Gegenprobe: gleicher Fall in CI bleibt rot
+    r = _ci(repo)
+    assert r.returncode == 1 and "Sperrklinke" in r.stderr, r.stderr
+    # Gegenprobe: der Zweig waechst selbst
+    _stage(repo, 30100)
+    r = _hook(repo, "waechst\n")
+    assert r.returncode == 1 and "Sperrklinke" in r.stderr, r.stderr
 
 
 def test_hook_commit_msg_direktaufruf_mit_und_ohne_go(tmp_path):

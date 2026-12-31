@@ -57,7 +57,10 @@ greift der Waechter ohnehin nur, wenn das Merge-Ergebnis AGENTS.md gegenueber HE
 (Vorfilter `diff --cached` in main() bzw. ks_gate).
 
 W15-A (Hans 2026-12-31): Wachstum haelt an - die Sperrklinke blockt wie feste Obergrenze und
-lokale Kette. W13-C1c: Zeilenlaenge meldet als hinweis, haelt nicht an. Ausfaelle (Basis, Historie, Index) melden als warn
+lokale Kette. Zwei Faelle heben nur lokal den Sperrklinken-Block auf: (1) gueltige Go-Zeile in
+einem frueheren Commit des Zweigs (merge-base..HEAD); (2) Zweig hinter main ohne eigenes
+Wachstum gegenueber dem Abzweigpunkt (dann hinweis). Scheitert die Abfrage, bleibt der Block.
+W13-C1c: Zeilenlaenge meldet als hinweis, haelt nicht an. Ausfaelle (Basis, Historie, Index) melden als warn
 mit kind kern_budget_ausfall; Direktaufruf: 3 bei Ausfall, 10 bei hartem Verstoss
 (Vorrang), sonst 0. Die Huelle unterscheidet damit harte Funde von Python-Absturz (1). Geprueft wird ausschliesslich
 der Index-Stand (das, was der Commit enthaelt), nicht der Arbeitsbaum.
@@ -425,16 +428,51 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
                         "angehoben, hoechstens bis %d B (lokal minus globale Datei %d B)."
                         % (go[:60], OBERGRENZE_BYTE, gbyte))
 
-    if grenze is not None:
-        for key, name in (("byte", "Byte"), ("zeilen", "Zeilen"),
-                          ("ueber_400", "Zeilen > %d Zeichen" % UEBERLANG_ZEICHEN)):
-            if go is not None:
-                break  # Freigabe-Zeile: Sperrklinke angehoben (Obergrenze/Kette oben bleiben)
-            wert = grenze[key]["wert"]
-            if ist[key] > wert:
-                verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
-                                  % (name, ist[key], wert))
-                herkunft_zeilen.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
+    # Freigabe-Zeile: Sperrklinke angehoben (Obergrenze/Kette oben bleiben).
+    gesperrt = []
+    if grenze is not None and go is None:
+        gesperrt = [(key, name) for key, name in (
+            ("byte", "Byte"), ("zeilen", "Zeilen"),
+            ("ueber_400", "Zeilen > %d Zeichen" % UEBERLANG_ZEICHEN))
+            if ist[key] > grenze[key]["wert"]]
+
+    # Nur lokal und nur vor einem Sperrklinken-Block (W15-A): zwei Fehlalarme ausschliessen.
+    if gesperrt and not ci:
+        schritt = "git merge-base"
+        try:
+            r = _git(repo, ["merge-base", ref, "HEAD"])
+            abzweig = r.stdout.strip()
+            if r.returncode != 0 or not abzweig:
+                raise RuntimeError(r.stderr.strip() or "kein gemeinsamer Vorfahr")
+            schritt = "Nachrichten des Zweigs lesen (git log)"
+            zweig_go = freigabe_aus_nachricht(
+                nachrichten_bereich(repo, "%s..HEAD" % abzweig))[0]
+            if zweig_go is not None:
+                hinweise.append("Freigabe-Zeile aus einem frueheren Commit des Zweigs (%s..HEAD: "
+                                "%s) -> Sperrklinke angehoben." % (abzweig[:9], zweig_go[:60]))
+                gesperrt = []
+            else:
+                schritt = "Stand am Abzweigpunkt lesen (git show)"
+                alt_blob = _blob_at(repo, abzweig)
+                if alt_blob is None:
+                    raise RuntimeError("%s:%s nicht lesbar" % (abzweig[:9], pfad))
+                alt = messung(alt_blob)
+                if alt_blob != basis_blob and all(
+                        ist[key] <= alt[key] for key in ("byte", "zeilen", "ueber_400")):
+                    findings.append((
+                        "hinweis", "kern_budget", pfad,
+                        "Kern-Budget Hinweis -> haelt nicht an. Der Zweig ist hinter %s, kein "
+                        "eigenes Wachstum gegenueber dem Abzweigpunkt %s; vor dem Landen "
+                        "rebasen, der Antrag prueft den neuen Stand." % (ref, abzweig[:9])))
+                    gesperrt = []
+        except Exception as exc:  # noqa: BLE001  (kein Freibrief: der Block bleibt)
+            zusatz.append("  Entlastung nicht pruefbar: Schritt '%s' gescheitert (%s) -> der "
+                          "gemessene Fund bleibt Block." % (schritt, str(exc).replace("\n", " ")))
+
+    for key, name in gesperrt:
+        verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
+                          % (name, ist[key], grenze[key]["wert"]))
+        herkunft_zeilen.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
 
     # Unabhaengig von der Sperrklinke: wo ein Basis-Stand lesbar ist, gilt die Regel immer
     # (auch bei Historienfehler, ohne Marker im Basis-Stand, mit Freigabe-Zeile). Ohne lesbaren
