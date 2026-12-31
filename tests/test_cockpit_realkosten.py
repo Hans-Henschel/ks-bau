@@ -31,6 +31,21 @@ LETZTER = -1  # Listenposition: juengster Eintrag laut Entscheid 2.
 VORLETZTER = -2  # Historienpruefung: vor dem juengsten Eintrag.
 
 
+@pytest.mark.parametrize('beginn', [None, '2026-11-01', '2027-01-01'])
+def test_w16_preis_fuellt_nur_leeren_abschnitt(ablage, monkeypatch, beginn):
+    # Nachbar: test_w16_preis_ab_beginn_faelle; neu: Nullpreis vor eigenem Folgepreis.
+    monkeypatch.setattr(rk, '_jetzt', lambda: '2027-03-01T12:00:00+00:00')
+    liste = rk._leer()
+    ende = '2027-01-31' if beginn == '2027-01-01' else '2026-12-14'
+    folge = '2027-02-01' if beginn == '2027-01-01' else '2026-12-15'
+    liste['abos'] = [dict(anbieter='Claude', bezeichnung='A', betrag=None, ab=beginn, bis=ende),
+                     dict(anbieter='Claude', bezeichnung='A', betrag=200, ab=folge, bis=None)]
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: liste)
+    code, _, fehler = rk.ausfuehren(['preis', 'Claude', 'A', '180', 'ab', beginn or '0001-01-01'])
+    assert code == OK, fehler
+    assert rk.lade_preisliste()['abos'] == [dict(liste['abos'][0], betrag=180), liste['abos'][1]]
+
+
 def _w16_frisch(start, journal):
     """Unabhaengiges Orakel: Rekursion ueber Ruecknahme-Kanten, normale Befehle."""
     def wirkt(index):

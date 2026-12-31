@@ -76,6 +76,9 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   Nur `127.0.0.1`, Dienst-Port **47932**, über `KS_ABO_PORT` änderbar;
   Glance-Port **8080**, über `KS_COCKPIT_PORT` änderbar. Ungültig oder belegt:
   Exit **1** mit Grund in `abo_dienst_<JJJJ-MM>.jsonl`, kein Ersatz-Port.
+  Leere Port-Variablen gelten als ungesetzt. Der Vorgabe-Dienst-Port steht nur
+  in `cockpit_erzeuger.ABO_PORT`; ein falscher Port meldet im Sammler einen
+  Seiten-Schreibfehler, ohne andere Quellen anzuhalten.
   Orca-Pfad wie im Takt über `orca_fuer_kind()`; keine eigene Orca-Abfrage
   des Diensts, `konten_orca` stammt aus der letzten Quellenhülle (optional,
   unbekannt ist `null`, nie eine erfundene 0).
@@ -86,11 +89,26 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   `OPTIONS` nur für diese beiden Pfade. Nur JSON, höchstens **2048 Byte**
   und **80 Zeichen je Feld** (W13 Schutz-Wertetabelle, BAUCH; längere Eingaben
   abgewiesen). Hängende Verbindung endet nach **10 s** (W13, BAUCH, Schaden:
-  aufgestaute Verbindungen); parallele Anfragen laufen unabhängig.
+  aufgestaute Verbindungen); parallele Anfragen laufen unabhängig. Vor frühen
+  Ablehnungen wird der Körper bis zur Bytegrenze gelesen und verworfen,
+  innerhalb derselben Verbindungsfrist, auch bei getrenntem Kopf und Körper.
 - Wirkung: je Eingabe ein Zeitpunkt für Vorprüfung, Berlin-Tag und Journal;
   Kennung bleibt unter dem Ablage-Schloss eindeutig. Gleiche Zahlung fragt
   nach, zukünftiger Zahltag wird abgewiesen. Die Antwort enthält den neuen
   Stand und die letzten **acht** Eingaben (Entwurf A), ohne Journal-Snapshots.
+  Die eigene Bestätigung kommt unter dem Schreibschloss aus `ausfuehren(…,
+  bestaetigung=…)`, nicht aus einer späteren fremden Eingabe. Alte, nicht
+  deutbare Journal-Einträge erscheinen neutral ohne Rückgängig; erst kürzen,
+  dann formulieren. Eine defekte Übersicht sperrt die Eingabe nicht; nur eine
+  unlesbare Preisliste wird als solche gemeldet. Unbekannte Fehlertexte ergeben
+  eine neutrale Meldung und ein festes Protokoll-Ereignis, nie rohe Befehle.
+  Abo-Zeilen: heute laufender, sonst nächster geplanter, sonst jüngster beendeter
+  Preis; weitere Wechsel im Monat, Pläne, Lücken und Ende stehen dabei
+  (`abo_zeile()`). Erstpreis-Aufgaben tragen den Abschnittsbeginn (`ab`,
+  beim Senden leer für ohne Beginn); unter dem Schloss wird geprüft, dass
+  genau dort noch der Preis fehlt. Neues Abo mit gleichem Namen wird nur bei
+  überschneidender Laufzeit abgewiesen. Aufladungs-Aufgaben und Monatsrechnung
+  verwenden gemeinsam `aufladungen_erwartet()`.
   Fehler davor: „Nicht gespeichert“; Abbruch während Schreiben: „Unklar, ob
   gespeichert, bitte unter Letzte Eingaben nachsehen“; bestätigter Erfolg mit
   Anzeigefehler: „Gespeichert, aber die Anzeige ließ sich nicht erneuern“.
@@ -101,7 +119,13 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   anhängen. Dann höchstens ein laufender und ein folgender Quellenlauf über
   `sammeln_quelle('realkosten', ...)`; unveränderte Quellgrenze **120 s**
   (Erzeuger V2). Dieselbe `realkosten.lock` umfasst im Sammler Lesen bis
-  Austausch, im Sofortschritt ebenfalls. `index.json` bleibt unberührt.
+  Austausch, im Sofortschritt ebenfalls. Der Sofortschritt wartet **0 s** auf
+  diese Sperre (`SOFORT_SPERR_WARTEN_S`; Auftrag Nachbesserung: höchstens 1 s).
+  Ist sie belegt, antwortet der Dienst sofort mit dem neuen Stand und „Die
+  Übersicht rechnet gerade nach“. Der vorgemerkte Arbeiter liest danach unter
+  der Sperre den neuesten Listenstand für den Preisteil, auch ohne Langfuse.
+  Nach einem vollen Lauf ergänzt er nur noch nicht eingerechnete Änderungen.
+  `eingabe_sperre` umfasst nur das Schreiben. `index.json` bleibt unberührt.
   Ohne Langfuse-Zugang kein voller Lauf und keine Überschreibung guter
   Ertragszahlen; Hinweis „Was das Abo bringt rechnet beim nächsten Durchlauf nach.“
 - Protokoll: `abo_dienst_<JJJJ-MM>.jsonl` im Ausgabeort, nur Zeit und feste
@@ -127,7 +151,10 @@ keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5
   und geplante Preise bleiben. Ein Tag vor Beginn wird auf den wirklichen
   Beginn begrenzt und so ausgegeben. Ersetzte Beträge erscheinen als
   `Verworfen:` und in `verworfene_abos`. Ein nur am Ende gekürztes, weiter
-  vorhandenes Segment gilt nicht als verworfen.
+  vorhandenes Segment gilt nicht als verworfen. Ausnahme (Router E8c-2):
+  Fehlt dem getroffenen Abschnitt der Betrag und ist der Tag sein Beginn
+  (oder hat er keinen Beginn), füllt `preis` nur diesen Abschnitt, ohne Beginn,
+  Ende oder spätere Abschnitte mit eigenem Preis zu ändern.
 - `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
   Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
   Steht als jüngster Eintrag ein noch offener geplanter Preis in der Zukunft,

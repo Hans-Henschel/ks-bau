@@ -26,6 +26,34 @@ ZEIT = "2026-11-29T12:00:00+01:00"
 QUELLE = Path(__file__).resolve().parents[1] / "scripts" / "cockpit_quellen.py"
 
 
+@pytest.mark.parametrize('wert', ['', 'falsch', '0', '65536'])
+def test_w16_abo_port_ungueltig_legt_sammler_nicht_lahm(tmp_path, monkeypatch, wert):
+    # Nachbar: test_w16_platzhalter_fuer_eingabe; neu: Fehler bleibt seitenlokal.
+    import socket
+    vorlagen = tmp_path / 'vorlagen'
+    (vorlagen / 'assets').mkdir(parents=True)
+    (vorlagen / 'glance.yml').write_text('abo: @@ABO_PORT@@\n', encoding='utf-8')
+    monkeypatch.setenv('KS_ABO_PORT', wert)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        fehler = ce.vorlagen_kopieren(tmp_path / 'aus', vorlagen, port)
+    assert bool(fehler) is bool(wert)
+    if wert:
+        assert 'seiten/glance/glance.yml' in fehler
+    else:
+        assert '@@' not in (tmp_path / 'aus/glance/glance.yml').read_text()
+    # Der Sammler laeuft mit dem Seitenfehler weiter, keine Quelle faellt aus.
+    aufrufe = []
+    def quelle(q, b, z, **kw):
+        aufrufe.append(q)
+        return {'quelle': q, 'zustand': 'ok', 'erzeugt_um': ZEIT, 'versuch_um': ZEIT,
+                'dauer_s': 0, 'fehler': None, 'daten': {}}
+    monkeypatch.setattr(ce, 'sammeln_quelle', quelle)
+    ce.sammeln(tmp_path / 'aus', {'wartende': ['test']}, schreibfehler=fehler)
+    assert aufrufe == ['wartende']
+
+
 def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
     # Nachbar: test_v26_sperre; neu: realkosten-Lesen bis Schreiben umfasst
     # dieselbe Sperre wie der echte HTTP-Schritt 1. Kein Schlafen.
@@ -55,11 +83,16 @@ def test_w16_sammler_und_dienst_gleichzeitig(w16_welt, monkeypatch):
             assert gelesen.wait(10)
             eingabe = pool.submit(anfrage, w16_welt, 'POST', '/eingabe', daten=zahlung())
             assert gespeichert.wait(10)
-            assert not eingabe.done(), 'Dienst umgeht die realkosten-Sperre'
+            antwort = eingabe.result(10)
+            assert antwort[2]['art'] == 'gespeichert'
+            assert antwort[2]['stand']['summe'] == 45
+            assert 'rechnet gerade nach' in antwort[2]['stand']['uebersicht']['meldung']
         finally:
             frei.set()
         assert sammler.result(10)['zustand'] == 'ok'
         assert eingabe.result(10)[2]['art'] == 'gespeichert'
+    # Der vorgemerkte Preisschritt muss nach dem alten Quellenlauf fertig sein.
+    w16_welt.dienst.nachzug.schliessen()
     d = json.loads(w16_welt.pfad.read_text(encoding='utf-8'))['daten']
     assert d['preisliste']['kosten']['bekannt_eur'] == 45
     assert d['kacheln']['rk_zahlt']['text'] == '45 €'

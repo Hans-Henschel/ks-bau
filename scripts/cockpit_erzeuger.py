@@ -671,13 +671,14 @@ def json_schreiben(pfad, daten):
 
 
 @contextmanager
-def lauf_sperre(ziel, name="laeufe.lock", warten=True):
+def lauf_sperre(ziel, name="laeufe.lock", warten=True, *, warte_s=None):
     """V26: OS-Sperre; ohne Warten meldet BlockingIOError sofort belegt."""
     fd = os.open(Path(ziel) / name, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as f:
         # V26: genau ein Sperrbyte (Bestand pruefer_rotation); O_EXCL ist
         # keine Prozesssperre. Windows sperrt auch Bereiche hinter EOF
         # (Microsoft LockFile); initialisiert wird erst unter der Sperre.
+        frist = None if warte_s is None else time.monotonic() + warte_s
         meldung = time.monotonic() + SPERR_MELDUNG_S
         while True:
             try:
@@ -692,7 +693,7 @@ def lauf_sperre(ziel, name="laeufe.lock", warten=True):
             except OSError as exc:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise
-                if not warten:
+                if not warten or (frist is not None and time.monotonic() >= frist):
                     raise BlockingIOError(exc.errno, f"Sperre {name} belegt") from exc
                 if time.monotonic() >= meldung:
                     print(f"V26: wartet auf Sperre {name}", file=sys.stderr, flush=True)
@@ -969,6 +970,19 @@ def tafel_lauf(ziel, *, befehl=None, uhr=jetzt_iso):
     return h
 
 
+# Bauplan W13 E8c Schutz-Wertetabelle: einziger Vorgabe-Port fuer beide Wege.
+ABO_PORT = 47932
+
+
+def port_lesen(name, standard):
+    """Leere optionale Umgebung ist ungesetzt; falsche Ports sind kein Ersatzwert."""
+    roh = os.environ.get(name, '').strip()
+    port = standard if not roh else int(roh)
+    if not 1 <= port <= 65535:
+        raise ValueError(name + ': Port muss zwischen 1 und 65535 liegen')
+    return port
+
+
 def vorlagen_kopieren(ziel, vorlagen, port):
     """V9: ausschließlich eigene Ausgabe; fehlende E1/E9-Vorlagen sind laut."""
     ziel, vorlagen = Path(ziel), Path(vorlagen)
@@ -979,18 +993,25 @@ def vorlagen_kopieren(ziel, vorlagen, port):
     # atomar schreibt mit newline="\n" ebenfalls ohne Zeilenumwandlung.
     with (vorlagen / "glance.yml").open(encoding="utf-8", newline="") as f:
         config = f.read()
-    # E8c Schutz-Wertetabelle: 47932, neben den bestehenden lokalen Diensten.
-    abo_port = int(os.environ.get('KS_ABO_PORT', '47932'))
-    if not 1 <= abo_port <= 65535:  # TCP-Portbereich, kein stiller Ersatzwert.
-        raise ValueError('KS_ABO_PORT muss zwischen 1 und 65535 liegen')
-    config = config.replace('@@ABO_PORT@@', str(abo_port))
+    portfehler = None
+    try:
+        abo_port = port_lesen('KS_ABO_PORT', ABO_PORT)
+        config = config.replace('@@ABO_PORT@@', str(abo_port))
+    except ValueError:
+        # Seiten-Systemgrenze: keine falsche Dienstadresse ausliefern, aber
+        # Assets und alle Quellen weiter nachziehen; kein Ersatz-Port.
+        portfehler = 'Abo-Eingabe nicht verbunden: KS_ABO_PORT ist ungültig.'
     config = config.replace("@@PORT@@", str(port)).replace("@@ASSETS@@", assets)
     json_daten = ziel / "assets" / "daten"
     json_daten.mkdir(parents=True, exist_ok=True)
     schreibfehler = {}
+    if portfehler is not None:
+        schreibfehler['seiten/glance/glance.yml'] = dict(art='ungueltig', text=portfehler, seit=jetzt_iso())
+        print(portfehler, file=sys.stderr, flush=True)
     dateien = [(pfad, ziel / "assets" / pfad.relative_to(vorlagen / "assets"))
                for pfad in (vorlagen / "assets").rglob("*") if pfad.is_file()]
-    dateien.append((None, ziel / "glance" / "glance.yml"))
+    if portfehler is None:
+        dateien.append((None, ziel / "glance" / "glance.yml"))
     for pfad, ausgabe in dateien:
         try:
             if pfad is None:

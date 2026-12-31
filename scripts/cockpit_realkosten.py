@@ -271,6 +271,14 @@ def _aufladungen(liste, anbieter, zeitraum):
             and von <= date.fromisoformat(ladung["datum"]) <= bis]
 
 
+def aufladungen_erwartet(liste, anbieter, zeitraum):
+    """Monatsrechnung und Eingabe-Aufgabe verwenden dieselbe Laufzeit-Regel."""
+    return (anbieter in liste['aufladbar']
+            and (bool(_aktive_eintraege(liste, anbieter, zeitraum))
+                 or bool(_aufladungen(liste, anbieter, zeitraum))
+                 or not any(a['anbieter'] == anbieter for a in liste['abos'])))
+
+
 def monatskosten(liste, jahr, monat):
     """Ein Tarif je Abo: am ersten aktiven Tag, nicht belegte Zahlungen."""
     zeitraum = (date(jahr, monat, ERSTER_TAG), date(jahr, monat, monthrange(jahr, monat)[LETZTER_INDEX]))
@@ -310,7 +318,7 @@ def monatskosten(liste, jahr, monat):
             text = "kein aktives Abo"
         else:
             text = _geld(abo_eur) + " €"
-        if name in liste["aufladbar"] and (aktiv or ladungen or not hat_eintrag):
+        if aufladungen_erwartet(liste, name, zeitraum):
             pillen.append("nach eingetragenen Zahlungen")
             if not ladungen and keine_aufladung(liste, name, zeitraum):
                 text += ", keine Aufladung"
@@ -699,6 +707,10 @@ def _preis_setzen(eintraege, betrag, ab, heute):
     if not treffer:
         raise EingabeAbgewiesen('An diesem Tag lief das Abo nicht')
     alt = treffer[0]
+    # Router-Entscheid E8c-2: Erstpreis fuellt genau diesen leeren Abschnitt,
+    # auch ohne Beginn. Eigene Folgepreise sind keine zu ersetzende Korrektur.
+    if alt['betrag'] is None and (alt['ab'] is None or ab == alt['ab']):
+        return [{**a, 'betrag': betrag} if a is alt else dict(a) for a in reihe], ab
     weg = []
     neu = {**alt, 'betrag': betrag, 'ab': ab}
     ersetzt = [neu]
@@ -967,7 +979,7 @@ def _klartext(text, strom):
     print(text.encode(encoding, errors="replace").decode(encoding), file=strom)
 
 
-def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None):
+def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None, zeitpunkt=None, bestaetigung=None):
     """Code, Ausgabezeilen, Fehlerzeilen; keine Ausgabe auf Prozess-Stroeme.
 
     Optionale Liste ablage_meldungen erhaelt Ablage-Hinweise getrennt, damit
@@ -975,6 +987,8 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
     verworfene_abos erhaelt nach erfolgreichem Schreiben die unter dem Schloss
     entfernten Preis-Eintraege; so muss das Fenster keinen CLI-Text zerlegen.
 
+    bestaetigung ist eine optionale Ergebnis-Liste: nach bestaetigtem Schreiben
+    erhaelt sie Zeit und Eingabe aus genau diesem Schreibvorgang (kein Nachlesen).
     zeitpunkt ist optional eine bereits einmal gelesene ISO-Zeit mit Zone;
     der Dienst nutzt sie auch fuer seine Vorpruefung. Sonst unter dem Schloss.
     vorpruefung(daten) darf mit EingabeAbgewiesen abbrechen und laeuft unter
@@ -996,6 +1010,7 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
     abweisung = []
     aenderungszeilen = []
     verworfene_daten = []
+    gespeicherte_eingabe = []
 
     def aenderung(roh):
         try:
@@ -1012,6 +1027,9 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
             if len(argv) == 2 and argv[0] == 'zuruecknehmen':
                 ruecknahme = next((z['eingabe'] for z in daten['journal'] if z['zeit'] == argv[1]), None)
             rueckmeldungen = _anwenden(daten, argv, zeitpunkt=eingabezeit)
+            if daten['journal'] and argv != ['zurueck']:
+                z = daten['journal'][-1]
+                gespeicherte_eingabe.append(dict(zeit=z['zeit'], eingabe=list(z['eingabe'])))
             if ruecknahme is not None:
                 aenderungszeilen.extend(rueckmeldungen)
                 aenderungszeilen.append('Zurueckgenommen: ' + ' '.join(ruecknahme))
@@ -1052,6 +1070,8 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
         return NICHT_GESCHRIEBEN, [], ['Nicht geschrieben: ' + '; '.join(meldungen)]
     if verworfene_abos is not None:
         verworfene_abos.extend(verworfene_daten)
+    if bestaetigung is not None:
+        bestaetigung.extend(gespeicherte_eingabe)
     return ERFOLG, aenderungszeilen, []
 
 

@@ -9,7 +9,9 @@ GET /stand -> {merkmal, heute: ISO-Tag, monat, naechster, summe: Zahl|null,
  abos_jetzt, abos_naechst, anbieter: [{name,summe,anteil,aufladbar,
  abos: [{name,titel,preis: Text|null,endet,notiz,ab,bis,geplant: [Abo]}],
  aufladungen: {zahl,summe,zuletzt,keine,eintraege: [Zahlung],letzter_betrag}}],
- aufgaben: [{art,anbieter,name,text}], verlauf: [{zeit,text,ruecknehmbar}],
+ aufgaben: [{art,anbieter,name,text,ab?,bis?}], verlauf: [{zeit,text,ruecknehmbar}],
+ erstpreis traegt ab als Text (leer = Abschnitt ohne Beginn); die Aufgabe
+ liefert ab/bis als ISO-Tag|null. Die Vorpruefung schuetzt fremde Preisnachtraege.
  liste_stand: ISO-Zeit|null, kosten: monatskosten(), konten_orca: int|null,
  uebersicht: {laeuft: bool,fehler: Text|null,meldung: Text}}.
 POST /eingabe -> {art: gespeichert|anzeige|nicht_gespeichert|unklar|doppelt|
@@ -25,6 +27,7 @@ OPTIONS /eingabe oder /stand ist die Vorabfrage, keine Query/anderen Pfade.
 from __future__ import annotations
 
 from calendar import monthrange
+from contextlib import ExitStack
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
@@ -35,6 +38,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 
 import cockpit_erzeuger as ce
 import cockpit_realkosten as rk
@@ -42,7 +46,10 @@ import cockpit_realkosten_quelle as rq
 import langfuse_modelle as lm
 
 # Wert/Quelle/Folge: Bauplan W13 E8c, Entscheid Schutz, Wertetabelle.
-ABO_PORT = 47932  # Repo-Suche 31.12.: frei; belegt -> Exit 1, kein Ausweichen.
+ABO_PORT = ce.ABO_PORT  # Gemeinsamer Wert, Bauplan Schutz-Wertetabelle.
+# Auftrag E8c-2/Nachbesserung 1: hoechstens 1 s auf Quellen-Sperre. Gewaehlt
+# 0 s: nie auf Quellenlauf warten; der vorgemerkte Nachzug uebernimmt Schritt 1.
+SOFORT_SPERR_WARTEN_S = 0.0
 COCKPIT_PORT = 8080  # Bestehender Glance-Standard, KS_COCKPIT_PORT ueberstimmt.
 MAX_ANFRAGE_BYTE = 2048  # BAUCH: ca. 120 Byte je Eingabe; groesser -> 413.
 MAX_FELD_ZEICHEN = 80  # BAUCH: laengere Texte werden laut abgewiesen.
@@ -54,7 +61,7 @@ PREIS_WARNUNG = 'neuer Preis wird noch eingerechnet'
 MONATE = 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()
 AKTIONEN = {
     'preis': ('anbieter name betrag ab', lambda f, h: ['preis', f['anbieter'], f['name'], f['betrag'], 'ab', f['ab']]),
-    'erstpreis': ('anbieter name betrag', lambda f, h: ['abo', f['anbieter'], f['name'], f['betrag']]),
+    'erstpreis': ('anbieter name betrag ab', lambda f, h: ['preis', f['anbieter'], f['name'], f['betrag'], 'ab', f['ab'] or date.min.isoformat()]),
     'ende': ('anbieter name bis', lambda f, h: ['ende', f['anbieter'], f['name'], f['bis']]),
     'weiter': ('anbieter name', lambda f, h: ['weiter', f['anbieter'], f['name']]),
     'neu': ('anbieter name betrag ab aufladbar', lambda f, h: ['abo', f['anbieter'], f['name'], f['betrag'], 'neu', 'ab', f['ab'], *(['aufladbar'] if f['aufladbar'] == 'ja' else [])]),
@@ -64,11 +71,7 @@ AKTIONEN = {
 }
 
 
-def port_lesen(name, standard):
-    port = int(os.environ.get(name, str(standard)))
-    if not 1 <= port <= 65535:
-        raise ValueError(name + ': Port muss zwischen 1 und 65535 liegen')
-    return port
+port_lesen = ce.port_lesen
 
 
 def tag(wert, heute):
@@ -91,7 +94,7 @@ def satz(argv, heute):
         case ['aufladung', p, d, b]:
             return f'{p} {tag(d, heute)} mit {geld(b)} aufgeladen'
         case ['preis', p, n, b, 'ab', d]:
-            return f'{abo_name(p, n)} {geld(b)} ab {tag(d, heute)}'
+            return f'{abo_name(p, n)} {geld(b)}' + ('' if d == date.min.isoformat() else ' ab ' + tag(d, heute))
         case ['abo', p, n, b, *o]:
             zusatz = ' ab ' + tag(o[o.index('ab') + 1], heute) if 'ab' in o else ''
             return f'{abo_name(p, n)} {geld(b)}' + zusatz
@@ -102,8 +105,13 @@ def satz(argv, heute):
         case ['keine-aufladung', p, m]:
             return f'{p} im {MONATE[int(m[5:]) - 1]} nicht aufgeladen'
         case ['zuruecknehmen', zeit]:
-            return 'Rücknahme der Eingabe ' + zeit
-    return 'Eingabe über den Befehl: ' + argv[0]
+            d = datetime.fromisoformat(zeit).astimezone(rk.ANZEIGE_ZONE).date()
+            return 'Rücknahme der Eingabe vom ' + tag(d.isoformat(), heute)
+        case ['kurs', b, 'usd-je-eur', d]:
+            rk._eingabe_betrag(b)
+            rk._datum(d)
+            return 'Wechselkurs geändert'
+    return 'Eingabe im Cockpit'
 
 
 def letzter_kontenstand(ziel):
@@ -117,6 +125,65 @@ def letzter_kontenstand(ziel):
     return h['daten'].get('konten_orca')  # Vertrag: additive, optionale Zahl.
 
 
+def abo_zeile(reihe, p, n, heute):
+    """Einzige Auswahl- und Darstellungsregel fuer eine Abo-Zeile (Entwurf A).
+
+    Lage                  | Betrag / vorbelegtes Feld | Hinweis
+    heute aktiv           | heute laufender Abschnitt | Wechsel im Monat + Plan
+    heute Luecke / davor  | naechster geplanter       | kein Abo / Beginn + Plan
+    alle beendet          | juengster beendeter       | Ende
+    Jeder weitere Monatsabschnitt und jeder Plan wird genannt; vergangene
+    Preise mit bis, neue mit ab. Luecken bleiben sichtbar, nie als Laufzeit.
+    Die MonatsSUMME kommt unabhaengig hiervon ausschliesslich aus monatskosten.
+    """
+    reihe = sorted(reihe, key=lambda a: a['ab'] or '')
+    iso = heute.isoformat()
+    anfang = heute.replace(day=1).isoformat()
+    aktive = [a for a in reihe if (a['ab'] or '') <= iso and (a['bis'] is None or a['bis'] >= iso)]
+    geplant = [a for a in reihe if a['ab'] and a['ab'] > iso]
+    a = aktive[0] if aktive else geplant[0] if geplant else reihe[-1]
+    notiz = []
+    if not aktive:
+        notiz.append('Zurzeit kein laufendes Abo')
+        if geplant:
+            notiz.append('beginnt am ' + tag(a['ab'], heute))
+    sichtbar = [x for x in reihe if (x['bis'] is None or x['bis'] >= anfang)]
+    for x in sichtbar:
+        geld = 'Preis fehlt' if x['betrag'] is None else rk._geld(x['betrag']) + ' €'
+        if x['bis'] and x['bis'] < iso:
+            notiz.append('bis ' + tag(x['bis'], heute) + ' ' + geld)
+        if x['ab'] and (x['ab'] > anfang or x is not a):
+            notiz.append('ab ' + tag(x['ab'], heute) + ' ' + geld)
+    for links, rechts in zip(reihe, reihe[1:]):
+        if links['bis'] and rechts['ab']:
+            beginn = rk._datum(links['bis']) + rk.VORTAG
+            ende = rk._datum(rechts['ab']) - rk.VORTAG
+            if beginn <= ende and ende.isoformat() >= anfang:
+                notiz.append('kein Abo vom ' + tag(beginn.isoformat(), heute) + ' bis ' + tag(ende.isoformat(), heute))
+    if reihe[-1]['bis']:
+        notiz.append('endet am ' + tag(reihe[-1]['bis'], heute))
+    return dict(name=n, titel=abo_name(p, n), preis=None if a['betrag'] is None else rk._geld(a['betrag']).replace('.', ''),
+                endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=a['bis'], geplant=geplant)
+
+
+def verlauf_lesen(journal, heute):
+    """Alte, laut Listenvertrag gueltige Eintraege blockieren die Seite nicht."""
+    start = max(0, len(journal) - LETZTE_EINGABEN)
+    letzte = list(enumerate(journal[start:], start))
+    try:
+        wirksam = rk._wirksame_eingaben(journal)
+    except rk.EingabeAbgewiesen:
+        wirksam = set()  # Doppelte Kennungen / alte Ruecknahmen sind nicht gezielt adressierbar.
+    verlauf = []
+    for i, z in reversed(letzte):
+        try:
+            text = satz(z['eingabe'], heute)
+        except (ValueError, rk.EingabeAbgewiesen, IndexError, OverflowError):
+            text = 'Eingabe im Cockpit'
+        verlauf.append(dict(zeit=z['zeit'], text=text, ruecknehmbar=i in wirksam and text != 'Eingabe im Cockpit'))
+    return verlauf
+
+
 def stand(ziel, nachzug, *, jetzt=None):
     liste = rk.lade_preisliste()
     jetzt = datetime.now(rk.ANZEIGE_ZONE) if jetzt is None else jetzt.astimezone(rk.ANZEIGE_ZONE)
@@ -128,34 +195,29 @@ def stand(ziel, nachzug, *, jetzt=None):
     nur_abos = {**liste, 'aufladungen': []}
     abos_jetzt = rk.monatskosten(nur_abos, h.year, h.month)['bekannt_eur']
     abos_naechst = rk.monatskosten(nur_abos, folge.year, folge.month)['bekannt_eur']
-    konten = letzter_kontenstand(ziel)
+    uebersicht = nachzug.lage()
+    try:
+        konten = letzter_kontenstand(ziel)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        konten = None  # Abgeleitete Datei defekt, nicht die Preisliste.
+        uebersicht = {**uebersicht, 'meldung': 'Die Übersicht ist gerade nicht lesbar. Eintragen geht weiterhin.'}
     aufgaben, anbieter = [], []
     for p, w in kosten['anbieter'].items():
         abos = []
         namen = dict.fromkeys(a['bezeichnung'] for a in liste['abos'] if a['anbieter'] == p)
         for n in namen:
             reihe = sorted((a for a in liste['abos'] if (a['anbieter'], a['bezeichnung']) == (p, n)), key=lambda a: a['ab'] or '')
-            if reihe[-1]['bis'] and reihe[-1]['bis'] < anfang.isoformat():
-                continue
-            aktive = [a for a in reihe if (a['ab'] or '') <= ende.isoformat() and (a['bis'] is None or a['bis'] >= anfang.isoformat())]
-            a = aktive[0] if aktive else reihe[0]
-            geplant = [x for x in reihe if x is not a and x['ab'] and x['ab'] > h.isoformat()]
-            notiz = []
-            if a['ab'] and a['ab'] > h.isoformat():
-                notiz.append('beginnt am ' + tag(a['ab'], h))
-            for x in geplant:
-                notiz.append('ab ' + tag(x['ab'], h) + (' Preis fehlt' if x['betrag'] is None else ' ' + rk._geld(x['betrag']) + ' €'))
-            if reihe[-1]['bis']:
-                notiz.append('endet am ' + tag(reihe[-1]['bis'], h))
-            abos.append(dict(name=n, titel=abo_name(p, n), preis=None if a['betrag'] is None else rk._geld(a['betrag']).replace('.', ''),
-                             endet=bool(reihe[-1]['bis']), notiz=', '.join(notiz), ab=a['ab'], bis=reihe[-1]['bis'], geplant=geplant))
-            if a['betrag'] is None:
-                aufgaben.append(dict(art='erstpreis', anbieter=p, name=n, text=abo_name(p, n) + ': Was kostet es?'))
+            abos.append(abo_zeile(reihe, p, n, h))
+            for a in reihe:
+                if a['betrag'] is None:
+                    aufgaben.append(dict(art='erstpreis', anbieter=p, name=n, ab=a['ab'], bis=a['bis'],
+                        text=abo_name(p, n) + ': Was kostet es?' + (' ab ' + tag(a['ab'], h) if a['ab'] else '')
+                             + (' bis ' + tag(a['bis'], h) if a['bis'] else '')))
         lad = [z for z in liste['aufladungen'] if z['anbieter'] == p and anfang.isoformat() <= z['datum'] <= ende.isoformat()]
         alle_lad = sorted((z for z in liste['aufladungen'] if z['anbieter'] == p), key=lambda z: z['datum'])
         auf = p in liste['aufladbar']
         keine = rk.keine_aufladung(liste, p, (anfang, ende))
-        if auf and not lad and not keine:
+        if rk.aufladungen_erwartet(liste, p, (anfang, ende)) and not lad and not keine:
             aufgaben.append(dict(art='aufladung', anbieter=p, name='', text=p + ': Was hast Du diesen Monat aufgeladen?'))
         if p in rk.BEKANNTE_ANBIETER and not namen:
             aufgaben.append(dict(art='neu', anbieter=p, name='', text=p + ': Was kostet es?'))
@@ -167,18 +229,25 @@ def stand(ziel, nachzug, *, jetzt=None):
     preise = sum(a['betrag'] is not None for a, _, _ in rk._aktive_eintraege(liste, 'Claude', (h, h)))
     if konten is not None and konten > preise:
         aufgaben.append(dict(art='neu', anbieter='Claude', name='', text=f'Claude: {konten} Konten, {preise} Preise. Was kostet das fehlende?'))
-    wirksam = rk._wirksame_eingaben(liste['journal'])
-    verlauf = [dict(zeit=z['zeit'], text=satz(z['eingabe'], h), ruecknehmbar=i in wirksam)
-               for i, z in enumerate(liste['journal'])][-LETZTE_EINGABEN:][::-1]
+    verlauf = verlauf_lesen(liste['journal'], h)
     return dict(heute=h.isoformat(), monat=MONATE[h.month - 1], naechster=MONATE[folge.month - 1],
         summe=kosten['bekannt_eur'], abos_jetzt=abos_jetzt, abos_naechst=abos_naechst,
         anbieter=anbieter, aufgaben=aufgaben, verlauf=verlauf, kosten=kosten, konten_orca=konten,
-        liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=nachzug.lage())
+        liste_stand=liste['journal'][-1]['zeit'] if liste['journal'] else None, uebersicht=uebersicht)
 
 
-def uebersicht_sofort(ziel, *, jetzt=None):
-    """Schritt 1 unter derselben Sperre wie der gesamte Quellenlauf; kein Index."""
-    with ce.lauf_sperre(ziel, 'realkosten.lock'):
+def uebersicht_sofort(ziel, *, jetzt=None, warten=False, nur_wenn_neuer=False):
+    """Kurzer Versuch; False heisst belegt, der vorgemerkte Arbeiter uebernimmt.
+
+    Der Arbeiter wartet ausserhalb der HTTP-Antwort und liest erst UNTER der
+    Quellensperre neu. So kann kein vorher begonnener Quellenlauf zuletzt einen
+    alten Listenstand hinterlassen; dies gilt auch ohne Langfuse-Zugang.
+    """
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(ce.lauf_sperre(ziel, 'realkosten.lock', warte_s=None if warten else SOFORT_SPERR_WARTEN_S))
+        except BlockingIOError:
+            return False
         pfad = Path(ziel) / 'assets/daten/realkosten.json'
         h = json.loads(pfad.read_text(encoding='utf-8'))
         daten = h['daten']
@@ -187,6 +256,8 @@ def uebersicht_sofort(ziel, *, jetzt=None):
         p = rq.preisteil(jetzt=jetzt, konten=konten)
         if not p['lesbar']:
             raise rk.QuelleNichtLesbar(p['hinweis'])
+        if nur_wenn_neuer and p['stand'] == daten['preisliste']['stand']:
+            return True  # Voller Lauf hat genau diesen Preis bereits eingerechnet.
         daten['preisliste'] = p
         daten['kacheln']['rk_zahlt'] = rq.preiskachel(p, konten)
         bringt = daten['kacheln']['rk_bringt']
@@ -194,6 +265,7 @@ def uebersicht_sofort(ziel, *, jetzt=None):
             bringt['pillen'].append(PREIS_WARNUNG)
             bringt['detail']['hinweise'].append(PREIS_WARNUNG)
         ce.json_schreiben(pfad, h)
+        return True
 
 
 class Nachzug:
@@ -201,7 +273,7 @@ class Nachzug:
     def __init__(self, ziel, protokoll):
         self.ziel, self.protokoll = ziel, protokoll
         self.cv = threading.Condition()
-        self.folge = self.aktiv = self.ende = False
+        self.folge = self.aktiv = self.ende = self.preis_folge = False
         self.fehler = None
         self.thread = None
         self.angeschlossen = all(os.environ.get(n, '').strip() for n in lm.UMGEBUNG)
@@ -209,14 +281,18 @@ class Nachzug:
     def lage(self):
         with self.cv:
             return dict(laeuft=self.aktiv or self.folge, fehler=self.fehler,
-                meldung=('Was das Abo bringt rechnet beim nächsten Durchlauf nach.' if not self.angeschlossen else
-                         'Die Übersicht konnte nicht nachrechnen.' if self.fehler else
-                         'Die Übersicht rechnet gerade nach.' if self.aktiv or self.folge else ''))
+                meldung=('Die Übersicht konnte nicht nachrechnen.' if self.fehler else
+                         'Die Übersicht rechnet gerade nach.' if self.aktiv or self.folge or self.preis_folge else
+                         'Was das Abo bringt rechnet beim nächsten Durchlauf nach.' if not self.angeschlossen else ''))
+
+    def vormerken(self):
+        with self.cv:
+            self.preis_folge = True
 
     def anstossen(self):
-        if not self.angeschlossen:
-            return
         with self.cv:
+            if not self.angeschlossen and not self.preis_folge:
+                return
             self.folge = True
             if self.thread is None:
                 self.thread = threading.Thread(target=self.lauf, name='abo-nachzug')
@@ -229,11 +305,16 @@ class Nachzug:
                 self.cv.wait_for(lambda: self.folge or self.ende)
                 if not self.folge:
                     return
-                self.folge, self.aktiv = False, True
+                self.folge, self.aktiv, self.preis_folge = False, True, False
                 self.fehler = None
             try:
-                h = ce.sammeln_quelle('realkosten', [sys.executable, str(ce.ROOT / 'scripts/cockpit_quellen.py'), 'realkosten'], self.ziel)
-                fehler = None if h['zustand'] == 'ok' else 'Nachrechnen fehlgeschlagen'
+                fehler = None
+                if self.angeschlossen:
+                    h = ce.sammeln_quelle('realkosten', [sys.executable, str(ce.ROOT / 'scripts/cockpit_quellen.py'), 'realkosten'], self.ziel)
+                    fehler = None if h['zustand'] == 'ok' else 'Nachrechnen fehlgeschlagen'
+                # Auch ein im Takt vor der Eingabe gestarteter Lauf darf die
+                # neue Summe nicht verdraengen. Kein Netz im reinen Preisschritt.
+                uebersicht_sofort(self.ziel, warten=True, nur_wenn_neuer=self.angeschlossen)
             except Exception:  # Grenze des Hintergrund-Auftrags: niemals Daten ins Log.
                 fehler = 'Nachrechnen fehlgeschlagen'
             with self.cv:
@@ -249,15 +330,53 @@ class Nachzug:
             self.thread.join()
 
 
-def alltag(text, eingabe):
+def alltag(text, eingabe, protokoll):
     betrag = eingabe.get('betrag', '')
     if re.fullmatch(rk.TAUSENDER_PUNKT_MUSTER, betrag):
         return 'Bitte ohne Punkt: ' + betrag.replace('.', '') + ' statt ' + betrag
     if re.fullmatch(rk.TAUSENDER_KOMMA_MUSTER, betrag):
         return 'Bitte ohne Komma: ' + betrag.replace(',', '').replace('.', ',') + ' statt ' + betrag
-    if 'Betrag' in text:
-        return 'Bitte nur eine Zahl über 0, zum Beispiel 20 oder 19,90.'
-    return text.replace('ungueltig', 'ungültig').replace('zurueckgenommen', 'zurückgenommen').replace('geaendert', 'geändert')
+    uebersetzungen = [
+        ('Betrag braucht Ziffern', 'Bitte nur eine Zahl über 0, zum Beispiel 20 oder 19,90.'),
+        ('Betrag/Kurs', 'Bitte nur eine Zahl über 0, zum Beispiel 20 oder 19,90.'),
+        ('Datum muss', 'Bitte einen Tag im Format JJJJ-MM-TT eingeben.'),
+        ('Datum ungueltig:', 'Diesen Tag gibt es nicht. Bitte das Datum prüfen.'),
+        ('Monat muss', 'Bitte einen Monat im Format JJJJ-MM eingeben.'),
+        ('Quelle nicht lesbar', 'Die Preisliste ist nicht lesbar. Es wird nichts überschrieben.'),
+        ('Nicht geschrieben:', 'Die Preisliste konnte nicht gespeichert werden. Bitte später noch einmal versuchen.'),
+        ('Kein laufender Eintrag;', 'An diesem Tag lief das Abo nicht. Bitte einen anderen Beginn wählen.'),
+        ('An diesem Tag lief das Abo nicht', 'An diesem Tag lief das Abo nicht. Bitte einen anderen Beginn wählen.'),
+        ('ab muss nach dem juengsten Eintrag liegen', 'Der Beginn muss nach dem letzten eingetragenen Zeitraum liegen.'),
+        ('Vortag nicht darstellbar', 'Bitte einen späteren Beginn wählen.'),
+        ('bis liegt vor ab', 'Das Ende liegt vor dem Beginn. Bitte das Datum prüfen.'),
+        ('Name/Text muss nicht leer sein', 'Bitte einen Namen eingeben.'),
+        ('Abo nicht gefunden', 'Dieses Abo ist nicht mehr in der Liste. Bitte die Seite neu verbinden.'),
+        ('Anbieter nicht aufladbar;', 'Für diesen Anbieter sind noch keine Aufladungen vorgesehen.'),
+        ('Unbekannter Anbieter', 'Dieser Anbieter steht noch nicht in der Liste. Bitte Neues Abo wählen.'),
+        ('Kein beendetes Abo', 'Dieses Abo läuft bereits ohne Ende weiter.'),
+        ('In diesem Monat ist schon eine Aufladung eingetragen', 'In diesem Monat steht schon eine Aufladung. Bitte unter Letzte Eingaben nachsehen.'),
+        ('Dieser Monat ist schon so eingetragen', 'Für diesen Monat ist bereits eingetragen, dass es keine Aufladung gab.'),
+        ('Diese Eingabe gibt es nicht mehr', 'Diese Eingabe gibt es nicht mehr.'),
+        ('Diese Eingabe ist schon zurueckgenommen', 'Diese Eingabe wurde schon zurückgenommen.'),
+        ('Diese Kennung ist nicht eindeutig', 'Diese ältere Eingabe lässt sich nicht einzeln zurücknehmen.'),
+        ('Ruecknahme im Journal hat kein eindeutiges frueheres Ziel', 'Diese ältere Eingabe lässt sich nicht einzeln zurücknehmen.'),
+        ('Datum der Journal-Eingabe nicht bestimmbar:', 'Diese ältere Eingabe lässt sich nicht einzeln zurücknehmen.'),
+        ('Abspielen ergibt nicht den heutigen Zustand', 'Dort wurde inzwischen etwas geändert. Es wurde nichts zurückgenommen.'),
+        ('Danach wurde an derselben Stelle etwas geaendert', 'Dort wurde inzwischen etwas geändert. Es wurde nichts zurückgenommen.'),
+        ('Eine spätere Eingabe baut darauf auf:', 'Eine spätere Eingabe braucht diese noch. Bitte zuerst die spätere Eingabe zurücknehmen.'),
+        ('Voraussetzung fehlt für ', 'Bitte zuerst die Rücknahme der früheren Eingabe aufheben.'),
+    ]
+    # Nur diese selbst erzeugten Meldungen duerfen unveraendert zur Seite.
+    eigene = {'Dieser Tag kommt erst noch.', 'Diese Zahlung steht schon da. Noch einmal gezahlt?',
+              'Der Name ist in diesem Zeitraum schon belegt. Bitte einen anderen Namen wählen oder den Preis am vorhandenen Abo ändern.',
+              'Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.'}
+    if text in eigene:
+        return text
+    for anfang, uebersetzung in uebersetzungen:
+        if text.startswith(anfang):
+            return uebersetzung
+    protokoll('meldung_unbekannt')  # Nie Rohtext, Namen, Betraege oder Argumente loggen.
+    return 'Die Eingabe konnte nicht übernommen werden. Bitte die Seite neu verbinden und die Angaben prüfen.'
 
 
 class Anfrage(BaseHTTPRequestHandler):
@@ -296,7 +415,36 @@ class Anfrage(BaseHTTPRequestHandler):
         except OSError:
             self.server.protokoll('antwort_verbindung_abgebrochen')
 
+    def koerper_verwerfen(self):
+        """Fruehe Ablehnung: begrenzt lesen, auch bei getrenntem Kopf/Koerper.
+
+        MAX_ANFRAGE_BYTE / VERBINDUNG_S aus Schutz-Wertetabelle. Bei fehlender
+        oder widerspruechlicher Laenge nur bis EOF, Grenze oder Gesamtfrist.
+        """
+        laengen = self.headers.get_all('Content-Length')
+        n = MAX_ANFRAGE_BYTE
+        if laengen and len(laengen) == 1 and re.fullmatch(r'[0-9]{1,8}', laengen[0]):
+            n = min(n, int(laengen[0]))
+        frist = time.monotonic() + VERBINDUNG_S
+        try:
+            while n:
+                rest = frist - time.monotonic()
+                if rest <= 0:
+                    break
+                self.connection.settimeout(rest)
+                teil = self.rfile.read1(n)
+                if not teil:
+                    break
+                n -= len(teil)
+        except OSError:
+            self.server.protokoll('ablehnung_koerper_unvollstaendig')
+        finally:
+            self.connection.settimeout(VERBINDUNG_S)
+
     def fehler(self, code, art, text):
+        if self.command == 'POST' and not self.koerper_gelesen:
+            self.koerper_verwerfen()
+            self.koerper_gelesen = True
         self.antworte(code, dict(art=art, meldung=text, gespeichert=None, stand=None))
 
     def do_GET(self):
@@ -306,8 +454,11 @@ class Anfrage(BaseHTTPRequestHandler):
             return self.fehler(404, 'pfad', 'Diese Adresse gibt es nicht.')
         try:
             st = stand(self.server.ziel, self.server.nachzug)
-        except Exception:  # Lese-Systemgrenze; keine Daten oder Exception-Texte loggen.
+        except rk.QuelleNichtLesbar:
             return self.fehler(503, 'liste', 'Die Preisliste ist nicht lesbar. Es wird nichts überschrieben.')
+        except Exception:  # Produktgrenze: keine falsche Ursachenbehauptung.
+            self.server.protokoll('stand_fehler')
+            return self.fehler(503, 'anzeige', 'Die Anzeige konnte nicht geladen werden. Bitte später noch einmal versuchen.')
         self.antworte(200, dict(merkmal=self.server.merkmal, **st))
 
     def do_OPTIONS(self):
@@ -318,6 +469,7 @@ class Anfrage(BaseHTTPRequestHandler):
         self.antworte(200, {})
 
     def do_POST(self):
+        self.koerper_gelesen = False
         if not self.tor():
             return self.fehler(403, 'herkunft', 'Nicht gespeichert. Diese Seite darf nicht zugreifen.')
         if self.path != '/eingabe':
@@ -335,6 +487,7 @@ class Anfrage(BaseHTTPRequestHandler):
             return self.fehler(409, 'merkmal', 'Nicht gespeichert. Bitte die Seite neu verbinden.')
         try:
             roh = self.rfile.read(n)
+            self.koerper_gelesen = True
             if len(roh) != n:
                 raise ValueError('Unvollstaendig')
             def objekt(paare):
@@ -348,15 +501,16 @@ class Anfrage(BaseHTTPRequestHandler):
             if not isinstance(e, dict) or not isinstance(e.get('aktion'), str) or e['aktion'] not in AKTIONEN:
                 raise ValueError('Aktion')
             felder, bau = AKTIONEN[e['aktion']]
-            if set(e) != {'aktion', *felder.split()} or not all(isinstance(v, str) and 0 < len(v) <= MAX_FELD_ZEICHEN and v.isprintable() for v in e.values()):
+            if set(e) != {'aktion', *felder.split()} or not all(
+                    isinstance(v, str) and ((e['aktion'] == 'erstpreis' and k == 'ab' and v == '')
+                    or (0 < len(v) <= MAX_FELD_ZEICHEN and v.isprintable())) for k, v in e.items()):
                 raise ValueError('Felder')
             for feld in ('bestaetigt', 'aufladbar'):
                 if feld in e and e[feld] not in {'ja', 'nein'}:
                     raise ValueError('Ja/Nein')
         except (ValueError, TypeError, RecursionError, OSError):
             return self.fehler(400, 'eingabe', 'Nicht gespeichert. Die Eingabe ist nicht lesbar.')
-        with self.server.eingabe_sperre:
-            self.speichern(e, bau)
+        self.speichern(e, bau)
 
     def speichern(self, e, bau):
         try:
@@ -366,8 +520,18 @@ class Anfrage(BaseHTTPRequestHandler):
             befehl = bau(e, heute)
         except Exception:  # Sicher VOR dem Schreibaufruf.
             return self.fehler(503, 'nicht_gespeichert', 'Nicht gespeichert. Die Eingabe konnte nicht vorbereitet werden.')
-        frage, ruecknahme = [], []
+        frage, ruecknahme, bestaetigung = [], [], []
         def vorher(d):
+            if e['aktion'] == 'erstpreis':
+                treffer = [a for a in d['abos'] if (a['anbieter'], a['bezeichnung'], a['ab']) ==
+                           (e['anbieter'], e['name'], e['ab'] or None)]
+                if len(treffer) != 1 or treffer[0]['betrag'] is not None:
+                    raise rk.EingabeAbgewiesen('Der fehlende Preis wurde inzwischen geändert. Bitte die Seite neu verbinden.')
+            if e['aktion'] == 'neu':
+                ab = rk._datum(e['ab']).isoformat()
+                if any((a['anbieter'], a['bezeichnung']) == (e['anbieter'], e['name'])
+                       and (a['bis'] is None or a['bis'] >= ab) for a in d['abos']):
+                    raise rk.EingabeAbgewiesen('Der Name ist in diesem Zeitraum schon belegt. Bitte einen anderen Namen wählen oder den Preis am vorhandenen Abo ändern.')
             if e['aktion'] == 'zuruecknehmen':
                 ziel = next((z for z in d['journal'] if z['zeit'] == e['zeit']), None)
                 if ziel is not None:
@@ -379,17 +543,23 @@ class Anfrage(BaseHTTPRequestHandler):
                     frage.append(True)
                     raise rk.EingabeAbgewiesen('Diese Zahlung steht schon da. Noch einmal gezahlt?')
         try:
-            code, _, fehler = rk.ausfuehren(befehl, vorpruefung=vorher, zeitpunkt=zeitpunkt)
+            # Nur der Schreibaufruf: kein Quellenlauf, keine Anzeige, keine Antwort.
+            with self.server.eingabe_sperre:
+                code, _, fehler = rk.ausfuehren(befehl, vorpruefung=vorher, zeitpunkt=zeitpunkt, bestaetigung=bestaetigung)
         except Exception:  # Abbruch WAEHREND Schreiben: dessen Ausgang ist unbekannt.
             self.server.protokoll('schreiben_unklar')
             return self.fehler(503, 'unklar', 'Unklar, ob gespeichert, bitte unter Letzte Eingaben nachsehen')
         if code:
             return self.fehler(409 if frage else 422 if code == rk.ABWEISUNG else 503,
-                'doppelt' if frage else 'nicht_gespeichert', ('Nicht gespeichert. ' if not frage else '') + alltag(' '.join(fehler), e))
+                'doppelt' if frage else 'nicht_gespeichert', ('Nicht gespeichert. ' if not frage else '') + alltag(' '.join(fehler), e, self.server.protokoll))
         gespeichert, st = None, None
         anzeigefehler = False
         try:
-            uebersicht_sofort(self.server.ziel, jetzt=jetzt)
+            # Bestaetigung stammt aus dem Schreib-Schloss, nicht aus einem evtl.
+            # schon neueren Stand einer parallel beantworteten zweiten Eingabe.
+            gespeichert = dict(zeit=bestaetigung[0]['zeit'], text=satz(bestaetigung[0]['eingabe'], heute))
+            if not uebersicht_sofort(self.server.ziel, jetzt=jetzt):
+                self.server.nachzug.vormerken()
         except Exception:  # Bestaetigt gespeichert, unabhaengige Schritte weiter versuchen.
             anzeigefehler = True
         try:
@@ -398,7 +568,7 @@ class Anfrage(BaseHTTPRequestHandler):
             anzeigefehler = True
         try:
             st = stand(self.server.ziel, self.server.nachzug, jetzt=jetzt)
-            gespeichert = dict(zeit=st['liste_stand'], text=st['verlauf'][0]['text'])
+            # Der Stand darf neuer als die eigene Bestaetigung sein.
         except Exception:
             anzeigefehler = True
         if anzeigefehler:

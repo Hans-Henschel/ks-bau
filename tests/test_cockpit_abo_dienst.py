@@ -1,7 +1,8 @@
 """E8c-2: echte HTTP-Grenze, echte Ablage, Netz/Orca nur aus Quelldaten-Fixture.
 
 H1/H4/H5: alle Threads/Sockets in finally, nur tmp_path und monkeypatch.
-V1: Dienst im Prozess, ein Portbeleg-Smoke ueber main. V5-Abweichung: Auftrag
+V1: Dienst im Prozess, Portbeleg ueber main und genau ein Programm-Huellentest.
+V5-Abweichung: Auftrag
 fordert dateiweise Parallelitaet <=3, keine xdist-Probe. Keine festen Ports.
 Nachbarn: Speicher test_w16_vorpruefung_unter_dem_schloss und Quelle
  test_realkosten_quelle_angeschlossen pruefen KEINE HTTP-Grenze. Jeder hiesige
@@ -29,7 +30,9 @@ from test_cockpit_claude_verbrauch import JETZT
 _LADER = rk.lade_preisliste
 __all__ = ['daten']
 # Grosszuegige reine Test-Deckel, keine Produktions-Wartezeit/Synchronisation.
-TEST_DECKEL_S = 10
+# Auftrag / Review s1-v0-2: oberhalb der Produkt-Verbindungsfrist, kein
+# Gruen-Reparaturwert; Synchronisation weiterhin nur ueber Ereignisse.
+TEST_DECKEL_S = ad.VERBINDUNG_S + 5
 
 
 @pytest.fixture
@@ -86,6 +89,7 @@ def anfrage(w, methode='GET', pfad='/stand', *, daten=None, kopf=None, roh=None)
     with socket.create_connection(('127.0.0.1', w.dienst.server_port), TEST_DECKEL_S) as s:
         s.settimeout(TEST_DECKEL_S)
         s.sendall(text.encode() + body)
+        s.shutdown(socket.SHUT_WR)  # Auch fehlerhafte Laengen haben ein echtes EOF.
         teile = []
         while True:
             teil = s.recv(65536)
@@ -186,7 +190,7 @@ def test_w16_eigene_seite_darf_schreiben(welt, monkeypatch):
 
 @pytest.mark.parametrize('aktion,felder,befehl', [
     ('preis', dict(anbieter='Claude', name='A', betrag='12', ab='2026-12-01'), ['preis', 'Claude', 'A', '12', 'ab', '2026-12-01']),
-    ('erstpreis', dict(anbieter='Claude', name='A', betrag='12'), ['abo', 'Claude', 'A', '12']),
+    ('erstpreis', dict(anbieter='Claude', name='A', betrag='12', ab='2026-12-01'), ['preis', 'Claude', 'A', '12', 'ab', '2026-12-01']),
     ('ende', dict(anbieter='Claude', name='A', bis='2026-12-31'), ['ende', 'Claude', 'A', '2026-12-31']),
     ('weiter', dict(anbieter='Claude', name='A'), ['weiter', 'Claude', 'A']),
     ('neu', dict(anbieter='Claude', name='B', betrag='12', ab='2026-12-01', aufladbar='ja'), ['abo', 'Claude', 'B', '12', 'neu', 'ab', '2026-12-01', 'aufladbar']),
@@ -361,6 +365,7 @@ def test_w16_code_aenderung_beendet_dienst(welt, monkeypatch):
 def test_w16_port_belegt_meldet_grund(welt, monkeypatch):
     monkeypatch.setenv('KS_COCKPIT_ORDNER', str(welt.ziel))
     monkeypatch.setenv('KS_ABO_PORT', str(welt.dienst.server_port))
+    monkeypatch.setenv('KS_ORCA_BIN', 'test-orca')  # main darf nur testweise aendern.
     assert ad.main([]) == 1
     logs = list(welt.ziel.glob('abo_dienst_*.jsonl'))
     assert len(logs) == 1
@@ -370,11 +375,306 @@ def test_w16_port_belegt_meldet_grund(welt, monkeypatch):
 
 
 def test_w16_protokoll_ohne_betraege(welt):
-    assert anfrage(welt, 'POST', '/eingabe', daten=zahlung())[0] == 200
+    d = zahlung()
+    d['betrag'] = '12345,67'  # Erfunden, als Ereignistext eindeutig erkennbar.
+    assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 200
     logs = list(welt.ziel.glob('abo_dienst_*.jsonl'))
     assert len(logs) == 1
     zeilen = [json.loads(z) for z in logs[0].read_text().splitlines()]
     assert zeilen and all(set(z) == {'zeit', 'ereignis'} for z in zeilen)
-    assert all(z['ereignis'] in {'antwort_200'} for z in zeilen)
+    assert all('12345' not in z['ereignis'] for z in zeilen)
     assert 'Command Code' not in str(zeilen)
     assert all(z['ereignis'].isidentifier() for z in zeilen)
+
+
+def _liste_setzen(welt, abos, *, journal=None, aufladbar=None):
+    d = rk._leer()
+    d['abos'] = [dict(anbieter='Claude', bezeichnung='A', betrag=b, ab=a, bis=e)
+                 for a, e, b in abos]
+    d['journal'] = [] if journal is None else journal
+    d['aufladbar'] = [] if aufladbar is None else aufladbar
+    assert az.aendere(rk.ABLAGE_NAME, lambda alt: d, lambda t: pytest.fail(t))
+
+
+def test_w16_antwort_waehrend_nachrechnen(welt, monkeypatch):
+    # Nachbar: test_w16_haengende_verbindung_blockiert_nicht; neu: Quellensperre.
+    drin, frei = threading.Event(), threading.Event()
+    def quelle(*a, **k):
+        with ce.lauf_sperre(welt.ziel, 'realkosten.lock'):
+            drin.set()
+            assert frei.wait(TEST_DECKEL_S)
+        return {'zustand': 'ok'}
+    monkeypatch.setattr(ce, 'sammeln_quelle', quelle)
+    welt.dienst.nachzug.angeschlossen = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        welt.dienst.nachzug.anstossen()
+        try:
+            assert drin.wait(TEST_DECKEL_S)
+            for betrag, summe in [('25', 45), ('30', 75)]:
+                d = zahlung()
+                d['betrag'] = betrag
+                job = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=d)
+                status, _, aus = job.result(TEST_DECKEL_S)
+                assert not frei.is_set(), 'Antwort muss vor Ende der Quelle kommen'
+                assert status == 200 and aus['art'] == 'gespeichert'
+                assert aus['stand']['summe'] == summe
+                assert aus['stand']['uebersicht']['meldung'] == 'Die Übersicht rechnet gerade nach.'
+        finally:
+            frei.set()
+    # Zweite Eingabe waehrend die erste nur noch ihre Anzeige erneuert:
+    # Das Schreibschloss darf diese Phase nicht umfassen. Die eigene
+    # Bestaetigung darf nicht versehentlich zur zweiten Zahlung gehoeren.
+    angehalten, weiter = threading.Event(), threading.Event()
+    echt = ad.uebersicht_sofort
+    def anzeigen(*a, **k):
+        if k.get('jetzt') is not None and not angehalten.is_set():
+            angehalten.set()
+            assert weiter.wait(TEST_DECKEL_S)
+        return echt(*a, **k)
+    monkeypatch.setattr(ad, 'uebersicht_sofort', anzeigen)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        d1, d2 = zahlung(), zahlung()
+        d1['betrag'], d2['betrag'] = '35', '40'
+        erste = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=d1)
+        try:
+            assert angehalten.wait(TEST_DECKEL_S)
+            zweite = pool.submit(anfrage, welt, 'POST', '/eingabe', daten=d2).result(TEST_DECKEL_S)
+            assert zweite[0] == 200 and zweite[2]['stand']['summe'] == 150
+            assert not erste.done(), 'Erste Anfrage ist noch im Anzeigeschritt'
+        finally:
+            weiter.set()
+        aus = erste.result(TEST_DECKEL_S)[2]
+        assert '35 €' in aus['gespeichert']['text']
+        assert aus['gespeichert']['zeit'] != zweite[2]['gespeichert']['zeit']
+    welt.dienst.nachzug.schliessen()
+    assert json.loads(welt.pfad.read_text(encoding='utf-8'))['daten']['preisliste']['kosten']['bekannt_eur'] == 150
+
+
+@pytest.mark.parametrize('segmente,preis,notizen', [
+    ([(None, '2026-12-14', 180), ('2026-12-15', None, 200)], '200', ['bis 14. Dezember 180 €', 'ab 15. Dezember 200 €']),
+    ([(None, '2026-12-14', 180)], '180', ['endet am 14. Dezember']),
+    ([(None, '2026-09-30', 170), ('2026-10-01', '2026-10-31', 180)], '180', ['Zurzeit kein laufendes Abo', 'endet am 31. Oktober']),
+    ([(None, '2026-12-10', 180), ('2026-12-25', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 25. Dezember 200 €', 'kein Abo vom 11. Dezember bis 24. Dezember']),
+    ([(None, '2026-12-10', 180), ('2026-12-15', None, 200)], '200', ['kein Abo vom 11. Dezember bis 14. Dezember']),
+    ([(None, '2026-10-31', 180), ('2027-02-01', None, 200)], '200', ['Zurzeit kein laufendes Abo', 'ab 1. Februar 2027 200 €']),
+    ([('2027-01-01', None, 200)], '200', ['beginnt am 1. Januar 2027']),
+    ([(None, '2026-12-04', 180), ('2026-12-05', '2026-12-14', 190), ('2026-12-15', '2026-12-31', 200), ('2027-01-01', None, 210)], '200', ['bis 4. Dezember 180 €', 'ab 5. Dezember 190 €', 'ab 15. Dezember 200 €', 'ab 1. Januar 2027 210 €']),
+])
+def test_w16_stand_je_abo_zeile(welt, segmente, preis, notizen):
+    # Nachbar: test_w16_uebersicht_sofort_gleich prueft nur Summen, keine Zeile.
+    _liste_setzen(welt, segmente)
+    st = ad.stand(welt.ziel, welt.dienst.nachzug, jetzt=JETZT)
+    zeile = next(p for p in st['anbieter'] if p['name'] == 'Claude')['abos'][0]
+    assert zeile['preis'] == preis
+    for text in notizen:
+        assert text in zeile['notiz']
+
+
+@pytest.mark.parametrize('beginn,ende', [(None, '2026-12-14'), ('2026-11-01', '2026-12-14'), ('2027-01-01', '2027-01-31')])
+def test_w16_erstpreis_trifft_die_richtige_stelle(welt, beginn, ende):
+    # Nachbar: jede_aktion prueft nur Befehlsform, nicht welchen Abschnitt sie trifft.
+    folge = '2027-02-01' if beginn == '2027-01-01' else '2026-12-15'
+    _liste_setzen(welt, [(beginn, ende, None), (folge, None, 200)])
+    status, _, st = anfrage(welt)
+    assert status == 200
+    aufgabe = next(x for x in st['aufgaben'] if x['art'] == 'erstpreis')
+    assert aufgabe['ab'] == beginn
+    d = dict(aktion='erstpreis', anbieter='Claude', name='A', betrag='180', ab=beginn or '')
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
+    assert status == 200 and aus['art'] == 'gespeichert'
+    assert [(a['ab'], a['bis'], a['betrag']) for a in _LADER()['abos']] == [(beginn, ende, 180), (folge, None, 200)]
+    # Alte Aufgaben duerfen nach fremdem Preis-Nachtrag nichts ueberschreiben.
+    vor = welt.liste.read_bytes()
+    assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 422
+    assert welt.liste.read_bytes() == vor
+
+
+@pytest.mark.parametrize('roh', [b'{kaputt', b'{"daten":{}}', b'{"daten":' + b'[' * 1100 + b'0' + b']' * 1100 + b'}'], ids=['json', 'schema', 'tief'])
+def test_w16_uebersicht_kaputt_sperrt_eingabe_nicht(welt, roh):
+    # Nachbar: unlesbare_liste; neu: nur abgeleitete Datei defekt, auch zu tief.
+    welt.pfad.write_bytes(roh)
+    status, _, aus = anfrage(welt)
+    assert status == 200 and aus['merkmal']
+    assert aus['konten_orca'] is None
+    assert 'Übersicht' in aus['uebersicht']['meldung']
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
+    assert status == 200 and len(_LADER()['aufladungen']) == 1
+    assert 'Preisliste' not in aus['meldung']
+
+
+def test_w16_neues_abo_mit_laufendem_namen(welt):
+    # Nachbar: jede_aktion; neu: Zeit-Ueberschneidung unter dem Ablage-Schloss.
+    d = dict(aktion='neu', anbieter='Claude', name='A', betrag='100', ab='2026-12-21', aufladbar='nein')
+    vor = welt.liste.read_bytes()
+    status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=d)
+    assert status == 422 and 'anderen Namen' in aus['meldung']
+    assert welt.liste.read_bytes() == vor
+    _liste_setzen(welt, [(None, '2026-10-31', 180)])
+    assert anfrage(welt, 'POST', '/eingabe', daten=d)[0] == 200
+    assert len(_LADER()['abos']) == 2
+
+
+@pytest.mark.parametrize('segmente,erwartet', [
+    ([(None, '2026-10-31', 10)], False),
+    ([('2027-01-01', None, 10)], False),
+    ([(None, None, 10)], True), ([], True),
+])
+def test_w16_aufladungsfrage_nur_bei_laufendem_abo(welt, segmente, erwartet):
+    # Nachbar: doppelzahlung; neu: gleiche Aktivitaets-Regel wie monatskosten.
+    _liste_setzen(welt, segmente, aufladbar=['Claude'])
+    st = ad.stand(welt.ziel, welt.dienst.nachzug, jetzt=JETZT)
+    assert any(x['art'] == 'aufladung' and x['anbieter'] == 'Claude' for x in st['aufgaben']) is erwartet
+    assert any('Aufladungen Claude unbekannt' == x for x in st['kosten']['gruende']) is erwartet
+
+
+@pytest.mark.parametrize('alt', ['betrag', 'kennung', 'unbekannt', 'datum'])
+def test_w16_altes_journal_sperrt_nicht(welt, alt):
+    # Nachbar: unlesbare_liste; neu: vom Listenleser erlaubtes altes Journal.
+    vorher = rk._stand(_LADER())
+    journal = [dict(zeit=f'2026-12-{i:02}T12:00:00+00:00', eingabe=['kurs', '1.2', 'usd-je-eur', '2026-12-01'], vorher=deepcopy(vorher)) for i in range(1, 10)]
+    if alt == 'betrag':
+        journal[0]['eingabe'] = ['aufladung', 'Claude', '2026-12-01', 'alter Betrag']
+    elif alt == 'kennung':
+        journal[1]['zeit'] = journal[0]['zeit']
+    elif alt == 'unbekannt':
+        journal[-1]['eingabe'] = ['alter-befehl', 'geheim']
+    else:
+        journal[-1]['eingabe'] = ['ende', 'Claude', 'A', 'kein Datum']
+    assert az.aendere(rk.ABLAGE_NAME, lambda d: {**d, 'journal': journal})
+    status, _, st = anfrage(welt)
+    assert status == 200 and len(st['verlauf']) == 8
+    if alt in {'unbekannt', 'datum'}:
+        assert st['verlauf'][0]['text'] == 'Eingabe im Cockpit'
+        assert not st['verlauf'][0]['ruecknehmbar']
+    if alt == 'kennung':
+        assert not any(z['ruecknehmbar'] for z in st['verlauf'])
+
+
+@pytest.mark.parametrize('fehler', ['merkmal', 'herkunft', 'pfad', 'typ', 'laenge'])
+def test_w16_ablehnung_kommt_an(welt, monkeypatch, fehler):
+    # Nachbar: fremde_anfrage schickt alles gemeinsam; neu: Header/Body getrennt.
+    import http.client
+    gelesen = threading.Event()
+    echt = ad.Anfrage.do_POST
+    senden = ad.Anfrage.send_response
+    class Leser:
+        def __init__(self, quelle):
+            self.quelle, self.zahl = quelle, 0
+        def __getattr__(self, name):
+            return getattr(self.quelle, name)
+        def read1(self, n):
+            teil = self.quelle.read1(n)
+            self.zahl += len(teil)
+            return teil
+        def read(self, n):
+            teil = self.quelle.read(n)
+            self.zahl += len(teil)
+            return teil
+    def post(self):
+        self.rfile = Leser(self.rfile)
+        gelesen.set()
+        return echt(self)
+    def antwort(self, code, *a, **k):
+        if self.command == 'POST':
+            assert self.rfile.zahl > 0, 'Ablehnung vor dem Lesen des getrennten Koerpers'
+        return senden(self, code, *a, **k)
+    monkeypatch.setattr(ad.Anfrage, 'do_POST', post)
+    monkeypatch.setattr(ad.Anfrage, 'send_response', antwort)
+    body = json.dumps(zahlung()).encode()
+    headers = {'Host': welt.host, 'Origin': welt.origin, 'Content-Type': 'application/json',
+               'Content-Length': str(len(body)), 'X-KS-Merkmal': welt.dienst.merkmal}
+    pfad = '/eingabe'
+    if fehler == 'merkmal':
+        headers['X-KS-Merkmal'] = 'alter-dienst'
+    elif fehler == 'herkunft':
+        headers['Origin'] = 'http://fremd.invalid'
+    elif fehler == 'pfad':
+        pfad = '/falsch'
+    elif fehler == 'typ':
+        headers['Content-Type'] = 'text/plain'
+    else:
+        body = b'x' * (ad.MAX_ANFRAGE_BYTE + 1)
+        headers['Content-Length'] = str(len(body))
+    c = http.client.HTTPConnection('127.0.0.1', welt.dienst.server_port, timeout=TEST_DECKEL_S)
+    try:
+        c.putrequest('POST', pfad, skip_host=True)
+        for k, v in headers.items():
+            c.putheader(k, v)
+        c.endheaders()
+        assert gelesen.wait(TEST_DECKEL_S)
+        c.send(body)
+        antwort = c.getresponse()
+        aus = json.loads(antwort.read())
+        assert antwort.status == {'merkmal': 409, 'herkunft': 403, 'pfad': 404, 'typ': 415, 'laenge': 413}[fehler]
+        assert aus['gespeichert'] is None
+    finally:
+        c.close()
+    if fehler == 'merkmal':
+        assert anfrage(welt)[2]['merkmal'] == welt.dienst.merkmal
+        assert anfrage(welt, 'POST', '/eingabe', daten=zahlung())[0] == 200
+        assert len(_LADER()['aufladungen']) == 1
+
+
+def test_w16_meldungen_in_alltagssprache(welt, monkeypatch):
+    # Nachbar: fehler_vor_und_nach; neu: CLI-Fehler an echter HTTP-Produktgrenze.
+    texte = ['Kein laufender Eintrag; nutze abo mit ab <Datum>',
+             'Eine spätere Eingabe baut darauf auf: preis Claude A 999 ab 2026-12-01',
+             'Voraussetzung fehlt für abo Claude A 999: Fehler', 'UNBEKANNTER BEFEHL preis 999']
+    protokoll = []
+    monkeypatch.setattr(welt.dienst, '_protokoll', protokoll.append)
+    for text in texte:
+        monkeypatch.setattr(rk, 'ausfuehren', lambda *a, **k: (2, [], [text]))
+        status, _, aus = anfrage(welt, 'POST', '/eingabe', daten=zahlung())
+        assert status == 422
+        assert all(wort not in aus['meldung'] for wort in ['abo ', 'preis ', '999', '<Datum>', 'UNBEKANNTER'])
+    assert 'meldung_unbekannt' in protokoll
+
+
+def test_w16_start_und_ende_echt(tmp_path, monkeypatch):
+    # V1: ein Hüllen-Test fuer __main__; geordnetes Ende durch Code-Nachzug.
+    import os
+    import subprocess
+    import sys
+    import time
+    code = tmp_path / 'scripts'
+    code.mkdir()
+    for modul in (ad, rk, rq, ce):
+        (code / Path(modul.__file__).name).write_bytes(Path(modul.__file__).read_bytes())
+    quelle = code / 'cockpit_abo_dienst.py'
+    env = dict(os.environ, KS_ABLAGE_ORDNER=str(tmp_path / 'ablage_zustand'),
+               KS_COCKPIT_ORDNER=str(tmp_path / 'cockpit'),
+               PYTHONPATH=os.pathsep.join([str(ce.ROOT / 'scripts'), str(ce.ROOT)]))
+    for n in lm.UMGEBUNG:
+        env.pop(n, None)
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        cockpit_port = s.getsockname()[1]
+    env.update(KS_ABO_PORT=str(port), KS_COCKPIT_PORT=str(cockpit_port))
+    with subprocess.Popen([sys.executable, str(quelle)], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+        try:
+            ende = time.monotonic() + TEST_DECKEL_S
+            while True:
+                assert p.poll() is None, 'Dienst vor erster Antwort beendet'
+                try:
+                    w = SimpleNamespace(dienst=SimpleNamespace(server_port=port), host=f'127.0.0.1:{port}', origin=f'http://127.0.0.1:{cockpit_port}')
+                    status, _, st = anfrage(w)
+                    break
+                except OSError:
+                    if time.monotonic() >= ende:
+                        pytest.fail('Dienst antwortet nicht')
+                    threading.Event().wait(0.01)  # Zustandspoll, kein Verdachtsschlaf.
+            assert status == 200 and st['merkmal']
+            quelle.write_bytes(quelle.read_bytes() + b'\n# Code-Nachzug\n')
+            assert p.wait(timeout=TEST_DECKEL_S) == 0
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=TEST_DECKEL_S)
+    logs = list((tmp_path / 'cockpit').glob('abo_dienst_*.jsonl'))
+    ereignisse = [json.loads(z)['ereignis'] for z in logs[0].read_text().splitlines()]
+    assert ereignisse[0] == 'start' and ereignisse[-1] == 'ende'
+    assert 'code_geaendert' in ereignisse
