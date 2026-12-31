@@ -729,7 +729,7 @@ Für GL-4a (Last ohne Zuordnung): `sum(rate(ks_kurzlebig_cpu_seconds_total[5m]))
 
 **Takt-Wahl (Messung 3, `docs/befunde/w8_ruhe/auswertung.md`, Rohdaten `messung3_schritt{1,2}.prom/.json`):** je 300 s, nacheinander, Host im Mittel ≈ 80 %. Takt 1 s: Eigenlast 190,3 CPU-s (0,63 Kern), erfasst 504,3 CPU-s, Verhältnis 0,38. Takt 2 s: Eigenlast 109,5 CPU-s (0,36 Kern), erfasst 432,9 CPU-s, Verhältnis 0,25. Gewählt ist **2 s**: weniger Eigenlast je erfasster CPU-Sekunde, bei 86 % der erfassten CPU von 1 s. Wer die Trefferquote höher gewichtet, setzt `--schritt 1` (je ein Fenster, keine Wiederholung; Last fremder Sitzungen war verschieden).
 
-**Handgriff für Hans** (Nicht-Admin-PowerShell reicht für eine Aufgabe des eigenen Benutzers nicht immer; sonst Admin-PowerShell, wie bei `KS_prometheus`). Erst nach Veröffentlichung, Skript liegt dann im Hauptordner; Muster der Aufgaben `\KS_prometheus` und `\KS_windows_exporter` (Benutzer `hansh`, S4U, BootTrigger):
+**Handgriff für Hans** (Nicht-Admin-PowerShell reicht für eine Aufgabe des eigenen Benutzers nicht immer; sonst Admin-PowerShell, wie bei `KS_prometheus`). Erst nach Veröffentlichung, Skript liegt dann im Hauptordner; Muster der Aufgaben `\KS_prometheus` und `\KS_windows_exporter` (Benutzer `hansh`, S4U, BootTrigger). Dies ist die Ersteinrichtung vor der Umstellung; nach [`aufgaben_umstellen.py`](../../docs/tech/scripts/16_2_aufgaben_umstellen.md) (#5849) lädt die Aufgabe `kurzlebig_messen.py` aus dem `ks-bau`-Klon:
 
 ```powershell
 $ErrorActionPreference = 'Stop'

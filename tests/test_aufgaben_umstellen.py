@@ -501,7 +501,17 @@ def test_zurueck_behaelt_ein_aus_zustand(welt, klon, capsys, jetzt):
 
 # Audit 9cc07df19401, Durchsicht "Schritt scheitert nach dem Beenden". Nachbar: test_fehler_beim_anlegen_spielt_xml_zurueck.
 def test_gescheiterter_rueckweg_nennt_den_startbefehl(welt, klon, capsys):
-    welt.create_fehler = ["KS_lastwaechter", "KS_lastwaechter"]
+    welt.create_fehler = ["KS_lastwaechter"]
+    echt, angelegt = welt.schtasks, []
+
+    def schtasks(*a):
+        if a[0] == "/create" and "KS_lastwaechter" in a:
+            angelegt.append(a)
+            if len(angelegt) == 2:  # der Rueckweg schreibt nicht: die Aufgabe bleibt die neue
+                return 1, b"", "Zugriff verweigert"
+        return echt(*a)
+
+    welt.schtasks = schtasks
     assert lauf(welt, klon, "--ausfuehren") == 1
     assert "schtasks /run /tn KS_lastwaechter" in capsys.readouterr().out
 
@@ -681,3 +691,34 @@ def test_hindernis_vor_der_ersten_aenderung(welt, klon, capsys, fall):
     assert welt.aufrufe == [] and welt.prozessliste == vorher
     erwartet = "laeuft 2-mal" if fall == "doppelt" else "virtuelle"
     assert erwartet in capsys.readouterr().out
+
+
+# Audit c59c4f04db6c (Rueckweg liest zuerst). Nachbar: test_gescheiterter_rueckweg_nennt_den_startbefehl.
+@pytest.mark.parametrize("fall,anlegen", [("unveraendert", 1), ("schreiben_meldet_fehler", 2),
+                                          ("nicht_lesbar", 2)])
+def test_rueckweg_startet_die_nachweislich_alte_aufgabe(welt, klon, capsys, fall, anlegen):
+    name = "KS_lastwaechter"
+    echt, angelegt, lesen_scheitert = welt.schtasks, [], []
+
+    def schtasks(*a):
+        if a[0] == "/query" and name in a and lesen_scheitert:
+            lesen_scheitert.clear()
+            return 1, b"", "Zugriff verweigert"
+        if a[0] != "/create" or name not in a:
+            return echt(*a)
+        angelegt.append(a)
+        if fall == "unveraendert":  # abgelehnt, nichts geschrieben
+            return 1, b"", "Zugriff verweigert"
+        if len(angelegt) == 1 or fall == "schreiben_meldet_fehler":
+            welt.create_fehler = [name]  # geschrieben, aber mit Fehler gemeldet
+        ergebnis = echt(*a)
+        if fall == "nicht_lesbar" and len(angelegt) == 1:
+            lesen_scheitert.append(1)
+        return ergebnis
+
+    welt.schtasks = schtasks
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert len(angelegt) == anlegen
+    assert welt.skripte(name) == [r"C:\haupt\scripts\lastwaechter.py"]
+    aus = capsys.readouterr().out
+    assert "ist wieder wie vorher" in aus and "ACHTUNG" not in aus

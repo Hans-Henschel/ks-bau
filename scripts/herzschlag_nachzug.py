@@ -6,7 +6,8 @@ kann None sein). Endet immer mit 0, damit ein Fehler hier `anmelden` nicht aufha
 Der Klon leitet sich aus `__file__` ab. Zeilen in `herzschlag_runner.jsonl`:
 `nachzug_start`, dann `nachzug_neu`, `nachzug_unveraendert` oder `nachzug_fehler`.
 Danach (#5849) `otel_collector.abgleichen()`; nur bei Anlass folgt eine Zeile
-`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`.
+`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis`, wenn ein Dienst
+ohne `LANGFUSE_BASE_URL` gestartet wurde.
 
 Oben nur Standardbibliothek: Ein kaputtes Repo-Modul muss als `nachzug_fehler` im
 Protokoll landen, nicht als Absturz beim Laden.
@@ -24,7 +25,8 @@ ORDNER_ENV = "KS_ABLAGE_ORDNER"
 PROTOKOLL_NAME = "herzschlag_runner.jsonl"
 # 240 s, Plan #5840 a (BAUCH). Grenze des ersten Abrufs: ohne sie koennte das Limit
 # der Aufgabe (PT20M = 1200 s) mitten in den Merge fallen oder `anmelden` (bis 504 s)
-# abschneiden. 20 + 240 + 504 s lassen dem zweiten Abruf und Merge rund 430 s.
+# abschneiden. 20 + 240 + 504 s, dazu bis 155 s
+# `abgleichen`, lassen dem zweiten Abruf und Merge rund 281 s.
 # Folge bei Ablauf: kein Merge in diesem Takt.
 ABRUF_S = 240
 # 20 s, `PRECHECK_SPERRE_S` in worker_automationen. Folge: Sperre belegt -> naechster Takt.

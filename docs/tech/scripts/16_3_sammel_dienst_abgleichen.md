@@ -2,7 +2,8 @@
 
 Der Langfuse-Sammel-Dienst soll mit der Einstellung aus der Werkzeug-Kopie laufen. `nachziehen()` in
 `scripts/herzschlag_nachzug.py` ruft `abgleichen` nach jedem Nachziehen auf (alle 5 Minuten und bei der
-Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
+Anmeldung, auch ohne Netz). `stop` ist unverändert; `ensure` ist nur um den Fehlschlag mit PID
+(PID-Datei nicht schreibbar) ergänzt.
 
 | Lage | Handlung |
 |---|---|

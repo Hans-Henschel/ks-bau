@@ -1016,33 +1016,35 @@ def _break_senden(pid, gestartet):
     return gruende.get(res.returncode, "Hilfsprozess endet mit %d" % res.returncode)
 
 
-def _ist_dienst(stand, gestartet):
-    """Zeigt `stand` den Sammel-Dienst mit der Startzeit `gestartet`?"""
-    # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
+def _ist_dienst(stand, gestartet, spielraum=0):
+    """Zeigt `stand` den Sammel-Dienst mit der Startzeit `gestartet`? `spielraum` (Sekunden) nur
+    gegen die CIM-Startzeit; direkt gelesene Zeiten werden exakt verglichen."""
     return (stand is not None and stand[0] == _prozess_name() and gestartet is not None
-            and abs(stand[1] - gestartet) <= 1)
+            and abs(stand[1] - gestartet) <= spielraum)
 
 
 def _sanft_beenden(pid, gestartet):
-    """CTRL_BREAK und Ende am Prozess belegen. None = beendet, sonst der Grund. Nie hart."""
+    """CTRL_BREAK und Ende am Prozess belegen. Nie hart. Rueckgabe: (Grund, direkt gelesene
+    Startzeit); Grund None = beendet, Startzeit None = nicht zugeordnet."""
     stand = _prozess_stand(pid)
-    if not _ist_dienst(stand, gestartet):
-        return "Dienst PID %s nicht sicher zuzuordnen" % pid
+    # 1 s Spielraum: die Abfrage und die Prozess-Zeiten runden verschieden.
+    if not _ist_dienst(stand, gestartet, spielraum=1):
+        return "Dienst PID %s nicht sicher zuzuordnen" % pid, None
     grund = _break_senden(pid, stand[1])
     if grund:
-        return grund
+        return grund, stand[1]
     frist = UHR() + SANFT_FRIST_S
     while True:
         jetzt = _prozess_stand(pid)
         # Belegt beendet: keiner unter der Nummer, oder ein anderer (andere Startzeit).
         if jetzt is None or (jetzt != UNBEKANNT and jetzt[1] != stand[1]):
-            return None
+            return None, stand[1]
         if UHR() >= frist:
             if jetzt == UNBEKANNT:
                 return (f"Ende von Dienst PID {pid} nicht belegt (Zustand nicht feststellbar); "
-                        "kein zweiter Start, naechster Takt prueft wieder")
+                        "kein zweiter Start, naechster Takt prueft wieder"), stand[1]
             return ("Dienst PID %d endet nicht in %d s; nicht hart beendet, naechster Takt "
-                    "versucht es wieder" % (pid, SANFT_FRIST_S))
+                    "versucht es wieder" % (pid, SANFT_FRIST_S)), stand[1]
         SCHLAF(ENDE_TAKT_S)
 
 
@@ -1105,12 +1107,12 @@ def _abgleich_schritt():
     except OSError as exc:
         return "nichts_getan", "PID-Datei nicht entfernbar: %s" % exc, "dienst_fehler"
     if dienste:
-        grund = _sanft_beenden(pid, gestartet)
+        grund, gelesen = _sanft_beenden(pid, gestartet)
         if grund:
             try:
                 # Nur wenn er nachweislich weiterlaeuft brauchen `stop` und `ensure` die Nummer;
                 # eine neu vergebene wuerde `stop` hart beenden.
-                if _ist_dienst(_prozess_stand(pid), gestartet):
+                if _ist_dienst(_prozess_stand(pid), gelesen):
                     _merken(pid)
                 else:
                     grund += (f"; PID-Datei nicht zurueckgeschrieben: nicht belegt, dass unter "

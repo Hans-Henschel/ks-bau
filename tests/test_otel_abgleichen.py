@@ -202,8 +202,9 @@ def test_fremder_prozess_an_konsole_kein_signal(welt, monkeypatch):
 
 
 # Audit 5543765a4d51, gc-1 (PID vor dem Senden neu vergeben). Nachbar: test_fremder_prozess_an_konsole_kein_signal.
-@pytest.mark.parametrize("jetzt", [None, ("notepad", 2000.0), ("otelcol-contrib", 2500.0), oc.UNBEKANNT],
-                         ids=["weg", "fremdes_programm", "anderer_dienst", "unbekannt"])
+@pytest.mark.parametrize("jetzt", [None, ("notepad", 2000.0), ("otelcol-contrib", 2500.0), oc.UNBEKANNT,
+                                   ("otelcol-contrib", 2000.5)],
+                         ids=["weg", "fremdes_programm", "anderer_dienst", "unbekannt", "binnen_1s"])
 def test_helfer_prueft_den_dienst_vor_dem_signal(welt, monkeypatch, jetzt):
     monkeypatch.setattr(oc, "SCHLAF", lambda s: None)
     monkeypatch.setattr(oc, "_prozess_stand",
@@ -528,3 +529,19 @@ def test_pid_schreibfehler_behaelt_die_nummer(welt, monkeypatch, weg):
         grund = welt.protokoll()[-1]["grund"]
     assert f"PID {NEU}" in grund and "nicht geschrieben" in grund
     assert not welt.pid_datei.exists()
+
+
+# Audit c59c4f04db6c (1 s Spielraum nach der ersten Lesung). Nachbar: test_vergebene_pid_wird_nicht_zurueckgeschrieben.
+def test_nachfolger_binnen_einer_sekunde_ist_nicht_derselbe(welt, tmp_path, monkeypatch):
+    welt.pfad = tmp_path / "alt.yaml"
+
+    def run(befehl, **k):
+        if "konsole-abbruch" not in befehl:
+            return welt.run(befehl, **k)
+        welt.lebend[PID] = ("otelcol-contrib", welt.gestartet + 0.5)  # neu vergeben
+        return types.SimpleNamespace(returncode=6)
+
+    monkeypatch.setattr(oc.subprocess, "run", run)
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert not welt.pid_datei.exists() and welt.starts == []
+    assert "PID-Datei nicht zurueckgeschrieben" in welt.protokoll()[-1]["grund"]

@@ -205,6 +205,16 @@ class Umstellung:
         if hu._aktionen(ist) != hu._aktionen(soll) or hu._aktiv(ist) != hu._aktiv(soll):
             raise UmstellFehler("die zurueckgelesene Aufgabe %s stimmt nicht mit der geschriebenen" % name)
 
+    def _ist_noch(self, name, xml):
+        """Steht die Aufgabe nachweislich auf `xml`? Nicht lesbar heisst nein: dann wird wie
+        bei einer Abweichung geschrieben; der Ausloeser steht schon in der Meldung."""
+        try:
+            jetzt = hu._baum(hu._dekodieren(self._sch("/query", "/tn", name, "/xml")))
+        except ABBRUECHE:
+            return False
+        soll = hu._baum(xml)
+        return hu._definition(jetzt) == hu._definition(soll) and hu._aktiv(jetzt) == hu._aktiv(soll)
+
     # --- Dauerlaeufer ---
 
     def _liste(self):
@@ -415,7 +425,12 @@ class Umstellung:
                 try:
                     if dauer:
                         self.beenden(name, namen, neu_rest)
-                    self._anlegen(name, vorher)
+                    if not self._ist_noch(name, vorher):
+                        try:
+                            self._anlegen(name, vorher)
+                        except ABBRUECHE:
+                            if not self._ist_noch(name, vorher):
+                                raise
                     if dauer and lief:
                         self.starten(name, namen, alt_rest, alt_skript, alt_ordner)
                     rest = "%s ist wieder wie vorher." % name

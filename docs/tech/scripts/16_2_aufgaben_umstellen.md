@@ -69,8 +69,9 @@ Sicherung ab, nennt es ein Hinweis.
 **`--zurueck`:** Fehlt eine Aufgabe oder ihr altes Skript, wird nur diese übersprungen (`UEBERSPRUNGEN: …`), die
 übrigen werden zurückgestellt, Exit 1. Fehlende Rechte brechen weiter vor der ersten Änderung ab.
 
-**Fehler:** Die betroffene Aufgabe bekommt ihr vorheriges XML zurück, ein beendeter Dauerläufer startet
-wieder. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie.
+**Fehler:** Die betroffene Aufgabe bekommt ihr vorheriges XML zurück (nur wenn sie nicht schon darauf steht), ein
+beendeter Dauerläufer startet wieder, auch wenn das Zurückschreiben scheitert und die Aufgabe nachweislich die alte
+ist. Vorher schon gewechselte Aufgaben bleiben gewechselt; die Meldung nennt sie.
 
 **Scheitert schon das Beenden:** Die Aufgabe ist noch unverändert. Läuft der Dauerläufer noch genau einmal,
 bleibt es dabei (erst nach zwei Sichtungen im Abstand eines Takts); läuft er nachweislich nicht und lief er vorher, wird er mit der alten Aufgabe gestartet; ist
