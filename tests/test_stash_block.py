@@ -8,14 +8,17 @@ Paket). tests/conftest.py setzt den Repo-Root bereits in sys.path -> der Import
 identisch zu jedem anderen `import scripts.x.y`-Pfad in dieser Suite.
 """
 import builtins
+import errno
 import hashlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +26,8 @@ from unittest.mock import patch
 import pytest
 
 from scripts.hooks.checks.git_stash import evaluate, uses_git_stash
+from scripts.start_hilfe import verborgen_kwargs
+from tests._warten import warte_bis
 
 pytestmark = pytest.mark.schwer(
     warum_nicht_leichter="Echte Git-Zustaende und echter Haken sichern die Verlustpruefung ab.",
@@ -1608,3 +1613,115 @@ def test_namens_beendigung_vor_git_pruefung(monkeypatch, capsys, tmp_path, verwe
         reason = output["hookSpecificOutput"]["permissionDecisionReason"]
         assert "Verwerfen ungesicherter Arbeit" in reason
         assert "Prozess-Ende-Pruefung ausgefallen" in reason
+
+
+def test_git_ergebnis_ohne_temporaere_dateien(tmp_path, monkeypatch):
+    # Die Git-Aufrufe brauchen keinen Temp-Ort: mit Zeitbudget dasselbe Ergebnis wie ohne, auch wenn der
+    # Temp-Ort unbeschreibbar oder voll ist.
+    from scripts.hooks.checks import git_verwerfen as core
+    _git(tmp_path, "init", "-q")
+    namen = ["a b.txt", "\u00fcber.txt"]
+    for name in namen:
+        _schreib(tmp_path, name, "eins\n")
+    _git(tmp_path, "add", *namen)
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "alt")
+    _schreib(tmp_path, namen[0])
+
+    def unbeschreibbar(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "kein Platz")
+
+    def voll(*args, **kwargs):
+        return open(os.devnull, encoding="utf-8")  # nur lesbar: jedes Schreiben scheitert
+
+    monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", "1")
+    for attrappe in (unbeschreibbar, voll):
+        with monkeypatch.context() as ort:
+            ort.setattr(tempfile, "TemporaryFile", attrappe)
+            assert core.verwerfen_grund("git reset --hard", str(tmp_path)), attrappe.__name__
+
+    # Gesunder Durchlauf mit Eingabe und Ausgabe jenseits eines Pipe-Puffers.
+    eingabe = "".join(json.dumps(name, ensure_ascii=False) + "\n" for name in namen) * 4000
+    assert len(eingabe) > 64 * 1024
+    ergebnisse = []
+    for budget in ("", "1"):  # leer: Schalter aus
+        monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", budget)
+        monkeypatch.setattr(core, "_git_ende", [])
+        p = core.git_result(str(tmp_path), "hash-object", "--stdin-paths", input_text=eingabe)
+        ergebnisse.append((p.returncode, p.stdout, p.stderr))
+    assert ergebnisse[0] == ergebnisse[1]
+    assert ergebnisse[1][0] == 0 and len(ergebnisse[1][1].splitlines()) == 8000
+
+
+def test_zeitgrenze_gilt_auch_bei_grosser_eingabe(tmp_path, monkeypatch):
+    # Antwortet git nicht, gilt die Zeitgrenze auch bei Eingabe ueber 1 MB; danach bleiben keine Zwischendateien.
+    from scripts.hooks.checks import git_verwerfen as core
+    echt, gestartet = subprocess.Popen, []
+
+    def schein(befehl, **kwargs):
+        gestartet.append(echt([sys.executable, "-c", "import time; time.sleep(15)"], **kwargs))
+        return gestartet[-1]
+
+    zwischen = tmp_path / "zwischen"
+    zwischen.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(zwischen))
+    monkeypatch.setattr(subprocess, "Popen", schein)
+    monkeypatch.setenv("KS_VERWERFEN_GIT_BUDGET", "1")
+    monkeypatch.setattr(core, "GIT_GESAMT_ZEIT", 1)
+    monkeypatch.setattr(core, "_git_ende", [])
+    eingabe = "pfad\n" * 300_000
+    assert len(eingabe) > 1024 * 1024
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        core.git_result(str(tmp_path), "hash-object", "--stdin-paths", input_text=eingabe)
+    dauer = time.monotonic() - start
+    assert dauer < 8, f"{dauer:.3f} s"
+    assert gestartet[0].poll() is not None
+    assert list(zwischen.iterdir()) == []
+
+
+def test_haengendes_git_meldet_ungepruefte_verwerfen_pruefung(tmp_path, monkeypatch):
+    # Antwortet git nicht, meldet die Huelle die Verwerfen-Pruefung innerhalb des Budgets als ausgefallen.
+    root = Path(__file__).resolve().parents[1]
+    hooks = tmp_path / "hooks"
+    shutil.copytree(root / "scripts/hooks", hooks, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    flagge, gestartet, fertig = (tmp_path / name for name in ("haengt", "gestartet", "fertig"))
+    flagge.write_text("", encoding="utf-8")
+    # Schein-git mit eigenem Kindprozess, der die Ausgabe offen haelt; beide enden mit der Flagge.
+    enkel = ("import os, time\n"
+             f"open({str(gestartet)!r}, 'w').close()\n"
+             "ende = time.monotonic() + 15\n"
+             f"while os.path.exists({str(flagge)!r}) and time.monotonic() < ende: time.sleep(0.05)\n"
+             f"open({str(fertig)!r}, 'w').close()\n")
+    schein = ("import subprocess, sys\n"
+              f"subprocess.run([sys.executable, '-c', {enkel!r}], stdout=sys.stdout, stderr=sys.stderr)\n")
+    kern = hooks / "checks/git_verwerfen.py"
+    text = kern.read_text(encoding="utf-8")
+    assert text.count('["git", "-c",') == 1
+    text = text.replace('["git", "-c",', f'[{sys.executable!r}, "-c", {schein!r}, "-c",')
+    kern.write_text(re.sub(r"(?m)^GIT_GESAMT_ZEIT = .*$", "GIT_GESAMT_ZEIT = 1", text), encoding="utf-8")
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(tmp_path),
+                          "tool_input": {"command": "git reset --hard"}})
+    env = {k: v for k, v in os.environ.items() if k != "KS_VERWERFEN_GIT_BUDGET"}
+    try:
+        start = time.perf_counter()
+        p = subprocess.run([shutil.which("sh"), (hooks / "stash_block.sh").as_posix()], input=payload.encode(),
+                           capture_output=True, env=env, timeout=40, check=False, **verborgen_kwargs())
+        dauer = time.perf_counter() - start
+    finally:
+        flagge.unlink()
+        if gestartet.exists():
+            warte_bis(fertig.exists, 20, "Kindprozess des Schein-git laeuft noch")
+    assert dauer < 10, f"{dauer:.3f} s"
+    assert p.returncode == 0, p.stderr
+    obj = json.loads(p.stdout)
+    assert "Verwerfen-Pruefung ausgefallen" in obj["systemMessage"]
+    assert obj["systemMessage"] == obj["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in obj["hookSpecificOutput"]
+    # Das Budget liegt unter der inneren Grenze der Huelle.
+    huelle = (root / "scripts/hooks/stash_block.sh").read_text(encoding="utf-8")
+    from scripts.hooks.checks import git_verwerfen as core
+    assert core.GIT_GESAMT_ZEIT < float(re.search(r"(?m)^GRENZE=([0-9.]+)", huelle).group(1))
+    # Das Budget haengt am Schalter der Huelle.
+    monkeypatch.delenv("KS_VERWERFEN_GIT_BUDGET", raising=False)
+    monkeypatch.setattr(core, "GIT_GESAMT_ZEIT", 0)
+    assert core.git_result(str(tmp_path), "--version").returncode == 0

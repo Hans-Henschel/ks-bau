@@ -200,14 +200,20 @@ def test_claude_huelle_reicht_sperre_durch(module_laden, tmp_path):
     assert bash is not None, "bash neben der Test-Shell erforderlich"
     env = dict(os.environ, REAL_PY=sys.executable, PYTHONIOENCODING="utf-8",
                CLAUDE_PROJECT_DIR=str(tmp_path), MSYS_NO_PATHCONV="1")
-    setup = ('python3() { "$REAL_PY" "$@"; }; python() { "$REAL_PY" "$@"; }; '
-             'py() { "$REAL_PY" "$@"; }; . "$0"')
+    # Die Huelle startet Python als Programm (auch hinter dem Zeitprogramm): Schein-Programme
+    # im Wegwerf-PATH wie in test_waechter_ausfall.
+    schein = tmp_path / "bin"
+    schein.mkdir()
+    for programm in ("python3", "python", "py"):
+        (schein / programm).write_text('#!/bin/sh\nexec "$REAL_PY" "$@"\n', encoding="utf-8", newline="\n")
+        (schein / programm).chmod(0o755)
+    env["PATH"] = str(schein) + os.pathsep + env["PATH"]
     for command, gesperrt in (("taskkill /IM ks-gibt-es-nicht-5934.exe", True),
                               ("taskkill /PID 4711", False)):
-        p = subprocess.run([bash, "-c", setup, (ROOT / "scripts/hooks/stash_block.sh").as_posix()],
+        p = subprocess.run([bash, "-c", '. "$0"', (ROOT / "scripts/hooks/stash_block.sh").as_posix()],
                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
                            text=True, encoding="utf-8", capture_output=True, cwd=tmp_path,
-                           env=env, timeout=20, **verborgen_kwargs())
+                           env=env, timeout=20, check=False, **verborgen_kwargs())
         assert p.returncode == (2 if gesperrt else 0), (p.stdout, p.stderr)
         if gesperrt:
             h = json.loads(p.stdout)["hookSpecificOutput"]

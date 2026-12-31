@@ -47,12 +47,26 @@ def _liste(monkeypatch, tmp_path, orte):
     return p
 
 
+def _ist_sperre(argv):
+    return any(str(a).replace("\\", "/").endswith("scripts/kommentar_sperre.py") for a in argv)
+
+
+def _sperre_ok():
+    return 0, json.dumps({"routine": "kommentar-sperre", "ausfuehren": True, "ergebnis": "reicht",
+                          "text": "Sperre reicht", "gueltig_bis": "2027-06-28T10:26:17Z"}), ""
+
+
 class Kind:
-    def __init__(self, antworten=None):
-        self.aufrufe = []
+    def __init__(self, antworten=None, sperre=None):
+        self.aufrufe = []      # nur Räum-Kinder
+        self.sperre = []       # Aufrufe von kommentar_sperre.py
         self.antworten = antworten or {}
+        self.sperre_antwort = sperre
 
     def __call__(self, argv):
+        if _ist_sperre(argv):
+            self.sperre.append(list(argv))
+            return self.sperre_antwort or _sperre_ok()
         self.aufrufe.append(list(argv))
         a = self.antworten.get(len(self.aufrufe))
         if a is not None:
@@ -200,7 +214,7 @@ def test_b3_worker_ausgabe_schluessel_und_ort(monkeypatch, tmp_path, capsys, kin
     assert rc == 0
     assert set(teil) == {"routine", "ausfuehren", "eintraege", "geraeumt", "uebersprungen", "melden", "warnungen"}
     assert teil["routine"] == "orte-raeumen" and teil["ausfuehren"] is True
-    assert set(teil["eintraege"]) == {"O1", "O2"}
+    assert set(teil["eintraege"]) == {"O1", "O2", "kommentar-sperre"}   # FS-6: eigenes Kind-Objekt
     for liste in ("geraeumt", "uebersprungen", "melden"):
         assert sorted(e["ort"] for e in teil[liste]) == ["O1", "O2"]       # Vereinigung beider Kinder
         assert all({"nr", "grund", "detail"} <= set(e) for e in teil[liste])
@@ -218,7 +232,8 @@ def test_b10_messdaten_kind_statt_wegwerf(monkeypatch, tmp_path, capsys, kind, s
     assert Path(kind.aufrufe[0][1]).name == "messdaten_raeumen.py"
     assert kind.aufrufe[0][2:] == ["--json"] + (["--ausfuehren"] if flag and stellung == "raeumen" else [])
     assert kind.aufrufe[1][2:] == ["wegwerf", "--json"] + (["--ausfuehren"] if flag else [])
-    assert set(json.loads(ausgabe.out)["eintraege"]) == {"M1", "O1"}
+    erwartet = {"M1", "O1"} | ({"kommentar-sperre"} if flag else set())   # FS-6
+    assert set(json.loads(ausgabe.out)["eintraege"]) == erwartet
 
 
 def test_b10_e3_gemischte_testliste_behaelt_o1_c1_c2(monkeypatch, tmp_path, capsys):
@@ -242,7 +257,7 @@ def test_b10_e3_gemischte_testliste_behaelt_o1_c1_c2(monkeypatch, tmp_path, caps
     assert all("-Ausfuehren" in argv and "-File" in argv for argv in aufrufe[1:3])
     assert Path(aufrufe[3][1]).name == "messdaten_raeumen.py"
     assert aufrufe[3][2:] == ["--json", "--ausfuehren"]
-    assert set(json.loads(ausgabe.out)["eintraege"]) == {"O1", "C1", "C2", "M1"}
+    assert set(json.loads(ausgabe.out)["eintraege"]) == {"O1", "C1", "C2", "M1", "kommentar-sperre"}   # FS-6
 
 
 def test_b3_worker_ausgabe_text_ohne_json(monkeypatch, tmp_path, capsys, kind):
@@ -253,6 +268,43 @@ def test_b3_worker_ausgabe_text_ohne_json(monkeypatch, tmp_path, capsys, kind):
     with pytest.raises(ValueError):
         json.loads(ausgabe.out)
     assert "--json" in kind.aufrufe[0]   # das Kind liefert immer JSON
+
+
+# Rückverfolgung: test_kommentar_sperre_nur_mit_ausfuehren | Plan, FS-6 | „ruft das Skript am Ende, nur mit `--ausfuehren`“
+@pytest.mark.parametrize("flag", [True, False])
+def test_kommentar_sperre_nur_mit_ausfuehren(monkeypatch, tmp_path, capsys, flag):
+    # Fehler: der Aufruf fehlt (auch nach gescheitertem Räum-Ort) oder läuft im Trockenlauf.
+    k = Kind({1: (1, "", "kaputt")})
+    monkeypatch.setattr(wo, "_kind", k)
+    _liste(monkeypatch, tmp_path, [_eintrag("O1")])
+    rc, ausgabe = _lauf(capsys, "--json", *(["--ausfuehren"] if flag else []))
+    teil = json.loads(ausgabe.out)
+    assert rc == 1
+    if not flag:
+        assert k.sperre == [] and "kommentar-sperre" not in teil["eintraege"]
+        return
+    assert len(k.sperre) == 1
+    assert k.sperre[0][0] == sys.executable and k.sperre[0][2:] == ["--ausfuehren", "--json"]
+    assert teil["eintraege"]["kommentar-sperre"]["ergebnis"] == "reicht"
+
+
+# Rückverfolgung: test_kommentar_sperre_fehler_macht_exit_1 | Plan, Beispiel 15 | „scheitert das, ist die Routine rot“
+@pytest.mark.parametrize("antwort", [
+    (1, json.dumps({"routine": "kommentar-sperre", "ergebnis": "fehler", "text": "Grund-X"}), "FEHLER: Grund-X"),
+    (1, "", "Grund-X"),
+    (0, "kein json", "Grund-X"),
+    (1, _sperre_ok()[1], "Grund-X"),
+])
+def test_kommentar_sperre_fehler_macht_exit_1(monkeypatch, tmp_path, capsys, antwort):
+    # Fehler: ein gescheitertes oder unlesbares Sperren-Kind lässt die Routine grün oder verliert den Grund.
+    k = Kind(sperre=antwort)
+    monkeypatch.setattr(wo, "_kind", k)
+    _liste(monkeypatch, tmp_path, [_eintrag("O1")])
+    rc, ausgabe = _lauf(capsys, "--json", "--ausfuehren")
+    teil = json.loads(ausgabe.out)
+    assert rc == 1
+    assert [w for w in teil["warnungen"] if w.get("ort") == "kommentar-sperre" and "Grund-X" in w["text"]]
+    assert "O1" in teil["eintraege"] and "Grund-X" in ausgabe.err
 
 
 def test_audit_e3_4_echtes_messdaten_kind_warnung_und_exit(monkeypatch, tmp_path, capsys):
