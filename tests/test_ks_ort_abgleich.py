@@ -8,8 +8,10 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +32,26 @@ SKRIPT = os.path.join(REPO, "scripts", "ks_ort_abgleich.py")
 # (Kontoname ersetzt); die Vorlagen selbst sind Werkstatt-Papier und fehlen im Export.
 VORLAGEN = os.path.join(REPO, "tests", "fixtures", "worker_vorlagen")
 _GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+
+USERBASE = site.getuserbase()   # vor jedem Umbiegen von APPDATA gemessen
+
+
+@pytest.fixture(autouse=True)
+def _konto_unter_tmp(tmp_path, monkeypatch):
+    """Der Trockenlauf ohne `--codex-datei` liest die System-Datei: jeder Test (samt Kindprozessen) bekommt
+    ProgramData, Home und APPDATA unter `tmp_path`."""
+    for name, teil in (("ProgramData", "programdata"), ("USERPROFILE", "heim"), ("HOME", "heim"),
+                       ("APPDATA", "appdata")):
+        ordner = tmp_path / "_konto" / teil
+        ordner.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(name, str(ordner))
+    # Windows leitet LocalAppData aus USERPROFILE ab und verlangt den Ordner (SHGetKnownFolderPath).
+    (tmp_path / "_konto" / "heim" / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("PYTHONUSERBASE", USERBASE)   # Benutzer-Pakete des Kindprozesses bleiben auffindbar
+    for rolle in ("AUTHOR", "COMMITTER"):            # ohne Home-.gitconfig braucht git eine Identitaet
+        monkeypatch.setenv("GIT_%s_NAME" % rolle, "t")
+        monkeypatch.setenv("GIT_%s_EMAIL" % rolle, "t@example.invalid")
 
 
 # Naechster: test_ohne_vorlagen_bricht_laut_ab setzt bereits importierte Module voraus.
@@ -1086,7 +1108,7 @@ def test_t61_6_git_pruefung_nicht_ausfuehrbar_bleibt_unberuehrt(install_welt, in
 
 
 def test_pruefen_haengt_nicht_an_orca_dateien(tmp_path, vorlagen_repo, monkeypatch):
-    """Ohne `--codex-datei` wird nur `~/.codex/hooks.json` geprueft; Orca-Inhalte aendern nichts."""
+    """Ohne `--codex-datei` wird nur die System-Datei geprueft; Orca-Inhalte aendern nichts."""
     heim, appdata = tmp_path / "heim", tmp_path / "appdata"
     (heim / ".codex").mkdir(parents=True)
     for name in ("HOME", "USERPROFILE"):
@@ -1100,3 +1122,38 @@ def test_pruefen_haengt_nicht_an_orca_dateien(tmp_path, vorlagen_repo, monkeypat
     nachher = oa.codex_trockenlauf(str(vorlagen_repo), klon, None)
     assert json.loads(nachher)["exit"] == 0, nachher
     assert nachher == vorher
+
+
+# --- T6109 E5: Vorgabe des Trockenlaufs und Checkliste nennen die System-Datei -----------------------------
+
+def test_schutz_vorrichtung_greift_ort_abgleich(tmp_path):
+    """Ohne Umbiegen zeigten beide Orte ins echte System bzw. Konto; der Test liest und schreibt nichts."""
+    from scripts import codex_haken_einrichten as einrichter
+    assert tmp_path in einrichter.system_datei().parents
+    for pfad, _gattung in einrichter.codex_dateien():
+        assert tmp_path in pfad.parents
+
+
+def test_trockenlauf_vorgabe_ist_system_datei(tmp_path, vorlagen_repo, monkeypatch):
+    benutzer = tmp_path / "_konto" / "heim" / ".codex" / "hooks.json"
+    benutzer.parent.mkdir()
+    benutzer.write_text("{kaputt", encoding="utf-8")   # wuerde sie geprueft, endete der Lauf mit Exit 2
+    system = tmp_path / "_konto" / "programdata" / "OpenAI" / "Codex" / "hooks.json"
+    klon = str(tmp_path / "fremd" / "ks-bau" / "_haupt")
+    j = json.loads(oa.codex_trockenlauf(str(vorlagen_repo), klon, None))
+    assert j["exit"] == 0, j
+    assert Path(j["befehl"][-1]) == system and j["befehl"][1:3] == ["--ohne-diff", "--datei"]
+    assert not system.exists()
+    monkeypatch.setenv("ProgramData", "")
+    j = json.loads(oa.codex_trockenlauf(str(vorlagen_repo), klon, None))
+    assert j["exit"] is None and "ProgramData" in j["ausgabe"]
+
+
+def test_checkliste_codex_nennt_system_datei_und_neue_shell():
+    zeilen = oa.handgriffe("X:\\ort", "Z:\\ziel", [], "X:\\ort\\Bau_System")
+    (h,) = [z for z in zeilen if "codex_haken_einrichten.py" in z["befehl"]]
+    assert "System-Datei" in h["grund"] and "Benutzer-Dateien" in h["grund"]
+    assert "nur die System-Datei" in h["vorbereitet"]
+    assert "KS_SYSTEM_ORT" in h["vorbereitet"] and "neue Shell" in h["vorbereitet"]
+    assert "System-Datei beiseitelegen" in h["rueckweg"] and "Benutzer-Dateien" in h["rueckweg"]
+    assert "~/.codex" not in " ".join(h.values())  # benutzerpfad-ok: prueft nur, dass der Text den Pfad nicht nennt

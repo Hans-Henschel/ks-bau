@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows-Aufgabe KS-Modell-Hinweise (SYS-WORKER-01, W11.2a, #3119).
+  Vorlage: erst ks_ort_abgleich.py erzeugen, Anlage bleibt Handgriff @@{EIGENTUEMER_NAME}.
+  08:30 Ortszeit Europe/Berlin: Router-Entscheid R5 (BAUCH, rueckholbar).
+  Ein Lauf taeglich wie bisher; IgnoreNew verhindert parallele Aufgabenlaeufe.
+  PT0S: keine Stoppuhr (Lebenszeichen vor Stoppuhr).
+  Nur bei angemeldetem Benutzer; Startort ist der Hauptordner.
+  Vor planmaessigem Betrieb Workflow deaktivieren und offene Laeufe pruefen
+  (Nachweis-Tor W11.2a; nicht durch diese Vorlage ausgefuehrt).
+
+  Anlegen: schtasks mit /xml scheitert an der UTF-8-Kopfzeile ("Codierung kann nicht
+  geaendert werden"). Weg: in einer PowerShell-Konsole ausfuehren (Vorlage vorher mit
+  ks_ort_abgleich.py nach <ZIEL> erzeugen):
+    $ziel = '<ZIEL>'
+    $x = Get-Content -Raw -Encoding UTF8 (Join-Path $ziel 'aufgaben\modell_hinweise.task.xml')
+    $x = $x -replace 'encoding="UTF-8"','encoding="UTF-16"'
+    $pythonExe = (Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue |
+      Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1).Source
+    if (-not $pythonExe) { throw 'Keine echte python.exe im PATH.' }
+    $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
+    if (-not (Test-Path -LiteralPath $pythonwExe)) { throw "pythonw.exe fehlt neben $pythonExe." }
+    $x = $x.Replace('<Command>pythonw.exe</Command>', "<Command>$pythonwExe</Command>")
+    Register-ScheduledTask -TaskName 'KS-Modell-Hinweise' -Xml $x
+    Start-ScheduledTask -TaskName 'KS-Modell-Hinweise'   # Probelauf
+  pythonw ohne vollen Pfad wird in der Aufgabe nicht gefunden (0x80070002); der volle Pfad
+  steht deshalb schon in der registrierten Aktion. Das Skript ersetzt fehlende Stroeme selbst (pythonw).
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS-Modell-Hinweise: taegliche Modell-Hinweise aus Langfuse (#3119, W11.2a)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>@@{START_MODELL_HINWEISE}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>pythonw.exe</Command>
+      <Arguments>-B scripts\langfuse_modell_bericht.py --hinweise-schreiben --ohne-kosten</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\@@{WERKZEUG_ORDNER}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

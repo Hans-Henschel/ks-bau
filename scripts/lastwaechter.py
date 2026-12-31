@@ -593,9 +593,16 @@ class Waechter:
 
     def _nachladen(self):
         """Entprellung auch nach Neustart, ohne zusaetzliche Zustandsdatei."""
+        nullzeilen = 0
         try:
             with (self.ordner / "lastwaechter.jsonl").open(encoding="utf-8") as f:
                 for zeile in f:
+                    if "\0" in zeile:
+                        # Absturz: Windows fuellt nicht Geschriebenes mit Nullzeichen.
+                        nullzeilen += 1
+                        zeile = zeile.rsplit("\0", 1)[1]
+                        if not zeile.strip():
+                            continue
                     eintrag = json.loads(zeile)
                     ereignis = eintrag.get("ereignis")
                     if ereignis == "platte_gemeldet":
@@ -616,6 +623,9 @@ class Waechter:
             return  # Noch kein Protokoll ist beim ersten Start normal.
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("lastwaechter: Meldehistorie unlesbar") from exc
+        if nullzeilen:
+            _laut(f"lastwaechter: Nullzeichen in {nullzeilen} Zeile(n) der Meldehistorie "
+                  "uebergangen; Eintraege vor dem Absturz koennen fehlen")
 
     def _platte_zaehlen(self, nummer):
         # Systemgrenze Dateisystem/Zaehler: auch unerwarteter Fehler darf den

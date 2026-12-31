@@ -212,8 +212,85 @@ def test_e5_liste_ohne_zahl_nur_nach_langen_fenstern(
     assert len(aufrufe) == 1
 
 
+def test_commandcode_volles_monatsguthaben_ist_leer_bis_verlaengerung(monkeypatch, capsys):
+    daten = stand(zeile(100, 0, 48, 'Command Code', 'Monat'))
+    wert = ks.bewerte(daten, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)
+    assert wert['status'] == 'leer'
+    assert wert['bis'] == daten['anbieter'][0]['reset']
+    assert wert['quelle'] == 'pi /commandcode-quota'
+    import cockpit_orca_limits
+    import threading
+    # Rendezvous statt sleep: beide Leser muessen wirklich nebeneinander laufen.
+    bereit = threading.Barrier(2)
+    def orca(**kw):
+        bereit.wait(timeout=5)  # Testgrenze fuer defekte/sequentielle Ausfuehrung.
+        return stand(zeile(20, 0), zeile(None, 0, None, 'Command Code', ''))
+    def commandcode(**kw):
+        bereit.wait(timeout=5)
+        return dict(anbieter=daten['anbieter'], kurze_fenster=[], hinweis='')
+    monkeypatch.setattr(ks, 'lesen', None)
+    monkeypatch.setattr(cockpit_orca_limits, 'lesen', orca)
+    monkeypatch.setattr(ks, 'commandcode_lesen', commandcode)
+    aus = ks.lies(jetzt=JETZT)
+    assert [z for z in aus['anbieter'] if z['anbieter'] == 'Command Code'] == daten['anbieter']
+    assert [z for z in aus['anbieter'] if z['anbieter'] != 'Command Code'] == [zeile(20, 0)]
+    assert ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)['status'] == 'leer'
+    monkeypatch.setattr(ks, 'lesen', lambda **kw: aus)
+    assert ks.main([], jetzt=JETZT, kandidaten=[dict(cli='pi', model='commandcode/test')]) == 0
+    text = capsys.readouterr().out
+    assert 'Monat: Prozent 100;' in text and 'Quelle pi /commandcode-quota' in text
+    assert 'Orca' not in text
+    # Die Gesamt-Naht oben ersetzt auch den produktiven pi-Leser.
+
+
+def test_commandcode_ausfall_laesst_andere_konten_stehen(monkeypatch, capsys):
+    import cockpit_orca_limits
+    daten = stand(zeile(20, 0), zeile(None, 0, None, 'Command Code', ''))
+    monkeypatch.setattr(ks, 'lesen', None)
+    monkeypatch.setattr(cockpit_orca_limits, 'lesen', lambda **kw: daten)
+    def kaputt(**kw):
+        raise OSError('KONTONAME ZUGANGSWERT')
+    monkeypatch.setattr(ks, 'commandcode_lesen', kaputt, raising=False)
+    aus = ks.lies(jetzt=JETZT)
+    assert aus['lesbar'] and aus['anbieter'][0] == daten['anbieter'][0]
+    wert = ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)
+    assert wert['status'] == 'ungewiss' and wert['stand'] == JETZT.isoformat()
+    assert wert['quelle'] == 'pi /commandcode-quota'
+    text = capsys.readouterr().err
+    assert text.startswith('[kontingent] HINWEIS:')
+    assert 'KONTONAME' not in text and 'ZUGANGSWERT' not in text
+
+
+def test_commandcode_importfehler_laesst_andere_konten_stehen(monkeypatch, capsys):
+    import builtins
+    import cockpit_orca_limits
+    daten = stand(zeile(20, 0), zeile(None, 0, None, 'Command Code', ''))
+    original = builtins.__import__
+    def importieren(name, *args, **kw):
+        if name == 'commandcode_kontingent':
+            raise ImportError('KONTONAME ZUGANGSWERT')
+        return original(name, *args, **kw)
+    monkeypatch.setattr(ks, 'lesen', None)
+    monkeypatch.setattr(ks, 'commandcode_lesen', None)
+    monkeypatch.setattr(cockpit_orca_limits, 'lesen', lambda **kw: daten)
+    monkeypatch.setattr(builtins, '__import__', importieren)
+    aus = ks.lies(jetzt=JETZT)
+    assert aus['lesbar']
+    assert zeile(20, 0) in aus['anbieter']
+    assert ks.bewerte(aus, 'pi', 'openai/test', 'openai', jetzt=JETZT)['status'] == 'ok'
+    wert = ks.bewerte(aus, 'pi', 'commandcode/test', 'commandcode', jetzt=JETZT)
+    assert wert['status'] == 'ungewiss' and wert['stand'] == JETZT.isoformat()
+    text = capsys.readouterr().err
+    assert text.startswith('[kontingent] HINWEIS:')
+    assert 'KONTONAME' not in text and 'ZUGANGSWERT' not in text
+
+
 def test_schalter_aus_ruft_leser_nie(monkeypatch, capsys):
     monkeypatch.setenv("KS_KONTINGENT_LESEN", "aus")
+    monkeypatch.setattr(ks, 'lesen', None)
+    def verboten(**kw):
+        pytest.fail('Command Code darf bei aus nicht starten')
+    monkeypatch.setattr(ks, 'commandcode_lesen', verboten)
     daten = ks.lies(jetzt=JETZT)
     assert ks.bewerte(daten, "pi", "openai/test", "openai", jetzt=JETZT)["status"] == "fehler"
     assert "aus" in daten["hinweis"]
