@@ -29,7 +29,7 @@ if _SCRIPTS not in sys.path:
 import wurzeln as w  # noqa: E402
 from start_hilfe import verborgen_kwargs  # noqa: E402
 
-from _ort_hilfe import REPO, _ORTS_VARIABLEN, frisch, ohne_orte  # noqa: E402,F401
+from _ort_hilfe import REPO, frisch, ohne_orte  # noqa: E402
 from _ort_hilfe import PROBE_ORT  # noqa: E402
 
 @pytest.fixture(scope="module")
@@ -439,13 +439,19 @@ def test_leere_umgebungsvariable_wirkt_nicht_und_sagt_es(baum):
     assert any("REPO_ROOT" in m and "LEER" in m for m in r.meldungen)
 
 
-def test_import_veraendert_den_suchpfad_des_aufrufers_nicht():
+def test_import_veraendert_den_suchpfad_des_aufrufers_nicht(monkeypatch):
     """Ein Modul, das beim blossen Import `sys.path` umstellt, waere ein
     globaler Nebeneffekt — und wuerde `code_root` ueber den Namen holen statt
-    ueber den Pfad (die A5-Falle)."""
-    import importlib
+    ueber den Pfad (die A5-Falle).
+
+    Kein reload, weil es die von anderen Modulen gehaltenen Fehlerklassen austauscht.
+    """
+    import importlib.util
     vorher = list(sys.path)
-    importlib.reload(w)
+    spec = importlib.util.spec_from_file_location("_ks_test_wurzeln_suchpfad", w.__file__)
+    modul = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, modul)
+    spec.loader.exec_module(modul)
     assert sys.path == vorher
 
 
@@ -720,9 +726,18 @@ def test_git_fehlt_oder_haengt_bricht_laut_ab(werkstatt, monkeypatch, fehler):
     assert "git nicht ausfuehrbar" in str(exc.value)
 
 
-def test_die_vorgaben_sind_der_gefundene_ort():
+def test_die_vorgaben_sind_der_gefundene_ort(monkeypatch):
     """Am Ort DIESES Baums: eine Quelle, drei Namen — und der gefundene Ort
     fuehrt die Erkenner an."""
+    import importlib.util
+    import wurzeln as w
+
+    # Die Fixture neutralisiert die Orts-Umgebung erst nach dem Erstimport;
+    # eine eigene Kopie berechnet auch die Lade-Konstanten ohne diese Vorgaben.
+    spec = importlib.util.spec_from_file_location("_ks_test_wurzeln_vorgaben", w.__file__)
+    w = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, w)
+    spec.loader.exec_module(w)
     main_root, dach, laufwerk = w._finde_bau_system_standort()
     assert w.DEFAULT_MAIN_ROOT == main_root
     assert w.VEROEFFENTLICHTE_FASSUNG == main_root
