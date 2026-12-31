@@ -76,7 +76,7 @@ C5	.pi/extensions/ks_sitzung.js	1
 C5	.pre-commit-config.yaml	2
 C5	AGENTS.md	1
 C5	agents/_subagent_briefing_reminder.md	5
-C5	config/ks_bau_sortierung.json	14
+C5	config/ks_bau_sortierung.json	4
 C5	config/langstack_ernte_urteil.md	2
 C5	config/mutation/schrumpf_pruefung.toml	1
 C5	config/mutation/ticket_sitzung.toml	1
