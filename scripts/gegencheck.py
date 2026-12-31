@@ -302,9 +302,10 @@ def _lese_cli_grund(cli, pruef_art, wahl=False):
     return "Treue-Leseprofil für CLI %s unsupported" % cli
 
 
-#: Blinde Rollen-Kopie fuer den Treue-Lauf — Wortlaut unveraendert aus dem
+#: Blinde Rollen-Kopie fuer den Treue-Lauf — Wortlaut aus dem
 #: Mess-Skript `plan/_runtime/W-ZIELFADEN-W5A-2/run_w5a2.py:111-142` (dort
-#: gemessen, W2c/W5a/W5a-2). Gleicher Name wie die Repo-Rolle (`ks-pruefer`),
+#: gemessen, W2c/W5a/W5a-2); seit #6301 zusaetzlich `websearch` gesperrt
+#: (`permission.websearch: deny` + `tools.websearch: false`). Gleicher Name wie die Repo-Rolle (`ks-pruefer`),
 #: damit `--rolle ks-pruefer` greift: der Adapter loest die Rolle gegen das
 #: Arbeitsverzeichnis des Laufs auf (siehe `PRUEFER_ROLLE`). Die Repo-Rolle
 #: `.opencode/agent/ks-pruefer.md` bleibt unberuehrt.
