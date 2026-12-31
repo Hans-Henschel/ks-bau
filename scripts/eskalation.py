@@ -1343,6 +1343,15 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
             if grund == "Paar bereits benutzt" and merker_ausschliessen and k["konto"] in leer_sperren:
                 grund = "Kontingent-Sperr-Merker"
             aus.append((k["cli"], k["model"], grund))
+    # Ausschliessende Konto-Sperren muessen vor dem Basismodell-Dedupe
+    # wirken: ein unbrauchbarer Zugang darf keinen nutzbaren verdraengen.
+    frei = []
+    for k in geeignet:
+        if k["konto"] in ausschliessende_sperren:
+            aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
+        else:
+            frei.append(k)
+    geeignet = frei
     if bau_rolle:
         gesehen = set()
         dedup = []
@@ -1357,14 +1366,7 @@ def waehle(lauf_rolle, *, erlaubte_programme=None, ausschluss_familien=(),
         geeignet = dedup
     if bau_rolle or pruef_rolle or pruef_art == "smoke":
         geeignet = pr.reihum(geeignet, zuletzt)
-    frei = []
-    for k in geeignet:
-        # #6084: Leeres Guthaben schliesst immer aus, auch wo ein Leer-Merker
-        # sonst nur nach hinten stellt (Nachpruefer, Holdout).
-        if k["konto"] in ausschliessende_sperren:
-            aus.append((k["cli"], k["model"], "Kontingent-Sperr-Merker"))
-        else:
-            frei.append(k)
+    frei = geeignet
     # Nach reihum muessen Merker/hinten wieder hinten stehen (wie bisher).
     # Nachpruefer: frei, frei auf gemiedener CLI, gebremst, gemerkt leer,
     # zuletzt im Lauf leer. Den Sperr-Rang berechnet nur pruefer_rotation.
