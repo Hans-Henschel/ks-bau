@@ -311,9 +311,10 @@ Marke entfällt das Tor ohne Hinweis. Marken-Mängel (fehlt, rot, nicht
 prüfbar, älter als die Landung oder ein Merge, Code-Merge nicht in der Marke, keine Marke
 zur Projekt-Landung) melden seit #5826 nur noch: als `Hinweis:` vor dem ersten Push und im
 Schließ-Kommentar, nicht in der Ergebniszeile. Hart bleiben unlesbare Quellen, die
-Abnahme-Sperre und ein Code-Merge, der nicht auf `origin/main` liegt. Der Merge-Beleg eines
-gemergten Antrags (Code: Merge auf `origin/main`; Papier und Code: lesbare Merge-Angaben) gilt
-auch ohne Marke. Offene Seiten werden gesichert und sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
+Abnahme-Sperre und ein Merge, der nicht auf `origin/main` liegt. Für Papier und Code gilt
+unabhängig von jeder Marke: Der Merge des jüngsten gemergten Antrags liegt auf dem frisch
+geholten `origin/main` seines Repos; unlesbare Merge-Angaben oder ein unbekannter Commit
+sperren ebenso. Der Papier-`fetch` läuft nur bei Papier-Marke oder Papier-Antrag. Offene Seiten werden gesichert und sperren nicht. Der Vermerk nennt Papier ohne Präfix, Code mit `ks-bau:`, Projekt mit
 `<projekt>:`; ohne Code-Sicherung steht `ks-bau:kein-zweig`. Dieser Beleg hält den Weg
 auch bei vollständig geräumtem Ticket erkennbar. Jede Wiederholung prüft die Stände
 aller Vermerke gegen origin: enthalten im Zweig dort oder, wenn er fehlt oder den Stand nicht
@@ -333,7 +334,7 @@ danach Wiederholung.
 - Ein von Hand gelöschter, in Git noch geführter Projekt-Ordner wird am erwarteten Pfad erkannt.
 - Vor dem Räumen des Projekts wird der gesicherte Zweig frisch auf origin belegt (schon
   gelandet: `origin/main`); sonst bleiben Ordner und lokaler Zweig.
-- Fehlt hier der Papier- oder Code-Ordner, steht aber ein anderer, und führt ein anderer
+- Fehlt hier der Papier-, Code- oder Projekt-Ordner, steht aber ein anderer, und führt ein anderer
   Rechner einen Ordner des Tickets, bricht der Lauf vor jeder Wirkung ab und nennt
   `--rechner`. Ein nicht einsehbarer Rechner ist ein Hinweis. Nicht geprüft bei Fortsetzung
   und nach der Fernsicht des Aufrufers (`ordnerlos_erlaubt`).

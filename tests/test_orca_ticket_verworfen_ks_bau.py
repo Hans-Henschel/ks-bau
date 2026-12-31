@@ -1459,3 +1459,59 @@ def test_rechner_nur_papier_ordner_nennt_handgriff(bauen, tmp_path, monkeypatch,
     assert rc not in (0, None), out
     assert f"--verworfen --hans-wort <WORT>` ohne `--rechner` auf dem Rechner {RECHNER} selbst" in out, out
     assert w.state == "OPEN" and w.target.is_dir() and not w.effects, out
+
+
+@pytest.mark.parametrize("lage", ["code-gruene-marke", "papier-gruene-marke", "papier-commit-unbekannt"])
+def test_merge_beleg_unabhaengig_von_der_marke(bauen, capsys, monkeypatch, lage):
+    """Fehler: eine gruene Marke oder ein Papier-Antrag umgeht den Beleg `Merge liegt auf origin/main`.
+
+    Naechster: test_merge_nicht_auf_main_sperrt_auch_ohne_marke; neu: mit gruener Marke, die den Merge enthaelt.
+    """
+    w = bauen()
+    art = lage.split("-")[0]
+    kopf = w.code_kopf if art == "code" else w.kopf          # liegt nicht auf origin/main
+    merge = "f" * 40 if lage == "papier-commit-unbekannt" else kopf
+    w.kommentare.append({"body": f"PRAXIS-LAUF GRUEN commit={kopf} datum=2026-12-21 art={art}",
+                         "createdAt": "2026-12-21T10:00:00Z"})
+    antraege(w, monkeypatch, art, merge)
+    rc, out = lauf(w, capsys)
+    grund = "Merge-Commit unbekannt" if lage == "papier-commit-unbekannt" else "nicht auf origin/main"
+    assert rc == 1 and grund in out, out
+    steht(w, out)
+
+
+@pytest.mark.parametrize("rechner", ["fuehrt", "nicht-erreichbar"])
+def test_projekt_ordner_auf_anderem_rechner_bricht_ab(bauen, capsys, monkeypatch, rechner):
+    """Fehler: Ticket gilt als gesichert, obwohl das Projekt anderswo ungesichert liegt.
+
+    Naechster: test_code_ordner_auf_anderem_rechner_bricht_ab; neu: nur die Projekt-Seite fehlt hier.
+    """
+    w = bauen(True)
+    _git(w.projekt_haupt, "worktree", "remove", str(w.projekt_dir))
+    _git(w.projekt_haupt, "branch", "-D", ZWEIG)
+    w.projekt_entry = False
+    original = w.orca
+
+    def orca(*a):
+        if a[:2] == ("worktree", "list") and "--environment" in a:
+            if rechner == "nicht-erreichbar":
+                raise ot.OrcaAusfall("Rechner antwortet nicht (Test)")
+            return {"worktrees": [{"id": "repo-projekt::fern", "path": "fern/" + NR, "branch": "refs/heads/" + ZWEIG,
+                                   "repoId": "repo-projekt", "hostId": "local"}], "truncated": False,
+                    "hostScope": {"hostIds": ["local"], "omittedHostIds": []}}
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["hostScope"]["omittedHostIds"] = ["fremd-a"]
+            daten["hostScope"]["omittedHostSelectors"] = [{"hostId": "fremd-a",
+                                                           "selector": "--environment zielrechner"}]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    if rechner == "nicht-erreichbar":
+        assert rc == 0 and w.state == "CLOSED" and not w.target.exists(), out
+        assert "Hinweis:" in out and "fremd-a" in out, out
+        return
+    assert rc == 1 and "zielrechner" in out and "--rechner" in out, out
+    assert w.state == "OPEN" and w.target.is_dir() and w.code.is_dir() and not marken(w), out
+    assert not w.rm_pfade(), out

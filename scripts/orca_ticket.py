@@ -4090,8 +4090,9 @@ def _verworfen_abschliessen(naht, nr, sicherungen, wort, tor, *, handgriff_plan=
                             stellung="an", herkunft="", kein_code=False, beim_schliessen=None):
     """Gemeinsamer Abschluss nach vollstaendig belegter Sicherung; Alt-Text unveraendert.
 
-    `beim_schliessen` (Mehrseiten-Verwerfen): liest den Zustand unmittelbar vor `gh issue close`
-    nochmals (fremdes Schliessen bleibt fremd) und wird direkt vor dem eigenen Aufruf gerufen.
+    Mit `beim_schliessen` (Mehrseiten-Verwerfen) liest diese Funktion den Zustand unmittelbar vor
+    `gh issue close` nochmals; fremdes Schliessen bleibt fremd. Der Merker `beim_schliessen` wird
+    direkt vor dem eigenen Aufruf gerufen.
     """
     paare = {f"{s.praefix}{s.zweig}@{s.sha}" for s in sicherungen}
     if kein_code:
@@ -4556,7 +4557,7 @@ def _verwerfen_seiten(naht, nr, ziel):
 
 
 def _verwerfen_fremdordner_pruefen(naht, nr):
-    """Fehlt hier Papier- oder Code-Ordner: kein anderer Rechner darf einen Ordner des Tickets fuehren.
+    """Fehlt hier Papier-, Code- oder Projekt-Ordner: kein anderer Rechner darf einen Ordner des Tickets fuehren.
 
     Ein nicht einsehbarer Rechner ist ein lauter Hinweis, kein Abbruch."""
     eintraege, selektoren, luecken = lage_eintraege(
@@ -4834,7 +4835,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     if fortsetzung:
         _verwerfen_vermerk_pruefen(naht, seiten, marken)
     if (not fortsetzung and not ordnerlos_erlaubt and vorhanden
-            and any(s.ordner is None for s in seiten if s.art in ("papier", "code"))):
+            and any(s.ordner is None for s in seiten)):
         _verwerfen_fremdordner_pruefen(naht, nr)
     if not any(a or b for a, b in plaene.values()) and not fortsetzung:
         raise Abbruch("kein ungelandeter Zweig; normales ende benutzen")
@@ -7065,7 +7066,8 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     if verworfen and code is not None:
         # Verwerfen sichert ungelandete Seiten, statt sie als Praxis-Fund zu behandeln. Marken-Maengel
         # melden seit #5826 nur noch; hart bleiben unlesbare Quelle, Abnahme und Merge nicht auf origin/main.
-        if marken and not lesend:
+        papier_marke = any(m[2]["art"] == "papier" for m in marken)
+        if not lesend and (papier_marke or (papier_prs is not fehlt and papier_prs)):
             # Marken gelten gegen den Stand auf origin: nicht abrufbar = unlesbare Quelle (der Kern braeche ebenso ab).
             teile.einmal("Papier-fetch", lambda: naht.git("fetch", "origin", "main", cwd=Path(
                 naht.grundkopie_pfad(_praxis_import("ticket_sitzung").PAPIER_PROJEKT))))
@@ -7086,16 +7088,17 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
                 teile.hinweis(marke_tor(m, nur_seite=True), ersetzt_halt=True)
             elif vollstaendig:
                 teile.hinweis(f"Praxis-Lauf: keine Marke art={art}; {handgriff}", ersetzt_halt=True)
-            # Auch ohne Marke: der Merge-Beleg ist hart, wie im Normalweg.
-            marke, marke_zeit = (m[2], m[0]) if m is not None else (None, None)
-            if prs is not fehlt and prs:
-                if art == "papier":
-                    _papier_merge_marke(prs, marke, marke_zeit, handgriff, teile=teile)
-                else:
-                    beleg = teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
-                        naht, nr, prs, marke, handgriff, lesend, code, teile=teile))
-                    if beleg is not fehlt and not beleg[0]:
-                        teile.fund(beleg[1])
+            if prs is fehlt or not prs:
+                continue
+            # Der Merge-Beleg ist hart und haengt an keiner Marke; der Marken-Vergleich bleibt ein Hinweis.
+            lesbar = _verwerfen_merge_beleg(naht, prs, art.capitalize(), handgriff, lesend, code, teile=teile)
+            if m is None or not lesbar:
+                continue
+            if art == "papier":
+                _papier_merge_marke(lesbar, m[2], m[0], handgriff, teile=teile)
+            else:
+                teile.lesen("Code-Merge in Marke", lambda: _praxis_merge_freigabe(
+                    naht, nr, lesbar[-1:], m[2], handgriff, lesend, code, nur_marke=True, teile=teile))
         projekt_landungen = [k for k in kommentare if k["body"].startswith(f"LANDE-TELEMETRIE Ticket #{nr}:")
                              and not any(z.strip() in ("Seite papier", "Seite code") for z in k["body"].splitlines())]
         if projekt_landungen:
@@ -7207,21 +7210,64 @@ def _praxis_pruefung(naht, nr, *, lesend=False, ohne_ordner=False, verworfen=Fal
     return urteil(ergebnis[1] if ergebnis is not None and ergebnis is not fehlt and not teile.fehler else handgriff)
 
 
-def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *, verworfen=False, teile):
-    """Code-Merge und Landung unabhaengig von einer brauchbaren Marke."""
+def _merge_commit(pr):
+    """Commit-Id des Merges aus der gh-Antwort; fehlend oder ungueltig ist nicht lesbar."""
+    if pr.get("mergeCommit") is None:
+        raise ValueError("Merge-Commit fehlt")
+    merge = pr["mergeCommit"]["oid"]
+    if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
+        raise ValueError("Merge-Commit ist ungueltig")
+    return merge
+
+
+def _verwerfen_merge_beleg(naht, prs, seite, handgriff, lesend, code, *, teile):
+    """Verwerfen: der Merge des juengsten gemergten Antrags liegt auf dem frisch geholten origin/main.
+
+    `seite` ist "Papier" oder "Code". Merge nicht auf main ist ein Fund, Unlesbares ein Ausfall.
+    Rueckgabe: die Antraege mit lesbarer Merge-Zeit (juengster zuletzt), leer ohne lesbare Merge-Angabe.
+    """
+    fehlt = _PRAXIS_UNLESBAR
+    lesbare = []
+    for pr in prs:
+        zeit = teile.lesen(f"{seite}-Merge-Zeit", lambda: _merge_zeit(pr))
+        if zeit is not fehlt:
+            lesbare.append((zeit, pr))
+    if not lesbare:
+        return []
+    antraege = [pr for _, pr in sorted(lesbare, key=lambda eintrag: eintrag[0])]
+    merge = teile.lesen(f"{seite}-Merge-Angabe", lambda: _merge_commit(antraege[-1]))
+    if merge is fehlt:
+        return []
+    cwd = teile.lesen(f"{seite}-Grundkopie", lambda: code.cwd if seite == "Code" else Path(
+        naht.grundkopie_pfad(_praxis_import("ticket_sitzung").PAPIER_PROJEKT)))
+    if cwd is fehlt or (not lesend and teile.einmal(
+            f"{seite}-fetch", lambda: naht.git("fetch", "origin", "main", cwd=cwd)) is fehlt):
+        return antraege
+
+    def auf_main():
+        beleg = _praxis_vorfahre(naht, merge, "origin/main", lesend=lesend, cwd=cwd)
+        if beleg == 128:
+            raise ValueError(f"Merge-Commit unbekannt ({merge[:12]})")
+        return beleg
+
+    if teile.lesen(f"{seite}-Merge auf main", auf_main) == 1:
+        teile.fund(f"Praxis-Lauf: Merge {merge[:12]} nicht auf origin/main ({seite}); {handgriff}")
+    return antraege
+
+
+def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *, verworfen=False,
+                           nur_marke=False, teile):
+    """Code-Merge und Landung unabhaengig von einer brauchbaren Marke.
+
+    `nur_marke` (Verwerfen): nur der Marken-Vergleich; den Beleg auf main fuehrt `_verwerfen_merge_beleg()`.
+    """
     lesbare = []
     for pr in passend:
         zeit = teile.lesen("Code-Merge-Zeit", lambda: _merge_zeit(pr))
         if zeit is not _PRAXIS_UNLESBAR:
             lesbare.append((zeit, pr))
     def merge_lesen():
-        pr = max(lesbare, key=lambda eintrag: eintrag[0])[1]
-        if pr.get("mergeCommit") is None:
-            raise ValueError("Merge-Commit fehlt")
-        merge = pr["mergeCommit"]["oid"]
-        if not isinstance(merge, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge) is None:
-            raise ValueError("Merge-Commit ist ungueltig")
-        return merge
+        return _merge_commit(max(lesbare, key=lambda eintrag: eintrag[0])[1])
 
     merge = teile.lesen("Code-Merge in Marke", merge_lesen) if lesbare else _PRAXIS_UNLESBAR
     git_kw = {"cwd": code.cwd} if code is not None else {}
@@ -7245,6 +7291,8 @@ def _praxis_merge_freigabe(naht, nr, passend, marke, handgriff, lesend, code, *,
                           f"({marke['commit'][:12]} / {merge[:12]}); {handgriff}", ersetzt_halt=True)
         if beleg == 0 and not teile.hinweise and not teile.keine_marke and not teile.fehler:
             return True, f"Praxis-Lauf: gruen {marke['commit'][:12]}, Merge {merge[:12]} enthalten"
+    if nur_marke:
+        return True, handgriff
     landung = teile.lesen("Code-Merge auf main", lambda: _praxis_vorfahre(
         naht, merge, "origin/main", lesend=lesend or frisch is _PRAXIS_UNLESBAR, **git_kw))
     if frisch is not _PRAXIS_UNLESBAR:
