@@ -5027,3 +5027,48 @@ def test_war8_sperre_laesst_nur_feste_vorlage_zu(monkeypatch, tmp_path):
         code, err = lauf(text)
         assert code == ca.EX_USAGE, (text, err)
         assert gesehen == [], "gesperrte Vorlage hat den Modellstart erreicht"
+
+
+def _audit_steuerbaum(tmp_path, kopf_zeilen, rolle="ks-maschine"):
+    """Kleiner Audit-Steuerbaum: opencode.json mit permission-Block, AGENTS.md,
+    eine Rollendatei mit dem gegebenen Kopf (Zeilenliste)."""
+    root = tmp_path / ("steuer_" + rolle)
+    (root / ".opencode" / "agent").mkdir(parents=True)
+    (root / "AGENTS.md").write_text("AGENTS", encoding="utf-8")
+    (root / "opencode.json").write_text(
+        json.dumps({"permission": {"edit": "deny", "bash": "deny"}}), encoding="utf-8")
+    (root / ".opencode" / "agent" / (rolle + ".md")).write_text(
+        os.linesep.join(["---", *kopf_zeilen, "---", "", "Rollenkoerper", ""]),
+        encoding="utf-8")
+    return root
+
+
+def test_audit_maschinenrolle_behaelt_websuche_sperre(tmp_path):
+    # Fehler: eine Maschinenrolle mit permission-, aber ohne tools-Block
+    # verliert ihre Websuche-Sperre im Audit-Overlay (agent["permission"] fehlt).
+    root = _audit_steuerbaum(tmp_path, [
+        "description: Maschinenrolle",
+        "mode: all",
+        "permission:",
+        "  websearch: deny",
+    ])
+    _permission, agent, _instructions = ca._audit_opencode_rolle(
+        root, "ks-maschine", maschinen_default=True)
+    assert agent["permission"]["websearch"] == "deny"
+    # Ohne beide Bloecke bleibt das Verhalten gleich: keine eigenen Rechte.
+    leer = _audit_steuerbaum(tmp_path, [
+        "description: Maschinenrolle",
+        "mode: all",
+    ], rolle="ks-ohne-bloecke")
+    _permission, agent_leer, _instructions = ca._audit_opencode_rolle(
+        leer, "ks-ohne-bloecke", maschinen_default=True)
+    assert "permission" not in agent_leer
+
+
+def test_pi_weist_maschinenrolle_weiter_ab():
+    # Fehler: ks-maschine bekommt einen tools-Block; `_pi_rollenprofil` nimmt
+    # die Rolle dann an und Pi baut stumm ohne Schreibrecht.
+    for bau_modus in (False, True):
+        with pytest.raises(ValueError) as fehler:
+            ca._pi_rollenprofil("ks-maschine", str(_REPO), bau_modus=bau_modus)
+        assert "Werkzeug-Rechte" in str(fehler.value)
