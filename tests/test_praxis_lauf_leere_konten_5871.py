@@ -156,12 +156,13 @@ def test_belegter_ausfall_schliesst_anmeldung_aus():
 
 
 def test_kein_ja_alles_belegt_ist_nicht_pruefbar():
+    # #6084: Hans laedt nicht nach; Go wartet auf die Anbieterzeit, nicht 24 h.
     ergebnis, schritt, befunde = _gegencheck(_befund(text=_T402), _claude_5209())
     assert not ergebnis.gruen and ergebnis.nicht_pruefbar and befunde == []
     assert schritt.grund == (
         "nicht pruefbar: Kontingent · Konto leer: opencode-go (frei unbekannt), "
         "claude (frei 8am Europe/Berlin) · neuer Versuch: ab 8am Europe/Berlin, "
-        "Guthaben aufladen")
+        "Wiederwahl nach Anbieterzeit oder anderen freigegebenen Weg nutzen")
     ergebnis, schritt, befunde = _gegencheck(
         _befund(text=_STOERUNG), _befund(("pi", "openai/gpt-6.1-sol"), _ABO))
     assert ergebnis.nicht_pruefbar and befunde == []
@@ -291,13 +292,15 @@ def test_echo_kette_zweite_stufe(tmp_path, openai, zeile):
 
 
 def test_echo_kette_endet_richtig(tmp_path):
+    # #6084: Hans laedt nicht nach; balance is empty bleibt Anbieterzeit.
     ergebnis, schritt, befunde, aufrufe = _echo(
         tmp_path, _hart(), openai=_aus(_ABO), commandcode=_aus(_T402))
     assert not ergebnis.gruen and ergebnis.nicht_pruefbar and befunde == []
     assert schritt.grund == (
         "nicht pruefbar: Kontingent · Konto leer: claude (frei unbekannt), "
         "openai (frei unbekannt), commandcode (frei unbekannt) · "
-        "neuer Versuch: Freigabezeit unbekannt, Guthaben aufladen")
+        "neuer Versuch: Freigabezeit unbekannt, Wiederwahl nach Anbieterzeit "
+        "oder anderen freigegebenen Weg nutzen")
     assert aufrufe == [_CLAUDE[1], _OPENAI[1], _CC[1]]
     for fehler in (_aus("401 Unauthorized"), _aus("model not found"),
                    _aus(_T402, art="local"), _pong("NEIN")):
@@ -602,6 +605,7 @@ def test_bericht_ohne_lauf_fehler_urteil_ist_rot():
 
 
 def test_meldung_nennt_auch_ersetzte_konten():
+    # #6084: Hans laedt nicht nach; kein Auflade-Rat, keine erfundenen 24 h fuer Go.
     openai = _befund(("pi", "openai/gpt-6.1-sol"), _ABO)
     ergebnis, schritt, befunde = _gegencheck(_befund(text=_T402), _gut(), verworfen=[openai])
     assert ergebnis.gruen and befunde == []
@@ -610,7 +614,7 @@ def test_meldung_nennt_auch_ersetzte_konten():
     assert _urteil(_befund(text=_T402), verworfene_befunde=[openai]) == (False, (
         "nicht pruefbar: Kontingent · Konto leer: openai (frei unbekannt), "
         "opencode-go (frei unbekannt) · neuer Versuch: Freigabezeit unbekannt, "
-        "Guthaben aufladen"))
+        "Wiederwahl nach Anbieterzeit oder anderen freigegebenen Weg nutzen"))
     # Dasselbe Konto in beiden Listen steht nur einmal.
     assert _urteil(_befund(text=_T402), _gut(), verworfene_befunde=[_befund(text=_T402)]) == (
         True, "gruen · Konto leer: opencode-go (frei unbekannt)")

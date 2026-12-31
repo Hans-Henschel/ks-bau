@@ -290,7 +290,7 @@ _CLAUDE_LIMIT = re.compile(r"You['\u2019]ve hit your (?:[\w-]+ ){0,2}limit\b")
 _KONTO = r"[a-z][a-z0-9_-]{0,30}"
 _UHR = (r"(?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?, )?\d{1,2}(?::\d{2})?(?:am|pm)")
 _ZONE = r"[A-Za-z_]{1,20}/[A-Za-z_]{1,20}"
-_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}|{_UHR}(?: {_ZONE})?)"
+_ZEIT = rf"(?:\d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}(?: (?:UTC|CET|CEST))?|{_UHR}(?: {_ZONE})?)"
 _RESETS = re.compile(rf"\bresets ({_UHR})(?: \(({_ZONE})\))?")
 _LEER = rf"{_KONTO} \(frei (?:unbekannt|{_ZEIT})\)"
 _AUSFAELLE = (rf"(?: · Konto leer: {_LEER}(?:, {_LEER})*)?"
@@ -300,7 +300,9 @@ MELDUNG_NICHT_PRUEFBAR = re.compile(
     r"- (?:gegencheck|cli_pong) · exit -?\d+ · \d+\.\d{3} s · "
     r"nicht pruefbar: (?:Kontingent|Anbieter-Stoerung)"
     rf"({_AUSFAELLE} · neuer Versuch: (?:ab {_ZEIT}|Freigabezeit unbekannt)"
-    r"(?:, Guthaben aufladen)?)")
+    rf"(?:, Guthaben aufladen|(?:, (?:automatische Wiederwahl "
+    rf"ab {_ZEIT}|Wiederwahl nach Anbieterzeit))?"
+    r" oder anderen freigegebenen Weg nutzen)?)")
 
 
 # Anmelde- oder Rechte-Fehler ist nie ein leeres Konto. Nur gegen getypten
@@ -448,7 +450,17 @@ def _nicht_pruefbar_text(art, leer, gestoert, befunde=()) -> str:
     zeit = min(datiert) if datiert else (zeiten[0] if zeiten else "")
     rat = f"ab {zeit}" if zeit else "Freigabezeit unbekannt"
     if any(_guthaben_leer(f) for f in befunde):
-        rat += ", Guthaben aufladen"
+        guthaben = [f for f in befunde if _guthaben_leer(f)
+                    and "insufficient credits" in str(
+                        f.get("strukturierter_fehler_text") or "").lower()]
+        if guthaben:
+            wiederwahl = [str(f["guthaben_wiederwahl"]) for f in guthaben
+                          if f.get("guthaben_wiederwahl")]
+            if wiederwahl:
+                rat += ", automatische Wiederwahl ab " + min(wiederwahl)
+        else:
+            rat += ", Wiederwahl nach Anbieterzeit"
+        rat += " oder anderen freigegebenen Weg nutzen"
     return f"{art}{_ausfall_text(leer, gestoert)} · neuer Versuch: {rat}"
 
 

@@ -37,7 +37,7 @@ def welt(monkeypatch):
         for (c, m), f in ((SOL, "openai"), (GLM, "zai"), (GEM, "google"))])
     monkeypatch.setattr(es, "_bau_freigabe_quelle", lambda: karte)
     monkeypatch.setattr(pr, "_kategorie_quelle", lambda: {})
-    monkeypatch.setattr(pr, "lies_sperren", lambda *a: set())
+    monkeypatch.setattr(pr, "lies_sperren", lambda *a: {})  # #6084: wie das Original ein dict
     return karte
 
 
