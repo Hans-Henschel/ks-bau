@@ -4825,7 +4825,7 @@ def test_e13_schonmodus_endet_vor_der_zeitgrenze(tmp_path, monkeypatch, capsys, 
 # test_graph_alle_ordner_und_eigene_endmarke; keiner prueft Ticket-Repo, Papier-Ort oder ks-bau.
 def _e16_umgebung(monkeypatch, tmp_path):
     """Eigener System-Ort mit Papier; main() setzt Variablen, monkeypatch raeumt sie wieder ab."""
-    for name in ('GH_REPO', 'KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT', 'KS_KARTE_SKRIPT'):
+    for name in ('GH_REPO', 'KS_PAPIER_ROOT', 'KS_STATE_ROOT', 'REPO_ROOT', 'KS_KARTE_SKRIPT', 'KS_TICKET_WORKTREES'):
         monkeypatch.setenv(name, 'x')
         monkeypatch.delenv(name)
     ort = tmp_path / 'ort'
