@@ -728,7 +728,7 @@ def _teile(daten):
     for f in daten.get('keine_aufladung', []):
         teile['keine', f['anbieter'], f['monat']] = True
     if daten['kurs'] is not None:
-        teile['kurs'] = daten['kurs']
+        teile['kurs',] = daten['kurs']
     return teile
 
 
@@ -767,29 +767,8 @@ def _zuruecknehmen(daten, zeit):
     zahl.subtract(delta)
     if min(zahl.values(), default=0) < 0:
         raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
-    for teil in teile:
-        art = teil[0]
-        if art == 'abo':
-            passend = [x for x in daten['abos'] if (x['anbieter'], x['bezeichnung']) == teil[1:]]
-            platz = daten['abos'].index(passend[0]) if passend else len(daten['abos'])
-            rest = [x for x in daten['abos'] if x not in passend]
-            daten['abos'] = rest[:platz] + deepcopy(a.get(teil, [])) + rest[platz:]
-        elif art == 'aufladbar':
-            daten['aufladbar'] = [n for n in daten['aufladbar'] if n != teil[1]]
-            if teil in a:
-                daten['aufladbar'].append(teil[1])
-        elif art == 'keine':
-            marken = [f for f in daten.get('keine_aufladung', [])
-                      if (f['anbieter'], f['monat']) != teil[1:]]
-            if teil in a:
-                marken.append({'anbieter': teil[1], 'monat': teil[2]})
-            if marken:
-                daten['keine_aufladung'] = marken
-            else:
-                daten.pop('keine_aufladung', None)
-        elif art == 'kurs':
-            daten['kurs'] = deepcopy(a.get(teil))
-    # Vorhandene Reihenfolge bewahren, nur die betroffenen Vorkommen entfernen.
+    # Erst die resultierenden Zahlungen bestimmen: Marken und aufladbar
+    # haengen vom Ergebnis ab, nicht von der zufaelligen Reihenfolge der Teile.
     rest = []
     for z in daten['aufladungen']:
         schluessel = (z['anbieter'], z['datum'], z['betrag'])
@@ -797,8 +776,63 @@ def _zuruecknehmen(daten, zeit):
             rest.append(z)
             zahl[schluessel] -= 1
     rest.extend({'anbieter': n, 'datum': d, 'betrag': b} for n, d, b in zahl.elements())
+    zahlmonate = {(z['anbieter'], z['datum'][:7]) for z in rest}
+    for marke in daten.get('keine_aufladung', []):
+        schluessel = (marke['anbieter'], marke['monat'])
+        if schluessel in zahlmonate and ('keine', *schluessel) not in teile:
+            # Eine nachtraegliche Marke darf durch restaurierte Zahlungen
+            # weder widerspruechlich werden noch still verschwinden.
+            raise EingabeAbgewiesen('Danach wurde an derselben Stelle etwas geaendert')
     daten['aufladungen'] = rest
-    return daten['journal'][i]['eingabe']
+    meldungen = []
+    aufladbar_entfernen = []
+    for teil in sorted(teile):
+        art = teil[0]
+        if art == 'abo':
+            passend = [x for x in daten['abos'] if (x['anbieter'], x['bezeichnung']) == teil[1:]]
+            platz = daten['abos'].index(passend[0]) if passend else len(daten['abos'])
+            rest = [x for x in daten['abos'] if x not in passend]
+            daten['abos'] = rest[:platz] + deepcopy(a.get(teil, [])) + rest[platz:]
+        elif art == 'aufladbar':
+            if teil in a:
+                if teil[1] not in daten['aufladbar']:
+                    daten['aufladbar'].append(teil[1])
+            else:
+                aufladbar_entfernen.append(teil[1])
+        elif art == 'keine':
+            marken = [f for f in daten.get('keine_aufladung', [])
+                      if (f['anbieter'], f['monat']) != teil[1:]]
+            if teil in a:
+                if teil[1:] in zahlmonate:
+                    meldungen.append(f'Nicht wiederhergestellt: keine Aufladung {teil[1]} {teil[2]} (Zahlung bleibt)')
+                else:
+                    marken.append({'anbieter': teil[1], 'monat': teil[2]})
+            if marken:
+                daten['keine_aufladung'] = marken
+            else:
+                daten.pop('keine_aufladung', None)
+        elif art == 'kurs':
+            daten['kurs'] = deepcopy(a.get(teil))
+        else:
+            raise EingabeAbgewiesen(f'Unbekannte Teil-Art bei Ruecknahme: {art}')
+    for name in aufladbar_entfernen:
+        spaeter_gesetzt = any(
+            z['eingabe'][:2] == ['abo', name] and 'aufladbar' in z['eingabe'][4:]
+            for z in daten['journal'][i + 1:])
+        abhaengig = (spaeter_gesetzt
+                     or any(z['anbieter'] == name for z in daten['aufladungen'])
+                     or any(m['anbieter'] == name for m in daten.get('keine_aufladung', [])))
+        if abhaengig:
+            meldungen.append(f'Behalten: aufladbar {name} (spaetere Eingabe, Zahlung oder Marke bleibt)')
+        else:
+            daten['aufladbar'] = [n for n in daten['aufladbar'] if n != name]
+    # Auch restaurierte Zahlungen/Marken brauchen das Merkmal. Eine spaetere
+    # Entfernung darf Ruecknahme der Ruecknahme nicht still rueckgaengig machen.
+    abhaengige_anbieter = {z['anbieter'] for z in daten['aufladungen']}
+    abhaengige_anbieter.update(m['anbieter'] for m in daten.get('keine_aufladung', []))
+    if abhaengige_anbieter - set(daten['aufladbar']):
+        raise EingabeAbgewiesen('Danach wurde aufladbar an derselben Stelle entfernt')
+    return meldungen
 
 
 def _anwenden(daten, argv):
@@ -811,6 +845,7 @@ def _anwenden(daten, argv):
         daten.update(deepcopy(vorher))
         return
     vorher = _stand(daten)
+    meldungen = []
     match argv:
         case ["abo", anbieter, bezeichnung, betrag, *optionen]:
             _text(anbieter)
@@ -912,7 +947,7 @@ def _anwenden(daten, argv):
             if marke not in daten.get('keine_aufladung', []):
                 daten.setdefault('keine_aufladung', []).append(marke)
         case ['zuruecknehmen', zeit]:
-            _zuruecknehmen(daten, zeit)
+            meldungen = _zuruecknehmen(daten, zeit)
         case ["kurs", wert, einheit, datum]:
             if einheit not in {"usd-je-eur", "eur-je-usd"}:
                 raise EingabeAbgewiesen("Kurs braucht usd-je-eur oder eur-je-usd")
@@ -929,6 +964,7 @@ def _anwenden(daten, argv):
     while zeit in kennungen:
         zeit = (datetime.fromisoformat(zeit) + timedelta(microseconds=1)).isoformat()
     daten["journal"].append({"zeit": zeit, "eingabe": list(argv), "vorher": vorher})
+    return meldungen
 
 
 def _abo_zeile(aktion, abo):
@@ -983,8 +1019,9 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
             ruecknahme = None
             if len(argv) == 2 and argv[0] == 'zuruecknehmen':
                 ruecknahme = next((z['eingabe'] for z in daten['journal'] if z['zeit'] == argv[1]), None)
-            _anwenden(daten, argv)
+            rueckmeldungen = _anwenden(daten, argv)
             if ruecknahme is not None:
+                aenderungszeilen.extend(rueckmeldungen)
                 aenderungszeilen.append('Zurueckgenommen: ' + ' '.join(ruecknahme))
             if argv and argv[ERSTER_INDEX] == 'preis':
                 aenderungszeilen.append('Preis gilt ab ' + daten['journal'][-1]['eingabe'][-1])
@@ -992,9 +1029,14 @@ def ausfuehren(argv: list[str], erwartete_zeit=None, *, ablage_meldungen=None, v
                 for abo in daten["abos"]:
                     if abo not in vorher_abos:
                         aenderungszeilen.append(_abo_zeile("Geaendert", abo))
-                if argv[ERSTER_INDEX] == "ende":
+                if argv[ERSTER_INDEX] in {"ende", "preis"}:
                     for abo in vorher_abos:
-                        if not any(all(alt[feld] == abo[feld]
+                        gleicher_beginn_ersetzt = (
+                            argv[ERSTER_INDEX] == "preis"
+                            and (abo['anbieter'], abo['bezeichnung']) == tuple(argv[1:3])
+                            and abo['ab'] == daten['journal'][-1]['eingabe'][-1]
+                            and abo not in daten['abos'])
+                        if gleicher_beginn_ersetzt or not any(all(alt[feld] == abo[feld]
                                        for feld in ("anbieter", "bezeichnung", "ab"))
                                    for alt in daten["abos"]):
                             aenderungszeilen.append(_abo_zeile("Verworfen", abo))

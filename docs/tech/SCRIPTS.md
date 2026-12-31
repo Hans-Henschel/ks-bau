@@ -65,6 +65,9 @@ E8c-1 erweitert `scripts/cockpit_realkosten.py` um diese CLI-Befehle:
 - `preis <Anbieter> <Name> <Betrag> ab <JJJJ-MM-TT>` ersetzt ab diesem Tag
   schon wirksame Preise; geplante Preise bleiben. Abo-Beginn und Ende bleiben,
   ein Tag vor Beginn wird auf den wirklichen Beginn begrenzt und so ausgegeben.
+  Entfernte wirksame Preise erscheinen als `Verworfen:` und in
+  `verworfene_abos`, ebenso ein ersetzter Preis mit gleichem Beginn.
+  Ein nur am Ende gekuerztes, weiter vorhandenes Segment gilt nicht als verworfen.
 - `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
   Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
 - `keine-aufladung <Anbieter> <JJJJ-MM>` meldet den Monat vollständig ohne
@@ -76,8 +79,20 @@ E8c-1 erweitert `scripts/cockpit_realkosten.py` um diese CLI-Befehle:
 - `zuruecknehmen <Zeit>` nimmt gezielt eine Journal-Eingabe zurück und nennt
   sie in der Ausgabe. Fremde Änderungen an anderen Teilen bleiben, spätere
   Änderungen am selben Teil und doppelte Rücknahme werden abgewiesen.
-  Gleiche Zahlungen werden einzeln gezählt. Zeit-Kennungen sind unter dem
-  Schloss eindeutig; die Form des Journals bleibt gleich.
+  Gleiche Zahlungen werden einzeln gezählt; auch Kurse werden zurückgestellt.
+  `aufladbar` bleibt erhalten, wenn eine spätere Abo-Eingabe es für denselben
+  Anbieter setzt oder eine Zahlung bzw. Monatsmarke dieses Anbieters bleibt;
+  die Ausgabe nennt `Behalten: aufladbar …`, die übrigen Teile werden zurückgenommen.
+  Eine Marke wird bei verbliebener Zahlung desselben Anbieters im selben Monat
+  nicht wiederhergestellt, mit `Nicht wiederhergestellt:` in der Ausgabe.
+  Das gilt auch beim Zurücknehmen einer Rücknahme. Würde umgekehrt eine Zahlung
+  neben einer später gesetzten Marke wiederhergestellt, wird die Rücknahme
+  als Änderung an derselben Stelle abgewiesen; die spätere Marke bleibt unangetastet.
+  Ebenso wird die Wiederherstellung von Zahlungen oder Marken abgewiesen, wenn
+  ihr Anbieter inzwischen nicht mehr `aufladbar` ist; das Merkmal wird nicht
+  still wieder eingeführt.
+  Unbekannte Teil-Arten werden laut abgewiesen, nie still übergangen.
+  Zeit-Kennungen sind unter dem Schloss eindeutig; die Form des Journals bleibt gleich.
 
 `vorpruefung(daten)` ist wahlfrei und läuft unter dem Schreibschloss auf dem
 frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
