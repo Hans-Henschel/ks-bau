@@ -160,7 +160,9 @@ Schalter nicht (für Zwangs-Wege in Tests bleibt er nötig).
   laut mit Exit 1 (nie mit einer Null), schreibt keinen `fehler.jsonl`-Eintrag
   und legt nichts an außer höchstens `kurz.lock`; danach bleiben `belegen`,
   `freigeben` und `zeigen` nutzbar (Exit 0). Fehlt `zustand.json` neben
-  `ereignisse.jsonl` oder `fehler.jsonl`, bleibt es bei Exit 1 (fail-closed).
+  `ereignisse.jsonl` oder `fehler.jsonl`, bleibt es für `belegen`, `freigeben`
+  und `zeigen` bei Exit 1 (fail-closed); zu `auswerten` siehe „Ablage nach einem
+  Rechner-Absturz unlesbar“.
 - `ereignisse.jsonl`: atomar erneuerte Sicht der festgeschriebenen Ereignisse:
   `belegt` (Übergaben zusätzlich mit `uebergeben: true`), `wartet`, `frei`,
   `fremd-frei`, `tot-frei`, `erzwungen`, `schon-belegt`, `warte-ende`, mit
@@ -382,6 +384,48 @@ bedient oder `abbrechen` ruft); ein Halter kann beim Warten auf den Last-Einlass
 Platz halten. Abnahme vor dem Landen (durch den Router, nicht in den Tests): echter
 Unity-Lauf ohne Fenster, harter Hüllen-Tod mit Unity, echter Unity-Lauf mit Fenster.
 
+## Ablage nach einem Rechner-Absturz unlesbar
+
+`zustand.json` und `ereignisse.jsonl` werden vor dem Ersetzen auf die Platte
+gezwungen (flush, fsync, dann Ersetzen). Ältere Stände konnten nach einem
+Absturz nur aus Nullen bestehen. Ist der **Inhalt** von `zustand.json` nicht
+lesbar oder nicht gültig (oder fehlt sie bei vorhandenen anderen
+Ablage-Dateien), enden `belegen`, `freigeben` und `zeigen` mit Exit 1 und der
+Meldung „Ablage unlesbar in <Ordner>“ samt Verweis hierher (Beispiel 11: nie
+stillschweigend „frei“, keine automatische Neuanlage). `laufen` endet mit Exit
+125; denselben Hinweis schreibt die Hülle in die Ausgabe des Aufrufs.
+`nachsehen` liest `zustand.json` nicht und läuft weiter. Zwei Befehle weichen ab:
+
+- `abbrechen` endet bei einem bereits beendeten Lauf mit Exit 0 („war schon
+  beendet“), ohne in `zustand.json` zu blicken. Sonst endet es mit Exit 1 und
+  „Ablage gestoert: …“; beim Aufruf über `scripts/bauplatz.py` fehlt dabei der
+  Hinweis mit dem Ordner.
+- `auswerten` prüft das Format nicht vollständig. Es nennt den Hinweis, wenn
+  `zustand.json` kein lesbares JSON ist. Fehlt die Datei, während
+  `ereignisse.jsonl` da ist, oder ist sie unvollständig, kann es mit Exit 0
+  enden. Ein Exit 0 von `auswerten` belegt also keine heile Ablage; dafür
+  `zeigen` nehmen.
+
+Bei Zugriffsfehlern (z. B. gesperrte Datei, `OSError`) kommt kein Hinweis: die
+Datei ist heil, also erneut versuchen und nichts wegräumen, sonst verschwänden
+laufende Belegungen. Ist eine andere Datei kaputt (`huelle.json`, `ende.json`,
+`auftrag.json`, `fehler.jsonl`), bleibt es bei der Meldung „Ablage gestoert“
+ohne Hinweis, denn der Hinweis führt zum Wegräumen und bei gesunder Ablage
+entstünde eine Doppelbelegung. Vorgehen:
+
+1. Prüfen, dass kein `laufen`-Lauf, keine Hülle **und** keine Sitzung mit
+   Handpaar (`belegen`/`freigeben`) einen Platz hält oder auf einen wartet.
+   Sonst verliert sie ihren Platz oder ihren Warteplatz (Punkt 3).
+2. Alles im Ablage-Ordner **außer `kurz.lock`** in den Sicherungs-Ort sichern
+   (`python scripts/orte.py zeigen`) und aus dem Ordner nehmen (verschieben,
+   nicht löschen). Ausdrücklich dazu gehören `zustand.json`, `ereignisse.jsonl`,
+   `fehler.jsonl` (jeder `zeigen`-Aufruf kann sie anlegen) und liegen gebliebene
+   `*.tmp`-Zwischendateien. Bleibt eine davon liegen, endet der nächste Aufruf
+   mit „zustand.json fehlt bei vorhandenen Ablage-Dateien“ statt mit der Neuanlage.
+3. Das nächste `belegen` legt die Ablage neu an. Verloren gehen die
+   Ereignis-Geschichte, die Warteplatz-Nummern, die laufenden Belegungen und die
+   Warteplätze; wer vorher gehalten oder gewartet hat, muss neu `belegen`.
+
 ## Dry-run, Risiko und Reißleine
 
 - **Dry-run:** kein allgemeiner Dry-run für Belegungen. `auswerten` liest nur;
@@ -404,7 +448,7 @@ Unity-Lauf ohne Fenster, harter Hüllen-Tod mit Unity, echter Unity-Lauf mit Fen
 
 ## Testgrenzen
 
-`tests/test_bauplatz.py` (T1–T22 und Regressionen aus Prüfrunde 1/2/3) und
+`tests/test_bauplatz.py` (T1–T22, T68 und Regressionen aus Prüfrunde 1/2/3) und
 `tests/test_bauplatz_lauf.py` (E9, T23–T65 mit den Code-Review-Funden; Helfer und
 Test-Läufer kommen aus `test_bauplatz.py`; `until(..., beobachte=<laufen-Aufruf>)`
 bricht mit der Ausgabe des Aufrufs ab, sobald dieser schon mit einem Fehler endete, statt
