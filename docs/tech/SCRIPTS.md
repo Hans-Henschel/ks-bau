@@ -55,11 +55,36 @@ Das ersetzt auf ausdrücklichen Nachbesserungsauftrag die im Plan E8b-3 noch
 beschriebene Auffrischung erst nach erneutem Öffnen.
 
 `--help` und der Kind-Start `--ignore-gooey` importieren Gooey nicht.
-`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None)`
+`ausfuehren(argv, erwartete_zeit=None, *, ablage_meldungen=None, verworfene_abos=None, vorpruefung=None)`
 liefert weiter Code, Ausgabe- und Fehlerzeilen; `ablage_meldungen` erhält
 Ablage-Hinweise separat fürs Fenster. `verworfene_abos` erhält nur bei Erfolg
 die unter dem Schloss entfernten Preis-Einträge für die lesbare Ergebnismeldung. Die CLI-Ausgabe von
 `cockpit_realkosten.main()` bleibt bei Code 0/2/3 unverändert.
+E8c-1 erweitert `scripts/cockpit_realkosten.py` um diese CLI-Befehle:
+
+- `preis <Anbieter> <Name> <Betrag> ab <JJJJ-MM-TT>` ersetzt ab diesem Tag
+  schon wirksame Preise; geplante Preise bleiben. Abo-Beginn und Ende bleiben,
+  ein Tag vor Beginn wird auf den wirklichen Beginn begrenzt und so ausgegeben.
+- `weiter <Anbieter> <Name>` entfernt nur das Ende des jüngsten beendeten
+  Abo-Eintrags; verworfene geplante Preise kommen dadurch nicht zurück.
+- `keine-aufladung <Anbieter> <JJJJ-MM>` meldet den Monat vollständig ohne
+  Aufladung. Das optionale Feld `keine_aufladung` fehlt bis zur ersten Marke;
+  Lesen füllt weder Liste noch Journal auf. Eine Aufladung löst die Marke im
+  selben Monat ab; ohne Marken verschwindet das Feld wieder. Das Verhältnis
+  wird nur bei Meldung für jeden berührten Monat vollständig. Älterer Code
+  lehnt Listen ab der ersten Marke laut ab, statt sie umzuschreiben.
+- `zuruecknehmen <Zeit>` nimmt gezielt eine Journal-Eingabe zurück und nennt
+  sie in der Ausgabe. Fremde Änderungen an anderen Teilen bleiben, spätere
+  Änderungen am selben Teil und doppelte Rücknahme werden abgewiesen.
+  Gleiche Zahlungen werden einzeln gezählt. Zeit-Kennungen sind unter dem
+  Schloss eindeutig; die Form des Journals bleibt gleich.
+
+`vorpruefung(daten)` ist wahlfrei und läuft unter dem Schreibschloss auf dem
+frischen Stand vor der Änderung. Sie kann mit `EingabeAbgewiesen` abbrechen
+(Code 2, nichts geschrieben), etwa für eine Doppelzahlungs-Nachfrage im Dienst.
+Ohne Vorprüfung bleibt der Set-Befehl ohne Nachfrage. `abo`, `ende`, `zurueck`
+und der Vergleich `erwartete_zeit` bleiben bestehen. Das alte Fenster zeigt
+neue Journal-Aktionen neutral als „Eingabe im Cockpit“.
 Tests setzen `KS_ABLAGE_ORDNER` auf Wegwerf-Ablagen; keine echte Preisliste.
 Rückweg der Einrichtung: eigene Umgebung und Symbol nach Freigabe entfernen,
 keine Änderung am Takt-Python. Echter Doppelklick und Bedienprobe bleiben E8b-5.
