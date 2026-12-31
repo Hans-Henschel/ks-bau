@@ -52,8 +52,8 @@ def _lesen():
     """(Art, gueltig bis) oder None, wenn GitHub das leere Objekt ohne Sperre liefert."""
     try:
         obj = json.loads(_gh(["gh", "api", PFAD]))
-    except json.JSONDecodeError as exc:
-        raise SperreFehler(f"Antwort ist kein JSON: {exc}") from exc
+    except (ValueError, RecursionError) as exc:  # auch zu grosse Zahlen und zu tiefe Verschachtelung
+        raise SperreFehler(f"Antwort ist nicht als JSON lesbar: {exc}") from exc
     if not isinstance(obj, dict):
         raise SperreFehler("Antwort ist kein JSON-Objekt")
     if not obj:
@@ -64,13 +64,14 @@ def _lesen():
         bis = datetime.fromisoformat(obj["expires_at"])
         if bis.tzinfo is None:
             raise ValueError("ohne Zeitzone")
-    except (KeyError, TypeError, ValueError) as exc:
+        bis = bis.astimezone(UTC)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise SperreFehler(f"expires_at fehlt oder ist unlesbar: {exc}") from exc
     return obj["limit"], bis
 
 
 def _text(bis):
-    return bis.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return bis.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def pruefen(ausfuehren, jetzt):
@@ -102,7 +103,8 @@ def pruefen(ausfuehren, jetzt):
 def main(argv=None, *, jetzt=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            # backslashreplace: Text aus der Antwort bleibt auch mit unpaarigen Surrogaten ausgebbar.
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ausfuehren", action="store_true", help="Sperre unter der Schwelle erneuern")
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON ausgeben")

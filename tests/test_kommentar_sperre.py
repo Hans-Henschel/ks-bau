@@ -1,7 +1,7 @@
 """Skript `scripts/kommentar_sperre.py`: die gh-Grenze (`subprocess.run`) ist ersetzt, kein Netz."""
 
 # Rückverfolgung: test_andere_sperrart_wird_nur_gemeldet | Plan, FS-6 | „Dasselbe gilt für eine andere Sperr-Art als `collaborators_only`, egal wie lange sie noch gilt: Exit 1, nichts überschreiben.“
-# Rückverfolgung: test_genug_rest_schreibt_nichts| Plan, FS-6 | „gilt die Sperre noch **150 Tage** oder länger, nichts tun“
+# Rückverfolgung: test_genug_rest_schreibt_nichts | Plan, FS-6 | „gilt die Sperre noch **150 Tage** oder länger, nichts tun“
 # Rückverfolgung: test_wenig_rest_erneuert_und_liest_nach | Plan, Beispiel 15 | „dann gilt sie danach wieder rund sechs Monate“
 # Rückverfolgung: test_fehlende_sperre_wird_nur_gemeldet | Plan, FS-6 | „Fehlt die Sperre ganz: **nicht** selbst setzen, sondern Exit 1“
 # Rückverfolgung: test_fehler_sind_exit_1_mit_grund | Plan, FS-6 | „Jeder Fehler: Exit 1 mit Grund.“
@@ -112,6 +112,12 @@ def test_andere_sperrart_wird_nur_gemeldet(monkeypatch, capsys, tage, args):
     ([_sperre(149), _sperre(183), _sperre(149)], "Nachlesen"),
     ([_sperre(149), _sperre(183), _sperre(183, "contributors_only")], "Nachlesen"),
     ([_sperre(149), _sperre(183), "{}"], "Nachlesen"),
+    (['{"limit": "collaborators_only", "expires_at": "0001-01-01T00:00:00+14:00"}'], "expires_at"),
+    (['{"limit": "collaborators_only", "expires_at": "9999-12-31T23:59:59-14:00"}'], "expires_at"),
+    # Eigene ids: die Antworten selbst sind zu lang fuer den Testnamen.
+    pytest.param(['{"limit": %s}' % ("1" * 5000)], "JSON", id="riesenzahl"),
+    pytest.param(["[" * 100000], "JSON", id="tief-verschachtelt"),
+    ([_sperre(183, "\ud800")], "zuerst Hans fragen"),
 ])
 def test_fehler_sind_exit_1_mit_grund(monkeypatch, capsys, antworten, grund):
     # Fehler: ein gescheiterter Aufruf oder ein unbrauchbares Nachlesen endet still oder mit Exit 0.
