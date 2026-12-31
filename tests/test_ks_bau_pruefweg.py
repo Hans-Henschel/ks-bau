@@ -883,8 +883,9 @@ PRUEFWEG_DATEIEN = [
     r"generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$",
 ]
 PRUEFWEG = {"or": ["label = ks-pruefweg", {"and": PRUEFWEG_DATEIEN}]}
-DEFAULT_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, SPERRE]
-NOTWEG_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, "label = ks-notweg"]
+EINORDNUNG = {"or": ["check-success = ks-einordnung", "label = weg:schlank", "label = ks-burst"]}
+DEFAULT_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, SPERRE, EINORDNUNG]
+NOTWEG_EINREIHEN = ["base = main", "-from-fork", PRUEFWEG, "label = ks-notweg", EINORDNUNG]
 
 
 def _verstoesse_einreih(text: str) -> list[str]:
@@ -906,9 +907,14 @@ def _verstoesse_einreih(text: str) -> list[str]:
     return fehler
 
 
-def test_einreih_sperre_und_notweg():
-    import sys
-    sys.path.insert(0, str(ROOT / "scripts"))
+def test_einreih_sperre_und_notweg(monkeypatch):
+    """P01: beide Regeln brauchen den Block, landen wartet nicht darauf.
+
+    Nachbar test_schlange_und_einlass prueft Job-Trennung, nicht diesen Status.
+    Faengt nicht Mergify-Verhalten. Plan BAUPLAN_SYS-FIXDIENST-01_W-FIX-14.md,
+    E3: „**beide** Regeln“; welle_merge bleibt unveraendert.
+    """
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     import welle_merge
 
     assert _verstoesse_einreih(_echter_stand()[MERGIFY]) == []
@@ -918,6 +924,12 @@ def test_einreih_sperre_und_notweg():
 
 
 def test_gegenproben_einreih_sperre():
+    """P02: Formpruefung sieht fehlenden Block und zusaetzliche Ausnahmen.
+
+    Nachbar P01 prueft nur den richtigen Stand, nicht Blindheit des Pruefers.
+    Faengt nicht von Hand gesetzte Label. Plan BAUPLAN_SYS-FIXDIENST-01_W-FIX-14.md,
+    E3: „**beide** Regeln“.
+    """
     text = _echter_stand()[MERGIFY]
     assert _verstoesse_einreih(text) == []
     default, notweg = yaml.safe_load(text)["queue_rules"]
@@ -934,13 +946,26 @@ def test_gegenproben_einreih_sperre():
         "ohne notweg": (mit(default), "statt default vor notweg"),
         "vertauschte Reihenfolge": (mit(notweg, default), "statt default vor notweg"),
         "notweg ohne Label": (
-            mit(default, {**notweg, "queue_conditions": NOTWEG_EINREIHEN[:-1]}), "notweg queue_conditions"),
+            mit(default, {**notweg, "queue_conditions": [b for b in NOTWEG_EINREIHEN if b != "label = ks-notweg"]}),
+            "notweg queue_conditions"),
         "notweg ohne -from-fork": (
             mit(default, {**notweg, "queue_conditions": [b for b in NOTWEG_EINREIHEN if b != "-from-fork"]}),
             "notweg queue_conditions"),
         "Vortest auch im notweg": (
             mit(default, {**notweg, "queue_conditions": [*NOTWEG_EINREIHEN, SPERRE]}), "notweg queue_conditions"),
     }
+    # P02: je Regel fehlender Einordnungs-Block, fremdes viertes Label,
+    # fehlendes ks-burst und ersetztes Label; alte Gegenproben bleiben getrennt.
+    for name, soll in (("default", DEFAULT_EINREIHEN), ("notweg", NOTWEG_EINREIHEN)):
+        for titel, ersatz in (
+                ("ohne Einordnung", []),
+                ("viertes Label", [{"or": [*EINORDNUNG["or"], "label = fremd"]}]),
+                ("ohne ks-burst", [{"or": EINORDNUNG["or"][:-1]}]),
+                ("fremdes Label", [{"or": [*EINORDNUNG["or"][:2], "label = fremd"]}])):
+            bedingungen = soll[:-1] + ersatz
+            paar = ({**default, "queue_conditions": bedingungen}, notweg) if name == "default" else (
+                default, {**notweg, "queue_conditions": bedingungen})
+            proben[f"{name} {titel}"] = (mit(*paar), f"{name} queue_conditions")
     # Je Regel: Block ganz weg, ohne Label-Zweig und je eine Datei-Zeile weg.
     bloecke = {"ohne Block": [], "ohne Label-Zweig": [{"or": [{"and": PRUEFWEG_DATEIEN}]}]}
     for i in range(len(PRUEFWEG_DATEIEN)):
@@ -1074,7 +1099,8 @@ def _lesen(pfad: str, anders: dict[str, str]) -> str:
 
 def _pruefweg_muster(anders: dict[str, str]) -> list[re.Pattern]:
     bedingungen = yaml.safe_load(_lesen(MERGIFY, anders))["queue_rules"][0]["queue_conditions"]
-    block, = [b for b in bedingungen if isinstance(b, dict) and "or" in b]
+    block, = [b for b in bedingungen if isinstance(b, dict)
+              and "label = ks-pruefweg" in b.get("or", [])]
     return [re.compile(z.split("~=", 1)[1].strip()) for z in block["or"][1]["and"]]
 
 

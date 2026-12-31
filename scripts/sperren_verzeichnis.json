@@ -909,7 +909,7 @@
         }
       ],
       "melder": [],
-      "luecke": "ohne Audit-Inventar wird nur bei Nicht-Markdown-Änderungen eines verlangt, für Papier (auch Regel-Papier) nie; Wege ohne `landen` nicht erfasst",
+      "luecke": "ohne Audit-Inventar wird nur bei Nicht-Markdown-Änderungen eines verlangt, für Papier (auch Regel-Papier) nie; Wege ohne `landen` erfasst nur in `ks-bau` der Status `ks-einordnung`, ausgenommen Label `weg:schlank` und `ks-burst`",
       "tests": [
         "tests/test_ticket_sitzung.py",
         "tests/test_audit_code_review.py"
@@ -966,13 +966,15 @@
           "marke": "Graph",
           "datei": "scripts/graph_prototype_w_graph2.py",
           "symbol": "_hinweise_ungesichtet()"
-        }
+        },
+        {"marke": "Skript", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()", "job": "ks-einordnung", "zusatz": "Commit-Status `ks-einordnung`, Einreih-Bedingung beider Regeln in `.mergify.yml`; ausgenommen Label `weg:schlank` und `ks-burst`"}
       ],
       "melder": [],
-      "luecke": "geprüft wird die Menge, nicht ob die Einordnung stimmt; nur beim Landen über das Skript",
+      "luecke": "geprüft wird die Menge, nicht ob die Einordnung stimmt; die Warteschlange verlangt den Status nicht bei den Labeln `weg:schlank` (dort prüft `landen`, ein nachgeschobener Commit bleibt ungeprüft) und `ks-burst`; Label und Status lassen sich von Hand setzen; außerhalb von `ks-bau` nur beim Landen über das Skript",
       "tests": [
         "tests/test_ticket_sitzung.py",
-        "tests/test_graph_hinweis_teilende.py"
+        "tests/test_graph_hinweis_teilende.py",
+        "tests/test_ks_bau_pruefweg.py"
       ],
       "saetze": [
         "74d97bb0dc8e",
@@ -2101,6 +2103,8 @@
     {"regel": "default", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-vortest", "art": "pflicht", "workflow": ".github/workflows/ks-vortest.yml"},
+    {"regel": "default", "abschnitt": "queue_conditions", "job": "ks-einordnung", "art": "status", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()"},
+    {"regel": "notweg", "abschnitt": "queue_conditions", "job": "ks-einordnung", "art": "status", "datei": "scripts/ticket_sitzung.py", "symbol": "cmd_einordnung()"},
     {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-gate", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "notweg", "abschnitt": "merge_conditions", "job": "gitleaks", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"},
     {"regel": "notweg", "abschnitt": "merge_conditions", "job": "ks-tests", "art": "pflicht", "workflow": ".github/workflows/ks-bau-pruefung.yml"}
@@ -2170,6 +2174,10 @@
     "Sperren-Go: 2026-12-29 sha:4ca9236cc0bf „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6035#issuecomment-8212546011",
     "Sperren-Go: 2026-12-29 sha:69ad974ca12c „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6035#issuecomment-8210821392",
     "Sperren-Go: 2026-12-29 sha:e5907d403777 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6036#issuecomment-8224111770",
-    "Sperren-Go: 2026-12-29 sha:7c9c34ebc087 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6036#issuecomment-8224111770"
+    "Sperren-Go: 2026-12-29 sha:7c9c34ebc087 „ja“ https://github.com/Hans-Henschel/kalter-stern/issues/6036#issuecomment-8224111770",
+    "Sperren-Go: 2026-12-31 sha:5eccae402362 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:d58e7f0de57b „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:dce10eedd5a4 „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637",
+    "Sperren-Go: 2026-12-31 sha:134da024dc4e „1 ja, 2ja, 3 ja, 4 nein“ https://github.com/Hans-Henschel/kalter-stern/issues/6052#issuecomment-8261210637"
   ]
 }

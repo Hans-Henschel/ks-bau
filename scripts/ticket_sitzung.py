@@ -7604,7 +7604,7 @@ def cmd_einordnung(args):
             raise ValueError("Antrags-Kopf nicht lesbar")
         if not isinstance(antrag["body"], str):
             raise TypeError("Antragstext nicht lesbar")
-        ordner = Path(args.ordner).resolve() if args.ordner else basis(args) / nr
+        ordner = Path(args.ordner).resolve() if args.ordner else _code_ordner(args, nr)
         if not ordner.is_dir():
             raise ValueError(f"Ordner fehlt: {ordner}")
         ordner = Path(git("rev-parse", "--show-toplevel", cwd=str(ordner)).stdout.strip()).resolve()
@@ -7633,6 +7633,13 @@ def cmd_einordnung(args):
         if maengel:
             for mangel in maengel:
                 print(mangel, file=sys.stderr)
+            status = json.loads(_gh(
+                "api", "repos/Hans-Henschel/ks-bau/commits/" + kopf + "/status?per_page=100"))
+            if any(s["context"] == "ks-einordnung" and s["state"] == "success"
+                   for s in status["statuses"]):
+                _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
+                    "-f", "state=failure", "-f", "context=ks-einordnung",
+                    "-f", f"description=Ticket #{nr}: Pruef-Funde nicht vollstaendig eingeordnet")
             return 2
         _gh("api", "-X", "POST", "repos/Hans-Henschel/ks-bau/statuses/" + kopf,
             "-f", "state=success", "-f", "context=ks-einordnung",

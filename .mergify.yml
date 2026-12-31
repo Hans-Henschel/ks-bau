@@ -15,6 +15,11 @@
 #   am Kopf wird nicht eingereiht; die volle Testreihe folgt erst im Pruefzweig.
 # - notweg: label = ks-notweg statt ks-vortest, alles andere wie default | derselbe Plan | bewusster Weg bei
 #   ausgefallenem Vortest. default steht zuerst (Mergify nimmt die erste passende Regel).
+# - default und notweg: or aus check-success = ks-einordnung, label = weg:schlank, label = ks-burst | SYS-FIXDIENST-01
+#   W-FIX-14 E3, Ticket #6052 | ein Antrag ohne Status und ohne eines der Labels bleibt ausserhalb der Schlange und
+#   laeuft nach dem Setzen von selbst ein (Handprobe A3, ungemessen). Ehrlicher Weg, aus dem Antrags-Ordner:
+#   `python scripts/ticket_sitzung.py einordnung <nr> --pr <n> --ordner <Antrags-Ordner>`
+#   (Aufruf aus einem kalter-stern-Ordner: docs/tech/scripts/11c_ticket_sitzung.md). Labels nicht von Hand setzen.
 # - KS_VORTEST = an | Repo-Variable, gelesen von welle_merge.py | Notweg fuer `landen` ist KS_VORTEST=aus (auch
 #   ungesetzt): dann setzt es ks-notweg selbst. Bei `an` nimmt `landen` ein von Hand gesetztes Label wieder ab; das
 #   Label von Hand wirkt nur beim Einreihen von Hand (`@mergifyio queue`).
@@ -44,6 +49,10 @@ queue_rules:
               - -files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|requirements-ci-hosted\.txt|scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$
               - -files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_meldung|ci_testliste_vergleich|papier_check|docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$
       - check-success = ks-vortest
+      - or:
+          - check-success = ks-einordnung
+          - label = weg:schlank     # Antrag aus `landen`; E4 entfernt das
+          - label = ks-burst        # Konfig-Antrag aus ks_burst.py, ohne Audit
     merge_conditions:
       - check-success = ks-gate
       - check-success = gitleaks
@@ -65,6 +74,10 @@ queue_rules:
               - -files ~= ^((tests/(.*/)?)?conftest\.py|(.*/)?(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg)|requirements-ci-hosted\.txt|scripts/(ci_teststufe|testgate|testgate_klassen|testlast_erfassung|pytest_lastriegel)\.py)$
               - -files ~= ^(integrity_check\.py|scripts/(vortest_hook|ci_meldung|ci_testliste_vergleich|papier_check|docwacht_bauplan_waechter|gate_vorflug|hygiene_checks|befunde_schutz|befunde|worker_neuerungen|generate_deny_policy|bench_live_replay_validator)\.py|scripts/testgate_ausnahmen\.txt)$
       - label = ks-notweg
+      - or:
+          - check-success = ks-einordnung
+          - label = weg:schlank     # Antrag aus `landen`; E4 entfernt das
+          - label = ks-burst        # Konfig-Antrag aus ks_burst.py, ohne Audit
     merge_conditions:
       - check-success = ks-gate
       - check-success = gitleaks
