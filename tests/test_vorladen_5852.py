@@ -295,31 +295,83 @@ assert 'gate_vorflug' in sys.modules, 'conftest hat gate_vorflug nicht vorgelade
     print(f"Echter conftest-Kindprozess: {time.perf_counter() - beginn:.3f}s")
 
 
-def test_ausfall_steht_in_der_pytest_ausgabe(tmp_path):
-    # V1: Die Ausgabe-Erfassung eines normalen pytest-Laufs ist das Pruefobjekt.
-    probe = tmp_path / "test_vorlade_ausgabe.py"
-    probe.write_text("def test_laeuft_trotzdem():\n    assert True\n", encoding="utf-8")
-    (tmp_path / "conftest.py").write_text(
-        "import runpy\n"
-        f"daten = runpy.run_path({str(ROOT / 'tests/conftest.py')!r})\n"
-        "globals().update({k: v for k, v in daten.items() if not k.startswith('__')})\n",
-        encoding="utf-8")
-    code = """
-import sys
-import pytest
-sys.path.insert(0, str(__import__('pathlib').Path.cwd() / 'tests'))
-import _vorladen
-_vorladen.MODULE = ('vorlade_absichtlich_fehlend_5852',)
-raise SystemExit(pytest.main(['-q', sys.argv[1]]))
-"""
-    lauf = subprocess.run([sys.executable, "-c", code, str(probe)], cwd=ROOT,
+def _ausgabelauf(testordner, startordner, probe_text, conftest_text, *,
+                 schalter=(), fehlendes_modul="vorlade_absichtlich_fehlend_5852"):
+    """Startet einen pytest-Kindlauf ueber `testordner/test_vorlade_ausgabe.py`.
+
+    `startordner` ist das cwd des Kindes; `conftest_text` steht in `testordner`.
+    `_vorladen` kommt ueber den festen Pfad `ROOT / 'tests'`, damit der Start
+    aus einem fremden Ordner denselben Modulzustand trifft. `fehlendes_modul`
+    None laesst die Vorladeliste unveraendert.
+    """
+    testordner, startordner = Path(testordner), Path(startordner)
+    testordner.mkdir(parents=True, exist_ok=True)
+    startordner.mkdir(parents=True, exist_ok=True)
+    probe = testordner / "test_vorlade_ausgabe.py"
+    probe.write_text(probe_text, encoding="utf-8")
+    (testordner / "conftest.py").write_text(conftest_text, encoding="utf-8")
+    vorgabe = ("" if fehlendes_modul is None
+               else f"_vorladen.MODULE = ({fehlendes_modul!r},)\n")
+    code = (
+        "import sys\n"
+        "import pytest\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        "import _vorladen\n"
+        + vorgabe
+        + f"raise SystemExit(pytest.main(['-q', *{list(schalter)!r}, sys.argv[1]]))\n"
+    )
+    return subprocess.run([sys.executable, "-c", code, str(probe)], cwd=startordner,
                           stdin=subprocess.DEVNULL, capture_output=True,
                           text=True, encoding="utf-8", **verborgen_kwargs())
+
+
+def test_ausfall_steht_in_der_pytest_ausgabe(tmp_path):
+    # V1: Die Ausgabe-Erfassung eines normalen pytest-Laufs ist das Pruefobjekt.
+    lauf = _ausgabelauf(
+        tmp_path, ROOT,
+        "def test_laeuft_trotzdem():\n    assert True\n",
+        "import runpy\n"
+        f"daten = runpy.run_path({str(ROOT / 'tests/conftest.py')!r})\n"
+        "globals().update({k: v for k, v in daten.items() if not k.startswith('__')})\n")
     ausgabe = lauf.stdout + lauf.stderr
     assert lauf.returncode == 0, ausgabe
     assert "1 passed" in ausgabe
     assert ("Vorladen: vorlade_absichtlich_fehlend_5852: ModuleNotFoundError: "
             "No module named 'vorlade_absichtlich_fehlend_5852'") in ausgabe
+
+
+def test_ausgabelauf_liest_keinen_fremden_ordner(tmp_path):
+    # #6286: Startordner und Testordner teilen sich tmp_path als Oberordner.
+    # --rootdir/--confcutdir binden die Wurzel an den Testordner; sonst nimmt
+    # pytest tmp_path als Wurzel und listet es auf.
+    testordner, startordner = tmp_path / "kind", tmp_path / "arbeit"
+    protokoll = startordner / "scandir.log"
+    conftest = (
+        "import os\n"
+        "import sys\n"
+        "def _scandir_melden(event, args):\n"
+        "    if event != 'os.scandir':\n"
+        "        return\n"
+        "    pfad = args[0]\n"
+        "    if isinstance(pfad, int) or pfad is None:\n"
+        "        return\n"
+        "    with open(" + repr(str(protokoll)) + ", 'a', encoding='utf-8') as datei:\n"
+        "        datei.write(os.fsdecode(pfad) + chr(10))\n"
+        "sys.addaudithook(_scandir_melden)\n"
+    )
+    lauf = _ausgabelauf(
+        testordner, startordner,
+        "def test_laeuft_trotzdem():\n    assert True\n",
+        conftest,
+        schalter=["--rootdir", str(testordner), "--confcutdir", str(testordner)],
+        fehlendes_modul=None)
+    ausgabe = lauf.stdout + lauf.stderr
+    assert lauf.returncode == 0, ausgabe
+    assert "1 passed" in ausgabe
+    gelesen = {Path(p).resolve() for p in
+               protokoll.read_text(encoding="utf-8").splitlines()}
+    assert testordner.resolve() in gelesen, gelesen
+    assert tmp_path.resolve() not in gelesen, gelesen
 
 
 @pytest.mark.parametrize("fehlerart", ["ort", "anderer", "exit"])

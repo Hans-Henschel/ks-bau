@@ -616,6 +616,8 @@ def test_verschachtelte_pytest_ausgabe_zaehlt_nicht_als_rot(tmp_path):
     # jetzt nur aus dem eigenen Lauf (Plugin-Datei).
     # Grenze: faengt FAILED/ERROR/PASSED-Zeilen aus Kindprozess-pytest-Laeufen; nicht gefangen:
     # Tests, die selbst falsche Ergebnisse melden.
+    # #6286: --rootdir/--confcutdir binden den Kindlauf an sein tmp_path; sonst nimmt
+    # pytest einen gemeinsamen Oberordner als Wurzel und listet ihn waehrend des Sammelns auf.
     baum = tmp_path / "baum"
     baum.mkdir()
     (baum / "test_aussen.py").write_text(
@@ -626,7 +628,8 @@ def test_verschachtelte_pytest_ausgabe_zaehlt_nicht_als_rot(tmp_path):
         "    (tmp_path / 'test_innen.py').write_text("
         "'def test_rot():\\n    assert 0\\n\\ndef test_gruen():\\n    pass\\n')\n"
         "    r = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', "
-        "'-rA', str(tmp_path / 'test_innen.py')], capture_output=True, text=True, "
+        "'-rA', '--rootdir', str(tmp_path), '--confcutdir', str(tmp_path), "
+        "str(tmp_path / 'test_innen.py')], capture_output=True, text=True, "
         "stdin=subprocess.DEVNULL, timeout=60, **verborgen_kwargs())\n"
         "    assert r.returncode == 1\n"
         "    print(r.stdout)\n"
