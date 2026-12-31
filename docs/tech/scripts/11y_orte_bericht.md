@@ -148,7 +148,8 @@ setzen und den Wecker ausschalten.
 Kuenstliche Ordner und Mitschriften, echter Starter mit eingespritztem
 Aussen-Versand: Zustandswechsel und Deduplikation werden geprueft.
 Zeitplan- und Starter-Tests mit echtem Auftragskopf stehen in
-`tests/test_worker_tafel_werkstatt.py`; Produkt-Tests lesen kein `docs/worker/`.
+`tests/test_worker_tafel_werkstatt.py`; die Produkt-Tests dieses Skripts lesen
+keinen echten Auftragskopf aus `docs/worker/`.
 Nicht geprueft: echter GitHub-Versand, echte Laufwerke, fremde
 Mitschriftformate. POSIX-ctime ist keine gesicherte Anlagezeit;
 der Betriebsweg ist Windows. Keine Verwalter-Rechte erforderlich.

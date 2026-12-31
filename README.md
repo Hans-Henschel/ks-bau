@@ -80,7 +80,8 @@ Sortierung und Probe-Export laufen auch in `ks-bau` selbst. Seine Sortier-Liste
 führt nur Einzelzeilen zu Dateien, die hier getrackt sind; `pruefen` ist ohne
 Befund und endet wie `liste` mit Exit 0. Jede Einzelzeile ohne Datei ist ein
 echter Sortier-Befund. Dateien, die noch nicht hier liegen, führt die Liste
-der Quellkopie; deren Einträge bleiben dort erhalten.
+der Quellkopie; deren Einträge bleiben dort erhalten. In einer Probe-Export-Kopie
+meldet `pruefen` die Zeilen der dort weggelassenen Papier-Dateien als Befunde.
 
 Die Sortierung benötigt nur
 Python-Standardbibliothek und Git; sie ordnet Dateien dem Produkt oder dem
