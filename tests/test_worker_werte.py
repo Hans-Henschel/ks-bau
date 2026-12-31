@@ -77,7 +77,10 @@ def test_ausgelieferte_aufgaben_ergeben_mit_vorgaben_gueltige_vorlagen(tmp_path,
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
              **{n: kunstwerte[n] for n in fehlt})
     ns = {'t': 'http://schemas.microsoft.com/windows/2004/02/mit/task'}
-    for name in AUFGABEN:
+    aufgaben = sorted((ex.REPO / 'docs/worker').glob('*.task.xml'))
+    assert set(AUFGABEN) <= {p.name for p in aufgaben}, 'Bekannte Aufgaben fehlen'
+    for datei in aufgaben:
+        name = datei.name
         text = ww.lesen(name, wurzel=ex.REPO)
         assert '@@{' not in text, name
         assert '{KS_SYSTEM_ORT}' in text, name
@@ -203,6 +206,31 @@ def test_wert_wird_in_xml_und_json_maskiert(welt):
     xml = m.einsetzen('<name>@@{NAME}</name>', 'probe.task.xml')
     assert '&amp;' in xml and '&lt;' in xml and '&gt;' in xml
     assert ET.fromstring(xml).text == wert
+    assert json.loads(m.einsetzen('{"name":"@@{NAME}"}', 'probe.json')) == {'name': wert}
+
+
+# Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Sonderzeichen,
+# aber kein -- im XML-Kommentar und keinen Abbruch vor dem Schreiben.
+# Plan U1 Beispiel 2 | „es entsteht kein halbfertiger Text“.
+def test_wert_mit_doppelstrich_bricht_in_xml_ab(welt, tmp_path, capsys):
+    m = modul(welt, NAME=None)
+    wert = 'Erika--Beispiel'
+    ex.werte(welt.rechner, NAME=wert)
+    text = '<probe><!-- @@{NAME} --></probe>'
+    ex.vorlage(welt, 'probe.task.xml', text)
+    with pytest.raises(m.WorkerFehler) as e:
+        m.lesen('probe.task.xml')
+    assert all(teil in str(e.value) for teil in ('NAME', 'probe.task.xml', '--'))
+    ziel = tmp_path / 'fertig.xml'
+    args = ['ausgeben', 'probe.task.xml', '--ziel', str(ziel)]
+    assert m.main(args) == 2
+    assert not ziel.exists()
+    ziel.write_bytes(b'vorher\r\n')
+    assert m.main(args) == 2
+    assert ziel.read_bytes() == b'vorher\r\n'
+    meldung = capsys.readouterr().err
+    assert all(teil in meldung for teil in ('NAME', 'probe.task.xml', '--'))
+    assert m.einsetzen('@@{NAME}', 'probe.md') == wert
     assert json.loads(m.einsetzen('{"name":"@@{NAME}"}', 'probe.json')) == {'name': wert}
 
 

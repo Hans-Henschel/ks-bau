@@ -81,6 +81,11 @@ def _einsetzen(text, herkunft, werte, datei):
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %
                            (herkunft, ', '.join(fehlt), datei))
     suffix = Path(herkunft).suffix.lower()
+    if suffix == '.xml':
+        ungueltig = sorted(n for n in namen if '--' in werte[n])
+        if ungueltig:
+            raise WorkerFehler('Werte mit -- in %s: %s; -- ist in XML-Kommentaren verboten (Werte-Datei %s)' %
+                               (herkunft, ', '.join(ungueltig), datei))
     ersetzt = {n: escape(werte[n]) if suffix == '.xml' else
                json.dumps(werte[n], ensure_ascii=False)[1:-1] if suffix == '.json' else werte[n]
                for n in namen}
