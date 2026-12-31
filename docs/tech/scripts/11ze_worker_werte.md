@@ -73,6 +73,7 @@ Großbuchstaben, Ziffern und `_`; ein anderes `@@{...}` ist ein Fehler, sonstige
 auch in neutralen Vorgaben; es darf keine offene Lücke durch einen Wert entstehen.
 In XML werden `&`, `<`, `>` maskiert, in JSON die Zeichen eines JSON-Strings
 (Platzhalter stehen dort innerhalb der Anführungszeichen).
+Ein Wert mit `--` bricht für `.xml` vor der Ausgabe mit Name und Herkunft ab, weil `--` in XML-Kommentaren verboten ist; in `.md` und `.json` bleibt es erlaubt.
 
 **Neutrale Vorgabe oder Abbruch:** Eine Vorgabe ist nur für harmlose Angaben wie
 Zeitzone oder neutralen Eigentümer sinnvoll. Tickets, Meldeziele, Konten, Repos
