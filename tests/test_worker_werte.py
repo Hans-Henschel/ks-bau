@@ -1,4 +1,4 @@
-"""Kunstwerte; alle Quellen und die Ablage unter tmp_path, keine echte Werkstatt.
+"""Kunstwerte unter tmp_path sowie rein lesende Pruefung der ausgelieferten Muster.
 
 Naechste vorhandene Tests: test_worker_werte_beispiele.py Beispiele 1/2/4/5.
 Hier zusaetzlich die Modul-Fehler, Maskierung, Pfadgrenzen und leere/kaputte Dateien.
@@ -23,6 +23,37 @@ def import_zustand(monkeypatch):
 
 def modul(welt, **vorgaben):
     return ex.modul(ex.werkzeug(welt, **vorgaben))
+
+
+# Naechster: test_text_ohne_platzhalter_oeffnet_keine_wertedatei prueft Kunsttext,
+# nicht fehlende/kaputte ausgelieferte Dateien oder deren echte Leser.
+# Plan Teil 4, Tests je Etappe | „`ks-bau` allein mit neutralen Vorgabewerten“.
+def test_ausgelieferte_muster_bestehen_ihre_leser(monkeypatch):
+    from scripts import worker_werte as ww
+    from scripts import worker_newsfeed as nf
+    from scripts import programm_liste as pl
+
+    # Keine Rechner-Datei, auch wenn auf dem ausfuehrenden Rechner eine liegt.
+    monkeypatch.setattr(ww, 'laden', lambda *a, **k: pytest.fail('Wertedatei geoeffnet'))
+    texte = {name: ww.lesen(name, wurzel=ex.REPO) for name in (
+        'newsfeed.beobachtung.json', 'newsfeed.suche.md', 'newsfeed.themen.md',
+        'programm_quellen.json', 'regeln-urteil.md')}
+    assert nf.beobachtung_pruefen(json.loads(texte['newsfeed.beobachtung.json']))
+    # Markdown-Leser in worker_start/worker_regeln lesen freien UTF-8-Text;
+    # kein eigener Wortlaut-Vertrag und kein Modell-/Netz-Aufruf.
+    for name in ('newsfeed.suche.md', 'newsfeed.themen.md', 'regeln-urteil.md'):
+        assert texte[name].strip(), name
+    # Derselbe JSON-/Zuordnungsweg wie sammeln(), jede ausgelieferte Zuordnung
+    # wird verwendet; kein lokales Inventar und kein Registerabruf erforderlich.
+    zuordnung = json.loads(texte['programm_quellen.json'])
+    assert isinstance(zuordnung, dict) and zuordnung
+    inv = {'programme': [{'name': name, 'art': 'werkzeug-cli', 'quelle': None}
+                         for name in zuordnung], 'warnungen': []}
+    pl.quellen_aufloesen(inv, None, zuordnung)
+    for p in inv['programme']:
+        quelle = zuordnung[p['name']]
+        assert p['quelle'] == ({k: v for k, v in quelle.items() if k != 'grund'}
+                               if quelle['art'] is not None else None)
 
 
 # Naechster: Beispiel 1; hier auch direkter expliziter wurzel-Pfad.
