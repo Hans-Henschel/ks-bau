@@ -110,13 +110,13 @@ def test_beispiel_1_go_steht_in_der_commit_nachricht_und_waechter_laesst_durch(t
 
 
 def test_beispiel_2_ohne_go_stoppt_der_waechter_wie_heute(ticket_ordner):
-    # W13-C1c E3, Hans 2026-12-29: Wachstum meldet, feste Obergrenze haelt weiter.
+    # W15-A, Hans 2026-12-31: Wachstum ohne Go haelt an; feste Obergrenze auch mit Go.
     _kern_ueber_budget(ticket_ordner)
+    vorher = _kopf(ticket_ordner)
     erg = g.commit_node(_state(ticket_ordner))
-    assert erg == {"bau_commits": 1}
-    nachricht = _git(ticket_ordner, "log", "-1", "--pretty=%B").stdout
-    assert "Kern-Budget-Go:" not in nachricht
-    assert g.route_nach_commit(erg) == "test_node"
+    assert "Kern-Budget verletzt" in erg["commit_block_grund"]
+    assert _kopf(ticket_ordner) == vorher
+    assert g.route_nach_commit(erg) == g.END
     Path(ticket_ordner, "AGENTS.md").write_text(_agents(33000), encoding="utf-8", newline="")
     vorher = _kopf(ticket_ordner)
     for go in (None, GO_WERT):

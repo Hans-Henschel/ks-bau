@@ -3,12 +3,13 @@
 # pre-commit sieht die Commit-Nachricht nicht; die Freigabe-Zeile `Kern-Budget-Go: <Datum>
 # <Hans-Wortlaut>` steht aber in ihr -> eigener Hook. Aufruf von Git: commit-msg <Nachrichten-Datei>.
 # Prueft NUR, wenn der Commit AGENTS.md beruehrt (kern_budget.py --nachricht-datei).
-# kern_budget.py Exit 10 (Obergrenze/lokale Kette) blockt, als Hook-Exit 1.
+# kern_budget.py Exit 10 (Wachstum/Obergrenze/lokale Kette) blockt, als Hook-Exit 1.
+# Wachstum haelt an (W15-A, Hans 2026-12-31).
 # Alte ausgefuehrte Fassung ohne kern_budget_ausfall: auch Exit 1 bleibt ein Block.
 # Das gilt fuer Arbeitsbaum und HEAD; Hook und Kern koennen verschiedene Staende haben.
 # Exit 0 = ok/Hinweis; jeder andere Code (auch Python-Absturz 1 der neuen Fassung) und jede
-# Infrastruktur-Luecke warnen auf stderr und lassen durch. Sperrklinke und
-# Zeilenlaenge melden nur. Der Hook aendert keine versionierte Datei.
+# Infrastruktur-Luecke warnen auf stderr und lassen durch. Zeilenlaenge und
+# Ausfall melden nur. Der Hook aendert keine versionierte Datei.
 # `git commit --no-verify` umgeht ihn bewusst; CI (ks-gate) faengt denselben
 # Stand (ohne die globale Codex-Datei, die CI nicht sieht).
 # Aktivierung wie pre-commit: core.hooksPath -> scripts/githooks.

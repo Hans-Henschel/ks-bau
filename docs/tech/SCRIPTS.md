@@ -963,7 +963,7 @@ Text (Zweck, Aufrufe, Exit-Codes, Dateiformen, Risiken und Grenzen): [docs/tech/
 
 Text: `docs/tech/scripts/1_standard_checks_befehle_keine_skripte.md`
 
-W13-C1c: Integrität meldet Ledger-Brüche als WARN und nicht gelaufene pyflakes-/Ledger-Prüfung als AUSFALL (Exit 3 ohne FAIL); FAIL bleibt Exit 1. Der Vortest übersetzt nur Exit 3 von `secret` und `integritaet` in Warnung und Exit 0, mit Annotation und Job-Zusammenfassung; Kleber-Ausfälle bleiben hart. Secret-Ausfall im Prüf-Kern blockiert (Exit 1). Kern-Wachstum und Zeilenlänge melden nur; feste Obergrenze und lokale Kette bleiben hart, Budget-Ausfall meldet mit Exit 3. `ks_einrichten.ps1` verlangt weiter Exit 0.
+W13-C1c: Integrität meldet Ledger-Brüche als WARN und nicht gelaufene pyflakes-/Ledger-Prüfung als AUSFALL (Exit 3 ohne FAIL); FAIL bleibt Exit 1. Der Vortest übersetzt nur Exit 3 von `secret` und `integritaet` in Warnung und Exit 0, mit Annotation und Job-Zusammenfassung; Kleber-Ausfälle bleiben hart. Secret-Ausfall im Prüf-Kern blockiert (Exit 1). Kern-Wachstum hält an (Auswege: Kürzen oder Go-Zeile), feste Obergrenze und lokale Kette bleiben hart; Zeilenlänge und Budget-Ausfall melden nur (Ausfall mit Exit 3). `ks_einrichten.ps1` verlangt weiter Exit 0.
 
 ## 1c. Code-Bilder — `scripts/code_bild.py` *(SYS-CODEBILD-01, ZIEHER-1)*
 

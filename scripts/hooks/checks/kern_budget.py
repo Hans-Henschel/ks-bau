@@ -56,8 +56,8 @@ Runde 3 fuegt wieder ein) darf keinen Tiefststand setzen, den main nie hatte. Im
 greift der Waechter ohnehin nur, wenn das Merge-Ergebnis AGENTS.md gegenueber HEAD aendert
 (Vorfilter `diff --cached` in main() bzw. ks_gate).
 
-W13-C1c: Sperrklinke und Zeilenlaenge melden als hinweis, haelt nicht an. Nur feste
-Obergrenze und lokale Kette blocken. Ausfaelle (Basis, Historie, Index) melden als warn
+W15-A (Hans 2026-12-31): Wachstum haelt an - die Sperrklinke blockt wie feste Obergrenze und
+lokale Kette. W13-C1c: Zeilenlaenge meldet als hinweis, haelt nicht an. Ausfaelle (Basis, Historie, Index) melden als warn
 mit kind kern_budget_ausfall; Direktaufruf: 3 bei Ausfall, 10 bei hartem Verstoss
 (Vorrang), sonst 0. Die Huelle unterscheidet damit harte Funde von Python-Absturz (1). Geprueft wird ausschliesslich
 der Index-Stand (das, was der Commit enthaelt), nicht der Arbeitsbaum.
@@ -303,7 +303,8 @@ def _meldung_block(ist, herkunft, verstoesse, zusatz=()):
         "  Ablage-Reihenfolge (Kern-Aufnahme): (0) Graph-Knoten/-Kante/-Zustand "
         "(1) Mechanik (Hook/Skript/Waechter) (2) Detail-Doc (3) Kern nur Grundsatz + Zeiger "
         "-> neuer Inhalt gehoert zuerst dorthin.",
-        "  Auswege: (a) im selben Commit mindestens so viel kuerzen, wie hinzukommt; "
+        "  Auswege: (a) im selben Commit an anderer Stelle in AGENTS.md mindestens so viel "
+        "kuerzen, wie hinzukommt; "
         "(b) Zeile 'Kern-Budget-Go: <JJJJ-MM-TT> <Hans-Wortlaut>' in der Commit-Nachricht - "
         "hebt die Grenze nur bis %d B (lokal: minus Groesse der globalen Codex-Datei)."
         % OBERGRENZE_BYTE,
@@ -431,9 +432,9 @@ def pruefe(repo, pfad=DATEI, blob=None, nachricht=None, ci=None):
                 break  # Freigabe-Zeile: Sperrklinke angehoben (Obergrenze/Kette oben bleiben)
             wert = grenze[key]["wert"]
             if ist[key] > wert:
-                weiche_verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
-                                         % (name, ist[key], wert))
-                weiche_herkunft.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
+                verstoesse.append("Sperrklinke %s: Ist %d > Grenze %d"
+                                  % (name, ist[key], wert))
+                herkunft_zeilen.append("%s: %s" % (name, _herkunft(repo, grenze[key]["commit"])))
 
     # Unabhaengig von der Sperrklinke: wo ein Basis-Stand lesbar ist, gilt die Regel immer
     # (auch bei Historienfehler, ohne Marker im Basis-Stand, mit Freigabe-Zeile). Ohne lesbaren
