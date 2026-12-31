@@ -72,7 +72,8 @@ def freigegeben(sorte):
     """Beleg nur lesen: Variable allein, sonst zuerst ROOT, dann Hauptordner.
 
     Nur JSON-Objekte mit aktuellem Modell, Prompt und passender Listengroesse
-    zaehlen. Unpassende/unlesbare Belege werden wie fehlende weitergesucht;
+    zaehlen; jeder Eintrag muss ein Objekt mit sorte gleich der gefragten Sorte
+    sein. Unpassende/unlesbare Belege werden wie fehlende weitergesucht;
     ohne passenden Beleg bleibt die Sorte mit unterscheidbarem Grund gesperrt.
     """
     e = lesen(FREIGABE_DATEI).get(sorte)
@@ -110,7 +111,9 @@ def freigegeben(sorte):
         gueltig = (isinstance(daten, dict) and daten.get("modell") == MODELL
                    and daten.get("prompt_fassung") == PROMPT_FASSUNG
                    and isinstance(daten.get("eintraege"), list)
-                   and len(daten["eintraege"]) == e["eintraege"])
+                   and len(daten["eintraege"]) == e["eintraege"]
+                   and all(isinstance(eintrag, dict) and eintrag.get("sorte") == sorte
+                           for eintrag in daten["eintraege"]))
         if not gueltig:
             unpassend = True
         return gueltig
