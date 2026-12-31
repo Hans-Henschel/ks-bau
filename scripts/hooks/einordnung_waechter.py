@@ -11,12 +11,14 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
 import time
 import traceback
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -67,17 +69,39 @@ SPERR_WEG = {
                         "Bis dahin mit allem anderen weiterarbeiten."),
     "ziel_karte_feld": ("Ziel-Karten-Feld bleibt gesperrt, bis die Änderung im Ziel-Karten-Block genau eine neue "
                         "Zeile `Ziel-Karten-Go: <JJJJ-MM-TT> sha:<12 hex> „<Hans-Wortlaut>“ <Kommentar-Link>` mitbringt "
-                        "und ihr `sha:<12 hex>` samt Wortlaut im verlinkten Issue-Kommentar belegt ist (mindestens "
-                        "%d Zeichen Wortlaut, als ganze Wörter; Stand: %s)."
-                        " Kein Handgriff: Hans im Chat nach der Abnahme genau dieser Fassung fragen und sein Wort mit "
-                        "dem `sha:` als Kommentar am Ticket festhalten. Dann die Aktion wiederholen und die Zeile in "
-                        "derselben Änderung mitgeben wie den geänderten Ziel-Karten-Block; die Zeile allein vorab "
-                        "einzutragen sperrt erneut."),
+                        "und der verlinkte Kommentar alle Bedingungen erfüllt: (1) der Link zeigt ins Ticket-Repo %s; "
+                        "(2) der Kommentar steht am Ticket der Arbeit (Zweig) oder des Plans (Ordner "
+                        "docs/vorhaben/<bereich>/<nr>-…); (3) sein Konto ist Inhaber, Mitglied oder Mitarbeiter des "
+                        "Repos; (4) er trägt den Wortlaut vollständig in Anführungszeichen (mindestens %d Zeichen) und "
+                        "die Kennung, Muster: `„<Hans-Wortlaut>“ sha:<12 hex>` (Stand: %s)."
+                        " Kein Handgriff: Auf den ursprünglichen Kommentar verlinken, in dem Hans' Wort zu genau dieser "
+                        "Fassung festgehalten ist. Gibt es keinen, Hans im Chat nach der Abnahme genau dieser Fassung "
+                        "fragen und die Antwort sofort als Kommentar am Ticket festhalten. Ist ein Kommentar nicht "
+                        "lesbar, später wiederholen. Dann die Aktion wiederholen und die Zeile in derselben Änderung "
+                        "mitgeben wie den geänderten Ziel-Karten-Block; die Zeile allein vorab einzutragen sperrt erneut."),
 }
 # Wortlaut-Mindestlaenge | Wert 2 Zeichen | Quelle: eigene Wahl (#1729, Runde 5) | Folge: auch ein kurzes
 # echtes "Ja" belegt, wenn der Kommentar es samt `sha:` traegt -> Durchlass; ein Ein-Zeichen-Wortlaut sperrt.
 # Die Bindung an die Fassung traegt der `sha:` in Zeile und Kommentar, nicht die Laenge des Wortlauts.
 GO_WORT_MIN = 2
+# Ticket-Repo der Freigabe-Kommentare; Gleichstand mit TICKET_REPO in scripts/welle_merge.py haelt ein Test.
+GO_REPO = "Hans-Henschel/kalter-stern"
+# Berechtigte Konten (`author_association` der Kommentar-Lesung).
+GO_KONTEN = ("OWNER", "MEMBER", "COLLABORATOR")
+ZITAT_PAARE = (("„", "“"), ('"', '"'), ("“", "”"), ("«", "»"))
+# Anfang jedes Grundes, bei dem ein spaeterer Versuch helfen kann.
+KOMMENTAR_UNLESBAR = "Kommentar nicht lesbar"
+# Kommentar-Lesung beim Landen | Wert 30 s je Zeile | Quelle: GO_ZEIT in scripts/sperren_abgleich.py | Folge: keine
+# Antwort = nicht belegt, spaeter erneut landen.
+LANDEN_GO_ZEIT = 30
+PLAN_TICKET = re.compile(r"(?:^|/)docs/vorhaben/[^/]+/(\d+)-")
+# Beim Landen gelten nur Karten in Plaenen; Ziel-Karten-Bloecke anderswo sind Beispiele und Testdaten.
+# Eigene Konstante: papier_pfade fuehrt den Archiv-Ort nicht als Papier-Ort.
+KARTEN_ORTE = ("docs/vorhaben/", "_archive/")
+# Link-Ziele eines Markdown-Textes: inline `](ziel)` und Referenz-Definition (keine Fussnote); Inline-Code geht vor.
+LINK_ZIEL = re.compile(r"(?P<code>(`+)(?:(?!\2).)+?\2)"
+                       r"|(?P<auf>\]\(\s*)(?P<ziel><[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)"
+                       r"|(?P<def>^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)(?P<dziel><[^<>\n]*>|\S+)", re.M)
 # Kommentar-Lesung | Wert 3 s, hoechstens ein Aufruf je Pruefung | Quelle: Hook-Timeout 10 s (.claude/settings.json, die
 # Haelle einordnung_waechter.sh hat keinen eigenen Timer) | Folge: keine Antwort = nicht belegt -> Sperre. Laeuft der
 # Hook ueber 10 s, bricht ihn Claude Code ab und die Aktion laeuft durch (Grenze der Haelle, im Plan ausgewiesen).
@@ -437,47 +461,53 @@ def ziel_karte_abdruck(neu):
 
 
 def _wort_im_kommentar(wort, text):
-    """Steht `wort` (geglaettet) als ganzes Wort bzw. ganze Wortfolge im Kommentar-Text ohne `sha:<hex>`-Token?"""
-    # \x00 statt Leerzeichen: das Entfernen darf keine neue Wortfolge zusammenfuegen.
+    """Steht `wort` (geglaettet) vollstaendig zwischen Anfuehrungszeichen im Kommentar-Text ohne `sha:<hex>`-Token?
+
+    Gleichlauf mit `wort_im_kommentar()` in scripts/sperren_abgleich.py (das Skript laeuft als Einzel-Kopie)."""
+    # \x00 statt Leerzeichen: das Entfernen darf kein neues Zitat zusammenfuegen.
     rest = " ".join(re.sub(r"sha:[0-9a-fA-F]+", "\x00", text).split())
-    return re.search(r"(?<!\w)" + re.escape(wort) + r"(?!\w)", rest) is not None
+    return any(auf + wort + zu in rest for auf, zu in ZITAT_PAARE)
 
 
-def _go_pruefen(alt, neu, zeit=GO_ZEIT):
-    """#1729: Hans' Entscheid fuer genau diese Ziel-Karten-Fassung belegt?
+def go_zeile_belegt(treffer, neu, tickets, zeit):
+    """Ist EINE formgueltige Go-Zeile fuer die Fassung `neu` belegt? '' = ja, sonst die nicht erfuellte Bedingung.
 
-    -> (belegt, abdruck, anzahl_neu); `anzahl_neu` = Zahl der neuen Go-Zeilen (None, wenn nicht bestimmt).
-
-    Belegt = der neue Karten-Block (ohne Code-Bloecke) bringt GENAU EINE neue `Ziel-Karten-Go:`-Zeile mit, deren `sha:`
-    zum neuen Block passt, deren Wortlaut (>= GO_WORT_MIN Zeichen) als ganzes Wort bzw. ganze Wortfolge und deren
-    `sha:<abdruck>` im verlinkten Kommentar stehen und deren Link-Nummer zur `issue_url` des Kommentars passt
-    (hoechstens EINE gh-Lesung). Unveraenderte alte Go-Zeilen werden nicht gelesen. Das beweist Fundort und Zitat,
-    nicht den Urheber.
-
-    Runde 5 (R4-E3): `halte_tafel` und `gh` kommen erst ins Spiel, wenn die eine neue Zeile mit passendem `sha:` da ist.
-    Jeder Fehler im Pruefpfad (Import, `gh`-Aufruf, beliebige Ausnahme) = nicht belegt = Sperre."""
-    abdruck = anzahl = None
+    `tickets` = Nummern (Text) der Arbeit bzw. des Plans. Belegt heisst: `sha:` passt, der Link zeigt auf einen
+    Kommentar im Ticket-Repo an einem dieser Tickets, sein Konto ist berechtigt, er traegt den Wortlaut vollstaendig
+    zitiert und die Kennung (hoechstens EINE gh-Lesung). Das beweist Fundort und Zitat, nicht den Urheber.
+    Jeder Fehler im Pruefpfad (Import, `gh`-Aufruf, beliebige Ausnahme) = nicht belegt. Kein Grund nennt den Wortlaut."""
     try:
         abdruck = ziel_karte_abdruck(neu)
-        if abdruck is None:  # kein Ziel-Karten-Block.
-            return False, abdruck, anzahl
-        neue = _neue_go_zeilen(alt, neu)
-        anzahl = len(neue)
-        if anzahl != 1 or zeit < 1:  # keine/mehrere neue Zeilen oder Restzeit aufgebraucht: nicht lesen.
-            return False, abdruck, anzahl
-        sha, wort, owner, repo, nummer, kennung = neue[0].groups()
+        sha, wort, owner, repo, nummer, kennung = treffer.groups()
         norm = " ".join(wort.split())
-        if sha != abdruck or len(norm) < GO_WORT_MIN:
-            return False, abdruck, anzahl
+        if sha != abdruck:
+            return "Fingerabdruck passt nicht"
+        if len(norm) < GO_WORT_MIN:
+            return "Wortlaut kürzer als %d Zeichen" % GO_WORT_MIN
+        if "%s/%s" % (owner, repo) != GO_REPO:
+            return "Link zeigt nicht ins Ticket-Repo %s" % GO_REPO
+        if not tickets:
+            return "Ticket der Arbeit nicht bestimmbar (Zweig ticket/<nr>-… oder Plan-Ordner)"
+        if nummer not in tickets:
+            return "Kommentar steht nicht am Ticket der Arbeit oder des Plans (#%s)" % ", #".join(sorted(tickets))
+        if zeit < 1:
+            return KOMMENTAR_UNLESBAR + " (Zeitbudget aufgebraucht)"
         import halte_tafel as ht  # nur bei passender Zeile geladen (Hook-Last)
-        roh, _ = ht._gh(["api", "repos/%s/%s/issues/comments/%s" % (owner, repo, kennung),
-                         "--jq", ".issue_url,.body"], zeit)
+        roh, warum = ht._gh(["api", "repos/%s/%s/issues/comments/%s" % (owner, repo, kennung),
+                             "--jq", ".issue_url,.author_association,.body"], zeit)
         if roh is None:
-            return False, abdruck, anzahl
-        # Erste Ausgabe-Zeile `issue_url` (auch bei PR-Kommentaren `/issues/<nr>`), der Rest ist der Kommentar.
-        issue_url, _, body = roh.partition("\n")
-        belegt = (issue_url.strip().endswith("/issues/" + nummer) and _wort_im_kommentar(norm, body)
-                  and re.search("sha:" + re.escape(abdruck) + "(?![0-9a-fA-F])", body) is not None)
+            return "%s (%s)" % (KOMMENTAR_UNLESBAR, warum)
+        # Zeile 1 `issue_url` (auch bei PR-Kommentaren `/issues/<nr>`), Zeile 2 das Konto, der Rest der Kommentar.
+        issue_url, _, rest = roh.partition("\n")
+        konto, _, body = rest.partition("\n")
+        if not issue_url.strip().endswith("/issues/" + nummer):
+            return "Kommentar gehört nicht zum Ticket im Link"
+        if konto.strip() not in GO_KONTEN:
+            return "Konto nicht berechtigt (%s)" % (konto.strip() or "ohne Angabe")
+        if not _wort_im_kommentar(norm, body):
+            return "Wortlaut steht nicht vollständig in Anführungszeichen im Kommentar"
+        if re.search("sha:" + re.escape(abdruck) + "(?![0-9a-fA-F])", body) is None:
+            return "Kennung sha:%s fehlt im Kommentar" % abdruck
         # S4: denselben schon gelesenen Kommentar nutzen, kein weiteres Netz.
         # Nur eine eigenstaendige Bot-Abnahme beansprucht Vertretung; eine
         # Erwaehnung oder Markdown-Zitat im Hans-Kommentar aendert nichts.
@@ -488,11 +518,260 @@ def _go_pruefen(alt, neu, zeit=GO_ZEIT):
             link = "https://github.com/%s/%s/issues/%s#issuecomment-%s" % (owner, repo, nummer, kennung)
             # Derselbe S4-Schnitt wie Treue/Bot, nicht Hans' Go-Abdruck.
             block = vs.ziel_karte_block(neu)
-            belegt = (belegt and bot is not None and bot.group(1) == link and block is not None
-                      and vs.bot_abnahme_gilt(link, vs.karte_sha12(block)))
-        return belegt, abdruck, anzahl
-    except BaseException:  # R4-E3: jede Stoerung (auch SystemExit beim Import) = nicht belegt = Sperre, nie Durchlass.
-        return False, abdruck, anzahl
+            if not (bot is not None and bot.group(1) == link and block is not None
+                    and vs.bot_abnahme_gilt(link, vs.karte_sha12(block))):
+                return "Bot-Abnahme gilt nicht für diese Fassung"
+        return ""
+    except BaseException as exc:  # R4-E3: jede Stoerung (auch SystemExit beim Import) = nicht belegt, nie Durchlass.
+        return "Prüfung gescheitert (%s)" % type(exc).__name__
+
+
+def _go_pruefen(alt, neu, tickets, zeit=GO_ZEIT):
+    """#1729: Hans' Entscheid fuer genau diese Ziel-Karten-Fassung belegt?
+
+    -> (belegt, abdruck, anzahl_neu, grund); `anzahl_neu` = Zahl der neuen Go-Zeilen (None, wenn nicht bestimmt).
+
+    Belegt = der neue Karten-Block (ohne Code-Bloecke) bringt GENAU EINE neue `Ziel-Karten-Go:`-Zeile mit, und diese
+    besteht `go_zeile_belegt()`. Unveraenderte alte Go-Zeilen werden nicht gelesen."""
+    abdruck = anzahl = None
+    try:
+        abdruck = ziel_karte_abdruck(neu)
+        if abdruck is None:
+            return False, abdruck, anzahl, "kein Ziel-Karten-Block"
+        neue = _neue_go_zeilen(alt, neu)
+        anzahl = len(neue)
+        if anzahl != 1:
+            grund = ("%d neue Go-Zeilen, je Änderung ist genau eine erlaubt" % anzahl if anzahl
+                     else "neue Zeile fehlt")
+        else:
+            grund = go_zeile_belegt(neue[0], neu, tickets, zeit)
+        return not grund, abdruck, anzahl, grund
+    except BaseException as exc:  # R4-E3: nicht belegt = Sperre, nie Durchlass.
+        return False, abdruck, anzahl, "Prüfung gescheitert (%s)" % type(exc).__name__
+
+
+def _links_trennen(text):
+    """(Text mit maskierten Link-Zielen, Ziele der Reihe nach); Inline-Code bleibt unberuehrt."""
+    ziele = []
+
+    def ersatz(m):
+        if m.group("code"):
+            return m.group("code")
+        if m.group("auf") is not None:
+            ziele.append(m.group("ziel"))
+            return m.group("auf") + "\x00"
+        ziele.append(m.group("dziel"))
+        return m.group("def") + "\x00"
+
+    return LINK_ZIEL.sub(ersatz, text), ziele
+
+
+def _ziel_aufloesen(link, plan):
+    """Ziel eines Links im Repo -> (Pfad oder None ausserhalb, Anker/Abfrage); Netz-Adresse/reiner Anker -> None."""
+    link = link[1:-1] if link.startswith("<") else link
+    if link.startswith(("#", "//")) or re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", link):
+        return None
+    pfad, anhang = re.match(r"([^#?]*)(.*)", link, re.S).groups()
+    pfad = unquote(pfad)
+    voll = pfad.lstrip("/") if pfad.startswith("/") else posixpath.join(posixpath.dirname(plan), pfad)
+    voll = posixpath.normpath(voll or ".")
+    return (None if voll == ".." or voll.startswith("../") else voll), anhang
+
+
+def _links_gleich(alt, neu, staende):
+    """Meinen die Links beider Karten der Reihe nach dieselben Dokumente? `alt`/`neu` = (Plan-Pfad, Ziele)."""
+    if len(alt[1]) != len(neu[1]):
+        return False
+    for vorher, nachher in zip(alt[1], neu[1]):
+        a, n = _ziel_aufloesen(vorher, alt[0]), _ziel_aufloesen(nachher, neu[0])
+        if a is None or n is None:
+            if vorher != nachher:
+                return False
+        elif not (a[1] == n[1] and a[0] in staende.vorhanden(staende.basis)
+                  and n[0] in staende.vorhanden("HEAD")
+                  and (a[0] == n[0] or staende.umbenannt.get(a[0]) == n[0]
+                       or staende.ordner_mitgezogen(a[0], n[0]))):
+            return False
+    return True
+
+
+def _text_gleich(alt, neu, umbenannt):
+    """Gleicher Text; abweichen duerfen nur volle Repo-Pfade, die auf das dorthin verschobene Dokument zeigen."""
+    if alt == neu:
+        return True
+    if not umbenannt:
+        return False
+    import papier_umzug  # nur beim Landen geladen; genutzt wird allein das Nennungs-Muster, ohne Schreibwirkung
+    muster = papier_umzug._nennungs_regex({*umbenannt, *umbenannt.values()})
+    a, n = muster.split(alt), muster.split(neu)   # gerade Stellen: Text, ungerade: Pfad-Nennung
+    return len(a) == len(n) and all(x == y or (i % 2 == 1 and umbenannt.get(x) == y)
+                                    for i, (x, y) in enumerate(zip(a, n)))
+
+
+class _Staende:
+    """Lesender Blick auf Basis und HEAD ueber `git(*args) -> CompletedProcess`; jeder Lesefehler wirft."""
+
+    def __init__(self, git):
+        self._git = git
+        self._baeume = {}
+        self.basis = self.lesen("merge-base", "origin/main", "HEAD").strip()
+        if not self.basis:
+            raise ValueError("keine Vergleichsbasis mit origin/main")
+        self.geaendert = self._liste("--no-renames", breite=2)
+        roh = self._liste("-M", "--diff-filter=R", breite=3)
+        self.umbenannt = {alt: neu for _, alt, neu in roh}
+
+    def lesen(self, *args):
+        erg = self._git(*args)
+        if erg.returncode:
+            raise ValueError("git %s: %s" % (args[0], (erg.stderr or "").strip()[:200]))
+        return erg.stdout
+
+    def _liste(self, *schalter, breite):
+        teile = self.lesen("diff", "--name-status", "-z", *schalter, self.basis, "HEAD").split("\0")
+        if teile.pop() != "" or len(teile) % breite:
+            raise ValueError("git diff: unerwartete Ausgabe")
+        return [teile[i:i + breite] for i in range(0, len(teile), breite)]
+
+    def vorhanden(self, rev):
+        if rev not in self._baeume:
+            namen = self.lesen("ls-tree", "-r", "-t", "--name-only", "-z", rev).split("\0")
+            self._baeume[rev] = set(filter(None, namen)) | {"."}
+        return self._baeume[rev]
+
+    def ordner_mitgezogen(self, alt, neu):
+        """Liegt jede Datei, die in der Basis unter `alt` lag, in HEAD unter `neu` an derselben Stelle?"""
+        dateien = self.lesen("ls-tree", "-r", "--name-only", "-z", self.basis, "--", alt + "/").split("\0")
+        ziele = [(d, neu + d[len(alt):]) for d in dateien if d]
+        return bool(ziele) and all(self.umbenannt.get(d) == z or (d == z and z in self.vorhanden("HEAD"))
+                                   for d, z in ziele)
+
+
+def _plan_ticket(pfad):
+    """Ticket-Nummer (Text) aus `docs/vorhaben/<bereich>/<nr>-…`; sonst None."""
+    treffer = PLAN_TICKET.search(pfad)
+    return treffer.group(1) if treffer else None
+
+
+def _freigabe_grund(alt, neu, tickets, zeit):
+    """'' = mindestens eine neue Go-Zeile passt zur Endfassung und ist belegt; sonst die fehlende Bedingung."""
+    abdruck = ziel_karte_abdruck(neu)
+    gruende = []
+    for treffer in _neue_go_zeilen(alt, neu):
+        if treffer.group(1) != abdruck:
+            continue
+        grund = go_zeile_belegt(treffer, neu, tickets, zeit)
+        if not grund:
+            return ""
+        gruende.append(grund)
+    if not gruende:
+        return "neue Go-Zeile mit dem Fingerabdruck dieser Fassung"
+    # Eine nicht lesbare Zeile kann spaeter belegen: sie bestimmt den Weg.
+    return next((g for g in gruende if g.startswith(KOMMENTAR_UNLESBAR)), gruende[0])
+
+
+def _mangel(pfad, neu, grund):
+    kennung = "sha:%s" % ziel_karte_abdruck(neu)
+    if grund.startswith(KOMMENTAR_UNLESBAR):
+        return "%s · Kennung %s · fehlt: %s - später erneut landen." % (pfad, kennung, grund)
+    return ("%s · Kennung %s · fehlt: %s. Form: `Ziel-Karten-Go: <JJJJ-MM-TT> %s „<Hans-Wortlaut>“ <Kommentar-Link>`. "
+            "Auf den ursprünglichen Kommentar verweisen, sonst Hans die Fassung neu vorlegen." %
+            (pfad, kennung, grund, kennung))
+
+
+def _karten_vergleich(git, zweig, zeit):
+    staende = _Staende(git)
+    zweig_ticket = _ticket_aus_name(zweig)
+
+    def tickets(*pfade):
+        return {zweig_ticket, *map(_plan_ticket, pfade)} - {None}
+
+    def geruest(zeilen):
+        return _links_trennen("\n".join(z for z in zeilen if _go_treffer(z) is None).strip("\n"))
+
+    def rein(pfad, ort, alt, neu, a, n):
+        """Gleicher Karten-Text, dieselben Dokumente und dieselben Go-Zeilen."""
+        return (_text_gleich(a[0], n[0], staende.umbenannt) and _links_gleich((pfad, a[1]), (ort, n[1]), staende)
+                and not _neue_go_zeilen(alt, neu) and not _neue_go_zeilen(neu, alt))
+
+    offen = []            # (alter Pfad, neuer Pfad, alter Text, neuer Text)
+    verschwunden = []     # (Pfad, alter Text, Karten-Zeilen)
+    neue_orte = {}        # Pfad -> (neuer Text, Karten-Zeilen)
+    for status, pfad in staende.geaendert:
+        if not pfad.lower().endswith(".md"):
+            continue
+        alt = None if status == "A" else staende.lesen("show", "%s:%s" % (staende.basis, pfad))
+        neu = None if status == "D" else staende.lesen("show", "HEAD:%s" % pfad)
+        vorher = None if alt is None else _karten_zeilen(alt)
+        nachher = None if neu is None else _karten_zeilen(neu)
+        if vorher is not None and not pfad.startswith(KARTEN_ORTE):
+            if vorher == nachher:
+                continue
+            vorher = None   # ausserhalb der Plan-Orte: nur moeglicher neuer Ort einer Karte
+        if vorher is not None and nachher is not None:
+            if vorher == nachher:
+                continue
+            if not rein(pfad, pfad, alt, neu, geruest(vorher), geruest(nachher)):
+                offen.append((pfad, pfad, alt, neu))
+        elif vorher is not None:
+            verschwunden.append((pfad, alt, vorher))
+        elif nachher is not None:
+            neue_orte[pfad] = (neu, nachher)
+
+    # Erst alle reinen Umzuege zuordnen, damit ein spaeterer Rest keinen passenden Ort wegnimmt.
+    rest = []
+    for pfad, alt, zeilen in verschwunden:
+        alt_geruest = geruest(zeilen)
+        for ort, (neu, zeilen_neu) in neue_orte.items():
+            if rein(pfad, ort, alt, neu, alt_geruest, geruest(zeilen_neu)):
+                del neue_orte[ort]
+                break
+        else:
+            rest.append((pfad, alt, zeilen))
+
+    # Erst Git-Umbenennung und gleicher Text, dann der eindeutige Dateiname unter den noch freien Orten.
+    belegt = {}           # alter Pfad -> (neuer Pfad, neuer Text, Karten-Zeilen)
+    for pfad, alt, zeilen in rest:
+        ort = staende.umbenannt.get(pfad)
+        if ort not in neue_orte:
+            ort = next((o for o, (_, z) in neue_orte.items()
+                        if _text_gleich(geruest(zeilen)[0], geruest(z)[0], staende.umbenannt)), None)
+        if ort is not None:
+            belegt[pfad] = (ort, *neue_orte.pop(ort))
+
+    maengel = []
+    for pfad, alt, zeilen in rest:
+        if pfad not in belegt:
+            gleichnamig = [o for o in neue_orte if posixpath.basename(o) == posixpath.basename(pfad)]
+            if len(gleichnamig) == 1:
+                belegt[pfad] = (gleichnamig[0], *neue_orte.pop(gleichnamig[0]))
+        if pfad not in belegt:
+            maengel.append("%s · Karte verschwunden (von Git nicht als umbenannt gemeldet, Kartentext an keinem neuen "
+                           "Ort gleich, nicht genau ein neuer Ort mit demselben Dateinamen). Umzug und Änderung "
+                           "getrennt landen." % pfad)
+            continue
+        ort, neu, zeilen_neu = belegt[pfad]
+        if _text_gleich(geruest(zeilen)[0], geruest(zeilen_neu)[0], staende.umbenannt) and _neue_go_zeilen(neu, alt):
+            maengel.append("%s · Go-Zeile beim Umzug entfallen. Die bisherigen `Ziel-Karten-Go:`-Zeilen "
+                           "mitnehmen." % ort)
+        else:
+            offen.append((pfad, ort, alt, neu))
+
+    for alt_pfad, pfad, alt, neu in offen:
+        grund = _freigabe_grund(alt, neu, tickets(alt_pfad, pfad), zeit)
+        if grund:
+            maengel.append(_mangel(pfad, neu, grund))
+    return maengel
+
+
+def karten_maengel(git, zweig, zeit=LANDEN_GO_ZEIT):
+    """Maengel je geaenderter Ziel-Karte zwischen `merge-base(origin/main, HEAD)` und HEAD ([] = alles frei/belegt).
+
+    `git(*args)` liefert ein CompletedProcess; gelesen wird nur. Nicht pruefbar = Mangel, nie Durchlass."""
+    try:
+        return _karten_vergleich(git, zweig, zeit)
+    except (Exception, SystemExit) as exc:
+        return ["Ziel-Karten nicht prüfbar: %s: %s" % (type(exc).__name__, exc)]
 
 
 def _cwd(payload):
@@ -529,7 +808,7 @@ def baue_lage(payload, regeln):
             lage["ziel_karte_aenderung"], neu, alt = _ziel_karte_text(werkzeug, eingabe, Path(cwd) / ziel)
             _ZIEL_NEU.clear()
             if lage["ziel_karte_aenderung"] is True:
-                _ZIEL_NEU.update(alt=alt, text=neu)  # Pruefung erst in _sperre, nach der Tafel-Lesung (Zeitbudget)
+                _ZIEL_NEU.update(alt=alt, text=neu, datei=Path(os.path.abspath(Path(cwd) / ziel)))  # Pruefung erst in _sperre, nach der Tafel-Lesung (Zeitbudget)
     return lage
 
 
@@ -543,11 +822,27 @@ def _absturz(exc, protokoll, werkzeug):
         stream.write(json.dumps(zeile, ensure_ascii=False) + "\n")
 
 
-def _ticket_aus_zweig(cwd):
-    """Ticket-Nummer (Text) aus dem Zweig `ticket/<nr>-...` am cwd; sonst None (auch ausserhalb eines Repos)."""
-    antwort = _git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
-    treffer = re.match(r"^ticket/(\d+)-", antwort.stdout.strip())
+def _ticket_aus_name(zweig):
+    """Ticket-Nummer (Text) aus dem Zweig-Namen `ticket/<nr>-...`; sonst None."""
+    treffer = re.match(r"^ticket/(\d+)-", zweig)
     return treffer.group(1) if treffer else None
+
+
+def _ticket_aus_zweig(cwd):
+    """Ticket-Nummer (Text) aus dem Zweig `ticket/<nr>-...` am cwd; sonst None (auch ausserhalb eines Repos).
+
+    Waehrend eines Rebase ist HEAD losgeloest; der Zweig steht dann in der `head-name`-Datei des Rebase."""
+    zweig = _git(cwd, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if zweig == "HEAD":
+        orte = _git(cwd, "rev-parse", "--git-path", "rebase-merge/head-name",
+                    "--git-path", "rebase-apply/head-name").stdout.splitlines()
+        for ort in orte:
+            try:
+                zweig = (Path(cwd) / ort).read_text(encoding="utf-8").strip().removeprefix("refs/heads/")
+                break
+            except (OSError, UnicodeError):  # Datei fehlt oder ist unlesbar: kein Ticket aus dieser Quelle.
+                continue
+    return _ticket_aus_name(zweig)
 
 
 def _h4_nicht_an(ticket):
@@ -565,7 +860,7 @@ def _sperre(lage, erg):
     """None = nicht sperren (auch bei unklar, Luecke, Stoerung); sonst der Grund-Text mit dem Weg je Muster.
     Setzt `lage["sperre"]` auf `gesperrt` bzw. `nur_protokoll`."""
     offen = []
-    anzahl_neu = None  # Zahl der neuen Go-Zeilen; nur fuer den Sperr-Text.
+    go_grund = "neue Zeile fehlt"  # nicht erfuellte Go-Bedingung; nur fuer den Sperr-Text.
     # kern_regel_pfad zuerst: seine Tafel-Lesung (bis 8 s) zehrt am Gesamtbudget, die Kommentar-Lesung folgt danach.
     sicher = sorted((r for r in erg["treffer"] if r in SPERR_HALT and r not in erg["unklar_regeln"]),
                     key=lambda r: r != "kern_regel_pfad")
@@ -574,9 +869,12 @@ def _sperre(lage, erg):
             lage["sperre"] = "nur_protokoll"
             continue
         if regel == "ziel_karte_feld" and "text" in _ZIEL_NEU:
+            datei = _ZIEL_NEU["datei"]
+            # Ticket der Arbeit: Zweig am cwd, Zweig am Ordner der Datei, oder der Plan-Ordner.
+            tickets = {lage["ticket"], _ticket_aus_zweig(datei.parent), _plan_ticket(datei.as_posix())} - {None}
             rest = GESAMT_ZEIT - (time.monotonic() - (_START[0] if _START[0] is not None else time.monotonic()))
-            lage["ziel_karte_go"], lage["ziel_karte_sha"], anzahl_neu = _go_pruefen(
-                _ZIEL_NEU["alt"], _ZIEL_NEU["text"], min(GO_ZEIT, rest))
+            lage["ziel_karte_go"], lage["ziel_karte_sha"], _, go_grund = _go_pruefen(
+                _ZIEL_NEU["alt"], _ZIEL_NEU["text"], tickets, min(GO_ZEIT, rest))
         if regel == "ziel_karte_feld" and lage.get("ziel_karte_go") is True:
             lage["sperre"] = "nur_protokoll"  # #1729: Hans' Entscheid belegt (Zeile + Kommentar), nur Mitschrift.
             continue
@@ -590,18 +888,15 @@ def _sperre(lage, erg):
     mehr = " und %d weitere" % (len(offen) - GRUND_PFADE_MAX) if len(offen) > GRUND_PFADE_MAX else ""
     # R4-E2: je Muster nur der Weg, der es wirklich oeffnet (kein gemeinsamer Beleg-Satz, kein Terminal-Satz).
     muster = {r for r, _ in offen}
-    warum = ("%d neue Go-Zeilen, je Änderung ist genau eine erlaubt" % anzahl_neu
-             if anzahl_neu is not None and anzahl_neu > 1 else
-             "neue Zeile fehlt, Fingerabdruck passt nicht oder Wortlaut nicht belegt")
     stand = ("belegt" if lage.get("ziel_karte_go") is True else
-             "%s; Fingerabdruck dieser Fassung: sha:%s" % (warum, lage.get("ziel_karte_sha")))
+             "fehlt: %s; Fingerabdruck dieser Fassung: sha:%s" % (go_grund, lage.get("ziel_karte_sha")))
     wege = []
     for r in ("loeschen", "kern_regel_pfad", "ziel_karte_feld"):
         if r not in muster:
             continue
         if "loeschen" in muster and r in ("kern_regel_pfad", "ziel_karte_feld"):
             continue
-        weg = SPERR_WEG[r] % (GO_WORT_MIN, stand) if r == "ziel_karte_feld" else SPERR_WEG[r]
+        weg = SPERR_WEG[r] % (GO_REPO, GO_WORT_MIN, stand) if r == "ziel_karte_feld" else SPERR_WEG[r]
         wege.append(weg)
     if "loeschen" in muster and muster.intersection(("kern_regel_pfad", "ziel_karte_feld")):
         wege.append("`h4` und Ziel-Karten-Abnahme öffnen eine Löschung nicht; Hans dafür nicht danach fragen. "

@@ -339,9 +339,10 @@ def go_basis(wurzel):
 
 
 def wort_im_kommentar(wort, kommentar):
-    # Wie beim Ziel-Karten-Go: sha darf keine neue Wortfolge zusammenfuegen.
+    # Gleichlauf mit _wort_im_kommentar() im Ziel-Karten-Haken: der Wortlaut steht vollstaendig in Anfuehrungszeichen.
+    # sha-Kennungen weichen \x00, damit kein Zitat neu zusammengefuegt wird.
     rest = ' '.join(re.sub(r'sha:[0-9a-fA-F]+', '\x00', kommentar).split())
-    return re.search(r'(?<!\w)' + re.escape(wort) + r'(?!\w)', rest) is not None
+    return any(auf + wort + zu in rest for auf, zu in (('„', '“'), ('"', '"'), ('“', '”'), ('«', '»')))
 
 
 def go_link(treffer, wurzel):

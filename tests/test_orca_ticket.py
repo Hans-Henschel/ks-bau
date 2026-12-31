@@ -15628,3 +15628,205 @@ def test_5444_24_fremder_eintrag_im_zweiten_versuch(welt_5443, monkeypatch, caps
         assert w.shows[(None, ot.norm(w.basis_dir / "2700"))]["parentWorktreeId"] == fremd
     else:
         assert w.kind_eltern == (fremd if fall == "fremd" else None)
+
+
+# --- #6243 SYS-VERZWEIGUNG-01: Manager steht oben, `## Rolle` im Ticket-Text verdeckt nichts ----------
+
+
+def _manager_ordner_6243(w):
+    """Bestandsordner mit echter Auftragsdatei der Rolle manager."""
+    from scripts import ticket_sitzung
+    ordner = w.basis_dir / "2700"
+    ordner.mkdir(parents=True)
+    w.ziele.append((ordner, "ticket/2700-neuer-bau-test"))
+    ticket_sitzung._auftrag_schreiben(ordner, w.issue, SimpleNamespace(worktrees_dir=None, rolle="manager"))
+    return ordner
+
+
+def _ohne_eltern_6243(w, ausgabe):
+    assert not orca_calls(w, "worktree", "set")
+    for anlage in orca_calls(w, "worktree", "create"):
+        assert "--no-parent" in anlage and "--parent-worktree" not in anlage
+    for verboten in ("Starter nicht eingehaengt", "Kind nicht eingehaengt", "Handgriff: orca worktree set",
+                     "Eltern nachgesetzt"):
+        assert verboten not in ausgabe.out + ausgabe.err
+
+
+@pytest.mark.parametrize("fall", ["oertlich", "titel", "wiederholung", "rechner"])
+def test_6243_1_manager_steht_oben(welt_5327, capsys, fall):
+    # Fehler: ein mit --rolle manager gestartetes Ticket haengt unter der startenden Sitzung.
+    w = welt_5327
+    w.kind_eltern = None
+    args = (["auf", "--titel", "Neuer Manager", "--rolle", "manager"] if fall == "titel"
+            else ["auf", "2700", "--rolle", "manager"])
+    if fall == "rechner":
+        args += ["--rechner", "razer"]
+    assert ot.main(args, naht=w) == 0
+    if fall == "wiederholung":
+        assert ot.main(["auf", "2700"], naht=w) == 0
+    _ohne_eltern_6243(w, capsys.readouterr())
+    if fall == "rechner":
+        befehl = orca_calls(w, "terminal", "create")[0]
+        assert "'--rolle' 'manager'" in befehl[befehl.index("--command") + 1]
+    else:
+        nr = "2701" if fall == "titel" else "2700"
+        assert len(orca_calls(w, "worktree", "create")) == 1
+        assert "Starter-Ticket: #872\n" in (w.basis_dir / nr / "Auftrag.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("ort", ["local", "razer"])
+def test_6243_2_manager_bestand_ohne_rollen_angabe_bleibt_oben(welt_5327, capsys, ort):
+    # Fehler: `auf <nr>` ohne --rolle haengt den vorhandenen Manager-Ordner nachtraeglich ein.
+    w = welt_5327
+    w.kind_eltern = None
+    args = ["auf", "2700"]
+    if ort == "local":
+        _manager_ordner_6243(w)
+    else:
+        w.fern_rolle = "manager"
+        w.eintrag(2700, ort)
+        args += ["--rechner", ort]
+    assert ot.main(args, naht=w) == 0
+    _ohne_eltern_6243(w, capsys.readouterr())
+
+
+@pytest.mark.parametrize("fall", ["parent", "lineage", "eintrag-unlesbar", "github-unlesbar", "razer",
+                                  "razer-laeuft"])
+def test_6243_3_manager_mit_eltern_warnt_laut(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: Manager steht schon unter Eltern (GitHub oder Orca) und niemand erfaehrt es.
+    w = welt_5327
+    if fall == "razer-laeuft":
+        # Ein Manager-Issue traegt keine Planer-Zeile: erst dann liest der Start den fernen Bestand.
+        gh = w.gh
+        monkeypatch.setattr(w, "gh", lambda *a: json.dumps(
+            {"body": "", "parent": w.github_parent, "labels": [], "state": "OPEN"})
+            if a[:2] == ("issue", "view") and a[-1] == "body,parent,labels,state" else gh(*a))
+    w.github_parent = {"number": 3330}
+    args = ["auf", "2700", "--rolle", "manager"]
+    umgebung = ()
+    if fall.startswith("razer"):
+        ordner = w.eintrag(2700, "razer", parent="repo-razer::X:/starter")["path"]
+        args += ["--rechner", "razer"]
+        umgebung = ("--environment", "razer")
+        w.fern_erreichbar = fall == "razer-laeuft"
+        if w.fern_erreichbar:
+            del args[2:4]                          # ohne --rolle: Rolle kommt aus dem fernen Bestand
+            w.fern_rolle = "manager"
+    else:
+        ordner = str(_manager_ordner_6243(w))
+        w.kind_eltern = None if fall == "lineage" else w.starter_wt
+        if fall == "lineage":
+            w.kind_lineage = {"parent": {"workspaceKey": "worktree:fremd::X:/oben"}}
+        if fall == "eintrag-unlesbar":
+            w.kind_eltern, w.kind_lineage = None, "kaputt"
+        if fall == "github-unlesbar":
+            w.parent_fehler = "gh kaputt"
+    assert ot.main(args, naht=w) == 0
+    ausgabe = capsys.readouterr()
+    text = ausgabe.out + ausgabe.err
+    assert "WARNUNG:" in text
+    assert f"gh issue edit 2700 --repo {w.bau_repo()} --remove-parent" in text
+    if fall == "github-unlesbar":
+        assert "gh kaputt" in text and "unlesbar" in text
+    else:
+        assert "#3330" in text
+    assert subprocess.list2cmdline(["orca", "worktree", "set", *umgebung, "--worktree", "path:" + ordner,
+                                    "--no-parent"]) in text
+    if fall == "eintrag-unlesbar":
+        assert "Eltern-Eintrag" in text and "unlesbar" in text
+    assert not orca_calls(w, "worktree", "set")
+    assert "Starter nicht eingehaengt" not in text
+
+
+@pytest.mark.parametrize("fall", ["erreichbar", "beleg"])
+def test_6243_6_fern_rolle_einmal_gelesen(welt_5327, monkeypatch, capsys, fall):
+    # Fehler: die ferne Rolle wird nicht oder ein zweites Mal gelesen und der Manager nicht erkannt.
+    w = welt_5327
+    w.fern_rolle = "manager"
+    erreichbar = fall == "erreichbar"
+    w.fern_erreichbar = erreichbar
+    _5442_github(w, monkeypatch, body="Planer: #872" if erreichbar else "")
+    if erreichbar:
+        w.github_parent = {"number": 3330}
+    ordner = w.eintrag(2700, "razer", parent="repo-razer::X:/starter" if erreichbar else None)["path"]
+    lesungen = []
+    original = ot.fern_lauf
+
+    def fern(naht, umgebung, nr, funktionen, aufruf, ort, **kw):
+        if aufruf.startswith("json.dumps(fern_bestand_vor_ort("):
+            lesungen.append("bestand")
+        elif aufruf.startswith("json.dumps([Naht().rolle(z.pfad)"):
+            lesungen.append("rolle")
+            if not erreichbar:
+                raise ot.Abbruch("zweite Rollen-Lesung kaputt")
+        return original(naht, umgebung, nr, funktionen, aufruf, ort, **kw)
+
+    monkeypatch.setattr(ot, "fern_lauf", fern)
+    assert ot.main(["auf", "2700", "--rechner", "razer"], naht=w) == 0
+    ausgabe = capsys.readouterr()
+    text = ausgabe.out + ausgabe.err
+    assert lesungen == (["rolle"] if erreichbar else ["bestand"])
+    assert not orca_calls(w, "worktree", "set")
+    starts = orca_calls(w, "agent", "launch")
+    if erreichbar:
+        assert not starts
+        assert "gh issue edit 2700 --repo Hans-Henschel/kalter-stern --remove-parent" in text
+        assert subprocess.list2cmdline(["orca", "worktree", "set", "--environment", "razer", "--worktree",
+                                        "path:" + ordner, "--no-parent"]) in text
+    else:
+        assert "Fern-Rolle nicht gelesen" not in text
+        assert starts[0][starts[0].index("--prompt") + 1] == ot.sitzungs_prompt(
+            "manager", "2700", w.issue["title"], ordner)
+
+
+@pytest.mark.parametrize("eintrag", [True, False])
+def test_6243_7_ferne_neuanlage_mit_klon_eintrag_warnt(welt_5327, monkeypatch, capsys, eintrag):
+    # Fehler: ein alter Ziel-Klon legt den neuen Manager-Ordner unter den Klon und niemand erfaehrt es.
+    w = welt_5327
+    pfad = w.remote_klon + ".worktrees/2700"
+    original = w.orca
+
+    def orca(*args, **kw):
+        daten = original(*args, **kw)
+        if args[:2] == ("terminal", "create") and eintrag:
+            w.shows[("razer", ot.norm(pfad))]["parentWorktreeId"] = "repo-razer::" + w.remote_klon
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    assert ot.main(["auf", "2700", "--rolle", "manager", "--rechner", "razer"], naht=w) == 0
+    ausgabe = capsys.readouterr()
+    text = ausgabe.out + ausgabe.err
+    handgriff = subprocess.list2cmdline(["orca", "worktree", "set", "--environment", "razer", "--worktree",
+                                         "path:" + pfad, "--no-parent"])
+    assert (handgriff in text) is eintrag
+    assert ("WARNUNG: Manager #2700" in text) is eintrag
+    assert not orca_calls(w, "worktree", "set")
+
+
+def test_6243_4_planer_unter_eltern_aus_anderem_repo_trotz_fernem_zwilling(welt_5327):
+    # Absicherung (#867): der oertliche Eltern-Ordner eines anderen Repos gewinnt vor dem fernen Zwilling.
+    w = welt_5327
+    oertlich = w.eintrag(867)
+    oertlich["repoId"] = "anderes-repo"
+    w.eintrag(867, "razer")
+    assert ot.main(["auf", "--titel", "Neuer Planer", "--eltern", "867", "--rolle", "planer"], naht=w) == 0
+    assert create_eltern_5165(w) == "id:" + oertlich["id"]
+    assert not orca_calls(w, "worktree", "set")
+
+
+def test_6243_5_rolle_im_ticket_text(auf_welt, monkeypatch):
+    # Fehler: `## Rolle` im Ticket-Text verdeckt die gesetzte Rolle in Auftrag.md.
+    from scripts import sitzung_rolle, ticket_sitzung
+    w = auf_welt
+    w.issue["body"] = "Vorher\r\n\r\n## Rolle\r\nirgendwer\r\n\r\n## Rollen\r\n  ## Rolle\r\n## Rolle"
+    assert ot.main(["auf", "2700", "--rolle", "planer"], naht=w) == 0
+    text = (w.basis_dir / "2700" / "Auftrag.md").read_text(encoding="utf-8")
+    assert sitzung_rolle.rolle_aus_auftragstext(text) == "planer"
+    assert "Vorher\n\n### Rolle\nirgendwer\n\n## Rollen\n  ## Rolle\n### Rolle\n\n(Ticket #2700" in text
+    # Zweite Sicherung: liest der Leser die Rolle nicht zurueck, wird nichts geschrieben.
+    ordner = w.basis_dir / "2702"
+    ordner.mkdir()
+    monkeypatch.setattr(ticket_sitzung, "_ziel_text", lambda body: "## Rolle\nirgendwer")
+    with pytest.raises(SystemExit, match="Rolle"):
+        ticket_sitzung._auftrag_schreiben(ordner, w.issue, SimpleNamespace(worktrees_dir=None, rolle="planer"))
+    assert not (ordner / "Auftrag.md").exists()
