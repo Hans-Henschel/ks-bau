@@ -122,12 +122,14 @@ def test_anlege_abgleich_nennt_alle_felder():
         "Repetition.Duration", "Repetition.StopAtDurationEnd", "Settings.Enabled",
         "MultipleInstances", "ExecutionTimeLimit", "DisallowStartIfOnBatteries",
         "StopIfGoingOnBatteries", "LogonType", "RunLevel", "UserId", "Execute",
-        "Arguments", "WorkingDirectory",
+        "Arguments", "WorkingDirectory", "Description",
     }
     for name in ("soll", "ist"):
         block = abgleich.split(f"${name} = @{{", 1)[1].split("\n    }", 1)[0]
         assert set(re.findall(r"^\s*'?([\w.]+)'? =", block, re.M)) == felder
     for zeile in (
+        "Description = [string]$task.Task.RegistrationInfo.Description",
+        "Description = [string]$angemeldet.Description",
         "'Trigger.Enabled' = $true", "'Settings.Enabled' = $true",
         "'Repetition.Duration' = ''", "'Repetition.StopAtDurationEnd' = $false",
         "DisallowStartIfOnBatteries = $false", "StopIfGoingOnBatteries = $false",

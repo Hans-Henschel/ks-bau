@@ -10,6 +10,9 @@
   PT0S | der Adapter endet ueber Lebenszeichen | keine Stoppuhr.
   IgnoreNew | Doppelstart-Schutz der Aufgabe | dazu die Sperre uebersetzer.lock.
 
+  Vor dem Anlegen muss die Aufgabe in der Routinen-Karte der Werkstatt stehen
+  (docs/worker/routinen_ausserhalb.json, gelesen von scripts/routinen_karte.py),
+  sonst meldet das Cockpit sie als unbekannt.
   Anlegen bleibt Handgriff, diese Vorlage meldet nichts automatisch an:
   1. Den gelandeten ks-bau-Klon nachziehen und diese Vorlage direkt daraus
      lesen. ks_ort_abgleich.py erzeugen mit Schalter repo auf den ks-bau-Klon
@@ -46,6 +49,7 @@
       return ([Security.Principal.NTAccount]$konto).Translate([Security.Principal.SecurityIdentifier]).Value
     }
     $soll = @{
+      Description = [string]$task.Task.RegistrationInfo.Description
       'Trigger.Enabled' = $true
       StartBoundary = [string]$task.Task.Triggers.TimeTrigger.StartBoundary
       'Repetition.Interval' = 'PT15M'
@@ -64,6 +68,7 @@
       WorkingDirectory = [string]$task.Task.Actions.Exec.WorkingDirectory
     }
     $ist = @{
+      Description = [string]$angemeldet.Description
       'Trigger.Enabled' = $trigger.Enabled
       StartBoundary = [string]$trigger.StartBoundary
       'Repetition.Interval' = [string]$trigger.Repetition.Interval
