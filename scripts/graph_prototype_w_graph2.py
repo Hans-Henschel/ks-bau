@@ -2023,12 +2023,13 @@ def build_node(state: GraphState) -> dict:
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
+    if state.get("bau_meldung_ohne_ergebnis"):
+        marke_updates["bau_meldung_ohne_ergebnis"] = False
     # Ticket #1266: HEAD beim Eintritt JEDER Bau-Runde — daran erkennt
     # `commit_node` einen Selbst-Commit des Bauers. Der Schluessel steht
     # immer in der Rueckgabe: ein ausgelassener liesse die Marke der
     # Vorrunde stehen. Lesefehler -> ausdruecklich None (laut), dann wertet
     # `commit_node` kein "HEAD neu".
-    marke_updates["bau_meldung_ohne_ergebnis"] = False
     if state.get("commit_schaden"):
         # Reparatur derselben Runde: gesunde Bau-Dateien sind keine Fremdarbeit.
         marke_updates["commit_schaden"] = False
@@ -2597,10 +2598,10 @@ def _auftrag_mit_diff(prompt_file: str, wurzel: str,
         diff_gross_zeichen=E3_DIFF_GROSS_ZEICHEN)
 
 
-def _bau_bericht_pruefen(wurzel, bau_bericht):
-    """Gemeinsame Berichtsuche; separate Naht fuer hermetische Graph-Tests."""
+def _bau_bericht_pruefen(wurzel, bau_bericht, bau_lief):
+    """Chronik bindet nur nach Bau in diesem Lauf; sonst Dateisuche wie Hand-Audit."""
     from pruef_unterlagen import bau_bericht_pruefen
-    return bau_bericht_pruefen(wurzel, bau_bericht, graph_einlass=True)
+    return bau_bericht_pruefen(wurzel, bau_bericht, graph_einlass=bau_lief)
 
 
 def pruefen_node(state: GraphState) -> dict:
@@ -2615,7 +2616,9 @@ def pruefen_node(state: GraphState) -> dict:
     # Auftrag (die Pruefer stehen im Steuer-Ordner, ein Audit ohne Diff waere
     # ein Audit ohne Bau), dazu die abgenommenen Beispiele des Plans.
     _wurzel, _ = arbeits_wurzel_mit_herkunft(state)
-    _bericht, bericht_grund = _bau_bericht_pruefen(_wurzel, state.get("bau_bericht", ""))
+    _bericht, bericht_grund = _bau_bericht_pruefen(
+        _wurzel, state.get("bau_bericht", ""),
+        _teile.station_lief(state.get("teil"), "bau"))
     if bericht_grund is not None:
         # Vor dem Temp-Auftrag und vor jedem Pruefer-Aufruf: nichts angelegt,
         # nichts zu wiederholen. Alte Pruefwerte sind kein neues Ergebnis.
@@ -2750,9 +2753,10 @@ def pruefen_node(state: GraphState) -> dict:
     vorgaben = state.get("aufrufer_vorgaben")
     if vorgaben is not None and "familien_gelockert" in report:
         updates.update(vorgaben, pruefer_paar_fest=[])
+    if state.get("pruef_bericht_fehlt"):
+        updates["pruef_bericht_fehlt"] = False
     return {
         **updates,
-        "pruef_bericht_fehlt": False,
         "pruefen_returncode": result.returncode,
         "pruefen_verdict": verdict,
         "pruefen_report": report,
@@ -4903,16 +4907,18 @@ def abbruch_node(state: GraphState) -> dict:
     grund_label = ("Grund" if (state.get("pruef_bericht_fehlt")
                               or letzter.get("situation") == eskalation.Situation.BAU_MELDUNG.value)
                    else "Gerissene Grenze / Grund")
+    lage_text = ("" if state.get("pruef_bericht_fehlt") else
+                 "Situation: %s. Fingerabdruck: %s. "
+                 % (letzter.get("situation", "?"), letzter.get("fingerprint", "?")))
     substanz = (
-        "%s Situation: %s. Fingerabdruck: %s. "
+        "%s %s"
         "Stufenverlauf: %s. Zaehler: inhalt=%s infra=%s stale=%s "
         "kontingent=%s (Anzeige, zaehlt nicht gegen die Obergrenze), "
         "Modell-Wechsel=%s. %s: %s. "
         "%s Einwaende der Pruefer: %s"
         % (
             einstieg,
-            letzter.get("situation", "?"),
-            letzter.get("fingerprint", "?"),
+            lage_text,
             " -> ".join(str(e.get("stufe")) for e in (state.get("eskalation_log") or []))
             or "-",
             state.get("versuche_inhalt") or 0,
