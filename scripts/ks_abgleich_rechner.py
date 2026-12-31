@@ -671,9 +671,10 @@ def _kind(argv, mit_ausgabe, umgebung=None, mit_fehlerstrom=False):
 # liest die Soll-Datei (Codex: System-Datei aus `ort`; Claude: `.claude/settings.json` im Hauptordner oder im
 # Werkzeug-Klon) und bei `benutzer` die Dateien aus codex_dateien(), in denen kein KS-Haken stehen darf. Ist
 # "vorhanden" oder Teile "fehlt: a, b[ (Datei fehlt)]", "anders: a (Grund)" und "anders: unbekannter KS-Haken"
-# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor. Nur Codex (`benutzer`): steht in der
-# `config.toml` neben der System-Datei oder neben einer Benutzer-Datei `[features] hooks = false`, kommt
-# "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine unlesbare `config.toml` dort ist nicht messbar.
+# (KS-Eintrag mit nicht erwartetem Namen), bei Orca-Dateien mit Gattung davor. Nur Codex (`benutzer`): ist je
+# Benutzer-Ordner der wirksame Wert von `[features] hooks` (alt: codex_hooks) false - eigene `config.toml`, sonst
+# die neben der System-Datei, sonst an -, kommt "anders: Haken abgeschaltet" dazu (je Gattung einmal); eine
+# unlesbare `config.toml` dort ist nicht messbar.
 # Lesefehler, fremde Form (auch `command` ohne Text oder nicht zerlegbarer KS-Befehl), gesperrter Ordner und
 # unbestimmbarer Ort (auch: Hauptordner waere der Werkzeug-Klon) sind nicht messbar, nie "fehlt".
 def sammle(fragen, wurzel=None):
@@ -1151,12 +1152,15 @@ def sammle(fragen, wurzel=None):
                 dateien = codex_dateien(gesperrt=gesperrt)
                 for pfad, gattung in dateien:
                     benutzer.append((gattung, haken_lesen(pfad, f["marken"]) or []))
-                # `[features] hooks = false` schaltet auch die System-Haken ab.
-                for pfad, gattung in [(ort, None)] + dateien:
-                    daten = toml_lesen(os.path.join(os.path.dirname(str(pfad)), "config.toml"))
-                    merkmale = (daten or {}).get("features")
-                    if isinstance(merkmale, dict) and merkmale.get("hooks") is False:
-                        abgeschaltet.add(gattung)
+                # `[features] hooks = false` (alt: codex_hooks) schaltet auch die System-Haken ab.
+                schalter = []  # [System, dann je Benutzer-Ordner]; None = nicht gesetzt
+                for pfad, _ in [(ort, None)] + dateien:
+                    merkmale = (toml_lesen(os.path.join(os.path.dirname(str(pfad)), "config.toml")) or {}).get("features")
+                    merkmale = merkmale if isinstance(merkmale, dict) else {}
+                    schalter.append(next((merkmale[k] for k in ("hooks", "codex_hooks")
+                                          if type(merkmale.get(k)) is bool), None))
+                abgeschaltet = {g for (_, g), wert in zip(dateien, schalter[1:])
+                                if (schalter[0] if wert is None else wert) is False}
         except ImportError as exc:
             zeile(zid, None, "tomllib fehlt (%s)" % type(exc).__name__)
             continue

@@ -1006,6 +1006,23 @@ def test_fenster_ort_und_werte_aus_soll_datei(tmp_path, monkeypatch):
     zeilen[0]["soll"] = "11"
     ersatz.write_text(json.dumps(soll), encoding="utf-8")
     assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
-    soll["schichten"]["verbund"]["einstellungen"] = []
+    # eine einzelne Zeile oder eine unlesbare Soll-Datei bleibt ein Abbruch; gar keine Zeile ist seit
+    # Audit 8ddd4863a931 Exit 0 statt 2 (test_fenster_ohne_soll_zeilen_kein_fehler)
+    zeilen[0]["soll"] = 11
+    soll["schichten"]["verbund"]["einstellungen"] = zeilen[:1]
     ersatz.write_text(json.dumps(soll), encoding="utf-8")
     assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
+    ersatz.write_text("{kaputt", encoding="utf-8")
+    assert modul.main(["--schreiben"]) == 2 and ziel.read_bytes() == vorher
+
+
+def test_fenster_ohne_soll_zeilen_kein_fehler(tmp_path, monkeypatch, capsys):
+    # Faengt: Installation ohne Fenster-Vorgabe (neutraler Export) endet immer mit Exit 2.
+    modul, _codex, ziel = _fenster_welt(tmp_path, monkeypatch)
+    ersatz = tmp_path / "soll.json"
+    ersatz.write_text(json.dumps({"schichten": {"verbund": {}}}), encoding="utf-8")
+    monkeypatch.setattr(modul, "SOLL_DATEI", ersatz)
+    assert modul.main(["--schreiben"]) == 0
+    assert not ziel.exists()
+    aus = capsys.readouterr()
+    assert "keine Fensterwerte vorgegeben" in aus.out.split("Schritt 3")[1] and "Abbruch" not in aus.err

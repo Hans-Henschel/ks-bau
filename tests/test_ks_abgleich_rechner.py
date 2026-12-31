@@ -2461,7 +2461,11 @@ def test_haken_abgeschaltet_ist_anders(tmp_path, monkeypatch, _konto_unter_tmp):
     for pfad in (system, benutzer, orca):
         _toml(pfad, "[features]\nhooks = true\n")
     assert welt.messen()["ist"] == "vorhanden"
-    for pfad, soll in ((system, "anders: Haken abgeschaltet"), (benutzer, "anders: Haken abgeschaltet"),
+    for pfad in (system, benutzer, orca):
+        _toml(pfad, "[features]\n")
+    # Audit 8ddd4863a931: der Benutzer-Wert gewinnt; der System-Wert zaehlt nur in Ordnern ohne eigenen Wert.
+    beide = "anders: Haken abgeschaltet; Orca-Profil: anders: Haken abgeschaltet"
+    for pfad, soll in ((system, beide), (benutzer, "anders: Haken abgeschaltet"),
                        (orca, "Orca-Profil: anders: Haken abgeschaltet")):
         _toml(pfad, "\ufeff[features]\r\nhooks = false\r\n")
         zeile = welt.messen()
@@ -2472,7 +2476,40 @@ def test_haken_abgeschaltet_ist_anders(tmp_path, monkeypatch, _konto_unter_tmp):
         assert welt.messen()["ist"] == "vorhanden"
     for pfad in (system, benutzer):
         _toml(pfad, "[features]\nhooks = false\n")
+    _toml(orca, "[features]\nhooks = true\n")
     assert welt.messen()["ist"] == "anders: Haken abgeschaltet"   # ohne Doppelnennung
     _toml(orca, "kaputt [")
     zeile = welt.messen()
     assert (zeile["ist"], zeile["lage"]) == (None, "nicht_messbar")
+
+
+def _schalter_welt(tmp_path, monkeypatch):
+    """(welt, system, benutzer, orca): richtige System-Haken, dazu die drei config.toml-Orte."""
+    welt = _HakenWelt(tmp_path, monkeypatch)
+    _schreibe_json(welt.system, welt.richtig())
+    return (welt, welt.system.parent / "config.toml", welt.benutzer.parent / "config.toml",
+            welt.orca / "codex-accounts" / "kennung-7f3a9" / "home" / "config.toml")
+
+
+def test_haken_abgeschaltet_benutzer_wert_gewinnt(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: falscher Alarm, obwohl jeder Codex-Ordner die System-Abschaltung mit true ueberstimmt.
+    welt, system, benutzer, orca = _schalter_welt(tmp_path, monkeypatch)
+    _toml(system, "[features]\nhooks = false\n")
+    for pfad in (benutzer, orca):
+        _toml(pfad, "[features]\nhooks = true\n")
+    assert welt.messen()["ist"] == "vorhanden"
+    _toml(orca, "[features]\n")   # ohne eigenen Wert gilt der System-Wert
+    assert welt.messen()["ist"] == "Orca-Profil: anders: Haken abgeschaltet"
+
+
+def test_haken_abgeschaltet_alter_name(tmp_path, monkeypatch, _konto_unter_tmp):
+    # Faengt: der alte Schalter-Name codex_hooks schaltet ab und der Abgleich meldet "vorhanden".
+    welt, system, benutzer, _orca = _schalter_welt(tmp_path, monkeypatch)
+    for pfad in (system, benutzer):
+        _toml(pfad, "[features]\ncodex_hooks = false\n")
+        assert welt.messen()["ist"] == "anders: Haken abgeschaltet"
+        _toml(pfad, "[features]\ncodex_hooks = false\nhooks = true\n")   # beide: hooks gilt
+        assert welt.messen()["ist"] == "vorhanden"
+        _toml(pfad, "[features]\ncodex_hooks = 0\n")   # kein Wahrheitswert
+        assert welt.messen()["ist"] == "vorhanden"
+        _toml(pfad, "[features]\n")

@@ -54,7 +54,8 @@ REGELN DIESES SKRIPTS:
     Trockenlauf nennt das als Warnung.
 
 SCHRITT 3 (`config.toml`, T6109 E9): Schluessel und Zahlen sind die `einstellung:`-Zeilen aus
-`config/rechner_soll.json` mit `ort` = `SYSTEM_EINSTELLUNGEN` (zwei Ganzzahlen, sonst Exit 2).
+`config/rechner_soll.json` mit `ort` = `SYSTEM_EINSTELLUNGEN` (zwei Ganzzahlen, sonst Exit 2; gar keine
+Zeile: nichts vorgegeben, nichts schreiben, Exit 0).
 Fehlt die Datei, wird sie angelegt; stimmen beide, nichts tun; ein fehlender Schluessel kommt an den
 Anfang (vor jede Tabelle), eine abweichende einfache Zahl-Zeile oberster Ebene wird ersetzt (Kommentar
 bleibt), sonst Abbruch. Vor dem Schreiben wird mit `tomllib` gegengelesen (nur die zwei Schluessel
@@ -498,7 +499,8 @@ def _nach_fehlschlag(pfad, gattung, sicherung, vorher_kaputt):
 
 
 def _fenster_soll():
-    """{Schluessel: Zahl} aus der Soll-Datei; None, wenn nicht genau zwei Ganzzahl-Zeilen da sind."""
+    """{Schluessel: Zahl} aus der Soll-Datei; {} ohne jede Zeile (keine Vorgabe); None, wenn die Datei unlesbar
+    ist oder nicht genau zwei Ganzzahl-Zeilen da sind."""
     try:
         daten = json.loads(SOLL_DATEI.read_text(encoding="utf-8"))
         werte = {z["id"].split(":", 1)[1]: z["soll"]
@@ -506,7 +508,7 @@ def _fenster_soll():
                  if z.get("ort") == SYSTEM_EINSTELLUNGEN and z["id"].startswith("einstellung:")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    if len(werte) != 2 or not all(type(w) is int for w in werte.values()):
+    if werte and (len(werte) != 2 or not all(type(w) is int for w in werte.values())):
         return None
     return werte
 
@@ -549,6 +551,9 @@ def _fenster_einrichten(schreiben):
         sys.stderr.write("Abbruch: die zwei Soll-Zeilen fuer %s fehlen oder sind keine Ganzzahlen "
                          "(nichts geschrieben)\n" % SYSTEM_EINSTELLUNGEN)
         return 2
+    if not werte:
+        print("Keine Aenderung: keine Fensterwerte vorgegeben.")
+        return 0
     soll_zeilen = "".join("%s = %d\n" % paar for paar in werte.items())
     try:
         os.lstat(pfad)
