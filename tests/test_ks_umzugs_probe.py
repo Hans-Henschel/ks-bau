@@ -53,12 +53,11 @@ def baum_hash(ordner, ohne=()):
 def baue_system(wurzel, vorlagen=None):
     """Echt-Stand der Mini-Welt; Rueckgabe: dict mit den Pfaden.
 
-    V7 (Nachtrag Luecke 6 U1 #5029): die Wecker-Vorlagen kommen aus docs/worker, wo es liegt (kalter-stern);
-    im Export ohne Papier-Ordner aus tests/fixtures/worker_vorlagen/docs/worker. `vorlagen` setzt die Quelle ausdruecklich.
+    Die Wecker-Vorlagen kommen immer aus tests/fixtures/worker_vorlagen/docs/worker;
+    die ausgelieferten Muster sind keine Test-Vorlagen. `vorlagen` setzt die Quelle ausdruecklich.
     """
     if vorlagen is None:
-        echt = os.path.join(REPO, "docs", "worker")
-        vorlagen = echt if os.path.isdir(echt) else os.path.join(REPO, "tests", "fixtures", "worker_vorlagen", "docs", "worker")
+        vorlagen = os.path.join(REPO, "tests", "fixtures", "worker_vorlagen", "docs", "worker")
     ort = wurzel / "orig_ort"
     haupt = ort / "Bau_System"
     haupt.mkdir(parents=True)

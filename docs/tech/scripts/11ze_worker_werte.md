@@ -7,6 +7,10 @@ eigenen Werte eingesetzt; fehlt etwas, bricht der Aufruf mit allen fehlenden Nam
 der betroffenen Vorlage und dem Ort zum Eintragen ab, statt halbfertigen Text zu liefern.
 Ohne Lücken bleibt der Text unverändert, auch ohne Werte-Dateien.
 
+Unter `docs/worker/` dieses Repos liegen ausgelieferte Muster. Bis zum Umschalten
+liest der Betrieb weiterhin die Werkstatt; der neue Ordner allein ändert den
+von `werkstatt_wurzel()` gewählten Ort nicht.
+
 ## Zweck und Schnittstellen
 
 `lesen(rel, wurzel=None)` liest UTF-8 als Bytes und erhält die Zeilenenden;
