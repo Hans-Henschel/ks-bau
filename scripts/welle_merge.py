@@ -1239,11 +1239,13 @@ def zweig_steht_auf(repo: str, zweig: str, commit: str) -> bool:
     return ls.returncode == 0 and (ls.stdout.split() or [""])[0] == (_oid(repo, f"{commit}^{{commit}}") or commit)
 
 
-def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = "") -> tuple[str, bool]:
-    """(Grund, weitergezogen). Leerer Grund = der Antrag steht auf `commit`. `weitergezogen`: der Antrag hat einen
-    anderen Kopf und `origin/<zweig>` steht nicht (mehr) auf `commit`. Hinkt nur der PR-Kopf nach (`origin/<zweig>` steht
-    schon auf `commit`), wird er im Takt erneut gelesen, mit Lebenszeichen wie beim Warten auf die Warteschlange.
-    Das Warten endet mit Grund, sobald der Antrag nicht mehr offen ist."""
+def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = "",
+                          traegt_label: bool = False) -> tuple[str, bool]:
+    """(Grund, unbelegt). Leerer Grund = der Antrag steht auf `commit`. `unbelegt`: der Antrag hat einen anderen Kopf
+    und `origin/<zweig>` steht nicht nachweislich auf `commit`. Hinkt nur der PR-Kopf nach (`origin/<zweig>` steht schon
+    auf `commit`), wird er im Takt erneut gelesen, mit Lebenszeichen wie beim Warten auf die Warteschlange.
+    Das Warten endet mit Grund, sobald der Antrag nicht mehr offen ist. Mit `traegt_label` gilt schon eine gescheiterte
+    Zweig-Abfrage als unbelegt und endet sofort; ohne Label wird sie im Takt wiederholt."""
     soll = _oid(repo, f"{commit}^{{commit}}")
     if not soll:
         return f"Commit {commit} nicht lesbar", False
@@ -1263,12 +1265,13 @@ def _pruefweg_kopf_fehler(repo: str, nummer: str, commit: str, gh, zweig: str = 
         if not zweig:
             return abweichung, False
         if zustand != "OPEN":
-            return f"{abweichung}; der Antrag ist nicht mehr offen ({zustand})", False
+            unbelegt = traegt_label and not zweig_steht_auf(repo, zweig, commit)
+            return f"{abweichung}; der Antrag ist nicht mehr offen ({zustand})", unbelegt
         ls = _ls_remote_begrenzt(repo, zweig)
         if ls.returncode != 0:
             fehlschlaege += 1
-            if fehlschlaege >= KS_GATE_FEHLABFRAGEN:
-                return f"{abweichung}; ls-remote origin gescheitert: {gekappt(ls.stderr.strip(), 200)}", False
+            if traegt_label or fehlschlaege >= KS_GATE_FEHLABFRAGEN:
+                return f"{abweichung}; ls-remote origin gescheitert: {gekappt(ls.stderr.strip(), 200)}", traegt_label
         elif (ls.stdout.split() or [""])[0] != soll:
             return abweichung, True
         else:
@@ -1287,8 +1290,10 @@ def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *
     Grund (`landen`: Kommentar am Ticket), None = keiner vermerkt. Repos ohne die Regel bleiben unberuehrt.
     Leer = nichts zu melden, sonst der Grund, nicht einzureihen.
     Ohne `gh` warten die Abrufe an einer Abrufgrenze. Mit `zweig` wird ein nachhinkender PR-Kopf abgewartet.
-    `behalten` (der Antrag wartete schon gueltig): bei einem Fehler bleibt das Label nur, wenn `origin/<zweig>`
-    nachweislich auf `commit` steht und keine Kopf-Abfrage den Zweig weitergezogen gemeldet hat."""
+    Traegt der Antrag das Label (nach dem Setzen oder mit `behalten`), geht es ab, sobald sein Kopf abweicht und
+    `origin/<zweig>` nicht nachweislich auf `commit` steht.
+    `behalten` (der Antrag wartete schon gueltig): bei einem Fehler nach dem Setzen bleibt das Label nur, wenn
+    `origin/<zweig>` nachweislich auf `commit` steht."""
     if gh is None:
         gh = _gh_wartend(time.sleep, time.monotonic)
     try:
@@ -1306,15 +1311,15 @@ def pruefweg_freigeben(repo: str, nummer: str, commit: str, grund: str | None, *
         return (f"Aenderungen an den Pruefungen brauchen das Label {PRUEFWEG_LABEL} und einen vermerkten Grund "
                 f"({', '.join(dateien)}); erneut mit `landen --pruefweg \"{PRUEFWEG_PLATZHALTER}\"`"
                 ).encode("cp1252", "backslashreplace").decode("cp1252")
-    fehler, weitergezogen = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig)
-    # Vor dem Setzen geht nur das Label eines wartenden Antrags ab, dessen Zweig weitergezogen ist.
-    abnehmen = behalten and weitergezogen
+    fehler, unbelegt = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig, traegt_label=behalten)
+    # Vor dem Setzen geht nur das Label eines wartenden Antrags ab, dessen Kopf unbelegt abweicht.
+    abnehmen = behalten and unbelegt
     if not fehler:
         fehler = labels_setzen(repo, nummer, (PRUEFWEG_LABEL,), gh=gh)
         if fehler:
             return fehler
-        fehler, weitergezogen = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig)
-        abnehmen = bool(fehler) and (not behalten or weitergezogen or not zweig_steht_auf(repo, zweig, commit))
+        fehler, unbelegt = _pruefweg_kopf_fehler(repo, nummer, commit, gh, zweig, traegt_label=True)
+        abnehmen = bool(fehler) and (not behalten or unbelegt or not zweig_steht_auf(repo, zweig, commit))
     if abnehmen:
         ab = labels_setzen(repo, nummer, (), (PRUEFWEG_LABEL,), gh=gh)
         if ab:

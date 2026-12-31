@@ -1226,7 +1226,7 @@ def test_audit_r2_pr_link_mit_issues_url_geht_durch(waechter, monkeypatch, tmp_p
     ("ier Felder", "„vier Felder“ sind gut", False),
     ("die gut", "„die sha:abc123 gut“", False),   # das entfernte Token fuegt keine Wortfolge zusammen
 ])
-def test_audit_h1_wortlaut_nur_als_ganzes_wort(waechter, monkeypatch, tmp_path, wort, kommentar, durch):
+def test_audit_h1_wortlaut_nur_als_vollstaendiges_zitat(waechter, monkeypatch, tmp_path, wort, kommentar, durch):
     _kommentar(monkeypatch, ("%s\nsha:%s" % (kommentar, waechter.ziel_karte_abdruck(NEU_PAPIER)), None))
     eingabe = _karte(tmp_path, _go_zeile(waechter, wort=wort))
     aus, zeile = _in_prozess(waechter, monkeypatch, tmp_path, GO_ZWEIG, eingabe, "Edit")

@@ -749,3 +749,28 @@ def test_label_bleibt_nur_bei_belegtem_zweig(tmp_path, monkeypatch, fall):
                             lambda *a: (antworten.pop() if antworten else _fern(kopf))())
     assert welt.landen(pruefweg=GRUND) == 2
     assert "label_weg" in welt.arten()
+
+
+@pytest.mark.parametrize("behalten,koepfe,zustand,spur", [
+    (False, ["soll", "fremd"], "OPEN", ["label", "label_weg"]),
+    (True, ["soll", "fremd"], "OPEN", ["label", "label_weg"]),
+    (True, ["fremd"], "OPEN", ["label_weg"]),
+    (True, ["fremd"], "CLOSED", ["label_weg"]),
+])
+def test_label_faellt_sofort_bei_unbelegtem_kopf(tmp_path, monkeypatch, behalten, koepfe, zustand, spur):
+    welt = Welt(tmp_path, monkeypatch)
+    soll = _git(welt.repo, "rev-parse", "HEAD")
+    antworten = [{"soll": soll, "fremd": "f" * 40}[name] for name in koepfe]
+    takte = []
+    monkeypatch.setattr(wm.time, "sleep", takte.append)
+    monkeypatch.setattr(wm, "_ls_remote_begrenzt",
+                        lambda *a: SimpleNamespace(returncode=128, stdout="", stderr="kein Netz"))
+
+    def gh(args, cwd):
+        antwort = {"headRefOid": antworten.pop(0), "state": zustand}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(antwort), stderr="")
+
+    monkeypatch.setattr(wm, "_gh", gh)
+    assert wm.pruefweg_freigeben(str(welt.repo), "7", soll, GRUND, zweig=ZWEIG, behalten=behalten)
+    # Ohne weiteren Takt: das Label geht mit der ersten abweichenden Antwort ab.
+    assert takte == [] and welt.arten() == spur
