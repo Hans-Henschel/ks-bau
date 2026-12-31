@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -22,7 +23,7 @@ from start_hilfe import verborgen_kwargs
 WARTEZEIT_S = 30
 # 5 s fuer das GESAMTE Aufraeumen (Wert: BAUCH, Auftrag W-MW-2b).
 # Ohne Grenze kann jede Modellwahl an taskkill/join/close haengen.
-# Die Haelfte bleibt fuer direkten Kill, Reaping und Leser-Abschluss reserviert.
+# Die Haelfte bleibt fuer direkten Kill, Reaping und E/A-Abschluss reserviert.
 AUFRAEUMZEIT_S = 5
 FEHLER = "Command Code nicht lesbar"
 MONATE = dict(zip('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(), range(1, 13)))
@@ -51,6 +52,7 @@ def _parse(text, jetzt):
     reset = None
     fehlend = set()
     credits = usage = False
+    leerer_topf = False
     bereich = None
     for zeile in text.splitlines():
         if zeile == 'Credits':
@@ -65,6 +67,9 @@ def _parse(text, jetzt):
             bereich = 'windows'
         if zeile.startswith('Unavailable: '):
             fehlend.update(zeile.removeprefix('Unavailable: ').split(', '))
+        topf = re.fullmatch(r'  Remaining: \$\d+(?:\.\d+)? of \$(\d+(?:\.\d+)?)', zeile)
+        if topf and bereich == 'credits':
+            leerer_topf = float(topf[1]) == 0
         p = re.fullmatch(r'  (\d+(?:\.\d+)?)% used', zeile)
         if p and bereich == 'credits':
             monat = float(p[1])
@@ -87,7 +92,7 @@ def _parse(text, jetzt):
             r = _reset(w[4], jetzt, dauer=dauer, unbenutzt=float(w[2]) == 0)
             z = _zeile('5 Stunden' if kurzzeit else 'Woche', float(w[3]), jetzt, r)
             (kurz if kurzzeit else wochen).append(z)
-    if not credits or not usage or fehlend.intersection({'credits', 'usage'}):
+    if leerer_topf or not credits or not usage or fehlend.intersection({'credits', 'usage'}):
         monat = None
     if 'credits' in fehlend:
         wochen, kurz = [], []
@@ -103,7 +108,7 @@ def _rpc():
         raise OSError()
     argv = list(exe) if isinstance(exe, (tuple, list)) else [exe]
     argv += ['--mode', 'rpc', '--no-session', '--no-context-files', '--no-extensions',
-             '--no-mcp', '--extension', cli_adapter.PI_COMMANDCODE_ERWEITERUNG]
+             '--no-mcp', '--no-tools', '--extension', cli_adapter.PI_COMMANDCODE_ERWEITERUNG]
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                             start_new_session=os.name != 'nt',
@@ -111,6 +116,10 @@ def _rpc():
     ereignisse = queue.Queue()
     def pump():
         try:
+            # Schreiben und Lesen teilen sich die Grenze ab _rpc()-Beginn.
+            # Nimmt pi stdin nicht an, wartet nur dieser Daemon, nie der Aufrufer.
+            proc.stdin.write(json.dumps(dict(id='q', type='prompt', message='/commandcode-quota')) + '\n')
+            proc.stdin.flush()
             for zeile in proc.stdout:
                 ereignisse.put(zeile)
         except Exception:  # Dekodier-/Rohrfehler nie als Thread-Traceback ausgeben.
@@ -120,8 +129,6 @@ def _rpc():
     worker = threading.Thread(target=pump, daemon=True)
     try:
         worker.start()
-        proc.stdin.write(json.dumps(dict(id='q', type='prompt', message='/commandcode-quota')) + '\n')
-        proc.stdin.flush()
         while True:
             rest = WARTEZEIT_S - (time.monotonic() - anfang)
             if rest <= 0:
@@ -135,20 +142,32 @@ def _rpc():
                 continue
             if not isinstance(event, dict):
                 continue
+            if event.get('type') == 'extension_error':
+                raise OSError()
+            if event.get('type') == 'response' and event.get('id') == 'q':
+                if event.get('success') is False:
+                    raise OSError()
+                data = event.get('data')
+                if isinstance(data, dict) and data.get('disposition') in ('started', 'queued'):
+                    # Unbekannter Slash-Befehl: Modellauftrag, keine Kontingent-Antwort.
+                    raise OSError()
             if event.get('type') == 'extension_ui_request' and event.get('method') == 'notify':
                 if event.get('notifyType') in ('error', 'warning'):
                     raise OSError()
                 if event.get('notifyType') == 'info' and isinstance(event.get('message'), str):
-                    return event['message']
+                    text = event['message']
+                    if any(z in ('Credits', 'Usage', 'Usage (billing period)', 'Usage windows:')
+                           or z.startswith('Plan:') for z in text.splitlines()):
+                        return text
     finally:
         _aufraeumen(proc, worker)
 
 
 def _aufraeumen(proc, worker):
-    """Auch ein haengendes taskkill/close darf den Aufrufer nicht festhalten.
+    """Baum zuerst, direkter Kill nur bei Bedarf; Antwort niemals verwerfen.
 
-    OS-Aufraeumen in Daemon-Threads; Fehler nie mit Fremdtext weitergeben.
-    Ein nicht bestaetigter Abschluss macht die Abfrage unlesbar.
+    Normal ein Aufraeum-Daemon; nur bei ausbleibendem Baum-Ende ein zweiter.
+    Auch kill/wait/close sind damit innerhalb der gesamten 5-s-Grenze.
     """
     ende = time.monotonic() + AUFRAEUMZEIT_S
     fehler = []
@@ -156,42 +175,42 @@ def _aufraeumen(proc, worker):
     def rest():
         return max(0, ende - time.monotonic())
 
-    def baum_beenden():
+    def beenden(baum):
         try:
-            cli_adapter._kill_tree(proc)
-        except Exception:
-            fehler.append(True)
-
-    def aufraeumen():
-        try:
-            baum = threading.Thread(target=baum_beenden, daemon=True)
-            baum.start()
-            baum.join(timeout=rest() / 2)
-            if baum.is_alive():
-                fehler.append(True)
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=rest())
-                if proc.poll() is None:
-                    fehler.append(True)
-            except Exception:
-                fehler.append(True)
+            if baum:
+                cli_adapter._kill_tree(proc)
+            elif proc.poll() is None:
+                proc.kill()
+            # Bei erfolglosem Baum-Helfer direkt zum gezielten Kill wechseln.
+            if baum and proc.poll() is None:
+                return
+            proc.wait(timeout=rest())
             worker.join(timeout=rest())
-            if worker.is_alive():
-                fehler.append(True)
-            else:
-                # close neben einem lesenden Thread kann selbst blockieren.
+            if not worker.is_alive():
+                # close neben blockiertem write/read kann selbst blockieren.
                 proc.stdout.close()
-            proc.stdin.close()
+                proc.stdin.close()
         except Exception:
             fehler.append(True)
 
-    abschluss = threading.Thread(target=aufraeumen, daemon=True)
-    abschluss.start()
-    abschluss.join(timeout=rest())
-    if abschluss.is_alive() or fehler:
-        raise OSError(FEHLER)
+    try:
+        baum = threading.Thread(target=lambda: beenden(True), daemon=True)
+        baum.start()
+        baum.join(timeout=rest() / 2)
+        direkt = None
+        if baum.is_alive() or fehler or proc.poll() is None:
+            direkt = threading.Thread(target=lambda: beenden(False), daemon=True)
+            direkt.start()
+            direkt.join(timeout=rest())
+        unbestaetigt = (baum.is_alive() or fehler or proc.poll() is None
+                       or worker.is_alive() or (direkt is not None and direkt.is_alive()))
+    except Exception:
+        unbestaetigt = True
+    if unbestaetigt:
+        try:
+            print('Prozess-Ende nicht bestaetigt', file=sys.stderr)
+        except Exception:  # Auch ein kaputtes stderr verwirft keine Zahlen.
+            pass
 
 
 def lesen(jetzt=None):

@@ -36,7 +36,15 @@ Full detail: https://commandcode.ai/usage
 
 @pytest.fixture
 def rpc(monkeypatch):
-    daten = dict(text=TEXT, art='info', kaputt=False, beendet=[], gestartet=[])
+    daten = dict(text=TEXT, art='info', kaputt=False, beendet=[], gestartet=[],
+                 events=None, gelesen=[], empfangen=[])
+    original_queue = cc.queue.Queue
+    class Ereignisse(original_queue):
+        def get(self, *args, **kw):
+            wert = super().get(*args, **kw)
+            daten['empfangen'].append(wert)
+            return wert
+    monkeypatch.setattr(cc.queue, 'Queue', Ereignisse)
     class Prozess:
         def __init__(self, argv, **kw):
             daten['gestartet'].append((argv, kw))
@@ -44,8 +52,16 @@ def rpc(monkeypatch):
                 raise OSError('KONTONAME ZUGANGSWERT')
             self.returncode = None
             self.stdin = io.StringIO()
-            self.stdout = io.StringIO(json.dumps(dict(type='extension_ui_request',
-                method='notify', notifyType=daten['art'], message=daten['text'])) + '\n')
+            events = daten['events']
+            if events is None:
+                events = [dict(type='extension_ui_request', method='notify',
+                               notifyType=daten['art'], message=daten['text'])]
+            class Ausgabe(io.StringIO):
+                def __next__(self):
+                    zeile = super().__next__()
+                    daten['gelesen'].append(json.loads(zeile))
+                    return zeile
+            self.stdout = Ausgabe(''.join(json.dumps(e) + '\n' for e in events))
         def poll(self):
             return self.returncode
         def kill(self):
@@ -63,7 +79,15 @@ def rpc(monkeypatch):
     return daten
 
 
-def test_volle_ausgabe_wird_zu_zeilen(rpc):
+@pytest.mark.parametrize('vorlauf', [False, True])
+def test_volle_ausgabe_wird_zu_zeilen(rpc, vorlauf):
+    if vorlauf:
+        rpc['events'] = [
+            dict(type='response', id='anderer', success=False),
+            dict(type='response', id='q', success=True, data=dict(disposition='handled')),
+            dict(type='extension_ui_request', method='notify', notifyType='info',
+                 message='KONTONAME ZUGANGSWERT'),
+            dict(type='extension_ui_request', method='notify', notifyType='info', message=TEXT)]
     wert = cc.lesen(jetzt=JETZT)
     assert wert['hinweis'] == ''
     assert wert['anbieter'] == [
@@ -165,13 +189,31 @@ def test_today_ist_erreicht_und_jahr_folgt_der_tagesangabe(rpc, datum, jetzt, re
 
 
 @pytest.mark.parametrize('fall', ['baum_haengt', 'baum_wirft', 'lebt', 'leser_haengt', 'kill_wirft'])
-def test_aufraeumen_haengt_nie_und_beendet_prozess(rpc, monkeypatch, fall):
-    # Nur die OS-/Thread-Grenze simulieren: kein sleep, kein echter Prozess.
-    joins, kills, prozesse = [], [], []
+def test_aufraeumen_haengt_nie_und_beendet_prozess(rpc, monkeypatch, capsys, fall):
+    # Systemgrenzen statt interner Thread-Namen; Events loesen alle Helfer
+    # auch bei rotem Test wieder aus. Kurze Budget-Naht, keine feste Wartezeit.
+    import threading
+    import time
+    freigabe = threading.Event()
+    baum_fertig = threading.Event()
+    leser_fertig = threading.Event()
+    kills, prozesse = [], []
     popen = cc.subprocess.Popen
     def starten(*args, **kw):
         proc = popen(*args, **kw)
         prozesse.append(proc)
+        if fall == 'leser_haengt':
+            original = proc.stdout
+            class Ausgabe:
+                def __iter__(self):
+                    try:
+                        yield from original
+                        assert freigabe.wait(2), 'Testfreigabe fehlt'
+                    finally:
+                        leser_fertig.set()
+                def close(self):
+                    original.close()
+            proc.stdout = Ausgabe()
         def kill():
             kills.append(proc)
             if fall == 'kill_wirft':
@@ -180,41 +222,32 @@ def test_aufraeumen_haengt_nie_und_beendet_prozess(rpc, monkeypatch, fall):
         proc.kill = kill
         return proc
     def baum(proc):
-        if fall == 'baum_wirft':
-            raise OSError('KONTONAME ZUGANGSWERT')
-        # Simuliert ein erfolgloses taskkill, das selbst keinen Fehler meldet.
-    class Thread:
-        def __init__(self, *, target, daemon):
-            self.target = target
-            self.name = target.__name__
-            self.lebendig = False
-        def start(self):
-            if self.name != 'baum_beenden':
-                self.target()
-            elif fall == 'baum_haengt':
-                self.lebendig = True
-            else:
-                self.target()
-            if self.name == 'pump' and fall == 'leser_haengt':
-                self.lebendig = True
-        def join(self, timeout=None):
-            assert timeout is not None, 'Unbegrenztes join'
-            assert 0 <= timeout <= 5
-            joins.append(timeout)
-        def is_alive(self):
-            return self.lebendig
+        try:
+            if fall == 'baum_haengt':
+                assert freigabe.wait(2), 'Testfreigabe fehlt'
+            if fall == 'baum_wirft':
+                raise OSError('KONTONAME ZUGANGSWERT')
+            # Erfolgloses taskkill ohne Fehlermeldung.
+        finally:
+            baum_fertig.set()
     monkeypatch.setattr(cc.subprocess, 'Popen', starten)
     monkeypatch.setattr(cc.cli_adapter, '_kill_tree', baum)
-    monkeypatch.setattr(cc.threading, 'Thread', Thread)
-    wert = cc.lesen(jetzt=JETZT)
-    assert kills == prozesse and len(kills) == 1
-    assert joins
-    assert prozesse[0].poll() is not None or fall == 'kill_wirft'
-    if fall in ('baum_haengt', 'baum_wirft', 'leser_haengt', 'kill_wirft'):
-        assert wert['hinweis'] == cc.FEHLER
-    if fall == 'leser_haengt':
-        assert not prozesse[0].stdout.closed
-    assert 'KONTONAME' not in json.dumps(wert)
+    monkeypatch.setattr(cc, 'AUFRAEUMZEIT_S', .1)
+    anfang = time.monotonic()
+    try:
+        wert = cc.lesen(jetzt=JETZT)
+        assert time.monotonic() - anfang < 1  # Deckel mit Scheduler-Reserve.
+        assert kills == prozesse and len(kills) == 1
+        assert prozesse[0].poll() is not None or fall == 'kill_wirft'
+        assert wert['hinweis'] == ''
+        assert wert['anbieter'][0]['prozent'] == 100
+        aus = json.dumps(wert) + ''.join(capsys.readouterr())
+        assert 'KONTONAME' not in aus and 'ZUGANGSWERT' not in aus
+    finally:
+        freigabe.set()
+        assert baum_fertig.wait(2), 'Aufraeumhelfer blieb stehen'
+        if fall == 'leser_haengt':
+            assert leser_fertig.wait(2), 'Leser blieb stehen'
 
 
 @pytest.mark.parametrize('windows', [False, True])
@@ -229,6 +262,97 @@ def test_start_ohne_schluessel_und_ohne_fenster(rpc, monkeypatch, windows):
     assert kw['env'] == {'PATH': 'probe'}
     assert kw.get('creationflags', 0) == (start_hilfe.CREATE_NO_WINDOW if windows else 0)
     assert kw['start_new_session'] == (cc.os.name != 'nt')
+
+
+@pytest.mark.parametrize('disposition', ['started', 'queued'])
+def test_unbekannter_befehl_startet_keinen_modelllauf(rpc, disposition):
+    rpc['events'] = [dict(type='response', id='q', success=True,
+                          data=dict(disposition=disposition)),
+                     dict(type='extension_ui_request', method='notify',
+                          notifyType='info', message=TEXT)]
+    wert = cc.lesen(jetzt=JETZT)
+    assert wert['hinweis'] == cc.FEHLER
+    assert wert['anbieter'][0]['prozent'] is None
+    assert len(rpc['empfangen']) == 1, 'Nach Modellstart weiter ausgewertet'
+    assert '--no-tools' in rpc['gestartet'][0][0]
+    assert rpc['beendet'][0].poll() is not None
+
+
+@pytest.mark.parametrize('event', [
+    dict(type='response', id='q', success=False, error='KONTONAME ZUGANGSWERT'),
+    dict(type='extension_error', error='KONTONAME ZUGANGSWERT')])
+def test_absage_beendet_sofort(rpc, event, capsys):
+    rpc['events'] = [event, dict(type='extension_ui_request', method='notify',
+                                notifyType='info', message=TEXT)]
+    wert = cc.lesen(jetzt=JETZT)
+    assert wert['hinweis'] == cc.FEHLER
+    assert len(rpc['empfangen']) == 1, 'Nach Absage weiter ausgewertet'
+    assert rpc['beendet'][0].poll() is not None
+    aus = json.dumps(wert) + ''.join(capsys.readouterr())
+    assert 'KONTONAME' not in aus and 'ZUGANGSWERT' not in aus
+
+
+def test_gelesene_zahlen_bleiben_bei_aufraeumfehler(rpc, monkeypatch, capsys):
+    def kaputt(proc):
+        raise OSError('KONTONAME ZUGANGSWERT')
+    monkeypatch.setattr(cc.cli_adapter, '_kill_tree', kaputt)
+    wert = cc.lesen(jetzt=JETZT)
+    assert wert['hinweis'] == ''
+    assert wert['anbieter'][0]['prozent'] == 100
+    assert wert['anbieter'][0]['reset'] is not None
+    aus = capsys.readouterr()
+    assert aus.out == ''
+    assert aus.err == 'Prozess-Ende nicht bestaetigt\n'
+
+
+def test_blockiertes_stdin_haelt_lesegrenze_ein(rpc, monkeypatch, capsys):
+    import threading
+    import time
+    schreibt = threading.Event()
+    freigabe = threading.Event()
+    fertig = threading.Event()
+    prozesse = []
+    popen = cc.subprocess.Popen
+    class Eingabe(io.StringIO):
+        def write(self, text):
+            schreibt.set()
+            try:
+                assert freigabe.wait(2), 'Testfreigabe fehlt'
+                return super().write(text)
+            finally:
+                fertig.set()
+    def starten(*args, **kw):
+        proc = popen(*args, **kw)
+        proc.stdin = Eingabe()
+        prozesse.append(proc)
+        return proc
+    def beenden(proc):
+        proc.kill()
+        freigabe.set()
+    monkeypatch.setattr(cc.subprocess, 'Popen', starten)
+    monkeypatch.setattr(cc.cli_adapter, '_kill_tree', beenden)
+    monkeypatch.setattr(cc, 'WARTEZEIT_S', .05)
+    monkeypatch.setattr(cc, 'AUFRAEUMZEIT_S', .1)
+    anfang = time.monotonic()
+    try:
+        wert = cc.lesen(jetzt=JETZT)
+        assert time.monotonic() - anfang < 1  # Deckel mit Scheduler-Reserve.
+        assert schreibt.is_set()
+        assert wert['hinweis'] == cc.FEHLER
+        assert prozesse[0].poll() is not None
+        assert 'KONTONAME' not in json.dumps(wert) + ''.join(capsys.readouterr())
+    finally:
+        freigabe.set()
+        assert fertig.wait(2), 'Schreiber blieb stehen'
+
+
+def test_leerer_topf_gibt_keine_monatszahl(rpc):
+    rpc['text'] = TEXT.replace('Remaining: $0.10 of $182.13',
+                               'Remaining: $0.00 of $0.00').replace('  100% used', '  0% used')
+    wert = cc.lesen(jetzt=JETZT)
+    assert wert['anbieter'][0]['prozent'] is None
+    assert wert['anbieter'][1]['prozent'] == 0
+    assert wert['kurze_fenster'][0]['prozent'] == 0
 
 
 def test_verbrauch_ohne_abrechnungszeitraum_gibt_keine_monatszahl(rpc):
