@@ -10,10 +10,62 @@ import importlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
 import pytest
 import cockpit_takt_start
 from start_hilfe import verborgen_kwargs
+
+
+# Naechster: test_ausgelieferte_aufgaben_ergeben_mit_vorgaben_gueltige_vorlagen
+# prueft XML/Orts-Platzhalter allgemein, nicht Takt, Aktion und Aufgabenname.
+# Rueckverfolgung: dieser Auftrag, 1 | „Die Vorlage startet alle 15 Minuten nur
+# scripts/cockpit_uebersetzer_start.py“.
+def test_aufgaben_vorlage_cockpit_uebersetzer():
+    from scripts import ks_ort_abgleich as oa
+
+    vorlage = Path(__file__).resolve().parents[1] / "docs/worker/cockpit_uebersetzer.task.xml"
+    assert vorlage.is_file(), "Aufgaben-Vorlage fuer den Uebersetzer fehlt"
+    text = vorlage.read_text(encoding="utf-8")
+    assert "@@{" not in text
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    root = ET.fromstring(text)
+    assert root.tag == "{" + ns["t"] + "}Task"
+    triggers = root.find("t:Triggers", ns)
+    assert triggers is not None and len(triggers) == 1
+    trigger = triggers[0]
+    assert trigger.tag == "{" + ns["t"] + "}TimeTrigger"
+    assert trigger.findtext("t:StartBoundary", namespaces=ns) == "2026-12-01T00:13:00"
+    assert trigger.findtext("t:Enabled", namespaces=ns) == "true"
+    repetition = trigger.find("t:Repetition", ns)
+    assert repetition is not None
+    assert repetition.findtext("t:Interval", namespaces=ns) == "PT15M"
+    assert repetition.find("t:Duration", ns) is None
+    assert repetition.findtext("t:StopAtDurationEnd", namespaces=ns) == "false"
+    principals = root.find("t:Principals", ns)
+    assert principals is not None and len(principals) == 1
+    principal = principals[0]
+    assert principal.tag == "{" + ns["t"] + "}Principal"
+    assert principal.findtext("t:UserId", namespaces=ns) == "KS_CURRENT_USER_PLACEHOLDER"
+    assert principal.findtext("t:LogonType", namespaces=ns) == "InteractiveToken"
+    assert principal.findtext("t:RunLevel", namespaces=ns) == "LeastPrivilege"
+    for key, value in {
+        "MultipleInstancesPolicy": "IgnoreNew", "ExecutionTimeLimit": "PT0S",
+        "DisallowStartIfOnBatteries": "false", "StopIfGoingOnBatteries": "false",
+        "Enabled": "true",
+    }.items():
+        assert root.findtext(f"t:Settings/t:{key}", namespaces=ns) == value, key
+    actions = root.find("t:Actions", ns)
+    assert actions is not None and len(actions) == 1
+    assert actions.attrib["Context"] == principal.attrib["id"]
+    action = actions[0]
+    assert action.tag == "{" + ns["t"] + "}Exec"
+    assert action.findtext("t:Command", namespaces=ns) == "pythonw.exe"
+    assert action.findtext("t:Arguments", namespaces=ns) == r"-B scripts\cockpit_uebersetzer_start.py"
+    assert action.findtext("t:WorkingDirectory", namespaces=ns) == (
+        r"{KS_SYSTEM_ORT}\Bau_System.fremd\ks-bau\_haupt")
+    assert oa.AUFGABEN_NAMEN["cockpit_uebersetzer"] == "KS_cockpit_uebersetzer"
+    assert oa.aufgaben_name(vorlage.name) == "KS_cockpit_uebersetzer"
 
 
 @pytest.mark.parametrize("code", [0, 7])

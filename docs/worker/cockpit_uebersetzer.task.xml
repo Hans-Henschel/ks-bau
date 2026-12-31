@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Vorlage fuer KS_cockpit_uebersetzer (#5209); keine automatische Anmeldung.
+  Wert | Quelle | Folge:
+  15 Minuten (PT15M) | Hans' Ja vom 2026-12-31, Kommentar 8257098244 |
+    ohne neue Eintraege kein Modellaufruf.
+  Startminute 13 | rund 4 Minuten nach dem Sammler, ⚠ BAUCH |
+    versetzter Start statt gleichzeitigem Takt.
+  PT0S | der Adapter endet ueber Lebenszeichen | keine Stoppuhr.
+  IgnoreNew | Doppelstart-Schutz der Aufgabe | dazu die Sperre uebersetzer.lock.
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>KS Cockpit-Uebersetzer: alle 15 Minuten Kurztexte aktualisieren (#5209)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2026-12-01T00:13:00</StartBoundary>
+      <Repetition>
+        <Interval>PT15M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>KS_CURRENT_USER_PLACEHOLDER</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>pythonw.exe</Command>
+      <Arguments>-B scripts\cockpit_uebersetzer_start.py</Arguments>
+      <WorkingDirectory>{KS_SYSTEM_ORT}\Bau_System.fremd\ks-bau\_haupt</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
