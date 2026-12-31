@@ -901,7 +901,7 @@ Handgriff für `\KS_lastwaechter` (nicht installiert). GL-45 (#4951): zählt auc
 Engine-Prozesse (Unity/Unreal) samt Speicher; Stelle `engine` und Import-Weg für
 Fremd-Projekte siehe [11p_startkoordination.md](scripts/11p_startkoordination.md).
 
-## Ort-Unabhängigkeit und Umzugs-Probe — fünf Skripte *(W-KSBAU-8, #3608)*
+## Ort-Unabhängigkeit und Umzugs-Probe — sechs Skripte *(W-KSBAU-8, #3608)*
 
 Ablauf des echten Umzugs (#3517) als Schritt-Liste: `docs/referenz/REFERENZ_Umzug_KS_SYSTEM_ORT.md`. Je Skript Zweck, Dry-run, Risiko, Rollback, Beispiel:
 
@@ -910,6 +910,7 @@ Ablauf des echten Umzugs (#3517) als Schritt-Liste: `docs/referenz/REFERENZ_Umzu
 - `scripts/ks_ort_abgleich.py` (Abgleich, 8.3 bis 8.7): [docs/tech/scripts/11v_ks_ort_abgleich.md](scripts/11v_ks_ort_abgleich.md)
 - `scripts/ks_claude_verlauf.py` (Claude-Verlauf, 8.8): [docs/tech/scripts/11w_ks_claude_verlauf.md](scripts/11w_ks_claude_verlauf.md)
 - `scripts/ks_umzugs_probe.py` (Umzugs-Probe, 8.9): [docs/tech/scripts/11x_ks_umzugs_probe.md](scripts/11x_ks_umzugs_probe.md)
+- `scripts/ks_struktur_migration.py` (Ort neuer Ticket-Ordner umschalten, mit Rückweg, W-KSBAU-6 B′8.2a): [docs/tech/scripts/11zf_ks_struktur_migration.md](scripts/11zf_ks_struktur_migration.md)
 
 ## Produkt/Papier-Sortierung — `scripts/ks_bau_sortierung.py` *(W-KSBAU-3.1, #3545)*
 
