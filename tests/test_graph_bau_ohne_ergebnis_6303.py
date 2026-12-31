@@ -256,3 +256,79 @@ def test_bericht_halt_hat_kurzen_anlass(welt, monkeypatch, tmp_path):
     args, kwargs = spuren[0]
     assert kwargs["anlass"] == "Bau-Bericht fehlt"
     assert "Gesucht:" in args[1] and "Gesucht:" in args[2]
+
+
+@pytest.mark.parametrize("verweis", ["keiner", "fehlend", "vorhanden"])
+def test_grund_nennt_nur_durchsuchte_orte(welt, monkeypatch, tmp_path, verweis):
+    # C: Die Chronik ersetzt die Runtime-Suche, daher muss der Halt dies sagen.
+    # Der Volltext-Verweis nutzt den echten Anzeige-Vertrag aus pruef_unterlagen.
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, True)
+    volltext = runtime / "build_aktuell_out.txt"
+    if verweis == "vorhanden":
+        volltext.write_text("Kein Modell-Bericht", encoding="utf-8")
+    state["bau_bericht"] = ("Keine Ausgabe" if verweis == "keiner" else
+                            f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {volltext}]")
+    updates = gp.pruefen_node(state)
+    grund = updates["abbruch_grund"]
+    assert "Bau-Chronik" in grund
+    if verweis == "keiner":
+        assert "keine angegeben" in grund
+    else:
+        assert str(volltext) in grund
+    assert "andere Dateien" in grund and "nicht" in grund
+    assert "build_*_out.txt" not in grund
+    assert "*.jsonl" not in grund
+
+
+@pytest.mark.parametrize("von", ["test", "pruefung"])
+def test_geerbte_chronik_sperrt_hand_bau_nicht(welt, monkeypatch, tmp_path, von):
+    # D: Ein Hand-Bau darf trotz geerbter leerer Chronik seinen Bericht liefern.
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, True)
+    state.update(bau_bericht="Geerbte Runde ohne Bericht",
+                 teil=gp._teile.teil_pruefen(von, "pruefung"))
+    (runtime / "build_hand_out.txt").write_text(
+        "# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nHand-Bau", encoding="utf-8")
+    aufrufe = []
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                        aufrufe.append(a) or CompletedProcess(a, 0, "GO", ""))
+    updates = gp.pruefen_node(state)
+    assert len(aufrufe) == 1
+    assert updates["pruefen_returncode"] == 0
+    assert not updates.get("abbruch_grund")
+
+
+def test_bericht_halt_zeigt_keine_alte_lage(welt, monkeypatch, tmp_path, capsys):
+    # E: Der alte gruene Test ist nicht die Situation des Bericht-Abbruchs.
+    state, _ = welt
+    _diff(monkeypatch, tmp_path, True)
+    state["eskalation_log"] = [dict(situation="GRUEN", fingerprint="alter-fp")]
+    state.update(gp.pruefen_node(state))
+    gp.abbruch_node(state)
+    text = capsys.readouterr().err
+    assert "Bau-Bericht fehlt" in text
+    assert "Situation: GRUEN" not in text
+    assert "Fingerabdruck: alter-fp" not in text
+
+
+@pytest.mark.parametrize("vorhanden", [False, True])
+@pytest.mark.parametrize("knoten,marke", [("build_node", "bau_meldung_ohne_ergebnis"),
+                                        ("pruefen_node", "pruef_bericht_fehlt")])
+def test_rundenmarke_nur_bei_vorhandener_marke(welt, monkeypatch, tmp_path,
+                                              vorhanden, knoten, marke):
+    # A: Alt-Aufrufer erhalten kein Zusatzfeld; eine gesetzte Marke wird geloescht.
+    state, _ = welt
+    _diff(monkeypatch, tmp_path, False)
+    if vorhanden:
+        state[marke] = True
+    if knoten == "build_node":
+        state.update(welle_id="TEST-6303", build_cli="opencode", build_model="m",
+                     build_task_file=str(tmp_path / "auftrag.md"),
+                     build_out_dir=str(tmp_path))
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                        CompletedProcess(a, 0, "GO", ""))
+    updates = getattr(gp, knoten)(state)
+    assert (marke in updates) is vorhanden
+    if vorhanden:
+        assert updates[marke] is False

@@ -362,9 +362,17 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
             else:
                 teile.append("Bau-Bericht fehlt; der Diff enthält keinen neuen oder "
                              "geänderten Test; die Testfrage entfällt deshalb.")
-            teile.append("Gesucht: übergebener Bau-Bericht, " +
-                         str(runtime / "build_*_out.txt") + " und ausgabe-Pfade aus " +
-                         str(runtime / "bau_berichte" / "*.jsonl"))
+            if graph_einlass and bau_bericht.strip():
+                teile.append("Gesucht: Bau-Chronik (übergebener Bau-Bericht) und "
+                             "ihre Volltext-Pfade: " +
+                             (", ".join(match.group(1) for match in
+                                        VOLLTEXT_PFAD_MUSTER.finditer(bau_bericht))
+                              or "keine angegeben") +
+                             "; andere Dateien in _runtime zählen nicht.")
+            else:
+                teile.append("Gesucht: übergebener Bau-Bericht, " +
+                             str(runtime / "build_*_out.txt") + " und ausgabe-Pfade aus " +
+                             str(runtime / "bau_berichte" / "*.jsonl"))
             if blockade is not None:
                 blockade += "\n" + teile[-1]
     return "\n\n".join(teile), blockade
