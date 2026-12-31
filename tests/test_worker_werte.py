@@ -64,7 +64,9 @@ def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
     monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
     namen = json.loads((ex.REPO / 'config/worker_werte.json').read_bytes())['werte']
     ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
-             **{n: 'Kunst-' + n for n, e in namen.items() if e['vorgabe'] is None})
+             **{n: ('//z/Kunst Ort' if n.endswith('_RECHTE') else
+                    'Z:/Kunst Ort' if n == 'BOT_ORT_BASH' else 'Kunst-' + n)
+                for n, e in namen.items() if e['vorgabe'] is None})
     erwartet = {n + '.SOUL.md' for n in ('ks-chef', 'ks-review', 'ks-spaeher', 'ks-waechter')}
     erwartet |= {n + '.settings.json' for n in ('ks-chef', 'ks-spaeher', 'ks-waechter')}
     ordner = ex.REPO / 'docs/worker/bots'
@@ -75,6 +77,46 @@ def test_ausgelieferte_bots_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
         if name.endswith('.json'):
             rechte = json.loads(text)['permissions']
             assert all(isinstance(rechte[k], list) and rechte[k] for k in ('allow', 'deny')), name
+
+
+# Naechster: test_ausgelieferte_muster_bestehen_ihre_leser prueft keine Auftragskoepfe.
+# Plan Teil 4, Tests je Etappe: ks-bau allein mit neutralen Vorgabewerten.
+def test_ausgelieferte_auftraege_sind_mit_vorgaben_lesbar(tmp_path, monkeypatch):
+    from scripts import worker_werte as ww
+    import worker_start as ws
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    # Tickets/Pfade sind bewusst ohne Vorgabe: ausschliesslich Kunstwerte.
+    ex.werte(tmp_path / 'ablage_zustand/worker_werte_rechner.json',
+             FIXDIENST_TICKET='4711', MANAGER_TICKET='4712',
+             SPIELWISSEN_TICKET='4713', TEMP_RAEUM_ORT=r'Z:\Probe',
+             WERKSTATT_NAME='beispiel-werkstatt')
+    for routine in ('wackler', 'runner', 'schlange', 'prueftermin', 'fixdienst',
+                    'orte-bericht', 'orte-raeumen', 'spielwissen'):
+        text = ww.lesen(routine + '.md', wurzel=ex.REPO)
+        assert '@@{' not in text
+        kopf = ws.auftrag_parsen(text, routine)
+        assert kopf['routine'] == routine and kopf['prosa']
+        if 'meldeziel' in kopf:
+            assert kopf['meldeziel'] in ('4711', '4713')
+
+
+# Naechster: test_wert_wird_in_xml_und_json_maskiert prueft Maskierung,
+# nicht unwirksame Sperrpfade. Plan U5a: Formpruefung der Sperr-Pfade.
+@pytest.mark.parametrize('name', ['BOT_ORT_RECHTE', 'WEITERER_RECHTE', 'BOT_ORT_BASH'])
+@pytest.mark.parametrize('ungueltig', ['X:\\Probe', 'relativ/Probe', '//x/Probe/', 'X:/Probe/', '//xx/Probe', '//x/', '//x/Probe//Teil'])
+def test_sperr_pfade_brauchen_die_rechte_form(welt, name, ungueltig):
+    m = modul(welt, **{name: None, 'TEXT': 'neutral'})
+    ex.werte(welt.rechner, **{name: ungueltig})
+    # Unbenutzte Pfade duerfen einen unabhaengigen Auftrag nicht sperren.
+    assert m.einsetzen('@@{TEXT}', 'probe.md') == 'neutral'
+    with pytest.raises(m.WorkerFehler) as fehler:
+        m.einsetzen('@@{' + name + '}', 'probe.json')
+    assert name in str(fehler.value)
+    assert ('X:/' if name == 'BOT_ORT_BASH' else '//x/') in str(fehler.value)
+    gut = 'X:/Probe/Teil' if name == 'BOT_ORT_BASH' else '//x/Probe/Teil'
+    ex.werte(welt.rechner, **{name: gut})
+    assert m.einsetzen('@@{' + name + '}', 'probe.json') == gut
 
 
 AUFGABEN = tuple(name + '.task.xml' for name in (

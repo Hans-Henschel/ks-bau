@@ -488,7 +488,9 @@ def auftrag_parsen(text, routine):
 
 
 def auftrag_lesen(aussen, root, routine, trocken):
-    """Normal: aus `origin/main`; trocken: aus dem Arbeitsbaum."""
+    """Normal: aus `origin/main`; trocken: Arbeitsbaum; Werte vor dem Kopf-Parser."""
+    import worker_werte
+
     rel = "docs/worker/%s.md" % routine
     if trocken:
         pfad = Path(root) / rel
@@ -497,7 +499,7 @@ def auftrag_lesen(aussen, root, routine, trocken):
         text = pfad.read_text(encoding="utf-8")
     else:
         text = aussen.git("show", "origin/main:" + rel)
-    return auftrag_parsen(text, routine)
+    return auftrag_parsen(worker_werte.einsetzen(text, rel), routine)
 
 
 # --------------------------------------------------------------------------- #

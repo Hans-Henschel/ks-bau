@@ -81,6 +81,15 @@ def _einsetzen(text, herkunft, werte, datei):
     if fehlt:
         raise WorkerFehler('Fehlende oder leere Werte in %s: %s; eintragen in %s' %
                            (herkunft, ', '.join(fehlt), datei))
+    # Nur benutzte Pfade pruefen: ein fremder Auftrag darf unabhaengig bleiben.
+    for n in namen:
+        form = (r'//[a-z]/[^/\\]+(?:/[^/\\]+)*' if n.endswith('_RECHTE') else
+                r'[A-Z]:/[^/\\]+(?:/[^/\\]+)*' if n == 'BOT_ORT_BASH' else None)
+        if form is not None and not re.fullmatch(form, werte[n]):
+            erwartet = 'X:/Ordner' if n == 'BOT_ORT_BASH' else '//x/Ordner'
+            raise WorkerFehler('Wert %s in %s: erwartet %s mit Schraegstrichen, ohne '
+                               'abschliessenden Schraegstrich (Quelle %s)' %
+                               (n, datei, erwartet, herkunft))
     suffix = Path(herkunft).suffix.lower()
     if suffix == '.xml':
         ungueltig = sorted(n for n in namen if '--' in werte[n])

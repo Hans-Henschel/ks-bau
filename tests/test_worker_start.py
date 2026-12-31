@@ -123,6 +123,70 @@ def marken(fake):
     return handlungen(fake)
 
 
+# U1 Beispiele 1/2: test_auftrag_ohne_ticket_gleich_und_ungueltiges_ticket_ignoriert
+# prueft nur den Parser, nicht die Ersetzung auf beiden Lesewegen.
+@pytest.mark.parametrize('trocken', [False, True])
+def test_auftrag_lesen_setzt_werte_ein(ort, tmp_path, monkeypatch, trocken):
+    import worker_werte as ww
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    vorgabe = tmp_path / 'namen.json'
+    vorgabe.write_text(json.dumps({'version': 1, 'werte': {
+        'ZIEL': {'zweck': 'Kunstziel', 'vorgabe': None},
+        'NAME': {'zweck': 'Kunstname', 'vorgabe': 'Erika'}}}), encoding='utf-8')
+    monkeypatch.setattr(ww, 'VORGABE', vorgabe)
+    rechner = tmp_path / 'ablage_zustand/worker_werte_rechner.json'
+    rechner.parent.mkdir(exist_ok=True)
+    rechner.write_text(json.dumps({'version': 1, 'werte': {'ZIEL': '4711'}}), encoding='utf-8')
+    text = re.sub(r'worker_ticket: [0-9]+', 'meldeziel: @@{ZIEL}', AUFTRAG.format(modell='ja')) + '\nGruesse @@{NAME}\n'
+    (ort / 'docs/worker/aufraeumen.md').write_text(text, encoding='utf-8')
+    fake = Fake(ort)
+    monkeypatch.setattr(fake, 'git', lambda *args: text if args == ('show', 'origin/main:docs/worker/aufraeumen.md') else pytest.fail(str(args)))
+    erwartet = ws.auftrag_parsen(text.replace('@@{ZIEL}', '4711').replace('@@{NAME}', 'Erika'), 'aufraeumen')
+    auftrag = ws.auftrag_lesen(fake, ort, 'aufraeumen', trocken)
+    assert auftrag == erwartet
+    assert type(auftrag['meldeziel']) is str  # Parser-Vertrag bleibt unveraendert.
+    assert '@@{' not in auftrag['prosa']
+    # U1 Beispiel 5: kein Laden bei lueckenfreiem Auftrag, ohne Rechner-Datei.
+    monkeypatch.setattr(ww, 'laden', lambda: pytest.fail('Werte ohne Luecke geladen'))
+    fertig = text.replace('@@{ZIEL}', '4711').replace('@@{NAME}', 'Erika')
+    monkeypatch.setattr(fake, 'git', lambda *args: fertig)
+    (ort / 'docs/worker/aufraeumen.md').write_text(fertig, encoding='utf-8')
+    assert ws.auftrag_lesen(fake, ort, 'aufraeumen', trocken) == erwartet
+
+
+# Naechster: test_festes_skript_fehler_ist_fehlschlag prueft Skriptfehler,
+# nicht fehlende Auftragswerte vor Skript, Modell und Kommentar.
+@pytest.mark.parametrize('trocken', [False, True])
+def test_auftrag_lesen_bricht_bei_fehlendem_wert_ab(ort, tmp_path, monkeypatch, trocken):
+    import worker_werte as ww
+
+    monkeypatch.setenv('KS_ABLAGE_ORDNER', str(tmp_path / 'ablage_zustand'))
+    vorgabe = tmp_path / 'namen.json'
+    vorgabe.write_text(json.dumps({'version': 1, 'werte': {
+        'FEHLT': {'zweck': 'Kunstwert', 'vorgabe': None}}}), encoding='utf-8')
+    monkeypatch.setattr(ww, 'VORGABE', vorgabe)
+    text = AUFTRAG.format(modell='ja') + '\n@@{FEHLT}\n'
+    (ort / 'docs/worker/aufraeumen.md').write_text(text, encoding='utf-8')
+    fake = Fake(ort)
+    git = fake.git
+    monkeypatch.setattr(fake, 'git', lambda *args: text if args[0] == 'show' else git(*args))
+    with pytest.raises(ws.WorkerFehler) as fehler:
+        ws.auftrag_lesen(fake, ort, 'aufraeumen', trocken)
+    assert all(s in str(fehler.value) for s in ('FEHLT', 'aufraeumen.md', 'worker_werte_rechner.json'))
+    rc, aus = lauf(ort, fake, trocken=trocken)
+    # V7-Begruendung: Der bestehende Chat-Kurztext kuerzt lange Temp-Pfade;
+    # der vollstaendige Eintragungsort wird oben am echten WorkerFehler geprueft.
+    # kommentar_texte() liest lokale Ablage, nicht ausgehende Ticket-Kommentare.
+    assert rc != 0 and 'FEHLT' in aus
+    assert not fake.adapter_argv and not fake.skript_args and not fake.ticket_kommentare
+    if not trocken:
+        assert len(fake.laeufe) == 1 and fake.laeufe[0]['art'] == 'fehler'
+        assert 'worker_werte_rechner.json' in fake.laeufe[0]['body']
+    else:
+        assert not fake.laeufe
+
+
 # --- Beispiel 7: Ungesichertes melden, am Folgetag nicht erneut ------------------
 def test_ungesichertes_marke_und_keine_wiederholung(ort):
     skript = dict(SKRIPT_AUS, melden=[FALL_9009])
