@@ -237,6 +237,7 @@ def test_nachladen_uebersteht_nullzeichen_nach_absturz(tmp_path, capsys, ende, e
 @pytest.mark.parametrize("zeile", ['{"ereignis": "gemel\n', NULLEN + "kaputt\n"],
                          ids=["ohne_nullzeichen", "kaputt_hinter_nullen"])
 def test_nachladen_bricht_bei_kaputter_zeile_weiter_laut_ab(tmp_path, zeile):
+    """Faengt: die Nullzeichen-Ausnahme verschluckt auch andere kaputte Zeilen."""
     ordner = tmp_path / "start"
     ordner.mkdir()
     (ordner / "lastwaechter.jsonl").write_text(

@@ -4,9 +4,11 @@ Gefangene Fehler: alte Einstellung laeuft weiter, Beenden ohne sicheren Grund, h
 oder zweiter Start, Signal an fremde Prozesse, PowerShell in jedem Takt. Naechster Bestand:
 test_otel_collector.py prueft `ensure`, das fremde Dienste nie anfasst.
 """
+import ctypes
 import json
 import os
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -18,6 +20,9 @@ import otel_collector as oc
 
 PID = 4711
 NEU = 4712
+
+
+ECHTER_STAND = oc._prozess_stand  # vor jeder Attrappe gemerkt
 
 
 class Welt:
@@ -86,6 +91,7 @@ class Welt:
 def welt(tmp_path, monkeypatch):
     w = Welt(tmp_path)
     monkeypatch.setenv("LF_BASIC", "platzhalter")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse.invalid")  # sonst: `dienst_hinweis`
     for name, wert in (("CONFIG_PATH", w.config), ("PID_PATH", w.pid_datei),
                        ("STATE_DIR", w.pid_datei.parent), ("LOG_PATH", w.pid_datei.parent / "otelcol.log"),
                        ("_exe", lambda: str(w.exe)), ("_dienste_abfragen", w.abfragen_),
@@ -344,4 +350,139 @@ def test_prozess_stand_liest_die_befehlszeile():
         # Eigener Interpreter statt Startart: xdist-Worker tragen "pytest" nicht in der Zeile.
         assert "python" in stand[0] and sys.orig_argv[0] in stand[2]
     else:
+        assert stand == oc.UNBEKANNT
+
+
+def echtes_lesen(welt, monkeypatch):
+    """Der echte `_prozess_stand` ueber einem kernel32-Ersatz; `stoerung` laesst ihn scheitern."""
+    lage = types.SimpleNamespace(stoerung=None, fehler=0)
+
+    def open_process(zugriff, erben, pid):
+        lage.fehler = lage.stoerung if lage.stoerung in (5, 87) else 0 if pid in welt.lebend else 87
+        return 0 if lage.fehler else pid
+
+    def exit_code(handle, code):
+        code._obj.value = 0 if lage.stoerung == "ende" else 259
+        return lage.stoerung != "code"
+
+    def name(handle, art, puffer, laenge):
+        puffer.value = welt.lebend[handle][0] + ".exe"
+        return lage.stoerung != "name"
+
+    def zeiten(handle, erzeugt, *rest):
+        ticks = int((welt.lebend[handle][1] + 11644473600) * 1e7)
+        erzeugt._obj.dwHighDateTime, erzeugt._obj.dwLowDateTime = ticks >> 32, ticks & 0xFFFFFFFF
+        return lage.stoerung != "zeiten"
+
+    kern = types.SimpleNamespace(OpenProcess=open_process, GetExitCodeProcess=exit_code,
+                                 QueryFullProcessImageNameW=name, GetProcessTimes=zeiten,
+                                 CloseHandle=lambda handle: 1)
+    echt = getattr(ctypes, "WinDLL", None)  # nur kernel32 ersetzen; die Ablage fragt shell32
+    monkeypatch.setattr(ctypes, "WinDLL",
+                        lambda name, *a, **k: kern if name == "kernel32" else echt(name, *a, **k),
+                        raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: lage.fehler, raising=False)
+    monkeypatch.setattr(oc, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(oc, "_befehlszeile", lambda handle: f'x --config "{welt.pfad}"')
+    monkeypatch.setattr(oc, "_prozess_stand", ECHTER_STAND)
+    return lage
+
+
+# Audit 601ff755551a, cr-1 (nicht feststellbar gilt als beendet). Nachbar: test_prozess_stand_liest_die_befehlszeile.
+@pytest.mark.parametrize("stoerung,lage_erwartet", [(5, "unbekannt"), ("code", "unbekannt"), ("name", "unbekannt"),
+                                                    ("zeiten", "unbekannt"), (87, "beendet"),
+                                                    ("ende", "beendet"), (None, "lebt")])
+def test_beendet_nur_mit_beleg(welt, monkeypatch, stoerung, lage_erwartet):
+    echtes_lesen(welt, monkeypatch).stoerung = stoerung
+    stand = oc._prozess_stand(PID)
+    if lage_erwartet == "beendet":
         assert stand is None
+    elif lage_erwartet == "lebt":
+        assert stand[:2] == ("otelcol-contrib", welt.gestartet)
+    else:
+        assert stand is not None and stand == oc.UNBEKANNT
+
+
+# Audit 601ff755551a, cr-1. Nachbar: test_frist_abgelaufen_kein_hartes_ende_kein_zweiter_start.
+@pytest.mark.parametrize("stoerung", [5, "name"])
+def test_nicht_feststellbares_ende_kein_zweiter_start(welt, tmp_path, monkeypatch, stoerung):
+    welt.pfad = tmp_path / "alt.yaml"
+    welt.endet = False
+    lage = echtes_lesen(welt, monkeypatch)
+
+    def run(befehl, **k):
+        if "konsole-abbruch" in befehl:  # erst nach dem Signal scheitert die Statusabfrage
+            lage.stoerung = stoerung
+        return welt.run(befehl, **k)
+
+    monkeypatch.setattr(oc.subprocess, "run", run)
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [PID] and welt.starts == [] and welt.zeit >= 30
+    assert "nicht belegt (Zustand nicht feststellbar)" in welt.protokoll()[-1]["grund"] and not welt.pid_datei.exists()
+
+
+# Audit 601ff755551a, cr-1. Nachbar: test_neuer_dienst_ohne_antwort_ist_kein_erfolg.
+def test_neuer_dienst_nicht_feststellbar_gilt_nicht_als_beendet(welt, monkeypatch):
+    welt.lebend.clear()
+    lage = echtes_lesen(welt, monkeypatch)
+
+    def popen(befehl, **k):
+        lage.stoerung = 5
+        return welt.popen(befehl, **k)
+
+    monkeypatch.setattr(oc.subprocess, "Popen", popen)
+    assert oc.abgleichen()["zustand"] == "fehlschlag"
+    grund = welt.protokoll()[-1]["grund"]
+    assert "nicht feststellbar" in grund and "beendet" not in grund and welt.zeit >= 30
+
+
+# Audit 601ff755551a, cr-2 (neue PID-Datei nicht anlegbar). Nachbar: test_nicht_beschreibbare_ablage_beendet_nichts.
+@pytest.mark.parametrize("schritt", ["anlegen", "schreiben"])
+def test_neue_datei_nicht_moeglich_beendet_nichts(welt, tmp_path, monkeypatch, schritt):
+    welt.pfad = tmp_path / "alt.yaml"
+
+    def voll(*a, **k):
+        raise OSError(28, "voll")
+
+    if schritt == "anlegen":
+        monkeypatch.setattr(tempfile, "mkstemp", voll)
+    else:
+        echt = os.fdopen
+
+        def fdopen(*a, **k):
+            echt(*a, **k).close()
+            voll()
+
+        monkeypatch.setattr(os, "fdopen", fdopen)
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [] and welt.starts == []
+    assert "nicht beschreibbar" in welt.protokoll()[-1]["grund"]
+    assert list(oc.STATE_DIR.glob("*probe*")) == []
+
+
+# Audit 601ff755551a, cr-2 (PID geht nach Popen verloren). Nachbar: test_nicht_beschreibbare_ablage_beendet_nichts.
+@pytest.mark.parametrize("weg", ["starte", "abgleichen", "ensure"])
+def test_pid_schreibfehler_behaelt_die_nummer(welt, monkeypatch, weg):
+    welt.lebend.clear()
+    echt = Path.write_text
+
+    def write_text(pfad, text, *a, **k):
+        if pfad == oc.PID_PATH:
+            echt(pfad, text[:2], *a, **k)  # halb geschrieben: eine fremde Nummer
+            raise OSError(28, "voll")
+        return echt(pfad, text, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    if weg == "starte":
+        erg = oc.starte_dienst()
+        assert erg["zustand"] == "fehlschlag" and erg["pid"] == NEU
+        grund = erg["grund"]
+    elif weg == "ensure":
+        erg = oc.ensure_dienst()
+        assert erg["zustand"] == "fehlschlag" and erg["gestartet"] is True
+        grund = erg["grund"]
+    else:
+        assert oc.abgleichen()["zustand"] == "fehlschlag"
+        grund = welt.protokoll()[-1]["grund"]
+    assert f"PID {NEU}" in grund and "nicht geschrieben" in grund
+    assert not welt.pid_datei.exists()

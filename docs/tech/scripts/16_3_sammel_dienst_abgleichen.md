@@ -16,6 +16,13 @@ Anmeldung, auch ohne Netz). `ensure` und `stop` sind unverändert.
 dort allein Dienst und Helfer hängen. Das Ende wird am Prozess belegt. Läuft er nach 30 s noch (Messung
 2026-12-30: 0,09 bis 0,39 s; Aufschlag BAUCH), wird nichts hart beendet; der nächste Takt versucht es wieder.
 
+**Beendet nur mit Beleg:** keine Nummer (`OpenProcess` Fehler 87), lesbarer Exit-Code ungleich 259 oder unter der
+Nummer eine andere Startzeit. Scheitert die Abfrage anders, wird bis zur Frist gewartet, dann „Ende nicht belegt“
+ohne zweiten Start; ebenso gilt ein neuer Dienst ohne feststellbaren Zustand weder als beendet noch als gestartet.
+
+**Vor dem Beenden** wird im Zustandsordner probeweise eine neue Datei angelegt, beschrieben und entfernt. Scheitert
+nach dem Start nur das Schreiben der PID-Datei, nennt `dienst_fehler` die Nummer; der nächste Takt fragt sie ab.
+
 **Nach dem Start** wartet `abgleichen` höchstens 30 s, bis der neue Prozess lebt und der Empfänger antwortet
 (Messung 2026-12-30 am echten Dienst: 2,3 s einschließlich Beenden; Aufschlag BAUCH). Endet der Prozess vorher,
 wird sofort gemeldet. In beiden Fällen `dienst_fehler` mit Grund; der nächste Takt fragt neu ab.

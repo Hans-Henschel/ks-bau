@@ -46,6 +46,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -552,6 +553,8 @@ def starte_dienst():
       {"zustand": "laeuft_fremd", "pid": int oder None, "grund": str,
        "konfiguration": <pfad des laufenden Dienstes>}
       {"zustand": "fehlschlag", "pid": None, "grund": str}
+      {"zustand": "fehlschlag", "pid": int, "grund": str}  (Dienst gestartet, aber die
+       PID-Datei liess sich nicht schreiben; `grund` nennt die Nummer)
 
     Der Start bleibt wie er ist: abgeloest vom Elternprozess, Ausgabe in die
     Log-Datei, PID-Datei. Der Dienst ueberlebt den Starter — das ist gewollt,
@@ -604,7 +607,15 @@ def starte_dienst():
                     getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)))
         finally:
             log.close()
-        PID_PATH.write_text("%d\n" % proc.pid, encoding="ascii")
+        try:
+            PID_PATH.write_text("%d\n" % proc.pid, encoding="ascii")
+        except OSError as exc:
+            grund = f"Dienst laeuft als PID {proc.pid}, PID-Datei nicht geschrieben: {exc}"
+            try:  # eine halb geschriebene Nummer koennte einem fremden Programm gehoeren
+                PID_PATH.unlink(missing_ok=True)
+            except OSError as rest:
+                grund += f"; unvollstaendige Datei nicht entfernbar: {rest}"
+            return {"zustand": "fehlschlag", "pid": proc.pid, "grund": grund}
         return {"zustand": "gestartet", "pid": proc.pid, "grund": None}
     except Exception as exc:                                  # noqa: BLE001
         return {"zustand": "fehlschlag", "pid": None, "grund": str(exc)}
@@ -757,7 +768,7 @@ def ensure_dienst(pruef_timeout=ERREICHBAR_TIMEOUT, warte_s=ENSURE_WARTE_S):
                     "grund": FREMD_GRUND,
                     "konfiguration": start["konfiguration"]}
         if start["zustand"] == "fehlschlag":
-            return {"zustand": "fehlschlag", "gestartet": False,
+            return {"zustand": "fehlschlag", "gestartet": start.get("pid") is not None,
                     "grund": start["grund"]}
         # Der Dienst braucht einen Moment, bis er horcht — begrenzt warten,
         # dann messen und das Ergebnis melden (kein Dauer-Aufsicht dahinter).
@@ -849,11 +860,17 @@ def _befehlszeile(handle):
     return ctypes.wstring_at(text.Buffer, text.Length // 2) if text.Buffer else None
 
 
+UNBEKANNT = (None, None, None)
+"""`_prozess_stand`: ob der Prozess lebt, ist nicht feststellbar. Nie als beendet werten."""
+
+
 def _prozess_stand(pid):
     """(Programmname ohne `.exe`, Startzeit als Epoch, Befehlszeile|None) eines LEBENDEN
-    Windows-Prozesses, sonst None."""
-    if os.name != "nt" or not pid or pid <= 0:
+    Windows-Prozesses; None nur, wenn belegt keiner unter `pid` laeuft; sonst UNBEKANNT."""
+    if not pid or pid <= 0:
         return None
+    if os.name != "nt":
+        return UNBEKANNT
     import ctypes
     from ctypes import wintypes
     k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -865,18 +882,20 @@ def _prozess_stand(pid):
     k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
     k.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return None
+    if not handle:  # 87 ERROR_INVALID_PARAMETER: diese Nummer gibt es nicht
+        return None if ctypes.get_last_error() == 87 else UNBEKANNT
     try:
         code = wintypes.DWORD()
-        if not k.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+        if not k.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return UNBEKANNT
+        if code.value != 259:  # STILL_ACTIVE
             return None
         name = ctypes.create_unicode_buffer(32768)
         laenge = wintypes.DWORD(len(name))
         zeiten = [wintypes.FILETIME() for _ in range(4)]
         if (not k.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(laenge))
                 or not k.GetProcessTimes(handle, *[ctypes.byref(z) for z in zeiten])):
-            return None
+            return UNBEKANNT
         ticks = (zeiten[0].dwHighDateTime << 32) | zeiten[0].dwLowDateTime
         # FILETIME zaehlt 100-ns-Schritte seit 1601-01-01.
         return Path(name.value).stem.lower(), ticks / 1e7 - 11644473600, _befehlszeile(handle)
@@ -925,10 +944,17 @@ def _start_hindernis():
         # Die Ausgabe wird nicht uebernommen: sie kann eingesetzte Werte nennen.
         return "Konfiguration ungueltig (validate Exit %d): %s" % (res.returncode, CONFIG_PATH)
     try:
-        # Was `starte_dienst` braucht; die PID-Datei prueft ihr Entfernen in `_abgleich_schritt`.
+        # Was `starte_dienst` braucht: Log oeffnen und eine NEUE Datei anlegen und beschreiben
+        # (die PID-Datei); ihr Entfernen prueft `_abgleich_schritt`.
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "ab"):
             pass
+        nummer, probe = tempfile.mkstemp(dir=STATE_DIR, prefix="otelcol.probe-")
+        try:
+            with os.fdopen(nummer, "wb") as datei:
+                datei.write(b"probe\n")
+        finally:
+            os.unlink(probe)
     except OSError as exc:
         return "Zustandsablage nicht beschreibbar: %s" % exc
     return None
@@ -994,9 +1020,13 @@ def _sanft_beenden(pid, gestartet):
     frist = UHR() + SANFT_FRIST_S
     while True:
         jetzt = _prozess_stand(pid)
-        if jetzt is None or jetzt[1] != stand[1]:
+        # Belegt beendet: keiner unter der Nummer, oder ein anderer (andere Startzeit).
+        if jetzt is None or (jetzt != UNBEKANNT and jetzt[1] != stand[1]):
             return None
         if UHR() >= frist:
+            if jetzt == UNBEKANNT:
+                return (f"Ende von Dienst PID {pid} nicht belegt (Zustand nicht feststellbar); "
+                        "kein zweiter Start, naechster Takt prueft wieder")
             return ("Dienst PID %d endet nicht in %d s; nicht hart beendet, naechster Takt "
                     "versucht es wieder" % (pid, SANFT_FRIST_S))
         SCHLAF(ENDE_TAKT_S)
@@ -1017,11 +1047,15 @@ def _start_bestaetigen(pid):
     """Lebt der neue Dienst und antwortet der Empfaenger? None = ja, sonst der Grund."""
     frist = UHR() + START_FRIST_S
     while True:
-        if _prozess_stand(pid) is None:
+        stand = _prozess_stand(pid)
+        if stand is None:
             return "Dienst PID %d hat sich nach dem Start beendet; Log: %s" % (pid, LOG_PATH)
-        if erreichbar():
+        if stand != UNBEKANNT and erreichbar():
             return None
         if UHR() >= frist:
+            if stand == UNBEKANNT:
+                return (f"Start von Dienst PID {pid} nicht belegt: Zustand nicht feststellbar; "
+                        f"Log: {LOG_PATH}")
             return "Dienst PID %d antwortet %d s nach dem Start nicht" % (pid, START_FRIST_S)
         SCHLAF(ENDE_TAKT_S)
 
@@ -1065,20 +1099,22 @@ def _abgleich_schritt():
                 if _ist_dienst(_prozess_stand(pid), gestartet):
                     _merken(pid)
                 else:
-                    grund += (f"; PID-Datei nicht zurueckgeschrieben: unter PID {pid} laeuft nicht "
-                              "mehr derselbe Dienst")
+                    grund += (f"; PID-Datei nicht zurueckgeschrieben: nicht belegt, dass unter "
+                              f"PID {pid} noch derselbe Dienst laeuft")
             except OSError as exc:
                 grund += "; PID-Datei nicht zurueckgeschrieben: %s" % exc
             return "nichts_getan", grund, "dienst_fehler"
     start = starte_dienst()
-    if start["zustand"] != "gestartet":
-        return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
-                "dienst_fehler")
-    if not os.environ.get("LANGFUSE_BASE_URL", "").strip():
+    # Gestartet ist auch der Dienst, dessen PID-Datei scheiterte (`fehlschlag` mit Nummer).
+    neu = start["zustand"] in ("gestartet", "fehlschlag") and start["pid"]
+    if neu and not os.environ.get("LANGFUSE_BASE_URL", "").strip():
         # Kein Hindernis: mit eigenem Langfuse auf dem Rechner ist der Vorgabewert richtig.
         from herzschlag_nachzug import _protokoll
         _protokoll("dienst_hinweis", grund="LANGFUSE_BASE_URL fehlt in der Umgebung: der Dienst "
                                            "sendet an den Vorgabewert aus der Einstellung")
+    if start["zustand"] != "gestartet":
+        return ("fehlschlag", "Start: %s %s" % (start["zustand"], start["grund"] or ""),
+                "dienst_fehler")
     grund = _start_bestaetigen(start["pid"])
     if grund:
         return "fehlschlag", grund, "dienst_fehler"

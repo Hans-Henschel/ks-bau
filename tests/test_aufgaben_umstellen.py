@@ -529,3 +529,62 @@ def test_nur_eine_abfrage_sieht_unlesbar_kein_exit_0(welt, klon, capsys, fall, u
     assert welt.aufrufe == []
     aus = capsys.readouterr().out
     assert ("nicht lesbar" if fall == "schon_umgestellt" else "ist deaktiviert") in aus
+
+
+# Audit 601ff755551a, Durchsicht "nicht feststellbar gilt als sicher". Nachbar: test_fehler_beim_anlegen_spielt_xml_zurueck.
+def test_unlesbar_vor_dem_wechsel_heisst_nicht_lief_nicht(welt, klon):
+    name = "KS_lastwaechter"
+    vorher = welt.aufgaben[name]
+    neu = au._umgestellt(name, vorher, klon)[0]
+    welt.create_fehler = [name]
+    welt.aufgabe_laeuft = lambda n: False  # nur die Prozessliste koennte ihn zeigen
+    echt, abfragen = welt.prozesse, []
+
+    def prozesse():
+        abfragen.append(1)
+        return ([], [999]) if len(abfragen) <= 2 else echt()
+
+    welt.prozesse = prozesse
+    with pytest.raises(hu.UmstellFehler):
+        au.Umstellung(welt, klon).wechseln(name, vorher, neu)
+    assert welt.skripte(name) == [r"C:\haupt\scripts\lastwaechter.py"]
+
+
+LAUF = r'"C:\haupt\scripts\lastwaechter.py"'
+
+
+# Nachforderung 3 (Lauf nicht eindeutig lesbar). Nachbar: test_unlesbarer_python_prozess_verhindert_zweiten_lauf.
+@pytest.mark.parametrize("wann", ["vorher", "waehrend"])
+@pytest.mark.parametrize("argumente", [
+    f"-X utf8 {LAUF} schleife", f"-Xutf8 {LAUF} schleife", f"-W ignore {LAUF} schleife",
+    f"{LAUF} schleife --laut", f"-X utf8 {LAUF} status --laut"])
+def test_nicht_eindeutiger_lauf_ist_wie_unlesbar(welt, klon, capsys, argumente, wann):
+    fremd = ("KS_lastwaechter" if wann == "vorher" else "von Hand", f'"{PYTHON}" {argumente}')
+    if wann == "vorher":
+        welt.prozessliste[900] = fremd
+    else:
+        echt = welt.schtasks
+
+        def schtasks(*a):
+            if a[0] == "/end" and "KS_lastwaechter" in a:
+                welt.prozessliste[900] = fremd
+            return echt(*a)
+
+        welt.schtasks = schtasks
+    assert lauf(welt, klon, "--ausfuehren") == 1
+    assert not [a for a in welt.aufrufe if a[0] in ("/create", "/run") and a[1] == "KS_lastwaechter"]
+    aus = capsys.readouterr().out
+    assert "nicht eindeutig" in aus and "900" in aus
+    if wann == "vorher":
+        assert welt.aufrufe == []
+
+
+# Nachforderung 3, Gegenprobe: nur das erste Skript-Argument zaehlt, status/lauf sind kein Dauerlauf.
+@pytest.mark.parametrize("argumente", [
+    f"{LAUF} status", f"{LAUF} lauf", f"-X utf8 {LAUF} status",
+    "-m pytest tests/lastwaechter.py", "-Bm pytest lastwaechter.py", "-X utf8 -m pytest lastwaechter.py",
+    "-c pass lastwaechter.py", r"C:\t\suche.py lastwaechter.py", f"-W ignore suche.py {LAUF} schleife"])
+def test_name_nur_als_argument_ist_kein_hindernis(welt, klon, argumente):
+    welt.prozessliste[900] = ("von Hand", f'"{PYTHON}" {argumente}')
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    assert 900 in welt.prozessliste

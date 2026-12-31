@@ -115,37 +115,26 @@ def test_eintrag_ohne_cpu_wird_nie_gezaehlt():
     assert messung.cpu == {} and messung.starts == {}
 
 
-# Audit 47a658496fcb, cr-4. Nachbar: test_kurzer_lauf_schreibt_messdatei (nur Dauer-Modus).
-@pytest.mark.parametrize("argumente,wert", [
-    (["--password", "geheim123"], "geheim123"),
-    (["--token=abc"], "abc"),
-    (["--token", "abc"], "abc"),
-    (["Authorization:", "Bearer", "abc"], "abc"),
-    (["-H", "Authorization: Bearer abc"], "abc"),
-    (["-H", "Authorization: Basic abc"], "abc"),
-    (["Authorization:", "Basic", "abc"], "abc"),
-    (["Authorization: Basic", "abc"], "abc"),
-], ids=["password_getrennt", "token_gleich", "token_getrennt", "bearer_getrennt",
-        "bearer_ein_argument", "basic_ein_argument", "basic_getrennt", "basic_zwei_argumente"])
-def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch, argumente, wert):
+def erfassen(tmp_path, monkeypatch, befehlszeilen, befehl):
+    """Echter --aus-Lauf; nachgestellt sind Uhr, Prozessliste und der Start des Befehls."""
     class Prozess:
-        def __init__(self, pid, ppid):
-            self.pid, self.eltern = pid, ppid
+        def __init__(self, nummer, zeile):
+            self.pid, self.zeile = 11 + nummer, zeile
 
         def oneshot(self):
             return contextlib.nullcontext()
 
         def cmdline(self):
-            return ["prog.exe", *argumente, "rest"]
+            return list(self.zeile)
 
         def exe(self):
-            return "prog.exe"
+            return self.zeile[0]
 
         def name(self):
-            return "prog.exe"
+            return self.zeile[0]
 
         def ppid(self):
-            return self.eltern
+            return self.pid - 1
 
         def create_time(self):
             return 1000.0
@@ -154,18 +143,61 @@ def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch
 
     def process_iter():
         aufrufe.append(1)
-        return [] if len(aufrufe) == 1 else [Prozess(11, 0), Prozess(12, 11)]
+        return [] if len(aufrufe) == 1 else [Prozess(n, z) for n, z in enumerate(befehlszeilen)]
 
     monkeypatch.setattr(km.psutil, "process_iter", process_iter)
     monkeypatch.setattr(km.subprocess, "Popen",
                         lambda *a, **kw: types.SimpleNamespace(pid=1, poll=lambda: None))
     ziel = tmp_path / "e.json"
-    assert km.main(["--aus", str(ziel), "--dauer", "10", "--schritt", "5",
-                    "--", "prog.exe", *argumente, "rest"]) == 0
-    text = ziel.read_text(encoding="utf-8")
-    assert wert not in text
+    assert km.main(["--aus", str(ziel), "--dauer", "10", "--schritt", "5", "--", *befehl]) == 0
+    return ziel.read_text(encoding="utf-8")
+
+
+# Audit 47a658496fcb, cr-4 und 601ff755551a, cr-4. Nachbar: test_kurzer_lauf_schreibt_messdatei.
+@pytest.mark.parametrize("argumente,werte", [
+    (["--password", "geheim123"], ["geheim123"]),
+    (["--password=geheim wort"], ["geheim", "wort"]),
+    (["--token=abc"], ["abc"]),
+    (["--token", "abc"], ["abc"]),
+    (["--secret-key", "abc123"], ["abc123"]),
+    (["AWS_SECRET_ACCESS_KEY=abc123"], ["abc123"]),
+    (['{"password": "abc123"}'], ["abc123"]),
+    (["Authorization: Bearer abc"], ["abc"]),
+    (["-H", "Authorization: Bearer abc"], ["abc"]),
+    (["Authorization:", "Bearer", "abc"], ["abc"]),
+    (["-H", "Authorization: Basic abc"], ["abc"]),
+    (["Authorization:", "Basic", "abc"], ["abc"]),
+    (["Authorization: Basic", "abc"], ["abc"]),
+    (["-p", "geheim"], ["geheim"]),
+    (["https://nutzer:geheim@host/x"], ["geheim"]),
+    (["https://nutzer:geheim@host/x.sh"], ["geheim"]),
+    (["/password:geheim"], ["geheim"]),
+    (["use", "x", "geheim"], ["geheim"]),
+    (["skript.py", "geheim"], ["geheim"]),
+    (["-pgeheim"], ["geheim"]),
+    (["--pw_geheim"], ["geheim"]),
+], ids=["password_getrennt", "password_mit_leerzeichen", "token_gleich", "token_getrennt",
+        "secret_key", "umgebungs_zuweisung", "json_feld", "bearer_ein_argument",
+        "bearer_kopfzeile", "bearer_verteilt", "basic_kopfzeile", "basic_verteilt",
+        "basic_zwei_argumente", "kurzschalter", "adresse", "adresse_als_skript", "schraegstrich",
+        "drittes_wort", "wort_nach_skript", "angehaengter_wert", "name_ungueltig"])
+def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch, argumente, werte):
+    zeile = ["prog.exe", *argumente, "rest"]
+    text = erfassen(tmp_path, monkeypatch, [zeile, zeile], zeile)
+    assert not [w for w in werte if w in text]
     daten = json.loads(text)
     kind = daten["neue_prozesse"][1]
     assert kind["chain"] and "***" in kind["chain"][0]["cmd"]
     for liste in (daten["befehl"], kind["argv"]):
-        assert liste[0] == "prog.exe" and liste[-1] == "rest" and any("***" in x for x in liste)
+        assert liste[0] == "prog.exe" and "***" in " ".join(liste)
+
+
+def test_lesbare_befehle_und_zaehlung_bleiben(tmp_path, uhr, monkeypatch):
+    zeilen = [["gh", "pr", "view"], ["python", "skript.py"], ["python", "-m", "pytest"],
+              ["opencode", "--print-logs", "models"]]
+    daten = json.loads(erfassen(tmp_path, monkeypatch, zeilen, zeilen[2]))
+    assert [p["cmd"] for p in daten["neue_prozesse"]] == [
+        "gh pr view", "python skript.py", "python -m pytest", "opencode --print-logs ***"]
+    assert daten["befehl"] == ["python", "-m", "pytest"]
+    assert daten["zaehlung"]["gh_unterbefehle"] == {"pr view": 1}
+    assert daten["zaehlung"]["opencode_models"] == 1

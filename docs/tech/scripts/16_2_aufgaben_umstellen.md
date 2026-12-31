@@ -39,6 +39,11 @@ danach zählen alle zuletzt unlesbaren. Grund: Ein startender oder endender Proz
 (gemessen 2026-12-30).
 Probelauf und Prüfung vor der ersten Änderung zählen alle aus **einer** gemeinsamen Aufnahme: Was darin
 unlesbar ist, ist ein Hindernis. Nach jedem Ende und Start wird neu aufgenommen.
+Ist vor einem Wechsel nicht feststellbar, ob der Dauerläufer lief, gilt er als gelaufen: Der Rückweg startet ihn.
+
+**Nicht eindeutige Läufe** zählen wie unlesbare PIDs: Ist das erste Skript-Argument eines Python-Prozesses ein
+Dauerläufer, weichen aber Interpreter-Schalter (z. B. `-X utf8`) oder Argumente ab, ist das ein Hindernis.
+`lastwaechter.py status`/`lauf` und Aufrufe, die den Namen nur als Argument tragen (`-m pytest …`), zählen nicht.
 
 **Schon umgestellt** (bei `--zurueck`: „schon wie gesichert“): Ein aktivierter Dauerläufer muss genau einmal
 laufen. Der Probelauf nennt einen fehlenden als Hinweis, einen mehrfachen als Hindernis; `--ausfuehren` und

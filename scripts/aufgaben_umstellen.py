@@ -43,6 +43,8 @@ ABFRAGEN_HOECHSTENS = 5
 
 _SKRIPT = re.compile(r'"[^"]*\.py"|(?<![^\s])[^\s"]+\.py(?![^\s])', re.IGNORECASE)
 _SCHALTER = ("-B", "-u", "-O", "-OO", "-I", "-E", "-s", "-S")
+# Python-Lauf, der einen Dauerlaeufer nennt, aber nicht eindeutig als dieser Lauf lesbar ist.
+UNKLAR = object()
 
 
 class Aussen(hu.Aussen):
@@ -110,18 +112,47 @@ def _umgestellt(name, xml, klon):
     return hu._als_text(baum), neu
 
 
+def _erstes_skript(teile):
+    """(Stelle des ersten Skript-Arguments, unbekannter Schalter davor) oder None bei `-c`,
+    `-m` und `-` (dann ist alles Weitere nur Argument)."""
+    index, fremd = 1, False
+    while index < len(teile) and teile[index].startswith("-"):
+        schalter = teile[index]
+        index += 1
+        if schalter in _SCHALTER:
+            continue
+        fremd = True
+        if schalter == "-":
+            return None
+        if schalter.startswith("--"):
+            index += schalter == "--check-hash-based-pycs"  # mit eigenem Wert
+            continue
+        for stelle, zeichen in enumerate(schalter[1:], 1):
+            if zeichen in "cm":
+                return None
+            if zeichen in "XW":  # der Wert haengt an oder ist das naechste Teil
+                index += stelle == len(schalter) - 1
+                break
+    return (index, fremd) if index < len(teile) else None
+
+
 def _skript_im_prozess(befehl, namen, rest):
-    """Skript-Pfad, wenn die Befehlszeile genau diesen Dauerlaeufer startet, sonst None."""
+    """Skript-Pfad, wenn die Befehlszeile genau diesen Dauerlaeufer startet; UNKLAR, wenn ihr
+    erstes Skript seinen Namen traegt, Schalter oder Argumente aber abweichen; sonst None."""
     teile = hu._zerlegen(befehl)
     if not teile or not ntpath.basename(teile[0]).lower().startswith("python"):
         return None
-    index = 1
-    while index < len(teile) and teile[index] in _SCHALTER:
-        index += 1
-    if (index >= len(teile) or ntpath.basename(teile[index]).lower() not in namen
-            or teile[index + 1:] != rest):
+    fund = _erstes_skript(teile)
+    if fund is None:
         return None
-    return teile[index]
+    index, fremd = fund
+    datei = ntpath.basename(teile[index]).lower()
+    if datei not in namen:
+        return None
+    # Diagnose-Aufrufe des Lastwaechters sind kein Dauerlauf.
+    if datei == "lastwaechter.py" and teile[index + 1:] in (["status"], ["lauf"]):
+        return None
+    return UNKLAR if fremd or teile[index + 1:] != rest else teile[index]
 
 
 class Umstellung:
@@ -191,28 +222,36 @@ class Umstellung:
         return liste, unlesbar
 
     def _prozesse(self, namen, rest, aufnahme=None):
-        """([(PID, Startzeit, Skript)] dieses Dauerlaeufers, [unlesbare Python-PIDs]).
+        """([(PID, Startzeit, Skript)] dieses Dauerlaeufers, [unlesbare oder unklare Python-PIDs]).
 
         Hinter einer unlesbaren PID kann der Dauerlaeufer stecken: solange eine da ist,
         sind weder Ende noch Anzahl belegt. Ohne `aufnahme` wird frisch gefragt (Pflicht nach
         jedem Ende und Start); der Plan reicht seine eine gemeinsame Aufnahme herein.
         """
         liste, unlesbar = (aufnahme or self._liste)()
-        treffer = []
+        treffer, unklar = [], []
         for pid, start, befehl in liste:
             skript = _skript_im_prozess(befehl, namen, rest)
-            if skript:
+            if skript is UNKLAR:
+                unklar.append(pid)
+            elif skript:
                 treffer.append((pid, start, skript))
-        return treffer, unlesbar
+        return treffer, unlesbar + unklar
 
-    def _unlesbar(self, namen, aufnahme):
+    def _unlesbar(self, namen, vorhanden, aufnahme):
         """Hindernis vor der ersten Aenderung, wenn ein Dauerlaeufer betroffen ist."""
         betroffen = [n for n in namen if n in DAUERLAEUFER]
-        unlesbar = aufnahme()[1] if betroffen else []
-        if not unlesbar:
+        offen = {}  # Aufgabe -> PIDs, hinter denen ihr Dauerlaeufer stecken kann
+        for name in betroffen:
+            pids = self._prozesse(set(DAUERLAEUFER[name]), _start_von(vorhanden[name])[1], aufnahme)[1]
+            if pids:
+                offen[name] = pids
+        if not offen:
             return []
-        return ["%d Python-Prozess(e) nicht lesbar (PID %s); ob %s laeuft, ist nicht feststellbar"
-                % (len(unlesbar), ", ".join(map(str, unlesbar)), " bzw. ".join(betroffen))]
+        pids = list(dict.fromkeys(p for liste in offen.values() for p in liste))
+        return [f"{len(pids)} Python-Prozess(e) nicht lesbar oder nicht eindeutig (PID "
+                f"{', '.join(map(str, pids))}; Befehlszeile fehlt, unbekannter Schalter oder andere "
+                f"Argumente); ob {' bzw. '.join(offen)} laeuft, ist nicht feststellbar"]
 
     def _laeufe(self, name, xml, fehlt, mehrfach, aufnahme):
         """Fuer eine Aufgabe, die nicht gewechselt wird: ein aktivierter Dauerlaeufer muss
@@ -264,7 +303,7 @@ class Umstellung:
             if not offen and not unlesbar and not self.a.aufgabe_laeuft(name):
                 return
             if self.a.uhr() >= frist:
-                pids = [str(z[0]) for z in offen] + ["%d nicht lesbar" % p for p in unlesbar]
+                pids = [str(z[0]) for z in offen] + [f"{p} nicht lesbar oder nicht eindeutig" for p in unlesbar]
                 raise UmstellFehler("%s endet nach %d s nicht (PID %s); kein zweiter Start"
                                     % (name, PROZESS_ENDE_S, ", ".join(pids) or "unbekannt"))
             self.a.schlaf(TAKT_S)
@@ -285,9 +324,9 @@ class Umstellung:
             gesehen = richtig
             if not richtig and self.a.uhr() >= frist:
                 if unlesbar:
-                    raise UmstellFehler("%s: Python-Prozess(e) nicht lesbar (PID %s); Anzahl der "
-                                        "Laeufe nicht feststellbar"
-                                        % (name, ", ".join(map(str, unlesbar))))
+                    raise UmstellFehler(f"{name}: Python-Prozess(e) nicht lesbar oder nicht "
+                                        f"eindeutig (PID {', '.join(map(str, unlesbar))}); Anzahl "
+                                        "der Laeufe nicht feststellbar")
                 raise UmstellFehler("%s: nach %d s laeuft nicht genau ein Prozess aus %s"
                                     % (name, START_S, soll))
             self.a.schlaf(TAKT_S)
@@ -301,7 +340,7 @@ class Umstellung:
                 self.a.schlaf(TAKT_S)
                 treffer, unlesbar = self._prozesse(namen, rest)
             if unlesbar or len(treffer) > 1:
-                raise UmstellFehler("%d Prozess(e) gefunden, nicht lesbar: %s"
+                raise UmstellFehler("%d Prozess(e) gefunden, nicht lesbar oder nicht eindeutig: %s"
                                     % (len(treffer), ", ".join(map(str, unlesbar)) or "keine"))
             if treffer:
                 return "Die Aufgabe ist unveraendert und laeuft noch."
@@ -325,7 +364,8 @@ class Umstellung:
             namen = {ntpath.basename(p).lower() for p in (alt_skript, neu_skript)}
             ordner = hu._aktionen(hu._baum(neu))[0][2]
             alt_ordner = hu._aktionen(hu._baum(vorher))[0][2]
-            lief = self.a.aufgabe_laeuft(name) or bool(self._prozesse(namen, alt_rest)[0])
+            # Unlesbare PIDs zaehlen mit: nicht feststellbar heisst nie "lief nicht".
+            lief = self.a.aufgabe_laeuft(name) or any(self._prozesse(namen, alt_rest))
             # Scheitert das Beenden, ist noch nichts geschrieben: kein XML zurueckzuspielen.
             try:
                 self.beenden(name, namen, alt_rest)
@@ -393,7 +433,7 @@ class Umstellung:
                 plan.append((name, vorhanden[name], neu))
             except ABBRUECHE as exc:
                 gruende.append("%s: %s" % (name, hu._grund(exc)))
-        gruende += self._unlesbar(betroffen + [p[0] for p in plan], aufnahme)
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan], vorhanden, aufnahme)
         gruende += self._deaktiviert(plan, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         return plan, gruende, fehlt, mehrfach
@@ -505,7 +545,7 @@ class Umstellung:
                     plan.append((name, jetzt, alt))
         if not gesichert:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
-        gruende += self._unlesbar(betroffen + [p[0] for p in plan], aufnahme)
+        gruende += self._unlesbar(betroffen + [p[0] for p in plan], vorhanden, aufnahme)
         gruende += self._deaktiviert(plan, aufnahme)
         gruende += self._rechte([p[0] for p in plan] + [f[0] for f in fehlt])
         if gruende:
