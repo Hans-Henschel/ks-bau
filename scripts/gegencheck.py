@@ -867,259 +867,33 @@ def kandidaten_pruefer(native_key, kandidaten_fn=None, zuletzt=None, melder=None
                        cli_filter=None, pruef_art=None, freigabe_fn=None,
                        kontingent=None, kontingent_gegenrechnung=False,
                        _sperren=None):
-    """Geordnete Pruefer-Kandidaten fuer diesen Native (bester zuerst).
-
-    Drei Schritte, jeder mit eigener Begruendung:
-      1. HOLEN aus beiden Zugangslisten (`model_registry.alle_kandidaten`).
-       2. AUSSCHLIESSEN — Modelle ohne belegten Hersteller oder ohne
-          Karten-Freigabe `freigabe` (Standard `pruefung`; auch beim Reserve-Zug),
-          und DAS BAU-MODELL (`bau_modell`, SYS-FREMD-REPARATUR-01 W1 E5, Plan D):
-          ausschliessen, nicht zurueckstellen — sonst kehrt es genau im
-          Knappheits-Fall als "zweite Familie" ins Paar zurueck und eine
-          Selbstpruefung saehe aus wie zwei Familien (falsches Gruen). Der
-          Vergleich laeuft ueber das `basismodell`-Karten-Feld: alle Zugaenge
-          desselben Basismodells fallen gemeinsam raus. Kein Karten-Treffer:
-          keine Wirkung. Ein anderes Modell derselben Firma zeigt die Message.
-      3. ORDNEN + REIHUM (pruefer_rotation).
-
-    `kontingent` (E3, SYS-MODELLWAHL-NEU-01 W-MW-2): `None` = Stand selbst lesen,
-    `False` = nicht lesen, sonst der hineingereichte Stand (`kontingent_stand`).
-    Ein als `leer` bewertetes Konto wird uebersprungen und in
-    `statistik["kontingent_leer"]` gemeldet; `ungewiss`+`hinten` bekommt
-    `kontingent_hinten` (waehlbar, hinten).
-
-    Die Wertung sperrt hier NICHTS (S5.3). Ein ungemessenes oder beschaedigt
-    bewertetes Modell steht hinten, nicht draussen.
-    Eine Hinweis-Zeile aus dem Modell-Bericht (modell_hinweise, W3-E2) wird nur
-    gemeldet; sie ordnet und schliesst nichts aus.
-    """
-    melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    bau_modell = _bau_startname(bau_modell)
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    roh = list(zugangsliste(kandidaten_fn))
-
+    """Geordnete Reihe aus der gemeinsamen Wahl; keine eigenen Filter."""
     if native_key not in NATIVE_FAMILIE:
-        raise ValueError("Native-Schluessel %r hat keine bekannte Familie "
-                          "(NATIVE_FAMILIE)" % native_key)
-    try:
-        karte = _pruefkarte(karte_fn)
-    except Exception as exc:                                  # noqa: BLE001
-        raise ValueError("Modellkarte nicht lesbar (%s: %s) — keine Pruef-Freigabe"
-                         % (type(exc).__name__, exc)) from exc
-
-    # Ausschlussmenge des Bauers: alle Basismodelle der Karten-Zeilen, deren
-    # Abrufname dem Bau-Namen gleicht (Basismodell statt Name — mehr Zugaenge).
-    bau_basis = set()
-    if bau_modell is not None and str(bau_modell).strip():
-        bau_basis = {u.get("basismodell") for (_c, _m), u in karte.items()
-                     if _m == str(bau_modell).strip() and u.get("basismodell")}
-
-    zulaessig, unbelegt, ohne_freigabe, bau_gesperrt = [], [], 0, []
-    ausgeschlossen = []
-    cli_urteile = {}
-    import pruefer_rotation                                  # noqa: PLC0415
-    import kontingent_stand                                  # noqa: PLC0415
+        raise ValueError("Native-Schluessel %r hat keine bekannte Familie (NATIVE_FAMILIE)" % native_key)
+    import eskalation
+    import kontingent_stand
+    import modellkarte
     stand = kontingent_stand.stand_wert(kontingent)
-    stand_lesbar = bool(stand and stand.get("lesbar"))
-    # SYS-KONTINGENT-SPERRE-01: die Sperren werden gelesen, bevor die Kandidaten
-    # laufen — smoke schliesst nur leere Konten aus, keine kurze Bremse
-    # (#6187). #6084: belegtes Guthaben schliesst bei jeder automatischen Art
-    # aus; reine Gegenrechnung startet keinen Kandidaten.
-    sperren = (pruefer_rotation.lies_sperren(rotation_pfad)
-               if _sperren is None else _sperren)
-    gebremst = pruefer_rotation.nur_gebremste_konten(sperren)
-    # Die reine Gegenrechnung hebt nur Kontingent-Filter auf, keine Freigabe.
-    smoke_ausschluss = (pruef_art == "smoke" and bool(sperren)
-                       and not kontingent_gegenrechnung)
-    kontingent_aus = []          # (cli, model, familie, bis) der ausgeschlossenen
-    kontingent_leer = []         # (cli, model, familie, bis) der Stand-Ausgeschlossenen
-    guthaben_leer = []           # Teilmenge: nur wegen Guthaben ausgeschlossen (#6084)
-    kontingent_gemeldet = set()
-    erlaubte_clis = _erlaubte_lese_clis(pruef_art, cli_filter, wahl=True)
-    sperr_nr = {}
-    for k in roh:
-        cli, model = k.get("cli"), k.get("model")
-        # #575: eine bewusst gesperrte CLI (umbenannte Startdatei im PATH) wird nie
-        # gezogen — weder fuer Paar noch Reserve noch Ersatzkette (alle kommen von hier).
-        if cli not in sperr_nr:
-            sperr_nr[cli] = _gesperrt_grund(cli) if cli else None
-            if sperr_nr[cli]:
-                melder("[gegencheck] übersprungen: %s gesperrt (#%s)" % (cli, sperr_nr[cli]))
-        if sperr_nr[cli]:
-            ausgeschlossen.append((cli, model, "CLI gesperrt (#%s)" % sperr_nr[cli]))
-            continue
-        fam = familie(model)
-        if fam is None:
-            unbelegt.append("%s/%s" % (cli, model))
-            ausgeschlossen.append((cli, model, "Hersteller unbelegt"))
-            continue
-        if freigabe not in karte.get((cli, model), {}).get("freigabe", ()):
-            ohne_freigabe += 1
-            frei = karte.get((cli, model), {}).get("freigabe", ())
-            ausgeschlossen.append((cli, model, "keine Freigabe '%s' (Karte: %s)"
-                                   % (freigabe, ", ".join(sorted(frei)) or "keine")))
-            continue
-        if erlaubte_clis is not None and cli not in erlaubte_clis:
-            grund = _lese_cli_grund(cli, pruef_art, wahl=True)
-            melder("[gegencheck] HINWEIS: %s/%s ausgeschlossen: %s" % (cli, model, grund))
-            ausgeschlossen.append((cli, model, grund))
-            continue
-        basis = karte.get((cli, model), {}).get("basismodell")
-        ok, grund = _pruef_beleg(basis, pruef_art, freigabe, freigabe_fn, karte_fn)
-        if not ok or grund:
-            melder("[gegencheck] HINWEIS: %s (%s/%s): %s" % (basis, cli, model, grund))
-        if not ok:
-            ausgeschlossen.append((cli, model, grund))
-            continue
-        if bau_basis and basis and basis in bau_basis:
-            bau_gesperrt.append((cli, model))
-            ausgeschlossen.append((cli, model, "Bau-Modell (Basismodell %s) prüft nicht mit" % basis))
-            continue
-        if cli_filter is not None:
-            if cli not in cli_urteile:
-                cli_urteile[cli] = cli_filter(cli)
-                if not cli_urteile[cli][0]:
-                    melder("[gegencheck] HINWEIS (Prüfer-Fähigkeit): %s bleibt waehlbar; Diagnose: %s"
-                           % (cli, cli_urteile[cli][1]))
-                elif "Lese-Grenze unbelegt" in cli_urteile[cli][1]:
-                    melder("[gegencheck] HINWEIS: %s" % cli_urteile[cli][1])
-            # W-PRF-Z1 E2: capability is diagnostic, never an eligibility gate.
-            # The adapter reports an actual start failure on the selected path.
-        kto = konto(model, cli=cli)
-        kontingent_wert = None
-        if stand_lesbar:
-            kontingent_wert = kontingent_stand.bewerte(stand, cli, model, kto)
-            if kontingent_wert["status"] == "leer":
-                bis = kontingent_stand.zeitpunkt(kontingent_wert)
-                if (kto in sperren and kto not in gebremst
-                        and (smoke_ausschluss or sperren[kto].get("grund")
-                             == pruefer_rotation.GRUND_GUTHABEN)):
-                    merker_bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
-                    bis = kontingent_stand.zeit_wahl([bis, merker_bis], spaeteste=True)
-                if kto not in kontingent_gemeldet:
-                    kontingent_gemeldet.add(kto)
-                    melder(kontingent_stand.uebersprungen_meldung(
-                        dict(kontingent_wert, bis=bis.isoformat())))
-                    melder("[gegencheck] Konto %s: Wiederwahl ab %s (Stand und Merker)."
-                           % (kto, kontingent_stand.bis_kurz(bis)))
-                ausgeschlossen.append((cli, model, "Kontingent bis %s (laut Stand leer)"
-                                       % kontingent_stand.bis_kurz(bis)))
-                kontingent_leer.append((cli, model, fam, bis))
-                continue
-        if (kontingent is not False and not kontingent_gegenrechnung
-                and sperren.get(kto, {}).get("grund") == pruefer_rotation.GRUND_GUTHABEN):
-            bis = kontingent_stand.merker_zeit(sperren[kto]["bis"])
-            if kto not in kontingent_gemeldet:
-                kontingent_gemeldet.add(kto)
-                melder("[gegencheck] Konto %s: Guthaben leer; Wiederwahl ab %s."
-                       % (kto, kontingent_stand.bis_kurz(bis)))
-            kontingent_leer.append((cli, model, fam, bis))
-            guthaben_leer.append((cli, model, fam, bis))
-            ausgeschlossen.append((cli, model, "Kontingent bis %s (Guthaben leer)"
-                                   % kontingent_stand.bis_kurz(bis)))
-            continue
-        if smoke_ausschluss:
-            # #3839 E10b: der Praxis-Lauf (smoke) zieht kein Konto mit
-            # unabgelaufener Kontingent-Sperre — ein Lauf auf ein nachweislich
-            # leeres Konto ist bezahlter Leerlauf. Das Ergebnis ist dann sichtbar
-            # NICHT-PRUEFBAR (cmd_check/praxis_lauf) und gibt das Schliessen nie frei.
-            if kto and kto in sperren and kto not in gebremst:
-                bis = kontingent_stand.merker_zeit(sperren[kto].get("bis"))
-                if kto not in kontingent_gemeldet:
-                    kontingent_gemeldet.add(kto)
-                    melder("[gegencheck] ausgeschlossen (smoke): %s Kontingent bis %s"
-                           % (kto, kontingent_stand.bis_kurz(bis)))
-                ausgeschlossen.append((cli, model, "Kontingent bis %s"
-                                       % kontingent_stand.bis_kurz(bis)))
-                kontingent_aus.append((cli, model, fam, bis))
-                continue
-        eintrag = dict(k)
-        eintrag["familie"] = fam
-        # SYS-KONTINGENT-ROUTE-01: das Konto (Route/Wallet) mittragen — GEKOPPELT
-        # mit `sortiere`, das `rang_gesperrt` auf `konto` abgleicht. Ohne dieses
-        # Feld matcht die Kontingent-Sperre ins Leere. `familie` bleibt daneben
-        # fuer die Fremdheits-Pruefung.
-        eintrag["konto"] = kto
-        if kontingent_wert is not None and kontingent_wert.get("hinten"):
-            eintrag["kontingent_hinten"] = True
-        zulaessig.append(eintrag)
-
-    if bau_gesperrt:
-        melder("[gegencheck] HINWEIS: Bau-Modell %r (Basismodell %s) steht "
-               "nicht zur Pruefer-Wahl — das Modell, das gebaut hat, prueft "
-               "nicht mit (ausgeschlossen: %s). (SYS-FREMD-REPARATUR-01 W1 E5)"
-               % (bau_modell, ", ".join(sorted(bau_basis)),
-                  ", ".join("%s/%s" % (c, m) for c, m in bau_gesperrt)))
-
-    if ohne_freigabe:
-        melder("[gegencheck] HINWEIS: %d Kandidat(en) ohne Karten-Freigabe "
-               "'%s' stehen nicht zur Pruefer-Wahl; es bleiben %d "
-               "Kandidat(en)." % (ohne_freigabe, freigabe, len(zulaessig)))
+    rolle = LAUF_ROLLE_OHNE_PRUEF_ART if pruef_art is None else LAUF_ROLLE_JE_PRUEF_ART[pruef_art]
+    try:
+        reihe = eskalation.wahl_reihe(
+            rolle, kandidaten_fn=kandidaten_fn, zuletzt=zuletzt or (), melder=melder,
+            sortier_fn=sortier_fn, rotation_pfad=rotation_pfad, bau_modell=bau_modell,
+            karte_fn=karte_fn, freigabe=freigabe, cli_filter=cli_filter,
+            pruef_art=pruef_art, freigabe_fn=freigabe_fn,
+            kontingent=stand if stand is not None else False,
+            kontingent_gegenrechnung=kontingent_gegenrechnung, _sperren=_sperren)
+    except modellkarte.ModellkarteError as exc:
+        raise ValueError("Modellkarte nicht lesbar — keine Pruef-Freigabe: %s" % exc) from exc
     if statistik is not None:
-        statistik["ausgeschlossen"] = ausgeschlossen
-        statistik["ohne_freigabe"] = ohne_freigabe
-        statistik["familien"] = {k["familie"] for k in zulaessig}
-        # SYS-FREMD-REPARATUR-01 W1 E5: der Abbruch-Grund (FEHLER-VORSTUFE) soll
-        # den Bau-Ausschluss nennen; hier die Buchfuehrung dazu.
-        statistik["bau_ausgeschlossen"] = list(bau_gesperrt)
-        statistik["bau_basis"] = sorted(bau_basis)
-        # #3839 E10b: nur Kontingent-Ausschluesse (smoke) — Grundlage fuer
-        # `nicht_pruefbar` im Bericht.
-        statistik["kontingent_ausgeschlossen"] = list(kontingent_aus)
-        statistik["kontingent_leer"] = list(kontingent_leer)
-        statistik["guthaben_leer"] = list(guthaben_leer)
-
-    if unbelegt:
-        gezeigt = ", ".join(sorted(unbelegt)[:RECHERCHE_MELDUNG_MAX])
-        rest = len(unbelegt) - min(len(unbelegt), RECHERCHE_MELDUNG_MAX)
-        melder("[gegencheck] HINWEIS: %d Modell(e) ohne belegten Hersteller "
-               "stehen nicht zur Pruefer-Wahl — das ist eine Recherche-Frage, "
-               "keine Wertung (model_registry.recherche_meldung): %s%s"
-               % (len(unbelegt), gezeigt,
-                  " (+%d weitere)" % rest if rest else ""))
-
-    # SYS-KONTINGENT-SPERRE-01: gesperrte Konten werden ans Ende sortiert,
-    # NICHT ausgeschlossen — sonst koennte die Sperre die fail-closed-Paarbildung
-    # aushebeln und die Pflichtpruefung ganz verhindern. Faellt der Vermerk aus,
-    # ist die Menge leer und alles bleibt wie vorher (fail-soft).
-    # BENANNTE AUSNAHME (#3839 E10b): bei `pruef_art == "smoke"` (Praxis-Lauf, kein
-    # Urteil ueber Code) schliesst die Wahl leere, nicht nur gebremste Konten aus;
-    # das Ergebnis ist dann sichtbar NICHT-PRUEFBAR und gibt das Schliessen nie frei,
-    # es wird also keine Pflichtpruefung verhindert. #6084: Guthaben ist bereits
-    # fuer alle Arten entfernt und darf nicht als "nur hinten" gemeldet werden.
-    hinten = {k: v for k, v in sperren.items()
-              if (kontingent is False or kontingent_gegenrechnung
-                  or v.get("grund") != pruefer_rotation.GRUND_GUTHABEN)
-              and not (smoke_ausschluss and any(
-                  konto(m, cli=c) == k for c, m, _f, _b in kontingent_aus))}
-    if hinten:
-        melder("[gegencheck] HINWEIS: %d Konto/Route(n) stehen HINTEN, nicht draussen: %s"
-               % (len(hinten), ", ".join(
-                   "%s (%s)" % (k, "gebremst" if k in gebremst else "Kontingent-Sperre")
-                   for k in sorted(hinten))))
-    if sortier_fn:
-        geordnet = sortier_fn(zulaessig)
-    else:
-        geordnet = pruefer_rotation.sortiere(zulaessig, gesperrt=sperren)
-    import modell_hinweise                                   # noqa: PLC0415
-    modell_hinweise.melde(geordnet, "pruefer", "[gegencheck]", melder)
-    rotiert = pruefer_rotation.reihum(geordnet, zuletzt or [])
-    # #4034: reihum darf nie-benutzte gesperrte Konten nicht vor freie heben.
-    # E3: `kontingent_hinten` (voll+alt) laeuft stabil zusammen mit den
-    # Merker-Konten nach hinten; waehlbar bleibt es. Kein Ausschluss.
-    geordnet = sorted(rotiert, key=lambda k: (
-        pruefer_rotation.sperr_rang(k.get("konto"), sperren),
-        bool(k.get("kontingent_hinten"))))
-    # #5420: erst NACH Sortierung und reihum den Startnamen einsetzen. Nur ein
-    # umbenannter Eintrag traegt zusaetzlich `platz` (optionales Feld): unter
-    # diesem Namen zaehlt ihn der Reihum-Vermerk.
-    import model_registry                                    # noqa: PLC0415
+        statistik.update(reihe.statistik)
     ausgang = []
-    for k in geordnet:
-        start = model_registry.startname(k["model"], aufgabe="pruefung")
-        ausgang.append(k if start == k["model"]
-                       else dict(k, model=start, platz=k["model"]))
+    for w in reihe.wahlen:
+        k = dict(cli=w.cli, model=w.startname, familie=familie(w.model), konto=w.konto,
+                 denkstufe=w.denkstufe, wahl_grund=w.grund)
+        if w.startname != w.model:
+            k['platz'] = w.model
+        ausgang.append(k)
     return ausgang
 
 
