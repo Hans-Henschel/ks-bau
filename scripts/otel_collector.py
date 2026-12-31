@@ -43,6 +43,7 @@ Ausgaben ASCII-sicher (Windows cp1252).
 import argparse
 import ntpath
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -984,6 +985,25 @@ def _start_hindernis():
     return None
 
 
+VORGABE_ADRESSE = re.compile(r"(?m)^[^#\n]*\$\{env:LANGFUSE_BASE_URL:-([^}\s]+)\}")
+"""Der Vorgabewert in der Einstellung; auskommentierte Zeilen zaehlen nicht."""
+
+
+def _vorgabe_hindernis():
+    """Ohne LANGFUSE_BASE_URL sendet ein Ersatz an den Vorgabewert aus der Einstellung. None, wenn
+    dort jemand antwortet (TCP, ERREICHBAR_TIMEOUT), sonst der Grund."""
+    try:
+        teile = urlsplit(VORGABE_ADRESSE.search(CONFIG_PATH.read_text(encoding="utf-8"))[1])
+        host, port = teile.hostname, teile.port or {"http": 80, "https": 443}[teile.scheme]
+    except (OSError, ValueError, TypeError, KeyError):  # TypeError: kein Treffer
+        host, port = None, None
+    if host and erreichbar(host, port):
+        return None
+    lage = "antwortet nicht" if host else "ist nicht lesbar"
+    return ("LANGFUSE_BASE_URL fehlt in der Umgebung und der Vorgabewert aus der Einstellung "
+            f"{lage}; der alte Dienst laeuft weiter")
+
+
 def _sende_break(k, pid, gestartet):
     """Im Hilfsprozess: CTRL_BREAK an die Konsole des Dienstes `pid`. Rueckgabe = Exit-Code:
     0 gesendet, 3 Konsole nicht erreichbar, 4 fremde Prozesse an der Konsole, 5 Senden scheitert,
@@ -1130,9 +1150,9 @@ def _abgleich_schritt():
     ohne_adresse = not os.environ.get("LANGFUSE_BASE_URL", "").strip()
     hindernis = _start_hindernis()
     if not hindernis and dienste and ohne_adresse:
-        # Ein laufender Dienst kennt vielleicht die richtige Adresse; der Ersatz nicht sicher.
-        hindernis = ("LANGFUSE_BASE_URL fehlt in der Umgebung: der Ersatz wuerde an den Vorgabewert "
-                     "aus der Einstellung senden; der alte Dienst laeuft weiter")
+        # Ein laufender Dienst kennt vielleicht die richtige Adresse: ersetzt wird nur, wenn am
+        # Vorgabewert jemand antwortet.
+        hindernis = _vorgabe_hindernis()
     if hindernis:
         return "nichts_getan", hindernis, "dienst_fehler"
     if not dienste:
@@ -1169,7 +1189,7 @@ def _abgleich_schritt():
     # Gestartet ist auch der Dienst, dessen PID-Datei scheiterte (`fehlschlag` mit Nummer).
     neu = start["zustand"] in ("gestartet", "fehlschlag") and start["pid"]
     if neu and ohne_adresse:
-        # Nur beim Erststart, kein Hindernis: mit eigenem Langfuse ist der Vorgabewert richtig.
+        # Erststart oder Ersatz nach Antwort am Vorgabewert: mit eigenem Langfuse ist er richtig.
         from herzschlag_nachzug import _protokoll
         _protokoll("dienst_hinweis", grund="LANGFUSE_BASE_URL fehlt in der Umgebung: der Dienst "
                                            "sendet an den Vorgabewert aus der Einstellung")

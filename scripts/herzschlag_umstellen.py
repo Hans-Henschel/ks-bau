@@ -43,7 +43,7 @@ VERMERK_NAME = "vorher_keine_aufgabe.txt"
 VERMERK_OFFEN = "vorher keine Aufgabe\n"
 VERMERK_EINGERICHTET = "vorher keine Aufgabe; eingerichtet\n"
 # 1200 s = PT20M | 20 s Sperre + 240 s Abruf + zweiter Abruf und Merge + bis 504 s anmelden
-# + bis 155 s Dienst-Abgleich laut Doku = rund 919 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
+# + bis 170 s Dienst-Abgleich (Gesamtfrist, siehe 16_herzschlag.md) = rund 934 s, Reserve BAUCH | so lange darf ein Lauf der neuen Aufgabe dauern; dieselbe Zahl
 # begrenzt das Warten auf eine laufende Aufgabe (deren eigene Grenze gilt, wenn sie kleiner ist).
 AUFGABE_GRENZE_S = 1200
 # Ein ganzer Aufgaben-Lauf + ein Takt PT5M (BAUCH) | danach "noch nicht bestaetigt".

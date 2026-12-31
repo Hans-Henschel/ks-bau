@@ -6,8 +6,9 @@ kann None sein). Endet immer mit 0, damit ein Fehler hier `anmelden` nicht aufha
 Der Klon leitet sich aus `__file__` ab. Zeilen in `herzschlag_runner.jsonl`:
 `nachzug_start`, dann `nachzug_neu`, `nachzug_unveraendert` oder `nachzug_fehler`.
 Danach (#5849) `otel_collector.abgleichen()`; nur bei Anlass folgt eine Zeile
-`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis` beim
-Erststart ohne `LANGFUSE_BASE_URL` (ein laufender Dienst wird ohne sie nicht ersetzt: `dienst_fehler`).
+`dienst_gestartet`, `dienst_ersetzt` oder `dienst_fehler`, dazu `dienst_hinweis`, wenn ohne
+`LANGFUSE_BASE_URL` gestartet wurde. Ein laufender Dienst wird ohne sie nur ersetzt, wenn am
+Vorgabewert aus der Einstellung jemand antwortet, sonst `dienst_fehler`.
 
 Oben nur Standardbibliothek: Ein kaputtes Repo-Modul muss als `nachzug_fehler` im
 Protokoll landen, nicht als Absturz beim Laden.
@@ -24,9 +25,9 @@ import threading
 # Ablage wie `ablage_zustand.ordner()`, hier ohne Import (siehe Modulkopf).
 ORDNER_ENV = "KS_ABLAGE_ORDNER"
 PROTOKOLL_NAME = "herzschlag_runner.jsonl"
-# 170 s Gesamtfrist fuer den Dienst-Abgleich samt Import: 155 s Summe der Einzelgrenzen (siehe
+# 170 s Gesamtfrist fuer den Dienst-Abgleich samt Import: 156 s Summe der Einzelgrenzen (siehe
 # docs/tech/scripts/16_herzschlag.md) + 5 s `git worktree list` beim Import (GIT_WORKTREE_TIMEOUT)
-# + 10 s Reserve (BAUCH). Folge bei Ablauf: `dienst_fehler`, `anmelden` laeuft, naechster Takt prueft neu.
+# + 9 s Reserve (BAUCH). Folge bei Ablauf: `dienst_fehler`, `anmelden` laeuft, naechster Takt prueft neu.
 DIENST_FRIST_S = 170
 # 240 s, Plan #5840 a (BAUCH). Grenze des ersten Abrufs: ohne sie koennte das Limit
 # der Aufgabe (PT20M = 1200 s) mitten in den Merge fallen oder `anmelden` (bis 504 s)
@@ -139,12 +140,15 @@ def nachziehen(klon):
     # Eigener Block: auch ohne Netz soll der Sammel-Dienst zur vorhandenen Kopie passen.
     # Daemon-Faden mit Frist wie `ensure_dienst()`: ein blockiertes Laufwerk (schon beim Import)
     # haelt weder den Takt noch das Prozess-Ende auf.
-    faden = threading.Thread(target=_dienst_abgleichen, daemon=True)
-    faden.start()
-    faden.join(DIENST_FRIST_S)
-    if faden.is_alive():
-        _protokoll("dienst_fehler", grund=f"Abgleich ueberschritt die Frist ({DIENST_FRIST_S} s); "
-                                          "nicht abgewartet, naechster Takt prueft neu")
+    try:
+        faden = threading.Thread(target=_dienst_abgleichen, daemon=True)
+        faden.start()
+        faden.join(DIENST_FRIST_S)
+        if faden.is_alive():
+            _protokoll("dienst_fehler", grund=f"Abgleich ueberschritt die Frist ({DIENST_FRIST_S} s); "
+                                              "nicht abgewartet, naechster Takt prueft neu")
+    except Exception as exc:  # noqa: BLE001 - auch ein Faden, der nicht startet, haelt `anmelden` nicht auf
+        _protokoll("dienst_fehler", grund=f"{type(exc).__name__}: {exc}")
     return 0
 
 

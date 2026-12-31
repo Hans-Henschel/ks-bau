@@ -8,7 +8,7 @@ beendet oder veraendert; ein per `--` angegebener Befehl wird nur gestartet und
 abgewartet. Prozesse, die kuerzer leben als der Abtastschritt, koennen fehlen
 (Untergrenze der Zahlen).
 Gespeichert wird von einer Kommandozeile (argv, cmd, chain, befehl) nur: das Programm;
-dahinter hoechstens zwei einfache Unterbefehle (bis 32 Zeichen) oder ein Skript-Pfad, bei
+dahinter hoechstens zwei einfache Unterbefehle (bis 32 Zeichen) oder ein Skript-Pfad ohne Leerraum, bei
 Python stattdessen `-m <Modul>` als erstes Argument. Ab dem ersten anderen Argument (jeder
 Schalter, jeder andere Text) steht ein einziges *** fuer den ganzen Rest. Der Programmpfad
 (exe) bleibt unveraendert.
@@ -70,7 +70,7 @@ from start_hilfe import verborgen_kwargs
 
 # Erlaubnisliste: gespeichert wird nur, was hier passt; alles andere wird ***.
 UNTERBEFEHL = re.compile(r'[A-Za-z0-9_-]{1,32}')
-SKRIPT = re.compile(r'(?is)(?!.*(?:://|=)).*\.(?:py|ps1|js|cmd|bat|sh)')
+SKRIPT = re.compile(r'(?is)(?!.*(?:://|=|\s)).*\.(?:py|ps1|js|cmd|bat|sh)')
 MODUL = re.compile(r'[A-Za-z_][A-Za-z0-9_.]{0,63}')
 PYTHON = re.compile(r'(?i)(?:.*[\\/])?py(?:thon[0-9.]*w?)?(?:\.exe)?')
 HOSTSCHRITT = 15
@@ -78,7 +78,7 @@ HOSTSCHRITT = 15
 
 def bereinigen(argumente):
     """Befehlszeile nach Erlaubnisliste: Programm, dann hoechstens zwei Unterbefehle oder ein
-    Skript-Pfad, bei Python stattdessen `-m <Modul>` direkt nach dem Programm. Ab dem ersten
+    Skript-Pfad (ohne Leerraum), bei Python stattdessen `-m <Modul>` direkt nach dem Programm. Ab dem ersten
     anderen Argument steht ein einziges *** fuer den ganzen Rest."""
     if not argumente:
         return []

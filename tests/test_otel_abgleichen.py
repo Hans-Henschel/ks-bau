@@ -41,6 +41,8 @@ class Welt:
         self.lebend = {PID: ("otelcol-contrib", self.gestartet)}
         self.zeile_unlesbar = False
         self.antwortet = True
+        self.vorgabe_antwortet = True
+        self.vorgabe_fragen = []    # (Host, Port) der Proben am Vorgabewert
         self.validate_rc = 0
         self.endet = True
         self.abfragen = 0
@@ -79,6 +81,12 @@ class Welt:
         self.lebend[NEU] = (self.exe.stem, 3000.0)  # das gestartete Programm
         return types.SimpleNamespace(pid=NEU)
 
+    def erreichbar(self, *ziel, **_):
+        if ziel and ziel[1] != oc.EMPFAENGER_PORT:  # Probe am Vorgabewert, nicht der Empfaenger
+            self.vorgabe_fragen.append(ziel)
+            return self.vorgabe_antwortet
+        return self.antwortet and bool(self.lebend)
+
     def schlaf(self, sekunden):
         self.zeit += sekunden
 
@@ -100,7 +108,7 @@ def welt(tmp_path, monkeypatch):
                        ("_exe", lambda: str(w.exe)), ("_dienste_abfragen", w.abfragen_),
                        ("_prozess_stand", w.stand),
                        ("_prozess_lebt", lambda pid: pid in w.lebend),
-                       ("erreichbar", lambda *a, **k: w.antwortet and bool(w.lebend)),
+                       ("erreichbar", w.erreichbar),
                        ("UHR", lambda: w.zeit), ("SCHLAF", w.schlaf)):
         monkeypatch.setattr(oc, name, wert)
     monkeypatch.setattr(oc.subprocess, "run", w.run)
@@ -369,9 +377,20 @@ def test_vergebene_pid_wird_nicht_zurueckgeschrieben(welt, tmp_path, monkeypatch
 
 
 # Audit 47a658496fcb (Vorgabewert ohne LANGFUSE_BASE_URL). Nachbar: test_laeuft_nichts_start_aus_kopie.
-@pytest.mark.parametrize("lage", ["start", "ersatz"])
+# Audit e6422dd7cdef, gc-1: beim Ersatz entscheidet die Messung am Vorgabewert.
+def vorgabe_schreiben(welt, zeile):
+    welt.config.write_text(f"exporters:\n  {zeile}\n", encoding="utf-8")
+    os.utime(welt.config, (1000, 1000))
+
+
+VORGABE = "endpoint: ${env:LANGFUSE_BASE_URL:-http://vorgabe.invalid:3100}/api/public/otel"
+
+
+@pytest.mark.parametrize("lage", ["start", "ersatz", "ersatz_stumm"])
 @pytest.mark.parametrize("adresse", [None, "http://adresse.invalid"], ids=["fehlt", "gesetzt"])
 def test_fehlende_adresse_steht_im_protokoll(welt, tmp_path, monkeypatch, lage, adresse):
+    vorgabe_schreiben(welt, VORGABE)
+    welt.vorgabe_antwortet = lage != "ersatz_stumm"
     if adresse:
         monkeypatch.setenv("LANGFUSE_BASE_URL", adresse)
     else:
@@ -380,14 +399,17 @@ def test_fehlende_adresse_steht_im_protokoll(welt, tmp_path, monkeypatch, lage, 
         welt.lebend.clear()
     else:
         welt.pfad = tmp_path / "alt.yaml"
-    blockiert = lage == "ersatz" and not adresse  # ein laufender Dienst wird dann nicht ersetzt
-    erwartet = "nichts_getan" if blockiert else {"start": "gestartet", "ersatz": "ersetzt"}[lage]
+    blockiert = lage == "ersatz_stumm" and not adresse  # niemand am Vorgabewert
+    erwartet = "nichts_getan" if blockiert else "gestartet" if lage == "start" else "ersetzt"
     assert oc.abgleichen()["zustand"] == erwartet
+    gefragt = not adresse and lage != "start"
+    assert welt.vorgabe_fragen == ([("vorgabe.invalid", 3100)] if gefragt else [])
     if blockiert:
         assert welt.signale == [] and welt.starts == [] and PID in welt.lebend
         (zeile,) = welt.protokoll()
         assert zeile["ereignis"] == "dienst_fehler"
-        assert "LANGFUSE_BASE_URL fehlt" in zeile["grund"] and "laeuft weiter" in zeile["grund"]
+        assert "LANGFUSE_BASE_URL fehlt" in zeile["grund"] and "antwortet nicht" in zeile["grund"]
+        assert "laeuft weiter" in zeile["grund"]
         return
     hinweise = [z["grund"] for z in welt.protokoll() if z["ereignis"] == "dienst_hinweis"]
     if adresse:
@@ -395,6 +417,30 @@ def test_fehlende_adresse_steht_im_protokoll(welt, tmp_path, monkeypatch, lage, 
     else:
         (grund,) = hinweise
         assert "LANGFUSE_BASE_URL fehlt" in grund and "Vorgabewert" in grund
+
+
+# Audit e6422dd7cdef, gc-1 (Vorgabewert nicht lesbar). Nachbar: test_fehlende_adresse_steht_im_protokoll.
+@pytest.mark.parametrize("zeile", ["receivers: {}", "# " + VORGABE,
+                                   "endpoint: ${env:LANGFUSE_BASE_URL:-http://127.0.0.1:kaputt}",
+                                   "endpoint: ${env:LANGFUSE_BASE_URL:-ohne-schema}"],
+                         ids=["fehlt", "auskommentiert", "port", "ohne_schema"])
+def test_unlesbarer_vorgabewert_bleibt_hindernis(welt, tmp_path, monkeypatch, zeile):
+    vorgabe_schreiben(welt, zeile)
+    monkeypatch.delenv("LANGFUSE_BASE_URL")
+    welt.pfad = tmp_path / "alt.yaml"
+    assert oc.abgleichen()["zustand"] == "nichts_getan"
+    assert welt.signale == [] and welt.starts == [] and welt.vorgabe_fragen == []
+    assert "nicht lesbar" in welt.protokoll()[-1]["grund"]
+
+
+# Audit e6422dd7cdef, gc-1: die versionierte Einstellung wird gelesen, nicht eine Konstante.
+def test_vorgabewert_der_versionierten_einstellung(welt, tmp_path, monkeypatch):
+    echt = Path(__file__).resolve().parent.parent / "config" / "otel_collector.yaml"
+    monkeypatch.setattr(oc, "CONFIG_PATH", echt)
+    monkeypatch.delenv("LANGFUSE_BASE_URL")
+    welt.pfad = tmp_path / "alt.yaml"
+    assert oc.abgleichen()["zustand"] == "ersetzt"
+    assert welt.vorgabe_fragen == [("127.0.0.1", 3100)]
 
 
 # Audit 9cc07df19401, Einwand Schnellpruefung: echtes, nur lesendes Lesen des eigenen Prozesses.

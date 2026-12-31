@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import types
 
 import pytest
 
@@ -224,6 +225,19 @@ def test_prozess_endet_trotz_haengendem_faden(tmp_path, wo):
     assert not marke.exists()
     ende = zeilen(tmp_path)[-1]
     assert ende["ereignis"] == "dienst_fehler" and "Frist" in ende["grund"]
+
+
+# Audit e6422dd7cdef (Faden startet nicht). Nachbar: test_nachziehen_ruft_abgleichen_und_haelt_anmelden_nicht_auf.
+def test_faden_startet_nicht_bleibt_exit_0(monkeypatch, tmp_path, abgleiche):
+    class Voll(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(hn, "threading", types.SimpleNamespace(Thread=Voll))
+    assert hn.nachziehen(str(tmp_path / "kein-repo")) == 0
+    ende = zeilen(tmp_path)[-1]
+    assert (ende["ereignis"], ende["grund"]) == ("dienst_fehler", "RuntimeError: can't start new thread")
+    assert abgleiche == []
 
 
 def test_klon_kommt_aus_dem_skriptpfad(monkeypatch, tmp_path):

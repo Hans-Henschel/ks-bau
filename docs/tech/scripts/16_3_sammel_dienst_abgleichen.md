@@ -9,9 +9,10 @@ Anmeldung, auch ohne Netz). `stop` ist unverändert; `ensure` ist nur um den Feh
 |---|---|
 | PID-Datei nennt einen lebenden `otelcol-contrib`, laut Befehlszeile mit dieser Einstellungsdatei, jünger als sie, Empfänger antwortet | nichts, keine Prozess-Abfrage |
 | Abfrage: richtiger Dienst | Nummer in die PID-Datei |
+| Abfrage: richtiger Dienst, Empfänger antwortet nicht | Nummer in die PID-Datei, nichts beenden, nichts starten, `dienst_fehler` |
 | Abfrage: andere Einstellungsdatei, oder Datei jünger als der Prozess | prüfen (`validate`), sanft beenden, neu starten |
 | Abfrage: kein Dienst | prüfen, aus der Kopie starten |
-| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, `LANGFUSE_BASE_URL` fehlt beim Ersetzen, Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar, `KS_OTEL_COLLECTOR_ENDPOINT` nicht auf `127.0.0.1`/`localhost` Port 4318 | nichts beenden, nichts starten |
+| Abfrage gescheitert, mehrere Dienste, `LF_BASIC` fehlt, `LANGFUSE_BASE_URL` fehlt beim Ersetzen und am Vorgabewert antwortet niemand (oder er ist nicht lesbar), Datei ungültig, Zustandsordner oder Log nicht beschreibbar, PID-Datei nicht entfernbar, `KS_OTEL_COLLECTOR_ENDPOINT` nicht auf `127.0.0.1`/`localhost` Port 4318 | nichts beenden, nichts starten |
 | Abfrage: kein Dienst, aber unter der Nummer der PID-Datei läuft ein Prozess, der älter ist als die Datei (oder sein Zustand ist nicht feststellbar) | PID-Datei bleibt, nichts starten, `dienst_fehler` |
 
 **Gesamtfrist:** `nachziehen()` wartet auf den ganzen Schritt (Import und `abgleichen`) höchstens `DIENST_FRIST_S`
@@ -46,8 +47,11 @@ Protokoll.
 **Protokoll** (`herzschlag_runner.jsonl`, nur bei Anlass): `dienst_gestartet`, `dienst_ersetzt` (Grund
 „Dienst mit fremder Einstellung ersetzt“ bzw. „… geaenderter Einstellung …“), `dienst_fehler` mit Grund.
 **Ohne `LANGFUSE_BASE_URL`** sendet ein neuer Dienst an den Vorgabewert aus der Einstellung. Würde ein laufender Dienst
-ersetzt, ist das ein Hindernis vor dem Beenden (`dienst_fehler`, der alte läuft weiter). Beim Erststart ohne laufenden
-Dienst wird gestartet und zusätzlich `dienst_hinweis` geschrieben. Protokolliert wird nur der Name der Variable, nie
+ersetzt, wird vorher gemessen: Der Vorgabewert wird aus der Einstellungsdatei gelesen und per TCP geprüft
+(`ERREICHBAR_TIMEOUT` 1 s). Antwortet dort jemand, wird ersetzt; antwortet niemand oder ist der Wert nicht lesbar,
+ist das ein Hindernis vor dem Beenden (`dienst_fehler`, der alte läuft weiter). Belegt ist damit nur, dass dort ein
+Empfänger lauscht. Beim Erststart ohne laufenden Dienst wird ohne Messung gestartet. In beiden Startfällen wird
+`dienst_hinweis` geschrieben. Protokolliert wird nur der Name der Variable, nie
 ihr Wert. Ein **relativer** `--config`-Pfad eines laufenden Dienstes gilt als fremde Einstellung.
 Von Hand: `python scripts/otel_collector.py abgleichen` (Exit 0 Dienst passt oder wurde gestartet, sonst 1).
 

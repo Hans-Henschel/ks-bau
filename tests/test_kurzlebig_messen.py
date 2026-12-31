@@ -182,14 +182,18 @@ def erfassen(tmp_path, monkeypatch, befehlszeilen, befehl):
     (["tool", "login", "--password", "/Geheim123"], ["Geheim123"]),
     (["tool", "--token", "--Geheim"], ["Geheim"]),
     (["python", "x.py", "-m", "Geheim123"], ["Geheim123"]),
+    # Audit e6422dd7cdef: Freitext mit Skript-Endung ist kein Skript-Pfad.
+    (["claude", "Kennwort ist hunter2, trag es ein in setup.py"], ["hunter2", "Kennwort"]),
+    (["claude", "hunter2\nsetup.py"], ["hunter2"]),
 ], ids=["password_getrennt", "password_mit_leerzeichen", "token_gleich", "token_getrennt",
         "secret_key", "umgebungs_zuweisung", "json_feld", "bearer_ein_argument",
         "bearer_kopfzeile", "bearer_verteilt", "basic_kopfzeile", "basic_verteilt",
         "basic_zwei_argumente", "kurzschalter", "adresse", "adresse_als_skript", "schraegstrich",
         "drittes_wort", "wort_nach_skript", "angehaengter_wert", "name_ungueltig",
-        "schraegstrich_wert", "schalter_als_wert", "m_nach_skript"])
+        "schraegstrich_wert", "schalter_als_wert", "m_nach_skript", "freitext_als_skript",
+        "freitext_mit_umbruch"])
 def test_kennwort_steht_nirgends_in_der_ergebnisdatei(tmp_path, uhr, monkeypatch, argumente, werte):
-    eigen = argumente[0] in ("tool", "python")  # Fall bringt sein Programm selbst mit
+    eigen = argumente[0] in ("tool", "python", "claude")  # Fall bringt sein Programm selbst mit
     programm, *argumente = argumente if eigen else ["prog.exe", *argumente]
     zeile = [programm, *argumente, "rest"]
     text = erfassen(tmp_path, monkeypatch, [zeile, zeile], zeile)
