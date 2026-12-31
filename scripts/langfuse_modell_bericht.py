@@ -122,8 +122,9 @@ def _parse_tag(text: str) -> date:
 # --------------------------------------------------------------------------- #
 # Abfragen
 # --------------------------------------------------------------------------- #
-def _metrics(abfrage: dict) -> list:
-    antwort = sb._anfrage("GET", "/api/public/v2/metrics", {"query": json.dumps(abfrage)})
+def _metrics(abfrage: dict, *, anfrage=None) -> list:
+    leser = sb._anfrage if anfrage is None else anfrage
+    antwort = leser("GET", "/api/public/v2/metrics", {"query": json.dumps(abfrage)})
     zeilen = antwort.get("data") if isinstance(antwort, dict) else None
     if not isinstance(zeilen, list):
         raise BerichtFehler("Langfuse v2/metrics: Antwort ohne `data`-Liste")
@@ -199,20 +200,36 @@ def scores_holen(namen_kat: tuple, namen_bool: tuple, von: datetime, bis: dateti
     return out
 
 
-def huellen_holen(von: datetime, bis: datetime) -> list:
-    """Huellen `cli_adapter.run` mit Startzeit in [von, bis) — Cursor-Schleife, Seiten-Grenze laut."""
+def huellen_holen(von: datetime | None = None, bis: datetime | None = None,
+                  *, metadaten: dict | None = None, anfrage=None) -> list:
+    """Huellen mit io, optionalem Zeitfenster und zusaetzlichen UND-Metadatenfiltern.
+
+    Ohne neue Angaben bleibt die bisherige Abfrage unveraendert. Ohne Zeitgrenzen
+    findet die Ticket-Suche auch alte Starts und Sitzungs-Pakete.
+    """
     huellen: list = []
     cursor = None
     for _seite in range(HUELLEN_MAX_SEITEN):
         # io liefert input/output: Langfuse v2 Observations, Feldgruppen-Doku
         # (Plan E5, Abruf 2026-12-10); ohne io fehlt der Laufstatus.
         params = {"fields": "core,basic,time,metadata,io", "limit": sb.SEITE_LIMIT,
-                  "fromStartTime": _iso(von), "toStartTime": _iso(bis),
+                  "fromStartTime": _iso(von) if von is not None else None,
+                  "toStartTime": _iso(bis) if bis is not None else None,
                   "filter": json.dumps([{"type": "string", "column": "name",
                                          "operator": "=", "value": HUELLE}])}
+        if von is None:
+            del params["fromStartTime"]
+        if bis is None:
+            del params["toStartTime"]
+        if metadaten:
+            filter_liste = json.loads(params["filter"])
+            for schluessel, wert in metadaten.items():
+                filter_liste.extend(json.loads(sb._metadaten_filter(schluessel, wert)))
+            params["filter"] = json.dumps(filter_liste)
         if cursor:
             params["cursor"] = cursor
-        antwort = sb._anfrage("GET", "/api/public/v2/observations", params)
+        leser = sb._anfrage if anfrage is None else anfrage
+        antwort = leser("GET", "/api/public/v2/observations", params)
         daten = antwort.get("data") if isinstance(antwort, dict) else None
         if not isinstance(daten, list):
             raise BerichtFehler("Langfuse v2/observations: Antwort ohne `data`-Liste")
@@ -225,7 +242,7 @@ def huellen_holen(von: datetime, bis: datetime) -> list:
                         "koennten fehlen (HUELLEN_MAX_SEITEN)" % HUELLEN_MAX_SEITEN)
 
 
-def kosten_holen(huellen: list) -> dict:
+def kosten_holen(huellen: list, *, anfrage=None) -> dict:
     """traceId -> Summe `totalCost` (USD) der Spur; nur Spuren mit Kosten > 0 (Kind-Beobachtungen)."""
     kosten: dict = {}
     geordnet = sorted(huellen, key=lambda h: h.get("startTime") or "")
@@ -240,7 +257,11 @@ def kosten_holen(huellen: list) -> dict:
                    "toTimestamp": _iso(max(starts) + timedelta(days=2)),
                    "orderBy": [{"field": "sum_totalCost", "direction": "desc"}],
                    "config": {"row_limit": ZEILEN_LIMIT}}
-        for z in _metrics(abfrage):
+        zeilen = _metrics(abfrage) if anfrage is None else _metrics(abfrage, anfrage=anfrage)
+        if len(zeilen) >= ZEILEN_LIMIT:
+            raise BerichtFehler("Kosten-Abfrage erreicht Metrics-Limit; moeglicherweise "
+                                "abgeschnitten, keine kleinere Summe ausgeben")
+        for z in zeilen:
             if (z.get("sum_totalCost") or 0) > 0:
                 kosten[z["traceId"]] = z["sum_totalCost"]
     return kosten
