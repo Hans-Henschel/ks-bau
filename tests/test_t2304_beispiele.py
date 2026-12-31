@@ -178,7 +178,8 @@ def test_beispiel_2_befund_pr_bleibt_nur_docs(repo, capsys):
 # --- Beispiel 3: kein union mehr, Rebase endet mit Konflikt (E3) -------------------------
 
 def test_beispiel_3_keine_der_fuenf_akten_hat_union():
-    ausgabe = _ok(ROOT, "check-attr", "merge", "--", *MEMO_AKTEN)
+    papier = Path(os.environ.get("KS_BEFUND_PAPIER") or ROOT)
+    ausgabe = _ok(papier, "check-attr", "merge", "--", *MEMO_AKTEN)
     erhalten = {}
     for zeile in ausgabe.splitlines():
         pfad, attribut, wert = zeile.rsplit(": ", 2)
@@ -193,7 +194,10 @@ def test_beispiel_3_rebase_loeschen_gegen_aendern_endet_mit_konflikt(tmp_path):
     _ok(r, "init", "--initial-branch=main")
     _ok(r, "config", "user.name", "Akten-Test")
     _ok(r, "config", "user.email", "akten-test@example.invalid")
-    shutil.copyfile(ROOT / ".gitattributes", r / ".gitattributes")  # bytegetreu, echte Regeln
+    # Nur befunde_schutz --repo setzt KS_BEFUND_PAPIER fuer seine Test-Kinder.
+    # Ein geerbtes REPO_ROOT lenkt den normalen Lauf nicht um; Regeln bleiben bytegetreu.
+    papier = Path(os.environ.get("KS_BEFUND_PAPIER") or ROOT)
+    shutil.copyfile(papier / ".gitattributes", r / ".gitattributes")  # bytegetreu, echte Regeln
     akte = r / GRAPH_AKTE
     akte.parent.mkdir(parents=True)
     kopf = "# Graph\n\n## 1-a · Eins\n\nText eins.\n\n"
