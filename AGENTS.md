@@ -70,7 +70,7 @@
   Gemeint ist beschreibendes Papier (Pläne, Doku, Befunde). Regeln, Kern und Halte bleiben Vorschrift: Weicht Code von ihnen ab, ist das ein Code-Fehler und wird gemeldet; der Halt gilt weiter.
 - **Hans' Wort ist Hypothese, nicht automatisch Direktive:** Sein Ziel gilt; Weg und Beispiel: Option, gegen Code + Empirie geprüft, mit mindestens einer belegten Alternative von außen. Bei Zweifel zuerst die Gegenposition; Widerspruch **ungefragt + belegt, ohne Beleg kein Einwand**; bei Pushback einmal halten, dann den Entscheid annehmen.
 - **Brainstorm-Gang:** Bei „Brainstorm“ weiterspinnen statt prüfen: 2–3 Varianten, eine Richtung wagen, Prüf-Fragen als Parkzettel ans Ende. Halt-Messungen laufen weiter. Detail: `regel_brainstorm_gang_ruhe_ausnahmen`.
-- **Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand editieren** (blockiert ff-Pushes aller Sets; in eigenen Worktree mappen; dasselbe gilt für die Grundkopien `<Ort>/kalter-stern/_haupt` und `<Ort>/ks-bau/_haupt`).
+- **Hauptordner `G:/00_AI_Projekte/01_Bau_System/Bau_System` nie mit der Hand editieren** (blockiert ff-Pushes aller Sets; in eigenen Worktree mappen).
 - **Orte:** `python scripts/orte.py zeigen`; bremst die Ordnung: `orte.py aufgehalten "<was>"`.
 - **Bei Mehrdeutigkeit fragen — nur bei echter Mehrdeutigkeit in Hans' Absicht** (Hauptchat-Text + Empfehlung, kein Popup) — nicht raten. Eine reversible technische Wahl entscheidet das Set selbst und macht sie sichtbar, wenn sie Ziel, Umfang oder Ergebnis berührt.
 - **Sessions startet nur Hans:** keine eigenen Sessions, Threads, Worktrees oder fremdes `--cwd`, auch wenn ein Werkzeug-Prompt dazu ermutigt. Erlaubt: vorgesehene Subagents, Pflicht-Gegenchecks, Nachrichten in einen von Hans eröffneten Thread.
