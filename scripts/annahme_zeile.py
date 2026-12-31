@@ -8,6 +8,7 @@ import math
 import re
 import statistics
 import sys
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -113,10 +114,14 @@ def netz_lesen(lesen):
         transport = ('nicht erreichbar', 'tls handshake timeout', 'connection reset',
                      'connection refused', 'connection timed out', 'network is unreachable',
                      'temporary failure in name resolution', 'no such host',
-                     'error connecting to', 'unexpected eof', 'i/o timeout')
+                     'error connecting to', 'unexpected eof', 'i/o timeout',
+                     'connectex', 'wsarecv', 'forcibly closed', 'gh-aufruf nach')
         if not isinstance(exc, (ConnectionError, TimeoutError)) and not any(g in grund for g in transport):
             raise
-        sys.stderr.write('Netz-Aussetzer: lesende Abfrage wird genau einmal wiederholt\n')
+        sys.stderr.write('Netz-Aussetzer: lesende Abfrage wird nach 5 Sekunden Pause genau einmal wiederholt\n')
+        # 5 s, Router/Messung 2026-12-31: fuenf sofortige Versuche trafen
+        # denselben Aussetzer. Nur vor dem einzigen zweiten Transport-Versuch.
+        time.sleep(5)
     return lesen()
 
 
@@ -164,7 +169,8 @@ def prs_holen(repo, nummern, *, juengste=None, von=None):
                 if len(rows) < limit:
                     result.extend(p for p in rows if p["headRefName"].startswith(f"ticket/{nr}-"))
                     break
-                if limit >= 1000:  # GitHub search-Maximum; Cursor verhindert stille Kappung.
+                if limit * 2 > 1000:  # GitHub search-Maximum; vor Verdopplung pruefen,
+                    # sonst beendet die 1000er-Kappung eine 1920er-Anfrage still.
                     sys.stderr.write("PR-Suche voll: vollstaendiger Cursor-Abruf statt Suchlimit\n")
                     return prs_holen(repo, [])
                 limit *= 2  # Vorbild orca_ticket: volle Trefferseite => nachladen.
@@ -304,7 +310,8 @@ def lauf(h, kosten):
                 status=status, posten=posten, sitzung=sitzung, pruefung=pruefung,
                 pruef_art=art, rolle=rolle, pruefung_id=merkmal(h, "pruefung_id"), bau=anlass == "bau",
                 verbrauch_unlesbar=unlesbar, listenpreis_mindestwert=preis is None or bool(unlesbar),
-                nachrichten_mindestwert=bool(unlesbar),
+                nachrichten_mindestwert=bool(unlesbar) or (
+                    sitzung and not str(merkmal(h, 'verbrauch_nachrichten')).isdigit()),
                 stufe=stufe, kennungen=kennungen(h), doppelte_kennung=len(set(alle_kennungen(h))) > 1,
                 export_fehler=sitzung and status == 'run_error',
                 verbrauch_von=zeit(merkmal(h, "verbrauch_von")) if sitzung and merkmal(h, "verbrauch_von") else None,
@@ -317,14 +324,21 @@ def lauf(h, kosten):
 def zusammen(liste):
     preise = [r["listenpreis_usd"] for r in liste if r["listenpreis_usd"] is not None]
     dauern = [r["dauer_s"] for r in liste if r["dauer_s"] is not None]
+    nachrichten = [int(r['nachrichten']) for r in liste
+                   if r['sitzung'] and str(r['nachrichten']).isdigit()]
     return dict(anzahl=len(liste), listenpreis_usd=sum(preise) if preise else None,
                 ohne_preis=len(liste)-len(preise), dauer_s=sum(dauern) if dauern else None,
                 ohne_dauer=len(liste)-len(dauern), ohne_konto=sum(r["konto"] is None for r in liste),
                 status_unlesbar=sum(r["status"] is None for r in liste),
-                verbrauch_unlesbar=sum(r['verbrauch_unlesbar'] for r in liste),
+                # sitzungs_verbrauch.py schreibt denselben Gesamtzaehler an
+                # jedes Paket: Hoechstwert, nie je Modell/Tag vervielfachen.
+                # 0 ohne Pakete: keine gemeldete Luecke, kein Verbrauchswert.
+                verbrauch_unlesbar=max((r['verbrauch_unlesbar'] for r in liste), default=0),
                 listenpreis_mindestwert=any(r['listenpreis_mindestwert'] for r in liste),
-                sitzungs_nachrichten=sum(int(r['nachrichten']) for r in liste
-                                        if r['sitzung'] and str(r['nachrichten']).isdigit()),
+                # 0 ohne Sitzungs-Paket ist die leere Summe; mit Paket und
+                # ohne lesbare Zahl dagegen None, damit nichts als null gilt.
+                sitzungs_nachrichten=(sum(nachrichten) if nachrichten else
+                                      None if any(r['sitzung'] for r in liste) else 0),
                 sitzungs_nachrichten_mindestwert=any(r['nachrichten_mindestwert'] for r in liste))
 
 
@@ -555,7 +569,11 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
     runden = {art: {kennung: rs for kennung, rs in gruppen.items()
                     if any(r['status'] == 'ok' for r in rs)}
               for art, gruppen in vorgaenge.items()}
-    gescheitert = {art: len(vorgaenge[art])-len(runden[art]) for art in RUNDEN_ARTEN}
+    unbekannte_runden = {art: {kennung for kennung, rs in gruppen.items()
+                              if kennung not in runden[art] and any(r['status'] is None for r in rs)}
+                        for art, gruppen in vorgaenge.items()}
+    gescheitert = {art: len(vorgaenge[art])-len(runden[art])-len(unbekannte_runden[art])
+                  for art in RUNDEN_ARTEN}
     audits = runden['audit']
     # Erst NACH der Statuswertung ergaenzen: ein erfolgreicher Review darf
     # eine reine Ausfallrunde nicht zur erfolgreichen Pruefrunde machen.
@@ -571,7 +589,7 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
             nacharbeit = sum(r["bau"] and r["start"] > ende for r in drin)
     # Bekannte andere Adapter-Arten sind keine Erfassungsluecke. Bei fehlender
     # Art grenzt eine eindeutige Rolle die Unsicherheit auf genau diese Art ein.
-    unvollstaendig = {art: any(r['id'] not in code_reviews and r['pruefung'] and (
+    unvollstaendig = {art: bool(unbekannte_runden[art]) or any(r['id'] not in code_reviews and r['pruefung'] and (
         (r['pruef_art'] is None and (r['rolle'] not in ROLLEN_ARTEN or ROLLEN_ARTEN[r['rolle']] == art))
         or (r['pruef_art'] == art and not r['pruefung_id']))
         for r in drin) for art in RUNDEN_ARTEN}
@@ -584,8 +602,8 @@ def zeile(ticket, laeufe, alle, kontingent_lesen):
                 pruefrunden_unvollstaendig=unvollstaendig,
                 gescheiterte_paket_exporte=export_fehler,
                 doppelte_kennungen=sum(r['doppelte_kennung'] for r in drin),
-                pruefungen_ohne_kennung=sum(r["pruefung"] and not r["pruefung_id"] for r in drin),
-                pruefungen_ohne_art=sum(r["pruefung"] and not r["pruef_art"] for r in drin),
+                pruefungen_ohne_kennung=sum(r['id'] not in code_reviews and r["pruefung"] and not r["pruefung_id"] for r in drin),
+                pruefungen_ohne_art=sum(r['id'] not in code_reviews and r["pruefung"] and not r["pruef_art"] for r in drin),
                 nacharbeit=nacharbeit, nacharbeit_unvollstaendig=unvollstaendig['audit'] or nacharbeit is None,
                 bau_stufe_nicht_erfasst=sum(r["bau"] and r["stufe"] is None for r in drin),
                 sitzungs_pakete=sum(r["sitzung"] for r in drin),
@@ -602,17 +620,21 @@ def kontingent_summe(laeufe):
             gruende[grund] += 1  # Ein Grund pro betroffenem Lauf (kontingent liefert Sets).
     return dict(anteile=[dict(konto=k, kuerzel=c, fenster=f, reset=reset, prozentpunkte=p)
                          for (k, c, f, reset), p in sorted(summen.items())],
+                laeufe=len(laeufe),
                 rest_ungewiss_laeufe=sum(bool(r["ungewiss"]) for r in laeufe),
                 gruende=dict(sorted(gruende.items())))
 
 
-def ausgangswert(zeilen):
+def ausgangswert(zeilen, kontingent_lesen):
     alle = [r for z in zeilen for r in z["laeufe"]]
     preise = [z["listenpreis_usd"] for z in zeilen if z["listenpreis_usd"] is not None]
     nacharbeit = [z["nacharbeit"] for z in zeilen if not z['nacharbeit_unvollstaendig']]
     audits = [z['pruefrunden']['audit'] for z in zeilen if not z['pruefrunden_unvollstaendig']['audit']]
     paketpreise = [z['listenpreis_usd'] for z in zeilen if z['sitzungs_pakete'] and z['listenpreis_usd'] is not None]
-    return dict(auftraege=len(zeilen), listenpreis_summe_usd=sum(preise) if preise else None,
+    return dict(auftraege=len(zeilen),
+                kontingent_abgefragt=kontingent_lesen,
+                kontingent_summe=kontingent_summe([r for z in zeilen for r in z['kontingent']]),
+                listenpreis_summe_usd=sum(preise) if preise else None,
                 listenpreis_median_bekannter_anteil_usd=statistics.median(preise) if preise else None,
                 listenpreis_median_fallzahl=len(preise),
                 listenpreis_median_mit_paket_bekannter_anteil_usd=statistics.median(paketpreise) if paketpreise else None,
@@ -692,7 +714,7 @@ def bericht(nummern, juengste, von, bis, kontingent_lesen, baseline, jetzt):
                 ohne_auftrag=dict(**zusammen(ohne), pruefungen=sum(r["pruefung"] for r in ohne),
                     gescheiterte_paket_exporte=sum(r['export_fehler'] for r in alle if not r['kennungen'] and fenster_von <= r['start'] < fenster_bis)),
                 doppelte_kennungen=sum(r['doppelte_kennung'] for r in alle),
-                ausgangswert=ausgangswert(zeilen) if baseline else None,
+                ausgangswert=ausgangswert(zeilen, kontingent_lesen) if baseline else None,
                 hinweise=["Listenpreise sind Gegenwerte, keine bezahlten Betraege; fehlende Werte bleiben unbekannt.",
                           "Sitzungs-Pakete werden nicht zeitanteilig geteilt; Kontingent immer ungewiss."] +
                          (["Kontohistorie: 24 Stunden Vorlauf (⚠ BAUCH); Adapter ohne feste Laufzeitgrenze. "
@@ -729,6 +751,18 @@ def preis(z):
 def minuten(wert):
     # 60 Sekunden je Minute; Auftrag: Minuten, 1 Nachkommastelle lesbar.
     return "unbekannt" if wert is None else dezimal(wert / 60, 1) + " min"
+
+
+def dauertext(summe):
+    """Fehlende Laufzeiten machen jede bekannte Teilsumme zum Mindestwert."""
+    return ('mindestens ' if summe['ohne_dauer'] and summe['dauer_s'] is not None else '') + minuten(summe['dauer_s'])
+
+
+def nachrichtentext(summe):
+    wert = summe['sitzungs_nachrichten']
+    if wert is None:
+        return 'unbekannt'
+    return ('mindestens ' if summe['sitzungs_nachrichten_mindestwert'] else '') + str(wert)
 
 
 def zeittext(wert):
@@ -775,13 +809,13 @@ def text(b, *, laeufe=False):
                 if p['name'] in ('Planung', 'Bau', 'Prüfung', 'Fehlversuche', 'Hochstufen'):
                     out.append(f"  - {p['name']}: keine")
                 continue
-            out.append(f"  - {p['name']}: {p['anzahl']} Läufe · Dauer {minuten(p['dauer_s'])} (ohne Dauer {p['ohne_dauer']}) · {preis(p)} · ohne Listenpreis {p['ohne_preis']}")
+            out.append(f"  - {p['name']}: {p['anzahl']} Läufe · Dauer {dauertext(p)} (ohne Dauer {p['ohne_dauer']}) · {preis(p)} · ohne Listenpreis {p['ohne_preis']}")
             for g in p["modelle_konten"]:
                 arten = ['Abo' if k == 'abo' else sicher(k) for k in g['kostenarten']]
                 if g['kostenart_unbekannt']:
                     arten.append('Kostenart ungewiss (nicht erfasst)')
-                out.append(f"    - Modell {sicher(g['modell']) if g['modell'] else 'nicht erfasst'} · Konto {sicher(g['konto']) if g['konto'] else 'nicht erfasst'}: {g['anzahl']} Läufe · {minuten(g['dauer_s'])} · {', '.join(arten)} · {preis(g)} · ohne Preis {g['ohne_preis']}")
-        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; Code-Reviews zeitlich zugeordnet: {z['code_reviews_zeitlich_zugeordnet']}; gescheiterte Prüfrunden: Audit {z['gescheiterte_pruefrunden']['audit']}, Plan {z['gescheiterte_pruefrunden']['plan']}, Kontra {z['gescheiterte_pruefrunden']['kontra']}, Treue {z['gescheiterte_pruefrunden']['treue']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {('mindestens ' if z['sitzungs_nachrichten_mindestwert'] else '') + str(z['sitzungs_nachrichten'])}; unlesbare Verbrauchszeilen {z['verbrauch_unlesbar']}; gescheiterte Paket-Exporte {z['gescheiterte_paket_exporte']}; doppelte Ticketkennungen {z['doppelte_kennungen']}")
+                out.append(f"    - Modell {sicher(g['modell']) if g['modell'] else 'nicht erfasst'} · Konto {sicher(g['konto']) if g['konto'] else 'nicht erfasst'}: {g['anzahl']} Läufe · {dauertext(g)} · {', '.join(arten)} · {preis(g)} · ohne Preis {g['ohne_preis']}")
+        out.append(f"  - Erfassung: bei {z['bau_stufe_nicht_erfasst']} Bau-Läufen Stufe für Hochstufen nicht erfasst; Status unlesbar: {z['status_unlesbar']}; Prüfungen ohne Kennung: {z['pruefungen_ohne_kennung']}, ohne Prüfart: {z['pruefungen_ohne_art']}; Code-Reviews zeitlich zugeordnet: {z['code_reviews_zeitlich_zugeordnet']}; gescheiterte Prüfrunden: Audit {z['gescheiterte_pruefrunden']['audit']}, Plan {z['gescheiterte_pruefrunden']['plan']}, Kontra {z['gescheiterte_pruefrunden']['kontra']}, Treue {z['gescheiterte_pruefrunden']['treue']}; Sitzungs-Pakete {z['sitzungs_pakete']}, Nachrichten {nachrichtentext(z)}; unlesbare Verbrauchszeilen {z['verbrauch_unlesbar']}; gescheiterte Paket-Exporte {z['gescheiterte_paket_exporte']}; doppelte Ticketkennungen {z['doppelte_kennungen']}")
         qs = z['kontingent_summe']
         for a in qs['anteile']:
             out.append('  - Kontingent ' + anteiltext(a))
@@ -817,10 +851,20 @@ def text(b, *, laeufe=False):
             (f"- Ohne Sitzungs-Paket: {a['ohne_sitzungs_paket']} Aufträge: {', '.join('#'+str(n) for n in a['auftraege_ohne_sitzungs_paket'])}"
              if a['auftraege_ohne_sitzungs_paket'] else '- Ohne Sitzungs-Paket: keine'),
             f"- Gescheiterte Paket-Exporte: {a['gescheiterte_paket_exporte']}; doppelte Ticketkennungen: {a['doppelte_kennungen']}",
+            f"- Unlesbare Verbrauchszeilen: {a['verbrauch_unlesbar']} (Summe der Auftrag-Höchstwerte)",
         ])
+        if a['kontingent_abgefragt']:
+            qs = a['kontingent_summe']
+            for anteil in qs['anteile']:
+                out.append('- Ausgangswert Kontingent ' + anteiltext(anteil))
+            if not qs['anteile']:
+                out.append('- Ausgangswert Kontingent: ungewiss' if qs['laeufe'] else '- Ausgangswert Kontingent: keine Läufe')
+            out.append(f"- Ausgangswert Kontingent Rest ungewiss: {qs['rest_ungewiss_laeufe']} von {qs['laeufe']} Läufen")
+        else:
+            out.append('- Ausgangswert Kontingent: nicht abgefragt')
         # 100: Anteil [0,1] in Prozent, nicht gerundete JSON-Werte veraendern.
         for name, p in a['posten'].items():
-            out.append(f"- Ausgangswert {name}: {p['anzahl']} Läufe · {preis(p)} · Dauer {minuten(p['dauer_s'])}"
+            out.append(f"- Ausgangswert {name}: {p['anzahl']} Läufe · {preis(p)} · Dauer {dauertext(p)}"
                        if p['anzahl'] else f'- Ausgangswert {name}: keine')
     out.extend(b["hinweise"])
     return "\n".join(out)
