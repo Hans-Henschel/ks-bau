@@ -269,11 +269,14 @@ def _ist_testdatei(pfad: str) -> bool:
         or any(p.match(muster) for muster in TEST_DATEI_MUSTER))
 
 
-def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None) -> tuple[str, str | None]:
+def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
+                        graph_einlass=False) -> tuple[str, str | None]:
     """Bericht-Block und strukturierter Blockade-Grund fuer Graph und Hand-Audit.
 
     Ohne Inventar wird derselbe Audit-Diff gelesen. Der Grund entsteht aus
     Berichtsuche und Test-Inventar, niemals aus dem fertigen Auftragstext.
+    Am Graph-Einlass bindet eine vorhandene Chronik die Suche ausschliesslich
+    an ihren Inhalt und ihre Volltext-Pfade. Hand-Audit-Text bleibt unveraendert.
     """
     if inventar is None:
         inventar = _aenderungen(wurzel, "origin/main...HEAD")
@@ -281,7 +284,10 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None) -> tuple[str, str | 
     git_wurzel = _git(wurzel, "rev-parse", "--show-toplevel").strip()
     runtime = runtime_pfad(git_wurzel).resolve()
     erlaubte_ordner = {runtime, runtime_pfad(Path(__file__).resolve().parent.parent).resolve()}
-    dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
+    if graph_einlass and bau_bericht.strip():
+        dateien, hinweise = {}, []
+    else:
+        dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
     teile = []
     if bau_bericht.strip():
         teile.append(bau_bericht)

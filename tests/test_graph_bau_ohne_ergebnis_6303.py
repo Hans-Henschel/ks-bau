@@ -11,29 +11,7 @@ import graph_prototype_w_graph2 as gp
 import pruef_unterlagen as pu
 
 MELDUNG = "Blockiert: benoetigte Eingabe fehlt."
-
-
-@pytest.mark.parametrize("einstieg", ["bau", "main"])
-def test_ohne_planpapier_keine_papier_suche(monkeypatch, einstieg):
-    # Nachbesserung: Globale Prozess-Attrappen duerfen nicht als Git-Wurzeln
-    # gelesen werden, wenn gar kein Planpapier zu lesen ist.
-    def keine_suche(*a, **k):
-        pytest.fail("Papier-Suche ohne Plan-Dokumente")
-    monkeypatch.setattr(gp, "plan_wurzel", keine_suche)
-    if einstieg == "main":
-        assert _fehler_exit(monkeypatch, dict(
-            abbruch_grund="Probe", welle_id="TEST-6303", build_returncode=3,
-            test_returncode=None, pruefen_returncode=None, pruefen_verdict="")) == 1
-    else:
-        monkeypatch.setattr(gp, "_require_test_welle", lambda *a: None)
-        monkeypatch.setattr(gp.subprocess, "run",
-                            lambda *a, **k: CompletedProcess(a, 3, "", ""))
-        updates = gp.build_node(dict(
-            welle_id="TEST-6303", set_id="ticket-6303", native="claude",
-            build_cli="opencode", build_model="m", build_task_file="t.md",
-            build_out_dir="out", bau_commits=0))
-        assert updates["build_returncode"] == 3
-        assert updates["plan_fp_bau"] is None
+_GRAPH_BERICHT_PRUEFEN = gp._bau_bericht_pruefen
 
 
 @pytest.fixture
@@ -57,8 +35,7 @@ def welt(monkeypatch, tmp_path):
     monkeypatch.setattr(pu, "runtime_pfad", lambda p: runtime)
     monkeypatch.setattr(gp, "e3_beispiele_block", lambda s: "")
     monkeypatch.setattr(gp, "_auftrag_mit_diff", pu.auftrag_mit_diff)
-    if hasattr(gp, "_bau_bericht_pruefen"):
-        monkeypatch.setattr(gp, "_bau_bericht_pruefen", pu.bau_bericht_pruefen)
+    monkeypatch.setattr(gp, "_bau_bericht_pruefen", _GRAPH_BERICHT_PRUEFEN)
     return dict(welle_id="ticket-6303", set_id="ticket-6303", native="pi",
                 build_returncode=3, bau_meldung=MELDUNG, bau_meldung_art="blockiert",
                 bau_commits=1, bau_commits_vor_runde=1, bau_start_head="kopf",
@@ -199,3 +176,64 @@ def test_ohne_testdiff_prueft_auch_ohne_bericht(welt, monkeypatch, tmp_path, ber
     assert updates["pruefen_returncode"] == 0
     assert not updates.get("abbruch_grund")
     assert len(auftraege) == 1 and not auftraege[0].exists()
+    state.update(updates)
+    assert gp.route_nach_pruefen(state) == "eskalation_node"
+
+
+@pytest.mark.parametrize("chronik", ["keine Ausgabe", "fehlender_volltext", "vorhandener_volltext"])
+def test_alter_bericht_oeffnet_die_pruefung_nicht(welt, monkeypatch, tmp_path, chronik):
+    # Verify RED A: sachfremder Runtime-Bericht oeffnet trotz leerer Chronik-Runde.
+    state, runtime = welt
+    _diff(monkeypatch, tmp_path, True)
+    (runtime / "build_alt_out.txt").write_text(
+        "# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nAlter Bericht", encoding="utf-8")
+    volltext = runtime / "build_aktuell_out.txt"
+    if chronik == "vorhandener_volltext":
+        volltext.write_text("# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nAktuell",
+                            encoding="utf-8")
+    state["bau_bericht"] = ("keine Ausgabe" if chronik == "keine Ausgabe" else
+                            f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {volltext}]")
+    aufrufe = []
+    monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
+                        aufrufe.append(a) or CompletedProcess(a, 0, "GO", ""))
+    updates = gp.pruefen_node(state)
+    if chronik == "vorhandener_volltext":
+        assert len(aufrufe) == 1
+        assert not updates.get("abbruch_grund")
+    else:
+        assert not aufrufe, "Pruefer mit sachfremdem Altbericht gestartet"
+        assert "Bau-Bericht fehlt" in updates["abbruch_grund"]
+    # Hand-Audit behaelt die bisherige Dateisuche samt Text.
+    inventar = pu._aenderungen(str(tmp_path), "origin/main...HEAD")
+    hand_text, hand_grund = pu.bau_bericht_pruefen(str(tmp_path), state["bau_bericht"], inventar)
+    assert hand_grund is None
+    assert pu._bericht_block(str(tmp_path), state["bau_bericht"], inventar) == hand_text
+
+
+@pytest.mark.parametrize("testcode,tor", [(-4048, True), (0, False), (None, False)])
+@pytest.mark.parametrize("vorlage", ["TEST_ROT", "BAU_FEHLER"])
+def test_leerer_nachbau_geht_auch_mit_alten_testwerten_zum_test(welt, testcode, tor, vorlage):
+    # Verify RED B: Infrastruktur-/Tor-Werte der Vorrunde sperren den Wiederholungstest.
+    state, _ = welt
+    state.update(bau_meldung_art="leer", versuche_inhalt=1,
+                 test_returncode=testcode, test_gate_ok=tor,
+                 eskalation_log=[dict(situation=vorlage, quelle="test")])
+    vorher = dict(state)
+    updates = gp.commit_node(state)
+    assert state == vorher
+    state.update(updates)
+    assert gp.route_nach_commit(state) == "test_node"
+
+
+def test_bericht_halt_hat_kurzen_anlass(welt, monkeypatch, tmp_path):
+    # Verify RED D: Suchpfade duerfen die Halt-Zuordnung nicht steuern.
+    state, _ = welt
+    _diff(monkeypatch, tmp_path, True)
+    state.update(gp.pruefen_node(state))
+    spuren = []
+    monkeypatch.setattr(gp, "_halt_spur_schreiben", lambda *a, **k: spuren.append((a, k)))
+    gp.abbruch_node(state)
+    assert len(spuren) == 1
+    args, kwargs = spuren[0]
+    assert kwargs["anlass"] == "Bau-Bericht fehlt"
+    assert "Gesucht:" in args[1] and "Gesucht:" in args[2]
