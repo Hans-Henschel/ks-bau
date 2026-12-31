@@ -973,10 +973,12 @@ def _datei_ausschliessen(ordner, name):
 
 def _ziel_text(body):
     """Issue-Text als Ziel: außen Leerraum weg; eine Überschrift „## Ziel“ nur an erster Stelle
-    entfernt (das Webformular-Template beginnt selbst damit), sonst bleibt der Text unverändert."""
+    entfernt (das Webformular-Template beginnt selbst damit). Eine Zeile, die der Rollen-Leser als
+    Überschrift nähme („## Rolle“), wird zu „### Rolle“ (#6243); sonst bleibt der Text unverändert."""
     from nachzug import planer_steuerzeilen_entfernen
     text = planer_steuerzeilen_entfernen(body.replace("\r\n", "\n"), leerzeile_danach=True).strip()
-    return re.sub(r"\A##[ \t]+Ziel[ \t]*(?:\n|\Z)", "", text).strip()
+    text = re.sub(r"\A##[ \t]+Ziel[ \t]*(?:\n|\Z)", "", text).strip()
+    return re.sub(r"^## Rolle$", "### Rolle", text, flags=re.MULTILINE)
 
 
 def _werkstueck_abschnitt(projekt, nr, verweis):
@@ -1203,6 +1205,9 @@ def _auftrag_schreiben(ordner, issue, args):
                SPERR_SATZ, verweis,
                LANDEN_SATZ % _befehl(args, "landen", nr), verweis,
                FORM_SATZ, verweis, werkstueck, spiele, pruef_stufe, rolle, ERSTER_SCHRITT, verweis))
+    if gewaehlt is not None and rolle_aus_auftragstext(text) != gewaehlt:
+        sys.exit("ABBRUCH: die Rolle `%s` wird aus dem Auftragstext zu Ticket #%s nicht zurückgelesen; "
+                 "%s nicht geschrieben." % (gewaehlt, nr, AUFTRAG))
     (ordner / AUFTRAG).write_text(text, encoding="utf-8")
     _datei_ausschliessen(ordner, AUFTRAG)
 

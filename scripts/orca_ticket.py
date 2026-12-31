@@ -10095,8 +10095,9 @@ def fern_ersatz(nr, sitzung, rolle=None, rechner=None, klon=None, starter_ticket
     # E1e: Rollenwert am Draht unveraendert; ein veralteter Klon scheitert laut.
     rollen_arg = f" --rolle {rolle}" if rolle else ""
     ticket_arg = f" --starter-ticket {starter_ticket}" if starter_ticket else ""
-    danach = (f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand; "
-              f"bei Eltern-Ticket auf GitHub danach `python scripts/orca_ticket.py einhaengen {nr}`")
+    danach = f"danach `orca agent launch --environment {rechner} --surface chat ...` von Hand"
+    if rolle != ROLLE_MANAGER:                     # #6243: ein Manager wird nie eingehaengt
+        danach += f"; bei Eltern-Ticket auf GitHub danach `python scripts/orca_ticket.py einhaengen {nr}`"
     # Schalter wie im Fern-Befehl (R3-Fund: ohne ihn legte der Ersatz am Fern-Rechner ein Ticket nach dessen Vorgabe an).
     # ssh: Windows-OpenSSH-Standard-Shell cmd.exe (`set X=v&& ...`, kein Leerzeichen vor `&&`); lokal angemeldet: PowerShell.
     if rechner in daten and "fern_zugang" in daten[rechner]:
@@ -10384,6 +10385,63 @@ def ascii_grund(grund):
     return str(grund).encode("ascii", errors="backslashreplace").decode("ascii")
 
 
+def eltern_verweise(wt):
+    """(parentWorktreeId, crossStore-workspaceKey) eines `worktree show`; unlesbar ist ValueError."""
+    if not isinstance(wt, dict):
+        raise ValueError("worktree show ohne Worktree-Objekt")
+    pid = wt.get("parentWorktreeId")
+    if pid is not None and not isinstance(pid, str):
+        raise ValueError("parentWorktreeId ist kein Text")
+    lineage = wt.get("crossStoreLineage")
+    key = None
+    if lineage is not None:
+        if not isinstance(lineage, dict):
+            raise ValueError("crossStoreLineage ist kein Objekt")
+        parent = lineage.get("parent")
+        if parent is not None:
+            if not isinstance(parent, dict):
+                raise ValueError("crossStoreLineage.parent unlesbar")
+            key = parent.get("workspaceKey")
+            if key is not None and not isinstance(key, str):
+                raise ValueError("crossStoreLineage.parent.workspaceKey unlesbar")
+            if key == "":
+                key = None
+    return pid, key
+
+
+def manager_widersprueche(naht, nr, *, eltern_ticket=None, github_lesen=True, umgebung=None, ordner=None):
+    """#6243: ein Manager hat keine Eltern. Meldet vorhandene Eltern-Belege, aendert und haengt nichts um.
+
+    `github_lesen=False`: `eltern_ticket` ist der belegte Stand (neues Ticket). `ordner` ist der zu
+    pruefende Ordner; fern auch ein neu angelegter (alter Ziel-Klon). Rueckgabe: Warnungen ohne
+    Vorsatz `WARNUNG:`.
+    """
+    warnungen = []
+    handgriff = f"Handgriff: gh issue edit {nr} --repo {naht.bau_repo()} --remove-parent"
+    if github_lesen:
+        try:
+            eltern_ticket, _ = github_eltern_nummer(naht, nr)
+        except Abbruch as exc:
+            warnungen.append(f"Manager #{nr}: Eltern-Ticket auf GitHub unlesbar ({exc}); "
+                             f"falls eines besteht, {handgriff}")
+    if eltern_ticket is not None:
+        warnungen.append(f"Manager #{nr} hat auf GitHub das Eltern-Ticket #{eltern_ticket}; {handgriff}")
+    if ordner is None:
+        return warnungen
+    ziel = (() if umgebung is None else ("--environment", umgebung)) + ("--worktree", "path:" + str(ordner))
+    loesen = subprocess.list2cmdline(["orca", "worktree", "set", *ziel, "--no-parent", "--json"])
+    try:
+        pid, key = eltern_verweise(naht.orca("worktree", "show", *ziel)["worktree"])
+    except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+        warnungen.append(f"Manager #{nr}: Eltern-Eintrag am Ordner {ordner} unlesbar ({ascii_grund(exc)}); "
+                         f"falls einer besteht, Handgriff: {loesen}")
+    else:
+        if pid or key:
+            warnungen.append(f"Manager #{nr}: Ordner {ordner} traegt einen Eltern-Eintrag "
+                             f"({ascii_grund(key or pid)}); Handgriff: {loesen}")
+    return warnungen
+
+
 def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klon=None,
                     ergebnis=None, suche=None, angelegt=False, handgriff_freigabe=None):
     """Ein einziger Set-/Show-Weg fuer alle Rechnerpaare; bestehende Eltern bleiben.
@@ -10418,27 +10476,9 @@ def kind_einhaengen(naht, umgebung, ordner, eltern, *, eltern_umgebung=None, klo
     def lesen():
         nonlocal kind_wt
         wt = naht.orca("worktree", "show", *ziel)["worktree"]
-        if not isinstance(wt, dict):
-            raise ValueError("worktree show ohne Worktree-Objekt")
+        verweise = eltern_verweise(wt)
         kind_wt = wt
-        pid = wt.get("parentWorktreeId")
-        if pid is not None and not isinstance(pid, str):
-            raise ValueError("parentWorktreeId ist kein Text")
-        lineage = wt.get("crossStoreLineage")
-        key = None
-        if lineage is not None:
-            if not isinstance(lineage, dict):
-                raise ValueError("crossStoreLineage ist kein Objekt")
-            parent = lineage.get("parent")
-            if parent is not None:
-                if not isinstance(parent, dict):
-                    raise ValueError("crossStoreLineage.parent unlesbar")
-                key = parent.get("workspaceKey")
-                if key is not None and not isinstance(key, str):
-                    raise ValueError("crossStoreLineage.parent.workspaceKey unlesbar")
-                if key == "":
-                    key = None
-        return pid, key
+        return verweise
 
     def passend(ist, soll):
         if not isinstance(ist, str):
@@ -10778,10 +10818,16 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         raise Abbruch("\n".join([*(f"WARNUNG: {w}" for w in warnungen), str(exc)])) from exc
     bestand = ziel_liste is None or any(suche.ist_fern_ticket(e, args.nr, klon)
                                          for e in ziel_liste["worktrees"])
+    fern_belege = []
+
+    def bestand_beleg():
+        fern_belege.append(fern_bestand_lesen(naht, args.nr, umgebung))
+        return fern_belege[-1]
+
     planer_warnungen = planer_zuordnen(
         naht, args.nr, rolle=args.rolle if bestand else rolle, rolle_angegeben=args.rolle is not None,
         starter=starter_ticket, starter_rolle=starter_rolle_lesen(naht, eltern) if eltern is not None else None,
-        bestand_lesen=(lambda: fern_bestand_lesen(naht, args.nr, umgebung)) if bestand else None)
+        bestand_lesen=bestand_beleg if bestand else None)
     warnungen.extend(planer_warnungen)
     for warnung in planer_warnungen:
         print(f"WARNUNG: {warnung}", file=sys.stderr)
@@ -10909,6 +10955,23 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
         suche.liste(umgebung)
     if ordner_angelegt is not None:
         bestand = not ordner_angelegt
+
+    def wirksame_rolle():
+        """#6243: --rolle, sonst der gelesene Beleg, sonst bei Bestand genau eine Fern-Lesung."""
+        if args.rolle or not bestand:
+            return rolle
+        if fern_belege:
+            return fern_belege[-1][0]
+        try:
+            gelesen = fern_rolle_lesen(naht, args.nr, umgebung)
+            if gelesen not in ROLLEN:
+                raise ValueError(f"unbekannte Rolle: {gelesen!r}")
+        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
+            folge = "Start mit" if erreichbar is None else "nichts gestartet,"
+            warnungen.append(f"Fern-Rolle nicht gelesen: {exc}; {folge} bisheriger Rolle {rolle}")
+            return rolle
+        return gelesen
+
     if erreichbar is not None:
         text = f"#{args.nr}: Ticket-Ordner: {ordner}; {erreichbar['sitzungen']}; nichts gestartet"
         if args.rolle:
@@ -10925,22 +10988,32 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
                                         text + f"; Rolle {args.rolle} nicht gesetzt: {grund}"]))
             text += (f"; Rolle {args.rolle} gesetzt, Auftrag.md blieb sonst unverändert; "
                      "der offene Chat liest die neue Rolle erst nach einer Nachricht oder `wieder`")
+        # Hier wird nichts eingehaengt; ein Manager mit Eltern-Belegen wird trotzdem gemeldet.
+        if wirksame_rolle() == ROLLE_MANAGER:
+            warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung, ordner=ordner))
         print("\n".join([*(w if w.startswith("HINWEIS:") else "WARNUNG: " + w
                             for w in warnungen), text]), flush=True)
         return kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche)
+    # Die wirksame Rolle eines Bestands steht vor der Eltern-Wahl fest (#6243: Manager ohne Eltern).
+    rolle = wirksame_rolle()
     # Erst jetzt Eltern bestimmen: eine bereits erreichbare Sitzung wird gar nicht
     # umgehaengt und bekommt deshalb auch keine Warnung ueber eine fiktive Einhaengung.
-    wahl = eltern_aufloesen(naht, args.nr, suche, warnungen)
+    wahl = None
     eltern_umgebung = None
-    if wahl.zustand == "belegt":
-        eltern_umgebung, eintrag = wahl.ziel
-        eltern = "id:" + eintrag["id"]
-    elif wahl.zustand == "kein":
-        wahl.handgriff = starter_handgriff(umgebung, ordner, eltern)
-        if eltern_fehler is not None:
-            wahl.grund = ascii_grund(eltern_fehler)
-    else:
+    if rolle == ROLLE_MANAGER:
+        warnungen.extend(manager_widersprueche(naht, args.nr, umgebung=umgebung, ordner=ordner))
         eltern = None
+    else:
+        wahl = eltern_aufloesen(naht, args.nr, suche, warnungen)
+        if wahl.zustand == "belegt":
+            eltern_umgebung, eintrag = wahl.ziel
+            eltern = "id:" + eintrag["id"]
+        elif wahl.zustand == "kein":
+            wahl.handgriff = starter_handgriff(umgebung, ordner, eltern)
+            if eltern_fehler is not None:
+                wahl.grund = ascii_grund(eltern_fehler)
+        else:
+            eltern = None
     if eltern is not None and not wahl.grund:
         status, freigabe = [], []
         warnung = kind_einhaengen(naht, umgebung, ordner, eltern,
@@ -10954,19 +11027,11 @@ def fern_starten(naht, args, sitzung, rolle, klon=None):
             else:
                 wahl.grund = ascii_grund(warnung)
     # Erst die Start-Meldung zeigen, dann nachhaengen (#5327); nur `auf`, nie `neustart`.
-    if bestand and args.rolle is None:
-        try:
-            gelesen = fern_rolle_lesen(naht, args.nr, umgebung)
-            if gelesen not in ROLLEN:
-                raise ValueError(f"unbekannte Rolle: {gelesen!r}")
-            rolle = gelesen
-        except (Abbruch, OSError, ValueError, KeyError, TypeError, SystemExit) as exc:
-            warnungen.append(f"Fern-Rolle nicht gelesen: {exc}; Start mit bisheriger Rolle {rolle}")
     try:
         print(fern_launchen(naht, umgebung, args.nr, ordner, rolle, None,
                             ersatz=ersatz, warnungen=warnungen), flush=True)
     except Abbruch as exc:
-        laut = wahl.warnung(args.nr, bestand)
+        laut = wahl.warnung(args.nr, bestand) if wahl is not None else ""
         raise Abbruch(str(exc) + ("\n" + laut if laut else "")) from exc
     nachlauf = eltern_nachlauf(naht, args.nr, wahl, bestand, umgebung, ordner, sitzung, klon=klon)
     return "\n".join(z for z in (nachlauf, kinder_nachhaengen(naht, args.nr, umgebung, ordner, suche)) if z)
@@ -11139,7 +11204,8 @@ def manager_anlage_sperre(naht):
 
 def starten(naht, args):
     """`auf`: Reihenfolge fest (1) Ticket (2) Orca-Ordner ohne Sitzung, ausdruecklich unter dem
-    belegten GitHub-Eltern-Ordner, ohne solchen ohne Eltern-Eintrag; nur parent:null nimmt den Starter (3) Auftrag.md samt
+    belegten GitHub-Eltern-Ordner, ohne solchen ohne Eltern-Eintrag; nur parent:null nimmt den Starter;
+    wirksame Rolle `manager` steht immer ohne Eltern-Eintrag, Widersprueche nur als WARNUNG, #6243) (3) Auftrag.md samt
     Rollen-Zeile (bei vorhandenem Auftrag nur diese) und Starter (4) Sitzungs-Pruefung in Orca
     (vor jedem Launch, kein Raten). Nur die Worker-Anlage prueft vor dem Schreiben von Auftrag,
     Starter und Meldeweg: eine laufende Sitzung behaelt dort ihren Rueckweg.
@@ -11398,6 +11464,12 @@ def starten(naht, args):
                       f"Platte; erst `python scripts/orca_ticket.py ruhen --ticket {nr} --hans-wort ...` "
                       f"(sichert den Zweig und entfernt genau diesen Eintrag); nichts angelegt"
                       f"{weiter('Ordner nicht')}")
+    # #6243: wirksame Rolle `manager` (Angabe, sonst vorhandener Ordner) - nie ein Eltern-Ordner.
+    manager = (args.rolle or (naht.rolle(vorhanden[0].pfad) if vorhanden else None)) == ROLLE_MANAGER
+    if manager and not worker:                       # Fern: der Koordinator meldet, nicht der Worker
+        start_warnungen.extend(manager_widersprueche(
+            naht, nr, eltern_ticket=eltern_ticket, github_lesen=not args.titel,
+            ordner=vorhanden[0].pfad if vorhanden else None))
     ruhe_weg = weg != "ks-bau"                       # E4 (a)-(c): nicht bei ks-bau (auch Worker prueft)
     ruhe_vorhanden = ruhe_weg and not worker         # E4 (d): zusaetzlich nicht bei Worker (Plan)
     gesichert = None                                 # (b): (Zweig, Kopf) des gesicherten origin-Zweigs
@@ -11468,7 +11540,7 @@ def starten(naht, args):
             if andere:
                 raise Abbruch(f"Ticket #{nr}: am anderen Ort steht schon ein Ordner: {andere[0]} (neu entstuende "
                               f"{soll_neu}); von Hand klaeren; nichts angelegt{weiter('Ordner nicht')}")
-            eltern = None if worker else ordner_eltern(soll_neu, start_warnungen)
+            eltern = None if worker or manager else ordner_eltern(soll_neu, start_warnungen)
             ferne_eltern = eltern if isinstance(eltern, tuple) and eltern[0] is not None else None
             if ferne_eltern is not None:
                 # Belegtes Ziel ist erst nach dem Set ein belegter Eltern-Eintrag.
@@ -11567,7 +11639,7 @@ def starten(naht, args):
             naht, sitzung=sitzung, nr=nr, titel=titel, ordner=ordner, zweig=zweig,
             issue=issue, projekt=projekt, rolle=rolle, rolle_angegeben=args.rolle is not None,
             werkzeug=werkzeug, modell=modell, eltern=starter_selektor, angelegt=angelegt,
-            eltern_nachsetzen=bool(vorhanden) and not worker,
+            eltern_nachsetzen=bool(vorhanden) and not worker and not manager,
             ordner_eltern=ordner_eltern, ordner_suche=suche, eltern_fehler=eltern_set_fehler,
             vor_launch=vor_launch if ort_sperre else None,
             wiederholung=f"Wiederholen: {befehl}",
