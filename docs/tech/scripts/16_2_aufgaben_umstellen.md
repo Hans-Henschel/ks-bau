@@ -61,6 +61,11 @@ Befunde trotzdem behandelt, auch wenn er schon an einer Abfrage zu Beginn scheit
 der betroffene Dauerläufer wird wieder gestartet bzw. mit `schtasks /run`-Befehl gemeldet, die übrigen werden
 behandelt, dann steht `ABBRUCH` in der Ausgabe (Exit 1).
 
+**Spätere Änderungen:** Weicht eine Aufgabe außer in Skript-Pfad und Ein/Aus von der Sicherung ab, nennt `--zurueck`
+die Bereiche (Auslöser, Einstellungen, Konto, Aktion, Sonstiges) und legt die jetzige Fassung vorher als
+`<Aufgabe>_vor_rueckweg_<Zeit>_<Nr>.xml` in die Ablage (gelingt das nicht: Aufgabe übersprungen, Exit 1);
+`--pruefen` nennt die Abweichung ebenso.
+
 **Ein/Aus bei `--zurueck`:** Ob eine Aufgabe jetzt ein- oder ausgeschaltet ist, bleibt; weicht das von der
 Sicherung ab, nennt es ein Hinweis.
 

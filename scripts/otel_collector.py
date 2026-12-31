@@ -1066,15 +1066,29 @@ Aufschlag bei Last BAUCH · Konsequenz: `dienst_fehler`, der naechste Takt fragt
 
 
 def _start_bestaetigen(pid):
-    """Lebt der neue Dienst und antwortet der Empfaenger? None = ja, sonst der Grund."""
+    """Lebt der neue Dienst und antwortet der Empfaenger? None = ja, sonst der Grund.
+
+    Wer am Port antwortet, wird nicht geprueft: Ein Dienst am besetzten Port endet von selbst
+    (gemessen 2026-12-31: nach 0,2 s, Exit 1); faellt das hinter die Bestaetigung, merkt es der
+    naechste Takt.
+    """
     frist = UHR() + START_FRIST_S
+    gestartet = None  # Startzeit beim ersten feststellbaren Stand mit passendem Programmnamen
     while True:
         stand = _prozess_stand(pid)
-        if stand is None:
+        if gestartet is None and stand not in (None, UNBEKANNT) and stand[0] == _prozess_name():
+            gestartet = stand[1]
+        if stand is None or (gestartet is not None and stand != UNBEKANNT
+                             and not _ist_dienst(stand, gestartet)):
             return "Dienst PID %d hat sich nach dem Start beendet; Log: %s" % (pid, LOG_PATH)
-        if stand != UNBEKANNT and erreichbar():
+        # Nach der Antwort noch einmal: waehrenddessen kann der Prozess geendet haben.
+        if (_ist_dienst(stand, gestartet) and erreichbar()
+                and _ist_dienst(_prozess_stand(pid), gestartet)):
             return None
         if UHR() >= frist:
+            if stand != UNBEKANNT and gestartet is None:
+                return (f"Start von Dienst PID {pid} nicht belegt: unter der Nummer laeuft "
+                        f"{stand[0]} statt {_prozess_name()}")
             if stand == UNBEKANNT:
                 return (f"Start von Dienst PID {pid} nicht belegt: Zustand nicht feststellbar; "
                         f"Log: {LOG_PATH}")

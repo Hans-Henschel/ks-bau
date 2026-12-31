@@ -76,7 +76,7 @@ class Welt:
 
     def popen(self, befehl, **_):
         self.starts.append(befehl)
-        self.lebend[NEU] = ("otelcol-contrib", 3000.0)
+        self.lebend[NEU] = (self.exe.stem, 3000.0)  # das gestartete Programm
         return types.SimpleNamespace(pid=NEU)
 
     def schlaf(self, sekunden):
@@ -565,3 +565,27 @@ def test_relativer_config_pfad_ist_fremd(welt, monkeypatch):
     assert oc.abgleichen()["zustand"] == "ersetzt"
     assert welt.abfragen == 1 and welt.signale == [PID]
     assert welt.protokoll()[-1]["grund"] == oc.FREMD_ERSETZT
+
+
+# Audit 3cb2db7a7b90 (Erfolg ohne Beleg fuer denselben Prozess). Nachbar: test_neuer_dienst_ohne_antwort_ist_kein_erfolg.
+@pytest.mark.parametrize("fall", ["neu_vergeben_waehrend_antwort", "anderes_programm"])
+def test_erfolg_nur_fuer_den_gestarteten_prozess(welt, monkeypatch, fall):
+    welt.lebend.clear()
+
+    def antwortet(*a, **k):
+        if NEU not in welt.lebend:
+            return False
+        if fall == "neu_vergeben_waehrend_antwort":
+            welt.lebend[NEU] = ("otelcol-contrib", 3000.5)
+        return True
+
+    monkeypatch.setattr(oc, "erreichbar", antwortet)
+    if fall == "anderes_programm":
+        def popen(befehl, **k):
+            prozess = welt.popen(befehl, **k)
+            welt.lebend[NEU] = ("notepad", 3000.0)
+            return prozess
+
+        monkeypatch.setattr(oc.subprocess, "Popen", popen)
+    assert oc.abgleichen()["zustand"] == "fehlschlag"
+    assert welt.protokoll()[-1]["ereignis"] == "dienst_fehler"

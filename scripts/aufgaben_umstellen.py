@@ -9,11 +9,13 @@ Argumenten; Ausloeser, Konto und Arbeitsordner bleiben. Alle Zugriffe nach ausse
 """
 import argparse
 import functools
+import itertools
 import ntpath
 import os
 from pathlib import Path
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 _SKRIPTE = Path(__file__).resolve().parent
 if str(_SKRIPTE) not in sys.path:
@@ -136,6 +138,29 @@ def _erstes_skript(teile):
     return (index, fremd) if index < len(teile) else None
 
 
+# Oberste Elemente der Aufgabe, wie sie eine Abweichung nennt; alles andere ist "Sonstiges".
+BEREICHE = {"Triggers": "Ausloeser", "Settings": "Einstellungen", "Principals": "Konto",
+            "Actions": "Aktion"}
+
+
+def _abweichungen(jetzt, gesichert):
+    """Bereiche, in denen sich `jetzt` ausser Skript-Pfad und Ein/Aus von `gesichert` unterscheidet."""
+    def teile(xml):
+        baum = hu._baum(xml)
+        hu._setze_aktiv(baum, True)
+        for feld in baum.iterfind(f"{{{hu.NS}}}Actions/{{{hu.NS}}}Exec/{{{hu.NS}}}Arguments"):
+            feld.text = _SKRIPT.sub("SKRIPT", feld.text or "", count=1)
+        ergebnis = {}
+        for kind in baum:
+            bereich = BEREICHE.get(kind.tag.rsplit("}", 1)[-1], "Sonstiges")
+            ergebnis[bereich] = ergebnis.get(bereich, "") + ET.canonicalize(
+                ET.tostring(kind, encoding="unicode"), strip_text=True)
+        return ergebnis
+
+    a, b = teile(jetzt), teile(gesichert)
+    return sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+
+
 def _skript_im_prozess(befehl, namen, rest):
     """Skript-Pfad, wenn die Befehlszeile genau diesen Dauerlaeufer startet; UNKLAR, wenn ihr
     erstes Skript seinen Namen traegt, Schalter oder Argumente aber abweichen; sonst None."""
@@ -195,6 +220,35 @@ class Umstellung:
             os.replace(ziel, alt)
             print("Hinweis: %s wurde geaendert; die bisherige Sicherung liegt unter %s." % (name, alt))
         self._schreibe_xml(ziel, xml)
+
+    def _jetzt_sichern(self, name, xml):
+        """Legt die jetzige Fassung neben die Sicherung; ueberschreibt nie. Gibt den Pfad."""
+        stempel = self.a.jetzt().strftime("%Y%m%dT%H%M%S_%f")
+        for nummer in itertools.count(1):
+            pfad = self.ordner / f"{name}_vor_rueckweg_{stempel}_{nummer:03d}.xml"
+            try:
+                with open(pfad, "xb") as datei:
+                    datei.write(xml.encode("utf-16"))
+            except FileExistsError:
+                continue
+            if pfad.read_bytes().decode("utf-16") != xml:
+                raise UmstellFehler(f"{pfad} stimmt beim Ruecklesen nicht")
+            return pfad
+
+    def _nenne_abweichungen(self, vorhanden):
+        """Trockenlauf: was `--zurueck` ueberschreiben wuerde (er sichert es vorher)."""
+        for name in AUFGABEN:
+            if name not in vorhanden or not self._sicherung(name).exists():
+                continue
+            try:
+                bereiche = _abweichungen(vorhanden[name],
+                                         self._sicherung(name).read_bytes().decode("utf-16"))
+            except ABBRUECHE as exc:
+                print(f"Hinweis: Sicherung von {name} nicht vergleichbar: {hu._grund(exc)}")
+                continue
+            if bereiche:
+                print(f"Hinweis: {name} weicht von der Sicherung ab ({', '.join(bereiche)}); "
+                      "--zurueck sichert die jetzige Fassung vorher.")
 
     def _anlegen(self, name, xml):
         pfad = self.ordner / "aufgabe_neu.xml"
@@ -489,6 +543,7 @@ class Umstellung:
     def pruefen(self):
         print("Werkzeug-Kopie: %s" % self.klon)
         _, gruende, fehlt, mehrfach = self.plan()
+        self._nenne_abweichungen(self.vorhandene())
         for name, _, falsch in fehlt:
             if falsch:
                 print("Hinweis: %s laeuft aus dem falschen Ordner; --ausfuehren beendet ihn und "
@@ -571,7 +626,7 @@ class Umstellung:
             if not self._sicherung(name).exists():
                 continue
             gesichert += 1
-            alt = self._sicherung(name).read_bytes().decode("utf-16")
+            alt = gesichert_xml = self._sicherung(name).read_bytes().decode("utf-16")
             jetzt = vorhanden.get(name)
             if jetzt is None:
                 uebersprungen.append("%s fehlt; Sicherung: %s" % (name, self._sicherung(name)))
@@ -591,8 +646,18 @@ class Umstellung:
                 skript = _start_von(alt)[0]
                 if not self.a.datei_da(self.a.aufgeloest(skript)):
                     uebersprungen.append("%s: das alte Skript fehlt: %s" % (name, skript))
-                else:
-                    plan.append((name, jetzt, alt))
+                    continue
+                try:  # spaetere Aenderungen gingen sonst beim Zurueckschreiben verloren
+                    bereiche = _abweichungen(jetzt, gesichert_xml)
+                    if bereiche:
+                        pfad = self._jetzt_sichern(name, jetzt)
+                        print(f"ACHTUNG: {name} weicht von der Sicherung ab ({', '.join(bereiche)}); "
+                              f"die jetzige Fassung liegt unter {pfad}.")
+                except ABBRUECHE as exc:
+                    uebersprungen.append(f"{name}: die jetzige Fassung laesst sich nicht sichern: "
+                                         f"{hu._grund(exc)}")
+                    continue
+                plan.append((name, jetzt, alt))
         if not gesichert:
             gruende.append("es gibt keine Sicherung; nichts zurueckzustellen")
         gruende += self._unlesbar(betroffen + [p[0] for p in plan], vorhanden, aufnahme)

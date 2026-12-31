@@ -722,3 +722,47 @@ def test_rueckweg_startet_die_nachweislich_alte_aufgabe(welt, klon, capsys, fall
     assert welt.skripte(name) == [r"C:\haupt\scripts\lastwaechter.py"]
     aus = capsys.readouterr().out
     assert "ist wieder wie vorher" in aus and "ACHTUNG" not in aus
+
+
+# Audit 3cb2db7a7b90 (--zurueck ueberschreibt spaetere Aenderungen). Nachbar: test_zurueck_behaelt_ein_aus_zustand.
+def spaeter_geaendert(welt, klon, capsys):
+    """Nach der Umstellung aendert jemand Konto und Einstellungen von KS_set_phase."""
+    assert lauf(welt, klon, "--ausfuehren") == 0
+    welt.aufgaben["KS_set_phase"] = welt.aufgaben["KS_set_phase"].replace(">konto<", ">anderes<").replace(
+        "<Settings><Enabled>", "<Settings><Priority>4</Priority><Enabled>")
+    capsys.readouterr()
+    return welt.aufgaben["KS_set_phase"]
+
+
+def test_zurueck_sichert_spaetere_aenderungen(welt, klon, capsys):
+    jetzt = spaeter_geaendert(welt, klon, capsys)
+    ordner = Path(au.ablage_zustand.ordner()) / au.SICHERUNG_ORDNER
+    assert lauf(welt, klon, "--pruefen") == 0
+    aus = capsys.readouterr().out
+    assert "KS_set_phase weicht von der Sicherung ab (Einstellungen, Konto)" in aus
+    assert list(ordner.glob("*_vor_rueckweg_*")) == []  # der Trockenlauf schreibt nichts
+    gesichert = []
+    for _ in range(2):  # gleiche Uhrzeit: nie ueberschreiben
+        welt.aufgaben["KS_set_phase"] = jetzt
+        assert lauf(welt, klon, "--zurueck") == 0
+        aus = capsys.readouterr().out
+        gesichert = sorted(ordner.glob("KS_set_phase_vor_rueckweg_*.xml"))
+        assert "weicht von der Sicherung ab (Einstellungen, Konto)" in aus and str(gesichert[-1]) in aus
+        assert aus.count("weicht von der Sicherung ab") == 1  # Skript-Pfad allein zaehlt nicht
+    assert [p.read_bytes().decode("utf-16") for p in gesichert] == [jetzt, jetzt]
+    assert ">konto<" in welt.aufgaben["KS_set_phase"]
+
+
+def test_zurueck_ohne_sicherung_der_aenderung_ueberspringt(welt, klon, capsys, monkeypatch):
+    jetzt = spaeter_geaendert(welt, klon, capsys)
+
+    def oeffnen(pfad, *a, **k):
+        if "_vor_rueckweg_" in str(pfad):
+            raise PermissionError(13, "belegt")
+        return open(pfad, *a, **k)
+
+    monkeypatch.setattr(au, "open", oeffnen, raising=False)
+    assert lauf(welt, klon, "--zurueck") == 1
+    assert welt.aufgaben["KS_set_phase"] == jetzt
+    assert welt.skripte("KS_lastwaechter") == [r"C:\haupt\scripts\lastwaechter.py"]
+    assert "UEBERSPRUNGEN: KS_set_phase" in capsys.readouterr().out
