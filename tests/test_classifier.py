@@ -15,7 +15,6 @@ import ast
 import json
 import os
 import sys
-import types
 
 import pytest
 
@@ -353,8 +352,9 @@ def _adapter_faelschen(monkeypatch, classifier, raw, rc=0, status="ok"):
         aufrufe.append(list(argv))
         return _Lauf(raw, rc, status)
 
-    # Nur der Name `subprocess` im Classifier wird ersetzt (nicht das echte Modul: cli_adapter braucht es).
-    monkeypatch.setattr(classifier, "subprocess", types.SimpleNamespace(run=run))
+    # Nur der Vertreter-Start wird ersetzt (nicht das echte `subprocess`: cli_adapter braucht es).
+    import verteiler
+    monkeypatch.setattr(verteiler, "lauf_vertreter", run)
     return aufrufe
 
 
@@ -507,7 +507,7 @@ def test_cli_aufruf_laeuft_in_der_repo_wurzel(classifier, monkeypatch):
         gesehen["errors"] = errors
         return Ergebnis()
 
-    monkeypatch.setattr(classifier.subprocess, "run", run)
+    monkeypatch.setattr("verteiler.lauf_vertreter", run)
     monkeypatch.setattr("cli_adapter.papier_stoff", lambda pfad: None)
     frage = _frage(classifier, abnehmer="worker", frage_id="vorschlag_1_oeffnen",
                    werte={"weiter": "k", "hans": "h"})
@@ -532,7 +532,7 @@ def test_cli_fehler_schwaerzt_stderr_vor_kuerzung(classifier, monkeypatch):
         returncode = 1
         stdout = json.dumps({"meta": {"run_status": "fehler"}})
         stderr = "x" * 150 + " " + geheimnis
-    monkeypatch.setattr(classifier.subprocess, "run", lambda *a, **kw: Ergebnis())
+    monkeypatch.setattr("verteiler.lauf_vertreter", lambda *a, **kw: Ergebnis())
     monkeypatch.setattr("cli_adapter.papier_stoff", lambda pfad: None)
     with pytest.raises(RuntimeError) as exc:
         classifier._cli_aufruf(_frage(classifier), CLI_MODELL)

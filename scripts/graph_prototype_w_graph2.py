@@ -2355,6 +2355,24 @@ def _parse_verdict(stdout: str, returncode: int) -> str:
     return mapping.get(returncode, f"UNBEKANNT({returncode})")
 
 
+def _verteiler_grund(befunde_liste) -> str:
+    """abbruch_grund einer Verteiler-/Listen-Stoerung unter den Befunden oder "".
+
+    Eine solche Stoerung wird nie wiederholt (keine neue Pruefer-Wahl) und nie
+    als Ausfall gezaehlt; die Vorfeld-Station endet mit benanntem Grund.
+    """
+    from verteiler import ist_transportstoerung
+    for f in befunde_liste if isinstance(befunde_liste, list) else []:
+        if isinstance(f, dict) and ist_transportstoerung(f.get("abbruch_grund")):
+            return f["abbruch_grund"]
+    return ""
+
+
+def _verteiler_block_text(station: str, grund: str) -> str:
+    return ("%s: %s (%s) — keine Wiederholung, kein Modell-Wechsel, kein Bau."
+            % (station, eskalation.VERTEILER_STOERUNG_ANFANG, grund))
+
+
 def _parse_report(stdout: str, returncode: int) -> dict:
     """Das volle Gegencheck-JSON (Format gegencheck.py:358-367) als Befund.
 
@@ -4932,6 +4950,8 @@ def _abbruch_anlass(situation, grund, *, nicht_pruefbar=None) -> str:
         return "geheimnis_riegel"
     if nicht_pruefbar == "kontingent":
         return "werkzeug_ausfall"
+    if grund.startswith(eskalation.VERTEILER_STOERUNG_ANFANG):
+        return "werkzeug_ausfall"
     if "liegt außerhalb des Teils" in grund:
         return grund
     # Gerissener Infra-Deckel = Werkzeug-Ausfall ohne Ausweg (5), unabhaengig von
@@ -7026,8 +7046,12 @@ def kontra_node(state: GraphState) -> dict:
                          "stdout": result.stdout, "stderr": result.stderr})
         if result.stderr:
             sys.stderr.write(result.stderr)
+        stoerung = ""
+        if result.returncode == 1:
+            teil = _parse_report(result.stdout, result.returncode).get("gegencheck")
+            stoerung = _verteiler_grund(teil.get("findings") if isinstance(teil, dict) else None)
         if (result.returncode != 1 or _docwacht_halt_zeilen(result)
-                or versuch == KONTRA_AUSFALL_WIEDERHOLUNGEN):
+                or stoerung or versuch == KONTRA_AUSFALL_WIEDERHOLUNGEN):
             break
         # Auch ein Exit 1 ohne JSON ist Ausfall; Rohtext beider Versuche bleibt
         # im Log, der letzte Befund zaehlt. Exit 3 gibt niemals Rohtext weiter.
@@ -7052,6 +7076,8 @@ def kontra_node(state: GraphState) -> dict:
         kontingent_text = _kontingent_ausfall_text(report.get("gegencheck"))
         if kontingent_text:
             grund += " " + kontingent_text
+        if stoerung:
+            grund = _verteiler_block_text("Kontra-Station", stoerung)
         sys.stderr.write("[VORFELD-KONTRA] Letzter Versuch: %s\n" % result.stdout)
         sys.stderr.write("[VORFELD-KONTRA] ⛔ %s\n" % grund)
         return {"vorfeld_block_grund": grund, "kontra_returncode": 1,
@@ -7360,6 +7386,15 @@ def treue_node(state: GraphState) -> dict:
             return {"vorfeld_block_grund": grund, "treue_returncode": rc}
         versuche.append({"returncode": rc, "report": report,
                          "stdout": result.stdout, "stderr": result.stderr})
+        stoerung = _verteiler_grund(report["pruefer"])
+        if stoerung:
+            grund = _verteiler_block_text("Treue-Station", stoerung)
+            try:
+                grund += " Berichte: %s" % _treue_bericht_ablegen(state, cmd, versuche)
+            except (OSError, UnicodeError) as exc:
+                grund += " Treue-Berichte nicht vollständig ablegbar: " + str(exc)
+            return _treue_halt(grund, treue_returncode=rc, treue_report=report,
+                               treue_geprueft_von=report["geprueft_von"])
         start_abbrueche = [p for p in report["pruefer"]
                           if p.get("adapter_exit") in (2, 5) and p.get("returncode") is None]
         if start_abbrueche:
@@ -7908,6 +7943,7 @@ def beispiel_node(state: GraphState) -> dict:
                 return {**block("Machbarkeits-Prüfung: " + "\n".join(dw)),
                         **_docwacht_halt_rueckgabe("Beispiel", dw, {})}
             laeufe.append({"returncode": result.returncode, "report": report})
+            stoerung = _verteiler_grund(report.get("findings"))
             kontingent_text = _kontingent_ausfall_text(report) or kontingent_text
             if report.get("familien_gelockert"):
                 gelockert[gegencheck.familien_zeile(report["familien_gelockert"])] = None
@@ -7926,13 +7962,18 @@ def beispiel_node(state: GraphState) -> dict:
                 else:
                     ausfaelle[key] = "%s/%s — %s" % (*key[:2], finding.get("error")
                         or finding.get("adapter_status") or finding.get("raw_output") or "Lauf-Fehler")
+            text_urteile = [u for u in werte["router_urteil"]
+                            if u not in werte["parser_nogo"]]
+            # Eine Stoerung blockt nur, wenn nach Zusammenzaehlen beider
+            # Versuche noch ein Urteil fehlt; dann ohne (weitere) Wiederholung.
+            # Ein bindendes oder begruendetes NO-GO geht vor der Stoerung.
+            if stoerung and len(sauber) < 2 and not (werte["bindend"] or text_urteile):
+                return block(_verteiler_block_text("Machbarkeits-Prüfung", stoerung))
             # Nur ein NO-GO MIT Text (bzw. `bindend`) beendet den Versuch;
             # ein reines Parser-NO-GO haelt die Wiederholung zur Gewinnung
             # des zweiten Urteils NICHT an (SYS-GRAPH-PFLEGE-01 E7, Audit
             # Runde 1 bindender Einwand: sonst entfaellt die zweite Messung,
             # wenn der andere Pruefer ausfaellt).
-            text_urteile = [u for u in werte["router_urteil"]
-                            if u not in werte["parser_nogo"]]
             if len(sauber) >= 2 or werte["bindend"] or text_urteile:
                 break
         bericht = datei(json.dumps({"laeufe": laeufe}, ensure_ascii=False, indent=2),
@@ -9114,8 +9155,9 @@ def gegencheck_node(state: GraphState) -> dict:
         # (Mischfall): liegt ein begruendetes NO-GO vor, fuehrt DER Einwand —
         # keine Wiederholung.
         wiederholung = None
+        verteiler_stoerung = _verteiler_grund(report.get("findings"))
         if (not werte["geheimnis"] and werte["bindend"] is None
-                and werte["ausgefallen"]):
+                and werte["ausgefallen"] and not verteiler_stoerung):
             # Die Wiederholung liest exakt denselben Auftrag inklusive Ticket-Spur.
             if pruefspur:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md",
@@ -9150,8 +9192,17 @@ def gegencheck_node(state: GraphState) -> dict:
             werte["ausgefallen"] = [
                 z for z in werte["ausgefallen"]
                 if z.split(":", 1)[0] not in geheilt]
+            verteiler_stoerung = _verteiler_grund(report2.get("findings"))
+            # Wer schon im ersten Lauf geurteilt hat, fehlt durch eine Stoerung
+            # im zweiten nicht.
+            geurteilt = ({"%s/%s" % (f.get("cli"), f.get("model"))
+                          for f in report.get("findings") or []
+                          if f.get("adapter_exit") == 0 and f.get("returncode") == 0
+                          and f.get("verdict") in ("GO", "NO-GO")}
+                         if verteiler_stoerung else set())
             werte["ausgefallen"] += [
-                "%s (Wiederholungslauf)" % z for z in werte2["ausgefallen"]]
+                "%s (Wiederholungslauf)" % z for z in werte2["ausgefallen"]
+                if z.split(":", 1)[0] not in geurteilt]
             werte["geheimnis"] = werte["geheimnis"] or werte2["geheimnis"]
         lauf_eintrag["wiederholung"] = wiederholung
         urteile = set()
@@ -9192,6 +9243,14 @@ def gegencheck_node(state: GraphState) -> dict:
         lauf_eintrag["ausfaelle"] = ausfaelle
         if geheimnis:
             break  # fail-closed: ein zweites Doc prueft den Riegel nicht weg
+        if (verteiler_stoerung and bindend is None
+                and len(urteile) < _pruef_stufe.PRUEFER_ZAHL[
+                    state.get("pruef_stufe") or "schwer"]):
+            grund = _verteiler_block_text("Plan-Gegencheck", verteiler_stoerung)
+            sys.stderr.write("[VORFELD-PLAN-GC] ⛔ %s\n" % grund)
+            return {"vorfeld_block_grund": grund, "plan_gc_report":
+                    {"laeufe": laeufe}, "plan_gc_bindend": None,
+                    "unter_schwelle": _plan_unter_schwelle(state, laeufe)}
 
     if geheimnis:
         grund = ("Plan-Gegencheck: Geheimnis-Riegel (gegencheck.py Exit 3, "

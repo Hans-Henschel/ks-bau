@@ -157,6 +157,9 @@ class Liste:
                        'Env': {'KS_WORKER_KLON': '${meta.ks_klon}',
                                'KS_WORKER_ARBEIT': '${meta.ks_arbeit}'},
                        'Resources': {'CPU': 100, 'MemoryMB': 300}, 'Templates': vorlagen}]}]}
+        # Zuordnung fuer den Ticket-Abbruch; ohne Ticket-Zweig kein Feld.
+        if angaben.get('ticket_nr') is not None:
+            job['Meta'] = {'ticket': angaben['ticket_nr']}
         return self.anfrage('POST', '/v1/jobs',
                             {'Job': job, 'EnforceIndex': True, 'JobModifyIndex': 0}, neu=True)
 
@@ -199,11 +202,13 @@ class Liste:
         # Nur DesiredStatus run UND complete kann ein Ergebnis autorisieren.
         gueltig = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'complete']
         laufend = [a for a in zuweisungen if a['DesiredStatus'] == 'run' and a['ClientStatus'] == 'running']
-        if job.get('Stop'):
-            stand['zustand'] = 'abgebrochen'
-        elif gueltig:
+        # Vor `Stop`: ein kurz vor dem Abbruch fertig gewordenes Ergebnis bleibt
+        # abholbar. Abgebrochene Zuweisungen tragen DesiredStatus stop.
+        if gueltig:
             a = gueltig[-1]
             stand.update(zustand='fertig', zuweisung=a['ID'], rechner=a.get('NodeName') or a['NodeID'])
+        elif job.get('Stop'):
+            stand['zustand'] = 'abgebrochen'
         elif laufend:
             a = laufend[-1]
             stand.update(zustand='laeuft', zuweisung=a['ID'], rechner=a.get('NodeName') or a['NodeID'])
@@ -231,6 +236,23 @@ class Liste:
             raise
         return self.anfrage('DELETE', pfad)
 
+    def auftraege(self, ticket_nr):
+        """Nicht beendete Jobs mit Meta.ticket (list-jobs genuegt)."""
+        jobs = self.anfrage('GET', '/v1/jobs?meta=true') or []
+        return [j['ID'] for j in jobs
+                if (j.get('Meta') or {}).get('ticket') == ticket_nr and j['Status'] != 'dead']
+
+    def zuweisungen(self, auftrag):
+        pfad = '/v1/job/' + quote(auftrag, safe='') + '/allocations'
+        try:
+            antwort = self.anfrage('GET', pfad)
+        except NomadHTTPFehler as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return [{'rechner': a.get('NodeName') or a['NodeID'], 'status': a['ClientStatus']}
+                for a in sorted(antwort or [], key=lambda a: a['CreateIndex'])]
+
 
 def einreichen(auftrag, angaben):
     return Liste().einreichen(auftrag, angaben)
@@ -242,6 +264,14 @@ def lage(auftrag):
 
 def abbrechen(auftrag):
     return Liste().abbrechen(auftrag)
+
+
+def auftraege(ticket_nr):
+    return Liste().auftraege(ticket_nr)
+
+
+def zuweisungen(auftrag):
+    return Liste().zuweisungen(auftrag)
 
 
 def erreichbar():
@@ -560,7 +590,9 @@ def einrichten_worker(liste, *, server_adresse, klon_quelle, zweig=None, nomad_z
             raise NomadFehler('Worker-Klon-Ort ist kein Klon; nichts ersetzt')
         if _programm(['git', '-C', klon, 'remote', 'get-url', 'origin']) != klon_quelle:
             raise NomadFehler('Worker-Klon hat eine andere Quelle; nichts ersetzt')
-        _programm(['git', '-C', klon, 'fetch', 'origin'])
+        # Stummer Abruf (< 1 Byte/s ueber 60 s, BAUCH, git-config-Doku) endet laut.
+        _programm(['git', '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=60',
+                   '-C', klon, 'fetch', 'origin'])
         ziel = 'origin/' + zweig if zweig is not None else '@{upstream}'
         if zweig is not None:
             _programm(['git', '-C', klon, 'checkout', zweig])

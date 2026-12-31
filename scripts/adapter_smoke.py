@@ -143,7 +143,8 @@ def _run(argv, timeout):
     # bewusst offen (low): bei TimeoutExpired killt subprocess.run nur den direkten
     # Kindprozess, nicht den ganzen aeusseren Prozessbaum (evtl. CLI-Enkel bleiben).
     # Spaeter, nicht in diesem Fix.
-    cp = subprocess.run(
+    import verteiler
+    cp = verteiler.lauf_vertreter(
         argv, input="", capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=timeout,
         cwd=str(_REPO_ROOT),

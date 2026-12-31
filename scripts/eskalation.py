@@ -1920,6 +1920,9 @@ def classify(state, pruef_report=None, quelle="pruefung"):
         # NICHT trennen -> fail-closed UNBEKANNT statt geraten.
         if report.get("parse_fehler"):
             return Situation.UNBEKANNT
+        # Wie Plan- und Beispiel-Stationen: das NO-GO geht vor der Stoerung.
+        if _nogo_neben_stoerung(report):
+            return Situation.PRUEF_NO_GO
         exits = _adapter_exits(report)
         # W7b §D: an evidenced provider account refusal beats a timeout.
         # W7's exporter filter is reused, not relaxed. Plain model prose
@@ -2331,6 +2334,47 @@ def e3_laufzeit_hinweis(state, policy, jetzt):
             % (policy["max_laufzeit_s"], laufzeit))
 
 
+#: Wortanfang des Abbruch-Grunds; der Graph ordnet daran den Halt-Anlass zu.
+VERTEILER_STOERUNG_ANFANG = "Verteiler-Störung"
+
+
+def _nogo_neben_stoerung(report):
+    """True: belegtes NO-GO, und jeder Ausfall daneben ist eine Verteiler-Stoerung."""
+    from verteiler import ist_transportstoerung
+    findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
+    ausfaelle = [f for f in findings if _ist_fehlschlag(f)]
+    if not all(ist_transportstoerung(f.get("abbruch_grund")) for f in ausfaelle):
+        return False
+    if not (ausfaelle or ist_transportstoerung(report.get("abbruch_grund"))):
+        return False
+    return any(f.get("verdict") == "NO-GO" and not _ist_fehlschlag(f) and _nogo_belegt(f)
+               for f in findings)
+
+
+def _verteiler_stoerung(state, pruef_report, quelle):
+    """Abbruch-Grund einer Verteiler-Stoerung dieser Runde oder ""."""
+    from verteiler import ist_transportstoerung
+    if quelle in ("bau", "test"):
+        grund = state.get("bau_adapter_abbruch")
+        if (state.get("build_returncode") == BAU_EX_RUN_ERROR
+                and ist_transportstoerung(grund)):
+            return grund
+        return ""
+    report = pruef_report if isinstance(pruef_report, dict) else {}
+    # Nur wo der Lauf an einem Ausfall haengt; ein echtes Urteil eines anderen
+    # Pruefers (Exit NO-GO) laeuft den normalen Weg.
+    if _exit_code(state, report) != gegencheck.EX_RUN_ERROR:
+        return ""
+    # Stoerung der Code-Durchsicht: sie steht nicht unter den findings.
+    if ist_transportstoerung(report.get("abbruch_grund")):
+        return report["abbruch_grund"]
+    for f in report.get("findings") or []:
+        if (isinstance(f, dict) and _ist_fehlschlag(f)
+                and ist_transportstoerung(f.get("abbruch_grund"))):
+            return f["abbruch_grund"]
+    return ""
+
+
 def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                      *, jetzt=None):
     """Zustand -> Entscheidung. Rein, ohne Nebenwirkung.
@@ -2363,6 +2407,19 @@ def _entscheide_kern(state, pruef_report=None, quelle="pruefung", policy=None,
                    "--eskalation off / KS_ESKALATION=off). Situation waere %s; der "
                    "Ablauf laeuft wie ohne Eskalation weiter." % sit.value),
         )
+
+    # SYS-RECHNERFREI-01 E3: Verteiler-/Listen-Stoerung ist weder Bauer- noch
+    # Pruefer-Ausfall -> benanntes Ende, kein Neubau, kein Modell-Wechsel.
+    if sit not in (Situation.BAU_SECRET, Situation.PRUEF_SECRET,
+                   Situation.PRUEF_NO_GO):
+        stoerung = _verteiler_stoerung(state, pruef_report, quelle)
+        if stoerung:
+            return _ent(
+                ziel="ende", achse="keine", neue_stufe=stufe, fingerprint=fp,
+                situation=sit, abbruch=True,
+                grund="%s (%s): kein Neubau, kein Modell-Wechsel; Ursache beheben "
+                      "und erneut starten." % (VERTEILER_STOERUNG_ANFANG, stoerung),
+            )
 
     # --- A1.8 Rueckstufung nach Erfolg --------------------------------------
     if sit is Situation.GRUEN:

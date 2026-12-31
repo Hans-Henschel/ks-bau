@@ -4050,7 +4050,7 @@ def test_handname_direktkonto_erreicht_zentralen_adapter(tmp_path, monkeypatch, 
         return types.SimpleNamespace(returncode=rc, stdout="", stderr=err.getvalue())
 
     monkeypatch.setattr(cli_adapter, "_spawn", lambda *a, **k: pytest.fail("kein Modellstart"))
-    monkeypatch.setattr(gm.langstack_probe.subprocess, "run", adapter)
+    monkeypatch.setattr("verteiler.lauf_vertreter", adapter)
     antwort, huelle = gm.langstack_probe.rufe_modell(
         cli, modell, "P", prompt_ordner=tmp_path)
     assert antwort == ""
