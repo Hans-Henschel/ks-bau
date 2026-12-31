@@ -130,11 +130,10 @@ def test_b_zweig_vergroessert_agents_md_ohne_go_blockt_mit_go_nicht(tmp_path):
     _git(repo, "checkout", "-q", "-b", "ticket/y")
     _schreibe(repo, 30024)  # +24 B wie #3187 Runde 3
     r = _git(repo, "commit", "-q", "-m", "waechst", check=False)
-    # W13-C1c E3, C3, Hans 2026-12-29: Sperrklinke meldet denselben Fund, haelt nicht an.
-    assert r.returncode == 0
-    assert "Sperrklinke" in r.stderr and "haelt nicht an" in r.stderr
-    _schreibe(repo, 30025)
-    r = _git(repo, "commit", "-q", "-m",
+    # W15-A, Hans 2026-12-31: die Sperrklinke haelt wieder an.
+    assert r.returncode != 0
+    assert "Kern-Budget verletzt" in r.stderr and "Sperrklinke" in r.stderr
+    r =_git(repo, "commit", "-q", "-m",
              "waechst\n\nKern-Budget-Go: 2026-12-01 Hans: freigegeben", check=False)
     assert r.returncode == 0, r.stderr
     assert not any("Sperrklinke" in z for z in r.stderr.splitlines() if " INFO" not in z)
@@ -159,8 +158,8 @@ def test_b2_merge_ergebnis_das_von_main_abweicht_und_waechst_blockt_weiter(tmp_p
     assert r.returncode == 0, r.stderr
     _schreibe(repo, 30101, "z")
     r = _git(repo, "commit", "-q", "-m", "noch mehr", check=False)
-    # W13-C1c E3, C3, Hans 2026-12-29: auch Zweig-Wachstum im Merge meldet nur.
-    assert r.returncode == 0 and "Sperrklinke" in r.stderr and "haelt nicht an" in r.stderr
+    # W15-A, Hans 2026-12-31: auch Zweig-Wachstum nach dem Merge haelt an.
+    assert r.returncode != 0 and "Kern-Budget verletzt" in r.stderr
 
 
 def test_c_zwischenstand_eines_gemergten_zweigs_setzt_keinen_tiefststand(tmp_path):
@@ -180,11 +179,11 @@ def test_c_zwischenstand_eines_gemergten_zweigs_setzt_keinen_tiefststand(tmp_pat
     r = _git(repo, "commit", "-q", "-m", "gleich gross, anderer Inhalt", check=False)
     assert r.returncode == 0, r.stderr
     assert "Sperrklinke" not in r.stderr
-    # und echtes Wachstum ueber den gelandeten Stand meldet weiter
+    # und echtes Wachstum ueber den gelandeten Stand blockt weiter
     _schreibe(repo, 29524, "q")
     r = _git(repo, "commit", "-q", "-m", "+24 B", check=False)
-    # W13-C1c E3, C3, Hans 2026-12-29: Landungsstand bleibt Messbasis, kein Block.
-    assert r.returncode == 0 and "Sperrklinke" in r.stderr and "haelt nicht an" in r.stderr
+    # W15-A, Hans 2026-12-31: Landungsstand bleibt Messbasis, Wachstum haelt an.
+    assert r.returncode != 0 and "Kern-Budget verletzt" in r.stderr
 
 
 GO = "Kern-Budget-Go: 2026-12-01 Hans: Anhebung freigegeben"
@@ -208,8 +207,8 @@ def test_d_freigabe_im_zweig_setzt_sperrklinke_auf_landungsstand_nicht_go_blob(t
     assert "Sperrklinke" not in r.stderr
     _schreibe(repo, 29524, "q")  # Gegenprobe: groesser als der Landungsstand, ohne Go
     r = _git(repo, "commit", "-q", "-m", "+24 B", check=False)
-    # W13-C1c E3, C3, Hans 2026-12-29: gleicher Fund, nur Hinweis.
-    assert r.returncode == 0 and "Sperrklinke" in r.stderr and "haelt nicht an" in r.stderr
+    # W15-A, Hans 2026-12-31: Wachstum haelt an.
+    assert r.returncode != 0 and "Kern-Budget verletzt" in r.stderr
 
 
 def _ci_weg(repo, pr_base, pr_head):
@@ -254,8 +253,8 @@ def test_e_ci_weg_pr_mit_mehr_bytes_ohne_go_blockt_mit_go_nicht(tmp_path):
     _git(repo, "commit", "-q", "--no-verify", "-m", "waechst")
     kopf = _git(repo, "rev-parse", "HEAD").stdout.strip()
     r = _ci_weg(repo, "origin/main", kopf)
-    # W13-C1c E3, C3, Hans 2026-12-29: auch CI meldet den Fund ohne Block.
-    assert r.returncode == 0 and "Sperrklinke" in r.stderr and "haelt nicht an" in r.stderr
+    # W15-A, Hans 2026-12-31: auch CI haelt Wachstum an.
+    assert r.returncode == 1 and "Kern-Budget verletzt" in r.stderr
     _git(repo, "checkout", "-q", "-f", "pr")
     _git(repo, "commit", "-q", "--no-verify", "--amend", "-m", "waechst\n\n" + GO)
     kopf = _git(repo, "rev-parse", "HEAD").stdout.strip()
