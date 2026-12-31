@@ -2488,7 +2488,7 @@ Nachweis fuer neu gebaute Faehigkeiten. Den Vergleichslauf eines Werkzeug-
 Ausschlusses fordern beide; ein fehlender Lauf ist ein einziges NO-GO, nicht zwei.
 Ein begruendetes NO-GO zu Frage 3 bindet wie jeder Einwand nach WFB-PLAN-01
 Regel 4/5.
-4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden. Rechnerlast und Zeit ergaenzen „zu viel“, sie ersetzen nichts und schwaechen „zu knapp“ nicht (ein „zu knapp“ mit benannter notwendiger Ergaenzung bleibt bindend): Traegt der Plan fuer seinen Weg und fuer jede Bau-Etappe die Zeile `Rechnerlast/Zeit` (Wert, Quelle, Konsequenz oder entfaellt mit Grund), und gibt es einen leichteren Weg zum selben Ziel? Das betrifft das Gewicht des eigenen Baus und die Zahl der Laeufe, nicht den Ausschluss einer Fremdloesung; dafuer gilt Frage 2/3 unveraendert. Kein Grenzwert; ein Einwand „zu viel“ zaehlt nur mit konkret benanntem leichteren Weg und gleich erreichtem Ziel (Klasse Pflichtfrage).
+4. Ist das ein angemessener Weg zum Ziel? Das gilt ausdruecklich auch fuer Bauweisen, die Auftrag oder Router selbst vorgeben. Pruefe beide Richtungen mit gleichem Gewicht: zu viel (Ueberbau, Verkopfen, unnoetige Abstraktionen, Abhaengigkeiten oder Parallelwege, Vorhandenes ohne Grund neu gebaut) oder zu knapp (Abkuerzung, Weglassen, bruechige Vereinfachung, Schwaches weitergetragen). Weniger ist kein Ziel und nicht besser. Ein Einwand „zu viel“ oder „zu knapp“ mit konkret benanntem angemesseneren Weg (was entfaellt oder was hinzukommen muss) ist ein begruendeter Einwand der Klasse Pflichtfrage und bindet wie jeder andere Einwand nach WFB-PLAN-01 Regel 4/5; ohne benannten Weg ist es kein Einwand. Der Plan muss die Frage seines Anlasses treffen und darf keine Voraussetzung des Anlasses unbelegt als gegeben nehmen; ein Einwand dazu ist begruendet (Klasse Pflichtfrage), wenn er bei verfehlter Frage die Anlassfrage, die Abweichung und den Schaden nennt, bei unbelegter Voraussetzung diese, den fehlenden Beleg und den Schaden. Rechnerlast und Zeit ergaenzen „zu viel“, sie ersetzen nichts und schwaechen „zu knapp“ nicht (ein „zu knapp“ mit benannter notwendiger Ergaenzung bleibt bindend): Traegt der Plan fuer seinen Weg und fuer jede Bau-Etappe die Zeile `Rechnerlast/Zeit` (Wert, Quelle, Konsequenz oder entfaellt mit Grund), und gibt es einen leichteren Weg zum selben Ziel? Das betrifft das Gewicht des eigenen Baus und die Zahl der Laeufe, nicht den Ausschluss einer Fremdloesung; dafuer gilt Frage 2/3 unveraendert. Kein Grenzwert; ein Einwand „zu viel“ zaehlt nur mit konkret benanntem leichteren Weg und gleich erreichtem Ziel (Klasse Pflichtfrage). Zu Frage 4 gehoert: Wo liegen die Daten und der Arbeitsstand, die der Weg braucht oder erzeugt, und laeuft er auf jedem vorgesehenen Rechner? Massstab: Faellt ein Rechner mitten in der Arbeit aus, geht hoechstens der laufende Schritt verloren; Zugaenge und schwere Arbeit duerfen an benannten Rechnern haengen. Ein Satz im Plan genuegt, auch „entfaellt“ mit Grund. Ein Einwand zaehlt nur, wenn er den verlorenen oder festhaengenden Stand und einen angemesseneren Weg benennt, zuerst aus Vorhandenem; eine fehlende Zeile allein ist keiner (Klasse Pflichtfrage).
 """
 
 
@@ -3058,8 +3058,57 @@ def run_adapter(cli, model, prompt_file, timeout, effort=None, popen_fn=None,
                 if pid:
                     pid_melder(pid)
 
-        rc, stdout, stderr = adapter_puls.warte_beobachtet(
-            argv, puls_datei, on_tick=_tick, popen_fn=popen_fn)
+        # Fern-Auftrag dieses Vertreters merken: ein Abbruch beendet oertlich
+        # nur ihn. Mit `popen_fn` eines Registers merkt zusaetzlich das Register
+        # (der Haupt-Thread bricht dort ab).
+        import verteiler
+        kennungen = []
+        starter = popen_fn
+        kill_fn = {}
+        gestartet = []
+        gekillt = []  # Prozesse, deren Kill-Lage der Beobachter schon gemeldet hat.
+        if verteiler.aktiv():
+
+            def baum_kill():
+                ende = adapter_puls.kill_baum(gestartet[-1])
+                gekillt.append(gestartet[-1])
+                return ende
+
+            def merkender_popen(popen_argv, **kw):
+                kw.update(adapter_puls.prozessgruppe_kwargs())
+                proc = (popen_fn or subprocess.Popen)(popen_argv, **kw)
+                # Scheitert ab hier etwas, raeumt der Block um den Beobachter auf.
+                gestartet.append(proc)
+                kennungen.append(verteiler.kennung_falls_aktiv(proc))
+                return proc
+
+            starter = merkender_popen
+            # Erst den ganzen Baum beenden, dann die Akten absuchen.
+            kill_fn = {"kill_fn": baum_kill}
+
+        # Der Beobachter schuetzt seinen Start nicht ganz: erst den Baum
+        # beenden, sonst reicht der Vertreter noch nach dem Abbruch ein.
+        # Ein beendetes direktes Kind belegt nichts ueber seine Nachkommen.
+        # Attrappen aus `popen_fn` ohne `poll` sind kein echter Prozess.
+        def oertlich():
+            if (gestartet and hasattr(gestartet[-1], "poll")
+                    and gestartet[-1] not in gekillt):
+                verteiler.baum_beenden(gestartet[-1])
+
+        startfehler = None
+        try:
+            rc, stdout, stderr = adapter_puls.warte_beobachtet(
+                argv, puls_datei, on_tick=_tick, popen_fn=starter, **kill_fn)
+        except OSError as exc:
+            startfehler = exc
+        except BaseException:
+            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            raise
+        if startfehler is not None:
+            # Wird unten zum Ergebnis, reicht also nichts weiter: ausserhalb des
+            # `except`, damit ein Strg-C beim Aufraeumen nicht untergeht.
+            verteiler.oertlich_dann_fern(oertlich, kennungen)
+            raise startfehler
     except OSError as exc:
         return {"cli": cli, "model": model, "adapter_exit": 1,
                 "raw_output": "", "returncode": None, "error": str(exc),
@@ -4031,8 +4080,8 @@ def ausfall_statistik(findings):
     W-PRF-ABLAUF/pruefer_messung.py existiert noch nicht; diese Zahlen sind die
     additive Uebergabe an dessen spaeteren S1-S6-Konsumenten, kein neues Urteil.
     """
-    from verteiler import ist_transportstoerung
-    findings = [f for f in findings if not ist_transportstoerung(f.get('abbruch_grund'), f.get('note'))]
+    from verteiler import ohne_modell_lauf
+    findings = [f for f in findings if not ohne_modell_lauf(f.get('abbruch_grund'), f.get('note'))]
     wertbar = [f for f in findings
                if not (ist_anbieter_absage(f)[0] or ist_anbieter_stoerung(f)[0])]
     n = len(wertbar)
@@ -4060,7 +4109,7 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
     from datetime import date
 
     melder = melder or (lambda text: sys.stderr.write(text + "\n"))
-    from verteiler import ist_transportstoerung
+    from verteiler import ohne_modell_lauf
     with contextlib.ExitStack() as akten:
         try:
             import befunde
@@ -4071,7 +4120,7 @@ def _ausfall_akten(findings, verworfen=None, set_id=None, lauf_id=None, melder=N
             melder("[gegencheck] WARNUNG: Ausfall-Akte nicht geschrieben: %s" % exc)
             return
         for i, f in enumerate(list(findings) + list(verworfen or [])):
-            if ist_transportstoerung(f.get('abbruch_grund'), f.get('note')):
+            if ohne_modell_lauf(f.get('abbruch_grund'), f.get('note')):
                 continue
             if (f.get("adapter_exit") == 0 and f.get("returncode") == 0
                     and f.get("verdict") is not None):
@@ -4614,6 +4663,8 @@ class _ProzessRegister:
         self._procs = {}
         # schluessel -> PID des FREMD-CLI (Enkel). Aus dem Puls gemeldet.
         self._fremd_pids = {}
+        # schluessel -> [pid, Startzeit] des Vertreters (nur bei Verteiler an).
+        self._kennungen = {}
         self._abbruch_laeuft = False
 
     def pid_melder_fuer(self, schluessel):
@@ -4635,12 +4686,24 @@ class _ProzessRegister:
             kw = dict(kw)
             # Eigene Prozessgruppe: ohne sie ist der Baum-Kill unten zahnlos.
             kw.update(adapter_puls.prozessgruppe_kwargs())
+            import verteiler
+            kennung = None
             proc = self._popen(popen_argv, **kw)
-            with self._sperre:
-                spaetstarter = self._abbruch_laeuft
-                if not spaetstarter:
-                    self._procs[schluessel] = proc
-            if spaetstarter:
+            try:  # Bis zum Register-Eintrag kennt nur diese Stelle den Prozess.
+                kennung = verteiler.kennung_falls_aktiv(proc)
+                with self._sperre:
+                    spaetstarter = self._abbruch_laeuft
+                    if not spaetstarter:
+                        self._procs[schluessel] = proc
+                        self._kennungen[schluessel] = kennung
+            except BaseException:
+                verteiler.oertlich_dann_fern(
+                    lambda: verteiler.baum_beenden(proc), [kennung])
+                raise
+            if not spaetstarter:
+                return proc
+
+            def abschiessen():
                 # Der Abbruch war schneller als der Eintrag -> dieser Prozess
                 # wird gar nicht erst gefuehrt, sondern sofort gekillt. Kill
                 # bewusst AUSSERHALB der Sperre.
@@ -4665,6 +4728,8 @@ class _ProzessRegister:
                                      "ihm mehr zu; er kann sein Modell-Kontingent "
                                      "weiter besetzen und den Shutdown haengen "
                                      "lassen.\n" % (schluessel, erg.text()))
+
+            verteiler.oertlich_dann_fern(abschiessen, [kennung])
             return proc
         return _popen
 
@@ -4699,6 +4764,9 @@ class _ProzessRegister:
     def austragen(self, schluessel):
         with self._sperre:
             self._procs.pop(schluessel, None)
+            # Im Abbruch gibt erst `kille_alle()` die Kennung frei.
+            if not self._abbruch_laeuft:
+                self._kennungen.pop(schluessel, None)
 
     def abbruch_laeuft(self):
         """True, sobald `kille_alle()` einmal lief (wird nie zurueckgenommen)."""
@@ -4733,17 +4801,32 @@ class _ProzessRegister:
             self._abbruch_laeuft = True
             eingetragen = list(self._procs.items())
             pids = dict(self._fremd_pids)
+            # Auch die eines frueher abgebrochenen Aufrufs.
+            kennungen = dict(self._kennungen)
             self._procs.clear()
         bestaetigt, kind_tot, offen = [], [], []
-        for schluessel, proc in eingetragen:
-            enkel = [p for p in [pids.get(schluessel)] if p]
-            erg = self._kill_gepruef(proc, enkel)
-            if erg.voll_bestaetigt:
-                bestaetigt.append((schluessel, erg.text()))
-            elif erg.bestaetigt:
-                kind_tot.append((schluessel, erg.text()))
-            else:
-                offen.append((schluessel, erg.text()))
+
+        def abschiessen():
+            for schluessel, proc in eingetragen:
+                enkel = [p for p in [pids.get(schluessel)] if p]
+                erg = self._kill_gepruef(proc, enkel)
+                if erg.voll_bestaetigt:
+                    bestaetigt.append((schluessel, erg.text()))
+                elif erg.bestaetigt:
+                    kind_tot.append((schluessel, erg.text()))
+                else:
+                    offen.append((schluessel, erg.text()))
+
+        # Erst oertlich, dann fern: genau die Auftraege der getoeteten Vertreter.
+        import verteiler
+        verteiler.oertlich_dann_fern(abschiessen, list(kennungen.values()))
+        # Brach das Aufraeumen ab, ist der Rest nicht belegt beendet.
+        gemeldet = {k for k, _ in bestaetigt + kind_tot + offen}
+        offen += [(s, "Abschuss abgebrochen, Ende nicht belegt")
+                  for s, _p in eingetragen if s not in gemeldet]
+        with self._sperre:  # Abgemeldet ist abgemeldet: jetzt freigeben.
+            for schluessel in kennungen:
+                self._kennungen.pop(schluessel, None)
         return bestaetigt, kind_tot, offen
 
     def __len__(self):
@@ -5805,6 +5888,31 @@ def cmd_check(args, register=None):
     # Gescheiterte Gegenpruefung ist Lauf-Fehler; nur der Geheimnis-Riegel geht vor.
     if gegenpruefung_gescheitert and code != EX_SECRET:
         code = EX_RUN_ERROR
+    # Geheimnis-Riegel der Code-Durchsicht geht wie bei jedem Pruefer vor.
+    durchsicht_geheimnis = audit_lauf is not None and audit_lauf.geheimnis
+    if durchsicht_geheimnis:
+        code = EX_SECRET
+    # Verteiler-Stoerung der Code-Durchsicht: ohne Urteil kein Neubau. Ein
+    # bindendes NO-GO der Pruefer bleibt wirksam (ohne Gegenpruefung bindet es).
+    durchsicht_stoerung = "" if audit_lauf is None else audit_lauf.stoerung
+    # Abschluss vor dem Exit-Code: auch er kann die Durchsicht erst fahren und
+    # dabei am Geheimnis-Riegel oder an einer Stoerung enden.
+    abschluss, abschluss_gescheitert = {}, False
+    if (audit_lauf is not None and not gegenpruefung_gescheitert
+            and not durchsicht_geheimnis and not durchsicht_stoerung):
+        try:
+            abschluss = audit_lauf.abschliessen()
+        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
+                subprocess.SubprocessError) as exc:
+            durchsicht_geheimnis = audit_lauf.geheimnis
+            durchsicht_stoerung = audit_lauf.stoerung
+            if durchsicht_geheimnis:
+                code = EX_SECRET
+            elif not durchsicht_stoerung:
+                sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
+                abschluss_gescheitert = True
+    if durchsicht_stoerung and code not in (EX_SECRET, EX_NO_GO):
+        code = EX_RUN_ERROR
     if runden_buch is not None:
         try:
             runden_buch.beenden(code, findings)
@@ -5812,6 +5920,8 @@ def cmd_check(args, register=None):
             pruef_runden.ausfall(exc)
     if gegenpruefung_gescheitert:
         return code
+    if abschluss_gescheitert:
+        return EX_RUN_ERROR
     label = EXIT_VERDICT_LABEL[code]
     # SYS-URTEIL-HINWEIS-01 W1 (Audit-Tor-Riegel): ein GO, das nicht-bindende
     # Hinweise traegt, wird dem Router VORGELEGT statt still als Exit 0
@@ -5871,13 +5981,12 @@ def cmd_check(args, register=None):
         # E23 T5: war der Rueckverfolgungs-Zusatz im Auftrag? Immer vorhanden (true/false).
         "rueckverfolgung_zusatz": mit_rueckverfolgung,
     }
-    if audit_lauf is not None:
-        try:
-            report.update(audit_lauf.abschliessen())
-        except (pruef_zeilen.PruefZeilenFehler, OSError, ValueError, SystemExit,
-                subprocess.SubprocessError) as exc:
-            sys.stderr.write("FEHLER (Audit-Abschluss): %s\n" % exc)
-            return EX_RUN_ERROR
+    if durchsicht_stoerung:
+        report["abbruch_grund"] = durchsicht_stoerung
+        sys.stderr.write("[gegencheck] Verteiler-Störung in der Code-Durchsicht (%s): "
+                         "Audit nicht abgeschlossen.\n" % durchsicht_stoerung)
+    elif audit_lauf is not None and not durchsicht_geheimnis:
+        report.update(abschluss)
         report["router_lektuere_noetig"] = bool(
             router_lektuere_noetig or any(
                 q["fund_ids"] for q in report["audit_inventar"]["quellen"].values()))
@@ -5886,7 +5995,7 @@ def cmd_check(args, register=None):
     # #3839 E10b: Kontingent-Mangel maschinenlesbar vom echten Fehler trennen —
     # nur wenn JEDER gescheiterte Pruefer ein Konto-Kontingent-Ausfall ist und die
     # Ersatz-Kette ihn nicht heilen konnte. Exit-Code bleibt unveraendert.
-    if code == EX_RUN_ERROR:
+    if code == EX_RUN_ERROR and not durchsicht_stoerung:
         kontingent_bis = _nicht_pruefbar_nach_lauf(findings)
         if kontingent_bis is not None:
             if any(ist_anbieter_stoerung(f)[0] for f in findings):
@@ -6007,7 +6116,8 @@ def cmd_check(args, register=None):
                 % (w.get("herkunft") or "unbekannt",
                    w["ersetzt"]["cli"], w["ersetzt"]["model"],
                    w["ersatz"]["cli"], w["ersatz"]["model"], w["grund"]))
-    if audit_lauf is not None:
+    # Stoerung und Geheimnis sind keine Durchsicht: dann gibt es keine Quelle.
+    if audit_lauf is not None and not durchsicht_stoerung and not durchsicht_geheimnis:
         quelle = report["code_review"]
         if quelle["status"] == "ausfall":
             _befund(f"  [code-review] AUSFALL: {quelle['grund']} · {quelle['akte']}\n")

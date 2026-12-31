@@ -426,7 +426,9 @@ def test_keine_zugangsdaten_im_quelltext():
     text = (ROOT / "scripts/cockpit_uebersetzer.py").read_text(encoding="utf-8")
     assert "cli_adapter.py" in text
     assert not re.findall(r"subprocess\.(?:Popen|call|check_output|check_call)|os\.system", text)
-    assert len(re.findall(r"subprocess\.run\(", text)) == 1
+    # Genau EIN Prozess-Start, ueber den Vertreter-Helfer (E3: Abbruch auch fern); kein nackter daneben.
+    assert not re.findall(r"subprocess\.run\(", text)
+    assert len(re.findall(r"lauf_vertreter\(", text)) == 1
     assert not re.findall(r"""\[\s*["']claude["']|which\(\s*["']claude""", text)
 
 

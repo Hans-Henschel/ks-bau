@@ -11,6 +11,8 @@ import subprocess
 import sys
 import uuid
 
+import psutil
+
 # Der Dateipfad-Lader in scripts.verteiler hat den Repo-Importweg eingerichtet.
 from scripts.verteiler_worker import atomar, lesen_mit_wiederholung
 
@@ -72,6 +74,9 @@ def _start(auftrag, a):
     finally:
         out.close()
     _PROZESSE[alloc] = p
+    # Tests ersetzen Popen durch Griffe ohne PID; die brechen nie ab.
+    pid = getattr(p, 'pid', None)
+    a['prozess'] = None if pid is None else [pid, psutil.Process(pid).create_time()]
     a['zuweisung'] = alloc
     a['verzeichnis'] = str(verzeichnis)
     a['zustand'] = 'laeuft'
@@ -128,10 +133,52 @@ def lage(auftrag):
             'ablehnungen': a['ablehnungen'], 'grund': s['grund']}
 
 
+def _baum_beenden(kennung):
+    """Den ganzen Baum beenden; PID nur zusammen mit der Startzeit anfassen."""
+    pid, start = kennung
+    try:
+        wurzel = psutil.Process(pid)
+        if wurzel.create_time() != start:
+            return
+        alle = wurzel.children(recursive=True) + [wurzel]
+    except psutil.NoSuchProcess:
+        return
+    for p in alle:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(alle, timeout=60)  # Test-Schutz, kein Produkt-Limit.
+
+
 def abbrechen(auftrag):
-    # E1-Tests brechen keinen laufenden Modellprozess ab; E3 baut Prozessbaeume.
     a = _lesen(auftrag)
-    if not (Path(a['verzeichnis']) / 'exit.json').exists():
-        raise RuntimeError('Abbruch laufender Prozesse gehoert zu E3')
+    ende = Path(a['verzeichnis']) / 'exit.json'
+    # Zuerst vermerken: ein gleichzeitiges lage() darf den Toten nicht neu starten.
     a['zustand'] = 'abgebrochen'
     _schreiben(auftrag, a)
+    if not ende.exists():
+        _baum_beenden(a['prozess'])
+        p = _PROZESSE.pop(a['zuweisung'], None)
+        if p is not None:
+            p.wait(timeout=60)
+        if not ende.exists():
+            atomar(ende, json.dumps({'code': 1, 'grund': ''}).encode('utf-8'))
+
+
+def auftraege(ticket_nr):
+    treffer = []
+    for pfad in sorted(_ordner().glob('*.json')):
+        a = _lesen(pfad.stem)
+        if (a['angaben'].get('ticket_nr') == ticket_nr and a['zustand'] != 'abgebrochen'
+                and not (Path(a['verzeichnis']) / 'exit.json').exists()):
+            treffer.append(pfad.stem)
+    return treffer
+
+
+def zuweisungen(auftrag):
+    if not (_ordner() / (auftrag + '.json')).exists():
+        return None
+    a = _lesen(auftrag)
+    laeuft = not (Path(a['verzeichnis']) / 'exit.json').exists()
+    return [{'rechner': a['rechner'] or 'attrappe', 'status': 'running' if laeuft else 'complete'}]

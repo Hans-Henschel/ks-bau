@@ -937,3 +937,24 @@ def test_default_liste_und_ausfall_vor_packen(tmp_path, monkeypatch):
     code, stdout, stderr = v.vertreten(['python', 'adapter.py'], ticket_ordner=tmp_path, puls_datei=None)
     assert code == 1 and stdout == ''
     assert 'auftragsliste_nicht_erreichbar' in stderr
+
+
+def test_nomad_zuordnung_und_liste_je_ticket(nomad, monkeypatch):
+    liste, _ = nomad
+    gesehen = []
+    jobs = [{'ID': 'eigen', 'Status': 'running', 'Meta': {'ticket': '5547'}},
+            {'ID': 'beendet', 'Status': 'dead', 'Meta': {'ticket': '5547'}},
+            {'ID': 'fremd', 'Status': 'running', 'Meta': {'ticket': '4711'}},
+            {'ID': 'ohne', 'Status': 'pending', 'Meta': None}]
+
+    def anfrage(methode, pfad, daten=None, **_kw):
+        gesehen.append((methode, pfad, daten))
+        return jobs if methode == 'GET' else {}
+
+    monkeypatch.setattr(liste, 'anfrage', anfrage)
+    assert liste.auftraege('5547') == ['eigen']
+    assert gesehen[0][1] == '/v1/jobs?meta=true'
+    liste.einreichen('a', {'ticket_nr': '5547'})
+    liste.einreichen('b', {'ticket_nr': None})
+    assert gesehen[1][2]['Job']['Meta'] == {'ticket': '5547'}
+    assert 'Meta' not in gesehen[2][2]['Job']
