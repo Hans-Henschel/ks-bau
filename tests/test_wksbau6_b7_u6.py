@@ -94,7 +94,9 @@ class _Ordnerlos(_FakeEnde):
     ],
 )
 def test_verworfen_ohne_ordner_bricht_bei_ks_bau_ab(tmp_path, monkeypatch, capsys, lage):
-    """T7-90: kein fetch/Sichern/Schliessen bei Code; Alt ohne Vermerk oder mit Alt-Vermerk bei unlesbarem Klon bleibt erreichbar."""
+    """T7-90: ks-bau geht in den Mehrseiten-Kern (B'5.5), nie ins Alt-Verwerfen; unklarer Weg ohne Alt-Beleg
+    bricht ohne fetch/Sichern/Schliessen ab; Alt ohne Vermerk oder mit Alt-Vermerk bei unlesbarem Klon bleibt
+    erreichbar."""
     weg = "ks-bau" if lage == "ks-bau" else ("alt" if lage == "alt-vermerk-klon-unlesbar" else None)
     w = _Ordnerlos(tmp_path, monkeypatch, weg=weg,
                    herkunft="ks-bau" if lage == "unklar-aus-ks-bau" else "kalter-stern")

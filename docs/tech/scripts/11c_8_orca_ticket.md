@@ -266,7 +266,7 @@ der lokale Zweig erhalten; der Lauf endet mit Fehler und nennt den Rest.
 - Jeder Zweigname steht genau einmal im Vermerk, mit dem Stand nach dem Push.
 - Ein erfolgreiches `rm` bzw. `git worktree remove` zaehlt als Wirkung, auch wenn der Ordner noch steht: Das Ticket bleibt zu, die Meldung nennt den Pfad. Steht ein Papier- oder Code-Ordner ohne Orca-Eintrag da, endet die Wiederholung mit einem Handgriff, der den Pfad nennt; beim Projekt endet sie am Rest ohne Git-Verknüpfung.
 - Die Abnahme-Sperre gilt nur bei offenem Ticket.
-- Ein normales `ende` nach einem Verworfen-Vermerk prueft Code-Klon und Code-Zweige wie sonst; der Vermerk ersetzt nur den Ticket-Beleg fuer den Weg.
+- Ein normales `ende` nach einem Verworfen-Vermerk prueft Code-Klon und Code-Zweige wie sonst; der Vermerk ersetzt nur den Ticket-Beleg fuer den Weg. Scheitert die Weg-Erkennung selbst, bleiben `ende`, `ruhen` und `neustart` beim Abbruch; nur `--verworfen` liest den Weg dann am Vermerk.
 
 Ohne Ordner gilt derselbe Schalter: lokale Zweige sichern oder ausschliesslich
 auf origin vorhandene Zweige frisch belegen. **Sperren und Papier-Weg aus `ks-bau`-Baum (U6 F2/F3, #6049):**
@@ -333,7 +333,9 @@ aller Vermerke gegen origin: enthalten im Zweig dort oder, wenn er fehlt oder de
 enthält, im frisch geholten `origin/main` derselben Seite; sonst Abbruch, ebenso bei lokal
 unbekanntem Commit. Neue Stände erhalten vor dem Räumen einen weiteren Vermerk, auch ein Zweig, der
 nach vollständiger Räumung nur auf origin neu entstanden ist; erst wenn die Vermerke jeden
-ungelandeten origin-Stand nennen, meldet der Lauf „bereits verworfen und geraeumt“.
+ungelandeten origin-Stand nennen, meldet der Lauf „bereits verworfen und geraeumt“. Trägt das Ticket dann noch die Marke `laeuft` (ein
+früherer Lauf brach nach der letzten Räumung ab) oder sind die Marken unlesbar, zieht er Marke und Board
+nur warnend nach.
 
 Erst alles sichern, dann schließen, dann Papier, Projekt und zuletzt Code räumen.
 Sitzungen, Terminals, Zweigname und HEAD werden frisch geprüft; Sauberkeit, Zweigname und HEAD
@@ -351,7 +353,8 @@ Ordner darf als Orca-Kinder nur Papier und Projekt dieses Tickets führen, die v
 werden; jedes andere Kind sperrt. Ein Projekt-Ordner ohne Code-Ordner verlangt den Handgriff `auf <nr>`,
 danach Wiederholung.
 
-Vor jeder Seite liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
+Vor jeder Seite und vor jeder einzelnen Räumwirkung darin (Orca-Rest, Registrierung, Ordner, jeder
+lokale Zweig) liest die Räum-Schleife den Ticket-Zustand. Ist das Ticket wieder offen, endet
 der Lauf ohne weitere Wirkung mit „Ticket inzwischen wieder geoeffnet“ und dem, was schon
 geräumt ist; er schließt dann nicht erneut und öffnet nicht. Ist der Zustand unlesbar, endet er
 mit „Ticket-Zustand unlesbar“ und räumt nicht weiter: Ist noch nichts geräumt, öffnet er ein in

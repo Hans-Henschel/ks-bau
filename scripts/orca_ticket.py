@@ -2489,10 +2489,11 @@ def _ks_bau_ticket_belegt(naht, nr):
                for k in kommentare)
 
 
-def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
+def _ordnerlos_weg_befund(naht, nr, *, sperren=None, vermerk_ersetzt_erkennung=False):
     """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
 
-    Ein Verworfen-Vermerk mit ks-bau:-Paar ergaenzt None (statt des Ticket-Belegs) und einen Erkennungs-Abbruch.
+    Ein Verworfen-Vermerk mit ks-bau:-Paar ergaenzt None (statt des Ticket-Belegs). Einen Erkennungs-Abbruch
+    ersetzt er nur mit `vermerk_ersetzt_erkennung` (allein die Verwerfen-Aufrufer); sonst bleibt es beim Abbruch.
     Liefert `(weg, ohne_zweig)`: `None` aus `weg_erkennen()` belegt Zweigfreiheit nur bei vorhandenem
     Code-Klon oder lesbar leerem Code-origin. `sperren` nimmt fuer `ende` den Fern-Befund auf, damit
     Treffer/unlesbare Antworten auch mit vorhandener Praxis-Marke sperren, ohne doppelte Fern-Abfrage.
@@ -2507,7 +2508,7 @@ def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
     try:
         weg = weg_erkennen(naht, nr)
     except Abbruch:
-        if verworfen_belegt():
+        if vermerk_ersetzt_erkennung and verworfen_belegt():
             return "ks-bau", False
         raise
     if weg is not None:
@@ -2530,13 +2531,13 @@ def _ordnerlos_weg_befund(naht, nr, *, sperren=None):
     return "ks-bau", True
 
 
-def _ordnerlos_weg(naht, nr):
+def _ordnerlos_weg(naht, nr, *, vermerk_ersetzt_erkennung=False):
     """Ordnerlose Ende-/Ruhe-Wege behalten ks-bau auch nach vollstaendiger Raeumung bei.
 
     Nur `None` wird durch Ticket-Belege ergaenzt; Alt-Befund und Erkennungs-Abbruch bleiben erhalten.
     `auf` verwendet weiter die unveraenderte Weg-Erkennung.
     """
-    return _ordnerlos_weg_befund(naht, nr)[0]
+    return _ordnerlos_weg_befund(naht, nr, vermerk_ersetzt_erkennung=vermerk_ersetzt_erkennung)[0]
 
 
 def _weg_schon_alt(naht, nr, ziele):
@@ -4686,7 +4687,10 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     `versucht` (Art, Pfad) steht VOR dem Raeum-Aufruf eines Ordners: scheitert er, prueft der Aufrufer,
     ob die Seite unveraendert ist.
     Entfernte Ordner erkennt der Aufrufer auch bei fehlgeschlagener rm-Antwort.
+    Vor jeder einzelnen Wirkung wird der Ticket-Zustand frisch gelesen (`zu_pruefen`, je ein gh-Aufruf).
     """
+    zu_pruefen = functools.partial(_verwerfen_ticket_zu_pruefen, naht, nr)
+
     def wirkt():
         wirkungen.append(s.art)
 
@@ -4712,7 +4716,9 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
                 x.get("parentWorktreeId") == e["id"] or (x["id"] == e["id"] and x["childWorktreeIds"])
                 for x in daten["worktrees"]):
             raise Abbruch(f"Orca-Kinder am Eintrag {e['id']} oder Orca-Liste unvollstaendig; nichts geraeumt")
+        zu_pruefen()
         _orca_rest_raeumen(naht, nr, e, nach_rm=wirkt)
+        zu_pruefen()
         _ruhe_registrierung_austragen(naht, replace(s, soll=Path(e["path"])), nach_rm=wirkt)
     if s.ordner is not None:
         _, eintrag, beleg, _ = struktur[s.art]
@@ -4735,8 +4741,10 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
             # Orca-Rest-Nachweis verlangt ALLE Projekt-Zweige weg.
             for z, ungelandet in zweige:
                 if z != werk[0].ziel.zweig:
+                    zu_pruefen()
                     restzweig_entfernen(naht, z, namen.get(z, z) if ungelandet else None,
                                         cwd=s.haupt, nach_loeschen=wirkt)
+            zu_pruefen()
             # Nach dem Loeschen: `werkstueck_raeumen()` belegt den HEAD nur als Vorfahr, nicht als gleich.
             frisch_pruefen()
             werkstueck_raeumen(naht, werk[0], beleg, steuer_id=struktur["code"][1]["id"],
@@ -4744,6 +4752,7 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
             wirkt()
         else:
             _einordnung_protokoll_sichern(s.ordner, nr, s.art)
+            zu_pruefen()
             frisch_pruefen()
             ruhe_pruefen([s.ordner])
             versuch_merken()
@@ -4755,8 +4764,9 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
             if eintrag_finden(orca_eintraege(naht, lokaler_pfad=s.ordner, beleg=beleg), s.ordner):
                 raise Abbruch("Orca-Eintrag nach rm noch da")
     else:
+        zu_pruefen()
         _ruhe_registrierung_austragen(naht, s, nach_rm=wirkt)
-    _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, nach_loeschen=wirkt)
+    _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, vor_loeschen=zu_pruefen, nach_loeschen=wirkt)
 
 
 def _verwerfen_seite_unveraendert(naht, s, kopf, beleg):
@@ -5028,7 +5038,16 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     genannt = set().union(*marken)
     if (fortsetzung and not vorhanden and not reste and not any(zweige.values())
             and all(f"{s.praefix}{name}@{sha}" in genannt for s in seiten for _, name, sha in plaene[s.art][0])):
-        return ergebnis(nr, "zu", "weg", "weg", "weg", 0, "bereits verworfen und geraeumt")
+        # Ein frueherer Lauf kann nach der letzten Raeumung abgebrochen sein. Nur eine belegt fehlende
+        # Marke `laeuft` laesst den Nachzug aus; unlesbar zieht nach (nur warnend).
+        from ticket_sitzung import LABEL_LAEUFT
+        try:
+            labels = json.loads(naht.gh("issue", "view", nr, "--json", "labels"))["labels"]
+            nachziehen = any(le["name"] == LABEL_LAEUFT for le in labels)
+        except (Abbruch, OSError, ValueError, KeyError, TypeError):
+            nachziehen = True
+        return ergebnis(nr, "zu", "weg", "weg", "weg", 0, "; ".join(filter(None, (
+            "bereits verworfen und geraeumt", abschluss_nachziehen(naht, nr) if nachziehen else ""))))
     st, herkunft = naht.stellung(nr)
     handgriff_plan = handgriffe_vorab(naht, nr, handgriffe, st) if zustand == "OPEN" else None
     ruhe_pruefen()
@@ -5166,7 +5185,7 @@ def _verworfen_ohne_ordner(naht, nr, wort, *, ziel=None, handgriffe=None, ordner
 
 def _verworfen_ohne_ordner_markiert(naht, nr, wort, *, ziel=None, handgriffe=None, ordnerlos_erlaubt=False):
     try:
-        weg = _ordnerlos_weg(naht, nr)
+        weg = _ordnerlos_weg(naht, nr, vermerk_ersetzt_erkennung=True)
     except Abbruch as exc:
         if _skript_weg(naht) == "ks-bau":
             raise
@@ -5676,13 +5695,15 @@ def _ruhe_arbeit_pruefen(naht, nr, pfade, marke_ab, ordner=None, vorab=None, mer
                     KindArbeitet if sitzung is not None else _ZustandAbbruch)
 
 
-def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None, *, nach_loeschen=None):
+def _ruhe_zweige_raeumen(naht, nr, zweige, remote_namen, cwd=None, *, vor_loeschen=None, nach_loeschen=None):
     """W6: wie `zweige_raeumen()`, aber ein ungelandeter Zweig darf unter einem anderen Remote-Namen
     gesichert sein (P9a); der Beleg laeuft immer ueber `restzweig_entfernen()` (frisch gelesen).
-    `cwd`: das Repo der Zweige (B'7.3b (e), je Repo)."""
+    `cwd`: das Repo der Zweige (B'7.3b (e), je Repo). `vor_loeschen`: Sperre vor jedem einzelnen Zweig."""
     kw = _cw(cwd)
     for zweig, ungelandet in zweige:
         if naht.git("branch", "--list", zweig, **kw).stdout.strip():
+            if vor_loeschen is not None:
+                vor_loeschen()
             restzweig_entfernen(naht, zweig,
                                 remote_zweig=remote_namen.get(zweig, zweig) if ungelandet else None,
                                 **({"cwd": cwd} if kw else {}),
@@ -7560,7 +7581,7 @@ def praxis_raeum_vorpruefung(naht, nr, *, lesend=False, code=None, ohne_ordner=F
             elif frueher is not None:
                 weg, ohne_zweig = frueher
             else:
-                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr)
+                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr, vermerk_ersetzt_erkennung=verworfen)
             if weg == "ks-bau":
                 code = code_seite(naht)
         except (Abbruch, OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit) as exc:
@@ -8113,7 +8134,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     fern_sperren = []
     if _skript_weg(naht) == "ks-bau":
         try:
-            frueher = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren)
+            frueher = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren, vermerk_ersetzt_erkennung=verworfen)
             if fern_sperren:
                 raise Abbruch(fern_sperren[0])
         except Abbruch as exc:
@@ -8167,7 +8188,7 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
     weg_verwerfen = frueher[0] if frueher is not None else None
     if verworfen and frueher is None:
         try:
-            weg_verwerfen = _ordnerlos_weg(naht, nr)
+            weg_verwerfen = _ordnerlos_weg(naht, nr, vermerk_ersetzt_erkennung=True)
         except Abbruch:
             # Nur der neue Kern braucht den fruehen Beleg. Alt prueft nach
             # ordnerlos_pruefen seine bisherigen Belege und Meldungen selbst.
@@ -8287,7 +8308,8 @@ def _ohne_ordner_beenden_markiert(naht, nr, wort, lesend, ort=None, verworfen=Fa
             elif frueher is not None:
                 weg, ohne_zweig = frueher
             else:
-                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren)
+                weg, ohne_zweig = _ordnerlos_weg_befund(naht, nr, sperren=fern_sperren,
+                                                        vermerk_ersetzt_erkennung=verworfen)
             if fern_sperren:
                 raise Abbruch(fern_sperren[0])
         except Abbruch as exc:

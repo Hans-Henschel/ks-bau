@@ -27,6 +27,11 @@ pytestmark = pytest.mark.schwer(
 class KindWelt(VWelt):
     """Wie das echte Orca: der Papier-Eintrag ist ein Kind des Code-Eintrags, in beiden Richtungen."""
 
+    def marke(self, nr):
+        """Wie die echte Naht: die Marke `laeuft` ist danach vom Ticket ab."""
+        self.labels.discard("laeuft")
+        return super().marke(nr)
+
     def orca(self, *args):
         daten = super().orca(*args)
         if args[:2] == ("worktree", "list"):
@@ -2038,6 +2043,97 @@ def test_zustand_unlesbar_vor_erster_wirkung_oeffnet_wieder(bauen, capsys, monke
     steht(w, out, vermerk=True)
 
 
+@pytest.mark.parametrize("klon", [True, False])
+def test_normales_ende_haelt_bei_unklarem_weg_trotz_vermerk(bauen, tmp_path, capsys, monkeypatch, klon):
+    """Fehler: normales Ende uebergeht ungelandete Code-Zweige, weil der Vermerk den Abbruch ersetzt.
+
+    Naechster: test_normales_ende_nach_verworfen_vermerk_wie_bisher; neu: Erkennungs-Abbruch statt None,
+    echter Ende-Ablauf.
+    """
+    w = bauen()
+    _git(w.target, "reset", "--hard", "origin/main")  # Papier gelandet; offen ist nur der Code-Zweig
+    for _, haupt, pfad, _, flag in w.seiten().values():
+        _git(haupt, "worktree", "remove", str(pfad))
+        setattr(w, flag, False)
+    _git(w.haupt, "branch", "-D", ZWEIG)
+    w.kommentare.append(dict(body=f"<!-- ks-verworfen #{NR} ks-bau:{ZWEIG}@{w.code_kopf} -->",
+                             createdAt="2026-12-21T10:00:00Z"))
+
+    def weg_unklar(*a, **k):
+        raise ot.Abbruch("Weg nicht bestimmbar: Klon nicht lesbar")
+
+    monkeypatch.setattr(ot, "weg_erkennen", weg_unklar)
+    if not klon:
+        original = w.grundkopie_pfad
+        monkeypatch.setattr(w, "grundkopie_pfad",
+                            lambda projekt: tmp_path / "kein-klon" if projekt == "ks-bau" else original(projekt))
+        monkeypatch.setattr(ot, "_code_origin_ohne_klon", lambda *a: "sha refs/heads/" + ZWEIG)
+    try:
+        rc = ot.main(["ende", "--ticket", NR, "--hans-wort", "ja"], naht=w)
+    except SystemExit as exc:
+        rc = exc.code
+    erfasst = capsys.readouterr()
+    out = erfasst.out + erfasst.err
+    assert rc == 1 and "Weg nicht bestimmbar" in out, out
+    assert w.state == "OPEN" and not w.hat("gh", "issue", "close"), out
+    assert _git(w.klon, "branch", "--list", ZWEIG), out
+
+
+def test_wiederholung_zieht_marke_nach(bauen, capsys, monkeypatch):
+    """Fehler: Abbruch nach der letzten Raeumung laesst die Marke `laeuft` fuer immer stehen.
+
+    Naechster: test_bereits_geraeumt_ist_wirkungslos; neu: erster Lauf stirbt vor dem Nachzug.
+    """
+    w = bauen()
+    w.labels.add("laeuft")
+    original = w.marke
+
+    def stirbt(nr):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(w, "marke", stirbt)
+    with pytest.raises(KeyboardInterrupt):
+        lauf(w, capsys)
+    assert not w.code.exists() and not w.target.exists() and "laeuft" in w.labels
+    monkeypatch.setattr(w, "marke", original)
+    capsys.readouterr()
+    rc, out = lauf(w, capsys)
+    assert rc == 0 and "bereits verworfen und geraeumt" in out, out
+    assert "laeuft" not in w.labels, out
+
+
+@pytest.mark.parametrize("nach", ["ordner", "erster-zweig"])
+def test_wieder_geoeffnet_vor_zweig_loeschen_behaelt_zweige(bauen, capsys, monkeypatch, nach):
+    """Fehler: nach `worktree rm` werden Zweige trotz wieder offenem Ticket geloescht.
+
+    Naechster: test_waehrend_des_raeumens_wieder_geoeffnet_haelt_an; neu: Zweige derselben Seite.
+    """
+    w = bauen()
+    zweiter = f"ticket/{NR}-zweiter"
+    _git(w.haupt, "branch", zweiter, w.kopf)
+    original_orca, original_git = w.orca, w.git
+
+    def orca(*a):
+        antwort = original_orca(*a)
+        if nach == "ordner" and a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.target)):
+            w.state = "OPEN"
+        return antwort
+
+    def git(*a, **kw):
+        antwort = original_git(*a, **kw)
+        if nach == "erster-zweig" and a[:2] == ("branch", "-D"):
+            w.state = "OPEN"
+        return antwort
+
+    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "git", git)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "Ticket inzwischen wieder geoeffnet" in out, out
+    uebrig = _git(w.haupt, "branch", "--list", f"ticket/{NR}-*", "--format=%(refname:short)").split()
+    assert len(uebrig) == (2 if nach == "ordner" else 1), (uebrig, out)
+    assert w.code.is_dir(), out
+
+
 @pytest.mark.parametrize("lage", ["offen", "unlesbar"])
 def test_wieder_geoeffnet_waehrend_der_letzten_seite_meldet_offen(bauen, capsys, monkeypatch, lage):
     """Fehler: Ergebnis sagt "zu", obwohl das Ticket offen ist.
@@ -2048,11 +2144,13 @@ def test_wieder_geoeffnet_waehrend_der_letzten_seite_meldet_offen(bauen, capsys,
     nennt, was schon weg ist"
     """
     w = bauen()
-    original_orca, original_gh, code_weg = w.orca, w.gh, []
+    original_git, original_gh, code_weg = w.git, w.gh, []
 
-    def orca(*a):
-        antwort = original_orca(*a)
-        if a[:3] == ("worktree", "rm", "--worktree") and a[3].endswith(str(w.code)):
+    # V7 (Runde 14): Ausloeser ist die letzte Wirkung (Code-Zweig), nicht mehr das Code-`rm`; davor liest
+    # der Lauf den Zustand jetzt selbst und haelt an, der Schluss-Befund bliebe sonst ungeprueft.
+    def git(*a, **kw):
+        antwort = original_git(*a, **kw)
+        if a[:2] == ("branch", "-D") and kw.get("cwd") == w.klon:
             code_weg.append(True)
             if lage == "offen":
                 w.state = "OPEN"
@@ -2063,7 +2161,7 @@ def test_wieder_geoeffnet_waehrend_der_letzten_seite_meldet_offen(bauen, capsys,
             raise ot.Abbruch("GitHub nicht erreichbar")
         return original_gh(*a)
 
-    monkeypatch.setattr(w, "orca", orca)
+    monkeypatch.setattr(w, "git", git)
     monkeypatch.setattr(w, "gh", gh)
     rc, out = lauf(w, capsys)
     assert code_weg and not w.code.exists() and not w.target.exists(), out
