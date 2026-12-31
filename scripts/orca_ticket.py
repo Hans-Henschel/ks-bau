@@ -4520,10 +4520,38 @@ def _herkunft_pruefen(naht, haupt, repo):
         raise Abbruch(f"Repo {haupt}: Herkunft nicht {repo}; nichts geaendert")
 
 
+def _verwerfen_repo_pruefen(naht, s, folge):
+    """Der zu raeumende Ordner teilt das Git-Verzeichnis mit `s.haupt`: nur dort wird gesichert.
+
+    Ein Worktree eines anderen Klons oder ein nicht lesbares Verzeichnis ist ein `Abbruch`."""
+    ordner, haupt = git_common_dir(naht, s.ordner), git_common_dir(naht, s.haupt)
+    if ordner is None or haupt is None or norm(ordner) != norm(haupt):
+        raise Abbruch(f"{s.art}: Ordner {s.ordner} gehoert nicht zum Repo {s.haupt} "
+                      f"(Git-Verzeichnis {ordner or 'nicht lesbar'}); {folge}")
+
+
+def _repo_id_oder_keine(naht, haupt):
+    """Wie `naht.repo_id(haupt)`, aber None, wenn Orca kein Git-Repo mit diesem Git-Verzeichnis fuehrt.
+
+    Mehrere Treffer und ein nicht lesbares Verzeichnis des Hauptordners bleiben dessen `Abbruch`."""
+    verz = git_common_dir(naht, haupt)
+    if verz is not None:
+        andere = (git_common_dir(naht, r["path"]) for r in orca_repos(naht) if r.get("kind") == "git")
+        if not any(a is not None and norm(a) == norm(verz) for a in andere):
+            return None
+    return naht.repo_id(haupt)
+
+
 def _ohne_reservierte_marken(daten, ts):
     """Die Ticket-Daten ohne `projekt:<Werkzeug>` und `projekt:<Papier>`: beide nennen kein Fremd-Projekt."""
     reserviert = (f"projekt:{ts.WERKZEUG_PROJEKT}", f"projekt:{ts.PAPIER_PROJEKT}")
     return dict(daten, labels=[m for m in daten["labels"] if m["name"] not in reserviert])
+
+
+def _projekt_eintrag_handgriff(eintrag):
+    """Der eine Handgriff zum Projekt-Eintrag ohne Ordner, mit Id und Pfad."""
+    return (f"Handgriff: Projekt-Eintrag id:{eintrag['id']} (Ordner {eintrag['path']} fehlt) in Orca entfernen, "
+            "danach denselben Befehl wiederholen")
 
 
 def _verwerfen_seiten(naht, nr, ziel):
@@ -4543,6 +4571,14 @@ def _verwerfen_seiten(naht, nr, ziel):
     projekt = naht.projekt(_ohne_reservierte_marken(
         json.loads(naht.gh("issue", "view", nr, "--json", "number,labels")), ticket_sitzung))
     werk = []
+    if projekt not in (None, PAPIER_PROJEKT, WERKZEUG_PROJEKT):
+        # Ordner weg, Eintrag noch da: hier setzt kein Lauf fort, nur der Handgriff in Orca.
+        soll = norm(naht.werkstueck_pfad(projekt, nr))
+        for e in daten["worktrees"]:
+            if (e["branch"] is not None and re.fullmatch(rf"refs/heads/ticket/{re.escape(nr)}-.+", e["branch"])
+                    and e["hostId"] == "local" and isinstance(e["path"], str) and e["path"]
+                    and norm(e["path"]) == soll and not _pfad_steht(e["path"])):
+                raise Abbruch(_projekt_eintrag_handgriff(e) + "; nichts geaendert")
     if code.ordner is not None:
         werk = werkstuecke_finden(naht, ziel, daten["worktrees"], "werkstueck", rest_erlaubt=False)
     else:
@@ -4566,6 +4602,8 @@ def _verwerfen_seiten(naht, nr, ziel):
 def _verwerfen_fremdordner_pruefen(naht, nr):
     """Fehlt hier Papier-, Code- oder Projekt-Ordner: kein anderer Rechner darf einen Ordner des Tickets fuehren.
 
+    Der Aufrufer ruft nur, wenn hier selbst ein Ordner steht; `--rechner` wuerde dann im Kreis verweisen,
+    darum nennt der Abbruch den Handgriff am anderen Rechner.
     Ein nicht einsehbarer Rechner ist ein lauter Hinweis, kein Abbruch."""
     eintraege, selektoren, luecken = lage_eintraege(
         naht, "Orca-Liste unvollstaendig; nichts geaendert", spiegel_hinweis=False)
@@ -4575,8 +4613,9 @@ def _verwerfen_fremdordner_pruefen(naht, nr):
         sel = selektoren.selektor(eintrag)
         if sel or eintrag.get("hostId") not in (None, "local"):
             rechner = sel[1] if sel else eintrag["hostId"]
-            raise Abbruch(f"Ordner liegt am Rechner {rechner}; `ende --ticket {nr} --verworfen --hans-wort <WORT> "
-                          f"--rechner {rechner}`; nichts geaendert")
+            raise Abbruch(f"Ordner von #{nr} liegen hier und am Rechner {rechner}; Handgriff: den Ordner auf "
+                          f"{rechner} dort sichern (pushen) und entfernen, dann denselben Befehl wiederholen; "
+                          "nichts geaendert")
     for host, selektor, grund, _ in luecken:
         print(f"Hinweis: Rechner {selektor_umgebung(selektor) or host} ({host}) nicht einsehbar, ein Ordner von "
               f"#{nr} dort ist nicht ausgeschlossen: {grund}", file=sys.stderr, flush=True)
@@ -4693,6 +4732,21 @@ def _verwerfen_seite_raeumen(naht, nr, s, struktur, werk, kopf, zweige, sicherun
     _ruhe_zweige_raeumen(naht, nr, zweige, namen, s.haupt, nach_loeschen=wirkt)
 
 
+def _verwerfen_projekt_rest(naht, struktur, seiten):
+    """Orca-Eintrag des Projekts, dessen Ordner schon weg ist, sonst None.
+
+    Nur fuer die Meldung nach dem Schliessen: eine unlesbare Liste nennt den Eintrag vorsorglich."""
+    ordner = next((s.ordner for s in seiten if s.art == "projekt"), None)
+    if ordner is None or not _pfad_belegt_weg(ordner):
+        return None
+    eintrag = struktur["projekt"][1]
+    try:
+        noch_da = any(e["id"] == eintrag["id"] for e in naht.orca("worktree", "list")["worktrees"])
+    except (Abbruch, OSError, ValueError, KeyError, TypeError):
+        noch_da = True      # die Ursache des Abbruchs steht schon in der Meldung
+    return eintrag if noch_da else None
+
+
 def _verwerfen_ruecknahme(naht, nr, text):
     """Lesefehler verdecken weder Ursache noch den Versuch des Wiederoeffnens."""
     try:
@@ -4719,6 +4773,11 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
     hier geschlossenes Ticket zurueckgenommen; danach bleibt es geschlossen.
     Zweig-Loeschung und Orca-/Git-Austrag sind bereits Raeumwirkungen. Auch Strg+C
     und `SystemExit` nach dem Sichern laufen ueber dieselbe Ruecknahme und Meldung.
+
+    Vor jeder Wirkung teilt jeder vorhandene Ordner Git-Verzeichnis und Orca-Repo mit seinem Hauptklon;
+    vor dem Schliessen liegt sein HEAD in einem gesicherten Stand der Seite oder in ihrem origin/main.
+    Orca-Eintraege fremder Repos zaehlen nicht, mit oder ohne Ordner. Ein Projekt-Eintrag ohne Ordner
+    ist ein Handgriff in Orca, kein Fortsetzen.
 
     Ein stehender Ordner ausserhalb der geprueften Seiten sperrt vor jeder Wirkung: ohne Code-Ziel an
     beiden Code-Orten, sonst bei lokalem Orca-Eintrag des Tickets in einem Repo der Seiten. War das
@@ -4751,17 +4810,24 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         for ort in _ticket_orte(wurzeln.CODE_ORDNERNAME, nr, dach):
             if _pfad_steht(ort):
                 raise handgriff(ort, "Code-Ordner ohne Git-Registrierung")
-    struktur, belege = {}, {}
+    struktur, belege, repo_ids = {}, {}, {}
     for s in seiten:
         if not (s.haupt / ".git").exists():
             raise Abbruch(f"{s.art}: Repo {s.haupt} ist kein Git-Ordner; nichts geaendert")
         _herkunft_pruefen(naht, s.haupt, TICKET_REPO if s.art == "papier" else
                           _projekt_repo(WERKZEUG_PROJEKT if s.art == "code" else projekt))
+        # Ein Projekt ohne eigenen Ordner darf in Orca fehlen (dann keine Zuordnung).
+        repo_ids[s.art] = (_repo_id_oder_keine(naht, s.haupt) if s.art == "projekt" and s.ordner is None
+                           else naht.repo_id(s.haupt))
         if s.ordner is not None:
             # Etwa nach einem rm, das den Eintrag austrug und den Ordner stehen liess: nie selbst loeschen.
             if eintrag_finden(daten["worktrees"], s.ordner) is None:
                 raise handgriff(s.ordner, "Orca-Eintrag fehlt")
+            _verwerfen_repo_pruefen(naht, s, "nichts geaendert")
             b = _ruhe_seite_vorpruefen(naht, nr, s, repo_wurzeln)
+            if b[1]["repoId"] != repo_ids[s.art]:
+                raise Abbruch(f"{s.art}: Orca-Eintrag von {s.ordner} gehoert nicht zum Repo {s.haupt}; "
+                              "nichts geaendert")
             struktur[s.art] = b
             belege[norm(s.ordner)] = b[2]
             if s.art != "code" and b[1]["childWorktreeIds"]:
@@ -4776,14 +4842,17 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
         if _pfad_steht(e["path"]):
             # Ein stehender lokaler Ordner neben den geprueften wird nie still uebergangen; fremde Repos zaehlen nicht.
             if (e["hostId"] == "local" and norm(e["path"]) not in {norm(s.ordner) for s in vorhanden}
-                    and e["repoId"] in {naht.repo_id(s.haupt) for s in seiten}):
+                    and e["repoId"] in repo_ids.values()):
                 raise handgriff(e["path"], "Orca-Eintrag ausserhalb der geprueften Ordner")
             continue
-        passend = [s for s in seiten if e["repoId"] == naht.repo_id(s.haupt)]
+        passend = [s for s in seiten if e["repoId"] == repo_ids[s.art]]
+        if e["hostId"] == "local" and not passend:
+            continue    # fremdes Repo: wie beim stehenden Pfad weder pruefen noch anfassen
         if e["hostId"] != "local" or len(passend) != 1:
-            raise Abbruch("Orca-Rest: Host oder Repo nicht belegt; nichts geaendert")
+            raise Abbruch(f"Orca-Rest id:{e['id']} (Pfad {e['path']}): Host oder Repo nicht belegt; "
+                          "nichts geaendert")
         if passend[0].art == "projekt":
-            raise Abbruch("Handgriff: Projekt-Eintrag ohne Ordner in Orca entfernen, dann wiederholen")
+            raise Abbruch(_projekt_eintrag_handgriff(e) + "; nichts geaendert")
         reste.append((passend[0], e))
         belege[norm(e["path"])] = True
     # Nur der Code-Eintrag darf Kinder haben, und nur solche, die vor ihm geraeumt werden (Papier, Projekt).
@@ -4816,6 +4885,7 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
             if s.soll is not None and _pfad_steht(s.soll):
                 raise Abbruch("Pfad inzwischen vorhanden; nichts geraeumt")
             return
+        _verwerfen_repo_pruefen(naht, s, "nichts geraeumt")
         zweig, _, _, z = struktur[s.art]
         ign, _ = ordner_sauber_pruefen(naht, z, koepfe[s.art])
         if s.art == "projekt":
@@ -4890,6 +4960,13 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
                 schon.append(f"{praefix}{e[1]}@{e[2]}")
             sich[s.art] = _ruhe_sichern_ausfuehren(naht, plaene[s.art], s.haupt, melden=melden)
             je_name.update({s.praefix + n: Sicherung(sha, n, s.praefix, s.haupt) for _, n, sha in sich[s.art]})
+        # Geraeumt wird der Ordner: sein festgehaltener Stand muss in einem gesicherten liegen.
+        for s in vorhanden:
+            staende = [*(sha for _, _, sha in sich[s.art]), "origin/main"]
+            if not any(naht.git("merge-base", "--is-ancestor", koepfe[s.art], stand, erlaubt=(0, 1),
+                                cwd=s.haupt).returncode == 0 for stand in staende):
+                raise Abbruch(f"{s.art}: Stand {koepfe[s.art]} im Ordner {s.ordner} liegt in keinem gesicherten "
+                              "Stand und nicht in origin/main")
     except (Abbruch, OSError, KeyboardInterrupt, SystemExit) as exc:
         text = str(exc)
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
@@ -4934,7 +5011,8 @@ def verwerfen_ks_bau(naht, nr, wort, ziel=None, *, handgriffe=None, ordnerlos_er
                 if not _pfad_belegt_weg(pfad):
                     text += (f"; {'Git' if art == 'projekt' else 'Orca'}-Eintrag ausgetragen, "
                              f"Ordner steht oder nicht lesbar: {pfad}")
-            text += "; derselbe Befehl setzt fort"
+            rest = _verwerfen_projekt_rest(naht, struktur, seiten)
+            text += "; " + (_projekt_eintrag_handgriff(rest) if rest else "derselbe Befehl setzt fort")
         if isinstance(exc, KindArbeitet):
             raise KindArbeitet(text, sitzung=exc.sitzung) from exc
         raise Abbruch(text) from exc

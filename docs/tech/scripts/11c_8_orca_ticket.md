@@ -306,6 +306,14 @@ Ohne Code-Ziel (Git führt den Ordner nicht mehr) zählt die Platte: Steht an ei
 Code-Orte etwas oder ist ein Ort nicht lesbar, endet der Lauf vor jeder Wirkung; bei stehendem
 Ordner nennt er Handgriff und Pfad. Gleiches gilt für einen lokalen Orca-Eintrag des Tickets, dessen
 Pfad steht und zu keinem geprüften Ordner gehört; Einträge fremder Repos zählen nicht.
+Jeder vorhandene Ordner teilt vor jeder Wirkung sein Git-Verzeichnis (`git_common_dir()`) mit dem
+Hauptklon seiner Seite, und sein Orca-Eintrag führt dessen Repo-Id; sonst Abbruch mit Pfad. Das
+Git-Verzeichnis wird vor dem Räumen erneut verglichen. Nach dem Sichern und vor dem Schließen liegt
+der festgehaltene HEAD jedes Ordners in einem gesicherten Stand der Seite oder in ihrem
+`origin/main`; sonst wird nichts geschlossen und nichts geräumt. Die Repo-Ids stehen vorab je Seite
+fest: Für Papier und Code ist „nicht eindeutig“ ein Abbruch; ein Projekt ohne eigenen Ordner darf in
+Orca fehlen, mehrere Treffer bleiben ein Abbruch. Ein Eintrag ohne Ordner aus einem Repo ohne Seite
+wird übergangen; ist sein Host nicht lokal oder die Zuordnung mehrdeutig, nennt der Abbruch Id und Pfad.
 Gesichert und vermerkt werden auch ungelandete origin-Ticket-Zweige neben lokalen Zweigen.
 Ein nicht lesbarer Pfad gilt nie als „geräumt“; war der Austrag (`orca worktree rm` bzw. `git worktree remove`) erfolgreich, zählt dieser trotzdem als Räum-Wirkung und das Ticket bleibt zu.
 
@@ -334,7 +342,9 @@ eines Papier- oder Code-Ordners nochmals nach dem Austrag der Orca-Reste, unmitt
 Lesen zu und ist es vor dem Schließen wieder offen, endet der Lauf mit „Ticket inzwischen wieder
 geöffnet; denselben Befehl wiederholen“, ohne zu schließen oder zu räumen. Vor der ersten Räumwirkung
 wird ein nur in diesem Lauf geschlossenes Ticket bei Fehler wieder geöffnet; danach
-bleibt es zu und derselbe Befehl setzt fort. Projekt-Reste ohne Git sperren. Ein Code-Eintrag ohne
+bleibt es zu und derselbe Befehl setzt fort. Ausnahme: Ist der Projekt-Ordner weg und sein
+Orca-Eintrag noch da, setzt kein Lauf fort; Abbruch-Meldung und Wiederholung nennen den Handgriff
+(Eintrag mit Id in Orca entfernen, danach denselben Befehl wiederholen). Projekt-Reste ohne Git sperren. Ein Code-Eintrag ohne
 Ordner darf als Orca-Kinder nur Papier und Projekt dieses Tickets führen, die vor ihm geräumt
 werden; jedes andere Kind sperrt. Ein Projekt-Ordner ohne Code-Ordner verlangt den Handgriff `auf <nr>`,
 danach Wiederholung.
@@ -345,8 +355,9 @@ danach Wiederholung.
 - Vor dem Räumen des Projekts wird der gesicherte Zweig frisch auf origin belegt (schon
   gelandet: `origin/main`); sonst bleiben Ordner und lokaler Zweig.
 - Fehlt hier der Papier-, Code- oder Projekt-Ordner, steht aber ein anderer, und führt ein anderer
-  Rechner einen Ordner des Tickets, bricht der Lauf vor jeder Wirkung ab und nennt
-  `--rechner`. Ein nicht einsehbarer Rechner ist ein Hinweis. Nicht geprüft bei Fortsetzung
+  Rechner einen Ordner des Tickets, bricht der Lauf vor jeder Wirkung ab und nennt den
+  Handgriff: den Ordner auf dem anderen Rechner dort sichern (pushen) und entfernen, dann
+  denselben Befehl wiederholen. Ein nicht einsehbarer Rechner ist ein Hinweis. Nicht geprüft bei Fortsetzung
   und nach der Fernsicht des Aufrufers (`ordnerlos_erlaubt`).
 - Strg+C oder `SystemExit` nach dem Schließen wird wie jeder Abbruch behandelt: ohne
   Räum-Wirkung Wiederöffnen, sonst Meldung mit Zwischenstand.

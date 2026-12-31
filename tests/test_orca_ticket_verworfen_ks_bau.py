@@ -39,6 +39,10 @@ class KindWelt(VWelt):
 @pytest.fixture
 def bauen(tmp_path, monkeypatch):
     handgriffe_abfangen(monkeypatch)
+    # Ohne eigene Orte entschiede ein echter Ordner der Testnummer auf diesem Rechner ueber das Ergebnis.
+    (tmp_path / "system-ort").mkdir()                            # der Code verlangt ein Verzeichnis
+    monkeypatch.setenv("KS_SYSTEM_ORT", str(tmp_path / "system-ort"))
+    monkeypatch.setenv("KS_TICKET_WORKTREES", str(tmp_path / "ticket-worktrees"))
     return lambda projekt=False: KindWelt(tmp_path / "w", monkeypatch, projekt=projekt)
 
 
@@ -1243,7 +1247,8 @@ def test_code_ordner_auf_anderem_rechner_bricht_ab(bauen, capsys, monkeypatch, r
         assert rc == 0 and w.state == "CLOSED" and not w.target.exists(), out
         assert "Hinweis:" in out and "fremd-a" in out, out
         return
-    assert rc == 1 and "zielrechner" in out and "--rechner" in out, out
+    # V7: hier stehen Ordner, `--rechner` verwiese im Kreis; verlangt ist der Handgriff am anderen Rechner.
+    assert rc == 1 and "zielrechner" in out and "sichern (pushen) und entfernen" in out, out
     assert w.state == "OPEN" and w.target.is_dir() and w.entry and not w.effects, out
     assert all(v is None for v in w.auf_github().values())
 
@@ -1512,7 +1517,8 @@ def test_projekt_ordner_auf_anderem_rechner_bricht_ab(bauen, capsys, monkeypatch
         assert rc == 0 and w.state == "CLOSED" and not w.target.exists(), out
         assert "Hinweis:" in out and "fremd-a" in out, out
         return
-    assert rc == 1 and "zielrechner" in out and "--rechner" in out, out
+    # V7: hier stehen Ordner, `--rechner` verwiese im Kreis; verlangt ist der Handgriff am anderen Rechner.
+    assert rc == 1 and "zielrechner" in out and "sichern (pushen) und entfernen" in out, out
     assert w.state == "OPEN" and w.target.is_dir() and w.code.is_dir() and not marken(w), out
     assert not w.rm_pfade(), out
 
@@ -1687,3 +1693,189 @@ def test_neuer_origin_zweig_nach_raeumung_ergaenzt_vermerk(bauen, capsys, seite)
     n = len(w.effects)
     rc, out = lauf(w, capsys)
     assert rc == 0 and "bereits verworfen und geraeumt" in out and len(w.effects) == n, out
+
+
+def fremder_klon(w, tmp_path, seite):
+    """Am Ort der Seite steht ein Worktree eines ANDEREN Klons, gleicher Zweigname, eigener Stand."""
+    remote, haupt, pfad, _, _ = w.seiten()[seite]
+    _git(haupt, "worktree", "remove", str(pfad))
+    klon = tmp_path / "fremder-klon"
+    _git(tmp_path, "clone", "-q", str(remote), str(klon))
+    _git(klon, "worktree", "add", "-q", "-b", ZWEIG, str(pfad), "origin/main")
+    _git(pfad, "commit", "--allow-empty", "-m", "nur im fremden Klon")
+    return klon
+
+
+def falsche_repo_id(w, monkeypatch, pfad):
+    original = w.orca
+
+    def orca(*a):
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            for e in daten["worktrees"]:
+                if ot.norm(e["path"]) == ot.norm(pfad):
+                    e["repoId"] = "repo-fremd"
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+
+
+@pytest.mark.parametrize("seite,lage", [("papier", "klon"), ("code", "klon"), ("papier", "repo-id"),
+                                        ("code", "repo-id"), ("projekt", "repo-id")])
+def test_ordner_aus_anderem_klon_wird_nie_geraeumt(bauen, capsys, monkeypatch, tmp_path, seite, lage):
+    """Fehler: ungesicherter Ordner eines anderen Klons wird entfernt.
+
+    Naechster: test_origin_nicht_github_bricht_ab; neu: Herkunft des Ordners statt nur des Hauptklons.
+    """
+    w = bauen(seite == "projekt")
+    pfad = w.seiten()[seite][2]
+    if lage == "klon":
+        fremd = fremder_klon(w, tmp_path, seite)
+        kopf = _git(pfad, "rev-parse", "HEAD")
+    else:
+        falsche_repo_id(w, monkeypatch, pfad)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and str(pfad) in out and "gehoert nicht zum Repo" in out, out
+    assert pfad.is_dir() and w.state == "OPEN" and not w.effects and not marken(w), out
+    assert all(v is None for v in w.auf_github().values()), out
+    if lage == "klon":
+        assert _git(pfad, "rev-parse", "HEAD") == kopf and _git(fremd, "branch", "--list", ZWEIG), out
+
+
+@pytest.mark.parametrize("seite", ["papier", "code", "projekt"])
+def test_kopf_des_ordners_muss_gesichert_sein(bauen, capsys, monkeypatch, seite):
+    """Fehler: HEAD des Ordners steht weder auf GitHub noch im Vermerk, das Ticket wird trotzdem geschlossen.
+
+    Naechster: test_neuer_commit_nach_sicherung_haelt_an; neu: Stand wird vor der Sicherung umgeschrieben.
+    """
+    w = bauen(True)
+    _, haupt, pfad, _, _ = w.seiten()[seite]
+    einmal = []
+
+    def umschreiben(a, kw):
+        if a[0] == "fetch" and kw.get("cwd") == haupt and not einmal:
+            einmal.append(1)
+            _git(pfad, "commit", "--amend", "--allow-empty", "-m", "umgeschrieben")
+
+    inj_git(w, monkeypatch, umschreiben)
+    rc, out = lauf(w, capsys)
+    assert einmal and rc == 1 and str(pfad) in out and "origin/main" in out, out
+    assert not w.hat("gh", "issue", "close") and not w.hat("gh", "issue", "comment"), out
+    steht(w, out)
+
+
+@pytest.mark.parametrize("host", ["local", "fremd-a"])
+def test_fremder_orca_rest_sperrt_nicht(bauen, capsys, monkeypatch, tmp_path, host):
+    """Fehler: verwaister Eintrag eines fremden Repos sperrt dauerhaft.
+
+    Naechster: test_code_ordner_steht_ohne_registrierung_haelt_an[fremdes-repo]; neu: der Pfad fehlt.
+    """
+    w = bauen()
+    pfad = tmp_path / "gibt-es-nicht"
+    kennung = f"repo-fremd::{pfad}"
+    orca_dazu(w, monkeypatch, [{"id": kennung, "path": str(pfad), "repoId": "repo-fremd",
+                                "branch": f"refs/heads/ticket/{NR}-alt", "hostId": host,
+                                "isMainWorktree": False, "childWorktreeIds": [], "parentWorktreeId": None}])
+    rc, out = lauf(w, capsys)
+    if host == "local":
+        fertig(w, rc, out)
+        assert not any(e[-1] == "id:" + kennung for e in w.effects), out
+    else:
+        assert rc == 1 and kennung in out and str(pfad) in out and not w.effects, out
+        steht(w, out)
+
+
+def repos_aendern(w, monkeypatch, fn):
+    original = w.orca
+
+    def orca(*a):
+        daten = original(*a)
+        if a[:2] == ("repo", "list"):
+            daten["repos"] = fn(daten["repos"])
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+
+
+@pytest.mark.parametrize("lage", ["projekt-keins", "projekt-mehrfach", "papier-keins"])
+def test_projekt_repo_nicht_in_orca_angemeldet(bauen, capsys, monkeypatch, lage):
+    """Fehler: Papier-Rest scheitert am nicht angemeldeten Projekt-Repo (ohne eigenen Projekt-Ordner).
+
+    Naechster: test_projekt_ordner_geloescht_aber_registriert; neu: Repo-Liste ohne oder mit doppeltem Projekt.
+    """
+    w = bauen(True)
+    _git(w.projekt_haupt, "worktree", "remove", str(w.projekt_dir))
+    w.projekt_entry = False
+    _git(w.haupt, "worktree", "remove", str(w.target))          # Papier: nur noch der Orca-Eintrag
+    if lage == "projekt-keins":
+        repos_aendern(w, monkeypatch, lambda r: [x for x in r if x["id"] != "repo-projekt"])
+    elif lage == "projekt-mehrfach":
+        repos_aendern(w, monkeypatch, lambda r: r + [dict(x, id="repo-doppelt") for x in r
+                                                     if x["id"] == "repo-projekt"])
+    else:
+        repos_aendern(w, monkeypatch, lambda r: [x for x in r if x["id"] != "repo-id"])
+    rc, out = lauf(w, capsys)
+    if lage == "projekt-keins":
+        fertig(w, rc, out)
+        return
+    assert rc == 1 and "nicht eindeutig" in out and not w.effects and w.state == "OPEN", out
+    assert w.entry and w.code.is_dir() and all(v is None for v in w.auf_github().values()), out
+
+
+def test_projekt_eintrag_bleibt_nennt_handgriff(bauen, capsys, monkeypatch):
+    """Fehler: Meldung verspricht eine Fortsetzung, die es nicht gibt.
+
+    Naechster: test_teilraeumung_setzt_fort; neu: Projekt-Ordner weg, sein Orca-Eintrag bleibt.
+    """
+    w = bauen(True)
+    kennung = f"repo-projekt::{w.projekt_dir}"
+    original = w.orca
+
+    def orca(*a):
+        if a[:3] == ("worktree", "rm", "--worktree") and a[3] == "id:" + kennung:
+            raise ot.Abbruch("Projekt-Austrag verweigert")
+        return original(*a)
+
+    monkeypatch.setattr(w, "orca", orca)
+    for _ in range(2):                                          # erster Lauf und Wiederholung
+        rc, out = lauf(w, capsys)
+        assert rc == 1 and f"id:{kennung}" in out and "in Orca entfernen" in out, out
+        assert "denselben Befehl wiederholen" in out and "derselbe Befehl setzt fort" not in out, out
+        assert not w.projekt_dir.exists() and w.code.is_dir() and w.state == "CLOSED", out
+    w.projekt_entry = False                                     # der genannte Handgriff
+    monkeypatch.setattr(w, "orca", original)
+    rc, out = lauf(w, capsys)
+    assert rc == 0 and not w.code.exists() and not _git(w.projekt_haupt, "branch", "--list", ZWEIG), out
+
+
+@pytest.mark.parametrize("fehlt", ["code", "papier"])
+def test_ordner_auf_zwei_rechnern_nennt_handgriff(bauen, capsys, monkeypatch, fehlt):
+    """Fehler: zwei Rechner verweisen mit `--rechner` im Kreis aufeinander.
+
+    Naechster: test_code_ordner_auf_anderem_rechner_bricht_ab; neu: die Meldung nennt den Handgriff.
+    """
+    w = bauen()
+    _, haupt, pfad, _, flag = w.seiten()[fehlt]
+    repo = "repo-code" if fehlt == "code" else "repo-id"
+    _git(haupt, "worktree", "remove", str(pfad))
+    _git(haupt, "branch", "-D", ZWEIG)
+    setattr(w, flag, False)
+    original = w.orca
+
+    def orca(*a):
+        if a[:2] == ("worktree", "list") and "--environment" in a:
+            return {"worktrees": [{"id": repo + "::fern", "path": "fern/" + NR, "branch": "refs/heads/" + ZWEIG,
+                                   "repoId": repo, "hostId": "local"}], "truncated": False,
+                    "hostScope": {"hostIds": ["local"], "omittedHostIds": []}}
+        daten = original(*a)
+        if a[:2] == ("worktree", "list"):
+            daten["hostScope"]["omittedHostIds"] = ["fremd-a"]
+            daten["hostScope"]["omittedHostSelectors"] = [{"hostId": "fremd-a",
+                                                           "selector": "--environment zielrechner"}]
+        return daten
+
+    monkeypatch.setattr(w, "orca", orca)
+    rc, out = lauf(w, capsys)
+    assert rc == 1 and "zielrechner" in out and "--rechner" not in out, out
+    assert "sichern (pushen) und entfernen" in out and "denselben Befehl wiederholen" in out, out
+    assert w.state == "OPEN" and not w.effects and not marken(w), out
