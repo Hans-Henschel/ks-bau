@@ -199,9 +199,11 @@ def test_pruefung_ohne_testdiff_erreicht_eskalation(welt, monkeypatch, tmp_path)
     assert final["eskalation_log"][-1]["quelle"] == "pruefung"
 
 
-@pytest.mark.parametrize("chronik", ["keine Ausgabe", "fehlender_volltext", "vorhandener_volltext"])
+@pytest.mark.parametrize("chronik", ["", "keine Ausgabe", "fehlender_volltext", "vorhandener_volltext"])
 def test_alter_bericht_oeffnet_die_pruefung_nicht(welt, monkeypatch, tmp_path, chronik):
-    # Verify RED A: sachfremder Runtime-Bericht oeffnet trotz leerer Chronik-Runde.
+    # Verify RED A: sachfremder Runtime-Bericht oeffnet trotz leerer Chronik.
+    # Betroffene Stellen: bau_bericht_pruefen -> Graph-Einlass/Suchort-Text;
+    # Hand-Audit bleibt gleich. Fake-Bauer -> Absturzprobe; weitere Aenderungen: leer.
     state, runtime = welt
     _diff(monkeypatch, tmp_path, True)
     (runtime / "build_alt_out.txt").write_text(
@@ -210,7 +212,7 @@ def test_alter_bericht_oeffnet_die_pruefung_nicht(welt, monkeypatch, tmp_path, c
     if chronik == "vorhandener_volltext":
         volltext.write_text("# Grund: Bericht-Volltext\n# Lauf-Rolle: bauer\nAktuell",
                             encoding="utf-8")
-    state["bau_bericht"] = ("keine Ausgabe" if chronik == "keine Ausgabe" else
+    state["bau_bericht"] = (chronik if chronik in ("", "keine Ausgabe") else
                             f"  …[Anzeige gekappt bei 1 von 2 Zeichen — Volltext: {volltext}]")
     aufrufe = []
     monkeypatch.setattr(gp.subprocess, "run", lambda *a, **k:
@@ -221,7 +223,15 @@ def test_alter_bericht_oeffnet_die_pruefung_nicht(welt, monkeypatch, tmp_path, c
         assert not updates.get("abbruch_grund")
     else:
         assert not aufrufe, "Pruefer mit sachfremdem Altbericht gestartet"
-        assert "Bau-Bericht fehlt" in updates["abbruch_grund"]
+        grund = updates["abbruch_grund"]
+        assert "Bau-Bericht fehlt" in grund
+        assert "Bau-Chronik" in grund
+        assert "build_*_out.txt" not in grund
+        assert "*.jsonl" not in grund
+        if chronik in ("", "keine Ausgabe"):
+            assert "keine angegeben" in grund
+        else:
+            assert str(volltext) in grund
     # Hand-Audit behaelt die bisherige Dateisuche samt Text.
     inventar = pu._aenderungen(str(tmp_path), "origin/main...HEAD")
     hand_text, hand_grund = pu.bau_bericht_pruefen(str(tmp_path), state["bau_bericht"], inventar)

@@ -275,7 +275,7 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
 
     Ohne Inventar wird derselbe Audit-Diff gelesen. Der Grund entsteht aus
     Berichtsuche und Test-Inventar, niemals aus dem fertigen Auftragstext.
-    Am Graph-Einlass bindet eine vorhandene Chronik die Suche ausschliesslich
+    Am Graph-Einlass bindet auch eine leere Chronik die Suche ausschliesslich
     an ihren Inhalt und ihre Volltext-Pfade. Hand-Audit-Text bleibt unveraendert.
     """
     if inventar is None:
@@ -284,7 +284,7 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
     git_wurzel = _git(wurzel, "rev-parse", "--show-toplevel").strip()
     runtime = runtime_pfad(git_wurzel).resolve()
     erlaubte_ordner = {runtime, runtime_pfad(Path(__file__).resolve().parent.parent).resolve()}
-    if graph_einlass and bau_bericht.strip():
+    if graph_einlass:
         dateien, hinweise = {}, []
     else:
         dateien, hinweise = _bau_ausgaben(runtime, git_wurzel, erlaubte_ordner)
@@ -362,7 +362,7 @@ def bau_bericht_pruefen(wurzel, bau_bericht, inventar=None, *,
             else:
                 teile.append("Bau-Bericht fehlt; der Diff enthält keinen neuen oder "
                              "geänderten Test; die Testfrage entfällt deshalb.")
-            if graph_einlass and bau_bericht.strip():
+            if graph_einlass:
                 teile.append("Gesucht: Bau-Chronik (übergebener Bau-Bericht) und "
                              "ihre Volltext-Pfade: " +
                              (", ".join(match.group(1) for match in

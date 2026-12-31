@@ -70,6 +70,13 @@ def main(argv=None) -> int:
 
     time.sleep(sleep_seconds)
 
+    # Anzeige-Vertrag aus build.py::_zeige_bericht; auch der Fake liefert
+    # vor der Pruefung einen Bau-Bericht statt fremde Runtime-Dateien zu nutzen.
+    sys.stderr.write(
+        "\n--- Modell-Bericht (w_graph3_fake_build) ---\n"
+        "  | Fake-Bau fuer die Absturzprobe abgeschlossen.\n"
+        "--- Ende Modell-Bericht ---\n"
+    )
     return 0
 
 
