@@ -413,6 +413,67 @@ def test_wechsel_stellt_endzustand_her(tmp_path, monkeypatch, capsys, code_lage,
             _g(repo, "merge-base", "--is-ancestor", sha, neu[ref])
 
 
+def test_wechsel_laesst_erreichbare_sitzung_unberuehrt(tmp_path, monkeypatch, capsys):
+    """Gefangener Fehler: Dateien werden unter einer laufenden Sitzung vorgezogen (auch bei unlesbarem
+    Sitzungs-Stand)."""
+    w = Abbrechend(tmp_path, monkeypatch)
+    kopf, _ = _zweig(w.haupt, "origin-voraus", "papier")
+    w.bruch = "papier"                                          # Papier-Ordner steht, noch nicht vorgezogen
+    assert ot.main(AUF, naht=w) != 0
+    capsys.readouterr()
+    code, papier = w.basis_dir / "2700", w.ablage / "kalter-stern" / "2700"
+
+    def stand():
+        return ([_koepfe(r) for r in (w.klon, w.haupt)],
+                [_g(o, "rev-parse", "HEAD") for o in (code, papier)],
+                sorted(p.name for p in papier.iterdir()))
+
+    vorher = stand()
+    sitzung = {"orcaSessionId": "s-offen", "state": "done"}     # `done` mit offenem Chat ist erreichbar
+    for laufende, unlesbar in (([sitzung], False), ([], True)):
+        w.laufende, w.list_fehler = laufende, unlesbar
+        w.log.clear()
+
+        assert ot.main(AUF, naht=w) != 0
+
+        aus = capsys.readouterr()
+        text = aus.out + aus.err
+        assert str(code) in text or str(papier) in text, aus
+        if laufende:
+            assert "s-offen" in text and "auf 2700 --weg ks-bau" in text, aus
+        assert stand() == vorher
+        assert not w.angelegt_worden()
+        assert not any(c[0] in ("marke", "auftrag", "starter", "anlage") for c in w.log), w.log
+
+    w.laufende, w.list_fehler = [], False
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()
+    assert _g(papier, "rev-parse", "HEAD").strip() == kopf
+    capsys.readouterr()
+    w.laufende, vorher = [sitzung], stand()
+
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()        # Endzustand da: wie `auf <nr>`
+
+    aus = capsys.readouterr()
+    assert "s-offen" in aus.out, aus
+    assert stand() == vorher
+
+
+def test_auf_ohne_weg_nennt_nach_halbem_wechsel_den_fuehrenden_befehl(tmp_path, monkeypatch, capsys):
+    """Gefangener Fehler: die Meldung verweist auf `ruhen`, das ebenfalls abbricht."""
+    w = SkriptInKsBau(tmp_path, monkeypatch)
+    _papier_zweig(w, "nur-lokal")
+    _abbruch_beim_code_ordner(w)
+    koepfe = [_koepfe(r) for r in (w.klon, w.haupt)]
+
+    assert ot.main(["auf", "2700"], naht=w) == 1
+
+    aus = capsys.readouterr()
+    assert "auf 2700 --weg ks-bau" in aus.out + aus.err, aus
+    assert not (w.ablage / "kalter-stern" / "2700").exists()
+    assert [_koepfe(r) for r in (w.klon, w.haupt)] == koepfe
+    assert ot.main(AUF, naht=w) == 0, capsys.readouterr()        # der genannte Befehl fuehrt weiter
+
+
 def test_wechsel_verwirft_keine_lokale_aenderung(tmp_path, monkeypatch, capsys):
     """Gefangener Fehler: eine lokale Aenderung im stehenden Ordner wird ueberschrieben, oder der Wechsel meldet
     trotz veraltetem Stand Erfolg."""
