@@ -837,7 +837,9 @@ class GraphState(TypedDict):
     eskalation_aktiv: bool
     # Zusatz gegenueber der Plan-Liste (belegt noetig, damit eskalation.py
     # subprozessfrei bleibt bzw. der Fingerabdruck greift):
-    letzte_quelle: str          # welcher Knoten kehrte zurueck ("test"|"pruefung")
+    letzte_quelle: str          # welcher Knoten kehrte zurueck ("bau"|"test"|"pruefung")
+    bau_meldung_ohne_ergebnis: bool  # #6303: terminale Meldung vor dem Test; je Runde neu
+    pruef_bericht_fehlt: bool    # #6303: Pflichtbericht fehlt, kein Pruefer gestartet
     naechstes_ziel: str         # was der Eskalations-Knoten entschieden hat
     test_gate_ok: Optional[bool]  # Ergebnis _check_test_gate (braucht git)
     test_output_tail: list      # letzte nicht-leere pytest-Zeilen
@@ -2024,6 +2026,8 @@ def build_node(state: GraphState) -> dict:
     if not marke_updates["plan_fp_bau"]:
         sys.stderr.write("[BAU] Plan-Stand nicht vergleichbar: %s; plan_fp_bau=None\n"
                          % (grund or "keine Plan-Papiere"))
+    if state.get("bau_meldung_ohne_ergebnis"):
+        marke_updates["bau_meldung_ohne_ergebnis"] = False
     # Ticket #1266: HEAD beim Eintritt JEDER Bau-Runde — daran erkennt
     # `commit_node` einen Selbst-Commit des Bauers. Der Schluessel steht
     # immer in der Rueckgabe: ein ausgelassener liesse die Marke der
@@ -2599,16 +2603,37 @@ def _auftrag_mit_diff(prompt_file: str, wurzel: str,
         diff_gross_zeichen=E3_DIFF_GROSS_ZEICHEN)
 
 
+def _bau_bericht_pruefen(wurzel, bau_bericht, bau_lief):
+    """Chronik bindet nur nach Bau in diesem Lauf; sonst Dateisuche wie Hand-Audit."""
+    from pruef_unterlagen import bau_bericht_pruefen
+    return bau_bericht_pruefen(wurzel, bau_bericht, graph_einlass=bau_lief)
+
+
 def pruefen_node(state: GraphState) -> dict:
-    """Ruft scripts/gegencheck.py per subprocess auf und legt den vollen
-    Befund als `pruefen_report` in den State (A2.2). `_parse_verdict` bleibt
-    unveraendert fuer die Log-Zeile."""
+    """Prueft zuerst den Pflichtbericht, dann Aufruf von gegencheck.py.
+
+    Fehlender Bericht bei Test-Diff ist terminal, kein Pruefer-Lauf und kein
+    Ergebnis dieser Runde. Sonst voller Befund als `pruefen_report` (A2.2).
+    """
     _require_test_welle(state["welle_id"], state)
 
     # W-FREMDKOPIE-2 / E3: der Diff haengt in JEDER Audit-Runde im Pruef-
     # Auftrag (die Pruefer stehen im Steuer-Ordner, ein Audit ohne Diff waere
     # ein Audit ohne Bau), dazu die abgenommenen Beispiele des Plans.
     _wurzel, _ = arbeits_wurzel_mit_herkunft(state)
+    # build_node setzt bau_bericht auch bei voellig leerer Ausgabe. Nur diese
+    # vorhandene Chronik bindet die Suche; ein direkter Alt-Aufrufer ohne
+    # Chronik hat keinen Bau durchlaufen. Die Teil-Tafel allein beschreibt
+    # den geplanten Weg, nicht einen bereits ausgefuehrten Bau.
+    _bericht, bericht_grund = _bau_bericht_pruefen(
+        _wurzel, state.get("bau_bericht", ""),
+        "bau_bericht" in state and _teile.station_lief(state.get("teil"), "bau"))
+    if bericht_grund is not None:
+        # Vor dem Temp-Auftrag und vor jedem Pruefer-Aufruf: nichts angelegt,
+        # nichts zu wiederholen. Alte Pruefwerte sind kein neues Ergebnis.
+        return {"abbruch_grund": bericht_grund, "pruef_bericht_fehlt": True,
+                "pruefen_returncode": None, "pruefen_verdict": "",
+                "pruefen_report": None, "letzte_quelle": "pruefung"}
     # E23 T5: die Saetze der Rueckverfolgung aus dem Bau-Auftrag; der Schalter
     # steht genau dann im Aufruf, wenn der Block angehaengt wurde.
     _rv_block = rueckverfolgung_block(state)
@@ -2737,6 +2762,8 @@ def pruefen_node(state: GraphState) -> dict:
     vorgaben = state.get("aufrufer_vorgaben")
     if vorgaben is not None and "familien_gelockert" in report:
         updates.update(vorgaben, pruefer_paar_fest=[])
+    if state.get("pruef_bericht_fehlt"):
+        updates["pruef_bericht_fehlt"] = False
     return {
         **updates,
         "pruefen_returncode": result.returncode,
@@ -3556,9 +3583,9 @@ def commit_node(state: GraphState) -> dict:
     ein `commit_block_grund`, nie ein `--no-verify`.
 
     Ohne Aenderung: Nach bestandenem Bau in der ersten Runde endet der Lauf mit
-    `Bau hat nichts geaendert`. Hat der Bau selbst einen Fehler-Exit, entscheidet
-    weiter die Eskalation (Modell-Wechsel, Wiederholung), deshalb Durchlauf; so
-    auch in spaeteren Runden, die nichts mehr aendern.
+    `Bau hat nichts geaendert`. Eine belegte BAU_MELDUNG ohne Ergebnis geht
+    direkt zur Eskalation, ausser beim leeren Nachbau (#4779). Andere Bau-
+    Fehler und unmessbare Selbst-Commits laufen unveraendert ueber den Test.
 
     Ticket #1861: Nicht in den Commit kommen (a) Runden-Briefe `*.e2-runde<N>*`
     immer, (b) Pfade, die beim Bau-Start schon geaendert waren und deren
@@ -3577,17 +3604,23 @@ def commit_node(state: GraphState) -> dict:
     _require_test_welle(state["welle_id"], state)
     import ticket_sitzung  # noqa: E402  (nur die Dateinamen; Datei unveraendert)
 
+    # Alt-Zustaende ohne Marke behalten ihre Rueckgabe bytegleich. Eine
+    # anstehende Marke wird dagegen auch bei erneutem Commit-Aufruf geloescht.
+    ruecksetzen = ({"bau_meldung_ohne_ergebnis": False}
+                   if state.get("bau_meldung_ohne_ergebnis") else {})
+
     def block(grund):
         text = "Commit-Schritt: %s" % grund
         sys.stderr.write("[COMMIT] ⛔ %s\n" % text)
-        return {"commit_block_grund": text}
+        return {**ruecksetzen, "commit_block_grund": text}
 
     def schaden(grund):
         if not _eskalation_an(state):
             return block(grund)
         text = "Commit-Inhalt beschaedigt: %s" % grund
         sys.stderr.write("[COMMIT] Reparatur noetig: %s\n" % text)
-        return {"commit_schaden": True, "test_returncode": 1,
+        return {**ruecksetzen,
+                "commit_schaden": True, "test_returncode": 1,
                 "test_rot_block": [text], "test_output_tail": [text],
                 "letzte_quelle": "test"}
 
@@ -3711,6 +3744,7 @@ def commit_node(state: GraphState) -> dict:
         # im Selbst-Commit laeuft genau einmal, sobald HEAD sich bewegt hat,
         # auch wenn daneben noch Bau-Aenderungen offen sind.
         kopf_bewegt = False
+        jetzt_head = None
         start_head = state.get("bau_start_head")
         if start_head is not None:
             try:
@@ -3764,10 +3798,19 @@ def commit_node(state: GraphState) -> dict:
             return schaden("; ".join(schaeden))
         if not kandidaten:
             if kopf_bewegt:
-                return {"bau_commits": runde}
+                return {**ruecksetzen, "bau_commits": runde}
+            if (_eskalation_an(state) and start_head is not None
+                    and jetzt_head is not None and jetzt_head == start_head
+                    and eskalation.classify(state, quelle="bau")
+                    == eskalation.Situation.BAU_MELDUNG
+                    # Der Wiederholungs-Test liegt noch vor uns. Seine Werte
+                    # der Vorrunde duerfen den leeren Nachbau nicht sperren.
+                    and not eskalation.nachbau_leer_lage(
+                        dict(state, test_returncode=0, test_gate_ok=True))):
+                return {"letzte_quelle": "bau", "bau_meldung_ohne_ergebnis": True}
             if runde == 1 and state.get("build_returncode") == 0:
                 return block("Bau hat nichts geändert")
-            return {}
+            return ruecksetzen
         # Kein :(exclude) beim add: Git lehnt es fuer eine per info/exclude
         # ignorierte Datei mit Exit 1 ab (Befund 58-t992). Das reset haelt beide
         # Papiere auch dann draussen, wenn sie schon vorgemerkt sind (add -f).
@@ -3836,14 +3879,16 @@ def commit_node(state: GraphState) -> dict:
                                  "(Schlussprobe: %s)\n" % (_pfad_anzeige(p), art))
     except OSError as exc:
         return block("git nicht aufrufbar: %s" % exc)
-    return {"bau_commits": runde}
+    return {**ruecksetzen, "bau_commits": runde}
 
 
 def route_nach_commit(state) -> str:
-    """Rein: Git-Block -> END, beschaedigter Inhalt -> Reparatur, sonst Test."""
+    """Rein: Git-Block -> END, Schaden/Meldung -> Eskalation, sonst Test."""
     if state.get("commit_block_grund"):
         return END
-    return "eskalation_node" if state.get("commit_schaden") else "test_node"
+    return ("eskalation_node" if (state.get("commit_schaden")
+                                 or state.get("bau_meldung_ohne_ergebnis"))
+            else "test_node")
 
 
 def e4_testbericht_zaehlen(bericht_pfad) -> tuple:
@@ -4747,7 +4792,7 @@ def _antwort_halt_mit_uebergabe(state):
 
 
 def abbruch_node(state: GraphState) -> dict:
-    """Die Obergrenze — OHNE Pause. Der Grund geht laut nach stderr, dann END.
+    """Terminales Ende — OHNE Pause. Der Grund geht laut nach stderr, dann END.
 
     Kein Unterbrechungs-/Warte-Aufruf von LangGraph, kein Warten auf eine
     Eingabe (Konzept-Grenze §F Z.74): Menschen-Entscheide laufen nicht im
@@ -4776,7 +4821,17 @@ def abbruch_node(state: GraphState) -> dict:
     # Lagen BAU_KEIN_MODELL und PRUEF_INFRA_LIMIT — auch dort ist der
     # Obergrenzen-Text sachlich falsch (kein Wiederholen, keine gerissene
     # Grenze; ein Mensch entscheidet).
-    if letzter.get("situation") == eskalation.Situation.BAU_SECRET.value:
+    if state.get("pruef_bericht_fehlt"):
+        einstieg = "Bau-Bericht fehlt — kein Pruefer gestartet."
+        deutung = ("Was das heisst: Der Diff enthaelt neue oder geaenderte Tests, "
+                   "aber keinen auffindbaren Bau-Bericht. Die Pruefung hat nicht "
+                   "stattgefunden; der Lauf wiederholt sie nicht.")
+    elif letzter.get("situation") == eskalation.Situation.BAU_MELDUNG.value:
+        einstieg = "Bauer-Meldung — kein weiterer Bau-Lauf."
+        deutung = ("Was das heisst: Der Bauer hat regelgerecht gemeldet. "
+                   "Seine Meldung ist terminal, keine gerissene Obergrenze; "
+                   "hier entscheidet ein Mensch, nicht der laufende Ablauf.")
+    elif letzter.get("situation") == eskalation.Situation.BAU_SECRET.value:
         einstieg = "Geheimnis-Riegel beim Bau — kein weiterer Bau-Lauf."
         deutung = (
             "Was das heisst: Der Bau-Lauf endete am Geheimnis-Riegel von "
@@ -4860,16 +4915,21 @@ def abbruch_node(state: GraphState) -> dict:
                                  % (f.get("cli") or "?", f.get("model") or "?",
                                     f["raw_output"]))
 
+    grund_label = ("Grund" if (state.get("pruef_bericht_fehlt")
+                              or letzter.get("situation") == eskalation.Situation.BAU_MELDUNG.value)
+                   else "Gerissene Grenze / Grund")
+    lage_text = ("" if state.get("pruef_bericht_fehlt") else
+                 "Situation: %s. Fingerabdruck: %s. "
+                 % (letzter.get("situation", "?"), letzter.get("fingerprint", "?")))
     substanz = (
-        "%s Situation: %s. Fingerabdruck: %s. "
+        "%s %s"
         "Stufenverlauf: %s. Zaehler: inhalt=%s infra=%s stale=%s "
         "kontingent=%s (Anzeige, zaehlt nicht gegen die Obergrenze), "
-        "Modell-Wechsel=%s. Gerissene Grenze / Grund: %s. "
+        "Modell-Wechsel=%s. %s: %s. "
         "%s Einwaende der Pruefer: %s"
         % (
             einstieg,
-            letzter.get("situation", "?"),
-            letzter.get("fingerprint", "?"),
+            lage_text,
             " -> ".join(str(e.get("stufe")) for e in (state.get("eskalation_log") or []))
             or "-",
             state.get("versuche_inhalt") or 0,
@@ -4877,6 +4937,7 @@ def abbruch_node(state: GraphState) -> dict:
             state.get("versuche_stale") or 0,
             state.get("versuche_kontingent") or 0,
             state.get("modell_wechsel") or 0,
+            grund_label,
             grund,
             deutung,
             einwand_text,
@@ -4890,9 +4951,10 @@ def abbruch_node(state: GraphState) -> dict:
     sys.stderr.write("[ESKALATION-ABBRUCH] %s\n" % substanz)
     if not _ist_test_welle(state["welle_id"]):
         _halt_spur_schreiben(state, grund, substanz,
-                             anlass=_abbruch_anlass(
-                                 letzter.get("situation"), grund,
-                                 nicht_pruefbar=letzter.get("nicht_pruefbar")))
+                             anlass=("Bau-Bericht fehlt" if state.get("pruef_bericht_fehlt")
+                                     else _abbruch_anlass(
+                                         letzter.get("situation"), grund,
+                                         nicht_pruefbar=letzter.get("nicht_pruefbar"))))
     return {"abbruch_grund": grund}
 
 
@@ -5636,11 +5698,16 @@ def _hinweis_kommentar_schreiben(state):
     return "bestaetigt", None
 
 
+def route_nach_pruefen(state: GraphState) -> str:
+    """Fehlender Pflichtbericht endet direkt, sonst entscheidet die Eskalation."""
+    return "abbruch_node" if state.get("pruef_bericht_fehlt") else "eskalation_node"
+
+
 def route_nach_eskalation(state: GraphState) -> str:
     """Verteiler: waehlt die zur Quelle passende Routen-Funktion.
 
-    Es gibt GENAU EINE bedingte Kante (vom `eskalation_node`) und damit genau
-    eine Stelle, an der der Weg entschieden wird.
+    Die reaktive Entscheidung wird hier verteilt. Der terminale Bericht-
+    Einlass vor dem Pruefer umgeht die Eskalation (route_nach_pruefen).
     """
     if (state.get("letzte_quelle") or "pruefung") == "test":
         return route_nach_test(state)
@@ -5984,7 +6051,9 @@ def build_graph(checkpoint_db=None):
     -> gegencheck_node -> (Freigabe automatisch bei den vier Bedingungen
     R5, sonst benanntes Ende) -> [beispiel_node -> antwort_halt_node] -> build_node
     -> uebernahme_node -> commit_node -> test_node -> eskalation_node ->
-    pruefen_node -> eskalation_node -> abschluss_node/end.
+    pruefen_node -> eskalation_node -> abschluss_node/end. BAU_MELDUNG ohne
+    Ergebnis geht schon vom Commit zur Eskalation; ein fehlender Pflicht-
+    Bericht geht von pruefen_node direkt nach abbruch_node.
     Der feste Bau-Go-Knoten ist abgeschafft (Hans 2026-10-23); statische
     Haltepunkte kommen NUR aus dem Steuer-Profil (an `invoke` in run(), nie
     hier). Keine Halte-Verdrahtung im Graph-Bau — nur Kanten.
@@ -6108,7 +6177,10 @@ def build_graph(checkpoint_db=None):
     graph.add_node("abschluss_node", abschluss_node)
     graph.add_edge("abschluss_node", END)
     graph.add_edge("test_node", "eskalation_node")
-    graph.add_edge("pruefen_node", "eskalation_node")
+    # #6303: fehlender Pflichtbericht ist kein wiederholbarer Prueferfehler.
+    graph.add_conditional_edges(
+        "pruefen_node", route_nach_pruefen,
+        {"abbruch_node": "abbruch_node", "eskalation_node": "eskalation_node"})
     graph.add_conditional_edges(
         "eskalation_node",
         route_nach_eskalation,
